@@ -1,0 +1,2080 @@
+From e6fa817f7a50a3d340522f95ef02036d19997401 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 16 Nov 2026 01:30:00 +0100
+Subject: [PATCH] ps5steam: an in-game menu on Options + Create, drawn by
+ DXVK's HUD (Wine patch 1082)
+
+The overlay (capability overlay): a profile's [overlay] menu = on gives
+the game a menu over its picture. Options + Create pressed together and
+let go within a second opens it and closes it again; held for a second
+they still close the game, as before. The menu has Exit game (the same
+close as the hold: Alt+F4, then the title leaves after 5 s), Statistics
+(the frame rate and the mean frame time from RADV's flips or a GDI
+game's frames, the GPU's load from RADV patch 0002's busy time through
+libvulkan.prx's new pw_gpu_busy_ns, the game's direct memory and the
+memory guard's largest free block), Controller (the input switch's three
+modes, xinput, mixed and keyboard, switched while the game runs with the
+switch's confirmation, when the profile has [input] switch; otherwise,
+and always for a DualSense or a DualShock 4, which Wine makes once at the
+start, a line saying to change it in the game's settings), Mouse on/off
+(a stick's pointer and a USB mouse's motion, wheel and presses kept from
+the game while off), an on-screen keyboard that types into the game key
+by key (Cross the key under the cursor, Square Backspace, Triangle Space,
+L1 Shift for the next letter, R1 Enter; Windows virtual keys through the
+sink, nothing typed is logged) and Close. The d-pad moves, Cross picks,
+Circle goes back.
+
+The menu is drawn inside the game by DXVK 2.6.2-prospero3's HUD item
+"menu" (the runtime ships prospero3 since 0.2.0-ps5steam.15): with menu
+on the title adds it to DXVK_HUD (fps,menu with show_fps, else menu;
+with show_fps off a [debug] env DXVK_HUD line whose items include menu,
+the launcher's extended counter, stands in for it, any other is
+refused, as with show_fps), the title
+keeps the menu's snapshot in the sink (pw_wine_set_menu, upstream's
+pw_title_menu ABI unchanged) and Wine patch 1082 (upstream 0973, #705)
+hands it to the HUD through ntdll's ProcessWineTitleMenu, counted per ask
+(pw_wine_menu_queries). The title opens the menu only while that count
+grows, so a game nothing draws it for (Direct3D 12, OpenGL through Zink,
+GDI) keeps the old behaviour: the short press opens nothing (logged as
+unavailable) and the hold closes the game.
+
+While the menu is open the game sees an idle pad: no buttons, centred
+sticks and released triggers, the DualSense idle too in dualsense mode;
+Options and Create are hidden from the game while both are down, and a
+button still held when the menu goes is hidden until it is let go, as
+upstream's pw_game_menu_tick (#708) does. Without menu = on nothing of
+this runs: the pad goes to the game as before.
+
+The words are the launcher's: text_<key> lines in [overlay] (UTF-8,
+1-95 bytes, src/pw_overlay_text.h names the 26 keys), folded to ASCII for
+the HUD's font (Polish and the other Latin letters lose their marks);
+the title's English fills the rest.
+
+The ntdll descriptor also lists the sink's controller 1-3 calls
+(pw_wine_set_pad_at, pw_wine_rumble_at, pw_wine_pad_at,
+pw_wine_set_rumble_at, pw_wine_pads_wanted): 0055 added them to the sink,
+but pw_prx_lookup and Wine's dlsym find only listed names, so the title
+and Wine 1073-1076 did not see them.
+
+Host tests: test_pw_overlay (the press and the hold, what the game sees,
+every entry, the keyboard, ASCII folding), test_pw_wine_sink (the menu
+snapshot and its readers), test_pw_game_profile ([overlay], DXVK_HUD),
+test_pw_wine_display (a mode picked in the menu).
+---
+ Makefile                                      |   3 +-
+ native/pw_overlay.c                           | 434 ++++++++++++++++++
+ native/pw_overlay.h                           | 104 +++++
+ native/pw_wine_display.c                      |   9 +
+ native/pw_wine_display.h                      |   4 +
+ native/wine64_main.c                          | 181 +++++++-
+ src/pw_game_profile.c                         |  68 ++-
+ src/pw_game_profile.h                         |  16 +-
+ src/pw_overlay_text.h                         |  39 ++
+ tests/test_build_wine_ps5.py                  |   4 +-
+ tests/test_pw_game_profile.c                  |  72 ++-
+ tests/test_pw_overlay.c                       | 313 +++++++++++++
+ tests/test_pw_wine_display.c                  |   8 +
+ tests/test_pw_wine_sink.c                     |  32 ++
+ tools/build_host_wine.sh                      |   2 +
+ tools/build_native.sh                         |   2 +-
+ tools/build_wine_ps5.sh                       |   7 +-
+ tools/link_radv_prx.sh                        |   1 +
+ ...title-s-in-game-menu-to-the-renderer.patch |  97 ++++
+ wine/ps5/menu/pw_title_menu.h                 |  32 ++
+ wine/ps5/pw_vulkan_radv.c                     |  15 +
+ wine/ps5/pw_wine_sink.c                       |  39 ++
+ wine/ps5/pw_wine_sink.h                       |  13 +
+ 23 files changed, 1468 insertions(+), 27 deletions(-)
+ create mode 100644 native/pw_overlay.c
+ create mode 100644 native/pw_overlay.h
+ create mode 100644 src/pw_overlay_text.h
+ create mode 100644 tests/test_pw_overlay.c
+ create mode 100644 wine/patches/1082-ntdll-ps5-hand-the-title-s-in-game-menu-to-the-renderer.patch
+ create mode 100644 wine/ps5/menu/pw_title_menu.h
+
+diff --git a/Makefile b/Makefile
+index 3fb779b..ad12fee 100644
+--- a/Makefile
++++ b/Makefile
+@@ -75,6 +75,7 @@ $(eval $(call test_rule,test_pw_hid,tests/test_pw_hid.c src/pw_hid.c,))
+ $(eval $(call test_rule,test_pw_spinner,tests/test_pw_spinner.c src/pw_spinner.c,))
+ $(eval $(call test_rule,test_pw_stall,tests/test_pw_stall.c native/pw_stall.c,))
+ $(eval $(call test_rule,test_pw_memory_guard,tests/test_pw_memory_guard.c src/pw_memory_guard.c,))
++$(eval $(call test_rule,test_pw_overlay,tests/test_pw_overlay.c native/pw_overlay.c,))
+ $(eval $(call test_rule,test_pw_session_state,tests/test_pw_session_state.c native/pw_session_state.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_game_ini,tests/test_pw_game_ini.c native/pw_game_ini.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_title_sandbox,tests/test_pw_title_sandbox.c native/pw_title_sandbox.c,))
+@@ -152,7 +153,7 @@ $(eval $(call test_rule,test_pw_key_shared,tests/test_pw_key_shared.c,))
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+-	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_wine_sink test_pw_dualsense \
++	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_wine_sink test_pw_dualsense \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+diff --git a/native/pw_overlay.c b/native/pw_overlay.c
+new file mode 100644
+index 0000000..c2ef140
+--- /dev/null
++++ b/native/pw_overlay.c
+@@ -0,0 +1,434 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (overlay): the in-game menu's state, the pad as the
++ * game sees it while the menu has it, and the snapshot DXVK's HUD draws
++ * (native/pw_overlay.h). No platform calls: tests/test_pw_overlay.c runs it. */
++#include "pw_overlay.h"
++#include <stdio.h>
++#include <string.h>
++
++/* --- UTF-8 to ASCII ------------------------------------------------------ */
++/* U+00C0..U+00FF and U+0100..U+017F, one letter each; '?' where two follow
++ * (fold_pair). */
++static const char latin1[] = "AAAAAA?CEEEEIIIIDNOOOOOxOUUUUY??aaaaaa?ceeeeiiiidnooooo/ouuuuy?y";
++static const char latin_a[] =
++    "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIi??JjKkkLlLlLlL"
++    "lLlNnNnNnnNnOoOoOo??RrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs";
++
++static const char *fold_pair(uint32_t cp)
++{
++    switch (cp) {
++    case 0xc6: return "AE"; case 0xde: return "TH"; case 0xdf: return "ss"; case 0xe6: return "ae";
++    case 0xfe: return "th"; case 0x132: return "IJ"; case 0x133: return "ij"; case 0x152: return "OE";
++    case 0x153: return "oe"; case 0x2026: return "...";
++    case 0xa0: return " "; case 0xab: case 0xbb: case 0x201c: case 0x201d: case 0x201e: case 0x2033: return "\"";
++    case 0x2018: case 0x2019: case 0x201a: case 0x2032: return "'";
++    case 0x2010: case 0x2011: case 0x2012: case 0x2013: case 0x2014: case 0x2212: return "-";
++    case 0xb7: case 0x2022: return "*";
++    default: return NULL;
++    }
++}
++
++/* One code point from s (at most n bytes): its length, 0 at the end; a
++ * broken sequence is one byte of U+FFFD. */
++static size_t utf8_next(const unsigned char *s, size_t n, uint32_t *cp)
++{
++    size_t len, i;
++    if (!n || !s[0]) return 0;
++    if (s[0] < 0x80) { *cp = s[0]; return 1; }
++    len = s[0] >= 0xf0 && s[0] < 0xf8 ? 4 : s[0] >= 0xe0 ? 3 : s[0] >= 0xc2 && s[0] < 0xe0 ? 2 : 0;
++    if (!len || len > n) { *cp = 0xfffd; return 1; }
++    *cp = s[0] & (0x7fu >> len);
++    for (i = 1; i < len; i++) {
++        if ((s[i] & 0xc0) != 0x80) { *cp = 0xfffd; return 1; }
++        *cp = (*cp << 6) | (s[i] & 0x3fu);
++    }
++    return len;
++}
++
++size_t pw_overlay_ascii(const char *utf8, char *out, size_t size)
++{
++    size_t used = 0, at = 0, n, step;
++    uint32_t cp;
++    if (!out || !size) return 0;
++    out[0] = 0;
++    if (!utf8) return 0;
++    n = strlen(utf8);
++    while ((step = utf8_next((const unsigned char *)utf8 + at, n - at, &cp)) != 0) {
++        char one[2] = { '?', 0 };
++        const char *piece = one;
++        at += step;
++        if (cp >= 0x20 && cp < 0x7f) one[0] = (char)cp;
++        else if (cp < 0x20 || cp == 0x7f) one[0] = ' ';
++        else if ((piece = fold_pair(cp)) != NULL) {}
++        else if (cp >= 0xc0 && cp <= 0xff) one[0] = latin1[cp - 0xc0], piece = one;
++        else if (cp >= 0x100 && cp <= 0x17f) one[0] = latin_a[cp - 0x100], piece = one;
++        else piece = one;
++        for (; *piece && used + 1 < size; piece++) out[used++] = *piece;
++        if (used + 1 >= size) break;
++    }
++    out[used] = 0;
++    return used;
++}
++
++/* --- the keyboard ---------------------------------------------------------- */
++static const char *const key_rows[PW_OVERLAY_KEY_ROWS - 1] = { "1234567890", "QWERTYUIOP", "ASDFGHJKL-", "ZXCVBNM,./" };
++enum { SPECIAL_SHIFT = 0, SPECIAL_SPACE, SPECIAL_BACKSPACE, SPECIAL_ENTER, SPECIALS };
++enum { VK_BACK = 0x08, VK_RETURN = 0x0d, VK_SHIFT = 0x10, VK_SPACE = 0x20 };
++
++static unsigned row_keys(unsigned row)
++{
++    return row < PW_OVERLAY_KEY_ROWS - 1 ? (unsigned)strlen(key_rows[row]) : SPECIALS;
++}
++
++static uint32_t char_vk(char c)
++{
++    switch (c) {
++    case '-': return 0xbd; case ',': return 0xbc; case '.': return 0xbe; case '/': return 0xbf;
++    default: return (uint32_t)(unsigned char)c;   /* digits and capitals are their own keys */
++    }
++}
++
++static void typed_add(PwOverlay *o, char c)
++{
++    size_t n = strlen(o->typed);
++    if (n + 1 >= sizeof(o->typed)) { memmove(o->typed, o->typed + 1, n); n--; }
++    o->typed[n] = c;
++    o->typed[n + 1] = 0;
++}
++
++/* The key at the cursor (or a shortcut's special): the KEY action's value. */
++static uint32_t keyboard_press(PwOverlay *o, int special)
++{
++    if (special < 0 && o->row < PW_OVERLAY_KEY_ROWS - 1) {
++        char c = key_rows[o->row][o->column];
++        uint32_t value = char_vk(c);
++        if (c >= 'A' && c <= 'Z') {
++            if (o->shift) value |= PW_OVERLAY_KEY_SHIFT;
++            else c = (char)(c - 'A' + 'a');
++            o->shift = 0;
++        }
++        typed_add(o, c);
++        return value;
++    }
++    if (special < 0) special = o->column;
++    switch (special) {
++    case SPECIAL_SHIFT: o->shift = !o->shift; return 0;
++    case SPECIAL_SPACE: typed_add(o, ' '); return VK_SPACE;
++    case SPECIAL_BACKSPACE: {
++        size_t n = strlen(o->typed);
++        if (n) o->typed[n - 1] = 0;
++        return VK_BACK;
++    }
++    default: o->typed[0] = 0; return VK_RETURN;
++    }
++}
++
++size_t pw_overlay_key_events(uint32_t value, uint16_t vk[4], uint8_t down[4])
++{
++    const uint16_t key = (uint16_t)(value & 0xffu);
++    size_t n = 0;
++    if (!vk || !down || !key) return 0;
++    if (value & PW_OVERLAY_KEY_SHIFT) vk[n] = VK_SHIFT, down[n++] = 1;
++    vk[n] = key, down[n++] = 1;
++    vk[n] = key, down[n++] = 0;
++    if (value & PW_OVERLAY_KEY_SHIFT) vk[n] = VK_SHIFT, down[n++] = 0;
++    return n;
++}
++
++/* --- state ------------------------------------------------------------------ */
++void pw_overlay_init(PwOverlay *o, uint32_t hold_ticks, int mode, unsigned switchable, int mouse)
++{
++    if (!o) return;
++    memset(o, 0, sizeof(*o));
++    o->hold_ticks = hold_ticks ? hold_ticks : 1;
++    o->mode = mode >= 0 && mode < PW_OVERLAY_MODES ? (uint8_t)mode : PW_OVERLAY_MODE_XINPUT;
++    o->switchable = (uint8_t)(switchable & 0x7u);
++    o->mouse = mouse != 0;
++    for (int i = 0; i < PW_OVERLAY_TEXTS; i++) pw_overlay_set_text(o, i, NULL);
++}
++
++int pw_overlay_set_text(PwOverlay *o, int id, const char *utf8)
++{
++    if (!o || id < 0 || id >= PW_OVERLAY_TEXTS) return -1;
++    if (!utf8 || !utf8[0] || !pw_overlay_ascii(utf8, o->text[id], sizeof(o->text[id])))
++        pw_overlay_ascii(pw_overlay_text_defaults[id], o->text[id], sizeof(o->text[id]));
++    return 0;
++}
++
++void pw_overlay_set_mode(PwOverlay *o, int mode)
++{
++    if (o && mode >= 0 && mode < PW_OVERLAY_MODES) o->mode = (uint8_t)mode;
++}
++
++void pw_overlay_set_stats(PwOverlay *o, const PwOverlayStats *stats)
++{
++    if (o && stats) o->stats = *stats;
++}
++
++/* The controller page's lines: the switchable modes, then Back. */
++static unsigned controller_lines(const PwOverlay *o, uint8_t modes[4])
++{
++    unsigned n = 0;
++    for (int m = PW_OVERLAY_MODE_XINPUT; m <= PW_OVERLAY_MODE_KEYBOARD; m++)
++        if (o->switchable & (1u << m)) modes[n++] = (uint8_t)m;
++    return n;
++}
++
++static void go_main(PwOverlay *o, int entry)
++{
++    o->page = PW_OVERLAY_PAGE_MAIN;
++    o->cursor = (uint8_t)entry;
++}
++
++static int step(int value, int delta, int count)
++{
++    return count <= 0 ? 0 : ((value + delta) % count + count) % count;
++}
++
++/* The open menu's answer to the buttons pressed this tick. */
++static void navigate(PwOverlay *o, uint32_t pressed, PwOverlayView *view)
++{
++    const int dy = (pressed & PW_OVERLAY_DOWN) ? 1 : (pressed & PW_OVERLAY_UP) ? -1 : 0;
++    const int dx = (pressed & PW_OVERLAY_RIGHT) ? 1 : (pressed & PW_OVERLAY_LEFT) ? -1 : 0;
++    switch (o->page) {
++    case PW_OVERLAY_PAGE_MAIN:
++        o->cursor = (uint8_t)step(o->cursor, dy, PW_OVERLAY_ENTRIES);
++        if (pressed & PW_OVERLAY_CIRCLE) { o->open = 0; view->action = PW_OVERLAY_ACTION_CLOSED; return; }
++        if (!(pressed & PW_OVERLAY_CROSS)) return;
++        switch (o->cursor) {
++        case PW_OVERLAY_ENTRY_EXIT: o->open = 0; o->exits++; view->action = PW_OVERLAY_ACTION_EXIT; return;
++        case PW_OVERLAY_ENTRY_STATS: o->page = PW_OVERLAY_PAGE_STATS; return;
++        case PW_OVERLAY_ENTRY_CONTROLLER: {
++            uint8_t modes[4];
++            unsigned n = controller_lines(o, modes);
++            o->page = PW_OVERLAY_PAGE_CONTROLLER;
++            o->cursor = (uint8_t)n;   /* Back, unless the current mode is listed */
++            for (unsigned i = 0; i < n; i++) if (modes[i] == o->mode) o->cursor = (uint8_t)i;
++            return;
++        }
++        case PW_OVERLAY_ENTRY_MOUSE:
++            o->mouse = !o->mouse;
++            o->mouse_changes++;
++            view->action = PW_OVERLAY_ACTION_MOUSE;
++            view->value = o->mouse;
++            return;
++        case PW_OVERLAY_ENTRY_KEYBOARD:
++            o->page = PW_OVERLAY_PAGE_KEYBOARD;
++            o->row = 1, o->column = 0, o->shift = 0;
++            return;
++        default: o->open = 0; view->action = PW_OVERLAY_ACTION_CLOSED; return;
++        }
++    case PW_OVERLAY_PAGE_STATS:
++        if (pressed & (PW_OVERLAY_CIRCLE | PW_OVERLAY_CROSS)) go_main(o, PW_OVERLAY_ENTRY_STATS);
++        return;
++    case PW_OVERLAY_PAGE_CONTROLLER: {
++        uint8_t modes[4];
++        unsigned n = controller_lines(o, modes);
++        o->cursor = (uint8_t)(n ? step(o->cursor, dy, (int)n + 1) : 0);
++        if (!n) o->cursor = 0;   /* the locked line is not a choice: Back only (shown below it) */
++        if (pressed & PW_OVERLAY_CIRCLE) { go_main(o, PW_OVERLAY_ENTRY_CONTROLLER); return; }
++        if (!(pressed & PW_OVERLAY_CROSS)) return;
++        if (o->cursor >= n) { go_main(o, PW_OVERLAY_ENTRY_CONTROLLER); return; }
++        if (modes[o->cursor] != o->mode) {
++            o->mode = modes[o->cursor];
++            o->modes++;
++            view->action = PW_OVERLAY_ACTION_MODE;
++            view->value = o->mode;
++        }
++        return;
++    }
++    default: {   /* the keyboard */
++        uint32_t value = 0;
++        int typed = 0;
++        if (pressed & PW_OVERLAY_CIRCLE) { go_main(o, PW_OVERLAY_ENTRY_KEYBOARD); return; }
++        if (dy) {
++            o->row = (uint8_t)step(o->row, dy, PW_OVERLAY_KEY_ROWS);
++            if (o->column >= row_keys(o->row)) o->column = (uint8_t)(row_keys(o->row) - 1);
++        }
++        if (dx) o->column = (uint8_t)step(o->column, dx, (int)row_keys(o->row));
++        if (pressed & PW_OVERLAY_CROSS) value = keyboard_press(o, -1), typed = 1;
++        else if (pressed & PW_OVERLAY_SQUARE) value = keyboard_press(o, SPECIAL_BACKSPACE), typed = 1;
++        else if (pressed & PW_OVERLAY_TRIANGLE) value = keyboard_press(o, SPECIAL_SPACE), typed = 1;
++        else if (pressed & PW_OVERLAY_R1) value = keyboard_press(o, SPECIAL_ENTER), typed = 1;
++        else if (pressed & PW_OVERLAY_L1) (void)keyboard_press(o, SPECIAL_SHIFT);
++        if (typed && value) {
++            o->keys++;
++            view->action = PW_OVERLAY_ACTION_KEY;
++            view->value = value;
++        }
++        return;
++    }
++    }
++}
++
++int pw_overlay_tick(PwOverlay *o, uint32_t held, uint32_t pressed, uint32_t released, int drawable,
++                    PwOverlayView *view)
++{
++    PwOverlayView local;
++    const int combo = (held & PW_OVERLAY_COMBO) == PW_OVERLAY_COMBO;
++    int toggled = 0;
++    uint32_t visible, taps;
++    if (!view) view = &local;
++    memset(view, 0, sizeof(*view));
++    if (!o) {
++        view->held = held, view->pressed = pressed, view->released = released;
++        return 0;
++    }
++    if (combo) {
++        o->combo_down = 1;
++        if (o->combo_ticks < UINT32_MAX) o->combo_ticks++;
++        if (o->combo_ticks >= o->hold_ticks && !o->combo_spent) {
++            /* held: the title closes the game; the menu goes */
++            o->combo_spent = 1;
++            if (o->open) {
++                o->open = 0;
++                view->action = PW_OVERLAY_ACTION_CLOSED;
++                view->value = 1;
++            }
++        }
++    } else if (o->combo_down) {
++        if (!o->combo_spent) {
++            toggled = 1;
++            if (o->open) o->open = 0, view->action = PW_OVERLAY_ACTION_CLOSED;
++            else if (drawable) {
++                o->open = 1, o->opens++;
++                go_main(o, PW_OVERLAY_ENTRY_EXIT);
++                view->action = PW_OVERLAY_ACTION_OPENED;
++            } else o->unavailable++, view->action = PW_OVERLAY_ACTION_UNAVAILABLE;
++        }
++        o->combo_down = o->combo_spent = 0;
++        o->combo_ticks = 0;
++    }
++    if (o->open && !toggled && !combo) navigate(o, pressed & ~PW_OVERLAY_COMBO, view);
++    /* What the game sees: hidden while the menu is open, the combination
++     * while both are down, and whatever was hidden until it is let go. */
++    o->withheld &= held;
++    if (combo) o->withheld |= held & PW_OVERLAY_COMBO;
++    if (o->open || toggled || view->action) o->withheld |= held;
++    visible = held & ~o->withheld;
++    /* a press and its release within one read, of a button not hidden */
++    taps = pressed & released & ~held & ~o->withheld & ~o->game_held;
++    if (o->open || combo) taps = 0;
++    view->held = visible;
++    view->pressed = (visible & ~o->game_held) | taps;
++    view->released = (o->game_held & ~visible) | taps;
++    view->neutral = o->open;
++    o->game_held = visible;
++    return o->open;
++}
++
++/* --- the snapshot ------------------------------------------------------------ */
++static void line(struct pw_title_menu *m, const char *text)
++{
++    if (m->lines >= PW_TITLE_MENU_LINES) return;
++    snprintf(m->line[m->lines++], PW_TITLE_MENU_COLUMNS, "%s", text);
++}
++
++static void pair(struct pw_title_menu *m, const char *label, const char *value, int width)
++{
++    char text[PW_TITLE_MENU_COLUMNS * 2];
++    snprintf(text, sizeof(text), "%-*s %s", width, label, value);
++    line(m, text);
++}
++
++static const char *mode_text(const PwOverlay *o, int mode)
++{
++    static const int ids[PW_OVERLAY_MODES] = { PW_OVERLAY_TEXT_MODE_XINPUT, PW_OVERLAY_TEXT_MODE_MIXED,
++        PW_OVERLAY_TEXT_MODE_KEYBOARD, PW_OVERLAY_TEXT_MODE_DUALSENSE, PW_OVERLAY_TEXT_MODE_PLAYSTATION };
++    return o->text[ids[mode < PW_OVERLAY_MODES ? mode : 0]];
++}
++
++static void number(char *out, size_t size, uint32_t value, const char *unit)
++{
++    if (value == PW_OVERLAY_UNKNOWN) snprintf(out, size, "-");
++    else snprintf(out, size, "%u%s%s", (unsigned)value, unit[0] ? " " : "", unit);
++}
++
++void pw_overlay_snapshot(const PwOverlay *o, struct pw_title_menu *m)
++{
++    char text[PW_TITLE_MENU_COLUMNS * 2], value[24];
++    if (!m) return;
++    memset(m, 0, sizeof(*m));
++    m->version = PW_TITLE_MENU_VERSION;
++    if (!o || !o->open) return;
++    m->open = 1;
++    switch (o->page) {
++    case PW_OVERLAY_PAGE_MAIN: {
++        snprintf(m->title, sizeof(m->title), "%s", o->text[PW_OVERLAY_TEXT_TITLE]);
++        line(m, o->text[PW_OVERLAY_TEXT_EXIT]);
++        line(m, o->text[PW_OVERLAY_TEXT_STATISTICS]);
++        snprintf(text, sizeof(text), "%s: %s", o->text[PW_OVERLAY_TEXT_CONTROLLER], mode_text(o, o->mode));
++        line(m, text);
++        snprintf(text, sizeof(text), "%s: %s", o->text[PW_OVERLAY_TEXT_MOUSE],
++                 o->text[o->mouse ? PW_OVERLAY_TEXT_ON : PW_OVERLAY_TEXT_OFF]);
++        line(m, text);
++        line(m, o->text[PW_OVERLAY_TEXT_KEYBOARD]);
++        line(m, o->text[PW_OVERLAY_TEXT_CLOSE]);
++        m->selected = o->cursor;
++        return;
++    }
++    case PW_OVERLAY_PAGE_STATS: {
++        const PwOverlayStats *s = &o->stats;
++        snprintf(m->title, sizeof(m->title), "%s", o->text[PW_OVERLAY_TEXT_STATISTICS]);
++        if (s->fps_x10 == PW_OVERLAY_UNKNOWN) snprintf(value, sizeof(value), "-");
++        else snprintf(value, sizeof(value), "%u.%u", (unsigned)(s->fps_x10 / 10), (unsigned)(s->fps_x10 % 10));
++        pair(m, o->text[PW_OVERLAY_TEXT_FPS], value, 18);
++        if (s->frame_us == PW_OVERLAY_UNKNOWN) snprintf(value, sizeof(value), "-");
++        else snprintf(value, sizeof(value), "%u.%u ms", (unsigned)(s->frame_us / 1000), (unsigned)(s->frame_us % 1000 / 100));
++        pair(m, o->text[PW_OVERLAY_TEXT_FRAME_TIME], value, 18);
++        number(value, sizeof(value), s->gpu_percent, "%");
++        pair(m, o->text[PW_OVERLAY_TEXT_GPU], value, 18);
++        number(value, sizeof(value), s->memory_mib, "MiB");
++        pair(m, o->text[PW_OVERLAY_TEXT_MEMORY], value, 18);
++        number(value, sizeof(value), s->free_mib, "MiB");
++        pair(m, o->text[PW_OVERLAY_TEXT_FREE], value, 18);
++        line(m, "");
++        line(m, o->text[PW_OVERLAY_TEXT_BACK]);
++        m->selected = (int32_t)m->lines - 1;
++        return;
++    }
++    case PW_OVERLAY_PAGE_CONTROLLER: {
++        uint8_t modes[4];
++        unsigned n = controller_lines(o, modes);
++        snprintf(m->title, sizeof(m->title), "%s: %s", o->text[PW_OVERLAY_TEXT_CONTROLLER], mode_text(o, o->mode));
++        for (unsigned i = 0; i < n; i++) {
++            snprintf(text, sizeof(text), "%s %s", modes[i] == o->mode ? "*" : " ", mode_text(o, modes[i]));
++            line(m, text);
++        }
++        if (!n) line(m, o->text[PW_OVERLAY_TEXT_MODE_LOCKED]);
++        line(m, o->text[PW_OVERLAY_TEXT_BACK]);
++        m->selected = n ? o->cursor : 1;
++        return;
++    }
++    default: {
++        snprintf(m->title, sizeof(m->title), "%s", o->text[PW_OVERLAY_TEXT_KEYBOARD]);
++        snprintf(text, sizeof(text), "> %s_", o->typed);
++        line(m, text);
++        for (unsigned r = 0; r < PW_OVERLAY_KEY_ROWS; r++) {
++            size_t used = 0;
++            text[0] = 0;
++            for (unsigned k = 0; k < row_keys(r); k++) {
++                char key[PW_TITLE_MENU_COLUMNS];
++                const int at = r == o->row && k == o->column;
++                if (r < PW_OVERLAY_KEY_ROWS - 1) {
++                    char c = key_rows[r][k];
++                    if (c >= 'A' && c <= 'Z' && !o->shift) c = (char)(c - 'A' + 'a');
++                    snprintf(key, sizeof(key), "%c", c);
++                } else {
++                    static const int ids[SPECIALS] = { PW_OVERLAY_TEXT_KEY_SHIFT, PW_OVERLAY_TEXT_KEY_SPACE,
++                                                       PW_OVERLAY_TEXT_KEY_BACKSPACE, PW_OVERLAY_TEXT_KEY_ENTER };
++                    snprintf(key, sizeof(key), "%s%s", k == SPECIAL_SHIFT && o->shift ? "^" : "", o->text[ids[k]]);
++                }
++                used += (size_t)snprintf(text + used, used < sizeof(text) ? sizeof(text) - used : 0, "%s%s%s%s",
++                                         k ? " " : "", at ? "[" : "", key, at ? "]" : "");
++                if (used >= sizeof(text)) { used = sizeof(text) - 1; break; }
++            }
++            line(m, text);
++        }
++        line(m, "");
++        line(m, o->text[PW_OVERLAY_TEXT_KEYBOARD_HINT]);
++        m->selected = 1 + o->row;
++        return;
++    }
++    }
++}
+diff --git a/native/pw_overlay.h b/native/pw_overlay.h
+new file mode 100644
+index 0000000..f5c94d6
+--- /dev/null
++++ b/native/pw_overlay.h
+@@ -0,0 +1,104 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_OVERLAY_H
++#define PW_OVERLAY_H
++#include <stddef.h>
++#include <stdint.h>
++#include "../src/pw_overlay_text.h"
++#include "../wine/ps5/menu/pw_title_menu.h"
++
++/* PS5 PC Game Launcher (overlay, 0.2.0-ps5steam.19): the in-game menu a
++ * profile turns on with [overlay] menu = on. Options + Create pressed
++ * together and let go within hold_ticks (a second) opens it over the game
++ * and closes it again; held for hold_ticks they still close the game, as
++ * without the menu (the title's own count, which this module leaves alone).
++ * The menu opens only while a renderer draws it (drawable: DXVK's HUD asks
++ * for the snapshot, Wine patch 1082); otherwise the short press does
++ * nothing but say so (PW_OVERLAY_ACTION_UNAVAILABLE) and the hold is the
++ * way out, as before.
++ *
++ * While it is open the game sees nothing held and centred sticks; buttons
++ * still down when it closes stay hidden from the game until they are let
++ * go (upstream prospero-win's pw_game_menu_tick, #708, does the same), and
++ * so do Options and Create while both are down. Nothing hidden, the game
++ * sees the pad as it is.
++ *
++ * Main page: Exit game, Statistics, Controller: <mode>, Mouse: <on/off>,
++ * On-screen keyboard, Close. The d-pad moves, Cross picks, Circle goes
++ * back (closes on the main page). Statistics shows the numbers the title
++ * gives (pw_overlay_set_stats). Controller lists the modes the title can
++ * switch to while the game runs (switchable: bits 1 << PW_OVERLAY_MODE_*
++ * of xinput, mixed, keyboard; none: the mode-locked line). The keyboard
++ * types into the game key by key: Cross the key under the cursor, Square
++ * Backspace, Triangle Space, L1 Shift (for the next letter), R1 Enter.
++ * The text is the title's (pw_overlay_set_text), folded to ASCII. */
++enum {
++    PW_OVERLAY_CREATE = 0x1u, PW_OVERLAY_OPTIONS = 0x8u, PW_OVERLAY_COMBO = 0x9u,
++    PW_OVERLAY_UP = 0x10u, PW_OVERLAY_RIGHT = 0x20u, PW_OVERLAY_DOWN = 0x40u, PW_OVERLAY_LEFT = 0x80u,
++    PW_OVERLAY_L1 = 0x400u, PW_OVERLAY_R1 = 0x800u, PW_OVERLAY_TRIANGLE = 0x1000u, PW_OVERLAY_CIRCLE = 0x2000u,
++    PW_OVERLAY_CROSS = 0x4000u, PW_OVERLAY_SQUARE = 0x8000u,
++};
++enum { PW_OVERLAY_PAGE_MAIN = 0, PW_OVERLAY_PAGE_STATS, PW_OVERLAY_PAGE_CONTROLLER, PW_OVERLAY_PAGE_KEYBOARD };
++enum { PW_OVERLAY_ENTRY_EXIT = 0, PW_OVERLAY_ENTRY_STATS, PW_OVERLAY_ENTRY_CONTROLLER, PW_OVERLAY_ENTRY_MOUSE,
++       PW_OVERLAY_ENTRY_KEYBOARD, PW_OVERLAY_ENTRY_CLOSE, PW_OVERLAY_ENTRIES };
++/* The same numbers as native/pw_wine_display.h's PW_INPUT_SWITCH_* for the first three. */
++enum { PW_OVERLAY_MODE_XINPUT = 0, PW_OVERLAY_MODE_MIXED, PW_OVERLAY_MODE_KEYBOARD, PW_OVERLAY_MODE_DUALSENSE,
++       PW_OVERLAY_MODE_PLAYSTATION, PW_OVERLAY_MODES };
++/* What this tick asks of the title. KEY: value is a Windows virtual key,
++ * | PW_OVERLAY_KEY_SHIFT for a capital letter (pw_overlay_key_events);
++ * MODE: value is the PW_OVERLAY_MODE_* picked; MOUSE: value 1 on, 0 off;
++ * CLOSED: value 1 when the hold closed it (the title closes the game). */
++enum { PW_OVERLAY_ACTION_NONE = 0, PW_OVERLAY_ACTION_OPENED, PW_OVERLAY_ACTION_CLOSED, PW_OVERLAY_ACTION_UNAVAILABLE,
++       PW_OVERLAY_ACTION_EXIT, PW_OVERLAY_ACTION_MODE, PW_OVERLAY_ACTION_MOUSE, PW_OVERLAY_ACTION_KEY };
++enum { PW_OVERLAY_KEY_SHIFT = 0x100u, PW_OVERLAY_KEY_ROWS = 5, PW_OVERLAY_TYPED = 32 };
++#define PW_OVERLAY_UNKNOWN UINT32_MAX
++
++/* The numbers on the statistics page; PW_OVERLAY_UNKNOWN shows "-". */
++typedef struct PwOverlayStats {
++    uint32_t fps_x10;           /* frames a second, times ten */
++    uint32_t frame_us;          /* the mean time between frames */
++    uint32_t gpu_percent;       /* of the last second, the GPU's time on the game's work */
++    uint32_t memory_mib, free_mib;
++} PwOverlayStats;
++
++typedef struct PwOverlay {
++    char text[PW_OVERLAY_TEXTS][PW_TITLE_MENU_COLUMNS];
++    uint32_t hold_ticks, combo_ticks;
++    uint8_t combo_down, combo_spent;
++    uint8_t open, page, cursor, row, column, shift;
++    uint8_t mouse, mode, switchable;
++    uint32_t withheld, game_held;
++    char typed[PW_OVERLAY_TYPED];   /* the end of what the keyboard typed, ASCII, shown */
++    PwOverlayStats stats;
++    uint32_t opens, unavailable, keys, exits, modes, mouse_changes;   /* counts, for the session log */
++} PwOverlay;
++
++typedef struct PwOverlayView {
++    uint32_t held, pressed, released;   /* the buttons as the game sees them this tick */
++    int neutral;                        /* 1: sticks centred and triggers released */
++    int action;                         /* PW_OVERLAY_ACTION_*, this tick only */
++    uint32_t value;
++} PwOverlayView;
++
++/* mode: the mode the game runs in (PW_OVERLAY_MODE_*); mouse: 1 when the
++ * pointer (a stick's, a USB mouse's) reaches the game. English words. */
++void pw_overlay_init(PwOverlay *overlay, uint32_t hold_ticks, int mode, unsigned switchable, int mouse);
++/* A word from the profile (UTF-8), folded to ASCII; NULL or "" keeps the
++ * English. 0, or -1 for an unknown id. */
++int pw_overlay_set_text(PwOverlay *overlay, int id, const char *utf8);
++/* The mode switched another way (Create + Triangle). */
++void pw_overlay_set_mode(PwOverlay *overlay, int mode);
++void pw_overlay_set_stats(PwOverlay *overlay, const PwOverlayStats *stats);
++/* One pad read: the held buttons and the edges since the last read. */
++int pw_overlay_tick(PwOverlay *overlay, uint32_t held, uint32_t pressed, uint32_t released, int drawable,
++                    PwOverlayView *view);
++/* The menu as DXVK's HUD draws it; closed when the menu is. */
++void pw_overlay_snapshot(const PwOverlay *overlay, struct pw_title_menu *menu);
++/* A KEY action's key presses: (virtual key, down) pairs in order, Shift
++ * around a capital letter. The count, 0 for no key. */
++size_t pw_overlay_key_events(uint32_t value, uint16_t vk[4], uint8_t down[4]);
++/* UTF-8 folded to printable ASCII (Polish, German, French and the other
++ * Latin letters lose their marks, typographic quotes and dashes become
++ * plain ones, anything else '?'), cut to size - 1 bytes. Its length. */
++size_t pw_overlay_ascii(const char *utf8, char *out, size_t size);
++
++#endif
+diff --git a/native/pw_wine_display.c b/native/pw_wine_display.c
+index 1c5bcf4..e394672 100644
+--- a/native/pw_wine_display.c
++++ b/native/pw_wine_display.c
+@@ -357,6 +357,15 @@ int pw_input_switch_tick(PwInputSwitch *s, uint32_t held, uint32_t pressed, uint
+     return switched;
+ }
+ 
++int pw_input_switch_select(PwInputSwitch *s, int mode)
++{
++    if (!s || mode < 0 || mode >= PW_INPUT_SWITCH_MODES || mode == s->mode) return 0;
++    s->mode = (uint8_t)mode;
++    s->count++;
++    s->since = 1;
++    return 1;
++}
++
+ void pw_input_switch_feedback(const PwInputSwitch *s, int *light, uint8_t *motor)
+ {
+     int on = 0;
+diff --git a/native/pw_wine_display.h b/native/pw_wine_display.h
+index e4938db..61064e9 100644
+--- a/native/pw_wine_display.h
++++ b/native/pw_wine_display.h
+@@ -167,6 +167,10 @@ typedef struct PwInputSwitchView { uint32_t held, pressed, released; } PwInputSw
+ void pw_input_switch_init(PwInputSwitch *s, int mode, uint32_t hold_ticks);
+ /* One pad read: the game's view of the buttons in view; 1 when it switched. */
+ int pw_input_switch_tick(PwInputSwitch *s, uint32_t held, uint32_t pressed, uint32_t released, PwInputSwitchView *view);
++/* PS5 PC Game Launcher (overlay): the mode picked in the in-game menu
++ * (native/pw_overlay.h), with the same confirmation as a switch by the
++ * combination. 1 when it changed, 0 for the same mode or one out of range. */
++int pw_input_switch_select(PwInputSwitch *s, int mode);
+ /* The confirmation now: whether the light bar shows the mode's colour, and
+  * the motors' level (0 between pulses and after them). */
+ void pw_input_switch_feedback(const PwInputSwitch *s, int *light, uint8_t *motor);
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 31cb87e..9f3092f 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -46,6 +46,7 @@
+ #include "pw_stall.h"
+ #include "pw_session_state.h"
+ #include "../src/pw_memory_guard.h"
++#include "pw_overlay.h"
+ #include "pw_game_ini.h"
+ #include "../src/pw_tsc_calibrate.h"
+ #include "pw_wine_display.h"
+@@ -522,6 +523,8 @@ typedef struct VulkanFrames {
+     int (*show_tiled)(const void *, uint64_t, uint32_t, uint32_t);
+     /* PS5 PC Game Launcher: RADV's flips, queued presents and fence wait (pw_videoout_stats), NULL without them. */
+     void (*stats)(int64_t *, uint32_t *, uint64_t *);
++    /* PS5 PC Game Launcher (overlay): RADV 0002's GPU time on the game's work (pw_gpu_busy_ns), NULL without it. */
++    int (*gpu_busy)(uint64_t *);
+     uint32_t *tiled;
+     uint64_t shown, busy, failed;
+ } VulkanFrames;
+@@ -537,14 +540,15 @@ static void vulkan_frames_resolve(VulkanFrames *vf, const PwPrxDescriptor *ntdll
+         vf->show_tiled = (int (*)(const void *, uint64_t, uint32_t, uint32_t))
+             (uintptr_t)wine_dlsym(NULL, "pw_videoout_show_tiled");
+         vf->stats = (void (*)(int64_t *, uint32_t *, uint64_t *))(uintptr_t)wine_dlsym(NULL, "pw_videoout_stats");
++        vf->gpu_busy = (int (*)(uint64_t *))(uintptr_t)wine_dlsym(NULL, "pw_gpu_busy_ns");
+     }
+     if (vf->idle && vf->show_tiled) {
+         void *tiled = mmap(NULL, PW_VIDEOOUT_PS5_FRAME_BYTES, PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANON, -1, 0);
+         vf->tiled = tiled == MAP_FAILED ? NULL : tiled;
+     }
+-    PS5LOG_LOG("PW_WINE64 vulkan frames idle=%d show=%d buffer=%d stats=%d", vf->idle != NULL,
+-               vf->show_tiled != NULL, vf->tiled != NULL, vf->stats != NULL);
++    PS5LOG_LOG("PW_WINE64 vulkan frames idle=%d show=%d buffer=%d stats=%d gpu_busy=%d", vf->idle != NULL,
++               vf->show_tiled != NULL, vf->tiled != NULL, vf->stats != NULL, vf->gpu_busy != NULL);
+ }
+ 
+ /*
+@@ -924,6 +928,17 @@ static PwInputSwitch input_switch;
+ static PwGameInput switch_input;
+ static int switch_on;
+ 
++/* PS5 PC Game Launcher (overlay, 0.2.0-ps5steam.19): the in-game menu of [overlay] menu = on
++ * (native/pw_overlay.h). Options + Create let go within a second opens it while DXVK's HUD draws it (its
++ * item "menu" asks ntdll for the snapshot once a frame, Wine patch 1082, and the sink counts the
++ * asking); held for a second they close the game as before. mouse_on: the menu's Mouse entry, which
++ * keeps a stick's pointer and a USB mouse from the game while off. */
++enum { PW_WINE64_OVERLAY_DRAWN_MS = 2000, PW_WINE64_OVERLAY_STATS_MS = 500, PW_WINE64_OVERLAY_LOGGED = 20 };
++static PwOverlay overlay;
++static int overlay_on, overlay_exit, mouse_on = 1;
++static void (*set_menu)(const struct pw_title_menu *);
++static uint32_t (*menu_queries)(void);
++
+ #ifndef PW_PC5
+ static void dualsense_feedback_off(PwPadPs5 *pad);
+ #endif
+@@ -976,6 +991,25 @@ static void capture_off_start(void)
+ }
+ #define PW_WINE64_WHEEL_DELTA 120
+ 
++/* overlay: the menu's words (the profile's, the title's English for the rest), the mode the game runs in, and
++ * which modes it may switch to while it runs: the input switch's three when [input] switch is on; none
++ * otherwise (a DualSense or DualShock 4 is made once, at the start: no hotplug in the title's Wine). */
++static void overlay_start(const PwGameProfile *game, const PwGameInput *input)
++{
++    int mode = switch_on ? input_switch.mode :
++               input->mode == PW_GAME_INPUT_DUALSENSE ? PW_OVERLAY_MODE_DUALSENSE :
++               input->mode == PW_GAME_INPUT_PLAYSTATION ? PW_OVERLAY_MODE_PLAYSTATION :
++               input->mode == PW_GAME_INPUT_KEYBOARD ? PW_OVERLAY_MODE_KEYBOARD :
++               pw_game_input_binds(input) ? PW_OVERLAY_MODE_MIXED : PW_OVERLAY_MODE_XINPUT;
++    unsigned texts = 0;
++    pw_overlay_init(&overlay, PW_WINE64_TICKS_PER_S, mode, switch_on ? 0x7u : 0u, 1);
++    for (int i = 0; i < PW_OVERLAY_TEXTS; i++)
++        if (game->overlay.text[i][0]) { pw_overlay_set_text(&overlay, i, game->overlay.text[i]); texts++; }
++    overlay_on = 1;
++    PS5LOG_LOG("PW_WINE64 overlay menu=options+create sink=%d readers=%d mode=%d switchable=%d texts=%u",
++               set_menu != NULL, menu_queries != NULL, mode, switch_on, texts);
++}
++
+ /* The game's end, whichever way it ended: once. The controller as the
+  * console had it (the game's or the profile's light bar and triggers). */
+ static void session_end(void)
+@@ -990,6 +1024,12 @@ static void session_end(void)
+ #endif
+     }
+     if (switch_on) PS5LOG_LOG("PW_WINE64 input switch count=%u", (unsigned)input_switch.count);
++    if (overlay_on) {   /* counts only: nothing typed is logged */
++        if (set_menu) set_menu(NULL);
++        PS5LOG_LOG("PW_WINE64 overlay summary opens=%u unavailable=%u exits=%u modes=%u mouse_changes=%u keys=%u "
++                   "readers=%u", overlay.opens, overlay.unavailable, overlay.exits, overlay.modes,
++                   overlay.mouse_changes, overlay.keys, menu_queries ? (unsigned)menu_queries() : 0u);
++    }
+     if (players_limit) {   /* players4: counts only, no user ids */
+         unsigned open = 0;
+         for (int i = 0; i < PW_PAD_PLAYERS; i++)
+@@ -1044,6 +1084,8 @@ static uint64_t guard_started_ns, guard_frames, guard_samples;
+ static volatile int guard_close_pending;
+ static int (*guard_resident)(int, uint64_t *, uint64_t *);
+ static int (*guard_direct)(int64_t, int64_t, size_t, int64_t *, size_t *);
++/* overlay: the newest sample, for the menu's statistics */
++static PwGuardSample guard_last = { 0, PW_GUARD_UNKNOWN, PW_GUARD_UNKNOWN, PW_GUARD_UNKNOWN, 0 };
+ 
+ /* libkernel's own symbol, which a title can't import where the firmware lacks it: looked up in the module
+  * the title runs with (handle 0x2001, as Playden's prospero-win does for its notifications). */
+@@ -1138,6 +1180,7 @@ static void guard_tick(uint64_t now, uint64_t frames)
+     sample.flexible_free_mib = sceKernelAvailableFlexibleMemorySize(&flexible) == 0 ? (uint32_t)(flexible >> 20) :
+                                PW_GUARD_UNKNOWN;
+     sample.frames = frames;
++    guard_last = sample;
+     if (guard_samples % 30 == 1)
+         PS5LOG_LOG("PW_WINE64 guard sample resident_mib=%d direct_free_mib=%d flexible_free_mib=%d frames=%llu "
+                    "frame_gap_ms=%llu", sample.resident_mib == PW_GUARD_UNKNOWN ? -1 : (int)sample.resident_mib,
+@@ -1941,6 +1984,14 @@ int main(int argc, char **argv)
+             pads_wanted = (uint32_t (*)(void))(uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_pads_wanted");
+             if (!rumble_at) set_pad_at = NULL;
+         }
++        /* overlay: the menu's snapshot for DXVK's HUD (Wine 1082) and how often a renderer asks for it. */
++        if (game && game->overlay.menu && post_input) {
++            set_menu = (void (*)(const struct pw_title_menu *))(uintptr_t)pw_prx_lookup(start.descriptor,
++                                                                                     "pw_wine_set_menu");
++            menu_queries = (uint32_t (*)(void))(uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_menu_queries");
++            if (!menu_queries) set_menu = NULL;
++            overlay_start(game, &game_input);
++        }
+         video_status = pw_videoout_ps5_open(&video);
+         /* PS5 PC Game Launcher (refresh_120, from PC5's 0096): [display] refresh = 120 asks RADV for VideoOut's
+          * 119.88 Hz output (RADV 0004/0008: PW_PC5_HIGH_REFRESH=1; 0010 keeps it under VRR) and, where the TV
+@@ -2145,7 +2196,7 @@ int main(int argc, char **argv)
+                 hid_status = pw_hid_ps5_retry(&hid);
+             pw_hid_ps5_poll(&hid, &poll);
+             /* Wine keeps the pointer's position; the title sends motion. */
+-            if (poll.dx || poll.dy) {
++            if ((poll.dx || poll.dy) && mouse_on) {
+                 input = (PwWineInput){ PW_WINE_INPUT_MOUSE_MOVE, 0, poll.dx, poll.dy, 0 };
+                 if (post_input(&input) == 0) posted++;
+                 else refused++;
+@@ -2154,7 +2205,7 @@ int main(int argc, char **argv)
+              * (PS5 PC Game Launcher; PW_MOUSE_WHEEL_INVERT=1 turns both). */
+             for (uint32_t axis = 0; axis < 2; axis++) {
+                 int32_t notches = axis ? poll.tilt : poll.wheel;
+-                if (!notches) continue;
++                if (!notches || !mouse_on) continue;   /* overlay: the menu's Mouse off */
+                 if (notches > 64) notches = 64;
+                 if (notches < -64) notches = -64;
+                 if (mouse_wheel_invert) notches = -notches;
+@@ -2163,6 +2214,8 @@ int main(int argc, char **argv)
+                 else refused++;
+             }
+             for (size_t i = 0; i < poll.count; i++) {
++                /* overlay: with the mouse off its presses stay out; a release still goes, so none sticks */
++                if (!mouse_on && poll.events[i].kind != PW_HID_EVENT_KEY && poll.events[i].down) continue;
+                 input = (PwWineInput){ poll.events[i].kind == PW_HID_EVENT_KEY ? PW_WINE_INPUT_KEY :
+                                        PW_WINE_INPUT_MOUSE_BUTTON, poll.events[i].code, 0, 0,
+                                        poll.events[i].down };
+@@ -2225,14 +2278,112 @@ int main(int argc, char **argv)
+         const PwPadPs5 *seen = &pad;
+         const PwGameInput *keys = &game_input;
+         int keys_on = 1, pad_idle = 0;
++        /* PS5 PC Game Launcher (overlay): the menu sees the pad first; the game (and the input switch below)
++         * then sees it through the menu: idle while it is open, Options + Create never. */
++        static PwPadPs5 overlay_pad;
++        int overlay_mode = -1;
++        if (overlay_on && pad_read) {
++            static uint32_t queries_seen;
++            static uint64_t drawn_at, stats_at, stats_count, stats_busy;
++            static unsigned overlay_lines;
++            PwOverlayView ov;
++            const uint32_t queries = menu_queries ? menu_queries() : 0;
++            if (queries != queries_seen) queries_seen = queries, drawn_at = now;
++            const int drawable = set_menu && drawn_at && now - drawn_at < PW_WINE64_OVERLAY_DRAWN_MS * 1000000ull &&
++                                 !close_requested;
++            /* the statistics, every half second while the menu is on: frames from RADV's flips (a GDI game's
++             * from the frames it put), the GPU's time from RADV 0002, memory from the guard's newest sample */
++            if (now - stats_at >= PW_WINE64_OVERLAY_STATS_MS * 1000000ull) {
++                PwOverlayStats st = { PW_OVERLAY_UNKNOWN, PW_OVERLAY_UNKNOWN, PW_OVERLAY_UNKNOWN,
++                                      PW_OVERLAY_UNKNOWN, PW_OVERLAY_UNKNOWN };
++                int64_t flips = -1; uint32_t queued = 0; uint64_t waiting = 0, busy = 0, count;
++                const int vk = __atomic_load_n(&display_closed, __ATOMIC_ACQUIRE) && vulkan_frames.resolved &&
++                               vulkan_frames.stats;
++                const int busy_ok = vk && vulkan_frames.gpu_busy && vulkan_frames.gpu_busy(&busy);
++                if (vk) vulkan_frames.stats(&flips, &queued, &waiting);
++                count = vk ? (uint64_t)(flips < 0 ? 0 : flips) : __atomic_load_n(&frames.sequence, __ATOMIC_RELAXED);
++                if (stats_at) {
++                    const uint64_t elapsed = now - stats_at, made = count >= stats_count ? count - stats_count : 0;
++                    st.fps_x10 = (uint32_t)(made * 10000000000ull / elapsed);
++                    st.frame_us = made ? (uint32_t)(elapsed / 1000u / made) : PW_OVERLAY_UNKNOWN;
++                    if (busy_ok && stats_busy && busy >= stats_busy) {
++                        uint64_t percent = (busy - stats_busy) * 100u / elapsed;
++                        st.gpu_percent = (uint32_t)(percent > 100 ? 100 : percent);
++                    }
++                }
++                {
++                    uint64_t m[8] = { 0 };
++                    if (start.memory_stats) start.memory_stats(m, 8);
++                    st.memory_mib = m[0] ? (uint32_t)(m[0] >> 20) : guard_last.resident_mib;
++                    st.free_mib = guard_last.direct_free_mib;
++                }
++                pw_overlay_set_stats(&overlay, &st);
++                stats_at = now, stats_count = count, stats_busy = busy_ok ? busy : 0;
++            }
++            pw_overlay_tick(&overlay, pad.core.previous_buttons, pad.core.pressed_edges, pad.core.released_edges,
++                            drawable, &ov);
++            overlay_pad = pad;
++            overlay_pad.core.previous_buttons = ov.held;
++            overlay_pad.core.pressed_edges = ov.pressed;
++            overlay_pad.core.released_edges = ov.released;
++            if (ov.neutral) {
++                overlay_pad.left_stick = overlay_pad.right_stick = (PwPadPs5Stick){ 0x80, 0x80 };
++                overlay_pad.l2 = overlay_pad.r2 = 0;
++            }
++            seen = &overlay_pad;
++            switch (ov.action) {
++            case PW_OVERLAY_ACTION_OPENED:
++            case PW_OVERLAY_ACTION_CLOSED:
++                if (overlay_lines++ < PW_WINE64_OVERLAY_LOGGED)
++                    PS5LOG_LOG("PW_WINE64 overlay %s by=%s tick=%llu", ov.action == PW_OVERLAY_ACTION_OPENED ? "open" : "closed",
++                               ov.value ? "hold" : "menu", (unsigned long long)tick);
++                break;
++            case PW_OVERLAY_ACTION_UNAVAILABLE:
++                if (overlay_lines++ < PW_WINE64_OVERLAY_LOGGED)
++                    PS5LOG_LOG("PW_WINE64 overlay unavailable sink=%d readers=%u", set_menu != NULL, (unsigned)queries);
++                break;
++            case PW_OVERLAY_ACTION_EXIT:
++                overlay_exit = 1;
++                break;
++            case PW_OVERLAY_ACTION_MODE:
++                overlay_mode = (int)ov.value;   /* the input switch below takes it */
++                break;
++            case PW_OVERLAY_ACTION_MOUSE:
++                mouse_on = (int)ov.value;
++                PS5LOG_LOG("PW_WINE64 overlay mouse=%d", mouse_on);
++                break;
++            case PW_OVERLAY_ACTION_KEY: {
++                uint16_t vk[4];
++                uint8_t down[4];
++                const size_t n = pw_overlay_key_events(ov.value, vk, down);
++                for (size_t i = 0; i < n; i++) {
++                    const PwWineInput key = { PW_WINE_INPUT_KEY, vk[i], 0, 0, down[i] };
++                    if (post_input(&key) == 0) posted++;
++                    else refused++;
++                }
++                break;
++            }
++            default:
++                break;
++            }
++            if (set_menu) {
++                struct pw_title_menu menu;
++                pw_overlay_snapshot(&overlay, &menu);
++                set_menu(&menu);
++            }
++        }
+         if (switch_on) {
+             keys = &switch_input;
+             if (pad_read) {
+                 PwInputSwitchView view;
+                 int from = input_switch.mode;
+-                if (pw_input_switch_tick(&input_switch, pad.core.previous_buttons, pad.core.pressed_edges,
+-                                         pad.core.released_edges, &view)) {
+-                    PS5LOG_LOG("PW_WINE64 input switch mode=%s", pw_input_switch_name(input_switch.mode));
++                int switched = pw_input_switch_tick(&input_switch, seen->core.previous_buttons, seen->core.pressed_edges,
++                                                    seen->core.released_edges, &view);
++                if (!switched && overlay_mode >= 0) switched = pw_input_switch_select(&input_switch, overlay_mode);
++                else if (switched && overlay_on) pw_overlay_set_mode(&overlay, input_switch.mode);
++                if (switched) {
++                    PS5LOG_LOG("PW_WINE64 input switch mode=%s by=%s", pw_input_switch_name(input_switch.mode),
++                               overlay_mode >= 0 ? "overlay" : "combo");
+                     if (from != PW_INPUT_SWITCH_XINPUT) {
+                         size_t count = pw_wine_game_inputs(&switch_input, 0, switched_pad.core.previous_buttons |
+                                                            stick_buttons, events, sizeof(events) / sizeof(events[0]));
+@@ -2240,7 +2391,7 @@ int main(int argc, char **argv)
+                         stick_buttons = 0;
+                     }
+                 }
+-                switched_pad = pad;
++                switched_pad = *seen;
+                 switched_pad.core.previous_buttons = view.held;
+                 switched_pad.core.pressed_edges = view.pressed;
+                 switched_pad.core.released_edges = view.released;
+@@ -2289,7 +2440,8 @@ int main(int argc, char **argv)
+          * the game sent it back. */
+         if (set_dualsense && pad_read) {
+             PwDualSenseState state;
+-            int connected = pw_wine_dualsense_state_tuned(&pad, &game_input, &state);
++            /* overlay: while the menu has it, the game's DualSense is idle too */
++            int connected = pw_wine_dualsense_state_tuned(overlay_on ? seen : &pad, &game_input, &state);
+             set_dualsense(connected ? &state : NULL);
+             pw_dualsense_summary_state(&ds_summary, &state);
+         }
+@@ -2346,7 +2498,7 @@ int main(int argc, char **argv)
+             size_t count = keys_on ? pw_wine_game_inputs(keys, seen->core.pressed_edges | stick_pressed,
+                                                          seen->core.released_edges | stick_released, events,
+                                                          sizeof(events) / sizeof(events[0]) - 1) : 0;
+-            if (keys_on && keys->mouse != PW_GAME_STICK_NONE) {
++            if (keys_on && keys->mouse != PW_GAME_STICK_NONE && mouse_on) {   /* overlay: Mouse off */
+                 const PwPadPs5Stick *stick = keys->mouse == PW_GAME_STICK_LEFT ?
+                                              &seen->left_stick : &seen->right_stick;
+                 count += (size_t)pw_wine_pointer_step(&pointer, stick->x, stick->y,
+@@ -2361,7 +2513,8 @@ int main(int argc, char **argv)
+              * answer its pop-ups too (a dialog box only). */
+             if (game_input.mode != PW_GAME_INPUT_KEYBOARD) {
+                 PwWineInput dialog[10];
+-                size_t keys = pw_wine_dialog_inputs(pad.core.pressed_edges, pad.core.released_edges, dialog,
++                const PwPadPs5 *answer = overlay_on ? seen : &pad;   /* overlay: the menu's presses are not the dialog's */
++                size_t keys = pw_wine_dialog_inputs(answer->core.pressed_edges, answer->core.released_edges, dialog,
+                                                     sizeof(dialog) / sizeof(dialog[0]));
+                 for (size_t i = 0; i < keys; i++) {
+                     if (post_input(&dialog[i]) == 0) posted++;
+@@ -2497,7 +2650,7 @@ int main(int argc, char **argv)
+         combo_ticks = pad_status == PW_OK && (pad.core.previous_buttons & PAD_CLOSE) == PAD_CLOSE ?
+                       combo_ticks + 1 : 0;
+         if (!close_requested &&
+-            (combo_ticks >= PW_WINE64_TICKS_PER_S || guard_close_pending ||
++            (combo_ticks >= PW_WINE64_TICKS_PER_S || guard_close_pending || overlay_exit ||
+              (PW_WINE64_SECONDS && now - started >= (uint64_t)PW_WINE64_SECONDS * 1000000000u))) {
+             static const PwWineInput alt_f4[] = {
+                 { PW_WINE_INPUT_KEY, 0x12, 0, 0, 1 }, { PW_WINE_INPUT_KEY, 0x73, 0, 0, 1 },
+@@ -2514,7 +2667,9 @@ int main(int argc, char **argv)
+ #endif
+             for (size_t i = 0; post_input && i < sizeof(alt_f4) / sizeof(alt_f4[0]); i++)
+                 (void)post_input(&alt_f4[i]);
+-            PS5LOG_LOG("PW_WINE64 close requested by=%s", combo_ticks ? "combo" : guard_close_pending ? "guard" : "deadline");
++            PS5LOG_LOG("PW_WINE64 close requested by=%s", combo_ticks >= PW_WINE64_TICKS_PER_S ? "combo" :
++                       guard_close_pending ? "guard" : overlay_exit ? "overlay" : "deadline");
++            if (overlay_on && set_menu) set_menu(NULL);   /* the menu goes with the game */
+         }
+         if (close_requested && now - close_requested >= (uint64_t)PW_WINE64_CLOSE_WAIT_S * 1000000000u) {
+             PS5LOG_LOG("PW_WINE64 close timeout: leaving the game");
+diff --git a/src/pw_game_profile.c b/src/pw_game_profile.c
+index 54169d9..e0f5491 100644
+--- a/src/pw_game_profile.c
++++ b/src/pw_game_profile.c
+@@ -289,7 +289,34 @@ static int display_field(PwGameDisplay *display, uint32_t *seen, const uint8_t *
+ }
+ 
+ enum { SECTION_NONE, SECTION_APPLICATION, SECTION_DISPLAY, SECTION_INPUT, SECTION_DEBUG, SECTION_RUNTIME,
+-       SECTION_AUDIO, SECTION_GUARD };
++       SECTION_AUDIO, SECTION_GUARD, SECTION_OVERLAY };
++
++/* [overlay] (PS5 PC Game Launcher, 0.2.0-ps5steam.19): menu, and the menu's words as text_<key>; each key once. */
++static int overlay_field(PwGameOverlay *overlay, uint32_t *seen, const uint8_t *key, size_t key_length,
++                         const uint8_t *v, size_t n)
++{
++    if (is(key, key_length, "menu")) {
++        if (*seen & 1u) return PW_ERR_MALFORMED;
++        if (is(v, n, "on") || is(v, n, "true") || is(v, n, "1")) overlay->menu = 1;
++        else if (is(v, n, "off") || is(v, n, "false") || is(v, n, "0")) overlay->menu = 0;
++        else return PW_ERR_UNSUPPORTED;
++        *seen |= 1u;
++        return PW_OK;
++    }
++    if (key_length > 5 && !memcmp(key, "text_", 5)) {
++        for (size_t i = 0; i < PW_OVERLAY_TEXTS; i++) {
++            if (!is(key + 5, key_length - 5, pw_overlay_text_keys[i])) continue;
++            if (*seen & (2u << i)) return PW_ERR_MALFORMED;
++            *seen |= 2u << i;
++            if (!n || n >= PW_OVERLAY_TEXT_BYTES) return PW_ERR_MALFORMED;
++            for (size_t j = 0; j < n; j++) if (v[j] < 0x20u || v[j] == 0x7fu) return PW_ERR_MALFORMED;
++            memcpy(overlay->text[i], v, n);
++            overlay->text[i][n] = 0;
++            return PW_OK;
++        }
++    }
++    return PW_ERR_UNSUPPORTED;
++}
+ 
+ /* [audio] speakers (PS5 PC Game Launcher, 0.2.0-ps5steam.19): stereo, 5.1 or 7.1 (2, 6, 8), once. */
+ static int audio_field(PwGameAudio *audio, uint32_t *seen, const uint8_t *key, size_t key_length,
+@@ -426,7 +453,8 @@ static int section_of(const uint8_t *begin, const uint8_t *end)
+            is(begin, (size_t)(end - begin), "debug") ? SECTION_DEBUG :
+            is(begin, (size_t)(end - begin), "runtime") ? SECTION_RUNTIME :
+            is(begin, (size_t)(end - begin), "audio") ? SECTION_AUDIO :
+-           is(begin, (size_t)(end - begin), "guard") ? SECTION_GUARD : -1;
++           is(begin, (size_t)(end - begin), "guard") ? SECTION_GUARD :
++           is(begin, (size_t)(end - begin), "overlay") ? SECTION_OVERLAY : -1;
+ }
+ 
+ /* [debug] winedebug = Wine's channel list (e.g. +seh,warn+module,-all):
+@@ -544,7 +572,7 @@ static int parse_sections(const uint8_t *bytes, size_t length, PwGameProfile *pr
+                           PwGameInput *input_only, size_t *application_end)
+ {
+     int section = SECTION_NONE;
+-    uint32_t seen_sections = 0, display_seen = 0, runtime_seen = 0, audio_seen = 0, guard_seen = 0;
++    uint32_t seen_sections = 0, display_seen = 0, runtime_seen = 0, audio_seen = 0, guard_seen = 0, overlay_seen = 0;
+     size_t cursor = 0;
+ 
+     while (cursor < length) {
+@@ -575,6 +603,8 @@ static int parse_sections(const uint8_t *bytes, size_t length, PwGameProfile *pr
+         if (begin == key_end) return PW_ERR_MALFORMED;
+         int status = section == SECTION_AUDIO ?
+             audio_field(&profile->audio, &audio_seen, begin, (size_t)(key_end - begin), value, (size_t)(end - value)) :
++            section == SECTION_OVERLAY ?
++            overlay_field(&profile->overlay, &overlay_seen, begin, (size_t)(key_end - begin), value, (size_t)(end - value)) :
+             section == SECTION_GUARD ?
+             guard_field(&profile->guard, &guard_seen, begin, (size_t)(key_end - begin), value, (size_t)(end - value)) :
+             section == SECTION_DEBUG ?
+@@ -630,6 +660,24 @@ size_t pw_game_cpu_env(const PwGameProfile *profile, PwGameEnv *env)
+     return 2;
+ }
+ 
++/* overlay: a [debug] env DXVK_HUD whose items include "menu" (the launcher's extended counter with the menu):
++ * the title then sets no DXVK_HUD of its own. */
++static int debug_hud_has_menu(const PwGameProfile *profile)
++{
++    for (size_t i = 0; i < profile->debug_env_count; i++) {
++        const char *v = profile->debug_env[i].value, *item = v;
++        if (strcmp(profile->debug_env[i].name, "DXVK_HUD")) continue;
++        for (const char *c = v;; c++) {
++            if (*c == ',' || !*c) {
++                if (c - item == 4 && !memcmp(item, "menu", 4)) return 1;
++                if (!*c) break;
++                item = c + 1;
++            }
++        }
++    }
++    return 0;
++}
++
+ size_t pw_game_graphics_env(const PwGameProfile *profile, PwGameEnv *env)
+ {
+     size_t count = 0;
+@@ -647,8 +695,10 @@ size_t pw_game_graphics_env(const PwGameProfile *profile, PwGameEnv *env)
+             opted |= !strcmp(profile->debug_env[i].name, "PW_VK_DEFER_DESCRIPTORS");
+         if (!opted) env[count++] = (PwGameEnv){ "PW_VK_DEFER_DESCRIPTORS", "1" };
+     }
+-    if (profile->display.show_fps)
+-        env[count++] = zink ? (PwGameEnv){ "GALLIUM_HUD", "simple,fps" } : (PwGameEnv){ "DXVK_HUD", "fps" };
++    /* overlay: DXVK's HUD item "menu" draws the title's menu (Wine patch 1082); Mesa's HUD has none. */
++    if (zink && profile->display.show_fps) env[count++] = (PwGameEnv){ "GALLIUM_HUD", "simple,fps" };
++    else if (!zink && (profile->display.show_fps || profile->overlay.menu) && !debug_hud_has_menu(profile))
++        env[count++] = (PwGameEnv){ "DXVK_HUD", !profile->overlay.menu ? "fps" : profile->display.show_fps ? "fps,menu" : "menu" };
+     return count;
+ }
+ 
+@@ -683,9 +733,11 @@ int pw_game_profile_parse(const uint8_t *bytes, size_t length, PwGameProfile *pr
+         return status;
+     if ((status = pw_app_profile_parse(bytes, application_end, &parsed.app)) != PW_OK)
+         return status;
+-    /* show_fps sets the HUD variable itself (pw_game_graphics_env). */
+-    for (size_t i = 0; parsed.display.show_fps && i < parsed.debug_env_count; i++)
+-        if (!strcmp(parsed.debug_env[i].name, "DXVK_HUD") || !strcmp(parsed.debug_env[i].name, "GALLIUM_HUD"))
++    /* show_fps and [overlay] menu set the HUD variable themselves (pw_game_graphics_env); with the menu and no
++     * show_fps a DXVK_HUD line may stand in for it when it keeps the item "menu". */
++    for (size_t i = 0; (parsed.display.show_fps || parsed.overlay.menu) && i < parsed.debug_env_count; i++)
++        if ((!strcmp(parsed.debug_env[i].name, "DXVK_HUD") && (parsed.display.show_fps || !debug_hud_has_menu(&parsed))) ||
++            (!strcmp(parsed.debug_env[i].name, "GALLIUM_HUD") && parsed.display.show_fps))
+             return PW_ERR_UNSUPPORTED;
+     *profile = parsed;
+     return PW_OK;
+diff --git a/src/pw_game_profile.h b/src/pw_game_profile.h
+index c6284f4..a6edb25 100644
+--- a/src/pw_game_profile.h
++++ b/src/pw_game_profile.h
+@@ -139,6 +139,7 @@
+  * keys and values are refused, so a typo never plays with defaults.
+  */
+ #include "pw_app_profile.h"
++#include "pw_overlay_text.h"
+ #include <stddef.h>
+ #include <stdint.h>
+ 
+@@ -237,6 +238,18 @@ typedef struct PwGameGuard {
+     char warn_text[PW_GAME_GUARD_TEXT], close_text[PW_GAME_GUARD_TEXT], stall_text[PW_GAME_GUARD_TEXT];
+ } PwGameGuard;
+ 
++/* [overlay] (PS5 PC Game Launcher, 0.2.0-ps5steam.19): the in-game menu
++ * (native/pw_overlay.h). menu = on|off (off by default); text_<key> = the
++ * menu's words (src/pw_overlay_text.h), UTF-8 without control characters,
++ * 1..PW_OVERLAY_TEXT_BYTES-1 bytes; "" keeps the title's English. Each key
++ * once. menu = on adds DXVK's HUD item "menu" (pw_game_graphics_env): a
++ * [debug] env DXVK_HUD line is refused with it unless show_fps is false and
++ * the line's items include menu (then the line is the HUD's variable). */
++typedef struct PwGameOverlay {
++    int menu;
++    char text[PW_OVERLAY_TEXTS][PW_OVERLAY_TEXT_BYTES];
++} PwGameOverlay;
++
+ /* [runtime] cpu: the CPU backend a 32-bit game runs under. */
+ typedef enum PwGameCpu {
+     PW_GAME_CPU_DEFAULT = 0,    /* native */
+@@ -274,10 +287,11 @@ typedef struct PwGameProfile {
+     PwGameRuntime runtime;      /* [runtime], everything off by default */
+     PwGameAudio audio;          /* [audio], stereo by default */
+     PwGameGuard guard;          /* [guard], the defaults until set */
++    PwGameOverlay overlay;      /* [overlay], off until set */
+ } PwGameProfile;
+ 
+ /* Parse a whole profile. [application] must come first; [display],
+- * [input], [debug], [runtime], [audio] and [guard] are optional, once each.
++ * [input], [debug], [runtime], [audio], [guard] and [overlay] are optional, once each.
+  * PW_OK or a PW_ERR_* status. */
+ int pw_game_profile_parse(const uint8_t *bytes, size_t length, PwGameProfile *profile);
+ /* The variables runtime sets in Wine's environment, into env, which has
+diff --git a/src/pw_overlay_text.h b/src/pw_overlay_text.h
+new file mode 100644
+index 0000000..271e073
+--- /dev/null
++++ b/src/pw_overlay_text.h
+@@ -0,0 +1,39 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_OVERLAY_TEXT_H
++#define PW_OVERLAY_TEXT_H
++
++/* PS5 PC Game Launcher (overlay, 0.2.0-ps5steam.19): the in-game menu's
++ * words. A profile's [overlay] section may give each one as text_<key> =
++ * UTF-8 (the launcher writes them in its own language from its catalog);
++ * the title folds them to ASCII (the HUD font has no other glyphs) and
++ * falls back to the English below for every word a profile leaves out.
++ * Header only: src/pw_game_profile.c reads the keys, native/pw_overlay.c the
++ * defaults, and neither links the other. */
++enum {
++    PW_OVERLAY_TEXT_TITLE = 0, PW_OVERLAY_TEXT_EXIT, PW_OVERLAY_TEXT_STATISTICS, PW_OVERLAY_TEXT_CONTROLLER,
++    PW_OVERLAY_TEXT_MOUSE, PW_OVERLAY_TEXT_KEYBOARD, PW_OVERLAY_TEXT_CLOSE, PW_OVERLAY_TEXT_ON, PW_OVERLAY_TEXT_OFF,
++    PW_OVERLAY_TEXT_FPS, PW_OVERLAY_TEXT_FRAME_TIME, PW_OVERLAY_TEXT_GPU, PW_OVERLAY_TEXT_MEMORY, PW_OVERLAY_TEXT_FREE,
++    PW_OVERLAY_TEXT_MODE_XINPUT, PW_OVERLAY_TEXT_MODE_MIXED, PW_OVERLAY_TEXT_MODE_KEYBOARD,
++    PW_OVERLAY_TEXT_MODE_DUALSENSE, PW_OVERLAY_TEXT_MODE_PLAYSTATION, PW_OVERLAY_TEXT_MODE_LOCKED, PW_OVERLAY_TEXT_BACK,
++    PW_OVERLAY_TEXT_KEY_SHIFT, PW_OVERLAY_TEXT_KEY_SPACE, PW_OVERLAY_TEXT_KEY_BACKSPACE, PW_OVERLAY_TEXT_KEY_ENTER,
++    PW_OVERLAY_TEXT_KEYBOARD_HINT, PW_OVERLAY_TEXTS,
++    /* a profile's value: 1..PW_OVERLAY_TEXT_BYTES-1 bytes of UTF-8 without control characters */
++    PW_OVERLAY_TEXT_BYTES = 96,
++};
++
++/* The profile key after "text_", and the title's own English. */
++static const char *const pw_overlay_text_keys[PW_OVERLAY_TEXTS] = {
++    "title", "exit", "statistics", "controller", "mouse", "keyboard", "close", "on", "off",
++    "fps", "frame_time", "gpu", "memory", "free",
++    "mode_xinput", "mode_mixed", "mode_keyboard", "mode_dualsense", "mode_playstation", "mode_locked", "back",
++    "key_shift", "key_space", "key_backspace", "key_enter", "keyboard_hint",
++};
++static const char *const pw_overlay_text_defaults[PW_OVERLAY_TEXTS] = {
++    "Game menu", "Exit game", "Statistics", "Controller", "Mouse", "On-screen keyboard", "Close", "on", "off",
++    "Frame rate", "Frame time", "GPU load", "Game memory", "Free memory",
++    "Xbox controller", "Controller and keys", "Keyboard and mouse", "DualSense", "PlayStation (DualShock 4)",
++    "Change it in the game's settings", "Back",
++    "Shift", "Space", "Backspace", "Enter", "X type  [] delete  /\\ space  O back",
++};
++
++#endif
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index 311d715..b92f956 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -124,7 +124,8 @@ def check_vk_runtime_staging() -> None:
+         headers = []
+         for family, module, name in [('time', 'ntdll', 'pw_qpc_clock.h'),
+                                      ('input', 'win32u', 'pw_key_shared.h'),
+-                                     ('input', 'xinput1_3', 'pw_dualsense.h')]:
++                                     ('input', 'xinput1_3', 'pw_dualsense.h'),
++                                     ('menu', 'ntdll', 'pw_title_menu.h')]:
+             if f'wine/ps5/{family}/' not in block:
+                 continue
+             original = base / f'wine/ps5/{family}/{name}'
+@@ -155,6 +156,7 @@ def check_vk_runtime_staging() -> None:
+     assert '"$root"/wine/ps5/pw_vk_*.[ch]' in stamp
+     assert '"$root"/wine/ps5/vulkan/*.[ch]' in stamp
+     assert '"$root/wine/ps5/input/pw_dualsense.h"' in stamp
++    assert '"$root/wine/ps5/menu/pw_title_menu.h"' in stamp
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_pw_game_profile.c b/tests/test_pw_game_profile.c
+index 80b48d9..d5ceb3e 100644
+--- a/tests/test_pw_game_profile.c
++++ b/tests/test_pw_game_profile.c
+@@ -2,6 +2,7 @@
+ #include "../src/pw_game_profile.h"
+ #include "../src/pw_wine_start.h"
+ #include <assert.h>
++#include <stdlib.h>
+ #include <stdio.h>
+ #include <string.h>
+ 
+@@ -776,6 +777,74 @@ static void test_audio_refresh_guard(void)
+     assert(preset("[guard]\nmemory = off\n", &in) == PW_ERR_MALFORMED);
+ }
+ 
++/* PS5 PC Game Launcher 0.2.0-ps5steam.19: [overlay], the in-game menu and its words. */
++static void test_overlay(void)
++{
++    PwGameProfile p;
++    PwGameEnv env[PW_GAME_GRAPHICS_ENV_MAX];
++    assert(parse(APP, &p) == PW_OK && !p.overlay.menu);
++    for (int i = 0; i < PW_OVERLAY_TEXTS; i++) assert(!p.overlay.text[i][0]);
++    assert(parse(APP "[overlay]\nmenu = on\ntext_exit = Wyjdź z gry\ntext_keyboard_hint = X pisz  [] usuń\n"
++                 "text_mode_locked = Zmień w ustawieniach gry\n", &p) == PW_OK);
++    assert(p.overlay.menu == 1 && !strcmp(p.overlay.text[PW_OVERLAY_TEXT_EXIT], "Wyjdź z gry"));
++    assert(!strcmp(p.overlay.text[PW_OVERLAY_TEXT_KEYBOARD_HINT], "X pisz  [] usuń"));
++    assert(!strcmp(p.overlay.text[PW_OVERLAY_TEXT_MODE_LOCKED], "Zmień w ustawieniach gry"));
++    assert(!p.overlay.text[PW_OVERLAY_TEXT_TITLE][0]);
++    /* every word has its key */
++    for (int i = 0; i < PW_OVERLAY_TEXTS; i++) {
++        char text[1024];
++        snprintf(text, sizeof(text), APP "[overlay]\ntext_%s = w%d\n", pw_overlay_text_keys[i], i);
++        assert(parse(text, &p) == PW_OK && !p.overlay.menu && atoi(p.overlay.text[i] + 1) == i);
++    }
++    /* DXVK's HUD draws the menu: "menu" joins the frame counter, a Zink game gets nothing for it */
++    p.app.graphics = PW_APP_GRAPHICS_DXVK; p.overlay.menu = 1; p.display.show_fps = 1;
++    assert(pw_game_graphics_env(&p, env) == 1 && !strcmp(env[0].name, "DXVK_HUD") && !strcmp(env[0].value, "fps,menu"));
++    p.display.show_fps = 0;
++    assert(pw_game_graphics_env(&p, env) == 1 && !strcmp(env[0].value, "menu"));
++    p.app.graphics = PW_APP_GRAPHICS_AUTO;
++    assert(pw_game_graphics_env(&p, env) == 1 && !strcmp(env[0].value, "menu"));
++    p.overlay.menu = 0; p.display.show_fps = 1;
++    assert(pw_game_graphics_env(&p, env) == 1 && !strcmp(env[0].value, "fps"));
++    p.app.graphics = PW_APP_GRAPHICS_ZINK; p.overlay.menu = 1; p.display.show_fps = 0;
++    assert(pw_game_graphics_env(&p, env) == 2 && strcmp(env[1].name, "DXVK_HUD") && strcmp(env[1].name, "GALLIUM_HUD"));
++    /* the HUD variable is the title's while the menu is on, unless a line keeps the item "menu" */
++    assert(parse(APP "[display]\nshow_fps = false\n[debug]\nenv = DXVK_HUD=fps\n", &p) == PW_OK);
++    assert(parse(APP "[display]\nshow_fps = false\n[debug]\nenv = DXVK_HUD=fps\n[overlay]\nmenu = on\n", &p) ==
++           PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[display]\nshow_fps = false\n[debug]\nenv = DXVK_HUD=fps,menus\n[overlay]\nmenu = on\n", &p) ==
++           PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[debug]\nenv = DXVK_HUD=fps,menu\n[overlay]\nmenu = on\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[display]\nshow_fps = false\n[debug]\nenv = DXVK_HUD=fps,frametimes,memory,gpuload,menu\n"
++                 "[overlay]\nmenu = on\n", &p) == PW_OK);
++    p.app.graphics = PW_APP_GRAPHICS_DXVK;
++    assert(pw_game_graphics_env(&p, env) == 0);
++    assert(parse(APP "[display]\nshow_fps = false\n[debug]\nenv = DXVK_HUD=menu,fps\n[overlay]\nmenu = on\n", &p) == PW_OK);
++    assert(parse(APP "[display]\nshow_fps = false\n[debug]\nenv = GALLIUM_HUD=fps\n[overlay]\nmenu = on\n", &p) == PW_OK);
++    /* refusals */
++    assert(parse(APP "[overlay]\nmenu = maybe\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[overlay]\nmenu = on\nmenu = off\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[overlay]\ntext_exit = a\ntext_exit = b\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[overlay]\ntext_exit = tab\there\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[overlay]\ntext_exit =\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[overlay]\ntext_cheats = x\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[overlay]\ntext_ = x\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[overlay]\nstats = on\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[overlay]\nmenu = on\n[overlay]\nmenu = on\n", &p) == PW_ERR_MALFORMED);
++    {
++        char text[512], words[PW_OVERLAY_TEXT_BYTES + 1];
++        memset(words, 'w', sizeof(words)); words[PW_OVERLAY_TEXT_BYTES - 1] = 0;
++        snprintf(text, sizeof(text), APP "[overlay]\ntext_title = %s\n", words);
++        assert(parse(text, &p) == PW_OK && strlen(p.overlay.text[PW_OVERLAY_TEXT_TITLE]) == PW_OVERLAY_TEXT_BYTES - 1);
++        words[PW_OVERLAY_TEXT_BYTES - 1] = 'w'; words[PW_OVERLAY_TEXT_BYTES] = 0;
++        snprintf(text, sizeof(text), APP "[overlay]\ntext_title = %s\n", words);
++        assert(parse(text, &p) == PW_ERR_MALFORMED);
++    }
++    /* an input preset holds only [input] */
++    PwGameInput in;
++    pw_game_input_init(&in);
++    assert(preset("[overlay]\nmenu = on\n", &in) == PW_ERR_MALFORMED);
++}
++
+ int main(void)
+ {
+     test_graphics_env();
+@@ -791,7 +860,8 @@ int main(void)
+     test_switch();
+     test_default_mode();
+     test_audio_refresh_guard();
++    test_overlay();
+     printf("game profile passed: application plus display and input, every binding kind, "
+-           "runtime settings and their environment, the CPU backend choice, debug env variables, refusals, shared presets overridden by the profile, dead zones and rumble strength, trigger rumble and resistance, the light bar, switching the mode in the game, [audio] speakers, [display] refresh as asked, [guard]\n");
++           "runtime settings and their environment, the CPU backend choice, debug env variables, refusals, shared presets overridden by the profile, dead zones and rumble strength, trigger rumble and resistance, the light bar, switching the mode in the game, [audio] speakers, [display] refresh as asked, [guard], [overlay]\n");
+     return 0;
+ }
+diff --git a/tests/test_pw_overlay.c b/tests/test_pw_overlay.c
+new file mode 100644
+index 0000000..4b88514
+--- /dev/null
++++ b/tests/test_pw_overlay.c
+@@ -0,0 +1,313 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (overlay): the in-game menu (native/pw_overlay.h). */
++#include "../native/pw_overlay.h"
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++
++enum { HOLD = 60 };
++static PwOverlay o;
++static PwOverlayView v;
++static uint32_t held_now;
++
++/* One read: buttons go down (press) and up (release) as given. */
++static int tick(uint32_t press, uint32_t release, int drawable)
++{
++    uint32_t before = held_now;
++    held_now = (held_now | press) & ~release;
++    return pw_overlay_tick(&o, held_now, press & ~before, release & before, drawable, &v);
++}
++
++static void tap(uint32_t button) { tick(button, 0, 1); tick(0, button, 1); }
++
++/* Options + Create pressed together and let go: the short press. */
++static int combo_tap(int drawable)
++{
++    tick(PW_OVERLAY_COMBO, 0, drawable);
++    tick(0, PW_OVERLAY_COMBO, drawable);
++    return v.action;
++}
++
++static void reset(unsigned switchable, int mode)
++{
++    pw_overlay_init(&o, HOLD, mode, switchable, 1);
++    held_now = 0;
++}
++
++static void test_ascii(void)
++{
++    char out[48];
++    assert(sizeof("AAAAAA?CEEEEIIIIDNOOOOOxOUUUUY??aaaaaa?ceeeeiiiidnooooo/ouuuuy?y") == 65);
++    assert(pw_overlay_ascii("Wyjd\xc5\xba z gry", out, sizeof(out)) == 11 && !strcmp(out, "Wyjdz z gry"));
++    pw_overlay_ascii("Za\xc5\xbc\xc3\xb3\xc5\x82\xc4\x87 g\xc4\x99\xc5\x9bl\xc4\x85 ja\xc5\xba\xc5\x84 "
++                     "\xc5\xbb\xc3\x93\xc5\x81\xc4\x86 \xc4\x98\xc5\x9a\xc4\x84\xc5\xb9\xc5\x83", out, sizeof(out));
++    assert(!strcmp(out, "Zazolc gesla jazn ZOLC ESAZN"));
++    pw_overlay_ascii("Stra\xc3\x9f" "e \xc3\x86sir \xc5\x93uvre \xe2\x80\x9cquoted\xe2\x80\x9d \xe2\x80\x93 it\xe2\x80\x99s\xe2\x80\xa6",
++                     out, sizeof(out));
++    assert(!strcmp(out, "Strasse AEsir oeuvre \"quoted\" - it's..."));
++    pw_overlay_ascii("\xe6\x97\xa5\xff\x41\xc3", out, sizeof(out));   /* CJK, a stray byte, a cut sequence */
++    assert(!strcmp(out, "??A?"));
++    assert(pw_overlay_ascii("abcdef", out, 4) == 3 && !strcmp(out, "abc"));
++    assert(pw_overlay_ascii("ab\x01" "c", out, sizeof(out)) == 4 && !strcmp(out, "ab c"));
++    assert(pw_overlay_ascii(NULL, out, sizeof(out)) == 0 && !out[0]);
++    assert(pw_overlay_ascii("x", out, 0) == 0);
++}
++
++static void test_texts(void)
++{
++    struct pw_title_menu m;
++    reset(0, PW_OVERLAY_MODE_XINPUT);
++    for (int i = 0; i < PW_OVERLAY_TEXTS; i++) {
++        assert(pw_overlay_text_keys[i] && pw_overlay_text_defaults[i]);
++        assert(strlen(pw_overlay_text_defaults[i]) < PW_TITLE_MENU_COLUMNS - 2);
++        assert(!strcmp(o.text[i], pw_overlay_text_defaults[i]));
++    }
++    assert(pw_overlay_set_text(&o, PW_OVERLAY_TEXT_EXIT, "Wyjd\xc5\xba z gry") == 0);
++    assert(pw_overlay_set_text(&o, PW_OVERLAY_TEXT_TITLE, "") == 0 && !strcmp(o.text[0], "Game menu"));
++    assert(pw_overlay_set_text(&o, PW_OVERLAY_TEXTS, "x") == -1 && pw_overlay_set_text(&o, -1, "x") == -1);
++    combo_tap(1);
++    pw_overlay_snapshot(&o, &m);
++    assert(m.open && !strcmp(m.line[0], "Wyjdz z gry") && !strcmp(m.title, "Game menu"));
++    /* a long word is cut within its columns */
++    char long_text[PW_OVERLAY_TEXT_BYTES];
++    memset(long_text, 'w', sizeof(long_text) - 1);
++    long_text[sizeof(long_text) - 1] = 0;
++    pw_overlay_set_text(&o, PW_OVERLAY_TEXT_CONTROLLER, long_text);
++    pw_overlay_snapshot(&o, &m);
++    assert(strlen(m.line[2]) == PW_TITLE_MENU_COLUMNS - 1);
++}
++
++static void test_open_close_and_hold(void)
++{
++    struct pw_title_menu m;
++    reset(0, PW_OVERLAY_MODE_XINPUT);
++    pw_overlay_snapshot(&o, &m);
++    assert(!m.open && m.version == PW_TITLE_MENU_VERSION && !m.lines);
++    /* nothing draws it: the short press says so, nothing opens, the game never saw both buttons */
++    assert(combo_tap(0) == PW_OVERLAY_ACTION_UNAVAILABLE && !o.open && o.unavailable == 1);
++    /* drawn: opens on the release, on the main page, the first entry chosen */
++    tick(PW_OVERLAY_COMBO, 0, 1);
++    assert(v.action == PW_OVERLAY_ACTION_NONE && !o.open && !v.held && !v.pressed);
++    tick(0, PW_OVERLAY_COMBO, 1);
++    assert(v.action == PW_OVERLAY_ACTION_OPENED && o.open && o.page == PW_OVERLAY_PAGE_MAIN && o.cursor == 0);
++    pw_overlay_snapshot(&o, &m);
++    assert(m.open && m.lines == PW_OVERLAY_ENTRIES && m.selected == 0);
++    assert(!strcmp(m.line[2], "Controller: Xbox controller") && !strcmp(m.line[3], "Mouse: on"));
++    assert(!strcmp(m.line[5], "Close") && v.neutral);
++    /* the short press again closes it */
++    assert(combo_tap(1) == PW_OVERLAY_ACTION_CLOSED && !o.open);
++    /* the hold: the title closes the game; the menu does not open on the release */
++    combo_tap(1);
++    assert(o.open);
++    tick(PW_OVERLAY_COMBO, 0, 1);
++    for (int i = 1; i < HOLD - 1; i++) { tick(0, 0, 1); assert(v.action == PW_OVERLAY_ACTION_NONE); }
++    tick(0, 0, 1);
++    assert(v.action == PW_OVERLAY_ACTION_CLOSED && v.value == 1 && !o.open);
++    tick(0, PW_OVERLAY_COMBO, 1);
++    assert(v.action == PW_OVERLAY_ACTION_NONE && !o.open);
++    /* a hold while closed opens nothing either */
++    tick(PW_OVERLAY_COMBO, 0, 1);
++    for (int i = 0; i < HOLD; i++) tick(0, 0, 1);
++    tick(0, PW_OVERLAY_COMBO, 1);
++    assert(v.action == PW_OVERLAY_ACTION_NONE && !o.open && o.opens == 2);
++}
++
++static void test_game_view(void)
++{
++    reset(0, PW_OVERLAY_MODE_XINPUT);
++    /* closed and nothing hidden: the pad as it is, a tap within one read included */
++    tick(PW_OVERLAY_CROSS, 0, 1);
++    assert(v.held == PW_OVERLAY_CROSS && v.pressed == PW_OVERLAY_CROSS && !v.released && !v.neutral);
++    tick(0, PW_OVERLAY_CROSS, 1);
++    assert(!v.held && v.released == PW_OVERLAY_CROSS);
++    assert(pw_overlay_tick(&o, 0, PW_OVERLAY_SQUARE, PW_OVERLAY_SQUARE, 1, &v) == 0);
++    assert(v.pressed == PW_OVERLAY_SQUARE && v.released == PW_OVERLAY_SQUARE && !v.held);
++    /* Options first: the game saw it; with Create it is taken back, and Create never shows */
++    tick(PW_OVERLAY_OPTIONS, 0, 1);
++    assert(v.pressed == PW_OVERLAY_OPTIONS);
++    tick(PW_OVERLAY_CREATE, 0, 1);
++    assert(!v.held && v.released == PW_OVERLAY_OPTIONS && !v.pressed);
++    /* Create let go first: the menu opens, Options stays hidden until it is let go */
++    tick(0, PW_OVERLAY_CREATE, 1);
++    assert(v.action == PW_OVERLAY_ACTION_OPENED && !v.held && v.neutral);
++    tick(PW_OVERLAY_R1, 0, 1);
++    assert(!v.held && !v.pressed);
++    tick(0, PW_OVERLAY_OPTIONS | PW_OVERLAY_R1, 1);
++    assert(!v.released);
++    /* a button held when the menu closes reaches the game only after it is let go and pressed again */
++    tick(PW_OVERLAY_L1, 0, 1);
++    tick(PW_OVERLAY_CIRCLE, 0, 1);
++    assert(v.action == PW_OVERLAY_ACTION_CLOSED && !o.open && !v.held && !v.neutral);
++    tick(0, PW_OVERLAY_CIRCLE, 1);
++    assert(!v.held && !v.released);
++    tick(0, PW_OVERLAY_L1, 1);
++    assert(!v.released);
++    tick(PW_OVERLAY_L1, 0, 1);
++    assert(v.held == PW_OVERLAY_L1 && v.pressed == PW_OVERLAY_L1);
++    tick(0, PW_OVERLAY_L1, 1);
++    /* a button the game held when the menu opened is let go for it */
++    tick(PW_OVERLAY_SQUARE, 0, 1);
++    tick(PW_OVERLAY_COMBO, 0, 1);
++    tick(0, PW_OVERLAY_COMBO, 1);
++    assert(o.open && !v.held);
++    assert(pw_overlay_tick(NULL, 5, 4, 2, 1, &v) == 0 && v.held == 5 && v.pressed == 4 && v.released == 2);
++}
++
++static void test_entries(void)
++{
++    struct pw_title_menu m;
++    reset((1u << PW_OVERLAY_MODE_XINPUT) | (1u << PW_OVERLAY_MODE_MIXED) | (1u << PW_OVERLAY_MODE_KEYBOARD),
++          PW_OVERLAY_MODE_MIXED);
++    combo_tap(1);
++    /* the cursor wraps */
++    tap(PW_OVERLAY_UP);
++    assert(o.cursor == PW_OVERLAY_ENTRY_CLOSE);
++    tap(PW_OVERLAY_DOWN);
++    assert(o.cursor == PW_OVERLAY_ENTRY_EXIT);
++    /* statistics */
++    tap(PW_OVERLAY_DOWN);
++    tap(PW_OVERLAY_CROSS);
++    assert(o.page == PW_OVERLAY_PAGE_STATS);
++    PwOverlayStats stats = { 599, 16694, 63, 1234, PW_OVERLAY_UNKNOWN };
++    pw_overlay_set_stats(&o, &stats);
++    pw_overlay_snapshot(&o, &m);
++    assert(!strcmp(m.title, "Statistics") && m.lines == 7 && m.selected == 6 && !strcmp(m.line[6], "Back"));
++    assert(!strcmp(m.line[0], "Frame rate         59.9") && !strcmp(m.line[1], "Frame time         16.6 ms"));
++    assert(!strcmp(m.line[2], "GPU load           63 %") && !strcmp(m.line[3], "Game memory        1234 MiB"));
++    assert(!strcmp(m.line[4], "Free memory        -"));
++    stats.fps_x10 = stats.frame_us = PW_OVERLAY_UNKNOWN;
++    pw_overlay_set_stats(&o, &stats);
++    pw_overlay_snapshot(&o, &m);
++    assert(!strcmp(m.line[0], "Frame rate         -") && !strcmp(m.line[1], "Frame time         -"));
++    tap(PW_OVERLAY_CIRCLE);
++    assert(o.open && o.page == PW_OVERLAY_PAGE_MAIN && o.cursor == PW_OVERLAY_ENTRY_STATS);
++    /* the controller: the current mode chosen, picking another is the title's to do */
++    tap(PW_OVERLAY_DOWN);
++    tap(PW_OVERLAY_CROSS);
++    assert(o.page == PW_OVERLAY_PAGE_CONTROLLER && o.cursor == 1);
++    pw_overlay_snapshot(&o, &m);
++    assert(m.lines == 4 && !strcmp(m.line[1], "* Controller and keys") && !strcmp(m.line[2], "  Keyboard and mouse"));
++    assert(!strcmp(m.title, "Controller: Controller and keys") && m.selected == 1);
++    tap(PW_OVERLAY_CROSS);
++    assert(v.action == PW_OVERLAY_ACTION_NONE);           /* already that mode */
++    tick(PW_OVERLAY_DOWN, 0, 1); tick(0, PW_OVERLAY_DOWN, 1);
++    tick(PW_OVERLAY_CROSS, 0, 1);
++    assert(v.action == PW_OVERLAY_ACTION_MODE && v.value == PW_OVERLAY_MODE_KEYBOARD && o.mode == PW_OVERLAY_MODE_KEYBOARD);
++    tick(0, PW_OVERLAY_CROSS, 1);
++    tap(PW_OVERLAY_DOWN);
++    tap(PW_OVERLAY_CROSS);                                 /* Back */
++    assert(o.page == PW_OVERLAY_PAGE_MAIN && o.cursor == PW_OVERLAY_ENTRY_CONTROLLER && o.modes == 1);
++    pw_overlay_set_mode(&o, PW_OVERLAY_MODE_XINPUT);       /* Create + Triangle */
++    pw_overlay_snapshot(&o, &m);
++    assert(!strcmp(m.line[2], "Controller: Xbox controller"));
++    /* the mouse */
++    tap(PW_OVERLAY_DOWN);
++    tick(PW_OVERLAY_CROSS, 0, 1);
++    assert(v.action == PW_OVERLAY_ACTION_MOUSE && v.value == 0 && !o.mouse);
++    tick(0, PW_OVERLAY_CROSS, 1);
++    pw_overlay_snapshot(&o, &m);
++    assert(!strcmp(m.line[3], "Mouse: off"));
++    /* Close */
++    tap(PW_OVERLAY_DOWN); tap(PW_OVERLAY_DOWN);
++    tick(PW_OVERLAY_CROSS, 0, 1);
++    assert(v.action == PW_OVERLAY_ACTION_CLOSED && !o.open);
++    tick(0, PW_OVERLAY_CROSS, 1);
++    assert(!v.released && !v.held);                        /* Cross was the menu's */
++    /* Exit */
++    combo_tap(1);
++    tick(PW_OVERLAY_CROSS, 0, 1);
++    assert(v.action == PW_OVERLAY_ACTION_EXIT && !o.open && o.exits == 1);
++    tick(0, PW_OVERLAY_CROSS, 1);
++    assert(!v.released);
++}
++
++static void test_controller_locked(void)
++{
++    struct pw_title_menu m;
++    reset(0, PW_OVERLAY_MODE_DUALSENSE);
++    combo_tap(1);
++    tap(PW_OVERLAY_DOWN); tap(PW_OVERLAY_DOWN);
++    tap(PW_OVERLAY_CROSS);
++    assert(o.page == PW_OVERLAY_PAGE_CONTROLLER);
++    pw_overlay_snapshot(&o, &m);
++    assert(m.lines == 2 && !strcmp(m.line[0], "Change it in the game's settings") && m.selected == 1);
++    assert(!strcmp(m.title, "Controller: DualSense"));
++    tap(PW_OVERLAY_DOWN);
++    tap(PW_OVERLAY_CROSS);
++    assert(v.action == PW_OVERLAY_ACTION_NONE && o.page == PW_OVERLAY_PAGE_MAIN);
++    pw_overlay_set_mode(&o, PW_OVERLAY_MODE_PLAYSTATION);
++    pw_overlay_snapshot(&o, &m);
++    assert(!strcmp(m.line[2], "Controller: PlayStation (DualShock 4)"));
++}
++
++static void test_keyboard(void)
++{
++    struct pw_title_menu m;
++    uint16_t vk[4];
++    uint8_t down[4];
++    reset(0, PW_OVERLAY_MODE_XINPUT);
++    combo_tap(1);
++    for (int i = 0; i < PW_OVERLAY_ENTRY_KEYBOARD; i++) tap(PW_OVERLAY_DOWN);
++    tap(PW_OVERLAY_CROSS);
++    assert(o.page == PW_OVERLAY_PAGE_KEYBOARD && o.row == 1 && o.column == 0);
++    pw_overlay_snapshot(&o, &m);
++    assert(m.lines == 8 && m.selected == 2 && !strcmp(m.line[0], "> _"));
++    assert(!strcmp(m.line[1], "1 2 3 4 5 6 7 8 9 0") && !strcmp(m.line[2], "[q] w e r t y u i o p"));
++    assert(!strcmp(m.line[5], "Shift Space Backspace Enter"));
++    /* q, one key at a time */
++    tick(PW_OVERLAY_CROSS, 0, 1);
++    assert(v.action == PW_OVERLAY_ACTION_KEY && v.value == 'Q');
++    assert(pw_overlay_key_events(v.value, vk, down) == 2 && vk[0] == 'Q' && down[0] == 1 && vk[1] == 'Q' && !down[1]);
++    tick(0, PW_OVERLAY_CROSS, 1);
++    /* Shift for the next letter: W */
++    tap(PW_OVERLAY_L1);
++    pw_overlay_snapshot(&o, &m);
++    assert(!strcmp(m.line[2], "[Q] W E R T Y U I O P") && !strcmp(m.line[5], "^Shift Space Backspace Enter"));
++    tap(PW_OVERLAY_RIGHT);
++    tick(PW_OVERLAY_CROSS, 0, 1);
++    assert(v.value == ('W' | PW_OVERLAY_KEY_SHIFT) && !o.shift);
++    assert(pw_overlay_key_events(v.value, vk, down) == 4 && vk[0] == 0x10 && down[0] && vk[1] == 'W' && vk[3] == 0x10 && !down[3]);
++    tick(0, PW_OVERLAY_CROSS, 1);
++    /* Triangle a space, Square Backspace, the digits row, punctuation, a wrap left */
++    tick(PW_OVERLAY_TRIANGLE, 0, 1); assert(v.value == 0x20); tick(0, PW_OVERLAY_TRIANGLE, 1);
++    tick(PW_OVERLAY_SQUARE, 0, 1); assert(v.value == 0x08); tick(0, PW_OVERLAY_SQUARE, 1);
++    tap(PW_OVERLAY_UP);
++    tick(PW_OVERLAY_CROSS, 0, 1); assert(v.value == '2'); tick(0, PW_OVERLAY_CROSS, 1);
++    tap(PW_OVERLAY_UP); tap(PW_OVERLAY_UP);                /* wraps to row 3 */
++    assert(o.row == 3);
++    tap(PW_OVERLAY_LEFT); tap(PW_OVERLAY_LEFT); tap(PW_OVERLAY_LEFT);   /* column 1 -> 8 */
++    tick(PW_OVERLAY_CROSS, 0, 1); assert(v.value == 0xbe); tick(0, PW_OVERLAY_CROSS, 1);
++    pw_overlay_snapshot(&o, &m);
++    assert(!strcmp(m.line[0], "> qW2._"));
++    /* the special row clamps the column; Enter clears the line shown */
++    tap(PW_OVERLAY_DOWN);
++    assert(o.row == 4 && o.column == 3);
++    tick(PW_OVERLAY_CROSS, 0, 1); assert(v.value == 0x0d); tick(0, PW_OVERLAY_CROSS, 1);
++    pw_overlay_snapshot(&o, &m);
++    assert(!strcmp(m.line[0], "> _") && !strcmp(m.line[5], "Shift Space Backspace [Enter]"));
++    /* Shift on the row is no key for the game */
++    tap(PW_OVERLAY_LEFT); tap(PW_OVERLAY_LEFT); tap(PW_OVERLAY_LEFT);
++    tick(PW_OVERLAY_CROSS, 0, 1);
++    assert(v.action == PW_OVERLAY_ACTION_NONE && o.shift);
++    tick(0, PW_OVERLAY_CROSS, 1);
++    /* the line shown keeps its end */
++    tap(PW_OVERLAY_UP);
++    for (int i = 0; i < 40; i++) tap(PW_OVERLAY_CROSS);
++    assert(strlen(o.typed) == PW_OVERLAY_TYPED - 1 && o.keys == 47);
++    assert(pw_overlay_key_events(0, vk, down) == 0 && pw_overlay_key_events('A', NULL, down) == 0);
++    tap(PW_OVERLAY_CIRCLE);
++    assert(o.page == PW_OVERLAY_PAGE_MAIN && o.cursor == PW_OVERLAY_ENTRY_KEYBOARD && o.open);
++}
++
++int main(void)
++{
++    test_ascii();
++    test_texts();
++    test_open_close_and_hold();
++    test_game_view();
++    test_entries();
++    test_controller_locked();
++    test_keyboard();
++    puts("test_pw_overlay: ok");
++    return 0;
++}
+diff --git a/tests/test_pw_wine_display.c b/tests/test_pw_wine_display.c
+index e61b92a..3c5e3cf 100644
+--- a/tests/test_pw_wine_display.c
++++ b/tests/test_pw_wine_display.c
+@@ -485,6 +485,14 @@ static void test_input_switch(void)
+            !strcmp(pw_input_switch_name(2), "keyboard") && !strcmp(pw_input_switch_name(7), "xinput"));
+     pw_input_switch_init(&s, 9, 0);
+     assert(s.mode == PW_INPUT_SWITCH_XINPUT && s.hold_ticks == 1);
++    /* overlay: a mode picked in the menu, confirmed as a switch by the combination is */
++    assert(!pw_input_switch_select(&s, PW_INPUT_SWITCH_XINPUT) && !s.count && !s.since);
++    assert(!pw_input_switch_select(&s, PW_INPUT_SWITCH_MODES) && !pw_input_switch_select(&s, -1));
++    assert(!pw_input_switch_select(NULL, PW_INPUT_SWITCH_MIXED));
++    assert(pw_input_switch_select(&s, PW_INPUT_SWITCH_KEYBOARD) && s.mode == PW_INPUT_SWITCH_KEYBOARD && s.count == 1);
++    pw_input_switch_feedback(&s, &light, &motor);
++    assert(s.since == 1 && light && motor == PW_INPUT_SWITCH_PULSE_LEVEL && pw_input_switch_pulsing(&s));
++    pw_input_switch_init(&s, 9, 0);
+     /* The start: the profile's mode, xinput with its own keys (the app's mixed mode) mixed. */
+     assert(pw_input_switch_start(PW_GAME_INPUT_XINPUT, 1) == PW_INPUT_SWITCH_MIXED);
+     assert(pw_input_switch_start(PW_GAME_INPUT_XINPUT, 0) == PW_INPUT_SWITCH_XINPUT);
+diff --git a/tests/test_pw_wine_sink.c b/tests/test_pw_wine_sink.c
+index 81ba6b8..a3bd2aa 100644
+--- a/tests/test_pw_wine_sink.c
++++ b/tests/test_pw_wine_sink.c
+@@ -347,8 +347,40 @@ static void test_players(void)
+     assert(!pw_wine_dualsense_report(ds4,0));
+ }
+ 
++/* PS5 PC Game Launcher (overlay): the menu snapshot DXVK's HUD reads. */
++static void test_menu(void)
++{
++    struct pw_title_menu got,menu;
++    uint32_t queries=pw_wine_menu_queries();
++    pw_wine_menu(&got);
++    assert(pw_wine_menu_queries()==queries+1);
++    assert(got.version==PW_TITLE_MENU_VERSION && !got.open && !got.lines && !got.sequence);
++    pw_wine_menu(NULL);assert(pw_wine_menu_queries()==queries+1);   /* NULL: not counted */
++    memset(&menu,0x7f,sizeof(menu));
++    menu.open=1;menu.lines=40;menu.selected=2;menu.version=99;menu.sequence=77;
++    strcpy(menu.title,"Menu");strcpy(menu.line[0],"Exit");strcpy(menu.line[1],"Close");strcpy(menu.line[2],"Keys");
++    pw_wine_set_menu(&menu);
++    pw_wine_menu(&got);
++    /* the sink's version and sequence; lines clamped; every line ends within its columns */
++    assert(got.version==PW_TITLE_MENU_VERSION && got.sequence==1 && got.open==1 && got.lines==PW_TITLE_MENU_LINES);
++    assert(got.selected==2 && !strcmp(got.title,"Menu") && !strcmp(got.line[1],"Close"));
++    assert(got.line[15][PW_TITLE_MENU_COLUMNS-1]==0);
++    /* the same snapshot again keeps the sequence; a change moves it */
++    pw_wine_set_menu(&menu);pw_wine_menu(&got);assert(got.sequence==1);
++    menu.selected=0;pw_wine_set_menu(&menu);pw_wine_menu(&got);assert(got.sequence==2 && got.selected==0);
++    /* a cursor past the lines in use is none */
++    menu.lines=2;menu.selected=5;pw_wine_set_menu(&menu);pw_wine_menu(&got);
++    assert(got.selected==-1 && got.lines==2 && !got.line[2][0] && got.sequence==3);
++    /* closed: all zero but version and sequence */
++    pw_wine_set_menu(NULL);pw_wine_menu(&got);
++    assert(!got.open && !got.lines && !got.selected && !got.title[0] && !got.line[0][0] && got.sequence==4);
++    menu.open=0;pw_wine_set_menu(&menu);pw_wine_menu(&got);assert(got.sequence==4);
++    assert(pw_wine_menu_queries()==queries+7);
++}
++
+ int main(void)
+ {
++    test_menu();
+     uint32_t frame[4*3];
+     for(int i=0;i<12;i++)frame[i]=0xff000000u|(uint32_t)i;
+     PwWineSinkStats s;
+diff --git a/tools/build_host_wine.sh b/tools/build_host_wine.sh
+index 0ee019e..b669907 100755
+--- a/tools/build_host_wine.sh
++++ b/tools/build_host_wine.sh
+@@ -67,6 +67,8 @@ cp "$root/wine/ps5/input/pw_key_shared.h" "$tree/dlls/win32u/pw_key_shared.h" ||
+     fail "cannot stage shared-input ABI"
+ cp "$root/wine/ps5/input/pw_dualsense.h" "$tree/dlls/xinput1_3/pw_dualsense.h" ||
+     fail "cannot stage the DualSense's reports"
++cp "$root/wine/ps5/menu/pw_title_menu.h" "$tree/dlls/ntdll/pw_title_menu.h" ||
++    fail "cannot stage the title-menu ABI"
+ 
+ # winegstreamer's PE side is the console's media decoders and parsers (patch
+ # 0490), built here whether or not the PC has GStreamer; its Unix side and
+diff --git a/tools/build_native.sh b/tools/build_native.sh
+index 4fc7ba4..31d2266 100755
+--- a/tools/build_native.sh
++++ b/tools/build_native.sh
+@@ -157,7 +157,7 @@ sources=(
+     native/pw_agc_submit_lifecycle.c native/pw_videoout_ps5.c native/pw_data_mount.c
+     native/pw_lapy_elevation.c native/pw_title_return.c native/pw_file_limits.c
+     native/pw_wine_display.c native/pw_wine_library.c native/pw_hid_ps5.c native/pw_wine_prefix.c native/pw_stall.c native/pw_game_ini.c native/pw_title_sandbox.c
+-    native/pw_session_state.c src/pw_memory_guard.c
++    native/pw_session_state.c src/pw_memory_guard.c native/pw_overlay.c
+     src/pw_result.c src/pw_wine_start.c src/pw_wine_launch.c src/pw_game_profile.c src/pw_prefix_temp.c
+     src/pw_app_profile.c src/pw_profile_catalog.c src/pw_launcher_render.c src/pw_present.c
+     src/pw_pad.c src/pw_hid.c src/pw_spinner.c src/pw_script_input.c src/pw_tsc_calibrate.c
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index eacd2c3..fed9421 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -303,6 +303,9 @@ cp "$root/wine/ps5/input/pw_key_shared.h" "$tree/dlls/win32u/pw_key_shared.h" ||
+ # The DualSense's reports, which xinput's Unix library makes (patch 0475).
+ cp "$root/wine/ps5/input/pw_dualsense.h" "$tree/dlls/xinput1_3/pw_dualsense.h" ||
+     fail "cannot stage the DualSense's reports"
++# PS5 PC Game Launcher (overlay, Wine patch 1082): the title's menu as DXVK's HUD reads it.
++cp "$root/wine/ps5/menu/pw_title_menu.h" "$tree/dlls/ntdll/pw_title_menu.h" ||
++    fail "cannot stage the title-menu ABI"
+ 
+ cflags=${CFLAGS:--g -O2}
+ 
+@@ -313,7 +316,7 @@ stamp=$(
+       for patch in $ordered; do cat "$patches/$patch"; done
+       cat "$root/tools/stage_vk_batch.py" "$root/tools/generate_vk_codecs.py" "$root"/wine/ps5/pw_vk_*.[ch] \
+           "$root"/wine/ps5/vulkan/*.[ch] "$root/wine/ps5/time/pw_qpc_clock.h" "$root/wine/ps5/input/pw_key_shared.h" \
+-          "$root/wine/ps5/input/pw_dualsense.h"; } | sha256sum | cut -c1-64)
++          "$root/wine/ps5/input/pw_dualsense.h" "$root/wine/ps5/menu/pw_title_menu.h"; } | sha256sum | cut -c1-64)
+ build=$work/build
+ if [ ! -f "$build/Makefile" ] || [ "$(cat "$build/.prospero-stamp" 2>/dev/null)" != "$stamp" ]; then
+     rm -rf "$build"
+@@ -460,6 +463,8 @@ if [ "$prx_status" = 0 ]; then
+         pw_wine_set_dualsense pw_wine_dualsense_output pw_wine_dualsense pw_wine_dualsense_report \
+         pw_wine_dualsense_reads pw_wine_dualsense_read_count \
+         pw_wine_input_api pw_wine_input_focus pw_wine_input_stats pw_wine_pad_changes \
++        pw_wine_set_pad_at pw_wine_rumble_at pw_wine_pad_at pw_wine_set_rumble_at pw_wine_pads_wanted \
++        pw_wine_set_menu pw_wine_menu pw_wine_menu_queries \
+         pw_wine_set_audio_sink pw_wine_audio_available pw_wine_audio_output \
+         __wine_virtual_stats __wine_virtual_fault_top __wine_ps5_thread_dump __wine_ps5_set_output_sink __wine_ps5_memory_stats pw_cwd_set \
+         __wine_ps5_set_segv_hook __wine_ps5_set_segv_unresolved_hook pw_wine_set_display_release pw_wine_release_display \
+diff --git a/tools/link_radv_prx.sh b/tools/link_radv_prx.sh
+index 00dfd15..a3009d7 100755
+--- a/tools/link_radv_prx.sh
++++ b/tools/link_radv_prx.sh
+@@ -55,6 +55,7 @@ for unit in pw_vk_radv_profile pw_vk_radv_profile_wrap; do
+ done
+ python3 "$root/tools/gen_prx_descriptor.py" "$work/obj/libvulkan_desc.c" \
+     vkGetInstanceProcAddr vkGetDeviceProcAddr pw_videoout_idle pw_videoout_show_tiled pw_videoout_cursor pw_videoout_stats \
++    pw_gpu_busy_ns \
+     pw_vk_radv_profile_set_frame_hook
+ "$sdk/bin/prospero-clang" -std=c11 -O2 -Wall -Wextra -Werror -fPIC -I"$root/wine/ps5" \
+     -c "$work/obj/libvulkan_desc.c" -o "$work/obj/libvulkan_desc.o"
+diff --git a/wine/patches/1082-ntdll-ps5-hand-the-title-s-in-game-menu-to-the-renderer.patch b/wine/patches/1082-ntdll-ps5-hand-the-title-s-in-game-menu-to-the-renderer.patch
+new file mode 100644
+index 0000000..9fc1d77
+--- /dev/null
++++ b/wine/patches/1082-ntdll-ps5-hand-the-title-s-in-game-menu-to-the-renderer.patch
+@@ -0,0 +1,97 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Sun, 15 Nov 2026 06:00:00 +0000
++Subject: [PATCH] ntdll: PS5: hand the title's in-game menu to the game's
++ renderer.
++
++The PS5 title shows an in-game menu over the game's image (PS5 PC Game
++Launcher's overlay, opened with Options + Create): it reads the
++DualSense, keeps the menu's text and cursor, and stores a snapshot in
++the sink ntdll.prx links (wine/ps5/pw_wine_sink.c). The image is the
++game's own, drawn on the GPU, so the menu is drawn inside the game, by
++DXVK 2.6.2-prospero3's HUD item "menu".
++
++A private process information class, ProcessWineTitleMenu (0x50574D01),
++returns the snapshot, a pointer-free struct pw_title_menu with one
++layout for PE32, PE64 and the Unix side (wine/ps5/menu/pw_title_menu.h,
++staged beside pw_qpc_clock.h). WoW64 passes it through as it does the
++QPC anchor (patch 0900). The class is a constant of the shared header,
++not a new name in winternl.h, which nearly every module includes: a new
++enumerator there changes the debug information of every PE module built.
++Off the console the class answers
++STATUS_NOT_SUPPORTED, and the renderer stops asking and draws nothing.
++
++Ported to PS5 PC Game Launcher as Wine patch 1082 from upstream
++prospero-win's 0973 (#705, 47fda83, LGPL-2.1-or-later), without its PC
++demo menu and its trace filter (patch 0970, not in this series).
++---
++ dlls/ntdll/unix/process.c | 26 ++++++++++++++++++++++++++
++ dlls/wow64/process.c      |  4 ++++
++ 2 files changed, 30 insertions(+)
++
++diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
++index 128294f..74c0d39 100644
++--- a/dlls/ntdll/unix/process.c
+++++ b/dlls/ntdll/unix/process.c
++@@ -1244,6 +1244,25 @@ static BOOL ps5_is_own_process( HANDLE handle )
++  */
++ extern NTSTATUS ps5_qpc_anchor( void *args );
++ #include "../pw_qpc_clock.h"
+++#include "../pw_title_menu.h"
+++
+++#ifdef __PROSPERO__
+++/* wine/ps5/pw_wine_sink.c: the menu the PS5 title wants drawn. */
+++extern void pw_wine_menu( struct pw_title_menu *menu );
+++#endif
+++
+++/* The title's in-game menu, for a renderer inside the game (DXVK's HUD
+++ * item "menu") that asks once a frame. Elsewhere there is no title. */
+++static NTSTATUS title_menu( struct pw_title_menu *menu )
+++{
+++#ifdef __PROSPERO__
+++    pw_wine_menu( menu );
+++    return STATUS_SUCCESS;
+++#else
+++    (void)menu;
+++    return STATUS_NOT_SUPPORTED;
+++#endif
+++}
++ 
++ NTSTATUS WINAPI NtQueryInformationProcess( HANDLE handle, PROCESSINFOCLASS class, void *info,
++                                            ULONG size, ULONG *ret_len )
++@@ -1262,6 +1281,13 @@ NTSTATUS WINAPI NtQueryInformationProcess( HANDLE handle, PROCESSINFOCLASS class
++         else if (!info) ret = STATUS_ACCESS_VIOLATION;
++         else ret = ps5_qpc_anchor( info );
++         break;
+++    case PW_TITLE_MENU_PROCESS_INFO:
+++        len = sizeof(struct pw_title_menu);
+++        if (handle != NtCurrentProcess()) ret = STATUS_INVALID_HANDLE;
+++        else if (size != len) ret = STATUS_INFO_LENGTH_MISMATCH;
+++        else if (!info) ret = STATUS_ACCESS_VIOLATION;
+++        else ret = title_menu( info );
+++        break;
++     UNIMPLEMENTED_INFO_CLASS(ProcessBasePriority);
++     UNIMPLEMENTED_INFO_CLASS(ProcessRaisePriority);
++     UNIMPLEMENTED_INFO_CLASS(ProcessExceptionPort);
++diff --git a/dlls/wow64/process.c b/dlls/wow64/process.c
++index 1aefd87..e279678 100644
++--- a/dlls/wow64/process.c
+++++ b/dlls/wow64/process.c
++@@ -28,6 +28,7 @@
++ #include "ddk/ntddk.h"
++ #include "wow64_private.h"
++ #include "../ntdll/pw_qpc_clock.h"
+++#include "../ntdll/pw_title_menu.h"
++ #include "wine/asm.h"
++ #include "wine/exception.h"
++ #include "wine/debug.h"
++@@ -587,6 +588,9 @@ NTSTATUS WINAPI wow64_NtQueryInformationProcess( UINT *args )
++         /* Pointer-free and identical layout on both sides. Older providers
++          * reject this class and the client retains the ordinary QPC path. */
++         return NtQueryInformationProcess( handle, class, ptr, len, retlen );
+++    case PW_TITLE_MENU_PROCESS_INFO:
+++        /* The PS5 title's menu: pointer-free, one layout for PE32 and the Unix side. */
+++        return NtQueryInformationProcess( handle, class, ptr, len, retlen );
++     case ProcessBasicInformation:  /* PROCESS_BASIC_INFORMATION */
++         if (len == sizeof(PROCESS_BASIC_INFORMATION32))
++         {
+diff --git a/wine/ps5/menu/pw_title_menu.h b/wine/ps5/menu/pw_title_menu.h
+new file mode 100644
+index 0000000..acbf3c4
+--- /dev/null
++++ b/wine/ps5/menu/pw_title_menu.h
+@@ -0,0 +1,32 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_TITLE_MENU_H
++#define PW_TITLE_MENU_H
++#include <stdint.h>
++
++/* The title's in-game menu as a game-side renderer draws it: upstream
++ * prospero-win's ABI (#705, wine/ps5/menu/pw_title_menu.h at 47fda83),
++ * unchanged, because DXVK 2.6.2-prospero3's HUD item "menu" reads exactly
++ * this. The title owns the menu: it reads the DualSense, keeps the cursor
++ * and the text, and stores a snapshot in the sink (pw_wine_set_menu). Code
++ * inside the game (DXVK's HUD) asks for the snapshot once a frame with
++ * NtQueryInformationProcess(NtCurrentProcess(), PW_TITLE_MENU_PROCESS_INFO)
++ * (Wine patch 1082) and draws it over the game's image. A Wine without the
++ * class fails the query, and the renderer then has nothing to draw.
++ *
++ * Pointer-free wire layout, identical for PE32, PE64 and the Unix provider.
++ * Text is ASCII (the HUD font has no other glyphs), NUL-terminated. */
++enum { PW_TITLE_MENU_LINES=16,PW_TITLE_MENU_COLUMNS=48 };
++struct pw_title_menu
++{
++    uint32_t version;       /* PW_TITLE_MENU_VERSION */
++    uint32_t sequence;      /* the sink's: changes whenever the snapshot does */
++    uint32_t open;          /* 0: draw nothing; the rest is then zero */
++    uint32_t lines;         /* lines in use, at most PW_TITLE_MENU_LINES */
++    int32_t selected;       /* the highlighted line, or -1 */
++    char title[PW_TITLE_MENU_COLUMNS];
++    char line[PW_TITLE_MENU_LINES][PW_TITLE_MENU_COLUMNS];
++};
++#define PW_TITLE_MENU_PROCESS_INFO 0x50574D01u
++#define PW_TITLE_MENU_VERSION 1u
++
++#endif
+diff --git a/wine/ps5/pw_vulkan_radv.c b/wine/ps5/pw_vulkan_radv.c
+index bc48054..d6ee4d4 100644
+--- a/wine/ps5/pw_vulkan_radv.c
++++ b/wine/ps5/pw_vulkan_radv.c
+@@ -29,6 +29,8 @@ int wsi_videoout_show_tiled(const void *tiled, uint64_t bytes, uint32_t width, u
+ bool wsi_videoout_present_rect(VkRect2D *rect, VkExtent2D *frame);
+ int pw_videoout_idle(void);
+ void pw_videoout_stats(int64_t *flips, uint32_t *queued, uint64_t *waiting_ns);
++bool radv_ps5_gpu_busy_ns(uint64_t *ns);
++int pw_gpu_busy_ns(uint64_t *ns);
+ int pw_videoout_show_tiled(const void *tiled, uint64_t bytes, uint32_t width, uint32_t height);
+ int pw_videoout_cursor(const uint32_t *argb, uint32_t width, uint32_t height, int32_t x, int32_t y,
+                        uint32_t space_width, uint32_t space_height);
+@@ -64,6 +66,19 @@ void pw_videoout_stats(int64_t *flips, uint32_t *queued, uint64_t *waiting_ns)
+     wsi_videoout_stats(flips, queued, waiting_ns);
+ }
+ 
++/* PS5 PC Game Launcher (overlay): the time the GPU has spent on the game's
++ * work, in nanoseconds (RADV patch 0002, PC5's radv_ps5_gpu_busy_ns), for
++ * the in-game menu's GPU load: its change over a second, of the second.
++ * 1 and the time, or 0 when it is not measured (no queue yet, no memory
++ * for the timestamps). */
++int pw_gpu_busy_ns(uint64_t *ns)
++{
++    uint64_t busy = 0;
++    if (!ns || !radv_ps5_gpu_busy_ns(&busy)) return 0;
++    *ns = busy;
++    return 1;
++}
++
+ /* --- the hardware cursor -------------------------------------------------
+  * VideoOut composes up to two 64x64 cursor images over whatever the output
+  * shows, at a position in the shown frame's pixels (measured on FW 12.02:
+diff --git a/wine/ps5/pw_wine_sink.c b/wine/ps5/pw_wine_sink.c
+index b07a61e..356ab37 100644
+--- a/wine/ps5/pw_wine_sink.c
++++ b/wine/ps5/pw_wine_sink.c
+@@ -37,6 +37,10 @@ static pthread_mutex_t audio_lock=PTHREAD_MUTEX_INITIALIZER;
+ static PwWineAudioSink audio_sink;
+ static void *audio_context;
+ static uint64_t grains,grains_dropped;
++/* overlay: the menu has its own lock too, which a renderer takes once a frame. */
++static pthread_mutex_t menu_lock=PTHREAD_MUTEX_INITIALIZER;
++static struct pw_title_menu menu_shown={PW_TITLE_MENU_VERSION,0,0,0,0,{0},{{0}}};
++static uint32_t menu_queries;   /* atomic */
+ 
+ static void create_wake_pipe(void)
+ {
+@@ -351,3 +355,38 @@ int pw_wine_rumble_at(uint32_t index,uint32_t *left,uint32_t *right)
+     return changed;
+ }
+ int pw_wine_rumble(uint32_t *left,uint32_t *right){return pw_wine_rumble_at(0,left,right);}
++
++/* PS5 PC Game Launcher (overlay): the title's menu for DXVK's HUD. A closed
++ * menu is all zero but its version and sequence. */
++void pw_wine_set_menu(const struct pw_title_menu *menu)
++{
++    struct pw_title_menu next;
++    memset(&next,0,sizeof(next));
++    if(menu && menu->open) {
++        next=*menu;
++        next.lines=next.lines>PW_TITLE_MENU_LINES?PW_TITLE_MENU_LINES:next.lines;
++        if(next.selected<-1 || next.selected>=(int32_t)next.lines)next.selected=-1;
++        next.title[PW_TITLE_MENU_COLUMNS-1]=0;
++        for(uint32_t i=0;i<PW_TITLE_MENU_LINES;i++) {
++            if(i<next.lines)next.line[i][PW_TITLE_MENU_COLUMNS-1]=0;
++            else memset(next.line[i],0,sizeof(next.line[i]));
++        }
++    }
++    next.version=PW_TITLE_MENU_VERSION;
++    pthread_mutex_lock(&menu_lock);
++    next.sequence=menu_shown.sequence;
++    if(memcmp(&next,&menu_shown,sizeof(next))) {
++        next.sequence=menu_shown.sequence+1;
++        menu_shown=next;
++    }
++    pthread_mutex_unlock(&menu_lock);
++}
++void pw_wine_menu(struct pw_title_menu *menu)
++{
++    if(!menu)return;
++    __atomic_add_fetch(&menu_queries,1,__ATOMIC_RELAXED);
++    pthread_mutex_lock(&menu_lock);
++    *menu=menu_shown;
++    pthread_mutex_unlock(&menu_lock);
++}
++uint32_t pw_wine_menu_queries(void){return __atomic_load_n(&menu_queries,__ATOMIC_RELAXED);}
+diff --git a/wine/ps5/pw_wine_sink.h b/wine/ps5/pw_wine_sink.h
+index 12e3e19..188d9af 100644
+--- a/wine/ps5/pw_wine_sink.h
++++ b/wine/ps5/pw_wine_sink.h
+@@ -3,6 +3,7 @@
+ #define PW_WINE_SINK_H
+ #include <stdint.h>
+ #include "input/pw_dualsense.h"
++#include "menu/pw_title_menu.h"
+ 
+ /* The meeting point between the title and Wine's PS5 user driver. ntdll
+  * links it: the title reaches the set/post calls through ntdll.prx's
+@@ -109,6 +110,14 @@ int pw_wine_dualsense_output(PwDualSenseOutput *output);
+ /* PS5 PC Game Launcher: how many input reports games have taken from the
+  * DualSense so far, as xinput last said (patch 0920); 0 until it does. */
+ uint32_t pw_wine_dualsense_read_count(void);
++/* PS5 PC Game Launcher (overlay, 0.2.0-ps5steam.19): the in-game menu the
++ * title wants drawn (wine/ps5/menu/pw_title_menu.h), or NULL for none. The
++ * sink sets version and sequence (a new number whenever the text, the cursor
++ * or open changes; the same snapshot again keeps it). */
++void pw_wine_set_menu(const struct pw_title_menu *menu);
++/* How many times a renderer asked for the menu (pw_wine_menu): the title
++ * offers the menu only while this grows, i.e. while something draws it. */
++uint32_t pw_wine_menu_queries(void);
+ /* PS5 PC Game Launcher (0.2.0-ps5steam.12): the input calls a game made,
+  * which win32u's PS5 driver counts (Wine patch 0998), the reads of the
+  * XInput pad (pw_wine_pad), and where the foreground was, for the title's
+@@ -153,6 +162,10 @@ int pw_wine_dualsense(PwDualSenseState *state);
+  * (report 5, PS5 PC Game Launcher pad_playstation, Wine patch 1081): 1 when
+  * it asked anything, which the title then reads. */
+ int pw_wine_dualsense_report(const uint8_t *report,uint32_t size);
++/* The newest menu snapshot, for ntdll's ProcessWineTitleMenu (Wine patch
++ * 1082), which DXVK's HUD asks once a frame; counted. Closed (open 0, the
++ * rest zero but version and sequence) until the title sets one. */
++void pw_wine_menu(struct pw_title_menu *menu);
+ /* The input reports games have taken so far (patch 0920). */
+ void pw_wine_dualsense_reads(uint32_t reads);
+ /* One input call of a game (Wine patch 0998); what >= PW_WINE_INPUT_API_COUNT
+-- 
+2.55.0
+

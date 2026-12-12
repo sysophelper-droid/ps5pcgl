@@ -1,0 +1,14 @@
+# Literals that `scripts/i18n.py extract` must not count as untranslated UI text (docs/I18N.md).
+# Format: <path glob><TAB><regular expression matched against the whole literal>, or strip<TAB><text removed before the check>.
+# Keep this list SHORT: only keyboard letter keys, the font test screen and the fixed tool marker (design section 3).
+#
+# One character: letter keys of the on-screen and USB keyboards (library_search.c, input_keyboard.c), case pairs.
+*	.
+# Font test screen of the UI 1.0 fallback renderer (renderer.c): a pangram and the glyph row, not UI text.
+src/renderer.c	Zażółć gęślą jaźń\..*
+src/renderer.c	Ą Ć Ę Ł Ń Ó Ś Ź Ż .*
+# Fixed, untranslated marker that tools detect (scripts/ps5.py, tests/test_reregister.py); the rest of the line is UI text.
+strip	PS5 PC Game Launcher: ELF dziala! Build
+# Self-test texts that never reach a screen of the app: the GPU probe glyph check, synthetic games of the performance payload.
+src/draw_vk.c	Ąż
+console/performance_payload.c	Gra syntetyczna %05u

@@ -1,0 +1,337 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 1 Nov 2026 19:00:00 +0100
+Subject: [PATCH] ps5steam: park written, port-bound and mapped files (Wine
+ patch 0994)
+
+Runtime 0.2.0-ps5steam.8 carried Wine patch 0993, and Batman: Arkham
+Origins still failed its opens with EMFILE at 281 regular descriptors:
+0993 parks only read-only files without a completion port, and never a
+section's copy of a file. On the template's host Wine with the server
+built with PS5_PARK_DIRECTORIES and PS5_PARK_FILES and a 512-descriptor
+limit, 800 files kept open with GENERIC_WRITE, FILE_WRITE_ATTRIBUTES, a
+completion port or a mapped section each failed at about 250, while
+read-only, overlapped, unbuffered and DELETE handles passed.
+
+Wine patch 0994 tracks every regular file (reopened with its access
+mode), lets a port-bound file be parked, parks a data section's copy of
+a tracked file, and writes a census of the server's files on stderr on
+EMFILE and every 64 tracked opens (counts and extensions only).
+---
+ PUBLICATION_ALLOWLIST.txt                     |   1 +
+ docs/WINE_PS5_BUILD.md                        |   1 +
+ ...-written-port-bound-and-mapped-files.patch | 281 ++++++++++++++++++
+ 3 files changed, 283 insertions(+)
+ create mode 100644 wine/patches/0994-server-ps5-park-written-port-bound-and-mapped-files.patch
+
+diff --git a/PUBLICATION_ALLOWLIST.txt b/PUBLICATION_ALLOWLIST.txt
+index 175821a..027a86f 100644
+--- a/PUBLICATION_ALLOWLIST.txt
++++ b/PUBLICATION_ALLOWLIST.txt
+@@ -570,6 +570,7 @@ wine/patches/0921-win32u-ps5-the-mouse-wheel-and-the-side-buttons.patch
+ wine/patches/0922-faudio-import-upstream-release-26-10.patch
+ wine/patches/0923-mciavi32-play-and-seek-to-the-length-mci-reports.patch
+ wine/patches/0993-server-ps5-park-read-only-file-descriptors.patch
++wine/patches/0994-server-ps5-park-written-port-bound-and-mapped-files.patch
+ 
+ 
+ 
+diff --git a/docs/WINE_PS5_BUILD.md b/docs/WINE_PS5_BUILD.md
+index 61559e1..6f33f60 100644
+--- a/docs/WINE_PS5_BUILD.md
++++ b/docs/WINE_PS5_BUILD.md
+@@ -134,6 +134,7 @@ before evaluating a candidate built from that cache.
+ | 0922 | `faudio`: Wine's own commit `c23103d80838` (Alexandre Julliard, 2026-10-01, "faudio: Import upstream release 26.10."), unchanged: FAudio 26.10 over the pinned revision's 26.09, whose resampler wrote past `resampled_audio`/`decoded_audio` once a voice changed pitch (FAudio #414, #422, Wine bug 60294; upstream `a3b49d6`, `2ead980`, `ee01836`, `833705a`, `81a5b8a`). GRIP (Unreal Engine 4, XAudio2_7) crashed in the audio thread after minutes. The XAudio2 PE modules (`xaudio2_0`–`xaudio2_9`) are built with it (PS5 PC Game Launcher) |
+ | 0923 | `mciavi32`: play, seek and step to a frame between `dwPlayableVideoFrames` (the indexed frames) and the main header's `dwTotalFrames` (what `MCI_STATUS_LENGTH` reports) end at the last playable frame instead of `MCIERR_OUTOFRANGE`; A.D. 2044's intro (`INTRO0.AVI`: 2095 / 2086 frames) reported no multimedia driver. `mciavi32.dll` (i386, x86_64) is built with it (PS5 PC Game Launcher) |
+ | 0993 | `server`: a PS5 title can hold about 256 open files (open() fails with EMFILE after 249 on FW 13.60, whatever RLIMIT_NOFILE says, while dup(), pipes and sockets reach 12554 descriptors), and every file a handle refers to is one the in-process server keeps open, so games that keep a few hundred archives open (Unreal .pak/.utoc/.ucas or .upk, mod jars) ran out and then failed every open and DLL load. Read-only regular files get a budget: the client caches the descriptors of the first 48 it asks for, which are never parked, so a game with few files keeps Wine's behaviour; later ones are handed out uncached and about 48 of them keep a server descriptor, the least recently used one being closed ("parked", as 0871) and opened again by name with the same device and inode and its file position restored. One handed out in the last 100 ms is left live (up to 72), since the client may still use its copy; when open() fails with EMFILE every live file is parked and the open retried. Locked, polled or deleted files are not parked, and a file set to be deleted has its parked handles opened again first, or the delete is refused. A section keeps its own duplicate of the descriptor, so mapped files still count. On a host Wine with a 512-descriptor limit the stock server fails `tests/test_wine_file_handles.py` (1500 files kept open and read, `PROSPERO_TEST_NOFILE=512`) at about 250 files and a server built with `PS5_PARK_FILES` passes it holding at most 120. `WINE_PS5_PARK_FILES=0` parks nothing, `=N` keeps N files live; `WINE_PS5_CACHED_FILES=N` lets the client cache N |
++| 0994 | `server` (after 0993): a regular file is parked whatever its access (opened again with `O_RDWR`/`O_WRONLY`), a completion port no longer keeps it live, and a data section's copy of a tracked file is parked like the file (an image's is left to 0870); a census on stderr (`wine-ps5: files emfile|open open=.. pinned=.. live=.. parked=.. blocked=.. image=.. section=.. deleting=.. uncached=.. other=.. dirs=../.. ext ...`) on EMFILE and every 64 tracked opens. Batman: Arkham Origins (UE3) still ran out of files with 0993 alone; on a host Wine with 512 descriptors, written, port-bound and mapped files each failed at about 250 (PS5 PC Game Launcher) |
+ 
+ ## Allocator
+ 
+diff --git a/wine/patches/0994-server-ps5-park-written-port-bound-and-mapped-files.patch b/wine/patches/0994-server-ps5-park-written-port-bound-and-mapped-files.patch
+new file mode 100644
+index 0000000..21d26b8
+--- /dev/null
++++ b/wine/patches/0994-server-ps5-park-written-port-bound-and-mapped-files.patch
+@@ -0,0 +1,281 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Sun, 1 Nov 2026 19:00:00 +0100
++Subject: [PATCH] server: ps5: park written, port-bound and mapped files too
++
++Patch 0993 parks only files opened read-only, without a completion port,
++and never a section's copy of a file's descriptor. Batman: Arkham Origins
++(Unreal Engine 3) still ran out of files with it: 281 regular descriptors
++when an open failed with EMFILE. A host Wine whose server has a
++512-descriptor limit shows which ways of keeping 800 files open the
++server could not park: a handle with any write access (GENERIC_WRITE,
++FILE_WRITE_ATTRIBUTES), one bound to an I/O completion port, and a file
++whose section stays mapped after its handle is closed. Each failed at
++about 250 files; read-only, overlapped, unbuffered and DELETE-access
++handles passed.
++
++- A regular file is tracked whatever its access, and opened again with
++  it (O_RDWR, O_WRONLY; never O_CREAT, O_EXCL or O_TRUNC). A write is
++  the client's call on its own copy of the descriptor, which shares the
++  open file, so it lands in the file whether or not the server's
++  descriptor is open; locks, queued asyncs and a pending delete keep a
++  file live as before.
++- A completion port no longer keeps a file live: the server posts its
++  completions through fd->completion, not the descriptor.
++- A data section's copy of a tracked file (dup_fd_object with
++  FILE_MAPPING_ACCESS) is tracked and parked like the file and opened
++  again with the file's access mode when a view is mapped or the size
++  is asked; an image's copy is left to patch 0870.
++- A census on stderr, counts and file name extensions only: "wine-ps5:
++  files <emfile|open> open=.. pinned=.. live=.. parked=.. blocked=..
++  image=.. section=.. deleting=.. uncached=.. other=.. dirs=<open>/<parked>
++  ext <ext>=<n>...", when open() fails with EMFILE (the first 5 times) and
++  every 64 tracked opens (at most 40 lines).
++
++Under the host Wine with a 512-descriptor limit, wine_file_modes.exe
++(sync, overlapped, unbuffered, completion port, read-write, written
++through the file pointer and at offsets and read back through new
++handles, FILE_WRITE_ATTRIBUTES, DELETE, mapped sections) keeps 800
++files open and reads each three times in every mode; the 0993 tests
++(1500 files, a renamed and a deleted one, 3001 directories) pass too.
++---
++ server/fd.c | 135 ++++++++++-
++ 1 file changed,  124 insertions(+), 11 deletions(-)
++
++diff --git a/server/fd.c b/server/fd.c
++--- a/server/fd.c
+++++ b/server/fd.c
++@@ -22,6 +22,7 @@
++ #include "config.h"
++ 
++ #include <assert.h>
+++#include <ctype.h>
++ #include <dirent.h>
++ #include <errno.h>
++ #include <fcntl.h>
++@@ -184,6 +185,7 @@ struct fd
++     struct list          ps5_lru_entry;  /* entry in ps5_live_files */
++     off_t                ps5_offset;     /* file position, kept while parked */
++     unsigned long long   ps5_lent_ms;    /* when its descriptor last went to the client uncached */
+++    unsigned int         ps5_dup :1;     /* made by dup_fd_object (a section's copy): never parked */
++ #endif
++ };
++ 
++@@ -191,6 +193,8 @@ struct fd
++ static unsigned int ps5_directory_fds;  /* directory fds alive, parked or not (see ps5_park_directory) */
++ static int ps5_reopen_directory( struct fd *fd );
++ #ifdef PS5_PARK_FILES
+++static void ps5_census_on_emfile(void);  /* Wine patch 0994 */
+++static void ps5_census_on_open(void);
++ static struct list ps5_live_files = LIST_INIT( ps5_live_files ); /* parkable files with a unix_fd, most recent first */
++ static unsigned int ps5_live_count;    /* entries in ps5_live_files */
++ static unsigned int ps5_pinned_count;  /* files handed to the client to cache */
++@@ -1876,7 +1880,7 @@ static struct fd *alloc_fd_object(void)
++     fd->ps5_park_flags = 0;
++ #endif
++ #ifdef PS5_PARK_FILES
++-    fd->ps5_file = fd->ps5_pinned = fd->ps5_live = 0;
+++    fd->ps5_file = fd->ps5_pinned = fd->ps5_live = fd->ps5_dup = 0;
++     fd->ps5_offset = 0;
++     fd->ps5_lent_ms = 0;
++ #endif
++@@ -1931,7 +1935,7 @@ struct fd *alloc_pseudo_fd( const struct fd_ops *fd_user_ops, struct object *use
++     fd->ps5_park_flags = 0;
++ #endif
++ #ifdef PS5_PARK_FILES
++-    fd->ps5_file = fd->ps5_pinned = fd->ps5_live = 0;
+++    fd->ps5_file = fd->ps5_pinned = fd->ps5_live = fd->ps5_dup = 0;
++     fd->ps5_offset = 0;
++     fd->ps5_lent_ms = 0;
++ #endif
++@@ -2103,7 +2107,7 @@ static int ps5_park_file( struct fd *fd, int force )
++     if (fd->unix_fd == -1 || !fd->closed || fd->closed->unix_fd != fd->unix_fd ||
++         !list_empty( &fd->inode->locks ) || !list_empty( &fd->locks ) ||
++         async_queued( &fd->read_q ) || async_queued( &fd->write_q ) || async_queued( &fd->wait_q ) ||
++-        fd->completion || ps5_inode_deleting( fd->inode ))
+++        ps5_inode_deleting( fd->inode ))
++         return 0;
++     if (!force && fd->ps5_lent_ms && ps5_now_ms() - fd->ps5_lent_ms < PS5_LENT_GRACE_MS) return 0;
++     /* every fd has a poll slot; one that is polled keeps its descriptor */
++@@ -2147,14 +2151,22 @@ static int ps5_free_files( struct fd *keep )
++     return ps5_live_count < count;
++ }
++ 
++-/* a read-only regular file just opened: from now on it can be parked */
++-static void ps5_track_file( struct fd *fd, int flags )
+++/* a regular file just opened: from now on it can be parked. PS5 PC Game
+++ * Launcher (Wine patch 0994): also one opened for writing, opened again
+++ * with its access mode (O_RDWR, O_WRONLY), and one bound to a completion
+++ * port, whose completions the server posts through fd->completion, not
+++ * the descriptor. A write is the client's own call on its copy of the
+++ * descriptor, which shares the open file, so it lands in the file before
+++ * or after the server's descriptor is closed; what a file still needs
+++ * keeps it live as for a read-only one (locks, queued asyncs, a delete). */
+++static void ps5_track_file( struct fd *fd, int flags, int rw_mode )
++ {
++     unsigned int limit = ps5_live_files_limit();
++ 
++     if (!limit || !fd->cacheable || !fd->inode || !fd->closed || !fd->unix_name || fd->closed->disp_flags) return;
++     fd->ps5_file = 1;
++-    fd->ps5_park_flags = O_RDONLY | (flags & ~(O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC));
+++    fd->ps5_park_flags = rw_mode | (flags & ~(O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC));
+++    ps5_census_on_open();
++     ps5_add_live_file( fd );
++     ps5_trim_live_files( limit, fd, 0 );
++ }
++@@ -2200,8 +2212,11 @@ static int ps5_reopen_file( struct fd *fd )
++     int unix_fd;
++ 
++     ps5_trim_live_files( ps5_live_files_limit() ? ps5_live_files_limit() - 1 : 0, fd, 0 );
++-    if ((unix_fd = open( fd->unix_name, fd->ps5_park_flags )) == -1 && errno == EMFILE && ps5_free_files( fd ))
++-        unix_fd = open( fd->unix_name, fd->ps5_park_flags );
+++    if ((unix_fd = open( fd->unix_name, fd->ps5_park_flags )) == -1 && errno == EMFILE)
+++    {
+++        ps5_census_on_emfile();
+++        if (ps5_free_files( fd )) unix_fd = open( fd->unix_name, fd->ps5_park_flags );
+++    }
++     if (unix_fd == -1)
++     {
++         file_set_error();
++@@ -2220,6 +2235,84 @@ static int ps5_reopen_file( struct fd *fd )
++     if (!fd->ps5_pinned) ps5_add_live_file( fd );
++     return 0;
++ }
+++/* PS5 PC Game Launcher (Wine patch 0994): what the server's files are, on
+++ * stderr ("wine-ps5: files ..."), counts and file name extensions only: the
+++ * regular files and directories with a handle, by how 0993 keeps them -
+++ * pinned (the client's to cache), live, parked, and those it does not park
+++ * with the reason. Written when open() fails with EMFILE (the first 5
+++ * times) and every PS5_CENSUS_EVERY tracked opens (at most PS5_CENSUS_MAX). */
+++#define PS5_CENSUS_EVERY 64
+++#define PS5_CENSUS_MAX   40
+++#define PS5_CENSUS_EXTS  6
+++static unsigned int ps5_census_lines, ps5_census_emfile, ps5_census_opens;
+++static void ps5_census_ext( const char *name, char ext[][8], unsigned int *counts )
+++{
+++    const char *dot = name ? strrchr( name, '.' ) : NULL, *slash = name ? strrchr( name, '/' ) : NULL;
+++    char key[8];
+++    unsigned int i, n;
+++
+++    if (!dot || (slash && dot < slash) || !dot[1] || strlen( dot + 1 ) >= sizeof(key)) strcpy( key, "-" );
+++    else for (n = 0; (key[n] = (char)tolower( (unsigned char)dot[1 + n] )); n++) if (!isalnum( (unsigned char)key[n] )) key[n] = '_';
+++    for (i = 0; i < PS5_CENSUS_EXTS && ext[i][0]; i++) if (!strcmp( ext[i], key )) { counts[i]++; return; }
+++    if (i < PS5_CENSUS_EXTS) { strcpy( ext[i], key ); counts[i] = 1; }
+++    else counts[PS5_CENSUS_EXTS]++;  /* others */
+++}
+++static void ps5_file_census( const char *why )
+++{
+++    unsigned int open = 0, pinned = 0, live = 0, parked = 0, blocked = 0, image = 0, section = 0, deleting = 0;
+++    unsigned int other = 0, dirs = 0, dirs_parked = 0, uncached = 0, i, h;
+++    char ext[PS5_CENSUS_EXTS][8] = {{0}};
+++    unsigned int counts[PS5_CENSUS_EXTS + 1] = {0};
+++    struct device *device;
+++    struct inode *inode;
+++    struct fd *fd;
+++
+++    for (h = 0; h < DEVICE_HASH_SIZE; h++)
+++    {
+++        if (!device_hash[h].next) continue;
+++        LIST_FOR_EACH_ENTRY( device, &device_hash[h], struct device, entry )
+++        for (i = 0; i < INODE_HASH_SIZE; i++)
+++        LIST_FOR_EACH_ENTRY( inode, &device->inode_hash[i], struct inode, entry )
+++        LIST_FOR_EACH_ENTRY( fd, &inode->open, struct fd, inode_entry )
+++        {
+++            if (fd->ps5_counted) { dirs++; if (fd->ps5_parked) dirs_parked++; continue; }
+++            if (fd->ps5_parked) { parked++; continue; }
+++            if (fd->unix_fd == -1) continue;
+++            open++;
+++            if (fd->ps5_pinned) pinned++;
+++            else if (fd->ps5_live)
+++            {
+++                live++;
+++                if (!list_empty( &inode->locks ) || async_queued( &fd->read_q ) || async_queued( &fd->write_q ) ||
+++                    async_queued( &fd->wait_q ) || ps5_inode_deleting( inode )) blocked++;
+++                continue;
+++            }
+++            else if (fd->ps5_dup) { if (fd->access & FILE_MAPPING_IMAGE) image++; else section++; }
+++            else if (fd->closed && fd->closed->disp_flags) deleting++;
+++            else if (!fd->cacheable) uncached++;
+++            else other++;
+++            if (!fd->ps5_pinned) ps5_census_ext( fd->unix_name, ext, counts );
+++        }
+++    }
+++    fprintf( stderr, "wine-ps5: files %s open=%u pinned=%u live=%u parked=%u blocked=%u image=%u section=%u "
+++             "deleting=%u uncached=%u other=%u dirs=%u/%u ext", why, open, pinned, live, parked, blocked, image,
+++             section, deleting, uncached, other, dirs, dirs_parked );
+++    for (i = 0; i < PS5_CENSUS_EXTS && ext[i][0]; i++) fprintf( stderr, " %s=%u", ext[i], counts[i] );
+++    if (counts[PS5_CENSUS_EXTS]) fprintf( stderr, " others=%u", counts[PS5_CENSUS_EXTS] );
+++    fprintf( stderr, "\n" );
+++}
+++static void ps5_census_on_emfile(void)
+++{
+++    if (ps5_census_emfile < 5) { ps5_census_emfile++; ps5_file_census( "emfile" ); }
+++}
+++static void ps5_census_on_open(void)
+++{
+++    if (++ps5_census_opens % PS5_CENSUS_EVERY == 0 && ps5_census_lines < PS5_CENSUS_MAX)
+++    {
+++        ps5_census_lines++;
+++        ps5_file_census( "open" );
+++    }
+++}
++ #endif
++ 
++ /* a parked fd's unix_fd, opened again by its name (see ps5_unpark_directory) */
++@@ -2265,6 +2358,9 @@ struct fd *dup_fd_object( struct fd *orig, unsigned int access, unsigned int sha
++ 
++     fd->options    = options;
++     fd->cacheable  = orig->cacheable;
+++#ifdef PS5_PARK_FILES
+++    fd->ps5_dup    = 1;
+++#endif
++ 
++     if (orig->unix_name)
++     {
++@@ -2304,6 +2400,20 @@ struct fd *dup_fd_object( struct fd *orig, unsigned int access, unsigned int sha
++         file_set_error();
++         goto failed;
++     }
+++#ifdef PS5_PARK_FILES
+++    /* Wine patch 0994: a data section's copy of a file 0993 tracks shares the
+++     * open file and keeps it counted for as long as the section exists, so it
+++     * is parked like the file (reopened with the file's access mode when a view
+++     * is mapped or the size is asked); an image's copy is left to 0870. */
+++    if (orig->ps5_file && fd->inode && fd->closed && fd->unix_name && (access & FILE_MAPPING_ACCESS) &&
+++        !(access & FILE_MAPPING_IMAGE) && ps5_live_files_limit())
+++    {
+++        fd->ps5_file = 1;
+++        fd->ps5_park_flags = orig->ps5_park_flags;
+++        ps5_add_live_file( fd );
+++        ps5_trim_live_files( ps5_live_files_limit(), fd, 0 );
+++    }
+++#endif
++     return fd;
++ 
++ failed:
++@@ -2532,8 +2642,11 @@ struct fd *open_fd( struct fd *root, const char *name, struct unicode_str nt_nam
++ 
++     fd->unix_fd = open( name, rw_mode | (flags & ~O_TRUNC), *mode );
++ #ifdef PS5_PARK_FILES
++-    if (fd->unix_fd == -1 && errno == EMFILE && ps5_free_files( NULL ))
++-        fd->unix_fd = open( name, rw_mode | (flags & ~O_TRUNC), *mode );
+++    if (fd->unix_fd == -1 && errno == EMFILE)
+++    {
+++        ps5_census_on_emfile();
+++        if (ps5_free_files( NULL )) fd->unix_fd = open( name, rw_mode | (flags & ~O_TRUNC), *mode );
+++    }
++ #endif
++     if (fd->unix_fd == -1)
++     {
++@@ -2657,7 +2770,7 @@ struct fd *open_fd( struct fd *root, const char *name, struct unicode_str nt_nam
++     {
++         if (ps5_untrack_inode_files( fd->inode ) == -1) goto error;
++     }
++-    else if (S_ISREG( st.st_mode ) && rw_mode == O_RDONLY) ps5_track_file( fd, flags );
+++    else if (S_ISREG( st.st_mode )) ps5_track_file( fd, flags, rw_mode );
++ #endif
++     if (root_fd != -1) fchdir( server_dir_fd ); /* go back to the server dir */
++     return fd;
++-- 
++2.43.0
++

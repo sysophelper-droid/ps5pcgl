@@ -1,0 +1,42 @@
+# App version number
+
+[Polska wersja](../VERSIONING.md)
+
+Since 2026-11-02 the app has a **version number** next to the build ID. The first numbered version: **1.0.0**.
+
+## 1. Version and build
+
+| | Version | Build |
+| --- | --- | --- |
+| Form | `MAJOR.MINOR.PATCH` (e.g. `1.0.0`) | 12 hex characters (e.g. `a44672558143`) |
+| Source | the `VERSION` file in the root folder — changed by hand for a release | SHA-256 digest of the sources, the diagnostics configuration, the variant and the version (`scripts/ps5.py`) |
+| Meaning | for people: what changed between releases | for tools: exactly which binary |
+
+- **MAJOR** — incompatible changes (e.g. a data format without migration, different console requirements).
+- **MINOR** — new features (e.g. interface sounds, a new platform).
+- **PATCH** — fixes without new features.
+- PS5 format limits: MAJOR ≤ 99, MINOR and PATCH ≤ 999 (`contentVersion`), and for the `.pkg` MINOR ≤ 99 (§2).
+  `scripts/ps5.py app_version()` refuses any other form (no `v`, no suffixes, no leading zeros).
+- The same code with another version has another build (the version is part of the digest).
+
+## 2. Where the version shows
+
+- **App:** Settings → the last row “App version” („Wersja aplikacji”): `1.0.0 (build a44672558143)`; information only
+  (✕ and ←/→ do nothing). The footer of the screens still shows the build alone.
+- **`build_info.h`:** `PS5PCGL_VERSION` next to `PS5PCGL_BUILD_ID`; in code through `src/app_version.h` (host tests without a
+  build: `0.0.0-dev`, build `host`).
+- **`sce_sys/param.json`:** `contentVersion` = `MM.mmm.ppp` (1.0.0 → `01.000.000`; previously a fixed `01.000.003`),
+  `masterVersion` unchanged (`01.00`). `native_app.py build` writes it from the template `packaging/sce_sys/param.json`.
+- **`dist/build-info.json`, `dist/native-build-info.json`:** the `version` and `content_version` fields.
+- **The `.pkg`:** name `PS5-PC-Game-Launcher-<version>.pkg`, package version `MAJOR.MINOR` (`01.00`), `pkg-build-info.json`
+  ([PACKAGING.md](PACKAGING.md)).
+- **The `PROGRESS.md` journal:** a deployment gives the version and the build (e.g. “1.0.0 / `a44672558143`”).
+
+The PS5 startup notification stays unchanged (“PS5 PC Game Launcher: ELF dziala! Build …”) — tools and tests recognize this
+fixed text.
+
+## 3. Releasing a new version
+
+1. Change `VERSION` (e.g. `1.1.0`).
+2. An entry in `PROGRESS.md` and `PROGRESS.en.md` (version, build, what is new).
+3. `python3 scripts/native_app.py pkg` — the distribution package; for your own console `update` as before.

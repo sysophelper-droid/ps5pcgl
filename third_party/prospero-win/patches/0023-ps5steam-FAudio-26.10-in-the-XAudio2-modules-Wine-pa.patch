@@ -1,0 +1,577 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Fri, 30 Oct 2026 01:50:00 +0100
+Subject: [PATCH 23/24] ps5steam: FAudio 26.10 in the XAudio2 modules (Wine
+ patch 0922)
+
+GRIP (Unreal Engine 4, XAudio2_7) crashed after five or six minutes with
+a page fault in the audio thread, in XAudio2_7.dll: once at OnLoopEnd's
+call in end_buffer, once writing decoded samples (DecodePCM16) - heap
+memory the mixer had already overrun. The pinned Wine revision carries
+FAudio 26.09, whose resampler wrote past its buffers once a voice played
+at ratio 1 and then changed pitch (FAudio #414, #422; Wine bug 60294).
+Upstream fixed it in 26.10 (a3b49d6, 2ead980, ee01836, 833705a, 81a5b8a,
+Ethan Lee and Bart van der Werf), and Wine imported 26.10 as c23103d80838
+(Alexandre Julliard, 2026-10-01): Wine patch 0922 is that commit,
+unchanged; it applies to the pinned revision as it is.
+
+build_wine_ps5.sh builds the XAudio2 PE modules (xaudio2_0 to xaudio2_9,
+i386 and x86_64) from the patched tree, so the package can carry them.
+XACT, X3DAudio and XAPOFX keep the release's (26.09) build.
+---
+ PUBLICATION_ALLOWLIST.txt                     |   1 +
+ docs/WINE_PS5_BUILD.md                        |   1 +
+ tools/build_wine_ps5.sh                       |   4 +
+ ...faudio-import-upstream-release-26-10.patch | 504 ++++++++++++++++++
+ 4 files changed, 510 insertions(+)
+ create mode 100644 wine/patches/0922-faudio-import-upstream-release-26-10.patch
+
+diff --git a/PUBLICATION_ALLOWLIST.txt b/PUBLICATION_ALLOWLIST.txt
+index 8aa8249..be07512 100644
+--- a/PUBLICATION_ALLOWLIST.txt
++++ b/PUBLICATION_ALLOWLIST.txt
+@@ -559,6 +559,7 @@ wine/patches/0910-win32u-ps5-worker-desktop-cache.patch
+ wine/patches/0919-dnsapi-report-unavailable-unix-backend.patch
+ wine/patches/0920-xinput-ps5-count-the-dualsense-reports-games-take.patch
+ wine/patches/0921-win32u-ps5-the-mouse-wheel-and-the-side-buttons.patch
++wine/patches/0922-faudio-import-upstream-release-26-10.patch
+ 
+ 
+ 
+diff --git a/docs/WINE_PS5_BUILD.md b/docs/WINE_PS5_BUILD.md
+index 729f05d..300b27a 100644
+--- a/docs/WINE_PS5_BUILD.md
++++ b/docs/WINE_PS5_BUILD.md
+@@ -130,6 +130,7 @@ before evaluating a candidate built from that cache.
+ | 0903 | `ntdll`: a signal frame keeps the FS base it was taken with when the thread resumes where it was; the host's is set only where the handler sends a context to Wine's 64-bit code (the exception dispatcher, a different 64-bit context). The native WoW64 CPU sets the guest FS just before it switches to 32-bit code, and a signal in that window used to send the thread into its 32-bit code with the host FS (GTA San Andreas' DXVK workers crashing at startup in `RtlEnterCriticalSection`) |
+ | 0920 | `xinput`: dualsense mode: `dualsense.c` counts the input reports a game takes (reads answered, `IOCTL_HID_GET_INPUT_REPORT`; not raw input, which is sent regardless) and the Unix side passes the total to the title's sink (`pw_wine_dualsense_reads`), for the title's session summary (counts only) |
+ | 0921 | `win32u`: the PS5 driver takes the sink's mouse wheel (type 4: vertical or horizontal, in `WHEEL_DELTA` units) and the side buttons (buttons 3 and 4) and sends them as `MOUSEEVENTF_WHEEL`/`MOUSEEVENTF_HWHEEL` and `MOUSEEVENTF_XDOWN`/`XUP` with `XBUTTON1`/`XBUTTON2`, so games get `WM_MOUSEWHEEL`, `WM_MOUSEHWHEEL`, `WM_XBUTTON*` and the raw input DirectInput reads (PS5 PC Game Launcher) |
++| 0922 | `faudio`: Wine's own commit `c23103d80838` (Alexandre Julliard, 2026-10-01, "faudio: Import upstream release 26.10."), unchanged: FAudio 26.10 over the pinned revision's 26.09, whose resampler wrote past `resampled_audio`/`decoded_audio` once a voice changed pitch (FAudio #414, #422, Wine bug 60294; upstream `a3b49d6`, `2ead980`, `ee01836`, `833705a`, `81a5b8a`). GRIP (Unreal Engine 4, XAudio2_7) crashed in the audio thread after minutes. The XAudio2 PE modules (`xaudio2_0`–`xaudio2_9`) are built with it (PS5 PC Game Launcher) |
+ 
+ ## Allocator
+ 
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index e62a92a..62b1cfb 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -108,6 +108,10 @@ PE_MODULES="ntdll win32u xinput1_1 xinput1_2 xinput1_3 xinput1_4 xinputuap quart
+ # dnsapi: without its Unix side (the title has no resolver) a call reports
+ # ERROR_NOT_SUPPORTED instead of dispatching through a null handle (patch 0919).
+ PE_MODULES="$PE_MODULES dnsapi"
++# PS5 PC Game Launcher: every XAudio2 links FAudio statically, which patch
++# 0922 brings to Wine's import of FAudio 26.10 (26.09 overran its resample
++# buffer: games crashed in the audio thread, FAudio #414).
++PE_MODULES="$PE_MODULES xaudio2_0 xaudio2_1 xaudio2_2 xaudio2_3 xaudio2_4 xaudio2_5 xaudio2_6 xaudio2_7 xaudio2_8 xaudio2_9"
+ # Everything optional but FreeType (built below) is off: the console has none
+ # of these libraries, and a configure-time probe against the payload SDK must
+ # not pick up host headers.
+diff --git a/wine/patches/0922-faudio-import-upstream-release-26-10.patch b/wine/patches/0922-faudio-import-upstream-release-26-10.patch
+new file mode 100644
+index 0000000..14ee495
+--- /dev/null
++++ b/wine/patches/0922-faudio-import-upstream-release-26-10.patch
+@@ -0,0 +1,504 @@
++From c23103d8083872c75cd4f9a5d6b54ad222177e50 Mon Sep 17 00:00:00 2001
++From: Alexandre Julliard <julliard@winehq.org>
++Date: Thu, 1 Oct 2026 21:13:48 +0200
++Subject: [PATCH] faudio: Import upstream release 26.10.
++
++---
++ dlls/xactengine3_7/tests/xact3.c  |  2 +-
++ libs/faudio/include/FAudio.h      |  2 +-
++ libs/faudio/src/F3DAudio.c        | 80 ++++++++++++----------------
++ libs/faudio/src/FACT3D.c          | 11 +++-
++ libs/faudio/src/FACT_internal.c   | 87 ++++++++++++++++++++++++-------
++ libs/faudio/src/FAudio.c          | 23 ++++++--
++ libs/faudio/src/FAudio_internal.c | 48 +++++++++++------
++ 7 files changed, 164 insertions(+), 89 deletions(-)
++
++diff --git a/dlls/xactengine3_7/tests/xact3.c b/dlls/xactengine3_7/tests/xact3.c
++index 193067917ff..4f29d8e1c12 100644
++--- a/dlls/xactengine3_7/tests/xact3.c
+++++ b/dlls/xactengine3_7/tests/xact3.c
++@@ -1538,7 +1538,7 @@ static void test_create_wavebank(void)
++     streaming_params.file = file;
++     streaming_params.packetSize = 16;
++     hr = IXACT3Engine_CreateStreamingWaveBank(engine, &streaming_params, &wavebank);
++-    todo_wine ok(hr == S_OK, "Got hr %#lx.\n", hr);
+++    ok(hr == S_OK, "Got hr %#lx.\n", hr);
++ 
++     CloseHandle(file);
++ 
++diff --git a/libs/faudio/include/FAudio.h b/libs/faudio/include/FAudio.h
++index c9a3b5c1715..492c1494418 100644
++--- a/libs/faudio/include/FAudio.h
+++++ b/libs/faudio/include/FAudio.h
++@@ -496,7 +496,7 @@ extern FAudioGUID DATAFORMAT_SUBTYPE_IEEE_FLOAT;
++ 
++ #define FAUDIO_ABI_VERSION	 0
++ #define FAUDIO_MAJOR_VERSION	26
++-#define FAUDIO_MINOR_VERSION	 9
+++#define FAUDIO_MINOR_VERSION	10
++ #define FAUDIO_PATCH_VERSION	 0
++ 
++ #define FAUDIO_COMPILED_VERSION ( \
++diff --git a/libs/faudio/src/F3DAudio.c b/libs/faudio/src/F3DAudio.c
++index 8da22fcb01b..85a842a72c0 100644
++--- a/libs/faudio/src/F3DAudio.c
+++++ b/libs/faudio/src/F3DAudio.c
++@@ -27,13 +27,7 @@
++ #include "F3DAudio.h"
++ #include "FAudio_internal.h"
++ 
++-#include <math.h> /* ONLY USE THIS FOR isnan! */
++-#include <float.h> /* ONLY USE THIS FOR FLT_MIN/FLT_MAX! */
++-
++-/* VS2010 doesn't define isnan (which is C99), so here it is. */
++-#if defined(_MSC_VER) && !defined(isnan)
++-#define isnan(x) _isnan(x)
++-#endif
+++#include <float.h> /* ONLY USE THIS FOR FLT_MIN/FLT_MAX/FLT_EPSILON! */
++ 
++ /* UTILITY MACROS */
++ 
++@@ -1375,6 +1369,7 @@ static inline void CalculateMatrix(
++  */
++ static inline void CalculateDoppler(
++ 	float SpeedOfSound,
+++	float SpeedOfSoundEpsilon,
++ 	const F3DAUDIO_LISTENER* pListener,
++ 	const F3DAUDIO_EMITTER* pEmitter,
++ 	F3DAUDIO_VECTOR emitterToListener,
++@@ -1383,55 +1378,42 @@ static inline void CalculateDoppler(
++ 	float* emitterVelocityComponent,
++ 	float* DopplerFactor
++ ) {
++-	float scaledSpeedOfSound;
++ 	*DopplerFactor = 1.0f;
++ 
++ 	/* Project... */
++-	if (eToLDistance != 0.0f)
+++	if (eToLDistance > FLT_EPSILON)
++ 	{
++ 		*listenerVelocityComponent =
++ 			VectorDot(emitterToListener, pListener->Velocity) / eToLDistance;
++ 		*emitterVelocityComponent =
++ 			VectorDot(emitterToListener, pEmitter->Velocity) / eToLDistance;
+++
+++		if (pEmitter->DopplerScaler > 0.0f)
+++		{
+++			/* Multiply... */
+++			float scaledListenerVelocityComponent = *listenerVelocityComponent * pEmitter->DopplerScaler;
+++			float scaledEmitterVelocityComponent = *emitterVelocityComponent * pEmitter->DopplerScaler;
+++
+++			/* ... then Clamp. */
+++			*DopplerFactor = (
+++				SpeedOfSound - FAudio_clamp(scaledListenerVelocityComponent, -SpeedOfSoundEpsilon, SpeedOfSoundEpsilon)
+++			) / (
+++				SpeedOfSound - FAudio_clamp(scaledEmitterVelocityComponent, -SpeedOfSoundEpsilon, SpeedOfSoundEpsilon)
+++			);
+++
+++			/* Limit the pitch shifting to 2 octaves up and 1 octave down */
+++			*DopplerFactor = FAudio_clamp(
+++				*DopplerFactor,
+++				0.5f,
+++				4.0f
+++			);
+++		}
++ 	}
++ 	else
++ 	{
++ 		*listenerVelocityComponent = 0.0f;
++ 		*emitterVelocityComponent = 0.0f;
++ 	}
++-
++-	if (pEmitter->DopplerScaler > 0.0f)
++-	{
++-		scaledSpeedOfSound = SpeedOfSound / pEmitter->DopplerScaler;
++-
++-		/* Clamp... */
++-		*listenerVelocityComponent = FAudio_min(
++-			*listenerVelocityComponent,
++-			scaledSpeedOfSound
++-		);
++-		*emitterVelocityComponent = FAudio_min(
++-			*emitterVelocityComponent,
++-			scaledSpeedOfSound
++-		);
++-
++-		/* ... then Multiply. */
++-		*DopplerFactor = (
++-			SpeedOfSound - pEmitter->DopplerScaler * *listenerVelocityComponent
++-		) / (
++-			SpeedOfSound - pEmitter->DopplerScaler * *emitterVelocityComponent
++-		);
++-		if (isnan(*DopplerFactor)) /* If emitter/listener are at the same pos... */
++-		{
++-			*DopplerFactor = 1.0f;
++-		}
++-
++-		/* Limit the pitch shifting to 2 octaves up and 1 octave down */
++-		*DopplerFactor = FAudio_clamp(
++-			*DopplerFactor,
++-			0.5f,
++-			4.0f
++-		);
++-	}
++ }
++ 
++ void F3DAudioCalculate(
++@@ -1445,13 +1427,19 @@ void F3DAudioCalculate(
++ 	F3DAUDIO_VECTOR emitterToListener;
++ 	float eToLDistance, normalizedDistance, dp;
++ 
+++	/* Clang treats #pragma pack(push, 1) as both pack and align attributes.
+++	 * 1 byte alignment can produce UB or even errors with modern Apple linker:
+++	 * https://github.com/FNA-XNA/FAudio/issues/362
+++	 * - F3DAUDIO_DISTANCE_CURVE_POINT requires 4 bytes alignment for float values
+++	 * - F3DAUDIO_DISTANCE_CURVE requires 8 bytes alignment for 64-bit pointer
+++	 */
++ 	#define DEFAULT_POINTS(name, x1, y1, x2, y2) \
++-		static F3DAUDIO_DISTANCE_CURVE_POINT name##Points[2] = \
+++		static ALIGN(F3DAUDIO_DISTANCE_CURVE_POINT, 4) name##Points[2] = \
++ 		{ \
++ 			{ x1, y1 }, \
++ 			{ x2, y2 } \
++ 		}; \
++-		static F3DAUDIO_DISTANCE_CURVE name##Default = \
+++		static ALIGN(F3DAUDIO_DISTANCE_CURVE, 8) name##Default = \
++ 		{ \
++ 			(F3DAUDIO_DISTANCE_CURVE_POINT*) &name##Points[0], 2 \
++ 		};
++@@ -1521,6 +1509,7 @@ void F3DAudioCalculate(
++ 	{
++ 		CalculateDoppler(
++ 			SPEEDOFSOUND(Instance),
+++			SPEEDOFSOUNDEPSILON(Instance),
++ 			pListener,
++ 			pEmitter,
++ 			emitterToListener,
++@@ -1537,8 +1526,7 @@ void F3DAudioCalculate(
++ 		/* Determined roughly.
++ 		 * Below that distance, the emitter angle is considered to be PI/2.
++ 		 */
++-		#define EMITTER_ANGLE_NULL_DISTANCE 1.2e-7
++-		if (eToLDistance < EMITTER_ANGLE_NULL_DISTANCE)
+++		if (eToLDistance < FLT_EPSILON)
++ 		{
++ 			pDSPSettings->EmitterToListenerAngle = F3DAUDIO_PI / 2.0f;
++ 		}
++diff --git a/libs/faudio/src/FACT3D.c b/libs/faudio/src/FACT3D.c
++index 434107fca1c..a7767cbb049 100644
++--- a/libs/faudio/src/FACT3D.c
+++++ b/libs/faudio/src/FACT3D.c
++@@ -25,6 +25,7 @@
++  */
++ 
++ #include "FACT3D.h"
+++#include "FAudio_internal.h"
++ 
++ uint32_t FACT3DInitialize(
++ 	FACTAudioEngine *pEngine,
++@@ -64,12 +65,18 @@ uint32_t FACT3DCalculate(
++ 	F3DAUDIO_EMITTER *pEmitter,
++ 	F3DAUDIO_DSP_SETTINGS *pDSPSettings
++ ) {
++-	static F3DAUDIO_DISTANCE_CURVE_POINT DefaultCurvePoints[2] =
+++	/* Clang treats #pragma pack(push, 1) as both pack and align attributes.
+++	 * 1 byte alignment can produce UB or even errors with modern Apple linker:
+++	 * https://github.com/FNA-XNA/FAudio/issues/362
+++	 * - F3DAUDIO_DISTANCE_CURVE_POINT requires 4 bytes alignment for float values
+++	 * - F3DAUDIO_DISTANCE_CURVE requires 8 bytes alignment for 64-bit pointer
+++	 */
+++	static ALIGN(F3DAUDIO_DISTANCE_CURVE_POINT, 4) DefaultCurvePoints[2] =
++ 	{
++ 		{ 0.0f, 1.0f },
++ 		{ 1.0f, 1.0f }
++ 	};
++-	static F3DAUDIO_DISTANCE_CURVE DefaultCurve =
+++	static ALIGN(F3DAUDIO_DISTANCE_CURVE, 8) DefaultCurve =
++ 	{
++ 		(F3DAUDIO_DISTANCE_CURVE_POINT*) &DefaultCurvePoints[0], 2
++ 	};
++diff --git a/libs/faudio/src/FACT_internal.c b/libs/faudio/src/FACT_internal.c
++index 14ee96b219d..7bb012c63c5 100644
++--- a/libs/faudio/src/FACT_internal.c
+++++ b/libs/faudio/src/FACT_internal.c
++@@ -2257,12 +2257,32 @@ uint32_t FACT_INTERNAL_ParseAudioEngine(
++ 	return FAUDIO_OK;
++ }
++ 
++-void FACT_INTERNAL_ParseTrackEvents(
++-	const uint8_t **ptr,
++-	bool se,
++-	FACTTrack *track,
++-	FAudioMallocFunc pMalloc
++-) {
+++static uint16_t variation_flags_from_3_0(uint8_t old_flags)
+++{
+++	uint16_t flags = 0;
+++
+++	if (old_flags & 0x01)
+++		flags |= VARIATION_FLAG_VOLUME_ADD;
+++	if (old_flags & 0x02)
+++		FAudio_Log("Ignoring unknown 3.0 variation flag 0x2.\n");
+++	if (old_flags & 0x04)
+++		flags |= VARIATION_FLAG_PITCH_ADD;
+++	if (old_flags & 0x08)
+++		FAudio_Log("Ignoring unknown 3.0 variation flag 0x8.\n");
+++	if (old_flags & 0x10)
+++		flags |= VARIATION_FLAG_PITCH_NEW_ON_LOOP;
+++	if (old_flags & 0x20)
+++		flags |= VARIATION_FLAG_VOLUME_NEW_ON_LOOP;
+++	if (old_flags & 0x40)
+++		flags |= VARIATION_FLAG_PITCH;
+++	if (old_flags & 0x80)
+++		flags |= VARIATION_FLAG_VOLUME;
+++	return flags;
+++}
+++
+++static void parse_track_events(const uint8_t **ptr, bool se, FACTTrack *track,
+++	FAudioMallocFunc pMalloc, uint16_t content_version)
+++{
++ 	FACTEvent *events;
++ 	uint32_t evtInfo;
++ 	uint8_t minWeight, maxWeight, separator;
++@@ -2350,11 +2370,18 @@ void FACT_INTERNAL_ParseTrackEvents(
++ 			event->wave.maxPitch = read_s16(ptr, se);
++ 			event->wave.minVolume = read_volbyte(ptr);
++ 			event->wave.maxVolume = read_volbyte(ptr);
++-			event->wave.minFrequency = read_f32(ptr, se);
++-			event->wave.maxFrequency = read_f32(ptr, se);
++-			event->wave.minQFactor = read_f32(ptr, se);
++-			event->wave.maxQFactor = read_f32(ptr, se);
++-			event->wave.variationFlags = read_u16(ptr, se);
+++			if (content_version > FACT_CONTENT_VERSION_3_0)
+++			{
+++				event->wave.minFrequency = read_f32(ptr, se);
+++				event->wave.maxFrequency = read_f32(ptr, se);
+++				event->wave.minQFactor = read_f32(ptr, se);
+++				event->wave.maxQFactor = read_f32(ptr, se);
+++				event->wave.variationFlags = read_u16(ptr, se);
+++			}
+++			else
+++			{
+++				event->wave.variationFlags = variation_flags_from_3_0(read_u8(ptr));
+++			}
++ 		}
++ 		else if (EVTTYPE(FACTEVENT_PLAYWAVETRACKEFFECTVARIATION))
++ 		{
++@@ -2372,11 +2399,18 @@ void FACT_INTERNAL_ParseTrackEvents(
++ 			event->wave.maxPitch = read_s16(ptr, se);
++ 			event->wave.minVolume = read_volbyte(ptr);
++ 			event->wave.maxVolume = read_volbyte(ptr);
++-			event->wave.minFrequency = read_f32(ptr, se);
++-			event->wave.maxFrequency = read_f32(ptr, se);
++-			event->wave.minQFactor = read_f32(ptr, se);
++-			event->wave.maxQFactor = read_f32(ptr, se);
++-			event->wave.variationFlags = read_u16(ptr, se);
+++			if (content_version > FACT_CONTENT_VERSION_3_0)
+++			{
+++				event->wave.minFrequency = read_f32(ptr, se);
+++				event->wave.maxFrequency = read_f32(ptr, se);
+++				event->wave.minQFactor = read_f32(ptr, se);
+++				event->wave.maxQFactor = read_f32(ptr, se);
+++				event->wave.variationFlags = read_u16(ptr, se);
+++			}
+++			else
+++			{
+++				event->wave.variationFlags = variation_flags_from_3_0(read_u8(ptr));
+++			}
++ 
++ 			/* Track Variation */
++ 			evtInfo = read_u32(ptr, se);
++@@ -2714,7 +2748,7 @@ uint32_t FACT_INTERNAL_ParseSoundBank(
++ 				FACTTrack *track = &tracks[j];
++ 
++ 				ptr = start + track->code;
++-				FACT_INTERNAL_ParseTrackEvents(&ptr, se, track, pEngine->pMalloc);
+++				parse_track_events(&ptr, se, track, pEngine->pMalloc, contentVersion);
++ 			}
++ 		}
++ 	}
++@@ -3069,9 +3103,22 @@ uint32_t FACT_INTERNAL_ParseWaveBank(
++ 		/* Native forbids creating an in-memory wave bank when the flags
++ 		 * include STREAMING. It allows creating a streaming wave bank
++ 		 * when the flags do not include STREAMING, but subsequent
++-		 * attempts to use the wave bank crash. Forbid both. */
++-		pEngine->pFree(wb);
++-		return FACTENGINE_E_INVALIDUSAGE;
+++		 * attempts to use the wave bank crash.
+++		 *
+++		 * We _should_ forbid both, but for whatever reason XAudio2
+++		 * thought it could handle this case. Fortunately, FAudio _does_
+++		 * handle this without crashing, so leave it a bit broken here.
+++		 */
+++		if (wb->streaming)
+++		{
+++			pEngine->pFree(wb);
+++			return FACTENGINE_E_INVALIDUSAGE;
+++		}
+++		else
+++		{
+++			/* Per the above, just pretend we're streaming in this case */
+++			wb->streaming = isStreaming;
+++		}
++ 	}
++ 
++ 	wb->entryCount = wbinfo.dwEntryCount;
++diff --git a/libs/faudio/src/FAudio.c b/libs/faudio/src/FAudio.c
++index 18d9eb55ab2..e5f79428ee7 100644
++--- a/libs/faudio/src/FAudio.c
+++++ b/libs/faudio/src/FAudio.c
++@@ -2431,12 +2431,16 @@ static uint32_t check_for_sends_to_voice(FAudioVoice *voice)
++ 	while (list != NULL)
++ 	{
++ 		source = (FAudioSourceVoice*) list->entry;
+++		FAudio_PlatformLockMutex(source->sendLock);
+++		LOG_MUTEX_LOCK(audio, source->sendLock)
++ 		for (i = 0; i < source->sends.SendCount; i += 1)
++ 			if (source->sends.pSends[i].pOutputVoice == voice)
++ 			{
++ 				ret = 0x80004005; /* E_FAIL */
++ 				break;
++ 			}
+++		FAudio_PlatformUnlockMutex(source->sendLock);
+++		LOG_MUTEX_UNLOCK(audio, source->sendLock)
++ 		if (ret)
++ 			break;
++ 		list = list->next;
++@@ -2451,12 +2455,16 @@ static uint32_t check_for_sends_to_voice(FAudioVoice *voice)
++ 	while (list != NULL)
++ 	{
++ 		submix = (FAudioSubmixVoice*) list->entry;
+++		FAudio_PlatformLockMutex(submix->sendLock);
+++		LOG_MUTEX_LOCK(audio, submix->sendLock)
++ 		for (i = 0; i < submix->sends.SendCount; i += 1)
++ 			if (submix->sends.pSends[i].pOutputVoice == voice)
++ 			{
++ 				ret = 0x80004005; /* E_FAIL */
++ 				break;
++ 			}
+++		FAudio_PlatformUnlockMutex(submix->sendLock);
+++		LOG_MUTEX_UNLOCK(audio, submix->sendLock)
++ 		if (ret)
++ 			break;
++ 		list = list->next;
++@@ -2497,8 +2505,14 @@ static void destroy_voice(FAudioVoice *voice)
++ 		FAudio_PlatformUnlockMutex(voice->audio->sourceLock);
++ 		LOG_MUTEX_UNLOCK(voice->audio, voice->audio->sourceLock)
++ 
++-		voice->audio->pFree(voice->src.queued_buffers);
++-		voice->audio->pFree(voice->src.flush_buffers);
+++		if (voice->src.queued_buffers != NULL)
+++		{
+++			voice->audio->pFree(voice->src.queued_buffers);
+++		}
+++		if (voice->src.flush_buffers != NULL)
+++		{
+++			voice->audio->pFree(voice->src.flush_buffers);
+++		}
++ 		voice->audio->pFree(voice->src.format);
++ 		LOG_MUTEX_DESTROY(voice->audio, voice->src.bufferLock)
++ 		FAudio_PlatformDestroyMutex(voice->src.bufferLock);
++@@ -2508,7 +2522,10 @@ static void destroy_voice(FAudioVoice *voice)
++ 			FAudio_WMADEC_free(voice);
++ 		}
++ #endif /* HAVE_WMADEC */
++-		voice->audio->pFree(voice->src.unaligned_data);
+++		if (voice->src.unaligned_data != NULL)
+++		{
+++			voice->audio->pFree(voice->src.unaligned_data);
+++		}
++ 	}
++ 	else if (voice->type == FAUDIO_VOICE_SUBMIX)
++ 	{
++diff --git a/libs/faudio/src/FAudio_internal.c b/libs/faudio/src/FAudio_internal.c
++index eb059ce6d25..94c443e3e83 100644
++--- a/libs/faudio/src/FAudio_internal.c
+++++ b/libs/faudio/src/FAudio_internal.c
++@@ -328,7 +328,7 @@ static uint32_t FAudio_INTERNAL_GetBytesRequested(
++ ) {
++ 	const uint32_t block_size = voice->src.format->nBlockAlign;
++ 	const uint32_t samples_per_block = voice->src.samples_per_block;
++-	uint32_t result = (decoding * block_size / samples_per_block);
+++	uint32_t result;
++ 	FAudioWaveFormatExtensible *fmt;
++ 
++ 	LOG_FUNC_ENTER(voice->audio)
++@@ -342,6 +342,7 @@ static uint32_t FAudio_INTERNAL_GetBytesRequested(
++ 	}
++ #endif /* HAVE_WMADEC */
++ 
+++	result = (decoding * block_size / samples_per_block);
++ 	for (size_t i = 0; i < voice->src.queued_buffer_count; ++i)
++ 	{
++ 		const struct queued_buffer *buffer = &voice->src.queued_buffers[i];
++@@ -1147,6 +1148,7 @@ static void FAudio_INTERNAL_MixSource(FAudioSourceVoice *voice)
++ 	{
++ 		/* Actually, just use the existing buffer... */
++ 		finalSamples = voice->audio->decoded_audio;
+++		voice->src.resampleOffset += (toResample << FIXED_PRECISION);
++ 	}
++ 	else
++ 	{
++@@ -1175,30 +1177,44 @@ static void FAudio_INTERNAL_MixSource(FAudioSourceVoice *voice)
++ 				*dst++ = lerp(voice->src.resample_taps[0][i], voice->src.resample_taps[1][i], frac);
++ 
++ 			voice->src.resampleOffset += voice->src.resampleStep;
++-			++tap_samples;
+++
+++			if (++tap_samples >= toResample)
+++			{
+++				break;
+++			}
++ 		}
++ 
++ 		/* Then the samples between the last sample of the
++ 		 * previous quantum and the first sample of this one. */
++-		while ((voice->src.resampleOffset >> FIXED_PRECISION) < prev_sample_count)
+++		if (tap_samples < toResample)
++ 		{
++-			float frac = fixed_to_float(voice->src.resampleOffset & FIXED_FRACTION_MASK);
+++			while ((voice->src.resampleOffset >> FIXED_PRECISION) < prev_sample_count)
+++			{
+++				float frac = fixed_to_float(voice->src.resampleOffset & FIXED_FRACTION_MASK);
++ 
++-			for (unsigned int i = 0; i < channels; ++i)
++-				*dst++ = lerp(voice->src.resample_taps[1][i], voice->audio->decoded_audio[i], frac);
+++				for (unsigned int i = 0; i < channels; ++i)
+++					*dst++ = lerp(voice->src.resample_taps[1][i], voice->audio->decoded_audio[i], frac);
++ 
++-			voice->src.resampleOffset += voice->src.resampleStep;
++-			++tap_samples;
+++				voice->src.resampleOffset += voice->src.resampleStep;
+++
+++				if (++tap_samples >= toResample)
+++				{
+++					break;
+++				}
+++			}
++ 		}
++ 
++-		voice->src.resample(
++-			voice->audio->decoded_audio,
++-			dst,
++-			(uint64_t *)&voice->src.resampleOffset,
++-			voice->src.resampleStep,
++-			toResample - tap_samples,
++-			channels
++-		);
+++		if (tap_samples < toResample)
+++		{
+++			voice->src.resample(
+++				voice->audio->decoded_audio,
+++				dst,
+++				(uint64_t *)&voice->src.resampleOffset,
+++				voice->src.resampleStep,
+++				toResample - tap_samples,
+++				channels
+++			);
+++		}
++ 		finalSamples = voice->audio->resampled_audio;
++ 
++ 		/* Actually this is probably wrong in the case we do get a
++-- 
++GitLab
++

@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mpereiraesaa <manuelpereiralds@gmail.com>
+Date: Mon, 26 Oct 2026 00:39:07 +0100
+Subject: [PATCH] input: the controller stays connected, idle, while the system
+ has the pad (#725)
+
+When the PS button's menu or Create's capture menu took the DualSense, its
+samples came intercepted and the title reported the XInput controller as
+unplugged. DuckStation said it disconnected, paused, and did not take it
+back once the menu closed: only the system's Close Game got out. A
+controller is not unplugged by an overlay: while the newest sample is
+intercepted, pw_wine_game_pad now reports it connected and idle, and the
+title logs each change (PW_WINE64 pad state=connected|system|disconnected).
+
+(cherry picked from commit 83708cd6e74bf9b43788e67143d4124cf131aa64)
+PS5 PC Game Launcher: context only (the fork has no game menu, #705/#707/#708);
+every added line upstream's.
+---
+ native/pw_pad_ps5.c          |  3 ++-
+ native/pw_pad_ps5.h          |  4 ++++
+ native/pw_wine_display.c     |  6 +++++-
+ native/pw_wine_display.h     |  3 ++-
+ native/wine64_main.c         |  8 ++++++++
+ tests/test_pw_pad_ps5.c      |  5 +++--
+ tests/test_pw_wine_display.c | 14 ++++++++++++++
+ 7 files changed, 38 insertions(+), 5 deletions(-)
+
+diff --git a/native/pw_pad_ps5.c b/native/pw_pad_ps5.c
+index 6ec210a..3347e5b 100644
+--- a/native/pw_pad_ps5.c
++++ b/native/pw_pad_ps5.c
+@@ -106,7 +106,7 @@ static int read_batch(PwPadPs5 *pad,PwPadSample samples[PW_PAD_PS5_BATCH])
+      * consumed repeatedly by the title lifecycle adapter. */
+     pad->core.pressed_edges=0;pad->core.released_edges=0;
+     int count=pad->ops.pad_read(pad->pad_handle,raw,PW_PAD_PS5_BATCH);pad->last_read_rc=count;
+-    if(count<0){pad->read_errors++;centre_analog(pad);return count;}
++    if(count<0){pad->read_errors++;pad->intercepted=0;centre_analog(pad);return count;}
+     if(!count){pad->empty_reads++;return 0;}
+     if(count>PW_PAD_PS5_BATCH)count=PW_PAD_PS5_BATCH;
+     for(int i=0;i<count;i++) {
+@@ -118,6 +118,7 @@ static int read_batch(PwPadPs5 *pad,PwPadSample samples[PW_PAD_PS5_BATCH])
+             pad->last_generation=raw[i].connected_count;pad->generation_valid=1;
+             pad->generation_changes++;
+         }
++        pad->intercepted=intercepted;
+         if(intercepted){pad->intercepted_samples++;centre_analog(pad);}
+         else if(raw[i].connected) {
+             pad->connected_samples++;
+diff --git a/native/pw_pad_ps5.h b/native/pw_pad_ps5.h
+index 3258b9d..8505cfe 100644
+--- a/native/pw_pad_ps5.h
++++ b/native/pw_pad_ps5.h
+@@ -67,6 +67,10 @@ typedef struct PwPadPs5 {
+              intercepted_samples,generation_changes;
+     uint8_t last_generation;
+     unsigned owns_user_service,opened,generation_valid;
++    /* 1 while the newest sample is intercepted: the system has the pad
++     * (the PS button's menu, Create's capture menu). The controller is
++     * still there; core.connected is 0 and its buttons are released. */
++    unsigned intercepted;
+     /* The newest connected sample's sticks (0..255, 0x80 centred) and
+      * triggers; centred and released while disconnected or intercepted. */
+     PwPadPs5Stick left_stick,right_stick;uint8_t l2,r2;
+diff --git a/native/pw_wine_display.c b/native/pw_wine_display.c
+index f6fffa0..2e9c980 100644
+--- a/native/pw_wine_display.c
++++ b/native/pw_wine_display.c
+@@ -116,8 +116,12 @@ int pw_wine_game_pad(const PwPadPs5 *pad, PwWinePad *out)
+ {
+     if (!out) return 0;
+     memset(out, 0, sizeof(*out));
+-    if (!pad || !pad->core.connected) return 0;
++    /* While the system has the pad the controller stays connected, idle: a
++     * game told it was unplugged pauses or drops it (DuckStation did, and
++     * did not take it back). */
++    if (!pad || (!pad->core.connected && !pad->intercepted)) return 0;
+     out->connected = 1;
++    if (pad->intercepted) return 1;
+     for (size_t i = 0; i < sizeof(pad_buttons) / sizeof(pad_buttons[0]); i++)
+         if (pad->core.previous_buttons & pad_buttons[i].dualsense) out->buttons |= pad_buttons[i].xinput;
+     out->left_trigger = pad->l2;
+diff --git a/native/pw_wine_display.h b/native/pw_wine_display.h
+index f6afd8e..de9c4e9 100644
+--- a/native/pw_wine_display.h
++++ b/native/pw_wine_display.h
+@@ -56,7 +56,8 @@ size_t pw_wine_game_inputs(const PwGameInput *input, uint32_t pressed, uint32_t
+  * Square X, Triangle Y, L1/R1 shoulders, L3/R3 thumbs, Options Start,
+  * Create Back, the touchpad Guide), the analog triggers, and the sticks
+  * scaled to -32768..32767 with y up. 1 and the state in out while the pad
+- * is connected; 0 and a neutral state otherwise. The sink numbers the
++ * is connected, 1 and a neutral state while the system has it
++ * (intercepted); 0 and a neutral state otherwise. The sink numbers the
+  * packets. */
+ int pw_wine_game_pad(const PwPadPs5 *pad, PwWinePad *out);
+ 
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 7a0b5f6..7f51ef8 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1512,6 +1512,14 @@ int main(int argc, char **argv)
+         }
+ #endif
+         int pad_read = pad_status == PW_OK && post_input && pw_pad_ps5_read(&pad) == PW_OK;
++        if (pad_read) {
++            static int pad_state = -1;
++            int state = pad.intercepted ? 2 : pad.core.connected ? 1 : 0;
++            if (state != pad_state) {
++                PS5LOG_LOG("PW_WINE64 pad state=%s", state == 2 ? "system" : state ? "connected" : "disconnected");
++                pad_state = state;
++            }
++        }
+         /* XInput controller 0: the DualSense, and in a script build the
+          * macro's controller added to it, every frame, so a scripted press
+          * stays down until its release. */
+diff --git a/tests/test_pw_pad_ps5.c b/tests/test_pw_pad_ps5.c
+index 409612d..d5d165c 100644
+--- a/tests/test_pw_pad_ps5.c
++++ b/tests/test_pw_pad_ps5.c
+@@ -49,13 +49,14 @@ int main(void)
+                            !pad.core.pressed_edges && !pad.core.released_edges);
+     fixture_count=1;fixture[0].buttons=0x80000000u|L1;fixture[0].timestamp=2000;
+     assert(pw_pad_ps5_read(&pad)==PW_OK);
++    assert(pad.intercepted && !pad.core.connected);
+     assert(pad.intercepted_samples==1 && pad.core.released_edges==(L1|CREATE) &&
+            !pad.core.previous_buttons);
+-    read_rc=-9;assert(pw_pad_ps5_read(&pad)==PW_OK&&pad.read_errors==1);
++    read_rc=-9;assert(pw_pad_ps5_read(&pad)==PW_OK&&pad.read_errors==1&&!pad.intercepted);
+     read_rc=0;
+     fixture[0]=(PwPadPs5Data){.buttons=CREATE,.connected=1,.timestamp=3000,.connected_count=1};
+     fixture_count=1;assert(pw_pad_ps5_read(&pad)==PW_OK);
+-    assert(pad.core.pressed_edges==CREATE && pad.core.previous_buttons==CREATE);
++    assert(pad.core.pressed_edges==CREATE && pad.core.previous_buttons==CREATE && !pad.intercepted);
+     /* Sticks and triggers follow the newest connected sample... */
+     fixture[0]=(PwPadPs5Data){.buttons=CREATE,.left_stick={10,250},.right_stick={200,40},
+                               .l2=30,.r2=255,.connected=1,.timestamp=3100,.connected_count=1};
+diff --git a/tests/test_pw_wine_display.c b/tests/test_pw_wine_display.c
+index 1e215d1..691e9d4 100644
+--- a/tests/test_pw_wine_display.c
++++ b/tests/test_pw_wine_display.c
+@@ -179,6 +179,20 @@ static void test_pad(void)
+     assert(!xinput.connected && !xinput.buttons && !xinput.thumb_lx && !xinput.left_trigger);
+     assert(pw_wine_game_pad(NULL, &xinput) == 0 && pw_wine_game_pad(&pad, NULL) == 0);
+ 
++    /* The system has it (intercepted): still connected, idle, whatever
++     * the last buttons and sticks were. */
++    pad.intercepted = 1;
++    pad.core.previous_buttons = 0x4000u | 0x100000u;
++    pad.left_stick = (PwPadPs5Stick){ 0, 0 };
++    pad.l2 = 200;
++    assert(pw_wine_game_pad(&pad, &xinput) == 1 && xinput.connected == 1);
++    assert(!xinput.buttons && !xinput.thumb_lx && !xinput.thumb_ly && !xinput.left_trigger);
++    pad.intercepted = 0;
++    pad.core.previous_buttons = 0;
++    pad.left_stick = (PwPadPs5Stick){ 0x80, 0x80 };
++    pad.l2 = 0;
++    assert(pw_wine_game_pad(&pad, &xinput) == 0 && !xinput.connected);
++
+     /* Centred and released. */
+     pad.core.connected = 1;
+     assert(pw_wine_game_pad(&pad, &xinput) == 1 && xinput.connected == 1 && xinput.packet == 0);

@@ -1,0 +1,14 @@
+{
+  "api_version": 1,
+  "request_id": "0123456789abcdef0123456789abcdef",
+  "source": "fixture",
+  "kind": "auth",
+  "data": {
+    "state": "reconnecting",
+    "attempt_id": null,
+    "steam_id": "76561198000000001",
+    "challenge_uri": null,
+    "expires_at": null,
+    "poll_after_ms": 1000
+  }
+}

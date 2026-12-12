@@ -1,0 +1,274 @@
+From d69cbdc0d5df66f9e815166103e59049ab34af0a Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 3 Nov 2026 02:20:00 +0100
+Subject: [PATCH] ps5steam: start from the sandbox the console gave (from
+ Playden)
+
+The console numbers a title's sandboxes from _000 and takes the next one
+while an earlier one is still mounted. The title looked for its runtime
+only under /mnt/sandbox/PPSA99995_000/app0, so a start from _001 failed
+with "runtime not at" or "zink provider=not-found" and dropped back to
+Home until the console restarted (Playden #300: Buckshot Roulette,
+Hatred, Isaac). The title now runs from the newest sandbox that has its
+eboot (pw_title_sandbox_find, from leolobato/prospero-win c290606,
+Leonardo Lobato, LGPL-2.1-or-later) and logs it: "PW_WINE64 sandbox
+app0=... found=N".
+---
+ Makefile                      |  3 ++-
+ native/pw_title_sandbox.c     | 46 ++++++++++++++++++++++++++++++++
+ native/pw_title_sandbox.h     | 26 +++++++++++++++++++
+ native/wine64_main.c          | 31 +++++++++++++++++++---
+ tests/test_pw_title_sandbox.c | 49 +++++++++++++++++++++++++++++++++++
+ tools/build_native.sh         |  2 +-
+ 6 files changed, 152 insertions(+), 5 deletions(-)
+ create mode 100644 native/pw_title_sandbox.c
+ create mode 100644 native/pw_title_sandbox.h
+ create mode 100644 tests/test_pw_title_sandbox.c
+
+diff --git a/Makefile b/Makefile
+index 3d4790e..9cc8321 100644
+--- a/Makefile
++++ b/Makefile
+@@ -75,6 +75,7 @@ $(eval $(call test_rule,test_pw_hid,tests/test_pw_hid.c src/pw_hid.c,))
+ $(eval $(call test_rule,test_pw_spinner,tests/test_pw_spinner.c src/pw_spinner.c,))
+ $(eval $(call test_rule,test_pw_stall,tests/test_pw_stall.c native/pw_stall.c,))
+ $(eval $(call test_rule,test_pw_game_ini,tests/test_pw_game_ini.c native/pw_game_ini.c,-D_DEFAULT_SOURCE))
++$(eval $(call test_rule,test_pw_title_sandbox,tests/test_pw_title_sandbox.c native/pw_title_sandbox.c,))
+ $(eval $(call test_rule,test_pw_file_limits,tests/test_pw_file_limits.c native/pw_file_limits.c,))
+ $(eval $(call test_rule,test_pw_hid_ps5,tests/test_pw_hid_ps5.c native/pw_hid_ps5.c src/pw_hid.c,-DPW_HID_PS5_HOST_TEST))
+ $(eval $(call test_rule,test_pw_wine_display,tests/test_pw_wine_display.c native/pw_wine_display.c src/pw_game_profile.c src/pw_app_profile.c src/pw_script_input.c,-pthread))
+@@ -149,7 +150,7 @@ $(eval $(call test_rule,test_pw_key_shared,tests/test_pw_key_shared.c,))
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+-	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_game_ini test_pw_wine_dl test_pw_wine_sink test_pw_dualsense \
++	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_wine_sink test_pw_dualsense \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+diff --git a/native/pw_title_sandbox.c b/native/pw_title_sandbox.c
+new file mode 100644
+index 0000000..dc0baa2
+--- /dev/null
++++ b/native/pw_title_sandbox.c
+@@ -0,0 +1,46 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "pw_title_sandbox.h"
++
++/* Appends text at offset used; the new offset, or size when it does not fit. */
++static size_t append(char *out, size_t size, size_t used, const char *text)
++{
++    while (*text) {
++        if (used + 1 >= size) return size;
++        out[used++] = *text++;
++    }
++    out[used] = 0;
++    return used;
++}
++
++/* /mnt/sandbox/<title>_<NNN> and its suffix; 0 when it does not fit. */
++static int sandbox_path(char *out, size_t size, const char *title, unsigned number, const char *suffix)
++{
++    char digits[5] = { '_', (char)('0' + number / 100 % 10), (char)('0' + number / 10 % 10), (char)('0' + number % 10), 0 };
++    size_t used = append(out, size, 0, "/mnt/sandbox/");
++
++    used = used < size ? append(out, size, used, title) : size;
++    used = used < size ? append(out, size, used, digits) : size;
++    used = used < size ? append(out, size, used, suffix) : size;
++    return used < size;
++}
++
++unsigned pw_title_sandbox_find(const char *title, PwTitleSandboxProbe probe, void *context,
++                               char *app0, size_t app0_size)
++{
++    unsigned found = 0, best = 0;
++    uint64_t newest = 0;
++
++    for (unsigned number = 0; number < PW_TITLE_SANDBOX_MAX; number++) {
++        char dir[PW_TITLE_SANDBOX_PATH_SIZE], eboot[PW_TITLE_SANDBOX_PATH_SIZE];
++        uint64_t made = 0;
++
++        if (!sandbox_path(dir, sizeof(dir), title, number, "") ||
++            !sandbox_path(eboot, sizeof(eboot), title, number, "/app0/eboot.bin") ||
++            probe(dir, eboot, &made, context) != 0)
++            continue;
++        if (!found || made >= newest) { newest = made; best = number; }
++        found++;
++    }
++    if (!sandbox_path(app0, app0_size, title, best, "/app0") && app0_size) app0[0] = 0;
++    return found;
++}
+diff --git a/native/pw_title_sandbox.h b/native/pw_title_sandbox.h
+new file mode 100644
+index 0000000..de01b81
+--- /dev/null
++++ b/native/pw_title_sandbox.h
+@@ -0,0 +1,26 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PROSPERO_WIN_PW_TITLE_SANDBOX_H
++#define PROSPERO_WIN_PW_TITLE_SANDBOX_H
++#include <stddef.h>
++#include <stdint.h>
++
++/* From Playden's runtime (leolobato/prospero-win c290606, Leonardo Lobato, LGPL-2.1-or-later).
++ * Where a title's files are visible once /data is granted, and /app0 is not:
++ * /mnt/sandbox/<title>_<NNN>/app0. The console numbers a title's sandboxes
++ * from _000 and takes the next one while an earlier one is still mounted, so
++ * a start after a sandbox that did not go away runs from _001 or later. */
++enum {
++    PW_TITLE_SANDBOX_MAX = 256,
++    PW_TITLE_SANDBOX_PATH_SIZE = sizeof("/mnt/sandbox/ABCD12345_000/app0/eboot.bin") + 8
++};
++
++/* Reports whether the sandbox folder dir holds a title's eboot at eboot, and
++ * when dir was made; 0 when it does. */
++typedef int (*PwTitleSandboxProbe)(const char *dir, const char *eboot, uint64_t *made, void *context);
++
++/* Writes the app0 path of the newest sandbox of title that has its eboot into
++ * app0: the higher number when two were made at the same moment. Returns how
++ * many sandboxes have an eboot; with none, app0 names _000. */
++unsigned pw_title_sandbox_find(const char *title, PwTitleSandboxProbe probe, void *context,
++                               char *app0, size_t app0_size);
++#endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 98a9835..27f9674 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -20,6 +20,7 @@
+  * deadline passes. Wine's audio driver plays its mix on the console's main
+  * audio port through the title's audio sink.
+  */
++#include "pw_title_sandbox.h"
+ #include "ps5log/ps5log.h"
+ #include "pw_diagnostics.h"
+ #undef PS5LOG_LOG
+@@ -74,7 +75,9 @@
+ /* Its 64-bit PE modules, among them the WoW64 CPU backends. */
+ #define PW_WINE64_PE_RUNTIME "/win/wine/lib/wine/x86_64-windows"
+ #define PW_SANDBOX_APP0 "/mnt/sandbox/" PW_TITLE_ID "_000/app0"
+-static const char *const runtime_roots[] = { "/app0", PW_SANDBOX_APP0 };
++/* The sandbox this start runs from: _000 unless a newer one has the title's eboot (pw_title_sandbox_find, at the start). */
++static char sandbox_app0[PW_TITLE_SANDBOX_PATH_SIZE] = PW_SANDBOX_APP0;
++static const char *const runtime_roots[] = { "/app0", sandbox_app0 };
+ /* The title's data: profiles/, input/, prefix/ and prefixes/<name>. */
+ #define PW_WINE64_ROOT_DATA "/data/prospero-win"            /* when /data is granted */
+ #define PW_WINE64_ROOT_SANDBOX "/download0/prospero-win"    /* sandbox fallback */
+@@ -768,15 +771,27 @@ static int capture_fd(int fd, PwFdForward *forward)
+ 
+ static PwWineLaunch launch;
+ 
++static int sandbox_probe(const char *dir, const char *eboot, uint64_t *made, void *context)
++{
++    struct stat st;
++
++    (void)context;
++    if (stat(eboot, &st) != 0 || stat(dir, &st) != 0) return -1;
++    *made = (uint64_t)st.st_ctim.tv_sec * 1000000000u + (uint64_t)st.st_ctim.tv_nsec;
++    return 0;
++}
++
+ /* Replace this process with the title again: app's game, or the launcher
+  * when app is NULL. /app0 is not visible once /data is granted, so the
+  * sandbox's view of the same eboot is tried next. Returns only on failure. */
+ static void restart_title(const PwWineApp *app, uint32_t cycle, const char *reason)
+ {
+-    static const char *const eboots[] = { "/app0/eboot.bin", PW_SANDBOX_APP0 "/eboot.bin" };
++    static char sandbox_eboot[PW_TITLE_SANDBOX_PATH_SIZE + 16];
++    const char *const eboots[] = { "/app0/eboot.bin", sandbox_eboot };
+     static char storage[2 * PW_WINE_LAUNCH_PATH_MAX + 64];
+     char *next[PW_WINE_LAUNCH_ARGS];
+ 
++    snprintf(sandbox_eboot, sizeof(sandbox_eboot), "%s/eboot.bin", sandbox_app0);
+     if (!pw_wine_launch_argv(app, cycle, storage, sizeof(storage), next, PW_WINE_LAUNCH_ARGS)) {
+         PS5LOG_LOG("PW_WINE64 restart refused: arguments do not fit");
+         return;
+@@ -1461,7 +1476,17 @@ int main(int argc, char **argv)
+                            &log_config, NULL) == 0)
+         ps5log_init(&log_config, PW_TITLE_ID, PW_APP_NAME, now_ns());
+     pw_hid_ps5_preload(hid_log);   /* before the /data grant changes the title's credentials */
+-    if (open_library() != 0) {
++    {
++        /* PS5 PC Game Launcher 0.2.0-ps5steam.15 (from Playden c290606): the console takes the next sandbox number while
++         * an earlier one is still mounted; a start from _001 looked for its runtime in _000 ("runtime not at", "zink
++         * provider=not-found") until the console restarted. The grant shows the sandboxes and hides /app0. */
++        int library_status = open_library();
++        unsigned sandboxes = pw_title_sandbox_find(PW_TITLE_ID, sandbox_probe, NULL, sandbox_app0, sizeof(sandbox_app0));
++        if (!sandbox_app0[0]) snprintf(sandbox_app0, sizeof(sandbox_app0), "%s", PW_SANDBOX_APP0);
++        PS5LOG_LOG("PW_WINE64 sandbox app0=%s found=%u", sandbox_app0, sandboxes);
++        status = library_status;
++    }
++    if (status != 0) {
+         PS5LOG_LOG("PW_WINE64 startup blocked reason=data-helper-incomplete");
+         ps5log_close("data-helper-incomplete");
+         return 1;
+diff --git a/tests/test_pw_title_sandbox.c b/tests/test_pw_title_sandbox.c
+new file mode 100644
+index 0000000..44a0dc9
+--- /dev/null
++++ b/tests/test_pw_title_sandbox.c
+@@ -0,0 +1,49 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "../native/pw_title_sandbox.h"
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++
++/* made[n] is when sandbox n was made; 0 means it has no eboot. */
++static int probe(const char *dir, const char *eboot, uint64_t *made, void *context)
++{
++    const uint64_t *table = context;
++    unsigned number = 999;
++
++    assert(sscanf(dir, "/mnt/sandbox/FAKE78001_%u", &number) == 1 && number < PW_TITLE_SANDBOX_MAX);
++    assert(strstr(eboot, dir) == eboot && !strcmp(eboot + strlen(dir), "/app0/eboot.bin"));
++    if (!table[number]) return -1;
++    *made = table[number];
++    return 0;
++}
++
++static unsigned find(const uint64_t *table, char out[PW_TITLE_SANDBOX_PATH_SIZE])
++{
++    return pw_title_sandbox_find("FAKE78001", probe, (void *)table, out, PW_TITLE_SANDBOX_PATH_SIZE);
++}
++
++int main(void)
++{
++    char out[PW_TITLE_SANDBOX_PATH_SIZE];
++    uint64_t table[PW_TITLE_SANDBOX_MAX] = { 0 };
++
++    /* No sandbox answers: the path every start used before. */
++    assert(find(table, out) == 0 && !strcmp(out, "/mnt/sandbox/FAKE78001_000/app0"));
++    /* The usual start. */
++    table[0] = 5;
++    assert(find(table, out) == 1 && !strcmp(out, "/mnt/sandbox/FAKE78001_000/app0"));
++    /* _000 lost its files, the title runs in _001. */
++    table[0] = 0; table[1] = 5;
++    assert(find(table, out) == 1 && !strcmp(out, "/mnt/sandbox/FAKE78001_001/app0"));
++    /* _000 is left over with its files, the newer one is ours. */
++    table[0] = 5; table[1] = 9;
++    assert(find(table, out) == 2 && !strcmp(out, "/mnt/sandbox/FAKE78001_001/app0"));
++    /* _001 is left over and the console went back to _000. */
++    table[0] = 9; table[1] = 5;
++    assert(find(table, out) == 2 && !strcmp(out, "/mnt/sandbox/FAKE78001_000/app0"));
++    /* A gap, a tie and the last number. */
++    table[0] = 0; table[1] = 0; table[7] = 9; table[PW_TITLE_SANDBOX_MAX - 1] = 9;
++    assert(find(table, out) == 2 && !strcmp(out, "/mnt/sandbox/FAKE78001_255/app0"));
++    puts("test_pw_title_sandbox: ok");
++    return 0;
++}
+diff --git a/tools/build_native.sh b/tools/build_native.sh
+index e4f36d5..728dd96 100755
+--- a/tools/build_native.sh
++++ b/tools/build_native.sh
+@@ -156,7 +156,7 @@ sources=(
+     native/wine64_main.c native/pw_diagnostics.c native/pw_audio_ps5.c native/pw_pad_ps5.c native/pw_agc_ps5.c
+     native/pw_agc_submit_lifecycle.c native/pw_videoout_ps5.c native/pw_data_mount.c
+     native/pw_lapy_elevation.c native/pw_title_return.c native/pw_file_limits.c
+-    native/pw_wine_display.c native/pw_wine_library.c native/pw_hid_ps5.c native/pw_wine_prefix.c native/pw_stall.c native/pw_game_ini.c
++    native/pw_wine_display.c native/pw_wine_library.c native/pw_hid_ps5.c native/pw_wine_prefix.c native/pw_stall.c native/pw_game_ini.c native/pw_title_sandbox.c
+     src/pw_result.c src/pw_wine_start.c src/pw_wine_launch.c src/pw_game_profile.c src/pw_prefix_temp.c
+     src/pw_app_profile.c src/pw_profile_catalog.c src/pw_launcher_render.c src/pw_present.c
+     src/pw_pad.c src/pw_hid.c src/pw_spinner.c src/pw_script_input.c src/pw_tsc_calibrate.c
+-- 
+2.55.0
+

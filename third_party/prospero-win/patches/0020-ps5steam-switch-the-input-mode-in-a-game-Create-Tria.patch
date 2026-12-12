@@ -1,0 +1,772 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Thu, 29 Oct 2026 02:50:00 +0100
+Subject: [PATCH] ps5steam: switch the input mode in a game, Create + Triangle
+
+The input mode was the profile's for the whole game: a game whose menus
+want the keyboard and whose play wants the pad had to be closed to
+change it. With
+
+  [input]
+  switch = 1                  ; 0 or 1, default 0
+  switch_preset = arrows      ; the keys for mixed and keyboard (profiles only)
+
+Create + Triangle held for a second switches xinput (the game's pad, no
+keys) -> mixed (the pad and the keys) -> keyboard (the keys; the pad stays
+connected, idle, as #725 has it) -> xinput, once per hold, starting from
+the profile's mode: xinput with keys of its own (a preset or its lines)
+starts mixed, as it plays without the switch. The keys are
+switch_preset's (its preset under the profile's own lines, as
+pw_wine_library_input reads a profile), or the profile's own; with none
+bound the switch is off.
+
+- The combination is not the game's: from the tick both are down until
+  each is let go the game does not see them, and a press it saw is
+  released, as upstream's pw_game_menu_tick (#708, mpereiraesaa,
+  LGPL-2.1-or-later) withholds the buttons of its menu; nothing withheld,
+  the pad's edges go through unchanged. Options + Create (closing) reads
+  the real pad as before.
+- On a switch the keys the old mode held are let go.
+- Confirmation without drawing (a picture over a Vulkan game needs
+  libvulkan.prx rebuilt): the light bar in the mode's colour for 1.5 s
+  (xinput white, mixed yellow, keyboard purple; a switch within the
+  last one's light shows its own), then the profile's light_bar or the
+  console's again, and 1, 2 or 3 short pulses of the
+  motors, during which the game's rumble waits.
+- A switching profile makes the XInput controller from the start (and
+  SDL_JOYSTICK_RAWINPUT=0), whatever its mode, so a game that looks for
+  controllers once finds it.
+- Not in dualsense mode: the DualSense a game finds is made when Wine
+  starts (no HID hotplug in the title's process).
+- Logs: PW_WINE64 input switch start=<mode> preset=<0/1>, at each switch
+  PW_WINE64 input switch mode=<xinput|mixed|keyboard>, at the game's end
+  PW_WINE64 input switch count=<n>; PW_WINE64 input switch
+  unavailable=dualsense, PW_WINE64 input switch=unavailable preset=<status>.
+
+Also, #725's rule for the DualSense a game finds: while the system has
+the pad, pw_wine_dualsense_state gives it connected and at rest (1 g
+down) rather than unplugged.
+
+Profile keys in src/pw_game_profile.c (with pw_game_input_binds); the
+switch in native/pw_wine_display.c (PwInputSwitch); both tested on the
+host. The runtime's manifest says input_switch.
+---
+ native/pw_wine_display.c     | 101 +++++++++++++++++++++++++++++-
+ native/pw_wine_display.h     |  53 +++++++++++++++-
+ native/wine64_main.c         | 115 ++++++++++++++++++++++++++++++----
+ src/pw_game_profile.c        |  35 +++++++++--
+ src/pw_game_profile.h        |  14 +++++
+ tests/test_pw_game_profile.c |  50 ++++++++++++++-
+ tests/test_pw_wine_display.c | 118 ++++++++++++++++++++++++++++++++++-
+ 7 files changed, 462 insertions(+), 24 deletions(-)
+
+diff --git a/native/pw_wine_display.c b/native/pw_wine_display.c
+index b6ce1f0..fdd83e2 100644
+--- a/native/pw_wine_display.c
++++ b/native/pw_wine_display.c
+@@ -138,8 +138,13 @@ int pw_wine_dualsense_state(const PwPadPs5 *pad, PwDualSenseState *out)
+     if (!out) return 0;
+     memset(out, 0, sizeof(*out));
+     out->lx = out->ly = out->rx = out->ry = 0x80;
+-    if (!pad || !pad->core.connected) return 0;
++    if (!pad || (!pad->core.connected && !pad->intercepted)) return 0;
+     out->connected = 1;
++    /* PS5 PC Game Launcher: the system has it, the controller stays (#725). */
++    if (pad->intercepted) {
++        out->accel[1] = 1.0f;
++        return 1;
++    }
+     out->buttons = pad->core.previous_buttons;
+     out->lx = pad->left_stick.x;
+     out->ly = pad->left_stick.y;
+@@ -282,6 +287,100 @@ uint32_t pw_wine_dualsense_feedback(PwDualSenseFeedback *state, const PwDualSens
+     return send;
+ }
+ 
++void pw_input_switch_init(PwInputSwitch *s, int mode, uint32_t hold_ticks)
++{
++    if (!s) return;
++    memset(s, 0, sizeof(*s));
++    s->mode = (uint8_t)(mode >= 0 && mode < PW_INPUT_SWITCH_MODES ? mode : PW_INPUT_SWITCH_XINPUT);
++    s->hold_ticks = hold_ticks ? hold_ticks : 1;
++}
++
++int pw_input_switch_tick(PwInputSwitch *s, uint32_t held, uint32_t pressed, uint32_t released, PwInputSwitchView *view)
++{
++    int switched = 0;
++
++    if (!s || !view) return 0;
++    if (s->since && ++s->since > PW_INPUT_SWITCH_LIGHT_TICKS) s->since = 0;
++    if ((held & PW_INPUT_SWITCH_COMBO) == PW_INPUT_SWITCH_COMBO) {
++        s->withheld |= PW_INPUT_SWITCH_COMBO;
++        if (++s->held_ticks >= s->hold_ticks && !s->fired) {
++            s->fired = 1;
++            s->mode = (uint8_t)((s->mode + 1) % PW_INPUT_SWITCH_MODES);
++            s->count++;
++            s->since = 1;
++            switched = 1;
++        }
++    } else {
++        s->held_ticks = 0;
++        s->fired = 0;
++    }
++    if (!s->withheld) {
++        view->held = held;
++        view->pressed = pressed;
++        view->released = released;
++    } else {
++        uint32_t visible = held & ~s->withheld;
++        view->held = visible;
++        view->pressed = (pressed & ~s->withheld) | (visible & ~s->visible);
++        view->released = (s->visible & ~visible) | (released & ~s->withheld & ~visible);
++        s->withheld &= held;        /* let go: the game may see it again */
++    }
++    s->visible = view->held;
++    return switched;
++}
++
++void pw_input_switch_feedback(const PwInputSwitch *s, int *light, uint8_t *motor)
++{
++    int on = 0;
++    uint8_t level = 0;
++
++    if (s && s->since) {
++        uint32_t phase = (s->since - 1) / PW_INPUT_SWITCH_PULSE_TICKS, pulses = (uint32_t)s->mode + 1;
++        on = 1;
++        if (phase < 2 * pulses && !(phase & 1)) level = PW_INPUT_SWITCH_PULSE_LEVEL;
++    }
++    if (light) *light = on;
++    if (motor) *motor = level;
++}
++
++int pw_input_switch_pulsing(const PwInputSwitch *s)
++{
++    return s && s->since && (s->since - 1) / PW_INPUT_SWITCH_PULSE_TICKS < 2u * ((uint32_t)s->mode + 1);
++}
++
++int pw_input_switch_start(int profile_mode, int binds)
++{
++    if (profile_mode != PW_GAME_INPUT_XINPUT) return PW_INPUT_SWITCH_KEYBOARD;
++    return binds ? PW_INPUT_SWITCH_MIXED : PW_INPUT_SWITCH_XINPUT;
++}
++
++int pw_input_switch_light(const PwInputSwitch *s, int *light, uint32_t *shown)
++{
++    int on = 0;
++    uint32_t want;
++
++    pw_input_switch_feedback(s, &on, NULL);
++    if (light) *light = on;
++    want = on ? s->count : 0;
++    if (!shown || want == *shown) return 0;
++    *shown = want;
++    return 1;
++}
++
++const char *pw_input_switch_name(int mode)
++{
++    return mode == PW_INPUT_SWITCH_MIXED ? "mixed" : mode == PW_INPUT_SWITCH_KEYBOARD ? "keyboard" : "xinput";
++}
++
++void pw_input_switch_colour(int mode, uint8_t rgb[3])
++{
++    static const uint8_t colours[PW_INPUT_SWITCH_MODES][3] = {
++        { 0xff, 0xff, 0xff }, { 0xff, 0xd0, 0x00 }, { 0x90, 0x30, 0xff },   /* white, yellow, purple */
++    };
++    if (!rgb) return;
++    memcpy(rgb, colours[mode >= 0 && mode < PW_INPUT_SWITCH_MODES ? mode : 0], 3);
++}
++
+ uint8_t pw_trigger_extras_level(uint32_t percent)
+ {
+     uint32_t level = percent * 8u / 100u;
+diff --git a/native/pw_wine_display.h b/native/pw_wine_display.h
+index afc0dc5..b74f236 100644
+--- a/native/pw_wine_display.h
++++ b/native/pw_wine_display.h
+@@ -64,8 +64,10 @@ int pw_wine_game_pad(const PwPadPs5 *pad, PwWinePad *out);
+ /* dualsense mode: the controller in full, for the DualSense a game finds
+  * (wine/ps5/input/pw_dualsense.h): its held buttons as scePadRead has them,
+  * the sticks and triggers as they are, the touchpad's fingers, motion and
+- * the sample's time. 1 and the state in out while the pad is connected; 0
+- * and a neutral state otherwise. */
++ * the sample's time. 1 and the state in out while the pad is connected, 1
++ * and a neutral state at rest (1 g down) while the system has it
++ * (intercepted, as pw_wine_game_pad, #725); 0 and a neutral state
++ * otherwise. */
+ int pw_wine_dualsense_state(const PwPadPs5 *pad, PwDualSenseState *out);
+ 
+ /* PS5Steam: the profile's [input] stick_deadzone, trigger_deadzone and
+@@ -129,6 +131,53 @@ int pw_trigger_extras_rumble(PwTriggerExtras *extras, uint8_t large, uint8_t sma
+ /* The game sent its DualSense trigger effects: nothing more from here. */
+ void pw_trigger_extras_game(PwTriggerExtras *extras);
+ 
++/* PS5 PC Game Launcher (input_switch): the input mode switched while the
++ * game runs. Create + Triangle held for hold_ticks (a second) moves to the
++ * next mode, xinput (the game's pad) -> mixed (the pad and the profile's
++ * keys) -> keyboard (the keys, the pad there but idle) -> xinput, once
++ * per hold. While both are down, and until each is let go, the game does
++ * not see them (a press it saw is released): the way upstream's
++ * pw_game_menu_tick (#708) withholds the buttons that open its menu.
++ * Nothing withheld, the pad's own edges go through as they are.
++ * Confirmation, without drawing: the light bar in the mode's colour for
++ * PW_INPUT_SWITCH_LIGHT_TICKS (xinput white, mixed yellow, keyboard
++ * purple) and 1, 2 or 3 short pulses of the motors for the mode. */
++enum {
++    PW_INPUT_SWITCH_XINPUT = 0, PW_INPUT_SWITCH_MIXED = 1, PW_INPUT_SWITCH_KEYBOARD = 2, PW_INPUT_SWITCH_MODES = 3,
++    PW_INPUT_SWITCH_COMBO = 0x1u | 0x1000u,     /* Create + Triangle (scePadRead's bits) */
++    PW_INPUT_SWITCH_LIGHT_TICKS = 90,           /* 1.5 s of 16 ms ticks */
++    PW_INPUT_SWITCH_PULSE_TICKS = 8,            /* a pulse, and the pause after it */
++    PW_INPUT_SWITCH_PULSE_LEVEL = 0xa0,
++};
++typedef struct PwInputSwitch {
++    uint8_t mode, fired;
++    uint32_t hold_ticks, held_ticks;
++    uint32_t withheld, visible;       /* buttons hidden from the game; those it sees held */
++    uint32_t count;                   /* switches made */
++    uint32_t since;                   /* ticks since the last switch, 1 on it; 0 when its confirmation is over */
++} PwInputSwitch;
++typedef struct PwInputSwitchView { uint32_t held, pressed, released; } PwInputSwitchView;
++void pw_input_switch_init(PwInputSwitch *s, int mode, uint32_t hold_ticks);
++/* One pad read: the game's view of the buttons in view; 1 when it switched. */
++int pw_input_switch_tick(PwInputSwitch *s, uint32_t held, uint32_t pressed, uint32_t released, PwInputSwitchView *view);
++/* The confirmation now: whether the light bar shows the mode's colour, and
++ * the motors' level (0 between pulses and after them). */
++void pw_input_switch_feedback(const PwInputSwitch *s, int *light, uint8_t *motor);
++/* Whether the pulses are still playing (the motors are the switch's, not
++ * the game's, pauses between pulses included). */
++int pw_input_switch_pulsing(const PwInputSwitch *s);
++/* The mode a switching game starts in, its profile's: xinput is xinput, or
++ * mixed when the profile binds keys of its own (a preset or its lines:
++ * the pad and the keys, as without the switch); otherwise keyboard. */
++int pw_input_switch_start(int profile_mode, int binds);
++/* The light bar's confirmation: 1 when the pad must be sent the mode's
++ * colour (light) or the profile's or console's again (!light), each
++ * switch's colour once, a switch within the last one's light included;
++ * *shown is what the pad shows (the count of the switch it shows, 0 none). */
++int pw_input_switch_light(const PwInputSwitch *s, int *light, uint32_t *shown);
++const char *pw_input_switch_name(int mode);
++void pw_input_switch_colour(int mode, uint8_t rgb[3]);
++
+ /* PS5 PC Game Launcher (ds_summary): what a game did with its DualSense in
+  * dualsense mode, as counts only, for one line in the session log when the
+  * game ends:
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 5439dba..aa8016b 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -704,6 +704,12 @@ static void profile_light_off(PwPadPs5 *pad)
+     PS5LOG_LOG("PW_WINE64 light_bar reset status=%s rc=%d", pw_result_name(status), pad->light_rc);
+ }
+ 
++/* PS5 PC Game Launcher (input_switch): the mode switched in the game, and
++ * the keys for its mixed and keyboard modes. */
++static PwInputSwitch input_switch;
++static PwGameInput switch_input;
++static int switch_on;
++
+ #ifndef PW_PC5
+ static void dualsense_feedback_off(PwPadPs5 *pad);
+ #endif
+@@ -721,6 +727,7 @@ static void session_end(void)
+         if (ds_summary_on) dualsense_feedback_off(session_pad);
+ #endif
+     }
++    if (switch_on) PS5LOG_LOG("PW_WINE64 input switch count=%u", (unsigned)input_switch.count);
+     if (ds_summary_on) {
+         char line[192];
+         if (!ds_read_count) PS5LOG_LOG("PW_WINE64 dualsense summary unavailable=sink");
+@@ -1179,6 +1186,7 @@ int main(int argc, char **argv)
+     void (*set_pad)(const PwWinePad *) = NULL;
+     int (*rumble)(uint32_t *, uint32_t *) = NULL;
+     uint64_t vibrations = 0;
++    uint8_t game_large = 0, game_small = 0;   /* the rumble the game asks for, at [input] rumble */
+     void (*set_dualsense)(const PwDualSenseState *) = NULL;
+     int (*dualsense_output)(PwDualSenseOutput *) = NULL;
+     uint64_t dualsense_outputs = 0;
+@@ -1225,6 +1233,29 @@ int main(int argc, char **argv)
+     snprintf(radv_cache, sizeof(radv_cache), "%s/cache/radv", library_root);
+     if (game) {
+         int input_status = pw_wine_library_input(game, library_root, &game_input);
++        /* PS5 PC Game Launcher (input_switch): the keys for the mixed and
++         * keyboard modes, switch_preset's or the profile's own; none, no
++         * switching. A DualSense the game finds is there from the start
++         * only (no HID hotplug in the title's process): not in that mode. */
++        if (game_input.input_switch && game_input.mode == PW_GAME_INPUT_DUALSENSE)
++            PS5LOG_LOG("PW_WINE64 input switch unavailable=dualsense");
++        else if (game_input.input_switch) {
++            int preset_status = PW_OK;
++            if (game_input.switch_preset[0]) {
++                static PwGameProfile with_preset;
++                with_preset = *game;
++                snprintf(with_preset.input.preset, sizeof(with_preset.input.preset), "%s", game_input.switch_preset);
++                preset_status = pw_wine_library_input(&with_preset, library_root, &switch_input);
++            } else switch_input = game_input;
++            switch_on = preset_status == PW_OK && pw_game_input_binds(&switch_input);
++            /* xinput with the profile's own keys is the mixed mode it had without the switch. */
++            pw_input_switch_init(&input_switch, pw_input_switch_start((int)game_input.mode,
++                                 pw_game_input_binds(&game_input)), PW_WINE64_TICKS_PER_S);
++            if (switch_on)
++                PS5LOG_LOG("PW_WINE64 input switch start=%s preset=%d", pw_input_switch_name(input_switch.mode),
++                           game_input.switch_preset[0] != 0);
++            else PS5LOG_LOG("PW_WINE64 input switch=unavailable preset=%s", pw_result_name(preset_status));
++        }
+         scaling = (int)game->display.scaling;
+         if (game->display.view == PW_GAME_VIEW_DESKTOP) snprintf(view, sizeof(view), "desktop");
+         if (game->display.width) {
+@@ -1266,7 +1297,7 @@ int main(int argc, char **argv)
+         /* xinput mode: SDL2 games (Half-Life) look for controllers through
+          * raw input first, which Wine on the PS5 has none of, and then skip
+          * XInput; this hint makes them read controller 0 through XInput. */
+-        if (game_input.mode == PW_GAME_INPUT_XINPUT)
++        if (game_input.mode == PW_GAME_INPUT_XINPUT || switch_on)
+             extra[config.extra_env_count++] = (PwWineStartEnv){ "SDL_JOYSTICK_RAWINPUT", "0" };
+         /* dualsense mode: Wine's xinput makes the DualSense a game finds
+          * (patch 0475), which ntdll loads it for at the start (0476). */
+@@ -1410,7 +1441,7 @@ int main(int argc, char **argv)
+             (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_post_input");
+         /* xinput mode: the DualSense is also the game's XInput controller
+          * 0, read by Wine's xinput (patch 0470); bindings still apply. */
+-        if (game_input.mode == PW_GAME_INPUT_XINPUT) {
++        if (game_input.mode == PW_GAME_INPUT_XINPUT || switch_on) {
+             set_pad = (void (*)(const PwWinePad *))
+                 (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_set_pad");
+             rumble = (int (*)(uint32_t *, uint32_t *))
+@@ -1599,12 +1630,67 @@ int main(int argc, char **argv)
+                 pad_state = state;
+             }
+         }
++        /* PS5 PC Game Launcher (input_switch): Create + Triangle held for a
++         * second switches the mode; the game sees the pad without them. On a
++         * switch the keys the old mode held are let go. */
++        static PwPadPs5 switched_pad;
++        const PwPadPs5 *seen = &pad;
++        const PwGameInput *keys = &game_input;
++        int keys_on = 1, pad_idle = 0;
++        if (switch_on) {
++            keys = &switch_input;
++            if (pad_read) {
++                PwInputSwitchView view;
++                int from = input_switch.mode;
++                if (pw_input_switch_tick(&input_switch, pad.core.previous_buttons, pad.core.pressed_edges,
++                                         pad.core.released_edges, &view)) {
++                    PS5LOG_LOG("PW_WINE64 input switch mode=%s", pw_input_switch_name(input_switch.mode));
++                    if (from != PW_INPUT_SWITCH_XINPUT) {
++                        size_t count = pw_wine_game_inputs(&switch_input, 0, switched_pad.core.previous_buttons |
++                                                           stick_buttons, events, sizeof(events) / sizeof(events[0]));
++                        for (size_t i = 0; i < count; i++) (void)post_input(&events[i]);
++                        stick_buttons = 0;
++                    }
++                }
++                switched_pad = pad;
++                switched_pad.core.previous_buttons = view.held;
++                switched_pad.core.pressed_edges = view.pressed;
++                switched_pad.core.released_edges = view.released;
++            }
++            seen = &switched_pad;
++            keys_on = input_switch.mode != PW_INPUT_SWITCH_XINPUT;
++            pad_idle = input_switch.mode == PW_INPUT_SWITCH_KEYBOARD;
++            if (pad_status == PW_OK) {
++                /* The confirmation: the mode's colour, then the game's or the
++                 * profile's again; pulses, then the game's rumble again. */
++                static uint32_t switch_shown;           /* the switch whose colour the pad shows, 0 none */
++                static unsigned switch_motor = 0x100;   /* 0x100: the game's */
++                int light;
++                uint8_t motor;
++                pw_input_switch_feedback(&input_switch, NULL, &motor);
++                unsigned want = pw_input_switch_pulsing(&input_switch) ? motor : 0x100;
++                if (pw_input_switch_light(&input_switch, &light, &switch_shown)) {
++                    uint8_t rgb[3];
++                    pw_input_switch_colour(input_switch.mode, rgb);
++                    (void)(light ? pw_pad_ps5_light(&pad, rgb) : profile_light_restore(&pad));
++                }
++                if (want != switch_motor) {
++                    (void)pw_pad_ps5_vibrate(&pad, want < 0x100 ? motor : game_large, want < 0x100 ? motor : game_small);
++                    switch_motor = want;
++                }
++            }
++        }
+         /* XInput controller 0: the DualSense, and in a script build the
+          * macro's controller added to it, every frame, so a scripted press
+          * stays down until its release. */
+         if (set_pad) {
+             PwWinePad state;
+-            int connected = pw_wine_game_pad_tuned(pad_read ? &pad : NULL, &game_input, &state), scripted = 0;
++            int connected = pw_wine_game_pad_tuned(pad_read ? seen : NULL, &game_input, &state), scripted = 0;
++            /* keyboard mode while switching: the controller stays, idle (#725). */
++            if (connected && pad_idle) {
++                memset(&state, 0, sizeof(state));
++                state.connected = 1;
++            }
+ #if PW_WINE64_SCRIPT
+             scripted = script_input.pad_events != 0;
+             connected = pw_wine_script_pad(&state, connected, &script_pad, scripted);
+@@ -1628,17 +1714,17 @@ int main(int argc, char **argv)
+         }
+         if (pad_read) {
+             /* The sticks' directions, for the keys a profile binds to them. */
+-            uint32_t sticks = pw_wine_stick_buttons(&pad, game_input.mouse, stick_buttons);
++            uint32_t sticks = keys_on ? pw_wine_stick_buttons(seen, keys->mouse, stick_buttons) : 0;
+             uint32_t stick_pressed = sticks & ~stick_buttons, stick_released = stick_buttons & ~sticks;
+             stick_buttons = sticks;
+-            size_t count = pw_wine_game_inputs(&game_input, pad.core.pressed_edges | stick_pressed,
+-                                               pad.core.released_edges | stick_released, events,
+-                                               sizeof(events) / sizeof(events[0]) - 1);
+-            if (game_input.mouse != PW_GAME_STICK_NONE) {
+-                const PwPadPs5Stick *stick = game_input.mouse == PW_GAME_STICK_LEFT ?
+-                                             &pad.left_stick : &pad.right_stick;
++            size_t count = keys_on ? pw_wine_game_inputs(keys, seen->core.pressed_edges | stick_pressed,
++                                                         seen->core.released_edges | stick_released, events,
++                                                         sizeof(events) / sizeof(events[0]) - 1) : 0;
++            if (keys_on && keys->mouse != PW_GAME_STICK_NONE) {
++                const PwPadPs5Stick *stick = keys->mouse == PW_GAME_STICK_LEFT ?
++                                             &seen->left_stick : &seen->right_stick;
+                 count += (size_t)pw_wine_pointer_step(&pointer, stick->x, stick->y,
+-                                                      game_input.mouse_speed,
++                                                      keys->mouse_speed,
+                                                       PW_WINE64_TICK_US, &events[count]);
+             }
+             for (size_t i = 0; i < count; i++) {
+@@ -1651,8 +1737,11 @@ int main(int argc, char **argv)
+             uint32_t left, right;
+             if (rumble && rumble(&left, &right) == 1) {
+                 PwPadPs5Trigger triggers[2];
+-                int vibrate = pw_pad_ps5_vibrate(&pad, pw_wine_rumble_strength((uint8_t)(left >> 8), game_input.rumble),
+-                                                 pw_wine_rumble_strength((uint8_t)(right >> 8), game_input.rumble));
++                game_large = pw_wine_rumble_strength((uint8_t)(left >> 8), game_input.rumble);
++                game_small = pw_wine_rumble_strength((uint8_t)(right >> 8), game_input.rumble);
++                /* While the switch's pulses play, the game's rumble waits. */
++                int vibrate = switch_on && pw_input_switch_pulsing(&input_switch) ? PW_OK :
++                              pw_pad_ps5_vibrate(&pad, game_large, game_small);
+                 if (pw_trigger_extras_rumble(&trigger_extras, (uint8_t)(left >> 8), (uint8_t)(right >> 8), triggers))
+                     trigger_extras_send(&pad, triggers, "rumble");
+                 if (!vibrations++ || vibrate != PW_OK)
+diff --git a/src/pw_game_profile.c b/src/pw_game_profile.c
+index 6d74379..9a5ac63 100644
+--- a/src/pw_game_profile.c
++++ b/src/pw_game_profile.c
+@@ -5,8 +5,9 @@
+ enum { SET_MODE = 1u << 0, SET_MOUSE = 1u << 1, SET_SPEED = 1u << 2, SET_PRESET = 1u << 3,
+        SET_STICK_DEADZONE = 1u << 4, SET_TRIGGER_DEADZONE = 1u << 5, SET_RUMBLE = 1u << 6,
+        SET_TRIGGER_RUMBLE = 1u << 7, SET_TRIGGER_RESISTANCE = 1u << 8, SET_LIGHT_BAR = 1u << 9,
++       SET_SWITCH = 1u << 10, SET_SWITCH_PRESET = 1u << 11,
+        SET_TUNING = SET_STICK_DEADZONE | SET_TRIGGER_DEADZONE | SET_RUMBLE | SET_TRIGGER_RUMBLE |
+-                    SET_TRIGGER_RESISTANCE | SET_LIGHT_BAR };
++                    SET_TRIGGER_RESISTANCE | SET_LIGHT_BAR | SET_SWITCH | SET_SWITCH_PRESET };
+ 
+ /* DualSense buttons in PW_GAME_BUTTON order, with their scePadRead bits. */
+ static const struct { const char *name; uint32_t mask; } buttons[PW_GAME_BUTTON_COUNT] = {
+@@ -108,17 +109,28 @@ static int binding(const uint8_t *v, size_t n, PwGameBinding *out)
+ static int input_field(PwGameInput *input, const uint8_t *key, size_t key_length,
+                        const uint8_t *v, size_t n, int allow_preset)
+ {
+-    if (is(key, key_length, "preset")) {
+-        if (!allow_preset || (input->set & SET_PRESET)) return PW_ERR_MALFORMED;
++    if (is(key, key_length, "preset") || is(key, key_length, "switch_preset")) {
++        /* PS5 PC Game Launcher: switch_preset, a preset's name as preset's. */
++        int other = is(key, key_length, "switch_preset");
++        uint32_t bit = other ? SET_SWITCH_PRESET : SET_PRESET;
++        char *name = other ? input->switch_preset : input->preset;
++        if (!allow_preset || (input->set & bit)) return PW_ERR_MALFORMED;
+         if (!n || n >= sizeof(input->preset)) return PW_ERR_MALFORMED;
+         for (size_t i = 0; i < n; i++) {
+             char c = (char)v[i];
+             if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_'))
+                 return PW_ERR_MALFORMED;
+-            input->preset[i] = c;
++            name[i] = c;
+         }
+-        input->preset[n] = 0;
+-        input->set |= SET_PRESET;
++        name[n] = 0;
++        input->set |= bit;
++        return PW_OK;
++    }
++    /* PS5 PC Game Launcher: switching the mode in the game, 0 or 1, once. */
++    if (is(key, key_length, "switch")) {
++        if ((input->set & SET_SWITCH) || n != 1 || (v[0] != '0' && v[0] != '1')) return PW_ERR_MALFORMED;
++        input->input_switch = (uint8_t)(v[0] == '1');
++        input->set |= SET_SWITCH;
+         return PW_OK;
+     }
+     if (is(key, key_length, "mode")) {
+@@ -564,6 +576,8 @@ void pw_game_input_overlay(PwGameInput *base, const PwGameInput *overrides)
+     if (overrides->set & SET_RUMBLE) base->rumble = overrides->rumble;
+     if (overrides->set & SET_TRIGGER_RUMBLE) base->trigger_rumble = overrides->trigger_rumble;
+     if (overrides->set & SET_TRIGGER_RESISTANCE) base->trigger_resistance = overrides->trigger_resistance;
++    if (overrides->set & SET_SWITCH) base->input_switch = overrides->input_switch;
++    if (overrides->set & SET_SWITCH_PRESET) memcpy(base->switch_preset, overrides->switch_preset, sizeof(base->switch_preset));
+     if (overrides->set & SET_LIGHT_BAR) {
+         memcpy(base->light_bar, overrides->light_bar, sizeof(base->light_bar));
+         base->light_bar_set = overrides->light_bar_set;
+@@ -581,6 +595,15 @@ void pw_game_input_default_mode(PwGameInput *input)
+     input->mode = PW_GAME_INPUT_XINPUT;
+ }
+ 
++int pw_game_input_binds(const PwGameInput *input)
++{
++    if (!input) return 0;
++    if (input->mouse != PW_GAME_STICK_NONE) return 1;
++    for (size_t i = 0; i < PW_GAME_BUTTON_COUNT; i++)
++        if (input->bindings[i].kind == PW_GAME_BIND_KEY || input->bindings[i].kind == PW_GAME_BIND_MOUSE) return 1;
++    return 0;
++}
++
+ uint32_t pw_game_button_mask(size_t index)
+ {
+     return index < PW_GAME_BUTTON_COUNT ? buttons[index].mask : 0u;
+diff --git a/src/pw_game_profile.h b/src/pw_game_profile.h
+index eede60c..c287f5f 100644
+--- a/src/pw_game_profile.h
++++ b/src/pw_game_profile.h
+@@ -47,6 +47,14 @@
+  *   light_bar = ff8000     ; the light bar's colour while the game runs
+  *                          ; (RRGGBB, hex; default: the console's); a game
+  *                          ; that sets its DualSense's own wins
++ *   switch = 1             ; PS5 PC Game Launcher (input_switch): Create +
++ *                          ; Triangle held for a second switches xinput ->
++ *                          ; mixed (pad and keys) -> keyboard (keys, the pad
++ *                          ; idle) -> xinput while the game runs (0 or 1,
++ *                          ; default 0); not in dualsense mode
++ *   switch_preset = arrows ; the keys for mixed and keyboard: an input preset
++ *                          ; (profiles only); without it, the profile's own;
++ *                          ; with no keys bound, no switching
+  *
+  *   [debug]
+  *   winedebug = +seh,+virtual   ; Wine's debug channels for this game (default:
+@@ -139,6 +147,9 @@ typedef struct PwGameInput {
+     uint8_t trigger_rumble, trigger_resistance;
+     /* The light bar's colour (red, green, blue) when light_bar_set. */
+     uint8_t light_bar[3], light_bar_set;
++    /* Switching the mode in the game (switch), and the keys' preset for it. */
++    uint8_t input_switch;
++    char switch_preset[PW_APP_ID_CAPACITY];
+     uint32_t set;       /* which of mode/mouse/mouse_speed and the dead zones and
+                            rumble a file set (overlay) */
+ } PwGameInput;
+@@ -228,6 +239,9 @@ void pw_game_input_overlay(PwGameInput *base, const PwGameInput *overrides);
+  * no pointer is in xinput mode, so a game with gamepad support reads the
+  * DualSense while the keyboard and mouse keep working. */
+ void pw_game_input_default_mode(PwGameInput *input);
++/* Whether an input sends keys or the pointer: a button or a stick's
++ * direction bound to a key or a mouse button, or a stick moving the pointer. */
++int pw_game_input_binds(const PwGameInput *input);
+ /* The DualSense bit of button index i (PW_GAME_BUTTON order), 0 if none. */
+ uint32_t pw_game_button_mask(size_t index);
+ #endif
+diff --git a/tests/test_pw_game_profile.c b/tests/test_pw_game_profile.c
+index 276310d..5bb2674 100644
+--- a/tests/test_pw_game_profile.c
++++ b/tests/test_pw_game_profile.c
+@@ -462,6 +462,53 @@ static void test_trigger_extras(void)
+     assert(input.mode == PW_GAME_INPUT_XINPUT);
+ }
+ 
++/* PS5 PC Game Launcher: [input] switch (0 or 1) and switch_preset (a
++ * preset's name, profiles only). */
++static void test_switch(void)
++{
++    PwGameInput input;
++    PwGameProfile p;
++
++    pw_game_input_init(&input);
++    assert(!input.input_switch && !input.switch_preset[0] && !pw_game_input_binds(&input));
++    assert(parse(APP "[input]\nmode = xinput\nswitch = 1\nswitch_preset = arrows\n", &p) == PW_OK);
++    assert(p.input.input_switch == 1 && !strcmp(p.input.switch_preset, "arrows") && !p.input.preset[0]);
++    assert(parse(APP "[input]\nswitch = 0\n", &p) == PW_OK && !p.input.input_switch);
++    assert(parse(APP "[input]\npreset = pad\nswitch_preset = keys-2\n", &p) == PW_OK &&
++           !strcmp(p.input.preset, "pad") && !strcmp(p.input.switch_preset, "keys-2"));
++    static const char *const bad[] = {
++        "switch = 2\n", "switch = true\n", "switch = \n", "switch = 10\n", "switch = 1\nswitch = 1\n",
++        "switch_preset = \n", "switch_preset = Arrows\n", "switch_preset = a b\n",
++        "switch_preset = a\nswitch_preset = b\n",
++        "switch_preset = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
++    };
++    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
++        char text[1024];
++        snprintf(text, sizeof(text), "%s[input]\n%s", APP, bad[i]);
++        assert(parse(text, &p) == PW_ERR_MALFORMED);
++    }
++    /* A preset may switch, but not name another preset. */
++    assert(preset("[input]\nswitch = 1\n", &input) == PW_OK && input.input_switch == 1);
++    assert(preset("[input]\nswitch_preset = arrows\n", &input) == PW_ERR_MALFORMED);
++    assert(parse(APP "[input]\npreset = pad\nswitch = 0\nswitch_preset = wasd\n", &p) == PW_OK);
++    pw_game_input_overlay(&input, &p.input);
++    assert(!input.input_switch && !strcmp(input.switch_preset, "wasd"));
++    /* What binds: a key, a mouse button, the pointer; "none" does not. */
++    pw_game_input_init(&input);
++    assert(preset("[input]\ncross = none\n", &input) == PW_OK && !pw_game_input_binds(&input));
++    assert(preset("[input]\ncircle = escape\n", &input) == PW_OK && pw_game_input_binds(&input));
++    pw_game_input_init(&input);
++    assert(preset("[input]\nr2 = mouse_left\n", &input) == PW_OK && pw_game_input_binds(&input));
++    pw_game_input_init(&input);
++    assert(preset("[input]\nmouse = right_stick\n", &input) == PW_OK && pw_game_input_binds(&input));
++    assert(!pw_game_input_binds(NULL));
++    /* switch binds nothing: still xinput by default. */
++    pw_game_input_init(&input);
++    assert(preset("[input]\nswitch = 1\n", &input) == PW_OK);
++    pw_game_input_default_mode(&input);
++    assert(input.mode == PW_GAME_INPUT_XINPUT);
++}
++
+ /* Nothing bound and no mode set: xinput, so the DualSense reaches games
+  * that read a gamepad while the keyboard and mouse still work. */
+ static void test_default_mode(void)
+@@ -629,8 +676,9 @@ int main(void)
+     test_presets();
+     test_tuning();
+     test_trigger_extras();
++    test_switch();
+     test_default_mode();
+     printf("game profile passed: application plus display and input, every binding kind, "
+-           "runtime settings and their environment, the CPU backend choice, debug env variables, refusals, shared presets overridden by the profile, dead zones and rumble strength, trigger rumble and resistance, the light bar\n");
++           "runtime settings and their environment, the CPU backend choice, debug env variables, refusals, shared presets overridden by the profile, dead zones and rumble strength, trigger rumble and resistance, the light bar, switching the mode in the game\n");
+     return 0;
+ }
+diff --git a/tests/test_pw_wine_display.c b/tests/test_pw_wine_display.c
+index 916eec1..9c56981 100644
+--- a/tests/test_pw_wine_display.c
++++ b/tests/test_pw_wine_display.c
+@@ -373,6 +373,113 @@ static void test_dualsense_feedback(void)
+     assert(pw_wine_dualsense_feedback(&state, &out) == PW_DUALSENSE_FEEDBACK_TRIGGERS && !state.triggers[1].mode);
+ }
+ 
++/* PS5 PC Game Launcher (input_switch): Create + Triangle held a second
++ * switches xinput -> mixed -> keyboard -> xinput, once per hold, hidden from
++ * the game; the light bar and 1-3 pulses confirm it. */
++static void test_input_switch(void)
++{
++    enum { C = 0x1u, T = 0x1000u, X = 0x4000u, O = 0x8u };
++    PwInputSwitch s;
++    PwInputSwitchView v;
++    int light;
++    uint8_t motor, rgb[3];
++
++    pw_input_switch_init(&s, PW_INPUT_SWITCH_XINPUT, 3);
++    assert(s.mode == PW_INPUT_SWITCH_XINPUT && !s.count && !pw_input_switch_tick(NULL, 0, 0, 0, &v));
++    /* Nothing withheld: the pad's edges as they are, a tap within one read too. */
++    assert(!pw_input_switch_tick(&s, X, X, 0, &v) && v.held == X && v.pressed == X && !v.released);
++    assert(!pw_input_switch_tick(&s, 0, O, O | X, &v) && !v.held && v.pressed == O && v.released == (O | X));
++    /* Create first (the game sees it), then Triangle: both hidden, Create released for the game. */
++    assert(!pw_input_switch_tick(&s, C | X, C | X, 0, &v) && v.held == (C | X) && v.pressed == (C | X));
++    assert(!pw_input_switch_tick(&s, C | T | X, T, 0, &v) && v.held == X && !v.pressed && v.released == C);
++    assert(!pw_input_switch_tick(&s, C | T | X, 0, 0, &v) && v.held == X && !v.pressed && !v.released);
++    pw_input_switch_feedback(&s, &light, &motor);
++    assert(!light && !motor);
++    /* The third tick held: mixed, once. */
++    assert(pw_input_switch_tick(&s, C | T, 0, X, &v) && s.mode == PW_INPUT_SWITCH_MIXED && s.count == 1);
++    assert(!v.held && v.released == X);
++    for (int i = 0; i < 10; i++) assert(!pw_input_switch_tick(&s, C | T, 0, 0, &v) && !v.held && !v.pressed);
++    assert(s.count == 1);
++    /* Let go one by one: neither reaches the game, nor its release. */
++    assert(!pw_input_switch_tick(&s, C, 0, T, &v) && !v.held && !v.pressed && !v.released);
++    assert(!pw_input_switch_tick(&s, C | X, X, 0, &v) && v.held == X && v.pressed == X);
++    assert(!pw_input_switch_tick(&s, X, 0, C, &v) && v.held == X && !v.released);
++    assert(!s.withheld && !pw_input_switch_tick(&s, X | C, C, 0, &v) && v.pressed == C);   /* Create alone again: the game's */
++    assert(!pw_input_switch_tick(&s, 0, 0, X | C, &v) && v.released == (X | C));
++    /* Both at once, held long enough twice: keyboard, then xinput; a short hold does nothing. */
++    for (int i = 0; i < 2; i++) assert(!pw_input_switch_tick(&s, C | T, C | T, 0, &v) && !v.pressed);
++    assert(!pw_input_switch_tick(&s, 0, 0, C | T, &v) && !v.released && s.mode == PW_INPUT_SWITCH_MIXED);
++    for (int i = 0; i < 3; i++) pw_input_switch_tick(&s, C | T, i ? 0 : C | T, 0, &v);
++    assert(s.mode == PW_INPUT_SWITCH_KEYBOARD && s.count == 2);
++    pw_input_switch_tick(&s, 0, 0, C | T, &v);
++    for (int i = 0; i < 3; i++) pw_input_switch_tick(&s, C | T, i ? 0 : C | T, 0, &v);
++    assert(s.mode == PW_INPUT_SWITCH_XINPUT && s.count == 3);
++    pw_input_switch_tick(&s, 0, 0, C | T, &v);
++    /* Options + Create (closing the game) is not the combo. */
++    for (int i = 0; i < 10; i++) assert(!pw_input_switch_tick(&s, C | O, i ? 0 : C | O, 0, &v) && v.held == (C | O));
++    pw_input_switch_tick(&s, 0, 0, C | O, &v);
++    /* The confirmation: the colour for 1.5 s, pulses as many as the mode's number. */
++    for (int mode = 0; mode < PW_INPUT_SWITCH_MODES; mode++) {
++        int pulses = 0, last = 0, lit = 0, pulsing = 0;
++        pw_input_switch_init(&s, (mode + 2) % PW_INPUT_SWITCH_MODES, 1);
++        assert(pw_input_switch_tick(&s, C | T, C | T, 0, &v) && s.mode == mode);
++        for (int tick = 0; tick < 200; tick++) {
++            pw_input_switch_feedback(&s, &light, &motor);
++            lit += light;
++            pulsing += pw_input_switch_pulsing(&s);
++            assert(!motor || pw_input_switch_pulsing(&s));
++            if (motor && !last) pulses++;
++            assert(!motor || motor == PW_INPUT_SWITCH_PULSE_LEVEL);
++            last = motor;
++            pw_input_switch_tick(&s, 0, 0, tick ? 0 : C | T, &v);
++        }
++        assert(pulses == mode + 1 && lit == PW_INPUT_SWITCH_LIGHT_TICKS && !s.since);
++        assert(pulsing == 2 * (mode + 1) * PW_INPUT_SWITCH_PULSE_TICKS && !pw_input_switch_pulsing(NULL));
++    }
++    pw_input_switch_colour(PW_INPUT_SWITCH_XINPUT, rgb);
++    assert(rgb[0] == 0xff && rgb[1] == 0xff && rgb[2] == 0xff);
++    pw_input_switch_colour(PW_INPUT_SWITCH_MIXED, rgb);
++    assert(rgb[0] == 0xff && rgb[2] == 0);
++    pw_input_switch_colour(PW_INPUT_SWITCH_KEYBOARD, rgb);
++    assert(rgb[2] == 0xff && rgb[1] < rgb[0]);
++    assert(!strcmp(pw_input_switch_name(0), "xinput") && !strcmp(pw_input_switch_name(1), "mixed") &&
++           !strcmp(pw_input_switch_name(2), "keyboard") && !strcmp(pw_input_switch_name(7), "xinput"));
++    pw_input_switch_init(&s, 9, 0);
++    assert(s.mode == PW_INPUT_SWITCH_XINPUT && s.hold_ticks == 1);
++    /* The start: the profile's mode, xinput with its own keys (the app's mixed mode) mixed. */
++    assert(pw_input_switch_start(PW_GAME_INPUT_XINPUT, 1) == PW_INPUT_SWITCH_MIXED);
++    assert(pw_input_switch_start(PW_GAME_INPUT_XINPUT, 0) == PW_INPUT_SWITCH_XINPUT);
++    assert(pw_input_switch_start(PW_GAME_INPUT_KEYBOARD, 1) == PW_INPUT_SWITCH_KEYBOARD);
++    assert(!strcmp(pw_input_switch_name(pw_input_switch_start(PW_GAME_INPUT_XINPUT, 1)), "mixed"));
++    {
++        PwGameInput input;
++        memset(&input, 0, sizeof(input));
++        input.mode = PW_GAME_INPUT_XINPUT;
++        assert(pw_input_switch_start((int)input.mode, pw_game_input_binds(&input)) == PW_INPUT_SWITCH_XINPUT);
++        input.bindings[0].kind = PW_GAME_BIND_KEY;
++        assert(pw_input_switch_start((int)input.mode, pw_game_input_binds(&input)) == PW_INPUT_SWITCH_MIXED);
++    }
++    /* The light bar: each switch's colour once, a switch within the last one's light too, then the game's. */
++    {
++        uint32_t shown = 0;
++        int sends = 0, restores = 0, colour = -1;
++        pw_input_switch_init(&s, PW_INPUT_SWITCH_XINPUT, 2);
++        assert(!pw_input_switch_light(&s, &light, &shown) && !light && !pw_input_switch_light(NULL, &light, &shown));
++        for (int tick = 0; tick < 300; tick++) {
++            /* Held 2 ticks, let go 1, held 2 again: the second switch 3 ticks into the first's light. */
++            uint32_t held = (tick < 2 || (tick >= 3 && tick < 5)) ? (C | T) : 0;
++            pw_input_switch_tick(&s, held, 0, 0, &v);
++            if (pw_input_switch_light(&s, &light, &shown)) {
++                if (light) { sends++; colour = s.mode; } else restores++;
++            }
++            if (tick == 2) assert(colour == PW_INPUT_SWITCH_MIXED && light);
++            if (tick == 4) assert(s.mode == PW_INPUT_SWITCH_KEYBOARD && colour == PW_INPUT_SWITCH_KEYBOARD && light);
++        }
++        assert(s.count == 2 && sends == 2 && restores == 1 && shown == 0 && !s.since);
++        assert(!pw_input_switch_light(&s, &light, &shown) && !light);
++    }
++}
++
+ /* PS5 PC Game Launcher (ds_extras): the triggers with the rumble and a
+  * resistance, until the game sends its own effects. */
+ static void test_trigger_extras(void)
+@@ -524,6 +631,14 @@ static void test_dualsense_state(void)
+     /* One finger: the second is not there. */
+     pad.touch.fingers = 1;
+     assert(pw_wine_dualsense_state(&pad, &state) == 1 && state.touches == 1 && !state.touch_x[1] && !state.touch_id[1]);
++    /* PS5 PC Game Launcher: the system has the pad (#725): connected, at
++     * rest, whatever the last sample held. */
++    pad.core.connected = 0;
++    pad.intercepted = 1;
++    assert(pw_wine_dualsense_state(&pad, &state) == 1 && state.connected == 1 && !state.buttons && !state.touches);
++    assert(state.lx == 0x80 && state.ry == 0x80 && !state.l2 && !state.gyro[2] && state.accel[1] == 1.0f && !state.accel[0]);
++    pad.intercepted = 0;
++    assert(pw_wine_dualsense_state(&pad, &state) == 0 && !state.connected);
+ }
+ 
+ static void test_stick_buttons(void)
+@@ -668,11 +783,12 @@ int main(void)
+     test_dualsense_feedback();
+     test_dualsense_summary();
+     test_trigger_extras();
++    test_input_switch();
+     test_stick_buttons();
+     test_script_pad();
+     test_tuning();
+     printf("wine display passed: frame box copy, newest frame, refusals, concurrent put/take, "
+            "profile bindings to keys and mouse buttons, stick pointer, resized frames, "
+-           "DualSense as XInput, stick directions as keys, scripted controller added to it, dead zones and rumble strength, dualsense summary, trigger rumble and resistance\n");
++           "DualSense as XInput, stick directions as keys, scripted controller added to it, dead zones and rumble strength, dualsense summary, trigger rumble and resistance, switching the input mode\n");
+     return 0;
+ }

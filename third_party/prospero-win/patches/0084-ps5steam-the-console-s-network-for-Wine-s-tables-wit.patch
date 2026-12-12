@@ -1,0 +1,2570 @@
+From 9d09191b9fef1488ad7e697737c37011022115eb Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 16 Nov 2026 21:27:28 +0100
+Subject: [PATCH] ps5steam: the console's network for Wine's tables with
+ PW_REAL_NETTABLES=1, change notifications (Wine patches 1142-1144)
+
+PEERS item 34. Without nsiproxy.sys nsi.dll answers NSI itself with the
+loopback and an unplugged wired adapter (Wine 1018, 1051).
+
+- Wine 1142 (nsi, PW_REAL_NETTABLES=1, off by default): the wired adapter
+  is the console's network, read by the title with sceNetCtlGetInfo and
+  passed as WINE_PS5_NETCTL: up, its Ethernet address and MTU, an IPv4
+  interface and address, and an IPv4 forward table (loopback routes, the
+  subnet, the default route).
+- Wine 1143 (nsi, iphlpapi, on by default, PW_REAL_NETTABLES=0 the way
+  back): NotifyAddrChange-style requests stay pending instead of failing,
+  and NotifyIpInterfaceChange/NotifyRouteChange2 make the initial
+  notification on a thread pool thread; CancelMibChangeNotify2 ends them.
+- Wine 1144 (iphlpapi, PW_REAL_NETTABLES=1): the console's DNS servers
+  when DnsQueryConfig fails.
+- wine/ps5/net/pw_netctl.h: the switch, WINE_PS5_NETCTL's format and
+  checks, the netctl read, the routes, the pending slots; staged into
+  dlls/nsi/ and dlls/iphlpapi/ by build_wine_ps5.sh and build_host_wine.sh.
+- native/pw_netctl_ps5.c: with PW_REAL_NETTABLES=1 the title reads
+  libSceNetCtl and sets WINE_PS5_NETCTL ("PW_WINE64 net netctl ..." line,
+  codes only); without it libSceNetCtl is not called.
+- tests: test_pw_netctl (header, fake netctl), test_pw_netctl_ps5 (the
+  title's half against a fake libSceNetCtl).
+---
+ Makefile                                      |   4 +-
+ native/pw_netctl_ps5.c                        |  52 ++
+ native/pw_netctl_ps5.h                        |  30 +
+ native/wine64_main.c                          |  10 +
+ tests/test_build_wine_ps5.py                  |   4 +-
+ tests/test_pw_netctl.c                        | 426 ++++++++++++
+ tests/test_pw_netctl_ps5.c                    | 110 ++++
+ tools/build_host_wine.sh                      |   7 +-
+ tools/build_native.sh                         |   2 +-
+ tools/build_wine_ps5.sh                       |   6 +
+ ...the-adapter-with-pw-real-nettables-1.patch | 489 ++++++++++++++
+ ...-pending-and-the-initial-one-is-made.patch | 477 ++++++++++++++
+ ...dns-servers-with-pw-real-nettables-1.patch | 149 +++++
+ wine/ps5/net/pw_netctl.h                      | 606 ++++++++++++++++++
+ 14 files changed, 2368 insertions(+), 4 deletions(-)
+ create mode 100644 native/pw_netctl_ps5.c
+ create mode 100644 native/pw_netctl_ps5.h
+ create mode 100644 tests/test_pw_netctl.c
+ create mode 100644 tests/test_pw_netctl_ps5.c
+ create mode 100644 wine/patches/1142-nsi-ps5-the-console-s-network-as-the-adapter-with-pw-real-nettables-1.patch
+ create mode 100644 wine/patches/1143-nsi-iphlpapi-ps5-change-notifications-stay-pending-and-the-initial-one-is-made.patch
+ create mode 100644 wine/patches/1144-iphlpapi-ps5-the-console-s-dns-servers-with-pw-real-nettables-1.patch
+ create mode 100644 wine/ps5/net/pw_netctl.h
+
+diff --git a/Makefile b/Makefile
+index 7923e7e..3fb2277 100644
+--- a/Makefile
++++ b/Makefile
+@@ -162,6 +162,8 @@ $(eval $(call test_rule,test_pw_diagnostics,tests/test_pw_diagnostics.c native/p
+ $(eval $(call test_rule,test_pw_qpc_clock,tests/test_pw_qpc_clock.c,))
+ $(eval $(call test_rule,test_pw_key_shared,tests/test_pw_key_shared.c,))
+ $(eval $(call test_rule,test_pw_net,tests/test_pw_net.c,))
++$(eval $(call test_rule,test_pw_netctl,tests/test_pw_netctl.c,))
++$(eval $(call test_rule,test_pw_netctl_ps5,tests/test_pw_netctl_ps5.c native/pw_netctl_ps5.c,-DPW_NETCTL_PS5_HOST_TEST))
+ $(eval $(call test_rule,test_pw_desktop_send,tests/test_pw_desktop_send.c,))
+ $(eval $(call test_rule,test_pw_console_nowin,tests/test_pw_console_nowin.c,))
+ # PS5 PC Game Launcher (d3dx9, Wine patches 1105-1106): the effect compiler's decisions.
+@@ -174,7 +176,7 @@ $(eval $(call test_rule,test_pw_thread_priority,tests/test_pw_thread_priority.c,
+ $(eval $(call test_rule,test_pw_mapvk,tests/test_pw_mapvk.c,))
+ $(eval $(call test_rule,test_pw_xinput_hid,tests/test_pw_xinput_hid.c,))
+ 
+-TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_desktop_send test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
++TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw_netctl_ps5 test_pw_desktop_send test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+ 	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+diff --git a/native/pw_netctl_ps5.c b/native/pw_netctl_ps5.c
+new file mode 100644
+index 0000000..fc20a1a
+--- /dev/null
++++ b/native/pw_netctl_ps5.c
+@@ -0,0 +1,52 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "pw_netctl_ps5.h"
++#include "../wine/ps5/net/pw_netctl.h"
++#include <stdio.h>
++#include <stdlib.h>
++
++static const PwNetctlPs5Ops *current_ops;
++
++static int get(void *ctx, int code, void *info)
++{
++    (void)ctx;
++    return current_ops->get_info(code, info);
++}
++
++int pw_netctl_ps5_export_with(const PwNetctlPs5Ops *ops, const char *switch_value)
++{
++    struct pw_netctl net;
++    char value[PW_NETCTL_VALUE], line[128];
++    unsigned int fields = 0;
++    int init = 0, status;
++
++    if (!ops || !ops->get_info || !ops->set_env || !ops->unset_env) return PW_NETCTL_E_ARGS;
++    ops->unset_env(PW_NETCTL_VARIABLE);
++    if (pw_nettables_mode(switch_value) != PW_NETTABLES_REAL) return 1;
++    /* An initialised library answers with an error code; the reads tell. */
++    if (ops->init) init = ops->init();
++    current_ops = ops;
++    status = pw_netctl_read(get, NULL, &net, &fields);
++    current_ops = NULL;
++    if (!status) status = pw_netctl_format(&net, value, sizeof(value));
++    if (!status && ops->set_env(PW_NETCTL_VARIABLE, value)) status = -1;
++    snprintf(line, sizeof(line), "netctl init=%#x status=%d fields=%#x", (unsigned)init, status, fields);
++    if (ops->log) ops->log(line);
++    return status;
++}
++
++#ifndef PW_NETCTL_PS5_HOST_TEST
++int sceNetCtlInit(void);
++int sceNetCtlGetInfo(int code, void *info);
++
++static int set_env(const char *name, const char *value)
++{
++    return setenv(name, value, 1);
++}
++
++int pw_netctl_ps5_export(void (*log)(const char *line))
++{
++    PwNetctlPs5Ops ops = { sceNetCtlInit, sceNetCtlGetInfo, set_env, unsetenv, log };
++
++    return pw_netctl_ps5_export_with(&ops, getenv(PW_NETTABLES_VARIABLE));
++}
++#endif
+diff --git a/native/pw_netctl_ps5.h b/native/pw_netctl_ps5.h
+new file mode 100644
+index 0000000..5756850
+--- /dev/null
++++ b/native/pw_netctl_ps5.h
+@@ -0,0 +1,30 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_NETCTL_PS5_H
++#define PW_NETCTL_PS5_H
++/* PS5 PC Game Launcher (net, PEERS item 34, Wine patches 1142-1144): the
++ * console's network for Wine's network tables. With PW_REAL_NETTABLES=1 in
++ * the game's environment (the profile's [debug] env, which the launcher
++ * writes for the games that need it) the title reads the console's network
++ * with sceNetCtlGetInfo and sets WINE_PS5_NETCTL
++ * (wine/ps5/net/pw_netctl.h); nsi.dll and iphlpapi.dll then list that
++ * adapter, its routes and its DNS servers. Without the switch the title
++ * does not call libSceNetCtl and the variable is not set.
++ *
++ * The log line has the calls' codes and which fields were taken, never an
++ * address. */
++
++typedef struct PwNetctlPs5Ops {
++    int (*init)(void);                              /* sceNetCtlInit */
++    int (*get_info)(int code, void *info);          /* sceNetCtlGetInfo */
++    int (*set_env)(const char *name, const char *value);
++    int (*unset_env)(const char *name);
++    void (*log)(const char *line);
++} PwNetctlPs5Ops;
++
++/* WINE_PS5_NETCTL from the console's network when switch (PW_REAL_NETTABLES's
++ * value, NULL when unset) is exactly "1"; otherwise it is only removed.
++ * Returns 0 when it was set, 1 when the switch is off, or the
++ * pw_netctl_error (negative: setting the variable failed). */
++int pw_netctl_ps5_export_with(const PwNetctlPs5Ops *ops, const char *switch_value);
++int pw_netctl_ps5_export(void (*log)(const char *line));
++#endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 6837929..abbe44c 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -52,6 +52,7 @@
+ #include "../src/pw_tsc_calibrate.h"
+ #include "pw_wine_display.h"
+ #include "pw_display_quiesce.h"
++#include "pw_netctl_ps5.h"
+ #include "../include/prospero_win.h"
+ 
+ #include <errno.h>
+@@ -1409,6 +1410,12 @@ static void hid_log(const char *line)
+     PS5LOG_LOG("PW_WINE64 hid %s", line);
+ }
+ 
++/* PS5 PC Game Launcher (net): the console's network for Wine's tables (codes only, no address). */
++static void net_log(const char *line)
++{
++    PS5LOG_LOG("PW_WINE64 net %s", line);
++}
++
+ /* The process's CPU time, user and system, in milliseconds: a stall that
+  * waits shows no growth, one that spins grows by a core a second. */
+ static unsigned long long cpu_ms(void)
+@@ -2239,6 +2246,9 @@ int main(int argc, char **argv)
+         status = pw_wine_start_environment(&start, &config, &ops);
+         PS5LOG_LOG("PW_WINE64 environment status=%d", status);
+         /* The profile's [debug] env is in this process's environment now. */
++        /* PS5 PC Game Launcher (net, Wine 1142-1144): with PW_REAL_NETTABLES=1 the console's network for
++         * Wine's network tables (WINE_PS5_NETCTL); without it libSceNetCtl is not called. */
++        (void)pw_netctl_ps5_export(net_log);
+         const char *invert = getenv("PW_MOUSE_WHEEL_INVERT");
+         mouse_wheel_invert = invert && invert[0] == '1';
+         const char *overlay = getenv("PW_STALL_OVERLAY"), *dump = getenv("PW_STALL_DUMP");
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index 8cc5a4c..b40d8c8 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -154,7 +154,9 @@ def check_vk_runtime_staging() -> None:
+                                      ('threads', '../server', 'pw_thread_priority.h'),
+                                      ('input', 'win32u', 'pw_mapvk.h'),
+                                      ('input', 'xinput1_3', 'pw_xinput_hid.h'),
+-                                     ('input', 'dinput', 'pw_xinput_hid.h')]:
++                                     ('input', 'dinput', 'pw_xinput_hid.h'),
++                                     ('net', 'nsi', 'pw_netctl.h'),
++                                     ('net', 'iphlpapi', 'pw_netctl.h')]:
+             if f'wine/ps5/{family}/' not in block:
+                 continue
+             original = base / f'wine/ps5/{family}/{name}'
+diff --git a/tests/test_pw_netctl.c b/tests/test_pw_netctl.c
+new file mode 100644
+index 0000000..dac0976
+--- /dev/null
++++ b/tests/test_pw_netctl.c
+@@ -0,0 +1,426 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (net, PEERS item 34): the rules of Wine patches
++ * 1142-1144 (wine/ps5/net/pw_netctl.h): PW_REAL_NETTABLES's modes, the
++ * console's network read from a fake sceNetCtlGetInfo, WINE_PS5_NETCTL's
++ * value written and read back, the forward table built from it, the DNS
++ * servers and the pending-notification slots. */
++#include "../wine/ps5/net/pw_netctl.h"
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++
++#define A(a, b, c, d) ((unsigned int)(a) << 24 | (unsigned int)(b) << 16 | (unsigned int)(c) << 8 | (unsigned int)(d))
++
++static void test_mode(void)
++{
++    assert(pw_nettables_mode(NULL) == PW_NETTABLES_DEFAULT);
++    assert(pw_nettables_mode("") == PW_NETTABLES_DEFAULT);
++    assert(pw_nettables_mode("1") == PW_NETTABLES_REAL);
++    assert(pw_nettables_mode("0") == PW_NETTABLES_OFF);
++    /* exactly "1" or "0": anything else is the default, never the real tables */
++    assert(pw_nettables_mode("10") == PW_NETTABLES_DEFAULT);
++    assert(pw_nettables_mode("01") == PW_NETTABLES_DEFAULT);
++    assert(pw_nettables_mode("yes") == PW_NETTABLES_DEFAULT);
++    assert(pw_nettables_mode("2") == PW_NETTABLES_DEFAULT);
++    assert(pw_nettables_mode(" 1") == PW_NETTABLES_DEFAULT);
++}
++
++static void test_ipv4_and_prefix(void)
++{
++    unsigned int value = 7;
++    const char *end;
++
++    assert(pw_netctl_ipv4("192.0.2.16", 0, &value, &end) && value == A(192, 0, 2, 16) && !*end);
++    assert(pw_netctl_ipv4("10.0.0.1,x", ',', &value, &end) && value == A(10, 0, 0, 1) && *end == ',');
++    assert(pw_netctl_ipv4("0.0.0.0", 0, &value, NULL) && value == 0);
++    assert(pw_netctl_ipv4("255.255.255.255", 0, &value, NULL) && value == 0xffffffffu);
++    value = 7;
++    assert(!pw_netctl_ipv4("", 0, &value, NULL));
++    assert(!pw_netctl_ipv4("1.2.3", 0, &value, NULL));
++    assert(!pw_netctl_ipv4("1.2.3.4.5", 0, &value, NULL));
++    assert(!pw_netctl_ipv4("1.2.3.256", 0, &value, NULL));
++    assert(!pw_netctl_ipv4("01.2.3.4", 0, &value, NULL));
++    assert(!pw_netctl_ipv4("1..3.4", 0, &value, NULL));
++    assert(!pw_netctl_ipv4("1.2.3.4 ", 0, &value, NULL));
++    assert(!pw_netctl_ipv4("1.2.3.4,", 0, &value, NULL));
++    assert(!pw_netctl_ipv4("1.2.3.1234", 0, &value, NULL));
++    assert(!pw_netctl_ipv4("-1.2.3.4", 0, &value, NULL));
++    assert(!pw_netctl_ipv4(NULL, 0, &value, NULL));
++    assert(value == 7);
++
++    assert(pw_netctl_prefix_len(0) == 0);
++    assert(pw_netctl_prefix_len(0xffffffffu) == 32);
++    assert(pw_netctl_prefix_len(A(255, 255, 255, 0)) == 24);
++    assert(pw_netctl_prefix_len(A(255, 255, 254, 0)) == 23);
++    assert(pw_netctl_prefix_len(A(255, 0, 0, 0)) == 8);
++    assert(pw_netctl_prefix_len(A(128, 0, 0, 0)) == 1);
++    assert(pw_netctl_prefix_len(A(255, 255, 255, 252)) == 30);
++    assert(pw_netctl_prefix_len(A(255, 0, 255, 0)) == -1);
++    assert(pw_netctl_prefix_len(A(0, 255, 255, 255)) == -1);
++    assert(pw_netctl_prefix_len(1) == -1);
++    assert(pw_netctl_mask(0) == 0 && pw_netctl_mask(24) == A(255, 255, 255, 0) && pw_netctl_mask(32) == 0xffffffffu);
++}
++
++static struct pw_netctl home(void)
++{
++    struct pw_netctl net;
++
++    memset(&net, 0, sizeof(net));
++    net.ip = A(192, 0, 2, 16);
++    net.netmask = A(255, 255, 255, 0);
++    net.gateway = A(192, 0, 2, 1);
++    net.dns[0] = A(192, 0, 2, 1);
++    net.dns[1] = A(8, 8, 8, 8);
++    net.mtu = 1500;
++    memcpy(net.mac, "\x02\x00\x00\xa1\xb2\xc3", 6);
++    net.config = PW_NETCTL_CONFIG_DHCP;
++    return net;
++}
++
++static void test_check(void)
++{
++    struct pw_netctl net = home();
++
++    assert(pw_netctl_check(&net) == PW_NETCTL_OK);
++    assert(pw_netctl_check(NULL) == PW_NETCTL_E_ARGS);
++    net.ip = 0; assert(pw_netctl_check(&net) == PW_NETCTL_E_IP);
++    net.ip = A(127, 0, 0, 1); assert(pw_netctl_check(&net) == PW_NETCTL_E_IP);
++    net.ip = A(224, 0, 0, 1); assert(pw_netctl_check(&net) == PW_NETCTL_E_IP);
++    net.ip = A(192, 0, 2, 0); assert(pw_netctl_check(&net) == PW_NETCTL_E_IP);     /* the subnet */
++    net.ip = A(192, 0, 2, 255); assert(pw_netctl_check(&net) == PW_NETCTL_E_IP);   /* its broadcast */
++    net = home(); net.netmask = 0; assert(pw_netctl_check(&net) == PW_NETCTL_E_NETMASK);
++    net.netmask = A(255, 0, 255, 0); assert(pw_netctl_check(&net) == PW_NETCTL_E_NETMASK);
++    /* a /32 (PPPoE) has no subnet: any address is the host's, the gateway outside it */
++    net = home(); net.netmask = 0xffffffffu; net.ip = A(100, 64, 0, 0); net.gateway = A(10, 0, 0, 1);
++    assert(pw_netctl_check(&net) == PW_NETCTL_OK);
++    net = home(); net.gateway = 0; assert(pw_netctl_check(&net) == PW_NETCTL_OK);
++    net.gateway = net.ip; assert(pw_netctl_check(&net) == PW_NETCTL_E_GATEWAY);
++    net.gateway = A(255, 255, 255, 255); assert(pw_netctl_check(&net) == PW_NETCTL_E_GATEWAY);
++    net = home(); memset(net.mac, 0, 6); assert(pw_netctl_check(&net) == PW_NETCTL_E_MAC);
++    net.mac[0] = 1; assert(pw_netctl_check(&net) == PW_NETCTL_E_MAC);                 /* a group address */
++    net = home(); net.mtu = 575; assert(pw_netctl_check(&net) == PW_NETCTL_E_MTU);
++    net.mtu = 65536; assert(pw_netctl_check(&net) == PW_NETCTL_E_MTU);
++    net.mtu = 576; assert(pw_netctl_check(&net) == PW_NETCTL_OK);
++    net.mtu = 0; assert(pw_netctl_check(&net) == PW_NETCTL_OK);
++    net = home(); net.dns[1] = A(127, 0, 0, 53); assert(pw_netctl_check(&net) == PW_NETCTL_E_DNS);
++    net = home(); net.config = 4; assert(pw_netctl_check(&net) == PW_NETCTL_E_CONFIG);
++}
++
++static void test_format_parse(void)
++{
++    struct pw_netctl net = home(), back;
++    char out[PW_NETCTL_VALUE], small[40];
++
++    assert(pw_netctl_format(&net, out, sizeof(out)) == PW_NETCTL_OK);
++    assert(!strcmp(out, "1,192.0.2.16,255.255.255.0,192.0.2.1,020000a1b2c3,1500,192.0.2.1,8.8.8.8,dhcp"));
++    assert(pw_netctl_parse(out, &back) == PW_NETCTL_OK && !memcmp(&back, &net, sizeof(net)));
++
++    /* what the console did not give is "-" and comes back as none */
++    net.gateway = 0; net.mtu = 0; net.dns[0] = net.dns[1] = 0; net.config = PW_NETCTL_CONFIG_UNKNOWN;
++    assert(pw_netctl_format(&net, out, sizeof(out)) == PW_NETCTL_OK);
++    assert(!strcmp(out, "1,192.0.2.16,255.255.255.0,-,020000a1b2c3,-,-,-,-"));
++    assert(pw_netctl_parse(out, &back) == PW_NETCTL_OK && !memcmp(&back, &net, sizeof(net)));
++
++    /* the longest value fits PW_NETCTL_VALUE */
++    net.ip = A(100, 100, 100, 100); net.netmask = A(255, 255, 255, 255); net.gateway = A(200, 200, 200, 200);
++    net.dns[0] = A(111, 111, 111, 111); net.dns[1] = A(222, 222, 222, 222); net.mtu = 65535;
++    net.config = PW_NETCTL_CONFIG_STATIC;
++    assert(pw_netctl_format(&net, out, sizeof(out)) == PW_NETCTL_OK && strlen(out) == 107);
++    assert(pw_netctl_parse(out, &back) == PW_NETCTL_OK && !memcmp(&back, &net, sizeof(net)));
++    /* too small a buffer: nothing written */
++    assert(pw_netctl_format(&net, small, sizeof(small)) == PW_NETCTL_E_SPACE && !small[0]);
++    /* a network that cannot be an adapter is never written */
++    net = home(); net.ip = 0;
++    assert(pw_netctl_format(&net, out, sizeof(out)) == PW_NETCTL_E_IP && !out[0]);
++    assert(pw_netctl_format(&net, out, 0) == PW_NETCTL_E_ARGS);
++
++    /* parsing refuses anything pw_netctl_format() does not write, and leaves *net zero */
++    static const struct { const char *value; int status; } bad[] = {
++        { "", PW_NETCTL_E_VERSION },
++        { "2,192.0.2.16,255.255.255.0,-,020000a1b2c3,-,-,-,-", PW_NETCTL_E_VERSION },
++        { "1,192.0.2.016,255.255.255.0,-,020000a1b2c3,-,-,-,-", PW_NETCTL_E_IP },
++        { "1,-,255.255.255.0,-,020000a1b2c3,-,-,-,-", PW_NETCTL_E_IP },
++        { "1,0.0.0.0,255.255.255.0,-,020000a1b2c3,-,-,-,-", PW_NETCTL_E_IP },
++        { "1,192.0.2.16,255.0.255.0,-,020000a1b2c3,-,-,-,-", PW_NETCTL_E_NETMASK },
++        { "1,192.0.2.16,255.255.255.0,192.0.2.16,020000a1b2c3,-,-,-,-", PW_NETCTL_E_GATEWAY },
++        { "1,192.0.2.16,255.255.255.0,x,020000a1b2c3,-,-,-,-", PW_NETCTL_E_GATEWAY },
++        { "1,192.0.2.16,255.255.255.0,-,020000A1B2C3,-,-,-,-", PW_NETCTL_E_MAC },
++        { "1,192.0.2.16,255.255.255.0,-,020000a1b2c,-,-,-,-", PW_NETCTL_E_MAC },
++        { "1,192.0.2.16,255.255.255.0,-,000000000000,-,-,-,-", PW_NETCTL_E_MAC },
++        { "1,192.0.2.16,255.255.255.0,-,020000a1b2c3,01500,-,-,-", PW_NETCTL_E_MTU },
++        { "1,192.0.2.16,255.255.255.0,-,020000a1b2c3,0,-,-,-", PW_NETCTL_E_MTU },
++        { "1,192.0.2.16,255.255.255.0,-,020000a1b2c3,100000,-,-,-", PW_NETCTL_E_MTU },
++        { "1,192.0.2.16,255.255.255.0,-,020000a1b2c3,9x,-,-,-", PW_NETCTL_E_MTU },
++        { "1,192.0.2.16,255.255.255.0,-,020000a1b2c3,500,-,-,-", PW_NETCTL_E_MTU },
++        { "1,192.0.2.16,255.255.255.0,-,020000a1b2c3,-,127.0.0.1,-,-", PW_NETCTL_E_DNS },
++        { "1,192.0.2.16,255.255.255.0,-,020000a1b2c3,-,-,,-", PW_NETCTL_E_DNS },
++        { "1,192.0.2.16,255.255.255.0,-,020000a1b2c3,-,-,-,auto", PW_NETCTL_E_CONFIG },
++        { "1,192.0.2.16,255.255.255.0,-,020000a1b2c3,-,-,-", PW_NETCTL_E_FORMAT },
++        { "1,192.0.2.16,255.255.255.0,-,020000a1b2c3,-,-,-,-,", PW_NETCTL_E_FORMAT },
++        { "1,192.0.2.16,255.255.255.0,-,020000a1b2c3,-,-,-,-,x", PW_NETCTL_E_FORMAT },
++        { "1 ,192.0.2.16,255.255.255.0,-,020000a1b2c3,-,-,-,-", PW_NETCTL_E_VERSION },
++    };
++    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
++        memset(&back, 0x5a, sizeof(back));
++        int status = pw_netctl_parse(bad[i].value, &back);
++        if (status != bad[i].status) fprintf(stderr, "bad[%zu]: %d, not %d\n", i, status, bad[i].status);
++        assert(status == bad[i].status);
++        static const struct pw_netctl zero;
++        assert(!memcmp(&back, &zero, sizeof(back)));
++    }
++    assert(pw_netctl_parse(NULL, &back) == PW_NETCTL_E_ARGS);
++    assert(pw_netctl_parse("1", NULL) == PW_NETCTL_E_ARGS);
++}
++
++/* A fake sceNetCtlGetInfo: each code's answer, a string, a number or bytes, or a failure. */
++struct fake_netctl {
++    int fail[32];
++    const char *text[32];
++    unsigned int number[32];
++    int is_number[32];
++    unsigned char mac[6];
++    int calls;
++};
++
++static int fake_get(void *ctx, int code, void *info)
++{
++    struct fake_netctl *fake = ctx;
++    unsigned char *bytes = info;
++
++    fake->calls++;
++    assert(code > 0 && code < 32);
++    for (int i = 0; i < PW_NETCTL_INFO_BYTES; i++) assert(!bytes[i]);   /* zeroed for each call */
++    if (fake->fail[code]) return (int)0x80412102;   /* a libSceNetCtl error: negative */
++    if (code == PW_NETCTL_INFO_ETHER_ADDR) memcpy(info, fake->mac, 6);
++    else if (fake->is_number[code]) memcpy(info, &fake->number[code], sizeof(unsigned int));
++    else if (fake->text[code]) memcpy(info, fake->text[code], strlen(fake->text[code]) + 1 > 16 ? 16 : strlen(fake->text[code]) + 1);
++    return 0;
++}
++
++static struct fake_netctl fake_home(void)
++{
++    struct fake_netctl fake;
++
++    memset(&fake, 0, sizeof(fake));
++    memcpy(fake.mac, "\x02\x00\x00\xa1\xb2\xc3", 6);
++    fake.text[PW_NETCTL_INFO_IP_ADDRESS] = "192.0.2.16";
++    fake.text[PW_NETCTL_INFO_NETMASK] = "255.255.255.0";
++    fake.text[PW_NETCTL_INFO_DEFAULT_ROUTE] = "192.0.2.1";
++    fake.text[PW_NETCTL_INFO_PRIMARY_DNS] = "192.0.2.1";
++    fake.text[PW_NETCTL_INFO_SECONDARY_DNS] = "8.8.8.8";
++    fake.is_number[PW_NETCTL_INFO_MTU] = 1; fake.number[PW_NETCTL_INFO_MTU] = 1500;
++    fake.is_number[PW_NETCTL_INFO_IP_CONFIG] = 1; fake.number[PW_NETCTL_INFO_IP_CONFIG] = 0;
++    return fake;
++}
++
++static void test_read(void)
++{
++    struct fake_netctl fake = fake_home();
++    struct pw_netctl net, want = home();
++    unsigned int fields;
++    char out[PW_NETCTL_VALUE];
++
++    assert(pw_netctl_read(fake_get, &fake, &net, &fields) == PW_NETCTL_OK);
++    assert(!memcmp(&net, &want, sizeof(net)));
++    assert(fields == 0xff);
++    assert(pw_netctl_format(&net, out, sizeof(out)) == PW_NETCTL_OK);
++
++    /* only the Ethernet address, IP address and netmask are needed (what 7tg/sahin read on a PS5) */
++    fake = fake_home();
++    fake.fail[PW_NETCTL_INFO_DEFAULT_ROUTE] = fake.fail[PW_NETCTL_INFO_MTU] = 1;
++    fake.fail[PW_NETCTL_INFO_PRIMARY_DNS] = fake.fail[PW_NETCTL_INFO_SECONDARY_DNS] = 1;
++    fake.fail[PW_NETCTL_INFO_IP_CONFIG] = 1;
++    assert(pw_netctl_read(fake_get, &fake, &net, &fields) == PW_NETCTL_OK);
++    assert(fields == (PW_NETCTL_FIELD_MAC | PW_NETCTL_FIELD_IP | PW_NETCTL_FIELD_NETMASK));
++    assert(net.ip == want.ip && net.netmask == want.netmask && !net.gateway && !net.mtu && !net.dns[0] &&
++           !net.dns[1] && net.config == PW_NETCTL_CONFIG_UNKNOWN);
++
++    /* an empty default route (no gateway), a garbage MTU, a bad DNS and an unknown configuration are left out */
++    fake = fake_home();
++    fake.text[PW_NETCTL_INFO_DEFAULT_ROUTE] = "";
++    fake.number[PW_NETCTL_INFO_MTU] = 70000;
++    fake.text[PW_NETCTL_INFO_PRIMARY_DNS] = "127.0.0.1";
++    fake.number[PW_NETCTL_INFO_IP_CONFIG] = 7;
++    assert(pw_netctl_read(fake_get, &fake, &net, &fields) == PW_NETCTL_OK);
++    assert(!net.gateway && !net.mtu && net.dns[0] == A(8, 8, 8, 8) && !net.dns[1] &&
++           net.config == PW_NETCTL_CONFIG_UNKNOWN);
++    assert(fields == (PW_NETCTL_FIELD_MAC | PW_NETCTL_FIELD_IP | PW_NETCTL_FIELD_NETMASK | PW_NETCTL_FIELD_DNS2));
++
++    /* the same server twice is listed once; a gateway that is the console itself is left out */
++    fake = fake_home();
++    fake.text[PW_NETCTL_INFO_SECONDARY_DNS] = "192.0.2.1";
++    fake.text[PW_NETCTL_INFO_DEFAULT_ROUTE] = "192.0.2.16";
++    assert(pw_netctl_read(fake_get, &fake, &net, &fields) == PW_NETCTL_OK);
++    assert(net.dns[0] == A(192, 0, 2, 1) && !net.dns[1] && !net.gateway);
++    fake = fake_home();
++    fake.text[PW_NETCTL_INFO_DEFAULT_ROUTE] = "192.0.2.1xx";
++    assert(pw_netctl_read(fake_get, &fake, &net, &fields) == PW_NETCTL_OK && !net.gateway);
++    /* a 16-byte field without its NUL is not an address */
++    fake.text[PW_NETCTL_INFO_DEFAULT_ROUTE] = "192.168.131.1111";
++    assert(pw_netctl_read(fake_get, &fake, &net, &fields) == PW_NETCTL_OK && !net.gateway);
++    /* static and PPPoE configurations */
++    fake = fake_home();
++    fake.number[PW_NETCTL_INFO_IP_CONFIG] = 1;
++    assert(pw_netctl_read(fake_get, &fake, &net, NULL) == PW_NETCTL_OK && net.config == PW_NETCTL_CONFIG_STATIC);
++    fake.number[PW_NETCTL_INFO_IP_CONFIG] = 2;
++    assert(pw_netctl_read(fake_get, &fake, &net, NULL) == PW_NETCTL_OK && net.config == PW_NETCTL_CONFIG_PPPOE);
++
++    /* no network: no adapter (the variable is not set, and Wine keeps the unplugged one) */
++    fake = fake_home();
++    fake.fail[PW_NETCTL_INFO_ETHER_ADDR] = 1;
++    assert(pw_netctl_read(fake_get, &fake, &net, &fields) == PW_NETCTL_E_MAC && fields == 0);
++    fake = fake_home();
++    fake.text[PW_NETCTL_INFO_IP_ADDRESS] = "0.0.0.0";
++    assert(pw_netctl_read(fake_get, &fake, &net, &fields) == PW_NETCTL_E_IP && fields == PW_NETCTL_FIELD_MAC);
++    fake.text[PW_NETCTL_INFO_IP_ADDRESS] = "";
++    assert(pw_netctl_read(fake_get, &fake, &net, &fields) == PW_NETCTL_E_IP);
++    fake = fake_home();
++    fake.fail[PW_NETCTL_INFO_IP_ADDRESS] = 1;
++    assert(pw_netctl_read(fake_get, &fake, &net, &fields) == PW_NETCTL_E_IP);
++    fake = fake_home();
++    fake.fail[PW_NETCTL_INFO_NETMASK] = 1;
++    assert(pw_netctl_read(fake_get, &fake, &net, &fields) == PW_NETCTL_E_NETMASK &&
++           fields == (PW_NETCTL_FIELD_MAC | PW_NETCTL_FIELD_IP));
++    fake = fake_home();
++    memset(fake.mac, 0, 6);
++    assert(pw_netctl_read(fake_get, &fake, &net, &fields) == PW_NETCTL_E_MAC);
++    {
++        static const struct pw_netctl zero;
++        assert(!memcmp(&net, &zero, sizeof(net)));
++    }
++    assert(pw_netctl_read(NULL, &fake, &net, &fields) == PW_NETCTL_E_ARGS);
++}
++
++static void test_routes(void)
++{
++    struct pw_netctl net = home();
++    struct pw_netctl_route routes[PW_NETCTL_ROUTES];
++    unsigned int count;
++
++    count = pw_netctl_routes(&net, routes);
++    assert(count == 4);
++    assert(routes[0].prefix == A(127, 0, 0, 0) && routes[0].prefix_len == 8 && routes[0].iface == 0 &&
++           routes[0].loopback && routes[0].metric == ~0u && !routes[0].gateway);
++    assert(routes[1].prefix == A(127, 0, 0, 1) && routes[1].prefix_len == 32 && routes[1].iface == 0 && routes[1].loopback);
++    assert(routes[2].prefix == A(192, 0, 2, 0) && routes[2].prefix_len == 24 && routes[2].iface == 1 &&
++           !routes[2].next_hop && !routes[2].gateway && !routes[2].loopback && routes[2].metric == 0);
++    assert(routes[3].prefix == 0 && routes[3].prefix_len == 0 && routes[3].iface == 1 &&
++           routes[3].next_hop == A(192, 0, 2, 1) && routes[3].gateway);
++    assert(pw_netctl_route_find(routes, count, 0, 0, 1, A(192, 0, 2, 1)) == 3);
++    assert(pw_netctl_route_find(routes, count, A(192, 0, 2, 0), 24, 1, 0) == 2);
++    assert(pw_netctl_route_find(routes, count, A(127, 0, 0, 0), 8, 0, 0) == 0);
++    assert(pw_netctl_route_find(routes, count, 0, 0, 1, A(192, 0, 2, 2)) == -1);
++    assert(pw_netctl_route_find(routes, count, A(192, 0, 2, 0), 24, 0, 0) == -1);
++
++    /* no gateway: no default route */
++    net.gateway = 0;
++    assert(pw_netctl_routes(&net, routes) == 3);
++    /* a /32 (PPPoE): no subnet, the default route only */
++    net = home(); net.netmask = 0xffffffffu; net.ip = A(100, 64, 1, 2); net.gateway = A(10, 0, 0, 1);
++    assert(pw_netctl_routes(&net, routes) == 3);
++    assert(routes[2].prefix == 0 && routes[2].next_hop == A(10, 0, 0, 1));
++    /* a wide subnet: the network address */
++    net = home(); net.ip = A(10, 1, 2, 3); net.netmask = A(255, 0, 0, 0); net.gateway = A(10, 0, 0, 1);
++    assert(pw_netctl_routes(&net, routes) == 4 && routes[2].prefix == A(10, 0, 0, 0) && routes[2].prefix_len == 8);
++    /* a network that cannot be an adapter: the loopback's routes alone */
++    net.ip = 0;
++    assert(pw_netctl_routes(&net, routes) == 2);
++    assert(pw_netctl_routes(NULL, routes) == 0);
++}
++
++static void test_dns_and_slots(void)
++{
++    struct pw_netctl net = home();
++    unsigned int dns[2];
++    void *pending[PW_NETCTL_PENDING + 4];
++    int marker;
++
++    assert(pw_netctl_dns(&net, dns) == 2 && dns[0] == A(192, 0, 2, 1) && dns[1] == A(8, 8, 8, 8));
++    net.dns[1] = net.dns[0];
++    assert(pw_netctl_dns(&net, dns) == 1 && dns[0] == A(192, 0, 2, 1));
++    net.dns[0] = 0; net.dns[1] = A(1, 1, 1, 1);
++    assert(pw_netctl_dns(&net, dns) == 1 && dns[0] == A(1, 1, 1, 1));
++    net.dns[1] = 0;
++    assert(pw_netctl_dns(&net, dns) == 0);
++    assert(pw_netctl_dns(NULL, dns) == 0);
++
++    memset(pending, 0, sizeof(pending));
++    assert(pw_netctl_pending_slot(pending, PW_NETCTL_PENDING) == 0);
++    for (int i = 0; i < PW_NETCTL_PENDING; i++) {
++        int slot = pw_netctl_pending_slot(pending, PW_NETCTL_PENDING);
++        assert(slot == i);
++        pending[slot] = &marker;
++    }
++    /* all taken: none, even with a longer array */
++    assert(pw_netctl_pending_slot(pending, PW_NETCTL_PENDING) == -1);
++    assert(pw_netctl_pending_slot(pending, PW_NETCTL_PENDING + 4) == -1);
++    pending[17] = NULL;
++    assert(pw_netctl_pending_slot(pending, PW_NETCTL_PENDING) == 17);
++
++    /* the same OVERLAPPED asked again keeps its slot; a new one takes the first free */
++    int other;
++    memset(pending, 0, sizeof(pending));
++    pending[0] = &marker; pending[2] = &other;
++    assert(pw_netctl_pending_take(pending, PW_NETCTL_PENDING, &other) == 2);
++    assert(pw_netctl_pending_take(pending, PW_NETCTL_PENDING, &marker) == 0);
++    assert(pw_netctl_pending_take(pending, PW_NETCTL_PENDING, &dns) == 1);
++    assert(pw_netctl_pending_take(pending, PW_NETCTL_PENDING, NULL) == 1);
++    for (int i = 0; i < PW_NETCTL_PENDING; i++) pending[i] = &marker;
++    pending[PW_NETCTL_PENDING - 1] = &other;
++    assert(pw_netctl_pending_take(pending, PW_NETCTL_PENDING, &other) == PW_NETCTL_PENDING - 1);
++    assert(pw_netctl_pending_take(pending, PW_NETCTL_PENDING, &dns) == -1);   /* full */
++}
++
++/* Review: whatever the environment holds, the parser stays in bounds, and a
++ * value it accepts is exactly what pw_netctl_format() writes for it. */
++static void test_parse_fuzz(void)
++{
++    static const char alphabet[] = "0123456789.,-abcdefhpstixy ";
++    unsigned int seed = 0x5eed1234u;
++    char value[160], again[PW_NETCTL_VALUE];
++    struct pw_netctl net;
++    int accepted = 0;
++
++    for (int round = 0; round < 200000; round++) {
++        unsigned int len;
++        if (round & 1) {
++            /* mutate a valid value: most rounds then stay close to the format */
++            strcpy(value, "1,192.0.2.16,255.255.255.0,192.0.2.1,020000a1b2c3,1500,192.0.2.1,8.8.8.8,dhcp");
++            len = (unsigned int)strlen(value);
++            for (int k = 0; k < 3; k++) {
++                seed = seed * 1103515245u + 12345u;
++                unsigned int at = (seed >> 8) % len;
++                seed = seed * 1103515245u + 12345u;
++                value[at] = alphabet[(seed >> 8) % (sizeof(alphabet) - 1)];
++            }
++        } else {
++            seed = seed * 1103515245u + 12345u;
++            len = (seed >> 8) % (sizeof(value) - 1);
++            for (unsigned int k = 0; k < len; k++) {
++                seed = seed * 1103515245u + 12345u;
++                value[k] = alphabet[(seed >> 8) % (sizeof(alphabet) - 1)];
++            }
++            value[len] = 0;
++        }
++        if (pw_netctl_parse(value, &net) != PW_NETCTL_OK) continue;
++        accepted++;
++        assert(pw_netctl_check(&net) == PW_NETCTL_OK);
++        assert(pw_netctl_format(&net, again, sizeof(again)) == PW_NETCTL_OK);
++        assert(!strcmp(again, value));
++    }
++    assert(accepted > 0);
++}
++
++int main(void)
++{
++    test_mode();
++    test_ipv4_and_prefix();
++    test_check();
++    test_format_parse();
++    test_read();
++    test_routes();
++    test_dns_and_slots();
++    test_parse_fuzz();
++    puts("test_pw_netctl: ok");
++    return 0;
++}
+diff --git a/tests/test_pw_netctl_ps5.c b/tests/test_pw_netctl_ps5.c
+new file mode 100644
+index 0000000..1551142
+--- /dev/null
++++ b/tests/test_pw_netctl_ps5.c
+@@ -0,0 +1,110 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (net, PEERS item 34): the title's half of Wine
++ * patches 1142-1144 (native/pw_netctl_ps5.c) against a fake libSceNetCtl:
++ * WINE_PS5_NETCTL only with PW_REAL_NETTABLES=1, libSceNetCtl not called
++ * without it, and a log line without addresses. */
++#include "../native/pw_netctl_ps5.h"
++#include "../wine/ps5/net/pw_netctl.h"
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++
++static int init_calls, get_calls, set_calls, unset_calls, set_fails, no_network;
++static char env_value[256], log_line[256];
++
++static int fake_init(void)
++{
++    init_calls++;
++    return (int)0x80412101;   /* already initialised: an error code the reads ignore */
++}
++
++static int fake_get(int code, void *info)
++{
++    get_calls++;
++    switch (code) {
++    case PW_NETCTL_INFO_ETHER_ADDR: memcpy(info, "\x02\x00\x00\xa1\xb2\xc3", 6); return 0;
++    case PW_NETCTL_INFO_IP_ADDRESS: strcpy(info, no_network ? "0.0.0.0" : "192.0.2.16"); return 0;
++    case PW_NETCTL_INFO_NETMASK: strcpy(info, "255.255.255.0"); return 0;
++    case PW_NETCTL_INFO_DEFAULT_ROUTE: strcpy(info, "192.0.2.1"); return 0;
++    case PW_NETCTL_INFO_PRIMARY_DNS: strcpy(info, "192.0.2.1"); return 0;
++    default: return (int)0x80412102;   /* the optional fields: not given */
++    }
++}
++
++static int fake_set(const char *name, const char *value)
++{
++    set_calls++;
++    assert(!strcmp(name, "WINE_PS5_NETCTL"));
++    if (set_fails) return -1;
++    snprintf(env_value, sizeof(env_value), "%s", value);
++    return 0;
++}
++
++static int fake_unset(const char *name)
++{
++    unset_calls++;
++    assert(!strcmp(name, "WINE_PS5_NETCTL"));
++    env_value[0] = 0;
++    return 0;
++}
++
++static void fake_log(const char *line)
++{
++    snprintf(log_line, sizeof(log_line), "%s", line);
++}
++
++static void reset(void)
++{
++    init_calls = get_calls = set_calls = unset_calls = set_fails = no_network = 0;
++    strcpy(env_value, "stale");
++    log_line[0] = 0;
++}
++
++int main(void)
++{
++    static const PwNetctlPs5Ops ops = { fake_init, fake_get, fake_set, fake_unset, fake_log };
++
++    /* off (unset, "0", anything but "1"): the variable is removed, libSceNetCtl never called */
++    static const char *const off[] = { NULL, "", "0", "2", "true", "1 " };
++    for (size_t i = 0; i < sizeof(off) / sizeof(off[0]); i++) {
++        reset();
++        assert(pw_netctl_ps5_export_with(&ops, off[i]) == 1);
++        assert(!init_calls && !get_calls && !set_calls && unset_calls == 1 && !env_value[0] && !log_line[0]);
++    }
++
++    /* on: the console's network, checked and formatted */
++    reset();
++    assert(pw_netctl_ps5_export_with(&ops, "1") == 0);
++    assert(init_calls == 1 && set_calls == 1 && unset_calls == 1);
++    assert(!strcmp(env_value, "1,192.0.2.16,255.255.255.0,192.0.2.1,020000a1b2c3,-,192.0.2.1,-,-"));
++    /* the log has codes and the fields taken, never an address */
++    assert(!strcmp(log_line, "netctl init=0x80412101 status=0 fields=0x2f"));
++    assert(!strstr(log_line, "192.") && !strstr(log_line, "50b0"));
++
++    /* no network: nothing set, the reason logged */
++    reset();
++    no_network = 1;
++    assert(pw_netctl_ps5_export_with(&ops, "1") == PW_NETCTL_E_IP);
++    assert(!set_calls && !env_value[0]);
++    assert(!strcmp(log_line, "netctl init=0x80412101 status=3 fields=0x1"));
++
++    /* setenv failed */
++    reset();
++    set_fails = 1;
++    assert(pw_netctl_ps5_export_with(&ops, "1") == -1);
++    assert(strstr(log_line, "status=-1"));
++
++    /* no init call is fine; missing calls are refused */
++    {
++        PwNetctlPs5Ops no_init = ops;
++        no_init.init = NULL;
++        reset();
++        assert(pw_netctl_ps5_export_with(&no_init, "1") == 0 && !init_calls);
++        assert(!strcmp(log_line, "netctl init=0 status=0 fields=0x2f"));
++        no_init.get_info = NULL;
++        assert(pw_netctl_ps5_export_with(&no_init, "1") == PW_NETCTL_E_ARGS);
++    }
++    assert(pw_netctl_ps5_export_with(NULL, "1") == PW_NETCTL_E_ARGS);
++    puts("test_pw_netctl_ps5: ok");
++    return 0;
++}
+diff --git a/tools/build_host_wine.sh b/tools/build_host_wine.sh
+index cde5a02..c68e927 100755
+--- a/tools/build_host_wine.sh
++++ b/tools/build_host_wine.sh
+@@ -90,6 +90,11 @@ cp "$root/wine/ps5/files/pw_fd_loans.h" "$tree/server/pw_fd_loans.h" ||
+     fail "cannot stage the file parking rules"
+ cp "$root/wine/ps5/files/pw_fd_loans.h" "$tree/dlls/ntdll/unix/pw_fd_loans.h" ||
+     fail "cannot stage the descriptor loans' table"
++# PS5 PC Game Launcher (net, Wine patches 1142-1144): nsi.c and iphlpapi_main.c (PE) include it on every host.
++cp "$root/wine/ps5/net/pw_netctl.h" "$tree/dlls/nsi/pw_netctl.h" ||
++    fail "cannot stage the console's network rules for nsi"
++cp "$root/wine/ps5/net/pw_netctl.h" "$tree/dlls/iphlpapi/pw_netctl.h" ||
++    fail "cannot stage the console's network rules for iphlpapi"
+ 
+ # winegstreamer's PE side is the console's media decoders and parsers (patch
+ # 0490), built here whether or not the PC has GStreamer; its Unix side and
+@@ -101,7 +106,7 @@ stamp=$({ printf '%s\n' "$commit" "$configure_args"
+           for patch in $ordered; do cat "$patches/$patch"; done
+           cat "$root/wine/ps5/memory/pw_wine_vm.h" "$root/wine/ps5/ntdll/pw_ntdll_query.h" \
+               "$root/wine/ps5/console/pw_console_nowin.h" "$root/wine/ps5/d3dx9/pw_fx_function.h" \
+-              "$root/wine/ps5/media/pw_media_rules.h" "$root/wine/ps5/files/pw_fd_loans.h"; } | sha256sum | cut -c1-64)
++              "$root/wine/ps5/media/pw_media_rules.h" "$root/wine/ps5/files/pw_fd_loans.h" "$root/wine/ps5/net/pw_netctl.h"; } | sha256sum | cut -c1-64)
+ build=$work/build
+ if [ ! -f "$build/Makefile" ] || [ "$(cat "$build/.prospero-stamp" 2>/dev/null)" != "$stamp" ]; then
+     rm -rf "$build"
+diff --git a/tools/build_native.sh b/tools/build_native.sh
+index 6c09b34..a0b950c 100755
+--- a/tools/build_native.sh
++++ b/tools/build_native.sh
+@@ -158,7 +158,7 @@ sources=(
+     native/pw_lapy_elevation.c native/pw_title_return.c native/pw_file_limits.c
+     native/pw_wine_display.c native/pw_wine_library.c native/pw_hid_ps5.c native/pw_wine_prefix.c native/pw_stall.c native/pw_game_ini.c native/pw_title_sandbox.c
+     native/pw_session_state.c src/pw_memory_guard.c native/pw_overlay.c native/pw_url_overlay.c native/pw_url_qr.c
+-    native/pw_display_quiesce.c
++    native/pw_display_quiesce.c native/pw_netctl_ps5.c
+     src/pw_result.c src/pw_wine_start.c src/pw_wine_launch.c src/pw_game_profile.c src/pw_prefix_temp.c
+     src/pw_app_profile.c src/pw_profile_catalog.c src/pw_launcher_render.c src/pw_present.c
+     src/pw_pad.c src/pw_hid.c src/pw_spinner.c src/pw_script_input.c src/pw_tsc_calibrate.c
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index c7d7a58..fca2b06 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -339,6 +339,12 @@ cp "$root/wine/ps5/net/pw_ip_cmsg.h" "$tree/dlls/ntdll/unix/pw_ip_cmsg.h" ||
+     fail "cannot stage the control messages' byte"
+ cp "$root/wine/ps5/net/pw_sock_buffer.h" "$tree/server/pw_sock_buffer.h" ||
+     fail "cannot stage the socket buffers' rule"
++# PS5 PC Game Launcher (net, Wine patches 1142-1144): PW_REAL_NETTABLES and the console's network
++# (WINE_PS5_NETCTL), which nsi.c and iphlpapi_main.c (PE, built by the host Wine too) include.
++cp "$root/wine/ps5/net/pw_netctl.h" "$tree/dlls/nsi/pw_netctl.h" ||
++    fail "cannot stage the console's network rules for nsi"
++cp "$root/wine/ps5/net/pw_netctl.h" "$tree/dlls/iphlpapi/pw_netctl.h" ||
++    fail "cannot stage the console's network rules for iphlpapi"
+ # PS5 PC Game Launcher (memory, Wine patches 1089-1094): virtual memory's decisions, which virtual.c includes.
+ cp "$root/wine/ps5/memory/pw_wine_vm.h" "$tree/dlls/ntdll/unix/pw_wine_vm.h" ||
+     fail "cannot stage the virtual-memory rules"
+diff --git a/wine/patches/1142-nsi-ps5-the-console-s-network-as-the-adapter-with-pw-real-nettables-1.patch b/wine/patches/1142-nsi-ps5-the-console-s-network-as-the-adapter-with-pw-real-nettables-1.patch
+new file mode 100644
+index 0000000..ced2521
+--- /dev/null
++++ b/wine/patches/1142-nsi-ps5-the-console-s-network-as-the-adapter-with-pw-real-nettables-1.patch
+@@ -0,0 +1,489 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Mon, 16 Nov 2026 23:00:00 +0100
++Subject: [PATCH] nsi: PS5: the console's network as the adapter with
++ PW_REAL_NETTABLES=1.
++
++Patches 1018 and 1051 answer NSI requests without nsiproxy.sys with the
++loopback and a wired adapter whose cable is out: a game sees itself
++offline. Games that look at their adapter before going online then give
++up: Blur's Demonware client wants an adapter with an address before it
++logs in (measured by 7tg/sahin on a PS5, where an adapter built from the
++console's network fixed the login), and GetBestInterface, GetIpForwardTable
++and GetAdaptersAddresses' gateways have no route to report.
++
++With PW_REAL_NETTABLES=1 the title reads the console's network with
++sceNetCtlGetInfo (the Ethernet address, IP address, netmask, default
++route, MTU, DNS servers and how the address was configured) and passes it
++as WINE_PS5_NETCTL, a value it formats and this patch parses back with
++the same checks (wine/ps5/net/pw_netctl.h, staged into dlls/nsi/). The
++wired adapter is then that network: up and connected, with the console's
++Ethernet address and MTU; it gets an IPv4 interface and its IPv4 address
++with the subnet's prefix (from DHCP when the console says so), and the
++IPv4 forward table lists what nsiproxy.sys lists for a Unix host: the
++loopback's 127.0.0.0/8 and 127.0.0.1/32, the subnet on-link and the
++default route through the gateway. IPv6 stays the loopback's only.
++
++The variable is read once. With it on, one line says what was taken: the
++prefix length, the number of routes and DNS servers and whether the MTU
++is known, never an address. Without WINE_PS5_NETCTL, or with a value that
++does not check, it says so and the adapter stays unplugged as before.
++Without PW_REAL_NETTABLES=1 nothing changes, and with the nsiproxy device
++nothing changes either.
++
++Games: Blur (Demonware login), RE Engine games and Slay the Spire (they
++read the adapters and routes before going on).
++
++Switch: PW_REAL_NETTABLES=1 (off by default; the launcher sets it from a
++game's profile).
++
++The data source follows 7tg/sahin's Wine patch 0480 (7tg/sahin 8e4c7e6,
++patches/prospero-win/0037-net-the-console-s-network-as-Wine-s-adapter-for-GetA.patch,
++LGPL-2.1-or-later), which reports the same sceNetCtlGetInfo fields from
++GetAdaptersInfo; here they fill the NSI tables, so every IP Helper call
++sees them. No code is taken from it.
++---
++ dlls/nsi/nsi.c | 230 ++++++++++++++++++++++++++++++++++++++++++-------
++ 1 file changed, 197 insertions(+), 33 deletions(-)
++
++diff --git a/dlls/nsi/nsi.c b/dlls/nsi/nsi.c
++index 4a87d08..9d349ab 100644
++--- a/dlls/nsi/nsi.c
+++++ b/dlls/nsi/nsi.c
++@@ -26,6 +26,7 @@
++ #include "netiodef.h"
++ #include "wine/nsi.h"
++ #include "wine/debug.h"
+++#include "pw_netctl.h"
++ 
++ WINE_DEFAULT_DEBUG_CHANNEL(nsi);
++ 
++@@ -81,7 +82,14 @@ static inline HANDLE get_nsi_device( BOOL async )
++  * loopback out, failed with ERROR_NO_DATA with no other adapter, and games
++  * that read their adapter's address from it without checking went through
++  * a list it never filled and crashed.  It has a fixed address and none of
++- * IPv4 or IPv6, so a game sees itself offline, as it is. */
+++ * IPv4 or IPv6, so a game sees itself offline, as it is.
+++ * With PW_REAL_NETTABLES=1 that adapter is the console's network instead,
+++ * which the title reads with sceNetCtlGetInfo and passes in WINE_PS5_NETCTL
+++ * (wine/ps5/net/pw_netctl.h): up and connected, with the console's Ethernet
+++ * address and MTU, its IPv4 address and subnet, and an IPv4 forward table
+++ * as nsiproxy.sys lists a Unix host's (the loopback's routes, the subnet's
+++ * and the default route through the gateway).  Without the variable, or
+++ * with a value that does not check, the adapter stays unplugged. */
++ 
++ #define NSI_FALLBACK_MS_MODULEID(n) { sizeof(NPI_MODULEID), MIT_GUID, { { 0xeb004a00 + (n), 0x9b1a, 0x11d4, \
++                                       { 0x91, 0x23, 0x00, 0x50, 0x04, 0x77, 0x59, 0xbc } } } }
++@@ -103,6 +111,76 @@ static const IN6_ADDR loopback_ipv6_addr = { { IN6ADDR_LOOPBACK_INIT } };
++ /* locally administered, so it is no maker's: 02-50-43-35-00-01 ("PC5") */
++ static const BYTE ethernet_address[6] = { 0x02, 'P', 'C', '5', 0x00, 0x01 };
++ 
+++/* PW_REAL_NETTABLES's mode and the console's network, read once */
+++static INIT_ONCE nettables_once = INIT_ONCE_STATIC_INIT;
+++static int nettables_mode = PW_NETTABLES_DEFAULT;
+++static struct pw_netctl console_net;
+++static BOOL console_net_valid;
+++static struct pw_netctl_route console_routes[PW_NETCTL_ROUTES];
+++static UINT console_route_count;
+++
+++static BOOL CALLBACK nettables_init( INIT_ONCE *once, void *param, void **context )
+++{
+++    char value[PW_NETCTL_VALUE];
+++    DWORD len, err = GetLastError();
+++    UINT dns[2];
+++    int status;
+++
+++    len = GetEnvironmentVariableA( PW_NETTABLES_VARIABLE, value, sizeof(value) );
+++    nettables_mode = pw_nettables_mode( len && len < sizeof(value) ? value : NULL );
+++    if (nettables_mode == PW_NETTABLES_REAL)
+++    {
+++        len = GetEnvironmentVariableA( PW_NETCTL_VARIABLE, value, sizeof(value) );
+++        if (!len) status = -1;
+++        else if (len >= sizeof(value)) status = PW_NETCTL_E_FORMAT;
+++        else status = pw_netctl_parse( value, &console_net );
+++        if (!status)
+++        {
+++            console_net_valid = TRUE;
+++            console_route_count = pw_netctl_routes( &console_net, console_routes );
+++            /* aggregates only: no address goes to the log */
+++            MESSAGE( "wine: PW_REAL_NETTABLES=1: NSI lists the console's network: a /%d adapter, %u routes, "
+++                     "MTU %s, %u DNS servers\n", pw_netctl_prefix_len( console_net.netmask ), console_route_count,
+++                     console_net.mtu ? "known" : "unknown", pw_netctl_dns( &console_net, dns ) );
+++        }
+++        else MESSAGE( "wine: PW_REAL_NETTABLES=1 without the console's network (%d): the adapter stays unplugged\n",
+++                      status );
+++    }
+++    SetLastError( err );
+++    return TRUE;
+++}
+++
+++static int nettables( void )
+++{
+++    InitOnceExecuteOnce( &nettables_once, nettables_init, NULL, NULL );
+++    return nettables_mode;
+++}
+++
+++/* the console's network, when the adapter stands for it */
+++static const struct pw_netctl *real_net( void )
+++{
+++    nettables();
+++    return console_net_valid ? &console_net : NULL;
+++}
+++
+++/* pw_netctl.h's addresses are in host order */
+++static IN_ADDR in_addr_of( UINT address )
+++{
+++    IN_ADDR addr;
+++
+++    addr.S_un.S_un_b.s_b1 = address >> 24;
+++    addr.S_un.S_un_b.s_b2 = address >> 16;
+++    addr.S_un.S_un_b.s_b3 = address >> 8;
+++    addr.S_un.S_un_b.s_b4 = address;
+++    return addr;
+++}
+++
+++static UINT address_of( IN_ADDR addr )
+++{
+++    return (UINT)addr.S_un.S_un_b.s_b1 << 24 | (UINT)addr.S_un.S_un_b.s_b2 << 16 |
+++           (UINT)addr.S_un.S_un_b.s_b3 << 8 | addr.S_un.S_un_b.s_b4;
+++}
+++
++ static NET_LUID ndis_luid( UINT row )
++ {
++     NET_LUID luid;
++@@ -135,6 +213,8 @@ static void ifinfo_fill( UINT row, void *key, void *rw_data, void *dynamic_data,
++     NET_LUID luid = ndis_luid( row );
++     UINT index = luid.Info.NetLuidIndex;
++     GUID guid = { index, 0, 0, { 0, 0, 'N', 'e', 't', 'D', 'e', 'v' } };
+++    const struct pw_netctl *net = row ? real_net() : NULL; /* PW_REAL_NETTABLES=1: the console's adapter */
+++    const BYTE *address = net ? net->mac : ethernet_address;
++ 
++     if (key) memcpy( key, &luid, sizeof(luid) );
++     if (rw)
++@@ -145,15 +225,15 @@ static void ifinfo_fill( UINT row, void *key, void *rw_data, void *dynamic_data,
++         if (row)
++         {
++             rw->phys_addr.Length = sizeof(ethernet_address);
++-            memcpy( rw->phys_addr.Address, ethernet_address, sizeof(ethernet_address) );
+++            memcpy( rw->phys_addr.Address, address, sizeof(ethernet_address) );
++         }
++     }
++     if (dyn)
++     {
++         memset( dyn, 0, sizeof(*dyn) ); /* no flags and no traffic */
++-        dyn->oper_status = row ? IfOperStatusDown : IfOperStatusUp;
++-        dyn->media_conn_state = row ? MediaConnectStateDisconnected : MediaConnectStateConnected;
++-        dyn->mtu = LOOPBACK_MTU;
+++        dyn->oper_status = row && !net ? IfOperStatusDown : IfOperStatusUp;
+++        dyn->media_conn_state = row && !net ? MediaConnectStateDisconnected : MediaConnectStateConnected;
+++        dyn->mtu = net && net->mtu ? net->mtu : LOOPBACK_MTU;
++         dyn->xmit_speed = dyn->rcv_speed = 1000000; /* as on Linux: some programs want at least that */
++     }
++     if (stat)
++@@ -169,7 +249,7 @@ static void ifinfo_fill( UINT row, void *key, void *rw_data, void *dynamic_data,
++         {
++             stat->conn_present = 1;
++             stat->perm_phys_addr.Length = sizeof(ethernet_address);
++-            memcpy( stat->perm_phys_addr.Address, ethernet_address, sizeof(ethernet_address) );
+++            memcpy( stat->perm_phys_addr.Address, address, sizeof(ethernet_address) );
++             stat->flags.hw = 1;
++         }
++     }
++@@ -214,17 +294,19 @@ static DWORD index_luid_get_parameter( const void *key, UINT type, void *data, U
++     return ERROR_SUCCESS;
++ }
++ 
++-/* ip.c's ip_interface_fill() for lo */
++-static void ip_interface_fill( BOOL ipv6, void *key, struct nsi_ip_interface_rw *rw,
+++/* ip.c's ip_interface_fill() for lo, and with PW_REAL_NETTABLES=1 for the
+++ * console's adapter's IPv4 interface (row 1) */
+++static void ip_interface_fill( BOOL ipv6, UINT row, void *key, struct nsi_ip_interface_rw *rw,
++                                struct nsi_ip_interface_dynamic *dyn, struct nsi_ip_interface_static *stat )
++ {
++-    NET_LUID luid = loopback_luid();
+++    const struct pw_netctl *net = row ? real_net() : NULL;
+++    NET_LUID luid = ndis_luid( row );
++ 
++     if (key) memcpy( key, &luid, sizeof(luid) );
++     if (rw)
++     {
++         memset( rw, 0, sizeof(*rw) );
++-        rw->mtu = LOOPBACK_MTU;
+++        rw->mtu = net && net->mtu ? net->mtu : LOOPBACK_MTU;
++         rw->site_prefix_len = 64;
++         rw->base_reachable_time = LOOPBACK_REACHABLE_TIME;
++         rw->dad_transmits = 0;
++@@ -236,7 +318,7 @@ static void ip_interface_fill( BOOL ipv6, void *key, struct nsi_ip_interface_rw
++     if (dyn)
++     {
++         memset( dyn, 0, sizeof(*dyn) );
++-        dyn->if_index = LOOPBACK_IF_INDEX;
+++        dyn->if_index = luid.Info.NetLuidIndex;
++         dyn->connected = 1;
++         dyn->reachable_time = LOOPBACK_REACHABLE_TIME;
++     }
++@@ -245,12 +327,12 @@ static void ip_interface_fill( BOOL ipv6, void *key, struct nsi_ip_interface_rw
++ 
++ static void ipv4_interface_fill( UINT row, void *key, void *rw, void *dyn, void *stat )
++ {
++-    ip_interface_fill( FALSE, key, rw, dyn, stat );
+++    ip_interface_fill( FALSE, row, key, rw, dyn, stat );
++ }
++ 
++ static void ipv6_interface_fill( UINT row, void *key, void *rw, void *dyn, void *stat )
++ {
++-    ip_interface_fill( TRUE, key, rw, dyn, stat );
+++    ip_interface_fill( TRUE, 0, key, rw, dyn, stat );
++ }
++ 
++ static int ip_interface_row( const void *key )
++@@ -258,8 +340,16 @@ static int ip_interface_row( const void *key )
++     return ((const struct nsi_ip_interface_key *)key)->luid.Value == loopback_luid().Value ? 0 : -1;
++ }
++ 
++-/* ip.c's unicast_fill_entry() for lo's 127.0.0.1/8 and ::1/128 */
++-static void unicast_fill( UINT prefix_len, struct nsi_ip_unicast_rw *rw, struct nsi_ip_unicast_dynamic *dyn,
+++/* the console's adapter has an IPv4 interface with PW_REAL_NETTABLES=1 */
+++static int ipv4_interface_row( const void *key )
+++{
+++    if (real_net() && ((const struct nsi_ip_interface_key *)key)->luid.Value == ndis_luid( 1 ).Value) return 1;
+++    return ip_interface_row( key );
+++}
+++
+++/* ip.c's unicast_fill_entry() for lo's 127.0.0.1/8 and ::1/128, and with
+++ * PW_REAL_NETTABLES=1 the console's address, from DHCP when the console says so */
+++static void unicast_fill( UINT prefix_len, BOOL dhcp, struct nsi_ip_unicast_rw *rw, struct nsi_ip_unicast_dynamic *dyn,
++                           struct nsi_ip_unicast_static *stat )
++ {
++     SYSTEM_TIMEOFDAY_INFORMATION ti;
++@@ -269,8 +359,8 @@ static void unicast_fill( UINT prefix_len, struct nsi_ip_unicast_rw *rw, struct
++         memset( rw, 0, sizeof(*rw) );
++         rw->preferred_lifetime = 60000;
++         rw->valid_lifetime = 60000;
++-        rw->prefix_origin = IpPrefixOriginManual;
++-        rw->suffix_origin = IpSuffixOriginManual;
+++        rw->prefix_origin = dhcp ? IpPrefixOriginDhcp : IpPrefixOriginManual;
+++        rw->suffix_origin = dhcp ? IpSuffixOriginDhcp : IpSuffixOriginManual;
++         rw->on_link_prefix = prefix_len;
++     }
++     if (dyn)
++@@ -287,21 +377,25 @@ static void unicast_fill( UINT prefix_len, struct nsi_ip_unicast_rw *rw, struct
++ 
++ static void ipv4_unicast_fill( UINT row, void *key_data, void *rw, void *dyn, void *stat )
++ {
+++    const struct pw_netctl *net = row ? real_net() : NULL;
++     struct nsi_ipv4_unicast_key *key = key_data;
++ 
++     if (key)
++     {
++         memset( key, 0, sizeof(*key) );
++-        key->luid = loopback_luid();
++-        key->addr = loopback_ipv4_addr;
+++        key->luid = ndis_luid( net ? 1 : 0 );
+++        key->addr = net ? in_addr_of( net->ip ) : loopback_ipv4_addr;
++     }
++-    unicast_fill( 8, rw, dyn, stat );
+++    if (net) unicast_fill( pw_netctl_prefix_len( net->netmask ), net->config == PW_NETCTL_CONFIG_DHCP, rw, dyn, stat );
+++    else unicast_fill( 8, FALSE, rw, dyn, stat );
++ }
++ 
++ static int ipv4_unicast_row( const void *key_data )
++ {
+++    const struct pw_netctl *net = real_net();
++     const struct nsi_ipv4_unicast_key *key = key_data;
++ 
+++    if (net && key->luid.Value == ndis_luid( 1 ).Value && address_of( key->addr ) == net->ip) return 1;
++     return key->luid.Value == loopback_luid().Value && key->addr.s_addr == loopback_ipv4_addr.s_addr ? 0 : -1;
++ }
++ 
++@@ -314,7 +408,7 @@ static void ipv6_unicast_fill( UINT row, void *key_data, void *rw, void *dyn, vo
++         key->luid = loopback_luid();
++         key->addr = loopback_ipv6_addr;
++     }
++-    unicast_fill( 128, rw, dyn, stat );
+++    unicast_fill( 128, FALSE, rw, dyn, stat );
++ }
++ 
++ static int ipv6_unicast_row( const void *key_data )
++@@ -325,12 +419,65 @@ static int ipv6_unicast_row( const void *key_data )
++            ? 0 : -1;
++ }
++ 
+++/* ip.c's ipv4_forward_fill_entry() for the routes pw_netctl_routes() lists
+++ * (PW_REAL_NETTABLES=1 only) */
+++static void ipv4_forward_fill( UINT row, void *key_data, void *rw_data, void *dynamic_data, void *static_data )
+++{
+++    const struct pw_netctl_route *route = console_routes + row;
+++    struct nsi_ipv4_forward_key *key = key_data;
+++    struct nsi_ip_forward_rw *rw = rw_data;
+++    struct nsi_ipv4_forward_dynamic *dyn = dynamic_data;
+++    struct nsi_ip_forward_static *stat = static_data;
+++    NET_LUID luid = ndis_luid( route->iface );
+++
+++    if (key)
+++    {
+++        memset( key, 0, sizeof(*key) );
+++        key->prefix = in_addr_of( route->prefix );
+++        key->prefix_len = route->prefix_len;
+++        key->luid = luid;
+++        key->luid2 = luid;
+++        key->next_hop = in_addr_of( route->next_hop );
+++    }
+++    if (rw)
+++    {
+++        memset( rw, 0, sizeof(*rw) );
+++        rw->valid_lifetime = ~0u;
+++        rw->preferred_lifetime = ~0u;
+++        rw->metric = route->metric;
+++        rw->protocol = route->gateway ? MIB_IPPROTO_NETMGMT : MIB_IPPROTO_LOCAL;
+++        rw->loopback = route->loopback;
+++        rw->autoconf = 1;
+++        rw->immortal = 1;
+++    }
+++    if (dyn) memset( dyn, 0, sizeof(*dyn) );
+++    if (stat)
+++    {
+++        stat->origin = NlroManual;
+++        stat->if_index = luid.Info.NetLuidIndex;
+++    }
+++}
+++
+++static int ipv4_forward_row( const void *key_data )
+++{
+++    const struct nsi_ipv4_forward_key *key = key_data;
+++    UINT iface;
+++
+++    if (key->luid.Value == ndis_luid( 0 ).Value) iface = 0;
+++    else if (key->luid.Value == ndis_luid( 1 ).Value) iface = 1;
+++    else return -1;
+++    return pw_netctl_route_find( console_routes, console_route_count, address_of( key->prefix ), key->prefix_len,
+++                                 iface, address_of( key->next_hop ) );
+++}
+++
++ struct nsi_fallback_table
++ {
++     const NPI_MODULEID *module;
++     UINT table;
++     UINT sizes[4]; /* of the key, rw, dynamic and static data, as nsiproxy.sys has them */
++     UINT rows;
+++    UINT real_rows; /* with PW_REAL_NETTABLES=1 and the console's network; 0: as rows */
+++    BOOL real_only; /* kept with PW_REAL_NETTABLES=1 and the console's network only */
++     void (*fill)( UINT row, void *key, void *rw, void *dyn, void *stat ); /* NULL: no rows to list */
++     int (*row_of)( const void *key ); /* -1: not a key of a row kept here */
++     DWORD (*get_parameter)( const void *key, UINT type, void *data, UINT data_size, UINT data_offset );
++@@ -345,12 +492,12 @@ static const struct nsi_fallback_table nsi_fallback_tables[] =
++             sizeof(NET_LUID), sizeof(struct nsi_ndis_ifinfo_rw),
++             sizeof(struct nsi_ndis_ifinfo_dynamic), sizeof(struct nsi_ndis_ifinfo_static)
++         },
++-        NDIS_ROWS, ifinfo_fill, ifinfo_row, ifinfo_get_parameter, ERROR_FILE_NOT_FOUND
+++        NDIS_ROWS, 0, FALSE, ifinfo_fill, ifinfo_row, ifinfo_get_parameter, ERROR_FILE_NOT_FOUND
++     },
++     {
++         &nsi_fallback_ndis_moduleid, NSI_NDIS_INDEX_LUID_TABLE,
++         { sizeof(UINT), 0, 0, sizeof(NET_LUID) },
++-        0, NULL, NULL, index_luid_get_parameter, ERROR_FILE_NOT_FOUND
+++        0, 0, FALSE, NULL, NULL, index_luid_get_parameter, ERROR_FILE_NOT_FOUND
++     },
++     {
++         &nsi_fallback_ipv4_moduleid, NSI_IP_INTERFACE_TABLE,
++@@ -358,7 +505,7 @@ static const struct nsi_fallback_table nsi_fallback_tables[] =
++             sizeof(struct nsi_ip_interface_key), sizeof(struct nsi_ip_interface_rw),
++             sizeof(struct nsi_ip_interface_dynamic), sizeof(struct nsi_ip_interface_static)
++         },
++-        1, ipv4_interface_fill, ip_interface_row, NULL, ERROR_NOT_FOUND
+++        1, 2, FALSE, ipv4_interface_fill, ipv4_interface_row, NULL, ERROR_NOT_FOUND
++     },
++     {
++         &nsi_fallback_ipv4_moduleid, NSI_IP_UNICAST_TABLE,
++@@ -366,7 +513,7 @@ static const struct nsi_fallback_table nsi_fallback_tables[] =
++             sizeof(struct nsi_ipv4_unicast_key), sizeof(struct nsi_ip_unicast_rw),
++             sizeof(struct nsi_ip_unicast_dynamic), sizeof(struct nsi_ip_unicast_static)
++         },
++-        1, ipv4_unicast_fill, ipv4_unicast_row, NULL, ERROR_NOT_FOUND
+++        1, 2, FALSE, ipv4_unicast_fill, ipv4_unicast_row, NULL, ERROR_NOT_FOUND
++     },
++     {
++         &nsi_fallback_ipv6_moduleid, NSI_IP_INTERFACE_TABLE,
++@@ -374,7 +521,7 @@ static const struct nsi_fallback_table nsi_fallback_tables[] =
++             sizeof(struct nsi_ip_interface_key), sizeof(struct nsi_ip_interface_rw),
++             sizeof(struct nsi_ip_interface_dynamic), sizeof(struct nsi_ip_interface_static)
++         },
++-        1, ipv6_interface_fill, ip_interface_row, NULL, ERROR_NOT_FOUND
+++        1, 0, FALSE, ipv6_interface_fill, ip_interface_row, NULL, ERROR_NOT_FOUND
++     },
++     {
++         &nsi_fallback_ipv6_moduleid, NSI_IP_UNICAST_TABLE,
++@@ -382,10 +529,25 @@ static const struct nsi_fallback_table nsi_fallback_tables[] =
++             sizeof(struct nsi_ipv6_unicast_key), sizeof(struct nsi_ip_unicast_rw),
++             sizeof(struct nsi_ip_unicast_dynamic), sizeof(struct nsi_ip_unicast_static)
++         },
++-        1, ipv6_unicast_fill, ipv6_unicast_row, NULL, ERROR_NOT_FOUND
+++        1, 0, FALSE, ipv6_unicast_fill, ipv6_unicast_row, NULL, ERROR_NOT_FOUND
+++    },
+++    {
+++        &nsi_fallback_ipv4_moduleid, NSI_IP_FORWARD_TABLE,
+++        {
+++            sizeof(struct nsi_ipv4_forward_key), sizeof(struct nsi_ip_forward_rw),
+++            sizeof(struct nsi_ipv4_forward_dynamic), sizeof(struct nsi_ip_forward_static)
+++        },
+++        0, PW_NETCTL_ROUTES, TRUE, ipv4_forward_fill, ipv4_forward_row, NULL, ERROR_NOT_FOUND
++     },
++ };
++ 
+++/* the rows a table lists now */
+++static UINT nsi_fallback_rows( const struct nsi_fallback_table *entry )
+++{
+++    if (entry->fill == ipv4_forward_fill) return console_route_count;
+++    return entry->real_rows && real_net() ? entry->real_rows : entry->rows;
+++}
+++
++ /* each request of the fallback looks up its table here, so it is reported here */
++ static const struct nsi_fallback_table *nsi_fallback_find( const NPI_MODULEID *module, UINT_PTR table )
++ {
++@@ -394,13 +556,14 @@ static const struct nsi_fallback_table *nsi_fallback_find( const NPI_MODULEID *m
++     int i;
++ 
++     if (!InterlockedExchange( &reported, 1 ))
++-        MESSAGE( "wine: no nsiproxy (\\\\.\\Nsi: error %lu), NSI answers with the loopback and an unplugged adapter\n", err );
+++        MESSAGE( "wine: no nsiproxy (\\\\.\\Nsi: error %lu), NSI answers with the loopback and %s\n", err,
+++                 real_net() ? "the console's adapter" : "an unplugged adapter" );
++     TRACE( "module %s, table %Iu\n", module ? debugstr_guid( &module->Guid ) : "(null)", table );
++ 
++     if (!module) return NULL;
++     for (i = 0; i < ARRAY_SIZE(nsi_fallback_tables); i++)
++         if (NmrIsEqualNpiModuleId( nsi_fallback_tables[i].module, module ) && nsi_fallback_tables[i].table == table)
++-            return nsi_fallback_tables + i;
+++            return nsi_fallback_tables[i].real_only && !real_net() ? NULL : nsi_fallback_tables + i;
++     return NULL;
++ }
++ 
++@@ -411,7 +574,7 @@ static DWORD nsi_fallback_enumerate_all( struct nsi_enumerate_all_ex *params )
++     UINT sizes[4] = { params->key_size, params->rw_size, params->dynamic_size, params->static_size };
++     void *data[4] = { params->key_data, params->rw_data, params->dynamic_data, params->static_data };
++     BOOL want_data = params->key_size || params->rw_size || params->dynamic_size || params->static_size;
++-    UINT row;
+++    UINT row, rows;
++     int i;
++ 
++     if (!entry || !entry->fill)
++@@ -426,16 +589,17 @@ static DWORD nsi_fallback_enumerate_all( struct nsi_enumerate_all_ex *params )
++         else if (sizes[i] != entry->sizes[i]) return ERROR_INVALID_PARAMETER;
++     }
++ 
+++    rows = nsi_fallback_rows( entry );
++     if (want_data)
++     {
++-        for (row = 0; row < entry->rows && row < params->count; row++)
+++        for (row = 0; row < rows && row < params->count; row++)
++             entry->fill( row, data[0] ? (BYTE *)data[0] + row * sizes[0] : NULL,
++                          data[1] ? (BYTE *)data[1] + row * sizes[1] : NULL,
++                          data[2] ? (BYTE *)data[2] + row * sizes[2] : NULL,
++                          data[3] ? (BYTE *)data[3] + row * sizes[3] : NULL );
++-        if (params->count < entry->rows) return ERROR_MORE_DATA; /* STATUS_BUFFER_OVERFLOW, count kept */
+++        if (params->count < rows) return ERROR_MORE_DATA; /* STATUS_BUFFER_OVERFLOW, count kept */
++     }
++-    params->count = entry->rows;
+++    params->count = rows;
++     return ERROR_SUCCESS;
++ }
++ 
+diff --git a/wine/patches/1143-nsi-iphlpapi-ps5-change-notifications-stay-pending-and-the-initial-one-is-made.patch b/wine/patches/1143-nsi-iphlpapi-ps5-change-notifications-stay-pending-and-the-initial-one-is-made.patch
+new file mode 100644
+index 0000000..fea464f
+--- /dev/null
++++ b/wine/patches/1143-nsi-iphlpapi-ps5-change-notifications-stay-pending-and-the-initial-one-is-made.patch
+@@ -0,0 +1,477 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Mon, 16 Nov 2026 23:30:00 +0100
++Subject: [PATCH] nsi, iphlpapi: PS5: change notifications stay pending and the
++ initial one is made.
++
++Without nsiproxy.sys (patches 1018 and 1051) a change notification
++request failed at once with the error of opening \\.\Nsi: NotifyAddrChange
++returned ERROR_FILE_NOT_FOUND where Windows returns ERROR_IO_PENDING and
++completes the request at the next address change. A program that waits
++for that change on a thread of its own then saw an error at once, and one
++that asks again in a loop spun a core; winhttp's proxy cache asked again
++on every call. NotifyIpInterfaceChange and NotifyRouteChange2 were stubs
++that never called the callback, where Windows calls it once, at once and
++from another thread, with MibInitialNotification when the caller asks for
++it: a program that waits for that first call before it goes on waited
++forever. Playden measured RE Engine games waiting before they create
++their swap chain after failing to reach the network tables; these are the
++calls such a wait would hang on.
++
++nsi.dll: without the device a request now stays pending, as on a PC whose
++network does not change (the console's does not change under a game): an
++asynchronous one returns ERROR_IO_PENDING with its OVERLAPPED pending and
++its event reset; NsiCancelChangeNotification (CancelIPChangeNotify)
++completes it as cancelled (ERROR_OPERATION_ABORTED) and sets its event;
++a synchronous one waits for the next change. The handle returned is an
++event that is never set. At most 64 requests are kept pending at once
++(wine/ps5/net/pw_netctl.h); past that a request fails as before.
++An OVERLAPPED asked again while it is still pending keeps its one
++slot, so a program that repeats its request cannot use them up.
++
++iphlpapi.dll: NotifyIpInterfaceChange and NotifyRouteChange2 make the
++initial notification on a thread pool thread when asked, and return the
++registration as the handle; CancelMibChangeNotify2 ends it, waiting for a
++call in progress unless it is called from that call. Later changes are
++not reported, as before. At most 64 registrations have a handle at once;
++past that the stubs answer as before. A conformance test checks the
++initial notification on Windows and Wine.
++
++These are plain fixes and on by default. PW_REAL_NETTABLES=0 is the way
++back: everything then answers as before this patch. With the nsiproxy
++device nsi.dll's path is unchanged.
++---
++ dlls/iphlpapi/iphlpapi_main.c  | 148 ++++++++++++++++++++++++++++++++-
++ dlls/iphlpapi/tests/iphlpapi.c |  80 ++++++++++++++++++
++ dlls/nsi/nsi.c                 |  84 ++++++++++++++++++-
++ 3 files changed, 306 insertions(+), 6 deletions(-)
++
++diff --git a/dlls/iphlpapi/iphlpapi_main.c b/dlls/iphlpapi/iphlpapi_main.c
++index bd1a6cd..f7f60ed 100644
++--- a/dlls/iphlpapi/iphlpapi_main.c
+++++ b/dlls/iphlpapi/iphlpapi_main.c
++@@ -41,9 +41,31 @@
++ 
++ #include "wine/nsi.h"
++ #include "wine/debug.h"
+++#include "pw_netctl.h"
++ 
++ WINE_DEFAULT_DEBUG_CHANNEL(iphlpapi);
++ 
+++/* PW_REAL_NETTABLES's mode (wine/ps5/net/pw_netctl.h), read once */
+++static INIT_ONCE nettables_once = INIT_ONCE_STATIC_INIT;
+++static int nettables_mode = PW_NETTABLES_DEFAULT;
+++
+++static BOOL CALLBACK nettables_init( INIT_ONCE *once, void *param, void **context )
+++{
+++    char value[4];
+++    DWORD len, err = GetLastError();
+++
+++    len = GetEnvironmentVariableA( PW_NETTABLES_VARIABLE, value, sizeof(value) );
+++    nettables_mode = pw_nettables_mode( len && len < sizeof(value) ? value : NULL );
+++    SetLastError( err );
+++    return TRUE;
+++}
+++
+++static int nettables( void )
+++{
+++    InitOnceExecuteOnce( &nettables_once, nettables_init, NULL, NULL );
+++    return nettables_mode;
+++}
+++
++ #define CHARS_IN_GUID 39
++ 
++ static const WCHAR *device_tcpip = L"\\DEVICE\\TCPIP_";
++@@ -141,12 +163,126 @@ BOOL WINAPI CancelIPChangeNotify(LPOVERLAPPED overlapped)
++ }
++ 
++ 
+++/* NotifyIpInterfaceChange's and NotifyRouteChange2's registrations (Wine
+++ * patch 1143).  Their stubs never called the callback, where Windows calls
+++ * it once at once, from another thread, with MibInitialNotification when
+++ * the caller asks for it: a program that waits for that first call before
+++ * it goes on (as one waiting for the network before it creates its window
+++ * would) waited forever.  The initial notification is now made on a thread
+++ * pool thread, and the handle returned is the registration, which
+++ * CancelMibChangeNotify2 ends after any call in progress.  Later changes are
+++ * not reported (there is no source of them without nsiproxy.sys).  At most
+++ * PW_NETCTL_PENDING registrations have a handle at once; past that, and
+++ * with PW_REAL_NETTABLES=0, the stubs answer as before. */
+++struct mib_notify
+++{
+++    LONG refs;
+++    LONG cancelled;
+++    DWORD thread;       /* the thread making the initial notification, while it does */
+++    TP_WORK *work;
+++    BOOL route;
+++    void *callback;
+++    void *context;
+++};
+++
+++static SRWLOCK mib_notify_lock = SRWLOCK_INIT;
+++static void *mib_notifies[PW_NETCTL_PENDING];
+++
+++static void mib_notify_release( struct mib_notify *notify )
+++{
+++    if (InterlockedDecrement( &notify->refs )) return;
+++    if (notify->work) CloseThreadpoolWork( notify->work );
+++    free( notify );
+++}
+++
+++static void CALLBACK mib_notify_initial( TP_CALLBACK_INSTANCE *instance, void *param, TP_WORK *work )
+++{
+++    struct mib_notify *notify = param;
+++
+++    notify->thread = GetCurrentThreadId();
+++    if (!ReadAcquire( &notify->cancelled ))
+++    {
+++        TRACE( "initial notification %p\n", notify );
+++        if (notify->route)
+++            ((PIPFORWARD_CHANGE_CALLBACK)notify->callback)( notify->context, NULL, MibInitialNotification );
+++        else
+++            ((PIPINTERFACE_CHANGE_CALLBACK)notify->callback)( notify->context, NULL, MibInitialNotification );
+++    }
+++    notify->thread = 0;
+++    mib_notify_release( notify );
+++}
+++
+++/* FALSE: answer as the stub did */
+++static BOOL mib_notify_register( BOOL route, void *callback, void *context, BOOLEAN init_notify, HANDLE *handle,
+++                                 DWORD *err )
+++{
+++    struct mib_notify *notify;
+++    int slot = -1;
+++
+++    if (nettables() == PW_NETTABLES_OFF) return FALSE;
+++    if (!(notify = calloc( 1, sizeof(*notify) )))
+++    {
+++        *err = ERROR_NOT_ENOUGH_MEMORY;
+++        return TRUE;
+++    }
+++    notify->route = route;
+++    notify->callback = callback;
+++    notify->context = context;
+++    if (init_notify && callback && !(notify->work = CreateThreadpoolWork( mib_notify_initial, notify, NULL )))
+++    {
+++        *err = GetLastError();
+++        free( notify );
+++        return TRUE;
+++    }
+++    /* the initial notification's reference is taken before the handle is
+++     * published: a cancel through the handle may then come at any time */
+++    if (notify->work) notify->refs = 1;
+++    if (handle)
+++    {
+++        AcquireSRWLockExclusive( &mib_notify_lock );
+++        if ((slot = pw_netctl_pending_slot( mib_notifies, ARRAY_SIZE(mib_notifies) )) >= 0)
+++        {
+++            InterlockedIncrement( &notify->refs ); /* the handle's */
+++            mib_notifies[slot] = notify;
+++        }
+++        ReleaseSRWLockExclusive( &mib_notify_lock );
+++        *handle = slot >= 0 ? notify : NULL;
+++    }
+++    if (notify->work) SubmitThreadpoolWork( notify->work );
+++    else if (slot < 0) free( notify );
+++    *err = NO_ERROR;
+++    return TRUE;
+++}
+++
++ /******************************************************************
++  *    CancelMibChangeNotify2 (IPHLPAPI.@)
++  */
++ DWORD WINAPI CancelMibChangeNotify2(HANDLE handle)
++ {
++-    FIXME("(handle %p): stub\n", handle);
+++    struct mib_notify *notify = NULL;
+++    int i;
+++
+++    if (handle && nettables() != PW_NETTABLES_OFF)
+++    {
+++        AcquireSRWLockExclusive( &mib_notify_lock );
+++        for (i = 0; i < ARRAY_SIZE(mib_notifies) && !notify; i++)
+++            if (mib_notifies[i] == handle)
+++            {
+++                notify = handle;
+++                mib_notifies[i] = NULL;
+++            }
+++        ReleaseSRWLockExclusive( &mib_notify_lock );
+++    }
+++    if (!notify)
+++    {
+++        FIXME("(handle %p): stub\n", handle);
+++        return NO_ERROR;
+++    }
+++    TRACE( "handle %p\n", handle );
+++    InterlockedExchange( &notify->cancelled, 1 );
+++    /* Windows waits for a call in progress too; from the callback itself it cannot */
+++    if (notify->work && notify->thread != GetCurrentThreadId()) WaitForThreadpoolWorkCallbacks( notify->work, FALSE );
+++    mib_notify_release( notify );
++     return NO_ERROR;
++ }
++ 
++@@ -3977,8 +4113,11 @@ DWORD WINAPI NotifyAddrChange(PHANDLE Handle, LPOVERLAPPED overlapped)
++ DWORD WINAPI NotifyIpInterfaceChange(ADDRESS_FAMILY family, PIPINTERFACE_CHANGE_CALLBACK callback,
++                                      PVOID context, BOOLEAN init_notify, PHANDLE handle)
++ {
++-    FIXME("(family %d, callback %p, context %p, init_notify %d, handle %p): stub\n",
+++    DWORD err;
+++
+++    FIXME("(family %d, callback %p, context %p, init_notify %d, handle %p): semi-stub\n",
++           family, callback, context, init_notify, handle);
+++    if (mib_notify_register( FALSE, callback, context, init_notify, handle, &err )) return err;
++     if (handle) *handle = NULL;
++     return NO_ERROR;
++ }
++@@ -3989,8 +4128,11 @@ DWORD WINAPI NotifyIpInterfaceChange(ADDRESS_FAMILY family, PIPINTERFACE_CHANGE_
++ DWORD WINAPI NotifyRouteChange2(ADDRESS_FAMILY family, PIPFORWARD_CHANGE_CALLBACK callback, VOID* context,
++                                 BOOLEAN init_notify, HANDLE* handle)
++ {
++-    FIXME("(family %d, callback %p, context %p, init_notify %d, handle %p): stub\n",
+++    DWORD err;
+++
+++    FIXME("(family %d, callback %p, context %p, init_notify %d, handle %p): semi-stub\n",
++         family, callback, context, init_notify, handle);
+++    if (mib_notify_register( TRUE, callback, context, init_notify, handle, &err )) return err;
++     if (handle) *handle = NULL;
++     return NO_ERROR;
++ }
++diff --git a/dlls/iphlpapi/tests/iphlpapi.c b/dlls/iphlpapi/tests/iphlpapi.c
++index 982880f..b1ce9ab 100644
++--- a/dlls/iphlpapi/tests/iphlpapi.c
+++++ b/dlls/iphlpapi/tests/iphlpapi.c
++@@ -69,6 +69,8 @@ static DWORD (WINAPI *pParseNetworkString)(const WCHAR*,DWORD,NET_ADDRESS_INFO*,
++ static DWORD (WINAPI *pNotifyUnicastIpAddressChange)(ADDRESS_FAMILY, PUNICAST_IPADDRESS_CHANGE_CALLBACK,
++                                                 PVOID, BOOLEAN, HANDLE *);
++ static DWORD (WINAPI *pCancelMibChangeNotify2)(HANDLE);
+++static DWORD (WINAPI *pNotifyIpInterfaceChange)(ADDRESS_FAMILY, PIPINTERFACE_CHANGE_CALLBACK, PVOID, BOOLEAN, HANDLE *);
+++static DWORD (WINAPI *pNotifyRouteChange2)(ADDRESS_FAMILY, PIPFORWARD_CHANGE_CALLBACK, PVOID, BOOLEAN, HANDLE *);
++ static DWORD (WINAPI *pGetIpInterfaceEntry)(MIB_IPINTERFACE_ROW*);
++ static DWORD (WINAPI *pGetIpInterfaceTable)(ADDRESS_FAMILY family, MIB_IPINTERFACE_TABLE **table);
++ 
++@@ -92,6 +94,8 @@ static void loadIPHlpApi(void)
++     pParseNetworkString = (void *)GetProcAddress(hLibrary, "ParseNetworkString");
++     pNotifyUnicastIpAddressChange = (void *)GetProcAddress(hLibrary, "NotifyUnicastIpAddressChange");
++     pCancelMibChangeNotify2 = (void *)GetProcAddress(hLibrary, "CancelMibChangeNotify2");
+++    pNotifyIpInterfaceChange = (void *)GetProcAddress(hLibrary, "NotifyIpInterfaceChange");
+++    pNotifyRouteChange2 = (void *)GetProcAddress(hLibrary, "NotifyRouteChange2");
++     pGetIpInterfaceTable = (void *)GetProcAddress(hLibrary, "GetIpInterfaceTable");
++     pGetIpInterfaceEntry = (void *)GetProcAddress(hLibrary, "GetIpInterfaceEntry");
++   }
++@@ -3535,6 +3539,81 @@ static void test_NotifyUnicastIpAddressChange(void)
++     ok(!CloseHandle(handle), "CloseHandle() succeeded.\n");
++ }
++ 
+++struct initial_notification
+++{
+++    HANDLE event;
+++    LONG calls;
+++    MIB_NOTIFICATION_TYPE type;
+++    BOOL row;
+++    DWORD thread;
+++};
+++
+++static void WINAPI test_interface_change_callback(PVOID context, PMIB_IPINTERFACE_ROW row,
+++                                                  MIB_NOTIFICATION_TYPE notification_type)
+++{
+++    struct initial_notification *notification = context;
+++
+++    notification->type = notification_type;
+++    notification->row = row != NULL;
+++    notification->thread = GetCurrentThreadId();
+++    InterlockedIncrement(&notification->calls);
+++    SetEvent(notification->event);
+++}
+++
+++static void WINAPI test_route_change_callback(PVOID context, PMIB_IPFORWARD_ROW2 row,
+++                                              MIB_NOTIFICATION_TYPE notification_type)
+++{
+++    test_interface_change_callback(context, (PMIB_IPINTERFACE_ROW)row, notification_type);
+++}
+++
+++static void test_initial_notifications(void)
+++{
+++    struct initial_notification notification;
+++    HANDLE handle;
+++    DWORD ret;
+++    int i;
+++
+++    if (!pNotifyIpInterfaceChange || !pNotifyRouteChange2)
+++    {
+++        win_skip("NotifyIpInterfaceChange or NotifyRouteChange2 not available.\n");
+++        return;
+++    }
+++    for (i = 0; i < 2; i++)
+++    {
+++        memset(&notification, 0, sizeof(notification));
+++        notification.event = CreateEventW(NULL, FALSE, FALSE, NULL);
+++        handle = NULL;
+++        if (i) ret = pNotifyRouteChange2(AF_INET, test_route_change_callback, &notification, TRUE, &handle);
+++        else ret = pNotifyIpInterfaceChange(AF_UNSPEC, test_interface_change_callback, &notification, TRUE, &handle);
+++        ok(ret == NO_ERROR, "%d: got %lu.\n", i, ret);
+++        ok(handle != NULL, "%d: got no handle.\n", i);
+++        /* the initial notification comes at once, from another thread */
+++        ret = WaitForSingleObject(notification.event, 5000);
+++        ok(!ret, "%d: no initial notification, wait %lu.\n", i, ret);
+++        ok(notification.calls == 1, "%d: %ld calls.\n", i, notification.calls);
+++        ok(notification.type == MibInitialNotification, "%d: type %u.\n", i, notification.type);
+++        ok(!notification.row, "%d: a row.\n", i);
+++        ok(notification.thread && notification.thread != GetCurrentThreadId(), "%d: thread %#lx.\n", i,
+++           notification.thread);
+++        ret = pCancelMibChangeNotify2(handle);
+++        ok(ret == NO_ERROR, "%d: got %lu.\n", i, ret);
+++        CloseHandle(notification.event);
+++
+++        /* without the initial notification the callback is not called */
+++        memset(&notification, 0, sizeof(notification));
+++        notification.event = CreateEventW(NULL, FALSE, FALSE, NULL);
+++        handle = NULL;
+++        if (i) ret = pNotifyRouteChange2(AF_INET, test_route_change_callback, &notification, FALSE, &handle);
+++        else ret = pNotifyIpInterfaceChange(AF_UNSPEC, test_interface_change_callback, &notification, FALSE, &handle);
+++        ok(ret == NO_ERROR, "%d: got %lu.\n", i, ret);
+++        ok(handle != NULL, "%d: got no handle.\n", i);
+++        ret = pCancelMibChangeNotify2(handle);
+++        ok(ret == NO_ERROR, "%d: got %lu.\n", i, ret);
+++        ok(!notification.calls, "%d: %ld calls.\n", i, notification.calls);
+++        CloseHandle(notification.event);
+++    }
+++}
+++
++ static void test_ConvertGuidToString( void )
++ {
++     DWORD err;
++@@ -4192,6 +4271,7 @@ START_TEST(iphlpapi)
++     test_GetUdp6Table();
++     test_ParseNetworkString();
++     test_NotifyUnicastIpAddressChange();
+++    test_initial_notifications();
++     test_ConvertGuidToString();
++     test_compartments();
++     test_GetIpInterface();
++diff --git a/dlls/nsi/nsi.c b/dlls/nsi/nsi.c
++index 9d349ab..23c31fb 100644
++--- a/dlls/nsi/nsi.c
+++++ b/dlls/nsi/nsi.c
++@@ -17,6 +17,8 @@
++  * License along with this library; if not, write to the Free Software
++  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++  */
+++#include "ntstatus.h"
+++#define WIN32_NO_STATUS
++ #include "winsock2.h"
++ #include "winternl.h"
++ #include "ws2ipdef.h"
++@@ -76,7 +78,7 @@ static inline HANDLE get_nsi_device( BOOL async )
++  * as Windows names it.  The tables it has no row in (routes, neighbours,
++  * TCP and UDP endpoints...) list none; a get of another key fails as
++  * nsiproxy.sys's does, and of a table not kept here with ERROR_NOT_FOUND.
++- * Change notifications still fail.  With the device nothing changes.
+++ * Change notifications stay pending (below).  With the device nothing changes.
++  * The NDIS tables also list a wired adapter with its cable out, as a PC
++  * whose network is unplugged has: GetAdaptersInfo, which leaves the
++  * loopback out, failed with ERROR_NO_DATA with no other adapter, and games
++@@ -641,6 +643,79 @@ static DWORD nsi_fallback_get_parameter( struct nsi_get_parameter_ex *params )
++                                  params->data_offset );
++ }
++ 
+++/* Change notifications without the device (Wine patch 1143).  nsiproxy.sys
+++ * keeps a request pending until the table changes; failing it at once, as
+++ * before, made a program that waits for the next change (NotifyAddrChange,
+++ * winhttp's proxy cache) see an error or retry in a loop.  The console's
+++ * network does not change under a game, so a request now stays pending, as
+++ * on a PC whose network does not change: an asynchronous one returns
+++ * ERROR_IO_PENDING with its OVERLAPPED pending until it is cancelled (it
+++ * then completes as cancelled and its event is set), a synchronous one
+++ * waits.  The handle returned is an event that is never set.  At most
+++ * PW_NETCTL_PENDING requests are kept; past that, and with
+++ * PW_REAL_NETTABLES=0, a request fails as before. */
+++static SRWLOCK nsi_pending_lock = SRWLOCK_INIT;
+++static void *nsi_pending[PW_NETCTL_PENDING];
+++static HANDLE nsi_never_set;
+++
+++static HANDLE nsi_fallback_notify_handle( void )
+++{
+++    HANDLE event;
+++
+++    if (!nsi_never_set && (event = CreateEventW( NULL, TRUE, FALSE, NULL ))
+++        && InterlockedCompareExchangePointer( &nsi_never_set, event, NULL ))
+++        CloseHandle( event );
+++    return nsi_never_set;
+++}
+++
+++static DWORD nsi_fallback_request_change( struct nsi_request_change_notification_ex *params, DWORD err )
+++{
+++    OVERLAPPED *ovr = params->ovr;
+++    HANDLE handle;
+++    int slot;
+++
+++    if (nettables() == PW_NETTABLES_OFF || !(handle = nsi_fallback_notify_handle())) return err;
+++    TRACE( "table %Iu: pending without nsiproxy\n", params->table );
+++    if (!ovr)
+++    {
+++        WaitForSingleObject( handle, INFINITE ); /* the next change, which does not come */
+++        return err;
+++    }
+++    if (ovr->hEvent) ResetEvent( (HANDLE)((ULONG_PTR)ovr->hEvent & ~(ULONG_PTR)1) );
+++    AcquireSRWLockExclusive( &nsi_pending_lock );
+++    /* an OVERLAPPED asked again while still pending keeps its one slot */
+++    if ((slot = pw_netctl_pending_take( nsi_pending, ARRAY_SIZE(nsi_pending), ovr )) >= 0)
+++    {
+++        ovr->InternalHigh = 0;
+++        ovr->Internal = STATUS_PENDING;
+++        nsi_pending[slot] = ovr;
+++    }
+++    ReleaseSRWLockExclusive( &nsi_pending_lock );
+++    if (slot < 0) return err;
+++    if (params->handle) *params->handle = handle;
+++    return ERROR_IO_PENDING;
+++}
+++
+++static DWORD nsi_fallback_cancel_change( OVERLAPPED *ovr )
+++{
+++    BOOL found = FALSE;
+++    int i;
+++
+++    AcquireSRWLockExclusive( &nsi_pending_lock );
+++    for (i = 0; i < ARRAY_SIZE(nsi_pending) && !found; i++)
+++        if (nsi_pending[i] == ovr)
+++        {
+++            nsi_pending[i] = NULL;
+++            found = TRUE;
+++        }
+++    ReleaseSRWLockExclusive( &nsi_pending_lock );
+++    if (!found) return ERROR_NOT_FOUND;
+++    ovr->InternalHigh = 0;
+++    ovr->Internal = STATUS_CANCELLED;
+++    if (ovr->hEvent) SetEvent( (HANDLE)((ULONG_PTR)ovr->hEvent & ~(ULONG_PTR)1) );
+++    return ERROR_SUCCESS;
+++}
+++
++ /* end of the PS5 fallback */
++ 
++ DWORD WINAPI NsiAllocateAndGetTable( DWORD unk, const NPI_MODULEID *module, DWORD table, void **key_data, DWORD key_size,
++@@ -699,11 +774,14 @@ err:
++ DWORD WINAPI NsiCancelChangeNotification( OVERLAPPED *ovr )
++ {
++     DWORD err = ERROR_SUCCESS;
+++    HANDLE device;
++ 
++     TRACE( "%p.\n", ovr );
++ 
++     if (!ovr) return ERROR_NOT_FOUND;
++-    if (!CancelIoEx(  get_nsi_device( TRUE ), ovr ))
+++    device = get_nsi_device( TRUE );
+++    if (device == INVALID_HANDLE_VALUE && nettables() != PW_NETTABLES_OFF) return nsi_fallback_cancel_change( ovr );
+++    if (!CancelIoEx( device, ovr ))
++         err = GetLastError();
++ 
++     return err;
++@@ -945,7 +1023,7 @@ DWORD WINAPI NsiRequestChangeNotificationEx( struct nsi_request_change_notificat
++ 
++     if (params->unk) FIXME( "unknown parameter %#lx.\n", params->unk );
++ 
++-    if (device == INVALID_HANDLE_VALUE) return GetLastError();
+++    if (device == INVALID_HANDLE_VALUE) return nsi_fallback_request_change( params, GetLastError() );
++ 
++     in = malloc( in_size );
++     if (!in) return ERROR_OUTOFMEMORY;
+diff --git a/wine/patches/1144-iphlpapi-ps5-the-console-s-dns-servers-with-pw-real-nettables-1.patch b/wine/patches/1144-iphlpapi-ps5-the-console-s-dns-servers-with-pw-real-nettables-1.patch
+new file mode 100644
+index 0000000..41bb89b
+--- /dev/null
++++ b/wine/patches/1144-iphlpapi-ps5-the-console-s-dns-servers-with-pw-real-nettables-1.patch
+@@ -0,0 +1,149 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Tue, 17 Nov 2026 00:00:00 +0100
++Subject: [PATCH] iphlpapi: PS5: the console's DNS servers with
++ PW_REAL_NETTABLES=1.
++
++Without its Unix side DnsQueryConfig always fails on the console (patch
++0919), so GetNetworkParams, GetAdaptersInfo, GetPerAdapterInfo and
++GetAdaptersAddresses list no DNS server (patch 1087 keeps
++GetAdaptersAddresses working without them). With PW_REAL_NETTABLES=1
++patch 1142 makes the wired adapter the console's network; a game that
++checks it is online by its DNS servers still saw none.
++
++With PW_REAL_NETTABLES=1 and the console's network in WINE_PS5_NETCTL
++(sceNetCtlGetInfo's primary and secondary DNS servers, read by the
++title; wine/ps5/net/pw_netctl.h, staged into dlls/iphlpapi/), a failed
++DnsQueryConfig is answered with those servers: the DNS server list of
++GetNetworkParams and of the adapter in GetAdaptersInfo and
++GetPerAdapterInfo, and the IPv4 DNS servers of the wired adapter in
++GetAdaptersAddresses. The loopback gets none, as before. When DnsQueryConfig
++works, when the console gave no server, and without the switch, nothing
++changes. Nothing is logged here (patch 1142 logs the number of servers).
++
++Games: Blur (Demonware login), and any game that checks its network
++through GetNetworkParams before it goes online.
++
++Switch: PW_REAL_NETTABLES=1 (off by default).
++---
++ dlls/iphlpapi/iphlpapi_main.c | 80 +++++++++++++++++++++++++++++++++--
++ 1 file changed, 77 insertions(+), 3 deletions(-)
++
++diff --git a/dlls/iphlpapi/iphlpapi_main.c b/dlls/iphlpapi/iphlpapi_main.c
++index f7f60ed..3aed04f 100644
++--- a/dlls/iphlpapi/iphlpapi_main.c
+++++ b/dlls/iphlpapi/iphlpapi_main.c
++@@ -45,21 +45,49 @@
++ 
++ WINE_DEFAULT_DEBUG_CHANNEL(iphlpapi);
++ 
++-/* PW_REAL_NETTABLES's mode (wine/ps5/net/pw_netctl.h), read once */
+++/* PW_REAL_NETTABLES's mode (wine/ps5/net/pw_netctl.h) and, with it on, the
+++ * console's network from WINE_PS5_NETCTL (Wine patch 1144), read once */
++ static INIT_ONCE nettables_once = INIT_ONCE_STATIC_INIT;
++ static int nettables_mode = PW_NETTABLES_DEFAULT;
+++static struct pw_netctl console_net;
+++static BOOL console_net_valid;
++ 
++ static BOOL CALLBACK nettables_init( INIT_ONCE *once, void *param, void **context )
++ {
++-    char value[4];
+++    char value[PW_NETCTL_VALUE];
++     DWORD len, err = GetLastError();
++ 
++     len = GetEnvironmentVariableA( PW_NETTABLES_VARIABLE, value, sizeof(value) );
++     nettables_mode = pw_nettables_mode( len && len < sizeof(value) ? value : NULL );
+++    if (nettables_mode == PW_NETTABLES_REAL)
+++    {
+++        len = GetEnvironmentVariableA( PW_NETCTL_VARIABLE, value, sizeof(value) );
+++        console_net_valid = len && len < sizeof(value) && !pw_netctl_parse( value, &console_net );
+++    }
++     SetLastError( err );
++     return TRUE;
++ }
++ 
+++/* the console's DNS servers (PW_REAL_NETTABLES=1) for when DnsQueryConfig
+++ * fails, as it always does on the console (patch 0919): their number, in
+++ * host order into servers */
+++static UINT console_dns_servers( UINT servers[2] )
+++{
+++    InitOnceExecuteOnce( &nettables_once, nettables_init, NULL, NULL );
+++    return console_net_valid ? pw_netctl_dns( &console_net, servers ) : 0;
+++}
+++
+++static IN_ADDR console_in_addr( UINT address )
+++{
+++    IN_ADDR addr;
+++
+++    addr.S_un.S_un_b.s_b1 = address >> 24;
+++    addr.S_un.S_un_b.s_b2 = address >> 16;
+++    addr.S_un.S_un_b.s_b3 = address >> 8;
+++    addr.S_un.S_un_b.s_b4 = address;
+++    return addr;
+++}
+++
++ static int nettables( void )
++ {
++     InitOnceExecuteOnce( &nettables_once, nettables_init, NULL, NULL );
++@@ -1370,6 +1398,27 @@ static DWORD dns_info_alloc( IP_ADAPTER_ADDRESSES *aa, ULONG family, ULONG flags
++             /* Without a DNS configuration (DnsQueryConfig failed: on a PS5 always, patch 0919) the
++              * adapter has no DNS servers, as on a machine with none. */
++             if (dns_servers_error_fails_call( err )) return err;
+++            /* PS5, PW_REAL_NETTABLES=1: the console's adapter (patch 1142) has the console's servers */
+++            if (err && query != DnsConfigDnsServersIpv6 && aa->IfType == IF_TYPE_ETHERNET_CSMACD)
+++            {
+++                UINT console[2], count = console_dns_servers( console );
+++                SOCKADDR_IN *sin;
+++
+++                next = &aa->FirstDnsServerAddress;
+++                for (i = 0; i < count; i++)
+++                {
+++                    dns = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*dns) + sizeof(*sin) );
+++                    if (!dns) return ERROR_NOT_ENOUGH_MEMORY;
+++                    sin = (SOCKADDR_IN *)(dns + 1);
+++                    sin->sin_family = AF_INET;
+++                    sin->sin_addr = console_in_addr( console[i] );
+++                    dns->Length = sizeof(*dns);
+++                    dns->Address.lpSockaddr = (SOCKADDR *)sin;
+++                    dns->Address.iSockaddrLength = sizeof(*sin);
+++                    *next = dns;
+++                    next = &dns->Next;
+++                }
+++            }
++         }
++ 
++         aa->DnsSuffix = HeapAlloc( GetProcessHeap(), 0, MAX_DNS_SUFFIX_STRING_LENGTH * sizeof(WCHAR) );
++@@ -2802,7 +2851,32 @@ static DWORD get_dns_server_list( const NET_LUID *luid, IP_ADDR_STRING *list, IP
++     for (;;)
++     {
++         err = DnsQueryConfig( DnsConfigDnsServerList, 0, NULL, NULL, servers, &array_len );
++-        if (err != ERROR_SUCCESS && err != ERROR_MORE_DATA) goto err;
+++        if (err != ERROR_SUCCESS && err != ERROR_MORE_DATA)
+++        {
+++            /* PS5, PW_REAL_NETTABLES=1: the console's servers when DnsQueryConfig fails (patch 0919) */
+++            UINT console[2];
+++
+++            if (!(num = console_dns_servers( console ))) goto err;
+++            needed = num * sizeof(IP_ADDR_STRING);
+++            if (!list || *len < needed)
+++            {
+++                *len = needed;
+++                err = ERROR_BUFFER_OVERFLOW;
+++                goto err; /* frees a larger array an earlier ERROR_MORE_DATA asked for */
+++            }
+++            *len = needed;
+++            for (i = 0, ptr = list; i < num; i++, ptr = ptr->Next)
+++            {
+++                IN_ADDR addr = console_in_addr( console[i] );
+++
+++                RtlIpv4AddressToStringA( &addr, ptr->IpAddress.String );
+++                if (i == num - 1) ptr->Next = NULL;
+++                else if (i == 0) ptr->Next = second;
+++                else ptr->Next = ptr + 1;
+++            }
+++            err = ERROR_SUCCESS;
+++            goto err;
+++        }
++         num = (array_len - FIELD_OFFSET(IP4_ARRAY, AddrArray[0])) / sizeof(IP4_ADDRESS);
++         needed = num * sizeof(IP_ADDR_STRING);
++         if (!list || *len < needed)
+diff --git a/wine/ps5/net/pw_netctl.h b/wine/ps5/net/pw_netctl.h
+new file mode 100644
+index 0000000..b96faee
+--- /dev/null
++++ b/wine/ps5/net/pw_netctl.h
+@@ -0,0 +1,606 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_NETCTL_H
++#define PW_NETCTL_H
++/* PS5 PC Game Launcher (net, Wine patches 1142-1144, PEERS item 34): the
++ * console's network as Wine's network tables.
++ *
++ * A title cannot start winedevice, so nsiproxy.sys never runs and nsi.dll
++ * answers NSI requests itself (Wine patches 1018 and 1051: the loopback and a
++ * wired adapter with its cable out). With PW_REAL_NETTABLES=1 the title reads
++ * the console's network with sceNetCtlGetInfo (native/pw_netctl_ps5.c) and
++ * passes it as WINE_PS5_NETCTL; nsi.dll then lists that adapter up, with its
++ * address, its routes and its link MTU, and iphlpapi its DNS servers.
++ *
++ * WINE_PS5_NETCTL = "1,<ip>,<netmask>,<gateway>,<mac>,<mtu>,<dns1>,<dns2>,<config>"
++ *   1         the format's version;
++ *   addresses dotted IPv4 without leading zeros; gateway, dns1, dns2 "-" for none;
++ *   mac       12 lower-case hex digits;
++ *   mtu       decimal 576-65535, or "-" when the console did not say;
++ *   config    "dhcp", "static", "pppoe" or "-" (sceNetCtlGetInfo's IP_CONFIG).
++ * Only these characters reach the environment: the title formats the value
++ * with pw_netctl_format() from a checked struct, Wine parses it back with
++ * pw_netctl_parse(), which checks it the same way.
++ *
++ * PW_REAL_NETTABLES (pw_nettables_mode): unset or any other value: the
++ * default - the loopback and the unplugged adapter as in 0.2.0-ps5steam.22,
++ * plus the change notifications of Wine patch 1143 (a pending NotifyAddrChange
++ * and the initial notification of NotifyIpInterfaceChange/NotifyRouteChange2),
++ * which are plain bug fixes; "1": the console's network as well; "0": the way
++ * back, everything as in .22.
++ *
++ * Plain C, no includes and no libc: nsi.dll and iphlpapi.dll (PE, built by
++ * the console's and the host's Wine) include it (staged by
++ * tools/build_wine_ps5.sh and tools/build_host_wine.sh into dlls/nsi/ and
++ * dlls/iphlpapi/), the title includes it from native/pw_netctl_ps5.c, and
++ * tests/test_pw_netctl.c runs the same code on the host. */
++
++#define PW_NETCTL_VARIABLE "WINE_PS5_NETCTL"
++#define PW_NETTABLES_VARIABLE "PW_REAL_NETTABLES"
++
++enum pw_nettables_mode
++{
++    PW_NETTABLES_OFF = 0,     /* "0": as in 0.2.0-ps5steam.22 */
++    PW_NETTABLES_DEFAULT = 1, /* unset: the notification fixes only */
++    PW_NETTABLES_REAL = 2,    /* "1": the console's network too */
++};
++
++/* PW_REAL_NETTABLES's value (NULL when unset) as a mode: exactly "1" or "0";
++ * anything else is the default. */
++static inline int pw_nettables_mode( const char *value )
++{
++    if (!value || !value[0] || value[1]) return PW_NETTABLES_DEFAULT;
++    if (value[0] == '1') return PW_NETTABLES_REAL;
++    if (value[0] == '0') return PW_NETTABLES_OFF;
++    return PW_NETTABLES_DEFAULT;
++}
++
++enum
++{
++    PW_NETCTL_VALUE = 128,      /* the variable's longest value with its NUL: 9 fields of at most 15 */
++    PW_NETCTL_ROUTES = 4,       /* 127.0.0.0/8, 127.0.0.1/32, the subnet, the default route */
++    PW_NETCTL_PENDING = 64,     /* change notifications nsi.dll keeps pending at once (Wine patch 1143) */
++    PW_NETCTL_MTU_MIN = 576,
++    PW_NETCTL_MTU_MAX = 65535,
++};
++
++enum pw_netctl_config
++{
++    PW_NETCTL_CONFIG_UNKNOWN = 0,
++    PW_NETCTL_CONFIG_DHCP = 1,
++    PW_NETCTL_CONFIG_STATIC = 2,
++    PW_NETCTL_CONFIG_PPPOE = 3,
++};
++
++enum pw_netctl_error
++{
++    PW_NETCTL_OK = 0,
++    PW_NETCTL_E_ARGS = 1,
++    PW_NETCTL_E_VERSION = 2,
++    PW_NETCTL_E_IP = 3,
++    PW_NETCTL_E_NETMASK = 4,
++    PW_NETCTL_E_GATEWAY = 5,
++    PW_NETCTL_E_MAC = 6,
++    PW_NETCTL_E_MTU = 7,
++    PW_NETCTL_E_DNS = 8,
++    PW_NETCTL_E_CONFIG = 9,
++    PW_NETCTL_E_FORMAT = 10,    /* a field too many or too few */
++    PW_NETCTL_E_SPACE = 11,     /* the output buffer is too small */
++};
++
++/* The console's network. Addresses in host order: a.b.c.d is a << 24 | b << 16 | c << 8 | d. */
++struct pw_netctl
++{
++    unsigned int ip;
++    unsigned int netmask;
++    unsigned int gateway;       /* 0: no default route */
++    unsigned int dns[2];        /* 0: none */
++    unsigned int mtu;           /* 0: the console did not say */
++    unsigned char mac[6];
++    unsigned char config;       /* enum pw_netctl_config */
++};
++
++/* One route of the adapter's IPv4 forward table, as nsiproxy.sys lists a
++ * Unix host's: iface 0 the loopback, 1 the adapter. */
++struct pw_netctl_route
++{
++    unsigned int prefix;        /* host order */
++    unsigned int prefix_len;
++    unsigned int next_hop;      /* 0: on-link */
++    unsigned int metric;
++    unsigned char iface;
++    unsigned char gateway;      /* through a gateway: MIB_IPPROTO_NETMGMT, else MIB_IPPROTO_LOCAL */
++    unsigned char loopback;
++};
++
++/* A dotted IPv4 address at text: four decimal parts 0-255 without leading
++ * zeros, ended by stop or NUL. Its value into *value and the character after
++ * it into *end; 0 when it is not one. */
++static inline int pw_netctl_ipv4( const char *text, char stop, unsigned int *value, const char **end )
++{
++    unsigned int address = 0, number, digits;
++    int part;
++
++    if (!text || !value) return 0;
++    for (part = 0; part < 4; part++)
++    {
++        number = 0;
++        digits = 0;
++        while (*text >= '0' && *text <= '9')
++        {
++            if (digits && !number) return 0;              /* a leading zero */
++            number = number * 10 + (unsigned int)(*text++ - '0');
++            if (++digits > 3 || number > 255) return 0;
++        }
++        if (!digits) return 0;
++        address = address << 8 | number;
++        if (part < 3 && *text++ != '.') return 0;
++    }
++    if (*text && *text != stop) return 0;
++    *value = address;
++    if (end) *end = text;
++    return 1;
++}
++
++/* A netmask's prefix length (0-32), or -1 when its ones are not contiguous. */
++static inline int pw_netctl_prefix_len( unsigned int netmask )
++{
++    int len = 0;
++
++    while (len < 32 && (netmask & (0x80000000u >> len))) len++;
++    if (len < 32 && (netmask << len)) return -1;
++    return len;
++}
++
++static inline unsigned int pw_netctl_mask( unsigned int prefix_len )
++{
++    return prefix_len ? 0xffffffffu << (32 - prefix_len) : 0;
++}
++
++/* An address a host may have or reach as a unicast peer: not 0.0.0.0/8, not
++ * the loopback's 127.0.0.0/8, not multicast or reserved (224.0.0.0/3). */
++static inline int pw_netctl_unicast( unsigned int address )
++{
++    unsigned int first = address >> 24;
++
++    return first != 0 && first != 127 && first < 224;
++}
++
++/* Whether the console's network can stand for an adapter: PW_NETCTL_OK or
++ * the first field that cannot. */
++static inline int pw_netctl_check( const struct pw_netctl *net )
++{
++    int prefix, i;
++    unsigned int host;
++
++    if (!net) return PW_NETCTL_E_ARGS;
++    if (!pw_netctl_unicast( net->ip )) return PW_NETCTL_E_IP;
++    prefix = pw_netctl_prefix_len( net->netmask );
++    if (prefix < 1) return PW_NETCTL_E_NETMASK;
++    if (prefix <= 30)
++    {
++        /* the subnet's own address and its broadcast are no host's */
++        host = net->ip & ~net->netmask;
++        if (!host || host == ~net->netmask) return PW_NETCTL_E_IP;
++    }
++    if (net->gateway && (!pw_netctl_unicast( net->gateway ) || net->gateway == net->ip)) return PW_NETCTL_E_GATEWAY;
++    if (!(net->mac[0] | net->mac[1] | net->mac[2] | net->mac[3] | net->mac[4] | net->mac[5]) ||
++        (net->mac[0] & 1))
++        return PW_NETCTL_E_MAC;                         /* none, or a group address */
++    if (net->mtu && (net->mtu < PW_NETCTL_MTU_MIN || net->mtu > PW_NETCTL_MTU_MAX)) return PW_NETCTL_E_MTU;
++    for (i = 0; i < 2; i++)
++        if (net->dns[i] && !pw_netctl_unicast( net->dns[i] )) return PW_NETCTL_E_DNS;
++    if (net->config > PW_NETCTL_CONFIG_PPPOE) return PW_NETCTL_E_CONFIG;
++    return PW_NETCTL_OK;
++}
++
++/* Appends text to out; 0 when out (size bytes) has no room for it and its NUL. */
++static inline int pw_netctl_put( char *out, unsigned int size, unsigned int *len, const char *text )
++{
++    while (*text)
++    {
++        if (*len + 1 >= size) return 0;
++        out[(*len)++] = *text++;
++    }
++    out[*len] = 0;
++    return 1;
++}
++
++static inline int pw_netctl_put_uint( char *out, unsigned int size, unsigned int *len, unsigned int value )
++{
++    char digits[11];
++    int i = 10;
++
++    digits[10] = 0;
++    do digits[--i] = (char)('0' + value % 10); while ((value /= 10));
++    return pw_netctl_put( out, size, len, digits + i );
++}
++
++/* An address, or "-" for 0 when none is allowed. */
++static inline int pw_netctl_put_ipv4( char *out, unsigned int size, unsigned int *len, unsigned int address,
++                                      int none_allowed )
++{
++    int shift;
++
++    if (!address && none_allowed) return pw_netctl_put( out, size, len, "-" );
++    for (shift = 24; shift >= 0; shift -= 8)
++    {
++        if (!pw_netctl_put_uint( out, size, len, (address >> shift) & 0xff )) return 0;
++        if (shift && !pw_netctl_put( out, size, len, "." )) return 0;
++    }
++    return 1;
++}
++
++/* A configuration's word in the value: "-", "dhcp", "static" or "pppoe". */
++static inline const char *pw_netctl_config_name( unsigned int config )
++{
++    switch (config)
++    {
++    case PW_NETCTL_CONFIG_DHCP: return "dhcp";
++    case PW_NETCTL_CONFIG_STATIC: return "static";
++    case PW_NETCTL_CONFIG_PPPOE: return "pppoe";
++    default: return "-";
++    }
++}
++
++/* WINE_PS5_NETCTL's value for net into out: PW_NETCTL_OK, a pw_netctl_check()
++ * error, or PW_NETCTL_E_SPACE (out is then empty). */
++static inline int pw_netctl_format( const struct pw_netctl *net, char *out, unsigned int size )
++{
++    static const char hex[] = "0123456789abcdef";
++    char mac[13];
++    unsigned int len = 0;
++    int status, i;
++
++    if (!out || !size) return PW_NETCTL_E_ARGS;
++    out[0] = 0;
++    if ((status = pw_netctl_check( net ))) return status;
++    for (i = 0; i < 6; i++)
++    {
++        mac[2 * i] = hex[net->mac[i] >> 4];
++        mac[2 * i + 1] = hex[net->mac[i] & 15];
++    }
++    mac[12] = 0;
++    if (pw_netctl_put( out, size, &len, "1," ) &&
++        pw_netctl_put_ipv4( out, size, &len, net->ip, 0 ) && pw_netctl_put( out, size, &len, "," ) &&
++        pw_netctl_put_ipv4( out, size, &len, net->netmask, 0 ) && pw_netctl_put( out, size, &len, "," ) &&
++        pw_netctl_put_ipv4( out, size, &len, net->gateway, 1 ) && pw_netctl_put( out, size, &len, "," ) &&
++        pw_netctl_put( out, size, &len, mac ) && pw_netctl_put( out, size, &len, "," ) &&
++        (net->mtu ? pw_netctl_put_uint( out, size, &len, net->mtu ) : pw_netctl_put( out, size, &len, "-" )) &&
++        pw_netctl_put( out, size, &len, "," ) &&
++        pw_netctl_put_ipv4( out, size, &len, net->dns[0], 1 ) && pw_netctl_put( out, size, &len, "," ) &&
++        pw_netctl_put_ipv4( out, size, &len, net->dns[1], 1 ) && pw_netctl_put( out, size, &len, "," ) &&
++        pw_netctl_put( out, size, &len, pw_netctl_config_name( net->config ) ))
++        return PW_NETCTL_OK;
++    out[0] = 0;
++    return PW_NETCTL_E_SPACE;
++}
++
++/* One field of the value: its start, length, and the text after its comma. */
++static inline const char *pw_netctl_field( const char *text, unsigned int *len )
++{
++    *len = 0;
++    while (text[*len] && text[*len] != ',') (*len)++;
++    return text;
++}
++
++static inline int pw_netctl_is( const char *field, unsigned int len, const char *word )
++{
++    unsigned int i;
++
++    for (i = 0; i < len; i++) if (!word[i] || word[i] != field[i]) return 0;
++    return !word[len];
++}
++
++/* An address field, or 0 for "-" when none is allowed. */
++static inline int pw_netctl_field_ipv4( const char *field, unsigned int len, int none_allowed, unsigned int *value )
++{
++    const char *end;
++
++    if (none_allowed && pw_netctl_is( field, len, "-" ))
++    {
++        *value = 0;
++        return 1;
++    }
++    return pw_netctl_ipv4( field, ',', value, &end ) && end == field + len;
++}
++
++/* WINE_PS5_NETCTL's value into *net: PW_NETCTL_OK, or the first field that
++ * is not as pw_netctl_format() writes it (*net is then all zero). */
++static inline int pw_netctl_parse( const char *value, struct pw_netctl *net )
++{
++    const char *field;
++    unsigned int len, i, mtu, number;
++    int status = PW_NETCTL_OK;
++    char c;
++
++    if (!net) return PW_NETCTL_E_ARGS;
++    for (i = 0; i < sizeof(*net); i++) ((unsigned char *)net)[i] = 0;
++    if (!value) return PW_NETCTL_E_ARGS;
++
++    for (i = 0; i < 9 && !status; i++)
++    {
++        field = pw_netctl_field( value, &len );
++        switch (i)
++        {
++        case 0:
++            if (!pw_netctl_is( field, len, "1" )) status = PW_NETCTL_E_VERSION;
++            break;
++        case 1:
++            if (!pw_netctl_field_ipv4( field, len, 0, &net->ip )) status = PW_NETCTL_E_IP;
++            break;
++        case 2:
++            if (!pw_netctl_field_ipv4( field, len, 0, &net->netmask )) status = PW_NETCTL_E_NETMASK;
++            break;
++        case 3:
++            if (!pw_netctl_field_ipv4( field, len, 1, &net->gateway )) status = PW_NETCTL_E_GATEWAY;
++            break;
++        case 4:
++            if (len != 12) status = PW_NETCTL_E_MAC;
++            for (number = 0; number < 12 && !status; number++)
++            {
++                c = field[number];
++                if (c >= '0' && c <= '9') c -= '0';
++                else if (c >= 'a' && c <= 'f') c -= 'a' - 10;
++                else status = PW_NETCTL_E_MAC;
++                if (!status) net->mac[number / 2] = (unsigned char)(net->mac[number / 2] << 4 | c);
++            }
++            break;
++        case 5:
++            mtu = 0;
++            if (pw_netctl_is( field, len, "-" )) break;
++            if (!len || len > 5 || field[0] == '0') status = PW_NETCTL_E_MTU;
++            for (number = 0; number < len && !status; number++)
++            {
++                if (field[number] < '0' || field[number] > '9') status = PW_NETCTL_E_MTU;
++                else mtu = mtu * 10 + (unsigned int)(field[number] - '0');
++            }
++            net->mtu = mtu;
++            if (!status && !mtu) status = PW_NETCTL_E_MTU;
++            break;
++        case 6:
++        case 7:
++            if (!pw_netctl_field_ipv4( field, len, 1, &net->dns[i - 6] )) status = PW_NETCTL_E_DNS;
++            break;
++        case 8:
++            for (number = 0; number < 4; number++)
++                if (pw_netctl_is( field, len, pw_netctl_config_name( number ) )) break;
++            if (number == 4) status = PW_NETCTL_E_CONFIG;
++            else net->config = (unsigned char)number;
++            break;
++        }
++        if (status) break;
++        value = field + len;
++        if (i < 8)
++        {
++            if (*value != ',') status = PW_NETCTL_E_FORMAT;
++            else value++;
++        }
++        else if (*value) status = PW_NETCTL_E_FORMAT;
++    }
++    if (!status) status = pw_netctl_check( net );
++    if (status) for (i = 0; i < sizeof(*net); i++) ((unsigned char *)net)[i] = 0;
++    return status;
++}
++
++/* sceNetCtlGetInfo's codes, as the public PS4/PS5 reimplementations
++ * (OpenOrbis, shadPS4) and the peers that read them on the PS5 (7tg/sahin's
++ * native/pw_net_ps5.c, Playden) agree on. 2, 14, 15 and 16 were read on a
++ * PS5 by 7tg/sahin; the others are optional here, and a value that does not
++ * pass pw_netctl_check() is left out rather than trusted. */
++enum
++{
++    PW_NETCTL_INFO_ETHER_ADDR = 2,
++    PW_NETCTL_INFO_MTU = 3,
++    PW_NETCTL_INFO_IP_CONFIG = 11,
++    PW_NETCTL_INFO_IP_ADDRESS = 14,
++    PW_NETCTL_INFO_NETMASK = 15,
++    PW_NETCTL_INFO_DEFAULT_ROUTE = 16,
++    PW_NETCTL_INFO_PRIMARY_DNS = 17,
++    PW_NETCTL_INFO_SECONDARY_DNS = 18,
++    PW_NETCTL_INFO_BYTES = 512,         /* the info union is 256 bytes; room to spare */
++};
++
++/* Bits of *fields in pw_netctl_read(): which reads the console answered and
++ * were taken (only these go to the log, never the values). */
++enum
++{
++    PW_NETCTL_FIELD_MAC = 1 << 0,
++    PW_NETCTL_FIELD_IP = 1 << 1,
++    PW_NETCTL_FIELD_NETMASK = 1 << 2,
++    PW_NETCTL_FIELD_GATEWAY = 1 << 3,
++    PW_NETCTL_FIELD_MTU = 1 << 4,
++    PW_NETCTL_FIELD_DNS1 = 1 << 5,
++    PW_NETCTL_FIELD_DNS2 = 1 << 6,
++    PW_NETCTL_FIELD_CONFIG = 1 << 7,
++};
++
++/* get(ctx, code, info): sceNetCtlGetInfo into info (PW_NETCTL_INFO_BYTES,
++ * zeroed by the caller), negative on failure. */
++typedef int (*pw_netctl_get_info)( void *ctx, int code, void *info );
++
++union pw_netctl_info
++{
++    unsigned char bytes[PW_NETCTL_INFO_BYTES];
++    char text[PW_NETCTL_INFO_BYTES];
++    unsigned int number;
++    unsigned long long align;
++};
++
++static inline int pw_netctl_info_read( pw_netctl_get_info get, void *ctx, int code, union pw_netctl_info *info )
++{
++    unsigned int i;
++
++    for (i = 0; i < sizeof(info->bytes); i++) info->bytes[i] = 0;
++    return get( ctx, code, info ) >= 0;
++}
++
++/* A string address of the info union (16 bytes, NUL-terminated): 1 with its
++ * value, 1 with 0 for an empty one, 0 for anything else. */
++static inline int pw_netctl_info_ipv4( const union pw_netctl_info *info, unsigned int *value )
++{
++    unsigned int i;
++
++    for (i = 0; i < 16 && info->text[i]; i++) {}
++    if (i == 16) return 0;
++    if (!i)
++    {
++        *value = 0;
++        return 1;
++    }
++    return pw_netctl_ipv4( info->text, 0, value, 0 );
++}
++
++/* The console's network through get into *net: PW_NETCTL_OK, or why it
++ * cannot stand for an adapter (no Ethernet address, no IP address or
++ * netmask, or one that pw_netctl_check() refuses). The gateway, MTU, DNS
++ * servers and configuration are optional: one the console does not give, or
++ * gives as something that is not one, is left out. */
++static inline int pw_netctl_read( pw_netctl_get_info get, void *ctx, struct pw_netctl *net, unsigned int *fields )
++{
++    union pw_netctl_info info;
++    struct pw_netctl probe;
++    unsigned int value, i, taken = 0;
++    int status;
++
++    if (fields) *fields = 0;
++    if (!get || !net) return PW_NETCTL_E_ARGS;
++    for (i = 0; i < sizeof(*net); i++) ((unsigned char *)net)[i] = 0;
++
++    if (!pw_netctl_info_read( get, ctx, PW_NETCTL_INFO_ETHER_ADDR, &info )) return PW_NETCTL_E_MAC;
++    for (i = 0; i < 6; i++) net->mac[i] = info.bytes[i];
++    taken |= PW_NETCTL_FIELD_MAC;
++    if (!pw_netctl_info_read( get, ctx, PW_NETCTL_INFO_IP_ADDRESS, &info ) ||
++        !pw_netctl_info_ipv4( &info, &net->ip ) || !net->ip)
++        status = PW_NETCTL_E_IP;
++    else
++    {
++        taken |= PW_NETCTL_FIELD_IP;
++        if (!pw_netctl_info_read( get, ctx, PW_NETCTL_INFO_NETMASK, &info ) ||
++            !pw_netctl_info_ipv4( &info, &net->netmask ) || !net->netmask)
++            status = PW_NETCTL_E_NETMASK;
++        else
++        {
++            taken |= PW_NETCTL_FIELD_NETMASK;
++            status = pw_netctl_check( net );
++        }
++    }
++    if (fields) *fields = taken;
++    if (status)
++    {
++        for (i = 0; i < sizeof(*net); i++) ((unsigned char *)net)[i] = 0;
++        return status;
++    }
++
++    /* the optional fields, each kept only when the whole still checks */
++    probe = *net;
++    if (pw_netctl_info_read( get, ctx, PW_NETCTL_INFO_DEFAULT_ROUTE, &info ) && pw_netctl_info_ipv4( &info, &value ) &&
++        value && (probe.gateway = value, !pw_netctl_check( &probe )))
++        taken |= PW_NETCTL_FIELD_GATEWAY;
++    else probe.gateway = 0;
++    if (pw_netctl_info_read( get, ctx, PW_NETCTL_INFO_MTU, &info ) &&
++        (probe.mtu = info.number, !pw_netctl_check( &probe )) && probe.mtu)
++        taken |= PW_NETCTL_FIELD_MTU;
++    else probe.mtu = 0;
++    if (pw_netctl_info_read( get, ctx, PW_NETCTL_INFO_PRIMARY_DNS, &info ) && pw_netctl_info_ipv4( &info, &value ) &&
++        value && (probe.dns[0] = value, !pw_netctl_check( &probe )))
++        taken |= PW_NETCTL_FIELD_DNS1;
++    else probe.dns[0] = 0;
++    if (pw_netctl_info_read( get, ctx, PW_NETCTL_INFO_SECONDARY_DNS, &info ) && pw_netctl_info_ipv4( &info, &value ) &&
++        value && value != probe.dns[0] && (probe.dns[1] = value, !pw_netctl_check( &probe )))
++        taken |= PW_NETCTL_FIELD_DNS2;
++    else probe.dns[1] = 0;
++    if (!probe.dns[0] && probe.dns[1])
++    {
++        probe.dns[0] = probe.dns[1];    /* the second alone is the first */
++        probe.dns[1] = 0;
++    }
++    /* 0 DHCP, 1 static, 2 PPPoE */
++    if (pw_netctl_info_read( get, ctx, PW_NETCTL_INFO_IP_CONFIG, &info ) && info.number <= 2)
++    {
++        probe.config = (unsigned char)(info.number + 1);
++        taken |= PW_NETCTL_FIELD_CONFIG;
++    }
++    *net = probe;
++    if (fields) *fields = taken;
++    return PW_NETCTL_OK;
++}
++
++/* The IPv4 forward table nsiproxy.sys would list for a Unix host with the
++ * loopback and this adapter: 127.0.0.0/8 and 127.0.0.1/32 on the loopback
++ * (metric ~0, as nsiproxy.sys adds them), the adapter's subnet on-link
++ * (none for a /32, as a PPPoE link has) and the default route through the
++ * gateway. The number of routes into out (at most PW_NETCTL_ROUTES). */
++static inline unsigned int pw_netctl_routes( const struct pw_netctl *net, struct pw_netctl_route *out )
++{
++    unsigned int count = 0;
++    int prefix;
++
++    if (!net || !out) return 0;
++    out[count].prefix = 0x7f000000u; out[count].prefix_len = 8; out[count].next_hop = 0;
++    out[count].metric = ~0u; out[count].iface = 0; out[count].gateway = 0; out[count].loopback = 1; count++;
++    out[count] = out[count - 1];
++    out[count].prefix = 0x7f000001u; out[count].prefix_len = 32; count++;
++    if (pw_netctl_check( net )) return count;
++    prefix = pw_netctl_prefix_len( net->netmask );
++    if (prefix < 32)
++    {
++        out[count].prefix = net->ip & net->netmask; out[count].prefix_len = (unsigned int)prefix;
++        out[count].next_hop = 0; out[count].metric = 0; out[count].iface = 1; out[count].gateway = 0;
++        out[count].loopback = 0; count++;
++    }
++    if (net->gateway)
++    {
++        out[count].prefix = 0; out[count].prefix_len = 0; out[count].next_hop = net->gateway;
++        out[count].metric = 0; out[count].iface = 1; out[count].gateway = 1; out[count].loopback = 0; count++;
++    }
++    return count;
++}
++
++/* The row of routes whose key this is, or -1. */
++static inline int pw_netctl_route_find( const struct pw_netctl_route *routes, unsigned int count, unsigned int prefix,
++                                        unsigned int prefix_len, unsigned int iface, unsigned int next_hop )
++{
++    unsigned int i;
++
++    for (i = 0; i < count; i++)
++        if (routes[i].prefix == prefix && routes[i].prefix_len == prefix_len && routes[i].iface == iface &&
++            routes[i].next_hop == next_hop)
++            return (int)i;
++    return -1;
++}
++
++/* The DNS servers, first ones first, without the ones not given: their
++ * number (0-2) into out. */
++static inline unsigned int pw_netctl_dns( const struct pw_netctl *net, unsigned int out[2] )
++{
++    unsigned int count = 0, i;
++
++    if (!net) return 0;
++    for (i = 0; i < 2; i++)
++        if (net->dns[i] && (!count || out[0] != net->dns[i])) out[count++] = net->dns[i];
++    return count;
++}
++
++/* A slot of the table of pending change notifications (Wine patch 1143):
++ * the first free one of PW_NETCTL_PENDING, or -1 when all are taken (the
++ * request then fails as it did in .22). */
++static inline int pw_netctl_pending_slot( void *const *pending, unsigned int count )
++{
++    unsigned int i;
++
++    for (i = 0; i < count && i < PW_NETCTL_PENDING; i++) if (!pending[i]) return (int)i;
++    return -1;
++}
++
++/* The slot for item: the one it already has when it is asked again while
++ * still pending (a program repeating its request with the same OVERLAPPED
++ * must not use up the table), else pw_netctl_pending_slot(). */
++static inline int pw_netctl_pending_take( void *const *pending, unsigned int count, const void *item )
++{
++    unsigned int i;
++
++    for (i = 0; item && i < count && i < PW_NETCTL_PENDING; i++) if (pending[i] == item) return (int)i;
++    return pw_netctl_pending_slot( pending, count );
++}
++
++#endif
+-- 
+2.55.0
+

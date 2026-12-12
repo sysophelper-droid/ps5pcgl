@@ -1,0 +1,694 @@
+From 5a1bce5a9dba95cf960c273cb7b8ef160a6d5101 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Wed, 18 Nov 2026 02:30:10 +0100
+Subject: [PATCH] ps5steam: native WoW64 in helper processes through the child
+ loader's syscall instruction, Wine 1233 (C39)
+
+Console, 2026-11-18, runtime 0.2.0-ps5steam.31, Antstream Arcade with
+PW_CHILDREN=1: the 32-bit CEF 75 renderer, a helper process, logged
+"native WoW64 caps 0: libkernel syscall 0, sysarch 0, cs 0x43, ds 0x3b,
+xstate features 0x7, signal xstate size 320", wow64native refused to
+start (c00000bb) and the renderer ran on wowprospero, while the title's
+own 32-bit code ran natively ("wow64native initialized: cs32=0033").
+Wine patch 0883 finds the syscall instruction for the kernel's own
+sigaction in the title's libkernel (handle 0x2001, libkernel.sprx,
+getppid + 10); a helper runs in elfldr's carrier, whose libkernel is
+libkernel_sys.sprx at handle 0x1 and whose module list names one module,
+so the search found nothing. cs, ds and the xstate layout were already
+the title's. PS5_MihawkOS (ee6f530, docs/IA32_DESIGN.md M0) measured in
+payload processes: CS32 0x33 runs 32-bit code, no user LDT (EINVAL), the
+kernel's sigaction through the payload SDK's raw syscall() works.
+
+- native/child/pw_child.c: a "syscall; jb; ret" instruction in the
+  loader's own text (a payload may make system calls from its code, as
+  the payload SDK's syscall()), handed to ntdll through
+  __wine_ps5_set_helper_syscall before Wine's thread starts; the line
+  "native WoW64: this loader's syscall instruction given to ntdll" (or
+  "not taken (ntdll from before Wine 1233)").
+- wine/patches/1233 (signal_x86_64.c): only a helper (WINE_PS5_SERVER_FD)
+  takes it, only when 0883's search found nothing and only after 0883's
+  proof (getpid and getppid through it give the two ids, a raw SIGSEGV
+  query answers); the frame check and readiness follow as in the title.
+  PW_CHILD_NATIVE_WOW64=0 keeps a helper on the translator. One line per
+  helper: "wine-ps5: helper native caps: syscall gadget <a> from
+  <libkernel (as the title)|the child loader|nowhere (<why>)>, sysarch
+  <found|missing>, ldt <ok|refused errno <e>|not asked>, frame
+  <ok|unverified|not tried>, caps <c>"; the .31 lines stay.
+- wine/ps5/children/pw_children_kernel.h: the choice, the proof, the line
+  (pure; tests/test_pw_children_kernel.c with a fake kernel); staged into
+  dlls/ntdll/unix/ and the configure stamp; ntdll exports
+  __wine_ps5_set_helper_syscall.
+
+The translator's "syscall 0x43 came back replaced" lines in helpers are
+NtContinue (0x43) and NtRaiseException (0xd5) of the 32-bit table: both
+replace the context by design; for a new thread NtContinue loads the
+thread's start context (Eax = the start routine, Eip = RtlUserThreadStart),
+hence the pointer-like "status". No change there.
+
+The title and a process without a role run 0883's search alone.
+---
+ Makefile                                      |   4 +-
+ native/child/pw_child.c                       |  31 ++++
+ tests/test_build_wine_ps5.py                  |   4 +-
+ tests/test_pw_children_kernel.c               | 160 +++++++++++++++++
+ tools/build_host_wine.sh                      |   3 +-
+ tools/build_wine_ps5.sh                       |   8 +-
+ ...syscall-instruction-for-native-wow64.patch | 129 ++++++++++++++
+ wine/ps5/children/pw_children_kernel.h        | 168 ++++++++++++++++++
+ 8 files changed, 503 insertions(+), 4 deletions(-)
+ create mode 100644 tests/test_pw_children_kernel.c
+ create mode 100644 wine/patches/1233-ntdll-ps5-a-helper-process-takes-the-child-loader-s-syscall-instruction-for-native-wow64.patch
+ create mode 100644 wine/ps5/children/pw_children_kernel.h
+
+diff --git a/Makefile b/Makefile
+index 3b9c266..2f66b29 100644
+--- a/Makefile
++++ b/Makefile
+@@ -99,6 +99,8 @@ $(eval $(call test_rule,test_pw_children,tests/test_pw_children.c native/pw_chil
+ $(eval $(call test_rule,test_pw_children_allow,tests/test_pw_children_allow.c,))
+ $(eval $(call test_rule,test_pw_children_wire,tests/test_pw_children_wire.c,))
+ $(eval $(call test_rule,test_pw_children_budget,tests/test_pw_children_budget.c,))
++# PS5 PC Game Launcher (children, Wine patch 1233, runtime .32): a helper's syscall instruction for native WoW64.
++$(eval $(call test_rule,test_pw_children_kernel,tests/test_pw_children_kernel.c,))
+ # PS5 PC Game Launcher (children, runtime .29): the direct-memory reserve and a program's cap.
+ $(eval $(call test_rule,test_pw_children_dmem,tests/test_pw_children_dmem.c,))
+ $(eval $(call test_rule,test_pw_children_log,tests/test_pw_children_log.c,))
+@@ -204,7 +206,7 @@ $(eval $(call test_rule,test_pw_screen_layout,tests/test_pw_screen_layout.c,-lm)
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw_netctl_ps5 test_pw_nettables test_pw_desktop_send test_pw_screen_layout test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+-	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_dmem test_pw_children_log test_pw_log_redact test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
++	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_kernel test_pw_children_dmem test_pw_children_log test_pw_log_redact test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+diff --git a/native/child/pw_child.c b/native/child/pw_child.c
+index 3a1101e..fdf968f 100644
+--- a/native/child/pw_child.c
++++ b/native/child/pw_child.c
+@@ -64,6 +64,14 @@
+  * the end "memory budget" lines, which also give the pool past the slice,
+  * Wine's flexible fallback (wine/ps5/pw_wine_dmem.h) and the heap's split.
+  *
++ * Runtime .32 (.31's lines: "native WoW64 caps 0: libkernel syscall 0", the
++ * 32-bit renderer on wowprospero): a syscall instruction in this loader's own
++ * text (a payload may make system calls from its code, as the payload SDK's
++ * syscall()) goes to ntdll through __wine_ps5_set_helper_syscall before
++ * Wine's thread starts, for the kernel's own sigaction that native WoW64
++ * needs (Wine patch 1233, wine/ps5/children/pw_children_kernel.h); one line
++ * says whether ntdll took it.
++ *
+  * Its own lines name the program by its hash only. Built with the payload SDK
+  * as an ELF of its own (tools/build_native.sh: pw_child.elf beside the
+  * title's eboot.bin), never into the title. From PC5's loader
+@@ -161,6 +169,24 @@ static int send_resolve(const struct pw_children_frame *frame, const void *paylo
+ 
+ /* runtime .30: ntdll's counters of Wine's flexible fallback (__wine_ps5_fallback_stats, Wine side of fork 0100) */
+ static unsigned int (*fallback_stats)(uint64_t *out, unsigned int count);
++
++/* runtime .32 (Wine 1233): a syscall instruction in this loader's text for ntdll's native WoW64, entered as libkernel's
++ * stubs at their instruction (0883's pw_native_syscall_at): %rax the call, %rdi, %rsi, %rdx its arguments; -1 when the
++ * kernel sets the carry flag (errno is not set; ntdll only compares with -1). ntdll proves it before use. */
++extern char pw_child_syscall[];
++__asm__(".text\n"
++        ".p2align 4\n"
++        ".globl pw_child_syscall\n"
++        ".hidden pw_child_syscall\n"
++        ".type pw_child_syscall,@function\n"
++        "pw_child_syscall:\n\t"
++        "syscall\n\t"
++        "jb 1f\n\t"
++        "ret\n"
++        "1:\n\t"
++        "movq $-1,%rax\n\t"
++        "ret\n"
++        ".size pw_child_syscall,.-pw_child_syscall\n");
+ static int end_said;
+ 
+ /* runtime .29: the program's memory, numbers only (flexible -1: not readable); .30: its limit, the pool past the
+@@ -665,6 +691,8 @@ int main(void)
+                 start.descriptor, "__wine_ps5_set_thread_registry");
+         void (*set_spawn)(pw_children_spawn_fn) =
+             (void (*)(pw_children_spawn_fn))(uintptr_t)pw_prx_lookup(start.descriptor, "__wine_ps5_set_spawn");
++        void (*set_syscall)(uintptr_t) =
++            (void (*)(uintptr_t))(uintptr_t)pw_prx_lookup(start.descriptor, "__wine_ps5_set_helper_syscall");   /* .32 */
+         fallback_stats = (unsigned int (*)(uint64_t *, unsigned int))(uintptr_t)pw_prx_lookup(
+             start.descriptor, "__wine_ps5_fallback_stats");   /* runtime .30 */
+         AT(8, "hook lookups done");
+@@ -672,6 +700,9 @@ int main(void)
+         if (set_registry) set_registry(thread_register, thread_unregister);
+         if (set_spawn) set_spawn(spawn);
+         say("hooks output=%d threads=%d spawn=%d", set_sink != NULL, set_registry != NULL, set_spawn != NULL);
++        if (set_syscall) set_syscall((uintptr_t)pw_child_syscall);
++        say("native WoW64: this loader's syscall instruction %s", set_syscall ? "given to ntdll"
++                                                                              : "not taken (ntdll from before Wine 1233)");
+         if (!set_registry || !set_spawn) failed(PW_CHILDREN_STEP_NTDLL, -1);   /* an ntdll from before 1160/1161 */
+     }
+     AT(9, "hooks set, Wine's environment next");
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index 6ceac78..d281b85 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -167,7 +167,8 @@ def check_vk_runtime_staging() -> None:
+                                      ('children', 'win32u', 'pw_children_rules.h'),
+                                      ('children', '../server', 'pw_children_rules.h'),
+                                      ('children', 'ntdll/unix', 'pw_children_allow.h'),
+-                                     ('children', '../server', 'pw_children_budget.h')]:
++                                     ('children', '../server', 'pw_children_budget.h'),
++                                     ('children', 'ntdll/unix', 'pw_children_kernel.h')]:
+             if f'wine/ps5/{family}/' not in block:
+                 continue
+             original = base / f'wine/ps5/{family}/{name}'
+@@ -219,6 +220,7 @@ def check_vk_runtime_staging() -> None:
+     assert '"$root/wine/ps5/children/pw_children_rules.h"' in stamp
+     assert '"$root/wine/ps5/children/pw_children_allow.h"' in stamp
+     assert '"$root/wine/ps5/children/pw_children_budget.h"' in stamp
++    assert '"$root/wine/ps5/children/pw_children_kernel.h"' in stamp
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_pw_children_kernel.c b/tests/test_pw_children_kernel.c
+new file mode 100644
+index 0000000..ab65b0e
+--- /dev/null
++++ b/tests/test_pw_children_kernel.c
+@@ -0,0 +1,160 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (children, C39, Wine patch 1233, runtime .32): a
++ * helper process's syscall instruction for native WoW64
++ * (wine/ps5/children/pw_children_kernel.h) - 0883's own find wins, only a
++ * helper takes the loader's, the switch, the proof (the two ids, the raw
++ * sigaction query) and the line. A fake kernel answers the calls. */
++#include "../wine/ps5/children/pw_children_kernel.h"
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++
++enum { PID = 204, PPID = 77, GOOD = 0x200004010, BAD = 0x200004020 };
++
++static int sigaction_answer;   /* what the fake kernel's sigaction returns */
++static int swap_ids;           /* the fake instruction answers getpid with getppid's id */
++static unsigned calls;
++
++static long fake_call( uintptr_t entry, long number, long a1, long a2, long a3 )
++{
++    calls++;
++    (void)a1; (void)a2;
++    if (entry != GOOD) return -1;
++    switch (number)
++    {
++    case PW_CHILDREN_KERNEL_SYS_GETPID: return swap_ids ? PPID : PID;
++    case PW_CHILDREN_KERNEL_SYS_GETPPID: return swap_ids ? PID : PPID;
++    case PW_CHILDREN_KERNEL_SYS_SIGACTION:
++        assert(a1 == PW_CHILDREN_KERNEL_SIGSEGV && a3);
++        ((PwChildrenKernelAction *)(uintptr_t)a3)->handler = 0x800001230;
++        return sigaction_answer;
++    default: return -1;
++    }
++}
++
++static unsigned choose( int helper, const char *value, uintptr_t found, uintptr_t gadget, uintptr_t sysarch,
++                        uintptr_t *entry, unsigned *why )
++{
++    return pw_children_kernel_choose( helper, value, found, gadget, sysarch, fake_call, PID, PPID, entry, why );
++}
++
++static void test_choose(void)
++{
++    uintptr_t entry = 1;
++    unsigned why = 99;
++
++    /* 0883 found libkernel's: it wins for everyone, the loader's is never called */
++    calls = 0;
++    assert(choose( 1, NULL, 0x8000006ca, GOOD, 0x800000de0, &entry, &why ) == PW_CHILDREN_KERNEL_LIBKERNEL);
++    assert(entry == 0x8000006ca && why == PW_CHILDREN_KERNEL_WHY_NONE && !calls);
++    assert(choose( 0, "0", 0x8000006ca, 0, 0, &entry, &why ) == PW_CHILDREN_KERNEL_LIBKERNEL && entry == 0x8000006ca);
++    /* the title or no role: nothing more, whatever the loader set */
++    assert(choose( 0, NULL, 0, GOOD, 0x800000de0, &entry, &why ) == PW_CHILDREN_KERNEL_NOWHERE);
++    assert(!entry && why == PW_CHILDREN_KERNEL_WHY_NOT_HELPER && !calls);
++    /* a helper: the switch */
++    assert(choose( 1, "0", 0, GOOD, 0x1000, &entry, &why ) == PW_CHILDREN_KERNEL_NOWHERE);
++    assert(!entry && why == PW_CHILDREN_KERNEL_WHY_OFF && !calls);
++    /* the switch is off only as exactly "0" */
++    sigaction_answer = 0;
++    swap_ids = 0;
++    assert(choose( 1, "00", 0, GOOD, 0x1000, &entry, &why ) == PW_CHILDREN_KERNEL_LOADER && entry == GOOD);
++    assert(choose( 1, "1", 0, GOOD, 0x1000, &entry, &why ) == PW_CHILDREN_KERNEL_LOADER);
++    assert(choose( 1, "", 0, GOOD, 0x1000, &entry, &why ) == PW_CHILDREN_KERNEL_LOADER);
++    /* no gadget (an older pw_child.elf), no sysarch */
++    calls = 0;
++    assert(choose( 1, NULL, 0, 0, 0x1000, &entry, &why ) == PW_CHILDREN_KERNEL_NOWHERE);
++    assert(!entry && why == PW_CHILDREN_KERNEL_WHY_NO_GADGET && !calls);
++    assert(choose( 1, NULL, 0, GOOD, 0, &entry, &why ) == PW_CHILDREN_KERNEL_NOWHERE);
++    assert(!entry && why == PW_CHILDREN_KERNEL_WHY_NO_SYSARCH && !calls);
++    /* the proof: the ids, the query */
++    calls = 0;
++    assert(choose( 1, NULL, 0, GOOD, 0x1000, &entry, &why ) == PW_CHILDREN_KERNEL_LOADER);
++    assert(entry == GOOD && why == PW_CHILDREN_KERNEL_WHY_NONE && calls == 3);
++    assert(choose( 1, NULL, 0, BAD, 0x1000, &entry, &why ) == PW_CHILDREN_KERNEL_NOWHERE);
++    assert(!entry && why == PW_CHILDREN_KERNEL_WHY_IDS);
++    swap_ids = 1;
++    assert(choose( 1, NULL, 0, GOOD, 0x1000, &entry, &why ) == PW_CHILDREN_KERNEL_NOWHERE);
++    assert(why == PW_CHILDREN_KERNEL_WHY_IDS);
++    swap_ids = 0;
++    sigaction_answer = -1;
++    assert(choose( 1, NULL, 0, GOOD, 0x1000, &entry, &why ) == PW_CHILDREN_KERNEL_NOWHERE);
++    assert(!entry && why == PW_CHILDREN_KERNEL_WHY_SIGACTION);
++    sigaction_answer = 22;   /* the payload SDK's raw call gives the errno itself */
++    assert(choose( 1, NULL, 0, GOOD, 0x1000, &entry, &why ) == PW_CHILDREN_KERNEL_NOWHERE);
++    sigaction_answer = 0;
++    /* ids the proof cannot use */
++    assert(pw_children_kernel_prove( fake_call, GOOD, 0, 1 ) == PW_CHILDREN_KERNEL_WHY_IDS);
++    assert(pw_children_kernel_prove( fake_call, GOOD, 5, 5 ) == PW_CHILDREN_KERNEL_WHY_IDS);
++    assert(pw_children_kernel_prove( fake_call, GOOD, 5, -1 ) == PW_CHILDREN_KERNEL_WHY_IDS);
++    assert(pw_children_kernel_prove( NULL, GOOD, PID, PPID ) == PW_CHILDREN_KERNEL_WHY_IDS);
++    assert(pw_children_kernel_prove( fake_call, 0, PID, PPID ) == PW_CHILDREN_KERNEL_WHY_IDS);
++    assert(pw_children_kernel_prove( fake_call, GOOD, PID, PPID ) == PW_CHILDREN_KERNEL_WHY_NONE);
++    /* NULL outputs */
++    assert(choose( 1, NULL, 0, GOOD, 0x1000, NULL, NULL ) == PW_CHILDREN_KERNEL_LOADER);
++}
++
++static void test_switch(void)
++{
++    assert(pw_children_kernel_switch_off( "0" ));
++    assert(!pw_children_kernel_switch_off( NULL ) && !pw_children_kernel_switch_off( "" ));
++    assert(!pw_children_kernel_switch_off( "1" ) && !pw_children_kernel_switch_off( "00" ));
++    assert(!pw_children_kernel_switch_off( " 0" ) && !pw_children_kernel_switch_off( "off" ));
++}
++
++static void test_line(void)
++{
++    char line[256], tiny[16];
++    int n;
++
++    n = pw_children_kernel_line( line, sizeof(line), PW_CHILDREN_KERNEL_LOADER, PW_CHILDREN_KERNEL_WHY_NONE, GOOD, 1,
++                                 22, 1, 7 );
++    assert(n > 0 && (size_t)n == strlen( line ));
++    assert(!strcmp( line, "wine-ps5: helper native caps: syscall gadget 0x200004010 from the child loader, sysarch "
++                          "found, ldt refused errno 22, frame ok, caps 0x7\n" ));
++    pw_children_kernel_line( line, sizeof(line), PW_CHILDREN_KERNEL_LIBKERNEL, 0, 0x8000006ca, 1, 0, 0, 0 );
++    assert(!strcmp( line, "wine-ps5: helper native caps: syscall gadget 0x8000006ca from libkernel (as the title), "
++                          "sysarch found, ldt ok, frame unverified, caps 0\n" ));
++    pw_children_kernel_line( line, sizeof(line), PW_CHILDREN_KERNEL_NOWHERE, PW_CHILDREN_KERNEL_WHY_OFF, 0, 1, -1, -1,
++                             0 );
++    assert(!strcmp( line, "wine-ps5: helper native caps: syscall gadget 0 from nowhere (PW_CHILD_NATIVE_WOW64=0), "
++                          "sysarch found, ldt not asked, frame not tried, caps 0\n" ));
++    pw_children_kernel_line( line, sizeof(line), PW_CHILDREN_KERNEL_NOWHERE, PW_CHILDREN_KERNEL_WHY_NO_GADGET, 0, 0,
++                             -1, -1, 0 );
++    assert(strstr( line, "from nowhere (the loader gave none), sysarch missing" ));
++    for (unsigned why = 0; why <= PW_CHILDREN_KERNEL_WHY_COUNT; why++)
++    {
++        assert(pw_children_kernel_why_name( why )[0]);
++        n = pw_children_kernel_line( line, sizeof(line), PW_CHILDREN_KERNEL_NOWHERE, why, 0, 1, 0, 1, 0 );
++        assert(n > 0 && n < (int)sizeof(line) && line[n - 1] == '\n');
++    }
++    assert(!strcmp( pw_children_kernel_why_name( PW_CHILDREN_KERNEL_WHY_COUNT ), "?" ));
++    /* the longest line fits ntdll's buffer */
++    n = pw_children_kernel_line( line, sizeof(line), PW_CHILDREN_KERNEL_NOWHERE, PW_CHILDREN_KERNEL_WHY_SIGACTION,
++                                 UINTPTR_MAX, 1, 2147483647, 0, 0xffffffffu );
++    assert(n > 0 && n < (int)sizeof(line));
++    /* a short buffer is cut, never overrun */
++    memset( tiny, 'x', sizeof(tiny) );
++    n = pw_children_kernel_line( tiny, sizeof(tiny), PW_CHILDREN_KERNEL_LOADER, 0, GOOD, 1, 0, 1, 7 );
++    assert(n > (int)sizeof(tiny) && tiny[sizeof(tiny) - 1] == 0);
++}
++
++static void test_layout(void)
++{
++    PwChildrenKernelLdtArgs args;
++
++    /* amd64's struct i386_ldt_args: the pointer packed after start */
++    assert(sizeof(args) == 16);
++    assert((char *)&args.descs - (char *)&args == 4 && (char *)&args.num - (char *)&args == 12);
++    /* the kernel's struct sigaction as 0883's resolver */
++    assert(sizeof(PwChildrenKernelAction) == 32 || sizeof(void *) != 8);
++}
++
++int main(void)
++{
++    test_switch();
++    test_choose();
++    test_line();
++    test_layout();
++    puts("pw_children_kernel: ok");
++    return 0;
++}
+diff --git a/tools/build_host_wine.sh b/tools/build_host_wine.sh
+index 72dc9cf..0399e19 100755
+--- a/tools/build_host_wine.sh
++++ b/tools/build_host_wine.sh
+@@ -75,7 +75,8 @@ staged="time/pw_qpc_clock.h:dlls/ntdll input/pw_key_shared.h:dlls/win32u input/p
+  threads/pw_thread_priority.h:server input/pw_mapvk.h:dlls/win32u input/pw_xinput_hid.h:dlls/xinput1_3
+  input/pw_xinput_hid.h:dlls/dinput media/pw_media_ge.h:dlls/qasf media/pw_media_ge.h:dlls/winegstreamer media/pw_media_ge.h:dlls/mfreadwrite
+  children/pw_children_rules.h:dlls/ntdll/unix children/pw_children_rules.h:dlls/win32u children/pw_children_rules.h:server
+- children/pw_children_allow.h:dlls/ntdll/unix children/pw_children_budget.h:server net/pw_nettables.h:dlls/nsi"
++ children/pw_children_allow.h:dlls/ntdll/unix children/pw_children_budget.h:server net/pw_nettables.h:dlls/nsi
++ children/pw_children_kernel.h:dlls/ntdll/unix"
+ for entry in $staged; do
+     cp "$root/wine/ps5/${entry%%:*}" "$tree/${entry#*:}/" || fail "cannot stage wine/ps5/${entry%%:*} in ${entry#*:}"
+ done
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 2e3851f..db880c8 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -436,6 +436,10 @@ cp "$root/wine/ps5/children/pw_children_allow.h" "$tree/dlls/ntdll/unix/pw_child
+     fail "cannot stage the started programs' allow-list"
+ cp "$root/wine/ps5/children/pw_children_budget.h" "$tree/server/pw_children_budget.h" ||
+     fail "cannot stage the started programs' census"
++# PS5 PC Game Launcher (children, Wine patch 1233, runtime .32): a helper process's syscall instruction for native
++# WoW64, the child loader's (ntdll's signal_x86_64.c).
++cp "$root/wine/ps5/children/pw_children_kernel.h" "$tree/dlls/ntdll/unix/pw_children_kernel.h" ||
++    fail "cannot stage the helper processes' syscall rules"
+ 
+ cflags=${CFLAGS:--g -O2}
+ 
+@@ -461,7 +465,8 @@ stamp=$(
+           "$root/wine/ps5/input/pw_mapvk.h" "$root/wine/ps5/input/pw_xinput_hid.h" \
+           "$root/wine/ps5/media/pw_media_ge.h" \
+           "$root/wine/ps5/children/pw_children_rules.h" \
+-          "$root/wine/ps5/children/pw_children_allow.h" "$root/wine/ps5/children/pw_children_budget.h"; } |
++          "$root/wine/ps5/children/pw_children_allow.h" "$root/wine/ps5/children/pw_children_budget.h" \
++          "$root/wine/ps5/children/pw_children_kernel.h"; } |
+     sha256sum | cut -c1-64)
+ build=$work/build
+ if [ ! -f "$build/Makefile" ] || [ "$(cat "$build/.prospero-stamp" 2>/dev/null)" != "$stamp" ]; then
+@@ -617,6 +622,7 @@ if [ "$prx_status" = 0 ]; then
+         __wine_ps5_set_segv_hook __wine_ps5_set_segv_unresolved_hook pw_wine_set_display_release pw_wine_release_display \
+         __wine_ps5_set_server_connected_hook \
+         __wine_ps5_set_spawn __wine_ps5_set_remote_kill __wine_ps5_set_thread_registry \
++        __wine_ps5_set_helper_syscall \
+         --optional-from "$build/dlls/ntdll/ntdll.so" --nm "$sdk/bin/prospero-nm" \
+         --optional-export __wine_prospero_native_wow64_caps
+     python3 "$root/tools/gen_prx_descriptor.py" "$prx/obj/win32u_desc.c" __wine_unix_lib_init
+diff --git a/wine/patches/1233-ntdll-ps5-a-helper-process-takes-the-child-loader-s-syscall-instruction-for-native-wow64.patch b/wine/patches/1233-ntdll-ps5-a-helper-process-takes-the-child-loader-s-syscall-instruction-for-native-wow64.patch
+new file mode 100644
+index 0000000..113ea41
+--- /dev/null
++++ b/wine/patches/1233-ntdll-ps5-a-helper-process-takes-the-child-loader-s-syscall-instruction-for-native-wow64.patch
+@@ -0,0 +1,129 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Wed, 18 Nov 2026 03:00:00 +0100
++Subject: [PATCH] ntdll: PS5: a helper process takes the child loader's syscall
++ instruction for native WoW64.
++
++Runtime 0.2.0-ps5steam.31 on the console (Antstream Arcade with helper
++processes): the 32-bit CEF renderer, a helper process started through
++elfldr, logged "native WoW64 caps 0: libkernel syscall 0, sysarch 0,
++cs 0x43, ds 0x3b, xstate features 0x7" and wow64native refused to start
++(c00000bb), so the renderer ran on wowprospero while the title's own
++32-bit code ran natively. Patch 0883 finds the syscall instruction for
++the kernel's own sigaction in the title's libkernel (the module record
++of handle 0x2001, named libkernel.sprx, getppid + 10). A helper runs in
++elfldr's carrier, whose libkernel is libkernel_sys.sprx at handle 0x1
++and whose module list names one module: that search finds nothing.
++
++A payload may make system calls from its own code (the payload SDK's
++syscall(); PS5_MihawkOS registers its helpers' signal handlers with the
++kernel's sigaction the same way). The child loader now hands ntdll a
++syscall instruction in its own text, shaped as libkernel's stubs from
++the instruction on, through __wine_ps5_set_helper_syscall. Only a
++helper process (WINE_PS5_SERVER_FD set) takes it, only when 0883's
++search found nothing and only after 0883's proof: getpid and getppid
++through it give the process's two ids and a raw SIGSEGV query answers
++(wine/ps5/children/pw_children_kernel.h). The signal frame is then
++verified as in the title, and the readiness is published as before.
++PW_CHILD_NATIVE_WOW64=0 keeps a helper on the translator.
++
++A helper logs one more line: where its syscall instruction came from
++(libkernel as the title, the child loader, or nowhere and why), whether
++sysarch was found, an LDT query's answer (information only: the 32-bit
++code selector is the GDT's 0x33), whether the frame was verified and
++the capabilities. No paths, names or arguments.
++
++The title and a process without a role run 0883's search alone,
++unchanged. Nothing changes off the console.
++---
++ dlls/ntdll/unix/signal_x86_64.c | 50 ++++++++++++++++++++++++++++++---
++ 1 file changed, 46 insertions(+), 4 deletions(-)
++
++diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
++index 2800c71..2c9fff8 100644
++--- a/dlls/ntdll/unix/signal_x86_64.c
+++++ b/dlls/ntdll/unix/signal_x86_64.c
++@@ -87,6 +87,7 @@ extern void _thread_set_tsd_base(uint64_t);
++ #ifdef __PROSPERO__
++ #include "pw_debug_regs.h"
++ #include "pw_children_rules.h"
+++#include "pw_children_kernel.h"
++ #endif
++ #include "wine/debug.h"
++ 
++@@ -131,15 +132,41 @@ unsigned int __wine_prospero_native_wow64_caps( unsigned int version )
++     return caps;
++ }
++ 
+++/* Wine patch 1233 (runtime .32): in a helper process (elfldr's carrier, libkernel_sys at handle 0x1) the search
+++ * below finds no libkernel record; the child loader gives a syscall instruction of its own text instead
+++ * (pw_children_kernel.h), taken only by a helper and only after the same proof */
+++static uintptr_t pw_helper_syscall, pw_helper_entry, pw_helper_sysarch;
+++static unsigned int pw_helper_how, pw_helper_why;
+++static int pw_helper_frame = -1;
+++
+++__attribute__((visibility("default")))
+++void __wine_ps5_set_helper_syscall( uintptr_t entry )
+++{
+++    __atomic_store_n( &pw_helper_syscall, entry, __ATOMIC_RELEASE );
+++}
+++
++ static void pw_native_resolve_kernel(void)
++ {
++     unsigned char info[0x160] = {0};
++     uint64_t size = sizeof(info);
++     struct native_libkernel_ops ops = { pw_native_syscall_at, getpid(), getppid() };
++     memcpy( info, &size, sizeof(size) );
++-    if (sceKernelGetModuleInfo( 0x2001, info )) return;
++-    native_libkernel_resolve( info, sizeof(info), (uintptr_t)getppid,
++-                              (uintptr_t)sysarch, &ops, &pw_native_kernel );
+++    if (!sceKernelGetModuleInfo( 0x2001, info ))
+++        native_libkernel_resolve( info, sizeof(info), (uintptr_t)getppid,
+++                                  (uintptr_t)sysarch, &ops, &pw_native_kernel );
+++    if (ps5_children_role() == PW_CHILDREN_CHILD)
+++    {
+++        pw_helper_sysarch = (uintptr_t)sysarch;
+++        pw_helper_how = pw_children_kernel_choose( 1, getenv( PW_CHILDREN_KERNEL_SWITCH ), pw_native_kernel.syscall,
+++                                                   __atomic_load_n( &pw_helper_syscall, __ATOMIC_ACQUIRE ),
+++                                                   pw_helper_sysarch, pw_native_syscall_at, ops.pid, ops.ppid,
+++                                                   &pw_helper_entry, &pw_helper_why );
+++        if (pw_helper_how == PW_CHILDREN_KERNEL_LOADER)
+++        {
+++            pw_native_kernel.syscall = pw_helper_entry;
+++            pw_native_kernel.sysarch = pw_helper_sysarch;
+++        }
+++    }
++ }
++ static int pw_native_sigaction( int signal, const struct sigaction *action,
++                                 struct sigaction *previous )
++@@ -4060,7 +4087,7 @@ void signal_init_process( TEB *teb )
++ 
++ #ifdef __PROSPERO__
++     pw_native_resolve_kernel();
++-    if (pw_native_kernel.syscall && !pw_native_frame_verified())
+++    if (pw_native_kernel.syscall && !(pw_helper_frame = pw_native_frame_verified()))
++         memset( &pw_native_kernel, 0, sizeof(pw_native_kernel) );
++ #endif
++     sig_act.sa_mask = server_block_set;
++@@ -4115,6 +4142,21 @@ void signal_init_process( TEB *teb )
++                  "ds %#x, xstate features %#llx, signal xstate size %u\n", pw_native_caps,
++                  pw_native_kernel.syscall != 0, pw_native_kernel.sysarch != 0, cs64_sel, ds64_sel,
++                  (unsigned long long)user_shared_data->XState.EnabledFeatures, xstate_size );
+++    /* Wine patch 1233 (runtime .32): where the helper's syscall instruction came from, and the LDT (information
+++     * only: wow64native's 32-bit code selector is the GDT's 0x33) */
+++    if (ps5_children_role() == PW_CHILDREN_CHILD)
+++    {
+++        char line[256];
+++        uint64_t descriptor = 0;
+++        PwChildrenKernelLdtArgs ldt = { 0, (uintptr_t)&descriptor, 1 };
+++        int ldt_errno;
+++
+++        errno = 0;
+++        ldt_errno = sysarch( PW_CHILDREN_KERNEL_I386_GET_LDT, &ldt ) < 0 ? (errno > 0 ? errno : 1) : 0;
+++        pw_children_kernel_line( line, sizeof(line), pw_helper_how, pw_helper_why, pw_helper_entry,
+++                                 pw_helper_sysarch != 0, ldt_errno, pw_helper_frame, pw_native_caps );
+++        fputs( line, stderr );
+++    }
++     TRACE_(seh)( "PW_NATIVE_PROVIDER caps=%u syscall=%p sysarch=%p cs=%x ss=%x features=%llx xstate=%u avx_offset=%u avx_size=%u\n",
++                  pw_native_caps, (void *)pw_native_kernel.syscall,
++                  (void *)pw_native_kernel.sysarch, cs64_sel, ds64_sel,
+diff --git a/wine/ps5/children/pw_children_kernel.h b/wine/ps5/children/pw_children_kernel.h
+new file mode 100644
+index 0000000..0a3d51a
+--- /dev/null
++++ b/wine/ps5/children/pw_children_kernel.h
+@@ -0,0 +1,168 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_CHILDREN_KERNEL_H
++#define PW_CHILDREN_KERNEL_H
++/* PS5 PC Game Launcher (children, C39, Wine patch 1233, runtime
++ * 0.2.0-ps5steam.32): native WoW64 in a helper process.
++ *
++ * The title's ntdll registers its signal handlers with the kernel's own
++ * sigaction through a syscall instruction it finds in libkernel (patch 0883:
++ * the module record of handle 0x2001, named libkernel.sprx, getppid + 10).
++ * wow64native starts only when that worked (capabilities 7). A helper process
++ * runs in elfldr's carrier: its libkernel is libkernel_sys.sprx (handle 0x1,
++ * PS5_MihawkOS docs/IA32_DESIGN.md, M0), its module list names one module, and
++ * 0883's search finds nothing: runtime .31 logged "native WoW64 caps 0:
++ * libkernel syscall 0, sysarch 0" (cs, ds and the xstate layout were the
++ * title's), and the 32-bit renderer ran on wowprospero.
++ *
++ * A payload may make system calls from its own code (the payload SDK's
++ * syscall(), MihawkOS's raw sigaction for its helpers' ntdll). The child
++ * loader (native/child/pw_child.c) hands ntdll such an instruction in its own
++ * text - "syscall; jb; ret", the shape of libkernel's stubs from the
++ * instruction on - through __wine_ps5_set_helper_syscall, and ntdll proves it
++ * as 0883 proves libkernel's: getpid and getppid through the same
++ * instruction give the process's two ids and a raw SIGSEGV query answers.
++ * ntdll's own sysarch import (libkernel_sys's, from the kernel's table) is
++ * the FS-base call. Only a helper takes it, and only when 0883's search found
++ * nothing; the title and a process without a role keep 0883 alone.
++ * PW_CHILD_NATIVE_WOW64=0 in the game's environment (passed down to the
++ * helper) keeps a helper on the translator as in .31.
++ *
++ * Plain C, no allocation: staged by tools/build_wine_ps5.sh into
++ * dlls/ntdll/unix/; tests/test_pw_children_kernel.c runs it on the host. */
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++
++#define PW_CHILDREN_KERNEL_SWITCH "PW_CHILD_NATIVE_WOW64"
++
++enum
++{
++    PW_CHILDREN_KERNEL_SYS_GETPID = 20,
++    PW_CHILDREN_KERNEL_SYS_GETPPID = 39,
++    PW_CHILDREN_KERNEL_SYS_SIGACTION = 416,
++    PW_CHILDREN_KERNEL_SIGSEGV = 11,
++    PW_CHILDREN_KERNEL_I386_GET_LDT = 0,   /* sysarch: read one LDT entry (information only) */
++};
++
++/* Where the syscall instruction came from. */
++enum
++{
++    PW_CHILDREN_KERNEL_NOWHERE = 0,
++    PW_CHILDREN_KERNEL_LIBKERNEL = 1,   /* 0883's search, as in the title */
++    PW_CHILDREN_KERNEL_LOADER = 2,      /* the child loader's instruction (1233) */
++};
++
++/* Why there is none (with PW_CHILDREN_KERNEL_NOWHERE). */
++enum
++{
++    PW_CHILDREN_KERNEL_WHY_NONE = 0,
++    PW_CHILDREN_KERNEL_WHY_NOT_HELPER,   /* the title or no role: 0883 alone */
++    PW_CHILDREN_KERNEL_WHY_OFF,          /* PW_CHILD_NATIVE_WOW64=0 */
++    PW_CHILDREN_KERNEL_WHY_NO_GADGET,    /* the loader gave none (an older pw_child.elf) */
++    PW_CHILDREN_KERNEL_WHY_NO_SYSARCH,   /* ntdll's sysarch import is missing */
++    PW_CHILDREN_KERNEL_WHY_IDS,          /* getpid/getppid through it did not give the two ids */
++    PW_CHILDREN_KERNEL_WHY_SIGACTION,    /* the raw SIGSEGV query failed */
++    PW_CHILDREN_KERNEL_WHY_COUNT,
++};
++
++/* Runs system call NUMBER through the instruction at ENTRY (0883's pw_native_syscall_at). */
++typedef long (*PwChildrenKernelCall)( uintptr_t entry, long number, long a1, long a2, long a3 );
++
++/* The kernel's struct sigaction: handler, flags, 128-bit mask (as 0883's resolver). */
++typedef struct
++{
++    uintptr_t handler;
++    int flags;
++    uint32_t mask[4];
++} PwChildrenKernelAction;
++
++/* sysarch's struct i386_ldt_args on amd64 (x86/sysarch.h: the pointer is packed after `start`). */
++typedef struct __attribute__((packed))
++{
++    unsigned int start;
++    uint64_t descs;
++    unsigned int num;
++} PwChildrenKernelLdtArgs;
++
++/* A switch is off only as exactly "0"; unset or anything else leaves native WoW64 on. */
++static inline int pw_children_kernel_switch_off( const char *value )
++{
++    return value && value[0] == '0' && !value[1];
++}
++
++/* 0883's proof for an instruction it did not find in libkernel: the two ids, then a raw SIGSEGV query. */
++static inline unsigned int pw_children_kernel_prove( PwChildrenKernelCall call, uintptr_t entry, long pid, long ppid )
++{
++    PwChildrenKernelAction action;
++
++    if (!call || !entry || pid <= 0 || ppid < 0 || pid == ppid) return PW_CHILDREN_KERNEL_WHY_IDS;
++    /* the instruction runs whichever call is in %rax: getpid and getppid swapped, which only a real one answers */
++    if (call( entry, PW_CHILDREN_KERNEL_SYS_GETPID, 0, 0, 0 ) != pid ||
++        call( entry, PW_CHILDREN_KERNEL_SYS_GETPPID, 0, 0, 0 ) != ppid) return PW_CHILDREN_KERNEL_WHY_IDS;
++    memset( &action, 0, sizeof(action) );
++    if (call( entry, PW_CHILDREN_KERNEL_SYS_SIGACTION, PW_CHILDREN_KERNEL_SIGSEGV, 0, (long)(uintptr_t)&action ))
++        return PW_CHILDREN_KERNEL_WHY_SIGACTION;
++    return PW_CHILDREN_KERNEL_WHY_NONE;
++}
++
++/* After 0883's search: where the process's syscall instruction comes from. FOUND is what 0883 found (0: nothing),
++ * GADGET the loader's (0: none given). Fills *entry (0 with NOWHERE) and *why. */
++static inline unsigned int pw_children_kernel_choose( int helper, const char *switch_value, uintptr_t found,
++                                                      uintptr_t gadget, uintptr_t sysarch, PwChildrenKernelCall call,
++                                                      long pid, long ppid, uintptr_t *entry, unsigned int *why )
++{
++    unsigned int reason = PW_CHILDREN_KERNEL_WHY_NONE, how = PW_CHILDREN_KERNEL_NOWHERE;
++    uintptr_t chosen = 0;
++
++    if (found) { how = PW_CHILDREN_KERNEL_LIBKERNEL; chosen = found; }
++    else if (!helper) reason = PW_CHILDREN_KERNEL_WHY_NOT_HELPER;
++    else if (pw_children_kernel_switch_off( switch_value )) reason = PW_CHILDREN_KERNEL_WHY_OFF;
++    else if (!gadget) reason = PW_CHILDREN_KERNEL_WHY_NO_GADGET;
++    else if (!sysarch) reason = PW_CHILDREN_KERNEL_WHY_NO_SYSARCH;
++    else if (!(reason = pw_children_kernel_prove( call, gadget, pid, ppid )))
++    {
++        how = PW_CHILDREN_KERNEL_LOADER;
++        chosen = gadget;
++    }
++    if (entry) *entry = chosen;
++    if (why) *why = reason;
++    return how;
++}
++
++static inline const char *pw_children_kernel_why_name( unsigned int why )
++{
++    switch (why)
++    {
++    case PW_CHILDREN_KERNEL_WHY_NONE: return "-";
++    case PW_CHILDREN_KERNEL_WHY_NOT_HELPER: return "not a helper";
++    case PW_CHILDREN_KERNEL_WHY_OFF: return "PW_CHILD_NATIVE_WOW64=0";
++    case PW_CHILDREN_KERNEL_WHY_NO_GADGET: return "the loader gave none";
++    case PW_CHILDREN_KERNEL_WHY_NO_SYSARCH: return "no sysarch";
++    case PW_CHILDREN_KERNEL_WHY_IDS: return "getpid/getppid did not come back";
++    case PW_CHILDREN_KERNEL_WHY_SIGACTION: return "the raw sigaction query failed";
++    default: return "?";
++    }
++}
++
++/* The helper's line (stderr, the title's log through the loader):
++ * "wine-ps5: helper native caps: syscall gadget <a> from <how>, sysarch <found|missing>, ldt <ok|refused errno <e>|not asked>,
++ *  frame <ok|unverified|not tried>, caps <c>"
++ * LDT: 0 answered, >0 its errno, <0 not asked. FRAME: 1 verified, 0 not, <0 not tried. Returns snprintf's count. */
++static inline int pw_children_kernel_line( char *out, size_t size, unsigned int how, unsigned int why, uintptr_t entry,
++                                           int sysarch, int ldt, int frame, unsigned int caps )
++{
++    char from[64], ldt_text[32];
++    const char *frame_text = frame > 0 ? "ok" : frame == 0 ? "unverified" : "not tried";
++
++    if (how == PW_CHILDREN_KERNEL_LIBKERNEL) snprintf( from, sizeof(from), "libkernel (as the title)" );
++    else if (how == PW_CHILDREN_KERNEL_LOADER) snprintf( from, sizeof(from), "the child loader" );
++    else snprintf( from, sizeof(from), "nowhere (%s)", pw_children_kernel_why_name( why ) );
++    if (ldt == 0) snprintf( ldt_text, sizeof(ldt_text), "ok" );
++    else if (ldt > 0) snprintf( ldt_text, sizeof(ldt_text), "refused errno %d", ldt );
++    else snprintf( ldt_text, sizeof(ldt_text), "not asked" );
++    return snprintf( out, size, "wine-ps5: helper native caps: syscall gadget %#llx from %s, sysarch %s, ldt %s, "
++                     "frame %s, caps %#x\n", (unsigned long long)entry, from, sysarch ? "found" : "missing", ldt_text,
++                     frame_text, caps );
++}
++#endif
+-- 
+2.55.0
+

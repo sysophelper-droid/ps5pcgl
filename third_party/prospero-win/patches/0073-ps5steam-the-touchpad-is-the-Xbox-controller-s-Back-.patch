@@ -1,0 +1,95 @@
+From 3065f135a977ea8a55f4c385d3d5b92160c66432 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 16 Nov 2026 18:30:00 +0100
+Subject: [PATCH] ps5steam: the touchpad is the Xbox controller's Back, Create
+ stays the console's
+
+In xinput mode (the game's Xbox controller) Create was XInput's Back and
+the touchpad's click Guide. Create opens the console's capture menu when
+pressed, and it serves the title's combinations (Options + Create for the
+in-game menu and to quit, Create + Triangle to switch the input mode): a
+game saw Back whenever the player began one of them with Create, before
+the combination formed and the title withheld it. Guide is hidden by
+XInputGetState, so the touchpad did nothing in most games.
+
+The touchpad's click is now Back (View), where an Xbox controller has it,
+and Create is no XInput button at all; nothing is Guide. The dualsense
+and playstation (DualShock 4) modes are unchanged: there Create is the
+controller's own Create/Share and the touchpad its own click, as a
+PlayStation controller on a PC has them. Keyboard and mixed bindings from
+the profile are unchanged.
+
+Runtime 0.2.0-ps5steam.22.
+---
+ native/pw_wine_display.c     |  6 +++++-
+ native/pw_wine_display.h     |  3 ++-
+ tests/test_pw_wine_display.c | 13 +++++++++++--
+ 3 files changed, 18 insertions(+), 4 deletions(-)
+
+diff --git a/native/pw_wine_display.c b/native/pw_wine_display.c
+index e394672..1e27e4b 100644
+--- a/native/pw_wine_display.c
++++ b/native/pw_wine_display.c
+@@ -124,11 +124,15 @@ size_t pw_wine_dialog_inputs(uint32_t pressed, uint32_t released, PwWineInput *o
+     return used;
+ }
+ 
++/* Create (0x1) is no XInput button: it opens the console's capture menu and
++ * serves the title's combinations (Options + Create, Create + Triangle), so
++ * the game never sees it. The touchpad's click is Back (View), where an
++ * Xbox controller has it; nothing is Guide, which XInputGetState hides. */
+ static const struct { uint32_t dualsense; uint16_t xinput; } pad_buttons[] = {
+     { 0x4000u, 0x1000u }, { 0x2000u, 0x2000u }, { 0x8000u, 0x4000u }, { 0x1000u, 0x8000u },
+     { 0x400u, 0x0100u }, { 0x800u, 0x0200u }, { 0x2u, 0x0040u }, { 0x4u, 0x0080u },
+     { 0x10u, 0x0001u }, { 0x40u, 0x0002u }, { 0x80u, 0x0004u }, { 0x20u, 0x0008u },
+-    { 0x8u, 0x0010u }, { 0x1u, 0x0020u }, { 0x100000u, 0x0400u },
++    { 0x8u, 0x0010u }, { 0x100000u, 0x0020u },
+ };
+ 
+ /* One stick axis (0..255, 0x80 centred) as XInput's -32768..32767, centre
+diff --git a/native/pw_wine_display.h b/native/pw_wine_display.h
+index 61064e9..d5e0dfe 100644
+--- a/native/pw_wine_display.h
++++ b/native/pw_wine_display.h
+@@ -61,7 +61,8 @@ size_t pw_wine_dialog_inputs(uint32_t pressed, uint32_t released, PwWineInput *o
+ 
+ /* The DualSense as an XInput gamepad: its held buttons (Cross A, Circle B,
+  * Square X, Triangle Y, L1/R1 shoulders, L3/R3 thumbs, Options Start,
+- * Create Back, the touchpad Guide), the analog triggers, and the sticks
++ * the touchpad's click Back; Create is none, it stays the console's and the
++ * title's combinations'), the analog triggers, and the sticks
+  * scaled to -32768..32767 with y up. 1 and the state in out while the pad
+  * is connected, 1 and a neutral state while the system has it
+  * (intercepted); 0 and a neutral state otherwise. The sink numbers the
+diff --git a/tests/test_pw_wine_display.c b/tests/test_pw_wine_display.c
+index 3c5e3cf..b705c3b 100644
+--- a/tests/test_pw_wine_display.c
++++ b/tests/test_pw_wine_display.c
+@@ -246,13 +246,22 @@ static void test_pad(void)
+         { 0x2u, 0x0040u /* l3 */ }, { 0x4u, 0x0080u /* r3 */ },
+         { 0x10u, 0x0001u /* up */ }, { 0x40u, 0x0002u /* down */ },
+         { 0x80u, 0x0004u /* left */ }, { 0x20u, 0x0008u /* right */ },
+-        { 0x8u, 0x0010u /* options: start */ }, { 0x1u, 0x0020u /* create: back */ },
+-        { 0x100000u, 0x0400u /* touchpad: guide */ },
++        { 0x8u, 0x0010u /* options: start */ }, { 0x100000u, 0x0020u /* touchpad: back */ },
+     };
+     for (size_t i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++) {
+         pad.core.previous_buttons = buttons[i].dualsense;
+         assert(pw_wine_game_pad(&pad, &xinput) == 1 && xinput.buttons == buttons[i].xinput);
+     }
++    /* Create is no XInput button (the console's capture menu, the title's
++     * combinations), alone or with others; nothing is Guide. */
++    pad.core.previous_buttons = 0x1u;
++    assert(pw_wine_game_pad(&pad, &xinput) == 1 && !xinput.buttons);
++    pad.core.previous_buttons = 0x1u | 0x8u | 0x1000u | 0x100000u;
++    assert(pw_wine_game_pad(&pad, &xinput) == 1 && xinput.buttons == (0x0010u | 0x8000u | 0x0020u));
++    for (uint32_t bit = 1; bit; bit <<= 1) {
++        pad.core.previous_buttons = bit;
++        assert(pw_wine_game_pad(&pad, &xinput) == 1 && !(xinput.buttons & 0x0400u));
++    }
+     /* L2/R2 are analog triggers, not buttons; unknown bits are dropped. */
+     pad.core.previous_buttons = 0x100u | 0x200u | 0x80000000u;
+     pad.l2 = 1;
+-- 
+2.43.0
+

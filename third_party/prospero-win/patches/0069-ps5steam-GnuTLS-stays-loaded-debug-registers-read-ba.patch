@@ -1,0 +1,718 @@
+From 1bcf0d84c24ac40f4de7ebccf2f0b6f677443157 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 16 Nov 2026 05:00:00 +0100
+Subject: [PATCH 69/72] ps5steam: GnuTLS stays loaded, debug registers read
+ back, dbghelp sees a live process (Wine patches 1107-1109)
+
+PEERS items 11 and 19: three Wine patches from PC5 and MihawkOS,
+authorship kept, and the loader change that makes the first one work
+with the runtime's crypt32 and secur32.
+
+- 1107 (PC5 Wine 1005, fork 0136, youss17x): crypt32 and secur32 keep
+  libgnutls loaded when their PE side unloads, so GnuTLS's constructor
+  (121 mutexes) runs once per process instead of on every attach (Spec
+  Ops: The Line ran out of them). Adapted: crypt32.prx itself is
+  unloaded with crypt32.dll here, so on the console the log callback is
+  cleared when tracing while the library stays. The runtime ships the
+  release's crypt32.prx and secur32.prx (built with GnuTLS; this tree
+  builds without), so the fix that acts is in ntdll.prx's loader:
+  pw_wine_dl keeps one more reference on a module named libgnutls
+  (wine/ps5/crypto/pw_tls_keep.h); later dlopens find it loaded and it
+  is never unloaded. Works with the release's crypt32/secur32 and with
+  ones rebuilt with 1107.
+- 1108 (MihawkOS 2083, adapted): NtGetContextThread and its WoW64 form
+  answer a thread's own debug registers from what it set
+  (amd64_thread_data) before asking the server, whose PS5 fallback
+  returns none; the rule is wine/ps5/context/pw_debug_regs.h, under
+  __PROSPERO__.
+- 1109 (MihawkOS 2101): dbghelp takes a live process without the Unix
+  loader's address (always 0 on the console: no getauxval), so
+  SymInitialize(fInvadeProcess) and a crash handler's MiniDumpWriteDump
+  work. dbghelp joins the PE modules.
+
+MihawkOS 2100 (bcrypt without an IV) is not carried: our bcrypt is
+SymCrypt's PE code with no GnuTLS, which already continues the chain
+from a zeroed vector.
+
+tools/build_wine_ps5.sh stages pw_debug_regs.h beside ntdll's
+signal_x86_64.c (and in the configure stamp); tests/test_build_wine_ps5.py
+checks it and dbghelp. Host tests: test_pw_tls_keep (207 attach/detach
+cycles: one load, one module_start, no unload), test_pw_debug_regs.
+
+Ported from bornaradusin/PC5 fb458e5
+patches/prospero-win/0136-PC5-crypt32-and-secur32-keep-libgnutls-loaded-across.patch
+(Wine 1005) and mihawk-99/PS5_MihawkOS 8a9c117 wine/patches 2083, 2101,
+LGPL-2.1-or-later.
+---
+ Makefile                                      |   4 +-
+ tests/test_build_wine_ps5.py                  |   6 +-
+ tests/test_pw_debug_regs.c                    |  67 +++++++++
+ tests/test_pw_tls_keep.c                      |  94 +++++++++++++
+ tools/build_wine_ps5.sh                       |   9 +-
+ ...p-libgnutls-loaded-across-pe-unloads.patch | 130 ++++++++++++++++++
+ ...eads-back-the-debug-registers-it-set.patch |  79 +++++++++++
+ ...-a-unix-loader-address-is-still-live.patch |  44 ++++++
+ wine/ps5/context/pw_debug_regs.h              |  35 +++++
+ wine/ps5/crypto/pw_tls_keep.h                 |  34 +++++
+ wine/ps5/pw_wine_dl.c                         |   4 +
+ wine/ps5/pw_wine_dl.h                         |   3 +-
+ 12 files changed, 505 insertions(+), 4 deletions(-)
+ create mode 100644 tests/test_pw_debug_regs.c
+ create mode 100644 tests/test_pw_tls_keep.c
+ create mode 100644 wine/patches/1107-crypt32-secur32-ps5-keep-libgnutls-loaded-across-pe-unloads.patch
+ create mode 100644 wine/patches/1108-ntdll-ps5-a-thread-reads-back-the-debug-registers-it-set.patch
+ create mode 100644 wine/patches/1109-dbghelp-a-live-process-without-a-unix-loader-address-is-still-live.patch
+ create mode 100644 wine/ps5/context/pw_debug_regs.h
+ create mode 100644 wine/ps5/crypto/pw_tls_keep.h
+
+diff --git a/Makefile b/Makefile
+index 7afa5b2..6eb64a4 100644
+--- a/Makefile
++++ b/Makefile
+@@ -89,6 +89,8 @@ $(eval $(call test_rule,test_pw_file_limits,tests/test_pw_file_limits.c native/p
+ $(eval $(call test_rule,test_pw_hid_ps5,tests/test_pw_hid_ps5.c native/pw_hid_ps5.c src/pw_hid.c,-DPW_HID_PS5_HOST_TEST))
+ $(eval $(call test_rule,test_pw_wine_display,tests/test_pw_wine_display.c native/pw_wine_display.c src/pw_game_profile.c src/pw_app_profile.c src/pw_script_input.c,-pthread))
+ $(eval $(call test_rule,test_pw_wine_dl,tests/test_pw_wine_dl.c wine/ps5/pw_wine_dl.c wine/ps5/pw_wine_prx.c,-pthread))
++$(eval $(call test_rule,test_pw_tls_keep,tests/test_pw_tls_keep.c wine/ps5/pw_wine_dl.c wine/ps5/pw_wine_prx.c,-pthread))
++$(eval $(call test_rule,test_pw_debug_regs,tests/test_pw_debug_regs.c,))
+ # The modules and the test are linked with --wrap for every __wrap_ name
+ # the virtual working directory defines; the test turns fortify off, since
+ # glibc would redirect realpath and friends to *_chk names --wrap misses.
+@@ -164,7 +166,7 @@ $(eval $(call test_rule,test_pw_fx_function,tests/test_pw_fx_function.c,))
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_desktop_send test_pw_console_nowin test_pw_fx_function test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+-	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_wine_sink test_pw_dualsense \
++	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index c217c94..23d5b5a 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -35,6 +35,8 @@ def check_patched_pe_staging() -> None:
+     # 1105-1106: every d3dx9 built from d3dx9_36's source (24-43) is a patched PE module.
+     added = ' '.join(re.findall(r'^PE_MODULES="\$PE_MODULES ([^"\n]+)"', text, re.M)).split()
+     assert all(f'd3dx9_{n}' in added for n in range(24, 44))
++    # 1109: dbghelp (a live process without the Unix loader's address) is a patched PE module.
++    assert 'dbghelp' in added
+     block = text.split('# The patched PE modules,', 1)[1].split('# The PRX link.', 1)[0]
+     block = block[block.index('rm -rf'):]
+     with tempfile.TemporaryDirectory() as directory:
+@@ -254,7 +256,8 @@ def check_vk_runtime_staging() -> None:
+                                      ('ntdll', 'ntdll', 'pw_ntdll_query.h'),
+                                      ('win32u', 'win32u', 'pw_desktop_send.h'),
+                                      ('console', 'kernelbase', 'pw_console_nowin.h'),
+-                                     ('d3dx9', 'd3dx9_36', 'pw_fx_function.h')]:
++                                     ('d3dx9', 'd3dx9_36', 'pw_fx_function.h'),
++                                     ('context', 'ntdll/unix', 'pw_debug_regs.h')]:
+             if f'wine/ps5/{family}/' not in block:
+                 continue
+             original = base / f'wine/ps5/{family}/{name}'
+@@ -294,6 +297,7 @@ def check_vk_runtime_staging() -> None:
+     assert '"$root/wine/ps5/win32u/pw_desktop_send.h"' in stamp
+     assert '"$root/wine/ps5/console/pw_console_nowin.h"' in stamp
+     assert '"$root/wine/ps5/d3dx9/pw_fx_function.h"' in stamp
++    assert '"$root/wine/ps5/context/pw_debug_regs.h"' in stamp
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_pw_debug_regs.c b/tests/test_pw_debug_regs.c
+new file mode 100644
+index 0000000..4f428b3
+--- /dev/null
++++ b/tests/test_pw_debug_regs.c
+@@ -0,0 +1,67 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* A thread's read of its own debug registers on PS5 (wine/ps5/context/pw_debug_regs.h, Wine patch 1108, from
++ * MihawkOS 2083): which reads are answered from the cached values, and what they copy, for a 64-bit CONTEXT and a
++ * WoW64 I386_CONTEXT, with the flag values Wine uses. */
++#include "../wine/ps5/context/pw_debug_regs.h"
++#include <assert.h>
++#include <stdint.h>
++#include <string.h>
++
++/* winnt.h's values. */
++#define CONTEXT_AMD64 0x00100000u
++#define CONTEXT_CONTROL (CONTEXT_AMD64|0x0001u)
++#define CONTEXT_INTEGER (CONTEXT_AMD64|0x0002u)
++#define CONTEXT_DEBUG_REGISTERS (CONTEXT_AMD64|0x0010u)
++#define CONTEXT_i386 0x00010000u
++#define CONTEXT_I386_CONTROL (CONTEXT_i386|0x0001u)
++#define CONTEXT_I386_DEBUG_REGISTERS (CONTEXT_i386|0x0010u)
++
++struct cache { uint64_t dr0,dr1,dr2,dr3,dr6,dr7; };           /* amd64_thread_data's fields */
++struct ctx64 { unsigned int ContextFlags; uint64_t Dr0,Dr1,Dr2,Dr3,Dr6,Dr7; };
++struct ctx32 { unsigned int ContextFlags; uint32_t Dr0,Dr1,Dr2,Dr3,Dr6,Dr7; };
++
++int main(void)
++{
++    const struct cache cache={0x401000,0x402000,0x403000,0x404000,0xffff0ff0,0x455};
++    unsigned int needed;
++
++    /* NtGetContextThread on the current thread, debug registers and more: served here, the rest goes on. */
++    struct ctx64 c;memset(&c,0xcc,sizeof(c));c.ContextFlags=CONTEXT_DEBUG_REGISTERS|CONTEXT_CONTROL;
++    needed=c.ContextFlags&~CONTEXT_AMD64;
++    assert(pw_debug_regs_from_cache(1,&needed,CONTEXT_DEBUG_REGISTERS));
++    PW_DEBUG_REGS_FROM_CACHE(&c,&cache,CONTEXT_DEBUG_REGISTERS);
++    assert(needed==(CONTEXT_CONTROL&~CONTEXT_AMD64) && !(needed&CONTEXT_DEBUG_REGISTERS));
++    assert(c.Dr0==0x401000 && c.Dr1==0x402000 && c.Dr2==0x403000 && c.Dr3==0x404000);
++    assert(c.Dr6==0xffff0ff0 && c.Dr7==0x455);
++    assert(c.ContextFlags==(CONTEXT_DEBUG_REGISTERS|CONTEXT_CONTROL));
++    /* Only the debug registers: nothing is left for the server or the cache update. */
++    needed=CONTEXT_DEBUG_REGISTERS&~CONTEXT_AMD64;
++    assert(pw_debug_regs_from_cache(1,&needed,CONTEXT_DEBUG_REGISTERS) && !needed);
++    /* Another thread's context still asks the server; so does a read without debug registers (nothing to do). */
++    needed=(CONTEXT_DEBUG_REGISTERS|CONTEXT_INTEGER)&~CONTEXT_AMD64;
++    assert(!pw_debug_regs_from_cache(0,&needed,CONTEXT_DEBUG_REGISTERS));
++    assert(needed==((CONTEXT_DEBUG_REGISTERS|CONTEXT_INTEGER)&~CONTEXT_AMD64));
++    needed=CONTEXT_INTEGER&~CONTEXT_AMD64;
++    assert(!pw_debug_regs_from_cache(1,&needed,CONTEXT_DEBUG_REGISTERS) && needed==(CONTEXT_INTEGER&~CONTEXT_AMD64));
++    assert(!pw_debug_regs_from_cache(1,NULL,CONTEXT_DEBUG_REGISTERS));
++
++    /* A WoW64 thread (get_thread_wow64_context): the same, into 32-bit fields. */
++    const struct cache cache32={0x00401000,0x00402000,0,0,0xffff0ff1,0x1};
++    struct ctx32 w;memset(&w,0xcc,sizeof(w));w.ContextFlags=CONTEXT_I386_DEBUG_REGISTERS|CONTEXT_I386_CONTROL;
++    needed=w.ContextFlags&~CONTEXT_i386;
++    assert(pw_debug_regs_from_cache(1,&needed,CONTEXT_I386_DEBUG_REGISTERS));
++    PW_DEBUG_REGS_FROM_CACHE(&w,&cache32,CONTEXT_I386_DEBUG_REGISTERS);
++    assert(needed==(CONTEXT_I386_CONTROL&~CONTEXT_i386));
++    assert(w.Dr0==0x00401000 && w.Dr1==0x00402000 && !w.Dr2 && !w.Dr3 && w.Dr6==0xffff0ff1 && w.Dr7==1);
++    assert(w.ContextFlags==(CONTEXT_I386_DEBUG_REGISTERS|CONTEXT_I386_CONTROL));
++    needed=CONTEXT_I386_CONTROL&~CONTEXT_i386;
++    assert(!pw_debug_regs_from_cache(1,&needed,CONTEXT_I386_DEBUG_REGISTERS));
++    /* A cleared cache (no debug registers ever set) reads back as zeros, not as whatever the buffer held. */
++    const struct cache none={0,0,0,0,0,0};
++    memset(&w,0xcc,sizeof(w));w.ContextFlags=CONTEXT_I386_DEBUG_REGISTERS;
++    needed=w.ContextFlags&~CONTEXT_i386;
++    assert(pw_debug_regs_from_cache(1,&needed,CONTEXT_I386_DEBUG_REGISTERS) && !needed);
++    PW_DEBUG_REGS_FROM_CACHE(&w,&none,CONTEXT_I386_DEBUG_REGISTERS);
++    assert(!w.Dr0 && !w.Dr1 && !w.Dr2 && !w.Dr3 && !w.Dr6 && !w.Dr7);
++    return 0;
++}
+diff --git a/tests/test_pw_tls_keep.c b/tests/test_pw_tls_keep.c
+new file mode 100644
+index 0000000..5267a98
+--- /dev/null
++++ b/tests/test_pw_tls_keep.c
+@@ -0,0 +1,94 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* libgnutls.prx stays loaded once loaded (wine/ps5/crypto/pw_tls_keep.h, PEERS item 11, Wine patch 1107): the
++ * name rule, and pw_wine_dl replaying Spec Ops: The Line's 207 CryptAcquireContext/CryptReleaseContext pairs, each
++ * a crypt32 process_attach (dlopen) and process_detach (dlclose), beside secur32 holding its own reference. */
++#include "../wine/ps5/crypto/pw_tls_keep.h"
++#include "../wine/ps5/pw_wine_dl.h"
++#include "../wine/ps5/pw_wine_prx.h"
++#include <assert.h>
++#include <string.h>
++
++static _Alignas(16) uint8_t image[2048];
++static int starts,loads,unloads;
++
++static int module_start(size_t argc,const void *argv){(void)argc;(void)argv;starts++;return 0;}
++static int32_t load_start(const char *path,size_t argc,const void *argv,uint32_t flags,
++                          const void *option,int *result)
++{
++    (void)argc;(void)argv;(void)flags;(void)option;*result=0;
++    if(!strcmp(path,"/app0/sce_module/libgnutls.prx")){loads++;return 21;}
++    if(!strcmp(path,"/app0/sce_module/libfreetype.prx")){loads++;return 22;}
++    return (int32_t)0x80020002;
++}
++static int module_info(int32_t handle,void *info)
++{
++    uint8_t *raw=info;(void)handle;
++    uint64_t data=(uintptr_t)image,code=(uintptr_t)module_start;
++    uint32_t bytes=1024,rd=1,rx=5,count=2,code_bytes=64;
++    memcpy(raw+0x108,&data,8);memcpy(raw+0x110,&bytes,4);memcpy(raw+0x114,&rd,4);
++    memcpy(raw+0x118,&code,8);memcpy(raw+0x120,&code_bytes,4);memcpy(raw+0x124,&rx,4);
++    memcpy(raw+0x148,&count,4);
++    return 0;
++}
++static int stop_unload(int32_t handle,size_t argc,const void *argv,uint32_t flags,
++                       const void *option,int *result)
++{
++    (void)handle;(void)argc;(void)argv;(void)flags;(void)option;*result=0;unloads++;return 0;
++}
++
++int main(void)
++{
++    /* The name rule: GnuTLS under every spelling Wine's dlopen may use; nothing else, not even a near miss. */
++    assert(pw_tls_keep_loaded("libgnutls.so") && pw_tls_keep_loaded("libgnutls.so.30"));
++    assert(pw_tls_keep_loaded("libgnutls.prx") && pw_tls_keep_loaded("libgnutls"));
++    assert(pw_tls_keep_loaded("/app0/sce_module/libgnutls.so") && pw_tls_keep_loaded("/a/b/libgnutls.prx"));
++    assert(!pw_tls_keep_loaded(NULL) && !pw_tls_keep_loaded("") && !pw_tls_keep_loaded("/"));
++    assert(!pw_tls_keep_loaded("libgnutls-dane.so") && !pw_tls_keep_loaded("libgnutlsxx.so"));
++    assert(!pw_tls_keep_loaded("libgnutls.sox") && !pw_tls_keep_loaded("libgnutls.prx.bak"));
++    assert(!pw_tls_keep_loaded("libfreetype.so") && !pw_tls_keep_loaded("crypt32.so"));
++    assert(!pw_tls_keep_loaded("/app0/libgnutls/crypt32.so") && !pw_tls_keep_loaded("gnutls.so"));
++
++    char *n1=(char *)image+32,*n2=(char *)image+64;
++    strcpy(n1,"gnutls_global_init");strcpy(n2,"module_start");
++    PwPrxDescriptor *d=(PwPrxDescriptor *)(image+256);
++    d->magic=PW_PRX_MAGIC;d->version=1;d->count=2;
++    d->exports[0]=(PwPrxExport){n1,image+128};
++    d->exports[1]=(PwPrxExport){n2,(const void *)(uintptr_t)module_start};
++    const PwWineDlOps ops={load_start,module_info,stop_unload,NULL};
++    pw_wine_dl_configure(&ops,"/app0/sce_module");
++
++    /* The release's crypt32.prx alone (no schannel yet): each pair opens and closes the only reference, which
++     * without the pin unloaded libgnutls.prx and ran its constructor again on the next open. */
++    void *first=NULL;
++    for(int i=0;i<207;i++) {
++        void *crypt32=pw_wine_dl_open("libgnutls.so");
++        assert(crypt32 && (!first || crypt32==first));first=crypt32;
++        assert(!pw_wine_dl_close(crypt32));
++        assert(loads==1 && starts==1 && unloads==0);
++    }
++    /* secur32 then finds it and keeps it (schannel stays attached). */
++    void *secur32=pw_wine_dl_open("libgnutls.so");
++    assert(secur32==first && loads==1 && starts==1);
++    /* 207 crypt32 attach/detach pairs: one module, never reloaded, restarted or unloaded. */
++    for(int i=0;i<207;i++) {
++        void *crypt32=pw_wine_dl_open("libgnutls.so");
++        assert(crypt32==secur32 && pw_wine_dl_sym(crypt32,"gnutls_global_init")==image+128);
++        assert(!pw_wine_dl_close(crypt32));
++    }
++    assert(loads==1 && starts==1 && unloads==0);
++    /* Even with every holder gone the module stays, and the next open finds it. */
++    assert(!pw_wine_dl_close(secur32) && unloads==0);
++    assert(pw_wine_dl_sym(PW_WINE_DL_DEFAULT,"gnutls_global_init")==image+128);
++    void *again=pw_wine_dl_open("libgnutls.so");
++    assert(again==secur32 && loads==1 && starts==1);
++    assert(!pw_wine_dl_close(again) && unloads==0);
++
++    /* Any other module still unloads with its last reference, as before. */
++    void *freetype=pw_wine_dl_open("libfreetype.so");
++    assert(freetype && freetype!=secur32 && loads==2 && starts==2);
++    assert(!pw_wine_dl_close(freetype) && unloads==1);
++    freetype=pw_wine_dl_open("libfreetype.so");
++    assert(freetype && loads==3 && starts==3);
++    assert(!pw_wine_dl_close(freetype) && unloads==2);
++    return 0;
++}
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 369892e..3eb7575 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -134,6 +134,9 @@ PE_MODULES="$PE_MODULES mmdevapi"
+ # Mini Ninjas). Its fx_2_0 effects come from wined3d's vkd3d-shader (1035-1039), which d3dcompiler_* calls.
+ PE_MODULES="$PE_MODULES d3dx9_24 d3dx9_25 d3dx9_26 d3dx9_27 d3dx9_28 d3dx9_29 d3dx9_30 d3dx9_31 d3dx9_32 d3dx9_33"
+ PE_MODULES="$PE_MODULES d3dx9_34 d3dx9_35 d3dx9_36 d3dx9_37 d3dx9_38 d3dx9_39 d3dx9_40 d3dx9_41 d3dx9_42 d3dx9_43"
++# PS5 PC Game Launcher 0.2.0-ps5steam.21 (1109, from MihawkOS 2101): dbghelp takes a live process without the Unix
++# loader's address (always 0 on the console), so SymInitialize and a crash handler's MiniDumpWriteDump work.
++PE_MODULES="$PE_MODULES dbghelp"
+ # PS5 PC Game Launcher 0.2.0-ps5steam.19 (1081, pad_playstation): xinput1_3 (above) makes the title's controller a
+ # DualShock 4 in dualsense mode when the title sets PW_DUALSENSE_PAD=dualshock4.
+ # PS5 PC Game Launcher 0.2.0-ps5steam.21 (1087, from Playden's runtime 1018): iphlpapi lists the adapters without DNS
+@@ -350,6 +353,9 @@ cp "$root/wine/ps5/console/pw_console_nowin.h" "$tree/dlls/kernelbase/pw_console
+ # (every d3dx9_NN builds it from d3dx9_36 through PARENTSRC).
+ cp "$root/wine/ps5/d3dx9/pw_fx_function.h" "$tree/dlls/d3dx9_36/pw_fx_function.h" ||
+     fail "cannot stage the effect compiler's decisions"
++# PS5 PC Game Launcher (Wine patch 1108, from MihawkOS 2083): a thread reads back the debug registers it set.
++cp "$root/wine/ps5/context/pw_debug_regs.h" "$tree/dlls/ntdll/unix/pw_debug_regs.h" ||
++    fail "cannot stage the debug registers' rule"
+ 
+ cflags=${CFLAGS:--g -O2}
+ 
+@@ -365,7 +371,8 @@ stamp=$(
+           "$root/wine/ps5/memory/pw_wine_vm.h" "$root/wine/ps5/files/pw_disk_space.h" \
+           "$root/wine/ps5/ntdll/pw_ntdll_query.h" "$root/wine/ps5/win32u/pw_desktop_send.h" \
+           "$root/wine/ps5/console/pw_console_nowin.h" \
+-          "$root/wine/ps5/d3dx9/pw_fx_function.h"; } | sha256sum | cut -c1-64)
++          "$root/wine/ps5/d3dx9/pw_fx_function.h" \
++          "$root/wine/ps5/context/pw_debug_regs.h"; } | sha256sum | cut -c1-64)
+ build=$work/build
+ if [ ! -f "$build/Makefile" ] || [ "$(cat "$build/.prospero-stamp" 2>/dev/null)" != "$stamp" ]; then
+     rm -rf "$build"
+diff --git a/wine/patches/1107-crypt32-secur32-ps5-keep-libgnutls-loaded-across-pe-unloads.patch b/wine/patches/1107-crypt32-secur32-ps5-keep-libgnutls-loaded-across-pe-unloads.patch
+new file mode 100644
+index 0000000..ba0c3a1
+--- /dev/null
++++ b/wine/patches/1107-crypt32-secur32-ps5-keep-libgnutls-loaded-across-pe-unloads.patch
+@@ -0,0 +1,130 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: youss17x <a.fzc17@gmail.com>
++Date: Sun, 8 Nov 2026 02:49:31 +0100
++Subject: [PATCH] crypt32, secur32: PS5: keep libgnutls loaded across PE
++ unloads.
++
++When a game repeatedly calls CryptAcquireContextW and CryptReleaseContext
++without holding a reference to rsaenh.dll (Spec Ops: The Line calls the
++pair 207 times at startup), advapi32 loads and unloads rsaenh.dll and its
++dependency crypt32.dll on every cycle. Each DLL_PROCESS_ATTACH/DETACH calls
++crypt32.prx's process_attach and process_detach, which dlopen and dlclose
++libgnutls.prx.
++
++On the console, libgnutls.prx's .init_array constructor runs
++gnutls_global_init (creating 121 ScePthread mutexes and setting
++_gnutls_global_init_count to 1) before process_attach calls
++pgnutls_global_init a second time (count 2). On process_detach,
++pgnutls_global_deinit only decrements the count to 1, and dlclose unloads
++libgnutls.prx with a no-op module_stop without running .fini_array,
++leaking all 121 kernel mutexes per cycle. On the 107th cycle (~12,947
++leaked mutexes) the PS5 ScePthread internal memory pool runs out
++('[ScePthread/System] Internal Memory is running out.') and the game
++freezes when DXVK resets the D3D9 swapchain.
++
++Keep libgnutls_handle open across PE unloads in crypt32 and secur32 so
++libgnutls.prx is initialized once for the lifetime of the process.
++
++In this runtime the PRX loader is pw_wine_dl (ntdll.prx), which unloads a
++module with sceKernelStopUnloadModule when its last dlopen reference is
++closed, exactly the path above. The same series of the fork therefore
++also pins libgnutls in pw_wine_dl (wine/ps5/crypto/pw_tls_keep.h,
++tests/test_pw_tls_keep.c), which covers the crypt32.prx and secur32.prx
++the runtime takes from the prospero-win v0.2.0 release; this patch is
++the Wine half for builds that rebuild them with GnuTLS
++(tools/build_tls_ps5.sh), where it also keeps GnuTLS's init count from
++being touched on every cycle. PC5's hunks are unchanged; only
++compiled with __PROSPERO__ (process_detach) or harmless elsewhere
++(process_attach returns early when the library is already loaded).
++
++Adapted: in this tree crypt32.prx does not stay loaded. When crypt32.dll
++is unmapped, ntdll's release_builtin_module dlcloses its Unix library,
++and pw_wine_dl unloads crypt32.prx with its last reference; the next
++load starts with libgnutls_handle NULL again. PC5's early return then
++only helps while something else holds crypt32.dll, and the skipped
++dlclose leaves one pw_wine_dl reference per cycle on libgnutls.prx
++(which also keeps it loaded; the loader pin does that anyway). What did
++not hold here is the log callback: with WINEDEBUG=+crypt (or +secur32)
++GnuTLS kept gnutls_log, a function of the unloaded crypt32.prx. On
++__PROSPERO__, process_detach now still clears that callback while it
++keeps the library.
++
++Ported from PC5 fb458e5 patches/prospero-win/0136-PC5-crypt32-and-secur32-keep-libgnutls-loaded-across.patch (wine/patches/1005-crypt32-secur32-ps5-keep-libgnutls-loaded-across-pe-unloads.patch) (LGPL-2.1-or-later)
++Ported to PS5 PC Game Launcher as Wine patch 1107 from PC5 (bornaradusin/PC5 v2.3.13, wine/patches/1005-crypt32-secur32-ps5-keep-libgnutls-loaded-across-pe-unloads.patch).
++
++diff --git a/dlls/crypt32/unixlib.c b/dlls/crypt32/unixlib.c
++index 1df568f..3ff4cba 100644
++--- a/dlls/crypt32/unixlib.c
+++++ b/dlls/crypt32/unixlib.c
++@@ -98,6 +98,14 @@ static NTSTATUS process_attach( void *args )
++     const char *env_str;
++     int ret;
++ 
+++    /* PS5: crypt32.prx stays loaded for the life of the process while its PE
+++     * side is loaded and unloaded with each CryptAcquireContext/CryptReleaseContext
+++     * pair that loads rsaenh.dll. Unloading libgnutls.prx on detach runs a no-op
+++     * module_stop without GnuTLS's destructor, leaking the 121 ScePthread mutexes
+++     * its constructor created until the kernel's pthread pool runs out (Spec Ops:
+++     * The Line). Keep libgnutls.prx open once initialized. */
+++    if (libgnutls_handle) return TRUE;
+++
++     if ((env_str = getenv("GNUTLS_SYSTEM_PRIORITY_FILE")))
++     {
++         WARN("GNUTLS_SYSTEM_PRIORITY_FILE is %s.\n", debugstr_a(env_str));
++@@ -178,6 +186,7 @@ fail:
++ 
++ static NTSTATUS process_detach( void *args )
++ {
+++#ifndef __PROSPERO__
++     if (libgnutls_handle)
++     {
++         if (TRACE_ON( crypt ))
++@@ -186,6 +195,12 @@ static NTSTATUS process_detach( void *args )
++         dlclose( libgnutls_handle );
++         libgnutls_handle = NULL;
++     }
+++#else
+++    /* PS5 (adapted): ntdll unloads crypt32.prx with crypt32.dll (release_builtin_module), and libgnutls.prx, which
+++     * stays, must not keep a log callback into it. */
+++    if (libgnutls_handle && TRACE_ON( crypt ))
+++        pgnutls_global_set_log_function( NULL );
+++#endif
++     return STATUS_SUCCESS;
++ }
++ #define RSA_MAGIC_KEY  ('R' | ('S' << 8) | ('A' << 16) | ('2' << 24))
++diff --git a/dlls/secur32/schannel_gnutls.c b/dlls/secur32/schannel_gnutls.c
++index 05640c8..913b41c 100644
++--- a/dlls/secur32/schannel_gnutls.c
+++++ b/dlls/secur32/schannel_gnutls.c
++@@ -1485,6 +1485,10 @@ static NTSTATUS process_attach( void *args )
++ {
++     int ret;
++ 
+++    /* PS5: keep libgnutls.prx loaded across PE unloads so its constructor's
+++     * ScePthread mutexes are not leaked on dlclose (see crypt32/unixlib.c). */
+++    if (libgnutls_handle) return STATUS_SUCCESS;
+++
++     if ((system_priority_file = getenv("GNUTLS_SYSTEM_PRIORITY_FILE")))
++     {
++         TRACE("GNUTLS_SYSTEM_PRIORITY_FILE is %s.\n", debugstr_a(system_priority_file));
++@@ -1620,6 +1624,7 @@ fail:
++ 
++ static NTSTATUS process_detach( void *args )
++ {
+++#ifndef __PROSPERO__
++     if (libgnutls_handle)
++     {
++         if (TRACE_ON(secur32))
++@@ -1628,6 +1633,12 @@ static NTSTATUS process_detach( void *args )
++         dlclose(libgnutls_handle);
++         libgnutls_handle = NULL;
++     }
+++#else
+++    /* PS5 (adapted): as in crypt32, secur32.prx may be unloaded with secur32.dll while libgnutls.prx stays; no log
+++     * callback may point into it. */
+++    if (libgnutls_handle && TRACE_ON(secur32))
+++        pgnutls_global_set_log_function(NULL);
+++#endif
++     return STATUS_SUCCESS;
++ }
++ 
+diff --git a/wine/patches/1108-ntdll-ps5-a-thread-reads-back-the-debug-registers-it-set.patch b/wine/patches/1108-ntdll-ps5-a-thread-reads-back-the-debug-registers-it-set.patch
+new file mode 100644
+index 0000000..f7ff01c
+--- /dev/null
++++ b/wine/patches/1108-ntdll-ps5-a-thread-reads-back-the-debug-registers-it-set.patch
+@@ -0,0 +1,79 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Mihawk <163614687+mihawk-99@users.noreply.github.com>
++Date: Sun, 25 Oct 2026 08:20:00 -0400
++Subject: [PATCH] ntdll: PS5: a thread reads back the debug registers it set.
++
++NtGetContextThread on the current thread with CONTEXT_DEBUG_REGISTERS asks
++the server. The console's server cannot read debug registers (a process
++has no ptrace there; server/ptrace.c falls back to its empty
++get_thread_context), answers without them, and the call succeeds with the
++caller's buffer left as it was: ntdll's exception test set Dr0-Dr7 and
++read back 0xcccccccccccccccc for all six (exception.c:9241-9246, 12
++failures, PE64 console, 2026-10-25), where Linux Wine reads back what was
++set. In this tree it is worse than in MihawkOS's: the code after the
++server call then stores that garbage as the thread's cached values
++(amd64_thread_data), so even NtSetContextThread's later comparison works
++from it. Anti-debugging code reads those registers to find a debugger's
++breakpoints, and garbage there is one.
++
++The thread's own values are now always the ones it set last (Wine already
++keeps them, amd64_thread_data; NtSetContextThread fills them). Hardware
++breakpoints still do not fire on the console; only what a program reads
++back changes. A 32-bit thread's read (WoW64, get_thread_wow64_context) is
++answered the same way: it asked the server too, and copied what came back
++over the kept values (exception.c:1016-1021, 9241-9246, PE32 console).
++Another thread's context still goes to the server, as before.
++
++Adapted: this tree's NtGetContextThread always asks the server for debug
++registers (MihawkOS's base had a use_cached_debug_regs path keyed on Dr7),
++so the self read is answered before that decision in both functions. The
++decision and the copy are pw_debug_regs_from_cache and
++PW_DEBUG_REGS_FROM_CACHE in pw_debug_regs.h, which the fork keeps at
++wine/ps5/context/pw_debug_regs.h, stages beside signal_x86_64.c
++(tools/build_wine_ps5.sh) and tests on the host
++(tests/test_pw_debug_regs.c). Only built with __PROSPERO__.
++
++Ported from MihawkOS 8a9c117 wine/patches/2083-ntdll-ps5-a-thread-reads-back-the-debug-registers-it-set.patch (LGPL-2.1-or-later)
++Ported to PS5 PC Game Launcher as Wine patch 1108 from MihawkOS (mihawk-99/PS5_MihawkOS ee6f5304, wine/patches/2083-ntdll-ps5-a-thread-reads-back-the-debug-registers-it-set.patch).
++
++diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
++index beb5f5a..17a4c2d 100644
++--- a/dlls/ntdll/unix/signal_x86_64.c
+++++ b/dlls/ntdll/unix/signal_x86_64.c
++@@ -83,6 +83,9 @@ extern void _thread_set_tsd_base(uint64_t);
++ #include "wine/list.h"
++ #include "wine/asm.h"
++ #include "unix_private.h"
+++#ifdef __PROSPERO__
+++#include "pw_debug_regs.h"
+++#endif
++ #include "wine/debug.h"
++ 
++ WINE_DEFAULT_DEBUG_CHANNEL(unwind);
++@@ -1412,6 +1415,13 @@ NTSTATUS WINAPI NtGetContextThread( HANDLE handle, CONTEXT *context )
++ 
++     if (self && !frame) return STATUS_ACCESS_DENIED;
++ 
+++#ifdef __PROSPERO__
+++    /* The console's server cannot read debug registers (a process has no ptrace there): it answered without them,
+++     * the caller's buffer came back as it went in and was then stored as the cached values below. Anti-debugging
+++     * code reads garbage there as a debugger's breakpoints. A thread's own are the ones it set last. */
+++    if (pw_debug_regs_from_cache( self, &needed_flags, CONTEXT_DEBUG_REGISTERS ))
+++        PW_DEBUG_REGS_FROM_CACHE( context, amd64_data, CONTEXT_DEBUG_REGISTERS );
+++#endif
++     /* debug registers require a server call */
++     if (needed_flags & CONTEXT_DEBUG_REGISTERS) self = FALSE;
++ 
++@@ -1663,6 +1673,12 @@ NTSTATUS get_thread_wow64_context( HANDLE handle, void *ctx, ULONG size )
++ 
++     needed_flags = context->ContextFlags & ~CONTEXT_i386;
++ 
+++#ifdef __PROSPERO__
+++    /* As for a 64-bit thread (NtGetContextThread): the server cannot read debug registers here, and the values it
+++     * did not give back also replaced the cached ones (ntdll exception tests, PE32 console). */
+++    if (pw_debug_regs_from_cache( self, &needed_flags, CONTEXT_I386_DEBUG_REGISTERS ))
+++        PW_DEBUG_REGS_FROM_CACHE( context, amd64_data, CONTEXT_I386_DEBUG_REGISTERS );
+++#endif
++     /* debug registers require a server call */
++     if (needed_flags & CONTEXT_I386_DEBUG_REGISTERS) self = FALSE;
++ 
+diff --git a/wine/patches/1109-dbghelp-a-live-process-without-a-unix-loader-address-is-still-live.patch b/wine/patches/1109-dbghelp-a-live-process-without-a-unix-loader-address-is-still-live.patch
+new file mode 100644
+index 0000000..7b62151
+--- /dev/null
++++ b/wine/patches/1109-dbghelp-a-live-process-without-a-unix-loader-address-is-still-live.patch
+@@ -0,0 +1,44 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Mihawk <163614687+mihawk-99@users.noreply.github.com>
++Date: Tue, 27 Oct 2026 01:30:00 -0400
++Subject: [PATCH] dbghelp: a live process without a Unix loader address is
++ still live.
++
++check_live_target reads the Unix loader's image address that ntdll puts in
++the PEB (CloudFileFlags) and refused a process where it is 0. On the
++console it is always 0: ntdll's get_image_address has no getauxval there
++(HAVE_GETAUXVAL is not defined for the PS5 build), and no ELF loader maps
++the modules. So SymInitialize with fInvadeProcess failed for every live
++process ("failed to initialize process"), and with it every
++MiniDumpWriteDump, which a game's crash handler calls (Breakpad, Unreal's
++crash reporter): dbghelp minidump.c:91 in both builds, and the test then
++read the empty dump and crashed (minidump-trace, 2026-10-27). With no
++address the process is now live with its Windows modules only, which
++dbghelp already does when the address cannot be read.
++
++The hunk is unchanged from the source. It is not conditional: dbghelp is
++a PE module, built without __PROSPERO__, and on other hosts the address is
++never 0 for a live Wine process.
++
++Ported from MihawkOS 8a9c117 wine/patches/2101-dbghelp-a-live-process-without-a-unix-loader-address-is-still-live.patch (LGPL-2.1-or-later)
++Ported to PS5 PC Game Launcher as Wine patch 1109 from MihawkOS (mihawk-99/PS5_MihawkOS ee6f5304, wine/patches/2101-dbghelp-a-live-process-without-a-unix-loader-address-is-still-live.patch).
++
++diff --git a/dlls/dbghelp/dbghelp.c b/dlls/dbghelp/dbghelp.c
++index 911daec..fc5d2f4 100644
++--- a/dlls/dbghelp/dbghelp.c
+++++ b/dlls/dbghelp/dbghelp.c
++@@ -414,7 +414,13 @@ static BOOL check_live_target(struct process* pcs, BOOL wow64, BOOL child_wow64)
++         free(buf);
++     }
++ 
++-    if (!base) return FALSE;
+++    /* no Unix loader address (the console's ntdll has no getauxval and no ELF loader to point at): the process is
+++     * still live, with its Windows modules only, as when the address cannot be read below */
+++    if (!base)
+++    {
+++        pcs->loader = &empty_loader_ops;
+++        return TRUE;
+++    }
++ 
++     TRACE("got debug info address %#I64x from PEB %p\n", base, pbi.PebBaseAddress);
++     if (base != (ULONG_PTR)base || (!elf_read_wine_loader_dbg_info(pcs, base) && !macho_read_wine_loader_dbg_info(pcs, base)))
+diff --git a/wine/ps5/context/pw_debug_regs.h b/wine/ps5/context/pw_debug_regs.h
+new file mode 100644
+index 0000000..d90d12c
+--- /dev/null
++++ b/wine/ps5/context/pw_debug_regs.h
+@@ -0,0 +1,35 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_DEBUG_REGS_H
++#define PW_DEBUG_REGS_H
++/* A thread's read of its own debug registers on PS5 (Wine patch 1108, from MihawkOS 2083).
++ *
++ * Wine asks the server for Dr0-Dr7 whenever NtGetContextThread (or its WoW64 twin) wants them. The console's
++ * server has no ptrace: its get_thread_context is the empty fallback, the reply carries no debug registers, the
++ * caller's buffer comes back as it went in (0xcc in ntdll's exception test) and ntdll then even stores that
++ * garbage as the thread's cached values. Anti-debugging code reads those registers looking for a debugger's
++ * breakpoints. On PS5 a thread's own read is answered from the values it set last (amd64_thread_data, which
++ * NtSetContextThread already fills); another thread's read still goes to the server. Hardware breakpoints still
++ * do not fire; only what a program reads back changes.
++ *
++ * Header-only, no Wine types, so the decision is host-testable (tests/test_pw_debug_regs.c). */
++
++/* Whether this read is served from the thread's cached values: the thread reads its own context and wants its debug
++ * registers. flag is CONTEXT_DEBUG_REGISTERS or CONTEXT_I386_DEBUG_REGISTERS as Wine spells them (with the
++ * architecture bit, which needed, as ntdll computes it, no longer has); the test is the one ntdll makes, a common
++ * bit. When it is served here, the flag is taken out of *needed so neither the server call nor ntdll's "update the
++ * cached version" step sees it. */
++static inline int pw_debug_regs_from_cache( int self, unsigned int *needed, unsigned int flag )
++{
++    if (!self || !needed || !(*needed & flag)) return 0;
++    *needed &= ~flag;
++    return 1;
++}
++
++/* Copies the cached Dr0-Dr3, Dr6, Dr7 (fields dr0..dr7 of src) into a CONTEXT-like dst (fields Dr0..Dr7) and
++ * reports them present in dst->ContextFlags. Works for CONTEXT (DWORD64) and I386_CONTEXT (DWORD): a WoW64
++ * thread's cached values came from a 32-bit context, so the conversion only drops bits it never set. */
++#define PW_DEBUG_REGS_FROM_CACHE( dst, src, flag ) do { \
++    (dst)->Dr0 = (src)->dr0; (dst)->Dr1 = (src)->dr1; (dst)->Dr2 = (src)->dr2; (dst)->Dr3 = (src)->dr3; \
++    (dst)->Dr6 = (src)->dr6; (dst)->Dr7 = (src)->dr7; (dst)->ContextFlags |= (flag); } while (0)
++
++#endif
+diff --git a/wine/ps5/crypto/pw_tls_keep.h b/wine/ps5/crypto/pw_tls_keep.h
+new file mode 100644
+index 0000000..6e30446
+--- /dev/null
++++ b/wine/ps5/crypto/pw_tls_keep.h
+@@ -0,0 +1,34 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_TLS_KEEP_H
++#define PW_TLS_KEEP_H
++/* libgnutls.prx stays loaded once pw_wine_dl has loaded it (PEERS item 11; the loader half of Wine patch 1107,
++ * from PC5's Wine 1005).
++ *
++ * crypt32's and secur32's Unix sides dlopen("libgnutls.so") in their process_attach and dlclose it in
++ * process_detach, which run with every load and unload of their PE side. A game that pairs CryptAcquireContext and
++ * CryptReleaseContext without holding rsaenh.dll (Spec Ops: The Line, 207 pairs at start) loads and unloads
++ * rsaenh.dll and crypt32.dll each time. On the console every load of libgnutls.prx runs GnuTLS's constructor,
++ * which makes 121 ScePthread mutexes, and the unload's module_stop never runs its destructor: about 12,900 mutexes
++ * after 107 pairs, the kernel's pthread pool is spent ("[ScePthread/System] Internal Memory is running out.") and
++ * the console freezes. Keeping the module loaded makes the constructor run once per process; GnuTLS's own
++ * gnutls_global_init/deinit count stays balanced and creates nothing after the first.
++ *
++ * This lives in the loader (ntdll.prx), so it holds for the crypt32.prx and secur32.prx the runtime ships from the
++ * release as well as for ones rebuilt with Wine patch 1107. Header-only for tests/test_pw_tls_keep.c. */
++#include <string.h>
++
++/* Whether a module opened by this path stays loaded for the life of the process: "libgnutls" as the file name's
++ * stem, bare or with a directory, as .so (with or without a version suffix) or .prx. */
++static inline int pw_tls_keep_loaded( const char *path )
++{
++    static const char stem[] = "libgnutls";
++    const char *base;
++    if (!path) return 0;
++    base = strrchr( path, '/' );
++    base = base ? base + 1 : path;
++    if (strncmp( base, stem, sizeof(stem) - 1 )) return 0;
++    base += sizeof(stem) - 1;
++    return !*base || !strcmp( base, ".prx" ) || (!strncmp( base, ".so", 3 ) && (!base[3] || base[3] == '.'));
++}
++
++#endif
+diff --git a/wine/ps5/pw_wine_dl.c b/wine/ps5/pw_wine_dl.c
+index 5833faf..817cfaa 100644
+--- a/wine/ps5/pw_wine_dl.c
++++ b/wine/ps5/pw_wine_dl.c
+@@ -1,6 +1,7 @@
+ /* SPDX-License-Identifier: LGPL-2.1-or-later */
+ #include "pw_wine_dl.h"
+ #include "pw_wine_prx.h"
++#include "crypto/pw_tls_keep.h"
+ #include <pthread.h>
+ #include <string.h>
+ 
+@@ -134,6 +135,9 @@ static void *open_locked(const char *path)
+     int (*start)(size_t,const void *)=(int (*)(size_t,const void *))
+         (uintptr_t)pw_prx_lookup(module->descriptor,"module_start");
+     if(start)(void)start(0,NULL);
++    /* libgnutls.prx keeps a reference of its own: its constructor's mutexes
++     * leak on every unload (crypto/pw_tls_keep.h). */
++    if(pw_tls_keep_loaded(path))module->references++;
+     return module;
+ }
+ void *pw_wine_dl_open(const char *path)
+diff --git a/wine/ps5/pw_wine_dl.h b/wine/ps5/pw_wine_dl.h
+index ba9e10b..7e0d900 100644
+--- a/wine/ps5/pw_wine_dl.h
++++ b/wine/ps5/pw_wine_dl.h
+@@ -10,7 +10,8 @@
+  * directory, then beside each module already loaded or adopted, so win32u's
+  * dlopen("libfreetype.so") finds libfreetype.prx beside ntdll.prx. The
+  * module's PRXDESC1 descriptor supplies every symbol, and its module_start,
+- * when exported, is called once after load because the firmware does not. Loads are reference counted by path.
++ * when exported, is called once after load because the firmware does not. Loads are reference counted by path;
++ * libgnutls stays loaded once loaded (crypto/pw_tls_keep.h).
+  * The kernel calls are injected so the logic is host-testable. */
+ enum { PW_WINE_DL_MAX_MODULES=32,PW_WINE_DL_MAX_PATH=512,PW_WINE_DL_REPORT=1024 };
+ typedef struct PwWineDlOps {
+-- 
+2.43.0
+

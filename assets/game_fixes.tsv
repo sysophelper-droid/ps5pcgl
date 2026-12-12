@@ -1,0 +1,105 @@
+# Per-game fixes (docs/research/PEERS_2026-11-16.md C40): source of src/game_fixes_data.h (python3 scripts/game_fixes_gen.py).
+# Made by: python3 -I scripts/game_fixes_gen.py extract <umu-protonfixes> --commit 9466f1e
+# Source: umu-protonfixes (github.com/Open-Wine-Components/umu-protonfixes) 9466f1e, BSD-2-Clause, Copyright (c) 2018, Chris Simons;
+#   data only (env names/values, DLL load orders, arguments, registry values), no Python is carried.
+# Mapping and deny-lists: MihawkOS docs/PROTON_GAME_KNOWLEDGE.md ee6f530 (GPL-3.0-or-later).
+# Licence notice of the source (BSD-2-Clause): see THIRD_PARTY.md and the header of src/game_fixes_data.h.
+# Hand edits: keep the columns; --check refuses a row our runtime cannot take.
+# Fix files: 482; keyed by a store id we know: 343 (64 with rows); not keyed: other_store 60, store_defaults 3, gog_keyed_by_steam_id 52, epic_keyed_by_steam_id 24
+# Files with skipped calls: args_with_host_step 4, args_with_start_file_replacement 9, conditional 18, cpu_topology 10, dll_reserved 2, env_computed 1, env_delete 1, env_linux_only 24, env_locale 1, env_proton_or_wine 12, host_step 21, per_id_code 18, proton_switch 20, registry_computed 1, registry_host_drive 2, registry_linux_pad 4, start_file_replacement 20, winetricks_setting 11, winetricks_verb 158
+# Skipped calls: args_with_host_step 5, args_with_start_file_replacement 9, conditional 45, cpu_topology 10, dll_reserved 2, env_computed 1, env_delete 2, env_linux_only 26, env_locale 1, env_proton_or_wine 14, host_step 21, per_id_code 20, proton_switch 30, registry_computed 1, registry_host_drive 4, registry_linux_pad 4, start_file_replacement 20, winetricks_setting 11, winetricks_verb 268
+# Hand rows (source "manual..."): 10
+store	id	kind	key	name	value	source
+steam	2620	env	MESA_EXTENSION_MAX_YEAR		2003	gamefixes-steam/2620.py
+steam	6020	env	MESA_EXTENSION_MAX_YEAR		2003	gamefixes-steam/6020.py
+steam	6030	env	MESA_EXTENSION_MAX_YEAR		2003	gamefixes-steam/6030.py
+steam	8190	args			-borderless	gamefixes-steam/8190.py
+steam	9010	env	MESA_EXTENSION_MAX_YEAR		2003	gamefixes-steam/9010.py
+steam	15130	reg	HKLM\Software\Wow6432Node\Ubisoft			gamefixes-steam/15130.py
+steam	15130	reg	HKLM\Software\Wow6432Node\Ubisoft\Beyond Good & Evil	InstallLanguage	REG_DWORD:1	gamefixes-steam/15130.py
+steam	16730	reg	HKCU\Software\Wine	Version	REG_SZ:winxp	gamefixes-steam/16730.py
+steam	39190	args			Zonematch=true	gamefixes-steam/39190.py
+steam	39510	dll	*dsound		b	gamefixes-steam/39510.py -> gamefixes-steam/65540.py
+steam	39510	dll	ddraw		n,b	gamefixes-steam/39510.py -> gamefixes-steam/65540.py
+steam	39510	dll	dinput		n,b	gamefixes-steam/39510.py -> gamefixes-steam/65540.py
+steam	48190	args			-playoffline	gamefixes-steam/48190.py
+steam	63710	dll	d3dx9_43		n	gamefixes-steam/63710.py
+steam	63710	dll	d3dcompiler_43		n	gamefixes-steam/63710.py
+steam	65540	dll	*dsound		b	gamefixes-steam/65540.py
+steam	65540	dll	ddraw		n,b	gamefixes-steam/65540.py
+steam	65540	dll	dinput		n,b	gamefixes-steam/65540.py
+steam	70400	dll	streamci		n	gamefixes-steam/70400.py
+steam	70420	dll	streamci		n	gamefixes-steam/70420.py
+steam	105450	reg	HKCU\Software\Wine	Version	REG_SZ:winxp	gamefixes-steam/105450.py
+steam	110800	args			-dx11	gamefixes-steam/110800.py
+steam	201480	dll	streamci		n	gamefixes-steam/201480.py
+steam	206480	dll	libglesv2			gamefixes-steam/206480.py
+steam	206500	args			/dx11	gamefixes-steam/206500.py
+steam	212500	dll	libglesv2			gamefixes-steam/212500.py
+steam	223750	dll	wbemprox		n	gamefixes-steam/223750.py
+steam	228260	dll	sdnxlfonts			gamefixes-steam/228260.py
+steam	241990	dll	sdnxlfonts			gamefixes-steam/241990.py
+steam	244210	dll	dwrite		n,b	gamefixes-steam/244210.py
+steam	244210	reg	HKCU\Software\Wine	Version	REG_SZ:win10	gamefixes-steam/244210.py
+steam	268050	reg	HKCU\Software\Wine	Version	REG_SZ:win7	gamefixes-steam/268050.py
+steam	281280	reg	HKCU\Software\Wine	Version	REG_SZ:winxp	gamefixes-steam/281280.py
+steam	281280	args			-VS0 -CS0	gamefixes-steam/281280.py
+steam	287310	dll	ddraw		n	gamefixes-steam/287310.py
+steam	287310	dll	dinput		n	gamefixes-steam/287310.py
+steam	289130	args			-useembedded	gamefixes-steam/289130.py
+steam	311240	dll	libglesv2			gamefixes-steam/311240.py
+steam	418370	env	PW_REAL_NETTABLES		1	manual: PEERS B34 PW_REAL_NETTABLES (net group NOTES section 6; ids: Playden COMPATIBILITY.md store links, RE7/DMC5 Steam store)
+steam	424840	args			-onethread	gamefixes-steam/424840.py
+steam	447040	args			-eac_launcher -nosplash	gamefixes-steam/447040.py
+steam	465280	reg	HKCU\Software\Wine	Version	REG_SZ:win7	gamefixes-steam/465280.py
+steam	495420	reg	HKCU\Software\Wine	Version	REG_SZ:win7	gamefixes-steam/495420.py
+steam	506510	dll	dcomp			gamefixes-steam/506510.py
+steam	559620	dll	ddraw		n,b	gamefixes-steam/559620.py
+steam	559620	dll	winmm		n,b	gamefixes-steam/559620.py
+steam	593600	dll	mprapi		n	gamefixes-steam/593600.py
+steam	601150	env	PW_REAL_NETTABLES		1	manual: PEERS B34 PW_REAL_NETTABLES (net group NOTES section 6; ids: Playden COMPATIBILITY.md store links, RE7/DMC5 Steam store)
+steam	646570	env	PW_REAL_NETTABLES		1	manual: PEERS B34 PW_REAL_NETTABLES (net group NOTES section 6; ids: Playden COMPATIBILITY.md store links, RE7/DMC5 Steam store)
+steam	782330	args			+com_skipSignInManager 1	gamefixes-steam/782330.py
+steam	883710	env	PW_REAL_NETTABLES		1	manual: PEERS B34 PW_REAL_NETTABLES (net group NOTES section 6; ids: Playden COMPATIBILITY.md store links, RE7/DMC5 Steam store)
+steam	952060	env	PW_REAL_NETTABLES		1	manual: PEERS B34 PW_REAL_NETTABLES (net group NOTES section 6; ids: Playden COMPATIBILITY.md store links, RE7/DMC5 Steam store)
+steam	1017900	args			-NoStartup	gamefixes-steam/1017900.py
+steam	1062040	dll	xactengine3_7		n	gamefixes-steam/1062040.py
+steam	1112400	reg	HKCU\Software\Wine	Version	REG_SZ:win10	gamefixes-steam/1112400.py
+steam	1144400	args			-vomstyle=layer	gamefixes-steam/1144400.py
+steam	1174180	args			-fullscreen -vulkan	gamefixes-steam/1174180.py
+steam	1196590	env	PW_REAL_NETTABLES		1	manual: PEERS B34 PW_REAL_NETTABLES (net group NOTES section 6; ids: Playden COMPATIBILITY.md store links, RE7/DMC5 Steam store)
+steam	1250410	args			-FastLaunch	gamefixes-steam/1250410.py
+steam	1286880	dll	vulkan-1		b	gamefixes-steam/1286880.py
+steam	1446780	env	PW_REAL_NETTABLES		1	manual: PEERS B34 PW_REAL_NETTABLES (net group NOTES section 6; ids: Playden COMPATIBILITY.md store links, RE7/DMC5 Steam store)
+steam	1467450	dll	*dsound		b	gamefixes-steam/1467450.py -> gamefixes-steam/65540.py
+steam	1467450	dll	ddraw		n,b	gamefixes-steam/1467450.py -> gamefixes-steam/65540.py
+steam	1467450	dll	dinput		n,b	gamefixes-steam/1467450.py -> gamefixes-steam/65540.py
+steam	1500540	dll	dinput		n,b	gamefixes-steam/1500540.py
+steam	1500540	dll	winmm		n,b	gamefixes-steam/1500540.py
+steam	1662840	args			-vomstyle=layer	gamefixes-steam/1662840.py
+steam	1664350	dll	vulkan-1		b	gamefixes-steam/1664350.py
+steam	2135150	dll	winhttp		n,b	gamefixes-steam/2135150.py
+steam	2399420	dll	d3dx11_43		b	gamefixes-steam/2399420.py
+steam	3681810	reg	HKCU\Software\Wine	Version	REG_SZ:win7	gamefixes-steam/3681810.py
+steam	3950020	dll	dcomp			gamefixes-steam/3950020.py
+gog	1141086411	dll	dsound		n,b	gamefixes-gog/umu-1141086411.py
+gog	1207658752	reg	HKEY_CURRENT_USER\Software\Wine	Version	REG_SZ:win98	gamefixes-gog/umu-1207658752.py
+gog	1207658752	dll	winmm		n,b	gamefixes-gog/umu-1207658752.py
+gog	1207659126	env	MESA_EXTENSION_MAX_YEAR		2002	gamefixes-gog/umu-1207659126.py
+gog	1228964594	env	MESA_EXTENSION_MAX_YEAR		2003	gamefixes-gog/umu-1228964594.py
+gog	1445591825	dll	sdnxlfonts			gamefixes-gog/umu-1445591825.py -> gamefixes-steam/228260.py
+gog	1580232252	dll	ddraw		n,b	gamefixes-gog/umu-1580232252.py
+gog	1580232252	dll	dinput		n,b	gamefixes-gog/umu-1580232252.py
+gog	1584652180	dll	ddraw		n,b	gamefixes-gog/umu-1584652180.py
+gog	1587885678	dll	ddraw		n,b	gamefixes-gog/umu-1587885678.py
+gog	1587885678	dll	dinput		n,b	gamefixes-gog/umu-1587885678.py
+gog	1597741823	dll	ddraw		n,b	gamefixes-gog/umu-1597741823.py
+gog	1597741823	dll	dinput		n,b	gamefixes-gog/umu-1597741823.py
+gog	1661434114	dll	ddraw		n,b	gamefixes-gog/umu-1661434114.py
+gog	1661434114	dll	dinput		n,b	gamefixes-gog/umu-1661434114.py
+gog	1771973390	dll	ddraw		n,b	gamefixes-gog/umu-1771973390.py
+gog	1771973390	dll	dinput		n,b	gamefixes-gog/umu-1771973390.py
+gog	1828104558	env	MESA_EXTENSION_MAX_YEAR		2003	gamefixes-gog/umu-1828104558.py
+gog	1770556474	dll	d3dx9_39		n	manual: native D3DX - Bound in Blood crashes on a garbage shader profile with Wine's d3dx9_39 (docs/D3DX_NATIVE.md; id: goggame-1770556474.info)
+gog	1909524379	dll	d3dx9_29		n	manual: native D3DX - Call of Juarez draws only the HUD with Wine's HLSL compiler (docs/D3DX_NATIVE.md; id: goggame-1909524379.info)
+steam	21980	dll	d3dx9_39		n	manual: native D3DX - Call of Juarez: Bound in Blood, the Steam release of the GOG row above (docs/D3DX_NATIVE.md)

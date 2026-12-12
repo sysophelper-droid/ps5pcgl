@@ -1,0 +1,77 @@
+From e1ce487c310ee00134eaf56fcbcf9ad7ee191b26 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 3 Nov 2026 12:00:00 +0000
+Subject: [PATCH] wsi/videoout: Flips, queued presents and the fence wait, for
+ a stall watch
+
+The PS5 title counts a game frame while the swapchain isn't idle, which
+a present stuck on its fence also is: Horizon Zero Dawn stayed black with
+the title seeing frames and never dumping its threads. wsi_videoout_stats
+gives the flips submitted so far, the presents queued and how long the
+flip thread has waited on the oldest one's fence (PS5 PC Game Launcher,
+MIT as Mesa).
+---
+ src/vulkan/wsi/wsi_common_private.h  |  1 +
+ src/vulkan/wsi/wsi_common_videoout.c | 19 +++++++++++++++++++
+ 2 files changed, 20 insertions(+)
+
+diff --git a/src/vulkan/wsi/wsi_common_private.h b/src/vulkan/wsi/wsi_common_private.h
+index e80770575f9..d78016d2925 100644
+--- a/src/vulkan/wsi/wsi_common_private.h
++++ b/src/vulkan/wsi/wsi_common_private.h
+@@ -604,6 +604,7 @@ wsi_common_get_time_domain(VkSwapchainKHR _swapchain,
+ /* The PlayStation 5's display (wsi_common_videoout.c): CPU frames shown
+  * while no swapchain presents, for a title's own presenter. */
+ bool wsi_videoout_idle(void);
++void wsi_videoout_stats(int64_t *flips, uint32_t *queued, uint64_t *waiting_ns);
+ int wsi_videoout_show_tiled(const void *tiled, uint64_t bytes, uint32_t width, uint32_t height);
+ /* Where the presenting swapchain's images show in its framebuffers. */
+ bool wsi_videoout_present_rect(VkRect2D *rect, VkExtent2D *frame);
+diff --git a/src/vulkan/wsi/wsi_common_videoout.c b/src/vulkan/wsi/wsi_common_videoout.c
+index 42f9b803040..f648f1fc8aa 100644
+--- a/src/vulkan/wsi/wsi_common_videoout.c
++++ b/src/vulkan/wsi/wsi_common_videoout.c
+@@ -270,6 +270,8 @@ struct wsi_videoout_output {
+    int64_t flip_argument;
+    /* When a swapchain last flipped; CPU frames show only once it is idle. */
+    uint64_t swapchain_flip_ns;
++   /* Since when the flip thread waits on the oldest present's fence, 0 when it doesn't (wsi_videoout_stats). */
++   uint64_t fence_wait_ns;
+    /* The set CPU frames are copied into (wsi_videoout_show_tiled), and the
+     * buffer of it written last; -1 before the first. */
+    int32_t cpu_set;
+@@ -597,7 +599,9 @@ videoout_flip_thread(void *data)
+ 
+       struct wsi_videoout_swapchain *chain = present.chain;
+       const struct wsi_device *wsi = chain->base.wsi;
++      __atomic_store_n(&out->fence_wait_ns, os_time_get_nano(), __ATOMIC_RELAXED);
+       wsi->WaitForFences(chain->base.device, 1, &present.fence, VK_TRUE, UINT64_MAX);
++      __atomic_store_n(&out->fence_wait_ns, 0, __ATOMIC_RELAXED);
+ 
+       mtx_lock(&out->lock);
+       const int64_t argument = out->flip_argument + 1;
+@@ -634,6 +638,21 @@ videoout_cpu_idle_locked(void)
+           os_time_get_nano() - out->swapchain_flip_ns >= VIDEOOUT_CPU_IDLE_NS;
+ }
+ 
++/* The flips submitted so far, the presents queued and how long the flip thread has waited on the oldest one's
++ * fence (0 when it isn't waiting), for the title's stall watch: flips that stop with presents queued and a wait
++ * that grows mean the GPU never finished a frame; flips that go on mean the game presents (black) frames. */
++void
++wsi_videoout_stats(int64_t *flips, uint32_t *queued, uint64_t *waiting_ns)
++{
++   call_once(&videoout_once, videoout_output_init_once);
++   mtx_lock(&videoout_output.lock);
++   *flips = videoout_output.flip_argument;
++   *queued = videoout_output.queue_count;
++   mtx_unlock(&videoout_output.lock);
++   const uint64_t since = __atomic_load_n(&videoout_output.fence_wait_ns, __ATOMIC_RELAXED);
++   *waiting_ns = since ? os_time_get_nano() - since : 0;
++}
++
+ bool
+ wsi_videoout_idle(void)
+ {
+-- 
+2.43.0
+

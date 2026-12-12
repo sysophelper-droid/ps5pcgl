@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 1 Nov 2026 21:30:00 +0100
+Subject: [PATCH 32/32] ps5steam: RADV's built-in shader cache in one part, two
+ files
+
+Batman: Arkham Origins ran out of files outside the Wine server: the
+title's regular-file descriptors jumped by 174 within three seconds of
+DXVK creating its Vulkan device, while the server held 38. RADV keeps
+its built-in (meta) shaders in a Mesa cache database
+(disk_cache_create_custom("RADV", ..., "radv_builtin_shaders"), always
+DISK_CACHE_DATABASE) split into MESA_DISK_CACHE_DATABASE_NUM_PARTS
+parts, 50 by default. Parts are opened on first use, but a lookup that
+misses walks every part (mesa_cache_db_multipart_read_entry) and opens
+each - mesa_cache.db and its index, two files kept open until the
+device goes: 100 files, and a title may hold about 250.
+
+The title sets MESA_DISK_CACHE_DATABASE_NUM_PARTS=1 in Wine's
+environment beside MESA_SHADER_CACHE_DIR, before the driver starts: the
+database keeps two files. RADV's main shader cache is Mesa's
+multi-file one, which holds no file open. A profile's [debug] env line
+still overrides it. The parts a cache already has on disk are left
+unused (at most the 32 MiB the built-in cache may grow to).
+---
+ native/wine64_main.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 80ff521..91cf914 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1295,7 +1295,7 @@ int main(int argc, char **argv)
+ {
+     static char prefix[PW_WINE_LIBRARY_PATH + PW_APP_ID_CAPACITY], desktop[24], view[8] = "window";
+     static char radv_cache[PW_WINE_LIBRARY_PATH + 16];
+-    enum { WINE64_FIXED_ENV_COUNT = 7,
++    enum { WINE64_FIXED_ENV_COUNT = 8,
+            WINE64_PROFILE_ENV_CAPACITY = 3 + PW_GAME_GRAPHICS_ENV_MAX + PW_GAME_RUNTIME_ENV_MAX + PW_GAME_CPU_ENV_MAX +
+                                          PW_GAME_CLOCK_ENV_MAX + PW_GAME_DEBUG_ENV_MAX };
+     static PwWineStartEnv extra[WINE64_FIXED_ENV_COUNT + WINE64_PROFILE_ENV_CAPACITY] = {
+@@ -1314,6 +1314,13 @@ int main(int argc, char **argv)
+          * driver keeps the first value, so this must be set before it
+          * starts; a profile's [debug] env line still overrides it. */
+         { "MESA_SHADER_CACHE_DIR", radv_cache },
++        /* PS5 PC Game Launcher (0.2.0-ps5steam.10): RADV keeps its built-in
++         * shaders in a Mesa cache database (disk_cache_create_custom,
++         * "radv_builtin_shaders") of MESA_DISK_CACHE_DATABASE_NUM_PARTS parts,
++         * 50 by default, and a lookup that misses opens every part, two files
++         * each (mesa_cache.db, its index), kept open for the device's life:
++         * 100 of the about 250 files a title may hold. One part keeps two. */
++        { "MESA_DISK_CACHE_DATABASE_NUM_PARTS", "1" },
+         { NULL, NULL }, { NULL, NULL }, { NULL, NULL }, { NULL, NULL }, /* profile-specific environment */
+     };
+     _Static_assert(sizeof(extra) / sizeof(extra[0]) ==

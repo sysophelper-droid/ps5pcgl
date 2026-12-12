@@ -1,0 +1,729 @@
+From b5c2794c5d2d33e552ec77cb16c2d395c16ef3bf Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 16 Nov 2026 04:30:00 +0100
+Subject: [PATCH 66/72] ps5steam: ntdll answers four more questions as Windows
+ does (Wine patches 1097-1100)
+
+Four Wine patches from PC5 (bornaradusin/PC5 fb458e5, its fork patch
+0123), authorship kept:
+
+- 1097 (PC5 Wine 0957): on the console every uid is the player's
+  (security_unix_uid_to_sid gives local_user_sid), so the files a game
+  writes are its own: Necesse could not save its worlds.
+- 1098 (PC5 Wine 0967, after MihawkOS 2427): NtQueryInformationProcess
+  answers ProcessCommandLineInformation (and its WoW64 form), refusing a
+  NULL PEB address or buffer; a handle to the title's own process reads
+  its own parameters directly (ps5_is_own_process: the in-process server
+  has no ptrace to read another process's memory).
+- 1099 (PC5 Wine 0968): GetModuleHandle of an API set finds its host
+  loaded from elsewhere, taking the host's base name without assuming a
+  backslash (Company of Heroes 3 wrote through a null pointer).
+- 1100 (PC5 Wine 0969, after MihawkOS 2457): a thread's own CPU time from
+  CLOCK_THREAD_CPUTIME_ID, and NtGetCurrentProcessorNumber from RDTSCP
+  when CPUID says it is there, folded into the processor count (our 1034
+  WINE_CPU_TOPOLOGY keeps only a count), for job systems that keep
+  per-CPU state.
+
+The size, name and processor rules are wine/ps5/ntdll/pw_ntdll_query.h,
+which tools/build_wine_ps5.sh stages beside ntdll's loader.c (and adds to
+the configure stamp); loader.c includes it on every host, so
+tools/build_host_wine.sh stages it too. Host test: test_pw_ntdll_query.
+
+Ported from bornaradusin/PC5 fb458e5
+patches/prospero-win/0123-PC5-five-Wine-fixes-Zink-patches-and-disk-blocks-in-.patch
+(Wine patches 0957, 0967, 0968, 0969), LGPL-2.1-or-later.
+---
+ Makefile                                      |   3 +-
+ tests/test_build_wine_ps5.py                  |   4 +-
+ tests/test_pw_ntdll_query.c                   | 148 ++++++++++++++++++
+ tools/build_host_wine.sh                      |   5 +-
+ tools/build_wine_ps5.sh                       |   7 +-
+ ...erver-ps5-every-file-is-the-player-s.patch |  43 +++++
+ ...answer-processcommandlineinformation.patch | 104 ++++++++++++
+ ...finds-its-host-loaded-from-elsewhere.patch |  63 ++++++++
+ ...pu-time-and-the-processor-it-runs-on.patch | 112 +++++++++++++
+ wine/ps5/ntdll/pw_ntdll_query.h               |  76 +++++++++
+ 10 files changed, 561 insertions(+), 4 deletions(-)
+ create mode 100644 tests/test_pw_ntdll_query.c
+ create mode 100644 wine/patches/1097-server-ps5-every-file-is-the-player-s.patch
+ create mode 100644 wine/patches/1098-ntdll-answer-processcommandlineinformation.patch
+ create mode 100644 wine/patches/1099-ntdll-getmodulehandle-of-an-api-set-finds-its-host-loaded-from-elsewhere.patch
+ create mode 100644 wine/patches/1100-ntdll-ps5-a-thread-s-own-cpu-time-and-the-processor-it-runs-on.patch
+ create mode 100644 wine/ps5/ntdll/pw_ntdll_query.h
+
+diff --git a/Makefile b/Makefile
+index 442d010..51bef9a 100644
+--- a/Makefile
++++ b/Makefile
+@@ -61,6 +61,7 @@ $(eval $(call test_rule,test_pw_tsc_calibrate,tests/test_pw_tsc_calibrate.c src/
+ $(eval $(call test_rule,test_pw_wine_prefix_cpu,tests/test_pw_wine_prefix_cpu.c src/pw_prefix_temp.c native/pw_wine_prefix.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_wine_vm,tests/test_pw_wine_vm.c,))
+ $(eval $(call test_rule,test_pw_base_layers,tests/test_pw_base_layers.c src/pw_prefix_temp.c native/pw_wine_prefix.c,-D_DEFAULT_SOURCE))
++$(eval $(call test_rule,test_pw_ntdll_query,tests/test_pw_ntdll_query.c,))
+ $(eval $(call test_rule,test_vk_present_interval,tests/test_vk_present_interval.c,-I.))
+ $(BUILD)/test_vk_present_interval: wine/ps5/vulkan/pw_vk_present_interval.h
+ $(eval $(call test_rule,test_vk_radv_profile,tests/test_vk_radv_profile.c wine/ps5/pw_vk_radv_profile.c,-Iwine/ps5))
+@@ -158,7 +159,7 @@ $(eval $(call test_rule,test_pw_key_shared,tests/test_pw_key_shared.c,))
+ $(eval $(call test_rule,test_pw_net,tests/test_pw_net.c,))
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+-	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
++	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+ 	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_wine_sink test_pw_dualsense \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index 232652b..87517f5 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -245,7 +245,8 @@ def check_vk_runtime_staging() -> None:
+                                      ('net', 'ntdll/unix', 'pw_ip_cmsg.h'),
+                                      ('net', '../server', 'pw_sock_buffer.h'),
+                                      ('memory', 'ntdll/unix', 'pw_wine_vm.h'),
+-                                     ('files', 'ntdll/unix', 'pw_disk_space.h')]:
++                                     ('files', 'ntdll/unix', 'pw_disk_space.h'),
++                                     ('ntdll', 'ntdll', 'pw_ntdll_query.h')]:
+             if f'wine/ps5/{family}/' not in block:
+                 continue
+             original = base / f'wine/ps5/{family}/{name}'
+@@ -281,6 +282,7 @@ def check_vk_runtime_staging() -> None:
+     assert '"$root"/wine/ps5/net/*.h' in stamp
+     assert '"$root/wine/ps5/memory/pw_wine_vm.h"' in stamp
+     assert '"$root/wine/ps5/files/pw_disk_space.h"' in stamp
++    assert '"$root/wine/ps5/ntdll/pw_ntdll_query.h"' in stamp
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_pw_ntdll_query.c b/tests/test_pw_ntdll_query.c
+new file mode 100644
+index 0000000..bb2d415
+--- /dev/null
++++ b/tests/test_pw_ntdll_query.c
+@@ -0,0 +1,148 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (ntdll): the decisions of Wine patches 1098-1100
++ * (wine/ps5/ntdll/pw_ntdll_query.h, the code ntdll's loader.c, unix/process.c
++ * and unix/thread.c run): ProcessCommandLineInformation's size, an API set
++ * host's base name, the processor number from RDTSCP and a thread's CPU time. */
++#include <assert.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++
++typedef unsigned short WCHAR;
++#include "../wine/ps5/ntdll/pw_ntdll_query.h"
++
++/* Windows' layouts, as ntdll and wow64 fill them. */
++typedef struct { unsigned short Length, MaximumLength; WCHAR *Buffer; } us64;
++typedef struct { unsigned short Length, MaximumLength; uint32_t Buffer; } us32;
++
++static void w(WCHAR *out, const char *in)
++{
++    while ((*out++ = (unsigned char)*in++)) {}
++}
++
++/* The answer as process.c builds it from the helpers: header, then the text. */
++static int answer(const WCHAR *text, unsigned short bytes, void *info, unsigned int size, unsigned int *needed)
++{
++    us64 *str = info;
++
++    *needed = pw_cmdline_needed(sizeof(us64), bytes);
++    if (!pw_cmdline_fits(size, sizeof(us64), bytes)) return -1;
++    str->Length = str->MaximumLength = bytes;
++    str->Buffer = (WCHAR *)(str + 1);
++    if (bytes) memcpy(str->Buffer, text, bytes);
++    return 0;
++}
++
++static void test_command_line(void)
++{
++    WCHAR text[64];
++    unsigned char buffer[256];
++    unsigned short bytes;
++    unsigned int needed;
++    us64 *str = (us64 *)buffer;
++
++    w(text, "\"C:\\game\\game.exe\" --single-process");
++    for (bytes = 0; text[bytes / 2]; bytes += 2) {}
++    assert(bytes == 70);
++    assert(pw_cmdline_needed(sizeof(us64), bytes) == sizeof(us64) + 70);
++    assert(pw_cmdline_needed(sizeof(us32), bytes) == 8 + 70);
++    /* too small by one byte, and no room even for the header: the needed length, nothing written */
++    memset(buffer, 0xcc, sizeof(buffer));
++    assert(answer(text, bytes, buffer, sizeof(us64) + 69, &needed) == -1 && needed == sizeof(us64) + 70);
++    assert(buffer[0] == 0xcc);
++    assert(answer(text, bytes, buffer, 0, &needed) == -1 && needed == sizeof(us64) + 70);
++    assert(!pw_cmdline_fits(sizeof(us64) - 1, sizeof(us64), 0));
++    /* exactly enough: Buffer just past the header, the text, no terminator required */
++    assert(answer(text, bytes, buffer, sizeof(us64) + 70, &needed) == 0);
++    assert(str->Length == 70 && str->MaximumLength == 70 && (unsigned char *)str->Buffer == buffer + sizeof(us64));
++    assert(!memcmp(str->Buffer, text, 70));
++    /* an empty command line is a header alone */
++    assert(answer(text, 0, buffer, sizeof(us64), &needed) == 0 && needed == sizeof(us64) && str->Length == 0);
++    /* the largest UNICODE_STRING does not wrap */
++    assert(pw_cmdline_needed(sizeof(us64), 0xfffe) == sizeof(us64) + 0xfffe);
++    /* wow64 asks the 64-bit side with len + 8 bytes: whatever fits 32-bit fits 64-bit */
++    for (bytes = 0; bytes < 200; bytes += 2)
++        for (needed = 0; needed < 220; needed++)
++            if (pw_cmdline_fits(needed, sizeof(us32), bytes))
++                assert(pw_cmdline_fits(needed + sizeof(us64) - sizeof(us32), sizeof(us64), bytes));
++}
++
++static int same(const WCHAR *a, const char *b)
++{
++    while (*a && *a == (unsigned char)*b) { a++; b++; }
++    return !*a && !*b;
++}
++
++static void test_basename(void)
++{
++    WCHAR path[64];
++
++    w(path, "C:\\windows\\system32\\ucrtbase.dll");
++    assert(same(pw_path_basename(path), "ucrtbase.dll"));
++    w(path, "c:/windows/syswow64/ucrtbase.dll");
++    assert(same(pw_path_basename(path), "ucrtbase.dll"));
++    w(path, "ucrtbase.dll");
++    assert(pw_path_basename(path) == path);
++    w(path, "C:\\windows\\system32\\");
++    assert(same(pw_path_basename(path), ""));
++    w(path, "");
++    assert(pw_path_basename(path) == path && !*pw_path_basename(path));
++}
++
++static void test_rdtscp(void)
++{
++    assert(pw_cpu_has_rdtscp(0x80000008u, 1u << 27));
++    assert(pw_cpu_has_rdtscp(0x80000001u, 0xffffffffu));
++    assert(!pw_cpu_has_rdtscp(0x80000008u, ~(1u << 27)));
++    assert(!pw_cpu_has_rdtscp(0x80000000u, 1u << 27));
++    assert(!pw_cpu_has_rdtscp(0, 1u << 27));
++}
++
++static void test_cpu_number(void)
++{
++    unsigned int cpu, count, seen;
++
++    /* one processor, or none known: always 0 (the old answer) */
++    assert(pw_cpu_number(7, 1) == 0 && pw_cpu_number(7, 0) == 0);
++    /* a CPU below the count is its own number: 13 CPUs listed for a title */
++    for (cpu = 0; cpu < 13; cpu++) assert(pw_cpu_number(cpu, 13) == cpu);
++    /* past it (a helper's thread on CPU 13-15, or WINE_CPU_TOPOLOGY=4): folded below the count */
++    assert(pw_cpu_number(13, 13) == 0 && pw_cpu_number(15, 13) == 2);
++    assert(pw_cpu_number(6, 4) == 2);
++    /* the node Linux keeps above bit 11 is not part of the CPU */
++    assert(pw_cpu_number((1u << 12) | 5u, 16) == 5);
++    assert(pw_cpu_number(0xfffff000u | 3u, 16) == 3);
++    /* never at or past the count, and stable */
++    for (count = 2; count <= 64; count++)
++        for (cpu = 0; cpu < 0x2000; cpu += 7)
++        {
++            assert(pw_cpu_number(cpu, count) < count);
++            assert(pw_cpu_number(cpu, count) == pw_cpu_number(cpu, count));
++        }
++    /* 16 threads on 16 CPUs see 16 numbers, not one slot */
++    for (seen = 0, cpu = 0; cpu < 16; cpu++) seen |= 1u << pw_cpu_number(cpu, 16);
++    assert(seen == 0xffffu);
++}
++
++static void test_thread_time(void)
++{
++    assert(pw_timespec_to_100ns(0, 0) == 0);
++    assert(pw_timespec_to_100ns(0, 99) == 0);
++    assert(pw_timespec_to_100ns(0, 100) == 1);
++    assert(pw_timespec_to_100ns(1, 0) == 10000000ull);
++    assert(pw_timespec_to_100ns(2, 999999999) == 29999999ull);
++    assert(pw_timespec_to_100ns(86400ll * 365, 500) == 86400ull * 365 * 10000000ull + 5);
++    assert(pw_timespec_to_100ns(-1, 5) == 0 && pw_timespec_to_100ns(1, -5) == 0);
++}
++
++int main(void)
++{
++    test_command_line();
++    test_basename();
++    test_rdtscp();
++    test_cpu_number();
++    test_thread_time();
++    puts("test_pw_ntdll_query: ok");
++    return 0;
++}
+diff --git a/tools/build_host_wine.sh b/tools/build_host_wine.sh
+index fad1ea4..5155856 100755
+--- a/tools/build_host_wine.sh
++++ b/tools/build_host_wine.sh
+@@ -72,6 +72,9 @@ cp "$root/wine/ps5/menu/pw_title_menu.h" "$tree/dlls/ntdll/pw_title_menu.h" ||
+ # PS5 PC Game Launcher (memory, Wine patches 1089-1094): virtual.c includes it on every host.
+ cp "$root/wine/ps5/memory/pw_wine_vm.h" "$tree/dlls/ntdll/unix/pw_wine_vm.h" ||
+     fail "cannot stage the virtual-memory rules"
++# PS5 PC Game Launcher (ntdll, Wine patches 1098-1100): loader.c includes it on every host.
++cp "$root/wine/ps5/ntdll/pw_ntdll_query.h" "$tree/dlls/ntdll/pw_ntdll_query.h" ||
++    fail "cannot stage ntdll's query helpers"
+ 
+ # winegstreamer's PE side is the console's media decoders and parsers (patch
+ # 0490), built here whether or not the PC has GStreamer; its Unix side and
+@@ -81,7 +84,7 @@ configure_args="--prefix=/usr --enable-archs=i386,x86_64 --disable-tests --enabl
+  --without-gstreamer --without-ffmpeg"
+ stamp=$({ printf '%s\n' "$commit" "$configure_args"
+           for patch in $ordered; do cat "$patches/$patch"; done
+-          cat "$root/wine/ps5/memory/pw_wine_vm.h"; } | sha256sum | cut -c1-64)
++          cat "$root/wine/ps5/memory/pw_wine_vm.h" "$root/wine/ps5/ntdll/pw_ntdll_query.h"; } | sha256sum | cut -c1-64)
+ build=$work/build
+ if [ ! -f "$build/Makefile" ] || [ "$(cat "$build/.prospero-stamp" 2>/dev/null)" != "$stamp" ]; then
+     rm -rf "$build"
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index aad4a23..2f2f1a1 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -327,6 +327,10 @@ cp "$root/wine/ps5/memory/pw_wine_vm.h" "$tree/dlls/ntdll/unix/pw_wine_vm.h" ||
+ # which file.c includes (pw_wine_compat_libc.c's fstatvfs includes it from wine/ps5).
+ cp "$root/wine/ps5/files/pw_disk_space.h" "$tree/dlls/ntdll/unix/pw_disk_space.h" ||
+     fail "cannot stage the disk space rules"
++# PS5 PC Game Launcher (ntdll, Wine patches 1098-1100): the command line's size, an API set host's
++# base name, the processor number and a thread's CPU time, which loader.c, unix/process.c and unix/thread.c include.
++cp "$root/wine/ps5/ntdll/pw_ntdll_query.h" "$tree/dlls/ntdll/pw_ntdll_query.h" ||
++    fail "cannot stage ntdll's query helpers"
+ 
+ cflags=${CFLAGS:--g -O2}
+ 
+@@ -339,7 +343,8 @@ stamp=$(
+           "$root"/wine/ps5/vulkan/*.[ch] "$root/wine/ps5/time/pw_qpc_clock.h" "$root/wine/ps5/input/pw_key_shared.h" \
+           "$root/wine/ps5/input/pw_dualsense.h" "$root/wine/ps5/menu/pw_title_menu.h" \
+           "$root/wine/ps5/files/pw_base_dirs.h" "$root"/wine/ps5/net/*.h \
+-          "$root/wine/ps5/memory/pw_wine_vm.h" "$root/wine/ps5/files/pw_disk_space.h"; } | sha256sum | cut -c1-64)
++          "$root/wine/ps5/memory/pw_wine_vm.h" "$root/wine/ps5/files/pw_disk_space.h" \
++          "$root/wine/ps5/ntdll/pw_ntdll_query.h"; } | sha256sum | cut -c1-64)
+ build=$work/build
+ if [ ! -f "$build/Makefile" ] || [ "$(cat "$build/.prospero-stamp" 2>/dev/null)" != "$stamp" ]; then
+     rm -rf "$build"
+diff --git a/wine/patches/1097-server-ps5-every-file-is-the-player-s.patch b/wine/patches/1097-server-ps5-every-file-is-the-player-s.patch
+new file mode 100644
+index 0000000..c2894a8
+--- /dev/null
++++ b/wine/patches/1097-server-ps5-every-file-is-the-player-s.patch
+@@ -0,0 +1,43 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: bornaradusin <bornaradusin@users.noreply.github.com>
++Date: Wed, 4 Nov 2026 10:00:00 +0000
++Subject: [PATCH] server: PS5: Every file is the player's.
++
++The console has one user. A file owned by another id than getuid()'s,
++as a file the game had just made could be, was Anonymous's, so the
++security descriptor gave its user no access: Java's Files.isWritable,
++which checks with AccessCheck, said a new save was read-only, and
++Necesse's zip file system refused to write the world.
++
++On the PS5 security_unix_uid_to_sid now answers the local user for
++every uid; elsewhere the mapping is unchanged. The server runs in the
++title's process there (patch 0110), so this is server/token.c in
++wineserver.prx.
++
++Ported to PS5 PC Game Launcher as Wine patch 1097 from PC5 fb458e5 patches/prospero-win/0123-PC5-five-Wine-fixes-Zink-patches-and-disk-blocks-in-.patch (wine/patches/0957-server-ps5-every-file-is-the-player-s.patch) (LGPL-2.1-or-later).
++---
++ server/token.c | 8 ++++++++
++ 1 file changed, 8 insertions(+)
++
++diff --git a/server/token.c b/server/token.c
++index 3f0662a..73cfe9a 100644
++--- a/server/token.c
+++++ b/server/token.c
++@@ -184,6 +184,14 @@ void security_set_thread_token( struct thread *thread, obj_handle_t handle )
++ 
++ const struct sid *security_unix_uid_to_sid( uid_t uid )
++ {
+++#ifdef __PROSPERO__
+++    /* The console has one user, the player, and a game's files are theirs whichever id
+++     * the kernel gave them: a file the game had just made, owned by another id than
+++     * getuid()'s, was Anonymous's, so its user could not write it (Necesse's saves:
+++     * Java's Files.isWritable, an AccessCheck, said no). */
+++    (void)uid;
+++    return &local_user_sid;
+++#endif
++     /* very simple mapping: either the current user or not the current user */
++     if (uid == getuid())
++         return &local_user_sid;
++-- 
++2.43.0
++
+diff --git a/wine/patches/1098-ntdll-answer-processcommandlineinformation.patch b/wine/patches/1098-ntdll-answer-processcommandlineinformation.patch
+new file mode 100644
+index 0000000..132cd76
+--- /dev/null
++++ b/wine/patches/1098-ntdll-answer-processcommandlineinformation.patch
+@@ -0,0 +1,104 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: bornaradusin <bornaradusin@users.noreply.github.com>
++Date: Wed, 4 Nov 2026 10:00:00 +0000
++Subject: [PATCH] ntdll: Answer ProcessCommandLineInformation.
++
++NtQueryInformationProcess(ProcessCommandLineInformation, class 60), which
++Windows answers from 8.1 on, was an unknown class: every caller got
++STATUS_INVALID_INFO_CLASS. A launcher that checks the command line of the
++game it started read nothing (Mihawk OS: a Chromium-based game checking
++that "--single-process" reached its child). The answer is a UNICODE_STRING
++whose Buffer points just past it, then the text, from the process's
++parameters: the caller's own, or another process's read through its PEB.
++A buffer too small gets STATUS_INFO_LENGTH_MISMATCH with the length needed
++in *ret_len. wow64 converts it as it does the image name.
++
++The size rule is wine/ps5/ntdll/pw_ntdll_query.h (pw_cmdline_needed,
++pw_cmdline_fits), staged by tools/build_wine_ps5.sh as
++dlls/ntdll/pw_ntdll_query.h and run on the host by the fork's
++tests/test_pw_ntdll_query.c. Against PC5's patch this also refuses a
++process without a PEB address and a NULL buffer that claims a size, and
++on the PS5 a handle to the title's own process other than the pseudo
++handle (OpenProcess of its own id) reads its own parameters directly:
++the in-process server has no ptrace to read memory through it.
++
++Ported to PS5 PC Game Launcher as Wine patch 1098 from PC5 fb458e5 patches/prospero-win/0123-PC5-five-Wine-fixes-Zink-patches-and-disk-blocks-in-.patch (wine/patches/0967-ntdll-answer-processcommandlineinformation.patch) (LGPL-2.1-or-later), after Mihawk OS (mihawk-99/PS5_MihawkOS) 6e3b82a wine/patches/2427-ntdll-ps5-a-process-s-command-line-for-any-process.patch (LGPL-2.1-or-later).
++---
++ dlls/ntdll/unix/process.c | 41 +++++++++++++++++++++++++++++++++++++++
++ dlls/wow64/process.c      |  1 +
++ 2 files changed, 42 insertions(+)
++
++diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
++index 71a02a4..5d46bda 100644
++--- a/dlls/ntdll/unix/process.c
+++++ b/dlls/ntdll/unix/process.c
++@@ -1341,6 +1341,8 @@ static BOOL ps5_is_own_process( HANDLE handle )
++ extern NTSTATUS ps5_qpc_anchor( void *args );
++ #include "../pw_qpc_clock.h"
++ #include "../pw_title_menu.h"
+++/* PS5 PC Game Launcher (Wine patch 1098): ProcessCommandLineInformation's size (wine/ps5/ntdll). */
+++#include "../pw_ntdll_query.h"
++ 
++ #ifdef __PROSPERO__
++ /* wine/ps5/pw_wine_sink.c: the menu the PS5 title wants drawn. */
++@@ -1717,6 +1719,45 @@ NTSTATUS WINAPI NtQueryInformationProcess( HANDLE handle, PROCESSINFOCLASS class
++         else ret = STATUS_INFO_LENGTH_MISMATCH;
++         break;
++ 
+++    case ProcessCommandLineInformation:
+++    {
+++        /* As Windows answers it from 8.1 on: a UNICODE_STRING whose Buffer points just past it, then the
+++         * text, read from the process's parameters (PEB, ProcessParameters, CommandLine). A buffer too
+++         * small gets STATUS_INFO_LENGTH_MISMATCH with the length needed (pw_ntdll_query.h). */
+++        UNICODE_STRING command, *str = info;
+++        BOOL own = (handle == GetCurrentProcess());
+++        SIZE_T done;
+++
+++#ifdef __PROSPERO__
+++        /* The title is the only process, and the in-process server cannot read memory through
+++         * another handle to it (no ptrace): OpenProcess of its own id reads its own parameters. */
+++        if (!own) own = ps5_is_own_process( handle );
+++#endif
+++        if (own)
+++            command = peb->ProcessParameters->CommandLine;
+++        else
+++        {
+++            PROCESS_BASIC_INFORMATION pbi;
+++            RTL_USER_PROCESS_PARAMETERS *params = NULL;
+++
+++            if ((ret = NtQueryInformationProcess( handle, ProcessBasicInformation, &pbi, sizeof(pbi), NULL ))) break;
+++            if (!pbi.PebBaseAddress) { ret = STATUS_UNSUCCESSFUL; break; }
+++            if ((ret = NtReadVirtualMemory( handle, &((PEB *)pbi.PebBaseAddress)->ProcessParameters,
+++                                            &params, sizeof(params), &done ))) break;
+++            if (!params) { ret = STATUS_UNSUCCESSFUL; break; }
+++            if ((ret = NtReadVirtualMemory( handle, &params->CommandLine, &command, sizeof(command), &done ))) break;
+++        }
+++        len = pw_cmdline_needed( sizeof(UNICODE_STRING), command.Length );
+++        if (!pw_cmdline_fits( size, sizeof(UNICODE_STRING), command.Length )) { ret = STATUS_INFO_LENGTH_MISMATCH; break; }
+++        if (!str) { ret = STATUS_ACCESS_VIOLATION; break; }
+++        str->Length = str->MaximumLength = command.Length;
+++        str->Buffer = (WCHAR *)(str + 1);
+++        if (!command.Length) break;
+++        if (own) memcpy( str->Buffer, command.Buffer, command.Length );
+++        else ret = NtReadVirtualMemory( handle, command.Buffer, str->Buffer, command.Length, &done );
+++        break;
+++    }
+++
++     case ProcessWow64Information:
++         len = sizeof(ULONG_PTR);
++         if (size != len) return STATUS_INFO_LENGTH_MISMATCH;
++diff --git a/dlls/wow64/process.c b/dlls/wow64/process.c
++index e279678..816f7ea 100644
++--- a/dlls/wow64/process.c
+++++ b/dlls/wow64/process.c
++@@ -689,6 +689,7 @@ NTSTATUS WINAPI wow64_NtQueryInformationProcess( UINT *args )
++         }
++         return STATUS_INFO_LENGTH_MISMATCH;
++ 
+++    case ProcessCommandLineInformation:
++     case ProcessImageFileName:
++     case ProcessImageFileNameWin32:  /* UNICODE_STRING + string */
++         {
++-- 
++2.43.0
++
+diff --git a/wine/patches/1099-ntdll-getmodulehandle-of-an-api-set-finds-its-host-loaded-from-elsewhere.patch b/wine/patches/1099-ntdll-getmodulehandle-of-an-api-set-finds-its-host-loaded-from-elsewhere.patch
+new file mode 100644
+index 0000000..cc54f02
+--- /dev/null
++++ b/wine/patches/1099-ntdll-getmodulehandle-of-an-api-set-finds-its-host-loaded-from-elsewhere.patch
+@@ -0,0 +1,63 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: bornaradusin <bornaradusin@users.noreply.github.com>
++Date: Wed, 4 Nov 2026 10:00:00 +0000
++Subject: [PATCH] ntdll: GetModuleHandle of an API set finds its host loaded
++ from elsewhere.
++
++An API set resolves to its host in system32, and only a module loaded
++from there was found. A game that loads its own ucrtbase.dll from its
++folder and then asks for GetModuleHandle("api-ms-win-crt-heap-l1-1-0.dll")
++got NULL, as Windows never answers: it has the one module of that name.
++Company of Heroes 3 then wrote to address 0 on purpose. When the full
++name isn't loaded, a loaded module with the host's base name answers.
++
++The host's base name is taken with pw_path_basename
++(wine/ps5/ntdll/pw_ntdll_query.h, staged as dlls/ntdll/pw_ntdll_query.h
++and tested on the host by the fork's tests/test_pw_ntdll_query.c), which
++also stands a host path without a backslash, where PC5's
++wcsrchr( host, '\\' ) + 1 would not.
++
++Ported to PS5 PC Game Launcher as Wine patch 1099 from PC5 fb458e5 patches/prospero-win/0123-PC5-five-Wine-fixes-Zink-patches-and-disk-blocks-in-.patch (wine/patches/0968-ntdll-getmodulehandle-of-an-api-set-finds-its-host-loaded-from-elsewhere.patch) (LGPL-2.1-or-later).
++---
++ dlls/ntdll/loader.c | 16 ++++++++++++++++
++ 1 file changed, 16 insertions(+)
++
++diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
++index b70d737..11c02ef 100644
++--- a/dlls/ntdll/loader.c
+++++ b/dlls/ntdll/loader.c
++@@ -36,6 +36,8 @@
++ #include "ntdll_misc.h"
++ #include "ddk/ntddk.h"
++ #include "ddk/wdm.h"
+++/* PS5 PC Game Launcher (Wine patch 1099): an API set host's base name (wine/ps5/ntdll). */
+++#include "pw_ntdll_query.h"
++ 
++ WINE_DEFAULT_DEBUG_CHANNEL(module);
++ WINE_DECLARE_DEBUG_CHANNEL(relay);
++@@ -3574,8 +3576,22 @@ NTSTATUS WINAPI LdrGetDllHandleEx( ULONG flags, LPCWSTR load_path, ULONG *dll_ch
++     if (wm) *base = wm->ldr.DllBase;
++     else
++     {
+++        const WCHAR *libname = dllname ? dllname : name->Buffer;
+++        WCHAR *host;
+++
++         if (status == STATUS_SUCCESS) NtClose( mapping );
++         status = STATUS_DLL_NOT_FOUND;
+++        /* An API set whose host the program loaded from its own folder (a game's own ucrtbase.dll):
+++         * Windows has the one module of that name, and answers with it. */
+++        if (!contains_path( libname ) && !find_apiset_dll( libname, &host ))
+++        {
+++            if ((wm = find_basename_module( pw_path_basename( host ) )))
+++            {
+++                *base = wm->ldr.DllBase;
+++                status = STATUS_SUCCESS;
+++            }
+++            RtlFreeHeap( GetProcessHeap(), 0, host );
+++        }
++     }
++     RtlFreeUnicodeString( &nt_name );
++ 
++-- 
++2.43.0
++
+diff --git a/wine/patches/1100-ntdll-ps5-a-thread-s-own-cpu-time-and-the-processor-it-runs-on.patch b/wine/patches/1100-ntdll-ps5-a-thread-s-own-cpu-time-and-the-processor-it-runs-on.patch
+new file mode 100644
+index 0000000..5b06526
+--- /dev/null
++++ b/wine/patches/1100-ntdll-ps5-a-thread-s-own-cpu-time-and-the-processor-it-runs-on.patch
+@@ -0,0 +1,112 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: bornaradusin <bornaradusin@users.noreply.github.com>
++Date: Wed, 4 Nov 2026 10:00:00 +0000
++Subject: [PATCH] ntdll: PS5: A thread's own CPU time and the processor it
++ runs on.
++
++The console has no per-thread times to read, so GetThreadTimes on the
++current thread gave the whole process's: it now reads the thread's CPU
++clock (CLOCK_THREAD_CPUTIME_ID) where the platform has one, and falls
++back as before.
++
++The console's libc has no sched_getcpu, and GetCurrentProcessorNumber's
++fallback gave every thread processor 0 (Mihawk OS measured 32 busy
++threads on the base PS5: one number seen), so a program keeping data per
++processor (allocators, job systems) put every thread on one slot. On PS5
++it now reads RDTSCP's processor id, as Windows does, kept below the count
++Wine reports (WINE_CPU_TOPOLOGY can lower it, patch 1034, and a thread may
++run on a CPU outside the title's set). CPUID is asked once whether RDTSCP
++exists; without it the old fallback stays.
++
++The numbering, the RDTSCP check and the time conversion are
++wine/ps5/ntdll/pw_ntdll_query.h (pw_cpu_number, pw_cpu_has_rdtscp,
++pw_timespec_to_100ns), staged as dlls/ntdll/pw_ntdll_query.h and tested
++on the host by the fork's tests/test_pw_ntdll_query.c.
++
++Ported to PS5 PC Game Launcher as Wine patch 1100 from PC5 fb458e5 patches/prospero-win/0123-PC5-five-Wine-fixes-Zink-patches-and-disk-blocks-in-.patch (wine/patches/0969-ntdll-ps5-a-thread-s-own-cpu-time-and-processor.patch) (LGPL-2.1-or-later), after Mihawk OS (mihawk-99/PS5_MihawkOS) 780fc1a wine/patches/2457-ntdll-ps5-getcurrentprocessornumber-says-the-cpu-the-thread-runs-on.patch (LGPL-2.1-or-later).
++---
++ dlls/ntdll/unix/thread.c | 47 ++++++++++++++++++++++++++++++++++++++++
++ 1 file changed, 47 insertions(+)
++
++diff --git a/dlls/ntdll/unix/thread.c b/dlls/ntdll/unix/thread.c
++index 0477c55..3dd9e0f 100644
++--- a/dlls/ntdll/unix/thread.c
+++++ b/dlls/ntdll/unix/thread.c
++@@ -32,6 +32,7 @@
++ #include <stdio.h>
++ #include <stdlib.h>
++ #include <string.h>
+++#include <time.h>
++ #include <pthread.h>
++ #include <signal.h>
++ #include <sys/types.h>
++@@ -76,6 +77,8 @@
++ #include "wine/server.h"
++ #include "wine/debug.h"
++ #include "unix_private.h"
+++/* PS5 PC Game Launcher (Wine patch 1100): the processor number and a thread's CPU time (wine/ps5/ntdll). */
+++#include "../pw_ntdll_query.h"
++ 
++ WINE_DEFAULT_DEBUG_CHANNEL(thread);
++ WINE_DECLARE_DEBUG_CHANNEL(seh);
++@@ -2292,6 +2295,20 @@ NTSTATUS WINAPI NtQueryInformationThread( HANDLE handle, THREADINFOCLASS class,
++             kusrt.KernelTime.QuadPart = kusrt.UserTime.QuadPart = 0;
++             if (unix_pid != -1 && unix_tid != -1)
++                 ret = get_thread_times( unix_pid, unix_tid, &kusrt.KernelTime, &kusrt.UserTime );
+++#ifdef CLOCK_THREAD_CPUTIME_ID
+++            if (!ret && handle == GetCurrentThread())
+++            {
+++                /* the thread's own CPU time, where the platform has no per-thread times to read
+++                 * (the PS5): the process's, below, counts every thread's */
+++                struct timespec now;
+++
+++                if (!clock_gettime( CLOCK_THREAD_CPUTIME_ID, &now ))
+++                {
+++                    kusrt.UserTime.QuadPart = pw_timespec_to_100ns( now.tv_sec, now.tv_nsec );
+++                    ret = TRUE;
+++                }
+++            }
+++#endif
++             if (!ret && handle == GetCurrentThread())
++             {
++                 /* fall back to process times */
++@@ -2782,6 +2799,36 @@ ULONG WINAPI NtGetCurrentProcessorNumber(void)
++         return cpu_id;
++     }
++ #endif
+++#if defined(__PROSPERO__) && defined(__x86_64__)
+++    /* (Mihawk OS 2457) The console has no sched_getcpu, and the affinity fallback below gave
+++     * every thread processor 0, so a program keeping data per processor (allocators, job systems)
+++     * put every thread on one slot. RDTSCP's processor id is the CPU the thread runs on, as
+++     * Windows' own GetCurrentProcessorNumber reads it; Wine numbers the console's CPUs as it does
+++     * (init_cpu_info), and a number past the count reported (WINE_CPU_TOPOLOGY, a CPU outside the
+++     * title's set) is folded below it, or it would read past a game's table (pw_ntdll_query.h).
+++     * CPUID says once whether RDTSCP exists; without it the fallback stays. */
+++    {
+++        static int has_rdtscp = -1;
+++
+++        if (has_rdtscp < 0)
+++        {
+++            unsigned int eax, ebx, ecx, edx, max_ext;
+++
+++            __asm__ __volatile__( "cpuid" : "=a"(max_ext), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x80000000u), "c"(0) );
+++            edx = 0;
+++            if (max_ext >= 0x80000001u)
+++                __asm__ __volatile__( "cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x80000001u), "c"(0) );
+++            has_rdtscp = pw_cpu_has_rdtscp( max_ext, edx );
+++        }
+++        if (has_rdtscp && peb->NumberOfProcessors > 1)
+++        {
+++            unsigned int aux;
+++
+++            __asm__ __volatile__( "rdtscp" : "=c"(aux) : : "eax", "edx" );
+++            return pw_cpu_number( aux, peb->NumberOfProcessors );
+++        }
+++    }
+++#endif
++ #if defined(__APPLE__) && (defined(__x86_64__) || defined(__i386__))
++     {
++         struct {
++-- 
++2.43.0
++
+diff --git a/wine/ps5/ntdll/pw_ntdll_query.h b/wine/ps5/ntdll/pw_ntdll_query.h
+new file mode 100644
+index 0000000..6b3d34c
+--- /dev/null
++++ b/wine/ps5/ntdll/pw_ntdll_query.h
+@@ -0,0 +1,76 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (ntdll, Wine patches 1098-1100): the small decisions
++ * behind three of ntdll's answers, kept apart so the fork's
++ * tests/test_pw_ntdll_query.c runs them on the host.
++ *
++ * - 1098 ProcessCommandLineInformation: a UNICODE_STRING followed by the text.
++ * - 1099 GetModuleHandle of an API set: the host DLL's base name.
++ * - 1100 GetCurrentProcessorNumber from RDTSCP's TSC_AUX, and a thread's own
++ *   CPU time from a timespec.
++ *
++ * tools/build_wine_ps5.sh stages this header as dlls/ntdll/pw_ntdll_query.h:
++ * loader.c includes "pw_ntdll_query.h", unix/process.c and unix/thread.c
++ * include "../pw_ntdll_query.h". The includer provides WCHAR (Wine's own
++ * 16-bit character; the host test typedefs it). Nothing here allocates,
++ * calls the system or reads past the arguments it is given. */
++#ifndef PW_NTDLL_QUERY_H
++#define PW_NTDLL_QUERY_H
++
++/* 1098: bytes needed for a header of header_size bytes (sizeof(UNICODE_STRING),
++ * 16 on 64-bit, 8 for wow64's UNICODE_STRING32) followed by text_bytes of
++ * text. Windows puts no terminator after the text and neither does Wine. */
++static inline unsigned int pw_cmdline_needed(unsigned int header_size, unsigned short text_bytes)
++{
++    return header_size + text_bytes;
++}
++
++/* 1098: whether a caller's buffer of size bytes holds the answer: a buffer
++ * too small gets STATUS_INFO_LENGTH_MISMATCH with the needed length. */
++static inline int pw_cmdline_fits(unsigned int size, unsigned int header_size, unsigned short text_bytes)
++{
++    return size >= pw_cmdline_needed(header_size, text_bytes);
++}
++
++/* 1099: the base name of an API set's host path (find_apiset_dll gives
++ * "C:\windows\system32\ucrtbase.dll"): past the last '\\' or '/', or the
++ * whole name when it has neither. Never NULL for a non-NULL path. */
++static inline const WCHAR *pw_path_basename(const WCHAR *path)
++{
++    const WCHAR *p, *base = path;
++
++    for (p = path; *p; p++) if (*p == '\\' || *p == '/') base = p + 1;
++    return base;
++}
++
++/* 1100: whether the CPU has RDTSCP: CPUID 0x80000001 EDX bit 27, read only
++ * when the highest extended leaf (CPUID 0x80000000 EAX) reaches it. Without
++ * it RDTSCP would raise #UD. */
++static inline int pw_cpu_has_rdtscp(unsigned int max_extended_leaf, unsigned int ext1_edx)
++{
++    return max_extended_leaf >= 0x80000001u && ((ext1_edx >> 27) & 1u);
++}
++
++/* 1100: the processor number from RDTSCP's TSC_AUX. FreeBSD writes the CPU id
++ * there (Linux adds the node above bit 11, hence the mask). Wine numbers the
++ * console's CPUs as the kernel does (init_cpu_info), so a CPU below count is
++ * its own number; one at or past it (WINE_CPU_TOPOLOGY lowered the count, or
++ * a thread runs on a CPU outside the title's set) is folded below count, as a
++ * game's per-processor table is sized by it. The same CPU always gives the
++ * same number; count 0 or 1 gives 0. */
++static inline unsigned int pw_cpu_number(unsigned int tsc_aux, unsigned int count)
++{
++    unsigned int cpu = tsc_aux & 0xfffu;
++
++    if (count <= 1) return 0;
++    return cpu < count ? cpu : cpu % count;
++}
++
++/* 1100: a CPU-time timespec in Windows' 100 ns units; negative parts (no
++ * clock gives them, but a bad one could) read as 0. */
++static inline unsigned long long pw_timespec_to_100ns(long long sec, long nsec)
++{
++    if (sec < 0 || nsec < 0) return 0;
++    return (unsigned long long)sec * 10000000ull + (unsigned long long)nsec / 100u;
++}
++
++#endif /* PW_NTDLL_QUERY_H */
+-- 
+2.43.0
+

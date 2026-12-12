@@ -1,0 +1,2390 @@
+From 9adbcd46e9e7943668d04fde62920e7cd672bb52 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 16 Nov 2026 21:22:08 +0100
+Subject: [PATCH] ps5steam: input from peers - MapVirtualKeyEx, WGI arcade and
+ flight sticks, the Xbox HID gamepad (Wine patches 1137-1140)
+
+PEERS 32, Wine side (PS5 PC Game Launcher runtime 0.2.0-ps5steam.23).
+
+- 1137 win32u: MapVirtualKeyEx gives no translation for scan codes above 0xff that are not
+  extended (upstream prospero-win PR #746, Wine bug 20834: Psychonauts' controller bindings);
+  rule wine/ps5/input/pw_mapvk.h, staged into dlls/win32u; host test test_pw_mapvk.
+- 1138 windows.gaming.input: ArcadeStick and FlightStick register (PC5 Wine patch 1014): the factory
+  resolves, the collections are empty. Needs the runtime's prefix-wgi.reg in the template and in
+  older prefixes (the template is made without wineboot).
+- 1139 xinput (+ ntdll loader): with PW_XINPUT_HID=1 (off by default) player 0's Xbox controller is
+  also Windows' HID gamepad HID\VID_045E&PID_028E&IG_00 (after MihawkOS Wine patch 2480): raw input,
+  SetupAPI/hid.dll and Unity's HID path find it; rules wine/ps5/input/pw_xinput_hid.h, staged into
+  dlls/xinput1_3; host test test_pw_xinput_hid.
+- 1140 dinput: that HID gamepad is left to the title's own DirectInput joystick (one controller);
+  pw_xinput_hid.h staged into dlls/dinput (dinput8 builds from it).
+---
+ Makefile                                      |    5 +-
+ tests/test_build_wine_ps5.py                  |    7 +-
+ tests/test_pw_mapvk.c                         |   39 +
+ tests/test_pw_xinput_hid.c                    |  183 +++
+ tools/build_wine_ps5.sh                       |   13 +-
+ ...ranslation-for-scan-codes-above-0xff.patch |  103 ++
+ ...tick-and-flightstick-runtime-classes.patch | 1158 +++++++++++++++++
+ ...ntroller-also-as-windows-hid-gamepad.patch |  504 +++++++
+ ...-hid-gamepad-to-the-title-s-joystick.patch |   62 +
+ wine/ps5/input/pw_mapvk.h                     |   31 +
+ wine/ps5/input/pw_xinput_hid.h                |  144 ++
+ 11 files changed, 2246 insertions(+), 3 deletions(-)
+ create mode 100644 tests/test_pw_mapvk.c
+ create mode 100644 tests/test_pw_xinput_hid.c
+ create mode 100644 wine/patches/1137-win32u-no-translation-for-scan-codes-above-0xff.patch
+ create mode 100644 wine/patches/1138-windows-gaming-input-register-the-arcadestick-and-flightstick-runtime-classes.patch
+ create mode 100644 wine/patches/1139-xinput-ps5-the-xbox-controller-also-as-windows-hid-gamepad.patch
+ create mode 100644 wine/patches/1140-dinput-ps5-leave-the-title-s-xbox-hid-gamepad-to-the-title-s-joystick.patch
+ create mode 100644 wine/ps5/input/pw_mapvk.h
+ create mode 100644 wine/ps5/input/pw_xinput_hid.h
+
+diff --git a/Makefile b/Makefile
+index 51c36c7..7923e7e 100644
+--- a/Makefile
++++ b/Makefile
+@@ -170,8 +170,11 @@ $(eval $(call test_rule,test_pw_fx_function,tests/test_pw_fx_function.c,))
+ # Windows threads' native priorities.
+ $(eval $(call test_rule,test_pw_suspend_guard,tests/test_pw_suspend_guard.c,-pthread))
+ $(eval $(call test_rule,test_pw_thread_priority,tests/test_pw_thread_priority.c,))
++# PS5 PC Game Launcher (input, Wine patches 1137, 1139-1140): MapVirtualKeyEx's scan codes; the Xbox HID gamepad.
++$(eval $(call test_rule,test_pw_mapvk,tests/test_pw_mapvk.c,))
++$(eval $(call test_rule,test_pw_xinput_hid,tests/test_pw_xinput_hid.c,))
+ 
+-TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_desktop_send test_pw_console_nowin test_pw_fx_function test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
++TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_desktop_send test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+ 	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index 8a3aae2..8cc5a4c 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -151,7 +151,10 @@ def check_vk_runtime_staging() -> None:
+                                      ('files', '../server', 'pw_fd_loans.h'),
+                                      ('files', 'ntdll/unix', 'pw_fd_loans.h'),
+                                      ('threads', 'ntdll/unix', 'pw_suspend_guard.h'),
+-                                     ('threads', '../server', 'pw_thread_priority.h')]:
++                                     ('threads', '../server', 'pw_thread_priority.h'),
++                                     ('input', 'win32u', 'pw_mapvk.h'),
++                                     ('input', 'xinput1_3', 'pw_xinput_hid.h'),
++                                     ('input', 'dinput', 'pw_xinput_hid.h')]:
+             if f'wine/ps5/{family}/' not in block:
+                 continue
+             original = base / f'wine/ps5/{family}/{name}'
+@@ -195,6 +198,8 @@ def check_vk_runtime_staging() -> None:
+     assert '"$root/wine/ps5/media/pw_media_rules.h"' in stamp
+     assert '"$root/wine/ps5/files/pw_fd_loans.h"' in stamp
+     assert '"$root"/wine/ps5/threads/*.h' in stamp
++    assert '"$root/wine/ps5/input/pw_mapvk.h"' in stamp
++    assert '"$root/wine/ps5/input/pw_xinput_hid.h"' in stamp
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_pw_mapvk.c b/tests/test_pw_mapvk.c
+new file mode 100644
+index 0000000..63c2c8b
+--- /dev/null
++++ b/tests/test_pw_mapvk.c
+@@ -0,0 +1,39 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (Wine patch 1137): scan codes MapVirtualKeyEx does not translate
++ * (wine/ps5/input/pw_mapvk.h). */
++#include "../wine/ps5/input/pw_mapvk.h"
++#include <assert.h>
++#include <stdio.h>
++
++int main(void)
++{
++    unsigned int untranslated = 0;
++
++    /* Psychonauts' joystick codes, and user32's test_key_map rows */
++    assert(pw_mapvk_untranslated(0x11d, PW_MAPVK_VSC_TO_VK));
++    assert(pw_mapvk_untranslated(0x11e, PW_MAPVK_VSC_TO_VK));
++    assert(pw_mapvk_untranslated(0x11f, PW_MAPVK_VSC_TO_VK));
++    assert(pw_mapvk_untranslated(0x110, PW_MAPVK_VSC_TO_VK));
++    assert(pw_mapvk_untranslated(0x011d, PW_MAPVK_VSC_TO_VK_EX) && pw_mapvk_untranslated(0x021d, PW_MAPVK_VSC_TO_VK_EX));
++    assert(pw_mapvk_untranslated(0x136, PW_MAPVK_VSC_TO_VK_EX) && pw_mapvk_untranslated(0x137, PW_MAPVK_VSC_TO_VK_EX));
++    assert(pw_mapvk_untranslated(0x237, PW_MAPVK_VSC_TO_VK_EX) && pw_mapvk_untranslated(0x145, PW_MAPVK_VSC_TO_VK_EX));
++    /* every code 0x100-0x2ff in both scan modes (the PR's host test) */
++    for (unsigned int code = 0x100; code <= 0x2ff; code++)
++        untranslated += pw_mapvk_untranslated(code, PW_MAPVK_VSC_TO_VK) + pw_mapvk_untranslated(code, PW_MAPVK_VSC_TO_VK_EX);
++    assert(untranslated == 2 * 512);
++    /* plain and extended codes go to the driver as before */
++    for (unsigned int code = 0; code <= 0xff; code++) {
++        assert(!pw_mapvk_untranslated(code, PW_MAPVK_VSC_TO_VK) && !pw_mapvk_untranslated(code, PW_MAPVK_VSC_TO_VK_EX));
++        assert(!pw_mapvk_untranslated(0xe000 | code, PW_MAPVK_VSC_TO_VK));
++        assert(!pw_mapvk_untranslated(0xe100 | code, PW_MAPVK_VSC_TO_VK_EX));
++    }
++    /* other high parts */
++    assert(pw_mapvk_untranslated(0xe21d, PW_MAPVK_VSC_TO_VK) && pw_mapvk_untranslated(0x1e01d, PW_MAPVK_VSC_TO_VK_EX));
++    assert(pw_mapvk_untranslated(0xffffffffu, PW_MAPVK_VSC_TO_VK));
++    /* the VK_TO_* modes (0 VK_TO_VSC, 2 VK_TO_CHAR, 4 VK_TO_VSC_EX) and unknown ones: untouched */
++    for (unsigned int type = 0; type < 8; type++)
++        if (type != PW_MAPVK_VSC_TO_VK && type != PW_MAPVK_VSC_TO_VK_EX)
++            assert(!pw_mapvk_untranslated(0x11d, type) && !pw_mapvk_untranslated(0x21d, type));
++    puts("test_pw_mapvk: ok");
++    return 0;
++}
+diff --git a/tests/test_pw_xinput_hid.c b/tests/test_pw_xinput_hid.c
+new file mode 100644
+index 0000000..90adf41
+--- /dev/null
++++ b/tests/test_pw_xinput_hid.c
+@@ -0,0 +1,183 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (Wine patches 1139-1140): the Xbox controller's HID gamepad
++ * (wine/ps5/input/pw_xinput_hid.h). */
++#include <stdint.h>
++typedef uint16_t test_wchar;
++#define PW_XINPUT_HID_CHAR test_wchar
++#include "../wine/ps5/input/pw_xinput_hid.h"
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++
++static void test_mode(void)
++{
++    /* nothing set, or anything but exactly "1": nothing made */
++    assert(pw_xinput_hid_mode(NULL, NULL, NULL) == PW_XINPUT_HID_NONE);
++    assert(pw_xinput_hid_mode("0", NULL, "0") == PW_XINPUT_HID_NONE);
++    assert(pw_xinput_hid_mode("", "", "") == PW_XINPUT_HID_NONE);
++    assert(pw_xinput_hid_mode(NULL, NULL, "11") == PW_XINPUT_HID_NONE);
++    assert(pw_xinput_hid_mode(NULL, NULL, "yes") == PW_XINPUT_HID_NONE);
++    /* the switch alone: the Xbox controller's HID gamepad */
++    assert(pw_xinput_hid_mode(NULL, NULL, "1") == PW_XINPUT_HID_XBOX360);
++    assert(pw_xinput_hid_mode("0", "dualshock4", "1") == PW_XINPUT_HID_XBOX360);
++    /* dualsense mode wins: no Xbox controller there at all */
++    assert(pw_xinput_hid_mode("1", NULL, "1") == PW_XINPUT_HID_DUALSENSE);
++    assert(pw_xinput_hid_mode("1", NULL, NULL) == PW_XINPUT_HID_DUALSENSE);
++    assert(pw_xinput_hid_mode("1", "dualshock4", "1") == PW_XINPUT_HID_DUALSHOCK4);
++    assert(pw_xinput_hid_mode("1", "dualshock", NULL) == PW_XINPUT_HID_DUALSENSE);
++    assert(pw_xinput_hid_mode("1", "dualshock44", NULL) == PW_XINPUT_HID_DUALSENSE);
++    assert(pw_xinput_hid_mode("1", "", NULL) == PW_XINPUT_HID_DUALSENSE);
++}
++
++/* A walk over the descriptor's short items: the input bits, balanced collections, the usages. */
++static void test_descriptor(void)
++{
++    const uint8_t *d = pw_xinput_hid_descriptor;
++    size_t n = sizeof(pw_xinput_hid_descriptor), at = 0;
++    uint32_t size = 0, count = 0, bits = 0, inputs = 0;
++    int depth = 0, max_depth = 0, buttons = 0;
++    int32_t logical_max = 0;
++
++    while (at < n) {
++        uint8_t prefix = d[at];
++        size_t len = (size_t)(prefix & 3) == 3 ? 4 : (size_t)(prefix & 3);
++        uint32_t value = 0;
++        assert(at + 1 + len <= n);
++        for (size_t i = 0; i < len; i++) value |= (uint32_t)d[at + 1 + i] << (8 * i);
++        switch (prefix & 0xfc) {
++        case 0x74: size = value; break;                                    /* report size */
++        case 0x94: count = value; break;                                   /* report count */
++        case 0x80: bits += size * count; inputs++; break;                  /* input */
++        case 0xa0: depth++; if (depth > max_depth) max_depth = depth; break; /* collection */
++        case 0xc0: depth--; assert(depth >= 0); break;                     /* end collection */
++        case 0x24: logical_max = (int32_t)value; break;                    /* logical maximum */
++        case 0x84: assert(0); break;                                       /* no report ids */
++        case 0x90: case 0xb0: assert(0); break;                            /* no output or feature */
++        case 0x28: if (value == 10) buttons = 1; break;                    /* usage maximum */
++        }
++        at += 1 + len;
++    }
++    assert(at == n && depth == 0 && max_depth == 2);
++    assert(bits == 8 * PW_XINPUT_HID_REPORT && inputs == 6 && buttons);
++    assert(logical_max == 8);                                              /* the hat's, last */
++    /* Game Pad application collection; the axes' 32-bit logical maximum 65535 */
++    assert(d[0] == 0x05 && d[1] == 0x01 && d[2] == 0x09 && d[3] == 0x05 && d[4] == 0xa1 && d[5] == 0x01);
++    assert(d[14] == 0x27 && d[15] == 0xff && d[16] == 0xff && d[17] == 0 && d[18] == 0);
++}
++
++static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
++
++static void test_input(void)
++{
++    uint8_t r[PW_XINPUT_HID_INPUT_SIZE];
++    PwXinputHidPad pad;
++
++    /* no controller: released and centred, the report id byte 0 */
++    memset(r, 0xaa, sizeof(r));
++    pw_xinput_hid_input(NULL, r);
++    assert(r[0] == 0 && le16(r + 1) == 0x8000 && le16(r + 3) == 0x7fff && le16(r + 5) == 0x8000 &&
++           le16(r + 7) == 0x7fff && le16(r + 9) == 0x8000 && le16(r + 11) == 0 && r[13] == 0 && r[14] == 0);
++
++    /* the sticks' extremes: X right 65535, Y up 0 (it grows downwards) */
++    memset(&pad, 0, sizeof(pad));
++    pad.lx = 32767; pad.ly = 32767; pad.rx = -32768; pad.ry = -32768;
++    pw_xinput_hid_input(&pad, r);
++    assert(le16(r + 1) == 0xffff && le16(r + 3) == 0 && le16(r + 5) == 0 && le16(r + 7) == 0xffff);
++
++    /* the triggers on one axis: left towards 0xff80, right towards 0, both cancel */
++    memset(&pad, 0, sizeof(pad));
++    pad.left_trigger = 255;
++    pw_xinput_hid_input(&pad, r);
++    assert(le16(r + 9) == 0xff80);
++    pad.left_trigger = 0; pad.right_trigger = 255;
++    pw_xinput_hid_input(&pad, r);
++    assert(le16(r + 9) == 0x0080);
++    pad.left_trigger = 255;
++    pw_xinput_hid_input(&pad, r);
++    assert(le16(r + 9) == 0x8000);
++
++    /* buttons 1-10: A B X Y LB RB Back Start LS RS; Guide (0x400) is not in it */
++    static const struct { uint16_t xinput, bit; } buttons[] = {
++        { 0x1000, 0 }, { 0x2000, 1 }, { 0x4000, 2 }, { 0x8000, 3 }, { 0x0100, 4 },
++        { 0x0200, 5 }, { 0x0020, 6 }, { 0x0010, 7 }, { 0x0040, 8 }, { 0x0080, 9 },
++    };
++    for (size_t i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++) {
++        memset(&pad, 0, sizeof(pad));
++        pad.buttons = buttons[i].xinput;
++        pw_xinput_hid_input(&pad, r);
++        assert(le16(r + 11) == (1u << buttons[i].bit) && r[13] == 0 && r[14] == 0);
++    }
++    memset(&pad, 0, sizeof(pad));
++    pad.buttons = 0x0400;
++    pw_xinput_hid_input(&pad, r);
++    assert(le16(r + 11) == 0);
++
++    /* the hat: up 1, clockwise to up-left 8; opposite directions cancel */
++    static const struct { uint16_t dpad; uint16_t hat; } hats[] = {
++        { 0x1, 1 }, { 0x9, 2 }, { 0x8, 3 }, { 0xa, 4 }, { 0x2, 5 }, { 0x6, 6 }, { 0x4, 7 }, { 0x5, 8 },
++        { 0x3, 0 }, { 0xc, 0 }, { 0xf, 0 }, { 0x7, 7 }, { 0xb, 3 }, { 0xd, 1 }, { 0xe, 5 }, { 0x0, 0 },
++    };
++    for (size_t i = 0; i < sizeof(hats) / sizeof(hats[0]); i++) {
++        memset(&pad, 0, sizeof(pad));
++        pad.buttons = (uint16_t)(hats[i].dpad | 0x1000);   /* with A */
++        pw_xinput_hid_input(&pad, r);
++        assert(le16(r + 11) == (uint16_t)(1u | hats[i].hat << 10));
++    }
++}
++
++static void test_send(void)
++{
++    /* the first report always */
++    assert(pw_xinput_hid_send(1, 0, 0, 0, 0));
++    assert(pw_xinput_hid_send(1, 5, 1, 5, 1));
++    /* unchanged: nothing */
++    assert(!pw_xinput_hid_send(0, 5, 1, 5, 1));
++    assert(!pw_xinput_hid_send(0, 0, 0, 0, 0));
++    /* a disconnected slot's packet does not matter */
++    assert(!pw_xinput_hid_send(0, 5, 0, 9, 0));
++    /* moved, connected or gone: a report */
++    assert(pw_xinput_hid_send(0, 5, 1, 6, 1));
++    assert(pw_xinput_hid_send(0, 5, 0, 5, 1));
++    assert(pw_xinput_hid_send(0, 5, 1, 5, 0));
++    assert(pw_xinput_hid_send(0, 5, 2, 6, 1));     /* any non-zero is connected */
++    assert(!pw_xinput_hid_send(0, 5, 2, 5, 1));
++}
++
++static void to_wide(const char *s, test_wchar *out)
++{
++    while ((*out++ = (unsigned char)*s++)) ;
++}
++
++static void test_path(void)
++{
++    test_wchar w[160];
++
++    assert(!pw_xinput_hid_is_device_path(NULL));
++    to_wide("\\\\?\\HID#VID_045E&PID_028E&IG_00#3&50533558&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}", w);
++    assert(pw_xinput_hid_is_device_path(w));
++    to_wide("\\\\?\\hid#vid_045e&pid_028e&ig_00#3&50533558&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}", w);
++    assert(pw_xinput_hid_is_device_path(w));
++    /* a real Xbox controller's, the DualSense's, the title's listing (patch 1076): kept */
++    to_wide("\\\\?\\HID#VID_045E&PID_028E&IG_00#3&2a0b5f8e&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}", w);
++    assert(!pw_xinput_hid_is_device_path(w));
++    to_wide("\\\\?\\HID#VID_054C&PID_0CE6&MI_03#1&5d5e2a1&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}", w);
++    assert(!pw_xinput_hid_is_device_path(w));
++    to_wide("HID\\VID_045E&PID_028E&IG_00\\PS5&TITLE&0", w);
++    assert(!pw_xinput_hid_is_device_path(w));
++    /* cut short */
++    to_wide("\\\\?\\HID#VID_045E&PID_028E&IG_00#3&50533558&0&000", w);
++    assert(!pw_xinput_hid_is_device_path(w));
++    to_wide("", w);
++    assert(!pw_xinput_hid_is_device_path(w));
++}
++
++int main(void)
++{
++    test_mode();
++    test_descriptor();
++    test_input();
++    test_send();
++    test_path();
++    puts("test_pw_xinput_hid: ok");
++    return 0;
++}
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index e55d582..c7d7a58 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -381,6 +381,16 @@ cp "$root/wine/ps5/threads/pw_suspend_guard.h" "$tree/dlls/ntdll/unix/pw_suspend
+     fail "cannot stage the suspend guard"
+ cp "$root/wine/ps5/threads/pw_thread_priority.h" "$tree/server/pw_thread_priority.h" ||
+     fail "cannot stage the thread priority rules"
++# PS5 PC Game Launcher (input, Wine patch 1137, upstream PR #746): scan codes MapVirtualKeyEx does not translate.
++cp "$root/wine/ps5/input/pw_mapvk.h" "$tree/dlls/win32u/pw_mapvk.h" ||
++    fail "cannot stage the scan-code rule"
++# PS5 PC Game Launcher (input, Wine patches 1139-1140, after MihawkOS 2480): the Xbox controller's HID gamepad
++# (PW_XINPUT_HID=1), which xinput1_3's dualsense.c and unixlib.c make and dinput's joystick_hid.c leaves to the
++# title's joystick (dinput8 builds it from dinput through PARENTSRC).
++cp "$root/wine/ps5/input/pw_xinput_hid.h" "$tree/dlls/xinput1_3/pw_xinput_hid.h" ||
++    fail "cannot stage the Xbox HID gamepad's rules"
++cp "$root/wine/ps5/input/pw_xinput_hid.h" "$tree/dlls/dinput/pw_xinput_hid.h" ||
++    fail "cannot stage the Xbox HID gamepad's rules for dinput"
+ 
+ cflags=${CFLAGS:--g -O2}
+ 
+@@ -400,7 +410,8 @@ stamp=$(
+           "$root/wine/ps5/context/pw_debug_regs.h" \
+           "$root/wine/ps5/media/pw_media_rules.h" \
+           "$root/wine/ps5/files/pw_fd_loans.h" \
+-          "$root"/wine/ps5/threads/*.h; } | sha256sum | cut -c1-64)
++          "$root"/wine/ps5/threads/*.h \
++          "$root/wine/ps5/input/pw_mapvk.h" "$root/wine/ps5/input/pw_xinput_hid.h"; } | sha256sum | cut -c1-64)
+ build=$work/build
+ if [ ! -f "$build/Makefile" ] || [ "$(cat "$build/.prospero-stamp" 2>/dev/null)" != "$stamp" ]; then
+     rm -rf "$build"
+diff --git a/wine/patches/1137-win32u-no-translation-for-scan-codes-above-0xff.patch b/wine/patches/1137-win32u-no-translation-for-scan-codes-above-0xff.patch
+new file mode 100644
+index 0000000..75c01d6
+--- /dev/null
++++ b/wine/patches/1137-win32u-no-translation-for-scan-codes-above-0xff.patch
+@@ -0,0 +1,103 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Mon, 2 Nov 2026 18:30:00 +0100
++Subject: [PATCH] win32u: No translation for scan codes above 0xff that are not
++ extended.
++
++MapVirtualKeyEx documents MAPVK_VSC_TO_VK and MAPVK_VSC_TO_VK_EX as
++taking a scan code whose high byte is 0, or 0xe0 or 0xe1 for an extended
++key, and returning 0 when there is no translation; user32's test_key_map
++already expects 0 for 0x011d and 0x021d. Wine translated such codes
++anyway: winex11 compares only their low byte, and the generic path reads
++0x100-0x2ff as its own extended-key table. A game that names its
++controller's bindings with MapVirtualKeyExA(code, MAPVK_VSC_TO_VK, ...)
++for codes 0x100 and up (expecting 0, then its own name for the code) got
++keyboard keys instead, wrote them into its bindings file, and lost its
++controller bindings on the next start (Psychonauts, Wine bug 20834).
++
++Check it once, at the public entry, before the driver is called: the
++drivers get 0x1xx codes for extended keys from inside win32u and winex11
++on purpose (winex11's GetKeyNameText keeps the extended bit in the code;
++win32u's map_scan_to_kbd_vkey, the keyboard input path, passes extended
++keys as 0xe0xx), and every internal caller of NtUserMapVirtualKeyEx asks
++a VK_TO_* mode or masks the code to 0xff (the PS5 driver, ps5drv.c, asks
++MAPVK_VK_TO_VSC only). Clear the todo of the six test_key_map rows this
++makes pass and add MAPVK_VSC_TO_VK rows; the user32 tests were not run
++with this change (they inject keystrokes into the session, and the PS5
++build has no tests).
++
++On the PS5 the rule is pw_mapvk_untranslated() in pw_mapvk.h (the fork's
++wine/ps5/input/pw_mapvk.h, staged beside input.c by build_wine_ps5.sh and
++checked on the host by tests/test_pw_mapvk.c: every code 0x100-0x2ff in
++both modes is 0, plain, 0xe0xx and 0xe1xx codes and the VK_TO_* modes go
++to the driver as before). It is a fix that matches Windows, on for every
++game; nothing is logged.
++
++Ported to PS5 PC Game Launcher as Wine patch 1137 from upstream
++prospero-win (mpereiraesaa/prospero-win pull request #746 by Maxikozie,
++head f67b1a7, wine/patches/0904-win32u-no-translation-for-scan-codes-above-0xff.patch),
++with the check moved into pw_mapvk.h. Wine is LGPL-2.1-or-later.
++---
++ dlls/user32/tests/input.c | 15 +++++++++------
++ dlls/win32u/input.c       |  6 ++++++
++ 2 files changed, 15 insertions(+), 6 deletions(-)
++
++diff --git a/dlls/user32/tests/input.c b/dlls/user32/tests/input.c
++index 7e555f2..d99e220 100644
++--- a/dlls/user32/tests/input.c
+++++ b/dlls/user32/tests/input.c
++@@ -3294,21 +3294,24 @@ static void test_key_map(void)
++         BOOL todo;
++     } tests[] =
++     {
++-        {0x136, MAPVK_VSC_TO_VK_EX, 0, TRUE},
+++        {0x136, MAPVK_VSC_TO_VK_EX, 0},
++         {0xe036, MAPVK_VSC_TO_VK_EX, 0, TRUE},
++         {0xe136, MAPVK_VSC_TO_VK_EX, 0, TRUE},
++         {0x37, MAPVK_VSC_TO_VK_EX, VK_MULTIPLY, TRUE},
++-        {0x137, MAPVK_VSC_TO_VK_EX, 0, TRUE},
++-        {0x237, MAPVK_VSC_TO_VK_EX, 0, TRUE},
+++        {0x137, MAPVK_VSC_TO_VK_EX, 0},
+++        {0x237, MAPVK_VSC_TO_VK_EX, 0},
++         {0xe037, MAPVK_VSC_TO_VK_EX, VK_SNAPSHOT},
++         {0xe137, MAPVK_VSC_TO_VK_EX, 0, TRUE},
++         {0x45, MAPVK_VSC_TO_VK_EX, VK_NUMLOCK},
++-        {0x145, MAPVK_VSC_TO_VK_EX, 0, TRUE},
+++        {0x145, MAPVK_VSC_TO_VK_EX, 0},
++         {0xe045, MAPVK_VSC_TO_VK_EX, 0, TRUE},
++         {0xe145, MAPVK_VSC_TO_VK_EX, 0, TRUE},
++         {0x1d, MAPVK_VSC_TO_VK_EX, VK_LCONTROL},
++-        {0x011d, MAPVK_VSC_TO_VK_EX, 0, TRUE},
++-        {0x021d, MAPVK_VSC_TO_VK_EX, 0, TRUE},
+++        {0x011d, MAPVK_VSC_TO_VK_EX, 0},
+++        {0x021d, MAPVK_VSC_TO_VK_EX, 0},
+++        {0x011d, MAPVK_VSC_TO_VK, 0},
+++        {0x021d, MAPVK_VSC_TO_VK, 0},
+++        {0x0102, MAPVK_VSC_TO_VK, 0},
++         {0xe01d, MAPVK_VSC_TO_VK_EX, VK_RCONTROL, TRUE},
++         {0xe11d, MAPVK_VSC_TO_VK_EX, VK_PAUSE, TRUE},
++         {0x46, MAPVK_VSC_TO_VK_EX, VK_SCROLL},
++diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
++index 97f55ae..267cbd0 100644
++--- a/dlls/win32u/input.c
+++++ b/dlls/win32u/input.c
++@@ -36,6 +36,7 @@
++ #include "wine/server.h"
++ #include "wine/debug.h"
++ #include "kbd.h"
+++#include "pw_mapvk.h"
++ 
++ WINE_DEFAULT_DEBUG_CHANNEL(win);
++ WINE_DECLARE_DEBUG_CHANNEL(keyboard);
++@@ -1263,6 +1264,11 @@ UINT WINAPI NtUserMapVirtualKeyEx( UINT code, UINT type, HKL layout )
++ 
++     TRACE_(keyboard)( "code %u, type %u, layout %p.\n", code, type, layout );
++ 
+++    /* A scan code has a high byte of 0, or 0xe0 / 0xe1 for an extended key;
+++     * anything else has no translation (pw_mapvk.h). Drivers are called with
+++     * 0x1xx codes for extended keys internally, so this is checked here only. */
+++    if (pw_mapvk_untranslated( code, type )) return 0;
+++
++     if ((ret = user_driver->pMapVirtualKeyEx( code, type, layout )) != -1) return ret;
++ 
++     if (!(kbd_tables = user_driver->pKbdLayerDescriptor( layout ))) kbd_tables = &kbdus_tables;
+diff --git a/wine/patches/1138-windows-gaming-input-register-the-arcadestick-and-flightstick-runtime-classes.patch b/wine/patches/1138-windows-gaming-input-register-the-arcadestick-and-flightstick-runtime-classes.patch
+new file mode 100644
+index 0000000..457094e
+--- /dev/null
++++ b/wine/patches/1138-windows-gaming-input-register-the-arcadestick-and-flightstick-runtime-classes.patch
+@@ -0,0 +1,1158 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Fri, 13 Nov 2026 09:00:00 +0000
++Subject: [PATCH] windows.gaming.input: Register the ArcadeStick and
++ FlightStick runtime classes.
++MIME-Version: 1.0
++Content-Type: text/plain; charset=UTF-8
++Content-Transfer-Encoding: 8bit
++
++A title that looks for an arcade stick or a flight stick through Windows.Gaming.Input asks RoGetActivationFactory for Windows.Gaming.Input.ArcadeStick or .FlightStick; the dll never registered either class, so the call returned REGDB_E_CLASSNOTREG and the title's controller setup gave up before it reached the pad it would actually have used. The two classes now have a custom game controller factory each, built from the same stubs as RacingWheel, so the factory resolves and the collection comes back empty instead of failing. The mutable IVector the backing store needs was the one parametrized collection the idl had left out for both.
++
++On the PS5 no controller becomes an arcade stick or a flight stick: the manager hands a provider only to the gamepad, racing wheel or raw controller factory by its type (manager.c), so ArcadeStick.ArcadeSticks and FlightStick.FlightSticks are empty and the title's controllers stay gamepads (patches 1073, 1074). The PS5 prefix template is made without wineboot, so the two ActivatableClassId keys this dll's registration script now writes come to a prefix through the runtime's prefix-wgi.reg (system32 DllPath, both registry views); without them RoGetActivationFactory still fails. On for every game; nothing is logged.
++
++Ported to PS5 PC Game Launcher as Wine patch 1138 from PC5 (bornaradusin/PC5 3a2decc, patches/prospero-win/0148-PC5-arcade-sticks-and-flight-sticks-register-through.patch, its Wine patch 1014-windows-gaming-input-register-the-arcadestick-and-flightstick-runtime-classes.patch), unchanged. arcade_stick.c and flight_stick.c come from Wine's racing_wheel.c (Rémi Bernon for CodeWeavers). Wine is LGPL-2.1-or-later.
++---
++ dlls/windows.gaming.input/Makefile.in    |   2 +
++ dlls/windows.gaming.input/arcade_stick.c | 529 +++++++++++++++++++++++
++ dlls/windows.gaming.input/classes.idl    |   2 +
++ dlls/windows.gaming.input/flight_stick.c | 514 ++++++++++++++++++++++
++ dlls/windows.gaming.input/main.c         |   4 +
++ dlls/windows.gaming.input/private.h      |   2 +
++ include/windows.gaming.input.idl         |   2 +
++ 7 files changed, 1055 insertions(+)
++ create mode 100644 dlls/windows.gaming.input/arcade_stick.c
++ create mode 100644 dlls/windows.gaming.input/flight_stick.c
++
++diff --git a/dlls/windows.gaming.input/Makefile.in b/dlls/windows.gaming.input/Makefile.in
++index 034cfed..7c18806 100644
++--- a/dlls/windows.gaming.input/Makefile.in
+++++ b/dlls/windows.gaming.input/Makefile.in
++@@ -2,6 +2,7 @@ MODULE = windows.gaming.input.dll
++ IMPORTS = combase uuid user32 dinput8 setupapi hid
++ 
++ SOURCES = \
+++	arcade_stick.c \
++ 	async.c \
++ 	async_private.idl \
++ 	classes.idl \
++@@ -9,6 +10,7 @@ SOURCES = \
++ 	constant_effect.c \
++ 	controller.c \
++ 	event_handlers.c \
+++	flight_stick.c \
++ 	force_feedback.c \
++ 	gamepad.c \
++ 	main.c \
++diff --git a/dlls/windows.gaming.input/arcade_stick.c b/dlls/windows.gaming.input/arcade_stick.c
++new file mode 100644
++index 0000000..90e67e9
++--- /dev/null
+++++ b/dlls/windows.gaming.input/arcade_stick.c
++@@ -0,0 +1,529 @@
+++/* WinRT Windows.Gaming.Input implementation
+++ *
+++ * Copyright 2021 Rémi Bernon for CodeWeavers
+++ *
+++ * This library is free software; you can redistribute it and/or
+++ * modify it under the terms of the GNU Lesser General Public
+++ * License as published by the Free Software Foundation; either
+++ * version 2.1 of the License, or (at your option) any later version.
+++ *
+++ * This library is distributed in the hope that it will be useful,
+++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+++ * Lesser General Public License for more details.
+++ *
+++ * You should have received a copy of the GNU Lesser General Public
+++ * License along with this library; if not, write to the Free Software
+++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+++ */
+++
+++#include "private.h"
+++#include "provider.h"
+++
+++#include "wine/debug.h"
+++
+++WINE_DEFAULT_DEBUG_CHANNEL(input);
+++
+++static CRITICAL_SECTION arcade_stick_cs;
+++static CRITICAL_SECTION_DEBUG arcade_stick_cs_debug =
+++{
+++    0, 0, &arcade_stick_cs,
+++    { &arcade_stick_cs_debug.ProcessLocksList, &arcade_stick_cs_debug.ProcessLocksList },
+++      0, 0, { (DWORD_PTR)(__FILE__ ": arcade_stick_cs") }
+++};
+++static CRITICAL_SECTION arcade_stick_cs = { &arcade_stick_cs_debug, -1, 0, 0, 0, 0 };
+++
+++static IVector_ArcadeStick *arcade_sticks;
+++static struct list arcade_stick_added_handlers = LIST_INIT( arcade_stick_added_handlers );
+++static struct list arcade_stick_removed_handlers = LIST_INIT( arcade_stick_removed_handlers );
+++
+++static HRESULT init_arcade_sticks(void)
+++{
+++    static const struct vector_iids iids =
+++    {
+++        .vector = &IID_IVector_ArcadeStick,
+++        .view = &IID_IVectorView_ArcadeStick,
+++        .iterable = &IID_IIterable_ArcadeStick,
+++        .iterator = &IID_IIterator_ArcadeStick,
+++    };
+++    HRESULT hr;
+++
+++    EnterCriticalSection( &arcade_stick_cs );
+++    if (arcade_sticks) hr = S_OK;
+++    else hr = vector_create( &iids, (void **)&arcade_sticks );
+++    LeaveCriticalSection( &arcade_stick_cs );
+++
+++    return hr;
+++}
+++
+++struct arcade_stick
+++{
+++    IGameControllerImpl IGameControllerImpl_iface;
+++    IGameControllerInputSink IGameControllerInputSink_iface;
+++    IArcadeStick IArcadeStick_iface;
+++    IGameController *IGameController_outer;
+++    LONG ref;
+++
+++    IGameControllerProvider *provider;
+++};
+++
+++static inline struct arcade_stick *impl_from_IGameControllerImpl( IGameControllerImpl *iface )
+++{
+++    return CONTAINING_RECORD( iface, struct arcade_stick, IGameControllerImpl_iface );
+++}
+++
+++static HRESULT WINAPI controller_QueryInterface( IGameControllerImpl *iface, REFIID iid, void **out )
+++{
+++    struct arcade_stick *impl = impl_from_IGameControllerImpl( iface );
+++
+++    TRACE( "iface %p, iid %s, out %p.\n", iface, debugstr_guid( iid ), out );
+++
+++    if (IsEqualGUID( iid, &IID_IUnknown ) ||
+++        IsEqualGUID( iid, &IID_IInspectable ) ||
+++        IsEqualGUID( iid, &IID_IGameControllerImpl ))
+++    {
+++        IInspectable_AddRef( (*out = &impl->IGameControllerImpl_iface) );
+++        return S_OK;
+++    }
+++
+++    if (IsEqualGUID( iid, &IID_IGameControllerInputSink ))
+++    {
+++        IInspectable_AddRef( (*out = &impl->IGameControllerInputSink_iface) );
+++        return S_OK;
+++    }
+++
+++    if (IsEqualGUID( iid, &IID_IArcadeStick ))
+++    {
+++        IInspectable_AddRef( (*out = &impl->IArcadeStick_iface) );
+++        return S_OK;
+++    }
+++
+++    FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
+++    *out = NULL;
+++    return E_NOINTERFACE;
+++}
+++
+++static ULONG WINAPI controller_AddRef( IGameControllerImpl *iface )
+++{
+++    struct arcade_stick *impl = impl_from_IGameControllerImpl( iface );
+++    ULONG ref = InterlockedIncrement( &impl->ref );
+++    TRACE( "iface %p increasing refcount to %lu.\n", iface, ref );
+++    return ref;
+++}
+++
+++static ULONG WINAPI controller_Release( IGameControllerImpl *iface )
+++{
+++    struct arcade_stick *impl = impl_from_IGameControllerImpl( iface );
+++    ULONG ref = InterlockedDecrement( &impl->ref );
+++
+++    TRACE( "iface %p decreasing refcount to %lu.\n", iface, ref );
+++
+++    if (!ref)
+++    {
+++        IGameControllerProvider_Release( impl->provider );
+++        free( impl );
+++    }
+++
+++    return ref;
+++}
+++
+++static HRESULT WINAPI controller_GetIids( IGameControllerImpl *iface, ULONG *iid_count, IID **iids )
+++{
+++    FIXME( "iface %p, iid_count %p, iids %p stub!\n", iface, iid_count, iids );
+++    return E_NOTIMPL;
+++}
+++
+++static HRESULT WINAPI controller_GetRuntimeClassName( IGameControllerImpl *iface, HSTRING *class_name )
+++{
+++    return WindowsCreateString( RuntimeClass_Windows_Gaming_Input_ArcadeStick,
+++                                ARRAY_SIZE(RuntimeClass_Windows_Gaming_Input_ArcadeStick), class_name );
+++}
+++
+++static HRESULT WINAPI controller_GetTrustLevel( IGameControllerImpl *iface, TrustLevel *trust_level )
+++{
+++    FIXME( "iface %p, trust_level %p stub!\n", iface, trust_level );
+++    return E_NOTIMPL;
+++}
+++
+++static HRESULT WINAPI controller_Initialize( IGameControllerImpl *iface, IGameController *outer,
+++                                             IGameControllerProvider *provider )
+++{
+++    struct arcade_stick *impl = impl_from_IGameControllerImpl( iface );
+++    HRESULT hr;
+++
+++    TRACE( "iface %p, outer %p, provider %p.\n", iface, outer, provider );
+++
+++    impl->IGameController_outer = outer;
+++    IGameControllerProvider_AddRef( (impl->provider = provider) );
+++
+++    EnterCriticalSection( &arcade_stick_cs );
+++    if (SUCCEEDED(hr = init_arcade_sticks()))
+++        hr = IVector_ArcadeStick_Append( arcade_sticks, &impl->IArcadeStick_iface );
+++    LeaveCriticalSection( &arcade_stick_cs );
+++
+++    return hr;
+++}
+++
+++static const struct IGameControllerImplVtbl controller_vtbl =
+++{
+++    controller_QueryInterface,
+++    controller_AddRef,
+++    controller_Release,
+++    /* IInspectable methods */
+++    controller_GetIids,
+++    controller_GetRuntimeClassName,
+++    controller_GetTrustLevel,
+++    /* IGameControllerImpl methods */
+++    controller_Initialize,
+++};
+++
+++DEFINE_IINSPECTABLE_OUTER( input_sink, IGameControllerInputSink, struct arcade_stick, IGameController_outer )
+++
+++static HRESULT WINAPI input_sink_OnInputResumed( IGameControllerInputSink *iface, UINT64 timestamp )
+++{
+++    FIXME( "iface %p, timestamp %I64u stub!\n", iface, timestamp );
+++    return E_NOTIMPL;
+++}
+++
+++static HRESULT WINAPI input_sink_OnInputSuspended( IGameControllerInputSink *iface, UINT64 timestamp )
+++{
+++    FIXME( "iface %p, timestamp %I64u stub!\n", iface, timestamp );
+++    return E_NOTIMPL;
+++}
+++
+++static const struct IGameControllerInputSinkVtbl input_sink_vtbl =
+++{
+++    input_sink_QueryInterface,
+++    input_sink_AddRef,
+++    input_sink_Release,
+++    /* IInspectable methods */
+++    input_sink_GetIids,
+++    input_sink_GetRuntimeClassName,
+++    input_sink_GetTrustLevel,
+++    /* IGameControllerInputSink methods */
+++    input_sink_OnInputResumed,
+++    input_sink_OnInputSuspended,
+++};
+++
+++DEFINE_IINSPECTABLE_OUTER( arcade_stick, IArcadeStick, struct arcade_stick, IGameController_outer )
+++
+++static HRESULT WINAPI arcade_stick_GetButtonLabel( IArcadeStick *iface, enum ArcadeStickButtons button,
+++                                                   enum GameControllerButtonLabel *value )
+++{
+++    FIXME( "iface %p, button %d, value %p stub!\n", iface, button, value );
+++    return E_NOTIMPL;
+++}
+++
+++static HRESULT WINAPI arcade_stick_GetCurrentReading( IArcadeStick *iface, struct ArcadeStickReading *value )
+++{
+++    FIXME( "iface %p, value %p stub!\n", iface, value );
+++    return E_NOTIMPL;
+++}
+++
+++static const struct IArcadeStickVtbl arcade_stick_vtbl =
+++{
+++    arcade_stick_QueryInterface,
+++    arcade_stick_AddRef,
+++    arcade_stick_Release,
+++    /* IInspectable methods */
+++    arcade_stick_GetIids,
+++    arcade_stick_GetRuntimeClassName,
+++    arcade_stick_GetTrustLevel,
+++    /* IArcadeStick methods */
+++    arcade_stick_GetButtonLabel,
+++    arcade_stick_GetCurrentReading,
+++};
+++
+++struct arcade_stick_statics
+++{
+++    IActivationFactory IActivationFactory_iface;
+++    IArcadeStickStatics IArcadeStickStatics_iface;
+++    IArcadeStickStatics2 IArcadeStickStatics2_iface;
+++    ICustomGameControllerFactory ICustomGameControllerFactory_iface;
+++    LONG ref;
+++};
+++
+++static inline struct arcade_stick_statics *impl_from_IActivationFactory( IActivationFactory *iface )
+++{
+++    return CONTAINING_RECORD( iface, struct arcade_stick_statics, IActivationFactory_iface );
+++}
+++
+++static HRESULT WINAPI factory_QueryInterface( IActivationFactory *iface, REFIID iid, void **out )
+++{
+++    struct arcade_stick_statics *impl = impl_from_IActivationFactory( iface );
+++
+++    TRACE( "iface %p, iid %s, out %p.\n", iface, debugstr_guid( iid ), out );
+++
+++    if (IsEqualGUID( iid, &IID_IUnknown ) ||
+++        IsEqualGUID( iid, &IID_IInspectable ) ||
+++        IsEqualGUID( iid, &IID_IAgileObject ) ||
+++        IsEqualGUID( iid, &IID_IActivationFactory ))
+++    {
+++        IInspectable_AddRef( (*out = &impl->IActivationFactory_iface) );
+++        return S_OK;
+++    }
+++
+++    if (IsEqualGUID( iid, &IID_IArcadeStickStatics ))
+++    {
+++        IInspectable_AddRef( (*out = &impl->IArcadeStickStatics_iface) );
+++        return S_OK;
+++    }
+++
+++    if (IsEqualGUID( iid, &IID_IArcadeStickStatics2 ))
+++    {
+++        IInspectable_AddRef( (*out = &impl->IArcadeStickStatics2_iface) );
+++        return S_OK;
+++    }
+++
+++    if (IsEqualGUID( iid, &IID_ICustomGameControllerFactory ))
+++    {
+++        IInspectable_AddRef( (*out = &impl->ICustomGameControllerFactory_iface) );
+++        return S_OK;
+++    }
+++
+++    FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
+++    *out = NULL;
+++    return E_NOINTERFACE;
+++}
+++
+++static ULONG WINAPI factory_AddRef( IActivationFactory *iface )
+++{
+++    struct arcade_stick_statics *impl = impl_from_IActivationFactory( iface );
+++    ULONG ref = InterlockedIncrement( &impl->ref );
+++    TRACE( "iface %p increasing refcount to %lu.\n", iface, ref );
+++    return ref;
+++}
+++
+++static ULONG WINAPI factory_Release( IActivationFactory *iface )
+++{
+++    struct arcade_stick_statics *impl = impl_from_IActivationFactory( iface );
+++    ULONG ref = InterlockedDecrement( &impl->ref );
+++    TRACE( "iface %p decreasing refcount to %lu.\n", iface, ref );
+++    return ref;
+++}
+++
+++static HRESULT WINAPI factory_GetIids( IActivationFactory *iface, ULONG *iid_count, IID **iids )
+++{
+++    FIXME( "iface %p, iid_count %p, iids %p stub!\n", iface, iid_count, iids );
+++    return E_NOTIMPL;
+++}
+++
+++static HRESULT WINAPI factory_GetRuntimeClassName( IActivationFactory *iface, HSTRING *class_name )
+++{
+++    FIXME( "iface %p, class_name %p stub!\n", iface, class_name );
+++    return E_NOTIMPL;
+++}
+++
+++static HRESULT WINAPI factory_GetTrustLevel( IActivationFactory *iface, TrustLevel *trust_level )
+++{
+++    FIXME( "iface %p, trust_level %p stub!\n", iface, trust_level );
+++    return E_NOTIMPL;
+++}
+++
+++static HRESULT WINAPI factory_ActivateInstance( IActivationFactory *iface, IInspectable **instance )
+++{
+++    FIXME( "iface %p, instance %p stub!\n", iface, instance );
+++    return E_NOTIMPL;
+++}
+++
+++static const struct IActivationFactoryVtbl factory_vtbl =
+++{
+++    factory_QueryInterface,
+++    factory_AddRef,
+++    factory_Release,
+++    /* IInspectable methods */
+++    factory_GetIids,
+++    factory_GetRuntimeClassName,
+++    factory_GetTrustLevel,
+++    /* IActivationFactory methods */
+++    factory_ActivateInstance,
+++};
+++
+++DEFINE_IINSPECTABLE( statics, IArcadeStickStatics, struct arcade_stick_statics, IActivationFactory_iface )
+++
+++static HRESULT WINAPI statics_add_ArcadeStickAdded( IArcadeStickStatics *iface, IEventHandler_ArcadeStick *handler,
+++                                                    EventRegistrationToken *token )
+++{
+++    TRACE( "iface %p, handler %p, token %p.\n", iface, handler, token );
+++    if (!handler) return E_INVALIDARG;
+++    return event_handlers_append( &arcade_stick_added_handlers, (IEventHandler_IInspectable *)handler, token );
+++}
+++
+++static HRESULT WINAPI statics_remove_ArcadeStickAdded( IArcadeStickStatics *iface, EventRegistrationToken token )
+++{
+++    TRACE( "iface %p, token %#I64x.\n", iface, token.value );
+++    return event_handlers_remove( &arcade_stick_added_handlers, &token );
+++}
+++
+++static HRESULT WINAPI statics_add_ArcadeStickRemoved( IArcadeStickStatics *iface, IEventHandler_ArcadeStick *handler,
+++                                                      EventRegistrationToken *token )
+++{
+++    TRACE( "iface %p, handler %p, token %p.\n", iface, handler, token );
+++    if (!handler) return E_INVALIDARG;
+++    return event_handlers_append( &arcade_stick_removed_handlers, (IEventHandler_IInspectable *)handler, token );
+++}
+++
+++static HRESULT WINAPI statics_remove_ArcadeStickRemoved( IArcadeStickStatics *iface, EventRegistrationToken token )
+++{
+++    TRACE( "iface %p, token %#I64x.\n", iface, token.value );
+++    return event_handlers_remove( &arcade_stick_removed_handlers, &token );
+++}
+++
+++static HRESULT WINAPI statics_get_ArcadeSticks( IArcadeStickStatics *iface, IVectorView_ArcadeStick **value )
+++{
+++    HRESULT hr;
+++
+++    TRACE( "iface %p, value %p.\n", iface, value );
+++
+++    EnterCriticalSection( &arcade_stick_cs );
+++    if (SUCCEEDED(hr = init_arcade_sticks())) hr = IVector_ArcadeStick_GetView( arcade_sticks, value );
+++    LeaveCriticalSection( &arcade_stick_cs );
+++
+++    return hr;
+++}
+++
+++static const struct IArcadeStickStaticsVtbl statics_vtbl =
+++{
+++    statics_QueryInterface,
+++    statics_AddRef,
+++    statics_Release,
+++    /* IInspectable methods */
+++    statics_GetIids,
+++    statics_GetRuntimeClassName,
+++    statics_GetTrustLevel,
+++    /* IArcadeStickStatics methods */
+++    statics_add_ArcadeStickAdded,
+++    statics_remove_ArcadeStickAdded,
+++    statics_add_ArcadeStickRemoved,
+++    statics_remove_ArcadeStickRemoved,
+++    statics_get_ArcadeSticks,
+++};
+++
+++DEFINE_IINSPECTABLE( statics2, IArcadeStickStatics2, struct arcade_stick_statics, IActivationFactory_iface )
+++
+++static HRESULT WINAPI statics2_FromGameController( IArcadeStickStatics2 *iface, IGameController *game_controller, IArcadeStick **value )
+++{
+++    struct arcade_stick_statics *impl = impl_from_IArcadeStickStatics2( iface );
+++    IGameController *controller;
+++    HRESULT hr;
+++
+++    TRACE( "iface %p, game_controller %p, value %p.\n", iface, game_controller, value );
+++
+++    *value = NULL;
+++    hr = IGameControllerFactoryManagerStatics2_TryGetFactoryControllerFromGameController( manager_factory, &impl->ICustomGameControllerFactory_iface,
+++                                                                                          game_controller, &controller );
+++    if (FAILED(hr) || !controller) return hr;
+++
+++    hr = IGameController_QueryInterface( controller, &IID_IArcadeStick, (void **)value );
+++    IGameController_Release( controller );
+++    return hr;
+++}
+++
+++static const struct IArcadeStickStatics2Vtbl statics2_vtbl =
+++{
+++    statics2_QueryInterface,
+++    statics2_AddRef,
+++    statics2_Release,
+++    /* IInspectable methods */
+++    statics2_GetIids,
+++    statics2_GetRuntimeClassName,
+++    statics2_GetTrustLevel,
+++    /* IArcadeStickStatics2 methods */
+++    statics2_FromGameController,
+++};
+++
+++DEFINE_IINSPECTABLE( controller_factory, ICustomGameControllerFactory, struct arcade_stick_statics, IActivationFactory_iface )
+++
+++static HRESULT WINAPI controller_factory_CreateGameController( ICustomGameControllerFactory *iface, IGameControllerProvider *provider,
+++                                                               IInspectable **value )
+++{
+++    struct arcade_stick *impl;
+++
+++    TRACE( "iface %p, provider %p, value %p.\n", iface, provider, value );
+++
+++    if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
+++    impl->IGameControllerImpl_iface.lpVtbl = &controller_vtbl;
+++    impl->IGameControllerInputSink_iface.lpVtbl = &input_sink_vtbl;
+++    impl->IArcadeStick_iface.lpVtbl = &arcade_stick_vtbl;
+++    impl->ref = 1;
+++
+++    TRACE( "created ArcadeStick %p\n", impl );
+++
+++    *value = (IInspectable *)&impl->IGameControllerImpl_iface;
+++    return S_OK;
+++}
+++
+++static HRESULT WINAPI controller_factory_OnGameControllerAdded( ICustomGameControllerFactory *iface, IGameController *value )
+++{
+++    IArcadeStick *arcade_stick;
+++    HRESULT hr;
+++
+++    TRACE( "iface %p, value %p.\n", iface, value );
+++
+++    if (FAILED(hr = IGameController_QueryInterface( value, &IID_IArcadeStick, (void **)&arcade_stick )))
+++        return hr;
+++    event_handlers_notify( &arcade_stick_added_handlers, (IInspectable *)arcade_stick );
+++    IArcadeStick_Release( arcade_stick );
+++
+++    return S_OK;
+++}
+++
+++static HRESULT WINAPI controller_factory_OnGameControllerRemoved( ICustomGameControllerFactory *iface, IGameController *value )
+++{
+++    IArcadeStick *arcade_stick;
+++    BOOLEAN found;
+++    UINT32 index;
+++    HRESULT hr;
+++
+++    TRACE( "iface %p, value %p.\n", iface, value );
+++
+++    if (FAILED(hr = IGameController_QueryInterface( value, &IID_IArcadeStick, (void **)&arcade_stick )))
+++        return hr;
+++
+++    EnterCriticalSection( &arcade_stick_cs );
+++    if (SUCCEEDED(hr = init_arcade_sticks()))
+++    {
+++        if (FAILED(hr = IVector_ArcadeStick_IndexOf( arcade_sticks, arcade_stick, &index, &found )) || !found)
+++            WARN( "Could not find ArcadeStick %p, hr %#lx!\n", arcade_stick, hr );
+++        else
+++            hr = IVector_ArcadeStick_RemoveAt( arcade_sticks, index );
+++    }
+++    LeaveCriticalSection( &arcade_stick_cs );
+++
+++    if (FAILED(hr))
+++        WARN( "Failed to remove ArcadeStick %p, hr %#lx!\n", arcade_stick, hr );
+++    else if (found)
+++    {
+++        TRACE( "Removed ArcadeStick %p.\n", arcade_stick );
+++        event_handlers_notify( &arcade_stick_removed_handlers, (IInspectable *)arcade_stick );
+++    }
+++    IArcadeStick_Release( arcade_stick );
+++
+++    return S_OK;
+++}
+++
+++static const struct ICustomGameControllerFactoryVtbl controller_factory_vtbl =
+++{
+++    controller_factory_QueryInterface,
+++    controller_factory_AddRef,
+++    controller_factory_Release,
+++    /* IInspectable methods */
+++    controller_factory_GetIids,
+++    controller_factory_GetRuntimeClassName,
+++    controller_factory_GetTrustLevel,
+++    /* ICustomGameControllerFactory methods */
+++    controller_factory_CreateGameController,
+++    controller_factory_OnGameControllerAdded,
+++    controller_factory_OnGameControllerRemoved,
+++};
+++
+++static struct arcade_stick_statics arcade_stick_statics =
+++{
+++    {&factory_vtbl},
+++    {&statics_vtbl},
+++    {&statics2_vtbl},
+++    {&controller_factory_vtbl},
+++    1,
+++};
+++
+++ICustomGameControllerFactory *arcade_stick_factory = &arcade_stick_statics.ICustomGameControllerFactory_iface;
++diff --git a/dlls/windows.gaming.input/classes.idl b/dlls/windows.gaming.input/classes.idl
++index 4ad7b50..33f878d 100644
++--- a/dlls/windows.gaming.input/classes.idl
+++++ b/dlls/windows.gaming.input/classes.idl
++@@ -38,6 +38,8 @@ namespace Windows.Gaming.Input {
++     runtimeclass RawGameController;
++     runtimeclass Gamepad;
++     runtimeclass RacingWheel;
+++    runtimeclass ArcadeStick;
+++    runtimeclass FlightStick;
++ }
++ namespace Windows.Gaming.Input.Custom {
++     runtimeclass GameControllerFactoryManager;
++diff --git a/dlls/windows.gaming.input/flight_stick.c b/dlls/windows.gaming.input/flight_stick.c
++new file mode 100644
++index 0000000..bbe5b8d
++--- /dev/null
+++++ b/dlls/windows.gaming.input/flight_stick.c
++@@ -0,0 +1,514 @@
+++/* WinRT Windows.Gaming.Input implementation
+++ *
+++ * Copyright 2021 Rémi Bernon for CodeWeavers
+++ *
+++ * This library is free software; you can redistribute it and/or
+++ * modify it under the terms of the GNU Lesser General Public
+++ * License as published by the Free Software Foundation; either
+++ * version 2.1 of the License, or (at your option) any later version.
+++ *
+++ * This library is distributed in the hope that it will be useful,
+++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+++ * Lesser General Public License for more details.
+++ *
+++ * You should have received a copy of the GNU Lesser General Public
+++ * License along with this library; if not, write to the Free Software
+++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+++ */
+++
+++#include "private.h"
+++#include "provider.h"
+++
+++#include "wine/debug.h"
+++
+++WINE_DEFAULT_DEBUG_CHANNEL(input);
+++
+++static CRITICAL_SECTION flight_stick_cs;
+++static CRITICAL_SECTION_DEBUG flight_stick_cs_debug =
+++{
+++    0, 0, &flight_stick_cs,
+++    { &flight_stick_cs_debug.ProcessLocksList, &flight_stick_cs_debug.ProcessLocksList },
+++      0, 0, { (DWORD_PTR)(__FILE__ ": flight_stick_cs") }
+++};
+++static CRITICAL_SECTION flight_stick_cs = { &flight_stick_cs_debug, -1, 0, 0, 0, 0 };
+++
+++static IVector_FlightStick *flight_sticks;
+++static struct list flight_stick_added_handlers = LIST_INIT( flight_stick_added_handlers );
+++static struct list flight_stick_removed_handlers = LIST_INIT( flight_stick_removed_handlers );
+++
+++static HRESULT init_flight_sticks(void)
+++{
+++    static const struct vector_iids iids =
+++    {
+++        .vector = &IID_IVector_FlightStick,
+++        .view = &IID_IVectorView_FlightStick,
+++        .iterable = &IID_IIterable_FlightStick,
+++        .iterator = &IID_IIterator_FlightStick,
+++    };
+++    HRESULT hr;
+++
+++    EnterCriticalSection( &flight_stick_cs );
+++    if (flight_sticks) hr = S_OK;
+++    else hr = vector_create( &iids, (void **)&flight_sticks );
+++    LeaveCriticalSection( &flight_stick_cs );
+++
+++    return hr;
+++}
+++
+++struct flight_stick
+++{
+++    IGameControllerImpl IGameControllerImpl_iface;
+++    IGameControllerInputSink IGameControllerInputSink_iface;
+++    IFlightStick IFlightStick_iface;
+++    IGameController *IGameController_outer;
+++    LONG ref;
+++
+++    IGameControllerProvider *provider;
+++};
+++
+++static inline struct flight_stick *impl_from_IGameControllerImpl( IGameControllerImpl *iface )
+++{
+++    return CONTAINING_RECORD( iface, struct flight_stick, IGameControllerImpl_iface );
+++}
+++
+++static HRESULT WINAPI controller_QueryInterface( IGameControllerImpl *iface, REFIID iid, void **out )
+++{
+++    struct flight_stick *impl = impl_from_IGameControllerImpl( iface );
+++
+++    TRACE( "iface %p, iid %s, out %p.\n", iface, debugstr_guid( iid ), out );
+++
+++    if (IsEqualGUID( iid, &IID_IUnknown ) ||
+++        IsEqualGUID( iid, &IID_IInspectable ) ||
+++        IsEqualGUID( iid, &IID_IGameControllerImpl ))
+++    {
+++        IInspectable_AddRef( (*out = &impl->IGameControllerImpl_iface) );
+++        return S_OK;
+++    }
+++
+++    if (IsEqualGUID( iid, &IID_IGameControllerInputSink ))
+++    {
+++        IInspectable_AddRef( (*out = &impl->IGameControllerInputSink_iface) );
+++        return S_OK;
+++    }
+++
+++    if (IsEqualGUID( iid, &IID_IFlightStick ))
+++    {
+++        IInspectable_AddRef( (*out = &impl->IFlightStick_iface) );
+++        return S_OK;
+++    }
+++
+++    FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
+++    *out = NULL;
+++    return E_NOINTERFACE;
+++}
+++
+++static ULONG WINAPI controller_AddRef( IGameControllerImpl *iface )
+++{
+++    struct flight_stick *impl = impl_from_IGameControllerImpl( iface );
+++    ULONG ref = InterlockedIncrement( &impl->ref );
+++    TRACE( "iface %p increasing refcount to %lu.\n", iface, ref );
+++    return ref;
+++}
+++
+++static ULONG WINAPI controller_Release( IGameControllerImpl *iface )
+++{
+++    struct flight_stick *impl = impl_from_IGameControllerImpl( iface );
+++    ULONG ref = InterlockedDecrement( &impl->ref );
+++
+++    TRACE( "iface %p decreasing refcount to %lu.\n", iface, ref );
+++
+++    if (!ref)
+++    {
+++        IGameControllerProvider_Release( impl->provider );
+++        free( impl );
+++    }
+++
+++    return ref;
+++}
+++
+++static HRESULT WINAPI controller_GetIids( IGameControllerImpl *iface, ULONG *iid_count, IID **iids )
+++{
+++    FIXME( "iface %p, iid_count %p, iids %p stub!\n", iface, iid_count, iids );
+++    return E_NOTIMPL;
+++}
+++
+++static HRESULT WINAPI controller_GetRuntimeClassName( IGameControllerImpl *iface, HSTRING *class_name )
+++{
+++    return WindowsCreateString( RuntimeClass_Windows_Gaming_Input_FlightStick,
+++                                ARRAY_SIZE(RuntimeClass_Windows_Gaming_Input_FlightStick), class_name );
+++}
+++
+++static HRESULT WINAPI controller_GetTrustLevel( IGameControllerImpl *iface, TrustLevel *trust_level )
+++{
+++    FIXME( "iface %p, trust_level %p stub!\n", iface, trust_level );
+++    return E_NOTIMPL;
+++}
+++
+++static HRESULT WINAPI controller_Initialize( IGameControllerImpl *iface, IGameController *outer,
+++                                             IGameControllerProvider *provider )
+++{
+++    struct flight_stick *impl = impl_from_IGameControllerImpl( iface );
+++    HRESULT hr;
+++
+++    TRACE( "iface %p, outer %p, provider %p.\n", iface, outer, provider );
+++
+++    impl->IGameController_outer = outer;
+++    IGameControllerProvider_AddRef( (impl->provider = provider) );
+++
+++    EnterCriticalSection( &flight_stick_cs );
+++    if (SUCCEEDED(hr = init_flight_sticks()))
+++        hr = IVector_FlightStick_Append( flight_sticks, &impl->IFlightStick_iface );
+++    LeaveCriticalSection( &flight_stick_cs );
+++
+++    return hr;
+++}
+++
+++static const struct IGameControllerImplVtbl controller_vtbl =
+++{
+++    controller_QueryInterface,
+++    controller_AddRef,
+++    controller_Release,
+++    /* IInspectable methods */
+++    controller_GetIids,
+++    controller_GetRuntimeClassName,
+++    controller_GetTrustLevel,
+++    /* IGameControllerImpl methods */
+++    controller_Initialize,
+++};
+++
+++DEFINE_IINSPECTABLE_OUTER( input_sink, IGameControllerInputSink, struct flight_stick, IGameController_outer )
+++
+++static HRESULT WINAPI input_sink_OnInputResumed( IGameControllerInputSink *iface, UINT64 timestamp )
+++{
+++    FIXME( "iface %p, timestamp %I64u stub!\n", iface, timestamp );
+++    return E_NOTIMPL;
+++}
+++
+++static HRESULT WINAPI input_sink_OnInputSuspended( IGameControllerInputSink *iface, UINT64 timestamp )
+++{
+++    FIXME( "iface %p, timestamp %I64u stub!\n", iface, timestamp );
+++    return E_NOTIMPL;
+++}
+++
+++static const struct IGameControllerInputSinkVtbl input_sink_vtbl =
+++{
+++    input_sink_QueryInterface,
+++    input_sink_AddRef,
+++    input_sink_Release,
+++    /* IInspectable methods */
+++    input_sink_GetIids,
+++    input_sink_GetRuntimeClassName,
+++    input_sink_GetTrustLevel,
+++    /* IGameControllerInputSink methods */
+++    input_sink_OnInputResumed,
+++    input_sink_OnInputSuspended,
+++};
+++
+++DEFINE_IINSPECTABLE_OUTER( flight_stick, IFlightStick, struct flight_stick, IGameController_outer )
+++
+++static HRESULT WINAPI flight_stick_get_HatSwitchKind( IFlightStick *iface, enum GameControllerSwitchKind *value )
+++{
+++    FIXME( "iface %p, value %p stub!\n", iface, value );
+++    return E_NOTIMPL;
+++}
+++
+++static HRESULT WINAPI flight_stick_GetButtonLabel( IFlightStick *iface, enum FlightStickButtons button,
+++                                                   enum GameControllerButtonLabel *value )
+++{
+++    FIXME( "iface %p, button %d, value %p stub!\n", iface, button, value );
+++    return E_NOTIMPL;
+++}
+++
+++static HRESULT WINAPI flight_stick_GetCurrentReading( IFlightStick *iface, struct FlightStickReading *value )
+++{
+++    FIXME( "iface %p, value %p stub!\n", iface, value );
+++    return E_NOTIMPL;
+++}
+++
+++static const struct IFlightStickVtbl flight_stick_vtbl =
+++{
+++    flight_stick_QueryInterface,
+++    flight_stick_AddRef,
+++    flight_stick_Release,
+++    /* IInspectable methods */
+++    flight_stick_GetIids,
+++    flight_stick_GetRuntimeClassName,
+++    flight_stick_GetTrustLevel,
+++    /* IFlightStick methods */
+++    flight_stick_get_HatSwitchKind,
+++    flight_stick_GetButtonLabel,
+++    flight_stick_GetCurrentReading,
+++};
+++
+++struct flight_stick_statics
+++{
+++    IActivationFactory IActivationFactory_iface;
+++    IFlightStickStatics IFlightStickStatics_iface;
+++    ICustomGameControllerFactory ICustomGameControllerFactory_iface;
+++    LONG ref;
+++};
+++
+++static inline struct flight_stick_statics *impl_from_IActivationFactory( IActivationFactory *iface )
+++{
+++    return CONTAINING_RECORD( iface, struct flight_stick_statics, IActivationFactory_iface );
+++}
+++
+++static HRESULT WINAPI factory_QueryInterface( IActivationFactory *iface, REFIID iid, void **out )
+++{
+++    struct flight_stick_statics *impl = impl_from_IActivationFactory( iface );
+++
+++    TRACE( "iface %p, iid %s, out %p.\n", iface, debugstr_guid( iid ), out );
+++
+++    if (IsEqualGUID( iid, &IID_IUnknown ) ||
+++        IsEqualGUID( iid, &IID_IInspectable ) ||
+++        IsEqualGUID( iid, &IID_IAgileObject ) ||
+++        IsEqualGUID( iid, &IID_IActivationFactory ))
+++    {
+++        IInspectable_AddRef( (*out = &impl->IActivationFactory_iface) );
+++        return S_OK;
+++    }
+++
+++    if (IsEqualGUID( iid, &IID_IFlightStickStatics ))
+++    {
+++        IInspectable_AddRef( (*out = &impl->IFlightStickStatics_iface) );
+++        return S_OK;
+++    }
+++
+++    if (IsEqualGUID( iid, &IID_ICustomGameControllerFactory ))
+++    {
+++        IInspectable_AddRef( (*out = &impl->ICustomGameControllerFactory_iface) );
+++        return S_OK;
+++    }
+++
+++    FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
+++    *out = NULL;
+++    return E_NOINTERFACE;
+++}
+++
+++static ULONG WINAPI factory_AddRef( IActivationFactory *iface )
+++{
+++    struct flight_stick_statics *impl = impl_from_IActivationFactory( iface );
+++    ULONG ref = InterlockedIncrement( &impl->ref );
+++    TRACE( "iface %p increasing refcount to %lu.\n", iface, ref );
+++    return ref;
+++}
+++
+++static ULONG WINAPI factory_Release( IActivationFactory *iface )
+++{
+++    struct flight_stick_statics *impl = impl_from_IActivationFactory( iface );
+++    ULONG ref = InterlockedDecrement( &impl->ref );
+++    TRACE( "iface %p decreasing refcount to %lu.\n", iface, ref );
+++    return ref;
+++}
+++
+++static HRESULT WINAPI factory_GetIids( IActivationFactory *iface, ULONG *iid_count, IID **iids )
+++{
+++    FIXME( "iface %p, iid_count %p, iids %p stub!\n", iface, iid_count, iids );
+++    return E_NOTIMPL;
+++}
+++
+++static HRESULT WINAPI factory_GetRuntimeClassName( IActivationFactory *iface, HSTRING *class_name )
+++{
+++    FIXME( "iface %p, class_name %p stub!\n", iface, class_name );
+++    return E_NOTIMPL;
+++}
+++
+++static HRESULT WINAPI factory_GetTrustLevel( IActivationFactory *iface, TrustLevel *trust_level )
+++{
+++    FIXME( "iface %p, trust_level %p stub!\n", iface, trust_level );
+++    return E_NOTIMPL;
+++}
+++
+++static HRESULT WINAPI factory_ActivateInstance( IActivationFactory *iface, IInspectable **instance )
+++{
+++    FIXME( "iface %p, instance %p stub!\n", iface, instance );
+++    return E_NOTIMPL;
+++}
+++
+++static const struct IActivationFactoryVtbl factory_vtbl =
+++{
+++    factory_QueryInterface,
+++    factory_AddRef,
+++    factory_Release,
+++    /* IInspectable methods */
+++    factory_GetIids,
+++    factory_GetRuntimeClassName,
+++    factory_GetTrustLevel,
+++    /* IActivationFactory methods */
+++    factory_ActivateInstance,
+++};
+++
+++DEFINE_IINSPECTABLE( statics, IFlightStickStatics, struct flight_stick_statics, IActivationFactory_iface )
+++
+++static HRESULT WINAPI statics_add_FlightStickAdded( IFlightStickStatics *iface, IEventHandler_FlightStick *handler,
+++                                                    EventRegistrationToken *token )
+++{
+++    TRACE( "iface %p, handler %p, token %p.\n", iface, handler, token );
+++    if (!handler) return E_INVALIDARG;
+++    return event_handlers_append( &flight_stick_added_handlers, (IEventHandler_IInspectable *)handler, token );
+++}
+++
+++static HRESULT WINAPI statics_remove_FlightStickAdded( IFlightStickStatics *iface, EventRegistrationToken token )
+++{
+++    TRACE( "iface %p, token %#I64x.\n", iface, token.value );
+++    return event_handlers_remove( &flight_stick_added_handlers, &token );
+++}
+++
+++static HRESULT WINAPI statics_add_FlightStickRemoved( IFlightStickStatics *iface, IEventHandler_FlightStick *handler,
+++                                                      EventRegistrationToken *token )
+++{
+++    TRACE( "iface %p, handler %p, token %p.\n", iface, handler, token );
+++    if (!handler) return E_INVALIDARG;
+++    return event_handlers_append( &flight_stick_removed_handlers, (IEventHandler_IInspectable *)handler, token );
+++}
+++
+++static HRESULT WINAPI statics_remove_FlightStickRemoved( IFlightStickStatics *iface, EventRegistrationToken token )
+++{
+++    TRACE( "iface %p, token %#I64x.\n", iface, token.value );
+++    return event_handlers_remove( &flight_stick_removed_handlers, &token );
+++}
+++
+++static HRESULT WINAPI statics_get_FlightSticks( IFlightStickStatics *iface, IVectorView_FlightStick **value )
+++{
+++    HRESULT hr;
+++
+++    TRACE( "iface %p, value %p.\n", iface, value );
+++
+++    EnterCriticalSection( &flight_stick_cs );
+++    if (SUCCEEDED(hr = init_flight_sticks())) hr = IVector_FlightStick_GetView( flight_sticks, value );
+++    LeaveCriticalSection( &flight_stick_cs );
+++
+++    return hr;
+++}
+++
+++static HRESULT WINAPI statics_FromGameController( IFlightStickStatics *iface, IGameController *game_controller, IFlightStick **value )
+++{
+++    struct flight_stick_statics *impl = impl_from_IFlightStickStatics( iface );
+++    IGameController *controller;
+++    HRESULT hr;
+++
+++    TRACE( "iface %p, game_controller %p, value %p.\n", iface, game_controller, value );
+++
+++    *value = NULL;
+++    hr = IGameControllerFactoryManagerStatics2_TryGetFactoryControllerFromGameController( manager_factory, &impl->ICustomGameControllerFactory_iface,
+++                                                                                          game_controller, &controller );
+++    if (FAILED(hr) || !controller) return hr;
+++
+++    hr = IGameController_QueryInterface( controller, &IID_IFlightStick, (void **)value );
+++    IGameController_Release( controller );
+++    return hr;
+++}
+++
+++static const struct IFlightStickStaticsVtbl statics_vtbl =
+++{
+++    statics_QueryInterface,
+++    statics_AddRef,
+++    statics_Release,
+++    /* IInspectable methods */
+++    statics_GetIids,
+++    statics_GetRuntimeClassName,
+++    statics_GetTrustLevel,
+++    /* IFlightStickStatics methods */
+++    statics_add_FlightStickAdded,
+++    statics_remove_FlightStickAdded,
+++    statics_add_FlightStickRemoved,
+++    statics_remove_FlightStickRemoved,
+++    statics_get_FlightSticks,
+++    statics_FromGameController,
+++};
+++
+++DEFINE_IINSPECTABLE( controller_factory, ICustomGameControllerFactory, struct flight_stick_statics, IActivationFactory_iface )
+++
+++static HRESULT WINAPI controller_factory_CreateGameController( ICustomGameControllerFactory *iface, IGameControllerProvider *provider,
+++                                                               IInspectable **value )
+++{
+++    struct flight_stick *impl;
+++
+++    TRACE( "iface %p, provider %p, value %p.\n", iface, provider, value );
+++
+++    if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
+++    impl->IGameControllerImpl_iface.lpVtbl = &controller_vtbl;
+++    impl->IGameControllerInputSink_iface.lpVtbl = &input_sink_vtbl;
+++    impl->IFlightStick_iface.lpVtbl = &flight_stick_vtbl;
+++    impl->ref = 1;
+++
+++    TRACE( "created FlightStick %p\n", impl );
+++
+++    *value = (IInspectable *)&impl->IGameControllerImpl_iface;
+++    return S_OK;
+++}
+++
+++static HRESULT WINAPI controller_factory_OnGameControllerAdded( ICustomGameControllerFactory *iface, IGameController *value )
+++{
+++    IFlightStick *flight_stick;
+++    HRESULT hr;
+++
+++    TRACE( "iface %p, value %p.\n", iface, value );
+++
+++    if (FAILED(hr = IGameController_QueryInterface( value, &IID_IFlightStick, (void **)&flight_stick )))
+++        return hr;
+++    event_handlers_notify( &flight_stick_added_handlers, (IInspectable *)flight_stick );
+++    IFlightStick_Release( flight_stick );
+++
+++    return S_OK;
+++}
+++
+++static HRESULT WINAPI controller_factory_OnGameControllerRemoved( ICustomGameControllerFactory *iface, IGameController *value )
+++{
+++    IFlightStick *flight_stick;
+++    BOOLEAN found;
+++    UINT32 index;
+++    HRESULT hr;
+++
+++    TRACE( "iface %p, value %p.\n", iface, value );
+++
+++    if (FAILED(hr = IGameController_QueryInterface( value, &IID_IFlightStick, (void **)&flight_stick )))
+++        return hr;
+++
+++    EnterCriticalSection( &flight_stick_cs );
+++    if (SUCCEEDED(hr = init_flight_sticks()))
+++    {
+++        if (FAILED(hr = IVector_FlightStick_IndexOf( flight_sticks, flight_stick, &index, &found )) || !found)
+++            WARN( "Could not find FlightStick %p, hr %#lx!\n", flight_stick, hr );
+++        else
+++            hr = IVector_FlightStick_RemoveAt( flight_sticks, index );
+++    }
+++    LeaveCriticalSection( &flight_stick_cs );
+++
+++    if (FAILED(hr))
+++        WARN( "Failed to remove FlightStick %p, hr %#lx!\n", flight_stick, hr );
+++    else if (found)
+++    {
+++        TRACE( "Removed FlightStick %p.\n", flight_stick );
+++        event_handlers_notify( &flight_stick_removed_handlers, (IInspectable *)flight_stick );
+++    }
+++    IFlightStick_Release( flight_stick );
+++
+++    return S_OK;
+++}
+++
+++static const struct ICustomGameControllerFactoryVtbl controller_factory_vtbl =
+++{
+++    controller_factory_QueryInterface,
+++    controller_factory_AddRef,
+++    controller_factory_Release,
+++    /* IInspectable methods */
+++    controller_factory_GetIids,
+++    controller_factory_GetRuntimeClassName,
+++    controller_factory_GetTrustLevel,
+++    /* ICustomGameControllerFactory methods */
+++    controller_factory_CreateGameController,
+++    controller_factory_OnGameControllerAdded,
+++    controller_factory_OnGameControllerRemoved,
+++};
+++
+++static struct flight_stick_statics flight_stick_statics =
+++{
+++    {&factory_vtbl},
+++    {&statics_vtbl},
+++    {&controller_factory_vtbl},
+++    1,
+++};
+++
+++ICustomGameControllerFactory *flight_stick_factory = &flight_stick_statics.ICustomGameControllerFactory_iface;
++diff --git a/dlls/windows.gaming.input/main.c b/dlls/windows.gaming.input/main.c
++index aa8f8ab..6d4b25c 100644
++--- a/dlls/windows.gaming.input/main.c
+++++ b/dlls/windows.gaming.input/main.c
++@@ -192,6 +192,10 @@ HRESULT WINAPI DllGetActivationFactory( HSTRING class_str, IActivationFactory **
++         ICustomGameControllerFactory_QueryInterface( gamepad_factory, &IID_IActivationFactory, (void **)factory );
++     if (!wcscmp( buffer, RuntimeClass_Windows_Gaming_Input_RacingWheel ))
++         ICustomGameControllerFactory_QueryInterface( racing_wheel_factory, &IID_IActivationFactory, (void **)factory );
+++    if (!wcscmp( buffer, RuntimeClass_Windows_Gaming_Input_ArcadeStick ))
+++        ICustomGameControllerFactory_QueryInterface( arcade_stick_factory, &IID_IActivationFactory, (void **)factory );
+++    if (!wcscmp( buffer, RuntimeClass_Windows_Gaming_Input_FlightStick ))
+++        ICustomGameControllerFactory_QueryInterface( flight_stick_factory, &IID_IActivationFactory, (void **)factory );
++     if (!wcscmp( buffer, RuntimeClass_Windows_Gaming_Input_Custom_GameControllerFactoryManager ))
++         IGameControllerFactoryManagerStatics2_QueryInterface( manager_factory, &IID_IActivationFactory, (void **)factory );
++ 
++diff --git a/dlls/windows.gaming.input/private.h b/dlls/windows.gaming.input/private.h
++index 7aa236f..ae57b5d 100644
++--- a/dlls/windows.gaming.input/private.h
+++++ b/dlls/windows.gaming.input/private.h
++@@ -49,6 +49,8 @@ extern HINSTANCE windows_gaming_input;
++ extern ICustomGameControllerFactory *controller_factory;
++ extern ICustomGameControllerFactory *gamepad_factory;
++ extern ICustomGameControllerFactory *racing_wheel_factory;
+++extern ICustomGameControllerFactory *arcade_stick_factory;
+++extern ICustomGameControllerFactory *flight_stick_factory;
++ extern IGameControllerFactoryManagerStatics2 *manager_factory;
++ extern IInspectable *constant_effect_factory;
++ extern IInspectable *ramp_effect_factory;
++diff --git a/include/windows.gaming.input.idl b/include/windows.gaming.input.idl
++index a79cc07..01bc222 100644
++--- a/include/windows.gaming.input.idl
+++++ b/include/windows.gaming.input.idl
++@@ -77,9 +77,11 @@ namespace Windows.Gaming.Input {
++         interface Windows.Foundation.Collections.IIterator<Windows.Gaming.Input.ArcadeStick *>;
++         interface Windows.Foundation.Collections.IIterable<Windows.Gaming.Input.ArcadeStick *>;
++         interface Windows.Foundation.Collections.IVectorView<Windows.Gaming.Input.ArcadeStick *>;
+++        interface Windows.Foundation.Collections.IVector<Windows.Gaming.Input.ArcadeStick *>;
++         interface Windows.Foundation.Collections.IIterator<Windows.Gaming.Input.FlightStick *>;
++         interface Windows.Foundation.Collections.IIterable<Windows.Gaming.Input.FlightStick *>;
++         interface Windows.Foundation.Collections.IVectorView<Windows.Gaming.Input.FlightStick *>;
+++        interface Windows.Foundation.Collections.IVector<Windows.Gaming.Input.FlightStick *>;
++         interface Windows.Foundation.Collections.IIterator<Windows.Gaming.Input.Gamepad *>;
++         interface Windows.Foundation.Collections.IIterable<Windows.Gaming.Input.Gamepad *>;
++         interface Windows.Foundation.Collections.IVectorView<Windows.Gaming.Input.Gamepad *>;
+diff --git a/wine/patches/1139-xinput-ps5-the-xbox-controller-also-as-windows-hid-gamepad.patch b/wine/patches/1139-xinput-ps5-the-xbox-controller-also-as-windows-hid-gamepad.patch
+new file mode 100644
+index 0000000..a3f26f4
+--- /dev/null
++++ b/wine/patches/1139-xinput-ps5-the-xbox-controller-also-as-windows-hid-gamepad.patch
+@@ -0,0 +1,504 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Mon, 16 Nov 2026 23:00:00 +0000
++Subject: [PATCH] xinput: PS5: the Xbox controller also as Windows' HID
++ gamepad, with PW_XINPUT_HID=1.
++
++In xinput mode (the default) a game found the title's controller through
++XInput (patch 0470), DirectInput (patch 1075) and Windows.Gaming.Input
++(patch 1073), but not as a HID device: a PS5 title runs no winebus, so
++raw input readers (SDL's RAWINPUT driver, Rewired), programs that look
++for controllers through SetupAPI and hid.dll, and Unity's HID path found
++none (players' reports on MihawkOS: ONE PIECE Grand Gourmet, Nine Sols).
++On Windows an Xbox controller is both: XInput, and the HID gamepad its
++XUSB driver makes, HID\VID_045E&PID_028E&IG_00, "Controller (XBOX 360
++For Windows)", X/Y and Rx/Ry, both triggers on one Z axis, ten buttons
++and a hat, which SDL and others know by "IG_" as an XInput device's and
++do not count twice.
++
++With PW_XINPUT_HID=1 (and no PW_DUALSENSE=1, which keeps its DualSense
++or DualShock 4 and no Xbox controller, as before) xinput1_3 makes that
++gamepad for player 0 the way it makes the DualSense (patch 0475): a
++device and link in the server, the device instance and its HID
++interface in volatile registry keys, the HID ioctls answered on a thread
++of the game's process. ntdll loads xinput1_3 at the start for it too
++(patch 0476), so it is there before the game looks for controllers.
++The Unix library makes its reports from the title's pad slot, the one
++XInput reads (pw_wine_pad: the profile's tuning and the touchpad as Back
++included), in Windows' layout (no report id, 15-byte reads), and a
++report goes out only when the slot's packet moves or the controller
++comes or goes, as a USB gamepad with no idle rate reports; while no
++controller is connected it reads released and centred. It has no output
++or feature reports; a write fails with STATUS_INVALID_PARAMETER. The
++device's reads, GET_INPUT_REPORT and raw input now use the collection's
++input length, which is the DualSense's 64 bytes as before. XInput is
++unchanged and never reads this device, so a game that uses both sees one
++controller; DirectInput leaves it to the title's own joystick (patch
++1140); Windows.Gaming.Input leaves IG_ devices to XInput by itself
++(provider.c).
++
++The rules are in pw_xinput_hid.h (the fork's wine/ps5/input/
++pw_xinput_hid.h, staged beside dualsense.c and unixlib.c by
++build_wine_ps5.sh; host test tests/test_pw_xinput_hid.c): which device
++the variables ask for, the descriptor, the report from the slot, when a
++report is sent, and the serial that names this device. Wine's own
++hidparse parses the descriptor as one gamepad collection with 15-byte
++input reports and no output or feature reports (a host probe built from
++hidparse.sys/main.c).
++
++Off by default: the switch is read once, at xinput1_3's start; when on,
++one line says so ("xinput: PW_XINPUT_HID=1: ...") and one more when the
++device is there. Without it nothing changes; the DualSense and
++DualShock 4 modes are as before (the same names, link, ids and 64-byte
++reports). Games: ONE PIECE Grand Gourmet, Nine Sols (raw input, Rewired).
++
++The idea, the device's names and its report layout follow MihawkOS
++(mihawk-99/PS5_MihawkOS ee6f530, wine/patches/2480-winebus-ntoskrnl-
++ntdll-ps5-an-xbox-controller-is-also-windows-hid-gamepad.patch and
++wine/ps5/pw_wine_xusb.h, by Mihawk, LGPL-2.1-or-later), which makes the
++gamepad in its winebus PS5 bus; this series has no such bus, so it lives
++in xinput's device beside the DualSense. The layout is Wine's
++winexinput.sys xinput_report_desc with a 32-bit logical maximum for the
++axes. Written for PS5 PC Game Launcher as Wine patch 1139. Wine is
++LGPL-2.1-or-later.
++---
++ dlls/ntdll/loader.c        |   9 ++-
++ dlls/xinput1_3/dualsense.c | 122 ++++++++++++++++++++++++++++---------
++ dlls/xinput1_3/unixlib.c   |  48 +++++++++++++++
++ dlls/xinput1_3/unixlib.h   |   5 ++
++ 4 files changed, 154 insertions(+), 30 deletions(-)
++
++diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
++index 11c02ef..907fe8c 100644
++--- a/dlls/ntdll/loader.c
+++++ b/dlls/ntdll/loader.c
++@@ -4452,6 +4452,9 @@ static void init_wow64( CONTEXT *context )
++ static void load_dualsense(void)
++ {
++     static const WCHAR variable[] = L"PW_DUALSENSE";
+++    /* PS5 PC Game Launcher (Wine patch 1139): or PW_XINPUT_HID=1, where xinput1_3
+++     * makes the Xbox controller's HID gamepad, which must be there as early */
+++    static const WCHAR xinput_hid[] = L"PW_XINPUT_HID";
++     WCHAR value[2], path[MAX_PATH];
++     UNICODE_STRING name;
++     HMODULE module;
++@@ -4461,8 +4464,10 @@ static void load_dualsense(void)
++ #ifdef _WIN64
++     if (NtCurrentTeb()->WowTebOffset) return;  /* the 32-bit side does it */
++ #endif
++-    if (RtlQueryEnvironmentVariable( NULL, variable, wcslen( variable ), value, ARRAY_SIZE(value), &len ) ||
++-        len != 1 || value[0] != '1')
+++    if ((RtlQueryEnvironmentVariable( NULL, variable, wcslen( variable ), value, ARRAY_SIZE(value), &len ) ||
+++         len != 1 || value[0] != '1') &&
+++        (RtlQueryEnvironmentVariable( NULL, xinput_hid, wcslen( xinput_hid ), value, ARRAY_SIZE(value), &len ) ||
+++         len != 1 || value[0] != '1'))
++         return;
++     wcscpy( path, system_dir );
++     wcscat( path, L"xinput1_3.dll" );
++diff --git a/dlls/xinput1_3/dualsense.c b/dlls/xinput1_3/dualsense.c
++index feb747e..9a83bb6 100644
++--- a/dlls/xinput1_3/dualsense.c
+++++ b/dlls/xinput1_3/dualsense.c
++@@ -33,7 +33,14 @@
++  * a second as a DualSense sends them, the HID ioctls, output and feature
++  * reports, and the input sent on as raw input. The reports are the Unix
++  * library's (pw_dualsense.h), the preparsed data hidparse.sys's
++- * (dualsense_hid.c). */
+++ * (dualsense_hid.c).
+++ *
+++ * PS5 PC Game Launcher (PW_XINPUT_HID=1, Wine patch 1139): in xinput mode the
+++ * same device can be the HID gamepad Windows' XUSB driver makes for an Xbox
+++ * 360 controller, HID\VID_045E&PID_028E&IG_00, beside XInput, so raw input,
+++ * SetupAPI and hid.dll readers find player 0's controller too. Its reports
+++ * are made from the title's pad slot (pw_xinput_hid.h), sent when the slot
+++ * changes; it has no output or feature reports. */
++ 
++ #include <stdarg.h>
++ #include <stdlib.h>
++@@ -60,6 +67,7 @@
++ 
++ #include "unixlib.h"
++ #include "dualsense.h"
+++#include "pw_xinput_hid.h"
++ 
++ WINE_DEFAULT_DEBUG_CHANNEL(xinput);
++ 
++@@ -81,6 +89,17 @@ WINE_DEFAULT_DEBUG_CHANNEL(xinput);
++ #define DS4_LINK        L"HID#" DS4_HARDWARE L"#" DS_SERIAL L"#" DS_HID_GUID
++ #define DS4_ENUM_KEY    L"System\\CurrentControlSet\\Enum\\" DS4_INSTANCE
++ #define DS4_CLASS_KEY   L"System\\CurrentControlSet\\Control\\DeviceClasses\\" DS_HID_GUID L"\\##?#" DS4_LINK
+++/* PS5 PC Game Launcher (PW_XINPUT_HID=1): the Xbox controller's HID gamepad,
+++ * named as Windows names the one its XUSB driver makes ("IG_00": an XInput
+++ * device, which SDL, DirectInput and others leave to XInput or pair with
+++ * it); a serial no real device has, by which dinput leaves it to the title's
+++ * own joystick (pw_xinput_hid.h). */
+++#define XB_HARDWARE     L"VID_045E&PID_028E&IG_00"
+++#define XB_SERIAL       L"" PW_XINPUT_HID_SERIAL
+++#define XB_INSTANCE     L"HID\\" XB_HARDWARE L"\\" XB_SERIAL
+++#define XB_LINK         L"HID#" XB_HARDWARE L"#" XB_SERIAL L"#" DS_HID_GUID
+++#define XB_ENUM_KEY     L"System\\CurrentControlSet\\Enum\\" XB_INSTANCE
+++#define XB_CLASS_KEY    L"System\\CurrentControlSet\\Control\\DeviceClasses\\" DS_HID_GUID L"\\##?#" XB_LINK
++ 
++ static const WCHAR ds_hardware_ids[] =
++     L"HID\\VID_054C&PID_0CE6&REV_0100&MI_03\0HID\\" DS_HARDWARE L"\0"
++@@ -88,6 +107,9 @@ static const WCHAR ds_hardware_ids[] =
++ static const WCHAR ds4_hardware_ids[] =
++     L"HID\\VID_054C&PID_09CC&REV_0100&MI_03\0HID\\" DS4_HARDWARE L"\0"
++     L"HID\\VID_054C&UP:0001_U:0005\0HID_DEVICE_SYSTEM_GAME\0HID_DEVICE_UP:0001_U:0005\0HID_DEVICE\0";
+++static const WCHAR xb_hardware_ids[] =
+++    L"HID\\VID_045E&PID_028E&REV_0114&IG_00\0HID\\" XB_HARDWARE L"\0"
+++    L"HID\\VID_045E&UP:0001_U:0005\0HID_DEVICE_SYSTEM_GAME\0HID_DEVICE_UP:0001_U:0005\0HID_DEVICE\0";
++ 
++ /* What tells the two apart: their names in the registry and the object
++  * namespace, the product, and the output report's id. */
++@@ -99,14 +121,24 @@ static const struct ds_identity
++     const WCHAR *instance, *link, *nt_link, *enum_key, *class_key, *product;
++     USHORT product_id;
++     BYTE output_id;
+++    /* PS5 PC Game Launcher (PW_XINPUT_HID): what else the Xbox gamepad has of its own */
+++    USHORT vendor_id, version;
+++    BYTE input_id;              /* 0: no report ids */
+++    const WCHAR *manufacturer, *device;
+++    ULONG rawinput_handle;
+++    BOOL on_change;             /* reports only when the controller changes */
++ } ds_identities[] =
++ {
++     { XINPUT_DUALSENSE_IDENTITY_DUALSENSE, ds_hardware_ids, sizeof(ds_hardware_ids), DS_INSTANCE,
++       L"\\\\?\\" DS_LINK, L"\\??\\" DS_LINK, DS_ENUM_KEY, DS_CLASS_KEY, L"DualSense Wireless Controller",
++-      0x0ce6, 2 },
+++      0x0ce6, 2, 0x054c, 0x0100, 1, L"Sony Interactive Entertainment", DS_DEVICE, 0x5c0e6, FALSE },
++     { XINPUT_DUALSENSE_IDENTITY_DUALSHOCK4, ds4_hardware_ids, sizeof(ds4_hardware_ids), DS4_INSTANCE,
++       L"\\\\?\\" DS4_LINK, L"\\??\\" DS4_LINK, DS4_ENUM_KEY, DS4_CLASS_KEY, L"Wireless Controller",
++-      0x09cc, 5 },
+++      0x09cc, 5, 0x054c, 0x0100, 1, L"Sony Interactive Entertainment", DS_DEVICE, 0x5c0e6, FALSE },
+++    { XINPUT_DUALSENSE_IDENTITY_XBOX360, xb_hardware_ids, sizeof(xb_hardware_ids), XB_INSTANCE,
+++      L"\\\\?\\" XB_LINK, L"\\??\\" XB_LINK, XB_ENUM_KEY, XB_CLASS_KEY, L"Controller (XBOX 360 For Windows)",
+++      PW_XINPUT_HID_PRODUCT, 0, PW_XINPUT_HID_VENDOR, PW_XINPUT_HID_VERSION, 0, L"Microsoft",
+++      L"\\Device\\PwXusbHid", 0x5c28e, TRUE },
++ };
++ static const struct ds_identity *ds_id = &ds_identities[0];
++ 
++@@ -119,8 +151,7 @@ enum
++     DS_QUEUE_MIN = 2,
++     DS_QUEUE_MAX = 512,
++     DS_TICK_US = 4000,          /* a DualSense on USB sends 250 reports a second */
++-    DS_RAWINPUT_HANDLE = 0x5c0e6, /* any but 1 and 2, which are the mouse's and the keyboard's */
++-    DS_VERSION = 0x0100,
+++    /* the raw input handles (ds_identities) are any but 1 and 2, which are the mouse's and the keyboard's */
++ };
++ 
++ struct ds_read
++@@ -167,6 +198,9 @@ static struct
++     ULONG in_capacity;
++     UINT64 next_read;
++     BOOL keys;
+++    ULONG input_size;           /* a read's bytes: the collection's InputLength, at most DS_INPUT_SIZE */
+++    BOOL sent;                  /* on_change: a report went out, with this packet and connection */
+++    UINT32 sent_packet, sent_connected;
++ } ds = { .files = LIST_INIT( ds.files ) };
++ 
++ static NTSTATUS ds_call( unsigned int code, void *params )
++@@ -235,8 +269,8 @@ static void delete_keys(void)
++ /* The device in the server, and the link the interface's path opens. */
++ static NTSTATUS create_device(void)
++ {
++-    static const WCHAR device[] = DS_DEVICE;
++-    UNICODE_STRING name, target = RTL_CONSTANT_STRING( DS_DEVICE );
+++    const WCHAR *device = ds_id->device;
+++    UNICODE_STRING name, target;
++     OBJECT_ATTRIBUTES attr;
++     NTSTATUS status;
++ 
++@@ -254,12 +288,13 @@ static NTSTATUS create_device(void)
++         req->rootdir  = 0;
++         req->manager  = wine_server_obj_handle( ds.manager );
++         req->user_ptr = wine_server_client_ptr( &ds );
++-        wine_server_add_data( req, device, sizeof(device) - sizeof(WCHAR) );
+++        wine_server_add_data( req, device, wcslen( device ) * sizeof(WCHAR) );
++         status = wine_server_call( req );
++     }
++     SERVER_END_REQ;
++     if (status) return status;
++ 
+++    RtlInitUnicodeString( &target, device );
++     name.Buffer = (WCHAR *)ds_id->nt_link;
++     name.Length = wcslen( ds_id->nt_link ) * sizeof(WCHAR);
++     name.MaximumLength = name.Length + sizeof(WCHAR);
++@@ -345,6 +380,13 @@ static void send_report(void)
++     struct ds_file *file;
++ 
++     if (ds_call( unix_dualsense_input, &params )) return;
+++    if (ds_id->on_change)
+++    {
+++        if (!pw_xinput_hid_send( !ds.sent, ds.sent_packet, ds.sent_connected, params.packet, params.connected )) return;
+++        ds.sent = TRUE;
+++        ds.sent_packet = params.packet;
+++        ds.sent_connected = params.connected;
+++    }
++     memcpy( ds.report, params.data, DS_INPUT_SIZE );
++ 
++     LIST_FOR_EACH_ENTRY( file, &ds.files, struct ds_file, entry )
++@@ -355,7 +397,7 @@ static void send_report(void)
++         if ((head = list_head( &file->reads )))
++         {
++             struct ds_read *read = LIST_ENTRY( head, struct ds_read, entry );
++-            complete_irp( read->irp, STATUS_SUCCESS, ds.report, DS_INPUT_SIZE );
+++            complete_irp( read->irp, STATUS_SUCCESS, ds.report, ds.input_size );
++             list_remove( &read->entry );
++             free( read );
++             ds.reads++;
++@@ -366,11 +408,11 @@ static void send_report(void)
++     input.hi.uMsg = WM_INPUT;
++     input.hi.wParamH = HIWORD(RIM_INPUT);
++     input.hi.wParamL = LOWORD(RIM_INPUT);
++-    hid->head.device = DS_RAWINPUT_HANDLE;
+++    hid->head.device = ds_id->rawinput_handle;
++     hid->head.usage = MAKELONG(ds.collection->Usage, ds.collection->UsagePage);
++     hid->head.count = 1;
++-    hid->head.length = DS_INPUT_SIZE;
++-    memcpy( hid->data, ds.report, DS_INPUT_SIZE );
+++    hid->head.length = ds.input_size;
+++    memcpy( hid->data, ds.report, ds.input_size );
++     NtUserSendHardwareInput( 0, 0, &input, (LPARAM)hid );
++ }
++ 
++@@ -463,10 +505,10 @@ static void dispatch_read( struct ds_file *file, ULONG size, HANDLE irp, struct
++     else if (size < ds.collection->InputLength) result->status = STATUS_INVALID_BUFFER_SIZE;
++     else if (queue_pop( file, report ))
++     {
++-        if (!result_data( result, report, DS_INPUT_SIZE )) result->status = STATUS_NO_MEMORY;
+++        if (!result_data( result, report, ds.input_size )) result->status = STATUS_NO_MEMORY;
++         else
++         {
++-            result->info = DS_INPUT_SIZE;
+++            result->info = ds.input_size;
++             ds.reads++;
++         }
++     }
++@@ -489,6 +531,7 @@ static NTSTATUS write_report( const BYTE *report, ULONG size, ULONG_PTR *info )
++     struct xinput_dualsense_output params = {0};
++ 
++     if (!size) return STATUS_INVALID_USER_BUFFER;
+++    if (!ds.collection->OutputLength) return STATUS_INVALID_PARAMETER;   /* the Xbox gamepad has none */
++     if (report[0] != ds_id->output_id || size < ds.collection->OutputLength) return STATUS_INVALID_PARAMETER;
++     params.size = min( size, sizeof(params.data) );
++     memcpy( params.data, report, params.size );
++@@ -501,7 +544,7 @@ static NTSTATUS write_report( const BYTE *report, ULONG size, ULONG_PTR *info )
++ static NTSTATUS get_string( ULONG code, BYTE *out, ULONG out_size, ULONG_PTR *info )
++ {
++     const WCHAR *string = code == IOCTL_HID_GET_PRODUCT_STRING ? ds_id->product :
++-                          code == IOCTL_HID_GET_MANUFACTURER_STRING ? L"Sony Interactive Entertainment" : L"";
+++                          code == IOCTL_HID_GET_MANUFACTURER_STRING ? ds_id->manufacturer : L"";
++ 
++     *info = (wcslen( string ) + 1) * sizeof(WCHAR);
++     if (*info > out_size) return STATUS_BUFFER_TOO_SMALL;
++@@ -558,9 +601,9 @@ static NTSTATUS hid_ioctl( struct ds_file *file, ULONG code, const BYTE *in, ULO
++         return STATUS_SUCCESS;
++     case IOCTL_HID_GET_INPUT_REPORT:
++         if (!out_size) return STATUS_INVALID_USER_BUFFER;
++-        if (out[0] != DS_INPUT_ID || out_size < ds.collection->InputLength) return STATUS_INVALID_PARAMETER;
++-        memcpy( out, ds.report, DS_INPUT_SIZE );
++-        *info = DS_INPUT_SIZE;
+++        if (out[0] != ds_id->input_id || out_size < ds.collection->InputLength) return STATUS_INVALID_PARAMETER;
+++        memcpy( out, ds.report, ds.input_size );
+++        *info = ds.input_size;
++         ds.reads++;
++         return STATUS_SUCCESS;
++     case IOCTL_HID_GET_FEATURE:
++@@ -583,7 +626,7 @@ static NTSTATUS hid_ioctl( struct ds_file *file, ULONG code, const BYTE *in, ULO
++         return write_report( in, in_size, info );
++     case IOCTL_HID_GET_WINE_RAWINPUT_HANDLE:
++         if (out_size < sizeof(ULONG)) return STATUS_BUFFER_OVERFLOW;
++-        *(ULONG *)out = DS_RAWINPUT_HANDLE;
+++        *(ULONG *)out = ds_id->rawinput_handle;
++         *info = sizeof(ULONG);
++         return STATUS_SUCCESS;
++     default:
++@@ -792,27 +835,46 @@ static DWORD WINAPI dualsense_thread( void *arg )
++     }
++ }
++ 
+++/* A variable's value as plain characters for pw_xinput_hid.h, or NULL when it is not set or too long. */
+++static const char *env_value( const WCHAR *name, char *out, DWORD size )
+++{
+++    WCHAR value[16];
+++    DWORD len = GetEnvironmentVariableW( name, value, ARRAY_SIZE(value) ), i;
+++
+++    if (!len || len >= ARRAY_SIZE(value) || len >= size) return NULL;
+++    for (i = 0; i <= len; i++) out[i] = value[i] < 0x80 ? value[i] : '?';
+++    return out;
+++}
+++
++ void dualsense_start(void)
++ {
++     UNICODE_STRING name = RTL_CONSTANT_STRING( L"xinput1_3" );
++     struct xinput_dualsense_descriptor descriptor = {0};
++     struct xinput_dualsense_input input = {0};
++     unixlib_module_t module;
++-    WCHAR value[4], identity[16];
+++    char value[4], identity[16], xinput_hid[4];
++     struct xinput_dualsense_init init = {0};
++     NTSTATUS status;
++     HANDLE thread;
++-
++-    if (GetEnvironmentVariableW( L"PW_DUALSENSE", value, ARRAY_SIZE(value) ) != 1 || value[0] != '1') return;
+++    int mode;
+++
+++    /* PW_DUALSENSE=1 (PW_DUALSENSE_PAD=dualshock4) as before; else PW_XINPUT_HID=1 the Xbox gamepad */
+++    mode = pw_xinput_hid_mode( env_value( L"PW_DUALSENSE", value, sizeof(value) ),
+++                               env_value( L"PW_DUALSENSE_PAD", identity, sizeof(identity) ),
+++                               env_value( L"PW_XINPUT_HID", xinput_hid, sizeof(xinput_hid) ) );
+++    if (mode == PW_XINPUT_HID_NONE) return;
+++    if (mode == PW_XINPUT_HID_DUALSHOCK4) ds_id = &ds_identities[1];
+++    if (mode == PW_XINPUT_HID_XBOX360)
+++    {
+++        ds_id = &ds_identities[2];
+++        MESSAGE( "xinput: PW_XINPUT_HID=1: player 0's Xbox controller is also Windows' HID gamepad\n" );
+++    }
++ 
++     if ((status = __wine_load_unix_lib( &name, &module, &ds.unix )))
++     {
++         ERR( "no Unix library, status %#lx: no DualSense\n", status );
++         return;
++     }
++-    if (GetEnvironmentVariableW( L"PW_DUALSENSE_PAD", identity, ARRAY_SIZE(identity) ) == 10 &&
++-        !wcscmp( identity, L"dualshock4" ))
++-        ds_id = &ds_identities[1];
++     init.identity = ds_id->unix_identity;
++     if ((status = ds_call( unix_dualsense_init, &init )))
++     {
++@@ -829,9 +891,10 @@ void dualsense_start(void)
++     ds.collection = ds.desc.CollectionDesc;
++     ds.information.DescriptorSize = ds.collection->PreparsedDataLength;
++     ds.information.Polled = FALSE;
++-    ds.information.VendorID = 0x054c;
+++    ds.information.VendorID = ds_id->vendor_id;
++     ds.information.ProductID = ds_id->product_id;
++-    ds.information.VersionNumber = DS_VERSION;
+++    ds.information.VersionNumber = ds_id->version;
+++    ds.input_size = min( ds.collection->InputLength, DS_INPUT_SIZE );
++     if (!ds_call( unix_dualsense_input, &input )) memcpy( ds.report, input.data, DS_INPUT_SIZE );
++     if (!(ds.in = malloc( 4096 ))) return;
++     ds.in_capacity = 4096;
++@@ -855,7 +918,10 @@ void dualsense_start(void)
++         return;
++     }
++     CloseHandle( thread );
++-    if (ds_id->unix_identity == XINPUT_DUALSENSE_IDENTITY_DUALSHOCK4)
+++    if (ds_id->unix_identity == XINPUT_DUALSENSE_IDENTITY_XBOX360)
+++        MESSAGE( "xinput: the Xbox controller's HID gamepad is there (045e:028e IG_00, %u-byte reports, %u bytes of preparsed data)\n",
+++                 ds.collection->InputLength, ds.collection->PreparsedDataLength );
+++    else if (ds_id->unix_identity == XINPUT_DUALSENSE_IDENTITY_DUALSHOCK4)
++         MESSAGE( "xinput: the controller is a DualShock 4 (054c:09cc, %u-byte reports, %u bytes of preparsed data)\n",
++                  ds.collection->InputLength, ds.collection->PreparsedDataLength );
++     else
++diff --git a/dlls/xinput1_3/unixlib.c b/dlls/xinput1_3/unixlib.c
++index c274bb8..6273873 100644
++--- a/dlls/xinput1_3/unixlib.c
+++++ b/dlls/xinput1_3/unixlib.c
++@@ -33,6 +33,7 @@
++ 
++ #include "unixlib.h"
++ #include "pw_dualsense.h"
+++#include "pw_xinput_hid.h"
++ 
++ /* A PS5 title runs Wine in its own process, with no winedevice to carry a
++  * HID stack. The title keeps its controller's state in its sink
++@@ -120,6 +121,13 @@ static NTSTATUS dualsense_init( void *args )
++ 
++     dualsense_identity = params && params->identity == XINPUT_DUALSENSE_IDENTITY_DUALSHOCK4 ?
++                          XINPUT_DUALSENSE_IDENTITY_DUALSHOCK4 : XINPUT_DUALSENSE_IDENTITY_DUALSENSE;
+++    /* PS5 PC Game Launcher (PW_XINPUT_HID=1): the Xbox gamepad reads the pad slot XInput reads */
+++    if (params && params->identity == XINPUT_DUALSENSE_IDENTITY_XBOX360)
+++    {
+++        dualsense_identity = XINPUT_DUALSENSE_IDENTITY_XBOX360;
+++        title_pad = dlsym( RTLD_DEFAULT, "pw_wine_pad" );
+++        return title_pad ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
+++    }
++     title_dualsense = dlsym( RTLD_DEFAULT, "pw_wine_dualsense" );
++     title_dualsense_report = dlsym( RTLD_DEFAULT, "pw_wine_dualsense_report" );
++     title_dualsense_reads = dlsym( RTLD_DEFAULT, "pw_wine_dualsense_reads" );
++@@ -132,6 +140,13 @@ static NTSTATUS dualsense_descriptor( void *args )
++ 
++     C_ASSERT( sizeof(pw_dualsense_descriptor) <= sizeof(params->data) );
++     C_ASSERT( sizeof(pw_dualshock4_descriptor) <= sizeof(params->data) );
+++    C_ASSERT( sizeof(pw_xinput_hid_descriptor) <= sizeof(params->data) );
+++    if (dualsense_identity == XINPUT_DUALSENSE_IDENTITY_XBOX360)
+++    {
+++        params->size = sizeof(pw_xinput_hid_descriptor);
+++        memcpy( params->data, pw_xinput_hid_descriptor, sizeof(pw_xinput_hid_descriptor) );
+++        return STATUS_SUCCESS;
+++    }
++     if (dualsense_identity == XINPUT_DUALSENSE_IDENTITY_DUALSHOCK4)
++     {
++         params->size = sizeof(pw_dualshock4_descriptor);
++@@ -147,6 +162,11 @@ static NTSTATUS dualsense_feature( void *args )
++ {
++     struct xinput_dualsense_feature *params = args;
++ 
+++    if (dualsense_identity == XINPUT_DUALSENSE_IDENTITY_XBOX360)
+++    {
+++        params->size = 0;   /* none */
+++        return STATUS_SUCCESS;
+++    }
++     params->size = dualsense_identity == XINPUT_DUALSENSE_IDENTITY_DUALSHOCK4 ?
++                    pw_dualshock4_feature( params->id, params->data, sizeof(params->data) ) :
++                    pw_dualsense_feature( params->id, params->data, sizeof(params->data) );
++@@ -158,6 +178,33 @@ static NTSTATUS dualsense_input( void *args )
++     struct xinput_dualsense_input *params = args;
++     PwDualSenseState state;
++ 
+++    if (dualsense_identity == XINPUT_DUALSENSE_IDENTITY_XBOX360)
+++    {
+++        struct xinput_pad_state pad;
+++        PwXinputHidPad hid;
+++
+++        C_ASSERT( PW_XINPUT_HID_INPUT_SIZE <= sizeof(params->data) );
+++        if (!title_pad) return STATUS_NOT_SUPPORTED;
+++        memset( params->data, 0, sizeof(params->data) );
+++        if (!title_pad( &pad ) || !pad.connected)
+++        {
+++            params->connected = 0;
+++            params->packet = 0;
+++            pw_xinput_hid_input( NULL, params->data );   /* released and centred */
+++            return STATUS_SUCCESS;
+++        }
+++        hid.buttons = pad.buttons;
+++        hid.left_trigger = pad.left_trigger;
+++        hid.right_trigger = pad.right_trigger;
+++        hid.lx = pad.thumb_lx;
+++        hid.ly = pad.thumb_ly;
+++        hid.rx = pad.thumb_rx;
+++        hid.ry = pad.thumb_ry;
+++        params->connected = 1;
+++        params->packet = pad.packet;
+++        pw_xinput_hid_input( &hid, params->data );
+++        return STATUS_SUCCESS;
+++    }
++     if (!title_dualsense) return STATUS_NOT_SUPPORTED;
++     if (title_dualsense_reads) title_dualsense_reads( params->reads );
++     params->connected = title_dualsense( &state ) != 0;
++@@ -174,6 +221,7 @@ static NTSTATUS dualsense_output( void *args )
++ {
++     struct xinput_dualsense_output *params = args;
++ 
+++    if (dualsense_identity == XINPUT_DUALSENSE_IDENTITY_XBOX360) return STATUS_NOT_SUPPORTED;
++     if (!title_dualsense_report) return STATUS_NOT_SUPPORTED;
++     params->asked = title_dualsense_report( params->data, min( params->size, sizeof(params->data) ) ) == 1;
++     return STATUS_SUCCESS;
++diff --git a/dlls/xinput1_3/unixlib.h b/dlls/xinput1_3/unixlib.h
++index 14bfdbf..29de50f 100644
++--- a/dlls/xinput1_3/unixlib.h
+++++ b/dlls/xinput1_3/unixlib.h
++@@ -69,6 +69,11 @@ enum xinput_dualsense_identity
++ {
++     XINPUT_DUALSENSE_IDENTITY_DUALSENSE = 0,
++     XINPUT_DUALSENSE_IDENTITY_DUALSHOCK4 = 1,
+++    /* PS5 PC Game Launcher (PW_XINPUT_HID=1, Wine patch 1139): in xinput
+++     * mode, the HID gamepad Windows makes for an Xbox 360 controller
+++     * (045e:028e, IG_00), its reports made from the title's pad slot
+++     * (pw_wine_pad, pw_xinput_hid.h): no output or feature reports. */
+++    XINPUT_DUALSENSE_IDENTITY_XBOX360 = 2,
++ };
++ 
++ struct xinput_dualsense_init
+diff --git a/wine/patches/1140-dinput-ps5-leave-the-title-s-xbox-hid-gamepad-to-the-title-s-joystick.patch b/wine/patches/1140-dinput-ps5-leave-the-title-s-xbox-hid-gamepad-to-the-title-s-joystick.patch
+new file mode 100644
+index 0000000..6826831
+--- /dev/null
++++ b/wine/patches/1140-dinput-ps5-leave-the-title-s-xbox-hid-gamepad-to-the-title-s-joystick.patch
+@@ -0,0 +1,62 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Mon, 16 Nov 2026 23:10:00 +0000
++Subject: [PATCH] dinput: PS5: leave the title's Xbox HID gamepad to the
++ title's joystick.
++
++With PW_XINPUT_HID=1 xinput1_3 makes player 0's Xbox controller also the
++HID gamepad Windows makes for one (patch 1139). DirectInput already has
++that controller as the title's own joystick, "Controller (XBOX 360 For
++Windows)" (patch 1075, which every DirectInput and winmm game has played
++with), and its HID enumeration would have listed the new device as a
++second one: a game that takes the first two joysticks for two players,
++or asks the user to pick, would have seen the controller twice.
++
++hid_joystick_device_try_open now refuses a HID interface whose path is
++that device's, told by the instance serial no real device has
++(pw_xinput_hid_is_device_path() in pw_xinput_hid.h, the fork's
++wine/ps5/input/pw_xinput_hid.h staged beside joystick_hid.c, which
++dinput8 builds too; host test tests/test_pw_xinput_hid.c: the device's
++path in either case is refused, a real Xbox controller's, the
++DualSense's and patch 1076's listing are kept). Nothing else changes: the
++device exists only with PW_XINPUT_HID=1, so without it this check never
++matches. A trace says when a path is left out.
++
++Written for PS5 PC Game Launcher as Wine patch 1140, with 1139 (after
++MihawkOS's Wine patch 2480, mihawk-99/PS5_MihawkOS ee6f530, whose
++DirectInput found the HID gamepad because its series had no title
++joystick). Wine is LGPL-2.1-or-later.
++---
++ dlls/dinput/joystick_hid.c | 12 ++++++++++++
++ 1 file changed, 12 insertions(+)
++
++diff --git a/dlls/dinput/joystick_hid.c b/dlls/dinput/joystick_hid.c
++index cb1c66b..45322a8 100644
++--- a/dlls/dinput/joystick_hid.c
+++++ b/dlls/dinput/joystick_hid.c
++@@ -46,6 +46,12 @@
++ #include "wine/debug.h"
++ #include "wine/hid.h"
++ 
+++/* PS5 PC Game Launcher (Wine patch 1140): the HID gamepad xinput1_3 makes for the PS5
+++ * title's Xbox controller with PW_XINPUT_HID=1 (patch 1139) is player 0's controller,
+++ * which the title's own joystick already is (title_pad.c): it is left out here. */
+++#define PW_XINPUT_HID_CHAR WCHAR
+++#include "pw_xinput_hid.h"
+++
++ WINE_DEFAULT_DEBUG_CHANNEL(dinput);
++ 
++ DEFINE_GUID( GUID_DEVINTERFACE_WINEXINPUT,0x6c53d5fd,0x6480,0x440f,0xb6,0x18,0x47,0x67,0x50,0xc5,0xe1,0xa6 );
++@@ -1710,6 +1716,12 @@ static HRESULT hid_joystick_device_try_open( WCHAR *path, HANDLE *device, PHIDP_
++     BOOL override;
++     USHORT count;
++ 
+++    if (pw_xinput_hid_is_device_path( path ))
+++    {
+++        TRACE( "%s is the PS5 title's Xbox controller, a joystick already\n", debugstr_w(path) );
+++        return E_FAIL;
+++    }
+++
++     device_file = CreateFileW( path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
++                                NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING, 0 );
++     if (device_file == INVALID_HANDLE_VALUE) return E_FAIL;
+diff --git a/wine/ps5/input/pw_mapvk.h b/wine/ps5/input/pw_mapvk.h
+new file mode 100644
+index 0000000..090ed5d
+--- /dev/null
++++ b/wine/ps5/input/pw_mapvk.h
+@@ -0,0 +1,31 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_MAPVK_H
++#define PW_MAPVK_H
++/*
++ * PS5 PC Game Launcher (Wine patch 1137, from upstream prospero-win PR #746, Wine bug 20834):
++ * MapVirtualKeyEx with MAPVK_VSC_TO_VK (1) or MAPVK_VSC_TO_VK_EX (3) takes a scan code whose high
++ * byte is 0, or 0xe0 / 0xe1 for an extended key (Microsoft's documentation; user32's test_key_map
++ * expects 0 for 0x011d and 0x021d). Any other code has no translation: Wine read 0x100-0x2ff as
++ * its own extended-key table, and Psychonauts, which names its controller bindings with
++ * MapVirtualKeyExA(code >= 0x100, MAPVK_VSC_TO_VK) and expects 0, got keyboard keys and lost its
++ * controller bindings on the next start.
++ *
++ * Header only: win32u's input.c includes it (staged as dlls/win32u/pw_mapvk.h by
++ * tools/build_wine_ps5.sh) and checks it at the public entry, NtUserMapVirtualKeyEx, before the
++ * user driver is called: win32u and winex11 call the drivers with 0x1xx codes for extended keys
++ * on purpose. tests/test_pw_mapvk.c checks it on the host.
++ */
++
++enum { PW_MAPVK_VSC_TO_VK = 1, PW_MAPVK_VSC_TO_VK_EX = 3 };
++
++/* 1 when MapVirtualKeyEx(code, type) has no translation by its documentation and returns 0
++ * without asking the driver: a scan-code mode and a high part that is neither 0, 0xe000 nor
++ * 0xe100. The VK_TO_* modes are left alone. */
++static inline int pw_mapvk_untranslated(unsigned int code, unsigned int type)
++{
++    unsigned int high = code & ~0xffu;
++
++    if (type != PW_MAPVK_VSC_TO_VK && type != PW_MAPVK_VSC_TO_VK_EX) return 0;
++    return high && high != 0xe000u && high != 0xe100u;
++}
++#endif
+diff --git a/wine/ps5/input/pw_xinput_hid.h b/wine/ps5/input/pw_xinput_hid.h
+new file mode 100644
+index 0000000..50c63a5
+--- /dev/null
++++ b/wine/ps5/input/pw_xinput_hid.h
+@@ -0,0 +1,144 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_XINPUT_HID_H
++#define PW_XINPUT_HID_H
++/*
++ * PS5 PC Game Launcher (Wine patches 1139-1140, after MihawkOS's Wine patch 2480 and its
++ * wine/ps5/pw_wine_xusb.h): with PW_XINPUT_HID=1 the title's Xbox controller (player 0) is also
++ * the HID gamepad Windows' XUSB driver makes for an Xbox 360 controller,
++ * "HID\VID_045E&PID_028E&IG_00", besides XInput. Raw input readers (SDL's RAWINPUT driver,
++ * Rewired), SetupAPI/hid.dll readers and Unity's HID path find no controller without it; XInput
++ * (patch 0470), DirectInput (patch 1075) and Windows.Gaming.Input (patch 1073) already had it.
++ *
++ * The decision rules live here, header only: xinput1_3's dualsense.c (which makes the device in
++ * the game's process, as it makes the DualSense in dualsense mode, patch 0475) and its Unix
++ * library (the reports), and dinput's joystick_hid.c (which leaves this device to the title's
++ * own DirectInput joystick, so a game sees one controller). Staged as dlls/xinput1_3/ and
++ * dlls/dinput/pw_xinput_hid.h by tools/build_wine_ps5.sh; tests/test_pw_xinput_hid.c checks it
++ * on the host.
++ *
++ * The report is Windows' (and Wine's winexinput.sys xinput_report_desc), no report id, so a
++ * read gives 15 bytes, the first 0: X, Y, Rx, Ry 0..65535 (Y grows downwards, as DirectInput
++ * reports it), Z both triggers on one axis (0x8000 at rest, the left trigger towards 0xff80,
++ * the right one towards 0), buttons 1-10 A B X Y LB RB Back Start LS RS, the hat 1 (up) .. 8
++ * (up-left) clockwise, 0 centred, then 18 constant bits. Guide is not in it, as on Windows. The
++ * logical maximum of the axes is a 32-bit 65535 (MihawkOS), not winexinput's 16-bit 0xffff that
++ * reads as -1.
++ */
++#include <stddef.h>
++#include <stdint.h>
++
++/* What xinput1_3 makes for the game, from the title's variables (each exactly "1" to count):
++ * PW_DUALSENSE=1 the DualSense (or PW_DUALSENSE_PAD=dualshock4 the DualShock 4) and XInput sees
++ * no Xbox controller, as before; else PW_XINPUT_HID=1 the Xbox controller's HID gamepad beside
++ * XInput; else nothing. */
++enum {
++    PW_XINPUT_HID_NONE = 0, PW_XINPUT_HID_DUALSENSE = 1, PW_XINPUT_HID_DUALSHOCK4 = 2, PW_XINPUT_HID_XBOX360 = 3,
++};
++
++static inline int pw_xinput_hid_is_one(const char *value)
++{
++    return value && value[0] == '1' && !value[1];
++}
++
++static inline int pw_xinput_hid_mode(const char *dualsense, const char *dualsense_pad, const char *xinput_hid)
++{
++    if (pw_xinput_hid_is_one(dualsense)) {
++        const char *ds4 = "dualshock4";
++        size_t i = 0;
++        if (dualsense_pad) while (dualsense_pad[i] && dualsense_pad[i] == ds4[i]) i++;
++        return dualsense_pad && !dualsense_pad[i] && !ds4[i] ? PW_XINPUT_HID_DUALSHOCK4 : PW_XINPUT_HID_DUALSENSE;
++    }
++    return pw_xinput_hid_is_one(xinput_hid) ? PW_XINPUT_HID_XBOX360 : PW_XINPUT_HID_NONE;
++}
++
++enum {
++    PW_XINPUT_HID_VENDOR = 0x045e, PW_XINPUT_HID_PRODUCT = 0x028e, PW_XINPUT_HID_VERSION = 0x0114,
++    PW_XINPUT_HID_REPORT = 14,                          /* the report's bytes */
++    PW_XINPUT_HID_INPUT_SIZE = PW_XINPUT_HID_REPORT + 1, /* as a read gives it: report id 0 first */
++};
++
++static const uint8_t pw_xinput_hid_descriptor[] = {
++    0x05, 0x01, 0x09, 0x05, 0xa1, 0x01,                 /* Generic desktop, Game Pad, Application */
++    0x09, 0x00, 0xa1, 0x00,                             /* Physical: X, Y */
++    0x09, 0x30, 0x09, 0x31, 0x27, 0xff, 0xff, 0x00, 0x00, 0x47, 0xff, 0xff, 0x00, 0x00,
++    0x75, 0x10, 0x95, 0x02, 0x81, 0x02, 0xc0,
++    0xa1, 0x00, 0x09, 0x33, 0x09, 0x34, 0x95, 0x02, 0x81, 0x02, 0xc0,     /* Physical: Rx, Ry */
++    0xa1, 0x00, 0x09, 0x32, 0x95, 0x01, 0x81, 0x02, 0xc0,                 /* Physical: Z */
++    0x05, 0x09, 0x19, 0x01, 0x29, 0x0a, 0x25, 0x01, 0x45, 0x01, 0x95, 0x0a, 0x75, 0x01, 0x81, 0x02,   /* 10 buttons */
++    0x05, 0x01, 0x09, 0x39, 0x15, 0x01, 0x25, 0x08, 0x46, 0x3b, 0x01, 0x75, 0x04, 0x97, 0x01, 0x00, 0x00, 0x00,
++    0x65, 0x0e, 0x81, 0x42,                             /* hat 1..8, 0..315 degrees, null state */
++    0x95, 0x12, 0x75, 0x01, 0x81, 0x03,                 /* 18 constant bits */
++    0xc0,
++};
++
++/* XINPUT_GAMEPAD's state, as the title's pad slot holds it (pw_wine_pad). */
++typedef struct PwXinputHidPad {
++    uint16_t buttons;
++    uint8_t left_trigger, right_trigger;
++    int16_t lx, ly, rx, ry;
++} PwXinputHidPad;
++
++/* The read's 15 bytes for a state; NULL (no controller connected) reads released and centred. */
++static inline void pw_xinput_hid_input(const PwXinputHidPad *pad, uint8_t out[PW_XINPUT_HID_INPUT_SIZE])
++{
++    /* XINPUT_GAMEPAD_* bits for buttons 1-10, in order */
++    static const uint16_t order[10] = { 0x1000, 0x2000, 0x4000, 0x8000, 0x0100, 0x0200, 0x0020, 0x0010, 0x0040, 0x0080 };
++    /* the hat from the D-pad bits (up 1, down 2, left 4, right 8); opposite directions cancel */
++    static const uint8_t hat[16] = { 0, 1, 5, 0, 7, 8, 6, 7, 3, 2, 4, 3, 0, 1, 5, 0 };
++    static const PwXinputHidPad rest = { 0, 0, 0, 0, 0, 0, 0 };
++    uint16_t values[5], buttons = 0;
++
++    if (!pad) pad = &rest;
++    values[0] = (uint16_t)(pad->lx + 32768);
++    values[1] = (uint16_t)(32767 - pad->ly);
++    values[2] = (uint16_t)(pad->rx + 32768);
++    values[3] = (uint16_t)(32767 - pad->ry);
++    values[4] = (uint16_t)(0x8000 + ((int)pad->left_trigger - (int)pad->right_trigger) * 128);
++    for (unsigned i = 0; i < 10; i++)
++        if (pad->buttons & order[i]) buttons |= (uint16_t)(1u << i);
++    buttons |= (uint16_t)(hat[pad->buttons & 15] << 10);
++    for (unsigned i = 0; i < PW_XINPUT_HID_INPUT_SIZE; i++) out[i] = 0;
++    for (unsigned i = 0; i < 5; i++) {
++        out[1 + 2 * i] = (uint8_t)(values[i] & 0xff);
++        out[2 + 2 * i] = (uint8_t)(values[i] >> 8);
++    }
++    out[11] = (uint8_t)(buttons & 0xff);
++    out[12] = (uint8_t)(buttons >> 8);
++}
++
++/* Whether the 4 ms tick sends a report: the first, then only when the slot's packet moved or
++ * the controller came or went (a USB gamepad with no idle rate reports changes). The DualSense
++ * keeps its 250 reports a second. */
++static inline int pw_xinput_hid_send(int first, uint32_t sent_packet, int sent_connected, uint32_t packet, int connected)
++{
++    if (first || !!sent_connected != !!connected) return 1;
++    return connected && packet != sent_packet;
++}
++
++/* The device's instance serial ("3&" "PS5X" in hex "&0&0000"), which no real device has: dinput
++ * leaves a HID interface whose path holds "IG_00#" this serial to the title's own joystick
++ * (patch 1075), so a game sees player 0's controller once. */
++#define PW_XINPUT_HID_SERIAL "3&50533558&0&0000"
++
++#ifndef PW_XINPUT_HID_CHAR
++#define PW_XINPUT_HID_CHAR char
++#endif
++/* 1 when a HID interface path (any case) is this device's. */
++static inline int pw_xinput_hid_is_device_path(const PW_XINPUT_HID_CHAR *path)
++{
++    static const char marker[] = "IG_00#" PW_XINPUT_HID_SERIAL;
++    size_t n = sizeof(marker) - 1;
++
++    if (!path) return 0;
++    for (size_t at = 0; path[at]; at++) {
++        size_t i = 0;
++        for (; i < n && path[at + i]; i++) {
++            unsigned c = (unsigned)path[at + i];
++            if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
++            if (c != (unsigned char)marker[i]) break;
++        }
++        if (i == n) return 1;
++    }
++    return 0;
++}
++#endif
+-- 
+2.55.0
+

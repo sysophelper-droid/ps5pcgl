@@ -1,0 +1,16 @@
+{
+  "api_version": 1,
+  "request_id": "00000000000000000000000000000000",
+  "source": "fixture",
+  "kind": "licenses_page",
+  "data": {
+    "account_steam_id": "76561198000000001",
+    "snapshot_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "synchronized_at": 1792600000,
+    "total_count": 0,
+    "package_count": 0,
+    "offset": 0,
+    "appids": [],
+    "next_cursor": null
+  }
+}

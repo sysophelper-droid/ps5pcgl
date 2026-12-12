@@ -1,0 +1,25 @@
+{
+  "repository": "https://github.com/ip7z/7zip",
+  "tag": "25.01",
+  "revision": "5e96a8279489832924056b1fa82f29d5837c9469",
+  "archive": "https://github.com/ip7z/7zip/archive/5e96a8279489832924056b1fa82f29d5837c9469.tar.gz",
+  "archive_sha256": "723adfb79067f4f6611a12228017f8528a617b23ec5e1b55273732f534015069",
+  "upstream_paths": {
+    "LzmaDec.c": "C/LzmaDec.c",
+    "LzmaDec.h": "C/LzmaDec.h",
+    "7zTypes.h": "C/7zTypes.h",
+    "Precomp.h": "C/Precomp.h",
+    "Compiler.h": "C/Compiler.h",
+    "License.txt": "DOC/License.txt"
+  },
+  "license": "Public domain (LZMA SDK: each vendored source file states 'Igor Pavlov : Public domain'; License.txt is the 7-Zip license overview)",
+  "files_sha256": {
+    "7zTypes.h": "5de943c886d5d7bbcf16203e9b292a9e7be327b43fe3dfd9f4ad07d6d0870ef6",
+    "Compiler.h": "e4b14a798e6c01bc885966249afa6b5061a5dd10c723ce86b254e89ae650de7f",
+    "License.txt": "4f1f05e88048118061cdbead982eef5ba9870ee4c14ff4d80ef69d0153a49198",
+    "LzmaDec.c": "b9ca2b8707400347c75d6fef288d1354a3b4cf93e8da42f26207b8bd4c4d5e59",
+    "LzmaDec.h": "3aaf07b4ae4173a2d103179455dc7089b5ddbc7fc3db3c0e40964a7499c69266",
+    "Precomp.h": "fea249c753dfbbdd69d9397e91497205452b784279f70cad4658dc567cd2f85f"
+  },
+  "scope": "raw LZMA1 decoder (LzmaDecode) only, compiled through src/steam_lzma.c; output buffer is the dictionary"
+}

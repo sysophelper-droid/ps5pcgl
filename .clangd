@@ -1,0 +1,10 @@
+# clangd configuration (docs/CODE_NAVIGATION.md). Flags come from compile_commands.json (scripts/compile_db.py).
+Diagnostics:
+  UnusedIncludes: None
+  MissingIncludes: None
+---
+# Console payloads include generated headers of ~120 MB (embedded app files): never index them in the background.
+If:
+  PathMatch: console/(install|repair|update|reregister)_screen\.c
+Index:
+  Background: Skip

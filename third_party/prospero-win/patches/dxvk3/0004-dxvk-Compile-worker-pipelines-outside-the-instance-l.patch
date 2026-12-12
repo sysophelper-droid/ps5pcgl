@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Manuel Pereira <manuelpereiralds@gmail.com>
+Date: Sat, 10 Oct 2026 01:14:51 +0200
+Subject: [PATCH] [dxvk] Compile worker pipelines outside the instance lock
+
+compilePipeline took the pipeline's instance mutex and then compiled the
+optimized pipeline inside createInstance while holding it. A compile of
+100-200 ms on a worker (seen with Proper Shaders in GTA San Andreas) then
+stalled the CS thread's getPipelineHandle for every other state of the
+same shaders, and the frame with it. Compile first, then take the lock
+only to insert the instance. The fast-pipeline lock still prevents two
+threads from compiling the same Vulkan pipeline; a CS thread that needs
+this very state waits there and then finds the handle.
+
+Claude-Session: https://claude.ai/code/session_01SoNrfwsTpgaKvTvvuzKPAF
+
+Ported from mpereiraesaa/dxvk 039eeabbcaf8755264434cc32b2389d8afb70ec9 (v2.6.2-prospero3), adapted to DXVK 3.1.1: the instance goes in with DxvkGraphicsPipeline::m_pipelines.add (Zlib)
+
+diff --git a/src/dxvk/dxvk_graphics.cpp b/src/dxvk/dxvk_graphics.cpp
+index 2c5334dc..b019e499 100644
+--- a/src/dxvk/dxvk_graphics.cpp
++++ b/src/dxvk/dxvk_graphics.cpp
+@@ -1134,12 +1134,25 @@ namespace dxvk {
+       if (this->canCreateBasePipeline(state))
+         return;
+ 
++      // Compile before taking the instance lock: holding it across a
++      // compile of 100 ms or more stalls the CS thread on every other
++      // state of these shaders. The fast-pipeline lock still keeps two
++      // threads from compiling the same Vulkan pipeline, and a CS thread
++      // that needs this very state meanwhile waits there, then finds it.
++      VkPipeline fastHandle = this->getOptimizedPipeline(state);
++
++      if (!fastHandle)
++        this->logPipelineState(LogLevel::Error, state);
++
+       // Prevent other threads from adding new instances and check again
+       std::unique_lock<dxvk::mutex> lock(m_mutex);
+       instance = this->findInstance(state);
+ 
+-      if (!instance)
+-        instance = this->createInstance(state, false);
++      if (!instance) {
++        m_stats->numGraphicsPipelines += 1;
++        instance = m_pipelines.add(state, VK_NULL_HANDLE, fastHandle, computeAttachmentMask(state));
++        return;
++      }
+     }
+ 
+     // Exit if another thread is already compiling

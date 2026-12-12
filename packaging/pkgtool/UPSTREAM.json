@@ -1,0 +1,11 @@
+{
+  "name": "LibProsperoPkg",
+  "repository": "https://github.com/drakmor/LibProsperoPkg",
+  "revision": "be79990357efa6c1a873ae7443dec6e640172914",
+  "license": "GPL-3.0-or-later",
+  "checkout": ".toolchain/pkg-src/LibProsperoPkg",
+  "note": "Fetched on demand by scripts/pkg_build.py (not vendored: the library embeds the package signing data). docs/PACKAGING.md",
+  "patches": {
+    "0001-naps-u2c-trailing-group.patch": "BuildU2c read first[8*g] past the end when the u-block count is a multiple of 8 (the trailing u2c group): IndexOutOfRangeException; its base is now the terminator index"
+  }
+}

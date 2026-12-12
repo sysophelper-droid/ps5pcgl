@@ -1,0 +1,618 @@
+From 5e7c9e9747faa3a28f0befd5259fcae971efa875 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 17 Nov 2026 01:00:00 +0100
+Subject: [PATCH] ps5steam: Wine's own Direct3D for a game, on Vulkan or in 2D
+ only (Wine patches 1122-1123)
+
+PEERS item 27 (runtime side). Older games that need Wine's own Direct3D
+(wined3d) rather than DXVK had no way to get its Vulkan renderer on the
+console: wined3d defaults to OpenGL (Mesa Zink), and its settings come
+from WINE_D3D_CONFIG, which [debug] env refused. PC5 passes it the same
+way (title/pc5_library.c pc5_profile_text_at, fork patch 0049).
+
+[debug] env now takes WINE_D3D_CONFIG besides LC_ALL, with only the
+settings the launcher writes (src/pw_wine_d3d_config.h): renderer=vulkan,
+gl or no3d, VideoMemorySize=<256..16384 MiB> and csmt=0/1, comma
+separated, each once, at most three; anything else is malformed, so a
+profile still cannot hand Wine an arbitrary string. wined3d reads the
+variable itself (getenv in wined3d_main.c, "Using the Vulkan renderer."
+in the log). Runtime manifest capability: wine_d3d_config (bit 30 in the
+app); an older parser refuses the profile with the name, so the launcher
+writes it only for a runtime that declares it.
+
+Two Wine patches from PC5, authorship kept, for the Vulkan renderer only
+(no change for a game without renderer=vulkan):
+- 1122 (PC5 0904): a 16-bit back buffer presents through a B8G8R8A8
+  swapchain (The Legend of Heroes: A Tear of Vermillion's 16-bit
+  full-screen mode had no swapchain).
+- 1123 (PC5 1003): a front buffer drawn to is presented (Romance of the
+  Three Kingdoms XI's DirectDraw movies were never seen).
+
+Games: Baldur's Gate II and RE3 Seamless HD (renderer=vulkan), Heroes of
+Might and Magic IV (renderer=no3d, 2D only; its placement is our 1042),
+RotTK XI and A Tear of Vermillion (renderer=vulkan); VideoMemorySize=2048
+for each 32-bit one.
+
+Host tests: test_pw_wine_d3d_config (settings, range ends, refusals,
+length-bounded reads), test_pw_game_profile (WINE_D3D_CONFIG beside
+LC_ALL and a family name, malformed values, a second line, WINE_D3D_CONFIGX
+and WINEDLLOVERRIDES still outside).
+
+Ported from bornaradusin/PC5 3a2decc patches/prospero-win/0049, 0124
+(wine/patches/0904) and 0131 (wine/patches/1003), LGPL-2.1-or-later.
+---
+ Makefile                                      |   3 +-
+ src/pw_game_profile.c                         |  10 +-
+ src/pw_game_profile.h                         |   4 +
+ src/pw_wine_d3d_config.h                      | 118 ++++++++++++
+ tests/test_pw_game_profile.c                  |  26 +++
+ tests/test_pw_wine_d3d_config.c               |  70 +++++++
+ tools/build_wine_ps5.sh                       |   2 +
+ ...ts-through-an-8-bit-vulkan-swapchain.patch |  43 +++++
+ ...-on-the-vulkan-renderer-is-presented.patch | 182 ++++++++++++++++++
+ 9 files changed, 456 insertions(+), 2 deletions(-)
+ create mode 100644 src/pw_wine_d3d_config.h
+ create mode 100644 tests/test_pw_wine_d3d_config.c
+ create mode 100644 wine/patches/1122-wined3d-a-16-bit-back-buffer-presents-through-an-8-bit-vulkan-swapchain.patch
+ create mode 100644 wine/patches/1123-wined3d-a-front-buffer-drawn-to-on-the-vulkan-renderer-is-presented.patch
+
+diff --git a/Makefile b/Makefile
+index 79e86d2..ae6ac46 100644
+--- a/Makefile
++++ b/Makefile
+@@ -60,6 +60,7 @@ $(eval $(call test_rule,test_pw_prefix_temp,tests/test_pw_prefix_temp.c src/pw_p
+ $(eval $(call test_rule,test_pw_tsc_calibrate,tests/test_pw_tsc_calibrate.c src/pw_tsc_calibrate.c,))
+ $(eval $(call test_rule,test_pw_wine_prefix_cpu,tests/test_pw_wine_prefix_cpu.c src/pw_prefix_temp.c native/pw_wine_prefix.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_wine_vm,tests/test_pw_wine_vm.c,))
++$(eval $(call test_rule,test_pw_wine_d3d_config,tests/test_pw_wine_d3d_config.c,))
+ $(eval $(call test_rule,test_pw_base_layers,tests/test_pw_base_layers.c src/pw_prefix_temp.c native/pw_wine_prefix.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_ntdll_query,tests/test_pw_ntdll_query.c,))
+ $(eval $(call test_rule,test_vk_present_interval,tests/test_vk_present_interval.c,-I.))
+@@ -166,7 +167,7 @@ $(eval $(call test_rule,test_pw_console_nowin,tests/test_pw_console_nowin.c,))
+ $(eval $(call test_rule,test_pw_fx_function,tests/test_pw_fx_function.c,))
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_desktop_send test_pw_console_nowin test_pw_fx_function test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+-	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
++	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+ 	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+diff --git a/src/pw_game_profile.c b/src/pw_game_profile.c
+index 2b9677a..fff2177 100644
+--- a/src/pw_game_profile.c
++++ b/src/pw_game_profile.c
+@@ -1,5 +1,6 @@
+ /* SPDX-License-Identifier: LGPL-2.1-or-later */
+ #include "pw_game_profile.h"
++#include "pw_wine_d3d_config.h"
+ #include <string.h>
+ 
+ enum { SET_MODE = 1u << 0, SET_MOUSE = 1u << 1, SET_SPEED = 1u << 2, SET_PRESET = 1u << 3,
+@@ -565,7 +566,10 @@ static int locale_value(const uint8_t *v, size_t n)
+  * title decides. DXVK_HUD/GALLIUM_HUD are checked against show_fps after
+  * the whole profile is read. LC_ALL with a locale name is the one variable
+  * outside the families (PS5 PC Game Launcher 0.2.0-ps5steam.21, game_locale):
+- * Wine takes the game's Windows locale from it when it starts. */
++ * Wine takes the game's Windows locale from it when it starts. WINE_D3D_CONFIG
++ * (0.2.0-ps5steam.23, wine_d3d_config) is the second, with only the settings
++ * src/pw_wine_d3d_config.h lists: Wine's own Direct3D on Vulkan, in 2D only, or
++ * the video memory it reports. */
+ static int debug_env_field(PwGameProfile *profile, const uint8_t *value, size_t value_length)
+ {
+     /* VKD3D_ (PS5 PC Game Launcher 0.2.0-ps5steam.16): VKD3D-Proton's own switches, e.g. VKD3D_DISABLE_EXTENSIONS. */
+@@ -593,6 +597,10 @@ static int debug_env_field(PwGameProfile *profile, const uint8_t *value, size_t
+         if (!locale_value(equals + 1, data_length)) return PW_ERR_MALFORMED;
+         family = 1;
+     }
++    if (same(value, name_length, "WINE_D3D_CONFIG")) {
++        if (!pw_wine_d3d_config_parse((const char *)equals + 1, data_length, NULL)) return PW_ERR_MALFORMED;
++        family = 1;
++    }
+     if (!family || starts(value, name_length, "PW_QPC_TSC_")) return PW_ERR_UNSUPPORTED;
+     for (size_t i = 0; i < sizeof(title_set) / sizeof(title_set[0]); i++)
+         if (same(value, name_length, title_set[i])) return PW_ERR_UNSUPPORTED;
+diff --git a/src/pw_game_profile.h b/src/pw_game_profile.h
+index daf2b48..0abddbf 100644
+--- a/src/pw_game_profile.h
++++ b/src/pw_game_profile.h
+@@ -83,6 +83,10 @@
+  *                               ; DXVK_, MESA_, GALLIUM_, ZINK_, RADV_, VK_ or VKD3D_,
+  *                               ; or are LC_ALL with a locale name such as
+  *                               ; pl_PL.UTF-8 (the game's Windows locale),
++ *                               ; or WINE_D3D_CONFIG with the settings of
++ *                               ; src/pw_wine_d3d_config.h (renderer=vulkan,
++ *                               ; renderer=no3d, VideoMemorySize=2048: Wine's
++ *                               ; own Direct3D for the game),
+  *                               ; and may not be one the title sets itself
+  *                               ; (PW_VK_BATCH, PW_INPUT_SHARED_FAST,
+  *                               ; PW_QPC_TSC_*, GALLIUM_DRIVER, and DXVK_HUD
+diff --git a/src/pw_wine_d3d_config.h b/src/pw_wine_d3d_config.h
+new file mode 100644
+index 0000000..b7a81d4
+--- /dev/null
++++ b/src/pw_wine_d3d_config.h
+@@ -0,0 +1,118 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_WINE_D3D_CONFIG_H
++#define PW_WINE_D3D_CONFIG_H
++/*
++ * PS5 PC Game Launcher (runtime 0.2.0-ps5steam.23, capability wine_d3d_config):
++ * the value of [debug] env WINE_D3D_CONFIG, Wine's own Direct3D (wined3d)
++ * settings for one game (dlls/wined3d/wined3d_main.c reads the variable with
++ * getenv when the DLL loads, before the registry). A profile takes only the
++ * settings the launcher writes, so it cannot hand wined3d an arbitrary
++ * string:
++ *
++ *   renderer=vulkan          wined3d draws with Vulkan itself (no OpenGL:
++ *                            Baldur's Gate II, RE3 Seamless HD, Romance of
++ *                            the Three Kingdoms XI's DirectDraw movies, The
++ *                            Legend of Heroes: A Tear of Vermillion)
++ *   renderer=gl              wined3d on OpenGL (Mesa Zink), its default
++ *   renderer=no3d            DirectDraw in 2D only, every picture made on the
++ *                            CPU and shown as plain Windows drawing (Heroes
++ *                            of Might and Magic IV)
++ *   VideoMemorySize=<MiB>    the video memory wined3d reports, 256 to 16384
++ *                            MiB in decimal without leading zeros (2048 for a
++ *                            32-bit game: an older game's check misreads the
++ *                            console's 8 GiB)
++ *   csmt=0 | csmt=1          wined3d's command stream thread off or on
++ *
++ * Items are separated by ',' (wined3d also takes ';', which a [debug] env
++ * value cannot hold), each setting at most once, at most
++ * PW_WINE_D3D_CONFIG_ITEMS of them: "renderer=no3d,VideoMemorySize=2048".
++ * The rule is PC5's (bornaradusin/PC5, title/pc5_library.c
++ * pc5_profile_text_at, LGPL-2.1+), written here as a check.
++ */
++#include <stddef.h>
++#include <string.h>
++
++enum {
++    PW_WINE_D3D_CONFIG_ITEMS = 3,
++    PW_WINE_D3D_CONFIG_MEMORY_MIN = 256,     /* MiB */
++    PW_WINE_D3D_CONFIG_MEMORY_MAX = 16384,   /* MiB */
++};
++
++typedef enum PwWineD3dRenderer {
++    PW_WINE_D3D_RENDERER_DEFAULT = 0,        /* not given: wined3d's own (OpenGL) */
++    PW_WINE_D3D_RENDERER_VULKAN,
++    PW_WINE_D3D_RENDERER_GL,
++    PW_WINE_D3D_RENDERER_NO3D,
++} PwWineD3dRenderer;
++
++typedef struct PwWineD3dConfig {
++    PwWineD3dRenderer renderer;
++    unsigned video_memory_mb;                /* 0: not given */
++    int csmt;                                /* -1: not given, else 0 or 1 */
++} PwWineD3dConfig;
++
++static inline int pw_wine_d3d_config_is(const char *text, size_t length, const char *word)
++{
++    return strlen(word) == length && !memcmp(text, word, length);
++}
++
++/* A decimal of 1 to 5 digits without a leading zero in [min, max]; 0 when it is not one. */
++static inline unsigned pw_wine_d3d_config_number(const char *text, size_t length, unsigned min, unsigned max)
++{
++    unsigned value = 0;
++
++    if (!length || length > 5 || text[0] == '0') return 0;
++    for (size_t i = 0; i < length; i++) {
++        if (text[i] < '0' || text[i] > '9') return 0;
++        value = value * 10u + (unsigned)(text[i] - '0');
++    }
++    return value >= min && value <= max ? value : 0;
++}
++
++/* value[0..length): 1 and *config filled when it is a WINE_D3D_CONFIG the launcher writes, else 0. */
++static inline int pw_wine_d3d_config_parse(const char *value, size_t length, PwWineD3dConfig *config)
++{
++    PwWineD3dConfig parsed = { PW_WINE_D3D_RENDERER_DEFAULT, 0u, -1 };
++    size_t at = 0;
++    unsigned items = 0, seen = 0;
++
++    if (!value || !length) return 0;
++    for (;;) {
++        const char *item = value + at, *comma = memchr(item, ',', length - at), *equals;
++        size_t item_length = comma ? (size_t)(comma - item) : length - at, key, data;
++
++        if (!item_length || ++items > PW_WINE_D3D_CONFIG_ITEMS) return 0;
++        if (!(equals = memchr(item, '=', item_length))) return 0;
++        key = (size_t)(equals - item);
++        data = item_length - key - 1;
++        if (pw_wine_d3d_config_is(item, key, "renderer")) {
++            if (seen & 1u) return 0;
++            seen |= 1u;
++            if (pw_wine_d3d_config_is(equals + 1, data, "vulkan")) parsed.renderer = PW_WINE_D3D_RENDERER_VULKAN;
++            else if (pw_wine_d3d_config_is(equals + 1, data, "gl")) parsed.renderer = PW_WINE_D3D_RENDERER_GL;
++            else if (pw_wine_d3d_config_is(equals + 1, data, "no3d")) parsed.renderer = PW_WINE_D3D_RENDERER_NO3D;
++            else return 0;
++        } else if (pw_wine_d3d_config_is(item, key, "VideoMemorySize")) {
++            if (seen & 2u) return 0;
++            seen |= 2u;
++            if (!(parsed.video_memory_mb = pw_wine_d3d_config_number(equals + 1, data, PW_WINE_D3D_CONFIG_MEMORY_MIN,
++                                                                     PW_WINE_D3D_CONFIG_MEMORY_MAX)))
++                return 0;
++        } else if (pw_wine_d3d_config_is(item, key, "csmt")) {
++            if (seen & 4u) return 0;
++            seen |= 4u;
++            if (pw_wine_d3d_config_is(equals + 1, data, "0")) parsed.csmt = 0;
++            else if (pw_wine_d3d_config_is(equals + 1, data, "1")) parsed.csmt = 1;
++            else return 0;
++        } else {
++            return 0;
++        }
++        if (!comma) break;
++        at += item_length + 1;
++        if (at >= length) return 0;          /* a trailing ',' */
++    }
++    if (config) *config = parsed;
++    return 1;
++}
++
++#endif
+diff --git a/tests/test_pw_game_profile.c b/tests/test_pw_game_profile.c
+index e24c7b6..fee52b1 100644
+--- a/tests/test_pw_game_profile.c
++++ b/tests/test_pw_game_profile.c
+@@ -679,6 +679,32 @@ static void test_debug_env(void)
+     assert(parse(APP "[debug]\nenv = LC_MESSAGES=pl_PL.UTF-8\n", &p) == PW_ERR_UNSUPPORTED);
+     assert(parse(APP "[debug]\nenv = LC_ALL=pl_PL.UTF-8\nenv = DXVK_LOG_LEVEL=info\n", &p) == PW_OK &&
+            pw_game_debug_env(&p, env) == 2 && !strcmp(env[0].name, "LC_ALL") && !strcmp(env[1].name, "DXVK_LOG_LEVEL"));
++    /* WINE_D3D_CONFIG, Wine's own Direct3D for a game (0.2.0-ps5steam.23, wine_d3d_config): the settings the launcher
++     * writes (src/pw_wine_d3d_config.h), anything else malformed; another WINE_ name is still outside the families. */
++    const char *d3d[] = {"renderer=vulkan", "renderer=no3d", "renderer=gl", "VideoMemorySize=2048",
++                         "renderer=vulkan,VideoMemorySize=2048", "renderer=no3d,VideoMemorySize=2048", "csmt=0,renderer=vulkan"};
++    for (size_t i = 0; i < sizeof(d3d) / sizeof(d3d[0]); i++) {
++        char text[512];
++        snprintf(text, sizeof(text), APP "[debug]\nenv = WINE_D3D_CONFIG=%s\n", d3d[i]);
++        assert(parse(text, &p) == PW_OK && p.debug_env_count == 1 && !strcmp(p.debug_env[0].name, "WINE_D3D_CONFIG") &&
++               !strcmp(p.debug_env[0].value, d3d[i]) && pw_game_debug_env(&p, env) == 1);
++    }
++    const char *bad_d3d[] = {"renderer=opengl", "renderer=vulkan,", "shader_backend=glsl", "VideoMemorySize=0",
++                             "VideoMemorySize=02048", "VideoMemorySize=100000", "renderer=vulkan,renderer=gl",
++                             "Renderer=vulkan", "renderer=vulkan,,csmt=1", "csmt=0x1"};
++    for (size_t i = 0; i < sizeof(bad_d3d) / sizeof(bad_d3d[0]); i++) {
++        char text[512];
++        snprintf(text, sizeof(text), APP "[debug]\nenv = WINE_D3D_CONFIG=%s\n", bad_d3d[i]);
++        assert(parse(text, &p) == PW_ERR_MALFORMED);
++    }
++    assert(parse(APP "[debug]\nenv = WINE_D3D_CONFIG=renderer=vulkan\nenv = WINE_D3D_CONFIG=renderer=gl\n", &p) ==
++           PW_ERR_MALFORMED);
++    assert(parse(APP "[debug]\nenv = WINEDLLOVERRIDES=d3d9=b\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[debug]\nenv = WINE_D3D_CONFIGX=renderer=vulkan\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[debug]\nenv = LC_ALL=pl_PL.UTF-8\nenv = WINE_D3D_CONFIG=renderer=no3d,VideoMemorySize=2048\n"
++                     "env = DXVK_LOG_LEVEL=info\n", &p) == PW_OK &&
++           pw_game_debug_env(&p, env) == 3 && !strcmp(env[1].name, "WINE_D3D_CONFIG") &&
++           !strcmp(env[1].value, "renderer=no3d,VideoMemorySize=2048"));
+     /* A value may itself hold '=': only the first one splits. */
+     assert(parse(APP "[debug]\nenv = DXVK_CONFIG=d3d9.maxFrameRate=60\n", &p) == PW_OK);
+     assert(!strcmp(p.debug_env[0].name, "DXVK_CONFIG") && !strcmp(p.debug_env[0].value, "d3d9.maxFrameRate=60"));
+diff --git a/tests/test_pw_wine_d3d_config.c b/tests/test_pw_wine_d3d_config.c
+new file mode 100644
+index 0000000..e4c8e2b
+--- /dev/null
++++ b/tests/test_pw_wine_d3d_config.c
+@@ -0,0 +1,70 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (runtime 0.2.0-ps5steam.23, wine_d3d_config): the WINE_D3D_CONFIG values [debug] env takes
++ * (src/pw_wine_d3d_config.h), Wine's own Direct3D for one game. */
++#include "../src/pw_wine_d3d_config.h"
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++
++static int ok(const char *value, PwWineD3dConfig *config)
++{
++    return pw_wine_d3d_config_parse(value, strlen(value), config);
++}
++
++static void test_settings(void)
++{
++    PwWineD3dConfig c;
++
++    assert(ok("renderer=vulkan", &c) && c.renderer == PW_WINE_D3D_RENDERER_VULKAN && !c.video_memory_mb && c.csmt == -1);
++    assert(ok("renderer=gl", &c) && c.renderer == PW_WINE_D3D_RENDERER_GL);
++    assert(ok("renderer=no3d", &c) && c.renderer == PW_WINE_D3D_RENDERER_NO3D);
++    assert(ok("VideoMemorySize=2048", &c) && c.renderer == PW_WINE_D3D_RENDERER_DEFAULT && c.video_memory_mb == 2048);
++    assert(ok("renderer=vulkan,VideoMemorySize=2048", &c) && c.renderer == PW_WINE_D3D_RENDERER_VULKAN &&
++           c.video_memory_mb == 2048);
++    assert(ok("renderer=no3d,VideoMemorySize=1024", &c) && c.renderer == PW_WINE_D3D_RENDERER_NO3D &&
++           c.video_memory_mb == 1024);
++    assert(ok("csmt=0", &c) && c.csmt == 0 && ok("csmt=1", &c) && c.csmt == 1);
++    assert(ok("VideoMemorySize=3072,csmt=1,renderer=vulkan", &c) && c.video_memory_mb == 3072 && c.csmt == 1 &&
++           c.renderer == PW_WINE_D3D_RENDERER_VULKAN);
++    /* The range's ends. */
++    assert(ok("VideoMemorySize=256", &c) && c.video_memory_mb == 256);
++    assert(ok("VideoMemorySize=16384", &c) && c.video_memory_mb == 16384);
++    assert(!ok("VideoMemorySize=255", &c) && !ok("VideoMemorySize=16385", &c));
++    /* A NULL config only checks. */
++    assert(pw_wine_d3d_config_parse("renderer=vulkan", 15, NULL));
++}
++
++static void test_refused(void)
++{
++    static const char *const bad[] = {
++        "", "renderer", "renderer=", "=vulkan", "renderer=opengl", "renderer=gdi", "renderer=VULKAN", "Renderer=vulkan",
++        "renderer=vulkan,", ",renderer=vulkan", "renderer=vulkan,,csmt=1", "renderer=vulkan,renderer=gl",
++        "VideoMemorySize=2048,VideoMemorySize=1024", "csmt=1,csmt=0", "csmt=0x1", "csmt=2", "csmt=",
++        "VideoMemorySize=0", "VideoMemorySize=02048", "VideoMemorySize=-1", "VideoMemorySize=2048MB",
++        "VideoMemorySize=100000", "VideoMemorySize=999999999999", "VideoMemorySize=2,048",
++        "shader_backend=glsl", "MaxVersionGL=0x30002", "VideoPciDeviceID=0x73df", "renderer=vulkan;csmt=1",
++        "renderer=vulkan,VideoMemorySize=2048,csmt=1,renderer=gl", "renderer=vulkan=vulkan", "renderer==vulkan",
++    };
++    PwWineD3dConfig c = { PW_WINE_D3D_RENDERER_GL, 7, 1 };
++
++    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
++        if (ok(bad[i], &c)) {
++            fprintf(stderr, "taken: \"%s\"\n", bad[i]);
++            assert(0);
++        }
++    }
++    /* A refused value leaves the config as it was. */
++    assert(c.renderer == PW_WINE_D3D_RENDERER_GL && c.video_memory_mb == 7 && c.csmt == 1);
++    assert(!pw_wine_d3d_config_parse(NULL, 4, &c));
++    /* The length is the value's: a prefix of a longer text is read alone. */
++    assert(pw_wine_d3d_config_parse("renderer=vulkan,junk", 15, &c) && c.renderer == PW_WINE_D3D_RENDERER_VULKAN);
++    assert(!pw_wine_d3d_config_parse("renderer=vulkan,junk", 16, &c));
++}
++
++int main(void)
++{
++    test_settings();
++    test_refused();
++    puts("wine d3d config passed");
++    return 0;
++}
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index fd94173..fef3ed6 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -122,6 +122,8 @@ PE_MODULES="$PE_MODULES mciavi32"
+ # sin() with a 24-bit x87), and two DLLs Wine did not have: amd_ags_x64 (AMD's GPU services, from Proton) and xlive
+ # (Games for Windows - LIVE offline); wow64 (x86_64) keeps a 32-bit allocation below the process's limit.
+ PE_MODULES="$PE_MODULES kernelbase d3d9 dxcore nsi d3dx11_43 gdi32 wined3d rtworkq amd_ags_x64 xlive"
++# PS5 PC Game Launcher 0.2.0-ps5steam.23: wined3d's Vulkan renderer (WINE_D3D_CONFIG=renderer=vulkan, a game's
++# [debug] env) presents a 16-bit back buffer and a front buffer drawn to (1122-1123); wined3d is listed above.
+ PE_MODULES="$PE_MODULES crtdll msvcr70 msvcr71 msvcr80 msvcr90 msvcr100 msvcr110 msvcr120 msvcrt msvcrtd ucrtbase"
+ # PS5 PC Game Launcher 0.2.0-ps5steam.15 (1073-1076, from PC5): the title's controller for games that read it through
+ # Windows.Gaming.Input (windows.gaming.input) or DirectInput and winmm's joystick calls (dinput, dinput8).
+diff --git a/wine/patches/1122-wined3d-a-16-bit-back-buffer-presents-through-an-8-bit-vulkan-swapchain.patch b/wine/patches/1122-wined3d-a-16-bit-back-buffer-presents-through-an-8-bit-vulkan-swapchain.patch
+new file mode 100644
+index 0000000..b9331ce
+--- /dev/null
++++ b/wine/patches/1122-wined3d-a-16-bit-back-buffer-presents-through-an-8-bit-vulkan-swapchain.patch
+@@ -0,0 +1,43 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: bornaradusin <bornaradusin@users.noreply.github.com>
++Date: Wed, 4 Nov 2026 10:00:00 +0000
++Subject: [PATCH] wined3d: A 16-bit back buffer presents through an 8-bit
++ Vulkan swapchain.
++
++A display that offers no 16-bit swapchain format (the PS5's) left a
++DirectDraw game's 565 or 1555 mode without a swapchain on the Vulkan
++renderer: "Failed to find Vulkan swapchain format for
++WINED3DFMT_B5G6R5_UNORM", and SetCooperativeLevel failed. The Legend of
++Heroes: A Tear of Vermillion then fell back to a 640x480 window in the
++middle of a 1080p screen. The present already blits the back buffer into
++the swapchain's image, and Vulkan requires every device to blit from
++these two formats, so the swapchain is B8G8R8A8 and the blit converts.
++
++Only wined3d's Vulkan renderer is affected, which a game gets only with
++WINE_D3D_CONFIG=renderer=vulkan ([debug] env, the launcher's per-game
++choice); the OpenGL renderer every other game uses is unchanged.
++
++Ported to PS5 PC Game Launcher as Wine patch 1122 from PC5
++(bornaradusin/PC5 3a2decc, patches/prospero-win/0124, its
++wine/patches/0904-wined3d-a-16-bit-back-buffer-presents-through-an-8-bit-vulkan-swapchain.patch;
++LGPL-2.1-or-later as Wine), unchanged.
++---
++ dlls/wined3d/swapchain.c | 5 +++++
++ 1 file changed, 5 insertions(+)
++
++diff --git a/dlls/wined3d/swapchain.c b/dlls/wined3d/swapchain.c
++index 6609219..03138a4 100644
++--- a/dlls/wined3d/swapchain.c
+++++ b/dlls/wined3d/swapchain.c
++@@ -753,6 +753,11 @@ static VkFormat get_swapchain_fallback_format(VkFormat vk_format)
++         case VK_FORMAT_R8G8B8A8_UNORM:
++         case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
++         case VK_FORMAT_R16G16B16A16_SFLOAT:
+++        /* A 16-bit picture (an old DirectDraw game's 565 or 1555 mode): the present blits
+++         * it into the swapchain's image, which converts it, as the formats Vulkan requires
+++         * every device to blit from. */
+++        case VK_FORMAT_R5G6B5_UNORM_PACK16:
+++        case VK_FORMAT_A1R5G5B5_UNORM_PACK16:
++             return VK_FORMAT_B8G8R8A8_UNORM;
++         default:
++             WARN("Unhandled format %#x.\n", vk_format);
+diff --git a/wine/patches/1123-wined3d-a-front-buffer-drawn-to-on-the-vulkan-renderer-is-presented.patch b/wine/patches/1123-wined3d-a-front-buffer-drawn-to-on-the-vulkan-renderer-is-presented.patch
+new file mode 100644
+index 0000000..807c9ff
+--- /dev/null
++++ b/wine/patches/1123-wined3d-a-front-buffer-drawn-to-on-the-vulkan-renderer-is-presented.patch
+@@ -0,0 +1,182 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: bornaradusin <bornaradusin@users.noreply.github.com>
++Date: Thu, 5 Nov 2026 10:00:00 +0000
++Subject: [PATCH] wined3d: A front buffer drawn to on the Vulkan renderer is
++ presented.
++
++The Vulkan renderer has no drawable: a swapchain's front buffer is on the
++screen through WINED3D_LOCATION_DRAWABLE, which it couldn't prepare or
++load. A DirectDraw program in a window draws straight to its primary
++surface, the front buffer, and never presents, so its picture never left
++it: a DirectShow movie's VMR-7 in a game drawn with DXVK, whose DirectDraw
++gets the Vulkan renderer (Romance of the Three Kingdoms XI: "Failed to load
++the destination sub-resource into WINED3D_LOCATION_DRAWABLE" for each of
++its frames, and the movie was never seen).
++
++The front buffer's drawable is now its image: loading it presents the
++image through the swapchain as a present does with the back buffer,
++recreating a swapchain out of date, and the front buffer keeps its
++picture for the program's next drawing.
++
++Only wined3d's Vulkan renderer is affected, which a game gets only with
++WINE_D3D_CONFIG=renderer=vulkan ([debug] env, the launcher's per-game
++choice); the OpenGL renderer every other game uses is unchanged.
++
++Ported to PS5 PC Game Launcher as Wine patch 1123 from PC5
++(bornaradusin/PC5 3a2decc, patches/prospero-win/0131, its
++wine/patches/1003-wined3d-a-front-buffer-drawn-to-on-the-vulkan-renderer-is-presented.patch;
++LGPL-2.1-or-later as Wine), with a 5-line offset in swapchain.c and
++one guard added in review: wined3d_texture_load_location() calls the
++load without the prepare, so the load of WINED3D_LOCATION_DRAWABLE
++checks itself that the texture is a swapchain's front buffer and is
++refused as before (FIXME, FALSE) for any other texture.
++---
++ dlls/wined3d/swapchain.c  | 53 +++++++++++++++++++++++++++++++++++----
++ dlls/wined3d/texture_vk.c | 21 ++++++++++++++++
++ dlls/wined3d/wined3d_vk.h |  2 ++
++ 3 files changed, 71 insertions(+), 5 deletions(-)
++
++diff --git a/dlls/wined3d/swapchain.c b/dlls/wined3d/swapchain.c
++index 03138a4..da2550e 100644
++--- a/dlls/wined3d/swapchain.c
+++++ b/dlls/wined3d/swapchain.c
++@@ -1083,9 +1083,11 @@ static void wined3d_swapchain_vk_set_swap_interval(struct wined3d_swapchain_vk *
++ }
++ 
++ static VkResult wined3d_swapchain_vk_blit(struct wined3d_swapchain_vk *swapchain_vk,
++-        struct wined3d_context_vk *context_vk, const RECT *src_rect, const RECT *dst_rect, unsigned int swap_interval)
+++        struct wined3d_context_vk *context_vk, struct wined3d_texture *source,
+++        const RECT *src_rect, const RECT *dst_rect, unsigned int swap_interval)
++ {
++-    struct wined3d_texture_vk *back_buffer_vk = wined3d_texture_vk(swapchain_vk->s.back_buffers[0]);
+++    struct wined3d_texture_vk *back_buffer_vk = wined3d_texture_vk(source);
+++    BOOL front = source == swapchain_vk->s.front_buffer;
++     struct wined3d_device_vk *device_vk = wined3d_device_vk(swapchain_vk->s.device);
++     const struct wined3d_swapchain_desc *desc = &swapchain_vk->s.state.desc;
++     const struct wined3d_vk_info *vk_info = context_vk->vk_info;
++@@ -1180,7 +1182,9 @@ static VkResult wined3d_swapchain_vk_blit(struct wined3d_swapchain_vk *swapchain
++             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
++             swapchain_vk->vk_images[image_idx], &vk_range);
++ 
++-    if (desc->swap_effect == WINED3D_SWAP_EFFECT_DISCARD || desc->swap_effect == WINED3D_SWAP_EFFECT_FLIP_DISCARD)
+++    /* The front buffer keeps its picture: the program draws on into it. */
+++    if (!front && (desc->swap_effect == WINED3D_SWAP_EFFECT_DISCARD
+++            || desc->swap_effect == WINED3D_SWAP_EFFECT_FLIP_DISCARD))
++         vk_layout = VK_IMAGE_LAYOUT_UNDEFINED;
++     else
++         vk_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
++@@ -1210,6 +1214,45 @@ static VkResult wined3d_swapchain_vk_blit(struct wined3d_swapchain_vk *swapchain
++     return vr;
++ }
++ 
+++/* The front buffer's picture on the screen: WINED3D_LOCATION_DRAWABLE on the Vulkan renderer,
+++ * which has no drawable of its own. A DirectDraw program in a window draws straight to its
+++ * primary surface, the swapchain's front buffer, and never presents (a DirectShow movie's
+++ * VMR-7: "Failed to load the destination sub-resource into WINED3D_LOCATION_DRAWABLE", and
+++ * the movie was never seen). The front buffer is presented as the back buffer is, and keeps
+++ * its picture. */
+++BOOL wined3d_swapchain_vk_present_front_buffer(struct wined3d_swapchain_vk *swapchain_vk,
+++        struct wined3d_context_vk *context_vk)
+++{
+++    struct wined3d_texture *front_buffer = swapchain_vk->s.front_buffer;
+++    RECT src_rect, dst_rect;
+++    VkResult vr;
+++    HRESULT hr;
+++
+++    if (!swapchain_vk->vk_swapchain)
+++        return FALSE;
+++
+++    SetRect(&src_rect, 0, 0, front_buffer->resource.width, front_buffer->resource.height);
+++    SetRect(&dst_rect, 0, 0, swapchain_vk->width, swapchain_vk->height);
+++    if ((vr = wined3d_swapchain_vk_blit(swapchain_vk, context_vk, front_buffer, &src_rect, &dst_rect,
+++            swapchain_vk->s.swap_interval)) == VK_ERROR_OUT_OF_DATE_KHR || vr == VK_SUBOPTIMAL_KHR)
+++    {
+++        if (FAILED(hr = wined3d_swapchain_vk_recreate(swapchain_vk)))
+++            ERR("Failed to recreate swapchain, hr %#lx.\n", hr);
+++        else if (vr == VK_ERROR_OUT_OF_DATE_KHR)
+++        {
+++            SetRect(&dst_rect, 0, 0, swapchain_vk->width, swapchain_vk->height);
+++            vr = wined3d_swapchain_vk_blit(swapchain_vk, context_vk, front_buffer, &src_rect, &dst_rect,
+++                    swapchain_vk->s.swap_interval);
+++        }
+++    }
+++    if (vr < 0)
+++    {
+++        WARN("Failed to present the front buffer, vr %s.\n", wined3d_debug_vkresult(vr));
+++        return FALSE;
+++    }
+++    return TRUE;
+++}
+++
++ static void wined3d_swapchain_vk_rotate(struct wined3d_swapchain *swapchain, struct wined3d_context_vk *context_vk)
++ {
++     struct wined3d_texture_sub_resource *sub_resource;
++@@ -1284,14 +1327,14 @@ static void swapchain_vk_present(struct wined3d_swapchain *swapchain, const RECT
++     {
++         wined3d_texture_load_location(back_buffer, 0, &context_vk->c, back_buffer->resource.draw_binding);
++ 
++-        if ((vr = wined3d_swapchain_vk_blit(swapchain_vk, context_vk, src_rect, dst_rect, swap_interval)))
+++        if ((vr = wined3d_swapchain_vk_blit(swapchain_vk, context_vk, back_buffer, src_rect, dst_rect, swap_interval)))
++         {
++             if (vr == VK_ERROR_OUT_OF_DATE_KHR || vr == VK_SUBOPTIMAL_KHR)
++             {
++                 if (FAILED(hr = wined3d_swapchain_vk_recreate(swapchain_vk)))
++                     ERR("Failed to recreate swapchain, hr %#lx.\n", hr);
++                 else if (vr == VK_ERROR_OUT_OF_DATE_KHR && (vr = wined3d_swapchain_vk_blit(
++-                        swapchain_vk, context_vk, src_rect, dst_rect, swap_interval)))
+++                        swapchain_vk, context_vk, back_buffer, src_rect, dst_rect, swap_interval)))
++                     ERR("Failed to blit image, vr %s.\n", wined3d_debug_vkresult(vr));
++             }
++             else
++diff --git a/dlls/wined3d/texture_vk.c b/dlls/wined3d/texture_vk.c
++index bde638e..f4edb25 100644
++--- a/dlls/wined3d/texture_vk.c
+++++ b/dlls/wined3d/texture_vk.c
++@@ -952,6 +952,14 @@ static BOOL wined3d_texture_vk_prepare_location(struct wined3d_texture *texture,
++             return wined3d_texture_vk_prepare_buffer_object(wined3d_texture_vk(texture), sub_resource_idx,
++                     wined3d_context_vk(context));
++ 
+++        /* A swapchain's front buffer on the screen (wined3d_swapchain_vk_present_front_buffer): its
+++         * picture is its image's. */
+++        case WINED3D_LOCATION_DRAWABLE:
+++            if (texture->swapchain && texture == texture->swapchain->front_buffer)
+++                return wined3d_texture_vk_prepare_texture(wined3d_texture_vk(texture), wined3d_context_vk(context));
+++            FIXME("Unhandled location %s.\n", wined3d_debug_location(location));
+++            return FALSE;
+++
++         default:
++             FIXME("Unhandled location %s.\n", wined3d_debug_location(location));
++             return FALSE;
++@@ -973,6 +981,19 @@ static BOOL wined3d_texture_vk_load_location(struct wined3d_texture *texture,
++         case WINED3D_LOCATION_BUFFER:
++             return wined3d_texture_vk_load_sysmem(wined3d_texture_vk(texture), sub_resource_idx, context, location);
++ 
+++        /* The front buffer's picture, presented; its image keeps it. */
+++        case WINED3D_LOCATION_DRAWABLE:
+++            if (!texture->swapchain || texture != texture->swapchain->front_buffer)
+++            {
+++                FIXME("Unimplemented location %s.\n", wined3d_debug_location(location));
+++                return FALSE;
+++            }
+++            if (!(texture->sub_resources[sub_resource_idx].locations & WINED3D_LOCATION_TEXTURE_RGB)
+++                    && !wined3d_texture_load_location(texture, sub_resource_idx, context, WINED3D_LOCATION_TEXTURE_RGB))
+++                return FALSE;
+++            return wined3d_swapchain_vk_present_front_buffer(wined3d_swapchain_vk(texture->swapchain),
+++                    wined3d_context_vk(context));
+++
++         default:
++             FIXME("Unimplemented location %s.\n", wined3d_debug_location(location));
++             return FALSE;
++diff --git a/dlls/wined3d/wined3d_vk.h b/dlls/wined3d/wined3d_vk.h
++index 74a4f5c..1ae9e6d 100644
++--- a/dlls/wined3d/wined3d_vk.h
+++++ b/dlls/wined3d/wined3d_vk.h
++@@ -1199,6 +1199,8 @@ static inline struct wined3d_swapchain_vk *wined3d_swapchain_vk(struct wined3d_s
++ }
++ 
++ void wined3d_swapchain_vk_cleanup(struct wined3d_swapchain_vk *swapchain_vk);
+++BOOL wined3d_swapchain_vk_present_front_buffer(struct wined3d_swapchain_vk *swapchain_vk,
+++        struct wined3d_context_vk *context_vk);
++ HRESULT wined3d_swapchain_vk_init(struct wined3d_swapchain_vk *swapchain_vk,
++         struct wined3d_device *device, const struct wined3d_swapchain_desc *desc,
++         struct wined3d_swapchain_state_parent *state_parent, void *parent,
+-- 
+2.55.0
+

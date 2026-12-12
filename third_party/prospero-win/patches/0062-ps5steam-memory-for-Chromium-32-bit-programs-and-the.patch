@@ -1,0 +1,1647 @@
+From 9521e6d9f9088696c3f0962d82de2f5e5870bcda Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 16 Nov 2026 04:10:00 +0100
+Subject: [PATCH] ps5steam: memory for Chromium, 32-bit programs and the GPU
+ driver (Wine patches 1089-1094)
+
+Six Wine patches of ntdll's virtual memory, taken from Playden's runtime
+and MihawkOS, authorship kept:
+
+- 1089 (Playden 0975, leolobato/prospero-win 1abcbab = PC5 1009) and
+  1090 (Playden 1020, 8e67a99c): Chromium's V8 (NW.js games: OMORI)
+  decommits pages beside protected ones and expects them cleared, and
+  expects STATUS_COMMITMENT_LIMIT when the host cannot commit. With the
+  console's 16 KiB host pages the clear needs the whole host page open,
+  and an ENOMEM from the kernel now restores the pages, gives the
+  reserved host pages back and reports the commit limit. Both only with
+  PW_CHROMIUM_MEMORY=1 (read once; one line when on): the launcher sets
+  it for NW.js games (runtime manifest capability chromium_memory);
+  without it the code paths are the old ones.
+- 1091 (Playden 1000, 88caebe, the PS5 part): a 32-bit program allowed
+  4 GiB (its image flag or Wine 1012's PW_LARGE_ADDRESS_AWARE=1) gets
+  2 GiB-0xfff00000 reserved, quietly halving around the kernel's own
+  mappings, with one log line of what it got. Playden's
+  WINE_LARGE_ADDRESS_AWARE is our 1012 already.
+- 1092 (Playden 1007, 5bd69cc): below 4 GiB a WoW64 program sees only
+  reserved space as free.
+- 1093 (MihawkOS 2430): a fixed MEM_RESERVE|MEM_COMMIT above the host
+  limit is placed elsewhere (WINE_PS5_HIGH_RESERVE_ELSEWHERE=0/1
+  forces); the decision is our own LGPL code in pw_wine_vm.h, not
+  MihawkOS's GPL-3.0 header; a MEM_REPLACE_PLACEHOLDER request is never
+  moved.
+- 1094 (MihawkOS 2461, adapted): RADV's device-memory region
+  (0x4000000000 + 256 GiB, PS5_Vulkan's PS5VK_DEVICE_MEMORY_REGION) is
+  taken out of Wine's free ranges and searches, for every 64-bit
+  process (RADV is linked into libvulkan.prx in the game's process;
+  PW_PS5_GPU_REGION=0 restores the old layout). Our 512 GiB high area
+  covers the region, so the lost part is asked for again right above it
+  (256 GiB, halving to 16 GiB) and a .NET GC reservation still finds
+  256 GiB in one run.
+
+Playden's 8e67a99c also logs each refused direct-memory call
+(pw_wine_dmem_ps5.c: the first 32, then every 1000th, with the pool's
+largest free block) - ported here, diagnostics only.
+
+The decisions live in wine/ps5/memory/pw_wine_vm.h, which virtual.c
+includes on every host, so tools/build_wine_ps5.sh and
+tools/build_host_wine.sh both stage it (and add it to their stamps).
+Host tests: test_pw_wine_vm (the switches, host pages and commit limit,
+the 4 GiB reservation and WoW64 free space, high reservations elsewhere,
+the GPU driver's region); tests/test_wine_chromium_memory.py with
+tests/wine_chromium_memory.c (decommit and commit-limit conformance
+under a host Wine, skipped without one).
+
+Ported from leolobato/prospero-win 1abcbab, 8e67a99c, 88caebe, 5bd69cc
+(Playden's runtime) and mihawk-99/PS5_MihawkOS ee6f530 wine/patches 2430,
+2461, LGPL-2.1-or-later.
+---
+ Makefile                                      |   5 +-
+ tests/test_build_wine_ps5.py                  |   4 +-
+ tests/test_pw_wine_vm.c                       | 202 ++++++++++++++
+ tests/test_wine_chromium_memory.py            |  67 +++++
+ tests/wine_chromium_memory.c                  | 148 +++++++++++
+ tools/build_host_wine.sh                      |   6 +-
+ tools/build_wine_ps5.sh                       |   6 +-
+ ...s-beside-protected-ones-for-chromium.patch |  98 +++++++
+ ...it-limit-when-the-host-cannot-commit.patch | 123 +++++++++
+ ...eserve-the-4-gib-of-a-32-bit-program.patch | 102 +++++++
+ ...ed-space-as-free-to-a-32-bit-program.patch |  52 ++++
+ ...on-above-the-address-space-elsewhere.patch |  89 +++++++
+ ...emory-out-of-the-gpu-driver-s-region.patch | 251 ++++++++++++++++++
+ wine/ps5/memory/pw_wine_vm.h                  | 196 ++++++++++++++
+ wine/ps5/pw_wine_dmem_ps5.c                   |  48 +++-
+ 15 files changed, 1385 insertions(+), 12 deletions(-)
+ create mode 100644 tests/test_pw_wine_vm.c
+ create mode 100755 tests/test_wine_chromium_memory.py
+ create mode 100644 tests/wine_chromium_memory.c
+ create mode 100644 wine/patches/1089-ntdll-clear-decommitted-pages-beside-protected-ones-for-chromium.patch
+ create mode 100644 wine/patches/1090-ntdll-report-the-commit-limit-when-the-host-cannot-commit.patch
+ create mode 100644 wine/patches/1091-ntdll-ps5-reserve-the-4-gib-of-a-32-bit-program.patch
+ create mode 100644 wine/patches/1092-ntdll-ps5-report-only-reserved-space-as-free-to-a-32-bit-program.patch
+ create mode 100644 wine/patches/1093-ntdll-ps5-place-a-committed-reservation-above-the-address-space-elsewhere.patch
+ create mode 100644 wine/patches/1094-ntdll-ps5-keep-windows-memory-out-of-the-gpu-driver-s-region.patch
+ create mode 100644 wine/ps5/memory/pw_wine_vm.h
+
+diff --git a/Makefile b/Makefile
+index b04e4d4..c497c5b 100644
+--- a/Makefile
++++ b/Makefile
+@@ -60,4 +60,5 @@ $(eval $(call test_rule,test_pw_prefix_temp,tests/test_pw_prefix_temp.c src/pw_p
+ $(eval $(call test_rule,test_pw_tsc_calibrate,tests/test_pw_tsc_calibrate.c src/pw_tsc_calibrate.c,))
+ $(eval $(call test_rule,test_pw_wine_prefix_cpu,tests/test_pw_wine_prefix_cpu.c src/pw_prefix_temp.c native/pw_wine_prefix.c,-D_DEFAULT_SOURCE))
++$(eval $(call test_rule,test_pw_wine_vm,tests/test_pw_wine_vm.c,))
+ $(eval $(call test_rule,test_pw_base_layers,tests/test_pw_base_layers.c src/pw_prefix_temp.c native/pw_wine_prefix.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_vk_present_interval,tests/test_vk_present_interval.c,-I.))
+@@ -157,5 +158,5 @@ $(eval $(call test_rule,test_pw_net,tests/test_pw_net.c,))
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+-	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
++	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+ 	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_wine_sink test_pw_dualsense \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+@@ -190,4 +191,5 @@ test: $(addprefix $(BUILD)/,$(TESTS)) $(BUILD)/classify_x86 $(BUILD)/dbt_differe
+ 	python3 tests/test_wine_protect_writecopy.py
+ 	python3 tests/test_wine_decommit_zero.py
++	python3 tests/test_wine_chromium_memory.py
+ 	python3 tests/test_wine_seh_fp_state.py
+ 	python3 tests/test_wine_narrow_syscall_args.py
+@@ -265,4 +267,5 @@ wine-check: test
+ 	python3 tests/test_wine_protect_writecopy.py
+ 	python3 tests/test_wine_decommit_zero.py
++	python3 tests/test_wine_chromium_memory.py
+ 	python3 tests/test_wine_seh_fp_state.py
+ 	python3 tests/test_wine_narrow_syscall_args.py
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index 6ac3c74..8d11414 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -244,5 +244,6 @@ def check_vk_runtime_staging() -> None:
+                                      ('files', 'ntdll/unix', 'pw_base_dirs.h'),
+                                      ('net', 'ntdll/unix', 'pw_ip_cmsg.h'),
+-                                     ('net', '../server', 'pw_sock_buffer.h')]:
++                                     ('net', '../server', 'pw_sock_buffer.h'),
++                                     ('memory', 'ntdll/unix', 'pw_wine_vm.h')]:
+             if f'wine/ps5/{family}/' not in block:
+                 continue
+@@ -278,4 +279,5 @@ def check_vk_runtime_staging() -> None:
+     assert '"$root/wine/ps5/files/pw_base_dirs.h"' in stamp
+     assert '"$root"/wine/ps5/net/*.h' in stamp
++    assert '"$root/wine/ps5/memory/pw_wine_vm.h"' in stamp
+ 
+ 
+diff --git a/tests/test_pw_wine_vm.c b/tests/test_pw_wine_vm.c
+new file mode 100644
+index 0000000..90076b9
+--- /dev/null
++++ b/tests/test_pw_wine_vm.c
+@@ -0,0 +1,202 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (memory): the virtual-memory decisions of Wine patches
++ * 1089-1094 (wine/ps5/memory/pw_wine_vm.h, the code ntdll's virtual.c runs). */
++#include "../wine/ps5/memory/pw_wine_vm.h"
++#include <assert.h>
++#include <errno.h>
++#include <stdio.h>
++
++#define GIB (1ull << 30)
++#define HOST_MASK 0x3fffu /* the console's 16 KiB host pages */
++#define GRAN_MASK 0xffffu /* Windows' 64 KiB allocation granularity */
++#define HIGH_BASE 0x1000000000ull /* virtual.c PS5_HIGH_BASE */
++#define HIGH_MIN (16 * GIB)       /* virtual.c PS5_HIGH_RESERVE */
++#define LIMIT 0xffffff0000ull     /* the console's host address-space limit, as Wine measures it */
++
++static void switches(void)
++{
++    /* PW_CHROMIUM_MEMORY: on only as exactly "1"; unset, empty or anything else keeps today's behaviour. */
++    assert(!pw_wine_vm_env_on(NULL) && !pw_wine_vm_env_on("") && !pw_wine_vm_env_on("0"));
++    assert(!pw_wine_vm_env_on("11") && !pw_wine_vm_env_on("yes") && !pw_wine_vm_env_on(" 1"));
++    assert(pw_wine_vm_env_on("1"));
++    /* PW_PS5_GPU_REGION: off only as exactly "0". */
++    assert(pw_wine_vm_env_default_on(NULL) && pw_wine_vm_env_default_on("") && pw_wine_vm_env_default_on("1"));
++    assert(pw_wine_vm_env_default_on("00") && pw_wine_vm_env_default_on("no"));
++    assert(!pw_wine_vm_env_default_on("0"));
++    /* WINE_PS5_HIGH_RESERVE_ELSEWHERE: "1" and "0" force, anything else is the default (-1). */
++    assert(pw_wine_vm_env_force(NULL) == -1 && pw_wine_vm_env_force("") == -1);
++    assert(pw_wine_vm_env_force("1") == 1 && pw_wine_vm_env_force("0") == 0);
++    assert(pw_wine_vm_env_force("10") == -1 && pw_wine_vm_env_force("yes") == -1);
++}
++
++static void ranges(void)
++{
++    assert(pw_wine_vm_overlap(0, 10, 5, 20) == 5 && pw_wine_vm_overlap(5, 20, 0, 10) == 5);
++    assert(pw_wine_vm_overlap(0, 10, 10, 20) == 0 && pw_wine_vm_overlap(0, 30, 10, 20) == 10);
++    assert(pw_wine_vm_overlap(12, 14, 10, 20) == 2 && pw_wine_vm_overlap(20, 10, 0, 100) == 0);
++    assert(pw_wine_vm_overlaps(5, 1, 5, 6) && pw_wine_vm_overlaps(0, 6, 5, 6) && !pw_wine_vm_overlaps(0, 5, 5, 6));
++    assert(!pw_wine_vm_overlaps(6, 10, 5, 6) && !pw_wine_vm_overlaps(5, 0, 0, 100) && !pw_wine_vm_overlaps(5, 1, 6, 6));
++    /* No wrap-around at the top of the address space. */
++    assert(!pw_wine_vm_overlaps(UINT64_MAX - 10, 10, 0, 100) && pw_wine_vm_overlaps(0, UINT64_MAX, UINT64_MAX - 1, UINT64_MAX));
++}
++
++static void chromium_memory(void)
++{
++    uintptr_t lo = 0, hi = 0;
++
++    /* 1089: a 4 KiB page is cleared through the 16 KiB host page that holds it. */
++    assert(pw_wine_vm_host_page(0x12345000u, HOST_MASK) == 0x12344000u);
++    assert(pw_wine_vm_host_page(0x12344000u, HOST_MASK) == 0x12344000u);
++    assert(pw_wine_vm_host_page(0x12347fffu, HOST_MASK) == 0x12344000u);
++
++    /* 1090: the commit limit only with the switch, for an access denial the host gave for lack of memory. */
++    assert(pw_wine_vm_commit_limit(1, 1, ENOMEM, ENOMEM));
++    assert(!pw_wine_vm_commit_limit(0, 1, ENOMEM, ENOMEM)); /* default: STATUS_ACCESS_DENIED as today */
++    assert(!pw_wine_vm_commit_limit(1, 1, EACCES, ENOMEM) && !pw_wine_vm_commit_limit(1, 1, 0, ENOMEM));
++    assert(!pw_wine_vm_commit_limit(1, 0, ENOMEM, ENOMEM)); /* success or another status: unchanged */
++
++    /* 1090: the whole host pages of a run of reserved pages, which give their memory back. */
++    assert(pw_wine_vm_inner_host_pages(0x10000, 0x20000, HOST_MASK, &lo, &hi) && lo == 0x10000 && hi == 0x20000);
++    assert(pw_wine_vm_inner_host_pages(0x11000, 0x1f000, HOST_MASK, &lo, &hi) && lo == 0x14000 && hi == 0x1c000);
++    assert(!pw_wine_vm_inner_host_pages(0x11000, 0x17000, HOST_MASK, &lo, &hi)); /* inside one host page and a bit */
++    assert(!pw_wine_vm_inner_host_pages(0x11000, 0x13000, HOST_MASK, &lo, &hi));
++    assert(!pw_wine_vm_inner_host_pages(0x14000, 0x14000, HOST_MASK, &lo, &hi));
++    assert(!pw_wine_vm_inner_host_pages(UINTPTR_MAX - 0x1000, UINTPTR_MAX, HOST_MASK, &lo, &hi));
++}
++
++/* reserve_area's recursion over a model of the console: [taken_lo, taken_hi) is held by the kernel, so a
++ * reservation touching it is refused. Returns the bytes reserved and counts the pieces. */
++static uint64_t model_reserve(uint64_t addr, uint64_t end, uint64_t taken_lo, uint64_t taken_hi, unsigned *pieces)
++{
++    uint64_t size = end - addr, half;
++
++    if (!size) return 0;
++    if (!pw_wine_vm_overlaps(addr, size, taken_lo, taken_hi))
++    {
++        ++*pieces;
++        return size;
++    }
++    if (!(half = pw_wine_vm_half(size, GRAN_MASK))) return 0;
++    return model_reserve(addr, addr + half, taken_lo, taken_hi, pieces) +
++           model_reserve(addr + half, end, taken_lo, taken_hi, pieces);
++}
++
++static void four_gib(void)
++{
++    unsigned pieces = 0;
++    uint64_t got;
++
++    assert(pw_wine_vm_half(0x7ff00000, GRAN_MASK) == 0x3ff80000);
++    assert(pw_wine_vm_half(0x10000, GRAN_MASK) == 0 && pw_wine_vm_half(0x30000, GRAN_MASK) == 0x10000);
++
++    /* 1091: nothing in the way, the 2 GiB from 2 GiB to the top-down area are one reservation. */
++    got = model_reserve(PW_WINE_VM_2G, PW_WINE_VM_LAA_TOP, 0, 0, &pieces);
++    assert(got == PW_WINE_VM_LAA_TOP - PW_WINE_VM_2G && pieces == 1);
++    /* A 6 MiB mapping of the kernel's at 3 GiB: the halving reserves around it, losing at most one granule
++     * either side, as Wanted: Weapons of Fate's log measured (2042 of 2048 MiB). */
++    pieces = 0;
++    got = model_reserve(PW_WINE_VM_2G, PW_WINE_VM_LAA_TOP, 0xc0000000ull, 0xc0600000ull, &pieces);
++    assert(got <= PW_WINE_VM_LAA_TOP - PW_WINE_VM_2G - 0x600000 && got >= PW_WINE_VM_LAA_TOP - PW_WINE_VM_2G - 0x800000);
++    assert(pieces > 2 && pieces < 64);
++    /* The reserved MiB the log line gives: the part of each area between 2 and 4 GiB. */
++    assert(pw_wine_vm_overlap(0x7f000000ull, 0x7fff0000ull, PW_WINE_VM_2G, PW_WINE_VM_4G) == 0);
++    assert(pw_wine_vm_overlap(0xfff00000ull, 0xffff0000ull, PW_WINE_VM_2G, PW_WINE_VM_4G) == 0xf0000);
++    assert(pw_wine_vm_overlap(HIGH_BASE, HIGH_BASE + 512 * GIB, PW_WINE_VM_2G, PW_WINE_VM_4G) == 0);
++
++    /* 1092: below 4 GiB a WoW64 program sees only reserved space as free; 64-bit programs and space above
++     * 4 GiB keep Wine's rule. */
++    assert(pw_wine_vm_fake_reserved(1, 0x10000) && pw_wine_vm_fake_reserved(1, 0xc0000000ull));
++    assert(pw_wine_vm_fake_reserved(1, PW_WINE_VM_4G - 1) && !pw_wine_vm_fake_reserved(1, PW_WINE_VM_4G));
++    assert(!pw_wine_vm_fake_reserved(0, 0xc0000000ull));
++}
++
++static void high_reserve(void)
++{
++    const unsigned reserve = 0x2000, commit = 0x1000;
++    const uint64_t spelunky = 0x7017f800000ull, near = LIMIT + GIB;
++
++    /* 1093: a committed request far above the limit is placed elsewhere; a reserve-only one is not. */
++    assert(pw_wine_vm_high_elsewhere(-1, reserve | commit, spelunky, LIMIT));
++    assert(pw_wine_vm_high_elsewhere(-1, reserve | commit, 0x7ff7f800000ull, LIMIT));
++    assert(!pw_wine_vm_high_elsewhere(-1, reserve, spelunky, LIMIT));
++    /* Within a jump's reach of the limit (a hook's trampoline search), or below it: refused as before. */
++    assert(!pw_wine_vm_high_elsewhere(-1, reserve | commit, near, LIMIT));
++    assert(!pw_wine_vm_high_elsewhere(-1, reserve | commit, LIMIT + 4 * GIB, LIMIT));
++    assert(pw_wine_vm_high_elsewhere(-1, reserve | commit, LIMIT + 4 * GIB + 0x10000, LIMIT));
++    assert(!pw_wine_vm_high_elsewhere(-1, reserve | commit, LIMIT - 0x10000, LIMIT));
++    /* The switch forces both ways. */
++    assert(pw_wine_vm_high_elsewhere(1, reserve, spelunky, LIMIT) && pw_wine_vm_high_elsewhere(1, reserve | commit, near, LIMIT));
++    assert(!pw_wine_vm_high_elsewhere(0, reserve | commit, spelunky, LIMIT));
++}
++
++static void gpu_region(void)
++{
++    const uint64_t lo = PW_WINE_VM_GPU_BASE, hi = PW_WINE_VM_GPU_BASE + PW_WINE_VM_GPU_BYTES;
++    uint64_t out[4], base = 0, size;
++    unsigned n;
++
++    assert(lo == 0x4000000000ull && hi == 0x8000000000ull && hi <= LIMIT);
++
++    /* A fixed request is refused when it touches the region (Steam's browser asked for its V8 cage at 0x3fffff0000). */
++    assert(pw_wine_vm_overlaps(0x3fffff0000ull, 16 * GIB, lo, hi));
++    assert(!pw_wine_vm_overlaps(0x3c00000000ull, 16 * GIB, lo, hi) && !pw_wine_vm_overlaps(hi, GIB, lo, hi));
++    assert(pw_wine_vm_overlaps(hi - 0x10000, 0x10000, lo, hi));
++
++    /* Free ranges and searches go around it. */
++    n = pw_wine_vm_around(0, UINT64_MAX, lo, hi, out);
++    assert(n == 2 && out[0] == 0 && out[1] == lo && out[2] == hi && out[3] == UINT64_MAX);
++    n = pw_wine_vm_around(HIGH_BASE, HIGH_BASE + 512 * GIB, lo, hi, out);
++    assert(n == 2 && out[0] == HIGH_BASE && out[1] == lo && out[2] == hi && out[3] == HIGH_BASE + 512 * GIB);
++    n = pw_wine_vm_around(0x10000, PW_WINE_VM_4G, lo, hi, out);
++    assert(n == 1 && out[0] == 0x10000 && out[1] == PW_WINE_VM_4G);
++    n = pw_wine_vm_around(lo + GIB, hi - GIB, lo, hi, out);
++    assert(n == 0);
++    n = pw_wine_vm_around(lo + GIB, hi + GIB, lo, hi, out);
++    assert(n == 1 && out[0] == hi && out[1] == hi + GIB);
++    n = pw_wine_vm_around(lo - GIB, lo + GIB, lo, hi, out);
++    assert(n == 1 && out[0] == lo - GIB && out[1] == lo);
++    assert(pw_wine_vm_around(5, 5, lo, hi, out) == 0);
++
++    /* The high area as the console grants it (512 GiB at 64 GiB): 256 GiB lie in the region and are asked
++     * for again right above the area, so 320 GiB run free in one piece above the region. */
++    size = pw_wine_vm_gpu_extension(HIGH_BASE, HIGH_BASE + 512 * GIB, lo, hi, &base);
++    assert(size == 256 * GIB && base == HIGH_BASE + 512 * GIB && base + size <= LIMIT);
++    assert((HIGH_BASE + 512 * GIB) - hi + size >= 256 * GIB);
++    /* Halved to 256 GiB, the area ends inside the region: what is lost is asked for right above it. */
++    size = pw_wine_vm_gpu_extension(HIGH_BASE, HIGH_BASE + 256 * GIB, lo, hi, &base);
++    assert(size == 64 * GIB && base == hi);
++    /* A smaller area (PW_PS5_HIGH_RESERVE_GB, or halved to 128 GiB) does not reach the region. */
++    assert(!pw_wine_vm_gpu_extension(HIGH_BASE, HIGH_BASE + 128 * GIB, lo, hi, &base));
++    assert(!pw_wine_vm_gpu_extension(HIGH_BASE, HIGH_BASE + 16 * GIB, lo, hi, &base));
++
++    /* The halving of the extension: down to 16 GiB, a smaller first size asked once. */
++    assert(pw_wine_vm_next_try(256 * GIB, HIGH_MIN) == 128 * GIB && pw_wine_vm_next_try(32 * GIB, HIGH_MIN) == HIGH_MIN);
++    assert(pw_wine_vm_next_try(24 * GIB, HIGH_MIN) == HIGH_MIN && pw_wine_vm_next_try(HIGH_MIN, HIGH_MIN) == 0);
++    assert(pw_wine_vm_next_try(GIB, HIGH_MIN) == 0);
++    {
++        unsigned tries = 0;
++        for (size = 256 * GIB; size; size = pw_wine_vm_next_try(size, HIGH_MIN)) tries++;
++        assert(tries == 5); /* 256, 128, 64, 32, 16 */
++    }
++
++    /* The view heap goes at the top of the last area, below the region when the top lies in it. */
++    assert(pw_wine_vm_top_fit(HIGH_BASE, HIGH_BASE + 512 * GIB, 0x10000000, lo, hi) == HIGH_BASE + 512 * GIB - 0x10000000);
++    assert(pw_wine_vm_top_fit(HIGH_BASE, HIGH_BASE + 256 * GIB, 0x10000000, lo, hi) == lo - 0x10000000);
++    assert(pw_wine_vm_top_fit(HIGH_BASE, hi + 0x8000000, 0x10000000, lo, hi) == lo - 0x10000000);
++    assert(pw_wine_vm_top_fit(lo, hi, 0x10000000, lo, hi) == 0);
++    assert(pw_wine_vm_top_fit(HIGH_BASE, HIGH_BASE + 0x1000, 0x10000000, lo, hi) == 0);
++    assert(pw_wine_vm_top_fit(0x200000000ull, 0x204000000ull, 0x1000000, lo, hi) == 0x203000000ull);
++}
++
++int main(void)
++{
++    switches();
++    ranges();
++    chromium_memory();
++    four_gib();
++    high_reserve();
++    gpu_region();
++    puts("pw_wine_vm: PASS switches, PW_CHROMIUM_MEMORY host pages and commit limit, 4 GiB reservation and "
++         "WoW64 free space, high reservations elsewhere, the GPU driver's region");
++    return 0;
++}
+diff --git a/tests/test_wine_chromium_memory.py b/tests/test_wine_chromium_memory.py
+new file mode 100755
+index 0000000..ffcb5a6
+--- /dev/null
++++ b/tests/test_wine_chromium_memory.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: LGPL-2.1-or-later
++"""Memory as V8 and Chromium need it, with PW_CHROMIUM_MEMORY=1 (wine/patches/1089,
++1090): pages decommitted beside protected ones in the same host page come back
++zeroed (WINE_HOST_PAGE_SIZE=16384, the console's host pages; 64-bit and WoW64), and
++a commit past the host's data limit fails with the commit limit and leaves the pages
++reserved. Without the switch the commit's refusal stays ERROR_ACCESS_DENIED, as
++before the patches.
++
++Needs the host Wine from tools/build_host_wine.sh (PROSPERO_HOST_WINE, default
++.deps/wine-host/install/usr/bin/wine) and the mingw compilers; without them the
++check is skipped with a message."""
++from __future__ import annotations
++
++import os
++import resource
++import shutil
++import subprocess
++import sys
++import tempfile
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++SOURCE = ROOT / "tests" / "wine_chromium_memory.c"
++COMPILERS = ("x86_64-w64-mingw32-gcc", "i686-w64-mingw32-gcc")
++DATA_LIMIT = 1 << 30
++
++
++def main() -> int:
++    wine = os.environ.get("PROSPERO_HOST_WINE", str(ROOT / ".deps/wine-host/install/usr/bin/wine"))
++    compilers = [shutil.which(name) for name in COMPILERS]
++    if not os.access(wine, os.X_OK) or not all(compilers):
++        print("wine chromium memory skipped: needs the host Wine and the mingw compilers")
++        return 0
++    server = str(Path(wine).with_name("wineserver"))
++
++    def limit_data():
++        resource.setrlimit(resource.RLIMIT_DATA, (DATA_LIMIT, DATA_LIMIT))
++
++    with tempfile.TemporaryDirectory() as directory:
++        base = dict(os.environ, WINEPREFIX=str(Path(directory) / "pfx"), WINEDEBUG="-all",
++                    WINEDLLOVERRIDES="mscoree,mshtml=;winemenubuilder.exe=d")
++        base.pop("PW_CHROMIUM_MEMORY", None)
++        # The prefix is made without the limit: wineboot's own memory is not the test.
++        subprocess.run([wine, "wineboot", "-i"], capture_output=True, env=base, check=False)
++        subprocess.run([server, "-w"], env=base, check=False)
++        exes = []
++        for compiler in compilers:
++            exe = Path(directory) / f"chromium-memory-{Path(compiler).name.split('-')[0]}.exe"
++            subprocess.run([compiler, "-O1", "-o", str(exe), str(SOURCE)], check=True)
++            exes.append(exe)
++        on = dict(base, PW_CHROMIUM_MEMORY="1")
++        runs = [(exe, "decommit", dict(on, WINE_HOST_PAGE_SIZE="16384"), None) for exe in exes]
++        runs += [(exes[0], "commit-limit", on, limit_data), (exes[0], "commit-default", base, limit_data)]
++        for exe, mode, env, preexec in runs:
++            done = subprocess.run([wine, str(exe), mode], capture_output=True, text=True, env=env, preexec_fn=preexec)
++            subprocess.run([server, "-k"], env=env, check=False)
++            assert done.returncode == 0 and f"chromium-memory {mode} verdict=pass" in done.stdout, \
++                f"{exe.name} {mode}: {done.stdout}{done.stderr}"
++    print("wine chromium memory passed: decommits beside protected pages clear them, a commit past the data limit"
++          " reports the commit limit and leaves the pages reserved, and without PW_CHROMIUM_MEMORY the refusal is"
++          " the access denial it was")
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/tests/wine_chromium_memory.c b/tests/wine_chromium_memory.c
+new file mode 100644
+index 0000000..d19c343
+--- /dev/null
++++ b/tests/wine_chromium_memory.c
+@@ -0,0 +1,148 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Memory as V8 and Chromium need it, with PW_CHROMIUM_MEMORY=1 (Wine patches 1089, 1090;
++ * tests/test_wine_chromium_memory.py runs it under the host Wine).
++ *
++ *   decommit      pages decommitted beside a protected page in the same host page
++ *                 (WINE_HOST_PAGE_SIZE=16384, the console's) come back zeroed and the
++ *                 neighbour keeps its protection, also when they are protected too
++ *                 (Playden's tests/wine_subpage_protect.c, 1abcbab; OMORI's NW.js).
++ *   commit-limit  a commit the host can't give memory to (run under a data limit
++ *                 below 4 GiB) fails with ERROR_COMMITMENT_LIMIT or
++ *                 ERROR_NOT_ENOUGH_MEMORY, the two errors V8 accepts, and the pages
++ *                 stay reserved; a smaller commit works afterwards and a failed commit
++ *                 over it leaves it committed with its protection and data (Playden's
++ *                 tests/wine_commit_limit.c, 8e67a99c; Counter-Strike 2's UI).
++ *   commit-default  the same commit without the switch: ERROR_ACCESS_DENIED, as
++ *                 before the patches (the default is unchanged).
++ */
++#include <windows.h>
++#include <stdio.h>
++#include <string.h>
++
++#define PAGE 0x1000
++#define RESERVE_BYTES ((SIZE_T)4 << 30)
++#define SMALL_BYTES ((SIZE_T)64 << 10)
++
++/* Decommits pages that are `own`, beside a page that is `neighbour` in the same host
++ * page, and commits them again: they come back zeroed and the neighbour keeps its
++ * protection. Chromium's allocator decommits this way, and stops if it fails. */
++static int decommit_beside(const char *what, DWORD neighbour, DWORD own, int count)
++{
++    unsigned char *memory = VirtualAlloc(NULL, 16 * PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
++    MEMORY_BASIC_INFORMATION info;
++    DWORD old;
++    int i, ok = memory != NULL;
++
++    for (i = 1; ok && i <= count; i++) memory[i * PAGE] = 0x55;
++    ok = ok && VirtualProtect(memory, PAGE, neighbour, &old);
++    ok = ok && (own == PAGE_READWRITE || VirtualProtect(memory + PAGE, count * PAGE, own, &old));
++    ok = ok && VirtualFree(memory + PAGE, count * PAGE, MEM_DECOMMIT);
++    printf("chromium-memory decommit %s: %s (error %lu)\n", what, ok ? "done" : "failed", ok ? 0ul : GetLastError());
++    ok = ok && VirtualAlloc(memory + PAGE, count * PAGE, MEM_COMMIT, PAGE_READWRITE);
++    for (i = 1; ok && i <= count; i++) ok = memory[i * PAGE] == 0;
++    ok = ok && VirtualQuery(memory, &info, sizeof(info)) && info.Protect == neighbour;
++    printf("chromium-memory decommit %s: %s\n", what, ok ? "zeroed, neighbour kept" : "wrong after commit");
++    if (memory) VirtualFree(memory, 0, MEM_RELEASE);
++    return ok;
++}
++
++static int decommit(void)
++{
++    int ok = 1;
++
++    ok = decommit_beside("writable beside read-only", PAGE_READONLY, PAGE_READWRITE, 1) && ok;
++    ok = decommit_beside("three writable beside inaccessible", PAGE_NOACCESS, PAGE_READWRITE, 3) && ok;
++    ok = decommit_beside("read-only beside read-only", PAGE_READONLY, PAGE_READONLY, 1) && ok;
++    ok = decommit_beside("read-only beside inaccessible", PAGE_NOACCESS, PAGE_READONLY, 1) && ok;
++    ok = decommit_beside("inaccessible beside inaccessible", PAGE_NOACCESS, PAGE_NOACCESS, 1) && ok;
++    ok = decommit_beside("inaccessible beside writable", PAGE_READWRITE, PAGE_NOACCESS, 1) && ok;
++    return ok;
++}
++
++static int commit_limit(int expect_default)
++{
++    MEMORY_BASIC_INFORMATION info;
++    volatile unsigned char *small;
++    unsigned char *base;
++    DWORD error, old;
++
++    base = VirtualAlloc(NULL, RESERVE_BYTES, MEM_RESERVE, PAGE_NOACCESS);
++    if (!base) {
++        printf("chromium-memory reserve failed error=%lu\n", GetLastError());
++        return 0;
++    }
++    SetLastError(0xdeadbeef);
++    if (VirtualAlloc(base, RESERVE_BYTES, MEM_COMMIT, PAGE_READWRITE)) {
++        printf("chromium-memory large commit succeeded: no data limit?\n");
++        return 0;
++    }
++    error = GetLastError();
++    printf("chromium-memory large commit error=%lu\n", error);
++    if (expect_default) {
++        /* Without PW_CHROMIUM_MEMORY the refusal is the access denial it always was. */
++        VirtualFree(base, 0, MEM_RELEASE);
++        return error == ERROR_ACCESS_DENIED;
++    }
++    if (error != ERROR_COMMITMENT_LIMIT && error != ERROR_NOT_ENOUGH_MEMORY) {
++        printf("chromium-memory V8 aborts on error %lu\n", error);
++        return 0;
++    }
++    if (!VirtualQuery(base, &info, sizeof(info)) || info.State != MEM_RESERVE || info.RegionSize != RESERVE_BYTES) {
++        printf("chromium-memory after the failure state=%#lx size=%#llx\n", info.State,
++               (unsigned long long)info.RegionSize);
++        return 0;
++    }
++    small = VirtualAlloc(base + SMALL_BYTES, SMALL_BYTES, MEM_COMMIT, PAGE_READWRITE);
++    if (!small) {
++        printf("chromium-memory small commit error=%lu\n", GetLastError());
++        return 0;
++    }
++    small[0] = 0x5a;
++    small[SMALL_BYTES - 1] = 0xa5;
++    if (small[0] != 0x5a || small[SMALL_BYTES - 1] != 0xa5 || !VirtualQuery(base, &info, sizeof(info)) ||
++        info.State != MEM_RESERVE || info.RegionSize != SMALL_BYTES) {
++        printf("chromium-memory small commit misplaced\n");
++        return 0;
++    }
++    if (!VirtualProtect((void *)small, SMALL_BYTES, PAGE_READONLY, &old)) {
++        printf("chromium-memory protect error=%lu\n", GetLastError());
++        return 0;
++    }
++    SetLastError(0xdeadbeef);
++    if (VirtualAlloc(base, RESERVE_BYTES, MEM_COMMIT, PAGE_READWRITE)) {
++        printf("chromium-memory mixed commit succeeded\n");
++        return 0;
++    }
++    error = GetLastError();
++    printf("chromium-memory mixed commit error=%lu\n", error);
++    if (error != ERROR_COMMITMENT_LIMIT && error != ERROR_NOT_ENOUGH_MEMORY) return 0;
++    if (!VirtualQuery(base, &info, sizeof(info)) || info.State != MEM_RESERVE || info.RegionSize != SMALL_BYTES ||
++        !VirtualQuery((void *)small, &info, sizeof(info)) || info.State != MEM_COMMIT ||
++        info.Protect != PAGE_READONLY || info.RegionSize != SMALL_BYTES || small[0] != 0x5a ||
++        !VirtualQuery(base + 2 * SMALL_BYTES, &info, sizeof(info)) || info.State != MEM_RESERVE ||
++        info.RegionSize != RESERVE_BYTES - 2 * SMALL_BYTES) {
++        printf("chromium-memory after the mixed failure state=%#lx protect=%#lx size=%#llx\n",
++               info.State, info.Protect, (unsigned long long)info.RegionSize);
++        return 0;
++    }
++    VirtualFree(base, 0, MEM_RELEASE);
++    return 1;
++}
++
++int main(int argc, char **argv)
++{
++    const char *mode = argc > 1 ? argv[1] : "";
++    int ok;
++
++    if (!strcmp(mode, "decommit")) ok = decommit();
++    else if (!strcmp(mode, "commit-limit")) ok = commit_limit(0);
++    else if (!strcmp(mode, "commit-default")) ok = commit_limit(1);
++    else {
++        printf("usage: wine_chromium_memory decommit|commit-limit|commit-default\n");
++        return 2;
++    }
++    printf("chromium-memory %s verdict=%s\n", mode, ok ? "pass" : "fail");
++    fflush(stdout);
++    return ok ? 0 : 1;
++}
+diff --git a/tools/build_host_wine.sh b/tools/build_host_wine.sh
+index b669907..fad1ea4 100755
+--- a/tools/build_host_wine.sh
++++ b/tools/build_host_wine.sh
+@@ -70,4 +70,7 @@ cp "$root/wine/ps5/input/pw_dualsense.h" "$tree/dlls/xinput1_3/pw_dualsense.h" |
+ cp "$root/wine/ps5/menu/pw_title_menu.h" "$tree/dlls/ntdll/pw_title_menu.h" ||
+     fail "cannot stage the title-menu ABI"
++# PS5 PC Game Launcher (memory, Wine patches 1089-1094): virtual.c includes it on every host.
++cp "$root/wine/ps5/memory/pw_wine_vm.h" "$tree/dlls/ntdll/unix/pw_wine_vm.h" ||
++    fail "cannot stage the virtual-memory rules"
+ 
+ # winegstreamer's PE side is the console's media decoders and parsers (patch
+@@ -78,5 +81,6 @@ configure_args="--prefix=/usr --enable-archs=i386,x86_64 --disable-tests --enabl
+  --without-gstreamer --without-ffmpeg"
+ stamp=$({ printf '%s\n' "$commit" "$configure_args"
+-          for patch in $ordered; do cat "$patches/$patch"; done; } | sha256sum | cut -c1-64)
++          for patch in $ordered; do cat "$patches/$patch"; done
++          cat "$root/wine/ps5/memory/pw_wine_vm.h"; } | sha256sum | cut -c1-64)
+ build=$work/build
+ if [ ! -f "$build/Makefile" ] || [ "$(cat "$build/.prospero-stamp" 2>/dev/null)" != "$stamp" ]; then
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 8e541ff..36602f7 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -321,4 +321,7 @@ cp "$root/wine/ps5/net/pw_ip_cmsg.h" "$tree/dlls/ntdll/unix/pw_ip_cmsg.h" ||
+ cp "$root/wine/ps5/net/pw_sock_buffer.h" "$tree/server/pw_sock_buffer.h" ||
+     fail "cannot stage the socket buffers' rule"
++# PS5 PC Game Launcher (memory, Wine patches 1089-1094): virtual memory's decisions, which virtual.c includes.
++cp "$root/wine/ps5/memory/pw_wine_vm.h" "$tree/dlls/ntdll/unix/pw_wine_vm.h" ||
++    fail "cannot stage the virtual-memory rules"
+ 
+ cflags=${CFLAGS:--g -O2}
+@@ -332,5 +335,6 @@ stamp=$(
+           "$root"/wine/ps5/vulkan/*.[ch] "$root/wine/ps5/time/pw_qpc_clock.h" "$root/wine/ps5/input/pw_key_shared.h" \
+           "$root/wine/ps5/input/pw_dualsense.h" "$root/wine/ps5/menu/pw_title_menu.h" \
+-          "$root/wine/ps5/files/pw_base_dirs.h" "$root"/wine/ps5/net/*.h; } | sha256sum | cut -c1-64)
++          "$root/wine/ps5/files/pw_base_dirs.h" "$root"/wine/ps5/net/*.h \
++          "$root/wine/ps5/memory/pw_wine_vm.h"; } | sha256sum | cut -c1-64)
+ build=$work/build
+ if [ ! -f "$build/Makefile" ] || [ "$(cat "$build/.prospero-stamp" 2>/dev/null)" != "$stamp" ]; then
+diff --git a/wine/patches/1089-ntdll-clear-decommitted-pages-beside-protected-ones-for-chromium.patch b/wine/patches/1089-ntdll-clear-decommitted-pages-beside-protected-ones-for-chromium.patch
+new file mode 100644
+index 0000000..a0b53a7
+--- /dev/null
++++ b/wine/patches/1089-ntdll-clear-decommitted-pages-beside-protected-ones-for-chromium.patch
+@@ -0,0 +1,98 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Tue, 3 Nov 2026 13:30:00 +0100
++Subject: [PATCH] ntdll: Clear decommitted pages beside protected ones
++ (PW_CHROMIUM_MEMORY).
++
++Decommitting a page in a host page that keeps other committed pages clears
++it, with the page made writable for the moment. Since host pages lose access
++for the sake of a protected page in them (patch 1064, sub-page protection),
++asking for one page no longer opens the host page. The clear then faulted
++inside the system call when a neighbour, or the page itself, was protected,
++because no step over a neighbour's protection applies there, and
++VirtualFree failed with an access violation. An old Chromium (OMORI's
++NW.js) decommits so in its allocator and stops the program when that fails.
++
++With PW_CHROMIUM_MEMORY=1 in the environment, the clear opens the host page
++itself; decommit_pages already gives it the protection its remaining pages
++need afterwards. Without it nothing changes: the switch is read once and
++one line says when it is on. The switch also turns on patch 1090; PS5 PC
++Game Launcher sets it for NW.js games by a profile rule.
++
++The decision is in wine/ps5/memory/pw_wine_vm.h (copied into
++dlls/ntdll/unix by tools/build_wine_ps5.sh and tools/build_host_wine.sh),
++which the fork's tests/test_pw_wine_vm.c runs on the host;
++tests/wine_chromium_memory.c decommits beside protected pages under the
++host Wine with 16 KiB host pages.
++
++Ported to PS5 PC Game Launcher as Wine patch 1089 from Playden
++(leolobato/prospero-win 1abcbab, Leonardo Lobato, wine/patches/0975-ntdll-clear-decommitted-pages-beside-protected-ones.patch;
++LGPL-2.1-or-later), behind PW_CHROMIUM_MEMORY=1.
++---
++ dlls/ntdll/unix/virtual.c | 33 +++++++++++++++++++++++++++++++--
++ 1 file changed, 31 insertions(+), 2 deletions(-)
++
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++index cfe9d1e..f7a64b6 100644
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -90,6 +90,9 @@
++ #include "wine/rbtree.h"
++ #include "unix_private.h"
++ #include "wine/debug.h"
+++/* PS5 PC Game Launcher (memory, Wine patches 1089-1094): the decisions, header only,
+++ * which the fork's tests/test_pw_wine_vm.c runs on the host (wine/ps5/memory). */
+++#include "pw_wine_vm.h"
++ 
++ WINE_DEFAULT_DEBUG_CHANNEL(virtual);
++ WINE_DECLARE_DEBUG_CHANNEL(module);
++@@ -3003,6 +3006,22 @@ static SIZE_T get_committed_size( struct file_view *view, void *base, size_t max
++ }
++ 
++ 
+++/* PW_CHROMIUM_MEMORY=1 (off unless asked): memory as V8 and Chromium need it (Wine patches
+++ * 1089 and 1090). Read once, under virtual_mutex; one line says it is on. */
+++static BOOL chromium_memory(void)
+++{
+++    static int on = -1;
+++
+++    if (on < 0)
+++    {
+++        on = pw_wine_vm_env_on( getenv( "PW_CHROMIUM_MEMORY" ) );
+++        if (on) fprintf( stderr, "wine-ps5: PW_CHROMIUM_MEMORY=1: a page decommitted beside a protected one is "
+++                         "cleared through its host page, a commit without memory reports the commit limit\n" );
+++    }
+++    return on;
+++}
+++
+++
++ /***********************************************************************
++  *           decommit_pages
++  *
++@@ -3011,12 +3030,22 @@ static SIZE_T get_committed_size( struct file_view *view, void *base, size_t max
++  */
++ static NTSTATUS clear_committed_pages( char *start, char *end )
++ {
++-    char *page;
+++    char *page, *host_page;
++ 
++     for (page = start; page < end; page += page_size)
++     {
++         if (!(get_page_vprot( page ) & VPROT_COMMITTED)) continue;
++-        if (mprotect_range( page, page_size, VPROT_READ | VPROT_WRITE, VPROT_GUARD | VPROT_WRITEWATCH ))
+++        if (chromium_memory())
+++        {
+++            /* A protected page beside this one keeps the host page closed whatever this page
+++             * asks for (get_host_page_unix_prot), so open the host page itself. The caller
+++             * gives it the protection its remaining pages need. */
+++            host_page = (char *)pw_wine_vm_host_page( (UINT_PTR)page, host_page_mask );
+++            if (mprotect_exec( host_page, host_page_size,
+++                               get_unix_prot( get_host_page_vprot( host_page ) ) | PROT_READ | PROT_WRITE ))
+++                return STATUS_ACCESS_DENIED;
+++        }
+++        else if (mprotect_range( page, page_size, VPROT_READ | VPROT_WRITE, VPROT_GUARD | VPROT_WRITEWATCH ))
++             return STATUS_ACCESS_DENIED;
++         memset( page, 0, page_size );
++     }
++-- 
++2.43.0
+diff --git a/wine/patches/1090-ntdll-report-the-commit-limit-when-the-host-cannot-commit.patch b/wine/patches/1090-ntdll-report-the-commit-limit-when-the-host-cannot-commit.patch
+new file mode 100644
+index 0000000..5f77ddd
+--- /dev/null
++++ b/wine/patches/1090-ntdll-report-the-commit-limit-when-the-host-cannot-commit.patch
+@@ -0,0 +1,123 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Thu, 12 Nov 2026 11:00:00 +0100
++Subject: [PATCH] ntdll: Report the commit limit when the host cannot commit
++ (PW_CHROMIUM_MEMORY).
++
++Committing reserved pages changes their host protection. When the host
++refuses for lack of memory (mprotect() fails with ENOMEM: RLIMIT_DATA on
++Linux, a full direct-memory pool on a PS5), NtAllocateVirtualMemory
++returned STATUS_ACCESS_DENIED and left the pages marked committed.
++Windows returns STATUS_COMMITMENT_LIMIT and leaves the pages as they
++were: reserved pages stay reserved, and committed ones in the range keep
++their protection.
++
++V8 checks the error of a failed commit: anything but
++ERROR_NOT_ENOUGH_MEMORY or ERROR_COMMITMENT_LIMIT is a fatal "Check
++failed: 1455L == error." (Counter-Strike 2's UI, CEF launchers).
++
++With PW_CHROMIUM_MEMORY=1 (read once, as patch 1089), a commit records the
++pages' protections in runs first; when the host refuses it with ENOMEM
++they are put back, host pages that only hold pages left reserved are
++mapped again, as decommit does, so the host takes back what it gave them,
++and the commit limit is reported. Without the switch the commit is
++set_protection's, exactly as before. The decisions (when a refusal is the
++commit limit, which whole host pages a run of reserved pages gives back)
++are in wine/ps5/memory/pw_wine_vm.h, run by the fork's
++tests/test_pw_wine_vm.c; tests/wine_chromium_memory.c commits 4 GiB under
++a 1 GiB data limit with the host Wine.
++
++Ported to PS5 PC Game Launcher as Wine patch 1090 from Playden
++(leolobato/prospero-win 8e67a99c, Leonardo Lobato, wine/patches/1020-ntdll-report-the-commit-limit-when-the-host-cannot-commit.patch;
++LGPL-2.1-or-later), behind PW_CHROMIUM_MEMORY=1.
++---
++ dlls/ntdll/unix/virtual.c | 67 ++++++++++++++++++++++++++++++++++++++-
++ 1 file changed, 66 insertions(+), 1 deletion(-)
++
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++index f7a64b6..9af2817 100644
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -3022,6 +3022,71 @@ static BOOL chromium_memory(void)
++ }
++ 
++ 
+++/***********************************************************************
+++ *           commit_pages
+++ *
+++ * Commit a range of pages. With PW_CHROMIUM_MEMORY=1, when the host cannot give them
+++ * memory (ENOMEM), Windows' answer is given: the commit limit, with the pages left as
+++ * they were, so a reserved range stays reserved and the caller can free memory and
+++ * retry. Without it, the commit is set_protection's, as before.
+++ */
+++static NTSTATUS commit_pages( struct file_view *view, void *base, SIZE_T size, ULONG protect )
+++{
+++    struct { char *base; SIZE_T size; BYTE vprot; } stack_runs[16], *runs = stack_runs, *grown;
+++    SIZE_T done, count = 0, capacity = ARRAY_SIZE(stack_runs), i;
+++    UINT_PTR start, end;
+++    NTSTATUS status;
+++    int error;
+++
+++    if (!chromium_memory()) return set_protection( view, base, size, protect );
+++
+++    /* the pages' protections as they are, in runs, to put back if the host refuses */
+++    for (done = 0; done < size; done += runs[count++].size)
+++    {
+++        if (count == capacity)
+++        {
+++            if (!(grown = malloc( 2 * capacity * sizeof(*runs) )))
+++            {
+++                if (runs != stack_runs) free( runs );
+++                return STATUS_NO_MEMORY;
+++            }
+++            memcpy( grown, runs, count * sizeof(*runs) );
+++            if (runs != stack_runs) free( runs );
+++            runs = grown;
+++            capacity *= 2;
+++        }
+++        runs[count].base = (char *)base + done;
+++        runs[count].size = get_vprot_range_size( runs[count].base, size - done, ~0, &runs[count].vprot );
+++    }
+++
+++    errno = 0;
+++    status = set_protection( view, base, size, protect );
+++    error = errno;
+++    if (pw_wine_vm_commit_limit( TRUE, status == STATUS_ACCESS_DENIED, error, ENOMEM ))
+++    {
+++        WARN( "no memory to commit %p-%p\n", base, (char *)base + size - 1 );
+++        for (i = 0; i < count; i++) set_page_vprot( runs[i].base, runs[i].size, runs[i].vprot );
+++        /* host pages that only hold pages left reserved give back what the host took for them */
+++        for (i = 0; is_view_valloc( view ) && i < count; i++)
+++        {
+++            char *run = runs[i].base;
+++
+++            if (runs[i].vprot & VPROT_COMMITTED) continue;
+++            while (i + 1 < count && !(runs[i + 1].vprot & VPROT_COMMITTED)) i++;
+++            if (!pw_wine_vm_inner_host_pages( (UINT_PTR)run, (UINT_PTR)(runs[i].base + runs[i].size),
+++                                              host_page_mask, &start, &end )) continue;
+++            anon_mmap_fixed( (void *)start, end - start, PROT_NONE, 0 );
+++            kernel_writewatch_register_range( view, (void *)start, end - start );
+++        }
+++        if (mprotect_range( base, size, 0, 0 ))
+++            ERR( "cannot restore the protection of %p-%p\n", base, (char *)base + size - 1 );
+++        status = STATUS_COMMITMENT_LIMIT;
+++    }
+++    if (runs != stack_runs) free( runs );
+++    return status;
+++}
+++
+++
++ /***********************************************************************
++  *           decommit_pages
++  *
++@@ -6183,7 +6248,7 @@ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG typ
++         if (!(view = find_view( base, size ))) status = STATUS_NOT_MAPPED_VIEW;
++         else if (view->protect & SEC_FILE) status = STATUS_ALREADY_COMMITTED;
++         else if (view->protect & VPROT_FREE_PLACEHOLDER) status = STATUS_CONFLICTING_ADDRESSES;
++-        else if (!(status = set_protection( view, base, size, protect )) && (view->protect & SEC_RESERVE))
+++        else if (!(status = commit_pages( view, base, size, protect )) && (view->protect & SEC_RESERVE))
++         {
++             SERVER_START_REQ( add_mapping_committed_range )
++             {
++-- 
++2.43.0
+diff --git a/wine/patches/1091-ntdll-ps5-reserve-the-4-gib-of-a-32-bit-program.patch b/wine/patches/1091-ntdll-ps5-reserve-the-4-gib-of-a-32-bit-program.patch
+new file mode 100644
+index 0000000..32dd519
+--- /dev/null
++++ b/wine/patches/1091-ntdll-ps5-reserve-the-4-gib-of-a-32-bit-program.patch
+@@ -0,0 +1,102 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Sun, 8 Nov 2026 19:00:00 +0100
++Subject: [PATCH] ntdll: PS5: Reserve the 4 GiB of a 32-bit program from 2 GiB up.
++
++A large-address-aware 32-bit program (the image's flag, or
++PW_LARGE_ADDRESS_AWARE=1 of patch 1012) gets a 4 GiB limit under WoW64.
++On PS5, mmap_init reserves only the low 2 GiB, and the console places
++plain mappings anywhere, so the limit alone adds no room the guest can
++count on: the range above 2 GiB fills with the kernel's own mappings and
++allocations there fail or land wherever the kernel left a hole (32-bit
++games that fall over on large levels).
++
++The range from 2 GiB to the top-down area at 0xfff00000 is now reserved
++too when the limit is 4 GiB, around anything already there: the
++reservation refuses to overwrite and halves as reserve_area does, without
++the occupant line patch 1048 writes for each refused half. One startup
++line says how many MiB above 2 GiB the reservations hold, in how many
++pieces, and whether the image had the flag: what patch 1012 actually
++gives a program on the console.
++
++The halving and the measure are in wine/ps5/memory/pw_wine_vm.h, run by
++the fork's tests/test_pw_wine_vm.c.
++
++Ported to PS5 PC Game Launcher as Wine patch 1091 from Playden
++(leolobato/prospero-win 88caebe, Leonardo Lobato, wine/patches/1000-ntdll-let-wine-large-address-aware-give-a-32-bit-program-4-gb.patch;
++LGPL-2.1-or-later). Its WINE_LARGE_ADDRESS_AWARE switch is left out: patch
++1012's PW_LARGE_ADDRESS_AWARE=1 does that here.
++---
++ dlls/ntdll/unix/virtual.c | 50 +++++++++++++++++++++++++++++++++++++++
++ 1 file changed, 50 insertions(+)
++
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++index 9af2817..8405fc2 100644
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -6110,6 +6110,41 @@ static BOOL ps5_large_address_aware(void)
++                     : "2 GiB of address space (PW_LARGE_ADDRESS_AWARE=1 gives 4 GiB)" );
++     return on;
++ }
+++
+++/* reserve_area's halving for the 4 GiB of a 32-bit program, without its log: a
+++ * reservation refused where the kernel holds a mapping names the occupant
+++ * (anon_mmap_tryfixed), which would be a line per refused half over 2 GiB.
+++ * Returns the pieces reserved. */
+++static unsigned int ps5_reserve_quiet( char *addr, char *end )
+++{
+++    size_t size = end - addr, half;
+++    void *at = addr;
+++
+++    if (!size) return 0;
+++    if (!sceKernelReserveVirtualRange( &at, size, PS5_MAP_FIXED | PS5_MAP_NO_OVERWRITE, host_page_size ))
+++    {
+++        if (at == addr)
+++        {
+++            mmap_add_reserved_area( addr, size );
+++            return 1;
+++        }
+++        munmap( at, size );  /* not where it was asked for */
+++    }
+++    if (!(half = pw_wine_vm_half( size, granularity_mask ))) return 0;
+++    return ps5_reserve_quiet( addr, addr + half ) + ps5_reserve_quiet( addr + half, end );
+++}
+++
+++/* How much of base-end the reserved areas hold, in MiB. */
+++static size_t ps5_reserved_mib( char *base, char *end )
+++{
+++    struct reserved_area *area;
+++    UINT64 total = 0;
+++
+++    LIST_FOR_EACH_ENTRY( area, &reserved_areas, struct reserved_area, entry )
+++        total += pw_wine_vm_overlap( (UINT_PTR)area->base, (UINT_PTR)area->base + area->size,
+++                                     (UINT_PTR)base, (UINT_PTR)end );
+++    return total >> 20;
+++}
++ #else
++ static BOOL ps5_large_address_aware(void) { return FALSE; }
++ #endif
++@@ -6130,6 +6165,21 @@ void virtual_set_large_address_space(void)
++         else if ((main_image_info.ImageCharacteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE) || ps5_large_address_aware())
++         {
++             user_space_wow_limit = limit_4g - 1;
+++#ifdef __PROSPERO__
+++            /* mmap_init reserves only the low 2 GiB on the console, where plain mappings go
+++             * anywhere: unreserved, the space above 2 GiB fills with the kernel's own mappings
+++             * and the 4 GiB limit gives the program little. Reserve it too, around anything
+++             * already there (the reservation refuses to overwrite), and say what it got. */
+++            {
+++                unsigned int pieces = ps5_reserve_quiet( (char *)PW_WINE_VM_2G, (char *)PW_WINE_VM_LAA_TOP );
+++
+++                fprintf( stderr, "wine-ps5: a 32-bit program's 4 GiB of address space: %zu of %u MiB above 2 GiB "
+++                         "reserved in %u pieces (image flag %d)\n",
+++                         ps5_reserved_mib( (char *)PW_WINE_VM_2G, (char *)PW_WINE_VM_LAA_TOP ),
+++                         (unsigned int)((PW_WINE_VM_LAA_TOP - PW_WINE_VM_2G) >> 20), pieces,
+++                         !!(main_image_info.ImageCharacteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE) );
+++            }
+++#endif
++             /* reserve space for top-down allocations; some apps break if the entire high 2G is available */
++             reserve_area( (void *)0xfff00000, (void *)0xffff0000 );
++         }
++-- 
++2.43.0
+diff --git a/wine/patches/1092-ntdll-ps5-report-only-reserved-space-as-free-to-a-32-bit-program.patch b/wine/patches/1092-ntdll-ps5-report-only-reserved-space-as-free-to-a-32-bit-program.patch
+new file mode 100644
+index 0000000..085830a
+--- /dev/null
++++ b/wine/patches/1092-ntdll-ps5-report-only-reserved-space-as-free-to-a-32-bit-program.patch
+@@ -0,0 +1,52 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Mon, 9 Nov 2026 10:40:00 +0100
++Subject: [PATCH] ntdll: PS5: Report only reserved space as free to a 32-bit program.
++
++A 32-bit program learns how much address space is free from
++VirtualQuery. On i386, ntdll reports the space outside its reserved
++areas as allocated, since the system keeps mappings there. Under WoW64
++the 64-bit ntdll skipped that, so the range above 2 GiB looked free up
++to 4 GiB even where the PS5 kernel already had mappings of its own and
++the reservation could not take it (2042 of 2048 MiB).
++
++Wanted: Weapons of Fate reserves the largest free block it finds for
++its heap: it asked for 0x80000000 bytes, the allocation failed ("out of
++memory for allocation"), and the game read through a null pointer.
++
++On PS5 a WoW64 process now gets the i386 rule below 4 GiB: space
++outside the reserved areas is reported as reserved, so the largest free
++block is one the program can have (with patch 1091 that is most of the
++2-4 GiB range). 64-bit programs, and space above 4 GiB, keep Wine's rule.
++The condition is pw_wine_vm_fake_reserved (wine/ps5/memory/pw_wine_vm.h,
++tests/test_pw_wine_vm.c).
++
++Ported to PS5 PC Game Launcher as Wine patch 1092 from Playden
++(leolobato/prospero-win 5bd69cc, Leonardo Lobato, wine/patches/1007-ntdll-ps5-report-only-reserved-space-as-free-to-a-32-bit-program.patch;
++LGPL-2.1-or-later).
++---
++ dlls/ntdll/unix/virtual.c | 9 ++++++++-
++ 1 file changed, 8 insertions(+), 1 deletion(-)
++
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++index 8405fc2..44337a8 100644
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -6743,7 +6743,14 @@ static struct file_view *get_memory_region_size( char *base, char **region_start
++             return view;
++         }
++     }
++-#ifdef __i386__
+++#if defined(__i386__) || defined(__PROSPERO__)
+++#ifdef __PROSPERO__
+++    /* So too for a 32-bit program on the console below 4 GiB: the kernel keeps
+++     * mappings of its own there, outside the reservations, and a program that
+++     * reserves the largest free block it finds (Wanted: Weapons of Fate's heap)
+++     * must only find room it can have. */
+++    if (pw_wine_vm_fake_reserved( is_wow64(), (UINT_PTR)base ))
+++#endif
++     {
++         struct reserved_area *area;
++ 
++-- 
++2.43.0
+diff --git a/wine/patches/1093-ntdll-ps5-place-a-committed-reservation-above-the-address-space-elsewhere.patch b/wine/patches/1093-ntdll-ps5-place-a-committed-reservation-above-the-address-space-elsewhere.patch
+new file mode 100644
+index 0000000..c3669d6
+--- /dev/null
++++ b/wine/patches/1093-ntdll-ps5-place-a-committed-reservation-above-the-address-space-elsewhere.patch
+@@ -0,0 +1,89 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Mihawk <163614687+mihawk-99@users.noreply.github.com>
++Date: Mon, 02 Nov 2026 11:00:00 -0400
++Subject: [PATCH] ntdll: PS5: A reservation above the console's address space that
++ must be committed is placed elsewhere.
++
++The console's app address space ends near 1 TiB (the kernel answers
++EINVAL from 0xfc00000000 up; Wine measures its limit as 0xffffff0000),
++where a 64-bit Windows program's reaches 128 TiB. A fixed reservation
++above it is refused before the kernel is asked (map_view,
++STATUS_CONFLICTING_ADDRESSES). A game that asked only for 32 MiB at one
++of 128 addresses from 0x7017f800000 to 0x7ff7f800000, MEM_RESERVE |
++MEM_COMMIT, looped on the refusals and never drew (Spelunky 2: 47,275
++refusals).
++
++Such a request (a fixed MEM_RESERVE with no address limits, refused only
++for lying above the console's limit) that also commits and starts more
++than 4 GiB above the limit is now placed wherever there is room and that
++base is returned, said once: memory a program will use at once can never
++be served up there. Windows never moves a fixed request, so a program
++that compares what it got with what it asked for still fails as before;
++one that uses what it got runs. Left refused: a reserve-only request
++(V8's cage and other allocators fall back by themselves) and one within
++4 GiB of the limit (a hook looking for room within a jump of its own code
++tries lower). WINE_PS5_HIGH_RESERVE_ELSEWHERE=1 or =0 forces it either
++way. The decision is pw_wine_vm_high_elsewhere
++(wine/ps5/memory/pw_wine_vm.h, tests/test_pw_wine_vm.c), written here
++from MihawkOS's description; a placeholder replacement is never moved.
++
++Ported to PS5 PC Game Launcher as Wine patch 1093 from MihawkOS
++(mihawk-99 MihawkOS ee6f530, wine/patches/2430-ntdll-ps5-a-reservation-above-the-console-s-address-space-may-be-placed-elsewhere.patch;
++LGPL-2.1-or-later as Wine; its GPL-3.0-or-later header is not copied).
++---
++ dlls/ntdll/unix/virtual.c | 33 +++++++++++++++++++++++++++++++++
++ 1 file changed, 33 insertions(+)
++
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++index 44337a8..790dc2d 100644
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -6194,6 +6194,18 @@ void virtual_set_large_address_space(void)
++ }
++ 
++ 
+++#ifdef __PROSPERO__
+++/* WINE_PS5_HIGH_RESERVE_ELSEWHERE as 1, 0 or -1 (unset: pw_wine_vm_high_elsewhere decides), read
+++ * once (Wine patch 1093, from MihawkOS 2430). */
+++static int ps5_high_reserve_forced(void)
+++{
+++    static int setting = -2;
+++
+++    if (setting == -2) setting = pw_wine_vm_env_force( getenv( "WINE_PS5_HIGH_RESERVE_ELSEWHERE" ) );
+++    return setting;
+++}
+++#endif
+++
++ /***********************************************************************
++  *             allocate_virtual_memory
++  *
++@@ -6280,6 +6292,27 @@ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG typ
++             else if (is_dos_memory) status = allocate_dos_memory( &view, vprot );
++             else status = map_view( &view, base, size, type, vprot, limit_low, limit_high,
++                                     align ? align - 1 : granularity_mask );
+++#ifdef __PROSPERO__
+++            /* A fixed reservation above the console's address space (its app area ends near
+++             * 1 TiB, a Windows program's reaches 128 TiB) can never be served there: one that
+++             * commits, far above, is placed wherever there is room and that base returned,
+++             * which a program that uses what it got runs on (Spelunky 2 asked for 32 MiB at
+++             * 7 TiB and on, and looped on 47,275 refusals). pw_wine_vm_high_elsewhere decides. */
+++            if (status == STATUS_CONFLICTING_ADDRESSES && base && !(type & MEM_REPLACE_PLACEHOLDER) &&
+++                !limit_low && !limit_high && is_beyond_limit( base, size, host_addr_space_limit ) &&
+++                pw_wine_vm_high_elsewhere( ps5_high_reserve_forced(), type, (UINT_PTR)base,
+++                                           (UINT_PTR)host_addr_space_limit ))
+++            {
+++                void *asked = base;
+++                static LONG said;
+++
+++                status = map_view( &view, NULL, size, type, vprot, 0, 0, align ? align - 1 : granularity_mask );
+++                if (!status && !__atomic_exchange_n( &said, 1, __ATOMIC_RELAXED ))
+++                    fprintf( stderr, "wine-ps5: a reservation of %#lx bytes asked at %p, above the console's %p, "
+++                             "placed at %p (WINE_PS5_HIGH_RESERVE_ELSEWHERE; only the first is said)\n",
+++                             (unsigned long)size, asked, host_addr_space_limit, view->base );
+++            }
+++#endif
++ 
++             if (status == STATUS_SUCCESS)
++             {
++-- 
++2.43.0
+diff --git a/wine/patches/1094-ntdll-ps5-keep-windows-memory-out-of-the-gpu-driver-s-region.patch b/wine/patches/1094-ntdll-ps5-keep-windows-memory-out-of-the-gpu-driver-s-region.patch
+new file mode 100644
+index 0000000..a07eca0
+--- /dev/null
++++ b/wine/patches/1094-ntdll-ps5-keep-windows-memory-out-of-the-gpu-driver-s-region.patch
+@@ -0,0 +1,251 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Mihawk <163614687+mihawk-99@users.noreply.github.com>
++Date: Mon, 02 Nov 2026 20:00:00 -0400
++Subject: [PATCH] ntdll: PS5: The GPU driver's device memory is no Windows program's.
++
++The console's Vulkan driver places VkDeviceMemory in a 256 GiB region at
++0x4000000000 (PS5_Vulkan driver/ps5vk_private.h,
++PS5VK_DEVICE_MEMORY_REGION; PS5_Mesa winsys/ps5/radv_ps5_platform.c,
++RADV_PS5_REGION_BASE), mapping into it on demand at the addresses it
++picks, and binds sparse resources there with fixed mappings. RADV is
++linked into libvulkan.prx and shares the process with the program Wine
++runs, and Wine knew nothing of the region: its high area (patch 0982,
++512 GiB from 0x1000000000 as the console grants it) covers it, so a
++large or top-down reservation, or one asked at a fixed address there,
++became a view the driver's memory could come over. Steam's browser had
++its V8 cage granted at 0x3fffff0000 for 16 GiB, the driver's memory came
++at 0x4000000000, and the browser faulted on pages Wine counted committed
++where the kernel had nothing.
++
++The region now leaves Wine's free ranges at start, so no search in a
++reserved area lands there; a request at a fixed address that overlaps it
++is refused with STATUS_CONFLICTING_ADDRESSES, which V8 takes as it takes
++its other refused hints; a search outside the reserved areas
++(map_free_area) goes around it; a mapping the kernel places there for an
++unconstrained request is kept as an inaccessible hold and the request
++asked again; the view heap is not put there; and a view freed there gives
++no free range back. No view is made for the region: one byte of page
++protection per 4 KiB page of 256 GiB would be 64 MiB of the title's
++memory. The part of the high area the region takes (256 GiB with the
++whole 512 GiB granted) is asked for again right above it, halving to
++16 GiB, so a .NET runtime's 256 GiB reservation still finds one free run.
++One startup line gives the region, what of the high area lay there and
++what was reserved in its place. PW_PS5_GPU_REGION=0 keeps the old layout.
++
++The rules (the region, going around it, the extension, the view heap's
++place) are in wine/ps5/memory/pw_wine_vm.h, run by the fork's
++tests/test_pw_wine_vm.c.
++
++Ported to PS5 PC Game Launcher as Wine patch 1094 from MihawkOS
++(mihawk-99 MihawkOS ee6f530, wine/patches/2461-ntdll-ps5-the-gpu-driver-s-device-memory-is-no-windows-program-s-in-the-title.patch;
++LGPL-2.1-or-later as Wine). Adapted by sysophelper: MihawkOS applies it to
++its title's client only (WINE_PS5_TITLE_CLIENT=1); here RADV runs in
++every process that draws, so it applies to every 64-bit Wine process, and
++the high area's lost part is reserved again above the region.
++---
++ dlls/ntdll/unix/virtual.c | 119 ++++++++++++++++++++++++++++++++++++++
++ 1 file changed, 119 insertions(+)
++
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++index 790dc2d..8af809c 100644
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -852,6 +852,15 @@ extern int sceKernelVirtualQuery( const void *addr, int flags, void *info, size_
++ #define PS5_HIGH_BASE        ((void *)0x1000000000)
++ #define PS5_HIGH_RESERVE     ((size_t)16 << 30)
++ #define PS5_HIGH_RESERVE_MAX ((size_t)512 << 30)
+++/* The GPU driver's device-memory region (pw_wine_vm.h: 256 GiB at 0x4000000000), where
+++ * RADV in libvulkan.prx maps VkDeviceMemory at addresses it picks, on demand, in this very
+++ * process: no Windows memory may lie there. Set by virtual_init unless PW_PS5_GPU_REGION=0
+++ * (Wine patch 1094, from MihawkOS 2461); both 0 when off. */
+++static char *ps5_gpu_low, *ps5_gpu_high;
+++static BOOL ps5_gpu_overlaps( const void *base, size_t size )
+++{
+++    return ps5_gpu_high && pw_wine_vm_overlaps( (UINT_PTR)base, size, (UINT_PTR)ps5_gpu_low, (UINT_PTR)ps5_gpu_high );
+++}
++ #endif
++ 
++ static void *anon_mmap_tryfixed( void *start, size_t size, int prot, int flags )
++@@ -1101,6 +1110,33 @@ static void mmap_init( const struct preload_info *preload_info )
++             }
++         }
++         if (size) mmap_add_reserved_area( PS5_HIGH_BASE, size );
+++        /* The part of the high area in the GPU driver's region is never given out (virtual_init
+++         * leaves it out of the free ranges): ask for as much again right above it, so that a
+++         * large reservation (a .NET runtime's 256 GiB) still finds one free run. */
+++        if (ps5_gpu_high)
+++        {
+++            UINT64 base = 0, lost = pw_wine_vm_gpu_extension( (UINT_PTR)PS5_HIGH_BASE, (UINT_PTR)PS5_HIGH_BASE + size,
+++                                                               (UINT_PTR)ps5_gpu_low, (UINT_PTR)ps5_gpu_high, &base );
+++            UINT64 more;
+++
+++            for (more = lost; more; more = pw_wine_vm_next_try( more, PS5_HIGH_RESERVE ))
+++            {
+++                void *at = (void *)(UINT_PTR)base;
+++
+++                if (base + more > (UINT_PTR)limit) continue;
+++                if (!sceKernelReserveVirtualRange( &at, more, PS5_MAP_FIXED | PS5_MAP_NO_OVERWRITE,
+++                                                   granularity_mask + 1 ))
+++                {
+++                    if (at == (void *)(UINT_PTR)base) break;
+++                    munmap( at, more );  /* not where it was asked for */
+++                }
+++            }
+++            if (more) mmap_add_reserved_area( (void *)(UINT_PTR)base, more );
+++            fprintf( stderr, "wine-ps5: the GPU driver's device memory %p-%p is no place for Windows memory "
+++                     "(PW_PS5_GPU_REGION=0 gives it back): %llu GiB of the high area lie there, %llu GiB more "
+++                     "reserved at %p\n", ps5_gpu_low, ps5_gpu_high, (unsigned long long)(lost >> 30),
+++                     (unsigned long long)(more >> 30), more ? (void *)(UINT_PTR)base : NULL );
+++        }
++         if (!sceKernelReserveVirtualRange( &heap, PS5_HEAP_RESERVE, 0, granularity_mask + 1 ))
++             mmap_add_reserved_area( heap, PS5_HEAP_RESERVE );
++         else heap = NULL;
++@@ -1381,6 +1417,14 @@ static void free_ranges_remove_view( struct file_view *view )
++         view_base = prev_view_end;
++     if (next_view_base && next_view_base < view_end && next_view_end > view_base)
++         view_end = next_view_base;
+++#ifdef __PROSPERO__
+++    /* the GPU driver's region stays out of the free ranges (virtual_init), whatever was there */
+++    if (ps5_gpu_high && (char *)view_base < ps5_gpu_high && (char *)view_end > ps5_gpu_low)
+++    {
+++        if ((char *)view_base < ps5_gpu_low) view_end = ps5_gpu_low;
+++        else view_base = ps5_gpu_high;
+++    }
+++#endif
++ 
++     TRACE_(virtual_ranges)( "%p - %p, aligned %p - %p.\n",
++                             view->base, (char *)view->base + view->size, view_base, view_end );
++@@ -2768,6 +2812,32 @@ failed:
++     return status;
++ }
++ 
+++#ifdef __PROSPERO__
+++/***********************************************************************
+++ *           ps5_map_free_area
+++ *
+++ * map_free_area around the GPU driver's region (ps5_gpu_low): the part of the
+++ * range below it and the part above, in the order of the search.
+++ * virtual_mutex must be held by caller.
+++ */
+++static void *ps5_map_free_area( void *base, void *end, size_t size, int top_down, int unix_prot, size_t align_mask )
+++{
+++    UINT64 pieces[4];
+++    unsigned int i, n;
+++    void *ptr = NULL;
+++
+++    if (!ps5_gpu_high) return map_free_area( base, end, size, top_down, unix_prot, align_mask );
+++    n = pw_wine_vm_around( (UINT_PTR)base, (UINT_PTR)end, (UINT_PTR)ps5_gpu_low, (UINT_PTR)ps5_gpu_high, pieces );
+++    for (i = 0; !ptr && i < n; i++)
+++    {
+++        unsigned int k = top_down ? n - 1 - i : i;
+++        ptr = map_free_area( (void *)(UINT_PTR)pieces[2 * k], (void *)(UINT_PTR)pieces[2 * k + 1], size,
+++                             top_down, unix_prot, align_mask );
+++    }
+++    return ptr;
+++}
+++#endif
+++
++ /***********************************************************************
++  *           map_view
++  *
++@@ -2820,6 +2890,9 @@ static NTSTATUS map_view( struct file_view **view_ret, void *base, size_t size,
++         if (limit_low && base < (void *)limit_low) return STATUS_CONFLICTING_ADDRESSES;
++         if (limit_high && is_beyond_limit( base, size, (void *)limit_high )) return STATUS_CONFLICTING_ADDRESSES;
++         if (is_beyond_limit( base, size, host_addr_space_limit )) return STATUS_CONFLICTING_ADDRESSES;
+++#ifdef __PROSPERO__
+++        if (ps5_gpu_overlaps( base, size )) return STATUS_CONFLICTING_ADDRESSES;
+++#endif
++         if ((status = map_fixed_area( base, size, unix_prot ))) return status;
++         if (is_beyond_limit( base, size, working_set_limit )) working_set_limit = address_space_limit;
++         ptr = base;
++@@ -2830,6 +2903,9 @@ static NTSTATUS map_view( struct file_view **view_ret, void *base, size_t size,
++         void *end = min( user_space_limit, host_addr_space_limit );
++         size_t host_size = ROUND_SIZE( 0, size, host_page_mask );
++         size_t unmap_size, view_size = host_size + align_mask + 1;
+++#ifdef __PROSPERO__
+++        unsigned int holds = 0;
+++#endif
++ 
++         if (limit_low && (void *)limit_low > start) start = (void *)limit_low;
++         if (limit_high && (void *)limit_high < end) end = (char *)limit_high + 1;
++@@ -2853,7 +2929,11 @@ static NTSTATUS map_view( struct file_view **view_ret, void *base, size_t size,
++ 
++         if (start > address_space_start || end < host_addr_space_limit || top_down)
++         {
+++#ifdef __PROSPERO__
+++            if (!(ptr = ps5_map_free_area( start, end, host_size, top_down, unix_prot, align_mask )))
+++#else
++             if (!(ptr = map_free_area( start, end, host_size, top_down, unix_prot, align_mask )))
+++#endif
++                 return STATUS_NO_MEMORY;
++             TRACE( "got mem with map_free_area %p-%p\n", ptr, (char *)ptr + size );
++             goto done;
++@@ -2869,6 +2949,16 @@ static NTSTATUS map_view( struct file_view **view_ret, void *base, size_t size,
++                 return status;
++             }
++             TRACE( "got mem with anon mmap %p-%p\n", ptr, (char *)ptr + size );
+++#ifdef __PROSPERO__
+++            /* the kernel placed it in the GPU driver's region: left there, inaccessible, so
+++             * that it is not given again, and asked for again */
+++            if (ps5_gpu_overlaps( ptr, view_size ))
+++            {
+++                mprotect( ptr, view_size, PROT_NONE );
+++                if (++holds > 16) return STATUS_NO_MEMORY;
+++                continue;
+++            }
+++#endif
++             /* if we got something beyond the user limit, unmap it and retry */
++             if (!is_beyond_limit( ptr, view_size, user_space_limit )) break;
++             unmap_size = unmap_area_above_user_limit( ptr, view_size );
++@@ -4355,6 +4445,15 @@ static void *alloc_virtual_heap( SIZE_T size )
++             else if ((char *)end - (char *)preload_reserve_end >= size) base = preload_reserve_end;
++             else end = preload_reserve_start;
++         }
+++#ifdef __PROSPERO__
+++        if (ps5_gpu_high)  /* below the GPU driver's region when the area's top lies in it */
+++        {
+++            UINT64 top = pw_wine_vm_top_fit( (UINT_PTR)base, (UINT_PTR)end, size, (UINT_PTR)ps5_gpu_low,
+++                                             (UINT_PTR)ps5_gpu_high );
+++            if (!top) continue;
+++            end = (char *)(UINT_PTR)top + size;
+++        }
+++#endif
++         if ((char *)end - (char *)base < size) continue;
++         ret = anon_mmap_fixed( (char *)end - size, size, PROT_READ | PROT_WRITE, 0 );
++         if (ret == MAP_FAILED) continue;
++@@ -4403,6 +4502,14 @@ void virtual_init(void)
++ #else
++     host_addr_space_limit = address_space_limit;
++ #endif
+++#ifdef __PROSPERO__
+++    if (pw_wine_vm_env_default_on( getenv( "PW_PS5_GPU_REGION" ) ) &&
+++        PW_WINE_VM_GPU_BASE + PW_WINE_VM_GPU_BYTES <= (UINT_PTR)host_addr_space_limit)
+++    {
+++        ps5_gpu_low = (char *)(UINT_PTR)PW_WINE_VM_GPU_BASE;
+++        ps5_gpu_high = ps5_gpu_low + PW_WINE_VM_GPU_BYTES;
+++    }
+++#endif
++ 
++     kernel_writewatch_init();
++ 
++@@ -4443,6 +4550,18 @@ void virtual_init(void)
++     free_ranges[0].base = (void *)0;
++     free_ranges[0].end = (void *)~0;
++     free_ranges_end = free_ranges + 1;
+++#ifdef __PROSPERO__
+++    /* The GPU driver's region lies in no free range, so no search lands there; a request
+++     * at a fixed address there is refused (map_view). No view is made for it: a byte of
+++     * page protection per 4 KiB page of 256 GiB would be 64 MiB of the title's memory. */
+++    if (ps5_gpu_high)
+++    {
+++        free_ranges[0].end = ps5_gpu_low;
+++        free_ranges[1].base = ps5_gpu_high;
+++        free_ranges[1].end = (void *)~0;
+++        free_ranges_end = free_ranges + 2;
+++    }
+++#endif
++ 
++     /* make the DOS area accessible (except the low 64K) to hide bugs in broken apps like Excel 2003 */
++     size = (char *)address_space_start - (char *)0x10000;
++-- 
++2.43.0
+diff --git a/wine/ps5/memory/pw_wine_vm.h b/wine/ps5/memory/pw_wine_vm.h
+new file mode 100644
+index 0000000..5d9e644
+--- /dev/null
++++ b/wine/ps5/memory/pw_wine_vm.h
+@@ -0,0 +1,196 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_WINE_VM_H
++#define PW_WINE_VM_H
++/*
++ * PS5 PC Game Launcher (memory, 0.2.0-ps5steam.21): the decisions ntdll's
++ * virtual memory takes in Wine patches 1089-1094, pure and header only, so
++ * that the host test (tests/test_pw_wine_vm.c) runs the code virtual.c runs.
++ * tools/build_wine_ps5.sh and tools/build_host_wine.sh copy this file into
++ * dlls/ntdll/unix, where virtual.c includes it.
++ *
++ *  1089/1090  PW_CHROMIUM_MEMORY=1 (off by default): a page decommitted beside
++ *             a protected one is cleared through its whole host page (Playden
++ *             Wine 0975), and a commit the host refuses for lack of memory
++ *             reports STATUS_COMMITMENT_LIMIT and leaves the pages as they
++ *             were (Playden Wine 1020). V8/Chromium: OMORI (NW.js),
++ *             Counter-Strike 2's UI, CEF launchers.
++ *  1091/1092  the 4 GiB of a 32-bit program (Wine 1012) reserved from 2 GiB
++ *             up on the console, and only reserved space reported free to it
++ *             (Playden Wine 1000, 1007).
++ *  1093       a fixed reservation that commits, far above the console's
++ *             address space (~1 TiB), placed elsewhere (MihawkOS 2430).
++ *  1094       the GPU driver's device-memory region (256 GiB at 0x4000000000:
++ *             PS5_Vulkan driver/ps5vk_private.h PS5VK_DEVICE_MEMORY_REGION,
++ *             PS5_Mesa winsys/ps5/radv_ps5_platform.c RADV_PS5_REGION_BASE)
++ *             kept out of Wine's free ranges (MihawkOS 2461).
++ *
++ * The rules were written here from those patches' descriptions (MihawkOS's
++ * own header is GPL-3.0-or-later and is not copied).
++ */
++#include <stddef.h>
++#include <stdint.h>
++
++#define PW_WINE_VM_2G 0x80000000ull
++#define PW_WINE_VM_4G 0x100000000ull
++/* The top of what a large-address-aware program may reserve bottom-up: Wine
++ * keeps 0xfff00000-0xffff0000 for top-down allocations (virtual.c). */
++#define PW_WINE_VM_LAA_TOP 0xfff00000ull
++/* The GPU driver's device-memory region (see above). */
++#define PW_WINE_VM_GPU_BASE 0x4000000000ull
++#define PW_WINE_VM_GPU_BYTES (256ull << 30)
++/* MEM_COMMIT, as winnt.h has it: this header includes no Windows header. */
++#define PW_WINE_VM_MEM_COMMIT 0x1000u
++
++/* An on/off switch that is on only as exactly "1" (PW_CHROMIUM_MEMORY). */
++static inline int pw_wine_vm_env_on(const char *value)
++{
++    return value && value[0] == '1' && !value[1];
++}
++
++/* A switch that is on unless exactly "0" (PW_PS5_GPU_REGION). */
++static inline int pw_wine_vm_env_default_on(const char *value)
++{
++    return !(value && value[0] == '0' && !value[1]);
++}
++
++/* A forced answer: 1 or 0 as exactly "1" or "0", else -1, the default
++ * (WINE_PS5_HIGH_RESERVE_ELSEWHERE, MihawkOS's name). */
++static inline int pw_wine_vm_env_force(const char *value)
++{
++    if (!value || (value[0] != '0' && value[0] != '1')) return -1;
++    return value[1] ? -1 : value[0] == '1';
++}
++
++/* Bytes of [a, a_end) that lie in [b, b_end). */
++static inline uint64_t pw_wine_vm_overlap(uint64_t a, uint64_t a_end, uint64_t b, uint64_t b_end)
++{
++    uint64_t start = a > b ? a : b, stop = a_end < b_end ? a_end : b_end;
++    return start < stop ? stop - start : 0;
++}
++
++/* Whether [base, base + size) touches [lo, hi), without overflowing at the top. */
++static inline int pw_wine_vm_overlaps(uint64_t base, uint64_t size, uint64_t lo, uint64_t hi)
++{
++    if (!size || lo >= hi || base >= hi) return 0;
++    return base >= lo || lo - base < size;
++}
++
++/* ---- 1089/1090: PW_CHROMIUM_MEMORY ---------------------------------------- */
++
++/* The host page a decommitted page is cleared through (1089). */
++static inline uintptr_t pw_wine_vm_host_page(uintptr_t page, uintptr_t host_mask)
++{
++    return page & ~host_mask;
++}
++
++/* Whether a refused commit is the commit limit (1090): only with the switch,
++ * and only when the host refused for lack of memory (ENOMEM: a full direct-
++ * memory pool on the console, RLIMIT_DATA on Linux); any other refusal stays
++ * STATUS_ACCESS_DENIED as before. */
++static inline int pw_wine_vm_commit_limit(int chromium, int access_denied, int error, int enomem)
++{
++    return chromium && access_denied && error == enomem;
++}
++
++/* The whole host pages inside [start, end): start rounded up, end rounded
++ * down. 0 when there is none: a partial host page keeps pages that stay
++ * committed and cannot be mapped again (1090's give-back of reserved pages). */
++static inline int pw_wine_vm_inner_host_pages(uintptr_t start, uintptr_t end, uintptr_t host_mask,
++                                              uintptr_t *lo, uintptr_t *hi)
++{
++    uintptr_t first = (start + host_mask) & ~host_mask, last = end & ~host_mask;
++    if (start + host_mask < start || first >= last) return 0;
++    *lo = first;
++    *hi = last;
++    return 1;
++}
++
++/* ---- 1091/1092: the 4 GiB of a 32-bit program ------------------------------ */
++
++/* reserve_area's halving: the first part of a range that the console refused
++ * whole, granularity-aligned, 0 when the range cannot be split any further. */
++static inline uint64_t pw_wine_vm_half(uint64_t size, uint64_t granularity_mask)
++{
++    return (size / 2) & ~granularity_mask;
++}
++
++/* Whether a region outside the reserved areas is reported reserved, not free
++ * (1092): always on i386 (Wine's own rule), and on the console for a WoW64
++ * program below 4 GiB, where the kernel keeps mappings of its own outside
++ * the reservations. */
++static inline int pw_wine_vm_fake_reserved(int wow64, uint64_t base)
++{
++    return wow64 && base < PW_WINE_VM_4G;
++}
++
++/* ---- 1093: a reservation above the console's address space ----------------- */
++
++/* Placed elsewhere by default only when the request also commits (memory the
++ * program uses at once, which can never be served up there) and starts more
++ * than 4 GiB above the limit, out of a rel32 jump's reach of anything below:
++ * a hook looking for room near its own code is refused as before and tries
++ * lower, and a reserve-only request (V8's cage, allocators that fall back by
++ * themselves) is left alone. forced (pw_wine_vm_env_force) decides when >= 0. */
++static inline int pw_wine_vm_high_elsewhere(int forced, unsigned int type, uint64_t base, uint64_t limit)
++{
++    if (forced >= 0) return forced;
++    if (!(type & PW_WINE_VM_MEM_COMMIT) || base < limit) return 0;
++    return base - limit > (4ull << 30);
++}
++
++/* ---- 1094: the GPU driver's device-memory region --------------------------- */
++
++/* The pieces of [lo, hi) outside the hole [hole_lo, hole_hi), lowest first,
++ * as base/end pairs in out[0..3]: 0, 1 or 2 pieces. */
++static inline unsigned int pw_wine_vm_around(uint64_t lo, uint64_t hi, uint64_t hole_lo, uint64_t hole_hi,
++                                             uint64_t out[4])
++{
++    unsigned int n = 0;
++
++    if (lo >= hi) return 0;
++    if (hole_lo >= hole_hi || hi <= hole_lo || lo >= hole_hi)
++    {
++        out[0] = lo;
++        out[1] = hi;
++        return 1;
++    }
++    if (lo < hole_lo) { out[2 * n] = lo; out[2 * n + 1] = hole_lo; n++; }
++    if (hi > hole_hi) { out[2 * n] = hole_hi; out[2 * n + 1] = hi; n++; }
++    return n;
++}
++
++/* The high area [high, high_end) lost to the region: how much to reserve in
++ * its place and where (*base: right above the region or the area, whichever
++ * is higher, so that a large reservation such as a .NET runtime's 256 GiB
++ * still finds one free run). 0 when the area does not reach the region. */
++static inline uint64_t pw_wine_vm_gpu_extension(uint64_t high, uint64_t high_end, uint64_t region,
++                                                uint64_t region_end, uint64_t *base)
++{
++    uint64_t lost = pw_wine_vm_overlap(high, high_end, region, region_end);
++    if (!lost) return 0;
++    *base = high_end > region_end ? high_end : region_end;
++    return lost;
++}
++
++/* The next size to ask for after a refusal: halved down to least, then none
++ * (a first size below least is asked once). */
++static inline uint64_t pw_wine_vm_next_try(uint64_t size, uint64_t least)
++{
++    if (size <= least) return 0;
++    return size / 2 > least ? size / 2 : least;
++}
++
++/* Where a block of size goes at the top of [base, end) without touching the
++ * hole [hole_lo, hole_hi): the top, else right below the hole; 0 when it does
++ * not fit (the view heap of virtual_init, alloc_virtual_heap). */
++static inline uint64_t pw_wine_vm_top_fit(uint64_t base, uint64_t end, uint64_t size, uint64_t hole_lo,
++                                          uint64_t hole_hi)
++{
++    if (end < base || end - base < size) return 0;
++    if (!pw_wine_vm_overlaps(end - size, size, hole_lo, hole_hi)) return end - size;
++    if (hole_lo < end) end = hole_lo;
++    if (end < base || end - base < size) return 0;
++    return end - size;
++}
++
++#endif
+diff --git a/wine/ps5/pw_wine_dmem_ps5.c b/wine/ps5/pw_wine_dmem_ps5.c
+index 03abb8e..2c72f50 100644
+--- a/wine/ps5/pw_wine_dmem_ps5.c
++++ b/wine/ps5/pw_wine_dmem_ps5.c
+@@ -19,4 +19,5 @@
+ #include <time.h>
+ #include <sys/mman.h>
++#include <unistd.h>
+ 
+ extern int sceKernelReserveVirtualRange(void **address, size_t bytes, int flags, size_t alignment);
+@@ -69,4 +70,31 @@ static void slow_end(uint64_t start, const char *what, size_t bytes)
+ static int map_protection = CPU_READ_WRITE;
+ 
++static int largest_free_block(size_t pool, size_t *bytes);
++
++/* A refused direct-memory call, for the title's log: the step, the kernel's
++ * status and the largest free block of the pool then, which tells a full
++ * pool from a refused protection (Wine patch 1090: a commit the pool refuses).
++ * The first 32, then every 1000th: a game whose heap spills keeps failing
++ * allocations on purpose. Written with write(): the heap calls allocate()
++ * with its lock held, and stdio may allocate. Ported from Playden
++ * (leolobato/prospero-win 8e67a99c, LGPL-2.1-or-later). */
++static void log_refusal(const char *step, uintptr_t address, size_t bytes, unsigned protection, int status)
++{
++    static uint32_t refusals;
++    const uint32_t count = __atomic_add_fetch(&refusals, 1, __ATOMIC_RELAXED);
++    const int saved_errno = errno;
++    size_t free_bytes = 0;
++    char line[192];
++    int length;
++
++    if (count > 32 && count % 1000) return;
++    if (largest_free_block(sceKernelGetDirectMemorySize(), &free_bytes)) free_bytes = 0;
++    length = snprintf(line, sizeof(line), "wine-ps5: direct memory %s refused: address %#llx, %zu bytes, "
++                      "protection %#x, status %#x, largest free block %zu MiB (refusal %u)\n", step,
++                      (unsigned long long)address, bytes, protection, (unsigned)status, free_bytes >> 20, count);
++    if (length > 0) (void)!write(2, line, (size_t)length < sizeof(line) ? (size_t)length : sizeof(line) - 1);
++    errno = saved_errno;
++}
++
+ static int reserve(void *context, uintptr_t address, size_t bytes)
+ {
+@@ -85,7 +113,8 @@ static int allocate(void *context, size_t bytes, int64_t *offset)
+     int rc;
+     (void)context;
+-    rc = sceKernelAllocateMainDirectMemory(bytes, PAGE, MEMORY_TYPE, offset) != 0;
++    rc = sceKernelAllocateMainDirectMemory(bytes, PAGE, MEMORY_TYPE, offset);
+     slow_end(t0, "allocate", bytes);
+-    return rc;
++    if (rc) log_refusal("allocate", 0, bytes, 0, rc);
++    return rc != 0;
+ }
+ static int map(void *context, uintptr_t address, size_t bytes, int64_t offset)
+@@ -93,14 +122,16 @@ static int map(void *context, uintptr_t address, size_t bytes, int64_t offset)
+     void *at = (void *)address;
+     uint64_t t0 = slow_start();
+-    int rc;
++    int rc, protection = map_protection;
+     (void)context;
+-    rc = sceKernelMapDirectMemory(&at, bytes, map_protection, KERNEL_FIXED, offset, PAGE);
++    rc = sceKernelMapDirectMemory(&at, bytes, protection, KERNEL_FIXED, offset, PAGE);
+     slow_end(t0, "map", bytes);
+-    if (rc && map_protection == CPU_READ_WRITE) {
++    if (rc && protection == CPU_READ_WRITE) {
+         /* Refused CPU-only: the GPU bits, and keep them if they work. */
+         at = (void *)address;
+-        rc = sceKernelMapDirectMemory(&at, bytes, CPU_GPU_READ_WRITE, KERNEL_FIXED, offset, PAGE);
++        protection = CPU_GPU_READ_WRITE;
++        rc = sceKernelMapDirectMemory(&at, bytes, protection, KERNEL_FIXED, offset, PAGE);
+         if (!rc) map_protection = CPU_GPU_READ_WRITE;
+     }
++    if (rc || at != (void *)address) log_refusal("map", address, bytes, (unsigned)protection, rc ? rc : -1);
+     return rc || at != (void *)address;
+ }
+@@ -110,7 +141,8 @@ static int protect(void *context, uintptr_t address, size_t bytes, unsigned prot
+     int rc;
+     (void)context;
+-    rc = sceKernelMprotect((const void *)address, bytes, (int)protection) != 0;
++    rc = sceKernelMprotect((const void *)address, bytes, (int)protection);
+     slow_end(t0, "protect", bytes);
+-    return rc;
++    if (rc) log_refusal("protect", address, bytes, protection, rc);
++    return rc != 0;
+ }
+ static int unmap(void *context, uintptr_t address, size_t bytes)
+-- 
+2.43.0
+

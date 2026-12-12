@@ -1,0 +1,1014 @@
+From 5456995d1400b874d8dc0c762658e3a5e683a318 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 16 Nov 2026 04:40:00 +0100
+Subject: [PATCH 67/72] ps5steam: the desktop's sends, msvcp90's narrow,
+ windowless consoles and vs_2 saturation (Wine patches 1101-1104)
+
+Four Wine patches from Playden's runtime and PC5, authorship kept:
+
+- 1101 (Playden 0967, leolobato/prospero-win 38f0998): in the PS5 user
+  driver a message sent from another thread to the desktop window is
+  answered at once (0) instead of waiting for the desktop's owner, which
+  never pumps it without explorer (The Evil Within froze on its legal
+  screen). The rule is wine/ps5/win32u/pw_desktop_send.h, with a TRACE
+  of the window, message and thread.
+- 1102 (Playden 0969, fc7f6ba = PC5 Wine 1012): msvcp90's and msvcp80's
+  ctype<char>::narrow is a tail call through the vtable as in Microsoft's
+  (Spider-Man: Web of Shadows calls it as sputn() with two arguments);
+  with a conformance test in dlls/msvcp90/tests/misc.c. msvcp80 and
+  msvcp90 join the PE modules, so the patch reaches the console.
+- 1103 (PC5 Wine 0951 + 0964): a console program started without a
+  console window, as the title starts every game (.NET's Console.Title
+  and Console.Clear in Streets of Rage 4, which ended before it
+  started): SetConsoleTitleW succeeds without doing anything, and its
+  standard handles answer an empty 80x25 buffer to fill, position and
+  set the cursor of; the fill counts as Wine's conhost counts. The rules
+  are wine/ps5/console/pw_console_nowin.h; kernelbase's console.c
+  includes it on every host, so tools/build_host_wine.sh stages it too.
+- 1104 (PC5 Wine 0952): Wine's vkd3d-shader writes saturate() in a vertex
+  shader before vs_3_0 as min(max(x, 0), 1), as native fxc does, not as
+  mov_sat, which those models lack (Far Cry's d3dx9 assembler refused it
+  and drew the sun's glow without it); wined3d.dll carries it.
+
+tools/build_wine_ps5.sh stages both headers (win32u, kernelbase) and
+adds them to the configure stamp; tests/test_build_wine_ps5.py checks the
+staging and the msvcp PE modules. Host tests: test_pw_desktop_send,
+test_pw_console_nowin.
+
+Ported from leolobato/prospero-win 38f0998 and fc7f6ba (Playden's
+runtime, wine/patches/0967, 0969) and bornaradusin/PC5 fb458e5
+patches/prospero-win/0119, 0121, 0122 (Wine 0951, 0952, 0964),
+LGPL-2.1-or-later.
+---
+ Makefile                                      |   4 +-
+ tests/test_build_wine_ps5.py                  |   8 +-
+ tests/test_pw_console_nowin.c                 |  73 ++++++
+ tests/test_pw_desktop_send.c                  |  26 ++
+ tools/build_host_wine.sh                      |   6 +-
+ tools/build_wine_ps5.sh                       |  13 +-
+ ...-wait-for-the-desktop-window-s-owner.patch |  87 +++++++
+ ...arrow-a-vtable-tail-call-like-native.patch | 171 +++++++++++++
+ ...title-and-has-an-empty-screen-buffer.patch | 227 ++++++++++++++++++
+ ...ate-in-a-vertex-shader-before-vs-3-0.patch |  84 +++++++
+ wine/ps5/console/pw_console_nowin.h           |  80 ++++++
+ wine/ps5/win32u/pw_desktop_send.h             |  40 +++
+ 12 files changed, 815 insertions(+), 4 deletions(-)
+ create mode 100644 tests/test_pw_console_nowin.c
+ create mode 100644 tests/test_pw_desktop_send.c
+ create mode 100644 wine/patches/1101-win32u-ps5-do-not-wait-for-the-desktop-window-s-owner.patch
+ create mode 100644 wine/patches/1102-msvcp90-make-ctype-char-narrow-a-vtable-tail-call-like-native.patch
+ create mode 100644 wine/patches/1103-kernelbase-a-console-without-a-window-takes-its-title-and-has-an-empty-screen-buffer.patch
+ create mode 100644 wine/patches/1104-vkd3d-shader-saturate-in-a-vertex-shader-before-vs-3-0.patch
+ create mode 100644 wine/ps5/console/pw_console_nowin.h
+ create mode 100644 wine/ps5/win32u/pw_desktop_send.h
+
+diff --git a/Makefile b/Makefile
+index 51bef9a..40e583b 100644
+--- a/Makefile
++++ b/Makefile
+@@ -157,8 +157,10 @@ $(eval $(call test_rule,test_pw_diagnostics,tests/test_pw_diagnostics.c native/p
+ $(eval $(call test_rule,test_pw_qpc_clock,tests/test_pw_qpc_clock.c,))
+ $(eval $(call test_rule,test_pw_key_shared,tests/test_pw_key_shared.c,))
+ $(eval $(call test_rule,test_pw_net,tests/test_pw_net.c,))
++$(eval $(call test_rule,test_pw_desktop_send,tests/test_pw_desktop_send.c,))
++$(eval $(call test_rule,test_pw_console_nowin,tests/test_pw_console_nowin.c,))
+ 
+-TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
++TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_desktop_send test_pw_console_nowin test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+ 	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_wine_sink test_pw_dualsense \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index 87517f5..2b80d24 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -30,6 +30,8 @@ def check_patched_pe_staging() -> None:
+     modules = re.search(r'^PE_MODULES="([^"\n]+)"', text, re.M).group(1)
+     # 1087: iphlpapi (GetAdaptersAddresses without DNS servers) is one of the patched PE modules.
+     assert 'PE_MODULES="$PE_MODULES iphlpapi"' in text
++    # 1102: msvcp80 and msvcp90 (ctype<char>::narrow as a vtable tail call) are patched PE modules.
++    assert 'PE_MODULES="$PE_MODULES msvcp80 msvcp90"' in text
+     block = text.split('# The patched PE modules,', 1)[1].split('# The PRX link.', 1)[0]
+     block = block[block.index('rm -rf'):]
+     with tempfile.TemporaryDirectory() as directory:
+@@ -246,7 +248,9 @@ def check_vk_runtime_staging() -> None:
+                                      ('net', '../server', 'pw_sock_buffer.h'),
+                                      ('memory', 'ntdll/unix', 'pw_wine_vm.h'),
+                                      ('files', 'ntdll/unix', 'pw_disk_space.h'),
+-                                     ('ntdll', 'ntdll', 'pw_ntdll_query.h')]:
++                                     ('ntdll', 'ntdll', 'pw_ntdll_query.h'),
++                                     ('win32u', 'win32u', 'pw_desktop_send.h'),
++                                     ('console', 'kernelbase', 'pw_console_nowin.h')]:
+             if f'wine/ps5/{family}/' not in block:
+                 continue
+             original = base / f'wine/ps5/{family}/{name}'
+@@ -283,6 +287,8 @@ def check_vk_runtime_staging() -> None:
+     assert '"$root/wine/ps5/memory/pw_wine_vm.h"' in stamp
+     assert '"$root/wine/ps5/files/pw_disk_space.h"' in stamp
+     assert '"$root/wine/ps5/ntdll/pw_ntdll_query.h"' in stamp
++    assert '"$root/wine/ps5/win32u/pw_desktop_send.h"' in stamp
++    assert '"$root/wine/ps5/console/pw_console_nowin.h"' in stamp
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_pw_console_nowin.c b/tests/test_pw_console_nowin.c
+new file mode 100644
+index 0000000..82b401f
+--- /dev/null
++++ b/tests/test_pw_console_nowin.c
+@@ -0,0 +1,73 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (Wine patch 1103): a console program without a console window
++ * (wine/ps5/console/pw_console_nowin.h). */
++#include "../wine/ps5/console/pw_console_nowin.h"
++#include <assert.h>
++#include <stdint.h>
++#include <stdio.h>
++
++#define H(v) ((const void *)(uintptr_t)(v))
++
++static void test_handles(void)
++{
++    const void *no_window = H(-3), *real = H(0x40);
++
++    assert(pw_console_nowin(no_window, no_window));
++    assert(!pw_console_nowin(real, no_window));
++    assert(!pw_console_nowin(NULL, no_window));
++    /* the three standard handles of a process without a window */
++    assert(pw_console_nowin_std_handle(no_window, no_window, H(0x8), H(0x4), H(0x8), H(0xc)));
++    assert(pw_console_nowin_std_handle(no_window, no_window, H(0xc), H(0x4), H(0x8), H(0xc)));
++    assert(pw_console_nowin_std_handle(no_window, no_window, H(0x4), H(0x4), H(0x8), H(0xc)));
++    /* any other handle (a screen buffer the program made, a file) is answered as before */
++    assert(!pw_console_nowin_std_handle(no_window, no_window, H(0x10), H(0x4), H(0x8), H(0xc)));
++    /* standard handles the process was started without: GetStdHandle gives NULL, and so does .NET */
++    assert(pw_console_nowin_std_handle(no_window, no_window, NULL, NULL, NULL, NULL));
++    /* a real console: never */
++    assert(!pw_console_nowin_std_handle(real, no_window, H(0x8), H(0x4), H(0x8), H(0xc)));
++    assert(!pw_console_nowin_std_handle(NULL, no_window, NULL, NULL, NULL, NULL));
++}
++
++static void test_info(void)
++{
++    struct pw_console_nowin_info info;
++
++    pw_console_nowin_info(&info);
++    assert(info.width == 80 && info.height == 25 && info.max_width == 80 && info.max_height == 25);
++    assert(info.cursor_x == 0 && info.cursor_y == 0);
++    assert(info.left == 0 && info.top == 0 && info.right == 79 && info.bottom == 24);
++    /* FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE */
++    assert(info.attr == 0x0007);
++    /* .NET's Console.Clear: width * height cells from (0, 0) */
++    assert(pw_console_nowin_fill_count((unsigned int)info.width * info.height, 0, 0) == 2000);
++}
++
++static void test_fill(void)
++{
++    assert(pw_console_nowin_fill_count(0, 0, 0) == 0);
++    assert(pw_console_nowin_fill_count(10, 0, 0) == 10);
++    assert(pw_console_nowin_fill_count(5000, 0, 0) == 2000);
++    assert(pw_console_nowin_fill_count(100, 79, 0) == 100);
++    assert(pw_console_nowin_fill_count(100, 70, 24) == 10);
++    assert(pw_console_nowin_fill_count(100, 79, 24) == 1);
++    assert(pw_console_nowin_fill_count(0xffffffffu, 0, 1) == 1920);
++    /* past a line's end: conhost starts at cell y * width + x, i.e. on the next lines */
++    assert(pw_console_nowin_fill_count(10, 80, 0) == 10);
++    assert(pw_console_nowin_fill_count(5000, 100, 0) == 1900);
++    assert(pw_console_nowin_fill_count(10, 100, 24) == 0);
++    assert(pw_console_nowin_fill_count(10, 32767, 0) == 0);
++    /* below the buffer or a negative coordinate: nothing */
++    assert(pw_console_nowin_fill_count(10, 0, 25) == 0);
++    assert(pw_console_nowin_fill_count(10, -1, 0) == 0);
++    assert(pw_console_nowin_fill_count(10, 0, -1) == 0);
++    assert(pw_console_nowin_fill_count(10, 32767, 32767) == 0);
++}
++
++int main(void)
++{
++    test_handles();
++    test_info();
++    test_fill();
++    puts("test_pw_console_nowin: ok");
++    return 0;
++}
+diff --git a/tests/test_pw_desktop_send.c b/tests/test_pw_desktop_send.c
+new file mode 100644
+index 0000000..c8f2c0e
+--- /dev/null
++++ b/tests/test_pw_desktop_send.c
+@@ -0,0 +1,26 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (Wine patch 1101): which sends to the PS5 desktop window are answered at
++ * once (wine/ps5/win32u/pw_desktop_send.h). */
++#include "../wine/ps5/win32u/pw_desktop_send.h"
++#include <assert.h>
++#include <stdio.h>
++
++int main(void)
++{
++    uintptr_t result = 0x1234;
++
++    /* another thread, a send that waits: answered here */
++    assert(pw_desktop_send_may_answer(0x20, 0x24, 1));
++    /* the named thread itself: its own window procedure path, as before */
++    assert(!pw_desktop_send_may_answer(0x20, 0x20, 1));
++    /* notify, callback and posted messages do not wait */
++    assert(!pw_desktop_send_may_answer(0x20, 0x24, 0));
++    assert(!pw_desktop_send_may_answer(0x20, 0x20, 0));
++    /* no thread named (the window is gone): Wine fails the send before this check */
++    assert(!pw_desktop_send_may_answer(0, 0x24, 1));
++    /* the answer is 0, as the desktop's window procedure never runs in this process */
++    assert(pw_desktop_send_answer(&result) == 1 && result == 0);
++    assert(pw_desktop_send_answer(NULL) == 1);
++    puts("test_pw_desktop_send: ok");
++    return 0;
++}
+diff --git a/tools/build_host_wine.sh b/tools/build_host_wine.sh
+index 5155856..ce7bd22 100755
+--- a/tools/build_host_wine.sh
++++ b/tools/build_host_wine.sh
+@@ -75,6 +75,9 @@ cp "$root/wine/ps5/memory/pw_wine_vm.h" "$tree/dlls/ntdll/unix/pw_wine_vm.h" ||
+ # PS5 PC Game Launcher (ntdll, Wine patches 1098-1100): loader.c includes it on every host.
+ cp "$root/wine/ps5/ntdll/pw_ntdll_query.h" "$tree/dlls/ntdll/pw_ntdll_query.h" ||
+     fail "cannot stage ntdll's query helpers"
++# PS5 PC Game Launcher (Wine patch 1103): kernelbase's console.c includes it on every host.
++cp "$root/wine/ps5/console/pw_console_nowin.h" "$tree/dlls/kernelbase/pw_console_nowin.h" ||
++    fail "cannot stage the windowless console's rules"
+ 
+ # winegstreamer's PE side is the console's media decoders and parsers (patch
+ # 0490), built here whether or not the PC has GStreamer; its Unix side and
+@@ -84,7 +87,8 @@ configure_args="--prefix=/usr --enable-archs=i386,x86_64 --disable-tests --enabl
+  --without-gstreamer --without-ffmpeg"
+ stamp=$({ printf '%s\n' "$commit" "$configure_args"
+           for patch in $ordered; do cat "$patches/$patch"; done
+-          cat "$root/wine/ps5/memory/pw_wine_vm.h" "$root/wine/ps5/ntdll/pw_ntdll_query.h"; } | sha256sum | cut -c1-64)
++          cat "$root/wine/ps5/memory/pw_wine_vm.h" "$root/wine/ps5/ntdll/pw_ntdll_query.h" \
++              "$root/wine/ps5/console/pw_console_nowin.h"; } | sha256sum | cut -c1-64)
+ build=$work/build
+ if [ ! -f "$build/Makefile" ] || [ "$(cat "$build/.prospero-stamp" 2>/dev/null)" != "$stamp" ]; then
+     rm -rf "$build"
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 2f2f1a1..895d6c9 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -134,6 +134,10 @@ PE_MODULES="$PE_MODULES mmdevapi"
+ # PS5 PC Game Launcher 0.2.0-ps5steam.21 (1087, from Playden's runtime 1018): iphlpapi lists the adapters without DNS
+ # servers when DnsQueryConfig fails (patch 0919 makes it fail on the console), instead of failing GetAdaptersAddresses.
+ PE_MODULES="$PE_MODULES iphlpapi"
++# PS5 PC Game Launcher 0.2.0-ps5steam.21 (1102, from Playden's runtime 0969 = PC5 1012): msvcp90's and msvcp80's
++# ctype<char>::narrow is a tail call through the vtable as in Microsoft's, so a game calling it as another method
++# (Spider-Man: Web of Shadows) keeps its stack.
++PE_MODULES="$PE_MODULES msvcp80 msvcp90"
+ # Everything optional but FreeType (built below) is off: the console has none
+ # of these libraries, and a configure-time probe against the payload SDK must
+ # not pick up host headers.
+@@ -331,6 +335,12 @@ cp "$root/wine/ps5/files/pw_disk_space.h" "$tree/dlls/ntdll/unix/pw_disk_space.h
+ # base name, the processor number and a thread's CPU time, which loader.c, unix/process.c and unix/thread.c include.
+ cp "$root/wine/ps5/ntdll/pw_ntdll_query.h" "$tree/dlls/ntdll/pw_ntdll_query.h" ||
+     fail "cannot stage ntdll's query helpers"
++# PS5 PC Game Launcher (Wine patch 1101): which sends to the desktop window are answered at once.
++cp "$root/wine/ps5/win32u/pw_desktop_send.h" "$tree/dlls/win32u/pw_desktop_send.h" ||
++    fail "cannot stage the desktop window's send rule"
++# PS5 PC Game Launcher (Wine patch 1103): a console program without a console window.
++cp "$root/wine/ps5/console/pw_console_nowin.h" "$tree/dlls/kernelbase/pw_console_nowin.h" ||
++    fail "cannot stage the windowless console's rules"
+ 
+ cflags=${CFLAGS:--g -O2}
+ 
+@@ -344,7 +354,8 @@ stamp=$(
+           "$root/wine/ps5/input/pw_dualsense.h" "$root/wine/ps5/menu/pw_title_menu.h" \
+           "$root/wine/ps5/files/pw_base_dirs.h" "$root"/wine/ps5/net/*.h \
+           "$root/wine/ps5/memory/pw_wine_vm.h" "$root/wine/ps5/files/pw_disk_space.h" \
+-          "$root/wine/ps5/ntdll/pw_ntdll_query.h"; } | sha256sum | cut -c1-64)
++          "$root/wine/ps5/ntdll/pw_ntdll_query.h" "$root/wine/ps5/win32u/pw_desktop_send.h" \
++          "$root/wine/ps5/console/pw_console_nowin.h"; } | sha256sum | cut -c1-64)
+ build=$work/build
+ if [ ! -f "$build/Makefile" ] || [ "$(cat "$build/.prospero-stamp" 2>/dev/null)" != "$stamp" ]; then
+     rm -rf "$build"
+diff --git a/wine/patches/1101-win32u-ps5-do-not-wait-for-the-desktop-window-s-owner.patch b/wine/patches/1101-win32u-ps5-do-not-wait-for-the-desktop-window-s-owner.patch
+new file mode 100644
+index 0000000..6ab93c5
+--- /dev/null
++++ b/wine/patches/1101-win32u-ps5-do-not-wait-for-the-desktop-window-s-owner.patch
+@@ -0,0 +1,87 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Wed, 4 Nov 2026 22:00:00 +0100
++Subject: [PATCH] win32u: PS5: Don't wait for the desktop window's owner.
++
++A game that sent a message to the desktop window could stop forever: a
++frozen picture with almost no CPU in use and no crash (The Evil Within,
++its legal screen).
++
++On a desktop Wine, explorer owns the desktop window and reads its queue.
++On the PS5 the server creates that window and no process serves it. The
++window's handle entry still names the first thread that asked for it,
++so a message sent from any other thread goes to that thread's queue and
++the sender waits for a reply. If that thread never reads its queue, the
++reply never comes. The Evil Within's main thread only waits for the game
++thread, and the game thread calls InvalidateRect(NULL, NULL, TRUE), whose
++RDW_ERASENOW sends WM_ERASEBKGND to the desktop.
++
++If that thread does read its queue the reply is always 0, because this
++process holds no WND for the window: call_window_proc() and
++init_window_call_params() refuse it, so the desktop's window procedure
++never runs here. A sender on another thread now gets that 0 at once. The
++same goes for the message-only window, whose procedure also answers 0.
++
++This holds for every message that waits for a result (MSG_ASCII,
++MSG_UNICODE, MSG_OTHER_PROCESS), such as the WM_DISPLAYCHANGE from a
++display mode change. Notify and callback messages do not wait and stay as
++they were, as does a send from the named thread. A WH_CALLWNDPROC hook on
++the named thread no longer sees these sends.
++
++PS5 PC Game Launcher: the rule (another thread named, a send that waits)
++is pw_desktop_send_may_answer() in wine/ps5/win32u/pw_desktop_send.h,
++staged as dlls/win32u/pw_desktop_send.h by tools/build_wine_ps5.sh and
++checked on the host by tests/test_pw_desktop_send.c; an answered send is
++traced on the msg channel. Only built with WINE_PS5_USER_DRIVER.
++
++Ported from leolobato/prospero-win 38f0998 wine/patches/0967-win32u-ps5-do-not-wait-for-the-desktop-window-owner.patch (LGPL-2.1-or-later),
++commit by Leonardo Lobato (Playden's runtime), as Wine patch 1101 of PS5 PC Game Launcher.
++---
++ dlls/win32u/message.c | 24 ++++++++++++++++++++++++
++ 1 file changed, 24 insertions(+)
++
++diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
++index 8c9a2aa..54790fc 100644
++--- a/dlls/win32u/message.c
+++++ b/dlls/win32u/message.c
++@@ -36,6 +36,9 @@
++ #include "dde.h"
++ #include "immdev.h"
++ #include "wine/debug.h"
+++#ifdef WINE_PS5_USER_DRIVER
+++#include "pw_desktop_send.h"
+++#endif
++ 
++ WINE_DEFAULT_DEBUG_CHANNEL(msg);
++ WINE_DECLARE_DEBUG_CHANNEL(key);
++@@ -4422,6 +4425,27 @@ static BOOL process_message( struct send_message_info *info, DWORD_PTR *res_ptr,
++     if (!(info->dest_tid = get_window_thread( info->hwnd, &dest_pid ))) return FALSE;
++     if (is_exiting_thread( info->dest_tid )) return FALSE;
++ 
+++#ifdef WINE_PS5_USER_DRIVER
+++    /* no explorer serves the server-created desktop: its handle still names the
+++     * thread that first asked for it, which may never read its queue (The Evil
+++     * Within: InvalidateRect(NULL, NULL, TRUE) sends WM_ERASEBKGND to it). That
+++     * thread could only answer 0, as this process holds no WND for the window, so
+++     * a sender on another thread gets the 0 now. A new thread hasn't yet cached
+++     * the handles that is_desktop_window() reads (pw_desktop_send.h). */
+++    if (pw_desktop_send_may_answer( info->dest_tid, GetCurrentThreadId(),
+++                                    info->type == MSG_ASCII || info->type == MSG_UNICODE ||
+++                                    info->type == MSG_OTHER_PROCESS ))
+++    {
+++        cache_thread_desktop_windows();
+++        if (is_desktop_window( info->hwnd ))
+++        {
+++            TRACE( "hwnd %p msg %x answered for the desktop's owner %04x\n",
+++                   info->hwnd, info->msg, info->dest_tid );
+++            return pw_desktop_send_answer( res_ptr );
+++        }
+++    }
+++#endif
+++
++     if (info->params && info->dest_tid == GetCurrentThreadId() &&
++         !is_hooked( WH_CALLWNDPROC ) && !is_hooked( WH_CALLWNDPROCRET ) &&
++         thread_info->msg_call_depth <= MAX_WINPROC_RECURSION)
++-- 
++2.43.0
++
+diff --git a/wine/patches/1102-msvcp90-make-ctype-char-narrow-a-vtable-tail-call-like-native.patch b/wine/patches/1102-msvcp90-make-ctype-char-narrow-a-vtable-tail-call-like-native.patch
+new file mode 100644
+index 0000000..88edad0
+--- /dev/null
++++ b/wine/patches/1102-msvcp90-make-ctype-char-narrow-a-vtable-tail-call-like-native.patch
+@@ -0,0 +1,171 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Thu, 5 Nov 2026 17:00:00 +0100
++Subject: [PATCH] msvcp90: Make ctype<char>::narrow() a vtable tail call, like native.
++
++Native msvcp80 and msvcp90 compile narrow(first, last, dflt, dest) to
++"mov eax, [ecx]; jmp [eax + 0x20]": it only forwards to do_narrow().
++basic_streambuf<char>::sputn(ptr, count) compiles to the same bytes, with
++xsputn() in that vtable slot, and the linker keeps one copy for both.
++A program whose import table was rebuilt from addresses can therefore
++import narrow() where its code calls sputn() with two arguments.
++
++Wine's narrow() is a thiscall function that removes four arguments from
++the stack. Called as sputn(), it left the stack 8 bytes off, and the
++caller restored its saved registers from the wrong place: Spider-Man: Web
++of Shadows went on with a garbage register and crashed in its save-slot
++scan. The i386 export is now the same tail call as native, which serves
++both callers; 64-bit exports are unchanged.
++
++PS5 PC Game Launcher: msvcp90's misc test (i386) calls the export through
++byte thunks that measure the stack across the call, once as narrow() with
++a four-argument do_narrow in the slot and once as sputn() with a
++two-argument xsputn there: esp must not move and the slot's result must
++come back. On the old export the sputn() call corrupts the caller's frame.
++The same patch is PC5's Wine 1012 (bornaradusin/PC5 v2.3.13,
++patches/prospero-win/0144).
++
++Ported from leolobato/prospero-win fc7f6ba wine/patches/0969-msvcp90-make-ctype-char-narrow-a-vtable-tail-call-like-native.patch (LGPL-2.1-or-later),
++commit by Leonardo Lobato (Playden's runtime), as Wine patch 1102 of PS5 PC Game Launcher.
++---
++ dlls/msvcp80/msvcp80.spec |  2 +-
++ dlls/msvcp90/locale.c     |  9 ++++++
++ dlls/msvcp90/msvcp90.spec |  2 +-
++ dlls/msvcp90/tests/misc.c | 68 +++++++++++++++++++++++++++++++++++++++
++ 4 files changed, 79 insertions(+), 2 deletions(-)
++
++diff --git a/dlls/msvcp80/msvcp80.spec b/dlls/msvcp80/msvcp80.spec
++index e0c1beb..70c0b60 100644
++--- a/dlls/msvcp80/msvcp80.spec
+++++ b/dlls/msvcp80/msvcp80.spec
++@@ -6137,7 +6137,7 @@
++ @ thiscall -arch=i386 ?narrow@?$ctype@D@std@@QBEDDD@Z(ptr long long) ctype_char_narrow_ch
++ @ cdecl -arch=win64 ?narrow@?$ctype@D@std@@QEBADDD@Z(ptr long long) ctype_char_narrow_ch
++ @ cdecl -arch=arm ?narrow@?$ctype@D@std@@QBAPBDPBD0DPAD@Z(ptr ptr ptr long ptr) ctype_char_narrow
++-@ thiscall -arch=i386 ?narrow@?$ctype@D@std@@QBEPBDPBD0DPAD@Z(ptr ptr ptr long ptr) ctype_char_narrow
+++@ stdcall -arch=i386 -norelay ?narrow@?$ctype@D@std@@QBEPBDPBD0DPAD@Z() ctype_char_narrow_vtbl
++ @ cdecl -arch=win64 ?narrow@?$ctype@D@std@@QEBAPEBDPEBD0DPEAD@Z(ptr ptr ptr long ptr) ctype_char_narrow
++ @ cdecl -arch=arm ?narrow@?$ctype@G@std@@QBADGD@Z(ptr long long) ctype_wchar_narrow_ch
++ @ thiscall -arch=i386 ?narrow@?$ctype@G@std@@QBEDGD@Z(ptr long long) ctype_wchar_narrow_ch
++diff --git a/dlls/msvcp90/locale.c b/dlls/msvcp90/locale.c
++index 5ff2ad3..b46ab2b 100644
++--- a/dlls/msvcp90/locale.c
+++++ b/dlls/msvcp90/locale.c
++@@ -1804,6 +1804,15 @@ char __thiscall ctype_char_narrow_ch(const ctype_char *this, char ch, char dflt)
++ 
++ /* ?narrow@?$ctype@D@std@@QBEPBDPBD0DPAD@Z */
++ /* ?narrow@?$ctype@D@std@@QEBAPEBDPEBD0DPEAD@Z */
+++#if defined(__i386__) && _MSVCP_VER >= 80 && _MSVCP_VER <= 90
+++/* Native narrow() only jumps to do_narrow() through the vtable. basic_streambuf::sputn()
+++ * compiles to the same code, with xsputn() in that slot, and native shares one copy:
+++ * programs whose imports were rebuilt from addresses call sputn() through this export. */
+++__ASM_STDCALL_FUNC(ctype_char_narrow_vtbl, 0,
+++        "movl (%ecx), %eax\n\t"
+++        "jmp *32(%eax)")
+++#endif
+++
++ DEFINE_THISCALL_WRAPPER(ctype_char_narrow, 20)
++ const char* __thiscall ctype_char_narrow(const ctype_char *this,
++         const char *first, const char *last, char dflt, char *dest)
++diff --git a/dlls/msvcp90/msvcp90.spec b/dlls/msvcp90/msvcp90.spec
++index 9a76733..4f84c02 100644
++--- a/dlls/msvcp90/msvcp90.spec
+++++ b/dlls/msvcp90/msvcp90.spec
++@@ -6169,7 +6169,7 @@
++ @ thiscall -arch=i386 ?narrow@?$ctype@D@std@@QBEDDD@Z(ptr long long) ctype_char_narrow_ch
++ @ cdecl -arch=win64 ?narrow@?$ctype@D@std@@QEBADDD@Z(ptr long long) ctype_char_narrow_ch
++ @ cdecl -arch=arm ?narrow@?$ctype@D@std@@QBAPBDPBD0DPAD@Z(ptr ptr ptr long ptr) ctype_char_narrow
++-@ thiscall -arch=i386 ?narrow@?$ctype@D@std@@QBEPBDPBD0DPAD@Z(ptr ptr ptr long ptr) ctype_char_narrow
+++@ stdcall -arch=i386 -norelay ?narrow@?$ctype@D@std@@QBEPBDPBD0DPAD@Z() ctype_char_narrow_vtbl
++ @ cdecl -arch=win64 ?narrow@?$ctype@D@std@@QEBAPEBDPEBD0DPEAD@Z(ptr ptr ptr long ptr) ctype_char_narrow
++ @ cdecl -arch=arm ?narrow@?$ctype@G@std@@QBADGD@Z(ptr long long) ctype_wchar_narrow_ch
++ @ thiscall -arch=i386 ?narrow@?$ctype@G@std@@QBEDGD@Z(ptr long long) ctype_wchar_narrow_ch
++diff --git a/dlls/msvcp90/tests/misc.c b/dlls/msvcp90/tests/misc.c
++index 4b3c152..17c0cf1 100644
++--- a/dlls/msvcp90/tests/misc.c
+++++ b/dlls/msvcp90/tests/misc.c
++@@ -1130,6 +1130,71 @@ static void test__Wcsxfrm(void)
++     ok(!wcscmp(in, out), "out = %s\n", wine_dbgstr_w(out));
++ }
++ 
+++#ifdef __i386__
+++/* Native msvcp80 and msvcp90 compile ctype<char>::narrow(first, last, dflt, dest) to a tail jump
+++ * through the vtable's do_narrow slot ("mov eax, [ecx]; jmp [eax + 0x20]"), and the linker folds
+++ * basic_streambuf<char>::sputn(ptr, count), with xsputn in that slot, into the same bytes. A program
+++ * whose imports were rebuilt from addresses calls the export as either; each caller's arguments must
+++ * be removed by the function the vtable names (Spider-Man: Web of Shadows). */
+++static void test_ctype_char_narrow_vtbl(void)
+++{
+++    /* ULONGLONG WINAPI call(func, this, a, b): calls func as thiscall with a and b, returns
+++     * how far esp moved across the call (low half) and func's eax (high half) */
+++    static const BYTE call2[] = {
+++        0x55, 0x89, 0xe5, 0x56, 0x89, 0xe6,         /* push ebp; mov ebp, esp; push esi; mov esi, esp */
+++        0xff, 0x75, 0x14, 0xff, 0x75, 0x10,         /* push b; push a */
+++        0x8b, 0x4d, 0x0c, 0xff, 0x55, 0x08,         /* mov ecx, this; call func */
+++        0x89, 0xc2, 0x89, 0xe0, 0x29, 0xf0,         /* mov edx, eax; mov eax, esp; sub eax, esi */
+++        0x89, 0xf4, 0x5e, 0x5d, 0xc2, 0x10, 0x00,   /* mov esp, esi; pop esi; pop ebp; ret 16 */
+++    };
+++    /* ULONGLONG WINAPI call(func, this, a, b, c, d): the same with four arguments */
+++    static const BYTE call4[] = {
+++        0x55, 0x89, 0xe5, 0x56, 0x89, 0xe6,
+++        0xff, 0x75, 0x1c, 0xff, 0x75, 0x18, 0xff, 0x75, 0x14, 0xff, 0x75, 0x10,
+++        0x8b, 0x4d, 0x0c, 0xff, 0x55, 0x08,
+++        0x89, 0xc2, 0x89, 0xe0, 0x29, 0xf0,
+++        0x89, 0xf4, 0x5e, 0x5d, 0xc2, 0x18, 0x00,   /* ...; ret 24 */
+++    };
+++    /* xsputn(this, ptr, count): returns count, removes two arguments */
+++    static const BYTE xsputn[] = { 0x8b, 0x44, 0x24, 0x08, 0xc2, 0x08, 0x00 };
+++    /* do_narrow(this, first, last, dflt, dest): returns dest, removes four arguments */
+++    static const BYTE do_narrow[] = { 0x8b, 0x44, 0x24, 0x10, 0xc2, 0x10, 0x00 };
+++    ULONGLONG (WINAPI *p_call2)(void *, void *, void *, void *);
+++    ULONGLONG (WINAPI *p_call4)(void *, void *, void *, void *, void *, void *);
+++    void *narrow, *vtbl[16] = { 0 };
+++    struct { void **vtbl; } obj = { vtbl };
+++    char first[] = "abc", dest[4];
+++    ULONGLONG ret;
+++    BYTE *code;
+++
+++    narrow = GetProcAddress(msvcp, "?narrow@?$ctype@D@std@@QBEPBDPBD0DPAD@Z");
+++    ok(narrow != NULL, "ctype<char>::narrow not exported\n");
+++    if (!narrow) return;
+++    code = VirtualAlloc(NULL, 4096, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+++    memcpy(code, call2, sizeof(call2));
+++    memcpy(code + 64, call4, sizeof(call4));
+++    memcpy(code + 128, xsputn, sizeof(xsputn));
+++    memcpy(code + 192, do_narrow, sizeof(do_narrow));
+++    p_call2 = (void *)code;
+++    p_call4 = (void *)(code + 64);
+++
+++    /* called as narrow(): do_narrow's four arguments */
+++    vtbl[8] = code + 192;
+++    ret = p_call4(narrow, &obj, first, first + 3, (void *)'?', dest);
+++    ok((DWORD)ret == 0, "narrow() moved esp by %ld\n", (LONG)ret);
+++    ok((char *)(DWORD_PTR)(ret >> 32) == dest, "narrow() returned %p, expected %p\n",
+++            (void *)(DWORD_PTR)(ret >> 32), dest);
+++
+++    /* called as sputn(): xsputn's two arguments */
+++    vtbl[8] = code + 128;
+++    ret = p_call2(narrow, &obj, first, (void *)3);
+++    ok((DWORD)ret == 0, "narrow() called as sputn() moved esp by %ld\n", (LONG)ret);
+++    ok((DWORD)(ret >> 32) == 3, "narrow() called as sputn() returned %lu\n", (DWORD)(ret >> 32));
+++
+++    VirtualFree(code, 0, MEM_RELEASE);
+++}
+++#endif
+++
++ START_TEST(misc)
++ {
++     if(!init())
++@@ -1152,6 +1217,9 @@ START_TEST(misc)
++     test_raise_handler();
++     test__Strxfrm();
++     test__Wcsxfrm();
+++#ifdef __i386__
+++    test_ctype_char_narrow_vtbl();
+++#endif
++ 
++     ok(!invalid_parameter, "invalid_parameter_handler was invoked too many times\n");
++ 
++-- 
++2.43.0
++
+diff --git a/wine/patches/1103-kernelbase-a-console-without-a-window-takes-its-title-and-has-an-empty-screen-buffer.patch b/wine/patches/1103-kernelbase-a-console-without-a-window-takes-its-title-and-has-an-empty-screen-buffer.patch
+new file mode 100644
+index 0000000..bdaec0a
+--- /dev/null
++++ b/wine/patches/1103-kernelbase-a-console-without-a-window-takes-its-title-and-has-an-empty-screen-buffer.patch
+@@ -0,0 +1,227 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: bornaradusin <bornaradusin@users.noreply.github.com>
++Date: Tue, 3 Nov 2026 08:20:00 +0000
++Subject: [PATCH] kernelbase: A console without a window takes its title and has an
++ empty screen buffer.
++
++Streets of Rage 4 (.NET, a console program) sets Console.Title first
++thing and clears its console right after. Started without a console
++window, as the PS5's title starts every game, its console handle is
++CONSOLE_HANDLE_SHELL_NO_WINDOW and its standard handles have no screen
++buffer behind them: SetConsoleTitleW failed with ERROR_INVALID_ACCESS and
++.NET threw System.IO.IOException, and Console.Clear() threw "The handle is
++invalid" when GetConsoleScreenBufferInfo failed. The game ended before it
++started. On Windows the program would have had a console window.
++
++For a process started without a window:
++- SetConsoleTitleW (and SetConsoleTitleA through it) succeeds without
++  doing anything, as there is nowhere to show the title;
++- on one of its standard handles, a screen buffer call the console driver
++  refused answers an empty 80x25 buffer, white on black, cursor at the
++  top left (GetConsoleScreenBufferInfo, GetConsoleScreenBufferInfoEx);
++  FillConsoleOutputCharacter and FillConsoleOutputAttribute report the
++  cells they would have covered; SetConsoleCursorPosition succeeds without
++  doing anything.
++A real console, and any other handle, is answered as before.
++
++PS5 PC Game Launcher, beyond PC5's patches: a fill reports the cells
++from its coordinate to the buffer's end, counted as Wine's conhost counts
++them (0 below the buffer), instead of the length asked;
++GetConsoleCursorInfo answers a visible cursor of size 25 and
++SetConsoleCursorInfo succeeds, so .NET's Console.CursorVisible does not
++throw the same way. The rules are in wine/ps5/console/pw_console_nowin.h,
++staged as dlls/kernelbase/pw_console_nowin.h by tools/build_wine_ps5.sh
++and checked on the host by tests/test_pw_console_nowin.c.
++
++Ported from bornaradusin/PC5 v2.3.13 (fb458e5) patches/prospero-win/0119 and 0122,
++its wine/patches/0951-kernelbase-a-console-without-a-window-takes-its-title.patch and
++0964-kernelbase-a-console-without-a-window-has-an-empty-screen-buffer.patch (LGPL-2.1-or-later),
++as Wine patch 1103 of PS5 PC Game Launcher.
++---
++ dlls/kernelbase/console.c | 107 ++++++++++++++++++++++++++++++++++----
++ 1 file changed, 97 insertions(+), 10 deletions(-)
++
++diff --git a/dlls/kernelbase/console.c b/dlls/kernelbase/console.c
++index 8f9fa58..f836788 100644
++--- a/dlls/kernelbase/console.c
+++++ b/dlls/kernelbase/console.c
++@@ -39,6 +39,7 @@
++ #include "wine/condrv.h"
++ #include "wine/exception.h"
++ #include "wine/debug.h"
+++#include "pw_console_nowin.h"
++ #include "kernelbase.h"
++ 
++ WINE_DEFAULT_DEBUG_CHANNEL(console);
++@@ -110,6 +111,49 @@ static BOOL console_ioctl( HANDLE handle, DWORD code, void *in_buff, DWORD in_co
++     return set_ntstatus( status );
++ }
++ 
+++/* A console program started without a console window (CONSOLE_HANDLE_SHELL_NO_WINDOW, as the
+++ * PS5 title starts every game) has no screen buffer behind its standard handles, where Windows
+++ * would have opened a console window for it. .NET's Console.Clear() reads the buffer, fills it
+++ * and moves the cursor, and threw "The handle is invalid" when they failed (Streets of Rage 4, at
+++ * start); Console.CursorVisible reads and sets the cursor shape. For such a process's standard
+++ * handles, a screen buffer call the driver refused answers an empty 80x25 buffer, and filling it,
+++ * moving its cursor or shaping it succeeds without doing anything (pw_console_nowin.h). */
+++static BOOL no_window_std_handle( HANDLE handle )
+++{
+++    RTL_USER_PROCESS_PARAMETERS *params = RtlGetCurrentPeb()->ProcessParameters;
+++
+++    return pw_console_nowin_std_handle( params->ConsoleHandle, CONSOLE_HANDLE_SHELL_NO_WINDOW, handle,
+++                                        params->hStdInput, params->hStdOutput, params->hStdError );
+++}
+++
+++static void no_window_buffer_info( CONSOLE_SCREEN_BUFFER_INFO *info )
+++{
+++    struct pw_console_nowin_info plain;
+++
+++    pw_console_nowin_info( &plain );
+++    memset( info, 0, sizeof(*info) );
+++    info->dwSize.X              = plain.width;
+++    info->dwSize.Y              = plain.height;
+++    info->dwCursorPosition.X    = plain.cursor_x;
+++    info->dwCursorPosition.Y    = plain.cursor_y;
+++    info->wAttributes           = plain.attr;
+++    info->srWindow.Left         = plain.left;
+++    info->srWindow.Top          = plain.top;
+++    info->srWindow.Right        = plain.right;
+++    info->srWindow.Bottom       = plain.bottom;
+++    info->dwMaximumWindowSize.X = plain.max_width;
+++    info->dwMaximumWindowSize.Y = plain.max_height;
+++}
+++
+++/* the answer of a fill the driver refused: the cells it would have covered, or FALSE */
+++static BOOL no_window_fill( HANDLE handle, DWORD length, COORD coord, DWORD *written )
+++{
+++    if (!no_window_std_handle( handle )) return FALSE;
+++    *written = pw_console_nowin_fill_count( length, coord.X, coord.Y );
+++    SetLastError( ERROR_SUCCESS );
+++    return TRUE;
+++}
+++
++ BOOL is_console_handle( HANDLE handle )
++ {
++     IO_STATUS_BLOCK io;
++@@ -621,8 +665,10 @@ BOOL WINAPI DECLSPEC_HOTPATCH FillConsoleOutputAttribute( HANDLE handle, WORD at
++     params.wrap  = TRUE;
++     params.ch    = 0;
++     params.attr  = attr;
++-    return console_ioctl( handle, IOCTL_CONDRV_FILL_OUTPUT, &params, sizeof(params),
++-                          written, sizeof(*written), NULL );
+++    if (console_ioctl( handle, IOCTL_CONDRV_FILL_OUTPUT, &params, sizeof(params),
+++                       written, sizeof(*written), NULL ))
+++        return TRUE;
+++    return no_window_fill( handle, length, coord, written );
++ }
++ 
++ 
++@@ -664,8 +710,10 @@ BOOL WINAPI DECLSPEC_HOTPATCH FillConsoleOutputCharacterW( HANDLE handle, WCHAR
++     params.wrap  = TRUE;
++     params.ch    = ch;
++     params.attr  = 0;
++-    return console_ioctl( handle, IOCTL_CONDRV_FILL_OUTPUT, &params, sizeof(params),
++-                          written, sizeof(*written), NULL );
+++    if (console_ioctl( handle, IOCTL_CONDRV_FILL_OUTPUT, &params, sizeof(params),
+++                       written, sizeof(*written), NULL ))
+++        return TRUE;
+++    return no_window_fill( handle, length, coord, written );
++ }
++ 
++ 
++@@ -849,7 +897,13 @@ BOOL WINAPI DECLSPEC_HOTPATCH GetConsoleCursorInfo( HANDLE handle, CONSOLE_CURSO
++     struct condrv_output_info condrv_info;
++ 
++     if (!console_ioctl( handle, IOCTL_CONDRV_GET_OUTPUT_INFO, NULL, 0, &condrv_info, sizeof(condrv_info), NULL ))
++-        return FALSE;
+++    {
+++        if (!info || !no_window_std_handle( handle )) return FALSE;
+++        info->dwSize   = PW_CONSOLE_NOWIN_CURSOR_SIZE;
+++        info->bVisible = TRUE;
+++        SetLastError( ERROR_SUCCESS );
+++        return TRUE;
+++    }
++ 
++     if (!info)
++     {
++@@ -1022,7 +1076,12 @@ BOOL WINAPI DECLSPEC_HOTPATCH GetConsoleScreenBufferInfo( HANDLE handle, CONSOLE
++ 
++     if (!console_ioctl( handle , IOCTL_CONDRV_GET_OUTPUT_INFO, NULL, 0,
++                         &condrv_info, sizeof(condrv_info), NULL ))
++-        return FALSE;
+++    {
+++        if (!no_window_std_handle( handle )) return FALSE;
+++        no_window_buffer_info( info );
+++        SetLastError( ERROR_SUCCESS );
+++        return TRUE;
+++    }
++ 
++     info->dwSize.X              = condrv_info.width;
++     info->dwSize.Y              = condrv_info.height;
++@@ -1060,7 +1119,22 @@ BOOL WINAPI DECLSPEC_HOTPATCH GetConsoleScreenBufferInfoEx( HANDLE handle,
++ 
++     if (!console_ioctl( handle, IOCTL_CONDRV_GET_OUTPUT_INFO, NULL, 0, &condrv_info,
++                         sizeof(condrv_info), NULL ))
++-        return FALSE;
+++    {
+++        CONSOLE_SCREEN_BUFFER_INFO plain;
+++
+++        if (!no_window_std_handle( handle )) return FALSE;
+++        no_window_buffer_info( &plain );
+++        info->dwSize               = plain.dwSize;
+++        info->dwCursorPosition     = plain.dwCursorPosition;
+++        info->wAttributes          = plain.wAttributes;
+++        info->srWindow             = plain.srWindow;
+++        info->dwMaximumWindowSize  = plain.dwMaximumWindowSize;
+++        info->wPopupAttributes     = plain.wAttributes;
+++        info->bFullscreenSupported = FALSE;
+++        memset( info->ColorTable, 0, sizeof(info->ColorTable) );
+++        SetLastError( ERROR_SUCCESS );
+++        return TRUE;
+++    }
++ 
++     info->dwSize.X              = condrv_info.width;
++     info->dwSize.Y              = condrv_info.height;
++@@ -1549,8 +1623,11 @@ BOOL WINAPI DECLSPEC_HOTPATCH SetConsoleCursorInfo( HANDLE handle, CONSOLE_CURSO
++ 
++     params.info.cursor_size    = info->dwSize;
++     params.info.cursor_visible = info->bVisible;
++-    return console_ioctl( handle, IOCTL_CONDRV_SET_OUTPUT_INFO, &params, sizeof(params),
++-                          NULL, 0, NULL );
+++    if (console_ioctl( handle, IOCTL_CONDRV_SET_OUTPUT_INFO, &params, sizeof(params), NULL, 0, NULL ))
+++        return TRUE;
+++    if (!no_window_std_handle( handle )) return FALSE;
+++    SetLastError( ERROR_SUCCESS );
+++    return TRUE;
++ }
++ 
++ 
++@@ -1565,7 +1642,11 @@ BOOL WINAPI DECLSPEC_HOTPATCH SetConsoleCursorPosition( HANDLE handle, COORD pos
++ 
++     params.info.cursor_x = pos.X;
++     params.info.cursor_y = pos.Y;
++-    return console_ioctl( handle, IOCTL_CONDRV_SET_OUTPUT_INFO, &params, sizeof(params), NULL, 0, NULL );
+++    if (console_ioctl( handle, IOCTL_CONDRV_SET_OUTPUT_INFO, &params, sizeof(params), NULL, 0, NULL ))
+++        return TRUE;
+++    if (!no_window_std_handle( handle )) return FALSE;
+++    SetLastError( ERROR_SUCCESS );
+++    return TRUE;
++ }
++ 
++ 
++@@ -1728,6 +1809,12 @@ BOOL WINAPI DECLSPEC_HOTPATCH SetConsoleTitleW( LPCWSTR title )
++ {
++     TRACE( "%s\n", debugstr_w( title ));
++ 
+++    /* A console program started without a window (as the PS5 title starts a game: Streets of
+++     * Rage 4) has nowhere to show its title, where Windows would have opened a console window for
+++     * it; failing made .NET's Console.Title throw before the game started. */
+++    if (pw_console_nowin( RtlGetCurrentPeb()->ProcessParameters->ConsoleHandle, CONSOLE_HANDLE_SHELL_NO_WINDOW ))
+++        return TRUE;
+++
++     return console_ioctl( RtlGetCurrentPeb()->ProcessParameters->ConsoleHandle, IOCTL_CONDRV_SET_TITLE,
++                           (void *)title, lstrlenW(title) * sizeof(WCHAR), NULL, 0, NULL );
++ }
++-- 
++2.43.0
++
+diff --git a/wine/patches/1104-vkd3d-shader-saturate-in-a-vertex-shader-before-vs-3-0.patch b/wine/patches/1104-vkd3d-shader-saturate-in-a-vertex-shader-before-vs-3-0.patch
+new file mode 100644
+index 0000000..1484196
+--- /dev/null
++++ b/wine/patches/1104-vkd3d-shader-saturate-in-a-vertex-shader-before-vs-3-0.patch
+@@ -0,0 +1,84 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: bornaradusin <bornaradusin@users.noreply.github.com>
++Date: Tue, 3 Nov 2026 13:00:00 +0000
++Subject: [PATCH] vkd3d-shader/hlsl: Saturate with max and min in a vertex shader before
++ vs_3_0.
++
++A vertex shader has no saturate modifier before vs_3_0, but vkd3d-shader
++wrote saturate() as mov_sat in vs_1_x and vs_2_x shaders too. Far Cry
++assembles the listing of each shader it builds with fxc.exe again with
++its own d3dx9 assembler, which refused one ("error X2024: invalid
++instruction modifiers 'mov_sat'") and drew the sun's glow without it.
++saturate(x) is now min(max(x, 0), 1) there, as native fxc writes it.
++vs_3_0 and pixel shaders keep the modifier.
++
++PS5 PC Game Launcher: checked on the host by building Wine's bundled
++vkd3d-shader natively and compiling HLSL (vector, scalar, uniform,
++matrix and smoothstep saturates) for vs_1_1, vs_2_0, vs_2_a, vs_3_0,
++ps_2_0 and ps_3_0, disassembled with the D3D_ASM target: no _sat before
++vs_3_0, max and min instead; _sat kept for vs_3_0 and pixel shaders.
++
++Ported from bornaradusin/PC5 v2.3.13 (fb458e5) patches/prospero-win/0121, its
++wine/patches/0952-vkd3d-shader-saturate-in-a-vertex-shader-before-vs-3-0.patch (LGPL-2.1-or-later),
++as Wine patch 1104 of PS5 PC Game Launcher.
++---
++ libs/vkd3d/libs/vkd3d-shader/hlsl_codegen.c | 36 +++++++++++++++++++++
++ 1 file changed, 36 insertions(+)
++
++diff --git a/libs/vkd3d/libs/vkd3d-shader/hlsl_codegen.c b/libs/vkd3d/libs/vkd3d-shader/hlsl_codegen.c
++index a58f605..13289e6 100644
++--- a/libs/vkd3d/libs/vkd3d-shader/hlsl_codegen.c
+++++ b/libs/vkd3d/libs/vkd3d-shader/hlsl_codegen.c
++@@ -6203,6 +6203,41 @@ static struct hlsl_ir_node *lower_round(struct hlsl_ctx *ctx, struct hlsl_ir_nod
++     return hlsl_block_add_binary_expr(ctx, block, HLSL_OP2_ADD, sum, neg);
++ }
++ 
+++/* Lower SAT to MIN(MAX(x, 0), 1) in vertex shaders before vs_3_0, which have no
+++ * saturate modifier: native fxc writes max and min there too, and d3dx9's assembler
+++ * refuses mov_sat in a vs_2_0 listing ("invalid instruction modifiers"). */
+++static struct hlsl_ir_node *lower_sat_vs2(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr, struct hlsl_block *block)
+++{
+++    struct hlsl_constant_value zero_value, one_value;
+++    struct hlsl_type *type = instr->data_type;
+++    struct hlsl_ir_node *arg, *zero, *one, *max;
+++    unsigned int i, component_count;
+++    struct hlsl_ir_expr *expr;
+++
+++    if (instr->type != HLSL_IR_EXPR)
+++        return NULL;
+++    expr = hlsl_ir_expr(instr);
+++    if (expr->op != HLSL_OP1_SAT)
+++        return NULL;
+++    if (ctx->profile->type != VKD3D_SHADER_TYPE_VERTEX || ctx->profile->major_version >= 3)
+++        return NULL;
+++    if (!hlsl_type_is_floating_point(type) || type->class > HLSL_CLASS_VECTOR)
+++        return NULL;
+++    arg = expr->operands[0].node;
+++
+++    component_count = hlsl_type_component_count(type);
+++    for (i = 0; i < component_count; ++i)
+++    {
+++        zero_value.u[i].f = 0.0f;
+++        one_value.u[i].f = 1.0f;
+++    }
+++    zero = hlsl_block_add_constant(ctx, block, type, &zero_value, &instr->loc);
+++    one = hlsl_block_add_constant(ctx, block, type, &one_value, &instr->loc);
+++
+++    max = hlsl_block_add_binary_expr(ctx, block, HLSL_OP2_MAX, arg, zero);
+++    return hlsl_block_add_binary_expr(ctx, block, HLSL_OP2_MIN, max, one);
+++}
+++
++ /* Lower SIN/COS to SINCOS for SM1.  */
++ static struct hlsl_ir_node *lower_trig(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr, struct hlsl_block *block)
++ {
++@@ -16836,6 +16871,7 @@ static void process_entry_function(struct hlsl_ctx *ctx, struct vsir_program *pr
++         replace_ir(ctx, lower_sqrt, body);
++         replace_ir(ctx, lower_dot, body);
++         replace_ir(ctx, lower_round, body);
+++        replace_ir(ctx, lower_sat_vs2, body);
++         replace_ir(ctx, lower_trig, body);
++         replace_ir(ctx, lower_comparison_operators, body);
++         replace_ir(ctx, lower_logic_not, body);
++-- 
++2.43.0
++
+diff --git a/wine/ps5/console/pw_console_nowin.h b/wine/ps5/console/pw_console_nowin.h
+new file mode 100644
+index 0000000..5e28d00
+--- /dev/null
++++ b/wine/ps5/console/pw_console_nowin.h
+@@ -0,0 +1,80 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_CONSOLE_NOWIN_H
++#define PW_CONSOLE_NOWIN_H
++/*
++ * PS5 PC Game Launcher (Wine patch 1103, from PC5's Wine 0951 and 0964): a console program started
++ * without a console window.
++ *
++ * The title starts every game without a console window, so a console program's ConsoleHandle is
++ * CONSOLE_HANDLE_SHELL_NO_WINDOW and no screen buffer stands behind its standard handles, where
++ * Windows would have opened a console window for it. .NET's Console.Title (SetConsoleTitleW) and
++ * Console.Clear (GetConsoleScreenBufferInfo, FillConsoleOutputCharacter/Attribute,
++ * SetConsoleCursorPosition) failed and threw before Streets of Rage 4 started; Console.CursorVisible
++ * (Get/SetConsoleCursorInfo) throws the same way.
++ *
++ * In such a process only: setting the title succeeds without doing anything, and on one of the
++ * process's standard handles (stdin, stdout, stderr as the process parameters hold them) a screen
++ * buffer call the console driver refused answers an empty 80x25 buffer, white on black, cursor at
++ * the top left: a query answers it, a fill "writes" the cells left from the coordinate to the
++ * buffer's end (counted as Wine's conhost counts them, 0 below the buffer), and moving the cursor
++ * or setting the cursor shape succeeds without doing anything. A real console, and any other
++ * handle, is answered as before.
++ *
++ * Header only, no includes: kernelbase's console.c includes it (staged as
++ * dlls/kernelbase/pw_console_nowin.h by tools/build_wine_ps5.sh); tests/test_pw_console_nowin.c
++ * checks it on the host.
++ */
++
++enum { PW_CONSOLE_NOWIN_COLS = 80, PW_CONSOLE_NOWIN_ROWS = 25, PW_CONSOLE_NOWIN_ATTR = 0x0007,
++       PW_CONSOLE_NOWIN_CURSOR_SIZE = 25 };
++
++/* The fields of CONSOLE_SCREEN_BUFFER_INFO, in plain types. */
++struct pw_console_nowin_info
++{
++    short width, height, cursor_x, cursor_y, left, top, right, bottom, max_width, max_height;
++    unsigned short attr;
++};
++
++/* 1 for a process started without a console window. */
++static inline int pw_console_nowin(const void *console, const void *no_window)
++{
++    return console == no_window;
++}
++
++/* 1 when a refused screen-buffer call on handle is answered as the empty buffer: the process has
++ * no console window and handle is one of its standard handles. */
++static inline int pw_console_nowin_std_handle(const void *console, const void *no_window, const void *handle,
++                                              const void *std_in, const void *std_out, const void *std_err)
++{
++    if (!pw_console_nowin(console, no_window)) return 0;
++    return handle == std_out || handle == std_err || handle == std_in;
++}
++
++static inline void pw_console_nowin_info(struct pw_console_nowin_info *info)
++{
++    info->width = info->max_width = PW_CONSOLE_NOWIN_COLS;
++    info->height = info->max_height = PW_CONSOLE_NOWIN_ROWS;
++    info->cursor_x = info->cursor_y = 0;
++    info->left = info->top = 0;
++    info->right = PW_CONSOLE_NOWIN_COLS - 1;
++    info->bottom = PW_CONSOLE_NOWIN_ROWS - 1;
++    info->attr = PW_CONSOLE_NOWIN_ATTR;
++}
++
++/* Cells a fill of length cells from (x, y) covers, counted as Wine's conhost counts them
++ * (fill_output): from cell y * width + x, wrapping at each line's end and stopping at the buffer's
++ * end; 0 for a row below the buffer, and an x past the line's end runs on into the next lines. A
++ * negative coordinate (the console refuses it) covers nothing. */
++static inline unsigned int pw_console_nowin_fill_count(unsigned int length, int x, int y)
++{
++    const unsigned int cells = (unsigned int)PW_CONSOLE_NOWIN_COLS * PW_CONSOLE_NOWIN_ROWS;
++    unsigned int start, left;
++
++    if (x < 0 || y < 0 || y >= PW_CONSOLE_NOWIN_ROWS) return 0;
++    start = (unsigned int)y * PW_CONSOLE_NOWIN_COLS + (unsigned int)x;
++    if (start > cells) start = cells;
++    left = cells - start;
++    return length < left ? length : left;
++}
++
++#endif
+diff --git a/wine/ps5/win32u/pw_desktop_send.h b/wine/ps5/win32u/pw_desktop_send.h
+new file mode 100644
+index 0000000..913cf78
+--- /dev/null
++++ b/wine/ps5/win32u/pw_desktop_send.h
+@@ -0,0 +1,40 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_DESKTOP_SEND_H
++#define PW_DESKTOP_SEND_H
++/*
++ * PS5 PC Game Launcher (Wine patch 1101, from Playden's prospero-win 38f0998): a message sent to
++ * the PS5 desktop window does not wait for that window's "owner".
++ *
++ * On a desktop Wine, explorer owns the desktop window and reads its queue. On the PS5 the server
++ * creates the window and no process serves it; its handle entry names the first thread that asked
++ * for it. A message sent from another thread went to that thread's queue and the sender waited for
++ * a reply that never came when the thread does not read its queue (The Evil Within: the game
++ * thread's InvalidateRect(NULL, NULL, TRUE) sends WM_ERASEBKGND to the desktop while the main
++ * thread only waits for the game thread; a frozen legal screen). That thread could only have
++ * answered 0, as the process holds no WND for the desktop, so the sender gets the 0 at once.
++ *
++ * Only a send that waits for its result (SendMessage, SendMessageTimeout: MSG_ASCII, MSG_UNICODE,
++ * MSG_OTHER_PROCESS) from a thread other than the one named is answered here; notify and callback
++ * messages, posts and a send from the named thread itself go as before. Whether the window is the
++ * desktop (or the message-only window) is Wine's is_desktop_window(). Header only: win32u's
++ * message.c includes it (staged as dlls/win32u/pw_desktop_send.h by tools/build_wine_ps5.sh);
++ * tests/test_pw_desktop_send.c checks it on the host.
++ */
++#include <stdint.h>
++
++/* 1 when the send may be answered without its receiver: a thread is named, it is not the sender,
++ * and the send waits for its result. The desktop check (a server call on a thread's first use) is
++ * only made when this says 1. */
++static inline int pw_desktop_send_may_answer(uint32_t dest_tid, uint32_t self_tid, int waits_for_result)
++{
++    return dest_tid != 0 && dest_tid != self_tid && waits_for_result != 0;
++}
++
++/* The answer the named thread would have given: 0, as no WND exists here for the desktop. */
++static inline int pw_desktop_send_answer(uintptr_t *result)
++{
++    if (result) *result = 0;
++    return 1;
++}
++
++#endif
+-- 
+2.43.0
+

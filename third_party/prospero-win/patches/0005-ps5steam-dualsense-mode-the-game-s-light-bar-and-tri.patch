@@ -1,0 +1,431 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 25 Oct 2026 19:00:00 +0100
+Subject: [PATCH] ps5steam: dualsense mode, the game's light bar and trigger
+ effects
+
+PC5's patch 0004 makes the controller the DualSense a game finds and
+passes what the game sends it back to the title (pw_wine_dualsense_output),
+but only PC5's own title code (PW_PC5) applies the light bar and the
+adaptive triggers; a title built without it drove the motors alone.
+
+Without PW_PC5 the title now sends them on through libScePad too:
+scePadSetLightBar for the light bar, scePadSetTriggerEffect (the 120-byte
+ScePadTriggerEffectParam, both triggers, the effect pw_dualsense_trigger
+gives in libScePad's terms) for the triggers, each once the game sets it
+and again only when it changes (pw_wine_dualsense_feedback: games repeat
+their reports every frame). When the game is closed (the close combo or
+the deadline) the triggers lose their effect and the light bar gets the
+console's colour back (scePadResetLightBar), as the motors stop. The
+first change of each and every failure is logged
+(PW_WINE64 dualsense light=... / triggers=...).
+
+New pad ops (optional, NULL in tests that have none): pad_set_light,
+pad_reset_light, pad_set_triggers; pw_pad_ps5_light, pw_pad_ps5_triggers
+and pw_pad_ps5_trigger_param. The parameter layout is the one PC5 v1.3.0
+uses on the console (title/pc5_game_ps5.c). New imports: scePadSetLightBar,
+scePadResetLightBar, scePadSetTriggerEffect (libScePad, payload SDK v0.42).
+Host tests: test_pw_pad_ps5 (ops, failures, the parameter's bytes) and
+test_pw_wine_display (what is sent, and when).
+---
+ native/pw_pad_ps5.c          | 40 +++++++++++++++++++++++++++++-
+ native/pw_pad_ps5.h          | 32 +++++++++++++++++++++++-
+ native/pw_wine_display.c     | 28 +++++++++++++++++++++
+ native/pw_wine_display.h     | 16 ++++++++++++
+ native/wine64_main.c         | 47 +++++++++++++++++++++++++++++++++++-
+ tests/test_pw_pad_ps5.c      | 35 ++++++++++++++++++++++++++-
+ tests/test_pw_wine_display.c | 42 ++++++++++++++++++++++++++++++++
+ 7 files changed, 236 insertions(+), 4 deletions(-)
+
+diff --git a/native/pw_pad_ps5.c b/native/pw_pad_ps5.c
+index 316989c..54ab270 100644
+--- a/native/pw_pad_ps5.c
++++ b/native/pw_pad_ps5.c
+@@ -9,6 +9,9 @@ _Static_assert(sizeof(PwPadPs5Data)==120,"ScePad data ABI");
+ _Static_assert(offsetof(PwPadPs5Data,connected)==76,"ScePad connected offset");
+ _Static_assert(offsetof(PwPadPs5Data,timestamp)==80,"ScePad timestamp offset");
+ _Static_assert(offsetof(PwPadPs5Data,connected_count)==104,"ScePad generation offset");
++_Static_assert(sizeof(PwPadPs5TriggerParam)==120,"ScePadTriggerEffectParam ABI");
++_Static_assert(offsetof(PwPadPs5TriggerParam,command)==8 && sizeof(PwPadPs5TriggerCommand)==56,
++               "ScePadTriggerEffectCommand ABI");
+ 
+ #ifndef PW_PAD_PS5_HOST_TEST
+ extern int sceUserServiceInitialize(const void *);
+@@ -20,6 +23,10 @@ extern int scePadRead(int32_t,PwPadPs5Data *,int32_t);
+ extern int scePadClose(int32_t);
+ extern int scePadSetVibration(int32_t,const uint8_t *);
+ extern int scePadSetMotionSensorState(int32_t,_Bool);
++typedef struct PwPadPs5LightBar { uint8_t r,g,b,reserved; } PwPadPs5LightBar;   /* ScePadLightBarParam */
++extern int scePadSetLightBar(int32_t,const PwPadPs5LightBar *);
++extern int scePadResetLightBar(int32_t);
++extern int scePadSetTriggerEffect(int32_t,const PwPadPs5TriggerParam *);
+ static int platform_user_initialize(const void *p){return sceUserServiceInitialize(p);}
+ static int platform_foreground_user(int32_t *u){return sceUserServiceGetForegroundUser(u);}
+ static int platform_user_terminate(void){return sceUserServiceTerminate();}
+@@ -31,6 +38,10 @@ static int platform_pad_read(int32_t h,PwPadPs5Data *s,int32_t n)
+ static int platform_pad_close(int32_t h){return scePadClose(h);}
+ static int platform_pad_set_vibration(int32_t h,const uint8_t m[2]){return scePadSetVibration(h,m);}
+ static int platform_pad_set_motion(int32_t h,int32_t on){return scePadSetMotionSensorState(h,on!=0);}
++static int platform_pad_set_light(int32_t h,const uint8_t rgb[3])
++{const PwPadPs5LightBar light={rgb[0],rgb[1],rgb[2],0};return scePadSetLightBar(h,&light);}
++static int platform_pad_reset_light(int32_t h){return scePadResetLightBar(h);}
++static int platform_pad_set_triggers(int32_t h,const PwPadPs5TriggerParam *p){return scePadSetTriggerEffect(h,p);}
+ #endif
+ 
+ int pw_pad_ps5_platform_ops(PwPadPs5Ops *ops)
+@@ -41,7 +52,8 @@ int pw_pad_ps5_platform_ops(PwPadPs5Ops *ops)
+ #else
+     *ops=(PwPadPs5Ops){platform_user_initialize,platform_foreground_user,
+         platform_user_terminate,platform_pad_init,platform_pad_open,
+-        platform_pad_read,platform_pad_close,platform_pad_set_vibration,platform_pad_set_motion};return PW_OK;
++        platform_pad_read,platform_pad_close,platform_pad_set_vibration,platform_pad_set_motion,
++        platform_pad_set_light,platform_pad_reset_light,platform_pad_set_triggers};return PW_OK;
+ #endif
+ }
+ 
+@@ -158,3 +170,29 @@ int pw_pad_ps5_motion(PwPadPs5 *pad,int on)
+     pad->motion_rc=pad->ops.pad_set_motion(pad->pad_handle,on?1:0);
+     return pad->motion_rc<0?PW_ERR_STATE:PW_OK;
+ }
++
++int pw_pad_ps5_light(PwPadPs5 *pad,const uint8_t rgb[3])
++{
++    if(!pad || !pad->opened)return PW_ERR_PRECONDITION;
++    if(rgb?!pad->ops.pad_set_light:!pad->ops.pad_reset_light)return PW_ERR_UNSUPPORTED;
++    pad->light_rc=rgb?pad->ops.pad_set_light(pad->pad_handle,rgb):pad->ops.pad_reset_light(pad->pad_handle);
++    return pad->light_rc<0?PW_ERR_STATE:PW_OK;
++}
++
++void pw_pad_ps5_trigger_param(const PwPadPs5Trigger triggers[2],PwPadPs5TriggerParam *out)
++{
++    memset(out,0,sizeof(*out));out->mask=0x03;   /* L2 and R2 */
++    for(int i=0;i<2;i++) {
++        out->command[i].mode=triggers[i].mode<=6?triggers[i].mode:0;
++        if(out->command[i].mode)memcpy(out->command[i].data,triggers[i].data,sizeof(triggers[i].data));
++    }
++}
++
++int pw_pad_ps5_triggers(PwPadPs5 *pad,const PwPadPs5Trigger triggers[2])
++{
++    if(!pad || !pad->opened || !triggers)return PW_ERR_PRECONDITION;
++    if(!pad->ops.pad_set_triggers)return PW_ERR_UNSUPPORTED;
++    PwPadPs5TriggerParam param;pw_pad_ps5_trigger_param(triggers,&param);
++    pad->trigger_rc=pad->ops.pad_set_triggers(pad->pad_handle,&param);
++    return pad->trigger_rc<0?PW_ERR_STATE:PW_OK;
++}
+diff --git a/native/pw_pad_ps5.h b/native/pw_pad_ps5.h
+index 60a605c..9e3361d 100644
+--- a/native/pw_pad_ps5.h
++++ b/native/pw_pad_ps5.h
+@@ -17,6 +17,19 @@ typedef struct PwPadPs5Data {
+     uint8_t device_unique_data_length,device_unique_data[12];
+ } PwPadPs5Data;
+ 
++/* An adaptive trigger's effect in libScePad's terms: its mode
++ * (ScePadTriggerEffectMode: 0 off, 1 feedback, 2 weapon, 3 vibration, 4
++ * feedback by zone, 5 slope, 6 vibration by zone) and that mode's numbers in
++ * its order, as wine/ps5/input/pw_dualsense.h's pw_dualsense_trigger gives
++ * them. */
++typedef struct PwPadPs5Trigger { uint32_t mode;uint8_t data[11]; } PwPadPs5Trigger;
++/* scePadSetTriggerEffect's parameter (ScePadTriggerEffectParam, 120 bytes):
++ * which triggers (bit 0 L2, bit 1 R2), then L2's command and R2's. */
++typedef struct PwPadPs5TriggerCommand { uint32_t mode;uint8_t padding[4];uint8_t data[48]; } PwPadPs5TriggerCommand;
++typedef struct PwPadPs5TriggerParam {
++    uint8_t mask,padding[7];PwPadPs5TriggerCommand command[2];
++} PwPadPs5TriggerParam;
++
+ typedef struct PwPadPs5Ops {
+     int (*user_initialize)(const void *);
+     int (*foreground_user)(int32_t *);
+@@ -29,12 +42,17 @@ typedef struct PwPadPs5Ops {
+     int (*pad_set_vibration)(int32_t,const uint8_t motors[2]);
+     /* Optional: scePadSetMotionSensorState(handle, on), NULL if none. */
+     int (*pad_set_motion)(int32_t,int32_t);
++    /* Optional: scePadSetLightBar(handle, {r, g, b}), scePadResetLightBar
++     * and scePadSetTriggerEffect(handle, L2 and R2), NULL if none. */
++    int (*pad_set_light)(int32_t,const uint8_t rgb[3]);
++    int (*pad_reset_light)(int32_t);
++    int (*pad_set_triggers)(int32_t,const PwPadPs5TriggerParam *);
+ } PwPadPs5Ops;
+ 
+ typedef struct PwPadPs5 {
+     PwPad core;PwPadPs5Ops ops;int32_t user_id,pad_handle;
+     int user_initialize_rc,pad_init_rc,close_rc,terminate_rc,last_read_rc;
+-    int vibration_rc,motion_rc;
++    int vibration_rc,motion_rc,light_rc,trigger_rc;
+     uint64_t polls,empty_reads,read_errors,connected_samples,disconnected_samples,
+              intercepted_samples,generation_changes;
+     uint8_t last_generation;
+@@ -61,5 +79,17 @@ int pw_pad_ps5_vibrate(PwPadPs5 *,uint8_t large,uint8_t small);
+  * PW_ERR_UNSUPPORTED with no motion op, PW_ERR_PRECONDITION when the pad is
+  * not open, PW_ERR_STATE when the call fails (motion_rc keeps its result). */
+ int pw_pad_ps5_motion(PwPadPs5 *,int on);
++/* The light bar: rgb, or NULL for the console's own colour again
++ * (scePadResetLightBar). PW_OK, PW_ERR_UNSUPPORTED with no light op,
++ * PW_ERR_PRECONDITION when the pad is not open, PW_ERR_STATE when the call
++ * fails (light_rc keeps its result). */
++int pw_pad_ps5_light(PwPadPs5 *,const uint8_t rgb[3]);
++/* Both adaptive triggers' effects, L2 then R2 (mode 0: no effect). Results
++ * as pw_pad_ps5_light's, trigger_rc keeps the call's. */
++int pw_pad_ps5_triggers(PwPadPs5 *,const PwPadPs5Trigger triggers[2]);
++/* The parameter scePadSetTriggerEffect gets for two effects: both triggers,
++ * a mode above 6 sent as 0 (off), each mode's numbers at the start of its
++ * command's data. */
++void pw_pad_ps5_trigger_param(const PwPadPs5Trigger triggers[2],PwPadPs5TriggerParam *out);
+ 
+ #endif
+diff --git a/native/pw_wine_display.c b/native/pw_wine_display.c
+index 6113ac6..17e5073 100644
+--- a/native/pw_wine_display.c
++++ b/native/pw_wine_display.c
+@@ -154,6 +154,34 @@ int pw_wine_dualsense_state(const PwPadPs5 *pad, PwDualSenseState *out)
+     return 1;
+ }
+ 
++uint32_t pw_wine_dualsense_feedback(PwDualSenseFeedback *state, const PwDualSenseOutput *out)
++{
++    uint32_t send = 0;
++
++    if (!state || !out) return 0;
++    if ((out->set & PW_DUALSENSE_LIGHT) &&
++        (!(state->sent & PW_DUALSENSE_FEEDBACK_LIGHT) || memcmp(state->light, out->light, sizeof(state->light)))) {
++        memcpy(state->light, out->light, sizeof(state->light));
++        send |= PW_DUALSENSE_FEEDBACK_LIGHT;
++    }
++    if (out->set & (PW_DUALSENSE_LEFT_TRIGGER | PW_DUALSENSE_RIGHT_TRIGGER)) {
++        PwPadPs5Trigger triggers[2];
++        memset(triggers, 0, sizeof(triggers));
++        for (int i = 0; i < 2; i++) {
++            PwDualSenseTrigger trigger;
++            pw_dualsense_trigger(out->trigger[i], &trigger);
++            triggers[i].mode = trigger.mode;
++            memcpy(triggers[i].data, trigger.data, sizeof(triggers[i].data));
++        }
++        if (!(state->sent & PW_DUALSENSE_FEEDBACK_TRIGGERS) || memcmp(state->triggers, triggers, sizeof(triggers))) {
++            memcpy(state->triggers, triggers, sizeof(triggers));
++            send |= PW_DUALSENSE_FEEDBACK_TRIGGERS;
++        }
++    }
++    state->sent |= send;
++    return send;
++}
++
+ int pw_wine_script_pad(PwWinePad *pad, int connected, const PwScriptPad *script, int scripted)
+ {
+     if (!pad) return 0;
+diff --git a/native/pw_wine_display.h b/native/pw_wine_display.h
+index d2aa275..9a5c1b6 100644
+--- a/native/pw_wine_display.h
++++ b/native/pw_wine_display.h
+@@ -67,6 +67,22 @@ int pw_wine_game_pad(const PwPadPs5 *pad, PwWinePad *out);
+  * and a neutral state otherwise. */
+ int pw_wine_dualsense_state(const PwPadPs5 *pad, PwDualSenseState *out);
+ 
++/* dualsense mode without PC5's title (PS5Steam): what of the game's output
++ * reports the title sends on besides the motors, the light bar and the
++ * triggers' effects (in libScePad's terms, pw_dualsense_trigger), each only
++ * once the game has set it and when it changed: a game repeats its reports.
++ * sent says what was sent at least once (to be undone when the game
++ * closes). */
++enum { PW_DUALSENSE_FEEDBACK_LIGHT = 1u, PW_DUALSENSE_FEEDBACK_TRIGGERS = 2u };
++typedef struct PwDualSenseFeedback {
++    uint32_t sent;
++    uint8_t light[3];
++    PwPadPs5Trigger triggers[2];  /* L2, R2 */
++} PwDualSenseFeedback;
++/* The PW_DUALSENSE_FEEDBACK_* bits of what to send now for out; state then
++ * holds the values to send and remembers them. 0 for NULL arguments. */
++uint32_t pw_wine_dualsense_feedback(PwDualSenseFeedback *state, const PwDualSenseOutput *out);
++
+ /* A script build's scripted controller (src/pw_script_input.h) added to
+  * the real one in pad, which pw_wine_game_pad filled (connected says
+  * whether it is): the scripted buttons join the held ones, and each stick
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 55f49fd..8e8b338 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -957,9 +957,49 @@ static int start_thread(void (*entry)(void *), void *arg, size_t stack_bytes)
+     return status;
+ }
+ 
++#ifndef PW_PC5
++/* PS5Steam: the light bar and the triggers' effects the game sent last, and
++ * what of them reached the controller (undone when the game is closed). */
++static PwDualSenseFeedback dualsense_feedback;
++static uint64_t dualsense_lights, dualsense_triggers;
++
++static void dualsense_feedback_send(PwPadPs5 *pad, const PwDualSenseOutput *out)
++{
++    uint32_t send = pw_wine_dualsense_feedback(&dualsense_feedback, out);
++    if (send & PW_DUALSENSE_FEEDBACK_LIGHT) {
++        int status = pw_pad_ps5_light(pad, dualsense_feedback.light);
++        if (!dualsense_lights++ || status != PW_OK)
++            PS5LOG_LOG("PW_WINE64 dualsense light=%02x%02x%02x status=%s rc=%d", dualsense_feedback.light[0],
++                       dualsense_feedback.light[1], dualsense_feedback.light[2], pw_result_name(status), pad->light_rc);
++    }
++    if (send & PW_DUALSENSE_FEEDBACK_TRIGGERS) {
++        int status = pw_pad_ps5_triggers(pad, dualsense_feedback.triggers);
++        if (!dualsense_triggers++ || status != PW_OK)
++            PS5LOG_LOG("PW_WINE64 dualsense triggers=%u/%u status=%s rc=%d",
++                       (unsigned)dualsense_feedback.triggers[0].mode, (unsigned)dualsense_feedback.triggers[1].mode,
++                       pw_result_name(status), pad->trigger_rc);
++    }
++}
++
++/* The game is being closed: the triggers without effect and the console's
++ * own light bar colour again, if the game changed them. */
++static void dualsense_feedback_off(PwPadPs5 *pad)
++{
++    static const PwPadPs5Trigger off[2];
++    int light = PW_OK, triggers = PW_OK;
++    if (dualsense_feedback.sent & PW_DUALSENSE_FEEDBACK_TRIGGERS) triggers = pw_pad_ps5_triggers(pad, off);
++    if (dualsense_feedback.sent & PW_DUALSENSE_FEEDBACK_LIGHT) light = pw_pad_ps5_light(pad, NULL);
++    if (dualsense_feedback.sent)
++        PS5LOG_LOG("PW_WINE64 dualsense reset triggers=%s light=%s", pw_result_name(triggers), pw_result_name(light));
++    memset(&dualsense_feedback, 0, sizeof(dualsense_feedback));
++}
++#endif
++
+ /* dualsense mode: what the game asked of its DualSense (patch 0475). The
+  * motors always; with PC5, at its Vibration strength, and the light bar and
+- * the triggers' effects, which once the game sets them replace PC5's own. */
++ * the triggers' effects, which once the game sets them replace PC5's own;
++ * without PC5 (PS5Steam) the light bar and the triggers' effects as the
++ * game sets them. */
+ static void dualsense_effects(PwPadPs5 *pad, const PwDualSenseOutput *out, uint64_t *count)
+ {
+     uint8_t large = out->motor_large, small = out->motor_small;
+@@ -982,6 +1022,8 @@ static void dualsense_effects(PwPadPs5 *pad, const PwDualSenseOutput *out, uint6
+         }
+         pc5_game_output(&pc5_game, pad->pad_handle, &pc5, &large, &small);
+     }
++#else
++    dualsense_feedback_send(pad, out);
+ #endif
+     int vibrate = pw_pad_ps5_vibrate(pad, large, small);
+     if (!(*count)++ || vibrate != PW_OK)
+@@ -1530,6 +1572,9 @@ int main(int argc, char **argv)
+             };
+             close_requested = now;
+             if ((rumble || dualsense_output) && pad_status == PW_OK) (void)pw_pad_ps5_vibrate(&pad, 0, 0);
++#ifndef PW_PC5
++            if (dualsense_output && pad_status == PW_OK) dualsense_feedback_off(&pad);
++#endif
+             for (size_t i = 0; post_input && i < sizeof(alt_f4) / sizeof(alt_f4[0]); i++)
+                 (void)post_input(&alt_f4[i]);
+             PS5LOG_LOG("PW_WINE64 close requested by=%s", combo_ticks ? "combo" : "deadline");
+diff --git a/tests/test_pw_pad_ps5.c b/tests/test_pw_pad_ps5.c
+index e4ed5d8..c17e24c 100644
+--- a/tests/test_pw_pad_ps5.c
++++ b/tests/test_pw_pad_ps5.c
+@@ -20,8 +20,14 @@ static int pad_set_vibration(int32_t h,const uint8_t m[2])
+ {assert(h==7);vibration_calls++;memcpy(motors_seen,m,2);return vibration_rc;}
+ static int motion_calls,motion_rc,motion_seen=-1;
+ static int pad_set_motion(int32_t h,int32_t on){assert(h==7);motion_calls++;motion_seen=on;return motion_rc;}
++static int light_calls,reset_calls,light_rc;static uint8_t light_seen[3];
++static int pad_set_light(int32_t h,const uint8_t rgb[3]){assert(h==7);light_calls++;memcpy(light_seen,rgb,3);return light_rc;}
++static int pad_reset_light(int32_t h){assert(h==7);reset_calls++;return light_rc;}
++static int trigger_calls,trigger_rc;static PwPadPs5TriggerParam trigger_seen;
++static int pad_set_triggers(int32_t h,const PwPadPs5TriggerParam *p)
++{assert(h==7);trigger_calls++;trigger_seen=*p;return trigger_rc;}
+ static const PwPadPs5Ops ops={user_initialize,foreground,terminate,pad_init,pad_open,pad_read,pad_close,
+-                              pad_set_vibration,pad_set_motion};
++                              pad_set_vibration,pad_set_motion,pad_set_light,pad_reset_light,pad_set_triggers};
+ enum { CREATE=0x1,L1=0x400 };
+ static const PwPadKeyMap map[]={{L1,'Z',0,0,"left-flipper"}};
+ 
+@@ -102,7 +108,34 @@ int main(void)
+     assert(pw_pad_ps5_vibrate(&pad,1,1)==PW_ERR_UNSUPPORTED && vibration_calls==2);
+     pad.ops.pad_set_vibration=pad_set_vibration;
+     assert(pw_pad_ps5_vibrate(NULL,1,1)==PW_ERR_PRECONDITION);
++    /* PS5Steam: the light bar, set and reset, a failure kept, nothing
++     * without the op. */
++    const uint8_t rgb[3]={0x10,0x20,0x30};
++    assert(pw_pad_ps5_light(&pad,rgb)==PW_OK && light_calls==1 && !memcmp(light_seen,rgb,3) && !pad.light_rc);
++    assert(pw_pad_ps5_light(&pad,NULL)==PW_OK && reset_calls==1 && light_calls==1);
++    light_rc=-7;assert(pw_pad_ps5_light(&pad,rgb)==PW_ERR_STATE && pad.light_rc==-7);light_rc=0;
++    pad.ops.pad_set_light=NULL;
++    assert(pw_pad_ps5_light(&pad,rgb)==PW_ERR_UNSUPPORTED && pw_pad_ps5_light(&pad,NULL)==PW_OK);
++    pad.ops.pad_set_light=pad_set_light;pad.ops.pad_reset_light=NULL;
++    assert(pw_pad_ps5_light(&pad,NULL)==PW_ERR_UNSUPPORTED && reset_calls==2);
++    pad.ops.pad_reset_light=pad_reset_light;
++    assert(pw_pad_ps5_light(NULL,rgb)==PW_ERR_PRECONDITION);
++    /* The triggers: libScePad's 120-byte parameter, both triggers, each
++     * mode's numbers at the start of its command, an unknown mode off. */
++    PwPadPs5Trigger effects[2]={{2,{3,7,6}},{9,{1,2}}};
++    assert(pw_pad_ps5_triggers(&pad,effects)==PW_OK && trigger_calls==1 && !pad.trigger_rc);
++    const uint8_t *raw=(const uint8_t *)&trigger_seen;
++    assert(sizeof(trigger_seen)==120 && raw[0]==0x03 && raw[8]==2 && raw[16]==3 && raw[17]==7 && raw[18]==6);
++    assert(raw[64]==0 && raw[72]==0 && !trigger_seen.command[1].mode);
++    effects[1]=(PwPadPs5Trigger){6,{12,1,2,3,4,5,6,7,8,8,8}};
++    assert(pw_pad_ps5_triggers(&pad,effects)==PW_OK && raw[64]==6 && raw[72]==12 && raw[82]==8 && !raw[83]);
++    trigger_rc=-9;assert(pw_pad_ps5_triggers(&pad,effects)==PW_ERR_STATE && pad.trigger_rc==-9);trigger_rc=0;
++    assert(pw_pad_ps5_triggers(&pad,NULL)==PW_ERR_PRECONDITION && pw_pad_ps5_triggers(NULL,effects)==PW_ERR_PRECONDITION);
++    pad.ops.pad_set_triggers=NULL;
++    assert(pw_pad_ps5_triggers(&pad,effects)==PW_ERR_UNSUPPORTED && trigger_calls==3);
++    pad.ops.pad_set_triggers=pad_set_triggers;
+     assert(pw_pad_ps5_close(&pad)==PW_OK);
++    assert(pw_pad_ps5_light(&pad,rgb)==PW_ERR_PRECONDITION && pw_pad_ps5_triggers(&pad,effects)==PW_ERR_PRECONDITION);
+     assert(pw_pad_ps5_vibrate(&pad,1,1)==PW_ERR_PRECONDITION && vibration_calls==2);
+     assert(close_calls==1&&terminate_calls==1&&!pad.opened&&!pad.owns_user_service);
+ 
+diff --git a/tests/test_pw_wine_display.c b/tests/test_pw_wine_display.c
+index f195db0..2271197 100644
+--- a/tests/test_pw_wine_display.c
++++ b/tests/test_pw_wine_display.c
+@@ -225,6 +225,47 @@ static void test_pad(void)
+     assert(xinput.thumb_lx == 64 * 32767 / 127 && xinput.thumb_ly == 64 * 32767 / 128);
+ }
+ 
++/* PS5Steam: the light bar and the triggers' effects a game sets, sent once
++ * each and again only when they change. */
++static void test_dualsense_feedback(void)
++{
++    PwDualSenseFeedback state;
++    PwDualSenseOutput out;
++    uint8_t report[PW_DUALSENSE_OUTPUT_SIZE];
++
++    memset(&state, 0, sizeof(state));
++    memset(&out, 0, sizeof(out));
++    assert(pw_wine_dualsense_feedback(NULL, &out) == 0 && pw_wine_dualsense_feedback(&state, NULL) == 0);
++    assert(pw_wine_dualsense_feedback(&state, &out) == 0 && !state.sent);   /* nothing set yet */
++    /* Only the motors: nothing for the light bar or the triggers. */
++    memset(report, 0, sizeof(report));
++    report[0] = 2; report[1] = 0x03; report[3] = 9; report[4] = 10;
++    assert(pw_dualsense_parse_output(report, sizeof(report), &out) == 1);
++    assert(pw_wine_dualsense_feedback(&state, &out) == 0);
++    /* The light bar: sent, not again while it stays, again when it changes. */
++    report[1] = 0; report[2] = 0x04; report[45] = 0xff; report[46] = 0x40; report[47] = 0x00;
++    assert(pw_dualsense_parse_output(report, sizeof(report), &out) == 1);
++    assert(pw_wine_dualsense_feedback(&state, &out) == PW_DUALSENSE_FEEDBACK_LIGHT);
++    assert(state.light[0] == 0xff && state.light[1] == 0x40 && state.light[2] == 0 && state.sent == PW_DUALSENSE_FEEDBACK_LIGHT);
++    assert(pw_dualsense_parse_output(report, sizeof(report), &out) == 1 && pw_wine_dualsense_feedback(&state, &out) == 0);
++    report[47] = 0x01;
++    assert(pw_dualsense_parse_output(report, sizeof(report), &out) == 1);
++    assert(pw_wine_dualsense_feedback(&state, &out) == PW_DUALSENSE_FEEDBACK_LIGHT && state.light[2] == 1);
++    /* The right trigger's resistance (0x01: from 128 of 255, firmness 255):
++     * libScePad's feedback from 5 of 9 at 8 of 8; the left one off. */
++    report[2] = 0; report[1] = 0x04; report[11] = 0x01; report[12] = 128; report[13] = 255;
++    assert(pw_dualsense_parse_output(report, sizeof(report), &out) == 1);
++    assert(pw_wine_dualsense_feedback(&state, &out) == PW_DUALSENSE_FEEDBACK_TRIGGERS);
++    assert(state.triggers[1].mode == PW_DS_TRIGGER_FEEDBACK && state.triggers[1].data[0] == 5 && state.triggers[1].data[1] == 8);
++    assert(state.triggers[0].mode == PW_DS_TRIGGER_OFF);
++    assert(state.sent == (PW_DUALSENSE_FEEDBACK_LIGHT | PW_DUALSENSE_FEEDBACK_TRIGGERS));
++    assert(pw_dualsense_parse_output(report, sizeof(report), &out) == 1 && pw_wine_dualsense_feedback(&state, &out) == 0);
++    /* The effect turned off is a change. */
++    report[11] = 0x05;
++    assert(pw_dualsense_parse_output(report, sizeof(report), &out) == 1);
++    assert(pw_wine_dualsense_feedback(&state, &out) == PW_DUALSENSE_FEEDBACK_TRIGGERS && !state.triggers[1].mode);
++}
++
+ /* The sticks' directions as buttons, with a release threshold below the
+  * press one, the pointer's stick left out, and nothing while disconnected. */
+ /* dualsense mode: the pad in full. */
+@@ -407,6 +448,7 @@ int main(void)
+     test_pointer_fraction();
+     test_pad();
+     test_dualsense_state();
++    test_dualsense_feedback();
+     test_stick_buttons();
+     test_script_pad();
+     printf("wine display passed: frame box copy, newest frame, refusals, concurrent put/take, "

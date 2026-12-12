@@ -1,0 +1,1170 @@
+From 71c5ce94888d09616b077281347f6647d811e00d Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 17 Nov 2026 20:00:00 +0100
+Subject: [PATCH] ps5steam: direct memory for the child loader's programs, a
+ reserve in the title, Wine 1230 (C39)
+
+Console, 2026-11-17, runtime 0.2.0-ps5steam.28, Antstream Arcade with
+PW_CHILDREN=1 (the CEF helper is a 32-bit program, WoW64): the helper's
+ntdll and Wine modules loaded in user space (wow64native, win32u and
+wowprospero status 0, 0 unresolved), Wine started and connected. Then:
+
+  wine-ps5: direct memory 12288 MiB, largest free block 0 MiB (status 0x8002000c)
+  wine-ps5: direct memory allocate refused: address 0, 52428800 bytes, ...
+            status 0x80020023, largest free block 0 MiB (refusal 1..3)
+  err:virtual:try_map_free_area mmap() error Cannot allocate memory,
+            range 100000000-103200000, unix_prot 0x3.
+
+and about 3800 "reservation refused" lines stepping 64 KiB at a time
+through the 512 GiB area ntdll reserves at 0x1000000000: the process
+stayed alive doing nothing. The helpers started after it failed at once:
+their heap table (1.5 MiB) and their shared user data page
+("map_fixed_area out of memory for 7ffe0000-7ffe1000", c0000017) were
+refused the same way. The title had 11290 MiB of direct memory free.
+sceKernelAllocateMainDirectMemory in a payload elfldr starts draws on the
+system partition, which has next to no budget there: the first helper got
+a little, the later ones nothing. PS5_MihawkOS found the same and takes a
+payload's direct memory with sceKernelAllocateDirectMemoryForApp, from the
+running application's pool (ee6f530 native/proton_payload_child.c,
+payload_allocate_direct; GPL-3.0-or-later, the idea only).
+
+- wine/ps5/children/pw_children_dmem.h (pure, tests/test_pw_children_dmem.c):
+  PW_CHILDREN_DMEM_MIB (default 1536 MiB, 0 holds none, else clamped to
+  256..4096), one slice per program that may run at once (PW_CHILDREN_MAX,
+  1536 / 4 = 384 MiB, whole 2 MiB pages, at least 64), the slices the
+  title holds while n programs run, and a program's books: its cap (the
+  hand-over value, the default slice for 0 from an older title), a claim
+  before the kernel call, settled after, releases never below zero.
+- native/pw_children_ps5.c (the title, only with PW_CHILDREN=1): takes the
+  slices at the start (sceKernelAllocateDirectMemory, never mapped), gives
+  one back to the pool just before each start (pw_children_ps5_spawn, now
+  ntdll's spawn function and the profile helper's), takes slices back for
+  programs that ended (next start, census) and after a failed start.
+  native/pw_children_run.c sends the slice as the hand-over frame's value.
+  Lines: "PW_WINE64 children direct reserve <r> MiB: <k> slices of <s> MiB,
+  held <h>, per program <s> MiB, status 0x<x>", "... gave <s> MiB to a
+  start (started|failed): held <h> of <k>, given <g>, taken back <t>",
+  "... <why>: held <h> of <k> slices of <s> MiB, running <n>, status 0x<x>".
+- native/child/pw_child_dmem_ps5.c (pw_child.elf only): the modules the
+  user-space loader maps get sceKernelAllocateMainDirectMemory (ForApp over
+  the whole pool within the cap; the plain call only when ForApp refuses),
+  sceKernelAvailableDirectMemorySize (what is left of the cap),
+  sceKernelReleaseDirectMemory (the kernel's, then the books) and
+  sceKernelMapDirectMemory (GPU protection bits refused: MihawkOS never
+  maps a payload's direct memory with them) from here
+  (pw_prx_elf_ps5_set_override, asked after the loader's own overrides).
+  pw_child.c reads the cap from the hand-over, sets
+  WINE_PS5_HEAP_HEADROOM_MB=0 unless the game's environment has it (the
+  cap bounds the heap; a payload has no flexible memory to spill to), and
+  says "memory budget: flexible <x> MiB free, direct reserve <y> MiB, used
+  <z> MiB, refusals <n> (<when>)" with a second line (peak, allocations,
+  releases, over the cap, GPU mappings refused) at the start, the first
+  refusal, a failed step and the end (exit, STOP, the title gone).
+- Wine patch 1230 (ntdll virtual.c, pw_children_rules.h
+  pw_children_free_area_stop): in a helper, map_free_area ends at once when
+  memory was refused and after 1024 refused addresses in one search; the
+  title and a process with neither role search exactly as before.
+  docker side: test_pw_children_dmem in the title's and Wine's host tests.
+
+Nothing changes for a game without PW_CHILDREN=1: no reserve, the title's
+spawn function is never called, and Wine 1230 answers "as before" outside
+a helper.
+---
+ Makefile                                      |   4 +-
+ native/child/pw_child.c                       |  45 ++++-
+ native/child/pw_child_dmem_ps5.c              | 117 +++++++++++++
+ native/child/pw_child_dmem_ps5.h              |  35 ++++
+ native/pw_children_ps5.c                      | 112 ++++++++++++-
+ native/pw_children_ps5.h                      |   4 +
+ native/pw_children_run.c                      |   3 +-
+ native/pw_children_run.h                      |   1 +
+ native/pw_prx_elf_ps5.c                       |   7 +-
+ native/pw_prx_elf_ps5.h                       |   5 +
+ native/wine64_main.c                          |   2 +-
+ tests/test_pw_children_dmem.c                 |  87 ++++++++++
+ tests/test_pw_children_rules.c                |  19 +++
+ tests/test_pw_children_run.c                  |   5 +
+ tools/build_native.sh                         |   3 +-
+ ...lper-process-s-free-area-search-ends.patch | 129 ++++++++++++++
+ wine/ps5/children/pw_children_dmem.h          | 157 ++++++++++++++++++
+ wine/ps5/children/pw_children_rules.h         |  17 ++
+ 18 files changed, 742 insertions(+), 10 deletions(-)
+ create mode 100644 native/child/pw_child_dmem_ps5.c
+ create mode 100644 native/child/pw_child_dmem_ps5.h
+ create mode 100644 tests/test_pw_children_dmem.c
+ create mode 100644 wine/patches/1230-ntdll-ps5-a-helper-process-s-free-area-search-ends.patch
+ create mode 100644 wine/ps5/children/pw_children_dmem.h
+
+diff --git a/Makefile b/Makefile
+index 61f5e4a..17c9441 100644
+--- a/Makefile
++++ b/Makefile
+@@ -99,6 +99,8 @@ $(eval $(call test_rule,test_pw_children,tests/test_pw_children.c native/pw_chil
+ $(eval $(call test_rule,test_pw_children_allow,tests/test_pw_children_allow.c,))
+ $(eval $(call test_rule,test_pw_children_wire,tests/test_pw_children_wire.c,))
+ $(eval $(call test_rule,test_pw_children_budget,tests/test_pw_children_budget.c,))
++# PS5 PC Game Launcher (children, runtime .29): the direct-memory reserve and a program's cap.
++$(eval $(call test_rule,test_pw_children_dmem,tests/test_pw_children_dmem.c,))
+ $(eval $(call test_rule,test_pw_children_run,tests/test_pw_children_run.c native/pw_children_run.c native/pw_children_io.c,-pthread))
+ $(eval $(call test_rule,test_pw_children_helper,tests/test_pw_children_helper.c native/pw_children_helper.c,))
+ $(eval $(call test_rule,test_pw_children_fault,tests/test_pw_children_fault.c native/pw_children_fault.c,))
+@@ -200,7 +202,7 @@ $(eval $(call test_rule,test_pw_screen_layout,tests/test_pw_screen_layout.c,-lm)
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw_netctl_ps5 test_pw_nettables test_pw_desktop_send test_pw_screen_layout test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+-	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
++	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_dmem test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+diff --git a/native/child/pw_child.c b/native/child/pw_child.c
+index da26235..2446a82 100644
+--- a/native/child/pw_child.c
++++ b/native/child/pw_child.c
+@@ -43,6 +43,16 @@
+  * carrier eboot.bin at 0x400000, not this loader) that Wine's low reservation
+  * meets, and this loader's own text.
+  *
++ * Runtime .29 (.28's lines: the program's ntdll had every direct-memory
++ * allocation refused, 0x80020023, then searched the address space for ever):
++ * its direct memory comes from the application's pool with the cap the title
++ * sends in the hand-over frame (native/child/pw_child_dmem_ps5.h,
++ * wine/ps5/children/pw_children_dmem.h), ntdll's heap keeps no headroom here
++ * (WINE_PS5_HEAP_HEADROOM_MB=0 unless the game's environment sets it: the cap
++ * bounds it, and a payload has no flexible memory to spill to), and "memory
++ * budget" lines give the figures at the start, at the first refusal and at
++ * the end.
++ *
+  * Its own lines name the program by its hash only. Built with the payload SDK
+  * as an ELF of its own (tools/build_native.sh: pw_child.elf beside the
+  * title's eboot.bin), never into the title. From PC5's loader
+@@ -53,6 +63,7 @@
+ #include "../pw_children_fault.h"
+ #include "../pw_children_io.h"
+ #include "../pw_prx_elf_ps5.h"
++#include "pw_child_dmem_ps5.h"
+ #include "pw_wine_start.h"
+ #include "prospero_win.h"
+ 
+@@ -73,6 +84,7 @@ int32_t sceKernelLoadStartModule(const char *path, size_t argc, const void *argv
+                                  const void *option, int *result);
+ int sceKernelGetModuleInfo(int32_t handle, void *info);
+ int sceKernelDlsym(int32_t handle, const char *symbol, void **address);
++int sceKernelAvailableFlexibleMemorySize(size_t *bytes);
+ 
+ enum {
+     WINE_STACK = 16u << 20,
+@@ -125,10 +137,27 @@ static void send_frame(const struct pw_children_frame *frame, const void *payloa
+     pthread_mutex_unlock(&send_lock);
+ }
+ 
++/* runtime .29: the program's memory, numbers only (flexible -1: not readable) */
++static void memory_budget(const char *when)
++{
++    PwChildDmem b;
++    uint32_t gpu = 0;
++    size_t flexible = 0;
++    const long long flexible_mib = sceKernelAvailableFlexibleMemorySize(&flexible) ? -1 : (long long)(flexible >> 20);
++    pw_child_dmem_ps5_stats(&b, &gpu);
++    say("memory budget: flexible %lld MiB free, direct reserve %llu MiB, used %llu MiB, refusals %u (%s)", flexible_mib,
++        (unsigned long long)(b.cap >> 20), (unsigned long long)(b.used >> 20), b.refusals, when);
++    say("memory budget: peak %llu MiB, %u allocations, %u releases, %u over the cap, %u GPU mappings refused (%s)",
++        (unsigned long long)(b.peak >> 20), b.allocations, b.releases, b.over_cap, gpu, when);
++}
++static void memory_first_refusal(void) { memory_budget("first refusal"); }
++static void memory_at_exit(void) { memory_budget("end"); }
++
+ static void failed(int step, long long status)
+ {
+     struct pw_children_frame frame;
+     say("failed at %s, status %lld", pw_children_step_name(step), status);
++    memory_budget("failed");
+     if (control >= 0) {
+         pw_children_frame_set(&frame, PW_CHILDREN_FAILED, step, status, 0);
+         send_frame(&frame, NULL, NULL, 0);
+@@ -447,10 +476,15 @@ int main(void)
+         failed(PW_CHILDREN_STEP_HANDOVER, errno);
+     server_fd = rights[0];
+     control = rights[1];
++    /* runtime .29: the title's hand-over value is this program's direct-memory cap in MiB (0 from an older title) */
++    pw_child_dmem_ps5_init(pw_child_dmem_cap_bytes(frame.value));
++    pw_child_dmem_ps5_set_refused(memory_first_refusal);
+     pw_children_frame_set(&frame, PW_CHILDREN_HELD, (int32_t)getpid(), 0, 0);
+     if (pw_children_io_send(link, &frame, NULL, NULL, 0, 0)) failed(PW_CHILDREN_STEP_HANDOVER, errno);
+     close(link);
+     AT(2, "held, %u environment entries", (unsigned)boot.envc);
++    memory_budget("start");
++    (void)atexit(memory_at_exit);
+ 
+     /* the environment Wine gave, and the server socket: a started process's (WINESERVERSOCKET) in the
+      * helper role (WINE_PS5_SERVER_FD, Wine 1155), before ntdll first reads its role */
+@@ -465,6 +499,9 @@ int main(void)
+         setenv("WINE_PS5_HEADLESS", "1", 1) || setenv("PW_CHILD", "1", 1))
+         failed(PW_CHILDREN_STEP_WINE, errno);
+     (void)unsetenv("PW_CHILDREN");   /* a started program is never a title */
++    /* runtime .29: ntdll's heap keeps no headroom of direct memory here, unless the game's environment says */
++    say("heap headroom %s", setenv("WINE_PS5_HEAP_HEADROOM_MB", "0", 0) ? "unchanged (error)" :
++                            strcmp(getenv("WINE_PS5_HEAP_HEADROOM_MB"), "0") ? "from the environment" : "0 MiB");
+     AT(4, "server socket variables set");
+ 
+     /* ntdll.prx as the title loads it; the title's own libc module first when the console wants it */
+@@ -485,7 +522,10 @@ int main(void)
+     /* ntdll's unsigned ELF in this process (runtime .26), or the kernel's loader with PW_CHILD_KERNEL_LOADER=1 */
+     user_space = pw_prx_elf_wanted(getenv("PW_CHILD_KERNEL_LOADER"));
+     start_ops = user_space ? &elf_ops : &kernel_ops;
+-    if (user_space) pw_prx_elf_ps5_set_step(elf_progress);
++    if (user_space) {
++        pw_prx_elf_ps5_set_step(elf_progress);
++        pw_prx_elf_ps5_set_override(pw_child_dmem_ps5_override);   /* runtime .29: direct memory */
++    }
+     AT(5, "ntdll next, prefix %d, user-space loader %d", config.prefix != NULL, user_space);
+     status = pw_wine_start_load(&start, &config, start_ops);
+     if (!user_space && status != PW_OK && start.stage == PW_WINE_START_LOAD && boot.app0[0]) {
+@@ -547,12 +587,13 @@ int main(void)
+         if (w8 < 0 || pw_children_io_recv(control, &frame, NULL, 0, r, 0)) {
+             spawn_fail_all(EPIPE);
+             say("the title is gone (%d): the program ends", errno);
++            memory_budget("end");
+             _exit(1);
+         }
+         for (int i = 0; i < 2; i++) if (r[i] >= 0) close(r[i]);
+         switch (frame.kind) {
+         case PW_CHILDREN_SIGNAL: thread_signal((long)frame.extra, frame.value); break;
+-        case PW_CHILDREN_STOP: say("the title ends the program"); _exit(1);
++        case PW_CHILDREN_STOP: say("the title ends the program"); memory_budget("end"); _exit(1);
+         case PW_CHILDREN_SPAWNED:
+             pthread_mutex_lock(&spawn_lock);
+             spawn_error = frame.value;
+diff --git a/native/child/pw_child_dmem_ps5.c b/native/child/pw_child_dmem_ps5.c
+new file mode 100644
+index 0000000..dd6d429
+--- /dev/null
++++ b/native/child/pw_child_dmem_ps5.c
+@@ -0,0 +1,117 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (children, runtime .29): the direct memory of a program a game starts
++ * (native/child/pw_child_dmem_ps5.h). The ForApp call is PS5_MihawkOS's for a payload
++ * (ee6f530 native/proton_payload_child.c, payload_allocate_direct, GPL-3.0-or-later; an idea, not its code). */
++#include "pw_child_dmem_ps5.h"
++#include <pthread.h>
++#include <stddef.h>
++#include <string.h>
++
++extern int sceKernelAllocateDirectMemoryForApp(int64_t start, int64_t end, size_t bytes, size_t alignment, int type,
++                                               int64_t *offset);
++extern int sceKernelAllocateMainDirectMemory(size_t bytes, size_t alignment, int type, int64_t *offset);
++extern int sceKernelReleaseDirectMemory(int64_t offset, size_t bytes);
++extern int sceKernelMapDirectMemory(void **address, size_t bytes, int protection, int flags, int64_t offset,
++                                    size_t alignment);
++extern size_t sceKernelGetDirectMemorySize(void);
++
++/* nid_encode(<name>) of the libkernel functions overridden here (tests/test_runtime29.py computes them) */
++#define ALLOCATE_MAIN_NID "B+vc2AO2Zrc"   /* sceKernelAllocateMainDirectMemory */
++#define AVAILABLE_NID "C0f7TJcbfac"       /* sceKernelAvailableDirectMemorySize */
++#define RELEASE_NID "MBuItvba6z8"         /* sceKernelReleaseDirectMemory */
++#define MAP_NID "L-Q3LEjIbgA"             /* sceKernelMapDirectMemory */
++
++#define SCE_ENOMEM ((int)0x8002000c)
++#define SCE_EACCES ((int)0x8002000d)
++#define GPU_BITS 0xf0
++
++static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
++static PwChildDmem books;
++static uint32_t gpu_refused;
++static void (*on_refused)(void);
++static int refused_said;
++
++void pw_child_dmem_ps5_init(uint64_t cap)
++{
++    pthread_mutex_lock(&lock);
++    pw_child_dmem_init(&books, cap);
++    pthread_mutex_unlock(&lock);
++}
++
++void pw_child_dmem_ps5_set_refused(void (*refused)(void)) { on_refused = refused; }
++
++void pw_child_dmem_ps5_stats(PwChildDmem *out, uint32_t *gpu)
++{
++    pthread_mutex_lock(&lock);
++    *out = books;
++    if (gpu) *gpu = gpu_refused;
++    pthread_mutex_unlock(&lock);
++}
++
++/* The first refusal, once, outside the lock (the callback reads the books). */
++static void refused_once(void)
++{
++    if (on_refused && !__atomic_exchange_n(&refused_said, 1, __ATOMIC_ACQ_REL)) on_refused();
++}
++
++static int allocate(size_t bytes, size_t alignment, int type, int64_t *offset)
++{
++    int status;
++
++    pthread_mutex_lock(&lock);
++    status = pw_child_dmem_claim(&books, bytes) ? SCE_ENOMEM : 0;
++    pthread_mutex_unlock(&lock);
++    if (status) { refused_once(); return status; }
++    /* the application's pool; the system partition (next to nothing in a payload) only when that refuses */
++    status = sceKernelAllocateDirectMemoryForApp(0, (int64_t)sceKernelGetDirectMemorySize(), bytes, alignment, type,
++                                                 offset);
++    if (status) status = sceKernelAllocateMainDirectMemory(bytes, alignment, type, offset);
++    pthread_mutex_lock(&lock);
++    pw_child_dmem_settle(&books, bytes, status);
++    pthread_mutex_unlock(&lock);
++    if (status) refused_once();
++    return status;
++}
++
++/* What is left of the cap, as one block. */
++static int available(int64_t start, int64_t end, size_t alignment, int64_t *where, size_t *bytes)
++{
++    uint64_t left;
++    (void)end;
++    pthread_mutex_lock(&lock);
++    left = pw_child_dmem_left(&books);
++    pthread_mutex_unlock(&lock);
++    if (alignment > 1) left &= ~(uint64_t)(alignment - 1);
++    if (where) *where = start;
++    if (bytes) *bytes = (size_t)left;
++    return left ? 0 : SCE_ENOMEM;
++}
++
++static int release(int64_t offset, size_t bytes)
++{
++    const int status = sceKernelReleaseDirectMemory(offset, bytes);
++    if (!status) {
++        pthread_mutex_lock(&lock);
++        pw_child_dmem_release(&books, bytes);
++        pthread_mutex_unlock(&lock);
++    }
++    return status;
++}
++
++static int map(void **address, size_t bytes, int protection, int flags, int64_t offset, size_t alignment)
++{
++    if (protection & GPU_BITS) {
++        __atomic_add_fetch(&gpu_refused, 1, __ATOMIC_RELAXED);
++        return SCE_EACCES;
++    }
++    return sceKernelMapDirectMemory(address, bytes, protection, flags, offset, alignment);
++}
++
++uintptr_t pw_child_dmem_ps5_override(const char *nid)
++{
++    if (!strcmp(nid, ALLOCATE_MAIN_NID)) return (uintptr_t)allocate;
++    if (!strcmp(nid, AVAILABLE_NID)) return (uintptr_t)available;
++    if (!strcmp(nid, RELEASE_NID)) return (uintptr_t)release;
++    if (!strcmp(nid, MAP_NID)) return (uintptr_t)map;
++    return 0;
++}
+diff --git a/native/child/pw_child_dmem_ps5.h b/native/child/pw_child_dmem_ps5.h
+new file mode 100644
+index 0000000..23aa88e
+--- /dev/null
++++ b/native/child/pw_child_dmem_ps5.h
+@@ -0,0 +1,35 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_CHILD_DMEM_PS5_H
++#define PW_CHILD_DMEM_PS5_H
++/* PS5 PC Game Launcher (children, runtime .29): the direct memory of a
++ * program a game starts (wine/ps5/children/pw_children_dmem.h says why).
++ *
++ * The modules the user-space loader maps (native/pw_prx_elf_ps5.h) get these
++ * libkernel functions from here instead of the kernel:
++ * - sceKernelAllocateMainDirectMemory: sceKernelAllocateDirectMemoryForApp
++ *   over the whole pool (the application's direct memory, as MihawkOS's
++ *   payload_allocate_direct), within the program's cap; the system partition
++ *   (the plain call) only when ForApp refuses;
++ * - sceKernelAvailableDirectMemorySize: what is left of the cap, so ntdll's
++ *   heap and its log see the program's budget, not the empty system partition;
++ * - sceKernelReleaseDirectMemory: the kernel's, then the books;
++ * - sceKernelMapDirectMemory: the kernel's, except a mapping with GPU
++ *   protection bits, which is refused (MihawkOS: a payload never maps direct
++ *   memory with them; wired GPU memory hangs its teardown, "unwire timeout").
++ * Only in pw_child.elf; never in the title. */
++#include <stdint.h>
++#include "../../wine/ps5/children/pw_children_dmem.h"
++
++/* The cap in bytes (pw_child_dmem_cap_bytes of the hand-over frame's value). */
++void pw_child_dmem_ps5_init(uint64_t cap);
++
++/* PwPrxElfPs5Override: the function for one of the NIDs above, or 0. */
++uintptr_t pw_child_dmem_ps5_override(const char *nid);
++
++/* The books so far, and the GPU-bit mappings refused. */
++void pw_child_dmem_ps5_stats(PwChildDmem *out, uint32_t *gpu_refused);
++
++/* Called once, at the first refusal (pw_child prints its budget line). */
++void pw_child_dmem_ps5_set_refused(void (*refused)(void));
++
++#endif
+diff --git a/native/pw_children_ps5.c b/native/pw_children_ps5.c
+index bda0840..070a801 100644
+--- a/native/pw_children_ps5.c
++++ b/native/pw_children_ps5.c
+@@ -1,7 +1,9 @@
+ /* SPDX-License-Identifier: LGPL-2.1-or-later */
+ /* PS5 PC Game Launcher (children, PEERS C39 P2/P3): the console's side of the
+- * programs a game starts (pw_children_ps5.h). */
++ * programs a game starts (pw_children_ps5.h). Runtime .29: the direct-memory
++ * reserve the title holds for them (wine/ps5/children/pw_children_dmem.h). */
+ #include "pw_children_ps5.h"
++#include "../wine/ps5/children/pw_children_dmem.h"
+ #include "pw_children_run.h"
+ #include "pw_file_limits.h"
+ #include "ps5log/ps5log.h"
+@@ -15,6 +17,7 @@
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <netinet/in.h>
++#include <pthread.h>
+ #include <signal.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -28,6 +31,10 @@
+ 
+ extern int sceNetRecv(int socket, void *data, size_t length, int flags);
+ extern int *sceNetErrnoLoc(void);
++extern int sceKernelAllocateDirectMemory(int64_t start, int64_t end, size_t bytes, size_t alignment, int type,
++                                         int64_t *offset);
++extern int sceKernelReleaseDirectMemory(int64_t offset, size_t bytes);
++extern size_t sceKernelGetDirectMemorySize(void);
+ 
+ enum { ELFLDR_PORT = 9021, ELFLDR_TIMEOUT_US = 20000000, FILE_CENSUS_GAP = 64 };
+ 
+@@ -155,6 +162,101 @@ static void log_op(void *ctx, const char *line)
+     PS5LOG_LOG("%s", line);
+ }
+ 
++/* ---- runtime .29: the direct-memory reserve (pw_children_dmem.h) ----
++ * Slices of the application's direct memory the title takes and never maps, so the game cannot fill the pool the
++ * programs draw on (a program takes its memory with sceKernelAllocateDirectMemoryForApp, from the same pool). One
++ * slice goes back to the pool just before a start; the title takes slices back as programs end (at the next start
++ * or census). Only with PW_CHILDREN=1: nothing here runs otherwise. */
++enum { DMEM_ALIGN = 2u << 20, DMEM_TYPE = 3 /* as pw_videoout_ps5.c's */ };
++static pthread_mutex_t dmem_lock = PTHREAD_MUTEX_INITIALIZER;
++static struct {
++    uint32_t reserve_mib, slice_mib;
++    unsigned int slices, held, given, taken, short_takes;
++    int last_status;
++    int64_t offset[PW_CHILDREN_RUNNING_HARD];
++    uint8_t holds[PW_CHILDREN_RUNNING_HARD];
++} dmem;
++
++static int dmem_take_locked(void)
++{
++    const size_t bytes = (size_t)dmem.slice_mib << 20;
++    for (unsigned int i = 0; i < dmem.slices; i++) {
++        int64_t offset = 0;
++        int status;
++        if (dmem.holds[i]) continue;
++        status = sceKernelAllocateDirectMemory(0, (int64_t)sceKernelGetDirectMemorySize(), bytes, DMEM_ALIGN, DMEM_TYPE,
++                                               &offset);
++        if (status) { dmem.last_status = status; dmem.short_takes++; return status; }
++        dmem.offset[i] = offset;
++        dmem.holds[i] = 1;
++        dmem.held++;
++        return 0;
++    }
++    return -1;
++}
++
++static int dmem_give_locked(void)
++{
++    for (unsigned int i = 0; i < dmem.slices; i++) {
++        int status;
++        if (!dmem.holds[i]) continue;
++        status = sceKernelReleaseDirectMemory(dmem.offset[i], (size_t)dmem.slice_mib << 20);
++        if (status) { dmem.last_status = status; return status; }
++        dmem.holds[i] = 0;
++        dmem.held--;
++        return 0;
++    }
++    return -1;
++}
++
++/* Up to one slice per program not running; a refused take stops it (logged, tried again next time). */
++static void dmem_balance_locked(unsigned int running, const char *why)
++{
++    const unsigned int target = pw_children_dmem_target(dmem.slices, running), before = dmem.held;
++    while (dmem.held < target && !dmem_take_locked()) dmem.taken++;
++    if (dmem.held != before || dmem.held < target)
++        PS5LOG_LOG("PW_WINE64 children direct reserve %s: held %u of %u slices of %u MiB, running %u, status 0x%x", why,
++                   dmem.held, dmem.slices, dmem.slice_mib, running, (unsigned)dmem.last_status);
++}
++
++static void dmem_start(unsigned int max_running)
++{
++    pthread_mutex_lock(&dmem_lock);
++    dmem.reserve_mib = pw_children_dmem_reserve_mib(getenv(PW_CHILDREN_DMEM_ENV));
++    dmem.slice_mib = pw_children_dmem_slice_mib(dmem.reserve_mib, max_running);
++    dmem.slices = pw_children_dmem_slices(dmem.reserve_mib, max_running);
++    while (dmem.held < dmem.slices && !dmem_take_locked()) {}
++    PS5LOG_LOG("PW_WINE64 children direct reserve %u MiB: %u slices of %u MiB, held %u, per program %u MiB, status 0x%x",
++               dmem.reserve_mib, dmem.slices, dmem.slice_mib, dmem.held, dmem.slice_mib, (unsigned)dmem.last_status);
++    pthread_mutex_unlock(&dmem_lock);
++}
++
++/* Wine's spawn function and the helper's: a slice back to the pool, then the start; taken again if it failed. */
++int pw_children_ps5_spawn(const struct pw_children_spawn *spawn)
++{
++    PwChildrenRunStats stats;
++    int pid, saved, gave = 0;
++
++    pw_children_run_stats(&stats);
++    pthread_mutex_lock(&dmem_lock);
++    dmem_balance_locked(stats.running, "before a start");
++    if (dmem.held && !dmem_give_locked()) { gave = 1; dmem.given++; }
++    pthread_mutex_unlock(&dmem_lock);
++    pid = pw_children_run_spawn(spawn);
++    saved = errno;
++    pthread_mutex_lock(&dmem_lock);
++    if (gave)
++        PS5LOG_LOG("PW_WINE64 children direct reserve gave %u MiB to a start (%s): held %u of %u, given %u, taken back %u",
++                   dmem.slice_mib, pid < 0 ? "failed" : "started", dmem.held, dmem.slices, dmem.given, dmem.taken);
++    if (pid < 0) {
++        pw_children_run_stats(&stats);
++        dmem_balance_locked(stats.running, "after a failed start");
++    }
++    pthread_mutex_unlock(&dmem_lock);
++    errno = saved;
++    return pid;
++}
++
+ /* ---- the start ---- */
+ 
+ static int read_loader(void)
+@@ -218,12 +320,15 @@ int pw_children_ps5_start(const PwChildrenPs5 *config)
+     run.run_dirs[2] = "/user/temp";
+     run.run_dirs[3] = "/system_tmp";
+     run.max_running = pw_children_max_running(ps5.max_value);
++    run.child_dmem_mib = pw_children_dmem_slice_mib(pw_children_dmem_reserve_mib(getenv(PW_CHILDREN_DMEM_ENV)),
++                                                    run.max_running);
+     if (pw_children_run_init(&run, &ops)) {
+         PS5LOG_LOG("PW_WINE64 children off: the run did not start errno=%d", errno);
+         return -1;
+     }
++    dmem_start(run.max_running);
+     ps5.set_remote_kill(pw_children_run_signal);
+-    ps5.set_spawn(pw_children_run_spawn);
++    ps5.set_spawn(pw_children_ps5_spawn);
+     started = 1;
+     PS5LOG_LOG("PW_WINE64 children spawn=1 loader=%d loader_bytes=%zu max_running=%u", which, loader_size,
+                run.max_running);
+@@ -253,6 +358,9 @@ void pw_children_ps5_census(void (*census)(struct pw_children_census *out), cons
+ 
+     if (!started) return;
+     pw_children_run_stats(&stats);
++    pthread_mutex_lock(&dmem_lock);
++    dmem_balance_locked(stats.running, why);   /* runtime .29: slices of programs that ended */
++    pthread_mutex_unlock(&dmem_lock);
+     memset(&server, 0, sizeof(server));
+     if (census) census(&server);
+     pw_file_census(&files, FILE_CENSUS_GAP);
+diff --git a/native/pw_children_ps5.h b/native/pw_children_ps5.h
+index 726f71e..bbe40d3 100644
+--- a/native/pw_children_ps5.h
++++ b/native/pw_children_ps5.h
+@@ -32,6 +32,10 @@ typedef struct PwChildrenPs5 {
+ int pw_children_ps5_start(const PwChildrenPs5 *config);
+ int pw_children_ps5_started(void);
+ 
++/* Runtime .29: the spawn function ntdll and the profile's helper get - a slice of the title's direct-memory reserve
++ * goes back to the pool, then pw_children_run_spawn (the pid, or -1 with errno); a failed start takes it again. */
++int pw_children_ps5_spawn(const struct pw_children_spawn *spawn);
++
+ /* The guard's resident figure with the started programs' (MiB, src/pw_memory_guard.h). */
+ uint32_t pw_children_ps5_guard_resident(uint32_t title_mib);
+ 
+diff --git a/native/pw_children_run.c b/native/pw_children_run.c
+index 7b69d1f..e8fbbc8 100644
+--- a/native/pw_children_run.c
++++ b/native/pw_children_run.c
+@@ -535,7 +535,8 @@ int pw_children_run_spawn(const struct pw_children_spawn *spawn)
+     (void)fcntl(pair[1], F_SETFD, FD_CLOEXEC);
+     {
+         const int fds[2] = { spawn->server_fd, pair[1] };
+-        pw_children_frame_set(&frame, PW_CHILDREN_HANDOVER, 0, 0, 0);
++        /* runtime .29: the value is the program's direct-memory cap in MiB (pw_children_dmem.h) */
++        pw_children_frame_set(&frame, PW_CHILDREN_HANDOVER, (int32_t)config.child_dmem_mib, 0, 0);
+         if (pw_children_io_send(link, &frame, NULL, fds, 2, 0)) { error = errno; goto fail; }
+     }
+     /* only once the loader holds them are the title's copies closed (pw_children_wire.h) */
+diff --git a/native/pw_children_run.h b/native/pw_children_run.h
+index 19062bb..bc51134 100644
+--- a/native/pw_children_run.h
++++ b/native/pw_children_run.h
+@@ -63,6 +63,7 @@ typedef struct PwChildrenRunConfig {
+     const char *ntdll;           /* ntdll.prx as other processes see it */
+     const char *run_dirs[4];     /* folders for the hand-over socket, the first that takes one (NULL ends) */
+     unsigned int max_running;    /* pw_children_max_running(PW_CHILDREN_MAX) */
++    uint32_t child_dmem_mib;     /* runtime .29: each program's direct-memory cap, sent as the hand-over's value */
+     /* 0: the defaults below */
+     unsigned int connect_ms, reply_ms, ready_ms, hidden_ms, stop_ms, supervise_ms;
+ } PwChildrenRunConfig;
+diff --git a/native/pw_prx_elf_ps5.c b/native/pw_prx_elf_ps5.c
+index 3cd7d7f..a9d7d0e 100644
+--- a/native/pw_prx_elf_ps5.c
++++ b/native/pw_prx_elf_ps5.c
+@@ -6,7 +6,8 @@
+  * counters instead of lines. Runtime .27: every libkernel candidate, a function per unresolved NID. Runtime .28: the
+  * Wine modules ntdll opens (MihawkOS's sibling load_start, image handles and NID export table), from the shipped
+  * "<path>.elf" or from the plaintext container itself, a sibling a module imports from loaded first, the other
+- * system libraries by the module list's names. native/pw_prx_elf_ps5.h says why. */
++ * system libraries by the module list's names. Runtime .29: the caller's overrides (direct memory) after these.
++ * native/pw_prx_elf_ps5.h says why. */
+ #include "pw_prx_elf_ps5.h"
+ #include <errno.h>
+ #include <fcntl.h>
+@@ -71,6 +72,8 @@ static size_t list_count;
+ _Static_assert(PW_PRX_ELF_PS5_HANDLE == PW_PRX_ELF_FIRST_HANDLE, "ntdll keeps .26's handle");
+ 
+ void pw_prx_elf_ps5_set_step(PwPrxElfPs5Step callback) { step = callback; }
++static PwPrxElfPs5Override extra_override;   /* runtime .29 */
++void pw_prx_elf_ps5_set_override(PwPrxElfPs5Override override) { extra_override = override; }
+ const PwPrxElfImage *pw_prx_elf_ps5_image(void) { return ntdll_image.segment_count ? &ntdll_image : NULL; }
+ const PwPrxElfPs5Stats *pw_prx_elf_ps5_stats(void) { return &stats; }
+ static void point_of(int at, const PwPrxElfPs5Stats *s) { if (step) step(at, s); }
+@@ -279,7 +282,7 @@ static uintptr_t overridden(const char *nid)
+     if (!strcmp(nid, LOAD_START_NID)) return (uintptr_t)pw_prx_elf_ps5_wine_load_start;
+     if (!strcmp(nid, STOP_UNLOAD_NID)) return (uintptr_t)pw_prx_elf_ps5_stop_unload;
+     if (!strcmp(nid, DLSYM_NID)) return (uintptr_t)pw_prx_elf_ps5_dlsym;
+-    return 0;
++    return extra_override ? extra_override(nid) : 0;   /* runtime .29: the program's direct memory */
+ }
+ 
+ static uintptr_t resolve_import(void *opaque, const char *name, const char *library)
+diff --git a/native/pw_prx_elf_ps5.h b/native/pw_prx_elf_ps5.h
+index 0e3ca64..ba844ea 100644
+--- a/native/pw_prx_elf_ps5.h
++++ b/native/pw_prx_elf_ps5.h
+@@ -112,6 +112,11 @@ typedef struct PwPrxElfPs5Stats {
+ /* Called at each point with the stats so far (pw_child prints its "at 12x" line). */
+ typedef void (*PwPrxElfPs5Step)(int point, const PwPrxElfPs5Stats *stats);
+ void pw_prx_elf_ps5_set_step(PwPrxElfPs5Step step);
++/* Runtime .29: more libkernel functions a module this loader maps gets from the caller instead of the kernel (the
++ * program's direct memory, native/child/pw_child_dmem_ps5.h): the function for a NID, or 0. Asked after this
++ * loader's own; set before the first load. */
++typedef uintptr_t (*PwPrxElfPs5Override)(const char *nid);
++void pw_prx_elf_ps5_set_override(PwPrxElfPs5Override override);
+ 
+ /* Loads one image (ntdll's): PW_PRX_ELF_OK or a negative status, stats in pw_prx_elf_ps5_stats(). An unresolved
+  * import does not stop the load: its slot gets a function that says so and ends the process. */
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index c4068d2..2d69b38 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1182,7 +1182,7 @@ static int children_helper_wanted;              /* parsed OK and the started pro
+ static const char *children_helper_prefix;      /* the game's prefix as the title sees it */
+ 
+ static int helper_server_socket(void *ctx) { (void)ctx; return pw_children_server_socket(&children); }
+-static int helper_spawn(void *ctx, const struct pw_children_spawn *spawn) { (void)ctx; return pw_children_run_spawn(spawn); }
++static int helper_spawn(void *ctx, const struct pw_children_spawn *spawn) { (void)ctx; return pw_children_ps5_spawn(spawn); }
+ static void helper_close(void *ctx, int fd) { (void)ctx; close(fd); }
+ static int helper_host_path(void *ctx, const char *windows, char *out, size_t size)
+ {
+diff --git a/tests/test_pw_children_dmem.c b/tests/test_pw_children_dmem.c
+new file mode 100644
+index 0000000..a32a47b
+--- /dev/null
++++ b/tests/test_pw_children_dmem.c
+@@ -0,0 +1,87 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (children, runtime .29): the direct-memory reserve the
++ * title holds for the programs a game starts, and a program's cap
++ * (wine/ps5/children/pw_children_dmem.h). */
++#include "../wine/ps5/children/pw_children_dmem.h"
++#include <assert.h>
++#include <stdio.h>
++
++static void test_reserve(void)
++{
++    assert(pw_children_dmem_reserve_mib(NULL) == 1536 && pw_children_dmem_reserve_mib("") == 1536);
++    assert(pw_children_dmem_reserve_mib("0") == 0 && pw_children_dmem_reserve_mib("00") == 0);
++    assert(pw_children_dmem_reserve_mib("1") == 256 && pw_children_dmem_reserve_mib("255") == 256);
++    assert(pw_children_dmem_reserve_mib("256") == 256 && pw_children_dmem_reserve_mib("2048") == 2048);
++    assert(pw_children_dmem_reserve_mib("4096") == 4096 && pw_children_dmem_reserve_mib("4097") == 4096);
++    assert(pw_children_dmem_reserve_mib("99999") == 4096);
++    /* not decimal digits, or too long: the default */
++    assert(pw_children_dmem_reserve_mib("100000") == 1536 && pw_children_dmem_reserve_mib("-1") == 1536);
++    assert(pw_children_dmem_reserve_mib(" 512") == 1536 && pw_children_dmem_reserve_mib("512M") == 1536);
++    assert(pw_children_dmem_reserve_mib("1e3") == 1536);
++}
++
++static void test_slices(void)
++{
++    assert(pw_children_dmem_slices(1536, 4) == 4 && pw_children_dmem_slices(1536, 1) == 1);
++    assert(pw_children_dmem_slices(1536, 6) == 6 && pw_children_dmem_slices(1536, 9) == 6);
++    assert(pw_children_dmem_slices(1536, 0) == 4 && pw_children_dmem_slices(0, 4) == 0);
++
++    assert(pw_children_dmem_slice_mib(1536, 4) == 384);
++    assert(pw_children_dmem_slice_mib(1536, 1) == 1536 && pw_children_dmem_slice_mib(1536, 6) == 256);
++    assert(pw_children_dmem_slice_mib(1000, 3) == 332);   /* 333 down to whole 2 MiB pages */
++    assert(pw_children_dmem_slice_mib(256, 6) == 64);     /* 42 -> at least 64 */
++    assert(pw_children_dmem_slice_mib(4096, 4) == 1024);
++    assert(pw_children_dmem_slice_mib(0, 4) == 384 && pw_children_dmem_slice_mib(0, 2) == 768);
++    assert(pw_children_dmem_slice_mib(1536, 0) == 384 && pw_children_dmem_slice_mib(1536, 60) == 256);
++    for (unsigned int max = 1; max <= PW_CHILDREN_RUNNING_HARD; max++)
++        for (uint32_t r = PW_CHILDREN_DMEM_MIN_MIB; r <= PW_CHILDREN_DMEM_MAX_MIB; r += 37) {
++            const uint32_t slice = pw_children_dmem_slice_mib(r, max);
++            assert(slice % 2 == 0 && slice >= 64);
++            assert(slice <= 64 || (uint64_t)slice * pw_children_dmem_slices(r, max) <= r);
++        }
++
++    assert(pw_children_dmem_target(4, 0) == 4 && pw_children_dmem_target(4, 1) == 3);
++    assert(pw_children_dmem_target(4, 4) == 0 && pw_children_dmem_target(4, 6) == 0);
++    assert(pw_children_dmem_target(0, 0) == 0);
++}
++
++static void test_cap(void)
++{
++    PwChildDmem b;
++
++    assert(pw_child_dmem_cap_bytes(384) == 384ull << 20 && pw_child_dmem_cap_bytes(16) == 16ull << 20);
++    assert(pw_child_dmem_cap_bytes(4096) == 4096ull << 20);
++    /* an older title (0), nonsense or too much: the default slice */
++    assert(pw_child_dmem_cap_bytes(0) == 384ull << 20 && pw_child_dmem_cap_bytes(-5) == 384ull << 20);
++    assert(pw_child_dmem_cap_bytes(15) == 384ull << 20 && pw_child_dmem_cap_bytes(4097) == 384ull << 20);
++
++    pw_child_dmem_init(&b, 100);
++    assert(pw_child_dmem_left(&b) == 100);
++    assert(!pw_child_dmem_claim(&b, 60) && b.used == 60);
++    pw_child_dmem_settle(&b, 60, 0);
++    assert(b.allocations == 1 && b.peak == 60 && !b.refusals);
++    /* over the cap: refused before any kernel call, nothing counted as used */
++    assert(pw_child_dmem_claim(&b, 41) == -1 && b.used == 60 && b.refusals == 1 && b.over_cap == 1);
++    assert(pw_child_dmem_claim(&b, 0) == -1 && b.refusals == 2);
++    /* the kernel refuses: the claim is given back */
++    assert(!pw_child_dmem_claim(&b, 40) && b.used == 100 && !pw_child_dmem_left(&b));
++    pw_child_dmem_settle(&b, 40, 0x80020023);
++    assert(b.used == 60 && b.refusals == 3 && b.over_cap == 2 && b.allocations == 1 && b.peak == 60);
++    assert(!pw_child_dmem_claim(&b, 40));
++    pw_child_dmem_settle(&b, 40, 0);
++    assert(b.peak == 100 && b.allocations == 2);
++    pw_child_dmem_release(&b, 30);
++    assert(b.used == 70 && b.releases == 1 && b.peak == 100 && pw_child_dmem_left(&b) == 30);
++    /* a release of memory not counted here never goes below zero */
++    pw_child_dmem_release(&b, 1000);
++    assert(b.used == 0 && b.releases == 2 && pw_child_dmem_left(&b) == 100);
++}
++
++int main(void)
++{
++    test_reserve();
++    test_slices();
++    test_cap();
++    puts("pw_children_dmem: ok");
++    return 0;
++}
+diff --git a/tests/test_pw_children_rules.c b/tests/test_pw_children_rules.c
+index 1197cf0..d996bca 100644
+--- a/tests/test_pw_children_rules.c
++++ b/tests/test_pw_children_rules.c
+@@ -144,8 +144,27 @@ static void test_apc(void)
+     assert(pw_children_keep_system_apc(1, 1));
+ }
+ 
++/* Wine patch 1230: a helper's free-area search ends; the title's and a plain process's never do here */
++static void test_free_area(void)
++{
++    for (unsigned int n = 0; n < 5000; n += 7) {
++        assert(!pw_children_free_area_stop(PW_CHILDREN_OFF, n, 0) && !pw_children_free_area_stop(PW_CHILDREN_OFF, n, 1));
++        assert(!pw_children_free_area_stop(PW_CHILDREN_TITLE, n, 0) && !pw_children_free_area_stop(PW_CHILDREN_TITLE, n, 1));
++    }
++    assert(!pw_children_free_area_stop(PW_CHILDREN_TITLE, UINT32_MAX, 1));
++    assert(pw_children_free_area_stop(PW_CHILDREN_CHILD, 0, 1));
++    assert(!pw_children_free_area_stop(PW_CHILDREN_CHILD, 0, 0));
++    assert(!pw_children_free_area_stop(PW_CHILDREN_CHILD, PW_CHILDREN_FREE_AREA_REFUSALS - 1, 0));
++    assert(pw_children_free_area_stop(PW_CHILDREN_CHILD, PW_CHILDREN_FREE_AREA_REFUSALS, 0));
++    assert(pw_children_free_area_stop(PW_CHILDREN_CHILD, UINT32_MAX, 0));
++    /* the roles a child and a title get from the environment */
++    assert(pw_children_free_area_stop(pw_children_role(NULL, "7"), 0, 1));
++    assert(!pw_children_free_area_stop(pw_children_role("1", NULL), 0, 1));
++}
++
+ int main(void)
+ {
++    test_free_area();
+     test_switches();
+     test_parse_fd();
+     test_slot();
+diff --git a/tests/test_pw_children_run.c b/tests/test_pw_children_run.c
+index 487a2f4..6e4080f 100644
+--- a/tests/test_pw_children_run.c
++++ b/tests/test_pw_children_run.c
+@@ -41,6 +41,7 @@ typedef struct Fake {
+     int signals, last_signal;
+     long last_tid;
+     int got_server;          /* the server socket came and works */
++    int handover_value;      /* runtime .29: the hand-over frame's value, the program's direct-memory cap in MiB */
+     int elfldr_copy;         /* elfldr's own descriptor of the stream, closed at the end of the test */
+     int spawned_error, spawned_pid, spawned_answered;
+ } Fake;
+@@ -135,6 +136,7 @@ static void *fake_loader(void *arg)
+     }
+     /* the server socket works: one byte through it */
+     f->got_server = write(rights[0], "S", 1) == 1;
++    f->handover_value = frame.value;
+     close(rights[0]);
+     pthread_mutex_lock(&mutex);
+     f->control = rights[1];
+@@ -376,6 +378,7 @@ static PwChildrenRunConfig config(unsigned max_running)
+     c.run_dirs[0] = "/nonexistent-dir-for-sockets/x";   /* refused: the next one takes the socket */
+     c.run_dirs[1] = run_dir;
+     c.max_running = max_running;
++    c.child_dmem_mib = 384;
+     c.connect_ms = 1500;
+     c.reply_ms = 1500;
+     c.ready_ms = 1500;
+@@ -432,6 +435,8 @@ static void test_start_signal_stop(void)
+     assert(read(peer, &byte, 1) == 1 && byte == 'S');
+     close(peer);
+     assert(pw_children_run_running() == 1);
++    /* runtime .29: the hand-over frame carries the program's direct-memory cap */
++    assert(fake_of(pid)->handover_value == 384);
+     assert(logged("PW_CHILDREN started pid="));
+     assert(logged("class=cef"));
+     assert(logged("hand-over sockets in folder 2 of 2"));
+diff --git a/tools/build_native.sh b/tools/build_native.sh
+index b5dd3dd..2564c07 100755
+--- a/tools/build_native.sh
++++ b/tools/build_native.sh
+@@ -212,8 +212,9 @@ cp "$lapy_helper_elf" "$dist/lapy.elf"
+ # (native/child/pw_child.c), an ELF of its own that elfldr runs - beside the eboot, never part of it. The title
+ # reads it only with PW_CHILDREN=1 (native/pw_children_ps5.h). Runtime .26: it maps ntdll's unsigned ELF itself
+ # (src/pw_prx_elf.c, native/pw_prx_elf_ps5.c, ported from PS5_MihawkOS, GPL-3.0-or-later).
++# Runtime .29: its direct memory from the application's pool within the title's cap (native/child/pw_child_dmem_ps5.c).
+ "$sdk/bin/prospero-clang" -std=c11 -O2 -Wall -Wextra -Werror -I"$root/src" -I"$root/include" -I"$root/native" \
+-    "$root/native/child/pw_child.c" "$root/native/pw_children_io.c" "$root/native/pw_children_fault.c" "$root/src/pw_wine_start.c" \
++    "$root/native/child/pw_child.c" "$root/native/child/pw_child_dmem_ps5.c" "$root/native/pw_children_io.c" "$root/native/pw_children_fault.c" "$root/src/pw_wine_start.c" \
+     "$root/wine/ps5/pw_wine_prx.c" "$root/src/pw_prx_elf.c" "$root/native/pw_prx_elf_ps5.c" -lpthread -o "$dist/pw_child.elf"
+ [[ $(od -An -tx1 -N4 "$dist/pw_child.elf" | tr -d ' \n') == 7f454c46 ]] || {
+     echo "pw_child.elf is not an ELF file" >&2; exit 2; }
+diff --git a/wine/patches/1230-ntdll-ps5-a-helper-process-s-free-area-search-ends.patch b/wine/patches/1230-ntdll-ps5-a-helper-process-s-free-area-search-ends.patch
+new file mode 100644
+index 0000000..2e4563b
+--- /dev/null
++++ b/wine/patches/1230-ntdll-ps5-a-helper-process-s-free-area-search-ends.patch
+@@ -0,0 +1,129 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Tue, 17 Nov 2026 19:45:00 +0100
++Subject: [PATCH] ntdll: PS5: a helper process's free-area search ends.
++
++Runtime 0.2.0-ps5steam.28 on the console, Antstream Arcade with helper
++processes (PW_CHILDREN=1): the 32-bit CEF helper's ntdll committed a
++50 MiB area outside its reserved areas, the commit failed for want of
++memory (ENOMEM: the helper's direct memory was refused), and
++map_free_area went on to the next gap between views, into the 512 GiB
++area ntdll had reserved itself at 0x1000000000, where every attempt is
++refused. It stepped 64 KiB at a time through it: about 3800 refusals
++logged in seconds, and a process that stayed alive doing nothing.
++
++In a helper process (WINE_PS5_SERVER_FD set, pw_children_rules.h), the
++search now ends at once when memory was refused, since another address
++has no more memory, and after 1024 refused addresses in one search
++(PW_CHILDREN_FREE_AREA_REFUSALS); map_view then answers
++STATUS_NO_MEMORY, so the program sees a failed allocation and the
++helper ends with an error instead of hanging. One ERR line says so:
++"helper process: the search for <size> bytes ends after <n> refused
++addresses[, memory refused]".
++
++The title and a process with neither role search exactly as before:
++pw_children_free_area_stop answers 0 for them (tests/test_pw_children_rules.c).
++Nothing changes off the console.
++---
++ dlls/ntdll/unix/virtual.c | 49 +++++++++++++++++++++++++++++++++++++++
++ 1 file changed, 49 insertions(+)
++
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++index 7bc9495..9b20721 100644
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -863,6 +863,22 @@ static BOOL ps5_gpu_overlaps( const void *base, size_t size )
++ {
++     return ps5_gpu_high && pw_wine_vm_overlaps( (UINT_PTR)base, size, (UINT_PTR)ps5_gpu_low, (UINT_PTR)ps5_gpu_high );
++ }
+++
+++/* PS5 PC Game Launcher (children, runtime .29): in a helper process, a search
+++ * for a free area (map_free_area) ends at once when memory was refused, and
+++ * after PW_CHILDREN_FREE_AREA_REFUSALS refused addresses (pw_children_rules.h).
+++ * The title, and a process with neither role, search as before. Both counters
+++ * belong to the search under way; virtual_mutex is held. */
+++#include "pw_children_rules.h"
+++static int ps5_free_area_role = -1;
+++static unsigned int ps5_free_area_refusals;
+++static BOOL ps5_free_area_stopped;
+++static int ps5_role(void)
+++{
+++    if (ps5_free_area_role < 0)
+++        ps5_free_area_role = pw_children_role( getenv( PW_CHILDREN_ENV ), getenv( PW_CHILDREN_SERVER_FD_ENV ) );
+++    return ps5_free_area_role;
+++}
++ #endif
++ 
++ static void *anon_mmap_tryfixed( void *start, size_t size, int prot, int flags )
++@@ -2095,10 +2111,24 @@ static void* try_map_free_area( void *base, void *end, ptrdiff_t step,
++         TRACE( "Found free area is already mapped, start %p.\n", start );
++         if (errno != EEXIST)
++         {
+++#ifdef __PROSPERO__
+++            const int memory_refused = errno == ENOMEM;  /* before ERR, which may change errno */
+++#endif
++             ERR( "mmap() error %s, range %p-%p, unix_prot %#x.\n",
++                  strerror(errno), start, (char *)start + size, unix_prot );
+++#ifdef __PROSPERO__
+++            if (pw_children_free_area_stop( ps5_role(), ps5_free_area_refusals, memory_refused ))
+++                ps5_free_area_stopped = TRUE;
+++#endif
++             return NULL;
++         }
+++#ifdef __PROSPERO__
+++        if (pw_children_free_area_stop( ps5_role(), ++ps5_free_area_refusals, 0 ))
+++        {
+++            ps5_free_area_stopped = TRUE;
+++            return NULL;
+++        }
+++#endif
++         if ((step > 0 && (char *)end - (char *)start < step) ||
++             (step < 0 && (char *)start - (char *)base < -step) ||
++             step == 0)
++@@ -2122,6 +2152,10 @@ static void *map_free_area( void *base, void *end, size_t size, int top_down, in
++     ptrdiff_t step = top_down ? -(align_mask + 1) : (align_mask + 1);
++     void *start;
++ 
+++#ifdef __PROSPERO__
+++    ps5_free_area_refusals = 0;
+++    ps5_free_area_stopped = FALSE;
+++#endif
++     if (top_down)
++     {
++         start = ROUND_ADDR( (char *)end - size, align_mask );
++@@ -2132,6 +2166,9 @@ static void *map_free_area( void *base, void *end, size_t size, int top_down, in
++             struct file_view *view = WINE_RB_ENTRY_VALUE( first, struct file_view, entry );
++             if ((start = try_map_free_area( max( (char *)base, (char *)view->base + view->size ),
++                                             (char *)start + size, step, start, size, unix_prot ))) break;
+++#ifdef __PROSPERO__
+++            if (ps5_free_area_stopped) goto stopped;
+++#endif
++             start = ROUND_ADDR( (char *)view->base - size, align_mask );
++             /* stop if remaining space is not large enough */
++             if (!start || start >= end || start < base) return NULL;
++@@ -2148,6 +2185,9 @@ static void *map_free_area( void *base, void *end, size_t size, int top_down, in
++             struct file_view *view = WINE_RB_ENTRY_VALUE( first, struct file_view, entry );
++             if ((start = try_map_free_area( start, min( end, view->base ), step,
++                                             start, size, unix_prot ))) break;
+++#ifdef __PROSPERO__
+++            if (ps5_free_area_stopped) goto stopped;
+++#endif
++             start = ROUND_ADDR( (char *)view->base + view->size + align_mask, align_mask );
++             /* stop if remaining space is not large enough */
++             if (!start || start >= end || (char *)end - (char *)start < size) return NULL;
++@@ -2160,6 +2200,15 @@ static void *map_free_area( void *base, void *end, size_t size, int top_down, in
++ 
++     if (!start)
++         ERR( "couldn't map free area in range %p-%p, size %p\n", base, end, (void *)size );
+++#ifdef __PROSPERO__
+++    if (!start && ps5_free_area_stopped)
+++    {
+++stopped:
+++        ERR( "helper process: the search for %p bytes ends after %u refused addresses%s\n", (void *)size,
+++             ps5_free_area_refusals, ps5_free_area_refusals < PW_CHILDREN_FREE_AREA_REFUSALS ? ", memory refused" : "" );
+++        return NULL;
+++    }
+++#endif
++ 
++     return start;
++ }
+diff --git a/wine/ps5/children/pw_children_dmem.h b/wine/ps5/children/pw_children_dmem.h
+new file mode 100644
+index 0000000..c4fbbe4
+--- /dev/null
++++ b/wine/ps5/children/pw_children_dmem.h
+@@ -0,0 +1,157 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_CHILDREN_DMEM_H
++#define PW_CHILDREN_DMEM_H
++/* PS5 PC Game Launcher (children, PEERS C39, runtime .29): direct memory for
++ * the programs a game starts as processes of their own.
++ *
++ * A console run on runtime .28 (Antstream Arcade, PW_CHILDREN=1): the 32-bit
++ * CEF helper's Wine started, then every direct-memory allocation of its
++ * ntdll was refused with 0x80020023 and "largest free block 0 MiB", while the
++ * title had 11290 MiB free. sceKernelAllocateMainDirectMemory in a payload
++ * that elfldr started draws on the system partition, which has next to no
++ * budget there (the first helper got its heap table, the later ones not even
++ * that, and their shared user data page at 0x7ffe0000 failed the same way);
++ * PS5_MihawkOS found the same and takes a payload's direct memory with
++ * sceKernelAllocateDirectMemoryForApp, from the running application's pool
++ * (MihawkOS ee6f530 native/proton_payload_child.c, payload_allocate_direct).
++ *
++ * That pool is the title's, which a game may fill. So, with PW_CHILDREN=1
++ * only, the title holds a reserve of direct memory it never maps, in one
++ * slice per program that may run at once (PW_CHILDREN_MAX), and gives a slice
++ * back to the pool just before it starts a program; it takes slices back as
++ * programs end. A program may use at most one slice (its cap, sent in the
++ * hand-over frame's value): past it, its allocations are refused, so one
++ * program cannot take what the others were promised.
++ *
++ * PW_CHILDREN_DMEM_MIB: the reserve in MiB, decimal digits only; unset or
++ * anything else is PW_CHILDREN_DMEM_DEFAULT_MIB; "0" holds no reserve (the
++ * programs keep the default cap); other values are clamped to
++ * PW_CHILDREN_DMEM_MIN_MIB..PW_CHILDREN_DMEM_MAX_MIB.
++ *
++ * Pure: no system calls (tests/test_pw_children_dmem.c). The title's side is
++ * native/pw_children_ps5.c, the program's native/child/pw_child_dmem_ps5.c. */
++#include <stddef.h>
++#include <stdint.h>
++#include "pw_children_budget.h"
++
++#define PW_CHILDREN_DMEM_ENV "PW_CHILDREN_DMEM_MIB"
++
++enum
++{
++    PW_CHILDREN_DMEM_DEFAULT_MIB = 1536,
++    PW_CHILDREN_DMEM_MIN_MIB = 256,
++    PW_CHILDREN_DMEM_MAX_MIB = 4096,
++    PW_CHILDREN_DMEM_SLICE_MIN_MIB = 64,   /* never a smaller cap */
++    PW_CHILDREN_DMEM_ALIGN_MIB = 2,        /* slices in whole 2 MiB pages */
++    PW_CHILD_DMEM_CAP_MIN_MIB = 16,        /* a hand-over value below this is not a cap (an older title sends 0) */
++};
++
++/* The reserve in MiB from PW_CHILDREN_DMEM_MIB (0: none held). */
++static inline uint32_t pw_children_dmem_reserve_mib( const char *value )
++{
++    uint32_t n = 0;
++    size_t i;
++
++    if (!value || !value[0]) return PW_CHILDREN_DMEM_DEFAULT_MIB;
++    for (i = 0; value[i]; i++)
++    {
++        if (value[i] < '0' || value[i] > '9' || i >= 5) return PW_CHILDREN_DMEM_DEFAULT_MIB;
++        n = n * 10 + (uint32_t)(value[i] - '0');
++    }
++    if (!n) return 0;
++    if (n < PW_CHILDREN_DMEM_MIN_MIB) return PW_CHILDREN_DMEM_MIN_MIB;
++    return n > PW_CHILDREN_DMEM_MAX_MIB ? PW_CHILDREN_DMEM_MAX_MIB : n;
++}
++
++/* Slices the title holds: one per program that may run at once (0 with no reserve). */
++static inline unsigned int pw_children_dmem_slices( uint32_t reserve_mib, unsigned int max_running )
++{
++    if (!reserve_mib) return 0;
++    if (!max_running) max_running = PW_CHILDREN_RUNNING_DEFAULT;
++    return max_running > PW_CHILDREN_RUNNING_HARD ? PW_CHILDREN_RUNNING_HARD : max_running;
++}
++
++/* A slice, which is also a program's cap, in MiB: the reserve split by max_running, in whole 2 MiB pages, at
++ * least PW_CHILDREN_DMEM_SLICE_MIN_MIB. With no reserve, the default reserve's split. */
++static inline uint32_t pw_children_dmem_slice_mib( uint32_t reserve_mib, unsigned int max_running )
++{
++    uint32_t slice;
++
++    if (!reserve_mib) reserve_mib = PW_CHILDREN_DMEM_DEFAULT_MIB;
++    if (!max_running) max_running = PW_CHILDREN_RUNNING_DEFAULT;
++    if (max_running > PW_CHILDREN_RUNNING_HARD) max_running = PW_CHILDREN_RUNNING_HARD;
++    slice = reserve_mib / max_running / PW_CHILDREN_DMEM_ALIGN_MIB * PW_CHILDREN_DMEM_ALIGN_MIB;
++    return slice < PW_CHILDREN_DMEM_SLICE_MIN_MIB ? PW_CHILDREN_DMEM_SLICE_MIN_MIB : slice;
++}
++
++/* How many slices the title should hold while `running` programs run: the rest are theirs. */
++static inline unsigned int pw_children_dmem_target( unsigned int slices, unsigned int running )
++{
++    return running >= slices ? 0 : slices - running;
++}
++
++/* ---- a program's own books (native/child/pw_child_dmem_ps5.c) ---- */
++
++typedef struct PwChildDmem
++{
++    uint64_t cap, used, peak;           /* bytes */
++    uint32_t allocations, releases;     /* granted and given back */
++    uint32_t refusals;                  /* every refused allocation: over the cap, or by the kernel */
++    uint32_t over_cap;                  /* of which over the cap */
++} PwChildDmem;
++
++/* The cap from the hand-over frame's value (MiB); anything outside
++ * PW_CHILD_DMEM_CAP_MIN_MIB..PW_CHILDREN_DMEM_MAX_MIB is the default slice. */
++static inline uint64_t pw_child_dmem_cap_bytes( int32_t handover_mib )
++{
++    if (handover_mib < PW_CHILD_DMEM_CAP_MIN_MIB || handover_mib > PW_CHILDREN_DMEM_MAX_MIB)
++        handover_mib = (int32_t)pw_children_dmem_slice_mib( PW_CHILDREN_DMEM_DEFAULT_MIB, PW_CHILDREN_RUNNING_DEFAULT );
++    return (uint64_t)handover_mib << 20;
++}
++
++static inline void pw_child_dmem_init( PwChildDmem *b, uint64_t cap )
++{
++    b->cap = cap;
++    b->used = b->peak = 0;
++    b->allocations = b->releases = b->refusals = b->over_cap = 0;
++}
++
++static inline uint64_t pw_child_dmem_left( const PwChildDmem *b )
++{
++    return b->used >= b->cap ? 0 : b->cap - b->used;
++}
++
++/* Before the kernel call: 0 and the bytes counted as used, or -1 (over the cap, counted as a refusal). */
++static inline int pw_child_dmem_claim( PwChildDmem *b, uint64_t bytes )
++{
++    if (!bytes || bytes > pw_child_dmem_left( b ))
++    {
++        b->refusals++;
++        b->over_cap++;
++        return -1;
++    }
++    b->used += bytes;
++    return 0;
++}
++
++/* After the kernel call: granted (status 0) or refused (the claim given back). */
++static inline void pw_child_dmem_settle( PwChildDmem *b, uint64_t bytes, int status )
++{
++    if (!status)
++    {
++        b->allocations++;
++        if (b->used > b->peak) b->peak = b->used;
++        return;
++    }
++    b->refusals++;
++    b->used = b->used > bytes ? b->used - bytes : 0;
++}
++
++/* A release the kernel took: never below zero (a release of memory not counted here). */
++static inline void pw_child_dmem_release( PwChildDmem *b, uint64_t bytes )
++{
++    b->releases++;
++    b->used = b->used > bytes ? b->used - bytes : 0;
++}
++
++#endif
+diff --git a/wine/ps5/children/pw_children_rules.h b/wine/ps5/children/pw_children_rules.h
+index d63d32b..bb09c70 100644
+--- a/wine/ps5/children/pw_children_rules.h
++++ b/wine/ps5/children/pw_children_rules.h
+@@ -145,4 +145,21 @@ static inline int pw_children_keep_system_apc( int signal_sent, int remote )
+     return signal_sent || remote;
+ }
+ 
++/* Wine patch 1230 (runtime .29): ntdll's search for a free area outside its
++ * reserved areas (map_free_area, which steps 64 KiB at a time) in a helper.
++ * On runtime .28 a helper's commit of a 50 MiB area failed for want of memory
++ * (ENOMEM), and the search went on over the rest of the address space, into
++ * the 512 GiB area ntdll had itself reserved, where every attempt is refused:
++ * thousands of refusals and a process that never ended. In a helper the
++ * search ends at once when memory was refused (another address has no more
++ * memory), and after PW_CHILDREN_FREE_AREA_REFUSALS refused addresses in one
++ * search. The title, and a process with neither role, search as before. */
++enum { PW_CHILDREN_FREE_AREA_REFUSALS = 1024 };
++
++static inline int pw_children_free_area_stop( int role, unsigned int refusals, int memory_refused )
++{
++    if (role != PW_CHILDREN_CHILD) return 0;
++    return memory_refused || refusals >= PW_CHILDREN_FREE_AREA_REFUSALS;
++}
++
+ #endif
+-- 
+2.55.0
+

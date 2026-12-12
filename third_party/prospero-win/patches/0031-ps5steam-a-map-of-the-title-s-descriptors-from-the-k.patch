@@ -1,0 +1,392 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 1 Nov 2026 21:00:00 +0100
+Subject: [PATCH 31/32] ps5steam: a map of the title's descriptors from the
+ kernel
+
+Batman: Arkham Origins still failed its opens with EMFILE on
+0.2.0-ps5steam.9: the title held 281 regular-file descriptors, while
+the server's census (Wine 0994) counted 38 files of its own, all cached
+by the client. About 240 files were held outside the server, and 419
+sockets and 51 pipes beside them; the files jumped by 174 within three
+seconds of DXVK creating its Vulkan device.
+
+The title now asks the kernel for its descriptors (sysctl
+kern.proc.filedesc) and logs them by kind, with the files grouped by
+the last two directory names of their path, digit runs folded to '#',
+and the extension (no full paths), sockets by domain and type:
+
+  PW_WINE64 fdmap why=<start|alive|emfile|exit> total=.. vreg=.. vdir=..
+    vother=.. shm=.. socket=.. pipe=.. fifo=.. kqueue=.. other=..
+  PW_WINE64 fdmap groups <key>=<n> ...   (up to 20, then others=<n>)
+
+at the first alive line and every 30 after it (at most 20 maps), at the
+first "Too many open files" and at the game's end; "unavailable
+errno=.." when the kernel does not answer. Counts only.
+---
+ native/pw_file_limits.c     | 103 ++++++++++++++++++++++++++++++++++++
+ native/pw_file_limits.h     |  25 +++++++++
+ native/wine64_main.c        |  86 ++++++++++++++++++++++++++++++
+ tests/test_pw_file_limits.c |  54 +++++++++++++++++++
+ 4 files changed, 268 insertions(+)
+
+diff --git a/native/pw_file_limits.c b/native/pw_file_limits.c
+index 0ba9c27..a6b075a 100644
+--- a/native/pw_file_limits.c
++++ b/native/pw_file_limits.c
+@@ -2,6 +2,9 @@
+ #include "pw_file_limits.h"
+ 
+ #include <errno.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
+ #include <sys/stat.h>
+ 
+ static long long limit_value(rlim_t value)
+@@ -60,6 +63,106 @@ void pw_file_census(PwFileCensus *c, int gap)
+     }
+ }
+ 
++#define PATH_MAX_FDMAP 1024
++
++void pw_fdmap_reset(PwFdMap *map)
++{
++    memset(map, 0, sizeof(*map));
++}
++
++/* the last two directory names and the extension; digit runs become '#' */
++void pw_fdmap_key(const char *path, char *key, size_t size)
++{
++    const char *end, *base, *dir1 = NULL, *dir2 = NULL, *dot;
++    char raw[PW_FDMAP_KEY * 2];
++    size_t used = 0, k = 0;
++
++    if (!size) return;
++    if (!path || !*path) { snprintf(key, size, "(no path)"); return; }
++    end = path + strlen(path);
++    base = strrchr(path, '/');
++    base = base ? base + 1 : path;
++    if (base > path) {                          /* the directories before the name */
++        const char *p = base - 1;
++        while (p > path && p[-1] != '/') p--;
++        dir1 = p;
++        if (p > path + 1) {
++            const char *q = p - 1;
++            while (q > path && q[-1] != '/') q--;
++            dir2 = q;
++        }
++    }
++    dot = strrchr(base, '.');
++    if (dir2) used = (size_t)snprintf(raw, sizeof(raw), "%.*s", (int)(base - 1 - dir2), dir2);
++    else if (dir1) used = (size_t)snprintf(raw, sizeof(raw), "%.*s", (int)(base - 1 - dir1), dir1);
++    if (used >= sizeof(raw)) used = sizeof(raw) - 1;
++    if (dot && dot > base && end - dot <= 8)
++        snprintf(raw + used, sizeof(raw) - used, "%s*%s", used ? "/" : "", dot);
++    else snprintf(raw + used, sizeof(raw) - used, "%s*", used ? "/" : "");
++    for (const char *p = raw; *p && k + 1 < size; p++) {
++        if (*p >= '0' && *p <= '9') {
++            if (!k || key[k - 1] != '#') key[k++] = '#';
++            continue;
++        }
++        key[k++] = (*p == ' ' || *p == '=') ? '_' : *p;
++    }
++    key[k] = 0;
++}
++
++static void fdmap_count(PwFdMap *map, const char *key)
++{
++    for (unsigned i = 0; i < map->count; i++)
++        if (!strcmp(map->groups[i].key, key)) { map->groups[i].n++; return; }
++    if (map->count == PW_FDMAP_GROUPS) { map->dropped++; return; }
++    snprintf(map->groups[map->count].key, PW_FDMAP_KEY, "%s", key);
++    map->groups[map->count++].n = 1;
++}
++
++void pw_fdmap_add(PwFdMap *map, int kind, const char *path, int domain, int type)
++{
++    char key[PW_FDMAP_KEY];
++
++    if (kind < 0 || kind >= PW_FDMAP_KINDS) kind = PW_FDMAP_OTHER;
++    map->total++;
++    map->kinds[kind]++;
++    switch (kind) {
++    case PW_FDMAP_VDIR:
++        if (path && *path) {   /* the directory's own last two names */
++            char inside[PATH_MAX_FDMAP];
++            snprintf(inside, sizeof(inside), "%s/.", path);
++            pw_fdmap_key(inside, key, sizeof(key));
++            if (strlen(key) && key[strlen(key) - 1] == '*') key[strlen(key) - 1] = 0;
++        } else snprintf(key, sizeof(key), "(no path)/");
++        snprintf(key + strlen(key), sizeof(key) - strlen(key), "(dir)");
++        break;
++    case PW_FDMAP_VREG: case PW_FDMAP_VOTHER:
++        pw_fdmap_key(path, key, sizeof(key));
++        break;
++    case PW_FDMAP_SOCKET:
++        snprintf(key, sizeof(key), "(socket %s %s)", domain == 1 ? "unix" : domain == 2 ? "inet" : domain == 28 ? "inet6" : "other",
++                 type == 1 ? "stream" : type == 2 ? "dgram" : type == 5 ? "seqpacket" : "other");
++        break;
++    case PW_FDMAP_SHM: snprintf(key, sizeof(key), "(shm)"); break;
++    case PW_FDMAP_PIPE: snprintf(key, sizeof(key), "(pipe)"); break;
++    case PW_FDMAP_FIFO: snprintf(key, sizeof(key), "(fifo)"); break;
++    case PW_FDMAP_KQUEUE: snprintf(key, sizeof(key), "(kqueue)"); break;
++    default: snprintf(key, sizeof(key), "(other)"); break;
++    }
++    fdmap_count(map, key);
++}
++
++static int fdmap_order(const void *a, const void *b)
++{
++    const PwFdMapGroup *ga = a, *gb = b;
++    if (ga->n != gb->n) return ga->n > gb->n ? -1 : 1;
++    return strcmp(ga->key, gb->key);
++}
++
++void pw_fdmap_sort(PwFdMap *map)
++{
++    qsort(map->groups, map->count, sizeof(map->groups[0]), fdmap_order);
++}
++
+ int pw_file_limits_raise(PwFileLimits *limits)
+ {
+     static const PwFileLimitsOps ops = { getrlimit, setrlimit };
+diff --git a/native/pw_file_limits.h b/native/pw_file_limits.h
+index 8f008cb..c5eba16 100644
+--- a/native/pw_file_limits.h
++++ b/native/pw_file_limits.h
+@@ -9,6 +9,7 @@
+  * about 256 files from open() whatever RLIMIT_NOFILE says (13952 on FW 13.60),
+  * and the server keeps that count down by parking read-only files
+  * (wine/patches/0993). */
++#include <stddef.h>
+ #include <sys/resource.h>
+ 
+ typedef struct PwFileLimitsOps {
+@@ -40,4 +41,28 @@ typedef struct PwFileCensus {
+  * highest open one (the kernel hands out the lowest free number). */
+ void pw_file_census(PwFileCensus *census, int gap);
+ 
++/* PS5 PC Game Launcher (0.2.0-ps5steam.10): every descriptor of the title by
++ * what the kernel says it is (sysctl kern.proc.filedesc), with the files
++ * grouped by where they are: the last two directory names of the path, digit
++ * runs folded to '#', and the extension ("CookedPCConsole" + "*.upk",
++ * "mesa_shader_cache_db/part#" + "*.db"); sockets by domain and type, pipes,
++ * shared memory, kqueues as their own groups. Counts only. */
++enum { PW_FDMAP_GROUPS = 64, PW_FDMAP_KEY = 64, PW_FDMAP_SHOWN = 20 };
++enum { PW_FDMAP_VREG, PW_FDMAP_VDIR, PW_FDMAP_VOTHER, PW_FDMAP_SHM, PW_FDMAP_SOCKET, PW_FDMAP_PIPE,
++       PW_FDMAP_FIFO, PW_FDMAP_KQUEUE, PW_FDMAP_OTHER, PW_FDMAP_KINDS };
++typedef struct PwFdMapGroup { char key[PW_FDMAP_KEY]; unsigned n; } PwFdMapGroup;
++typedef struct PwFdMap {
++    unsigned total, kinds[PW_FDMAP_KINDS], dropped;   /* dropped: past PW_FDMAP_GROUPS distinct groups */
++    unsigned count;
++    PwFdMapGroup groups[PW_FDMAP_GROUPS];
++} PwFdMap;
++void pw_fdmap_reset(PwFdMap *map);
++/* One descriptor: kind PW_FDMAP_*, path (vnodes; NULL or "" when unknown),
++ * domain/type (sockets). */
++void pw_fdmap_add(PwFdMap *map, int kind, const char *path, int domain, int type);
++/* The group key of a path, as pw_fdmap_add makes it. */
++void pw_fdmap_key(const char *path, char *key, size_t size);
++/* Groups sorted by count, most first (ties by key). */
++void pw_fdmap_sort(PwFdMap *map);
++
+ #endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 32bd457..80ff521 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -46,12 +46,16 @@
+ #include "pw_wine_display.h"
+ #include "../include/prospero_win.h"
+ 
++#include <errno.h>
+ #include <pthread.h>
++#include <stddef.h>
+ #include <signal.h>
+ #include <stdio.h>
+ #include <sys/mman.h>
+ #include <sys/resource.h>
+ #include <sys/stat.h>
++#include <sys/sysctl.h>
++#include <sys/user.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/socket.h>
+@@ -333,6 +337,79 @@ static volatile unsigned long sink_calls;
+ #define PW_WINE64_FILE_CENSUS_GAP 64
+ #define PW_WINE64_EMFILE_CENSUS_MAX 5
+ static unsigned files_peak, fds_peak, emfile_lines;
++
++/* PS5 PC Game Launcher (0.2.0-ps5steam.10): every descriptor by what the
++ * kernel says it is (kern.proc.filedesc), files grouped by the last two
++ * directory names and extension (pw_fdmap_key), counts only:
++ *   PW_WINE64 fdmap why=<start|alive|emfile|exit> total=.. vreg=.. vdir=..
++ *     vother=.. shm=.. socket=.. pipe=.. fifo=.. kqueue=.. other=..
++ *   PW_WINE64 fdmap groups <key>=<n> ... (up to 20, five a line, then
++ *     others=<n>)
++ * or "PW_WINE64 fdmap why=.. unavailable errno=.." when the kernel does not
++ * answer. */
++#define PW_WINE64_FDMAP_EVERY 30         /* alive lines between maps */
++#define PW_WINE64_FDMAP_MAX 20
++static void fdmap_log(const char *why)
++{
++    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
++    static PwFdMap map;
++    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_FILEDESC, (int)getpid() };
++    size_t length = 0, at;
++    char *buffer = NULL, line[512];
++    unsigned shown = 0, rest = 0;
++
++    pthread_mutex_lock(&lock);
++    if (sysctl(mib, 4, NULL, &length, NULL, 0) || !length ||
++        !(buffer = malloc(length += length / 4 + 4096)) || sysctl(mib, 4, buffer, &length, NULL, 0)) {
++        PS5LOG_LOG("PW_WINE64 fdmap why=%s unavailable errno=%d", why, errno);
++        free(buffer);
++        pthread_mutex_unlock(&lock);
++        return;
++    }
++    pw_fdmap_reset(&map);
++    for (at = 0; at + offsetof(struct kinfo_file, kf_path) <= length;) {
++        const struct kinfo_file *kf = (const struct kinfo_file *)(buffer + at);
++        size_t size = (size_t)kf->kf_structsize, path_room;
++        char path[PATH_MAX];
++        int kind;
++
++        if (size < offsetof(struct kinfo_file, kf_path) || at + size > length) break;
++        path_room = size - offsetof(struct kinfo_file, kf_path);
++        if (path_room > sizeof(path) - 1) path_room = sizeof(path) - 1;
++        memcpy(path, kf->kf_path, path_room);
++        path[path_room] = 0;
++        switch (kf->kf_type) {
++        case KF_TYPE_VNODE: kind = kf->kf_vnode_type == KF_VTYPE_VREG ? PW_FDMAP_VREG :
++                                   kf->kf_vnode_type == KF_VTYPE_VDIR ? PW_FDMAP_VDIR : PW_FDMAP_VOTHER; break;
++        case KF_TYPE_SHM: kind = PW_FDMAP_SHM; break;
++        case KF_TYPE_SOCKET: kind = PW_FDMAP_SOCKET; break;
++        case KF_TYPE_PIPE: kind = PW_FDMAP_PIPE; break;
++        case KF_TYPE_FIFO: kind = PW_FDMAP_FIFO; break;
++        case KF_TYPE_KQUEUE: kind = PW_FDMAP_KQUEUE; break;
++        default: kind = PW_FDMAP_OTHER; break;
++        }
++        pw_fdmap_add(&map, kind, path, kf->kf_sock_domain, kf->kf_sock_type);
++        at += size;
++    }
++    free(buffer);
++    pw_fdmap_sort(&map);
++    PS5LOG_LOG("PW_WINE64 fdmap why=%s total=%u vreg=%u vdir=%u vother=%u shm=%u socket=%u pipe=%u fifo=%u kqueue=%u "
++               "other=%u", why, map.total, map.kinds[PW_FDMAP_VREG], map.kinds[PW_FDMAP_VDIR],
++               map.kinds[PW_FDMAP_VOTHER], map.kinds[PW_FDMAP_SHM], map.kinds[PW_FDMAP_SOCKET],
++               map.kinds[PW_FDMAP_PIPE], map.kinds[PW_FDMAP_FIFO], map.kinds[PW_FDMAP_KQUEUE],
++               map.kinds[PW_FDMAP_OTHER]);
++    for (unsigned i = 0; i < map.count; i++) if (i >= PW_FDMAP_SHOWN) rest += map.groups[i].n;
++    rest += map.dropped;
++    while (shown < map.count && shown < PW_FDMAP_SHOWN) {
++        size_t used = 0;
++        for (unsigned k = 0; k < 5 && shown < map.count && shown < PW_FDMAP_SHOWN; k++, shown++)
++            used += (size_t)snprintf(line + used, sizeof(line) - used, " %s=%u", map.groups[shown].key, map.groups[shown].n);
++        if (shown >= map.count || shown >= PW_FDMAP_SHOWN)
++            if (rest && used < sizeof(line)) snprintf(line + used, sizeof(line) - used, " others=%u", rest);
++        PS5LOG_LOG("PW_WINE64 fdmap groups%s", line);
++    }
++    pthread_mutex_unlock(&lock);
++}
+ static void file_census_note(PwFileCensus *census)
+ {
+     pw_file_census(census, PW_WINE64_FILE_CENSUS_GAP);
+@@ -354,6 +431,7 @@ static void wine_output_sink(const char *str, size_t len)
+                 PS5LOG_LOG("PW_WINE64 files emfile=%u open=%u dirs=%u fds=%u fifos=%u sockets=%u other=%u highest=%d",
+                            emfile_lines, census.files, census.dirs, census.fds, census.fifos, census.sockets,
+                            census.other, census.highest);
++                if (emfile_lines == 1) fdmap_log("emfile");
+             }
+             sink_used = 0;
+             if (str[i] == '\n') continue;
+@@ -798,6 +876,7 @@ static void session_end(void)
+     }
+     if (switch_on) PS5LOG_LOG("PW_WINE64 input switch count=%u", (unsigned)input_switch.count);
+     PS5LOG_LOG("PW_WINE64 files peak=%u fds_peak=%u emfile=%u", files_peak, fds_peak, emfile_lines);
++    fdmap_log("exit");
+     if (session_hid && session_hid->mouse >= 0)
+         PS5LOG_LOG("PW_WINE64 hid mouse summary wheel=%llu tilt=%llu middle=%llu side=%llu buttons_seen=%#x",
+                    (unsigned long long)session_hid->wheel_notches, (unsigned long long)session_hid->tilt_notches,
+@@ -1933,6 +2012,13 @@ int main(int argc, char **argv)
+             PwFileCensus census;
+ 
+             file_census_note(&census);
++            {
++                static unsigned alive_lines, fdmaps;
++                if (alive_lines++ % PW_WINE64_FDMAP_EVERY == 0 && fdmaps < PW_WINE64_FDMAP_MAX) {
++                    fdmaps++;
++                    fdmap_log(alive_lines == 1 ? "start" : "alive");
++                }
++            }
+             PS5LOG_LOG("PW_WINE64 alive tick=%llu sink_calls=%lu frames_put=%llu shown=%llu "
+                        "rejected=%llu last=%ux%u inputs=%llu refused=%llu vk_shown=%llu vk_busy=%llu "
+                        "cpu_ms=%llu audio=%lu audible=%lu files=%u fds=%u",
+diff --git a/tests/test_pw_file_limits.c b/tests/test_pw_file_limits.c
+index b3c03de..c621aaf 100644
+--- a/tests/test_pw_file_limits.c
++++ b/tests/test_pw_file_limits.c
+@@ -77,8 +77,62 @@ static void test_census(void)
+     assert(after.fds == before.fds && after.files == before.files);
+ }
+ 
++/* PS5 PC Game Launcher (0.2.0-ps5steam.10): the descriptor map's keys and groups. */
++#include <string.h>
++static void test_fdmap(void)
++{
++    char key[PW_FDMAP_KEY];
++    static PwFdMap map;
++
++    pw_fdmap_key("/data/ps5pcgamelauncher/games/steam-209000/SinglePlayer/CookedPCConsole/Startup_INT.upk", key, sizeof(key));
++    assert(!strcmp(key, "SinglePlayer/CookedPCConsole/*.upk"));
++    pw_fdmap_key("/data/prospero-win/cache/radv/mesa_shader_cache_db/part12/mesa_cache.db", key, sizeof(key));
++    assert(!strcmp(key, "mesa_shader_cache_db/part#/*.db"));
++    pw_fdmap_key("/a/b/c/noext", key, sizeof(key));
++    assert(!strcmp(key, "b/c/*"));
++    pw_fdmap_key("/top.log", key, sizeof(key));
++    assert(!strcmp(key, "*.log"));
++    pw_fdmap_key("", key, sizeof(key));
++    assert(!strcmp(key, "(no path)"));
++    pw_fdmap_key("/x/y/archive.verylongextension", key, sizeof(key));
++    assert(!strcmp(key, "x/y/*"));
++    pw_fdmap_key("/d/e/f/a=b c.ini", key, sizeof(key));
++    assert(!strcmp(key, "e/f/*.ini"));
++
++    pw_fdmap_reset(&map);
++    for (int i = 0; i < 50; i++) {
++        char path[96];
++        snprintf(path, sizeof(path), "/c/radv/mesa_shader_cache_db/part%d/mesa_cache.db", i);
++        pw_fdmap_add(&map, PW_FDMAP_VREG, path, 0, 0);
++        snprintf(path, sizeof(path), "/c/radv/mesa_shader_cache_db/part%d/mesa_cache.idx", i);
++        pw_fdmap_add(&map, PW_FDMAP_VREG, path, 0, 0);
++    }
++    pw_fdmap_add(&map, PW_FDMAP_VDIR, "/g/SinglePlayer/CookedPCConsole", 0, 0);
++    for (int i = 0; i < 3; i++) pw_fdmap_add(&map, PW_FDMAP_SOCKET, NULL, 1, 1);
++    pw_fdmap_add(&map, PW_FDMAP_SHM, "", 0, 0);
++    pw_fdmap_add(&map, 99, NULL, 0, 0);
++    pw_fdmap_sort(&map);
++    assert(map.total == 106 && map.kinds[PW_FDMAP_VREG] == 100 && map.kinds[PW_FDMAP_SOCKET] == 3);
++    assert(map.kinds[PW_FDMAP_OTHER] == 1 && map.count == 6 && !map.dropped);
++    assert(!strcmp(map.groups[0].key, "mesa_shader_cache_db/part#/*.db") && map.groups[0].n == 50);
++    assert(!strcmp(map.groups[1].key, "mesa_shader_cache_db/part#/*.idx") && map.groups[1].n == 50);
++    assert(!strcmp(map.groups[2].key, "(socket unix stream)") && map.groups[2].n == 3);
++    int dir = 0;
++    for (unsigned i = 0; i < map.count; i++) dir += !strcmp(map.groups[i].key, "SinglePlayer/CookedPCConsole/(dir)");
++    assert(dir == 1);
++    /* past PW_FDMAP_GROUPS distinct keys the rest are counted as dropped */
++    pw_fdmap_reset(&map);
++    for (int i = 0; i < PW_FDMAP_GROUPS + 5; i++) {
++        char path[64];
++        snprintf(path, sizeof(path), "/a/b/f.e%c%c", 'a' + i % 26, 'a' + i / 26);
++        pw_fdmap_add(&map, PW_FDMAP_VREG, path, 0, 0);
++    }
++    assert(map.count == PW_FDMAP_GROUPS && map.dropped == 5 && map.total == PW_FDMAP_GROUPS + 5);
++}
++
+ int main(void)
+ {
++    test_fdmap();
+     test_census();
+     PwFileLimits limits;
+ 

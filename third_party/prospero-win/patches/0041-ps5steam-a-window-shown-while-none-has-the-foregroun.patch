@@ -1,0 +1,155 @@
+From 80f573ec4de2266a8c8027dca873d716ac5b5e30 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 2 Nov 2026 23:59:00 +0100
+Subject: [PATCH] ps5steam: a window shown while none has the foreground takes
+ it (Wine patch 1000)
+
+Horizon Zero Dawn drew its first ten frames and then a black screen, its
+loop still running: it shows its window without activating it, and the
+PS5 driver gives a window the foreground only in ProcessEvents, which
+runs when the title posts keyboard or mouse input. Played with a pad
+(the DualSense goes to libScePad), the game never had the foreground:
+"input api ... focus=0 focus_changes=0", no "focus fg=" line.
+
+Wine patch 1000 has the driver give the foreground to a top-level window
+shown while no window has it, as a desktop would, and report the focus
+line from there too; PW_FOREGROUND_ON_SHOW=0 leaves it as it was. The
+first eight shown windows are logged ("wine-ps5: window shown: ...").
+tools/build_wine_ps5.sh accepts patch numbers up to 9999: 0999 was the
+last free one.
+---
+ tests/test_build_wine_ps5.py                  |  6 +-
+ tools/build_wine_ps5.sh                       |  7 +-
+ ...ile-none-has-the-foreground-takes-it.patch | 74 +++++++++++++++++++
+ 3 files changed, 81 insertions(+), 6 deletions(-)
+ create mode 100644 wine/patches/1000-win32u-ps5-a-window-shown-while-none-has-the-foreground-takes-it.patch
+
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index 98ce413..8b3c469 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -84,13 +84,13 @@ def main() -> int:
+     assert result.returncode == 0, result.stderr
+     listed = result.stdout.split()
+     assert listed == sorted(p.name for p in (ROOT / "wine/patches").glob("*.patch"))
+-    assert listed and all(100 <= int(name[:4]) <= 999 for name in listed)
+-    assert check(["0900-clock.patch", "0901-input.patch", "0999-boundary.patch"]).returncode == 0
++    assert listed and all(100 <= int(name[:4]) <= 9999 for name in listed)
++    assert check(["0900-clock.patch", "0901-input.patch", "0999-boundary.patch", "1000-after.patch"]).returncode == 0
+     # Numeric order across owners' ranges.
+     result = check(["0500-core-b.patch", "0100-services-a.patch", "0101-services-c.patch"])
+     assert result.returncode == 0 and result.stdout.split() == [
+         "0100-services-a.patch", "0101-services-c.patch", "0500-core-b.patch"]
+-    for bad in (["0099-too-low.patch"], ["1000-too-high.patch"], ["0100-Upper.patch"],
++    for bad in (["0099-too-low.patch"], ["10000-too-high.patch"], ["0100-Upper.patch"],
+                 ["0100-a.patch", "0100-b.patch"], ["100-short.patch"], ["0100-a.diff"],
+                 ["notes.txt"]):
+         assert check(bad).returncode != 0, bad
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index feff708..8b3b82b 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -15,7 +15,8 @@
+ #
+ # Patch numbers are owned by range: 0100-0499 services, loader and
+ # presentation; 0500-0899 execution core (signals, TEB, virtual memory);
+-# 0900-0999 shared clock and input fast paths.
++# 0900-0999 shared clock and input fast paths; 1000-9999 PS5 PC Game Launcher's
++# patches after 0999 (the window and input fixes of 0.2.0-ps5steam.14 onwards).
+ #
+ # Two links follow. The ELF link builds Wine's own targets against the
+ # payload SDK and reports, rather than fails on, unresolved symbols. The PRX
+@@ -176,8 +177,8 @@ series() {
+             fail "patch name must be NNNN-lower-case-words.patch: $patch"
+         number=$(printf '%s' "$patch" | cut -c1-4 | sed 's/^0*//')
+         number=${number:-0}
+-        [ "$number" -ge 100 ] && [ "$number" -le 999 ] ||
+-            fail "patch number outside 0100-0999: $patch"
++        [ "$number" -ge 100 ] && [ "$number" -le 9999 ] ||
++            fail "patch number outside 0100-9999: $patch"
+         [ "$number" -ne "$last" ] || fail "duplicate patch number: $patch"
+         last=$number
+         grep -q '^Subject: ' "$patches/$patch" || fail "patch has no Subject: $patch"
+diff --git a/wine/patches/1000-win32u-ps5-a-window-shown-while-none-has-the-foreground-takes-it.patch b/wine/patches/1000-win32u-ps5-a-window-shown-while-none-has-the-foreground-takes-it.patch
+new file mode 100644
+index 0000000..feca4b2
+--- /dev/null
++++ b/wine/patches/1000-win32u-ps5-a-window-shown-while-none-has-the-foreground-takes-it.patch
+@@ -0,0 +1,74 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Mon, 2 Nov 2026 23:59:00 +0100
++Subject: [PATCH] win32u: ps5: a window shown while none has the foreground
++ takes it
++
++No window manager activates windows on the console, and ps5_ProcessEvents,
++which gives the newest shown window the foreground, runs only when the
++title posts keyboard or mouse input. Horizon Zero Dawn shows its window
++without activating it and is played with a pad, whose DualSense input
++goes to libScePad, not through the input pipe: the game never had the
++foreground (the session log's "input api ... focus=0 focus_changes=0", no
++"focus fg=" line), drew its first ten frames and then nothing, its loop
++still running. A top-level window shown while no window has the
++foreground now takes it, as a desktop would give it, and the focus line
++is reported from there too. PW_FOREGROUND_ON_SHOW=0 leaves it as it was.
++The first eight shown windows are logged: "wine-ps5: window shown:
++foreground none|this window|another window, flags 0x..., taken|kept|left".
++---
++diff --git a/dlls/win32u/ps5drv.c b/dlls/win32u/ps5drv.c
++--- a/dlls/win32u/ps5drv.c
+++++ b/dlls/win32u/ps5drv.c
++@@ -375,6 +375,41 @@ static BOOL ps5_CreateWindow( HWND hwnd )
++     return TRUE;
++ }
++ 
+++static void report_focus( HWND foreground );
+++
+++/* No window manager activates windows here, and ps5_ProcessEvents, which
+++ * gives the newest shown window the foreground, runs only when the title
+++ * posts keyboard or mouse input. A game that shows its window without
+++ * activating it (Horizon Zero Dawn), played with a pad (the DualSense goes
+++ * to libScePad, not through the input pipe), never had the foreground, and
+++ * one that waits to be the active application drew nothing after its first
+++ * frames. A top-level window shown while no window has the foreground takes
+++ * it, as a desktop would give it; PW_FOREGROUND_ON_SHOW=0 leaves it as it
+++ * was. The first shown windows are logged (counts and flags only). */
+++static void take_foreground( HWND hwnd, UINT swp_flags )
+++{
+++    static int enabled = -1;
+++    static unsigned int logged;
+++    HWND foreground = NtUserGetForegroundWindow();
+++    BOOL take;
+++
+++    if (enabled < 0)
+++    {
+++        const char *value = getenv( "PW_FOREGROUND_ON_SHOW" );
+++        enabled = !(value && value[0] == '0');
+++    }
+++    take = !foreground && enabled;
+++    if (logged < 8)
+++    {
+++        logged++;
+++        ERR( "wine-ps5: window shown: foreground %s, flags %#x, %s\n",
+++             !foreground ? "none" : foreground == hwnd ? "this window" : "another window", swp_flags,
+++             take ? "taken" : !foreground ? "left (PW_FOREGROUND_ON_SHOW=0)" : "kept" );
+++    }
+++    if (take) NtUserSetForegroundWindow( hwnd );
+++    report_focus( NtUserGetForegroundWindow() );
+++}
+++
++ static void ps5_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UINT swp_flags,
++                                   const struct window_rects *new_rects, struct window_surface *surface )
++ {
++@@ -404,6 +439,7 @@ static void ps5_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint,
++     }
++     pthread_mutex_unlock( &screen_lock );
++     if (repaint) NtUserRedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN );
+++    if (repaint) take_foreground( hwnd, swp_flags );
++ }
++ 
++ static void ps5_DestroyWindow( HWND hwnd )
++-- 
++2.43.0
+-- 
+2.55.0
+

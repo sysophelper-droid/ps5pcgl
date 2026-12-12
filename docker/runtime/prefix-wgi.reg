@@ -1,0 +1,22 @@
+;; PS5 PC Game Launcher 0.2.0-ps5steam.23 (PEERS 32, Wine patch 1138): Windows.Gaming.Input's ArcadeStick and
+;; FlightStick runtime classes, registered where wineboot registers the dll's other classes (RacingWheel, Gamepad),
+;; in both registry views. The template is made without wineboot (template-overlay), so the classes the patch adds
+;; to windows.gaming.input.dll's registration script reach a prefix only through this fragment; without it
+;; RoGetActivationFactory still answers REGDB_E_CLASSNOTREG. Merged into the template's system.reg by
+;; runtime_build.py template-overlay (make_template.apply_overlay); the app merges it once into older prefixes.
+
+[Software\\Microsoft\\WindowsRuntime\\ActivatableClassId\\Windows.Gaming.Input.ArcadeStick] 0
+#time=0
+"DllPath"="C:\\windows\\system32\\windows.gaming.input.dll"
+
+[Software\\Microsoft\\WindowsRuntime\\ActivatableClassId\\Windows.Gaming.Input.FlightStick] 0
+#time=0
+"DllPath"="C:\\windows\\system32\\windows.gaming.input.dll"
+
+[Software\\Wow6432Node\\Microsoft\\WindowsRuntime\\ActivatableClassId\\Windows.Gaming.Input.ArcadeStick] 0
+#time=0
+"DllPath"="C:\\windows\\system32\\windows.gaming.input.dll"
+
+[Software\\Wow6432Node\\Microsoft\\WindowsRuntime\\ActivatableClassId\\Windows.Gaming.Input.FlightStick] 0
+#time=0
+"DllPath"="C:\\windows\\system32\\windows.gaming.input.dll"

@@ -1,0 +1,837 @@
+"""Per-game profile: defaults, presets, bindings, detection vs overrides, binary record and store (src/game_profile.c)."""
+import errno
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import unittest
+import zlib
+
+ROOT = Path(__file__).resolve().parent.parent
+S_LOADED, S_ABSENT, S_CORRUPT, S_NEWER, S_SAVED, S_SAVE_FAILED, S_DETECTED, S_REMOVED = range(1, 9)
+NONE_BUTTONS = {b: "none" for b in ["cross", "circle", "square", "triangle", "l1", "r1", "l2", "r2", "l3", "r3", "up", "down",
+                                    "left", "right", "options", "create", "touchpad"]}
+
+
+class GameProfileTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        work = Path(cls.tmp.name)
+        common = ["/usr/bin/clang", "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                  "-fno-sanitize-recover=undefined", "-I", str(ROOT / "src")]
+        store = work / "private_store.o"
+        subprocess.run(common + ["-Drename=gp_test_rename", "-c", str(ROOT / "src/private_store.c"), "-o", str(store)], check=True)
+        cls.harness = work / "game_profile_harness"
+        subprocess.run(common + [str(ROOT / "tests/fixtures/game_profile/game_profile_harness.c"), str(ROOT / "src/game_profile.c"), str(ROOT / "src/i18n.c"), str(ROOT / "src/i18n_plural.c"),
+                                 str(ROOT / "src/pe_image.c"), str(ROOT / "src/settings_platform.c"), str(store),
+                                 "-o", str(cls.harness)], check=True)
+        cls.work = work
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(dir=self.work))
+        self.store = self.dir / "profiles"
+
+    def run_harness(self, *args, env=None):
+        result = subprocess.run([str(self.harness), *map(str, args)], capture_output=True, text=True, timeout=60,
+                                env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", **(env or {})})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def record(self, appid=42, variant=1):
+        path = self.dir / f"rec-{appid}-{variant}.bin"
+        result = self.run_harness("encode", appid, variant, path)
+        self.assertEqual((result["rc"], result["decoded"], result["identical"]), (0, 0, 1))
+        return path.read_bytes()
+
+    def decode(self, data):
+        path = self.dir / "decode.bin"
+        path.write_bytes(data)
+        return self.run_harness("decode", path)
+
+    @staticmethod
+    def reseal(data):
+        data = bytearray(data)
+        struct.pack_into("<I", data, 12, len(data))
+        struct.pack_into("<I", data, 20, zlib.crc32(bytes(data[24:]), zlib.crc32(bytes(data[:20]))) & 0xFFFFFFFF)
+        return bytes(data)
+
+    # Defaults, presets and bindings ------------------------------------------------------------------------------
+    def test_defaults_are_xinput_auto_and_unknown(self):
+        r = self.run_harness("defaults", 220)
+        p = r["profile"]
+        self.assertEqual(r["valid"], 0)
+        self.assertEqual((p["appid"], p["input_mode"], p["preset"], p["graphics"], p["deadzone"], p["mouse_speed"]), (220, 0, 1, 0, 0, 1200))
+        self.assertEqual((p["trigger_deadzone"], p["rumble"]), (0, 100))   # the runtime's own dead zones, full rumble
+        self.assertEqual((p["compat"], p["drm"], p["last_played"], p["favorite"], p["overrides"], p["detected_valid"]), (0, 0, 0, 0, 0, 0))
+        self.assertEqual(p["buttons"], NONE_BUTTONS)
+        self.assertEqual(p["labels"], ["Pad Xbox", "Nieznany", "Nieznany", "auto", "xinput"])
+
+    def test_presets(self):
+        wasd = self.run_harness("preset", 2)
+        p = wasd["profile"]
+        self.assertEqual((wasd["rc"], wasd["valid"], p["input_mode"], p["preset"], p["mouse_stick"]), (0, 0, 2, 2, 2))
+        self.assertEqual(p["sticks"], {"left_stick_up": "w", "left_stick_down": "s", "left_stick_left": "a", "left_stick_right": "d",
+                                       "right_stick_up": "none", "right_stick_down": "none", "right_stick_left": "none",
+                                       "right_stick_right": "none"})
+        self.assertEqual((p["buttons"]["r2"], p["buttons"]["l2"], p["buttons"]["cross"], p["buttons"]["options"], p["buttons"]["l3"]),
+                         ("mouse_left", "mouse_right", "space", "escape", "shift"))
+        self.assertEqual(p["labels"][0], "Klawiatura i mysz")
+        arrows = self.run_harness("preset", 3)["profile"]
+        self.assertEqual([arrows["buttons"][k] for k in ("up", "down", "left", "right")], ["up", "down", "left", "right"])
+        self.assertEqual(arrows["sticks"]["left_stick_up"], "up")
+        self.assertEqual((arrows["buttons"]["cross"], arrows["labels"][4]), ("enter", "arrows"))
+        x = self.run_harness("preset", 1)["profile"]
+        self.assertEqual((x["input_mode"], x["mouse_stick"], x["buttons"]), (0, 0, NONE_BUTTONS))
+        for bad in (0, 4, -1):
+            self.assertEqual(self.run_harness("preset", bad)["rc"], -1)
+
+    def test_binding_tokens_round_trip_and_parse_rules(self):
+        # 255 keys + none + 3 mouse buttons + the 6 runtime .6 values (side buttons, wheel notches, 0x103..0x108)
+        self.assertEqual(self.run_harness("tokens"), {"valid": 264, "roundtrip": 264, "small": -1})
+        cases = {"A": 0x41, "z": 0x5A, "9": 0x39, "F12": 0x7B, "f24": 0x87, "Space": 0x20, "vk:0x5B": 0x5B, "VK:0x7": 0x7,
+                 "mouse_left": 0x100, "mouse_middle": 0x102, "none": 0, "backquote": 0xC0, "quote": 0xDE,
+                 "mouse_x1": 0x103, "mouse_x2": 0x104, "mouse_wheel_up": 0x105, "mouse_wheel_down": 0x106,
+                 "mouse_wheel_left": 0x107, "Mouse_Wheel_Right": 0x108}
+        bad = ["f0", "f25", "f01", "f-1", "vk:0xff", "vk:0x0", "vk:0x", "vk:0x123", "vk:5b", "", "unknown", "mouse", "aa", "ł",
+               "mouse_wheel", "mouse_x3", "mouse_wheel_rightt", "mouse_wheel_right_and_more"]
+        out = self.run_harness("parse", *cases, *bad)
+        self.assertEqual(out[:len(cases)], [[0, v] for v in cases.values()])
+        self.assertEqual(out[len(cases):], [[-1, 0]] * len(bad))
+
+    # Detection and overrides -------------------------------------------------------------------------------------
+    def detect(self, scenario):
+        r = self.run_harness("detect", scenario)
+        self.assertEqual((r["rc"], r["valid"]), (0, 0), r)
+        self.assertEqual(r["events"][-1][0], S_DETECTED)
+        return r["profile"]
+
+    def test_detection_of_a_plain_steamworks_game(self):
+        p = self.detect("game")
+        self.assertEqual((p["executable"], p["arguments"], p["working_dir"], p["arch"], p["graphics"]), ("bin/Game.exe", "-windowed", "bin", 64, 1))
+        self.assertEqual((p["compat"], p["reason"], p["drm"], p["compat_note"]), (0, 0, 2, ""))
+        self.assertEqual(p["detected"]["imports"], 8 | 32 | 1024)
+        p = self.detect("opengl_nodrm")
+        self.assertEqual((p["graphics"], p["drm"], p["arch"]), (2, 1, 32))
+        p = self.detect("steam_api_file")
+        self.assertEqual((p["graphics"], p["drm"]), (4, 2))
+        p = self.detect("dotnet")
+        self.assertEqual((p["compat"], p["compat_note"]), (0, "aplikacja .NET: Wine Mono jest w runtime z .NET (0.2.0-ps5steam.4), starszy go nie ma"))
+
+    def test_detection_reports_unsupported_with_polish_reason(self):
+        cases = {
+            "none": (1, "niewspierane: brak pliku wykonywalnego Windows", 0),
+            "dll": (1, "niewspierane: wybrany plik jest biblioteką DLL", 2),
+            "arm": (2, "niewspierane: nieobsługiwana architektura procesora", 2),
+            "anticheat": (4, "niewspierane: anti-cheat", 5),
+            "anticheat_import": (4, "niewspierane: anti-cheat", 5),
+            "ubisoft": (3, "niewspierane: wymaga zewnętrznego launchera", 5),
+            "stub21": (5, "niewspierane: SteamStub 2.1 (x86)", 3),
+            "stub_tls": (5, "niewspierane: SteamStub 3.1 (x64), start z TLS", 3),
+            "stub_unknown": (5, "niewspierane: SteamStub (nieznany wariant)", 3),
+        }
+        for scenario, (reason, note, drm) in cases.items():
+            with self.subTest(scenario=scenario):
+                p = self.detect(scenario)
+                self.assertEqual((p["compat"], p["reason"], p["compat_note"], p["drm"]), (3, reason, note, drm))
+                self.assertEqual(p["labels"][1], "Niewspierane")
+
+    def test_steamstub_states(self):
+        p = self.detect("stub31")
+        self.assertEqual((p["compat"], p["drm"], p["unwrapped"], p["detected"]["variant"], p["detected"]["stub_app"]), (0, 3, "", 5, 480))
+        p = self.detect("stub31_unwrapped")
+        self.assertEqual((p["compat"], p["drm"], p["unwrapped"], p["labels"][2]), (0, 4, "bin/Game.ps5steam.exe", "SteamStub (zdjęty na kopii)"))
+        p = self.detect("stub21_unwrapped_bad")
+        self.assertEqual((p["compat"], p["drm"], p["unwrapped"]), (3, 3, ""))
+
+    def test_user_overrides_survive_detection_and_reset_restores_detected_values(self):
+        r = self.run_harness("overrides")
+        a = r["after_redetect"]
+        self.assertEqual((a["executable"], a["arguments"], a["working_dir"], a["graphics"]), ("bin/Other.exe", "-user", "", 2))
+        self.assertEqual((a["input_mode"], a["preset"], a["deadzone"], a["compat"], a["compat_note"]), (2, 2, 40, 1, "działa"))
+        self.assertEqual((a["detected"]["compat"], a["detected"]["reason"], a["drm"]), (3, 5, 3))
+        b = r["after_reset"]
+        self.assertEqual((b["executable"], b["arch"], b["arguments"], b["graphics"]), ("bin/Game.exe", 64, "-user", 2))
+        self.assertEqual((b["input_mode"], b["preset"], b["deadzone"], b["compat"], b["compat_note"]),
+                         (0, 1, 0, 3, "niewspierane: SteamStub 2.1 (x86)"))
+        self.assertEqual(b["overrides"], 2 | 4 | 8)
+        c = r["after_reset_all"]
+        self.assertEqual((c["overrides"], c["arguments"], c["working_dir"], c["graphics"]), (0, "-windowed", "bin", 1))
+        self.assertEqual((r["played"], r["valid"]), (1761300123, 0))
+
+    def test_default_controls_follow_old_game_imports(self):
+        D3D8, D3D9, D3D11, D3D12, DXGI, OPENGL, VULKAN, DDRAW, MSCOREE, XINPUT, DINPUT = (1, 2, 8, 16, 32, 64, 128, 256, 2048, 4096, 8192)
+        XI, ARROWS = 1, 3
+        cases = [(DDRAW | DINPUT, ARROWS), (DDRAW, ARROWS), (D3D8, ARROWS), (D3D8 | DINPUT, ARROWS), (DINPUT, ARROWS),
+                 (DDRAW | OPENGL, ARROWS), (0, XI), (OPENGL, XI), (OPENGL | DINPUT, XI), (D3D9 | DINPUT, XI), (D3D9, XI),
+                 (D3D11 | DXGI | DINPUT, XI), (D3D12, XI), (VULKAN | DINPUT, XI), (DDRAW | XINPUT, XI), (DINPUT | XINPUT, XI),
+                 (D3D8 | D3D9, XI), (DDRAW | MSCOREE, XI)]
+        out = self.run_harness("preset_for", *[c[0] for c in cases])
+        self.assertEqual(out, [[c[1] for c in cases], XI])   # no detection: XInput
+        for scenario, (mode, preset) in {"old_ddraw": (2, 3), "old_d3d8": (2, 3), "old_dinput": (2, 3), "dinput_d3d9": (0, 1),
+                                         "ddraw_xinput": (0, 1), "no_imports": (0, 1), "game": (0, 1), "none": (0, 1),
+                                         "dotnet": (0, 1)}.items():
+            with self.subTest(scenario=scenario):
+                p = self.detect(scenario)
+                self.assertEqual((p["input_mode"], p["preset"], p["overrides"] & 16), (mode, preset, 0))
+                if preset == 3:
+                    self.assertEqual((p["buttons"]["cross"], p["sticks"]["left_stick_up"], p["mouse_stick"]), ("enter", "up", 2))
+
+    def test_default_pad_is_chosen_per_game(self):
+        """Default pad (no player choice, Xbox preset): the native DualSense only with the runtime capability AND a
+        detected native DualSense signal (SDL2/SDL3, libScePad, Unity Input System, Rewired) - in mode = dualsense XInput
+        sees no controller, so every other game keeps the Xbox pad. The keyboard default of old games and every player
+        choice stay as stored."""
+        XI, DS, KB = 0, 1, 2
+        self.assertEqual(self.run_harness("input_effective"),
+                         [[1, XI, XI], [1, XI, XI], [0, KB, KB], [0, XI, XI], [0, DS, DS], [0, XI, XI],
+                          [1, XI, DS], [1, XI, DS], [1, XI, DS], [1, XI, DS], [0, XI, XI], [0, KB, KB], [0, XI, XI]])
+
+    def test_dualsense_default_needs_real_support_and_trine_2_keeps_the_xbox_pad(self):
+        """Console 2026-10-27: Trine 2 got "DualSense (automatycznie)" and its right stick read the L2 axis. Only a build
+        that really reads the DualSense counts (content markers: SDL with HIDAPI PS5, Unity Input System / Rewired with
+        their DualSense layout, Sony's libScePad, a known list); the library alone keeps the Xbox pad. Trine 2 (35720) is
+        on the Xbox list whatever its files say; Sony's PC ports are DualSense without any detection."""
+        XI, DS = 0, 1
+        cases = [(220, "sdl", 1), (220, "sdl_old", 0), (220, "unity_input", 1), (220, "unity_plain", 0), (220, "rewired", 1),
+                 (220, "rewired_plain", 0), (220, "scepad", 1), (220, "game", 0), (35720, "sdl_old", 0), (35720, "sdl", 0),
+                 (35720, "scepad", 0), (2215430, "-", 1), (1888930, "game", 1), (220, "-", 0),
+                 ((1 << 28) | 35720, "sdl", 1)]   # an Epic game with the same local number is not Trine 2
+        out = self.run_harness("pad_default", *[x for c in cases for x in c[:2]])
+        for (appid, scenario, native), got in zip(cases, out):
+            with self.subTest(appid=appid, scenario=scenario):
+                self.assertEqual(got, [0, native, XI, DS if native else XI])
+
+    def test_player_controls_are_never_replaced_by_the_default(self):
+        r = self.run_harness("input_choice")
+        k = r["kept"]
+        self.assertEqual((k["input_mode"], k["preset"], k["deadzone"], k["overrides"]), (2, 2, 40, 16))
+        self.assertEqual(k["detected"]["imports"], 256 | 8192)
+        s = r["reset"]
+        self.assertEqual((s["input_mode"], s["preset"], s["deadzone"], s["overrides"]), (2, 3, 0, 0))   # back to the detected default
+        m = r["modern"]
+        self.assertEqual((m["input_mode"], m["preset"], m["buttons"]["cross"]), (0, 1, "none"))          # a new detection, no choice
+
+    # Binary record -------------------------------------------------------------------------------------------------
+    def test_record_round_trip_and_capacity(self):
+        result = self.run_harness("encode", 7, 1, self.dir / "r.bin")
+        self.assertEqual((result["rc"], result["identical"], result["small"], result["small_errno"]), (0, 1, -1, errno.ENOSPC))
+        data = (self.dir / "r.bin").read_bytes()
+        self.assertEqual(data[:8], b"PS5GPRF\0")
+        self.assertEqual(struct.unpack_from("<III", data, 8), (1, len(data), 7))
+        self.assertEqual(struct.unpack_from("<I", data, 20)[0], zlib.crc32(data[24:], zlib.crc32(data[:20])) & 0xFFFFFFFF)
+        p = self.decode(data)["profile"]
+        self.assertEqual((p["executable"], p["arguments"], p["compat_note"], p["mouse_speed"]),
+                         ("Bin/Win64/Gra Zażółć.exe", '-novid -lang=pl "-x y"', "dźwięk trzeszczy", 1501))
+        self.assertEqual((p["buttons"]["touchpad"], p["last_played"], p["unwrapped"]), ("vk:0x5b", 1761300001, "Bin/Win64/Gra.ps5steam.exe"))
+
+    def test_notes_are_stored_as_codes_and_old_polish_notes_become_codes(self):
+        """docs/I18N.md (E3): a compatibility note is a GAME_NOTE_* code - the record's note string holds the token
+        "#n<code>.<variant>.<arch>" (same layout and version, so older builds keep reading it); a Polish sentence written
+        by an older build is recognised on read; other text stays text without a code."""
+        data = self.record()
+        old = "dźwięk trzeszczy".encode()
+        at = data.index(struct.pack("<H", len(old)) + old)
+
+        def with_note(text):
+            raw = text.encode()
+            return self.reseal(data[:at] + struct.pack("<H", len(raw)) + raw + data[at + 2 + len(old):])
+
+        cases = [("#n7.3.32", 0, "niewspierane: SteamStub 2.1 (x86)", [7, 3, 32], "unsupported: SteamStub 2.1 (x86)"),
+                 ("#n9.0.0", 0, "aplikacja .NET: Wine Mono jest w runtime z .NET (0.2.0-ps5steam.4), starszy go nie ma", [9, 0, 0],
+                  ".NET app: Wine Mono ships with runtime 0.2.0-ps5steam.4; older runtimes lack it"),
+                 ("ostatnia sesja: brak obrazu", 0, "ostatnia sesja: brak obrazu", [11, 0, 0], "last session: no picture"),
+                 ("niewspierane: SteamStub 3.1 (x64), start z TLS", 0, "niewspierane: SteamStub 3.1 (x64), start z TLS", [8, 5, 64],
+                  "unsupported: SteamStub 3.1 (x64), TLS start"),
+                 ("#n99.0.0", 0, "", [0, 0, 0], ""),            # a code of a newer build: no text
+                 ("#n7.9.32", 0, "", [0, 0, 0], ""),            # a token this build cannot use: no text
+                 ("dźwięk trzeszczy", 0, "dźwięk trzeszczy", [0, 0, 0], "")]
+        for text, rc, note, code, english in cases:
+            with self.subTest(note=text):
+                r = self.decode(with_note(text))
+                self.assertEqual(r["rc"], rc, r)
+                if rc == 0:
+                    p = r["profile"]
+                    self.assertEqual((p["compat_note"], p["compat_code"], p["compat_note_en"]), (note, code, english))
+        # Detection writes the token; the record still has the lowest version (1) and decodes to the same profile.
+        r = self.decode(with_note("#n1.0.0"))
+        self.assertEqual(r["profile"]["compat_code"], [1, 0, 0])
+        self.assertEqual(struct.unpack_from("<I", with_note("#n1.0.0"), 8)[0], 1)
+        p = self.detect("stub_tls")
+        self.assertEqual((p["compat_code"], p["detected"]["note_code"], p["compat_note_en"]),
+                         ([8, 5, 64], [8, 5, 64], "unsupported: SteamStub 3.1 (x64), TLS start"))
+
+    def test_every_single_byte_corruption_and_truncation_is_rejected(self):
+        data = self.record()
+        for i in range(len(data)):
+            with self.subTest(byte=i):
+                corrupt = bytearray(data)
+                corrupt[i] ^= 0x41
+                self.assertEqual(self.decode(bytes(corrupt))["rc"], -1)
+        for n in (0, 8, 23, 24, 25, len(data) // 2, len(data) - 1):
+            self.assertEqual(self.decode(data[:n]), {"rc": -1, "errno": errno.EINVAL})
+        self.assertEqual(self.decode(data + b"\0")["rc"], -1)
+        self.assertEqual(self.decode(self.reseal(data + b"\0"))["errno"], errno.EINVAL)
+
+    def test_resealed_semantic_corruption_is_rejected(self):
+        data = self.record()
+
+        def patched(offset, fmt, value):
+            d = bytearray(data)
+            struct.pack_into(fmt, d, offset, value)
+            return self.reseal(bytes(d))
+        cases = {"deadzone": patched(33, "<B", 200), "input_mode": patched(30, "<B", 9), "pad": patched(39, "<B", 1),
+                 "mouse_speed": patched(40, "<H", 0), "binding": patched(42, "<H", 0x1FF), "appid_zero": patched(16, "<I", 0),
+                 "string_too_long": patched(100, "<H", 400), "string_nul": patched(102, "<B", 0)}
+        for name, d in cases.items():
+            with self.subTest(case=name):
+                self.assertEqual(self.decode(d), {"rc": -1, "errno": errno.EINVAL})
+        newer = bytearray(data)
+        struct.pack_into("<I", newer, 8, 16)
+        self.assertEqual(self.decode(bytes(newer)), {"rc": -1, "errno": errno.ENOTSUP})
+        self.assertEqual(self.run_harness("invalid"), [-1] * 72 + [0, 0])
+
+    def test_version_2_record_carries_the_directdraw_choice_and_version_1_still_loads(self):
+        # Default DirectDraw: still written as version 1 (older builds keep reading and saving it).
+        v1 = self.record(variant=1)
+        self.assertEqual((struct.unpack_from("<I", v1, 8)[0], v1[39]), (1, 0))
+        self.assertEqual(self.decode(v1)["profile"]["ddraw"], 0)
+        # Wine's builtin ddraw: version 2, the former padding byte @39 holds the choice, same size.
+        v2 = self.record(variant=3)
+        self.assertEqual((struct.unpack_from("<I", v2, 8)[0], v2[39], len(v2)), (2, 1, len(v1)))
+        p = self.decode(v2)["profile"]
+        self.assertEqual((p["ddraw"], p["executable"], p["mouse_speed"]), (1, "Bin/Win64/Gra Zażółć.exe", 1503))
+        # A version 1 record upgraded in place (old file + the new byte) decodes; values above 1 do not.
+        upgraded = bytearray(v1)
+        struct.pack_into("<I", upgraded, 8, 2)
+        upgraded[39] = 1
+        self.assertEqual(self.decode(self.reseal(bytes(upgraded)))["profile"]["ddraw"], 1)
+        upgraded[39] = 0
+        self.assertEqual(self.decode(self.reseal(bytes(upgraded)))["profile"]["ddraw"], 0)
+        upgraded[39] = 2
+        self.assertEqual(self.decode(self.reseal(bytes(upgraded))), {"rc": -1, "errno": errno.EINVAL})
+        # Store: version 2 written, loaded and replaced by a version 1 record when the choice goes back to default.
+        self.assertEqual(self.run_harness("save", self.store, 12, 3)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-12.bin").read_bytes(), 8)[0], 2)
+        loaded = self.run_harness("load", self.store, 12)
+        self.assertEqual((loaded["rc"], loaded["profile"]["ddraw"]), (0, 1))
+        self.assertEqual(self.run_harness("save", self.store, 12, 1)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-12.bin").read_bytes(), 8)[0], 1)
+
+    def test_version_3_record_carries_the_runtime_options_and_older_versions_still_load(self):
+        v1, v2 = self.record(variant=1), self.record(variant=3)
+        self.assertEqual([struct.unpack_from("<I", r, 8)[0] for r in (v1, v2)], [1, 2])
+        for r in (v1, v2):   # older records: default runtime options
+            self.assertEqual(self.decode(r)["profile"]["runtime"], {"desktop": [0, 0], "scaling": 0, "view": 0, "show_fps": 0, "cpu": 0,
+                                                                  "threads": 0, "shared_input": 0, "fast_clock": 0, "env": []})
+        v3 = self.record(variant=4)
+        self.assertEqual(struct.unpack_from("<I", v3, 8)[0], 3)
+        rt = self.decode(v3)["profile"]["runtime"]
+        self.assertEqual(rt, {"desktop": [1280, 720], "scaling": 1, "view": 1, "show_fps": 1, "cpu": 2, "threads": 1, "shared_input": 1,
+                              "fast_clock": 1, "env": ["DXVK_LOG_LEVEL=none", "PW_NATIVE_PROFILE=1"]})
+        # The block follows the version 2 layout (same sample sizes): 12 fixed bytes, then the env strings.
+        self.assertEqual(len(v3), len(v1) + 12 + 2 * (2 + 19))
+        self.assertEqual(v3[len(v1):len(v1) + 12], struct.pack("<HH8B", 1280, 720, 1, 1, 1, 2, 1, 1, 1, 2))
+        # The largest profile still fits the record limit.
+        big = self.run_harness("encode", 9, 5, self.dir / "big.bin")
+        self.assertEqual((big["rc"], big["identical"]), (0, 1))
+        self.assertLessEqual(big["size"], 4096)
+        self.assertGreater(big["size"], 3300)
+        # Resealed corruption of the block: env count above 5, an env entry the runtime refuses, a truncated block.
+        def patched(offset, value):
+            d = bytearray(v3)
+            d[offset] = value
+            return self.reseal(bytes(d))
+        base = len(v1)
+        for name, d in {"scaling": patched(base + 4, 3), "env_count": patched(base + 11, 6), "env_count_short": patched(base + 11, 3),
+                        "env_char": patched(base + 14, ord("a")), "truncated": self.reseal(v3[:-3])}.items():
+            with self.subTest(case=name):
+                self.assertEqual(self.decode(d), {"rc": -1, "errno": errno.EINVAL})
+        # Store: version 3 saved and loaded, then back to version 1 once the options are default again.
+        self.assertEqual(self.run_harness("save", self.store, 14, 4)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-14.bin").read_bytes(), 8)[0], 3)
+        self.assertEqual(self.run_harness("load", self.store, 14)["profile"]["runtime"]["desktop"], [1280, 720])
+        self.assertEqual(self.run_harness("save", self.store, 14, 1)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-14.bin").read_bytes(), 8)[0], 1)
+
+    def test_version_4_record_carries_the_cloud_switch_and_default_on_keeps_the_lower_versions(self):
+        """'Synchronizacja Steam Cloud: Wyłączona' (Profil gry): one byte after the runtime block, record version 4 -
+        written only when Steam Cloud is off, so the default (on) never raises the version of a record."""
+        v1, v3 = self.record(variant=1), self.record(variant=4)
+        self.assertEqual([struct.unpack_from("<I", r, 8)[0] for r in (v1, v3)], [1, 3])
+        for r in (v1, v3):
+            self.assertEqual(self.decode(r)["profile"]["cloud_off"], 0)
+        off, both = self.record(variant=6), self.record(variant=7)
+        self.assertEqual([struct.unpack_from("<I", r, 8)[0] for r in (off, both)], [4, 4])
+        # Version 4 = the version 3 layout (a default runtime block of 12 bytes) + the switch byte.
+        self.assertEqual(len(off), len(v1) + 12 + 1)
+        self.assertEqual((off[len(v1):len(v1) + 12], off[-1]), (bytes(12), 1))
+        self.assertEqual((both[-1], len(both)), (1, len(v3) + 1))
+        p = self.decode(off)["profile"]
+        self.assertEqual((p["cloud_off"], p["runtime"]["desktop"]), (1, [0, 0]))
+        self.assertEqual(self.decode(both)["profile"]["runtime"]["desktop"], [1280, 720])
+        # Damaged: a value above 1, a missing byte, a version 3 record carrying an extra byte.
+        bad = bytearray(off); bad[-1] = 2
+        for name, d in {"value": self.reseal(bytes(bad)), "truncated": self.reseal(off[:-1]),
+                        "v3_extra": self.reseal(bytes(v3) + b"\x01")}.items():
+            with self.subTest(case=name):
+                self.assertEqual(self.decode(d), {"rc": -1, "errno": errno.EINVAL})
+        # Store: version 4 saved and loaded; back on -> version 1 again (older builds read and launch it).
+        self.assertEqual(self.run_harness("save", self.store, 15, 6)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-15.bin").read_bytes(), 8)[0], 4)
+        self.assertEqual(self.run_harness("load", self.store, 15)["profile"]["cloud_off"], 1)
+        self.assertEqual(self.run_harness("save", self.store, 15, 1)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-15.bin").read_bytes(), 8)[0], 1)
+
+    def test_version_5_record_carries_the_steam_emulation_choice(self):
+        """'Emulacja Steam' (Profil gry): one byte after the Cloud switch, record version 5 - written only when the
+        player chose library or steamclient, so the default (automatic) never raises the version of a record."""
+        v1, client = self.record(variant=1), self.record(variant=8)
+        self.assertEqual([struct.unpack_from("<I", r, 8)[0] for r in (v1, client)], [1, 5])
+        # Version 5 = the version 4 layout (runtime block of 12 bytes + Cloud byte 0) + the mode byte.
+        self.assertEqual(len(client), len(v1) + 12 + 2)
+        self.assertEqual(client[-2:], bytes([0, 2]))
+        p = self.decode(client)["profile"]
+        self.assertEqual((p["steam_mode"], p["cloud_off"]), (2, 0))
+        self.assertEqual(self.decode(v1)["profile"]["steam_mode"], 0)
+        bad = bytearray(client); bad[-1] = 3
+        for name, d in {"value": self.reseal(bytes(bad)), "truncated": self.reseal(client[:-1])}.items():
+            with self.subTest(case=name):
+                self.assertEqual(self.decode(d), {"rc": -1, "errno": errno.EINVAL})
+        self.assertEqual(self.run_harness("save", self.store, 16, 8)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-16.bin").read_bytes(), 8)[0], 5)
+        self.assertEqual(self.run_harness("load", self.store, 16)["profile"]["steam_mode"], 2)
+        self.assertEqual(self.run_harness("save", self.store, 16, 1)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-16.bin").read_bytes(), 8)[0], 1)
+
+    def test_version_6_record_carries_the_wine_diagnostic_log_level(self):
+        """'Log diagnostyczny Wine' (Opcje runtime): one byte after the Steam emulation byte, record version 6 - written
+        only when the log is on, so the default (off) never raises the version of a record."""
+        v1, log = self.record(variant=1), self.record(variant=9)
+        self.assertEqual([struct.unpack_from("<I", r, 8)[0] for r in (v1, log)], [1, 6])
+        # Version 6 = the version 5 layout (runtime block of 12 bytes + Cloud byte 0 + emulation byte 0) + the level byte.
+        self.assertEqual(len(log), len(v1) + 12 + 3)
+        self.assertEqual(log[-3:], bytes([0, 0, 2]))
+        p = self.decode(log)["profile"]
+        self.assertEqual((p["wine_debug"], p["steam_mode"], p["cloud_off"]), (2, 0, 0))
+        self.assertEqual(self.decode(v1)["profile"]["wine_debug"], 0)
+        bad = bytearray(log); bad[-1] = 3
+        for name, d in {"value": self.reseal(bytes(bad)), "truncated": self.reseal(log[:-1])}.items():
+            with self.subTest(case=name):
+                self.assertEqual(self.decode(d), {"rc": -1, "errno": errno.EINVAL})
+        self.assertEqual(self.run_harness("save", self.store, 17, 9)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-17.bin").read_bytes(), 8)[0], 6)
+        self.assertEqual(self.run_harness("load", self.store, 17)["profile"]["wine_debug"], 2)
+        self.assertEqual(self.run_harness("save", self.store, 17, 1)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-17.bin").read_bytes(), 8)[0], 1)
+
+    def test_version_7_record_carries_pad_tuning_and_reads_the_old_dead_zone_default_as_none(self):
+        """Pad tuning ([input] stick_deadzone / trigger_deadzone / rumble of runtime 0.2.0-ps5steam.4): two bytes after the
+        Wine log byte, record version 7, written only off the defaults (0, 0, 100). The dead zone byte of versions 1-6
+        held the never-applied default 20: read back as 0 (the runtime's own); a player's 40 stays, 70 becomes 50."""
+        v1, tuned, rumble = self.record(variant=1), self.record(variant=10), self.record(variant=11)
+        self.assertEqual([struct.unpack_from("<I", r, 8)[0] for r in (v1, tuned, rumble)], [1, 7, 7])
+        self.assertEqual(len(tuned), len(v1) + 12 + 3 + 2)
+        self.assertEqual(tuned[-5:], bytes([0, 0, 0, 10, 60]))
+        self.assertEqual(tuned[33], 33)
+        p = self.decode(tuned)["profile"]
+        self.assertEqual((p["deadzone"], p["trigger_deadzone"], p["rumble"]), (33, 10, 60))
+        self.assertEqual(self.decode(rumble)["profile"]["rumble"], 0)
+        for old, now in ((20, 0), (0, 0), (40, 40), (50, 50), (70, 50), (90, 50)):
+            with self.subTest(old=old):
+                d = bytearray(v1); d[33] = old
+                q = self.decode(self.reseal(bytes(d)))["profile"]
+                self.assertEqual((q["deadzone"], q["trigger_deadzone"], q["rumble"]), (now, 0, 100))
+        for name, (at, value) in {"stick": (33, 51), "trigger": (-2, 51), "rumble": (-1, 101)}.items():
+            with self.subTest(case=name):
+                d = bytearray(tuned); d[at] = value
+                self.assertEqual(self.decode(self.reseal(bytes(d))), {"rc": -1, "errno": errno.EINVAL})
+        self.assertEqual(self.decode(self.reseal(tuned[:-1])), {"rc": -1, "errno": errno.EINVAL})
+        d = bytearray(v1); d[33] = 91
+        self.assertEqual(self.decode(self.reseal(bytes(d))), {"rc": -1, "errno": errno.EINVAL})   # outside the v1-v6 range
+        self.assertEqual(self.run_harness("save", self.store, 18, 10)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-18.bin").read_bytes(), 8)[0], 7)
+        loaded = self.run_harness("load", self.store, 18)["profile"]
+        self.assertEqual((loaded["deadzone"], loaded["trigger_deadzone"], loaded["rumble"]), (33, 10, 60))
+        self.assertEqual(self.run_harness("save", self.store, 18, 1)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-18.bin").read_bytes(), 8)[0], 1)
+
+    def test_version_8_record_carries_the_game_language_override(self):
+        """'Język gry' (Profil gry): one byte after the pad tuning, record version 8 - written only when the player chose a
+        language for the game, so "Domyślny" (0) never raises the version; versions 1-7 read as "Domyślny"."""
+        v1, v7, lang = self.record(variant=1), self.record(variant=10), self.record(variant=12)
+        self.assertEqual([struct.unpack_from("<I", r, 8)[0] for r in (v1, v7, lang)], [1, 7, 8])
+        self.assertEqual(len(lang), len(v1) + 12 + 3 + 2 + 1)
+        self.assertEqual(lang[-3:], bytes([0, 100, 4]))   # default tuning (trigger 0, rumble 100), then francuski
+        self.assertEqual(self.decode(lang)["profile"]["language"], 4)
+        self.assertEqual(self.decode(v1)["profile"]["language"], 0)
+        self.assertEqual(self.decode(v7)["profile"]["language"], 0)
+        for case, d in {"index": self.reseal(lang[:-1] + bytes([31])), "missing": self.reseal(lang[:-1]),
+                        "v7_extra": self.reseal(v7 + b"\x04")}.items():
+            with self.subTest(case=case):
+                self.assertEqual(self.decode(d), {"rc": -1, "errno": errno.EINVAL})
+        self.assertEqual(self.run_harness("save", self.store, 19, 12)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-19.bin").read_bytes(), 8)[0], 8)
+        self.assertEqual(self.run_harness("load", self.store, 19)["profile"]["language"], 4)
+        self.assertEqual(self.run_harness("save", self.store, 19, 1)["rc"], 0)   # back to "Domyślny": version 1 again
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-19.bin").read_bytes(), 8)[0], 1)
+
+    def test_version_9_record_carries_the_dualsense_extras_switch_and_extended_overlay(self):
+        """Runtime 0.2.0-ps5steam.5 (docs/RUNTIME_05.md section 0): five bytes after the language - trigger_rumble,
+        trigger_resistance, light_bar, input_switch, switch_preset - and the show_fps byte may hold 2 (extended overlay,
+        DXVK_HUD). Written only off the defaults; versions 1-8 read as 0, and a version 3-8 record with show_fps 2 is damaged."""
+        v1, v8, ds, hud = self.record(variant=1), self.record(variant=12), self.record(variant=13), self.record(variant=14)
+        self.assertEqual([struct.unpack_from("<I", r, 8)[0] for r in (v1, v8, ds, hud)], [1, 8, 9, 9])
+        self.assertEqual(len(ds), len(v8) + 5)
+        self.assertEqual(ds[-6:], bytes([0, 40, 25, 4, 1, 1]))   # language 0, then the five bytes
+        p = self.decode(ds)["profile"]
+        self.assertEqual((p["trigger_rumble"], p["trigger_resistance"], p["light_bar"], p["input_switch"], p["switch_preset"]),
+                         (40, 25, 4, 1, 1))
+        self.assertEqual(self.decode(hud)["profile"]["runtime"]["show_fps"], 2)
+        self.assertEqual(hud[-5:], bytes(5))
+        for r in (v1, v8):
+            q = self.decode(r)["profile"]
+            self.assertEqual((q["trigger_rumble"], q["trigger_resistance"], q["light_bar"], q["input_switch"], q["switch_preset"]),
+                             (0, 0, 0, 0, 0))
+        # show_fps = 2 inside a version 8 record (its byte sits in the runtime block): refused, as an older build would.
+        fps_at = len(hud) - 5 - 1 - 2 - 1 - 1 - 1 - 8 + 2
+        self.assertEqual(hud[fps_at], 2)
+        v8_hud = bytearray(hud[:-5])
+        struct.pack_into("<I", v8_hud, 8, 8)
+        self.assertEqual(self.decode(self.reseal(bytes(v8_hud))), {"rc": -1, "errno": errno.EINVAL})
+        v8_fps1 = bytearray(v8_hud)
+        v8_fps1[fps_at] = 1
+        self.assertEqual(self.decode(self.reseal(bytes(v8_fps1)))["rc"], 0)
+        # The keys of the in-game switch alone (the switch is always on since 2026-10-30): version 9, kept.
+        keys = self.record(variant=15)
+        self.assertEqual(struct.unpack_from("<I", keys, 8)[0], 9)
+        q = self.decode(keys)["profile"]
+        self.assertEqual((q["input_switch"], q["switch_preset"]), (0, 2))
+        for case, d in {"light_bar": self.reseal(ds[:-3] + bytes([8, 1, 1])), "switch": self.reseal(ds[:-2] + bytes([2, 1])),
+                        "preset": self.reseal(ds[:-1] + bytes([3])), "rumble": self.reseal(ds[:-5] + bytes([101]) + ds[-4:]),
+                        "missing": self.reseal(ds[:-1]), "v8_extra": self.reseal(v8 + b"\x01")}.items():
+            with self.subTest(case=case):
+                self.assertEqual(self.decode(d), {"rc": -1, "errno": errno.EINVAL})
+        self.assertEqual(self.run_harness("save", self.store, 21, 13)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-21.bin").read_bytes(), 8)[0], 9)
+        self.assertEqual(self.run_harness("load", self.store, 21)["profile"]["light_bar"], 4)
+        self.assertEqual(self.run_harness("save", self.store, 21, 1)["rc"], 0)   # all default again: version 1
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-21.bin").read_bytes(), 8)[0], 1)
+
+    def test_version_10_record_carries_own_wine_channels(self):
+        """'Własne kanały Wine' (Opcje runtime, 2026-10-30): one string (u16 length + bytes) after the version 9 bytes, record
+        version 10 - written only when set; versions 1-9 read as "". The list is a [debug] winedebug value ([a-z0-9_+-,]{1,95})."""
+        v1, own = self.record(variant=1), self.record(variant=16)
+        self.assertEqual([struct.unpack_from("<I", r, 8)[0] for r in (v1, own)], [1, 10])
+        self.assertEqual(own[-11:], struct.pack("<H", 9) + b"+reg,+seh")
+        self.assertEqual(own[-16:-11], bytes(5))   # version 9 bytes at their defaults
+        self.assertEqual(self.decode(own)["profile"]["wine_channels"], "+reg,+seh")
+        self.assertEqual(self.decode(v1)["profile"]["wine_channels"], "")
+        for case, d in {"chars": self.reseal(own[:-9] + b"+REG,+seh"), "empty": self.reseal(own[:-11] + struct.pack("<H", 0)),
+                        "missing": self.reseal(own[:-11]), "truncated": self.reseal(own[:-1])}.items():
+            with self.subTest(case=case):
+                self.assertEqual(self.decode(d), {"rc": -1, "errno": errno.EINVAL})
+        self.assertEqual(self.run_harness("save", self.store, 22, 16)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-22.bin").read_bytes(), 8)[0], 10)
+        self.assertEqual(self.run_harness("load", self.store, 22)["profile"]["wine_channels"], "+reg,+seh")
+        self.assertEqual(self.run_harness("save", self.store, 22, 1)["rc"], 0)   # removed: version 1 again
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-22.bin").read_bytes(), 8)[0], 1)
+        # The own list wins over the level; an invalid one gives the title's default (no [debug] winedebug).
+        self.assertEqual(self.run_harness("own_channels"), ["+reg,+seh", None, "warn+all,+seh,+loaddll,+process,+file,+module"])
+
+    def test_version_11_record_carries_the_runtime_06_mouse_bindings(self):
+        """Runtime 0.2.0-ps5steam.6 (mouse_wheel): binding words 0x103..0x108 (mouse_x1, mouse_x2, mouse_wheel_*) - record version
+        11, written only when a binding uses one; the wine_channels string is then always present (may be ""). Versions 1-10
+        with such a word are corrupt, so an older build reads a version 11 record as newer (ENOTSUP) and keeps it."""
+        wheel, both, own = self.record(variant=17), self.record(variant=18), self.record(variant=16)
+        self.assertEqual([struct.unpack_from("<I", r, 8)[0] for r in (wheel, both, own)], [11, 11, 10])
+        self.assertEqual(wheel[-2:], struct.pack("<H", 0))                       # empty own channels, still written
+        self.assertEqual(both[-11:], struct.pack("<H", 9) + b"+reg,+seh")
+        self.assertEqual(struct.unpack_from("<HH", wheel, 50), (0x103, 0x106))  # l1, r1
+        p = self.decode(wheel)["profile"]
+        self.assertEqual((p["buttons"]["l1"], p["buttons"]["r1"], p["sticks"]["right_stick_up"], p["wine_channels"]),
+                         ("mouse_x1", "mouse_wheel_down", "mouse_wheel_up", ""))
+        self.assertEqual(self.decode(both)["profile"]["wine_channels"], "+reg,+seh")
+
+        def as_version(data, version, offset=None, value=None):
+            d = bytearray(data)
+            struct.pack_into("<I", d, 8, version)
+            if offset is not None:
+                struct.pack_into("<H", d, offset, value)
+            return self.reseal(bytes(d))
+        for case, d in {"v10_with_wheel": as_version(both, 10), "v10_empty_channels": as_version(wheel, 10),
+                        "v10_word_0x105": as_version(own, 10, 42, 0x105), "v11_word_0x109": as_version(wheel, 11, 50, 0x109),
+                        "v1_word_0x103": as_version(self.record(variant=1), 1, 42, 0x103),
+                        "v11_missing_string": self.reseal(wheel[:-2]), "v11_truncated": self.reseal(both[:-1])}.items():
+            with self.subTest(case=case):
+                self.assertEqual(self.decode(d), {"rc": -1, "errno": errno.EINVAL})
+        # Without a mouse binding the version stays as before (11 only when needed); the store keeps the newer one.
+        self.assertEqual(self.decode(as_version(wheel, 11, 50, 0x51))["rc"], 0)   # v11 without one still reads (lenient)
+        self.assertEqual(self.run_harness("save", self.store, 23, 17)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-23.bin").read_bytes(), 8)[0], 11)
+        self.assertEqual(self.run_harness("load", self.store, 23)["profile"]["buttons"]["r1"], "mouse_wheel_down")
+        self.assertEqual(self.run_harness("save", self.store, 23, 16)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-23.bin").read_bytes(), 8)[0], 10)
+
+    def test_version_12_record_carries_the_runtime_19_settings(self):
+        """Runtime 0.2.0-ps5steam.19 (docs/RUNTIME_INTEGRATION_19.md): six bytes after the version 10/11 string (players, audio,
+        refresh, overlay, guard, no_frame) and the PlayStation controller mode (input_mode 4) - record version 12, written only
+        when one differs from its default; versions 1-11 read them as defaults and refuse mode 4."""
+        v1, full, ps = self.record(variant=1), self.record(variant=19), self.record(variant=20)
+        self.assertEqual([struct.unpack_from("<I", r, 8)[0] for r in (v1, full, ps)], [1, 12, 12])
+        self.assertEqual(full[-6:], bytes([3, 2, 1, 2, 1, 2]))
+        self.assertEqual(full[-8:-6], struct.pack("<H", 0))       # the wine_channels string (empty) before them
+        p = self.decode(full)["profile"]
+        self.assertEqual((p["players"], p["audio"], p["refresh"], p["overlay"], p["guard"], p["no_frame"]), (3, 2, 1, 2, 1, 2))
+        self.assertEqual(self.decode(ps)["profile"]["input_mode"], 4)
+        q = self.decode(v1)["profile"]
+        self.assertEqual((q["players"], q["audio"], q["refresh"], q["overlay"], q["guard"], q["no_frame"]), (0, 0, 0, 0, 0, 0))
+
+        def as_version(data, version):
+            d = bytearray(data)
+            struct.pack_into("<I", d, 8, version)
+            return self.reseal(bytes(d))
+        for case, d in {"v11_mode_4": as_version(ps[:-6], 11), "v12_missing": self.reseal(full[:-6]), "v12_truncated": self.reseal(full[:-1]),
+                        "v12_players_5": self.reseal(full[:-6] + bytes([5, 0, 0, 0, 0, 0])),
+                        "v12_no_frame_4": self.reseal(full[:-6] + bytes([0, 0, 0, 0, 0, 4]))}.items():
+            with self.subTest(case=case):
+                self.assertEqual(self.decode(d), {"rc": -1, "errno": errno.EINVAL})
+        self.assertEqual(self.decode(as_version(full[:-6], 11))["rc"], 0)   # the same record without them is a version 11
+        self.assertEqual(self.run_harness("save", self.store, 24, 19)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-24.bin").read_bytes(), 8)[0], 12)
+        self.assertEqual(self.run_harness("load", self.store, 24)["profile"]["players"], 3)
+        self.assertEqual(self.run_harness("save", self.store, 24, 1)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-24.bin").read_bytes(), 8)[0], 1)
+
+    def test_version_13_record_carries_the_wined3d_modes_and_helper_processes(self):
+        """Runtime 0.2.0-ps5steam.23 (night 2026-11-16/17, PEERS B27/C39): graphics 5 "WineD3D na Vulkanie" and 6 "Tylko 2D" (a
+        player's choice, never detected) and one byte after the version 12 block, children ("Procesy pomocnicze" 0/1) - record
+        version 13, written only when one of them is used; versions 1-12 read children as 0 and refuse graphics 5/6."""
+        v1, vk, two_d, kids = self.record(variant=1), self.record(variant=21), self.record(variant=22), self.record(variant=23)
+        self.assertEqual([struct.unpack_from("<I", r, 8)[0] for r in (v1, vk, two_d, kids)], [1, 13, 13, 13])
+        self.assertEqual((vk[-1], two_d[-1], kids[-1]), (0, 1, 1))
+        self.assertEqual(vk[-7:-1], bytes(6))                       # the version 12 block (defaults) before it
+        p = self.decode(vk)["profile"]
+        self.assertEqual((p["graphics"], p["children"]), (5, 0))
+        q = self.decode(two_d)["profile"]
+        self.assertEqual((q["graphics"], q["children"]), (6, 1))
+        self.assertEqual(self.decode(v1)["profile"]["children"], 0)
+
+        def as_version(data, version):
+            d = bytearray(data)
+            struct.pack_into("<I", d, 8, version)
+            return self.reseal(bytes(d))
+        for case, d in {"v12_graphics_5": as_version(vk[:-1], 12), "v13_missing": self.reseal(vk[:-1]),
+                        "v13_children_2": self.reseal(kids[:-1] + bytes([2])), "v13_extra": self.reseal(kids + b"\0"),
+                        "v13_graphics_7": self.reseal(vk[:29] + bytes([7]) + vk[30:])}.items():
+            with self.subTest(case=case):
+                self.assertEqual(self.decode(d), {"rc": -1, "errno": errno.EINVAL})
+        self.assertEqual(self.decode(as_version(kids[:-1], 12))["rc"], 0)   # the same record without the byte is a version 12
+        self.assertEqual(self.run_harness("save", self.store, 24, 22)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-24.bin").read_bytes(), 8)[0], 13)
+        self.assertEqual(self.run_harness("load", self.store, 24)["profile"]["children"], 1)
+        self.assertEqual(self.run_harness("save", self.store, 24, 1)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-24.bin").read_bytes(), 8)[0], 1)
+
+    def test_version_14_record_carries_the_dxvk_choice(self):
+        """Runtime 0.2.0-ps5steam.23 (C37, capability dxvk3): one byte after the version 13 byte, dxvk ("DXVK": 0 the runtime's
+        2.6.2, 3 DXVK 3.1.1) - record version 14, written only when set; versions 1-13 read it as 0; 1, 2 and 4+ are corrupt."""
+        v1, kids, dx, both = self.record(variant=1), self.record(variant=23), self.record(variant=24), self.record(variant=25)
+        self.assertEqual([struct.unpack_from("<I", r, 8)[0] for r in (v1, kids, dx, both)], [1, 13, 14, 14])
+        self.assertEqual((dx[-2:], both[-2:]), (bytes([0, 3]), bytes([1, 3])))
+        self.assertEqual(dx[-8:-2], bytes(6))                        # the version 12 block (defaults) before them
+        self.assertEqual((self.decode(dx)["profile"]["dxvk"], self.decode(dx)["profile"]["children"]), (3, 0))
+        self.assertEqual((self.decode(both)["profile"]["dxvk"], self.decode(both)["profile"]["children"]), (3, 1))
+        self.assertEqual((self.decode(v1)["profile"]["dxvk"], self.decode(kids)["profile"]["dxvk"]), (0, 0))
+
+        def as_version(data, version):
+            d = bytearray(data)
+            struct.pack_into("<I", d, 8, version)
+            return self.reseal(bytes(d))
+        for case, d in {"v14_missing": self.reseal(dx[:-1]), "v14_zero": self.reseal(dx[:-1] + b"\0"),
+                        "v14_one": self.reseal(dx[:-1] + bytes([1])), "v14_four": self.reseal(dx[:-1] + bytes([4])),
+                        "v14_extra": self.reseal(dx + b"\0")}.items():
+            with self.subTest(case=case):
+                self.assertEqual(self.decode(d), {"rc": -1, "errno": errno.EINVAL})
+        self.assertEqual(self.decode(as_version(both[:-1], 13))["profile"]["children"], 1)   # without the byte: a version 13
+        self.assertEqual(self.run_harness("save", self.store, 24, 24)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-24.bin").read_bytes(), 8)[0], 14)
+        self.assertEqual(self.run_harness("load", self.store, 24)["profile"]["dxvk"], 3)
+        self.assertEqual(self.run_harness("save", self.store, 24, 1)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-24.bin").read_bytes(), 8)[0], 1)
+
+    def test_version_15_record_carries_the_d3dx_choice(self):
+        """1.2.8 (docs/D3DX_NATIVE.md): one byte after the version 14 byte, d3dx ("Natywny D3DX": 0 automatic, 1 on, 2 off) -
+        record version 15, written only when set; versions 1-14 read it as 0; 3+ is corrupt."""
+        dx, off, both = self.record(variant=24), self.record(variant=26), self.record(variant=27)
+        self.assertEqual([struct.unpack_from("<I", r, 8)[0] for r in (dx, off, both)], [14, 15, 15])
+        self.assertEqual((off[-3:], both[-3:]), (bytes([0, 0, 2]), bytes([0, 3, 1])))
+        self.assertEqual((self.decode(off)["profile"]["d3dx"], self.decode(off)["profile"]["dxvk"]), (2, 0))
+        self.assertEqual((self.decode(both)["profile"]["d3dx"], self.decode(both)["profile"]["dxvk"]), (1, 3))
+        self.assertEqual(self.decode(dx)["profile"]["d3dx"], 0)
+        for case, d in {"v15_missing": self.reseal(off[:-1]), "v15_zero": self.reseal(off[:-1] + b"\0"),
+                        "v15_three": self.reseal(off[:-1] + bytes([3])), "v15_extra": self.reseal(off + b"\0")}.items():
+            with self.subTest(case=case):
+                self.assertEqual(self.decode(d), {"rc": -1, "errno": errno.EINVAL})
+        self.assertEqual(self.run_harness("save", self.store, 26, 26)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-26.bin").read_bytes(), 8)[0], 15)
+        self.assertEqual(self.run_harness("load", self.store, 26)["profile"]["d3dx"], 2)
+
+    def test_extended_overlay_keeps_one_environment_line_for_dxvk_hud(self):
+        OK, HUD, TOO_MANY = 0, 6, 8
+        r = self.run_harness("env", 2, "set:0:PW_A=1", "set:1:PW_B=1", "set:2:PW_C=1", "set:3:PW_D=1", "set:4:PW_E=1",
+                             "set:0:DXVK_HUD=fps", "set:3:PW_F=1", "del:3", "fps:1", "set:3:PW_G=1", "set:4:PW_H=1", "fps:2", "fps:3")
+        self.assertEqual(r["ops"], [[0, OK], [0, OK], [0, OK], [0, OK], [-1, TOO_MANY], [-1, HUD], [0, OK], [0, OK], [0, OK], [0, OK],
+                                    [0, OK], [-1, 0], [-1, 0]])
+        self.assertEqual((r["profile"]["runtime"]["show_fps"], len(r["profile"]["runtime"]["env"]), r["valid"]), (1, 5, 0))
+
+    def test_light_bar_choices(self):
+        self.assertEqual(self.run_harness("light_bar"),
+                         [[-1, "?"], [-1, "Jak konsola"], [0x0030FF, "Niebieski"], [0xFF0000, "Czerwony"], [0x00C000, "Zielony"],
+                          [0xFF6000, "Pomarańczowy"], [0xFF2080, "Różowy"], [0x00C0C0, "Turkusowy"], [0, "Wyłączony"], [-1, "?"]])
+
+    def test_known_dualsense_games_by_executable_for_any_provider(self):
+        """God of War from Epic (epic-N, docs/research/DUALSENSE_FEATURES.md 5.2): Sony's ports are matched by the file name
+        of the executable (any folder, any case) - the player's choice or the detected one; Trine 2 stays on the Xbox list."""
+        epic = str((1 << 28) | 5)
+        XI, DS = 0, 1
+        cases = [(epic, "GoW.exe", "-", [1, 1, DS, 16]), (epic, "-", "Game/gow.EXE", [1, 1, DS, 16]),
+                 (epic, "bin/GoW.exe", "bin/Game.exe", [1, 1, DS, 16]), (epic, "bin/NotGoW.exe", "-", [0, 0, XI, 0]),
+                 (epic, "GoW.exe.bak.exe", "-", [0, 0, XI, 0]), ("1593500", "-", "-", [1, 1, DS, 16]),
+                 ("35720", "GoW.exe", "-", [-1, 0, XI, 32]), (epic, "RiftApart.exe", "-", [1, 1, DS, 16]),
+                 (epic, "HorizonForbiddenWest.exe", "-", [1, 1, DS, 16]), ("220", "-", "-", [0, 0, XI, 0])]
+        out = self.run_harness("pad_exe", *[x for c in cases for x in c[:3]])
+        for case, got in zip(cases, out):
+            with self.subTest(case=case[:3]):
+                self.assertEqual(got, case[3])
+
+    def test_pad_signals_mask_for_diagnostics(self):
+        # profile.stage 7 (game_launch): 1 SDL PS5, 2 libScePad, 4 Unity DualSense, 8 Rewired DualSense, 16 known, 32 Xbox list.
+        self.assertEqual(self.run_harness("pad_signals", "sdl", "scepad", "unity_input", "rewired", "sdl_old", "game"),
+                         [1, 2, 4, 8, 0, 0, 1 | 32, 16, 0])
+
+    def test_wine_diagnostic_log_levels_are_valid_wine_channel_lists(self):
+        # Off = no [debug] winedebug (the title's err+all,+loaddll,+process); both levels keep +loaddll,+process and
+        # use Wine's class+channel syntax (a bare "err" would name a channel), within the 95-byte charset we write.
+        self.assertEqual(self.run_harness("wine_channels"),
+                         [[None, 0], ["err+all,+seh,+loaddll,+process", 1],
+                          ["warn+all,+seh,+loaddll,+process,+file,+module", 1], [None, 0]])
+
+    def test_executable_arguments_and_working_dir_choices(self):
+        r = self.run_harness("choices")
+        exe = r["exe"]
+        # Another executable: its own folder, Steam arguments kept, arch from the picker.
+        self.assertEqual((exe["executable"], exe["arch"], exe["working_dir"], exe["arguments"], exe["overrides"]),
+                         ("tools/Other.exe", 32, "", "-windowed", 1))
+        a = r["all"]
+        self.assertEqual((a["arguments"], a["working_dir"], a["overrides"]), ('-mode "a b"', "tools", 1 | 2 | 4))
+        self.assertEqual(r["redetect"]["executable"], "tools/Other.exe")              # a new launch check keeps the choices
+        self.assertEqual((r["redetect"]["arguments"], r["redetect"]["working_dir"]), ('-mode "a b"', "tools"))
+        self.assertEqual((r["dir_auto"]["working_dir"], r["dir_auto"]["overrides"]), ("", 1 | 2))  # automatic: the exe's folder
+        self.assertEqual(r["exe_detected"]["working_dir"], "bin")                      # the detected exe: Steam's folder
+        auto = r["auto"]
+        self.assertEqual((auto["executable"], auto["arch"], auto["arguments"], auto["working_dir"], auto["overrides"]),
+                         ("bin/Game.exe", 64, "-windowed", "bin", 0))
+        self.assertEqual(r["rc"], [0, 0, 0, 0, 0, 0, 0, -1, -1, -1, -1, -1])
+        self.assertEqual(r["valid"], 0)
+
+    def test_environment_variables_follow_the_runtime_rules(self):
+        OK, FORMAT, NAME, FAMILY, RESERVED, VALUE, HUD, DUP = range(8)
+        r = self.run_harness("env", 0, "set:0:DXVK_LOG_LEVEL=none", "set:4:PW_NATIVE_PROFILE=1", "set:2:MESA_DEBUG=silent",
+                             "set:1:dxvk_x=1", "set:1:WINEDEBUG=+all", "set:1:PW_QPC_TSC_HZ=1", "set:1:GALLIUM_DRIVER=zink",
+                             "set:1:PW_X=a b", "set:1:PW_X=", "set:1:PW_X", "set:1:MESA_DEBUG=x", "set:0:DXVK_HUD=fps", "fps:1",
+                             "fps:0", "set:3:VK_LOADER_DEBUG=all", "set:4:RADV_PERFTEST=sam", "set:4:ZINK_DEBUG=x", "del:0", "del:4")
+        self.assertEqual([op[1] for op in r["ops"]], [OK, OK, OK, NAME, FAMILY, RESERVED, RESERVED, VALUE, VALUE, FORMAT, DUP, OK, 0, 0,
+                                                      OK, OK, OK, OK, OK])
+        self.assertEqual(r["ops"][12][0], -1)                       # FPS counter with an explicit DXVK_HUD: refused
+        # Slot 4 of a full list is replaced; a slot past the used ones appends; removal moves the rest up.
+        self.assertEqual(r["profile"]["runtime"]["env"], ["PW_NATIVE_PROFILE=1", "MESA_DEBUG=silent", "VK_LOADER_DEBUG=all", "ZINK_DEBUG=x"])
+        self.assertEqual(r["valid"], 0)
+        long_name = "PW_" + "A" * 44
+        r = self.run_harness("env", 1, f"set:0:{long_name}=1", f"set:0:{long_name}A=1", "set:1:PW_V=" + "v" * 95, "set:1:PW_V=" + "v" * 96,
+                             "set:2:DXVK_HUD=fps", "set:2:GALLIUM_HUD=fps", "set:2:DXVK_FILTER_DEVICE_NAME=a,b.c:d/e+f-g_h=i")
+        self.assertEqual([op[1] for op in r["ops"]], [OK, NAME, OK, VALUE, HUD, HUD, OK])
+
+    # Store -----------------------------------------------------------------------------------------------------------
+    def test_store_save_load_remove(self):
+        self.assertEqual(self.run_harness("load", self.store, 10)["rc"], 1)
+        self.assertEqual(self.store.stat().st_mode & 0o777, 0o700)
+        for appid in (300, 10, 268435455, 55):
+            saved = self.run_harness("save", self.store, appid, 1)
+            self.assertEqual((saved["rc"], saved["events"]), (0, [[S_SAVED, 0]]))
+        # Item 65 (src/game_id.h): ids >= 2^28 carry a provider; 2000000000 (provider 7) is no game id (intended change).
+        self.assertEqual(self.run_harness("save", self.store, 2000000000, 1)["rc"], -1)
+        saved = self.run_harness("save", self.store, (1 << 28) | 9, 1)   # Epic game 9: its own record name
+        self.assertEqual((saved["rc"], saved["events"]), (0, [[S_SAVED, 0]]))
+        record = self.store / "steam-55.bin"
+        self.assertEqual(record.stat().st_mode & 0o777, 0o600)
+        loaded = self.run_harness("load", self.store, 55)
+        self.assertEqual((loaded["rc"], loaded["events"]), (0, [[S_LOADED, 0]]))
+        self.assertEqual((loaded["profile"]["appid"], loaded["profile"]["mouse_speed"], loaded["profile"]["favorite"]), (55, 1501, 1))
+        absent = self.run_harness("load", self.store, 56)
+        self.assertEqual((absent["rc"], absent["profile"]["preset"], absent["events"]), (1, 1, [[S_ABSENT, 0]]))
+        self.assertEqual(sorted(p.name for p in self.store.iterdir()),
+                         ["epic-9.bin", "profiles.lock", "steam-10.bin", "steam-268435455.bin", "steam-300.bin", "steam-55.bin"])
+        self.assertEqual(self.run_harness("remove", self.store, 55), {"rc": 0})
+        self.assertFalse(record.exists())
+        self.assertEqual(self.run_harness("remove", self.store, 55), {"rc": 0})
+        self.assertEqual(self.run_harness("load", self.store, 55)["rc"], 1)
+
+    def test_corrupt_newer_and_oversized_records(self):
+        self.run_harness("save", self.store, 5, 1)
+        target = self.store / "steam-5.bin"
+        target.write_bytes(b"garbage")
+        target.chmod(0o600)
+        r = self.run_harness("load", self.store, 5)
+        self.assertEqual((r["rc"], r["errno"], r["events"]), (-1, errno.EINVAL, [[S_CORRUPT, errno.EINVAL]]))
+        self.assertEqual(self.run_harness("save", self.store, 5, 1)["rc"], 0)
+        self.assertEqual(self.run_harness("load", self.store, 5)["rc"], 0)
+        newer = bytearray(target.read_bytes())
+        struct.pack_into("<I", newer, 8, 99)
+        target.write_bytes(bytes(newer))
+        r = self.run_harness("load", self.store, 5)
+        self.assertEqual((r["rc"], r["errno"], r["events"]), (-1, errno.ENOTSUP, [[S_NEWER, errno.ENOTSUP]]))
+        r = self.run_harness("save", self.store, 5, 2)
+        self.assertEqual((r["rc"], r["errno"]), (-1, errno.ENOTSUP))
+        self.assertEqual(target.read_bytes(), bytes(newer))
+        target.write_bytes(b"PS5GPRF\0" + b"\x01" * 5000)
+        r = self.run_harness("save", self.store, 5, 2)
+        self.assertEqual((r["rc"], r["errno"], r["events"]), (-1, errno.EFBIG, [[S_NEWER, errno.EFBIG]]))
+        # A record of another app under this name is treated as corrupt.
+        self.run_harness("save", self.store, 6, 1)
+        os.replace(self.store / "steam-6.bin", target)
+        self.assertEqual(self.run_harness("load", self.store, 5)["errno"], errno.EINVAL)
+
+    def test_interrupted_save_keeps_previous_record(self):
+        self.assertEqual(self.run_harness("save", self.store, 8, 1)["rc"], 0)
+        before = (self.store / "steam-8.bin").read_bytes()
+        r = self.run_harness("save", self.store, 8, 2, env={"GP_FAIL_RENAME": "1"})
+        self.assertEqual((r["rc"], r["errno"], r["events"]), (-1, errno.EIO, [[S_SAVE_FAILED, errno.EIO]]))
+        self.assertEqual((self.store / "steam-8.bin").read_bytes(), before)
+        self.assertFalse((self.store / "steam-8.bin.tmp").exists())
+        self.assertEqual(self.run_harness("load", self.store, 8)["profile"]["preset"], 2)  # variant 1 = WASD, variant 2 = arrows
+        self.assertEqual(self.run_harness("save_invalid", self.store), {"rc": -1, "errno": errno.EINVAL})
+
+    def test_unsafe_records_and_arguments(self):
+        self.run_harness("save", self.store, 9, 1)
+        target = self.store / "steam-9.bin"
+        real = self.dir / "elsewhere.bin"
+        os.replace(target, real)
+        target.symlink_to(real)
+        self.assertEqual(self.run_harness("load", self.store, 9)["rc"], -1)
+        target.unlink()
+        os.replace(real, target)
+        target.chmod(0o644)
+        self.assertEqual(self.run_harness("load", self.store, 9)["rc"], -1)
+        self.assertEqual(self.run_harness("load", self.store, 0)["rc"], -1)
+        self.assertEqual(self.run_harness("nulls"), [-1, -1, -1, -1, -1, -1])
+
+
+if __name__ == "__main__":
+    unittest.main()

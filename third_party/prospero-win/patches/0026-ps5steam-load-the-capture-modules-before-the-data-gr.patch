@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Fri, 30 Oct 2026 19:10:00 +0100
+Subject: [PATCH 26/26] ps5steam: load the capture modules before the /data
+ grant
+
+0.2.0-ps5steam.6 prohibited the console's capture at the game's start,
+after the title's /data grant, and the system refused to load both
+modules there: "capture off share=0x80020063 ... screenshot=0x80020063
+active=0" (the console, 2026-10-30), the same error the keyboard had
+before pw_hid_ps5_preload loaded it early. The preload now loads every
+module of the table - the keyboard, the mouse, libSceShare (0x010f) and
+libSceScreenShot (0x009c) - with sceSysmoduleLoadModule only (nothing is
+initialized), logging "preload <name> id=.. status=.. handle=.." for
+each; pw_capture_ps5_off's load() then finds the module's handle.
+---
+ native/pw_hid_ps5.c | 6 +++++-
+ native/pw_hid_ps5.h | 7 +++++--
+ 2 files changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/native/pw_hid_ps5.c b/native/pw_hid_ps5.c
+index 9a33299..4c1ad6c 100644
+--- a/native/pw_hid_ps5.c
++++ b/native/pw_hid_ps5.c
+@@ -305,7 +305,11 @@ void pw_hid_ps5_preload(void (*log)(const char *line))
+ {
+     char line[96];
+ 
+-    for (size_t i = 0; i < 2; i++) {        /* the keyboard and the mouse only */
++    /* Every module: the keyboard and mouse, and (PS5 PC Game Launcher, 0.2.0-ps5steam.7) libSceShare and
++     * libSceScreenShot for pw_capture_ps5_off, which after the /data grant could not load them (0x80020063,
++     * measured on the console as for the keyboard). Only loaded: nothing is initialized here; load() then
++     * takes the handle the system keeps. */
++    for (size_t i = 0; i < sizeof(sysmodules) / sizeof(sysmodules[0]); i++) {
+         int status = sceSysmoduleLoadModule(sysmodules[i].id);
+         snprintf(line, sizeof(line), "preload %s id=%#x status=%#x handle=%d", sysmodules[i].name,
+                  (unsigned)sysmodules[i].id, (unsigned)status, (int)sysmodule_handle(sysmodules[i].id));
+diff --git a/native/pw_hid_ps5.h b/native/pw_hid_ps5.h
+index c3bd51d..7a8d48f 100644
+--- a/native/pw_hid_ps5.h
++++ b/native/pw_hid_ps5.h
+@@ -113,7 +113,10 @@ void pw_capture_ps5_on(PwCapturePs5 *capture, char *line, size_t size);
+ 
+ /* The system's functions, on the console. */
+ const PwHidPs5Ops *pw_hid_ps5_system_ops(void (*log)(const char *line));
+-/* Loads both modules early: before the title's /data grant, since a title
+- * whose credentials changed is reported to fail to load system modules. */
++/* Loads the modules early: before the title's /data grant, since a title
++ * whose credentials changed fails to load system modules (0x80020063,
++ * measured on the console). The keyboard and mouse, and since
++ * 0.2.0-ps5steam.7 libSceShare and libSceScreenShot (pw_capture_ps5_off);
++ * one "preload <name> id=.. status=.. handle=.." line each. */
+ void pw_hid_ps5_preload(void (*log)(const char *line));
+ #endif

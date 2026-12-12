@@ -1,0 +1,227 @@
+From add201f8ad202a2770d7a020e88ad81b336c7d2e Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 3 Nov 2026 04:10:00 +0100
+Subject: [PATCH 48/48] ps5steam: sound with more than 8 channels, and the
+ speakers' device path (from PC5)
+
+A game whose sound engine asks Windows for spatial audio (7.1.4, 12
+channels: CRIWARE, among others) had its stream refused by the audio
+driver, which took 8 channels at most, and played nothing: the mixer now
+takes every Windows speaker position and folds the height speakers into
+their sides (PC5's 0039). wineps5 answered no property, so dxdiag had no
+hardware ID for the speakers and Splinter Cell: Conviction's system check
+said no sound device was found: they now have an HD Audio device path, as
+Windows reports HDMI audio (PC5's 0063). From bornaradusin/PC5 v2.2.2,
+LGPL-2.1-or-later. wineps5.prx is shipped from this build from now on.
+---
+ src/pw_audio_mix.c        |  8 +++--
+ src/pw_audio_mix.h        |  6 ++--
+ tests/test_pw_audio_mix.c | 18 +++++++++-
+ wine/wineps5/unix.c       | 71 +++++++++++++++++++++++++++++++++++++--
+ 4 files changed, 96 insertions(+), 7 deletions(-)
+
+diff --git a/src/pw_audio_mix.c b/src/pw_audio_mix.c
+index aa24a6a..fe35c21 100644
+--- a/src/pw_audio_mix.c
++++ b/src/pw_audio_mix.c
+@@ -18,7 +18,7 @@ enum {
+ #define CENTER (FRONT_CENTER|BACK_CENTER|TOP_CENTER|TOP_FRONT_CENTER|TOP_BACK_CENTER)
+ 
+ /* The layout a format without a usable mask has (Wine's OSS driver, get_channel_mask). */
+-static const uint32_t usual_mask[PW_AUDIO_MIX_MAX_CHANNELS+1]={
++static const uint32_t usual_mask[PW_AUDIO_MIX_USUAL_CHANNELS+1]={
+     0,FRONT_CENTER,FRONT_LEFT|FRONT_RIGHT,FRONT_LEFT|FRONT_RIGHT|LOW_FREQUENCY,
+     FRONT_LEFT|FRONT_RIGHT|BACK_LEFT|BACK_RIGHT,
+     FRONT_LEFT|FRONT_RIGHT|BACK_LEFT|BACK_RIGHT|LOW_FREQUENCY,
+@@ -40,6 +40,9 @@ int pw_audio_mix_format_check(const PwAudioMixFormat *format)
+     if(format->channels<1 || format->channels>PW_AUDIO_MIX_MAX_CHANNELS ||
+        format->rate<PW_AUDIO_MIX_MIN_RATE || format->rate>PW_AUDIO_MIX_MAX_RATE)
+         return PW_ERR_UNSUPPORTED;
++    /* more channels than the usual layouts have: only with a mask naming their speakers */
++    if(format->channels>PW_AUDIO_MIX_USUAL_CHANNELS && bit_count(format->channel_mask)<format->channels)
++        return PW_ERR_UNSUPPORTED;
+     if(format->encoding==PW_AUDIO_MIX_PCM) {
+         if(format->bits!=8 && format->bits!=16 && format->bits!=24 && format->bits!=32)
+             return PW_ERR_UNSUPPORTED;
+@@ -53,7 +56,8 @@ static void fold_weights(PwAudioMixStream *stream)
+ {
+     const PwAudioMixFormat *format=&stream->format;
+     uint32_t mask=format->channel_mask;
+-    if(bit_count(mask)<format->channels)mask=usual_mask[format->channels];
++    if(bit_count(mask)<format->channels && format->channels<=PW_AUDIO_MIX_USUAL_CHANNELS)
++        mask=usual_mask[format->channels];
+     for(unsigned channel=0;channel<format->channels;channel++) {
+         uint32_t speaker=mask&-mask;
+         float left=0,right=0;
+diff --git a/src/pw_audio_mix.h b/src/pw_audio_mix.h
+index d689c53..ae79e28 100644
+--- a/src/pw_audio_mix.h
++++ b/src/pw_audio_mix.h
+@@ -19,7 +19,9 @@
+ 
+ enum {
+     PW_AUDIO_MIX_RATE=48000,
+-    PW_AUDIO_MIX_MAX_CHANNELS=8,
++    /* every WAVEFORMATEXTENSIBLE speaker position: up to 8 channels take the usual
++     * layout without a mask, more need one (7.1.4, Windows' spatial audio beds) */
++    PW_AUDIO_MIX_MAX_CHANNELS=18,PW_AUDIO_MIX_USUAL_CHANNELS=8,
+     PW_AUDIO_MIX_MIN_RATE=1000,PW_AUDIO_MIX_MAX_RATE=384000,
+     /* PCM: 8-bit unsigned, 16/24/32-bit signed little-endian; FLOAT: 32-bit */
+     PW_AUDIO_MIX_PCM=1,PW_AUDIO_MIX_FLOAT=3,
+@@ -27,7 +29,7 @@ enum {
+ 
+ typedef struct PwAudioMixFormat {
+     uint32_t rate;              /* frames per second */
+-    uint16_t channels;          /* 1..PW_AUDIO_MIX_MAX_CHANNELS */
++    uint16_t channels;          /* 1..PW_AUDIO_MIX_MAX_CHANNELS; above 8 with a mask */
+     uint16_t bits;              /* container bits per sample */
+     uint16_t block_align;       /* bytes per frame: channels * bits / 8 */
+     uint16_t encoding;          /* PW_AUDIO_MIX_PCM or PW_AUDIO_MIX_FLOAT */
+diff --git a/tests/test_pw_audio_mix.c b/tests/test_pw_audio_mix.c
+index c50b7b5..1aa5ff6 100644
+--- a/tests/test_pw_audio_mix.c
++++ b/tests/test_pw_audio_mix.c
+@@ -29,6 +29,12 @@ static void test_format_check(void)
+     f=pcm(48000,2,12);assert(pw_audio_mix_format_check(&f)==PW_ERR_UNSUPPORTED);
+     f=pcm(48000,0,16);assert(pw_audio_mix_format_check(&f)==PW_ERR_UNSUPPORTED);
+     f=pcm(48000,9,16);assert(pw_audio_mix_format_check(&f)==PW_ERR_UNSUPPORTED);
++    /* more than 8 channels with a mask naming them: 7.1.4, Windows' spatial audio bed */
++    f=pcm(48000,12,32);f.encoding=PW_AUDIO_MIX_FLOAT;f.channel_mask=0x2d63f;
++    assert(pw_audio_mix_format_check(&f)==PW_OK);
++    f.channel_mask=0x63f;assert(pw_audio_mix_format_check(&f)==PW_ERR_UNSUPPORTED);
++    f=pcm(48000,18,16);f.channel_mask=0x3ffff;assert(pw_audio_mix_format_check(&f)==PW_OK);
++    f=pcm(48000,19,16);f.channel_mask=0x7ffff;assert(pw_audio_mix_format_check(&f)==PW_ERR_UNSUPPORTED);
+     f=pcm(999,2,16);assert(pw_audio_mix_format_check(&f)==PW_ERR_UNSUPPORTED);
+     f=pcm(384001,2,16);assert(pw_audio_mix_format_check(&f)==PW_ERR_UNSUPPORTED);
+     f=pcm(1000,2,16);assert(pw_audio_mix_format_check(&f)==PW_OK);
+@@ -41,7 +47,7 @@ static void test_format_check(void)
+ 
+ static void test_init_errors(void)
+ {
+-    PwAudioMixStream s;uint8_t ring[16];
++    PwAudioMixStream s;uint8_t ring[16]={0};
+     PwAudioMixFormat f=pcm(48000,2,16),bad=pcm(48000,2,12);
+     assert(pw_audio_mix_stream_init(NULL,&f,ring,4)==PW_ERR_PRECONDITION);
+     assert(pw_audio_mix_stream_init(&s,&f,NULL,4)==PW_ERR_PRECONDITION);
+@@ -149,6 +155,16 @@ static void test_channel_folding(void)
+     assert(near(mixed[2],0.5f*side*3));
+     assert(near(mixed[3],0.5f*side*2));
+ 
++    /* 7.1.4 (FL FR FC LFE BL BR SL SR TFL TFR TBL TBR): the height speakers fold
++     * into their sides as the surround ones do */
++    float twelve[2*12]={0};
++    twelve[0]=0.5f;twelve[8]=0.5f;twelve[11]=0.25f;
++    f=pcm(48000,12,32);f.encoding=PW_AUDIO_MIX_FLOAT;f.channel_mask=0x2d63f;
++    assert(pw_audio_mix_stream_init(&s,&f,(const uint8_t *)twelve,2)==PW_OK);s.held=2;
++    assert(mix(&s,2)==2);
++    assert(near(mixed[2],0.5f+0.5f*side));
++    assert(near(mixed[3],0.25f*side));
++
+     /* the usual 3-channel layout is FL FR LFE: the LFE is dropped */
+     int16_t three[2*3]={0,0,32767, 0,0,0};
+     f=pcm(48000,3,16);
+diff --git a/wine/wineps5/unix.c b/wine/wineps5/unix.c
+index d302aef..b8525ba 100644
+--- a/wine/wineps5/unix.c
++++ b/wine/wineps5/unix.c
+@@ -23,6 +23,7 @@
+ #endif
+ 
+ #include <stdarg.h>
++#include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <dlfcn.h>
+@@ -794,12 +795,49 @@ static NTSTATUS ps5_is_started(void *args)
+     return unlock_result(&params->result, stream->playing ? S_OK : S_FALSE);
+ }
+ 
++/* The speakers' device path, as Windows has one for each endpoint: dxdiag reports its hardware ID
++ * from it (DxDiag_SoundDevices' szHardwareID), and a game's system check may count a device
++ * without one as no sound device (Splinter Cell: Conviction's says "no sound device was found").
++ * The console's output is HDMI audio from its AMD chip, named as an HD Audio function; the last
++ * part is from the endpoint's GUID, as Windows uses a persistent random number. Their speakers
++ * are stereo, as the mixer plays. */
+ static NTSTATUS ps5_get_prop_value(void *args)
+ {
++    static const GUID PKEY_AudioEndpoint_GUID = {
++        0x1da5d803, 0xd492, 0x4edd, {0x8c, 0x23, 0xe0, 0xc0, 0xff, 0xee, 0x7f, 0x0e}
++    };
++    static const PROPERTYKEY devicepath_key = { /* {b3f8fa53-0004-438e-9003-51a46e139bfc},2 */
++        {0xb3f8fa53, 0x0004, 0x438e, {0x90, 0x03, 0x51, 0xa4, 0x6e, 0x13, 0x9b, 0xfc}}, 2
++    };
+     struct get_prop_value_params *params = args;
++    const GUID *guid = params->guid;
++    char path[96];
++    int len;
+ 
+     params->result = E_NOTIMPL;
+-
++    if (params->flow != eRender || !params->device || strcmp(params->device, device_name))
++        return STATUS_SUCCESS;
++    if (!memcmp(&params->prop->fmtid, &devicepath_key.fmtid, sizeof(GUID)) && params->prop->pid == devicepath_key.pid)
++    {
++        UINT serial = guid ? (guid->Data4[4] << 24) | (guid->Data4[5] << 16) | (guid->Data4[6] << 8) | guid->Data4[7] : 0;
++        len = snprintf(path, sizeof(path), "{1}.HDAUDIO\\FUNC_01&VEN_1002&DEV_AA01\\0&%08X", serial) + 1;
++        if (*params->buffer_size < len * sizeof(WCHAR))
++        {
++            *params->buffer_size = len * sizeof(WCHAR);
++            params->result = E_NOT_SUFFICIENT_BUFFER;
++            return STATUS_SUCCESS;
++        }
++        params->value->vt = VT_LPWSTR;
++        params->value->pwszVal = params->buffer;
++        ntdll_umbstowcs(path, len, params->value->pwszVal, len);
++        params->result = S_OK;
++    }
++    else if (!memcmp(&params->prop->fmtid, &PKEY_AudioEndpoint_GUID, sizeof(GUID)) && params->prop->pid == 3)
++    {
++        params->value->vt = VT_UI4;   /* PhysicalSpeakers */
++        params->value->ulVal = 0x3;   /* SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT */
++        params->result = S_OK;
++    }
+     return STATUS_SUCCESS;
+ }
+ 
+@@ -1249,8 +1287,37 @@ static NTSTATUS ps5_wow64_get_prop_value(void *args)
+         PTR32 buffer;
+         PTR32 buffer_size;
+     } *params32 = args;
++    struct
++    {
++        WORD vt;
++        WORD pad1, pad2, pad3;
++        union
++        {
++            ULONG ulVal;
++            PTR32 ptr;
++        };
++    } *value32;
++    PROPVARIANT value;
++    struct get_prop_value_params params =
++    {
++        .device = ULongToPtr(params32->device),
++        .flow = params32->flow,
++        .guid = ULongToPtr(params32->guid),
++        .prop = ULongToPtr(params32->prop),
++        .value = &value,
++        .buffer = ULongToPtr(params32->buffer),
++        .buffer_size = ULongToPtr(params32->buffer_size)
++    };
+ 
+-    params32->result = E_NOTIMPL;
++    ps5_get_prop_value(&params);
++    params32->result = params.result;
++    if (SUCCEEDED(params.result))
++    {
++        value32 = UlongToPtr(params32->value);
++        value32->vt = value.vt;
++        if (value.vt == VT_UI4) value32->ulVal = value.ulVal;
++        else if (value.vt == VT_LPWSTR) value32->ptr = params32->buffer;
++    }
+     return STATUS_SUCCESS;
+ }
+ 
+-- 
+2.55.0
+

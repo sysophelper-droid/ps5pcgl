@@ -1,0 +1,14 @@
+{
+  "api_version": 1,
+  "max_body_bytes": 65536,
+  "max_header_bytes": 4096,
+  "max_depth": 16,
+  "max_page_games": 32,
+  "max_library_games": 20000,
+  "max_name_utf8_bytes": 256,
+  "max_challenge_utf8_bytes": 2048,
+  "request_timeout_ms": 5000,
+  "min_poll_ms": 1000,
+  "max_poll_ms": 30000,
+  "max_retry_ms": 300000
+}

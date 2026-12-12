@@ -1,0 +1,884 @@
+From b0609fbb190d71b05f01baf87b4bda20c4507442 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 16 Nov 2026 03:00:00 +0100
+Subject: [PATCH] ps5steam: the stall overlay speaks the launcher's language
+
+The stall overlay (0033) said "Przygotowywanie gry... M:SS", "(pierwsze
+uruchomienie...)", "Gra nie odpowiada od M:SS" and "Options + Create (1 s)
+- zamknij gre" in Polish whatever the launcher's language was. A new
+profile section gives the words (capability stall_text):
+
+  [stall]
+  text_first = Przygotowywanie gry... {time}
+  text_first_note = (pierwsze uruchomienie moze potrwac kilka minut)
+  text_frozen = Gra nie odpowiada od {time}
+  text_close = Options + Create (przytrzymaj 1 s) - zamknij gre
+  text_close_menu = Options + Create: przytrzymaj 1 s - zamknij gre, ...
+
+Each value is 1..127 bytes of well-formed UTF-8 without control
+characters (src/pw_stall_text.h, header only: the parser checks it, the
+overlay draws it); "{time}" is where M:SS goes, at most once in first and
+frozen and never in the others, else the profile is refused. The title
+never hands a profile's text to printf: pw_stall_format copies it and puts
+the time in place of the first "{time}". Every word a profile leaves out
+is the title's English, which is now the built-in text: "Preparing the
+game... {time}", "(the first start can take a few minutes)", "The game
+has not responded for {time}", "Options + Create (hold 1 s) - quit the
+game". With [overlay] menu = on (0056) the close line is close_menu's,
+since a short press opens the menu there while the game draws and holding
+it for a second quits.
+
+The 5x10 font gets the Polish capitals and the marks " # % & ' * ; < = >
+[ \ ] _ { | }; other Latin letters fold to their base letter, typographic
+quotes and dashes to plain ones, anything else is '?' (a four-byte
+character is one '?', not four). A line wider than the image wraps at
+spaces, three rows at most. Log: "PW_WINE64 stall texts=<n> menu=<0|1>"
+(a count only). An older runtime refuses the section, so the launcher
+writes it only when the manifest declares stall_text.
+---
+ native/pw_stall.c            | 214 +++++++++++++++++++++++++++++++----
+ native/pw_stall.h            |  42 ++++++-
+ native/wine64_main.c         |  22 +++-
+ src/pw_game_profile.c        |  28 ++++-
+ src/pw_game_profile.h        |  19 +++-
+ src/pw_stall_text.h          |  82 ++++++++++++++
+ tests/test_pw_game_profile.c |  44 ++++++-
+ tests/test_pw_stall.c        | 110 ++++++++++++++++--
+ 8 files changed, 516 insertions(+), 45 deletions(-)
+ create mode 100644 src/pw_stall_text.h
+
+diff --git a/native/pw_stall.c b/native/pw_stall.c
+index 7a5df36..e75f666 100644
+--- a/native/pw_stall.c
++++ b/native/pw_stall.c
+@@ -58,18 +58,63 @@ const char *pw_stall_kind_name(int kind)
+     return kind == PW_STALL_FIRST ? "first" : kind == PW_STALL_FROZEN ? "frozen" : "none";
+ }
+ 
+-void pw_stall_lines(int kind, uint64_t elapsed_ms, char line0[64], const char *lines[3])
++/* The start of the character at or before text + at (a UTF-8 lead byte). */
++static size_t char_start(const char *text, size_t at)
++{
++    while (at && ((unsigned char)text[at] & 0xc0) == 0x80) at--;
++    return at;
++}
++
++size_t pw_stall_format(const char *template, uint64_t elapsed_ms, char *out, size_t size)
+ {
+     unsigned long long seconds = elapsed_ms / 1000u;
++    char clock[32];
++    size_t used = 0, n;
++    const char *at;
+ 
++    if (!out || !size) return 0;
++    out[0] = 0;
++    if (!template) return 0;
++    snprintf(clock, sizeof(clock), "%llu:%02llu", seconds / 60u, seconds % 60u);   /* digits only: the format is ours */
++    at = strstr(template, PW_STALL_TIME);
++    for (int part = 0; part < 3; part++) {
++        const char *piece = part == 0 ? template : part == 1 ? (at ? clock : "") : (at ? at + 6 : "");
++        n = part == 0 && at ? (size_t)(at - template) : strlen(piece);
++        if (used + n >= size) {
++            n = char_start(piece, size - 1 - used);
++            memcpy(out + used, piece, n);
++            used += n;
++            break;
++        }
++        memcpy(out + used, piece, n);
++        used += n;
++    }
++    out[used] = 0;
++    return used;
++}
++
++static const char *stall_text(const PwStallTexts *texts, int key)
++{
++    const char *t = texts ? texts->text[key] : NULL;
++    return t && t[0] ? t : pw_stall_text_defaults[key];
++}
++
++void pw_stall_lines_texts(const PwStallTexts *texts, int kind, uint64_t elapsed_ms, char buffer[PW_STALL_LINE_BYTES],
++                          const char *lines[3])
++{
+     lines[0] = lines[1] = lines[2] = NULL;
+-    line0[0] = 0;
++    buffer[0] = 0;
+     if (kind == PW_STALL_NONE) return;
+-    snprintf(line0, 64, kind == PW_STALL_FIRST ? "Przygotowywanie gry\xe2\x80\xa6 %llu:%02llu" :
+-             "Gra nie odpowiada od %llu:%02llu", seconds / 60u, seconds % 60u);
+-    lines[0] = line0;
+-    lines[1] = kind == PW_STALL_FIRST ? "(pierwsze uruchomienie mo\xc5\xbc" "e potrwa\xc4\x87 kilka minut)" : NULL;
+-    lines[2] = "Options + Create (1 s) \xe2\x80\x94 zamknij gr\xc4\x99";
++    pw_stall_format(stall_text(texts, kind == PW_STALL_FIRST ? PW_STALL_TEXT_FIRST : PW_STALL_TEXT_FROZEN), elapsed_ms,
++                    buffer, PW_STALL_LINE_BYTES);
++    lines[0] = buffer;
++    lines[1] = kind == PW_STALL_FIRST ? stall_text(texts, PW_STALL_TEXT_FIRST_NOTE) : NULL;
++    lines[2] = stall_text(texts, texts && texts->menu ? PW_STALL_TEXT_CLOSE_MENU : PW_STALL_TEXT_CLOSE);
++}
++
++void pw_stall_lines(int kind, uint64_t elapsed_ms, char line0[PW_STALL_LINE_BYTES], const char *lines[3])
++{
++    pw_stall_lines_texts(NULL, kind, elapsed_ms, line0, lines);
+ }
+ 
+ /* ---- the font ------------------------------------------------------------ */
+@@ -100,6 +145,24 @@ static const PwStallGlyph pw_stall_glyphs[] = {
+     { 0x0039, { 0x00, 0x0e, 0x11, 0x11, 0x0f, 0x01, 0x02, 0x0c, 0x00, 0x00 } },  /* 9 */
+     { 0x003a, { 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x04, 0x00, 0x00 } },  /* : */
+     { 0x003f, { 0x00, 0x0e, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04, 0x00, 0x00 } },  /* ? */
++    /* 0.2.0-ps5steam.20: marks a translation may use */
++    { 0x0022, { 0x00, 0x0a, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 } },  /* " */
++    { 0x0023, { 0x00, 0x0a, 0x0a, 0x1f, 0x0a, 0x1f, 0x0a, 0x0a, 0x00, 0x00 } },  /* # */
++    { 0x0025, { 0x00, 0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03, 0x00, 0x00 } },  /* % */
++    { 0x0026, { 0x00, 0x0c, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0d, 0x00, 0x00 } },  /* & */
++    { 0x0027, { 0x00, 0x04, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 } },  /* ' */
++    { 0x002a, { 0x00, 0x00, 0x04, 0x15, 0x0e, 0x15, 0x04, 0x00, 0x00, 0x00 } },  /* * */
++    { 0x003b, { 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x04, 0x08, 0x00 } },  /* ; */
++    { 0x003c, { 0x00, 0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02, 0x00, 0x00 } },  /* < */
++    { 0x003d, { 0x00, 0x00, 0x00, 0x1f, 0x00, 0x1f, 0x00, 0x00, 0x00, 0x00 } },  /* = */
++    { 0x003e, { 0x00, 0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08, 0x00, 0x00 } },  /* > */
++    { 0x005b, { 0x00, 0x0e, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0e, 0x00, 0x00 } },  /* [ */
++    { 0x005c, { 0x00, 0x10, 0x08, 0x08, 0x04, 0x02, 0x02, 0x01, 0x00, 0x00 } },  /* backslash */
++    { 0x005d, { 0x00, 0x0e, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0e, 0x00, 0x00 } },  /* ] */
++    { 0x005f, { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1f, 0x00 } },  /* _ */
++    { 0x007b, { 0x00, 0x02, 0x04, 0x04, 0x08, 0x04, 0x04, 0x02, 0x00, 0x00 } },  /* { */
++    { 0x007c, { 0x00, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x00 } },  /* | */
++    { 0x007d, { 0x00, 0x08, 0x04, 0x04, 0x02, 0x04, 0x04, 0x08, 0x00, 0x00 } },  /* } */
+     { 0x0041, { 0x00, 0x0e, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11, 0x00, 0x00 } },  /* A */
+     { 0x0042, { 0x00, 0x1e, 0x11, 0x11, 0x1e, 0x11, 0x11, 0x1e, 0x00, 0x00 } },  /* B */
+     { 0x0043, { 0x00, 0x0e, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0e, 0x00, 0x00 } },  /* C */
+@@ -161,12 +224,23 @@ static const PwStallGlyph pw_stall_glyphs[] = {
+     { 0x015b, { 0x00, 0x02, 0x04, 0x0f, 0x10, 0x0e, 0x01, 0x1e, 0x00, 0x00 } },
+     { 0x017a, { 0x00, 0x02, 0x04, 0x1f, 0x02, 0x04, 0x08, 0x1f, 0x00, 0x00 } },
+     { 0x017c, { 0x00, 0x04, 0x00, 0x1f, 0x02, 0x04, 0x08, 0x1f, 0x00, 0x00 } },
++    /* 0.2.0-ps5steam.20: the Polish capitals (accents on row 0, ogoneks on rows 8-9) */
++    { 0x00d3, { 0x06, 0x0e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e, 0x00, 0x00 } },  /* O acute */
++    { 0x0104, { 0x00, 0x0e, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11, 0x02, 0x01 } },  /* A ogonek */
++    { 0x0106, { 0x06, 0x0e, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0e, 0x00, 0x00 } },  /* C acute */
++    { 0x0118, { 0x00, 0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f, 0x02, 0x01 } },  /* E ogonek */
++    { 0x0141, { 0x00, 0x10, 0x10, 0x12, 0x14, 0x18, 0x10, 0x1f, 0x00, 0x00 } },  /* L stroke */
++    { 0x0143, { 0x06, 0x11, 0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x00, 0x00 } },  /* N acute */
++    { 0x015a, { 0x06, 0x0f, 0x10, 0x10, 0x0e, 0x01, 0x01, 0x1e, 0x00, 0x00 } },  /* S acute */
++    { 0x0179, { 0x06, 0x1f, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1f, 0x00, 0x00 } },  /* Z acute */
++    { 0x017b, { 0x04, 0x1f, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1f, 0x00, 0x00 } },  /* Z dot */
+     { 0x2014, { 0x00, 0x00, 0x00, 0x00, 0x00, 0x1f, 0x00, 0x00, 0x00, 0x00 } },
+     { 0x2026, { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x15, 0x00, 0x00 } },
+ };
+ 
+ /* The next code point of UTF-8 text, advancing *text; '?' for a malformed
+- * sequence (one byte skipped). */
++ * sequence (one byte skipped). 0.2.0-ps5steam.20: a four-byte character is
++ * one code point (one '?' when drawn), not four. */
+ static uint32_t next_code(const char **text)
+ {
+     const unsigned char *s = (const unsigned char *)*text;
+@@ -176,6 +250,7 @@ static uint32_t next_code(const char **text)
+     if (s[0] < 0x80) { *text += 1; return s[0]; }
+     if ((s[0] & 0xe0) == 0xc0) { code = s[0] & 0x1fu; more = 1; }
+     else if ((s[0] & 0xf0) == 0xe0) { code = s[0] & 0x0fu; more = 2; }
++    else if ((s[0] & 0xf8) == 0xf0) { code = s[0] & 0x07u; more = 3; }
+     else { *text += 1; return '?'; }
+     for (int i = 1; i <= more; i++) {
+         if ((s[i] & 0xc0) != 0x80) { *text += 1; return '?'; }
+@@ -185,15 +260,69 @@ static uint32_t next_code(const char **text)
+     return code;
+ }
+ 
++static const PwStallGlyph *own_glyph(uint32_t code)
++{
++    for (size_t i = 0; i < sizeof(pw_stall_glyphs) / sizeof(pw_stall_glyphs[0]); i++)
++        if (pw_stall_glyphs[i].code == code) return &pw_stall_glyphs[i];
++    return NULL;
++}
++
++/* 0.2.0-ps5steam.20: U+00C0..U+00FF and U+0100..U+017F as their base letter
++ * where the font has no glyph of their own ('?' where none fits). */
++static const char latin1_base[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUY?saaaaaaaceeeeiiiidnooooo/ouuuuy?y";
++static const char latin_a_base[] =
++    "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiIiJjKkkLlLlLlL"
++    "lLlNnNnNnnNnOoOoOoOoRrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs";
++_Static_assert(sizeof(latin1_base) == 0x40 + 1 && sizeof(latin_a_base) == 0x80 + 1, "one letter a code point");
++
++uint32_t pw_stall_glyph_code(uint32_t cp)
++{
++    if (own_glyph(cp)) return cp;
++    switch (cp) {
++    case 0x00a0: case 0x2002: case 0x2003: case 0x2009: case 0x202f: return ' ';
++    case 0x00ab: case 0x00bb: case 0x201c: case 0x201d: case 0x201e: case 0x2033: return '"';
++    case 0x2018: case 0x2019: case 0x201a: case 0x2032: return '\'';
++    case 0x2010: case 0x2011: case 0x2012: case 0x2013: case 0x2212: return '-';
++    case 0x2015: return 0x2014;
++    case 0x00b7: case 0x2022: return '*';
++    default: break;
++    }
++    if (cp >= 0xc0 && cp <= 0xff && latin1_base[cp - 0xc0] != '?') return (uint8_t)latin1_base[cp - 0xc0];
++    if (cp >= 0x100 && cp <= 0x17f && latin_a_base[cp - 0x100] != '?') return (uint8_t)latin_a_base[cp - 0x100];
++    return '?';
++}
++
+ static const PwStallGlyph *glyph(uint32_t code)
+ {
+-    const PwStallGlyph *unknown = NULL;
++    return own_glyph(pw_stall_glyph_code(code));
++}
+ 
+-    for (size_t i = 0; i < sizeof(pw_stall_glyphs) / sizeof(pw_stall_glyphs[0]); i++) {
+-        if (pw_stall_glyphs[i].code == code) return &pw_stall_glyphs[i];
+-        if (pw_stall_glyphs[i].code == '?') unknown = &pw_stall_glyphs[i];
++size_t pw_stall_wrap(const char *text, uint32_t max_glyphs, const char *starts[], size_t lengths[], size_t rows)
++{
++    size_t count = 0;
++
++    if (!text || !max_glyphs) return 0;
++    while (*text && count < rows) {
++        const char *p = text, *cut = NULL, *after_cut = NULL;
++        uint32_t glyphs = 0;
++        while (*p == ' ') p++;
++        text = p;
++        if (!*text) break;
++        while (*p && glyphs < max_glyphs) {
++            const char *before = p;
++            if (*p == ' ') { cut = before; after_cut = p + 1; }
++            (void)next_code(&p);
++            glyphs++;
++        }
++        if (!*p) cut = p, after_cut = p;                 /* the rest fits */
++        else if (*p == ' ') cut = p, after_cut = p + 1;  /* a word ends at the row's end */
++        else if (!cut || count + 1 == rows) cut = p, after_cut = p;   /* one long word (or the last row): cut it */
++        while (cut > text && cut[-1] == ' ') cut--;
++        starts[count] = text;
++        lengths[count++] = (size_t)(cut - text);
++        text = after_cut;
+     }
+-    return unknown;
++    return count;
+ }
+ 
+ uint32_t pw_stall_text_width(const char *text, uint32_t scale)
+@@ -215,10 +344,33 @@ static void fill(uint32_t *pixels, uint32_t width, uint32_t height, uint32_t str
+             pixels[(size_t)j * stride + (uint32_t)i] = colour;
+ }
+ 
++static uint32_t text_width_n(const char *text, size_t n, uint32_t scale)
++{
++    const char *end = text + n;
++    uint32_t glyphs = 0;
++
++    while (text < end && *text) {
++        (void)next_code(&text);
++        glyphs++;
++    }
++    return glyphs ? (glyphs * 6u - 1u) * scale : 0;
++}
++
++static void text_n(uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride, int32_t x, int32_t y,
++                   const char *text, size_t n, uint32_t scale, uint32_t colour);
++
+ void pw_stall_text(uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride, int32_t x, int32_t y,
+                    const char *text, uint32_t scale, uint32_t colour)
+ {
+-    while (text && *text) {
++    text_n(pixels, width, height, stride, x, y, text, text ? strlen(text) : 0, scale, colour);
++}
++
++static void text_n(uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride, int32_t x, int32_t y,
++                   const char *text, size_t n, uint32_t scale, uint32_t colour)
++{
++    const char *end = text + n;
++
++    while (text && text < end && *text) {
+         const PwStallGlyph *g = glyph(next_code(&text));
+         for (int32_t row = 0; g && row < 10; row++)
+             for (int32_t col = 0; col < 5; col++)
+@@ -229,31 +381,45 @@ void pw_stall_text(uint32_t *pixels, uint32_t width, uint32_t height, uint32_t s
+     }
+ }
+ 
+-void pw_stall_draw(uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride, int kind,
+-                   uint64_t elapsed_ms)
++void pw_stall_draw_texts(uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride, const PwStallTexts *texts,
++                         int kind, uint64_t elapsed_ms)
+ {
+-    char line0[64];
+-    const char *lines[3];
++    char line0[PW_STALL_LINE_BYTES];
++    const char *lines[3], *starts[3][PW_STALL_WRAP_ROWS];
++    size_t lengths[3][PW_STALL_WRAP_ROWS], rows[3] = { 0, 0, 0 };
+     /* sizes for the spinner's 960x540, which the screen shows twice as large */
+     const uint32_t big = height >= 1080 ? 6 : 3, small = height >= 1080 ? 4 : 2;
+     const uint32_t colours[3] = { 0xffffffu, 0xb4b4b4u, 0xb4b4b4u };
+     int32_t y = (int32_t)(height * 62u / 100u);
+ 
+-    pw_stall_lines(kind, elapsed_ms, line0, lines);
++    pw_stall_lines_texts(texts, kind, elapsed_ms, line0, lines);
+     if (!lines[0]) return;
+     int32_t band = 0;
+-    for (int i = 0; i < 3; i++) if (lines[i]) band += (int32_t)(12 * (i ? small : big));
++    for (int i = 0; i < 3; i++) {
++        uint32_t scale = i ? small : big, room = width > 4 * scale ? (width - 4 * scale) / (6 * scale) : 1;
++        if (!lines[i]) continue;
++        rows[i] = pw_stall_wrap(lines[i], room ? room : 1, starts[i], lengths[i], PW_STALL_WRAP_ROWS);
++        band += (int32_t)(12 * scale * rows[i]);
++    }
+     fill(pixels, width, height, stride, 0, y - (int32_t)(2 * small), (int32_t)width, band + (int32_t)(2 * small),
+          0x101010u);
+     for (int i = 0; i < 3; i++) {
+         uint32_t scale = i ? small : big;
+-        if (!lines[i]) continue;
+-        pw_stall_text(pixels, width, height, stride, ((int32_t)width - (int32_t)pw_stall_text_width(lines[i], scale)) / 2,
+-                      y, lines[i], scale, colours[i]);
+-        y += (int32_t)(12 * scale);
++        for (size_t r = 0; r < rows[i]; r++) {
++            text_n(pixels, width, height, stride,
++                   ((int32_t)width - (int32_t)text_width_n(starts[i][r], lengths[i][r], scale)) / 2, y, starts[i][r],
++                   lengths[i][r], scale, colours[i]);
++            y += (int32_t)(12 * scale);
++        }
+     }
+ }
+ 
++void pw_stall_draw(uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride, int kind,
++                   uint64_t elapsed_ms)
++{
++    pw_stall_draw_texts(pixels, width, height, stride, NULL, kind, elapsed_ms);
++}
++
+ /* ---- the threads' dump ----------------------------------------------------- */
+ 
+ const char *pw_stall_dump_where(uint32_t where)
+diff --git a/native/pw_stall.h b/native/pw_stall.h
+index 0292ef8..b77f1f0 100644
+--- a/native/pw_stall.h
++++ b/native/pw_stall.h
+@@ -17,7 +17,16 @@
+  * the stall. The text is drawn by this file's own 5x10 dot font (the title
+  * has no font with Polish letters): ASCII letters, digits, a few marks, the
+  * letters ąćęłńóśźż, the ellipsis and the em dash.
++ *
++ * 0.2.0-ps5steam.20 (stall_text): the words come from the profile's [stall]
++ * section in the launcher's language (src/pw_stall_text.h), the title's
++ * English for every one it leaves out; the Polish above was the built-in
++ * text before. The font has the Polish capitals and the ASCII marks ' " ; =
++ * % & * _ [ ] < > # \ { | } too; other Latin letters fold to their base letter,
++ * typographic quotes and dashes to plain ones, anything else is '?'. A line
++ * wider than the image wraps at spaces (PW_STALL_WRAP_ROWS rows at most).
+  */
++#include "../src/pw_stall_text.h"
+ #include <stddef.h>
+ #include <stdint.h>
+ 
+@@ -49,9 +58,32 @@ unsigned pw_stall_tick(PwStall *stall, uint64_t now_ns, int content, int frame,
+ uint64_t pw_stall_elapsed_ms(const PwStall *stall, uint64_t now_ns);
+ const char *pw_stall_kind_name(int kind);
+ 
+-/* The overlay's lines, UTF-8, for kind after elapsed_ms: up to three, NULL
+- * where there is none; line[0] holds the time as M:SS. */
+-void pw_stall_lines(int kind, uint64_t elapsed_ms, char line0[64], const char *lines[3]);
++/* The overlay's words: text[PW_STALL_TEXT_*] a profile's [stall] value or
++ * NULL/"" for the title's English; menu, [overlay] menu = on (the close line
++ * is close_menu's then). A zeroed PwStallTexts is the English. */
++typedef struct PwStallTexts {
++    const char *text[PW_STALL_TEXTS];
++    int menu;
++} PwStallTexts;
++enum { PW_STALL_LINE_BYTES = PW_STALL_TEXT_BYTES + 32, PW_STALL_WRAP_ROWS = 3 };
++/* template with its first "{time}" replaced by elapsed_ms as M:SS (minutes
++ * unbounded), into out: copied byte for byte, never through printf; a text
++ * that does not fit is cut at a character's start. The length. */
++size_t pw_stall_format(const char *template, uint64_t elapsed_ms, char *out, size_t size);
++/* The overlay's lines, UTF-8, for kind after elapsed_ms with texts (NULL:
++ * the English): up to three, NULL where there is none; buffer holds line 0
++ * with the time. */
++void pw_stall_lines_texts(const PwStallTexts *texts, int kind, uint64_t elapsed_ms, char buffer[PW_STALL_LINE_BYTES],
++                          const char *lines[3]);
++/* The same with the English (line0: PW_STALL_LINE_BYTES or more). */
++void pw_stall_lines(int kind, uint64_t elapsed_ms, char line0[PW_STALL_LINE_BYTES], const char *lines[3]);
++/* Where text wraps to fit max_glyphs a row: the byte length of each row (a
++ * row's trailing space dropped, the next row's leading ones skipped by
++ * starts[]), at most rows; a word longer than a row is cut. The rows. */
++size_t pw_stall_wrap(const char *text, uint32_t max_glyphs, const char *starts[], size_t lengths[], size_t rows);
++/* The code point drawn for cp: its own glyph's, the base letter of a Latin
++ * one the font lacks, a plain quote or dash, else '?'. */
++uint32_t pw_stall_glyph_code(uint32_t cp);
+ /* The width in pixels of UTF-8 text at scale (6 * scale a glyph, the last
+  * without its gap). */
+ uint32_t pw_stall_text_width(const char *text, uint32_t scale);
+@@ -61,7 +93,9 @@ void pw_stall_text(uint32_t *pixels, uint32_t width, uint32_t height, uint32_t s
+                    const char *text, uint32_t scale, uint32_t colour);
+ /* The overlay for kind over an image (the loading spinner's 960x540, or a
+  * black one): its lines centred in the lower part, below the spinner's ring,
+- * on a dark band. */
++ * on a dark band; texts NULL: the English. */
++void pw_stall_draw_texts(uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride, const PwStallTexts *texts,
++                         int kind, uint64_t elapsed_ms);
+ void pw_stall_draw(uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride, int kind,
+                    uint64_t elapsed_ms);
+ 
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 46a96b9..94ac8aa 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -568,6 +568,19 @@ static void vulkan_frames_resolve(VulkanFrames *vf, const PwPrxDescriptor *ntdll
+  * (Wine patch 0995), unless PW_STALL_DUMP=0. */
+ static PwStall stall;
+ static int stall_overlay = 1, stall_dump = 1;
++/* PS5 PC Game Launcher (stall_text, 0.2.0-ps5steam.20): the overlay's words from the profile's [stall] in the launcher's
++ * language (src/pw_stall_text.h), the title's English for the rest; with [overlay] menu = on the close line says that a
++ * short Options + Create opens the menu (while the game draws) and holding it for a second quits. */
++static PwStallTexts stall_texts;
++static void stall_texts_start(const PwGameProfile *game)
++{
++    unsigned texts = 0;
++    memset(&stall_texts, 0, sizeof(stall_texts));
++    for (int i = 0; game && i < PW_STALL_TEXTS; i++)
++        if (game->stall.text[i][0]) { stall_texts.text[i] = game->stall.text[i]; texts++; }
++    stall_texts.menu = game && game->overlay.menu;
++    PS5LOG_LOG("PW_WINE64 stall texts=%u menu=%d", texts, stall_texts.menu);
++}
+ /* PS5 PC Game Launcher: [debug] env = PW_THREAD_DUMP_MS=<ms> dumps the threads once at that time after the start, frames
+  * or not (Horizon Zero Dawn presented black frames, so no stall ever began); 0 or unset: off. */
+ static unsigned thread_dump_at_ms;
+@@ -610,8 +623,8 @@ static const PwPresentFrame *loading_frame(Loading *loading, uint64_t now, uint6
+     pw_spinner_draw(loading->pixels, PW_SPINNER_WIDTH, PW_SPINNER_HEIGHT, PW_SPINNER_WIDTH,
+                     loading->step++);
+     if (stall_overlay && stall.kind == PW_STALL_FIRST)
+-        pw_stall_draw(loading->pixels, PW_SPINNER_WIDTH, PW_SPINNER_HEIGHT, PW_SPINNER_WIDTH, stall.kind,
+-                      pw_stall_elapsed_ms(&stall, now));
++        pw_stall_draw_texts(loading->pixels, PW_SPINNER_WIDTH, PW_SPINNER_HEIGHT, PW_SPINNER_WIDTH, &stall_texts, stall.kind,
++                            pw_stall_elapsed_ms(&stall, now));
+     loading->next_ns = now + PW_WINE64_SPINNER_STEP_MS * 1000000ull;
+     *frame = (PwPresentFrame){ (const uint8_t *)loading->pixels, PW_SPINNER_WIDTH, PW_SPINNER_HEIGHT,
+                                PW_SPINNER_WIDTH * 4, PW_PRESENT_BGRX8 };
+@@ -2151,6 +2164,7 @@ int main(int argc, char **argv)
+             (uintptr_t)pw_prx_lookup(start.descriptor, "__wine_ps5_thread_dump");
+         PS5LOG_LOG("PW_WINE64 stall watch overlay=%d dump=%d threads=%d after_ms=%d", stall_overlay, stall_dump,
+                    thread_dump != NULL, PW_STALL_AFTER_MS);
++        stall_texts_start(game);
+         /* The runtime.ini 0.2.0-ps5steam.12 wrote beside Beyond: Two Souls did
+          * nothing (native/pw_game_ini.h); Wine patch 0999 does its job now. */
+         if (game && game_host_dir[0]) {
+@@ -2649,8 +2663,8 @@ int main(int argc, char **argv)
+                     const PwPresentFrame image = { (const uint8_t *)stall_pixels, PW_SPINNER_WIDTH, PW_SPINNER_HEIGHT,
+                                                    PW_SPINNER_WIDTH * 4, PW_PRESENT_BGRX8 };
+                     memset(stall_pixels, 0, (size_t)PW_SPINNER_WIDTH * PW_SPINNER_HEIGHT * 4);
+-                    pw_stall_draw(stall_pixels, PW_SPINNER_WIDTH, PW_SPINNER_HEIGHT, PW_SPINNER_WIDTH, stall.kind,
+-                                  pw_stall_elapsed_ms(&stall, now));
++                    pw_stall_draw_texts(stall_pixels, PW_SPINNER_WIDTH, PW_SPINNER_HEIGHT, PW_SPINNER_WIDTH, &stall_texts,
++                                        stall.kind, pw_stall_elapsed_ms(&stall, now));
+                     (void)vulkan_frames_flip(&vulkan_frames, &image, PW_PRESENT_SCALE_FIT);
+                 }
+                 stall_next_draw = now + PW_WINE64_STALL_REDRAW_MS * 1000000ull;
+diff --git a/src/pw_game_profile.c b/src/pw_game_profile.c
+index fd28eb6..3a311d2 100644
+--- a/src/pw_game_profile.c
++++ b/src/pw_game_profile.c
+@@ -289,7 +289,23 @@ static int display_field(PwGameDisplay *display, uint32_t *seen, const uint8_t *
+ }
+ 
+ enum { SECTION_NONE, SECTION_APPLICATION, SECTION_DISPLAY, SECTION_INPUT, SECTION_DEBUG, SECTION_RUNTIME,
+-       SECTION_AUDIO, SECTION_GUARD, SECTION_OVERLAY, SECTION_PREFIX };
++       SECTION_AUDIO, SECTION_GUARD, SECTION_OVERLAY, SECTION_PREFIX, SECTION_STALL };
++
++/* [stall] (PS5 PC Game Launcher, 0.2.0-ps5steam.20, stall_text): the stall overlay's words as text_<key>; each key once. */
++static int stall_field(PwGameStall *stall, uint32_t *seen, const uint8_t *key, size_t key_length, const uint8_t *v, size_t n)
++{
++    if (key_length <= 5 || memcmp(key, "text_", 5)) return PW_ERR_UNSUPPORTED;
++    for (int i = 0; i < PW_STALL_TEXTS; i++) {
++        if (!is(key + 5, key_length - 5, pw_stall_text_keys[i])) continue;
++        if (*seen & (1u << i)) return PW_ERR_MALFORMED;
++        *seen |= 1u << i;
++        if (!pw_stall_text_valid(i, v, n)) return PW_ERR_MALFORMED;
++        memcpy(stall->text[i], v, n);
++        stall->text[i][n] = 0;
++        return PW_OK;
++    }
++    return PW_ERR_UNSUPPORTED;
++}
+ 
+ /* [prefix] base (PS5 PC Game Launcher, 0.2.0-ps5steam.19, base_layers): up to PW_GAME_BASE_MAX distinct absolute
+  * folders of letters, digits and _ - . / without .. or // or a trailing /, kept in order (Wine patch 1083 checks
+@@ -480,7 +496,8 @@ static int section_of(const uint8_t *begin, const uint8_t *end)
+            is(begin, (size_t)(end - begin), "audio") ? SECTION_AUDIO :
+            is(begin, (size_t)(end - begin), "guard") ? SECTION_GUARD :
+            is(begin, (size_t)(end - begin), "overlay") ? SECTION_OVERLAY :
+-           is(begin, (size_t)(end - begin), "prefix") ? SECTION_PREFIX : -1;
++           is(begin, (size_t)(end - begin), "prefix") ? SECTION_PREFIX :
++           is(begin, (size_t)(end - begin), "stall") ? SECTION_STALL : -1;
+ }
+ 
+ /* [debug] winedebug = Wine's channel list (e.g. +seh,warn+module,-all):
+@@ -599,7 +616,8 @@ static int parse_sections(const uint8_t *bytes, size_t length, PwGameProfile *pr
+                           PwGameInput *input_only, size_t *application_end)
+ {
+     int section = SECTION_NONE;
+-    uint32_t seen_sections = 0, display_seen = 0, runtime_seen = 0, audio_seen = 0, guard_seen = 0, overlay_seen = 0;
++    uint32_t seen_sections = 0, display_seen = 0, runtime_seen = 0, audio_seen = 0, guard_seen = 0, overlay_seen = 0,
++             stall_seen = 0;
+     size_t cursor = 0;
+ 
+     while (cursor < length) {
+@@ -628,7 +646,9 @@ static int parse_sections(const uint8_t *bytes, size_t length, PwGameProfile *pr
+         value = equals + 1;
+         trim(&value, &end);
+         if (begin == key_end) return PW_ERR_MALFORMED;
+-        int status = section == SECTION_PREFIX ?
++        int status = section == SECTION_STALL ?
++            stall_field(&profile->stall, &stall_seen, begin, (size_t)(key_end - begin), value, (size_t)(end - value)) :
++            section == SECTION_PREFIX ?
+             prefix_field(&profile->prefix, begin, (size_t)(key_end - begin), value, (size_t)(end - value)) :
+             section == SECTION_AUDIO ?
+             audio_field(&profile->audio, &audio_seen, begin, (size_t)(key_end - begin), value, (size_t)(end - value)) :
+diff --git a/src/pw_game_profile.h b/src/pw_game_profile.h
+index 0b43707..550be52 100644
+--- a/src/pw_game_profile.h
++++ b/src/pw_game_profile.h
+@@ -123,6 +123,14 @@
+  *                               ; no trailing /); a folder that isn't there is
+  *                               ; left out at launch (PW_BASE_DIRS, logged)
+  *
++ *   [stall]                     ; PS5 PC Game Launcher (0.2.0-ps5steam.20, stall_text;
++ *                               ; native/pw_stall.h, src/pw_stall_text.h)
++ *   text_first = ...            ; the stall overlay's words: UTF-8 without
++ *   text_first_note = ...       ; control characters, 1..127 bytes; "{time}"
++ *   text_frozen = ...           ; (M:SS) once at most in first and frozen,
++ *   text_close = ...            ; never in the others; default: the title's
++ *   text_close_menu = ...       ; English (close_menu: with [overlay] menu = on)
++ *
+  *   [runtime]
+  *   thread_scheduling = true    ; Windows threads take turns and get their
+  *                               ; priorities (WINE_PS5_SCHED=1); true/false
+@@ -150,6 +158,7 @@
+  */
+ #include "pw_app_profile.h"
+ #include "pw_overlay_text.h"
++#include "pw_stall_text.h"
+ #include <stddef.h>
+ #include <stdint.h>
+ 
+@@ -260,6 +269,13 @@ typedef struct PwGameOverlay {
+     char text[PW_OVERLAY_TEXTS][PW_OVERLAY_TEXT_BYTES];
+ } PwGameOverlay;
+ 
++/* [stall] (PS5 PC Game Launcher, 0.2.0-ps5steam.20, stall_text): the stall
++ * overlay's words (native/pw_stall.h, src/pw_stall_text.h) as text_<key>,
++ * checked by pw_stall_text_valid; "" keeps the title's English. Each key once. */
++typedef struct PwGameStall {
++    char text[PW_STALL_TEXTS][PW_STALL_TEXT_BYTES];
++} PwGameStall;
++
+ /* [prefix] (PS5 PC Game Launcher, 0.2.0-ps5steam.19, base_layers): the
+  * read-only Windows base layers of a thin prefix, in search order. */
+ enum { PW_GAME_BASE_MAX = 4, PW_GAME_BASE_PATH = 192 };
+@@ -307,10 +323,11 @@ typedef struct PwGameProfile {
+     PwGameGuard guard;          /* [guard], the defaults until set */
+     PwGameOverlay overlay;      /* [overlay], off until set */
+     PwGamePrefix prefix;        /* [prefix], no base layer until set */
++    PwGameStall stall;          /* [stall], the title's English until set */
+ } PwGameProfile;
+ 
+ /* Parse a whole profile. [application] must come first; [display],
+- * [input], [debug], [runtime], [audio], [guard], [overlay] and [prefix] are optional, once each.
++ * [input], [debug], [runtime], [audio], [guard], [overlay], [prefix] and [stall] are optional, once each.
+  * PW_OK or a PW_ERR_* status. */
+ int pw_game_profile_parse(const uint8_t *bytes, size_t length, PwGameProfile *profile);
+ /* The variables runtime sets in Wine's environment, into env, which has
+diff --git a/src/pw_stall_text.h b/src/pw_stall_text.h
+new file mode 100644
+index 0000000..0ed49f9
+--- /dev/null
++++ b/src/pw_stall_text.h
+@@ -0,0 +1,82 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_STALL_TEXT_H
++#define PW_STALL_TEXT_H
++
++/* PS5 PC Game Launcher (stall_text, 0.2.0-ps5steam.20): the words of the
++ * stall overlay (native/pw_stall.h) in the launcher's language. A profile's
++ * [stall] section may give each as text_<key> = UTF-8 (the launcher writes
++ * them from its catalogue); the title falls back to the English below for
++ * every one a profile leaves out. "{time}" in first and frozen is where the
++ * time shows (M:SS), once at most; the others take no "{time}". The title
++ * never hands a profile's text to printf: pw_stall_format copies it and puts
++ * the time in place of "{time}". Header only: src/pw_game_profile.c checks the
++ * keys, native/pw_stall.c draws them, and neither links the other. */
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++
++enum {
++    PW_STALL_TEXT_FIRST = 0,      /* nothing shown yet, since the start ({time}) */
++    PW_STALL_TEXT_FIRST_NOTE,     /* the line under it */
++    PW_STALL_TEXT_FROZEN,         /* no frame since the last one ({time}) */
++    PW_STALL_TEXT_CLOSE,          /* how to close the game, [overlay] menu off */
++    PW_STALL_TEXT_CLOSE_MENU,     /* the same with [overlay] menu = on (a short press opens the menu) */
++    PW_STALL_TEXTS,
++    /* a profile's value: 1..PW_STALL_TEXT_BYTES-1 bytes */
++    PW_STALL_TEXT_BYTES = 128,
++};
++#define PW_STALL_TIME "{time}"
++
++/* The profile key after "text_", and the title's own English. */
++static const char *const pw_stall_text_keys[PW_STALL_TEXTS] = {
++    "first", "first_note", "frozen", "close", "close_menu",
++};
++static const char *const pw_stall_text_defaults[PW_STALL_TEXTS] = {
++    "Preparing the game\xe2\x80\xa6 {time}",
++    "(the first start can take a few minutes)",
++    "The game has not responded for {time}",
++    "Options + Create (hold 1 s) \xe2\x80\x94 quit the game",
++    "Options + Create: hold 1 s \xe2\x80\x94 quit the game, short press \xe2\x80\x94 game menu (while the game draws)",
++};
++
++/* 1 when key takes "{time}". */
++static inline int pw_stall_text_timed(int key)
++{
++    return key == PW_STALL_TEXT_FIRST || key == PW_STALL_TEXT_FROZEN;
++}
++
++/* A [stall] value: 1..PW_STALL_TEXT_BYTES-1 bytes of well-formed UTF-8 (no
++ * overlong form, no surrogate, at most U+10FFFF) without control characters
++ * (C0, DEL, C1), "{time}" at most once where the key takes it and never
++ * elsewhere. 1 accepted, 0 refused. */
++static inline int pw_stall_text_valid(int key, const uint8_t *v, size_t n)
++{
++    size_t times = 0;
++
++    if (key < 0 || key >= PW_STALL_TEXTS || !v || !n || n >= PW_STALL_TEXT_BYTES) return 0;
++    for (size_t i = 0; i < n;) {
++        const uint8_t c = v[i];
++        uint32_t cp, min;
++        size_t len;
++        if (c < 0x80) {
++            if (c < 0x20 || c == 0x7f) return 0;
++            if (c == '{' && n - i >= 6 && !memcmp(v + i, PW_STALL_TIME, 6)) times++;
++            i++;
++            continue;
++        }
++        if (c >= 0xc2 && c <= 0xdf) { len = 2; cp = c & 0x1fu; min = 0x80; }
++        else if (c >= 0xe0 && c <= 0xef) { len = 3; cp = c & 0x0fu; min = 0x800; }
++        else if (c >= 0xf0 && c <= 0xf4) { len = 4; cp = c & 0x07u; min = 0x10000; }
++        else return 0;
++        if (n - i < len) return 0;
++        for (size_t k = 1; k < len; k++) {
++            if ((v[i + k] & 0xc0) != 0x80) return 0;
++            cp = cp << 6 | (v[i + k] & 0x3fu);
++        }
++        if (cp < min || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) || (cp >= 0x80 && cp <= 0x9f)) return 0;
++        i += len;
++    }
++    return pw_stall_text_timed(key) ? times <= 1 : times == 0;
++}
++
++#endif
+diff --git a/tests/test_pw_game_profile.c b/tests/test_pw_game_profile.c
+index f13bc16..34ddea3 100644
+--- a/tests/test_pw_game_profile.c
++++ b/tests/test_pw_game_profile.c
+@@ -777,6 +777,47 @@ static void test_audio_refresh_guard(void)
+     assert(preset("[guard]\nmemory = off\n", &in) == PW_ERR_MALFORMED);
+ }
+ 
++/* PS5 PC Game Launcher 0.2.0-ps5steam.20: [stall], the stall overlay's words in the launcher's language. */
++static void test_stall(void)
++{
++    PwGameProfile p;
++    PwGameInput in;
++    assert(parse(APP, &p) == PW_OK);
++    for (int i = 0; i < PW_STALL_TEXTS; i++) assert(!p.stall.text[i][0]);
++    assert(parse(APP "[stall]\ntext_first = Przygotowywanie gry… {time}\ntext_frozen = Gra nie odpowiada od {time}\n"
++                 "text_close_menu = Options + Create: przytrzymaj 1 s — zamknij grę, krótko — menu gry\n", &p) == PW_OK);
++    assert(!strcmp(p.stall.text[PW_STALL_TEXT_FIRST], "Przygotowywanie gry… {time}"));
++    assert(!strcmp(p.stall.text[PW_STALL_TEXT_FROZEN], "Gra nie odpowiada od {time}"));
++    assert(!p.stall.text[PW_STALL_TEXT_FIRST_NOTE][0] && !p.stall.text[PW_STALL_TEXT_CLOSE][0]);
++    for (int i = 0; i < PW_STALL_TEXTS; i++) {
++        char text[1024];
++        snprintf(text, sizeof(text), APP "[stall]\ntext_%s = w%d\n", pw_stall_text_keys[i], i);
++        assert(parse(text, &p) == PW_OK && atoi(p.stall.text[i] + 1) == i);
++    }
++    /* refused: an unknown key, a key twice, the section twice, {time} where it may not be or twice, a bad value */
++    assert(parse(APP "[stall]\ntext_title = x\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[stall]\nfirst = x\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[stall]\ntext_first = a\ntext_first = b\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[stall]\ntext_first = a\n[stall]\ntext_frozen = b\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[stall]\ntext_close = hold {time}\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[stall]\ntext_frozen = {time} {time}\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[stall]\ntext_frozen =\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[stall]\ntext_frozen = a\x01b\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[stall]\ntext_frozen = a\xc0\xaf" "b\n", &p) == PW_ERR_MALFORMED);
++    {
++        char text[1024], value[PW_STALL_TEXT_BYTES + 1];
++        memset(value, 'x', sizeof(value) - 1); value[sizeof(value) - 1] = 0;
++        snprintf(text, sizeof(text), APP "[stall]\ntext_close = %s\n", value);
++        assert(parse(text, &p) == PW_ERR_MALFORMED);
++        value[PW_STALL_TEXT_BYTES - 1] = 0;
++        snprintf(text, sizeof(text), APP "[stall]\ntext_close = %s\n", value);
++        assert(parse(text, &p) == PW_OK && strlen(p.stall.text[PW_STALL_TEXT_CLOSE]) == PW_STALL_TEXT_BYTES - 1);
++    }
++    /* an input preset holds only [input] */
++    pw_game_input_init(&in);
++    assert(preset("[stall]\ntext_first = x\n", &in) == PW_ERR_MALFORMED);
++}
++
+ /* PS5 PC Game Launcher 0.2.0-ps5steam.19: [overlay], the in-game menu and its words. */
+ static void test_overlay(void)
+ {
+@@ -911,8 +952,9 @@ int main(void)
+     test_default_mode();
+     test_audio_refresh_guard();
+     test_overlay();
++    test_stall();
+     test_prefix_base();
+     printf("game profile passed: application plus display and input, every binding kind, "
+-           "runtime settings and their environment, the CPU backend choice, debug env variables, refusals, shared presets overridden by the profile, dead zones and rumble strength, trigger rumble and resistance, the light bar, switching the mode in the game, [audio] speakers, [display] refresh as asked, [guard], [overlay], [prefix] base\n");
++           "runtime settings and their environment, the CPU backend choice, debug env variables, refusals, shared presets overridden by the profile, dead zones and rumble strength, trigger rumble and resistance, the light bar, switching the mode in the game, [audio] speakers, [display] refresh as asked, [guard], [overlay], [prefix] base, [stall]\n");
+     return 0;
+ }
+diff --git a/tests/test_pw_stall.c b/tests/test_pw_stall.c
+index 23be760..d2c3ee8 100644
+--- a/tests/test_pw_stall.c
++++ b/tests/test_pw_stall.c
+@@ -18,7 +18,7 @@ int main(void)
+ {
+     PwStall s;
+     uint64_t after = 0;
+-    char line0[64];
++    char line0[PW_STALL_LINE_BYTES];
+     const char *lines[3];
+ 
+     /* first: nothing shown for 10 s from the start, ends when the game shows something */
+@@ -44,15 +44,93 @@ int main(void)
+     pw_stall_init(&s, 0);
+     assert(pw_stall_tick(&s, 25 * S, 0, 0, 0, &after) == (PW_STALL_BEGUN | PW_STALL_DUMP) && after == 25000);
+ 
+-    /* the text */
++    /* the text: the title's English without a [stall] section (0.2.0-ps5steam.20) */
+     pw_stall_lines(PW_STALL_FIRST, 83999, line0, lines);
+-    assert(!strcmp(lines[0], "Przygotowywanie gry\xe2\x80\xa6 1:23"));
+-    assert(!strcmp(lines[1], "(pierwsze uruchomienie mo\xc5\xbc" "e potrwa\xc4\x87 kilka minut)"));
+-    assert(!strcmp(lines[2], "Options + Create (1 s) \xe2\x80\x94 zamknij gr\xc4\x99"));
++    assert(!strcmp(lines[0], "Preparing the game\xe2\x80\xa6 1:23"));
++    assert(!strcmp(lines[1], "(the first start can take a few minutes)"));
++    assert(!strcmp(lines[2], "Options + Create (hold 1 s) \xe2\x80\x94 quit the game"));
+     pw_stall_lines(PW_STALL_FROZEN, 725000, line0, lines);
+-    assert(!strcmp(lines[0], "Gra nie odpowiada od 12:05") && !lines[1] && lines[2]);
++    assert(!strcmp(lines[0], "The game has not responded for 12:05") && !lines[1] && lines[2]);
+     pw_stall_lines(PW_STALL_NONE, 1, line0, lines);
+     assert(!lines[0] && !lines[1] && !lines[2]);
++    /* the launcher's words (stall_text): Polish, the time where {time} is, the menu's close line with menu = on */
++    {
++        PwStallTexts pl = { { "Przygotowywanie gry\xe2\x80\xa6 {time}", "(pierwsze uruchomienie mo\xc5\xbc" "e potrwa\xc4\x87 kilka minut)",
++                              "Gra nie odpowiada od {time}", "Options + Create (przytrzymaj 1 s) \xe2\x80\x94 zamknij gr\xc4\x99",
++                              "Options + Create: przytrzymaj 1 s \xe2\x80\x94 zamknij gr\xc4\x99, kr\xc3\xb3tko \xe2\x80\x94 menu gry" }, 0 };
++        PwStallTexts some = { { NULL, "", "{time} \xe2\x80\x94 frozen", NULL, NULL }, 1 };
++        char out[16];
++        pw_stall_lines_texts(&pl, PW_STALL_FIRST, 83999, line0, lines);
++        assert(!strcmp(lines[0], "Przygotowywanie gry\xe2\x80\xa6 1:23") && lines[1] == pl.text[1] && lines[2] == pl.text[3]);
++        pl.menu = 1;
++        pw_stall_lines_texts(&pl, PW_STALL_FROZEN, 725000, line0, lines);
++        assert(!strcmp(lines[0], "Gra nie odpowiada od 12:05") && !lines[1] && lines[2] == pl.text[4]);
++        /* left out or "": the English; the menu's close line */
++        pw_stall_lines_texts(&some, PW_STALL_FIRST, 1000, line0, lines);
++        assert(!strcmp(lines[0], "Preparing the game\xe2\x80\xa6 0:01") && !strcmp(lines[1], pw_stall_text_defaults[1]));
++        assert(!strcmp(lines[2], pw_stall_text_defaults[PW_STALL_TEXT_CLOSE_MENU]));
++        pw_stall_lines_texts(&some, PW_STALL_FROZEN, 3600000 * 3ull + 7000, line0, lines);
++        assert(!strcmp(lines[0], "180:07 \xe2\x80\x94 frozen"));
++        /* no printf on a profile's text: marks stay as they are; only the first {time} is the time; no {time}: none */
++        assert(pw_stall_format("%s%n%d {time} {time}", 61000, line0, PW_STALL_LINE_BYTES) == 18 &&
++               !strcmp(line0, "%s%n%d 1:01 {time}"));
++        assert(pw_stall_format("no time {tim", 61000, line0, PW_STALL_LINE_BYTES) && !strcmp(line0, "no time {tim"));
++        assert(pw_stall_format("{time}", 0, line0, PW_STALL_LINE_BYTES) == 4 && !strcmp(line0, "0:00"));
++        /* cut at a character's start when it does not fit */
++        assert(pw_stall_format("ab\xc4\x99\xc4\x99{time}", 0, out, 6) == 4 && !strcmp(out, "ab\xc4\x99"));
++        assert(pw_stall_format("abc {time}", 125000, out, 7) == 6 && !strcmp(out, "abc 2:"));
++        assert(pw_stall_format("x", 0, out, 1) == 0 && !out[0] && pw_stall_format(NULL, 0, out, 4) == 0);
++        /* the longest values fit the line buffer with the time */
++        {
++            char big[PW_STALL_TEXT_BYTES];
++            memset(big, 'w', sizeof(big) - 1);
++            big[sizeof(big) - 1] = 0;
++            memcpy(big + 50, "{time}", 6);
++            assert(pw_stall_format(big, UINT64_MAX, line0, PW_STALL_LINE_BYTES) < PW_STALL_LINE_BYTES - 1);
++        }
++    }
++    /* the profile's rule (src/pw_stall_text.h): UTF-8 without controls, 1..127 bytes, {time} once where it may be */
++    {
++        static const struct { int key; const char *v; int ok; } cases[] = {
++            { PW_STALL_TEXT_FIRST, "Preparing {time}", 1 }, { PW_STALL_TEXT_FIRST, "no time", 1 },
++            { PW_STALL_TEXT_FIRST, "{time} {time}", 0 }, { PW_STALL_TEXT_FIRST_NOTE, "a {time}", 0 },
++            { PW_STALL_TEXT_CLOSE, "{tim} {times", 1 }, { PW_STALL_TEXT_CLOSE_MENU, "x{time}", 0 },
++            { PW_STALL_TEXT_FROZEN, "\xc5\x9awiat {time}", 1 }, { PW_STALL_TEXT_FROZEN, "a\tb", 0 },
++            { PW_STALL_TEXT_FROZEN, "a\x7f", 0 }, { PW_STALL_TEXT_FROZEN, "\xc2\x85", 0 },          /* C1 NEL */
++            { PW_STALL_TEXT_FROZEN, "\xc0\xaf", 0 }, { PW_STALL_TEXT_FROZEN, "\xe0\x80\xaf", 0 },   /* overlong */
++            { PW_STALL_TEXT_FROZEN, "\xed\xa0\x80", 0 }, { PW_STALL_TEXT_FROZEN, "\xf4\x90\x80\x80", 0 },
++            { PW_STALL_TEXT_FROZEN, "\xc4", 0 }, { PW_STALL_TEXT_FROZEN, "\xf0\x9f\x98\x80 ok", 1 },
++            { PW_STALL_TEXT_FROZEN, "", 0 }, { PW_STALL_TEXTS, "x", 0 }, { -1, "x", 0 },
++        };
++        char big[PW_STALL_TEXT_BYTES + 1];
++        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
++            assert(pw_stall_text_valid(cases[i].key, (const uint8_t *)cases[i].v, strlen(cases[i].v)) == cases[i].ok);
++        memset(big, 'a', sizeof(big));
++        assert(pw_stall_text_valid(PW_STALL_TEXT_CLOSE, (const uint8_t *)big, PW_STALL_TEXT_BYTES - 1));
++        assert(!pw_stall_text_valid(PW_STALL_TEXT_CLOSE, (const uint8_t *)big, PW_STALL_TEXT_BYTES));
++        for (int k = 0; k < PW_STALL_TEXTS; k++)
++            assert(pw_stall_text_valid(k, (const uint8_t *)pw_stall_text_defaults[k], strlen(pw_stall_text_defaults[k])));
++    }
++    /* wrapping at spaces; a word longer than a row is cut; at most the rows asked */
++    {
++        const char *starts[3];
++        size_t lengths[3];
++        assert(pw_stall_wrap("aaa bbb ccc", 7, starts, lengths, 3) == 2);
++        assert(lengths[0] == 7 && !memcmp(starts[0], "aaa bbb", 7) && lengths[1] == 3 && !memcmp(starts[1], "ccc", 3));
++        assert(pw_stall_wrap("aaa bbb", 3, starts, lengths, 3) == 2 && lengths[0] == 3 && !memcmp(starts[1], "bbb", 3));
++        assert(pw_stall_wrap("abcdefgh", 3, starts, lengths, 3) == 3 && lengths[0] == 3 && lengths[2] == 2);
++        assert(pw_stall_wrap("abcdefghijk", 3, starts, lengths, 3) == 3 && lengths[2] == 3);
++        assert(pw_stall_wrap("  \xc4\x99\xc4\x99 \xc4\x99  ", 2, starts, lengths, 3) == 2 && lengths[0] == 4 && lengths[1] == 2);
++        assert(pw_stall_wrap("short", 50, starts, lengths, 3) == 1 && lengths[0] == 5);
++        assert(pw_stall_wrap("", 5, starts, lengths, 3) == 0 && pw_stall_wrap("   ", 5, starts, lengths, 3) == 0);
++        assert(pw_stall_wrap("abc", 0, starts, lengths, 3) == 0);
++    }
++    /* what is drawn for a character the font lacks */
++    assert(pw_stall_glyph_code(0x0105) == 0x0105 && pw_stall_glyph_code(0x015a) == 0x015a);   /* own glyphs */
++    assert(pw_stall_glyph_code(0x00e9) == 'e' && pw_stall_glyph_code(0x00dc) == 'U' && pw_stall_glyph_code(0x00df) == 's');
++    assert(pw_stall_glyph_code(0x2019) == '\'' && pw_stall_glyph_code(0x201e) == '"' && pw_stall_glyph_code(0x2013) == '-');
++    assert(pw_stall_glyph_code(0x00a0) == ' ' && pw_stall_glyph_code(0x0416) == '?' && pw_stall_glyph_code(0x1f600) == '?');
++    assert(pw_stall_text_width("\xf0\x9f\x98\x80", 1) == 5);   /* a four-byte character is one glyph */
+     /* a multi-byte letter is one glyph */
+     assert(pw_stall_text_width("a", 2) == 10 && pw_stall_text_width("\xc4\x99\xc4\x99", 1) == 11);
+     assert(pw_stall_text_width("", 3) == 0);
+@@ -62,7 +140,12 @@ int main(void)
+         const char *all[] = { "Przygotowywanie gry\xe2\x80\xa6 0123456789:",
+                               ("(pierwsze uruchomienie mo\xc5\xbc" "e potrwa\xc4\x87 kilka minut)"),
+                               "Options + Create (1 s) \xe2\x80\x94 zamknij gr\xc4\x99", "Gra nie odpowiada od",
+-                              "\xc4\x85\xc4\x87\xc4\x99\xc5\x82\xc5\x84\xc3\xb3\xc5\x9b\xc5\xba\xc5\xbc" };
++                              "\xc4\x85\xc4\x87\xc4\x99\xc5\x82\xc5\x84\xc3\xb3\xc5\x9b\xc5\xba\xc5\xbc",
++                              /* 0.2.0-ps5steam.20: the capitals, the marks, and every English default */
++                              "\xc4\x84\xc4\x86\xc4\x98\xc5\x81\xc5\x83\xc3\x93\xc5\x9a\xc5\xb9\xc5\xbb", "\"#%&'*;<=>[\\]_{|}",
++                              "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
++                              pw_stall_text_defaults[0], pw_stall_text_defaults[1], pw_stall_text_defaults[2],
++                              pw_stall_text_defaults[3], pw_stall_text_defaults[4] };
+         uint32_t question;
+         memset(image, 0, sizeof(image));
+         pw_stall_text(image, 960, 540, 960, 0, 0, "?", 1, 0xffffffu);
+@@ -96,6 +179,19 @@ int main(void)
+     memset(image, 0, sizeof(image));
+     pw_stall_draw(image, 960, 540, 960, PW_STALL_NONE, 5000);
+     assert(lit(0) == 960 * 540);
++    /* the menu's close line is wider than the 960 spinner at scale 2: it wraps, nothing drawn past the edges */
++    {
++        PwStallTexts menu = { { NULL }, 1 };
++        uint32_t one_row, two_rows;
++        memset(image, 0, sizeof(image));
++        pw_stall_draw_texts(image, 960, 540, 960, NULL, PW_STALL_FROZEN, 5000);
++        one_row = lit(0x101010u);
++        memset(image, 0, sizeof(image));
++        pw_stall_draw_texts(image, 960, 540, 960, &menu, PW_STALL_FROZEN, 5000);
++        two_rows = lit(0x101010u);
++        assert(two_rows > one_row);           /* a taller band: one more row */
++        for (uint32_t y = 0; y < 540; y++) assert(image[y * 960] != 0xb4b4b4u && image[y * 960 + 959] != 0xb4b4b4u);
++    }
+     /* text off the image is clipped */
+     pw_stall_text(image, 960, 540, 960, 950, 535, "WWW", 4, 0xffffffu);
+     pw_stall_text(image, 960, 540, 960, -50, -50, "WWW", 4, 0xffffffu);
+-- 
+2.55.0
+

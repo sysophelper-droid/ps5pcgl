@@ -1,0 +1,780 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 25 Oct 2026 00:17:04 +0200
+Subject: [PATCH 1/3] ps5steam: return to the calling title, exit to the home
+ screen, session id
+
+A title that starts a game with LaunchApp now gets control back when the
+game ends. New launch words, ignored when malformed:
+
+  return=<TITLE>  launch TITLE again when the game ends (wine-exit,
+                  close-timeout, start-failed) or when the profile is
+                  refused, with from=prospero-win, session=<uuid>,
+                  exit=unknown and reason=<reason>;
+  session=<uuid>  the caller's id for the run, logged as
+                  "PW_WINE64 caller ... session=<uuid>";
+  exit=1          close to the home screen when the game ends (a game
+                  started from a home screen tile).
+
+The launch goes through LncUtil resolved by name from SystemService
+(0x80000010), then sceSystemServiceLaunchApp with the launch check
+skipped (check_flag 1); both accept 0x80940010 (queued, caller closed
+first). After an accepted launch the title waits up to 5 s to be closed,
+then leaves with sceSystemServiceLoadExec("exit"). Without these words
+the title behaves exactly as before.
+
+Host tests: tests/test_pw_title_return.c, tests/test_pw_wine_launch.c.
+
+Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
+---
+ Makefile                     |   3 +-
+ PUBLICATION_ALLOWLIST.txt    |   3 +
+ native/pw_title_return.c     |  83 ++++++++++++++++++++
+ native/pw_title_return.h     |  76 ++++++++++++++++++
+ native/wine64_main.c         |  80 ++++++++++++++++++-
+ src/pw_wine_launch.c         |  60 ++++++++++++++
+ src/pw_wine_launch.h         |  32 +++++++-
+ tests/test_pw_title_return.c | 148 +++++++++++++++++++++++++++++++++++
+ tests/test_pw_wine_launch.c  |  65 ++++++++++++++-
+ tools/build_native.sh        |   2 +-
+ 10 files changed, 542 insertions(+), 10 deletions(-)
+ create mode 100644 native/pw_title_return.c
+ create mode 100644 native/pw_title_return.h
+ create mode 100644 tests/test_pw_title_return.c
+
+diff --git a/Makefile b/Makefile
+index 9dcc796..3c2fe28 100644
+--- a/Makefile
++++ b/Makefile
+@@ -52,6 +52,7 @@ $(eval $(call test_rule,test_pw_wine_threads,tests/test_pw_wine_threads.c wine/p
+ $(eval $(call test_rule,test_pw_wine_sink,tests/test_pw_wine_sink.c wine/ps5/pw_wine_sink.c,-pthread))
+ $(eval $(call test_rule,test_pw_wine_start,tests/test_pw_wine_start.c src/pw_wine_start.c wine/ps5/pw_wine_prx.c,-I.))
+ $(eval $(call test_rule,test_pw_wine_launch,tests/test_pw_wine_launch.c src/pw_wine_launch.c,))
++$(eval $(call test_rule,test_pw_title_return,tests/test_pw_title_return.c native/pw_title_return.c src/pw_wine_launch.c,))
+ $(eval $(call test_rule,test_pw_script_input,tests/test_pw_script_input.c src/pw_script_input.c,))
+ $(eval $(call test_rule,test_pw_game_profile,tests/test_pw_game_profile.c src/pw_game_profile.c src/pw_app_profile.c,))
+ $(eval $(call test_rule,test_pw_prefix_temp,tests/test_pw_prefix_temp.c src/pw_prefix_temp.c native/pw_wine_prefix.c,-D_DEFAULT_SOURCE))
+@@ -143,7 +144,7 @@ $(eval $(call test_rule,test_pw_qpc_clock,tests/test_pw_qpc_clock.c,))
+ $(eval $(call test_rule,test_pw_key_shared,tests/test_pw_key_shared.c,))
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+-	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_script_input test_pw_game_profile test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
++	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+ 	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_wine_dl test_pw_wine_sink \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+diff --git a/PUBLICATION_ALLOWLIST.txt b/PUBLICATION_ALLOWLIST.txt
+index ba650ad..d2ac011 100644
+--- a/PUBLICATION_ALLOWLIST.txt
++++ b/PUBLICATION_ALLOWLIST.txt
+@@ -31,6 +31,8 @@ native/pw_audio_ps5.h
+ native/lapy_elevation_protocol.h
+ native/pw_lapy_elevation.c
+ native/pw_lapy_elevation.h
++native/pw_title_return.c
++native/pw_title_return.h
+ native/pw_pad_ps5.c
+ native/pw_pad_ps5.h
+ native/pw_videoout_layout.h
+@@ -287,6 +289,7 @@ tests/test_pw_prefix_temp.c
+ tests/test_pw_wine_prefix_cpu.c
+ tests/test_pw_wine_start.c
+ tests/test_pw_wine_launch.c
++tests/test_pw_title_return.c
+ tests/test_pw_game_profile.c
+ tests/test_pw_gameplay_run.py
+ tests/test_pw_cache_stats.py
+diff --git a/native/pw_title_return.c b/native/pw_title_return.c
+new file mode 100644
+index 0000000..221b623
+--- /dev/null
++++ b/native/pw_title_return.c
+@@ -0,0 +1,83 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "pw_title_return.h"
++#include "../src/pw_wine_launch.h"
++#include <string.h>
++
++int pw_title_return_accepted(uint32_t code)
++{
++    return !(code & 0x80000000u) || code == PW_TITLE_RETURN_QUEUED;
++}
++
++static int valid_arguments(char *const argv[])
++{
++    size_t count = 0;
++
++    if (!argv) return 1;
++    for (; argv[count]; count++) {
++        if (count >= PW_TITLE_RETURN_MAX_ARGS) return 0;
++        size_t length = 0;
++        while (length < PW_TITLE_RETURN_MAX_ARG && argv[count][length]) length++;
++        if (length >= PW_TITLE_RETURN_MAX_ARG) return 0;
++    }
++    return 1;
++}
++
++int pw_title_return_launch(const PwTitleReturnOps *ops, const char *title, char *const argv[],
++                           PwTitleReturnResult *result)
++{
++    PwTitleReturnResult local;
++    PwTitleReturnResult *r = result ? result : &local;
++    PwTitleLaunchFn lncutil_launch = NULL;
++    int (*lncutil_initialize)(void) = NULL;
++    int32_t user = -1, handle = -1;
++
++    memset(r, 0, sizeof(*r));
++    if (!ops || !pw_wine_launch_title_valid(title) || !valid_arguments(argv)) {
++        r->stage = PW_TITLE_RETURN_ARGUMENTS;
++        return -1;
++    }
++    if (!ops->foreground_user || (r->user_code = (uint32_t)ops->foreground_user(&user)) != 0 || user < 0) {
++        r->stage = PW_TITLE_RETURN_USER;
++        return -1;
++    }
++    /* 1. LncUtil, resolved by name. */
++    if (ops->load_module && ops->module_handle && ops->resolve) {
++        void *initialize = NULL, *launch = NULL;
++        (void)ops->load_module(PW_TITLE_RETURN_MODULE);
++        if (ops->module_handle(PW_TITLE_RETURN_MODULE, &handle) == 0 && handle >= 0 &&
++            ops->resolve(handle, "sceLncUtilInitialize", &initialize) == 0 && initialize &&
++            ops->resolve(handle, "sceLncUtilLaunchApp", &launch) == 0 && launch) {
++            /* Object pointers from dlsym become function pointers through
++             * memcpy, which C allows where a cast is not portable. */
++            memcpy(&lncutil_initialize, &initialize, sizeof(initialize));
++            memcpy(&lncutil_launch, &launch, sizeof(launch));
++        }
++    }
++    if (lncutil_initialize && lncutil_launch) {
++        uint32_t code = (uint32_t)lncutil_initialize();
++        r->stage = PW_TITLE_RETURN_LNCUTIL;
++        if (code && code != PW_TITLE_RETURN_INITIALIZED) r->lncutil_code = code;
++        else {
++            PwTitleLaunchParams params = { sizeof(PwTitleLaunchParams), (uint32_t)user, 0, 0, 0, 0, 0 };
++            r->lncutil_code = (uint32_t)lncutil_launch(title, argv, &params);
++            if (pw_title_return_accepted(r->lncutil_code)) return 0;
++        }
++    }
++    /* 2. SystemService, skipping the launch check. */
++    if (ops->system_launch) {
++        PwTitleLaunchParams params = { sizeof(PwTitleLaunchParams), (uint32_t)user, 0, 0, 0, 1, 0 };
++        r->stage = PW_TITLE_RETURN_SYSTEM;
++        r->system_code = (uint32_t)ops->system_launch(title, argv, &params);
++        if (pw_title_return_accepted(r->system_code)) return 0;
++        return -1;
++    }
++    if (r->stage == PW_TITLE_RETURN_NONE) r->stage = PW_TITLE_RETURN_UNAVAILABLE;
++    return -1;
++}
++
++const char *pw_title_return_stage_name(PwTitleReturnStage stage)
++{
++    static const char *const names[] = { "none", "arguments", "user", "lncutil", "system", "unavailable" };
++
++    return (unsigned)stage < sizeof(names) / sizeof(names[0]) ? names[stage] : "?";
++}
+diff --git a/native/pw_title_return.h b/native/pw_title_return.h
+new file mode 100644
+index 0000000..d107472
+--- /dev/null
++++ b/native/pw_title_return.h
+@@ -0,0 +1,76 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_TITLE_RETURN_H
++#define PW_TITLE_RETURN_H
++/*
++ * Starting another title when a game ends: the title that started the game
++ * with return=<TITLE> (src/pw_wine_launch.h) gets control back with the
++ * result words, instead of this title's launcher.
++ *
++ * Two system paths, in order:
++ *   1. LncUtil (sceLncUtilInitialize, sceLncUtilLaunchApp), resolved by name
++ *      from the SystemService module 0x80000010: their static imports are not
++ *      usable from a title;
++ *   2. sceSystemServiceLaunchApp with the launch check skipped (check_flag 1),
++ *      which a title holding the /data grant needs.
++ * Both take the foreground user. A result with the top bit clear is
++ * accepted; 0x80940010 too: the system queued the launch and closes this
++ * title first. The caller then waits to be closed and, if it is not, leaves
++ * to the home screen with sceSystemServiceLoadExec("exit").
++ *
++ * The system calls are injected (PwTitleReturnOps) so the order, the
++ * parameter block and the result handling are tested on a PC.
++ */
++#include <stddef.h>
++#include <stdint.h>
++
++#define PW_TITLE_RETURN_MODULE 0x80000010u      /* SystemService, internal id */
++#define PW_TITLE_RETURN_QUEUED 0x80940010u      /* launch queued, caller closed first */
++#define PW_TITLE_RETURN_INITIALIZED 0x80940018u /* LncUtil already initialized */
++enum { PW_TITLE_RETURN_MAX_ARGS = 8, PW_TITLE_RETURN_MAX_ARG = 512 };
++
++/* The launch parameter block both calls take (32 bytes). */
++typedef struct PwTitleLaunchParams {
++    uint32_t size;          /* sizeof(PwTitleLaunchParams) */
++    uint32_t user_id;       /* foreground user */
++    uint32_t app_options;   /* 0 */
++    uint32_t reserved;
++    uint64_t crash_report;  /* 0 */
++    uint32_t check_flag;    /* 0 LncUtil; 1 SystemService (skip the launch check) */
++    uint32_t reserved2;
++} PwTitleLaunchParams;
++_Static_assert(sizeof(PwTitleLaunchParams) == 32, "launch parameters are 32 bytes");
++_Static_assert(offsetof(PwTitleLaunchParams, crash_report) == 16, "crash_report at 16");
++_Static_assert(offsetof(PwTitleLaunchParams, check_flag) == 24, "check_flag at 24");
++
++typedef int (*PwTitleLaunchFn)(const char *title, char *const argv[], const PwTitleLaunchParams *params);
++
++typedef struct PwTitleReturnOps {
++    int (*load_module)(uint32_t id);                         /* sceSysmoduleLoadModuleInternal */
++    int (*module_handle)(uint32_t id, int32_t *handle);      /* sceSysmoduleGetModuleHandleInternal */
++    int (*resolve)(int32_t handle, const char *symbol, void **address); /* sceKernelDlsym */
++    int (*foreground_user)(int32_t *user);                   /* sceUserServiceGetForegroundUser */
++    PwTitleLaunchFn system_launch;                           /* sceSystemServiceLaunchApp (static import) */
++} PwTitleReturnOps;
++
++typedef enum PwTitleReturnStage {
++    PW_TITLE_RETURN_NONE = 0, PW_TITLE_RETURN_ARGUMENTS, PW_TITLE_RETURN_USER, PW_TITLE_RETURN_LNCUTIL,
++    PW_TITLE_RETURN_SYSTEM, PW_TITLE_RETURN_UNAVAILABLE,
++} PwTitleReturnStage;
++
++typedef struct PwTitleReturnResult {
++    PwTitleReturnStage stage;   /* the path that accepted, or the last one tried */
++    uint32_t lncutil_code;      /* sceLncUtilLaunchApp (or Initialize) result, 0 when not called */
++    uint32_t system_code;       /* sceSystemServiceLaunchApp result, 0 when not called */
++    uint32_t user_code;         /* sceUserServiceGetForegroundUser result */
++} PwTitleReturnResult;
++
++/* 1 when the system accepted the launch (top bit clear, or queued). */
++int pw_title_return_accepted(uint32_t code);
++/* Launch title with argv (NULL-terminated, at most PW_TITLE_RETURN_MAX_ARGS
++ * words of fewer than PW_TITLE_RETURN_MAX_ARG bytes). 0 accepted, -1 not;
++ * result (optional) says which path and what each returned. */
++int pw_title_return_launch(const PwTitleReturnOps *ops, const char *title, char *const argv[],
++                           PwTitleReturnResult *result);
++/* Short name of a stage for the log. */
++const char *pw_title_return_stage_name(PwTitleReturnStage stage);
++#endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 65a2111..d154c41 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -31,6 +31,7 @@
+ #include "../src/pw_launcher_render.h"
+ #include "../src/pw_script_input.h"
+ #include "../src/pw_wine_launch.h"
++#include "pw_title_return.h"
+ #include "pw_data_mount.h"
+ #include "pw_audio_ps5.h"
+ #include "pw_pad_ps5.h"
+@@ -625,12 +626,77 @@ static void restart_title(const PwWineApp *app, uint32_t cycle, const char *reas
+     }
+ }
+ 
++/* ---- leaving a game -------------------------------------------------------- */
++
++int sceSystemServiceLaunchApp(const char *title, char *const argv[], const void *params);
++int sceSysmoduleLoadModuleInternal(unsigned int, ...);
++int sceSysmoduleGetModuleHandleInternal(uint32_t id, int32_t *handle);
++int sceKernelDlsym(int32_t handle, const char *symbol, void **address);
++int sceUserServiceGetForegroundUser(int32_t *user);
++
++/* How long a title whose return launch was accepted waits for the system to
++ * close it before it leaves to the home screen itself. */
++enum { PW_WINE64_RETURN_WAIT_MS = 5000, PW_WINE64_RETURN_POLL_MS = 100 };
++
++static int return_load_module(uint32_t id) { return sceSysmoduleLoadModuleInternal(id); }
++static int return_system_launch(const char *title, char *const argv[], const PwTitleLaunchParams *params)
++{
++    return sceSystemServiceLaunchApp(title, argv, params);
++}
++
++/* Close to the home screen. Ending the process instead is reported by the
++ * system as a crash. Returns only when the system refused. */
++static void exit_to_home(void)
++{
++    int rc = sceSystemServiceLoadExec("exit", NULL);
++    pw_diagnostics_resume();
++    PS5LOG_LOG("PW_WINE64 leave to=home failed rc=0x%08x", (unsigned)rc);
++}
++
++/* The game ended for reason: start the title that started it again
++ * (return=<TITLE>, with from=prospero-win, its session= and reason=), or
++ * close to the home screen (exit=1), or, as before, restart into this
++ * title's launcher. Returns only when none of these worked. */
++static void leave_game(const char *reason)
++{
++    if (launch.return_title[0]) {
++        static const PwTitleReturnOps ops = { return_load_module, sceSysmoduleGetModuleHandleInternal,
++                                              sceKernelDlsym, sceUserServiceGetForegroundUser,
++                                              return_system_launch };
++        static char storage[192];
++        char *words[PW_WINE_LAUNCH_RETURN_ARGS];
++        PwTitleReturnResult result = { PW_TITLE_RETURN_ARGUMENTS, 0, 0, 0 };
++        int rc = -1;
++
++        if (pw_wine_launch_return_argv(&launch, reason, storage, sizeof(storage), words,
++                                       PW_WINE_LAUNCH_RETURN_ARGS))
++            rc = pw_title_return_launch(&ops, launch.return_title, words, &result);
++        PS5LOG_LOG("PW_WINE64 return to=%s reason=%s accepted=%d path=%s lncutil=0x%08x system=0x%08x "
++                   "user=0x%08x", launch.return_title, reason, rc == 0,
++                   pw_title_return_stage_name(result.stage), (unsigned)result.lncutil_code,
++                   (unsigned)result.system_code, (unsigned)result.user_code);
++        pw_diagnostics_close(reason);
++        /* Accepted: the system closes this title, then starts the caller. */
++        for (unsigned waited = 0; rc == 0 && waited < PW_WINE64_RETURN_WAIT_MS; waited += PW_WINE64_RETURN_POLL_MS)
++            usleep(PW_WINE64_RETURN_POLL_MS * 1000u);
++        exit_to_home();
++        return;
++    }
++    if (launch.exit_after) {
++        PS5LOG_LOG("PW_WINE64 leave to=home reason=%s", reason);
++        pw_diagnostics_close(reason);
++        exit_to_home();
++        return;
++    }
++    restart_title(NULL, launch.cycle + 1u, reason);
++}
++
+ /* Wine ends the process with exit() when its last program ends: go back to
+- * the launcher. */
++ * the caller, the home screen or the launcher (leave_game). */
+ static void on_exit_report(void)
+ {
+     PS5LOG_LOG("PW_WINE64 exit sink_calls=%lu", sink_calls);
+-    restart_title(NULL, launch.cycle + 1u, "wine-exit");
++    leave_game("wine-exit");
+     pw_diagnostics_close("wine64-exit");
+ }
+ 
+@@ -971,6 +1037,12 @@ int main(int argc, char **argv)
+     PS5LOG_LOG("PW_WINE64 args argc=%d mode=%s profile=%s cycle=%u refused=%u", argc,
+                launch.mode == PW_WINE_LAUNCH_GAME ? "game" : "launcher",
+                launch.app ? launch.app->id : "-", (unsigned)launch.cycle, launch.refused);
++    PS5LOG_LOG("PW_WINE64 caller return=%s session=%s exit_after=%u",
++               launch.return_title[0] ? launch.return_title : "-", launch.session[0] ? launch.session : "-",
++               launch.exit_after);
++    /* A caller that named an unknown profile gets the refusal back at once
++     * rather than this title's launcher. */
++    if (launch.mode != PW_WINE_LAUNCH_GAME && launch.refused && launch.return_title[0]) leave_game("refused");
+     if (launch.mode != PW_WINE_LAUNCH_GAME) run_launcher();
+     wine_argv[1] = launch.executable;
+     /* The game's profile: its prefix, desktop, scaling and input. A bare
+@@ -1395,7 +1467,7 @@ int main(int argc, char **argv)
+         }
+         if (close_requested && now - close_requested >= (uint64_t)PW_WINE64_CLOSE_WAIT_S * 1000000000u) {
+             PS5LOG_LOG("PW_WINE64 close timeout: leaving the game");
+-            restart_title(NULL, launch.cycle + 1u, "close-timeout");
++            leave_game("close-timeout");
+             break;
+         }
+         if (tick % 60 == 0) {
+@@ -1465,7 +1537,7 @@ int main(int argc, char **argv)
+         }
+     }
+     PS5LOG_LOG("PW_WINE64 done status=%d stage=%d", status, start.stage);
+-    if (status != PW_OK) restart_title(NULL, launch.cycle + 1u, "start-failed");
++    if (status != PW_OK) leave_game("start-failed");
+     pw_diagnostics_close(status == PW_OK ? "wine64-restart-failed" : "wine64-start-failed");
+     _exit(1);
+ }
+diff --git a/src/pw_wine_launch.c b/src/pw_wine_launch.c
+index 58e7474..bb0aee2 100644
+--- a/src/pw_wine_launch.c
++++ b/src/pw_wine_launch.c
+@@ -32,6 +32,25 @@ static int parse_count(const char *text, uint32_t *out)
+     return 0;
+ }
+ 
++int pw_wine_launch_title_valid(const char *title)
++{
++    if (!title || strlen(title) != PW_WINE_LAUNCH_TITLE - 1) return 0;
++    for (int i = 0; i < PW_WINE_LAUNCH_TITLE - 1; i++)
++        if (i < 4 ? title[i] < 'A' || title[i] > 'Z' : title[i] < '0' || title[i] > '9') return 0;
++    return 1;
++}
++
++int pw_wine_launch_session_valid(const char *session)
++{
++    if (!session || strlen(session) != PW_WINE_LAUNCH_SESSION - 1) return 0;
++    for (int i = 0; i < PW_WINE_LAUNCH_SESSION - 1; i++) {
++        char c = session[i];
++        if (i == 8 || i == 13 || i == 18 || i == 23) { if (c != '-') return 0; }
++        else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return 0;
++    }
++    return 1;
++}
++
+ int pw_wine_launch_parse(int argc, char *const *argv, const PwWineApp *apps, size_t count,
+                          PwWineLaunch *out)
+ {
+@@ -46,6 +65,15 @@ int pw_wine_launch_parse(int argc, char *const *argv, const PwWineApp *apps, siz
+         if ((value = value_of(word, "profile"))) profile = value;
+         else if ((value = value_of(word, "path"))) path = value;
+         else if ((value = value_of(word, "cycle")) && parse_count(value, &out->cycle)) out->cycle = 0;
++        else if ((value = value_of(word, "return"))) {
++            /* the last word counts, as for the others; a malformed one clears */
++            if (pw_wine_launch_title_valid(value)) memcpy(out->return_title, value, PW_WINE_LAUNCH_TITLE);
++            else out->return_title[0] = 0;
++        } else if ((value = value_of(word, "session"))) {
++            if (pw_wine_launch_session_valid(value)) memcpy(out->session, value, PW_WINE_LAUNCH_SESSION);
++            else out->session[0] = 0;
++        }
++        else if ((value = value_of(word, "exit"))) out->exit_after = !strcmp(value, "1");
+     }
+     if (profile) {
+         for (size_t i = 0; i < count && !out->app; i++)
+@@ -99,6 +127,38 @@ size_t pw_wine_launch_argv(const PwWineApp *app, uint32_t cycle, char *storage,
+     return words;
+ }
+ 
++static int valid_reason(const char *reason)
++{
++    size_t length = reason ? strlen(reason) : 0;
++
++    if (!length || length >= PW_WINE_LAUNCH_REASON) return 0;
++    for (size_t i = 0; i < length; i++)
++        if (!((reason[i] >= 'a' && reason[i] <= 'z') || reason[i] == '-')) return 0;
++    return 1;
++}
++
++size_t pw_wine_launch_return_argv(const PwWineLaunch *launch, const char *reason, char *storage,
++                                  size_t size, char **argv, size_t max)
++{
++    size_t used = 0, words = 0;
++
++    if (!launch || !storage || !argv || max < PW_WINE_LAUNCH_RETURN_ARGS || !valid_reason(reason) ||
++        !pw_wine_launch_title_valid(launch->return_title))
++        return 0;
++    argv[words++] = storage + used;
++    if (add_word(storage, size, &used, "from", "prospero-win")) return 0;
++    if (pw_wine_launch_session_valid(launch->session)) {
++        argv[words++] = storage + used;
++        if (add_word(storage, size, &used, "session", launch->session)) return 0;
++    }
++    argv[words++] = storage + used;
++    if (add_word(storage, size, &used, "exit", "unknown")) return 0;
++    argv[words++] = storage + used;
++    if (add_word(storage, size, &used, "reason", reason)) return 0;
++    argv[words] = NULL;
++    return words;
++}
++
+ int pw_wine_launch_split(const char *text, char *storage, size_t size, const char **words,
+                          size_t max)
+ {
+diff --git a/src/pw_wine_launch.h b/src/pw_wine_launch.h
+index 62607b2..1c5042f 100644
+--- a/src/pw_wine_launch.h
++++ b/src/pw_wine_launch.h
+@@ -10,14 +10,24 @@
+  *   profile=<id>   a game from the title's catalog;
+  *   path=<exe>     an absolute Windows path, run directly (overrides the
+  *                  profile's executable);
+- *   cycle=<n>      open/close cycles completed, for unattended validation.
++ *   cycle=<n>      open/close cycles completed, for unattended validation;
++ *   return=<TITLE> the title that started the game (PPSA12345): when the game
++ *                  ends, that title is launched again instead of this
++ *                  title's launcher (native/pw_title_return.h);
++ *   session=<uuid> the caller's id for this run (lower-case UUID), handed
++ *                  back with return= and written to the session log;
++ *   exit=1         when the game ends the title closes to the home screen
++ *                  (a game started from a home screen tile).
+  * With neither profile nor path the title shows the launcher, as when the
+- * system starts it (argc 1, empty argv[0]).
++ * system starts it (argc 1, empty argv[0]). A malformed return=, session= or
++ * exit= is ignored, as is any unknown word.
+  */
+ #include <stddef.h>
+ #include <stdint.h>
+ 
+-enum { PW_WINE_LAUNCH_PATH_MAX = 260, PW_WINE_LAUNCH_ARGS = 4, PW_WINE_LAUNCH_WORDS = 32 };
++enum { PW_WINE_LAUNCH_PATH_MAX = 260, PW_WINE_LAUNCH_ARGS = 4, PW_WINE_LAUNCH_WORDS = 32,
++       PW_WINE_LAUNCH_TITLE = 10, PW_WINE_LAUNCH_SESSION = 37, PW_WINE_LAUNCH_REASON = 24,
++       PW_WINE_LAUNCH_RETURN_ARGS = 5 };
+ 
+ typedef struct PwWineApp {
+     const char *id;           /* profile=<id> */
+@@ -34,6 +44,9 @@ typedef struct PwWineLaunch {
+     char executable[PW_WINE_LAUNCH_PATH_MAX];     /* GAME: what Wine runs */
+     uint32_t cycle;
+     unsigned refused;   /* an unknown profile or an invalid path: shown in the launcher */
++    char return_title[PW_WINE_LAUNCH_TITLE];      /* return=, or "" */
++    char session[PW_WINE_LAUNCH_SESSION];         /* session=, or "" */
++    unsigned exit_after;                          /* exit=1 */
+ } PwWineLaunch;
+ 
+ /* Decide from argv. Always fills out; a refused game falls back to the
+@@ -47,6 +60,19 @@ int pw_wine_launch_parse(int argc, char *const *argv, const PwWineApp *apps, siz
+  * is too small. */
+ size_t pw_wine_launch_argv(const PwWineApp *app, uint32_t cycle, char *storage, size_t size,
+                            char **argv, size_t max);
++/* 1 for a PS5 title id: four capital letters and five digits. */
++int pw_wine_launch_title_valid(const char *title);
++/* 1 for a lower-case UUID: 8-4-4-4-12 hexadecimal digits. */
++int pw_wine_launch_session_valid(const char *session);
++/* The argv the title hands back to launch's return title when the game
++ * ends: "from=prospero-win", "session=<uuid>" when launch has one,
++ * "exit=unknown" (Wine does not report the game's exit code to the title)
++ * and "reason=<reason>" (wine-exit, close-timeout, start-failed, refused;
++ * [a-z-], shorter than PW_WINE_LAUNCH_REASON). Words are built in storage;
++ * argv is NULL-terminated. Returns the number of words, or 0 when launch has
++ * no return title, reason is invalid, or storage or argv is too small. */
++size_t pw_wine_launch_return_argv(const PwWineLaunch *launch, const char *reason, char *storage,
++                                  size_t size, char **argv, size_t max);
+ /* A profile's arguments line as words for Wine's argv, which Wine quotes
+  * back into the Windows command line: words split at spaces and tabs, and
+  * double quotes group a word ("a b" is one word; the quotes are dropped).
+diff --git a/tests/test_pw_title_return.c b/tests/test_pw_title_return.c
+new file mode 100644
+index 0000000..1f9b8e7
+--- /dev/null
++++ b/tests/test_pw_title_return.c
+@@ -0,0 +1,148 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "../native/pw_title_return.h"
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++
++/* A scripted system: which calls exist and what each returns. */
++static struct {
++    int has_module, has_initialize, has_lncutil, has_system;
++    int user_rc, user;
++    uint32_t initialize_rc, lncutil_rc, system_rc;
++    unsigned loads, initializes, lncutil_calls, system_calls;
++    PwTitleLaunchParams lncutil_params, system_params;
++    char title[16], argv0[64];
++    size_t argc;
++} fake;
++
++static int fake_initialize(void) { fake.initializes++; return (int)fake.initialize_rc; }
++static void record(const char *title, char *const argv[])
++{
++    snprintf(fake.title, sizeof(fake.title), "%s", title);
++    fake.argc = 0;
++    fake.argv0[0] = 0;
++    if (argv) { for (; argv[fake.argc]; fake.argc++) {} if (argv[0]) snprintf(fake.argv0, sizeof(fake.argv0), "%s", argv[0]); }
++}
++static int fake_lncutil(const char *title, char *const argv[], const PwTitleLaunchParams *params)
++{
++    fake.lncutil_calls++; fake.lncutil_params = *params; record(title, argv);
++    return (int)fake.lncutil_rc;
++}
++static int fake_system(const char *title, char *const argv[], const PwTitleLaunchParams *params)
++{
++    fake.system_calls++; fake.system_params = *params; record(title, argv);
++    return (int)fake.system_rc;
++}
++static int fake_load(uint32_t id) { assert(id == PW_TITLE_RETURN_MODULE); fake.loads++; return 0; }
++static int fake_handle(uint32_t id, int32_t *handle)
++{
++    assert(id == PW_TITLE_RETURN_MODULE);
++    *handle = fake.has_module ? 7 : -1;
++    return fake.has_module ? 0 : (int)0x80020002u;
++}
++static int fake_resolve(int32_t handle, const char *symbol, void **address)
++{
++    int (*initialize)(void) = fake_initialize;
++    int (*launch)(const char *, char *const[], const PwTitleLaunchParams *) = fake_lncutil;
++
++    assert(handle == 7);
++    *address = NULL;
++    if (!strcmp(symbol, "sceLncUtilInitialize") && fake.has_initialize) memcpy(address, &initialize, sizeof(*address));
++    else if (!strcmp(symbol, "sceLncUtilLaunchApp") && fake.has_lncutil) memcpy(address, &launch, sizeof(*address));
++    return *address ? 0 : -1;
++}
++static int fake_user(int32_t *user) { *user = fake.user; return fake.user_rc; }
++
++static PwTitleReturnOps ops(void)
++{
++    PwTitleReturnOps o = { fake_load, fake_handle, fake_resolve, fake_user, fake.has_system ? fake_system : NULL };
++    return o;
++}
++
++static void reset(void)
++{
++    memset(&fake, 0, sizeof(fake));
++    fake.has_module = fake.has_initialize = fake.has_lncutil = fake.has_system = 1;
++    fake.user = 0x10000001;
++}
++
++int main(void)
++{
++    char *words[] = { "from=prospero-win", "session=0f8fad5b-d9cb-469f-a165-70867728950e", "exit=unknown",
++                      "reason=wine-exit", NULL };
++    PwTitleReturnResult r;
++    PwTitleReturnOps o;
++
++    assert(pw_title_return_accepted(0) && pw_title_return_accepted(5) && pw_title_return_accepted(0x80940010u));
++    assert(!pw_title_return_accepted(0x80940018u) && !pw_title_return_accepted(0x80020002u));
++
++    /* LncUtil first, with the 32-byte block, check_flag 0. */
++    reset(); o = ops();
++    assert(pw_title_return_launch(&o, "PPSA99587", words, &r) == 0);
++    assert(r.stage == PW_TITLE_RETURN_LNCUTIL && fake.loads == 1 && fake.initializes == 1 && fake.lncutil_calls == 1);
++    assert(!fake.system_calls && !strcmp(fake.title, "PPSA99587") && fake.argc == 4 &&
++           !strcmp(fake.argv0, "from=prospero-win"));
++    assert(fake.lncutil_params.size == 32 && fake.lncutil_params.user_id == 0x10000001 &&
++           !fake.lncutil_params.app_options && !fake.lncutil_params.crash_report && !fake.lncutil_params.check_flag);
++
++    /* Already initialized counts as initialized; queued counts as accepted. */
++    reset(); fake.initialize_rc = PW_TITLE_RETURN_INITIALIZED; fake.lncutil_rc = PW_TITLE_RETURN_QUEUED; o = ops();
++    assert(pw_title_return_launch(&o, "PPSA99587", words, &r) == 0 && r.lncutil_code == PW_TITLE_RETURN_QUEUED);
++
++    /* LncUtil refuses: SystemService with check_flag 1. */
++    reset(); fake.lncutil_rc = 0x80940005u; o = ops();
++    assert(pw_title_return_launch(&o, "PPSA99587", words, &r) == 0);
++    assert(r.stage == PW_TITLE_RETURN_SYSTEM && r.lncutil_code == 0x80940005u && !r.system_code);
++    assert(fake.system_calls == 1 && fake.system_params.size == 32 && fake.system_params.check_flag == 1 &&
++           fake.system_params.user_id == 0x10000001);
++    /* LncUtil fails to initialize: never launched through it. */
++    reset(); fake.initialize_rc = 0x80020001u; o = ops();
++    assert(pw_title_return_launch(&o, "PPSA99587", words, &r) == 0 && !fake.lncutil_calls && fake.system_calls == 1);
++    assert(r.lncutil_code == 0x80020001u);
++    /* No LncUtil symbols or no module: straight to SystemService. */
++    reset(); fake.has_lncutil = 0; o = ops();
++    assert(pw_title_return_launch(&o, "PPSA99587", words, &r) == 0 && !fake.initializes && fake.system_calls == 1);
++    reset(); fake.has_module = 0; o = ops();
++    assert(pw_title_return_launch(&o, "PPSA99587", NULL, &r) == 0 && fake.system_calls == 1 && !fake.argc);
++    /* Both refuse. */
++    reset(); fake.lncutil_rc = 0x80940005u; fake.system_rc = 0x80940006u; o = ops();
++    assert(pw_title_return_launch(&o, "PPSA99587", words, &r) == -1 && r.stage == PW_TITLE_RETURN_SYSTEM &&
++           r.system_code == 0x80940006u);
++    /* Nothing to call. */
++    reset(); fake.has_module = 0; fake.has_system = 0; o = ops();
++    assert(pw_title_return_launch(&o, "PPSA99587", words, &r) == -1 && r.stage == PW_TITLE_RETURN_UNAVAILABLE);
++    reset(); fake.lncutil_rc = 0x80940005u; fake.has_system = 0; o = ops();
++    assert(pw_title_return_launch(&o, "PPSA99587", words, &r) == -1 && r.stage == PW_TITLE_RETURN_LNCUTIL);
++
++    /* No signed-in user: nothing is launched. */
++    reset(); fake.user_rc = (int)0x80960009u; o = ops();
++    assert(pw_title_return_launch(&o, "PPSA99587", words, &r) == -1 && r.stage == PW_TITLE_RETURN_USER &&
++           r.user_code == 0x80960009u && !fake.lncutil_calls && !fake.system_calls);
++    reset(); fake.user = -1; o = ops();
++    assert(pw_title_return_launch(&o, "PPSA99587", words, &r) == -1 && r.stage == PW_TITLE_RETURN_USER);
++
++    /* Bad requests never reach the system. */
++    {
++        char long_word[PW_TITLE_RETURN_MAX_ARG + 1];
++        char *too_long[] = { long_word, NULL };
++        char *too_many[] = { "a", "b", "c", "d", "e", "f", "g", "h", "i", NULL };
++        memset(long_word, 'x', sizeof(long_word) - 1);
++        long_word[sizeof(long_word) - 1] = 0;
++        reset(); o = ops();
++        assert(pw_title_return_launch(&o, "PPSA9958", words, &r) == -1 && r.stage == PW_TITLE_RETURN_ARGUMENTS);
++        assert(pw_title_return_launch(&o, NULL, words, &r) == -1);
++        assert(pw_title_return_launch(&o, "PPSA99587", too_long, &r) == -1);
++        assert(pw_title_return_launch(&o, "PPSA99587", too_many, &r) == -1);
++        assert(pw_title_return_launch(NULL, "PPSA99587", words, &r) == -1);
++        assert(!fake.lncutil_calls && !fake.system_calls && !fake.loads);
++        long_word[PW_TITLE_RETURN_MAX_ARG - 1] = 0;
++        too_many[8] = NULL;
++        assert(pw_title_return_launch(&o, "PPSA99587", too_long, NULL) == 0);
++        assert(pw_title_return_launch(&o, "PPSA99587", too_many, NULL) == 0);
++    }
++    assert(!strcmp(pw_title_return_stage_name(PW_TITLE_RETURN_SYSTEM), "system") &&
++           !strcmp(pw_title_return_stage_name((PwTitleReturnStage)99), "?"));
++    printf("title return passed: LncUtil first, SystemService with the launch check skipped, queued launches, "
++           "the 32-byte parameters, refusals, bounded arguments\n");
++    return 0;
++}
+diff --git a/tests/test_pw_wine_launch.c b/tests/test_pw_wine_launch.c
+index 884b816..1fda787 100644
+--- a/tests/test_pw_wine_launch.c
++++ b/tests/test_pw_wine_launch.c
+@@ -131,6 +131,68 @@ static void test_split(void)
+     assert(pw_wine_launch_split("a", storage, sizeof(storage), NULL, 8) == -1);
+ }
+ 
++/* A caller's return title, session and exit=1 (PS5Steam's fork patch). */
++static void test_return(void)
++{
++    char *library[] = { "profile=pinball", "session=0f8fad5b-d9cb-469f-a165-70867728950e", "return=PPSA99587" };
++    char *tile[] = { "profile=notepad", "exit=1" };
++    char *bad[] = { "profile=pinball", "return=ppsa99587", "session=0F8FAD5B-D9CB-469F-A165-70867728950E",
++                    "exit=yes" };
++    char *cleared[] = { "return=PPSA99587", "return=PPSA9958", "session=0f8fad5b-d9cb-469f-a165-70867728950e",
++                        "session=0f8fad5b-d9cb-469f-a165-70867728950", "exit=1", "exit=0" };
++    char *refused[] = { "profile=missing", "return=PPSA99587" };
++    char storage[192], small[40], *argv[PW_WINE_LAUNCH_RETURN_ARGS];
++    PwWineLaunch l;
++
++    l = parse(3, library);
++    assert(l.mode == PW_WINE_LAUNCH_GAME && l.app == &apps[0] && !strcmp(l.return_title, "PPSA99587"));
++    assert(!strcmp(l.session, "0f8fad5b-d9cb-469f-a165-70867728950e") && !l.exit_after);
++    l = parse(2, tile);
++    assert(l.mode == PW_WINE_LAUNCH_GAME && l.exit_after && !l.return_title[0] && !l.session[0]);
++    /* Malformed words are ignored; the game itself still starts. */
++    l = parse(4, bad);
++    assert(l.mode == PW_WINE_LAUNCH_GAME && !l.return_title[0] && !l.session[0] && !l.exit_after && !l.refused);
++    /* The last word counts, and a malformed last word clears. */
++    l = parse(6, cleared);
++    assert(!l.return_title[0] && !l.session[0] && !l.exit_after);
++    l = parse(2, refused);
++    assert(l.mode == PW_WINE_LAUNCH_LAUNCHER && l.refused && !strcmp(l.return_title, "PPSA99587"));
++
++    assert(pw_wine_launch_title_valid("PPSA99587") && pw_wine_launch_title_valid("CUSA00001"));
++    assert(!pw_wine_launch_title_valid("PPSA9958") && !pw_wine_launch_title_valid("PPSA995870") &&
++           !pw_wine_launch_title_valid("PPsA99587") && !pw_wine_launch_title_valid("PPSA9958x") &&
++           !pw_wine_launch_title_valid(NULL) && !pw_wine_launch_title_valid(""));
++    assert(pw_wine_launch_session_valid("00000000-0000-0000-0000-000000000000"));
++    assert(!pw_wine_launch_session_valid("000000000-000-0000-0000-000000000000") &&
++           !pw_wine_launch_session_valid("0000000g-0000-0000-0000-000000000000") &&
++           !pw_wine_launch_session_valid("00000000-0000-0000-0000-0000000000000") && !pw_wine_launch_session_valid(NULL));
++
++    /* What goes back to the caller. */
++    l = parse(3, library);
++    assert(pw_wine_launch_return_argv(&l, "wine-exit", storage, sizeof(storage), argv, PW_WINE_LAUNCH_RETURN_ARGS) == 4);
++    assert(!strcmp(argv[0], "from=prospero-win") && !strcmp(argv[1], "session=0f8fad5b-d9cb-469f-a165-70867728950e"));
++    assert(!strcmp(argv[2], "exit=unknown") && !strcmp(argv[3], "reason=wine-exit") && !argv[4]);
++    /* The words a caller gets are ignored by this parser: no loop. */
++    assert(!pw_wine_launch_parse(4, argv, apps, COUNT, &l) && l.mode == PW_WINE_LAUNCH_LAUNCHER && !l.refused);
++    l = parse(2, refused);
++    assert(pw_wine_launch_return_argv(&l, "refused", storage, sizeof(storage), argv, PW_WINE_LAUNCH_RETURN_ARGS) == 3);
++    assert(!strcmp(argv[1], "exit=unknown") && !strcmp(argv[2], "reason=refused") && !argv[3]);
++    l = parse(3, library);
++    assert(!pw_wine_launch_return_argv(&l, "Wine", storage, sizeof(storage), argv, PW_WINE_LAUNCH_RETURN_ARGS));
++    assert(!pw_wine_launch_return_argv(&l, "", storage, sizeof(storage), argv, PW_WINE_LAUNCH_RETURN_ARGS));
++    assert(pw_wine_launch_return_argv(&l, "abcdefghijklmnopqrstuvw", storage, sizeof(storage), argv,
++                                      PW_WINE_LAUNCH_RETURN_ARGS) == 4);        /* 23 letters */
++    assert(!pw_wine_launch_return_argv(&l, "abcdefghijklmnopqrstuvwx", storage, sizeof(storage), argv,
++                                       PW_WINE_LAUNCH_RETURN_ARGS));            /* 24 */
++    assert(!pw_wine_launch_return_argv(&l, NULL, storage, sizeof(storage), argv, PW_WINE_LAUNCH_RETURN_ARGS));
++    assert(!pw_wine_launch_return_argv(&l, "wine-exit", small, sizeof(small), argv, PW_WINE_LAUNCH_RETURN_ARGS));
++    assert(!pw_wine_launch_return_argv(&l, "wine-exit", storage, sizeof(storage), argv, 4));
++    assert(!pw_wine_launch_return_argv(&l, "wine-exit", NULL, sizeof(storage), argv, PW_WINE_LAUNCH_RETURN_ARGS));
++    assert(!pw_wine_launch_return_argv(NULL, "wine-exit", storage, sizeof(storage), argv, PW_WINE_LAUNCH_RETURN_ARGS));
++    l = parse(2, tile);
++    assert(!pw_wine_launch_return_argv(&l, "wine-exit", storage, sizeof(storage), argv, PW_WINE_LAUNCH_RETURN_ARGS));
++}
++
+ /* A profile's working directory, mapped into its prefix. */
+ static void test_host_dir(void)
+ {
+@@ -156,10 +218,11 @@ int main(void)
+ {
+     test_parse();
+     test_argv();
++    test_return();
+     test_split();
+     test_host_dir();
+     printf("wine launch passed: launcher on no game, profile and path, overrides, refusals, "
+-           "cycle counts, LoadExec argv round trip, bounded storage, "
++           "cycle counts, LoadExec argv round trip, bounded storage, return title and session, "
+            "argument words, working directory in the prefix\n");
+     return 0;
+ }
+diff --git a/tools/build_native.sh b/tools/build_native.sh
+index fc4edc8..5b6946b 100755
+--- a/tools/build_native.sh
++++ b/tools/build_native.sh
+@@ -155,7 +155,7 @@ common=(-DPW_BUILD_ID=\""$build_id"\" -O2 -Wall -Wextra -Werror -ffunction-secti
+ sources=(
+     native/wine64_main.c native/pw_diagnostics.c native/pw_audio_ps5.c native/pw_pad_ps5.c native/pw_agc_ps5.c
+     native/pw_agc_submit_lifecycle.c native/pw_videoout_ps5.c native/pw_data_mount.c
+-    native/pw_lapy_elevation.c
++    native/pw_lapy_elevation.c native/pw_title_return.c
+     native/pw_wine_display.c native/pw_wine_library.c native/pw_hid_ps5.c native/pw_wine_prefix.c
+     src/pw_result.c src/pw_wine_start.c src/pw_wine_launch.c src/pw_game_profile.c src/pw_prefix_temp.c
+     src/pw_app_profile.c src/pw_profile_catalog.c src/pw_launcher_render.c src/pw_present.c

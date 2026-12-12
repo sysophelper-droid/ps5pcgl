@@ -1,0 +1,638 @@
+# Profile gier i analiza PE (zadania 51 i 55 — część danych)
+
+[English version](en/GAME_PROFILES.md)
+
+Moduły: `src/pe_image.{h,c}` (analiza pliku wykonywalnego i wybór exe), `src/game_profile.{h,c}`
+(trwały profil gry). SteamStub: [STEAMSTUB.md](STEAMSTUB.md). Testy: `tests/test_pe_image.py`,
+`tests/test_game_profile.py`. Dowody: GAME_PROFILES_VERIFICATION.md.
+
+## 1. Analiza PE (`pe_image`)
+
+- Źródło bajtów: plik (`pe_reader_file`: tylko odczyt, `O_NOFOLLOW`, wyłącznie zwykły plik, `pread`)
+  albo bufor (`pe_reader_memory`). Bez sterty; `PeImage` ma stały rozmiar (~3,5 KiB).
+- `pe_parse`: DOS `MZ`, `e_lfanew` w zakresie 64 B…1 MiB, `PE\0\0`, nagłówek COFF, nagłówek
+  opcjonalny PE32 (`0x10B`) lub PE32+ (`0x20B`), do 16 katalogów danych, 1–96 sekcji. Odrzuca
+  (`EINVAL`): niezgodność maszyny i formatu (i386 ↔ PE32, AMD64 ↔ PE32+), dane sekcji poza plikiem,
+  przepełnienie adresów, nierosnące VA sekcji, `SizeOfImage = 0`. Inne maszyny (np. ARM64) są
+  parsowane z `arch = 0` — profil oznacza je jako niewspierane.
+- Importy zwykłe i opóźnione (do 512 bibliotek na katalog, nazwy ≤ 255 B w obrębie danych sekcji).
+  Błędny katalog importów nie przerywa analizy: `imports_valid = 0`.
+- TLS: pierwsze wywołanie zwrotne (RVA) — potrzebne do SteamStub. CLR (katalog 14) → `.NET`.
+- Suma kontrolna PE (`pe_compute_checksum`) — strumieniowo, blok 16 KiB na stosie.
+
+### Flagi importów i API graficzne
+
+| Biblioteki (bez wielkości liter) | Flaga |
+| --- | --- |
+| `d3d8.dll` | D3D8 |
+| `d3d9.dll`, `d3dx9_*` | D3D9 |
+| `d3d10.dll`, `d3d10_1.dll`, `d3d10core.dll`, `d3dx10*` | D3D10 |
+| `d3d11.dll`, `d3dx11*` | D3D11 |
+| `d3d12.dll` | D3D12 |
+| `dxgi.dll` | DXGI |
+| `opengl32.dll`, `glu32.dll` | OPENGL |
+| `vulkan-1.dll` | VULKAN |
+| `ddraw.dll` | DDRAW |
+| `steam_api.dll` / `steam_api64.dll` | STEAM_API / STEAM_API64 |
+| `mscoree.dll` | MSCOREE |
+| `xinput*` / `dinput.dll`, `dinput8.dll` | XINPUT / DINPUT |
+| `uplay_r1*`, `uplay_r2*`, `upc_r1_loader*`, `upc_r2_loader*` | UBISOFT (zewnętrzny launcher) |
+| `eossdk-*` | EOS (informacyjnie) |
+| `galaxy.dll`, `galaxy64.dll` | GOG_GALAXY (informacyjnie) |
+| `easyanticheat*`, `beclient*` | ANTICHEAT |
+
+Znaczniki treści (`pe_scan_markers`, ASCII bez wielkości liter albo UTF-16LE, ≤ 64 MiB biblioteki i ≤ 32 MiB exe, przy
+każdym przygotowaniu startu; exe tylko, gdy importy nie dały już obu sygnałów): `PE_HINT_SDL_PS5` (`SDL_JOYSTICK_HIDAPI_PS5` w dostarczonym `SDL2.dll`/`SDL3.dll` albo w exe),
+`PE_HINT_UNITY_DUALSENSE` (`DualSenseGamepadHID` w `Unity.InputSystem.dll`), `PE_HINT_REWIRED_DUALSENSE` (`DualSense`
+w `Rewired_Core.dll`), `PE_HINT_D3D12` (dostarczony `D3D12Core.dll` — Agility SDK — albo `d3d12.dll` w exe, czyli
+`LoadLibrary`). Bity 23–26 `import_flags`.
+
+`pe_recommend_graphics`: D3D12 (import albo `PE_HINT_D3D12`) → `d3d12`; D3D8/9/10/11/DXGI → `dxvk`; OpenGL → `opengl`; reszta
+(Vulkan, DirectDraw, brak importów — np. API ładowane dynamicznie) → `auto`. `gdi` wybiera tylko użytkownik.
+
+### Rola pliku (`pe_classify_path`)
+
+Na podstawie nazwy i katalogów (bez wielkości liter):
+
+| Rola | Przykłady |
+| --- | --- |
+| `ANTICHEAT` | `EasyAntiCheat*`, `start_protected_game.exe`, `BEService*`, `BattlEye`, `EAAntiCheat`, `vgc.exe`, katalogi `EasyAntiCheat/`, `BattlEye/` |
+| `THIRD_PARTY` | `EADesktop`, `Origin.exe`, `Link2EA`, `uplay*`, `upc.exe`, `UbisoftConnect`, `RockstarLauncher`, `PlayGTAV.exe`, `SocialClub*`, `EpicGamesLauncher`, `Battle.net` |
+| `TOOL` | `unins*`, `vc_redist`, `DXSETUP`, `CrashReportClient`, `UnityCrashHandler*`, `*installer*`, `setup.exe`, katalogi `_CommonRedist/`, `Redist/`, `DirectX/`, `Support/`, `__Installer/` … |
+| `LAUNCHER` | `*launcher*`, `*config*` (też configurator), `*settings*`, `*editor*`, `*setup*`, `*crash*`, `*report*` (konfigurator, edytor itp. gry — działa, ale gorszy wybór) |
+| `GAME` | pozostałe |
+
+### Wybór pliku wykonywalnego (`pe_select_launch`)
+
+Wejście: `SteamAppInstallInfo.launch[]` (WP-B) i lista plików instalacji (`PeInstallFile{path,size}`,
+ścieżki z manifestu, separator `/`). Reguły:
+
+1. Kandydaci: opcje bez `betakey` (gałąź publiczna), dla Windows lub bez listy systemów, plik `.exe`,
+   ścieżka znormalizowana (`\`→`/`, bez `..`, bez ścieżek absolutnych i liter dysków, bez znaków
+   sterujących i `:`) i **istniejąca** w instalacji (porównanie bez wielkości liter ASCII; wynik ma
+   dokładną pisownię z manifestu).
+2. Ranking: rola niezablokowana (nie anti-cheat/zewnętrzny launcher/narzędzie) → rola gra przed
+   launcherem → typ domyślny → architektura (`prefer_arch` 64: najpierw `osarch 64`, potem bez
+   `osarch`, na końcu 32) → kolejność w PICS.
+2a. Wybrana opcja to launcher/konfigurator (rola `LAUNCHER`), a w instalacji jest `.exe` roli gra:
+   prospero-win uruchamia jeden proces (bez `CreateProcess`), więc „Start” launchera tylko by się
+   zakończył. Wybierana jest gra: najpierw pliki o tym samym rdzeniu nazwy (`trine1` z
+   `trine1_launcher.exe` → `trine1_game.exe`), potem największy, potem w folderze launchera;
+   `confidence = 1`, `launch_index = -1`, bez argumentów launchera, katalog roboczy = folder gry.
+   Nadpisanie pliku przez gracza ma pierwszeństwo (`GAME_OVERRIDE_EXECUTABLE`).
+2a′. Plik obok wybranego `<rdzeń>.exe` w tym samym folderze: `<rdzeń>_game.exe` (bootstrapper EOS, Trine 4) albo — od 1.0.8 —
+   `<rdzeń>Sub.exe` (launcher Qt Fahrenheit: Indigo Prophecy, 312840, którego biblioteki leżą w `Fahrenheit.exe.local/`,
+   a tego katalogu Wine nie przeszukuje) — wybierany jest ten plik, jak w 2a.
+2b. Bootstrap Unreal Engine (od 1.0.6): wybrany `.exe` leży w katalogu głównym instalacji, a obok jest
+   `<Projekt>/Binaries/<Platforma>/<Projekt>-<Platforma>-Shipping.exe` — wybierany jest ten plik (najpierw `Win64`,
+   potem największy), jak w 2a: `confidence = 1`, `launch_index = -1`, bez argumentów, katalog roboczy = folder pliku.
+   Tak samo w heurystyce (3). Sam bootstrap uruchamia grę przez `CreateProcess`, więc w prospero-win pokazuje tylko
+   małe okno błędu (Demon Of The Dark, 2582100).
+2c. Silnik gry z plików obok pliku startowego (od 1.0.13; reguły `game_probe.cpp` Playdena): silniki, które ładują bibliotekę
+   grafiki w trakcie działania, dostają podpowiedź importu, gdy program sam żadnej nie importuje — LÖVE (`love.dll`), Java
+   (folder `jre` bez importów Direct3D albo `java.exe`/`javaw.exe`), XNA na FNA z Wine Mono (zestaw .NET z nazwą
+   `Microsoft.Xna.Framework.Game`, `Microsoft.Xna.Framework.Graphics` albo `GraphicsDeviceManager` — od 1.1.8; sama nazwa
+   `Microsoft.Xna.Framework` to jeszcze nie gra: launcher Borderlands 2 czyta przez `Microsoft.Xna.Framework.Input` tylko pad)
+   i HashLink z `sdl.hdll` → OpenGL; HashLink z `directx.hdll` i GameMaker (`data.win`) → DXVK.
+   Unity, którego `UnityPlayer.dll` importuje tylko OpenGL (Unity 2021+ ładuje Direct3D 11 w trakcie działania), liczy się
+   jako Direct3D 11 → DXVK (od 1.1.7; 112 Operator: na OpenGL wined3d bez `GetSharedHandle` blokował odtwarzacz filmów).
+   Unity z `UnityPlayer.dll` na DXVK dostaje argument `-force-d3d11` (ustawienia gracza Unity mogą wybrać Direct3D 12), a Godot
+   (`<rdzeń>.pck`) `--rendering-driver vulkan` (Godot 4 nie otwiera okna OpenGL pod Zinkiem); słowo urządzenia w argumentach
+   gracza (`-force-…`, `--rendering-driver`) zostaje bez zmian.
+   Unreal Engine z AccelByte BlackBox SDK (po 1.1.4): plik startowy `[<Projekt>/]Binaries/<Platforma>/<plik>.exe`, a obok
+   programu `blackbox-core.dll` albo folder `<Projekt>/Plugins/BlackBoxSDK/` (dowolna wielkość liter) → grafika DXVK i argument
+   `-dx11` (gra Epic na UE 4.27 padała na wątku renderowania w haku Direct3D 12 biblioteki `blackbox-core.dll`
+   — `update_backbuffer_texture<ID3D12Resource>`, wywołanie adresu 0 ok. 25 s po starcie; z `-dx11` ten błąd znika). Pliki
+   sprawdzane przy każdym starcie (nie z zapamiętanego skanu instalacji). Reguła nie działa, gdy gracz wybrał grafikę
+   (`GAME_OVERRIDE_GRAPHICS`) albo argumenty zawierają słowo API (`-dx11`, `-d3d11`, `-dx12`, `-d3d12`, `-vulkan`, `-opengl`,
+   dowolna wielkość liter) — wtedy zostaje wykryta ścieżka. Wersja silnika (UE4/UE5) nie jest rozróżniana: o regule decyduje
+   BlackBox i układ folderów Unreal.
+2d. Spakowany plik startowy (od 1.1.6; Shadowgrounds, Steam 2500): program bez importu grafiki, z co najwyżej 4 importowanymi
+   DLL i nie .NET (zaszyfrowany `Shadowgrounds.exe` ma tylko sekcje `.text`/`.rsrc` i import `kernel32.dll`) dostaje grafikę
+   z tabel importów plików `.dll` w **tym samym** folderze (`storm3dv2.dll` → `d3d9.dll`): Direct3D 8–11/DXGI → DXVK, OpenGL →
+   OpenGL, DirectDraw → jak dla importu programu (`pe_recommend_graphics`); Direct3D 12 i Vulkan biblioteki pobocznej nie są
+   brane pod uwagę. Limity: najwyżej 64 pliki `.dll`, każdy zwykły plik (bez dowiązań) do 256 MiB, bez podfolderów. Działa tylko,
+   gdy reguły 2c nie rozpoznały silnika (np. Java ze swoimi bibliotekami w `jre/bin` zostaje przy OpenGL). Pliki czytane przy
+   każdym starcie (nie z zapamiętanego skanu); wybór grafiki gracza wygrywa jak zawsze. Diagnostyka `runtime.stage 889` = bity
+   `PE_IMPORT_*` grafiki znalezione obok (0 brak), +1000 po osiągnięciu limitu plików. Wcześniej „Automatycznie” dawało tej grze
+   wined3d („no DirectX”); DXVK działa.
+2e. Reguły silników nocy 2026-11-16 (od 1.1.8; poz. 20 i 22 z research/PEERS_2026-11-16.md — pomysły
+   PC5 `pc5_library.c`/`pc5_source.c` i `game_probe.cpp`/`game_settings.cpp` Playdena, kod napisany od nowa; `runtime.stage 890`):
+   - **NW.js / RPG Maker MV i MZ** (`nw.dll`, `nw_elf.dll`, `nw.pak` albo `package.nw` — plik lub folder — obok programu): WebGL przez
+     Direct3D 11 ANGLE → DXVK, a argumenty dostają `--single-process --in-process-gpu --no-sandbox --disable-gpu-sandbox
+     --js-flags=--max-old-space-size=1024` (Chromium uruchamia procesy pomocnicze, których tytuł PS5 nie uruchomi — gra czekała na
+     ekranie startowym: Fear & Hunger, Summer Memories; 32-bitowy V8 bez większego limitu kończy się na ~124 MiB sterty). Słowo,
+     które gracz już ma (`--js-flags=…` po nazwie), nie jest powtarzane; własne `--single-process` gracza = nic nie jest dodawane.
+     Przy runtime z możliwością `chromium_memory` (`.21`) także `[debug] env PW_CHROMIUM_MEMORY=1` (poz. 7: czyszczenie zwolnionych
+     stron obok chronionych i `STATUS_COMMITMENT_LIMIT` — tylko dla tych gier), chyba że profil ma tę zmienną.
+   - **CEF** (`libcef.dll` obok programu, nie NW.js; aplikacja 1.1.14): wbudowany Chromium aplikacji też uruchamia procesy pomocnicze
+     (`--type=utility`, `--type=renderer`) — argumenty dostają `--single-process --in-process-gpu --no-sandbox --disable-gpu-sandbox`
+     (bez limitu V8 z NW.js, grafika bez zmian), `PW_CHROMIUM_MEMORY=1` jak wyżej; własne `--single-process` gracza = nic.
+     `runtime.stage 890` = 6. Antstream Arcade: bez tego CEF padał na blokadzie SRW pod `0xC`.
+     Od 1.2.0 (C39 P0) gra CEF dostaje też **pośrednika `libcef.dll`** (prawdziwa biblioteka jako `libcef_pcgl_real.dll`,
+     `src/cef_proxy.c` + `pe_helpers/cef/`): dokłada przełączniki jednego procesu w `cef_initialize`/`cef_execute_process`, także gdy
+     aplikacja CEF nie czyta wiersza poleceń; od Chromium 138 bez `--single-process` (jeden renderer: `--renderer-process-limit=1`,
+     te same słowa w argumentach). Przed weryfikacją, aktualizacją, przeniesieniem i odinstalowaniem prawdziwa biblioteka wraca na
+     miejsce. Wyłączenie: `[debug] env PW_CEF_PROXY=0`. Od 1.2.4 przy „Procesy pomocnicze” pośrednik zostaje, ale bez trybu jednego
+     procesu: Chromium zachowuje swoje procesy, a GPU zostaje w procesie gry i wyłączone (`--in-process-gpu`, `--disable-gpu`,
+     `--disable-gpu-compositing`; log `ps5pcgl-cef: 10`) — proces pomocniczy nie ma wyświetlacza ani Vulkana (runtime `.30`). Od 1.2.5
+     w tym trybie także log Chromium (`--enable-logging`, `--log-severity=info`); od 1.2.7 tylko do debugera (`--log-file=NUL`):
+     linie trafiają do logu runtime przez `OutputDebugString`, tam maskowane. Plik `ps5pcgl-chromium.log` z 1.2.5/1.2.6 zawierał
+     z konsoli strony kod wymiany i nazwę użytkownika Epic — usunięty. `runtime.stage 898` = kod `CEF_PROXY_*`
+     (0 bez zmian, 1 zainstalowany, 2 odświeżony, 3 przywrócony, 4 usunięta stara kopia, 5 brak biblioteki, 6 obcy plik) + 10
+     wyłączony + 100 Chromium 138+; `runtime.failed 898` = errno.
+   - **FNA bez FNA3D** (`FNA.dll` obok, brak `FNA3D.dll`: FNA sprzed 2020 rysuje tylko OpenGL) i **MonoGame DesktopGL**
+     (`MonoGame.Framework.dll` i `SDL2.dll`, bez biblioteki `SharpDX*` — wersja DirectX ją ma) → OpenGL.
+   - **SIL** (FTL: w programie nazwy ustawień `SIL_WINDOWS_USE_`) → OpenGL także wtedy, gdy program importuje Direct3D (pod DXVK
+     kończył się zaraz po ustawieniu obrazu); program czytany tylko, gdy importy zostawiają API otwarte (brak importu grafiki albo
+     OpenGL obok Direct3D), do 16 MiB.
+   - **Watcom** (32-bitowy program z sekcją `BEGTEXT` albo `DGROUP`: Fallout 1/2) → `[runtime] cpu = translator`, chyba że gracz
+     wybrał procesor: środowisko Watcom przeładowuje FS, a na natywnym CPU WoW64 baza przeładowanego selektora nie jest TEB wątku.
+   - **Tylko OpenGL** (od 1.2.0; próba na konsoli 2026-11-16: ARMA: Cold War Assault Remastered, GOG, `Remastered\PoseidonGame.exe`,
+     SDL + OpenGL 3.3): program 32- albo 64-bitowy, którego importy nazywają `OPENGL32`, a żadnej z `d3d8`, `d3d9`, `d3d10*`, `d3d11`,
+     `d3d12`, `dxgi`, `ddraw` → OpenGL, bez wskazówki Direct3D 12 z nazwy `d3d12.dll` w pliku (statycznie dołączony SDL wymienia swoje
+     renderery) ani z Agility SDK obok. Wcześniej „Automatycznie” wybierało ścieżkę Direct3D 12 (DXVK + VKD3D) i pusty `opengl32`
+     (`No matching GL pixel format`, odczyt spod adresu 0). Każda reguła silnika powyżej ma pierwszeństwo (Unity: `UnityPlayer.dll`
+     112 Operator importuje tylko `OPENGL32`, a potrzebuje Direct3D 11 — DXVK), wybór grafiki gracza wygrywa. `runtime.stage 890` = 11.
+   - **Bootstrap Unity** i **znane programy startowe** (`pe_launch_instead`, w `pe_select_launch` i dla programu z manifestu Epic/GOG;
+     wybór gracza wygrywa): program obok `UnityPlayer.dll` bez własnego folderu `<rdzeń>_Data` uruchamia odtwarzacz procesem
+     potomnym (SUPERHOT.exe → SH.exe) — wybierany jest jedyny inny program folderu, którego `<rdzeń>_Data` ma dane Unity
+     (`globalgamemanagers`, `data.unity3d`, `mainData`, `Managed/`, `il2cpp_data/`); dwa takie albo żaden — bez zmian. Lista plików
+     instalacji zawiera w tym celu oprócz `.exe` także `UnityPlayer.dll` i te pliki danych. `PlayGTAIV.exe` (zaślepka Rockstar
+     Games Launcher), `LaunchGTAIV.exe`, `LaunchEFLC.exe` → `GTAIV.exe` / `EFLC.exe` obok.
+   - **UDK**: klucz `EULAAccepted` ([GAME_LAUNCH.md](GAME_LAUNCH.md) §2, krok 7).
+2f. Przepisy gier (od 1.1.8; poz. 24 — dane z PC5 v2.3.13 `recipes[]`, `known_games[]`, `program_versions[]`, `installer_keys[]`
+   (LGPL-2.1+) i prospero-win-profiles `2db551b` (MIT); tabela `recipes[]` w `src/game_launch.c`): przepis pasuje do nazwy pliku
+   startowego z profilu (dowolna wielkość liter), pliku obok niego albo appid Steam; przy każdym starcie, wybory gracza wygrywają.
+   | Gra | Plik / warunek | Przepis |
+   | --- | --- | --- |
+   | GTA IV: Complete Edition | `GTAIV.exe` | `commandline.txt` obok, gdy go nie ma (`-availablevidmem 1536 -nomemrestrict -norestrictions -width/-height` pulpitu `-refreshrate 60 -fullscreen`, po linii); `d3d9.weakRenderTargetFlushHint = True` |
+   | GTA: San Andreas | `gta_sa.exe`, `gta-sa.exe` | `d3d9.asyncSmallReadback = True`, `d3d9.padVsOutputs = True`, `dxvk.numCompilerThreads = 4` |
+   | Black Mesa | `bms.exe` albo Steam 362890 | `-oldgameui` (menu Qt 2020 to tekstura współdzielona Direct3D, której DXVK bez `VK_KHR_external_memory_win32` nie utworzy) |
+   | Splinter Cell: Conviction | `Conviction_game.exe` | Windows 7 (`AppDefaults`; test systemu odrzuca Windows 10) |
+   | Pro Evolution Soccer 6 | `PES6.exe` obok | klucze instalatora `HKLM\Software\[Wow6432Node\]KONAMIPES6\PES6`: `installdir` (folder, `\` na końcu), `lang_e/f/g/i/s/p` wg `dat/<c>_text.afs` (pierwszy, gdy brak), klucz `1.0` |
+   | Gears of War: E-Day | `GoWEDay-Steam.exe` | 6144 MiB pamięci DXVK |
+   | Heroes of Might and Magic IV | `HEROES4.EXE` | grafika GDI (DirectDraw i GDI w jednym oknie); od 1.2.0 z `wine_d3d_config` także `WINE_D3D_CONFIG=renderer=no3d,VideoMemorySize=2048` |
+   | STRETCHER.MEN | `stretchermen.exe` | `-dx11` (chyba że argumenty nazywają API) |
+   | Resident Evil 3 z Seamless HD (od 1.2.0) | `bio3hd.asi` obok | tylko z `wine_d3d_config`: Direct3D z Wine (WineD3D) na Vulkanie zamiast DXVK — `WINE_D3D_CONFIG=renderer=vulkan,VideoMemorySize=2048` |
+   | Baldur's Gate II (od 1.2.0) | `BGMain.exe` | tylko z `wine_d3d_config`: `WINE_D3D_CONFIG=renderer=vulkan,VideoMemorySize=2048` (grafika z wykrycia) |
+   | Call of Juarez (od 1.2.9) | `CoJ.exe` obok `ChromeEngine3.dll` | „Widok: Cały pulpit Wine”, gdy profil ma „Okno gry” (bit `RECIPE_VIEW` 256): okno Javy przed DXVK zostawiało mały obszar widoku i sterownik PS5 zatrzymywał na nim kursor i obrót kamery |
+
+   Pamięć DXVK z przepisu (2048–6144 MiB) zastępuje 4096 MiB w `DXVK_CONFIG=dxgi.maxDeviceMemory=…`; linie `dxvk.conf` przepisu
+   trafiają razem z budżetem do `<prefiks>/drive_c/.ps5pcgl-dxvk.conf` (`DXVK_CONFIG_FILE=C:/.ps5pcgl-dxvk.conf` — wartość wiersza env
+   nie może mieć `;` z `DXVK_CONFIG`), po nich własny `dxvk.conf` gry z jej katalogu roboczego (DXVK czyta go tylko bez
+   `DXVK_CONFIG_FILE`). Własny `DXVK_CONFIG` profilu zostaje (plik bez budżetu), własny `DXVK_CONFIG_FILE` wyłącza przepis.
+   Przepisy WineD3D (RE3 Seamless HD, Baldur's Gate II, renderer HoMM IV — od 1.2.0, poz. 24 reszta i B27) działają tylko przy
+   runtime z możliwością `wine_d3d_config` (`.23`): bez niej przepis RE3 nie działa wcale, a pozostałe nie piszą wiersza
+   (gra jak na `.22`). Wybór grafiki gracza wyłącza renderer przepisu. Bit `RECIPE_WINED3D` = 128 w `runtime.stage 894`.
+2g. Tryby WineD3D i przełączniki runtime `.23` (od 1.2.0; noc 2026-11-16/17, PEERS B27, C31, C36, C39;
+   pomysł trybów z PC5 `pc5_profile_text_at`, kod napisany od nowa):
+   - **„WineD3D na Vulkanie”** (`graphics` 5): Direct3D 8–11 i DXGI z Wine (`dll_overrides d3d8,d3d9,d3d10core,d3d11,dxgi=b`,
+     `graphics = dxvk` — bez Zinka) i `[debug] env WINE_D3D_CONFIG=renderer=vulkan`; **„Tylko 2D (DirectDraw)”** (`graphics` 6):
+     `graphics = gdi` i `WINE_D3D_CONFIG=renderer=no3d`. Program 32-bitowy dostaje też `,VideoMemorySize=2048` (reguła PC5: starsza
+     gra źle czyta 8 GiB w 32 bitach); 64-bitowy — nie. Tylko wybór gracza albo przepis, nigdy wykrycie. Wiersz wymaga możliwości
+     **`wine_d3d_config`** (bit 30, runtime `.23`): starszy tytuł odrzuca całą nazwę, więc bez niej aplikacja wiersza nie pisze,
+     „WineD3D na Vulkanie” staje się WineD3D na OpenGL (`graphics = opengl`), a „Tylko 2D” zwykłym GDI (edytor pokazuje uwagę).
+     Własny wiersz `WINE_D3D_CONFIG` profilu wygrywa (bez drugiego); bez możliwości też jest pomijany. Wartość według gramatyki
+     tytułu (`prospero_env_wine_d3d_config`, kod błędu edytora `PROSPERO_ENV_D3D_CONFIG`): 1–3 pozycje rozdzielone `,`, każda raz —
+     `renderer=vulkan|gl|no3d`, `VideoMemorySize=256–16384` (MiB, bez zera wiodącego), `csmt=0|1`. Przykład ręczny dla Romance of
+     the Three Kingdoms XI (DXVK, filmy DirectDraw): `WINE_D3D_CONFIG=renderer=vulkan,VideoMemorySize=2048` w „Zmienna środowiska”.
+     `runtime.stage 896`: 1 vulkan, 2 no3d (+10 z `VideoMemorySize`), 3 runtime bez `wine_d3d_config`, 4 brak wolnego wiersza,
+     5 profil sam nazywa zmienną.
+   - **Gry Chromium** (NW.js i CEF, reguła 2e) dostają dodatkowo `PW_SMALL_SECTIONS=1` (C36: małe anonimowe sekcje w pamięci
+     bezpośredniej zamiast obiektów shm, których jest ~405) i `PW_SAFE_SUSPEND=1` (C31: wstrzymany wątek nie staje w blokadach Wine) —
+     każdy tylko wtedy, gdy po nim zmieszczą się jeszcze budżet DXVK, `LC_ALL` i wiersz VKD3D; przekazanie launchera (`PW_HANDOFF`,
+     dwa wiersze) idzie dla gier NW.js po nich (gra NW.js niczego nie przekazuje), a program CEF (może być launcherem) zachowuje je
+     przed nimi, jak w `.22`. Nigdy `PW_SMALL_SECTIONS=1` obok `PW_CHILDREN=1` (wieloprocesowy Chromium dzieli z dziećmi sekcje
+     bez nazwy, a mała sekcja żyje tylko w pamięci tytułu — C36). Własny wiersz profilu wygrywa (`=0` wyłącza).
+     Bez możliwości: starszy runtime ignoruje obie zmienne. Dla wszystkich innych gier — nic.
+   - **„Procesy pomocnicze”** (rekord v13, wiersz „Opcje runtime” widoczny tylko przy możliwości **`child_processes`**, bit 29, C39):
+     `PW_CHILDREN=1` jako pierwszy wiersz po własnych wierszach profilu. Gra NW.js/CEF z tą opcją nie dostaje wtedy słów jednego
+     procesu (`--single-process …`; NW.js zostaje tylko z limitem V8). Bez możliwości: nic (także własny wiersz `PW_CHILDREN` profilu
+     jest pomijany), słowa zostają.
+   - **„DXVK”** (rekord v14, wiersz „Opcje runtime” widoczny tylko przy możliwości **`dxvk3`**, bit 31, C37): `Domyślny (2.6.2)`
+     albo `3.1.1 (test)`. Przy 3.1.1 i grafice DXVK aplikacja przy każdym starcie kopiuje
+     `<runtime>/dxvk3/{x64,x86}/{d3d8,d3d9,d3d10core,d3d11,dxgi}.dll` do `system32`/`syswow64` prefiksu (`src/dxvk_select.c`, zapis atomowy, znacznik
+     `drive_c/windows/.ps5pcgl-dxvk3` z rozmiarami i skrótami); każdy inny start — także innej grafiki albo na runtime bez `dxvk3`
+     po wycofaniu — oddaje 2.6.2 szablonu (prefiks cienki: usuwa własne kopie). Plik, który nie jest ani szablonu, ani 3.1.1 (własna
+     `d3d9.dll` gry), blokuje zmianę (jedna wersja DXVK na architekturę). Gra bez wyboru nie jest czytana. Profil tytułu się nie
+     zmienia. Błąd nie zatrzymuje startu. `runtime.stage 901`: 1 skopiowano 3.1.1, 2 przywrócono 2.6.2, 3 jak trzeba, 4 obcy plik,
+     5 runtime bez `dxvk3`, 6 gra nie rysuje przez DXVK; +10 gdy 3.1.1 wybrane i użyte; `runtime.failed 901` = errno.
+   - Pozostałe przełączniki `.23` — wyłącznie przez „Zmienna środowiska” (albo dane `game_fixes`, poz. 40): `PW_REAL_NETTABLES=1`
+     (B34: prawdziwe tablice sieciowe — Blur, gry RE Engine, Slay the Spire; `=0` wyłącza poprawkę 1143 włączoną domyślnie),
+     `PW_THREAD_PRIORITY_CEILING=1` albo `701`–`767` (B31), `PW_SAFE_SUSPEND=0` (powrót z poprawki powrotu z syscalla), `PW_XINPUT_HID=1`
+     (B32: pad Xbox także jako HID), `PW_DIR_WATCH=1` (B30, budżet `PW_POLL_BUDGET_US`), `PW_FD_LOANS=0` i `PW_PARK_LOCKED=0`
+     (B30, powroty), `PW_WOW_RETIRED_FLUSH=0` albo `2`–`65536` (B29, powrót), `PW_WINDOW_ORDER=0` (B35, powrót),
+     `RADV_PS5_*` (B25/B26, powroty). `PW_MEDIA_GE` (C40) w `.23` nie istnieje (żadna łatka go nie czyta) — nie wpisywać.
+   - **Pomocnik uruchamiany przed grą** (C39 P4, pomysł Playdena `[helper]`, napisany od nowa; tytuł z łatką forka C39 P4 —
+     `native/pw_children_helper.c`): `PW_HELPER=C:/steam/steam.exe` i opcjonalnie `PW_HELPER_READY=[sekundy:]ścieżka` (pod
+     `drive_c`, `/` zamiast `\`, części z `[A-Za-z0-9._+-]`, bez spacji, `.`/`..`; sekundy 1–120, domyślnie 30). Tytuł uruchamia
+     program przed grą jako osobny proces bez okna i GPU (ta sama droga co procesy pomocnicze: `pw_child.elf` przez elfldr) i czeka
+     na plik gotowości (`ok` = gotowy, `failed…` = pomocnik zrezygnował); gra startuje zawsze. Aplikacja zostawia oba wiersze tylko
+     obok `PW_CHILDREN=1` („Procesy pomocnicze” albo własny wiersz profilu, czyli tylko przy `child_processes`) i w formie, którą
+     przyjmie tytuł; inaczej oba pomija (bit 256). Starszy tytuł przyjmuje i ignoruje (rodzina `PW_`). Pomocnika Steam dla TF2/Portal 2
+     nie ma (opis w [RUNTIME_23.md](RUNTIME_23.md) C39).
+   - `runtime.stage 897` = bity: 1 `PW_SMALL_SECTIONS`, 2 `PW_SAFE_SUSPEND`, 4 `PW_CHILDREN`, 8 opcja włączona bez `child_processes`,
+     16 brak wiersza dla `PW_CHILDREN`, 32 słowa jednego procesu pominięte (procesy pomocnicze), 64 przełącznik pominięty (brak miejsca),
+     128 wiersze pomocnika zostawione, 256 wiersze pomocnika pominięte (bez `PW_CHILDREN=1` albo w złej formie).
+2h. Poprawki gier z wiedzy społeczności Protona (od 1.2.0; noc 2026-11-16/17, PEERS C40 — dane
+   z umu-protonfixes `9466f1e`, BSD-2-Clause, czytane modułem `ast`, nic z nich nie jest uruchamiane; mapowanie i listy odrzuceń
+   za MihawkOS `docs/PROTON_GAME_KNOWLEDGE.md`): tabela `assets/game_fixes.tsv` → `src/game_fixes_data.h`
+   (`python3 scripts/game_fixes_gen.py`, `--check` w `make test`), moduł `src/game_fixes.c`. Klucz: identyfikator sklepu — appid
+   Steam, id produktu GOG (`gog-game.bin`), appName Epic (`epic-game.bin`); gry lokalne nie mają wierszy. Przy każdym starcie:
+   - **zmienne** `[debug] env` tylko z rodzin tytułu (`PW_ DXVK_ MESA_ GALLIUM_ ZINK_ RADV_ VK_ VKD3D_`), najwyżej 2 na grę, tylko dla
+     grafiki, na którą działają (`DXVK_` przy DXVK/D3D12, `MESA_`/`GALLIUM_`/`ZINK_` przy OpenGL/WineD3D, `VKD3D_` przy D3D12 i
+     `vkd3d_env`; przy `auto` każda) — po wierszach profilu, przed wierszami reguł silników, z zapasem na budżet DXVK, `LC_ALL`
+     i wiersz VKD3D; nigdy `LC_ALL` (decyduje „Język gry”), `PW_CHILDREN`, `PW_CHROMIUM_MEMORY`, `DXVK_CONFIG*`;
+   - **kolejność ładowania DLL** dopisana za tabelą grafiki (`dll_overrides`, najwyżej 180 B); nigdy biblioteki tabeli grafiki,
+     `opengl32`, `winevulkan` (`vulkan-1` tylko `=b`), XInput, Steam, rdzeń Wine, `amd_ags_x64`, NVIDIA; wpis tylko-natywny (`=n`) tylko gdy DLL
+     jest obok pliku startowego albo w `system32`/`syswow64` prefiksu; „Wine ddraw” gracza wygrywa (`ddraw=b` na końcu);
+   - **słowa** argumentów (wiersz w całości; pominięty, gdy jego pierwsze słowo już jest), po słowach gracza, przed słowami reguł
+     silników (`-force-d3d11`, `--rendering-driver`, `-dx11` BlackBox widzą je); żadnych, gdy gracz wybrał argumenty albo grafikę
+     albo przepis (2f) ma słowa; gry GOG bez słów (wiersz to słowa FileTask i gracza, `gog_launch_line`);
+   - **rejestr** (`user.reg`/`system.reg` prefiksu) przed przepisem (przepis wygrywa na tej samej wartości); w tym wersja Windows
+     z czasowników winetricks `winxp`/`win7`/`win10`… (`HKCU\Software\Wine` `Version`).
+   Kolejność: profil gracza > przepis (2f) > tabela > reguły silników (2e). Wyłączenie dla gry: wiersz `PW_GAME_FIXES=0`
+   w „Zmienna środowiska” (tytuł go ignoruje); wartości rejestru zapisane wcześniej zostają w prefiksie do jego resetu. Ręczne wiersze (źródło `manual…`, `extract` je zachowuje): przełączniki `.23` per gra —
+   dziś `PW_REAL_NETTABLES=1` dla Slay the Spire, RE2, RE3, RE7, RE Village, DMC5, MH Rise (B34). Pominięte kategorie (czasowniki
+   winetricks, przełączniki Protona, kroki hosta Linux, kod warunkowy, pliki GOG/Epic kluczowane appid Steam — wymagają umu-database)
+   z licznikami w nagłówku tabeli. `runtime.stage 900` = bity: 1 env, 2 DLL, 4 słowa, 8 rejestr, 16 wyłączone (`PW_GAME_FIXES=0`),
+   32 wiersz się nie zmieścił, 128 gra ma wiersze, 256 DLL tylko-natywna nieobecna, 512 wiersz ustąpił profilowi/przepisowi/wyborowi
+   gracza; `runtime.failed 900` = errno zapisu rejestru. Bez identyfikatorów i nazw.
+3. Brak używalnej opcji → heurystyka po plikach `.exe` instalacji: pomija narzędzia, rola gra > launcher >
+   zablokowane, najpłycej położony, największy, alfabetycznie. `confidence = 1`, `launch_index = -1`.
+4. Katalog roboczy: z opcji (dokładna pisownia z instalacji); `.` = katalog gry; brak katalogu
+   w instalacji lub ścieżka niebezpieczna → katalog pliku exe i `working_dir_fallback = 1`;
+   brak `workingdir` → katalog pliku exe.
+5. Argumenty: znaki sterujące → spacje, przycięcie; cudzysłowy bez zmian (walidację składni
+   prospero-win robi generator profilu w WP-F).
+
+Zwraca `0` (wybrano), `1` (nic do uruchomienia), `-1` (`EINVAL`, np. `prefer_arch ∉ {0,32,64}`).
+
+## 2. Profil gry (`game_profile`)
+
+### Pola
+
+| Grupa | Pola |
+| --- | --- |
+| Start | `executable`, `arguments`, `working_dir` (względne wobec katalogu gry, `/`), `unwrapped` (kopia bez SteamStub), `arch` (32/64/0) |
+| Grafika | `graphics`: `auto`, `dxvk`, `opengl`, `gdi`, `d3d12`, od rekordu v13 także `wined3d` (5, „WineD3D na Vulkanie”) i `2d` (6, „Tylko 2D”) — 2g; `ddraw`: `GAME` (biblioteka DirectDraw z gry / domyślna Wine), `WINE` (wbudowany ddraw Wine, `dll_overrides ddraw=b`) — tylko wybór gracza, rekord v2 |
+| Opcje runtime | `runtime` (rekord v3): `desktop_width × desktop_height` (0×0 = 1920×1080, inaczej 320–3840 × 200–2160), `scaling` (fit/integer/stretch), `view` (okno gry / cały pulpit), `show_fps`, `cpu` (automatycznie / natywny / translator — tylko gry 32-bitowe), `thread_scheduling`, `shared_input`, `fast_clock`, do 5 × `env` (`NAZWA=WARTOŚĆ`, reguły niżej); `wine_debug` (rekord v6, poza blokiem v3): „Log diagnostyczny Wine” 0 = Wyłączony, 1 = Podstawowy, 2 = Szczegółowy (niżej); `wine_channels` (rekord v10): „Własne kanały Wine” (niżej) |
+| Sterowanie | `input_mode`: `XINPUT` (Pad Xbox), `DUALSENSE`, `KEYBOARD_MOUSE` (Klawiatura i mysz), `MIXED` (Mieszany); `preset`; `buttons[17]`, `stick_keys[8]` (gałki × 4 kierunki), `mouse_stick` (brak/lewa/prawa), `mouse_speed` 1–20 000 px/s (domyślnie 1200), `deadzone` (gałki) i `trigger_deadzone` (L2/R2) 0–50 % (domyślnie 0 = strefa gry), `rumble` 0–100 % (domyślnie 100) — rekord v7 |
+| Biblioteka | `favorite`, `last_played` (UTC, 0 = nigdy) |
+| Procesy pomocnicze | `children` (rekord v13): 0/1 — `PW_CHILDREN=1` przy możliwości `child_processes` (2g) |
+| DXVK | `dxvk` (rekord v14): 0 domyślny 2.6.2, 3 DXVK 3.1.1 w prefiksie przy możliwości `dxvk3` (2g) |
+| Steam Cloud | `cloud_off` (rekord v4): 0 = „Synchronizacja Steam Cloud: Włączona” (domyślnie), 1 = „Wyłączona” — uruchomienie bez pobrania zapisów przed startem i bez wysyłania po sesji ([STEAM_CLOUD.md](STEAM_CLOUD.md)) |
+| Emulacja Steam | `steam_mode` (rekord v5): 0 = „Automatycznie” (klient Steam, gdy gra sprawdza podpis `steam_api.dll` — `PE_IMPORT_SIGNATURE_CHECK` + import `steam_api`), 1 = „Biblioteka steam_api” (podmiana na gbe), 2 = „Klient Steam (steamclient)” ([STEAMWORKS_LAYER.md](STEAMWORKS_LAYER.md) „Tryb steamclient”) |
+| Język gry | `language` (rekord v8): indeks listy „Język gier” z Ustawień (`steamworks_language_choice`), 0 = „Domyślny” (ustawienie globalne); język faktycznie użyty wybiera zapas (niżej „Język gry”) |
+| Status | `compat` (Nieznany/Działa/Problemy/Niewspierane) + `reason` + `compat_note` (PL), `drm` |
+| Wykryte | `detected` (exe, argumenty, katalog, arch, grafika, DRM, zgodność, wariant i app id SteamStub, importy, pewność, rola, notatka) |
+| Nadpisania | `overrides`: `EXECUTABLE`, `ARGUMENTS`, `WORKING_DIR`, `GRAPHICS`, `INPUT`, `COMPAT` |
+
+Kolejność przycisków i maski `scePadRead` zgodne z kluczami `[input]` prospero-win (raport §4.3):
+`cross 0x4000, circle 0x2000, square 0x8000, triangle 0x1000, l1 0x400, r1 0x800, l2 0x100, r2 0x200,
+l3 0x2, r3 0x4, up 0x10, down 0x40, left 0x80, right 0x20, options 0x8, create 0x1, touchpad 0x100000`
+(`game_button_token`, `game_button_mask`). Klucze gałek `left_stick_up … right_stick_right` to nazwy
+łatki PC5 0003 — generator WP-F emituje je tylko, gdy runtime je obsługuje.
+
+Wiązania (`uint16`): `0` brak, `1–254` kod wirtualnego klawisza Windows, `0x100/0x101/0x102` przyciski
+myszy. Tokeny (`game_binding_token`/`game_binding_parse`) są dokładnie wartościami prospero-win:
+`a–z`, `0–9`, `f1–f24`, `space enter escape tab backspace shift ctrl alt pause pageup pagedown home end
+insert delete up down left right semicolon equals comma minus period slash backquote lbracket backslash
+rbracket quote`, `vk:0xNN`, `mouse_left|mouse_right|mouse_middle`, `none`.
+
+### Wybory „Profil gry” (plik, parametry, katalog roboczy)
+
+Settery dla edytora (`game_profile_set_executable/arguments/working_dir`, NULL = „Automatycznie”): wartość gracza ustawia
+bit `GAME_OVERRIDE_EXECUTABLE/ARGUMENTS/WORKING_DIR` (bity istnieją od v1, więc starsze buildy je respektują),
+„Automatycznie” czyści bit i przywraca wartość z ostatniego wykrycia (bez wykrycia — pusty napis, ustali go uruchomienie).
+Plik gracza musi być znormalizowaną ścieżką `.exe` (lista w edytorze pochodzi z manifestów instalacji); `arch` pliku
+(32/64, z nagłówka PE przy listowaniu) zapisuje się razem z nim, a przygotowanie uruchomienia i tak bierze architekturę
+z analizowanego obrazu tego pliku. **Katalog roboczy bez własnego wyboru idzie za plikiem**: dla wykrytego pliku — folder
+z opcji uruchomienia Steam, dla innego pliku — jego własny folder (`""` = folder pliku w generatorze). To samo robi
+`game_profile_reset_overrides` przy każdym nowym wykryciu. Parametry „Przywróć ze Steam” = parametry opcji uruchomienia
+z wykrycia. Wykrycie (`detected`) zawsze opisuje plik ze Steam (przy innym pliku gracza jego architekturę odczytuje
+osobno przygotowanie uruchomienia).
+
+### Zmienne środowiska `[debug] env`
+
+Reguły przypiętego parsera (prospero-win v0.2.0 `debug_env_field`, łatki forka ich nie zmieniają) są w jednym nagłówku
+`src/prospero_env.h` (bez zależności linkowania), którego używają rekord (`game_profile_validate`), edytor (`app_shell`,
+most) i generator (`runtime_profile_render`): nazwa `[A-Z0-9_]{1,47}` zaczynająca się od `PW_ DXVK_ MESA_ GALLIUM_ ZINK_
+RADV_ VK_` (oraz `VKD3D_` — przełączniki VKD3D-Proton, np. `VKD3D_DISABLE_EXTENSIONS`; zapisywane tylko dla runtime’u z `vkd3d_env`, `.16`+,
+pomijane dla starszego; od 1.1.8 także jedna nazwa spoza rodzin: `LC_ALL` z nazwą lokalizacji `[a-z]{2,3}(_[A-Z]{2})?(.UTF-8)?` —
+zapisywana tylko dla runtime’u z `game_locale`, `.21`+, pomijana dla starszego; od 1.2.0 także `WINE_D3D_CONFIG` z ustawieniami wined3d
+(gramatyka w 2g) — tylko dla runtime’u z `wine_d3d_config`, `.23`+; `PW_CHILDREN` jest pomijana bez `child_processes`), nigdy `PW_QPC_TSC_*` ani zmienne tytułu (`PW_VK_BATCH`, `PW_INPUT_SHARED_FAST`, `GALLIUM_DRIVER`), `DXVK_HUD`/
+`GALLIUM_HUD` tylko przy wyłączonym liczniku FPS; wartość `[A-Za-z0-9_+\-,.=:/]{1,95}`; najwyżej 5 linii, każda nazwa raz.
+`game_profile_set_env(slot, "NAZWA=WARTOŚĆ" | NULL)` zastępuje/dopisuje/usuwa (lista bez dziur) i zwraca kod
+`PROSPERO_ENV_*` dla komunikatu edytora. Zgodność reguł z parserem (oba parsery: v0.2.0 i forka) sprawdza test
+`test_env_rules_of_the_editor_match_the_runtime_parser_exactly` (`tests/test_runtime_prospero.py`) na 40 kandydatach.
+
+Linia czytana przez aplikację (1.2.0, poz. 33a z research/PEERS_2026-11-16.md): `PW_STEAM_INPUT=off|auto|full`
+(też `0|1|2`) — mapa Steam Input gry dla gbe_fork (`steam_input_policy`, [STEAMWORKS_LAYER.md](STEAMWORKS_LAYER.md) „Mapa Steam
+Input”). Domyślnie wyłączona (wbudowana lista: No Man's Sky → `auto`); runtime dostaje linię bez zmian i ją pomija.
+Druga taka linia (poz. 33b, gry lokalne): `PW_LOCAL_STEAM=1|0` (też `on|off`) — `1` daje posiadanej kopii gry Steam warstwę gbe
+(zapis w folderze kopii), `0` przywraca warstwę zapisaną wcześniej; bez linii kopia nie jest ruszana ([STEAMWORKS_LAYER.md](STEAMWORKS_LAYER.md)
+„Lokalne kopie gier Steam”).
+Linie czytane przez aplikację i pomijane przez runtime także: `PW_CEF_PROXY=0` (bez pośrednika `libcef.dll`, 2e) i `PW_GAME_FIXES=0`
+(bez wierszy tabeli poprawek, 2h).
+
+### Log diagnostyczny Wine (`[debug] winedebug`)
+
+Wiersz „Log diagnostyczny Wine” w „Opcje runtime” (←/→ albo ✕: Wyłączony → Podstawowy → Szczegółowy) zapisuje poziom
+w profilu (`wine_debug`, rekord v6 — tylko gdy różny od Wyłączony). Generator zamienia go na
+`[debug] winedebug = <kanały>` (`game_wine_debug_channels`), co tytuł prospero-win ustawia jako `WINEDEBUG` tej gry
+w miejsce własnego `err+all,+loaddll,+process`:
+
+| Poziom | `WINEDEBUG` |
+| --- | --- |
+| Wyłączony | brak klucza — kanały tytułu `err+all,+loaddll,+process` |
+| Podstawowy | `err+all,+seh,+loaddll,+process` |
+| Szczegółowy | `warn+all,+seh,+loaddll,+process,+file,+module` |
+
+Składnia Wine to `klasa+kanał`: `err+all`/`warn+all` włączają klasę dla wszystkich kanałów (samo `err` byłoby nazwą
+kanału), a oba poziomy zachowują `+loaddll,+process` tytułu, bo `winedebug` zastępuje całą jego listę. Wartość, którą
+piszemy, spełnia `prospero_winedebug_check` (`[a-z0-9_+\-,]{1,95}`, węższe niż parser tytułu: `[A-Za-z0-9_+\-,=.]{1,127}`).
+`WINEDEBUG` w `[debug] env` dalej jest odrzucane (rodzina nazw) — jedyną drogą jest ten wiersz. Klucz trafia do pliku
+`.profile` tylko przy możliwości runtime `wine_debug` ([GAME_RUNTIME.md](GAME_RUNTIME.md)); bez niej edytor pokazuje
+uwagę „Zainstalowany runtime nie obsługuje tej opcji…”, a gra startuje z kanałami tytułu. Log: strumień `ps5log`
+tytułu i `/data/prospero-win/logs/session-N.log` (8 ostatnich sesji, po 2 × 1 MB). `+seh` i `+file` mocno zwiększają
+liczbę linii (WoW64 zgłasza wyjątki zwrotne `80000026` wiele razy na sekundę), dlatego edytor przy włączonym logu
+przypomina o wyłączeniu go po diagnozie.
+
+**Własne kanały Wine** (2026-10-30, prośba 2026-10-29). Wiersz „Własne kanały Wine” pod „Log diagnostyczny Wine” (✕
+otwiera klawiaturę, □ usuwa listę) przyjmuje własną listę kanałów, np. `+reg,+seh` albo `warn+all,+d3d`. Edytor
+i most UI sprawdzają ją `prospero_winedebug_check` (tylko `[a-z0-9_+\-,]`, 1–95 znaków — limit pola
+`RuntimeLaunchSpec.winedebug`; inaczej komunikat pod klawiaturą i lista nie trafia do profilu). Ustawiona lista
+**wygrywa z poziomem** (`game_profile_wine_channels`: własna lista, inaczej kanały poziomu, inaczej brak klucza); wiersz
+poziomu pokazuje wtedy „Własne kanały”. Pusta lista przywraca poziom. Lista trafia do `[debug] winedebug` na tych samych
+zasadach co poziom (tylko z możliwością `wine_debug`). Treść listy nie trafia do diagnostyki ani logów aplikacji.
+
+### Presety
+
+| Wejście | `xinput` | `wasd-mouse` | `arrows` |
+| --- | --- | --- | --- |
+| Tryb | Pad Xbox | Klawiatura i mysz | Klawiatura i mysz |
+| Lewa gałka | pad | W / S / A / D | strzałki |
+| Prawa gałka | pad | kursor myszy | kursor myszy |
+| ✕ ○ □ △ | pad | space, c, r, e | enter, escape, space, backspace |
+| L1 R1 | pad | q, f | pageup, pagedown |
+| L2 R2 | pad | prawy, lewy przycisk myszy | prawy, lewy przycisk myszy |
+| L3 R3 | pad | shift, środkowy przycisk | —, środkowy przycisk |
+| Krzyżak | pad | 1 2 3 4 | strzałki |
+| Options / Create / Touchpad | Start / — / Back | escape / tab / m | escape / tab / — |
+
+Pad Xbox (`xinput` i część padowa `MIXED`) od runtime `0.2.0-ps5steam.22` (fork 0073, [RUNTIME_22.md](RUNTIME_22.md)): kliknięcie
+touchpada to **Back** (View), a **Create nie trafia do gry** — otwiera menu zrzutów konsoli i służy tylko kombinacjom tytułu
+(Options + Create, Create + △). Wcześniej (do `.21`, jak upstream v0.2.0) Create było Back, a touchpad Guide. Tryby DualSense i
+PlayStation (DualShock 4) bez zmian: Create/Share i touchpad jak na padzie PlayStation podłączonym do PC.
+
+`game_profile_apply_preset` zmienia tryb i mapowanie, nie rusza martwej strefy ani prędkości.
+`MIXED`: pad działa jako XInput, a przypisane przyciski wysyłają klawisze/mysz — wymaga obsługi
+w runtime (WP-F decyduje o emisji; fizyczna klawiatura i mysz USB działają w każdym trybie).
+
+### Wykrycie a nadpisania użytkownika
+
+`game_profile_apply_detection(profile, {image, launch, stub, unwrapped, steam_api_present})` zapisuje
+`detected` i odświeża **tylko** pola bez bitu nadpisania (`arch` idzie razem z `executable`). Sterowanie
+bez bitu `INPUT` dostaje domyślny preset z wykrycia (niżej); z bitem `INPUT` (każda zmiana w edytorze)
+nigdy nie jest zmieniane. `game_profile_reset_overrides(bits)` czyści bity i przywraca wartości wykryte
+(sterowanie → domyślny preset z wykrycia, martwa strefa i prędkość domyślne).
+
+### Domyślne sterowanie (`game_profile_preset_for_imports`)
+
+Gry bez XInput nie widzą pada prospero-win (Kao the Kangaroo 2000: DirectDraw + DirectInput, w logu
+runtime `inputs=0`). Bez nadpisania `INPUT` wykrycie wybiera preset `arrows` (Klawiatura i mysz:
+strzałki, Enter, Esc …), gdy importy wybranego exe (razem z kopią bez SteamStub i dołączonym `ddraw.dll`):
+
+1. **nie** zawierają XInput, `mscoree` (.NET ładuje wszystko dynamicznie), Direct3D 9/10/11/12, DXGI ani
+   Vulkan — wtedy zawsze `xinput`;
+2. i zawierają DirectDraw albo Direct3D 8 (stara gra), **albo** DirectInput przy braku jakiegokolwiek
+   importu grafiki (D3D, DXGI, DirectDraw, OpenGL, Vulkan).
+
+W każdym innym przypadku (także brak wykrycia, brak importów, OpenGL + DirectInput) zostaje `xinput`.
+Reguła jest celowo ostrożna: brak importu XInput sam w sobie nic nie znaczy (Unity/Unreal i SDL ładują
+go dynamicznie), a gra z DirectInput i nowoczesną grafiką zwykle obsługuje też XInput. Wybór gracza
+(bit `INPUT`) zawsze wygrywa; „Automatycznie” dla sterowania nie istnieje w edytorze — usunięcie profilu
+przywraca regułę.
+
+### Domyślny pad: wybierany per gra (runtime `0.2.0-ps5steam.3`)
+
+Profil **bez wyboru gracza** (brak bitu `INPUT`) z presetem `xinput` to „domyślny pad”
+(`game_profile_input_default`). Nie jest zapisywany jako DualSense. W `mode = dualsense` XInput nie widzi żadnego pada
+(raport runtime .3), więc gry tylko z XInput (większość, np. Mini Thief, OTXO) straciłyby pad. Dlatego
+`game_profile_input_mode(profile, dualsense)` daje DualSense **tylko**, gdy runtime deklaruje możliwość `dualsense`
+(łatka PC5 0004) **i** ostatnie wykrycie znalazło w grze natywną obsługę DualSense (`game_profile_dualsense_native`,
+maska `GAME_DUALSENSE_SIGNALS` w `detected.import_flags`) albo gra jest na liście znanych (`game_pad_known`);
+w pozostałych grach — pad Xbox (`xinput`). Sygnały (2026-10-27, po Trine 2 — sama obecność biblioteki już nie wystarcza):
+
+| Sygnał | Skąd | Flaga |
+| --- | --- | --- |
+| SDL ze sterownikiem HIDAPI PS5 (SDL2 ≥ 2.0.14, SDL3) | znacznik `SDL_JOYSTICK_HIDAPI_PS5` w dostarczonym `SDL2.dll`/`SDL3.dll` albo w exe (SDL statycznie) | `PE_HINT_SDL_PS5` |
+| Biblioteka pada Sony (`libScePad*.dll`, porty PlayStation na PC) | import albo plik w instalacji | `PE_IMPORT_SCE_PAD` |
+| Unity Input System z układem DualSense | `DualSenseGamepadHID` w `Unity.InputSystem.dll` (`*_Data/Managed/`) | `PE_HINT_UNITY_DUALSENSE` |
+| Rewired z DualSense | `DualSense` (ASCII/UTF-16) w `Rewired_Core.dll` | `PE_HINT_REWIRED_DUALSENSE` |
+| Lista znanych gier | `game_profile_pad_known` (2026-10-29: także po nazwie pliku `.exe` dla każdego dostawcy — `GoW.exe`, `Spider-Man.exe`, `tlou-i.exe`, `RiftApart.exe`, `GhostOfTsushima.exe`, `HorizonForbiddenWest.exe`; God of War z Epic) i `game_pad_known`: DualSense — porty Sony (God of War 1593500, Spider-Man Remastered 1817070, The Last of Us Part I 1888930, Returnal 1649240, Ratchet & Clank: Rift Apart 1895880, Ghost of Tsushima 2215430, Horizon Forbidden West 2420110); zawsze Xbox — Trine 2 (35720) | — |
+
+Same pliki `SDL2.dll`/`SDL3.dll` (`PE_IMPORT_SDL`), `Unity.InputSystem.dll` (`PE_HINT_UNITY_INPUT`) i
+`Rewired_Core.dll` (`PE_HINT_REWIRED`) nadal są zapisywane w wykryciu, ale nie decydują: stary SDL2 widzi DualSense jako
+zwykły joystick (Trine 2: prawa gałka = oś L2). Nie liczymy też `hid.dll`/`setupapi.dll` ani samego `UnityPlayer.dll`.
+Flagi trafiają do `import_flags` wykrycia (bity 18–26; starsze buildy je ignorują — `detected_ok` nie sprawdza masek),
+więc rekord nie zmienia wersji. Zapisane wcześniej profile (bez nowych bitów) od razu wracają do pada Xbox; gra
+z prawdziwą obsługą DualSense odzyska go przy następnym przygotowaniu startu (nowe wykrycie). Domyślna klawiatura starych gier (`arrows`) i każdy wybór gracza zostają bez zmian (stara gra DirectDraw
+z SDL nadal dostaje klawiaturę). Jawnie wybrany DualSense na runtime bez możliwości → XInput (`input_fallback`), a edytor
+pokazuje pod wierszem trybu „Zainstalowany runtime nie obsługuje trybu DualSense: gra dostanie pad Xbox (XInput).”.
+
+Edytor („Profil gry” → Sterowanie) ma w trybie pozycję **Automatycznie**: bez wyboru gracza wiersz pokazuje
+„Automatycznie: DualSense” / „Automatycznie: pad Xbox” / „Automatycznie: klawiatura”, a szczegóły gry „DualSense
+(automatycznie)” itd. Pierwsza zmiana sterowania zapisuje tryb, który edytor pokazywał; wybór „Automatycznie” czyści
+bit `INPUT` i przywraca domyślne sterowanie gry (`game_profile_reset_overrides(INPUT)`, także przy scaleniu zapisu
+edytora z profilem na dysku). Zmiana tylko grafiki/DirectDraw/opcji runtime zostawia sterowanie automatyczne.
+
+Zgodność wykryta nigdy nie jest „Działa” (pobrano ≠ można uruchomić). Reguły (pierwsza pasująca):
+
+| Warunek | `compat` / `reason` | Notatka |
+| --- | --- | --- |
+| brak pliku exe | Niewspierane / `NO_EXECUTABLE` | `niewspierane: brak pliku wykonywalnego Windows` |
+| wybrany plik to DLL | Niewspierane / `NO_EXECUTABLE` | `niewspierane: wybrany plik jest biblioteką DLL` |
+| maszyna inna niż x86/x64 | Niewspierane / `ARCHITECTURE` | `niewspierane: nieobsługiwana architektura procesora` |
+| rola anti-cheat lub import anti-cheat | Niewspierane / `ANTICHEAT` | `niewspierane: anti-cheat` |
+| Denuvo (od 1.0.18): sekcje `.xtext`, `.xcode` i `.srdata` razem (`PE_HINT_DENUVO`; Planet Coaster, Marvel's Midnight Suns — aktywacja online w prawdziwym kliencie Steam) | Niewspierane / `ANTICHEAT` | `niewspierane: Denuvo (wymaga aktywacji w kliencie Steam)` |
+| zewnętrzny launcher (rola lub import Ubisoft) | Niewspierane / `LAUNCHER` | `niewspierane: wymaga zewnętrznego launchera` |
+| SteamStub niezdejmowalny i brak kopii | Niewspierane / `STEAMSTUB` | `niewspierane: SteamStub 2.1 (x86)` itd. |
+| pozostałe | Nieznany | `.NET`: `aplikacja .NET: Wine Mono jest w runtime z .NET (0.2.0-ps5steam.4), starszy go nie ma` |
+
+DRM: `UNSUPPORTED` (anti-cheat/Denuvo/launcher) > `STEAMSTUB_UNWRAPPED` (kopia istnieje) > `STEAMSTUB` >
+`STEAMWORKS` (import `steam_api(64)` lub plik w instalacji) > `NONE` (przeanalizowano exe) > `UNKNOWN`.
+
+### Język gry (domyślny, nadpisanie, automatyczny zapas — 2026-10-28)
+
+Powód: DiRT Rally padał po logo z `language=polish` (gra nie ma plików `pol`); z angielskim działa w całości
+(research/DIRT_RALLY.md). Klient Steam nigdy nie podaje grze języka spoza jej listy.
+
+- **Język żądany**: `language` profilu (≠ 0) → inaczej „Ustawienia → Język gier” (`GameLaunchOps.language`,
+  `download_set_language`) → inaczej język konsoli (`steamworks_language_resolve`).
+- **Języki gry** (maska `steamworks_language_bit`, 30 języków gbe; 0 = nieznane):
+  - Steam: listy appinfo `common/languages` (wartość ≠ `0`/`false`) i `common/supported_languages` (blok języka, o ile
+    `supported` ≠ `false`/`0`) — `download_parse_languages` / `download_app_languages` (osobne zapytanie PICS o tekst
+    appinfo przy starcie gry, `GameLaunchOps.app_languages`) — plus atrybuty `config/language` depotów Windows (bez
+    `lowviolence`) z dodanym angielskim (`steamworks_languages_of_depots`: angielski siedzi w depotach bazowych).
+    Lista z ostatniego startu online trafia do `<gra>/.ps5steam/languages.bin` (16 B: `"PS5LNG1\0"`, u32 maska, u32 źródło
+    `GAME_LANGUAGES_APPINFO|DEPOTS`) — start offline i wybór w profilu korzystają z niej bez sieci.
+  - Epic: manifest i dane uruchomienia nie mają listy języków (tagi instalacji nie są językami) → maska 0.
+- **Zapas** (`steamworks_language_effective`): język żądany, gdy gra go ma albo lista jest nieznana; inaczej angielski;
+  bez angielskiego — pierwszy język gry w kolejności listy Ustawień. Powód `STEAMWORKS_LANGUAGE_*`: 0 wybrany, 1 lista
+  nieznana, 2 angielski, 3 pierwszy język gry; notka dla UI `steamworks_language_note`: „polski niedostępny — angielski”.
+- **Jeden wynik wszędzie**: gbe `configs.user.ini language=` i `supported_languages.txt` (języki gry + użyty; lista
+  nieznana → wszystkie języki gbe), `-epiclocale` gier Epic, wybór depotów (`download_game_language`: nadpisanie profilu
+  przez `DownloadConfig.game_language` + maska depotów; `steam_depot_select` dalej wraca do angielskiego jako siatka
+  bezpieczeństwa i nigdy nie bierze „pierwszego” depotu językowego — taki depot może nadpisać pliki bazy tłumaczeniem).
+  Raport startu: `GameLaunchReport.language`, `language_reason`, `language_note`; diagnostyka `runtime.stage 858` =
+  powód × 4 + źródło, `depot.stage 4235` (powód zapasu przy wyborze depotów), `depot.failed 4236` (błąd CM listy) — bez
+  nazw języków i gier.
+- **API dla UI**: `game_launch_languages(ops, id, network, &GameLanguageInfo)` (wątek roboczy) — maska, źródło, wybór
+  profilu, język żądany/użyty, powód, notka i lista `choices` (indeksy Ustawień w ich kolejności; wszystkie, gdy lista
+  nieznana; wybór gracza zawsze na liście) + „Domyślny” (0). Zapis wyboru: `game_profile_set_language` +
+  `game_launch_profile_edit` (scalane z `language`), potem `download_game_language_changed(dm, id)` (rozmiar i stan
+  aktualizacji tej gry liczone od nowa — inny język może dodać depot). `game_launch_language_choice` = hak
+  `DownloadConfig.game_language`.
+
+### Rekord binarny v1–v11 (`<katalog profili>/steam-<appid>.bin`)
+
+Little endian. Nagłówek: `"PS5GPRF\0"` @0, u32 wersja (1–11) @8, u32 rozmiar całkowity @12, u32 app id @16,
+u32 CRC-32 (zlib) bajtów 0–19 i 24–końca @20. Treść @24: u32 `overrides`; bajty `arch, graphics,
+input_mode, preset, mouse_stick, deadzone, favorite, compat, reason, drm, detected_valid` @28–38, bajt @39:
+v1 — wypełnienie `0`, v2 — `ddraw` (0/1);
+u16 `mouse_speed` @40; 17 × u16 przycisków @42; 8 × u16 gałek @76; u64 `last_played` @92; od @100 napisy
+(u16 długość + bajty, bez NUL): `executable, arguments, working_dir, unwrapped, compat_note`; potem
+`detected`: 8 bajtów (`arch, graphics, drm, compat, reason, wariant, confidence, role`), u32 importy,
+u32 app id nakładki, napisy `executable, arguments, working_dir, note`. **v3** dopisuje po wykryciu blok opcji runtime:
+u16 `desktop_width`, u16 `desktop_height`, bajty `scaling, view, show_fps, cpu, thread_scheduling, shared_input,
+fast_clock, env_count` (≤ 5), potem `env_count` napisów `NAZWA=WARTOŚĆ` (u16 długość + bajty). **v4** dopisuje po bloku
+opcji runtime (zawsze obecnym w v4, także domyślnym: 12 bajtów zer) bajt `cloud_off` (0/1). **v5** dopisuje bajt
+`steam_mode` (0–2; zapisywany tylko przy wyborze gracza, `cloud_off` jest wtedy zawsze obecny). **v6** dopisuje bajt
+`wine_debug` (0–2; zapisywany tylko przy włączonym logu Wine, `cloud_off` i `steam_mode` są wtedy zawsze obecne). **v7**
+dopisuje bajty `trigger_deadzone` (0–50) i `rumble` (0–100) i zmienia znaczenie bajtu `deadzone` @33: 0–50, 0 = strefa
+gry/runtime (bez linii `stick_deadzone`). Zapisywany tylko, gdy któraś z trzech wartości odbiega od 0/0/100. Odczyt
+v1–v6: `deadzone` 20 (dawna domyślna, nigdy niestosowana) → 0, powyżej 50 → 50 (powyżej 90 nadal `EINVAL`),
+`trigger_deadzone` 0, `rumble` 100. Maksymalnie 4096 B
+**v8** dopisuje bajt `language` (0–30; zapisywany tylko przy nadpisaniu języka gry, bajty v4–v7 są wtedy zawsze
+obecne); v1–v7 czytane jako 0 („Domyślny”). **v9** (2026-10-29, runtime `0.2.0-ps5steam.5`, [GAME_PAD.md](GAME_PAD.md) §7)
+dopisuje 5 bajtów: `trigger_rumble` (0–100), `trigger_resistance` (0–100), `light_bar` (`GAME_LIGHT_*` 0–7),
+`input_switch` (0/1), `switch_preset` (`GAME_SWITCH_PRESET_*` 0–2), a bajt `show_fps` bloku opcji runtime może mieć 2
+(„Nakładka wydajności: Rozszerzona”, `GAME_FPS_EXTENDED`). Zapisywany tylko, gdy któreś z nich odbiega od 0; v1–v8
+czytane jako 0, a `show_fps` = 2 w rekordzie v3–v8 to błąd (`EINVAL`, starszy build też by go odrzucił).
+Od 2026-10-30 przełączanie w grze jest zawsze włączone: bajt `input_switch` zostaje (odczyt i zapis bez zmian, start gry
+go nie czyta), a sam `switch_preset` ≠ 0 też wymaga v9. **v10** (2026-10-30) dopisuje napis `wine_channels` (u16 długość
++ bajty, 1–95 znaków `[a-z0-9_+\-,]`) — zapisywany tylko przy ustawionej liście (bajty v4–v9 są wtedy zawsze obecne);
+v1–v9 czytane jako pusta lista; pusty napis albo niedozwolony znak w v10 → `EINVAL`. Starsza aplikacja odrzuca rekord
+v10 (`ENOTSUP`, profil tylko do odczytu) — przed wycofaniem aplikacji usunąć własne kanały.
+**v11** (2026-10-30, runtime `0.2.0-ps5steam.6`, możliwość `mouse_wheel`, [GAME_PAD.md](GAME_PAD.md) §8) ma układ v10,
+ale napis `wine_channels` jest zawsze obecny i może być pusty (u16 długość 0). Słowa przypisań (17 przycisków @42, 8 gałek
+@76) mogą mieć wartości `0x103`–`0x108` (`GAME_BIND_MOUSE_X1`, `_X2`, `_WHEEL_UP`, `_WHEEL_DOWN`, `_WHEEL_LEFT`,
+`_WHEEL_RIGHT`). Rekord v11 jest zapisywany tylko, gdy choć jedno przypisanie ma taką wartość (bajty v4–v9 są wtedy zawsze
+obecne); bez nich zapis zostaje przy najniższej wersji jak dotąd (v1–v10). Rekord v1–v10 z którymś z tych słów to błąd
+(`EINVAL`) — tak samo odrzuciłby go starszy build. **Skutki wycofania aplikacji:** starsza aplikacja (np. `14d66c40c5c0`)
+czyta rekord v11 jako nowszy (`ENOTSUP`, `profile.stage 4`, profil tylko do odczytu, start tej gry odmówiony z komunikatem
+o uszkodzonym albo nowszym profilu, edytor proponuje „Przywróć domyślne”) — przed wycofaniem aplikacji usunąć w nowej
+przypisania myszy `.6` (profil wraca do v10 lub niższej). Dotyczy to tylko gier z takimi przypisaniami.
+Przy `show_fps` = 2 lista `env` ma najwyżej 4 zmienne i bez `DXVK_HUD`/`GALLIUM_HUD` (jedna linia jest dla HUD-a DXVK). (największy możliwy profil v4 — wszystkie napisy, 5 zmiennych po 143 B i przełącznik Cloud — ma 3379 B; test `encode 9 5`).
+
+Dekodowanie odrzuca (`EINVAL`) każdy błąd sumy, długości, wypełnienia, wartości spoza zakresu, ścieżkę
+nieznormalizowaną, `exe` bez `.exe`, niepoprawny UTF-8, znaki sterujące; wersja > 11 → `ENOTSUP`; v1–v10 ze słowem przypisania `0x103`–`0x108` → `EINVAL`; v10 odrzuca pustą albo niepoprawną listę kanałów; v9 odrzuca wartości spoza zakresów i brak bajtów; v8 odrzuca `language` > 30 i brak bajtu; v4 odrzuca `cloud_off` > 1 i brak bajtu, v5 `steam_mode` > 2, v6 `wine_debug` > 2, v7 strefy > 50 i `rumble` > 100; v3 odrzuca też zmienne środowiska niezgodne z regułami runtime i wartości spoza zakresu.
+
+Zgodność wersji (jak `ui-prefs.bin`): zapis wybiera **najniższą** wersję, która mieści profil — v1, dopóki
+`ddraw` i opcje runtime są domyślne (starsze buildy dalej czytają i zapisują plik), v2 z `ddraw = WINE` przy domyślnych
+opcjach runtime, v3 dopiero gdy któraś opcja runtime różni się od domyślnej, **v4 tylko przy wyłączonej synchronizacji Steam
+Cloud** (włączona — domyślna — nigdy nie podnosi wersji; starszy build traktuje rekord v4 jak każdy nowszy: nie nadpisze go i nie
+uruchomi tej gry, dopóki gracz nie włączy synchronizacji z powrotem albo profil nie zostanie usunięty) (starszy build traktuje rekord v2/v3 jak
+nowszą wersję: nie nadpisze go i nie uruchomi tej gry, dopóki profil nie wróci do wartości domyślnych w nowym buildzie
+albo nie zostanie usunięty). Wybory pliku, parametrów i katalogu roboczego nie podnoszą wersji (pola i bity są w v1).
+Rekordy v1 i v2 wczytują się bez zmian (`ddraw = GAME` w v1, opcje runtime domyślne).
+
+**v13** (od 1.2.0, runtime `.23`): układ v12 + bajt `children` (0/1, „Procesy pomocnicze”); bajt `graphics` @29 może mieć 5
+(`wined3d`) albo 6 (`2d`), a `detected.graphics` nadal najwyżej 4. Zapisywany tylko, gdy `graphics` > 4 albo `children` = 1;
+v1–v12 czytane jako `children` 0, a `graphics` 5/6 w rekordzie v1–v12 to błąd (`EINVAL`). Starsza aplikacja (1.1.x) czyta rekord v13
+jako nowszy (`ENOTSUP`, profil tylko do odczytu) — przed wycofaniem aplikacji wybrać inną grafikę i wyłączyć procesy pomocnicze.
+
+**v14** (od 1.2.0, runtime `.23`): układ v13 + bajt `dxvk` (0 albo 3, „DXVK”). Zapisywany tylko, gdy `dxvk` = 3 (v14 z zerem, 1, 2
+albo 4+ to błąd `EINVAL`); v1–v13 czytane jako 0. Aplikacja 1.1.x czyta rekord v14 jako nowszy — przed wycofaniem wybrać „Domyślny”.
+
+### Magazyn
+
+- `game_profile_store_open(store, katalog)` tworzy katalog (0700) i otwiera go przez `PrivateStore`
+  z blokadą `profiles.lock`; zapis atomowy (`*.tmp` → `rename`, `fsync`, odczyt kontrolny).
+- `game_profile_load`: `0` wczytano, `1` brak (zwraca wartości domyślne), `-1` (`EINVAL` uszkodzony lub
+  innej aplikacji, `ENOTSUP` nowsza wersja).
+- `game_profile_save`: nie nadpisuje rekordu nowszej wersji (`ENOTSUP`) ani rekordu większego niż
+  4096 B (`EFBIG` — nie wiemy, czyj jest; usunięcie tylko jawne przez `game_profile_remove`).
+  Uszkodzony rekord bieżącej wersji wolno nadpisać.
+- Brak wyliczania katalogu (celowo): `opendir/readdir/closedir` nie są eksportowane przez natywny shim
+  libc (`third_party/native-app/runtime/api-surface.txt`). Listę gier daje skan instalacji (WP-A).
+
+### Diagnostyka `profile.stage`
+
+| `result` | Etap | `error` |
+| --- | --- | --- |
+| 1 | wczytano | 0 |
+| 2 | brak profilu (domyślny) | 0 |
+| 3 | rekord uszkodzony / niebezpieczny | `errno` |
+| 4 | rekord nowszej wersji lub za duży | `ENOTSUP` / `EFBIG` |
+| 5 | zapisano | 0 |
+| 6 | zapis nieudany | `errno` |
+| 7 | wykrycie zastosowane | `compat × 16 + reason` (≤ 54) |
+| 7 | (z `game_launch`, każdy start) sygnały pada | ≥ 128: maska [GAME_PAD.md](GAME_PAD.md) §4 + 64 (tryb `dualsense`) + 128 |
+| 8 | usunięto | 0 |
+| 21–31 | polecenie „Moje presety” (20 + `GAME_PRESET_CMD_*`, [GAME_PRESETS.md](GAME_PRESETS.md) §7) | `errno` albo 0 |
+| 33 | aktualizacja presetu zapisała gry | liczba gier |
+| 34 | gra odłączona od presetu po własnej zmianie | 0 |
+
+### Moje presety (noc 2026-11-15, L3)
+
+Nazwane presety ustawień gry (grafika, sterowanie, opcje runtime, chmura, emulacja Steam, log Wine, dodatki pada, „Język
+gry”) w `<prywatny korzeń>/presets/presets.bin`; gry używające presetu dostają każdą jego aktualizację do swojego profilu
+(format profilu v1–v11 bez zmian). Eksport/import do plików `.ps5pcgl`. Opis: [GAME_PRESETS.md](GAME_PRESETS.md).
+
+## 3. Decyzje
+
+- Ścieżki w profilu są względne wobec katalogu gry (`/`); WP-F zamienia je na `Z:\…` (prospero-win).
+- Kopia bez SteamStub leży obok oryginału (`*.ps5steam.exe`); profil wskazuje ją w `unwrapped`,
+  a o jej użyciu decyduje launcher po ponownej kontroli licencji.
+- Tryb sterowania zmienia się automatycznie tylko według ostrożnej reguły z §2 (stare gry DirectDraw/D3D8
+  albo DirectInput bez importów grafiki, bez XInput); XInput bywa ładowany dynamicznie, więc sam brak
+  importu XInput nie wystarcza. Wybór gracza (bit `INPUT`) nigdy nie jest zmieniany.
+- DirectDraw (`ddraw`) nie jest wykrywane — to przełącznik do prób na konsoli (wrapper gry kontra ddraw Wine).
+- (2026-10-25, „Profil gry”) Domyślny pad wybierany **per gra**: DualSense tylko dla gier z natywną obsługą DualSense
+  (SDL2/SDL3, libScePad, Unity Input System, Rewired), bo w `mode = dualsense` XInput nie widzi pada; reszta — pad Xbox.
+  Wynik wykrycia widać w edytorze („Automatycznie: …”) i zawsze można go zmienić.
+- (2026-10-27, runtime `.4`) Domyślny pad: DualSense tylko przy znaczniku treści albo z listy znanych gier (Trine 2 →
+  zawsze Xbox). Strojenie pada w rekordzie v7 (`deadzone`, `trigger_deadzone`, `rumble`; nazwy i zakresy Playdena).
+  D3D12: wykrycie także z Agility SDK i nazwy `d3d12.dll` w exe; bez VKD3D gra ze starszym Direct3D przechodzi na DXVK
+  zamiast odmowy ([GAME_LAUNCH.md](GAME_LAUNCH.md) krok 8). Testy: `test_dualsense_default_needs_real_support_and_trine_2_keeps_the_xbox_pad`,
+  `test_version_7_record_carries_pad_tuning_and_reads_the_old_dead_zone_default_as_none` (`tests/test_game_profile.py`),
+  `test_content_markers_ascii_utf16_case_and_block_boundaries` (`tests/test_pe_image.py`),
+  `test_trine_2_old_sdl2_and_bare_input_libraries_keep_the_xbox_pad`, `test_direct3d_12_path_with_vkd3d_and_fallback_without_it`,
+  `test_pad_tuning_reaches_a_runtime_04_profile`, `test_media_and_dotnet_registry_reach_existing_prefixes_once`
+  (`tests/test_game_launch.py`).
+- (2026-10-25) Opcje runtime (rekord v3) tylko z kluczami przypiętego parsera v0.2.0 (`[display]`, `[runtime]`,
+  `[debug] env`) — bez możliwości runtime; `cpu` generator emituje tylko dla gier 32-bitowych.
+- (2026-10-25) Parametry: limit edytora 511 bajtów (pole profilu ma 512 B z NUL; generator i parser dopuszczają 512) —
+  zmiana pola na 513 B zepsułaby odczyt rekordów w starszych buildach.
+- (2026-10-26) „Emulacja Steam” (rekord v5, ostatni wiersz huba „Profil gry”, ←/→ albo ✕, □ = Automatycznie; hub
+  przewija się jak „Opcje runtime”, 9 wierszy): tryb steamclient dla DiRT Rally. Przy okazji: edytor zapisywał
+  „Synchronizację Steam Cloud” tylko w pamięci — `merge_edit` (`game_launch.c`) nie przenosił `cloud_off` do zapisanego
+  rekordu; teraz przenosi `cloud_off` i `steam_mode` (test `test_signature_checking_game_runs_with_the_steamclient…`).
+- (2026-10-26) „Log diagnostyczny Wine” (rekord v6, wiersz „Opcje runtime” przed zmiennymi środowiska — 14 wierszy):
+  krok 4 planu nocnego. Rozpoznanie: tytuł prospero-win **od v0.2.0** ma klucz `[debug] winedebug` (`pw_game_profile.c`
+  `debug_field`, `native/wine64_main.c`: `extra[0]` = `WINEDEBUG`, rekord telemetrii `PW_WINE64 winedebug=`), nietknięty
+  przez łatki forka — sprawdzone w drzewie tytułu `ad9fb02` (v0.2.0 + 0001–0005) i w vendorowanym parserze. Łatka runtime
+  i wersja `0.2.0-ps5steam.4` nie są więc potrzebne; możliwość `wine_debug` aplikacja przyjmuje dla każdej wersji
+  runtime `0.2.0` / `0.2.0-*` (`runtime_version_capabilities`), a inny runtime musi ją zadeklarować w manifeście.
+  Testy: `test_version_6_record_carries_the_wine_diagnostic_log_level`, `test_wine_diagnostic_log_levels_are_valid_wine_channel_lists`
+  (`tests/test_game_profile.py`), `test_wine_debug_is_written_only_for_the_capability_and_both_parsers_take_it`,
+  `test_wine_debug_capability_follows_the_runtime_version_or_its_declaration` (`tests/test_runtime_prospero.py`),
+  `test_wine_diagnostic_log_reaches_the_profile_only_for_a_runtime_with_wine_debug` (`tests/test_game_launch.py`),
+  scenariusz 73 `tests/app_shell_harness.c`, `ui_bridge_harness` 2741, widoki `game-profile-wine-debug(-unsupported)`.
+- (2026-10-25) „Synchronizacja Steam Cloud” (rekord v4, wiersz huba „Profil gry”, ←/→ albo ✕): wyłączenie pomija oba
+  kroki Cloud uruchomienia; opis i komunikaty ekranów w [STEAM_CLOUD.md](STEAM_CLOUD.md). Test
+  `tests/test_game_profile.py::test_version_4_record_carries_the_cloud_switch_and_default_on_keeps_the_lower_versions`.

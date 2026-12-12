@@ -1,0 +1,1219 @@
+From 49227d2ca2223ff0917ff644474077dcca2b050c Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 16 Nov 2026 05:10:00 +0100
+Subject: [PATCH 70/72] ps5steam: game videos through Media Foundation and
+ DirectShow (Wine patches 1112-1119)
+
+PEERS items 12 and 13: eight Wine patches from PC5 and from MihawkOS
+(GloriousEggroll's Proton fixes), authorship kept:
+
+- 1112 (PC5 Wine 1006): colorcnv and msvproc convert video frames on one
+  thread (Sacred 2 Remastered's videos and splash).
+- 1113 (PC5 Wine 1004, adapted): an MP4's streams are listed as Windows
+  lists them (audio, then video, then the rest, each from the last; the
+  identifiers from 1), by wine/ps5/media/pw_media_rules.h.
+- 1114 (PC5 Wine 1007): an mfplat sample refuses a null buffer.
+- 1115 (PC5 Wine 1008): winedmo gives a video without an average frame
+  rate FFmpeg's guess, uncapped as PC5 tested it (Resident Evil 2's WMV
+  cutscenes with DisableGstByteStreamHandler).
+- 1116 (PC5 Wine 1013, adapted): winegstreamer keeps the frame rate an
+  ASF video's file states (pw_media_frame_rate: the same result as PC5's
+  expression, at most 240 fps).
+- 1117 (MihawkOS 2008): quartz waits for the paused state with a timeout
+  (Tokyo Necro).
+- 1118 (MihawkOS 2009): mfreadwrite ignores late events from a shut-down
+  source (Atelier Marie Remake).
+- 1119 (MihawkOS 2022): mf calls the sample grabber's callback outside
+  the sink's lock (GRANDIA II HD Remaster).
+
+MihawkOS 2087 (wow64 demuxer_destroy) is already in Wine 11.17.
+
+tools/build_wine_ps5.sh stages pw_media_rules.h beside winegstreamer's
+sources (and in the configure stamp); media_source.c includes it on
+every host, so tools/build_host_wine.sh stages it too. colorcnv,
+msvproc, mfplat, mfreadwrite and mf join the PE modules (quartz is one
+already), so the runtime ships the patched ones. Host test:
+test_pw_media_rules (MP4 detection, stream order against mfsrcsnk's own
+map, identifiers, the frame rate against PC5's expression).
+
+Ported from bornaradusin/PC5 fb458e5 patches/prospero-win/0133, 0137,
+0138, 0140, 0147 (Wine 1004, 1006, 1007, 1008, 1013) and
+mihawk-99/PS5_MihawkOS ee6f530 wine/patches 2008, 2009, 2022,
+LGPL-2.1-or-later.
+---
+ Makefile                                      |   3 +-
+ tests/test_build_wine_ps5.py                  |   6 +-
+ tests/test_pw_media_rules.c                   | 203 +++++++++++++++++
+ tools/build_host_wine.sh                      |   6 +-
+ tools/build_wine_ps5.sh                       |  12 +-
+ ...c-convert-video-frames-on-one-thread.patch |  55 +++++
+ ...ams-are-listed-as-windows-lists-them.patch | 206 ++++++++++++++++++
+ ...fplat-a-sample-refuses-a-null-buffer.patch |  34 +++
+ ...-an-average-frame-rate-gets-ffmpeg-s.patch |  45 ++++
+ ...keeps-the-frame-rate-its-file-states.patch |  58 +++++
+ ...-for-the-paused-state-with-a-timeout.patch |  36 +++
+ ...-late-events-from-a-shut-down-source.patch |  97 +++++++++
+ ...e-grabber-callback-outside-sink-lock.patch | 102 +++++++++
+ wine/ps5/media/pw_media_rules.h               | 138 ++++++++++++
+ 14 files changed, 997 insertions(+), 4 deletions(-)
+ create mode 100644 tests/test_pw_media_rules.c
+ create mode 100644 wine/patches/1112-colorcnv-msvproc-convert-video-frames-on-one-thread.patch
+ create mode 100644 wine/patches/1113-winegstreamer-ps5-an-mp4-s-streams-are-listed-as-windows-lists-them.patch
+ create mode 100644 wine/patches/1114-mfplat-a-sample-refuses-a-null-buffer.patch
+ create mode 100644 wine/patches/1115-winedmo-a-video-without-an-average-frame-rate-gets-ffmpeg-s.patch
+ create mode 100644 wine/patches/1116-winegstreamer-an-asf-video-keeps-the-frame-rate-its-file-states.patch
+ create mode 100644 wine/patches/1117-quartz-wait-for-the-paused-state-with-a-timeout.patch
+ create mode 100644 wine/patches/1118-mfreadwrite-ignore-late-events-from-a-shut-down-source.patch
+ create mode 100644 wine/patches/1119-mf-call-sample-grabber-callback-outside-sink-lock.patch
+ create mode 100644 wine/ps5/media/pw_media_rules.h
+
+diff --git a/Makefile b/Makefile
+index 6eb64a4..324831a 100644
+--- a/Makefile
++++ b/Makefile
+@@ -82,6 +82,7 @@ $(eval $(call test_rule,test_pw_overlay,tests/test_pw_overlay.c native/pw_overla
+ $(eval $(call test_rule,test_pw_url,tests/test_pw_url.c native/pw_url_overlay.c native/pw_url_qr.c native/pw_overlay.c native/pw_stall.c,))
+ $(eval $(call test_rule,test_pw_videoout_quiesce,tests/test_pw_videoout_quiesce.c native/pw_display_quiesce.c,))
+ $(eval $(call test_rule,test_pw_disk_space,tests/test_pw_disk_space.c,))
++$(eval $(call test_rule,test_pw_media_rules,tests/test_pw_media_rules.c,))
+ $(eval $(call test_rule,test_pw_session_state,tests/test_pw_session_state.c native/pw_session_state.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_game_ini,tests/test_pw_game_ini.c native/pw_game_ini.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_title_sandbox,tests/test_pw_title_sandbox.c native/pw_title_sandbox.c,))
+@@ -166,7 +167,7 @@ $(eval $(call test_rule,test_pw_fx_function,tests/test_pw_fx_function.c,))
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_desktop_send test_pw_console_nowin test_pw_fx_function test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+-	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense \
++	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index 23d5b5a..183d87a 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -37,6 +37,8 @@ def check_patched_pe_staging() -> None:
+     assert all(f'd3dx9_{n}' in added for n in range(24, 44))
+     # 1109: dbghelp (a live process without the Unix loader's address) is a patched PE module.
+     assert 'dbghelp' in added
++    # 1112, 1114, 1117-1119: the Media Foundation and DirectShow modules they change are patched PE modules.
++    assert all(m in added for m in ('colorcnv', 'msvproc', 'mfplat', 'mfreadwrite', 'mf')) and 'quartz' in modules.split()
+     block = text.split('# The patched PE modules,', 1)[1].split('# The PRX link.', 1)[0]
+     block = block[block.index('rm -rf'):]
+     with tempfile.TemporaryDirectory() as directory:
+@@ -257,7 +259,8 @@ def check_vk_runtime_staging() -> None:
+                                      ('win32u', 'win32u', 'pw_desktop_send.h'),
+                                      ('console', 'kernelbase', 'pw_console_nowin.h'),
+                                      ('d3dx9', 'd3dx9_36', 'pw_fx_function.h'),
+-                                     ('context', 'ntdll/unix', 'pw_debug_regs.h')]:
++                                     ('context', 'ntdll/unix', 'pw_debug_regs.h'),
++                                     ('media', 'winegstreamer', 'pw_media_rules.h')]:
+             if f'wine/ps5/{family}/' not in block:
+                 continue
+             original = base / f'wine/ps5/{family}/{name}'
+@@ -298,6 +301,7 @@ def check_vk_runtime_staging() -> None:
+     assert '"$root/wine/ps5/console/pw_console_nowin.h"' in stamp
+     assert '"$root/wine/ps5/d3dx9/pw_fx_function.h"' in stamp
+     assert '"$root/wine/ps5/context/pw_debug_regs.h"' in stamp
++    assert '"$root/wine/ps5/media/pw_media_rules.h"' in stamp
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_pw_media_rules.c b/tests/test_pw_media_rules.c
+new file mode 100644
+index 0000000..36d6044
+--- /dev/null
++++ b/tests/test_pw_media_rules.c
+@@ -0,0 +1,203 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (media): the rules of Wine patches 1113 (an MPEG-4 file's stream order and
++ * identifiers) and 1116 (a video's frame rate), wine/ps5/media/pw_media_rules.h, against the
++ * rules they port (PC5 Wine 1004, 1013) and mfsrcsnk's media_source_init_stream_map. */
++#include "../wine/ps5/media/pw_media_rules.h"
++#include <assert.h>
++#include <limits.h>
++#include <stdio.h>
++#include <string.h>
++
++static int mp4(const char *box)
++{
++    unsigned char header[8] = { 0, 0, 0, 0x20 };
++    memcpy(header + 4, box, 4);
++    return pw_media_is_mp4(header, sizeof(header));
++}
++
++static void test_mp4(void)
++{
++    static const unsigned char asf[16] = { 0x30, 0x26, 0xb2, 0x75, 0x8e, 0x66, 0xcf, 0x11,
++                                           0xa6, 0xd9, 0x00, 0xaa, 0x00, 0x62, 0xce, 0x6c };
++    static const unsigned char riff[12] = { 'R', 'I', 'F', 'F', 0, 0, 0, 0, 'A', 'V', 'I', ' ' };
++    static const unsigned char ftyp_first[8] = { 'f', 't', 'y', 'p', 0, 0, 0, 0x20 };
++    static const unsigned char mpeg_ps[8] = { 0, 0, 1, 0xba, 0x44, 0, 4, 0 };
++    static const unsigned char ogg[8] = { 'O', 'g', 'g', 'S', 0, 2, 0, 0 };
++    unsigned char header[8] = { 0, 0, 0, 0x18, 'f', 't', 'y', 'p' };
++
++    assert(mp4("ftyp") && mp4("moov") && mp4("mdat") && mp4("wide") && mp4("free"));
++    assert(!mp4("FTYP") && !mp4("ftyq") && !mp4("skip") && !mp4("uuid") && !mp4("\0\0\0\0"));
++    assert(!pw_media_is_mp4(asf, sizeof(asf)) && !pw_media_is_mp4(riff, sizeof(riff)));
++    assert(!pw_media_is_mp4(ftyp_first, sizeof(ftyp_first)) && !pw_media_is_mp4(mpeg_ps, sizeof(mpeg_ps)));
++    assert(!pw_media_is_mp4(ogg, sizeof(ogg)));
++    /* A short read is no MPEG-4 file. */
++    assert(pw_media_is_mp4(header, 8) && !pw_media_is_mp4(header, 7) && !pw_media_is_mp4(header, 0));
++    assert(!pw_media_is_mp4(NULL, 8));
++    assert(pw_media_id_base(1) == 1 && pw_media_id_base(0) == 0);
++}
++
++/* mfsrcsnk's media_source_init_stream_map (Wine 11.17) for "video/mp4", as Wine writes it. */
++static unsigned int mfsrcsnk_order(const unsigned char *kinds, unsigned int count, unsigned int *order)
++{
++    int i, n = 0;
++
++    for (i = (int)count - 1; i >= 0; i--) if (kinds[i] == PW_MEDIA_KIND_AUDIO) order[n++] = i;
++    for (i = (int)count - 1; i >= 0; i--) if (kinds[i] == PW_MEDIA_KIND_VIDEO) order[n++] = i;
++    for (i = (int)count - 1; i >= 0; i--)
++        if (kinds[i] != PW_MEDIA_KIND_AUDIO && kinds[i] != PW_MEDIA_KIND_VIDEO) order[n++] = i;
++    return n;
++}
++
++static void check_order(const unsigned char *kinds, unsigned int count, int is_mp4, const unsigned int *want)
++{
++    unsigned int order[16], seen[16] = { 0 }, i;
++
++    memset(order, 0xff, sizeof(order));
++    assert(pw_media_stream_order(kinds, count, is_mp4, order) == count);
++    for (i = 0; i < count; ++i)
++    {
++        assert(order[i] == want[i]);
++        assert(order[i] < count && !seen[order[i]]++);
++    }
++    assert(order[count] == UINT_MAX); /* nothing written past count */
++}
++
++static void test_order(void)
++{
++    static const unsigned char va[] = { PW_MEDIA_KIND_VIDEO, PW_MEDIA_KIND_AUDIO };
++    static const unsigned char mixed[] = { PW_MEDIA_KIND_VIDEO, PW_MEDIA_KIND_AUDIO, PW_MEDIA_KIND_AUDIO,
++                                           PW_MEDIA_KIND_OTHER, PW_MEDIA_KIND_VIDEO, 7 };
++    static const unsigned char video[] = { PW_MEDIA_KIND_VIDEO };
++    static const unsigned int va_mp4[] = { 1, 0 }, va_other[] = { 0, 1 };
++    static const unsigned int mixed_mp4[] = { 2, 1, 4, 0, 5, 3 }, mixed_other[] = { 0, 1, 2, 3, 4, 5 };
++    static const unsigned int zero[] = { 0 };
++    unsigned int order[16], ref[16], count, mask, i;
++    unsigned char kinds[8];
++
++    /* Sacred 2 Remastered's splash: the parser lists the picture first; Windows lists the sound first. */
++    check_order(va, 2, 1, va_mp4);
++    check_order(va, 2, 0, va_other);
++    check_order(mixed, 6, 1, mixed_mp4);
++    check_order(mixed, 6, 0, mixed_other);
++    check_order(video, 1, 1, zero);
++    check_order(video, 1, 0, zero);
++    order[0] = 77;
++    assert(pw_media_stream_order(va, 0, 1, order) == 0 && order[0] == 77);
++    assert(pw_media_stream_order(va, 0, 0, order) == 0 && order[0] == 77);
++
++    /* Every mix of up to 6 streams of 3 kinds (and one value no kind has): as mfsrcsnk orders them. */
++    for (count = 1; count <= 6; ++count)
++    {
++        unsigned int total = 1;
++        for (i = 0; i < count; ++i) total *= 4;
++        for (mask = 0; mask < total; ++mask)
++        {
++            unsigned int m = mask;
++            for (i = 0; i < count; ++i, m /= 4) kinds[i] = m % 4 == 3 ? 9 : (unsigned char)(m % 4);
++            assert(pw_media_stream_order(kinds, count, 1, order) == count);
++            assert(mfsrcsnk_order(kinds, count, ref) == count);
++            assert(!memcmp(order, ref, count * sizeof(*order)));
++        }
++    }
++}
++
++static void test_index(void)
++{
++    unsigned int index = 99;
++
++    /* MPEG-4: identifiers 1..count. */
++    assert(!pw_media_stream_index(0, 1, 2, &index) && index == 99);
++    assert(pw_media_stream_index(1, 1, 2, &index) && index == 0);
++    assert(pw_media_stream_index(2, 1, 2, &index) && index == 1);
++    assert(!pw_media_stream_index(3, 1, 2, &index) && index == 1);
++    assert(!pw_media_stream_index(UINT_MAX, 1, 2, &index));
++    /* Any other file: identifiers 0..count-1, as before. */
++    assert(pw_media_stream_index(0, 0, 2, &index) && index == 0);
++    assert(pw_media_stream_index(1, 0, 2, &index) && index == 1);
++    assert(!pw_media_stream_index(2, 0, 2, &index));
++    assert(!pw_media_stream_index(UINT_MAX, 0, UINT_MAX, &index));
++    assert(!pw_media_stream_index(0, 0, 0, &index) && !pw_media_stream_index(1, 1, 0, &index));
++}
++
++/* PC5 Wine 1013's rule (ffmpeg_parser.c create_stream), as it reads with doubles. */
++static void pc5_parser_rate(int avg_num, int avg_den, int r_num, int r_den, int asf, int *num, int *den)
++{
++    int fnum = avg_num, fden = avg_den;
++
++    if (!(avg_num > 0 && avg_den > 0)) { fnum = r_num; fden = r_den; }
++    if (asf && !(avg_num > 0 && avg_den > 0) && !(fnum > 0 && fden > 0 && (double)fnum / fden <= 240.0))
++    {
++        fnum = 0;
++        fden = 1;
++    }
++    *num = fnum;
++    *den = fden;
++}
++
++static void rate(int an, int ad, int gn, int gd, int cap, int wn, int wd)
++{
++    int num = -5, den = -5;
++    pw_media_frame_rate(an, ad, gn, gd, cap, &num, &den);
++    if (num != wn || den != wd)
++    {
++        fprintf(stderr, "rate %d/%d guess %d/%d cap %d: %d/%d, want %d/%d\n", an, ad, gn, gd, cap, num, den, wn, wd);
++        assert(0);
++    }
++}
++
++static void test_rate(void)
++{
++    static const int values[] = { INT_MIN, -1000, -1, 0, 1, 2, 24, 25, 30, 239, 240, 241, 480, 1000, 1001,
++                                  30000, 90000, INT_MAX };
++    const int n = (int)(sizeof(values) / sizeof(values[0]));
++    int a, b, c, d, cap, num, den, pnum, pden;
++
++    assert(pw_media_rate_valid(1, 1) && !pw_media_rate_valid(0, 1) && !pw_media_rate_valid(1, 0));
++    assert(!pw_media_rate_valid(-30, -1) && !pw_media_rate_valid(30, -1));
++    assert(pw_media_rate_plausible(240, 1) && !pw_media_rate_plausible(241, 1) && pw_media_rate_plausible(480, 2));
++    assert(pw_media_rate_plausible(30000, 1001) && !pw_media_rate_plausible(1000, 1));
++    assert(!pw_media_rate_plausible(INT_MAX, 1) && pw_media_rate_plausible(INT_MAX, INT_MAX));
++
++    /* The container's average wins. */
++    rate(30000, 1001, 1000, 1, 1, 30000, 1001);
++    rate(30, 1, 60, 1, 0, 30, 1);
++    /* Resident Evil 2's WMV: no average; FFmpeg's guess is the film's rate. */
++    rate(0, 0, 30, 1, 1, 30, 1);
++    rate(0, 1, 30000, 1001, 1, 30000, 1001);
++    /* An ASF file's millisecond clock (1000) is still no rate. */
++    rate(0, 0, 1000, 1, 1, 0, 1);
++    rate(0, 0, 241, 1, 1, 0, 1);
++    rate(0, 0, 240, 1, 1, 240, 1);
++    rate(0, 0, 0, 0, 1, 0, 1);
++    rate(-25, 1, 25, 1, 1, 25, 1);
++    /* No cap (every other container in the FFmpeg parser): the guess as it is, as before. */
++    rate(0, 0, 1000, 1, 0, 1000, 1);
++    rate(0, 0, 0, 0, 0, 0, 0);
++
++    /* The same as PC5 1013's rule for ASF and the parser's own rule for any other container. */
++    for (a = 0; a < n; ++a) for (b = 0; b < n; ++b) for (c = 0; c < n; ++c) for (d = 0; d < n; ++d)
++        for (cap = 0; cap <= 1; ++cap)
++        {
++            pw_media_frame_rate(values[a], values[b], values[c], values[d], cap, &num, &den);
++            pc5_parser_rate(values[a], values[b], values[c], values[d], cap, &pnum, &pden);
++            if (num != pnum || den != pden)
++            {
++                fprintf(stderr, "%d/%d %d/%d cap %d: %d/%d, PC5 %d/%d\n", values[a], values[b], values[c],
++                        values[d], cap, num, den, pnum, pden);
++                assert(0);
++            }
++            /* What a media type is given is a rate or no rate (0/1), never a guess beyond the cap. */
++            if (cap) assert(pw_media_rate_valid(values[a], values[b]) || pw_media_rate_plausible(num, den)
++                            || (num == 0 && den == 1));
++        }
++}
++
++int main(void)
++{
++    test_mp4();
++    test_order();
++    test_index();
++    test_rate();
++    puts("test_pw_media_rules: ok");
++    return 0;
++}
+diff --git a/tools/build_host_wine.sh b/tools/build_host_wine.sh
+index 10d044b..b7511b9 100755
+--- a/tools/build_host_wine.sh
++++ b/tools/build_host_wine.sh
+@@ -81,6 +81,9 @@ cp "$root/wine/ps5/console/pw_console_nowin.h" "$tree/dlls/kernelbase/pw_console
+ # PS5 PC Game Launcher (d3dx9, Wine patches 1105-1106): effect.c includes it on every host.
+ cp "$root/wine/ps5/d3dx9/pw_fx_function.h" "$tree/dlls/d3dx9_36/pw_fx_function.h" ||
+     fail "cannot stage the effect compiler's decisions"
++# PS5 PC Game Launcher (media, Wine patch 1113): winegstreamer's media_source.c (PE) includes it on every host.
++cp "$root/wine/ps5/media/pw_media_rules.h" "$tree/dlls/winegstreamer/pw_media_rules.h" ||
++    fail "cannot stage the video rules"
+ 
+ # winegstreamer's PE side is the console's media decoders and parsers (patch
+ # 0490), built here whether or not the PC has GStreamer; its Unix side and
+@@ -91,7 +94,8 @@ configure_args="--prefix=/usr --enable-archs=i386,x86_64 --disable-tests --enabl
+ stamp=$({ printf '%s\n' "$commit" "$configure_args"
+           for patch in $ordered; do cat "$patches/$patch"; done
+           cat "$root/wine/ps5/memory/pw_wine_vm.h" "$root/wine/ps5/ntdll/pw_ntdll_query.h" \
+-              "$root/wine/ps5/console/pw_console_nowin.h" "$root/wine/ps5/d3dx9/pw_fx_function.h"; } | sha256sum | cut -c1-64)
++              "$root/wine/ps5/console/pw_console_nowin.h" "$root/wine/ps5/d3dx9/pw_fx_function.h" \
++              "$root/wine/ps5/media/pw_media_rules.h"; } | sha256sum | cut -c1-64)
+ build=$work/build
+ if [ ! -f "$build/Makefile" ] || [ "$(cat "$build/.prospero-stamp" 2>/dev/null)" != "$stamp" ]; then
+     rm -rf "$build"
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 3eb7575..fd94173 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -137,6 +137,11 @@ PE_MODULES="$PE_MODULES d3dx9_34 d3dx9_35 d3dx9_36 d3dx9_37 d3dx9_38 d3dx9_39 d3
+ # PS5 PC Game Launcher 0.2.0-ps5steam.21 (1109, from MihawkOS 2101): dbghelp takes a live process without the Unix
+ # loader's address (always 0 on the console), so SymInitialize and a crash handler's MiniDumpWriteDump work.
+ PE_MODULES="$PE_MODULES dbghelp"
++# PS5 PC Game Launcher 0.2.0-ps5steam.21 (1112, 1114, 1117-1119, from PC5 and MihawkOS): game videos through Media
++# Foundation and DirectShow - colorcnv and msvproc convert frames on one thread, mfplat's sample refuses a null buffer,
++# mfreadwrite ignores a shut-down source's late events, mf calls the sample grabber's callback outside its lock (quartz,
++# above, waits for the paused state with a timeout). winegstreamer's PE side (1113) is built by build-wine-ps5.sh.
++PE_MODULES="$PE_MODULES colorcnv msvproc mfplat mfreadwrite mf"
+ # PS5 PC Game Launcher 0.2.0-ps5steam.19 (1081, pad_playstation): xinput1_3 (above) makes the title's controller a
+ # DualShock 4 in dualsense mode when the title sets PW_DUALSENSE_PAD=dualshock4.
+ # PS5 PC Game Launcher 0.2.0-ps5steam.21 (1087, from Playden's runtime 1018): iphlpapi lists the adapters without DNS
+@@ -356,6 +361,10 @@ cp "$root/wine/ps5/d3dx9/pw_fx_function.h" "$tree/dlls/d3dx9_36/pw_fx_function.h
+ # PS5 PC Game Launcher (Wine patch 1108, from MihawkOS 2083): a thread reads back the debug registers it set.
+ cp "$root/wine/ps5/context/pw_debug_regs.h" "$tree/dlls/ntdll/unix/pw_debug_regs.h" ||
+     fail "cannot stage the debug registers' rule"
++# PS5 PC Game Launcher (media, Wine patches 1113, 1116): the video rules, which winegstreamer's
++# media_source.c (PE) and ffmpeg_parser.c (Unix) include.
++cp "$root/wine/ps5/media/pw_media_rules.h" "$tree/dlls/winegstreamer/pw_media_rules.h" ||
++    fail "cannot stage the video rules"
+ 
+ cflags=${CFLAGS:--g -O2}
+ 
+@@ -372,7 +381,8 @@ stamp=$(
+           "$root/wine/ps5/ntdll/pw_ntdll_query.h" "$root/wine/ps5/win32u/pw_desktop_send.h" \
+           "$root/wine/ps5/console/pw_console_nowin.h" \
+           "$root/wine/ps5/d3dx9/pw_fx_function.h" \
+-          "$root/wine/ps5/context/pw_debug_regs.h"; } | sha256sum | cut -c1-64)
++          "$root/wine/ps5/context/pw_debug_regs.h" \
++          "$root/wine/ps5/media/pw_media_rules.h"; } | sha256sum | cut -c1-64)
+ build=$work/build
+ if [ ! -f "$build/Makefile" ] || [ "$(cat "$build/.prospero-stamp" 2>/dev/null)" != "$stamp" ]; then
+     rm -rf "$build"
+diff --git a/wine/patches/1112-colorcnv-msvproc-convert-video-frames-on-one-thread.patch b/wine/patches/1112-colorcnv-msvproc-convert-video-frames-on-one-thread.patch
+new file mode 100644
+index 0000000..e0dcd7f
+--- /dev/null
++++ b/wine/patches/1112-colorcnv-msvproc-convert-video-frames-on-one-thread.patch
+@@ -0,0 +1,55 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: bornaradusin <bornaradusin@users.noreply.github.com>
++Date: Sun, 8 Nov 2026 12:00:00 +0000
++Subject: [PATCH] colorcnv, msvproc: Convert video frames on one thread.
++
++The color converter and the video processor set swscale's "threads"
++option to 0, which starts a thread for each CPU (up to 16) each time an
++input or output format is set. On a PS5 title those threads fail to
++start, so sws_init_context returns AVERROR(EAGAIN) from the Windows
++pthread wrapper and every conversion fails: Sacred 2 Remastered logged
++"color_convert_init ret -11" 643 times and showed its videos black.
++One thread converts a frame fast enough, and starts nothing.
++
++Games: Sacred 2 Remastered (black videos); any game whose videos go
++through the color converter or the video processor MFT.
++
++Ported to PS5 PC Game Launcher as Wine patch 1112.
++Ported from PC5 (bornaradusin/PC5 v2.3.13) fb458e5 patches/prospero-win/0137-PC5-video-frames-are-converted-on-one-thread-so-a-ga.patch (its Wine patch 1006, applied unchanged) (LGPL-2.1-or-later).
++---
++ dlls/colorcnv/color_converter.c | 5 ++++-
++ dlls/msvproc/video_processor.c  | 5 ++++-
++ 2 files changed, 8 insertions(+), 2 deletions(-)
++
++diff --git a/dlls/colorcnv/color_converter.c b/dlls/colorcnv/color_converter.c
++index 38981e4..3c7c239 100644
++--- a/dlls/colorcnv/color_converter.c
+++++ b/dlls/colorcnv/color_converter.c
++@@ -592,7 +592,10 @@ static HRESULT color_convert_init(struct color_convert *impl)
++     video_frame_init_aperture(&impl->output_frame, &impl->output_format);
++ 
++     av_opt_set(impl->context, "sws_flags", "neighbor", 0);
++-    av_opt_set_int(impl->context, "threads", 0, 0);
+++    /* One thread: with 0, swscale starts a thread for each CPU each time the format is set,
+++     * and on a PS5 title those threads fail to start (EAGAIN), so every frame stayed black
+++     * (Sacred 2 Remastered's videos). A frame is converted fast enough without them. */
+++    av_opt_set_int(impl->context, "threads", 1, 0);
++     av_opt_set_int(impl->context, "srcw", impl->input_frame.width, 0);
++     av_opt_set_int(impl->context, "srch", impl->input_frame.height, 0);
++     av_opt_set_pixel_fmt(impl->context, "src_format", impl->input_frame.format, 0);
++diff --git a/dlls/msvproc/video_processor.c b/dlls/msvproc/video_processor.c
++index f2ad3e0..ef238c7 100644
++--- a/dlls/msvproc/video_processor.c
+++++ b/dlls/msvproc/video_processor.c
++@@ -557,7 +557,10 @@ static HRESULT video_processor_init(struct video_processor *impl)
++     video_frame_init_aperture(&impl->output_frame, impl->input_format);
++ 
++     av_opt_set(impl->context, "sws_flags", "neighbor", 0);
++-    av_opt_set_int(impl->context, "threads", 0, 0);
+++    /* One thread: with 0, swscale starts a thread for each CPU each time the format is set,
+++     * and on a PS5 title those threads fail to start (EAGAIN), so every frame stayed black
+++     * (Sacred 2 Remastered's videos). A frame is converted fast enough without them. */
+++    av_opt_set_int(impl->context, "threads", 1, 0);
++     av_opt_set_int(impl->context, "srcw", impl->input_frame.width, 0);
++     av_opt_set_int(impl->context, "srch", impl->input_frame.height, 0);
++     av_opt_set_pixel_fmt(impl->context, "src_format", impl->input_frame.format, 0);
+diff --git a/wine/patches/1113-winegstreamer-ps5-an-mp4-s-streams-are-listed-as-windows-lists-them.patch b/wine/patches/1113-winegstreamer-ps5-an-mp4-s-streams-are-listed-as-windows-lists-them.patch
+new file mode 100644
+index 0000000..e32fbb3
+--- /dev/null
++++ b/wine/patches/1113-winegstreamer-ps5-an-mp4-s-streams-are-listed-as-windows-lists-them.patch
+@@ -0,0 +1,206 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: bornaradusin <bornaradusin@users.noreply.github.com>
++Date: Fri, 6 Nov 2026 10:00:00 +0000
++Subject: [PATCH] winegstreamer: An MPEG-4 file's streams are listed as Windows
++ lists them.
++
++Windows' MPEG-4 source lists a file's audio streams first, then its video,
++then the rest, numbered from 1, as Wine's own mfsrcsnk does
++(media_source_init_stream_map). The byte-stream handler of winegstreamer,
++which plays MP4 on the console (FFmpeg-backed, Wine patch 0490), listed
++them in the parser's order, video first, numbered from 0. A game written
++for Windows may take the first stream for the sound: Sacred 2 Remastered
++asked its splash video's stream 0 for its sound format
++(MFCreateWaveFormatExFromMFMediaType), got the picture's, and stopped
++with its own error.
++
++An MPEG-4 file (its first box "ftyp", or QuickTime's "moov", "mdat",
++"wide" or "free", read from the byte stream before the parser starts and
++the position put back) now has its streams in that order, with
++identifiers from 1; Start maps an identifier back to its stream. Every
++other file (ASF/WMV, AVI, MPEG, Ogg...) keeps the parser's order and
++identifiers from 0, as before.
++
++Adapted for PS5 PC Game Launcher: the rules (pw_media_is_mp4,
++pw_media_id_base, pw_media_stream_order, pw_media_stream_index) live in
++the fork's wine/ps5/media/pw_media_rules.h, which tools/build_wine_ps5.sh
++stages as dlls/winegstreamer/pw_media_rules.h, and are checked on the
++host by tests/test_pw_media_rules.c (against mfsrcsnk's own order for
++every mix of up to six streams). The kinds are read once per stream, the
++order array no longer fails a source without streams (calloc(0)), and a
++short header read is no MPEG-4 file.
++
++Ported to PS5 PC Game Launcher as Wine patch 1113.
++Ported from PC5 (bornaradusin/PC5 v2.3.13) fb458e5 patches/prospero-win/0133-PC5-an-MP4-s-streams-are-listed-as-Windows-lists-the.patch (its Wine patch 1004) (LGPL-2.1-or-later).
++---
++ dlls/winegstreamer/media_source.c | 82 ++++++++++++++++++++++++++++---
++ 1 file changed, 76 insertions(+), 6 deletions(-)
++
++diff --git a/dlls/winegstreamer/media_source.c b/dlls/winegstreamer/media_source.c
++index 4e33d92..2f091ae 100644
++--- a/dlls/winegstreamer/media_source.c
+++++ b/dlls/winegstreamer/media_source.c
++@@ -25,6 +25,9 @@
++ 
++ #include "wine/list.h"
++ 
+++/* PS5 PC Game Launcher (Wine patch 1113): an MPEG-4 file's stream order and identifiers. */
+++#include "pw_media_rules.h"
+++
++ WINE_DEFAULT_DEBUG_CHANNEL(mfplat);
++ 
++ struct object_context
++@@ -189,6 +192,9 @@ struct media_source
++     IMFStreamDescriptor **descriptors;
++     struct media_stream **streams;
++     ULONG stream_count;
+++    /* The first stream's identifier: 1 for an MPEG-4 file, as Windows' MPEG-4 source numbers
+++     * them (streams[i]'s is i + id_base), 0 for any other. */
+++    UINT32 id_base;
++ 
++     enum
++     {
++@@ -612,6 +618,7 @@ static HRESULT media_source_start(struct media_source *source, IMFPresentationDe
++     for (i = 0; i < count; i++)
++     {
++         IMFStreamDescriptor *stream_descriptor;
+++        unsigned int index;
++         BOOL selected;
++         DWORD id;
++ 
++@@ -622,10 +629,10 @@ static HRESULT media_source_start(struct media_source *source, IMFPresentationDe
++         {
++             if (FAILED(hr = IMFStreamDescriptor_GetStreamIdentifier(stream_descriptor, &id)))
++                 WARN("Failed to get stream descriptor id, hr %#lx\n", hr);
++-            else if (id >= source->stream_count)
+++            else if (!pw_media_stream_index(id, source->id_base, source->stream_count, &index))
++                 WARN("Invalid stream descriptor id %lu, hr %#lx\n", id, hr);
++             else if (selected)
++-                IMFStreamDescriptor_AddRef((descriptors[id] = stream_descriptor));
+++                IMFStreamDescriptor_AddRef((descriptors[index] = stream_descriptor));
++ 
++             IMFStreamDescriptor_Release(stream_descriptor);
++         }
++@@ -1640,12 +1647,67 @@ static void media_source_init_descriptors(struct media_source *source)
++     }
++ }
++ 
+++/* An MPEG-4 file (MP4, M4V, MOV, 3GP): its first box, at 4, is "ftyp" (QuickTime files may
+++ * start with "moov", "mdat", "wide" or "free"; pw_media_is_mp4). Read before the parser reads it,
+++ * and the stream's position put back. */
+++static BOOL byte_stream_is_mp4(IMFByteStream *stream)
+++{
+++    BYTE header[PW_MEDIA_MP4_HEADER_BYTES];
+++    QWORD position;
+++    ULONG size = 0;
+++    BOOL found = FALSE;
+++
+++    if (FAILED(IMFByteStream_GetCurrentPosition(stream, &position)))
+++        return FALSE;
+++    if (SUCCEEDED(IMFByteStream_SetCurrentPosition(stream, 0))
+++            && SUCCEEDED(IMFByteStream_Read(stream, header, sizeof(header), &size)))
+++        found = pw_media_is_mp4(header, size);
+++    IMFByteStream_SetCurrentPosition(stream, position);
+++    return found;
+++}
+++
+++/* PW_MEDIA_KIND_AUDIO, PW_MEDIA_KIND_VIDEO or PW_MEDIA_KIND_OTHER, by the stream's format. */
+++static unsigned char wg_stream_kind(wg_parser_stream_t wg_stream)
+++{
+++    struct wg_format format;
+++
+++    wg_parser_stream_get_current_format(wg_stream, &format);
+++    if (format.major_type >= WG_MAJOR_TYPE_AUDIO && format.major_type <= WG_MAJOR_TYPE_AUDIO_WMA)
+++        return PW_MEDIA_KIND_AUDIO;
+++    if (format.major_type >= WG_MAJOR_TYPE_VIDEO && format.major_type <= WG_MAJOR_TYPE_VIDEO_MPEG1)
+++        return PW_MEDIA_KIND_VIDEO;
+++    return PW_MEDIA_KIND_OTHER;
+++}
+++
+++/* The parser's streams in the order the source lists them (pw_media_stream_order): as they come, or,
+++ * for an MPEG-4 file, as Windows' MPEG-4 source lists them (and Wine's mfsrcsnk,
+++ * media_source_init_stream_map): its audio first, then its video, then the rest, each from the last.
+++ * A game written for Windows may take its first stream for the sound (Sacred 2 Remastered: its splash
+++ * video's picture, listed first, taken for the sound, and it stopped). */
+++static HRESULT media_source_init_stream_order(struct media_source *source, BOOL mp4, unsigned int stream_count,
+++        unsigned int *order)
+++{
+++    unsigned char *kinds;
+++    unsigned int i;
+++
+++    if (!(kinds = calloc(stream_count ? stream_count : 1, sizeof(*kinds))))
+++        return E_OUTOFMEMORY;
+++    for (i = 0; mp4 && i < stream_count; ++i)
+++        kinds[i] = wg_stream_kind(wg_parser_get_stream(source->wg_parser, i));
+++    pw_media_stream_order(kinds, stream_count, mp4, order);
+++    free(kinds);
+++    for (i = 0; i < stream_count; ++i)
+++        TRACE("source %p stream %u (id %u) is the parser's stream %u\n", source, i, i + source->id_base, order[i]);
+++    return S_OK;
+++}
+++
++ static HRESULT media_source_create(struct object_context *context, IMFMediaSource **out)
++ {
++-    unsigned int stream_count = UINT_MAX;
+++    unsigned int stream_count = UINT_MAX, *order = NULL;
++     struct media_source *object;
++     wg_parser_t parser;
++     unsigned int i;
+++    BOOL mp4;
++     HRESULT hr;
++ 
++     if (!(object = calloc(1, sizeof(*object))))
++@@ -1677,6 +1739,9 @@ static HRESULT media_source_create(struct object_context *context, IMFMediaSourc
++     }
++     object->wg_parser = parser;
++ 
+++    mp4 = byte_stream_is_mp4(context->stream);
+++    object->id_base = pw_media_id_base(mp4);
+++
++     object->read_thread = CreateThread(NULL, 0, read_thread, object, 0, NULL);
++ 
++     object->state = SOURCE_OPENING;
++@@ -1687,21 +1752,24 @@ static HRESULT media_source_create(struct object_context *context, IMFMediaSourc
++     stream_count = wg_parser_get_stream_count(parser);
++ 
++     if (!(object->descriptors = calloc(stream_count, sizeof(*object->descriptors)))
++-            || !(object->streams = calloc(stream_count, sizeof(*object->streams))))
+++            || !(object->streams = calloc(stream_count, sizeof(*object->streams)))
+++            || !(order = calloc(stream_count ? stream_count : 1, sizeof(*order))))
++     {
++         hr = E_OUTOFMEMORY;
++         goto fail;
++     }
+++    if (FAILED(hr = media_source_init_stream_order(object, mp4, stream_count, order)))
+++        goto fail;
++ 
++     for (i = 0; i < stream_count; ++i)
++     {
++-        wg_parser_stream_t wg_stream = wg_parser_get_stream(object->wg_parser, i);
+++        wg_parser_stream_t wg_stream = wg_parser_get_stream(object->wg_parser, order[i]);
++         IMFStreamDescriptor *descriptor;
++         struct media_stream *stream;
++         struct wg_format format;
++ 
++         wg_parser_stream_get_current_format(wg_stream, &format);
++-        if (FAILED(hr = stream_descriptor_create(i, &format, &descriptor)))
+++        if (FAILED(hr = stream_descriptor_create(i + object->id_base, &format, &descriptor)))
++             goto fail;
++         if (FAILED(hr = media_stream_create(&object->IMFMediaSource_iface, descriptor, wg_stream, &stream)))
++         {
++@@ -1716,6 +1784,7 @@ static HRESULT media_source_create(struct object_context *context, IMFMediaSourc
++         object->stream_count++;
++     }
++ 
+++    free(order);
++     media_source_init_descriptors(object);
++     object->state = SOURCE_STOPPED;
++ 
++@@ -1734,6 +1803,7 @@ fail:
++     }
++     free(object->descriptors);
++     free(object->streams);
+++    free(order);
++ 
++     if (stream_count != UINT_MAX)
++         wg_parser_disconnect(object->wg_parser);
+diff --git a/wine/patches/1114-mfplat-a-sample-refuses-a-null-buffer.patch b/wine/patches/1114-mfplat-a-sample-refuses-a-null-buffer.patch
+new file mode 100644
+index 0000000..8ec04a7
+--- /dev/null
++++ b/wine/patches/1114-mfplat-a-sample-refuses-a-null-buffer.patch
+@@ -0,0 +1,34 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: bornaradusin <bornaradusin@users.noreply.github.com>
++Date: Mon, 9 Nov 2026 12:00:00 +0000
++Subject: [PATCH] mfplat: A sample refuses a null buffer.
++
++IMFSample::AddBuffer stored a null buffer and crashed taking its
++reference. Sacred 2 Remastered adds one during its videos when it
++couldn't make a frame's buffer, and crashed in mfplat. It now gets
++E_POINTER and goes on.
++
++Games: Sacred 2 Remastered (crash in its videos).
++
++Ported to PS5 PC Game Launcher as Wine patch 1114.
++Ported from PC5 (bornaradusin/PC5 v2.3.13) fb458e5 patches/prospero-win/0138-PC5-a-media-sample-refuses-a-null-buffer-so-Sacred-2.patch (its Wine patch 1007, applied unchanged) (LGPL-2.1-or-later).
++---
++ dlls/mfplat/sample.c | 5 +++++
++ 1 file changed, 5 insertions(+)
++
++diff --git a/dlls/mfplat/sample.c b/dlls/mfplat/sample.c
++index 4d75924..ee87a1b 100644
++--- a/dlls/mfplat/sample.c
+++++ b/dlls/mfplat/sample.c
++@@ -723,6 +723,11 @@ static HRESULT WINAPI sample_AddBuffer(IMFSample *iface, IMFMediaBuffer *buffer)
++ 
++     TRACE("%p, %p.\n", iface, buffer);
++ 
+++    /* A null buffer is refused, not added: its reference crashed. Sacred 2
+++     * Remastered adds one when it couldn't make a video frame's buffer. */
+++    if (!buffer)
+++        return E_POINTER;
+++
++     EnterCriticalSection(&sample->attributes.cs);
++     if (!mf_array_reserve((void **)&sample->buffers, &sample->capacity, sample->buffer_count + 1,
++             sizeof(*sample->buffers)))
+diff --git a/wine/patches/1115-winedmo-a-video-without-an-average-frame-rate-gets-ffmpeg-s.patch b/wine/patches/1115-winedmo-a-video-without-an-average-frame-rate-gets-ffmpeg-s.patch
+new file mode 100644
+index 0000000..471234c
+--- /dev/null
++++ b/wine/patches/1115-winedmo-a-video-without-an-average-frame-rate-gets-ffmpeg-s.patch
+@@ -0,0 +1,45 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: bornaradusin <bornaradusin@users.noreply.github.com>
++Date: Tue, 10 Nov 2026 19:20:00 +0000
++Subject: [PATCH] winedmo: A video without an average frame rate gets FFmpeg's.
++
++An ASF file's video stream has no average frame rate in FFmpeg, so its
++media types said 0 frames a second, where Windows' ASF source gives
++the stream's rate. Resident Evil 2 crashes as its WMV movies start.
++
++The media type now takes FFmpeg's guess (r_frame_rate) when the average
++is missing. This is the rule PC5 tested on the console (Resident Evil 2's
++cutscenes played through winedmo with DisableGstByteStreamHandler); unlike
++Wine patch 1116 (PC5 1013) for winegstreamer's parser, the guess is not
++capped at 240 frames a second here, as in PC5.
++
++Games: Resident Evil 2 (WMV cutscenes, through winedmo).
++
++Ported to PS5 PC Game Launcher as Wine patch 1115.
++Ported from PC5 (bornaradusin/PC5 v2.3.13) fb458e5 patches/prospero-win/0140-PC5-a-video-without-an-average-frame-rate-gets-FFmpe.patch (its Wine patch 1008, applied unchanged) (LGPL-2.1-or-later).
++---
++ dlls/winedmo/unix_demuxer.c | 7 +++++--
++ 1 file changed, 5 insertions(+), 2 deletions(-)
++
++diff --git a/dlls/winedmo/unix_demuxer.c b/dlls/winedmo/unix_demuxer.c
++index fdc4fa4..3dcc501 100644
++--- a/dlls/winedmo/unix_demuxer.c
+++++ b/dlls/winedmo/unix_demuxer.c
++@@ -388,12 +388,15 @@ NTSTATUS demuxer_stream_type( void *arg )
++     struct demuxer *demuxer = get_demuxer( params->demuxer );
++     AVStream *stream = demuxer->ctx->streams[params->stream];
++     AVCodecParameters *par = demuxer->streams[params->stream].filter->par_out;
++-    AVRational sar = stream->sample_aspect_ratio;
+++    AVRational sar = stream->sample_aspect_ratio, fps = stream->avg_frame_rate;
++ 
++     TRACE( "demuxer %p, stream %u, stream %p, index %u\n", demuxer, params->stream, stream, stream->index );
++ 
++     if (!sar.den || !sar.num) sar = stream->codecpar->sample_aspect_ratio;
++-    return media_type_from_codec_params( par, &sar, &stream->avg_frame_rate, 0, &params->media_type );
+++    /* A container that gives no average frame rate (an ASF file's video, Resident Evil 2's
+++     * WMV movies): the rate FFmpeg found in the stream, as Windows' source gives one. */
+++    if (!fps.num || !fps.den) fps = stream->r_frame_rate;
+++    return media_type_from_codec_params( par, &sar, &fps, 0, &params->media_type );
++ }
++ 
++ #endif /* HAVE_FFMPEG */
+diff --git a/wine/patches/1116-winegstreamer-an-asf-video-keeps-the-frame-rate-its-file-states.patch b/wine/patches/1116-winegstreamer-an-asf-video-keeps-the-frame-rate-its-file-states.patch
+new file mode 100644
+index 0000000..f407a85
+--- /dev/null
++++ b/wine/patches/1116-winegstreamer-an-asf-video-keeps-the-frame-rate-its-file-states.patch
+@@ -0,0 +1,58 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: bornaradusin <bornaradusin@users.noreply.github.com>
++Date: Wed, 11 Nov 2026 09:00:00 +0000
++Subject: [PATCH] winegstreamer: An ASF video keeps the frame rate its file
++ states, or FFmpeg's guess when it is one.
++
++Native's ASF source gives a WMV stream a frame rate; the FFmpeg parser of
++winegstreamer (Wine patch 0490) gave every ASF stream 0/1, and Resident
++Evil 2 crashes reading the frame rate of its films (its cutscenes played
++once the WMV went to winedmo with DisableGstByteStreamHandler). FFmpeg's
++average comes from the file's extended stream properties; without it,
++FFmpeg's guess is kept up to 240 frames a second, so the millisecond
++clock's 1000 is still none. Every other container keeps the parser's
++rule (the average, else the guess as it is).
++
++Adapted for PS5 PC Game Launcher: the rule is pw_media_frame_rate in the
++fork's wine/ps5/media/pw_media_rules.h (staged as
++dlls/winegstreamer/pw_media_rules.h by tools/build_wine_ps5.sh), checked
++on the host by tests/test_pw_media_rules.c against PC5's own expression
++over a grid of rates (including negative, zero and INT_MAX terms).
++
++Ported to PS5 PC Game Launcher as Wine patch 1116.
++Ported from PC5 (bornaradusin/PC5 v2.3.13) fb458e5 patches/prospero-win/0147-PC5-an-ASF-video-keeps-its-frame-rate-so-Resident-Ev.patch (its Wine patch 1013) (LGPL-2.1-or-later).
++---
++ dlls/winegstreamer/ffmpeg_parser.c | 13 +++++++++----
++ 1 file changed, 9 insertions(+), 4 deletions(-)
++
++diff --git a/dlls/winegstreamer/ffmpeg_parser.c b/dlls/winegstreamer/ffmpeg_parser.c
++index ec3506f..6984f23 100644
++--- a/dlls/winegstreamer/ffmpeg_parser.c
+++++ b/dlls/winegstreamer/ffmpeg_parser.c
++@@ -39,6 +39,8 @@
++ #include "ffmpeg_private.h"
++ 
++ #include "wine/debug.h"
+++/* PS5 PC Game Launcher (Wine patch 1116): an ASF video's frame rate. */
+++#include "pw_media_rules.h"
++ 
++ #ifdef HAVE_FFMPEG
++ 
++@@ -339,10 +341,13 @@ static struct wg_parser_stream *create_stream(struct wg_parser *parser, AVStream
++     stream->enabled = true;
++     stream->skip_until = INT64_MIN;
++ 
++-    fps = av->avg_frame_rate.num > 0 && av->avg_frame_rate.den > 0 ? av->avg_frame_rate : av->r_frame_rate;
++-    /* An ASF file states no frame rate; FFmpeg's is a guess. */
++-    if (!strcmp(parser->format->iformat->name, "asf"))
++-        fps = (AVRational){0, 1};
+++    /* The container's average, else FFmpeg's guess. An ASF file states its frame rate only in its
+++     * extended stream properties (FFmpeg's average); without them FFmpeg's guess is kept while it is a
+++     * frame rate a video has (pw_media_frame_rate), as native's ASF source gives one: Resident Evil 2
+++     * reads the rate of its WMV films and crashed on 0/1. A guess from the file's millisecond clock
+++     * (1000) is still none. */
+++    pw_media_frame_rate(av->avg_frame_rate.num, av->avg_frame_rate.den, av->r_frame_rate.num, av->r_frame_rate.den,
+++            !strcmp(parser->format->iformat->name, "asf"), &fps.num, &fps.den);
++     stream->has_codec_format = !is_raw_codec(par->codec_id) && wg_format_from_codec(&stream->codec_format, par, fps);
++ 
++     if (parser->output_compressed && stream->has_codec_format)
+diff --git a/wine/patches/1117-quartz-wait-for-the-paused-state-with-a-timeout.patch b/wine/patches/1117-quartz-wait-for-the-paused-state-with-a-timeout.patch
+new file mode 100644
+index 0000000..5c7a13f
+--- /dev/null
++++ b/wine/patches/1117-quartz-wait-for-the-paused-state-with-a-timeout.patch
+@@ -0,0 +1,36 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: GloriousEggroll <gloriouseggroll@gmail.com>
++Date: Sat, 13 Jun 2026 04:04:56 -0600
++Subject: [PATCH] quartz: Wait for the paused state with a timeout in wait_pause_cb.
++
++IMediaControl::StopWhenReady pauses the graph and, while a filter is
++still cueing (S_FALSE), hands wait_pause_cb to the thread pool, which
++waited with GetState(INFINITE) before stopping the graph. A filter that
++never completes its pause transition (a renderer waiting for a sample a
++game never delivers) kept the thread pool callback, and the game waiting
++for its video to stop, forever: Tokyo Necro's videos did not play.
++
++The callback now waits 100 ms and takes VFW_S_STATE_INTERMEDIATE (still
++transitioning) as an answer, then stops the graph as before.
++
++Games: Tokyo Necro (videos).
++
++Ported to PS5 PC Game Launcher as Wine patch 1117.
++Ported from MihawkOS ee6f5304 wine/patches/2008-fix-video-playback-in-tokyo-necro.patch (GloriousEggroll's patch, applied unchanged) (LGPL-2.1-or-later).
++---
++ dlls/quartz/filtergraph.c | 2 +-
++ 1 file changed, 1 insertion(+), 1 deletion(-)
++
++diff --git a/dlls/quartz/filtergraph.c b/dlls/quartz/filtergraph.c
++index d495b7c..8a6ea40 100644
++--- a/dlls/quartz/filtergraph.c
+++++ b/dlls/quartz/filtergraph.c
++@@ -2040,7 +2040,7 @@ static void CALLBACK wait_pause_cb(TP_CALLBACK_INSTANCE *instance, void *context
++     OAFilterState state;
++     HRESULT hr;
++ 
++-    if ((hr = IMediaControl_GetState(control, INFINITE, &state)) != S_OK)
+++    if ((hr = IMediaControl_GetState(control, 100, &state)) != S_OK && hr != VFW_S_STATE_INTERMEDIATE)
++         ERR("Failed to get paused state, hr %#lx.\n", hr);
++ 
++     if (FAILED(hr = IMediaControl_Stop(control)))
+diff --git a/wine/patches/1118-mfreadwrite-ignore-late-events-from-a-shut-down-source.patch b/wine/patches/1118-mfreadwrite-ignore-late-events-from-a-shut-down-source.patch
+new file mode 100644
+index 0000000..088847a
+--- /dev/null
++++ b/wine/patches/1118-mfreadwrite-ignore-late-events-from-a-shut-down-source.patch
+@@ -0,0 +1,97 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: GloriousEggroll <gloriouseggroll@gmail.com>
++Date: Sat, 13 Jun 2026 04:21:43 -0600
++Subject: [PATCH] mfreadwrite: Ignore late events from a source or stream that was
++ shut down.
++
++The source reader's event callbacks returned the error of EndGetEvent and
++always subscribed again with BeginGetEvent. After the game shut the
++media source down, a late event's EndGetEvent or the handler itself
++returned MF_E_SHUTDOWN, and the reader went on subscribing to a source
++that would never answer: Atelier Marie Remake hung after its intro
++cutscene.
++
++MF_E_SHUTDOWN from EndGetEvent is now S_OK, a handler's MF_E_SHUTDOWN is
++only traced, and the reader does not subscribe again after it (a failed
++BeginGetEvent other than MF_E_SHUTDOWN is now logged).
++
++Games: Atelier Marie Remake (hang after the intro cutscene).
++
++Ported to PS5 PC Game Launcher as Wine patch 1118.
++Ported from MihawkOS ee6f5304 wine/patches/2009-fix-atelier-marie-remake-hang-after-intro-cutscene.patch (GloriousEggroll's patch, applied unchanged) (LGPL-2.1-or-later).
++---
++ dlls/mfreadwrite/reader.c | 32 ++++++++++++++++++++++++--------
++ 1 file changed, 24 insertions(+), 8 deletions(-)
++
++diff --git a/dlls/mfreadwrite/reader.c b/dlls/mfreadwrite/reader.c
++index 41445e6..21d6ced 100644
++--- a/dlls/mfreadwrite/reader.c
+++++ b/dlls/mfreadwrite/reader.c
++@@ -615,7 +615,7 @@ static HRESULT WINAPI source_reader_source_events_callback_Invoke(IMFAsyncCallba
++     source = (IMFMediaSource *)IMFAsyncResult_GetStateNoAddRef(result);
++ 
++     if (FAILED(hr = IMFMediaSource_EndGetEvent(source, result, &event)))
++-        return hr;
+++        return hr == MF_E_SHUTDOWN ? S_OK : hr;
++ 
++     IMFMediaEvent_GetType(event, &event_type);
++ 
++@@ -648,13 +648,21 @@ static HRESULT WINAPI source_reader_source_events_callback_Invoke(IMFAsyncCallba
++             ;
++     }
++ 
++-    if (FAILED(hr))
+++    if (hr == MF_E_SHUTDOWN)
+++        TRACE("Ignoring late event %lu from shutdown media source %p.\n", event_type, source);
+++    else if (FAILED(hr))
++         WARN("Failed while handling %ld event, hr %#lx.\n", event_type, hr);
++ 
++     IMFMediaEvent_Release(event);
++ 
++-    if (event_type != MESourceStopped)
++-        IMFMediaSource_BeginGetEvent(source, iface, (IUnknown *)source);
+++    if (event_type != MESourceStopped && hr != MF_E_SHUTDOWN)
+++    {
+++        HRESULT begin_hr;
+++
+++        if (FAILED(begin_hr = IMFMediaSource_BeginGetEvent(source, iface, (IUnknown *)source))
+++                && begin_hr != MF_E_SHUTDOWN)
+++            WARN("Failed to subscribe to source events, hr %#lx.\n", begin_hr);
+++    }
++ 
++     return S_OK;
++ }
++@@ -1164,7 +1172,7 @@ static HRESULT WINAPI source_reader_stream_events_callback_Invoke(IMFAsyncCallba
++     stream = (IMFMediaStream *)IMFAsyncResult_GetStateNoAddRef(result);
++ 
++     if (FAILED(hr = IMFMediaStream_EndGetEvent(stream, result, &event)))
++-        return hr;
+++        return hr == MF_E_SHUTDOWN ? S_OK : hr;
++ 
++     IMFMediaEvent_GetType(event, &event_type);
++ 
++@@ -1186,13 +1194,21 @@ static HRESULT WINAPI source_reader_stream_events_callback_Invoke(IMFAsyncCallba
++             ;
++     }
++ 
++-    if (FAILED(hr))
+++    if (hr == MF_E_SHUTDOWN)
+++        TRACE("Ignoring late event %lu from shutdown stream %p.\n", event_type, stream);
+++    else if (FAILED(hr))
++         WARN("Failed while handling %ld event, hr %#lx.\n", event_type, hr);
++ 
++     IMFMediaEvent_Release(event);
++ 
++-    if (event_type != MEStreamStopped)
++-        IMFMediaStream_BeginGetEvent(stream, iface, (IUnknown *)stream);
+++    if (event_type != MEStreamStopped && hr != MF_E_SHUTDOWN)
+++    {
+++        HRESULT begin_hr;
+++
+++        if (FAILED(begin_hr = IMFMediaStream_BeginGetEvent(stream, iface, (IUnknown *)stream))
+++                && begin_hr != MF_E_SHUTDOWN)
+++            WARN("Failed to subscribe to stream events, hr %#lx.\n", begin_hr);
+++    }
++ 
++     return S_OK;
++ }
+diff --git a/wine/patches/1119-mf-call-sample-grabber-callback-outside-sink-lock.patch b/wine/patches/1119-mf-call-sample-grabber-callback-outside-sink-lock.patch
+new file mode 100644
+index 0000000..9be6a33
+--- /dev/null
++++ b/wine/patches/1119-mf-call-sample-grabber-callback-outside-sink-lock.patch
+@@ -0,0 +1,102 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: GloriousEggroll <gloriouseggroll@gmail.com>
++Date: Fri, 14 Aug 2026 18:00:00 -0600
++Subject: [PATCH] mf: Call sample grabber callbacks outside the sink lock
++
++The sample grabber timer held its critical section while invoking the
++application's OnProcessSample callback. Applications may synchronously wait
++for their main thread from that callback. If the main thread submits a media
++session command at the same time, this can deadlock three threads:
++
++ * the timer callback owns the sample grabber lock and waits for the app;
++ * the session worker owns the media session lock and waits in ProcessSample;
++ * the app thread waits for the media session lock while submitting Pause.
++
++Detach the sample being presented and invoke the application without the sink
++lock. Keep the detached sample included in samples_queued until the callback
++returns so a concurrently delivered sample cannot schedule a second timer.
++After reacquiring the lock, release the sample and continue request and timer
++processing unless the sink was stopped or shut down in the meantime.
++
++This fixes GRANDIA II HD Remaster freezing when battle-skill videos are
++presented.
++
++Checked for PS5 PC Game Launcher on Wine 11.17: the sink's media type and
++callbacks are set once at creation and released only in the sink's last
++Release (the timer callback holds a reference), and the ignore-clock path
++that reports under the lock never runs alongside the timer, so the
++callback may run outside the lock.
++
++Ported to PS5 PC Game Launcher as Wine patch 1119.
++Ported from MihawkOS ee6f5304 wine/patches/2022-mf-call-sample-grabber-callback-outside-sink-lock.patch (GloriousEggroll's patch, applied unchanged) (LGPL-2.1-or-later).
++---
++ dlls/mf/samplegrabber.c | 46 +++++++++++++++++++++++++++++++++--------
++ 1 file changed, 37 insertions(+), 9 deletions(-)
++
++diff --git a/dlls/mf/samplegrabber.c b/dlls/mf/samplegrabber.c
++index 5f2c28d..f5e4a18 100644
++--- a/dlls/mf/samplegrabber.c
+++++ b/dlls/mf/samplegrabber.c
++@@ -737,8 +737,8 @@ static HRESULT WINAPI sample_grabber_stream_timer_callback_GetParameters(IMFAsyn
++ static HRESULT WINAPI sample_grabber_stream_timer_callback_Invoke(IMFAsyncCallback *iface, IMFAsyncResult *result)
++ {
++     struct sample_grabber *grabber = impl_from_IMFAsyncCallback(iface);
++-    BOOL sample_reported = FALSE, sample_delivered = FALSE;
++-    struct scheduled_item *item, *item2;
+++    BOOL sample_delivered = FALSE;
+++    struct scheduled_item *item, *item2, *sample_item = NULL;
++     HRESULT hr;
++ 
++     EnterCriticalSection(&grabber->cs);
++@@ -752,16 +752,44 @@ static HRESULT WINAPI sample_grabber_stream_timer_callback_Invoke(IMFAsyncCallba
++         }
++         else if (item->type == ITEM_TYPE_SAMPLE)
++         {
++-            if (!sample_reported)
+++            /* Keep this sample counted while the client callback runs so that
+++             * ProcessSample() cannot schedule another timer concurrently. */
+++            list_remove(&item->entry);
+++            sample_item = item;
+++            break;
+++        }
+++    }
+++
+++    LeaveCriticalSection(&grabber->cs);
+++
+++    if (!sample_item)
+++        return S_OK;
+++
+++    /* Client callbacks may synchronously wait for the application thread, which
+++     * can itself be waiting for the media session to submit Pause(). Holding the
+++     * sink lock here would also block the session worker in ProcessSample(). */
+++    if (FAILED(hr = sample_grabber_report_sample(grabber, sample_item->u.sample, &sample_delivered)))
+++        WARN("Failed to report a sample, hr %#lx.\n", hr);
+++
+++    EnterCriticalSection(&grabber->cs);
+++
+++    IMFSample_Release(sample_item->u.sample);
+++    grabber->samples_queued--;
+++    free(sample_item);
+++
+++    if (!grabber->is_shut_down && grabber->state != SINK_STATE_STOPPED)
+++    {
+++        if (sample_delivered)
+++            sample_grabber_stream_request_sample(grabber);
+++
+++        LIST_FOR_EACH_ENTRY_SAFE(item, item2, &grabber->items, struct scheduled_item, entry)
+++        {
+++            if (item->type == ITEM_TYPE_MARKER)
++             {
++-                if (FAILED(hr = sample_grabber_report_sample(grabber, item->u.sample, &sample_delivered)))
++-                    WARN("Failed to report a sample, hr %#lx.\n", hr);
+++                sample_grabber_stream_report_marker(grabber, &item->u.marker.context, S_OK);
++                 stream_release_pending_item(grabber, item);
++-                sample_reported = TRUE;
++-                if (sample_delivered)
++-                    sample_grabber_stream_request_sample(grabber);
++             }
++-            else
+++            else if (item->type == ITEM_TYPE_SAMPLE)
++             {
++                 if (FAILED(hr = stream_schedule_sample(grabber, item)))
++                     WARN("Failed to schedule a sample, hr %#lx.\n", hr);
+diff --git a/wine/ps5/media/pw_media_rules.h b/wine/ps5/media/pw_media_rules.h
+new file mode 100644
+index 0000000..8c3a261
+--- /dev/null
++++ b/wine/ps5/media/pw_media_rules.h
+@@ -0,0 +1,138 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_MEDIA_RULES_H
++#define PW_MEDIA_RULES_H
++/*
++ * PS5 PC Game Launcher (media, 0.2.0-ps5steam.21): the rules of the video
++ * fixes ported from PC5 (bornaradusin/PC5 v2.3.13, its Wine patches 1004
++ * and 1013), as the Wine sources include them:
++ *
++ * - Wine patch 1113 (winegstreamer media_source.c, PE): an MPEG-4 file's
++ *   streams are listed as Windows' MPEG-4 source and Wine's own mfsrcsnk
++ *   list them (media_source_init_stream_map): audio first, then video, then
++ *   the rest, each kind from the parser's last stream to its first, with
++ *   identifiers from 1. Any other file keeps the parser's order and
++ *   identifiers from 0. Sacred 2 Remastered took its splash video's
++ *   stream 0 for the sound and stopped.
++ * - Wine patch 1116 (winegstreamer ffmpeg_parser.c, Unix): a video's frame
++ *   rate is FFmpeg's average, or, where the container states none, FFmpeg's
++ *   guess; for an ASF/WMV file (no extended stream properties) only while
++ *   the guess is a rate a video has (at most PW_MEDIA_GUESS_FPS_MAX frames a
++ *   second; an ASF file's millisecond clock guesses 1000, which is still
++ *   none). Resident Evil 2 crashed reading 0/1 from its WMV cutscenes.
++ *   (Wine patch 1115, PC5 1008 for winedmo, is ported unchanged and does not
++ *   use this header: there PC5 takes the guess without a cap.)
++ *
++ * Header only, plain C without the C library, so a PE and a Unix object can
++ * both include it. tools/build_wine_ps5.sh stages it beside the sources
++ * (dlls/winegstreamer/); tests/test_pw_media_rules.c checks it.
++ */
++
++enum pw_media_kind
++{
++    PW_MEDIA_KIND_OTHER = 0,
++    PW_MEDIA_KIND_AUDIO = 1,
++    PW_MEDIA_KIND_VIDEO = 2,
++};
++
++enum
++{
++    /* The bytes read from a file's start to tell an MPEG-4 file: a box's size and its type. */
++    PW_MEDIA_MP4_HEADER_BYTES = 8,
++    /* The fastest guessed frame rate taken as a video's own. */
++    PW_MEDIA_GUESS_FPS_MAX = 240,
++};
++
++/* An MPEG-4 file (MP4, M4V, MOV, 3GP): its first box's type, at byte 4, is "ftyp", or, for a
++ * QuickTime file, "moov", "mdat", "wide" or "free". Fewer than 8 bytes is no MPEG-4 file. */
++static inline int pw_media_is_mp4(const unsigned char *header, unsigned int size)
++{
++    static const char boxes[][4] = { {'f','t','y','p'}, {'m','o','o','v'}, {'m','d','a','t'},
++                                     {'w','i','d','e'}, {'f','r','e','e'} };
++    unsigned int i, j;
++
++    if (!header || size < PW_MEDIA_MP4_HEADER_BYTES) return 0;
++    for (i = 0; i < sizeof(boxes) / sizeof(boxes[0]); ++i)
++    {
++        for (j = 0; j < 4; ++j)
++            if (header[4 + j] != (unsigned char)boxes[i][j]) break;
++        if (j == 4) return 1;
++    }
++    return 0;
++}
++
++/* The first stream's identifier: 1 for an MPEG-4 file (Windows' MPEG-4 source, mfsrcsnk), 0 for any other. */
++static inline unsigned int pw_media_id_base(int mp4)
++{
++    return mp4 ? 1 : 0;
++}
++
++/* order[n] = the parser's stream the source lists n-th, for count streams of kinds[] (PW_MEDIA_KIND_*;
++ * any other value is "other"). Not MPEG-4: the parser's order. MPEG-4: audio, video, then the rest, each
++ * from the last stream to the first, as mfsrcsnk's media_source_init_stream_map. Returns the number
++ * written, always count: every stream is listed once. */
++static inline unsigned int pw_media_stream_order(const unsigned char *kinds, unsigned int count, int mp4,
++        unsigned int *order)
++{
++    static const unsigned char pass[] = { PW_MEDIA_KIND_AUDIO, PW_MEDIA_KIND_VIDEO, PW_MEDIA_KIND_OTHER };
++    unsigned int n = 0, p, i, kind;
++
++    if (!mp4)
++    {
++        for (n = 0; n < count; ++n) order[n] = n;
++        return n;
++    }
++    for (p = 0; p < sizeof(pass); ++p)
++        for (i = count; i-- > 0;)
++        {
++            kind = kinds[i] == PW_MEDIA_KIND_AUDIO || kinds[i] == PW_MEDIA_KIND_VIDEO ? kinds[i] : PW_MEDIA_KIND_OTHER;
++            if (kind == pass[p]) order[n++] = i;
++        }
++    return n;
++}
++
++/* The source's stream index that identifier id names, with identifiers from base: 1 and *index set,
++ * or 0 for an identifier no stream has (below base, or past the last). */
++static inline int pw_media_stream_index(unsigned int id, unsigned int base, unsigned int count, unsigned int *index)
++{
++    if (id < base || id - base >= count) return 0;
++    *index = id - base;
++    return 1;
++}
++
++/* A frame rate num/den that is one: both positive. */
++static inline int pw_media_rate_valid(int num, int den)
++{
++    return num > 0 && den > 0;
++}
++
++/* A guessed rate a video has: a valid rate of at most PW_MEDIA_GUESS_FPS_MAX frames a second. */
++static inline int pw_media_rate_plausible(int num, int den)
++{
++    return pw_media_rate_valid(num, den) && (long long)num <= (long long)PW_MEDIA_GUESS_FPS_MAX * den;
++}
++
++/* The frame rate a stream's media type gives (*num over *den): the container's average (avg_*) when it
++ * is a rate; otherwise FFmpeg's guess (guess_*, r_frame_rate): as it is when cap_guess is 0 (the
++ * FFmpeg parser's rule for every container but ASF, unchanged), or, when cap_guess is set, only
++ * while it is plausible, and 0/1 (no rate) when it is not. */
++static inline void pw_media_frame_rate(int avg_num, int avg_den, int guess_num, int guess_den, int cap_guess,
++        int *num, int *den)
++{
++    if (pw_media_rate_valid(avg_num, avg_den))
++    {
++        *num = avg_num;
++        *den = avg_den;
++    }
++    else if (!cap_guess || pw_media_rate_plausible(guess_num, guess_den))
++    {
++        *num = guess_num;
++        *den = guess_den;
++    }
++    else
++    {
++        *num = 0;
++        *den = 1;
++    }
++}
++
++#endif /* PW_MEDIA_RULES_H */
+-- 
+2.43.0
+

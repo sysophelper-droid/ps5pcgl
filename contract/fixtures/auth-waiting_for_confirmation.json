@@ -1,0 +1,14 @@
+{
+  "api_version": 1,
+  "request_id": "0123456789abcdef0123456789abcdef",
+  "source": "fixture",
+  "kind": "auth",
+  "data": {
+    "state": "waiting_for_confirmation",
+    "attempt_id": "22222222222222222222222222222222",
+    "steam_id": null,
+    "challenge_uri": "https://example.invalid/ps5steam-fixture/approval",
+    "expires_at": 1792530300,
+    "poll_after_ms": 1000
+  }
+}

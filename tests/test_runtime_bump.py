@@ -1,0 +1,423 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""runtime_build.py bump and pin (scripts/runtime_release.py, docs/RUNTIME_BUILD.md "Wydanie runtime: bump i pin"): the
+next release in the prospero-win lock and its pins from the builds, on a temporary copy of the lock and of patches/
+(the tree's lock is only read). The lock's own format is kept byte for byte; inconsistent input is refused."""
+from __future__ import annotations
+
+import contextlib
+import copy
+import hashlib
+import io
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "docker/runtime"))
+import runtime_build as rb  # noqa: E402
+import runtime_manifest as rm  # noqa: E402
+import runtime_release as rr  # noqa: E402
+
+CAPS = rm.CAPABILITIES
+OWN = "sysophelper <sysophelper@gmail.com>"
+
+
+def patch_text(subject: str, author: str = OWN, path: str = "native/pw_rehearsal.txt") -> str:
+    return (f"From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001\nFrom: {author}\n"
+            f"Date: Mon, 16 Nov 2026 20:00:00 +0100\nSubject: [PATCH] ps5steam: {subject}\n continued\n\nbody\n---\n"
+            f"diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+1\n")
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+class Release(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.lock = self.tmp / "UPSTREAM.json"
+        shutil.copyfile(rb.PW_LOCK, self.lock)
+        self.patches = self.tmp / "patches"
+        self.patches.mkdir()
+        for path in rb.PATCH_DIR.glob("*.patch"):
+            (self.patches / path.name).symlink_to(path)
+        self.doc, self.text, self.ascii = rr.load(self.lock)
+        self.old = self.doc["fork"]["runtime_version"]
+        self.new = rr.next_version(self.old)
+        self.out = self.tmp / "out"
+        self.last = max(p["file"] for p in self.doc["fork"]["patches"])
+        self.n = int(self.last[:4])
+
+    def add_patch(self, number: int, subject: str, **kw) -> Path:
+        path = self.patches / f"{number:04d}-ps5steam-{subject.replace(' ', '-')}.patch"
+        path.write_text(patch_text(subject, **kw))
+        return path
+
+    def cli(self, *args: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        extra = ["--lock", str(self.lock), "--patches", str(self.patches)] + (["--out", str(self.out)] if args[0] in ("pin", "unpin") else [])
+        # test_runtime_build silences rb.say for the whole run; the summary line is read here.
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                mock.patch.object(rb, "say", lambda message: print(f"runtime_build: {message}")):
+            rc = rb.main([*args, *extra])
+        return rc, out.getvalue(), err.getvalue()
+
+    def builds(self, version: str, eboot: bytes = b"eboot", build_id: str = "ab" * 20, patches: int | None = None,
+               template_version: str | None = None, loader: bytes | None = b"\x7fELF loader"):
+        title = self.out / "title-build/title"
+        title.mkdir(parents=True, exist_ok=True)
+        (title / "eboot.bin").write_bytes(eboot)
+        if loader is not None:                                                     # pw_child.elf (C39, child_processes)
+            (title / "pw_child.elf").write_bytes(loader)
+        elif (title / "pw_child.elf").exists():
+            (title / "pw_child.elf").unlink()
+        (title / "build_id.txt").write_text(build_id + "\n")
+        count = patches if patches is not None else len(rr.load(self.lock)[0]["fork"]["patches"])
+        (title / "patches.txt").write_text("".join([f"{build_id} head\n"] + ["cd" * 20 + " older\n"] * (count - 1)))
+        tb = self.out / "template-build"
+        tb.mkdir(parents=True, exist_ok=True)
+        base = f"ps5steam/runtime/template/{version}/"
+        meta = {"version": template_version or version, "files": [{"path": "a.txt", "sha256": sha(b"a"), "size": 1, "exec": False},
+                                                                 {"path": "b/c.dll", "sha256": sha(b"c"), "size": 1, "exec": False}]}
+        def member(name: str) -> zipfile.ZipInfo:
+            # A fixed time: writestr(str) stamps the current time, so two builds() a second apart gave two template
+            # digests and a pinned template "moved" (test_pin_refusals failed now and then).
+            info = zipfile.ZipInfo(base + name, date_time=(2026, 11, 17, 0, 0, 0))
+            info.external_attr = 0o600 << 16
+            return info
+        with zipfile.ZipFile(tb / f"ps5steam-template-{version}.zip", "w") as z:
+            z.writestr(member("a.txt"), b"a")
+            z.writestr(member("b/c.dll"), b"c")
+            z.writestr(member("template.json"), json.dumps(meta))
+        return tb / f"ps5steam-template-{version}.zip"
+
+
+class Format(Release):
+    def test_round_trip_is_byte_identical(self):
+        self.assertEqual(rr.dumps(self.doc, self.ascii), self.text)
+        self.assertEqual(rb.PW_LOCK.read_text(encoding="utf-8"), self.text)
+        self.assertTrue(self.text.endswith("}\n") and not self.text.endswith("\n\n"))
+        self.assertEqual(list(json.loads(self.text)), list(self.doc))               # key order
+
+    def test_other_formats_refused(self):
+        for text in (json.dumps(self.doc, indent=4) + "\n", json.dumps(self.doc, indent=2), self.text.replace('": ', '":  ', 1)):
+            self.lock.write_text(text)
+            with self.assertRaises(rr.ReleaseError):
+                rr.load(self.lock)
+        rc, _, err = self.cli("bump", "--dry-run")
+        self.assertEqual(rc, 1); self.assertIn("not in the lock's format", err)
+
+    def test_non_ascii_kept_as_written(self):
+        doc = copy.deepcopy(self.doc)
+        doc["fork"]["not_carried"]["test"] = "zażółć"
+        for ensure_ascii in (True, False):
+            self.lock.write_text(rr.dumps(doc, ensure_ascii), encoding="utf-8")
+            loaded, text, flag = rr.load(self.lock)
+            self.assertEqual((rr.dumps(loaded, flag), flag), (text, ensure_ascii))
+
+    def test_versions(self):
+        self.assertEqual(rr.next_version("0.2.0-ps5steam.9"), "0.2.0-ps5steam.10")
+        for bad in ("0.2.0", "0.2.0-ps5steam.", "0.2.0-ps5steam.0", "0.2.0-ps5steam.x"):
+            with self.assertRaises(rr.ReleaseError):
+                rr.next_version(bad)
+
+
+class Bump(Release):
+    def test_title_only_bump(self):
+        self.add_patch(self.n + 1, "a title change")
+        rc, out, err = self.cli("bump")
+        self.assertEqual(rc, 0, err)
+        doc, text, _ = rr.load(self.lock)                                          # still the lock's format
+        fork, old_fork, template = doc["fork"], self.doc["fork"], doc["build"]["template"]
+        self.assertEqual(fork["runtime_version"], self.new)
+        self.assertEqual(fork["previous_runtime_versions"], old_fork["previous_runtime_versions"] + [self.old])
+        self.assertEqual(fork["previous"][self.old], {"eboot_sha256": old_fork["eboot_sha256"], "eboot_build_id": old_fork["eboot_build_id"],
+                                                      **({"child_loader_sha256": old_fork["child_loader_sha256"]}
+                                                         if "child_loader_sha256" in old_fork else {})})   # C39: pw_child.elf with it
+        self.assertEqual(list(fork["previous"])[-1], self.old)
+        self.assertEqual((fork["eboot_sha256"], fork["eboot_build_id"], template["zip_sha256"]), ("", "", ""))
+        self.assertEqual(fork.get("child_loader_sha256"), "" if "child_loader_sha256" in old_fork else None)
+        self.assertEqual(template["previous_zip_sha256"][self.old], self.doc["build"]["template"]["zip_sha256"])
+        entry = fork["patches"][-1]
+        self.assertEqual(entry, {"file": f"{self.n + 1:04d}-ps5steam-a-title-change.patch",
+                                 "sha256": rr.sha256_file(self.patches / entry["file"]),
+                                 "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: a title change continued",
+                                 "capabilities": []})
+        self.assertEqual(fork["patches"][:-1], old_fork["patches"])
+        self.assertEqual(fork["capabilities"], old_fork["capabilities"])
+        # Nothing else moves: the same document but for the release's keys.
+        rest, before = copy.deepcopy(doc), copy.deepcopy(self.doc)
+        for d in (rest, before):
+            for key in ("runtime_version", "previous_runtime_versions", "previous", "eboot_sha256", "eboot_build_id", "patches",
+                        "child_loader_sha256"):
+                d["fork"].pop(key, None)
+            for key in ("zip_sha256", "previous_zip_sha256"):
+                d["build"]["template"].pop(key)
+        self.assertEqual(rest, before)
+        changed = [l for l in rr.diff(self.text, text, "x").splitlines() if l[:1] in "+-" and l[:3] not in ("+++", "---")]
+        self.assertLess(len(changed), 30)
+        self.assertIn(self.new, out + err)
+
+    def test_dry_run_writes_nothing(self):
+        rc, out, _ = self.cli("bump", "--dry-run")
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.lock.read_text(), self.text)
+        self.assertIn(f'-    "runtime_version": "{self.old}",', out)
+        self.assertIn(f'+    "runtime_version": "{self.new}",', out)
+
+    def test_explicit_version_and_capabilities(self):
+        self.add_patch(self.n + 1, "one")
+        self.add_patch(self.n + 2, "two", author="Someone Else <someone@example.org>")
+        free = [c for c in CAPS if c not in self.doc["fork"]["capabilities"]]
+        self.assertTrue(free, "every capability is taken")
+        base, number = rr.version_number(self.old)
+        target = f"{base}{number + 3}"
+        rc, _, err = self.cli("bump", "--version", target, "--origin", f"{self.n + 2}=Someone Else, project X abc123",
+                              "--capability", f"{self.n + 2}:{free[0]}")
+        self.assertEqual(rc, 0, err)
+        fork = rr.load(self.lock)[0]["fork"]
+        self.assertEqual(fork["runtime_version"], target)
+        self.assertEqual([p["capabilities"] for p in fork["patches"][-2:]], [[], [free[0]]])
+        self.assertEqual(fork["patches"][-1]["origin"], "Someone Else, project X abc123")
+        self.assertEqual(fork["capabilities"], self.doc["fork"]["capabilities"] + [free[0]])
+
+    def refused(self, *args: str, contains: str = ""):
+        rc, _, err = self.cli("bump", *args)
+        self.assertEqual(rc, 1, err)
+        self.assertIn(contains, err)
+        self.assertEqual(self.lock.read_text(), self.text)                         # nothing written
+
+    def test_refusals(self):
+        base, number = rr.version_number(self.old)
+        self.refused("--version", self.old, contains="does not follow")
+        self.refused("--version", f"{base}{number - 1}", contains="does not follow")
+        self.refused("--version", f"0.3.0-ps5steam.{number + 1}", contains="does not follow")
+        self.refused("--version", "0.2.0", contains="is not <upstream>-ps5steam.<n>")
+        peer = self.add_patch(self.n + 1, "a peer patch", author="Someone Else <someone@example.org>")
+        self.refused(contains="give its origin")
+        self.refused("--origin", "x", "--capability", "no_such_cap", contains="unknown capability")
+        self.add_patch(self.n + 2, "another")
+        self.refused("--origin", f"{self.n + 1}=peer", "--capability", "overlay", contains="name the patch")
+        self.refused("--origin", "peer", contains="name the patch")
+        peer.unlink()
+        (self.patches / f"{self.n + 2:04d}-ps5steam-another.patch").unlink()
+        early = self.patches / "0009-ps5steam-late.patch"
+        early.write_text(patch_text("late"))
+        self.refused(contains="sorts before")
+        early.unlink()
+        (self.patches / self.last).unlink()
+        (self.patches / self.last).write_text("changed")
+        self.refused(contains="changed since the lock")
+
+    def test_inconsistent_lock_refused(self):
+        def broken(change, contains):
+            doc = copy.deepcopy(self.doc)
+            change(doc)
+            self.lock.write_text(rr.dumps(doc, self.ascii))
+            text = self.lock.read_text()
+            rc, _, err = self.cli("bump")
+            self.assertEqual(rc, 1, err); self.assertIn(contains, err); self.assertEqual(self.lock.read_text(), text)
+        broken(lambda d: d["fork"]["previous_runtime_versions"].append(d["fork"]["runtime_version"]), "both current and previous")
+        broken(lambda d: d["fork"]["previous_runtime_versions"].reverse(), "ascending order")
+        broken(lambda d: d["fork"].update(eboot_sha256="xyz"), "is not a digest")
+        broken(lambda d: d["fork"]["previous"].update({"0.2.0-ps5steam.99": {}}), "not a previous runtime version")
+        broken(lambda d: d["build"]["template"]["previous_zip_sha256"].update({d["fork"]["runtime_version"]: "0" * 64}), "names the current")
+        broken(lambda d: d["fork"]["capabilities"].remove(d["fork"]["patches"][0]["capabilities"][0]), "lacks a capability")
+        broken(lambda d: d["fork"]["patches"].reverse(), "file order")
+
+    def test_second_bump_before_pin_refused(self):
+        self.assertEqual(self.cli("bump")[0], 0)
+        text = self.lock.read_text()
+        rc, _, err = self.cli("bump")
+        self.assertEqual(rc, 1); self.assertIn("not pinned yet", err)
+        self.assertEqual(self.lock.read_text(), text)
+
+
+class Pin(Release):
+    def bumped(self) -> str:
+        self.add_patch(self.n + 1, "a title change")
+        self.assertEqual(self.cli("bump")[0], 0)
+        return self.new
+
+    def test_pin_after_bump(self):
+        version = self.bumped()
+        zip_path = self.builds(version, eboot=b"new eboot")
+        rc, out, err = self.cli("pin", "--derivation", "the same template-overlay", "--changed", "only the title",
+                                "--date", "2026-11-17")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("no package yet", out + err)
+        doc, text, _ = rr.load(self.lock)
+        fork, template = doc["fork"], doc["build"]["template"]
+        self.assertEqual((fork["eboot_sha256"], fork["eboot_build_id"]), (sha(b"new eboot"), "ab" * 20))
+        if "child_processes" in fork["capabilities"]:                               # the loader with the title (C39)
+            self.assertEqual(fork["child_loader_sha256"], sha(b"\x7fELF loader"))
+        self.assertEqual(template["zip_sha256"], rr.sha256_file(zip_path))
+        self.assertEqual((template[f"derivation_{version}"], template[f"files_{version}"]), ("the same template-overlay", 2))
+        self.assertEqual(list(template)[-2:], [f"derivation_{version}", f"files_{version}"])
+        series = doc["wine_ps5"]["wine_series"]
+        self.assertEqual(doc["wine_ps5"]["checks"][f"runtime_{version}"],
+                         {"date": "2026-11-17", f"changed_vs_{self.old}": "only the title",
+                          "wine_series": f"{series['patches']} patches, {series['sha256']}"})
+        self.assertEqual(rr.problems(doc, self.patches, CAPS, pinned=True), [])   # a pinned release: the next bump may follow
+        # Again with the same builds: nothing changes. The package: the lock beside it.
+        package = self.out / "package" / version
+        package.mkdir(parents=True)
+        (package / "package.json").write_text(json.dumps({"version": version, "eboot_sha256": sha(b"new eboot")}))
+        rc, out, err = self.cli("pin")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.lock.read_text(), text)
+        self.assertEqual((package / f"UPSTREAM-{version}.json").read_text(), text)
+
+    def test_pin_refusals(self):
+        version = self.bumped()
+
+        def refused(contains, *args):
+            text = self.lock.read_text()
+            rc, _, err = self.cli("pin", "--derivation", "d", "--changed", "c", *args)
+            self.assertEqual(rc, 1, err); self.assertIn(contains, err); self.assertEqual(self.lock.read_text(), text)
+        refused("runtime_build.py title first")
+        self.builds(version, patches=3)
+        refused("the title was built from 3 patches")
+        self.builds(version, build_id="xyz")
+        refused("is not a commit id")
+        self.builds(version, eboot=b"x", template_version=self.old)
+        refused("not " + version)
+        self.builds(version, eboot=b"x")
+        rc, _, err = self.cli("pin")
+        self.assertEqual(rc, 1); self.assertIn("--derivation", err)
+        rc, _, err = self.cli("pin", "--derivation", "d")
+        self.assertEqual(rc, 1); self.assertIn("--changed", err)
+        # The title of the release before: not a new build.
+        old = self.doc["fork"]["eboot_sha256"]
+        (self.out / "title-build/title/eboot.bin").write_bytes(b"old")
+        doc = rr.load(self.lock)[0]
+        doc["fork"]["previous"][self.old]["eboot_sha256"] = sha(b"old")
+        self.lock.write_text(rr.dumps(doc, self.ascii))
+        refused("a previous release's")
+        doc["fork"]["previous"][self.old]["eboot_sha256"] = old
+        self.lock.write_text(rr.dumps(doc, self.ascii))
+        loader = "child_processes" in rr.load(self.lock)[0]["fork"]["capabilities"]
+        if loader:                                                                  # C39: no title without its loader
+            self.builds(version, eboot=b"first", loader=None)
+            refused("child_processes is declared but there is no")
+        # Pinned once: another build is refused, the package of another title too.
+        self.builds(version, eboot=b"first")
+        self.assertEqual(self.cli("pin", "--derivation", "d", "--changed", "c")[0], 0)
+        self.builds(version, eboot=b"second")
+        refused("a pinned release does not move")
+        if loader:
+            self.builds(version, eboot=b"first", loader=b"\x7fELF another loader")
+            refused("fork.child_loader_sha256 is already")
+        self.builds(version, eboot=b"first")
+        package = self.out / "package" / version
+        package.mkdir(parents=True)
+        (package / "package.json").write_text(json.dumps({"version": version, "eboot_sha256": sha(b"other")}))
+        rc, _, err = self.cli("pin")
+        self.assertEqual(rc, 1); self.assertIn("package again", err)
+        self.assertFalse((package / f"UPSTREAM-{version}.json").exists())
+        # A patch added after the bump: bump first.
+        (package / "package.json").unlink()
+        self.add_patch(self.n + 2, "late")
+        refused("runtime_build.py bump")
+
+    def test_template_files_must_match_its_list(self):
+        version = self.bumped()
+        self.builds(version)
+        zip_path = self.out / f"template-build/ps5steam-template-{version}.zip"
+        with zipfile.ZipFile(zip_path, "a") as z:
+            z.writestr(f"ps5steam/runtime/template/{version}/extra.dll", b"x")
+        rc, _, err = self.cli("pin", "--derivation", "d", "--changed", "c")
+        self.assertEqual(rc, 1); self.assertIn("not those its template.json lists", err)
+
+    @unittest.skipUnless((rb.OUT / "title-build/title/eboot.bin").is_file()
+                         and rr.sha256_file(rb.OUT / "title-build/title/eboot.bin") == json.loads(rb.PW_LOCK.read_text())["fork"]["eboot_sha256"],
+                         "no title build of the locked release here")
+    def test_pin_of_the_locked_release_is_a_no_op(self):
+        """The builds of the current release give exactly the pins already in the lock (the release pinned by hand)."""
+        version = self.doc["fork"]["runtime_version"]
+        template = rb.OUT / "template-build" / f"ps5steam-template-{version}.zip"
+        if not template.is_file():
+            self.skipTest("no template build of the locked release here")
+        doc, _ = rr.pin(self.doc, patch_dir=self.patches, capabilities=CAPS, title_dir=rb.OUT / "title-build/title",
+                        template_zip=template)
+        self.assertEqual(rr.dumps(doc, self.ascii), self.text)
+
+
+class Unpin(Release):
+    """unpin: the same, never deployed version is rebuilt from a longer series (the fold of 2026-11-17 into .23)."""
+    def pinned(self, eboot: bytes = b"first") -> str:
+        """A pinned release on the copy: the next one (bump, pin) when the tree's lock is pinned, else the tree's
+        current release pinned with fake builds (the tree's lock between unpin and pin)."""
+        version = self.old
+        if not rr.problems(rr.load(self.lock)[0], self.patches, CAPS, pinned=True):
+            self.add_patch(self.n + 1, "a title change")
+            self.assertEqual(self.cli("bump")[0], 0)
+            version = self.new
+        self.builds(version, eboot=eboot)
+        rc, _, err = self.cli("pin", "--derivation", "d", "--changed", "c", "--date", "2026-11-17")
+        self.assertEqual(rc, 0, err)
+        return version
+
+    def test_unpin_then_pin_a_new_build_of_the_same_version(self):
+        version = self.pinned()
+        before = rr.load(self.lock)[0]
+        rc, out, err = self.cli("unpin", "--dry-run")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(rr.load(self.lock)[0], before)                             # dry run: nothing written
+        rc, out, err = self.cli("unpin")
+        self.assertEqual(rc, 0, err)
+        self.assertIn(f"unpinned {version}", out + err)
+        doc = rr.load(self.lock)[0]
+        fork, template = doc["fork"], doc["build"]["template"]
+        self.assertEqual((fork["runtime_version"], fork["eboot_sha256"], fork["eboot_build_id"], template["zip_sha256"]),
+                         (version, "", "", ""))
+        if "child_loader_sha256" in fork:
+            self.assertEqual(fork["child_loader_sha256"], "")
+        # Everything else stays: the series, previous releases, the derivation and the Wine checks.
+        for key in ("patches", "previous", "previous_runtime_versions", "capabilities"):
+            self.assertEqual(fork[key], before["fork"][key])
+        self.assertEqual(template[f"derivation_{version}"], "d")
+        self.assertEqual(doc["wine_ps5"], before["wine_ps5"])
+        self.assertIn("not pinned yet", "; ".join(rr.problems(doc, self.patches, CAPS, pinned=True)))
+        # A longer series of the same version: pin takes its new builds.
+        path = self.add_patch(self.n + 2, "folded in")
+        rc, _, err = self.cli("pin")
+        self.assertEqual(rc, 1); self.assertIn("patches not in the lock", err)
+        doc = rr.load(self.lock)[0]
+        doc["fork"]["patches"].append({"file": path.name, "sha256": rr.sha256_file(path), "origin": "o", "capabilities": []})
+        self.lock.write_text(rr.dumps(doc, self.ascii))
+        self.builds(version, eboot=b"second", build_id="ef" * 20)
+        rc, _, err = self.cli("pin")
+        self.assertEqual(rc, 0, err)
+        doc = rr.load(self.lock)[0]
+        self.assertEqual((doc["fork"]["eboot_sha256"], doc["fork"]["eboot_build_id"]), (sha(b"second"), "ef" * 20))
+        self.assertEqual(rr.problems(doc, self.patches, CAPS, pinned=True), [])
+
+    def test_unpin_refusals(self):
+        text = self.lock.read_text()
+        if rr.problems(rr.load(self.lock)[0], self.patches, CAPS, pinned=True):    # the tree's lock between unpin and pin
+            rc, _, err = self.cli("unpin")
+            self.assertEqual(rc, 1); self.assertIn("not a pinned release", err); self.assertEqual(self.lock.read_text(), text)
+        self.pinned(eboot=b"shipped")
+        text = self.lock.read_text()
+        self.out.mkdir(parents=True, exist_ok=True)
+        (self.out / "deploy-state.json").write_text(json.dumps(
+            {"version": 1, "targets": {"10.0.0.1:2121": {"/data/homebrew/PPSA99995/eboot.bin": sha(b"shipped")}}}))
+        rc, _, err = self.cli("unpin")
+        self.assertEqual(rc, 1); self.assertIn("was deployed", err); self.assertEqual(self.lock.read_text(), text)
+        (self.out / "deploy-state.json").write_text(json.dumps(
+            {"version": 1, "targets": {"10.0.0.1:2121": {"/data/homebrew/PPSA99995/eboot.bin": sha(b"older")}}}))
+        self.assertEqual(self.cli("unpin")[0], 0)
+        rc, _, err = self.cli("unpin")                                              # nothing pinned any more
+        self.assertEqual(rc, 1); self.assertIn("not pinned yet", err)
+
+
+if __name__ == "__main__":
+    unittest.main()

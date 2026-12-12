@@ -1,0 +1,205 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Thu, 29 Oct 2026 02:40:00 +0100
+Subject: [PATCH] ps5steam: [input] light_bar, the light bar's colour for a
+ game
+
+A game that does not set its DualSense's light bar (every XInput and
+keyboard game) leaves it in the console's colour. As PC5's "Light bar:
+the game's colour" (bornaradusin/PC5 title/pc5_game.c, light_target),
+without its code: a profile names the colour, the launcher picks it (the
+cover's, say):
+
+  [input]
+  light_bar = RRGGBB          ; hex, either case; default: the console's
+
+- The title sets it when the game's pad opens (PW_WINE64 light_bar=<rgb>
+  status=... rc=...) and gives the console's colour back
+  (scePadResetLightBar, PW_WINE64 light_bar reset ...) when the game is
+  closed or ends.
+- In dualsense mode a game that sets its DualSense's light bar wins from
+  its first report, as before (patch 0005 sends the game's).
+- Parsed once, in a profile or a preset, the profile's over the preset's
+  (tests/test_pw_game_profile.c). The runtime's manifest says ds_extras.
+---
+ native/wine64_main.c         | 29 +++++++++++++++++++++++++++++
+ src/pw_game_profile.c        | 24 ++++++++++++++++++++++--
+ src/pw_game_profile.h        |  5 +++++
+ tests/test_pw_game_profile.c | 24 +++++++++++++++++++++++-
+ 4 files changed, 79 insertions(+), 3 deletions(-)
+
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 5e831a5..5439dba 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -684,6 +684,26 @@ static void trigger_extras_off(PwPadPs5 *pad)
+     trigger_extras_send(pad, off, "reset");
+ }
+ 
++/* PS5 PC Game Launcher (ds_extras): the profile's light bar colour, set
++ * when the pad opens; a game that sets its DualSense's own wins. */
++static uint8_t profile_light[3];
++static int profile_light_set, profile_light_sent;
++
++/* The light bar as the game should have it again: the profile's colour, or
++ * the console's own. */
++static int profile_light_restore(PwPadPs5 *pad)
++{
++    return pw_pad_ps5_light(pad, profile_light_set ? profile_light : NULL);
++}
++
++static void profile_light_off(PwPadPs5 *pad)
++{
++    if (!pad || !profile_light_sent) return;
++    profile_light_sent = 0;
++    int status = pw_pad_ps5_light(pad, NULL);
++    PS5LOG_LOG("PW_WINE64 light_bar reset status=%s rc=%d", pw_result_name(status), pad->light_rc);
++}
++
+ #ifndef PW_PC5
+ static void dualsense_feedback_off(PwPadPs5 *pad);
+ #endif
+@@ -696,6 +716,7 @@ static void session_end(void)
+     if (__atomic_exchange_n(&ended, 1, __ATOMIC_ACQ_REL)) return;
+     if (session_pad && session_pad->opened) {
+         trigger_extras_off(session_pad);
++        profile_light_off(session_pad);
+ #ifndef PW_PC5
+         if (ds_summary_on) dualsense_feedback_off(session_pad);
+ #endif
+@@ -1423,6 +1444,13 @@ int main(int argc, char **argv)
+             PS5LOG_LOG("PW_WINE64 input extras trigger_rumble=%u trigger_resistance=%u",
+                        (unsigned)trigger_extras.rumble, (unsigned)trigger_extras.resistance);
+             if (pw_trigger_extras_start(&trigger_extras, triggers)) trigger_extras_send(&pad, triggers, "resistance");
++            if (game_input.light_bar_set) {
++                memcpy(profile_light, game_input.light_bar, sizeof(profile_light));
++                profile_light_set = profile_light_sent = 1;
++                int light = profile_light_restore(&pad);
++                PS5LOG_LOG("PW_WINE64 light_bar=%02x%02x%02x status=%s rc=%d", profile_light[0], profile_light[1],
++                           profile_light[2], pw_result_name(light), pad.light_rc);
++            }
+         }
+         if (set_dualsense && pad_status == PW_OK) {
+             int motion = pw_pad_ps5_motion(&pad, 1);   /* for games that read the motion sensors */
+@@ -1678,6 +1706,7 @@ int main(int argc, char **argv)
+             close_requested = now;
+             if ((rumble || dualsense_output) && pad_status == PW_OK) (void)pw_pad_ps5_vibrate(&pad, 0, 0);
+             if (pad_status == PW_OK) trigger_extras_off(&pad);
++            if (pad_status == PW_OK) profile_light_off(&pad);
+ #ifndef PW_PC5
+             if (dualsense_output && pad_status == PW_OK) dualsense_feedback_off(&pad);
+ #endif
+diff --git a/src/pw_game_profile.c b/src/pw_game_profile.c
+index be5dd8e..6d74379 100644
+--- a/src/pw_game_profile.c
++++ b/src/pw_game_profile.c
+@@ -4,9 +4,9 @@
+ 
+ enum { SET_MODE = 1u << 0, SET_MOUSE = 1u << 1, SET_SPEED = 1u << 2, SET_PRESET = 1u << 3,
+        SET_STICK_DEADZONE = 1u << 4, SET_TRIGGER_DEADZONE = 1u << 5, SET_RUMBLE = 1u << 6,
+-       SET_TRIGGER_RUMBLE = 1u << 7, SET_TRIGGER_RESISTANCE = 1u << 8,
++       SET_TRIGGER_RUMBLE = 1u << 7, SET_TRIGGER_RESISTANCE = 1u << 8, SET_LIGHT_BAR = 1u << 9,
+        SET_TUNING = SET_STICK_DEADZONE | SET_TRIGGER_DEADZONE | SET_RUMBLE | SET_TRIGGER_RUMBLE |
+-                    SET_TRIGGER_RESISTANCE };
++                    SET_TRIGGER_RESISTANCE | SET_LIGHT_BAR };
+ 
+ /* DualSense buttons in PW_GAME_BUTTON order, with their scePadRead bits. */
+ static const struct { const char *name; uint32_t mask; } buttons[PW_GAME_BUTTON_COUNT] = {
+@@ -171,6 +171,22 @@ static int input_field(PwGameInput *input, const uint8_t *key, size_t key_length
+         input->set |= bit;
+         return PW_OK;
+     }
++    /* PS5 PC Game Launcher: the light bar's colour, RRGGBB, once. */
++    if (is(key, key_length, "light_bar")) {
++        uint8_t rgb[3] = { 0, 0, 0 };
++        if ((input->set & SET_LIGHT_BAR) || n != 6) return PW_ERR_MALFORMED;
++        for (size_t i = 0; i < 6; i++) {
++            char c = (char)v[i];
++            uint8_t digit = c >= '0' && c <= '9' ? (uint8_t)(c - '0') : c >= 'a' && c <= 'f' ? (uint8_t)(c - 'a' + 10) :
++                            c >= 'A' && c <= 'F' ? (uint8_t)(c - 'A' + 10) : 0xff;
++            if (digit == 0xff) return PW_ERR_MALFORMED;
++            rgb[i / 2] = (uint8_t)(rgb[i / 2] << 4 | digit);
++        }
++        memcpy(input->light_bar, rgb, sizeof(rgb));
++        input->light_bar_set = 1;
++        input->set |= SET_LIGHT_BAR;
++        return PW_OK;
++    }
+     for (size_t i = 0; i < PW_GAME_BUTTON_COUNT; i++) {
+         if (!is(key, key_length, buttons[i].name)) continue;
+         PwGameBinding parsed = { buttons[i].mask, 0, 0 };
+@@ -548,6 +564,10 @@ void pw_game_input_overlay(PwGameInput *base, const PwGameInput *overrides)
+     if (overrides->set & SET_RUMBLE) base->rumble = overrides->rumble;
+     if (overrides->set & SET_TRIGGER_RUMBLE) base->trigger_rumble = overrides->trigger_rumble;
+     if (overrides->set & SET_TRIGGER_RESISTANCE) base->trigger_resistance = overrides->trigger_resistance;
++    if (overrides->set & SET_LIGHT_BAR) {
++        memcpy(base->light_bar, overrides->light_bar, sizeof(base->light_bar));
++        base->light_bar_set = overrides->light_bar_set;
++    }
+     base->set |= overrides->set & (SET_MODE | SET_MOUSE | SET_SPEED | SET_TUNING);
+     for (size_t i = 0; i < PW_GAME_BUTTON_COUNT; i++)
+         if (overrides->bindings[i].kind != PW_GAME_BIND_UNSET) base->bindings[i] = overrides->bindings[i];
+diff --git a/src/pw_game_profile.h b/src/pw_game_profile.h
+index f82a409..eede60c 100644
+--- a/src/pw_game_profile.h
++++ b/src/pw_game_profile.h
+@@ -44,6 +44,9 @@
+  *                          ; first one on (upstream #712's idea, PC5's rules)
+  *   trigger_resistance = 40 ; the same for a steady resistance from a third
+  *                          ; of the pull (0-100, default 0: off)
++ *   light_bar = ff8000     ; the light bar's colour while the game runs
++ *                          ; (RRGGBB, hex; default: the console's); a game
++ *                          ; that sets its DualSense's own wins
+  *
+  *   [debug]
+  *   winedebug = +seh,+virtual   ; Wine's debug channels for this game (default:
+@@ -134,6 +137,8 @@ typedef struct PwGameInput {
+     uint8_t stick_deadzone, trigger_deadzone, rumble;
+     /* Percent, 0 off: L2 and R2 vibrating with the rumble, and resisting. */
+     uint8_t trigger_rumble, trigger_resistance;
++    /* The light bar's colour (red, green, blue) when light_bar_set. */
++    uint8_t light_bar[3], light_bar_set;
+     uint32_t set;       /* which of mode/mouse/mouse_speed and the dead zones and
+                            rumble a file set (overlay) */
+ } PwGameInput;
+diff --git a/tests/test_pw_game_profile.c b/tests/test_pw_game_profile.c
+index 3616e3a..276310d 100644
+--- a/tests/test_pw_game_profile.c
++++ b/tests/test_pw_game_profile.c
+@@ -433,6 +433,28 @@ static void test_trigger_extras(void)
+     assert(parse(APP "[input]\npreset = pad\ntrigger_resistance = 0\n", &p) == PW_OK);
+     pw_game_input_overlay(&input, &p.input);
+     assert(input.trigger_rumble == 20 && !input.trigger_resistance);
++    /* The light bar: RRGGBB in either case, once; the profile's over the preset's. */
++    assert(!input.light_bar_set);
++    assert(parse(APP "[input]\nlight_bar = Ff8001\n", &p) == PW_OK && p.input.light_bar_set);
++    assert(p.input.light_bar[0] == 0xff && p.input.light_bar[1] == 0x80 && p.input.light_bar[2] == 0x01);
++    assert(parse(APP "[input]\nlight_bar = 000000\n", &p) == PW_OK && p.input.light_bar_set && !p.input.light_bar[0]);
++    static const char *const bad_light[] = {
++        "light_bar = fff\n", "light_bar = ff80001\n", "light_bar = #ff8000\n", "light_bar = gg0000\n",
++        "light_bar = \n", "light_bar = 0x1234\n", "light_bar = 112233\nlight_bar = 112233\n",
++    };
++    for (size_t i = 0; i < sizeof(bad_light) / sizeof(bad_light[0]); i++) {
++        char text[1024];
++        snprintf(text, sizeof(text), "%s[input]\n%s", APP, bad_light[i]);
++        assert(parse(text, &p) == PW_ERR_MALFORMED);
++    }
++    pw_game_input_init(&input);
++    assert(preset("[input]\nlight_bar = 102030\n", &input) == PW_OK && input.light_bar_set && input.light_bar[2] == 0x30);
++    assert(parse(APP "[input]\npreset = pad\nlight_bar = a0b0c0\n", &p) == PW_OK);
++    pw_game_input_overlay(&input, &p.input);
++    assert(input.light_bar[0] == 0xa0 && input.light_bar[2] == 0xc0);
++    assert(parse(APP "[input]\npreset = pad\n", &p) == PW_OK);
++    pw_game_input_overlay(&input, &p.input);
++    assert(input.light_bar_set && input.light_bar[0] == 0xa0);   /* unset in the profile: kept */
+     /* They bind nothing: still xinput by default. */
+     pw_game_input_init(&input);
+     assert(preset("[input]\ntrigger_rumble = 10\n", &input) == PW_OK);
+@@ -609,6 +631,6 @@ int main(void)
+     test_trigger_extras();
+     test_default_mode();
+     printf("game profile passed: application plus display and input, every binding kind, "
+-           "runtime settings and their environment, the CPU backend choice, debug env variables, refusals, shared presets overridden by the profile, dead zones and rumble strength, trigger rumble and resistance\n");
++           "runtime settings and their environment, the CPU backend choice, debug env variables, refusals, shared presets overridden by the profile, dead zones and rumble strength, trigger rumble and resistance, the light bar\n");
+     return 0;
+ }

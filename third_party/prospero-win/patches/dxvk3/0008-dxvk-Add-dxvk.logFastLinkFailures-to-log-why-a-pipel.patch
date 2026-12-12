@@ -1,0 +1,246 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Manuel Pereira <manuelpereiralds@gmail.com>
+Date: Sat, 10 Oct 2026 01:51:02 +0200
+Subject: [PATCH] [dxvk] Add dxvk.logFastLinkFailures to log why a pipeline is
+ not fast-linked
+
+dxvk.logFastLinkFailures = True logs, at info level, which check of
+DxvkGraphicsPipeline::canCreateBasePipeline() blocked fast-linking with
+VK_EXT_graphics_pipeline_library, together with the shader names, the
+number of vertex shader outputs and fragment shader inputs and the flat
+shading inputs, so a console log shows exactly which states compile
+inline on the CS thread. The default stays off.
+
+Ported from the 2.6.2-prospero3 commit "[d3d9] Add d3d9.padVsOutputs so
+VS/PS pairs with unwritten inputs fast-link" (f9389af2). Only its
+dxvk.logFastLinkFailures half is carried to 3.1.1: DXVK 3.0 removed the
+DXSO compiler that d3d9.padVsOutputs patched (aeb0f217, "[d3d9] Remove
+DXSO module"), and dxbc-spirv's shader model 1-2 front-end now declares
+every output a fixed-function pixel shader reads (NORMAL, TEXCOORD0-7,
+COLOR0-1 and FOG, with defaults) in IoMap::initialize, sm3/sm3_io_map.cpp,
+which is what padVsOutputs did. A d3d9.padVsOutputs line in a dxvk.conf
+is ignored. 3.x's checks also compare I/O variables
+(DxvkShaderIo::checkStageCompatibility) instead of location masks, so
+the log line counts variables instead of printing masks.
+
+Claude-Session: https://claude.ai/code/session_01SoNrfwsTpgaKvTvvuzKPAF
+Ported from mpereiraesaa/dxvk f9389af2d205e5fe54567548ad3e3d79b8fe095c (v2.6.2-prospero3), adapted to DXVK 3.1.1 (Zlib)
+
+diff --git a/dxvk.conf b/dxvk.conf
+index e35c98f2..1ea15441 100644
+--- a/dxvk.conf
++++ b/dxvk.conf
+@@ -487,6 +487,15 @@
+ # dxvk.enableGraphicsPipelineLibrary = Auto
+ 
+ 
++# Logs, at info level, the reason and the shader names whenever a
++# graphics pipeline cannot be fast-linked and has to be compiled
++# inline on the CS thread.
++#
++# Supported values: True, False
++
++# dxvk.logFastLinkFailures = False
++
++
+ # Controls descriptor model
+ #
+ # Enables or disables VK_EXT_descriptor_heap usage.
+diff --git a/src/dxvk/dxvk_graphics.cpp b/src/dxvk/dxvk_graphics.cpp
+index b019e499..4636ed5c 100644
+--- a/src/dxvk/dxvk_graphics.cpp
++++ b/src/dxvk/dxvk_graphics.cpp
+@@ -1099,7 +1099,12 @@ namespace dxvk {
+       if (!instance) {
+         // Keep pipeline object locked, at worst we're going to stall
+         // a state cache worker and the current thread needs priority.
+-        bool canCreateBasePipeline = this->canCreateBasePipeline(state);
++        const char* fastLinkBlocker = this->getFastLinkBlocker(state);
++        bool canCreateBasePipeline = fastLinkBlocker == nullptr;
++
++        if (unlikely(fastLinkBlocker != nullptr && m_device->config().logFastLinkFailures))
++          this->logFastLinkFailure(fastLinkBlocker);
++
+         instance = this->createInstance(state, canCreateBasePipeline);
+ 
+         // Unlock here since we may dispatch the pipeline to a worker,
+@@ -1239,9 +1244,38 @@ namespace dxvk {
+   
+   
+   bool DxvkGraphicsPipeline::canCreateBasePipeline(
++    const DxvkGraphicsPipelineStateInfo& state) const {
++    return this->getFastLinkBlocker(state) == nullptr;
++  }
++
++
++  void DxvkGraphicsPipeline::logFastLinkFailure(
++    const char*                          reason) const {
++    std::stringstream sstr;
++    sstr << "DxvkGraphicsPipeline: no fast link (" << reason << "):";
++
++    if (m_shaders.vs != nullptr) {
++      sstr << " vs=" << m_shaders.vs->debugName()
++           << " outputs=" << m_shaders.vs->metadata().outputs.getVarCount();
++    }
++
++    if (m_shaders.gs != nullptr)
++      sstr << " gs=" << m_shaders.gs->debugName();
++
++    if (m_shaders.fs != nullptr) {
++      sstr << " fs=" << m_shaders.fs->debugName()
++           << " inputs=" << m_shaders.fs->metadata().inputs.getVarCount()
++           << " flat=0x" << std::hex << m_shaders.fs->metadata().flatShadingInputs << std::dec;
++    }
++
++    Logger::info(sstr.str());
++  }
++
++
++  const char* DxvkGraphicsPipeline::getFastLinkBlocker(
+     const DxvkGraphicsPipelineStateInfo& state) const {
+     if (!m_device->canUseGraphicsPipelineLibrary())
+-      return false;
++      return "no graphics pipeline library";
+ 
+     // We do not implement setting certain rarely used render
+     // states dynamically since they are generally not used
+@@ -1250,14 +1284,14 @@ namespace dxvk {
+     if (state.rs.polygonMode() != VK_POLYGON_MODE_FILL
+      || state.rs.conservativeMode() != VK_CONSERVATIVE_RASTERIZATION_MODE_DISABLED_EXT
+      || (state.rs.lineMode() != VK_LINE_RASTERIZATION_MODE_DEFAULT_EXT && isLineRendering))
+-      return false;
++      return "rasterizer state";
+ 
+     // Depth clip is assumed to be enabled. If the driver does not
+     // support dynamic depth clip, we'd have to late-compile anyway
+     // unless the pipeline is used multiple times.
+     if (!m_device->features().extExtendedDynamicState3.extendedDynamicState3DepthClipEnable
+      && !state.rs.depthClipEnable())
+-      return false;
++      return "depth clip disabled";
+ 
+     // If the vertex shader uses any input locations not provided by
+     // the input layout, we need to patch the shader.
+@@ -1267,7 +1301,7 @@ namespace dxvk {
+       ilAttributeMask |= 1u << state.ilAttributes[i].location();
+ 
+     if ((m_vsIn & ilAttributeMask) != m_vsIn)
+-      return false;
++      return "vs input not in input layout";
+ 
+     if (m_shaders.gs != nullptr) {
+       // If the geometry shader's input topology is not compatible with
+@@ -1276,14 +1310,14 @@ namespace dxvk {
+       VkPrimitiveTopology gsTopology = m_shaders.gs->metadata().inputTopology;
+ 
+       if (determineGsInputTopology(gsTopology, iaTopology) != gsTopology)
+-        return false;
++        return "gs input topology";
+     }
+ 
+     if (m_shaders.tcs != nullptr) {
+       // If tessellation shaders are present, the input patch
+       // vertex count must match the shader's definition.
+       if (m_shaders.tcs->metadata().patchVertexCount != state.ia.patchVertexCount())
+-        return false;
++        return "tcs patch vertex count";
+     }
+ 
+     if (m_shaders.fs != nullptr) {
+@@ -1302,15 +1336,15 @@ namespace dxvk {
+ 
+       if (!DxvkShaderIo::checkStageCompatibility(VK_SHADER_STAGE_FRAGMENT_BIT, fsInputs,
+           preRasterStage->metadata().stage, preRasterStage->metadata().outputs, semanticIo))
+-        return false;
++        return "fs reads inputs not written by previous stage";
+ 
+       // Dual-source blending requires patching the fragment shader
+       if (state.useDualSourceBlending())
+-        return false;
++        return "dual-source blending";
+ 
+       // Flat shading requires patching the fragment shader
+       if (state.rs.flatShading() && m_shaders.fs->metadata().flatShadingInputs)
+-        return false;
++        return "flat shading";
+ 
+       // If dynamic multisample state is not supported and sample shading
+       // is enabled, the library is compiled with a sample count of 1.
+@@ -1325,17 +1359,17 @@ namespace dxvk {
+         if (!canUseDynamicMultisampleState
+          && (state.ms.sampleCount() != VK_SAMPLE_COUNT_1_BIT
+           || state.ms.sampleMask() == 0))
+-          return false;
++          return "sample-rate shading without dynamic multisample state";
+ 
+         if (!canUseDynamicAlphaToCoverage
+          && (state.ms.enableAlphaToCoverage())
+          && !m_shaders.fs->metadata().flags.test(DxvkShaderFlag::ExportsSampleMask))
+-          return false;
++          return "alpha-to-coverage without dynamic state";
+ 
+         // We need to not enable sample rate shading for the the
+         // shader in case sample locations are used to avoid UB.
+         if (state.useSampleLocations())
+-          return false;
++          return "sample locations with sample-rate shading";
+       }
+     }
+ 
+@@ -1343,10 +1377,10 @@ namespace dxvk {
+     for (uint32_t i = 0; i < MaxNumRenderTargets; i++) {
+       if ((m_fsOut & (1u << i)) && state.writesRenderTarget(i)
+        && !util::isIdentityMapping(state.omSwizzle[i].mapping()))
+-        return false;
++        return "render target swizzle";
+     }
+ 
+-    return true;
++    return nullptr;
+   }
+ 
+ 
+diff --git a/src/dxvk/dxvk_graphics.h b/src/dxvk/dxvk_graphics.h
+index 98eea481..a1691a7d 100644
+--- a/src/dxvk/dxvk_graphics.h
++++ b/src/dxvk/dxvk_graphics.h
+@@ -657,6 +657,12 @@ namespace dxvk {
+     bool canCreateBasePipeline(
+       const DxvkGraphicsPipelineStateInfo& state) const;
+ 
++    const char* getFastLinkBlocker(
++      const DxvkGraphicsPipelineStateInfo& state) const;
++
++    void logFastLinkFailure(
++      const char*                          reason) const;
++
+     VkPipeline getBasePipeline(
+       const DxvkGraphicsPipelineStateInfo& state);
+ 
+diff --git a/src/dxvk/dxvk_options.cpp b/src/dxvk/dxvk_options.cpp
+index d7f1ba85..765fccf8 100644
+--- a/src/dxvk/dxvk_options.cpp
++++ b/src/dxvk/dxvk_options.cpp
+@@ -15,6 +15,7 @@ namespace dxvk {
+     enableNvRawAccessChains = config.getOption<bool>  ("dxvk.enableNvRawAccessChains", true);
+     enableNvCudaInterop   = config.getOption<bool>    ("dxvk.enableNvCudaInterop",    true);
+     trackPipelineLifetime = config.getOption<Tristate>("dxvk.trackPipelineLifetime",  Tristate::Auto);
++    logFastLinkFailures   = config.getOption<bool>    ("dxvk.logFastLinkFailures",    false);
+     useRawSsbo            = config.getOption<Tristate>("dxvk.useRawSsbo",             Tristate::Auto);
+     hud                   = config.getOption<std::string>("dxvk.hud", "");
+     tearFree              = config.getOption<Tristate>("dxvk.tearFree",               Tristate::Auto);
+diff --git a/src/dxvk/dxvk_options.h b/src/dxvk/dxvk_options.h
+index 755e426f..22320139 100644
+--- a/src/dxvk/dxvk_options.h
++++ b/src/dxvk/dxvk_options.h
+@@ -36,6 +36,10 @@ namespace dxvk {
+     /// Enables pipeline lifetime tracking
+     Tristate trackPipelineLifetime = Tristate::Auto;
+ 
++    /// Log the reason and the shader names whenever a graphics
++    /// pipeline cannot be fast-linked and is compiled inline
++    bool logFastLinkFailures = false;
++
+     /// Shader-related options
+     Tristate useRawSsbo = Tristate::Auto;
+ 

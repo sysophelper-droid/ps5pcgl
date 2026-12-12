@@ -1,0 +1,2442 @@
+From c2a3e8bfa9693c873468c7663555628d26af1d54 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 17 Nov 2026 23:45:00 +0100
+Subject: [PATCH] ps5steam: helper processes keep their log's end, go past
+ their slice, resolve through the title, Wine 1231 (C39)
+
+Console, 2026-11-17, runtime 0.2.0-ps5steam.29, Antstream Arcade with
+PW_CHILDREN=1 (CEF helpers, 32-bit, WoW64): the title's reserve worked
+("children direct reserve gave 384 MiB to a start"), the helpers' ntdll,
+wow64native, win32u and wowprospero loaded in user space, the CEF helper
+ran (libcef, chrome_elf, EOSSDK, ffmpeg, OpenSSL, DXVK's d3d11/dxgi;
+"Shutdown handler: initalize"). Then:
+
+  memory budget: ... direct reserve 384 MiB, used 378 MiB, refusals 1 (first refusal)
+  memory budget: peak 378 MiB, 236 allocations, ..., 1 over the cap
+  wine-ps5: direct memory allocate refused: ... 6553600 bytes, ... (refusal 1..12)
+  err:virtual:map_free_area helper process: the search for 640000 bytes ends
+      after 0 refused addresses, memory refused
+  err:virtual:anon_mmap_tryfixed reservation refused for 8000000000-8000640000,
+      which no mapping holds (query 0)        (x1024, every 64 KiB)
+
+ws2_32.prx had 7 imports unresolved, all libSceNet (sceNetInit,
+sceNetPoolCreate/Destroy, sceNetResolverCreate/Destroy,
+sceNetResolverStartNtoa/Ntoa6: the module list of an elfldr process holds
+only the carrier), and every helper ended "how=output-closed lines=4000
+dropped=1829..5908": the end of its output, where it says why, was lost.
+The title's sceKernelAvailableFlexibleMemorySize read 8080 MiB in the
+helper; PS5_MihawkOS (ee6f530 docs/FLEXIBLE_MEMORY.md) measured a
+payload's flexible memory as the system pool, ~1 GiB shared with the
+console's processes, whatever that figure says.
+
+- wine/ps5/children/pw_children_log.h (pure, tests/test_pw_children_log.c),
+  native/pw_children_run.c: the loader's own lines always; a run of lines
+  of one pattern (hex runs with a digit as '#') shows 3 lines and one
+  "... the line before repeated <n> more times"; the first 2500 other
+  lines at once, then a ring of the last 1500 shown when the output ends
+  (paced); then always one line:
+  "PW_CHILDREN summary pid=<p> program=<hash> end=<exit n|_exit n|signal n|
+  failed-<step>|unresolved-import|unknown> last_at=<n> budget_end=<0|1>
+  lines=<n> shown=<n> folded=<n> tail=<n> dropped=<n> names=<n>
+  names_failed=<n>".
+- wine/ps5/children/pw_children_dmem.h, native/child/pw_child_dmem_ps5.c:
+  a program may go past the title's slice, from the pool, up to
+  PW_CHILD_DMEM_LIMIT_MIB (default 1024, 0 = the slice, 64..4096);
+  MihawkOS gives its payload helpers the whole pool (payload_allocate_direct).
+- wine/ps5/pw_wine_dmem.{c,h}, wine/ps5/pw_wine_dmem_ps5.c: an optional
+  fallback op; in a helper process (WINE_PS5_SERVER_FD set) a range whose
+  direct memory is refused gets flexible memory instead, up to
+  WINE_PS5_HELPER_FLEX_MIB (default 256, 0 none, at most 1024;
+  pw_children_rules.h); its runs (PW_WINE_DMEM_FLEXIBLE) are counted and
+  replaced like the rest; __wine_ps5_fallback_stats for the helper's end
+  lines. The title's op refuses at once: its path is unchanged.
+- native/child/pw_child.c: the heap keeps a 64 MiB headroom (was 0: the
+  heap spills to flexible memory, WINE_PS5_HEAP_SPILL_MB, before the last
+  of the limit, which Wine's commits keep); the start budget line after the
+  environment; a third "memory budget" line (limit, allocations past the
+  slice, Wine's flexible fallback, the heap's direct and spilled MiB,
+  names asked/answered); exit and _exit by NID say "exit status <n>
+  (exit|_exit)" and the end lines once.
+- native/child/pw_child_net_ps5.{c,h}, wire PW_CHILDREN_RESOLVE/RESOLVED,
+  native/pw_children_run.c, native/pw_children_ps5.c: the 7 libSceNet NIDs
+  are this loader's (a line for each NID's first resolution); a lookup
+  goes to the title, which asks its own resolver on a thread of its own
+  (5 s, 2 retries, as the title's Winsock; at most 8 at once) - loading
+  libSceNet in a helper took MihawkOS's title down with two helpers
+  (ee6f530 docs/history/2026-10-07/docs/WINDOWS_PROCESSES.md), which has
+  its helpers ask the title. Names are never logged.
+- Wine patch 1231 (dlls/ntdll/unix/virtual.c): a helper's high area is
+  PW_CHILD_HIGH_RESERVE_GB, 64 GiB unless set (the title's stays 512);
+  a search whose memory was refused searches no other piece of the range;
+  its first refused address is logged with the size, status and errno,
+  then only 8, and a search that finds room after more says so.
+
+Without PW_CHILDREN=1 nothing of this runs in the title: the run
+(pw_children_ps5_start) never starts, so no output filter, resolver or
+frame; Wine's new code answers as before for the title and a process
+without a role (host tests for both roles), all under __PROSPERO__.
+---
+ Makefile                                      |   3 +-
+ native/child/pw_child.c                       |  96 +++++-
+ native/child/pw_child_dmem_ps5.c              |   9 +-
+ native/child/pw_child_dmem_ps5.h              |   8 +-
+ native/child/pw_child_net_ps5.c               | 156 ++++++++++
+ native/child/pw_child_net_ps5.h               |  53 ++++
+ native/pw_children_ps5.c                      |  35 ++-
+ native/pw_children_run.c                      | 171 ++++++++++-
+ native/pw_children_run.h                      |  11 +-
+ tests/test_pw_children_dmem.c                 |  32 ++
+ tests/test_pw_children_log.c                  | 157 ++++++++++
+ tests/test_pw_children_rules.c                |  39 +++
+ tests/test_pw_children_run.c                  |  89 +++++-
+ tests/test_pw_children_wire.c                 |  30 ++
+ tests/test_pw_wine_dmem.c                     |  65 +++-
+ tools/build_native.sh                         |   3 +-
+ tools/build_wine_ps5.sh                       |   2 +-
+ ...ea-search-says-less-and-stops-sooner.patch | 163 +++++++++++
+ wine/ps5/children/pw_children_dmem.h          |  55 +++-
+ wine/ps5/children/pw_children_log.h           | 277 ++++++++++++++++++
+ wine/ps5/children/pw_children_rules.h         |  85 ++++++
+ wine/ps5/children/pw_children_wire.h          |  38 ++-
+ wine/ps5/pw_wine_dmem.c                       |  32 +-
+ wine/ps5/pw_wine_dmem.h                       |  13 +-
+ wine/ps5/pw_wine_dmem_ps5.c                   |  58 +++-
+ 25 files changed, 1637 insertions(+), 43 deletions(-)
+ create mode 100644 native/child/pw_child_net_ps5.c
+ create mode 100644 native/child/pw_child_net_ps5.h
+ create mode 100644 tests/test_pw_children_log.c
+ create mode 100644 wine/patches/1231-ntdll-ps5-a-helper-process-s-free-area-search-says-less-and-stops-sooner.patch
+ create mode 100644 wine/ps5/children/pw_children_log.h
+
+diff --git a/Makefile b/Makefile
+index 17c9441..6308f41 100644
+--- a/Makefile
++++ b/Makefile
+@@ -101,6 +101,7 @@ $(eval $(call test_rule,test_pw_children_wire,tests/test_pw_children_wire.c,))
+ $(eval $(call test_rule,test_pw_children_budget,tests/test_pw_children_budget.c,))
+ # PS5 PC Game Launcher (children, runtime .29): the direct-memory reserve and a program's cap.
+ $(eval $(call test_rule,test_pw_children_dmem,tests/test_pw_children_dmem.c,))
++$(eval $(call test_rule,test_pw_children_log,tests/test_pw_children_log.c,))
+ $(eval $(call test_rule,test_pw_children_run,tests/test_pw_children_run.c native/pw_children_run.c native/pw_children_io.c,-pthread))
+ $(eval $(call test_rule,test_pw_children_helper,tests/test_pw_children_helper.c native/pw_children_helper.c,))
+ $(eval $(call test_rule,test_pw_children_fault,tests/test_pw_children_fault.c native/pw_children_fault.c,))
+@@ -202,7 +203,7 @@ $(eval $(call test_rule,test_pw_screen_layout,tests/test_pw_screen_layout.c,-lm)
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw_netctl_ps5 test_pw_nettables test_pw_desktop_send test_pw_screen_layout test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+-	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_dmem test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
++	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_dmem test_pw_children_log test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+diff --git a/native/child/pw_child.c b/native/child/pw_child.c
+index 2446a82..aeb8b6d 100644
+--- a/native/child/pw_child.c
++++ b/native/child/pw_child.c
+@@ -53,6 +53,17 @@
+  * budget" lines give the figures at the start, at the first refusal and at
+  * the end.
+  *
++ * Runtime .30 (.29's lines: a CEF helper reached 378 of its 384 MiB, then
++ * every allocation was refused; ws2_32.prx loaded with libSceNet's 7 imports
++ * unresolved; each helper's end was lost behind 4000 lines): the program may
++ * go past the title's slice up to PW_CHILD_DMEM_LIMIT_MIB (default 1024) from
++ * the pool, ntdll keeps a 64 MiB heap headroom (the heap spills to flexible
++ * memory before the limit is reached, WINE_PS5_HEAP_SPILL_MB), libSceNet's
++ * resolver is this loader's and asks the title (native/child/pw_child_net_ps5.h),
++ * the program's exit and _exit say its status ("exit status <n> (exit)") with
++ * the end "memory budget" lines, which also give the pool past the slice,
++ * Wine's flexible fallback (wine/ps5/pw_wine_dmem.h) and the heap's split.
++ *
+  * Its own lines name the program by its hash only. Built with the payload SDK
+  * as an ELF of its own (tools/build_native.sh: pw_child.elf beside the
+  * title's eboot.bin), never into the title. From PC5's loader
+@@ -64,6 +75,7 @@
+ #include "../pw_children_io.h"
+ #include "../pw_prx_elf_ps5.h"
+ #include "pw_child_dmem_ps5.h"
++#include "pw_child_net_ps5.h"
+ #include "pw_wine_start.h"
+ #include "prospero_win.h"
+ 
+@@ -137,22 +149,80 @@ static void send_frame(const struct pw_children_frame *frame, const void *payloa
+     pthread_mutex_unlock(&send_lock);
+ }
+ 
+-/* runtime .29: the program's memory, numbers only (flexible -1: not readable) */
++static int send_resolve(const struct pw_children_frame *frame, const void *payload)
++{
++    int status;
++    pthread_mutex_lock(&send_lock);
++    status = control < 0 ? -1 : pw_children_io_send(control, frame, payload, NULL, 0, 0);
++    pthread_mutex_unlock(&send_lock);
++    return status ? -1 : 0;
++}
++
++/* runtime .30: ntdll's counters of Wine's flexible fallback (__wine_ps5_fallback_stats, Wine side of fork 0100) */
++static unsigned int (*fallback_stats)(uint64_t *out, unsigned int count);
++static int end_said;
++
++/* runtime .29: the program's memory, numbers only (flexible -1: not readable); .30: its limit, the pool past the
++ * slice, Wine's flexible fallback and the heap's split; the end lines once */
+ static void memory_budget(const char *when)
+ {
+     PwChildDmem b;
+-    uint32_t gpu = 0;
++    uint32_t gpu = 0, net_asked = 0, net_answered = 0, net_failed = 0;
++    uint64_t f[4] = { 0 }, m[10] = { 0 };
++    int have_f, have_m;
+     size_t flexible = 0;
+     const long long flexible_mib = sceKernelAvailableFlexibleMemorySize(&flexible) ? -1 : (long long)(flexible >> 20);
++    if ((!strcmp(when, "end") || !strcmp(when, "failed")) && __atomic_exchange_n(&end_said, 1, __ATOMIC_ACQ_REL)) return;
+     pw_child_dmem_ps5_stats(&b, &gpu);
+     say("memory budget: flexible %lld MiB free, direct reserve %llu MiB, used %llu MiB, refusals %u (%s)", flexible_mib,
+         (unsigned long long)(b.cap >> 20), (unsigned long long)(b.used >> 20), b.refusals, when);
+     say("memory budget: peak %llu MiB, %u allocations, %u releases, %u over the cap, %u GPU mappings refused (%s)",
+         (unsigned long long)(b.peak >> 20), b.allocations, b.releases, b.over_cap, gpu, when);
++    have_f = fallback_stats && fallback_stats(f, 4) >= 4;
++    have_m = start.memory_stats && start.memory_stats(m, 10) >= 10;
++    pw_child_net_ps5_stats(&net_asked, &net_answered, &net_failed);
++    say("memory budget: limit %llu MiB, %u allocations past the slice; Wine flexible fallback %lld MiB (peak %lld), "
++        "%lld maps, %lld refused; heap direct %lld MiB, spilled %lld MiB; names %u asked, %u answered (%s)",
++        (unsigned long long)(b.limit >> 20), b.past_slice, have_f ? (long long)(f[0] >> 20) : -1LL,
++        have_f ? (long long)(f[1] >> 20) : -1LL, have_f ? (long long)f[2] : -1LL, have_f ? (long long)f[3] : -1LL,
++        have_m ? (long long)(m[8] >> 20) : -1LL, have_m ? (long long)(m[9] >> 20) : -1LL, net_asked, net_answered, when);
+ }
+ static void memory_first_refusal(void) { memory_budget("first refusal"); }
+ static void memory_at_exit(void) { memory_budget("end"); }
+ 
++/* runtime .30: the program's exit and _exit (libSceLibcInternal's and libkernel's, by NID, for the modules this
++ * loader maps): its status and the end lines first. Numbers only. */
++#define EXIT_NID "uMei1W9uyNo"         /* exit */
++#define QUICK_EXIT_NID "6Z83sYWFlA8"   /* _exit */
++static int exit_said;
++static void say_exit(int status, const char *how)
++{
++    if (__atomic_exchange_n(&exit_said, 1, __ATOMIC_ACQ_REL)) return;
++    say("exit status %d (%s)", status, how);
++    memory_budget("end");
++}
++static void program_exit(int status) { say_exit(status, "exit"); exit(status); }
++static void program_quick_exit(int status) { say_exit(status, "_exit"); _exit(status); }
++
++/* runtime .30: the network module's lines and its frames to the title */
++static void say_net(const char *function, const char *nid)
++{
++    say("libSceNet %s (%s): this loader's, names go to the title", function, nid);
++}
++static int send_resolve(const struct pw_children_frame *frame, const void *payload);
++
++/* The functions the user-space loader gives the modules it maps in place of the kernel's: direct memory (.29),
++ * libSceNet's resolver and the program's exit (.30). */
++static uintptr_t overrides(const char *nid)
++{
++    uintptr_t address;
++    if ((address = pw_child_dmem_ps5_override(nid))) return address;
++    if ((address = pw_child_net_ps5_override(nid))) return address;
++    if (!strcmp(nid, EXIT_NID)) return (uintptr_t)program_exit;
++    if (!strcmp(nid, QUICK_EXIT_NID)) return (uintptr_t)program_quick_exit;
++    return 0;
++}
++
+ static void failed(int step, long long status)
+ {
+     struct pw_children_frame frame;
+@@ -483,7 +553,6 @@ int main(void)
+     if (pw_children_io_send(link, &frame, NULL, NULL, 0, 0)) failed(PW_CHILDREN_STEP_HANDOVER, errno);
+     close(link);
+     AT(2, "held, %u environment entries", (unsigned)boot.envc);
+-    memory_budget("start");
+     (void)atexit(memory_at_exit);
+ 
+     /* the environment Wine gave, and the server socket: a started process's (WINESERVERSOCKET) in the
+@@ -494,14 +563,20 @@ int main(void)
+         free(pair);
+     }
+     AT(3, "environment set, %u of %u", (unsigned)env_set, (unsigned)boot.envc);
++    /* runtime .30: past the title's slice, up to the game's PW_CHILD_DMEM_LIMIT_MIB (default 1024 MiB) */
++    pw_child_dmem_ps5_set_limit((uint64_t)pw_child_dmem_limit_mib(getenv(PW_CHILD_DMEM_LIMIT_ENV)) << 20);
++    pw_child_net_ps5_init(send_resolve, say_net);
++    memory_budget("start");
+     snprintf(fd_text, sizeof(fd_text), "%d", server_fd);
+     if (setenv("WINESERVERSOCKET", fd_text, 1) || setenv("WINE_PS5_SERVER_FD", fd_text, 1) ||
+         setenv("WINE_PS5_HEADLESS", "1", 1) || setenv("PW_CHILD", "1", 1))
+         failed(PW_CHILDREN_STEP_WINE, errno);
+     (void)unsetenv("PW_CHILDREN");   /* a started program is never a title */
+-    /* runtime .29: ntdll's heap keeps no headroom of direct memory here, unless the game's environment says */
+-    say("heap headroom %s", setenv("WINE_PS5_HEAP_HEADROOM_MB", "0", 0) ? "unchanged (error)" :
+-                            strcmp(getenv("WINE_PS5_HEAP_HEADROOM_MB"), "0") ? "from the environment" : "0 MiB");
++    /* runtime .30: ntdll's heap spills to flexible memory (WINE_PS5_HEAP_SPILL_MB, 128 MiB) once less than 64 MiB of
++     * the limit is left, so Wine's commits keep the last of it (.29: 0 MiB, the heap took the slice to its last
++     * page); the game's environment may say otherwise */
++    say("heap headroom %s", setenv("WINE_PS5_HEAP_HEADROOM_MB", "64", 0) ? "unchanged (error)" :
++                            strcmp(getenv("WINE_PS5_HEAP_HEADROOM_MB"), "64") ? "from the environment" : "64 MiB");
+     AT(4, "server socket variables set");
+ 
+     /* ntdll.prx as the title loads it; the title's own libc module first when the console wants it */
+@@ -524,7 +599,7 @@ int main(void)
+     start_ops = user_space ? &elf_ops : &kernel_ops;
+     if (user_space) {
+         pw_prx_elf_ps5_set_step(elf_progress);
+-        pw_prx_elf_ps5_set_override(pw_child_dmem_ps5_override);   /* runtime .29: direct memory */
++        pw_prx_elf_ps5_set_override(overrides);   /* runtime .29: direct memory; .30: libSceNet, exit */
+     }
+     AT(5, "ntdll next, prefix %d, user-space loader %d", config.prefix != NULL, user_space);
+     status = pw_wine_start_load(&start, &config, start_ops);
+@@ -548,6 +623,8 @@ int main(void)
+                 start.descriptor, "__wine_ps5_set_thread_registry");
+         void (*set_spawn)(pw_children_spawn_fn) =
+             (void (*)(pw_children_spawn_fn))(uintptr_t)pw_prx_lookup(start.descriptor, "__wine_ps5_set_spawn");
++        fallback_stats = (unsigned int (*)(uint64_t *, unsigned int))(uintptr_t)pw_prx_lookup(
++            start.descriptor, "__wine_ps5_fallback_stats");   /* runtime .30 */
+         AT(8, "hook lookups done");
+         if (set_sink) set_sink(wine_output);
+         if (set_registry) set_registry(thread_register, thread_unregister);
+@@ -579,13 +656,15 @@ int main(void)
+ 
+     /* the title's frames, until it ends */
+     for (uint64_t next = pw_children_io_now_ms() + MEMORY_MS;;) {
++        static struct pw_children_resolved answer;   /* runtime .30: the one frame with a payload */
+         int r[2], w8;
+         uint64_t now = pw_children_io_now_ms();
+         if (now >= next) { report_memory(); next = now + MEMORY_MS; }
+         w8 = pw_children_io_wait(control, next);
+         if (w8 == 0) continue;
+-        if (w8 < 0 || pw_children_io_recv(control, &frame, NULL, 0, r, 0)) {
++        if (w8 < 0 || pw_children_io_recv(control, &frame, &answer, sizeof(answer), r, 0)) {
+             spawn_fail_all(EPIPE);
++            pw_child_net_ps5_fail_all();
+             say("the title is gone (%d): the program ends", errno);
+             memory_budget("end");
+             _exit(1);
+@@ -593,6 +672,7 @@ int main(void)
+         for (int i = 0; i < 2; i++) if (r[i] >= 0) close(r[i]);
+         switch (frame.kind) {
+         case PW_CHILDREN_SIGNAL: thread_signal((long)frame.extra, frame.value); break;
++        case PW_CHILDREN_RESOLVED: pw_child_net_ps5_answer(frame.extra, &answer); break;
+         case PW_CHILDREN_STOP: say("the title ends the program"); memory_budget("end"); _exit(1);
+         case PW_CHILDREN_SPAWNED:
+             pthread_mutex_lock(&spawn_lock);
+diff --git a/native/child/pw_child_dmem_ps5.c b/native/child/pw_child_dmem_ps5.c
+index dd6d429..6a8e8f6 100644
+--- a/native/child/pw_child_dmem_ps5.c
++++ b/native/child/pw_child_dmem_ps5.c
+@@ -38,6 +38,13 @@ void pw_child_dmem_ps5_init(uint64_t cap)
+     pthread_mutex_unlock(&lock);
+ }
+ 
++void pw_child_dmem_ps5_set_limit(uint64_t limit)
++{
++    pthread_mutex_lock(&lock);
++    pw_child_dmem_set_limit(&books, limit);
++    pthread_mutex_unlock(&lock);
++}
++
+ void pw_child_dmem_ps5_set_refused(void (*refused)(void)) { on_refused = refused; }
+ 
+ void pw_child_dmem_ps5_stats(PwChildDmem *out, uint32_t *gpu)
+@@ -73,7 +80,7 @@ static int allocate(size_t bytes, size_t alignment, int type, int64_t *offset)
+     return status;
+ }
+ 
+-/* What is left of the cap, as one block. */
++/* What is left of the limit, as one block. */
+ static int available(int64_t start, int64_t end, size_t alignment, int64_t *where, size_t *bytes)
+ {
+     uint64_t left;
+diff --git a/native/child/pw_child_dmem_ps5.h b/native/child/pw_child_dmem_ps5.h
+index 23aa88e..3d33ecf 100644
+--- a/native/child/pw_child_dmem_ps5.h
++++ b/native/child/pw_child_dmem_ps5.h
+@@ -8,9 +8,10 @@
+  * libkernel functions from here instead of the kernel:
+  * - sceKernelAllocateMainDirectMemory: sceKernelAllocateDirectMemoryForApp
+  *   over the whole pool (the application's direct memory, as MihawkOS's
+- *   payload_allocate_direct), within the program's cap; the system partition
++ *   payload_allocate_direct), within the program's limit (runtime .30: the
++ *   slice the title held back, and past it up to PW_CHILD_DMEM_LIMIT_MIB); the system partition
+  *   (the plain call) only when ForApp refuses;
+- * - sceKernelAvailableDirectMemorySize: what is left of the cap, so ntdll's
++ * - sceKernelAvailableDirectMemorySize: what is left of the limit, so ntdll's
+  *   heap and its log see the program's budget, not the empty system partition;
+  * - sceKernelReleaseDirectMemory: the kernel's, then the books;
+  * - sceKernelMapDirectMemory: the kernel's, except a mapping with GPU
+@@ -23,6 +24,9 @@
+ /* The cap in bytes (pw_child_dmem_cap_bytes of the hand-over frame's value). */
+ void pw_child_dmem_ps5_init(uint64_t cap);
+ 
++/* Runtime .30: the most the program may hold, past the slice (pw_child_dmem_limit_mib of PW_CHILD_DMEM_LIMIT_MIB). */
++void pw_child_dmem_ps5_set_limit(uint64_t limit);
++
+ /* PwPrxElfPs5Override: the function for one of the NIDs above, or 0. */
+ uintptr_t pw_child_dmem_ps5_override(const char *nid);
+ 
+diff --git a/native/child/pw_child_net_ps5.c b/native/child/pw_child_net_ps5.c
+new file mode 100644
+index 0000000..274f9f6
+--- /dev/null
++++ b/native/child/pw_child_net_ps5.c
+@@ -0,0 +1,156 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (children, runtime .30): libSceNet's resolver for a program a game starts, answered by the
++ * title (native/child/pw_child_net_ps5.h). The title answering its helpers' lookups is PS5_MihawkOS's design
++ * (ee6f530, PW_CHILD_RESOLVE; GPL-3.0-or-later, the idea only). */
++#include "pw_child_net_ps5.h"
++#include <errno.h>
++#include <pthread.h>
++#include <string.h>
++#include <time.h>
++
++/* nid_encode(<name>) of libSceNet's functions ws2_32.prx imports (tests/test_runtime30.py computes them) */
++static const struct { const char *nid, *name; } functions[] = {
++    { "Nlev7Lg8k3A", "sceNetInit" },
++    { "dgJBaeJnGpo", "sceNetPoolCreate" },
++    { "K7RlrTkI-mw", "sceNetPoolDestroy" },
++    { "C4UgDHHPvdw", "sceNetResolverCreate" },
++    { "kJlYH5uMAWI", "sceNetResolverDestroy" },
++    { "Nd91WaWmG2w", "sceNetResolverStartNtoa" },
++    { "zl35YNs9jnI", "sceNetResolverStartNtoa6" },
++};
++enum { FUNCTIONS = sizeof(functions) / sizeof(functions[0]), PENDING = 8, WAIT_S = 40 };
++
++/* A refused lookup: libSceNet's errors are negative; Winsock's Unix side only checks for one below zero. */
++#define NET_REFUSED ((int)0x80410101)
++
++static PwChildNetSend send_frame;
++static PwChildNetSay say_line;
++static int said[FUNCTIONS];
++static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t answered_cond = PTHREAD_COND_INITIALIZER;
++static int next_handle;
++static int64_t next_id;
++static int gone;
++static uint32_t asked, answered, failed;
++static struct {
++    int64_t id;   /* 0: free */
++    int done;
++    struct pw_children_resolved answer;
++} pending[PENDING];
++
++void pw_child_net_ps5_init(PwChildNetSend send, PwChildNetSay say)
++{
++    send_frame = send;
++    say_line = say;
++}
++
++static int net_init(void) { return 0; }   /* the title's libSceNet is initialised */
++static int new_handle(void)
++{
++    int handle;
++    pthread_mutex_lock(&lock);
++    handle = ++next_handle;
++    if (next_handle >= 0x7fff0000) next_handle = 0;
++    pthread_mutex_unlock(&lock);
++    return handle;
++}
++static int pool_create(const char *name, int size, int flags) { (void)name; (void)size; (void)flags; return new_handle(); }
++static int pool_destroy(int pool) { (void)pool; return 0; }
++static int resolver_create(const char *name, int pool, int flags) { (void)name; (void)pool; (void)flags; return new_handle(); }
++static int resolver_destroy(int resolver) { (void)resolver; return 0; }
++
++static int lookup(const char *name, int family, void *address, size_t size)
++{
++    struct pw_children_resolve request;
++    struct pw_children_frame frame;
++    struct timespec until;
++    int slot = -1, status = NET_REFUSED;
++    int64_t id;
++    size_t length;
++
++    if (!name || !address || (length = strlen(name)) == 0 || length >= sizeof(request.name)) return NET_REFUSED;
++    pthread_mutex_lock(&lock);
++    asked++;
++    for (int i = 0; i < PENDING && !gone; i++) if (!pending[i].id) { slot = i; break; }
++    if (slot < 0) { failed++; pthread_mutex_unlock(&lock); return NET_REFUSED; }
++    id = ++next_id;
++    pending[slot].id = id;
++    pending[slot].done = 0;
++    pthread_mutex_unlock(&lock);
++
++    memset(&request, 0, sizeof(request));
++    request.family = family;
++    memcpy(request.name, name, length + 1);
++    pw_children_frame_set(&frame, PW_CHILDREN_RESOLVE, 0, id, sizeof(request));
++    const int sent = send_frame && !send_frame(&frame, &request);
++    memset(&request, 0, sizeof(request));   /* the name */
++
++    clock_gettime(CLOCK_REALTIME, &until);
++    until.tv_sec += WAIT_S;
++    pthread_mutex_lock(&lock);
++    while (sent && !pending[slot].done && !gone)
++        if (pthread_cond_timedwait(&answered_cond, &lock, &until) == ETIMEDOUT) break;
++    if (sent && pending[slot].done && !pending[slot].answer.status && pending[slot].answer.family == family) {
++        memcpy(address, pending[slot].answer.address, size);
++        status = 0;
++        answered++;
++    } else failed++;
++    pending[slot].id = 0;
++    pthread_mutex_unlock(&lock);
++    return status;
++}
++
++static int start_ntoa(int resolver, const char *name, void *address, int timeout_us, int retries, int flags)
++{
++    (void)resolver; (void)timeout_us; (void)retries; (void)flags;   /* the title's own timeout and retries */
++    return lookup(name, PW_CHILDREN_RESOLVE_IPV4, address, 4);
++}
++static int start_ntoa6(int resolver, const char *name, void *address, int timeout_us, int retries, int flags)
++{
++    (void)resolver; (void)timeout_us; (void)retries; (void)flags;
++    return lookup(name, PW_CHILDREN_RESOLVE_IPV6, address, 16);
++}
++
++uintptr_t pw_child_net_ps5_override(const char *nid)
++{
++    static const uintptr_t answers[FUNCTIONS] = {
++        (uintptr_t)net_init, (uintptr_t)pool_create, (uintptr_t)pool_destroy, (uintptr_t)resolver_create,
++        (uintptr_t)resolver_destroy, (uintptr_t)start_ntoa, (uintptr_t)start_ntoa6,
++    };
++    for (unsigned i = 0; i < FUNCTIONS; i++)
++        if (!strcmp(nid, functions[i].nid)) {
++            if (say_line && !__atomic_exchange_n(&said[i], 1, __ATOMIC_ACQ_REL)) say_line(functions[i].name, functions[i].nid);
++            return answers[i];
++        }
++    return 0;
++}
++
++void pw_child_net_ps5_answer(int64_t id, const struct pw_children_resolved *answer)
++{
++    pthread_mutex_lock(&lock);
++    for (int i = 0; i < PENDING; i++)
++        if (pending[i].id == id && !pending[i].done) {
++            pending[i].answer = *answer;
++            pending[i].done = 1;
++            pthread_cond_broadcast(&answered_cond);
++            break;
++        }
++    pthread_mutex_unlock(&lock);
++}
++
++void pw_child_net_ps5_fail_all(void)
++{
++    pthread_mutex_lock(&lock);
++    gone = 1;
++    pthread_cond_broadcast(&answered_cond);
++    pthread_mutex_unlock(&lock);
++}
++
++void pw_child_net_ps5_stats(uint32_t *out_asked, uint32_t *out_answered, uint32_t *out_failed)
++{
++    pthread_mutex_lock(&lock);
++    *out_asked = asked;
++    *out_answered = answered;
++    *out_failed = failed;
++    pthread_mutex_unlock(&lock);
++}
+diff --git a/native/child/pw_child_net_ps5.h b/native/child/pw_child_net_ps5.h
+new file mode 100644
+index 0000000..6505494
+--- /dev/null
++++ b/native/child/pw_child_net_ps5.h
+@@ -0,0 +1,53 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_CHILD_NET_PS5_H
++#define PW_CHILD_NET_PS5_H
++/* PS5 PC Game Launcher (children, runtime .30): libSceNet's resolver for a
++ * program a game starts.
++ *
++ * Console, runtime .29 (Antstream Arcade, PW_CHILDREN=1): ws2_32.prx loaded
++ * in the CEF helpers' process with 7 imports unresolved, all of libSceNet,
++ * which a process elfldr starts does not have (its module list holds only
++ * the carrier): sceNetInit (Nlev7Lg8k3A), sceNetPoolCreate (dgJBaeJnGpo),
++ * sceNetResolverCreate (C4UgDHHPvdw), sceNetResolverStartNtoa (Nd91WaWmG2w),
++ * sceNetResolverStartNtoa6 (zl35YNs9jnI), sceNetResolverDestroy (kJlYH5uMAWI)
++ * and sceNetPoolDestroy (K7RlrTkI-mw): Winsock's Unix side asks the console's
++ * resolver for every dotted name (wine/ps5/pw_ws2_32_libc.c), and the first
++ * lookup would have called an unresolved stub, which ends the process.
++ *
++ * Loading libSceNet in such a process is not safe: PS5_MihawkOS (ee6f530,
++ * docs/history/2026-10-07/docs/WINDOWS_PROCESSES.md, "The network: names and
++ * TLS") loaded it in each helper and, with a second helper holding it, the
++ * title's own threads faulted together; it has its helpers ask the title,
++ * which holds libSceNet. So here: the modules the user-space loader maps get
++ * these seven functions from this file. Init, the pools and resolvers are
++ * bookkeeping; a lookup goes to the title over the control socket
++ * (PW_CHILDREN_RESOLVE, wine/ps5/children/pw_children_wire.h), which asks its
++ * own resolver with the same timeout and retries as the title's Winsock, and
++ * the answer comes back (PW_CHILDREN_RESOLVED) to the thread that asked.
++ * Names are never logged; each NID's first resolution is (by its function's
++ * name), and the end of the program counts lookups.
++ *
++ * Only in pw_child.elf; never in the title. */
++#include <stdint.h>
++#include "../../wine/ps5/children/pw_children_wire.h"
++
++/* Sends one RESOLVE frame with its payload: 0, or -1 (the title is gone). */
++typedef int (*PwChildNetSend)(const struct pw_children_frame *frame, const void *payload);
++/* A line for the loader's log (the NID's function name and NID only). */
++typedef void (*PwChildNetSay)(const char *function, const char *nid);
++
++void pw_child_net_ps5_init(PwChildNetSend send, PwChildNetSay say);
++
++/* PwPrxElfPs5Override: the function for one of the seven NIDs, or 0. */
++uintptr_t pw_child_net_ps5_override(const char *nid);
++
++/* The main loop's RESOLVED frame (extra: the request's id). */
++void pw_child_net_ps5_answer(int64_t id, const struct pw_children_resolved *answer);
++
++/* The title is gone: every waiting lookup fails now. */
++void pw_child_net_ps5_fail_all(void);
++
++/* Lookups asked, answered with an address, failed (refused, timed out or not found). */
++void pw_child_net_ps5_stats(uint32_t *asked, uint32_t *answered, uint32_t *failed);
++
++#endif
+diff --git a/native/pw_children_ps5.c b/native/pw_children_ps5.c
+index 070a801..9c61d10 100644
+--- a/native/pw_children_ps5.c
++++ b/native/pw_children_ps5.c
+@@ -31,6 +31,16 @@
+ 
+ extern int sceNetRecv(int socket, void *data, size_t length, int flags);
+ extern int *sceNetErrnoLoc(void);
++/* runtime .30: the console's resolver, as Winsock's Unix side in the title asks it (wine/ps5/pw_ws2_32_libc.c) */
++extern int sceNetInit(void);
++extern int sceNetPoolCreate(const char *name, int size, int flags);
++extern int sceNetPoolDestroy(int pool);
++extern int sceNetResolverCreate(const char *name, int pool, int flags);
++extern int sceNetResolverDestroy(int resolver);
++extern int sceNetResolverStartNtoa(int resolver, const char *name, void *address, int timeout_us, int retries,
++                                   int flags);
++extern int sceNetResolverStartNtoa6(int resolver, const char *name, void *address, int timeout_us, int retries,
++                                    int flags);
+ extern int sceKernelAllocateDirectMemory(int64_t start, int64_t end, size_t bytes, size_t alignment, int type,
+                                          int64_t *offset);
+ extern int sceKernelReleaseDirectMemory(int64_t offset, size_t bytes);
+@@ -46,6 +56,29 @@ static char run_dir[160];
+ 
+ /* ---- ops ---- */
+ 
++/* Runtime .30: a name a started program's resolver asks for (native/child/pw_child_net_ps5.c): the title holds
++ * libSceNet, the program's process has none (PS5_MihawkOS ee6f530: its helpers ask the title, docs/WINDOWS_PROCESSES.md
++ * "The network: names and TLS"). The same pool, resolver, timeout and retries as Winsock's own lookups in the title:
++ * one question ends within 15 s. A pool and a resolver per question, as there. The name is never logged. */
++enum { RESOLVE_TIMEOUT_US = 5000000, RESOLVE_RETRIES = 2, RESOLVE_POOL = 0x4000 };
++static int resolve_op(void *ctx, const char *name, int ipv6, uint8_t address[16])
++{
++    int pool, resolver, status;
++
++    (void)ctx;
++    (void)sceNetInit();   /* SCE_NET_EBUSY once initialised: expected */
++    if ((pool = sceNetPoolCreate("pw-children", RESOLVE_POOL, 0)) < 0) return pool;
++    if ((resolver = sceNetResolverCreate("pw-children", pool, 0)) < 0) {
++        (void)sceNetPoolDestroy(pool);
++        return resolver;
++    }
++    status = ipv6 ? sceNetResolverStartNtoa6(resolver, name, address, RESOLVE_TIMEOUT_US, RESOLVE_RETRIES, 0)
++                  : sceNetResolverStartNtoa(resolver, name, address, RESOLVE_TIMEOUT_US, RESOLVE_RETRIES, 0);
++    (void)sceNetResolverDestroy(resolver);
++    (void)sceNetPoolDestroy(pool);
++    return status < 0 ? status : 0;
++}
++
+ static int connect_loader(void *ctx)
+ {
+     struct { uint8_t length, family; uint16_t port; uint32_t address; uint16_t vport; uint8_t zero[6]; } address;
+@@ -291,7 +324,7 @@ static int read_loader(void)
+ int pw_children_ps5_start(const PwChildrenPs5 *config)
+ {
+     static const PwChildrenRunOps ops = { NULL, connect_loader, stream_send, stream_recv, stream_close,
+-                                          stream_shutdown, kill_op, random_op, title_state, log_op };
++                                          stream_shutdown, kill_op, random_op, title_state, log_op, resolve_op };
+     PwChildrenRunConfig run;
+     int which;
+ 
+diff --git a/native/pw_children_run.c b/native/pw_children_run.c
+index e8fbbc8..255b0c8 100644
+--- a/native/pw_children_run.c
++++ b/native/pw_children_run.c
+@@ -10,6 +10,7 @@
+ #endif
+ #include "pw_children_run.h"
+ #include "pw_children_io.h"
++#include "../wine/ps5/children/pw_children_log.h"
+ 
+ #include <errno.h>
+ #include <fcntl.h>
+@@ -48,6 +49,10 @@ typedef struct Child {
+     int stopping;
+     struct pw_children_lines out;
+     pthread_mutex_t send_lock;
++    PwChildrenLog log;                            /* runtime .30: which output lines reach the log */
++    char (*ring)[PW_CHILDREN_RUN_RING_LINE];      /* the last lines past the live ones, allocated when needed */
++    uint32_t ring_writes, ring_lost;              /* lines (and "repeated" lines) put in it; lost: no ring */
++    unsigned int names, names_failed;             /* runtime .30: name requests, and those not answered with an address */
+ } Child;
+ 
+ static PwChildrenRunConfig config;
+@@ -59,6 +64,7 @@ static Child children[PW_CHILDREN_RUNNING_HARD];
+ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;        /* children[], stats */
+ static pthread_mutex_t spawn_lock = PTHREAD_MUTEX_INITIALIZER;  /* one start at a time */
+ static char socket_dir[128];                                    /* the folder that took a socket, kept */
++static unsigned int resolving;                                  /* runtime .30: name requests being answered */
+ 
+ static void say(const char *format, ...) __attribute__((format(printf, 1, 2)));
+ static void say(const char *format, ...)
+@@ -123,16 +129,73 @@ static void thread_done(Child *child)
+ 
+ /* ---- the loader's output: a line at a time into the log ---- */
+ 
++static void sleep_ms(unsigned int ms);
++
++/* Runtime .30 (wine/ps5/children/pw_children_log.h): a line shown now, or put in the ring of the last lines. Only
++ * the output reader writes the ring. */
++static void out_line(Child *child, int action, const char *line)
++{
++    if (action == PW_CHILDREN_LOG_SHOW) { say("PW_CHILD %d: %s", (int)child->pid, line); return; }
++    if (!child->ring && !(child->ring = calloc(PW_CHILDREN_LOG_TAIL, sizeof(*child->ring)))) {
++        child->ring_lost++;
++        return;
++    }
++    snprintf(child->ring[child->ring_writes % PW_CHILDREN_LOG_TAIL], PW_CHILDREN_RUN_RING_LINE, "%s", line);
++    child->ring_writes++;
++}
++
++static void out_folded(Child *child, int action, uint32_t folded)
++{
++    char text[96];
++    snprintf(text, sizeof(text), "... the line before repeated %u more times", folded);
++    out_line(child, action, text);
++}
++
+ static void emit_line(void *ctx, const char *line)
+ {
+     Child *child = ctx;
+-    int shown;
++    uint32_t before;
++    int action;
++
++    pthread_mutex_lock(&lock);
++    action = pw_children_log_take(&child->log, line, &before);
++    child->lines = child->log.received;
++    pthread_mutex_unlock(&lock);
++    /* the run's count goes where its lines went: the ring once anything went there */
++    if (before) out_folded(child, child->ring_writes ? PW_CHILDREN_LOG_KEEP : PW_CHILDREN_LOG_SHOW, before);
++    if (action != PW_CHILDREN_LOG_FOLD) out_line(child, action, line);
++}
+ 
++/* The end of the output: the last run's count, the ring's lines (paced, so the log's writer keeps up), then one
++ * summary line - always, whatever ended the program. */
++static void output_end(Child *child)
++{
++    const uint32_t folded = pw_children_log_finish(&child->log);
++    uint32_t tail, lost, first;
++    char how[32];
++
++    if (folded) out_folded(child, child->ring_writes ? PW_CHILDREN_LOG_KEEP : PW_CHILDREN_LOG_SHOW, folded);
++    tail = child->ring_writes < PW_CHILDREN_LOG_TAIL ? child->ring_writes : PW_CHILDREN_LOG_TAIL;
++    lost = child->ring_writes - tail + child->ring_lost;
++    if (child->ring_writes || child->ring_lost) {
++        say("PW_CHILD %d: ... past the first %u lines: %u left out, the last %u follow", (int)child->pid,
++            child->log.live, lost, tail);
++        first = child->ring_writes - tail;
++        for (uint32_t i = 0; i < tail; i++) {
++            say("PW_CHILD %d: %s", (int)child->pid, child->ring[(first + i) % PW_CHILDREN_LOG_TAIL]);
++            if ((i + 1) % PW_CHILDREN_RUN_TAIL_PACE == 0) sleep_ms(20);
++        }
++    }
++    free(child->ring);
++    child->ring = NULL;
++    pw_children_log_how(&child->log, how, sizeof(how));
+     pthread_mutex_lock(&lock);
+-    if ((shown = child->lines < PW_CHILDREN_RUN_LINES_MAX)) child->lines++;
+-    else child->dropped++;
++    child->dropped = lost;
+     pthread_mutex_unlock(&lock);
+-    if (shown) say("PW_CHILD %d: %s", (int)child->pid, line);
++    say("PW_CHILDREN summary pid=%d program=%08x end=%s last_at=%d budget_end=%d lines=%u shown=%u folded=%u "
++        "tail=%u dropped=%u names=%u names_failed=%u", (int)child->pid, child->hash, how, child->log.last_at,
++        child->log.budget_end, child->log.received, child->log.shown, child->log.folded, tail, lost, child->names,
++        child->names_failed);
+ }
+ 
+ static void *read_output(void *arg)
+@@ -154,6 +217,7 @@ static void *read_output(void *arg)
+     child->output_closed = 1;
+     pthread_mutex_unlock(&lock);
+     ended(child, "output-closed");
++    output_end(child);
+     thread_done(child);
+     return NULL;
+ }
+@@ -207,6 +271,95 @@ static void descendant(Child *child, const struct pw_children_frame *frame, cons
+     send_locked_frame(child, &reply, 0);
+ }
+ 
++/* Runtime .30: a name the program's resolver asks for (PW_CHILDREN_RESOLVE), answered on a thread of its own with
++ * the title's resolver (ops.resolve), so the control reader never waits on the network; at most
++ * PW_CHILDREN_RUN_RESOLVING_MAX at once. The answer goes only to the program that asked, if it still runs. The name
++ * is never logged; the program's summary line counts requests and failures. */
++typedef struct Resolving {
++    Child *child;
++    pid_t pid;
++    int64_t id;
++    struct pw_children_resolve request;
++} Resolving;
++
++static void resolved(Child *child, pid_t pid, int64_t id, const struct pw_children_resolved *answer)
++{
++    struct pw_children_frame reply;
++    int alive;
++
++    pthread_mutex_lock(&lock);
++    alive = child->used && !child->ended && child->pid == pid && child->control >= 0;
++    child->names_failed += answer->status != 0;
++    pthread_mutex_unlock(&lock);
++    if (!alive) return;
++    pw_children_frame_set(&reply, PW_CHILDREN_RESOLVED, 0, id, sizeof(*answer));
++    pthread_mutex_lock(&child->send_lock);
++    (void)pw_children_io_send(child->control, &reply, answer, NULL, 0, 0);
++    pthread_mutex_unlock(&child->send_lock);
++}
++
++static void *resolve_thread(void *arg)
++{
++    Resolving *r = arg;
++    struct pw_children_resolved answer;
++
++    memset(&answer, 0, sizeof(answer));
++    answer.family = r->request.family;
++    answer.status = ops.resolve ? ops.resolve(ops.ctx, r->request.name, r->request.family == PW_CHILDREN_RESOLVE_IPV6,
++                                              answer.address) : -1;
++    if (answer.status > 0) answer.status = -1;
++    if (answer.status) memset(answer.address, 0, sizeof(answer.address));
++    resolved(r->child, r->pid, r->id, &answer);
++    pthread_mutex_lock(&lock);
++    resolving--;
++    pthread_mutex_unlock(&lock);
++    thread_done(r->child);
++    memset(r, 0, sizeof(*r));   /* the name */
++    free(r);
++    return NULL;
++}
++
++static void resolve_request(Child *child, const struct pw_children_frame *frame, const uint8_t *payload)
++{
++    struct pw_children_resolved refused;
++    Resolving *r = NULL;
++    pthread_attr_t attr;
++    pthread_t thread;
++    int busy;
++
++    pthread_mutex_lock(&lock);
++    child->names++;
++    busy = resolving >= PW_CHILDREN_RUN_RESOLVING_MAX;
++    if (!busy) { resolving++; child->threads++; }
++    pthread_mutex_unlock(&lock);
++    if (!busy && (r = calloc(1, sizeof(*r)))) {
++        r->child = child;
++        r->pid = child->pid;
++        r->id = frame->extra;
++        memcpy(&r->request, payload, sizeof(r->request));
++        if (pw_children_resolve_ok(&r->request) && !pthread_attr_init(&attr)) {
++            int failed;
++            pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
++            pthread_attr_setstacksize(&attr, 64u << 10);
++            failed = pthread_create(&thread, &attr, resolve_thread, r);
++            pthread_attr_destroy(&attr);
++            if (!failed) return;
++        }
++        memset(r, 0, sizeof(*r));
++        free(r);
++    }
++    if (!busy) {
++        pthread_mutex_lock(&lock);
++        resolving--;
++        pthread_mutex_unlock(&lock);
++        thread_done(child);
++    }
++    memset(&refused, 0, sizeof(refused));
++    memcpy(&refused.family, payload, sizeof(refused.family));
++    refused.status = -1;
++    resolved(child, child->pid, frame->extra, &refused);
++}
++
+ /* One control frame after READY (or while waiting for it): 1 READY, -1 FAILED, 0 else. */
+ static int control_frame(Child *child, const struct pw_children_frame *frame, const uint8_t *payload, int rights[2])
+ {
+@@ -227,6 +380,9 @@ static int control_frame(Child *child, const struct pw_children_frame *frame, co
+     case PW_CHILDREN_SPAWN:
+         descendant(child, frame, payload, rights[0]);
+         break;
++    case PW_CHILDREN_RESOLVE:
++        resolve_request(child, frame, payload);
++        break;
+     default:
+         break;   /* nothing else comes from a loader */
+     }
+@@ -234,8 +390,6 @@ static int control_frame(Child *child, const struct pw_children_frame *frame, co
+     return result;
+ }
+ 
+-static void sleep_ms(unsigned int ms);
+-
+ /* Runtime .27: a loader that ended still has its last lines in the stream (a console run lost ".26"'s "at 127" line
+  * after 16 bytes, and whatever followed it): shutting the stream down discards what was not read yet (FreeBSD's
+  * soshutdown flushes the receive buffer), so before that the output reader gets until it read nothing new for
+@@ -317,6 +471,10 @@ static Child *take_slot(void)
+         slot->resident = slot->mappings = UINT64_MAX;
+         slot->wine_threads = 0;
+         memset(&slot->out, 0, sizeof(slot->out));
++        pw_children_log_init(&slot->log);
++        slot->ring = NULL;
++        slot->ring_writes = slot->ring_lost = 0;
++        slot->names = slot->names_failed = 0;
+     }
+     pthread_mutex_unlock(&lock);
+     return slot;
+@@ -782,6 +940,7 @@ void pw_children_run_reset_for_test(void)
+         if (children[i].used && !children[i].threads) release_slot_locked(&children[i]);
+     memset(&stats, 0, sizeof(stats));
+     starts = 0;
++    resolving = 0;
+     socket_dir[0] = 0;
+     ready = 0;
+     pthread_mutex_unlock(&lock);
+diff --git a/native/pw_children_run.h b/native/pw_children_run.h
+index bc51134..72686da 100644
+--- a/native/pw_children_run.h
++++ b/native/pw_children_run.h
+@@ -54,6 +54,10 @@ typedef struct PwChildrenRunOps {
+      * pt_estimate of the title; PW_CHILDREN_UNKNOWN where it could not tell). */
+     void (*title_state)(void *ctx, struct pw_children_start_state *state);
+     void (*log)(void *ctx, const char *line);
++    /* Runtime .30: a name a program's resolver asks for (PW_CHILDREN_RESOLVE), with the title's own resolver:
++     * 0 and the address (4 bytes for IPv4, 16 for IPv6) in address[16], or a negative status. Called on a thread
++     * of its own; may block (seconds). May be NULL: every request is answered with -1. */
++    int (*resolve)(void *ctx, const char *name, int ipv6, uint8_t address[16]);
+ } PwChildrenRunOps;
+ 
+ typedef struct PwChildrenRunConfig {
+@@ -76,7 +80,12 @@ enum {
+     PW_CHILDREN_RUN_STOP_MS = 2000,       /* after STOP, before SIGKILL */
+     PW_CHILDREN_RUN_SUPERVISE_MS = 1000,
+     PW_CHILDREN_RUN_LOADER_MAX = 4 * 1024 * 1024,
+-    PW_CHILDREN_RUN_LINES_MAX = 4000,     /* output lines logged per program, the rest counted */
++    /* Runtime .30: a program's output goes through wine/ps5/children/pw_children_log.h (the loader's own lines
++     * always, repeats folded, the first PW_CHILDREN_LOG_LIVE others at once, the last PW_CHILDREN_LOG_TAIL at the
++     * end, then one "PW_CHILDREN summary" line). */
++    PW_CHILDREN_RUN_RING_LINE = 320,      /* bytes of a line kept in the ring of the last lines */
++    PW_CHILDREN_RUN_TAIL_PACE = 100,      /* ring lines written between short pauses at the end */
++    PW_CHILDREN_RUN_RESOLVING_MAX = 8,    /* name requests answered at once, all programs together */
+ };
+ 
+ /* C39 P4: the class of a helper the profile names, started before the game (native/pw_children_helper.h); its
+diff --git a/tests/test_pw_children_dmem.c b/tests/test_pw_children_dmem.c
+index a32a47b..b68a41f 100644
+--- a/tests/test_pw_children_dmem.c
++++ b/tests/test_pw_children_dmem.c
+@@ -77,11 +77,43 @@ static void test_cap(void)
+     assert(b.used == 0 && b.releases == 2 && pw_child_dmem_left(&b) == 100);
+ }
+ 
++/* runtime .30: past the slice, up to the limit */
++static void test_limit(void)
++{
++    PwChildDmem b;
++
++    assert(pw_child_dmem_limit_mib(NULL) == 1024 && pw_child_dmem_limit_mib("") == 1024);
++    assert(pw_child_dmem_limit_mib("0") == 0 && pw_child_dmem_limit_mib("1") == 64 && pw_child_dmem_limit_mib("63") == 64);
++    assert(pw_child_dmem_limit_mib("2048") == 2048 && pw_child_dmem_limit_mib("4096") == 4096);
++    assert(pw_child_dmem_limit_mib("9999") == 4096 && pw_child_dmem_limit_mib("100000") == 1024);
++    assert(pw_child_dmem_limit_mib("-1") == 1024 && pw_child_dmem_limit_mib("1G") == 1024);
++
++    pw_child_dmem_init(&b, 384ull << 20);
++    assert(b.limit == 384ull << 20 && pw_child_dmem_left(&b) == 384ull << 20);
++    pw_child_dmem_set_limit(&b, 0);   /* "0": the slice */
++    assert(b.limit == 384ull << 20);
++    pw_child_dmem_set_limit(&b, 100ull << 20);   /* never below the slice */
++    assert(b.limit == 384ull << 20);
++    pw_child_dmem_set_limit(&b, (uint64_t)pw_child_dmem_limit_mib(NULL) << 20);
++    assert(b.limit == 1024ull << 20 && pw_child_dmem_left(&b) == 1024ull << 20);
++    /* .29's helper: 378 MiB used, then a 6.25 MiB block - granted now, past the slice */
++    assert(!pw_child_dmem_claim(&b, 378ull << 20));
++    pw_child_dmem_settle(&b, 378ull << 20, 0);
++    assert(!b.past_slice);
++    assert(!pw_child_dmem_claim(&b, 6553600));
++    pw_child_dmem_settle(&b, 6553600, 0);
++    assert(b.past_slice == 1 && b.allocations == 2 && !b.over_cap);
++    /* the limit itself still refuses */
++    assert(pw_child_dmem_claim(&b, pw_child_dmem_left(&b) + 1) == -1 && b.over_cap == 1);
++    assert(!pw_child_dmem_claim(&b, pw_child_dmem_left(&b)) && !pw_child_dmem_left(&b));
++}
++
+ int main(void)
+ {
+     test_reserve();
+     test_slices();
+     test_cap();
++    test_limit();
+     puts("pw_children_dmem: ok");
+     return 0;
+ }
+diff --git a/tests/test_pw_children_log.c b/tests/test_pw_children_log.c
+new file mode 100644
+index 0000000..b6c5fb5
+--- /dev/null
++++ b/tests/test_pw_children_log.c
+@@ -0,0 +1,157 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (children, runtime .30): which lines of a started program's output reach the title's log
++ * (wine/ps5/children/pw_children_log.h). */
++#include "../wine/ps5/children/pw_children_log.h"
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++
++static int take(PwChildrenLog *log, const char *line, uint32_t *before)
++{
++    uint32_t b;
++    int action = pw_children_log_take(log, line, &b);
++    if (before) *before = b;
++    return action;
++}
++
++static void test_pattern(void)
++{
++    char p[PW_CHILDREN_LOG_PATTERN], q[PW_CHILDREN_LOG_PATTERN];
++
++    pw_children_log_pattern("023c:err:virtual:anon_mmap_tryfixed reservation refused for 8000000000-8000640000, "
++                            "which no mapping holds (query 0)", p, sizeof(p));
++    pw_children_log_pattern("023c:err:virtual:anon_mmap_tryfixed reservation refused for 80014e0000-80015e0000, "
++                            "which no mapping holds (query 0)", q, sizeof(q));
++    assert(!strcmp(p, q));
++    assert(!strcmp(p, "#:err:virtual:anon_mmap_tryfixed reservation refused for #-#, which no mapping holds (query #)"));
++    /* words without a digit stay */
++    pw_children_log_pattern("dead beef cafe d3d11", p, sizeof(p));
++    assert(!strcmp(p, "dead beef cafe #"));
++    pw_children_log_pattern("", p, sizeof(p));
++    assert(!p[0]);
++    /* cut, never past the buffer */
++    char longline[600];
++    memset(longline, 'z', sizeof(longline) - 1);
++    longline[sizeof(longline) - 1] = 0;
++    pw_children_log_pattern(longline, p, sizeof(p));
++    assert(strlen(p) == sizeof(p) - 1);
++    pw_children_log_pattern("abc", p, 2);
++    assert(!strcmp(p, "a"));
++}
++
++static void test_repeats(void)
++{
++    PwChildrenLog log;
++    uint32_t before;
++    char line[128];
++
++    pw_children_log_init(&log);
++    assert(log.last_at == -1);
++    /* .29's crawl: 1024 lines of one pattern, then another line */
++    for (int i = 0; i < 1024; i++) {
++        snprintf(line, sizeof(line), "023c:err:virtual:anon_mmap_tryfixed reservation refused for %x0000-%x0000, "
++                 "which no mapping holds (query 0)", 0x800000 + i, 0x800064 + i);
++        int a = take(&log, line, &before);
++        assert(!before);
++        assert(a == (i < PW_CHILDREN_LOG_REPEATS ? PW_CHILDREN_LOG_SHOW : PW_CHILDREN_LOG_FOLD));
++    }
++    assert(log.folded == 1024 - PW_CHILDREN_LOG_REPEATS && log.shown == PW_CHILDREN_LOG_REPEATS);
++    assert(take(&log, "023c:err:virtual:map_free_area helper process: the search for 640000 bytes ends after 1024 "
++                      "refused addresses", &before) == PW_CHILDREN_LOG_SHOW);
++    assert(before == 1024 - PW_CHILDREN_LOG_REPEATS);
++    /* the run is said once */
++    assert(take(&log, "something else", &before) == PW_CHILDREN_LOG_SHOW && !before);
++    assert(!pw_children_log_finish(&log));
++    /* a run open at the end */
++    for (int i = 0; i < 10; i++) take(&log, "x 1", NULL);
++    assert(pw_children_log_finish(&log) == 10 - PW_CHILDREN_LOG_REPEATS);
++    assert(!pw_children_log_finish(&log));
++    /* the loader's own line ends a run, and is never folded */
++    for (int i = 0; i < 6; i++) take(&log, "y 1", NULL);
++    assert(take(&log, "pw_child e82c52d8: at 131: module ws2_32.prx user-space", &before) == PW_CHILDREN_LOG_SHOW &&
++           before == 6 - PW_CHILDREN_LOG_REPEATS);
++    for (int i = 0; i < 10; i++)
++        assert(take(&log, "pw_child e82c52d8: at 131: module ws2_32.prx user-space", &before) == PW_CHILDREN_LOG_SHOW);
++}
++
++static void test_tail(void)
++{
++    PwChildrenLog log;
++    char line[64];
++    uint32_t keeps = 0, shows = 0;
++
++    pw_children_log_init(&log);
++    for (int i = 0; i < 10000; i++) {
++        snprintf(line, sizeof(line), "line %s %d", i % 2 ? "odd" : "even", i);   /* alternating: nothing folds */
++        int a = take(&log, line, NULL);
++        if (a == PW_CHILDREN_LOG_KEEP) keeps++;
++        if (a == PW_CHILDREN_LOG_SHOW) shows++;
++        assert(a != PW_CHILDREN_LOG_FOLD);
++        assert(i >= PW_CHILDREN_LOG_LIVE || a == PW_CHILDREN_LOG_SHOW);
++        assert(i < PW_CHILDREN_LOG_LIVE || a == PW_CHILDREN_LOG_KEEP);
++    }
++    assert(shows == PW_CHILDREN_LOG_LIVE && keeps == 10000 - PW_CHILDREN_LOG_LIVE);
++    assert(pw_children_log_tail(&log) == PW_CHILDREN_LOG_TAIL);
++    assert(pw_children_log_dropped(&log) == 10000 - PW_CHILDREN_LOG_LIVE - PW_CHILDREN_LOG_TAIL);
++    /* past the live lines, the loader's own lines still show at once */
++    assert(take(&log, "pw_child e82c52d8: memory budget: flexible 8080 MiB free, direct reserve 384 MiB, used 381 MiB, "
++                      "refusals 9 (end)", NULL) == PW_CHILDREN_LOG_SHOW);
++    assert(log.budget_end == 1 && log.received == 10001);
++    /* a short output: nothing kept */
++    pw_children_log_init(&log);
++    take(&log, "one", NULL);
++    assert(!pw_children_log_tail(&log) && !pw_children_log_dropped(&log));
++}
++
++static void test_notes(void)
++{
++    PwChildrenLog log;
++    char how[32];
++
++    pw_children_log_init(&log);
++    pw_children_log_how(&log, how, sizeof(how));
++    assert(!strcmp(how, "unknown"));
++    take(&log, "pw_child e82c52d8: at 11: Wine's thread started, READY next", NULL);
++    take(&log, "pw_child e82c52d8: at 131: module ws2_32.prx user-space, status 0", NULL);
++    assert(log.last_at == 131);
++    take(&log, "pw_child e82c52d8: atlas 5: not a checkpoint", NULL);
++    take(&log, "PW_CHILD at 3: not the loader's", NULL);
++    take(&log, "pw_child zz: at 7: not a hash", NULL);
++    assert(log.last_at == 131);
++    assert(!log.budget_end);
++    take(&log, "pw_child e82c52d8: memory budget: peak 0 MiB (first refusal)", NULL);
++    assert(!log.budget_end);
++    take(&log, "pw_child e82c52d8: exit status 0 (exit)", NULL);
++    pw_children_log_how(&log, how, sizeof(how));
++    assert(!strcmp(how, "exit 0"));
++    take(&log, "pw_child e82c52d8: exit status 3 (_exit)", NULL);
++    pw_children_log_how(&log, how, sizeof(how));
++    assert(!strcmp(how, "_exit 3"));
++    take(&log, "pw_child e82c52d8: exit status -1073741819 (exit)", NULL);
++    pw_children_log_how(&log, how, sizeof(how));
++    assert(!strcmp(how, "exit -1073741819"));
++    take(&log, "pw_child e82c52d8: fault signal=11 addr=0x0 pc=0x1 at=131 ntdll_segment=-1 offset=0x0", NULL);
++    pw_children_log_how(&log, how, sizeof(how));
++    assert(!strcmp(how, "signal 11"));
++    take(&log, "pw_child e82c52d8: failed at ntdll, status -2", NULL);
++    pw_children_log_how(&log, how, sizeof(how));
++    assert(!strcmp(how, "failed-ntdll"));
++    take(&log, "pw_prx_elf: unresolved import Nlev7Lg8k3A of a Wine module was called", NULL);
++    pw_children_log_how(&log, how, sizeof(how));
++    assert(!strcmp(how, "unresolved-import"));
++    take(&log, "pw_child e82c52d8: memory budget: flexible 1 MiB free (failed)", NULL);
++    assert(log.budget_end);
++    /* a buffer too small: empty, never past it */
++    pw_children_log_how(&log, how, 4);
++    assert(!how[0]);
++}
++
++int main(void)
++{
++    test_pattern();
++    test_repeats();
++    test_tail();
++    test_notes();
++    puts("pw_children_log: ok");
++    return 0;
++}
+diff --git a/tests/test_pw_children_rules.c b/tests/test_pw_children_rules.c
+index d996bca..dc796af 100644
+--- a/tests/test_pw_children_rules.c
++++ b/tests/test_pw_children_rules.c
+@@ -162,9 +162,48 @@ static void test_free_area(void)
+     assert(!pw_children_free_area_stop(pw_children_role("1", NULL), 0, 1));
+ }
+ 
++/* runtime .30: a helper's high area, its refused addresses logged, its flexible fallback; the title and a process
++ * without a role unchanged */
++static void test_helper_memory(void)
++{
++    static const char *const values[] = { NULL, "", "0", "1", "64", "512", "513", "99999", "100000", "-1", "8G", " 8" };
++    for (unsigned int i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
++        assert(pw_children_high_reserve_gb(PW_CHILDREN_OFF, values[i]) == 0);
++        assert(pw_children_high_reserve_gb(PW_CHILDREN_TITLE, values[i]) == 0);
++        assert(pw_children_flex_mib(PW_CHILDREN_OFF, values[i]) == 0);
++        assert(pw_children_flex_mib(PW_CHILDREN_TITLE, values[i]) == 0);
++    }
++    assert(pw_children_high_reserve_gb(PW_CHILDREN_CHILD, NULL) == 64 && pw_children_high_reserve_gb(PW_CHILDREN_CHILD, "") == 64);
++    assert(pw_children_high_reserve_gb(PW_CHILDREN_CHILD, "0") == 64 && pw_children_high_reserve_gb(PW_CHILDREN_CHILD, "1") == 1);
++    assert(pw_children_high_reserve_gb(PW_CHILDREN_CHILD, "16") == 16 && pw_children_high_reserve_gb(PW_CHILDREN_CHILD, "512") == 512);
++    assert(pw_children_high_reserve_gb(PW_CHILDREN_CHILD, "513") == 512 && pw_children_high_reserve_gb(PW_CHILDREN_CHILD, "99999") == 512);
++    assert(pw_children_high_reserve_gb(PW_CHILDREN_CHILD, "100000") == 64 && pw_children_high_reserve_gb(PW_CHILDREN_CHILD, "-1") == 64);
++    assert(pw_children_high_reserve_gb(PW_CHILDREN_CHILD, "8G") == 64 && pw_children_high_reserve_gb(PW_CHILDREN_CHILD, " 8") == 64);
++    /* 64 GiB at 0x1000000000 ends below the GPU driver's region at 0x4000000000 */
++    assert(0x1000000000ull + ((uint64_t)PW_CHILDREN_HIGH_RESERVE_GB_DEFAULT << 30) <= 0x4000000000ull);
++
++    for (unsigned int n = 0; n < 5000; n += 3) {
++        assert(pw_children_refusal_logged(PW_CHILDREN_OFF, n) && pw_children_refusal_logged(PW_CHILDREN_TITLE, n));
++        assert(pw_children_refusal_logged(PW_CHILDREN_CHILD, n) == (n < PW_CHILDREN_REFUSALS_LOGGED));
++    }
++    assert(pw_children_refusal_logged(PW_CHILDREN_CHILD, 7) && !pw_children_refusal_logged(PW_CHILDREN_CHILD, 8));
++
++    assert(pw_children_flex_mib(PW_CHILDREN_CHILD, NULL) == 256 && pw_children_flex_mib(PW_CHILDREN_CHILD, "") == 256);
++    assert(pw_children_flex_mib(PW_CHILDREN_CHILD, "0") == 0 && pw_children_flex_mib(PW_CHILDREN_CHILD, "100") == 100);
++    assert(pw_children_flex_mib(PW_CHILDREN_CHILD, "1024") == 1024 && pw_children_flex_mib(PW_CHILDREN_CHILD, "4096") == 1024);
++    assert(pw_children_flex_mib(PW_CHILDREN_CHILD, "x") == 256 && pw_children_flex_mib(pw_children_role(NULL, "5"), NULL) == 256);
++    assert(pw_children_flex_mib(pw_children_role("1", NULL), NULL) == 0 && pw_children_flex_mib(pw_children_role(NULL, NULL), "512") == 0);
++
++    assert(pw_children_flex_takes(256, 0, 256ull << 20) && !pw_children_flex_takes(256, 0, (256ull << 20) + 1));
++    assert(pw_children_flex_takes(256, 100ull << 20, 156ull << 20) && !pw_children_flex_takes(256, 100ull << 20, 157ull << 20));
++    assert(!pw_children_flex_takes(0, 0, 1) && !pw_children_flex_takes(256, 0, 0));
++    assert(!pw_children_flex_takes(256, 300ull << 20, 1));   /* held past the limit (never), nothing more */
++}
++
+ int main(void)
+ {
+     test_free_area();
++    test_helper_memory();
+     test_switches();
+     test_parse_fd();
+     test_slot();
+diff --git a/tests/test_pw_children_run.c b/tests/test_pw_children_run.c
+index 6e4080f..a55a66d 100644
+--- a/tests/test_pw_children_run.c
++++ b/tests/test_pw_children_run.c
+@@ -26,7 +26,8 @@
+ #include <time.h>
+ #include <unistd.h>
+ 
+-enum { MODE_NORMAL, MODE_BAD_TOKEN_FIRST, MODE_FAILED, MODE_SILENT, MODE_DESCENDANT, MODE_NO_READY, MODE_DEAF, MODE_DIES };
++enum { MODE_NORMAL, MODE_BAD_TOKEN_FIRST, MODE_FAILED, MODE_SILENT, MODE_DESCENDANT, MODE_NO_READY, MODE_DEAF, MODE_DIES,
++       MODE_LONG };
+ 
+ static const uint8_t elf[64] = { 0x7f, 'E', 'L', 'F', 2, 1, 1 };
+ static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+@@ -44,6 +45,8 @@ typedef struct Fake {
+     int handover_value;      /* runtime .29: the hand-over frame's value, the program's direct-memory cap in MiB */
+     int elfldr_copy;         /* elfldr's own descriptor of the stream, closed at the end of the test */
+     int spawned_error, spawned_pid, spawned_answered;
++    int resolved_ok, resolved_failed;   /* runtime .30: RESOLVED answers */
++    uint8_t resolved_address[4];
+ } Fake;
+ static Fake fakes[32];
+ 
+@@ -161,6 +164,23 @@ static void *fake_loader(void *arg)
+         (void)!write(f->stream, last, sizeof(last) - 1);
+         goto out;
+     }
++    if (f->mode == MODE_LONG) {
++        /* runtime .30: a long output - 3000 distinct lines, a run of 300 of one pattern, then the end lines */
++        char line[96];
++        (void)!write(f->stream, "\n", 1);
++        for (int i = 0; i < 3000; i++) {
++            int n = snprintf(line, sizeof(line), "long %s %d\n", i % 2 ? "odd" : "even", i);
++            (void)!write(f->stream, line, (size_t)n);
++        }
++        for (int i = 0; i < 300; i++) {
++            int n = snprintf(line, sizeof(line), "err:virtual:anon_mmap_tryfixed reservation refused for %x0000\n",
++                             0x800000 + i);
++            (void)!write(f->stream, line, (size_t)n);
++        }
++        static const char end[] = "pw_child 0000abcd: exit status 0 (exit)\n"
++                                  "pw_child 0000abcd: memory budget: peak 1 MiB (end)\n";
++        (void)!write(f->stream, end, sizeof(end) - 1);
++    }
+     if (f->mode == MODE_FAILED) {
+         pw_children_frame_set(&frame, PW_CHILDREN_FAILED, PW_CHILDREN_STEP_NTDLL, -22, 0);
+         (void)pw_children_io_send(f->control, &frame, NULL, NULL, 0, 0);
+@@ -173,6 +193,16 @@ static void *fake_loader(void *arg)
+         pw_children_frame_set(&frame, PW_CHILDREN_MEMORY, 0, 0, sizeof(memory));
+         memory.resident = 310ull << 20;
+         (void)pw_children_io_send(f->control, &frame, &memory, NULL, 0, 0);
++        /* runtime .30: two names through the title's resolver, one it knows */
++        static const char *const names[] = { "ok.example", "missing.example" };
++        for (int i = 0; i < 2; i++) {
++            struct pw_children_resolve request;
++            memset(&request, 0, sizeof(request));
++            request.family = PW_CHILDREN_RESOLVE_IPV4;
++            strcpy(request.name, names[i]);
++            pw_children_frame_set(&frame, PW_CHILDREN_RESOLVE, 0, 100 + i, sizeof(request));
++            (void)pw_children_io_send(f->control, &frame, &request, NULL, 0, 0);
++        }
+     }
+     if (f->mode == MODE_DESCENDANT) {
+         /* the program starts another: its server socket as a right, its argv and envp */
+@@ -213,6 +243,16 @@ static void *fake_loader(void *arg)
+             f->spawned_pid = (int)frame.extra;
+             f->spawned_answered = 1;
+         }
++        if (frame.kind == PW_CHILDREN_RESOLVED) {
++            struct pw_children_resolved answer;
++            memcpy(&answer, payload, sizeof(answer));
++            assert(frame.size == sizeof(answer) && answer.family == PW_CHILDREN_RESOLVE_IPV4);
++            if (frame.extra == 100 && !answer.status) {
++                f->resolved_ok++;
++                memcpy(f->resolved_address, answer.address, 4);
++            }
++            if (frame.extra == 101 && answer.status < 0) f->resolved_failed++;
++        }
+         pthread_cond_broadcast(&changed);
+         pthread_mutex_unlock(&mutex);
+         if (frame.kind == PW_CHILDREN_STOP) break;
+@@ -388,10 +428,19 @@ static PwChildrenRunConfig config(unsigned max_running)
+     return c;
+ }
+ 
++/* runtime .30: the title's resolver knows one name */
++static int fake_resolve(void *ctx, const char *name, int ipv6, uint8_t address[16])
++{
++    (void)ctx;
++    if (ipv6 || strcmp(name, "ok.example")) return -2;
++    address[0] = 10; address[1] = 1; address[2] = 2; address[3] = 3;
++    return 0;
++}
++
+ static PwChildrenRunOps ops_all(void)
+ {
+     PwChildrenRunOps o = { NULL, connect_loader, stream_send, stream_recv, stream_close, stream_shutdown, fake_kill,
+-                           fake_random, title_state, test_log };
++                           fake_random, title_state, test_log, fake_resolve };
+     return o;
+ }
+ 
+@@ -450,6 +499,17 @@ static void test_start_signal_stop(void)
+         sleep_ms(5);
+     }
+     assert(resident[0] == (310ull << 20) && mappings[0] == 1234);
++    /* runtime .30: names through the title's resolver, the answer to the one that asked */
++    pthread_mutex_lock(&mutex);
++    for (unsigned w = 0; w < 400 && !(fake_of(pid)->resolved_ok && fake_of(pid)->resolved_failed); w++) {
++        pthread_mutex_unlock(&mutex);
++        sleep_ms(5);
++        pthread_mutex_lock(&mutex);
++    }
++    assert(fake_of(pid)->resolved_ok == 1 && fake_of(pid)->resolved_failed == 1);
++    assert(!memcmp(fake_of(pid)->resolved_address, "\x0a\x01\x02\x03", 4));
++    pthread_mutex_unlock(&mutex);
++    assert(!logged("ok.example") && !logged("missing.example"));   /* names are never logged */
+ 
+     /* a signal for one of its threads */
+     assert(!pw_children_run_signal(pid, 77, SIGUSR1));
+@@ -472,6 +532,13 @@ static void test_start_signal_stop(void)
+     wait_until(all_exited, 3000);
+     assert(logged("PW_CHILDREN stop running=2 reason=test"));
+     assert(logged("how=output-closed") || logged("how=control-closed"));
++    /* runtime .30: one summary line per program, after its output */
++    {
++        char summary[64];
++        snprintf(summary, sizeof(summary), "PW_CHILDREN summary pid=%d ", pid);
++        for (unsigned w = 0; w < 400 && !logged(summary); w++) sleep_ms(5);
++        assert(logged(summary) && logged("names=2 names_failed=1"));
++    }
+     errno = 0;
+     assert(pw_children_run_signal(pid, 1, SIGUSR1) == -1 && errno == ESRCH);
+     pw_children_run_stats(&st);
+@@ -542,6 +609,24 @@ static void test_failures(void)
+     assert(logged(": pw_prx_elf: unresolved import AbCdEfGhIjK of ntdll was called"));
+     wait_until(all_exited, 3000);
+ 
++    {
++        /* runtime .30: the end of a long output reaches the log, a run of one pattern is one line, and the summary
++         * says how the program ended */
++        char summary[64];
++        pid = spawn_one("C:\\g\\nw.exe", PW_CHILDREN_CLASS_CEF, MODE_LONG, NULL);
++        assert(pid > 0);
++        pw_children_run_stop("test");
++        wait_until(none_running, 3000);
++        wait_until(all_exited, 3000);
++        snprintf(summary, sizeof(summary), "PW_CHILDREN summary pid=%d ", pid);
++        for (unsigned w = 0; w < 600 && !logged(summary); w++) sleep_ms(5);
++        assert(logged(summary));
++        assert(logged("end=exit 0 last_at=-1 budget_end=1"));
++        assert(logged("folded=297 tail=507 dropped=0"));
++        assert(logged(": long odd 2999") && logged(": err:virtual:anon_mmap_tryfixed reservation refused for 8000020000"));
++        assert(logged(": ... the line before repeated 297 more times"));
++    }
++
+     /* one that connects but never gets Wine going */
+     errno = 0;
+     assert(spawn_one("C:\\g\\nw.exe", PW_CHILDREN_CLASS_CEF, MODE_NO_READY, NULL) == -1 && errno == ETIMEDOUT);
+diff --git a/tests/test_pw_children_wire.c b/tests/test_pw_children_wire.c
+index 0302aea..29a9fa0 100644
+--- a/tests/test_pw_children_wire.c
++++ b/tests/test_pw_children_wire.c
+@@ -269,9 +269,39 @@ static void test_lines(void)
+     assert(!strcmp(s.last, "ab"));
+ }
+ 
++/* runtime .30: a name the program's resolver asks the title for, and the answer */
++static void test_resolve(void)
++{
++    struct pw_children_frame f;
++    struct pw_children_resolve r;
++
++    pw_children_frame_set(&f, PW_CHILDREN_RESOLVE, 0, 77, sizeof(struct pw_children_resolve));
++    assert(pw_children_frame_valid(&f) && pw_children_frame_size_ok(&f) && f.extra == 77);
++    f.size = 263; assert(!pw_children_frame_size_ok(&f));
++    f.size = 0; assert(!pw_children_frame_size_ok(&f));
++    pw_children_frame_set(&f, PW_CHILDREN_RESOLVED, 0, 77, sizeof(struct pw_children_resolved));
++    assert(pw_children_frame_valid(&f) && pw_children_frame_size_ok(&f));
++    f.size = 0; assert(!pw_children_frame_size_ok(&f));
++    assert(PW_CHILDREN_FRAME_LAST == PW_CHILDREN_RESOLVED);
++
++    memset(&r, 0, sizeof(r));
++    assert(!pw_children_resolve_ok(&r) && !pw_children_resolve_ok(NULL));
++    r.family = PW_CHILDREN_RESOLVE_IPV4;
++    assert(!pw_children_resolve_ok(&r));           /* empty name */
++    strcpy(r.name, "example.com");
++    assert(pw_children_resolve_ok(&r));
++    r.family = PW_CHILDREN_RESOLVE_IPV6; assert(pw_children_resolve_ok(&r));
++    r.family = 2; assert(!pw_children_resolve_ok(&r));   /* a platform's AF_INET is not the wire's */
++    r.family = PW_CHILDREN_RESOLVE_IPV4;
++    memset(r.name, 'a', sizeof(r.name));           /* no NUL inside the buffer */
++    assert(!pw_children_resolve_ok(&r));
++    r.name[sizeof(r.name) - 1] = 0; assert(pw_children_resolve_ok(&r));
++}
++
+ int main(void)
+ {
+     test_boot_round_trip();
++    test_resolve();
+     test_boot_limits();
+     test_boot_fuzz();
+     test_frames();
+diff --git a/tests/test_pw_wine_dmem.c b/tests/test_pw_wine_dmem.c
+index 430eb12..24dc8d7 100644
+--- a/tests/test_pw_wine_dmem.c
++++ b/tests/test_pw_wine_dmem.c
+@@ -26,6 +26,7 @@ static unsigned state[PAGES], prot_of[PAGES];
+ static int64_t phys_of[PAGES];            /* the direct page a mapped page shows */
+ static unsigned allocated[PHYS_PAGES];
+ static unsigned fail_allocate, fail_map, fail_protect;
++static int allocate_off;   /* runtime .30: every allocation refused (the fallback's test) */
+ 
+ static unsigned page_of(uintptr_t address) { return (unsigned)((address - (uintptr_t)space) / PAGE); }
+ static int host_prot(unsigned protection)
+@@ -53,6 +54,7 @@ static int model_allocate(void *context, size_t bytes, int64_t *offset)
+     unsigned count = (unsigned)(bytes / PAGE), run = 0;
+     (void)context;
+     if (fail_allocate && !--fail_allocate) return -1;
++    if (allocate_off) return -1;
+     for (unsigned p = 0; p < PHYS_PAGES; p++) {
+         run = allocated[p] ? 0 : run + 1;
+         if (run == count) {
+@@ -114,7 +116,7 @@ static int model_release(void *context, int64_t offset, size_t bytes)
+ }
+ 
+ static const PwWineDmemOps ops = {
+-    NULL, PAGE, model_reserve, model_allocate, model_map, model_protect, model_unmap, model_release,
++    NULL, PAGE, model_reserve, model_allocate, model_map, model_protect, model_unmap, model_release, NULL,
+ };
+ static PwWineDmem dmem;
+ static PwWineDmemRun runs[RUNS];
+@@ -354,6 +356,66 @@ static void test_remove_regions(void)
+     model_unmap(NULL, at(450), 8 * PAGE);
+ }
+ 
++/* Runtime .30: a helper's fallback maps flexible memory where direct memory is refused, within its limit (here 3
++ * pages); its runs are never "backed", are counted while they live, and are replaced like any other. */
++static unsigned fallback_calls;
++static int model_fallback(void *context, uintptr_t address, size_t bytes, unsigned protection, uint64_t flexible)
++{
++    (void)context;
++    fallback_calls++;
++    if (flexible + bytes > 3 * PAGE) return -1;
++    for (unsigned p = page_of(address); p < page_of(address + bytes); p++)
++        if (state[p] != RESERVED) return -1;
++    assert(mmap((void *)address, bytes, host_prot(protection), MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) ==
++           (void *)address);
++    for (unsigned p = page_of(address); p < page_of(address + bytes); p++) { state[p] = FOREIGN; prot_of[p] = protection; }
++    return 0;
++}
++
++static void test_fallback(void)
++{
++    static const PwWineDmemOps with_fallback = {
++        NULL, PAGE, model_reserve, model_allocate, model_map, model_protect, model_unmap, model_release, model_fallback,
++    };
++    static PwWineDmemRun fruns[16];
++    static PwWineDmem f;
++    PwWineDmemStats stats;
++    volatile uint8_t *bytes = (volatile uint8_t *)at(481);
++
++    assert(pw_wine_dmem_init(&f, &with_fallback, fruns, 16, 1) == 0);
++    assert(pw_wine_dmem_add_region(&f, at(480), 16 * PAGE, 0) == 0);
++    allocate_off = 1;
++    assert(pw_wine_dmem_protect(&f, at(481), 2 * PAGE, 3) == 0);
++    assert(state[481] == FOREIGN && state[482] == FOREIGN && fallback_calls == 1);
++    assert(bytes[0] == 0 && bytes[2 * PAGE - 1] == 0);   /* fresh, zeroed */
++    bytes[0] = 0x5a;
++    pw_wine_dmem_stats(&f, &stats);
++    assert(stats.flexible_bytes == 2 * PAGE && stats.peak_flexible_bytes == 2 * PAGE && stats.flexible_maps == 1);
++    assert(!stats.backed_bytes && pw_wine_dmem_backed(&f, at(480), 16 * PAGE) == 0);
++    assert(f.run_count == 1 && f.runs[0].offset == PW_WINE_DMEM_FLEXIBLE);
++    /* protected again: the same memory, the same bytes */
++    assert(pw_wine_dmem_protect(&f, at(481), 2 * PAGE, 1) == 0 && prot_of[481] == 1 && bytes[0] == 0x5a);
++    /* the next page joins the run; past the limit the fallback refuses and so does the commit */
++    assert(pw_wine_dmem_protect(&f, at(483), PAGE, 3) == 0 && f.run_count == 1 && f.runs[0].bytes == 3 * PAGE);
++    assert(pw_wine_dmem_protect(&f, at(490), PAGE, 3) == -1 && state[490] == RESERVED);
++    pw_wine_dmem_stats(&f, &stats);
++    assert(stats.flexible_bytes == 3 * PAGE && stats.flexible_refused == 1 && stats.flexible_maps == 2);
++    /* freed in the middle: counted down, the rest kept */
++    assert(pw_wine_dmem_replace(&f, at(482), PAGE, 0) == 0 && state[482] == RESERVED);
++    pw_wine_dmem_stats(&f, &stats);
++    assert(stats.flexible_bytes == 2 * PAGE && stats.peak_flexible_bytes == 3 * PAGE && f.run_count == 2);
++    /* direct memory again: a direct run, never joined to a flexible one */
++    allocate_off = 0;
++    assert(pw_wine_dmem_protect(&f, at(482), PAGE, 3) == 0 && state[482] == MAPPED && f.run_count == 3);
++    assert(pw_wine_dmem_backed(&f, at(480), 16 * PAGE) == PAGE);
++    /* all freed: nothing counted, the direct page released */
++    assert(pw_wine_dmem_replace(&f, at(480), 16 * PAGE, 0) == 0 && !f.run_count);
++    pw_wine_dmem_stats(&f, &stats);
++    assert(!stats.flexible_bytes && !stats.backed_bytes);
++    for (unsigned p = 480; p < 496; p++) assert(state[p] == RESERVED);
++    model_unmap(NULL, at(480), 16 * PAGE);
++}
++
+ int main(void)
+ {
+     PwWineDmemStats stats;
+@@ -376,6 +438,7 @@ int main(void)
+     test_merge_and_failures();
+     test_random();
+     test_remove_regions();
++    test_fallback();
+     pw_wine_dmem_stats(&dmem, &stats);
+     /* memory was backed on both sides of 4 GiB */
+     assert(!straddles ||
+diff --git a/tools/build_native.sh b/tools/build_native.sh
+index 2564c07..f3e7106 100755
+--- a/tools/build_native.sh
++++ b/tools/build_native.sh
+@@ -213,8 +213,9 @@ cp "$lapy_helper_elf" "$dist/lapy.elf"
+ # reads it only with PW_CHILDREN=1 (native/pw_children_ps5.h). Runtime .26: it maps ntdll's unsigned ELF itself
+ # (src/pw_prx_elf.c, native/pw_prx_elf_ps5.c, ported from PS5_MihawkOS, GPL-3.0-or-later).
+ # Runtime .29: its direct memory from the application's pool within the title's cap (native/child/pw_child_dmem_ps5.c).
++# Runtime .30: libSceNet's resolver answered by the title (native/child/pw_child_net_ps5.c).
+ "$sdk/bin/prospero-clang" -std=c11 -O2 -Wall -Wextra -Werror -I"$root/src" -I"$root/include" -I"$root/native" \
+-    "$root/native/child/pw_child.c" "$root/native/child/pw_child_dmem_ps5.c" "$root/native/pw_children_io.c" "$root/native/pw_children_fault.c" "$root/src/pw_wine_start.c" \
++    "$root/native/child/pw_child.c" "$root/native/child/pw_child_dmem_ps5.c" "$root/native/child/pw_child_net_ps5.c" "$root/native/pw_children_io.c" "$root/native/pw_children_fault.c" "$root/src/pw_wine_start.c" \
+     "$root/wine/ps5/pw_wine_prx.c" "$root/src/pw_prx_elf.c" "$root/native/pw_prx_elf_ps5.c" -lpthread -o "$dist/pw_child.elf"
+ [[ $(od -An -tx1 -N4 "$dist/pw_child.elf" | tr -d ' \n') == 7f454c46 ]] || {
+     echo "pw_child.elf is not an ELF file" >&2; exit 2; }
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 1db5e84..2e3851f 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -613,7 +613,7 @@ if [ "$prx_status" = 0 ]; then
+         pw_wine_set_menu pw_wine_menu pw_wine_menu_queries \
+         pw_wine_set_url_open pw_wine_open_url pw_wine_take_url pw_wine_url_stats \
+         pw_wine_set_audio_sink pw_wine_audio_available pw_wine_audio_output \
+-        __wine_virtual_stats __wine_virtual_fault_top __wine_ps5_thread_dump __wine_ps5_set_output_sink __wine_ps5_memory_stats pw_cwd_set \
++        __wine_virtual_stats __wine_virtual_fault_top __wine_ps5_thread_dump __wine_ps5_set_output_sink __wine_ps5_memory_stats __wine_ps5_fallback_stats pw_cwd_set \
+         __wine_ps5_set_segv_hook __wine_ps5_set_segv_unresolved_hook pw_wine_set_display_release pw_wine_release_display \
+         __wine_ps5_set_server_connected_hook \
+         __wine_ps5_set_spawn __wine_ps5_set_remote_kill __wine_ps5_set_thread_registry \
+diff --git a/wine/patches/1231-ntdll-ps5-a-helper-process-s-free-area-search-says-less-and-stops-sooner.patch b/wine/patches/1231-ntdll-ps5-a-helper-process-s-free-area-search-says-less-and-stops-sooner.patch
+new file mode 100644
+index 0000000..b6fb4ac
+--- /dev/null
++++ b/wine/patches/1231-ntdll-ps5-a-helper-process-s-free-area-search-says-less-and-stops-sooner.patch
+@@ -0,0 +1,163 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Tue, 17 Nov 2026 23:30:00 +0100
++Subject: [PATCH] ntdll: PS5: a helper process's free-area search says less and
++ stops sooner.
++
++Runtime 0.2.0-ps5steam.29 on the console, Antstream Arcade with helper
++processes (PW_CHILDREN=1): a 32-bit CEF helper reached its direct-memory
++limit, a commit was refused for want of memory (ENOMEM), and Wine patch
++1230 ended that search; then map_view's search of the next piece of the
++range, above the GPU driver's region at 0x8000000000, began again and
++logged 1024 "reservation refused ... which no mapping holds" lines, one
++per 64 KiB, inside the 512 GiB high area ntdll had reserved itself. The
++helpers' output reached its 4000-line cap before they said why they
++ended.
++
++In a helper process (WINE_PS5_SERVER_FD set, pw_children_rules.h):
++- the high area is PW_CHILD_HIGH_RESERVE_GB, 64 GiB unless set (1..512),
++  instead of the title's 512 GiB: it ends below the GPU driver's region,
++  so nothing more is reserved above that region; the address-space line
++  says ", a helper process's";
++- a search whose memory was refused stops there: no other piece of the
++  range is searched (ps5_map_free_area);
++- a search logs its first refused address with the size asked for, the
++  kernel's status and errno, then only the first 8 refused addresses
++  (PW_CHILDREN_REFUSALS_LOGGED); the search's last line counts them all,
++  and a search that finds room after more says so: "helper process: the
++  search for <size> bytes found room at <address> after <n> refused
++  addresses (the first 8 logged)".
++
++The title and a process with neither role are unchanged: their high area
++size, every refused address logged, and every piece searched
++(pw_children_high_reserve_gb answers 0, pw_children_refusal_logged 1 and
++the stop of 1230 0 for them; tests/test_pw_children_rules.c). The new
++code is under __PROSPERO__. Nothing changes off the console.
++---
++ dlls/ntdll/unix/virtual.c | 51 +++++++++++++++++++++++++++++++++++++--
++ 1 file changed, 49 insertions(+), 2 deletions(-)
++
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++index 9b20721..5f0d867 100644
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -873,6 +873,10 @@ static BOOL ps5_gpu_overlaps( const void *base, size_t size )
++ static int ps5_free_area_role = -1;
++ static unsigned int ps5_free_area_refusals;
++ static BOOL ps5_free_area_stopped;
+++/* Runtime .30: an address of the search is being tried (anon_mmap_tryfixed's lines are the search's), and the
+++ * search stopped because memory was refused (no other piece of the range is tried then). */
+++static BOOL ps5_free_area_trying, ps5_free_area_memory;
+++static int ps5_reserve_status;   /* anon_mmap_tryfixed's last refusal, for the line above */
++ static int ps5_role(void)
++ {
++     if (ps5_free_area_role < 0)
++@@ -893,7 +897,8 @@ static void *anon_mmap_tryfixed( void *start, size_t size, int prot, int flags )
++     /* The kernel ignores MAP_EXCL, so claim the range with a reservation
++      * that refuses to overwrite, then map over it if needed. */
++     ptr = start;
++-    if (sceKernelReserveVirtualRange( &ptr, size, PS5_MAP_FIXED | PS5_MAP_NO_OVERWRITE, host_page_size ))
+++    if ((ps5_reserve_status = sceKernelReserveVirtualRange( &ptr, size, PS5_MAP_FIXED | PS5_MAP_NO_OVERWRITE,
+++                                                            host_page_size )))
++     {
++         /* The kernel answers ENOMEM (0x8002000c) both for a range another
++          * mapping holds and for one it cannot grant, so the return code
++@@ -907,8 +912,21 @@ static void *anon_mmap_tryfixed( void *start, size_t size, int prot, int flags )
++          * is indistinguishable from an exhausted address space. */
++         struct { void *start, *end; int64_t offset; int32_t protection, memory_type;
++                  uint8_t flags; char name[32]; } info;
+++        const int kernel_errno = errno;
++         int query;
++ 
+++        /* Runtime .30: in a helper process, a free-area search logs its first refused address with the kernel's
+++         * status and errno and the size asked for, then only the first PW_CHILDREN_REFUSALS_LOGGED (the search's
+++         * last line counts the rest); the title logs every one, as before. */
+++        if (ps5_free_area_trying && ps5_role() == PW_CHILDREN_CHILD && !ps5_free_area_refusals)
+++            ERR( "helper process: a search for %p bytes: reservation refused at %p, status %#x, errno %d; the first %u "
+++                 "of this search are logged\n", (void *)size, start, (unsigned int)ps5_reserve_status, kernel_errno,
+++                 PW_CHILDREN_REFUSALS_LOGGED );
+++        if (ps5_free_area_trying && !pw_children_refusal_logged( ps5_role(), ps5_free_area_refusals ))
+++        {
+++            errno = EEXIST;
+++            return MAP_FAILED;
+++        }
++         memset( &info, 0, sizeof(info) );
++         query = sceKernelVirtualQuery( start, 1, &info, sizeof(info) );
++         if (query || (!info.protection && !info.flags && (char *)info.end >= (char *)start + size))
++@@ -1106,8 +1124,13 @@ static void mmap_init( const struct preload_info *preload_info )
++         void *limit = min( user_space_limit, host_addr_space_limit );
++         const char *env = getenv( "PW_PS5_HIGH_RESERVE_GB" );
++         size_t want = PS5_HIGH_RESERVE_MAX, size;
+++        /* Runtime .30: a helper process asks for PW_CHILD_HIGH_RESERVE_GB, 64 GiB unless set (pw_children_rules.h):
+++         * .29's CEF helpers searched the 512 GiB the title asks for, and past the GPU driver's region, one refused
+++         * address at a time; 0 for the title and a process without a role, whose size is as before */
+++        const unsigned int helper_gb = pw_children_high_reserve_gb( ps5_role(), getenv( PW_CHILDREN_HIGH_RESERVE_ENV ) );
++ 
++         if (env && *env) want = (size_t)min( strtoull( env, NULL, 10 ), 1ull << 20 ) << 30;  /* 1 PiB at most */
+++        if (helper_gb) want = (size_t)helper_gb << 30;
++         if (!want)
++         {
++             high = PS5_HIGH_BASE;
++@@ -1160,7 +1183,8 @@ static void mmap_init( const struct preload_info *preload_info )
++         else heap = NULL;
++         fprintf( stderr, "wine-ps5: address space: host limit %p, user limit %p, high area %p +%zu GiB "
++                  "(asked %zu GiB%s), heap area %p\n", host_addr_space_limit, user_space_limit,
++-                 size ? PS5_HIGH_BASE : NULL, size >> 30, want >> 30, env && *env ? ", PW_PS5_HIGH_RESERVE_GB" : "", heap );
+++                 size ? PS5_HIGH_BASE : NULL, size >> 30, want >> 30,
+++                 helper_gb ? ", a helper process's" : env && *env ? ", PW_PS5_HIGH_RESERVE_GB" : "", heap );
++     }
++ #else
++     reserve_area( (void *)0x7ffffe000000, (void *)0x7fffffff0000 );
++@@ -2107,7 +2131,23 @@ static void* try_map_free_area( void *base, void *end, ptrdiff_t step,
++ {
++     while (start && base <= start && (char*)start + size <= (char*)end)
++     {
+++#ifdef __PROSPERO__
+++        void *got;
+++
+++        ps5_free_area_trying = TRUE;
+++        got = anon_mmap_tryfixed( start, size, unix_prot, 0 );
+++        ps5_free_area_trying = FALSE;
+++        if (got != MAP_FAILED)
+++        {
+++            /* Runtime .30: a helper's search that found room after refusals it did not all log */
+++            if (ps5_free_area_refusals > PW_CHILDREN_REFUSALS_LOGGED && ps5_role() == PW_CHILDREN_CHILD)
+++                ERR( "helper process: the search for %p bytes found room at %p after %u refused addresses (the first "
+++                     "%u logged)\n", (void *)size, start, ps5_free_area_refusals, PW_CHILDREN_REFUSALS_LOGGED );
+++            return start;
+++        }
+++#else
++         if (anon_mmap_tryfixed( start, size, unix_prot, 0 ) != MAP_FAILED) return start;
+++#endif
++         TRACE( "Found free area is already mapped, start %p.\n", start );
++         if (errno != EEXIST)
++         {
++@@ -2118,7 +2158,10 @@ static void* try_map_free_area( void *base, void *end, ptrdiff_t step,
++                  strerror(errno), start, (char *)start + size, unix_prot );
++ #ifdef __PROSPERO__
++             if (pw_children_free_area_stop( ps5_role(), ps5_free_area_refusals, memory_refused ))
+++            {
++                 ps5_free_area_stopped = TRUE;
+++                ps5_free_area_memory = memory_refused;
+++            }
++ #endif
++             return NULL;
++         }
++@@ -2155,6 +2198,7 @@ static void *map_free_area( void *base, void *end, size_t size, int top_down, in
++ #ifdef __PROSPERO__
++     ps5_free_area_refusals = 0;
++     ps5_free_area_stopped = FALSE;
+++    ps5_free_area_memory = FALSE;
++ #endif
++     if (top_down)
++     {
++@@ -2884,6 +2928,9 @@ static void *ps5_map_free_area( void *base, void *end, size_t size, int top_down
++         unsigned int k = top_down ? n - 1 - i : i;
++         ptr = map_free_area( (void *)(UINT_PTR)pieces[2 * k], (void *)(UINT_PTR)pieces[2 * k + 1], size,
++                              top_down, unix_prot, align_mask );
+++        /* Runtime .30: a helper whose memory was refused has none at another address either (.29: the piece
+++         * above the GPU driver's region was searched next, 1024 refusals more); only a helper stops (1230) */
+++        if (!ptr && ps5_free_area_stopped && ps5_free_area_memory) break;
++     }
++     return ptr;
++ }
+diff --git a/wine/ps5/children/pw_children_dmem.h b/wine/ps5/children/pw_children_dmem.h
+index c4fbbe4..e8f79af 100644
+--- a/wine/ps5/children/pw_children_dmem.h
++++ b/wine/ps5/children/pw_children_dmem.h
+@@ -28,6 +28,18 @@
+  * programs keep the default cap); other values are clamped to
+  * PW_CHILDREN_DMEM_MIN_MIB..PW_CHILDREN_DMEM_MAX_MIB.
+  *
++ * Runtime .30 (.29 on the console: a CEF helper reached 378 of its 384 MiB in
++ * three seconds, "1 over the cap", then every allocation was refused while
++ * the title's pool had gigabytes free): the slice stays what the title holds
++ * back for the program, and the program may go past it, drawing on the pool
++ * with nothing held back, up to its limit: PW_CHILD_DMEM_LIMIT_MIB in the
++ * game's environment, decimal digits only; unset or anything else is
++ * PW_CHILD_DMEM_LIMIT_DEFAULT_MIB; "0" keeps the slice as the limit (as .29);
++ * other values are clamped to PW_CHILD_DMEM_LIMIT_MIN_MIB..
++ * PW_CHILDREN_DMEM_MAX_MIB; the limit is never below the slice. PS5_MihawkOS
++ * gives its payload helpers no cap at all (ee6f530
++ * native/proton_payload_child.c, payload_allocate_direct: the whole pool).
++ *
+  * Pure: no system calls (tests/test_pw_children_dmem.c). The title's side is
+  * native/pw_children_ps5.c, the program's native/child/pw_child_dmem_ps5.c. */
+ #include <stddef.h>
+@@ -35,6 +47,7 @@
+ #include "pw_children_budget.h"
+ 
+ #define PW_CHILDREN_DMEM_ENV "PW_CHILDREN_DMEM_MIB"
++#define PW_CHILD_DMEM_LIMIT_ENV "PW_CHILD_DMEM_LIMIT_MIB"
+ 
+ enum
+ {
+@@ -44,6 +57,8 @@ enum
+     PW_CHILDREN_DMEM_SLICE_MIN_MIB = 64,   /* never a smaller cap */
+     PW_CHILDREN_DMEM_ALIGN_MIB = 2,        /* slices in whole 2 MiB pages */
+     PW_CHILD_DMEM_CAP_MIN_MIB = 16,        /* a hand-over value below this is not a cap (an older title sends 0) */
++    PW_CHILD_DMEM_LIMIT_DEFAULT_MIB = 1024,   /* runtime .30: a program's limit, past its slice */
++    PW_CHILD_DMEM_LIMIT_MIN_MIB = 64,
+ };
+ 
+ /* The reserve in MiB from PW_CHILDREN_DMEM_MIB (0: none held). */
+@@ -94,12 +109,31 @@ static inline unsigned int pw_children_dmem_target( unsigned int slices, unsigne
+ 
+ typedef struct PwChildDmem
+ {
+-    uint64_t cap, used, peak;           /* bytes */
++    uint64_t cap, used, peak;           /* bytes; cap: the slice the title held back */
+     uint32_t allocations, releases;     /* granted and given back */
+-    uint32_t refusals;                  /* every refused allocation: over the cap, or by the kernel */
+-    uint32_t over_cap;                  /* of which over the cap */
++    uint32_t refusals;                  /* every refused allocation: over the limit, or by the kernel */
++    uint32_t over_cap;                  /* of which over the limit */
++    uint64_t limit;                     /* runtime .30: the most it may hold (>= cap) */
++    uint32_t past_slice;                /* runtime .30: allocations granted with used past the slice */
+ } PwChildDmem;
+ 
++/* Runtime .30: the limit in MiB from PW_CHILD_DMEM_LIMIT_MIB (0: the slice only). */
++static inline uint32_t pw_child_dmem_limit_mib( const char *value )
++{
++    uint32_t n = 0;
++    size_t i;
++
++    if (!value || !value[0]) return PW_CHILD_DMEM_LIMIT_DEFAULT_MIB;
++    for (i = 0; value[i]; i++)
++    {
++        if (value[i] < '0' || value[i] > '9' || i >= 5) return PW_CHILD_DMEM_LIMIT_DEFAULT_MIB;
++        n = n * 10 + (uint32_t)(value[i] - '0');
++    }
++    if (!n) return 0;
++    if (n < PW_CHILD_DMEM_LIMIT_MIN_MIB) return PW_CHILD_DMEM_LIMIT_MIN_MIB;
++    return n > PW_CHILDREN_DMEM_MAX_MIB ? PW_CHILDREN_DMEM_MAX_MIB : n;
++}
++
+ /* The cap from the hand-over frame's value (MiB); anything outside
+  * PW_CHILD_DMEM_CAP_MIN_MIB..PW_CHILDREN_DMEM_MAX_MIB is the default slice. */
+ static inline uint64_t pw_child_dmem_cap_bytes( int32_t handover_mib )
+@@ -111,17 +145,23 @@ static inline uint64_t pw_child_dmem_cap_bytes( int32_t handover_mib )
+ 
+ static inline void pw_child_dmem_init( PwChildDmem *b, uint64_t cap )
+ {
+-    b->cap = cap;
++    b->cap = b->limit = cap;
+     b->used = b->peak = 0;
+-    b->allocations = b->releases = b->refusals = b->over_cap = 0;
++    b->allocations = b->releases = b->refusals = b->over_cap = b->past_slice = 0;
++}
++
++/* Runtime .30: the limit (bytes; 0 or below the slice: the slice). */
++static inline void pw_child_dmem_set_limit( PwChildDmem *b, uint64_t limit )
++{
++    b->limit = limit > b->cap ? limit : b->cap;
+ }
+ 
+ static inline uint64_t pw_child_dmem_left( const PwChildDmem *b )
+ {
+-    return b->used >= b->cap ? 0 : b->cap - b->used;
++    return b->used >= b->limit ? 0 : b->limit - b->used;
+ }
+ 
+-/* Before the kernel call: 0 and the bytes counted as used, or -1 (over the cap, counted as a refusal). */
++/* Before the kernel call: 0 and the bytes counted as used, or -1 (over the limit, counted as a refusal). */
+ static inline int pw_child_dmem_claim( PwChildDmem *b, uint64_t bytes )
+ {
+     if (!bytes || bytes > pw_child_dmem_left( b ))
+@@ -140,6 +180,7 @@ static inline void pw_child_dmem_settle( PwChildDmem *b, uint64_t bytes, int sta
+     if (!status)
+     {
+         b->allocations++;
++        if (b->used > b->cap) b->past_slice++;
+         if (b->used > b->peak) b->peak = b->used;
+         return;
+     }
+diff --git a/wine/ps5/children/pw_children_log.h b/wine/ps5/children/pw_children_log.h
+new file mode 100644
+index 0000000..237f5db
+--- /dev/null
++++ b/wine/ps5/children/pw_children_log.h
+@@ -0,0 +1,277 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_CHILDREN_LOG_H
++#define PW_CHILDREN_LOG_H
++/* PS5 PC Game Launcher (children, PEERS C39, runtime .30): which lines of a
++ * started program's output reach the title's log.
++ *
++ * A console run on runtime .29 (Antstream Arcade, PW_CHILDREN=1): every CEF
++ * helper ended "how=output-closed lines=4000 dropped=1829..5908". The first
++ * 4000 lines were kept, and the end of each helper's output, where it says
++ * why it stopped, was lost: Wine's free-area search had written thousands of
++ * "reservation refused" lines, one per 64 KiB.
++ *
++ * Now:
++ * - the loader's own lines ("pw_child <hash>: ...", "pw_prx_elf: ...") are
++ *   always shown, at once;
++ * - every other line goes through a repeat filter: a line whose pattern (the
++ *   line with each run of hex digits holding a decimal digit made one '#')
++ *   is the line before's is shown PW_CHILDREN_LOG_REPEATS times in a row,
++ *   and the rest of the run is counted and said in one line when the run
++ *   ends ("... repeated <n> more times");
++ * - the first PW_CHILDREN_LOG_LIVE lines are shown as they come; past that,
++ *   lines go to a ring of the last PW_CHILDREN_LOG_TAIL, shown when the
++ *   output ends, so the end of a long output is never lost (what falls out
++ *   of the ring is counted as dropped);
++ * - the title notes from the loader's lines the last "at <n>" checkpoint, how
++ *   the program ended (exit status, _exit, a fatal signal, a failed step, an
++ *   unresolved import called) and whether its end "memory budget" lines came,
++ *   for one summary line after the output.
++ *
++ * Pure: no system calls, no allocation; the ring is the caller's
++ * (native/pw_children_run.c). Host test: tests/test_pw_children_log.c. */
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++
++enum
++{
++    PW_CHILDREN_LOG_LIVE = 2500,     /* lines shown as they come (the loader's own lines do not count) */
++    PW_CHILDREN_LOG_TAIL = 1500,     /* the last lines past that, shown at the end */
++    PW_CHILDREN_LOG_REPEATS = 3,     /* lines of one pattern in a row shown before the rest are counted */
++    PW_CHILDREN_LOG_PATTERN = 160,   /* bytes of a line's pattern compared */
++};
++
++/* What to do with a line. */
++enum
++{
++    PW_CHILDREN_LOG_SHOW = 1,   /* into the log now */
++    PW_CHILDREN_LOG_FOLD = 2,   /* counted in the run's "repeated" line */
++    PW_CHILDREN_LOG_KEEP = 3,   /* into the ring of the last lines */
++};
++
++/* How the program ended, as its loader said. */
++enum
++{
++    PW_CHILDREN_LOG_END_UNKNOWN = 0,
++    PW_CHILDREN_LOG_END_EXIT = 1,         /* "exit status <n> (exit)" */
++    PW_CHILDREN_LOG_END_QUICK_EXIT = 2,   /* "exit status <n> (_exit)" */
++    PW_CHILDREN_LOG_END_SIGNAL = 3,       /* "fault signal=<n>" */
++    PW_CHILDREN_LOG_END_FAILED = 4,       /* "failed at <step>" */
++    PW_CHILDREN_LOG_END_UNRESOLVED = 5,   /* "pw_prx_elf: unresolved import ... was called" */
++};
++
++typedef struct PwChildrenLog
++{
++    uint32_t received;      /* every line */
++    uint32_t shown;         /* shown at once, the loader's own lines included */
++    uint32_t live;          /* of the others, shown at once (up to PW_CHILDREN_LOG_LIVE) */
++    uint32_t folded;        /* counted in "repeated" lines */
++    uint32_t kept;          /* sent to the ring; the ring holds the last PW_CHILDREN_LOG_TAIL */
++    uint32_t run, run_folded;
++    char pattern[PW_CHILDREN_LOG_PATTERN];
++    int last_at;            /* the last "at <n>" checkpoint, -1 none */
++    int end, end_value;     /* PW_CHILDREN_LOG_END_*, its status or signal */
++    char end_step[16];      /* a failed step's name */
++    int budget_end;         /* a "memory budget ... (end)" or "(failed)" line came */
++} PwChildrenLog;
++
++static inline void pw_children_log_init( PwChildrenLog *log )
++{
++    memset( log, 0, sizeof(*log) );
++    log->last_at = -1;
++}
++
++static inline int pw_children_log_digit( char c ) { return c >= '0' && c <= '9'; }
++static inline int pw_children_log_hex( char c )
++{
++    return pw_children_log_digit( c ) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == 'x' || c == 'X';
++}
++
++/* The line's pattern into out[size]: each run of hex characters that holds a decimal digit becomes one '#'. */
++static inline void pw_children_log_pattern( const char *line, char *out, size_t size )
++{
++    size_t n = 0, i = 0;
++
++    if (!size) return;
++    while (line[i] && n + 1 < size)
++    {
++        size_t j = i;
++        int digit = 0;
++        while (line[j] && pw_children_log_hex( line[j] )) digit |= pw_children_log_digit( line[j++] );
++        if (j > i && digit) { out[n++] = '#'; i = j; continue; }
++        if (j > i) { while (i < j && n + 1 < size) out[n++] = line[i++]; continue; }
++        out[n++] = line[i++];
++    }
++    out[n] = 0;
++}
++
++/* A decimal number at *text (sign allowed); its end in *end. 0 when none. */
++static inline int pw_children_log_number( const char *text, int *value, const char **end )
++{
++    long long v = 0;
++    int negative = *text == '-', any = 0;
++
++    if (negative) text++;
++    while (pw_children_log_digit( *text ) && v < 1000000000) { v = v * 10 + (*text++ - '0'); any = 1; }
++    if (!any) return 0;
++    *value = (int)(negative ? -v : v);
++    if (end) *end = text;
++    return 1;
++}
++
++/* The loader's line ("pw_child <8 hex>: ..."): the text after the prefix, or NULL. */
++static inline const char *pw_children_log_loader_text( const char *line )
++{
++    static const char prefix[] = "pw_child ";
++    size_t i;
++
++    if (strncmp( line, prefix, sizeof(prefix) - 1 )) return NULL;
++    line += sizeof(prefix) - 1;
++    for (i = 0; i < 8; i++) if (!pw_children_log_hex( line[i] )) return NULL;
++    return line[8] == ':' && line[9] == ' ' ? line + 10 : NULL;
++}
++
++/* Notes what a line says about the program's progress and end. */
++static inline void pw_children_log_note( PwChildrenLog *log, const char *line )
++{
++    const char *text = pw_children_log_loader_text( line ), *end;
++    int value;
++
++    if (!strncmp( line, "pw_prx_elf: unresolved import ", 30 ) && strstr( line, " was called" ))
++    {
++        log->end = PW_CHILDREN_LOG_END_UNRESOLVED;
++        return;
++    }
++    if (!text) return;
++    if (!strncmp( text, "at ", 3 ) && pw_children_log_number( text + 3, &value, &end ) && *end == ':')
++        log->last_at = value;
++    else if (!strncmp( text, "exit status ", 12 ) && pw_children_log_number( text + 12, &value, &end ))
++    {
++        log->end = strstr( end, "(_exit)" ) ? PW_CHILDREN_LOG_END_QUICK_EXIT : PW_CHILDREN_LOG_END_EXIT;
++        log->end_value = value;
++    }
++    else if (!strncmp( text, "fault signal=", 13 ) && pw_children_log_number( text + 13, &value, NULL ))
++    {
++        log->end = PW_CHILDREN_LOG_END_SIGNAL;
++        log->end_value = value;
++    }
++    else if (!strncmp( text, "failed at ", 10 ))
++    {
++        size_t n = 0;
++        text += 10;
++        while (text[n] && text[n] != ',' && n + 1 < sizeof(log->end_step)) { log->end_step[n] = text[n]; n++; }
++        log->end_step[n] = 0;
++        log->end = PW_CHILDREN_LOG_END_FAILED;
++    }
++    else if (!strncmp( text, "memory budget: ", 15 ) && (strstr( text, "(end)" ) || strstr( text, "(failed)" )))
++        log->budget_end = 1;
++}
++
++/* One line: PW_CHILDREN_LOG_SHOW, _FOLD or _KEEP. *folded_before is the count of the run this line ends (0: none),
++ * to be said ("repeated <n> more times") before the line, the same way as the line. */
++static inline int pw_children_log_take( PwChildrenLog *log, const char *line, uint32_t *folded_before )
++{
++    char pattern[PW_CHILDREN_LOG_PATTERN];
++
++    *folded_before = 0;
++    log->received++;
++    pw_children_log_note( log, line );
++    if (pw_children_log_loader_text( line ) || !strncmp( line, "pw_prx_elf: ", 12 ))
++    {
++        /* the loader's own: always, and it ends a run */
++        *folded_before = log->run_folded;
++        log->run = log->run_folded = 0;
++        log->pattern[0] = 0;
++        log->shown++;
++        return PW_CHILDREN_LOG_SHOW;
++    }
++    pw_children_log_pattern( line, pattern, sizeof(pattern) );
++    if (log->run && !strcmp( pattern, log->pattern ))
++    {
++        if (++log->run > PW_CHILDREN_LOG_REPEATS)
++        {
++            log->run_folded++;
++            log->folded++;
++            return PW_CHILDREN_LOG_FOLD;
++        }
++    }
++    else
++    {
++        *folded_before = log->run_folded;
++        memcpy( log->pattern, pattern, sizeof(pattern) );
++        log->run = 1;
++        log->run_folded = 0;
++    }
++    if (log->live < PW_CHILDREN_LOG_LIVE)
++    {
++        log->live++;
++        log->shown++;
++        return PW_CHILDREN_LOG_SHOW;
++    }
++    log->kept++;
++    return PW_CHILDREN_LOG_KEEP;
++}
++
++/* At the end of the output: the last run's count still to be said (0: none). */
++static inline uint32_t pw_children_log_finish( PwChildrenLog *log )
++{
++    uint32_t folded = log->run_folded;
++    log->run = log->run_folded = 0;
++    log->pattern[0] = 0;
++    return folded;
++}
++
++/* Lines the ring holds at the end, and lines that fell out of it. */
++static inline uint32_t pw_children_log_tail( const PwChildrenLog *log )
++{
++    return log->kept < PW_CHILDREN_LOG_TAIL ? log->kept : PW_CHILDREN_LOG_TAIL;
++}
++static inline uint32_t pw_children_log_dropped( const PwChildrenLog *log )
++{
++    return log->kept - pw_children_log_tail( log );
++}
++
++/* How the program ended, for the summary line: "exit 0", "_exit 1", "signal 11", "failed ntdll",
++ * "unresolved-import", "unknown". */
++static inline void pw_children_log_how( const PwChildrenLog *log, char *out, size_t size )
++{
++    const char *word = "unknown";
++    int value = 0, with = 0;
++
++    switch (log->end)
++    {
++    case PW_CHILDREN_LOG_END_EXIT: word = "exit"; value = log->end_value; with = 1; break;
++    case PW_CHILDREN_LOG_END_QUICK_EXIT: word = "_exit"; value = log->end_value; with = 1; break;
++    case PW_CHILDREN_LOG_END_SIGNAL: word = "signal"; value = log->end_value; with = 1; break;
++    case PW_CHILDREN_LOG_END_FAILED: word = "failed"; break;
++    case PW_CHILDREN_LOG_END_UNRESOLVED: word = "unresolved-import"; break;
++    default: break;
++    }
++    if (!size) return;
++    if (log->end == PW_CHILDREN_LOG_END_FAILED)
++    {
++        size_t n = strlen( word ), m = strlen( log->end_step );
++        if (n + 1 + m + 1 > size) { out[0] = 0; return; }
++        memcpy( out, word, n );
++        out[n] = '-';
++        memcpy( out + n + 1, log->end_step[0] ? log->end_step : "?", m ? m + 1 : 2 );
++        return;
++    }
++    {
++        char digits[16];
++        size_t n = strlen( word ), d = 0, i;
++        unsigned int u = value < 0 ? 0u - (unsigned int)value : (unsigned int)value;
++        do { digits[d++] = (char)('0' + u % 10); u /= 10; } while (u && d < sizeof(digits));
++        if (n + (with ? 1 + d + (value < 0) : 0) + 1 > size) { out[0] = 0; return; }
++        memcpy( out, word, n );
++        if (with)
++        {
++            out[n++] = ' ';
++            if (value < 0) out[n++] = '-';
++            for (i = 0; i < d; i++) out[n++] = digits[d - 1 - i];
++        }
++        out[n] = 0;
++    }
++}
++
++#endif
+diff --git a/wine/ps5/children/pw_children_rules.h b/wine/ps5/children/pw_children_rules.h
+index bb09c70..2405702 100644
+--- a/wine/ps5/children/pw_children_rules.h
++++ b/wine/ps5/children/pw_children_rules.h
+@@ -162,4 +162,89 @@ static inline int pw_children_free_area_stop( int role, unsigned int refusals, i
+     return memory_refused || refusals >= PW_CHILDREN_FREE_AREA_REFUSALS;
+ }
+ 
++/* Runtime .30 (.29 on the console, Antstream Arcade with PW_CHILDREN=1): a
++ * CEF helper's commit was refused for want of memory, its search went on into
++ * the 512 GiB high area ntdll reserves at 0x1000000000 (and, past the GPU
++ * driver's region, at 0x8000000000), where every address is refused ("which
++ * no mapping holds": the reservation is ntdll's own), one ERR line per 64 KiB.
++ *
++ * - A helper's high area is PW_CHILD_HIGH_RESERVE_GB (decimal digits, 1..512;
++ *   unset or anything else: PW_CHILDREN_HIGH_RESERVE_GB_DEFAULT), not the
++ *   title's 512 GiB (PW_PS5_HIGH_RESERVE_GB is the title's): a WoW64 helper's
++ *   own memory lies below 4 GiB, and 64 GiB ends below the GPU driver's region,
++ *   so there is one free range and nothing more to reserve above it. 0 for the
++ *   title and a process without a role: their size is unchanged.
++ * - In one search a helper logs the first PW_CHILDREN_REFUSALS_LOGGED refused
++ *   addresses, then counts them (the search's last line says how many); the
++ *   title logs every one, as before.
++ * - When a helper's direct memory is refused, ntdll's anonymous memory may
++ *   come from flexible memory instead (wine/ps5/pw_wine_dmem.h, fallback), up
++ *   to WINE_PS5_HELPER_FLEX_MIB (decimal digits; unset or anything else:
++ *   PW_CHILDREN_FLEX_DEFAULT_MIB; 0: none; at most PW_CHILDREN_FLEX_MAX_MIB).
++ *   A payload's flexible memory is the system pool, shared with the console's
++ *   own processes (PS5_MihawkOS ee6f530 docs/FLEXIBLE_MEMORY.md: ~1 GiB on the
++ *   Pro, the kernel trimming others from ~780 MiB), whatever its
++ *   sceKernelAvailableFlexibleMemorySize says (8080 MiB here), so it comes
++ *   second and bounded. 0 for the title and a process without a role. */
++#define PW_CHILDREN_HIGH_RESERVE_ENV "PW_CHILD_HIGH_RESERVE_GB"
++#define PW_CHILDREN_FLEX_ENV "WINE_PS5_HELPER_FLEX_MIB"
++enum
++{
++    PW_CHILDREN_HIGH_RESERVE_GB_DEFAULT = 64,
++    PW_CHILDREN_HIGH_RESERVE_GB_MAX = 512,
++    PW_CHILDREN_REFUSALS_LOGGED = 8,
++    PW_CHILDREN_FLEX_DEFAULT_MIB = 256,
++    PW_CHILDREN_FLEX_MAX_MIB = 1024,
++};
++
++/* decimal digits only (at most 5): the number, or -1 */
++static inline long pw_children_digits( const char *value )
++{
++    long n = 0;
++    size_t i;
++
++    if (!value || !value[0]) return -1;
++    for (i = 0; value[i]; i++)
++    {
++        if (value[i] < '0' || value[i] > '9' || i >= 5) return -1;
++        n = n * 10 + (value[i] - '0');
++    }
++    return n;
++}
++
++/* The high area a helper asks for, in GiB; 0: not a helper (the size stays the title's). */
++static inline unsigned int pw_children_high_reserve_gb( int role, const char *value )
++{
++    long n;
++
++    if (role != PW_CHILDREN_CHILD) return 0;
++    n = pw_children_digits( value );
++    if (n < 1) return PW_CHILDREN_HIGH_RESERVE_GB_DEFAULT;
++    return n > PW_CHILDREN_HIGH_RESERVE_GB_MAX ? PW_CHILDREN_HIGH_RESERVE_GB_MAX : (unsigned int)n;
++}
++
++/* Whether a refused address is logged, given the refusals of this search before it. */
++static inline int pw_children_refusal_logged( int role, unsigned int refusals_before )
++{
++    return role != PW_CHILDREN_CHILD || refusals_before < PW_CHILDREN_REFUSALS_LOGGED;
++}
++
++/* Flexible memory a helper's ntdll may hold in place of refused direct memory, in MiB; 0: none. */
++static inline unsigned int pw_children_flex_mib( int role, const char *value )
++{
++    long n;
++
++    if (role != PW_CHILDREN_CHILD) return 0;
++    n = pw_children_digits( value );
++    if (n < 0) return PW_CHILDREN_FLEX_DEFAULT_MIB;
++    return n > PW_CHILDREN_FLEX_MAX_MIB ? PW_CHILDREN_FLEX_MAX_MIB : (unsigned int)n;
++}
++
++/* Whether the fallback takes `bytes` more with `held` already held, under a limit of `mib`. */
++static inline int pw_children_flex_takes( unsigned int mib, uint64_t held, uint64_t bytes )
++{
++    const uint64_t limit = (uint64_t)mib << 20;
++    return bytes && held <= limit && bytes <= limit - held;
++}
++
+ #endif
+diff --git a/wine/ps5/children/pw_children_wire.h b/wine/ps5/children/pw_children_wire.h
+index a6b93fa..a80160f 100644
+--- a/wine/ps5/children/pw_children_wire.h
++++ b/wine/ps5/children/pw_children_wire.h
+@@ -85,7 +85,9 @@ enum
+     PW_CHILDREN_SPAWNED = 8,   /* title -> loader: value = 0 or an errno, extra = the new pid */
+     PW_CHILDREN_FAILED = 9,    /* loader -> title: value = the step that failed, extra = its status */
+     PW_CHILDREN_MEMORY = 10,   /* loader -> title: payload struct pw_children_memory (P3) */
+-    PW_CHILDREN_FRAME_LAST = PW_CHILDREN_MEMORY,
++    PW_CHILDREN_RESOLVE = 11,  /* loader -> title (runtime .30): payload struct pw_children_resolve, extra = its id */
++    PW_CHILDREN_RESOLVED = 12, /* title -> loader (runtime .30): payload struct pw_children_resolved, extra = the id */
++    PW_CHILDREN_FRAME_LAST = PW_CHILDREN_RESOLVED,
+ };
+ 
+ struct pw_children_frame
+@@ -111,6 +113,38 @@ struct pw_children_memory
+ };
+ _Static_assert( sizeof(struct pw_children_memory) == 40, "a memory frame is part of the wire" );
+ 
++/* Runtime .30: a name the program's libSceNet resolver calls ask for (native/child/pw_child_net_ps5.c). A loader
++ * started by elfldr has no libSceNet, and loading it there is not safe (PS5_MihawkOS: with a second helper holding
++ * it, the title's threads faulted together); the title, which holds it, answers with its own resolver, as MihawkOS
++ * does for its helpers. The name is never logged. */
++enum
++{
++    PW_CHILDREN_RESOLVE_IPV4 = 4,
++    PW_CHILDREN_RESOLVE_IPV6 = 6,
++    PW_CHILDREN_RESOLVE_NAME = 256,    /* with its NUL */
++};
++struct pw_children_resolve
++{
++    int32_t family;                    /* PW_CHILDREN_RESOLVE_IPV4 or _IPV6 */
++    uint32_t reserved;
++    char name[PW_CHILDREN_RESOLVE_NAME];
++};
++_Static_assert( sizeof(struct pw_children_resolve) == 264, "a resolve frame is part of the wire" );
++struct pw_children_resolved
++{
++    int32_t status;                    /* 0, or the title resolver's negative status */
++    int32_t family;                    /* the request's */
++    uint8_t address[16];               /* 4 bytes for IPv4, 16 for IPv6, network order */
++};
++_Static_assert( sizeof(struct pw_children_resolved) == 24, "a resolved frame is part of the wire" );
++
++/* A request the title takes: a known family and a non-empty name ending inside its buffer. */
++static inline int pw_children_resolve_ok( const struct pw_children_resolve *r )
++{
++    return r && (r->family == PW_CHILDREN_RESOLVE_IPV4 || r->family == PW_CHILDREN_RESOLVE_IPV6) && r->name[0] &&
++           memchr( r->name, 0, sizeof(r->name) ) != NULL;
++}
++
+ /* Steps the loader names when it fails (FAILED, its log). */
+ enum
+ {
+@@ -275,6 +309,8 @@ static inline long pw_children_frame_payload( uint32_t kind )
+     case PW_CHILDREN_HELLO: return PW_CHILDREN_TOKEN;
+     case PW_CHILDREN_SPAWN: return -1;
+     case PW_CHILDREN_MEMORY: return (long)sizeof(struct pw_children_memory);
++    case PW_CHILDREN_RESOLVE: return (long)sizeof(struct pw_children_resolve);
++    case PW_CHILDREN_RESOLVED: return (long)sizeof(struct pw_children_resolved);
+     default: return 0;
+     }
+ }
+diff --git a/wine/ps5/pw_wine_dmem.c b/wine/ps5/pw_wine_dmem.c
+index c431421..d8bf66b 100644
+--- a/wine/ps5/pw_wine_dmem.c
++++ b/wine/ps5/pw_wine_dmem.c
+@@ -79,17 +79,19 @@ static void forget(PwWineDmem *d, uintptr_t low, uintptr_t high)
+         uintptr_t to = end_of(&run) < high ? end_of(&run) : high;
+         int keep_left = from > run.address, keep_right = to < end_of(&run);
+ 
+-        if (run.offset != PW_WINE_DMEM_CALLER) {
++        if (run.offset >= 0) {
+             if (d->ops.release(d->ops.context, run.offset + (int64_t)(from - run.address), to - from))
+                 d->stats.failures++;
+             else
+                 d->stats.releases++;
+             note_backed(d, from, to - from, -1);
++        } else if (run.offset == PW_WINE_DMEM_FLEXIBLE) {
++            d->stats.flexible_bytes -= to - from;
+         }
+         if (keep_left) d->runs[i].bytes = from - run.address;
+         if (keep_right) {
+             PwWineDmemRun right = { to, end_of(&run) - to, run.offset };
+-            if (run.offset != PW_WINE_DMEM_CALLER) right.offset += (int64_t)(to - run.address);
++            if (run.offset >= 0) right.offset += (int64_t)(to - run.address);
+             if (keep_left) insert_at(d, ++i, right); else d->runs[i] = right;
+         }
+         if (keep_left || keep_right) i++; else remove_at(d, i);
+@@ -100,18 +102,19 @@ static void forget(PwWineDmem *d, uintptr_t low, uintptr_t high)
+  * that continue it; one table entry is free. */
+ static void add_run(PwWineDmem *d, PwWineDmemRun run)
+ {
+-    const int caller = run.offset == PW_WINE_DMEM_CALLER;
++    /* a caller's mapping or the fallback's joins only its own kind (runtime .30: the fallback's) */
++    const int caller = run.offset < 0;
+     uint32_t i = first_after(d, run.address);
+     PwWineDmemRun *before = i ? &d->runs[i - 1] : NULL;
+     PwWineDmemRun *after = i < d->run_count ? &d->runs[i] : NULL;
+ 
+     if (before && end_of(before) != run.address) before = NULL;
+-    if (before && (caller ? before->offset != PW_WINE_DMEM_CALLER
+-                          : before->offset == PW_WINE_DMEM_CALLER ||
++    if (before && (caller ? before->offset != run.offset
++                          : before->offset < 0 ||
+                             before->offset + (int64_t)before->bytes != run.offset))
+         before = NULL;
+     if (after && after->address != end_of(&run)) after = NULL;
+-    if (after && (caller ? after->offset != PW_WINE_DMEM_CALLER
++    if (after && (caller ? after->offset != run.offset
+                          : after->offset != run.offset + (int64_t)run.bytes))
+         after = NULL;
+     if (before) {
+@@ -135,7 +138,20 @@ static int back(PwWineDmem *d, uintptr_t address, size_t bytes, unsigned protect
+     const PwWineDmemOps *ops = &d->ops;
+     int64_t offset;
+ 
+-    if (ops->allocate(ops->context, bytes, &offset)) goto failed;
++    if (ops->allocate(ops->context, bytes, &offset)) {
++        /* runtime .30: flexible memory instead, where the caller allows it (a helper process) */
++        if (!ops->fallback) goto failed;
++        if (ops->fallback(ops->context, address, bytes, protection, d->stats.flexible_bytes)) {
++            d->stats.flexible_refused++;
++            goto failed;
++        }
++        d->stats.flexible_maps++;
++        d->stats.flexible_bytes += bytes;
++        if (d->stats.flexible_bytes > d->stats.peak_flexible_bytes)
++            d->stats.peak_flexible_bytes = d->stats.flexible_bytes;
++        add_run(d, (PwWineDmemRun){ address, bytes, PW_WINE_DMEM_FLEXIBLE });
++        return 0;
++    }
+     d->stats.allocations++;
+     if (ops->map(ops->context, address, bytes, offset)) goto release;
+     d->stats.maps++;
+@@ -343,7 +359,7 @@ size_t pw_wine_dmem_backed(PwWineDmem *d, uintptr_t address, size_t bytes)
+ 
+     lock(d);
+     for (uint32_t i = first_after(d, address); i < d->run_count && d->runs[i].address < high; i++) {
+-        if (d->runs[i].offset == PW_WINE_DMEM_CALLER) continue;
++        if (d->runs[i].offset < 0) continue;   /* a caller's mapping, or the fallback's flexible memory */
+         uintptr_t from = d->runs[i].address > address ? d->runs[i].address : address;
+         uintptr_t to = end_of(&d->runs[i]) < high ? end_of(&d->runs[i]) : high;
+         total += to - from;
+diff --git a/wine/ps5/pw_wine_dmem.h b/wine/ps5/pw_wine_dmem.h
+index a894c45..68d3761 100644
+--- a/wine/ps5/pw_wine_dmem.h
++++ b/wine/ps5/pw_wine_dmem.h
+@@ -47,11 +47,20 @@ typedef struct PwWineDmemOps {
+     int (*unmap)(void *context, uintptr_t address, size_t bytes);
+     /* Give back direct memory, possibly a part of one allocation. */
+     int (*release)(void *context, int64_t offset, size_t bytes);
++    /* Runtime .30 (PS5 PC Game Launcher, children): when allocate refuses,
++     * map ordinary (flexible) memory at exactly address over the reservation,
++     * zeroed, with the PW_WINE_DMEM_* protection; flexible is the bytes the
++     * module holds that way now. 0, or nonzero with nothing changed. May be
++     * NULL: a refusal stays a refusal. */
++    int (*fallback)(void *context, uintptr_t address, size_t bytes, unsigned protection, uint64_t flexible);
+ } PwWineDmemOps;
+ 
+ /* Virtual pages mapped onto contiguous direct memory, or, with offset
+- * PW_WINE_DMEM_CALLER, a mapping of the caller's. */
++ * PW_WINE_DMEM_CALLER, a mapping of the caller's, or, with offset
++ * PW_WINE_DMEM_FLEXIBLE, flexible memory the fallback mapped (runtime .30):
++ * kept like a caller's mapping, but replaced and counted as the module's. */
+ #define PW_WINE_DMEM_CALLER ((int64_t)-1)
++#define PW_WINE_DMEM_FLEXIBLE ((int64_t)-2)
+ typedef struct PwWineDmemRun {
+     uintptr_t address;
+     size_t bytes;
+@@ -64,6 +73,8 @@ typedef struct PwWineDmemStats {
+     uint64_t low_backed_bytes, peak_low_backed_bytes;
+     uint64_t allocations, releases, maps, protects, failures;
+     uint32_t runs, peak_runs;
++    /* runtime .30: flexible memory the fallback holds now and at most, its maps and its refusals */
++    uint64_t flexible_bytes, peak_flexible_bytes, flexible_maps, flexible_refused;
+ } PwWineDmemStats;
+ 
+ typedef struct PwWineDmem {
+diff --git a/wine/ps5/pw_wine_dmem_ps5.c b/wine/ps5/pw_wine_dmem_ps5.c
+index 601eb8c..2c7ab8f 100644
+--- a/wine/ps5/pw_wine_dmem_ps5.c
++++ b/wine/ps5/pw_wine_dmem_ps5.c
+@@ -163,8 +163,64 @@ static int release(void *context, int64_t offset, size_t bytes)
+     return rc;
+ }
+ 
+-static const PwWineDmemOps ops = { NULL, PAGE, reserve, allocate, map, protect, unmap, release };
++/* Runtime .30 (PS5 PC Game Launcher, children): in a helper process (WINE_PS5_SERVER_FD set), a range whose direct
++ * memory is refused gets flexible memory instead, mapped read-write over the reservation and then protected, up to
++ * WINE_PS5_HELPER_FLEX_MIB (children/pw_children_rules.h: 256 MiB unless set, 0 none). The title and a process
++ * without a role never take this path: the limit is 0 for them and the call refuses at once. One line at the first
++ * use and one when the limit first refuses, written with write() (the module's lock is held). */
++#include "children/pw_children_rules.h"
++static int fallback_mib = -1;
++static void fallback_say(const char *what, unsigned int mib)
++{
++    char line[160];
++    const int saved_errno = errno;
++    int length = snprintf(line, sizeof(line), "wine-ps5: helper process: %s (WINE_PS5_HELPER_FLEX_MIB %u MiB)\n", what, mib);
++    if (length > 0) (void)!write(2, line, (size_t)length < sizeof(line) ? (size_t)length : sizeof(line) - 1);
++    errno = saved_errno;
++}
++static int fallback(void *context, uintptr_t address, size_t bytes, unsigned protection, uint64_t flexible)
++{
++    static int said_use, said_full;
++    void *at;
++    (void)context;
++    if (fallback_mib < 0)
++        fallback_mib = (int)pw_children_flex_mib(pw_children_role(getenv(PW_CHILDREN_ENV), getenv(PW_CHILDREN_SERVER_FD_ENV)),
++                                                 getenv(PW_CHILDREN_FLEX_ENV));
++    if (!fallback_mib) return -1;
++    if (!pw_children_flex_takes((unsigned)fallback_mib, flexible, bytes)) {
++        if (!said_full) { said_full = 1; fallback_say("flexible fallback full, direct memory refused", (unsigned)fallback_mib); }
++        return -1;
++    }
++    at = mmap((void *)address, bytes, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0);
++    if (at == MAP_FAILED) return -1;
++    if (at != (void *)address || ((protection & 7) != (PW_WINE_DMEM_READ | PW_WINE_DMEM_WRITE) &&
++                                  sceKernelMprotect(at, bytes, (int)(protection & 7)))) {
++        munmap(at, bytes);
++        if (at == (void *)address) (void)reserve(NULL, address, bytes);   /* the reservation back */
++        return -1;
++    }
++    if (!said_use) { said_use = 1; fallback_say("direct memory refused, flexible memory instead", (unsigned)fallback_mib); }
++    return 0;
++}
++
++static const PwWineDmemOps ops = { NULL, PAGE, reserve, allocate, map, protect, unmap, release, fallback };
+ static PwWineDmem dmem;
++
++/* Runtime .30: the fallback's flexible memory now and at most, its maps and refusals, for the helper's end lines
++ * (native/child/pw_child.c). Returns how many counters there are. */
++unsigned int __wine_ps5_fallback_stats(uint64_t *out, unsigned int count)
++{
++    PwWineDmemStats stats = { 0 };
++    uint64_t values[4];
++
++    pw_wine_dmem_stats(&dmem, &stats);
++    values[0] = stats.flexible_bytes;
++    values[1] = stats.peak_flexible_bytes;
++    values[2] = stats.flexible_maps;
++    values[3] = stats.flexible_refused;
++    for (unsigned int i = 0; i < count && i < 4; i++) out[i] = values[i];
++    return 4;
++}
+ static PwWineDmemRun runs[RUNS];
+ /* 0 before the self-check, 1 in use, -1 refused: every call passes. */
+ static int state;
+-- 
+2.55.0
+

@@ -1,0 +1,338 @@
+From 25d5c7987440dc4ce6e48062e12f6cab214cf033 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 1 Nov 2026 23:20:00 +0100
+Subject: [PATCH 38/38] ps5steam: Beyond: Two Souls takes its pads without
+ Steam Input
+
+While its INI's [INI] EnableSteam is on, its default (0x1407ba05c),
+Beyond: Two Souls makes only INPUT_API_STEAM for pads (0x140bf7f7e), not
+libpad's XInput pad and libScePad's DualSense. On the console Steam is
+gbe_fork, whose ISteamController has no controller without an action-set
+mapping: the game saw no pad, in either input mode. It reads
+<exe dir>/runtime.ini, then runtime.ini and runtimeO.ini in its working
+directory, and the Steam build ships none.
+
+For the profile steam-960990 the title writes runtime.ini
+("[INI]\nEnableSteam=0\n") into the game's working directory before the
+game starts, when no runtime.ini is there (native/pw_game_ini.c); a file
+that is not exactly the title's is never touched. [debug] env =
+PW_BEYOND_STEAM_INPUT=1 keeps Steam Input and removes the title's file.
+Log: "PW_WINE64 game ini file=runtime.ini status=written|ours|present|
+removed|off|failed errno=... steam_input=0|1".
+---
+ Makefile                 |  3 +-
+ native/pw_game_ini.c     | 83 ++++++++++++++++++++++++++++++++++++++++
+ native/pw_game_ini.h     | 44 +++++++++++++++++++++
+ native/wine64_main.c     | 12 ++++++
+ tests/test_pw_game_ini.c | 79 ++++++++++++++++++++++++++++++++++++++
+ tools/build_native.sh    |  2 +-
+ 6 files changed, 221 insertions(+), 2 deletions(-)
+ create mode 100644 native/pw_game_ini.c
+ create mode 100644 native/pw_game_ini.h
+ create mode 100644 tests/test_pw_game_ini.c
+
+diff --git a/Makefile b/Makefile
+index 20ebd66..3d4790e 100644
+--- a/Makefile
++++ b/Makefile
+@@ -74,6 +74,7 @@ $(eval $(call test_rule,test_pw_wine_library,tests/test_pw_wine_library.c native
+ $(eval $(call test_rule,test_pw_hid,tests/test_pw_hid.c src/pw_hid.c,))
+ $(eval $(call test_rule,test_pw_spinner,tests/test_pw_spinner.c src/pw_spinner.c,))
+ $(eval $(call test_rule,test_pw_stall,tests/test_pw_stall.c native/pw_stall.c,))
++$(eval $(call test_rule,test_pw_game_ini,tests/test_pw_game_ini.c native/pw_game_ini.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_file_limits,tests/test_pw_file_limits.c native/pw_file_limits.c,))
+ $(eval $(call test_rule,test_pw_hid_ps5,tests/test_pw_hid_ps5.c native/pw_hid_ps5.c src/pw_hid.c,-DPW_HID_PS5_HOST_TEST))
+ $(eval $(call test_rule,test_pw_wine_display,tests/test_pw_wine_display.c native/pw_wine_display.c src/pw_game_profile.c src/pw_app_profile.c src/pw_script_input.c,-pthread))
+@@ -148,7 +149,7 @@ $(eval $(call test_rule,test_pw_key_shared,tests/test_pw_key_shared.c,))
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+-	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_wine_dl test_pw_wine_sink test_pw_dualsense \
++	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_game_ini test_pw_wine_dl test_pw_wine_sink test_pw_dualsense \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+diff --git a/native/pw_game_ini.c b/native/pw_game_ini.c
+new file mode 100644
+index 0000000..690c502
+--- /dev/null
++++ b/native/pw_game_ini.c
+@@ -0,0 +1,83 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "pw_game_ini.h"
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++const char pw_game_ini_beyond[] = "[INI]\nEnableSteam=0\n";
++
++enum { PW_GAME_INI_PATH = 1024 };
++
++static int join(char *out, size_t capacity, const char *dir, const char *name)
++{
++    size_t d = strlen(dir), n = strlen(name);
++    if (!d || d + 1 + n + 1 > capacity) return -1;
++    memcpy(out, dir, d);
++    if (out[d - 1] != '/') out[d++] = '/';
++    memcpy(out + d, name, n + 1);
++    return 0;
++}
++
++/* 1 when the file holds exactly text, 0 when not, -1 when it is absent. */
++static int holds(const char *path, const char *text)
++{
++    char buffer[256];
++    size_t want = strlen(text), got = 0;
++    int fd = open(path, O_RDONLY);
++    if (fd < 0) return errno == ENOENT ? -1 : 0;
++    for (;;) {
++        ssize_t n = read(fd, buffer + got, sizeof(buffer) - got);
++        if (n <= 0) break;
++        got += (size_t)n;
++        if (got == sizeof(buffer)) break;
++    }
++    close(fd);
++    return got == want && !memcmp(buffer, text, want);
++}
++
++static int write_file(const char *path, const char *text, int *error)
++{
++    char temp[PW_GAME_INI_PATH + 8];
++    size_t n = strlen(text), at = 0, p = strlen(path);
++    int fd;
++    if (p + 8 > sizeof(temp)) { *error = ENAMETOOLONG; return PW_GAME_INI_FAILED; }
++    memcpy(temp, path, p);
++    memcpy(temp + p, ".pw-tmp", 8);
++    if ((fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0) { *error = errno; return PW_GAME_INI_FAILED; }
++    while (at < n) {
++        ssize_t w = write(fd, text + at, n - at);
++        if (w <= 0) { *error = w < 0 ? errno : EIO; close(fd); unlink(temp); return PW_GAME_INI_FAILED; }
++        at += (size_t)w;
++    }
++    if (close(fd) || rename(temp, path)) { *error = errno; unlink(temp); return PW_GAME_INI_FAILED; }
++    return PW_GAME_INI_WRITTEN;
++}
++
++int pw_game_ini_apply(const char *profile_id, const char *dir, const char *keep_steam, int *error)
++{
++    char path[PW_GAME_INI_PATH];
++    int keep = keep_steam && keep_steam[0] == '1', state, scratch;
++
++    if (!error) error = &scratch;
++    *error = 0;
++    if (!profile_id || strcmp(profile_id, "steam-960990") || !dir) return PW_GAME_INI_NONE;
++    if (join(path, sizeof(path), dir, "runtime.ini")) { *error = ENAMETOOLONG; return PW_GAME_INI_FAILED; }
++    state = holds(path, pw_game_ini_beyond);
++    if (keep) {
++        if (state != 1) return PW_GAME_INI_OFF;
++        if (unlink(path)) { *error = errno; return PW_GAME_INI_FAILED; }
++        return PW_GAME_INI_REMOVED;
++    }
++    if (state == 1) return PW_GAME_INI_OURS;
++    if (state == 0) return PW_GAME_INI_PRESENT;
++    return write_file(path, pw_game_ini_beyond, error);
++}
++
++const char *pw_game_ini_status_name(int status)
++{
++    static const char *const names[] = { "none", "written", "ours", "present", "removed", "off", "failed" };
++    return status >= 0 && status <= PW_GAME_INI_FAILED ? names[status] : "?";
++}
+diff --git a/native/pw_game_ini.h b/native/pw_game_ini.h
+new file mode 100644
+index 0000000..f101cad
+--- /dev/null
++++ b/native/pw_game_ini.h
+@@ -0,0 +1,44 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_GAME_INI_H
++#define PW_GAME_INI_H
++/*
++ * PS5 PC Game Launcher (0.2.0-ps5steam.12): a setting a game reads from a
++ * file beside it, written before it starts.
++ *
++ * Beyond: Two Souls (Steam 960990) takes its pads from Steam Input alone
++ * while its INI's [INI] EnableSteam is on, which is its default
++ * (0x1407ba05c registers it true; 0x140bf7f7e then makes INPUT_API_STEAM
++ * instead of libpad's XInput pad and libScePad's DualSense). On the console
++ * Steam is gbe_fork, whose ISteamController has no controller without an
++ * action-set mapping, so the game sees no pad at all. It looks for
++ * <exe dir>/runtime.ini, then runtime.ini and runtimeO.ini in its working
++ * directory (0x1407ad5d6..0x1407ad8fa) and reads a bool as atoi of the
++ * value. The Steam build ships none, so the title writes
++ *     [INI]
++ *     EnableSteam=0
++ * as runtime.ini in the game's working directory when no runtime.ini is
++ * there. A runtime.ini that is not exactly this file is never touched.
++ * [debug] env = PW_BEYOND_STEAM_INPUT=1 keeps Steam Input: the title then
++ * removes the file only if it is its own.
++ */
++
++enum {
++    PW_GAME_INI_NONE = 0,     /* not a game this knows: nothing done */
++    PW_GAME_INI_WRITTEN,      /* the file was written */
++    PW_GAME_INI_OURS,         /* the title's file was already there */
++    PW_GAME_INI_PRESENT,      /* another runtime.ini is there: left as it is */
++    PW_GAME_INI_REMOVED,      /* kept off: the title's file was removed */
++    PW_GAME_INI_OFF,          /* kept off: nothing of the title's there */
++    PW_GAME_INI_FAILED,       /* writing or removing failed: *error says why */
++};
++
++/* The text the title writes for Beyond: Two Souls. */
++extern const char pw_game_ini_beyond[];
++
++/* For the profile id (e.g. "steam-960990"), in the game's working directory
++ * dir (a host path); keep_steam is the value of PW_BEYOND_STEAM_INPUT or
++ * NULL. *error is errno for PW_GAME_INI_FAILED, else 0. */
++int pw_game_ini_apply(const char *profile_id, const char *dir, const char *keep_steam, int *error);
++const char *pw_game_ini_status_name(int status);
++
++#endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index dd66f4f..8297538 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -43,6 +43,7 @@
+ #include "../src/pw_present.h"
+ #include "../src/pw_spinner.h"
+ #include "pw_stall.h"
++#include "pw_game_ini.h"
+ #include "../src/pw_tsc_calibrate.h"
+ #include "pw_wine_display.h"
+ #include "../include/prospero_win.h"
+@@ -1778,6 +1779,7 @@ int main(int argc, char **argv)
+             PS5LOG_LOG("PW_WINE64 audio sink=%d port=%d status=%s", set_audio != NULL, audio_port,
+                        pw_result_name(audio_status));
+         }
++        char game_host_dir[PW_WINE_LIBRARY_PATH + PW_APP_ID_CAPACITY + PW_APP_PATH_CAPACITY] = "";
+         /* The game starts in its profile's working directory. A title
+          * cannot chdir, so ntdll keeps a logical one (wine/ps5/pw_wine_cwd.h),
+          * which Wine reads as the process's current directory. */
+@@ -1790,6 +1792,7 @@ int main(int argc, char **argv)
+             int cwd_status = set_cwd && mapped == 0 ? set_cwd(host_dir) : -1;
+             PS5LOG_LOG("PW_WINE64 cwd=%s host=%s status=%d", game->app.working_directory,
+                        mapped == 0 ? host_dir : "-", cwd_status);
++            if (mapped == 0 && strlen(host_dir) < sizeof(game_host_dir)) memcpy(game_host_dir, host_dir, strlen(host_dir) + 1);
+         }
+         status = pw_wine_start_environment(&start, &config, &ops);
+         PS5LOG_LOG("PW_WINE64 environment status=%d", status);
+@@ -1803,6 +1806,15 @@ int main(int argc, char **argv)
+             (uintptr_t)pw_prx_lookup(start.descriptor, "__wine_ps5_thread_dump");
+         PS5LOG_LOG("PW_WINE64 stall watch overlay=%d dump=%d threads=%d after_ms=%d", stall_overlay, stall_dump,
+                    thread_dump != NULL, PW_STALL_AFTER_MS);
++        /* A setting the game reads from a file beside it (native/pw_game_ini.h:
++         * Beyond: Two Souls' pads without Steam Input), before it starts. */
++        if (game && game_host_dir[0]) {
++            const char *keep = getenv("PW_BEYOND_STEAM_INPUT");
++            int ini_error = 0, ini = pw_game_ini_apply(game->app.id, game_host_dir, keep, &ini_error);
++            if (ini != PW_GAME_INI_NONE)
++                PS5LOG_LOG("PW_WINE64 game ini file=runtime.ini status=%s errno=%d steam_input=%d",
++                           pw_game_ini_status_name(ini), ini_error, keep && keep[0] == '1');
++        }
+         input_stats = (void (*)(PwWineInputStats *))(uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_input_stats");
+         PS5LOG_LOG("PW_WINE64 input watch stats=%d", input_stats != NULL);
+         struct stat on_file;   /* stat: an import the title already has */
+diff --git a/tests/test_pw_game_ini.c b/tests/test_pw_game_ini.c
+new file mode 100644
+index 0000000..6f45ab2
+--- /dev/null
++++ b/tests/test_pw_game_ini.c
+@@ -0,0 +1,79 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "../native/pw_game_ini.h"
++#include <assert.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++static char dir[64], path[128];
++
++static void put(const char *text)
++{
++    FILE *f = fopen(path, "wb");
++    assert(f && fwrite(text, 1, strlen(text), f) == strlen(text) && !fclose(f));
++}
++static int same(const char *text)
++{
++    char buffer[256] = {0};
++    FILE *f = fopen(path, "rb");
++    if (!f) return 0;
++    size_t n = fread(buffer, 1, sizeof(buffer) - 1, f);
++    fclose(f);
++    return n == strlen(text) && !memcmp(buffer, text, n);
++}
++static int exists(const char *p) { struct stat st; return !stat(p, &st); }
++
++int main(void)
++{
++    int error = -1;
++    strcpy(dir, "/tmp/pw_game_ini.XXXXXX");
++    assert(mkdtemp(dir));
++    snprintf(path, sizeof(path), "%s/runtime.ini", dir);
++
++    assert(!strcmp(pw_game_ini_beyond, "[INI]\nEnableSteam=0\n"));
++    /* Another game, or no id: nothing. */
++    assert(pw_game_ini_apply("steam-10", dir, NULL, &error) == PW_GAME_INI_NONE && !error && !exists(path));
++    assert(pw_game_ini_apply(NULL, dir, NULL, &error) == PW_GAME_INI_NONE);
++    assert(pw_game_ini_apply("steam-960990", NULL, NULL, NULL) == PW_GAME_INI_NONE);
++    /* Beyond: written once, then found as the title's own. */
++    assert(pw_game_ini_apply("steam-960990", dir, NULL, &error) == PW_GAME_INI_WRITTEN && !error);
++    assert(same(pw_game_ini_beyond));
++    assert(pw_game_ini_apply("steam-960990", dir, "0", &error) == PW_GAME_INI_OURS);
++    /* PW_BEYOND_STEAM_INPUT=1: the title's file goes, and stays gone. */
++    assert(pw_game_ini_apply("steam-960990", dir, "1", &error) == PW_GAME_INI_REMOVED && !exists(path));
++    assert(pw_game_ini_apply("steam-960990", dir, "1", &error) == PW_GAME_INI_OFF);
++    /* A runtime.ini that is not the title's is never touched. */
++    put("[INI]\nEnableSteam=1\n");
++    assert(pw_game_ini_apply("steam-960990", dir, NULL, &error) == PW_GAME_INI_PRESENT);
++    assert(pw_game_ini_apply("steam-960990", dir, "1", &error) == PW_GAME_INI_OFF);
++    assert(same("[INI]\nEnableSteam=1\n"));
++    put("[INI]\nEnableSteam=0\n; mine\n");
++    assert(pw_game_ini_apply("steam-960990", dir, "1", &error) == PW_GAME_INI_OFF && exists(path));
++    unlink(path);
++    /* A trailing slash in dir, and no temporary file left behind. */
++    char slash[80];
++    snprintf(slash, sizeof(slash), "%s/", dir);
++    assert(pw_game_ini_apply("steam-960990", slash, NULL, &error) == PW_GAME_INI_WRITTEN && same(pw_game_ini_beyond));
++    char temp[160];
++    snprintf(temp, sizeof(temp), "%s.pw-tmp", path);
++    assert(!exists(temp));
++    unlink(path);
++    /* A directory that is not there: failed, with errno. */
++    char missing[96];
++    snprintf(missing, sizeof(missing), "%s/none", dir);
++    assert(pw_game_ini_apply("steam-960990", missing, NULL, &error) == PW_GAME_INI_FAILED && error == ENOENT);
++    char longdir[1100];
++    memset(longdir, 'a', sizeof(longdir) - 1);
++    longdir[sizeof(longdir) - 1] = 0;
++    assert(pw_game_ini_apply("steam-960990", longdir, NULL, &error) == PW_GAME_INI_FAILED && error == ENAMETOOLONG);
++    assert(!strcmp(pw_game_ini_status_name(PW_GAME_INI_WRITTEN), "written"));
++    assert(!strcmp(pw_game_ini_status_name(PW_GAME_INI_FAILED), "failed"));
++    assert(!strcmp(pw_game_ini_status_name(99), "?"));
++    rmdir(dir);
++    puts("test_pw_game_ini: ok");
++    return 0;
++}
+diff --git a/tools/build_native.sh b/tools/build_native.sh
+index 5c9fe49..e4f36d5 100755
+--- a/tools/build_native.sh
++++ b/tools/build_native.sh
+@@ -156,7 +156,7 @@ sources=(
+     native/wine64_main.c native/pw_diagnostics.c native/pw_audio_ps5.c native/pw_pad_ps5.c native/pw_agc_ps5.c
+     native/pw_agc_submit_lifecycle.c native/pw_videoout_ps5.c native/pw_data_mount.c
+     native/pw_lapy_elevation.c native/pw_title_return.c native/pw_file_limits.c
+-    native/pw_wine_display.c native/pw_wine_library.c native/pw_hid_ps5.c native/pw_wine_prefix.c native/pw_stall.c
++    native/pw_wine_display.c native/pw_wine_library.c native/pw_hid_ps5.c native/pw_wine_prefix.c native/pw_stall.c native/pw_game_ini.c
+     src/pw_result.c src/pw_wine_start.c src/pw_wine_launch.c src/pw_game_profile.c src/pw_prefix_temp.c
+     src/pw_app_profile.c src/pw_profile_catalog.c src/pw_launcher_render.c src/pw_present.c
+     src/pw_pad.c src/pw_hid.c src/pw_spinner.c src/pw_script_input.c src/pw_tsc_calibrate.c
+-- 
+2.55.0
+

@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# PS5Steam - pinned linux/amd64 environment for the prospero-win host Wine and
+# the Wine prefix template (docs/RUNTIME_BUILD.md, scripts/runtime_build.py).
+#
+# The template prefix must be written by the same Wine revision as the PS5
+# runtime (prospero-win tools/build_host_wine.sh: WINE_COMMIT 490f6d5 plus the
+# runtime's patch series) and run as the console's Windows user "prospero".
+# Wine's WoW64 host build executes x86-64 code (wineboot), so the image is
+# linux/amd64; on an Apple Silicon Mac it runs under Docker's x86-64
+# emulation. The image holds tools only: sources are fetched at pinned commits
+# by build-template.sh when the container runs.
+#
+# Base: ubuntu:24.04 multi-arch index digest (the same pin as docker/radv);
+# scripts/runtime_build.py builds and runs it with --platform linux/amd64.
+FROM ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8
+
+# build_host_wine.sh needs the two MinGW cross compilers and strip tools; the
+# configure probe picks optional libraries "whichever the PC has". Its fixed
+# configure line has no --without-x, so Xlib headers must exist (wineboot
+# itself runs without a display); FreeType registers the fonts. Nothing that
+# plays sound or needs a GPU. Exact package versions go to PROVENANCE.txt.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates git curl unzip zip xz-utils file rsync make \
+        build-essential flex bison pkg-config gettext \
+        gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 binutils-mingw-w64-i686 binutils-mingw-w64-x86-64 \
+        libfreetype-dev libx11-dev libxext-dev python3 python3-yaml \
+    && rm -rf /var/lib/apt/lists/*
+
+# The console's Windows user: Wine names C:\users\<user> after the Unix user
+# running wineboot, and prospero-win runs games as USER=prospero.
+RUN useradd --create-home --uid 1000 --shell /bin/sh prospero 2>/dev/null \
+    || (userdel -r ubuntu && useradd --create-home --uid 1000 --shell /bin/sh prospero)
+
+# Scripts are not baked in: scripts/runtime_build.py mounts docker/runtime at
+# /scripts read-only, so a script fix never needs an image rebuild.
+WORKDIR /work

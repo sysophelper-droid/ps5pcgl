@@ -1,0 +1,57 @@
+{
+ "responseMetadata": {
+  "nextCursor": "b2Zmc2V0PTM+/=",
+  "stateToken": "x"
+ },
+ "records": [
+  {
+   "namespace": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+   "catalogItemId": "11111111111111111111111111111111",
+   "appName": "Kinglet",
+   "productId": "p1",
+   "sandboxName": "Live",
+   "sandboxType": "PUBLIC",
+   "recordType": "APPLICATION",
+   "acquisitionDate": "2024-01-01T00:00:00.000Z"
+  },
+  {
+   "namespace": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+   "catalogItemId": "22222222222222222222222222222222",
+   "appName": "KingletDLC1",
+   "productId": "p1",
+   "sandboxName": "Live",
+   "sandboxType": "PUBLIC",
+   "recordType": "APPLICATION",
+   "acquisitionDate": "2024-01-02T00:00:00.000Z"
+  },
+  {
+   "namespace": "ue",
+   "catalogItemId": "99999999999999999999999999999999",
+   "appName": "UeAsset",
+   "sandboxType": "PUBLIC",
+   "recordType": "APPLICATION"
+  },
+  {
+   "namespace": "f0e1d2c3b4a5968778695a4b3c2d1e0f",
+   "catalogItemId": "33333333333333333333333333333333",
+   "appName": "a3f1c0de9b7e4c2a8d6f5e4d3c2b1a09",
+   "productId": "p2",
+   "sandboxName": "Live",
+   "sandboxType": "PUBLIC",
+   "recordType": "APPLICATION"
+  },
+  {
+   "namespace": "f0e1d2c3b4a5968778695a4b3c2d1e0f",
+   "catalogItemId": "88888888888888888888888888888888",
+   "appName": "PrivateBeta",
+   "sandboxType": "PRIVATE",
+   "recordType": "APPLICATION"
+  },
+  {
+   "namespace": "f0e1d2c3b4a5968778695a4b3c2d1e0f",
+   "catalogItemId": "77777777777777777777777777777777",
+   "appName": "1",
+   "sandboxType": "PUBLIC"
+  }
+ ]
+}

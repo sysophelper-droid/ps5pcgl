@@ -1,0 +1,722 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ps5steam:contract:v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "api_version",
+    "request_id",
+    "source",
+    "kind",
+    "data"
+  ],
+  "properties": {
+    "api_version": {
+      "const": 1
+    },
+    "request_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "source": {
+      "enum": [
+        "fixture",
+        "steam"
+      ]
+    },
+    "kind": {
+      "enum": [
+        "library_page",
+        "auth",
+        "error",
+        "licenses_page",
+        "catalog_page",
+        "playtime_page"
+      ]
+    },
+    "data": {}
+  },
+  "$defs": {
+    "game": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "appid",
+        "name",
+        "app_type",
+        "entitlement",
+        "cover_key",
+        "playtime_minutes",
+        "last_played_at"
+      ],
+      "properties": {
+        "appid": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "app_type": {
+          "enum": [
+            "game",
+            "dlc",
+            "tool",
+            "demo",
+            "unknown"
+          ]
+        },
+        "entitlement": {
+          "enum": [
+            "owned",
+            "free",
+            "temporary",
+            "family"
+          ]
+        },
+        "cover_key": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]{1,128}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "playtime_minutes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_played_at": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 253402300799
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "library_page": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "account_steam_id",
+        "snapshot_id",
+        "synchronized_at",
+        "total_count",
+        "games",
+        "next_cursor"
+      ],
+      "properties": {
+        "account_steam_id": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,19}$",
+          "maxLength": 20
+        },
+        "snapshot_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "synchronized_at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 253402300799
+        },
+        "total_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20000
+        },
+        "games": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/game"
+          }
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "auth": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "attempt_id",
+        "steam_id",
+        "challenge_uri",
+        "expires_at",
+        "poll_after_ms"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "signed_out",
+            "waiting_for_confirmation",
+            "connecting",
+            "authenticated",
+            "denied",
+            "cancelled",
+            "expired",
+            "reconnecting",
+            "session_invalid",
+            "failed"
+          ]
+        },
+        "attempt_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "steam_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,19}$",
+              "maxLength": 20
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "challenge_uri": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "pattern": "^https://"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expires_at": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 253402300799
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "poll_after_ms": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1000,
+              "maximum": 30000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "retry_after_ms"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "INVALID_REQUEST",
+            "LIMIT_EXCEEDED",
+            "UNSUPPORTED_VERSION",
+            "PAIRING_REQUIRED",
+            "AUTH_REQUIRED",
+            "STALE_ATTEMPT",
+            "AUTH_DENIED",
+            "AUTH_CANCELLED",
+            "AUTH_EXPIRED",
+            "STEAM_UNAVAILABLE",
+            "RATE_LIMITED",
+            "INVALID_CURSOR",
+            "SNAPSHOT_EXPIRED",
+            "INTERNAL_ERROR"
+          ]
+        },
+        "retry_after_ms": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1000,
+              "maximum": 300000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "licenses_page": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "account_steam_id",
+        "snapshot_id",
+        "synchronized_at",
+        "total_count",
+        "package_count",
+        "offset",
+        "appids",
+        "next_cursor"
+      ],
+      "properties": {
+        "account_steam_id": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,19}$",
+          "maxLength": 20
+        },
+        "snapshot_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "synchronized_at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 253402300799
+        },
+        "total_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20000
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "package_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20000
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20000
+        },
+        "appids": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          }
+        }
+      }
+    },
+    "catalog_page": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "account_steam_id",
+        "snapshot_id",
+        "synchronized_at",
+        "total_count",
+        "package_count",
+        "offset",
+        "next_cursor",
+        "apps",
+        "counts",
+        "missing_names"
+      ],
+      "properties": {
+        "account_steam_id": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,19}$",
+          "maxLength": 20
+        },
+        "snapshot_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "synchronized_at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 253402300799
+        },
+        "total_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20000
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "package_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20000
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20000
+        },
+        "apps": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "appid",
+              "name",
+              "app_type",
+              "source_type"
+            ],
+            "properties": {
+              "appid": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4294967295
+              },
+              "name": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "app_type": {
+                "enum": [
+                  "game",
+                  "dlc",
+                  "tool",
+                  "demo",
+                  "other",
+                  "unknown"
+                ]
+              },
+              "source_type": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[a-z0-9_]{1,48}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "counts": {
+          "type": "array",
+          "minItems": 6,
+          "maxItems": 6,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20000
+          }
+        },
+        "missing_names": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20000
+        }
+      }
+    },
+    "playtime_page": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "account_steam_id",
+        "snapshot_id",
+        "synchronized_at",
+        "total_count",
+        "package_count",
+        "offset",
+        "next_cursor",
+        "apps",
+        "counts",
+        "missing_names",
+        "playtime_status",
+        "playtime_counts",
+        "playtime_synced_at"
+      ],
+      "properties": {
+        "account_steam_id": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,19}$",
+          "maxLength": 20
+        },
+        "snapshot_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "synchronized_at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 253402300799
+        },
+        "total_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20000
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "package_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20000
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20000
+        },
+        "apps": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "appid",
+              "name",
+              "app_type",
+              "source_type",
+              "playtime_minutes"
+            ],
+            "properties": {
+              "appid": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4294967295
+              },
+              "name": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "app_type": {
+                "enum": [
+                  "game",
+                  "dlc",
+                  "tool",
+                  "demo",
+                  "other",
+                  "unknown"
+                ]
+              },
+              "source_type": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[a-z0-9_]{1,48}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "playtime_minutes": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "counts": {
+          "type": "array",
+          "minItems": 6,
+          "maxItems": 6,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20000
+          }
+        },
+        "missing_names": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20000
+        },
+        "playtime_status": {
+          "enum": [
+            "ready",
+            "unavailable"
+          ]
+        },
+        "playtime_counts": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20000
+          }
+        },
+        "playtime_synced_at": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 253402300799
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "kind": {
+          "const": "library_page"
+        },
+        "data": {
+          "$ref": "#/$defs/library_page"
+        }
+      }
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "auth"
+        },
+        "data": {
+          "$ref": "#/$defs/auth"
+        }
+      }
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "error"
+        },
+        "data": {
+          "$ref": "#/$defs/error"
+        }
+      }
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "licenses_page"
+        },
+        "data": {
+          "$ref": "#/$defs/licenses_page"
+        }
+      }
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "catalog_page"
+        },
+        "data": {
+          "$ref": "#/$defs/catalog_page"
+        }
+      }
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "playtime_page"
+        },
+        "data": {
+          "$ref": "#/$defs/playtime_page"
+        }
+      }
+    }
+  ]
+}

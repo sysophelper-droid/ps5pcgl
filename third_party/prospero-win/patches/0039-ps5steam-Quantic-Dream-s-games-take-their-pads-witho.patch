@@ -1,0 +1,164 @@
+From 14e7f11fc2e661c38bb954ebaf7c8d8c2c9f3757 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 2 Nov 2026 01:00:00 +0100
+Subject: [PATCH 39/40] ps5steam: Quantic Dream's games take their pads without
+ Steam Input (Wine patch 0999)
+
+Runtime .12's runtime.ini changed nothing: Beyond: Two Souls' Steam
+build has the loader of runtime.ini (0x1407ad4f0) but nothing calls it,
+so its setting EnableSteam keeps its default, on, and the engine
+(KINPUT) makes only its Steam Input pad (0x140bf7f7e), which gbe_fork
+leaves without a controller: on the console the game saw no pad
+(".12": xinput=0 ds_reads=0 in every "input api" line).
+
+Wine patch 0999 has the PE loader make that default 0 in memory, before
+the executable's code runs: in a 64-bit main executable with the
+engine's INPUT_API_STEAM class, the one "lea reg, [rip+"EnableSteam"]"
+followed within 32 bytes by "mov r9b, 1" (Beyond: 0x1407ba04a). The
+game then makes libpad's XInput pad and libScePad's DualSense. Found by
+the executable's contents, not its name: Heavy Rain and Detroit: Become
+Human share the engine. PW_QD_STEAM_INPUT=1 keeps Steam Input; the log
+says which ("wine-ps5: Quantic Dream input: ...").
+---
+ ...-take-their-pads-without-steam-input.patch | 129 ++++++++++++++++++
+ 1 file changed, 129 insertions(+)
+ create mode 100644 wine/patches/0999-ntdll-ps5-quantic-dream-s-games-take-their-pads-without-steam-input.patch
+
+diff --git a/wine/patches/0999-ntdll-ps5-quantic-dream-s-games-take-their-pads-without-steam-input.patch b/wine/patches/0999-ntdll-ps5-quantic-dream-s-games-take-their-pads-without-steam-input.patch
+new file mode 100644
+index 0000000..5babc60
+--- /dev/null
++++ b/wine/patches/0999-ntdll-ps5-quantic-dream-s-games-take-their-pads-without-steam-input.patch
+@@ -0,0 +1,129 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Mon, 2 Nov 2026 01:00:00 +0100
++Subject: [PATCH] ntdll: ps5: Quantic Dream's games take their pads without
++ Steam Input
++
++Quantic Dream's engine (KINPUT) makes only its Steam Input pad while its
++setting EnableSteam is on, the default, and its Steam build never loads
++the INI that could turn it off: Beyond: Two Souls has the loader of
++runtime.ini, but nothing calls it. gbe_fork's Steam Input has no
++controller unless steam_settings/controller maps the game's actions, and
++then only an XInput one, so the game saw no pad in either input mode.
++
++The default is a constant at the setting's registration: "lea reg,
++[rip+"EnableSteam"]" followed within 32 bytes by "mov r9b, 1" (Beyond:
++0x1407ba03b, 0x1407ba04a). In a 64-bit main executable that has the
++engine's INPUT_API_STEAM class (RTTI), the loader makes that byte 0 once,
++before the executable's code runs, when exactly one such site exists.
++The game then makes libpad's XInput pad and libScePad's DualSense, as its
++builds without Steam do. Nothing is written to a file.
++PW_QD_STEAM_INPUT=1 keeps Steam Input; stderr says which:
++"wine-ps5: Quantic Dream input: ...".
++---
++diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
++--- a/dlls/ntdll/loader.c
+++++ b/dlls/ntdll/loader.c
++@@ -4455,6 +4455,92 @@
++         ERR( "cannot load %s for the DualSense, status %lx\n", debugstr_w(path), status );
++ }
++ 
+++/* PS5 PC Game Launcher (0.2.0-ps5steam.13): Quantic Dream's engine
+++ * (KINPUT: Beyond: Two Souls, likely Heavy Rain and Detroit: Become Human)
+++ * takes its pads from Steam Input alone while its setting EnableSteam is
+++ * on, and its Steam build never loads the INI that could turn it off (the
+++ * loader of runtime.ini has no caller). On the console Steam is gbe_fork,
+++ * whose Steam Input has no controller unless steam_settings/controller maps
+++ * the game's actions, and then only an XInput one: the game saw no pad.
+++ * EnableSteam's default is a constant at its registration, a
+++ * "lea reg, [rip+"EnableSteam"]" followed within 32 bytes by
+++ * "mov r9b, 1" (Beyond: 0x1407ba03b, 0x1407ba04a). In a main executable
+++ * that has the engine's INPUT_API_STEAM class, that byte becomes 0 before
+++ * its code runs: the game then makes libpad's XInput pad and libScePad's
+++ * DualSense, as its builds without Steam do. Nothing is written to a file.
+++ * PW_QD_STEAM_INPUT=1 keeps Steam Input. One line on stderr says which. */
+++static const BYTE *ps5_find( const BYTE *start, const BYTE *end, const char *needle, SIZE_T len )
+++{
+++    for (; start + len <= end; start++)
+++        if (*start == (BYTE)needle[0] && !memcmp( start, needle, len )) return start;
+++    return NULL;
+++}
+++
+++static void quantic_input( HMODULE module )
+++{
+++    static const char rtti[] = ".?AVINPUT_API_STEAM@KINPUT@QDT@@", key[] = "EnableSteam";
+++    static const WCHAR variable[] = L"PW_QD_STEAM_INPUT";
+++    const BYTE *base = (const BYTE *)module, *keys[8], *site = NULL;
+++    const IMAGE_NT_HEADERS *nt;
+++    const IMAGE_SECTION_HEADER *sec;
+++    unsigned int i, key_count = 0, sites = 0, engine = 0;
+++    WCHAR value[2];
+++    SIZE_T len;
+++
+++    if (!(nt = RtlImageNtHeader( module )) || nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64) return;
+++    sec = IMAGE_FIRST_SECTION( nt );
+++    for (i = 0; i < nt->FileHeader.NumberOfSections; i++)
+++    {
+++        const BYTE *start = base + sec[i].VirtualAddress, *end = start + sec[i].Misc.VirtualSize, *p;
+++        if (sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE) continue;
+++        if (!engine && ps5_find( start, end, rtti, sizeof(rtti) - 1 )) engine = 1;
+++        for (p = start; key_count < ARRAY_SIZE(keys) && (p = ps5_find( p, end, key, sizeof(key) )); p++)
+++            keys[key_count++] = p;
+++    }
+++    if (!engine) return;
+++    for (i = 0; i < nt->FileHeader.NumberOfSections; i++)
+++    {
+++        const BYTE *start = base + sec[i].VirtualAddress, *end = start + sec[i].Misc.VirtualSize, *p, *q;
+++        unsigned int k;
+++        if (!(sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
+++        for (p = start; p + 7 + 32 <= end; p++)
+++        {
+++            /* lea r64, [rip+disp32]: REX.W(.R) 8d, ModRM mod 00 rm 101 */
+++            if ((p[0] != 0x48 && p[0] != 0x4c) || p[1] != 0x8d || (p[2] & 0xc7) != 0x05) continue;
+++            for (k = 0; k < key_count; k++) if (p + 7 + *(const INT *)(p + 3) == keys[k]) break;
+++            if (k == key_count) continue;
+++            for (q = p + 7; q + 3 <= p + 7 + 32; q++)
+++                if (q[0] == 0x41 && q[1] == 0xb1 && q[2] == 0x01) { site = q + 2; sites++; break; }
+++        }
+++    }
+++    if (sites != 1)
+++    {
+++        MESSAGE( "wine-ps5: Quantic Dream input: EnableSteam default not found (%u sites, %u keys)\n", sites, key_count );
+++        return;
+++    }
+++    if (!RtlQueryEnvironmentVariable( NULL, variable, wcslen( variable ), value, ARRAY_SIZE(value), &len ) &&
+++        len == 1 && value[0] == '1')
+++    {
+++        MESSAGE( "wine-ps5: Quantic Dream input: Steam Input kept (PW_QD_STEAM_INPUT=1) at +%#lx\n",
+++                 (unsigned long)(site - base) );
+++        return;
+++    }
+++    {
+++        void *addr = (void *)site;
+++        SIZE_T size = 1;
+++        ULONG old;
+++        NTSTATUS status = NtProtectVirtualMemory( GetCurrentProcess(), &addr, &size, PAGE_EXECUTE_READWRITE, &old );
+++        if (!status)
+++        {
+++            *(BYTE *)site = 0;
+++            NtProtectVirtualMemory( GetCurrentProcess(), &addr, &size, old, &old );
+++            NtFlushInstructionCache( GetCurrentProcess(), site, 1 );
+++        }
+++        MESSAGE( "wine-ps5: Quantic Dream input: EnableSteam default off at +%#lx status %#lx (pads through libpad and libScePad)\n",
+++                 (unsigned long)(site - base), (unsigned long)status );
+++    }
+++}
+++
++ /* release some address space once dlls are loaded*/
++ static void release_address_space(void)
++ {
++@@ -4608,6 +4694,7 @@
++             NtTerminateProcess( GetCurrentProcess(), status );
++         }
++         load_dualsense();
+++        quantic_input( wm->ldr.DllBase );
++         release_address_space();
++         if (wm->ldr.TlsIndex == -1) call_tls_callbacks( wm->ldr.DllBase, DLL_PROCESS_ATTACH );
++         if (wm->ldr.ActivationContext) RtlDeactivateActivationContext( 0, cookie );
++-- 
++2.43.0
+-- 
+2.55.0
+

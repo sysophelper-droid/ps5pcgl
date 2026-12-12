@@ -1,0 +1,10 @@
+{
+  "api_version": 1,
+  "request_id": "0123456789abcdef0123456789abcdef",
+  "source": "fixture",
+  "kind": "error",
+  "data": {
+    "code": "SNAPSHOT_EXPIRED",
+    "retry_after_ms": null
+  }
+}

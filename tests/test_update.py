@@ -1,0 +1,245 @@
+"""Execute the actual updater, including a failure halfway through commit."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT=Path(__file__).resolve().parent.parent
+sys.path.insert(0,str(ROOT/'scripts'))
+import native_app
+
+OLD='"'+hashlib.sha256(b'old').hexdigest()+'"'
+STRUCT='static const struct {const char *path;const char *old_sha256;size_t old_size;const unsigned char *data;size_t size;} update_files[]='
+# The previous package is known by SHA-256 + size; the new one is embedded.
+BASIC_HEADER=('static const unsigned char new_data[]={110,101,119};\n'+STRUCT+
+              '{{"eboot.bin",'+OLD+',3,new_data,3},{"sce_sys/param.json",'+OLD+',3,new_data,3}};\n')
+# Package files new since the four-file packages: absent (old NULL) on the console.
+ADDED_HEADER=('static const unsigned char new_data[]={110,101,119};\n'+STRUCT+
+              '{{"eboot.bin",'+OLD+',3,new_data,3},{"lapy.elf",NULL,0,new_data,3},{"psfwd/sce_module/libc.prx",NULL,0,new_data,3},'
+              '{"psfwd/launcher.elf",NULL,0,new_data,3},{"sce_sys/param.json",'+OLD+',3,new_data,3}};\n')
+
+
+class UpdateTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.work=Path(self.tmp.name)
+        self.app=self.work/'homebrew/PPSA99587'
+        (self.app/'sce_sys').mkdir(parents=True)
+        (self.app/'sce_module').mkdir()
+        (self.app/'eboot.bin').write_bytes(b'old')
+        (self.app/'sce_sys/param.json').write_bytes(b'old')
+        (self.app/'user-note').write_text('keep')
+        (self.work/'build_info.h').write_text(
+            '#define PS5PCGL_BUILD_ID "0123456789ab"\n#define PS5PCGL_SDK_VERSION "v0.44"\n'
+            '#define PS5PCGL_LOG_HOST ""\n#define PS5PCGL_LOG_PORT 9022\n')
+        (self.work/'update_data.h').write_text(BASIC_HEADER)
+        (self.work/'stub.c').write_text('''
+#undef rename
+#include <stdio.h>
+#include <stdlib.h>
+#include <errno.h>
+int test_rename(const char *from,const char *to) {
+ static int count=0;++count;const char *fail=getenv("PS5PCGL_TEST_FAIL_RENAME");
+ if(fail && count==atoi(fail)){errno=EIO;return -1;} return rename(from,to);
+}
+int sceKernelSendNotificationRequest(int a,void*b,size_t c,int d){(void)a;(void)c;(void)d;fprintf(stderr,"NOTIFY %s\\n",(char*)b+45);return 0;}
+#include <string.h>
+int sceSystemServiceParamGetInt(int id,int *v){const char *e=getenv("PS5PCGL_TEST_SCE_LANG");if(id!=1)return -1;*v=e?atoi(e):16;return 0;}
+''')
+        args=['/usr/bin/clang','-std=c11','-O2','-Wall','-Wextra','-Werror',
+              '-I',str(self.work),'-I',str(ROOT/'src'),'-DINSTALL_ROOT="'+str(self.work/'homebrew')+'"',
+              '-DCONSOLE_LANG_DIRS="'+str(self.work/'private')+'"']
+        self.args=args;self.compile()
+
+    def compile(self,header=None):
+        if header is not None:(self.work/'update_data.h').write_text(header)
+        subprocess.run([*self.args,'-Drename=test_rename','-c',str(ROOT/'console/update_screen.c'),'-o',str(self.work/'update.o')],check=True)
+        subprocess.run([*self.args,str(self.work/'update.o'),str(ROOT/'src/diagnostics.c'),str(ROOT/'src/i18n.c'),str(ROOT/'src/i18n_plural.c'),
+                        str(self.work/'stub.c'),'-o',str(self.work/'update')],check=True)
+
+    def tearDown(self): self.tmp.cleanup()
+
+    def run_update(self,fail=None):
+        env=os.environ.copy()
+        if fail: env['PS5PCGL_TEST_FAIL_RENAME']=str(fail)
+        return subprocess.run([self.work/'update'],capture_output=True,text=True,env=env)
+
+    def test_update_retains_previous_files_and_unrelated_data(self):
+        run=self.run_update()
+        self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+        for name in ['eboot.bin','sce_sys/param.json']:
+            self.assertEqual((self.app/name).read_bytes(),b'new')
+            self.assertEqual((self.app/name).stat().st_mode & 0o777,0o755)
+        self.assertEqual((self.app/'.ps5steam-old-0123456789ab-0').read_bytes(),b'old')
+        self.assertEqual((self.app/'user-note').read_text(),'keep')
+        self.assertFalse((self.app/'.ps5steam-update-lock').exists())
+        self.assertIn('install.update_ready',run.stdout)
+        self.assertIn('NOTIFY PS5 PC Game Launcher: ELF dziala! Build 0123456789ab\nSterowanie DualSense gotowe do testu.\n',run.stderr)
+
+    def test_modified_original_refuses_entire_update(self):
+        (self.app/'sce_sys/param.json').write_bytes(b'user modified')
+        run=self.run_update()
+        self.assertEqual(run.returncode,1)
+        self.assertEqual((self.app/'eboot.bin').read_bytes(),b'old')
+        self.assertEqual((self.app/'sce_sys/param.json').read_bytes(),b'user modified')
+        self.assertFalse(list(self.app.glob('.ps5steam-*')))
+
+    def test_mid_commit_failure_rolls_back_all_files(self):
+        run=self.run_update(fail=4)
+        self.assertEqual(run.returncode,1)
+        self.assertEqual((self.app/'eboot.bin').read_bytes(),b'old')
+        self.assertEqual((self.app/'sce_sys/param.json').read_bytes(),b'old')
+        self.assertEqual((self.app/'user-note').read_text(),'keep')
+        self.assertFalse(list(self.app.glob('.ps5steam-*')))
+        self.assertNotIn('install.rollback_failed',run.stdout)
+
+    def test_symlink_refused_without_touching_target(self):
+        outside=self.work/'outside';outside.write_bytes(b'old')
+        (self.app/'eboot.bin').unlink();(self.app/'eboot.bin').symlink_to(outside)
+        self.assertEqual(self.run_update().returncode,1)
+        self.assertEqual(outside.read_bytes(),b'old')
+        self.assertTrue((self.app/'eboot.bin').is_symlink())
+
+    def test_old_backup_versions_removed_only_after_successful_replacement(self):
+        for version in range(5):
+            for index in range(4):
+                (self.app/f'.ps5steam-old-{version:012x}-{index}').write_bytes(b'older package')
+        # Indexes 0-9 are the updater's (ten package files); x is not.
+        keep=['.ps5steam-old-user-note','.ps5steam-old-000000000001-x',
+              '.ps5steam-old-00000000000X-0','.ps5steam-old-000000000001-0.extra']
+        for name in keep:(self.app/name).write_text('unrelated')
+        self.assertEqual(self.run_update().returncode,0)
+        remaining={p.name for p in self.app.glob('.ps5steam-old-*')}
+        self.assertEqual(remaining,set(keep)|{'.ps5steam-old-0123456789ab-0','.ps5steam-old-0123456789ab-1'})
+        self.assertEqual((self.app/'user-note').read_text(),'keep')
+
+    def test_failed_commit_keeps_existing_backup_version(self):
+        old=self.app/'.ps5steam-old-000000000001-0';old.write_bytes(b'previous backup')
+        self.assertEqual(self.run_update(fail=4).returncode,1)
+        self.assertEqual(old.read_bytes(),b'previous backup')
+        self.assertEqual((self.app/'eboot.bin').read_bytes(),b'old')
+
+    def test_backup_symlink_or_hardlink_is_never_followed_and_keeps_the_verified_update(self):
+        outside=self.work/'outside';outside.write_text('unrelated')
+        path=self.app/'.ps5steam-old-000000000001-0'
+        for kind in ('symlink','hardlink'):
+            with self.subTest(kind=kind):
+                if kind=='symlink':path.symlink_to(outside)
+                else:os.link(outside,path)
+                run=self.run_update();self.assertEqual(run.returncode,0,run.stdout)
+                self.assertIn('install.prune_failed',run.stdout);self.assertNotIn('install.rollback_failed',run.stdout)
+                self.assertEqual(outside.read_text(),'unrelated')
+                self.assertNotEqual((self.app/'eboot.bin').read_bytes(),b'old')
+                self.assertTrue(path.exists());path.unlink()
+                for name in ['eboot.bin','sce_sys/param.json']:(self.app/name).write_bytes(b'old')
+                for left in self.app.glob('.ps5steam-old-0123456789ab-*'):left.unlink()
+
+    def test_added_files_get_their_folders_and_no_backup(self):
+        self.compile(ADDED_HEADER)
+        run=self.run_update();self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+        for name in ['eboot.bin','lapy.elf','psfwd/sce_module/libc.prx','psfwd/launcher.elf','sce_sys/param.json']:
+            self.assertEqual((self.app/name).read_bytes(),b'new')
+            self.assertEqual((self.app/name).stat().st_mode & 0o777,0o755)
+        self.assertEqual({p.name for p in self.app.glob('.ps5steam-*')},
+                         {'.ps5steam-old-0123456789ab-0','.ps5steam-old-0123456789ab-4'})
+        events=[json.loads(line) for line in run.stdout.splitlines()]
+        self.assertIn(5,[e.get('result') for e in events if e['event']=='install.update_ready'])
+
+    def test_failure_after_adding_files_removes_them_and_created_folders(self):
+        self.compile(ADDED_HEADER)
+        # Renames: eboot->backup, temp->eboot, temp->lapy, temp->libc, temp->launcher, param->backup (6th fails).
+        run=self.run_update(fail=6);self.assertEqual(run.returncode,1)
+        self.assertNotIn('install.rollback_failed',run.stdout)
+        self.assertEqual((self.app/'eboot.bin').read_bytes(),b'old')
+        self.assertEqual((self.app/'sce_sys/param.json').read_bytes(),b'old')
+        self.assertFalse((self.app/'lapy.elf').exists());self.assertFalse((self.app/'psfwd').exists())
+        self.assertFalse(list(self.app.glob('.ps5steam-*')))
+        self.assertEqual((self.app/'user-note').read_text(),'keep')
+
+    def test_identical_manual_copy_of_an_added_file_is_accepted(self):
+        (self.app/'psfwd/sce_module').mkdir(parents=True);(self.app/'psfwd/launcher.elf').write_bytes(b'new')
+        (self.app/'psfwd/user-file').write_text('keep')
+        self.compile(ADDED_HEADER)
+        run=self.run_update();self.assertEqual(run.returncode,0,run.stdout)
+        self.assertEqual((self.app/'psfwd/launcher.elf').read_bytes(),b'new')
+        self.assertEqual((self.app/'.ps5steam-old-0123456789ab-3').read_bytes(),b'new')
+        self.assertEqual((self.app/'psfwd/user-file').read_text(),'keep')
+
+    def test_rollback_keeps_folders_that_existed(self):
+        (self.app/'psfwd').mkdir();(self.app/'psfwd/user-file').write_text('keep')
+        self.compile(ADDED_HEADER)
+        self.assertEqual(self.run_update(fail=6).returncode,1)
+        self.assertEqual((self.app/'psfwd/user-file').read_text(),'keep')
+        self.assertFalse((self.app/'psfwd/sce_module').exists());self.assertFalse((self.app/'psfwd/launcher.elf').exists())
+
+    def test_different_existing_added_file_refuses_the_whole_update(self):
+        (self.app/'lapy.elf').write_bytes(b'another helper')
+        self.compile(ADDED_HEADER)
+        run=self.run_update();self.assertEqual(run.returncode,1)
+        self.assertEqual((self.app/'lapy.elf').read_bytes(),b'another helper')
+        self.assertEqual((self.app/'eboot.bin').read_bytes(),b'old')
+        self.assertFalse((self.app/'psfwd').exists());self.assertFalse(list(self.app.glob('.ps5steam-*')))
+
+    def test_symlinked_parent_folder_is_never_followed(self):
+        outside=self.work/'outside';outside.mkdir();(self.app/'psfwd').symlink_to(outside)
+        self.compile(ADDED_HEADER)
+        self.assertEqual(self.run_update().returncode,1)
+        self.assertEqual(list(outside.iterdir()),[])
+        self.assertEqual((self.app/'eboot.bin').read_bytes(),b'old')
+        self.assertFalse((self.app/'lapy.elf').exists());self.assertFalse(list(self.app.glob('.ps5steam-*')))
+
+    def test_generated_header_deduplicates_and_updates_a_four_file_package(self):
+        old,new=self.work/'old',self.work/'new'
+        contents={'eboot.bin':b'eboot-2','sce_module/libc.prx':b'shim','sce_sys/icon0.png':b'icon','lapy.elf':b'lapy',
+                  'psfwd/eboot.bin':b'forwarder','psfwd/sce_module/libc.prx':b'shim','psfwd/launcher.elf':b'launcher',
+                  'sce_sys/pic0.dds':b'DDS home','sce_sys/pic1.dds':b'DDS home','sce_sys/param.json':b'param'}
+        for name,data in contents.items():
+            (new/name).parent.mkdir(parents=True,exist_ok=True);(new/name).write_bytes(data)
+            if name in native_app.BASE_FILES:
+                (old/name).parent.mkdir(parents=True,exist_ok=True);(old/name).write_bytes(b'eboot-1' if name=='eboot.bin' else data)
+                (self.app/name).write_bytes((old/name).read_bytes())
+        digest=lambda folder:{n:native_app.ps5.sha256(folder/n) for n in contents if (folder/n).exists()}
+        plan=native_app.update_plan({'files_sha256':digest(old)},{'files_sha256':digest(new)})
+        self.assertEqual([n for n,present in plan if not present],
+                         ['lapy.elf','psfwd/eboot.bin','psfwd/sce_module/libc.prx','psfwd/launcher.elf','sce_sys/pic0.dds',
+                          'sce_sys/pic1.dds'])
+        embedded=native_app.write_update_data(self.work/'update_data.h',old,new,plan)
+        header=(self.work/'update_data.h').read_text()
+        # Only the new package, each content once (shim and the background twice in the package): no old bytes.
+        self.assertEqual(header.count('static const unsigned char blob_'),8)
+        self.assertEqual(embedded,sum(len(v) for v in set(contents.values())))
+        self.assertIn(hashlib.sha256(b'eboot-1').hexdigest(),header)
+        self.compile()
+        run=self.run_update();self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+        for name,data in contents.items():self.assertEqual((self.app/name).read_bytes(),data,name)
+
+    def test_update_plan_refuses_unexpected_file_sets(self):
+        files=lambda names:{'files_sha256':dict.fromkeys(names,'0'*64)}
+        full=files(native_app.PACKAGE_FILES)
+        self.assertTrue(all(present for _,present in native_app.update_plan(full,full)))
+        self.assertEqual(native_app.PACKAGE_FILES[-1],'sce_sys/param.json')
+        for old,new in [(files(native_app.BASE_FILES[:3]),full),(files(native_app.BASE_FILES),files(native_app.BASE_FILES)),
+                        (files(native_app.PACKAGE_FILES+['extra']),full),(full,files(native_app.PACKAGE_FILES[1:]))]:
+            with self.assertRaisesRegex(RuntimeError,'zestaw'):native_app.update_plan(old,new)
+
+    def test_old_package_digest_covers_sha256_padding_boundaries(self):
+        for size in (1,55,56,63,64,65,119,120,8191,8192,8193,100000):
+            with self.subTest(size=size):
+                old=bytes((i*7+size)%251 for i in range(size))
+                header=('static const unsigned char new_data[]={110,101,119};\n'+STRUCT+
+                        '{{"eboot.bin","'+hashlib.sha256(old).hexdigest()+'",'+str(size)+',new_data,3}};\n')
+                self.compile(header)
+                for left in self.app.glob('.ps5steam-*'):left.unlink()
+                tampered=bytearray(old);tampered[-1]^=1;(self.app/'eboot.bin').write_bytes(bytes(tampered))
+                self.assertEqual(self.run_update().returncode,1)
+                self.assertEqual((self.app/'eboot.bin').read_bytes(),bytes(tampered))
+                (self.app/'eboot.bin').write_bytes(old)
+                run=self.run_update();self.assertEqual(run.returncode,0,run.stdout)
+                self.assertEqual((self.app/'eboot.bin').read_bytes(),b'new')
+
+
+if __name__=='__main__': unittest.main()

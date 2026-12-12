@@ -1,0 +1,7 @@
+{
+  "source": "https://github.com/nodejs/node/blob/v22.23.2/src/node_root_certs.h",
+  "distribution": "Node.js v22.23.2 built-in Mozilla root certificates",
+  "license": "MPL-2.0 (Mozilla certificate data); see https://www.mozilla.org/MPL/2.0/",
+  "certificates": 145,
+  "sha256": "e3569ed5bde6e59d7718cd962b1f07a95ab0a4226a9fc35a18d8f586f98ea6a4"
+}

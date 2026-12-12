@@ -1,0 +1,7 @@
+{
+  "video_backend": "https://github.com/ps5-payload-dev/SDL/blob/ee4c47dc0d617b3bc8f35108f9956baf228a1322/src/video/ps5/SDL_ps5video.c",
+  "tile_layout": "https://github.com/ps5-payload-dev/SDL/blob/37acbcac579944f196c1620c44b108cf52985749/src/video/ps5/SDL_ps5tilemap.c",
+  "mode": "1920x1080, software RGBA8888, native VideoOut v2, two tiled direct-memory buffers",
+  "pad_abi": "https://github.com/ps5-payload-dev/SDL/blob/ee4c47dc0d617b3bc8f35108f9956baf228a1322/src/joystick/ps5/SDL_ps5joystick.h",
+  "pad_initialization": "https://github.com/ps5-payload-dev/SDL/blob/ee4c47dc0d617b3bc8f35108f9956baf228a1322/src/joystick/ps5/SDL_ps5joystick.c"
+}

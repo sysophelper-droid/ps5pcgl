@@ -1,0 +1,3062 @@
+# PS5 PC Game Launcher — katalog tekstów interfejsu: polski (źródło prawdy kluczy, parametrów i budżetów @max).
+# Format i zasady: docs/I18N.md (EN: docs/en/I18N.md). Po zmianie: python3 scripts/i18n.py codegen && python3 scripts/i18n.py check
+# Klucze: obszar.element[.wariant] małymi literami; nowe klucze dopisuj w sekcji swojego obszaru (sekcje alfabetycznie).
+# Wiersz `@max = N` przed kluczem: najwyżej N bajtów UTF-8 (tekst trafia do bufora stałej wielkości; sprawdza i18n.py check).
+@code = pl
+@name = Polski
+@plural = pl
+@decimal = ,
+@format = 1
+@license = GPL-3.0-or-later
+
+# ---------- common: krótkie teksty wspólne dla wielu ekranów ----------
+# Wartość wiersza tak/nie (Ustawienia)
+common.yes = Tak
+common.no = Nie
+# Wartość wiersza, którego akcja jest teraz niedostępna
+common.unavailable = niedostępne
+
+# ---------- lang: nazwy języków (endonimy — w każdym katalogu takie same) ----------
+lang.name.pl = Polski
+lang.name.en = English
+
+# ---------- library: biblioteka gier ----------
+# {count} = liczba gier (licznik zakładki, potwierdzenia)
+library.count_games[one] = {count} gra
+library.count_games[few] = {count} gry
+library.count_games[many] = {count} gier
+
+# ---------- settings: Ustawienia ----------
+# Ustawienia → wiersz wyboru języka interfejsu. Etykieta dwujęzyczna: znajdzie ją osoba, która nie zna bieżącego języka.
+@max = 63
+settings.row.app_language = Język aplikacji / App language
+# Wartość wiersza „Język aplikacji”: język wybierany z systemu PS5; {language} = endonim (Polski, English)
+@max = 63
+settings.app_language.auto = Systemowy ({language})
+# Opis wiersza „Język aplikacji” (panel po prawej)
+settings.app_language.help = Język menu i komunikatów aplikacji. Systemowy: język konsoli PS5 — polski albo angielski (inne języki systemu: angielski).
+# Druga linia opisu (kolor akcentu)
+settings.app_language.extra = Zmiana działa od razu. Nie zmienia języka gier — ten ustawia wiersz Język gier.
+
+# === renderer + lan + console ===
+# UI 1.0 (src/renderer.c): zapasowe ekrany, gdy UI 2.0 nie wystartuje; tylko wbudowane pl/en (język zewnętrzny > en)
+# Wspólne: nakładka odłączonego kontrolera, kafelki menu, podpowiedzi przycisków
+fallback.common.controller_off = Kontroler odłączony.
+fallback.common.controller_hint = Połącz DualSense i wybierz swój profil PS5.
+fallback.common.state_kept = Ekran i zaznaczenie zostaną zachowane.
+fallback.common.back_previous = Kółko: poprzedni ekran
+fallback.common.select_back = X: wybierz    Kółko: powrót
+fallback.common.select_previous = X: wybierz    Kółko: poprzedni ekran
+fallback.common.busy = Trwa operacja...
+fallback.common.next_page = Następna strona
+fallback.common.previous_page = Poprzednia strona
+fallback.common.no_data = Brak danych
+fallback.tile.library = Biblioteka
+fallback.tile.help = Pomoc
+fallback.tile.steam = Konto Steam
+fallback.tile.connection = Połączenie
+fallback.tile.settings = Ustawienia
+fallback.tile.exit = Zakończ
+# Ekran powitalny (podgląd pierwszego ekranu); {seconds} = sekundy do powrotu
+fallback.first.tag = Pierwszy ekran
+fallback.first.welcome = Witaj na PS5.
+fallback.first.tagline = Twoje gry. W jednym miejscu.
+fallback.first.next = Następny krok: połączenie z kontem Steam.
+fallback.first.font_label = POLSKIE ZNAKI
+fallback.first.refresh = Obraz jest odświeżany. To podgląd pierwszego ekranu.
+fallback.first.back_in = Powrót za {seconds} s
+# Menu główne, pomoc i pytanie o zakończenie
+fallback.nav.menu_title = Twoje gry. Twoje miejsce.
+fallback.nav.exit_title = Zakończyć aplikację?
+fallback.nav.help_title = Sterowanie i pomoc
+fallback.nav.controls = Krzyżak i lewa gałka — nawigacja. X — wybór. Kółko — powrót.
+fallback.nav.help_open = X otwiera ekran lub wybraną pozycję biblioteki.
+fallback.nav.help_back = Kółko wraca do poprzedniego ekranu i zaznaczenia.
+fallback.nav.help_rows = Góry i dołu użyj do wyboru wiersza. Pod listą są przyciski.
+fallback.nav.help_library = Biblioteka obejmuje własne aktywne uprawnienia Steam.
+fallback.nav.exit_body = Wrócisz do menu PS5. Kółko anuluje zakończenie.
+fallback.nav.stay = Zostań
+fallback.nav.detail_footer = Połączenie i ustawienia mają osobne ekrany diagnostyki.
+fallback.nav.menu_footer = Biblioteka, konto i połączenie — dostępne z pada.
+fallback.nav.hint_menu = X: otwórz    Kółko: zakończ
+fallback.nav.release = Puść przyciski i wyśrodkuj lewą gałkę
+# Diagnostyka sieci (Steam bezpośrednio i dawny serwis na Macu)
+fallback.diag.steam_title = Diagnostyka Steam
+fallback.diag.steam_subtitle = Bezpośrednie połączenie PS5 ze Steam.
+fallback.diag.busy = Trwa operacja. Nawigacja nadal działa.
+fallback.diag.timeout = Przekroczono czas oczekiwania.
+fallback.diag.steam_failed = Nie udało się połączyć ze Steam.
+fallback.diag.cancelled = Przerwano próbę.
+fallback.diag.https_ok = HTTPS i WebSocket Steam działają.
+fallback.diag.guard = Konto wymaga zatwierdzenia w Steam Guard.
+fallback.diag.check_steam = Sprawdź stan Steam
+fallback.diag.check_https = Sprawdź HTTPS
+fallback.diag.retry = Ponów połączenie
+fallback.diag.cancel = Anuluj połączenie
+fallback.diag.phase.idle = Wybierz próbę połączenia lub parowanie.
+fallback.diag.phase.dns = Sprawdzanie DNS...
+fallback.diag.phase.connect = Łączenie z Maciem...
+fallback.diag.phase.tls = Sprawdzanie certyfikatu TLS...
+fallback.diag.phase.wait = Oczekiwanie na odpowiedź serwisu...
+fallback.diag.phase.ready = Połączono przez HTTPS. Odpowiedź poprawna.
+fallback.diag.phase.cert = Odrzucono niezaufany certyfikat.
+fallback.diag.phase.timeout = Przekroczono limit czasu. Możesz ponowić.
+fallback.diag.phase.bad = Odrzucono niepoprawną odpowiedź serwisu.
+fallback.diag.phase.error = Nie udało się połączyć z serwisem.
+fallback.diag.phase.cancelled = Połączenie anulowane.
+fallback.diag.mac_title = Połączenie z Maciem
+fallback.diag.mac_subtitle = HTTPS z weryfikacją zaufania, adresu i dat certyfikatu.
+# {code} = kod parowania pokazany na Macu
+fallback.diag.pair.pending = Kod parowania: {code}   (ważny 2 minuty)
+fallback.diag.pair.granted = Konsola sparowana. Dostęp do API przyznany.
+fallback.diag.pair.denied = Dostęp odrzucony. Wymagane zatwierdzone parowanie.
+fallback.diag.pair.revoked = Parowanie cofnięte. Klucz lokalny usunięty.
+fallback.diag.pair.storage = Nie można odczytać lub zapisać klucza urządzenia.
+# Wiersz testowy kontraktu API: {items} pozycji, {zero} z czasem 0 min, {unknown} bez czasu
+fallback.diag.contract = Dane testowe / API 1: {items} pozycji    0 min: {zero}    Brak czasu: {unknown}    SteamID: tekst
+# {state} = jeden z fallback.diag.dns_*; {dns} {ms} {code} {tls} = liczby diagnostyczne
+fallback.diag.dns_line = DNS: {state} ({dns})    Czas: {ms} ms    Kod: {code}    TLS: {tls}
+fallback.diag.dns_ok = poprawny
+fallback.diag.dns_wait = oczekiwanie
+fallback.diag.dns_error = błąd
+fallback.diag.check_contract = Sprawdź kontrakt danych
+fallback.diag.test_cert = Test niezaufanego certyfikatu
+fallback.diag.test_timeout = Test limitu czasu
+fallback.diag.pair_mac = Paruj z Maciem
+fallback.diag.check_access = Sprawdź dostęp
+fallback.diag.unpair = Cofnij parowanie
+fallback.diag.test_denied = Test bez uprawnień
+fallback.diag.busy_background = Trwa operacja w tle. Nawigacja i kółko nadal działają.
+fallback.diag.hint = X: uruchom wybraną próbę    Kółko: wróć do menu
+fallback.diag.counters = Ruchy: {moves}    Wybory: {accepts}    Powroty: {backs}
+# Diagnostyka zapisu ustawień
+fallback.storage.title = Diagnostyka zapisu
+fallback.storage.state.default = Brak zapisanych ustawień. Używam domyślnych.
+fallback.storage.state.loaded = Wczytano ustawienia z dysku.
+fallback.storage.state.recovered = Odzyskano poprzednią poprawną wersję.
+fallback.storage.state.saved = Ustawienia zapisane i sprawdzone.
+fallback.storage.state.interrupted = Przerwano przed zatwierdzeniem. Poprzedni zapis zachowany.
+fallback.storage.state.error = Błąd danych. Sprawdź kod poniżej.
+fallback.storage.state.loading = Odczytywanie katalogu danych...
+# {path} = katalog danych (najwyżej 63 bajty)
+fallback.storage.directory = Katalog danych: {path}
+fallback.storage.busy = Trwa operacja na dysku...
+# {free} MiB wolnego miejsca, {dir_mode}/{file_mode} = uprawnienia ósemkowo, {version} {code} {stage} = liczby diagnostyczne
+fallback.storage.stats = Wolne: {free} MiB    Katalog: {dir_mode}    Plik: {file_mode}    Wersja: {version}    Kod: {code}    Etap: {stage}
+# {tile} = nazwa kafelka (fallback.tile.*)
+fallback.storage.saved_start = Zapisany start: {tile}
+fallback.storage.save = Zapisz ustawienia
+fallback.storage.interrupt = Przerwij zapis (test)
+fallback.storage.load = Wczytaj ustawienia
+fallback.storage.hint = X zmienia start lub wykonuje akcję. Zmiany wymagają zapisania.
+# Logowanie Steam (kod QR w Steam Guard)
+fallback.login.subtitle_signed_in = Konto połączone. Możesz otworzyć swoją bibliotekę.
+fallback.login.subtitle = Zatwierdź logowanie w oficjalnej aplikacji Steam na telefonie.
+fallback.login.choose = Wybierz Rozpocznij logowanie.
+fallback.login.state.none = Nie zalogowano.
+fallback.login.state.scan = Zeskanuj kod w Steam Guard.
+fallback.login.state.connecting = Łączenie ze Steam...
+fallback.login.state.active = Sesja Steam aktywna.
+fallback.login.state.denied = Logowanie zostało odrzucone.
+fallback.login.state.cancelled = Próba logowania anulowana.
+fallback.login.state.expired = Kod wygasł. Rozpocznij nową próbę.
+fallback.login.state.reconnecting = Ponowne łączenie...
+fallback.login.state.session_expired = Sesja wygasła. Zaloguj się ponownie.
+fallback.login.state.unfinished = Steam nie zakończył próby. Spróbuj ponownie.
+fallback.login.pair_first = Najpierw sparuj konsolę z Maciem.
+fallback.login.steam_unreachable = Nie można połączyć ze Steam. Sprawdź sieć i ponów.
+fallback.login.mac_unreachable = Mac jest niedostępny. Sprawdź połączenie i ponów.
+fallback.login.timeout = Przekroczono czas oczekiwania. Możesz ponowić.
+fallback.login.bad_response = Błędna odpowiedź serwisu. Możesz ponowić.
+fallback.login.steam_cert = Nie można zweryfikować certyfikatu Steam.
+fallback.login.mac_cert = Niezaufany certyfikat Maca. Sprawdź konfigurację.
+fallback.login.via_mac = Łączenie ze Steam przez Maca...
+fallback.login.cancelling = Anulowanie próby...
+fallback.login.retrying = Błąd sieci. Ponawiam sprawdzenie...
+fallback.login.stale = Próba nieaktualna. Rozpocznij nową.
+fallback.login.rate = Limit prób. Odczekaj przed ponowieniem.
+fallback.login.library_save = Błąd zapisu biblioteki. Sprawdź Ustawienia.
+fallback.login.signed_out = Wylogowano. Dane konta usunięte z PS5.
+fallback.login.signed_out_mac = Wylogowano. Powiązanie PS5 usunięte.
+fallback.login.finishing = Kończę wylogowanie...
+fallback.login.cache_error = Nie można usunąć cache. Ponów wylogowanie.
+fallback.login.logout_unfinished = Wylogowanie nieukończone. Połącz z Maciem i ponów.
+fallback.login.connected = Konto połączone
+fallback.login.code_here = Kod pojawi się tutaj.
+fallback.login.own_apps = Biblioteka zawiera Twoje własne aplikacje.
+fallback.login.step1 = 1. Otwórz Steam Guard na telefonie.
+fallback.login.session_not_saved = Nie zapisano sesji. Po restarcie wymagany QR.
+fallback.login.session_memory = Sesja działa do zamknięcia aplikacji.
+fallback.login.session_saved = Zapisana sesja wróci po ponownym uruchomieniu.
+fallback.login.step2 = 2. Zeskanuj kod z telewizora.
+fallback.login.logout_note = Wylogowanie usuwa sesję i dane konta.
+fallback.login.step3 = 3. Sprawdź nazwę PS5 PC Game Launcher i zatwierdź.
+# {seconds} = sekundy ważności kodu QR
+fallback.login.validity = Ważność kodu: {seconds} s
+fallback.login.after_approval = Po zatwierdzeniu otworzymy bibliotekę.
+fallback.login.network = Połączono z siecią Steam.
+fallback.login.connect_console = Połącz konsolę
+fallback.login.sign_in_again = Zaloguj ponownie
+fallback.login.start = Rozpocznij logowanie
+fallback.login.check = Sprawdź stan
+fallback.login.pause = Wstrzymaj łączenie
+fallback.login.cancel = Anuluj próbę
+fallback.login.finish_logout = Dokończ wylogowanie
+fallback.login.sign_out = Wyloguj z PS5
+fallback.login.sign_out_unlink = Wyloguj i rozłącz PS5
+fallback.login.back = Kółko wraca do poprzedniego ekranu.
+# Biblioteka: stany i błędy pobierania
+fallback.library.msg.waiting = Przygotowuję bibliotekę...
+fallback.library.msg.loading = Synchronizuję bibliotekę...
+fallback.library.msg.failed = Nie udało się pobrać biblioteki.
+fallback.library.msg.empty = Biblioteka jest pusta.
+fallback.library.msg.no_games = Brak gier w tej bibliotece.
+fallback.library.msg.filter_empty = Brak aplikacji w tym filtrze.
+fallback.library.msg.search_empty = Brak wyników wyszukiwania.
+fallback.library.error.timeout = Przekroczono czas oczekiwania. Wybierz Ponów pobieranie.
+fallback.library.error.certificate = Certyfikat Maca jest niezaufany. Sprawdź konfigurację połączenia.
+fallback.library.error.response = Serwis zwrócił błędne dane. Wybierz Ponów pobieranie.
+fallback.library.error.steam = Steam jest niedostępny. Sprawdź internet na Macu i ponów.
+fallback.library.error.rate = Steam ograniczył liczbę prób. Odczekaj przed ponowieniem.
+fallback.library.error.incomplete = Dane są niepełne lub nieaktualne. Pobierz bibliotekę od nowa.
+fallback.library.error.storage = Nie można odczytać klucza konsoli. Sprawdź Połączenie.
+fallback.library.error.version = Niezgodna wersja API. Zaktualizuj aplikację lub serwis na Macu.
+fallback.library.error.memory = Brak pamięci. Zamknij aplikację i spróbuj ponownie.
+fallback.library.error.internal = Serwis nie ukończył operacji. Wybierz Ponów pobieranie.
+fallback.library.error.session = Sesja wygasła. Zaloguj się ponownie w Koncie Steam.
+fallback.library.error.pairing = Brak dostępu. Sparuj konsolę w ekranie Połączenie.
+fallback.library.error.service = Nie można połączyć z Maciem. Sprawdź serwis i sieć, potem ponów.
+fallback.library.refresh.timeout = Limit czasu. Zachowano listę. Ponów pobieranie.
+fallback.library.refresh.certificate = Niezaufany certyfikat. Zachowano listę. Sprawdź Połączenie.
+fallback.library.refresh.response = Błędne dane. Zachowano listę. Ponów pobieranie.
+fallback.library.refresh.steam = Steam niedostępny. Zachowano listę. Ponów pobieranie.
+fallback.library.refresh.rate = Limit prób Steam. Zachowano listę. Odczekaj i ponów.
+fallback.library.refresh.incomplete = Niepełne dane. Zachowano listę. Ponów pobieranie.
+fallback.library.refresh.storage = Błąd magazynu. Zachowano listę. Sprawdź Ustawienia.
+fallback.library.refresh.version = Niezgodna wersja API. Zachowano listę. Zaktualizuj serwis.
+fallback.library.refresh.memory = Brak pamięci. Zachowano listę. Spróbuj ponownie.
+fallback.library.refresh.internal = Błąd serwisu. Zachowano listę. Ponów pobieranie.
+fallback.library.refresh.service = Mac niedostępny. Zachowano listę. Ponów pobieranie.
+# Biblioteka: okładka, typy i filtry
+fallback.library.no_cover = Brak okładki
+fallback.library.cover_loading = Pobieram...
+fallback.library.type.game = Gra
+fallback.library.type.dlc = DLC
+fallback.library.type.tool = Narzędzie
+fallback.library.type.demo = Demo
+fallback.library.type.other = Inne
+fallback.library.type.unknown = Nieznany
+fallback.library.filter.dlc_other = DLC i inne
+fallback.library.filter.all = Wszystkie
+fallback.library.filter.games = Gry
+fallback.library.filter.dlc = DLC
+fallback.library.filter.tools = Narzędzia
+fallback.library.filter.demos = Dema
+fallback.library.filter.other = Inne
+fallback.library.filter.unknown = Nieznane
+# Data aktualizacji, gdy jej nie ma (najwyżej 31 bajtów)
+@max = 31
+fallback.library.no_date = Brak daty
+# {games} gier, {apps} aplikacji konta, {date} = data ostatniej aktualizacji; wariant _saved: biblioteka z zapisu
+fallback.library.summary = Gry: {games}    Aplikacje konta: {apps}    Aktualizacja: {date}
+fallback.library.summary_saved = Gry: {games}    Aplikacje konta: {apps}    Aktualizacja: {date} (zapis)
+fallback.library.subtitle = Biblioteka Twojego konta Steam
+# {filter} = nazwa filtra, {matches} pasujących, {first}–{last} pozycje na stronie, {page} / {pages}
+fallback.library.filter_page = Filtr: {filter} ({matches})    Pozycje: {first}–{last}    Strona: {page} / {pages}
+fallback.library.filter_none = Filtr: {filter}    0 pozycji    Strona: 1 / 1
+fallback.library.fetched = Pobrano {fetched} z {total} aplikacji. Lista pojawi się po ukończeniu.
+fallback.library.sync_failed = Synchronizacja nie została ukończona.
+fallback.library.sync_waiting = Czekam na dane Steam...
+fallback.library.sync_soon = Za chwilę rozpocznie się synchronizacja.
+fallback.library.search = Szukaj
+# {query} = wpisane zapytanie
+fallback.library.search_query = Szukaj: {query}
+fallback.library.clear = Wyczyść
+# {sort} = nazwa sortowania
+fallback.library.sort = Sortuj: {sort}
+fallback.library.column.name = Nazwa
+fallback.library.column.type = Typ
+fallback.library.column.time = Czas łącznie
+fallback.library.no_name = [Brak nazwy w Steam]
+fallback.library.hint.search_empty = Zmień zapytanie albo wybierz Wyczyść nad listą.
+fallback.library.hint.failed_steam = Sprawdź połączenie ze Steam i wybierz Ponów pobieranie.
+fallback.library.hint.failed_mac = Sprawdź połączenie z Maciem i wybierz Ponów pobieranie.
+fallback.library.hint.empty = Na tym koncie nie znaleziono własnych aplikacji Steam.
+fallback.library.hint.no_games = Inne aplikacje konta sprawdzisz przyciskiem Filtr.
+fallback.library.hint.filter_empty = Zmień filtr, aby zobaczyć pozostałe pozycje.
+fallback.library.hint.default = Możesz korzystać z pada lub wrócić kółkiem.
+fallback.library.hint.rate_wait = Limit prób Steam. Czekam przed automatycznym ponowieniem.
+fallback.library.hint.steam_wait = Steam jest niedostępny. Czekam na ponowienie.
+# {seconds} do ponowienia, {tries} / {max} prób automatycznych; _auto: ponowienie samo, _manual: można ponowić ręcznie
+fallback.library.retry_auto = Ponowienie za {seconds} s    Automatyczne próby: {tries} / {max}    Kółko: powrót
+fallback.library.retry_manual = Możesz ponowić za {seconds} s    Automatyczne próby: {tries} / {max}    Kółko: powrót
+fallback.library.filter = Filtr: {filter}
+fallback.library.wait = Odczekaj przed ponowieniem
+fallback.library.refreshing = Odświeżanie...
+fallback.library.retry = Ponów pobieranie
+fallback.library.syncing = Synchronizacja...
+fallback.library.refresh = Odśwież bibliotekę
+fallback.library.footer.no_playtime = Czas Steam niedostępny. Odśwież bibliotekę, aby ponowić.
+fallback.library.footer.default = Prawo: sortuj    Braki na końcu    X: akcja    Kółko: powrót
+fallback.library.footer.retry_auto = Ponowienie za {seconds} s. Próby: {tries} / {max}. Poprzednia lista dostępna.
+fallback.library.footer.retry_manual = Możesz ponowić za {seconds} s. Próby: {tries} / {max}. Poprzednia lista dostępna.
+# {fetched} / {total} = pobrane / wszystkie aplikacje
+fallback.library.footer.refreshing = Odświeżanie: {fetched} / {total}. Przeglądasz poprzednią listę.
+fallback.library.footer.cancelled = Odświeżanie przerwane. Poprzednia lista zachowana.
+fallback.library.footer.cache_error = Lista jest w pamięci. Nie udało się zapisać cache.
+fallback.library.footer.from_disk = Biblioteka z zapisu. Odśwież, aby sprawdzić aktualne dane.
+# Lista własnych licencji Steam (widok diagnostyczny)
+fallback.licenses.title = Własne uprawnienia Steam
+fallback.licenses.subtitle = Aktywne własne licencje. Bez współdzielonych. To nie jest liczba gier.
+fallback.licenses.summary = AppID: {fetched} / {total}    Pakiety: {packages}    Strona: {page} / {pages}
+fallback.licenses.loading = Oczekiwanie na cache / pobieranie: {fetched} / {total} AppID...
+# {code} = kod błędu (liczba)
+fallback.licenses.failed = Odczyt nie został ukończony. Kod: {code}. Spróbuj ponownie.
+fallback.licenses.choose = Wybierz Pobierz od nowa.
+fallback.licenses.none = Brak AppID w aktywnych własnych licencjach.
+fallback.licenses.reload = Pobierz od nowa
+fallback.licenses.menu = Wróć do menu
+fallback.licenses.footer = Nazwy, typy i filtrowanie gier: kolejny etap. Kółko: menu.
+# Potwierdzenie wylogowania
+fallback.logout.title = Wylogować i rozłączyć PS5?
+fallback.logout.body = Usuwa sesję Steam i lokalne dane konta tej aplikacji.
+fallback.logout.next = Następne logowanie wymaga ponownego połączenia konta Steam.
+fallback.logout.kept = Ustawienia aplikacji zostają zachowane.
+fallback.logout.confirm = Wyloguj i rozłącz
+fallback.logout.hint = Kółko anuluje. X zatwierdza wybraną opcję.
+# Ustawienia (kafelek startowy)
+fallback.settings.state.default = Brak ustawień. Możesz zapisać swój wybór.
+fallback.settings.state.loaded = Wczytano zapisane ustawienia.
+fallback.settings.state.recovered = Odzyskano ostatni poprawny zapis.
+fallback.settings.state.saved = Ustawienia zapisane.
+fallback.settings.state.kept = Zachowano poprzedni zapis.
+fallback.settings.state.error = Nie udało się zapisać lub odczytać ustawień.
+fallback.settings.state.loading = Wczytywanie ustawień...
+fallback.settings.subtitle = Wybierz kafelek zaznaczony po uruchomieniu aplikacji.
+fallback.settings.check_diagnostics = Sprawdź diagnostykę zapisu.
+# {tile} = nazwa kafelka albo fallback.settings.none
+fallback.settings.saved_choice = Zapisany wybór: {tile}
+fallback.settings.none = Brak
+fallback.settings.load = Wczytaj zapisany wybór
+fallback.settings.hint = X: zmień wybór lub wykonaj akcję. Zmiany wymagają zapisania.
+# Połączenie (Steam bezpośrednio albo dawny serwis na Macu)
+fallback.connection.title_steam = Połączenie ze Steam
+fallback.connection.subtitle_steam = PS5 łączy się bezpośrednio ze Steam. Komputer nie jest wymagany.
+fallback.connection.subtitle_mac = Uruchom serwis PS5 PC Game Launcher na Macu w tej samej sieci.
+fallback.connection.checking = Sprawdzam połączenie...
+fallback.connection.approve = Zatwierdź kod na Macu.
+fallback.connection.pair_needed = Sparuj konsolę, aby uzyskać dostęp.
+fallback.connection.pair_storage = Nie można odczytać danych parowania.
+fallback.connection.mac_unreachable = Mac jest niedostępny. Sprawdź serwis i ponów.
+fallback.connection.connected = Konsola połączona. Możesz przejść do konta Steam.
+fallback.connection.choose = Wybierz Sprawdź dostęp lub Paruj konsolę.
+fallback.connection.checking_steam = Sprawdzam konto Steam...
+fallback.connection.sign_in = Zaloguj konto w Steam Guard. Parowanie nie jest wymagane.
+# {code} = kod parowania
+fallback.connection.pairing_code = Kod parowania: {code}
+fallback.connection.store_error = Zapis sesji niedostępny. Aktywne logowanie działa tylko w pamięci.
+fallback.connection.memory_only = Sesja tylko w pamięci. Po zamknięciu aplikacji zeskanuj nowy QR.
+fallback.connection.saved = Sesja zapisana na PS5. Po restarcie wznowimy połączenie.
+fallback.connection.will_save = Po zatwierdzeniu Steam Guard zapiszemy sesję na tej PS5.
+fallback.connection.pairing_info = Parowanie pozwala tej konsoli korzystać z serwisu.
+fallback.connection.steam_login = Logowanie Steam
+fallback.connection.pair = Paruj konsolę
+fallback.connection.network_diagnostics = Diagnostyka sieci
+# Klawiatura ekranowa wyszukiwania
+fallback.search.title = Szukaj w bibliotece
+fallback.search.subtitle = Wpisz fragment nazwy. Polskie znaki możesz zapisać bez ogonków.
+fallback.search.placeholder = Wpisz nazwę gry...
+fallback.search.limit = Osiągnięto limit. Usuń znak, aby wpisać następny.
+fallback.search.hint = X: wpisz / wybierz    Kierunki: klawisz    Kółko: anuluj
+# Szczegóły gry
+fallback.game.title_game = Szczegóły gry
+fallback.game.title_app = Szczegóły aplikacji
+# {appid} = numer aplikacji Steam, {type} = typ (fallback.library.type.*)
+fallback.game.appid = AppID: {appid}    Typ: {type}
+# {type} = typ podany przez Steam albo fallback.common.no_data
+fallback.game.steam_type = Typ w Steam: {type}
+# {time} = łączny czas gry
+fallback.game.playtime = Czas łącznie: {time}
+fallback.game.own_packages = Uprawnienie: własne aktywne pakiety Steam
+fallback.game.cached_packages = Uprawnienie: własne pakiety Steam (zapis)
+fallback.game.no_license_data = Uprawnienie: Brak danych
+# {date} = data synchronizacji
+fallback.game.synced = Synchronizacja: {date}
+fallback.game.synced_none = Synchronizacja: Brak danych
+fallback.game.gone = Dane nie są już dostępne. Wróć do biblioteki.
+fallback.game.back = Wróć do biblioteki
+fallback.game.hint = X lub kółko: powrót do tego samego wiersza
+# Stan pod menu głównym
+fallback.location.checking = Sprawdzam zapisane konto...
+fallback.location.finish_logout = Dokończ wylogowanie na ekranie Konto Steam.
+fallback.location.active = Konto Steam aktywne. Otwórz bibliotekę.
+fallback.location.connect_mac = Połącz konsolę z Maciem, aby otworzyć bibliotekę.
+fallback.location.manage = Zarządzaj kontem i połączeniem z menu.
+# Strona LAN logowania GOG (src/lan_paste.c; telefon w sieci domowej). Klucze lan.* są chronione: tylko wbudowane pl/en,
+# plik języka ich nie zmieni (ochrona przed phishingiem). Tekst trafia do HTML po escapowaniu; bez adresów i znaczników.
+lan.page.title = Logowanie GOG na PS5
+lan.page.step1 = 1. Wybierz przycisk poniżej i zaloguj się w GOG (otworzy się nowa karta).
+lan.page.sign_in = Zaloguj w GOG
+# {address} = stały adres strony GOG po zalogowaniu (wstawia go kod)
+lan.page.step2 = 2. Po zalogowaniu skopiuj adres strony z paska przeglądarki (zaczyna się od {address}), wróć do tej karty i wklej go poniżej.
+lan.page.placeholder = Adres po zalogowaniu (albo sam kod)
+lan.page.send = Wyślij do konsoli
+# »Zaloguj kodem…« = przycisk ekranu logowania GOG na konsoli
+lan.page.note = Strona działa tylko w Twojej sieci domowej przez kilka minut. Nie używaj jej w sieci publicznej — wtedy wybierz na konsoli »Zaloguj kodem…«.
+lan.page.done = Gotowe — możesz zamknąć tę kartę. Konsola łączy się z kontem GOG.
+lan.page.later = Nie udało się sprawdzić kodu na czas. Sprawdź ekran konsoli.
+lan.page.locked = Za dużo prób. Rozpocznij logowanie na konsoli od nowa.
+lan.page.rejected = Kod odrzucony — zaloguj się jeszcze raz i wklej nowy adres.
+lan.page.input = To nie jest adres z logowania GOG. Skopiuj cały adres z paska przeglądarki.
+# Powiadomienia payloadów konsoli (console/*.c: instalator, aktualizator, naprawa, kafelek). Bez katalogu: wbudowane pl/en
+# wg ui-lang.txt albo języka PS5. Tylko ASCII (bez ogonków), jak dotąd. Pierwsza linia „PS5 PC Game Launcher: ELF dziala! Build …”
+# jest stałym znacznikiem dla narzędzi i nie jest tłumaczona; poniższe teksty to druga linia.
+console.install.done = Zainstalowano PS5 PC Game Launcher.
+console.repair.done = Uprawnienia testu ekranu poprawione.
+console.update.done = Sterowanie DualSense gotowe do testu.
+# {files} = liczba zmienionych plików
+console.reregister.meta = Metadane kafelka odswiezone (zmienione pliki: {files}).\nUruchom ponownie konsole, aby Home wczytal nazwe i ikone.
+console.reregister.full = Kafelek zarejestrowany ponownie (zmienione pliki: {files}).\nJesli Home pokazuje stara nazwe, uruchom ponownie konsole.
+console.reregister.restore = Przywrocono poprzednie metadane kafelka (pliki: {files}).
+# {stage}, {error} = kody etapu i błędu (liczby)
+console.reregister.failed = Kafelek: rejestracja nieudana (etap {stage}, blad {error}). Dane aplikacji nietkniete.
+
+# === ui_screens.c + widgets ===
+
+# ---------- fmt: wspólne formaty liczb, rozmiarów i czasu (i18n_number / i18n_bytes / i18n_playtime / i18n_duration) ----------
+# Liczba ≥ 1000: {high} = tysiące, {low} = trzy ostatnie cyfry („20 000”)
+@max = 31
+fmt.number.thousands = {high} {low}
+# Rozmiar całkowity: {unit} = B, KB, MB, GB, TB
+@max = 31
+fmt.bytes.whole = {value} {unit}
+# Rozmiar z jedną cyfrą po przecinku („2,4 GB”)
+@max = 31
+fmt.bytes.decimal = {whole},{tenth} {unit}
+# Czas trwania w sekundach
+@max = 31
+fmt.time.seconds = {seconds} s
+# Czas gry / czas trwania w minutach
+@max = 31
+fmt.time.minutes = {minutes} min
+# {minutes} = dwie cyfry („12 h 05 min”)
+@max = 31
+fmt.time.hours = {hours} h {minutes} min
+# Czas gry nieznany (brak danych ≠ zero)
+@max = 31
+fmt.playtime.unknown = Brak danych
+# Pozostały czas pobierania nieznany
+@max = 31
+fmt.duration.unknown = nieznany
+
+# ---------- nav: tytuły widoków (ścieżka w UI 1.0, testy) ----------
+nav.view.start = Start
+nav.view.help = Pomoc
+nav.view.exit = Zakończenie
+nav.view.network = Diagnostyka sieci
+nav.view.settings = Ustawienia
+nav.view.steam = Konto Steam
+nav.view.library = Biblioteka
+nav.view.logout = Wylogowanie
+nav.view.connection = Połączenie
+nav.view.details = Szczegóły
+nav.view.storage = Diagnostyka zapisu
+nav.view.search = Wyszukiwanie
+nav.view.menu = Menu
+nav.view.options = Opcje
+nav.view.install = Instalacja
+nav.view.downloads = Pobieranie
+nav.view.confirm = Potwierdzenie
+nav.view.controls = Sterowanie
+nav.view.key_pick = Wybór klawisza
+nav.view.cloud = Steam Cloud
+nav.view.launch = Uruchamianie
+nav.view.game_profile = Profil gry
+nav.view.pick = Wybór z instalacji
+nav.view.runtime = Opcje runtime
+nav.view.text = Edycja tekstu
+nav.view.cover = Okładka
+nav.view.epic = Konto Epic Games
+nav.view.accounts = Konta
+nav.view.meta = Dane gry
+nav.view.gog = Konto GOG
+
+# ---------- icon: nazwy przycisków DualSense (jak na PS5) i platform ----------
+icon.cross = Krzyżyk
+icon.circle = Kółko
+icon.triangle = Trójkąt
+icon.square = Kwadrat
+icon.touchpad = Panel dotykowy
+icon.ps = Przycisk PS
+icon.dpad = Przyciski kierunkowe
+icon.dpad_up = Kierunek w górę
+icon.dpad_down = Kierunek w dół
+icon.dpad_left = Kierunek w lewo
+icon.dpad_right = Kierunek w prawo
+icon.dpad_vertical = Góra/dół
+icon.dpad_horizontal = Lewo/prawo
+icon.left_stick = Lewa gałka
+icon.right_stick = Prawa gałka
+# Platforma gier lokalnych (szczegóły gry, obok logo)
+icon.provider_local = Instalacja lokalna
+
+# ---------- sort: kolejność biblioteki (menu opcji, nagłówek biblioteki) ----------
+@max = 63
+sort.name_asc = Nazwa A–Z
+@max = 63
+sort.name_desc = Nazwa Z–A
+# Czas gry rosnąco
+@max = 63
+sort.time_asc = Czas rosnąco
+# Czas gry malejąco
+@max = 63
+sort.time_desc = Czas malejąco
+
+# ---------- keyboard: klawisze akcji klawiatury ekranowej (wyszukiwanie, edycja tekstu) ----------
+keyboard.space = Spacja
+keyboard.delete = Usuń znak
+keyboard.clear = Wyczyść
+keyboard.search = Szukaj
+keyboard.cancel = Anuluj
+keyboard.save = Zapisz
+
+# ---------- notice: krótkie komunikaty w dymku (toast) na dole ekranu ----------
+notice.unavailable = Ta funkcja nie jest jeszcze dostępna
+notice.favorite_added = Dodano do ulubionych
+notice.favorite_removed = Usunięto z ulubionych
+notice.favorites_full = Lista ulubionych jest pełna (256 gier)
+notice.save_failed = Nie udało się zapisać ulubionych
+notice.queued = Dodano do kolejki pobierania
+notice.no_target = Wybrany nośnik jest niedostępny
+notice.no_space = Za mało miejsca na nośniku
+notice.failed = Nie udało się wykonać operacji
+notice.refreshing = Odświeżanie listy nośników…
+notice.started = Rozpoczęto
+notice.dlc = DLC instaluje się razem z grą podstawową
+notice.busy = Trwa inna operacja — spróbuj za chwilę
+notice.paused = Wstrzymano pobieranie
+notice.resumed = Wznowiono pobieranie
+notice.cancelled = Anulowano pobieranie
+notice.profile_saved = Zapisano profil gry
+notice.profile_failed = Nie udało się zapisać profilu gry
+notice.settings_saved = Zapisano ustawienia
+notice.settings_failed = Nie udało się zapisać ustawień
+notice.restart = Zmiana zadziała po ponownym uruchomieniu aplikacji
+notice.cloud_started = Synchronizacja Steam Cloud…
+notice.cloud_done = Steam Cloud: zapisy zsynchronizowane
+notice.cloud_failed = Steam Cloud: synchronizacja nie powiodła się
+notice.not_installed = Gra nie jest zainstalowana
+notice.offline = Brak połączenia z kontem Steam
+notice.tile_created = Utworzono kafelek na ekranie głównym.
+notice.tile_pending = Kafelek pojawi się po odświeżeniu ShadowMountPlus.
+notice.tile_failed = Nie udało się utworzyć kafelka.
+notice.tile_no_data = Kafelki wymagają dostępu do /data.
+notice.same_target = Gra już jest na tym nośniku
+notice.profile_reset = Przywrócono domyślny profil gry
+notice.profile_invalid = Runtime nie przyjmie tej wartości
+notice.fps_hud = Licznik FPS koliduje ze zmienną DXVK_HUD albo GALLIUM_HUD
+notice.files_missing = Gra nie jest zainstalowana — brak plików do wyboru
+notice.cover_saved = Zapisano wybraną okładkę
+notice.cover_restored = Przywrócono okładkę Steam
+notice.cover_failed = Nie udało się pobrać okładki
+notice.sgdb_saved = Zapisano klucz SteamGridDB
+notice.sgdb_removed = Usunięto klucz SteamGridDB
+notice.sgdb_failed = Nie udało się zapisać klucza SteamGridDB
+notice.epic_cloud_started = Synchronizacja z chmurą Epic…
+notice.epic_cloud_done = Chmura Epic: zapisy zsynchronizowane
+notice.epic_cloud_failed = Chmura Epic: synchronizacja nie powiodła się
+notice.covers_started = Pobieranie okładek w tle…
+notice.covers_done = Pobrano okładki biblioteki
+notice.covers_cancelled = Przerwano pobieranie okładek
+notice.covers_empty = Brak gier do pobrania okładek
+notice.cache_cleared = Wyczyszczono cache
+notice.cache_failed = Nie udało się wyczyścić całego cache
+notice.sign_in_steam = Zaloguj się do Steam, aby uruchomić tę grę
+notice.sign_in_epic = Zaloguj się do Epic Games, aby uruchomić tę grę
+notice.tile_removed = Usunięto kafelek.
+notice.tile_gone = Kafelek był już usunięty.
+notice.tile_remove_failed = Nie udało się usunąć kafelka.
+notice.meta_saved = Zapisano dane gry
+notice.meta_failed = Nie udało się zapisać danych gry
+notice.local_queued = Dodano do kolejki — postęp w Pobieraniu
+notice.sign_in_gog = Zaloguj się do GOG, aby uruchomić tę grę
+notice.gog_soon = Instalacja gier GOG będzie dostępna w kolejnej wersji aplikacji
+notice.gog_cloud_started = Synchronizacja z chmurą GOG…
+notice.gog_cloud_done = Chmura GOG: zapisy zsynchronizowane
+notice.gog_cloud_failed = Chmura GOG: synchronizacja nie powiodła się
+notice.data_cleaned = Usunięto dane odinstalowanych gier
+notice.data_failed = Nie udało się usunąć wszystkich danych gier
+notice.data_empty = Nie znaleziono danych odinstalowanych gier
+# „Resetuj Windows…” (docs/WINDOWS_RESET.md): przygotowane / gra nie ma jeszcze prefiksu / błąd
+notice.windows_reset = Windows gry zostanie odtworzony przy następnym uruchomieniu
+notice.windows_reset_none = Ta gra nie ma jeszcze prefiksu Windows — nie ma czego resetować
+notice.windows_reset_failed = Nie udało się zresetować Windows gry
+# L2 (docs/STEAM_INSTALL_L2.md): włączenie/wyłączenie DLC czeka w kolejce jako aktualizacja; zmiana „Ścieżka Steam”
+notice.dlc_queued = Zmiana DLC czeka w kolejce pobierania
+notice.steam_path = Ścieżka gry zmieni się przy następnym uruchomieniu
+# L3 „Moje presety” (docs/GAME_PRESETS.md)
+notice.preset_saved = Zapisano preset — ta gra go używa
+notice.preset_applied = Gra używa teraz presetu
+notice.preset_updated = Preset zaktualizowany — gry, które go używają, też
+notice.preset_partial = Preset zaktualizowany, ale nie wszystkie gry udało się zmienić
+notice.preset_renamed = Zmieniono nazwę presetu
+notice.preset_deleted = Usunięto preset — gry zachowały swoje ustawienia
+notice.preset_unlinked = Gra nie używa już presetu (ustawienia zostają)
+notice.preset_exported = Zapisano plik w folderze ps5pcgamelauncher/presets
+notice.preset_imported = Dodano preset z pliku
+notice.preset_imported_game = Wczytano ustawienia gry z pliku
+notice.preset_exists = Preset o tej nazwie już istnieje
+notice.preset_full = Masz już 32 presety — usuń któryś
+notice.preset_failed = Nie udało się wykonać operacji na presecie
+notice.preset_damaged = Plik presetów jest uszkodzony lub z nowszej wersji — nic nie zmieniono
+# Po czyszczeniu danych gier; {size} = rozmiar („2,4 GB”)
+@max = 95
+notice.data_freed = Zwolniono {size}
+@max = 95
+notice.data_freed_partial = Nie wszystko usunięto · zwolniono {size}
+
+# ---------- state: stany gier, kont i nośników (plakietki, wiersze faktów) ----------
+# Stan instalacji gry (plakietka na okładce: bufor 32 B)
+@max = 31
+state.install.none = Nie zainstalowano
+@max = 31
+state.install.queued = W kolejce
+@max = 31
+state.install.downloading = Pobieranie
+@max = 31
+state.install.paused = Wstrzymano
+@max = 31
+state.install.verifying = Sprawdzanie
+@max = 31
+state.install.installed = Zainstalowano
+@max = 31
+state.install.update = Aktualizacja
+@max = 31
+state.install.broken = Uszkodzona
+@max = 31
+state.install.removing = Usuwanie
+@max = 31
+state.install.unknown = Brak danych
+# Typ pozycji biblioteki (szczegóły gry > Typ)
+state.type.game = Gra
+state.type.dlc = DLC
+state.type.tool = Narzędzie
+state.type.demo = Demo
+state.type.other = Inne
+state.type.unknown = Nieznany
+# Zgodność gry (szczegóły gry)
+state.compat.unknown = Nieznana
+state.compat.works = Działa
+state.compat.issues = Problemy
+state.compat.unsupported = Niewspierana
+# Zabezpieczenie DRM (szczegóły gry > DRM)
+state.drm.unknown = Brak danych
+state.drm.none = Brak zabezpieczeń
+state.drm.steamworks = Steamworks
+state.drm.steamstub = SteamStub
+state.drm.steamstub_removed = SteamStub (zdjęty)
+state.drm.unsupported = Niewspierane
+# Stan zapisów w chmurze (szczegóły gry)
+state.cloud.unknown = Brak danych
+state.cloud.synced = Zsynchronizowano
+state.cloud.conflict = Konflikt — wymaga decyzji
+state.cloud.unavailable = Niedostępne
+state.cloud.syncing = Synchronizacja…
+state.cloud.error = Błąd synchronizacji
+state.cloud.pending = Zapis oczekuje
+state.cloud.off = Wyłączona w profilu
+# Chmura gry lokalnej (brak)
+state.cloud.local = Niedostępna
+# Tryb sterowania gry (szczegóły gry > Sterowanie)
+state.input.xbox = Pad Xbox
+state.input.dualsense = DualSense
+state.input.kbm = Klawiatura i mysz
+state.input.mixed = Mieszany
+# {mode} = tryb sterowania wybrany automatycznie
+@max = 63
+state.input.auto = {mode} (automatycznie)
+# Stan nośnika (okno instalacji)
+state.storage.ready = Gotowy
+state.storage.missing = Niepodłączony
+state.storage.no_write = Brak uprawnień zapisu
+state.storage.read_only = Tylko do odczytu
+state.storage.fat32 = FAT32 — użyj exFAT
+state.storage.read_error = Błąd odczytu
+state.storage.full = Brak miejsca
+state.storage.unknown = Brak danych
+# Stan kont (kafelek Konta, menu główne): bufor 48 B
+@max = 47
+state.account.signed_out = Niezalogowano
+@max = 47
+state.account.connecting = Łączenie…
+@max = 47
+state.account.online = Online
+@max = 47
+state.account.reconnecting = Ponowne łączenie…
+@max = 47
+state.account.error = Błąd konta
+@max = 47
+state.account.logout = Wylogowywanie…
+# Plakietka platformy w górnym pasku (logo + kropka + tekst)
+state.badge.online = Online
+state.badge.offline = Offline
+state.badge.connecting = Łączenie…
+state.badge.logout = Wylogowywanie…
+state.badge.error = Błąd
+state.badge.signed_out = Wylogowano
+
+# ---------- hint: podpowiedzi przycisków w dolnym pasku (krótkie) ----------
+hint.select = Wybierz
+hint.options = Opcje
+hint.favorite = Ulubione
+hint.menu = Menu
+hint.exit = Zakończ
+hint.details = Szczegóły
+hint.search = Szukaj
+hint.tabs = Zakładki
+hint.letter = Litera
+hint.scroll = Przewiń
+hint.page = Strona
+hint.try_again = Spróbuj ponownie
+hint.back = Wstecz
+hint.manage = Zarządzaj
+hint.pause = Wstrzymaj
+hint.resume = Wznów
+hint.retry = Ponów
+hint.cancel = Anuluj
+hint.refresh = Odśwież
+hint.close = Zamknij
+hint.confirm = Potwierdź
+hint.install = Zainstaluj
+hint.move = Przenieś
+
+# ---------- ui: teksty ogólne ekranów ----------
+ui.loading = Wczytywanie…
+# Gra bez nazwy (okładka, szczegóły, pobieranie)
+ui.untitled = Bez nazwy
+# Przycisk odmowy w oknach potwierdzenia
+ui.no = Nie
+# Górny pasek: brak kontrolera
+ui.connect_controller = Podłącz kontroler
+# Postęp pobierania (górny pasek, szczegóły gry)
+@max = 47
+ui.downloading = Pobieranie {percent}%
+# {phase} = etap operacji lokalnej (Kopiowanie, Weryfikacja…)
+@max = 47
+ui.phase_progress = {phase} {percent}%
+# Górny pasek: liczba zadań pobierania ({number} = liczba z separatorem tysięcy)
+@max = 47
+ui.tasks[one] = {number} zadanie
+@max = 47
+ui.tasks[few] = {number} zadania
+@max = 47
+ui.tasks[many] = {number} zadań
+
+# ---------- start: ekran startowy (karuzela i kafelki) ----------
+# Kafelki ekranu startowego, menu główne, nagłówek biblioteki
+start.tile.library = Biblioteka
+start.tile.downloads = Pobieranie
+start.tile.accounts = Konta
+start.tile.settings = Ustawienia
+# Nagłówek karuzeli
+start.carousel.recent = Ostatnio grane
+start.carousel.installed = Zainstalowane
+start.carousel.favorites = Ulubione
+start.carousel.library = Z Twojej biblioteki
+# Pod karuzelą: stan instalacji · czas gry
+start.carousel.line = {state} · czas gry: {time}
+start.empty = Brak gier do wyświetlenia
+start.empty_body = Zainstalowane i ulubione gry pojawią się tutaj
+start.signed_out_body = Wybierz kafelek Konta albo skopiuj gry do folderu Games na USB
+start.failed_body = Spróbuj ponownie w Bibliotece
+start.no_games = Brak gier na koncie
+# Podpis kafelka Biblioteka: liczba gier
+@max = 63
+start.sub.games[one] = {number} gra
+@max = 63
+start.sub.games[few] = {number} gry
+@max = 63
+start.sub.games[many] = {number} gier
+# Podpisy kafelków (bufor 64 B)
+@max = 63
+start.sub.loading = Wczytywanie…
+@max = 63
+start.sub.sign_in = Wymaga logowania
+@max = 63
+start.sub.failed = Błąd wczytywania
+@max = 63
+start.sub.no_games = Brak gier
+@max = 63
+start.sub.unavailable = Niedostępne
+@max = 63
+start.sub.no_tasks = Brak zadań
+@max = 63
+start.sub.queued[one] = {number} zadanie w kolejce
+@max = 63
+start.sub.queued[few] = {number} zadania w kolejce
+@max = 63
+start.sub.queued[many] = {number} zadań w kolejce
+@max = 63
+start.sub.settings = Ekran startowy, zapis
+
+# ---------- library: biblioteka (siatka okładek) ----------
+# Nagłówek biblioteki podczas wyszukiwania; {query} = wpisany tekst
+library.search = Szukaj: {query}
+# {results} = library.results
+library.search_results = Szukaj: {query} · {results}
+@max = 47
+library.results[one] = {number} wynik
+@max = 47
+library.results[few] = {number} wyniki
+@max = 47
+library.results[many] = {number} wyników
+library.sign_in_all = Zaloguj się do Steam, Epic Games lub GOG
+library.sign_in_two = Zaloguj się do Steam lub Epic Games
+library.signed_out_body = Zaloguj się (Konta) albo skopiuj gry do folderu Games na USB
+library.loading = Wczytywanie biblioteki…
+library.failed = Nie udało się wczytać biblioteki
+library.retry_soon = Ponowna próba za chwilę
+library.retry_hint = Wybierz Synchronizuj biblioteki… w menu opcji
+library.empty = Brak gier
+library.no_results = Brak wyników
+library.no_results_body = Zmień lub wyczyść wyszukiwanie
+library.no_installed = Brak zainstalowanych gier
+# Też: pusta lista pobierania
+library.install_hint = Zainstaluj grę w jej szczegółach
+library.no_favorites = Brak ulubionych gier
+library.no_favorites_body = Dodaj grę do ulubionych przyciskiem R3
+library.no_other = Brak DLC i innych pozycji
+library.no_platform = Brak gier tej platformy
+library.no_platform_body = Zmień zakładkę przyciskami L1/R1
+
+# ---------- details: szczegóły gry ----------
+details.title = Szczegóły gry
+# Zakładki szczegółów (L1/R1)
+details.tab.info = Informacje
+details.tab.description = Opis
+details.desc.loading = Wczytywanie opisu…
+details.desc.missing = Brak opisu
+details.desc.error = Nie udało się wczytać opisu
+details.desc.error_body = Sprawdź połączenie z internetem i spróbuj ponownie.
+details.desc.missing_body = Platforma nie podaje opisu tej gry.
+# Etykiety faktów (szerokość 300 px)
+details.label.playtime = Czas gry
+details.label.type = Typ
+details.label.files = Pliki
+details.label.on_disk = Na dysku
+details.label.install_size = Rozmiar instalacji
+details.label.compat = Zgodność
+details.label.drm = DRM
+details.label.cloud = Chmura
+details.label.controls = Sterowanie
+# Stan instalacji · nośnik
+@max = 159
+details.files_where = {state} · {drive}
+@max = 31
+details.size.checking = Sprawdzanie…
+# Też: lista pobierania
+@max = 31
+details.size.unknown = Rozmiar nieznany
+@max = 31
+details.size.no_data = Brak danych
+# {date} = data ISO
+@max = 95
+details.last_played = Ostatnio grane: {date}
+@max = 95
+details.never_played = Jeszcze nie uruchamiano na PS5
+# Night 2026-11-15 P1 (docs/SESSION_REASON.md): "what probably went wrong" in the last session, line under „Ostatnio grane”.
+# {dll}/{program}/{module} = nazwa pliku z logu runtime (bez ścieżki), {version} = wydanie Visual C++ („2005”, „2015–2022”),
+# {offset} = przesunięcie w module („0x1A2B”), {seconds} = limit bez klatki (M2)
+@max = 120
+details.last_session.missing_dll = Ostatnia sesja: brak biblioteki {dll}
+@max = 120
+details.last_session.missing_mfc = Ostatnia sesja: brak {dll} (Visual C++ {version})
+@max = 120
+details.last_session.wrong_arch = Ostatnia sesja: {dll} ma złą architekturę (32/64-bit)
+@max = 120
+details.last_session.installer = Ostatnia sesja: gra próbowała uruchomić instalator {program}
+@max = 120
+details.last_session.opengl = Ostatnia sesja: OpenGL nie wystartował
+@max = 120
+details.last_session.crash_at = Ostatnia sesja: awaria w {module} +{offset}
+@max = 120
+details.last_session.crash = Ostatnia sesja: awaria gry
+@max = 120
+details.last_session.no_frame = Ostatnia sesja: gra zakończyła się bez obrazu
+@max = 120
+details.last_session.start_failed = Ostatnia sesja: runtime nie uruchomił gry
+@max = 120
+details.last_session.close_timeout = Ostatnia sesja: gra nie zamknęła się na czas
+@max = 120
+details.last_session.no_log = Ostatnia sesja: brak logu runtime
+@max = 120
+details.last_session.unknown = Ostatnia sesja: przyczyna nieznana
+@max = 120
+details.last_session.guard_memory = Ostatnia sesja: zamknięta przez ochronę pamięci
+@max = 120
+details.last_session.guard_no_frame = Ostatnia sesja: zamknięta — brak nowej klatki przez {seconds} s
+@max = 120
+details.last_session.guard_no_frame_any = Ostatnia sesja: zamknięta — gra przestała pokazywać obraz
+@max = 95
+details.synced = Dane biblioteki: {date}
+@max = 95
+details.synced_cached = Dane biblioteki: {date} (z pamięci)
+# Źródło danych gry lokalnej
+@max = 47
+details.local.appid_file = Dane ze Steam (steam_appid.txt)
+@max = 47
+details.local.auto = Dane ze Steam (dopasowano automatycznie)
+@max = 47
+details.local.chosen = Dane ze Steam (wybrane przez Ciebie)
+@max = 47
+details.local.renamed = Nazwa zmieniona przez Ciebie
+details.warn.sign_in_epic = Zaloguj się do Epic Games, aby grać.
+details.warn.sign_in_gog = Zaloguj się do GOG, aby grać.
+details.warn.sign_in_steam = Zaloguj się do Steam, aby grać.
+details.warn.local_limit = Limit zainstalowanych gier: tej gry nie można uruchomić.
+details.warn.no_windows = Nieobsługiwane: brak wersji dla Windows.
+details.warn.publisher = Nieobsługiwane: wymaga launchera wydawcy.
+details.warn.galaxy = Gra korzysta z GOG Galaxy — osiągnięcia i gra sieciowa przez GOG są niedostępne.
+details.warn.cloud_pending = Zapis do chmury oczekuje na wysłanie.
+details.warn.eos_eac = Wymaga EOS z Easy Anti-Cheat: może nie działać.
+details.warn.eos = Wymaga Epic Online Services (sieć).
+
+# ---------- downloads: lista pobierania i operacji ----------
+downloads.unavailable = Pobieranie gier jest niedostępne
+downloads.unavailable_body = Menedżer pobierania nie działa w tej wersji
+downloads.empty = Brak zadań
+# Pobrano z całości
+@max = 95
+downloads.bytes = {done} z {total}
+# {rate} = prędkość („3,4 MB/s”), {eta} = pozostały czas
+@max = 95
+downloads.rate_eta = {rate} · zostało {eta}
+@max = 95
+downloads.retry_in = Ponowna próba za {seconds} s
+# Etap operacji na grze lokalnej
+@max = 31
+downloads.phase.copy = Kopiowanie
+@max = 31
+downloads.phase.validate = Weryfikacja
+@max = 31
+downloads.phase.commit = Zatwierdzanie
+@max = 31
+downloads.phase.check = Sprawdzanie
+@max = 31
+downloads.phase.move = Przenoszenie
+# Okno anulowania operacji z kolejki
+cancel.update.title = Anulować aktualizację?
+cancel.update.body = Pobrane dotąd pliki aktualizacji zostaną usunięte. Zainstalowana wersja gry zostaje.
+cancel.update.button = Anuluj aktualizację
+cancel.verify.title = Anulować sprawdzanie plików?
+cancel.verify.body = Gra zostanie oznaczona do ponownego sprawdzenia plików.
+cancel.verify.button = Anuluj sprawdzanie
+cancel.uninstall.title = Anulować odinstalowanie?
+cancel.uninstall.body = Gra zostanie na nośniku, jeśli usuwanie jeszcze się nie zaczęło.
+cancel.uninstall.button = Anuluj odinstalowanie
+cancel.move.title = Anulować przenoszenie?
+cancel.move.body = Gra zostanie w obecnym miejscu. Skopiowane dotąd pliki zostaną usunięte.
+cancel.move.button = Anuluj przenoszenie
+cancel.copy.title = Anulować kopiowanie?
+cancel.copy.body = Skopiowane dotąd pliki zostaną usunięte. Gra zostaje na nośniku źródłowym.
+cancel.copy.button = Anuluj kopiowanie
+cancel.remove.title = Anulować usuwanie?
+cancel.remove.button = Anuluj usuwanie
+cancel.download.title = Anulować pobieranie?
+cancel.download.body = Pobrane dotąd pliki tej instalacji zostaną usunięte.
+cancel.download.button = Anuluj pobieranie
+
+# ---------- install: okno instalacji / przenoszenia (wybór nośnika) ----------
+install.title_move = Przenieś grę
+install.title = Zainstaluj grę
+@max = 95
+install.need = Wymagane miejsce: {size} + 64 MB zapasu
+@max = 95
+install.size_checking = Sprawdzanie rozmiaru…
+@max = 95
+install.size_unknown_steam = Rozmiar nieznany (Steam nie odpowiedział) — sprawdzany przed pobraniem
+@max = 95
+install.size_unknown = Rozmiar nieznany — sprawdzany przed pobraniem
+install.checking = Sprawdzanie nośników…
+install.no_drives = Brak dostępnych nośników
+install.no_drives_body = Podłącz dysk USB sformatowany jako exFAT
+@max = 63
+install.drive_default = {drive} · domyślny
+install.too_small = Za mało miejsca
+install.current = Obecne miejsce gry
+@max = 95
+install.free = Wolne {free} z {total}
+
+# ---------- menu: menu główne (Options) ----------
+menu.connection = Połączenie
+menu.help = Pomoc
+menu.exit = Zakończ
+menu.title = Menu
+# Tytuł menu opcji gry (kwadrat)
+menu.manage = Zarządzaj
+# L2: tytuł menu DLC zainstalowanej gry Steam
+menu.dlc = DLC
+menu.presets = Moje presety
+menu.preset = Preset
+menu.preset_export = Eksportuj do
+menu.preset_import = Importuj z pliku
+menu.options = Opcje
+
+# ---------- confirm: okna potwierdzenia ----------
+confirm.local_delete = Usunąć grę z nośnika?
+confirm.uninstall = Odinstalować grę?
+# Okno „Usuń grę…” (gra lokalna); trzy linie
+@max = 399
+confirm.remove_local_body = Usuń grę: folder gry zniknie z nośnika, zapisy i ustawienia gry zostaną na konsoli. Usuń grę i dane: znikną też zapisy, ustawienia gry i jej prefiks Wine z PS5.
+# Okno „Odinstaluj…”; {cloud} = Steam Cloud / Chmura Epic / Chmura GOG; trzy linie
+@max = 399
+confirm.remove_body = Usuń grę: pliki gry znikną z nośnika, zapisy i ustawienia gry zostaną na konsoli. Usuń grę i dane: znikną też zapisy, ustawienia gry i jej prefiks Wine z PS5 — kopie w chmurze ({cloud}) zostają.
+# Przyciski okna usuwania (szerokość ~365 px)
+confirm.delete_game = Usuń grę
+confirm.delete_game_data = Usuń grę i dane
+confirm.data.title = Wyczyścić dane odinstalowanych gier?
+@max = 159
+confirm.data.scanning = Sprawdzanie danych gier na konsoli…
+# Wynik skanowania: liczba gier · rozmiar ({size} może być confirm.data.at_least)
+@max = 159
+confirm.data.found[one] = {count} gra · {size}
+@max = 159
+confirm.data.found[few] = {count} gry · {size}
+@max = 159
+confirm.data.found[many] = {count} gier · {size}
+# Jak wyżej, gdy nie wszystko zmieści się w jednym czyszczeniu
+@max = 159
+confirm.data.found_more[one] = {count} gra · {size} (pozostałe przy kolejnym czyszczeniu)
+@max = 159
+confirm.data.found_more[few] = {count} gry · {size} (pozostałe przy kolejnym czyszczeniu)
+@max = 159
+confirm.data.found_more[many] = {count} gier · {size} (pozostałe przy kolejnym czyszczeniu)
+@max = 63
+confirm.data.at_least = co najmniej {size}
+@max = 159
+confirm.data.loading = Lista zainstalowanych gier jeszcze się wczytuje — spróbuj za chwilę.
+@max = 159
+confirm.data.too_many = Za dużo zainstalowanych gier, by bezpiecznie wskazać odinstalowane.
+@max = 159
+confirm.data.failed = Nie udało się sprawdzić danych gier.
+@max = 159
+confirm.data.none = Nie znaleziono danych odinstalowanych gier.
+confirm.data.body = Zostaną usunięte zapisy, ustawienia i prefiksy Wine gier, których nie ma już na konsoli. Gry z niepodłączonych nośników USB też zostaną uznane za odinstalowane — podłącz je przed czyszczeniem.
+confirm.clear = Wyczyść
+confirm.cache.title = Wyczyścić cache?
+confirm.cache.body = Okładki i dane bibliotek zapisane na PS5 zostaną usunięte i pobiorą się ponownie. Zostają: sesje kont, wybrane okładki i zainstalowane gry.
+confirm.tile.title = Usunąć kafelek gry?
+confirm.tile.button = Usuń kafelek
+confirm.tile.body = Kafelek zniknie z ekranu głównego PS5 i nie zostanie utworzony ponownie automatycznie. Gra zostaje w bibliotece.
+confirm.windows_reset.title = Zresetować Windows gry?
+confirm.windows_reset.button = Resetuj Windows
+confirm.windows_reset.body = Nowy prefiks Wine przy następnym uruchomieniu. Zostają zapisy (AppData, Dokumenty, Zapisane gry), Program Files, pliki gry i ustawienia.
+confirm.preset_delete.title = Usunąć preset?
+confirm.preset_delete.button = Usuń preset
+confirm.preset_delete.body = Gry, które go używają, zachowają obecne ustawienia, ale przestaną się z nim zmieniać.
+confirm.sign_in.epic = Zaloguj się do Epic Games
+confirm.sign_in.gog = Zaloguj się do GOG
+confirm.sign_in.steam = Zaloguj się do Steam
+confirm.sign_in.button = Zaloguj się
+confirm.sign_in.epic_body = Ta gra pochodzi z Epic Games, a konto Epic jest wylogowane. Zaloguj się, aby ją uruchomić.
+confirm.sign_in.gog_body = Ta gra pochodzi z GOG, a konto GOG jest wylogowane. Zaloguj się, aby ją uruchomić.
+confirm.sign_in.steam_body = Ta gra pochodzi ze Steam, a konto Steam jest wylogowane. Zaloguj się, aby ją uruchomić.
+confirm.logout.epic = Wylogować z Epic Games?
+confirm.logout.gog = Wylogować z GOG?
+confirm.logout.epic_body = Sesja Epic i dane biblioteki Epic zostaną usunięte z PS5. Wybrane okładki zostaną.
+confirm.logout.gog_body = Sesja GOG i dane biblioteki GOG zostaną usunięte z PS5. Wybrane okładki i zainstalowane gry zostaną.
+confirm.logout.button = Wyloguj
+confirm.uninstall_body = Pliki gry zostaną usunięte z nośnika. Profil gry i zapisy w chmurze zostaną.
+confirm.uninstall_button = Odinstaluj
+
+# ---------- launch: uruchamianie gry (błędy, etapy, wynik sesji) ----------
+# Powód nieudanego uruchomienia (ekran uruchamiania)
+launch.error.unavailable = Uruchamianie gier nie jest jeszcze dostępne w tej wersji.
+launch.error.runtime_missing = Brak środowiska Prospero Win (PPSA99995). Zainstaluj pakiet runtime.
+launch.error.runtime_damaged = Pliki środowiska gier są niekompletne lub uszkodzone. Zainstaluj je ponownie.
+launch.error.no_data = Brak dostępu do /data. Uruchom elfldr (port 9021) i spróbuj ponownie.
+launch.error.not_installed = Gra nie jest zainstalowana albo jej pliki są niekompletne.
+launch.error.profile = Profil gry jest niepoprawny albo gra jest oznaczona jako niewspierana.
+launch.error.license = To konto nie ma licencji na tę grę.
+launch.error.drm = Zabezpieczenie DRM tej gry nie jest obsługiwane.
+launch.error.library_full = Biblioteka Prospero Win jest pełna (32 pozycje). Usuń nieużywane profile.
+launch.error.prefix = Nie udało się przygotować środowiska Windows dla tej gry.
+launch.error.cloud = Synchronizacja zapisów w chmurze nie powiodła się.
+launch.error.refused = System nie uruchomił środowiska gier.
+launch.error.no_close = Środowisko gier nie wystartowało. Spróbuj ponownie.
+launch.error.failed = Nie udało się uruchomić gry.
+launch.error.busy = Gra ma nieukończoną operację w kolejce pobierania.
+launch.error.offline = Brak połączenia ze Steam: nie można potwierdzić licencji i danych gry.
+launch.error.executable = Nie znaleziono pliku wykonywalnego Windows tej gry.
+launch.error.unsupported = Ta gra nie jest wspierana.
+launch.error.steamworks = Nie udało się przygotować warstwy Steamworks.
+launch.error.space = Za mało miejsca na /data na środowisko Windows tej gry.
+launch.error.cancelled = Uruchamianie anulowano.
+# Etap przygotowania gry (Przygotowanie: …)
+launch.stage.runtime = Środowisko Prospero Win
+launch.stage.install = Pliki gry
+launch.stage.license = Licencja
+launch.stage.executable = Plik wykonywalny
+launch.stage.drm = Zabezpieczenie SteamStub
+launch.stage.steamworks = Warstwa Steamworks
+launch.stage.prefix = Środowisko Windows gry
+launch.stage.profile = Profil sterowania
+launch.stage.start = Uruchamianie
+# Wynik sesji gry
+launch.outcome.unknown = Nie wiemy, jak zakończyła się gra.
+launch.outcome.clean = Gra została zamknięta.
+launch.outcome.crash = Gra zakończyła się błędem.
+launch.outcome.no_frame = Gra zakończyła się przed wyświetleniem obrazu.
+launch.outcome.close_timeout = Gra nie zamknęła się i została zakończona.
+launch.outcome.start_failed = System nie uruchomił środowiska gier.
+launch.outcome.no_log = Brak raportu sesji — nie wiemy, jak zakończyła się gra.
+
+# === app_shell.c + ui_bridge ===
+# ---------- shell: menu Options/□, wiersze Ustawień, profil gry, „Sterowanie” (src/app_shell.c) ----------
+# Wartość „Automatycznie” w wierszach Ustawień i profilu gry
+shell.auto = Automatycznie
+# „Automatycznie (…)”: {value} = co wybierze automat (plik, folder, język, rozdzielczość)
+shell.auto_value = Automatycznie ({value})
+# Wiersz „Synchronizuj bibliotekę” (Konto Steam / Epic / GOG) i jego wartości; {seconds} = sekundy do ponowienia
+shell.sync.label = Synchronizuj bibliotekę
+shell.sync.retry_in = Ponowienie za {seconds} s
+shell.sync.running = Trwa…
+shell.sync.retry = Ponów
+# Stan kafelka gry na ekranie głównym PS5 — krótka wartość wiersza „Utwórz kafelek”/„Usuń kafelek…”
+shell.tile.checking = sprawdzanie…
+shell.tile.none = brak
+shell.tile.installed = zainstalowany
+shell.tile.waiting_smp = czeka na ShadowMountPlus
+shell.tile.conflict = konflikt ID
+shell.tile.cleanup = do wyczyszczenia
+shell.tile.removed_by_user = usunięty przez Ciebie
+# Stan kafelka — pełna linia w szczegółach gry
+shell.tile_line.checking = Kafelek: sprawdzanie…
+shell.tile_line.none = Kafelek: brak
+shell.tile_line.home = Kafelek: na ekranie głównym
+shell.tile_line.waiting_smp = Kafelek: czeka na ShadowMountPlus
+shell.tile_line.no_smp = Kafelek: zainstalowany (ShadowMountPlus nie odpowiada)
+shell.tile_line.conflict = Kafelek: konflikt ID z inną aplikacją
+shell.tile_line.cleanup = Kafelek: usunięty, rejestracja do wyczyszczenia — wybierz “Usuń kafelek” ponownie
+shell.tile_line.removed_by_user = Kafelek: usunięty przez Ciebie (nie będzie tworzony automatycznie)
+# Zakładki biblioteki
+shell.tab.all = Wszystkie
+shell.tab.installed = Zainstalowane
+shell.tab.favorites = Ulubione
+shell.tab.dlc = DLC i inne
+shell.tab.steam = Steam
+shell.tab.epic = Epic
+shell.tab.gog = GOG
+shell.tab.local = Lokalne
+# Pozycje list: szczegóły gry, menu Options, Ustawienia, Konta, ekrany kont Epic/GOG, Cloud, start gry
+shell.item.details = Szczegóły
+shell.item.play = Graj
+shell.item.install = Zainstaluj…
+shell.item.pause = Wstrzymaj pobieranie
+shell.item.resume = Wznów pobieranie
+shell.item.cancel_download = Anuluj pobieranie
+shell.item.manage = Zarządzaj…
+shell.item.verify = Sprawdź pliki
+shell.item.update = Aktualizuj
+shell.item.move = Przenieś…
+shell.item.uninstall = Odinstaluj…
+shell.item.favorites = Ulubione
+shell.item.profile = Profil gry
+shell.item.cloud = Steam Cloud
+shell.item.tile = Utwórz kafelek
+shell.item.sort = Sortowanie
+shell.item.tab = Pokaż
+shell.item.search = Szukaj…
+shell.item.clear_search = Wyczyść wyszukiwanie
+shell.item.refresh = Synchronizuj biblioteki…
+shell.item.cloud_local = Zachowaj zapisy z PS5
+shell.item.cloud_remote = Pobierz zapisy z chmury
+shell.item.cloud_account = Potwierdź konto i synchronizuj
+shell.item.cloud_skip = Nie synchronizuj teraz
+shell.item.cancel = Anuluj
+shell.item.retry = Spróbuj ponownie
+shell.item.skip_cloud = Uruchom bez synchronizacji
+shell.item.close = Zamknij
+shell.item.set_start = Ekran startowy
+shell.item.set_target = Domyślny nośnik
+shell.item.set_renderer = Renderer
+shell.item.set_tiles = Kafelek gry po instalacji
+shell.item.set_storage = Diagnostyka zapisu
+shell.item.set_language = Język gier
+shell.item.cover = Okładka…
+shell.item.sgdb_key = Klucz SteamGridDB
+shell.item.sgdb_remove = Usuń klucz SteamGridDB
+shell.item.epic_account = Konto Epic Games
+shell.item.epic_qr = Zaloguj kodem QR
+shell.item.epic_code = Zaloguj kodem autoryzacyjnym…
+shell.item.enter_code = Wpisz kod…
+shell.item.cancel_sign_in = Anuluj logowanie
+shell.item.epic_logout = Wyloguj z Epic Games
+shell.item.steam_account = Konto Steam
+shell.item.set_sync = Synchronizuj biblioteki przy starcie
+shell.item.tile_remove = Usuń kafelek…
+# Zarządzaj… → nowy prefiks Wine gry z zachowaniem zapisów (docs/WINDOWS_RESET.md)
+shell.item.windows_reset = Resetuj Windows…
+# L2 (docs/STEAM_INSTALL_L2.md): Zarządzaj… → lista DLC gry Steam; przełącznik ścieżki steamapps\common
+shell.item.dlc = DLC…
+# L3 „Moje presety” (docs/GAME_PRESETS.md): menu nad „Profil gry”
+shell.item.preset_save = Zapisz jako mój preset…
+shell.item.preset_unlink = Odłącz od presetu
+shell.item.preset_export_game = Eksportuj ustawienia gry…
+shell.item.preset_import = Importuj z pliku…
+shell.item.preset_apply = Użyj dla tej gry
+shell.item.preset_update = Zaktualizuj z ustawień tej gry
+shell.item.preset_rename = Zmień nazwę…
+shell.item.preset_export = Eksportuj do pliku…
+shell.item.preset_delete = Usuń preset…
+shell.item.preset_loading = Wczytywanie presetów…
+shell.item.preset_none = Nie masz jeszcze presetów
+shell.item.preset_failed = Nie udało się wczytać presetów
+shell.item.preset_damaged = Plik presetów jest uszkodzony
+shell.item.preset_file_game = Ustawienia gry
+shell.item.preset_no_files = Brak plików .ps5pcgl na dyskach
+shell.item.preset_scanning = Szukanie plików…
+shell.item.preset_no_drive = Brak dysku do zapisu
+shell.value.preset_used = Używany
+# {count} = liczba gier używających presetu
+shell.value.preset_games[one] = {count} gra
+shell.value.preset_games[few] = {count} gry
+shell.value.preset_games[many] = {count} gier
+shell.value.preset_games[other] = {count} gry
+# {file} = nazwa pliku, {drive} = dysk („USB 1”)
+shell.value.preset_file = {file} · {drive}
+# {size} = wolne miejsce („12,4 GB”)
+shell.value.preset_free = wolne {size}
+shell.item.steam_path = Ścieżka Steam (steamapps)
+# {id} = AppID dodatku, gdy biblioteka nie zna jego nazwy
+shell.item.dlc_unnamed = DLC {id}
+shell.item.dlc_loading = Wczytywanie listy DLC…
+shell.item.dlc_failed = Nie udało się wczytać listy DLC
+shell.item.dlc_none = Brak DLC do zarządzania
+# Wartość wiersza DLC: {state} = Włączone/Wyłączone, {size} = rozmiar na dysku
+shell.value.dlc_row = {state} · {size}
+shell.value.dlc_row_queued = {state} · {size} · w kolejce
+shell.value.dlc_queued = {state} · w kolejce
+shell.value.steam_path_on = Włączona
+shell.value.steam_path_off = Wyłączona
+shell.item.set_covers = Pobierz wszystkie okładki
+shell.item.set_cache = Wyczyść cache…
+shell.item.meta_search = Wyszukaj dane gry…
+shell.item.meta_rename = Zmień nazwę…
+shell.item.meta_unmatch = Usuń dopasowanie
+shell.item.local_copy = Kopiuj na konsolę
+shell.item.local_delete = Usuń grę…
+shell.item.gog_account = Konto GOG
+shell.item.gog_lan = Zaloguj przez telefon
+shell.item.gog_code = Zaloguj kodem…
+shell.item.gog_logout = Wyloguj z GOG
+shell.item.set_data = Wyczyść dane odinstalowanych gier…
+shell.item.set_sgdb_auto = Okładki SteamGridDB dla GOG i Epic
+shell.item.set_dlc_tab = Pokaż zakładkę DLC i inne
+shell.item.set_sounds = Dźwięki interfejsu
+shell.item.set_version = Wersja aplikacji
+shell.item.favorite_remove = Usuń z ulubionych
+shell.item.favorite_add = Dodaj do ulubionych
+shell.item.cancel_operation = Anuluj operację
+shell.item.covers_stop = Przerwij pobieranie okładek
+# Wartości wierszy (prawa kolumna)
+shell.value.with_base_game = z grą podstawową
+shell.value.unsupported = nieobsługiwane
+shell.value.soon = wkrótce
+shell.value.signing_out = Wylogowywanie…
+shell.value.syncing = Synchronizacja…
+shell.value.sync_failed = Błąd synchronizacji
+shell.value.connected = Połączono
+shell.value.reconnecting = Ponowne łączenie…
+shell.value.signing_in = Logowanie…
+shell.value.not_connected = Nie połączono
+shell.value.error_sign_in = Błąd — zaloguj ponownie
+# Konto Steam: krok synchronizacji {step} z {total}
+shell.value.sync_step = Synchronizacja {step}/{total}…
+shell.value.target_missing = Nośnik niedostępny
+shell.value.renderer_cpu = Procesor (CPU)
+shell.value.yes_no_key = Tak — brak klucza
+shell.value.preparing = Przygotowanie…
+# „Pobierz wszystkie okładki”: {count} = okładki, których nie udało się pobrać
+shell.value.done_failed = Gotowe · nieudane: {count}
+shell.value.done = Gotowe
+# Wartość przełącznika (Ustawienia, Dźwięki interfejsu)
+shell.value.on = Włączone
+shell.value.off = Wyłączone
+# {version} = numer wersji (np. 1.0.0), {build} = identyfikator buildu (12 znaków hex)
+shell.value.version = {version} (build {build})
+# {done}/{total} = okładki sprawdzone / wszystkie
+shell.value.stopped = Przerwano ({done}/{total})
+shell.value.clearing = Czyszczenie…
+shell.value.cleared = Wyczyszczono
+shell.value.not_all_removed = Nie wszystko usunięto
+# {done}/{total} = gry, których dane usunięto / wszystkie
+shell.value.removing = Usuwanie… {done}/{total}
+shell.value.checking = Sprawdzanie…
+# {size} = zwolnione miejsce („2,4 GB”)
+shell.value.freed_partial = Zwolniono {size} · nie wszystko usunięto
+shell.value.freed = Zwolniono {size}
+shell.value.key_saved = Zapisany
+shell.value.key_none = Brak — wpisz klucz
+shell.value.saving = Zapisywanie…
+shell.value.unknown = Nieznany
+# Rodzaje okładek w wyborze okładki
+shell.cover_kind.cover_2x = Okładka 2x
+shell.cover_kind.cover = Okładka
+shell.cover_kind.store = Okładka sklepu
+shell.cover_kind.header = Nagłówek
+shell.cover_kind.capsule = Kapsuła pozioma
+shell.cover_kind.background = Grafika tła
+shell.cover_kind.sgdb = SteamGridDB
+# Klawisze w wyborze klawisza („Sterowanie”) — krótkie (siatka przycisków)
+shell.key.space = Spacja
+shell.key.up = Góra
+shell.key.down = Dół
+shell.key.left = Lewo
+shell.key.right = Prawo
+shell.key.mouse_left = Mysz L
+shell.key.mouse_right = Mysz P
+shell.key.mouse_middle = Mysz Ś
+shell.key.none = Brak
+shell.key.mouse_x1 = Mysz X1
+shell.key.mouse_x2 = Mysz X2
+shell.key.wheel_up = Kółko G
+shell.key.wheel_down = Kółko D
+shell.key.wheel_left = Kółko L
+shell.key.wheel_right = Kółko P
+# Przypisanie przycisku — pełna wartość wiersza
+shell.binding.mouse_left = Mysz: lewy
+shell.binding.mouse_right = Mysz: prawy
+shell.binding.mouse_middle = Mysz: środkowy
+shell.binding.mouse_x1 = Mysz: X1 (wstecz)
+shell.binding.mouse_x2 = Mysz: X2 (dalej)
+shell.binding.wheel_up = Kółko: w górę
+shell.binding.wheel_down = Kółko: w dół
+shell.binding.wheel_left = Kółko: w lewo
+shell.binding.wheel_right = Kółko: w prawo
+# Edytor „Sterowanie”: wiersze
+shell.controls.mode = Tryb sterowania
+shell.controls.preset = Preset
+shell.controls.mouse = Kursor myszy
+shell.controls.speed = Prędkość kursora
+shell.controls.deadzone = Martwa strefa gałek
+shell.controls.trigger_deadzone = Martwa strefa L2/R2
+shell.controls.rumble = Siła wibracji
+shell.controls.trigger_rumble = Triggery: wibracja
+shell.controls.trigger_resistance = Triggery: opór
+shell.controls.light_bar = Light bar
+shell.controls.switch_keys = Klawisze przełączania
+shell.controls.players = Gracze
+# Przyciski DualSense (wiersze przypisań)
+shell.button.cross = Krzyżyk
+shell.button.circle = Kółko
+shell.button.square = Kwadrat
+shell.button.triangle = Trójkąt
+shell.button.l1 = L1
+shell.button.r1 = R1
+shell.button.l2 = L2
+shell.button.r2 = R2
+shell.button.l3 = L3
+shell.button.r3 = R3
+shell.button.dpad_up = Krzyżak w górę
+shell.button.dpad_down = Krzyżak w dół
+shell.button.dpad_left = Krzyżak w lewo
+shell.button.dpad_right = Krzyżak w prawo
+shell.button.options = Options
+shell.button.create = Create
+shell.button.touchpad = Panel dotykowy
+shell.button.lstick_up = Lewa gałka w górę
+shell.button.lstick_down = Lewa gałka w dół
+shell.button.lstick_left = Lewa gałka w lewo
+shell.button.lstick_right = Lewa gałka w prawo
+shell.button.rstick_up = Prawa gałka w górę
+shell.button.rstick_down = Prawa gałka w dół
+shell.button.rstick_left = Prawa gałka w lewo
+shell.button.rstick_right = Prawa gałka w prawo
+# Wartości edytora „Sterowanie”
+shell.controls.mode_xbox = Pad Xbox
+shell.controls.mode_dualsense = DualSense
+shell.controls.mode_keyboard = Klawiatura i mysz
+shell.controls.mode_mixed = Mieszany
+shell.controls.mode_playstation = PlayStation (DualShock 4)
+shell.controls.auto_xbox = Automatycznie: pad Xbox
+shell.controls.auto_dualsense = Automatycznie: DualSense
+shell.controls.auto_keyboard = Automatycznie: klawiatura
+shell.controls.auto_mixed = Automatycznie: mieszany
+shell.controls.preset_custom = Własny
+shell.controls.preset_wasd = WASD + mysz
+shell.controls.preset_arrows = Strzałki
+# Kursor myszy: wyłączony / sterowany gałką
+shell.controls.mouse_off = Wyłączony
+shell.controls.mouse_left = Lewa gałka
+shell.controls.mouse_right = Prawa gałka
+shell.controls.as_game = Jak w grze
+# Wibracje/triggery: wyłączone
+shell.controls.off = Wyłączone
+shell.controls.light_console = Jak konsola
+shell.controls.light_blue = Niebieski
+shell.controls.light_red = Czerwony
+shell.controls.light_green = Zielony
+shell.controls.light_orange = Pomarańczowy
+shell.controls.light_pink = Różowy
+shell.controls.light_turquoise = Turkusowy
+shell.controls.light_off = Wyłączony
+shell.controls.switch_profile = Z profilu
+# „Profil gry”: wiersze
+shell.gp.executable = Plik uruchomieniowy
+shell.gp.arguments = Parametry
+shell.gp.workdir = Katalog roboczy
+shell.gp.graphics = Grafika
+shell.gp.ddraw = DirectDraw
+shell.gp.controls = Sterowanie
+shell.gp.runtime = Opcje runtime
+shell.gp.cloud = Synchronizacja z chmurą
+shell.gp.steam = Emulacja Steam
+shell.gp.language = Język gry
+shell.gp.presets = Moje presety
+shell.gp.preset_own = Własne ustawienia
+# „Profil gry”: wartości; {file} = nazwa wykrytego pliku
+shell.gp.exe_detected = Automatycznie (wykryto: {file})
+# {arguments} = parametry startu podane przez Steam
+shell.gp.args_steam = Ze Steam: {arguments}
+shell.gp.args_steam_none = Ze Steam (brak)
+shell.gp.none = Brak
+shell.gp.game_folder = Folder gry
+shell.gp.file_folder = folder pliku
+shell.gp.runtime_chooses = runtime wybiera
+# {name} = wykryta grafika (DXVK, OpenGL, GDI, Direct3D 12)
+shell.gp.detected = wykryto: {name}
+shell.gp.ddraw_wine = Wbudowany Wine
+# Wiersz „Grafika”: tryby Direct3D z Wine (runtime .23, możliwość wine_d3d_config)
+shell.gp.graphics_wined3d = WineD3D na Vulkanie
+shell.gp.graphics_2d = Tylko 2D (DirectDraw)
+shell.gp.ddraw_game = Z gry
+shell.gp.cloud_off = Wyłączona
+shell.gp.cloud_on = Włączona
+shell.gp.steam_client = Klient Steam (steamclient)
+shell.gp.steam_api = Biblioteka steam_api
+shell.gp.steam_client_lower = klient Steam
+shell.gp.steam_api_lower = biblioteka steam_api
+shell.gp.lang_checking = sprawdzanie…
+shell.gp.lang_console = język konsoli
+# {used} = język, którego użyje start; {chosen} = wybrany, którego gra nie ma
+shell.gp.lang_fallback = {used} (wybrano: {chosen})
+# Podsumowanie „Opcje runtime”: {width}×{height}, {scaling}, potem kolejne elementy shell.gp.list_next
+shell.gp.runtime_summary = {width}×{height}, {scaling}
+# Kolejny element listy w podsumowaniu („, nakładka”)
+shell.gp.list_next = , {item}
+shell.gp.scaling_fit = dopasuj
+shell.gp.scaling_integer = wielokrotność
+shell.gp.scaling_stretch = rozciągnij
+shell.gp.summary_overlay = nakładka
+shell.gp.summary_fps = FPS
+shell.gp.summary_env = zmienne
+shell.gp.summary_wine_log = log Wine
+# „Opcje runtime”: wiersze
+shell.rt.desktop = Rozdzielczość pulpitu
+shell.rt.scaling = Skalowanie
+shell.rt.view = Widok
+shell.rt.fps = Nakładka wydajności
+shell.rt.cpu = Procesor gier 32-bitowych
+shell.rt.threads = Planowanie wątków
+shell.rt.shared_input = Wspólne wejście
+shell.rt.fast_clock = Szybki zegar (TSC)
+shell.rt.wine_debug = Log diagnostyczny Wine
+shell.rt.wine_channels = Własne kanały Wine
+shell.rt.audio = Wyjście dźwięku
+shell.rt.refresh = Wyjście 120 Hz
+shell.rt.overlay = Nakładka w grze (Options + Create)
+shell.rt.guard = Ochrona pamięci
+shell.rt.no_frame = Zamknij po braku klatek
+# „Opcje runtime” (runtime .23, możliwość child_processes): gra może uruchamiać procesy pomocnicze
+shell.rt.children = Procesy pomocnicze
+# „Opcje runtime” (runtime .23, możliwość dxvk3): wersja DXVK w prefiksie gry
+shell.rt.dxvk = DXVK
+# „Opcje runtime” (1.2.8): natywny D3DX (d3dx9 Microsoftu z kabinetów DirectX posiadanych gier) zamiast wbudowanego w Wine
+shell.rt.d3dx = Natywny D3DX
+# {number} = numer zmiennej (1–5)
+shell.rt.env = Zmienna środowiska {number}
+# „Opcje runtime”: wartości
+shell.rt.scaling_fit = Dopasuj (proporcje)
+shell.rt.scaling_integer = Całkowita wielokrotność
+shell.rt.scaling_stretch = Rozciągnij
+shell.rt.view_desktop = Cały pulpit Wine
+shell.rt.view_window = Okno gry
+shell.rt.fps_off = Wyłączona
+shell.rt.fps_on = FPS
+shell.rt.fps_extended = Rozszerzona
+shell.rt.cpu_native = Natywny (WoW64)
+shell.rt.cpu_translator = Translator
+shell.rt.cpu_64 = Nie dotyczy (gra 64-bitowa)
+shell.rt.wine_off = Wyłączony
+shell.rt.wine_basic = Podstawowy
+shell.rt.wine_detailed = Szczegółowy
+shell.rt.wine_custom = Własne kanały
+shell.rt.add = — (dodaj)
+shell.rt.audio_stereo = Stereo
+shell.rt.audio_51 = 5.1
+shell.rt.audio_71 = 7.1
+shell.rt.overlay_auto = Automatycznie (gry DXVK)
+shell.rt.overlay_on = Włączona
+shell.rt.overlay_off = Wyłączona
+shell.rt.guard_on = Włączona
+shell.rt.guard_off = Wyłączona
+shell.rt.no_frame_default = Po 3 min (domyślnie)
+shell.rt.no_frame_60 = Po 1 min
+shell.rt.no_frame_600 = Po 10 min
+shell.rt.no_frame_off = Nigdy
+# „DXVK”: wersja runtime’u (2.6.2) albo testowa 3.1.1
+shell.rt.dxvk_default = Domyślny (2.6.2)
+shell.rt.dxvk_3 = 3.1.1 (test)
+# „Natywny D3DX”: automatycznie (gry z listy poprawek), włączony, wyłączony
+shell.rt.d3dx_auto = Automatycznie (lista gier)
+shell.rt.d3dx_on = Włączony
+shell.rt.d3dx_off = Wyłączony
+# Błędy pól tekstowych (klawiatura ekranowa)
+shell.text_error.sgdb_key = Klucz SteamGridDB to 16–64 liter i cyfr (z ustawień konta steamgriddb.com).
+shell.text_error.epic_code = Kod autoryzacyjny Epic to 32 znaki: cyfry 0–9 i litery a–f (authorizationCode).
+shell.text_error.empty = Wpisz nazwę gry do wyszukania.
+shell.text_error.wine = Kanały Wine: małe litery, cyfry i znaki _ + - , (np. +reg,+seh), najwyżej 95 znaków.
+shell.text_error.gog_code = To nie jest adres z logowania GOG. Wpisz cały adres (embed.gog.com/on_login_success…) albo wartość po »code=«.
+# ---------- bridge: teksty, które mostek (ui_bridge*.c) wkłada do modelu ----------
+# Usługa Cloud gry (etykiety, powiadomienia)
+bridge.cloud_name.steam = Steam Cloud
+bridge.cloud_name.epic = Chmura Epic
+bridge.cloud_name.gog = Chmura GOG
+# Pobieranie > UiDownload.status (64 B): {operation} = operacja, {state} = stan/etap
+@max = 63
+bridge.download.status = {operation} · {state}
+bridge.download.local_copy = Kopiowanie i weryfikacja
+bridge.download.local_plan = Sprawdzanie folderu gry
+bridge.download.local_remove = Usuwanie plików
+bridge.download.pausing = Wstrzymywanie…
+bridge.download.cancelling = Anulowanie…
+# Pobieranie > UiDownload.hint (96 B): {error} = błąd, {advice} = rada
+@max = 95
+bridge.download.error_advice = {error} — {advice}
+# Uwaga, nie błąd: {count} depotów (części gry) bez licencji pominięto
+@max = 95
+bridge.download.skipped_depots[one] = Pominięto {count} depot bez licencji
+bridge.download.skipped_depots[few] = Pominięto {count} depoty bez licencji
+bridge.download.skipped_depots[many] = Pominięto {count} depotów bez licencji
+# Ustawienia > „Język gier” > UiModel.language_label (64 B): {language} = język konsoli
+@max = 63
+bridge.game_language.auto = Automatycznie ({language})
+
+# === modules ===
+# Teksty modułów (etap E3, ścieżka „moduły”): kody błędów i stanów pobierania, Cloud, instalacji, uruchamiania gier,
+# profilu gry, nośników. Wątki robocze przekazują klucze + parametry (src/i18n_code.h); tekst powstaje w wątku UI.
+
+# ---------- cloud: Steam Cloud (steam_cloud.c; mostek > UiCloud.message, bufor 128 B) ----------
+@max = 127
+mod.cloud.status.none = Ta gra nie korzysta ze Steam Cloud.
+@max = 127
+mod.cloud.status.unsupported = Miejsce zapisów tej gry nie jest jeszcze obsługiwane na konsoli.
+@max = 127
+mod.cloud.status.up_to_date = Zapisy są zsynchronizowane.
+@max = 127
+mod.cloud.status.ready = Zapisy gotowe do synchronizacji.
+@max = 127
+mod.cloud.status.conflict = Zapisy na konsoli i w Steam Cloud różnią się. Wybierz, które zachować.
+@max = 127
+mod.cloud.status.needs_account = Potwierdź konto Steam, zanim zmienimy zapisy w Steam Cloud.
+@max = 127
+mod.cloud.status.unknown = Nieznany stan Steam Cloud.
+@max = 127
+mod.cloud.failure.ok = Gotowe.
+@max = 127
+mod.cloud.failure.argument = Nieprawidłowe dane gry lub lokalizacji zapisów.
+@max = 127
+mod.cloud.failure.transport = Brak połączenia ze Steam. Spróbuj ponownie.
+@max = 127
+mod.cloud.failure.refused = Steam odrzucił żądanie Steam Cloud.
+@max = 127
+mod.cloud.failure.protocol = Steam zwrócił nieprawidłową odpowiedź Steam Cloud.
+@max = 127
+mod.cloud.failure.location = Brak folderu gry lub prefiksu Windows dla zapisów.
+@max = 127
+mod.cloud.failure.too_large = Zapisy tej gry są zbyt duże do synchronizacji.
+@max = 127
+mod.cloud.failure.local_io = Błąd zapisu lub odczytu plików na konsoli.
+@max = 127
+mod.cloud.failure.changed = Steam Cloud zmienił się od sprawdzenia. Sprawdź ponownie.
+@max = 127
+mod.cloud.failure.local_changed = Zapis na konsoli zmienił się od sprawdzenia. Sprawdź ponownie.
+@max = 127
+mod.cloud.failure.download = Nie udało się pobrać zapisu ze Steam Cloud. Spróbuj ponownie.
+@max = 127
+mod.cloud.failure.damaged = Pobrany zapis jest uszkodzony.
+@max = 127
+mod.cloud.failure.upload = Nie udało się wysłać zapisu do Steam Cloud. Spróbuj ponownie.
+@max = 127
+mod.cloud.failure.commit = Steam nie potwierdził wysłanych zapisów.
+@max = 127
+mod.cloud.failure.encrypted = Zaszyfrowane zapisy Steam Cloud nie są obsługiwane.
+@max = 127
+mod.cloud.failure.needs_choice = Najpierw wybierz, które zapisy zachować.
+@max = 127
+mod.cloud.failure.needs_account = Najpierw potwierdź konto Steam.
+@max = 127
+mod.cloud.failure.account = Zalogowane konto Steam zmieniło się. Sprawdź ponownie.
+@max = 127
+mod.cloud.failure.backup = Nie udało się zrobić kopii zapasowej zapisów.
+@max = 127
+mod.cloud.failure.state = Nie udało się zapisać stanu synchronizacji.
+@max = 127
+mod.cloud.failure.cancelled = Synchronizację przerwano.
+@max = 127
+mod.cloud.failure.busy = Synchronizacja tej gry już trwa.
+@max = 127
+mod.cloud.failure.mapping = Nazwy zapisów Steam Cloud nie dają się jednoznacznie przypisać do plików.
+@max = 127
+mod.cloud.failure.not_ready = Najpierw sprawdź stan Steam Cloud.
+@max = 127
+mod.cloud.failure.unknown = Nieznany błąd Steam Cloud.
+# Zapisy w chmurze GOG i Epic (download_manager.c, download_cloud_message)
+@max = 127
+mod.cloud.gog.none = Ta gra nie zapisuje stanu w chmurze GOG.
+@max = 127
+mod.cloud.gog.conflict = Zapisy na konsoli i w chmurze GOG różnią się. Wybierz, które zachować.
+@max = 127
+mod.cloud.gog.not_ready = Zaloguj się do GOG, aby synchronizować zapisy.
+@max = 127
+mod.cloud.gog.transport = Brak połączenia z GOG. Spróbuj ponownie.
+@max = 127
+mod.cloud.gog.refused = GOG odrzucił żądanie zapisów w chmurze.
+@max = 127
+mod.cloud.gog.protocol = GOG zwrócił nieprawidłową odpowiedź.
+@max = 127
+mod.cloud.gog.download = Nie udało się pobrać zapisu z chmury GOG. Spróbuj ponownie.
+@max = 127
+mod.cloud.gog.upload = Nie udało się wysłać zapisu do chmury GOG. Spróbuj ponownie.
+@max = 127
+mod.cloud.epic.none = Ta gra nie zapisuje stanu w chmurze Epic.
+@max = 127
+mod.cloud.epic.conflict = Zapisy na konsoli i w chmurze Epic różnią się. Wybierz, które zachować.
+@max = 127
+mod.cloud.epic.not_ready = Zaloguj się do Epic Games, aby synchronizować zapisy.
+@max = 127
+mod.cloud.epic.transport = Brak połączenia z Epic Games. Spróbuj ponownie.
+@max = 127
+mod.cloud.epic.refused = Epic Games odrzucił żądanie zapisów w chmurze.
+@max = 127
+mod.cloud.epic.protocol = Epic Games zwrócił nieprawidłową odpowiedź.
+@max = 127
+mod.cloud.epic.download = Nie udało się pobrać zapisu z chmury Epic. Spróbuj ponownie.
+@max = 127
+mod.cloud.epic.upload = Nie udało się wysłać zapisu do chmury Epic. Spróbuj ponownie.
+@max = 127
+mod.cloud.epic.encrypted = Zaszyfrowane zapisy w chmurze Epic nie są obsługiwane.
+# Wspólne dla chmury GOG i Epic
+@max = 127
+mod.cloud.provider.mapping = Folderu zapisów tej gry nie da się wskazać na konsoli.
+@max = 127
+mod.cloud.provider.location = Brak folderu gry lub danych instalacji. Użyj opcji Sprawdź pliki.
+
+# ---------- download: kolejka pobierania (download_manager.c; mostek składa UiDownload.status/hint) ----------
+# Stan pozycji kolejki (DL_STATE_*)
+mod.download.state.queued = W kolejce
+mod.download.state.running = W toku
+mod.download.state.paused = Wstrzymano
+mod.download.state.waiting = Oczekiwanie
+mod.download.state.done = Zakończono
+mod.download.state.failed = Błąd
+mod.download.state.cancelled = Anulowano
+mod.download.state.unknown = Nieznany stan
+# Etap pracy (DL_PHASE_*)
+mod.download.phase.appinfo = Pobieranie informacji o grze
+mod.download.phase.depots = Wybór plików gry
+mod.download.phase.manifest = Pobieranie listy plików
+mod.download.phase.plan = Planowanie instalacji
+mod.download.phase.reuse = Kopiowanie istniejących danych
+mod.download.phase.download = Pobieranie
+mod.download.phase.commit = Zatwierdzanie
+mod.download.phase.verify = Sprawdzanie plików
+mod.download.phase.remove = Usuwanie
+mod.download.phase.move = Przenoszenie
+mod.download.phase.validate = Weryfikacja
+# Rodzaj operacji (DL_OP_*)
+mod.download.op.install = Instalacja
+mod.download.op.update = Aktualizacja
+mod.download.op.verify = Sprawdzanie plików
+mod.download.op.uninstall = Odinstalowanie
+mod.download.op.move = Przenoszenie
+mod.download.op.local_copy = Kopiowanie na konsolę
+mod.download.op.local_move = Przenoszenie gry
+mod.download.op.local_delete = Usuwanie gry
+# Błąd pozycji (DL_ERR_*), Steam i wspólne
+mod.download.error.offline = Brak połączenia z kontem Steam
+mod.download.error.network = Błąd połączenia sieciowego
+mod.download.error.cdn = Serwery pobierania Steam są niedostępne
+mod.download.error.not_owned = Steam odmówił dostępu do tej gry
+mod.download.error.no_depots = Brak plików gry dla systemu Windows
+mod.download.error.manifest = Nie udało się pobrać listy plików gry
+mod.download.error.space = Za mało wolnego miejsca
+mod.download.error.storage = Nośnik jest niedostępny
+mod.download.error.io = Błąd zapisu lub odczytu na nośniku
+mod.download.error.plan = Nazwy plików gry nie są obsługiwane na tym nośniku
+mod.download.error.memory = Za mało pamięci
+mod.download.error.damaged = Pliki gry są uszkodzone
+mod.download.error.not_installed = Gra nie jest zainstalowana
+mod.download.error.busy = Gra jest teraz przenoszona lub usuwana
+mod.download.error.internal = Błąd wewnętrzny
+mod.download.error.exists = Na nośniku docelowym jest już folder o tej nazwie
+mod.download.error.unknown = Nieznany błąd
+# Błędy gier GOG i Epic Games (te same kody, słowa platformy)
+mod.download.error.gog.offline = Brak połączenia z kontem GOG
+mod.download.error.gog.cdn = Serwery pobierania GOG są niedostępne
+mod.download.error.gog.not_owned = GOG odmówił dostępu do tej gry
+mod.download.error.gog.no_depots = Brak wersji tej gry do pobrania przez GOG Galaxy (starszy format plików lub tylko instalator offline)
+mod.download.error.epic.offline = Brak połączenia z kontem Epic Games
+mod.download.error.epic.cdn = Serwery pobierania Epic Games są niedostępne
+mod.download.error.epic.not_owned = Epic Games odmówił dostępu do tej gry
+# Rada pod błędem (DL_HINT_*)
+mod.download.hint.sign_in = Zaloguj się do Steam w Ustawieniach.
+mod.download.hint.check_network = Sprawdź połączenie z internetem. Pobieranie wznowi się samo.
+mod.download.hint.retry_later = Spróbujemy ponownie za chwilę.
+mod.download.hint.free_space = Zwolnij miejsce lub wybierz inny nośnik.
+mod.download.hint.connect_drive = Podłącz ponownie nośnik USB.
+mod.download.hint.choose_target = Wybierz inny nośnik.
+mod.download.hint.check_license = Sprawdź, czy gra jest na Twoim koncie Steam.
+mod.download.hint.verify_files = Uruchom sprawdzanie plików gry.
+mod.download.hint.close_apps = Zamknij inne aplikacje i spróbuj ponownie.
+mod.download.hint.report = Zapisz dziennik diagnostyczny i zgłoś problem.
+mod.download.hint.gog.sign_in = Zaloguj się do GOG w Ustawieniach.
+mod.download.hint.gog.check_license = Sprawdź, czy gra jest na Twoim koncie GOG.
+mod.download.hint.epic.sign_in = Zaloguj się do Epic Games w Ustawieniach.
+mod.download.hint.epic.check_license = Sprawdź, czy gra jest na Twoim koncie Epic Games.
+
+# ---------- epic / gog: instalacja i uruchamianie gier Epic Games i GOG ----------
+# Błędy instalatora Epic (epic_install.c); wspólne słowa biorą klucze download.error.*
+mod.epic.install.argument = Nieprawidłowe dane gry Epic
+mod.epic.install.auth = Epic Games odmówił dostępu do plików gry
+mod.epic.install.server = Serwery Epic Games są chwilowo niedostępne
+mod.epic.install.response = Nieprawidłowa odpowiedź Epic Games
+mod.epic.install.key = Brak klucza do zaszyfrowanych plików gry
+mod.gog.install.argument = Nieprawidłowe dane gry GOG
+mod.gog.install.auth = GOG odmówił dostępu do plików gry
+mod.gog.install.not_found = Ta gra nie ma wersji do pobrania przez GOG Galaxy
+mod.gog.install.server = Serwery GOG są chwilowo niedostępne
+mod.gog.install.response = Nieprawidłowa odpowiedź GOG
+mod.gog.install.key = Brak klucza do plików gry
+# Argumenty uruchomienia gry Epic (epic_launch.c); trafiają do szczegółu błędu uruchamiania (96 B)
+@max = 95
+mod.epic.launch.invalid = Brak danych do uruchomienia gry Epic
+@max = 95
+mod.epic.launch.app_name = Nieprawidłowy identyfikator gry Epic
+@max = 95
+mod.epic.launch.account = Nieprawidłowe konto Epic — zaloguj się ponownie
+@max = 95
+mod.epic.launch.sandbox = Nieprawidłowa przestrzeń nazw gry Epic
+@max = 95
+mod.epic.launch.locale = Nieprawidłowy język gry
+@max = 95
+mod.epic.launch.exchange = Nie udało się pobrać kodu logowania Epic
+@max = 95
+mod.epic.launch.cancelled = Uruchamianie anulowane
+@max = 95
+mod.epic.launch.command = Nieprawidłowe argumenty uruchomienia gry
+@max = 95
+mod.epic.launch.ovt_path = Nieprawidłowa ścieżka tokenu własności
+@max = 95
+mod.epic.launch.deployment = Nieprawidłowy identyfikator wdrożenia Epic
+@max = 95
+mod.epic.launch.too_long = Argumenty uruchomienia przekraczają 512 bajtów
+@max = 95
+mod.epic.launch.too_many_words = Za dużo argumentów uruchomienia gry
+
+# ---------- game: profil gry (game_profile.c) ----------
+# Zgodność (GAME_COMPAT_*)
+mod.game.compat.unknown = Nieznany
+mod.game.compat.works = Działa
+mod.game.compat.issues = Problemy
+mod.game.compat.unsupported = Niewspierane
+# Zabezpieczenie (GAME_DRM_*)
+mod.game.drm.unknown = Nieznany
+mod.game.drm.none = Brak
+mod.game.drm.steamworks = Steamworks
+mod.game.drm.steamstub = SteamStub
+mod.game.drm.unwrapped = SteamStub (zdjęty na kopii)
+mod.game.drm.unsupported = Niewspierany (anti-cheat/launcher)
+# Tryb sterowania (GAME_INPUT_*)
+mod.game.input.xinput = Pad Xbox
+mod.game.input.dualsense = DualSense
+mod.game.input.keyboard_mouse = Klawiatura i mysz
+mod.game.input.mixed = Mieszany
+mod.game.input.playstation = PlayStation (DualShock 4)
+# Kolor paska świetlnego (GAME_LIGHT_*)
+mod.game.light.console = Jak konsola
+mod.game.light.blue = Niebieski
+mod.game.light.red = Czerwony
+mod.game.light.green = Zielony
+mod.game.light.orange = Pomarańczowy
+mod.game.light.pink = Różowy
+mod.game.light.cyan = Turkusowy
+mod.game.light.off = Wyłączony
+# Notatki zgodności (GAME_NOTE_*): w profilu zapisany jest kod, tekst powstaje przy wyświetleniu (szczegół błędu, 96 B).
+# {variant} = wariant SteamStub („2.1”), {arch} = architektura („x86”, „x64”)
+@max = 95
+mod.game.note.no_executable = niewspierane: brak pliku wykonywalnego Windows
+@max = 95
+mod.game.note.dll = niewspierane: wybrany plik jest biblioteką DLL
+@max = 95
+mod.game.note.architecture = niewspierane: nieobsługiwana architektura procesora
+@max = 95
+mod.game.note.anticheat = niewspierane: anti-cheat
+mod.game.note.denuvo = niewspierane: Denuvo (wymaga aktywacji w kliencie Steam)
+@max = 95
+mod.game.note.launcher = niewspierane: wymaga zewnętrznego launchera
+@max = 95
+mod.game.note.steamstub_unknown = niewspierane: SteamStub (nieznany wariant)
+@max = 95
+mod.game.note.steamstub = niewspierane: SteamStub {variant} ({arch})
+@max = 95
+mod.game.note.steamstub_tls = niewspierane: SteamStub {variant} ({arch}), start z TLS
+@max = 95
+mod.game.note.dotnet = aplikacja .NET: Wine Mono jest w runtime z .NET (0.2.0-ps5steam.4), starszy go nie ma
+@max = 95
+mod.game.note.session_crash = ostatnia sesja: gra zakończyła się błędem
+@max = 95
+mod.game.note.session_no_frame = ostatnia sesja: brak obrazu
+@max = 95
+mod.game.note.session_start_failed = ostatnia sesja: gra nie wystartowała
+@max = 95
+mod.game.note.session_close_timeout = ostatnia sesja: gra nie zamknęła się
+
+# ---------- game_language: języki gier (steamworks_layer.c; Ustawienia > Język gier, profil > Język gry) ----------
+# Nazwy języków małą literą jak w zdaniu (bufor nazw modelu 40 B)
+@max = 39
+mod.game_language.polish = polski
+@max = 39
+mod.game_language.english = angielski
+@max = 39
+mod.game_language.german = niemiecki
+@max = 39
+mod.game_language.french = francuski
+@max = 39
+mod.game_language.spanish = hiszpański
+@max = 39
+mod.game_language.latam = hiszpański (Ameryka Łacińska)
+@max = 39
+mod.game_language.italian = włoski
+@max = 39
+mod.game_language.portuguese = portugalski
+@max = 39
+mod.game_language.brazilian = portugalski (Brazylia)
+@max = 39
+mod.game_language.russian = rosyjski
+@max = 39
+mod.game_language.ukrainian = ukraiński
+@max = 39
+mod.game_language.czech = czeski
+@max = 39
+mod.game_language.hungarian = węgierski
+@max = 39
+mod.game_language.romanian = rumuński
+@max = 39
+mod.game_language.bulgarian = bułgarski
+@max = 39
+mod.game_language.greek = grecki
+@max = 39
+mod.game_language.turkish = turecki
+@max = 39
+mod.game_language.dutch = niderlandzki
+@max = 39
+mod.game_language.danish = duński
+@max = 39
+mod.game_language.finnish = fiński
+@max = 39
+mod.game_language.norwegian = norweski
+@max = 39
+mod.game_language.swedish = szwedzki
+@max = 39
+mod.game_language.japanese = japoński
+@max = 39
+mod.game_language.koreana = koreański
+@max = 39
+mod.game_language.schinese = chiński uproszczony
+@max = 39
+mod.game_language.tchinese = chiński tradycyjny
+@max = 39
+mod.game_language.thai = tajski
+@max = 39
+mod.game_language.vietnamese = wietnamski
+@max = 39
+mod.game_language.indonesian = indonezyjski
+@max = 39
+mod.game_language.arabic = arabski
+# Gra nie ma wybranego języka; {wanted} = język wybrany, {effective} = język użyty (nazwy z game_language.*)
+@max = 95
+mod.game_language.note = {wanted} niedostępny — {effective}
+
+# ---------- gpu_probe: ekran próby renderera GPU (gpu_probe.c) ----------
+mod.gpu_probe.title = Próba renderera GPU
+# Druga linia: zdanie testowe z polskimi znakami zostaje w każdym języku (sprawdza glify)
+mod.gpu_probe.subtitle = Vulkan (RADV) na VideoOut — zażółć gęślą jaźń
+# {frame} = numer klatki, {build} = identyfikator buildu
+mod.gpu_probe.frame = Klatka {frame} · Build {build}
+
+# ---------- install: rekord i plan instalacji (install_store.c) ----------
+mod.install.state.none = Brak instalacji
+mod.install.state.preparing = Przygotowanie
+mod.install.state.downloading = Pobieranie
+mod.install.state.verifying = Weryfikacja plików
+mod.install.state.installed = Zainstalowano
+mod.install.state.updating = Aktualizacja
+mod.install.state.broken = Instalacja uszkodzona
+mod.install.state.removing = Usuwanie
+mod.install.state.unknown = Nieznany stan instalacji
+mod.install.plan.ok = Plan instalacji poprawny
+mod.install.plan.name = Niedozwolona nazwa pliku w manifeście
+mod.install.plan.collision = Pliki różniące się tylko wielkością liter
+mod.install.plan.path_too_long = Ścieżka pliku zbyt długa dla nośnika
+mod.install.plan.reserved = Nazwa zarezerwowana dla metadanych PS5 PC Game Launcher
+mod.install.plan.manifest = Niespójny manifest
+mod.install.plan.memory = Za mało pamięci na plan instalacji
+mod.install.plan.depot = Manifest innego depotu
+mod.install.plan.unknown = Nieznany błąd planu instalacji
+
+# ---------- launch: uruchamianie gry (game_launch.c) ----------
+# Komunikat błędu uruchamiania (GAME_LAUNCH_E_*)
+mod.launch.error.unavailable = Uruchamianie gier wymaga aplikacji natywnej PS5 PC Game Launcher.
+mod.launch.error.runtime_missing = Brak środowiska Prospero Win (PPSA99995). Zainstaluj pakiet runtime.
+mod.launch.error.runtime_damaged = Pliki środowiska gier są niekompletne lub uszkodzone. Zainstaluj je ponownie.
+mod.launch.error.no_data = Brak dostępu do /data. Uruchom elfldr (port 9021) i spróbuj ponownie.
+mod.launch.error.not_installed = Gra nie jest zainstalowana albo jej pliki są niekompletne.
+mod.launch.error.busy = Gra ma nieukończoną operację w kolejce pobierania.
+mod.launch.error.license = To konto nie ma licencji na tę grę.
+mod.launch.error.offline = Brak połączenia ze Steam: nie można potwierdzić licencji i danych gry.
+mod.launch.error.executable = Nie znaleziono pliku wykonywalnego Windows tej gry.
+mod.launch.error.unsupported = Ta gra nie jest wspierana.
+mod.launch.error.drm = Zabezpieczenie DRM tej gry nie jest obsługiwane.
+mod.launch.error.steamworks = Nie udało się przygotować warstwy Steamworks.
+mod.launch.error.prefix = Nie udało się przygotować środowiska Windows dla tej gry.
+mod.launch.error.space = Za mało miejsca na /data na środowisko Windows tej gry.
+mod.launch.error.profile = Nie udało się przygotować profilu gry dla Prospero Win.
+mod.launch.error.library_full = Biblioteka Prospero Win jest pełna. Usuń nieużywane profile.
+mod.launch.error.refused = System nie uruchomił środowiska gier.
+mod.launch.error.cancelled = Uruchamianie anulowano.
+mod.launch.error.failed = Nie udało się uruchomić gry.
+# Szczegół błędu uruchamiania (UiLaunch.reason, 96 B): stan pakietu runtime
+@max = 95
+mod.launch.runtime.manifest = Manifest środowiska gier jest uszkodzony.
+@max = 95
+mod.launch.runtime.missing = Brakuje plików środowiska gier.
+@max = 95
+mod.launch.runtime.damaged = Pliki środowiska gier są uszkodzone.
+@max = 95
+mod.launch.runtime.exec = Pliki środowiska gier nie mają prawa wykonywania.
+@max = 95
+mod.launch.runtime.read = Nie udało się odczytać środowiska gier.
+# Szczegół błędu uruchamiania (UiLaunch.reason, 96 B)
+@max = 95
+mod.launch.reason.foreign = Uruchamianie gier tej platformy nie jest jeszcze obsługiwane.
+@max = 95
+mod.launch.reason.no_vkd3d = Gra wymaga Direct3D 12, a ten runtime nie ma VKD3D.
+@max = 95
+mod.launch.reason.unknown_key = Profil sterowania zawiera nieznany klawisz.
+@max = 95
+mod.launch.reason.busy = Zakończ albo anuluj operację tej gry w Pobieraniu.
+@max = 95
+mod.launch.reason.drive = Nośnik z grą jest niedostępny.
+@max = 95
+mod.launch.reason.incomplete = Pliki gry są niekompletne. Użyj opcji Sprawdź pliki.
+@max = 95
+mod.launch.reason.sign_in = Zaloguj się do Steam, aby potwierdzić licencję.
+@max = 95
+mod.launch.reason.profile_damaged = Profil gry jest uszkodzony albo zapisała go nowsza wersja.
+@max = 95
+mod.launch.reason.steam_data = Nie udało się pobrać danych gry ze Steam. Sprawdź połączenie.
+@max = 95
+mod.launch.reason.exe_missing = Plik wykonywalny gry nie istnieje.
+@max = 95
+mod.launch.reason.exe_invalid = Plik wykonywalny gry nie jest poprawnym programem Windows.
+@max = 95
+mod.launch.reason.read = Nie udało się odczytać pliku gry.
+@max = 95
+mod.launch.reason.stub_licence = Licencja konta nie obejmuje pliku gry (SteamStub).
+@max = 95
+mod.launch.reason.stub_verify = Kopia bez SteamStub nie przeszła weryfikacji.
+@max = 95
+mod.launch.reason.file_busy = Plik gry jest właśnie zapisywany. Spróbuj ponownie.
+@max = 95
+mod.launch.reason.stub_copy = Nie udało się zapisać kopii pliku gry bez SteamStub.
+@max = 95
+mod.launch.reason.user_unsupported = niewspierane: oznaczone w profilu gry
+@max = 95
+mod.launch.reason.unsupported = niewspierane
+# Niewspierany SteamStub z przyczyną; {variant}, {arch} jak w game.note.steamstub, {why} = steamstub.reason.*
+@max = 95
+mod.launch.reason.steamstub_why = niewspierane: SteamStub {variant} ({arch}): {why}
+@max = 95
+mod.launch.reason.steamstub_tls_why = niewspierane: SteamStub {variant} ({arch}), start z TLS: {why}
+@max = 95
+mod.launch.reason.steamstub_unknown_why = niewspierane: SteamStub (nieznany wariant): {why}
+@max = 95
+mod.launch.reason.no_template = Brak szablonu środowiska Windows dla tej wersji runtime.
+@max = 95
+mod.launch.reason.template_damaged = Szablon środowiska Windows jest uszkodzony.
+@max = 95
+mod.launch.reason.client_path = Ścieżka gry jest za długa dla emulacji klienta Steam.
+@max = 95
+mod.launch.reason.client_registry = Nie udało się zapisać rejestru klienta Steam w środowisku Windows gry.
+@max = 95
+mod.launch.reason.presets = Nie udało się zapisać presetów sterowania.
+@max = 95
+mod.launch.reason.runtime_old = Ustawienia gry wymagają nowszej wersji runtime.
+# {code} = kod błędu generatora profilu (liczba)
+@max = 95
+mod.launch.reason.generator = Generator profilu odrzucił ustawienia gry (kod {code}).
+@max = 95
+mod.launch.reason.profile_save = Nie udało się zapisać profilu Prospero Win.
+@max = 95
+mod.launch.reason.epic_install = Brak danych instalacji gry Epic. Użyj opcji Sprawdź pliki.
+@max = 95
+mod.launch.reason.gog_install = Brak danych instalacji gry GOG. Użyj opcji Sprawdź pliki.
+@max = 95
+mod.launch.reason.args_long = Argumenty gry są za długie dla Prospero Win.
+@max = 95
+mod.launch.reason.local_folder = Folder gry lokalnej nie został znaleziony.
+@max = 95
+mod.launch.reason.local_unsupported = niewspierane: wymaga launchera wydawcy albo anti-cheat
+@max = 95
+mod.launch.reason.local_no_exe = Nie znaleziono programu gry — wybierz plik w profilu gry.
+@max = 95
+mod.launch.reason.publisher_launcher = niewspierane: wymaga launchera wydawcy
+@max = 95
+mod.launch.reason.epic_ownership = Epic Games nie wydał tokenu własności gry.
+@max = 95
+mod.launch.reason.epic_exchange = Epic Games nie wydał kodu logowania dla gry. Spróbuj ponownie.
+@max = 95
+mod.launch.reason.profiles_list = Nie udało się zapisać listy gier Prospero Win.
+# Notatka w profilu bez kodu (tekst zapisany przez starszą wersję albo przez gracza); {text} = ta notatka, bez tłumaczenia
+@max = 95
+mod.launch.reason.note_text = {text}
+
+# ---------- profile: edytor profilu gry (prospero_env.h; komunikat pod polem) ----------
+mod.profile.env.format = Wpisz zmienną jako NAZWA=WARTOŚĆ.
+mod.profile.env.name_chars = Nazwa: wielkie litery A–Z, cyfry i _ (do 47 znaków).
+mod.profile.env.family = Nazwa musi zaczynać się od PW_, DXVK_, MESA_, GALLIUM_, ZINK_, RADV_, VK_ lub VKD3D_ (albo być LC_ALL).
+mod.profile.env.reserved = Tę zmienną ustawia sam runtime.
+mod.profile.env.value_chars = Wartość: litery, cyfry i _ + - , . = : / (1–95 znaków).
+mod.profile.env.hud = DXVK_HUD i GALLIUM_HUD wymagają wyłączonego licznika FPS.
+mod.profile.env.duplicate = Ta zmienna jest już ustawiona.
+mod.profile.env.too_many = Najwyżej 5 zmiennych środowiska.
+mod.profile.env.locale = LC_ALL: nazwa lokalizacji, np. pl_PL.UTF-8 albo en_US.UTF-8.
+# WINE_D3D_CONFIG w „Zmienna środowiska N” (runtime .23): dozwolone ustawienia wined3d
+mod.profile.env.d3d_config = WINE_D3D_CONFIG: renderer=vulkan|gl|no3d, VideoMemorySize=256–16384, csmt=0|1, rozdzielone przecinkiem.
+mod.profile.args.long = Parametry mogą mieć najwyżej 511 bajtów.
+mod.profile.args.chars = Parametry zawierają niedozwolony znak.
+mod.profile.args.quotes = Zamknij cudzysłów " (parzysta liczba znaków ").
+
+# ---------- startup: powiadomienie startowe PS5 (main.c; tylko ASCII, druga linia — prefiks „ELF dziala! Build” stały) ----------
+mod.startup.data_conflict = Znaleziono dwa katalogi danych: /data/ps5steam i /data/ps5pcgamelauncher. Uzywany jest nowy; stary zostal bez zmian - usun go recznie po sprawdzeniu.
+
+# ---------- steamstub: SteamStub (steamstub.c) ----------
+# Dlaczego nie da się zdjąć SteamStub (STEAMSTUB_REASON_*); wstawiane jako {why}
+mod.steamstub.reason.variant = nierozpoznany układ nagłówka tego wariantu
+mod.steamstub.reason.tls = start z TLS bez jednoznacznego oryginalnego wywołania
+mod.steamstub.reason.flags = nieznane flagi nagłówka
+mod.steamstub.reason.unknown = nierozpoznany wariant nakładki
+mod.steamstub.reason.layout = nagłówek niezgodny z plikiem
+# Opis wykrytego SteamStub (steamstub_describe); niewspierany: game.note.steamstub*
+mod.steamstub.describe.none = brak SteamStub
+mod.steamstub.describe.unknown = niewspierane: SteamStub (nieznany wariant, {arch})
+mod.steamstub.describe.supported = SteamStub {variant} ({arch})
+mod.steamstub.describe.supported_tls = SteamStub {variant} ({arch}), start z TLS
+
+# ---------- steamworks: warstwa Steamworks (steamworks_layer.c; szczegół błędu uruchamiania) ----------
+mod.steamworks.ok = Warstwa Steamworks gotowa.
+@max = 95
+mod.steamworks.argument = Nieprawidłowe dane gry lub konta.
+@max = 95
+mod.steamworks.license = Brak potwierdzonej licencji tej gry na zalogowanym koncie.
+mod.steamworks.emulator = Brak lub uszkodzony plik emulatora Steamworks w pakiecie runtime. Zainstaluj runtime ponownie.
+@max = 95
+mod.steamworks.read = Nie można odczytać biblioteki steam_api gry.
+@max = 95
+mod.steamworks.backup = Nie można zachować kopii oryginalnej biblioteki steam_api.
+mod.steamworks.original = Utracono oryginalną bibliotekę steam_api gry. Użyj “Sprawdź pliki”, aby ją przywrócić.
+@max = 95
+mod.steamworks.write = Nie można podmienić biblioteki steam_api gry.
+@max = 95
+mod.steamworks.settings = Nie można zapisać ustawień Steamworks gry.
+mod.steamworks.limit = Gra przekracza limity warstwy Steamworks (liczba lub rozmiar bibliotek, długość ścieżki).
+@max = 95
+mod.steamworks.unsafe = Niebezpieczny plik w miejscu biblioteki steam_api (dowiązanie lub katalog).
+@max = 95
+mod.steamworks.unknown = Nieznany błąd warstwy Steamworks.
+
+# ---------- storage: nośniki (storage_targets.c) ----------
+# Nazwa nośnika (UiTarget.label, 32 B); {number} = numer gniazda USB od 1
+@max = 31
+mod.storage.target.internal = Pamięć wewnętrzna
+@max = 31
+mod.storage.target.usb = USB {number}
+# Stan nośnika (STORAGE_STATUS_*)
+mod.storage.status.ready = Gotowy
+mod.storage.status.absent = Nośnik niepodłączony
+mod.storage.status.not_writable = Brak zapisu na nośniku
+mod.storage.status.read_only = Nośnik tylko do odczytu
+mod.storage.status.unsupported = Nieobsługiwany system plików (użyj exFAT)
+mod.storage.status.io_error = Błąd odczytu nośnika
+mod.storage.status.full = Brak miejsca na nośniku
+mod.storage.status.unknown = Nieznany stan nośnika
+# Nazwa pliku niezgodna z nośnikiem (STORAGE_NAME_*)
+mod.storage.name.ok = Nazwa poprawna
+mod.storage.name.empty = Pusta nazwa lub pusty element ścieżki
+mod.storage.name.dots = Element ścieżki "." lub ".."
+mod.storage.name.chars = Niedozwolony znak (<>:"/\\|?*)
+mod.storage.name.control = Znak sterujący w nazwie
+mod.storage.name.trailing = Nazwa kończy się spacją lub kropką
+mod.storage.name.reserved = Nazwa zarezerwowana w Windows (CON, PRN, AUX, NUL, COM1-9, LPT1-9)
+mod.storage.name.long = Nazwa dłuższa niż 255 znaków
+mod.storage.name.utf8 = Niepoprawne kodowanie UTF-8
+mod.storage.name.path_long = Ścieżka dłuższa niż 1023 bajty
+mod.storage.name.absolute = Ścieżka bezwzględna
+mod.storage.name.unknown = Nieznany błąd nazwy
+
+# === ui_screens_system.c ===
+# ---------- hint: podpisy przycisków na pasku podpowiedzi (krótkie) ----------
+sys.hint.select = Wybierz
+sys.hint.back = Wstecz
+sys.hint.menu = Menu
+sys.hint.cancel = Anuluj
+sys.hint.change = Zmień
+sys.hint.value = Wartość
+sys.hint.clear = Wyczyść
+sys.hint.search = Szukaj
+sys.hint.run = Uruchom
+sys.hint.position = Pozycja
+sys.hint.open = Otwórz
+sys.hint.edit = Edytuj
+sys.hint.delete = Usuń
+sys.hint.automatic = Automatycznie
+sys.hint.save_back = Zapisz i wróć
+sys.hint.close = Zamknij
+sys.hint.not_now = Nie teraz
+sys.hint.restore = Przywróć
+sys.hint.download = Pobierz
+sys.hint.stop = Przerwij
+sys.hint.assign = Przypisz
+sys.hint.key = Klawisz
+sys.hint.new_key = Wpisz nowy
+sys.hint.delete_key = Usuń klucz
+sys.hint.restore_defaults = Przywróć domyślne
+sys.hint.choose_key = Wybierz klawisz
+sys.hint.restore_steam = Przywróć ze Steam
+sys.hint.search_again = Szukaj ponownie
+
+# ---------- topbar: tytuł powrotu na górnym pasku ----------
+sys.topbar.settings = Ustawienia
+sys.topbar.library = Biblioteka
+sys.topbar.game_details = Szczegóły gry
+sys.topbar.game_profile = Profil gry
+
+# ---------- help: ekran Pomoc (akcja: krótka, kolumna 240 px; opis: jedna linia) ----------
+sys.help.title = Pomoc
+sys.help.subtitle = Sterowanie padem DualSense w PS5 PC Game Launcher
+sys.help.select = Wybierz
+sys.help.select_text = Otwiera ekran, grę lub pozycję menu; w oknach potwierdza.
+sys.help.back = Wstecz
+sys.help.back_text = Wraca do poprzedniego ekranu; na ekranie startowym kończy aplikację.
+sys.help.search = Szukaj
+sys.help.search_text = W bibliotece otwiera klawiaturę; w oknach wykonuje akcję dodatkową.
+sys.help.options = Opcje
+sys.help.options_text = Menu gry i biblioteki: sortowanie, zakładki, instalacja, zarządzanie.
+sys.help.tabs = Zakładki
+sys.help.tabs_text = Biblioteka: Wszystkie, Zainstalowane, Ulubione, platformy. Szczegóły gry: Informacje, Opis.
+sys.help.letter = Litera
+sys.help.letter_text = Poprzednia lub następna litera; przytrzymanie przewija szybko.
+sys.help.favorites = Ulubione
+sys.help.favorites_text = Dodaje grę do ulubionych albo ją z nich usuwa.
+sys.help.menu = Menu
+sys.help.menu_text = Pobieranie, Konta, Połączenie, Ustawienia, Pomoc, Zakończ.
+sys.help.move = Ruch
+sys.help.move_text = Przesuwa zaznaczenie; w ustawieniach w lewo i w prawo zmienia wartość.
+sys.help.typing = Pisanie
+sys.help.typing_text = Na klawiaturze L3 zmienia znaki, R3 to Shift; reszta skrótów na dole. Działa klawiatura USB.
+sys.help.in_game = W grze
+sys.help.in_game_text = Krótko: menu w grze (gry DXVK, runtime .19). Przytrzymaj ok. 1 s: zamyka grę.
+sys.help.control_mode = Sterowanie
+sys.help.control_mode_text = Przytrzymaj razem ok. 1 s: pad Xbox, mieszane, klawiatura (nie w trybie DualSense).
+
+# ---------- exit / logout: okna Zakończenie i Wylogowanie ----------
+sys.exit.title = Zakończyć aplikację?
+sys.exit.body = Wrócisz do menu PS5. Trwające pobieranie zostanie wstrzymane i wznowi się po ponownym uruchomieniu aplikacji.
+sys.exit.stay = Zostań
+sys.exit.quit = Zakończ
+sys.logout.title = Wylogować z PS5?
+sys.logout.title_service = Wylogować i rozłączyć PS5?
+sys.logout.body = Usuwa sesję Steam i lokalne dane konta tej aplikacji.
+sys.logout.next_qr = Następne logowanie wymaga zeskanowania nowego kodu QR.
+sys.logout.next_service = Następne logowanie wymaga ponownego połączenia konta Steam.
+sys.logout.keeps = Zainstalowane gry, ustawienia i konta innych platform zostają na konsoli.
+sys.logout.confirm = Wyloguj
+sys.logout.confirm_service = Wyloguj i rozłącz
+
+# ---------- steam: ekran Konto Steam (logowanie QR) ----------
+# Wiersz stanu (jedna linia, akcent)
+sys.steam.state.start = Wybierz Rozpocznij logowanie.
+sys.steam.state.signed_out = Nie zalogowano.
+sys.steam.state.scan = Zeskanuj kod w Steam Guard.
+sys.steam.state.connecting = Łączenie ze Steam…
+sys.steam.state.active = Sesja Steam aktywna.
+sys.steam.state.rejected = Logowanie zostało odrzucone.
+sys.steam.state.cancelled = Próba logowania anulowana.
+sys.steam.state.expired = Kod wygasł. Rozpocznij nową próbę.
+sys.steam.state.reconnecting = Ponowne łączenie…
+sys.steam.state.session_expired = Sesja wygasła. Zaloguj się ponownie.
+sys.steam.state.unfinished = Steam nie zakończył próby. Spróbuj ponownie.
+sys.steam.state.pair_first = Najpierw sparuj konsolę z Maciem.
+sys.steam.state.net_error = Nie można połączyć ze Steam. Sprawdź sieć i ponów.
+sys.steam.state.mac_unreachable = Mac jest niedostępny. Sprawdź połączenie i ponów.
+sys.steam.state.timeout = Przekroczono czas oczekiwania. Możesz ponowić.
+sys.steam.state.bad_response = Błędna odpowiedź serwisu. Możesz ponowić.
+sys.steam.state.mac_cert = Niezaufany certyfikat Maca. Sprawdź konfigurację.
+sys.steam.state.cancelling = Anulowanie próby…
+sys.steam.state.retrying = Błąd sieci. Ponawiam sprawdzenie…
+sys.steam.state.stale = Próba nieaktualna. Rozpocznij nową.
+sys.steam.state.rate_limit = Limit prób. Odczekaj przed ponowieniem.
+sys.steam.state.library_write = Błąd zapisu biblioteki. Sprawdź Ustawienia.
+sys.steam.state.logged_out = Wylogowano. Dane konta usunięte z PS5.
+sys.steam.state.logged_out_service = Wylogowano. Powiązanie PS5 usunięte.
+sys.steam.state.logout_finishing = Kończę wylogowanie…
+sys.steam.state.logout_data = Nie można usunąć danych. Ponów wylogowanie.
+sys.steam.state.logout_unfinished = Wylogowanie nieukończone. Ponów je przyciskiem obok.
+# Wspólne: certyfikat Steam (Konto Steam, synchronizacja, Diagnostyka sieci)
+sys.steam.cert_failed = Nie można zweryfikować certyfikatu Steam.
+# Błędy synchronizacji biblioteki Steam (LIBERR_*)
+sys.steam.sync.error.service = Serwis na Macu nie odpowiada.
+sys.steam.sync.error.timeout = Steam nie odpowiedział na czas. Spróbuj ponownie.
+sys.steam.sync.error.response = Steam przysłał niepoprawną odpowiedź. Spróbuj później.
+sys.steam.sync.error.network = Brak połączenia ze Steam. Sprawdź sieć.
+sys.steam.sync.error.rate = Steam ogranicza liczbę zapytań. Odczekaj chwilę.
+sys.steam.sync.error.incomplete = Steam przysłał niepełne dane. Spróbuj ponownie.
+sys.steam.sync.error.session = Sesja Steam wygasła. Zaloguj się ponownie.
+sys.steam.sync.error.pairing = Konsola nie jest sparowana z serwisem.
+sys.steam.sync.error.write = Nie udało się zapisać biblioteki na konsoli.
+sys.steam.sync.error.version = Niezgodna wersja serwisu.
+sys.steam.sync.error.internal = Błąd wewnętrzny synchronizacji.
+sys.steam.sync.error.memory = Za mało pamięci na bibliotekę Steam.
+# Wiersz stanu synchronizacji (bufor 160 B); {done}/{total} = postęp, {seconds} = sekundy
+@max = 159
+sys.steam.sync.step.connect = Synchronizacja 1/6: łączenie ze Steam…
+@max = 159
+sys.steam.sync.step.licenses = Synchronizacja 2/6: licencje…
+@max = 159
+sys.steam.sync.step.apps = Synchronizacja 3/6: dane aplikacji…
+@max = 159
+sys.steam.sync.step.playtime = Synchronizacja 4/6: czas gry…
+@max = 159
+sys.steam.sync.step.owned = Synchronizacja 5/6: lista posiadanych gier…
+@max = 159
+sys.steam.sync.step.save = Synchronizacja 6/6: zapisywanie biblioteki…
+@max = 159
+sys.steam.sync.step.licenses_count = Synchronizacja 2/6: licencje {done}/{total}
+@max = 159
+sys.steam.sync.step.apps_count = Synchronizacja 3/6: dane aplikacji {done}/{total}
+@max = 159
+sys.steam.sync.retry = Ponowna próba synchronizacji za {seconds} s…
+@max = 159
+sys.steam.sync.failed = Synchronizacja nie powiodła się.
+# {number} = liczba gier (z odstępem tysięcy: „20 000”); forma wg liczby (bufor 48 B)
+@max = 40
+sys.steam.sync.games[one] = {number} gra
+@max = 40
+sys.steam.sync.games[few] = {number} gry
+@max = 40
+sys.steam.sync.games[many] = {number} gier
+# {games} = sys.steam.sync.games („523 gry”), {date} = data synchronizacji
+@max = 159
+sys.steam.sync.disk_dated = Z pamięci konsoli · {games} · synchronizacja: {date}
+@max = 159
+sys.steam.sync.disk = Z pamięci konsoli · {games}
+@max = 159
+sys.steam.sync.done_dated = Zsynchronizowano: {games} · {date}
+@max = 159
+sys.steam.sync.done = Zsynchronizowano: {games}
+@max = 159
+sys.steam.sync.never = Biblioteka nie została jeszcze zsynchronizowana.
+# Wspólne dla Steam, Epic i GOG (bufor 160 B)
+@max = 159
+sys.sync.failed_cached = Synchronizacja nie powiodła się — biblioteka z pamięci.
+sys.steam.title = Konto Steam
+sys.steam.no_data = Brak danych konta
+sys.steam.sub_ready = Konto połączone. Możesz otworzyć swoją bibliotekę.
+sys.steam.sub_sign_in = Zatwierdź logowanie w oficjalnej aplikacji Steam na telefonie.
+sys.steam.own_apps = Biblioteka zawiera Twoje własne aplikacje.
+sys.steam.session_not_saved = Nie zapisano sesji. Po restarcie wymagany kod QR.
+sys.steam.session_memory = Sesja działa do zamknięcia aplikacji.
+sys.steam.session_saved = Zapisana sesja wróci po ponownym uruchomieniu.
+sys.steam.logout_removes = Wylogowanie usuwa sesję i dane konta.
+sys.steam.step1 = 1. Otwórz Steam Guard na telefonie.
+sys.steam.step2 = 2. Zeskanuj kod z telewizora.
+sys.steam.step3 = 3. Sprawdź nazwę PS5 PC Game Launcher i zatwierdź.
+# {seconds} = sekundy ważności kodu QR (bufor 96 B)
+@max = 95
+sys.steam.code_valid = Ważność kodu: {seconds} s · po zatwierdzeniu otworzymy bibliotekę
+# {id} = SteamID (bufor 96 B)
+@max = 75
+sys.steam.id_line = SteamID: {id} · połączono z siecią Steam
+# Przyciski 2×2 (510 px)
+sys.steam.button.pair = Połącz konsolę
+sys.steam.button.sign_in_again = Zaloguj ponownie
+sys.steam.button.start = Rozpocznij logowanie
+sys.steam.button.reconnect = Ponów połączenie
+sys.steam.button.check = Sprawdź stan
+sys.steam.button.library = Biblioteka
+sys.steam.button.pause = Wstrzymaj łączenie
+sys.steam.button.cancel = Anuluj próbę
+sys.steam.button.finish_logout = Dokończ wylogowanie
+sys.steam.button.logout = Wyloguj z PS5
+sys.steam.button.logout_service = Wyloguj i rozłącz PS5
+
+# ---------- qr / account: wspólne dla ekranów kont (Steam, Epic, GOG) ----------
+sys.qr.hidden = Kod ukryty
+sys.qr.connect_controller = Podłącz kontroler
+sys.qr.placeholder = Kod pojawi się tutaj.
+sys.qr.placeholder_many = Kody pojawią się tutaj.
+sys.account.connected = Konto połączone
+sys.account.reconnecting = Ponowne łączenie…
+sys.account.scan_qr = Zeskanuj kod QR telefonem.
+sys.account.rejected = Logowanie odrzucone.
+sys.account.cancelled = Logowanie anulowane.
+sys.account.failed = Logowanie nie powiodło się.
+sys.account.checking_code = Sprawdzanie kodu…
+sys.account.signing_out = Wylogowywanie…
+sys.account.sync_library = Synchronizacja biblioteki…
+sys.account.library_cached = Biblioteka z pamięci konsoli.
+# {name} = nazwa konta (bufor 160 B)
+sys.account.name_line = Konto: {name}
+# {date} = data ostatniej synchronizacji
+sys.account.synced = Zsynchronizowano: {date}
+
+# ---------- epic: ekran Konto Epic Games ----------
+sys.epic.title = Konto Epic Games
+sys.epic.sub_ready = Gry Epic dołączają do Twojej biblioteki z logo platformy.
+sys.epic.sub_code = Zapasowe logowanie: kod autoryzacyjny przepisany z telefonu.
+sys.epic.sub_qr = Zaloguj się kodem QR na telefonie: epicgames.com/activate.
+sys.epic.error.network = Brak połączenia z Epic Games. Sprawdź sieć.
+sys.epic.error.cert = Nie można zweryfikować certyfikatu Epic Games.
+sys.epic.error.response = Epic Games nie odpowiada poprawnie. Spróbuj później.
+sys.epic.error.session = Sesja Epic wygasła. Zaloguj się ponownie.
+sys.epic.error.code = Kod odrzucony. Pobierz nowy kod i spróbuj ponownie.
+sys.epic.error.write = Nie udało się zapisać danych Epic na konsoli.
+sys.epic.error.library = Nie udało się odczytać biblioteki Epic.
+sys.epic.error.memory = Za mało pamięci na bibliotekę Epic.
+sys.epic.error.action = Epic Games wymaga akcji na koncie (np. nowej umowy). Zaloguj się na epicgames.com.
+sys.epic.state.signed_out = Nie połączono z Epic Games.
+sys.epic.state.connecting = Łączenie konta…
+sys.epic.state.signed_in = Konto Epic Games połączone.
+sys.epic.state.expired = Kod wygasł. Zaloguj się ponownie.
+sys.epic.state.reconnecting = Ponowne łączenie z Epic Games…
+sys.epic.state.session_expired = Sesja Epic wygasła. Zaloguj się ponownie.
+sys.epic.state.unavailable = Konto Epic Games jest niedostępne w tej wersji.
+sys.epic.phase.restore = Łączenie z Epic Games…
+sys.epic.phase.login = Przygotowanie kodu QR…
+sys.epic.phase.sync = Synchronizacja biblioteki Epic…
+# {games}, {dlc}, {unsupported} = liczby pozycji biblioteki
+@max = 159
+sys.epic.counts = Gry: {games} · DLC: {dlc} · nieobsługiwane: {unsupported}
+# {count} = liczba pobranych pozycji
+@max = 159
+sys.epic.sync.step1 = Synchronizacja 1/3: lista gier ({count})…
+@max = 159
+sys.epic.sync.step2 = Synchronizacja 2/3: wersje Windows…
+# {percent} = procent, {done}/{total} = postęp
+@max = 159
+sys.epic.sync.step3 = Synchronizacja 3/3: opisy i okładki {percent}% ({done}/{total})
+sys.epic.code_step1 = 1. Zeskanuj kod i zaloguj się na epicgames.com.
+sys.epic.code_step2 = 2. Skopiuj 32 znaki z pola authorizationCode.
+sys.epic.code_step3 = 3. Wybierz Wpisz kod… i przepisz je klawiaturą.
+sys.epic.qr_step1 = 1. Zeskanuj kod albo otwórz epicgames.com/activate.
+sys.epic.qr_step2 = 2. Sprawdź, czy strona pokazuje kod z telewizora.
+sys.epic.qr_step3 = 3. Zatwierdź; napis o Fortnite na stronie Epic jest normalny.
+sys.epic.info1 = Logowanie kodem QR: telefon z przeglądarką.
+sys.epic.info2 = Zapasowo: kod autoryzacyjny wpisany z klawiatury.
+sys.epic.info3 = Sesja Epic zostaje zaszyfrowana tylko na tej konsoli.
+# {seconds} = sekundy (bufor 96 B)
+@max = 95
+sys.epic.code_valid = Ważność kodu: {seconds} s
+
+# ---------- gog: ekran Konto GOG ----------
+sys.gog.title = Konto GOG
+sys.gog.sub_ready = Gry GOG dołączają do Twojej biblioteki z logo platformy.
+sys.gog.sub_code = Zapasowe logowanie: kod z adresu po zalogowaniu, przepisany klawiaturą.
+sys.gog.sub_lan = Zaloguj się telefonem w tej samej sieci domowej co konsola.
+sys.gog.error.network = Brak połączenia z GOG. Sprawdź sieć.
+sys.gog.error.cert = Nie można zweryfikować certyfikatu GOG.
+sys.gog.error.response = GOG nie odpowiada poprawnie. Spróbuj później.
+sys.gog.error.session = Sesja GOG wygasła. Zaloguj się ponownie.
+sys.gog.error.code = Kod odrzucony albo wygasł. Zaloguj się w GOG jeszcze raz.
+sys.gog.error.address = To nie jest adres z logowania GOG.
+sys.gog.error.write = Nie udało się zapisać danych GOG na konsoli.
+sys.gog.error.library = Nie udało się odczytać biblioteki GOG.
+sys.gog.error.memory = Za mało pamięci na bibliotekę GOG.
+sys.gog.error.lan = Strona w sieci lokalnej nie wystartowała. Wybierz »Zaloguj kodem…«.
+sys.gog.error.attempts = Za dużo nieudanych prób. Zacznij logowanie od nowa.
+sys.gog.state.signed_out = Nie połączono z GOG.
+sys.gog.state.checking = Sprawdzanie kodu z telefonu…
+sys.gog.state.signed_in = Konto GOG połączone.
+sys.gog.state.expired = Strona logowania wygasła. Zaloguj się ponownie.
+sys.gog.state.reconnecting = Ponowne łączenie z GOG…
+sys.gog.state.session_expired = Sesja GOG wygasła. Zaloguj się ponownie.
+sys.gog.state.unavailable = Konto GOG jest niedostępne w tej wersji.
+sys.gog.phase.restore = Łączenie z GOG…
+sys.gog.phase.login = Uruchamianie strony w sieci lokalnej…
+sys.gog.phase.sync = Synchronizacja biblioteki GOG…
+# Podpisy pod kodami QR
+sys.gog.qr.console_page = Strona konsoli
+sys.gog.qr.login = Logowanie GOG
+# {games}, {dlc}, {unsupported} = liczby pozycji biblioteki (bufor 200 B)
+@max = 199
+sys.gog.counts = Gry: {games} · DLC: {dlc} · bez wersji Windows: {unsupported}
+sys.gog.sync.step1 = Synchronizacja 1/3: lista gier…
+sys.gog.sync.step2 = Synchronizacja 2/3: posiadane DLC…
+# {count} = liczba części
+@max = 199
+sys.gog.sync.step3 = Synchronizacja 3/3: opisy i okładki ({count} części)
+sys.gog.install_later = Instalacja gier GOG pojawi się w kolejnej wersji aplikacji.
+sys.gog.code_step1 = 1. Zeskanuj kod i zaloguj się w GOG na telefonie.
+sys.gog.code_step2 = 2. Skopiuj z paska adresu wartość po »code=« (albo cały adres).
+sys.gog.code_step3 = 3. Wybierz Wpisz kod… i przepisz ją klawiaturą.
+sys.gog.code_note = Kod ma ok. 128 znaków i działa tylko kilka minut.
+sys.gog.lan_step1 = 1. Zeskanuj kod »Strona konsoli« telefonem.
+sys.gog.lan_step2 = 2. Wybierz »Zaloguj w GOG« i zaloguj się.
+sys.gog.lan_step3 = 3. Skopiuj adres z paska, wróć do karty konsoli i wklej go.
+sys.gog.lan_step4 = 4. Wybierz »Wyślij do konsoli«.
+sys.gog.info1 = Logowanie przez telefon: strona konsoli w sieci domowej.
+sys.gog.info2 = Zapasowo: kod z adresu po zalogowaniu, wpisany klawiaturą.
+sys.gog.info3 = Sesja GOG zostaje zaszyfrowana tylko na tej konsoli.
+sys.gog.info4 = Nie używaj strony w sieci publicznej (hotel, uczelnia).
+# {time} = pozostały czas m:ss (bufor 96 B)
+@max = 95
+sys.gog.lan_time = Strona działa jeszcze {time}
+# {time} = m:ss, {count} = nieudane próby (z 5)
+@max = 95
+sys.gog.lan_time_failed = Strona działa jeszcze {time} · nieudane próby: {count}/5
+
+# ---------- accounts: ekran Konta ----------
+sys.accounts.title = Konta
+sys.accounts.sub_gog = Zaloguj się do Steam, Epic Games, GOG albo kilku naraz. Bez konta: gry z folderu Games na USB.
+sys.accounts.sub = Zaloguj się do Steam, Epic Games albo obu. Bez konta: gry z folderu Games na USB.
+sys.accounts.info1 = Każda platforma loguje się osobno.
+sys.accounts.info2 = Biblioteka łączy gry zalogowanych kont.
+sys.accounts.info3 = Wylogowanie jednego konta nie usuwa danych drugiego.
+
+# ---------- common (ten plik): brak danych ----------
+sys.common.no_data = Brak danych
+
+# ---------- connection: ekran Połączenie ----------
+sys.connection.title = Połączenie ze Steam
+sys.connection.title_mac = Połączenie z Maciem
+sys.connection.sub = PS5 łączy się bezpośrednio ze Steam. Komputer nie jest wymagany.
+sys.connection.sub_mac = Uruchom serwis PS5 PC Game Launcher na Macu w tej samej sieci.
+sys.connection.checking = Sprawdzam połączenie…
+sys.connection.approve_on_mac = Zatwierdź kod na Macu.
+sys.connection.pair_for_access = Sparuj konsolę, aby uzyskać dostęp.
+sys.connection.pairing_unreadable = Nie można odczytać danych parowania.
+sys.connection.mac_unreachable = Mac jest niedostępny. Sprawdź serwis i ponów.
+sys.connection.console_connected = Konsola połączona. Możesz przejść do konta Steam.
+sys.connection.choose = Wybierz Sprawdź dostęp lub Paruj konsolę.
+sys.connection.checking_steam = Sprawdzam konto Steam…
+sys.connection.sign_in_guard = Zaloguj konto w Steam Guard. Parowanie nie jest wymagane.
+# {code} = kod parowania (6 znaków; bufor 160 B)
+@max = 159
+sys.connection.pairing_code = Kod parowania: {code}
+sys.connection.session_store_error = Zapis sesji niedostępny. Logowanie działa tylko w pamięci.
+sys.connection.session_memory = Sesja tylko w pamięci. Po zamknięciu aplikacji zeskanuj nowy kod QR.
+sys.connection.session_saved = Sesja zapisana na PS5. Po ponownym uruchomieniu wznowimy połączenie.
+sys.connection.session_after_guard = Po zatwierdzeniu w Steam Guard zapiszemy sesję na tej PS5.
+sys.connection.pairing_allows = Parowanie pozwala tej konsoli korzystać z serwisu.
+sys.connection.button.access = Sprawdź dostęp
+sys.connection.button.steam_sign_in = Logowanie Steam
+sys.connection.button.pair = Paruj konsolę
+
+# ---------- network: ekran Diagnostyka sieci ----------
+sys.network.title = Diagnostyka sieci
+sys.network.sub = Bezpośrednie połączenie PS5 ze Steam.
+sys.network.sub_mac = HTTPS z weryfikacją zaufania, adresu i dat certyfikatu.
+sys.network.busy = Trwa operacja. Nawigacja nadal działa.
+sys.network.timeout = Przekroczono czas oczekiwania.
+sys.network.failed = Nie udało się połączyć ze Steam.
+sys.network.cancelled = Przerwano próbę.
+sys.network.steam_ok = HTTPS i WebSocket Steam działają.
+sys.network.needs_guard = Konto wymaga zatwierdzenia w Steam Guard.
+# {ms} = czas, {result} = kod wyniku, {tls} = flagi weryfikacji, {dns} = network.dns.* (bufor 200 B)
+@max = 160
+sys.network.last_attempt = Ostatnia próba: {ms} ms · wynik {result} · TLS {tls} · DNS {dns}
+sys.network.dns.ok = poprawny
+sys.network.dns.unchecked = nie sprawdzano
+sys.network.dns.error = błąd
+sys.network.dns.waiting = oczekiwanie
+sys.network.button.steam = Sprawdź stan Steam
+sys.network.button.https = Sprawdź HTTPS
+sys.network.button.cancel = Anuluj połączenie
+sys.network.phase.idle = Wybierz próbę połączenia lub parowanie.
+sys.network.phase.dns = Sprawdzanie DNS…
+sys.network.phase.connect = Łączenie z Maciem…
+sys.network.phase.tls = Sprawdzanie certyfikatu TLS…
+sys.network.phase.wait = Oczekiwanie na odpowiedź serwisu…
+sys.network.phase.ready = Połączono przez HTTPS. Odpowiedź poprawna.
+sys.network.phase.cert = Odrzucono niezaufany certyfikat.
+sys.network.phase.timeout = Przekroczono limit czasu. Możesz ponowić.
+sys.network.phase.bad_response = Odrzucono niepoprawną odpowiedź serwisu.
+sys.network.phase.error = Nie udało się połączyć z serwisem.
+sys.network.phase.cancelled = Połączenie anulowane.
+# {code} = kod parowania (bufor 200 B)
+@max = 190
+sys.network.pairing.code = Kod parowania: {code} (ważny 2 minuty)
+@max = 199
+sys.network.pairing.granted = Konsola sparowana. Dostęp do API przyznany.
+@max = 199
+sys.network.pairing.denied = Dostęp odrzucony. Wymagane zatwierdzone parowanie.
+@max = 199
+sys.network.pairing.revoked = Parowanie cofnięte. Klucz lokalny usunięty.
+@max = 199
+sys.network.pairing.storage = Nie można odczytać lub zapisać klucza urządzenia.
+# {items}, {zero}, {unknown} = liczby pozycji kontraktu testowego (bufor 200 B)
+@max = 160
+sys.network.contract = Dane testowe / API 1: {items} pozycji · 0 min: {zero} · brak czasu: {unknown}
+# {dns} = network.dns.*, {dns_code}, {ms}, {result}, {tls}, {moves}, {accepts}, {backs} = liczniki (bufor 200 B)
+@max = 130
+sys.network.details = DNS: {dns} ({dns_code}) · czas: {ms} ms · kod: {result} · TLS: {tls} · ruchy {moves}, wybory {accepts}, powroty {backs}
+sys.network.button.contract = Sprawdź kontrakt danych
+sys.network.button.untrusted = Test niezaufanego certyfikatu
+sys.network.button.timeout = Test limitu czasu
+sys.network.button.pair = Paruj z Maciem
+sys.network.button.unpair = Cofnij parowanie
+sys.network.button.no_rights = Test bez uprawnień
+
+# ---------- storage: ekran Diagnostyka zapisu ----------
+sys.storage.title = Diagnostyka zapisu
+# {path} = katalog danych (bufor 128 B)
+@max = 60
+sys.storage.data_root = Katalog danych: {path}
+sys.storage.unknown = nieznany
+sys.storage.tile.connection = Połączenie
+sys.storage.state.default = Brak zapisanych ustawień. Używam domyślnych.
+sys.storage.state.loaded = Wczytano ustawienia z dysku.
+sys.storage.state.recovered = Odzyskano poprzednią poprawną wersję.
+sys.storage.state.saved = Ustawienia zapisane i sprawdzone.
+sys.storage.state.interrupted = Przerwano przed zatwierdzeniem. Poprzedni zapis zachowany.
+sys.storage.state.error = Błąd danych. Sprawdź kod poniżej.
+sys.storage.state.loading = Odczytywanie katalogu danych…
+sys.storage.busy = Trwa operacja na dysku…
+# {free} MiB, {dir_mode}/{file_mode} = uprawnienia ósemkowo, {version}, {code}, {stage}, {start} = ekran startowy (bufor 200 B)
+@max = 150
+sys.storage.details = Wolne: {free} MiB · katalog {dir_mode} · plik {file_mode} · wersja {version} · kod {code} · etap {stage} · zapisany start: {start}
+# {screen} = ekran startowy (przycisk; bufor 64 B)
+@max = 40
+sys.storage.start = Start: {screen}
+sys.storage.button.save = Zapisz ustawienia
+sys.storage.button.interrupt = Przerwij zapis (test)
+sys.storage.button.load = Wczytaj ustawienia
+sys.storage.footer = Krzyżyk zmienia start albo wykonuje akcję. Zmiana startu wymaga zapisania.
+
+# ---------- settings: Ustawienia (opisy wierszy w panelu po prawej, do 5 linii; drugi opis do 4 linii) ----------
+sys.settings.subtitle = Zmiany zapisują się od razu.
+sys.settings.state.default = Brak zapisanego wyboru — używam ustawień domyślnych.
+sys.settings.state.loaded = Wczytano zapisane ustawienia.
+sys.settings.state.recovered = Odzyskano ostatni poprawny zapis.
+sys.settings.state.saved = Ustawienia zapisane.
+sys.settings.state.kept = Zachowano poprzedni zapis.
+sys.settings.state.error = Nie udało się zapisać lub odczytać ustawień.
+sys.settings.state.loading = Wczytywanie ustawień…
+sys.common.saving = Zapisywanie…
+sys.settings.renderer.cpu = Procesor (CPU)
+sys.settings.renderer.gpu = Vulkan (GPU)
+sys.settings.renderer.cpu_vulkan = Procesor + prezentacja Vulkan
+# {renderer} = settings.renderer.* (bufor 160 B)
+@max = 120
+sys.settings.renderer.now = Teraz: {renderer}
+@max = 120
+sys.settings.renderer.now_cpu_build = Teraz: {renderer} · ta wersja rysuje zawsze procesorem
+sys.settings.help.start = Ekran zaznaczony po uruchomieniu aplikacji: Biblioteka, Konta albo Ustawienia.
+sys.settings.help.target = Nośnik proponowany przy instalacji gry. Automatycznie: ten z największą ilością wolnego miejsca.
+sys.settings.help.renderer = Automatycznie: Vulkan (GPU), gdy działa, w przeciwnym razie procesor. Zmiana działa po ponownym uruchomieniu.
+sys.settings.help.tiles = Po zainstalowaniu gry tworzy jej kafelek na ekranie głównym PS5 (ShadowMountPlus).
+sys.settings.tiles_unavailable = Kafelki są niedostępne: wymagają dostępu do /data i szablonu kafelka w pakiecie aplikacji.
+sys.settings.help.storage = Stan katalogu danych, uprawnienia i próba bezpiecznego zapisu.
+sys.settings.help.epic = Druga platforma gier: logowanie kodem QR (epicgames.com/activate) albo kodem autoryzacyjnym. Gry Epic dołączają do biblioteki z logo platformy.
+sys.settings.epic.signed_in = Sesja Epic zostaje zaszyfrowana tylko na tej konsoli. Wylogowanie usuwa ją i dane biblioteki Epic.
+sys.settings.epic.signed_out = Sesja Epic zostaje zaszyfrowana tylko na tej konsoli i nie trafia do logów.
+sys.settings.help.gog = Kolejna platforma gier: logowanie telefonem przez stronę konsoli w sieci domowej albo kodem wpisanym klawiaturą. Gry GOG dołączają do biblioteki z logo platformy.
+sys.settings.gog.signed_in = Sesja GOG zostaje zaszyfrowana tylko na tej konsoli. Wylogowanie usuwa ją i dane biblioteki GOG.
+sys.settings.gog.signed_out = Sesja GOG zostaje zaszyfrowana tylko na tej konsoli i nie trafia do logów.
+sys.settings.help.steam = Konto Steam: stan sesji, logowanie kodem QR w aplikacji Steam i wylogowanie. Gry Steam dołączają do biblioteki z logo platformy.
+sys.settings.steam.signed_in = Sesja Steam zostaje zaszyfrowana tylko na tej konsoli. Wylogowanie usuwa ją i dane biblioteki Steam; konta innych platform zostają.
+sys.settings.steam.signed_out = Sesja Steam zostaje zaszyfrowana tylko na tej konsoli i nie trafia do logów.
+sys.settings.help.sync_gog = Po uruchomieniu aplikacji pobiera aktualne biblioteki zalogowanych kont (Steam, Epic Games, GOG). Wyłączone: biblioteka z dysku otwiera się od razu, także bez sieci; synchronizacja z menu opcji biblioteki.
+sys.settings.help.sync = Po uruchomieniu aplikacji pobiera aktualne biblioteki zalogowanych kont (Steam i Epic Games). Wyłączone: biblioteka z dysku otwiera się od razu, także bez sieci; synchronizacja z menu opcji biblioteki.
+sys.settings.sync_extra = Duża biblioteka synchronizuje się nawet kilka minut. Zmiana działa od następnego uruchomienia.
+sys.settings.help.covers = Pobiera w tle okładki wszystkich gier zalogowanych kont na dysk PS5 (kilka naraz). Później biblioteka pokazuje je od razu, także bez sieci i po wylogowaniu.
+sys.settings.covers.running = Krzyżyk przerywa pobieranie. Okładki już pobrane zostają.
+# {done} z {total} pobranych okładek, {failed} nieudanych (bufor 160 B)
+@max = 130
+sys.settings.covers.done = Ostatnio: pobrane {done} z {total}, nieudane {failed}
+@max = 130
+sys.settings.covers.done_skipped = Ostatnio: pobrane {done} z {total}, nieudane {failed}, ponad limit dysku pominięto
+@max = 130
+sys.settings.covers.stopped = Przerwano: pobrane {done} z {total}, nieudane {failed}
+@max = 130
+sys.settings.covers.stopped_skipped = Przerwano: pobrane {done} z {total}, nieudane {failed}, ponad limit dysku pominięto
+sys.settings.covers.idle = Około 190 KB na grę. Duża biblioteka pobiera się kilka minut.
+sys.settings.help.cache = Usuwa z PS5 zapisane okładki i dane bibliotek (katalogi, metadane) wszystkich kont — na wypadek uszkodzonych danych. Pobiorą się ponownie przy przeglądaniu i synchronizacji.
+sys.settings.cache.failed = Ostatnie czyszczenie nie usunęło wszystkiego — spróbuj ponownie.
+sys.settings.cache.keeps = Zostają: sesje kont Steam, Epic i GOG, wybrane ręcznie okładki i zainstalowane gry.
+sys.settings.help.data = Usuwa z PS5 zapisy, ustawienia i prefiksy Wine gier, których nie ma już na konsoli (odinstalowanych wcześniej z zachowaniem danych). Przed usunięciem pokazuje liczbę gier i zajmowane miejsce.
+sys.settings.data_extra = Gry z niepodłączonych nośników USB też zostaną uznane za odinstalowane — podłącz je przed czyszczeniem. Kopie zapisów w chmurze platform zostają.
+sys.settings.help.sgdb_auto = Gry GOG i Epic Games bez wybranej okładki dostają pionową okładkę z SteamGridDB (najwyżej ocenioną), gdy wyszukanie po tytule daje jednoznaczny wynik. W innym razie zostaje okładka platformy.
+sys.settings.sgdb_auto.no_key = Wymaga klucza SteamGridDB (Ustawienia, Klucz SteamGridDB).
+sys.settings.sgdb_auto.manual = Okładka wybrana ręcznie (Szczegóły gry, Okładka…) ma zawsze pierwszeństwo. Wyłączenie przywraca okładki platform.
+sys.settings.help.dlc_tab = Pokazuje w bibliotece zakładkę DLC i inne (DLC, narzędzia, dema). DLC instalują się razem z grą, więc zakładka jest domyślnie ukryta.
+sys.settings.dlc_tab_extra = Ukrycie otwartej zakładki przenosi bibliotekę do zakładki Wszystkie.
+sys.settings.help.sounds = Krótki dźwięk przy przesuwaniu kursora po elementach menu i przy zmianie zakładki (biblioteka, szczegóły gry). Głośność ustawia konsola.
+sys.settings.help.version = Numer wersji aplikacji i identyfikator buildu. Podawaj oba przy zgłaszaniu problemów.
+sys.settings.help.sgdb = Darmowy klucz API SteamGridDB (steamgriddb.com, Preferencje, API) pokazuje okładki społeczności w wyborze okładki gry (Szczegóły gry, Okładka). Bez klucza dostępne są grafiki Steam.
+sys.settings.sgdb.saved = Klucz zostaje tylko na tej konsoli (plik prywatny), nie trafia do logów i zostaje po wylogowaniu ze Steam. Kwadrat usuwa klucz.
+sys.settings.sgdb.none = Klucz zostaje tylko na tej konsoli (plik prywatny), nie trafia do logów i zostaje po wylogowaniu ze Steam.
+sys.settings.help.game_language = Język wersji gry: wybór plików językowych przy instalacji i aktualizacji oraz język przekazywany grze przez warstwę Steamworks. Automatycznie: język systemu konsoli.
+sys.settings.game_language_extra = Zmiana dotyczy następnych pobrań; zainstalowane gry dostaną aktualizację z plikami nowego języka.
+sys.settings.prefs_readonly = Plik ustawień zapisała nowsza wersja albo jest nieczytelny — zmiany nie zostaną zapisane.
+
+# ---------- keyboard: klawiatury ekranowe (podpowiedzi na dole; najwyżej 8 podpowiedzi w jednej linii) ----------
+sys.keyboard.type = Wpisz
+sys.keyboard.caret = Kursor
+sys.keyboard.space = Spacja
+sys.keyboard.save = Zapisz
+sys.keyboard.from_steam = Ze Steam
+sys.keyboard.shift = Shift
+sys.keyboard.limit = Osiągnięto limit. Usuń znak, aby wpisać następny.
+# Strona znaków klawiatury tekstowej (symbole i polskie litery; zwykle bez tłumaczenia)
+sys.keyboard.page.symbols = #+= ąę
+sys.search.title = Szukaj w bibliotece
+sys.search.subtitle = Wpisz fragment nazwy. Polskie znaki możesz zapisać bez ogonków.
+sys.search.placeholder = Wpisz nazwę gry…
+
+# ---------- controls: edytor „Sterowanie” (profil sterowania gry) ----------
+sys.controls.title = Sterowanie
+sys.controls.keys_title = Wybierz klawisz
+# {button} = przycisk pada, {key} = obecne przypisanie (bufor 96 B)
+@max = 60
+sys.controls.key_current = {button} · teraz: {key}
+# Uwagi pod opisem (kolor ostrzeżenia, do 3 linii)
+sys.controls.note.ds_triggers = W trybie DualSense efekty triggerów z gry mają pierwszeństwo. Haptyka gry (audio) nie jest obsługiwana.
+sys.controls.note.ds_light_bar = W trybie DualSense kolor light bara ustawia gra.
+sys.controls.note.ds_switch = W trybie DualSense przełączanie nie działa (gra widzi DualSense od startu). Działa w trybach Xbox, mieszanym i klawiatury.
+sys.controls.note.switch_keys = W trybach klawiatury i mieszanym przełączanie używa klawiszy tego profilu. Ten wybór działa w trybie pada Xbox.
+sys.controls.note.switch_arrows = Profil nie ma presetu klawiatury: po przełączeniu działają Strzałki. Inny układ: wybierz WASD + mysz.
+sys.controls.note.haptics = Haptyka gry (audio) nie jest obsługiwana: gra dostaje zwykłe wibracje silników.
+sys.controls.note.pad_only = W trybie pada gra dostaje sam pad: przypisania i kursor nie działają. Pad z klawiszami: tryb Mieszany.
+sys.controls.note.runtime6 = Działa od runtime 0.2.0-ps5steam.6. Zainstalowany runtime pomija to przypisanie.
+sys.controls.note.no_dualsense = Zainstalowany runtime nie obsługuje trybu DualSense: gra dostanie pad Xbox (XInput).
+sys.controls.note.runtime4 = Działa od runtime 0.2.0-ps5steam.4. Zainstalowany runtime ją pomija, wartość zostaje w profilu.
+sys.controls.note.no_stick_keys = Zainstalowany runtime nie obsługuje klawiszy gałek: te przypisania są pomijane.
+# Opisy wierszy (panel po prawej, do 7 linii)
+sys.controls.help.mode_xinput = Gra widzi pad Xbox (XInput). Najlepszy wybór dla większości gier z obsługą pada.
+sys.controls.help.mode_dualsense = Gra widzi pad DualSense jak w Windows. XInput nie widzi wtedy żadnego pada: wybieraj dla gier z własną obsługą DualSense.
+sys.controls.help.mode_keyboard = Przyciski pada naciskają klawisze, a gałka porusza kursorem myszy.
+sys.controls.help.mode_mixed = Pad Xbox oraz klawisze przypisane do wybranych przycisków.
+sys.controls.help.mode_auto = Automatycznie: DualSense tylko dla gier, które go naprawdę obsługują (SDL z obsługą PS5, Unity Input System lub Rewired z DualSense, biblioteka pada Sony, znane gry), gdy runtime go ma; inne gry dostają pad Xbox, a stare gry DirectDraw klawiaturę.
+sys.controls.help.preset = Gotowy układ: Pad Xbox, WASD + mysz (lewa gałka WASD, prawa gałka kursor) albo Strzałki. Wybór zastępuje przypisania przycisków.
+sys.controls.help.mouse = Gałka, która porusza kursorem myszy w trybie klawiatury i myszy.
+sys.controls.help.speed = Szybkość kursora przy pełnym wychyleniu gałki. W lewo i w prawo zmienia o 100 px/s (powyżej 2000 o 500).
+sys.controls.help.deadzone = Wychylenie gałki przy środku, które jest ignorowane, do 50%. Przy 0% (Jak w grze) działa strefa gry. W lewo i w prawo zmienia o 5%.
+sys.controls.help.trigger = Wciśnięcie L2/R2, które jest ignorowane, do 50%. Przy 0% (Jak w grze) działa strefa gry. W lewo i w prawo zmienia o 5%.
+sys.controls.help.rumble = Siła obu silników wibracji pada, od 0% (wyłączone) do 100% (jak w grze). Light bar i triggery zostają. W lewo i w prawo zmienia o 10%.
+sys.controls.help.trigger_rumble = L2 i R2 drgają razem z wibracją gry w trybach pada Xbox i mieszanym, z wybraną siłą. Wyłączone: tylko silniki. W lewo i w prawo zmienia o 10%.
+sys.controls.help.trigger_resistance = Stały opór L2 i R2 (jak naciąg spustu) w trybach pada Xbox, mieszanym i klawiatury. Wyłączony: triggery bez oporu. W lewo i w prawo zmienia o 10%.
+sys.controls.help.light_bar = Kolor light bara w trybach pada Xbox i klawiatury. Jak konsola: bez zmian. Po wyjściu z gry wraca kolor konsoli.
+sys.controls.help.switch_preset = Create + trójkąt (ok. 1 s) w każdej grze: pad Xbox, mieszane, klawiatura. Klawisze po przełączeniu z pada Xbox: preset profilu (bez presetu Strzałki), Strzałki albo WASD + mysz.
+sys.controls.help.players = Ilu graczy dostaje gra: ten pad oraz pady innych zalogowanych użytkowników PS5 lub gości (kontrolery Xbox 2–4). Jeden: jak dotąd.
+sys.controls.help.mode_playstation = Gra widzi przewodowy pad DualShock 4 i pokazuje przyciski PlayStation. XInput nie widzi wtedy żadnego pada: wybieraj dla gier z własną obsługą padów PlayStation.
+sys.controls.help.wheel_stick = Kółko albo boczny przycisk myszy przy wychyleniu gałki: jeden ząbek kółka na każde wychylenie. Kwadrat usuwa przypisanie.
+sys.controls.help.wheel_button = Kółko myszy: jeden ząbek na każde naciśnięcie. Boczne przyciski: X1 wstecz, X2 dalej. Kwadrat usuwa przypisanie.
+sys.controls.help.stick_key = Klawisz naciskany przy wychyleniu gałki w tę stronę. Działa z runtime z łatką PC5 0003. Krzyżyk wybiera klawisz, kwadrat usuwa przypisanie.
+sys.controls.help.button_key = Klawisz albo przycisk myszy naciskany tym przyciskiem pada. Krzyżyk wybiera klawisz, kwadrat usuwa przypisanie.
+
+# ---------- profile: profil gry (stan zapisu, wczytywanie; wspólne dla ekranów profilu) ----------
+sys.profile.state.dirty = Zmiany zapiszą się po wyjściu z profilu gry.
+sys.profile.state.saved = Profil zapisany na konsoli.
+sys.profile.state.default = Ustawienia domyślne. Profil powstanie po pierwszej zmianie.
+sys.profile.load_failed = Nie udało się wczytać profilu
+sys.profile.load_failed_body = Profil jest uszkodzony albo zapisała go nowsza wersja. Krzyżyk przywraca ustawienia domyślne.
+sys.profile.loading = Wczytywanie profilu…
+# Profil gry: opisy wierszy (panel po prawej, do 6 linii) i uwagi (do 3 linii)
+sys.profile.arch_unknown = architektura nieznana
+sys.profile.not_installed_files = Gra nie jest zainstalowana: lista plików jest pusta.
+# {file} = plik .exe, {arch} = 64-bit / 32-bit / profile.arch_unknown
+sys.profile.executable_now = Teraz: {file} ({arch})
+sys.profile.help.executable = Plik .exe, który uruchamia Prospero Win. Automatycznie: plik z opcji uruchomienia Steam, sprawdzany przy każdym uruchomieniu. Krzyżyk otwiera listę plików gry, kwadrat wraca do automatycznego.
+# {arguments} = parametry ze Steam albo profile.no_arguments
+sys.profile.arguments_steam = Ze Steam: {arguments}
+sys.profile.no_arguments = brak parametrów
+sys.profile.help.arguments = Parametry wiersza poleceń gry (do 511 bajtów). Cudzysłów "…" łączy słowa ze spacjami. Krzyżyk otwiera klawiaturę, kwadrat przywraca parametry ze Steam.
+sys.profile.help.workdir = Folder, w którym gra startuje. Automatycznie: folder z opcji Steam dla wykrytego pliku, a dla innego pliku jego własny folder. Krzyżyk otwiera listę folderów gry, kwadrat wraca do automatycznego.
+sys.profile.help.graphics_auto = Grafika dobrana do bibliotek gry przy uruchomieniu. Zmień, gdy obraz jest niepoprawny.
+sys.profile.help.graphics_dxvk = DXVK tłumaczy Direct3D 8–11 na Vulkan. Najlepszy wybór dla większości gier Direct3D.
+sys.profile.help.graphics_opengl = OpenGL przez Mesa Zink. Także stare gry DirectDraw i Direct3D 1–7 (wined3d Wine).
+sys.profile.help.graphics_gdi = GDI: proste rysowanie bez akceleracji. Dla gier 2D i programów okienkowych.
+sys.profile.help.graphics_vkd3d = VKD3D tłumaczy Direct3D 12 na Vulkan. Wymaga runtime z VKD3D.
+sys.profile.no_vkd3d = Zainstalowany runtime nie ma VKD3D: z tym ustawieniem gra się nie uruchomi.
+sys.profile.help.graphics_wined3d = Direct3D 8–11 i DirectDraw z Wine (WineD3D) rysowane przez Vulkan zamiast DXVK i OpenGL. Dla gier, które pod DXVK lub OpenGL rysują źle.
+sys.profile.help.graphics_2d = DirectDraw tylko w 2D: obraz liczony na procesorze i pokazany jak zwykłe rysowanie okna. Dla gier łączących DirectDraw z GDI w jednym oknie.
+sys.profile.no_wine_d3d = Zainstalowany runtime nie ma tego trybu: WineD3D użyje OpenGL, a Tylko 2D zostanie zwykłym GDI.
+sys.profile.help.graphics_undetected = Grafika dobrana do bibliotek gry. Wykrycie nastąpi przy pierwszym uruchomieniu.
+sys.profile.help.ddraw_wine = Wine używa własnej biblioteki DirectDraw (ddraw=b) zamiast dołączonej do gry. Spróbuj, gdy stara gra rysuje obraz niepoprawnie.
+sys.profile.help.ddraw_game = Biblioteka DirectDraw dołączona do gry (np. nakładka) albo domyślna z Wine. Wbudowany Wine wymusza ddraw z Wine.
+sys.profile.help.controls = Tryb sterowania (pad Xbox, DualSense, klawiatura i mysz), presety, przypisania przycisków i kierunków gałek, prędkość kursora i martwa strefa.
+sys.profile.help.runtime = Rozdzielczość pulpitu Wine, skalowanie, widok, licznik FPS, procesor gier 32-bitowych, opcje runtime i zmienne środowiska dla zaawansowanych.
+sys.profile.cloud_off_note = Zapisy tej gry zostają tylko na konsoli, dopóki synchronizacja jest wyłączona.
+sys.profile.help.cloud_off = Wyłączona: przed uruchomieniem gry zapisy nie są pobierane z chmury (Steam Cloud / Epic), a po sesji nie są wysyłane. Ręczna synchronizacja ze szczegółów gry nadal działa.
+sys.profile.help.cloud_on = Włączona: przed uruchomieniem gry zapisy są pobierane z chmury (Steam Cloud / Epic), a po sesji wysyłane z powrotem (konflikt rozstrzygasz Ty).
+sys.profile.languages_loading = Sprawdzanie języków gry…
+# {wanted} = wybrany język, {used} = język, który dostanie gra
+sys.profile.language_unavailable = {wanted} niedostępny — {used}
+sys.profile.languages_unknown_note = Lista języków gry nieznana: gra dostanie wybrany język.
+sys.profile.help.language_epic = Język przekazywany grze Epic (-epiclocale). Automatycznie: język gier z Ustawień, a bez wyboru język konsoli. Krzyżyk otwiera listę, kwadrat wraca do automatycznego.
+sys.profile.help.language = Język tej gry: pliki językowe przy pobieraniu i język dla gry (Steamworks). Automatycznie: język gier z Ustawień, a bez wyboru język konsoli. Gdy gra go nie ma — angielski. Krzyżyk otwiera listę języków gry.
+sys.profile.help.presets = Zapisz ustawienia tej gry jako nazwany preset albo użyj swojego presetu. Gra z presetem zmienia się razem z nim; własna zmiana ustawienia odłącza ją. Eksport i import: pliki .ps5pcgl na USB lub /data.
+sys.profile.steam_signature_note = Gra sprawdza podpis biblioteki steam_api: z podmienioną biblioteką może zamknąć się po logo.
+sys.profile.help.steam_client = Klient Steam: zostaje oryginalna, podpisana biblioteka steam_api gry, a emulator gbe zastępuje klienta Steam. Dla gier, które sprawdzają podpis biblioteki (np. DiRT Rally).
+sys.profile.help.steam_api = Biblioteka steam_api: biblioteka gry jest podmieniana na emulator gbe (oryginał zostaje jako kopia). Działa z większością gier.
+sys.profile.help.steam_auto = Automatycznie: klient Steam dla gier, które sprawdzają podpis biblioteki steam_api, w pozostałych podmiana biblioteki. Krzyżyk lub strzałki zmieniają, kwadrat wraca do automatycznego.
+
+# ---------- runtime: ekran Opcje runtime (profil gry) ----------
+sys.runtime.title = Opcje runtime
+sys.runtime.help.resolution = Rozmiar pulpitu Wine, na którym działa gra. Automatycznie: 1920×1080. Mniejszy pulpit bywa szybszy w starych grach.
+sys.runtime.help.scaling = Jak obraz wypełnia ekran: dopasuj z zachowaniem proporcji, całkowita wielokrotność (ostre piksele) albo rozciągnij.
+sys.runtime.help.view = Okno gry: na ekranie tylko okna gry. Cały pulpit Wine: także pulpit (np. gdy gra otwiera kilka okien).
+sys.runtime.help.fps = Nakładka w rogu ekranu. FPS: licznik klatek runtime. Rozszerzona: HUD DXVK z FPS, czasami klatek, pamięcią i obciążeniem GPU — tylko gry Direct3D 8–11 przez DXVK; inne gry dostaną licznik FPS.
+sys.runtime.help.cpu = Tylko gry 32-bitowe. Natywny uruchamia kod gry bezpośrednio (szybciej), Translator przez wowprospero (lepsza zgodność). Automatycznie: wybór runtime.
+sys.runtime.help.sched = Wątki Windows dostają kolejkę i priorytety (WINE_PS5_SCHED). Może pomóc grom, które się zacinają.
+sys.runtime.help.keystate = Stan klawiszy z pamięci współdzielonej Wine (szybsze GetKeyState). Dla gier często sprawdzających klawiaturę.
+sys.runtime.help.tsc = QueryPerformanceCounter z licznika TSC, gdy runtime potwierdzi jego stabilność. Zmniejsza narzut zegara.
+sys.runtime.help.wine_debug = Kanały WINEDEBUG tej gry. Wyłączony: domyślne kanały runtime. Podstawowy: err+all, +seh, +loaddll, +process. Szczegółowy: także ostrzeżenia, +file i +module. Log: /data/prospero-win/logs/session-N.log.
+sys.runtime.help.wine_channels = Własna lista kanałów WINEDEBUG zamiast poziomu logu, np. +reg,+seh albo warn+all,+d3d. Małe litery, cyfry i znaki _ + - , do 95 znaków. Krzyżyk edytuje, kwadrat usuwa.
+sys.runtime.help.env = Dodatkowa zmienna środowiska Wine: NAZWA=WARTOŚĆ. Nazwa zaczyna się od PW_, DXVK_, MESA_, GALLIUM_, ZINK_, RADV_ albo VK_. Krzyżyk edytuje, kwadrat usuwa. Dla zaawansowanych.
+sys.runtime.help.audio = Ile głośników dostaje gra. 5.1 i 7.1 wymagają takiego wyjścia dźwięku konsoli; gdy konsola odmówi, gra gra w stereo.
+sys.runtime.help.refresh = Prosi telewizor o 120 Hz (gdy go obsługuje); gra widzi tryby 120 Hz. Przy VRR wyłącz w konsoli opcję "Zastosuj w nieobsługiwanych grach".
+sys.runtime.help.overlay = Krótkie Options + Create otwiera w grze menu: wyjście, statystyki, tryb pada, mysz, klawiatura ekranowa. Przytrzymanie ok. 1 s zamyka grę jak dotąd. Rysuje je tylko DXVK (Direct3D 8–11).
+sys.runtime.help.guard = Ostrzega, gdy grze kończy się pamięć, i zamyka ją czysto przy progu krytycznym, zanim konsola się zawiesi. Przyczyna trafia do “Ostatnia sesja”.
+sys.runtime.help.no_frame = Gra, która przez tyle czasu nie pokazała nowej klatki, zostaje zamknięta (zawieszenie). Nigdy: bez tej kontroli.
+sys.runtime.help.children = Gra może uruchamiać własne procesy pomocnicze (np. Chromium, instalator), bez obrazu i pada. Eksperymentalne: włącz tylko dla gry, która bez nich nie działa.
+sys.runtime.help.dxvk = Wersja DXVK (Direct3D 8–11) w prefiksie tej gry. 3.1.1 jest testowa: wybierz ją tylko dla gry, która na domyślnej działa źle; powrót przywraca 2.6.2. Gry z inną grafiką jej nie używają.
+sys.runtime.help.d3dx = Biblioteka D3DX Microsoftu z kabinetów DirectX Twoich gier zamiast wbudowanej w Wine — dla starych gier, w których świat jest czarny albo gra pada przy shaderach. Automatycznie: tylko gry z listy poprawek; Wyłączony: nigdy.
+sys.runtime.note.64bit = Gra jest 64-bitowa: runtime nie używa tej opcji.
+sys.runtime.note.no_dxvk = Ta gra nie używa DXVK (Direct3D 8–11): zamiast nakładki dostanie licznik FPS.
+sys.runtime.note.no_wine_debug = Zainstalowany runtime nie obsługuje tej opcji: gra dostanie jego domyślne kanały.
+sys.runtime.note.own_channels = Działają własne kanały Wine (wiersz niżej). Usuń je, aby wrócić do poziomu.
+sys.runtime.note.log_slow = Log spowalnia grę i szybko rośnie — wyłącz po diagnozie.
+sys.runtime.note.env = Runtime odrzuca cały profil przy niepoprawnej zmiennej — edytor sprawdza ją przed zapisem.
+sys.runtime.note.no_overlay = Ta gra nie używa DXVK (Direct3D 8–11): krótkie Options + Create nic nie zrobi, przytrzymanie zamknie grę.
+
+# ---------- pick: wybór pliku, folderu albo języka gry (profil gry; wartość po prawej stronie wiersza) ----------
+sys.pick.title_language = Język gry
+sys.pick.title_executable = Plik uruchomieniowy
+sys.pick.title_workdir = Katalog roboczy
+sys.pick.as_settings = jak w Ustawieniach
+sys.pick.console_language = język konsoli
+sys.pick.chosen = wybrany
+# {value} = wartość wiersza „Automatycznie”, gdy jest wybrany
+sys.pick.value_chosen = {value} · wybrany
+sys.pick.exe_auto = wybór ze Steam przy uruchomieniu
+sys.pick.dir_auto = opcja Steam albo folder pliku
+sys.pick.role.game = gra
+sys.pick.role.launcher = launcher
+sys.pick.role.external_launcher = zewnętrzny launcher
+sys.pick.role.anti_cheat = anti-cheat
+sys.pick.role.tool = narzędzie
+# {arch} = x64/x86, {size} = rozmiar, {role} = pick.role.*
+sys.pick.file = {arch} · {size} · {role}
+sys.pick.file_detected = {arch} · {size} · {role} · wykryto
+sys.pick.file_chosen = {arch} · {size} · {role} · wybrany
+sys.pick.file_detected_chosen = {arch} · {size} · {role} · wykryto · wybrany
+sys.pick.from_steam = ze Steam
+sys.pick.game_folder = Folder gry
+sys.pick.languages_unknown = Lista języków gry nieznana — pokazano wszystkie. Gra bez wybranego języka dostanie angielski.
+sys.pick.languages_game = Języki tej gry (wersje językowe Steam).
+sys.pick.files_loading = Wczytywanie listy plików gry…
+sys.pick.not_installed = Gra nie jest zainstalowana.
+sys.pick.files_failed = Nie udało się odczytać plików gry. Spróbuj Sprawdź pliki.
+# {shown} z {total} pozycji (bufor 96 B)
+@max = 95
+sys.pick.shown = Pokazano {shown} z {total} — pozostałe rzadko są właściwym wyborem.
+
+# ---------- edit: edycja tekstu (parametry, zmienne, kody logowania, klucz, nazwa gry) ----------
+sys.edit.rename = Zmień nazwę gry
+sys.edit.cover_query = Szukaj okładek inną nazwą
+sys.edit.meta_query = Wyszukaj dane gry
+sys.edit.rename_help = Nazwa w bibliotece. Pusta nazwa przywraca nazwę folderu. L3 zmienia znaki.
+sys.edit.cover_query_help = Nazwa gry w SteamGridDB, najlepiej angielska. Działa do zamknięcia aplikacji.
+sys.edit.meta_query_help = Nazwa gry w sklepie Steam (angielska daje najwięcej wyników). L3 zmienia znaki.
+sys.edit.preset_name = Nazwa presetu
+sys.edit.preset_name_help = Do 47 bajtów, bez powtórzeń. L3 zmienia znaki.
+sys.edit.placeholder_preset = np. Klawiatura i mysz
+# Nagłówki (bufor 64 B)
+@max = 63
+sys.edit.gog_code = Kod logowania GOG
+@max = 63
+sys.edit.epic_code = Kod autoryzacyjny Epic Games
+@max = 63
+sys.edit.sgdb_key = Klucz SteamGridDB
+@max = 63
+sys.edit.arguments = Parametry uruchomienia
+@max = 63
+sys.edit.wine_channels = Własne kanały Wine
+# {number} = numer zmiennej
+@max = 55
+sys.edit.env = Zmienna środowiska {number}
+sys.edit.gog_code_help = Cały adres po zalogowaniu albo wartość po »code=«. Kod działa raz, kilka minut, i nie jest zapisywany.
+sys.edit.epic_code_help = 32 znaki z pola authorizationCode strony logowania. Kod działa raz i nie jest zapisywany.
+sys.edit.sgdb_key_help = Klucz API z steamgriddb.com (Preferencje, API). Zostaje tylko na tej konsoli.
+sys.edit.arguments_help = Cudzysłów "…" łączy słowa ze spacjami. L3 zmienia znaki, kwadrat wstawia parametry ze Steam.
+sys.edit.wine_channels_help = Kanały WINEDEBUG po przecinku, np. +reg,+seh. Pusta lista wraca do poziomu logu. L3 zmienia znaki.
+sys.edit.env_help = NAZWA=WARTOŚĆ, np. DXVK_LOG_LEVEL=none. Pusta wartość usuwa zmienną. L3 zmienia znaki.
+# {page} = strona znaków (abc, ABC, keyboard.page.symbols), {bytes} / {limit} = długość w bajtach (bufor 64 B)
+@max = 44
+sys.edit.count = Znaki: {page} · {bytes} / {limit} B
+# Podpowiedzi w pustym polu
+sys.edit.placeholder.name = Nazwa gry
+sys.edit.placeholder.epic_code = np. 0123456789abcdef0123456789abcdef
+sys.edit.placeholder.sgdb_key = 32 znaki z ustawień SteamGridDB
+sys.edit.placeholder.arguments = Brak parametrów
+sys.edit.placeholder.env = NAZWA=WARTOŚĆ
+
+# ---------- meta: wyniki „Wyszukaj dane gry…” (gry lokalne) ----------
+sys.meta.title = Dane gry
+# {name} = nazwa gry
+sys.meta.title_name = Dane gry: {name}
+# {query} = wpisana nazwa (bufor: zapytanie + 160 B)
+@max = 150
+sys.meta.subtitle = Sklep Steam: "{query}". Wybrana pozycja nadaje grze nazwę, okładkę i opis.
+sys.meta.searching = Wyszukiwanie…
+sys.meta.searching_body = Sklep Steam, bez logowania.
+sys.meta.failed = Nie udało się wyszukać
+sys.meta.failed_body = Sprawdź połączenie z internetem i spróbuj ponownie (trójkąt).
+sys.meta.none = Brak wyników
+sys.meta.none_body = Spróbuj innej nazwy, np. angielskiej (trójkąt).
+
+# ---------- cover: wybór okładki gry (Steam / SteamGridDB) ----------
+sys.cover.title = Okładka
+# {name} = nazwa gry
+sys.cover.title_name = Okładka: {name}
+sys.cover.subtitle_steam = Wybrana okładka zastępuje okładkę Steam w siatce, karuzeli i szczegółach. Tło szczegółów zostaje ze Steam.
+sys.cover.subtitle_platform = Wybrana okładka zastępuje okładkę platformy w siatce, karuzeli i szczegółach. Tło szczegółów zostaje bez zmian.
+# {title} = nazwa gry znaleziona w SteamGridDB (bufor: tytuł + 96 B)
+@max = 90
+sys.cover.sgdb.found = SteamGridDB: okładki gry »{title}«.
+@max = 90
+sys.cover.sgdb.found_empty = SteamGridDB: gra »{title}« nie ma pionowych okładek.
+sys.cover.sgdb.no_key = SteamGridDB: dodaj darmowy klucz w Ustawieniach, aby zobaczyć okładki społeczności.
+sys.cover.sgdb.key_refused = SteamGridDB odrzucił klucz — sprawdź go w Ustawieniach.
+sys.cover.sgdb.error_steam = SteamGridDB jest teraz niedostępny — pokazano tylko grafiki Steam.
+sys.cover.sgdb.error_platform = SteamGridDB jest teraz niedostępny — pokazano tylko grafiki platformy gry.
+sys.cover.sgdb.empty = SteamGridDB nie ma pionowych okładek tej gry.
+sys.cover.sgdb.listing = SteamGridDB: wczytywanie…
+sys.cover.sgdb.no_match = SteamGridDB nie znalazł gry o tej nazwie — wybierz »Szukaj inną nazwą…«.
+sys.cover.sgdb.rate = SteamGridDB ogranicza liczbę zapytań — spróbuj za chwilę.
+sys.cover.loading = Wczytywanie okładek…
+sys.cover.loading_body = Grafiki Steam i SteamGridDB tej gry.
+# Plakietka na wybranej okładce (krótka)
+sys.cover.chosen = Wybrana
+# Rodzaj grafiki SteamGridDB bez rozmiaru (bufor 64 B)
+@max = 63
+sys.cover.kind_grid = Siatka
+sys.cover.missing = brak grafiki
+sys.cover.search_other = Szukaj inną nazwą…
+sys.cover.restore_steam = Przywróć okładkę Steam
+sys.cover.restore_default = Przywróć domyślną okładkę
+sys.cover.applying = Pobieranie i zapisywanie okładki…
+sys.cover.apply_failed = Nie udało się pobrać wybranej okładki — spróbuj innej.
+sys.cover.list_failed = Nie udało się wczytać listy okładek (brak połączenia albo gra spoza biblioteki).
+sys.cover.local_none = Brak grafik: wybierz Zarządzaj > Wyszukaj dane gry albo dodaj cover.jpg do folderu gry.
+sys.cover.none = Brak grafik do wyboru.
+
+# ---------- cloud: okno decyzji Steam Cloud / chmury Epic i GOG ----------
+sys.cloud.no_data = brak danych
+# {date} = data ostatniej zmiany albo cloud.no_data (bufor 96 B)
+@max = 60
+sys.cloud.last_change = Ostatnia zmiana: {date}
+# {size} = rozmiar zapisów
+@max = 60
+sys.cloud.size = Rozmiar: {size}
+# {number} = liczba plików zapisów (z odstępem tysięcy); forma wg liczby
+@max = 60
+sys.cloud.saves[one] = Zapisy: {number} plik
+@max = 60
+sys.cloud.saves[few] = Zapisy: {number} pliki
+@max = 60
+sys.cloud.saves[many] = Zapisy: {number} plików
+# Plakietka na nowszej stronie (krótka)
+sys.cloud.newer = Nowsze
+sys.cloud.conflict_epic = Konflikt zapisów w chmurze Epic
+sys.cloud.conflict_gog = Konflikt zapisów w chmurze GOG
+sys.cloud.conflict_steam = Konflikt zapisów Steam Cloud
+sys.cloud.confirm_account = Steam Cloud — potwierdź konto
+sys.cloud.syncing = Synchronizacja…
+sys.cloud.local = Na tej konsoli (PS5)
+sys.cloud.remote = W chmurze Steam
+# {count} = liczba plików zmienionych po obu stronach (bufor 96 B)
+@max = 80
+sys.cloud.conflicts = Pliki zmienione po obu stronach: {count}
+sys.cloud.first_sync = To pierwsza synchronizacja tej gry z tej konsoli na tym koncie. Potwierdź, że zapisy z PS5 mogą trafiać do Steam Cloud zalogowanego konta.
+# {number} = liczba plików (z odstępem tysięcy; bufor 48 B); forma wg liczby
+@max = 36
+sys.cloud.files[one] = {number} plik
+@max = 36
+sys.cloud.files[few] = {number} pliki
+@max = 36
+sys.cloud.files[many] = {number} plików
+# {local}, {remote} = cloud.files (bufor 128 B)
+@max = 50
+sys.cloud.files_both = Na konsoli: {local} · w chmurze: {remote}
+sys.cloud.backup = Przed każdą zmianą robimy kopię zapasową zapisów (5 ostatnich kopii na konsoli).
+sys.cloud.first_overwrite = Zapisy w chmurze nie pochodzą z tej konsoli. Zachowanie zapisów z PS5 zastąpi je.
+sys.cloud.pending_remote = Inne urządzenie może właśnie grać albo wysyłać zapisy tej gry.
+
+# ---------- launch: ekran uruchamiania gry (kroki, wynik sesji; wiersze kroków w buforze 160 B) ----------
+sys.launch.game = Gra
+sys.launch.session_ended = Sesja zakończona
+sys.launch.failed = Nie udało się uruchomić gry
+sys.launch.finished = Uruchamianie zakończone
+sys.launch.starting = Uruchamianie gry
+sys.launch.outcome_unknown = Nie wiemy, jak zakończyła się gra.
+# {time} = czas sesji
+@max = 120
+sys.launch.session_time = Czas sesji: {time}
+# {date} = data uruchomienia
+@max = 120
+sys.launch.started_at = Uruchomiono: {date}
+@max = 159
+sys.launch.session_time_unknown = Czas sesji: brak danych
+# {cloud} = nazwa chmury (Steam Cloud, Chmura Epic, Chmura GOG)
+@max = 120
+sys.launch.upload_off = {cloud}: wysyłanie zapisów — wyłączone w profilu gry
+@max = 80
+sys.launch.upload = {cloud}: wysyłanie zapisów
+# {step} = tekst kroku
+@max = 100
+sys.launch.step_skipped = {step} — pominięto
+@max = 100
+sys.launch.step_failed = {step} — błąd
+@max = 100
+sys.launch.step_off = {step} — wyłączone w profilu gry
+@max = 100
+sys.launch.step_offline = {step} — pominięte (brak połączenia)
+sys.launch.saves_local_only = Zapisy zostały tylko na konsoli (Profil gry, Synchronizacja z chmurą).
+sys.launch.waiting_epic = Czeka na połączenie z kontem Epic Games.
+sys.launch.waiting_gog = Czeka na połączenie z kontem GOG.
+sys.launch.waiting_steam = Czeka na połączenie z kontem Steam.
+# {message} = komunikat błędu chmury
+@max = 159
+sys.launch.upload_pending_message = {message} Zapis do chmury oczekuje — ponowimy przy następnym starcie aplikacji.
+@max = 159
+sys.launch.upload_pending = Zapis do chmury oczekuje — ponowimy przy następnym starcie aplikacji.
+sys.launch.step.check = Sprawdzanie gry i środowiska
+sys.launch.step.cloud_epic = Chmura Epic: pobieranie zapisów
+sys.launch.step.cloud_gog = Chmura GOG: pobieranie zapisów
+sys.launch.step.cloud_steam = Steam Cloud: pobieranie zapisów
+sys.launch.step.runtime = Uruchamianie Prospero Win
+# {seconds} = sekundy do zamknięcia
+@max = 159
+sys.launch.waiting = Środowisko gier startuje. Aplikacja za chwilę się zamknie ({seconds} s).
+# {stage} = etap przygotowania, {percent} = postęp
+@max = 120
+sys.launch.preparing_percent = Przygotowanie: {stage} — {percent}%
+@max = 120
+sys.launch.preparing = Przygotowanie: {stage}
+sys.launch.decision_epic = Chmura Epic czeka na Twoją decyzję.
+sys.launch.decision_gog = Chmura GOG czeka na Twoją decyzję.
+sys.launch.decision_steam = Steam Cloud czeka na Twoją decyzję.
+sys.launch.pending_remote = Inne urządzenie może właśnie grać albo wysyłać zapisy.
+sys.launch.note.epic_offline = Bez połączenia z Epic: gra uruchomiona offline (część gier wymaga logowania).
+sys.launch.note.cloud_offline = Brak połączenia — zapisy w chmurze nie zostały zsynchronizowane.
+sys.launch.note.cached_licence = Licencja i dane gry z zapisanej biblioteki (bez połączenia ze Steam).
+sys.launch.exit_hint = Przytrzymaj ok. 1 s w grze, aby ją zamknąć i wrócić do aplikacji.
+
+# ---------- overlay: nakładka w grze runtime .19 (profil [overlay] text_<klucz>; tytuł składa do ASCII, wiersz do 47 kolumn; symbole przycisków ASCII) ----------
+@max = 95
+overlay.title = Menu gry
+@max = 95
+overlay.exit = Wyjdź z gry
+@max = 95
+overlay.statistics = Statystyki
+@max = 95
+overlay.controller = Tryb pada
+@max = 95
+overlay.mouse = Mysz
+@max = 95
+overlay.keyboard = Klawiatura ekranowa
+@max = 95
+overlay.close = Zamknij
+@max = 95
+overlay.on = wł.
+@max = 95
+overlay.off = wył.
+@max = 95
+overlay.fps = Klatki na sekundę
+@max = 95
+overlay.frame_time = Czas klatki
+@max = 95
+overlay.gpu = Obciążenie GPU
+@max = 95
+overlay.memory = Pamięć gry
+@max = 95
+overlay.free = Wolna pamięć
+@max = 95
+overlay.mode_xinput = Pad Xbox
+@max = 95
+overlay.mode_mixed = Pad i klawisze
+@max = 95
+overlay.mode_keyboard = Klawiatura i mysz
+@max = 95
+overlay.mode_dualsense = DualSense
+@max = 95
+overlay.mode_playstation = PlayStation (DualShock 4)
+@max = 95
+overlay.mode_locked = Zmień w ustawieniach gry
+@max = 95
+overlay.back = Wstecz
+@max = 95
+overlay.key_shift = Shift
+@max = 95
+overlay.key_space = Spacja
+@max = 95
+overlay.key_backspace = Backspace
+@max = 95
+overlay.key_enter = Enter
+@max = 95
+overlay.keyboard_hint = X pisz  [] usuń  /\\ spacja  O wstecz
+
+# ---------- guard: powiadomienia ochrony pamięci runtime .19 (profil [guard] *_text, do 159 bajtów) ----------
+@max = 159
+guard.warn = Grze kończy się pamięć — zapisz grę.
+@max = 159
+guard.close = Gra zamknięta: zabrakło pamięci.
+@max = 159
+guard.stall = Gra zamknięta: przestała odpowiadać.
+
+# ---------- stall: nakładka „gra nic nie pokazuje” runtime .20 (profil [stall] text_<klucz>, do 127 bajtów; {time} = M:SS) ----------
+@max = 127
+stall.first = Przygotowywanie gry… {time}
+@max = 127
+stall.first_note = (pierwsze uruchomienie może potrwać kilka minut)
+@max = 127
+stall.frozen = Gra nie odpowiada od {time}
+@max = 127
+stall.close = Options + Create (przytrzymaj 1 s) — zamknij grę
+@max = 127
+stall.close_menu = Options + Create: przytrzymaj 1 s — zamknij grę, krótko — menu gry (gdy gra rysuje)
+
+# ---------- url: adres WWW otwarty przez grę jako kod QR, runtime .20 (profil [url] text_<klucz>, do 127 bajtów; {code} = kod logowania) ----------
+@max = 127
+url.title = Dokończ na telefonie
+@max = 127
+url.scan = Zeskanuj kod QR telefonem albo otwórz:
+@max = 127
+url.code = Kod: {code}
+@max = 127
+url.close = Kółko — zamknij (gra dalej czeka)

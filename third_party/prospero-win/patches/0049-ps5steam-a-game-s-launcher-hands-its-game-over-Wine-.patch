@@ -1,0 +1,338 @@
+From 3b6f27f3cd498a397083722996fd3073cd5a629e Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 3 Nov 2026 04:30:00 +0100
+Subject: [PATCH] ps5steam: a game's launcher hands its game over (Wine patches
+ 1069-1072, from PC5)
+
+A game's launcher starts the game itself, a second process, which a PS5
+title can't have, so the game never started. Wine patches 1069-1071
+(PC5 v2.2.2's 0923, 0931, 0995; bornaradusin/PC5, LGPL-2.1-or-later):
+with PW_HANDOFF (a file) and PW_HANDOFF_DIR (the game's folder) in the
+environment, a Windows program in that folder, other than the one running
+and not a helper by its name (crash reporters, installers, updaters,
+settings tools, error monitors, CEF browsers), is written to the file -
+its path, command line and working folder - and the process ends.
+1072: the folder may be a Unix path (a profile's environment takes no
+backslash). PS5 PC Game Launcher sets both variables and, after the
+session, makes the handed program the game's start file.
+---
+ ...-hand-a-launcher-s-game-to-the-title.patch | 106 ++++++++++++++++++
+ ...s5-a-settings-tool-is-not-handed-off.patch |  46 ++++++++
+ ...s5-a-crash-handler-is-not-handed-off.patch |  90 +++++++++++++++
+ ...e-hand-off-folder-may-be-a-unix-path.patch |  41 +++++++
+ 4 files changed, 283 insertions(+)
+ create mode 100644 wine/patches/1069-ntdll-ps5-hand-a-launcher-s-game-to-the-title.patch
+ create mode 100644 wine/patches/1070-ntdll-ps5-a-settings-tool-is-not-handed-off.patch
+ create mode 100644 wine/patches/1071-ntdll-ps5-a-crash-handler-is-not-handed-off.patch
+ create mode 100644 wine/patches/1072-ntdll-ps5-the-hand-off-folder-may-be-a-unix-path.patch
+
+diff --git a/wine/patches/1069-ntdll-ps5-hand-a-launcher-s-game-to-the-title.patch b/wine/patches/1069-ntdll-ps5-hand-a-launcher-s-game-to-the-title.patch
+new file mode 100644
+index 0000000..7193c64
+--- /dev/null
++++ b/wine/patches/1069-ntdll-ps5-hand-a-launcher-s-game-to-the-title.patch
+@@ -0,0 +1,106 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Sun, 25 Oct 2026 11:16:42 +0000
++Subject: [PATCH] ntdll: Let the PS5 title start a launcher's game in its place.
++
++A game's launcher starts the game itself, a second process, which a PS5
++title can't have, so the game never starts. With PW_HANDOFF (a file) and
++PW_HANDOFF_DIR (the game's folder as a Windows path) in the environment,
++a Windows program in that folder that is not the one running, and not a
++helper by its name (a crash reporter, an installer, an updater), is
++written to the file instead (its path, command line and working folder)
++and the process ends; the title then starts that program in its place.
++Anything else is refused as before.
++
++Ported to PS5 PC Game Launcher as Wine patch 1069 from PC5 (bornaradusin/PC5 v2.2.2, wine/patches/0923-ntdll-ps5-hand-a-launcher-s-game-to-the-title.patch).
++---
++ dlls/ntdll/unix/process.c | 67 ++++++++++++++++++++++++++++++++++++++-
++ 1 file changed, 66 insertions(+), 1 deletion(-)
++
++diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
++--- a/dlls/ntdll/unix/process.c
+++++ b/dlls/ntdll/unix/process.c
++@@ -681,6 +681,69 @@ static NTSTATUS alloc_handle_list( const PS_ATTRIBUTE *handles_attr, obj_handle_
++     return STATUS_SUCCESS;
++ }
++ 
+++#ifdef __PROSPERO__
+++/* A UNICODE_STRING as UTF-8 in out (cut short to fit), "" for none. */
+++static void ps5_utf8( const UNICODE_STRING *str, char *out, DWORD size )
+++{
+++    int len = str && str->Buffer ? ntdll_wcstoumbs( str->Buffer, str->Length / sizeof(WCHAR), out, size - 1, FALSE ) : 0;
+++    out[len > 0 ? len : 0] = 0;
+++    for (char *p = out; *p; p++) if (*p == '\n' || *p == '\r') *p = ' ';
+++}
+++
+++/* A game's launcher starts the game itself, a second process, which a PS5 title can't
+++ * have. With PW_HANDOFF (a file) and PW_HANDOFF_DIR (the game's folder as a Windows path,
+++ * ending in a backslash) in the environment, a Windows program in that folder, other than
+++ * the one running and not a helper by its name (a crash reporter, an installer, an
+++ * updater), is written to the file instead: its path, its command line and its working
+++ * folder, a line each, in UTF-8. This process then ends, and the title starts that
+++ * program in its place (PC5). Returns only when that doesn't apply. */
+++static void ps5_hand_off( const RTL_USER_PROCESS_PARAMETERS *params, const struct pe_image_info *pe_info )
+++{
+++    static const char * const helpers[] =
+++    {
+++        "crash", "report", "unins", "setup", "install", "redist", "update", "patch", "helper",
+++        "service", "cefsub", "webhelper", "anticheat", "battleye", "dxsetup", "dotnet", "dump",
+++    };
+++    const char *file = getenv( "PW_HANDOFF" ), *dir = getenv( "PW_HANDOFF_DIR" ), *name;
+++    char image[1024], current[1024], command[4096], cwd[1024], lower[256], text[6200];
+++    size_t i;
+++    int fd, ok, len;
+++
+++    if (!file || !*file || !dir || !*dir) return;
+++    if (pe_info->subsystem != IMAGE_SUBSYSTEM_WINDOWS_GUI) return;
+++    ps5_utf8( &params->ImagePathName, image, sizeof(image) );
+++    ps5_utf8( &peb->ProcessParameters->ImagePathName, current, sizeof(current) );
+++    if (!image[0] || !strcasecmp( image, current ) || strncasecmp( image, dir, strlen( dir ))) return;
+++    name = strrchr( image, '\\' );
+++    name = name ? name + 1 : image;
+++    for (i = 0; name[i] && i < sizeof(lower) - 1; i++) lower[i] = (name[i] >= 'A' && name[i] <= 'Z') ? name[i] + 32 : name[i];
+++    lower[i] = 0;
+++    for (i = 0; i < ARRAY_SIZE(helpers); i++)
+++    {
+++        if (!strstr( lower, helpers[i] )) continue;
+++        fprintf( stderr, "wine-ps5: %s is a helper: not handed off\n", image );
+++        return;
+++    }
+++    ps5_utf8( &params->CommandLine, command, sizeof(command) );
+++    ps5_utf8( &params->CurrentDirectory.DosPath, cwd, sizeof(cwd) );
+++    if ((fd = open( file, O_WRONLY | O_CREAT | O_TRUNC, 0644 )) == -1)
+++    {
+++        fprintf( stderr, "wine-ps5: hand-off to %s: %s can't be written (%d)\n", image, file, errno );
+++        return;
+++    }
+++    len = snprintf( text, sizeof(text), "%s\n%s\n%s\n", image, command, cwd );
+++    ok = len > 0 && len < (int)sizeof(text) && write( fd, text, len ) == len;
+++    ok = !close( fd ) && ok;
+++    if (!ok)
+++    {
+++        unlink( file );
+++        return;
+++    }
+++    fprintf( stderr, "wine-ps5: hand-off to %s: this program ends and the title starts it\n", image );
+++    NtTerminateProcess( NtCurrentProcess(), 0 );
+++}
+++#endif
+++
++ /**********************************************************************
++  *           NtCreateUserProcess  (NTDLL.@)
++  */
++@@ -782,7 +845,9 @@ NTSTATUS WINAPI NtCreateUserProcess( HANDLE *process_handle_ptr, HANDLE *thread_
++      * creation fails cleanly instead of spawning a loader. The image is opened first, as on
++      * Windows, so a missing or unreadable one fails with the status Windows gives
++      * (ERROR_FILE_NOT_FOUND for CreateProcess), which programs check; only an image that is
++-     * there is refused as not supported. */
+++     * there is refused as not supported, unless the title starts it in place of this
+++     * program (a game's launcher starting the game). */
+++    ps5_hand_off( params, &pe_info );
++     TRACE( "process creation is not supported on PS5\n" );
++     status = STATUS_NOT_SUPPORTED;
++     goto done;
++-- 
++2.43.0
++
+diff --git a/wine/patches/1070-ntdll-ps5-a-settings-tool-is-not-handed-off.patch b/wine/patches/1070-ntdll-ps5-a-settings-tool-is-not-handed-off.patch
+new file mode 100644
+index 0000000..3159010
+--- /dev/null
++++ b/wine/patches/1070-ntdll-ps5-a-settings-tool-is-not-handed-off.patch
+@@ -0,0 +1,46 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Wed, 28 Oct 2026 08:00:00 +0000
++Subject: [PATCH] ntdll: Don't hand a PS5 title's settings tool off as its
++ game.
++
++A game that starts its own settings tool and waits for it (Far Cry runs
++Bin32\FarCryConfigurator.exe /Caller=FarCry each time it opens) was
++handed off: the game ended and the title started the tool in its place,
++which closed at once. A program whose name says it is a settings tool
++("config", "setting") is a helper: its start fails as other helpers'
++do, and the game goes on.
++
++Ported to PS5 PC Game Launcher as Wine patch 1070 from PC5 (bornaradusin/PC5 v2.2.2, wine/patches/0931-ntdll-ps5-a-settings-tool-is-not-handed-off.patch).
++---
++ dlls/ntdll/unix/process.c | 9 ++++++---
++ 1 file changed, 6 insertions(+), 3 deletions(-)
++
++diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
++--- a/dlls/ntdll/unix/process.c
+++++ b/dlls/ntdll/unix/process.c
++@@ -694,15 +694,18 @@ static void ps5_utf8( const UNICODE_STRING *str, char *out, DWORD size )
++  * have. With PW_HANDOFF (a file) and PW_HANDOFF_DIR (the game's folder as a Windows path,
++  * ending in a backslash) in the environment, a Windows program in that folder, other than
++  * the one running and not a helper by its name (a crash reporter, an installer, an
++- * updater), is written to the file instead: its path, its command line and its working
++- * folder, a line each, in UTF-8. This process then ends, and the title starts that
++- * program in its place (PC5). Returns only when that doesn't apply. */
+++ * updater, a settings tool), is written to the file instead: its path, its command line
+++ * and its working folder, a line each, in UTF-8. This process then ends, and the title
+++ * starts that program in its place (PC5). Returns only when that doesn't apply. */
++ static void ps5_hand_off( const RTL_USER_PROCESS_PARAMETERS *params, const struct pe_image_info *pe_info )
++ {
++     static const char * const helpers[] =
++     {
++         "crash", "report", "unins", "setup", "install", "redist", "update", "patch", "helper",
++         "service", "cefsub", "webhelper", "anticheat", "battleye", "dxsetup", "dotnet", "dump",
+++        /* A game that starts its settings tool and waits for it (Far Cry, FarCryConfigurator.exe
+++         * /Caller=FarCry) goes on to the game when that start fails. */
+++        "config", "setting",
++     };
++     const char *file = getenv( "PW_HANDOFF" ), *dir = getenv( "PW_HANDOFF_DIR" ), *name;
++     char image[1024], current[1024], command[4096], cwd[1024], lower[256], text[6200];
++-- 
++2.43.0
++
+diff --git a/wine/patches/1071-ntdll-ps5-a-crash-handler-is-not-handed-off.patch b/wine/patches/1071-ntdll-ps5-a-crash-handler-is-not-handed-off.patch
+new file mode 100644
+index 0000000..7b8b3ad
+--- /dev/null
++++ b/wine/patches/1071-ntdll-ps5-a-crash-handler-is-not-handed-off.patch
+@@ -0,0 +1,90 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Sat, 31 Oct 2026 17:00:00 +0000
++Subject: [PATCH] ntdll: PS5: a crash handler is not handed off as the game,
++ told by its name or its command line.
++
++A game that starts its crash handler at boot was handed off when the
++handler's name was none of the helpers' (patches 0923 and 0931): the
++game ended and the title started the handler in its place. Mina the
++Hollower starts "handler.exe --database=...\Crashpad ...
++--url=https://submit.backtrace.io/...", and "handler" matched nothing.
++A program whose name has "handler" in it, or whose command line has
++"--database=", "crashpad" or "--url=" in it (in any case), is now a
++helper: its start fails as other helpers' do, and the game goes on.
++So is one whose name has "errormonitor" in it: World of Tanks starts
++WargamingErrorMonitor.exe, its crash reporter, as it boots. And one
++whose name has "cef_" in it: World of Tanks draws its hangar with the
++Chromium Embedded Framework, whose cef_browser_process.exe it starts as
++the hangar loads; handed off, the game ended there. The name
++is also taken after the last forward slash, so a folder in a path
++written with them is not read as part of the name.
++
++Ported to PS5 PC Game Launcher as Wine patch 1071 from PC5 (bornaradusin/PC5 v2.2.2, wine/patches/0995-ntdll-ps5-a-crash-handler-is-not-handed-off.patch).
++---
++diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
++index 3eee653..b9d2f36 100644
++--- a/dlls/ntdll/unix/process.c
+++++ b/dlls/ntdll/unix/process.c
++@@ -693,10 +693,10 @@ static void ps5_utf8( const UNICODE_STRING *str, char *out, DWORD size )
++ /* A game's launcher starts the game itself, a second process, which a PS5 title can't
++  * have. With PW_HANDOFF (a file) and PW_HANDOFF_DIR (the game's folder as a Windows path,
++  * ending in a backslash) in the environment, a Windows program in that folder, other than
++- * the one running and not a helper by its name (a crash reporter, an installer, an
++- * updater, a settings tool), is written to the file instead: its path, its command line
++- * and its working folder, a line each, in UTF-8. This process then ends, and the title
++- * starts that program in its place (PC5). Returns only when that doesn't apply. */
+++ * the one running and not a helper by its name or its command line (a crash reporter, an
+++ * installer, an updater, a settings tool), is written to the file instead: its path, its
+++ * command line and its working folder, a line each, in UTF-8. This process then ends, and
+++ * the title starts that program in its place (PC5). Returns only when that doesn't apply. */
++ static void ps5_hand_off( const RTL_USER_PROCESS_PARAMETERS *params, const struct pe_image_info *pe_info )
++ {
++     static const char * const helpers[] =
++@@ -706,7 +706,18 @@ static void ps5_hand_off( const RTL_USER_PROCESS_PARAMETERS *params, const struc
++         /* A game that starts its settings tool and waits for it (Far Cry, FarCryConfigurator.exe
++          * /Caller=FarCry) goes on to the game when that start fails. */
++         "config", "setting",
+++        /* A crash handler a game starts at boot under a name of its own (Mina the Hollower's
+++         * handler.exe, Crashpad's crashpad_handler.exe) */
+++        "handler",
+++        /* World of Tanks' WargamingErrorMonitor.exe, its crash reporter */
+++        "errormonitor",
+++        /* the Chromium Embedded Framework's own processes, a game's menus drawn as web pages
+++         * (World of Tanks' hangar: cef_browser_process.exe, then cef_subprocess.exe) */
+++        "cef_",
++     };
+++    /* the same crash handler told by its command line, whatever its name: Crashpad's
+++     * database and the address its reports are sent to */
+++    static const char * const helper_args[] = { "--database=", "crashpad", "--url=" };
++     const char *file = getenv( "PW_HANDOFF" ), *dir = getenv( "PW_HANDOFF_DIR" ), *name;
++     char image[1024], current[1024], command[4096], cwd[1024], lower[256], text[6200];
++     size_t i;
++@@ -719,6 +730,7 @@ static void ps5_hand_off( const RTL_USER_PROCESS_PARAMETERS *params, const struc
++     if (!image[0] || !strcasecmp( image, current ) || strncasecmp( image, dir, strlen( dir ))) return;
++     name = strrchr( image, '\\' );
++     name = name ? name + 1 : image;
+++    if (strrchr( name, '/' )) name = strrchr( name, '/' ) + 1;
++     for (i = 0; name[i] && i < sizeof(lower) - 1; i++) lower[i] = (name[i] >= 'A' && name[i] <= 'Z') ? name[i] + 32 : name[i];
++     lower[i] = 0;
++     for (i = 0; i < ARRAY_SIZE(helpers); i++)
++@@ -728,6 +740,16 @@ static void ps5_hand_off( const RTL_USER_PROCESS_PARAMETERS *params, const struc
++         return;
++     }
++     ps5_utf8( &params->CommandLine, command, sizeof(command) );
+++    for (i = 0; i < ARRAY_SIZE(helper_args); i++)
+++    {
+++        size_t arg_len = strlen( helper_args[i] );
+++        const char *p;
+++
+++        for (p = command; *p; p++) if (!strncasecmp( p, helper_args[i], arg_len )) break;
+++        if (!*p) continue;
+++        fprintf( stderr, "wine-ps5: %s is a helper (\"%s\" in its command line): not handed off\n", image, helper_args[i] );
+++        return;
+++    }
++     ps5_utf8( &params->CurrentDirectory.DosPath, cwd, sizeof(cwd) );
++     if ((fd = open( file, O_WRONLY | O_CREAT | O_TRUNC, 0644 )) == -1)
++     {
++-- 
++2.43.0
++
+diff --git a/wine/patches/1072-ntdll-ps5-the-hand-off-folder-may-be-a-unix-path.patch b/wine/patches/1072-ntdll-ps5-the-hand-off-folder-may-be-a-unix-path.patch
+new file mode 100644
+index 0000000..e2efff4
+--- /dev/null
++++ b/wine/patches/1072-ntdll-ps5-the-hand-off-folder-may-be-a-unix-path.patch
+@@ -0,0 +1,41 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Tue, 3 Nov 2026 04:30:00 +0100
++Subject: [PATCH] ntdll: PS5: the hand-off folder may be a Unix path.
++
++Patch 1069 compares a launcher's started program with PW_HANDOFF_DIR, the
++game's folder as a Windows path. PS5 PC Game Launcher sets the variable
++through a game profile's environment, whose values take no backslash: a
++folder starting with "/" is now the Windows path Wine gives it on drive
++Z:, with a closing backslash.
++---
++diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
++--- a/dlls/ntdll/unix/process.c
+++++ b/dlls/ntdll/unix/process.c
++@@ -719,11 +719,23 @@
++      * database and the address its reports are sent to */
++     static const char * const helper_args[] = { "--database=", "crashpad", "--url=" };
++     const char *file = getenv( "PW_HANDOFF" ), *dir = getenv( "PW_HANDOFF_DIR" ), *name;
++-    char image[1024], current[1024], command[4096], cwd[1024], lower[256], text[6200];
+++    char image[1024], current[1024], command[4096], cwd[1024], lower[256], text[6200], dos_dir[1024];
++     size_t i;
++     int fd, ok, len;
++ 
++     if (!file || !*file || !dir || !*dir) return;
+++    /* A Unix folder ("/data/.../steam-220", which a game profile's environment can carry: it
+++     * takes no backslash) is the Windows path Wine gives it on drive Z:, with a closing one. */
+++    if (dir[0] == '/')
+++    {
+++        size_t n = 0;
+++        dos_dir[n++] = 'Z'; dos_dir[n++] = ':';
+++        for (i = 0; dir[i] && n + 2 < sizeof(dos_dir); i++) dos_dir[n++] = dir[i] == '/' ? '\\' : dir[i];
+++        if (dir[i]) return;
+++        if (dos_dir[n - 1] != '\\') dos_dir[n++] = '\\';
+++        dos_dir[n] = 0;
+++        dir = dos_dir;
+++    }
++     if (pe_info->subsystem != IMAGE_SUBSYSTEM_WINDOWS_GUI) return;
++     ps5_utf8( &params->ImagePathName, image, sizeof(image) );
++     ps5_utf8( &peb->ProcessParameters->ImagePathName, current, sizeof(current) );
++-- 
++2.43.0
+-- 
+2.55.0
+

@@ -1,0 +1,654 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Fri, 30 Oct 2026 01:30:00 +0100
+Subject: [PATCH 21/24] ps5steam: the mouse wheel, its click and the side
+ buttons in games
+
+A USB mouse's wheel did nothing in a game: the title summed the wheel of
+the mouse records and dropped it, the sink had no input to carry it and
+the driver knew three buttons. Now:
+
+- the title sends the wheel and the tilt (the horizontal wheel) as the
+  sink's new wheel input, in WHEEL_DELTA units (+ away from the user /
+  right; [debug] env = PW_MOUSE_WHEEL_INVERT=1 turns both, should the
+  console count the other way), at most 64 notches a poll;
+- the side buttons (bits 8 and 16 of a record, SCE_MOUSE_BUTTON_OPTIONAL2
+  and 3) are buttons 3 and 4; the wheel's click stays bit 4, button 2;
+- Wine patch 0921 sends them as MOUSEEVENTF_WHEEL / HWHEEL and
+  XDOWN / XUP: WM_MOUSEWHEEL, WM_MOUSEHWHEEL, WM_XBUTTON* and raw input
+  (DirectInput's Z axis and buttons 3, 4); win32u.prx is rebuilt;
+- a pad binding may be mouse_x1, mouse_x2 or mouse_wheel_up, _down,
+  _left, _right (one notch per press) - the launcher writes them only
+  for a runtime whose manifest has mouse_wheel;
+- diagnostics, counts only: "hid mouse buttons new=.. seen=.." the first
+  time a button bit beyond the two main ones comes (which bit the
+  console gives the wheel's click), the first three "hid mouse wheel=..
+  tilt=.." (the sign), and at the game's end "PW_WINE64 hid mouse
+  summary wheel=<notches> tilt=<notches> middle=<presses> side=<presses>
+  buttons_seen=<mask>".
+---
+ PUBLICATION_ALLOWLIST.txt                     |  1 +
+ docs/WINE_PS5_BUILD.md                        |  1 +
+ native/pw_hid_ps5.c                           | 38 ++++++++-
+ native/pw_hid_ps5.h                           | 18 ++++-
+ native/pw_wine_display.c                      | 11 +++
+ native/wine64_main.c                          | 28 +++++++
+ src/pw_game_profile.c                         |  7 ++
+ src/pw_game_profile.h                         |  8 +-
+ src/pw_hid.c                                  |  5 +-
+ src/pw_hid.h                                  |  4 +-
+ tests/test_pw_game_profile.c                  |  9 +++
+ tests/test_pw_hid.c                           |  2 +
+ tests/test_pw_hid_ps5.c                       | 32 +++++++-
+ tests/test_pw_wine_display.c                  | 21 +++++
+ tests/test_pw_wine_sink.c                     | 14 +++-
+ ...the-mouse-wheel-and-the-side-buttons.patch | 81 +++++++++++++++++++
+ wine/ps5/pw_wine_sink.c                       |  4 +-
+ wine/ps5/pw_wine_sink.h                       |  8 +-
+ 18 files changed, 274 insertions(+), 18 deletions(-)
+ create mode 100644 wine/patches/0921-win32u-ps5-the-mouse-wheel-and-the-side-buttons.patch
+
+diff --git a/PUBLICATION_ALLOWLIST.txt b/PUBLICATION_ALLOWLIST.txt
+index 592916a..8aa8249 100644
+--- a/PUBLICATION_ALLOWLIST.txt
++++ b/PUBLICATION_ALLOWLIST.txt
+@@ -558,6 +558,7 @@ docs/wine-worker-desktop.md
+ wine/patches/0910-win32u-ps5-worker-desktop-cache.patch
+ wine/patches/0919-dnsapi-report-unavailable-unix-backend.patch
+ wine/patches/0920-xinput-ps5-count-the-dualsense-reports-games-take.patch
++wine/patches/0921-win32u-ps5-the-mouse-wheel-and-the-side-buttons.patch
+ 
+ 
+ 
+diff --git a/docs/WINE_PS5_BUILD.md b/docs/WINE_PS5_BUILD.md
+index a4ac097..729f05d 100644
+--- a/docs/WINE_PS5_BUILD.md
++++ b/docs/WINE_PS5_BUILD.md
+@@ -129,6 +129,7 @@ before evaluating a candidate built from that cache.
+ | 0902 | `win32u`: the PS5 driver sends the arrows, Insert, Delete, Home, End, Page Up, Page Down, right Ctrl and Alt, the Windows and menu keys and keypad `/` with `KEYEVENTF_EXTENDEDKEY`; their scan codes are the keypad's without it, so DirectInput reported the keypad's 8 for the up arrow and a game's arrow-key bindings never fired |
+ | 0903 | `ntdll`: a signal frame keeps the FS base it was taken with when the thread resumes where it was; the host's is set only where the handler sends a context to Wine's 64-bit code (the exception dispatcher, a different 64-bit context). The native WoW64 CPU sets the guest FS just before it switches to 32-bit code, and a signal in that window used to send the thread into its 32-bit code with the host FS (GTA San Andreas' DXVK workers crashing at startup in `RtlEnterCriticalSection`) |
+ | 0920 | `xinput`: dualsense mode: `dualsense.c` counts the input reports a game takes (reads answered, `IOCTL_HID_GET_INPUT_REPORT`; not raw input, which is sent regardless) and the Unix side passes the total to the title's sink (`pw_wine_dualsense_reads`), for the title's session summary (counts only) |
++| 0921 | `win32u`: the PS5 driver takes the sink's mouse wheel (type 4: vertical or horizontal, in `WHEEL_DELTA` units) and the side buttons (buttons 3 and 4) and sends them as `MOUSEEVENTF_WHEEL`/`MOUSEEVENTF_HWHEEL` and `MOUSEEVENTF_XDOWN`/`XUP` with `XBUTTON1`/`XBUTTON2`, so games get `WM_MOUSEWHEEL`, `WM_MOUSEHWHEEL`, `WM_XBUTTON*` and the raw input DirectInput reads (PS5 PC Game Launcher) |
+ 
+ ## Allocator
+ 
+diff --git a/native/pw_hid_ps5.c b/native/pw_hid_ps5.c
+index c60e2ea..1a201e6 100644
+--- a/native/pw_hid_ps5.c
++++ b/native/pw_hid_ps5.c
+@@ -27,7 +27,7 @@ int pw_hid_ps5_keyboard_state(const uint8_t *state, PwHidKeyboard *out)
+ }
+ 
+ int pw_hid_ps5_mouse_records(const uint8_t *records, int count, int32_t *dx, int32_t *dy,
+-                             int32_t *wheel, uint32_t *buttons, uint64_t *newest)
++                             int32_t *wheel, int32_t *tilt, uint32_t *buttons, uint64_t *newest)
+ {
+     int used = 0;
+ 
+@@ -39,15 +39,26 @@ int pw_hid_ps5_mouse_records(const uint8_t *records, int count, int32_t *dx, int
+         *dx += s32(r + 16);
+         *dy += s32(r + 20);
+         *wheel += s32(r + 24);
++        *tilt += s32(r + 28);
+         if (u64(r) >= *newest) {
+             *newest = u64(r);
+-            *buttons = u32(r + 12) & (PW_HID_MOUSE_LEFT | PW_HID_MOUSE_RIGHT | PW_HID_MOUSE_MIDDLE);
++            *buttons = u32(r + 12) & PW_HID_MOUSE_BUTTONS;
+         }
+         used++;
+     }
+     return used;
+ }
+ 
++uint32_t pw_hid_ps5_mouse_raw_buttons(const uint8_t *records, int count)
++{
++    uint32_t seen = 0;
++
++    for (int i = 0; i < count; i++)
++        if (records[(size_t)i * PW_HID_PS5_MOUSE_RECORD + 8])
++            seen |= u32(records + (size_t)i * PW_HID_PS5_MOUSE_RECORD + 12);
++    return seen;
++}
++
+ static void logf_(const PwHidPs5 *hid, const char *text)
+ {
+     if (hid->ops.log) hid->ops.log(text);
+@@ -167,8 +178,29 @@ void pw_hid_ps5_poll(PwHidPs5 *hid, PwHidPs5Poll *poll)
+             if (got > PW_HID_PS5_MOUSE_RECORDS) got = PW_HID_PS5_MOUSE_RECORDS;
+             for (int i = 0; i < got && hid->mouse_dumps < PW_HID_PS5_DUMPS; i++, hid->mouse_dumps++)
+                 dump(hid, "mouse record", records + (size_t)i * PW_HID_PS5_MOUSE_RECORD, PW_HID_PS5_MOUSE_RECORD);
+-            pw_hid_ps5_mouse_records(records, got, &poll->dx, &poll->dy, &poll->wheel, &buttons,
++            uint32_t raw = pw_hid_ps5_mouse_raw_buttons(records, got) & ~0x80000000u;
++            pw_hid_ps5_mouse_records(records, got, &poll->dx, &poll->dy, &poll->wheel, &poll->tilt, &buttons,
+                                      &hid->mouse_time);
++            /* A button bit beyond the two main ones, logged the first time:
++             * shows which bit the console gives the wheel's click and the
++             * side buttons (PS5 PC Game Launcher). */
++            if (raw & ~hid->buttons_seen & ~(uint32_t)(PW_HID_MOUSE_LEFT | PW_HID_MOUSE_RIGHT)) {
++                char line[96];
++                snprintf(line, sizeof(line), "mouse buttons new=%#x seen=%#x", (unsigned)(raw & ~hid->buttons_seen),
++                         (unsigned)(hid->buttons_seen | raw));
++                logf_(hid, line);
++            }
++            hid->buttons_seen |= raw;
++            if ((poll->wheel || poll->tilt) && hid->wheel_dumps < PW_HID_PS5_DUMPS) {
++                char line[96];
++                snprintf(line, sizeof(line), "mouse wheel=%d tilt=%d", (int)poll->wheel, (int)poll->tilt);
++                logf_(hid, line);
++                hid->wheel_dumps++;
++            }
++            hid->wheel_notches += (uint64_t)(poll->wheel < 0 ? -(int64_t)poll->wheel : poll->wheel);
++            hid->tilt_notches += (uint64_t)(poll->tilt < 0 ? -(int64_t)poll->tilt : poll->tilt);
++            if ((buttons & ~hid->buttons) & PW_HID_MOUSE_MIDDLE) hid->middle_presses++;
++            if ((buttons & ~hid->buttons) & (PW_HID_MOUSE_X1 | PW_HID_MOUSE_X2)) hid->side_presses++;
+             poll->count += pw_hid_mouse_button_events(hid->buttons, buttons, poll->events + poll->count,
+                                                       PW_HID_PS5_EVENTS - poll->count);
+             hid->buttons = buttons;
+diff --git a/native/pw_hid_ps5.h b/native/pw_hid_ps5.h
+index 1c23e0e..e5fc1fd 100644
+--- a/native/pw_hid_ps5.h
++++ b/native/pw_hid_ps5.h
+@@ -12,6 +12,11 @@
+  *
+  *   mouse record, 40 bytes: u64 timestamp; u8 connected (+3); u32 buttons;
+  *     s32 x, y (motion since the last record), wheel, tilt; u8 reserve[8]
++ *   buttons: 1 primary, 2 secondary, 4 optional (the wheel's click), 8 and
++ *     16 the side buttons (SCE_MOUSE_BUTTON_OPTIONAL2/3), 0x80000000
++ *     intercepted; wheel and tilt in notches (the vertical and horizontal
++ *     wheel; their sign is logged, not assumed, by the first records that
++ *     carry them)
+  *   keyboard state, 96 bytes: u64 timestamp; 8 bytes; u8 connected (+3);
+  *     s32 key count; u32 locks; u32 modifiers (the USB boot report's bits);
+  *     u16 USB HID usages[16]; 32 reserved bytes
+@@ -26,7 +31,7 @@
+ enum {
+     PW_HID_PS5_MOUSE_RECORD = 40, PW_HID_PS5_MOUSE_RECORDS = 64,
+     PW_HID_PS5_KEYBOARD_STATE = 96, PW_HID_PS5_DUMPS = 3,
+-    PW_HID_PS5_EVENTS = 2 * (PW_HID_KEYS + 8) + 3,
++    PW_HID_PS5_EVENTS = 2 * (PW_HID_KEYS + 8) + 5,
+ };
+ 
+ typedef struct PwHidPs5Ops {
+@@ -46,11 +51,16 @@ typedef struct PwHidPs5 {
+     uint32_t buttons;                                         /* the last mouse buttons */
+     uint64_t mouse_time;                                      /* newest record seen */
+     unsigned keyboard_dumps, mouse_dumps;
++    /* PS5 PC Game Launcher: what the mouse sent beyond motion and the two
++     * main buttons, for the session log (counts only) */
++    uint32_t buttons_seen;                                    /* every raw button bit seen */
++    unsigned wheel_dumps;                                     /* records with wheel/tilt dumped */
++    uint64_t wheel_notches, tilt_notches, middle_presses, side_presses;
+ } PwHidPs5;
+ 
+ /* One poll: key and button changes, and the mouse's motion. */
+ typedef struct PwHidPs5Poll {
+-    int32_t dx, dy, wheel;
++    int32_t dx, dy, wheel, tilt;
+     size_t count;
+     PwHidEvent events[PW_HID_PS5_EVENTS];
+ } PwHidPs5Poll;
+@@ -69,7 +79,9 @@ void pw_hid_ps5_poll(PwHidPs5 *hid, PwHidPs5Poll *poll);
+  * motion and newest buttons of count mouse records. */
+ int pw_hid_ps5_keyboard_state(const uint8_t *state, PwHidKeyboard *out);
+ int pw_hid_ps5_mouse_records(const uint8_t *records, int count, int32_t *dx, int32_t *dy,
+-                             int32_t *wheel, uint32_t *buttons, uint64_t *newest);
++                             int32_t *wheel, int32_t *tilt, uint32_t *buttons, uint64_t *newest);
++/* PS5 PC Game Launcher: the raw button bits of count records, ORed. */
++uint32_t pw_hid_ps5_mouse_raw_buttons(const uint8_t *records, int count);
+ 
+ /* The system's functions, on the console. */
+ const PwHidPs5Ops *pw_hid_ps5_system_ops(void (*log)(const char *line));
+diff --git a/native/pw_wine_display.c b/native/pw_wine_display.c
+index fdd83e2..12022f8 100644
+--- a/native/pw_wine_display.c
++++ b/native/pw_wine_display.c
+@@ -77,6 +77,17 @@ static size_t add_edges(const PwGameInput *input, uint32_t edges, uint32_t down,
+         const PwGameBinding *b = &input->bindings[i];
+         if (!(edges & b->mask) || (b->kind != PW_GAME_BIND_KEY && b->kind != PW_GAME_BIND_MOUSE))
+             continue;
++        /* PS5 PC Game Launcher: a wheel binding is one notch when pressed */
++        if (b->kind == PW_GAME_BIND_MOUSE && b->code >= PW_GAME_MOUSE_WHEEL_UP) {
++            if (!down) continue;
++            out[used].type = PW_WINE_INPUT_MOUSE_WHEEL;
++            out[used].code = b->code >= PW_GAME_MOUSE_WHEEL_LEFT;
++            out[used].x = b->code == PW_GAME_MOUSE_WHEEL_UP || b->code == PW_GAME_MOUSE_WHEEL_RIGHT ? 120 : -120;
++            out[used].y = 0;
++            out[used].down = 0;
++            used++;
++            continue;
++        }
+         out[used].type = b->kind == PW_GAME_BIND_KEY ? PW_WINE_INPUT_KEY : PW_WINE_INPUT_MOUSE_BUTTON;
+         out[used].code = b->code;
+         out[used].x = out[used].y = 0;
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index cd12261..6e5fbea 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -714,6 +714,12 @@ static int switch_on;
+ static void dualsense_feedback_off(PwPadPs5 *pad);
+ #endif
+ 
++/* PS5 PC Game Launcher: the USB mouse's wheel and extra buttons (counts for
++ * the session log). */
++static PwHidPs5 *session_hid;
++static int mouse_wheel_invert;
++#define PW_WINE64_WHEEL_DELTA 120
++
+ /* The game's end, whichever way it ended: once. The controller as the
+  * console had it (the game's or the profile's light bar and triggers). */
+ static void session_end(void)
+@@ -728,6 +734,12 @@ static void session_end(void)
+ #endif
+     }
+     if (switch_on) PS5LOG_LOG("PW_WINE64 input switch count=%u", (unsigned)input_switch.count);
++    if (session_hid && session_hid->mouse >= 0)
++        PS5LOG_LOG("PW_WINE64 hid mouse summary wheel=%llu tilt=%llu middle=%llu side=%llu buttons_seen=%#x",
++                   (unsigned long long)session_hid->wheel_notches, (unsigned long long)session_hid->tilt_notches,
++                   (unsigned long long)session_hid->middle_presses, (unsigned long long)session_hid->side_presses,
++                   (unsigned)session_hid->buttons_seen);
++
+     if (ds_summary_on) {
+         char line[192];
+         if (!ds_read_count) PS5LOG_LOG("PW_WINE64 dualsense summary unavailable=sink");
+@@ -1496,6 +1508,7 @@ int main(int argc, char **argv)
+                 (void)pad_ops.foreground_user(&user);
+             }
+             hid_status = pw_hid_ps5_open(&hid, pw_hid_ps5_system_ops(hid_log), user);
++            session_hid = &hid;
+         }
+         {
+             uint8_t *storage = mmap(NULL, 2u * PW_WINE64_MAX_FRAME, PROT_READ | PROT_WRITE,
+@@ -1540,6 +1553,9 @@ int main(int argc, char **argv)
+         }
+         status = pw_wine_start_environment(&start, &config, &ops);
+         PS5LOG_LOG("PW_WINE64 environment status=%d", status);
++        /* The profile's [debug] env is in this process's environment now. */
++        const char *invert = getenv("PW_MOUSE_WHEEL_INVERT");
++        mouse_wheel_invert = invert && invert[0] == '1';
+     }
+     if (status == PW_OK) {
+         status = pw_wine_start_run(&start, &config, &ops);
+@@ -1574,6 +1590,18 @@ int main(int argc, char **argv)
+                 if (post_input(&input) == 0) posted++;
+                 else refused++;
+             }
++            /* The wheels, in WHEEL_DELTA units: + away from the user / right
++             * (PS5 PC Game Launcher; PW_MOUSE_WHEEL_INVERT=1 turns both). */
++            for (uint32_t axis = 0; axis < 2; axis++) {
++                int32_t notches = axis ? poll.tilt : poll.wheel;
++                if (!notches) continue;
++                if (notches > 64) notches = 64;
++                if (notches < -64) notches = -64;
++                if (mouse_wheel_invert) notches = -notches;
++                input = (PwWineInput){ PW_WINE_INPUT_MOUSE_WHEEL, axis, notches * PW_WINE64_WHEEL_DELTA, 0, 0 };
++                if (post_input(&input) == 0) posted++;
++                else refused++;
++            }
+             for (size_t i = 0; i < poll.count; i++) {
+                 input = (PwWineInput){ poll.events[i].kind == PW_HID_EVENT_KEY ? PW_WINE_INPUT_KEY :
+                                        PW_WINE_INPUT_MOUSE_BUTTON, poll.events[i].code, 0, 0,
+diff --git a/src/pw_game_profile.c b/src/pw_game_profile.c
+index 9a5ac63..bd1b913 100644
+--- a/src/pw_game_profile.c
++++ b/src/pw_game_profile.c
+@@ -80,6 +80,13 @@ static int binding(const uint8_t *v, size_t n, PwGameBinding *out)
+         out->code = is(v, n, "mouse_left") ? 0 : is(v, n, "mouse_right") ? 1 : 2;
+         return PW_OK;
+     }
++    /* PS5 PC Game Launcher (mouse_wheel): the side buttons and wheel notches. */
++    {
++        static const char *const more[] = { "mouse_x1", "mouse_x2", "mouse_wheel_up", "mouse_wheel_down",
++                                             "mouse_wheel_left", "mouse_wheel_right" };
++        for (uint16_t i = 0; i < sizeof(more) / sizeof(more[0]); i++)
++            if (is(v, n, more[i])) { out->kind = PW_GAME_BIND_MOUSE; out->code = (uint16_t)(3 + i); return PW_OK; }
++    }
+     out->kind = PW_GAME_BIND_KEY;
+     if (n == 1) {
+         char c = lower((char)v[0]);
+diff --git a/src/pw_game_profile.h b/src/pw_game_profile.h
+index c287f5f..f83d04f 100644
+--- a/src/pw_game_profile.h
++++ b/src/pw_game_profile.h
+@@ -24,6 +24,10 @@
+  *   mouse_speed = 1200     ; pointer pixels per second at full tilt
+  *   cross = space          ; <button> = <key> | mouse_left | mouse_right |
+  *   r2 = mouse_left        ;            mouse_middle | vk:0xNN | none
++ *   r3 = mouse_wheel_up    ; PS5 PC Game Launcher (runtime 0.2.0-ps5steam.6,
++ *                          ; capability mouse_wheel): also mouse_x1,
++ *                          ; mouse_x2 (side buttons) and mouse_wheel_up,
++ *                          ; _down, _left, _right (one notch per press)
+  *   left_stick_up = w      ; a stick's direction, bound like a button: down
+  *                          ; while the stick is pushed that way (the stick
+  *                          ; the pointer follows sends no keys)
+@@ -131,8 +135,10 @@ typedef enum PwGameBindKind { PW_GAME_BIND_UNSET = 0, PW_GAME_BIND_NONE, PW_GAME
+ typedef struct PwGameBinding {
+     uint32_t mask;      /* the DualSense button (scePadRead bit) */
+     uint8_t kind;       /* PwGameBindKind */
+-    uint16_t code;      /* KEY: Windows virtual key; MOUSE: 0 left, 1 right, 2 middle */
++    uint16_t code;      /* KEY: Windows virtual key; MOUSE: 0 left, 1 right, 2 middle, 3 X1, 4 X2,
++                         * PW_GAME_MOUSE_WHEEL_UP.. a wheel notch */
+ } PwGameBinding;
++enum { PW_GAME_MOUSE_WHEEL_UP = 5, PW_GAME_MOUSE_WHEEL_DOWN, PW_GAME_MOUSE_WHEEL_LEFT, PW_GAME_MOUSE_WHEEL_RIGHT };
+ 
+ typedef struct PwGameInput {
+     PwGameInputMode mode;
+diff --git a/src/pw_hid.c b/src/pw_hid.c
+index b81830b..c554e08 100644
+--- a/src/pw_hid.c
++++ b/src/pw_hid.c
+@@ -103,11 +103,12 @@ size_t pw_hid_keyboard_events(const PwHidKeyboard *previous, const PwHidKeyboard
+ size_t pw_hid_mouse_button_events(uint32_t previous, uint32_t current, PwHidEvent *out,
+                                   size_t capacity)
+ {
+-    static const uint32_t masks[3] = { PW_HID_MOUSE_LEFT, PW_HID_MOUSE_RIGHT, PW_HID_MOUSE_MIDDLE };
++    static const uint32_t masks[5] = { PW_HID_MOUSE_LEFT, PW_HID_MOUSE_RIGHT, PW_HID_MOUSE_MIDDLE,
++                                       PW_HID_MOUSE_X1, PW_HID_MOUSE_X2 };
+     size_t count = 0;
+ 
+     if (!out) return 0;
+-    for (uint16_t i = 0; i < 3; i++)
++    for (uint16_t i = 0; i < 5; i++)
+         if ((previous ^ current) & masks[i])
+             count = put(out, count, capacity, PW_HID_EVENT_BUTTON, (current & masks[i]) != 0, i);
+     return count < capacity ? count : capacity;
+diff --git a/src/pw_hid.h b/src/pw_hid.h
+index 9481365..ac80702 100644
+--- a/src/pw_hid.h
++++ b/src/pw_hid.h
+@@ -14,6 +14,8 @@
+ enum {
+     PW_HID_KEYS = 16,         /* keys the PS5's keyboard state carries */
+     PW_HID_MOUSE_LEFT = 1u, PW_HID_MOUSE_RIGHT = 2u, PW_HID_MOUSE_MIDDLE = 4u,
++    PW_HID_MOUSE_X1 = 8u, PW_HID_MOUSE_X2 = 16u,       /* the side buttons (back, forward) */
++    PW_HID_MOUSE_BUTTONS = 31u,
+ };
+ 
+ /* A keyboard report: modifier bits (bit 0 left Ctrl, 1 left Shift, 2 left
+@@ -27,7 +29,7 @@ typedef struct PwHidKeyboard {
+ typedef struct PwHidEvent {
+     uint8_t kind;             /* 1 key, 2 mouse button */
+     uint8_t down;
+-    uint16_t code;            /* key: Windows virtual key; button: 0 left, 1 right, 2 middle */
++    uint16_t code;            /* key: Windows virtual key; button: 0 left, 1 right, 2 middle, 3 X1, 4 X2 */
+ } PwHidEvent;
+ 
+ enum { PW_HID_EVENT_KEY = 1, PW_HID_EVENT_BUTTON = 2 };
+diff --git a/tests/test_pw_game_profile.c b/tests/test_pw_game_profile.c
+index 5bb2674..5ca7c77 100644
+--- a/tests/test_pw_game_profile.c
++++ b/tests/test_pw_game_profile.c
+@@ -586,6 +586,15 @@ static void test_published_forms(void)
+                   "r2 = mouse_left\nl2 = mouse_right\n", &input) == PW_OK);
+     assert(input.mouse == PW_GAME_STICK_LEFT && input.bindings[CROSS].kind == PW_GAME_BIND_MOUSE);
+     assert(input.bindings[CIRCLE].code == 1 && input.bindings[SQUARE].code == 2);
++    /* PS5 PC Game Launcher (mouse_wheel): the side buttons and wheel notches; a misspelling is refused. */
++    pw_game_input_init(&input);
++    assert(preset("[input]\ncross = mouse_x1\ncircle = mouse_x2\nsquare = mouse_wheel_up\n"
++                  "r2 = mouse_wheel_down\nl2 = mouse_wheel_left\nr1 = mouse_wheel_right\n", &input) == PW_OK);
++    assert(input.bindings[CROSS].kind == PW_GAME_BIND_MOUSE && input.bindings[CROSS].code == 3);
++    assert(input.bindings[CIRCLE].code == 4 && input.bindings[SQUARE].code == PW_GAME_MOUSE_WHEEL_UP);
++    assert(input.bindings[R2].code == PW_GAME_MOUSE_WHEEL_DOWN && input.bindings[L2].code == PW_GAME_MOUSE_WHEEL_LEFT);
++    pw_game_input_init(&input);
++    assert(preset("[input]\ncross = mouse_wheel\n", &input) != PW_OK);
+ 
+     assert(parse("[application]\nid = sevenzip-bench\nname = 7-Zip benchmark\n"
+                  "executable = C:\\Tools\\7za.exe\nworking_directory = C:\\Tools\n"
+diff --git a/tests/test_pw_hid.c b/tests/test_pw_hid.c
+index b6a387a..08a22d1 100644
+--- a/tests/test_pw_hid.c
++++ b/tests/test_pw_hid.c
+@@ -73,6 +73,8 @@ static void test_mouse_buttons(void)
+     assert(pw_hid_mouse_button_events(PW_HID_MOUSE_LEFT, PW_HID_MOUSE_RIGHT | PW_HID_MOUSE_MIDDLE, e, 4) == 3);
+     assert(!e[0].down && e[0].code == 0 && e[1].down && e[1].code == 1 && e[2].down && e[2].code == 2);
+     assert(pw_hid_mouse_button_events(7, 7, e, 4) == 0);
++    assert(pw_hid_mouse_button_events(7, 7 | PW_HID_MOUSE_X1 | PW_HID_MOUSE_X2, e, 4) == 2);
++    assert(e[0].code == 3 && e[0].down && e[1].code == 4 && e[1].down);
+ }
+ 
+ int main(void)
+diff --git a/tests/test_pw_hid_ps5.c b/tests/test_pw_hid_ps5.c
+index 56af2ff..f3a98fb 100644
+--- a/tests/test_pw_hid_ps5.c
++++ b/tests/test_pw_hid_ps5.c
+@@ -103,7 +103,7 @@ static void test_keyboard_layout(void)
+ 
+ static void test_mouse_layout(void)
+ {
+-    int32_t dx = 0, dy = 0, wheel = 0;
++    int32_t dx = 0, dy = 0, wheel = 0, tilt = 0;
+     uint32_t buttons = 0;
+     uint64_t newest = 0;
+ 
+@@ -113,8 +113,17 @@ static void test_mouse_layout(void)
+     mouse(1, 10, 0x2, 5, 6, 0);
+     mouse(2, 30, 0, 0, 0, 0);
+     mouse_records[2 * PW_HID_PS5_MOUSE_RECORD + 8] = 0;   /* disconnected */
+-    assert(pw_hid_ps5_mouse_records(mouse_records, 3, &dx, &dy, &wheel, &buttons, &newest) == 2);
+-    assert(dx == 8 && dy == 2 && wheel == 1 && buttons == PW_HID_MOUSE_LEFT && newest == 20);
++    assert(pw_hid_ps5_mouse_records(mouse_records, 3, &dx, &dy, &wheel, &tilt, &buttons, &newest) == 2);
++    assert(dx == 8 && dy == 2 && wheel == 1 && !tilt && buttons == PW_HID_MOUSE_LEFT && newest == 20);
++    /* The wheel's click and the side buttons (bits 4, 8, 16) are kept; the
++     * horizontal wheel (tilt) sums like the vertical one. */
++    mouse(0, 40, 0x8000001cu, 0, 0, -2);
++    mouse(1, 41, 0x4, 0, 0, 1);
++    memcpy(mouse_records + 28, &(int32_t){ 3 }, 4);
++    dx = dy = wheel = 0; newest = 0;
++    assert(pw_hid_ps5_mouse_records(mouse_records, 2, &dx, &dy, &wheel, &tilt, &buttons, &newest) == 2);
++    assert(wheel == -1 && tilt == 3 && buttons == PW_HID_MOUSE_MIDDLE && newest == 41);
++    assert(pw_hid_ps5_mouse_raw_buttons(mouse_records, 2) == 0x8000001cu);
+ }
+ 
+ static void test_open_and_poll(void)
+@@ -162,6 +171,23 @@ static void test_open_and_poll(void)
+     mouse_count = 0;
+     pw_hid_ps5_poll(&hid, &poll);
+     assert(poll.count == 0 && !poll.dx && !poll.dy);
++
++    /* The wheel's click, a side button and the wheel: their events, one line
++     * for the new button bits, one for the wheel, and the counts. */
++    mouse(0, 3, PW_HID_MOUSE_MIDDLE | PW_HID_MOUSE_X2, 0, 0, 2);
++    memcpy(mouse_records + 28, &(int32_t){ -1 }, 4);
++    mouse_count = 1;
++    lines = 0;
++    pw_hid_ps5_poll(&hid, &poll);
++    assert(poll.wheel == 2 && poll.tilt == -1 && poll.count == 2);
++    assert(poll.events[0].kind == PW_HID_EVENT_BUTTON && poll.events[0].code == 2 && poll.events[0].down);
++    assert(poll.events[1].code == 4 && poll.events[1].down);
++    assert(lines >= 2 && hid.wheel_notches == 2 && hid.tilt_notches == 1);
++    assert(hid.middle_presses == 1 && hid.side_presses == 1 && (hid.buttons_seen & 0x14) == 0x14);
++    mouse(0, 4, 0, 0, 0, 0);
++    lines = 0;
++    pw_hid_ps5_poll(&hid, &poll);
++    assert(poll.count == 2 && !poll.events[0].down && !poll.events[1].down && lines == 0);
+ }
+ 
+ int main(void)
+diff --git a/tests/test_pw_wine_display.c b/tests/test_pw_wine_display.c
+index 9c56981..631195a 100644
+--- a/tests/test_pw_wine_display.c
++++ b/tests/test_pw_wine_display.c
+@@ -113,6 +113,27 @@ static void test_inputs(void)
+     assert(pw_wine_game_inputs(&input, R1 | L1, 0, events, 1) == 1 && events[0].code == 'Z');
+     assert(pw_wine_game_inputs(&input, 0, 0, events, 8) == 0);
+     assert(pw_wine_game_inputs(NULL, L1, 0, events, 8) == 0 && pw_wine_game_inputs(&input, L1, 0, NULL, 8) == 0);
++
++    /* PS5 PC Game Launcher (mouse_wheel): a side button, and wheel notches on press only. */
++    static const char wheel_text[] = "[input]\nl1 = mouse_x2\nr1 = mouse_wheel_up\ncross = mouse_wheel_down\n"
++                                     "circle = mouse_wheel_right\nsquare = mouse_wheel_left\n";
++    pw_game_input_init(&input);
++    assert(pw_game_input_parse((const uint8_t *)wheel_text, sizeof(wheel_text) - 1, &input) == PW_OK);
++    assert(pw_wine_game_inputs(&input, L1 | R1 | CROSS | CIRCLE | SQUARE, 0, events, 8) == 5);
++    for (int i = 0; i < 5; i++) {
++        if (events[i].type == PW_WINE_INPUT_MOUSE_BUTTON) assert(events[i].code == 4 && events[i].down == 1);
++        else {
++            assert(events[i].type == PW_WINE_INPUT_MOUSE_WHEEL && !events[i].down && !events[i].y);
++            assert(events[i].x == 120 || events[i].x == -120);
++        }
++    }
++    int up = 0, down = 0, right = 0, left = 0;
++    for (int i = 0; i < 5; i++) if (events[i].type == PW_WINE_INPUT_MOUSE_WHEEL) {
++        if (!events[i].code) { up += events[i].x > 0; down += events[i].x < 0; }
++        else { right += events[i].x > 0; left += events[i].x < 0; }
++    }
++    assert(up == 1 && down == 1 && right == 1 && left == 1);
++    assert(pw_wine_game_inputs(&input, 0, L1 | R1 | CROSS, events, 8) == 1 && events[0].code == 4 && !events[0].down);
+ }
+ 
+ static void test_pointer(void)
+diff --git a/tests/test_pw_wine_sink.c b/tests/test_pw_wine_sink.c
+index 7b531ab..452c29f 100644
+--- a/tests/test_pw_wine_sink.c
++++ b/tests/test_pw_wine_sink.c
+@@ -291,8 +291,18 @@ int main(void)
+     assert(pw_wine_next_input(&out) && out.type==PW_WINE_INPUT_KEY && out.code==0x0d && out.down==1);
+     assert(pw_wine_next_input(&out) && out.type==PW_WINE_INPUT_MOUSE_BUTTON && out.code==1 && !out.down);
+     assert(!pw_wine_next_input(&out));
++    /* PS5 PC Game Launcher (0921): the side buttons and both wheels. */
++    e=(PwWineInput){PW_WINE_INPUT_MOUSE_BUTTON,4,0,0,1};assert(!pw_wine_post_input(&e));
++    e=(PwWineInput){PW_WINE_INPUT_MOUSE_WHEEL,0,-240,0,0};assert(!pw_wine_post_input(&e));
++    e=(PwWineInput){PW_WINE_INPUT_MOUSE_WHEEL,1,PW_WINE_INPUT_WHEEL_MAX,0,0};assert(!pw_wine_post_input(&e));
++    assert(pw_wine_next_input(&out) && out.type==PW_WINE_INPUT_MOUSE_BUTTON && out.code==4 && out.down==1);
++    assert(pw_wine_next_input(&out) && out.type==PW_WINE_INPUT_MOUSE_WHEEL && out.code==0 && out.x==-240);
++    assert(pw_wine_next_input(&out) && out.type==PW_WINE_INPUT_MOUSE_WHEEL && out.code==1);
++    assert(!pw_wine_next_input(&out));
+     PwWineInput bad[]={{0,1,0,0,1},{PW_WINE_INPUT_KEY,0,0,0,1},{PW_WINE_INPUT_KEY,256,0,0,1},
+-                       {PW_WINE_INPUT_KEY,65,0,0,2},{PW_WINE_INPUT_MOUSE_BUTTON,3,0,0,1},{99,0,0,0,0}};
++                       {PW_WINE_INPUT_KEY,65,0,0,2},{PW_WINE_INPUT_MOUSE_BUTTON,5,0,0,1},{99,0,0,0,0},
++                       {PW_WINE_INPUT_MOUSE_WHEEL,2,120,0,0},{PW_WINE_INPUT_MOUSE_WHEEL,0,0,0,0},
++                       {PW_WINE_INPUT_MOUSE_WHEEL,0,PW_WINE_INPUT_WHEEL_MAX+1,0,0}};
+     for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++)assert(pw_wine_post_input(&bad[i])==-1);
+     assert(pw_wine_post_input(NULL)==-1);
+     e=(PwWineInput){PW_WINE_INPUT_MOUSE_MOVE,0,1,2,0};
+@@ -301,7 +311,7 @@ int main(void)
+     for(int i=0;i<PW_WINE_INPUT_QUEUE;i++)assert(pw_wine_next_input(&out) && out.x==1 && out.y==2);
+     assert(!pw_wine_next_input(&out));
+     pw_wine_sink_stats(&s);
+-    assert(s.inputs_posted==2+PW_WINE_INPUT_QUEUE && s.inputs_delivered==s.inputs_posted);
++    assert(s.inputs_posted==5+PW_WINE_INPUT_QUEUE && s.inputs_delivered==s.inputs_posted);
+     assert(s.inputs_dropped==sizeof(bad)/sizeof(bad[0])+2);
+ 
+     /* The wake pipe: readable after a post, empty once drained. */
+diff --git a/wine/patches/0921-win32u-ps5-the-mouse-wheel-and-the-side-buttons.patch b/wine/patches/0921-win32u-ps5-the-mouse-wheel-and-the-side-buttons.patch
+new file mode 100644
+index 0000000..8fed2e6
+--- /dev/null
++++ b/wine/patches/0921-win32u-ps5-the-mouse-wheel-and-the-side-buttons.patch
+@@ -0,0 +1,81 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Fri, 30 Oct 2026 01:30:00 +0100
++Subject: [PATCH] win32u: ps5: the mouse wheel and the side buttons
++
++The title read the USB mouse's wheel and tilt but had no input to send
++them as, and the driver knew three buttons. The sink's input gains a
++fourth type, the wheel (code 0 vertical, 1 horizontal, x the motion in
++WHEEL_DELTA units, + away from the user / right), and buttons 3 and 4,
++the side buttons. The driver sends the wheel as MOUSEEVENTF_WHEEL /
++MOUSEEVENTF_HWHEEL and the side buttons as MOUSEEVENTF_XDOWN/XUP with
++XBUTTON1/XBUTTON2, as winex11 does: the server makes WM_MOUSEWHEEL,
++WM_MOUSEHWHEEL and WM_XBUTTON* of them, and the raw input DirectInput
++reads (RI_MOUSE_WHEEL, its Z axis and buttons 3 and 4). An older title
++never sends them; an older driver ignores type 4 and buttons above 2.
++---
++ dlls/win32u/ps5drv.c | 26 ++++++++++++++++++++++----
++ 1 file changed, 22 insertions(+), 4 deletions(-)
++
++diff --git a/dlls/win32u/ps5drv.c b/dlls/win32u/ps5drv.c
++--- a/dlls/win32u/ps5drv.c
+++++ b/dlls/win32u/ps5drv.c
++@@ -65,9 +65,11 @@
++ /* the layout of PwWineInput in wine/ps5/pw_wine_sink.h */
++ struct ps5_input
++ {
++-    UINT type;              /* 1 key, 2 mouse move, 3 mouse button */
++-    UINT code;              /* virtual key, or button 0 left 1 right 2 middle */
++-    INT  x, y;              /* mouse move: relative motion in desktop pixels */
+++    UINT type;              /* 1 key, 2 mouse move, 3 mouse button, 4 mouse wheel */
+++    UINT code;              /* virtual key, or button 0 left 1 right 2 middle 3 X1 4 X2,
+++                             * or wheel 0 vertical 1 horizontal */
+++    INT  x, y;              /* mouse move: relative motion in desktop pixels;
+++                             * wheel: x, the motion in WHEEL_DELTA units (+ away / right) */
++     UINT down;
++ };
++ 
++@@ -457,16 +459,22 @@
++     return hwnd;
++ }
++ 
++-static void send_mouse( HWND hwnd, DWORD flags, INT x, INT y )
+++static void send_mouse_data( HWND hwnd, DWORD flags, INT x, INT y, DWORD data )
++ {
++     INPUT input = {.type = INPUT_MOUSE};
++ 
++     input.mi.dx = x;
++     input.mi.dy = y;
+++    input.mi.mouseData = data;
++     input.mi.dwFlags = flags;
++     NtUserSendHardwareInput( hwnd, 0, &input, 0 );
++ }
++ 
+++static void send_mouse( HWND hwnd, DWORD flags, INT x, INT y )
+++{
+++    send_mouse_data( hwnd, flags, x, y, 0 );
+++}
+++
++ /* The pointer's position as the server keeps it, in screen coordinates. */
++ static BOOL server_cursor_pos( POINT *pos )
++ {
++@@ -596,6 +604,16 @@
++             break;
++         case 3:
++             if (event.code < 3) send_mouse( hwnd, button_flags[event.code][event.down != 0], 0, 0 );
+++            /* the side buttons: one flag, which of them in mouseData */
+++            else if (event.code < 5)
+++                send_mouse_data( hwnd, event.down ? MOUSEEVENTF_XDOWN : MOUSEEVENTF_XUP, 0, 0,
+++                                 event.code == 3 ? XBUTTON1 : XBUTTON2 );
+++            break;
+++        case 4:
+++            /* the server makes WM_MOUSEWHEEL / WM_MOUSEHWHEEL of it, and the
+++             * raw input (RI_MOUSE_WHEEL, DirectInput's Z axis) */
+++            if (event.code < 2 && event.x)
+++                send_mouse_data( hwnd, event.code ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL, 0, 0, (DWORD)event.x );
++             break;
++         }
++     }
++-- 
++2.43.0
++
+diff --git a/wine/ps5/pw_wine_sink.c b/wine/ps5/pw_wine_sink.c
+index 704ecf3..0ee67e5 100644
+--- a/wine/ps5/pw_wine_sink.c
++++ b/wine/ps5/pw_wine_sink.c
+@@ -103,7 +103,9 @@ static int valid(const PwWineInput *e)
+     switch(e->type) {
+     case PW_WINE_INPUT_KEY:return e->code>0 && e->code<256 && e->down<=1;
+     case PW_WINE_INPUT_MOUSE_MOVE:return 1;
+-    case PW_WINE_INPUT_MOUSE_BUTTON:return e->code<=2 && e->down<=1;
++    case PW_WINE_INPUT_MOUSE_BUTTON:return e->code<=4 && e->down<=1;
++    case PW_WINE_INPUT_MOUSE_WHEEL:return e->code<=1 && e->x!=0 && e->x>=-PW_WINE_INPUT_WHEEL_MAX &&
++                                          e->x<=PW_WINE_INPUT_WHEEL_MAX;
+     default:return 0;
+     }
+ }
+diff --git a/wine/ps5/pw_wine_sink.h b/wine/ps5/pw_wine_sink.h
+index 4fa5219..1761aab 100644
+--- a/wine/ps5/pw_wine_sink.h
++++ b/wine/ps5/pw_wine_sink.h
+@@ -25,11 +25,15 @@ typedef int (*PwWinePresentSink)(void *context,const void *bgra,uint32_t width,u
+                                  uint32_t stride);
+ 
+ enum { PW_WINE_INPUT_KEY=1,PW_WINE_INPUT_MOUSE_MOVE,PW_WINE_INPUT_MOUSE_BUTTON,
++       PW_WINE_INPUT_MOUSE_WHEEL,          /* PS5 PC Game Launcher (Wine patch 0921) */
++       PW_WINE_INPUT_WHEEL_MAX=64*120,
+        PW_WINE_INPUT_QUEUE=256 };
+ typedef struct PwWineInput {
+     uint32_t type;
+-    uint32_t code;      /* KEY: Windows virtual key; MOUSE_BUTTON: 0 left, 1 right, 2 middle */
+-    int32_t x,y;        /* MOUSE_MOVE: relative motion in desktop pixels */
++    uint32_t code;      /* KEY: Windows virtual key; MOUSE_BUTTON: 0 left, 1 right, 2 middle,
++                         * 3 X1, 4 X2 (0921); MOUSE_WHEEL: 0 vertical, 1 horizontal */
++    int32_t x,y;        /* MOUSE_MOVE: relative motion in desktop pixels; MOUSE_WHEEL: x, the
++                         * motion in WHEEL_DELTA (120) units, + away from the user / right */
+     uint32_t down;      /* KEY, MOUSE_BUTTON: 1 pressed, 0 released */
+ } PwWineInput;
+ 

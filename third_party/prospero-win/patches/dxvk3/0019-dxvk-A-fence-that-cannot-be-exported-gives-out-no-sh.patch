@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leonardo Lobato <leo@lobato.org>
+Date: Mon, 9 Nov 2026 06:29:33 +0100
+Subject: [PATCH] dxvk: A fence that cannot be exported gives out no shared
+ handle
+
+When the device cannot export semaphores of the shared type, DxvkFence
+creates a plain timeline semaphore and logs a warning, but it keeps the
+shared type. sharedHandle() then calls vkGetSemaphoreWin32HandleKHR,
+which is null when VK_KHR_external_semaphore_win32 is not enabled, and
+the process faults at address 0.
+
+Metro 2033 Redux creates a shared ID3D11Fence and calls
+CreateSharedHandle on it at start (for its FidelityFX D3D12 interop)
+and crashed this way on a driver without the extension.
+
+Drop the shared type when export is not supported, so sharedHandle()
+returns INVALID_HANDLE_VALUE and CreateSharedHandle fails with
+E_INVALIDARG.
+
+Adapted for 2.6.2-prospero3 (Wine on the PS5, where Metro faulted this
+way): the semaphore's export and import features count only when the
+device enabled VK_KHR_external_semaphore_win32, since without it both
+vkGetSemaphoreWin32HandleKHR and vkImportSemaphoreWin32HandleKHR are
+null (ID3D11Device5::OpenSharedFence would fault at address 0 the same
+way), and sharedHandle() gives out no handle while its entry point is
+null.
+
+Adapted-by: sysophelper <sysophelper@gmail.com>
+Ported from leolobato/dxvk 7337645df57b4d0543459a52a146c922c1a53e7b (tag v2.6.2-fence-fix.1, release 159323a0; doitsujin/dxvk#6028) src/dxvk/dxvk_fence.cpp (Zlib)
+
+Ported from ps5steam third_party/prospero-win/patches/dxvk/0007-dxvk-A-fence-that-cannot-be-exported-gives-out-no-sh.patch (0.2.0-ps5steam.22, DXVK 2.6.2-prospero3-ps5steam.2; first from leolobato/dxvk 7337645df57b4d0543459a52a146c922c1a53e7b (doitsujin/dxvk#6028, not in 3.1.1)), byte for byte (Zlib)
+
+diff --git a/src/dxvk/dxvk_fence.cpp b/src/dxvk/dxvk_fence.cpp
+index 8485c40d..5a1322c3 100644
+--- a/src/dxvk/dxvk_fence.cpp
++++ b/src/dxvk/dxvk_fence.cpp
+@@ -28,10 +28,18 @@ namespace dxvk {
+ 
+       externalFeatures = externalProperties.externalSemaphoreFeatures;
+ 
++      // Without VK_KHR_external_semaphore_win32 on the device there is no
++      // entry point to get or import a handle with (Wine on the PS5)
++      if (!device->features().khrExternalSemaphoreWin32)
++        externalFeatures = 0;
++
+       if (externalFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT)
+         typeInfo.pNext = &exportInfo;
+-      else
++      else {
+         Logger::warn(str::format("Exporting semaphores of type ", info.sharedType, " not supported by device"));
++        // Without export there is no handle to give out later
++        m_info.sharedType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_FLAG_BITS_MAX_ENUM;
++      }
+     }
+ 
+     VkSemaphoreCreateInfo semaphoreInfo = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &typeInfo };
+@@ -174,7 +182,8 @@ namespace dxvk {
+   }
+ 
+   HANDLE DxvkFence::sharedHandle() const {
+-    if (m_info.sharedType == VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_FLAG_BITS_MAX_ENUM)
++    if (m_info.sharedType == VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_FLAG_BITS_MAX_ENUM
++     || !m_vkd->vkGetSemaphoreWin32HandleKHR)
+       return INVALID_HANDLE_VALUE;
+ 
+     VkSemaphoreGetWin32HandleInfoKHR win32HandleInfo = { VK_STRUCTURE_TYPE_SEMAPHORE_GET_WIN32_HANDLE_INFO_KHR };

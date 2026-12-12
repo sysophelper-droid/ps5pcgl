@@ -1,0 +1,3084 @@
+From 0e19c60be9596ecbbb9b8d7a2c6d00b6be88a4ac Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 16 Nov 2026 21:26:30 +0100
+Subject: [PATCH] ps5steam: lend descriptors until they are closed, park locked
+ files, watch many directories (Wine patches 1126-1128)
+
+Wine 1126 (Playden 1021, 1922abe/bd2da43): get_handle_fd's uncached
+descriptors are numbered loans that ntdll gives back with the new last
+request release_fd_loan; a file with a loan out is never parked, so a
+written file parked by 0994 can no longer come back at a stale position
+and overwrite data. Locked files are parked (no host record locks on the
+console); a written file is parked only while it can be opened for writing
+again, and is refused under another inode only on a file system known to
+keep numbers (UFS, ZFS, tmpfs). A killed process's loans end with it.
+Ways back: PW_FD_LOANS=0, PW_PARK_LOCKED=0.
+
+Wine 1127 (Playden 1019, 17ab677), behind PW_DIR_WATCH=1: directories past
+0871's threshold share the files' budget, watches listed by name keep no
+descriptor, one timer lists the watches under PW_POLL_BUDGET_US.
+Always: an incomplete listing (EMFILE) is dropped.
+
+Wine 1128 (MihawkOS 2091), behind PW_DIR_WATCH=1: watched directories that
+keep their descriptor are in a kqueue the main loop polls.
+
+wine/ps5/files/pw_fd_loans.h holds the rules, staged into server/ and
+dlls/ntdll/unix/ by build_wine_ps5.sh and build_host_wine.sh;
+tests/test_pw_fd_loans.c runs them on the host.
+
+Integration (runtime 0.2.0-ps5steam.23): the switches are named in the
+PW_ family (the group had WINE_PS5_FD_LOANS, WINE_PS5_PARK_LOCKED and
+WINE_PS5_POLL_BUDGET_US), the one a game profile's [debug] env takes on
+every title, so the ways back can be set per game.
+---
+ Makefile                                      |    3 +-
+ tests/test_build_wine_ps5.py                  |    5 +-
+ tests/test_pw_fd_loans.c                      |  527 +++++++
+ tools/build_host_wine.sh                      |    8 +-
+ tools/build_wine_ps5.sh                       |   10 +-
+ ...nd-descriptors-until-they-are-closed.patch | 1350 +++++++++++++++++
+ ...27-server-ps5-watch-many-directories.patch |  521 +++++++
+ ...e-watched-directories-change-at-once.patch |  214 +++
+ wine/ps5/files/pw_fd_loans.h                  |  292 ++++
+ 9 files changed, 2926 insertions(+), 4 deletions(-)
+ create mode 100644 tests/test_pw_fd_loans.c
+ create mode 100644 wine/patches/1126-server-ntdll-ps5-lend-descriptors-until-they-are-closed.patch
+ create mode 100644 wine/patches/1127-server-ps5-watch-many-directories.patch
+ create mode 100644 wine/patches/1128-server-ps5-see-watched-directories-change-at-once.patch
+ create mode 100644 wine/ps5/files/pw_fd_loans.h
+
+diff --git a/Makefile b/Makefile
+index 6d47731..e4037ef 100644
+--- a/Makefile
++++ b/Makefile
+@@ -84,6 +84,7 @@ $(eval $(call test_rule,test_pw_url,tests/test_pw_url.c native/pw_url_overlay.c
+ $(eval $(call test_rule,test_pw_videoout_quiesce,tests/test_pw_videoout_quiesce.c native/pw_display_quiesce.c,))
+ $(eval $(call test_rule,test_pw_disk_space,tests/test_pw_disk_space.c,))
+ $(eval $(call test_rule,test_pw_media_rules,tests/test_pw_media_rules.c,))
++$(eval $(call test_rule,test_pw_fd_loans,tests/test_pw_fd_loans.c,-pthread))
+ $(eval $(call test_rule,test_pw_session_state,tests/test_pw_session_state.c native/pw_session_state.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_game_ini,tests/test_pw_game_ini.c native/pw_game_ini.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_title_sandbox,tests/test_pw_title_sandbox.c native/pw_title_sandbox.c,))
+@@ -168,7 +169,7 @@ $(eval $(call test_rule,test_pw_fx_function,tests/test_pw_fx_function.c,))
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_desktop_send test_pw_console_nowin test_pw_fx_function test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+-	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense \
++	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index 62e8c13..3a91ec3 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -147,7 +147,9 @@ def check_vk_runtime_staging() -> None:
+                                      ('console', 'kernelbase', 'pw_console_nowin.h'),
+                                      ('d3dx9', 'd3dx9_36', 'pw_fx_function.h'),
+                                      ('context', 'ntdll/unix', 'pw_debug_regs.h'),
+-                                     ('media', 'winegstreamer', 'pw_media_rules.h')]:
++                                     ('media', 'winegstreamer', 'pw_media_rules.h'),
++                                     ('files', '../server', 'pw_fd_loans.h'),
++                                     ('files', 'ntdll/unix', 'pw_fd_loans.h')]:
+             if f'wine/ps5/{family}/' not in block:
+                 continue
+             original = base / f'wine/ps5/{family}/{name}'
+@@ -189,6 +191,7 @@ def check_vk_runtime_staging() -> None:
+     assert '"$root/wine/ps5/d3dx9/pw_fx_function.h"' in stamp
+     assert '"$root/wine/ps5/context/pw_debug_regs.h"' in stamp
+     assert '"$root/wine/ps5/media/pw_media_rules.h"' in stamp
++    assert '"$root/wine/ps5/files/pw_fd_loans.h"' in stamp
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_pw_fd_loans.c b/tests/test_pw_fd_loans.c
+new file mode 100644
+index 0000000..ca74e50
+--- /dev/null
++++ b/tests/test_pw_fd_loans.c
+@@ -0,0 +1,527 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (files): the rules of Wine patches 1126-1127
++ * (wine/ps5/files/pw_fd_loans.h): when the in-process server may park a live
++ * file, the loan numbers, the client's table of lent descriptors, and a model
++ * of the server and the client on real descriptors that shows 0993's grace
++ * losing an appended record where the loans keep it; and (1127) the rules of
++ * the polled change watches, with a model of one timer listing 1704 watches
++ * under a budget. */
++#define _DEFAULT_SOURCE
++#define _XOPEN_SOURCE 700
++#include "../wine/ps5/files/pw_fd_loans.h"
++#include <assert.h>
++#include <errno.h>
++#include <limits.h>
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++static void test_switches(void)
++{
++    assert(!pw_fd_env_on(NULL));
++    assert(!pw_fd_env_on(""));
++    assert(pw_fd_env_on("1"));
++    assert(!pw_fd_env_on("0"));
++    assert(!pw_fd_env_on("10"));
++    assert(!pw_fd_env_on("yes"));
++    assert(pw_fd_env_default_on(NULL));
++    assert(pw_fd_env_default_on(""));
++    assert(pw_fd_env_default_on("1"));
++    assert(pw_fd_env_default_on("00"));
++    assert(!pw_fd_env_default_on("0"));
++}
++
++static struct pw_fd_park_state parkable(void)
++{
++    struct pw_fd_park_state s;
++    memset(&s, 0, sizeof(s));
++    s.has_fd = 1;
++    s.loans_on = 1;
++    s.park_locked = 1;
++    return s;
++}
++
++static void test_park_check(void)
++{
++    struct pw_fd_park_state s = parkable();
++
++    assert(pw_fd_park_check(&s) == PW_FD_PARK);
++    s.has_fd = 0;
++    assert(pw_fd_park_check(&s) == PW_FD_KEEP_NO_FD);
++    s = parkable(); s.async_queued = 1;
++    assert(pw_fd_park_check(&s) == PW_FD_KEEP_ASYNC);
++    s = parkable(); s.wait_queued = 1;
++    assert(pw_fd_park_check(&s) == PW_FD_KEEP_WAIT);
++    s.watched_by_name = 1;  /* 1127: a change watch listed by name needs no descriptor */
++    assert(pw_fd_park_check(&s) == PW_FD_PARK);
++    s = parkable(); s.deleting = 1;
++    assert(pw_fd_park_check(&s) == PW_FD_KEEP_DELETING);
++    s = parkable(); s.polled = 1;
++    assert(pw_fd_park_check(&s) == PW_FD_KEEP_POLLED);
++
++    /* locks: parked by default (no host locks), kept with PW_PARK_LOCKED=0 */
++    s = parkable(); s.locked = 1;
++    assert(pw_fd_park_check(&s) == PW_FD_PARK);
++    s.park_locked = 0;
++    assert(pw_fd_park_check(&s) == PW_FD_KEEP_LOCKED);
++    s.force = 1;  /* EMFILE never drops host locks */
++    assert(pw_fd_park_check(&s) == PW_FD_KEEP_LOCKED);
++
++    /* loans: a file with one out is kept, even when open() failed with EMFILE */
++    s = parkable(); s.loans = 1;
++    assert(pw_fd_park_check(&s) == PW_FD_KEEP_LENT);
++    s.force = 1;
++    assert(pw_fd_park_check(&s) == PW_FD_KEEP_LENT);
++    s.loans = 0;
++    assert(pw_fd_park_check(&s) == PW_FD_PARK);
++    /* with loans on, the grace stamp means nothing */
++    s = parkable(); s.lent_ms = 1000; s.now_ms = 1001;
++    assert(pw_fd_park_check(&s) == PW_FD_PARK);
++
++    /* PW_FD_LOANS=0: 0993's grace, PW_FD_LENT_GRACE_MS from the last loan, not on EMFILE */
++    s = parkable(); s.loans_on = 0; s.loans = 3;  /* loans are not counted then */
++    assert(pw_fd_park_check(&s) == PW_FD_PARK);
++    s.lent_ms = 5000; s.now_ms = 5000;
++    assert(pw_fd_park_check(&s) == PW_FD_KEEP_GRACE);
++    s.now_ms = 5000 + PW_FD_LENT_GRACE_MS - 1;
++    assert(pw_fd_park_check(&s) == PW_FD_KEEP_GRACE);
++    s.now_ms = 5000 + PW_FD_LENT_GRACE_MS;
++    assert(pw_fd_park_check(&s) == PW_FD_PARK);
++    s.now_ms = 5001; s.force = 1;
++    assert(pw_fd_park_check(&s) == PW_FD_PARK);
++
++    /* the order: the first reason is the one counted */
++    s = parkable(); s.async_queued = s.deleting = s.polled = 1; s.loans = 2;
++    assert(pw_fd_park_check(&s) == PW_FD_KEEP_ASYNC);
++    s.async_queued = 0;
++    assert(pw_fd_park_check(&s) == PW_FD_KEEP_DELETING);
++    s.deleting = 0;
++    assert(pw_fd_park_check(&s) == PW_FD_KEEP_LENT);
++    s.loans = 0;
++    assert(pw_fd_park_check(&s) == PW_FD_KEEP_POLLED);
++}
++
++static void test_reopen_rules(void)
++{
++    assert(pw_fd_reopen_access(O_RDONLY) == 0);
++    assert(pw_fd_reopen_access(O_RDONLY | O_NONBLOCK) == 0);
++    assert(pw_fd_reopen_access(O_WRONLY) == W_OK);
++    assert(pw_fd_reopen_access(O_RDWR | O_APPEND) == (R_OK | W_OK));
++    assert(!pw_fd_writable(O_RDONLY));
++    assert(pw_fd_writable(O_WRONLY | O_APPEND));
++    assert(pw_fd_writable(O_RDWR));
++
++    assert(pw_fd_fs_renumbers("exfatfs"));
++    assert(pw_fd_fs_renumbers("exfat"));
++    assert(pw_fd_fs_renumbers("msdosfs"));
++    assert(pw_fd_fs_renumbers("vfat"));
++    assert(pw_fd_fs_renumbers("EXFATFS"));
++    assert(!pw_fd_fs_renumbers("ufs"));
++    assert(!pw_fd_fs_renumbers("UFS"));
++    assert(!pw_fd_fs_renumbers("zfs"));
++    assert(!pw_fd_fs_renumbers("tmpfs"));
++    assert(!pw_fd_fs_renumbers("apfs"));
++    /* review: only a file system known to keep numbers refuses; the rest is taken as 1061 took it */
++    assert(pw_fd_fs_renumbers("pfs"));
++    assert(pw_fd_fs_renumbers("nullfs"));
++    assert(pw_fd_fs_renumbers("ufsx"));
++    assert(pw_fd_fs_renumbers("uf"));
++    assert(pw_fd_fs_renumbers(""));
++    assert(pw_fd_fs_renumbers(NULL));
++
++    assert(pw_fd_reopen_accept(1, 1, 0));   /* the same file */
++    assert(pw_fd_reopen_accept(0, 0, 0));   /* 1061: a read file under another number is taken */
++    assert(!pw_fd_reopen_accept(0, 1, 0));  /* a written one is not, */
++    assert(pw_fd_reopen_accept(0, 1, 1));   /* unless its file system renumbers */
++}
++
++static void test_loan_numbers(void)
++{
++    unsigned int last = 0;
++
++    assert(pw_fd_loan_next(&last) == 1 && last == 1);
++    assert(pw_fd_loan_next(&last) == 2);
++    last = UINT_MAX - 1;
++    assert(pw_fd_loan_next(&last) == UINT_MAX);
++    assert(pw_fd_loan_next(&last) == 1);  /* 0 is no loan */
++}
++
++static void test_loan_table(void)
++{
++    static unsigned int table[PW_FD_LOAN_SLOTS];
++
++    memset(table, 0, sizeof(table));
++    assert(pw_fd_loan_take(table, PW_FD_LOAN_SLOTS, 7, 41) == 0);
++    assert(pw_fd_loan_put(table, PW_FD_LOAN_SLOTS, 7) == 41);
++    assert(pw_fd_loan_put(table, PW_FD_LOAN_SLOTS, 7) == 0);  /* given back once */
++
++    /* a copy closed without being given back: the next loan on its number gives it back */
++    assert(pw_fd_loan_take(table, PW_FD_LOAN_SLOTS, 9, 50) == 0);
++    assert(pw_fd_loan_take(table, PW_FD_LOAN_SLOTS, 9, 51) == 50);
++    assert(pw_fd_loan_put(table, PW_FD_LOAN_SLOTS, 9) == 51);
++
++    /* outside the table: never stored, never given back */
++    assert(pw_fd_loan_take(table, PW_FD_LOAN_SLOTS, -1, 60) == 0);
++    assert(pw_fd_loan_take(table, PW_FD_LOAN_SLOTS, PW_FD_LOAN_SLOTS, 61) == 0);
++    assert(pw_fd_loan_put(table, PW_FD_LOAN_SLOTS, PW_FD_LOAN_SLOTS) == 0);
++    assert(pw_fd_loan_put(table, PW_FD_LOAN_SLOTS, -5) == 0);
++    pw_fd_loan_keep(table, PW_FD_LOAN_SLOTS, -1);
++    pw_fd_loan_keep(table, PW_FD_LOAN_SLOTS, PW_FD_LOAN_SLOTS + 3);
++
++    /* wine_server_handle_to_fd: kept, never given back */
++    pw_fd_loan_take(table, PW_FD_LOAN_SLOTS, 11, 70);
++    pw_fd_loan_keep(table, PW_FD_LOAN_SLOTS, 11);
++    assert(pw_fd_loan_put(table, PW_FD_LOAN_SLOTS, 11) == 0);
++
++    /* gathered writes: the loan moves to the dup */
++    pw_fd_loan_take(table, PW_FD_LOAN_SLOTS, 12, 80);
++    assert(pw_fd_loan_move(table, PW_FD_LOAN_SLOTS, 12, 13) == 0);
++    assert(pw_fd_loan_put(table, PW_FD_LOAN_SLOTS, 12) == 0);
++    assert(pw_fd_loan_put(table, PW_FD_LOAN_SLOTS, 13) == 80);
++    /* a dup whose number held a stale loan gives that one back */
++    pw_fd_loan_take(table, PW_FD_LOAN_SLOTS, 14, 90);
++    pw_fd_loan_take(table, PW_FD_LOAN_SLOTS, 15, 91);
++    assert(pw_fd_loan_move(table, PW_FD_LOAN_SLOTS, 14, 15) == 91);
++    assert(pw_fd_loan_put(table, PW_FD_LOAN_SLOTS, 15) == 90);
++    /* a copy with no loan (cached) moves nothing */
++    assert(pw_fd_loan_move(table, PW_FD_LOAN_SLOTS, 16, 17) == 0);
++    assert(pw_fd_loan_put(table, PW_FD_LOAN_SLOTS, 17) == 0);
++    /* a dup past the table: the loan stays out for good */
++    pw_fd_loan_take(table, PW_FD_LOAN_SLOTS, 18, 95);
++    assert(pw_fd_loan_move(table, PW_FD_LOAN_SLOTS, 18, PW_FD_LOAN_SLOTS) == 0);
++    assert(pw_fd_loan_put(table, PW_FD_LOAN_SLOTS, 18) == 0);
++
++    for (unsigned int i = 0; i < PW_FD_LOAN_SLOTS; i++) assert(!table[i]);
++}
++
++/* Threads lend and give back on their own descriptor numbers at once: every
++ * loan comes back exactly once. */
++enum { THREADS = 8, ROUNDS = 20000 };
++static unsigned int shared_table[PW_FD_LOAN_SLOTS];
++static unsigned long long given_back[THREADS];
++
++static void *loan_thread(void *arg)
++{
++    unsigned int t = (unsigned int)(size_t)arg, loan;
++    unsigned long long sum = 0;
++
++    for (unsigned int r = 1; r <= ROUNDS; r++)
++    {
++        int fd = 100 + (int)(t * 4 + r % 4);
++        loan = r * THREADS + t;
++        sum += pw_fd_loan_take(shared_table, PW_FD_LOAN_SLOTS, fd, loan);
++        if (r % 3) sum += pw_fd_loan_put(shared_table, PW_FD_LOAN_SLOTS, fd);  /* else closed without it */
++    }
++    for (int k = 0; k < 4; k++) sum += pw_fd_loan_put(shared_table, PW_FD_LOAN_SLOTS, 100 + (int)(t * 4 + k));
++    given_back[t] = sum;
++    return NULL;
++}
++
++static void test_loan_table_threads(void)
++{
++    pthread_t threads[THREADS];
++    unsigned long long expect, got;
++
++    for (size_t t = 0; t < THREADS; t++) assert(!pthread_create(&threads[t], NULL, loan_thread, (void *)t));
++    for (size_t t = 0; t < THREADS; t++) assert(!pthread_join(threads[t], NULL));
++    for (unsigned int t = 0; t < THREADS; t++)
++    {
++        expect = 0;
++        for (unsigned int r = 1; r <= ROUNDS; r++) expect += r * THREADS + t;
++        got = given_back[t];
++        assert(got == expect);
++    }
++}
++
++/* ---- a model of the server and the client on real descriptors ------------
++ * The server's descriptor is `server_fd`; a loan is a dup of it (as a
++ * descriptor passed over a socket: the same open file, the same position).
++ * Parking saves the position and closes the server's descriptor; the next
++ * use opens the file again by name and restores it, as ps5_park_file and
++ * ps5_reopen_file do. 0993's grace stamps only the first loan. */
++struct model
++{
++    const char *path;
++    int server_fd;           /* -1 parked */
++    off_t saved;
++    int loans_on;
++    unsigned int loans;
++    unsigned long long lent_ms;
++};
++
++static void model_unpark(struct model *m)
++{
++    if (m->server_fd != -1) return;
++    m->server_fd = open(m->path, O_RDWR);
++    assert(m->server_fd != -1);
++    assert(lseek(m->server_fd, m->saved, SEEK_SET) == m->saved);
++}
++
++static int model_lend(struct model *m, unsigned long long now)
++{
++    model_unpark(m);
++    if (m->loans_on) m->loans++;
++    else if (!m->lent_ms) m->lent_ms = now;  /* 0993: only the first loan was stamped */
++    return dup(m->server_fd);
++}
++
++static void model_give_back(struct model *m, int copy)
++{
++    close(copy);
++    if (m->loans_on) m->loans--;
++}
++
++static int model_try_park(struct model *m, unsigned long long now)
++{
++    struct pw_fd_park_state s;
++
++    memset(&s, 0, sizeof(s));
++    s.has_fd = m->server_fd != -1;
++    s.loans_on = m->loans_on;
++    s.park_locked = 1;
++    s.loans = m->loans;
++    s.lent_ms = m->lent_ms;
++    s.now_ms = now;
++    if (pw_fd_park_check(&s) != PW_FD_PARK) return 0;
++    m->saved = lseek(m->server_fd, 0, SEEK_CUR);
++    close(m->server_fd);
++    m->server_fd = -1;
++    return 1;
++}
++
++/* A game appends two records through its file pointer; between the first
++ * call's loan and its write the server parks the file to open another. */
++static size_t run_append(int loans_on, const char *path)
++{
++    struct model m = { path, -1, 0, loans_on, 0, 0 };
++    struct stat st;
++    int copy;
++
++    m.server_fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
++    assert(m.server_fd != -1);
++    /* an earlier call, long ago: 0993 stamped the file then */
++    copy = model_lend(&m, 1000);
++    assert(write(copy, "head", 4) == 4);
++    model_give_back(&m, copy);
++
++    /* the first record: its loan at 5000 ms, the park attempt while it is out */
++    copy = model_lend(&m, 5000);
++    if (loans_on) assert(!model_try_park(&m, 5001));
++    else assert(model_try_park(&m, 5001));  /* 4001 ms after the stamp: parked */
++    assert(write(copy, "rec1", 4) == 4);
++    model_give_back(&m, copy);
++    model_try_park(&m, 5002);              /* parked now with the right position, under loans */
++
++    /* the second record, through the file opened again */
++    copy = model_lend(&m, 6000);
++    assert(write(copy, "rec2", 4) == 4);
++    model_give_back(&m, copy);
++    close(m.server_fd);
++    assert(!stat(path, &st));
++    return (size_t)st.st_size;
++}
++
++static void test_model_append(void)
++{
++    char path[] = "/tmp/pw_fd_loans_XXXXXX";
++    char data[16] = {0};
++    int fd = mkstemp(path);
++
++    assert(fd != -1);
++    close(fd);
++    /* 0993's grace: the first record is overwritten by the second */
++    assert(run_append(0, path) == 8);
++    fd = open(path, O_RDONLY);
++    assert(read(fd, data, sizeof(data)) == 8 && !memcmp(data, "headrec2", 8));
++    close(fd);
++    /* the loans: both records are there */
++    assert(run_append(1, path) == 12);
++    fd = open(path, O_RDONLY);
++    memset(data, 0, sizeof(data));
++    assert(read(fd, data, sizeof(data)) == 12 && !memcmp(data, "headrec1rec2", 12));
++    close(fd);
++    unlink(path);
++}
++
++/* Patch 1029's gathered writes: the copy is closed by the call, but a dup is
++ * written and positioned later; the loan moves to the dup and the file is
++ * parked only after the flush. */
++static void test_model_gathered(void)
++{
++    static unsigned int table[PW_FD_LOAN_SLOTS];
++    char path[] = "/tmp/pw_fd_gather_XXXXXX";
++    struct model m;
++    char data[16] = {0};
++    int fd = mkstemp(path), copy, gather;
++    unsigned int loan;
++    off_t start;
++
++    assert(fd != -1);
++    close(fd);
++    memset(&m, 0, sizeof(m));
++    m.path = path;
++    m.loans_on = 1;
++    m.server_fd = open(path, O_RDWR);
++    assert(m.server_fd != -1);
++
++    copy = model_lend(&m, 0);
++    assert(!pw_fd_loan_take(table, PW_FD_LOAN_SLOTS, copy, 1));
++    start = lseek(copy, 0, SEEK_CUR);
++    gather = dup(copy);                               /* write_gather_start */
++    assert(!pw_fd_loan_move(table, PW_FD_LOAN_SLOTS, copy, gather));
++    loan = pw_fd_loan_put(table, PW_FD_LOAN_SLOTS, copy);
++    close(copy);                                      /* NtWriteFile's server_put_unix_fd */
++    assert(!loan);
++    assert(!model_try_park(&m, 10));                  /* still lent to the gathered writes */
++    assert(pwrite(gather, "abcd", 4, start) == 4);    /* write_gather_flush_locked */
++    assert(lseek(gather, start + 4, SEEK_SET) == start + 4);
++    loan = pw_fd_loan_put(table, PW_FD_LOAN_SLOTS, gather);
++    close(gather);
++    assert(loan == 1);
++    m.loans--;                                        /* release_fd_loan */
++    assert(model_try_park(&m, 11));
++    assert(m.saved == 4);
++    copy = model_lend(&m, 12);
++    assert(write(copy, "efgh", 4) == 4);
++    model_give_back(&m, copy);
++    close(m.server_fd);
++    fd = open(path, O_RDONLY);
++    assert(read(fd, data, sizeof(data)) == 8 && !memcmp(data, "abcdefgh", 8));
++    close(fd);
++    unlink(path);
++}
++
++
++/* ---- 1127 ---------------------------------------------------------------- */
++
++static void test_dir_poll_rules(void)
++{
++    assert(pw_dir_poll_interval(-5) == PW_DIR_POLL_MIN_INTERVAL);
++    assert(pw_dir_poll_interval(0) == PW_DIR_POLL_MIN_INTERVAL);
++    assert(pw_dir_poll_interval(3125) == PW_DIR_POLL_MIN_INTERVAL);       /* 25 ms / 8 */
++    assert(pw_dir_poll_interval(10000) == 800000);                       /* 10 ms -> 80 ms */
++    assert(pw_dir_poll_interval(250000) == PW_DIR_POLL_MAX_INTERVAL);    /* 250 ms -> 2 s */
++    assert(pw_dir_poll_interval(10000000) == PW_DIR_POLL_MAX_INTERVAL);
++    assert(PW_DIR_POLL_MIN_INTERVAL == 250000 && PW_DIR_POLL_MAX_INTERVAL == 20000000);
++
++    assert(pw_dir_poll_incomplete(EMFILE));
++    assert(pw_dir_poll_incomplete(ENFILE));
++    assert(pw_dir_poll_incomplete(ENOMEM));
++    assert(!pw_dir_poll_incomplete(ENOENT));   /* gone: its entries were removed */
++    assert(!pw_dir_poll_incomplete(EACCES));
++    assert(!pw_dir_poll_incomplete(ENOTDIR));
++
++    assert(pw_dir_poll_budget_us(0, NULL) == -1);
++    assert(pw_dir_poll_budget_us(0, "5") == -1);   /* the budget only with PW_DIR_WATCH */
++    assert(pw_dir_poll_budget_us(1, NULL) == PW_DIR_POLL_BUDGET_US);
++    assert(pw_dir_poll_budget_us(1, "") == PW_DIR_POLL_BUDGET_US);
++    assert(pw_dir_poll_budget_us(1, "2500") == 2500);
++    assert(pw_dir_poll_budget_us(1, "0") == 0);
++    assert(pw_dir_poll_budget_us(1, "-3") == PW_DIR_POLL_BUDGET_US);
++    assert(pw_dir_poll_budget_us(1, "12x") == PW_DIR_POLL_BUDGET_US);
++    assert(pw_dir_poll_budget_us(1, "99999999999") == PW_DIR_POLL_BUDGET_US);
++
++    assert(!pw_dir_poll_stop(0, 50000, 1000));   /* one watch at least per tick */
++    assert(pw_dir_poll_stop(1, 1000, 1000));
++    assert(!pw_dir_poll_stop(1, 999, 1000));
++    assert(!pw_dir_poll_stop(500, 1 << 30, -1)); /* no budget */
++    assert(pw_dir_poll_stop(1, 0, 0));
++
++    assert(pw_dir_poll_next(1000, 5000, 1) == 1000 + PW_DIR_POLL_MIN_INTERVAL);
++    assert(pw_dir_poll_next(1000, 5000, 0) == 5000);
++    assert(pw_dir_poll_next(1000, 900, 0) == 1000);
++
++    /* 1128 */
++    assert(!pw_dir_vnode_eligible(0, 5, 0));            /* only with PW_DIR_WATCH */
++    assert(pw_dir_vnode_eligible(1, 5, 0));
++    assert(!pw_dir_vnode_eligible(1, -1, 0));           /* parked or parkable: no fixed descriptor */
++    assert(pw_dir_vnode_eligible(1, 5, PW_DIR_VNODE_MAX - 1));
++    assert(!pw_dir_vnode_eligible(1, 5, PW_DIR_VNODE_MAX));
++}
++
++/* poll_tick's loop on an array: watches rotate, least recently listed first;
++ * each listing costs cost_us; returns the next tick's time. */
++enum { WATCHES = 1704 };
++struct sim_watch { long long due; unsigned int listings; };
++
++static long long sim_tick(struct sim_watch *w, unsigned int *order, unsigned int n, long long now,
++                          long long budget, long long cost_us, unsigned int *listed_out)
++{
++    unsigned int turns = n, listed = 0, head = 0, tmp[WATCHES], k = 0, i;
++    long long elapsed = 0, earliest = 1LL << 62;
++    int left_over = 0;
++
++    while (turns--)
++    {
++        unsigned int id = order[head];
++        if (w[id].due <= now)
++        {
++            if (pw_dir_poll_stop(listed, elapsed, budget)) { left_over = 1; break; }
++            elapsed += cost_us;
++            w[id].listings++;
++            w[id].due = now + pw_dir_poll_interval(cost_us);
++            listed++;
++        }
++        tmp[k++] = id;  /* to the tail */
++        head++;
++    }
++    /* the unvisited keep their places in front, the visited go to the tail */
++    for (i = 0; head + i < n; i++) order[i] = order[head + i];
++    for (unsigned int j = 0; j < k; j++) order[i + j] = tmp[j];
++    for (i = 0; i < n; i++) if (w[i].due < earliest) earliest = w[i].due;
++    *listed_out = listed;
++    return pw_dir_poll_next(now, earliest, left_over);
++}
++
++static void test_dir_poll_schedule(void)
++{
++    static struct sim_watch w[WATCHES];
++    static unsigned int order[WATCHES];
++    long long now = 0, next;
++    unsigned int listed, ticks = 0, i, max_listed = 0;
++
++    /* PW_DIR_WATCH=1: 1704 watches of 100 us each under 1 ms: at most 10 a tick,
++     * every watch is listed within a bounded number of ticks, in turn */
++    for (i = 0; i < WATCHES; i++) { w[i].due = PW_DIR_POLL_MIN_INTERVAL; w[i].listings = 0; order[i] = i; }
++    now = PW_DIR_POLL_MIN_INTERVAL;
++    while (ticks < 2000)
++    {
++        next = sim_tick(w, order, WATCHES, now, 1000, 100, &listed);
++        assert(listed <= 10);
++        if (listed > max_listed) max_listed = listed;
++        assert(next > now);
++        now = next;
++        ticks++;
++    }
++    assert(max_listed == 10);
++    for (i = 0; i < WATCHES; i++) assert(w[i].listings >= 10 && w[i].listings <= 13);  /* fair */
++
++    /* no budget (PW_DIR_WATCH off): every due watch listed in the tick, the next
++     * tick when the earliest is due, as with a timer each */
++    for (i = 0; i < 4; i++) { w[i].due = 100 + i; w[i].listings = 0; order[i] = i; }
++    next = sim_tick(w, order, 4, 102, -1, 5000, &listed);
++    assert(listed == 3);
++    assert(next == 103);
++    next = sim_tick(w, order, 4, next, -1, 5000, &listed);
++    assert(listed == 1 && w[3].listings == 1);
++    assert(next == 102 + pw_dir_poll_interval(5000));
++}
++
++int main(void)
++{
++    test_switches();
++    test_park_check();
++    test_reopen_rules();
++    test_loan_numbers();
++    test_loan_table();
++    test_loan_table_threads();
++    test_model_append();
++    test_model_gathered();
++    test_dir_poll_rules();
++    test_dir_poll_schedule();
++    printf("pw_fd_loans: park rule, loans, client table, the append model and the watch schedule passed\n");
++    return 0;
++}
+diff --git a/tools/build_host_wine.sh b/tools/build_host_wine.sh
+index b7511b9..cde5a02 100755
+--- a/tools/build_host_wine.sh
++++ b/tools/build_host_wine.sh
+@@ -84,6 +84,12 @@ cp "$root/wine/ps5/d3dx9/pw_fx_function.h" "$tree/dlls/d3dx9_36/pw_fx_function.h
+ # PS5 PC Game Launcher (media, Wine patch 1113): winegstreamer's media_source.c (PE) includes it on every host.
+ cp "$root/wine/ps5/media/pw_media_rules.h" "$tree/dlls/winegstreamer/pw_media_rules.h" ||
+     fail "cannot stage the video rules"
++# PS5 PC Game Launcher (files, Wine patches 1126-1127): ntdll's server.c includes it on every host (its table of
++# lent descriptors stays empty unless the server lends), the server's fd.c and change.c with PS5_PARK_FILES.
++cp "$root/wine/ps5/files/pw_fd_loans.h" "$tree/server/pw_fd_loans.h" ||
++    fail "cannot stage the file parking rules"
++cp "$root/wine/ps5/files/pw_fd_loans.h" "$tree/dlls/ntdll/unix/pw_fd_loans.h" ||
++    fail "cannot stage the descriptor loans' table"
+ 
+ # winegstreamer's PE side is the console's media decoders and parsers (patch
+ # 0490), built here whether or not the PC has GStreamer; its Unix side and
+@@ -95,7 +101,7 @@ stamp=$({ printf '%s\n' "$commit" "$configure_args"
+           for patch in $ordered; do cat "$patches/$patch"; done
+           cat "$root/wine/ps5/memory/pw_wine_vm.h" "$root/wine/ps5/ntdll/pw_ntdll_query.h" \
+               "$root/wine/ps5/console/pw_console_nowin.h" "$root/wine/ps5/d3dx9/pw_fx_function.h" \
+-              "$root/wine/ps5/media/pw_media_rules.h"; } | sha256sum | cut -c1-64)
++              "$root/wine/ps5/media/pw_media_rules.h" "$root/wine/ps5/files/pw_fd_loans.h"; } | sha256sum | cut -c1-64)
+ build=$work/build
+ if [ ! -f "$build/Makefile" ] || [ "$(cat "$build/.prospero-stamp" 2>/dev/null)" != "$stamp" ]; then
+     rm -rf "$build"
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index fef3ed6..62c2ed5 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -367,6 +367,13 @@ cp "$root/wine/ps5/context/pw_debug_regs.h" "$tree/dlls/ntdll/unix/pw_debug_regs
+ # media_source.c (PE) and ffmpeg_parser.c (Unix) include.
+ cp "$root/wine/ps5/media/pw_media_rules.h" "$tree/dlls/winegstreamer/pw_media_rules.h" ||
+     fail "cannot stage the video rules"
++# PS5 PC Game Launcher (files, Wine patches 1126-1127): when the server may park a file, the loans of the
++# descriptors it lends, and (PW_DIR_WATCH) the directories it watches; the server's fd.c and change.c and
++# ntdll's server.c include it.
++cp "$root/wine/ps5/files/pw_fd_loans.h" "$tree/server/pw_fd_loans.h" ||
++    fail "cannot stage the file parking rules"
++cp "$root/wine/ps5/files/pw_fd_loans.h" "$tree/dlls/ntdll/unix/pw_fd_loans.h" ||
++    fail "cannot stage the descriptor loans' table"
+ 
+ cflags=${CFLAGS:--g -O2}
+ 
+@@ -384,7 +391,8 @@ stamp=$(
+           "$root/wine/ps5/console/pw_console_nowin.h" \
+           "$root/wine/ps5/d3dx9/pw_fx_function.h" \
+           "$root/wine/ps5/context/pw_debug_regs.h" \
+-          "$root/wine/ps5/media/pw_media_rules.h"; } | sha256sum | cut -c1-64)
++          "$root/wine/ps5/media/pw_media_rules.h" \
++          "$root/wine/ps5/files/pw_fd_loans.h"; } | sha256sum | cut -c1-64)
+ build=$work/build
+ if [ ! -f "$build/Makefile" ] || [ "$(cat "$build/.prospero-stamp" 2>/dev/null)" != "$stamp" ]; then
+     rm -rf "$build"
+diff --git a/wine/patches/1126-server-ntdll-ps5-lend-descriptors-until-they-are-closed.patch b/wine/patches/1126-server-ntdll-ps5-lend-descriptors-until-they-are-closed.patch
+new file mode 100644
+index 0000000..b7ffc74
+--- /dev/null
++++ b/wine/patches/1126-server-ntdll-ps5-lend-descriptors-until-they-are-closed.patch
+@@ -0,0 +1,1350 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Mon, 16 Nov 2026 23:00:00 +0100
++Subject: [PATCH] server, ntdll: PS5: lend descriptors until they are closed,
++ and park locked files.
++
++Patch 0993 parks a file past a budget of about 48 live files: it saves
++the file position, closes the server's descriptor and opens the file
++again by name when it is needed. A descriptor handed to the client
++uncached (get_handle_fd) shares the open file, and so the position, with
++the server's: a read, write or seek through the client's copy after the
++server parked the file moves a position the server no longer keeps, and
++the file comes back at the stale one. 0993 kept a file lent in the last
++100 ms live, but the time was stamped only at its first loan, a call can
++take longer, and when open() fails with EMFILE even that is ignored.
++Since patch 0994 (fork 0030) parks files opened for writing too, the next
++write through such a handle overwrites what the last one wrote: a log or
++save appended through its file pointer loses records. Patch 1029's
++gathered writes made it likelier: their copy of the descriptor is written
++and its position set only when they are flushed, after the call that
++lent it.
++
++- Each descriptor sent uncached is a numbered loan (get_handle_fd's new
++  reply field); ntdll gives it back with the new release_fd_loan request
++  when it closes its copy (server_put_unix_fd, at every place that closed
++  one), or at once when the descriptor didn't arrive. A loan holds a
++  reference to its fd, so a handle closed or reused in the meantime gives
++  back nothing else. A file with a loan out is never parked, not even on
++  EMFILE. wine_server_handle_to_fd's caller keeps its descriptor, and its
++  loan is never given back: that file stays live. The loans of a process
++  that is killed holding them end with it (remove_process_locks), so a
++  second Wine process of the title that dies mid-call keeps nothing
++  live. The gathered writes'
++  copy takes the loan over (server_move_unix_fd_loan) and gives it back
++  after it is flushed and its position set.
++- release_fd_loan is the last request in protocol.def: one added in the
++  middle would renumber every request after it, and a module built
++  without this patch (ntoskrnl.exe, conhost.exe) would send the wrong
++  ones. The protocol version moves to 962.
++- Locked files are parked too. Every Wine process of a title runs in the
++  title's host process, where only the server takes host record locks:
++  they exclude no one there, and closing any descriptor of a file drops
++  all of them. The server now takes none, and its own list of locks,
++  which stays with the fd, decides who may lock what; a handle closed
++  while others hold locks on its file is closed at once. SQLite in WAL
++  mode keeps a shared lock for as long as a connection is open.
++- A file opened for writing is parked only while its name can still be
++  opened for writing (access()); a file created read-only keeps its
++  descriptor. Opened again under another inode, it is refused
++  (STATUS_FILE_DELETED, logged) only on a file system known to keep a
++  file's number (UFS, ZFS, tmpfs: something else took the name); on any
++  other (exFAT and FAT renumber at each open: patch 1061; an unknown
++  name) it is taken as before.
++- The census ("wine-ps5: files ...") counts files with a loan out, fds
++  with locks and the loans out (lent= locked= loans=), and "blocked"
++  is now every live file the rule keeps.
++
++The rules are in wine/ps5/files/pw_fd_loans.h (staged into server/ and
++dlls/ntdll/unix/ by tools/build_wine_ps5.sh and tools/build_host_wine.sh),
++which the fork's tests/test_pw_fd_loans.c runs on the host against real
++descriptors: a model of 0993's grace loses an appended record and the
++loans do not. PW_FD_LOANS=0 lends nothing and keeps a file lent in
++the last 100 ms instead (stamped at every loan); PW_PARK_LOCKED=0
++takes host locks and keeps locked files' descriptors, as before. Each is
++read once, with one line on stderr when off. A server that lends nothing
++(any but the console's, unless built with PS5_PARK_FILES) leaves ntdll's
++table empty: nothing changes off the console.
++
++Games: Minecraft with Distant Horizons (SQLite databases in WAL mode, one
++connection per thread: write=157 live=0 in Playden's census), Look
++Outside, games appending logs or saves past the 48 cached files.
++
++Ported to PS5 PC Game Launcher as Wine patch 1126 from Playden's runtime
++(leolobato/prospero-win 1922abe and bd2da43, Leonardo Lobato,
++wine/patches/1021-server-ps5-park-files-opened-for-writing.patch;
++LGPL-2.1-or-later), written for this series' fd.c (0993, 0994, 1061),
++with the gathered writes of patch 1029, the switches back and the
++renumbered written file added; written files were already parked here
++by 0994.
++Independent review (2026-11-16): the loans of a killed process are given
++back with it, and a written file is refused under another number only on
++a file system known to keep numbers.
++---
++ dlls/ntdll/unix/cdrom.c        |   6 +-
++ dlls/ntdll/unix/file.c         |  61 +++++-----
++ dlls/ntdll/unix/process.c      |   2 +-
++ dlls/ntdll/unix/serial.c       |  10 +-
++ dlls/ntdll/unix/server.c       |  59 ++++++++-
++ dlls/ntdll/unix/socket.c       |  42 +++----
++ dlls/ntdll/unix/tape.c         |   2 +-
++ dlls/ntdll/unix/unix_private.h |   2 +
++ dlls/ntdll/unix/virtual.c      |  12 +-
++ include/wine/server_protocol.h |  20 ++-
++ server/fd.c                    | 214 ++++++++++++++++++++++++++++++---
++ server/protocol.def            |   8 ++
++ server/request_handlers.h      |   7 +-
++ server/request_trace.h         |  10 ++
++ 14 files changed, 369 insertions(+), 86 deletions(-)
++
++diff --git a/dlls/ntdll/unix/cdrom.c b/dlls/ntdll/unix/cdrom.c
++index 2ed5b5d..d009987 100644
++--- a/dlls/ntdll/unix/cdrom.c
+++++ b/dlls/ntdll/unix/cdrom.c
++@@ -2911,7 +2911,7 @@ NTSTATUS cdrom_DeviceIoControl( HANDLE device, HANDLE event, PIO_APC_ROUTINE apc
++ 
++     if ((status = CDROM_Open(fd, &dev)))
++     {
++-        if (needs_close) close( fd );
+++        if (needs_close) server_put_unix_fd( fd );
++         return status;
++     }
++ 
++@@ -2929,7 +2929,7 @@ NTSTATUS cdrom_DeviceIoControl( HANDLE device, HANDLE event, PIO_APC_ROUTINE apc
++         if ((status = get_parent_device( fd, name, sizeof(name) ))) return status;
++         if (code == IOCTL_STORAGE_EJECT_MEDIA)
++             NtClose( device );
++-        if (needs_close) close( fd );
+++        if (needs_close) server_put_unix_fd( fd );
++         TRACE("opening parent %s\n", name );
++         if ((fd = open( name, O_RDONLY )) == -1)
++             return errno_to_status( errno );
++@@ -3243,7 +3243,7 @@ NTSTATUS cdrom_DeviceIoControl( HANDLE device, HANDLE event, PIO_APC_ROUTINE apc
++     default:
++         status = STATUS_NOT_SUPPORTED;
++     }
++-    if (needs_close) close( fd );
+++    if (needs_close) server_put_unix_fd( fd );
++     if (!NT_ERROR(status))
++         file_complete_async( device, options, event, apc, apc_user, io, status, sz );
++     return status;
++diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
++index c9a67e0..20d0d19 100644
++--- a/dlls/ntdll/unix/file.c
+++++ b/dlls/ntdll/unix/file.c
++@@ -3370,7 +3370,7 @@ NTSTATUS WINAPI NtQueryDirectoryFile( HANDLE handle, HANDLE event, PIO_APC_ROUTI
++ 
++     if (type != FD_TYPE_DIR)
++     {
++-        if (needs_close) close( fd );
+++        if (needs_close) server_put_unix_fd( fd );
++ #ifdef __PROSPERO__
++         ps5_dir_failed( handle, "it isn't a directory", STATUS_INVALID_PARAMETER );
++ #endif
++@@ -3412,7 +3412,7 @@ NTSTATUS WINAPI NtQueryDirectoryFile( HANDLE handle, HANDLE event, PIO_APC_ROUTI
++ 
++     mutex_unlock( &dir_mutex );
++ 
++-    if (needs_close) close( fd );
+++    if (needs_close) server_put_unix_fd( fd );
++     if (cwd != -1) close( cwd );
++     TRACE( "=> %x (%ld)\n", status, io->Information );
++     return status;
++@@ -3743,7 +3743,7 @@ static void get_redirect( OBJECT_ATTRIBUTES *attr, UNICODE_STRING *redir )
++         if (!len) return;
++         if (server_get_unix_fd( attr->RootDirectory, 0, &fd, &needs_close, NULL, NULL )) return;
++         fstat( fd, &st );
++-        if (needs_close) close( fd );
+++        if (needs_close) server_put_unix_fd( fd );
++         if (!is_same_file( &windir, &st ))
++         {
++             if (!is_same_file( &sysdir, &st )) return;
++@@ -4064,7 +4064,7 @@ done:
++         TRACE( "%s not found in dir %p\n", wine_dbgstr_longlong(file_id), attr->RootDirectory );
++         free( unix_name );
++     }
++-    if (needs_close) close( root_fd );
+++    if (needs_close) server_put_unix_fd( root_fd );
++     return status;
++ }
++ 
++@@ -4642,14 +4642,14 @@ static NTSTATUS nt_to_unix_file_name( OBJECT_ATTRIBUTES *attr, UNICODE_STRING *n
++     {
++         if (type != FD_TYPE_DIR)
++         {
++-            if (needs_close) close( root_fd );
+++            if (needs_close) server_put_unix_fd( root_fd );
++             status = STATUS_BAD_DEVICE_TYPE;
++         }
++         else
++         {
++             status = lookup_unix_name( root_fd, attr, nt_name, 0, &unix_name, unix_len,
++                                        1, disposition, open_reparse, FALSE, 0 );
++-            if (needs_close) close( root_fd );
+++            if (needs_close) server_put_unix_fd( root_fd );
++             /* The descriptor came from the in-process server, and this module's
++              * working-directory emulation knows no path for it, so a name can't be
++              * looked up in it (EBADF), as patch 0936 found for listing it: the name is
++@@ -5415,7 +5415,7 @@ static NTSTATUS unmount_device( HANDLE handle )
++                 usleep( 100000 );
++             }
++         }
++-        if (needs_close) close( unix_fd );
+++        if (needs_close) server_put_unix_fd( unix_fd );
++     }
++     return status;
++ }
++@@ -5752,7 +5752,7 @@ NTSTATUS WINAPI NtCreateFile( HANDLE *handle, ACCESS_MASK access, OBJECT_ATTRIBU
++                 if (fd_set_dos_attrib( fd, attributes, TRUE ) == -1 && errno != ENOTSUP)
++                     WARN( "Failed to set extended attribute " SAMBA_XATTR_DOS_ATTRIB ". errno %d (%s)",
++                           errno, strerror( errno ) );
++-                if (needs_close) close( fd );
+++                if (needs_close) server_put_unix_fd( fd );
++             }
++         }
++     }
++@@ -6223,7 +6223,7 @@ NTSTATUS WINAPI NtQueryInformationFile( HANDLE handle, IO_STATUS_BLOCK *io,
++         status = STATUS_NOT_IMPLEMENTED;
++         break;
++     }
++-    if (needs_close) close( fd );
+++    if (needs_close) server_put_unix_fd( fd );
++     if (status == STATUS_SUCCESS && !io->Information) io->Information = info_sizes[class];
++     return io->Status = status;
++ }
++@@ -6271,7 +6271,7 @@ NTSTATUS WINAPI NtSetInformationFile( HANDLE handle, IO_STATUS_BLOCK *io,
++                 status = fd_set_file_info( fd, info->FileAttributes,
++                                            unix_name && is_hidden_file( unix_name ));
++ 
++-            if (needs_close) close( fd );
+++            if (needs_close) server_put_unix_fd( fd );
++             free( unix_name );
++         }
++         else status = STATUS_INVALID_PARAMETER_3;
++@@ -6288,7 +6288,7 @@ NTSTATUS WINAPI NtSetInformationFile( HANDLE handle, IO_STATUS_BLOCK *io,
++             if (lseek( fd, info->CurrentByteOffset.QuadPart, SEEK_SET ) == (off_t)-1)
++                 status = errno_to_status( errno );
++ 
++-            if (needs_close) close( fd );
+++            if (needs_close) server_put_unix_fd( fd );
++         }
++         else status = STATUS_INVALID_PARAMETER_3;
++         break;
++@@ -6424,7 +6424,7 @@ NTSTATUS WINAPI NtSetInformationFile( HANDLE handle, IO_STATUS_BLOCK *io,
++                 WARN( "setting valid data length not supported\n" );
++ #endif
++             }
++-            if (needs_close) close( fd );
+++            if (needs_close) server_put_unix_fd( fd );
++         }
++         else status = STATUS_INVALID_PARAMETER_3;
++         break;
++@@ -6666,7 +6666,7 @@ static BOOL async_read_proc( void *user, ULONG_PTR *info, unsigned int *status )
++             break;
++ 
++         result = virtual_locked_read(fd, &fileio->buffer[fileio->already], fileio->count-fileio->already);
++-        if (needs_close) close( fd );
+++        if (needs_close) server_put_unix_fd( fd );
++ 
++         if (result < 0)
++         {
++@@ -6718,7 +6718,7 @@ static BOOL async_write_proc( void *user, ULONG_PTR *info, unsigned int *status
++ 
++         result = write( fd, &fileio->buffer[fileio->already], fileio->count - fileio->already );
++ 
++-        if (needs_close) close( fd );
+++        if (needs_close) server_put_unix_fd( fd );
++ 
++         if (result < 0)
++         {
++@@ -7161,7 +7161,7 @@ static void write_gather_flush_locked(void)
++         }
++     }
++     lseek( write_gather.fd, write_gather.start + done, SEEK_SET );   /* the handle's file pointer, past them */
++-    close( write_gather.fd );
+++    server_put_unix_fd( write_gather.fd );   /* and the loan it holds, once the position is set (Wine patch 1126) */
++     write_gather.handle = 0;
++     write_gather.fd = -1;
++     write_gather.length = 0;
++@@ -7211,6 +7211,9 @@ static BOOL write_gather_start( HANDLE handle, int fd, const void *buffer, ULONG
++     if (fstat( fd, &st ) == -1 || !S_ISREG( st.st_mode )) return FALSE;
++     if (off < 0 && (off = lseek( fd, 0, SEEK_CUR )) == -1) return FALSE;
++     if ((copy = dup( fd )) == -1) return FALSE;
+++    /* PS5 PC Game Launcher (Wine patch 1126): the copy keeps the file position the writes kept here still have
+++     * to move, so it keeps the descriptor's loan too: the server parks the file only once they are written */
+++    server_move_unix_fd_loan( fd, copy );
++     mutex_lock( &write_gather_mutex );
++     write_gather_flush_locked();
++     write_gather.handle = handle;
++@@ -7359,7 +7362,7 @@ NTSTATUS WINAPI NtReadFile( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, vo
++     else if (type == FD_TYPE_SOCKET)
++     {
++         status = sock_read( handle, unix_handle, event, apc, apc_user, io, buffer, length );
++-        if (needs_close) close( unix_handle );
+++        if (needs_close) server_put_unix_fd( unix_handle );
++         return status;
++     }
++ 
++@@ -7468,7 +7471,7 @@ done:
++     send_completion = cvalue != 0;
++ 
++ err:
++-    if (needs_close) close( unix_handle );
+++    if (needs_close) server_put_unix_fd( unix_handle );
++     if (status == STATUS_SUCCESS || (status == STATUS_END_OF_FILE && (!async_read || type == FD_TYPE_FILE)))
++     {
++         set_sync_iosb( io, status, total, options );
++@@ -7551,7 +7554,7 @@ NTSTATUS WINAPI NtReadFileScatter( HANDLE file, HANDLE event, PIO_APC_ROUTINE ap
++ 
++     send_completion = cvalue != 0;
++ 
++-    if (needs_close) close( unix_handle );
+++    if (needs_close) server_put_unix_fd( unix_handle );
++     set_sync_iosb( io, status, total, options );
++     TRACE("= 0x%08x (%u)\n", status, total);
++     if (event) NtSetEvent( event, NULL );
++@@ -7561,7 +7564,7 @@ NTSTATUS WINAPI NtReadFileScatter( HANDLE file, HANDLE event, PIO_APC_ROUTINE ap
++     return STATUS_PENDING;
++ 
++ error:
++-    if (needs_close) close( unix_handle );
+++    if (needs_close) server_put_unix_fd( unix_handle );
++     if (event) NtResetEvent( event, NULL );
++     TRACE("= 0x%08x\n", status);
++     return status;
++@@ -7700,7 +7703,7 @@ NTSTATUS WINAPI NtWriteFile( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, v
++     else if (type == FD_TYPE_SOCKET)
++     {
++         status = sock_write( handle, unix_handle, event, apc, apc_user, io, buffer, length );
++-        if (needs_close) close( unix_handle );
+++        if (needs_close) server_put_unix_fd( unix_handle );
++         return status;
++     }
++ 
++@@ -7803,7 +7806,7 @@ done:
++     send_completion = cvalue != 0;
++ 
++ err:
++-    if (needs_close) close( unix_handle );
+++    if (needs_close) server_put_unix_fd( unix_handle );
++ 
++     if (type == FD_TYPE_SERIAL && (status == STATUS_SUCCESS || status == STATUS_PENDING))
++         set_pending_write( handle );
++@@ -7894,7 +7897,7 @@ NTSTATUS WINAPI NtWriteFileGather( HANDLE file, HANDLE event, PIO_APC_ROUTINE ap
++     }
++ 
++  done:
++-    if (needs_close) close( unix_handle );
+++    if (needs_close) server_put_unix_fd( unix_handle );
++     if (status == STATUS_SUCCESS)
++     {
++         file_complete_async( file, options, event, apc, apc_user, io, status, total );
++@@ -8016,7 +8019,7 @@ NTSTATUS WINAPI NtFsControlFile( HANDLE handle, HANDLE event, PIO_APC_ROUTINE ap
++     status = server_get_unix_fd( handle, 0, &fd, &needs_close, NULL, &options );
++     if (status && status != STATUS_BAD_DEVICE_TYPE)
++         return status;
++-    if (needs_close) close( fd );
+++    if (needs_close) server_put_unix_fd( fd );
++ 
++     ignore_server_ioctl_struct_holes( code, in_buffer, in_size );
++ 
++@@ -8074,7 +8077,7 @@ NTSTATUS WINAPI NtFsControlFile( HANDLE handle, HANDLE event, PIO_APC_ROUTINE ap
++             status = server_get_unix_fd( handle, 0, &fd, &needs_close, NULL, NULL );
++             if (status) break;
++             fstat( fd, &st );
++-            if (needs_close) close( fd );
+++            if (needs_close) server_put_unix_fd( fd );
++             memset( info, 0, sizeof(*info) );
++             memcpy( info->ObjectId, &st.st_dev, sizeof(st.st_dev) );
++             memcpy( info->ObjectId + 8, &st.st_ino, sizeof(st.st_ino) );
++@@ -8166,7 +8169,7 @@ NTSTATUS WINAPI NtFlushBuffersFileEx( HANDLE handle, ULONG flags, void *params,
++         if (wait_handle) ret = wait_async( wait_handle, FALSE );
++     }
++ 
++-    if (needs_close) close( fd );
+++    if (needs_close) server_put_unix_fd( fd );
++     return ret;
++ }
++ 
++@@ -8915,7 +8918,7 @@ NTSTATUS WINAPI NtQueryVolumeInformationFile( HANDLE handle, IO_STATUS_BLOCK *io
++         status = STATUS_INVALID_PARAMETER;
++         break;
++     }
++-    if (needs_close) close( fd );
+++    if (needs_close) server_put_unix_fd( fd );
++     return io->Status = status;
++ }
++ 
++@@ -8935,12 +8938,12 @@ static NTSTATUS set_volume_label( HANDLE handle, const FILE_FS_LABEL_INFORMATION
++ 
++     if ((status = get_mountmgr_fs_info( handle, fd, drive, sizeof(data) )))
++     {
++-        if (needs_close) close( fd );
+++        if (needs_close) server_put_unix_fd( fd );
++         return status;
++     }
++     mount_point = (const char *)data + drive->mount_point_offset;
++ 
++-    if (needs_close) close( fd );
+++    if (needs_close) server_put_unix_fd( fd );
++ 
++     if (drive->fs_type != MOUNTMGR_FS_TYPE_NTFS)
++         return STATUS_ACCESS_DENIED;
++@@ -9008,7 +9011,7 @@ NTSTATUS WINAPI NtQueryEaFile( HANDLE handle, IO_STATUS_BLOCK *io, void *buffer,
++     if (buffer && length)
++         memset( buffer, 0, length );
++ 
++-    if (needs_close) close( fd );
+++    if (needs_close) server_put_unix_fd( fd );
++     return STATUS_NO_EAS_ON_FILE;
++ }
++ 
++diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
++index 5d46bda..2d0bc2b 100644
++--- a/dlls/ntdll/unix/process.c
+++++ b/dlls/ntdll/unix/process.c
++@@ -297,7 +297,7 @@ static unsigned int get_pe_file_info( OBJECT_ATTRIBUTES *attr, UNICODE_STRING *n
++         if (!server_get_unix_fd( *handle, FILE_READ_DATA, &unix_fd, &needs_close, NULL, NULL ))
++         {
++             status = get_non_pe_file_info( unix_fd, info );
++-            if (needs_close) close( unix_fd );
+++            if (needs_close) server_put_unix_fd( unix_fd );
++         }
++     }
++ 
++diff --git a/dlls/ntdll/unix/serial.c b/dlls/ntdll/unix/serial.c
++index a20c3cb..6d11c06 100644
++--- a/dlls/ntdll/unix/serial.c
+++++ b/dlls/ntdll/unix/serial.c
++@@ -1110,12 +1110,12 @@ static BOOL async_wait_proc( void *user, ULONG_PTR *info, unsigned int *status )
++             else
++             {
++                 get_wait_mask( commio->io.handle, &dummy, (commio->evtmask & EV_TXEMPTY) ? &commio->pending_write : NULL );
++-                if (needs_close) close( fd );
+++                if (needs_close) server_put_unix_fd( fd );
++                 return FALSE;
++             }
++         }
++ 
++-        if (needs_close) close( fd );
+++        if (needs_close) server_put_unix_fd( fd );
++     }
++     release_fileio( &commio->io );
++     return TRUE;
++@@ -1264,7 +1264,7 @@ NTSTATUS serial_DeviceIoControl( HANDLE device, HANDLE event, PIO_APC_ROUTINE ap
++         return status;
++     if (type != FD_TYPE_SERIAL)
++     {
++-        if (needs_close) close( fd );
+++        if (needs_close) server_put_unix_fd( fd );
++         return STATUS_OBJECT_TYPE_MISMATCH;
++     }
++ 
++@@ -1437,7 +1437,7 @@ NTSTATUS serial_DeviceIoControl( HANDLE device, HANDLE event, PIO_APC_ROUTINE ap
++         if (out_buffer && out_size == sizeof(DWORD))
++         {
++             status = wait_on( device, fd, event, apc, apc_user, io, out_buffer );
++-            if (needs_close) close( fd );
+++            if (needs_close) server_put_unix_fd( fd );
++             return status;
++         }
++         else
++@@ -1453,7 +1453,7 @@ NTSTATUS serial_DeviceIoControl( HANDLE device, HANDLE event, PIO_APC_ROUTINE ap
++         break;
++     }
++ 
++-    if (needs_close) close( fd );
+++    if (needs_close) server_put_unix_fd( fd );
++ 
++     if (!NT_ERROR(status))
++         file_complete_async( device, options, event, apc, apc_user, io, status, sz );
++diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
++index 92ae9c3..938837f 100644
++--- a/dlls/ntdll/unix/server.c
+++++ b/dlls/ntdll/unix/server.c
++@@ -1649,6 +1649,54 @@ static int remove_fd_from_cache( HANDLE handle )
++ }
++ 
++ 
+++/* PS5 PC Game Launcher (Wine patch 1126, from Playden's Wine 1021): a
+++ * descriptor the server lends (get_handle_fd's loan) shares its file position
+++ * with the server's own, so the server won't close its descriptor to keep to
+++ * its budget of open files (patches 0993, 0994) until the copy is closed and
+++ * the loan given back. The loans are kept by descriptor (pw_fd_loans.h); one
+++ * past the table is never given back, which only keeps that file open. A
+++ * server that lends nothing (any but the console's) leaves the table empty. */
+++#include "pw_fd_loans.h"
+++static unsigned int fd_loans[PW_FD_LOAN_SLOTS];  /* loan of that descriptor, or 0 */
+++
+++static void give_back_fd_loan( unsigned int loan )
+++{
+++    if (!loan) return;
+++    SERVER_START_REQ( release_fd_loan )
+++    {
+++        req->loan = loan;
+++        wine_server_call( req );
+++    }
+++    SERVER_END_REQ;
+++}
+++
+++
+++/***********************************************************************
+++ *           server_put_unix_fd
+++ *
+++ * Close a descriptor from server_get_unix_fd that needs closing.
+++ */
+++void server_put_unix_fd( int fd )
+++{
+++    unsigned int loan = pw_fd_loan_put( fd_loans, PW_FD_LOAN_SLOTS, fd );
+++
+++    close( fd );
+++    give_back_fd_loan( loan );
+++}
+++
+++
+++/***********************************************************************
+++ *           server_move_unix_fd_loan
+++ *
+++ * A dup of a descriptor from server_get_unix_fd outlives it: its loan goes
+++ * with the dup, given back when server_put_unix_fd closes the dup.
+++ */
+++void server_move_unix_fd_loan( int from, int to )
+++{
+++    give_back_fd_loan( pw_fd_loan_move( fd_loans, PW_FD_LOAN_SLOTS, from, to ) );
+++}
+++
+++
++ /***********************************************************************
++  *           server_get_unix_fd
++  *
++@@ -1660,7 +1708,7 @@ int server_get_unix_fd( HANDLE handle, unsigned int wanted_access, int *unix_fd,
++     sigset_t sigset;
++     obj_handle_t fd_handle;
++     int ret, fd = -1;
++-    unsigned int access = 0;
+++    unsigned int access = 0, loan = 0;
++ 
++ #ifdef __PROSPERO__
++     write_gather_flush();   /* gathered writes reach the file before anything else looks at it */
++@@ -1684,6 +1732,7 @@ int server_get_unix_fd( HANDLE handle, unsigned int wanted_access, int *unix_fd,
++                 if (type) *type = reply->type;
++                 if (options) *options = reply->options;
++                 access = reply->access;
+++                loan = reply->loan;
++                 if ((fd = wine_server_receive_fd( &fd_handle )) != -1)
++                 {
++                     assert( wine_server_ptr_handle(fd_handle) == handle );
++@@ -1699,14 +1748,18 @@ int server_get_unix_fd( HANDLE handle, unsigned int wanted_access, int *unix_fd,
++             }
++         }
++         SERVER_END_REQ;
+++        /* a copy closed before without server_put_unix_fd had this number; a
+++         * descriptor that didn't arrive is given back at once */
+++        if (loan && fd != -1) loan = pw_fd_loan_take( fd_loans, PW_FD_LOAN_SLOTS, fd, loan );
++     }
++     server_leave_uninterrupted_section( &fd_cache_mutex, &sigset );
+++    give_back_fd_loan( loan );
++ 
++ done:
++     if (!ret && ((access & wanted_access) != wanted_access))
++     {
++         ret = STATUS_ACCESS_DENIED;
++-        if (*needs_close) close( fd );
+++        if (*needs_close) server_put_unix_fd( fd );
++     }
++     if (!ret) *unix_fd = fd;
++     return ret;
++@@ -1761,6 +1814,8 @@ NTSTATUS CDECL wine_server_handle_to_fd( HANDLE handle, unsigned int access, int
++     {
++         if ((*unix_fd = dup(*unix_fd)) == -1) ret = STATUS_TOO_MANY_OPENED_FILES;
++     }
+++    /* the caller keeps the descriptor: its loan is never given back (Wine patch 1126) */
+++    else if (!ret) pw_fd_loan_keep( fd_loans, PW_FD_LOAN_SLOTS, *unix_fd );
++     return ret;
++ }
++ 
++diff --git a/dlls/ntdll/unix/socket.c b/dlls/ntdll/unix/socket.c
++index a5e612d..9ca74bf 100644
++--- a/dlls/ntdll/unix/socket.c
+++++ b/dlls/ntdll/unix/socket.c
++@@ -918,7 +918,7 @@ static BOOL async_recv_proc( void *user, ULONG_PTR *info, unsigned int *status )
++ 
++         *status = try_recv( fd, async, info );
++         TRACE( "got status %#x, %#lx bytes read\n", *status, *info );
++-        if (needs_close) close( fd );
+++        if (needs_close) server_put_unix_fd( fd );
++ 
++         if (*status == STATUS_DEVICE_NOT_READY)
++             return FALSE;
++@@ -1175,7 +1175,7 @@ static BOOL async_send_proc( void *user, ULONG_PTR *info, unsigned int *status )
++         *status = try_send( fd, async );
++         TRACE( "got status %#x\n", *status );
++ 
++-        if (needs_close) close( fd );
+++        if (needs_close) server_put_unix_fd( fd );
++ 
++         if (*status == STATUS_DEVICE_NOT_READY)
++             return FALSE;
++@@ -1474,15 +1474,15 @@ static BOOL async_transmit_proc( void *user, ULONG_PTR *info, unsigned int *stat
++ 
++         if (async->file && (*status = server_get_unix_fd( async->file, 0, &file_fd, &file_needs_close, NULL, NULL )))
++         {
++-            if (sock_needs_close) close( sock_fd );
+++            if (sock_needs_close) server_put_unix_fd( sock_fd );
++             return TRUE;
++         }
++ 
++         *status = try_transmit( sock_fd, file_fd, async );
++         TRACE( "got status %#x\n", *status );
++ 
++-        if (sock_needs_close) close( sock_fd );
++-        if (file_needs_close) close( file_fd );
+++        if (sock_needs_close) server_put_unix_fd( sock_fd );
+++        if (file_needs_close) server_put_unix_fd( file_fd );
++ 
++         if (*status == STATUS_DEVICE_NOT_READY)
++             return FALSE;
++@@ -1512,7 +1512,7 @@ static NTSTATUS sock_transmit( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc,
++     {
++         if ((status = server_get_unix_fd( ULongToHandle( params->file ), 0, &file_fd, &file_needs_close, &file_type, NULL )))
++             return status;
++-        if (file_needs_close) close( file_fd );
+++        if (file_needs_close) server_put_unix_fd( file_fd );
++ 
++         if (file_type != FD_TYPE_FILE)
++         {
++@@ -1597,7 +1597,7 @@ static NTSTATUS do_getsockopt( HANDLE handle, IO_STATUS_BLOCK *io, int level,
++         return status;
++ 
++     ret = getsockopt( fd, level, option, out_buffer, &len );
++-    if (needs_close) close( fd );
+++    if (needs_close) server_put_unix_fd( fd );
++     if (ret) return sock_errno_to_status( errno );
++ #ifdef __PROSPERO__
++     /* The console's FreeBSD kernel reads a boolean option back as its flag bit (SO_BROADCAST as 0x20, TCP_NODELAY as
++@@ -1631,7 +1631,7 @@ static NTSTATUS do_setsockopt( HANDLE handle, IO_STATUS_BLOCK *io, int level,
++         return status;
++ 
++     ret = setsockopt( fd, level, option, optval, optlen );
++-    if (needs_close) close( fd );
+++    if (needs_close) server_put_unix_fd( fd );
++     if (ret) return sock_errno_to_status( errno );
++     if (io) io->Status = STATUS_SUCCESS;
++     return STATUS_SUCCESS;
++@@ -1719,7 +1719,7 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
++ 
++             if ((status = server_get_unix_fd( handle, 0, &fd, &needs_close, NULL, &options )))
++                 return status;
++-            if (needs_close) close( fd );
+++            if (needs_close) server_put_unix_fd( fd );
++ 
++             SERVER_START_REQ( socket_get_events )
++             {
++@@ -1795,7 +1795,7 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
++                 FIXME( "MSG_WAITALL is not supported\n" );
++             status = sock_ioctl_recv( handle, event, apc, apc_user, io, fd, params.buffers, params.count, NULL,
++                                       NULL, NULL, NULL, unix_flags, !!(params.recv_flags & AFD_RECV_FORCE_ASYNC) );
++-            if (needs_close) close( fd );
+++            if (needs_close) server_put_unix_fd( fd );
++             return status;
++         }
++ 
++@@ -1824,7 +1824,7 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
++                                       params->count, u64_to_user_ptr(params->control_ptr),
++                                       u64_to_user_ptr(params->addr_ptr), u64_to_user_ptr(params->addr_len_ptr),
++                                       ws_flags, unix_flags, params->force_async );
++-            if (needs_close) close( fd );
+++            if (needs_close) server_put_unix_fd( fd );
++             return status;
++         }
++ 
++@@ -1851,7 +1851,7 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
++             status = sock_ioctl_send( handle, event, apc, apc_user, io, fd, u64_to_user_ptr( params->buffers_ptr ),
++                                       params->count, u64_to_user_ptr( params->addr_ptr ), params->addr_len,
++                                       unix_flags, params->force_async );
++-            if (needs_close) close( fd );
+++            if (needs_close) server_put_unix_fd( fd );
++             return status;
++         }
++ 
++@@ -1868,7 +1868,7 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
++                 break;
++             }
++             status = sock_transmit( handle, event, apc, apc_user, io, fd, params );
++-            if (needs_close) close( fd );
+++            if (needs_close) server_put_unix_fd( fd );
++             return status;
++         }
++ 
++@@ -1881,7 +1881,7 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
++ 
++             if ((status = server_get_unix_fd( handle, 0, &fd, &needs_close, &type, &options )))
++                 return status;
++-            if (needs_close) close( fd );
+++            if (needs_close) server_put_unix_fd( fd );
++             if (type != FD_TYPE_SOCKET)
++                 return STATUS_INVALID_DEVICE_REQUEST;
++ 
++@@ -1911,7 +1911,7 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
++                 if (!getsockopt( fd, SOL_SOCKET, SO_ACCEPTCONN, &value, &len ) && value)
++                 {
++                     *(int *)out_buffer = 0;
++-                    if (needs_close) close( fd );
+++                    if (needs_close) server_put_unix_fd( fd );
++                     file_complete_async( handle, options, event, apc, apc_user, io, STATUS_SUCCESS, 0 );
++                     return STATUS_SUCCESS;
++                 }
++@@ -1924,7 +1924,7 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
++                 break;
++             }
++             *(int *)out_buffer = value;
++-            if (needs_close) close( fd );
+++            if (needs_close) server_put_unix_fd( fd );
++             file_complete_async( handle, options, event, apc, apc_user, io, STATUS_SUCCESS, 0 );
++             return STATUS_SUCCESS;
++         }
++@@ -1964,7 +1964,7 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
++                 /* windows is reversed with respect to unix */
++                 *(int *)out_buffer = !value;
++             }
++-            if (needs_close) close( fd );
+++            if (needs_close) server_put_unix_fd( fd );
++             file_complete_async( handle, options, event, apc, apc_user, io, STATUS_SUCCESS, 0 );
++             return STATUS_SUCCESS;
++         }
++@@ -1979,7 +1979,7 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
++ 
++             if ((status = server_get_unix_fd( handle, 0, &fd, &needs_close, NULL, &options )))
++                 return status;
++-            if (needs_close) close( fd );
+++            if (needs_close) server_put_unix_fd( fd );
++ 
++             if (getifaddrs( &ifaddrs ) < 0)
++             {
++@@ -2099,7 +2099,7 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
++ #endif
++             }
++ 
++-            if (needs_close) close( fd );
+++            if (needs_close) server_put_unix_fd( fd );
++             file_complete_async( handle, options, event, apc, apc_user, io, STATUS_SUCCESS, 0 );
++             return STATUS_SUCCESS;
++         }
++@@ -2641,7 +2641,7 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
++                 return status;
++ 
++             ret = getsockopt( fd, SOL_IRLMP, IRLMP_ENUMDEVICES, buffer, &len );
++-            if (needs_close) close( fd );
+++            if (needs_close) server_put_unix_fd( fd );
++             if (ret) return sock_errno_to_status( errno );
++ 
++             io->Information = offsetof( DEVICELIST, Device[unix_list->len] );
++@@ -2719,7 +2719,7 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
++         }
++     }
++ 
++-    if (needs_close) close( fd );
+++    if (needs_close) server_put_unix_fd( fd );
++ 
++     return status;
++ }
++diff --git a/dlls/ntdll/unix/tape.c b/dlls/ntdll/unix/tape.c
++index b9dadff..c2687b8 100644
++--- a/dlls/ntdll/unix/tape.c
+++++ b/dlls/ntdll/unix/tape.c
++@@ -577,7 +577,7 @@ NTSTATUS tape_DeviceIoControl( HANDLE device, HANDLE event, PIO_APC_ROUTINE apc,
++         break;
++     }
++ 
++-    if (needs_close) close( fd );
+++    if (needs_close) server_put_unix_fd( fd );
++ 
++     if (!NT_ERROR(status))
++         file_complete_async( device, options, event, apc, apc_user, io, status, sz );
++diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
++index c6e6aa7..ca8c6aa 100644
++--- a/dlls/ntdll/unix/unix_private.h
+++++ b/dlls/ntdll/unix/unix_private.h
++@@ -283,6 +283,8 @@ extern unsigned int server_queue_process_apc( HANDLE process, const union apc_ca
++                                               union apc_result *result );
++ extern int server_get_unix_fd( HANDLE handle, unsigned int wanted_access, int *unix_fd,
++                                int *needs_close, enum server_fd_type *type, unsigned int *options );
+++extern void server_put_unix_fd( int fd );
+++extern void server_move_unix_fd_loan( int from, int to );
++ #ifdef __PROSPERO__
++ extern void write_gather_flush(void);
++ #endif
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++index 8af809c..c719a0a 100644
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -4220,7 +4220,7 @@ static NTSTATUS virtual_map_image( HANDLE mapping, void **addr_ptr, SIZE_T *size
++         ((status = server_get_unix_fd( pe_mapping->shared_file, FILE_READ_DATA|FILE_WRITE_DATA,
++                                        &shared_fd, &shared_needs_close, NULL, NULL ))))
++     {
++-        if (needs_close) close( unix_fd );
+++        if (needs_close) server_put_unix_fd( unix_fd );
++         return status;
++     }
++ 
++@@ -4275,8 +4275,8 @@ static NTSTATUS virtual_map_image( HANDLE mapping, void **addr_ptr, SIZE_T *size
++ 
++ done:
++     server_leave_uninterrupted_section( &virtual_mutex, &sigset );
++-    if (needs_close) close( unix_fd );
++-    if (shared_needs_close) close( shared_fd );
+++    if (needs_close) server_put_unix_fd( unix_fd );
+++    if (shared_needs_close) server_put_unix_fd( shared_fd );
++     return status;
++ }
++ 
++@@ -4413,7 +4413,7 @@ static unsigned int virtual_map_section( HANDLE handle, PVOID *addr_ptr, ULONG_P
++ 
++ done:
++     server_leave_uninterrupted_section( &virtual_mutex, &sigset );
++-    if (needs_close) close( unix_handle );
+++    if (needs_close) server_put_unix_fd( unix_handle );
++     return res;
++ }
++ 
++@@ -5365,7 +5365,7 @@ void virtual_map_user_shared_data(void)
++         ERR( "failed to remap the process USD: %d\n", res );
++         exit(1);
++     }
++-    if (needs_close) close( fd );
+++    if (needs_close) server_put_unix_fd( fd );
++     NtClose( section );
++ }
++ 
++@@ -5396,7 +5396,7 @@ void virtual_init_user_shared_data(void)
++         ERR( "failed to remap the process USD: %d\n", res );
++         exit(1);
++     }
++-    if (needs_close) close( fd );
+++    if (needs_close) server_put_unix_fd( fd );
++     NtClose( section );
++ 
++     virtual_get_system_info( &info, FALSE );
++diff --git a/include/wine/server_protocol.h b/include/wine/server_protocol.h
++index 6f30cf0..c119b50 100644
++--- a/include/wine/server_protocol.h
+++++ b/include/wine/server_protocol.h
++@@ -1963,6 +1963,8 @@ struct get_handle_fd_reply
++     int          cacheable;
++     unsigned int access;
++     unsigned int options;
+++    unsigned int loan;
+++    char __pad_28[4];
++ };
++ enum server_fd_type
++ {
++@@ -6243,6 +6245,19 @@ struct alpc_create_port_reply
++ };
++ 
++ 
+++/* Give back a descriptor that get_handle_fd lent, once it is closed. Kept last: a request added in the
+++   middle would renumber the ones after it, and modules built without this patch would send the wrong ones */
+++struct release_fd_loan_request
+++{
+++    struct request_header __header;
+++    unsigned int loan;
+++};
+++struct release_fd_loan_reply
+++{
+++    struct reply_header __header;
+++};
+++
+++
++ enum request
++ {
++     REQ_new_process,
++@@ -6553,6 +6568,7 @@ enum request
++     REQ_d3dkmt_mutex_acquire,
++     REQ_d3dkmt_mutex_release,
++     REQ_alpc_create_port,
+++    REQ_release_fd_loan,
++     REQ_NB_REQUESTS
++ };
++ 
++@@ -6868,6 +6884,7 @@ union generic_request
++     struct d3dkmt_mutex_acquire_request d3dkmt_mutex_acquire_request;
++     struct d3dkmt_mutex_release_request d3dkmt_mutex_release_request;
++     struct alpc_create_port_request alpc_create_port_request;
+++    struct release_fd_loan_request release_fd_loan_request;
++ };
++ union generic_reply
++ {
++@@ -7181,8 +7198,9 @@ union generic_reply
++     struct d3dkmt_mutex_acquire_reply d3dkmt_mutex_acquire_reply;
++     struct d3dkmt_mutex_release_reply d3dkmt_mutex_release_reply;
++     struct alpc_create_port_reply alpc_create_port_reply;
+++    struct release_fd_loan_reply release_fd_loan_reply;
++ };
++ 
++-#define SERVER_PROTOCOL_VERSION 961
+++#define SERVER_PROTOCOL_VERSION 962
++ 
++ #endif /* __WINE_WINE_SERVER_PROTOCOL_H */
++diff --git a/server/fd.c b/server/fd.c
++index 6cb90b0..e2813a4 100644
++--- a/server/fd.c
+++++ b/server/fd.c
++@@ -143,6 +143,9 @@ struct closed_fd
++ #if defined(PS5_PARK_FILES) && !defined(PS5_PARK_DIRECTORIES)
++ #error PS5_PARK_FILES uses the parked descriptors of PS5_PARK_DIRECTORIES
++ #endif
+++#ifdef PS5_PARK_FILES
+++#include "pw_fd_loans.h"  /* PS5 PC Game Launcher (Wine patch 1126), staged by tools/build_wine_ps5.sh */
+++#endif
++ 
++ struct fd
++ {
++@@ -186,6 +189,7 @@ struct fd
++     off_t                ps5_offset;     /* file position, kept while parked */
++     unsigned long long   ps5_lent_ms;    /* when its descriptor last went to the client uncached */
++     unsigned int         ps5_dup :1;     /* made by dup_fd_object (a section's copy): never parked */
+++    unsigned int         ps5_loans;      /* descriptors lent to the client uncached, not given back yet (1126) */
++ #endif
++ };
++ 
++@@ -199,6 +203,33 @@ static struct list ps5_live_files = LIST_INIT( ps5_live_files ); /* parkable fil
++ static unsigned int ps5_live_count;    /* entries in ps5_live_files */
++ static unsigned int ps5_pinned_count;  /* files handed to the client to cache */
++ 
+++/* PS5 PC Game Launcher (Wine patch 1126): a file with a loan out keeps its
+++ * descriptor (see ps5_lend_fd); PW_FD_LOANS=0 lends nothing and keeps a
+++ * file lent in the last 100 ms instead, as 0993 did. Every Wine process of a
+++ * title runs in the title's host process, where only this server takes host
+++ * record locks: they never exclude anyone there, and closing any descriptor
+++ * of a file drops all of them. The server takes none, its own list of locks
+++ * (which stays with the fd) decides who may lock what, and a locked file is
+++ * parked like any other; PW_PARK_LOCKED=0 takes host locks and keeps a
+++ * locked file's descriptor, as before. Each read once, one line when off. */
+++static int ps5_fd_loans_on(void)
+++{
+++    static int on = -1;
+++    if (on == -1 && !(on = pw_fd_env_default_on( getenv( "PW_FD_LOANS" ) )))
+++        fprintf( stderr, "wine-ps5: PW_FD_LOANS=0: descriptors lent uncached are kept 100 ms, not until closed\n" );
+++    return on;
+++}
+++
+++static void ps5_release_process_loans( struct process *process );
+++
+++static int ps5_park_locked(void)
+++{
+++    static int on = -1;
+++    if (on == -1 && !(on = pw_fd_env_default_on( getenv( "PW_PARK_LOCKED" ) )))
+++        fprintf( stderr, "wine-ps5: PW_PARK_LOCKED=0: locked files keep their descriptors and host locks\n" );
+++    return on;
+++}
+++
++ static inline void ps5_touch_file( struct fd *fd )
++ {
++     if (list_head( &ps5_live_files ) == &fd->ps5_lru_entry) return;
++@@ -1320,10 +1351,20 @@ static int inode_has_pending_close( struct inode *inode, const char *path )
++     return 0;
++ }
++ 
+++/* whether closing a descriptor of the inode would drop host locks that
+++ * its other handles hold */
+++static inline int inode_has_host_locks( struct inode *inode )
+++{
+++#ifdef PS5_PARK_FILES
+++    if (ps5_park_locked()) return 0;  /* the server takes none (Wine patch 1126) */
+++#endif
+++    return !list_empty( &inode->locks );
+++}
+++
++ /* add fd to the inode list of file descriptors to close */
++ static void inode_add_closed_fd( struct inode *inode, struct closed_fd *fd )
++ {
++-    if (!list_empty( &inode->locks ))
+++    if (inode_has_host_locks( inode ))
++     {
++         list_add_head( &inode->closed, &fd->entry );
++     }
++@@ -1602,6 +1643,9 @@ void remove_process_locks( struct process *process )
++         struct file_lock *lock = LIST_ENTRY( ptr, struct file_lock, proc_entry );
++         remove_lock( lock, 1 );  /* this removes it from the list */
++     }
+++#ifdef PS5_PARK_FILES
+++    ps5_release_process_loans( process );  /* a killed process gives back nothing more (Wine patch 1126) */
+++#endif
++ }
++ 
++ /* remove all locks on a given fd */
++@@ -1872,7 +1916,11 @@ static struct fd *alloc_fd_object(void)
++     fd->nt_name    = NULL;
++     fd->nt_namelen = 0;
++     fd->cacheable  = 0;
+++#ifdef PS5_PARK_FILES
+++    fd->fs_locks   = !ps5_park_locked();  /* no host locks on the console (Wine patch 1126) */
+++#else
++     fd->fs_locks   = 1;
+++#endif
++     fd->poll_index = -1;
++ #ifdef PS5_PARK_DIRECTORIES
++     fd->ps5_parked = 0;
++@@ -1883,6 +1931,7 @@ static struct fd *alloc_fd_object(void)
++     fd->ps5_file = fd->ps5_pinned = fd->ps5_live = fd->ps5_dup = 0;
++     fd->ps5_offset = 0;
++     fd->ps5_lent_ms = 0;
+++    fd->ps5_loans = 0;
++ #endif
++     fd->completion = NULL;
++     fd->comp_flags = 0;
++@@ -1938,6 +1987,7 @@ struct fd *alloc_pseudo_fd( const struct fd_ops *fd_user_ops, struct object *use
++     fd->ps5_file = fd->ps5_pinned = fd->ps5_live = fd->ps5_dup = 0;
++     fd->ps5_offset = 0;
++     fd->ps5_lent_ms = 0;
+++    fd->ps5_loans = 0;
++ #endif
++     init_async_queue( &fd->read_q );
++     init_async_queue( &fd->write_q );
++@@ -2099,19 +2149,45 @@ static unsigned long long ps5_now_ms(void)
++     return (unsigned long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
++ }
++ 
+++/* PS5 PC Game Launcher (Wine patch 1126): the grace above only counted from
+++ * the first loan (ps5_set_file_cacheable stamped a file once), and a call can
+++ * take longer, so a file a client still read or wrote through its copy was
+++ * parked with a stale position; since patch 0994 parks written files too, the
+++ * next write through the reopened file overwrote data (Playden's Wine 1021).
+++ * Each descriptor lent uncached is now a loan (ps5_lend_fd) that the client
+++ * gives back when it closes its copy (release_fd_loan), and a file with a
+++ * loan out is never parked, not even when open() fails with EMFILE. The rule
+++ * is pw_fd_park_check (wine/ps5/files/pw_fd_loans.h). */
+++static enum pw_fd_keep ps5_park_check( struct fd *fd, int force )
+++{
+++    struct pw_fd_park_state state;
+++
+++    memset( &state, 0, sizeof(state) );
+++    state.has_fd = fd->unix_fd != -1 && fd->closed && fd->closed->unix_fd == fd->unix_fd;
+++    state.async_queued = async_queued( &fd->read_q ) || async_queued( &fd->write_q );
+++    state.wait_queued = async_queued( &fd->wait_q );
+++    state.deleting = fd->inode && ps5_inode_deleting( fd->inode );
+++    state.locked = (fd->inode && !list_empty( &fd->inode->locks )) || !list_empty( &fd->locks );
+++    /* every fd has a poll slot; one that is polled keeps its descriptor */
+++    state.polled = fd->poll_index != -1 && (pollfd[fd->poll_index].fd != -1 || pollfd[fd->poll_index].events);
+++    state.loans_on = ps5_fd_loans_on();
+++    state.park_locked = ps5_park_locked();
+++    state.force = force;
+++    state.loans = fd->ps5_loans;
+++    state.lent_ms = fd->ps5_lent_ms;
+++    state.now_ms = fd->ps5_lent_ms && !state.loans_on ? ps5_now_ms() : 0;
+++    return pw_fd_park_check( &state );
+++}
+++
++ static int ps5_park_file( struct fd *fd, int force )
++ {
++     struct stat st;
++     off_t offset;
+++    int mode;
++ 
++-    if (fd->unix_fd == -1 || !fd->closed || fd->closed->unix_fd != fd->unix_fd ||
++-        !list_empty( &fd->inode->locks ) || !list_empty( &fd->locks ) ||
++-        async_queued( &fd->read_q ) || async_queued( &fd->write_q ) || async_queued( &fd->wait_q ) ||
++-        ps5_inode_deleting( fd->inode ))
++-        return 0;
++-    if (!force && fd->ps5_lent_ms && ps5_now_ms() - fd->ps5_lent_ms < PS5_LENT_GRACE_MS) return 0;
++-    /* every fd has a poll slot; one that is polled keeps its descriptor */
++-    if (fd->poll_index != -1 && (pollfd[fd->poll_index].fd != -1 || pollfd[fd->poll_index].events)) return 0;
+++    if (ps5_park_check( fd, force ) != PW_FD_PARK) return 0;
+++    /* a file opened for writing must be one its name can be opened for writing again */
+++    if ((mode = pw_fd_reopen_access( fd->ps5_park_flags )) && access( fd->unix_name, mode ) == -1) return 0;
++     /* a file deleted under its name cannot be opened again */
++     if (fstat( fd->unix_fd, &st ) == -1 || !st.st_nlink) return 0;
++     if ((offset = lseek( fd->unix_fd, 0, SEEK_CUR )) == -1) return 0;
++@@ -2183,7 +2259,82 @@ static void ps5_set_file_cacheable( struct fd *fd )
++         if (fd->ps5_live) ps5_remove_live_file( fd );
++     }
++     else fd->cacheable = 0;
++-    if (!fd->cacheable) fd->ps5_lent_ms = ps5_now_ms();
+++}
+++
+++/* A loan holds a reference to its fd: it is given back by its number, which,
+++ * unlike the handle it was lent through, can't be closed or reused for another
+++ * file in the meantime (Wine patch 1126, from Playden's Wine 1021). The most
+++ * recent loans are first, as a copy is mostly closed right after its call. */
+++struct ps5_loan
+++{
+++    struct list   entry;
+++    unsigned int  id;
+++    struct fd    *fd;
+++    struct process *process;  /* the borrower, compared only while it lives */
+++};
+++static struct list ps5_loans_out = LIST_INIT( ps5_loans_out );
+++static unsigned int ps5_loans_count;
+++
+++/* a descriptor of fd went to the client uncached: the number the client
+++ * gives it back with, or 0 (no loan; without memory for one the fd counts a
+++ * loan never given back, and the file stays live). PW_FD_LOANS=0
+++ * stamps the time instead, at every loan (0993 stamped only the first). */
+++static unsigned int ps5_lend_fd( struct fd *fd, struct process *process )
+++{
+++    static unsigned int last_id;
+++    struct ps5_loan *loan;
+++
+++    if (!fd->ps5_file || fd->cacheable) return 0;
+++    if (!ps5_fd_loans_on())
+++    {
+++        fd->ps5_lent_ms = ps5_now_ms();
+++        return 0;
+++    }
+++    fd->ps5_loans++;
+++    if (!(loan = malloc( sizeof(*loan) ))) return 0;
+++    loan->id = pw_fd_loan_next( &last_id );
+++    loan->fd = (struct fd *)grab_object( fd );
+++    loan->process = process;
+++    list_add_head( &ps5_loans_out, &loan->entry );
+++    ps5_loans_count++;
+++    return loan->id;
+++}
+++
+++/* the client closed a descriptor it was lent; an unknown number is ignored */
+++static void ps5_give_back( unsigned int id )
+++{
+++    struct ps5_loan *loan;
+++
+++    if (!id) return;
+++    LIST_FOR_EACH_ENTRY( loan, &ps5_loans_out, struct ps5_loan, entry )
+++    {
+++        if (loan->id != id) continue;
+++        list_remove( &loan->entry );
+++        ps5_loans_count--;
+++        if (loan->fd->ps5_loans) loan->fd->ps5_loans--;
+++        release_object( loan->fd );
+++        free( loan );
+++        return;
+++    }
+++}
+++
+++/* A process killed holding loans (its thread died mid-call, or a second Wine
+++ * process of the title) never gives them back: they end with it, so its files
+++ * can be parked and closed again (review of Wine patch 1126). Called from
+++ * remove_process_locks, when the process's last thread is gone. */
+++static void ps5_release_process_loans( struct process *process )
+++{
+++    struct ps5_loan *loan, *next;
+++
+++    LIST_FOR_EACH_ENTRY_SAFE( loan, next, &ps5_loans_out, struct ps5_loan, entry )
+++    {
+++        if (loan->process != process) continue;
+++        list_remove( &loan->entry );
+++        ps5_loans_count--;
+++        if (loan->fd->ps5_loans) loan->fd->ps5_loans--;
+++        release_object( loan->fd );
+++        free( loan );
+++    }
++ }
++ 
++ static int ps5_reopen_file( struct fd *fd );
++@@ -2234,10 +2385,26 @@ static int ps5_reopen_file( struct fd *fd )
++     }
++     /* A file system that numbers a file anew each time it is opened (a USB drive's exFAT) answers with
++      * another device or inode for the same file: a regular file by the same name is taken, as a file a
++-     * game only reads is not replaced under it (from PC5's Wine 0994). */
+++     * game only reads is not replaced under it (from PC5's Wine 0994). PS5 PC Game Launcher (Wine patch
+++     * 1126): a file opened for writing is taken under another number only on such a file system, or the
+++     * handle would write into whatever took the name (pw_fd_reopen_accept). */
++     if (st.st_dev != fd->inode->device->dev || st.st_ino != fd->inode->ino)
++     {
++         static int told;
+++        int writable = pw_fd_writable( fd->ps5_park_flags ), renumbers = 0;
+++#ifdef __PROSPERO__
+++        struct statfs sfs;
+++        /* refused only where the file system is known to keep numbers (review of 1126) */
+++        if (writable) renumbers = pw_fd_fs_renumbers( fstatfs( unix_fd, &sfs ) ? NULL : sfs.f_fstypename );
+++#endif
+++        if (!pw_fd_reopen_accept( 0, writable, renumbers ))
+++        {
+++            static int refused;
+++            if (refused++ < 8) fprintf( stderr, "wine-ps5: a parked written file's name leads to another file\n" );
+++            close( unix_fd );
+++            set_error( STATUS_FILE_DELETED );
+++            return -1;
+++        }
++         if (told++ < 8) fprintf( stderr, "wine-ps5: a parked file opened again with another number\n" );
++     }
++     fd->unix_fd = fd->closed->unix_fd = unix_fd;
++@@ -2270,7 +2437,7 @@ static void ps5_census_ext( const char *name, char ext[][8], unsigned int *count
++ static void ps5_file_census( const char *why )
++ {
++     unsigned int open = 0, pinned = 0, live = 0, parked = 0, blocked = 0, image = 0, section = 0, deleting = 0;
++-    unsigned int other = 0, dirs = 0, dirs_parked = 0, uncached = 0, i, h;
+++    unsigned int other = 0, dirs = 0, dirs_parked = 0, uncached = 0, lent = 0, locked = 0, i, h;
++     char ext[PS5_CENSUS_EXTS][8] = {{0}};
++     unsigned int counts[PS5_CENSUS_EXTS + 1] = {0};
++     struct device *device;
++@@ -2285,6 +2452,8 @@ static void ps5_file_census( const char *why )
++         LIST_FOR_EACH_ENTRY( inode, &device->inode_hash[i], struct inode, entry )
++         LIST_FOR_EACH_ENTRY( fd, &inode->open, struct fd, inode_entry )
++         {
+++            if (fd->ps5_loans) lent++;  /* Wine patch 1126 */
+++            if (!list_empty( &fd->locks )) locked++;
++             if (fd->ps5_counted) { dirs++; if (fd->ps5_parked) dirs_parked++; continue; }
++             if (fd->ps5_parked) { parked++; continue; }
++             if (fd->unix_fd == -1) continue;
++@@ -2293,8 +2462,7 @@ static void ps5_file_census( const char *why )
++             else if (fd->ps5_live)
++             {
++                 live++;
++-                if (!list_empty( &inode->locks ) || async_queued( &fd->read_q ) || async_queued( &fd->write_q ) ||
++-                    async_queued( &fd->wait_q ) || ps5_inode_deleting( inode )) blocked++;
+++                if (ps5_park_check( fd, 0 ) != PW_FD_PARK) blocked++;  /* Wine patch 1126: also a loan out */
++                 continue;
++             }
++             else if (fd->ps5_dup) { if (fd->access & FILE_MAPPING_IMAGE) image++; else section++; }
++@@ -2305,8 +2473,9 @@ static void ps5_file_census( const char *why )
++         }
++     }
++     fprintf( stderr, "wine-ps5: files %s open=%u pinned=%u live=%u parked=%u blocked=%u image=%u section=%u "
++-             "deleting=%u uncached=%u other=%u dirs=%u/%u ext", why, open, pinned, live, parked, blocked, image,
++-             section, deleting, uncached, other, dirs, dirs_parked );
+++             "deleting=%u uncached=%u other=%u dirs=%u/%u lent=%u locked=%u loans=%u ext", why, open, pinned, live,
+++             parked, blocked, image, section, deleting, uncached, other, dirs, dirs_parked, lent, locked,
+++             ps5_loans_count );
++     for (i = 0; i < PS5_CENSUS_EXTS && ext[i][0]; i++) fprintf( stderr, " %s=%u", ext[i], counts[i] );
++     if (counts[PS5_CENSUS_EXTS]) fprintf( stderr, " others=%u", counts[PS5_CENSUS_EXTS] );
++     fprintf( stderr, "\n" );
++@@ -3915,12 +4084,25 @@ DECL_HANDLER(get_handle_fd)
++             reply->type = fd->fd_ops->get_fd_type( fd );
++             reply->options = fd->options;
++             reply->access = get_handle_access( current->process, req->handle );
+++#ifdef PS5_PARK_FILES
+++            /* Wine patch 1126: a descriptor sent uncached is a loan, given back with release_fd_loan */
+++            if (!send_client_fd( current->process, unix_fd, req->handle )) reply->loan = ps5_lend_fd( fd, current->process );
+++#else
++             send_client_fd( current->process, unix_fd, req->handle );
+++#endif
++         }
++         release_object( fd );
++     }
++ }
++ 
+++/* the client closed a descriptor get_handle_fd lent it (Wine patch 1126) */
+++DECL_HANDLER(release_fd_loan)
+++{
+++#ifdef PS5_PARK_FILES
+++    ps5_give_back( req->loan );
+++#endif
+++}
+++
++ /* perform a read on a file object */
++ DECL_HANDLER(read)
++ {
++diff --git a/server/protocol.def b/server/protocol.def
++index a9be0a1..cc9c95e 100644
++--- a/server/protocol.def
+++++ b/server/protocol.def
++@@ -1681,6 +1681,7 @@ enum event_op { PULSE_EVENT, SET_EVENT, RESET_EVENT };
++     int          cacheable;     /* can fd be cached in the client? */
++     unsigned int access;        /* file access rights */
++     unsigned int options;       /* file open options */
+++    unsigned int loan;          /* non-zero: give the descriptor back with release_fd_loan once closed */
++ @END
++ enum server_fd_type
++ {
++@@ -4338,3 +4339,10 @@ enum inproc_sync_type
++ @REPLY
++     obj_handle_t        handle;         /* handle to the ALPC port */
++ @END
+++
+++
+++/* Give back a descriptor that get_handle_fd lent, once it is closed. Kept last: a request added in the
+++   middle would renumber the ones after it, and modules built without this patch would send the wrong ones */
+++@REQ(release_fd_loan)
+++    unsigned int loan;          /* the loan get_handle_fd returned */
+++@END
++diff --git a/server/request_handlers.h b/server/request_handlers.h
++index e73242d..8d95c2f 100644
++--- a/server/request_handlers.h
+++++ b/server/request_handlers.h
++@@ -315,6 +315,7 @@ DECL_HANDLER(d3dkmt_object_open_name);
++ DECL_HANDLER(d3dkmt_mutex_acquire);
++ DECL_HANDLER(d3dkmt_mutex_release);
++ DECL_HANDLER(alpc_create_port);
+++DECL_HANDLER(release_fd_loan);
++ 
++ typedef void (*req_handler)( const void *req, void *reply );
++ static const req_handler req_handlers[REQ_NB_REQUESTS] =
++@@ -627,6 +628,7 @@ static const req_handler req_handlers[REQ_NB_REQUESTS] =
++     (req_handler)req_d3dkmt_mutex_acquire,
++     (req_handler)req_d3dkmt_mutex_release,
++     (req_handler)req_alpc_create_port,
+++    (req_handler)req_release_fd_loan,
++ };
++ 
++ C_ASSERT( sizeof(abstime_t) == 8 );
++@@ -1002,7 +1004,8 @@ C_ASSERT( offsetof(struct get_handle_fd_reply, type) == 8 );
++ C_ASSERT( offsetof(struct get_handle_fd_reply, cacheable) == 12 );
++ C_ASSERT( offsetof(struct get_handle_fd_reply, access) == 16 );
++ C_ASSERT( offsetof(struct get_handle_fd_reply, options) == 20 );
++-C_ASSERT( sizeof(struct get_handle_fd_reply) == 24 );
+++C_ASSERT( offsetof(struct get_handle_fd_reply, loan) == 24 );
+++C_ASSERT( sizeof(struct get_handle_fd_reply) == 32 );
++ C_ASSERT( offsetof(struct get_directory_cache_entry_request, handle) == 12 );
++ C_ASSERT( sizeof(struct get_directory_cache_entry_request) == 16 );
++ C_ASSERT( offsetof(struct get_directory_cache_entry_reply, entry) == 8 );
++@@ -2392,3 +2395,5 @@ C_ASSERT( offsetof(struct alpc_create_port_request, max_msg_len) == 16 );
++ C_ASSERT( sizeof(struct alpc_create_port_request) == 24 );
++ C_ASSERT( offsetof(struct alpc_create_port_reply, handle) == 8 );
++ C_ASSERT( sizeof(struct alpc_create_port_reply) == 16 );
+++C_ASSERT( offsetof(struct release_fd_loan_request, loan) == 12 );
+++C_ASSERT( sizeof(struct release_fd_loan_request) == 16 );
++diff --git a/server/request_trace.h b/server/request_trace.h
++index 9c7518e..10d4fdd 100644
++--- a/server/request_trace.h
+++++ b/server/request_trace.h
++@@ -689,6 +689,7 @@ static void dump_get_handle_fd_reply( const struct get_handle_fd_reply *req )
++     fprintf( stderr, ", cacheable=%d", req->cacheable );
++     fprintf( stderr, ", access=%08x", req->access );
++     fprintf( stderr, ", options=%08x", req->options );
+++    fprintf( stderr, ", loan=%08x", req->loan );
++ }
++ 
++ static void dump_get_directory_cache_entry_request( const struct get_directory_cache_entry_request *req )
++@@ -3536,6 +3537,11 @@ static void dump_alpc_create_port_reply( const struct alpc_create_port_reply *re
++     fprintf( stderr, " handle=%04x", req->handle );
++ }
++ 
+++static void dump_release_fd_loan_request( const struct release_fd_loan_request *req )
+++{
+++    fprintf( stderr, " loan=%08x", req->loan );
+++}
+++
++ typedef void (*dump_func)( const void *req );
++ 
++ static const dump_func req_dumpers[REQ_NB_REQUESTS] =
++@@ -3848,6 +3854,7 @@ static const dump_func req_dumpers[REQ_NB_REQUESTS] =
++     (dump_func)dump_d3dkmt_mutex_acquire_request,
++     (dump_func)dump_d3dkmt_mutex_release_request,
++     (dump_func)dump_alpc_create_port_request,
+++    (dump_func)dump_release_fd_loan_request,
++ };
++ 
++ static const dump_func reply_dumpers[REQ_NB_REQUESTS] =
++@@ -4160,6 +4167,7 @@ static const dump_func reply_dumpers[REQ_NB_REQUESTS] =
++     (dump_func)dump_d3dkmt_mutex_acquire_reply,
++     NULL,
++     (dump_func)dump_alpc_create_port_reply,
+++    NULL,
++ };
++ 
++ static const char * const req_names[REQ_NB_REQUESTS] =
++@@ -4472,6 +4480,7 @@ static const char * const req_names[REQ_NB_REQUESTS] =
++     "d3dkmt_mutex_acquire",
++     "d3dkmt_mutex_release",
++     "alpc_create_port",
+++    "release_fd_loan",
++ };
++ 
++ static const struct
++@@ -4515,6 +4524,7 @@ static const struct
++     { "ERROR_INVALID_WINDOW_HANDLE", 0xc0010000 | ERROR_INVALID_WINDOW_HANDLE },
++     { "ERROR_NO_MORE_USER_HANDLES",  0xc0010000 | ERROR_NO_MORE_USER_HANDLES },
++     { "ERROR_WINDOW_OF_OTHER_THREAD", 0xc0010000 | ERROR_WINDOW_OF_OTHER_THREAD },
+++    { "FILE_CLOSED",                 STATUS_FILE_CLOSED },
++     { "FILE_DELETED",                STATUS_FILE_DELETED },
++     { "FILE_INVALID",                STATUS_FILE_INVALID },
++     { "FILE_IS_A_DIRECTORY",         STATUS_FILE_IS_A_DIRECTORY },
+diff --git a/wine/patches/1127-server-ps5-watch-many-directories.patch b/wine/patches/1127-server-ps5-watch-many-directories.patch
+new file mode 100644
+index 0000000..4d7a5b8
+--- /dev/null
++++ b/wine/patches/1127-server-ps5-watch-many-directories.patch
+@@ -0,0 +1,521 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Mon, 16 Nov 2026 23:10:00 +0100
++Subject: [PATCH] server: PS5: watch many directories (PW_DIR_WATCH).
++
++A PS5 title can hold about 249 open files, and every watched directory
++kept one. Java's watch service opens each folder it watches for
++overlapped I/O, reads its file information, binds it to a completion port
++and keeps a ReadDirectoryChangesW pending on it. Project Zomboid watches
++the 1704 folders of its media tree that way, and its title ran out of
++files at about the 240th. Patch 0871 parks a directory past the first 64,
++but opens it again for good the first time it is used, and patch 0993
++keeps every fd with an async queued, which a pending change watch is.
++
++With PW_DIR_WATCH=1 in the environment (off by default; read once, one
++line on stderr when on):
++
++- A directory parked past that threshold shares patch 0993's budget of
++  live files: once it is opened again it is live, the client gets its
++  descriptor uncached (a loan, patch 1126), and the least recently used
++  is parked again. A directory has no position to restore; the name must
++  still lead to a directory (patch 1061 takes another number, as for a
++  folder). With WINE_PS5_PARK_FILES=0 it stays open once used, as before.
++- Patch 0884 lists a watched directory by its name, so the change watches
++  queued on it no longer keep the descriptor.
++- One timer lists every watch in turn, least recently listed first, and a
++  tick spends at most PW_POLL_BUDGET_US (1000 us by default); the
++  watches left wait for the next tick, 25 ms later. Many watches are each
++  listed less often, and a change takes longer to be reported. On a PC
++  (Playden), 1500 watches with a timer each took 31% of a core while
++  nothing changed, about 4% under the budget, and a change was reported
++  in about 200 ms.
++
++Without the switch the same single timer lists every watch that is due,
++with no budget, and is armed for the earliest one due, which is what a
++timer each did. Always, as a bug fix: a listing that fails for want of a
++descriptor or of memory (EMFILE, ENFILE, ENOMEM) is dropped rather than
++compared, which reported every entry missing from it as removed; the
++next complete listing is compared with the last complete one.
++
++The rules (the interval after a listing, which errors leave a listing
++incomplete, the budget, when the next tick runs) are in
++wine/ps5/files/pw_fd_loans.h; the fork's tests/test_pw_fd_loans.c runs
++them and a model of the tick listing 1704 watches under the budget.
++PS5 PC Game Launcher sets PW_DIR_WATCH for a game by a profile rule.
++
++Games: Project Zomboid (1704 watched folders), other Java games with a
++watch service, launchers watching mod folders.
++
++Ported to PS5 PC Game Launcher as Wine patch 1127 from Playden's runtime
++(leolobato/prospero-win 17ab677, Leonardo Lobato,
++wine/patches/1019-server-ps5-watch-many-directories.patch;
++LGPL-2.1-or-later), behind PW_DIR_WATCH=1: the scheduler arms its timer
++for the earliest watch due when there is no budget, the budget and the
++directories' budget only with the switch; PS5_POLL_CHANGES (polling on a
++PC) left out.
++---
++ server/change.c | 203 +++++++++++++++++++++++++++++++++++++-----------
++ server/fd.c     |  56 ++++++++++++-
++ server/file.h   |   2 +
++ 3 files changed, 211 insertions(+), 50 deletions(-)
++
++diff --git a/server/change.c b/server/change.c
++index fdc2188..33afef3 100644
++--- a/server/change.c
+++++ b/server/change.c
++@@ -73,6 +73,7 @@ static struct fd *inotify_fd;
++ 
++ #ifdef __PROSPERO__
++ struct poll_watch;
+++#include "pw_fd_loans.h"  /* PS5 PC Game Launcher (Wine patch 1127), staged by tools/build_wine_ps5.sh */
++ #endif
++ 
++ struct change_record {
++@@ -1126,9 +1127,7 @@ static int init_inotify( void )
++  * whose size or times changed. Names in a changed file's directory that do not themselves change are not
++  * reported, as on Windows. A watch that takes long to list is polled less often. */
++ 
++-#define POLL_TICKS_PER_SEC  10000000
++-#define POLL_MIN_INTERVAL   (POLL_TICKS_PER_SEC / 40)
++-#define POLL_MAX_INTERVAL   (2 * POLL_TICKS_PER_SEC)
+++#define POLL_MIN_INTERVAL   PW_DIR_POLL_MIN_INTERVAL
++ #define POLL_MAX_ITEMS      200000
++ #define POLL_MAX_DEPTH      32
++ 
++@@ -1143,15 +1142,31 @@ struct poll_item
++     long    mtime_nsec;
++ };
++ 
+++/* PS5 PC Game Launcher (Wine patch 1127, from Playden's Wine 1019): every
+++ * watch is listed by one timer, in turn, instead of each by its own: a tick
+++ * lists the watches that are due, least recently listed first, and is armed
+++ * again for the earliest one due. With PW_DIR_WATCH=1 a tick spends at most
+++ * its budget (pw_dir_poll_budget_us) and those left wait for the next tick,
+++ * PW_DIR_POLL_MIN_INTERVAL later: Java's watch service keeps a watch on each
+++ * folder it is given, and Project Zomboid gives it the 1704 folders of its
+++ * media tree. Many watches are then each listed less often, and a change
+++ * takes longer to be reported. */
++ struct poll_watch
++ {
++-    struct timeout_user *timeout;
++-    struct poll_item    *items;
+++    struct list          entry;     /* entry in poll_watches, least recently listed first */
+++    struct dir          *dir;       /* the directory watched */
+++    struct poll_item    *items;     /* its last listing, sorted by path */
++     unsigned int         count;
++-    timeout_t            interval;
+++    unsigned int         listed;    /* has a complete listing to compare the next one with */
+++    timeout_t            interval;  /* time between two listings */
+++    timeout_t            due;       /* when it is next to be listed */
++     unsigned int         cookie;
++ };
++ 
+++static struct list poll_watches = LIST_INIT( poll_watches );
+++static struct timeout_user *poll_timer;
+++static timeout_t poll_timer_when;
+++
++ static void poll_free_items( struct poll_item *items, unsigned int count )
++ {
++     unsigned int i;
++@@ -1189,22 +1204,27 @@ static int poll_add_item( struct poll_item **items, unsigned int *count, unsigne
++     return 1;
++ }
++ 
++-static void poll_scan( const char *base, const char *rel, int subtree, int depth,
++-                       struct poll_item **items, unsigned int *count, unsigned int *size )
+++/* -1 when a directory could not be listed for want of a descriptor or of
+++ * memory (Wine patch 1127): the listing is then incomplete, and comparing it
+++ * would report every entry missing from it as removed */
+++static int poll_scan( const char *base, const char *rel, int subtree, int depth,
+++                      struct poll_item **items, unsigned int *count, unsigned int *size )
++ {
++     DIR *dp;
++     struct dirent *entry;
++     char *path;
++     size_t len = strlen( base ) + strlen( rel ) + 2;
+++    int ret = 0;
++ 
++-    if (!(path = malloc( len + 1 ))) return;
+++    if (!(path = malloc( len + 1 ))) return -1;
++     snprintf( path, len + 1, "%s%s%s", base, rel[0] ? "/" : "", rel );
++     if (!(dp = opendir( path )))
++     {
+++        ret = pw_dir_poll_incomplete( errno ) ? -1 : 0;
++         free( path );
++-        return;
+++        return ret;
++     }
++-    while ((entry = readdir( dp )))
+++    while (!ret && (entry = readdir( dp )))
++     {
++         char *child, *full;
++         struct stat st;
++@@ -1212,18 +1232,19 @@ static void poll_scan( const char *base, const char *rel, int subtree, int depth
++ 
++         if (!strcmp( entry->d_name, "." ) || !strcmp( entry->d_name, ".." )) continue;
++         child_len = strlen( rel ) + strlen( entry->d_name ) + 2;
++-        if (!(child = malloc( child_len + 1 ))) break;
+++        if (!(child = malloc( child_len + 1 ))) { ret = -1; break; }
++         snprintf( child, child_len + 1, "%s%s%s", rel, rel[0] ? "/" : "", entry->d_name );
++-        if (!(full = malloc( strlen( base ) + child_len + 2 ))) { free( child ); break; }
+++        if (!(full = malloc( strlen( base ) + child_len + 2 ))) { free( child ); ret = -1; break; }
++         sprintf( full, "%s/%s", base, child );
++         if (!lstat( full, &st ) && poll_add_item( items, count, size, child, &st ) &&
++             subtree && S_ISDIR(st.st_mode) && depth < POLL_MAX_DEPTH)
++-            poll_scan( base, child, subtree, depth + 1, items, count, size );
+++            ret = poll_scan( base, child, subtree, depth + 1, items, count, size );
++         free( full );
++         free( child );
++     }
++     closedir( dp );
++     free( path );
+++    return ret;
++ }
++ 
++ static int poll_compare( const void *a, const void *b )
++@@ -1318,38 +1339,121 @@ done:
++     free( new_added );
++ }
++ 
++-static void poll_timeout( void *private );
+++/* the directory's entries, sorted by path; -1 when they could not all be listed */
+++static int poll_list( struct dir *dir, struct poll_item **items, unsigned int *count )
+++{
+++    const char *base = get_fd_unix_name( dir->fd );
+++    unsigned int size = 0;
++ 
++-static void poll_arm( struct dir *dir )
+++    *items = NULL;
+++    *count = 0;
+++    if (!base || poll_scan( base, "", dir->subtree, 0, items, count, &size ) == -1)
+++    {
+++        poll_free_items( *items, *count );
+++        *items = NULL;
+++        *count = 0;
+++        return -1;
+++    }
+++    if (*items) qsort( *items, *count, sizeof(**items), poll_compare );
+++    return 0;
+++}
+++
+++static long long poll_elapsed_us( const struct timespec *since )
++ {
++-    dir->poll->timeout = add_timeout_user( current_time + dir->poll->interval, poll_timeout, dir );
+++    struct timespec now;
+++
+++    clock_gettime( CLOCK_MONOTONIC, &now );
+++    return ((long long)(now.tv_sec - since->tv_sec) * 1000000000 + (now.tv_nsec - since->tv_nsec)) / 1000;
++ }
++ 
++-static void poll_timeout( void *private )
+++/* list a watch again, report what changed and set when it is next due; an
+++ * incomplete listing is dropped, and the next complete one is compared with
+++ * the last complete one */
+++static void poll_watch_list( struct poll_watch *watch )
++ {
++-    struct dir *dir = private;
++-    struct poll_watch *watch = dir->poll;
++-    struct poll_item *items = NULL;
++-    unsigned int count = 0, size = 0;
++-    struct timespec before, after;
++-    const char *base;
++-    long long took;
++-
++-    watch->timeout = NULL;
++-    if (!(base = get_fd_unix_name( dir->fd ))) return;
+++    struct dir *dir = watch->dir;
+++    struct poll_item *items;
+++    unsigned int count;
+++    struct timespec before;
+++
++     clock_gettime( CLOCK_MONOTONIC, &before );
++-    poll_scan( base, "", dir->subtree, 0, &items, &count, &size );
++-    clock_gettime( CLOCK_MONOTONIC, &after );
++-    if (items) qsort( items, count, sizeof(*items), poll_compare );
++-    poll_compare_lists( dir, watch->items, watch->count, items, count );
++-    poll_free_items( watch->items, watch->count );
++-    watch->items = items;
++-    watch->count = count;
+++    if (!poll_list( dir, &items, &count ))
+++    {
+++        if (watch->listed) poll_compare_lists( dir, watch->items, watch->count, items, count );
+++        poll_free_items( watch->items, watch->count );
+++        watch->items = items;
+++        watch->count = count;
+++        watch->listed = 1;
+++    }
++     /* a listing that takes long is made less often: eight times as long between two */
++-    took = ((long long)(after.tv_sec - before.tv_sec) * 1000000000 + (after.tv_nsec - before.tv_nsec)) / 100;
++-    watch->interval = took * 8 < POLL_MIN_INTERVAL ? POLL_MIN_INTERVAL
++-                      : took * 8 > POLL_MAX_INTERVAL ? POLL_MAX_INTERVAL : took * 8;
++-    poll_arm( dir );
+++    watch->interval = pw_dir_poll_interval( poll_elapsed_us( &before ) );
+++    watch->due = current_time + watch->interval;
+++}
+++
+++static long long poll_budget_us(void)
+++{
+++    static long long budget = -2;
+++
+++    if (budget == -2) budget = pw_dir_poll_budget_us( ps5_dir_watch_enabled(), getenv( "PW_POLL_BUDGET_US" ) );
+++    return budget;
+++}
+++
+++static void poll_tick( void *private );
+++
+++static void poll_arm( timeout_t when )
+++{
+++    if (poll_timer)
+++    {
+++        if (poll_timer_when <= when) return;
+++        remove_timeout_user( poll_timer );
+++    }
+++    poll_timer_when = when;
+++    poll_timer = add_timeout_user( when, poll_tick, NULL );
+++}
+++
+++static void poll_tick( void *private )
+++{
+++    unsigned int turns = list_count( &poll_watches ), listed = 0;
+++    struct poll_watch *watch;
+++    struct timespec start;
+++    timeout_t earliest = TIMEOUT_INFINITE;
+++    int left_over = 0;
+++
+++    poll_timer = NULL;
+++    clock_gettime( CLOCK_MONOTONIC, &start );
+++    /* a directory released below may take its watch off the list */
+++    while (turns-- && !list_empty( &poll_watches ))
+++    {
+++        struct dir *dir;
+++
+++        watch = LIST_ENTRY( list_head( &poll_watches ), struct poll_watch, entry );
+++        dir = watch->dir;
+++        if (watch->due <= current_time)
+++        {
+++            /* the watches left are listed first at the next tick */
+++            if (pw_dir_poll_stop( listed, poll_elapsed_us( &start ), poll_budget_us() ))
+++            {
+++                left_over = 1;
+++                break;
+++            }
+++            /* a report may complete the watch's last request and release its directory */
+++            grab_object( dir );
+++            poll_watch_list( watch );
+++            listed++;
+++            list_remove( &watch->entry );
+++            list_add_tail( &poll_watches, &watch->entry );
+++            release_object( dir );
+++        }
+++        else
+++        {
+++            list_remove( &watch->entry );
+++            list_add_tail( &poll_watches, &watch->entry );
+++        }
+++    }
+++    if (list_empty( &poll_watches )) return;
+++    LIST_FOR_EACH_ENTRY( watch, &poll_watches, struct poll_watch, entry )
+++        if (watch->due < earliest) earliest = watch->due;
+++    poll_arm( pw_dir_poll_next( current_time, earliest, left_over ) );
++ }
++ 
++ static void poll_watch_free( struct dir *dir )
++@@ -1357,26 +1461,33 @@ static void poll_watch_free( struct dir *dir )
++     struct poll_watch *watch = dir->poll;
++ 
++     if (!watch) return;
++-    if (watch->timeout) remove_timeout_user( watch->timeout );
+++    list_remove( &watch->entry );
++     poll_free_items( watch->items, watch->count );
++     free( watch );
++     dir->poll = NULL;
+++    if (list_empty( &poll_watches ) && poll_timer)
+++    {
+++        remove_timeout_user( poll_timer );
+++        poll_timer = NULL;
+++    }
++ }
++ 
++ static int inotify_adjust_changes( struct dir *dir )
++ {
++     struct poll_watch *watch;
++-    const char *base;
++-    unsigned int size = 0;
++ 
++     if (dir->poll) return 1;
++-    if (!(base = get_fd_unix_name( dir->fd )) || !(watch = calloc( 1, sizeof(*watch) ))) return 0;
+++    if (!get_fd_unix_name( dir->fd ) || !(watch = calloc( 1, sizeof(*watch) ))) return 0;
++     dir->poll = watch;
+++    watch->dir = dir;
++     watch->interval = POLL_MIN_INTERVAL;
++     /* the list the next ones are compared with is made now, before the caller can change anything */
++-    poll_scan( base, "", dir->subtree, 0, &watch->items, &watch->count, &size );
++-    if (watch->items) qsort( watch->items, watch->count, sizeof(*watch->items), poll_compare );
++-    poll_arm( dir );
+++    watch->listed = !poll_list( dir, &watch->items, &watch->count );
+++    watch->due = current_time + watch->interval;
+++    list_add_tail( &poll_watches, &watch->entry );
+++    poll_arm( watch->due );
+++    /* PW_DIR_WATCH=1: the watch lists the directory by name, so its descriptor may be parked */
+++    set_fd_watched_by_name( dir->fd );
++     return 1;
++ }
++ #else
++diff --git a/server/fd.c b/server/fd.c
++index e2813a4..6b61ef4 100644
++--- a/server/fd.c
+++++ b/server/fd.c
++@@ -190,6 +190,8 @@ struct fd
++     unsigned long long   ps5_lent_ms;    /* when its descriptor last went to the client uncached */
++     unsigned int         ps5_dup :1;     /* made by dup_fd_object (a section's copy): never parked */
++     unsigned int         ps5_loans;      /* descriptors lent to the client uncached, not given back yet (1126) */
+++    unsigned int         ps5_dir :1;     /* a directory past the threshold in the files' budget (1127) */
+++    unsigned int         ps5_watched :1; /* its change watch lists it by name (set_fd_watched_by_name, 1127) */
++ #endif
++ };
++ 
++@@ -230,6 +232,20 @@ static int ps5_park_locked(void)
++     return on;
++ }
++ 
+++/* PS5 PC Game Launcher (Wine patch 1127, PW_DIR_WATCH=1, off by default):
+++ * a directory past 0871's threshold shares the files' budget once used, and
+++ * a change watch that patch 0884 lists by name keeps no descriptor. Read
+++ * once, one line when on; change.c asks it too (its listing budget). */
+++int ps5_dir_watch_enabled(void)
+++{
+++    static int on = -1;
+++    if (on == -1 && (on = pw_fd_env_on( getenv( "PW_DIR_WATCH" ) )))
+++        fprintf( stderr, "wine-ps5: PW_DIR_WATCH=1: directories share the files' budget, watches list by name\n" );
+++    return on;
+++}
+++
+++static void ps5_track_directory( struct fd *fd );
+++
++ static inline void ps5_touch_file( struct fd *fd )
++ {
++     if (list_head( &ps5_live_files ) == &fd->ps5_lru_entry) return;
++@@ -1932,6 +1948,7 @@ static struct fd *alloc_fd_object(void)
++     fd->ps5_offset = 0;
++     fd->ps5_lent_ms = 0;
++     fd->ps5_loans = 0;
+++    fd->ps5_dir = fd->ps5_watched = 0;
++ #endif
++     fd->completion = NULL;
++     fd->comp_flags = 0;
++@@ -1988,6 +2005,7 @@ struct fd *alloc_pseudo_fd( const struct fd_ops *fd_user_ops, struct object *use
++     fd->ps5_offset = 0;
++     fd->ps5_lent_ms = 0;
++     fd->ps5_loans = 0;
+++    fd->ps5_dir = fd->ps5_watched = 0;
++ #endif
++     init_async_queue( &fd->read_q );
++     init_async_queue( &fd->write_q );
++@@ -2053,6 +2071,9 @@ static void ps5_park_directory( struct fd *fd, int flags )
++     fd->ps5_park_flags |= O_DIRECTORY;  /* never block on, or open, whatever took the name */
++ #endif
++     fd->ps5_parked = 1;
+++#ifdef PS5_PARK_FILES
+++    if (ps5_dir_watch_enabled()) ps5_track_directory( fd );
+++#endif
++ }
++ 
++ #ifdef PS5_PARK_FILES
++@@ -2166,6 +2187,7 @@ static enum pw_fd_keep ps5_park_check( struct fd *fd, int force )
++     state.has_fd = fd->unix_fd != -1 && fd->closed && fd->closed->unix_fd == fd->unix_fd;
++     state.async_queued = async_queued( &fd->read_q ) || async_queued( &fd->write_q );
++     state.wait_queued = async_queued( &fd->wait_q );
+++    state.watched_by_name = fd->ps5_watched;  /* 1127: a change watch waits in wait_q, but lists by name */
++     state.deleting = fd->inode && ps5_inode_deleting( fd->inode );
++     state.locked = (fd->inode && !list_empty( &fd->inode->locks )) || !list_empty( &fd->locks );
++     /* every fd has a poll slot; one that is polled keeps its descriptor */
++@@ -2190,7 +2212,8 @@ static int ps5_park_file( struct fd *fd, int force )
++     if ((mode = pw_fd_reopen_access( fd->ps5_park_flags )) && access( fd->unix_name, mode ) == -1) return 0;
++     /* a file deleted under its name cannot be opened again */
++     if (fstat( fd->unix_fd, &st ) == -1 || !st.st_nlink) return 0;
++-    if ((offset = lseek( fd->unix_fd, 0, SEEK_CUR )) == -1) return 0;
+++    if (fd->ps5_dir) offset = 0;  /* a directory has no position to restore (1127) */
+++    else if ((offset = lseek( fd->unix_fd, 0, SEEK_CUR )) == -1) return 0;
++     close( fd->unix_fd );
++     fd->unix_fd = fd->closed->unix_fd = -1;
++     fd->ps5_offset = offset;
++@@ -2252,7 +2275,7 @@ static void ps5_track_file( struct fd *fd, int flags, int rw_mode )
++ static void ps5_set_file_cacheable( struct fd *fd )
++ {
++     if (!fd->ps5_file || fd->ps5_pinned || !fd->cacheable) return;
++-    if (ps5_pinned_count < ps5_cached_files_limit())
+++    if (!fd->ps5_dir && ps5_pinned_count < ps5_cached_files_limit())
++     {
++         fd->ps5_pinned = 1;
++         ps5_pinned_count++;
++@@ -2352,7 +2375,7 @@ static int ps5_untrack_inode_files( struct inode *inode )
++         if (!fd_ptr->ps5_file) continue;
++         if (fd_ptr->ps5_parked && ps5_reopen_file( fd_ptr ) == -1) return -1;
++         if (fd_ptr->ps5_live) ps5_remove_live_file( fd_ptr );
++-        fd_ptr->ps5_file = 0;
+++        fd_ptr->ps5_file = fd_ptr->ps5_dir = 0;
++     }
++     return 0;
++ }
++@@ -2375,7 +2398,8 @@ static int ps5_reopen_file( struct fd *fd )
++         file_set_error();
++         return -1;
++     }
++-    if (fstat( unix_fd, &st ) == -1 || !S_ISREG( st.st_mode ) || lseek( unix_fd, fd->ps5_offset, SEEK_SET ) == -1)
+++    if (fstat( unix_fd, &st ) == -1 || (fd->ps5_dir ? !S_ISDIR( st.st_mode ) : !S_ISREG( st.st_mode )) ||
+++        (!fd->ps5_dir && lseek( unix_fd, fd->ps5_offset, SEEK_SET ) == -1))
++     {
++         static int told;
++         if (told++ < 8) fprintf( stderr, "wine-ps5: a parked file is no longer a regular file\n" );
++@@ -2412,6 +2436,20 @@ static int ps5_reopen_file( struct fd *fd )
++     if (!fd->ps5_pinned) ps5_add_live_file( fd );
++     return 0;
++ }
+++
+++/* PW_DIR_WATCH=1 (Wine patch 1127, from Playden's Wine 1019): a directory
+++ * past the threshold, just parked, shares the files' budget from now on: once
+++ * it is opened again it is live, the client gets its descriptor uncached (a
+++ * loan, 1126), and as the least recently used it is parked again. Without
+++ * it the directory stays open for good once used, and Java's watch service,
+++ * which reads each watched folder's file information, kept one per folder.
+++ * With no files budget (WINE_PS5_PARK_FILES=0) nothing changes. */
+++static void ps5_track_directory( struct fd *fd )
+++{
+++    if (!ps5_live_files_limit()) return;
+++    fd->ps5_file = 1;
+++    fd->ps5_dir = 1;
+++}
++ /* PS5 PC Game Launcher (Wine patch 0994): what the server's files are, on
++  * stderr ("wine-ps5: files ..."), counts and file name extensions only: the
++  * regular files and directories with a handle, by how 0993 keeps them -
++@@ -4067,6 +4105,16 @@ const char *get_fd_unix_name( struct fd *fd )
++     return fd->unix_name;
++ }
++ 
+++/* a directory whose changes are found by listing it by name (patch 0884):
+++ * with PW_DIR_WATCH=1 its pending change watches need no descriptor, so they
+++ * do not keep it from being parked (Wine patch 1127) */
+++void set_fd_watched_by_name( struct fd *fd )
+++{
+++#ifdef PS5_PARK_FILES
+++    if (ps5_dir_watch_enabled()) fd->ps5_watched = 1;
+++#endif
+++}
+++
++ /* get a Unix fd to access a file */
++ DECL_HANDLER(get_handle_fd)
++ {
++diff --git a/server/file.h b/server/file.h
++index c46f95e..8a4a3f0 100644
++--- a/server/file.h
+++++ b/server/file.h
++@@ -151,6 +151,8 @@ static inline timeout_t abstime_to_timeout( abstime_t abstime )
++ extern void set_current_time( void );
++ extern struct timeout_user *add_timeout_user( timeout_t when, timeout_callback func, void *private );
++ extern const char *get_fd_unix_name( struct fd *fd );
+++extern void set_fd_watched_by_name( struct fd *fd );
+++extern int ps5_dir_watch_enabled(void);
++ extern void remove_timeout_user( struct timeout_user *user );
++ extern const char *get_timeout_str( timeout_t timeout );
++ 
+diff --git a/wine/patches/1128-server-ps5-see-watched-directories-change-at-once.patch b/wine/patches/1128-server-ps5-see-watched-directories-change-at-once.patch
+new file mode 100644
+index 0000000..611c51b
+--- /dev/null
++++ b/wine/patches/1128-server-ps5-see-watched-directories-change-at-once.patch
+@@ -0,0 +1,214 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Mihawk <163614687+mihawk-99@users.noreply.github.com>
++Date: Mon, 16 Nov 2026 23:20:00 +0100
++Subject: [PATCH] server: PS5: see watched directories change at once
++ (PW_DIR_WATCH).
++
++Patch 0884 polls a watched directory, at best every 25 ms, and patch 1127
++lists many watches less often still, so a change is reported late or,
++when two come between two listings (a folder made and removed), not at
++all. The console has kqueue, which the server's main loop already uses.
++
++With PW_DIR_WATCH=1, a watched directory whose descriptor the server
++keeps anyway (one of the first 64 opened, under patch 0871's threshold;
++never one that may be parked) is also put in one kqueue (EVFILT_VNODE:
++write, extend, attributes, rename, delete). The kqueue is a pseudo fd of
++the main loop, as inotify's descriptor is elsewhere: when it reports a
++directory, that watch is listed at once, out of turn. Polling still finds
++what the kqueue does not see: a change below a subtree watch's top
++directory, a file's new size or times. At most 64 watches, and no
++descriptor more than the kqueue's. One line says whether the kqueue was
++made ("wine-ps5: directory changes by kqueue and polling") and, once,
++when EVFILT_VNODE is refused; then watches are polled as before. A
++descriptor closed since (a dismounted volume) is not deleted from the
++kqueue by its number, which may be another's by then.
++
++The eligibility rule is in wine/ps5/files/pw_fd_loans.h
++(pw_dir_vnode_eligible), run by the fork's tests/test_pw_fd_loans.c.
++Without the switch nothing changes.
++
++Ported to PS5 PC Game Launcher as Wine patch 1128 from MihawkOS
++(mihawk-99/PS5_MihawkOS ee6f530, commit 8a9c117,
++wine/patches/2091-server-ps5-a-watched-directory-s-name-changes-are-seen-at-once.patch;
++LGPL-2.1-or-later), adapted: the queue is polled by the main loop instead
++of drained after every request (no system call per request), only for
++directories that are never parked, behind PW_DIR_WATCH=1.
++---
++ server/change.c | 99 +++++++++++++++++++++++++++++++++++++++++++++++++
++ server/fd.c     | 14 +++++++
++ server/file.h   |  1 +
++ 3 files changed, 114 insertions(+)
++
++diff --git a/server/change.c b/server/change.c
++index 33afef3..8a89226 100644
++--- a/server/change.c
+++++ b/server/change.c
++@@ -36,6 +36,11 @@
++ #ifdef HAVE_SYS_INOTIFY_H
++ #include <sys/inotify.h>
++ #endif
+++#ifdef __PROSPERO__
+++#include <sys/event.h>  /* Wine patch 1128 */
+++#undef LIST_INIT
+++#undef LIST_ENTRY
+++#endif
++ 
++ #include "ntstatus.h"
++ #include "windef.h"
++@@ -1161,6 +1166,7 @@ struct poll_watch
++     timeout_t            interval;  /* time between two listings */
++     timeout_t            due;       /* when it is next to be listed */
++     unsigned int         cookie;
+++    int                  vnode;     /* its descriptor in vnode_queue (Wine patch 1128), or -1 */
++ };
++ 
++ static struct list poll_watches = LIST_INIT( poll_watches );
++@@ -1456,11 +1462,102 @@ static void poll_tick( void *private )
++     poll_arm( pw_dir_poll_next( current_time, earliest, left_over ) );
++ }
++ 
+++/* PS5 PC Game Launcher (Wine patch 1128, PW_DIR_WATCH=1, from MihawkOS
+++ * 2091): a watched directory whose descriptor is never parked is also in one
+++ * kqueue (EVFILT_VNODE), which the main loop polls like inotify's descriptor;
+++ * a change to its entries lists it at once, out of turn, instead of up to a
+++ * tick later. Polling still finds what the kqueue does not see: a change
+++ * below a subtree watch's top directory, a file's new size or times. Mihawk
+++ * drained the queue after every request so a change is reported before the
+++ * reply; here the main loop wakes for it, and no request pays a system call.
+++ * One line says whether the kqueue was made; refused, watches are polled. */
+++static struct fd *vnode_fd;      /* the kqueue as a pseudo fd of the main loop */
+++static int vnode_queue = -2;     /* -2 not made yet, -1 refused: polling only */
+++static unsigned int vnode_watches;
+++
+++static int vnode_get_poll_events( struct fd *fd )
+++{
+++    return POLLIN;
+++}
+++
+++static void vnode_poll_event( struct fd *fd, int event )
+++{
+++    static const struct timespec now;
+++    struct kevent events[32];
+++    int i, n;
+++
+++    do
+++    {
+++        if ((n = kevent( vnode_queue, NULL, 0, events, ARRAY_SIZE(events), &now )) <= 0) break;
+++        /* a report may close a handle; each dir appears once in a batch (EV_CLEAR) */
+++        for (i = 0; i < n; i++) grab_object( events[i].udata );
+++        for (i = 0; i < n; i++)
+++        {
+++            struct dir *dir = events[i].udata;
+++            struct poll_watch *watch = dir->poll;
+++
+++            if (!watch || watch->vnode == -1) continue;
+++            poll_watch_list( watch );
+++            list_remove( &watch->entry );
+++            list_add_tail( &poll_watches, &watch->entry );
+++        }
+++        for (i = 0; i < n; i++) release_object( events[i].udata );
+++    } while (n == ARRAY_SIZE(events));
+++}
+++
+++static const struct fd_ops vnode_fd_ops =
+++{
+++    .get_poll_events = vnode_get_poll_events,
+++    .poll_event      = vnode_poll_event,
+++};
+++
+++static void vnode_add( struct poll_watch *watch )
+++{
+++    static int refused;
+++    struct kevent ev;
+++    int unix_fd = get_fd_fixed_unix_fd( watch->dir->fd );
+++
+++    if (!pw_dir_vnode_eligible( ps5_dir_watch_enabled(), unix_fd, vnode_watches )) return;
+++    if (vnode_queue == -2)
+++    {
+++        if ((vnode_queue = kqueue()) >= 0 && !(vnode_fd = create_anonymous_fd( &vnode_fd_ops, vnode_queue, NULL, 0 )))
+++            vnode_queue = -1;  /* create_anonymous_fd closed it */
+++        if (vnode_fd) set_fd_events( vnode_fd, POLLIN );
+++        fprintf( stderr, "wine-ps5: directory changes by %s\n", vnode_queue >= 0 ? "kqueue and polling" : "polling" );
+++    }
+++    if (vnode_queue < 0) return;
+++    EV_SET( &ev, unix_fd, EVFILT_VNODE, EV_ADD | EV_CLEAR,
+++            NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_RENAME | NOTE_DELETE, 0, watch->dir );
+++    if (kevent( vnode_queue, &ev, 1, NULL, 0, NULL ) == -1)
+++    {
+++        if (!refused++) fprintf( stderr, "wine-ps5: EVFILT_VNODE refused (errno %d): polling\n", errno );
+++        return;
+++    }
+++    watch->vnode = unix_fd;
+++    vnode_watches++;
+++}
+++
+++static void vnode_remove( struct poll_watch *watch )
+++{
+++    struct kevent ev;
+++
+++    if (watch->vnode == -1) return;
+++    /* a descriptor closed since (a dismounted volume) took its event with it, and its number may be another's */
+++    if (get_fd_fixed_unix_fd( watch->dir->fd ) == watch->vnode)
+++    {
+++        EV_SET( &ev, watch->vnode, EVFILT_VNODE, EV_DELETE, 0, 0, NULL );
+++        kevent( vnode_queue, &ev, 1, NULL, 0, NULL );
+++    }
+++    watch->vnode = -1;
+++    vnode_watches--;
+++}
+++
++ static void poll_watch_free( struct dir *dir )
++ {
++     struct poll_watch *watch = dir->poll;
++ 
++     if (!watch) return;
+++    vnode_remove( watch );
++     list_remove( &watch->entry );
++     poll_free_items( watch->items, watch->count );
++     free( watch );
++@@ -1481,6 +1578,8 @@ static int inotify_adjust_changes( struct dir *dir )
++     dir->poll = watch;
++     watch->dir = dir;
++     watch->interval = POLL_MIN_INTERVAL;
+++    watch->vnode = -1;
+++    vnode_add( watch );   /* before the first list, so that no change falls between the two */
++     /* the list the next ones are compared with is made now, before the caller can change anything */
++     watch->listed = !poll_list( dir, &watch->items, &watch->count );
++     watch->due = current_time + watch->interval;
++diff --git a/server/fd.c b/server/fd.c
++index 6b61ef4..8108277 100644
++--- a/server/fd.c
+++++ b/server/fd.c
++@@ -4105,6 +4105,20 @@ const char *get_fd_unix_name( struct fd *fd )
++     return fd->unix_name;
++ }
++ 
+++/* the unix_fd of an fd that keeps it for good (Wine patch 1128): not
+++ * parked, and not one that may be (a directory opened past 0871's
+++ * threshold, a file in 0993's budget); else -1 */
+++int get_fd_fixed_unix_fd( struct fd *fd )
+++{
+++#ifdef PS5_PARK_DIRECTORIES
+++    if (fd->ps5_parked) return -1;
+++#endif
+++#ifdef PS5_PARK_FILES
+++    if (fd->ps5_file) return -1;
+++#endif
+++    return fd->unix_fd;
+++}
+++
++ /* a directory whose changes are found by listing it by name (patch 0884):
++  * with PW_DIR_WATCH=1 its pending change watches need no descriptor, so they
++  * do not keep it from being parked (Wine patch 1127) */
++diff --git a/server/file.h b/server/file.h
++index 8a4a3f0..bf7ea89 100644
++--- a/server/file.h
+++++ b/server/file.h
++@@ -152,6 +152,7 @@ extern void set_current_time( void );
++ extern struct timeout_user *add_timeout_user( timeout_t when, timeout_callback func, void *private );
++ extern const char *get_fd_unix_name( struct fd *fd );
++ extern void set_fd_watched_by_name( struct fd *fd );
+++extern int get_fd_fixed_unix_fd( struct fd *fd );
++ extern int ps5_dir_watch_enabled(void);
++ extern void remove_timeout_user( struct timeout_user *user );
++ extern const char *get_timeout_str( timeout_t timeout );
+diff --git a/wine/ps5/files/pw_fd_loans.h b/wine/ps5/files/pw_fd_loans.h
+new file mode 100644
+index 0000000..d70634b
+--- /dev/null
++++ b/wine/ps5/files/pw_fd_loans.h
+@@ -0,0 +1,292 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_FD_LOANS_H
++#define PW_FD_LOANS_H
++/* PS5 PC Game Launcher (files, Wine patches 1126-1128): the rules of the
++ * in-process server's file parking (patches 0871, 0993, 0994) that decide
++ * when a file's descriptor may be closed and opened again later, and the
++ * client's table of lent descriptors.
++ *
++ * A PS5 title can hold about 249 open files. Patch 0993 closes ("parks") the
++ * least recently used regular file past a budget and opens it again by name
++ * the next time it is needed, with its file position restored; patch 0994
++ * parks files opened for writing too. A descriptor the server hands to the
++ * client uncached (get_handle_fd) shares the open file, and so the file
++ * position, with the server's own: parking a file while the client still
++ * holds its copy saves a position the client's read, write or seek then
++ * moves, and the next write through the reopened file overwrites data.
++ * 0993 protected only a copy lent in the last 100 ms, counted from the first
++ * loan. Each such descriptor is now a loan (Playden's Wine 1021): the server
++ * numbers it, ntdll gives it back with release_fd_loan when it closes its
++ * copy, and a file with a loan out is never parked.
++ *
++ *  1126  loans (PW_FD_LOANS=0: the 100 ms grace of 0993, stamped at
++ *        every loan); locked files parked, the server taking no host record
++ *        locks (PW_PARK_LOCKED=0: locked files keep their descriptor,
++ *        host locks as before); a file opened for writing is parked only
++ *        while its name can be opened for writing again; a written file
++ *        opened again under another number is refused only on a file
++ *        system known to keep numbers (UFS, ZFS, tmpfs); elsewhere (exFAT,
++ *        FAT, unknown) it is taken as patch 1061 takes it. A process's
++ *        loans end with it.
++ *  1127  PW_DIR_WATCH=1 (off by default): directories share the files'
++ *        budget, a change watch listed by name keeps no descriptor, and
++ *        one timer lists the watches under a budget (Playden's Wine 1019;
++ *        Project Zomboid watches 1704 folders). Always: an incomplete
++ *        listing (EMFILE) is dropped instead of reporting removals.
++ *  1128  PW_DIR_WATCH=1: the watched directories that keep their descriptor
++ *        anyway are in a kqueue the main loop polls (MihawkOS 2091).
++ *
++ * Plain C and libc only: the server's fd.c and change.c include it
++ * (staged into server/), ntdll's server.c too (staged into
++ * dlls/ntdll/unix/), and tests/test_pw_fd_loans.c runs the same code on the
++ * host. */
++#include <errno.h>
++#include <fcntl.h>
++#include <string.h>
++#include <unistd.h>
++
++/* ---- switches ------------------------------------------------------------ */
++
++/* A switch that is on only as exactly "1" (PW_DIR_WATCH). */
++static inline int pw_fd_env_on(const char *value)
++{
++    return value && value[0] == '1' && !value[1];
++}
++
++/* A switch that is on unless exactly "0" (PW_FD_LOANS, PW_PARK_LOCKED). */
++static inline int pw_fd_env_default_on(const char *value)
++{
++    return !(value && value[0] == '0' && !value[1]);
++}
++
++/* ---- server: may a live file be parked now? ------------------------------ */
++
++/* Why a live file keeps its descriptor (PW_FD_PARK: it may be parked). The
++ * order is the order of the checks; the census counts the first reason. */
++enum pw_fd_keep
++{
++    PW_FD_PARK = 0,
++    PW_FD_KEEP_NO_FD,     /* no descriptor, or not the one its closed_fd holds */
++    PW_FD_KEEP_ASYNC,     /* a read or write queued on it */
++    PW_FD_KEEP_WAIT,      /* a wait queued (a change watch not listed by name) */
++    PW_FD_KEEP_DELETING,  /* a delete pending on its file: the name goes away */
++    PW_FD_KEEP_LOCKED,    /* locked, and host locks are taken (PW_PARK_LOCKED=0) */
++    PW_FD_KEEP_LENT,      /* a loan out: the client holds a copy */
++    PW_FD_KEEP_GRACE,     /* without loans: lent in the last PW_FD_LENT_GRACE_MS */
++    PW_FD_KEEP_POLLED,    /* the main loop polls it */
++};
++
++#define PW_FD_LENT_GRACE_MS 100
++
++struct pw_fd_park_state
++{
++    unsigned int has_fd :1;          /* unix_fd open and the closed_fd's own */
++    unsigned int async_queued :1;    /* read_q or write_q */
++    unsigned int wait_queued :1;     /* wait_q */
++    unsigned int watched_by_name :1; /* its change watch lists it by name (1127) */
++    unsigned int deleting :1;
++    unsigned int locked :1;          /* the inode or the fd has locks */
++    unsigned int polled :1;
++    unsigned int loans_on :1;        /* PW_FD_LOANS */
++    unsigned int park_locked :1;     /* PW_PARK_LOCKED */
++    unsigned int force :1;           /* open() failed with EMFILE: park what can be */
++    unsigned int loans;              /* loans out */
++    unsigned long long lent_ms;      /* without loans: when last lent (0 never) */
++    unsigned long long now_ms;
++};
++
++static inline enum pw_fd_keep pw_fd_park_check(const struct pw_fd_park_state *s)
++{
++    if (!s->has_fd) return PW_FD_KEEP_NO_FD;
++    if (s->async_queued) return PW_FD_KEEP_ASYNC;
++    if (s->wait_queued && !s->watched_by_name) return PW_FD_KEEP_WAIT;
++    if (s->deleting) return PW_FD_KEEP_DELETING;
++    if (s->locked && !s->park_locked) return PW_FD_KEEP_LOCKED;
++    if (s->loans_on)
++    {
++        /* even when open() failed with EMFILE: a stale position loses data */
++        if (s->loans) return PW_FD_KEEP_LENT;
++    }
++    else if (!s->force && s->lent_ms && s->now_ms - s->lent_ms < PW_FD_LENT_GRACE_MS) return PW_FD_KEEP_GRACE;
++    if (s->polled) return PW_FD_KEEP_POLLED;
++    return PW_FD_PARK;
++}
++
++/* The access() mode a parked file's name must still grant for it to be
++ * opened again with park_flags: a file opened for writing is parked only
++ * while it can be opened for writing again (a file created read-only, or
++ * made read-only since, keeps its descriptor). 0: no check (read-only). */
++static inline int pw_fd_reopen_access(int park_flags)
++{
++    switch (park_flags & O_ACCMODE)
++    {
++    case O_RDWR: return R_OK | W_OK;
++    case O_WRONLY: return W_OK;
++    default: return 0;
++    }
++}
++
++static inline int pw_fd_writable(int park_flags)
++{
++    return (park_flags & O_ACCMODE) != O_RDONLY;
++}
++
++/* Whether a file system may number a file anew each time it is opened, so
++ * that a parked file opened again by its name answers with another inode
++ * (patch 1061: a USB drive's exFAT, "exfatfs"). FreeBSD's f_fstypename, any
++ * case. Only a file system known to keep a file's number is not: anything
++ * else (exFAT, FAT, a nullfs that may sit on one, an unknown name, NULL when
++ * fstatfs failed) is taken as 1061 took it, so that a written game file on
++ * such a drive is never refused (review of Wine patch 1126). */
++static inline int pw_fd_fs_renumbers(const char *fstypename)
++{
++    static const char *const keep[] = {"ufs", "zfs", "tmpfs", "devfs", "apfs", "hfs", "ext2fs", "ext4", "xfs", "btrfs"};
++    unsigned int i, j;
++
++    if (!fstypename || !*fstypename) return 1;
++    for (i = 0; i < sizeof(keep) / sizeof(keep[0]); i++)
++    {
++        for (j = 0; keep[i][j] && fstypename[j]; j++)
++        {
++            char c = fstypename[j];
++            if ((c >= 'A' && c <= 'Z' ? c + 32 : c) != keep[i][j]) break;
++        }
++        if (!keep[i][j] && !fstypename[j]) return 0;
++    }
++    return 1;
++}
++
++/* A parked file opened again by its name: whether the file found is taken.
++ * The same number always is. Patch 1061 takes another number for a file a
++ * game reads, as nothing replaces such a file under it; a file opened for
++ * writing is taken under another number only on a file system that
++ * renumbers, or the handle would write into whatever took the name. */
++static inline int pw_fd_reopen_accept(int same_number, int writable, int fs_renumbers)
++{
++    return same_number || !writable || fs_renumbers;
++}
++
++/* The loan number after last: never 0, which is no loan. */
++static inline unsigned int pw_fd_loan_next(unsigned int *last)
++{
++    if (!++*last) ++*last;
++    return *last;
++}
++
++/* ---- client: the lent descriptors, by number ----------------------------- */
++
++/* ntdll keeps each lent descriptor's loan in a table indexed by the
++ * descriptor; a descriptor past the table keeps its loan out for good, which
++ * only keeps that file live. Atomic, as any thread may close a copy. */
++#define PW_FD_LOAN_SLOTS 16384
++
++/* A descriptor received with loan: the loan to give back now, from an earlier
++ * copy with that number that was closed without being given back (0: none). */
++static inline unsigned int pw_fd_loan_take(unsigned int *table, unsigned int slots, int fd, unsigned int loan)
++{
++    if (fd < 0 || (unsigned int)fd >= slots) return 0;
++    return __atomic_exchange_n(&table[fd], loan, __ATOMIC_ACQ_REL);
++}
++
++/* A copy about to be closed: its loan to give back (0: none). */
++static inline unsigned int pw_fd_loan_put(unsigned int *table, unsigned int slots, int fd)
++{
++    if (fd < 0 || (unsigned int)fd >= slots) return 0;
++    return __atomic_exchange_n(&table[fd], 0, __ATOMIC_ACQ_REL);
++}
++
++/* The caller keeps the descriptor (wine_server_handle_to_fd): its loan is
++ * never given back, and the file stays live. */
++static inline void pw_fd_loan_keep(unsigned int *table, unsigned int slots, int fd)
++{
++    if (fd >= 0 && (unsigned int)fd < slots) __atomic_store_n(&table[fd], 0, __ATOMIC_RELEASE);
++}
++
++/* A dup of a lent copy outlives it (patch 1029's gathered writes): the loan
++ * moves to the dup, closing the copy gives nothing back and closing the dup
++ * gives the loan back. Returns a loan to give back now (an earlier one
++ * the dup's number held, 0: none). A dup past the table keeps the loan out
++ * for good. */
++static inline unsigned int pw_fd_loan_move(unsigned int *table, unsigned int slots, int from, int to)
++{
++    unsigned int loan = pw_fd_loan_put(table, slots, from);
++
++    if (to < 0 || (unsigned int)to >= slots) return 0;
++    return __atomic_exchange_n(&table[to], loan, __ATOMIC_ACQ_REL);
++}
++
++/* ---- 1127: change watches listed by name (patch 0884) -------------------- */
++
++/* The server's time is in 100 ns ticks. A watch is listed at most every
++ * PW_DIR_POLL_MIN_INTERVAL, and one whose listing takes long eight times as
++ * long apart, up to PW_DIR_POLL_MAX_INTERVAL (as 0884 did). */
++#define PW_DIR_POLL_TICKS_PER_SEC 10000000LL
++#define PW_DIR_POLL_MIN_INTERVAL  (PW_DIR_POLL_TICKS_PER_SEC / 40)
++#define PW_DIR_POLL_MAX_INTERVAL  (2 * PW_DIR_POLL_TICKS_PER_SEC)
++#define PW_DIR_POLL_BUDGET_US     1000
++
++/* The time to wait before listing a watch again, after one that took took_us. */
++static inline long long pw_dir_poll_interval(long long took_us)
++{
++    long long wait = (took_us < 0 ? 0 : took_us) * 10 * 8;
++    return wait < PW_DIR_POLL_MIN_INTERVAL ? PW_DIR_POLL_MIN_INTERVAL
++           : wait > PW_DIR_POLL_MAX_INTERVAL ? PW_DIR_POLL_MAX_INTERVAL : wait;
++}
++
++/* A directory that could not be opened for want of a descriptor or of memory
++ * leaves the listing incomplete: comparing it would report every entry
++ * missing from it as removed, so it is dropped (a bug fix, always on). */
++static inline int pw_dir_poll_incomplete(int err)
++{
++    return err == EMFILE || err == ENFILE || err == ENOMEM;
++}
++
++/* The time one tick may spend listing watches, in microseconds, or -1 for no
++ * limit. Without PW_DIR_WATCH every watch that is due is listed, as when each
++ * had its own timer; with it PW_POLL_BUDGET_US (digits only, default
++ * PW_DIR_POLL_BUDGET_US): 1704 watches listed every 25 ms each would take the
++ * server's thread (Playden's Wine 1019: 31% of a core for 1500, 4% under the
++ * budget). */
++static inline long long pw_dir_poll_budget_us(int dir_watch, const char *value)
++{
++    long long budget = 0;
++    const char *p;
++
++    if (!dir_watch) return -1;
++    if (!value || !*value || strlen(value) > 9) return PW_DIR_POLL_BUDGET_US;
++    for (p = value; *p; p++)
++    {
++        if (*p < '0' || *p > '9') return PW_DIR_POLL_BUDGET_US;
++        budget = budget * 10 + (*p - '0');
++    }
++    return budget;
++}
++
++/* Whether a tick stops listing: at least one watch is listed per tick. */
++static inline int pw_dir_poll_stop(unsigned int listed, long long elapsed_us, long long budget_us)
++{
++    return budget_us >= 0 && listed && elapsed_us >= budget_us;
++}
++
++/* When the next tick runs: soon when due watches were left for want of
++ * time, else when the earliest watch is due (never before now). */
++static inline long long pw_dir_poll_next(long long now, long long earliest_due, int left_over)
++{
++    if (left_over) return now + PW_DIR_POLL_MIN_INTERVAL;
++    return earliest_due > now ? earliest_due : now;
++}
++
++/* ---- 1128: name changes of a watched directory seen at once --------------
++ * With PW_DIR_WATCH=1, a watched directory whose descriptor is never parked
++ * (one of the first opened, under patch 0871's threshold) is also put in a
++ * kqueue (EVFILT_VNODE) that the server's main loop polls: a change to its
++ * entries lists it at once instead of at the next tick (MihawkOS 2091). At
++ * most PW_DIR_VNODE_MAX, the size of 0871's threshold. */
++#define PW_DIR_VNODE_MAX 64
++
++static inline int pw_dir_vnode_eligible(int dir_watch, int fixed_fd, unsigned int vnode_watches)
++{
++    return dir_watch && fixed_fd >= 0 && vnode_watches < PW_DIR_VNODE_MAX;
++}
++
++#endif
+-- 
+2.55.0
+

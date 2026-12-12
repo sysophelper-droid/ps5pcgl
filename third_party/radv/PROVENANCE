@@ -1,0 +1,52 @@
+PS5Steam --gpu flavour: provenance of the statically linked Vulkan driver
+
+Nothing in this directory is compiled. The binaries are built locally by
+scripts/radv_build.py (docker/radv/Dockerfile + docker/radv/build-radv.sh)
+into .toolchain/radv/1ba9874f4786/radv/ and are never committed. Pins and
+hashes: UPSTREAM.json (artifacts_sha256 is filled by `radv_build.py lock`
+after a verified build). The build exports, next to the binaries:
+  PROVENANCE.txt   revisions, compiler, meson, container arch, archive hashes
+  SHA256SUMS       every exported file
+  packages.txt     exact Ubuntu package versions of the build image
+  ../sources/      git archives (tar.gz) of the three source revisions, kept
+                   for the GPL-3.0 source offer (plan section 2)
+
+Linked into eboot.bin of the --gpu flavour:
+  lib/libvulkan_radeon.ps5.a
+      RADV, ACO, NIR and the Mesa Vulkan runtime, Mesa 26.2.0 with the PS5
+      winsys (-Dradv-winsys=ps5), release build (-Db_ndebug=true).
+      Source: https://github.com/mihawk-99/PS5_Mesa
+              1ba9874f478657ccf6da72ce55f0260164cc0bd0
+      License: MIT (Mesa; PS5 winsys and wsi_common_videoout.c SPDX MIT),
+               zlib (meson wrap, Zlib license).
+  lib/libps5platform.a
+      PS5 platform layer of the SDK fork: heap, thread, memstream wraps and
+      ps5_* libc replacements; bundles dlmalloc 2.8.6 and musl 1.2.5 regex.
+      Source: https://github.com/mihawk-99/PS5_PayloadSDK
+              611893fc25ef3e138f5bc2c90d829d8b58174cd2 (platform/), over the
+              upstream ps5-payload-sdk v0.42 release zip (sha256
+              8cfbc7cd5811e719eb4f0c47eea668d3dc7b40bc8ab11c4a5031d40c23ec02da).
+      License: GPL-3.0-or-later (platform), MIT (dlmalloc, musl regex).
+  lib/libclang_rt.builtins-x86_64.a
+      LLVM compiler-rt builtins for Linux x86-64 (__emutls_get_address etc.),
+      extracted from Ubuntu libclang-rt-18-dev_18.1.8-20ubuntu11_amd64.deb.
+      License: Apache-2.0 WITH LLVM-exception.
+
+Used at link time only:
+  ld/ps5-pie-unwind.ld   PS5_Vulkan f410e67a0241b3e8edcdbcd2a9b285dfc4a412ed
+                         tooling/psbc/ps5-pie-unwind.ld (GPL-3.0-or-later);
+                         INCLUDEs our third_party/native-app/ps5-pie.ld.
+  include/vulkan, include/vk_video   Khronos Vulkan headers shipped with the
+                         Mesa revision (Apache-2.0 OR MIT).
+  lib/fork-libc++*.a, lib/fork-libunwind.a   the SDK fork's C++ runtime, kept
+                         as a fallback only (GPU_RENDERER.md research report
+                         section 1.3); the default link uses SDK v0.44's.
+
+Build recipe derived from (re-implemented, not executed):
+  PS5_Vulkan f410e67a tools/setup-native-dependencies.sh, tools/build-radv.sh,
+  tools/radv-link.sh, tooling/radv/ps5-cross.ini (used as the meson cross
+  file); PS5_VulkanTemplate 91179df7 ps5/tools/link-title.sh (MIT).
+
+Shader logic in src/shaders/*.glsl is ported from PS5_VKHomebrewUI
+2188642afbcc8d84d36149124f3d9e39dc1b1a05 src/gfx/vk/shaders/batch.{vert,frag}
+(GPL-3.0-or-later; distance functions after Inigo Quilez, MIT).

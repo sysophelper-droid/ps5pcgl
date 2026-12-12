@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# PS5 PC Game Launcher - host test of the video codec path and Wine Mono
+# (scripts/codecs_build.py host-test, scripts/codecs/host-test.sh): the template's
+# host Wine (490f6d5 + prospero-win, cross-built, ps5steam-runtime-work volume)
+# runs mftest.exe and a .NET program in a copy of the template prefix. linux/amd64
+# (emulated on Apple Silicon), on top of docker/runtime/Dockerfile.wine's image.
+# Ubuntu's ffmpeg makes the test media only (H.264/AAC, VP8/Vorbis); the FFmpeg the
+# test decodes with is the pinned 8.1.1 built in the container with the PS5 build's
+# component list.
+FROM ps5steam-runtime-wine:1
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*

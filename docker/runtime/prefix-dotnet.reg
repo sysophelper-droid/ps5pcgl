@@ -1,0 +1,261 @@
+[Software\\Classes\\CLSID\\{0ae2deb0-f901-478b-bb9f-881ee8066788}\\InProcServer32] 0
+#time=0
+@="mscoree.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\CLSID\\{0ae2deb0-f901-478b-bb9f-881ee8066788}\\InProcServer32\\4.0.30319] 0
+#time=0
+"ImplementedInThisVersion"=""
+
+[Software\\Classes\\CLSID\\{0ae2deb0-f901-478b-bb9f-881ee8066788}\\InProcServer32\\ProgID] 0
+#time=0
+@="CorSymWriter_SxS"
+
+[Software\\Classes\\CLSID\\{0ae2deb0-f901-478b-bb9f-881ee8066788}\\InProcServer32\\Server] 0
+#time=0
+@="diasymreader.dll"
+
+[Software\\Classes\\CorSymWriter_SxS] 0
+#time=0
+@="NDP SymWriter"
+
+[Software\\Classes\\CorSymWriter_SxS\\CLSID] 0
+#time=0
+@="{0ae2deb0-f901-478b-bb9f-881ee8066788}"
+
+[Software\\Classes\\Installer\\Products\\1F3B805BA42A0C233B0158879691FE82] 0
+#time=0
+
+[Software\\Classes\\Installer\\Products\\DC3BF90CC0D3D2F398A9A6D1762F70F3] 0
+#time=0
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{0ae2deb0-f901-478b-bb9f-881ee8066788}\\InProcServer32] 0
+#time=0
+@="mscoree.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{0ae2deb0-f901-478b-bb9f-881ee8066788}\\InProcServer32\\4.0.30319] 0
+#time=0
+"ImplementedInThisVersion"=""
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{0ae2deb0-f901-478b-bb9f-881ee8066788}\\InProcServer32\\ProgID] 0
+#time=0
+@="CorSymWriter_SxS"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{0ae2deb0-f901-478b-bb9f-881ee8066788}\\InProcServer32\\Server] 0
+#time=0
+@="diasymreader.dll"
+
+[Software\\Microsoft\\.NETFramework] 0
+#time=0
+"InstallRoot"="C:\\windows\\Microsoft.NET\\Framework64\\"
+
+[Software\\Microsoft\\.NETFramework\\policy\\v1.0] 0
+#time=0
+
+[Software\\Microsoft\\.NETFramework\\policy\\v1.1] 0
+#time=0
+
+[Software\\Microsoft\\.NETFramework\\policy\\v2.0] 0
+#time=0
+"50727"="50727-50727"
+
+[Software\\Microsoft\\.NETFramework\\policy\\v3.0] 0
+#time=0
+
+[Software\\Microsoft\\.NETFramework\\policy\\v4.0] 0
+#time=0
+"30319"="30319-30319"
+
+[Software\\Microsoft\\Active Setup\\Installed Components\\{7131646D-CD3C-40F4-97B9-CD9E4E6262EF}] 0
+#time=0
+@=".NET Framework"
+"ComponentID"=".NETFramework"
+"Locale"=""
+"Version"="2,0,50727,0"
+
+[Software\\Microsoft\\Active Setup\\Installed Components\\{CB2F7EDD-9D1F-43C1-90FC-4F52EAE172A1}] 0
+#time=0
+@=".NET Framework"
+"ComponentID"=".NETFramework"
+"Locale"=""
+"Version"="1,0,4322,1"
+
+[Software\\Microsoft\\NET Framework Setup\\NDP\\v1.1.4322] 0
+#time=0
+"Install"=dword:00000001
+"SP"=dword:00000001
+
+[Software\\Microsoft\\NET Framework Setup\\NDP\\v2.0.50727] 0
+#time=0
+"Install"=dword:00000001
+"OCM"=dword:00000001
+"SP"=dword:00000002
+"Version"="2.2.50727.5420"
+
+[Software\\Microsoft\\NET Framework Setup\\NDP\\v3.0] 0
+#time=0
+"Install"=dword:00000001
+"SP"=dword:00000002
+"Version"="3.0.30729.5420"
+
+[Software\\Microsoft\\NET Framework Setup\\NDP\\v3.0\\Setup] 0
+#time=0
+"InstallSuccess"=dword:00000001
+"Version"="3.0.30729.5420"
+
+[Software\\Microsoft\\NET Framework Setup\\NDP\\v3.5] 0
+#time=0
+"Install"=dword:00000001
+"SP"=dword:00000001
+"Version"="3.5.30729.4926"
+
+[Software\\Microsoft\\NET Framework Setup\\NDP\\v3.5\\1033] 0
+#time=0
+"Install"=dword:00000001
+
+[Software\\Microsoft\\NET Framework Setup\\NDP\\v4\\Client] 0
+#time=0
+"Install"=dword:00000001
+"Release"=dword:00082348
+"Servicing"=dword:00000000
+"TargetVersion"="4.0.0"
+"Version"="4.7.03190"
+
+[Software\\Microsoft\\NET Framework Setup\\NDP\\v4\\Full] 0
+#time=0
+"Install"=dword:00000001
+"Release"=dword:00082348
+"Servicing"=dword:00000000
+"TargetVersion"="4.0.0"
+"Version"="4.7.03190"
+
+[Software\\Microsoft\\NET Framework Setup\\NDP\\v4\\Full\\1033] 0
+#time=0
+"Install"=dword:00000001
+"Release"=dword:00082348
+"Servicing"=dword:00000000
+
+[Software\\Microsoft\\Windows\\CurrentVersion\\Installer\\UserData\\S-1-5-18\\Products\\1F3B805BA42A0C233B0158879691FE82\\InstallProperties] 0
+#time=0
+"WindowsInstaller"=dword:00000001
+
+[Software\\Microsoft\\Windows\\CurrentVersion\\Installer\\UserData\\S-1-5-18\\Products\\DC3BF90CC0D3D2F398A9A6D1762F70F3\\InstallProperties] 0
+#time=0
+"WindowsInstaller"=dword:00000001
+
+[Software\\Microsoft\\XNA\\Framework\\v4.0] 0
+#time=0
+"Installed"=dword:00000001
+"ProductVersion"="4.0.20823.0"
+
+[Software\\Wow6432Node\\Microsoft\\.NETFramework] 0
+#time=0
+"InstallRoot"="C:\\windows\\Microsoft.NET\\Framework\\"
+
+[Software\\Wow6432Node\\Microsoft\\.NETFramework\\policy\\v1.0] 0
+#time=0
+
+[Software\\Wow6432Node\\Microsoft\\.NETFramework\\policy\\v1.1] 0
+#time=0
+
+[Software\\Wow6432Node\\Microsoft\\.NETFramework\\policy\\v2.0] 0
+#time=0
+"50727"="50727-50727"
+
+[Software\\Wow6432Node\\Microsoft\\.NETFramework\\policy\\v3.0] 0
+#time=0
+
+[Software\\Wow6432Node\\Microsoft\\.NETFramework\\policy\\v4.0] 0
+#time=0
+"30319"="30319-30319"
+
+[Software\\Wow6432Node\\Microsoft\\Active Setup\\Installed Components\\{7131646D-CD3C-40F4-97B9-CD9E4E6262EF}] 0
+#time=0
+@=".NET Framework"
+"ComponentID"=".NETFramework"
+"Locale"=""
+"Version"="2,0,50727,0"
+
+[Software\\Wow6432Node\\Microsoft\\Active Setup\\Installed Components\\{CB2F7EDD-9D1F-43C1-90FC-4F52EAE172A1}] 0
+#time=0
+@=".NET Framework"
+"ComponentID"=".NETFramework"
+"Locale"=""
+"Version"="1,0,4322,1"
+
+[Software\\Wow6432Node\\Microsoft\\NET Framework Setup\\NDP\\v1.1.4322] 0
+#time=0
+"Install"=dword:00000001
+"SP"=dword:00000001
+
+[Software\\Wow6432Node\\Microsoft\\NET Framework Setup\\NDP\\v2.0.50727] 0
+#time=0
+"Install"=dword:00000001
+"OCM"=dword:00000001
+"SP"=dword:00000002
+"Version"="2.2.50727.4927"
+
+[Software\\Wow6432Node\\Microsoft\\NET Framework Setup\\NDP\\v3.0] 0
+#time=0
+"Install"=dword:00000001
+"SP"=dword:00000002
+"Version"="3.0.30729.4926"
+
+[Software\\Wow6432Node\\Microsoft\\NET Framework Setup\\NDP\\v3.0\\Setup] 0
+#time=0
+"InstallSuccess"=dword:00000001
+"Version"="3.0.30729.5420"
+
+[Software\\Wow6432Node\\Microsoft\\NET Framework Setup\\NDP\\v3.5] 0
+#time=0
+"Install"=dword:00000001
+"SP"=dword:00000001
+"Version"="3.5.30729.4926"
+
+[Software\\Wow6432Node\\Microsoft\\NET Framework Setup\\NDP\\v3.5\\1033] 0
+#time=0
+"Install"=dword:00000001
+
+[Software\\Wow6432Node\\Microsoft\\NET Framework Setup\\NDP\\v4\\Client] 0
+#time=0
+"Install"=dword:00000001
+"Release"=dword:00082348
+"Servicing"=dword:00000000
+"TargetVersion"="4.0.0"
+"Version"="4.7.03190"
+
+[Software\\Wow6432Node\\Microsoft\\NET Framework Setup\\NDP\\v4\\Full] 0
+#time=0
+"Install"=dword:00000001
+"Release"=dword:00082348
+"Servicing"=dword:00000000
+"TargetVersion"="4.0.0"
+"Version"="4.7.03190"
+
+[Software\\Wow6432Node\\Microsoft\\NET Framework Setup\\NDP\\v4\\Full\\1033] 0
+#time=0
+"Install"=dword:00000001
+"Release"=dword:00082348
+"Servicing"=dword:00000000
+
+[Software\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Installer\\UserData\\S-1-5-18\\Products\\1F3B805BA42A0C233B0158879691FE82\\InstallProperties] 0
+#time=0
+"WindowsInstaller"=dword:00000001
+
+[Software\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Installer\\UserData\\S-1-5-18\\Products\\DC3BF90CC0D3D2F398A9A6D1762F70F3\\InstallProperties] 0
+#time=0
+"WindowsInstaller"=dword:00000001
+
+[Software\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\5.0\\User Agent\\Post Platform] 0
+#time=0
+".NET CLR 2.0.50727"=""
+".NET CLR 3.0.30729"=""
+".NET CLR 3.5.30729"=""
+".NET4.0C"=""
+".NET4.0E"=""
+
+[Software\\Wow6432Node\\Microsoft\\XNA\\Framework\\v4.0] 0
+#time=0
+"Installed"=dword:00000001
+"ProductVersion"="4.0.20823.0"

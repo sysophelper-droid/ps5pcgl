@@ -1,0 +1,469 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Thu, 29 Oct 2026 02:30:00 +0100
+Subject: [PATCH] ps5steam: [input] trigger_rumble and trigger_resistance
+
+A game that only knows XInput (or a DualSense game that never sets an
+effect) leaves L2 and R2 as plain triggers. Upstream #712 (26bf664,
+Barbaros G., "pad: L2 and R2 vibrate with the rumble") makes them vibrate
+with every rumble, always and in every mode; carried here rewritten, with
+bornaradusin/PC5's rules (bb6b97e title/pc5_game.c, trigger_level,
+pc5_game_rumble, pc5_game_output: LGPL-2.1-or-later), behind two profile
+keys that are off unless set:
+
+  [input]
+  trigger_rumble = 0-100      ; L2 and R2 vibrate with the game's rumble
+  trigger_resistance = 0-100  ; a steady resistance from a third of the pull
+
+- A strength in percent is the triggers' 1-8 (25 % 2, 100 % 8). The
+  rumble's amplitude is 1 up to that from the stronger motor the game
+  asks for (before [input] rumble), from 2 of 9 along the pull, 30 Hz when
+  the large motor leads and 60 Hz when the small one does (#712's); when
+  the game stops it the resistance comes back (feedback from 3 of 9) when
+  one is set, else the triggers are off. An effect is sent only when it
+  changes.
+- In dualsense mode the first trigger effect the game sends ends it: the
+  game's effects win (PC5's game_triggers). #712 as it stands would have
+  overwritten them, since the title rumbles from every output report.
+- The resistance is set when the pad opens; the effect is undone when the
+  game is closed or ends (trigger_extras_off; the game's own light bar and
+  effects too now when the game ends by itself, not only on
+  Options+Create).
+- Logs: PW_WINE64 input extras trigger_rumble=<n> trigger_resistance=<n>
+  at the start, PW_WINE64 trigger extras=<resistance|rumble|reset> ... on
+  the first send and on any failure.
+
+Profile parsing in src/pw_game_profile.c (tests/test_pw_game_profile.c);
+the effects in native/pw_wine_display.c (PwTriggerExtras,
+tests/test_pw_wine_display.c). The runtime's manifest says ds_extras: the
+app writes the keys only then, as a profile with an unknown key is refused.
+---
+ native/pw_wine_display.c     | 59 ++++++++++++++++++++++++++++++++++++
+ native/pw_wine_display.h     | 28 +++++++++++++++++
+ native/wine64_main.c         | 57 +++++++++++++++++++++++++++++++++-
+ src/pw_game_profile.c        | 16 +++++++++-
+ src/pw_game_profile.h        | 12 +++++++-
+ tests/test_pw_game_profile.c | 39 +++++++++++++++++++++++-
+ tests/test_pw_wine_display.c | 51 ++++++++++++++++++++++++++++++-
+ 7 files changed, 257 insertions(+), 5 deletions(-)
+
+diff --git a/native/pw_wine_display.c b/native/pw_wine_display.c
+index 2e9c980..b6ce1f0 100644
+--- a/native/pw_wine_display.c
++++ b/native/pw_wine_display.c
+@@ -282,6 +282,65 @@ uint32_t pw_wine_dualsense_feedback(PwDualSenseFeedback *state, const PwDualSens
+     return send;
+ }
+ 
++uint8_t pw_trigger_extras_level(uint32_t percent)
++{
++    uint32_t level = percent * 8u / 100u;
++    return (uint8_t)(level < 1 ? 1 : level > 8 ? 8 : level);
++}
++
++void pw_trigger_extras_init(PwTriggerExtras *extras, uint32_t rumble_percent, uint32_t resistance_percent)
++{
++    if (!extras) return;
++    memset(extras, 0, sizeof(*extras));
++    extras->rumble = (uint8_t)(rumble_percent > 100 ? 100 : rumble_percent);
++    extras->resistance = (uint8_t)(resistance_percent > 100 ? 100 : resistance_percent);
++}
++
++/* Both triggers alike: the rumble's vibration, else the resistance, else none. */
++static void extras_effect(const PwTriggerExtras *extras, PwPadPs5Trigger out[2])
++{
++    memset(out, 0, 2 * sizeof(*out));
++    for (int i = 0; i < 2; i++) {
++        if (extras->amplitude) {
++            out[i].mode = PW_DS_TRIGGER_VIBRATION;
++            out[i].data[0] = 2;
++            out[i].data[1] = extras->amplitude;
++            out[i].data[2] = extras->frequency;
++        } else if (extras->resistance) {
++            out[i].mode = PW_DS_TRIGGER_FEEDBACK;
++            out[i].data[0] = 3;
++            out[i].data[1] = pw_trigger_extras_level(extras->resistance);
++        }
++    }
++}
++
++int pw_trigger_extras_start(PwTriggerExtras *extras, PwPadPs5Trigger out[2])
++{
++    if (!extras || !out || extras->game || !extras->resistance) return 0;
++    extras_effect(extras, out);
++    extras->sent = 1;
++    return 1;
++}
++
++int pw_trigger_extras_rumble(PwTriggerExtras *extras, uint8_t large, uint8_t small, PwPadPs5Trigger out[2])
++{
++    if (!extras || !out || extras->game || !extras->rumble) return 0;
++    uint32_t speed = large > small ? large : small, most = pw_trigger_extras_level(extras->rumble);
++    uint8_t amplitude = (uint8_t)(speed ? 1 + (speed * (most - 1) + 127) / 255 : 0);
++    uint8_t frequency = amplitude ? (uint8_t)(large >= small ? 30 : 60) : 0;
++    if (amplitude == extras->amplitude && frequency == extras->frequency) return 0;
++    extras->amplitude = amplitude;
++    extras->frequency = frequency;
++    extras_effect(extras, out);
++    extras->sent = 1;
++    return 1;
++}
++
++void pw_trigger_extras_game(PwTriggerExtras *extras)
++{
++    if (extras) extras->game = 1;
++}
++
+ void pw_dualsense_summary_state(PwDualSenseSummary *summary, const PwDualSenseState *state)
+ {
+     if (!summary || !state || !state->connected) return;
+diff --git a/native/pw_wine_display.h b/native/pw_wine_display.h
+index de9c4e9..afc0dc5 100644
+--- a/native/pw_wine_display.h
++++ b/native/pw_wine_display.h
+@@ -101,6 +101,34 @@ typedef struct PwDualSenseFeedback {
+  * holds the values to send and remembers them. 0 for NULL arguments. */
+ uint32_t pw_wine_dualsense_feedback(PwDualSenseFeedback *state, const PwDualSenseOutput *out);
+ 
++/* PS5 PC Game Launcher (ds_extras): what a profile's [input] trigger_rumble
++ * and trigger_resistance make of L2 and R2 for a game that does not drive
++ * them: upstream #712 (Barbaros G.) let them vibrate with the rumble,
++ * always; here only at the profile's strength, and PC5's rules
++ * (bornaradusin/PC5 title/pc5_game.c, LGPL-2.1-or-later) for the rest:
++ * a strength in percent is 1-8 (25 % 2, 100 % 8, never below 1); the
++ * rumble's amplitude is 1 up to that from the stronger motor, from 2 of 9
++ * along the pull, 30 Hz when the large motor leads and 60 Hz when the
++ * small one does; when the game stops it, the resistance (feedback from 3
++ * of 9) when one is set, else nothing. The first effect a game sends its
++ * DualSense itself (dualsense mode) ends all this: the game's effects win.
++ * Each function gives 1 and both triggers' effect in out when the effect
++ * to send changed, else 0. */
++typedef struct PwTriggerExtras {
++    uint8_t rumble, resistance;     /* percent, 0 off */
++    uint8_t game;                   /* the game sent its own effects */
++    uint8_t amplitude, frequency;   /* the rumble's effect now, 0 none */
++    uint8_t sent;                   /* an effect was sent: to undo at the end */
++} PwTriggerExtras;
++void pw_trigger_extras_init(PwTriggerExtras *extras, uint32_t rumble_percent, uint32_t resistance_percent);
++uint8_t pw_trigger_extras_level(uint32_t percent);
++/* At the start: the resistance, when one is set. */
++int pw_trigger_extras_start(PwTriggerExtras *extras, PwPadPs5Trigger out[2]);
++/* The motors the game asked for (0-255 each, before [input] rumble). */
++int pw_trigger_extras_rumble(PwTriggerExtras *extras, uint8_t large, uint8_t small, PwPadPs5Trigger out[2]);
++/* The game sent its DualSense trigger effects: nothing more from here. */
++void pw_trigger_extras_game(PwTriggerExtras *extras);
++
+ /* PS5 PC Game Launcher (ds_summary): what a game did with its DualSense in
+  * dualsense mode, as counts only, for one line in the session log when the
+  * game ends:
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 7f51ef8..5e831a5 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -661,11 +661,45 @@ static PwDualSenseSummary ds_summary;
+ static int ds_summary_on;
+ static uint32_t (*ds_read_count)(void);
+ 
+-/* The game's end, whichever way it ended: once. */
++/* PS5 PC Game Launcher (ds_extras): the profile's trigger rumble and
++ * resistance (native/pw_wine_display.h), and the game's pad once open. */
++static PwTriggerExtras trigger_extras;
++static PwPadPs5 *session_pad;
++static uint64_t trigger_extras_sends;
++
++static void trigger_extras_send(PwPadPs5 *pad, const PwPadPs5Trigger triggers[2], const char *why)
++{
++    int status = pw_pad_ps5_triggers(pad, triggers);
++    if (!trigger_extras_sends++ || status != PW_OK)
++        PS5LOG_LOG("PW_WINE64 trigger extras=%s mode=%u status=%s rc=%d", why, (unsigned)triggers[0].mode,
++                   pw_result_name(status), pad->trigger_rc);
++}
++
++/* The triggers without the profile's effect again, when it sent one. */
++static void trigger_extras_off(PwPadPs5 *pad)
++{
++    static const PwPadPs5Trigger off[2];
++    if (!pad || !trigger_extras.sent) return;
++    trigger_extras.sent = 0;
++    trigger_extras_send(pad, off, "reset");
++}
++
++#ifndef PW_PC5
++static void dualsense_feedback_off(PwPadPs5 *pad);
++#endif
++
++/* The game's end, whichever way it ended: once. The controller as the
++ * console had it (the game's or the profile's light bar and triggers). */
+ static void session_end(void)
+ {
+     static int ended;
+     if (__atomic_exchange_n(&ended, 1, __ATOMIC_ACQ_REL)) return;
++    if (session_pad && session_pad->opened) {
++        trigger_extras_off(session_pad);
++#ifndef PW_PC5
++        if (ds_summary_on) dualsense_feedback_off(session_pad);
++#endif
++    }
+     if (ds_summary_on) {
+         char line[192];
+         if (!ds_read_count) PS5LOG_LOG("PW_WINE64 dualsense summary unavailable=sink");
+@@ -1049,6 +1083,14 @@ static void dualsense_effects(PwPadPs5 *pad, const PwDualSenseOutput *out, uint3
+ #else
+     dualsense_feedback_send(pad, out);
+ #endif
++    /* PS5 PC Game Launcher: the profile's trigger rumble, until the game
++     * sends its own effects. */
++    if (out->set & (PW_DUALSENSE_LEFT_TRIGGER | PW_DUALSENSE_RIGHT_TRIGGER)) pw_trigger_extras_game(&trigger_extras);
++    else {
++        PwPadPs5Trigger triggers[2];
++        if (pw_trigger_extras_rumble(&trigger_extras, out->motor_large, out->motor_small, triggers))
++            trigger_extras_send(pad, triggers, "rumble");
++    }
+     /* PS5Steam: the profile's [input] rumble strength. */
+     large = pw_wine_rumble_strength(large, rumble);
+     small = pw_wine_rumble_strength(small, rumble);
+@@ -1373,6 +1415,15 @@ int main(int argc, char **argv)
+         /* PS5Steam: whether the motors were switched to the dual-motor mode (#695). */
+         if (pad_status == PW_OK)
+             PS5LOG_LOG("PW_WINE64 pad vibration_mode=%d rc=%d", PW_PAD_PS5_VIBRATION_COMPATIBLE, pad.vibration_mode_rc);
++        /* PS5 PC Game Launcher (ds_extras): the triggers' resistance from the start. */
++        pw_trigger_extras_init(&trigger_extras, game_input.trigger_rumble, game_input.trigger_resistance);
++        if (pad_status == PW_OK) {
++            PwPadPs5Trigger triggers[2];
++            session_pad = &pad;
++            PS5LOG_LOG("PW_WINE64 input extras trigger_rumble=%u trigger_resistance=%u",
++                       (unsigned)trigger_extras.rumble, (unsigned)trigger_extras.resistance);
++            if (pw_trigger_extras_start(&trigger_extras, triggers)) trigger_extras_send(&pad, triggers, "resistance");
++        }
+         if (set_dualsense && pad_status == PW_OK) {
+             int motion = pw_pad_ps5_motion(&pad, 1);   /* for games that read the motion sensors */
+             PS5LOG_LOG("PW_WINE64 dualsense output=%d motion=%s rc=%d", dualsense_output != NULL,
+@@ -1571,8 +1622,11 @@ int main(int argc, char **argv)
+              * profile's [input] rumble strength. */
+             uint32_t left, right;
+             if (rumble && rumble(&left, &right) == 1) {
++                PwPadPs5Trigger triggers[2];
+                 int vibrate = pw_pad_ps5_vibrate(&pad, pw_wine_rumble_strength((uint8_t)(left >> 8), game_input.rumble),
+                                                  pw_wine_rumble_strength((uint8_t)(right >> 8), game_input.rumble));
++                if (pw_trigger_extras_rumble(&trigger_extras, (uint8_t)(left >> 8), (uint8_t)(right >> 8), triggers))
++                    trigger_extras_send(&pad, triggers, "rumble");
+                 if (!vibrations++ || vibrate != PW_OK)
+                     PS5LOG_LOG("PW_WINE64 rumble left=%u right=%u status=%s rc=%d", (unsigned)left,
+                                (unsigned)right, pw_result_name(vibrate), pad.vibration_rc);
+@@ -1623,6 +1677,7 @@ int main(int argc, char **argv)
+             };
+             close_requested = now;
+             if ((rumble || dualsense_output) && pad_status == PW_OK) (void)pw_pad_ps5_vibrate(&pad, 0, 0);
++            if (pad_status == PW_OK) trigger_extras_off(&pad);
+ #ifndef PW_PC5
+             if (dualsense_output && pad_status == PW_OK) dualsense_feedback_off(&pad);
+ #endif
+diff --git a/src/pw_game_profile.c b/src/pw_game_profile.c
+index 0183137..be5dd8e 100644
+--- a/src/pw_game_profile.c
++++ b/src/pw_game_profile.c
+@@ -4,7 +4,9 @@
+ 
+ enum { SET_MODE = 1u << 0, SET_MOUSE = 1u << 1, SET_SPEED = 1u << 2, SET_PRESET = 1u << 3,
+        SET_STICK_DEADZONE = 1u << 4, SET_TRIGGER_DEADZONE = 1u << 5, SET_RUMBLE = 1u << 6,
+-       SET_TUNING = SET_STICK_DEADZONE | SET_TRIGGER_DEADZONE | SET_RUMBLE };
++       SET_TRIGGER_RUMBLE = 1u << 7, SET_TRIGGER_RESISTANCE = 1u << 8,
++       SET_TUNING = SET_STICK_DEADZONE | SET_TRIGGER_DEADZONE | SET_RUMBLE | SET_TRIGGER_RUMBLE |
++                    SET_TRIGGER_RESISTANCE };
+ 
+ /* DualSense buttons in PW_GAME_BUTTON order, with their scePadRead bits. */
+ static const struct { const char *name; uint32_t mask; } buttons[PW_GAME_BUTTON_COUNT] = {
+@@ -159,6 +161,16 @@ static int input_field(PwGameInput *input, const uint8_t *key, size_t key_length
+         input->set |= bit;
+         return PW_OK;
+     }
++    /* PS5 PC Game Launcher: the triggers' rumble and resistance, percent, once each. */
++    if (is(key, key_length, "trigger_rumble") || is(key, key_length, "trigger_resistance")) {
++        int rumble = is(key, key_length, "trigger_rumble");
++        uint32_t bit = rumble ? SET_TRIGGER_RUMBLE : SET_TRIGGER_RESISTANCE, value;
++        if ((input->set & bit) || number(v, n, &value) != PW_OK || value > PW_GAME_TRIGGER_MAX)
++            return PW_ERR_MALFORMED;
++        *(rumble ? &input->trigger_rumble : &input->trigger_resistance) = (uint8_t)value;
++        input->set |= bit;
++        return PW_OK;
++    }
+     for (size_t i = 0; i < PW_GAME_BUTTON_COUNT; i++) {
+         if (!is(key, key_length, buttons[i].name)) continue;
+         PwGameBinding parsed = { buttons[i].mask, 0, 0 };
+@@ -534,6 +546,8 @@ void pw_game_input_overlay(PwGameInput *base, const PwGameInput *overrides)
+     if (overrides->set & SET_STICK_DEADZONE) base->stick_deadzone = overrides->stick_deadzone;
+     if (overrides->set & SET_TRIGGER_DEADZONE) base->trigger_deadzone = overrides->trigger_deadzone;
+     if (overrides->set & SET_RUMBLE) base->rumble = overrides->rumble;
++    if (overrides->set & SET_TRIGGER_RUMBLE) base->trigger_rumble = overrides->trigger_rumble;
++    if (overrides->set & SET_TRIGGER_RESISTANCE) base->trigger_resistance = overrides->trigger_resistance;
+     base->set |= overrides->set & (SET_MODE | SET_MOUSE | SET_SPEED | SET_TUNING);
+     for (size_t i = 0; i < PW_GAME_BUTTON_COUNT; i++)
+         if (overrides->bindings[i].kind != PW_GAME_BIND_UNSET) base->bindings[i] = overrides->bindings[i];
+diff --git a/src/pw_game_profile.h b/src/pw_game_profile.h
+index 7a555c0..f82a409 100644
+--- a/src/pw_game_profile.h
++++ b/src/pw_game_profile.h
+@@ -36,6 +36,14 @@
+  *   rumble = 60            ; the motors' strength in percent of what the
+  *                          ; game asks: 0-100, default 100 (0 turns rumble
+  *                          ; off). Names and ranges as Playden's
++ *   trigger_rumble = 50    ; PS5 PC Game Launcher (ds_extras): L2 and R2
++ *                          ; vibrate with the game's rumble, at most percent
++ *                          ; of their strength (0-100, default 0: off), for
++ *                          ; a game that does not drive the triggers: the
++ *                          ; effects a game sends its DualSense win from the
++ *                          ; first one on (upstream #712's idea, PC5's rules)
++ *   trigger_resistance = 40 ; the same for a steady resistance from a third
++ *                          ; of the pull (0-100, default 0: off)
+  *
+  *   [debug]
+  *   winedebug = +seh,+virtual   ; Wine's debug channels for this game (default:
+@@ -94,7 +102,7 @@ enum {
+     PW_GAME_DESKTOP_MIN_W = 320, PW_GAME_DESKTOP_MIN_H = 200,
+     PW_GAME_DESKTOP_MAX_W = 3840, PW_GAME_DESKTOP_MAX_H = 2160,
+     PW_GAME_MOUSE_SPEED_DEFAULT = 1200, PW_GAME_MOUSE_SPEED_MAX = 20000,
+-    PW_GAME_DEADZONE_MAX = 50, PW_GAME_RUMBLE_DEFAULT = 100, PW_GAME_RUMBLE_MAX = 100,
++    PW_GAME_DEADZONE_MAX = 50, PW_GAME_RUMBLE_DEFAULT = 100, PW_GAME_RUMBLE_MAX = 100, PW_GAME_TRIGGER_MAX = 100,
+     PW_GAME_WINEDEBUG_CAPACITY = 128,
+     PW_GAME_DEBUG_ENV_MAX = 5, PW_GAME_DEBUG_ENV_NAME = 48, PW_GAME_DEBUG_ENV_VALUE = 96,
+ };
+@@ -124,6 +132,8 @@ typedef struct PwGameInput {
+     /* Percent: the sticks' and the triggers' dead zones (0 none), the
+      * motors' strength (PW_GAME_RUMBLE_DEFAULT: as the game asks). */
+     uint8_t stick_deadzone, trigger_deadzone, rumble;
++    /* Percent, 0 off: L2 and R2 vibrating with the rumble, and resisting. */
++    uint8_t trigger_rumble, trigger_resistance;
+     uint32_t set;       /* which of mode/mouse/mouse_speed and the dead zones and
+                            rumble a file set (overlay) */
+ } PwGameInput;
+diff --git a/tests/test_pw_game_profile.c b/tests/test_pw_game_profile.c
+index 048b3af..3616e3a 100644
+--- a/tests/test_pw_game_profile.c
++++ b/tests/test_pw_game_profile.c
+@@ -404,6 +404,42 @@ static void test_tuning(void)
+     assert(input.mode == PW_GAME_INPUT_XINPUT && input.stick_deadzone == 10);
+ }
+ 
++/* PS5 PC Game Launcher: [input] trigger_rumble and trigger_resistance
++ * (0-100, default 0), in a profile or a preset, the profile's over the
++ * preset's. */
++static void test_trigger_extras(void)
++{
++    PwGameInput input;
++    PwGameProfile p;
++
++    pw_game_input_init(&input);
++    assert(!input.trigger_rumble && !input.trigger_resistance);
++    assert(parse(APP "[input]\nmode = xinput\ntrigger_rumble = 50\ntrigger_resistance = 100\n", &p) == PW_OK);
++    assert(p.input.trigger_rumble == 50 && p.input.trigger_resistance == 100);
++    assert(parse(APP "[input]\ntrigger_rumble = 0\n", &p) == PW_OK && !p.input.trigger_rumble);
++    static const char *const bad[] = {
++        "trigger_rumble = 101\n", "trigger_resistance = 101\n", "trigger_rumble = -1\n", "trigger_rumble = \n",
++        "trigger_resistance = 5%\n", "trigger_rumble = 5\ntrigger_rumble = 5\n",
++        "trigger_resistance = 1\ntrigger_resistance = 2\n",
++    };
++    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
++        char text[1024];
++        snprintf(text, sizeof(text), "%s[input]\n%s", APP, bad[i]);
++        assert(parse(text, &p) == PW_ERR_MALFORMED);
++    }
++    assert(parse(APP "[input]\ntrigger_vibration = 5\n", &p) == PW_ERR_UNSUPPORTED);
++    pw_game_input_init(&input);
++    assert(preset("[input]\ntrigger_rumble = 20\ntrigger_resistance = 30\n", &input) == PW_OK);
++    assert(parse(APP "[input]\npreset = pad\ntrigger_resistance = 0\n", &p) == PW_OK);
++    pw_game_input_overlay(&input, &p.input);
++    assert(input.trigger_rumble == 20 && !input.trigger_resistance);
++    /* They bind nothing: still xinput by default. */
++    pw_game_input_init(&input);
++    assert(preset("[input]\ntrigger_rumble = 10\n", &input) == PW_OK);
++    pw_game_input_default_mode(&input);
++    assert(input.mode == PW_GAME_INPUT_XINPUT);
++}
++
+ /* Nothing bound and no mode set: xinput, so the DualSense reaches games
+  * that read a gamepad while the keyboard and mouse still work. */
+ static void test_default_mode(void)
+@@ -570,8 +606,9 @@ int main(void)
+     test_refusals();
+     test_presets();
+     test_tuning();
++    test_trigger_extras();
+     test_default_mode();
+     printf("game profile passed: application plus display and input, every binding kind, "
+-           "runtime settings and their environment, the CPU backend choice, debug env variables, refusals, shared presets overridden by the profile, dead zones and rumble strength\n");
++           "runtime settings and their environment, the CPU backend choice, debug env variables, refusals, shared presets overridden by the profile, dead zones and rumble strength, trigger rumble and resistance\n");
+     return 0;
+ }
+diff --git a/tests/test_pw_wine_display.c b/tests/test_pw_wine_display.c
+index 691e9d4..916eec1 100644
+--- a/tests/test_pw_wine_display.c
++++ b/tests/test_pw_wine_display.c
+@@ -373,6 +373,54 @@ static void test_dualsense_feedback(void)
+     assert(pw_wine_dualsense_feedback(&state, &out) == PW_DUALSENSE_FEEDBACK_TRIGGERS && !state.triggers[1].mode);
+ }
+ 
++/* PS5 PC Game Launcher (ds_extras): the triggers with the rumble and a
++ * resistance, until the game sends its own effects. */
++static void test_trigger_extras(void)
++{
++    PwTriggerExtras x;
++    PwPadPs5Trigger t[2];
++
++    assert(pw_trigger_extras_level(0) == 1 && pw_trigger_extras_level(25) == 2 && pw_trigger_extras_level(50) == 4 &&
++           pw_trigger_extras_level(100) == 8 && pw_trigger_extras_level(1000) == 8);
++    /* Off (both 0): nothing ever. */
++    pw_trigger_extras_init(&x, 0, 0);
++    assert(!pw_trigger_extras_start(&x, t) && !pw_trigger_extras_rumble(&x, 255, 255, t) && !x.sent);
++    assert(!pw_trigger_extras_start(NULL, t) && !pw_trigger_extras_rumble(NULL, 1, 1, t));
++    /* Rumble at 100 %: 1-8 from the stronger motor, 30 Hz large first, 60 Hz small first. */
++    pw_trigger_extras_init(&x, 100, 0);
++    assert(!pw_trigger_extras_start(&x, t));
++    assert(pw_trigger_extras_rumble(&x, 255, 10, t) && x.sent);
++    for (int i = 0; i < 2; i++)
++        assert(t[i].mode == PW_DS_TRIGGER_VIBRATION && t[i].data[0] == 2 && t[i].data[1] == 8 && t[i].data[2] == 30);
++    assert(!pw_trigger_extras_rumble(&x, 254, 0, t));            /* the same effect: not again */
++    assert(pw_trigger_extras_rumble(&x, 0, 40, t) && t[1].data[1] == 2 && t[1].data[2] == 60);
++    assert(pw_trigger_extras_rumble(&x, 1, 0, t) && t[0].data[1] == 1 && t[0].data[2] == 30);
++    assert(pw_trigger_extras_rumble(&x, 0, 0, t) && t[0].mode == PW_DS_TRIGGER_OFF && t[1].mode == PW_DS_TRIGGER_OFF);
++    assert(!pw_trigger_extras_rumble(&x, 0, 0, t));
++    /* At 25 %: at most 2. */
++    pw_trigger_extras_init(&x, 25, 0);
++    assert(pw_trigger_extras_rumble(&x, 255, 255, t) && t[0].data[1] == 2 && t[0].data[2] == 30);
++    /* Both: the resistance at the start and whenever the rumble stops. */
++    pw_trigger_extras_init(&x, 50, 40);
++    assert(pw_trigger_extras_start(&x, t) && x.sent);
++    for (int i = 0; i < 2; i++)
++        assert(t[i].mode == PW_DS_TRIGGER_FEEDBACK && t[i].data[0] == 3 && t[i].data[1] == 3);
++    assert(!pw_trigger_extras_rumble(&x, 0, 0, t));              /* no rumble yet: the resistance stays */
++    assert(pw_trigger_extras_rumble(&x, 128, 0, t) && t[0].mode == PW_DS_TRIGGER_VIBRATION && t[0].data[1] == 3);
++    assert(pw_trigger_extras_rumble(&x, 0, 0, t) && t[0].mode == PW_DS_TRIGGER_FEEDBACK && t[1].data[1] == 3);
++    /* Only a resistance: the rumble changes nothing. */
++    pw_trigger_extras_init(&x, 0, 100);
++    assert(pw_trigger_extras_start(&x, t) && t[0].data[1] == 8 && !pw_trigger_extras_rumble(&x, 200, 0, t));
++    /* The game's own effects win from the first. */
++    pw_trigger_extras_init(&x, 100, 100);
++    pw_trigger_extras_game(&x);
++    assert(!pw_trigger_extras_start(&x, t) && !pw_trigger_extras_rumble(&x, 255, 0, t) && !x.sent);
++    pw_trigger_extras_init(&x, 100, 0);
++    assert(pw_trigger_extras_rumble(&x, 255, 0, t));
++    pw_trigger_extras_game(&x);
++    assert(!pw_trigger_extras_rumble(&x, 0, 0, t) && x.sent);   /* sent before: undone at the end */
++}
++
+ /* PS5 PC Game Launcher: a dualsense session's summary, counts only. */
+ static void test_dualsense_summary(void)
+ {
+@@ -619,11 +667,12 @@ int main(void)
+     test_dualsense_state();
+     test_dualsense_feedback();
+     test_dualsense_summary();
++    test_trigger_extras();
+     test_stick_buttons();
+     test_script_pad();
+     test_tuning();
+     printf("wine display passed: frame box copy, newest frame, refusals, concurrent put/take, "
+            "profile bindings to keys and mouse buttons, stick pointer, resized frames, "
+-           "DualSense as XInput, stick directions as keys, scripted controller added to it, dead zones and rumble strength, dualsense summary\n");
++           "DualSense as XInput, stick directions as keys, scripted controller added to it, dead zones and rumble strength, dualsense summary, trigger rumble and resistance\n");
+     return 0;
+ }

@@ -1,0 +1,1875 @@
+From 9e5fe3faf2ed5d88b053c8a6ffea4ba5dc4b5964 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 17 Nov 2026 05:00:00 +0100
+Subject: [PATCH] ps5steam: TCP/UDP tables from the wineserver, statistics
+ plumbing, with PW_REAL_NETTABLES=1; the title's sysctl probe (Wine patch
+ 1187)
+
+PEERS item 34, the rest after Wine 1142-1144. Without nsiproxy.sys the TCP
+and UDP tables were empty and the IP/ICMP/TCP/UDP statistics failed with
+ERROR_NOT_FOUND.
+
+- Wine 1187 (nsi, PW_REAL_NETTABLES=1 only): the TCP tables (all,
+  established, listening) and the UDP endpoint table list the wineserver's
+  sockets (get_tcp_connections, get_udp_endpoints, as nsiproxy.sys does:
+  the game's own). The IPv4 IP/ICMP/TCP/UDP statistics and the IPv4
+  compartment table go through a source with nsiproxy.sys's FreeBSD
+  formulas; that source answers PW_NETSOURCE_UNAVAILABLE on the console for
+  now, so they keep the .22 answer; nothing is filled with zeros.
+- wine/ps5/net/pw_nettables.h: FreeBSD TCP states as MIB_TCP_STATE and back, which
+  rows each table lists, key lookups, nsiproxy.sys's FreeBSD formulas with
+  checks that make a table unavailable instead of inventing values, and
+  the pcblist layout probe; staged into dlls/nsi/ by build_wine_ps5.sh
+  and build_host_wine.sh.
+- native/pw_netctl_ps5.c: with PW_REAL_NETTABLES=1 the title asks sysctl
+  for net.inet.{tcp,udp}.pcblist, net.inet.{tcp,udp,ip,icmp}.stats and the
+  ints ip.ttl, ip.forwarding, tcp.rexmit_min/max, and
+  logs two "PW_WINE64 net sysctl ..." lines: result, errno, sizes against
+  the SDK's FreeBSD 11 sizes, record count and first record length, never
+  contents (the buffer is wiped). Without the switch sysctl is not called.
+- tests: test_pw_nettables (new), test_pw_netctl_ps5 (the probe against a
+  fake sysctl).
+---
+ Makefile                                      |   3 +-
+ native/pw_netctl_ps5.c                        | 139 ++++
+ native/pw_netctl_ps5.h                        |  27 +
+ native/wine64_main.c                          |   6 +-
+ tests/test_build_wine_ps5.py                  |   1 +
+ tests/test_pw_netctl_ps5.c                    | 143 +++-
+ tests/test_pw_nettables.c                     | 252 +++++++
+ tools/build_host_wine.sh                      |   2 +-
+ tools/build_wine_ps5.sh                       |   3 +
+ ...om-a-source-with-pw-real-nettables-1.patch | 672 ++++++++++++++++++
+ wine/ps5/net/pw_nettables.h                   | 431 +++++++++++
+ 11 files changed, 1674 insertions(+), 5 deletions(-)
+ create mode 100644 tests/test_pw_nettables.c
+ create mode 100644 wine/patches/1187-nsi-ps5-tcp-and-udp-tables-and-statistics-from-a-source-with-pw-real-nettables-1.patch
+ create mode 100644 wine/ps5/net/pw_nettables.h
+
+diff --git a/Makefile b/Makefile
+index 6069715..919044a 100644
+--- a/Makefile
++++ b/Makefile
+@@ -179,6 +179,7 @@ $(eval $(call test_rule,test_pw_key_shared,tests/test_pw_key_shared.c,))
+ $(eval $(call test_rule,test_pw_net,tests/test_pw_net.c,))
+ $(eval $(call test_rule,test_pw_netctl,tests/test_pw_netctl.c,))
+ $(eval $(call test_rule,test_pw_netctl_ps5,tests/test_pw_netctl_ps5.c native/pw_netctl_ps5.c,-DPW_NETCTL_PS5_HOST_TEST))
++$(eval $(call test_rule,test_pw_nettables,tests/test_pw_nettables.c,))
+ $(eval $(call test_rule,test_pw_desktop_send,tests/test_pw_desktop_send.c,))
+ $(eval $(call test_rule,test_pw_console_nowin,tests/test_pw_console_nowin.c,))
+ # PS5 PC Game Launcher (d3dx9, Wine patches 1105-1106): the effect compiler's decisions.
+@@ -193,7 +194,7 @@ $(eval $(call test_rule,test_pw_xinput_hid,tests/test_pw_xinput_hid.c,))
+ # PS5 PC Game Launcher (win32u, Wine patches 1147-1148): the PS5 driver's pointer, cursor and window places.
+ $(eval $(call test_rule,test_pw_screen_layout,tests/test_pw_screen_layout.c,-lm))
+ 
+-TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw_netctl_ps5 test_pw_desktop_send test_pw_screen_layout test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
++TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw_netctl_ps5 test_pw_nettables test_pw_desktop_send test_pw_screen_layout test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+ 	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_run \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+diff --git a/native/pw_netctl_ps5.c b/native/pw_netctl_ps5.c
+index fc20a1a..aa4e5a4 100644
+--- a/native/pw_netctl_ps5.c
++++ b/native/pw_netctl_ps5.c
+@@ -1,8 +1,10 @@
+ /* SPDX-License-Identifier: LGPL-2.1-or-later */
+ #include "pw_netctl_ps5.h"
+ #include "../wine/ps5/net/pw_netctl.h"
++#include "../wine/ps5/net/pw_nettables.h"
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <string.h>
+ 
+ static const PwNetctlPs5Ops *current_ops;
+ 
+@@ -34,7 +36,105 @@ int pw_netctl_ps5_export_with(const PwNetctlPs5Ops *ops, const char *switch_valu
+     return status;
+ }
+ 
++/* One pcb list: "name=rc/errno:len:probe:count:record/expected". The list
++ * is read once into a buffer a little larger than the size asked first (it
++ * may grow between the calls); ENOMEM then is reported, not retried. */
++static int probe_pcblist(const PwNetsourcePs5Ops *ops, const char *name, const char *label,
++                         unsigned long long record_size, char *out, unsigned int size)
++{
++    unsigned long len = 0, room;
++    unsigned long long xig_len = 0, record_len = 0;
++    unsigned int count = 0;
++    unsigned char *buf;
++    int rc, err = 0, probe = -1;
++
++    rc = ops->sysctl_name(name, NULL, &len);
++    if (rc) err = ops->last_error();
++    else if (len && len <= PW_NETSOURCE_PROBE_MAX) {
++        room = len + len / 4 + 4096;
++        if (room > PW_NETSOURCE_PROBE_MAX) room = PW_NETSOURCE_PROBE_MAX;
++        if ((buf = ops->alloc(room))) {
++            len = room;
++            rc = ops->sysctl_name(name, buf, &len);
++            if (rc) err = ops->last_error();
++            else probe = pw_netsource_probe_pcblist(buf, len < room ? len : room, ops->xinpgen_size, record_size,
++                                                    &xig_len, &count, &record_len);
++            ops->release(buf, room);
++        } else err = -1;
++    }
++    return snprintf(out, size, " %s=%d/%d:%lu:%d:%u:%llu/%llu", label, rc, err, len, probe, count, record_len,
++                    record_size);
++}
++
++/* One statistics struct: only its size, "name=rc/errno:len/expected" */
++static int probe_stats(const PwNetsourcePs5Ops *ops, const char *name, const char *label,
++                       unsigned long long expected, char *out, unsigned int size)
++{
++    unsigned long len = 0;
++    int rc = ops->sysctl_name(name, NULL, &len), err = rc ? ops->last_error() : 0;
++
++    return snprintf(out, size, " %s=%d/%d:%lu/%llu", label, rc, err, len, expected);
++}
++
++/* the length written so far, whatever snprintf answered (a cut line stays cut) */
++static unsigned int put_len(unsigned int at, int added, unsigned int size)
++{
++    if (added < 0) return at;
++    return (unsigned int)added >= size - at ? size - 1 : at + (unsigned int)added;
++}
++
++int pw_netsource_ps5_probe_with(const PwNetsourcePs5Ops *ops, const char *switch_value)
++{
++    char line[256];
++    unsigned int n;
++
++    if (!ops || !ops->sysctl_name || !ops->last_error || !ops->alloc || !ops->release) return PW_NETCTL_E_ARGS;
++    if (pw_nettables_mode(switch_value) != PW_NETTABLES_REAL) return 1;
++    n = put_len(0, snprintf(line, sizeof(line), "sysctl pcblist xinpgen=%llu", ops->xinpgen_size), sizeof(line));
++    n = put_len(n, probe_pcblist(ops, "net.inet.tcp.pcblist", "tcp", ops->xtcpcb_size, line + n, sizeof(line) - n),
++                sizeof(line));
++    n = put_len(n, probe_pcblist(ops, "net.inet.udp.pcblist", "udp", ops->xinpcb_size, line + n, sizeof(line) - n),
++                sizeof(line));
++    if (ops->log) ops->log(line);
++    n = put_len(0, snprintf(line, sizeof(line), "sysctl stats"), sizeof(line));
++    n = put_len(n, probe_stats(ops, "net.inet.tcp.stats", "tcp", ops->tcpstat_size, line + n, sizeof(line) - n),
++                sizeof(line));
++    n = put_len(n, probe_stats(ops, "net.inet.udp.stats", "udp", ops->udpstat_size, line + n, sizeof(line) - n),
++                sizeof(line));
++    n = put_len(n, probe_stats(ops, "net.inet.ip.stats", "ip", ops->ipstat_size, line + n, sizeof(line) - n),
++                sizeof(line));
++    n = put_len(n, probe_stats(ops, "net.inet.icmp.stats", "icmp", ops->icmpstat_size, line + n, sizeof(line) - n),
++                sizeof(line));
++    /* the values beside the counters that the conversions need (ints) */
++    n = put_len(n, probe_stats(ops, "net.inet.ip.ttl", "ttl", sizeof(int), line + n, sizeof(line) - n), sizeof(line));
++    n = put_len(n, probe_stats(ops, "net.inet.ip.forwarding", "fwd", sizeof(int), line + n, sizeof(line) - n),
++                sizeof(line));
++    n = put_len(n, probe_stats(ops, "net.inet.tcp.rexmit_min", "rxmin", sizeof(int), line + n, sizeof(line) - n),
++                sizeof(line));
++    (void)put_len(n, probe_stats(ops, "net.inet.tcp.rexmit_max", "rxmax", sizeof(int), line + n, sizeof(line) - n),
++                  sizeof(line));
++    if (ops->log) ops->log(line);
++    return 0;
++}
++
+ #ifndef PW_NETCTL_PS5_HOST_TEST
++#include <errno.h>
++#include <sys/types.h>
++#include <sys/socket.h>
++#include <sys/socketvar.h>
++#include <sys/sysctl.h>
++#include <netinet/in.h>
++#include <netinet/in_pcb.h>
++#include <netinet/in_systm.h>
++#include <netinet/ip.h>
++#include <netinet/ip_var.h>
++#include <netinet/tcp.h>
++#include <netinet/tcp_var.h>
++#include <netinet/udp.h>
++#include <netinet/udp_var.h>
++#include <netinet/ip_icmp.h>
++#include <netinet/icmp_var.h>
++
+ int sceNetCtlInit(void);
+ int sceNetCtlGetInfo(int code, void *info);
+ 
+@@ -49,4 +149,43 @@ int pw_netctl_ps5_export(void (*log)(const char *line))
+ 
+     return pw_netctl_ps5_export_with(&ops, getenv(PW_NETTABLES_VARIABLE));
+ }
++
++static int sysctl_name(const char *name, void *old, unsigned long *old_len)
++{
++    size_t len = *old_len;
++    int rc = sysctlbyname(name, old, &len, NULL, 0);
++
++    *old_len = (unsigned long)len;
++    return rc;
++}
++
++static int last_error(void)
++{
++    return errno;
++}
++
++static void *probe_alloc(unsigned long size)
++{
++    return malloc(size);
++}
++
++static void probe_release(void *ptr, unsigned long size)
++{
++    volatile unsigned char *p = ptr;
++
++    while (size--) *p++ = 0;
++    free(ptr);
++}
++
++int pw_netsource_ps5_probe(void (*log)(const char *line))
++{
++    PwNetsourcePs5Ops ops = {
++        sysctl_name, last_error, probe_alloc, probe_release,
++        sizeof(struct xinpgen), sizeof(struct xtcpcb), sizeof(struct xinpcb),
++        sizeof(struct tcpstat), sizeof(struct udpstat), sizeof(struct ipstat), sizeof(struct icmpstat),
++        log
++    };
++
++    return pw_netsource_ps5_probe_with(&ops, getenv(PW_NETTABLES_VARIABLE));
++}
+ #endif
+diff --git a/native/pw_netctl_ps5.h b/native/pw_netctl_ps5.h
+index 5756850..eb3983b 100644
+--- a/native/pw_netctl_ps5.h
++++ b/native/pw_netctl_ps5.h
+@@ -27,4 +27,31 @@ typedef struct PwNetctlPs5Ops {
+  * pw_netctl_error (negative: setting the variable failed). */
+ int pw_netctl_ps5_export_with(const PwNetctlPs5Ops *ops, const char *switch_value);
+ int pw_netctl_ps5_export(void (*log)(const char *line));
++
++/* Wine patch 1187: the probe for a source of the TCP/UDP tables and the
++ * statistics (wine/ps5/net/pw_nettables.h). With PW_REAL_NETTABLES=1 the
++ * title asks sysctl for net.inet.tcp.pcblist, net.inet.udp.pcblist and
++ * net.inet.{tcp,udp,ip,icmp}.stats (and the ints net.inet.ip.ttl,
++ * net.inet.ip.forwarding, net.inet.tcp.rexmit_min/max) and logs, per
++ * name, the call's result,
++ * the size it gives, the size the SDK's FreeBSD 11 headers expect and, for
++ * the pcb lists, whether the first record's length is the SDK's
++ * (pw_netsource_probe_pcblist). Two log lines; only sizes, counts and
++ * error numbers, never a record's contents. Nothing else uses the answers:
++ * they tell whether a source can be built (docs: RUNTIME_23 B34). */
++typedef struct PwNetsourcePs5Ops {
++    int (*sysctl_name)(const char *name, void *old, unsigned long *old_len); /* sysctlbyname, read only */
++    int (*last_error)(void);                                                   /* errno */
++    void *(*alloc)(unsigned long size);
++    void (*release)(void *ptr, unsigned long size);   /* the buffer is wiped first: it held addresses */
++    unsigned long long xinpgen_size, xtcpcb_size, xinpcb_size;                  /* the SDK's sizeof */
++    unsigned long long tcpstat_size, udpstat_size, ipstat_size, icmpstat_size;
++    void (*log)(const char *line);
++} PwNetsourcePs5Ops;
++
++enum { PW_NETSOURCE_PROBE_MAX = 1 << 20 };   /* a pcb list read at most (1 MiB) */
++
++/* Returns 1 when the switch is off (nothing asked), 0 when probed. */
++int pw_netsource_ps5_probe_with(const PwNetsourcePs5Ops *ops, const char *switch_value);
++int pw_netsource_ps5_probe(void (*log)(const char *line));
+ #endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index dd41c77..b3b6851 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -2350,9 +2350,11 @@ int main(int argc, char **argv)
+             }
+         }
+         /* The profile's [debug] env is in this process's environment now. */
+-        /* PS5 PC Game Launcher (net, Wine 1142-1144): with PW_REAL_NETTABLES=1 the console's network for
+-         * Wine's network tables (WINE_PS5_NETCTL); without it libSceNetCtl is not called. */
++        /* PS5 PC Game Launcher (net, Wine 1142-1144, 1187): with PW_REAL_NETTABLES=1 the console's network for
++         * Wine's network tables (WINE_PS5_NETCTL) and the sysctl probe for a TCP/UDP table source (sizes only);
++         * without it neither libSceNetCtl nor sysctl is called. */
+         (void)pw_netctl_ps5_export(net_log);
++        (void)pw_netsource_ps5_probe(net_log);
+         const char *invert = getenv("PW_MOUSE_WHEEL_INVERT");
+         mouse_wheel_invert = invert && invert[0] == '1';
+         const char *overlay = getenv("PW_STALL_OVERLAY"), *dump = getenv("PW_STALL_DUMP");
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index bda81c9..1ac0883 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -158,6 +158,7 @@ def check_vk_runtime_staging() -> None:
+                                      ('input', 'dinput', 'pw_xinput_hid.h'),
+                                      ('net', 'nsi', 'pw_netctl.h'),
+                                      ('net', 'iphlpapi', 'pw_netctl.h'),
++                                     ('net', 'nsi', 'pw_nettables.h'),
+                                      ('win32u', 'win32u', 'pw_screen_layout.h'),
+                                      ('media', 'qasf', 'pw_media_ge.h'),
+                                      ('media', 'winegstreamer', 'pw_media_ge.h'),
+diff --git a/tests/test_pw_netctl_ps5.c b/tests/test_pw_netctl_ps5.c
+index 76cc527..645fa9c 100644
+--- a/tests/test_pw_netctl_ps5.c
++++ b/tests/test_pw_netctl_ps5.c
+@@ -2,11 +2,15 @@
+ /* PS5 PC Game Launcher (net, PEERS item 34): the title's half of Wine
+  * patches 1142-1144 (native/pw_netctl_ps5.c) against a fake libSceNetCtl:
+  * WINE_PS5_NETCTL only with PW_REAL_NETTABLES=1, libSceNetCtl not called
+- * without it, and a log line without addresses. */
++ * without it, and a log line without addresses; and the sysctl probe of
++ * Wine patch 1187 against a fake sysctl: only with the switch, sizes only,
++ * the buffer wiped, bounded reads, a line that never overflows. */
+ #include "../native/pw_netctl_ps5.h"
+ #include "../wine/ps5/net/pw_netctl.h"
+ #include <assert.h>
++#include <errno.h>
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ 
+ static int init_calls, get_calls, set_calls, unset_calls, set_fails, no_network;
+@@ -60,6 +64,142 @@ static void reset(void)
+     log_line[0] = 0;
+ }
+ 
++/* --- the sysctl probe (Wine patch 1187) --- */
++static int sysctl_calls, sysctl_errno, pcb_records, pcb_record_len, pcb_grow, allocs, releases, wiped;
++static unsigned long pcb_reported_len;
++static char logs[2][256];
++static int log_count;
++
++static void put64(unsigned char *p, unsigned long long v)
++{
++    for (int i = 0; i < 8; i++) p[i] = (unsigned char)(v >> (8 * i));
++}
++
++/* a pcb list: xinpgen (32), records of pcb_record_len, xinpgen; each record holds an "address" 0xa5 */
++static int fake_sysctl(const char *name, void *old, unsigned long *old_len)
++{
++    unsigned long need;
++
++    sysctl_calls++;
++    if (sysctl_errno) { errno = sysctl_errno; return -1; }
++    if (strstr(name, "pcblist")) {
++        need = 64 + (unsigned long)pcb_records * (unsigned long)pcb_record_len;
++        if (pcb_reported_len) need = pcb_reported_len;
++        if (!old) { *old_len = need; return 0; }
++        need += (unsigned long)pcb_grow;
++        if (*old_len < need) { errno = ENOMEM; return -1; }
++        unsigned char *b = old;
++        memset(b, 0xa5, need);
++        put64(b, 32); b[8] = (unsigned char)pcb_records; b[9] = b[10] = b[11] = 0;
++        if (pcb_records) put64(b + 32, (unsigned long long)pcb_record_len);
++        *old_len = need;
++        return 0;
++    }
++    if (!strcmp(name, "net.inet.tcp.stats")) *old_len = 880;
++    else if (!strcmp(name, "net.inet.udp.stats")) *old_len = 112;
++    else if (!strcmp(name, "net.inet.ip.stats")) { errno = ENOENT; return -1; }
++    else if (strstr(name, ".stats")) *old_len = 700;
++    else *old_len = 4;
++    return 0;
++}
++
++static int fake_errno(void) { return errno; }
++static void *fake_alloc(unsigned long size) { allocs++; assert(size <= PW_NETSOURCE_PROBE_MAX); return malloc(size); }
++static void fake_release(void *ptr, unsigned long size)
++{
++    releases++;
++    memset(ptr, 0, size);       /* what the title's release does; the probe must hand back the whole buffer */
++    wiped = 1;
++    free(ptr);
++}
++static void probe_log(const char *line)
++{
++    assert(log_count < 2 && strlen(line) < 256);
++    snprintf(logs[log_count++], sizeof(logs[0]), "%s", line);
++}
++
++static void probe_reset(void)
++{
++    sysctl_calls = sysctl_errno = pcb_records = pcb_grow = allocs = releases = wiped = log_count = 0;
++    pcb_record_len = 1312; pcb_reported_len = 0;
++    memset(logs, 0, sizeof(logs));
++}
++
++static void test_probe(void)
++{
++    PwNetsourcePs5Ops ops = { fake_sysctl, fake_errno, fake_alloc, fake_release, 32, 1312, 632, 880, 112, 232, 752,
++                              probe_log };
++    static const char *const off[] = { NULL, "", "0", "2", "1 " };
++
++    for (size_t i = 0; i < sizeof(off) / sizeof(off[0]); i++) {
++        probe_reset();
++        assert(pw_netsource_ps5_probe_with(&ops, off[i]) == 1);
++        assert(!sysctl_calls && !log_count);
++    }
++
++    /* records of the SDK's length: probe 0 (match), counts and lengths only */
++    probe_reset();
++    pcb_records = 3;
++    assert(pw_netsource_ps5_probe_with(&ops, "1") == 0);
++    assert(log_count == 2 && allocs == 2 && releases == 2 && wiped);
++    assert(!strcmp(logs[0], "sysctl pcblist xinpgen=32 tcp=0/0:4000:0:3:1312/1312 udp=0/0:4000:4:3:1312/632"));
++    assert(!strcmp(logs[1], "sysctl stats tcp=0/0:880/880 udp=0/0:112/112 ip=-1/2:0/232 icmp=0/0:700/752 ttl=0/0:4/4 fwd=0/0:4/4 "
++                           "rxmin=0/0:4/4 rxmax=0/0:4/4"));
++    assert(!strstr(logs[0], "a5") && !strstr(logs[0], "165"));
++
++    /* an empty list, then a list that grew past the room: ENOMEM reported, nothing retried */
++    probe_reset();
++    assert(pw_netsource_ps5_probe_with(&ops, "1") == 0);
++    assert(strstr(logs[0], "tcp=0/0:64:1:0:0/1312"));
++    probe_reset();
++    pcb_records = 2; pcb_grow = 100000;
++    assert(pw_netsource_ps5_probe_with(&ops, "1") == 0);
++    assert(strstr(logs[0], "tcp=-1/12:"));
++    assert(allocs == releases);
++
++    /* sysctl refused (a title may not read them): the error numbers, no buffer */
++    probe_reset();
++    sysctl_errno = EPERM;
++    assert(pw_netsource_ps5_probe_with(&ops, "1") == 0);
++    assert(!allocs);
++    assert(!strcmp(logs[0], "sysctl pcblist xinpgen=32 tcp=-1/1:0:-1:0:0/1312 udp=-1/1:0:-1:0:0/632"));
++    assert(!strcmp(logs[1], "sysctl stats tcp=-1/1:0/880 udp=-1/1:0/112 ip=-1/1:0/232 icmp=-1/1:0/752 ttl=-1/1:0/4 fwd=-1/1:0/4 "
++                           "rxmin=-1/1:0/4 rxmax=-1/1:0/4"));
++
++    /* a list larger than the limit is not read */
++    probe_reset();
++    pcb_reported_len = PW_NETSOURCE_PROBE_MAX + 1;
++    assert(pw_netsource_ps5_probe_with(&ops, "1") == 0);
++    assert(!allocs && strstr(logs[0], "tcp=0/0:1048577:-1:0:0/1312"));
++
++    /* a list just under the limit: the room is capped at it */
++    probe_reset();
++    pcb_reported_len = PW_NETSOURCE_PROBE_MAX - 10;
++    assert(pw_netsource_ps5_probe_with(&ops, "1") == 0);
++    assert(allocs == 2 && releases == 2);
++
++    /* huge sizes never overflow the line */
++    {
++        PwNetsourcePs5Ops big = ops;
++        big.xinpgen_size = big.xtcpcb_size = big.xinpcb_size = big.tcpstat_size = big.udpstat_size = ~0ull;
++        big.ipstat_size = big.icmpstat_size = ~0ull;
++        probe_reset();
++        sysctl_errno = 2147483647;
++        assert(pw_netsource_ps5_probe_with(&big, "1") == 0 && log_count == 2);
++    }
++
++    /* missing calls are refused; no log is fine */
++    {
++        PwNetsourcePs5Ops bad = ops;
++        bad.log = NULL;
++        probe_reset();
++        assert(pw_netsource_ps5_probe_with(&bad, "1") == 0 && !log_count);
++        bad.alloc = NULL;
++        assert(pw_netsource_ps5_probe_with(&bad, "1") == PW_NETCTL_E_ARGS);
++    }
++    assert(pw_netsource_ps5_probe_with(NULL, "1") == PW_NETCTL_E_ARGS);
++}
++
+ int main(void)
+ {
+     static const PwNetctlPs5Ops ops = { fake_init, fake_get, fake_set, fake_unset, fake_log };
+@@ -105,6 +245,7 @@ int main(void)
+         assert(pw_netctl_ps5_export_with(&no_init, "1") == PW_NETCTL_E_ARGS);
+     }
+     assert(pw_netctl_ps5_export_with(NULL, "1") == PW_NETCTL_E_ARGS);
++    test_probe();
+     puts("test_pw_netctl_ps5: ok");
+     return 0;
+ }
+diff --git a/tests/test_pw_nettables.c b/tests/test_pw_nettables.c
+new file mode 100644
+index 0000000..64b9406
+--- /dev/null
++++ b/tests/test_pw_nettables.c
+@@ -0,0 +1,252 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (net, PEERS item 34, Wine patch 1187): the source-free
++ * part of nsi.dll's TCP/UDP tables and statistics (wine/ps5/net/pw_nettables.h):
++ * FreeBSD TCP states as MIB_TCP_STATE, which rows each table lists, key
++ * lookups, nsiproxy.sys's FreeBSD formulas, the refusals that keep a table
++ * unavailable instead of filling it with invented values, and the title's
++ * pcblist layout probe. */
++#include "../wine/ps5/net/pw_nettables.h"
++#include <assert.h>
++#include <stdlib.h>
++#include <stdio.h>
++#include <string.h>
++
++static struct pw_net_endpoint v4( unsigned char a, unsigned char b, unsigned char c, unsigned char d,
++                                  unsigned short port )
++{
++    struct pw_net_endpoint ep;
++
++    memset( &ep, 0, sizeof(ep) );
++    ep.family = PW_NET_AF_INET;
++    ep.port = port;
++    ep.addr[0] = a; ep.addr[1] = b; ep.addr[2] = c; ep.addr[3] = d;
++    return ep;
++}
++
++static struct pw_net_tcp_conn conn( struct pw_net_endpoint l, struct pw_net_endpoint r, unsigned int state )
++{
++    struct pw_net_tcp_conn c;
++
++    memset( &c, 0, sizeof(c) );
++    c.local = l; c.remote = r; c.bsd_state = state; c.pid = 42;
++    return c;
++}
++
++static void test_states( void )
++{
++    /* netinet/tcp_fsm.h and tcpmib.h, as nsiproxy.sys's tcp.c maps them */
++    assert( pw_net_tcp_state( PW_BSD_TCPS_CLOSED ) == 1 );
++    assert( pw_net_tcp_state( PW_BSD_TCPS_LISTEN ) == 2 );
++    assert( pw_net_tcp_state( PW_BSD_TCPS_SYN_SENT ) == 3 );
++    assert( pw_net_tcp_state( PW_BSD_TCPS_SYN_RECEIVED ) == 4 );
++    assert( pw_net_tcp_state( PW_BSD_TCPS_ESTABLISHED ) == 5 );
++    assert( pw_net_tcp_state( PW_BSD_TCPS_CLOSE_WAIT ) == 8 );
++    assert( pw_net_tcp_state( PW_BSD_TCPS_FIN_WAIT_1 ) == 6 );
++    assert( pw_net_tcp_state( PW_BSD_TCPS_CLOSING ) == 9 );
++    assert( pw_net_tcp_state( PW_BSD_TCPS_LAST_ACK ) == 10 );
++    assert( pw_net_tcp_state( PW_BSD_TCPS_FIN_WAIT_2 ) == 7 );
++    assert( pw_net_tcp_state( PW_BSD_TCPS_TIME_WAIT ) == 11 );
++    assert( pw_net_tcp_state( 11 ) == 0 );
++    assert( pw_net_tcp_state( ~0u ) == 0 );
++    /* the wineserver's MIB states back to FreeBSD's: the inverse, nothing else (Wine 1187, review) */
++    {
++        unsigned int mib;
++        for (mib = 1; mib <= 11; mib++) assert( pw_net_tcp_state( pw_net_bsd_tcp_state( mib ) ) == mib );
++        assert( pw_net_bsd_tcp_state( 0 ) == ~0u && pw_net_tcp_state( pw_net_bsd_tcp_state( 0 ) ) == 0 );
++        assert( pw_net_bsd_tcp_state( 12 ) == ~0u && pw_net_bsd_tcp_state( ~0u ) == ~0u );
++        assert( pw_net_bsd_tcp_state( 5 ) == PW_BSD_TCPS_ESTABLISHED && pw_net_bsd_tcp_state( 2 ) == PW_BSD_TCPS_LISTEN );
++    }
++}
++
++static void test_tcp_tables( void )
++{
++    struct pw_net_tcp_conn c[6];
++    struct pw_net_endpoint any = v4( 0, 0, 0, 0, 0 ), l, r;
++    unsigned int rows[8], n;
++
++    c[0] = conn( v4( 0, 0, 0, 0, 3074 ), any, PW_BSD_TCPS_LISTEN );
++    c[1] = conn( v4( 192, 168, 1, 5, 50000 ), v4( 1, 2, 3, 4, 443 ), PW_BSD_TCPS_ESTABLISHED );
++    c[2] = conn( v4( 192, 168, 1, 5, 50001 ), v4( 1, 2, 3, 4, 443 ), PW_BSD_TCPS_CLOSE_WAIT );
++    c[3] = conn( v4( 192, 168, 1, 5, 50002 ), v4( 1, 2, 3, 4, 443 ), 99 );           /* no state: dropped */
++    c[4] = conn( v4( 192, 168, 1, 5, 50003 ), v4( 1, 2, 3, 4, 443 ), PW_BSD_TCPS_ESTABLISHED );
++    c[4].remote.family = PW_NET_AF_INET6;                                              /* mixed families: dropped */
++    c[5] = conn( v4( 192, 168, 1, 5, 50004 ), v4( 1, 2, 3, 4, 443 ), PW_BSD_TCPS_TIME_WAIT );
++    c[5].local.addr[7] = 1;                                                            /* IPv4 with junk: dropped */
++
++    n = pw_net_tcp_select( c, 6, PW_NET_TCP_ALL, rows, 8 );
++    assert( n == 3 && rows[0] == 0 && rows[1] == 1 && rows[2] == 2 );
++    n = pw_net_tcp_select( c, 6, PW_NET_TCP_ESTAB, rows, 8 );
++    assert( n == 1 && rows[0] == 1 );
++    n = pw_net_tcp_select( c, 6, PW_NET_TCP_LISTEN, rows, 8 );
++    assert( n == 1 && rows[0] == 0 );
++    /* more rows than room: the count is the whole, only max indexes are written */
++    rows[1] = 77;
++    n = pw_net_tcp_select( c, 6, PW_NET_TCP_ALL, rows, 1 );
++    assert( n == 3 && rows[0] == 0 && rows[1] == 77 );
++    assert( pw_net_tcp_select( c, 6, PW_NET_TCP_ALL, NULL, 0 ) == 3 );
++    assert( pw_net_tcp_select( c, 6, 7, rows, 8 ) == 0 );
++
++    l = v4( 192, 168, 1, 5, 50001 ); r = v4( 1, 2, 3, 4, 443 );
++    assert( pw_net_tcp_find( c, 6, PW_NET_TCP_ALL, &l, &r ) == 2 );
++    assert( pw_net_tcp_find( c, 6, PW_NET_TCP_ESTAB, &l, &r ) == -1 );
++    r.port = 444;
++    assert( pw_net_tcp_find( c, 6, PW_NET_TCP_ALL, &l, &r ) == -1 );
++    l = v4( 192, 168, 1, 5, 50002 ); r.port = 443;
++    assert( pw_net_tcp_find( c, 6, PW_NET_TCP_ALL, &l, &r ) == -1 );                /* a dropped row is not found */
++
++    assert( pw_net_tcp_current( c, 6 ) == 2 );                                         /* ESTABLISHED + CLOSE_WAIT */
++    assert( pw_net_tcp_current( c, 0 ) == 0 );
++}
++
++static void test_udp_tables( void )
++{
++    struct pw_net_udp_endpoint e[3];
++    struct pw_net_endpoint l;
++    unsigned int rows[4];
++
++    memset( e, 0, sizeof(e) );
++    e[0].local = v4( 0, 0, 0, 0, 3074 );
++    e[1].local = v4( 0, 0, 0, 0, 53 ); e[1].local.family = 17;                       /* no family: dropped */
++    e[2].local.family = PW_NET_AF_INET6; e[2].local.port = 3478; e[2].local.addr[15] = 1; e[2].local.scope_id = 0;
++    assert( pw_net_udp_select( e, 3, rows, 4 ) == 2 && rows[0] == 0 && rows[1] == 2 );
++    l = e[2].local;
++    assert( pw_net_udp_find( e, 3, &l ) == 2 );
++    l.scope_id = 3;
++    assert( pw_net_udp_find( e, 3, &l ) == -1 );
++    l = e[1].local;
++    assert( pw_net_udp_find( e, 3, &l ) == -1 );
++}
++
++static void test_tcp_stats( void )
++{
++    struct pw_net_bsd_tcpstat in;
++    struct pw_net_tcp_stats out;
++
++    memset( &in, 0, sizeof(in) );
++    in.connattempt = 10; in.accepts = 2; in.conndrops = 1; in.drops = 3; in.rcvtotal = 0x100000005ull;
++    in.sndtotal = 500; in.sndrexmitpack = 20; in.sndctrl = 30; in.closed = 25;
++    in.rcvbadsum = 1; in.rcvbadoff = 2; in.rcvmemdrop = 3; in.rcvshort = 4; in.connects = 9;
++    in.rexmit_min_ms = 30; in.rexmit_max_ms = 64000;
++    assert( !pw_net_tcp_stats_from_bsd( &in, 2, &out ) );
++    assert( out.rto_algo == 4 && out.rto_min == 30 && out.rto_max == 64000 && out.max_conns == ~0u );
++    assert( out.active_opens == 10 && out.passive_opens == 2 && out.attempt_fails == 1 && out.est_rsts == 3 );
++    assert( out.cur_est == 2 && out.in_segs == 0x100000005ull && out.out_segs == 480 && out.retrans_segs == 20 );
++    assert( out.out_rsts == 5 && out.in_errs == 10 && out.num_conns == 9 );
++
++    /* not FreeBSD's counters, or no limits: unavailable, nothing reported */
++    in.sndrexmitpack = 501;
++    assert( pw_net_tcp_stats_from_bsd( &in, 2, &out ) == -1 );
++    in.sndrexmitpack = 20; in.closed = 31;
++    assert( pw_net_tcp_stats_from_bsd( &in, 2, &out ) == -1 );
++    in.closed = 25; in.rexmit_min_ms = 0;
++    assert( pw_net_tcp_stats_from_bsd( &in, 2, &out ) == -1 );
++    in.rexmit_min_ms = 70000;
++    assert( pw_net_tcp_stats_from_bsd( &in, 2, &out ) == -1 );
++    /* 32-bit counters wrap */
++    in.rexmit_min_ms = 30; in.connattempt = 0x100000001ull;
++    assert( !pw_net_tcp_stats_from_bsd( &in, 0, &out ) && out.active_opens == 1 );
++}
++
++static void test_udp_ip_icmp_stats( void )
++{
++    struct pw_net_bsd_udpstat u;
++    struct pw_net_udp_stats uo;
++    struct pw_net_bsd_ipstat ip;
++    struct pw_net_ip_stats io;
++    static struct pw_net_bsd_icmpstat ic;
++    static struct pw_net_icmp_stats co;
++    unsigned int i;
++
++    memset( &u, 0, sizeof(u) );
++    u.ipackets = 7; u.opackets = 8; u.noport = 2; u.hdrops = 1; u.badsum = 1; u.fullsock = 1; u.badlen = 1;
++    assert( !pw_net_udp_stats_from_bsd( &u, 3, &uo ) );
++    assert( uo.in_dgrams == 7 && uo.out_dgrams == 8 && uo.no_ports == 2 && uo.in_errs == 4 && uo.num_addrs == 3 );
++
++    memset( &ip, 0, sizeof(ip) );
++    ip.total = 100; ip.badhlen = 1; ip.badsum = 1; ip.tooshort = 1; ip.badlen = 1; ip.badvers = 1; ip.badoptions = 1;
++    ip.cantforward = 2; ip.badaddr = 2; ip.notmember = 2; ip.noproto = 3; ip.fragdropped = 4; ip.delivered = 90;
++    ip.localout = 80; ip.odropped = 5; ip.noroute = 6; ip.fragtimeout = 30; ip.fragments = 10; ip.reassembled = 7;
++    ip.fragmented = 3; ip.cantfrag = 1; ip.ofragments = 6; ip.default_ttl = 64; ip.forwarding = 0;
++    assert( !pw_net_ip_stats_from_bsd( &ip, &io ) );
++    assert( io.in_recv == 100 && io.in_hdr_errs == 6 && io.in_addr_errs == 6 && io.in_unk_protos == 3 );
++    assert( io.in_discards == 4 && io.in_delivers == 90 && io.out_reqs == 80 && io.out_discards == 5 );
++    assert( io.out_no_routes == 6 && io.reasm_timeout == 30 && io.reasm_reqds == 10 && io.reasm_oks == 7 );
++    assert( io.reasm_fails == 3 && io.frag_oks == 3 && io.frag_fails == 1 && io.frag_creates == 6 );
++    assert( io.default_ttl == 64 && io.not_forwarding == 1 && io.routing_discards == 0 );
++    ip.reassembled = 11;
++    assert( pw_net_ip_stats_from_bsd( &ip, &io ) == -1 );
++    ip.reassembled = 7; ip.default_ttl = 0;
++    assert( pw_net_ip_stats_from_bsd( &ip, &io ) == -1 );
++    ip.default_ttl = 256;
++    assert( pw_net_ip_stats_from_bsd( &ip, &io ) == -1 );
++    ip.default_ttl = 64; ip.forwarding = 1;      /* routing discards would be unknown */
++    assert( pw_net_ip_stats_from_bsd( &ip, &io ) == -1 );
++
++    memset( &ic, 0, sizeof(ic) );
++    ic.badcode = 1; ic.checksum = 1; ic.tooshort = 1; ic.badlen = 1; ic.oldshort = 2; ic.oldicmp = 3;
++    ic.inhist[0] = 5; ic.inhist[8] = 6; ic.inhist[40] = 1; ic.outhist[3] = 4; ic.outhist[8] = 2;
++    memset( &co, 0xff, sizeof(co) );
++    assert( !pw_net_icmp_stats_from_bsd( &ic, &co ) );
++    assert( co.in_errors == 4 && co.in_msgs == 16 && co.out_errors == 5 && co.out_msgs == 11 );
++    assert( co.in_type_counts[0] == 5 && co.in_type_counts[8] == 6 && co.in_type_counts[40] == 1 );
++    assert( co.out_type_counts[3] == 4 && co.out_type_counts[8] == 2 );
++    for (i = 41; i < PW_NET_ICMP_TYPES; i++) assert( !co.in_type_counts[i] && !co.out_type_counts[i] );
++}
++
++static void put64( unsigned char *p, unsigned long long v )
++{
++    int i;
++
++    for (i = 0; i < 8; i++) p[i] = (unsigned char)(v >> (8 * i));
++}
++
++static void test_probe( void )
++{
++    unsigned char buf[256];
++    unsigned long long xig_len, rec;
++    unsigned int count;
++
++    memset( buf, 0, sizeof(buf) );
++    put64( buf, 32 ); buf[8] = 2; buf[9] = 1;          /* xig_count 258 */
++    put64( buf + 32, 120 );
++    assert( pw_netsource_probe_pcblist( buf, 32 + 120 + 32, 32, 120, &xig_len, &count, &rec ) == PW_NETPROBE_MATCH );
++    assert( xig_len == 32 && count == 258 && rec == 120 );
++    assert( pw_netsource_probe_pcblist( buf, 32 + 120 + 32, 32, 128, &xig_len, &count, &rec ) == PW_NETPROBE_RECORD );
++    assert( rec == 120 );
++    assert( pw_netsource_probe_pcblist( buf, 32 + 120 + 32, 24, 120, &xig_len, &count, &rec ) == PW_NETPROBE_HEADER );
++    assert( pw_netsource_probe_pcblist( buf, 64, 32, 120, &xig_len, &count, &rec ) == PW_NETPROBE_EMPTY && !rec );
++    assert( pw_netsource_probe_pcblist( buf, 11, 32, 120, &xig_len, &count, &rec ) == PW_NETPROBE_SHORT );
++    assert( !xig_len && !count && !rec );
++    /* a header longer than the answer */
++    assert( pw_netsource_probe_pcblist( buf, 20, 32, 120, &xig_len, &count, &rec ) == PW_NETPROBE_HEADER );
++    /* fuzz: never reads past len (ASan), and a match always has both lengths */
++    {
++        unsigned int seed = 12345, i, j, len;
++
++        for (i = 0; i < 100000; i++)
++        {
++            unsigned char *b;
++
++            len = (seed = seed * 1103515245u + 12345u) >> 24;
++            b = (unsigned char *)malloc( len ? len : 1 );
++            for (j = 0; j < len; j++) b[j] = (unsigned char)((seed = seed * 1103515245u + 12345u) >> 16);
++            if (len >= 8 && (seed & 1)) put64( b, 32 );
++            if (len >= 40 && (seed & 2)) put64( b + 32, 120 );
++            if (pw_netsource_probe_pcblist( b, len, 32, 120, &xig_len, &count, &rec ) == PW_NETPROBE_MATCH)
++                assert( xig_len == 32 && rec == 120 && len > 64 );
++            free( b );
++        }
++    }
++}
++
++int main( void )
++{
++    test_states();
++    test_tcp_tables();
++    test_udp_tables();
++    test_tcp_stats();
++    test_udp_ip_icmp_stats();
++    test_probe();
++    printf( "test_pw_nettables: ok\n" );
++    return 0;
++}
+diff --git a/tools/build_host_wine.sh b/tools/build_host_wine.sh
+index 602a276..5e7d86e 100755
+--- a/tools/build_host_wine.sh
++++ b/tools/build_host_wine.sh
+@@ -75,7 +75,7 @@ staged="time/pw_qpc_clock.h:dlls/ntdll input/pw_key_shared.h:dlls/win32u input/p
+  threads/pw_thread_priority.h:server input/pw_mapvk.h:dlls/win32u input/pw_xinput_hid.h:dlls/xinput1_3
+  input/pw_xinput_hid.h:dlls/dinput media/pw_media_ge.h:dlls/qasf media/pw_media_ge.h:dlls/winegstreamer
+  children/pw_children_rules.h:dlls/ntdll/unix children/pw_children_rules.h:dlls/win32u children/pw_children_rules.h:server
+- children/pw_children_allow.h:dlls/ntdll/unix children/pw_children_budget.h:server"
++ children/pw_children_allow.h:dlls/ntdll/unix children/pw_children_budget.h:server net/pw_nettables.h:dlls/nsi"
+ for entry in $staged; do
+     cp "$root/wine/ps5/${entry%%:*}" "$tree/${entry#*:}/" || fail "cannot stage wine/ps5/${entry%%:*} in ${entry#*:}"
+ done
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 1787b5b..93132bd 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -352,6 +352,9 @@ cp "$root/wine/ps5/net/pw_netctl.h" "$tree/dlls/nsi/pw_netctl.h" ||
+     fail "cannot stage the console's network rules for nsi"
+ cp "$root/wine/ps5/net/pw_netctl.h" "$tree/dlls/iphlpapi/pw_netctl.h" ||
+     fail "cannot stage the console's network rules for iphlpapi"
++# PS5 PC Game Launcher (net, Wine patch 1187): the TCP/UDP tables' and the statistics' conversions, which nsi.c includes.
++cp "$root/wine/ps5/net/pw_nettables.h" "$tree/dlls/nsi/pw_nettables.h" ||
++    fail "cannot stage the network tables' conversions for nsi"
+ # PS5 PC Game Launcher (memory, Wine patches 1089-1094): virtual memory's decisions, which virtual.c includes.
+ cp "$root/wine/ps5/memory/pw_wine_vm.h" "$tree/dlls/ntdll/unix/pw_wine_vm.h" ||
+     fail "cannot stage the virtual-memory rules"
+diff --git a/wine/patches/1187-nsi-ps5-tcp-and-udp-tables-and-statistics-from-a-source-with-pw-real-nettables-1.patch b/wine/patches/1187-nsi-ps5-tcp-and-udp-tables-and-statistics-from-a-source-with-pw-real-nettables-1.patch
+new file mode 100644
+index 0000000..393e56c
+--- /dev/null
++++ b/wine/patches/1187-nsi-ps5-tcp-and-udp-tables-and-statistics-from-a-source-with-pw-real-nettables-1.patch
+@@ -0,0 +1,672 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Tue, 17 Nov 2026 05:00:00 +0100
++Subject: [PATCH] nsi: PS5: TCP and UDP tables from the wineserver, statistics
++ from a source, with PW_REAL_NETTABLES=1.
++
++A title cannot start winedevice, so nsiproxy.sys never runs and nsi.dll
++answers NSI requests itself (patches 1018, 1051, 1142). The TCP and UDP
++tables (GetTcpTable, GetExtendedTcpTable, GetUdpTable, GetExtendedUdpTable)
++and the IP, ICMP, TCP and UDP statistics (GetIpStatistics,
++GetIcmpStatistics, GetTcpStatistics, GetUdpStatistics) were unknown tables
++there: an empty table, or ERROR_NOT_FOUND.
++
++With PW_REAL_NETTABLES=1 nsi.dll now lists the TCP connections (all,
++established, listening) with their state and process, and the UDP
++endpoints, from the wineserver's get_tcp_connections and get_udp_endpoints,
++the requests nsiproxy.sys's tcp.c and udp.c make: the sockets of the
++game's processes, which is what Wine lists on any host. The title's
++server has them (server/sock.c, state by getsockopt TCP_INFO). More than
++1024 rows, or a failed request, keep the old answer.
++
++The statistics (IPv4 IP/ICMP/TCP/UDP, and the IPv4 compartment) go through
++a source with nsiproxy.sys's FreeBSD formulas; tcpCurrEstab is counted
++from the connection table, not left at 0. On the console that source is
++not there yet: FreeBSD's would be sysctl net.inet.*.stats; whether a title
++may read them, and in which layout, is what the title's probe logs with
++PW_REAL_NETTABLES=1 ("PW_WINE64 net sysctl ..."), and nsi.dll has no call
++that reaches them. So they answer PW_NETSOURCE_UNAVAILABLE and keep the
++old answer. Counters the source does not give, or that are not FreeBSD's
++as expected, make a table unavailable: nothing is filled with zeros or
++invented. The conversions and checks are in wine/ps5/net/pw_nettables.h,
++tested on the host.
++
++Logged once with the switch: "wine: PW_REAL_NETTABLES=1: NSI table <n>
++asked for; ...", with the table's number only, no address.
++Without PW_REAL_NETTABLES=1 nothing changes. Nothing changes where
++nsiproxy.sys runs.
++---
++ dlls/nsi/nsi.c | 594 +++++++++++++++++++++++++++++++++++++++++++++++++
++ 1 file changed, 594 insertions(+)
++
++diff --git a/dlls/nsi/nsi.c b/dlls/nsi/nsi.c
++index 23c31fb..6a14ecd 100644
++--- a/dlls/nsi/nsi.c
+++++ b/dlls/nsi/nsi.c
++@@ -28,7 +28,9 @@
++ #include "netiodef.h"
++ #include "wine/nsi.h"
++ #include "wine/debug.h"
+++#include "wine/server.h"
++ #include "pw_netctl.h"
+++#include "pw_nettables.h"
++ 
++ WINE_DEFAULT_DEBUG_CHANNEL(nsi);
++ 
++@@ -569,6 +571,594 @@ static const struct nsi_fallback_table *nsi_fallback_find( const NPI_MODULEID *m
++     return NULL;
++ }
++ 
+++/* The TCP and UDP tables and the IP, ICMP, TCP and UDP statistics (Wine
+++ * patch 1187, PW_REAL_NETTABLES=1 only).  nsiproxy.sys answers them from
+++ * the wineserver (the connections and endpoints) and the Unix host (the
+++ * statistics); without it they were answered as unknown tables: an empty
+++ * TCP or UDP table, ERROR_NOT_FOUND for the statistics.  With the switch
+++ * they are taken from a source (nettables_source()) and listed as
+++ * nsiproxy.sys lists them on a FreeBSD host (wine/ps5/net/pw_nettables.h
+++ * has the conversions).  A table whose source is unavailable keeps the old
+++ * answer: nothing is filled with zeros or invented.  The statistics are
+++ * served for IPv4 only. */
+++static const NPI_MODULEID nsi_fallback_udp_moduleid = NSI_FALLBACK_MS_MODULEID( 0x02 );
+++static const NPI_MODULEID nsi_fallback_tcp_moduleid = NSI_FALLBACK_MS_MODULEID( 0x03 );
+++
+++static USHORT swap_port( USHORT port );
+++
+++/* The game's own sockets, from the wineserver, as nsiproxy.sys lists them
+++ * (its tcp.c and udp.c ask the same requests): a connection's family, owner,
+++ * MIB state (the server's getsockopt TCP_INFO), endpoints and ports in
+++ * network order.  Converted to the source's rows; a family that is neither
+++ * IPv4 nor IPv6 keeps its number and pw_nettables.h drops the row. */
+++static void nettables_tcp_from_server( const union tcp_connection *conns, UINT n, struct pw_net_tcp_conn *rows )
+++{
+++    UINT i;
+++
+++    for (i = 0; i < n; i++)
+++    {
+++        const union tcp_connection *c = conns + i;
+++        struct pw_net_tcp_conn *row = rows + i;
+++
+++        memset( row, 0, sizeof(*row) );
+++        row->local.family = row->remote.family = (USHORT)c->common.family;
+++        row->bsd_state = pw_net_bsd_tcp_state( c->common.state );
+++        row->pid = c->common.owner;
+++        if (c->common.family == PW_NET_AF_INET)
+++        {
+++            memcpy( row->local.addr, &c->ipv4.local_addr, 4 );
+++            memcpy( row->remote.addr, &c->ipv4.remote_addr, 4 );
+++            row->local.port = swap_port( (USHORT)c->ipv4.local_port );
+++            row->remote.port = swap_port( (USHORT)c->ipv4.remote_port );
+++        }
+++        else if (c->common.family == PW_NET_AF_INET6)
+++        {
+++            memcpy( row->local.addr, c->ipv6.local_addr, 16 );
+++            memcpy( row->remote.addr, c->ipv6.remote_addr, 16 );
+++            row->local.scope_id = c->ipv6.local_scope_id;
+++            row->remote.scope_id = c->ipv6.remote_scope_id;
+++            row->local.port = swap_port( (USHORT)c->ipv6.local_port );
+++            row->remote.port = swap_port( (USHORT)c->ipv6.remote_port );
+++        }
+++    }
+++}
+++
+++static void nettables_udp_from_server( const union udp_endpoint *eps, UINT n, struct pw_net_udp_endpoint *rows )
+++{
+++    UINT i;
+++
+++    for (i = 0; i < n; i++)
+++    {
+++        const union udp_endpoint *e = eps + i;
+++        struct pw_net_udp_endpoint *row = rows + i;
+++
+++        memset( row, 0, sizeof(*row) );
+++        row->local.family = (USHORT)e->common.family;
+++        row->pid = e->common.owner;
+++        if (e->common.family == PW_NET_AF_INET)
+++        {
+++            memcpy( row->local.addr, &e->ipv4.addr, 4 );
+++            row->local.port = swap_port( (USHORT)e->ipv4.port );
+++        }
+++        else if (e->common.family == PW_NET_AF_INET6)
+++        {
+++            memcpy( row->local.addr, e->ipv6.addr, 16 );
+++            row->local.scope_id = e->ipv6.scope_id;
+++            row->local.port = swap_port( (USHORT)e->ipv6.port );
+++        }
+++    }
+++}
+++
+++/* One request to the wineserver for at most max rows; more than max, a
+++ * failed request or a reply shorter than its count: unavailable. */
+++static int nettables_server( int kind, void *data, UINT max, UINT *count )
+++{
+++    UINT size = kind == PW_NETSOURCE_TCP_CONNS ? sizeof(union tcp_connection) : sizeof(union udp_endpoint);
+++    void *reply_rows;
+++    NTSTATUS status;
+++    UINT n = 0, got = 0;
+++
+++    if (!(reply_rows = HeapAlloc( GetProcessHeap(), 0, (SIZE_T)size * max ))) return PW_NETSOURCE_UNAVAILABLE;
+++    if (kind == PW_NETSOURCE_TCP_CONNS)
+++    {
+++        SERVER_START_REQ( get_tcp_connections )
+++        {
+++            req->state_filter = 0;
+++            wine_server_set_reply( req, reply_rows, size * max );
+++            if (!(status = wine_server_call( req )))
+++            {
+++                n = reply->count;
+++                got = wine_server_reply_size( reply ) / size;
+++            }
+++        }
+++        SERVER_END_REQ;
+++    }
+++    else
+++    {
+++        SERVER_START_REQ( get_udp_endpoints )
+++        {
+++            wine_server_set_reply( req, reply_rows, size * max );
+++            if (!(status = wine_server_call( req )))
+++            {
+++                n = reply->count;
+++                got = wine_server_reply_size( reply ) / size;
+++            }
+++        }
+++        SERVER_END_REQ;
+++    }
+++    if (status || n > max || got < n)
+++    {
+++        HeapFree( GetProcessHeap(), 0, reply_rows );
+++        return PW_NETSOURCE_UNAVAILABLE;
+++    }
+++    if (kind == PW_NETSOURCE_TCP_CONNS) nettables_tcp_from_server( reply_rows, n, data );
+++    else nettables_udp_from_server( reply_rows, n, data );
+++    HeapFree( GetProcessHeap(), 0, reply_rows );
+++    *count = n;
+++    return 0;
+++}
+++
+++/* The connections and endpoints are the wineserver's sockets: the game's
+++ * own (every process of this server), which is what nsiproxy.sys lists
+++ * too; the console's other sockets are not the title's to list.  The
+++ * statistics have no source on the console yet: FreeBSD's would be sysctl
+++ * net.inet.{tcp,udp,ip,icmp}.stats; whether a title may read them, and in
+++ * which layout, is what the title's probe logs with PW_REAL_NETTABLES=1
+++ * ("PW_WINE64 net sysctl ..."), and nsi.dll has no call that reaches them,
+++ * so those kinds are PW_NETSOURCE_UNAVAILABLE.  A source fills at most max
+++ * rows (or one struct) of the kind's type in data and returns 0; asked
+++ * with no data it only says whether it is available. */
+++static int nettables_source( int kind, void *data, UINT max, UINT *count )
+++{
+++    *count = 0;
+++    if (kind != PW_NETSOURCE_TCP_CONNS && kind != PW_NETSOURCE_UDP_ENDPOINTS) return PW_NETSOURCE_UNAVAILABLE;
+++    if (!data || !max) return 0;
+++    return nettables_server( kind, data, max, count );
+++}
+++
+++enum nsi_source_table
+++{
+++    NSI_SOURCE_NONE, NSI_SOURCE_TCP_ALL, NSI_SOURCE_TCP_ESTAB, NSI_SOURCE_TCP_LISTEN, NSI_SOURCE_UDP_ENDPOINT,
+++    NSI_SOURCE_TCP_STATS, NSI_SOURCE_UDP_STATS, NSI_SOURCE_IP_STATS, NSI_SOURCE_ICMP_STATS, NSI_SOURCE_IP_CMPT
+++};
+++
+++static int nsi_source_table( const NPI_MODULEID *module, UINT_PTR table )
+++{
+++    static LONG reported;
+++    int which = NSI_SOURCE_NONE;
+++
+++    if (!module || nettables() != PW_NETTABLES_REAL) return NSI_SOURCE_NONE;
+++    if (NmrIsEqualNpiModuleId( module, &nsi_fallback_tcp_moduleid ))
+++    {
+++        if (table == NSI_TCP_ALL_TABLE) which = NSI_SOURCE_TCP_ALL;
+++        else if (table == NSI_TCP_ESTAB_TABLE) which = NSI_SOURCE_TCP_ESTAB;
+++        else if (table == NSI_TCP_LISTEN_TABLE) which = NSI_SOURCE_TCP_LISTEN;
+++        else if (table == NSI_TCP_STATS_TABLE) which = NSI_SOURCE_TCP_STATS;
+++    }
+++    else if (NmrIsEqualNpiModuleId( module, &nsi_fallback_udp_moduleid ))
+++    {
+++        if (table == NSI_UDP_ENDPOINT_TABLE) which = NSI_SOURCE_UDP_ENDPOINT;
+++        else if (table == NSI_UDP_STATS_TABLE) which = NSI_SOURCE_UDP_STATS;
+++    }
+++    else if (NmrIsEqualNpiModuleId( module, &nsi_fallback_ipv4_moduleid ))
+++    {
+++        if (table == NSI_IP_IPSTATS_TABLE) which = NSI_SOURCE_IP_STATS;
+++        else if (table == NSI_IP_ICMPSTATS_TABLE) which = NSI_SOURCE_ICMP_STATS;
+++        else if (table == NSI_IP_COMPARTMENT_TABLE) which = NSI_SOURCE_IP_CMPT;
+++    }
+++    /* once: which table a game asked first, as a number, so the console's log shows they are used */
+++    if (which != NSI_SOURCE_NONE && !InterlockedExchange( &reported, 1 ))
+++        MESSAGE( "wine: PW_REAL_NETTABLES=1: NSI table %d asked for; %s\n", which,
+++                 which <= NSI_SOURCE_UDP_ENDPOINT ? "it lists the game's own sockets (the wineserver's)"
+++                                                  : "no source on the console yet, so it is answered as before" );
+++    return which;
+++}
+++
+++/* a port in network order and back; nsi.dll does not import ws2_32 (x86: little endian) */
+++static USHORT swap_port( USHORT port )
+++{
+++    return (USHORT)((port >> 8) | (port << 8));
+++}
+++
+++static void endpoint_to_sockaddr( const struct pw_net_endpoint *ep, SOCKADDR_INET *addr )
+++{
+++    memset( addr, 0, sizeof(*addr) );
+++    addr->si_family = ep->family;
+++    if (ep->family == PW_NET_AF_INET)
+++    {
+++        addr->Ipv4.sin_port = swap_port( ep->port );
+++        memcpy( &addr->Ipv4.sin_addr, ep->addr, 4 );
+++    }
+++    else
+++    {
+++        addr->Ipv6.sin6_port = swap_port( ep->port );
+++        memcpy( &addr->Ipv6.sin6_addr, ep->addr, 16 );
+++        addr->Ipv6.sin6_scope_id = ep->scope_id;
+++    }
+++}
+++
+++/* -1: not an endpoint any row could have */
+++static int sockaddr_to_endpoint( const SOCKADDR_INET *addr, struct pw_net_endpoint *ep )
+++{
+++    memset( ep, 0, sizeof(*ep) );
+++    ep->family = addr->si_family;
+++    if (addr->si_family == PW_NET_AF_INET)
+++    {
+++        ep->port = swap_port( addr->Ipv4.sin_port );
+++        memcpy( ep->addr, &addr->Ipv4.sin_addr, 4 );
+++    }
+++    else if (addr->si_family == PW_NET_AF_INET6)
+++    {
+++        ep->port = swap_port( addr->Ipv6.sin6_port );
+++        memcpy( ep->addr, &addr->Ipv6.sin6_addr, 16 );
+++        ep->scope_id = addr->Ipv6.sin6_scope_id;
+++    }
+++    else return -1;
+++    return 0;
+++}
+++
+++/* a snapshot of the connection or endpoint rows: freed by the caller */
+++static void *nsi_source_rows( int kind, UINT size, UINT *count )
+++{
+++    void *rows = HeapAlloc( GetProcessHeap(), 0, (SIZE_T)size * PW_NETSOURCE_MAX_ROWS );
+++
+++    if (!rows) return NULL;
+++    if (nettables_source( kind, rows, PW_NETSOURCE_MAX_ROWS, count ) || *count > PW_NETSOURCE_MAX_ROWS)
+++    {
+++        HeapFree( GetProcessHeap(), 0, rows );
+++        return NULL;
+++    }
+++    return rows;
+++}
+++
+++static void tcp_conn_fill( const struct pw_net_tcp_conn *conn, struct nsi_tcp_conn_key *key,
+++                           struct nsi_tcp_conn_dynamic *dyn, struct nsi_tcp_conn_static *stat )
+++{
+++    if (key)
+++    {
+++        endpoint_to_sockaddr( &conn->local, &key->local );
+++        endpoint_to_sockaddr( &conn->remote, &key->remote );
+++    }
+++    if (dyn)
+++    {
+++        memset( dyn, 0, sizeof(*dyn) );
+++        dyn->state = pw_net_tcp_state( conn->bsd_state );
+++    }
+++    if (stat)
+++    {
+++        /* the creation time and the owner module are none of FreeBSD's; nsiproxy.sys leaves them 0 too */
+++        memset( stat, 0, sizeof(*stat) );
+++        stat->pid = conn->pid;
+++    }
+++}
+++
+++static void udp_endpoint_fill( const struct pw_net_udp_endpoint *ep, struct nsi_udp_endpoint_key *key,
+++                               struct nsi_udp_endpoint_static *stat )
+++{
+++    if (key) endpoint_to_sockaddr( &ep->local, &key->local );
+++    if (stat)
+++    {
+++        memset( stat, 0, sizeof(*stat) );
+++        stat->pid = ep->pid;
+++    }
+++}
+++
+++static const UINT nsi_source_tcp_sizes[4] =
+++    { sizeof(struct nsi_tcp_conn_key), 0, sizeof(struct nsi_tcp_conn_dynamic), sizeof(struct nsi_tcp_conn_static) };
+++static const UINT nsi_source_udp_sizes[4] =
+++    { sizeof(struct nsi_udp_endpoint_key), 0, 0, sizeof(struct nsi_udp_endpoint_static) };
+++
+++/* TRUE when the request was answered from a source (its result in *err);
+++ * FALSE: as before, the table is unknown here */
+++static BOOL nsi_source_enumerate_all( struct nsi_enumerate_all_ex *params, DWORD *err )
+++{
+++    int which = nsi_source_table( params->module, params->table );
+++    UINT sizes[4] = { params->key_size, params->rw_size, params->dynamic_size, params->static_size };
+++    void *data[4] = { params->key_data, params->rw_data, params->dynamic_data, params->static_data };
+++    BOOL want_data = params->key_size || params->rw_size || params->dynamic_size || params->static_size;
+++    const UINT *expect;
+++    UINT count = 0, n, i, j, *rows;
+++    void *snapshot;
+++    BYTE *p[4];
+++
+++    if (which >= NSI_SOURCE_TCP_ALL && which <= NSI_SOURCE_TCP_LISTEN) expect = nsi_source_tcp_sizes;
+++    else if (which == NSI_SOURCE_UDP_ENDPOINT) expect = nsi_source_udp_sizes;
+++    else return FALSE;
+++
+++    if (which == NSI_SOURCE_UDP_ENDPOINT)
+++        snapshot = nsi_source_rows( PW_NETSOURCE_UDP_ENDPOINTS, sizeof(struct pw_net_udp_endpoint), &count );
+++    else snapshot = nsi_source_rows( PW_NETSOURCE_TCP_CONNS, sizeof(struct pw_net_tcp_conn), &count );
+++    if (!snapshot) return FALSE;
+++
+++    for (i = 0; i < ARRAY_SIZE(sizes); i++)
+++    {
+++        if (!sizes[i]) data[i] = NULL;
+++        else if (sizes[i] != expect[i])
+++        {
+++            HeapFree( GetProcessHeap(), 0, snapshot );
+++            *err = ERROR_INVALID_PARAMETER;
+++            return TRUE;
+++        }
+++    }
+++
+++    if (!(rows = HeapAlloc( GetProcessHeap(), 0, sizeof(*rows) * PW_NETSOURCE_MAX_ROWS )))
+++    {
+++        HeapFree( GetProcessHeap(), 0, snapshot );
+++        return FALSE;
+++    }
+++    if (which == NSI_SOURCE_UDP_ENDPOINT) n = pw_net_udp_select( snapshot, count, rows, PW_NETSOURCE_MAX_ROWS );
+++    else n = pw_net_tcp_select( snapshot, count, which == NSI_SOURCE_TCP_ESTAB ? PW_NET_TCP_ESTAB :
+++                                which == NSI_SOURCE_TCP_LISTEN ? PW_NET_TCP_LISTEN : PW_NET_TCP_ALL,
+++                                rows, PW_NETSOURCE_MAX_ROWS );
+++
+++    *err = ERROR_SUCCESS;
+++    if (want_data)
+++    {
+++        for (i = 0; i < n && i < params->count; i++)
+++        {
+++            for (j = 0; j < ARRAY_SIZE(p); j++) p[j] = data[j] ? (BYTE *)data[j] + i * sizes[j] : NULL;
+++            if (which == NSI_SOURCE_UDP_ENDPOINT)
+++                udp_endpoint_fill( (const struct pw_net_udp_endpoint *)snapshot + rows[i], (void *)p[0], (void *)p[3] );
+++            else tcp_conn_fill( (const struct pw_net_tcp_conn *)snapshot + rows[i], (void *)p[0], (void *)p[2],
+++                                (void *)p[3] );
+++        }
+++        if (params->count < n) *err = ERROR_MORE_DATA; /* STATUS_BUFFER_OVERFLOW, count kept */
+++    }
+++    if (!*err) params->count = n;
+++    HeapFree( GetProcessHeap(), 0, rows );
+++    HeapFree( GetProcessHeap(), 0, snapshot );
+++    return TRUE;
+++}
+++
+++/* a connection or endpoint row by its key */
+++static BOOL nsi_source_get_row( int which, const void *key, void *dynamic_data, void *static_data, DWORD *err )
+++{
+++    struct pw_net_endpoint local, remote;
+++    void *snapshot;
+++    UINT count = 0;
+++    int row;
+++
+++    if (which == NSI_SOURCE_UDP_ENDPOINT)
+++    {
+++        const struct nsi_udp_endpoint_key *udp_key = key;
+++
+++        if (!(snapshot = nsi_source_rows( PW_NETSOURCE_UDP_ENDPOINTS, sizeof(struct pw_net_udp_endpoint), &count )))
+++            return FALSE;
+++        row = sockaddr_to_endpoint( &udp_key->local, &local ) ? -1 : pw_net_udp_find( snapshot, count, &local );
+++        if (row >= 0) udp_endpoint_fill( (const struct pw_net_udp_endpoint *)snapshot + row, NULL, static_data );
+++    }
+++    else
+++    {
+++        const struct nsi_tcp_conn_key *tcp_key = key;
+++
+++        if (!(snapshot = nsi_source_rows( PW_NETSOURCE_TCP_CONNS, sizeof(struct pw_net_tcp_conn), &count )))
+++            return FALSE;
+++        row = sockaddr_to_endpoint( &tcp_key->local, &local ) || sockaddr_to_endpoint( &tcp_key->remote, &remote )
+++              ? -1 : pw_net_tcp_find( snapshot, count, which == NSI_SOURCE_TCP_ESTAB ? PW_NET_TCP_ESTAB :
+++                                      which == NSI_SOURCE_TCP_LISTEN ? PW_NET_TCP_LISTEN : PW_NET_TCP_ALL,
+++                                      &local, &remote );
+++        if (row >= 0) tcp_conn_fill( (const struct pw_net_tcp_conn *)snapshot + row, NULL, dynamic_data, static_data );
+++    }
+++    HeapFree( GetProcessHeap(), 0, snapshot );
+++    *err = row >= 0 ? ERROR_SUCCESS : ERROR_NOT_FOUND;
+++    return TRUE;
+++}
+++
+++/* a statistics table: the source's counters, converted, or FALSE */
+++static BOOL nsi_source_get_stats( int which, void *rw_data, void *dynamic_data, void *static_data )
+++{
+++    union
+++    {
+++        struct pw_net_bsd_tcpstat tcp;
+++        struct pw_net_bsd_udpstat udp;
+++        struct pw_net_bsd_ipstat ip;
+++        struct pw_net_bsd_icmpstat icmp;
+++    } in;
+++    union
+++    {
+++        struct pw_net_tcp_stats tcp;
+++        struct pw_net_udp_stats udp;
+++        struct pw_net_ip_stats ip;
+++        struct pw_net_icmp_stats icmp;
+++    } out;
+++    UINT count = 0, rows;
+++    void *snapshot;
+++
+++    memset( &in, 0, sizeof(in) );
+++    switch (which)
+++    {
+++    case NSI_SOURCE_TCP_STATS:
+++        /* tcpCurrEstab is counted from the connection table, so both are needed */
+++        if (nettables_source( PW_NETSOURCE_TCP_STATS, &in.tcp, 1, &count ) || count != 1) return FALSE;
+++        if (!(snapshot = nsi_source_rows( PW_NETSOURCE_TCP_CONNS, sizeof(struct pw_net_tcp_conn), &count )))
+++            return FALSE;
+++        rows = pw_net_tcp_current( snapshot, count );
+++        HeapFree( GetProcessHeap(), 0, snapshot );
+++        if (pw_net_tcp_stats_from_bsd( &in.tcp, rows, &out.tcp )) return FALSE;
+++        if (dynamic_data)
+++        {
+++            struct nsi_tcp_stats_dynamic *dyn = dynamic_data;
+++
+++            memset( dyn, 0, sizeof(*dyn) );
+++            dyn->active_opens = out.tcp.active_opens;
+++            dyn->passive_opens = out.tcp.passive_opens;
+++            dyn->attempt_fails = out.tcp.attempt_fails;
+++            dyn->est_rsts = out.tcp.est_rsts;
+++            dyn->cur_est = out.tcp.cur_est;
+++            dyn->in_segs = out.tcp.in_segs;
+++            dyn->out_segs = out.tcp.out_segs;
+++            dyn->retrans_segs = out.tcp.retrans_segs;
+++            dyn->out_rsts = out.tcp.out_rsts;
+++            dyn->in_errs = out.tcp.in_errs;
+++            dyn->num_conns = out.tcp.num_conns;
+++        }
+++        if (static_data)
+++        {
+++            struct nsi_tcp_stats_static *stat = static_data;
+++
+++            memset( stat, 0, sizeof(*stat) );
+++            stat->rto_algo = out.tcp.rto_algo;
+++            stat->rto_min = out.tcp.rto_min;
+++            stat->rto_max = out.tcp.rto_max;
+++            stat->max_conns = out.tcp.max_conns;
+++        }
+++        return TRUE;
+++
+++    case NSI_SOURCE_UDP_STATS:
+++        /* the number of endpoints is the endpoint table's */
+++        if (nettables_source( PW_NETSOURCE_UDP_STATS, &in.udp, 1, &count ) || count != 1) return FALSE;
+++        if (!(snapshot = nsi_source_rows( PW_NETSOURCE_UDP_ENDPOINTS, sizeof(struct pw_net_udp_endpoint), &count )))
+++            return FALSE;
+++        rows = pw_net_udp_select( snapshot, count, NULL, 0 );
+++        HeapFree( GetProcessHeap(), 0, snapshot );
+++        if (pw_net_udp_stats_from_bsd( &in.udp, rows, &out.udp )) return FALSE;
+++        if (dynamic_data)
+++        {
+++            struct nsi_udp_stats_dynamic *dyn = dynamic_data;
+++
+++            memset( dyn, 0, sizeof(*dyn) );
+++            dyn->in_dgrams = out.udp.in_dgrams;
+++            dyn->no_ports = out.udp.no_ports;
+++            dyn->in_errs = out.udp.in_errs;
+++            dyn->out_dgrams = out.udp.out_dgrams;
+++            dyn->num_addrs = out.udp.num_addrs;
+++        }
+++        return TRUE;
+++
+++    case NSI_SOURCE_IP_STATS:
+++    case NSI_SOURCE_IP_CMPT:
+++        if (nettables_source( PW_NETSOURCE_IP_STATS, &in.ip, 1, &count ) || count != 1) return FALSE;
+++        if (pw_net_ip_stats_from_bsd( &in.ip, &out.ip )) return FALSE;
+++        if (which == NSI_SOURCE_IP_CMPT)
+++        {
+++            if (rw_data)
+++            {
+++                struct nsi_ip_cmpt_rw *rw = rw_data;
+++
+++                memset( rw, 0, sizeof(*rw) );
+++                rw->not_forwarding = out.ip.not_forwarding;
+++                rw->default_ttl = out.ip.default_ttl;
+++            }
+++            if (dynamic_data)
+++            {
+++                struct nsi_ip_cmpt_dynamic *dyn = dynamic_data;
+++
+++                /* the interfaces, routes and addresses this fallback lists */
+++                memset( dyn, 0, sizeof(*dyn) );
+++                dyn->num_ifs = real_net() ? 2 : 1;
+++                dyn->num_routes = console_route_count;
+++                dyn->num_addrs = real_net() ? 2 : 1;
+++            }
+++            return TRUE;
+++        }
+++        if (dynamic_data)
+++        {
+++            struct nsi_ip_ipstats_dynamic *dyn = dynamic_data;
+++
+++            /* the octet counters are none of FreeBSD's: 0, as nsiproxy.sys leaves them */
+++            memset( dyn, 0, sizeof(*dyn) );
+++            dyn->in_recv = out.ip.in_recv;
+++            dyn->fwd_dgrams = out.ip.fwd_dgrams;
+++            dyn->in_delivers = out.ip.in_delivers;
+++            dyn->out_reqs = out.ip.out_reqs;
+++            dyn->in_hdr_errs = out.ip.in_hdr_errs;
+++            dyn->in_addr_errs = out.ip.in_addr_errs;
+++            dyn->in_unk_protos = out.ip.in_unk_protos;
+++            dyn->reasm_reqds = out.ip.reasm_reqds;
+++            dyn->reasm_oks = out.ip.reasm_oks;
+++            dyn->reasm_fails = out.ip.reasm_fails;
+++            dyn->in_discards = out.ip.in_discards;
+++            dyn->out_no_routes = out.ip.out_no_routes;
+++            dyn->out_discards = out.ip.out_discards;
+++            dyn->routing_discards = out.ip.routing_discards;
+++            dyn->frag_oks = out.ip.frag_oks;
+++            dyn->frag_fails = out.ip.frag_fails;
+++            dyn->frag_creates = out.ip.frag_creates;
+++        }
+++        if (static_data) ((struct nsi_ip_ipstats_static *)static_data)->reasm_timeout = out.ip.reasm_timeout;
+++        return TRUE;
+++
+++    case NSI_SOURCE_ICMP_STATS:
+++        if (nettables_source( PW_NETSOURCE_ICMP_STATS, &in.icmp, 1, &count ) || count != 1) return FALSE;
+++        if (pw_net_icmp_stats_from_bsd( &in.icmp, &out.icmp )) return FALSE;
+++        if (dynamic_data)
+++        {
+++            struct nsi_ip_icmpstats_dynamic *dyn = dynamic_data;
+++
+++            dyn->in_msgs = out.icmp.in_msgs;
+++            dyn->in_errors = out.icmp.in_errors;
+++            memcpy( dyn->in_type_counts, out.icmp.in_type_counts, sizeof(dyn->in_type_counts) );
+++            dyn->out_msgs = out.icmp.out_msgs;
+++            dyn->out_errors = out.icmp.out_errors;
+++            memcpy( dyn->out_type_counts, out.icmp.out_type_counts, sizeof(dyn->out_type_counts) );
+++        }
+++        return TRUE;
+++    }
+++    return FALSE;
+++}
+++
+++/* TRUE when the request was answered from a source (its result in *err);
+++ * FALSE: as before, the table is unknown here */
+++static BOOL nsi_source_get_all_parameters( struct nsi_get_all_parameters_ex *params, DWORD *err )
+++{
+++    int which = nsi_source_table( params->module, params->table );
+++    UINT expect[4] = { 0, 0, 0, 0 };
+++    const UINT *sizes;
+++    UINT given[3] = { params->rw_size, params->dynamic_size, params->static_size };
+++    void *data[3] = { params->rw_data, params->dynamic_data, params->static_data };
+++    int i;
+++
+++    switch (which)
+++    {
+++    case NSI_SOURCE_TCP_ALL: case NSI_SOURCE_TCP_ESTAB: case NSI_SOURCE_TCP_LISTEN:
+++        sizes = nsi_source_tcp_sizes;
+++        break;
+++    case NSI_SOURCE_UDP_ENDPOINT:
+++        sizes = nsi_source_udp_sizes;
+++        break;
+++    case NSI_SOURCE_TCP_STATS:
+++        expect[0] = sizeof(USHORT); expect[2] = sizeof(struct nsi_tcp_stats_dynamic);
+++        expect[3] = sizeof(struct nsi_tcp_stats_static);
+++        sizes = expect;
+++        break;
+++    case NSI_SOURCE_UDP_STATS:
+++        expect[0] = sizeof(USHORT); expect[2] = sizeof(struct nsi_udp_stats_dynamic);
+++        sizes = expect;
+++        break;
+++    case NSI_SOURCE_IP_STATS:
+++        expect[2] = sizeof(struct nsi_ip_ipstats_dynamic); expect[3] = sizeof(struct nsi_ip_ipstats_static);
+++        sizes = expect;
+++        break;
+++    case NSI_SOURCE_ICMP_STATS:
+++        expect[2] = sizeof(struct nsi_ip_icmpstats_dynamic);
+++        sizes = expect;
+++        break;
+++    case NSI_SOURCE_IP_CMPT:
+++        expect[0] = sizeof(UINT); expect[1] = sizeof(struct nsi_ip_cmpt_rw);
+++        expect[2] = sizeof(struct nsi_ip_cmpt_dynamic);
+++        sizes = expect;
+++        break;
+++    default:
+++        return FALSE;
+++    }
+++
+++    /* a request nsiproxy.sys would refuse, or a key this fallback does not serve, is answered as before */
+++    if (params->key_size != sizes[0] || (sizes[0] && !params->key)) return FALSE;
+++    for (i = 0; i < ARRAY_SIZE(given); i++)
+++    {
+++        if (!given[i]) data[i] = NULL;
+++        else if (given[i] != sizes[i + 1]) return FALSE;
+++    }
+++    if ((which == NSI_SOURCE_TCP_STATS || which == NSI_SOURCE_UDP_STATS) &&
+++        *(const USHORT *)params->key != PW_NET_AF_INET) return FALSE;
+++    if (which == NSI_SOURCE_IP_CMPT && *(const UINT *)params->key != 1) return FALSE;
+++
+++    if (which <= NSI_SOURCE_UDP_ENDPOINT) return nsi_source_get_row( which, params->key, data[1], data[2], err );
+++    if (!nsi_source_get_stats( which, data[0], data[1], data[2] )) return FALSE;
+++    *err = ERROR_SUCCESS;
+++    return TRUE;
+++}
+++
++ /* nsiproxy.sys's nsi_enumerate_all_ex() and the tables' enumerate_all() */
++ static DWORD nsi_fallback_enumerate_all( struct nsi_enumerate_all_ex *params )
++ {
++@@ -577,8 +1167,10 @@ static DWORD nsi_fallback_enumerate_all( struct nsi_enumerate_all_ex *params )
++     void *data[4] = { params->key_data, params->rw_data, params->dynamic_data, params->static_data };
++     BOOL want_data = params->key_size || params->rw_size || params->dynamic_size || params->static_size;
++     UINT row, rows;
+++    DWORD err;
++     int i;
++ 
+++    if (!entry && nsi_source_enumerate_all( params, &err )) return err;
++     if (!entry || !entry->fill)
++     {
++         params->count = 0;
++@@ -611,8 +1203,10 @@ static DWORD nsi_fallback_get_all_parameters( struct nsi_get_all_parameters_ex *
++     const struct nsi_fallback_table *entry = nsi_fallback_find( params->module, params->table );
++     UINT sizes[3] = { params->rw_size, params->dynamic_size, params->static_size };
++     void *data[3] = { params->rw_data, params->dynamic_data, params->static_data };
+++    DWORD err;
++     int i, row;
++ 
+++    if (!entry && nsi_source_get_all_parameters( params, &err )) return err;
++     if (!entry || !entry->fill) return ERROR_NOT_FOUND;
++     if (params->key_size != entry->sizes[0] || !params->key) return ERROR_INVALID_PARAMETER;
++     for (i = 0; i < ARRAY_SIZE(sizes); i++)
+diff --git a/wine/ps5/net/pw_nettables.h b/wine/ps5/net/pw_nettables.h
+new file mode 100644
+index 0000000..5da6a14
+--- /dev/null
++++ b/wine/ps5/net/pw_nettables.h
+@@ -0,0 +1,431 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_NETTABLES_H
++#define PW_NETTABLES_H
++/* PS5 PC Game Launcher (net, Wine patch 1187, PEERS item 34): the TCP and UDP
++ * tables and the IP, ICMP, TCP and UDP statistics of nsi.dll's fallback.
++ *
++ * nsiproxy.sys, which a title cannot run, lists the TCP connections and
++ * UDP endpoints from the wineserver (get_tcp_connections,
++ * get_udp_endpoints: the sockets of Wine's processes) and reads the
++ * statistics on a FreeBSD host through sysctl
++ * net.inet.{ip,icmp,tcp,udp}.stats (struct ipstat, icmpstat, tcpstat,
++ * udpstat). nsi.dll's fallback asks the wineserver for the connections and
++ * endpoints itself (its nettables_source(); the server gives MIB states,
++ * pw_net_bsd_tcp_state() turns them back into the source's FreeBSD ones).
++ * Whether a PS5 title may read the statistics, and in which layout, is not
++ * known yet: the title probes it with PW_REAL_NETTABLES=1
++ * (native/pw_netctl_ps5.c, pw_netsource_probe_*: sizes and record lengths,
++ * never contents) and nsi.dll has no way to reach those calls. So the
++ * statistics' source answers PW_NETSOURCE_UNAVAILABLE, and a table without
++ * a source keeps the answer of 0.2.0-ps5steam.22: ERROR_NOT_FOUND. Nothing
++ * is filled with zeros or invented: a counter the source does not give
++ * makes the whole table unavailable.
++ *
++ * What is here is the part that does not depend on the source: the
++ * counters a source gives (named after FreeBSD's), their conversion to what
++ * nsiproxy.sys reports on FreeBSD (the same formulas as its tcp.c, udp.c and
++ * ip.c), FreeBSD's TCP states as MIB_TCP_STATE, which rows each TCP table
++ * lists, and the key lookups. Plain C, no includes and no libc: nsi.dll (PE,
++ * built by the console's and the host's Wine) and tests/test_pw_nettables.c
++ * include it. */
++
++enum pw_netsource_kind
++{
++    PW_NETSOURCE_TCP_CONNS = 0,   /* struct pw_net_tcp_conn rows */
++    PW_NETSOURCE_UDP_ENDPOINTS,   /* struct pw_net_udp_endpoint rows */
++    PW_NETSOURCE_TCP_STATS,       /* struct pw_net_bsd_tcpstat */
++    PW_NETSOURCE_UDP_STATS,       /* struct pw_net_bsd_udpstat */
++    PW_NETSOURCE_IP_STATS,        /* struct pw_net_bsd_ipstat */
++    PW_NETSOURCE_ICMP_STATS,      /* struct pw_net_bsd_icmpstat */
++    PW_NETSOURCE_KINDS
++};
++
++enum
++{
++    PW_NETSOURCE_UNAVAILABLE = -1,  /* the source cannot give it: the table answers as in .22 */
++    PW_NETSOURCE_MAX_ROWS = 1024,   /* connection or endpoint rows taken from a source at most */
++    PW_NET_AF_INET = 2,             /* Windows' address families, as in SOCKADDR_INET */
++    PW_NET_AF_INET6 = 23,
++    PW_NET_ICMP_TYPES = 256,        /* nsi_ip_icmpstats_dynamic's type counts */
++    PW_NET_BSD_ICMP_MAXTYPE = 40,   /* FreeBSD's ICMP_MAXTYPE: icps_inhist/outhist have 41 */
++};
++
++/* FreeBSD's TCP states (netinet/tcp_fsm.h) */
++enum pw_net_bsd_tcp_state
++{
++    PW_BSD_TCPS_CLOSED = 0, PW_BSD_TCPS_LISTEN, PW_BSD_TCPS_SYN_SENT, PW_BSD_TCPS_SYN_RECEIVED,
++    PW_BSD_TCPS_ESTABLISHED, PW_BSD_TCPS_CLOSE_WAIT, PW_BSD_TCPS_FIN_WAIT_1, PW_BSD_TCPS_CLOSING,
++    PW_BSD_TCPS_LAST_ACK, PW_BSD_TCPS_FIN_WAIT_2, PW_BSD_TCPS_TIME_WAIT
++};
++
++/* MIB_TCP_STATE (tcpmib.h) */
++enum pw_net_mib_tcp_state
++{
++    PW_MIB_TCP_STATE_CLOSED = 1, PW_MIB_TCP_STATE_LISTEN, PW_MIB_TCP_STATE_SYN_SENT, PW_MIB_TCP_STATE_SYN_RCVD,
++    PW_MIB_TCP_STATE_ESTAB, PW_MIB_TCP_STATE_FIN_WAIT1, PW_MIB_TCP_STATE_FIN_WAIT2, PW_MIB_TCP_STATE_CLOSE_WAIT,
++    PW_MIB_TCP_STATE_CLOSING, PW_MIB_TCP_STATE_LAST_ACK, PW_MIB_TCP_STATE_TIME_WAIT
++};
++
++/* the TCP tables of nsi (NSI_TCP_ALL_TABLE, ESTAB, LISTEN) */
++enum pw_net_tcp_table
++{
++    PW_NET_TCP_ALL = 0, PW_NET_TCP_ESTAB, PW_NET_TCP_LISTEN
++};
++
++struct pw_net_endpoint
++{
++    unsigned short family;      /* PW_NET_AF_INET or PW_NET_AF_INET6; any other: the row is dropped */
++    unsigned short port;        /* host order */
++    unsigned char addr[16];     /* network order; IPv4 in the first 4 bytes, the rest zero */
++    unsigned int scope_id;      /* IPv6 only */
++};
++
++struct pw_net_tcp_conn
++{
++    struct pw_net_endpoint local, remote;
++    unsigned int bsd_state;     /* enum pw_net_bsd_tcp_state */
++    unsigned int pid;           /* 0 when the source does not know it */
++};
++
++struct pw_net_udp_endpoint
++{
++    struct pw_net_endpoint local;
++    unsigned int pid;
++};
++
++/* the counters of FreeBSD's struct tcpstat that nsiproxy.sys reads, plus
++ * the retransmission limits (net.inet.tcp.rexmit_min / rexmit_max, in ms) */
++struct pw_net_bsd_tcpstat
++{
++    unsigned long long connattempt, accepts, conndrops, drops, rcvtotal, sndtotal, sndrexmitpack, sndctrl, closed,
++                       rcvbadsum, rcvbadoff, rcvmemdrop, rcvshort, connects;
++    unsigned int rexmit_min_ms, rexmit_max_ms;
++};
++
++struct pw_net_bsd_udpstat
++{
++    unsigned long long ipackets, opackets, noport, hdrops, badsum, fullsock, badlen;
++};
++
++/* struct ipstat's counters nsiproxy.sys reads, plus net.inet.ip.ttl and
++ * net.inet.ip.forwarding (the compartment table) */
++struct pw_net_bsd_ipstat
++{
++    unsigned long long total, badhlen, badsum, tooshort, badlen, badvers, badoptions, cantforward, badaddr, notmember,
++                       forward, noproto, fragdropped, delivered, localout, odropped, noroute, fragtimeout, fragments,
++                       reassembled, fragmented, cantfrag, ofragments;
++    unsigned int default_ttl, forwarding;
++};
++
++struct pw_net_bsd_icmpstat
++{
++    unsigned long long badcode, checksum, tooshort, badlen, oldshort, oldicmp;
++    unsigned long long inhist[PW_NET_BSD_ICMP_MAXTYPE + 1], outhist[PW_NET_BSD_ICMP_MAXTYPE + 1];
++};
++
++/* what nsiproxy.sys's tcp.c reports from them (nsi_tcp_stats_dynamic/static) */
++struct pw_net_tcp_stats
++{
++    unsigned int rto_algo, rto_min, rto_max, max_conns;
++    unsigned int active_opens, passive_opens, attempt_fails, est_rsts, cur_est, retrans_segs, out_rsts, in_errs,
++                 num_conns;
++    unsigned long long in_segs, out_segs;
++};
++
++struct pw_net_udp_stats
++{
++    unsigned long long in_dgrams, out_dgrams;
++    unsigned int no_ports, in_errs, num_addrs;
++};
++
++struct pw_net_ip_stats
++{
++    unsigned long long in_recv, fwd_dgrams, in_delivers, out_reqs, in_hdr_errs;
++    unsigned int in_addr_errs, in_unk_protos, reasm_reqds, reasm_oks, reasm_fails, in_discards, out_no_routes,
++                 out_discards, routing_discards, frag_oks, frag_fails, frag_creates, reasm_timeout;
++    unsigned int default_ttl, not_forwarding;
++};
++
++struct pw_net_icmp_stats
++{
++    unsigned int in_msgs, in_errors, out_msgs, out_errors;
++    unsigned int in_type_counts[PW_NET_ICMP_TYPES], out_type_counts[PW_NET_ICMP_TYPES];
++};
++
++/* MIB_TCP_STATE of a FreeBSD state, 0 for a value that is none (the row is
++ * dropped). nsiproxy.sys's tcp.c maps them the same way. */
++static inline unsigned int pw_net_tcp_state( unsigned int bsd_state )
++{
++    static const unsigned char states[] =
++    {
++        PW_MIB_TCP_STATE_CLOSED, PW_MIB_TCP_STATE_LISTEN, PW_MIB_TCP_STATE_SYN_SENT, PW_MIB_TCP_STATE_SYN_RCVD,
++        PW_MIB_TCP_STATE_ESTAB, PW_MIB_TCP_STATE_CLOSE_WAIT, PW_MIB_TCP_STATE_FIN_WAIT1, PW_MIB_TCP_STATE_CLOSING,
++        PW_MIB_TCP_STATE_LAST_ACK, PW_MIB_TCP_STATE_FIN_WAIT2, PW_MIB_TCP_STATE_TIME_WAIT
++    };
++    return bsd_state < sizeof(states) ? states[bsd_state] : 0;
++}
++
++/* The FreeBSD state of a MIB_TCP_STATE (the wineserver's get_tcp_connections
++ * rows carry MIB states), ~0u for a value that is none: pw_net_tcp_state()
++ * then gives 0 and the row is dropped. The inverse of pw_net_tcp_state(). */
++static inline unsigned int pw_net_bsd_tcp_state( unsigned int mib_state )
++{
++    static const unsigned char states[] =
++    {
++        PW_BSD_TCPS_CLOSED, PW_BSD_TCPS_LISTEN, PW_BSD_TCPS_SYN_SENT, PW_BSD_TCPS_SYN_RECEIVED,
++        PW_BSD_TCPS_ESTABLISHED, PW_BSD_TCPS_FIN_WAIT_1, PW_BSD_TCPS_FIN_WAIT_2, PW_BSD_TCPS_CLOSE_WAIT,
++        PW_BSD_TCPS_CLOSING, PW_BSD_TCPS_LAST_ACK, PW_BSD_TCPS_TIME_WAIT
++    };
++    if (mib_state < PW_MIB_TCP_STATE_CLOSED || mib_state - PW_MIB_TCP_STATE_CLOSED >= sizeof(states)) return ~0u;
++    return states[mib_state - PW_MIB_TCP_STATE_CLOSED];
++}
++
++static inline int pw_net_endpoint_valid( const struct pw_net_endpoint *ep )
++{
++    unsigned int i;
++
++    if (ep->family == PW_NET_AF_INET)
++    {
++        for (i = 4; i < sizeof(ep->addr); i++) if (ep->addr[i]) return 0;
++        return !ep->scope_id;
++    }
++    return ep->family == PW_NET_AF_INET6;
++}
++
++static inline int pw_net_endpoint_equal( const struct pw_net_endpoint *a, const struct pw_net_endpoint *b )
++{
++    unsigned int i;
++
++    if (a->family != b->family || a->port != b->port || a->scope_id != b->scope_id) return 0;
++    for (i = 0; i < sizeof(a->addr); i++) if (a->addr[i] != b->addr[i]) return 0;
++    return 1;
++}
++
++/* whether a connection is a row of a TCP table: a known state and endpoints
++ * of one family; ESTAB lists ESTABLISHED only, LISTEN LISTEN only (as
++ * nsiproxy.sys's tcp_conns_enumerate_all) */
++static inline int pw_net_tcp_listed( const struct pw_net_tcp_conn *conn, unsigned int table )
++{
++    unsigned int state = pw_net_tcp_state( conn->bsd_state );
++
++    if (!state || !pw_net_endpoint_valid( &conn->local ) || !pw_net_endpoint_valid( &conn->remote )) return 0;
++    if (conn->local.family != conn->remote.family) return 0;
++    if (table == PW_NET_TCP_ESTAB) return state == PW_MIB_TCP_STATE_ESTAB;
++    if (table == PW_NET_TCP_LISTEN) return state == PW_MIB_TCP_STATE_LISTEN;
++    return table == PW_NET_TCP_ALL;
++}
++
++/* The rows a TCP table lists: their indexes into conns, in the source's
++ * order, at most max of them. Returns how many there are (possibly more
++ * than max: then only max indexes are written). */
++static inline unsigned int pw_net_tcp_select( const struct pw_net_tcp_conn *conns, unsigned int count,
++                                              unsigned int table, unsigned int *rows, unsigned int max )
++{
++    unsigned int i, n = 0;
++
++    for (i = 0; i < count; i++)
++    {
++        if (!pw_net_tcp_listed( conns + i, table )) continue;
++        if (n < max && rows) rows[n] = i;
++        n++;
++    }
++    return n;
++}
++
++/* the row of a key (local and remote endpoint) in a TCP table, -1: none */
++static inline int pw_net_tcp_find( const struct pw_net_tcp_conn *conns, unsigned int count, unsigned int table,
++                                   const struct pw_net_endpoint *local, const struct pw_net_endpoint *remote )
++{
++    unsigned int i;
++
++    for (i = 0; i < count && i < (unsigned int)PW_NETSOURCE_MAX_ROWS; i++)
++        if (pw_net_tcp_listed( conns + i, table ) && pw_net_endpoint_equal( &conns[i].local, local ) &&
++            pw_net_endpoint_equal( &conns[i].remote, remote ))
++            return (int)i;
++    return -1;
++}
++
++static inline unsigned int pw_net_udp_select( const struct pw_net_udp_endpoint *eps, unsigned int count,
++                                              unsigned int *rows, unsigned int max )
++{
++    unsigned int i, n = 0;
++
++    for (i = 0; i < count; i++)
++    {
++        if (!pw_net_endpoint_valid( &eps[i].local )) continue;
++        if (n < max && rows) rows[n] = i;
++        n++;
++    }
++    return n;
++}
++
++static inline int pw_net_udp_find( const struct pw_net_udp_endpoint *eps, unsigned int count,
++                                   const struct pw_net_endpoint *local )
++{
++    unsigned int i;
++
++    for (i = 0; i < count && i < (unsigned int)PW_NETSOURCE_MAX_ROWS; i++)
++        if (pw_net_endpoint_valid( &eps[i].local ) && pw_net_endpoint_equal( &eps[i].local, local )) return (int)i;
++    return -1;
++}
++
++/* RFC 1213 tcpCurrEstab: the connections in ESTABLISHED or CLOSE_WAIT */
++static inline unsigned int pw_net_tcp_current( const struct pw_net_tcp_conn *conns, unsigned int count )
++{
++    unsigned int i, n = 0, state;
++
++    for (i = 0; i < count; i++)
++    {
++        if (!pw_net_tcp_listed( conns + i, PW_NET_TCP_ALL )) continue;
++        state = pw_net_tcp_state( conns[i].bsd_state );
++        if (state == PW_MIB_TCP_STATE_ESTAB || state == PW_MIB_TCP_STATE_CLOSE_WAIT) n++;
++    }
++    return n;
++}
++
++/* A counter that a 32-bit field cannot hold wraps, as the Windows counters
++ * do. */
++static inline unsigned int pw_net_u32( unsigned long long value )
++{
++    return (unsigned int)(value & 0xffffffffu);
++}
++
++/* nsiproxy.sys's FreeBSD formulas (tcp.c), with the current connections
++ * from the connection table (nsiproxy.sys leaves cur_est at 0 there; here it
++ * is counted, not assumed). A difference that would be negative, or limits
++ * the source did not give, mean the counters are not FreeBSD's as expected:
++ * -1, the table is unavailable. */
++static inline int pw_net_tcp_stats_from_bsd( const struct pw_net_bsd_tcpstat *in, unsigned int current,
++                                             struct pw_net_tcp_stats *out )
++{
++    if (in->sndtotal < in->sndrexmitpack || in->sndctrl < in->closed) return -1;
++    if (!in->rexmit_min_ms || in->rexmit_max_ms < in->rexmit_min_ms) return -1;
++    out->rto_algo = 4;                 /* MIB_TCP_RTO_VANJ, as nsiproxy.sys */
++    out->rto_min = in->rexmit_min_ms;
++    out->rto_max = in->rexmit_max_ms;
++    out->max_conns = ~0u;              /* -1: dynamic, as nsiproxy.sys and Windows */
++    out->active_opens = pw_net_u32( in->connattempt );
++    out->passive_opens = pw_net_u32( in->accepts );
++    out->attempt_fails = pw_net_u32( in->conndrops );
++    out->est_rsts = pw_net_u32( in->drops );
++    out->cur_est = current;
++    out->in_segs = in->rcvtotal;
++    out->out_segs = in->sndtotal - in->sndrexmitpack;
++    out->retrans_segs = pw_net_u32( in->sndrexmitpack );
++    out->out_rsts = pw_net_u32( in->sndctrl - in->closed );
++    out->in_errs = pw_net_u32( in->rcvbadsum + in->rcvbadoff + in->rcvmemdrop + in->rcvshort );
++    out->num_conns = pw_net_u32( in->connects );
++    return 0;
++}
++
++/* udp.c's formulas; num_addrs is the endpoint table's row count */
++static inline int pw_net_udp_stats_from_bsd( const struct pw_net_bsd_udpstat *in, unsigned int endpoints,
++                                             struct pw_net_udp_stats *out )
++{
++    out->in_dgrams = in->ipackets;
++    out->out_dgrams = in->opackets;
++    out->no_ports = pw_net_u32( in->noport );
++    out->in_errs = pw_net_u32( in->hdrops + in->badsum + in->fullsock + in->badlen );
++    out->num_addrs = endpoints;
++    return 0;
++}
++
++/* ip.c's formulas; reasm_fails would be negative when the counters are not
++ * FreeBSD's: -1. A TTL of 0 or above 255 is no TTL: -1. The octet counters
++ * of nsi_ip_ipstats_dynamic are none of FreeBSD's and not in MIB_IPSTATS:
++ * nsi.dll leaves them 0, as nsiproxy.sys does. */
++static inline int pw_net_ip_stats_from_bsd( const struct pw_net_bsd_ipstat *in, struct pw_net_ip_stats *out )
++{
++    if (in->fragments < in->reassembled) return -1;
++    /* FreeBSD has no routing-discard counter: a host that forwards would need one */
++    if (!in->default_ttl || in->default_ttl > 255 || in->forwarding) return -1;
++    out->in_recv = in->total;
++    out->in_hdr_errs = in->badhlen + in->badsum + in->tooshort + in->badlen + in->badvers + in->badoptions;
++    out->in_addr_errs = pw_net_u32( in->cantforward + in->badaddr + in->notmember );
++    out->fwd_dgrams = in->forward;
++    out->in_unk_protos = pw_net_u32( in->noproto );
++    out->in_discards = pw_net_u32( in->fragdropped );
++    out->in_delivers = in->delivered;
++    out->out_reqs = in->localout;
++    out->out_discards = pw_net_u32( in->odropped );
++    out->out_no_routes = pw_net_u32( in->noroute );
++    out->routing_discards = 0;         /* not forwarding (checked above): nothing is routed, so none */
++    out->reasm_timeout = pw_net_u32( in->fragtimeout );
++    out->reasm_reqds = pw_net_u32( in->fragments );
++    out->reasm_oks = pw_net_u32( in->reassembled );
++    out->reasm_fails = pw_net_u32( in->fragments - in->reassembled );
++    out->frag_oks = pw_net_u32( in->fragmented );
++    out->frag_fails = pw_net_u32( in->cantfrag );
++    out->frag_creates = pw_net_u32( in->ofragments );
++    out->default_ttl = in->default_ttl;
++    out->not_forwarding = !in->forwarding;
++    return 0;
++}
++
++/* ip.c's formulas: FreeBSD's ICMP types are the ICMP4_* numbers, so each
++ * histogram slot goes to the same type count */
++static inline int pw_net_icmp_stats_from_bsd( const struct pw_net_bsd_icmpstat *in, struct pw_net_icmp_stats *out )
++{
++    unsigned long long in_msgs, out_msgs;
++    unsigned int i;
++
++    for (i = 0; i < PW_NET_ICMP_TYPES; i++) out->in_type_counts[i] = out->out_type_counts[i] = 0;
++    in_msgs = in->badcode + in->checksum + in->tooshort + in->badlen;
++    out->in_errors = pw_net_u32( in_msgs );
++    out_msgs = in->oldshort + in->oldicmp;
++    out->out_errors = pw_net_u32( out_msgs );
++    for (i = 0; i <= PW_NET_BSD_ICMP_MAXTYPE; i++)
++    {
++        in_msgs += in->inhist[i];
++        out_msgs += in->outhist[i];
++        out->in_type_counts[i] = pw_net_u32( in->inhist[i] );
++        out->out_type_counts[i] = pw_net_u32( in->outhist[i] );
++    }
++    out->in_msgs = pw_net_u32( in_msgs );
++    out->out_msgs = pw_net_u32( out_msgs );
++    return 0;
++}
++
++/* --- the title's probe (native/pw_netctl_ps5.c) ---
++ * A pcblist answer starts with struct xinpgen (size_t xig_len; u_int
++ * xig_count; ...) and each record with its own length (size_t xt_len /
++ * xi_len). The probe reads only those lengths and the count, from a little
++ * endian buffer of 64-bit size_t, and says whether they match the layout
++ * the SDK's headers give: only then could a source parse the records. */
++enum pw_netsource_probe_result
++{
++    PW_NETPROBE_MATCH = 0,      /* xig_len and the first record's length are the SDK's */
++    PW_NETPROBE_EMPTY = 1,      /* the header is the SDK's, there is no record to compare */
++    PW_NETPROBE_SHORT = 2,      /* fewer bytes than a header */
++    PW_NETPROBE_HEADER = 3,     /* xig_len is not the SDK's */
++    PW_NETPROBE_RECORD = 4,     /* the first record's length is not the SDK's */
++};
++
++static inline unsigned long long pw_netsource_le64( const unsigned char *p )
++{
++    unsigned long long v = 0;
++    int i;
++
++    for (i = 7; i >= 0; i--) v = (v << 8) | p[i];
++    return v;
++}
++
++static inline int pw_netsource_probe_pcblist( const unsigned char *buf, unsigned long long len,
++                                              unsigned long long header_size, unsigned long long record_size,
++                                              unsigned long long *xig_len, unsigned int *xig_count,
++                                              unsigned long long *record_len )
++{
++    *xig_len = *record_len = 0;
++    *xig_count = 0;
++    if (len < 12) return PW_NETPROBE_SHORT;
++    *xig_len = pw_netsource_le64( buf );
++    *xig_count = (unsigned int)buf[8] | (unsigned int)buf[9] << 8 | (unsigned int)buf[10] << 16 |
++                 (unsigned int)buf[11] << 24;
++    if (*xig_len != header_size || len < header_size) return PW_NETPROBE_HEADER;
++    /* the list ends with a second xinpgen: a first record is one only if it is not that */
++    if (len - header_size < 8 || len - header_size <= header_size) return PW_NETPROBE_EMPTY;
++    *record_len = pw_netsource_le64( buf + header_size );
++    return *record_len == record_size ? PW_NETPROBE_MATCH : PW_NETPROBE_RECORD;
++}
++
++#endif
+-- 
+2.55.0
+

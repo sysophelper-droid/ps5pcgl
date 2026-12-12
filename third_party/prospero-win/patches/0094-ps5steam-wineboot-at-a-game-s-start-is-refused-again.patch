@@ -1,0 +1,93 @@
+From a8d3624ee6d89393554f72e81babce9a4add10c6 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 17 Nov 2026 13:50:00 +0100
+Subject: [PATCH] ps5steam: wineboot at a game's start is refused again with
+ PW_CHILDREN=1 (Wine patch 1163)
+
+Console, 2026-11-17, app 1.2.2, runtime 0.2.0-ps5steam.23, Antstream
+Arcade with PW_CHILDREN=1 ("Procesy pomocnicze" on): the title died at
+startup with "PW_WINE64 fault signal=0xb addr=0x68 ... ntdll_segment=0
+offset=0x26027". In ntdll.shared.elf offset 0x26027 is
+NtCreateUserProcess+0x1317: mov rax,[peb]; mov rax,[rax+0x20];
+mov rdi,[rax+0x68] = peb->ProcessParameters->ImagePathName.Buffer with
+ProcessParameters NULL.
+
+The first NtCreateUserProcess of a process is ntdll's own: run_wineboot
+(wineboot.exe --init) from build_initial_params, before the PEB has its
+process parameters. Wine patch 1160's ps5_spawn_class read the running
+program's path from them (to tell a Chromium sub-process of the same
+executable). Without PW_CHILDREN it returns earlier, so only games with
+the switch crashed; before 1160 that start was refused
+("err:environ:run_wineboot failed to start wineboot c00000bb") and the
+game ran on.
+
+Wine 1163: ps5_spawn_class returns PW_CHILDREN_CLASS_NONE while
+peb->ProcessParameters is NULL, before it allocates or reads anything,
+so wineboot at the setup is refused exactly as in 0.2.0-ps5steam.22 and
+in .23 without the switch. Programs a game starts later are classified
+as before. The other reads of peb->ProcessParameters on this path were
+checked: 1160's ps5_spawn_process and 1161/1162 do not read it; the
+hand-off (1069/1072) reads it only for a GUI program, and wineboot is a
+console program (-mconsole). Nothing new is logged.
+
+Switch: PW_CHILDREN=1 (off by default); without it nothing changes.
+---
+ ...efore-the-process-has-its-parameters.patch | 46 +++++++++++++++++++
+ 1 file changed, 46 insertions(+)
+ create mode 100644 wine/patches/1163-ntdll-ps5-refuse-a-program-started-before-the-process-has-its-parameters.patch
+
+diff --git a/wine/patches/1163-ntdll-ps5-refuse-a-program-started-before-the-process-has-its-parameters.patch b/wine/patches/1163-ntdll-ps5-refuse-a-program-started-before-the-process-has-its-parameters.patch
+new file mode 100644
+index 0000000..2279c77
+--- /dev/null
++++ b/wine/patches/1163-ntdll-ps5-refuse-a-program-started-before-the-process-has-its-parameters.patch
+@@ -0,0 +1,46 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Tue, 17 Nov 2026 13:45:00 +0100
++Subject: [PATCH] ntdll: PS5: Refuse a program started before the process has
++ its parameters.
++
++With PW_CHILDREN=1 a game died while its process was set up (console,
++2026-11-17, Antstream Arcade, runtime 0.2.0-ps5steam.23): a page fault
++(signal 11) at address 0x68 in ntdll, offset 0x26027 =
++NtCreateUserProcess+0x1317, the read of
++peb->ProcessParameters->ImagePathName.Buffer with ProcessParameters
++NULL. run_wineboot starts wineboot.exe --init from build_initial_params,
++before the PEB has its process parameters, and ps5_spawn_class (Wine
++patch 1160) read the running program's own path from them to compare
++it with the program to start.
++
++ps5_spawn_class now returns "not allowed" while the PEB has no process
++parameters, before it allocates or reads anything. The start of
++wineboot during the setup is refused, as without the switch and before
++patch 1160 (the log keeps "run_wineboot failed to start wineboot
++c00000bb"), and the game goes on. Programs a game starts later are
++classified as before. Wine itself checks peb->ProcessParameters for
++NULL the same way in spawn_process and fork_and_exec. Nothing is logged
++that was not before.
++
++Switch: PW_CHILDREN=1 (off by default); without it nothing changes.
++Nothing changes off the console.
++---
++ dlls/ntdll/unix/process.c | 4 ++++
++ 1 file changed, 4 insertions(+)
++
++diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
++index d8b5783..6de0b93 100644
++--- a/dlls/ntdll/unix/process.c
+++++ b/dlls/ntdll/unix/process.c
++@@ -903,6 +903,10 @@ static unsigned int ps5_spawn_class( const RTL_USER_PROCESS_PARAMETERS *params,
++     /* only on a title with PW_CHILDREN=1 or in a started program: without the
++      * switch the dispatcher slot is the title's own (1156) */
++     if (!ps5_spawn || role == PW_CHILDREN_OFF) return PW_CHILDREN_CLASS_NONE;
+++    /* Wine patch 1163: run_wineboot starts wineboot.exe --init while this process
+++     * is set up, before the PEB has its parameters; that start is refused, as
+++     * without the switch, and the game goes on */
+++    if (!peb->ProcessParameters) return PW_CHILDREN_CLASS_NONE;
++     if (!(image = malloc( PW_CHILDREN_IMAGE_MAX )) || !(self = malloc( PW_CHILDREN_IMAGE_MAX )) ||
++         !(command = malloc( PW_CHILDREN_COMMAND_MAX )))
++         goto done;
+-- 
+2.55.0
+

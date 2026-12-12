@@ -1,0 +1,15 @@
+diff --git a/src/LibProsperoPkg/PKG/ProsperoNapsLayoutBuilder.cs b/src/LibProsperoPkg/PKG/ProsperoNapsLayoutBuilder.cs
+index c245459..1539366 100644
+--- a/src/LibProsperoPkg/PKG/ProsperoNapsLayoutBuilder.cs
++++ b/src/LibProsperoPkg/PKG/ProsperoNapsLayoutBuilder.cs
+@@ -427,7 +427,9 @@ public static class ProsperoNapsLayoutBuilder
+         for (int g = 0; g < numGroups; g++)
+         {
+             var entry = new byte[ProsperoNapsLayout.U2cStride];
+-            int baseG = first[8 * g];
++            // The trailing group (numUBlocks a multiple of 8: NumU2cEntries adds one more) lies wholly past the last
++            // ublock: its base is the terminator, like Delta's beyond-last case (was first[8 * g], out of range).
++            int baseG = 8 * g < numUBlocks ? first[8 * g] : numCblockInfo - 1;
+             bool hasNext = 8 * g + 8 < numUBlocks;
+             int nextBase = hasNext ? first[8 * g + 8] : 0;
+ 

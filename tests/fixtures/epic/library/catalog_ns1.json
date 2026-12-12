@@ -1,0 +1,105 @@
+{
+ "11111111111111111111111111111111": {
+  "id": "11111111111111111111111111111111",
+  "title": "Kinglet: Ząb Czasu™",
+  "description": "d",
+  "keyImages": [
+   {
+    "type": "Thumbnail",
+    "url": "https://cdn1.epicgames.com/offer/0a1b2c3d4e5f60718293a4b5c6d7e8f9/thumb_1x1.jpg",
+    "md5": "0",
+    "width": 200,
+    "height": 200
+   },
+   {
+    "type": "DieselGameBox",
+    "url": "https://cdn1.epicgames.com/offer/0a1b2c3d4e5f60718293a4b5c6d7e8f9/EGS_Kinglet_2560x1440-0a.jpg",
+    "width": 2560,
+    "height": 1440
+   },
+   {
+    "type": "OfferImageTall",
+    "url": "https://cdn1.epicgames.com/offer/0a1b2c3d4e5f60718293a4b5c6d7e8f9/tall_offer_1200x1600.jpg"
+   },
+   {
+    "type": "DieselGameBoxTall",
+    "url": "https://cdn1.epicgames.com/offer/0a1b2c3d4e5f60718293a4b5c6d7e8f9/EGS_Kinglet_1200x1600-0b.jpg",
+    "width": 1200,
+    "height": 1600
+   },
+   {
+    "type": "DieselGameBoxLogo",
+    "url": "https://cdn1.epicgames.com/offer/0a1b2c3d4e5f60718293a4b5c6d7e8f9/logo.png"
+   }
+  ],
+  "categories": [
+   {
+    "path": "games"
+   },
+   {
+    "path": "applications"
+   }
+  ],
+  "namespace": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+  "customAttributes": {
+   "CanRunOffline": {
+    "type": "STRING",
+    "value": "true"
+   },
+   "CloudSaveFolder": {
+    "type": "STRING",
+    "value": "{AppData}/Kinglet/Saved"
+   },
+   "FolderName": {
+    "type": "STRING",
+    "value": "Kinglet"
+   }
+  },
+  "releaseInfo": [
+   {
+    "id": "r",
+    "appId": "Kinglet",
+    "platform": [
+     "Windows"
+    ]
+   }
+  ],
+  "dlcItemList": [
+   {
+    "id": "22222222222222222222222222222222",
+    "namespace": "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+   }
+  ]
+ },
+ "22222222222222222222222222222222": {
+  "id": "22222222222222222222222222222222",
+  "title": "Kinglet – Soundtrack",
+  "keyImages": [
+   {
+    "type": "OfferImageTall",
+    "url": "https://cdn2.unrealengine.com/kinglet-ost-1200x1600.png"
+   },
+   {
+    "type": "OfferImageWide",
+    "url": "https://cdn2.unrealengine.com/kinglet-ost-2560x1440.png"
+   }
+  ],
+  "categories": [
+   {
+    "path": "addons"
+   }
+  ],
+  "namespace": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+  "customAttributes": {
+   "CanRunOffline": {
+    "type": "STRING",
+    "value": "false"
+   }
+  },
+  "mainGameItem": {
+   "id": "11111111111111111111111111111111",
+   "namespace": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+   "unsearchable": false
+  }
+ }
+}

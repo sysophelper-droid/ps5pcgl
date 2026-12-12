@@ -1,0 +1,140 @@
+/*
+ * Module(platform): Payload entry point: start-up order, stores, workers and the frame loop | Punkt wejścia payloadu: kolejność startu, magazyny, wątki i pętla klatek
+ * PS5 PC Game Launcher (formerly PS5Steam) payload entry point.
+ * Notification ABI follows ps5-payload-sdk's hello_world example:
+ * Copyright (C) 2023 John Tornblom, GPL-3.0-or-later.
+ * See THIRD_PARTY.md and LICENSE.
+ */
+#include <errno.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "build_info.h"
+#include "diagnostics.h"
+#if PS5PCGL_SCREEN_ENABLED
+#include "memory_budget.h"
+#include "video_ps5.h"
+#include "input_keyboard.h"
+#endif
+#if PS5PCGL_SCREEN_ENABLED && PS5PCGL_INTERACTIVE
+#include "app_paths.h"
+#include "download_manager.h"
+#include "i18n_store.h"
+#include "runtime_launch.h"
+#include "ui_bridge.h"
+#endif
+#if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
+#include "net_platform.h"
+#include <unistd.h>
+#include <time.h>
+#include "lapy_client.h"
+#endif
+
+typedef struct {
+    char reserved[45];
+    char message[3075];
+} notification_request;
+
+int sceKernelSendNotificationRequest(int, notification_request *, size_t, int);
+
+#if PS5PCGL_SCREEN_ENABLED && PS5PCGL_INTERACTIVE
+/* Start-up order (docs/DOWNLOADS.md section 2), single-threaded, before any
+ * store or worker exists:
+ * 1. native app only: Lapy /data grant (helper <app0>/lapy.elf; an existing
+ *    grant is reused without the helper);
+ * 2. download_prepare_root: item 67 rename (/data/ps5steam ->
+ *    /data/ps5pcgamelauncher, docs/REBRAND.md), private root selection,
+ *    /download0 -> /data migration after a grant, root folder 0700. Without a
+ *    grant the root stays /download0/ps5steam exactly as before;
+ * 3. return arguments of the patched runtime (from=prospero-win session=...)
+ *    for the session result; the bridge's worker runs runtime_launch_recover;
+ * 4. a launch asked by our own arguments (psfwd Home tile: "--launch
+ *    steam:<appid> --exit-after-game"); the bridge starts it once the
+ *    account is ready. A malformed --launch is only reported (runtime.failed
+ *    850) and the app starts normally.
+ * Failures only degrade: the stores report their own errors on screen. */
+/* Returns 1 when both data folders exist (item 67 conflict: shown in the start notification). */
+static int prepare_data_root(int argc, char **argv)
+{
+    int granted = 0;
+#if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
+    kbd_preload();   /* before the grant: afterwards the console refuses the keyboard module (docs/TEXT_INPUT.md) */
+    char helper[APP_PATHS_MAX];
+    if (app_paths_app0(helper, sizeof(helper))) snprintf(helper, sizeof(helper), "/app0");
+    size_t used = strlen(helper);
+    if (used + sizeof("/lapy.elf") <= sizeof(helper)) {
+        memcpy(helper + used, "/lapy.elf", sizeof("/lapy.elf"));
+        LapyResult grant;
+        memset(&grant, 0, sizeof(grant));
+        granted = lapy_grant_data(local_net_default(), lapy_native_host(), helper, LAPY_DATA_WAIT_MS, &grant) == 0 &&
+                  grant.data_after;
+    }
+#endif
+    AppPathsReport report;
+    memset(&report, 0, sizeof(report));
+    if (download_prepare_root(granted, &report) < 0) diag_emit(DIAG_RUNTIME_FAILED, 101, errno);
+    int conflict = report.rebrand.state == APP_REBRAND_CONFLICT;
+    RuntimeReturnArgs back;
+    memset(&back, 0, sizeof(back));
+    if (runtime_launch_parse_return(argc, argv, &back) == 1)
+        ui_bridge_net_set_return(back.from_runtime, back.session, back.has_exit, back.exit_code);
+    memset(&back, 0, sizeof(back));
+    RuntimeAppArgs launch;
+    memset(&launch, 0, sizeof(launch));
+    int asked = runtime_launch_parse_app_args(argc, argv, &launch);
+    if (asked == 1) ui_bridge_net_set_launch(launch.appid, launch.exit_after_game);
+    else if (asked < 0) diag_emit(DIAG_RUNTIME_FAILED, 850, EINVAL);
+    return conflict;
+}
+#endif
+
+int main(int argc, char **argv)
+{
+    notification_request request = {0};
+#if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
+    int net_result=np_init();
+#endif
+    diag_init(PS5PCGL_BUILD_ID, PS5PCGL_SDK_VERSION,
+              PS5PCGL_LOG_HOST, PS5PCGL_LOG_PORT);
+#if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
+    diag_emit(net_result ? DIAG_NET_INIT_FAILED : DIAG_NET_INITIALIZED,net_result,0);
+#endif
+
+#if PS5PCGL_SCREEN_ENABLED
+    /* Managed budget from the title's free flexible memory, before any managed allocation. */
+    (void)memory_budget_probe(NULL);
+#endif
+    if (PS5PCGL_DIAG_SELFTEST) {
+        diag_emit(DIAG_SELFTEST_WARNING, 0, 0);
+        diag_emit(DIAG_SELFTEST_ERROR, -1, 22);
+    }
+    const char *second = "";   /* second line of the notification (ASCII, language of ui-lang.txt) */
+#if PS5PCGL_SCREEN_ENABLED && PS5PCGL_INTERACTIVE
+    if (prepare_data_root(argc, argv)) {
+        /* The interface language before the first frame (video_ps5 reads it again): built-in pl/en only. */
+        I18nStartup language;
+        memset(&language, 0, sizeof(language));
+        (void)i18n_store_startup(app_paths_private_root(), i18n_store_system_language(), &language);
+        second = i18n_builtin_text(strcmp(i18n_language(), "pl") ? I18N_LANG_EN : I18N_LANG_PL, I18N_MOD_STARTUP_DATA_CONFLICT);
+    }
+#else
+    (void)argc; (void)argv;
+#endif
+
+    /* The prefix "PS5 PC Game Launcher: ELF dziala! Build" is fixed and never translated: tools detect it
+     * (scripts/ps5.py, tests/test_reregister.py, console/performance_payload.c). */
+    snprintf(request.message, sizeof(request.message),
+             "PS5 PC Game Launcher: ELF dziala! Build %s%s%s", PS5PCGL_BUILD_ID, second[0] ? "\n" : "", second);
+    int result = sceKernelSendNotificationRequest(0, &request, sizeof(request), 0);
+
+    diag_emit(result == 0 ? DIAG_NOTIFICATION_OK : DIAG_NOTIFICATION_FAILED,
+              result, 0);
+    int exit_code = result == 0 ? 0 : 1;
+#if PS5PCGL_SCREEN_ENABLED
+    if (video_show_screen(PS5PCGL_SCREEN_SECONDS, PS5PCGL_BUILD_ID, PS5PCGL_INTERACTIVE) != 0)
+        exit_code = 1;
+#endif
+    diag_finish(exit_code);
+    return exit_code;
+}

@@ -1,0 +1,130 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Fri, 30 Oct 2026 01:40:00 +0100
+Subject: [PATCH 22/24] ps5steam: dualsense summary, a bit for every trigger
+ effect mode
+
+The summary's effects mask set bit (mode & 31) for modes 0x01-0x27, so
+0x05 (off) and 0x25 (weapon) shared a bit: God of War's effects=0x20
+could be either. The mask is 64-bit now, bit = mode for 0x01-0x3f,
+printed as exactly 16 hex digits:
+
+  effects=0x0000002000000020   ; 0x05 and 0x25
+
+A reader tells the formats apart by the digits: 1-8 is 0.2.0-ps5steam.5's
+(mode & 31), 16 this one. The line's buffer grows to 256 bytes.
+---
+ native/pw_wine_display.c     |  6 +++---
+ native/pw_wine_display.h     | 10 ++++++----
+ native/wine64_main.c         |  2 +-
+ tests/test_pw_wine_display.c | 11 ++++++-----
+ 4 files changed, 16 insertions(+), 13 deletions(-)
+
+diff --git a/native/pw_wine_display.c b/native/pw_wine_display.c
+index 12022f8..d693d04 100644
+--- a/native/pw_wine_display.c
++++ b/native/pw_wine_display.c
+@@ -473,7 +473,7 @@ void pw_dualsense_summary_output(PwDualSenseSummary *summary, const PwDualSenseO
+     for (int i = 0; i < 2; i++) {
+         uint8_t code = out->trigger[i][0];
+         if (!(out->set & trigger_bit[i])) continue;
+-        if (code >= 0x01 && code <= 0x27) summary->effects |= 1u << (code & 31);
++        if (code >= 0x01 && code <= 0x3f) summary->effects |= 1ull << code;
+         if ((summary->mode_seen & (1u << i)) && summary->mode[i] == code) continue;
+         summary->mode[i] = code;
+         summary->mode_seen |= (uint8_t)(1u << i);
+@@ -486,10 +486,10 @@ size_t pw_dualsense_summary_line(const PwDualSenseSummary *summary, char *line,
+     int length;
+ 
+     if (!summary || !line || !size) return 0;
+-    length = snprintf(line, size, "dualsense summary reads=%llu writes=%llu touch=%llu motion=%llu effects=0x%x "
++    length = snprintf(line, size, "dualsense summary reads=%llu writes=%llu touch=%llu motion=%llu effects=0x%016llx "
+                       "light=%u motors=%u unknown=%llu", (unsigned long long)summary->reads,
+                       (unsigned long long)summary->writes, (unsigned long long)summary->touch,
+-                      (unsigned long long)summary->motion, (unsigned)summary->effects, (unsigned)summary->light,
++                      (unsigned long long)summary->motion, (unsigned long long)summary->effects, (unsigned)summary->light,
+                       (unsigned)summary->motors, (unsigned long long)summary->unknown);
+     if (length < 0 || (size_t)length >= size) { line[0] = 0; return 0; }
+     return (size_t)length;
+diff --git a/native/pw_wine_display.h b/native/pw_wine_display.h
+index b74f236..749bbb1 100644
+--- a/native/pw_wine_display.h
++++ b/native/pw_wine_display.h
+@@ -182,20 +182,22 @@ void pw_input_switch_colour(int mode, uint8_t rgb[3]);
+  * dualsense mode, as counts only, for one line in the session log when the
+  * game ends:
+  *   PW_WINE64 dualsense summary reads=<u> writes=<u> touch=<u> motion=<u>
+- *             effects=0x<hex> light=<0/1> motors=<0/1> unknown=<u>
++ *             effects=0x<16 hex digits> light=<0/1> motors=<0/1> unknown=<u>
+  * reads: input reports the game took (the sink counts them, Wine's
+  * xinput); writes: output reports that asked anything (the sink numbers
+  * them); touch and motion: the states sent with a finger on the touchpad
+  * and with the controller turning (PW_DUALSENSE_SUMMARY_MOTION radians a
+- * second on an axis); effects: 1 << (mode & 31) for each trigger effect
+- * mode 0x01-0x27 the game sent; light and motors: whether it set the light
++ * second on an axis); effects: 1 << mode for each trigger effect mode
++ * 0x01-0x3f the game sent, always 16 hex digits (0.2.0-ps5steam.5 wrote
++ * 1 << (mode & 31) for 0x01-0x27 in at most 8, so 0x05 and 0x25 shared a
++ * bit: a reader tells the two apart by the digits); light and motors: whether it set the light
+  * bar, and ran the motors; unknown: effects whose mode
+  * pw_dualsense_trigger_known does not know (each time a trigger's mode
+  * changes to one). */
+ #define PW_DUALSENSE_SUMMARY_MOTION 0.1f
+ typedef struct PwDualSenseSummary {
+     uint64_t reads, writes, touch, motion, unknown;
+-    uint32_t effects;
++    uint64_t effects;
+     uint8_t light, motors;
+     uint8_t mode[2], mode_seen;   /* each trigger's last mode byte, bit i: [i] valid */
+ } PwDualSenseSummary;
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 6e5fbea..39309ba 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -741,7 +741,7 @@ static void session_end(void)
+                    (unsigned)session_hid->buttons_seen);
+ 
+     if (ds_summary_on) {
+-        char line[192];
++        char line[256];   /* effects in 16 digits since 0.2.0-ps5steam.6 */
+         if (!ds_read_count) PS5LOG_LOG("PW_WINE64 dualsense summary unavailable=sink");
+         else {
+             ds_summary.reads = ds_read_count();
+diff --git a/tests/test_pw_wine_display.c b/tests/test_pw_wine_display.c
+index 631195a..bd5386a 100644
+--- a/tests/test_pw_wine_display.c
++++ b/tests/test_pw_wine_display.c
+@@ -561,7 +561,7 @@ static void test_dualsense_summary(void)
+     memset(&summary, 0, sizeof(summary));
+     memset(&out, 0, sizeof(out));
+     assert(pw_dualsense_summary_line(&summary, line, sizeof(line)) && !strcmp(line,
+-           "dualsense summary reads=0 writes=0 touch=0 motion=0 effects=0x0 light=0 motors=0 unknown=0"));
++           "dualsense summary reads=0 writes=0 touch=0 motion=0 effects=0x0000000000000000 light=0 motors=0 unknown=0"));
+     assert(!pw_dualsense_summary_line(&summary, line, 20) && !line[0]);   /* too long: nothing */
+     assert(!pw_dualsense_summary_line(NULL, line, sizeof(line)));
+     /* States: a finger, motion past the threshold (either sign), neither,
+@@ -596,19 +596,20 @@ static void test_dualsense_summary(void)
+     assert(pw_dualsense_parse_output(report, sizeof(report), &out) == 1);
+     pw_dualsense_summary_output(&summary, &out);
+     pw_dualsense_summary_output(&summary, &out);   /* the same again: no new unknown, writes as the sink's */
+-    assert(summary.light && summary.effects == (1u << 6 | 1u << 17) && !summary.unknown && summary.writes == 3);
++    assert(summary.light && summary.effects == (1ull << 0x26 | 1ull << 0x11) && !summary.unknown && summary.writes == 3);
+     report[11] = 0x7f; report[22] = 0x05;
+     assert(pw_dualsense_parse_output(report, sizeof(report), &out) == 1);
+     pw_dualsense_summary_output(&summary, &out);
+     pw_dualsense_summary_output(&summary, &out);
+-    assert(summary.unknown == 1 && summary.effects == (1u << 5 | 1u << 6 | 1u << 17));
++    /* 0x05 (off) and 0x25 (weapon) have bits of their own since 0.2.0-ps5steam.6 */
++    assert(summary.unknown == 1 && summary.effects == (1ull << 0x05 | 1ull << 0x26 | 1ull << 0x11));
+     report[11] = 0x24;
+     assert(pw_dualsense_parse_output(report, sizeof(report), &out) == 1);
+     pw_dualsense_summary_output(&summary, &out);
+-    assert(summary.unknown == 2 && (summary.effects & (1u << 4)));
++    assert(summary.unknown == 2 && (summary.effects & (1ull << 0x24)) && !(summary.effects & (1ull << 4)));
+     summary.reads = 1234;
+     assert(pw_dualsense_summary_line(&summary, line, sizeof(line)) && !strcmp(line,
+-           "dualsense summary reads=1234 writes=5 touch=2 motion=2 effects=0x20070 light=1 motors=1 unknown=2"));
++           "dualsense summary reads=1234 writes=5 touch=2 motion=2 effects=0x0000005000020020 light=1 motors=1 unknown=2"));
+ }
+ 
+ /* The sticks' directions as buttons, with a release threshold below the

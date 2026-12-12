@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- SPDX-License-Identifier: GPL-3.0-or-later. Builds the PS5 .pkg of the app (docs/PACKAGING.md) with LibProsperoPkg
+       (packaging/pkgtool/UPSTREAM.json); scripts/pkg_build.py passes LibProsperoPkgDir. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>ps5pcgl-pkgtool</AssemblyName>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(LibProsperoPkgDir)/src/LibProsperoPkg/LibProsperoPkg.csproj" />
+  </ItemGroup>
+</Project>

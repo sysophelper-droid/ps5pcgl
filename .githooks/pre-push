@@ -1,0 +1,3 @@
+#!/bin/sh
+# Leak scan of the files in the commits being pushed (scripts/leak_scan.py)
+exec python3 "$(git rev-parse --show-toplevel)/scripts/leak_scan.py" --pushed

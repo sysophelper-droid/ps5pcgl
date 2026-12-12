@@ -1,0 +1,1773 @@
+From 859f47ffa562c87facce246cda3d21f31a5b0423 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 16 Nov 2026 04:00:00 +0100
+Subject: [PATCH 61/72] ps5steam: sockets and adapters as the console's FreeBSD
+ kernel needs them (Wine patches 1085-1088)
+
+Four Wine patches for games that talk over the network (Steam's
+GameNetworkingSockets lobbies and P2P, co-op servers such as Cinderia's,
+.NET's NetworkInterface), taken from Playden's runtime and PC5,
+authorship kept:
+
+- 1085 (Playden 1016, leolobato/prospero-win 244a115): the received TOS
+  and TTL arrive labelled IP_RECVTOS (68) and IP_RECVTTL (65) on FreeBSD,
+  one byte each; ntdll converts them instead of logging "Unhandled
+  IPPROTO_IP message header type 68" and dropping them. The byte is read
+  through pw_ip_cmsg_byte() (wine/ps5/net/pw_ip_cmsg.h), which skips a
+  message without one.
+- 1086 (Playden 1017): SO_SNDBUF = 0 is kept without setsockopt, as on
+  macOS (FreeBSD refuses it with EINVAL), in a block of its own under
+  __PROSPERO__.
+- 1087 (Playden 1018): GetAdaptersAddresses lists the adapters without
+  DNS servers when DnsQueryConfig fails - the missing half of our 0919,
+  which makes it fail on the console - instead of failing for every
+  caller; only running out of memory still fails the call. The rule is a
+  static function in iphlpapi_main.c (a staged header broke the host
+  Wine build, which applies the same series), and the buffer size is set
+  before each adapter's first call. iphlpapi joins the PE modules.
+- 1088 (PC5 Wine 1002, series 0130): socket buffer sizes the kernel
+  refuses with ENOBUFS or EINVAL are halved until it takes one (never
+  below 4096 bytes, at most 32 tries), as Linux grants a smaller size
+  instead of failing; ENOBUFS maps to STATUS_INSUFFICIENT_RESOURCES.
+  The rule is wine/ps5/net/pw_sock_buffer.h; the log line
+  "wine-ps5: socket %s of %u bytes refused by the kernel, %u set" (sizes
+  only) is printed at most 8 times.
+
+tools/build_wine_ps5.sh stages both headers (ntdll's unix side, the
+server) and adds them to the configure stamp. Host tests: test_pw_net
+(both headers against a model kernel and a live UDP socket) and four
+harnesses that compile the patched functions out of the patches:
+test_wine_bsd_control_messages, test_wine_sndbuf_zero and
+test_wine_adapters_without_dns (from Playden's runtime 244a115,
+LGPL-2.1-or-later, with more cases) and test_wine_sock_buffer_halving.
+
+Ported from leolobato/prospero-win 244a115 (wine/patches/1016-1018) and
+bornaradusin/PC5 fb458e5 patches/prospero-win/0130 (Wine 1002),
+LGPL-2.1-or-later.
+---
+ Makefile                                      |   7 +-
+ tests/test_build_wine_ps5.py                  |   7 +-
+ tests/test_pw_net.c                           | 197 ++++++++++++
+ tests/test_wine_adapters_without_dns.py       | 295 ++++++++++++++++++
+ tests/test_wine_bsd_control_messages.py       | 219 +++++++++++++
+ tests/test_wine_sndbuf_zero.py                | 124 ++++++++
+ tests/test_wine_sock_buffer_halving.py        | 199 ++++++++++++
+ tools/build_wine_ps5.sh                       |  13 +-
+ ...d-ttl-control-messages-freebsd-sends.patch |  86 +++++
+ ...send-buffer-size-of-0-on-freebsd-too.patch |  66 ++++
+ ...ervers-out-when-dnsqueryconfig-fails.patch | 132 ++++++++
+ ...rnel-refuses-are-granted-as-on-linux.patch | 140 +++++++++
+ wine/ps5/net/pw_ip_cmsg.h                     |  26 ++
+ wine/ps5/net/pw_sock_buffer.h                 |  50 +++
+ 14 files changed, 1558 insertions(+), 3 deletions(-)
+ create mode 100644 tests/test_pw_net.c
+ create mode 100644 tests/test_wine_adapters_without_dns.py
+ create mode 100644 tests/test_wine_bsd_control_messages.py
+ create mode 100644 tests/test_wine_sndbuf_zero.py
+ create mode 100644 tests/test_wine_sock_buffer_halving.py
+ create mode 100644 wine/patches/1085-ntdll-ps5-convert-the-received-tos-and-ttl-control-messages-freebsd-sends.patch
+ create mode 100644 wine/patches/1086-server-ps5-accept-a-send-buffer-size-of-0-on-freebsd-too.patch
+ create mode 100644 wine/patches/1087-iphlpapi-leave-the-dns-servers-out-when-dnsqueryconfig-fails.patch
+ create mode 100644 wine/patches/1088-server-ps5-socket-buffer-sizes-the-kernel-refuses-are-granted-as-on-linux.patch
+ create mode 100644 wine/ps5/net/pw_ip_cmsg.h
+ create mode 100644 wine/ps5/net/pw_sock_buffer.h
+
+diff --git a/Makefile b/Makefile
+index 77bc6eb..b04e4d4 100644
+--- a/Makefile
++++ b/Makefile
+@@ -153,8 +153,9 @@ $(eval $(call test_rule,test_pw_diagnostics,tests/test_pw_diagnostics.c native/p
+ 
+ $(eval $(call test_rule,test_pw_qpc_clock,tests/test_pw_qpc_clock.c,))
+ $(eval $(call test_rule,test_pw_key_shared,tests/test_pw_key_shared.c,))
++$(eval $(call test_rule,test_pw_net,tests/test_pw_net.c,))
+ 
+-TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
++TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+ 	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_wine_sink test_pw_dualsense \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+@@ -227,6 +228,10 @@ test: $(addprefix $(BUILD)/,$(TESTS)) $(BUILD)/classify_x86 $(BUILD)/dbt_differe
+ 	CC="$(CC)" CFLAGS="$(CFLAGS)" python3 tests/test_wine_shared_mutex_client.py
+ 	CC="$(CC)" CFLAGS="$(CFLAGS)" python3 tests/test_ws2_fqdn_cache.py
+ 	CC="$(CC)" CFLAGS="$(CFLAGS)" python3 tests/test_wine_lookup_misses.py
++	CC="$(CC)" CFLAGS="$(CFLAGS)" python3 tests/test_wine_bsd_control_messages.py
++	CC="$(CC)" CFLAGS="$(CFLAGS)" python3 tests/test_wine_sndbuf_zero.py
++	CC="$(CC)" CFLAGS="$(CFLAGS)" python3 tests/test_wine_adapters_without_dns.py
++	CC="$(CC)" CFLAGS="$(CFLAGS)" python3 tests/test_wine_sock_buffer_halving.py
+ 	python3 tests/test_pw_install.py
+ 	python3 tests/test_pw_prefix.py
+ 	python3 tests/test_pw_gameplay_run.py
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index f964c57..6ac3c74 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -28,6 +28,8 @@ def check_patched_pe_staging() -> None:
+     # without requiring the SDK/full Wine rebuild for this focused contract.
+     text = SCRIPT.read_text()
+     modules = re.search(r'^PE_MODULES="([^"\n]+)"', text, re.M).group(1)
++    # 1087: iphlpapi (GetAdaptersAddresses without DNS servers) is one of the patched PE modules.
++    assert 'PE_MODULES="$PE_MODULES iphlpapi"' in text
+     block = text.split('# The patched PE modules,', 1)[1].split('# The PRX link.', 1)[0]
+     block = block[block.index('rm -rf'):]
+     with tempfile.TemporaryDirectory() as directory:
+@@ -239,7 +241,9 @@ def check_vk_runtime_staging() -> None:
+                                      ('input', 'win32u', 'pw_key_shared.h'),
+                                      ('input', 'xinput1_3', 'pw_dualsense.h'),
+                                      ('menu', 'ntdll', 'pw_title_menu.h'),
+-                                     ('files', 'ntdll/unix', 'pw_base_dirs.h')]:
++                                     ('files', 'ntdll/unix', 'pw_base_dirs.h'),
++                                     ('net', 'ntdll/unix', 'pw_ip_cmsg.h'),
++                                     ('net', '../server', 'pw_sock_buffer.h')]:
+             if f'wine/ps5/{family}/' not in block:
+                 continue
+             original = base / f'wine/ps5/{family}/{name}'
+@@ -272,6 +276,7 @@ def check_vk_runtime_staging() -> None:
+     assert '"$root/wine/ps5/input/pw_dualsense.h"' in stamp
+     assert '"$root/wine/ps5/menu/pw_title_menu.h"' in stamp
+     assert '"$root/wine/ps5/files/pw_base_dirs.h"' in stamp
++    assert '"$root"/wine/ps5/net/*.h' in stamp
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_pw_net.c b/tests/test_pw_net.c
+new file mode 100644
+index 0000000..dbf09d9
+--- /dev/null
++++ b/tests/test_pw_net.c
+@@ -0,0 +1,197 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (net): the rules of Wine patches 1085 and 1088
++ * (wine/ps5/net/): a FreeBSD TOS/TTL control message's byte, and socket
++ * buffer sizes halved until the kernel takes one, against a model kernel and
++ * this machine's. Patch 1087's rule (which DNS errors still fail
++ * GetAdaptersAddresses) lives in iphlpapi_main.c itself, a PE module the host
++ * Wine builds too: tests/test_wine_adapters_without_dns.py runs it. */
++#include "../wine/ps5/net/pw_ip_cmsg.h"
++#include "../wine/ps5/net/pw_sock_buffer.h"
++#include <assert.h>
++#include <errno.h>
++#include <limits.h>
++#include <netinet/in.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <unistd.h>
++
++static void test_cmsg_byte(void)
++{
++    union { struct cmsghdr header; unsigned char bytes[CMSG_SPACE(sizeof(int))]; } message;
++    int value = 0x1234b8;
++
++    /* FreeBSD's IP_RECVTOS/IP_RECVTTL: one byte; the rest of the space is garbage, never read. */
++    memset(&message, 0xff, sizeof(message));
++    message.header.cmsg_len = CMSG_LEN(1);
++    *CMSG_DATA(&message.header) = 0xb8;
++    assert(pw_ip_cmsg_byte(CMSG_DATA(&message.header), message.header.cmsg_len, CMSG_LEN(0)) == 0xb8);
++    *CMSG_DATA(&message.header) = 0;
++    assert(pw_ip_cmsg_byte(CMSG_DATA(&message.header), message.header.cmsg_len, CMSG_LEN(0)) == 0);
++    *CMSG_DATA(&message.header) = 255;
++    assert(pw_ip_cmsg_byte(CMSG_DATA(&message.header), message.header.cmsg_len, CMSG_LEN(0)) == 255);
++    /* A message without its byte is skipped, not read past. */
++    message.header.cmsg_len = CMSG_LEN(0);
++    assert(pw_ip_cmsg_byte(CMSG_DATA(&message.header), message.header.cmsg_len, CMSG_LEN(0)) == -1);
++    assert(pw_ip_cmsg_byte(CMSG_DATA(&message.header), 0, CMSG_LEN(0)) == -1);
++    assert(pw_ip_cmsg_byte(NULL, CMSG_LEN(1), CMSG_LEN(0)) == -1);
++    /* An int (Linux's IP_TTL layout) on a little-endian machine: its low byte. */
++    message.header.cmsg_len = CMSG_LEN(sizeof(int));
++    memcpy(CMSG_DATA(&message.header), &value, sizeof(value));
++    if (*(const unsigned char *)&value == 0xb8)
++        assert(pw_ip_cmsg_byte(CMSG_DATA(&message.header), message.header.cmsg_len, CMSG_LEN(0)) == 0xb8);
++}
++
++/* This machine's kernel: a TOS sent over loopback comes back in a control message the helper reads,
++ * labelled IP_RECVTOS on the BSDs (the PS5's kernel) and IP_TOS on Linux. */
++static void test_cmsg_kernel(void)
++{
++#if defined(IP_RECVTOS)
++    int receiver = socket(AF_INET, SOCK_DGRAM, 0), sender = socket(AF_INET, SOCK_DGRAM, 0), on = 1, tos = 0x20;
++    int seen = 0;
++    struct sockaddr_in address;
++    socklen_t length = sizeof(address);
++    char payload[4] = "tos", data[16];
++    union { struct cmsghdr header; char bytes[256]; } control;
++    struct iovec io = { data, sizeof(data) };
++    struct msghdr msg;
++    struct cmsghdr *cmsg;
++
++    assert(receiver >= 0 && sender >= 0);
++    memset(&address, 0, sizeof(address));
++    address.sin_family = AF_INET;
++    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
++    assert(!bind(receiver, (struct sockaddr *)&address, sizeof(address)));
++    assert(!getsockname(receiver, (struct sockaddr *)&address, &length));
++    assert(!setsockopt(receiver, IPPROTO_IP, IP_RECVTOS, &on, sizeof(on)));
++    assert(!setsockopt(sender, IPPROTO_IP, IP_TOS, &tos, sizeof(tos)));
++    assert(sendto(sender, payload, sizeof(payload), 0, (struct sockaddr *)&address, sizeof(address)) == sizeof(payload));
++    memset(&msg, 0, sizeof(msg));
++    msg.msg_iov = &io;
++    msg.msg_iovlen = 1;
++    msg.msg_control = control.bytes;
++    msg.msg_controllen = sizeof(control.bytes);
++    assert(recvmsg(receiver, &msg, 0) == sizeof(payload));
++    for (cmsg = CMSG_FIRSTHDR(&msg); cmsg; cmsg = CMSG_NXTHDR(&msg, cmsg))
++    {
++        if (cmsg->cmsg_level != IPPROTO_IP || (cmsg->cmsg_type != IP_RECVTOS && cmsg->cmsg_type != IP_TOS)) continue;
++        printf("kernel TOS label %d (IP_TOS %d, IP_RECVTOS %d), %u data bytes\n", cmsg->cmsg_type, IP_TOS, IP_RECVTOS,
++               (unsigned)(cmsg->cmsg_len - CMSG_LEN(0)));
++        assert(pw_ip_cmsg_byte(CMSG_DATA(cmsg), cmsg->cmsg_len, CMSG_LEN(0)) == tos);
++        seen = 1;
++    }
++    assert(seen);
++    close(receiver);
++    close(sender);
++#endif
++}
++
++static void test_next(void)
++{
++    assert(pw_sock_buffer_next(1u << 20, ENOBUFS) == 1u << 19);
++    assert(pw_sock_buffer_next(0x80000000u, EINVAL) == 0x40000000u);
++    assert(pw_sock_buffer_next(0xffffffffu, EINVAL) == 0x7fffffffu);
++    assert(pw_sock_buffer_next(8193, ENOBUFS) == 4096);
++    assert(pw_sock_buffer_next(4097, ENOBUFS) == 2048);
++    assert(pw_sock_buffer_next(PW_SOCK_BUFFER_FLOOR, ENOBUFS) == 0);
++    assert(pw_sock_buffer_next(1, ENOBUFS) == 0);
++    assert(pw_sock_buffer_next(0, EINVAL) == 0);
++    /* Other errors are not about the size: given up at once. */
++    assert(pw_sock_buffer_next(1u << 20, EBADF) == 0);
++    assert(pw_sock_buffer_next(1u << 20, ENOPROTOOPT) == 0);
++    assert(pw_sock_buffer_next(1u << 20, 0) == 0);
++}
++
++/* A model kernel: takes sizes up to max (as unsigned), refuses bigger ones with ENOBUFS and those that read as an int
++ * below 1 with EINVAL (FreeBSD's sosetopt), or fails everything with fail_errno. */
++struct model { unsigned int max; int fail_errno; unsigned int calls, last; };
++
++static int model_set(void *ctx, unsigned int size)
++{
++    struct model *m = ctx;
++    m->calls++;
++    m->last = size;
++    if (m->fail_errno) { errno = m->fail_errno; return -1; }
++    if ((int)size < 1) { errno = EINVAL; return -1; }
++    if (size > m->max) { errno = ENOBUFS; return -1; }
++    return 0;
++}
++
++static void test_set_model(void)
++{
++    struct model m;
++    unsigned int granted;
++
++    /* Taken as asked: one call. */
++    m = (struct model){ 2u << 20, 0, 0, 0 };
++    assert(!pw_sock_buffer_set(model_set, &m, 65536, &granted) && granted == 65536 && m.calls == 1);
++    m = (struct model){ 2u << 20, 0, 0, 0 };
++    assert(!pw_sock_buffer_set(model_set, &m, 2u << 20, &granted) && granted == 2u << 20 && m.calls == 1);
++    /* Cinderia-like: 8 MiB against a 2 MiB limit -> 4 MiB, 2 MiB. */
++    m = (struct model){ 2u << 20, 0, 0, 0 };
++    assert(!pw_sock_buffer_set(model_set, &m, 8u << 20, &granted) && granted == 2u << 20 && m.calls == 3);
++    /* Not a power of two: the halves of the size asked. */
++    m = (struct model){ 2u << 20, 0, 0, 0 };
++    assert(!pw_sock_buffer_set(model_set, &m, 3000000, &granted) && granted == 1500000 && m.calls == 2);
++    /* A DWORD above INT_MAX (EINVAL), then too big (ENOBUFS), down to the limit. */
++    m = (struct model){ 2u << 20, 0, 0, 0 };
++    assert(!pw_sock_buffer_set(model_set, &m, 0xffffffffu, &granted));
++    assert(granted <= 2u << 20 && granted > 1u << 20 && m.calls <= 32);
++    /* A kernel that takes nothing above 4096: the floor is the last size tried. */
++    m = (struct model){ 4096, 0, 0, 0 };
++    assert(!pw_sock_buffer_set(model_set, &m, 1u << 20, &granted) && granted == 4096 && m.calls == 9);
++    m = (struct model){ 4095, 0, 0, 0 };
++    errno = 0;
++    assert(pw_sock_buffer_set(model_set, &m, 1u << 20, &granted) == -1 && errno == ENOBUFS && m.last == 4096);
++    assert(m.calls == 9);
++    /* Small sizes refused fail at once. */
++    m = (struct model){ 1000, 0, 0, 0 };
++    assert(pw_sock_buffer_set(model_set, &m, 4096, &granted) == -1 && errno == ENOBUFS && m.calls == 1);
++    m = (struct model){ 1u << 30, 0, 0, 0 };
++    assert(pw_sock_buffer_set(model_set, &m, 0, &granted) == -1 && errno == EINVAL && m.calls == 1);
++    /* Another error is passed on as it is, with no second try. */
++    m = (struct model){ 1u << 30, EBADF, 0, 0 };
++    assert(pw_sock_buffer_set(model_set, &m, 8u << 20, &granted) == -1 && errno == EBADF && m.calls == 1);
++    /* The worst case stays bounded: every try refused with ENOBUFS from 0xffffffff down to the floor. */
++    m = (struct model){ 0, ENOBUFS, 0, 0 };
++    assert(pw_sock_buffer_set(model_set, &m, 0xffffffffu, &granted) == -1 && errno == ENOBUFS && m.calls <= 32);
++}
++
++static int kernel_set(void *ctx, unsigned int size)
++{
++    const int *fd_option = ctx;
++    return setsockopt(fd_option[0], SOL_SOCKET, fd_option[1], &size, sizeof(size));
++}
++
++/* This machine's kernel: the largest DWORD a game can ask for (0xffffffff) is taken (Linux clamps it silently) or
++ * halved until it is: the BSDs refuse it as an int below 1 with EINVAL, then sizes above kern.ipc.maxsockbuf with
++ * ENOBUFS, as the PS5's kernel does. */
++static void test_set_kernel(void)
++{
++    int fd = socket(AF_INET, SOCK_DGRAM, 0), option;
++    unsigned int granted;
++
++    assert(fd >= 0);
++    for (option = 0; option < 2; option++)
++    {
++        int ctx[2] = { fd, option ? SO_SNDBUF : SO_RCVBUF };
++        assert(!pw_sock_buffer_set(kernel_set, ctx, 0xffffffffu, &granted));
++        assert(granted >= PW_SOCK_BUFFER_FLOOR);
++        printf("this kernel: %s of 0xffffffff -> %u set\n", option ? "SO_SNDBUF" : "SO_RCVBUF", granted);
++#if defined(__APPLE__) || defined(__FreeBSD__)
++        assert(granted <= INT_MAX);
++#endif
++    }
++    close(fd);
++}
++
++int main(void)
++{
++    test_cmsg_byte();
++    test_cmsg_kernel();
++    test_next();
++    test_set_model();
++    test_set_kernel();
++    puts("pw_net passed: TOS/TTL byte, socket buffers halved until taken");
++    return 0;
++}
+diff --git a/tests/test_wine_adapters_without_dns.py b/tests/test_wine_adapters_without_dns.py
+new file mode 100644
+index 0000000..1084506
+--- /dev/null
++++ b/tests/test_wine_adapters_without_dns.py
+@@ -0,0 +1,295 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: LGPL-2.1-or-later
++"""Run Wine patch 1087's dns_info_alloc (whole in the patch's hunk) against a model
++of dnsapi's DnsQueryConfig and the process heap.
++
++- No DNS configuration (dnsapi without its Unix side, as on a PS5: every call
++  fails with ERROR_NOT_SUPPORTED): GetAdaptersAddresses' DNS step succeeds,
++  every adapter is kept with no DNS servers and an empty suffix.
++- A machine with DNS: the servers (after an ERROR_MORE_DATA retry when they
++  don't fit the stack buffer) and the search suffix are filled in as before.
++- Running out of memory, in DnsQueryConfig (ERROR_NOT_ENOUGH_MEMORY or
++  ERROR_OUTOFMEMORY) or for a server entry, still fails the call; any other
++  DNS error (ERROR_MORE_DATA five times over too) leaves the adapter without
++  servers. The rule is dns_servers_error_fails_call(), in iphlpapi_main.c
++  itself: iphlpapi is a PE module that the host Wine (tools/build_host_wine.sh,
++  the template's cross build) also builds from the series, without the PS5
++  build's staged wine/ps5 headers, so the patch includes none.
++- Each adapter's first DnsQueryConfig call is given the stack buffer's size
++  (it read an uninitialised size before), and the model refuses a buffer
++  smaller than the servers, as dnsapi does.
++
++PS5 PC Game Launcher: ported from leolobato/prospero-win 244a115
++tests/test_wine_adapters_without_dns.py (LGPL-2.1-or-later), for Wine patch
++1087 (Playden's 1018)."""
++from pathlib import Path
++import os
++import re
++import shlex
++import subprocess
++import tempfile
++
++ROOT = Path(__file__).resolve().parents[1]
++PATCH = ROOT / "wine/patches/1087-iphlpapi-leave-the-dns-servers-out-when-dnsqueryconfig-fails.patch"
++
++
++def new_side(text, path):
++    """The new side of every hunk that changes path, in order."""
++    diff = text.split("diff --git a/" + path + " ", 1)[1].split("\ndiff --git ", 1)[0]
++    lines = []
++    for hunk in diff.split("\n@@")[1:]:
++        lines += [x[1:] for x in hunk.splitlines()[1:] if x.startswith((" ", "+")) or x == ""]
++    return "\n".join(lines)
++
++
++def function(source, signature):
++    """The definition that starts with signature, through its closing brace."""
++    match = re.search(r"^" + re.escape(signature), source, re.M)
++    assert match, signature
++    end = source.index("\n{", match.start()) + 2
++    depth = 1
++    while depth:
++        depth += (source[end] == "{") - (source[end] == "}")
++        end += 1
++    return source[match.start():end]
++
++
++SOURCE = new_side(PATCH.read_text(), "dlls/iphlpapi/iphlpapi_main.c")
++RULE = function(SOURCE, "static BOOL dns_servers_error_fails_call(")
++CODE = RULE + "\n\n" + function(SOURCE, "static DWORD dns_info_alloc(")
++assert "if (dns_servers_error_fails_call( err )) return err;" in CODE
++assert "size = sizeof(buf);" in CODE
++# The host Wine builds iphlpapi from the same series without the PS5 build's staged headers: the patch adds no
++# include (a staged pw_*.h here broke tools/build_host_wine.sh and the template's cross build).
++assert not re.search(r"^\+\s*#\s*include", PATCH.read_text(), re.M)
++
++HARNESS = r'''
++#include <assert.h>
++#include <stddef.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++typedef unsigned int DWORD, ULONG;
++typedef int BOOL;
++typedef unsigned short WORD, WCHAR;
++typedef int INT;
++typedef char CHAR;
++#define ERROR_SUCCESS 0
++#define ERROR_NOT_ENOUGH_MEMORY 8
++#define ERROR_OUTOFMEMORY 14
++#define ERROR_NOT_SUPPORTED 50
++#define ERROR_MORE_DATA 234
++#define CP_ACP 0
++#define HEAP_ZERO_MEMORY 8
++#define MAX_ADAPTER_NAME_LENGTH 256
++#define MAX_DNS_SUFFIX_STRING_LENGTH 256
++#define GAA_FLAG_SKIP_DNS_SERVER 0x8
++#define FIELD_OFFSET(type, field) ((int)__builtin_offsetof(type, field))
++#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
++enum { DnsConfigSearchList = 100, QUERY_SERVERS = 200 };
++
++typedef struct { WORD sa_family; char sa_data[14]; } SOCKADDR;
++typedef struct { CHAR MaxSa[32]; union { DWORD DnsAddrUserDword[8]; } Data; } DNS_ADDR;
++typedef struct
++{
++    DWORD MaxCount, AddrCount, Tag;
++    WORD Family, WordReserved;
++    DWORD Flags, MatchFlag, Reserved1, Reserved2;
++    DNS_ADDR AddrArray[1];
++} DNS_ADDR_ARRAY;
++typedef struct _IP_ADAPTER_DNS_SERVER_ADDRESS
++{
++    ULONG Length;
++    struct _IP_ADAPTER_DNS_SERVER_ADDRESS *Next;
++    struct { SOCKADDR *lpSockaddr; INT iSockaddrLength; } Address;
++} IP_ADAPTER_DNS_SERVER_ADDRESS;
++typedef struct _IP_ADAPTER_ADDRESSES
++{
++    struct _IP_ADAPTER_ADDRESSES *Next;
++    char *AdapterName;
++    IP_ADAPTER_DNS_SERVER_ADDRESS *FirstDnsServerAddress;
++    WCHAR *DnsSuffix;
++} IP_ADAPTER_ADDRESSES;
++
++static size_t wlen(const WCHAR *s) { size_t n = 0; while (s[n]) n++; return n; }
++static WCHAR *wcopy(WCHAR *d, const WCHAR *s) { size_t i = 0; do d[i] = s[i]; while (s[i++]); return d; }
++#define wcslen wlen
++#define wcscpy wcopy
++
++static int MultiByteToWideChar(int cp, DWORD flags, const char *src, int n, WCHAR *dst, int cap)
++{
++    int i = 0;
++    assert(cp == CP_ACP && !flags && n == -1);
++    for (; src[i] && i + 1 < cap; i++) dst[i] = (unsigned char)src[i];
++    dst[i] = 0;
++    return i + 1;
++}
++
++/* The heap: counts what is left and can fail on request. */
++static int heap_live, heap_fail_at = -1, heap_calls;
++static void *GetProcessHeap(void) { return NULL; }
++static void *HeapAlloc(void *heap, DWORD flags, size_t size)
++{
++    (void)heap;
++    if (heap_calls++ == heap_fail_at) return NULL;
++    heap_live++;
++    return flags & HEAP_ZERO_MEMORY ? calloc(1, size) : malloc(size);
++}
++
++/* DnsQueryConfig: no configuration (failure), or n servers and a suffix. */
++static DWORD dns_failure = ERROR_NOT_SUPPORTED;
++static int servers_wanted, dns_calls, always_more_data;
++static WCHAR last_adapter[64]; /* dns_info_alloc passes one name buffer for every adapter: compare the text */
++static const char *suffix = "";
++static DWORD dns_servers_query_code(ULONG family) { (void)family; return QUERY_SERVERS; }
++static DWORD DnsQueryConfig(int type, DWORD flag, const WCHAR *adapter, void *reserved, void *buffer, DWORD *len)
++{
++    (void)flag; (void)reserved;
++    assert(adapter && adapter[0]);
++    dns_calls++;
++    if (dns_failure) return dns_failure;
++    if (type == DnsConfigSearchList)
++    {
++        DWORD need = (DWORD)((strlen(suffix) + 1) * sizeof(WCHAR));
++        if (!buffer) { *len = need; return ERROR_SUCCESS; }
++        for (size_t i = 0; i <= strlen(suffix); i++) ((WCHAR *)buffer)[i] = (unsigned char)suffix[i];
++        return ERROR_SUCCESS;
++    }
++    assert(type == QUERY_SERVERS);
++    {
++        DWORD need = FIELD_OFFSET(DNS_ADDR_ARRAY, AddrArray[servers_wanted]);
++        DNS_ADDR_ARRAY *array = buffer;
++        /* An adapter's first call: the stack buffer, with its size (three servers). */
++        if (memcmp(adapter, last_adapter, (wlen(adapter) + 1) * sizeof(WCHAR)))
++        {
++            assert(*len == (DWORD)FIELD_OFFSET(DNS_ADDR_ARRAY, AddrArray[3]));
++            assert(wlen(adapter) < ARRAY_SIZE(last_adapter));
++            wcopy(last_adapter, adapter);
++        }
++        if (always_more_data) { *len = need + 1; return ERROR_MORE_DATA; }
++        /* As dnsapi: a buffer smaller than the servers gets ERROR_MORE_DATA and the size wanted. */
++        if (*len < need) { *len = need; return ERROR_MORE_DATA; }
++        array->AddrCount = servers_wanted;
++        for (int i = 0; i < servers_wanted; i++)
++        {
++            memset(&array->AddrArray[i], 0, sizeof(DNS_ADDR));
++            array->AddrArray[i].MaxSa[0] = 2; /* AF_INET */
++            array->AddrArray[i].MaxSa[4] = 10 + i;
++            array->AddrArray[i].Data.DnsAddrUserDword[0] = 16;
++        }
++        return ERROR_SUCCESS;
++    }
++}
++
++/*CODE*/
++
++static IP_ADAPTER_ADDRESSES adapters[2];
++
++/* What dns_info_alloc gave the adapters goes back, so that a leak checker sees only its own leaks. */
++static void release(void)
++{
++    for (int i = 0; i < 2; i++)
++    {
++        IP_ADAPTER_DNS_SERVER_ADDRESS *s = adapters[i].FirstDnsServerAddress, *next;
++        for (; s; s = next) { next = s->Next; free(s); heap_live--; }
++        if (adapters[i].DnsSuffix) { free(adapters[i].DnsSuffix); heap_live--; }
++    }
++}
++
++static void reset(void)
++{
++    release();
++    memset(adapters, 0, sizeof(adapters));
++    adapters[0].AdapterName = "{0001}"; adapters[0].Next = &adapters[1];
++    adapters[1].AdapterName = "{0002}";
++    heap_live = heap_calls = dns_calls = always_more_data = 0; heap_fail_at = -1;
++    last_adapter[0] = 0;
++}
++
++static int servers_of(const IP_ADAPTER_ADDRESSES *aa)
++{
++    int n = 0;
++    for (const IP_ADAPTER_DNS_SERVER_ADDRESS *s = aa->FirstDnsServerAddress; s; s = s->Next)
++    {
++        assert(s->Length == sizeof(*s) && s->Address.iSockaddrLength == 16);
++        assert((unsigned char)((char *)s->Address.lpSockaddr)[4] == 10 + n);
++        n++;
++    }
++    return n;
++}
++
++int main(void)
++{
++    /* A PS5: no DNS configuration. */
++    reset(); dns_failure = ERROR_NOT_SUPPORTED;
++    assert(dns_info_alloc(adapters, 0, 0) == ERROR_SUCCESS);
++    for (int i = 0; i < 2; i++)
++        assert(!adapters[i].FirstDnsServerAddress && adapters[i].DnsSuffix && !adapters[i].DnsSuffix[0]);
++    assert(dns_calls == 4); /* servers and search list, per adapter */
++
++    /* A machine with DNS: two servers in the stack buffer, five through ERROR_MORE_DATA. */
++    dns_failure = ERROR_SUCCESS; suffix = "lan";
++    for (int wanted = 2; wanted <= 5; wanted += 3)
++    {
++        reset(); servers_wanted = wanted;
++        assert(dns_info_alloc(adapters, 0, 0) == ERROR_SUCCESS);
++        for (int i = 0; i < 2; i++)
++        {
++            assert(servers_of(&adapters[i]) == wanted);
++            assert(wlen(adapters[i].DnsSuffix) == 3 && adapters[i].DnsSuffix[0] == 'l');
++        }
++    }
++    /* GAA_FLAG_SKIP_DNS_SERVER: no server query at all. */
++    reset(); servers_wanted = 2;
++    assert(dns_info_alloc(adapters, 0, GAA_FLAG_SKIP_DNS_SERVER) == ERROR_SUCCESS);
++    assert(!adapters[0].FirstDnsServerAddress && dns_calls == 4);
++
++    /* Other DNS errors: the adapters are kept without servers. */
++    {
++        static const DWORD others[] = { 87, 1168, 9852 };
++        for (size_t k = 0; k < ARRAY_SIZE(others); k++)
++        {
++            reset(); dns_failure = others[k];
++            assert(dns_info_alloc(adapters, 0, 0) == ERROR_SUCCESS);
++            assert(!adapters[0].FirstDnsServerAddress && !adapters[1].FirstDnsServerAddress);
++        }
++    }
++    /* ERROR_MORE_DATA five times over: given up for that adapter, not for the call. */
++    reset(); dns_failure = ERROR_SUCCESS; servers_wanted = 2; always_more_data = 1;
++    assert(dns_info_alloc(adapters, 0, 0) == ERROR_SUCCESS);
++    assert(!adapters[0].FirstDnsServerAddress && !adapters[1].FirstDnsServerAddress);
++
++    /* The rule on its own: only the two out-of-memory codes fail the call. */
++    {
++        static const DWORD kept[] = { ERROR_SUCCESS, ERROR_NOT_SUPPORTED, ERROR_MORE_DATA, 87, 1168, 9852 };
++        assert(dns_servers_error_fails_call(ERROR_NOT_ENOUGH_MEMORY) && dns_servers_error_fails_call(ERROR_OUTOFMEMORY));
++        for (size_t k = 0; k < ARRAY_SIZE(kept); k++) assert(!dns_servers_error_fails_call(kept[k]));
++    }
++    /* Out of memory still fails: in DnsQueryConfig (both codes), and for a server entry. */
++    reset(); dns_failure = ERROR_NOT_ENOUGH_MEMORY;
++    assert(dns_info_alloc(adapters, 0, 0) == ERROR_NOT_ENOUGH_MEMORY);
++    reset(); dns_failure = ERROR_OUTOFMEMORY;
++    assert(dns_info_alloc(adapters, 0, 0) == ERROR_OUTOFMEMORY);
++    reset(); dns_failure = ERROR_SUCCESS; servers_wanted = 2; heap_fail_at = 1;
++    assert(dns_info_alloc(adapters, 0, 0) == ERROR_NOT_ENOUGH_MEMORY);
++    release();
++    assert(heap_live == 0);
++    puts("adapters without DNS passed: no DNS configuration keeps the adapters, memory failures still fail");
++    return 0;
++}
++'''
++
++
++def run():
++    code = HARNESS.replace("/*CODE*/", CODE)
++    with tempfile.TemporaryDirectory() as directory:
++        source_path, exe = Path(directory) / "adapters_dns.c", Path(directory) / "adapters_dns"
++        source_path.write_text(code)
++        command = shlex.split(os.environ.get("CC", "cc")) + shlex.split(os.environ.get("CFLAGS", "-O2"))
++        command += ["-std=gnu11", "-Wall", "-Wno-unused-function", "-Wno-unused-variable"]
++        subprocess.run(command + [str(source_path), "-o", str(exe)], check=True)
++        subprocess.run([str(exe)], check=True)
++
++
++run()
+diff --git a/tests/test_wine_bsd_control_messages.py b/tests/test_wine_bsd_control_messages.py
+new file mode 100644
+index 0000000..7700e18
+--- /dev/null
++++ b/tests/test_wine_bsd_control_messages.py
+@@ -0,0 +1,219 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: LGPL-2.1-or-later
++"""Run Wine patch 1085's control message cases (IP_RECVTOS and IP_RECVTTL, the
++labels FreeBSD and macOS give the received TOS and TTL) in a model of
++convert_control_headers' IPPROTO_IP switch: each becomes WS_IP_TOS or
++WS_IP_TTL with its single byte as an INT, and nothing past that byte is read.
++
++Then this machine's kernel: a UDP datagram sent over loopback with a TOS, to
++a socket that asked for IP_RECVTOS and IP_RECVTTL, comes back with control
++messages the switch converts. On the BSDs they are labelled IP_RECVTOS and
++IP_RECVTTL, the patch's cases; on Linux IP_TOS and IP_TTL, Wine's own.
++
++The patch's cases read the byte through pw_ip_cmsg_byte()
++(wine/ps5/net/pw_ip_cmsg.h), which skips a message that carries none, and
++are built only for the PS5 (__PROSPERO__), which the model turns on.
++
++PS5 PC Game Launcher: ported from leolobato/prospero-win 244a115
++tests/test_wine_bsd_control_messages.py (LGPL-2.1-or-later), for Wine
++patch 1085 (Playden's 1016)."""
++from pathlib import Path
++import os
++import shlex
++import subprocess
++import tempfile
++
++ROOT = Path(__file__).resolve().parents[1]
++PATCH = ROOT / "wine/patches/1085-ntdll-ps5-convert-the-received-tos-and-ttl-control-messages-freebsd-sends.patch"
++HEADER = ROOT / "wine/ps5/net/pw_ip_cmsg.h"
++
++
++def new_side(text, path):
++    """The new side of every hunk that changes path, in order."""
++    diff = text.split("diff --git a/" + path + " ", 1)[1].split("\ndiff --git ", 1)[0]
++    lines = []
++    for hunk in diff.split("\n@@")[1:]:
++        lines += [x[1:] for x in hunk.splitlines()[1:] if x.startswith((" ", "+")) or x == ""]
++    return "\n".join(lines)
++
++
++def block(source, start, end):
++    first = source.index(start)
++    last = source.index(end, first) + len(end)
++    return source[first:last]
++
++
++source = new_side(PATCH.read_text(), "dlls/ntdll/unix/socket.c")
++RECVTOS = block(source, "#if defined(__PROSPERO__) && defined(IP_RECVTOS)", "#endif /* IP_RECVTOS */")
++RECVTTL = block(source, "#if defined(__PROSPERO__) && defined(IP_RECVTTL)", "#endif /* IP_RECVTTL */")
++assert "case IP_RECVTOS:" in RECVTOS and "WS_IP_TOS" in RECVTOS and "pw_ip_cmsg_byte(" in RECVTOS
++assert "case IP_RECVTTL:" in RECVTTL and "WS_IP_TTL" in RECVTTL and "pw_ip_cmsg_byte(" in RECVTTL
++assert '#ifdef __PROSPERO__\n#include "pw_ip_cmsg.h"\n#endif' in source
++# The model is the PS5's build: the patch's cases are in.
++RECVTOS = RECVTOS.replace("defined(__PROSPERO__)", "1")
++RECVTTL = RECVTTL.replace("defined(__PROSPERO__)", "1")
++
++HARNESS = r'''
++#include <arpa/inet.h>
++#include <assert.h>
++#include <errno.h>
++#include <netinet/in.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/types.h>
++#include <unistd.h>
++#include "pw_ip_cmsg.h"
++
++typedef int INT;
++typedef unsigned int ULONG;
++#define WS_IPPROTO_IP 0
++#define WS_IP_TOS 3
++#define WS_IP_TTL 4
++
++static int got_level = -1, got_type = -1, got_value = -1, unhandled;
++
++static char *fill_control_message( int level, int type, char *current, ULONG *maxsize, void *data, int len )
++{
++    assert(len == sizeof(INT));
++    got_level = level; got_type = type;
++    memcpy(&got_value, data, sizeof(INT));
++    (void)maxsize;
++    return current + 1;
++}
++
++/* Wine's IPPROTO_IP switch, with the patch's cases in place. */
++static int convert( struct cmsghdr *cmsg_unix )
++{
++    char buffer[16], *ptr = buffer;
++    ULONG ctlsize = sizeof(buffer);
++
++    got_level = got_type = got_value = -1;
++    switch (cmsg_unix->cmsg_type)
++    {
++                    case IP_TOS:
++                    {
++                        INT tos = *(unsigned char *)CMSG_DATA(cmsg_unix);
++                        ptr = fill_control_message( WS_IPPROTO_IP, WS_IP_TOS, ptr, &ctlsize,
++                                                    &tos, sizeof(INT) );
++                        if (!ptr) goto error;
++                        break;
++                    }
++
++/*RECVTOS*/
++
++                    case IP_TTL:
++                    {
++                        ptr = fill_control_message( WS_IPPROTO_IP, WS_IP_TTL, ptr, &ctlsize,
++                                                    CMSG_DATA(cmsg_unix), sizeof(INT) );
++                        if (!ptr) goto error;
++                        break;
++                    }
++
++/*RECVTTL*/
++
++                    default:
++                        unhandled++;
++                        break;
++    }
++    return 1;
++error:
++    return 0;
++}
++
++static void one_byte( int type, unsigned char value, int want_type )
++{
++    union { struct cmsghdr header; unsigned char bytes[CMSG_SPACE(sizeof(int))]; } message;
++
++    memset(&message, 0xff, sizeof(message)); /* the bytes past the one sent are garbage */
++    message.header.cmsg_level = IPPROTO_IP;
++    message.header.cmsg_type = type;
++    message.header.cmsg_len = CMSG_LEN(1);
++    *CMSG_DATA(&message.header) = value;
++    assert(convert(&message.header));
++    assert(got_level == WS_IPPROTO_IP && got_type == want_type && got_value == value);
++}
++
++/* A message that carries no byte is skipped: nothing converted, nothing read past it. */
++static void no_byte( int type )
++{
++    union { struct cmsghdr header; unsigned char bytes[CMSG_SPACE(sizeof(int))]; } message;
++
++    memset(&message, 0xff, sizeof(message));
++    message.header.cmsg_level = IPPROTO_IP;
++    message.header.cmsg_type = type;
++    message.header.cmsg_len = CMSG_LEN(0);
++    assert(convert(&message.header));
++    assert(got_level == -1 && got_type == -1);
++}
++
++int main(void)
++{
++    int receiver, sender, on = 1, tos = 0x20, seen_tos = 0, seen_ttl = 0;
++    struct sockaddr_in address;
++    socklen_t length = sizeof(address);
++    char payload[4] = "tos", data[16];
++    union { struct cmsghdr header; char bytes[256]; } control;
++    struct iovec io = { data, sizeof(data) };
++    struct msghdr msg;
++    struct cmsghdr *cmsg;
++
++    /* The patch's cases: one byte each, as the BSDs send them. */
++    one_byte(IP_RECVTOS, 0xb8, WS_IP_TOS);
++    one_byte(IP_RECVTOS, 0x00, WS_IP_TOS);
++    one_byte(IP_RECVTTL, 64, WS_IP_TTL);
++    one_byte(IP_RECVTTL, 255, WS_IP_TTL);
++    no_byte(IP_RECVTOS);
++    no_byte(IP_RECVTTL);
++    assert(!unhandled);
++
++    /* This kernel's labels. */
++    receiver = socket(AF_INET, SOCK_DGRAM, 0);
++    sender = socket(AF_INET, SOCK_DGRAM, 0);
++    assert(receiver >= 0 && sender >= 0);
++    memset(&address, 0, sizeof(address));
++    address.sin_family = AF_INET;
++    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
++    assert(!bind(receiver, (struct sockaddr *)&address, sizeof(address)));
++    assert(!getsockname(receiver, (struct sockaddr *)&address, &length));
++    assert(!setsockopt(receiver, IPPROTO_IP, IP_RECVTOS, &on, sizeof(on)));
++    assert(!setsockopt(receiver, IPPROTO_IP, IP_RECVTTL, &on, sizeof(on)));
++    assert(!setsockopt(sender, IPPROTO_IP, IP_TOS, &tos, sizeof(tos)));
++    assert(sendto(sender, payload, sizeof(payload), 0, (struct sockaddr *)&address, sizeof(address)) == sizeof(payload));
++    memset(&msg, 0, sizeof(msg));
++    msg.msg_iov = &io;
++    msg.msg_iovlen = 1;
++    msg.msg_control = control.bytes;
++    msg.msg_controllen = sizeof(control.bytes);
++    assert(recvmsg(receiver, &msg, 0) == sizeof(payload));
++    for (cmsg = CMSG_FIRSTHDR(&msg); cmsg; cmsg = CMSG_NXTHDR(&msg, cmsg))
++    {
++        if (cmsg->cmsg_level != IPPROTO_IP) continue;
++        printf("kernel label %d (IP_TOS %d, IP_RECVTOS %d, IP_TTL %d, IP_RECVTTL %d), %u data bytes\n",
++               cmsg->cmsg_type, IP_TOS, IP_RECVTOS, IP_TTL, IP_RECVTTL,
++               (unsigned)(cmsg->cmsg_len - CMSG_LEN(0)));
++        assert(convert(cmsg));
++        if (got_type == WS_IP_TOS) { assert(got_value == tos); seen_tos = 1; }
++        if (got_type == WS_IP_TTL) { assert(got_value > 0 && got_value <= 255); seen_ttl = 1; }
++    }
++    assert(!unhandled && seen_tos && seen_ttl);
++    close(receiver);
++    close(sender);
++    puts("control messages passed: BSD and Linux labels of the received TOS and TTL convert");
++    return 0;
++}
++'''
++
++
++def run():
++    code = HARNESS.replace("/*RECVTOS*/", RECVTOS).replace("/*RECVTTL*/", RECVTTL)
++    with tempfile.TemporaryDirectory() as directory:
++        source_path, exe = Path(directory) / "control_messages.c", Path(directory) / "control_messages"
++        source_path.write_text(code)
++        command = shlex.split(os.environ.get("CC", "cc")) + shlex.split(os.environ.get("CFLAGS", "-O2"))
++        command += ["-std=gnu11", "-Wall", "-Werror", "-Wno-unused-function", "-I" + str(HEADER.parent)]
++        subprocess.run(command + [str(source_path), "-o", str(exe)], check=True)
++        subprocess.run([str(exe)], check=True)
++
++
++run()
+diff --git a/tests/test_wine_sndbuf_zero.py b/tests/test_wine_sndbuf_zero.py
+new file mode 100644
+index 0000000..6b05826
+--- /dev/null
++++ b/tests/test_wine_sndbuf_zero.py
+@@ -0,0 +1,124 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: LGPL-2.1-or-later
++"""Wine patch 1086: the server keeps a send buffer size of 0
++(Windows' "no send buffering") without calling setsockopt() on the PS5's
++FreeBSD as on macOS, whose setsockopt() refuses a value below 1.
++
++The case runs in a model of the server's IOCTL_AFD_WINE_SET_SO_SNDBUF, as
++FreeBSD and as Linux: 0 is kept without setsockopt() on FreeBSD and passed on
++elsewhere; any other value always goes to setsockopt(). On a BSD kernel
++(this machine, when it is one) setsockopt(SO_SNDBUF, 0) really fails with
++EINVAL, which is what the guard avoids.
++
++PS5 PC Game Launcher: ported from leolobato/prospero-win 244a115
++tests/test_wine_sndbuf_zero.py (LGPL-2.1-or-later), for Wine patch 1086
++(Playden's 1017), whose guard is a separate __PROSPERO__ block."""
++from pathlib import Path
++import errno
++import os
++import shlex
++import socket
++import subprocess
++import sys
++import tempfile
++
++ROOT = Path(__file__).resolve().parents[1]
++PATCH = ROOT / "wine/patches/1086-server-ps5-accept-a-send-buffer-size-of-0-on-freebsd-too.patch"
++
++
++def new_side(text, path):
++    """The new side of every hunk that changes path, in order."""
++    diff = text.split("diff --git a/" + path + " ", 1)[1].split("\ndiff --git ", 1)[0]
++    lines = []
++    for hunk in diff.split("\n@@")[1:]:
++        lines += [x[1:] for x in hunk.splitlines()[1:] if x.startswith((" ", "+")) or x == ""]
++    return "\n".join(lines)
++
++
++source = new_side(PATCH.read_text(), "server/sock.c")
++start = source.index("        sndbuf = *(DWORD *)get_req_data();")
++end = source.index("        return;\n", source.index("set_error( sock_get_ntstatus( errno ) );", start)) + len("        return;\n")
++CASE = source[start:end]
++assert "#ifdef __PROSPERO__\n        if (!sndbuf)" in CASE, "the zero guard covers the PS5"
++assert "#ifdef __APPLE__\n        if (!sndbuf)" in CASE, "macOS's own guard is kept"
++
++HARNESS = r'''
++#include <assert.h>
++#include <stdio.h>
++typedef unsigned int DWORD;
++struct sock { DWORD sndbuf; };
++static DWORD request = 0;
++static int calls, fail_setsockopt, error_set;
++#define SOL_SOCKET 1
++#define SO_SNDBUF 2
++static DWORD *get_req_data(void) { return &request; }
++static int setsockopt(int fd, int level, int name, const char *value, int size)
++{
++    (void)fd; (void)level; (void)name; (void)size;
++    calls++;
++    if (fail_setsockopt) return -1;
++    assert(*(const DWORD *)value == request);
++    return 0;
++}
++static int sock_get_ntstatus(int error) { return error; }
++static void set_error(int status) { (void)status; error_set = 1; }
++static int errno_value;
++#define errno errno_value
++
++static void set_sndbuf(struct sock *sock, int unix_fd)
++{
++        DWORD sndbuf;
++/*CASE*/
++}
++
++int main(void)
++{
++    struct sock sock = { 1234 };
++
++    request = 0; calls = 0; error_set = 0; fail_setsockopt = ZERO_FAILS;
++    set_sndbuf(&sock, 3);
++    assert(sock.sndbuf == 0 && !error_set);
++    assert(calls == (ZERO_KEPT ? 0 : 1));
++
++    request = 65536; calls = 0; error_set = 0; fail_setsockopt = 0;
++    set_sndbuf(&sock, 3);
++    assert(sock.sndbuf == 65536 && calls == 1 && !error_set);
++
++    request = 1; calls = 0; error_set = 0; fail_setsockopt = 1;
++    set_sndbuf(&sock, 3);
++    assert(sock.sndbuf == 65536 && calls == 1 && error_set);
++    puts("send buffer passed");
++    return 0;
++}
++'''
++
++
++def run(defines, zero_kept):
++    # The platform the case is compiled for, without defining __FreeBSD__ or __APPLE__ for this machine's headers.
++    case = CASE.replace("__APPLE__", "MODEL_APPLE").replace("__PROSPERO__", "MODEL_PROSPERO")
++    assert "__APPLE__" not in case and "__PROSPERO__" not in case
++    code = HARNESS.replace("/*CASE*/", case)
++    with tempfile.TemporaryDirectory() as directory:
++        source_path, exe = Path(directory) / "sndbuf.c", Path(directory) / "sndbuf"
++        source_path.write_text(code)
++        command = shlex.split(os.environ.get("CC", "cc")) + shlex.split(os.environ.get("CFLAGS", "-O2"))
++        command += ["-std=gnu11", "-Wall", "-Wno-unused-function"] + defines
++        command += [f"-DZERO_KEPT={int(zero_kept)}", f"-DZERO_FAILS={int(zero_kept)}"]
++        subprocess.run(command + [str(source_path), "-o", str(exe)], check=True)
++        subprocess.run([str(exe)], check=True)
++
++
++run(["-DMODEL_PROSPERO"], True)
++run(["-DMODEL_APPLE"], True)
++run([], False)
++
++if sys.platform.startswith(("darwin", "freebsd")):
++    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
++    try:
++        probe.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 0)
++        raise AssertionError("a BSD kernel took SO_SNDBUF = 0")
++    except OSError as error:
++        assert error.errno == errno.EINVAL, error
++    finally:
++        probe.close()
++    print("this BSD kernel refuses SO_SNDBUF = 0 with EINVAL")
+diff --git a/tests/test_wine_sock_buffer_halving.py b/tests/test_wine_sock_buffer_halving.py
+new file mode 100644
+index 0000000..6890741
+--- /dev/null
++++ b/tests/test_wine_sock_buffer_halving.py
+@@ -0,0 +1,199 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: LGPL-2.1-or-later
++"""Run Wine patch 1088's socket buffer code (server/sock.c: the setter
++around setsockopt() and sock_set_buffer_size(), whole in the patch's hunk,
++with wine/ps5/net/pw_sock_buffer.h) against a model of the PS5's FreeBSD
++kernel, in a model of the server's IOCTL_AFD_WINE_SET_SO_RCVBUF and
++IOCTL_AFD_WINE_SET_SO_SNDBUF cases as the patch leaves them:
++
++- a size the kernel takes is set as asked, with one setsockopt() call;
++- a size above kern.ipc.maxsockbuf (ENOBUFS) or above INT_MAX (EINVAL) is
++  halved until the kernel takes one; the game reads back the size it asked
++  for, and the log line comes at most eight times;
++- a size refused down to the floor (4096) and any other error fail the
++  ioctl, with ENOBUFS as STATUS_INSUFFICIENT_RESOURCES (the patch's new
++  case of sock_get_ntstatus);
++- without __PROSPERO__ (a host Wine) the cases are Wine's own.
++
++PS5 PC Game Launcher, for Wine patch 1088 (PC5's Wine 1002)."""
++from pathlib import Path
++import os
++import shlex
++import subprocess
++import tempfile
++
++ROOT = Path(__file__).resolve().parents[1]
++PATCH = ROOT / "wine/patches/1088-server-ps5-socket-buffer-sizes-the-kernel-refuses-are-granted-as-on-linux.patch"
++HEADER = ROOT / "wine/ps5/net/pw_sock_buffer.h"
++
++
++def new_side(text, path):
++    """The new side of every hunk that changes path, in order."""
++    diff = text.split("diff --git a/" + path + " ", 1)[1].split("\ndiff --git ", 1)[0]
++    lines = []
++    for hunk in diff.split("\n@@")[1:]:
++        lines += [x[1:] for x in hunk.splitlines()[1:] if x.startswith((" ", "+")) or x == ""]
++    return "\n".join(lines)
++
++
++text = PATCH.read_text()
++source = new_side(text, "server/sock.c")
++start = source.index("#ifdef __PROSPERO__\n/* PS5: the console's FreeBSD kernel refuses")
++end = source.index("#endif\n", source.index("static int sock_set_buffer_size(", start)) + len("#endif\n")
++HELPERS = source[start:end]
++assert "pw_sock_buffer_set( sock_buffer_setsockopt, &target, size, &granted )" in HELPERS
++assert "notes++ < PW_SOCK_BUFFER_NOTES" in HELPERS
++assert '#ifdef __PROSPERO__\n#include "pw_sock_buffer.h"\n#endif' in source
++RCVBUF = ("#ifdef __PROSPERO__\n        if (!sock_set_buffer_size( unix_fd, SO_RCVBUF, set_rcvbuf ))\n#else\n"
++          "        if (!setsockopt( unix_fd, SOL_SOCKET, SO_RCVBUF, (char *)&set_rcvbuf, sizeof(set_rcvbuf) ))\n#endif\n"
++          "            sock->rcvbuf = rcvbuf;\n")
++SNDBUF = ("#ifdef __PROSPERO__\n        if (!sock_set_buffer_size( unix_fd, SO_SNDBUF, sndbuf ))\n#else\n"
++          "        if (!setsockopt( unix_fd, SOL_SOCKET, SO_SNDBUF, (char *)&sndbuf, sizeof(sndbuf) ))\n#endif\n"
++          "            sock->sndbuf = sndbuf;\n")
++assert RCVBUF in source and SNDBUF in source
++ENOBUFS_CASE = "#ifdef __PROSPERO__\n        case ENOBUFS:           return STATUS_INSUFFICIENT_RESOURCES;"
++assert source.count(ENOBUFS_CASE) == 1
++assert new_side(text, "dlls/ntdll/unix/socket.c").count(ENOBUFS_CASE) == 1
++
++HARNESS = r'''
++#include <assert.h>
++#include <errno.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/socket.h>
++#include "pw_sock_buffer.h"
++
++typedef unsigned int DWORD;
++#define STATUS_SUCCESS 0
++#define STATUS_INVALID_PARAMETER 0xc000000d
++#define STATUS_INVALID_HANDLE 0xc0000008
++#define STATUS_INSUFFICIENT_RESOURCES 0xc000009a
++#define MIN_RCVBUF 65536
++#define max(a, b) ((a) > (b) ? (a) : (b))
++
++/* The kernel: takes sizes up to limit, refuses bigger ones with ENOBUFS and those that read as an int below 1
++ * with EINVAL (FreeBSD's sosetopt), or every call with fail. */
++static unsigned int limit = 2u << 20, calls, kernel_size[2];
++static int fail;
++#define setsockopt model_setsockopt
++static int model_setsockopt( int fd, int level, int option, const void *value, socklen_t size )
++{
++    unsigned int v;
++    assert(fd == 7 && level == SOL_SOCKET && size == sizeof(v));
++    memcpy(&v, value, sizeof(v));
++    calls++;
++    if (fail) { errno = fail; return -1; }
++    if ((int)v < 1) { errno = EINVAL; return -1; }
++    if (v > limit) { errno = ENOBUFS; return -1; }
++    kernel_size[option == SO_SNDBUF] = v;
++    return 0;
++}
++
++/* The log: count the notes instead of printing them. */
++static int notes_logged;
++static int note_logged( FILE *stream ) { (void)stream; return notes_logged++; }
++#define fprintf(stream, ...) note_logged( stream )
++
++static unsigned int sock_get_ntstatus( int err )
++{
++    switch (err)
++    {
++        case EBADF:             return STATUS_INVALID_HANDLE;
++        case EINVAL:            return STATUS_INVALID_PARAMETER;
++/*ENOBUFS*/
++        default:                return 1;
++    }
++}
++
++/*HELPERS*/
++#undef fprintf
++
++struct sock { DWORD rcvbuf, sndbuf; };
++static unsigned int error;
++static void set_error( unsigned int status ) { error = status; }
++
++static void set_so_rcvbuf( struct sock *sock, DWORD rcvbuf )
++{
++    int unix_fd = 7;
++    DWORD set_rcvbuf = max( rcvbuf, MIN_RCVBUF );
++
++/*RCVBUF*/        else
++            set_error( sock_get_ntstatus( errno ) );
++}
++
++static void set_so_sndbuf( struct sock *sock, DWORD sndbuf )
++{
++    int unix_fd = 7;
++
++/*SNDBUF*/        else
++            set_error( sock_get_ntstatus( errno ) );
++}
++
++int main(void)
++{
++    struct sock sock = { 0, 0 };
++    int i;
++
++    /* Taken as asked. */
++    error = 0; calls = 0;
++    set_so_rcvbuf(&sock, 1u << 20);
++    assert(!error && sock.rcvbuf == 1u << 20 && kernel_size[0] == 1u << 20 && calls == 1);
++    set_so_sndbuf(&sock, 1u << 20);
++    assert(!error && sock.sndbuf == 1u << 20 && kernel_size[1] == 1u << 20 && calls == 2);
++    /* A small receive buffer is raised to MIN_RCVBUF in the kernel; the game reads back its own. */
++    set_so_rcvbuf(&sock, 1024);
++    assert(!error && sock.rcvbuf == 1024 && kernel_size[0] == MIN_RCVBUF);
++
++#ifdef MODEL_PROSPERO
++    /* Cinderia: 8 MiB against a 2 MiB limit is set as 2 MiB, and the game reads back 8 MiB. */
++    calls = 0; notes_logged = 0;
++    set_so_rcvbuf(&sock, 8u << 20);
++    assert(!error && sock.rcvbuf == 8u << 20 && kernel_size[0] == 2u << 20 && calls == 3 && notes_logged == 1);
++    set_so_sndbuf(&sock, 0xffffffffu);
++    assert(!error && sock.sndbuf == 0xffffffffu && kernel_size[1] <= limit && kernel_size[1] > limit / 2);
++    /* The note comes at most eight times. */
++    for (i = 0; i < 20; i++) set_so_rcvbuf(&sock, 64u << 20);
++    assert(!error && notes_logged == PW_SOCK_BUFFER_NOTES);
++    /* Refused down to the floor: the ioctl fails with ENOBUFS's status, and the old size stays. */
++    limit = 1000;
++    set_so_sndbuf(&sock, 1u << 20);
++    assert(error == STATUS_INSUFFICIENT_RESOURCES && sock.sndbuf == 0xffffffffu);
++    limit = 2u << 20;
++    /* Another error: one call, passed on. */
++    error = 0; calls = 0; fail = EBADF;
++    set_so_rcvbuf(&sock, 8u << 20);
++    assert(error == STATUS_INVALID_HANDLE && calls == 1 && sock.rcvbuf == 64u << 20);
++    fail = 0;
++#else
++    /* A host Wine: Wine's own cases, a refused size fails at once. */
++    calls = 0; error = 0;
++    set_so_rcvbuf(&sock, 8u << 20);
++    assert(error == 1 && calls == 1 && sock.rcvbuf == 1024);
++    (void)i; (void)notes_logged;
++#endif
++    puts("socket buffers passed");
++    return 0;
++}
++'''
++
++
++def run(defines):
++    helpers = HELPERS.replace("#ifdef __PROSPERO__", "#ifdef MODEL_PROSPERO")
++    code = (HARNESS.replace("/*HELPERS*/", helpers)
++            .replace("/*RCVBUF*/", RCVBUF.split("            sock->rcvbuf")[0].replace("__PROSPERO__", "MODEL_PROSPERO")
++                     + "            sock->rcvbuf = rcvbuf;\n")
++            .replace("/*SNDBUF*/", SNDBUF.split("            sock->sndbuf")[0].replace("__PROSPERO__", "MODEL_PROSPERO")
++                     + "            sock->sndbuf = sndbuf;\n")
++            .replace("/*ENOBUFS*/", ENOBUFS_CASE.replace("__PROSPERO__", "MODEL_PROSPERO") + "\n#endif"))
++    assert "__PROSPERO__" not in code.replace("MODEL_PROSPERO", "")
++    with tempfile.TemporaryDirectory() as directory:
++        source_path, exe = Path(directory) / "sock_buffer.c", Path(directory) / "sock_buffer"
++        source_path.write_text(code)
++        command = shlex.split(os.environ.get("CC", "cc")) + shlex.split(os.environ.get("CFLAGS", "-O2"))
++        command += ["-std=gnu11", "-Wall", "-Werror", "-Wno-unused-function", "-I" + str(HEADER.parent)] + defines
++        subprocess.run(command + [str(source_path), "-o", str(exe)], check=True)
++        subprocess.run([str(exe)], check=True)
++
++
++run(["-DMODEL_PROSPERO"])
++run([])
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 74f792f..8e541ff 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -131,6 +131,9 @@ PE_MODULES="$PE_MODULES dinput dinput8 windows.gaming.input"
+ PE_MODULES="$PE_MODULES mmdevapi"
+ # PS5 PC Game Launcher 0.2.0-ps5steam.19 (1081, pad_playstation): xinput1_3 (above) makes the title's controller a
+ # DualShock 4 in dualsense mode when the title sets PW_DUALSENSE_PAD=dualshock4.
++# PS5 PC Game Launcher 0.2.0-ps5steam.21 (1087, from Playden's runtime 1018): iphlpapi lists the adapters without DNS
++# servers when DnsQueryConfig fails (patch 0919 makes it fail on the console), instead of failing GetAdaptersAddresses.
++PE_MODULES="$PE_MODULES iphlpapi"
+ # Everything optional but FreeType (built below) is off: the console has none
+ # of these libraries, and a configure-time probe against the payload SDK must
+ # not pick up host headers.
+@@ -309,6 +312,14 @@ cp "$root/wine/ps5/menu/pw_title_menu.h" "$tree/dlls/ntdll/pw_title_menu.h" ||
+ # PS5 PC Game Launcher (base_layers, Wine patch 1083): the base layers' parsing and lookup, which file.c includes.
+ cp "$root/wine/ps5/files/pw_base_dirs.h" "$tree/dlls/ntdll/unix/pw_base_dirs.h" ||
+     fail "cannot stage the base layers' lookup"
++# PS5 PC Game Launcher (net, Wine patches 1085 and 1088): the TOS/TTL byte of FreeBSD's control messages (ntdll's
++# socket.c) and the socket buffer sizes halved until the kernel takes one (the server's sock.c). Both are included
++# under __PROSPERO__ only: tools/build_host_wine.sh applies the same series without staging them. 1087 (iphlpapi, a PE
++# module the host Wine builds too) keeps its rule in iphlpapi_main.c and stages nothing.
++cp "$root/wine/ps5/net/pw_ip_cmsg.h" "$tree/dlls/ntdll/unix/pw_ip_cmsg.h" ||
++    fail "cannot stage the control messages' byte"
++cp "$root/wine/ps5/net/pw_sock_buffer.h" "$tree/server/pw_sock_buffer.h" ||
++    fail "cannot stage the socket buffers' rule"
+ 
+ cflags=${CFLAGS:--g -O2}
+ 
+@@ -320,7 +331,7 @@ stamp=$(
+       cat "$root/tools/stage_vk_batch.py" "$root/tools/generate_vk_codecs.py" "$root"/wine/ps5/pw_vk_*.[ch] \
+           "$root"/wine/ps5/vulkan/*.[ch] "$root/wine/ps5/time/pw_qpc_clock.h" "$root/wine/ps5/input/pw_key_shared.h" \
+           "$root/wine/ps5/input/pw_dualsense.h" "$root/wine/ps5/menu/pw_title_menu.h" \
+-          "$root/wine/ps5/files/pw_base_dirs.h"; } | sha256sum | cut -c1-64)
++          "$root/wine/ps5/files/pw_base_dirs.h" "$root"/wine/ps5/net/*.h; } | sha256sum | cut -c1-64)
+ build=$work/build
+ if [ ! -f "$build/Makefile" ] || [ "$(cat "$build/.prospero-stamp" 2>/dev/null)" != "$stamp" ]; then
+     rm -rf "$build"
+diff --git a/wine/patches/1085-ntdll-ps5-convert-the-received-tos-and-ttl-control-messages-freebsd-sends.patch b/wine/patches/1085-ntdll-ps5-convert-the-received-tos-and-ttl-control-messages-freebsd-sends.patch
+new file mode 100644
+index 0000000..e9aa7ba
+--- /dev/null
++++ b/wine/patches/1085-ntdll-ps5-convert-the-received-tos-and-ttl-control-messages-freebsd-sends.patch
+@@ -0,0 +1,86 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Leonardo Lobato <leo@lobato.org>
++Date: Wed, 11 Nov 2026 09:00:00 +0100
++Subject: [PATCH] ntdll: PS5: Convert the received TOS and TTL control messages
++ FreeBSD sends.
++
++A socket that asked for IP_RECVTOS or IP_RECVTTL gets the value in a
++control message labelled IP_TOS or IP_TTL on Linux, but on FreeBSD (the
++console's kernel) and macOS it is labelled IP_RECVTOS or IP_RECVTTL
++(68 and 65 on a PS5) and carries a single byte. convert_control_headers()
++knew only the Linux labels, so WSARecvMsg() dropped the message with a
++FIXME ("Unhandled IPPROTO_IP message header type 68") and returned no
++TOS. Steam's networking library (GameNetworkingSockets: peer-to-peer,
++lobbies, Steam Datagram Relay) asks for the TOS of every packet it reads
++and asserted "No control data returned even though we asked for TOS?".
++
++Both labels now become WS_IP_TOS and WS_IP_TTL with the byte as an INT,
++as the Linux ones do. The byte is read by pw_ip_cmsg_byte()
++(wine/ps5/net/pw_ip_cmsg.h, staged into dlls/ntdll/unix by
++tools/build_wine_ps5.sh), which also skips a message that carries no
++byte instead of reading past it. Only the PS5 build (__PROSPERO__)
++changes; a host Wine is unchanged.
++
++Ported from leolobato/prospero-win 244a115 wine/patches/1016-ntdll-convert-the-received-tos-and-ttl-control-messages-the-bsds-send.patch (LGPL-2.1-or-later), as PS5 PC Game Launcher Wine patch 1085: guarded by __PROSPERO__, the byte read through pw_ip_cmsg.h.
++---
++ dlls/ntdll/unix/socket.c | 30 ++++++++++++++++++++++++++++++
++ 1 file changed, 30 insertions(+)
++
++diff --git a/dlls/ntdll/unix/socket.c b/dlls/ntdll/unix/socket.c
++index 40bf297..9ea8f38 100644
++--- a/dlls/ntdll/unix/socket.c
+++++ b/dlls/ntdll/unix/socket.c
++@@ -80,6 +80,9 @@
++ #include "wine/afd.h"
++ 
++ #include "unix_private.h"
+++#ifdef __PROSPERO__
+++#include "pw_ip_cmsg.h"
+++#endif
++ 
++ #if !defined(TCP_KEEPIDLE) && defined(TCP_KEEPALIVE)
++ /* TCP_KEEPALIVE is the Mac OS name for TCP_KEEPIDLE */
++@@ -437,6 +440,20 @@ static int convert_control_headers(struct msghdr *hdr, WSABUF *control)
++                     }
++ #endif /* IP_TOS */
++ 
+++#if defined(__PROSPERO__) && defined(IP_RECVTOS) && (!defined(IP_TOS) || IP_RECVTOS != IP_TOS)
+++                    /* PS5: FreeBSD labels the received TOS with the option that
+++                     * asked for it (IP_RECVTOS, 68) and sends it as one byte. */
+++                    case IP_RECVTOS:
+++                    {
+++                        INT tos = pw_ip_cmsg_byte( CMSG_DATA(cmsg_unix), cmsg_unix->cmsg_len, CMSG_LEN(0) );
+++                        if (tos < 0) break;
+++                        ptr = fill_control_message( WS_IPPROTO_IP, WS_IP_TOS, ptr, &ctlsize,
+++                                                    &tos, sizeof(INT) );
+++                        if (!ptr) goto error;
+++                        break;
+++                    }
+++#endif /* IP_RECVTOS */
+++
++ #if defined(IP_TTL)
++                     case IP_TTL:
++                     {
++@@ -447,6 +464,19 @@ static int convert_control_headers(struct msghdr *hdr, WSABUF *control)
++                     }
++ #endif /* IP_TTL */
++ 
+++#if defined(__PROSPERO__) && defined(IP_RECVTTL) && (!defined(IP_TTL) || IP_RECVTTL != IP_TTL)
+++                    /* PS5: the same for the TTL (IP_RECVTTL, 65), one byte. */
+++                    case IP_RECVTTL:
+++                    {
+++                        INT ttl = pw_ip_cmsg_byte( CMSG_DATA(cmsg_unix), cmsg_unix->cmsg_len, CMSG_LEN(0) );
+++                        if (ttl < 0) break;
+++                        ptr = fill_control_message( WS_IPPROTO_IP, WS_IP_TTL, ptr, &ctlsize,
+++                                                    &ttl, sizeof(INT) );
+++                        if (!ptr) goto error;
+++                        break;
+++                    }
+++#endif /* IP_RECVTTL */
+++
++                     default:
++                         FIXME("Unhandled IPPROTO_IP message header type %d\n", cmsg_unix->cmsg_type);
++                         break;
++-- 
++2.43.0
++
+diff --git a/wine/patches/1086-server-ps5-accept-a-send-buffer-size-of-0-on-freebsd-too.patch b/wine/patches/1086-server-ps5-accept-a-send-buffer-size-of-0-on-freebsd-too.patch
+new file mode 100644
+index 0000000..96af64e
+--- /dev/null
++++ b/wine/patches/1086-server-ps5-accept-a-send-buffer-size-of-0-on-freebsd-too.patch
+@@ -0,0 +1,66 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Leonardo Lobato <leo@lobato.org>
++Date: Wed, 11 Nov 2026 09:05:00 +0100
++Subject: [PATCH] server: PS5: Accept a send buffer size of 0 on FreeBSD too.
++
++Windows takes SO_SNDBUF = 0 (no send buffering). FreeBSD's setsockopt()
++refuses a value below 1 with EINVAL, as macOS's does, so on the console
++WSAEINVAL came back. The server already keeps the value without calling
++setsockopt() on macOS; do the same on the PS5. Steam's common socket
++setup (GameNetworkingSockets) sets 0 on each socket and asserted "Unable
++to set default socket options, error 10022", so peer-to-peer and lobby
++sockets of Steam games never opened.
++
++The game reads 0 back (sock->sndbuf), as on Windows; the kernel keeps
++its default buffer. Only the PS5 build (__PROSPERO__) changes; a host
++Wine is unchanged.
++
++Ported from leolobato/prospero-win 244a115 wine/patches/1017-server-accept-a-send-buffer-size-of-0-on-freebsd-too.patch (LGPL-2.1-or-later), as PS5 PC Game Launcher Wine patch 1086: a separate __PROSPERO__ block beside macOS's instead of extending its #ifdef.
++---
++ server/sock.c | 8 ++++++++
++ 1 file changed, 8 insertions(+)
++
++diff --git a/server/sock.c b/server/sock.c
++index 0716b3f..ab8867c 100644
++--- a/server/sock.c
+++++ b/server/sock.c
++@@ -3407,28 +3407,36 @@ static void sock_ioctl( struct fd *fd, ioctl_code_t code, struct async *async )
++         {
++             set_error( STATUS_BUFFER_TOO_SMALL );
++             return;
++         }
++         sndbuf = *(DWORD *)get_req_data();
++ 
++ #ifdef __APPLE__
++         if (!sndbuf)
++         {
++             /* setsockopt fails if a zero value is passed */
++             sock->sndbuf = sndbuf;
++             return;
++         }
++ #endif
+++#ifdef __PROSPERO__
+++        if (!sndbuf)
+++        {
+++            /* PS5: FreeBSD's setsockopt fails with EINVAL for a zero value too */
+++            sock->sndbuf = sndbuf;
+++            return;
+++        }
+++#endif
++ 
++         if (!setsockopt( unix_fd, SOL_SOCKET, SO_SNDBUF, (char *)&sndbuf, sizeof(sndbuf) ))
++             sock->sndbuf = sndbuf;
++         else
++             set_error( sock_get_ntstatus( errno ) );
++         return;
++     }
++ 
++     case IOCTL_AFD_WINE_GET_SO_SNDTIMEO:
++     {
++         DWORD sndtimeo = sock->sndtimeo;
++ 
++         if (get_reply_max_size() < sizeof(sndtimeo))
++         {
++-- 
++2.43.0
++
+diff --git a/wine/patches/1087-iphlpapi-leave-the-dns-servers-out-when-dnsqueryconfig-fails.patch b/wine/patches/1087-iphlpapi-leave-the-dns-servers-out-when-dnsqueryconfig-fails.patch
+new file mode 100644
+index 0000000..9772f84
+--- /dev/null
++++ b/wine/patches/1087-iphlpapi-leave-the-dns-servers-out-when-dnsqueryconfig-fails.patch
+@@ -0,0 +1,132 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Leonardo Lobato <leo@lobato.org>
++Date: Wed, 11 Nov 2026 09:10:00 +0100
++Subject: [PATCH] iphlpapi: Leave the DNS servers out when DnsQueryConfig
++ fails.
++
++GetAdaptersAddresses() asks DnsQueryConfig() for each adapter's DNS
++servers and returned any error it got, so the whole call failed when
++there was no DNS configuration to read. On a PS5 dnsapi has no Unix side
++(no resolver), and patch 0919 makes every DnsQueryConfig() call fail with
++ERROR_NOT_SUPPORTED, so GetAdaptersAddresses() failed for every caller
++although nsi listed the adapters (the loopback interface and the
++unplugged wired adapter of patches 1018 and 1051): Steam's networking
++library logged "GetAdaptersAddresses failed" and could not gather ICE
++candidates, and any game or runtime that enumerates the adapters this
++way (.NET's NetworkInterface, Unity, SDL_net, Java on Windows) saw an
++error instead of the adapters.
++
++Such a failure now leaves the adapter without DNS servers, as on a
++machine with none; running out of memory (ERROR_NOT_ENOUGH_MEMORY, or
++ERROR_OUTOFMEMORY from DnsQueryConfig) still fails the call. The rule is
++dns_servers_error_fails_call(), in iphlpapi_main.c itself: iphlpapi is a
++PE module, which the host Wine (tools/build_host_wine.sh and the
++template's cross build) also builds from this series without the PS5
++build's staged headers. The size of the stack buffer is now passed to the
++first DnsQueryConfig() call of each adapter, which read an uninitialised
++size before (a resolver with more than three servers could overrun the
++buffer on a host whose dnsapi works). The change applies to a host Wine
++too, where it only matters if DnsQueryConfig fails.
++
++Ported from leolobato/prospero-win 244a115 wine/patches/1018-iphlpapi-leave-the-dns-servers-out-when-dnsqueryconfig-fails.patch (LGPL-2.1-or-later), as PS5 PC Game Launcher Wine patch 1087: the rule in its own function with ERROR_OUTOFMEMORY added, the buffer size initialised.
++---
++ dlls/iphlpapi/iphlpapi_main.c | 13 ++++++++++++-
++ 1 file changed, 12 insertions(+), 1 deletion(-)
++
++diff --git a/dlls/iphlpapi/iphlpapi_main.c b/dlls/iphlpapi/iphlpapi_main.c
++index b315490..bd1a6cd 100644
++--- a/dlls/iphlpapi/iphlpapi_main.c
+++++ b/dlls/iphlpapi/iphlpapi_main.c
++@@ -1171,77 +1171,88 @@ static DWORD dns_servers_query_code( ULONG family )
++     return DnsConfigDnsServersUnspec;
++ }
++ 
+++/* Whether an error of an adapter's DNS server step fails GetAdaptersAddresses: only running out of memory (ours,
+++ * or DnsQueryConfig's) does. Any other error (no DNS configuration: on a PS5 always, patch 0919) leaves the
+++ * adapter without DNS servers, as on a machine with none. */
+++static BOOL dns_servers_error_fails_call( DWORD err )
+++{
+++    return err == ERROR_NOT_ENOUGH_MEMORY || err == ERROR_OUTOFMEMORY;
+++}
+++
++ static DWORD dns_info_alloc( IP_ADAPTER_ADDRESSES *aa, ULONG family, ULONG flags )
++ {
++     char buf[FIELD_OFFSET(DNS_ADDR_ARRAY, AddrArray[3])];
++     IP_ADAPTER_DNS_SERVER_ADDRESS *dns, **next;
++     DWORD query = dns_servers_query_code( family );
++     DWORD err, i, size, attempt, sockaddr_len;
++     WCHAR name[MAX_ADAPTER_NAME_LENGTH + 1];
++     DNS_ADDR_ARRAY *servers;
++     WCHAR *search;
++ 
++     while (aa)
++     {
++         MultiByteToWideChar( CP_ACP, 0, aa->AdapterName, -1, name, ARRAY_SIZE(name) );
++         if (!(flags & GAA_FLAG_SKIP_DNS_SERVER))
++         {
++             servers = (DNS_ADDR_ARRAY *)buf;
+++            size = sizeof(buf);
++             for (attempt = 0; attempt < 5; attempt++)
++             {
++                 err = DnsQueryConfig( query, 0, name, NULL, servers, &size );
++                 if (err != ERROR_MORE_DATA) break;
++                 if (servers != (DNS_ADDR_ARRAY *)buf) free( servers );
++                 servers = malloc( size );
++                 if (!servers)
++                 {
++                     err = ERROR_NOT_ENOUGH_MEMORY;
++                     break;
++                 }
++             }
++             if (!err)
++             {
++                 next = &aa->FirstDnsServerAddress;
++                 for (i = 0; i < servers->AddrCount; i++)
++                 {
++                     sockaddr_len = servers->AddrArray[i].Data.DnsAddrUserDword[0];
++                     if (sockaddr_len > sizeof(servers->AddrArray[i].MaxSa))
++                         sockaddr_len = sizeof(servers->AddrArray[i].MaxSa);
++                     dns = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*dns) + sockaddr_len );
++                     if (!dns)
++                     {
++                         err = ERROR_NOT_ENOUGH_MEMORY;
++                         break;
++                     }
++                     dns->Length = sizeof(*dns);
++                     dns->Address.lpSockaddr = (SOCKADDR *)(dns + 1);
++                     dns->Address.iSockaddrLength = sockaddr_len;
++                     memcpy( dns->Address.lpSockaddr, servers->AddrArray[i].MaxSa, sockaddr_len );
++                     *next = dns;
++                     next = &dns->Next;
++                 }
++             }
++             if (servers != (DNS_ADDR_ARRAY *)buf) free( servers );
++-            if (err) return err;
+++            /* Without a DNS configuration (DnsQueryConfig failed: on a PS5 always, patch 0919) the
+++             * adapter has no DNS servers, as on a machine with none. */
+++            if (dns_servers_error_fails_call( err )) return err;
++         }
++ 
++         aa->DnsSuffix = HeapAlloc( GetProcessHeap(), 0, MAX_DNS_SUFFIX_STRING_LENGTH * sizeof(WCHAR) );
++         if (!aa->DnsSuffix) return ERROR_NOT_ENOUGH_MEMORY;
++         aa->DnsSuffix[0] = '\0';
++ 
++         if (!DnsQueryConfig( DnsConfigSearchList, 0, name, NULL, NULL, &size ) &&
++             (search = malloc( size )))
++         {
++             if (!DnsQueryConfig( DnsConfigSearchList, 0, name, NULL, search, &size ) &&
++                 search[0] && wcslen( search ) < MAX_DNS_SUFFIX_STRING_LENGTH)
++             {
++                 wcscpy( aa->DnsSuffix, search );
++             }
++             free( search );
++         }
++ 
++         aa = aa->Next;
++     }
++ 
++     return ERROR_SUCCESS;
++ }
++-- 
++2.43.0
++
+diff --git a/wine/patches/1088-server-ps5-socket-buffer-sizes-the-kernel-refuses-are-granted-as-on-linux.patch b/wine/patches/1088-server-ps5-socket-buffer-sizes-the-kernel-refuses-are-granted-as-on-linux.patch
+new file mode 100644
+index 0000000..b741e70
+--- /dev/null
++++ b/wine/patches/1088-server-ps5-socket-buffer-sizes-the-kernel-refuses-are-granted-as-on-linux.patch
+@@ -0,0 +1,140 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: bornaradusin <bornaradusin@users.noreply.github.com>
++Date: Thu, 5 Nov 2026 12:40:00 +0000
++Subject: [PATCH] server: PS5: Socket buffer sizes the kernel refuses are
++ granted as on Linux.
++
++The console's kernel refuses a socket buffer bigger than it allows
++(FreeBSD's kern.ipc.maxsockbuf) with ENOBUFS, where Linux sets the most
++it allows and Windows grants it. A game that asks for a big one fails:
++Cinderia starts its own co-op server when a save is picked, even playing
++alone, and its Unity networking asks for large buffers; the request
++failed, the world was never set up and the screen stayed black. Other
++Unity games with a local server, and anything that sizes its buffers for
++a fast LAN, hit the same.
++
++A size refused is now halved until the kernel takes one (not below
++4096 bytes), the game is told its size was set and reads back what it
++asked for, as on Linux, and the log says so (eight times at most):
++"wine-ps5: socket receive buffer of N bytes refused by the kernel, M
++set". A size that reads as a negative int (a DWORD above INT_MAX), which
++FreeBSD refuses with EINVAL, is halved the same way. The rule is
++pw_sock_buffer_set() (wine/ps5/net/pw_sock_buffer.h, staged into server/
++by tools/build_wine_ps5.sh). A send buffer of 0 never gets here (patch
++1086 keeps it without the kernel). ENOBUFS is also mapped
++(STATUS_INSUFFICIENT_RESOURCES, which ws2_32 turns into WSAENOBUFS) in
++the server and in ntdll instead of failing as unknown (a FreeBSD UDP
++send with a full interface queue). Only the PS5 build (__PROSPERO__)
++changes; a host Wine is unchanged.
++
++Ported from bornaradusin/PC5 fb458e5 patches/prospero-win/0130-PC5-socket-buffer-sizes-the-console-refuses-are-gran.patch (Wine patch 1002, LGPL-2.1-or-later), as PS5 PC Game Launcher Wine patch 1088: the halving loop moved to pw_sock_buffer.h behind a setter callback, both setsockopt() call sites and the ENOBUFS cases guarded by __PROSPERO__.
++---
++ dlls/ntdll/unix/socket.c |  3 +++
++ server/sock.c            | 47 ++++++++++++++++++++++++++++++++++++++++
++ 2 files changed, 50 insertions(+)
++
++diff --git a/dlls/ntdll/unix/socket.c b/dlls/ntdll/unix/socket.c
++index 9ea8f38..a5e612d 100644
++--- a/dlls/ntdll/unix/socket.c
+++++ b/dlls/ntdll/unix/socket.c
++@@ -194,6 +194,9 @@ static NTSTATUS sock_errno_to_status( int err )
++         case ECONNRESET:        return STATUS_CONNECTION_RESET;
++         case ECONNABORTED:      return STATUS_CONNECTION_ABORTED;
++         case EISCONN:           return STATUS_CONNECTION_ACTIVE;
+++#ifdef __PROSPERO__
+++        case ENOBUFS:           return STATUS_INSUFFICIENT_RESOURCES; /* PS5: the kernel is out of room for it */
+++#endif
++ 
++         case 0:                 return STATUS_SUCCESS;
++         default:
++diff --git a/server/sock.c b/server/sock.c
++index ab8867c..857ca22 100644
++--- a/server/sock.c
+++++ b/server/sock.c
++@@ -118,6 +118,9 @@
++ #include "thread.h"
++ #include "request.h"
++ #include "user.h"
+++#ifdef __PROSPERO__
+++#include "pw_sock_buffer.h"
+++#endif
++ 
++ #if defined(linux) && !defined(IP_UNICAST_IF)
++ #define IP_UNICAST_IF 50
++@@ -2437,6 +2440,39 @@ static unsigned int sock_get_error( int err )
++     }
++ }
++ 
+++#ifdef __PROSPERO__
+++/* PS5: the console's FreeBSD kernel refuses a socket buffer bigger than it allows (kern.ipc.maxsockbuf) with
+++ * ENOBUFS, where Linux sets the most it allows and Windows grants it. A game that asks for a big one (Unity's
+++ * networking for a game's own co-op server, even playing alone) then failed. A size refused is halved until the
+++ * kernel takes one (pw_sock_buffer.h); the caller keeps the size the game asked for, which it reads back, as on
+++ * Linux. 0, or -1 with errno when even a small one is refused. */
+++struct sock_buffer_target
+++{
+++    int fd;
+++    int option;
+++};
+++
+++static int sock_buffer_setsockopt( void *ctx, unsigned int size )
+++{
+++    const struct sock_buffer_target *target = ctx;
+++
+++    return setsockopt( target->fd, SOL_SOCKET, target->option, (char *)&size, sizeof(size) );
+++}
+++
+++static int sock_set_buffer_size( int fd, int option, unsigned int size )
+++{
+++    static unsigned int notes;
+++    struct sock_buffer_target target = { fd, option };
+++    unsigned int granted;
+++
+++    if (pw_sock_buffer_set( sock_buffer_setsockopt, &target, size, &granted )) return -1;
+++    if (granted != size && notes++ < PW_SOCK_BUFFER_NOTES)
+++        fprintf( stderr, "wine-ps5: socket %s of %u bytes refused by the kernel, %u set\n",
+++                 option == SO_RCVBUF ? "receive buffer" : "send buffer", size, granted );
+++    return 0;
+++}
+++#endif
+++
++ static int sock_get_ntstatus( int err )
++ {
++     switch ( err )
++@@ -2478,6 +2514,9 @@ static int sock_get_ntstatus( int err )
++         case ECONNRESET:        return STATUS_CONNECTION_RESET;
++         case ECONNABORTED:      return STATUS_CONNECTION_ABORTED;
++         case EISCONN:           return STATUS_CONNECTION_ACTIVE;
+++#ifdef __PROSPERO__
+++        case ENOBUFS:           return STATUS_INSUFFICIENT_RESOURCES; /* PS5: the kernel is out of room for it */
+++#endif
++ 
++         case 0:                 return STATUS_SUCCESS;
++         default:
++@@ -3296,7 +3335,11 @@ static void sock_ioctl( struct fd *fd, ioctl_code_t code, struct async *async )
++         rcvbuf = *(DWORD *)get_req_data();
++         set_rcvbuf = max( rcvbuf, MIN_RCVBUF );
++ 
+++#ifdef __PROSPERO__
+++        if (!sock_set_buffer_size( unix_fd, SO_RCVBUF, set_rcvbuf ))
+++#else
++         if (!setsockopt( unix_fd, SOL_SOCKET, SO_RCVBUF, (char *)&set_rcvbuf, sizeof(set_rcvbuf) ))
+++#endif
++             sock->rcvbuf = rcvbuf;
++         else
++             set_error( sock_get_ntstatus( errno ) );
++@@ -3427,7 +3470,11 @@ static void sock_ioctl( struct fd *fd, ioctl_code_t code, struct async *async )
++         }
++ #endif
++ 
+++#ifdef __PROSPERO__
+++        if (!sock_set_buffer_size( unix_fd, SO_SNDBUF, sndbuf ))
+++#else
++         if (!setsockopt( unix_fd, SOL_SOCKET, SO_SNDBUF, (char *)&sndbuf, sizeof(sndbuf) ))
+++#endif
++             sock->sndbuf = sndbuf;
++         else
++             set_error( sock_get_ntstatus( errno ) );
++-- 
++2.43.0
++
+diff --git a/wine/ps5/net/pw_ip_cmsg.h b/wine/ps5/net/pw_ip_cmsg.h
+new file mode 100644
+index 0000000..68e42c5
+--- /dev/null
++++ b/wine/ps5/net/pw_ip_cmsg.h
+@@ -0,0 +1,26 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_IP_CMSG_H
++#define PW_IP_CMSG_H
++/* PS5 PC Game Launcher (net, Wine patch 1085, from Playden's runtime Wine
++ * 1016): the received TOS and TTL control messages of the console's FreeBSD
++ * kernel. Linux labels them IP_TOS and IP_TTL; FreeBSD (and macOS) label
++ * them IP_RECVTOS and IP_RECVTTL, the options that asked for them, and send
++ * one byte (u_char) each. Wine's convert_control_headers() turns them into
++ * WS_IP_TOS and WS_IP_TTL with the byte as an INT, as it does Linux's.
++ *
++ * Plain C, no includes: ntdll's unix/socket.c includes it (staged by
++ * tools/build_wine_ps5.sh into dlls/ntdll/unix/), and tests/test_pw_net.c
++ * runs the same code on the host. */
++
++/* The value of a one-byte IP control message: cmsg_len is the message's
++ * cmsg_len and header_len CMSG_LEN(0), so data holds cmsg_len - header_len
++ * bytes. The first byte (0-255), or -1 when the message carries none; a
++ * longer value (an int on a little-endian kernel) gives its low byte, which
++ * is the whole of a TOS or TTL. */
++static inline int pw_ip_cmsg_byte( const void *data, unsigned long cmsg_len, unsigned long header_len )
++{
++    if (!data || cmsg_len <= header_len) return -1;
++    return *(const unsigned char *)data;
++}
++
++#endif
+diff --git a/wine/ps5/net/pw_sock_buffer.h b/wine/ps5/net/pw_sock_buffer.h
+new file mode 100644
+index 0000000..3252ded
+--- /dev/null
++++ b/wine/ps5/net/pw_sock_buffer.h
+@@ -0,0 +1,50 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_SOCK_BUFFER_H
++#define PW_SOCK_BUFFER_H
++/* PS5 PC Game Launcher (net, Wine patch 1088, from PC5's Wine 1002): socket
++ * buffer sizes the console's FreeBSD kernel refuses. FreeBSD refuses an
++ * SO_RCVBUF or SO_SNDBUF above kern.ipc.maxsockbuf with ENOBUFS, and one
++ * that reads as an int below 1 (a DWORD above INT_MAX) with EINVAL, where
++ * Linux sets the most it allows and Windows grants the size. A size refused
++ * is halved until the kernel takes one, but not below PW_SOCK_BUFFER_FLOOR;
++ * the game keeps the size it asked for (the server's sock->rcvbuf/sndbuf),
++ * as on Linux. A size of 0 for SO_SNDBUF never comes here: Wine patch 1086
++ * keeps it without the kernel, which refuses it (as macOS's does).
++ *
++ * Plain C and libc only: the in-process wineserver's sock.c includes it
++ * (staged by tools/build_wine_ps5.sh into server/), and tests/test_pw_net.c
++ * runs the same code on the host. */
++#include <errno.h>
++
++enum { PW_SOCK_BUFFER_FLOOR = 4096, PW_SOCK_BUFFER_NOTES = 8 };
++
++/* After the kernel refused `tried` with err: the next size to try (half of
++ * it), or 0 to give up (another error, or nothing above the floor left). */
++static inline unsigned int pw_sock_buffer_next( unsigned int tried, int err )
++{
++    if (err != ENOBUFS && err != EINVAL) return 0;
++    if (tried <= PW_SOCK_BUFFER_FLOOR) return 0;
++    return tried / 2;
++}
++
++/* Sets a buffer size through set (0, or -1 with errno, as setsockopt does),
++ * halving a refused size until one is taken: 0 with *granted the size set,
++ * or -1 with errno from the last refusal. At most 32 calls of set. */
++static inline int pw_sock_buffer_set( int (*set)( void *ctx, unsigned int size ), void *ctx, unsigned int size,
++                                      unsigned int *granted )
++{
++    unsigned int attempt = size, next;
++
++    for (;;)
++    {
++        if (!set( ctx, attempt ))
++        {
++            *granted = attempt;
++            return 0;
++        }
++        if (!(next = pw_sock_buffer_next( attempt, errno ))) return -1;
++        attempt = next;
++    }
++}
++
++#endif
+-- 
+2.43.0
+

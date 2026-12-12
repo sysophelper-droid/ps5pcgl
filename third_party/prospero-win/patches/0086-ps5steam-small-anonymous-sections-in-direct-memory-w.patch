@@ -1,0 +1,1778 @@
+From 16a5dd2f3dcc031a8c00d0d62e50afaf40988b54 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 16 Nov 2026 20:40:02 +0000
+Subject: [PATCH] ps5steam: small anonymous sections in direct memory with
+ PW_SMALL_SECTIONS=1 (Wine patch 1150)
+
+Chromium (NW.js, CEF) keeps a ~2 MiB anonymous section per resource it is loading, and a title can create only
+about 405 shared memory objects (patch 0730). With PW_SMALL_SECTIONS=1 (off by default; the app sets it with its
+NW.js/CEF rules) the title's own anonymous sections of up to 16 MiB live in direct memory, every view mapping the
+same memory, up to 2 GiB in all. Child processes (PW_CHILDREN) never get one: the server refuses them its fd.
+
+- wine/patches/1150: ntdll registers the server's callbacks only with the switch on; the server's mapping.c makes a
+  pipe stand for such a section; virtual.c's copy-on-write read comes from direct memory.
+- wine/ps5/memory/pw_small_sections.h: the rules (switch, size limit and budget, title/child/named rules, log
+  throttles), staged into server/ by tools/build_wine_ps5.sh and part of its configure stamp.
+- wine/ps5/pw_wine_sections.[ch]: the books (Playden 5234b4b, LGPL-2.1-or-later), linked into ntdll.prx with
+  pw_wine_dmem_ps5.c, which maps the views; wineserver.prx exports pw_wineserver_section_callbacks.
+- tests: test_pw_small_sections, test_pw_wine_sections, test_pw_wine_dmem_sections (host model of libkernel).
+
+Ported from Playden (leolobato/prospero-win 5234b4b, Leonardo Lobato, wine/patches/0976 and
+wine/ps5/pw_wine_sections.[ch], pw_wine_dmem_ps5.c, tests; LGPL-2.1-or-later).
+---
+ Makefile                                      |   9 +-
+ tests/test_build_wine_ps5.py                  |   2 +
+ tests/test_pw_small_sections.c                | 103 +++++
+ tests/test_pw_wine_dmem_sections.c            | 365 ++++++++++++++++++
+ tests/test_pw_wine_sections.c                 | 228 +++++++++++
+ tools/build_wine_ps5.sh                       |   8 +-
+ ...-anonymous-sections-in-direct-memory.patch | 281 ++++++++++++++
+ wine/ps5/memory/pw_small_sections.h           | 105 +++++
+ wine/ps5/pw_wine_dmem_ps5.c                   | 176 +++++++++
+ wine/ps5/pw_wine_sections.c                   | 213 ++++++++++
+ wine/ps5/pw_wine_sections.h                   | 101 +++++
+ 11 files changed, 1589 insertions(+), 2 deletions(-)
+ create mode 100644 tests/test_pw_small_sections.c
+ create mode 100644 tests/test_pw_wine_dmem_sections.c
+ create mode 100644 tests/test_pw_wine_sections.c
+ create mode 100644 wine/patches/1150-ntdll-server-ps5-small-anonymous-sections-in-direct-memory.patch
+ create mode 100644 wine/ps5/memory/pw_small_sections.h
+ create mode 100644 wine/ps5/pw_wine_sections.c
+ create mode 100644 wine/ps5/pw_wine_sections.h
+
+diff --git a/Makefile b/Makefile
+index 4250208..f81ab0d 100644
+--- a/Makefile
++++ b/Makefile
+@@ -61,6 +61,13 @@ $(eval $(call test_rule,test_pw_tsc_calibrate,tests/test_pw_tsc_calibrate.c src/
+ $(eval $(call test_rule,test_pw_wine_prefix_cpu,tests/test_pw_wine_prefix_cpu.c src/pw_prefix_temp.c native/pw_wine_prefix.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_wine_vm,tests/test_pw_wine_vm.c,))
+ $(eval $(call test_rule,test_pw_wine_d3d_config,tests/test_pw_wine_d3d_config.c,))
++# Small anonymous sections in direct memory (Wine patch 1150, PW_SMALL_SECTIONS=1): the rules, the books, and the
++# console glue that keeps them; pw_wine_dmem_ps5.c now links pw_wine_sections.c wherever it is built.
++$(eval $(call test_rule,test_pw_small_sections,tests/test_pw_small_sections.c,))
++$(eval $(call test_rule,test_pw_wine_sections,tests/test_pw_wine_sections.c wine/ps5/pw_wine_sections.c,))
++$(eval $(call test_rule,test_pw_wine_dmem_sections,tests/test_pw_wine_dmem_sections.c wine/ps5/pw_wine_dmem_ps5.c wine/ps5/pw_wine_dmem.c wine/ps5/pw_wine_sections.c wine/ps5/pw_wine_heap.c,-std=gnu11 -pthread))
++$(BUILD)/test_pw_wine_dmem_sections: wine/ps5/memory/pw_small_sections.h wine/ps5/pw_wine_sections.h
++$(BUILD)/test_pw_wine_dmem_ps5: wine/ps5/pw_wine_sections.c wine/ps5/memory/pw_small_sections.h wine/ps5/pw_wine_sections.h
+ $(eval $(call test_rule,test_pw_base_layers,tests/test_pw_base_layers.c src/pw_prefix_temp.c native/pw_wine_prefix.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_ntdll_query,tests/test_pw_ntdll_query.c,))
+ $(eval $(call test_rule,test_vk_present_interval,tests/test_vk_present_interval.c,-I.))
+@@ -179,7 +186,7 @@ $(eval $(call test_rule,test_pw_xinput_hid,tests/test_pw_xinput_hid.c,))
+ $(eval $(call test_rule,test_pw_screen_layout,tests/test_pw_screen_layout.c,-lm))
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw_netctl_ps5 test_pw_desktop_send test_pw_screen_layout test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+-	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
++	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+ 	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index 3a91ec3..8760d6e 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -141,6 +141,7 @@ def check_vk_runtime_staging() -> None:
+                                      ('net', 'ntdll/unix', 'pw_ip_cmsg.h'),
+                                      ('net', '../server', 'pw_sock_buffer.h'),
+                                      ('memory', 'ntdll/unix', 'pw_wine_vm.h'),
++                                     ('memory', '../server', 'pw_small_sections.h'),
+                                      ('files', 'ntdll/unix', 'pw_disk_space.h'),
+                                      ('ntdll', 'ntdll', 'pw_ntdll_query.h'),
+                                      ('win32u', 'win32u', 'pw_desktop_send.h'),
+@@ -184,6 +185,7 @@ def check_vk_runtime_staging() -> None:
+     assert '"$root/wine/ps5/files/pw_base_dirs.h"' in stamp
+     assert '"$root"/wine/ps5/net/*.h' in stamp
+     assert '"$root/wine/ps5/memory/pw_wine_vm.h"' in stamp
++    assert '"$root/wine/ps5/memory/pw_small_sections.h"' in stamp
+     assert '"$root/wine/ps5/files/pw_disk_space.h"' in stamp
+     assert '"$root/wine/ps5/ntdll/pw_ntdll_query.h"' in stamp
+     assert '"$root/wine/ps5/win32u/pw_desktop_send.h"' in stamp
+diff --git a/tests/test_pw_small_sections.c b/tests/test_pw_small_sections.c
+new file mode 100644
+index 0000000..f25e6db
+--- /dev/null
++++ b/tests/test_pw_small_sections.c
+@@ -0,0 +1,103 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (memory): the rules of Wine patch 1150, small anonymous sections in direct memory
++ * (wine/ps5/memory/pw_small_sections.h, the code the server's mapping.c and ntdll's pw_wine_dmem_ps5.c run). */
++#include "../wine/ps5/memory/pw_small_sections.h"
++#include <assert.h>
++#include <stdio.h>
++
++#define PAGE PW_SMALL_SECTIONS_PAGE
++#define MAX PW_SMALL_SECTIONS_MAX_BYTES
++#define BUDGET PW_SMALL_SECTIONS_BUDGET_BYTES
++
++static void switches(void)
++{
++    /* PW_SMALL_SECTIONS and PW_CHILDREN: on only as exactly "1". */
++    assert(!pw_small_sections_env_on(NULL) && !pw_small_sections_env_on("") && !pw_small_sections_env_on("0"));
++    assert(!pw_small_sections_env_on("11") && !pw_small_sections_env_on("yes") && !pw_small_sections_env_on(" 1"));
++    assert(!pw_small_sections_env_on("1 ") && !pw_small_sections_env_on("true"));
++    assert(pw_small_sections_env_on("1"));
++}
++
++static void rounding(void)
++{
++    assert(pw_small_sections_round(0, PAGE) == 0);
++    assert(pw_small_sections_round(1, PAGE) == PAGE && pw_small_sections_round(PAGE - 100, PAGE) == PAGE);
++    assert(pw_small_sections_round(PAGE, PAGE) == PAGE && pw_small_sections_round(PAGE + 1, PAGE) == 2 * PAGE);
++    assert(pw_small_sections_round(0x10000, 0x1000) == 0x10000);
++    /* No wrap at the top, no bogus page sizes. */
++    assert(pw_small_sections_round(UINT64_MAX, PAGE) == 0 && pw_small_sections_round(UINT64_MAX - PAGE + 2, PAGE) == 0);
++    assert(pw_small_sections_round(UINT64_MAX - PAGE + 1, PAGE) == UINT64_MAX - PAGE + 1);
++    assert(pw_small_sections_round(10, 0) == 0 && pw_small_sections_round(10, 3) == 0 && pw_small_sections_round(10, 1) == 10);
++}
++
++static void sizes(void)
++{
++    /* Up to 16 MiB, after rounding; never zero. */
++    assert(!pw_small_sections_size_ok(0, PAGE, 0));
++    assert(pw_small_sections_size_ok(1, PAGE, 0) && pw_small_sections_size_ok(2 << 20, PAGE, 0));
++    assert(pw_small_sections_size_ok(MAX, PAGE, 0) && pw_small_sections_size_ok(MAX - PAGE + 1, PAGE, 0));
++    assert(!pw_small_sections_size_ok(MAX + 1, PAGE, 0) && !pw_small_sections_size_ok(64ull << 20, PAGE, 0));
++    assert(!pw_small_sections_size_ok(UINT64_MAX, PAGE, 0));
++    /* The budget: 2 GiB backed at once, counted exactly. */
++    assert(pw_small_sections_size_ok(PAGE, PAGE, BUDGET - PAGE));
++    assert(!pw_small_sections_size_ok(PAGE + 1, PAGE, BUDGET - PAGE));
++    assert(!pw_small_sections_size_ok(1, PAGE, BUDGET));
++    assert(!pw_small_sections_size_ok(1, PAGE, BUDGET + PAGE) && !pw_small_sections_size_ok(1, PAGE, UINT64_MAX));
++    assert(pw_small_sections_size_ok(MAX, PAGE, BUDGET - MAX) && !pw_small_sections_size_ok(MAX, PAGE, BUDGET - MAX + PAGE));
++    /* Chromium's 2 MiB sections: 1024 of them fill the budget exactly. */
++    {
++        uint64_t backed = 0;
++        unsigned taken = 0;
++        while (pw_small_sections_size_ok(2 << 20, PAGE, backed)) {
++            backed += 2 << 20;
++            taken++;
++        }
++        assert(taken == 1024 && backed == BUDGET);
++    }
++    assert(MAX <= BUDGET && PW_SMALL_SECTIONS_SLOTS > 405 && PW_SMALL_SECTIONS_VIEW_SLOTS >= PW_SMALL_SECTIONS_SLOTS);
++}
++
++static void who(void)
++{
++    /* candidate(anonymous, title, named, children) */
++    assert(pw_small_sections_candidate(1, 1, 0, 0) && pw_small_sections_candidate(1, 1, 1, 0));
++    assert(pw_small_sections_candidate(1, 1, 0, 1));
++    assert(!pw_small_sections_candidate(1, 1, 1, 1));       /* a name is how a child opens it */
++    assert(!pw_small_sections_candidate(0, 1, 0, 0));       /* a file's section */
++    assert(!pw_small_sections_candidate(1, 0, 0, 0));       /* a child's own section: its own direct memory */
++    assert(!pw_small_sections_candidate(1, 0, 1, 1) && !pw_small_sections_candidate(0, 0, 0, 0));
++    /* fd_allowed(direct, title) */
++    assert(pw_small_sections_fd_allowed(0, 0) && pw_small_sections_fd_allowed(0, 1) && pw_small_sections_fd_allowed(1, 1));
++    assert(!pw_small_sections_fd_allowed(1, 0));
++}
++
++static void logs(void)
++{
++    unsigned lines = 0;
++    uint64_t logged = 0, peak;
++
++    assert(!pw_small_sections_log_count(0));
++    for (uint64_t i = 1; i <= 10000; i++) lines += pw_small_sections_log_count(i);
++    assert(lines == 8 + 10);   /* 1..8, then 1000, 2000, ..., 10000 */
++    assert(pw_small_sections_log_count(8) && !pw_small_sections_log_count(9) && pw_small_sections_log_count(3000));
++    /* Peaks: 64, 192, 448, 960, 1984. */
++    lines = 0;
++    for (peak = 1; peak <= 2048; peak++)
++        if (pw_small_sections_log_peak(peak, logged)) {
++            logged = peak;
++            lines++;
++        }
++    assert(lines == 5 && logged == 1984);
++    assert(!pw_small_sections_log_peak(63, 0) && pw_small_sections_log_peak(64, 0) && !pw_small_sections_log_peak(191, 64));
++}
++
++int main(void)
++{
++    switches();
++    rounding();
++    sizes();
++    who();
++    logs();
++    puts("pw_small_sections tests passed");
++    return 0;
++}
+diff --git a/tests/test_pw_wine_dmem_sections.c b/tests/test_pw_wine_dmem_sections.c
+new file mode 100644
+index 0000000..9cf9991
+--- /dev/null
++++ b/tests/test_pw_wine_dmem_sections.c
+@@ -0,0 +1,365 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * PS5 PC Game Launcher (memory, Wine patch 1150): small anonymous sections in
++ * direct memory through the console glue of pw_wine_dmem (pw_wine_dmem_ps5.c),
++ * with libkernel replaced by the host model of tests/test_pw_wine_dmem_ps5.c:
++ * direct memory is a memfd, a reservation a PROT_NONE mapping. Without
++ * PW_SMALL_SECTIONS=1 nothing changes; with it every view of a section is the
++ * same direct memory, out of the section's fd, until the section is closed and
++ * its views are gone, in either order.
++ *
++ * test_sections is ported from Playden (leolobato/prospero-win 5234b4b,
++ * Leonardo Lobato, tests/test_pw_wine_dmem_ps5.c; LGPL-2.1-or-later); the
++ * switch-off, child-process and budget cases are PS5 PC Game Launcher's.
++ */
++#define _GNU_SOURCE
++#include "../wine/ps5/pw_wine_dmem.h"
++#include "../wine/ps5/memory/pw_small_sections.h"
++#include <assert.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++void __wine_ps5_dmem_region(void *base, size_t size);
++void *__wine_ps5_mmap(void *address, size_t bytes, int protection, int flags, int fd, off_t offset);
++int __wine_ps5_munmap(void *address, size_t bytes);
++int __wine_ps5_mprotect(void *address, size_t bytes, int protection);
++int __wine_ps5_small_sections(void);
++int __wine_ps5_section_created(int fd, size_t bytes);
++void __wine_ps5_section_closed(int fd);
++int __wine_ps5_section_read(int fd, void *to, size_t bytes, off_t position);
++
++enum { PAGE = 0x4000, PHYS_PAGES = 1024 };
++static int phys_fd;
++static unsigned char allocated[PHYS_PAGES];
++
++size_t sceKernelGetDirectMemorySize(void) { return (size_t)PHYS_PAGES * PAGE; }
++int sceKernelAvailableDirectMemorySize(int64_t start, int64_t end, size_t alignment, int64_t *address,
++                                      size_t *bytes)
++{
++    (void)start; (void)end; (void)alignment;
++    *address = 0;
++    *bytes = (size_t)PHYS_PAGES * PAGE;
++    return 0;
++}
++int sceKernelReserveVirtualRange(void **address, size_t bytes, int flags, size_t alignment)
++{
++    (void)alignment;
++    assert(flags == 0x90);
++    if (mmap(*address, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) == MAP_FAILED)
++        return (int)0x8002000c;
++    return 0;
++}
++int sceKernelAllocateMainDirectMemory(size_t bytes, size_t alignment, int type, int64_t *offset)
++{
++    unsigned count = (unsigned)(bytes / PAGE), run = 0;
++    assert(alignment == PAGE && type == 0x0c);
++    for (unsigned p = 0; p < PHYS_PAGES; p++) {
++        run = allocated[p] ? 0 : run + 1;
++        if (run == count) {
++            memset(&allocated[p + 1 - count], 1, count);
++            *offset = (int64_t)(p + 1 - count) * PAGE;
++            return 0;
++        }
++    }
++    return (int)0x8002000c;
++}
++int sceKernelMapDirectMemory(void **address, size_t bytes, int protection, int flags, int64_t offset,
++                             size_t alignment)
++{
++    void *at;
++    (void)alignment;
++    if (protection & 4) return (int)0x80020016;
++    assert((flags == 0x10 || (flags == 0 && !*address)) && (protection == 3 || protection == 0xf2));
++    /* Without the fixed flag the kernel chooses where (a section's home). */
++    at = mmap(*address, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | (flags ? MAP_FIXED : 0), phys_fd, offset);
++    if (at == MAP_FAILED) return (int)0x8002000c;
++    *address = at;
++    return 0;
++}
++int sceKernelMprotect(const void *address, size_t bytes, int protection)
++{
++    return mprotect((void *)address, bytes, protection);
++}
++int sceKernelMunmap(void *address, size_t bytes) { return munmap(address, bytes); }
++int sceKernelReleaseDirectMemory(int64_t offset, size_t bytes)
++{
++    for (size_t b = 0; b < bytes; b += PAGE) {
++        assert(allocated[(offset + (int64_t)b) / PAGE]);
++        allocated[(offset + (int64_t)b) / PAGE] = 0;
++    }
++    return 0;
++}
++
++/* Two views of a section are one memory at two addresses, which the compiler cannot know: a store through one is
++ * kept before a load through the other. */
++#define ALIASED() __asm__ volatile("" ::: "memory")
++
++static unsigned used(void)
++{
++    unsigned count = 0;
++    for (unsigned p = 0; p < PHYS_PAGES; p++) count += allocated[p];
++    return count;
++}
++static uint8_t *space_for(size_t pages)
++{
++    uint8_t *raw = mmap(NULL, (pages + 1) * PAGE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    uint8_t *aligned;
++    assert(raw != MAP_FAILED);
++    aligned = (uint8_t *)(((uintptr_t)raw + PAGE - 1) & ~(uintptr_t)(PAGE - 1));
++    munmap(raw, (pages + 1) * PAGE);
++    return aligned;
++}
++static int stand_in(void)
++{
++    int ends[2];
++    assert(!pipe(ends));
++    close(ends[1]);
++    return ends[0];
++}
++
++/* Without PW_SMALL_SECTIONS=1 (unset, "0", "yes"): the server is never told, and a section's fd is mapped as
++ * before; a pipe the server would never create stays a host call that fails. */
++static void test_switched_off(const char *value)
++{
++    pid_t child = fork();
++    int status;
++
++    if (!child) {
++        uint8_t *base = space_for(8);
++        const int fd = memfd_create("section", 0), pipe_fd = stand_in();
++
++        if (value) setenv("PW_SMALL_SECTIONS", value, 1);
++        else unsetenv("PW_SMALL_SECTIONS");
++        assert(fd >= 0 && !ftruncate(fd, PAGE));
++        assert(!sceKernelReserveVirtualRange((void **)&base, 8 * PAGE, 0x90, PAGE));
++        __wine_ps5_dmem_region(base, 8 * PAGE);
++        assert(!__wine_ps5_small_sections());
++        assert(!__wine_ps5_section_created(pipe_fd, PAGE) && used() == 0);
++        assert(__wine_ps5_mmap(base, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0) == base);
++        base[3] = 9;
++        assert(pread(fd, &(uint8_t){ 0 }, 1, 3) == 1 && used() == 0);
++        assert(__wine_ps5_mmap(base + PAGE, PAGE, PROT_READ, MAP_SHARED | MAP_FIXED, pipe_fd, 0) == MAP_FAILED);
++        assert(!__wine_ps5_section_read(pipe_fd, base, 1, 0));
++        _exit(0);
++    }
++    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
++}
++
++/* A child process (C39) never had the server's callbacks: its copy of the module has no sections, so a section's
++ * fd reaching it would be mapped as an ordinary fd. The server refuses it the fd of a direct-memory section
++ * (pw_small_sections_fd_allowed), so that a pipe never reads as zeros there. */
++static void test_child_process(void)
++{
++    pid_t child = fork();
++    int status;
++
++    if (!child) {
++        uint8_t *base = space_for(8);
++        const int pipe_fd = stand_in();
++
++        setenv("PW_SMALL_SECTIONS", "1", 1);
++        assert(!sceKernelReserveVirtualRange((void **)&base, 8 * PAGE, 0x90, PAGE));
++        __wine_ps5_dmem_region(base, 8 * PAGE);
++        /* No section was created in this process: the pipe is nobody's. */
++        assert(__wine_ps5_mmap(base, PAGE, PROT_READ, MAP_SHARED | MAP_FIXED, pipe_fd, 0) == MAP_FAILED);
++        assert(!__wine_ps5_section_read(pipe_fd, base, 1, 0) && used() == 0);
++        assert(!pw_small_sections_fd_allowed(1, 0) && pw_small_sections_fd_allowed(1, 1));
++        _exit(0);
++    }
++    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
++}
++
++static void test_sections(void)
++{
++    uint8_t *space = space_for(32), *one = space + 4 * PAGE, *two = space + 12 * PAGE, *anon = space + 20 * PAGE;
++    const unsigned before = used();
++    const int fd = memfd_create("section", 0), large = memfd_create("large", 0);
++    uint8_t copy[8];
++
++    assert(fd >= 0 && !ftruncate(fd, 4 * PAGE));
++    assert(large >= 0 && !ftruncate(large, 32 << 20));
++    assert(!sceKernelReserveVirtualRange((void **)&one, 24 * PAGE, 0x90, PAGE));
++    __wine_ps5_dmem_region(one, 24 * PAGE);
++    assert(__wine_ps5_section_created(fd, 4 * PAGE));
++    assert(!__wine_ps5_section_created(large, 32 << 20));
++    /* The self-check gave its page back. */
++    assert(used() == before);
++
++    /* Two views at different places and offsets alias; a new section reads as zero. */
++    assert(__wine_ps5_mmap(one, 4 * PAGE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0) == one);
++    assert(used() == before + 4 && !one[0] && !one[4 * PAGE - 1]);
++    assert(__wine_ps5_mmap(two, 2 * PAGE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 2 * PAGE) == two);
++    assert(used() == before + 4);
++    one[2 * PAGE + 5] = 0x5a;
++    ALIASED();
++    assert(two[5] == 0x5a);
++    two[PAGE] = 0xa5;
++    ALIASED();
++    assert(one[3 * PAGE] == 0xa5);
++
++    /* The bytes are not in the fd: reads for copy-on-write views come from direct memory. */
++    assert(__wine_ps5_section_read(fd, copy, 1, 2 * PAGE + 5) && copy[0] == 0x5a);
++    assert(!__wine_ps5_section_read(large, copy, 1, 0));
++    assert(!__wine_ps5_section_read(fd, copy, 1, -1));
++
++    /* Past the end fails instead of mapping the fd. */
++    errno = 0;
++    assert(__wine_ps5_mmap(two, 8 * PAGE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0) == MAP_FAILED);
++    assert(errno == ENOMEM);
++
++    /* A large section stays a mapping of its fd. */
++    assert(__wine_ps5_mmap(anon, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, large, 0) == anon);
++    assert(used() == before + 4);
++    anon[0] = 3;
++    ALIASED();
++    assert(!__wine_ps5_munmap(anon, PAGE));
++
++    /* A read-only view (how FreeBSD maps one) is the same memory, protected. */
++    assert(__wine_ps5_mmap(anon, PAGE, PROT_READ, MAP_SHARED | MAP_FIXED, fd, 3 * PAGE) == anon);
++    assert(anon[0] == 0xa5 && used() == before + 4);
++    assert(!__wine_ps5_munmap(anon, PAGE));
++
++    /* A section the server maps itself was never reported: a view sees what the server writes through its fd. */
++    {
++        const int server = memfd_create("server", 0);
++        uint8_t *its_view;
++
++        assert(server >= 0 && !ftruncate(server, PAGE));
++        its_view = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, server, 0);
++        assert(its_view != MAP_FAILED);
++        assert(__wine_ps5_mmap(anon, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, server, 0) == anon);
++        its_view[9] = 0x77;
++        ALIASED();
++        assert(anon[9] == 0x77 && used() == before + 4);
++        assert(!__wine_ps5_munmap(anon, PAGE));
++        munmap(its_view, PAGE);
++        close(server);
++    }
++
++    /* A pipe stands for a section, as in the server, and its size rounds up to a page. A closed one's memory stays
++     * while its view does, and a new section gets its own memory even if the number comes back. */
++    {
++        int ends;
++        uint8_t *view = anon;
++
++        ends = stand_in();
++        assert(__wine_ps5_section_created(ends, PAGE - 100));
++        assert(__wine_ps5_mmap(view, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, ends, 0) == view);
++        assert(used() == before + 5 && !view[0]);
++        view[0] = 0x31;
++        ALIASED();
++        __wine_ps5_section_closed(ends);
++        close(ends);
++        assert(used() == before + 5 && view[0] == 0x31);
++        ends = stand_in();
++        assert(__wine_ps5_section_created(ends, PAGE));
++        assert(__wine_ps5_mmap(view + PAGE, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, ends, 0) == view + PAGE);
++        assert(used() == before + 6 && !view[PAGE] && view[0] == 0x31);
++        __wine_ps5_section_closed(ends);
++        close(ends);
++        assert(!__wine_ps5_munmap(view, 2 * PAGE));
++        assert(used() == before + 4);
++    }
++
++    /* A view goes: the memory stays for a later one, with what it holds. */
++    assert(!__wine_ps5_munmap(two, 2 * PAGE));
++    assert(used() == before + 4 && one[3 * PAGE] == 0xa5);
++
++    /* Closed with a view alive: still there, until an anonymous mapping replaces the view. */
++    __wine_ps5_section_closed(fd);
++    assert(used() == before + 4 && one[3 * PAGE] == 0xa5);
++    assert(__wine_ps5_mmap(one, 4 * PAGE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == one);
++    assert(used() == before);
++    close(fd);
++    close(large);
++}
++
++/* Switched on, but before direct memory is decided (no region yet): no section, no decision, no line. */
++static void test_no_region_yet(void)
++{
++    pid_t child = fork();
++    int status;
++
++    if (!child) {
++        const int pipe_fd = stand_in();
++
++        setenv("PW_SMALL_SECTIONS", "1", 1);
++        assert(__wine_ps5_small_sections());
++        assert(!__wine_ps5_section_created(pipe_fd, PAGE) && used() == 0);
++        assert(!__wine_ps5_section_read(pipe_fd, &(uint8_t){ 0 }, 1, 0));
++        _exit(0);
++    }
++    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
++}
++
++/* The 2 GiB budget counts every live section, viewed or not: 128 sections of 16 MiB, never mapped, fill it (no
++ * direct memory taken yet), the next is left to a shared memory object, and closing one makes room again. Counting
++ * only backed sections would take all 2048 and let their first views overrun the budget later. */
++static void test_budget(void)
++{
++    enum { FULL = (int)(PW_SMALL_SECTIONS_BUDGET_BYTES / PW_SMALL_SECTIONS_MAX_BYTES) };
++    int fds[FULL], extra = stand_in(), late = stand_in();
++
++    for (int i = 0; i < FULL; i++) {
++        fds[i] = stand_in();
++        assert(__wine_ps5_section_created(fds[i], (size_t)PW_SMALL_SECTIONS_MAX_BYTES));
++    }
++    assert(used() == 0);
++    assert(!__wine_ps5_section_created(extra, (size_t)PW_SMALL_SECTIONS_MAX_BYTES));
++    assert(!__wine_ps5_section_created(extra, PAGE));
++    __wine_ps5_section_closed(fds[0]);
++    assert(__wine_ps5_section_created(extra, PAGE));
++    assert(!__wine_ps5_section_created(late, (size_t)PW_SMALL_SECTIONS_MAX_BYTES));
++    __wine_ps5_section_closed(extra);
++    for (int i = 0; i < FULL; i++) {
++        __wine_ps5_section_closed(fds[i]);
++        close(fds[i]);
++    }
++    close(extra);
++    close(late);
++    assert(used() == 0);
++}
++
++/* A section of exactly the limit is taken, one page more is not; zero bytes is not. */
++static void test_limits(void)
++{
++    const int at_limit = stand_in(), over = stand_in(), empty = stand_in();
++
++    assert(__wine_ps5_section_created(at_limit, (size_t)PW_SMALL_SECTIONS_MAX_BYTES));
++    assert(!__wine_ps5_section_created(over, (size_t)PW_SMALL_SECTIONS_MAX_BYTES + 1));
++    assert(!__wine_ps5_section_created(empty, 0));
++    /* Never mapped: nothing was taken, and closing gives nothing back. */
++    __wine_ps5_section_closed(at_limit);
++    assert(used() == 0);
++    close(at_limit);
++    close(over);
++    close(empty);
++}
++
++int main(void)
++{
++    phys_fd = memfd_create("pw_wine_dmem_sections", 0);
++    assert(phys_fd >= 0 && !ftruncate(phys_fd, (off_t)PHYS_PAGES * PAGE));
++    /* The Unix heap stays out of direct memory, so used() counts sections only. */
++    setenv("WINE_PS5_HEAP_FLEXIBLE", "1", 1);
++    test_switched_off(NULL);
++    test_switched_off("0");
++    test_switched_off("yes");
++    test_child_process();
++    test_no_region_yet();
++    setenv("PW_SMALL_SECTIONS", "1", 1);
++    assert(__wine_ps5_small_sections());
++    test_sections();
++    test_limits();
++    test_budget();
++    printf("wine dmem sections passed: switched off, a child process, no region yet, views alias, copy-on-write "
++           "reads, the size limit, the budget of held sections, server sections, closing before and after the last "
++           "view\n");
++    return 0;
++}
+diff --git a/tests/test_pw_wine_sections.c b/tests/test_pw_wine_sections.c
+new file mode 100644
+index 0000000..f8606c3
+--- /dev/null
++++ b/tests/test_pw_wine_sections.c
+@@ -0,0 +1,228 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* pw_wine_sections (Wine patch 1150, PW_SMALL_SECTIONS=1). Ported from Playden
++ * (leolobato/prospero-win 5234b4b, Leonardo Lobato, tests/test_pw_wine_sections.c; LGPL-2.1-or-later). */
++#include "../wine/ps5/pw_wine_sections.h"
++#include <assert.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++enum { PAGE = 0x4000 };
++static int allocations, releases, maps, unmaps, refuse_allocate;
++static char pool[64 * PAGE];
++static size_t pool_used;
++
++static int do_allocate(void *c, size_t bytes, int64_t *offset)
++{
++    (void)c;
++    if (refuse_allocate || pool_used + bytes > sizeof(pool)) return 1;
++    memset(pool + pool_used, 0x7e, bytes); /* what direct memory holds before it is cleared */
++    *offset = (int64_t)pool_used;
++    pool_used += bytes;
++    allocations++;
++    return 0;
++}
++static int do_release(void *c, int64_t offset, size_t bytes)
++{
++    (void)c; (void)offset; (void)bytes;
++    releases++;
++    return 0;
++}
++static int do_map_home(void *c, size_t bytes, int64_t offset, uintptr_t *address)
++{
++    (void)c; (void)bytes;
++    *address = (uintptr_t)(pool + offset);
++    maps++;
++    return 0;
++}
++static int do_unmap_home(void *c, uintptr_t address, size_t bytes)
++{
++    (void)c; (void)address; (void)bytes;
++    unmaps++;
++    return 0;
++}
++
++static PwWineSection sections[4];
++static PwWineSectionView views[4];
++static PwWineSections s;
++
++static void fresh(void)
++{
++    static const PwWineSectionOps ops = { NULL, PAGE, do_allocate, do_release, do_map_home, do_unmap_home };
++    allocations = releases = maps = unmaps = refuse_allocate = 0;
++    pool_used = 0;
++    pw_wine_sections_init(&s, &ops, sections, 4, views, 4);
++}
++
++int main(void)
++{
++    int64_t offset = -1;
++    char bytes[8];
++    PwWineSectionStats stats;
++
++    /* Unknown sections and sizes that aren't whole pages aren't ours. */
++    fresh();
++    assert(pw_wine_sections_resolve(&s, 1, 1, 0, PAGE, &offset) == PW_WINE_SECTION_NOT_OURS);
++    assert(pw_wine_sections_add(&s, 1, 1, PAGE + 1) == PW_WINE_SECTION_NOT_OURS);
++
++    /* No direct memory until first use, and it comes zeroed. */
++    assert(pw_wine_sections_add(&s, 1, 1, 2 * PAGE) == PW_WINE_SECTION_OURS);
++    assert(!allocations);
++    assert(pw_wine_sections_read(&s, 1, 1, bytes, sizeof(bytes), 0) == PW_WINE_SECTION_OURS && !bytes[0] && !allocations);
++    assert(pw_wine_sections_resolve(&s, 1, 1, PAGE, PAGE, &offset) == PW_WINE_SECTION_OURS);
++    assert(allocations == 1 && offset == PAGE && pool[0] == 0 && pool[2 * PAGE - 1] == 0);
++
++    /* Past the end is refused; a second view uses the same memory. */
++    assert(pw_wine_sections_resolve(&s, 1, 1, PAGE, 2 * PAGE, &offset) == PW_WINE_SECTION_REFUSED);
++    assert(pw_wine_sections_resolve(&s, 1, 1, 3 * PAGE, 0, &offset) == PW_WINE_SECTION_REFUSED);
++    assert(pw_wine_sections_resolve(&s, 1, 1, 0, 2 * PAGE, &offset) == PW_WINE_SECTION_OURS);
++    assert(allocations == 1 && offset == 0);
++
++    /* Reads see what views wrote, for copy-on-write views. */
++    pool[PAGE + 3] = 'x';
++    assert(pw_wine_sections_read(&s, 1, 1, bytes, 1, PAGE + 3) == PW_WINE_SECTION_OURS && bytes[0] == 'x');
++    assert(pw_wine_sections_read(&s, 1, 1, bytes, 8, 2 * PAGE) == PW_WINE_SECTION_REFUSED);
++
++    /* Closed with a view alive: the memory stays until the view goes. */
++    assert(pw_wine_sections_view(&s, 1, 1, 0x100000, 2 * PAGE) == PW_WINE_SECTION_OURS);
++    pw_wine_sections_close(&s, 1, 1);
++    assert(!releases);
++    pw_wine_sections_unview(&s, 0x200000, PAGE); /* someone else's addresses */
++    assert(!releases);
++    pw_wine_sections_unview(&s, 0x100000, 2 * PAGE);
++    assert(releases == 1 && unmaps == 1);
++    assert(pw_wine_sections_resolve(&s, 1, 1, 0, PAGE, &offset) == PW_WINE_SECTION_NOT_OURS);
++
++    /* The view goes first: the memory stays for a later view, until the close. */
++    fresh();
++    pw_wine_sections_add(&s, 1, 2, PAGE);
++    assert(pw_wine_sections_resolve(&s, 1, 2, 0, PAGE, &offset) == PW_WINE_SECTION_OURS);
++    assert(pw_wine_sections_view(&s, 1, 2, 0x100000, PAGE) == PW_WINE_SECTION_OURS);
++    pw_wine_sections_unview(&s, 0x100000, PAGE);
++    assert(!releases);
++    pool[0] = 'k';
++    assert(pw_wine_sections_resolve(&s, 1, 2, 0, PAGE, &offset) == PW_WINE_SECTION_OURS);
++    assert(allocations == 1 && pool[0] == 'k');
++    pw_wine_sections_close(&s, 1, 2);
++    assert(releases == 1);
++
++    /* Closed without ever being used: nothing to give back. */
++    fresh();
++    pw_wine_sections_add(&s, 1, 3, PAGE);
++    pw_wine_sections_close(&s, 1, 3);
++    assert(!allocations && !releases);
++
++    /* Parts of a view go: head, tail, a hole. The reference lasts until the last part. */
++    fresh();
++    pw_wine_sections_add(&s, 1, 4, 8 * PAGE);
++    assert(pw_wine_sections_resolve(&s, 1, 4, 0, 8 * PAGE, &offset) == PW_WINE_SECTION_OURS);
++    assert(pw_wine_sections_view(&s, 1, 4, 0x100000, 8 * PAGE) == PW_WINE_SECTION_OURS);
++    pw_wine_sections_close(&s, 1, 4);
++    pw_wine_sections_unview(&s, 0x100000, PAGE);
++    pw_wine_sections_unview(&s, 0x100000 + 7 * PAGE, PAGE);
++    pw_wine_sections_unview(&s, 0x100000 + 3 * PAGE, PAGE);
++    assert(s.view_count == 2 && !releases);
++    pw_wine_sections_unview(&s, 0x100000 + PAGE, 2 * PAGE);
++    assert(s.view_count == 1 && !releases);
++    pw_wine_sections_unview(&s, 0x100000 + 4 * PAGE, 3 * PAGE);
++    assert(!s.view_count && releases == 1);
++
++    /* No direct memory on first use: refused, and it works once there is some. */
++    fresh();
++    pw_wine_sections_add(&s, 1, 5, PAGE);
++    refuse_allocate = 1;
++    assert(pw_wine_sections_resolve(&s, 1, 5, 0, PAGE, &offset) == PW_WINE_SECTION_REFUSED);
++    refuse_allocate = 0;
++    assert(pw_wine_sections_resolve(&s, 1, 5, 0, PAGE, &offset) == PW_WINE_SECTION_OURS);
++
++    /* Adding a known section again changes nothing. */
++    fresh();
++    pw_wine_sections_add(&s, 1, 9, PAGE);
++    assert(pw_wine_sections_resolve(&s, 1, 9, 0, PAGE, &offset) == PW_WINE_SECTION_OURS);
++    pool[0] = 'k';
++    assert(pw_wine_sections_add(&s, 1, 9, PAGE) == PW_WINE_SECTION_OURS);
++    assert(pw_wine_sections_resolve(&s, 1, 9, 0, PAGE, &offset) == PW_WINE_SECTION_OURS);
++    assert(allocations == 1 && pool[0] == 'k');
++
++    /* Closed with a view alive, its inode comes back for a new section: that one has its own memory. */
++    fresh();
++    pw_wine_sections_add(&s, 1, 10, PAGE);
++    assert(pw_wine_sections_resolve(&s, 1, 10, 0, PAGE, &offset) == PW_WINE_SECTION_OURS);
++    assert(pw_wine_sections_view(&s, 1, 10, 0x100000, PAGE) == PW_WINE_SECTION_OURS);
++    pool[0] = 'o';
++    pw_wine_sections_close(&s, 1, 10);
++    assert(!releases);
++    assert(pw_wine_sections_add(&s, 1, 10, PAGE) == PW_WINE_SECTION_OURS);
++    assert(pw_wine_sections_resolve(&s, 1, 10, 0, PAGE, &offset) == PW_WINE_SECTION_OURS);
++    assert(allocations == 2 && offset == PAGE && pool[0] == 'o' && pool[PAGE] == 0);
++    pw_wine_sections_unview(&s, 0x100000, PAGE);
++    assert(releases == 1);
++
++    /* A full view table refuses a section already in direct memory, never moves it. */
++    fresh();
++    pw_wine_sections_add(&s, 1, 6, PAGE);
++    for (uintptr_t i = 0; i < 4; i++) {
++        assert(pw_wine_sections_resolve(&s, 1, 6, 0, PAGE, &offset) == PW_WINE_SECTION_OURS);
++        assert(pw_wine_sections_view(&s, 1, 6, 0x100000 + i * PAGE, PAGE) == PW_WINE_SECTION_OURS);
++    }
++    assert(pw_wine_sections_resolve(&s, 1, 6, 0, PAGE, &offset) == PW_WINE_SECTION_REFUSED);
++
++    /* A hole with no room to record the far part keeps the memory for good: that part may still be mapped. */
++    pw_wine_sections_unview(&s, 0x100000 + 3 * PAGE, PAGE);
++    fresh();
++    pw_wine_sections_add(&s, 1, 7, 4 * PAGE);
++    pw_wine_sections_add(&s, 1, 8, PAGE);
++    assert(pw_wine_sections_resolve(&s, 1, 7, 0, 4 * PAGE, &offset) == PW_WINE_SECTION_OURS);
++    assert(pw_wine_sections_view(&s, 1, 7, 0x100000, 4 * PAGE) == PW_WINE_SECTION_OURS);
++    assert(pw_wine_sections_resolve(&s, 1, 8, 0, PAGE, &offset) == PW_WINE_SECTION_OURS);
++    for (uintptr_t i = 0; i < 3; i++) assert(pw_wine_sections_view(&s, 1, 8, 0x200000 + i * PAGE, PAGE) == PW_WINE_SECTION_OURS);
++    pw_wine_sections_close(&s, 1, 7);
++    pw_wine_sections_unview(&s, 0x100000 + PAGE, PAGE);
++    assert(s.view_count == 4 && !releases);
++    pw_wine_sections_unview(&s, 0x100000, PAGE);
++    assert(!releases && s.view_count == 3);
++
++    /* A full section table leaves a new one as a shared memory object. */
++    fresh();
++    for (uint64_t i = 0; i < 4; i++) assert(pw_wine_sections_add(&s, 2, i, PAGE) == PW_WINE_SECTION_OURS);
++    assert(pw_wine_sections_add(&s, 2, 9, PAGE) == PW_WINE_SECTION_NOT_OURS);
++    pw_wine_sections_stats(&s, &stats);
++    assert(stats.refused == 1);
++    /* Room again: new ones are taken again. */
++    pw_wine_sections_close(&s, 2, 0);
++    assert(pw_wine_sections_add(&s, 2, 9, PAGE) == PW_WINE_SECTION_OURS);
++
++    /* Stats follow what is backed. */
++    fresh();
++    pw_wine_sections_add(&s, 3, 1, PAGE);
++    assert(pw_wine_sections_resolve(&s, 3, 1, 0, PAGE, &offset) == PW_WINE_SECTION_OURS);
++    pw_wine_sections_close(&s, 3, 1);
++    pw_wine_sections_stats(&s, &stats);
++    assert(!stats.backed_bytes && stats.peak_backed_bytes == PAGE && stats.peak_backed_sections == 1);
++    assert(!stats.held_bytes);
++
++    /* Held bytes (PS5 PC Game Launcher's budget): every live section's size, viewed or not, counted once, until it is
++     * forgotten: closed with no view left, in either order; a refused or repeated add adds nothing. */
++    fresh();
++    assert(pw_wine_sections_add(&s, 4, 1, 2 * PAGE) == PW_WINE_SECTION_OURS);
++    assert(pw_wine_sections_add(&s, 4, 2, PAGE) == PW_WINE_SECTION_OURS);
++    assert(pw_wine_sections_add(&s, 4, 2, PAGE) == PW_WINE_SECTION_OURS);
++    assert(pw_wine_sections_add(&s, 4, 3, PAGE + 1) == PW_WINE_SECTION_NOT_OURS);
++    pw_wine_sections_stats(&s, &stats);
++    assert(stats.held_bytes == 3 * PAGE && !stats.backed_bytes);
++    assert(pw_wine_sections_resolve(&s, 4, 1, 0, 2 * PAGE, &offset) == PW_WINE_SECTION_OURS);
++    assert(pw_wine_sections_view(&s, 4, 1, 0x100000, 2 * PAGE) == PW_WINE_SECTION_OURS);
++    pw_wine_sections_close(&s, 4, 1);
++    pw_wine_sections_stats(&s, &stats);
++    assert(stats.held_bytes == 3 * PAGE && stats.backed_bytes == 2 * PAGE);
++    pw_wine_sections_unview(&s, 0x100000, 2 * PAGE);
++    pw_wine_sections_close(&s, 4, 2);
++    pw_wine_sections_stats(&s, &stats);
++    assert(!stats.held_bytes && !stats.backed_bytes);
++    for (uint64_t i = 0; i < 5; i++) pw_wine_sections_add(&s, 5, i, PAGE);
++    pw_wine_sections_stats(&s, &stats);
++    assert(stats.held_bytes == 4 * PAGE && stats.refused == 1);
++
++    puts("pw_wine_sections tests passed");
++    return 0;
++}
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index f1089f3..2f4a4c3 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -348,6 +348,10 @@ cp "$root/wine/ps5/net/pw_netctl.h" "$tree/dlls/iphlpapi/pw_netctl.h" ||
+ # PS5 PC Game Launcher (memory, Wine patches 1089-1094): virtual memory's decisions, which virtual.c includes.
+ cp "$root/wine/ps5/memory/pw_wine_vm.h" "$tree/dlls/ntdll/unix/pw_wine_vm.h" ||
+     fail "cannot stage the virtual-memory rules"
++# PS5 PC Game Launcher (memory, Wine patch 1150): which anonymous sections may live in direct memory, which the
++# server's mapping.c includes under __PROSPERO__ (pw_wine_dmem_ps5.c includes it from wine/ps5).
++cp "$root/wine/ps5/memory/pw_small_sections.h" "$tree/server/pw_small_sections.h" ||
++    fail "cannot stage the small sections' rules"
+ # PS5 PC Game Launcher (disk, Wine patch 1096): a drive's free space and the console's /data reserve,
+ # which file.c includes (pw_wine_compat_libc.c's fstatvfs includes it from wine/ps5).
+ cp "$root/wine/ps5/files/pw_disk_space.h" "$tree/dlls/ntdll/unix/pw_disk_space.h" ||
+@@ -414,6 +418,7 @@ stamp=$(
+           "$root/wine/ps5/input/pw_dualsense.h" "$root/wine/ps5/menu/pw_title_menu.h" \
+           "$root/wine/ps5/files/pw_base_dirs.h" "$root"/wine/ps5/net/*.h \
+           "$root/wine/ps5/memory/pw_wine_vm.h" "$root/wine/ps5/files/pw_disk_space.h" \
++          "$root/wine/ps5/memory/pw_small_sections.h" \
+           "$root/wine/ps5/ntdll/pw_ntdll_query.h" "$root/wine/ps5/win32u/pw_desktop_send.h" \
+           "$root/wine/ps5/win32u/pw_screen_layout.h" \
+           "$root/wine/ps5/console/pw_console_nowin.h" \
+@@ -458,7 +463,7 @@ for unit in pw_wine_heap pw_wine_heap_libc; do
+ done
+ # ntdll's anonymous memory comes from direct memory (patch 0600).
+ dmem=""
+-for unit in pw_wine_dmem pw_wine_dmem_ps5; do
++for unit in pw_wine_dmem pw_wine_sections pw_wine_dmem_ps5; do
+     "$sdk/bin/prospero-clang" -std=c11 -O2 -Wall -Wextra -Werror -fPIC \
+         -c "$root/wine/ps5/$unit.c" -o "$work/heap/$unit.o" || fail "cannot compile $unit.c"
+     dmem="$dmem $work/heap/$unit.o"
+@@ -580,6 +585,7 @@ if [ "$prx_status" = 0 ]; then
+     python3 "$root/tools/gen_prx_descriptor.py" "$prx/obj/win32u_desc.c" __wine_unix_lib_init
+     python3 "$root/tools/gen_prx_descriptor.py" "$prx/obj/wineserver_desc.c" \
+         pw_wineserver_connect pw_wine_thread_register pw_wine_thread_unregister pw_wineserver_call_direct pw_wineserver_try_fast_mutex \
++        pw_wineserver_section_callbacks \
+         pw_wineserver_mutex_backend \
+         pw_wineserver_sync_backend \
+         pw_cwd_share_changes
+diff --git a/wine/patches/1150-ntdll-server-ps5-small-anonymous-sections-in-direct-memory.patch b/wine/patches/1150-ntdll-server-ps5-small-anonymous-sections-in-direct-memory.patch
+new file mode 100644
+index 0000000..3b8c693
+--- /dev/null
++++ b/wine/patches/1150-ntdll-server-ps5-small-anonymous-sections-in-direct-memory.patch
+@@ -0,0 +1,281 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Tue, 3 Nov 2026 15:00:00 +0100
++Subject: [PATCH] ntdll, server: PS5: small anonymous sections in direct memory
++ (PW_SMALL_SECTIONS).
++
++An anonymous section is a shared memory object (patch 0730). Each view of
++one draws on the title's flexible memory, and a title can create only about
++405 of them. Chromium (NW.js, CEF) keeps a section of about 2 MiB for every
++resource it is loading, so a game that loads hundreds at once runs out of
++both and its loads fail.
++
++With PW_SMALL_SECTIONS=1 in the environment, an anonymous section of up to
++16 MiB that the title's own process creates needs no shared memory object:
++each view in the title maps the same direct memory
++(wine/ps5/pw_wine_dmem_ps5.c, reached from the wrapper of patch 0600, with
++the books in wine/ps5/pw_wine_sections.c). The server tells ntdll about such
++sections and when they close, with a pipe standing for each one; ntdll knows
++a section by the pipe's device and inode. Only those: the server maps its
++own session memory and user data page from their fds, so they stay shared
++memory objects. A copy-on-write view is filled by reading, so that read
++comes from direct memory too. A section past the module's tables, or past
++2 GiB of direct memory held by such sections, gets a shared memory object as
++before.
++
++A child process (PW_CHILDREN) is another address space with its own direct
++memory: it never gets such a section of its own, and the server refuses it
++the fd of one of the title's (STATUS_NOT_SUPPORTED, counted in the log)
++rather than hand it a pipe that would map nothing or read as zeros. With
++PW_CHILDREN=1 a named section stays a shared memory object, because a name
++is how another process opens it.
++
++Without the switch nothing changes: ntdll does not register the server's
++callbacks, so the server never asks; the switch is read once and one line
++says what was decided. The server now also logs each of the first eight
++failures to create a shared memory object, with how many it had created.
++PS5 PC Game Launcher sets the switch with its NW.js/CEF rules. The rules
++are in wine/ps5/memory/pw_small_sections.h (copied into server/ by
++tools/build_wine_ps5.sh), which the fork's tests/test_pw_small_sections.c
++runs on the host, with tests/test_pw_wine_sections.c and
++tests/test_pw_wine_dmem_sections.c. Nothing changes off the console.
++
++Ported to PS5 PC Game Launcher as Wine patch 1150 from Playden
++(leolobato/prospero-win 5234b4b, Leonardo Lobato,
++wine/patches/0976-ntdll-server-ps5-small-anonymous-sections-in-direct-memory.patch;
++LGPL-2.1-or-later), behind PW_SMALL_SECTIONS=1, with the child-process rules
++and the direct-memory budget added.
++---
++ dlls/ntdll/unix/server.c  | 13 ++++++
++ dlls/ntdll/unix/virtual.c |  6 +++
++ server/mapping.c          | 95 ++++++++++++++++++++++++++++++++++++++-
++ 3 files changed, 112 insertions(+), 2 deletions(-)
++
++diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
++index 92ae9c3..2741169 100644
++--- a/dlls/ntdll/unix/server.c
+++++ b/dlls/ntdll/unix/server.c
++@@ -1989,6 +1989,19 @@ static int connect_inprocess_server(void)
++     if (!(connect_server = dlsym( module, "pw_wineserver_connect" )))
++         fatal_error( "%s has no pw_wineserver_connect\n", module_path );
++     register_server_thread = dlsym( module, "pw_wine_thread_register" );
+++#ifdef __PROSPERO__
+++    /* PW_SMALL_SECTIONS=1 (Wine patch 1150): the server names the sections ntdll may keep in direct memory
+++     * (wine/ps5/pw_wine_dmem_ps5.c); without it the server is never told and makes shared memory objects */
+++    {
+++        extern int __wine_ps5_small_sections( void );
+++        extern int __wine_ps5_section_created( int fd, size_t size );
+++        extern void __wine_ps5_section_closed( int fd );
+++        void (*section_callbacks)( int (*)( int, size_t ), void (*)( int ) ) =
+++            dlsym( module, "pw_wineserver_section_callbacks" );
+++        if (section_callbacks && __wine_ps5_small_sections())
+++            section_callbacks( __wine_ps5_section_created, __wine_ps5_section_closed );
+++    }
+++#endif
++     if ((fd = connect_server( nls_dir )) == -1)
++         fatal_error( "the in-process server %s did not start\n", module_path );
++     unregister_server_thread = dlsym( module, "pw_wine_thread_unregister" );
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++index 8af809c..1dfa5cd 100644
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -193,6 +193,8 @@ extern void *__wine_ps5_mmap( void *addr, size_t len, int prot, int flags, int f
++ extern int __wine_ps5_munmap( void *addr, size_t len );
++ extern int __wine_ps5_mprotect( void *addr, size_t len, int prot );
++ extern void __wine_ps5_dmem_region( void *base, size_t size );
+++/* Wine patch 1150 (PW_SMALL_SECTIONS=1): a small section in direct memory has its bytes there, not in its fd */
+++extern int __wine_ps5_section_read( int fd, void *to, size_t size, off_t offset );
++ #define host_mmap __wine_ps5_mmap
++ #define host_munmap __wine_ps5_munmap
++ #define host_mprotect __wine_ps5_mprotect
++@@ -3048,6 +3050,10 @@ static NTSTATUS map_file_into_view( struct file_view *view, int fd, size_t start
++     }
++ 
++     mprotect( map_addr, map_size, PROT_READ | PROT_WRITE );
+++#ifdef __PROSPERO__
+++    /* a section in direct memory has its bytes there, not in its fd (Wine patch 1150) */
+++    if (__wine_ps5_section_read( fd, map_addr, size, offset )) return STATUS_SUCCESS;
+++#endif
++     pread( fd, map_addr, size, offset );
++     return STATUS_SUCCESS;
++ }
++diff --git a/server/mapping.c b/server/mapping.c
++index a66c23a..19c8409 100644
++--- a/server/mapping.c
+++++ b/server/mapping.c
++@@ -45,6 +45,9 @@
++ #include "process.h"
++ #include "request.h"
++ #include "security.h"
+++#ifdef __PROSPERO__
+++#include "pw_small_sections.h"
+++#endif
++ 
++ /* list of memory ranges, used to store committed info */
++ struct ranges
++@@ -136,6 +139,9 @@ struct mapping
++     void                *ver_res;    /* version resource (for PE image mapping) */
++     data_size_t          exp_len;    /* length of export name (for PE image mapping) */
++     data_size_t          ver_len;    /* length of version resource (for PE image mapping) */
+++#ifdef __PROSPERO__
+++    int                  ps5_direct; /* a small section in the title's direct memory: a pipe stands for it */
+++#endif
++ };
++ 
++ struct mapping_init_data
++@@ -144,6 +150,9 @@ struct mapping_init_data
++     unsigned int flags;
++     unsigned int file_access;
++     struct fd   *fd;
+++#ifdef __PROSPERO__
+++    int          ps5_small;  /* the title asks for it: it may be a small section in direct memory */
+++#endif
++ };
++ 
++ static void mapping_dump( struct object *obj, int verbose );
++@@ -365,6 +374,49 @@ static int create_temp_file( file_pos_t size )
++     return fd;
++ }
++ 
+++#ifdef __PROSPERO__
+++/* PW_SMALL_SECTIONS=1 (off by default; Wine patch 1150, rules in pw_small_sections.h): ntdll keeps the title's small
+++ * anonymous sections in direct memory and gives it back when they close. ntdll registers the callbacks only with the
+++ * switch on, so without it this code never runs. */
+++static int (*section_created)( int fd, size_t size );
+++static void (*section_closed)( int fd );
+++static unsigned int section_fds_refused;
+++
+++DECLSPEC_EXPORT void pw_wineserver_section_callbacks( int (*created)( int fd, size_t size ), void (*closed)( int fd ) )
+++{
+++    section_created = created;
+++    section_closed = closed;
+++}
+++
+++/* The title's own process: the in-process server runs in it. A child process (PW_CHILDREN) is another. */
+++static int ps5_title_process( const struct process *process )
+++{
+++    return process && process->unix_pid == getpid();
+++}
+++
+++/* PW_CHILDREN=1: read once. */
+++static int ps5_children_on(void)
+++{
+++    static int on = -1;
+++
+++    if (on < 0) on = pw_small_sections_env_on( getenv( "PW_CHILDREN" ) );
+++    return on;
+++}
+++
+++/* A section in direct memory needs no memory object, and a title can create only about 405 of those. A pipe, of
+++ * which it can hold thousands, stands for it: ntdll knows the section by the descriptor's device and inode. */
+++static int create_section_stand_in( file_pos_t size )
+++{
+++    int ends[2];
+++
+++    if (!section_created || size != (size_t)size || pipe( ends )) return -1;
+++    close( ends[1] );
+++    if (section_created( ends[0], size )) return ends[0];
+++    close( ends[0] );
+++    return -1;
+++}
+++#endif
+++
++ /* create the unix fd behind an anonymous mapping */
++ static int create_anonymous_mapping_fd( file_pos_t size )
++ {
++@@ -375,7 +427,7 @@ static int create_anonymous_mapping_fd( file_pos_t size )
++      * good (Half-Life 2, whose 32-bit DXVK keeps textures in 64 MiB
++      * anonymous mappings). An anonymous shared memory object stays in
++      * memory instead; the temp file remains the fallback. */
++-    static int logged;
+++    static int logged, created, failures;
++     off_t length = size;
++     int fd;
++ 
++@@ -389,11 +441,15 @@ static int create_anonymous_mapping_fd( file_pos_t size )
++         if (!ftruncate( fd, length ))
++         {
++             if (!logged++) fprintf( stderr, "wine-ps5: anonymous mappings in shared memory\n" );
+++            created++;
++             return fd;
++         }
++         close( fd );
++     }
++-    if (!logged++) fprintf( stderr, "wine-ps5: anonymous mappings in temp files: shared memory errno %d\n", errno );
+++    /* how many objects the title had when the console refused one (about 405, Wine patch 1150) */
+++    if (failures++ < 8)
+++        fprintf( stderr, "wine-ps5: anonymous mapping in a temp file: shared memory errno %d after %d created\n",
+++                 errno, created );
++ #endif
++     return create_temp_file( size );
++ }
++@@ -1122,6 +1178,9 @@ static bool mapping_init( struct object *obj, const void *init_data )
++     mapping->ver_res     = NULL;
++     mapping->exp_len     = 0;
++     mapping->ver_len     = 0;
+++#ifdef __PROSPERO__
+++    mapping->ps5_direct  = 0;
+++#endif
++ 
++     if (data->fd)
++     {
++@@ -1179,6 +1238,10 @@ static bool mapping_init( struct object *obj, const void *init_data )
++         }
++         if ((data->flags & SEC_RESERVE) && !(mapping->committed = create_ranges())) return false;
++         mapping->size = round_size( mapping->size, page_mask );
+++#ifdef __PROSPERO__
+++        if (data->ps5_small && (unix_fd = create_section_stand_in( mapping->size )) != -1) mapping->ps5_direct = 1;
+++        else
+++#endif
++         if ((unix_fd = create_anonymous_mapping_fd( mapping->size )) == -1) goto error;
++         if (!(mapping->fd = create_anonymous_fd( &mapping_fd_ops, unix_fd, &mapping->obj,
++                                                  FILE_SYNCHRONOUS_IO_NONALERT ))) goto error;
++@@ -1283,6 +1346,18 @@ static void mapping_dump( struct object *obj, int verbose )
++ static struct fd *mapping_get_fd( struct object *obj )
++ {
++     struct mapping *mapping = (struct mapping *)obj;
+++#ifdef __PROSPERO__
+++    /* A small section's bytes are in the title's direct memory and its fd is a pipe: another process (a child,
+++     * PW_CHILDREN) would map nothing, or read zeros, so it gets an error instead (Wine patch 1150). */
+++    if (current && !pw_small_sections_fd_allowed( mapping->ps5_direct, ps5_title_process( current->process ) ))
+++    {
+++        if (pw_small_sections_log_count( ++section_fds_refused ))
+++            fprintf( stderr, "wine-ps5: a small section in direct memory refused to another process (%u refused)\n",
+++                     section_fds_refused );
+++        set_error( STATUS_NOT_SUPPORTED );
+++        return NULL;
+++    }
+++#endif
++     return (struct fd *)grab_object( mapping->fd );
++ }
++ 
++@@ -1325,6 +1400,16 @@ static void mapping_destroy( struct object *obj )
++ {
++     struct mapping *mapping = (struct mapping *)obj;
++     assert( obj->ops == &mapping_ops );
+++#ifdef __PROSPERO__
+++    if (mapping->ps5_direct && section_closed && mapping->fd)
+++    {
+++        unsigned int error = get_error();
+++        int unix_fd = get_unix_fd( mapping->fd );
+++
+++        if (unix_fd != -1) section_closed( unix_fd );
+++        set_error( error );
+++    }
+++#endif
++     if (mapping->fd)
++     {
++         release_mapping_image_view_fd( mapping->fd, mapping->flags, mapping->shared );
++@@ -1592,6 +1677,12 @@ DECL_HANDLER(create_mapping)
++     struct object_params params = { .ops = &mapping_ops, .access = req->access, .init_data = &data };
++ 
++     if (!get_req_object_attributes( &params )) return;
+++#ifdef __PROSPERO__
+++    /* only the title's own anonymous sections; with PW_CHILDREN=1 not a named one, which another process may open */
+++    data.ps5_small = section_created &&
+++                     pw_small_sections_candidate( !req->file_handle, ps5_title_process( current->process ),
+++                                                  params.name.len != 0, ps5_children_on() );
+++#endif
++ 
++     if (!(data.flags = get_mapping_flags( req->file_handle, req->flags )))
++     {
+diff --git a/wine/ps5/memory/pw_small_sections.h b/wine/ps5/memory/pw_small_sections.h
+new file mode 100644
+index 0000000..31f7c83
+--- /dev/null
++++ b/wine/ps5/memory/pw_small_sections.h
+@@ -0,0 +1,105 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_SMALL_SECTIONS_H
++#define PW_SMALL_SECTIONS_H
++/*
++ * PS5 PC Game Launcher (memory, 0.2.0-ps5steam.23): the decisions of Wine
++ * patch 1150 (small anonymous sections in direct memory, PW_SMALL_SECTIONS=1),
++ * pure and header only, so that the host test (tests/test_pw_small_sections.c)
++ * runs the code the console runs. wine/ps5/pw_wine_dmem_ps5.c (ntdll.prx)
++ * includes it from here; tools/build_wine_ps5.sh copies it into server/, where
++ * mapping.c includes it under __PROSPERO__.
++ *
++ * An anonymous section is a shared memory object (patch 0730), and a title
++ * can create only about 405 of them; each view also draws on the title's
++ * ~440 MiB of flexible memory. Chromium (NW.js, CEF) keeps a section of about
++ * 2 MiB for every resource it is loading. With the switch on, a section of up
++ * to 16 MiB that the title itself creates gets no shared memory object: a pipe
++ * stands for it in the server, and every view in the title maps the same
++ * direct memory (wine/ps5/pw_wine_sections.c keeps the books).
++ *
++ * Who may have one: an anonymous section (no file), created by the title's own
++ * process (the in-process server runs in it, so its unix pid is the server's
++ * getpid()). A child process (PW_CHILDREN, C39) has its own address space and
++ * its own direct memory, so it can neither create one nor be given one: the
++ * server refuses the fd of a direct-memory section to any other process
++ * (STATUS_NOT_SUPPORTED, counted and logged) instead of handing it a pipe that
++ * would read as zeros. With PW_CHILDREN=1 a named section stays a shared memory
++ * object too, because a name is how another process opens it.
++ *
++ * Ported from Playden (leolobato/prospero-win 5234b4b, Leonardo Lobato,
++ * wine/patches/0976 + wine/ps5/pw_wine_dmem_ps5.c; LGPL-2.1-or-later); the
++ * switch, the title-only and child rules and the direct-memory budget are
++ * PS5 PC Game Launcher's.
++ */
++#include <stddef.h>
++#include <stdint.h>
++
++/* Larger sections stay shared memory objects: a 32-bit DXVK creates 64 MiB
++ * sections constantly, and clearing each would cost more than flexible memory
++ * does (Playden's limit). */
++#define PW_SMALL_SECTIONS_MAX_BYTES (16ull << 20)
++/* Direct memory all small sections may hold at once (every live section's
++ * size, viewed yet or not, so that later first views cannot overrun it); past
++ * it a new section is a shared memory object again, so Chromium cannot take
++ * the GPU's pool. */
++#define PW_SMALL_SECTIONS_BUDGET_BYTES (2ull << 30)
++/* The console's host page; sections are counted in whole ones. */
++#define PW_SMALL_SECTIONS_PAGE 0x4000ull
++/* The module's tables (caller storage in pw_wine_dmem_ps5.c): sections known at
++ * once, and views of them. Past either, a section falls back as above. */
++enum { PW_SMALL_SECTIONS_SLOTS = 2048, PW_SMALL_SECTIONS_VIEW_SLOTS = 4096 };
++
++/* PW_SMALL_SECTIONS and PW_CHILDREN: on only as exactly "1". */
++static inline int pw_small_sections_env_on(const char *value)
++{
++    return value && value[0] == '1' && !value[1];
++}
++
++/* bytes rounded up to whole pages (page a power of two); 0 for 0 or on overflow. */
++static inline uint64_t pw_small_sections_round(uint64_t bytes, uint64_t page)
++{
++    if (!bytes || !page || (page & (page - 1)) || bytes > UINT64_MAX - (page - 1)) return 0;
++    return (bytes + page - 1) & ~(page - 1);
++}
++
++/* 1 when a section of this size (as the server has it) may live in direct
++ * memory: it fits size_t, rounds to at least a page and at most the limit, and
++ * the sections already held (pw_wine_sections' held_bytes) leave room in the
++ * budget for it. */
++static inline int pw_small_sections_size_ok(uint64_t bytes, uint64_t page, uint64_t held_bytes)
++{
++    const uint64_t rounded = pw_small_sections_round(bytes, page);
++
++    if (bytes != (uint64_t)(size_t)bytes || !rounded || rounded > PW_SMALL_SECTIONS_MAX_BYTES) return 0;
++    return held_bytes <= PW_SMALL_SECTIONS_BUDGET_BYTES && rounded <= PW_SMALL_SECTIONS_BUDGET_BYTES - held_bytes;
++}
++
++/* The server, creating a section: may it ask ntdll for a direct-memory one?
++ * anonymous: no file behind it; title: created by the title's own process;
++ * named: it has an object name; children: PW_CHILDREN=1. */
++static inline int pw_small_sections_candidate(int anonymous, int title, int named, int children)
++{
++    return anonymous && title && !(named && children);
++}
++
++/* The server, handing a section's fd to a process: a direct-memory section's
++ * pipe means nothing outside the title. */
++static inline int pw_small_sections_fd_allowed(int direct, int title)
++{
++    return !direct || title;
++}
++
++/* A counted event worth a log line: the first 8, then every 1000th. */
++static inline int pw_small_sections_log_count(uint64_t count)
++{
++    return count && (count <= 8 || !(count % 1000));
++}
++
++/* The peak of sections in direct memory worth a log line: 64 past twice the
++ * last peak logged (64, 192, 448, ...). */
++static inline int pw_small_sections_log_peak(uint64_t peak, uint64_t logged)
++{
++    return peak >= 2 * logged + 64;
++}
++
++#endif
+diff --git a/wine/ps5/pw_wine_dmem_ps5.c b/wine/ps5/pw_wine_dmem_ps5.c
+index faa761c..601eb8c 100644
+--- a/wine/ps5/pw_wine_dmem_ps5.c
++++ b/wine/ps5/pw_wine_dmem_ps5.c
+@@ -12,6 +12,9 @@
+  * regions stay ordinary reservations and every call passes through. */
+ #include "pw_wine_dmem.h"
+ #include "pw_wine_heap.h"
++#include "pw_wine_sections.h"
++#include "memory/pw_small_sections.h"
++#include <sys/stat.h>
+ #include <errno.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -172,6 +175,165 @@ static size_t page_span(const void *address, size_t bytes)
+     return (((uintptr_t)address + bytes + PAGE - 1) & ~(uintptr_t)(PAGE - 1)) - page_down(address);
+ }
+ 
++/* Small anonymous sections in direct memory (Wine patch 1150, PW_SMALL_SECTIONS=1, off by default;
++ * wine/ps5/memory/pw_small_sections.h has the rules, pw_wine_sections the books): every view of one maps the same
++ * direct memory instead of a shared memory object, of which a title can create only about 405. Ported from Playden
++ * (leolobato/prospero-win 5234b4b, Leonardo Lobato, wine/ps5/pw_wine_dmem_ps5.c; LGPL-2.1-or-later); the switch,
++ * the budget and the title-only rule are PS5 PC Game Launcher's. The tables touch only the pages they use. */
++static PwWineSection section_slots[PW_SMALL_SECTIONS_SLOTS];
++static PwWineSectionView section_view_slots[PW_SMALL_SECTIONS_VIEW_SLOTS];
++static PwWineSections sections;
++static int sections_state; /* 0 not decided, 1 in use, -1 refused or switched off */
++static uint32_t sections_logged;
++
++/* PW_SMALL_SECTIONS=1: read once; ntdll registers the server's callbacks only then (Wine patch 1150). */
++int __wine_ps5_small_sections(void)
++{
++    static int on = -1;
++
++    if (on < 0) on = pw_small_sections_env_on(getenv("PW_SMALL_SECTIONS"));
++    return on;
++}
++
++static int map_home(void *context, size_t bytes, int64_t offset, uintptr_t *address)
++{
++    void *at = NULL;
++    (void)context;
++    if (sceKernelMapDirectMemory(&at, bytes, map_protection, 0, offset, PAGE) || !at) return 1;
++    *address = (uintptr_t)at;
++    return 0;
++}
++
++/* The same direct memory at two addresses must be the same bytes, and two pipes, which stand for sections in the
++ * server, must be told apart by device and inode. */
++static int sections_check(void)
++{
++    static const PwWineSectionOps section_ops = { NULL, PAGE, allocate, release, map_home, unmap };
++    uintptr_t one = 0, two = 0;
++    int64_t offset;
++    int ok = 0, a[2] = { -1, -1 }, b[2] = { -1, -1 };
++
++    pw_wine_sections_init(&sections, &section_ops, section_slots, PW_SMALL_SECTIONS_SLOTS, section_view_slots,
++                          PW_SMALL_SECTIONS_VIEW_SLOTS);
++    if (allocate(NULL, PAGE, &offset)) return 0;
++    if (!map_home(NULL, PAGE, offset, &one) && !map_home(NULL, PAGE, offset, &two) && one != two) {
++        *(volatile uint8_t *)one = 0x5a;
++        *(volatile uint8_t *)(one + PAGE - 1) = 0xa5;
++        ok = *(volatile uint8_t *)two == 0x5a && *(volatile uint8_t *)(two + PAGE - 1) == 0xa5;
++    }
++    if (two) unmap(NULL, two, PAGE);
++    if (one) unmap(NULL, one, PAGE);
++    release(NULL, offset, PAGE);
++    if (ok) {
++        struct stat sa, sb;
++
++        ok = !pipe(a) && !pipe(b) && !fstat(a[0], &sa) && !fstat(b[0], &sb) &&
++             (sa.st_ino != sb.st_ino || sa.st_dev != sb.st_dev);
++        for (int i = 0; i < 2; i++) {
++            if (a[i] != -1) close(a[i]);
++            if (b[i] != -1) close(b[i]);
++        }
++    }
++    return ok;
++}
++
++/* Decided once, on the first section once direct memory (patch 0600) is decided, with the switch on; one line,
++ * also when direct memory was refused, so that the switch never goes unseen in the log. */
++static int sections_on(void)
++{
++    static int deciding;
++
++    if (!__atomic_load_n(&sections_state, __ATOMIC_ACQUIRE) && state &&
++        !__atomic_exchange_n(&deciding, 1, __ATOMIC_ACQ_REL)) {
++        const int on = state > 0 && __wine_ps5_small_sections() && sections_check();
++
++        fprintf(stderr, "wine-ps5: PW_SMALL_SECTIONS=1: small anonymous sections in %s memory\n",
++                on ? "direct" : state > 0 ? "shared (the self-check failed)" : "shared (no direct memory in use)");
++        __atomic_store_n(&sections_state, on ? 1 : -1, __ATOMIC_RELEASE);
++    }
++    return __atomic_load_n(&sections_state, __ATOMIC_ACQUIRE) > 0;
++}
++
++/* The server: the title is creating this anonymous section, and fd (a pipe) will stand for it. 1 when the section
++ * is direct memory from now on; 0 and the server gives it a shared memory object. The server's own sections never
++ * come here: it maps them from their fds itself, so a view in direct memory wouldn't see what it writes. */
++int __wine_ps5_section_created(int fd, size_t bytes)
++{
++    PwWineSectionStats stats;
++    struct stat st;
++
++    if (!__wine_ps5_small_sections() || !sections_on()) return 0;
++    pw_wine_sections_stats(&sections, &stats);
++    if (!pw_small_sections_size_ok(bytes, PAGE, stats.held_bytes) || fstat(fd, &st)) return 0;
++    return pw_wine_sections_add(&sections, (uint64_t)st.st_dev, (uint64_t)st.st_ino,
++                                (size_t)pw_small_sections_round(bytes, PAGE)) == PW_WINE_SECTION_OURS;
++}
++
++/* The server: the last handle to a section closed. It runs on the server's thread. */
++void __wine_ps5_section_closed(int fd)
++{
++    struct stat st;
++
++    if (__atomic_load_n(&sections_state, __ATOMIC_ACQUIRE) > 0 && !fstat(fd, &st))
++        pw_wine_sections_close(&sections, (uint64_t)st.st_dev, (uint64_t)st.st_ino);
++}
++
++/* ntdll: a copy-on-write view is filled by reading, and the section's bytes are not in its fd. 0 when it isn't ours. */
++int __wine_ps5_section_read(int fd, void *to, size_t bytes, off_t position)
++{
++    struct stat st;
++
++    if (__atomic_load_n(&sections_state, __ATOMIC_ACQUIRE) <= 0 || position < 0 || fstat(fd, &st)) return 0;
++    return pw_wine_sections_read(&sections, (uint64_t)st.st_dev, (uint64_t)st.st_ino, to, bytes, (uint64_t)position) ==
++           PW_WINE_SECTION_OURS;
++}
++
++/* A view of a section in direct memory: 1 mapped, 0 not such a section, -1 failed. */
++static int map_section(uintptr_t at, size_t bytes, int protection, int fd, off_t position)
++{
++    PwWineSectionStats stats;
++    struct stat st;
++    int64_t offset;
++    size_t piece;
++    uintptr_t to;
++    int result;
++
++    if (__atomic_load_n(&sections_state, __ATOMIC_ACQUIRE) <= 0 || position < 0 || fstat(fd, &st)) return 0;
++    result = pw_wine_sections_resolve(&sections, (uint64_t)st.st_dev, (uint64_t)st.st_ino, (uint64_t)position, bytes, &offset);
++    if (result == PW_WINE_SECTION_REFUSED) {
++        pw_wine_sections_stats(&sections, &stats);
++        if (pw_small_sections_log_count(stats.refused))
++            fprintf(stderr, "wine-ps5: section view of %zu bytes refused (%u sections in direct memory, %llu MiB, %llu refused)\n",
++                    bytes, stats.backed_sections, (unsigned long long)(stats.backed_bytes >> 20),
++                    (unsigned long long)stats.refused);
++    }
++    if (result != PW_WINE_SECTION_OURS) return result;
++    pw_wine_sections_unview(&sections, at, bytes);
++    for (to = at; to < at + bytes; to += piece)
++        if (pw_wine_dmem_split(&dmem, to, at + bytes - to, &piece)) {
++            if (pw_wine_dmem_replace(&dmem, to, piece, 0)) return -1;
++        } else {
++            (void)munmap((void *)to, piece);
++        }
++    if (map(NULL, at, bytes, offset)) return -1;
++    if ((protection & 7) != (PROT_READ | PROT_WRITE) && protect(NULL, at, bytes, (unsigned)protection & 7)) {
++        (void)unmap(NULL, at, bytes);
++        return -1;
++    }
++    for (to = at; to < at + bytes; to += piece)
++        if (pw_wine_dmem_split(&dmem, to, at + bytes - to, &piece)) (void)pw_wine_dmem_adopt(&dmem, to, piece);
++    if (pw_wine_sections_view(&sections, (uint64_t)st.st_dev, (uint64_t)st.st_ino, at, bytes) != PW_WINE_SECTION_OURS)
++        return -1;
++    pw_wine_sections_stats(&sections, &stats);
++    if (pw_small_sections_log_peak(stats.peak_backed_sections, sections_logged)) {
++        sections_logged = stats.peak_backed_sections;
++        fprintf(stderr, "wine-ps5: anonymous sections in direct memory: peak %llu MiB in %u, %llu refused\n",
++                (unsigned long long)(stats.peak_backed_bytes >> 20), stats.peak_backed_sections,
++                (unsigned long long)stats.refused);
++    }
++    return 1;
++}
++
+ /* One page through every step, inside the first region, before any use. */
+ static int self_check(uintptr_t address)
+ {
+@@ -214,6 +376,19 @@ void *__wine_ps5_mmap(void *address, size_t bytes, int protection, int flags, in
+     size_t piece;
+     int status = 0;
+ 
++    /* A view of a section in direct memory, wherever it goes, and what replaces one (patch 1150). */
++    if (state > 0 && (flags & MAP_FIXED) && (uintptr_t)address == at &&
++        __atomic_load_n(&sections_state, __ATOMIC_ACQUIRE) > 0) {
++        if ((flags & MAP_SHARED) && !(flags & MAP_ANON)) {
++            status = map_section(at, end - at, protection, fd, offset);
++            if (status > 0) return address;
++            if (status < 0) {
++                errno = ENOMEM;
++                return MAP_FAILED;
++            }
++        }
++        pw_wine_sections_unview(&sections, at, end - at);
++    }
+     if (state <= 0 || !(flags & MAP_FIXED) || (uintptr_t)address != at ||
+         (!pw_wine_dmem_split(&dmem, at, end - at, &piece) && piece == end - at))
+         return mmap(address, bytes, protection, flags, fd, offset);
+@@ -259,6 +434,7 @@ int __wine_ps5_munmap(void *address, size_t bytes)
+     int status = 0;
+ 
+     if (state <= 0) return munmap(address, bytes);
++    if (__atomic_load_n(&sections_state, __ATOMIC_ACQUIRE) > 0) pw_wine_sections_unview(&sections, at, end - at);
+     for (; at < end; at += piece)
+         if (pw_wine_dmem_split(&dmem, at, end - at, &piece))
+             status |= pw_wine_dmem_replace(&dmem, at, piece, 0) | sceKernelMunmap((void *)at, piece);
+diff --git a/wine/ps5/pw_wine_sections.c b/wine/ps5/pw_wine_sections.c
+new file mode 100644
+index 0000000..1f9163f
+--- /dev/null
++++ b/wine/ps5/pw_wine_sections.c
+@@ -0,0 +1,213 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* The bookkeeping of small anonymous sections in direct memory (pw_wine_sections.h).
++ * Ported to PS5 PC Game Launcher from Playden (leolobato/prospero-win 5234b4b,
++ * Leonardo Lobato, wine/ps5/pw_wine_sections.c; LGPL-2.1-or-later) for Wine patch 1150, unchanged but
++ * for this note and the held_bytes count: here it runs only with PW_SMALL_SECTIONS=1
++ * (wine/ps5/memory/pw_small_sections.h has the rules around it).
++ */
++#include "pw_wine_sections.h"
++#include <string.h>
++
++static void lock(PwWineSections *s)
++{
++    while (__atomic_exchange_n(&s->lock, 1, __ATOMIC_ACQUIRE)) {}
++}
++static void unlock(PwWineSections *s)
++{
++    __atomic_store_n(&s->lock, 0, __ATOMIC_RELEASE);
++}
++
++void pw_wine_sections_init(PwWineSections *s, const PwWineSectionOps *ops, PwWineSection *sections,
++                           uint32_t section_capacity, PwWineSectionView *views, uint32_t view_capacity)
++{
++    memset(s, 0, sizeof(*s));
++    s->ops = *ops;
++    s->sections = sections;
++    s->section_capacity = section_capacity;
++    s->views = views;
++    s->view_capacity = view_capacity;
++    memset(sections, 0, section_capacity * sizeof(*sections));
++}
++
++static PwWineSection *find(PwWineSections *s, uint64_t device, uint64_t inode)
++{
++    for (uint32_t i = 0; i < s->section_capacity; i++)
++        if (s->sections[i].used && !s->sections[i].closed && s->sections[i].inode == inode &&
++            s->sections[i].device == device)
++            return &s->sections[i];
++    return NULL;
++}
++
++static void forget_if_done(PwWineSections *s, PwWineSection *section)
++{
++    if (!section->closed || section->views) return;
++    if (section->home) {
++        s->ops.unmap_home(s->ops.context, section->home, section->bytes);
++        s->ops.release(s->ops.context, section->offset, section->bytes);
++        s->stats.backed_bytes -= section->bytes;
++        s->stats.backed_sections--;
++    }
++    s->stats.held_bytes -= section->bytes;
++    section->used = 0;
++}
++
++int pw_wine_sections_add(PwWineSections *s, uint64_t device, uint64_t inode, size_t bytes)
++{
++    int result = PW_WINE_SECTION_NOT_OURS;
++
++    if (!bytes || bytes % s->ops.page) return result;
++    lock(s);
++    if (find(s, device, inode)) {
++        result = PW_WINE_SECTION_OURS;
++    } else {
++        for (uint32_t i = 0; i < s->section_capacity; i++) {
++            if (s->sections[i].used) continue;
++            s->sections[i] = (PwWineSection){ .device = device, .inode = inode, .bytes = bytes, .used = 1 };
++            s->stats.held_bytes += bytes;
++            result = PW_WINE_SECTION_OURS;
++            break;
++        }
++        if (result != PW_WINE_SECTION_OURS) s->stats.refused++;
++    }
++    unlock(s);
++    return result;
++}
++
++void pw_wine_sections_close(PwWineSections *s, uint64_t device, uint64_t inode)
++{
++    PwWineSection *section;
++
++    lock(s);
++    if ((section = find(s, device, inode))) {
++        section->closed = 1;
++        forget_if_done(s, section);
++    }
++    unlock(s);
++}
++
++/* Direct memory behind a section, zeroed, on first use. */
++static int back(PwWineSections *s, PwWineSection *section)
++{
++    int64_t offset;
++    uintptr_t home;
++
++    if (section->home) return 0;
++    if (s->ops.allocate(s->ops.context, section->bytes, &offset)) return -1;
++    if (s->ops.map_home(s->ops.context, section->bytes, offset, &home)) {
++        s->ops.release(s->ops.context, offset, section->bytes);
++        return -1;
++    }
++    memset((void *)home, 0, section->bytes);
++    section->offset = offset;
++    section->home = home;
++    s->stats.backed_bytes += section->bytes;
++    if (s->stats.backed_bytes > s->stats.peak_backed_bytes) s->stats.peak_backed_bytes = s->stats.backed_bytes;
++    if (++s->stats.backed_sections > s->stats.peak_backed_sections)
++        s->stats.peak_backed_sections = s->stats.backed_sections;
++    return 0;
++}
++
++int pw_wine_sections_resolve(PwWineSections *s, uint64_t device, uint64_t inode, uint64_t position, size_t bytes,
++                             int64_t *offset)
++{
++    PwWineSection *section;
++    int result = PW_WINE_SECTION_NOT_OURS;
++
++    lock(s);
++    if ((section = find(s, device, inode))) {
++        if (position > section->bytes || bytes > section->bytes - position ||
++            s->view_count == s->view_capacity || back(s, section)) {
++            s->stats.refused++;
++            result = PW_WINE_SECTION_REFUSED;
++        } else {
++            *offset = section->offset + (int64_t)position;
++            result = PW_WINE_SECTION_OURS;
++        }
++    }
++    unlock(s);
++    return result;
++}
++
++int pw_wine_sections_view(PwWineSections *s, uint64_t device, uint64_t inode, uintptr_t address, size_t bytes)
++{
++    PwWineSection *section;
++    int result = PW_WINE_SECTION_REFUSED;
++
++    lock(s);
++    if ((section = find(s, device, inode)) && s->view_count < s->view_capacity) {
++        s->views[s->view_count++] = (PwWineSectionView){ address, bytes, (uint32_t)(section - s->sections) };
++        section->views++;
++        if (!s->views_low || address < s->views_low) s->views_low = address;
++        if (address + bytes > s->views_high) s->views_high = address + bytes;
++        result = PW_WINE_SECTION_OURS;
++    }
++    unlock(s);
++    return result;
++}
++
++void pw_wine_sections_unview(PwWineSections *s, uintptr_t address, size_t bytes)
++{
++    const uintptr_t high = address + bytes;
++
++    lock(s);
++    if (s->view_count && address < s->views_high && high > s->views_low) {
++        for (uint32_t i = 0; i < s->view_count;) {
++            PwWineSectionView *view = &s->views[i];
++            const uintptr_t view_high = view->address + view->bytes;
++
++            if (high <= view->address || address >= view_high) {
++                i++;
++            } else if (address <= view->address && high >= view_high) {
++                PwWineSection *section = &s->sections[view->section];
++
++                *view = s->views[--s->view_count];
++                section->views--;
++                forget_if_done(s, section);
++            } else if (address <= view->address) {
++                view->bytes = view_high - high;
++                view->address = high;
++                i++;
++            } else if (high >= view_high) {
++                view->bytes = address - view->address;
++                i++;
++            } else {
++                /* A hole in the middle. With no room to record the far part, the section keeps a
++                 * reference nothing will drop: its direct memory is lost rather than given back
++                 * while that part is still mapped. */
++                if (s->view_count < s->view_capacity)
++                    s->views[s->view_count++] = (PwWineSectionView){ high, view_high - high, view->section };
++                s->sections[view->section].views++;
++                view->bytes = address - view->address;
++                i++;
++            }
++        }
++        if (!s->view_count) s->views_low = s->views_high = 0;
++    }
++    unlock(s);
++}
++
++int pw_wine_sections_read(PwWineSections *s, uint64_t device, uint64_t inode, void *to, size_t bytes, uint64_t position)
++{
++    PwWineSection *section;
++    int result = PW_WINE_SECTION_NOT_OURS;
++
++    lock(s);
++    if ((section = find(s, device, inode))) {
++        if (position > section->bytes || bytes > section->bytes - position) {
++            result = PW_WINE_SECTION_REFUSED;
++        } else {
++            if (section->home) memcpy(to, (const char *)section->home + position, bytes);
++            else memset(to, 0, bytes);
++            result = PW_WINE_SECTION_OURS;
++        }
++    }
++    unlock(s);
++    return result;
++}
++
++void pw_wine_sections_stats(PwWineSections *s, PwWineSectionStats *out)
++{
++    lock(s);
++    *out = s->stats;
++    unlock(s);
++}
+diff --git a/wine/ps5/pw_wine_sections.h b/wine/ps5/pw_wine_sections.h
+new file mode 100644
+index 0000000..0868a15
+--- /dev/null
++++ b/wine/ps5/pw_wine_sections.h
+@@ -0,0 +1,101 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_WINE_SECTIONS_H
++#define PW_WINE_SECTIONS_H
++#include <stddef.h>
++#include <stdint.h>
++
++/* Small anonymous sections in direct memory instead of flexible memory.
++ *
++ * A section's views are shared memory objects mapped from flexible memory, of
++ * which a title has little. Chromium keeps a 2 MiB section for each resource it
++ * is loading, so a game that loads hundreds at once runs out and its loads fail.
++ * A title is one process, so a program's section is never shared with another:
++ * the same direct memory mapped at each view's address gives the same result. The
++ * Wine server's own sections are not here: it maps them from their fds itself.
++ *
++ * This module is the bookkeeping: which sections there are, the direct memory
++ * behind each, and its views. Direct memory is taken on first use and given back
++ * once the section is closed and its last view is gone, in either order, because
++ * programs close a section's handle while its view stays in use. A section has one
++ * backing for life. The kernel is reached only through the ops, so a host test
++ * stands in for the console. Nothing allocates: tables are caller storage.
++ *
++ * A child process (PW_CHILDREN) is another address space: the server never
++ * gives it such a section (pw_small_sections_fd_allowed), and its own copy of
++ * this module stays empty.
++ *
++ * Ported to PS5 PC Game Launcher from Playden (leolobato/prospero-win 5234b4b,
++ * Leonardo Lobato, wine/ps5/pw_wine_sections.h; LGPL-2.1-or-later) for Wine patch 1150, unchanged but
++ * for this note and the held_bytes count: here it runs only with PW_SMALL_SECTIONS=1
++ * (wine/ps5/memory/pw_small_sections.h has the rules around it).
++ */
++
++typedef struct PwWineSectionOps {
++    void *context;
++    size_t page;
++    int (*allocate)(void *context, size_t bytes, int64_t *offset);
++    int (*release)(void *context, int64_t offset, size_t bytes);
++    /* Map direct memory read-write where the kernel chooses; *address gets it. */
++    int (*map_home)(void *context, size_t bytes, int64_t offset, uintptr_t *address);
++    int (*unmap_home)(void *context, uintptr_t address, size_t bytes);
++} PwWineSectionOps;
++
++typedef struct PwWineSection {
++    uint64_t device, inode;
++    size_t bytes;
++    int64_t offset;
++    uintptr_t home; /* where the module itself reads the section; 0 before first use */
++    uint32_t views;
++    uint8_t used, closed;
++} PwWineSection;
++
++typedef struct PwWineSectionView {
++    uintptr_t address;
++    size_t bytes;
++    uint32_t section;
++} PwWineSectionView;
++
++typedef struct PwWineSectionStats {
++    /* held_bytes: every live section's size, backed or not yet, until it is forgotten (PS5 PC Game Launcher: the
++     * budget of pw_small_sections_size_ok counts this, so sections not yet viewed cannot overrun it later) */
++    uint64_t backed_bytes, peak_backed_bytes, refused, held_bytes;
++    uint32_t backed_sections, peak_backed_sections;
++} PwWineSectionStats;
++
++typedef struct PwWineSections {
++    PwWineSectionOps ops;
++    int lock;
++    PwWineSection *sections;
++    uint32_t section_capacity;
++    PwWineSectionView *views;
++    uint32_t view_count, view_capacity;
++    uintptr_t views_low, views_high;
++    PwWineSectionStats stats;
++} PwWineSections;
++
++enum {
++    PW_WINE_SECTION_NOT_OURS = 0,
++    PW_WINE_SECTION_OURS = 1,
++    PW_WINE_SECTION_REFUSED = -1,
++};
++
++void pw_wine_sections_init(PwWineSections *s, const PwWineSectionOps *ops, PwWineSection *sections,
++                           uint32_t section_capacity, PwWineSectionView *views, uint32_t view_capacity);
++/* A new section, known by its fd's device and inode, or NOT_OURS when the table is full: the caller gives that one a
++ * shared memory object. A closed section is not found again, because its inode may come back for a new one. */
++int pw_wine_sections_add(PwWineSections *s, uint64_t device, uint64_t inode, size_t bytes);
++/* The last handle to it closed. */
++void pw_wine_sections_close(PwWineSections *s, uint64_t device, uint64_t inode);
++/* For a view of [position, +bytes): OURS with *offset the direct memory to map there, which the caller then
++ * reports with pw_wine_sections_view; on first use it is taken and zeroed. NOT_OURS: not a section here. REFUSED: past
++ * the section's end, no room to record a view, or no direct memory left. A section here has nothing else behind it. */
++int pw_wine_sections_resolve(PwWineSections *s, uint64_t device, uint64_t inode, uint64_t position, size_t bytes,
++                             int64_t *offset);
++int pw_wine_sections_view(PwWineSections *s, uint64_t device, uint64_t inode, uintptr_t address, size_t bytes);
++/* These addresses no longer hold what they did: views there end, or shrink if only a part went. */
++void pw_wine_sections_unview(PwWineSections *s, uintptr_t address, size_t bytes);
++/* Copies from a section, for a copy-on-write view. REFUSED when past its end. */
++int pw_wine_sections_read(PwWineSections *s, uint64_t device, uint64_t inode, void *to, size_t bytes, uint64_t position);
++void pw_wine_sections_stats(PwWineSections *s, PwWineSectionStats *out);
++
++#endif
+-- 
+2.55.0
+

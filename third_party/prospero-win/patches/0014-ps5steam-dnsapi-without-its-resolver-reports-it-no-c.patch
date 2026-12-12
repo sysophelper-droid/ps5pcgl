@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 27 Oct 2026 22:00:00 +0000
+Subject: [PATCH] ps5steam: dnsapi without its resolver reports it, no crash
+ (PC5 0021's Wine patch 0919)
+
+prospero-win has no Unix side for dnsapi on the console: DllMain logs the
+missing backend, but DnsQueryConfig (reached through iphlpapi's
+GetAdaptersAddresses, which launchers and network code call) dispatched
+through the null Unix call table and the game died with
+STATUS_ACCESS_VIOLATION. With Wine patch 0919 RESOLV_CALL answers
+ERROR_NOT_SUPPORTED when __wine_unixlib_handle is zero. No DNS
+configuration is provided; name resolution itself (ws2_32) is unchanged.
+
+- wine/patches/0919-dnsapi-report-unavailable-unix-backend.patch: byte for
+  byte bornaradusin/PC5 cca889738e922229d73cd314888c9ce88faef801 (v1.8.7)
+  patches/prospero-win/0021's file of that name (sha256
+  87cad6d86c1f3c98dccee27e226249dbc4ae4218a153f49e2baaa588e054124b), itself
+  MihawkOS (mihawk-99/PS5_MihawkOS) Wine patch 0965, LGPL-2.1-or-later;
+  its own From/Date lines are kept.
+- tools/build_wine_ps5.sh: dnsapi joins the patched PE modules (i386,
+  x86_64), as PC5 0035 adds its modules; the fix is in the PE side only.
+- PUBLICATION_ALLOWLIST.txt: the new patch, as PC5 0021 lists it.
+
+PC5 0021's other three Wine patches (0917 battery, 0918 missing image,
+0920 dxcore) are not carried.
+---
+ PUBLICATION_ALLOWLIST.txt                     |  1 +
+ tools/build_wine_ps5.sh                       |  3 ++
+ ...sapi-report-unavailable-unix-backend.patch | 30 +++++++++++++++++++
+ 3 files changed, 34 insertions(+)
+ create mode 100644 wine/patches/0919-dnsapi-report-unavailable-unix-backend.patch
+
+diff --git a/PUBLICATION_ALLOWLIST.txt b/PUBLICATION_ALLOWLIST.txt
+index 3966ab6..758e978 100644
+--- a/PUBLICATION_ALLOWLIST.txt
++++ b/PUBLICATION_ALLOWLIST.txt
+@@ -551,6 +551,7 @@ docs/wine-worker-desktop.md
+ 
+ 
+ wine/patches/0910-win32u-ps5-worker-desktop-cache.patch
++wine/patches/0919-dnsapi-report-unavailable-unix-backend.patch
+ 
+ 
+ 
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 9a9569d..94a2d16 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -95,6 +95,9 @@ TARGETS="dlls/ntdll/ntdll.so dlls/win32u/win32u.so server/wineserver dlls/winevu
+ # lock (patch 0700). winevulkan: emit its PE thunks alongside the Unix side so command-stream
+ # hooks and dispatch table capability checks come from the same source.
+ PE_MODULES="ntdll win32u xinput1_1 xinput1_2 xinput1_3 xinput1_4 xinputuap quartz winevulkan"
++# dnsapi: without its Unix side (the title has no resolver) a call reports
++# ERROR_NOT_SUPPORTED instead of dispatching through a null handle (patch 0919).
++PE_MODULES="$PE_MODULES dnsapi"
+ # Everything optional but FreeType (built below) is off: the console has none
+ # of these libraries, and a configure-time probe against the payload SDK must
+ # not pick up host headers.
+diff --git a/wine/patches/0919-dnsapi-report-unavailable-unix-backend.patch b/wine/patches/0919-dnsapi-report-unavailable-unix-backend.patch
+new file mode 100644
+index 0000000..d7b217a
+--- /dev/null
++++ b/wine/patches/0919-dnsapi-report-unavailable-unix-backend.patch
+@@ -0,0 +1,30 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Sun, 25 Oct 2026 08:54:10 +0000
++Subject: [PATCH] dnsapi: report unavailable Unix backend without dispatching through null
++
++DllMain logs an unavailable resolver backend but still permits PE imports.
++DnsQueryConfig must report that unavailable capability, rather than dispatch
++through a null Unix function table. A console GetAdaptersAddresses trace
++reproduces STATUS_ACCESS_VIOLATION at table index 1 with handle zero.
++Keep the ordinary error visible; this does not provide DNS configuration.
++
++From MihawkOS's patch 0965 (LGPL-2.1-or-later), unchanged but for its
++context.
++---
++ dlls/dnsapi/dnsapi.h | 3 ++-
++ 1 file changed, 2 insertions(+), 1 deletion(-)
++
++diff --git a/dlls/dnsapi/dnsapi.h b/dlls/dnsapi/dnsapi.h
++--- a/dlls/dnsapi/dnsapi.h
+++++ b/dlls/dnsapi/dnsapi.h
++@@ -130,4 +130,5 @@ enum unix_funcs
++     unix_funcs_count
++ };
++ 
++-#define RESOLV_CALL( func, params ) WINE_UNIX_CALL( unix_ ## func, params )
+++#define RESOLV_CALL( func, params ) \
+++    (__wine_unixlib_handle ? WINE_UNIX_CALL( unix_ ## func, params ) : ERROR_NOT_SUPPORTED)
++-- 
++2.43.0
++
+-- 
+2.55.0
+

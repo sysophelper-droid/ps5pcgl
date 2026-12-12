@@ -1,0 +1,2364 @@
+From 156515ddf26794f77977a75e526f9822f7d71bd1 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Wed, 18 Nov 2026 22:00:00 +0100
+Subject: [PATCH] ps5steam: helpers end before the title, a section probe,
+ census v2, no argument text in logs, Wine 1232 (C39)
+
+Console, 2026-11-17/18, runtime 0.2.0-ps5steam.30, Antstream Arcade with
+PW_CHILDREN=1: helpers ended "how=output-closed ... alive=1" - their
+output was gone while the process still ran - and the title's stop
+counted only programs whose output and control were open
+("PW_CHILDREN stopped killed=0 left=1"), so a helper could outlive the
+title. The console hung once at the next launcher start after sessions
+that ended "session_end reason=close-timeout"; PS5_MihawkOS
+(docs/history/2026-10-07/docs/WINDOWS_PROCESSES.md) saw a kernel panic
+(an FMEM leak) when a title closes while its helpers still map its
+SHM_ANON sections. The renderer helper never created a section and
+stopped making server requests about 3.5 s after its start. Separately,
+the title logged the game's whole argument line
+("PW_WINE64 arguments words=N line=..."), which for an Epic game is the
+one-time exchange code (-AUTH_PASSWORD), -epicusername and -epicuserid.
+
+- native/wine64_main.c (all games): "PW_WINE64 arguments words=<n>
+  dashed=<n>" and "arguments refused: bytes=<n>" - counts only. Every Wine
+  output line the title logs, every STDOUT/WINESERVER line it forwards and
+  every line of a started program's output goes through
+  native/pw_log_redact.h (pure, tests/test_pw_log_redact.c):
+  the value of -NAME=VALUE, --NAME=VALUE or /NAME=VALUE whose name holds
+  password, token, secret, auth_login, epicusername, epicuserid, epicovt,
+  exchange/auth code, ticket, credential or api key becomes "***".
+- native/pw_children_run.c (PW_CHILDREN=1 only): every pid a start got is
+  kept until seen gone (the supervisor asks each second; a pid seen gone is
+  never signalled again). pw_children_run_stop, on every way out of the
+  title (Wine's exit, the close timeout, the return launch, the home screen,
+  a restart, the end of main), refuses new starts, sends STOP to every
+  program whose control socket is open, after stop_ms SIGKILLs every pid of
+  the run that still runs - also those whose output already ended - and
+  waits up to 3 s until they are gone, then one line:
+  "PW_CHILDREN stop before exit: killed=<n> waited_ms=<n> left=<n>
+  reason=<r>". A second stop with nothing left says nothing. The early
+  fault handler SIGKILLs them without waiting (pw_children_run_kill_now,
+  kill() only). native/pw_children_ps5.c: whether a pid runs comes from
+  kern.proc.pid (a zombie, which maps nothing, is gone; kill(pid, 0)
+  answers 0 for one), checked against the record's size and pid, else
+  kill(pid, 0).
+- The section probe (wine/ps5/children/pw_children_wire.h: PROBE 13,
+  PROBED 14): after HELD the title makes a 64 KiB shm_open(SHM_ANON)
+  object as Wine's server makes a section's, writes a pattern, sends it as
+  the frame's right and keeps its view and descriptor until the answer;
+  the loader (native/child/pw_child.c) maps it MAP_SHARED, checks the
+  pattern, writes its half, unmaps and answers; the title checks that half
+  through its own view: "PW_CHILDREN shm probe pid=<p> map=<0|errno>
+  read=<ok|bad|not-tried> write=<ok|bad|not-tried>", once per program
+  ("map=- ... (no answer: <why>)" without one). Never fatal.
+- Census version 2 (Wine patch 1232, wine/ps5/children/pw_children_budget.h:
+  the caller asks for version 2, an older title gets version 1 in its
+  smaller structure): "PW_WINE64 children census2 why=<w> section_fds=<n>
+  section_views=<n> fd_send_failed=<n> dup_handles=<n> inherited=<n>
+  listed=<n>" after each census line, and every ~2 s while programs run
+  "PW_CHILDREN idle pid=<p> threads=<t> last_request_s=<s>
+  requests=<n>", once per program alive in the server with threads and no
+  request for more than 5 s.
+- The loader's fourth "memory budget" line: "sections <n> asked, <n>
+  refused; views <n> mapped, <n> refused (first errno <e>); descriptors
+  <n> not received (<when>)" from ntdll's counters
+  (__wine_ps5_fallback_stats now gives 10 figures; wine/ps5/pw_wine_dmem_ps5.c
+  __wine_ps5_helper_note, pw_children_rules.h PW_CHILDREN_HELPER_*).
+- Wine patch 1232 (server, ntdll): the census's version 2 figures and
+  per-process table, "wine-ps5: program pid N inherited M handles",
+  "wine-ps5: a descriptor for program pid N not sent: ..." (first 8),
+  "helper process: no descriptor came for handle H type T" (first 8), and
+  in a helper what native WoW64 readiness was made of and the caps
+  wow64native read (it refuses in helpers with c00000bb).
+
+Nothing changes for a game without PW_CHILDREN=1 but the argument line
+and the masked values: the run's code runs only after
+pw_children_ps5_start, which needs PW_CHILDREN=1; Wine 1232's server rules
+ask whether a process is of another native pid (only started programs
+are), its ntdll rules whether this process is a helper (the title and a
+process without a role count nothing; host tests for every role).
+
+Host tests: test_pw_children_run (probe both ways, masked values, a
+program whose output ended killed at the stop, no start after it),
+test_pw_children_wire (probe frames and pattern), test_pw_children_budget
+(census v2), test_pw_children_rules (helper counters), test_pw_log_redact.
+---
+ Makefile                                      |   3 +-
+ native/child/pw_child.c                       |  49 +-
+ native/pw_children_ps5.c                      |  86 +++-
+ native/pw_children_ps5.h                      |   9 +-
+ native/pw_children_run.c                      | 281 +++++++++-
+ native/pw_children_run.h                      |  21 +-
+ native/pw_log_redact.h                        | 109 ++++
+ native/wine64_main.c                          |  19 +-
+ tests/test_pw_children_budget.c               |  53 +-
+ tests/test_pw_children_rules.c                |  16 +
+ tests/test_pw_children_run.c                  | 135 ++++-
+ tests/test_pw_children_wire.c                 |  42 +-
+ tests/test_pw_log_redact.c                    |  71 +++
+ ...the-title-s-sections-and-descriptors.patch | 484 ++++++++++++++++++
+ wine/ps5/children/pw_children_budget.h        |  79 ++-
+ wine/ps5/children/pw_children_rules.h         |  36 ++
+ wine/ps5/children/pw_children_wire.h          |  67 ++-
+ wine/ps5/pw_wine_dmem_ps5.c                   |  29 +-
+ 18 files changed, 1533 insertions(+), 56 deletions(-)
+ create mode 100644 native/pw_log_redact.h
+ create mode 100644 tests/test_pw_log_redact.c
+ create mode 100644 wine/patches/1232-server-ntdll-ps5-count-how-helper-processes-use-the-title-s-sections-and-descriptors.patch
+
+diff --git a/Makefile b/Makefile
+index 6308f41..3b9c266 100644
+--- a/Makefile
++++ b/Makefile
+@@ -102,6 +102,7 @@ $(eval $(call test_rule,test_pw_children_budget,tests/test_pw_children_budget.c,
+ # PS5 PC Game Launcher (children, runtime .29): the direct-memory reserve and a program's cap.
+ $(eval $(call test_rule,test_pw_children_dmem,tests/test_pw_children_dmem.c,))
+ $(eval $(call test_rule,test_pw_children_log,tests/test_pw_children_log.c,))
++$(eval $(call test_rule,test_pw_log_redact,tests/test_pw_log_redact.c,))
+ $(eval $(call test_rule,test_pw_children_run,tests/test_pw_children_run.c native/pw_children_run.c native/pw_children_io.c,-pthread))
+ $(eval $(call test_rule,test_pw_children_helper,tests/test_pw_children_helper.c native/pw_children_helper.c,))
+ $(eval $(call test_rule,test_pw_children_fault,tests/test_pw_children_fault.c native/pw_children_fault.c,))
+@@ -203,7 +204,7 @@ $(eval $(call test_rule,test_pw_screen_layout,tests/test_pw_screen_layout.c,-lm)
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw_netctl_ps5 test_pw_nettables test_pw_desktop_send test_pw_screen_layout test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+-	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_dmem test_pw_children_log test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
++	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_dmem test_pw_children_log test_pw_log_redact test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+diff --git a/native/child/pw_child.c b/native/child/pw_child.c
+index aeb8b6d..3a1101e 100644
+--- a/native/child/pw_child.c
++++ b/native/child/pw_child.c
+@@ -88,6 +88,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/mman.h>
+ #include <sys/socket.h>
+ #include <sys/un.h>
+ #include <unistd.h>
+@@ -168,8 +169,8 @@ static void memory_budget(const char *when)
+ {
+     PwChildDmem b;
+     uint32_t gpu = 0, net_asked = 0, net_answered = 0, net_failed = 0;
+-    uint64_t f[4] = { 0 }, m[10] = { 0 };
+-    int have_f, have_m;
++    uint64_t f[10] = { 0 }, m[10] = { 0 };
++    int have_f, have_h, have_m;
+     size_t flexible = 0;
+     const long long flexible_mib = sceKernelAvailableFlexibleMemorySize(&flexible) ? -1 : (long long)(flexible >> 20);
+     if ((!strcmp(when, "end") || !strcmp(when, "failed")) && __atomic_exchange_n(&end_said, 1, __ATOMIC_ACQ_REL)) return;
+@@ -178,7 +179,9 @@ static void memory_budget(const char *when)
+         (unsigned long long)(b.cap >> 20), (unsigned long long)(b.used >> 20), b.refusals, when);
+     say("memory budget: peak %llu MiB, %u allocations, %u releases, %u over the cap, %u GPU mappings refused (%s)",
+         (unsigned long long)(b.peak >> 20), b.allocations, b.releases, b.over_cap, gpu, when);
+-    have_f = fallback_stats && fallback_stats(f, 4) >= 4;
++    const unsigned int stats = fallback_stats ? fallback_stats(f, 10) : 0;
++    have_f = stats >= 4;
++    have_h = stats >= 10;   /* runtime .31: the helper counters of Wine patch 1232 */
+     have_m = start.memory_stats && start.memory_stats(m, 10) >= 10;
+     pw_child_net_ps5_stats(&net_asked, &net_answered, &net_failed);
+     say("memory budget: limit %llu MiB, %u allocations past the slice; Wine flexible fallback %lld MiB (peak %lld), "
+@@ -186,6 +189,12 @@ static void memory_budget(const char *when)
+         (unsigned long long)(b.limit >> 20), b.past_slice, have_f ? (long long)(f[0] >> 20) : -1LL,
+         have_f ? (long long)(f[1] >> 20) : -1LL, have_f ? (long long)f[2] : -1LL, have_f ? (long long)f[3] : -1LL,
+         have_m ? (long long)(m[8] >> 20) : -1LL, have_m ? (long long)(m[9] >> 20) : -1LL, net_asked, net_answered, when);
++    /* runtime .31 (Wine 1232): sections asked and refused, views mapped, maps refused (the first errno), descriptors that
++     * never came; -1: an ntdll without the counters */
++    say("memory budget: sections %lld asked, %lld refused; views %lld mapped, %lld refused (first errno %lld); "
++        "descriptors %lld not received (%s)", have_h ? (long long)f[4] : -1LL, have_h ? (long long)f[5] : -1LL,
++        have_h ? (long long)f[6] : -1LL, have_h ? (long long)f[7] : -1LL, have_h ? (long long)f[8] : -1LL,
++        have_h ? (long long)f[9] : -1LL, when);
+ }
+ static void memory_first_refusal(void) { memory_budget("first refusal"); }
+ static void memory_at_exit(void) { memory_budget("end"); }
+@@ -485,6 +494,39 @@ static void report_memory(void)
+     send_frame(&frame, &memory, NULL, 0);
+ }
+ 
++/* ---- runtime .31: the title's section probe (pw_children_wire.h) ---- */
++
++/* Maps the title's shared memory object shared, checks the title's half of the pattern, writes this half, unmaps it
++ * and answers. The descriptor is closed here. Numbers only. */
++static void probe_answer(const struct pw_children_frame *frame, const void *payload, int fd)
++{
++    struct pw_children_probe probe;
++    struct pw_children_probed probed;
++    struct pw_children_frame reply;
++    void *view;
++
++    memcpy(&probe, payload, sizeof(probe));
++    memset(&probed, 0, sizeof(probed));
++    probed.map_errno = -1;
++    probed.seed = probe.seed;
++    if (fd >= 0 && frame->size == sizeof(probe) && probe.bytes == PW_CHILDREN_PROBE_BYTES) {
++        view = mmap(NULL, probe.bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++        if (view == MAP_FAILED) probed.map_errno = errno ? errno : EIO;
++        else {
++            probed.map_errno = 0;
++            probed.read = pw_children_probe_check(view, probe.bytes, probe.seed, 0);
++            pw_children_probe_fill(view, probe.bytes, probe.seed, 1);
++            probed.wrote = PW_CHILDREN_PROBE_OK;
++            munmap(view, probe.bytes);
++        }
++    }
++    if (fd >= 0) close(fd);
++    say("shm probe: map %d, read %s, wrote %s", (int)probed.map_errno, pw_children_probe_name(probed.read),
++        pw_children_probe_name(probed.wrote));
++    pw_children_frame_set(&reply, PW_CHILDREN_PROBED, 0, 0, sizeof(probed));
++    send_frame(&reply, &probed, NULL, 0);
++}
++
+ /* ---- the start ---- */
+ 
+ static int set_env(const char *name, const char *value) { return setenv(name, value, 1); }
+@@ -669,6 +711,7 @@ int main(void)
+             memory_budget("end");
+             _exit(1);
+         }
++        if (frame.kind == PW_CHILDREN_PROBE) { probe_answer(&frame, &answer, r[0]); r[0] = -1; }   /* runtime .31 */
+         for (int i = 0; i < 2; i++) if (r[i] >= 0) close(r[i]);
+         switch (frame.kind) {
+         case PW_CHILDREN_SIGNAL: thread_signal((long)frame.extra, frame.value); break;
+diff --git a/native/pw_children_ps5.c b/native/pw_children_ps5.c
+index 9c61d10..49badd0 100644
+--- a/native/pw_children_ps5.c
++++ b/native/pw_children_ps5.c
+@@ -22,12 +22,16 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/mman.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+ #include <sys/sysctl.h>
+ #include <sys/types.h>
+ #include <sys/user.h>
+ #include <unistd.h>
++#ifndef SZOMB
++#define SZOMB 5   /* sys/proc.h: awaiting collection by its parent */
++#endif
+ 
+ extern int sceNetRecv(int socket, void *data, size_t length, int flags);
+ extern int *sceNetErrnoLoc(void);
+@@ -142,6 +146,42 @@ static int kill_op(void *ctx, pid_t pid, int signal)
+     return pid > 1 ? kill(pid, signal) : (errno = ESRCH, -1);
+ }
+ 
++/* Runtime .31: 1 the process runs, 0 gone or a zombie (it maps nothing any more: elfldr, its parent, may not have
++ * collected it, and kill(pid, 0) answers 0 for a zombie), -1 not known. kern.proc.pid tells the state when the kernel
++ * shows the process and its record is the one this SDK knows (size and pid checked); otherwise kill(pid, 0) decides. */
++static int alive_op(void *ctx, pid_t pid)
++{
++    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)pid };
++    struct kinfo_proc info;
++    size_t length = sizeof(info);
++    int signalled;
++
++    (void)ctx;
++    if (pid <= 1) return 0;
++    signalled = kill(pid, 0) == 0 ? 1 : errno == EPERM ? -1 : 0;
++    if (!signalled) return 0;
++    memset(&info, 0, sizeof(info));
++    if (sysctl(mib, 4, &info, &length, NULL, 0) == 0 && length == sizeof(info) &&
++        info.ki_structsize == (int)sizeof(info) && info.ki_pid == pid)
++        return info.ki_stat == SZOMB ? 0 : 1;
++    return signalled;
++}
++
++/* Runtime .31: the section probe's object, made as Wine's server makes an anonymous section's (server/mapping.c). */
++static int shm_anon_op(void *ctx, size_t bytes)
++{
++    int fd, e;
++    (void)ctx;
++    if ((fd = shm_open(SHM_ANON, O_RDWR, 0600)) < 0) return -1;
++    if (ftruncate(fd, (off_t)bytes)) {
++        e = errno;
++        close(fd);
++        errno = e;
++        return -1;
++    }
++    return fd;
++}
++
+ static int random_op(void *ctx, uint8_t *out, size_t size)
+ {
+     int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+@@ -324,7 +364,8 @@ static int read_loader(void)
+ int pw_children_ps5_start(const PwChildrenPs5 *config)
+ {
+     static const PwChildrenRunOps ops = { NULL, connect_loader, stream_send, stream_recv, stream_close,
+-                                          stream_shutdown, kill_op, random_op, title_state, log_op, resolve_op };
++                                          stream_shutdown, kill_op, random_op, title_state, log_op, resolve_op,
++                                          alive_op, shm_anon_op };
+     PwChildrenRunConfig run;
+     int which;
+ 
+@@ -380,6 +421,25 @@ uint32_t pw_children_ps5_guard_resident(uint32_t title_mib)
+     return n ? pw_children_resident_mib(title_mib, resident, n, &unknown) : title_mib;
+ }
+ 
++/* Runtime .31: a started program alive in the server, with threads, that made no request for more than 5 s - once
++ * per pid (a renderer that stopped talking to the server: .30's Antstream helper, ~3.5 s after its start). */
++static void idle_lines(const struct pw_children_census *server)
++{
++    static int32_t said[PW_CHILDREN_STARTS_MAX];
++    static unsigned int said_count;
++
++    for (unsigned int i = 0; i < server->listed && i < PW_CHILDREN_CENSUS_PROCESSES; i++) {
++        const struct pw_children_census_process *p = &server->process[i];
++        unsigned int k;
++        if (!pw_children_census_idle(p)) continue;
++        for (k = 0; k < said_count && k < PW_CHILDREN_STARTS_MAX && said[k] != p->pid; k++) {}
++        if (k < said_count && k < PW_CHILDREN_STARTS_MAX) continue;
++        said[said_count++ % PW_CHILDREN_STARTS_MAX] = p->pid;
++        PS5LOG_LOG("PW_CHILDREN idle pid=%d threads=%u last_request_s=%u requests=%u", (int)p->pid, p->threads,
++                   p->idle_ms / 1000u, p->requests);
++    }
++}
++
+ void pw_children_ps5_census(void (*census)(struct pw_children_census *out), const char *why)
+ {
+     struct pw_children_census server;
+@@ -395,7 +455,9 @@ void pw_children_ps5_census(void (*census)(struct pw_children_census *out), cons
+     dmem_balance_locked(stats.running, why);   /* runtime .29: slices of programs that ended */
+     pthread_mutex_unlock(&dmem_lock);
+     memset(&server, 0, sizeof(server));
++    server.version = PW_CHILDREN_CENSUS_VERSION;   /* runtime .31: version 2 asked; an older server answers 1 */
+     if (census) census(&server);
++    else server.version = 0;
+     pw_file_census(&files, FILE_CENSUS_GAP);
+     n = pw_children_run_memory(resident, mappings, PW_CHILDREN_RUNNING_HARD);
+     if (n) sum = pw_children_resident_mib(0, resident, n, &unknown);
+@@ -408,9 +470,31 @@ void pw_children_ps5_census(void (*census)(struct pw_children_census *out), cons
+                stats.descendants, stats.signals, stats.signals + stats.signals_failed, census != NULL,
+                server.processes, server.threads, server.fds, server.sections, server.uncached, files.files,
+                (int)shm_objects(), sum, unknown, pt, (unsigned)PW_CHILDREN_PT_POOL);
++    if (pw_children_census_v2(&server)) {
++        PS5LOG_LOG("PW_WINE64 children census2 why=%s section_fds=%u section_views=%u fd_send_failed=%u dup_handles=%u "
++                   "inherited=%u listed=%u", why, server.section_fds, server.section_views, server.fd_send_failed,
++                   server.dup_handles, server.inherited, server.listed);
++        idle_lines(&server);
++    }
++}
++
++void pw_children_ps5_idle(void (*census)(struct pw_children_census *out))
++{
++    struct pw_children_census server;
++
++    if (!started || !census) return;
++    memset(&server, 0, sizeof(server));
++    server.version = PW_CHILDREN_CENSUS_VERSION;
++    census(&server);
++    if (pw_children_census_v2(&server)) idle_lines(&server);
+ }
+ 
+ void pw_children_ps5_stop(const char *reason)
+ {
+     if (started) pw_children_run_stop(reason);
+ }
++
++void pw_children_ps5_kill_now(void)
++{
++    if (started) pw_children_run_kill_now();
++}
+diff --git a/native/pw_children_ps5.h b/native/pw_children_ps5.h
+index bbe40d3..5eb10e7 100644
+--- a/native/pw_children_ps5.h
++++ b/native/pw_children_ps5.h
+@@ -44,7 +44,14 @@ uint32_t pw_children_ps5_guard_resident(uint32_t title_mib);
+  * title's files and shared memory objects, the page-table estimate. */
+ void pw_children_ps5_census(void (*census)(struct pw_children_census *out), const char *why);
+ 
+-/* Every started program ends (STOP, then SIGKILL): before the title leaves. */
++/* Runtime .31: the census's version 2 (Wine patch 1232) - a "PW_CHILDREN idle" line, once per program, for one alive in
++ * the server that made no request for more than 5 s. Called every few seconds while programs run. */
++void pw_children_ps5_idle(void (*census)(struct pw_children_census *out));
++
++/* Every started program ends (STOP, then SIGKILL; runtime .31: also those whose output already ended, waited for):
++ * before the title leaves. */
+ void pw_children_ps5_stop(const char *reason);
++/* Runtime .31: the crash path's - SIGKILL to every program not seen gone; async-signal-safe. */
++void pw_children_ps5_kill_now(void);
+ 
+ #endif
+diff --git a/native/pw_children_run.c b/native/pw_children_run.c
+index 255b0c8..9d83233 100644
+--- a/native/pw_children_run.c
++++ b/native/pw_children_run.c
+@@ -10,6 +10,7 @@
+ #endif
+ #include "pw_children_run.h"
+ #include "pw_children_io.h"
++#include "pw_log_redact.h"
+ #include "../wine/ps5/children/pw_children_log.h"
+ 
+ #include <errno.h>
+@@ -20,6 +21,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/mman.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+ #include <sys/un.h>
+@@ -53,6 +55,10 @@ typedef struct Child {
+     char (*ring)[PW_CHILDREN_RUN_RING_LINE];      /* the last lines past the live ones, allocated when needed */
+     uint32_t ring_writes, ring_lost;              /* lines (and "repeated" lines) put in it; lost: no ring */
+     unsigned int names, names_failed;             /* runtime .30: name requests, and those not answered with an address */
++    /* runtime .31: the section probe (pw_children_wire.h) - the title's object and view until the answer */
++    int probe_fd, probe_state;                    /* state: 0 none, 1 sent, 2 said */
++    uint8_t *probe_view;
++    uint32_t probe_seed;
+ } Child;
+ 
+ static PwChildrenRunConfig config;
+@@ -65,6 +71,11 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;        /* children[], s
+ static pthread_mutex_t spawn_lock = PTHREAD_MUTEX_INITIALIZER;  /* one start at a time */
+ static char socket_dir[128];                                    /* the folder that took a socket, kept */
+ static unsigned int resolving;                                  /* runtime .30: name requests being answered */
++/* runtime .31: every pid the run started, until seen gone (pw_children_run_stop, pw_children_run_kill_now) */
++static struct { volatile pid_t pid; volatile int gone; } known[PW_CHILDREN_RUN_KNOWN];
++static unsigned int known_next;
++static volatile int stopping_all;                               /* the title ends: no new start */
++static int stopped_once;                                        /* the stop line said */
+ 
+ static void say(const char *format, ...) __attribute__((format(printf, 1, 2)));
+ static void say(const char *format, ...)
+@@ -97,6 +108,31 @@ static unsigned int running_locked(void)
+ 
+ /* ---- the end of a program ---- */
+ 
++/* Runtime .31: 1 the process runs, 0 gone (or a zombie), -1 not known (the title may not signal an elfldr process:
++ * EPERM - no answer is not "gone"). */
++static int pid_alive(pid_t pid)
++{
++    int saved = errno, alive;
++    if (pid <= 1) return 0;
++    if (ops.alive) alive = ops.alive(ops.ctx, pid);
++    else if (ops.kill) alive = ops.kill(ops.ctx, pid, 0) == 0 ? 1 : errno == EPERM ? -1 : 0;
++    else alive = -1;
++    errno = saved;
++    return alive;
++}
++
++static void known_add_locked(pid_t pid)
++{
++    unsigned int i, free_at = PW_CHILDREN_RUN_KNOWN;
++    for (i = 0; i < PW_CHILDREN_RUN_KNOWN; i++) {
++        if (known[i].pid == pid) { known[i].gone = 0; return; }
++        if (free_at == PW_CHILDREN_RUN_KNOWN && (!known[i].pid || known[i].gone)) free_at = i;
++    }
++    if (free_at == PW_CHILDREN_RUN_KNOWN) free_at = known_next++ % PW_CHILDREN_RUN_KNOWN;   /* full: the oldest goes */
++    known[free_at].gone = 0;
++    known[free_at].pid = pid;
++}
++
+ static void ended_locked(Child *child, const char *how)
+ {
+     int alive = 0, saved = errno;
+@@ -104,8 +140,8 @@ static void ended_locked(Child *child, const char *how)
+     if (!child->used || child->ended) return;
+     child->ended = 1;
+     stats.ended++;
+-    /* 1 still there, 0 gone, -1 unknown: the title may not signal an elfldr process (EPERM) - no answer is not "gone" */
+-    if (child->pid > 1 && ops.kill) alive = ops.kill(ops.ctx, child->pid, 0) == 0 ? 1 : errno == EPERM ? -1 : 0;
++    /* 1 still there, 0 gone, -1 unknown (pid_alive) */
++    if (child->pid > 1) alive = pid_alive(child->pid);
+     errno = saved;
+     say("PW_CHILDREN ended pid=%d program=%08x class=%s how=%s after_s=%llu lines=%u dropped=%u alive=%d",
+         (int)child->pid, child->hash, run_class_name(child->klass), how,
+@@ -151,12 +187,16 @@ static void out_folded(Child *child, int action, uint32_t folded)
+     out_line(child, action, text);
+ }
+ 
+-static void emit_line(void *ctx, const char *line)
++static void emit_line(void *ctx, const char *raw)
+ {
+     Child *child = ctx;
++    char line[PW_CHILDREN_LINE];
+     uint32_t before;
+     int action;
+ 
++    /* runtime .31: a secret-carrying argument's value never reaches the log (pw_log_redact.h) */
++    snprintf(line, sizeof(line), "%s", raw);
++    (void)pw_log_redact(line, sizeof(line));
+     pthread_mutex_lock(&lock);
+     action = pw_children_log_take(&child->log, line, &before);
+     child->lines = child->log.received;
+@@ -360,6 +400,95 @@ static void resolve_request(Child *child, const struct pw_children_frame *frame,
+     resolved(child, child->pid, frame->extra, &refused);
+ }
+ 
++/* Runtime .31: the section probe (pw_children_wire.h). The title makes an anonymous shared memory object as Wine's
++ * server makes a section's, writes the first half of the pattern, keeps its view and the descriptor until the answer
++ * (a descriptor in flight is not left without a holder), and sends it as PROBE's right. Never fatal; one line per
++ * program, from the answer or from the probe's end without one. */
++static void probe_release_locked(Child *child)
++{
++    if (child->probe_view) munmap(child->probe_view, PW_CHILDREN_PROBE_BYTES);
++    if (child->probe_fd >= 0) close(child->probe_fd);
++    child->probe_view = NULL;
++    child->probe_fd = -1;
++}
++
++static void probe_send(Child *child)
++{
++    struct pw_children_frame frame;
++    struct pw_children_probe probe;
++    uint8_t *view = MAP_FAILED;
++    int fd = -1, error = 0;
++    uint8_t seed_bytes[4] = { 0 };
++
++    if (!ops.shm_anon) return;
++    if (ops.random) (void)ops.random(ops.ctx, seed_bytes, sizeof(seed_bytes));
++    probe.bytes = PW_CHILDREN_PROBE_BYTES;
++    probe.seed = ((uint32_t)seed_bytes[0] | (uint32_t)seed_bytes[1] << 8 | (uint32_t)seed_bytes[2] << 16 |
++                  (uint32_t)seed_bytes[3] << 24) ^ (uint32_t)child->pid ^ 0x9e3779b9u;
++    if ((fd = ops.shm_anon(ops.ctx, PW_CHILDREN_PROBE_BYTES)) < 0) error = errno ? errno : EIO;
++    else if ((view = mmap(NULL, PW_CHILDREN_PROBE_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)) == MAP_FAILED)
++        error = errno ? errno : EIO;
++    if (!error) {
++        pw_children_probe_fill(view, PW_CHILDREN_PROBE_BYTES, probe.seed, 0);
++        memset(view + PW_CHILDREN_PROBE_BYTES / 2, 0, PW_CHILDREN_PROBE_BYTES / 2);
++        pthread_mutex_lock(&lock);
++        child->probe_fd = fd;
++        child->probe_view = view;
++        child->probe_seed = probe.seed;
++        child->probe_state = 1;
++        pthread_mutex_unlock(&lock);
++        pw_children_frame_set(&frame, PW_CHILDREN_PROBE, 0, 0, sizeof(probe));
++        pthread_mutex_lock(&child->send_lock);
++        if (pw_children_io_send(child->control, &frame, &probe, &fd, 1, MSG_DONTWAIT)) error = errno ? errno : EIO;
++        pthread_mutex_unlock(&child->send_lock);
++        if (!error) return;
++        pthread_mutex_lock(&lock);
++        child->probe_state = 2;
++        probe_release_locked(child);
++        pthread_mutex_unlock(&lock);
++        fd = -1;
++        view = MAP_FAILED;
++    }
++    if (view != MAP_FAILED) munmap(view, PW_CHILDREN_PROBE_BYTES);
++    if (fd >= 0) close(fd);
++    say("PW_CHILDREN shm probe pid=%d not sent: title errno=%d", (int)child->pid, error);
++}
++
++/* The answer: the loader's map and read, the title's read of the loader's write through its own view. */
++static void probe_answered(Child *child, const void *payload)
++{
++    struct pw_children_probed probed;
++    int wrote = PW_CHILDREN_PROBE_NOT_TRIED, said;
++
++    memcpy(&probed, payload, sizeof(probed));
++    pthread_mutex_lock(&lock);
++    said = child->probe_state != 1 || probed.seed != child->probe_seed;
++    if (!said) {
++        if (probed.wrote == PW_CHILDREN_PROBE_OK && child->probe_view)
++            wrote = pw_children_probe_check(child->probe_view, PW_CHILDREN_PROBE_BYTES, child->probe_seed, 1);
++        child->probe_state = 2;
++        probe_release_locked(child);
++    }
++    pthread_mutex_unlock(&lock);
++    if (said) return;   /* not this probe's answer, or one already said */
++    say("PW_CHILDREN shm probe pid=%d map=%d read=%s write=%s", (int)child->pid, (int)probed.map_errno,
++        pw_children_probe_name(probed.read), pw_children_probe_name(wrote));
++}
++
++/* The control socket ended (or the start failed) before an answer. */
++static void probe_finish(Child *child, const char *why)
++{
++    int pending;
++
++    pthread_mutex_lock(&lock);
++    pending = child->probe_state == 1;
++    if (pending) child->probe_state = 2;
++    probe_release_locked(child);
++    pthread_mutex_unlock(&lock);
++    if (pending)
++        say("PW_CHILDREN shm probe pid=%d map=- read=not-tried write=not-tried (no answer: %s)", (int)child->pid, why);
++}
++
+ /* One control frame after READY (or while waiting for it): 1 READY, -1 FAILED, 0 else. */
+ static int control_frame(Child *child, const struct pw_children_frame *frame, const uint8_t *payload, int rights[2])
+ {
+@@ -383,6 +512,9 @@ static int control_frame(Child *child, const struct pw_children_frame *frame, co
+     case PW_CHILDREN_RESOLVE:
+         resolve_request(child, frame, payload);
+         break;
++    case PW_CHILDREN_PROBED:
++        probe_answered(child, payload);
++        break;
+     default:
+         break;   /* nothing else comes from a loader */
+     }
+@@ -425,6 +557,7 @@ static void *read_control(void *arg)
+         (void)control_frame(child, &frame, payload, rights);
+     }
+     free(payload);
++    probe_finish(child, "control-closed");
+     ended(child, "control-closed");
+     /* the loader is gone; elfldr may still hold the stream, so the output reader is told to stop - after its last
+      * lines */
+@@ -440,6 +573,7 @@ static void *read_control(void *arg)
+ 
+ static void release_slot_locked(Child *c)
+ {
++    probe_release_locked(c);
+     if (c->stream >= 0 && ops.stream_close) ops.stream_close(ops.ctx, c->stream);
+     if (c->control >= 0) close(c->control);
+     c->stream = c->control = -1;
+@@ -475,6 +609,10 @@ static Child *take_slot(void)
+         slot->ring = NULL;
+         slot->ring_writes = slot->ring_lost = 0;
+         slot->names = slot->names_failed = 0;
++        slot->probe_fd = -1;
++        slot->probe_state = 0;
++        slot->probe_view = NULL;
++        slot->probe_seed = 0;
+     }
+     pthread_mutex_unlock(&lock);
+     return slot;
+@@ -489,6 +627,18 @@ static void *supervise(void *arg)
+         pause.tv_sec = every / 1000u;
+         pause.tv_nsec = (long)(every % 1000u) * 1000000L;
+         nanosleep(&pause, NULL);
++        /* runtime .31: pids seen gone are never signalled again (a later process may get the number) */
++        for (unsigned int i = 0; i < PW_CHILDREN_RUN_KNOWN; i++) {
++            pid_t pid;
++            pthread_mutex_lock(&lock);
++            pid = known[i].gone ? 0 : known[i].pid;
++            pthread_mutex_unlock(&lock);
++            if (pid > 1 && pid_alive(pid) == 0) {
++                pthread_mutex_lock(&lock);
++                if (known[i].pid == pid) known[i].gone = 1;
++                pthread_mutex_unlock(&lock);
++            }
++        }
+         uint64_t now = pw_children_io_now_ms();
+         pthread_mutex_lock(&lock);
+         for (unsigned int i = 0; i < PW_CHILDREN_RUNNING_HARD; i++) {
+@@ -621,6 +771,12 @@ int pw_children_run_spawn(const struct pw_children_spawn *spawn)
+ 
+     if (!ready) { errno = ENOSYS; return -1; }
+     if (!spawn || !spawn->argv || !spawn->argv[0] || spawn->server_fd < 0) { errno = EINVAL; return -1; }
++    if (stopping_all) {
++        say("PW_CHILDREN start refused program=%08x class=%s reason=title-ending", spawn->image_hash,
++            run_class_name(spawn->klass));
++        errno = ECANCELED;
++        return -1;
++    }
+     pthread_mutex_lock(&spawn_lock);
+ 
+     /* 1. the limits (P3) */
+@@ -684,6 +840,9 @@ int pw_children_run_spawn(const struct pw_children_spawn *spawn)
+         error = errno ? errno : ETIMEDOUT;
+         goto fail;
+     }
++    pthread_mutex_lock(&lock);
++    known_add_locked(pid);   /* runtime .31: from here on, the title's end ends it */
++    pthread_mutex_unlock(&lock);
+     close(listener);
+     listener = -1;
+     (void)unlink(path);
+@@ -722,6 +881,7 @@ int pw_children_run_spawn(const struct pw_children_spawn *spawn)
+     child->threads = 1;
+     pthread_mutex_unlock(&lock);
+     stream = pair[0] = -1;
++    probe_send(child);   /* runtime .31: answered once the loader reads its frames */
+     {
+         pthread_t thread;
+         step = PW_CHILDREN_RUN_STEP_THREAD;
+@@ -759,6 +919,7 @@ int pw_children_run_spawn(const struct pw_children_spawn *spawn)
+         }
+         pthread_detach(thread);
+     }
++    if (stopping_all) { step = PW_CHILDREN_RUN_STEP_READY; error = ECANCELED; goto fail_started; }   /* runtime .31 */
+     pthread_mutex_lock(&lock);
+     say("PW_CHILDREN started pid=%d program=%08x class=%s running=%u starts=%u ms=%llu", (int)pid, child->hash,
+         run_class_name(child->klass), running_locked(), starts,
+@@ -769,6 +930,7 @@ int pw_children_run_spawn(const struct pw_children_spawn *spawn)
+ 
+ fail_started:
+     /* the loader holds the server socket: it must end, or the process stays half-started */
++    probe_finish(child, "start-failed");
+     pw_children_frame_set(&frame, PW_CHILDREN_STOP, 0, 0, 0);
+     send_locked_frame(child, &frame, MSG_DONTWAIT);
+     if (ops.kill) (void)ops.kill(ops.ctx, pid, SIGKILL);
+@@ -868,35 +1030,86 @@ static void sleep_ms(unsigned int ms)
+     nanosleep(&pause, NULL);
+ }
+ 
++/* Runtime .31: the run's pids that still run (pid_alive 1), and the slots of programs not ended whose pid is not known
++ * to be gone (the title may not be allowed to ask); each pid once. */
++static unsigned int left_locked(pid_t *out, unsigned int max)
++{
++    unsigned int n = 0;
++    for (unsigned int i = 0; i < PW_CHILDREN_RUN_KNOWN && n < max; i++)
++        if (known[i].pid > 1 && !known[i].gone && pid_alive(known[i].pid) == 1) out[n++] = known[i].pid;
++    for (unsigned int i = 0; i < PW_CHILDREN_RUNNING_HARD && n < max; i++) {
++        const Child *c = &children[i];
++        int seen = 0;
++        if (!c->used || c->ended || c->pid <= 1) continue;
++        for (unsigned int k = 0; k < n; k++) seen |= out[k] == c->pid;
++        if (!seen && pid_alive(c->pid) != 0) out[n++] = c->pid;
++    }
++    return n;
++}
++
++static unsigned int left_count(void)
++{
++    pid_t pids[PW_CHILDREN_RUN_KNOWN + PW_CHILDREN_RUNNING_HARD];
++    unsigned int n;
++    pthread_mutex_lock(&lock);
++    n = left_locked(pids, sizeof(pids) / sizeof(pids[0]));
++    pthread_mutex_unlock(&lock);
++    return n;
++}
++
+ void pw_children_run_stop(const char *reason)
+ {
++    pid_t pids[PW_CHILDREN_RUN_KNOWN + PW_CHILDREN_RUNNING_HARD];
+     struct pw_children_frame frame;
+-    unsigned int running, killed = 0;
++    unsigned int running, left, killed = 0, n;
++    const uint64_t begun = pw_children_io_now_ms();
+     uint64_t until;
+ 
+-    if (!ready || !(running = pw_children_run_running())) return;
+-    say("PW_CHILDREN stop running=%u reason=%s", running, reason ? reason : "-");
+-    pw_children_frame_set(&frame, PW_CHILDREN_STOP, 0, 0, 0);
+-    pthread_mutex_lock(&lock);
+-    for (unsigned int i = 0; i < PW_CHILDREN_RUNNING_HARD; i++)
+-        if (children[i].used && !children[i].ended && children[i].control >= 0) {
+-            children[i].stopping = 1;
+-            send_locked_frame(&children[i], &frame, MSG_DONTWAIT);
+-        }
+-    pthread_mutex_unlock(&lock);
+-    until = pw_children_io_now_ms() + ms_or(config.stop_ms, PW_CHILDREN_RUN_STOP_MS);
+-    while (pw_children_run_running() && pw_children_io_now_ms() < until) sleep_ms(20);
+-    pthread_mutex_lock(&lock);
+-    for (unsigned int i = 0; i < PW_CHILDREN_RUNNING_HARD; i++)
+-        if (children[i].used && !children[i].ended && children[i].pid > 1) {
+-            if (ops.kill) (void)ops.kill(ops.ctx, children[i].pid, SIGKILL);
+-            killed++;
+-            stats.killed++;
+-        }
+-    pthread_mutex_unlock(&lock);
+-    until = pw_children_io_now_ms() + 1000u;
+-    while (pw_children_run_running() && pw_children_io_now_ms() < until) sleep_ms(20);
+-    say("PW_CHILDREN stopped killed=%u left=%u", killed, pw_children_run_running());
++    if (!ready) return;
++    stopping_all = 1;   /* no start from here on (pw_children_run_spawn) */
++    running = pw_children_run_running();
++    left = left_count();
++    if (stopped_once && !running && !left) return;   /* the second path out (leave_game, then the end of main) */
++    stopped_once = 1;
++    if (running || left) {
++        say("PW_CHILDREN stop running=%u alive=%u reason=%s", running, left, reason ? reason : "-");
++        /* STOP to every program whose control socket is open, ended or not (its output may have ended while it runs) */
++        pw_children_frame_set(&frame, PW_CHILDREN_STOP, 0, 0, 0);
++        pthread_mutex_lock(&lock);
++        for (unsigned int i = 0; i < PW_CHILDREN_RUNNING_HARD; i++)
++            if (children[i].used && children[i].control >= 0) {
++                children[i].stopping = 1;
++                send_locked_frame(&children[i], &frame, MSG_DONTWAIT);
++            }
++        pthread_mutex_unlock(&lock);
++        until = pw_children_io_now_ms() + ms_or(config.stop_ms, PW_CHILDREN_RUN_STOP_MS);
++        while ((pw_children_run_running() || left_count()) && pw_children_io_now_ms() < until) sleep_ms(20);
++        /* SIGKILL to every pid of the run that still runs */
++        pthread_mutex_lock(&lock);
++        n = left_locked(pids, sizeof(pids) / sizeof(pids[0]));
++        for (unsigned int i = 0; i < n; i++)
++            if (ops.kill && ops.kill(ops.ctx, pids[i], SIGKILL) == 0) {
++                killed++;
++                stats.killed++;
++            }
++        pthread_mutex_unlock(&lock);
++        until = pw_children_io_now_ms() + ms_or(config.kill_wait_ms, PW_CHILDREN_RUN_KILL_WAIT_MS);
++        while ((left = left_count()) && pw_children_io_now_ms() < until) sleep_ms(20);
++        /* the readers end with the processes' sockets; a short wait for their last lines */
++        until = pw_children_io_now_ms() + 500u;
++        while (pw_children_run_running() && pw_children_io_now_ms() < until) sleep_ms(20);
++    }
++    say("PW_CHILDREN stop before exit: killed=%u waited_ms=%llu left=%u reason=%s", killed,
++        (unsigned long long)(pw_children_io_now_ms() - begun), left, reason ? reason : "-");
++}
++
++void pw_children_run_kill_now(void)
++{
++    if (!ops.kill) return;
++    for (unsigned int i = 0; i < PW_CHILDREN_RUN_KNOWN; i++) {
++        const pid_t pid = known[i].pid;
++        if (pid > 1 && !known[i].gone) (void)ops.kill(ops.ctx, pid, SIGKILL);
++    }
+ }
+ 
+ int pw_children_run_init(const PwChildrenRunConfig *c, const PwChildrenRunOps *o)
+@@ -916,7 +1129,7 @@ int pw_children_run_init(const PwChildrenRunConfig *c, const PwChildrenRunOps *o
+     for (unsigned int i = 0; i < PW_CHILDREN_RUNNING_HARD; i++) {
+         if (!children[i].used) {
+             pthread_mutex_init(&children[i].send_lock, NULL);
+-            children[i].stream = children[i].control = -1;
++            children[i].stream = children[i].control = children[i].probe_fd = -1;
+         }
+     }
+     pthread_mutex_unlock(&lock);
+@@ -942,6 +1155,18 @@ void pw_children_run_reset_for_test(void)
+     starts = 0;
+     resolving = 0;
+     socket_dir[0] = 0;
++    memset((void *)known, 0, sizeof(known));
++    known_next = 0;
++    stopping_all = 0;
++    stopped_once = 0;
+     ready = 0;
+     pthread_mutex_unlock(&lock);
+ }
++
++void pw_children_run_resume_for_test(void)
++{
++    pthread_mutex_lock(&lock);
++    stopping_all = 0;
++    stopped_once = 0;
++    pthread_mutex_unlock(&lock);
++}
+diff --git a/native/pw_children_run.h b/native/pw_children_run.h
+index 72686da..200f7f3 100644
+--- a/native/pw_children_run.h
++++ b/native/pw_children_run.h
+@@ -58,6 +58,12 @@ typedef struct PwChildrenRunOps {
+      * 0 and the address (4 bytes for IPv4, 16 for IPv6) in address[16], or a negative status. Called on a thread
+      * of its own; may block (seconds). May be NULL: every request is answered with -1. */
+     int (*resolve)(void *ctx, const char *name, int ipv6, uint8_t address[16]);
++    /* Runtime .31: whether pid still runs - 1 yes, 0 gone (or a zombie: it maps nothing any more), -1 not known. May
++     * be NULL: kill(pid, 0) decides (0 yes, EPERM not known, else gone). */
++    int (*alive)(void *ctx, pid_t pid);
++    /* Runtime .31: an anonymous shared memory object of bytes, as Wine's server makes a section's (shm_open(SHM_ANON)
++     * and ftruncate): its fd, or -1 with errno. May be NULL: no section probe. */
++    int (*shm_anon)(void *ctx, size_t bytes);
+ } PwChildrenRunOps;
+ 
+ typedef struct PwChildrenRunConfig {
+@@ -70,6 +76,7 @@ typedef struct PwChildrenRunConfig {
+     uint32_t child_dmem_mib;     /* runtime .29: each program's direct-memory cap, sent as the hand-over's value */
+     /* 0: the defaults below */
+     unsigned int connect_ms, reply_ms, ready_ms, hidden_ms, stop_ms, supervise_ms;
++    unsigned int kill_wait_ms;   /* runtime .31: after SIGKILL, until every program is gone */
+ } PwChildrenRunConfig;
+ 
+ enum {
+@@ -86,6 +93,10 @@ enum {
+     PW_CHILDREN_RUN_RING_LINE = 320,      /* bytes of a line kept in the ring of the last lines */
+     PW_CHILDREN_RUN_TAIL_PACE = 100,      /* ring lines written between short pauses at the end */
+     PW_CHILDREN_RUN_RESOLVING_MAX = 8,    /* name requests answered at once, all programs together */
++    /* Runtime .31: every pid a start got, until it is seen gone (a program whose output and control ended may still
++     * run: "alive=1" on the console), so that none outlives the title; one entry per start of a run. */
++    PW_CHILDREN_RUN_KNOWN = PW_CHILDREN_STARTS_MAX,
++    PW_CHILDREN_RUN_KILL_WAIT_MS = 3000,  /* after SIGKILL, until every program is gone */
+ };
+ 
+ /* C39 P4: the class of a helper the profile names, started before the game (native/pw_children_helper.h); its
+@@ -113,8 +124,14 @@ int pw_children_run_spawn(const struct pw_children_spawn *spawn);
+ /* Wine's remote kill (pw_wine_thread_kill for another pid): 0, or -1 with
+  * errno ESRCH (no running program has pid) or EPERM (not sent now). Never blocks. */
+ int pw_children_run_signal(pid_t pid, long tid, int signal);
+-/* Before the title ends: STOP to every program, SIGKILL after stop_ms. */
++/* Before the title ends (runtime .31: every path - Wine's exit, the close timeout, the return launch, the home
++ * screen, a restart): no new start; STOP to every program whose control socket is open, then SIGKILL after stop_ms to
++ * every pid of the run that still runs (also those whose output and control already ended), then waiting up to
++ * kill_wait_ms until they are gone. One line: "PW_CHILDREN stop before exit: killed=N waited_ms=M left=K". */
+ void pw_children_run_stop(const char *reason);
++/* Runtime .31: the crash path's stop - SIGKILL to every pid of the run not seen gone, without locks, waits or logs
++ * (async-signal-safe: kill() only). */
++void pw_children_run_kill_now(void);
+ unsigned int pw_children_run_running(void);
+ void pw_children_run_stats(PwChildrenRunStats *stats);
+ /* P3: the last MEMORY of each running program (UINT64_MAX not reported) into
+@@ -122,5 +139,7 @@ void pw_children_run_stats(PwChildrenRunStats *stats);
+ unsigned int pw_children_run_memory(uint64_t *resident, uint64_t *mappings, unsigned int max);
+ /* The host test's reset (no threads may run). */
+ void pw_children_run_reset_for_test(void);
++/* The host test's: starts allowed again after a stop (a title's stop is final). */
++void pw_children_run_resume_for_test(void);
+ 
+ #endif
+diff --git a/native/pw_log_redact.h b/native/pw_log_redact.h
+new file mode 100644
+index 0000000..01a35f5
+--- /dev/null
++++ b/native/pw_log_redact.h
+@@ -0,0 +1,109 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_LOG_REDACT_H
++#define PW_LOG_REDACT_H
++/* PS5 PC Game Launcher (runtime .31): the values of secret-carrying arguments
++ * are never written to the session log.
++ *
++ * A game's command line can carry a store's one-time secrets (Epic:
++ * -AUTH_PASSWORD=<exchange code>, -AUTH_LOGIN, -epicusername, -epicuserid,
++ * -epicovt), and a game, Wine with +process, or a started program may print
++ * its own command line on its output, which the title forwards to the log.
++ * Every line the title forwards (Wine's output in the title, a started
++ * program's output) goes through pw_log_redact first: the value of an
++ * argument -NAME=VALUE, --NAME=VALUE or /NAME=VALUE whose name holds one of
++ * the words below (any case) becomes "***"; a quoted value as a whole. The
++ * name stays, so the log still says the argument was there.
++ *
++ * Pure, in place, bounded by the buffer (tests/test_pw_log_redact.c, ASan). */
++#include <stddef.h>
++#include <string.h>
++
++static inline char pw_log_redact_lower( char c )
++{
++    return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c;
++}
++
++static inline int pw_log_redact_name_char( char c )
++{
++    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' ||
++           c == '.';
++}
++
++/* 1 when the name [name, name + n) holds a secret word, any case. */
++static inline int pw_log_redact_secret_name( const char *name, size_t n )
++{
++    static const char *const words[] = { "password", "passwd", "token", "secret", "auth_login", "authlogin",
++                                         "epicusername", "epicuserid", "epicovt", "exchangecode", "exchange_code",
++                                         "authcode", "auth_code", "ticket", "credential", "apikey", "api_key" };
++    size_t w, i, j;
++
++    for (w = 0; w < sizeof(words) / sizeof(words[0]); w++)
++    {
++        const size_t len = strlen( words[w] );
++        for (i = 0; len <= n && i + len <= n; i++)
++        {
++            for (j = 0; j < len && pw_log_redact_lower( name[i + j] ) == words[w][j]; j++) {}
++            if (j == len) return 1;
++        }
++    }
++    return 0;
++}
++
++static inline int pw_log_redact_boundary( char c )
++{
++    return c == ' ' || c == '\t' || c == '"' || c == '\'' || c == '(' || c == ',' || c == '[' || c == '=';
++}
++
++/* Redacts line (a NUL-terminated string in a buffer of size bytes) in place:
++ * how many values were replaced. */
++static inline unsigned int pw_log_redact( char *line, size_t size )
++{
++    static const char mask[] = "***";
++    unsigned int count = 0;
++    size_t at = 0, length;
++
++    if (!line || !size) return 0;
++    for (length = 0; length < size && line[length]; length++) {}
++    if (length >= size) { line[size - 1] = 0; length = size - 1; }
++    while (at < length)
++    {
++        size_t name, name_end, value, value_end;
++        char quote = 0;
++
++        if ((line[at] != '-' && line[at] != '/') || (at && !pw_log_redact_boundary( line[at - 1] ))) { at++; continue; }
++        name = at + 1;
++        if (name < length && line[name] == '-') name++;
++        for (name_end = name; name_end < length && pw_log_redact_name_char( line[name_end] ) &&
++                              line[name_end] != '='; name_end++) {}
++        if (name_end == name || name_end >= length || (line[name_end] != '=' && line[name_end] != ':') ||
++            !pw_log_redact_secret_name( line + name, name_end - name ))
++        {
++            at = name_end > at ? name_end : at + 1;
++            continue;
++        }
++        value = name_end + 1;
++        if (value < length && (line[value] == '"' || line[value] == '\'')) quote = line[value++];
++        for (value_end = value; value_end < length; value_end++)
++        {
++            const char c = line[value_end];
++            if (quote ? c == quote : (c == ' ' || c == '\t' || c == '"' || c == '\'' || c == ',' || c == ';' || c == ')'))
++                break;
++        }
++        {
++            const size_t add = sizeof(mask) - 1;
++            /* the rest moves to just after the mask; what does not fit the buffer is cut */
++            size_t tail = length - value_end;
++            if (value + add + tail > size - 1) tail = value + add > size - 1 ? 0 : size - 1 - value - add;
++            if (value + add > size - 1) { line[value] = 0; return count + 1; }
++            memmove( line + value + add, line + value_end, tail );
++            memcpy( line + value, mask, add );
++            length = value + add + tail;
++            line[length] = 0;
++            count++;
++            at = value + add;
++        }
++    }
++    return count;
++}
++
++#endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 2d69b38..8403663 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -39,6 +39,7 @@
+ #include "pw_children_ps5.h"
+ #include "pw_children_run.h"
+ #include "pw_children_helper.h"
++#include "pw_log_redact.h"
+ #include "pw_audio_ps5.h"
+ #include "pw_pad_ps5.h"
+ #include "pw_hid_ps5.h"
+@@ -440,6 +441,8 @@ static void wine_output_sink(const char *str, size_t len)
+     for (size_t i = 0; i < len; i++) {
+         if (str[i] == '\n' || sink_used == sizeof(sink_line) - 1) {
+             sink_line[sink_used] = 0;
++            /* runtime .31: a secret-carrying argument's value (a game or +process printing its command line) is masked */
++            (void)pw_log_redact(sink_line, sizeof(sink_line));
+             PS5LOG_LOG("WINE %s", sink_line);
+             if (strstr(sink_line, "Too many open files") && emfile_lines++ < PW_WINE64_EMFILE_CENSUS_MAX) {
+                 PwFileCensus census;
+@@ -808,6 +811,7 @@ static void *forward_fd(void *arg)
+             size_t line = newline ? (size_t)(newline - buffer) : used;
+             buffer[line] = 0;
+             if (line && buffer[line - 1] == '\r') buffer[line - 1] = 0;
++            (void)pw_log_redact(buffer, line + 1);   /* runtime .31: a program printing its command line */
+             PS5LOG_LOG("%s %s", forward->tag, buffer);
+             line += newline ? 1u : 0u;
+             memmove(buffer, buffer + line, used - line);
+@@ -1682,6 +1686,7 @@ static void early_fault(int sig, siginfo_t *info, void *opaque)
+             break;
+         }
+     }
++    pw_children_ps5_kill_now();   /* runtime .31: no started program outlives the title (kill() only) */
+     pw_diagnostics_emergency(sig, (uintptr_t)(info ? info->si_addr : NULL), rip, segment, offset);
+     _exit(3);
+ }
+@@ -2149,8 +2154,14 @@ int main(int argc, char **argv)
+                                          sizeof(argument_words), wine_argv + 2,
+                                          PW_WINE_LAUNCH_WORDS);
+         if (words > 0) config.argc = 2 + words;
+-        if (words < 0) PS5LOG_LOG("PW_WINE64 arguments refused: %s", game->app.arguments);
+-        else if (words) PS5LOG_LOG("PW_WINE64 arguments words=%d line=%s", words, game->app.arguments);
++        /* runtime .31: counts only - the arguments can carry a store's one-time secrets (Epic: -AUTH_PASSWORD, its
++         * exchange code, -epicusername, -epicuserid), so their text never reaches the log */
++        if (words < 0) PS5LOG_LOG("PW_WINE64 arguments refused: bytes=%zu", strlen(game->app.arguments));
++        else if (words) {
++            int dashed = 0;
++            for (int i = 0; i < words; i++) dashed += wine_argv[2 + i] && wine_argv[2 + i][0] == '-';
++            PS5LOG_LOG("PW_WINE64 arguments words=%d dashed=%d", words, dashed);
++        }
+     }
+ 
+     for (size_t i = 0; i < sizeof(runtime_roots) / sizeof(runtime_roots[0]); i++) {
+@@ -3077,6 +3088,9 @@ int main(int argc, char **argv)
+         /* P3 (children): the census of started programs every ~10 s while any runs */
+         if (tick % 120 == 0 && pw_children_ps5_started() && pw_children_run_running())
+             pw_children_ps5_census(children_census, "alive");
++        /* runtime .31: a started program that stopped talking to the server (census version 2), every ~2 s */
++        else if (tick % 24 == 0 && pw_children_ps5_started() && pw_children_run_running())
++            pw_children_ps5_idle(children_census);
+         if (tick % 60 == 0) {
+             uint64_t v[16] = { 0 };
+             PwFileCensus census;
+@@ -3158,6 +3172,7 @@ int main(int argc, char **argv)
+     }
+     PS5LOG_LOG("PW_WINE64 done status=%d stage=%d", status, start.stage);
+     if (status != PW_OK) leave_game("start-failed");
++    children_stop("done");   /* runtime .31: whatever ended the loop, before the title ends (once: a no-op after leave_game) */
+     pw_diagnostics_close(status == PW_OK ? "wine64-restart-failed" : "wine64-start-failed");
+     _exit(1);
+ }
+diff --git a/tests/test_pw_children_budget.c b/tests/test_pw_children_budget.c
+index 9d641cb..ec0b269 100644
+--- a/tests/test_pw_children_budget.c
++++ b/tests/test_pw_children_budget.c
+@@ -3,6 +3,7 @@
+  * title and when it starts no more (wine/ps5/children/pw_children_budget.h). */
+ #include "../wine/ps5/children/pw_children_budget.h"
+ #include <assert.h>
++#include <stddef.h>
+ #include <stdio.h>
+ #include <string.h>
+ 
+@@ -87,7 +88,9 @@ static void test_census(void)
+ {
+     struct pw_children_census c;
+     memset(&c, 0, sizeof(c));
+-    assert(sizeof(c) == 24);
++    /* runtime .31: version 1's 24 bytes first, unchanged (an older title passes only those) */
++    assert(offsetof(struct pw_children_census, section_fds) == 24 && offsetof(struct pw_children_census, uncached) == 20);
++    assert(sizeof(c) == 24 + 24 + PW_CHILDREN_CENSUS_PROCESSES * 16);
+     assert(pw_children_census_fds(2, 10) == 32);
+     assert(pw_children_uncached(1, 1) && !pw_children_uncached(0, 1) && !pw_children_uncached(1, 0));
+     assert(pw_children_remote_process(4321, 1000));
+@@ -95,6 +98,53 @@ static void test_census(void)
+     assert(!pw_children_remote_process(-1, 1000) && !pw_children_remote_process(0, 1000));
+ }
+ 
++/* runtime .31 (Wine patch 1232): the census's version 2 */
++static void test_census_v2(void)
++{
++    struct pw_children_census c;
++    struct pw_children_census_process p = { 77, 3, 5001, 10 };
++    int32_t pids[4] = { 0, 0, 0, 0 };
++
++    memset(&c, 0, sizeof(c));
++    assert(!pw_children_census_v2(&c) && !pw_children_census_v2(NULL));
++    c.version = 1;
++    assert(!pw_children_census_v2(&c));
++    c.version = 2;
++    assert(pw_children_census_v2(&c));
++    /* the server fills version 2 only for a caller that asked (an older title zeroes the structure) */
++    assert(!pw_children_census_wants_v2(0) && !pw_children_census_wants_v2(1) && pw_children_census_wants_v2(2));
++    assert(pw_children_census_wants_v2(3) && !pw_children_census_wants_v2(0x10000u) && !pw_children_census_wants_v2(UINT32_MAX));
++    /* the server's monotonic time is in 100 ns units */
++    assert(pw_children_census_idle_ms(10000000, 0) == PW_CHILDREN_CENSUS_NEVER);
++    assert(pw_children_census_idle_ms(10, 20) == PW_CHILDREN_CENSUS_NEVER);
++    assert(pw_children_census_idle_ms(60000000, 10000000) == 5000);
++    assert(pw_children_census_idle_ms(INT64_MAX, 1) == PW_CHILDREN_CENSUS_NEVER - 1);
++    /* idle: alive with threads, past 5 s */
++    assert(pw_children_census_idle(&p));
++    p.idle_ms = 5000;
++    assert(!pw_children_census_idle(&p));
++    p.idle_ms = PW_CHILDREN_CENSUS_NEVER;
++    assert(!pw_children_census_idle(&p));
++    p.idle_ms = 9000;
++    p.threads = 0;
++    assert(!pw_children_census_idle(&p));
++    p.threads = 1;
++    p.pid = 0;
++    assert(!pw_children_census_idle(&p) && !pw_children_census_idle(NULL));
++    /* the server's table: taken, found, freed, full */
++    assert(pw_children_census_slot(pids, 4, 11, 0) == -1);
++    assert(pw_children_census_slot(pids, 4, 11, 1) == 0);
++    pids[0] = 11;
++    assert(pw_children_census_slot(pids, 4, 11, 1) == 0 && pw_children_census_slot(pids, 4, 11, 0) == 0);
++    assert(pw_children_census_slot(pids, 4, 12, 1) == 1);
++    pids[1] = 12; pids[2] = 13; pids[3] = 14;
++    assert(pw_children_census_slot(pids, 4, 15, 1) == -1);
++    pids[2] = 0;
++    assert(pw_children_census_slot(pids, 4, 15, 1) == 2);
++    assert(pw_children_census_slot(pids, 4, 0, 1) == -1 && pw_children_census_slot(pids, 4, -1, 1) == -1);
++    assert(pw_children_census_slot(NULL, 4, 3, 1) == -1);
++}
++
+ int main(void)
+ {
+     test_max_running();
+@@ -102,6 +152,7 @@ int main(void)
+     test_guard_sum();
+     test_pages();
+     test_census();
++    test_census_v2();
+     puts("pw_children_budget: ok");
+     return 0;
+ }
+diff --git a/tests/test_pw_children_rules.c b/tests/test_pw_children_rules.c
+index dc796af..9ca9a27 100644
+--- a/tests/test_pw_children_rules.c
++++ b/tests/test_pw_children_rules.c
+@@ -200,8 +200,24 @@ static void test_helper_memory(void)
+     assert(!pw_children_flex_takes(256, 300ull << 20, 1));   /* held past the limit (never), nothing more */
+ }
+ 
++/* runtime .31 (Wine patch 1232): only a helper counts; the errno entry is not a count; 8 lines, then counts */
++static void test_helper_counters(void)
++{
++    assert(pw_children_helper_counts(PW_CHILDREN_CHILD));
++    assert(!pw_children_helper_counts(PW_CHILDREN_TITLE) && !pw_children_helper_counts(PW_CHILDREN_OFF));
++    assert(!pw_children_helper_counts(pw_children_role("1", NULL)) && !pw_children_helper_counts(pw_children_role(NULL, NULL)));
++    assert(pw_children_helper_counts(pw_children_role(NULL, "9")));
++    for (unsigned int i = 0; i < PW_CHILDREN_HELPER_COUNTERS; i++)
++        assert(pw_children_helper_counter(i) == (i != PW_CHILDREN_HELPER_MAP_ERRNO));
++    assert(!pw_children_helper_counter(PW_CHILDREN_HELPER_COUNTERS) && !pw_children_helper_counter(UINT32_MAX));
++    assert(PW_CHILDREN_HELPER_COUNTERS == 6);   /* __wine_ps5_fallback_stats gives 4 + 6 figures */
++    assert(!pw_children_no_fd_logged(0) && pw_children_no_fd_logged(1) && pw_children_no_fd_logged(8));
++    assert(!pw_children_no_fd_logged(9) && !pw_children_no_fd_logged(UINT64_MAX));
++}
++
+ int main(void)
+ {
++    test_helper_counters();
+     test_free_area();
+     test_helper_memory();
+     test_switches();
+diff --git a/tests/test_pw_children_run.c b/tests/test_pw_children_run.c
+index a55a66d..ecbc6b6 100644
+--- a/tests/test_pw_children_run.c
++++ b/tests/test_pw_children_run.c
+@@ -21,13 +21,14 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/mman.h>
+ #include <sys/socket.h>
+ #include <sys/un.h>
+ #include <time.h>
+ #include <unistd.h>
+ 
+ enum { MODE_NORMAL, MODE_BAD_TOKEN_FIRST, MODE_FAILED, MODE_SILENT, MODE_DESCENDANT, MODE_NO_READY, MODE_DEAF, MODE_DIES,
+-       MODE_LONG };
++       MODE_LONG, MODE_OUTPUT_GONE };
+ 
+ static const uint8_t elf[64] = { 0x7f, 'E', 'L', 'F', 2, 1, 1 };
+ static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+@@ -46,6 +47,7 @@ typedef struct Fake {
+     int elfldr_copy;         /* elfldr's own descriptor of the stream, closed at the end of the test */
+     int spawned_error, spawned_pid, spawned_answered;
+     int resolved_ok, resolved_failed;   /* runtime .30: RESOLVED answers */
++    int probes;                         /* runtime .31: PROBE frames answered (mapped, pattern checked, half written) */
+     uint8_t resolved_address[4];
+ } Fake;
+ static Fake fakes[32];
+@@ -193,6 +195,11 @@ static void *fake_loader(void *arg)
+         pw_children_frame_set(&frame, PW_CHILDREN_MEMORY, 0, 0, sizeof(memory));
+         memory.resident = 310ull << 20;
+         (void)pw_children_io_send(f->control, &frame, &memory, NULL, 0, 0);
++        /* runtime .31: a command line the program prints: its secret values never reach the log */
++        {
++            static const char cmdline[] = "trace:process: cmdline L\"g.exe -AUTH_PASSWORD=hunter2 -epicuserid=abc9 -x=1\"\n";
++            if (f->mode == MODE_NORMAL) (void)!write(f->stream, cmdline, sizeof(cmdline) - 1);
++        }
+         /* runtime .30: two names through the title's resolver, one it knows */
+         static const char *const names[] = { "ok.example", "missing.example" };
+         for (int i = 0; i < 2; i++) {
+@@ -225,6 +232,18 @@ static void *fake_loader(void *arg)
+         }
+         close(pair[0]);
+     }
++    if (f->mode == MODE_OUTPUT_GONE) {
++        /* runtime .31 (.30 on the console: "how=output-closed ... alive=1"): the output ends, the process runs on and
++         * reads nothing more; the title's end must still end it */
++        pthread_mutex_lock(&mutex);
++        close(f->stream);
++        f->stream = -1;
++        if (f->elfldr_copy > 0) close(f->elfldr_copy);
++        f->elfldr_copy = -1;
++        while (!f->killed) pthread_cond_wait(&changed, &mutex);
++        pthread_mutex_unlock(&mutex);
++        goto out;
++    }
+     if (f->mode == MODE_DEAF) {
+         /* a loader that no longer reads the title's frames (stuck): only SIGKILL ends it */
+         pthread_mutex_lock(&mutex);
+@@ -235,6 +254,29 @@ static void *fake_loader(void *arg)
+     for (;;) {
+         int r[2];
+         if (pw_children_io_recv(f->control, &frame, payload, sizeof(payload), r, 0)) break;
++        if (frame.kind == PW_CHILDREN_PROBE) {
++            /* runtime .31: as the loader does - map the title's object shared, check, write the other half, answer */
++            struct pw_children_probe probe;
++            struct pw_children_probed probed = { -1, 0, 0, 0 };
++            memcpy(&probe, payload, sizeof(probe));
++            probed.seed = probe.seed;
++            if (r[0] >= 0) {
++                uint8_t *view = mmap(NULL, probe.bytes, PROT_READ | PROT_WRITE, MAP_SHARED, r[0], 0);
++                if (view == MAP_FAILED) probed.map_errno = errno;
++                else {
++                    probed.map_errno = 0;
++                    probed.read = pw_children_probe_check(view, probe.bytes, probe.seed, 0);
++                    pw_children_probe_fill(view, probe.bytes, probe.seed, 1);
++                    probed.wrote = PW_CHILDREN_PROBE_OK;
++                    munmap(view, probe.bytes);
++                }
++            }
++            pw_children_frame_set(&frame, PW_CHILDREN_PROBED, 0, 0, sizeof(probed));
++            (void)pw_children_io_send(f->control, &frame, &probed, NULL, 0, 0);
++            pthread_mutex_lock(&mutex);
++            f->probes++;
++            pthread_mutex_unlock(&mutex);
++        }
+         for (int i = 0; i < 2; i++) if (r[i] >= 0) close(r[i]);
+         pthread_mutex_lock(&mutex);
+         if (frame.kind == PW_CHILDREN_SIGNAL) { f->signals++; f->last_signal = frame.value; f->last_tid = (long)frame.extra; }
+@@ -339,6 +381,20 @@ static int fake_kill(void *ctx, pid_t pid, int sig)
+     return status;
+ }
+ 
++/* runtime .31: the section probe's object - a named one unlinked at once on the host (no SHM_ANON) */
++static int fake_shm(void *ctx, size_t bytes)
++{
++    static unsigned n;
++    char name[64];
++    int fd;
++    (void)ctx;
++    snprintf(name, sizeof(name), "/pwc-probe-%d-%u", (int)getpid(), n++);
++    if ((fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600)) < 0) return -1;
++    shm_unlink(name);
++    if (ftruncate(fd, (off_t)bytes)) { close(fd); return -1; }
++    return fd;
++}
++
+ static int fake_random(void *ctx, uint8_t *out, size_t size)
+ {
+     static uint8_t n;
+@@ -425,6 +481,7 @@ static PwChildrenRunConfig config(unsigned max_running)
+     c.stop_ms = 500;
+     c.supervise_ms = 50;
+     c.hidden_ms = 1000;
++    c.kill_wait_ms = 2000;
+     return c;
+ }
+ 
+@@ -440,10 +497,17 @@ static int fake_resolve(void *ctx, const char *name, int ipv6, uint8_t address[1
+ static PwChildrenRunOps ops_all(void)
+ {
+     PwChildrenRunOps o = { NULL, connect_loader, stream_send, stream_recv, stream_close, stream_shutdown, fake_kill,
+-                           fake_random, title_state, test_log, fake_resolve };
++                           fake_random, title_state, test_log, fake_resolve, NULL, fake_shm };
+     return o;
+ }
+ 
++/* a title's stop is final; the test starts again after each one */
++static void stop_test(void)
++{
++    pw_children_run_stop("test");
++    pw_children_run_resume_for_test();
++}
++
+ static void test_init(void)
+ {
+     PwChildrenRunConfig c = config(2);
+@@ -527,10 +591,22 @@ static void test_start_signal_stop(void)
+     assert(spawn_one("C:\\g\\x.exe", PW_CHILDREN_CLASS_CEF, MODE_NORMAL, NULL) == -1 && errno == EAGAIN);
+     assert(logged("reason=running"));
+ 
+-    pw_children_run_stop("test");
++    stop_test();
+     wait_until(none_running, 3000);
+     wait_until(all_exited, 3000);
+-    assert(logged("PW_CHILDREN stop running=2 reason=test"));
++    assert(logged("PW_CHILDREN stop running=2 alive=2 reason=test"));
++    assert(logged("PW_CHILDREN stop before exit: killed=0 waited_ms="));
++    assert(logged(" left=0 reason=test"));
++    /* runtime .31: the section probe went both ways, once per program; the secret values are not in the log */
++    {
++        char probe[96];
++        snprintf(probe, sizeof(probe), "PW_CHILDREN shm probe pid=%d map=0 read=ok write=ok", pid);
++        assert(logged(probe));
++        snprintf(probe, sizeof(probe), "PW_CHILDREN shm probe pid=%d map=0 read=ok write=ok", other);
++        assert(logged(probe));
++    }
++    assert(!logged("hunter2") && !logged("abc9"));
++    assert(logged("-AUTH_PASSWORD=*** -epicuserid=*** -x=1"));
+     assert(logged("how=output-closed") || logged("how=control-closed"));
+     /* runtime .30: one summary line per program, after its output */
+     {
+@@ -578,7 +654,7 @@ static void test_failures(void)
+     /* a connection without the token is refused; the right loader still starts */
+     pid = spawn_one("C:\\g\\nw.exe", PW_CHILDREN_CLASS_CEF, MODE_BAD_TOKEN_FIRST, NULL);
+     assert(pid > 0 && logged("without this start's token"));
+-    pw_children_run_stop("test");
++    stop_test();
+     wait_until(none_running, 3000);
+ 
+     /* the loader says ntdll did not load: the start fails, the loader ends */
+@@ -615,7 +691,7 @@ static void test_failures(void)
+         char summary[64];
+         pid = spawn_one("C:\\g\\nw.exe", PW_CHILDREN_CLASS_CEF, MODE_LONG, NULL);
+         assert(pid > 0);
+-        pw_children_run_stop("test");
++        stop_test();
+         wait_until(none_running, 3000);
+         wait_until(all_exited, 3000);
+         snprintf(summary, sizeof(summary), "PW_CHILDREN summary pid=%d ", pid);
+@@ -654,7 +730,7 @@ static void test_descendant_and_hidden(void)
+     assert(logged("hidden too long"));
+     for (unsigned w = 0; w < 400 && pw_children_run_running() != 1; w++) sleep_ms(5);
+     assert(pw_children_run_running() == 1);
+-    pw_children_run_stop("test");
++    stop_test();
+     wait_until(none_running, 3000);
+     wait_until(all_exited, 3000);
+ }
+@@ -673,13 +749,51 @@ static void test_deaf_loader(void)
+     }
+     assert(full);
+     alarm(20);   /* a blocked STOP would hang here */
+-    pw_children_run_stop("test");
++    stop_test();
+     alarm(0);
+-    assert(logged("stopped killed=1 left=0"));
++    assert(logged("PW_CHILDREN stop before exit: killed=1 waited_ms="));
++    assert(logged("shm probe pid=") && logged("(no answer: control-closed)"));
+     wait_until(none_running, 3000);
+     wait_until(all_exited, 3000);
+ }
+ 
++/* Runtime .31: a program whose output ended while it runs (the console's "how=output-closed ... alive=1") is not
++ * "running", but the title's end still kills it and waits until it is gone; no start after the stop. */
++static void test_output_gone(void)
++{
++    int pid;
++    char want[96];
++
++    pid = spawn_one("C:\\g\\AntstreamArcade.exe", PW_CHILDREN_CLASS_CEF, MODE_OUTPUT_GONE, NULL);
++    assert(pid > 0);
++    wait_until(none_running, 3000);   /* ended: its output is gone */
++    snprintf(want, sizeof(want), "PW_CHILDREN ended pid=%d ", pid);
++    assert(logged(want) && logged("how=output-closed") && logged("alive=1"));
++    pthread_mutex_lock(&mutex);
++    assert(!fake_of(pid)->killed && !fake_of(pid)->exited);
++    pthread_mutex_unlock(&mutex);
++    pw_children_run_stop("close-timeout");
++    pthread_mutex_lock(&mutex);
++    assert(fake_of(pid)->killed);
++    pthread_mutex_unlock(&mutex);
++    assert(logged("PW_CHILDREN stop running=0 alive=1 reason=close-timeout"));
++    assert(logged("PW_CHILDREN stop before exit: killed=1 waited_ms=") && logged(" left=0 reason=close-timeout"));
++    /* the stop is final: no new start, and a second stop says nothing more */
++    errno = 0;
++    assert(spawn_one("C:\\g\\x.exe", PW_CHILDREN_CLASS_CEF, MODE_NORMAL, NULL) == -1 && errno == ECANCELED);
++    assert(logged("reason=title-ending"));
++    wait_until(all_exited, 3000);
++    sleep_ms(700);   /* its readers' last lines (the probe without an answer) */
++    {
++        unsigned before = log_count;
++        pw_children_run_stop("done");
++        assert(log_count == before);
++    }
++    pw_children_run_kill_now();   /* nothing left to kill: no crash, no line */
++    wait_until(all_exited, 3000);
++    pw_children_run_resume_for_test();
++}
++
+ int main(void)
+ {
+     unsigned before;
+@@ -694,11 +808,12 @@ int main(void)
+     test_failures();
+     test_descendant_and_hidden();
+     test_deaf_loader();
++    test_output_gone();
+     /* the ended programs' slots are given back at the next start: one more round, then nothing is left open; this one
+      * is a helper the profile names (C39 P4, class 5): logged as "helper", not "refused" */
+     assert(spawn_one("C:\\steam\\steam.exe", PW_CHILDREN_RUN_CLASS_HELPER, MODE_NORMAL, NULL) > 0);
+     assert(logged("class=helper") && !logged("class=refused"));
+-    pw_children_run_stop("test");
++    stop_test();
+     wait_until(none_running, 3000);
+     wait_until(all_exited, 3000);
+     sleep_ms(700);   /* the readers finish (a stream is shut down after up to 500 ms of drain_output) */
+diff --git a/tests/test_pw_children_wire.c b/tests/test_pw_children_wire.c
+index 29a9fa0..2f7581a 100644
+--- a/tests/test_pw_children_wire.c
++++ b/tests/test_pw_children_wire.c
+@@ -282,7 +282,7 @@ static void test_resolve(void)
+     pw_children_frame_set(&f, PW_CHILDREN_RESOLVED, 0, 77, sizeof(struct pw_children_resolved));
+     assert(pw_children_frame_valid(&f) && pw_children_frame_size_ok(&f));
+     f.size = 0; assert(!pw_children_frame_size_ok(&f));
+-    assert(PW_CHILDREN_FRAME_LAST == PW_CHILDREN_RESOLVED);
++    assert(PW_CHILDREN_RESOLVED == 12 && PW_CHILDREN_FRAME_LAST == PW_CHILDREN_PROBED && PW_CHILDREN_PROBED == 14);   /* runtime .31: PROBE, PROBED */
+ 
+     memset(&r, 0, sizeof(r));
+     assert(!pw_children_resolve_ok(&r) && !pw_children_resolve_ok(NULL));
+@@ -298,8 +298,48 @@ static void test_resolve(void)
+     r.name[sizeof(r.name) - 1] = 0; assert(pw_children_resolve_ok(&r));
+ }
+ 
++/* runtime .31: the section probe's frames and pattern */
++static void test_probe(void)
++{
++    static uint8_t view[PW_CHILDREN_PROBE_BYTES];
++    struct pw_children_frame frame;
++
++    pw_children_frame_set(&frame, PW_CHILDREN_PROBE, 0, 0, sizeof(struct pw_children_probe));
++    assert(pw_children_frame_size_ok(&frame));
++    frame.size = 7;
++    assert(!pw_children_frame_size_ok(&frame));
++    pw_children_frame_set(&frame, PW_CHILDREN_PROBED, 0, 0, sizeof(struct pw_children_probed));
++    assert(pw_children_frame_size_ok(&frame));
++    frame.size = 24;
++    assert(!pw_children_frame_size_ok(&frame));
++    pw_children_frame_set(&frame, PW_CHILDREN_PROBED + 1, 0, 0, 0);
++    assert(!pw_children_frame_valid(&frame));
++    /* the title's half, then the loader's: each checked on its own, a changed byte is "bad" */
++    memset(view, 0, sizeof(view));
++    assert(pw_children_probe_check(view, sizeof(view), 1234, 0) == PW_CHILDREN_PROBE_BAD);
++    pw_children_probe_fill(view, sizeof(view), 1234, 0);
++    assert(pw_children_probe_check(view, sizeof(view), 1234, 0) == PW_CHILDREN_PROBE_OK);
++    assert(pw_children_probe_check(view, sizeof(view), 1235, 0) == PW_CHILDREN_PROBE_BAD);
++    assert(pw_children_probe_check(view, sizeof(view), 1234, 1) == PW_CHILDREN_PROBE_BAD);
++    pw_children_probe_fill(view, sizeof(view), 1234, 1);
++    assert(pw_children_probe_check(view, sizeof(view), 1234, 1) == PW_CHILDREN_PROBE_OK);
++    assert(pw_children_probe_check(view, sizeof(view), 1234, 0) == PW_CHILDREN_PROBE_OK);
++    view[sizeof(view) - 1] ^= 1;
++    assert(pw_children_probe_check(view, sizeof(view), 1234, 1) == PW_CHILDREN_PROBE_BAD);
++    assert(pw_children_probe_check(NULL, sizeof(view), 1, 0) == PW_CHILDREN_PROBE_BAD);
++    assert(pw_children_probe_check(view, 1, 1, 0) == PW_CHILDREN_PROBE_BAD);
++    pw_children_probe_fill(NULL, sizeof(view), 1, 0);
++    /* the two halves differ for one seed, so the loader cannot answer with the title's bytes */
++    assert(pw_children_probe_byte(5, 0, 0) != pw_children_probe_byte(5, 1, 0) ||
++           pw_children_probe_byte(5, 0, 1) != pw_children_probe_byte(5, 1, 1));
++    assert(!strcmp(pw_children_probe_name(PW_CHILDREN_PROBE_OK), "ok") &&
++           !strcmp(pw_children_probe_name(PW_CHILDREN_PROBE_BAD), "bad") &&
++           !strcmp(pw_children_probe_name(PW_CHILDREN_PROBE_NOT_TRIED), "not-tried"));
++}
++
+ int main(void)
+ {
++    test_probe();
+     test_boot_round_trip();
+     test_resolve();
+     test_boot_limits();
+diff --git a/tests/test_pw_log_redact.c b/tests/test_pw_log_redact.c
+new file mode 100644
+index 0000000..feee8e0
+--- /dev/null
++++ b/tests/test_pw_log_redact.c
+@@ -0,0 +1,71 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (runtime .31): native/pw_log_redact.h - secret-carrying
++ * arguments' values never reach the log; everything else stays as it was. */
++#include "../native/pw_log_redact.h"
++#include <assert.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++static void check(const char *in, const char *want, unsigned int count)
++{
++    char line[512];
++    snprintf(line, sizeof(line), "%s", in);
++    unsigned int got = pw_log_redact(line, sizeof(line));
++    if (strcmp(line, want) || got != count) {
++        fprintf(stderr, "redact(\"%s\") = \"%s\" (%u), want \"%s\" (%u)\n", in, line, got, want, count);
++        abort();
++    }
++}
++
++int main(void)
++{
++    /* Epic's launch arguments, as a game or Wine's +process trace prints them */
++    check("Game.exe -AUTH_LOGIN=unused -AUTH_PASSWORD=0123abcdef -AUTH_TYPE=exchangecode -epicapp=Fortnite "
++          "-epicusername=\"Some Player\" -epicuserid=0a1b2c3d -epiclocale=en -epicovt=C:\\ovt.json",
++          "Game.exe -AUTH_LOGIN=*** -AUTH_PASSWORD=*** -AUTH_TYPE=exchangecode -epicapp=Fortnite "
++          "-epicusername=\"***\" -epicuserid=*** -epiclocale=en -epicovt=***", 5);
++    check("trace:process:CreateProcessInternalW app L\"x.exe\" cmdline L\"x.exe -auth_password=XYZ --token=a.b.c\"",
++          "trace:process:CreateProcessInternalW app L\"x.exe\" cmdline L\"x.exe -auth_password=*** --token=***\"", 2);
++    check("/password='a b c' /user=me", "/password='***' /user=me", 1);
++    check("-ticket:abc,next", "-ticket:***,next", 1);
++    /* nothing to do: plain lines, paths, names inside words, no value */
++    check("wine-ps5: program 1234abcd (cef) runs as process 77", "wine-ps5: program 1234abcd (cef) runs as process 77", 0);
++    check("C:/games/password=1", "C:/games/password=1", 0);
++    check("my-token=5 x-AUTH_PASSWORD=1", "my-token=5 x-AUTH_PASSWORD=1", 0);
++    check("-AUTH_PASSWORD", "-AUTH_PASSWORD", 0);
++    check("-AUTH_PASSWORD=", "-AUTH_PASSWORD=***", 1);
++    check("-", "-", 0);
++    check("", "", 0);
++    /* a short buffer: the mask still fits, the rest is cut, never past the end */
++    {
++        char small[24] = "-token=abcdefghijk tail";
++        unsigned int n = pw_log_redact(small, sizeof(small));
++        assert(n == 1 && !strcmp(small, "-token=*** tail"));
++        char tiny[9] = "-token=a";
++        n = pw_log_redact(tiny, sizeof(tiny));
++        assert(n == 1 && strlen(tiny) < sizeof(tiny) && !strncmp(tiny, "-token=", 7));
++        char exact[11] = "-token=abc";
++        n = pw_log_redact(exact, sizeof(exact));
++        assert(n == 1 && !strcmp(exact, "-token=***"));
++    }
++    /* an unterminated buffer is cut to its size */
++    {
++        char raw[8];
++        memset(raw, 'x', sizeof(raw));
++        assert(pw_log_redact(raw, sizeof(raw)) == 0 && raw[7] == 0);
++    }
++    /* every byte value at every position: no crash, always terminated */
++    {
++        char line[40];
++        for (int c = 1; c < 256; c++) {
++            for (size_t i = 0; i + 1 < sizeof(line); i++) line[i] = (i % 7 == 0) ? '-' : (i % 5 == 0) ? '=' : (char)c;
++            line[sizeof(line) - 1] = 0;
++            memcpy(line + 1, "token", 5);
++            (void)pw_log_redact(line, sizeof(line));
++            assert(strlen(line) < sizeof(line));
++        }
++    }
++    printf("test_pw_log_redact: ok\n");
++    return 0;
++}
+diff --git a/wine/patches/1232-server-ntdll-ps5-count-how-helper-processes-use-the-title-s-sections-and-descriptors.patch b/wine/patches/1232-server-ntdll-ps5-count-how-helper-processes-use-the-title-s-sections-and-descriptors.patch
+new file mode 100644
+index 0000000..e041cb4
+--- /dev/null
++++ b/wine/patches/1232-server-ntdll-ps5-count-how-helper-processes-use-the-title-s-sections-and-descriptors.patch
+@@ -0,0 +1,484 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Wed, 18 Nov 2026 21:00:00 +0100
++Subject: [PATCH] server, ntdll: PS5: Count how helper processes use the
++ title's sections and descriptors.
++
++On runtime .30 (Antstream Arcade with PW_CHILDREN=1) the renderer helper
++never created a section and stopped making server requests about 3.5 s
++after its start, and the census could not say why: it counted only live
++anonymous sections a helper created (patch 1162). The console also hung
++once at the next start after such sessions; PS5_MihawkOS saw a kernel
++panic when a title ends while its helpers still map its shared memory
++objects (docs/history/2026-10-07/docs/WINDOWS_PROCESSES.md).
++
++Server side (wineserver.prx), counted only for processes of another native
++pid (patch 1160's started programs):
++- the census (pw_wineserver_children_census, structure version 2 in
++  wine/ps5/children/pw_children_budget.h) adds section descriptors handed
++  to them (mapping_get_fd), section views they map (map_view), descriptors
++  the server could not send them (send_client_fd), handles duplicated from
++  or into them (dup_handle), the handles they had at their first thread,
++  and each one's pid, threads, requests and time since its last request
++  (up to 8 listed). The version 2 fields are filled only when the caller
++  sets version 2 before the call; an older title zeroes the structure and
++  gets version 1 in its smaller structure, as before;
++- "wine-ps5: program pid N inherited M handles" at a started program's
++  first thread, and "wine-ps5: a descriptor for program pid N not sent:
++  sendmsg R, errno E (K failed)" for the first 8 failed sends.
++
++Helper side (ntdll.prx), only in a helper process (WINE_PS5_SERVER_FD):
++- counters behind the loader's end lines (__wine_ps5_fallback_stats, from
++  wine/ps5/pw_wine_dmem_ps5.c): anonymous NtCreateSection calls and
++  refusals, sections mapped by map_file_into_view and its refused mmaps
++  (the first errno), and descriptors that never came after get_handle_fd;
++- "helper process: no descriptor came for handle H type T" (err:server,
++  the first 8);
++- what native WoW64 readiness was made of, and the caps wow64native read
++  (wow64native refuses in helpers with c00000bb).
++
++Numbers, pids and handle values only: no names, paths or command lines.
++Nothing changes without started programs: every server rule asks whether
++the process is of another native pid, and every ntdll rule whether this
++process is a helper (pw_children_rules.h); the title and a process without
++a role count nothing. Nothing changes off the console (__PROSPERO__ only).
++
++Written for PS5 PC Game Launcher as Wine patch 1232 (runtime .31).
++---
++ dlls/ntdll/unix/server.c        | 22 +++++++-
++ dlls/ntdll/unix/signal_x86_64.c | 15 +++++-
++ dlls/ntdll/unix/sync.c          | 11 ++++
++ dlls/ntdll/unix/unix_private.h  |  3 ++
++ dlls/ntdll/unix/virtual.c       | 15 ++++++
++ server/handle.c                 | 19 +++++++
++ server/mapping.c                |  5 ++
++ server/request.c                | 17 +++++++
++ server/thread.c                 | 90 ++++++++++++++++++++++++++++++++-
++ server/thread.h                 |  5 ++
++ 10 files changed, 199 insertions(+), 3 deletions(-)
++
++diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
++index 7eb11c1..75132d5 100644
++--- a/dlls/ntdll/unix/server.c
+++++ b/dlls/ntdll/unix/server.c
++@@ -1697,6 +1697,10 @@ void server_move_unix_fd_loan( int from, int to )
++ }
++ 
++ 
+++#ifdef __PROSPERO__
+++#include "pw_children_rules.h"   /* Wine patch 1232 */
+++#endif
+++
++ /***********************************************************************
++  *           server_get_unix_fd
++  *
++@@ -1709,6 +1713,9 @@ int server_get_unix_fd( HANDLE handle, unsigned int wanted_access, int *unix_fd,
++     obj_handle_t fd_handle;
++     int ret, fd = -1;
++     unsigned int access = 0, loan = 0;
+++#ifdef __PROSPERO__
+++    int no_fd_type = -1;
+++#endif
++ 
++ #ifdef __PROSPERO__
++     write_gather_flush();   /* gathered writes reach the file before anything else looks at it */
++@@ -1740,7 +1747,13 @@ int server_get_unix_fd( HANDLE handle, unsigned int wanted_access, int *unix_fd,
++                                     !add_fd_to_cache( handle, fd, reply->type,
++                                                       reply->access, reply->options ));
++                 }
++-                else ret = STATUS_TOO_MANY_OPENED_FILES;
+++                else
+++                {
+++                    ret = STATUS_TOO_MANY_OPENED_FILES;
+++#ifdef __PROSPERO__
+++                    no_fd_type = reply->type;   /* Wine patch 1232: said below, outside the section */
+++#endif
+++                }
++             }
++             else if (reply->cacheable)
++             {
++@@ -1754,6 +1767,13 @@ int server_get_unix_fd( HANDLE handle, unsigned int wanted_access, int *unix_fd,
++     }
++     server_leave_uninterrupted_section( &fd_cache_mutex, &sigset );
++     give_back_fd_loan( loan );
+++#ifdef __PROSPERO__
+++    /* Wine patch 1232 (runtime .31): in a helper process, the server answered but its descriptor never came (the
+++     * title's sendmsg on this process's socket); the first PW_CHILDREN_HELPER_NO_FD_LOGGED said, all counted */
+++    if (no_fd_type >= 0 && pw_children_helper_counts( ps5_children_role() ) &&
+++        pw_children_no_fd_logged( __wine_ps5_helper_note( PW_CHILDREN_HELPER_NO_FD, 0 ) ))
+++        ERR( "helper process: no descriptor came for handle %p type %u\n", handle, (unsigned int)no_fd_type );
+++#endif
++ 
++ done:
++     if (!ret && ((access & wanted_access) != wanted_access))
++diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
++index 321ed07..2800c71 100644
++--- a/dlls/ntdll/unix/signal_x86_64.c
+++++ b/dlls/ntdll/unix/signal_x86_64.c
++@@ -121,7 +121,14 @@ __ASM_GLOBAL_FUNC( pw_native_syscall_at,
++ __attribute__((visibility("default")))
++ unsigned int __wine_prospero_native_wow64_caps( unsigned int version )
++ {
++-    return version == 1 ? __atomic_load_n( &pw_native_caps, __ATOMIC_ACQUIRE ) : 0;
+++    const unsigned int caps = version == 1 ? __atomic_load_n( &pw_native_caps, __ATOMIC_ACQUIRE ) : 0;
+++    static int said;
+++
+++    /* Wine patch 1232 (runtime .31): what wow64native read in a helper process, once (it needs 0x7) */
+++    if (ps5_children_role() == PW_CHILDREN_CHILD && !__atomic_exchange_n( &said, 1, __ATOMIC_RELAXED ))
+++        fprintf( stderr, "wine-ps5: helper process: wow64native asked for native caps (version %u): %#x, it needs 0x7\n",
+++                 version, caps );
+++    return caps;
++ }
++ 
++ static void pw_native_resolve_kernel(void)
++@@ -4102,6 +4109,12 @@ void signal_init_process( TEB *teb )
++     /* All nine raw registrations succeeded. The CPU backend still checks
++      * its own process/thread prerequisites before entering guest mode. */
++     __atomic_store_n( &pw_native_caps, pw_native_ready_caps(), __ATOMIC_RELEASE );
+++    /* Wine patch 1232 (runtime .31): in a helper process, what the readiness was made of */
+++    if (ps5_children_role() == PW_CHILDREN_CHILD)
+++        fprintf( stderr, "wine-ps5: helper process: native WoW64 caps %#x: libkernel syscall %d, sysarch %d, cs %#x, "
+++                 "ds %#x, xstate features %#llx, signal xstate size %u\n", pw_native_caps,
+++                 pw_native_kernel.syscall != 0, pw_native_kernel.sysarch != 0, cs64_sel, ds64_sel,
+++                 (unsigned long long)user_shared_data->XState.EnabledFeatures, xstate_size );
++     TRACE_(seh)( "PW_NATIVE_PROVIDER caps=%u syscall=%p sysarch=%p cs=%x ss=%x features=%llx xstate=%u avx_offset=%u avx_size=%u\n",
++                  pw_native_caps, (void *)pw_native_kernel.syscall,
++                  (void *)pw_native_kernel.sysarch, cs64_sel, ds64_sel,
++diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
++index 899fb8f..f06f15a 100644
++--- a/dlls/ntdll/unix/sync.c
+++++ b/dlls/ntdll/unix/sync.c
++@@ -3051,6 +3051,9 @@ NTSTATUS WINAPI NtQueryIoCompletion( HANDLE handle, IO_COMPLETION_INFORMATION_CL
++ /***********************************************************************
++  *             NtCreateSection (NTDLL.@)
++  */
+++#ifdef __PROSPERO__
+++#include "pw_children_rules.h"
+++#endif
++ NTSTATUS WINAPI NtCreateSection( HANDLE *handle, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attr,
++                                  const LARGE_INTEGER *size, ULONG protect,
++                                  ULONG sec_flags, HANDLE file )
++@@ -3099,6 +3102,14 @@ NTSTATUS WINAPI NtCreateSection( HANDLE *handle, ACCESS_MASK access, const OBJEC
++     SERVER_END_REQ;
++ 
++     free( objattr );
+++#ifdef __PROSPERO__
+++    /* Wine patch 1232 (runtime .31): a helper process counts its anonymous sections (the loader's end lines) */
+++    if (!file && !(sec_flags & SEC_IMAGE) && pw_children_helper_counts( ps5_children_role() ))
+++    {
+++        __wine_ps5_helper_note( PW_CHILDREN_HELPER_SECTIONS, 0 );
+++        if (ret) __wine_ps5_helper_note( PW_CHILDREN_HELPER_SECTIONS_REFUSED, 0 );
+++    }
+++#endif
++     return ret;
++ }
++ 
++diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
++index ed16a94..746e2be 100644
++--- a/dlls/ntdll/unix/unix_private.h
+++++ b/dlls/ntdll/unix/unix_private.h
++@@ -274,6 +274,9 @@ extern BOOL pw_sample_threads( const pthread_t *threads, const DWORD *tids, unsi
++                                unsigned int wait_ms, struct pw_sample_out *out );
++ /* PS5 PC Game Launcher (children, Wine patch 1155): PW_CHILDREN_OFF, _TITLE or _CHILD */
++ extern int ps5_children_role(void);
+++/* Wine patch 1232 (runtime .31): a helper process's counters (wine/ps5/pw_wine_dmem_ps5.c, pw_children_rules.h's
+++ * PW_CHILDREN_HELPER_*): the new count, or 0 */
+++extern unsigned int __wine_ps5_helper_note( unsigned int which, int error );
++ #endif
++ extern void server_leave_uninterrupted_section( pthread_mutex_t *mutex, sigset_t *sigset );
++ extern unsigned int server_select( const union select_op *select_op, data_size_t size, UINT flags,
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++index 5f0d867..1230ecf 100644
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -3114,7 +3114,22 @@ static NTSTATUS map_file_into_view( struct file_view *view, int fd, size_t start
++     if ((!removable || (flags & MAP_SHARED)) && host_addr == map_addr && host_size == map_size)
++     {
++         if (mmap( host_addr, host_size, prot, flags, fd, offset ) != MAP_FAILED)
+++        {
+++#ifdef __PROSPERO__
+++            /* Wine patch 1232 (runtime .31): a helper process counts the sections it maps (the loader's end lines) */
+++            if (pw_children_helper_counts( ps5_role() )) __wine_ps5_helper_note( PW_CHILDREN_HELPER_VIEWS, 0 );
+++#endif
++             return STATUS_SUCCESS;
+++        }
+++#ifdef __PROSPERO__
+++        if (pw_children_helper_counts( ps5_role() ))
+++        {
+++            const int error = errno;
+++
+++            __wine_ps5_helper_note( PW_CHILDREN_HELPER_MAP_FAILED, error );
+++            errno = error;
+++        }
+++#endif
++ 
++         switch (errno)
++         {
++diff --git a/server/handle.c b/server/handle.c
++index 2a3e31f..741b00a 100644
++--- a/server/handle.c
+++++ b/server/handle.c
++@@ -413,6 +413,20 @@ struct handle_table *copy_handle_table( struct process *process, struct process
++     return table;
++ }
++ 
+++#ifdef __PROSPERO__
+++/* Wine patch 1232: the handles a process holds (for a started program at its first thread: those it inherited) */
+++unsigned int ps5_count_handles( struct process *process )
+++{
+++    struct handle_table *table = process->handles;
+++    unsigned int count = 0;
+++    int i;
+++
+++    if (!table) return 0;
+++    for (i = 0; i <= table->last && i < table->count; i++) count += table->entries[i].ptr != NULL;
+++    return count;
+++}
+++#endif
+++
++ /* close a handle and decrement the refcount of the associated object */
++ unsigned int close_handle( struct process *process, obj_handle_t handle )
++ {
++@@ -687,6 +701,11 @@ DECL_HANDLER(dup_handle)
++         {
++             reply->handle = duplicate_handle( src, req->src_handle, dst,
++                                               req->access, req->attributes, req->options );
+++#ifdef __PROSPERO__
+++            /* Wine patch 1232: a handle from or into a started program */
+++            if (reply->handle && (ps5_children_remote( src ) || ps5_children_remote( dst )))
+++                ps5_children_census_note( PS5_CENSUS_DUP_HANDLE );
+++#endif
++             release_object( dst );
++         }
++         /* close the handle no matter what happened */
++diff --git a/server/mapping.c b/server/mapping.c
++index e6926e4..5c956dd 100644
++--- a/server/mapping.c
+++++ b/server/mapping.c
++@@ -1371,6 +1371,8 @@ static struct fd *mapping_get_fd( struct object *obj )
++         set_error( STATUS_NOT_SUPPORTED );
++         return NULL;
++     }
+++    /* Wine patch 1232: a section's descriptor (a shared memory object of the title's) for a started program */
+++    if (current && ps5_children_remote( current->process )) ps5_children_census_note( PS5_CENSUS_SECTION_FD );
++ #endif
++     return (struct fd *)grab_object( mapping->fd );
++ }
++@@ -1831,6 +1833,9 @@ DECL_HANDLER(map_view)
++         view->committed = mapping->committed ? (struct ranges *)grab_object( mapping->committed ) : NULL;
++         view->shared    = NULL;
++         add_process_view( current, view );
+++#ifdef __PROSPERO__
+++        if (ps5_children_remote( current->process )) ps5_children_census_note( PS5_CENSUS_SECTION_VIEW );  /* 1232 */
+++#endif
++     }
++ 
++ done:
++diff --git a/server/request.c b/server/request.c
++index 81fe8f4..2e68121 100644
++--- a/server/request.c
+++++ b/server/request.c
++@@ -284,6 +284,9 @@ static void call_req_handler( struct thread *thread )
++     current = thread;
++     current->ps5_last_req = req;
++     current->ps5_last_req_time = monotonic_time;
+++#ifdef __PROSPERO__
+++    if (current->ps5_remote) ps5_children_census_request( current );  /* Wine patch 1232 */
+++#endif
++     current->reply_size = 0;
++     clear_error();
++     memset( &reply, 0, sizeof(reply) );
++@@ -778,6 +781,20 @@ int send_client_fd( struct process *process, int fd, obj_handle_t handle )
++     ret = sendmsg( get_unix_fd( process->msg_fd ), &msghdr, 0 );
++ 
++     if (ret == sizeof(handle)) return 0;
+++#ifdef __PROSPERO__
+++    /* Wine patch 1232: a descriptor a started program never got (its errno, the first 8) */
+++    if (ps5_children_remote( process ))
+++    {
+++        static unsigned int failed;
+++        const int error = ret < 0 ? errno : 0;
+++
+++        ps5_children_census_note( PS5_CENSUS_FD_SEND_FAILED );
+++        if (++failed <= 8)
+++            fprintf( stderr, "wine-ps5: a descriptor for program pid %d not sent: sendmsg %d, errno %d (%u failed)\n",
+++                     process->unix_pid, ret, error, failed );
+++        errno = error;
+++    }
+++#endif
++ 
++     if (ret >= 0)
++     {
++diff --git a/server/thread.c b/server/thread.c
++index d93e4f4..c5a110c 100644
++--- a/server/thread.c
+++++ b/server/thread.c
++@@ -72,12 +72,24 @@
++  * relaxed atomics: a census, not a lock). Without started programs every
++  * figure stays 0. */
++ static struct pw_children_census ps5_census;
+++/* Wine patch 1232 (runtime .31): each started process's pid, threads, last
+++ * request (the server's monotonic time) and requests, written by the server's
+++ * thread only, read by the title's census */
+++static int32_t ps5_census_pids[PW_CHILDREN_CENSUS_PROCESSES];
+++static uint32_t ps5_census_threads[PW_CHILDREN_CENSUS_PROCESSES];
+++static uint32_t ps5_census_requests[PW_CHILDREN_CENSUS_PROCESSES];
+++static int64_t ps5_census_last[PW_CHILDREN_CENSUS_PROCESSES];
++ 
++ static void ps5_census_add( uint32_t *field, int delta )
++ {
++     __atomic_add_fetch( field, (uint32_t)delta, __ATOMIC_RELAXED );
++ }
++ 
+++static int ps5_census_slot( const struct process *process, int take )
+++{
+++    return pw_children_census_slot( ps5_census_pids, PW_CHILDREN_CENSUS_PROCESSES, process->unix_pid, take );
+++}
+++
++ int ps5_children_remote( const struct process *process )
++ {
++     return process && pw_children_remote_process( process->unix_pid, getpid() );
++@@ -85,29 +97,67 @@ int ps5_children_remote( const struct process *process )
++ 
++ void ps5_children_note_process( struct process *process, int alive )
++ {
+++    int slot;
+++
++     if (alive && !process->ps5_remote && ps5_children_remote( process ))
++     {
++         process->ps5_remote = 1;
++         ps5_census_add( &ps5_census.processes, 1 );
+++        /* Wine patch 1232: listed, its start as its last request */
+++        if ((slot = ps5_census_slot( process, 1 )) >= 0)
+++        {
+++            __atomic_store_n( &ps5_census_threads[slot], 0, __ATOMIC_RELAXED );
+++            __atomic_store_n( &ps5_census_requests[slot], 0, __ATOMIC_RELAXED );
+++            __atomic_store_n( &ps5_census_last[slot], monotonic_time, __ATOMIC_RELAXED );
+++            __atomic_store_n( &ps5_census_pids[slot], process->unix_pid, __ATOMIC_RELEASE );
+++        }
++     }
++     else if (!alive && process->ps5_remote)
++     {
++         process->ps5_remote = 0;
++         ps5_census_add( &ps5_census.processes, -1 );
+++        if ((slot = ps5_census_slot( process, 0 )) >= 0)
+++            __atomic_store_n( &ps5_census_pids[slot], 0, __ATOMIC_RELEASE );
++     }
++ }
++ 
++ static void ps5_children_note_thread( struct thread *thread, int alive )
++ {
+++    int slot;
+++
++     if (alive && !thread->ps5_remote && ps5_children_remote( thread->process ))
++     {
++         thread->ps5_remote = 1;
++         ps5_census_add( &ps5_census.threads, 1 );
+++        if ((slot = ps5_census_slot( thread->process, 0 )) >= 0) ps5_census_add( &ps5_census_threads[slot], 1 );
++     }
++     else if (!alive && thread->ps5_remote)
++     {
++         thread->ps5_remote = 0;
++         ps5_census_add( &ps5_census.threads, -1 );
+++        if ((slot = ps5_census_slot( thread->process, 0 )) >= 0) ps5_census_add( &ps5_census_threads[slot], -1 );
+++    }
+++}
+++
+++/* Wine patch 1232: a started program's thread made a request (request.c) */
+++void ps5_children_census_request( struct thread *thread )
+++{
+++    int slot;
+++
+++    if (!thread->ps5_remote || (slot = ps5_census_slot( thread->process, 0 )) < 0) return;
+++    __atomic_store_n( &ps5_census_last[slot], monotonic_time, __ATOMIC_RELAXED );
+++    ps5_census_add( &ps5_census_requests[slot], 1 );
+++}
+++
+++/* Wine patch 1232: what started programs do with the title's sections and descriptors */
+++void ps5_children_census_note( int what )
+++{
+++    switch (what)
+++    {
+++    case PS5_CENSUS_SECTION_FD: ps5_census_add( &ps5_census.section_fds, 1 ); break;
+++    case PS5_CENSUS_SECTION_VIEW: ps5_census_add( &ps5_census.section_views, 1 ); break;
+++    case PS5_CENSUS_FD_SEND_FAILED: ps5_census_add( &ps5_census.fd_send_failed, 1 ); break;
+++    case PS5_CENSUS_DUP_HANDLE: ps5_census_add( &ps5_census.dup_handles, 1 ); break;
++     }
++ }
++ 
++@@ -123,13 +173,43 @@ void ps5_children_census_uncached(void)
++ 
++ DECLSPEC_EXPORT void pw_wineserver_children_census( struct pw_children_census *out )
++ {
+++    uint32_t asked;
+++
++     if (!out) return;
++-    out->version = PW_CHILDREN_CENSUS_VERSION;
+++    asked = out->version;
+++    out->version = 1;
++     out->processes = __atomic_load_n( &ps5_census.processes, __ATOMIC_RELAXED );
++     out->threads = __atomic_load_n( &ps5_census.threads, __ATOMIC_RELAXED );
++     out->fds = pw_children_census_fds( out->processes, out->threads );
++     out->sections = __atomic_load_n( &ps5_census.sections, __ATOMIC_RELAXED );
++     out->uncached = __atomic_load_n( &ps5_census.uncached, __ATOMIC_RELAXED );
+++    /* Wine patch 1232: version 2 only for a caller that asked for it (an older title's structure is smaller) */
+++    if (pw_children_census_wants_v2( asked ))
+++    {
+++        const timeout_t now = monotonic_counter();
+++        unsigned int i, listed = 0;
+++
+++        out->section_fds = __atomic_load_n( &ps5_census.section_fds, __ATOMIC_RELAXED );
+++        out->section_views = __atomic_load_n( &ps5_census.section_views, __ATOMIC_RELAXED );
+++        out->fd_send_failed = __atomic_load_n( &ps5_census.fd_send_failed, __ATOMIC_RELAXED );
+++        out->dup_handles = __atomic_load_n( &ps5_census.dup_handles, __ATOMIC_RELAXED );
+++        out->inherited = __atomic_load_n( &ps5_census.inherited, __ATOMIC_RELAXED );
+++        memset( out->process, 0, sizeof(out->process) );
+++        for (i = 0; i < PW_CHILDREN_CENSUS_PROCESSES; i++)
+++        {
+++            const int32_t pid = __atomic_load_n( &ps5_census_pids[i], __ATOMIC_ACQUIRE );
+++            struct pw_children_census_process *p = &out->process[listed];
+++
+++            if (pid <= 0) continue;
+++            p->pid = pid;
+++            p->threads = __atomic_load_n( &ps5_census_threads[i], __ATOMIC_RELAXED );
+++            p->requests = __atomic_load_n( &ps5_census_requests[i], __ATOMIC_RELAXED );
+++            p->idle_ms = pw_children_census_idle_ms( now, __atomic_load_n( &ps5_census_last[i], __ATOMIC_RELAXED ) );
+++            listed++;
+++        }
+++        out->listed = listed;
+++        out->version = PW_CHILDREN_CENSUS_VERSION;
+++    }
++ }
++ #endif
++ 
++@@ -2016,6 +2096,14 @@ DECL_HANDLER(init_first_thread)
++ #ifdef __PROSPERO__
++     ps5_children_note_process( process, 1 );  /* Wine patch 1162 */
++     ps5_children_note_thread( current, 1 );
+++    /* Wine patch 1232: the handles a started program has when it starts are those it inherited */
+++    if (process->ps5_remote)
+++    {
+++        const unsigned int handles = ps5_count_handles( process );
+++
+++        ps5_census_add( &ps5_census.inherited, (int)handles );
+++        fprintf( stderr, "wine-ps5: program pid %d inherited %u handles\n", process->unix_pid, handles );
+++    }
++ #endif
++ 
++     if (!process->parent_id)
++diff --git a/server/thread.h b/server/thread.h
++index a414185..ec68069 100644
++--- a/server/thread.h
+++++ b/server/thread.h
++@@ -54,6 +54,11 @@ extern int ps5_children_remote( const struct process *process );
++ extern void ps5_children_note_process( struct process *process, int alive );
++ extern void ps5_children_census_section( int delta );
++ extern void ps5_children_census_uncached(void);
+++/* Wine patch 1232 (runtime .31) */
+++enum { PS5_CENSUS_SECTION_FD, PS5_CENSUS_SECTION_VIEW, PS5_CENSUS_FD_SEND_FAILED, PS5_CENSUS_DUP_HANDLE };
+++extern void ps5_children_census_note( int what );
+++extern void ps5_children_census_request( struct thread *thread );
+++extern unsigned int ps5_count_handles( struct process *process );
++ #endif
++ 
++ struct thread
+diff --git a/wine/ps5/children/pw_children_budget.h b/wine/ps5/children/pw_children_budget.h
+index bcff048..9bd3c2a 100644
+--- a/wine/ps5/children/pw_children_budget.h
++++ b/wine/ps5/children/pw_children_budget.h
+@@ -178,17 +178,92 @@ static inline uint64_t pw_children_live_mappings( uint64_t mmaps, uint64_t munma
+ 
+ /* ---- the server's census (Wine patch 1162, pw_wineserver_children_census) ---- */
+ 
+-#define PW_CHILDREN_CENSUS_VERSION 1u
++/* Runtime .31 (Wine patch 1232): version 2 adds how the started programs use the
++ * title's sections and descriptors, and each one's last request. The caller
++ * sets version to the highest it reads before the call; a server fills the
++ * version 2 fields only for a caller that asked for them (an older title
++ * zeroes the structure: version 1 figures only, in its smaller structure),
++ * and always says its own version. */
++#define PW_CHILDREN_CENSUS_VERSION 2u
++enum
++{
++    PW_CHILDREN_CENSUS_PROCESSES = 8,      /* started processes listed one by one */
++    PW_CHILDREN_CENSUS_IDLE_MS = 5000,     /* a listed process without a request for longer is idle */
++};
++#define PW_CHILDREN_CENSUS_NEVER UINT32_MAX   /* idle_ms of a process the census cannot time */
++
++struct pw_children_census_process
++{
++    int32_t pid;               /* its native pid, 0: an empty entry */
++    uint32_t threads;          /* its threads the server knows */
++    uint32_t idle_ms;          /* since its last request (or since it started), PW_CHILDREN_CENSUS_NEVER: unknown */
++    uint32_t requests;         /* requests it made (wraps) */
++};
++
+ struct pw_children_census
+ {
+-    uint32_t version;          /* PW_CHILDREN_CENSUS_VERSION */
++    uint32_t version;          /* in: the highest the caller reads; out: the server's, PW_CHILDREN_CENSUS_VERSION */
+     uint32_t processes;        /* processes of other native pids the server knows (started programs) */
+     uint32_t threads;          /* their threads */
+     uint32_t fds;              /* the server's descriptors for them: pw_children_census_fds */
+     uint32_t sections;         /* live anonymous sections they created (shared memory objects in the title) */
+     uint32_t uncached;         /* files and directories handed to them uncached since the start */
++    /* version 2 (runtime .31) */
++    uint32_t section_fds;      /* a section's descriptor sent to one of them (the title's shared memory object) */
++    uint32_t section_views;    /* views of a section they mapped */
++    uint32_t fd_send_failed;   /* a descriptor the server could not send to one of them */
++    uint32_t dup_handles;      /* handles duplicated from or into one of them */
++    uint32_t inherited;        /* handles they had when their first thread started */
++    uint32_t listed;           /* entries in process[] (the rest were not listed: more than PW_CHILDREN_CENSUS_PROCESSES) */
++    struct pw_children_census_process process[PW_CHILDREN_CENSUS_PROCESSES];
+ };
+ 
++/* Whether a census answer carries the version 2 figures. */
++static inline int pw_children_census_v2( const struct pw_children_census *census )
++{
++    return census && census->version >= 2;
++}
++
++/* The server's side: whether it fills the version 2 fields for a caller who
++ * set version to `asked` before the call. */
++static inline int pw_children_census_wants_v2( uint32_t asked )
++{
++    return asked >= 2 && asked < 0x10000u;
++}
++
++/* Milliseconds between two of the server's monotonic times (100 ns units),
++ * PW_CHILDREN_CENSUS_NEVER when `last` is unknown (0) or in the future. */
++static inline uint32_t pw_children_census_idle_ms( int64_t now, int64_t last )
++{
++    int64_t ms;
++
++    if (last <= 0 || now < last) return PW_CHILDREN_CENSUS_NEVER;
++    ms = (now - last) / 10000;
++    return ms >= (int64_t)PW_CHILDREN_CENSUS_NEVER ? PW_CHILDREN_CENSUS_NEVER - 1 : (uint32_t)ms;
++}
++
++/* The title's side (runtime .31): whether a listed process is idle - alive in
++ * the server, with threads, and no request for more than
++ * PW_CHILDREN_CENSUS_IDLE_MS. */
++static inline int pw_children_census_idle( const struct pw_children_census_process *p )
++{
++    return p && p->pid > 0 && p->threads && p->idle_ms != PW_CHILDREN_CENSUS_NEVER &&
++           p->idle_ms > PW_CHILDREN_CENSUS_IDLE_MS;
++}
++
++/* The server's table of listed processes: the entry for pid (taking a free
++ * one when `take`), or -1. Entries are free when their pid is 0. */
++static inline int pw_children_census_slot( const int32_t *pids, unsigned int count, int32_t pid, int take )
++{
++    unsigned int i;
++
++    if (!pids || pid <= 0) return -1;
++    for (i = 0; i < count; i++) if (pids[i] == pid) return (int)i;
++    if (!take) return -1;
++    for (i = 0; i < count; i++) if (!pids[i]) return (int)i;
++    return -1;
++}
++
+ static inline uint32_t pw_children_census_fds( uint32_t processes, uint32_t threads )
+ {
+     return processes * PW_CHILDREN_FDS_PER_PROCESS + threads * PW_CHILDREN_FDS_PER_THREAD;
+diff --git a/wine/ps5/children/pw_children_rules.h b/wine/ps5/children/pw_children_rules.h
+index 2405702..d4ffb32 100644
+--- a/wine/ps5/children/pw_children_rules.h
++++ b/wine/ps5/children/pw_children_rules.h
+@@ -247,4 +247,40 @@ static inline int pw_children_flex_takes( unsigned int mib, uint64_t held, uint6
+     return bytes && held <= limit && bytes <= limit - held;
+ }
+ 
++/* Runtime .31 (Wine patch 1232; .30 on the console: Antstream's renderer
++ * helper never created a section and stopped talking to the server after
++ * about 3.5 s): a helper's ntdll counts what it does with sections and the
++ * descriptors the server sends it, for the loader's end lines
++ * (__wine_ps5_fallback_stats, wine/ps5/pw_wine_dmem_ps5.c, after its four
++ * fallback figures). Only a helper counts (pw_children_helper_counts); the
++ * title and a process without a role change nothing. */
++enum
++{
++    PW_CHILDREN_HELPER_SECTIONS = 0,      /* anonymous NtCreateSection calls */
++    PW_CHILDREN_HELPER_SECTIONS_REFUSED,  /* of those, refused by the server */
++    PW_CHILDREN_HELPER_VIEWS,             /* a section's descriptor mapped (map_file_into_view) */
++    PW_CHILDREN_HELPER_MAP_FAILED,        /* that mmap refused */
++    PW_CHILDREN_HELPER_MAP_ERRNO,         /* the first refusal's errno (not a count) */
++    PW_CHILDREN_HELPER_NO_FD,             /* server_get_unix_fd: the server answered, no descriptor came */
++    PW_CHILDREN_HELPER_COUNTERS,
++    PW_CHILDREN_HELPER_NO_FD_LOGGED = 8,  /* "no descriptor came" ERR lines, then counted only */
++};
++
++static inline int pw_children_helper_counts( int role )
++{
++    return role == PW_CHILDREN_CHILD;
++}
++
++/* Whether `which` is a count (the errno entry is not). */
++static inline int pw_children_helper_counter( unsigned int which )
++{
++    return which < PW_CHILDREN_HELPER_COUNTERS && which != PW_CHILDREN_HELPER_MAP_ERRNO;
++}
++
++/* Whether the n-th (1-based) "no descriptor came" line is logged. */
++static inline int pw_children_no_fd_logged( uint64_t n )
++{
++    return n >= 1 && n <= PW_CHILDREN_HELPER_NO_FD_LOGGED;
++}
++
+ #endif
+diff --git a/wine/ps5/children/pw_children_wire.h b/wine/ps5/children/pw_children_wire.h
+index a80160f..67d5123 100644
+--- a/wine/ps5/children/pw_children_wire.h
++++ b/wine/ps5/children/pw_children_wire.h
+@@ -87,7 +87,10 @@ enum
+     PW_CHILDREN_MEMORY = 10,   /* loader -> title: payload struct pw_children_memory (P3) */
+     PW_CHILDREN_RESOLVE = 11,  /* loader -> title (runtime .30): payload struct pw_children_resolve, extra = its id */
+     PW_CHILDREN_RESOLVED = 12, /* title -> loader (runtime .30): payload struct pw_children_resolved, extra = the id */
+-    PW_CHILDREN_FRAME_LAST = PW_CHILDREN_RESOLVED,
++    PW_CHILDREN_PROBE = 13,    /* title -> loader (runtime .31): an anonymous shared memory object as the one right,
++                                * payload struct pw_children_probe */
++    PW_CHILDREN_PROBED = 14,   /* loader -> title (runtime .31): payload struct pw_children_probed */
++    PW_CHILDREN_FRAME_LAST = PW_CHILDREN_PROBED,
+ };
+ 
+ struct pw_children_frame
+@@ -145,6 +148,66 @@ static inline int pw_children_resolve_ok( const struct pw_children_resolve *r )
+            memchr( r->name, 0, sizeof(r->name) ) != NULL;
+ }
+ 
++/* Runtime .31: the section probe. Wine gives a helper its anonymous sections as the title's shared memory objects
++ * (shm_open(SHM_ANON) in the server, the descriptor sent on the helper's socket); the title makes one the same way,
++ * writes a pattern, sends it, and the loader maps it shared, checks the pattern, writes its answer in the second half
++ * and unmaps it. The title then reads the answer through its own view: whether a helper can use the title's shared
++ * memory at all, before Wine needs it. Never fatal; once per program. */
++enum
++{
++    PW_CHILDREN_PROBE_BYTES = 64 * 1024,
++    PW_CHILDREN_PROBE_OK = 1,
++    PW_CHILDREN_PROBE_BAD = 2,          /* read or written, but not the pattern */
++    PW_CHILDREN_PROBE_NOT_TRIED = 0,
++};
++struct pw_children_probe
++{
++    uint32_t bytes;                     /* the object's size, PW_CHILDREN_PROBE_BYTES */
++    uint32_t seed;                      /* the pattern's */
++};
++_Static_assert( sizeof(struct pw_children_probe) == 8, "a probe frame is part of the wire" );
++struct pw_children_probed
++{
++    int32_t map_errno;                  /* 0 mapped, an errno, or -1: no descriptor came */
++    int32_t read;                       /* PW_CHILDREN_PROBE_OK, _BAD or _NOT_TRIED */
++    int32_t wrote;                      /* PW_CHILDREN_PROBE_OK or _NOT_TRIED */
++    uint32_t seed;                      /* the request's */
++};
++_Static_assert( sizeof(struct pw_children_probed) == 16, "a probed frame is part of the wire" );
++
++/* The pattern's byte at `at` of half `half` (0: the title's, 1: the loader's answer). */
++static inline uint8_t pw_children_probe_byte( uint32_t seed, int half, size_t at )
++{
++    const uint32_t x = seed * 2654435761u + (uint32_t)at * 40503u + (half ? 0x5au : 0xa5u);
++    return (uint8_t)(x ^ (x >> 13) ^ (x >> 24));
++}
++
++/* Writes half `half` of the pattern into a view of `bytes` (each half is bytes / 2). */
++static inline void pw_children_probe_fill( uint8_t *view, size_t bytes, uint32_t seed, int half )
++{
++    const size_t n = bytes / 2, base = half ? n : 0;
++    size_t i;
++
++    if (!view) return;
++    for (i = 0; i < n; i++) view[base + i] = pw_children_probe_byte( seed, half, i );
++}
++
++/* PW_CHILDREN_PROBE_OK when half `half` of the view holds the pattern, else PW_CHILDREN_PROBE_BAD. */
++static inline int pw_children_probe_check( const uint8_t *view, size_t bytes, uint32_t seed, int half )
++{
++    const size_t n = bytes / 2, base = half ? n : 0;
++    size_t i;
++
++    if (!view || !n) return PW_CHILDREN_PROBE_BAD;
++    for (i = 0; i < n; i++) if (view[base + i] != pw_children_probe_byte( seed, half, i )) return PW_CHILDREN_PROBE_BAD;
++    return PW_CHILDREN_PROBE_OK;
++}
++
++static inline const char *pw_children_probe_name( int result )
++{
++    return result == PW_CHILDREN_PROBE_OK ? "ok" : result == PW_CHILDREN_PROBE_BAD ? "bad" : "not-tried";
++}
++
+ /* Steps the loader names when it fails (FAILED, its log). */
+ enum
+ {
+@@ -311,6 +374,8 @@ static inline long pw_children_frame_payload( uint32_t kind )
+     case PW_CHILDREN_MEMORY: return (long)sizeof(struct pw_children_memory);
+     case PW_CHILDREN_RESOLVE: return (long)sizeof(struct pw_children_resolve);
+     case PW_CHILDREN_RESOLVED: return (long)sizeof(struct pw_children_resolved);
++    case PW_CHILDREN_PROBE: return (long)sizeof(struct pw_children_probe);
++    case PW_CHILDREN_PROBED: return (long)sizeof(struct pw_children_probed);
+     default: return 0;
+     }
+ }
+diff --git a/wine/ps5/pw_wine_dmem_ps5.c b/wine/ps5/pw_wine_dmem_ps5.c
+index 2c7ab8f..12f6570 100644
+--- a/wine/ps5/pw_wine_dmem_ps5.c
++++ b/wine/ps5/pw_wine_dmem_ps5.c
+@@ -206,20 +206,41 @@ static int fallback(void *context, uintptr_t address, size_t bytes, unsigned pro
+ static const PwWineDmemOps ops = { NULL, PAGE, reserve, allocate, map, protect, unmap, release, fallback };
+ static PwWineDmem dmem;
+ 
++/* Runtime .31 (Wine patch 1232): a helper process's sections and the descriptors the server sends it
++ * (pw_children_rules.h, PW_CHILDREN_HELPER_*); Wine's sync.c, virtual.c and server.c count here, in a helper only. */
++static uint64_t helper_counts[PW_CHILDREN_HELPER_COUNTERS];
++
++/* Adds one to a helper counter (the first refused map's errno kept): the new count (at most 2^32 - 1), or 0. Atomics
++ * only: called with Wine's locks held and signals blocked. unsigned int, as Wine's unix_private.h declares it. */
++unsigned int __wine_ps5_helper_note(unsigned int which, int error)
++{
++    uint64_t n, none = 0;
++    if (!pw_children_helper_counter(which)) return 0;
++    n = __atomic_add_fetch(&helper_counts[which], 1, __ATOMIC_RELAXED);
++    if (which == PW_CHILDREN_HELPER_MAP_FAILED && error > 0)
++        (void)__atomic_compare_exchange_n(&helper_counts[PW_CHILDREN_HELPER_MAP_ERRNO], &none, (uint64_t)error, 0,
++                                          __ATOMIC_RELAXED, __ATOMIC_RELAXED);
++    return n > 0xffffffffu ? 0xffffffffu : (unsigned int)n;
++}
++
+ /* Runtime .30: the fallback's flexible memory now and at most, its maps and refusals, for the helper's end lines
+- * (native/child/pw_child.c). Returns how many counters there are. */
++ * (native/child/pw_child.c); runtime .31: then the helper counters above (sections asked, refused, views mapped,
++ * maps refused, the first refusal's errno, descriptors that did not come). Returns how many counters there are. */
++enum { FALLBACK_STATS = 4, ALL_STATS = FALLBACK_STATS + PW_CHILDREN_HELPER_COUNTERS };
+ unsigned int __wine_ps5_fallback_stats(uint64_t *out, unsigned int count)
+ {
+     PwWineDmemStats stats = { 0 };
+-    uint64_t values[4];
++    uint64_t values[ALL_STATS];
+ 
+     pw_wine_dmem_stats(&dmem, &stats);
+     values[0] = stats.flexible_bytes;
+     values[1] = stats.peak_flexible_bytes;
+     values[2] = stats.flexible_maps;
+     values[3] = stats.flexible_refused;
+-    for (unsigned int i = 0; i < count && i < 4; i++) out[i] = values[i];
+-    return 4;
++    for (unsigned int i = 0; i < PW_CHILDREN_HELPER_COUNTERS; i++)
++        values[FALLBACK_STATS + i] = __atomic_load_n(&helper_counts[i], __ATOMIC_RELAXED);
++    for (unsigned int i = 0; out && i < count && i < ALL_STATS; i++) out[i] = values[i];
++    return ALL_STATS;
+ }
+ static PwWineDmemRun runs[RUNS];
+ /* 0 before the self-check, 1 in use, -1 refused: every call passes. */
+-- 
+2.55.0
+

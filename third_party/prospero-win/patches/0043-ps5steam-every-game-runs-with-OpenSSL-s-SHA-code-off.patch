@@ -1,0 +1,56 @@
+From 07953aae319a17fe1fd1162862e8cd69419a3e9b Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 3 Nov 2026 02:10:00 +0100
+Subject: [PATCH] ps5steam: every game runs with OpenSSL's SHA code off, as
+ Proton does
+
+OpenSSL 1.0.2 up to 1.0.2k, which games bundle (Unreal Engine 4.13 to
+4.21 among them), crashes on a CPU with the SHA instructions, as the
+console's has. The title sets OPENSSL_ia32cap=:~0x20000000 for every
+game, as Proton does (from PC5's 0025, bornaradusin/PC5, LGPL-2.1+).
+---
+ native/wine64_main.c | 7 ++++++-
+ src/pw_wine_start.h  | 2 +-
+ 2 files changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 5e4d3cd..98a9835 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1379,7 +1379,7 @@ int main(int argc, char **argv)
+ {
+     static char prefix[PW_WINE_LIBRARY_PATH + PW_APP_ID_CAPACITY], desktop[24], view[8] = "window";
+     static char radv_cache[PW_WINE_LIBRARY_PATH + 16];
+-    enum { WINE64_FIXED_ENV_COUNT = 8,
++    enum { WINE64_FIXED_ENV_COUNT = 9,
+            WINE64_PROFILE_ENV_CAPACITY = 3 + PW_GAME_GRAPHICS_ENV_MAX + PW_GAME_RUNTIME_ENV_MAX + PW_GAME_CPU_ENV_MAX +
+                                          PW_GAME_CLOCK_ENV_MAX + PW_GAME_DEBUG_ENV_MAX };
+     static PwWineStartEnv extra[WINE64_FIXED_ENV_COUNT + WINE64_PROFILE_ENV_CAPACITY] = {
+@@ -1405,6 +1405,11 @@ int main(int argc, char **argv)
+          * each (mesa_cache.db, its index), kept open for the device's life:
+          * 100 of the about 250 files a title may hold. One part keeps two. */
+         { "MESA_DISK_CACHE_DATABASE_NUM_PARTS", "1" },
++        /* PS5 PC Game Launcher (0.2.0-ps5steam.15, from PC5's 0025): OpenSSL 1.0.2 up
++         * to 1.0.2k, which games bundle (Unreal Engine 4.13 to 4.21 among them),
++         * crashes on a CPU with the SHA instructions, as the console's has: its
++         * SHA code is left out, as Proton does for every game. */
++        { "OPENSSL_ia32cap", ":~0x20000000" },
+         { NULL, NULL }, { NULL, NULL }, { NULL, NULL }, { NULL, NULL }, /* profile-specific environment */
+     };
+     _Static_assert(sizeof(extra) / sizeof(extra[0]) ==
+diff --git a/src/pw_wine_start.h b/src/pw_wine_start.h
+index f09d980..2645cb2 100644
+--- a/src/pw_wine_start.h
++++ b/src/pw_wine_start.h
+@@ -18,7 +18,7 @@
+ #include "pw_wine_launch.h"
+ 
+ enum {
+-    PW_WINE_START_MAX_ENV = 25,
++    PW_WINE_START_MAX_ENV = 32,
+     /* wine, the executable and every word a profile's arguments may split into */
+     PW_WINE_START_MAX_ARGS = 2 + PW_WINE_LAUNCH_WORDS,
+     /* Stages, reported so a failed start names where it stopped. */
+-- 
+2.55.0
+

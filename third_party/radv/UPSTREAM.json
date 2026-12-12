@@ -1,0 +1,61 @@
+{
+  "component": "RADV (Mesa Vulkan driver for AMD) with the PS5 winsys, linked statically into the --gpu native flavour",
+  "license": "Mesa: MIT (PS5 winsys and wsi_common_videoout.c SPDX MIT); PS5 platform layer and build recipe: GPL-3.0-or-later; dlmalloc 2.8.6 and musl 1.2.5 regex inside libps5platform.a: MIT; zlib (meson wrap): Zlib",
+  "sources": {
+    "mesa": {
+      "repository": "https://github.com/mihawk-99/PS5_Mesa",
+      "revision": "1ba9874f478657ccf6da72ce55f0260164cc0bd0",
+      "note": "Mesa 26.2.0 + PS5 winsys, -Dradv-winsys=ps5; equals PS5_Vulkan f410e67's pin"
+    },
+    "sdk_fork": {
+      "repository": "https://github.com/mihawk-99/PS5_PayloadSDK",
+      "revision": "611893fc25ef3e138f5bc2c90d829d8b58174cd2",
+      "base_release": "https://github.com/ps5-payload-dev/sdk/releases/download/v0.42/ps5-payload-sdk.zip",
+      "base_release_sha256": "8cfbc7cd5811e719eb4f0c47eea668d3dc7b40bc8ab11c4a5031d40c23ec02da",
+      "note": "used only to build the archive and libps5platform.a; our own objects keep SDK v0.44"
+    },
+    "ps5_vulkan": {
+      "repository": "https://github.com/mihawk-99/PS5_Vulkan",
+      "revision": "f410e67a0241b3e8edcdbcd2a9b285dfc4a412ed",
+      "note": "meson cross file tooling/radv/ps5-cross.ini, linker script tooling/psbc/ps5-pie-unwind.ld, link recipe tools/radv-link.sh (ported to scripts/native_app.py)"
+    },
+    "clang_rt_builtins": {
+      "url": "http://archive.ubuntu.com/ubuntu/pool/universe/l/llvm-toolchain-18/libclang-rt-18-dev_18.1.8-20ubuntu11_amd64.deb",
+      "deb_sha256": "e7077f4fda48dcac60df1d99beca2d784300ae654d1f660ec904f206edb4d576",
+      "member": "usr/lib/llvm-18/lib/clang/18/lib/linux/libclang_rt.builtins-x86_64.a",
+      "member_sha256": "61002d0f8fa316a09db9c97f47744cfa5866862e9dc3fdd554d7cf6fdc3c2566",
+      "license": "Apache-2.0 WITH LLVM-exception"
+    },
+    "vulkan_headers": {
+      "url": "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.354.tar.gz",
+      "tag": "v1.4.354",
+      "sha256": "4ca3606e57728febf8aef097c9d7ba6c52385955bb4a6dc06fcf9fc3d76541de",
+      "license": "Apache-2.0 OR MIT",
+      "note": "same VK_HEADER_VERSION (354) as PS5_Mesa 1ba9874 include/vulkan; host compile checks and tests only, the --gpu link uses the headers exported with the archive"
+    },
+    "glslang": {
+      "url": "https://github.com/KhronosGroup/glslang/archive/refs/tags/14.0.0.tar.gz",
+      "tag": "14.0.0",
+      "sha256": "80bbb916a23e94ea9cbfb1acb5d1a44a7e0c9613bcf5b5947c03f2273bdc92b0",
+      "license": "BSD-3-Clause, BSD-2-Clause, MIT, Apache-2.0, GPL-3.0-or-later WITH Bison-exception (glslang LICENSE.txt); build tool only, nothing linked",
+      "note": "same release as Ubuntu 24.04 glslang-tools in the image; regenerates src/shaders/*.spv.inc"
+    }
+  },
+  "docker": {
+    "dockerfile": "docker/radv/Dockerfile",
+    "base_image": "ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac",
+    "platform": "linux/arm64 (native on Apple silicon; linux/amd64 also works, slower)",
+    "archive_build_flags": "meson options of PS5_Vulkan tools/build-radv.sh release + -Dc_args/-Dcpp_args=-fvisibility-externs-nodllstorageclass=keep (clang 18 PS5 target would otherwise turn Mesa's hidden weak entry points into unresolvable weak imports)",
+    "compiler": "Ubuntu clang 18.1.3 (llvm-18 package of the image; upstream used clang 22)",
+    "note": "no bind mounts: artifacts leave the container with docker cp, test sources enter as a tar stream"
+  },
+  "artifacts_dir": ".toolchain/radv/1ba9874f4786/radv",
+  "artifacts_sha256": {
+    "lib/libvulkan_radeon.ps5.a": "c8fe8a14e1a6c77fd921b65242ac95d71de874f23811fb4612a8479eb553410b",
+    "lib/libps5platform.a": "3e98547c58ea7d780c906bbf7406d202e54e4be40c4ded50dd514c56f2128feb",
+    "lib/libclang_rt.builtins-x86_64.a": "61002d0f8fa316a09db9c97f47744cfa5866862e9dc3fdd554d7cf6fdc3c2566",
+    "ld/ps5-pie-unwind.ld": "fed519884d92e96b079e6b2b3421de06d192be474dd323e7e2b35ac25478adbf"
+  },
+  "vulkan_headers_dir": ".toolchain/vulkan-headers/v1.4.354/include",
+  "glslang_dir": ".toolchain/glslang/14.0.0"
+}

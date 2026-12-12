@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# PS5 PC Game Launcher - runtime .4 video (PC5 0009/0011/0037 ported as the fork's
+# 0006-0008; .local/runtime04/video/INTEGRATION.md): docker/runtime/Dockerfile.wineps5's
+# image plus nasm, which tools/build_ffmpeg_ps5.sh (PC5 0009) needs for FFmpeg's x86
+# assembly (the PS5 code is x86-64 even when the container runs natively on arm64).
+# Used by scripts/codecs_build.py media (scripts/codecs/build-media-ps5.sh).
+FROM ps5steam-runtime-wineps5:1
+RUN apt-get update && apt-get install -y --no-install-recommends nasm \
+    && rm -rf /var/lib/apt/lists/*

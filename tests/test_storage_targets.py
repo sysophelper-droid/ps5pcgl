@@ -1,0 +1,464 @@
+"""Storage targets: exFAT/Windows naming rules, case folding, target detection,
+hot-plug refresh, default target choice and real exFAT/FAT32 images (hdiutil)."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parent.parent
+ENV = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0:abort_on_error=1", "UBSAN_OPTIONS": "halt_on_error=1"}
+READY, ABSENT, NOT_WRITABLE, READ_ONLY, UNSUPPORTED, IO_ERROR, FULL = range(7)
+FS_UNKNOWN, FS_EXFAT, FS_FAT, FS_POSIX = range(4)
+(N_OK, N_EMPTY, N_DOT, N_CHAR, N_CONTROL, N_TRAILING, N_RESERVED, N_TOO_LONG, N_UTF8,
+ N_PATH_TOO_LONG, N_ABSOLUTE) = range(11)
+
+
+def hx(value):
+    return (value.encode() if isinstance(value, str) else value).hex()
+
+
+class Harness:
+    def __init__(self, exe):
+        self.p = subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=ENV)
+
+    def __call__(self, *args):
+        self.p.stdin.write(" ".join(str(a) for a in args) + "\n")
+        self.p.stdin.flush()
+        line = self.p.stdout.readline()
+        if not line:
+            raise RuntimeError("harness died")
+        return json.loads(line)
+
+    def close(self):
+        self.p.stdin.close()
+        rc = self.p.wait(timeout=10)
+        self.p.stdout.close()
+        if rc:
+            raise RuntimeError(f"harness exit {rc}")
+
+
+class Image:
+    """Small disk image mounted below a directory (skips the test when hdiutil is unusable)."""
+
+    def __init__(self, test, directory, mountpoint, fs, size="24m", readonly=False):
+        self.test, self.mountpoint = test, Path(mountpoint)
+        self.image = Path(directory) / f"img-{fs.replace(' ', '')}-{self.mountpoint.name}.dmg"
+        self.fs, self.size, self.readonly = fs, size, readonly
+
+    def __enter__(self):
+        if not shutil.which("hdiutil"):
+            self.test.skipTest("hdiutil niedostępny")
+        try:
+            subprocess.run(["hdiutil", "create", "-size", self.size, "-fs", self.fs, "-volname", "PS5T", "-o", str(self.image)],
+                           check=True, capture_output=True, timeout=90)
+            self.mountpoint.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["hdiutil", "attach", str(self.image), "-mountpoint", str(self.mountpoint), "-nobrowse",
+                            *(["-readonly"] if self.readonly else [])], check=True, capture_output=True, timeout=90)
+        except (subprocess.SubprocessError, OSError) as error:
+            self.test.skipTest(f"hdiutil nie utworzył obrazu {self.fs}: {error}")
+        return self
+
+    def __exit__(self, *exc):
+        subprocess.run(["hdiutil", "detach", str(self.mountpoint), "-force"], capture_output=True, timeout=90)
+
+
+class StorageTargetsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.exe = Path(cls.tmp.name) / "storage_targets_harness"
+        subprocess.run(["/usr/bin/clang", "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                        "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-I", str(ROOT / "src"),
+                        str(ROOT / "src/storage_targets.c"), str(ROOT / "src/i18n.c"), str(ROOT / "src/i18n_plural.c"), str(ROOT / "tests/storage_targets_harness.c"),
+                        "-o", str(cls.exe)], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        self.h = Harness(self.exe)
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.dir.name).resolve()
+
+    def tearDown(self):
+        for path in self.root.rglob("*"):
+            if path.is_dir() and not path.is_symlink():
+                try:
+                    path.chmod(0o755)
+                except OSError:
+                    pass
+        self.h.close()
+        self.dir.cleanup()
+
+    def component(self, name):
+        return self.h("component", hx(name))["rc"]
+
+    def path(self, name):
+        return self.h("path", hx(name))["rc"]
+
+    # ---- naming rules ----
+    def test_valid_names_including_polish_cjk_and_astral_characters(self):
+        for name in ["game.exe", "Zażółć gęślą jaźń.txt", "データ.pak", "🎮save.dat", " leading space", ".hidden",
+                     "a" * 255, "ą" * 255, "😀" * 127, "CONSOLE.txt", "COM0", "LPT10", "auxiliary", "nul_file"]:
+            with self.subTest(name=name):
+                self.assertEqual(self.component(name), N_OK)
+
+    def test_forbidden_characters_controls_and_trailing(self):
+        for ch in '<>:"/\\|?*':
+            with self.subTest(ch=ch):
+                self.assertEqual(self.component(f"a{ch}b"), N_CHAR)
+        for code in [1, 9, 10, 13, 31, 127]:
+            with self.subTest(code=code):
+                self.assertEqual(self.component(b"a" + bytes([code]) + b"b"), N_CONTROL)
+        self.assertEqual(self.component(b"a\x00b"), N_CONTROL)
+        for name in ["file.", "file ", "dir..", "x. "]:
+            with self.subTest(name=name):
+                self.assertEqual(self.component(name), N_TRAILING)
+        self.assertEqual(self.component("."), N_DOT)
+        self.assertEqual(self.component(".."), N_DOT)
+        self.assertEqual(self.component(""), N_EMPTY)
+
+    def test_reserved_windows_names_case_insensitive_with_extension(self):
+        for name in ["CON", "con", "Prn", "AUX.txt", "nul.tar.gz", "COM1", "com9.log", "LPT1", "lpt9.dll"]:
+            with self.subTest(name=name):
+                self.assertEqual(self.component(name), N_RESERVED)
+
+    def test_component_length_counts_utf16_units(self):
+        self.assertEqual(self.component("a" * 256), N_TOO_LONG)
+        self.assertEqual(self.component("ą" * 256), N_TOO_LONG)
+        self.assertEqual(self.component("😀" * 128), N_TOO_LONG)  # 256 UTF-16 units
+        self.assertEqual(self.component("😀" * 127 + "a"), N_OK)  # 255 units
+
+    def test_invalid_utf8_rejected(self):
+        for raw in [b"\xc0\x80", b"\xed\xa0\x80", b"\xe2\x82", b"\xf5\x80\x80\x80", b"\x80", b"a\xffb", b"\xf4\x90\x80\x80",
+                    b"\xe0\x80\xaf"]:
+            with self.subTest(raw=raw):
+                self.assertEqual(self.component(raw), N_UTF8)
+
+    def test_relative_path_rules_and_total_length(self):
+        self.assertEqual(self.path("bin/win64/game.exe"), N_OK)
+        self.assertEqual(self.path("/etc/passwd"), N_ABSOLUTE)
+        self.assertEqual(self.path("a//b"), N_EMPTY)
+        self.assertEqual(self.path("a/b/"), N_EMPTY)
+        self.assertEqual(self.path(""), N_EMPTY)
+        self.assertEqual(self.path("a/../b"), N_DOT)
+        self.assertEqual(self.path("../x"), N_DOT)
+        self.assertEqual(self.path("a/./b"), N_DOT)
+        self.assertEqual(self.path("a\\b"), N_CHAR)
+        self.assertEqual(self.path("C:/x"), N_CHAR)
+        self.assertEqual(self.path("data/CON/x"), N_RESERVED)
+        deep = "/".join(["d" * 100] * 10) + "/" + "f" * 12  # 1022 bytes
+        self.assertEqual(len(deep), 1022)
+        self.assertEqual(self.path(deep), N_OK)
+        self.assertEqual(self.path(deep + "x"), N_OK)  # 1023 bytes + NUL fits
+        self.assertEqual(self.path(deep + "xy"), N_PATH_TOO_LONG)
+
+    def test_case_folding_compare_and_hash(self):
+        pairs = [("GAME.EXE", "game.exe"), ("ZAŻÓŁĆ GĘŚLĄ JAŹŃ", "zażółć gęślą jaźń"), ("ПРИВЕТ Ёж", "привет ёж"),
+                 ("ΑΒΓΔ", "αβγδ"), ("ÀÉÎÕÜ", "àéîõü"), ("Ÿ", "ÿ"), ("Data/Bin", "data/bin")]
+        for a, b in pairs:
+            with self.subTest(a=a):
+                self.assertEqual(self.h("cmp", hx(a), hx(b))["rc"], 0)
+                self.assertEqual(self.h("hash", hx(a), hx(b))["rc"], 1)
+        self.assertEqual(self.h("cmp", hx("a"), hx("b"))["rc"], -1)
+        self.assertEqual(self.h("cmp", hx("B"), hx("a"))["rc"], 1)
+        self.assertEqual(self.h("cmp", hx("ab"), hx("a"))["rc"], 1)
+        self.assertEqual(self.h("cmp", hx("ß"), hx("ss"))["rc"] != 0, True)
+        self.assertEqual(self.h("cmp", hx(b"a\xff"), hx(b"a\xfe"))["rc"], 1)
+        self.assertEqual(self.h("hash", hx("abc"), hx("abd"))["rc"], 0)
+
+    def test_texts_are_polish_and_bounded(self):
+        texts = self.h("texts")
+        self.assertEqual(texts["status"][READY], "Gotowy")
+        self.assertIn("exFAT", texts["status"][UNSUPPORTED])
+        self.assertEqual(texts["status"][FULL], "Brak miejsca na nośniku")
+        self.assertEqual(texts["status"][7], "Nieznany stan nośnika")
+        self.assertEqual(texts["names"][-1], "Nieznany błąd nazwy")
+        self.assertIn("Windows", texts["names"][N_RESERVED])
+
+    # ---- detection ----
+    def refresh(self, internal, usb, require=0):
+        self.h("roots", internal, usb, require)
+        return self.h("refresh")
+
+    def test_detection_states_probe_cleanup_and_labels(self):
+        internal, usb = self.root / "data", self.root / "mnt"
+        internal.mkdir()
+        (usb / "usb0").mkdir(parents=True)
+        (usb / "usb1").mkdir()
+        (usb / "usb1").chmod(0o500)
+        (usb / "usb3").write_text("not a directory")
+        (usb / "usb4").mkdir()
+        (usb / "usb4" / ".ps5steam-probe.tmp").write_text("stale")  # left by a crash
+        (usb / "usb5").mkdir()
+        (usb / "usb5" / ".ps5pcgl-probe").mkdir()  # foreign entry with our name
+        (usb / "usb6").mkdir()
+        (usb / "usb6" / ".ps5steam-probe").mkdir()  # foreign directory with the pre-item-67 name: kept, no obstacle
+        (internal / "ps5steam").mkdir()
+        out = self.refresh(internal, usb)
+        t = out["targets"]
+        self.assertEqual(out["count"], 9)
+        self.assertEqual([x["id"] for x in t], [1] + [16 + i for i in range(8)])
+        self.assertEqual(t[0]["status"], READY)
+        self.assertEqual(t[0]["fs"], FS_POSIX)
+        self.assertEqual(t[0]["label"], "Pamięć wewnętrzna")
+        self.assertEqual(t[0]["games"], str(internal / "ps5steam/games"))
+        self.assertGreater(t[0]["free"], 0)
+        self.assertGreater(t[0]["total"], t[0]["free"] - 1)
+        self.assertEqual(t[1]["status"], READY)
+        self.assertEqual(t[1]["label"], "USB 1")
+        self.assertEqual(t[2]["status"], NOT_WRITABLE)
+        self.assertEqual(t[2]["error"], 13)  # EACCES
+        self.assertEqual(t[3]["status"], ABSENT)
+        self.assertEqual(t[4]["status"], ABSENT)
+        self.assertEqual(t[4]["error"], 20)  # ENOTDIR
+        self.assertEqual(t[5]["status"], READY)
+        self.assertFalse((usb / "usb4" / ".ps5steam-probe.tmp").exists())
+        self.assertEqual(t[6]["status"], NOT_WRITABLE)
+        self.assertEqual(t[6]["error"], 17)  # EEXIST: never deletes a foreign directory
+        self.assertTrue((usb / "usb5" / ".ps5pcgl-probe").is_dir())
+        self.assertEqual(t[7]["status"], READY)
+        self.assertTrue((usb / "usb6" / ".ps5steam-probe").is_dir())
+        self.assertEqual(out["ready"], 4)
+        # Probe files never stay behind (probe in <mount>/ps5steam while only the old folder exists).
+        self.assertEqual(sorted(p.name for p in internal.rglob("*")), ["ps5steam"])
+        self.assertEqual(list((usb / "usb0").iterdir()), [])
+        # Diagnostics: one event per slot on the first refresh; codes only, no paths.
+        self.assertEqual(out["events"], 9)
+        self.assertEqual([x["games"] for x in t[1:3]], [str(usb / "usb0/ps5pcgamelauncher/games"),
+                                                         str(usb / "usb1/ps5pcgamelauncher/games")])
+        self.assertEqual(out["log"][0][0], 0 * 100 + READY * 10 + FS_POSIX)
+        self.assertEqual(out["log"][2], [2 * 100 + NOT_WRITABLE * 10 + FS_POSIX, 13])
+        self.assertEqual(out["log"][3], [3 * 100 + ABSENT * 10 + FS_UNKNOWN, 2])
+
+    def test_usb_folder_rebranded_once_when_detected(self):
+        """Item 67: a USB drive that just became READY gets <mount>/ps5steam renamed (hook =
+        app_paths_rebrand_mount) before its games folder is chosen; /data is left to app_paths_init;
+        a failed rename keeps the old folder in use; a later refresh does not call the hook again."""
+        internal, usb = self.root / "data", self.root / "mnt"
+        (internal / "ps5steam/games").mkdir(parents=True)
+        (usb / "usb0/ps5steam/games/steam-20").mkdir(parents=True)
+        (usb / "usb1/ps5steam/games/epic-3").mkdir(parents=True)
+        self.h("roots", internal, usb, 0)
+        self.h("hook", "on")
+        out = self.h("refresh")
+        calls = self.h("hook", "-")["calls"]
+        self.assertEqual(sorted(calls), [str(usb / "usb0"), str(usb / "usb1")])  # USB only, never /data
+        t = out["targets"]
+        self.assertEqual(t[0]["games"], str(internal / "ps5steam/games"))
+        self.assertEqual(t[1]["games"], str(usb / "usb0/ps5pcgamelauncher/games"))
+        self.assertTrue((usb / "usb0/ps5pcgamelauncher/games/steam-20").is_dir())
+        self.assertFalse((usb / "usb0/ps5steam").exists())
+        self.h("refresh")
+        self.assertEqual(self.h("hook", "-")["calls"], [])  # already READY: no second rename attempt
+        # Unplugged and plugged in again with an old folder, rename failing: the old folder is used.
+        (usb / "usb2/ps5steam/games").mkdir(parents=True)
+        self.h("hook", "fail")
+        out = self.h("refresh")
+        self.assertEqual(self.h("hook", "-")["calls"], [str(usb / "usb2")])
+        self.assertEqual(out["targets"][3]["games"], str(usb / "usb2/ps5steam/games"))
+        self.assertTrue((usb / "usb2/ps5steam/games").is_dir())
+        # Review of item 67: a drive already present that only becomes writable (NOT_WRITABLE -> READY) is
+        # not renamed under a possible download into its old folder; that waits for re-plug / next start.
+        self.h("hook", "on")
+        (usb / "usb3/ps5steam/games").mkdir(parents=True)
+        os.chmod(usb / "usb3/ps5steam", 0o555); os.chmod(usb / "usb3", 0o555)
+        try:
+            out = self.h("refresh")
+            self.assertEqual(out["targets"][4]["status"], NOT_WRITABLE)
+            self.assertEqual(self.h("hook", "-")["calls"], [])
+        finally:
+            os.chmod(usb / "usb3", 0o755); os.chmod(usb / "usb3/ps5steam", 0o755)
+        out = self.h("refresh")
+        self.assertEqual(out["targets"][4]["status"], READY)
+        self.assertEqual(self.h("hook", "-")["calls"], [])
+        self.assertEqual(out["targets"][4]["games"], str(usb / "usb3/ps5steam/games"))
+        self.h("hook", "off")
+
+    def test_concurrent_probes_do_not_report_false_errors(self):
+        # Verifier regression: refresh (hot-plug thread) and storage_target_probe
+        # (download manager) share the probe file name; unserialized they deleted
+        # each other's probe and reported ~50% NOT_WRITABLE on a writable drive.
+        internal, usb = self.root / "data", self.root / "mnt"
+        internal.mkdir()
+        usb.mkdir()
+        self.assertEqual(self.refresh(internal, usb)["targets"][0]["status"], READY)
+        out = self.h("probe-race", 0, 400)
+        self.assertEqual(out, {"started": 2, "failures": 0})
+        self.assertEqual(list(internal.iterdir()), [])
+
+    def test_refresh_generation_changes_only_on_hotplug(self):
+        internal, usb = self.root / "data", self.root / "mnt"
+        internal.mkdir()
+        usb.mkdir()
+        first = self.refresh(internal, usb)
+        self.assertEqual(first["generation"], 1)
+        self.assertEqual(first["ready"], 1)
+        same = self.h("refresh")
+        self.assertEqual(same["generation"], 1)
+        self.assertEqual(same["events"], 0)
+        (usb / "usb2").mkdir()  # plugged in
+        plugged = self.h("refresh")
+        self.assertEqual(plugged["generation"], 2)
+        self.assertEqual(plugged["events"], 1)
+        self.assertEqual(plugged["targets"][3]["status"], READY)
+        os.rmdir(usb / "usb2")  # unplugged
+        gone = self.h("refresh")
+        self.assertEqual(gone["generation"], 3)
+        self.assertEqual(gone["targets"][3]["status"], ABSENT)
+        shutil.rmtree(internal)  # /data not granted / missing
+        missing = self.h("refresh")
+        self.assertEqual(missing["targets"][0]["status"], ABSENT)
+        self.assertEqual(missing["ready"], 0)
+
+    def test_presence_never_writes_and_ignores_writability(self):
+        """Review (local games): the "Lokalne" worker polls every 5 s with storage_targets_presence - no write probe
+        (flash wear, I/O next to downloads), so a drive the write probe rejects is still listed for reading."""
+        internal, usb = self.root / "data", self.root / "mnt"
+        internal.mkdir()
+        (usb / "usb0").mkdir(parents=True)
+        (usb / "usb1").mkdir()
+        self.h("roots", internal, usb, 0)
+        before = [os.stat(p).st_mtime_ns for p in (internal, usb / "usb0")]
+        first = self.h("presence")
+        self.assertEqual([first["targets"][i]["status"] for i in (0, 1, 2)], [READY, READY, READY])
+        self.assertEqual(first["events"], 0)
+        again = self.h("presence")
+        self.assertEqual(again["generation"], first["generation"])
+        self.assertEqual([os.stat(p).st_mtime_ns for p in (internal, usb / "usb0")], before)
+        self.assertEqual(sorted(p.name for p in (usb / "usb0").iterdir()), [])
+        (usb / "usb1").chmod(0o555)  # the write probe fails (NOT_WRITABLE), presence still READY with no new generation
+        self.assertEqual(self.h("refresh")["targets"][2]["status"], NOT_WRITABLE)
+        self.assertEqual(self.h("presence")["targets"][2]["status"], READY)
+        (usb / "usb1").chmod(0o755)
+
+    def test_presence_sees_a_drive_swapped_in_the_same_slot(self):
+        """Review: another drive in usb0 between two calls (READY -> READY) still changes the generation."""
+        internal, usb = self.root / "data", self.root / "mnt"
+        internal.mkdir()
+        usb.mkdir()
+        (self.root / "a").mkdir()
+        (self.root / "b").mkdir()
+        self.h("roots", internal, usb, 1)
+        with Image(self, self.root / "a", usb / "usb0", "ExFAT", "16m"):
+            first = self.h("presence")
+            self.assertEqual(first["targets"][1]["status"], READY)
+            self.assertEqual(self.h("presence")["generation"], first["generation"])
+        with Image(self, self.root / "b", usb / "usb0", "ExFAT", "24m"):
+            swapped = self.h("presence")
+            self.assertEqual(swapped["targets"][1]["status"], READY)
+            self.assertEqual(swapped["generation"], first["generation"] + 1)
+
+    def test_usb_slot_must_be_a_mount_point_in_strict_mode(self):
+        internal, usb = self.root / "data", self.root / "mnt"
+        internal.mkdir()
+        (usb / "usb0").mkdir(parents=True)
+        out = self.refresh(internal, usb, 1)
+        self.assertEqual(out["targets"][1]["status"], ABSENT)
+        self.assertEqual(out["targets"][1]["error"], 6)  # ENXIO: stale empty directory
+
+    def test_too_long_test_root_disables_slots(self):
+        out = self.refresh("/" + "x" * 300, "/" + "y" * 300)
+        self.assertTrue(all(t["status"] == ABSENT for t in out["targets"]))
+        self.assertTrue(all(t["mount"] == "" for t in out["targets"]))
+
+    def test_default_target_selection(self):
+        GiB = 1 << 30
+        self.h("roots", self.root / "none", self.root / "none", 0)
+        self.h("refresh")
+        self.assertEqual(self.h("default", 0, 0), {"rc": -1, "errno": 2})  # ENOENT nothing ready
+        self.h("set", 0, READY, 10 * GiB)
+        self.h("set", 1, READY, 50 * GiB)
+        self.h("set", 3, READY, 80 * GiB)
+        self.h("set", 4, READ_ONLY, 500 * GiB)
+        self.assertEqual(self.h("default", 0, 0)["rc"], 0)  # internal first
+        self.assertEqual(self.h("default", 16, 0)["rc"], 1)  # preferred usb0
+        self.assertEqual(self.h("default", 19, 0)["rc"], 0)  # preferred not ready -> internal
+        self.assertEqual(self.h("default", 1, 20 * GiB)["rc"], 3)  # internal too small -> largest USB
+        self.assertEqual(self.h("default", 16, 60 * GiB)["rc"], 3)  # preferred too small
+        self.assertEqual(self.h("default", 0, 100 * GiB), {"rc": -1, "errno": 28})  # ENOSPC
+        # Review: the console keeps 60 GiB of /data; internal with 80 GiB free cannot take a 30 GiB game.
+        self.h("set", 0, READY, 80 * GiB)
+        self.assertEqual(self.h("default", 0, 30 * GiB)["rc"], 0)
+        self.h("reserve", 60 * GiB)
+        self.assertEqual(self.h("default", 0, 30 * GiB)["rc"], 3)  # largest USB instead
+        self.assertEqual(self.h("default", 0, 20 * GiB)["rc"], 0)
+        self.h("reserve", 0)
+        self.assertEqual(self.h("find", 18)["index"], 3)
+        self.assertEqual(self.h("find", 0)["index"], -1)
+        self.assertEqual(self.h("find", 99)["index"], -1)
+
+    def test_space_reports_and_rejects_missing_path(self):
+        ok = self.h("space", self.root)
+        self.assertEqual(ok["rc"], 0)
+        self.assertGreater(ok["free"], 0)
+        self.assertGreater(ok["block"], 0)
+        bad = self.h("space", self.root / "missing")
+        self.assertEqual((bad["rc"], bad["errno"]), (-1, 2))
+
+    # ---- real images ----
+    def test_exfat_image_detected_ready_with_free_space(self):
+        internal, usb = self.root / "data", self.root / "mnt"
+        internal.mkdir()
+        usb.mkdir()
+        with Image(self, self.root, usb / "usb0", "ExFAT", "24m"):
+            out = self.refresh(internal, usb, 1)
+            t = out["targets"][1]
+            self.assertEqual(t["status"], READY, t)
+            self.assertEqual(t["fs"], FS_EXFAT)
+            self.assertEqual(t["fs_name"], "exfat")
+            self.assertLess(t["total"], 25 * 1024 * 1024)
+            self.assertGreater(t["free"], 16 * 1024 * 1024)
+            self.assertEqual([p.name for p in (usb / "usb0").iterdir() if not p.name.startswith(".fseventsd")], [])
+
+    def test_read_only_exfat_and_fat32_images_are_rejected(self):
+        internal, usb = self.root / "data", self.root / "mnt"
+        internal.mkdir()
+        usb.mkdir()
+        with Image(self, self.root, usb / "usb0", "ExFAT", "16m", readonly=True), \
+                Image(self, self.root, usb / "usb1", "MS-DOS FAT32", "40m"):
+            out = self.refresh(internal, usb, 1)
+            self.assertEqual(out["targets"][1]["status"], READ_ONLY)
+            self.assertEqual(out["targets"][1]["error"], 30)  # EROFS
+            self.assertEqual(out["targets"][2]["status"], UNSUPPORTED)
+            self.assertEqual(out["targets"][2]["fs"], FS_FAT)
+
+    def test_full_drive_is_full_not_unwritable(self):
+        """Console: DiRT Rally filled /data, the write probe failed with ENOSPC and the drive turned
+        NOT_WRITABLE - every game installed on it disappeared from the library. A full drive is FULL."""
+        internal, usb = self.root / "data", self.root / "mnt"
+        internal.mkdir()
+        usb.mkdir()
+        with Image(self, self.root, usb / "usb0", "ExFAT", "16m"):
+            (usb / "usb0" / "ps5steam/games/steam-20").mkdir(parents=True)
+            fd = os.open(usb / "usb0" / "filler", os.O_WRONLY | os.O_CREAT, 0o644)
+            try:
+                for size in (65536, 4096, 512, 1):
+                    try:
+                        while True:
+                            os.write(fd, b"\0" * size)
+                    except OSError:
+                        pass
+            finally:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            for i in range(64):  # the last free clusters (exFAT keeps a few for new files)
+                try:
+                    (usb / "usb0" / f"filler-{i}").write_bytes(b"\0" * 4096)
+                except OSError:
+                    break
+            out = self.refresh(internal, usb, 1)
+            t = out["targets"][1]
+            self.assertEqual(t["status"], FULL, t)
+            self.assertEqual(t["error"], 28)  # ENOSPC
+            self.assertEqual(out["ready"], 1)  # a full drive is not offered for new installs
+
+
+if __name__ == "__main__":
+    unittest.main()

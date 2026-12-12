@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 25 Oct 2026 00:17:36 +0200
+Subject: [PATCH 2/3] ps5steam: a library of 128 games
+
+The title reads up to 128 profiles (PW_WINE_LIBRARY_MAX) and a
+profiles.lst of up to 128 names (PW_PROFILE_CATALOG_MAX) instead of 32,
+as PC5 does, so a Steam library is not cut at 32 games. The launcher
+already pages six tiles at a time.
+
+Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
+---
+ native/pw_wine_library.h        | 2 +-
+ src/pw_profile_catalog.h        | 4 ++--
+ tests/test_pw_profile_catalog.c | 6 +++---
+ 3 files changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/native/pw_wine_library.h b/native/pw_wine_library.h
+index d958561..e9b08be 100644
+--- a/native/pw_wine_library.h
++++ b/native/pw_wine_library.h
+@@ -20,7 +20,7 @@
+ #include "../src/pw_game_profile.h"
+ 
+ enum {
+-    PW_WINE_LIBRARY_MAX = 32, PW_WINE_LIBRARY_NAME = 64, PW_WINE_LIBRARY_PATH = 256,
++    PW_WINE_LIBRARY_MAX = 128, PW_WINE_LIBRARY_NAME = 64, PW_WINE_LIBRARY_PATH = 256,
+     PW_WINE_LIBRARY_SCANNED = 1, PW_WINE_LIBRARY_INDEXED = 2,
+ };
+ 
+diff --git a/src/pw_profile_catalog.h b/src/pw_profile_catalog.h
+index 69ed058..186daf9 100644
+--- a/src/pw_profile_catalog.h
++++ b/src/pw_profile_catalog.h
+@@ -7,8 +7,8 @@
+  * name per line; '#' and ';' start comments and blank lines are ignored.
+  * The index replaces a directory scan, which the application image does
+  * not support on this firmware. */
+-/* The library holds PW_WINE_LIBRARY_MAX (32) games; the launcher shows six tiles a page. */
+-enum { PW_PROFILE_CATALOG_MAX=32,PW_PROFILE_CATALOG_NAME=64 };
++/* The library holds PW_WINE_LIBRARY_MAX (128) games; the launcher shows six tiles a page. */
++enum { PW_PROFILE_CATALOG_MAX=128,PW_PROFILE_CATALOG_NAME=64 };
+ typedef struct PwProfileCatalog {
+     uint32_t count;
+     char names[PW_PROFILE_CATALOG_MAX][PW_PROFILE_CATALOG_NAME];
+diff --git a/tests/test_pw_profile_catalog.c b/tests/test_pw_profile_catalog.c
+index 4fbebc0..8e5dcd2 100644
+--- a/tests/test_pw_profile_catalog.c
++++ b/tests/test_pw_profile_catalog.c
+@@ -27,10 +27,10 @@ int main(void)
+     char long_name[80];memset(long_name,'a',sizeof(long_name));
+     memcpy(long_name+sizeof(long_name)-9,".profile",9);
+     assert(parse(long_name,&c)==PW_ERR_MALFORMED);
+-    char many[33*16+1];many[0]=0;
+-    for(unsigned i=0;i<33;i++){char line[16];line[0]=(char)('a'+i/2);line[1]=(char)('a'+i%2);memcpy(line+2,".profile\n",10);strcat(many,line);}
++    char many[(PW_PROFILE_CATALOG_MAX+1)*16+1];many[0]=0;
++    for(unsigned i=0;i<PW_PROFILE_CATALOG_MAX+1;i++){char line[16];line[0]=(char)('a'+i/26);line[1]=(char)('a'+i%26);memcpy(line+2,".profile\n",10);strcat(many,line);}
+     assert(parse(many,&c)==PW_ERR_LIMIT);
+-    many[32*11]=0;assert(parse(many,&c)==PW_OK && c.count==32);
++    many[PW_PROFILE_CATALOG_MAX*11]=0;assert(parse(many,&c)==PW_OK && c.count==PW_PROFILE_CATALOG_MAX);
+     assert(pw_profile_catalog_parse(NULL,1,&c)==PW_ERR_PRECONDITION);
+     assert(pw_profile_catalog_parse((const uint8_t *)"",0,NULL)==PW_ERR_PRECONDITION);
+ 

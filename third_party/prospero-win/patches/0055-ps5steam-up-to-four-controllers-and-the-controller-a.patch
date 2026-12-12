@@ -1,0 +1,1567 @@
+From 6f4274deca3d5aa2d9c7dab45505a82aabf7cc85 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 16 Nov 2026 00:30:00 +0100
+Subject: [PATCH] ps5steam: up to four controllers, and the controller as a
+ DualShock 4 (Wine patch 1081)
+
+Four players (capability players4), ported from Playden's prospero-win
+(leolobato/prospero-win d9c00be, LGPL-2.1-or-later), which took it from
+upstream #713/#714: a profile's [input] players = 2-4 gives the game the
+DualSenses of the other PS5 users signed in (a second account or a
+guest) as XInput controllers 1-3 beside the title's own controller 0.
+The title asks the sign-in list (sceUserServiceGetLoginUserIdList) at the
+start and every two seconds, opens each other user's pad in the
+compatible vibration mode, keeps a user in their slot while signed in and
+closes the pad of one who signs out; a pad that fails to open is tried
+again only after its user signs out and in. Each frame each player's pad
+goes to the sink with the profile's dead zones (pw_wine_set_pad_at), and
+the rumble a game asks of each controller (pw_wine_rumble_at) drives that
+pad at the profile's strength. Wine patches 1073-1076 already read
+controllers 0-3 through pw_wine_pad_at for XInput, DirectInput, winmm and
+Windows.Gaming.Input; the sink now has them, controller 0's calls being
+index 0's, so a game with one player is the same as before: players = 1
+or no line asks nothing of the sign-in list and opens nothing else.
+Bindings, the pointer, the mode switch and closing stay the first
+player's. The log has counts only (players asked/open/opens/closes, a
+slow sign-in list), no user ids.
+
+The PlayStation controller (capability pad_playstation): [input] mode =
+playstation is dualsense mode with the device a wired DualShock 4
+(054c:09cc) instead of the DualSense: the title sets PW_DUALSENSE=1 and
+PW_DUALSENSE_PAD=dualshock4, and Wine patch 1081 makes xinput's device
+(0475) a DualShock 4, whose reports pw_dualsense.h builds from the same
+state: the descriptor, input report 1 with every button (Share is
+Create), both touchpad fingers and motion, feature reports 2, 0x12, 0x81
+and 0xa3, and output report 5's motors and light bar, which the sink
+merges as it does the DualSense's report 2. The descriptor, the input
+layout and the feature reports follow Playden's Wine patch 0990. Games
+that read a PlayStation controller (SDL's HIDAPI driver, Unity's Input
+System) then show PlayStation buttons. As in dualsense mode the game has
+no XInput controller 0 and the mode switch is unavailable.
+
+Host tests: test_pw_pad_ps5 (the players' slots, sign-in and sign-out,
+refused pads, the limit), test_pw_wine_sink (controllers 1-3, their
+rumble, a DualShock 4's report 5), test_pw_dualsense (the DualShock 4's
+descriptor sizes and reports), test_pw_game_profile (players, mode =
+playstation).
+---
+ native/pw_pad_ps5.c                           |  94 +++++-
+ native/pw_pad_ps5.h                           |  29 ++
+ native/wine64_main.c                          | 108 ++++++-
+ src/pw_game_profile.c                         |  16 +-
+ src/pw_game_profile.h                         |  19 +-
+ tests/test_pw_dualsense.c                     |  90 +++++-
+ tests/test_pw_game_profile.c                  |  20 ++
+ tests/test_pw_pad_ps5.c                       |  85 ++++-
+ tests/test_pw_wine_sink.c                     |  65 ++++
+ tools/build_wine_ps5.sh                       |   2 +
+ ...-title-s-controller-as-a-dualshock-4.patch | 302 ++++++++++++++++++
+ wine/ps5/input/pw_dualsense.h                 | 169 ++++++++++
+ wine/ps5/pw_wine_sink.c                       |  71 ++--
+ wine/ps5/pw_wine_sink.h                       |  23 +-
+ 14 files changed, 1049 insertions(+), 44 deletions(-)
+ create mode 100644 wine/patches/1081-xinput-ps5-the-title-s-controller-as-a-dualshock-4.patch
+
+diff --git a/native/pw_pad_ps5.c b/native/pw_pad_ps5.c
+index 3347e5b..4dcea46 100644
+--- a/native/pw_pad_ps5.c
++++ b/native/pw_pad_ps5.c
+@@ -1,8 +1,10 @@
+ /* SPDX-License-Identifier: LGPL-2.1-or-later */
++#define _POSIX_C_SOURCE 200809L
+ #include "pw_pad_ps5.h"
+ #include <limits.h>
+ #include <stddef.h>
+ #include <string.h>
++#include <time.h>
+ 
+ enum { PW_PAD_INTERCEPTED=0x80000000u };
+ _Static_assert(sizeof(PwPadPs5Data)==120,"ScePad data ABI");
+@@ -28,6 +30,7 @@ extern int scePadSetLightBar(int32_t,const PwPadPs5LightBar *);
+ extern int scePadResetLightBar(int32_t);
+ extern int scePadSetTriggerEffect(int32_t,const PwPadPs5TriggerParam *);
+ extern int scePadSetVibrationMode(int32_t,int32_t);
++extern int sceUserServiceGetLoginUserIdList(int32_t *);
+ static int platform_user_initialize(const void *p){return sceUserServiceInitialize(p);}
+ static int platform_foreground_user(int32_t *u){return sceUserServiceGetForegroundUser(u);}
+ static int platform_user_terminate(void){return sceUserServiceTerminate();}
+@@ -44,6 +47,7 @@ static int platform_pad_set_light(int32_t h,const uint8_t rgb[3])
+ static int platform_pad_reset_light(int32_t h){return scePadResetLightBar(h);}
+ static int platform_pad_set_triggers(int32_t h,const PwPadPs5TriggerParam *p){return scePadSetTriggerEffect(h,p);}
+ static int platform_pad_set_vibration_mode(int32_t h,int32_t m){return scePadSetVibrationMode(h,m);}
++static int platform_login_users(int32_t ids[PW_PAD_PS5_USERS]){return sceUserServiceGetLoginUserIdList(ids);}
+ #endif
+ 
+ int pw_pad_ps5_platform_ops(PwPadPs5Ops *ops)
+@@ -56,7 +60,7 @@ int pw_pad_ps5_platform_ops(PwPadPs5Ops *ops)
+         platform_user_terminate,platform_pad_init,platform_pad_open,
+         platform_pad_read,platform_pad_close,platform_pad_set_vibration,platform_pad_set_motion,
+         platform_pad_set_light,platform_pad_reset_light,platform_pad_set_triggers,
+-        platform_pad_set_vibration_mode};return PW_OK;
++        platform_pad_set_vibration_mode,platform_login_users};return PW_OK;
+ #endif
+ }
+ 
+@@ -203,3 +207,91 @@ int pw_pad_ps5_triggers(PwPadPs5 *pad,const PwPadPs5Trigger triggers[2])
+     pad->trigger_rc=pad->ops.pad_set_triggers(pad->pad_handle,&param);
+     return pad->trigger_rc<0?PW_ERR_STATE:PW_OK;
+ }
++
++/* PS5 PC Game Launcher (players4): the other signed-in users' pads, ported
++ * from Playden's prospero-win (leolobato/prospero-win d9c00be,
++ * native/pw_pad_ps5.c, LGPL-2.1-or-later), with a slot limit and counts. */
++void pw_pad_players_init(PwPadPlayers *players)
++{
++    if(!players)return;
++    memset(players,0,sizeof(*players));
++    for(int i=0;i<PW_PAD_PLAYERS;i++){players->slot[i].user_id=-1;players->slot[i].pad_handle=-1;}
++    for(int i=0;i<PW_PAD_PS5_USERS;i++)players->failed[i]=-1;
++}
++
++static int signed_in(const int32_t ids[PW_PAD_PS5_USERS],int32_t user)
++{
++    for(int i=0;i<PW_PAD_PS5_USERS;i++)if(ids[i]==user)return 1;
++    return 0;
++}
++
++/* Another user's pad: the user service and scePadInit are the title pad's. */
++static int open_player(PwPadPs5 *pad,const PwPadPs5 *title_pad,int32_t user)
++{
++    memset(pad,0,sizeof(*pad));pad->ops=title_pad->ops;pad->user_id=user;pad->pad_handle=-1;
++    pad->close_rc=INT_MIN;pad->terminate_rc=INT_MIN;pad->vibration_mode_rc=INT_MIN;
++    if(pw_pad_init(&pad->core,title_pad->core.map,title_pad->core.map_count)!=PW_OK)goto failed;
++    pad->pad_handle=pad->ops.pad_open(user,0,0,NULL);
++    if(pad->pad_handle<0)goto failed;
++    pad->opened=1;centre_analog(pad);
++    if(pad->ops.pad_set_vibration_mode)
++        pad->vibration_mode_rc=pad->ops.pad_set_vibration_mode(pad->pad_handle,PW_PAD_PS5_VIBRATION_COMPATIBLE);
++    return 1;
++failed:
++    pad->user_id=-1;pad->pad_handle=-1;return 0;
++}
++
++static void close_player(PwPadPlayers *players,PwPadPs5 *pad)
++{
++    (void)pw_pad_ps5_close(pad);pad->user_id=-1;players->closes++;
++}
++
++int pw_pad_players_scan(PwPadPlayers *players,const PwPadPs5 *title_pad,unsigned limit)
++{
++    int open=0,listed=0;int32_t ids[PW_PAD_PS5_USERS];
++    if(!players || !title_pad)return 0;
++    if(limit>PW_PAD_PLAYERS)limit=PW_PAD_PLAYERS;
++    for(int i=0;i<PW_PAD_PS5_USERS;i++)ids[i]=-1;
++    players->login_ns=0;players->scans++;
++    for(unsigned i=limit;i<PW_PAD_PLAYERS;i++)if(players->slot[i].opened)close_player(players,&players->slot[i]);
++    /* The sign-in list is asked on the thread that presents frames: its time
++     * is kept for the title to log when it is slow. */
++    if(limit && title_pad->opened && title_pad->ops.login_users) {
++        struct timespec t0,t1;
++        clock_gettime(CLOCK_MONOTONIC,&t0);
++        listed=title_pad->ops.login_users(ids)>=0;
++        clock_gettime(CLOCK_MONOTONIC,&t1);
++        players->login_ns=(uint64_t)((t1.tv_sec-t0.tv_sec)*1000000000LL+(t1.tv_nsec-t0.tv_nsec));
++        if(!listed)players->list_errors++;
++    }
++    if(listed) {
++        for(unsigned i=0;i<limit;i++) {
++            PwPadPs5 *pad=&players->slot[i];
++            if(pad->opened && !signed_in(ids,pad->user_id))close_player(players,pad);
++        }
++        /* One who signed out may be tried again when they sign back in. */
++        for(int f=0;f<PW_PAD_PS5_USERS;f++)
++            if(players->failed[f]>=0 && !signed_in(ids,players->failed[f]))players->failed[f]=-1;
++        for(int u=0;u<PW_PAD_PS5_USERS;u++) {
++            int32_t user=ids[u];int known=user<0 || user==title_pad->user_id;
++            for(unsigned i=0;!known && i<limit;i++)known=players->slot[i].opened && players->slot[i].user_id==user;
++            for(int f=0;!known && f<PW_PAD_PS5_USERS;f++)known=players->failed[f]==user;
++            for(unsigned i=0;!known && i<limit;i++)
++                if(!players->slot[i].opened) {
++                    int failed=!open_player(&players->slot[i],title_pad,user);known=1;
++                    if(failed)players->open_errors++;
++                    else players->opens++;
++                    for(int f=0;failed && f<PW_PAD_PS5_USERS;f++)
++                        if(players->failed[f]<0){players->failed[f]=user;failed=0;}
++                }
++        }
++    }
++    for(int i=0;i<PW_PAD_PLAYERS;i++)open+=players->slot[i].opened!=0;
++    return open;
++}
++
++void pw_pad_players_close(PwPadPlayers *players)
++{
++    if(!players)return;
++    for(int i=0;i<PW_PAD_PLAYERS;i++)if(players->slot[i].opened)close_player(players,&players->slot[i]);
++}
+diff --git a/native/pw_pad_ps5.h b/native/pw_pad_ps5.h
+index 8505cfe..55b8af7 100644
+--- a/native/pw_pad_ps5.h
++++ b/native/pw_pad_ps5.h
+@@ -5,6 +5,11 @@
+ #include <stdint.h>
+ 
+ enum { PW_PAD_PS5_BATCH=64 };
++/* PS5 PC Game Launcher (players4, from Playden's prospero-win d9c00be and
++ * upstream #713/#714): the sign-in list has four places, so a game has up to
++ * four controllers, one a signed-in user (or guest): the title's own (the
++ * foreground user's) and PW_PAD_PLAYERS others. */
++enum { PW_PAD_PS5_USERS=4,PW_PAD_PLAYERS=PW_PAD_PS5_USERS-1 };
+ typedef struct PwPadPs5Stick { uint8_t x,y; } PwPadPs5Stick;
+ typedef struct PwPadPs5Touch { uint16_t x,y;uint8_t finger,reserved[3]; } PwPadPs5Touch;
+ typedef struct PwPadPs5TouchData {
+@@ -53,6 +58,9 @@ typedef struct PwPadPs5Ops {
+      * so the classic dual-motor path actually drives the actuators. NULL
+      * if unavailable; its result is not fatal to opening the pad. */
+     int (*pad_set_vibration_mode)(int32_t,int32_t);
++    /* Optional (players4): sceUserServiceGetLoginUserIdList, the signed-in
++     * users' ids (-1 for an empty place), NULL if none. */
++    int (*login_users)(int32_t ids[PW_PAD_PS5_USERS]);
+ } PwPadPs5Ops;
+ 
+ enum { PW_PAD_PS5_VIBRATION_COMPATIBLE=2 };
+@@ -106,4 +114,25 @@ int pw_pad_ps5_triggers(PwPadPs5 *,const PwPadPs5Trigger triggers[2]);
+  * command's data. */
+ void pw_pad_ps5_trigger_param(const PwPadPs5Trigger triggers[2],PwPadPs5TriggerParam *out);
+ 
++/* PS5 PC Game Launcher (players4): the other signed-in users' controllers,
++ * for a game's local multiplayer; slot i is XInput's controller i+1, the
++ * title's own pad being controller 0. A user keeps their slot while signed
++ * in; one who signs in takes the first free slot of the first `limit`
++ * (the profile's players - 1). Each pad opens in the compatible vibration
++ * mode and is read and vibrated as the title's is. failed holds the users
++ * whose pad did not open (-1 for none), tried again only after they sign
++ * out and in; login_ns is how long the last scan's sign-in list took. */
++typedef struct PwPadPlayers {
++    PwPadPs5 slot[PW_PAD_PLAYERS];int32_t failed[PW_PAD_PS5_USERS];uint64_t login_ns;
++    unsigned scans,list_errors,opens,open_errors,closes;   /* counts, for the session log */
++} PwPadPlayers;
++void pw_pad_players_init(PwPadPlayers *);
++/* Opens the pads of users who signed in and closes those of users who
++ * signed out, with the open title pad's ops (the user service and
++ * scePadInit stay the title pad's). limit is clamped to 0..PW_PAD_PLAYERS;
++ * a slot at or past it is closed. Returns the number of open slots. A
++ * failed sign-in list, or no login_users op, changes nothing. */
++int pw_pad_players_scan(PwPadPlayers *,const PwPadPs5 *title_pad,unsigned limit);
++void pw_pad_players_close(PwPadPlayers *);
++
+ #endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index ec1a421..31cb87e 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -871,6 +871,15 @@ static void input_api_line(const char *what, const PwWineInputStats *in)
+ static PwTriggerExtras trigger_extras;
+ static PwPadPs5 *session_pad;
+ static uint64_t trigger_extras_sends;
++/* PS5 PC Game Launcher (players4, from Playden's prospero-win d9c00be and
++ * upstream #713/#714): the other signed-in users' controllers, XInput's 1..3
++ * (Wine 1073-1076 read them through pw_wine_pad_at), when the profile's
++ * [input] players is 2-4; players_limit is that minus one, 0 for the single
++ * controller every game had before (nothing below runs then). */
++static PwPadPlayers players;
++static unsigned players_limit;
++static uint8_t players_fed[PW_PAD_PLAYERS];   /* slot i's state was given to the sink */
++static uint64_t players_vibrations[PW_PAD_PLAYERS];
+ 
+ static void trigger_extras_send(PwPadPs5 *pad, const PwPadPs5Trigger triggers[2], const char *why)
+ {
+@@ -981,6 +990,14 @@ static void session_end(void)
+ #endif
+     }
+     if (switch_on) PS5LOG_LOG("PW_WINE64 input switch count=%u", (unsigned)input_switch.count);
++    if (players_limit) {   /* players4: counts only, no user ids */
++        unsigned open = 0;
++        for (int i = 0; i < PW_PAD_PLAYERS; i++)
++            if (players.slot[i].opened) { open++; (void)pw_pad_ps5_vibrate(&players.slot[i], 0, 0); }
++        PS5LOG_LOG("PW_WINE64 players summary limit=%u open=%u opens=%u closes=%u open_errors=%u list_errors=%u scans=%u",
++                   players_limit, open, players.opens, players.closes, players.open_errors, players.list_errors,
++                   players.scans);
++    }
+     PS5LOG_LOG("PW_WINE64 files peak=%u fds_peak=%u emfile=%u", files_peak, fds_peak, emfile_lines);
+     fdmap_log("exit");
+     if (session_hid && session_hid->mouse >= 0)
+@@ -1617,6 +1634,10 @@ int main(int argc, char **argv)
+     int (*post_input)(const PwWineInput *) = NULL;
+     void (*set_pad)(const PwWinePad *) = NULL;
+     int (*rumble)(uint32_t *, uint32_t *) = NULL;
++    void (*set_pad_at)(uint32_t, const PwWinePad *) = NULL;          /* players4 */
++    int (*rumble_at)(uint32_t, uint32_t *, uint32_t *) = NULL;
++    uint32_t (*pads_wanted)(void) = NULL;
++    int players_open = 0;
+     uint64_t vibrations = 0;
+     uint8_t game_large = 0, game_small = 0;   /* the rumble the game asks for, at [input] rumble */
+     void (*set_dualsense)(const PwDualSenseState *) = NULL;
+@@ -1679,8 +1700,12 @@ int main(int argc, char **argv)
+          * keyboard modes, switch_preset's or the profile's own; none, no
+          * switching. A DualSense the game finds is there from the start
+          * only (no HID hotplug in the title's process): not in that mode. */
+-        if (game_input.input_switch && game_input.mode == PW_GAME_INPUT_DUALSENSE)
+-            PS5LOG_LOG("PW_WINE64 input switch unavailable=dualsense");
++        if (game_input.input_switch && (game_input.mode == PW_GAME_INPUT_DUALSENSE ||
++                                        game_input.mode == PW_GAME_INPUT_PLAYSTATION))
++        {   /* the literal lines the app's session log parser knows (docs/RUNTIME_05.md) */
++            if (game_input.mode == PW_GAME_INPUT_PLAYSTATION) PS5LOG_LOG("PW_WINE64 input switch unavailable=playstation");
++            else PS5LOG_LOG("PW_WINE64 input switch unavailable=dualsense");
++        }
+         else if (game_input.input_switch) {
+             int preset_status = PW_OK;
+             if (game_input.switch_preset[0]) {
+@@ -1743,8 +1768,12 @@ int main(int argc, char **argv)
+             extra[config.extra_env_count++] = (PwWineStartEnv){ "SDL_JOYSTICK_RAWINPUT", "0" };
+         /* dualsense mode: Wine's xinput makes the DualSense a game finds
+          * (patch 0475), which ntdll loads it for at the start (0476). */
+-        else if (game_input.mode == PW_GAME_INPUT_DUALSENSE)
++        else if (game_input.mode == PW_GAME_INPUT_DUALSENSE || game_input.mode == PW_GAME_INPUT_PLAYSTATION)
+             extra[config.extra_env_count++] = (PwWineStartEnv){ "PW_DUALSENSE", "1" };
++        /* PS5 PC Game Launcher (pad_playstation): the same device as a wired DualShock 4 (Wine 1081), for
++         * PlayStation button prompts; set in the title's environment, which Wine takes as its own. */
++        if (game_input.mode == PW_GAME_INPUT_PLAYSTATION) setenv("PW_DUALSENSE_PAD", "dualshock4", 1);
++        else unsetenv("PW_DUALSENSE_PAD");
+         /* [runtime]: opt-in runtime settings for this game. */
+         {
+             PwGameEnv runtime_env[PW_GAME_RUNTIME_ENV_MAX];
+@@ -1822,11 +1851,12 @@ int main(int argc, char **argv)
+                    desktop[0] ? desktop : "default",
+                    scaling, view, game->display.show_fps, pw_result_name(input_status),
+                    game->input.preset[0] ? game->input.preset : "-",
+-                   game_input.mode == PW_GAME_INPUT_XINPUT ? "xinput" : game_input.mode == PW_GAME_INPUT_DUALSENSE ? "dualsense" : "keyboard", (int)game_input.mouse,
++                   game_input.mode == PW_GAME_INPUT_XINPUT ? "xinput" : game_input.mode == PW_GAME_INPUT_DUALSENSE ? "dualsense" :
++                   game_input.mode == PW_GAME_INPUT_PLAYSTATION ? "playstation" : "keyboard", (int)game_input.mouse,
+                    effective_dll_overrides[0] ? effective_dll_overrides : "-");
+-        PS5LOG_LOG("PW_WINE64 input tuning stick_deadzone=%u trigger_deadzone=%u rumble=%u",
++        PS5LOG_LOG("PW_WINE64 input tuning stick_deadzone=%u trigger_deadzone=%u rumble=%u players=%u",
+                    (unsigned)game_input.stick_deadzone, (unsigned)game_input.trigger_deadzone,
+-                   (unsigned)game_input.rumble);
++                   (unsigned)game_input.rumble, (unsigned)game_input.players);
+         /* What Wine gives the game as NumberOfProcessors. */
+         PS5LOG_LOG("PW_WINE64 cpus online=%ld", sysconf(_SC_NPROCESSORS_ONLN));
+         {
+@@ -1891,7 +1921,7 @@ int main(int argc, char **argv)
+         /* dualsense mode: the whole controller, touchpad and motion too,
+          * for the DualSense Wine's xinput makes (patch 0475), and what the
+          * game sends it: rumble, the light bar, the triggers' effects. */
+-        if (game_input.mode == PW_GAME_INPUT_DUALSENSE) {
++        if (game_input.mode == PW_GAME_INPUT_DUALSENSE || game_input.mode == PW_GAME_INPUT_PLAYSTATION) {
+             set_dualsense = (void (*)(const PwDualSenseState *))
+                 (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_set_dualsense");
+             dualsense_output = (int (*)(PwDualSenseOutput *))
+@@ -1899,6 +1929,17 @@ int main(int argc, char **argv)
+             ds_read_count = (uint32_t (*)(void))(uintptr_t)pw_prx_lookup(start.descriptor,
+                                                                          "pw_wine_dualsense_read_count");
+             ds_summary_on = set_dualsense != NULL;
++            if (game_input.mode == PW_GAME_INPUT_PLAYSTATION)
++                PS5LOG_LOG("PW_WINE64 pad identity=dualshock4 sink=%d", set_dualsense != NULL);
++        }
++        /* players4: the other users' controllers need the sink's calls for controllers 1..3. */
++        if (game_input.players > 1) {
++            set_pad_at = (void (*)(uint32_t, const PwWinePad *))
++                (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_set_pad_at");
++            rumble_at = (int (*)(uint32_t, uint32_t *, uint32_t *))
++                (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_rumble_at");
++            pads_wanted = (uint32_t (*)(void))(uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_pads_wanted");
++            if (!rumble_at) set_pad_at = NULL;
+         }
+         video_status = pw_videoout_ps5_open(&video);
+         /* PS5 PC Game Launcher (refresh_120, from PC5's 0096): [display] refresh = 120 asks RADV for VideoOut's
+@@ -1946,6 +1987,19 @@ int main(int argc, char **argv)
+             PS5LOG_LOG("PW_WINE64 dualsense output=%d motion=%s rc=%d", dualsense_output != NULL,
+                        pw_result_name(motion), pad.motion_rc);
+         }
++        /* players4: the users signed in now get their controllers at once; one who signs in later within
++         * two seconds (the main loop's scan). Without the sink's calls (an older Wine) or the title's own
++         * pad, one controller as before. */
++        pw_pad_players_init(&players);
++        if (game_input.players > 1) {
++            if (set_pad_at && pad_status == PW_OK) {
++                players_limit = (unsigned)game_input.players - 1u;
++                players_open = pw_pad_players_scan(&players, &pad, players_limit);
++            }
++            PS5LOG_LOG("PW_WINE64 players asked=%u sink=%d pad=%s at_start=%d login_users_us=%u",
++                       (unsigned)game_input.players, set_pad_at != NULL, pw_result_name(pad_status), players_open,
++                       (unsigned)(players.login_ns / 1000u));
++        }
+         /* A USB keyboard and mouse, the foreground user's, as the pad's. */
+         if (post_input) {
+             int32_t user = pad_status == PW_OK ? pad.user_id : -1;
+@@ -2246,6 +2300,44 @@ int main(int argc, char **argv)
+                 dualsense_effects(&pad, &out, game_input.rumble, &dualsense_outputs);
+             }
+         }
++        /* players4: controllers 1..3, each its user's pad with the profile's dead zones, and the rumble the
++         * game asked of each at the profile's strength. A user who signs in or out is seen within two
++         * seconds; a slot whose pad went away reads as disconnected. Bindings, the pointer, the mode switch
++         * and closing the game stay the first player's. */
++        if (players_limit && !close_requested) {
++            if (tick % (2 * PW_WINE64_TICKS_PER_S) == 0) {
++                int open = pw_pad_players_scan(&players, &pad, players_limit);
++                if (open != players_open)
++                    PS5LOG_LOG("PW_WINE64 players open=%d opens=%u closes=%u open_errors=%u wanted=%#x",
++                               open, players.opens, players.closes, players.open_errors,
++                               pads_wanted ? (unsigned)pads_wanted() : 0u);
++                if (players.login_ns > 1000000u)
++                    PS5LOG_LOG("PW_WINE64 players login_users_us=%u", (unsigned)(players.login_ns / 1000u));
++                players_open = open;
++            }
++            for (uint32_t i = 0; i < PW_PAD_PLAYERS; i++) {
++                PwPadPs5 *player = &players.slot[i];
++                if (!player->opened) {
++                    if (players_fed[i]) set_pad_at(i + 1, NULL);
++                    players_fed[i] = 0;
++                    continue;
++                }
++                if (pw_pad_ps5_read(player) == PW_OK) {
++                    PwWinePad state;
++                    int connected = pw_wine_game_pad_tuned(player, &game_input, &state);
++                    set_pad_at(i + 1, connected ? &state : NULL);
++                    players_fed[i] = 1;
++                }
++                uint32_t left, right;
++                if (rumble_at(i + 1, &left, &right) == 1) {
++                    int vibrate = pw_pad_ps5_vibrate(player, pw_wine_rumble_strength((uint8_t)(left >> 8), game_input.rumble),
++                                                     pw_wine_rumble_strength((uint8_t)(right >> 8), game_input.rumble));
++                    if (!players_vibrations[i]++ || vibrate != PW_OK)
++                        PS5LOG_LOG("PW_WINE64 players rumble controller=%u status=%s rc=%d", (unsigned)(i + 1),
++                                   pw_result_name(vibrate), player->vibration_rc);
++                }
++            }
++        }
+         if (pad_read) {
+             /* The sticks' directions, for the keys a profile binds to them. */
+             uint32_t sticks = keys_on ? pw_wine_stick_buttons(seen, keys->mouse, stick_buttons) : 0;
+@@ -2413,6 +2505,8 @@ int main(int argc, char **argv)
+             };
+             close_requested = now;
+             if ((rumble || dualsense_output) && pad_status == PW_OK) (void)pw_pad_ps5_vibrate(&pad, 0, 0);
++            for (uint32_t i = 0; players_limit && i < PW_PAD_PLAYERS; i++)   /* players4 */
++                if (players.slot[i].opened) (void)pw_pad_ps5_vibrate(&players.slot[i], 0, 0);
+             if (pad_status == PW_OK) trigger_extras_off(&pad);
+             if (pad_status == PW_OK) profile_light_off(&pad);
+ #ifndef PW_PC5
+diff --git a/src/pw_game_profile.c b/src/pw_game_profile.c
+index 91791f7..54169d9 100644
+--- a/src/pw_game_profile.c
++++ b/src/pw_game_profile.c
+@@ -5,9 +5,9 @@
+ enum { SET_MODE = 1u << 0, SET_MOUSE = 1u << 1, SET_SPEED = 1u << 2, SET_PRESET = 1u << 3,
+        SET_STICK_DEADZONE = 1u << 4, SET_TRIGGER_DEADZONE = 1u << 5, SET_RUMBLE = 1u << 6,
+        SET_TRIGGER_RUMBLE = 1u << 7, SET_TRIGGER_RESISTANCE = 1u << 8, SET_LIGHT_BAR = 1u << 9,
+-       SET_SWITCH = 1u << 10, SET_SWITCH_PRESET = 1u << 11,
++       SET_SWITCH = 1u << 10, SET_SWITCH_PRESET = 1u << 11, SET_PLAYERS = 1u << 12,
+        SET_TUNING = SET_STICK_DEADZONE | SET_TRIGGER_DEADZONE | SET_RUMBLE | SET_TRIGGER_RUMBLE |
+-                    SET_TRIGGER_RESISTANCE | SET_LIGHT_BAR | SET_SWITCH | SET_SWITCH_PRESET };
++                    SET_TRIGGER_RESISTANCE | SET_LIGHT_BAR | SET_SWITCH | SET_SWITCH_PRESET | SET_PLAYERS };
+ 
+ /* DualSense buttons in PW_GAME_BUTTON order, with their scePadRead bits. */
+ static const struct { const char *name; uint32_t mask; } buttons[PW_GAME_BUTTON_COUNT] = {
+@@ -145,6 +145,7 @@ static int input_field(PwGameInput *input, const uint8_t *key, size_t key_length
+         if (is(v, n, "keyboard")) input->mode = PW_GAME_INPUT_KEYBOARD;
+         else if (is(v, n, "xinput")) input->mode = PW_GAME_INPUT_XINPUT;
+         else if (is(v, n, "dualsense")) input->mode = PW_GAME_INPUT_DUALSENSE;
++        else if (is(v, n, "playstation")) input->mode = PW_GAME_INPUT_PLAYSTATION;   /* pad_playstation */
+         else return PW_ERR_UNSUPPORTED;
+         input->set |= SET_MODE;
+         return PW_OK;
+@@ -190,6 +191,15 @@ static int input_field(PwGameInput *input, const uint8_t *key, size_t key_length
+         input->set |= bit;
+         return PW_OK;
+     }
++    /* PS5 PC Game Launcher (players4): how many controllers, 1-4, once. */
++    if (is(key, key_length, "players")) {
++        uint32_t value;
++        if ((input->set & SET_PLAYERS) || number(v, n, &value) != PW_OK || !value || value > PW_GAME_PLAYERS_MAX)
++            return PW_ERR_MALFORMED;
++        input->players = (uint8_t)value;
++        input->set |= SET_PLAYERS;
++        return PW_OK;
++    }
+     /* PS5 PC Game Launcher: the light bar's colour, RRGGBB, once. */
+     if (is(key, key_length, "light_bar")) {
+         uint8_t rgb[3] = { 0, 0, 0 };
+@@ -648,6 +658,7 @@ void pw_game_input_init(PwGameInput *input)
+     memset(input, 0, sizeof(*input));
+     input->mouse_speed = PW_GAME_MOUSE_SPEED_DEFAULT;
+     input->rumble = PW_GAME_RUMBLE_DEFAULT;
++    input->players = 1;
+     for (size_t i = 0; i < PW_GAME_BUTTON_COUNT; i++) input->bindings[i].mask = buttons[i].mask;
+ }
+ 
+@@ -708,6 +719,7 @@ void pw_game_input_overlay(PwGameInput *base, const PwGameInput *overrides)
+     if (overrides->set & SET_TRIGGER_RUMBLE) base->trigger_rumble = overrides->trigger_rumble;
+     if (overrides->set & SET_TRIGGER_RESISTANCE) base->trigger_resistance = overrides->trigger_resistance;
+     if (overrides->set & SET_SWITCH) base->input_switch = overrides->input_switch;
++    if (overrides->set & SET_PLAYERS) base->players = overrides->players;
+     if (overrides->set & SET_SWITCH_PRESET) memcpy(base->switch_preset, overrides->switch_preset, sizeof(base->switch_preset));
+     if (overrides->set & SET_LIGHT_BAR) {
+         memcpy(base->light_bar, overrides->light_bar, sizeof(base->light_bar));
+diff --git a/src/pw_game_profile.h b/src/pw_game_profile.h
+index 7949635..c6284f4 100644
+--- a/src/pw_game_profile.h
++++ b/src/pw_game_profile.h
+@@ -25,7 +25,16 @@
+  *   mode = keyboard        ; keyboard (buttons send keys/mouse), xinput (also
+  *                          ; the game's XInput controller) or dualsense (also
+  *                          ; a DualSense the game finds as on a PC); default:
+- *                          ; xinput when nothing is bound, keyboard otherwise
++ *                          ; xinput when nothing is bound, keyboard otherwise;
++ *                          ; PS5 PC Game Launcher (pad_playstation): also
++ *                          ; playstation (a wired DualShock 4 the game finds
++ *                          ; as on a PC, for PlayStation button prompts; no
++ *                          ; XInput controller 0, as dualsense)
++ *   players = 2            ; PS5 PC Game Launcher (players4): how many
++ *                          ; controllers the game gets, 1-4 (default 1): the
++ *                          ; title's own and up to 3 other signed-in users'
++ *                          ; (or guests'), XInput controllers 1-3, also
++ *                          ; through DirectInput and Windows.Gaming.Input
+  *   mouse = right_stick    ; a stick moves the pointer: left_stick, right_stick, none
+  *   mouse_speed = 1200     ; pointer pixels per second at full tilt
+  *   cross = space          ; <button> = <key> | mouse_left | mouse_right |
+@@ -150,6 +159,7 @@ enum {
+     PW_GAME_DESKTOP_MAX_W = 3840, PW_GAME_DESKTOP_MAX_H = 2160,
+     PW_GAME_MOUSE_SPEED_DEFAULT = 1200, PW_GAME_MOUSE_SPEED_MAX = 20000,
+     PW_GAME_DEADZONE_MAX = 50, PW_GAME_RUMBLE_DEFAULT = 100, PW_GAME_RUMBLE_MAX = 100, PW_GAME_TRIGGER_MAX = 100,
++    PW_GAME_PLAYERS_MAX = 4,
+     PW_GAME_WINEDEBUG_CAPACITY = 128,
+     PW_GAME_DEBUG_ENV_MAX = 5, PW_GAME_DEBUG_ENV_NAME = 48, PW_GAME_DEBUG_ENV_VALUE = 96,
+ };
+@@ -159,7 +169,10 @@ typedef enum PwGameScaling { PW_GAME_SCALING_FIT = 0, PW_GAME_SCALING_INTEGER,
+ typedef enum PwGameView { PW_GAME_VIEW_WINDOW = 0, PW_GAME_VIEW_DESKTOP } PwGameView;
+ /* dualsense: the game sees the DualSense as Windows does a plugged-in one (a HID
+  * device), and no XInput controller; bindings still apply. */
+-typedef enum PwGameInputMode { PW_GAME_INPUT_KEYBOARD = 0, PW_GAME_INPUT_XINPUT, PW_GAME_INPUT_DUALSENSE } PwGameInputMode;
++/* playstation (PS5 PC Game Launcher, pad_playstation): the same as a wired
++ * DualShock 4 (054c:09cc) instead. */
++typedef enum PwGameInputMode { PW_GAME_INPUT_KEYBOARD = 0, PW_GAME_INPUT_XINPUT, PW_GAME_INPUT_DUALSENSE,
++                               PW_GAME_INPUT_PLAYSTATION } PwGameInputMode;
+ typedef enum PwGameStick { PW_GAME_STICK_NONE = 0, PW_GAME_STICK_LEFT, PW_GAME_STICK_RIGHT } PwGameStick;
+ typedef enum PwGameBindKind { PW_GAME_BIND_UNSET = 0, PW_GAME_BIND_NONE, PW_GAME_BIND_KEY,
+                               PW_GAME_BIND_MOUSE } PwGameBindKind;
+@@ -188,6 +201,8 @@ typedef struct PwGameInput {
+     /* Switching the mode in the game (switch), and the keys' preset for it. */
+     uint8_t input_switch;
+     char switch_preset[PW_APP_ID_CAPACITY];
++    /* PS5 PC Game Launcher (players4): controllers for the game, 1..PW_GAME_PLAYERS_MAX. */
++    uint8_t players;
+     uint32_t set;       /* which of mode/mouse/mouse_speed and the dead zones and
+                            rumble a file set (overlay) */
+ } PwGameInput;
+diff --git a/tests/test_pw_dualsense.c b/tests/test_pw_dualsense.c
+index eaffdb8..7f92bc3 100644
+--- a/tests/test_pw_dualsense.c
++++ b/tests/test_pw_dualsense.c
+@@ -8,10 +8,9 @@
+  * (0 input, 1 output, 2 feature) and report id. */
+ static unsigned bits[3][256];
+ 
+-static void walk_descriptor(void)
++static void walk(const uint8_t *d, size_t n)
+ {
+-    const uint8_t *d = pw_dualsense_descriptor;
+-    size_t n = sizeof(pw_dualsense_descriptor), at = 0;
++    size_t at = 0;
+     unsigned size = 0, count = 0, id = 0, depth = 0;
+ 
+     memset(bits, 0, sizeof(bits));
+@@ -36,6 +35,7 @@ static void walk_descriptor(void)
+     }
+     assert(at == n && depth == 0);
+ }
++static void walk_descriptor(void) { walk(pw_dualsense_descriptor, sizeof(pw_dualsense_descriptor)); }
+ 
+ static void test_descriptor(void)
+ {
+@@ -308,6 +308,86 @@ static void test_triggers(void)
+     assert(t.mode == PW_DS_TRIGGER_OFF);
+ }
+ 
++/* PS5 PC Game Launcher (pad_playstation): the DualShock 4 the controller can
++ * be instead (Wine patch 1081). */
++static void test_dualshock4(void)
++{
++    uint8_t r[PW_DUALSHOCK4_INPUT_SIZE], f[PW_DUALSENSE_FEATURE_SIZE];
++    PwDualSenseState s = centred();
++    PwDualSenseOutput out;
++
++    walk(pw_dualshock4_descriptor, sizeof(pw_dualshock4_descriptor));
++    assert(bits[0][1] == (PW_DUALSHOCK4_INPUT_SIZE - 1) * 8);
++    assert(bits[1][5] == (PW_DUALSHOCK4_OUTPUT_SIZE - 1) * 8);
++    for (size_t i = 0; i < sizeof(pw_dualshock4_features) / sizeof(pw_dualshock4_features[0]); i++) {
++        uint8_t id = pw_dualshock4_features[i].id;
++        assert(bits[2][id] == (pw_dualshock4_features[i].length - 1u) * 8u);
++        assert(pw_dualshock4_features[i].length <= PW_DUALSENSE_FEATURE_SIZE);
++        assert(pw_dualshock4_feature(id, NULL, 0) == pw_dualshock4_features[i].length);
++    }
++    for (unsigned id = 0; id < 256; id++) {
++        if (id != 1) assert(!bits[0][id]);
++        if (id != 5) assert(!bits[1][id]);
++        if (id != 2 && id != 0x12 && id != 0x81 && id != 0xa3) assert(!bits[2][id]);
++    }
++    assert(sizeof(pw_dualshock4_descriptor) <= 1024);   /* xinput_dualsense_descriptor's data */
++    /* Centred, nothing held: the hat's "none", a wired full battery, no finger. */
++    pw_dualshock4_input(&s, 5, r);
++    assert(r[0] == 0x01 && r[1] == 0x80 && r[2] == 0x80 && r[3] == 0x80 && r[4] == 0x80);
++    assert(r[5] == 8 && r[6] == 0 && r[7] == (5 << 2) && r[8] == 0 && r[9] == 0);
++    assert(r[30] == 0x1b && r[33] == 1 && (r[35] & 0x80) && (r[39] & 0x80));
++    /* Every button where a DualShock 4 has it: Create is Share, the PS button stays the console's. */
++    s.buttons = PW_DS_PAD_SQUARE | PW_DS_PAD_CROSS | PW_DS_PAD_CIRCLE | PW_DS_PAD_TRIANGLE | PW_DS_PAD_UP | PW_DS_PAD_RIGHT;
++    pw_dualshock4_input(&s, 0, r);
++    assert(r[5] == (1 | 0x10 | 0x20 | 0x40 | 0x80) && r[6] == 0);
++    s.buttons = PW_DS_PAD_L1 | PW_DS_PAD_R1 | PW_DS_PAD_L2 | PW_DS_PAD_R2 | PW_DS_PAD_CREATE | PW_DS_PAD_OPTIONS |
++                PW_DS_PAD_L3 | PW_DS_PAD_R3 | PW_DS_PAD_TOUCHPAD | PW_DS_PAD_DOWN | PW_DS_PAD_LEFT;
++    pw_dualshock4_input(&s, 0x41, r);
++    assert(r[5] == 5 && r[6] == 0xff && r[7] == (0x02 | (0x01 << 2)));   /* the counter has 6 bits */
++    /* Sticks and triggers as read, the motion in the calibration's units. */
++    s.buttons = 0; s.lx = 0; s.ly = 0xff; s.rx = 0x10; s.ry = 0xf0; s.l2 = 7; s.r2 = 250;
++    s.gyro[0] = 1.0f; s.accel[1] = -1.0f; s.timestamp_us = 16000;
++    pw_dualshock4_input(&s, 0, r);
++    assert(r[1] == 0 && r[2] == 0xff && r[3] == 0x10 && r[4] == 0xf0 && r[8] == 7 && r[9] == 250);
++    assert((int16_t)(r[13] | r[14] << 8) == 917);   /* 1 rad/s = 57.3 deg/s, 16 a degree */
++    assert((int16_t)(r[21] | r[22] << 8) == -8192);
++    assert((r[10] | r[11] << 8) == 3000);           /* 16000 us in 16/3 us */
++    /* Two fingers: the first down at x 1919 y 1079 (scaled to 942), the second up. */
++    s.touches = 1; s.touch_x[0] = 3000; s.touch_y[0] = 2000; s.touch_id[0] = 9; s.touch_x[1] = 100; s.touch_id[1] = 10;
++    pw_dualshock4_input(&s, 0, r);
++    assert(r[35] == 9 && (r[36] | (r[37] & 0x0f) << 8) == 1919 && ((r[37] >> 4) | r[38] << 4) == 942);
++    assert(r[39] == (0x80 | 10) && (r[40] | (r[41] & 0x0f) << 8) == 100);
++    /* Disconnected: neutral, 1 g at rest. */
++    s.connected = 0;
++    pw_dualshock4_input(&s, 0, r);
++    assert(r[1] == 0x80 && r[5] == 8 && r[6] == 0 && r[8] == 0 && (r[35] & 0x80));
++    assert((int16_t)(r[21] | r[22] << 8) == 8192 && !r[13] && !r[14]);
++    /* Output report 5: the motors (byte 4 small, 5 large) and the light bar. */
++    memset(&out, 0, sizeof(out));
++    uint8_t o[PW_DUALSHOCK4_OUTPUT_SIZE] = { 0x05, 0x03, 0, 0, 40, 200, 1, 2, 3 };
++    assert(pw_dualshock4_parse_output(o, sizeof(o), &out) == 1);
++    assert(out.motor_small == 40 && out.motor_large == 200 && out.light[0] == 1 && out.light[2] == 3);
++    assert(out.set == (PW_DUALSENSE_MOTORS | PW_DUALSENSE_LIGHT) && out.sequence == 1);
++    o[1] = 0x04;   /* flashing only: nothing asked */
++    assert(!pw_dualshock4_parse_output(o, sizeof(o), &out) && out.sequence == 1);
++    o[1] = 0x01; o[4] = 0; o[5] = 0;
++    assert(pw_dualshock4_parse_output(o, 6, &out) == 1 && !out.motor_large && out.light[0] == 1 && out.sequence == 2);
++    o[0] = 0x02; assert(!pw_dualshock4_parse_output(o, sizeof(o), &out));
++    o[0] = 0x05; assert(!pw_dualshock4_parse_output(o, 5, &out) && !pw_dualshock4_parse_output(NULL, 9, &out));
++    /* The DualSense's parser leaves report 5 alone, and the other way round. */
++    assert(!pw_dualsense_parse_output(o, sizeof(o), &out));
++    /* Feature reports: calibration with no bias, a scale of 1; the address; firmware. */
++    assert(pw_dualshock4_feature(0x02, f, sizeof(f)) == 37 && f[0] == 0x02 && !f[1] && !f[6]);
++    assert((int16_t)(f[7] | f[8] << 8) == 8640 && (int16_t)(f[9] | f[10] << 8) == -8640);
++    assert((int16_t)(f[19] | f[20] << 8) == 540 && (int16_t)(f[23] | f[24] << 8) == 8192);
++    assert(pw_dualshock4_feature(0x12, f, sizeof(f)) == 16 && f[0] == 0x12 && f[1] == 0x01 && f[6] == 0x02);
++    assert(pw_dualshock4_feature(0x81, f, sizeof(f)) == 7 && f[0] == 0x81 && f[3] == 0x35);
++    assert(pw_dualshock4_feature(0xa3, f, sizeof(f)) == 49 && f[0] == 0xa3 && !memcmp(f + 1, "Sep 21 2018", 11));
++    memset(f, 0xee, sizeof(f));
++    assert(pw_dualshock4_feature(0x12, f, 4) == 16 && f[3] == 0x35 && f[4] == 0xee);   /* only what fits */
++    assert(!pw_dualshock4_feature(0x05, f, sizeof(f)) && !pw_dualshock4_feature(0x20, NULL, 0));
++}
++
+ int main(void)
+ {
+     test_descriptor();
+@@ -315,8 +395,10 @@ int main(void)
+     test_output();
+     test_features();
+     test_triggers();
++    test_dualshock4();
+     printf("dualsense passed: the descriptor's report sizes, input report 1 (sticks, triggers, every button, the hat, "
+            "motion, the touchpad, disconnected), output report 2 (motors, triggers, light bar), feature reports, "
+-           "trigger effects as libScePad's (Limited_Feedback, Limited_Weapon, Machine)\n");
++           "trigger effects as libScePad's (Limited_Feedback, Limited_Weapon, Machine), the DualShock 4 (descriptor, input "
++           "report 1, output report 5, feature reports)\n");
+     return 0;
+ }
+diff --git a/tests/test_pw_game_profile.c b/tests/test_pw_game_profile.c
+index 934f57e..80b48d9 100644
+--- a/tests/test_pw_game_profile.c
++++ b/tests/test_pw_game_profile.c
+@@ -345,6 +345,26 @@ static void test_presets(void)
+     pw_game_input_init(&input);
+     assert(preset("[input]\nmode = dualsense\n", &input) == PW_OK && input.mode == PW_GAME_INPUT_DUALSENSE);
+     assert(preset("[input]\nmode = dualshock\n", &input) == PW_ERR_UNSUPPORTED);
++    /* PS5 PC Game Launcher (pad_playstation, players4): a DualShock 4, and how many controllers. */
++    pw_game_input_init(&input);
++    assert(input.players == 1);   /* one controller, as before players4 */
++    assert(preset("[input]\nmode = playstation\nplayers = 4\n", &input) == PW_OK);
++    assert(input.mode == PW_GAME_INPUT_PLAYSTATION && input.players == 4);
++    assert(parse(APP "[input]\nplayers = 2\n", &p) == PW_OK && p.input.players == 2);
++    pw_game_input_overlay(&input, &p.input);
++    assert(input.players == 2 && input.mode == PW_GAME_INPUT_PLAYSTATION);
++    assert(parse(APP "[input]\nmouse = none\n", &p) == PW_OK && p.input.players == 1);
++    pw_game_input_overlay(&input, &p.input);
++    assert(input.players == 2);   /* a profile without the line keeps the preset's */
++    {
++        static const char *bad[] = { "players = 0\n", "players = 5\n", "players = -1\n", "players = two\n",
++                                     "players = \n", "players = 2\nplayers = 2\n", "players = 1 2\n" };
++        for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
++            char text[256];
++            snprintf(text, sizeof(text), "%s[input]\n%s", APP, bad[i]);
++            assert(parse(text, &p) == PW_ERR_MALFORMED);
++        }
++    }
+     assert(pw_game_button_mask(TOUCHPAD + 1) == PW_GAME_LEFT_STICK_UP);
+     assert(pw_game_button_mask(PW_GAME_BUTTON_COUNT - 1) == PW_GAME_RIGHT_STICK_RIGHT);
+     assert(pw_game_button_mask(PW_GAME_BUTTON_COUNT) == 0);
+diff --git a/tests/test_pw_pad_ps5.c b/tests/test_pw_pad_ps5.c
+index d5d165c..32beb66 100644
+--- a/tests/test_pw_pad_ps5.c
++++ b/tests/test_pw_pad_ps5.c
+@@ -31,10 +31,92 @@ static int pad_set_vibration_mode(int32_t h,int32_t m)
+ {assert(h==7);vibration_mode_calls++;vibration_mode_seen=m;return 0;}
+ static const PwPadPs5Ops ops={user_initialize,foreground,terminate,pad_init,pad_open,pad_read,pad_close,
+                               pad_set_vibration,pad_set_motion,pad_set_light,pad_reset_light,pad_set_triggers,
+-                              pad_set_vibration_mode};
++                              pad_set_vibration_mode,NULL};
+ enum { CREATE=0x1,L1=0x400 };
+ static const PwPadKeyMap map[]={{L1,'Z',0,0,"left-flipper"}};
+ 
++/* PS5 PC Game Launcher (players4): the other signed-in users' pads. Users 42
++ * (the title's), 43, 44 and 45; a pad's handle is 100 + its user. */
++static int32_t signed_in[PW_PAD_PS5_USERS]={42,-1,-1,-1};static int login_rc,login_calls;
++static int p_open_calls,p_close_calls,p_mode_calls,p_open_refuse=-1;static int32_t p_last_open=-1;
++static int login_users(int32_t ids[PW_PAD_PS5_USERS]){login_calls++;memcpy(ids,signed_in,sizeof(signed_in));return login_rc;}
++static int p_foreground(int32_t *u){*u=42;return 0;}
++static int p_pad_open(int32_t u,int32_t t,int32_t i,const void *p)
++{assert(!t&&!i&&!p);p_open_calls++;p_last_open=u;return u==p_open_refuse?-5:100+u;}
++static int p_pad_read(int32_t h,PwPadPs5Data *s,int32_t n)
++{(void)n;if(h!=145)return 0;s[0]=(PwPadPs5Data){.buttons=0x4000,.left_stick={0x10,0xf0},.connected=1,.timestamp=9,.connected_count=1};return 1;}
++static int p_pad_close(int32_t h){assert(h>=142&&h<=145);p_close_calls++;return 0;}
++static int p_vibrations;static int32_t p_vibrated=-1;
++static int p_vibrate(int32_t h,const uint8_t m[2]){p_vibrations++;p_vibrated=h;(void)m;return 0;}
++static int p_mode(int32_t h,int32_t m){assert(h>=142&&h<=145&&m==PW_PAD_PS5_VIBRATION_COMPATIBLE);p_mode_calls++;return 0;}
++
++static void test_players(void)
++{
++    PwPadPs5Ops pops={user_initialize,p_foreground,terminate,pad_init,p_pad_open,p_pad_read,p_pad_close,
++                      p_vibrate,NULL,NULL,NULL,NULL,p_mode,login_users};
++    PwPadPs5 title;PwPadPlayers players;
++    user_init_rc=0;
++    assert(pw_pad_ps5_open(&title,&pops,map,1)==PW_OK && title.user_id==42 && title.pad_handle==142);
++    pw_pad_players_init(&players);
++    for(int i=0;i<PW_PAD_PLAYERS;i++)assert(!players.slot[i].opened && players.slot[i].user_id==-1);
++    for(int i=0;i<PW_PAD_PS5_USERS;i++)assert(players.failed[i]==-1);
++    /* One player (limit 0): the sign-in list is never asked, nothing opens
++     * (the single-pad behaviour of 0.2.0-ps5steam.18). */
++    signed_in[1]=43;
++    int opens=p_open_calls;
++    assert(pw_pad_players_scan(&players,&title,0)==0 && login_calls==0 && p_open_calls==opens);
++    /* Alone: no other user, nothing opens. */
++    signed_in[1]=-1;
++    assert(pw_pad_players_scan(&players,&title,3)==0 && login_calls==1 && p_open_calls==opens);
++    /* Two signed in: the second gets slot 0 (XInput controller 1), in the
++     * compatible vibration mode. */
++    signed_in[2]=44;
++    assert(pw_pad_players_scan(&players,&title,3)==1 && p_last_open==44);
++    assert(players.slot[0].opened && players.slot[0].user_id==44 && players.slot[0].pad_handle==144);
++    assert(players.slot[0].vibration_mode_rc==0 && p_mode_calls==2 && !players.slot[0].owns_user_service);
++    assert(players.opens==1 && players.scans==3);
++    /* A scan with nothing new opens nothing again. */
++    opens=p_open_calls;assert(pw_pad_players_scan(&players,&title,3)==1 && p_open_calls==opens);
++    /* Two more sign in, the limit is two players (players = 3): one more opens. */
++    signed_in[1]=43;signed_in[3]=45;
++    assert(pw_pad_players_scan(&players,&title,2)==2 && players.slot[1].user_id==43);
++    assert(players.slot[0].user_id==44 && !players.slot[2].opened);
++    /* With the limit raised the fourth player takes the last slot. */
++    assert(pw_pad_players_scan(&players,&title,3)==3 && players.slot[2].user_id==45);
++    /* A player's pad reads and vibrates as the title's does. */
++    assert(pw_pad_ps5_read(&players.slot[2])==PW_OK && players.slot[2].core.connected);
++    assert(players.slot[2].core.previous_buttons==0x4000 && players.slot[2].left_stick.x==0x10);
++    assert(pw_pad_ps5_vibrate(&players.slot[1],9,9)==PW_OK && p_vibrated==143);
++    /* User 44 signs out: their slot closes and stays free, the others keep theirs. */
++    signed_in[2]=-1;
++    int closes=p_close_calls;
++    assert(pw_pad_players_scan(&players,&title,3)==2 && p_close_calls==closes+1 && !players.slot[0].opened);
++    assert(players.slot[0].user_id==-1 && players.slot[1].user_id==43 && players.slot[2].user_id==45);
++    /* A failed sign-in list changes nothing. */
++    login_rc=-1;assert(pw_pad_players_scan(&players,&title,3)==2 && players.list_errors==1);login_rc=0;
++    /* A pad that fails to open is not tried again while its user stays signed in... */
++    signed_in[2]=44;p_open_refuse=44;opens=p_open_calls;
++    assert(pw_pad_players_scan(&players,&title,3)==2 && p_open_calls==opens+1 && players.failed[0]==44);
++    assert(players.open_errors==1 && !players.slot[0].opened);
++    assert(pw_pad_players_scan(&players,&title,3)==2 && p_open_calls==opens+1);
++    /* ...and is after signing out and in. */
++    signed_in[2]=-1;assert(pw_pad_players_scan(&players,&title,3)==2 && players.failed[0]==-1);
++    signed_in[2]=44;p_open_refuse=-1;
++    assert(pw_pad_players_scan(&players,&title,3)==3 && players.slot[0].user_id==44);
++    /* Lowering the limit closes the slots past it. */
++    closes=p_close_calls;
++    assert(pw_pad_players_scan(&players,&title,1)==1 && p_close_calls==closes+2 && players.slot[0].opened);
++    /* No sign-in list op: nothing changes. */
++    title.ops.login_users=NULL;assert(pw_pad_players_scan(&players,&title,3)==1);title.ops.login_users=login_users;
++    assert(pw_pad_players_scan(NULL,&title,3)==0 && pw_pad_players_scan(&players,NULL,3)==0);
++    closes=p_close_calls;
++    pw_pad_players_close(&players);assert(p_close_calls==closes+1 && !players.slot[0].opened);
++    pw_pad_players_close(&players);assert(p_close_calls==closes+1);pw_pad_players_close(NULL);
++    /* The title pad still owns the user service: closing it terminates it once. */
++    int terminates=terminate_calls;
++    assert(pw_pad_ps5_close(&title)==PW_OK && terminate_calls==terminates+1);
++}
++
+ int main(void)
+ {
+     PwPadPs5 pad;
+@@ -150,5 +232,6 @@ int main(void)
+     assert(pw_pad_ps5_close(&pad)==PW_OK && terminate_calls==1);
+     assert(pw_pad_ps5_close(NULL)==PW_ERR_PRECONDITION);
+     assert(pw_pad_ps5_read(&pad)==PW_ERR_PRECONDITION);
++    test_players();
+     return 0;
+ }
+diff --git a/tests/test_pw_wine_sink.c b/tests/test_pw_wine_sink.c
+index 2a4de91..81ba6b8 100644
+--- a/tests/test_pw_wine_sink.c
++++ b/tests/test_pw_wine_sink.c
+@@ -283,6 +283,70 @@ static void test_dualsense(void)
+     pw_wine_set_present_sink(sink,&tag);
+ }
+ 
++/* PS5 PC Game Launcher (players4): controllers 1..3 beside controller 0,
++ * each numbered and rumbled on its own; controller 0's calls are index 0's,
++ * and only its reads count as pad reads (as before). */
++static void test_players(void)
++{
++    PwWinePad first,second,got;
++    uint32_t left=1,right=1;
++    memset(&first,0,sizeof(first));memset(&second,0,sizeof(second));
++    first.buttons=0x1000;second.buttons=0x4000;second.thumb_lx=-5;
++    pw_wine_set_pad(NULL);
++    for(uint32_t i=0;i<PW_WINE_PADS;i++)pw_wine_set_pad_at(i,NULL);
++    PwWineInputStats input;pw_wine_input_stats(&input);uint64_t reads=input.pad_reads;
++    /* Nothing asked yet beyond what earlier tests read: only controller 0 so far. */
++    assert((pw_wine_pads_wanted()&~1u)==0);
++    assert(!pw_wine_pad_at(1,&got) && got.connected==0 && got.buttons==0);
++    assert(pw_wine_pads_wanted()&2u);
++    pw_wine_set_pad_at(1,&second);
++    assert(pw_wine_pad_at(1,&got) && got.connected==1 && got.packet>=1 && got.buttons==0x4000 && got.thumb_lx==-5);
++    uint32_t packet=got.packet;
++    pw_wine_set_pad_at(1,&second);assert(pw_wine_pad_at(1,&got) && got.packet==packet);   /* unchanged */
++    second.buttons=0x4001;pw_wine_set_pad_at(1,&second);
++    assert(pw_wine_pad_at(1,&got) && got.packet==packet+1);
++    /* Controller 0 is unaffected, and its own calls are index 0's. */
++    assert(!pw_wine_pad(&got) && !pw_wine_pad_at(0,&got));
++    pw_wine_set_pad_at(0,&first);assert(pw_wine_pad(&got) && got.buttons==0x1000);
++    pw_wine_set_pad(NULL);assert(!pw_wine_pad_at(0,&got));
++    pw_wine_set_pad(&first);assert(pw_wine_pad_at(0,&got) && got.buttons==0x1000);
++    assert(!pw_wine_pad_at(2,&got) && !pw_wine_pad_at(3,&got));
++    assert(pw_wine_pads_wanted()==0xfu);
++    pw_wine_input_stats(&input);
++    assert(input.pad_reads==reads+5);   /* the five reads of controller 0 above */
++    /* A connection of another controller counts once and wakes the driver. */
++    uint32_t changes=pw_wine_pad_changes();
++    pw_wine_set_pad_at(2,NULL);assert(pw_wine_pad_changes()==changes);   /* it was not connected */
++    pw_wine_set_pad_at(2,&second);assert(pw_wine_pad_changes()==changes+1);
++    pw_wine_set_pad_at(2,&second);assert(pw_wine_pad_changes()==changes+1);   /* still there */
++    pw_wine_set_pad_at(2,NULL);assert(pw_wine_pad_changes()==changes+2);
++    char drained[64];int fd=pw_wine_input_fd();assert(fd!=-1);while(read(fd,drained,sizeof(drained))>0){}
++    /* Out of range: ignored, read as disconnected, rumble dropped. */
++    pw_wine_set_pad_at(PW_WINE_PADS,&second);pw_wine_set_pad_at(~0u,&second);
++    assert(pw_wine_pad_changes()==changes+2);
++    assert(!pw_wine_pad_at(PW_WINE_PADS,&got) && got.connected==0 && !pw_wine_pad_at(1,NULL));
++    assert(pw_wine_pads_wanted()==0xfu);   /* only controllers 0..3 */
++    /* Rumble: each controller's own, reported once per change. */
++    (void)pw_wine_rumble(NULL,NULL);
++    pw_wine_set_rumble_at(3,500,70000);
++    assert(!pw_wine_rumble(&left,&right) && !pw_wine_rumble_at(1,&left,&right) && left==0 && right==0);
++    assert(pw_wine_rumble_at(3,&left,&right)==1 && left==500 && right==0xffff);
++    assert(!pw_wine_rumble_at(3,&left,&right) && left==500);
++    pw_wine_set_rumble_at(0,7,8);assert(pw_wine_rumble(&left,&right)==1 && left==7 && right==8);
++    pw_wine_set_rumble(9,9);assert(pw_wine_rumble_at(0,&left,&right)==1 && left==9);
++    pw_wine_set_rumble_at(PW_WINE_PADS,1,1);
++    assert(!pw_wine_rumble_at(PW_WINE_PADS,&left,&right) && left==0 && right==0);
++    pw_wine_set_pad_at(1,NULL);assert(!pw_wine_pad_at(1,&got));
++    pw_wine_set_pad(NULL);
++    /* A DualShock 4's report 5 reaches the same output as the DualSense's report 2. */
++    PwDualSenseOutput out;
++    (void)pw_wine_dualsense_output(&out);
++    uint8_t ds4[PW_DUALSHOCK4_OUTPUT_SIZE]={0x05,0x03,0,0,11,22,4,5,6};
++    assert(pw_wine_dualsense_report(ds4,sizeof(ds4))==1 && pw_wine_dualsense_output(&out)==1);
++    assert(out.motor_small==11 && out.motor_large==22 && out.light[0]==4 && out.light[2]==6);
++    assert(!pw_wine_dualsense_report(ds4,0));
++}
++
+ int main(void)
+ {
+     uint32_t frame[4*3];
+@@ -388,6 +452,7 @@ int main(void)
+     pw_wine_set_rumble(0x10000,0);assert(pw_wine_rumble(NULL,&right)==1 && right==0);
+     assert(!pw_wine_rumble(&left,NULL) && left==0xffff);
+     test_dualsense();
++    test_players();
+     test_display_release();
+     return 0;
+ }
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 58538ef..eacd2c3 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -129,6 +129,8 @@ PE_MODULES="$PE_MODULES dinput dinput8 windows.gaming.input"
+ # PS5 PC Game Launcher 0.2.0-ps5steam.19 (1078, from PC5 0949): mmdevapi takes the driver's speakers each run, so a
+ # game's [audio] speakers (stereo, 5.1, 7.1) reaches DirectSound games in a prefix that once ran in stereo.
+ PE_MODULES="$PE_MODULES mmdevapi"
++# PS5 PC Game Launcher 0.2.0-ps5steam.19 (1081, pad_playstation): xinput1_3 (above) makes the title's controller a
++# DualShock 4 in dualsense mode when the title sets PW_DUALSENSE_PAD=dualshock4.
+ # Everything optional but FreeType (built below) is off: the console has none
+ # of these libraries, and a configure-time probe against the payload SDK must
+ # not pick up host headers.
+diff --git a/wine/patches/1081-xinput-ps5-the-title-s-controller-as-a-dualshock-4.patch b/wine/patches/1081-xinput-ps5-the-title-s-controller-as-a-dualshock-4.patch
+new file mode 100644
+index 0000000..6a0edb9
+--- /dev/null
++++ b/wine/patches/1081-xinput-ps5-the-title-s-controller-as-a-dualshock-4.patch
+@@ -0,0 +1,302 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Sun, 15 Nov 2026 05:00:00 +0000
++Subject: [PATCH] xinput: PS5: the title's controller as a DualShock 4 on request.
++
++Games that pick their button prompts from the controller they find show
++Xbox prompts with XInput's controller. In dualsense mode (patch 0475)
++xinput already makes the title's controller the DualSense a PC finds by
++USB; with PW_DUALSENSE_PAD=dualshock4 beside PW_DUALSENSE=1 it makes a
++wired DualShock 4 instead (054c:09cc, "Wireless Controller"), which SDL's
++HIDAPI driver and Unity's Input System read by its own reports and show
++PlayStation buttons for. Older libraries that know the DualShock 4 but not
++the DualSense find it too.
++
++The device, its registry keys and its I/O are 0475's, with the
++DualShock 4's hardware ids, product id and string, and output report 5 in
++place of 2. The Unix library builds the reports from the same title state
++(pw_dualsense.h, staged beside unixlib.c): the descriptor, input report 1
++(sticks, hat and buttons, Share for Create, the touchpad's click and both
++fingers, the triggers, motion in the calibration's units, a wired full
++battery) and feature reports 2, 0x12, 0x81 and 0xa3. Output report 5's
++motors and light bar reach the title through pw_wine_dualsense_report,
++which tells the two reports apart by id. Without the variable nothing
++changes. The init call now carries the identity; its parameters still
++hold no pointers, so the WoW64 calls are the same.
++
++The descriptor, the reduced input layout and the feature reports follow
++Playden's prospero-win (leolobato/prospero-win d9c00be, Wine patch 0990,
++"winebus: Show the PS5 title's controllers as DualShock 4s on request"),
++which builds them in winebus's PS5 bus; this series has no such bus, so
++they live in xinput's DualSense device instead. Written for PS5 PC Game
++Launcher as Wine patch 1081 (runtime 0.2.0-ps5steam.19, pad_playstation).
++
++diff --git a/dlls/xinput1_3/dualsense.c b/dlls/xinput1_3/dualsense.c
++index 218dfa4..feb747e 100644
++--- a/dlls/xinput1_3/dualsense.c
+++++ b/dlls/xinput1_3/dualsense.c
++@@ -72,13 +72,49 @@ WINE_DEFAULT_DEBUG_CHANNEL(xinput);
++ #define DS_DEVICE       L"\\Device\\PwDualSense"
++ #define DS_ENUM_KEY     L"System\\CurrentControlSet\\Enum\\" DS_INSTANCE
++ #define DS_CLASS_KEY    L"System\\CurrentControlSet\\Control\\DeviceClasses\\" DS_HID_GUID L"\\##?#" DS_LINK
+++/* PS5 PC Game Launcher (pad_playstation): the same device as a wired
+++ * DualShock 4 (054c:09cc, "Wireless Controller"), when the title sets
+++ * PW_DUALSENSE_PAD=dualshock4, for games that show PlayStation prompts by
+++ * the controller they find (SDL's HIDAPI driver, Unity's Input System). */
+++#define DS4_HARDWARE    L"VID_054C&PID_09CC&MI_03"
+++#define DS4_INSTANCE    L"HID\\" DS4_HARDWARE L"\\" DS_SERIAL
+++#define DS4_LINK        L"HID#" DS4_HARDWARE L"#" DS_SERIAL L"#" DS_HID_GUID
+++#define DS4_ENUM_KEY    L"System\\CurrentControlSet\\Enum\\" DS4_INSTANCE
+++#define DS4_CLASS_KEY   L"System\\CurrentControlSet\\Control\\DeviceClasses\\" DS_HID_GUID L"\\##?#" DS4_LINK
+++
+++static const WCHAR ds_hardware_ids[] =
+++    L"HID\\VID_054C&PID_0CE6&REV_0100&MI_03\0HID\\" DS_HARDWARE L"\0"
+++    L"HID\\VID_054C&UP:0001_U:0005\0HID_DEVICE_SYSTEM_GAME\0HID_DEVICE_UP:0001_U:0005\0HID_DEVICE\0";
+++static const WCHAR ds4_hardware_ids[] =
+++    L"HID\\VID_054C&PID_09CC&REV_0100&MI_03\0HID\\" DS4_HARDWARE L"\0"
+++    L"HID\\VID_054C&UP:0001_U:0005\0HID_DEVICE_SYSTEM_GAME\0HID_DEVICE_UP:0001_U:0005\0HID_DEVICE\0";
+++
+++/* What tells the two apart: their names in the registry and the object
+++ * namespace, the product, and the output report's id. */
+++static const struct ds_identity
+++{
+++    UINT32 unix_identity;           /* enum xinput_dualsense_identity */
+++    const WCHAR *hardware_ids;
+++    DWORD hardware_ids_size;
+++    const WCHAR *instance, *link, *nt_link, *enum_key, *class_key, *product;
+++    USHORT product_id;
+++    BYTE output_id;
+++} ds_identities[] =
+++{
+++    { XINPUT_DUALSENSE_IDENTITY_DUALSENSE, ds_hardware_ids, sizeof(ds_hardware_ids), DS_INSTANCE,
+++      L"\\\\?\\" DS_LINK, L"\\??\\" DS_LINK, DS_ENUM_KEY, DS_CLASS_KEY, L"DualSense Wireless Controller",
+++      0x0ce6, 2 },
+++    { XINPUT_DUALSENSE_IDENTITY_DUALSHOCK4, ds4_hardware_ids, sizeof(ds4_hardware_ids), DS4_INSTANCE,
+++      L"\\\\?\\" DS4_LINK, L"\\??\\" DS4_LINK, DS4_ENUM_KEY, DS4_CLASS_KEY, L"Wireless Controller",
+++      0x09cc, 5 },
+++};
+++static const struct ds_identity *ds_id = &ds_identities[0];
++ 
++ enum
++ {
++     DS_INPUT_SIZE = 64,
++     DS_OUTPUT_SIZE = 48,
++     DS_INPUT_ID = 1,
++-    DS_OUTPUT_ID = 2,
++     DS_QUEUE_DEFAULT = 32,      /* hidclass's, and Windows' */
++     DS_QUEUE_MIN = 2,
++     DS_QUEUE_MAX = 512,
++@@ -160,29 +196,25 @@ static HKEY create_key( HKEY root, const WCHAR *path )
++ 
++ static BOOL create_keys(void)
++ {
++-    static const WCHAR hardware_ids[] =
++-        L"HID\\VID_054C&PID_0CE6&REV_0100&MI_03\0HID\\" DS_HARDWARE L"\0"
++-        L"HID\\VID_054C&UP:0001_U:0005\0HID_DEVICE_SYSTEM_GAME\0HID_DEVICE_UP:0001_U:0005\0HID_DEVICE\0";
++     static const WCHAR compatible_ids[] = L"HID_DEVICE_SYSTEM_GAME\0HID_DEVICE_UP:0001_U:0005\0HID_DEVICE\0";
++-    static const WCHAR link[] = L"\\\\?\\" DS_LINK;
++     const DWORD one = 1;
++     HKEY key, refstr, control;
++     BOOL ok;
++ 
++-    if (!(key = create_key( HKEY_LOCAL_MACHINE, DS_ENUM_KEY ))) return FALSE;
+++    if (!(key = create_key( HKEY_LOCAL_MACHINE, ds_id->enum_key ))) return FALSE;
++     ok = set_string( key, L"ClassGUID", DS_HIDCLASS ) && set_string( key, L"Class", L"HIDClass" ) &&
++          set_string( key, L"DeviceDesc", L"HID-compliant game controller" ) &&
++          set_string( key, L"Mfg", L"(Standard system devices)" ) &&
++-         set_value( key, L"HardwareID", REG_MULTI_SZ, hardware_ids, sizeof(hardware_ids) ) &&
+++         set_value( key, L"HardwareID", REG_MULTI_SZ, ds_id->hardware_ids, ds_id->hardware_ids_size ) &&
++          set_value( key, L"CompatibleIDs", REG_MULTI_SZ, compatible_ids, sizeof(compatible_ids) );
++     RegCloseKey( key );
++     if (!ok) return FALSE;
++ 
++-    if (!(key = create_key( HKEY_LOCAL_MACHINE, DS_CLASS_KEY ))) return FALSE;
++-    ok = set_string( key, L"DeviceInstance", DS_INSTANCE );
+++    if (!(key = create_key( HKEY_LOCAL_MACHINE, ds_id->class_key ))) return FALSE;
+++    ok = set_string( key, L"DeviceInstance", ds_id->instance );
++     if (ok && (ok = (refstr = create_key( key, L"#" )) != NULL))
++     {
++-        ok = set_string( refstr, L"SymbolicLink", link );
+++        ok = set_string( refstr, L"SymbolicLink", ds_id->link );
++         if (ok && (ok = (control = create_key( refstr, L"Control" )) != NULL))
++         {
++             ok = set_value( control, L"Linked", REG_DWORD, &one, sizeof(one) );
++@@ -196,15 +228,15 @@ static BOOL create_keys(void)
++ 
++ static void delete_keys(void)
++ {
++-    RegDeleteTreeW( HKEY_LOCAL_MACHINE, DS_CLASS_KEY );
++-    RegDeleteTreeW( HKEY_LOCAL_MACHINE, DS_ENUM_KEY );
+++    RegDeleteTreeW( HKEY_LOCAL_MACHINE, ds_id->class_key );
+++    RegDeleteTreeW( HKEY_LOCAL_MACHINE, ds_id->enum_key );
++ }
++ 
++ /* The device in the server, and the link the interface's path opens. */
++ static NTSTATUS create_device(void)
++ {
++     static const WCHAR device[] = DS_DEVICE;
++-    UNICODE_STRING name = RTL_CONSTANT_STRING( L"\\??\\" DS_LINK ), target = RTL_CONSTANT_STRING( DS_DEVICE );
+++    UNICODE_STRING name, target = RTL_CONSTANT_STRING( DS_DEVICE );
++     OBJECT_ATTRIBUTES attr;
++     NTSTATUS status;
++ 
++@@ -228,6 +260,9 @@ static NTSTATUS create_device(void)
++     SERVER_END_REQ;
++     if (status) return status;
++ 
+++    name.Buffer = (WCHAR *)ds_id->nt_link;
+++    name.Length = wcslen( ds_id->nt_link ) * sizeof(WCHAR);
+++    name.MaximumLength = name.Length + sizeof(WCHAR);
++     InitializeObjectAttributes( &attr, &name, OBJ_CASE_INSENSITIVE, NULL, NULL );
++     return NtCreateSymbolicLinkObject( &ds.link, SYMBOLIC_LINK_ALL_ACCESS, &attr, &target );
++ }
++@@ -454,7 +489,7 @@ static NTSTATUS write_report( const BYTE *report, ULONG size, ULONG_PTR *info )
++     struct xinput_dualsense_output params = {0};
++ 
++     if (!size) return STATUS_INVALID_USER_BUFFER;
++-    if (report[0] != DS_OUTPUT_ID || size < ds.collection->OutputLength) return STATUS_INVALID_PARAMETER;
+++    if (report[0] != ds_id->output_id || size < ds.collection->OutputLength) return STATUS_INVALID_PARAMETER;
++     params.size = min( size, sizeof(params.data) );
++     memcpy( params.data, report, params.size );
++     ds_call( unix_dualsense_output, &params );
++@@ -465,7 +500,7 @@ static NTSTATUS write_report( const BYTE *report, ULONG size, ULONG_PTR *info )
++ 
++ static NTSTATUS get_string( ULONG code, BYTE *out, ULONG out_size, ULONG_PTR *info )
++ {
++-    const WCHAR *string = code == IOCTL_HID_GET_PRODUCT_STRING ? L"DualSense Wireless Controller" :
+++    const WCHAR *string = code == IOCTL_HID_GET_PRODUCT_STRING ? ds_id->product :
++                           code == IOCTL_HID_GET_MANUFACTURER_STRING ? L"Sony Interactive Entertainment" : L"";
++ 
++     *info = (wcslen( string ) + 1) * sizeof(WCHAR);
++@@ -763,7 +798,8 @@ void dualsense_start(void)
++     struct xinput_dualsense_descriptor descriptor = {0};
++     struct xinput_dualsense_input input = {0};
++     unixlib_module_t module;
++-    WCHAR value[4];
+++    WCHAR value[4], identity[16];
+++    struct xinput_dualsense_init init = {0};
++     NTSTATUS status;
++     HANDLE thread;
++ 
++@@ -774,7 +810,11 @@ void dualsense_start(void)
++         ERR( "no Unix library, status %#lx: no DualSense\n", status );
++         return;
++     }
++-    if ((status = ds_call( unix_dualsense_init, NULL )))
+++    if (GetEnvironmentVariableW( L"PW_DUALSENSE_PAD", identity, ARRAY_SIZE(identity) ) == 10 &&
+++        !wcscmp( identity, L"dualshock4" ))
+++        ds_id = &ds_identities[1];
+++    init.identity = ds_id->unix_identity;
+++    if ((status = ds_call( unix_dualsense_init, &init )))
++     {
++         ERR( "no title, status %#lx: no DualSense\n", status );
++         return;
++@@ -790,7 +830,7 @@ void dualsense_start(void)
++     ds.information.DescriptorSize = ds.collection->PreparsedDataLength;
++     ds.information.Polled = FALSE;
++     ds.information.VendorID = 0x054c;
++-    ds.information.ProductID = 0x0ce6;
+++    ds.information.ProductID = ds_id->product_id;
++     ds.information.VersionNumber = DS_VERSION;
++     if (!ds_call( unix_dualsense_input, &input )) memcpy( ds.report, input.data, DS_INPUT_SIZE );
++     if (!(ds.in = malloc( 4096 ))) return;
++@@ -815,8 +855,12 @@ void dualsense_start(void)
++         return;
++     }
++     CloseHandle( thread );
++-    MESSAGE( "xinput: the controller is a DualSense (054c:0ce6, %u-byte reports, %u bytes of preparsed data)\n",
++-             ds.collection->InputLength, ds.collection->PreparsedDataLength );
+++    if (ds_id->unix_identity == XINPUT_DUALSENSE_IDENTITY_DUALSHOCK4)
+++        MESSAGE( "xinput: the controller is a DualShock 4 (054c:09cc, %u-byte reports, %u bytes of preparsed data)\n",
+++                 ds.collection->InputLength, ds.collection->PreparsedDataLength );
+++    else
+++        MESSAGE( "xinput: the controller is a DualSense (054c:0ce6, %u-byte reports, %u bytes of preparsed data)\n",
+++                 ds.collection->InputLength, ds.collection->PreparsedDataLength );
++ }
++ 
++ void dualsense_stop(void)
++diff --git a/dlls/xinput1_3/unixlib.c b/dlls/xinput1_3/unixlib.c
++index 6202152..c274bb8 100644
++--- a/dlls/xinput1_3/unixlib.c
+++++ b/dlls/xinput1_3/unixlib.c
++@@ -109,8 +109,17 @@ static int (*title_dualsense_report)( const uint8_t *report, uint32_t size );
++  * session summary (counts only). */
++ static void (*title_dualsense_reads)( uint32_t reads );
++ 
+++/* PS5 PC Game Launcher (pad_playstation): the DualShock 4's reports instead
+++ * (pw_dualsense.h); its output report 5 goes to the title as the DualSense's
+++ * report 2 does, which tells them apart by id. */
+++static UINT32 dualsense_identity;
+++
++ static NTSTATUS dualsense_init( void *args )
++ {
+++    const struct xinput_dualsense_init *params = args;
+++
+++    dualsense_identity = params && params->identity == XINPUT_DUALSENSE_IDENTITY_DUALSHOCK4 ?
+++                         XINPUT_DUALSENSE_IDENTITY_DUALSHOCK4 : XINPUT_DUALSENSE_IDENTITY_DUALSENSE;
++     title_dualsense = dlsym( RTLD_DEFAULT, "pw_wine_dualsense" );
++     title_dualsense_report = dlsym( RTLD_DEFAULT, "pw_wine_dualsense_report" );
++     title_dualsense_reads = dlsym( RTLD_DEFAULT, "pw_wine_dualsense_reads" );
++@@ -122,6 +131,13 @@ static NTSTATUS dualsense_descriptor( void *args )
++     struct xinput_dualsense_descriptor *params = args;
++ 
++     C_ASSERT( sizeof(pw_dualsense_descriptor) <= sizeof(params->data) );
+++    C_ASSERT( sizeof(pw_dualshock4_descriptor) <= sizeof(params->data) );
+++    if (dualsense_identity == XINPUT_DUALSENSE_IDENTITY_DUALSHOCK4)
+++    {
+++        params->size = sizeof(pw_dualshock4_descriptor);
+++        memcpy( params->data, pw_dualshock4_descriptor, sizeof(pw_dualshock4_descriptor) );
+++        return STATUS_SUCCESS;
+++    }
++     params->size = sizeof(pw_dualsense_descriptor);
++     memcpy( params->data, pw_dualsense_descriptor, sizeof(pw_dualsense_descriptor) );
++     return STATUS_SUCCESS;
++@@ -131,7 +147,9 @@ static NTSTATUS dualsense_feature( void *args )
++ {
++     struct xinput_dualsense_feature *params = args;
++ 
++-    params->size = pw_dualsense_feature( params->id, params->data, sizeof(params->data) );
+++    params->size = dualsense_identity == XINPUT_DUALSENSE_IDENTITY_DUALSHOCK4 ?
+++                   pw_dualshock4_feature( params->id, params->data, sizeof(params->data) ) :
+++                   pw_dualsense_feature( params->id, params->data, sizeof(params->data) );
++     return STATUS_SUCCESS;
++ }
++ 
++@@ -144,7 +162,11 @@ static NTSTATUS dualsense_input( void *args )
++     if (title_dualsense_reads) title_dualsense_reads( params->reads );
++     params->connected = title_dualsense( &state ) != 0;
++     params->packet = state.packet;
++-    pw_dualsense_input( &state, params->counter, params->data );
+++    C_ASSERT( PW_DUALSHOCK4_INPUT_SIZE == PW_DUALSENSE_INPUT_SIZE );
+++    if (dualsense_identity == XINPUT_DUALSENSE_IDENTITY_DUALSHOCK4)
+++        pw_dualshock4_input( &state, params->counter, params->data );
+++    else
+++        pw_dualsense_input( &state, params->counter, params->data );
++     return STATUS_SUCCESS;
++ }
++ 
++diff --git a/dlls/xinput1_3/unixlib.h b/dlls/xinput1_3/unixlib.h
++index defa85d..14bfdbf 100644
++--- a/dlls/xinput1_3/unixlib.h
+++++ b/dlls/xinput1_3/unixlib.h
++@@ -62,6 +62,20 @@ struct xinput_rumble_at_params
++  * a game finds as on a PC (dualsense.c). The Unix library makes and reads
++  * the DualSense's reports (pw_dualsense.h, staged beside this file); like
++  * the pad's, the parameters hold no pointers. */
+++/* PS5 PC Game Launcher (pad_playstation): which controller the device is,
+++ * as dualsense.c read PW_DUALSENSE_PAD: the DualSense, or a wired DualShock 4
+++ * (054c:09cc) for games that show PlayStation prompts by its reports. */
+++enum xinput_dualsense_identity
+++{
+++    XINPUT_DUALSENSE_IDENTITY_DUALSENSE = 0,
+++    XINPUT_DUALSENSE_IDENTITY_DUALSHOCK4 = 1,
+++};
+++
+++struct xinput_dualsense_init
+++{
+++    UINT32 identity;              /* in: enum xinput_dualsense_identity */
+++};
+++
++ struct xinput_dualsense_descriptor
++ {
++     UINT32 size;
+diff --git a/wine/ps5/input/pw_dualsense.h b/wine/ps5/input/pw_dualsense.h
+index 70197ae..8d9692f 100644
+--- a/wine/ps5/input/pw_dualsense.h
++++ b/wine/ps5/input/pw_dualsense.h
+@@ -420,4 +420,173 @@ static inline void pw_dualsense_trigger(const uint8_t effect[11], PwDualSenseTri
+     }
+ }
+ 
++/*
++ * PS5 PC Game Launcher (pad_playstation, Wine patch 1081): the title's
++ * controller as a wired DualShock 4 (054c:09cc, "Wireless Controller"), for
++ * games that pick PlayStation button prompts from the controller they find:
++ * SDL's HIDAPI driver and Unity's Input System read a DualShock 4 by its
++ * reports. xinput1_3's dualsense.c makes this device instead of the
++ * DualSense when the title sets PW_DUALSENSE_PAD=dualshock4. The report
++ * descriptor, the reduced input layout and the feature reports follow
++ * Playden's prospero-win (leolobato/prospero-win d9c00be, Wine patch 0990,
++ * LGPL-2.1-or-later); the motion, the touchpad's two fingers and the light
++ * bar come from the same PwDualSenseState and PwDualSenseOutput the
++ * DualSense uses. Layouts as Linux's hid-sony and SDL's HIDAPI driver read
++ * them (USB).
++ */
++enum {
++    PW_DUALSHOCK4_PRODUCT = 0x09cc,
++    PW_DUALSHOCK4_INPUT_SIZE = 64,    /* report 1, with its id */
++    PW_DUALSHOCK4_OUTPUT_SIZE = 32,   /* report 5, with its id */
++    PW_DUALSHOCK4_TOUCH_HEIGHT = 943, /* the touchpad is 1920 x 943 */
++};
++
++static const uint8_t pw_dualshock4_descriptor[] = {
++    0x05, 0x01, 0x09, 0x05, 0xa1, 0x01,             /* Generic Desktop, Game Pad, Application */
++    0x85, 0x01,                                     /*   report 1 */
++    0x09, 0x30, 0x09, 0x31, 0x09, 0x32, 0x09, 0x35, /*   X Y Z Rz: the sticks */
++    0x15, 0x00, 0x26, 0xff, 0x00, 0x75, 0x08, 0x95, 0x04, 0x81, 0x02,
++    0x09, 0x39, 0x15, 0x00, 0x25, 0x07, 0x35, 0x00, 0x46, 0x3b, 0x01,
++    0x65, 0x14, 0x75, 0x04, 0x95, 0x01, 0x81, 0x42, 0x65, 0x00,       /*   the hat, 0-7 or none */
++    0x05, 0x09, 0x19, 0x01, 0x29, 0x0e, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x0e, 0x81, 0x02,
++    0x06, 0x00, 0xff, 0x09, 0x20, 0x75, 0x06, 0x95, 0x01, 0x15, 0x00, 0x25, 0x7f, 0x81, 0x02, /* counter */
++    0x05, 0x01, 0x09, 0x33, 0x09, 0x34, 0x15, 0x00, 0x26, 0xff, 0x00, 0x75, 0x08, 0x95, 0x02, 0x81, 0x02,
++    0x06, 0x00, 0xff, 0x09, 0x21, 0x95, 0x36, 0x81, 0x02,             /*   54 bytes: motion, battery, touch */
++    0x85, 0x05, 0x09, 0x22, 0x95, 0x1f, 0x91, 0x02,  /*   report 5 out: 31 bytes */
++    0x85, 0x02, 0x09, 0x24, 0x95, 0x24, 0xb1, 0x02,  /*   feature 2: calibration */
++    0x85, 0x12, 0x06, 0x02, 0xff, 0x09, 0x21, 0x95, 0x0f, 0xb1, 0x02, /* feature 0x12: pairing */
++    0x06, 0x80, 0xff, 0x85, 0x81, 0x09, 0x21, 0x95, 0x06, 0xb1, 0x02, /* feature 0x81: the address */
++    0x85, 0xa3, 0x09, 0x43, 0x95, 0x30, 0xb1, 0x02,  /*   feature 0xa3: firmware */
++    0xc0,
++};
++
++static const struct { uint8_t id, length; } pw_dualshock4_features[] = {
++    { 0x02, 37 }, { 0x12, 16 }, { 0x81, 7 }, { 0xa3, 49 },
++};
++
++/* Input report 1 for a state (neutral while disconnected): the sticks, the
++ * hat and face buttons, the shoulders, Share (the DualSense's Create),
++ * Options, the stick clicks, the touchpad's click with the counter (6 bits),
++ * the triggers, a timestamp in 16/3 us, the motion in the calibration's
++ * units (16 to a degree a second, 8192 to a g), a wired full battery and one
++ * touch frame with both fingers (y scaled to 943). The PS button stays the
++ * console's. */
++static inline void pw_dualshock4_input(const PwDualSenseState *s, uint8_t counter,
++                                       uint8_t report[PW_DUALSHOCK4_INPUT_SIZE])
++{
++    const float degrees = 57.29577951f;
++    uint32_t b = s->connected ? s->buttons : 0;
++    uint16_t timestamp = (uint16_t)(s->timestamp_us * 3 / 16);
++
++    memset(report, 0, PW_DUALSHOCK4_INPUT_SIZE);
++    report[0] = 0x01;
++    report[1] = s->connected ? s->lx : 0x80;
++    report[2] = s->connected ? s->ly : 0x80;
++    report[3] = s->connected ? s->rx : 0x80;
++    report[4] = s->connected ? s->ry : 0x80;
++    report[5] = (uint8_t)(pw_dualsense_hat(b) | (b & PW_DS_PAD_SQUARE ? 0x10 : 0) | (b & PW_DS_PAD_CROSS ? 0x20 : 0) |
++                          (b & PW_DS_PAD_CIRCLE ? 0x40 : 0) | (b & PW_DS_PAD_TRIANGLE ? 0x80 : 0));
++    report[6] = (uint8_t)((b & PW_DS_PAD_L1 ? 0x01 : 0) | (b & PW_DS_PAD_R1 ? 0x02 : 0) | (b & PW_DS_PAD_L2 ? 0x04 : 0) |
++                          (b & PW_DS_PAD_R2 ? 0x08 : 0) | (b & PW_DS_PAD_CREATE ? 0x10 : 0) |
++                          (b & PW_DS_PAD_OPTIONS ? 0x20 : 0) | (b & PW_DS_PAD_L3 ? 0x40 : 0) | (b & PW_DS_PAD_R3 ? 0x80 : 0));
++    report[7] = (uint8_t)((b & PW_DS_PAD_TOUCHPAD ? 0x02 : 0) | ((counter & 0x3f) << 2));
++    report[8] = s->connected ? s->l2 : 0;
++    report[9] = s->connected ? s->r2 : 0;
++    report[10] = (uint8_t)(timestamp & 0xff);
++    report[11] = (uint8_t)(timestamp >> 8);
++    if (s->connected) {
++        for (int i = 0; i < 3; i++) {
++            pw_dualsense_le16(report + 13 + 2 * i, pw_dualsense_round(s->gyro[i] * degrees * PW_DUALSENSE_GYRO_PER_DEGREE));
++            pw_dualsense_le16(report + 19 + 2 * i, pw_dualsense_round(s->accel[i] * PW_DUALSENSE_ACCEL_PER_G));
++        }
++    } else {
++        pw_dualsense_le16(report + 21, PW_DUALSENSE_ACCEL_PER_G);   /* at rest, flat: 1 g */
++    }
++    report[30] = 0x1b;   /* the cable in, full */
++    report[33] = 1;      /* one touch frame */
++    report[34] = (uint8_t)(timestamp >> 8);
++    for (int i = 0; i < 2; i++) {
++        uint8_t *point = report + 35 + 4 * i;
++        uint32_t x = s->touch_x[i] > 1919 ? 1919 : s->touch_x[i];
++        uint32_t y = (uint32_t)(s->touch_y[i] > 1079 ? 1079 : s->touch_y[i]) * PW_DUALSHOCK4_TOUCH_HEIGHT / 1080;
++        int down = s->connected && i < s->touches;
++        point[0] = (uint8_t)((down ? 0 : 0x80) | (s->touch_id[i] & 0x7f));
++        point[1] = (uint8_t)(x & 0xff);
++        point[2] = (uint8_t)(((x >> 8) & 0x0f) | ((y & 0x0f) << 4));
++        point[3] = (uint8_t)(y >> 4);
++    }
++}
++
++/* An output report (5) merged into out: 1 when it asked anything. Flag 0x01:
++ * the motors (byte 4 the small, high-frequency one, byte 5 the large);
++ * flag 0x02: the light bar (bytes 6-8). Flashing is ignored. */
++static inline int pw_dualshock4_parse_output(const uint8_t *report, size_t size, PwDualSenseOutput *out)
++{
++    uint8_t r[PW_DUALSHOCK4_OUTPUT_SIZE] = { 0 };
++    uint32_t asked = 0;
++
++    if (!report || size < 6 || report[0] != 0x05) return 0;
++    memcpy(r, report, size < sizeof(r) ? size : sizeof(r));
++    if (r[1] & 0x01) {
++        out->motor_small = r[4];
++        out->motor_large = r[5];
++        asked |= PW_DUALSENSE_MOTORS;
++    }
++    if ((r[1] & 0x02) && size >= 9) {
++        out->light[0] = r[6];
++        out->light[1] = r[7];
++        out->light[2] = r[8];
++        asked |= PW_DUALSENSE_LIGHT;
++    }
++    if (!asked) return 0;
++    out->set |= asked;
++    out->sequence++;
++    return 1;
++}
++
++/* A feature report by its id, as pw_dualsense_feature: calibration (2) with
++ * no bias and the units above, pairing (0x12) and the address (0x81) a fixed
++ * locally administered address, firmware (0xa3). */
++static inline size_t pw_dualshock4_feature(uint8_t id, uint8_t *report, size_t size)
++{
++    static const uint8_t address[6] = { 0x01, 0x00, 0x35, 0x53, 0x50, 0x02 };   /* low byte first */
++    size_t length = 0;
++
++    for (size_t i = 0; i < sizeof(pw_dualshock4_features) / sizeof(pw_dualshock4_features[0]); i++)
++        if (pw_dualshock4_features[i].id == id) length = pw_dualshock4_features[i].length;
++    if (!length || !report) return length;
++    if (size > length) size = length;
++    {
++        uint8_t full[PW_DUALSENSE_FEATURE_SIZE] = { 0 };
++        full[0] = id;
++        if (id == 0x02) {
++            /* The gyro's biases (0); pitch, yaw, roll at +/- 8640 for +/- 540
++             * degrees a second (16 a degree); the accelerometer at +/- 8192 a g. */
++            for (int axis = 0; axis < 3; axis++) {
++                pw_dualsense_le16(full + 7 + 4 * axis, 8640);
++                pw_dualsense_le16(full + 9 + 4 * axis, -8640);
++            }
++            pw_dualsense_le16(full + 19, 540);
++            pw_dualsense_le16(full + 21, 540);
++            for (int axis = 0; axis < 3; axis++) {
++                pw_dualsense_le16(full + 23 + 4 * axis, PW_DUALSENSE_ACCEL_PER_G);
++                pw_dualsense_le16(full + 25 + 4 * axis, -PW_DUALSENSE_ACCEL_PER_G);
++            }
++        } else if (id == 0x12) {
++            memcpy(full + 1, address, sizeof(address));
++            full[7] = 0x08;
++            full[8] = 0x25;
++        } else if (id == 0x81) {
++            memcpy(full + 1, address, sizeof(address));
++        } else if (id == 0xa3) {
++            memcpy(full + 1, "Sep 21 2018", 11);
++            memcpy(full + 17, "04:50:51", 8);
++            full[33] = 0x01;
++            full[41] = 0x10;
++        }
++        memcpy(report, full, size);
++    }
++    return length;
++}
++
+ #endif
+diff --git a/wine/ps5/pw_wine_sink.c b/wine/ps5/pw_wine_sink.c
+index c3b9372..b07a61e 100644
+--- a/wine/ps5/pw_wine_sink.c
++++ b/wine/ps5/pw_wine_sink.c
+@@ -17,8 +17,10 @@ static uint32_t head,count;
+ static PwWineSinkStats stats;
+ static pthread_once_t wake_once=PTHREAD_ONCE_INIT;
+ static int wake[2]={-1,-1};
+-static PwWinePad pad_state;
+-static uint32_t rumble_left,rumble_right,rumble_changed;
++/* players4: one state and one rumble a controller, 0 the title's own. */
++static PwWinePad pad_states[PW_WINE_PADS];
++static uint32_t rumble_lefts[PW_WINE_PADS],rumble_rights[PW_WINE_PADS],rumble_changes[PW_WINE_PADS];
++static uint32_t pads_wanted;   /* atomic */
+ /* The DualSense has its own lock too: Wine's thread for it reads the state
+  * 250 times a second, which must not wait for a frame the sink holds. */
+ static pthread_mutex_t dualsense_lock=PTHREAD_MUTEX_INITIALIZER;
+@@ -200,42 +202,54 @@ uint32_t pw_wine_pad_changes(void)
+ {
+     return __atomic_load_n(&pad_changes,__ATOMIC_RELAXED);
+ }
+-void pw_wine_set_pad(const PwWinePad *pad)
++void pw_wine_set_pad_at(uint32_t index,const PwWinePad *pad)
+ {
+     int changed;
++    if(index>=PW_WINE_PADS)return;
++    PwWinePad *state=&pad_states[index];
+     pthread_mutex_lock(&lock);
+-    changed=(pad!=NULL)!=(pad_state.connected!=0);
+-    if(!pad)pad_state.connected=0;
+-    else if(!pad_state.connected || !same_pad(pad,&pad_state)) {
+-        uint32_t packet=pad_state.packet+1;
+-        pad_state=*pad;pad_state.connected=1;
+-        pad_state.packet=packet?packet:1;   /* 0 is never a packet */
++    changed=(pad!=NULL)!=(state->connected!=0);
++    if(!pad)state->connected=0;
++    else if(!state->connected || !same_pad(pad,state)) {
++        uint32_t packet=state->packet+1;
++        *state=*pad;state->connected=1;
++        state->packet=packet?packet:1;   /* 0 is never a packet */
+     }
+     pthread_mutex_unlock(&lock);
+     if(changed){__atomic_add_fetch(&pad_changes,1,__ATOMIC_RELAXED);wake_driver();}
+ }
+-int pw_wine_pad(PwWinePad *pad)
++void pw_wine_set_pad(const PwWinePad *pad){pw_wine_set_pad_at(0,pad);}
++int pw_wine_pad_at(uint32_t index,PwWinePad *pad)
+ {
+-    int connected;
++    int connected=0;
+     if(!pad)return 0;
+-    __atomic_add_fetch(&pad_reads,1,__ATOMIC_RELAXED);
++    /* pad_reads counts controller 0's reads, as before players4: xinput asks
++     * every index for each XInputGetState it answers. */
++    if(!index)__atomic_add_fetch(&pad_reads,1,__ATOMIC_RELAXED);
++    if(index<32)__atomic_or_fetch(&pads_wanted,1u<<index,__ATOMIC_RELAXED);
+     pthread_mutex_lock(&lock);
+-    connected=pad_state.connected!=0;
+-    if(connected)*pad=pad_state;
++    if(index<PW_WINE_PADS && pad_states[index].connected){*pad=pad_states[index];connected=1;}
+     else memset(pad,0,sizeof(*pad));
+     pthread_mutex_unlock(&lock);
+     return connected;
+ }
+-void pw_wine_set_rumble(uint32_t left,uint32_t right)
++int pw_wine_pad(PwWinePad *pad){return pw_wine_pad_at(0,pad);}
++uint32_t pw_wine_pads_wanted(void)
++{
++    return __atomic_load_n(&pads_wanted,__ATOMIC_RELAXED)&((1u<<PW_WINE_PADS)-1u);
++}
++void pw_wine_set_rumble_at(uint32_t index,uint32_t left,uint32_t right)
+ {
++    if(index>=PW_WINE_PADS)return;
+     if(left>0xffffu)left=0xffffu;
+     if(right>0xffffu)right=0xffffu;
+     pthread_mutex_lock(&lock);
+-    if(left!=rumble_left || right!=rumble_right) {
+-        rumble_left=left;rumble_right=right;rumble_changed=1;
++    if(left!=rumble_lefts[index] || right!=rumble_rights[index]) {
++        rumble_lefts[index]=left;rumble_rights[index]=right;rumble_changes[index]=1;
+     }
+     pthread_mutex_unlock(&lock);
+ }
++void pw_wine_set_rumble(uint32_t left,uint32_t right){pw_wine_set_rumble_at(0,left,right);}
+ /* The DualSense: a new packet number whenever anything but the time changed. */
+ static int same_dualsense(const PwDualSenseState *a,const PwDualSenseState *b)
+ {
+@@ -280,7 +294,9 @@ int pw_wine_dualsense_report(const uint8_t *report,uint32_t size)
+     int asked;
+     if(!report)return 0;
+     pthread_mutex_lock(&dualsense_lock);
+-    asked=pw_dualsense_parse_output(report,size,&dualsense_out);
++    /* PS5 PC Game Launcher (pad_playstation): a DualShock 4's report 5 the same way. */
++    asked=size && report[0]==0x05?pw_dualshock4_parse_output(report,size,&dualsense_out):
++          pw_dualsense_parse_output(report,size,&dualsense_out);
+     pthread_mutex_unlock(&dualsense_lock);
+     return asked;
+ }
+@@ -320,13 +336,18 @@ int pw_wine_dualsense_output(PwDualSenseOutput *output)
+     return changed;
+ }
+ 
+-int pw_wine_rumble(uint32_t *left,uint32_t *right)
++int pw_wine_rumble_at(uint32_t index,uint32_t *left,uint32_t *right)
+ {
+-    int changed;
+-    pthread_mutex_lock(&lock);
+-    changed=(int)rumble_changed;rumble_changed=0;
+-    if(left)*left=rumble_left;
+-    if(right)*right=rumble_right;
+-    pthread_mutex_unlock(&lock);
++    int changed=0;
++    uint32_t l=0,r=0;
++    if(index<PW_WINE_PADS) {
++        pthread_mutex_lock(&lock);
++        changed=(int)rumble_changes[index];rumble_changes[index]=0;
++        l=rumble_lefts[index];r=rumble_rights[index];
++        pthread_mutex_unlock(&lock);
++    }
++    if(left)*left=l;
++    if(right)*right=r;
+     return changed;
+ }
++int pw_wine_rumble(uint32_t *left,uint32_t *right){return pw_wine_rumble_at(0,left,right);}
+diff --git a/wine/ps5/pw_wine_sink.h b/wine/ps5/pw_wine_sink.h
+index 4d3729b..12e3e19 100644
+--- a/wine/ps5/pw_wine_sink.h
++++ b/wine/ps5/pw_wine_sink.h
+@@ -69,6 +69,13 @@ typedef struct PwWinePad {
+     int16_t thumb_lx,thumb_ly,thumb_rx,thumb_ry;
+ } PwWinePad;
+ 
++/* PS5 PC Game Launcher (players4, from Playden's prospero-win d9c00be and
++ * upstream #713/#714): XInput's controllers (XUSER_MAX_COUNT). 0 is the
++ * title's own user's controller, 1..3 the other signed-in users'; Wine's
++ * xinput, dinput and Windows.Gaming.Input read them by index (Wine patches
++ * 1073-1076 find pw_wine_pad_at and pw_wine_set_rumble_at with dlsym). */
++enum { PW_WINE_PADS=4 };
++
+ /* Title side. */
+ void pw_wine_set_present_sink(PwWinePresentSink sink,void *context);
+ void pw_wine_set_audio_sink(PwWineAudioSink sink,void *context);
+@@ -84,6 +91,13 @@ uint32_t pw_wine_pad_changes(void);
+ /* 1 and the newest motor speeds (0..65535) when they changed since the
+  * last call, else 0. */
+ int pw_wine_rumble(uint32_t *left,uint32_t *right);
++/* players4: the same for controller index (< PW_WINE_PADS; others are
++ * ignored and read as disconnected); the calls above are controller 0's. */
++void pw_wine_set_pad_at(uint32_t index,const PwWinePad *pad);
++int pw_wine_rumble_at(uint32_t index,uint32_t *left,uint32_t *right);
++/* Bit i set once a game asked about controller i (pw_wine_pad_at), for the
++ * session log. */
++uint32_t pw_wine_pads_wanted(void);
+ /* dualsense mode: the controller in full (touchpad and motion too), for
+  * the DualSense a game finds as on a PC (patch 0475), or NULL when it is
+  * disconnected. The sink numbers the states; the state's own packet field
+@@ -128,11 +142,16 @@ int pw_wine_input_fd(void);
+ int pw_wine_pad(PwWinePad *pad);
+ /* The rumble a game asked for (XInputSetState); speeds are clamped. */
+ void pw_wine_set_rumble(uint32_t left,uint32_t right);
++/* players4: the same for controller index; an index >= PW_WINE_PADS reads
++ * as disconnected and its rumble is dropped. */
++int pw_wine_pad_at(uint32_t index,PwWinePad *pad);
++void pw_wine_set_rumble_at(uint32_t index,uint32_t left,uint32_t right);
+ /* 1 and the DualSense's state while one is connected, else 0 and a neutral
+  * state. */
+ int pw_wine_dualsense(PwDualSenseState *state);
+-/* An output report a game sent the DualSense (report 2): 1 when it asked
+- * anything, which the title then reads. */
++/* An output report a game sent the DualSense (report 2), or the DualShock 4
++ * (report 5, PS5 PC Game Launcher pad_playstation, Wine patch 1081): 1 when
++ * it asked anything, which the title then reads. */
+ int pw_wine_dualsense_report(const uint8_t *report,uint32_t size);
+ /* The input reports games have taken so far (patch 0920). */
+ void pw_wine_dualsense_reads(uint32_t reads);
+-- 
+2.55.0
+

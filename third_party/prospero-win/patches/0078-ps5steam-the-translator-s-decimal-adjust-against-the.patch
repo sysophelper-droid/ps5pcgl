@@ -1,0 +1,636 @@
+From 73ac497775bb0782a1eb67fc81e9b32c5c67d42c Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 16 Nov 2026 21:23:01 +0100
+Subject: [PATCH] ps5steam: the translator's decimal adjust against the
+ processor, and its start over at its threshold
+
+Tests for the three translator commits ported from Playden's runtime
+(PEERS 2026-11-16 item 29; Fallout, Fallout 2, Need for Speed III, games
+whose movie players generate their decoders):
+
+- test_pw_x86_hostexec: AAA, AAS, DAA, DAS, AAM and AAD on every AL with
+  six AHs, AF and CF in and the other arithmetic flags all set or all
+  clear (AAM with bases 1, 2, 7, 10, 16, 255; AAD with those and 0),
+  against the Intel SDM's pseudocode written apart from the fallback:
+  AX, the arithmetic flags (undefined ones cleared), the high half of
+  EAX, the other registers, IF/DF and EIP; AAM 0 and AAM/AAD without
+  their immediate are refused with the state untouched. A new
+  --emit-decimal mode prints the fallback's results.
+- tests/test_x86_decimal_differential.py (in make test): the same
+  instructions run natively in Linux i386 mode (98,304 cases), AX and the
+  flags the SDM defines for each compared exactly. PW_HOST_RUN and
+  PW_I386_RUN take an emulator on hosts without x86.
+- test_pw_x86_reencode: add al, bl / sub al, bl followed by DAA, DAS,
+  AAA, AAS, AAM 10/16 and AAD 10 in a guest loop over every AL (every
+  7th AL/BL pair), on the emitter, the re-encoder and as wowprospero
+  runs it: the arithmetic's lazy AF and CF are committed before the host
+  fallback runs the adjust, and AX and the defined flags hash to the
+  SDM's; push word [esi+2] / pop word [esi+0x20] through the engines
+  move two bytes and bring ESP back.
+- test_pw_x86_smc: the start over comes exactly at
+  PW_X86_ENGINE_RETIRED_PER_PC retired blocks of one PC (15 none, 16
+  one), each one is carried out (limit resets = retired_flushes), and
+  Mod Loader's toggle between two forms, which revives its blocks, never
+  asks for one.
+
+Runtime 0.2.0-ps5steam.23 candidate.
+---
+ Makefile                               |   1 +
+ PUBLICATION_ALLOWLIST.txt              |   1 +
+ tests/test_pw_x86_hostexec.c           | 142 ++++++++++++++++++++++++-
+ tests/test_pw_x86_reencode.c           | 110 +++++++++++++++++++
+ tests/test_pw_x86_smc.c                |  84 ++++++++++-----
+ tests/test_x86_decimal_differential.py | 130 ++++++++++++++++++++++
+ 6 files changed, 438 insertions(+), 30 deletions(-)
+ create mode 100644 tests/test_x86_decimal_differential.py
+
+diff --git a/Makefile b/Makefile
+index ae6ac46..6d47731 100644
+--- a/Makefile
++++ b/Makefile
+@@ -191,6 +191,7 @@ test: $(addprefix $(BUILD)/,$(TESTS)) $(BUILD)/classify_x86 $(BUILD)/dbt_differe
+ 	python3 tests/test_package_release.py
+ 	python3 tests/test_publish_release.py
+ 	python3 tests/test_x86_differential.py
++	python3 tests/test_x86_decimal_differential.py
+ 	$(BUILD)/dbt_differential < tests/fixtures/dbt_differential_forms.txt
+ 	$(BUILD)/dbt_differential global < tests/fixtures/dbt_differential_forms.txt
+ 	$(BUILD)/dbt_differential reencode < tests/fixtures/dbt_differential_forms.txt
+diff --git a/PUBLICATION_ALLOWLIST.txt b/PUBLICATION_ALLOWLIST.txt
+index c91d8e6..be4fe17 100644
+--- a/PUBLICATION_ALLOWLIST.txt
++++ b/PUBLICATION_ALLOWLIST.txt
+@@ -111,6 +111,7 @@ tests/test_pw_profile_catalog.c
+ tests/test_pw_present.c
+ tests/test_pw_x86_reference.S
+ tests/test_x86_differential.py
++tests/test_x86_decimal_differential.py
+ tests/test_icon.py
+ tests/test_native_contract.py
+ tests/test_fetch_lapy_helper.py
+diff --git a/tests/test_pw_x86_hostexec.c b/tests/test_pw_x86_hostexec.c
+index ca60b2b..81dbe4b 100644
+--- a/tests/test_pw_x86_hostexec.c
++++ b/tests/test_pw_x86_hostexec.c
+@@ -669,6 +669,139 @@ static void test_decimal_adjust(void)
+     assert((s.gpr[0] & 0xffu) == 0x18 && (s.eflags & 0x10u) && !(s.eflags & 0x1u));
+ }
+ 
++/* The decimal-adjust instructions as the Intel SDM's pseudocode states them,
++ * written apart from the fallback's: AX after the instruction and the
++ * arithmetic flags, with the flags the SDM leaves undefined cleared (the
++ * fallback's choice; the native differential compares defined flags only). */
++enum { DA_CF = 0x1u, DA_PF = 0x4u, DA_AF = 0x10u, DA_ZF = 0x40u, DA_SF = 0x80u, DA_OF = 0x800u,
++       DA_ARITH = DA_CF | DA_PF | DA_AF | DA_ZF | DA_SF | DA_OF };
++static uint32_t da_szp(uint8_t v)
++{
++    unsigned ones = 0;
++    for (unsigned b = v; b; b >>= 1) ones += b & 1u;
++    return (v & 0x80u ? DA_SF : 0) | (v ? 0 : DA_ZF) | (ones & 1u ? 0 : DA_PF);
++}
++
++static void da_reference(uint8_t op, uint8_t imm, uint16_t ax, uint32_t flags, uint16_t *ax_out, uint32_t *flags_out)
++{
++    uint8_t al = (uint8_t)ax, ah = (uint8_t)(ax >> 8);
++    const unsigned af = !!(flags & DA_AF), cf = !!(flags & DA_CF);
++    uint32_t f = 0;
++
++    switch (op) {
++    case 0xd4: ah = (uint8_t)(al / imm); al = (uint8_t)(al % imm); f = da_szp(al); break;
++    case 0xd5: al = (uint8_t)((al + ah * imm) & 0xff); ah = 0; f = da_szp(al); break;
++    case 0x37:                                   /* AAA: AX += 106h */
++        if ((al & 0x0f) > 9 || af) { ax = (uint16_t)(ax + 0x106); al = (uint8_t)ax; ah = (uint8_t)(ax >> 8); f = DA_AF | DA_CF; }
++        al &= 0x0f;
++        break;
++    case 0x3f:                                   /* AAS: AX -= 6, AH -= 1 */
++        if ((al & 0x0f) > 9 || af) { ax = (uint16_t)(ax - 6); ah = (uint8_t)((ax >> 8) - 1); al = (uint8_t)ax; f = DA_AF | DA_CF; }
++        al &= 0x0f;
++        break;
++    case 0x27: case 0x2f: {                      /* DAA, DAS */
++        const uint8_t old_al = al;
++        unsigned new_cf = 0;
++        if ((al & 0x0f) > 9 || af) {
++            if (op == 0x27) { new_cf = cf || al + 6 > 0xff; al = (uint8_t)(al + 6); }
++            else { new_cf = cf || al < 6; al = (uint8_t)(al - 6); }
++            f |= DA_AF;
++        }
++        /* DAA's ELSE CF := 0 changes nothing here: AL + 6 carries only
++         * from AL > 99h. DAS has no ELSE: the borrow of AL - 6 stays. */
++        if (old_al > 0x99 || cf) { al = (uint8_t)(op == 0x27 ? al + 0x60 : al - 0x60); new_cf = 1; }
++        if (new_cf) f |= DA_CF;
++        f |= da_szp(al);
++        break;
++    }
++    default: assert(0);
++    }
++    *ax_out = (uint16_t)(ah << 8 | al);
++    *flags_out = f;
++}
++
++static const uint8_t da_ops[] = { 0x37, 0x3f, 0x27, 0x2f, 0xd4, 0xd5 };
++static const uint8_t da_imms[] = { 1, 2, 7, 10, 16, 255 };          /* AAM/AAD bases; 0 for AAD too */
++static const uint8_t da_his[] = { 0x00, 0x01, 0x09, 0x7f, 0x80, 0xff };
++
++/* Every AL with six AHs, AF and CF in, and the other arithmetic flags all
++ * set or all clear: AX, the arithmetic flags, the untouched high half of EAX,
++ * the other registers and flags, and EIP, against the reference above. */
++static void test_decimal_adjust_exhaustive(void)
++{
++    PwX86State s, before;
++    unsigned cases = 0;
++
++    for (unsigned o = 0; o < sizeof(da_ops); o++)
++        for (unsigned i = 0; i < (da_ops[o] >= 0xd4 ? sizeof(da_imms) + (da_ops[o] == 0xd5) : 1); i++)
++            for (unsigned h = 0; h < sizeof(da_his); h++)
++                for (unsigned al = 0; al < 256; al++)
++                    for (unsigned in = 0; in < 8; in++) {
++                        const uint8_t imm = da_ops[o] >= 0xd4 && i < sizeof(da_imms) ? da_imms[i] : 0;
++                        const uint8_t code[2] = { da_ops[o], imm };
++                        const uint32_t in_flags = (in & 1 ? DA_AF : 0) | (in & 2 ? DA_CF : 0) |
++                                                  (in & 4 ? DA_PF | DA_ZF | DA_SF | DA_OF : 0);
++                        uint16_t ax;
++                        uint32_t flags;
++
++                        reset_state(&s);
++                        for (unsigned r = 1; r < 8; r++) if (r != 4) s.gpr[r] = 0x01010101u * r;
++                        s.gpr[0] = 0x5a5a0000u | (uint32_t)da_his[h] << 8 | al;
++                        s.eflags = 0x2u | 0x200u | 0x400u | in_flags;               /* IF and DF stay */
++                        before = s;
++                        da_reference(da_ops[o], imm, (uint16_t)s.gpr[0], in_flags, &ax, &flags);
++                        assert(run(&s, code, da_ops[o] >= 0xd4 ? 2 : 1) == PW_OK);
++                        if ((uint16_t)s.gpr[0] != ax || (s.eflags & DA_ARITH) != flags)
++                            fprintf(stderr, "op %02x imm %u ax %04x flags %03x: got %04x/%03x, want %04x/%03x\n",
++                                    da_ops[o], imm, (unsigned)(uint16_t)before.gpr[0], in_flags,
++                                    (unsigned)(uint16_t)s.gpr[0], s.eflags & DA_ARITH, ax, flags);
++                        assert((uint16_t)s.gpr[0] == ax && (s.eflags & DA_ARITH) == flags);
++                        assert((s.gpr[0] >> 16) == 0x5a5au);
++                        assert((s.eflags & ~DA_ARITH) == (before.eflags & ~DA_ARITH));
++                        assert(!memcmp(&s.gpr[1], &before.gpr[1], 7 * sizeof(s.gpr[0])));
++                        assert(s.eip == before.eip + (da_ops[o] >= 0xd4 ? 2u : 1u));
++                        cases++;
++                    }
++    assert(cases == 4 * 6 * 256 * 8 + 6 * 6 * 256 * 8 + 7 * 6 * 256 * 8);
++
++    /* Refused with the state untouched: AAM 0 (#DE), AAM/AAD without their
++     * immediate, and a prefixed form. */
++    reset_state(&s);
++    s.gpr[0] = 0x1234;
++    before = s;
++    assert(run(&s, (const uint8_t[]){0xd4, 0x00}, 2) == PW_ERR_UNSUPPORTED);
++    assert(run(&s, (const uint8_t[]){0xd4}, 1) == PW_ERR_UNSUPPORTED);
++    assert(run(&s, (const uint8_t[]){0xd5}, 1) == PW_ERR_UNSUPPORTED);
++    assert(run(&s, (const uint8_t[]){0x2e, 0x27}, 2) == PW_ERR_UNSUPPORTED);
++    assert(run(&s, (const uint8_t[]){0x3e, 0x37}, 2) == PW_ERR_UNSUPPORTED);
++    assert(!memcmp(&before, &s, sizeof(s)));
++}
++
++/* --emit-decimal: one line per case of the native differential
++ * (tests/test_x86_decimal_differential.py): op, imm, AX and flags in, AX and
++ * the arithmetic flags out, in the reference program's order. */
++static void emit_decimal(void)
++{
++    PwX86State s;
++
++    for (unsigned o = 0; o < sizeof(da_ops); o++)
++        for (unsigned i = 0; i < (da_ops[o] >= 0xd4 ? sizeof(da_imms) : 1); i++)
++            for (unsigned h = 0; h < sizeof(da_his); h++)
++                for (unsigned al = 0; al < 256; al++)
++                    for (unsigned in = 0; in < 4; in++) {
++                        const uint8_t imm = da_ops[o] >= 0xd4 ? da_imms[i] : 0;
++                        const uint8_t code[2] = { da_ops[o], imm };
++                        const uint32_t in_flags = (in & 1 ? DA_AF : 0) | (in & 2 ? DA_CF : 0);
++
++                        reset_state(&s);
++                        s.gpr[0] = (uint32_t)da_his[h] << 8 | al;
++                        s.eflags = 0x2u | in_flags;
++                        assert(run(&s, code, da_ops[o] >= 0xd4 ? 2 : 1) == PW_OK);
++                        printf("%02x %02x %04x %03x %04x %03x\n", da_ops[o], imm, (unsigned)(da_his[h] << 8 | al),
++                               in_flags, (unsigned)(uint16_t)s.gpr[0], s.eflags & DA_ARITH);
++                    }
++}
++
+ static void test_refusals_and_cache(void)
+ {
+     PwX86State s;
+@@ -711,12 +844,16 @@ static void test_refusals_and_cache(void)
+     assert(pw_x86_hostexec_reset(&hx) == PW_OK && hx.cursor == 16);
+ }
+ 
+-int main(void)
++int main(int argc, char **argv)
+ {
+     guest = mmap(NULL, 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+     assert(guest != MAP_FAILED && (uintptr_t)guest < 0x100000000ull);
+     assert(pw_vm_posix_backend(&vm) == PW_OK);
+     assert(pw_x86_hostexec_init(&hx, &vm, 1u << 20) == PW_OK);
++    if (argc > 1 && !strcmp(argv[1], "--emit-decimal")) {
++        emit_decimal();
++        return 0;
++    }
+     test_integer_forms();
+     test_fp_forms();
+     test_guest_mxcsr();
+@@ -726,10 +863,11 @@ int main(void)
+     test_all_registers();
+     test_ecx_branches();
+     test_decimal_adjust();
++    test_decimal_adjust_exhaustive();
+     test_cpuid();
+     test_refusals_and_cache();
+     assert(pw_x86_hostexec_destroy(&hx) == PW_OK);
+-    printf("host-exec fallback passed: integer, x87, SSE, FS and SIB forms, the guest's MXCSR, segment stores, segment push and pop, segment loads, ENTER, 16-bit register push and pop, PUSHAD and POPAD, JECXZ and LOOP, decimal adjust, CPUID; %llu stubs\n",
++    printf("host-exec fallback passed: integer, x87, SSE, FS and SIB forms, the guest's MXCSR, segment stores, segment push and pop, segment loads, ENTER, 16-bit register push and pop, PUSHAD and POPAD, JECXZ and LOOP, decimal adjust (every AL against the SDM's pseudocode), CPUID; %llu stubs\n",
+            (unsigned long long)hx.compiled);
+     return 0;
+ }
+diff --git a/tests/test_pw_x86_reencode.c b/tests/test_pw_x86_reencode.c
+index 7de3dfd..a38b23a 100644
+--- a/tests/test_pw_x86_reencode.c
++++ b/tests/test_pw_x86_reencode.c
+@@ -1245,6 +1245,115 @@ static void test_strings(void)
+     hostexec_fallback = 0;
+ }
+ 
++/* add al, bl / sub al, bl then a decimal adjust, as wowprospero runs it: the
++ * translators stop at AAA, AAS, DAA, DAS, AAM and AAD, the arithmetic's lazy
++ * flags (AF and CF among them) are committed and the host fallback runs the
++ * adjust. A guest loop over AL and BL (every 7th pair: every AL, 36 BLs
++ * each, within execute()'s step budget) hashes AX and the adjust's defined
++ * flags; the hash is the SDM's pseudocode's. */
++enum { DECIMAL_STRIDE = 7 };
++static uint32_t decimal_hash(uint8_t arith, uint8_t adjust, uint8_t imm, uint32_t mask)
++{
++    uint32_t hash = 0;
++
++    for (unsigned c = 0; c < 0x10000; c += DECIMAL_STRIDE) {
++        const uint8_t a = (uint8_t)c, b = (uint8_t)(c >> 8);
++        const unsigned add = arith == 0x00;
++        uint8_t al = (uint8_t)(add ? a + b : a - b), ah = b;
++        const unsigned cf = add ? a + b > 0xff : a < b;
++        const unsigned af = add ? (a & 0xf) + (b & 0xf) > 0xf : (a & 0xf) < (b & 0xf);
++        uint32_t f = 0;
++
++        switch (adjust) {
++        case 0x37: case 0x3f:
++            if ((al & 0xf) > 9 || af) {
++                const uint16_t ax = (uint16_t)((ah << 8 | al) + (adjust == 0x37 ? 0x106 : -0x106));
++                al = (uint8_t)ax; ah = (uint8_t)(ax >> 8); f = 0x11;
++            }
++            al &= 0xf;
++            break;
++        case 0x27: case 0x2f: {
++            const uint8_t old = al;
++            if ((al & 0xf) > 9 || af) {
++                if (adjust == 0x27 ? al > 0xf9 : al < 6) f |= 0x1;
++                al = (uint8_t)(adjust == 0x27 ? al + 6 : al - 6);
++                f |= 0x10;
++            }
++            if (old > 0x99 || cf) { al = (uint8_t)(adjust == 0x27 ? al + 0x60 : al - 0x60); f |= 0x1; }
++            break;
++        }
++        case 0xd4: ah = (uint8_t)(al / imm); al = (uint8_t)(al % imm); break;
++        case 0xd5: al = (uint8_t)(al + ah * imm); ah = 0; break;
++        }
++        {
++            unsigned ones = 0;
++            for (unsigned v = al; v; v >>= 1) ones += v & 1;
++            f |= (al & 0x80 ? 0x80 : 0) | (al ? 0 : 0x40) | (ones & 1 ? 0 : 0x4);
++        }
++        hash = hash * 31 + (uint32_t)(ah << 8 | al) + ((f & mask) << 16);
++    }
++    return hash;
++}
++
++static void test_decimal_adjust(void)
++{
++    static const struct { uint8_t arith, adjust, imm; uint32_t mask; } cases[] = {
++        { 0x00, 0x27, 0, 0xd5 }, { 0x28, 0x2f, 0, 0xd5 }, { 0x00, 0x37, 0, 0x11 }, { 0x28, 0x3f, 0, 0x11 },
++        { 0x00, 0xd4, 10, 0xc4 }, { 0x28, 0xd5, 10, 0xc4 }, { 0x00, 0xd4, 16, 0xc4 },
++    };
++
++    hostexec_fallback = 1;
++    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
++        uint8_t code[64];
++        size_t n = 0, loop;
++
++        code[n++] = 0x31; code[n++] = 0xc9;                                  /* xor ecx, ecx */
++        code[n++] = 0x31; code[n++] = 0xed;                                  /* xor ebp, ebp */
++        loop = n;
++        code[n++] = 0x89; code[n++] = 0xc8;                                  /* mov eax, ecx */
++        code[n++] = 0x89; code[n++] = 0xcb;                                  /* mov ebx, ecx */
++        code[n++] = 0xc1; code[n++] = 0xeb; code[n++] = 0x08;                /* shr ebx, 8 */
++        code[n++] = cases[i].arith; code[n++] = 0xd8;                        /* add/sub al, bl */
++        code[n++] = cases[i].adjust;
++        if (cases[i].adjust >= 0xd4) code[n++] = cases[i].imm;
++        code[n++] = 0x9c;                                                    /* pushfd */
++        code[n++] = 0x5a;                                                    /* pop edx */
++        code[n++] = 0x81; code[n++] = 0xe2; memcpy(code + n, &cases[i].mask, 4); n += 4; /* and edx, mask */
++        code[n++] = 0x6b; code[n++] = 0xed; code[n++] = 31;                  /* imul ebp, ebp, 31 */
++        code[n++] = 0x0f; code[n++] = 0xb7; code[n++] = 0xc0;                /* movzx eax, ax */
++        code[n++] = 0x01; code[n++] = 0xc5;                                  /* add ebp, eax */
++        code[n++] = 0xc1; code[n++] = 0xe2; code[n++] = 0x10;                /* shl edx, 16 */
++        code[n++] = 0x01; code[n++] = 0xd5;                                  /* add ebp, edx */
++        code[n++] = 0x83; code[n++] = 0xc1; code[n++] = DECIMAL_STRIDE;      /* add ecx, stride */
++        code[n++] = 0x81; code[n++] = 0xf9; memcpy(code + n, &(uint32_t){ 0x10000 }, 4); n += 4;
++        code[n++] = 0x0f; code[n++] = 0x82;                                  /* jb loop */ memcpy(code + n, &(uint32_t){ (uint32_t)(loop - (n + 4)) }, 4); n += 4;
++        code[n++] = 0xc3;
++        const uint32_t want = decimal_hash(cases[i].arith, cases[i].adjust, cases[i].imm, cases[i].mask);
++        for (unsigned mode = 0; mode < 3; mode++) {
++            Run r = mode == 2 ? run_production(code, n) : run(code, n, mode);
++            if (r.status != PW_OK || r.state.eip != 0xdead0000u || r.state.gpr[5] != want)
++                fprintf(stderr, "decimal adjust %02x %02x mode %u: status %d eip %08x hash %08x want %08x\n",
++                        cases[i].arith, cases[i].adjust, mode, r.status, r.state.eip, r.state.gpr[5], want);
++            assert(r.status == PW_OK && r.state.eip == 0xdead0000u && r.state.gpr[5] == want);
++            assert(r.host_steps >= 0x10000 / DECIMAL_STRIDE);   /* each round's adjust on the host */
++        }
++    }
++    /* 66 FF 76 02 / 66 8F 46 20: push word [esi+2], pop word [esi+0x20] (a
++     * far pointer's selector, as Need for Speed III builds it) through the
++     * engines: two bytes move, ESP comes back. */
++    {
++        static const uint8_t code[] = { 0x66, 0xff, 0x76, 0x02, 0x66, 0x8f, 0x46, 0x20, 0x89, 0xe7, 0xc3 };
++        for (unsigned mode = 0; mode < 3; mode++) {
++            Run r = mode == 2 ? run_production(code, sizeof(code)) : run(code, sizeof(code), mode);
++            assert(r.status == PW_OK && r.state.eip == 0xdead0000u);
++            assert(r.state.gpr[7] == low + STACK_TOP);   /* ESP before ret: back where it was */
++            assert(r.data[0x20] == (uint8_t)(2 * 7 + 3) && r.data[0x21] == (uint8_t)(3 * 7 + 3));
++            assert(r.data[0x22] == (uint8_t)(0x22 * 7 + 3));
++        }
++    }
++    hostexec_fallback = 0;
++}
++
+ static void test_native_fp(void)
+ {
+     static const uint8_t code[] = {
+@@ -2958,6 +3067,7 @@ int main(void)
+     test_two_level_jump_tables();
+     test_jump_predict();
+     test_strings();
++    test_decimal_adjust();
+     test_native_fp();
+     test_native_fp_forms();
+     test_native_fp_gpr();
+diff --git a/tests/test_pw_x86_smc.c b/tests/test_pw_x86_smc.c
+index 3637365..c1e2e36 100644
+--- a/tests/test_pw_x86_smc.c
++++ b/tests/test_pw_x86_smc.c
+@@ -177,6 +177,8 @@ typedef struct Run {
+     /* Engine resets asked for with PW_ERR_LIMIT, and the longest lookup. */
+     uint64_t limit_resets;
+     uint32_t max_probe;
++    /* Times a PC reached PW_X86_ENGINE_RETIRED_PER_PC retired blocks. */
++    uint64_t retired_flushes;
+ } Run;
+ 
+ /* Run the guest from low + CODE until it returns to SENTINEL, with no memory
+@@ -251,6 +253,7 @@ static Run run(unsigned config)
+     r.stale = engine.stale_blocks;
+     r.retired = engine.retired_total;
+     r.revived = engine.revived_blocks;
++    r.retired_flushes = engine.retired_flushes;
+     for (unsigned k = 0; k < engine.cache.capacity; k++) {
+         const PwX86CacheEntry *e = &engine.cache.entries[k];
+         if (!e->used || !e->verify) continue;
+@@ -460,6 +463,9 @@ static void test_modloader_hook(void)
+              * blocks are only ever entered from it. */
+             if (config != EMITTER) assert(many.stale == few.stale);
+             else assert(many.stale > few.stale);
++            /* Revived blocks don't count towards a start over: toggling
++             * between two forms never asks for one. */
++            assert(!many.retired_flushes && !many.limit_resets);
+         }
+ }
+ 
+@@ -596,42 +602,64 @@ static void test_reaching_writable(void)
+  * before at the same address. Retired blocks keep their slots, so the
+  * address's probe chain would grow with every rewrite; the engine starts the
+  * cache over before it gets long. */
++static Run rewritten_rounds(unsigned config, uint32_t rounds)
++{
++    static const uint8_t f1[] = { 0xb8, 0, 0, 0, 0, 0xc3 };    /* mov eax, imm; ret */
++    const uint32_t f = low + WRITABLE;
++    uint8_t main[64];
++    size_t n = 0, loop;
++
++    trusting = 0;
++    protecting = 0;
++    reset_code();
++    place(WRITABLE, f1, sizeof(f1));
++    main[n++] = 0x31; main[n++] = 0xc9;                                    /* xor ecx, ecx */
++    main[n++] = 0x31; main[n++] = 0xdb;                                    /* xor ebx, ebx */
++    loop = n;
++    main[n++] = 0x89; main[n++] = 0x0d; put32(main + n, f + 1); n += 4;   /* mov [f+1], ecx */
++    main[n++] = 0xe8; put32(main + n, f - (low + CODE + n + 4)); n += 4;   /* call f */
++    main[n++] = 0x01; main[n++] = 0xc3;                                    /* add ebx, eax */
++    main[n++] = 0x41;                                                      /* inc ecx */
++    main[n++] = 0x81; main[n++] = 0xf9; put32(main + n, rounds); n += 4;  /* cmp ecx, rounds */
++    main[n++] = 0x0f; main[n++] = 0x85;
++    put32(main + n, (uint32_t)(loop - (n + 4))); n += 4;                   /* jne loop */
++    main[n++] = 0xc3;                                                      /* ret */
++    place(CODE, main, n);
++    Run r = run(config);
++    if (r.status != PW_OK || r.state.eip != SENTINEL || r.max_probe > 64)
++        fprintf(stderr, "%s: status %d eip +%x ebx %u stale %llu retired %llu limit resets %llu max probe %u\n",
++                names[config], r.status, r.state.eip - low, r.state.gpr[3], (unsigned long long)r.stale,
++                (unsigned long long)r.retired, (unsigned long long)r.limit_resets, r.max_probe);
++    assert(r.status == PW_OK && r.state.eip == SENTINEL);
++    assert(r.state.gpr[3] == rounds * (rounds - 1) / 2);
++    return r;
++}
++
+ static void test_rewritten_every_time(void)
+ {
+     enum { ROUNDS = 600 };
+-    const uint32_t f = low + WRITABLE;
+ 
+     for (unsigned config = 0; config < CONFIGS; config++) {
+-        static const uint8_t f1[] = { 0xb8, 0, 0, 0, 0, 0xc3 };    /* mov eax, imm; ret */
+-        uint8_t main[64];
+-        size_t n = 0, loop;
+-
+-        trusting = 0;
+-        protecting = 0;
+-        reset_code();
+-        place(WRITABLE, f1, sizeof(f1));
+-        main[n++] = 0x31; main[n++] = 0xc9;                                    /* xor ecx, ecx */
+-        main[n++] = 0x31; main[n++] = 0xdb;                                    /* xor ebx, ebx */
+-        loop = n;
+-        main[n++] = 0x89; main[n++] = 0x0d; put32(main + n, f + 1); n += 4;   /* mov [f+1], ecx */
+-        main[n++] = 0xe8; put32(main + n, f - (low + CODE + n + 4)); n += 4;   /* call f */
+-        main[n++] = 0x01; main[n++] = 0xc3;                                    /* add ebx, eax */
+-        main[n++] = 0x41;                                                      /* inc ecx */
+-        main[n++] = 0x81; main[n++] = 0xf9; put32(main + n, ROUNDS); n += 4;  /* cmp ecx, ROUNDS */
+-        main[n++] = 0x0f; main[n++] = 0x85;
+-        put32(main + n, (uint32_t)(loop - (n + 4))); n += 4;                   /* jne loop */
+-        main[n++] = 0xc3;                                                      /* ret */
+-        place(CODE, main, n);
+-        Run r = run(config);
+-        if (r.status != PW_OK || r.state.eip != SENTINEL || r.max_probe > 64)
+-            fprintf(stderr, "%s: status %d eip +%x ebx %u stale %llu retired %llu limit resets %llu max probe %u\n",
+-                    names[config], r.status, r.state.eip - low, r.state.gpr[3], (unsigned long long)r.stale,
+-                    (unsigned long long)r.retired, (unsigned long long)r.limit_resets, r.max_probe);
+-        assert(r.status == PW_OK && r.state.eip == SENTINEL);
+-        assert(r.state.gpr[3] == ROUNDS * (ROUNDS - 1) / 2);
++        Run r = rewritten_rounds(config, ROUNDS);
+         assert(r.stale >= ROUNDS - 1);
+         assert(r.max_probe <= 64);
+         assert(r.limit_resets >= 2);
++        /* Every start over came from a PC with too many retired blocks (the
++         * table and the arena never fill here), and each was carried out. */
++        assert(r.retired_flushes >= 2 && r.limit_resets == r.retired_flushes);
++        assert(r.retired_flushes <= ROUNDS / (PW_X86_ENGINE_RETIRED_PER_PC - 1));
++
++        /* The threshold: one version short of PW_X86_ENGINE_RETIRED_PER_PC
++         * retired blocks no start over; one more, exactly one. */
++        Run below = rewritten_rounds(config, PW_X86_ENGINE_RETIRED_PER_PC);
++        Run at = rewritten_rounds(config, PW_X86_ENGINE_RETIRED_PER_PC + 1);
++        if (below.retired_flushes || at.retired_flushes != 1)
++            fprintf(stderr, "%s: threshold: %u versions %llu retired %llu flushes; %u versions %llu retired %llu flushes\n",
++                    names[config], PW_X86_ENGINE_RETIRED_PER_PC, (unsigned long long)below.retired,
++                    (unsigned long long)below.retired_flushes, PW_X86_ENGINE_RETIRED_PER_PC + 1,
++                    (unsigned long long)at.retired, (unsigned long long)at.retired_flushes);
++        assert(!below.retired_flushes && !below.limit_resets);
++        assert(at.retired_flushes == 1);
+     }
+ }
+ 
+diff --git a/tests/test_x86_decimal_differential.py b/tests/test_x86_decimal_differential.py
+new file mode 100644
+index 0000000..cd78b9a
+--- /dev/null
++++ b/tests/test_x86_decimal_differential.py
+@@ -0,0 +1,130 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: LGPL-2.1-or-later
++"""Compare the host-exec fallback's AAA, AAS, DAA, DAS, AAM and AAD with the
++processor's, natively in Linux i386 mode: every AL with six AHs and AF/CF in,
++AAM and AAD with six bases. AX is compared whole, the flags the Intel SDM
++defines for each instruction exactly; undefined flags are left out.
++
++PW_HOST_RUN and PW_I386_RUN (optional) prefix the two programs with a runner,
++for hosts that only emulate x86 (qemu-x86_64 / qemu-i386)."""
++import os
++import shlex
++import subprocess
++import tempfile
++from pathlib import Path
++
++root = Path(__file__).resolve().parents[1]
++build = Path(os.environ.get("PW_HOST_BUILD", root / "build/host"))
++OPS = (0x37, 0x3F, 0x27, 0x2F, 0xD4, 0xD5)        # tests/test_pw_x86_hostexec.c da_ops
++IMMS = (1, 2, 7, 10, 16, 255)                     # da_imms
++HIS = (0x00, 0x01, 0x09, 0x7F, 0x80, 0xFF)        # da_his
++CF, PF, AF, ZF, SF = 0x1, 0x4, 0x10, 0x40, 0x80
++DEFINED = {0x37: AF | CF, 0x3F: AF | CF, 0x27: CF | AF | SF | ZF | PF, 0x2F: CF | AF | SF | ZF | PF,
++           0xD4: SF | ZF | PF, 0xD5: SF | ZF | PF}
++
++
++def blocks():
++    for op in OPS:
++        for imm in (IMMS if op >= 0xD4 else (0,)):
++            yield op, imm
++
++
++def reference_source() -> str:
++    """i386 code: for each (op, imm) loop over AH, AL and AF/CF in; store AX
++    and the flags after the instruction, then write the buffer to stdout."""
++    his = ", ".join(f"0x{h:02x}" for h in HIS)
++    body = []
++    for op, imm in blocks():
++        insn = f".byte 0x{op:02x}, 0x{imm:02x}" if op >= 0xD4 else f".byte 0x{op:02x}"
++        body.append(f"""
++    xorl %esi, %esi
++1:  movzbl his(%esi), %ebx
++    xorl %ecx, %ecx
++2:  xorl %edx, %edx
++3:  movl %edx, %eax
++    andl $1, %eax
++    shll $4, %eax
++    movl %edx, %ebp
++    shrl $1, %ebp
++    orl %ebp, %eax
++    orl $2, %eax
++    pushl %eax
++    movb %cl, %al
++    movb %bl, %ah
++    popfl
++    {insn}
++    pushfl
++    movw %ax, (%edi)
++    popl %eax
++    movw %ax, 2(%edi)
++    addl $4, %edi
++    incl %edx
++    cmpl $4, %edx
++    jb 3b
++    incl %ecx
++    cmpl $256, %ecx
++    jb 2b
++    incl %esi
++    cmpl ${len(HIS)}, %esi
++    jb 1b""")
++    total = 4 * len(list(blocks())) * len(HIS) * 256 * 4
++    return f""".text
++.globl _start
++_start:
++    movl $buffer, %edi
++{''.join(body)}
++    movl $buffer, %ecx
++    movl ${total}, %edx
++4:  movl $1, %ebx
++    movl $4, %eax
++    int $0x80
++    testl %eax, %eax
++    jle 5f
++    addl %eax, %ecx
++    subl %eax, %edx
++    jnz 4b
++    movl $1, %eax
++    xorl %ebx, %ebx
++    int $0x80
++5:  movl $1, %eax
++    movl $1, %ebx
++    int $0x80
++.data
++his: .byte {his}
++.bss
++.lcomm buffer, {total}
++"""
++
++
++with tempfile.TemporaryDirectory(prefix="pw-x86-decimal-") as directory:
++    path = Path(directory)
++    (path / "decimal.S").write_text(reference_source())
++    subprocess.run(["as", "--32", str(path / "decimal.S"), "-o", str(path / "decimal.o")], check=True)
++    subprocess.run(["ld", "-m", "elf_i386", "-Ttext=0x01000000", str(path / "decimal.o"),
++                    "-o", str(path / "decimal")], check=True)
++    native = subprocess.run([*shlex.split(os.environ.get("PW_I386_RUN", "")), str(path / "decimal")],
++                            check=True, capture_output=True, timeout=60).stdout
++translated = subprocess.run([*shlex.split(os.environ.get("PW_HOST_RUN", "")),
++                             str(build / "test_pw_x86_hostexec"), "--emit-decimal"],
++                            check=True, capture_output=True, text=True, timeout=300).stdout.split("\n")[:-1]
++assert len(native) == 4 * len(translated), (len(native), len(translated))
++mismatches = []
++index = 0
++for op, imm in blocks():
++    for ah in HIS:
++        for al in range(256):
++            for flags_in in range(4):
++                line = translated[index].split()
++                want = (f"{op:02x}", f"{imm:02x}", f"{ah << 8 | al:04x}",
++                        f"{(AF if flags_in & 1 else 0) | (CF if flags_in & 2 else 0):03x}")
++                assert tuple(line[:4]) == want, (line, want)
++                ax, flags = int(line[4], 16), int(line[5], 16)
++                native_ax = int.from_bytes(native[4 * index:4 * index + 2], "little")
++                native_flags = int.from_bytes(native[4 * index + 2:4 * index + 4], "little")
++                if ax != native_ax or (flags ^ native_flags) & DEFINED[op]:
++                    mismatches.append(f"{' '.join(line[:4])}: translator {ax:04x}/{flags & DEFINED[op]:03x} "
++                                      f"native {native_ax:04x}/{native_flags & DEFINED[op]:03x}")
++                index += 1
++assert not mismatches, f"{len(mismatches)} mismatches, first: " + "; ".join(mismatches[:8])
++print(f"x86 decimal differential passed: AAA, AAS, DAA, DAS, AAM and AAD (six bases each) on {index} "
++      "AL/AH/AF/CF inputs, AX and the defined flags as the processor leaves them")
+-- 
+2.55.0
+

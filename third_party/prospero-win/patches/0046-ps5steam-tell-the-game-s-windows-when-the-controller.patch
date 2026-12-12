@@ -1,0 +1,214 @@
+From 4563bd6fb8dabe2b1de1b7d473dda20a3063d03c Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 3 Nov 2026 03:40:00 +0100
+Subject: [PATCH] ps5steam: tell the game's windows when the controller comes
+ or goes (Wine patch 1063, from Playden)
+
+A PS5 title cannot run the plug and play service, which tells every
+top-level window that devices changed (WM_DEVICECHANGE with
+DBT_DEVNODES_CHANGED) when one is added or removed; an Unreal Engine 4
+game whose controller went off kept it lost after it came back. The
+title's sink counts each time the pad (XInput or DualSense) connects or
+disconnects (pw_wine_pad_changes, exported from ntdll.prx) and wakes the
+driver, and Wine patch 1063 (Playden's 0984, upstream #734, on our
+ps5drv.c) posts WM_DEVICECHANGE once for any number of changes.
+---
+ tests/test_pw_wine_sink.c                     |  8 ++
+ tools/build_wine_ps5.sh                       |  2 +-
+ ...ws-when-the-controller-comes-or-goes.patch | 81 +++++++++++++++++++
+ wine/ps5/pw_wine_sink.c                       | 20 +++++
+ wine/ps5/pw_wine_sink.h                       |  2 +
+ 5 files changed, 112 insertions(+), 1 deletion(-)
+ create mode 100644 wine/patches/1063-win32u-ps5-tell-windows-when-the-controller-comes-or-goes.patch
+
+diff --git a/tests/test_pw_wine_sink.c b/tests/test_pw_wine_sink.c
+index 31048e9..2a4de91 100644
+--- a/tests/test_pw_wine_sink.c
++++ b/tests/test_pw_wine_sink.c
+@@ -225,6 +225,14 @@ static void test_dualsense(void)
+     }
+     /* Disconnected: neutral, the packet kept; reconnecting is a new one. */
+     pw_wine_set_dualsense(NULL);
++    {   /* PS5 PC Game Launcher (Wine 1063): each connect or disconnect of the pad counts once and wakes the driver. */
++        uint32_t before=pw_wine_pad_changes();PwWinePad p0;memset(&p0,0,sizeof(p0));
++        pw_wine_set_pad(NULL);uint32_t off=pw_wine_pad_changes();
++        pw_wine_set_pad(&p0);pw_wine_set_pad(&p0);
++        assert(pw_wine_pad_changes()==off+1 && off-before<=1);
++        pw_wine_set_dualsense(NULL);assert(pw_wine_pad_changes()==off+1);   /* already off: no change */
++        char drained[64];int fd=pw_wine_input_fd();assert(fd!=-1);while(read(fd,drained,sizeof(drained))>0){}
++    }
+     assert(!pw_wine_dualsense(&got) && !got.connected && got.packet==9 && !got.buttons && !got.touches);
+     pw_wine_set_dualsense(&changes[7]);
+     assert(pw_wine_dualsense(&got) && got.packet==10 && got.accel[2]==1.0f);
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 2d99496..d27d085 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -451,7 +451,7 @@ if [ "$prx_status" = 0 ]; then
+         pw_wine_set_pad pw_wine_rumble pw_wine_pad pw_wine_set_rumble \
+         pw_wine_set_dualsense pw_wine_dualsense_output pw_wine_dualsense pw_wine_dualsense_report \
+         pw_wine_dualsense_reads pw_wine_dualsense_read_count \
+-        pw_wine_input_api pw_wine_input_focus pw_wine_input_stats \
++        pw_wine_input_api pw_wine_input_focus pw_wine_input_stats pw_wine_pad_changes \
+         pw_wine_set_audio_sink pw_wine_audio_available pw_wine_audio_output \
+         __wine_virtual_stats __wine_virtual_fault_top __wine_ps5_thread_dump __wine_ps5_set_output_sink __wine_ps5_memory_stats pw_cwd_set \
+         __wine_ps5_set_segv_hook __wine_ps5_set_segv_unresolved_hook pw_wine_set_display_release pw_wine_release_display \
+diff --git a/wine/patches/1063-win32u-ps5-tell-windows-when-the-controller-comes-or-goes.patch b/wine/patches/1063-win32u-ps5-tell-windows-when-the-controller-comes-or-goes.patch
+new file mode 100644
+index 0000000..022e1aa
+--- /dev/null
++++ b/wine/patches/1063-win32u-ps5-tell-windows-when-the-controller-comes-or-goes.patch
+@@ -0,0 +1,81 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Tue, 3 Nov 2026 03:30:00 +0100
++Subject: [PATCH] win32u: Tell windows when a PS5 title's controller comes or
++ goes.
++
++A PS5 title cannot run the plug and play service (patch 0550), which
++tells every top-level window that devices changed (WM_DEVICECHANGE with
++DBT_DEVNODES_CHANGED) when one is added or removed. Some games only look
++for a lost XInput controller again when told: an Unreal Engine 4 game
++whose controller went off kept it lost after it came back.
++
++The title counts each time its gamepad connects or disconnects
++(pw_wine_pad_changes) and wakes the driver's input fd. ProcessEvents
++then posts WM_DEVICECHANGE with DBT_DEVNODES_CHANGED to the top-level
++windows, once for any number of changes since it last looked. Without
++the title's call, as anywhere but in a title, nothing changes.
++
++Ported to PS5 PC Game Launcher as Wine patch 1063 from Playden (leolobato/prospero-win 7cccb5d, wine/patches/0984-win32u-ps5-tell-windows-when-the-controller-comes-or-goes.patch; upstream #734), on our ps5drv.c.
++---
++diff --git a/dlls/win32u/ps5drv.c b/dlls/win32u/ps5drv.c
++--- a/dlls/win32u/ps5drv.c
+++++ b/dlls/win32u/ps5drv.c
++@@ -52,6 +52,7 @@
++ #include "ntstatus.h"
++ #include "ntgdi_private.h"
++ #include "ntuser_private.h"
+++#include "dbt.h"
++ #include "wine/server.h"
++ #include "wine/debug.h"
++ #ifdef SONAME_LIBVULKAN
++@@ -86,6 +87,7 @@
++ static int (*present_frame)( const void *bgra, UINT width, UINT height, UINT stride );
++ static int (*next_input)( struct ps5_input *input );
++ static int (*input_fd)(void);
+++static UINT32 (*pad_changes)(void);
++ /* PS5 PC Game Launcher (0.2.0-ps5steam.12): the title's counters of the
++  * input calls a game makes and of where the foreground is (counts and
++  * flags only), when ntdll.prx's sink has them */
++@@ -721,6 +723,23 @@
++     return send;
++ }
++ 
+++/* The title's gamepad connected or disconnected since the last look
+++ * (pw_wine_pad_changes). Windows then tells every top-level window that
+++ * devices changed, through the plug and play service a title cannot run.
+++ * Some games (Unreal Engine 4) only look for a lost XInput controller
+++ * again when told. */
+++static void notify_pad_changes(void)
+++{
+++    static UINT32 seen;
+++    UINT32 changes;
+++
+++    if (!pad_changes) return;
+++    changes = pad_changes();
+++    if (__atomic_exchange_n( &seen, changes, __ATOMIC_RELAXED ) == changes) return;
+++    TRACE( "gamepad connected or disconnected (%u): WM_DEVICECHANGE\n", changes );
+++    NtUserPostMessage( HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0 );
+++}
+++
++ static BOOL ps5_ProcessEvents( DWORD mask )
++ {
++     static const DWORD button_flags[3][2] =
++@@ -788,6 +807,7 @@
++             break;
++         }
++     }
+++    notify_pad_changes();
++     /* The wake pipe is every GUI thread's queue fd, so a byte sets QS_DRIVER
++      * on all their queues while one of them drains it and takes the events;
++      * a byte can also come after its event was taken here. Either way this
++@@ -1121,6 +1141,7 @@
++     present_frame = dlsym( RTLD_DEFAULT, "pw_wine_present" );
++     next_input = dlsym( RTLD_DEFAULT, "pw_wine_next_input" );
++     input_fd = dlsym( RTLD_DEFAULT, "pw_wine_input_fd" );
+++    pad_changes = dlsym( RTLD_DEFAULT, "pw_wine_pad_changes" );
++     input_api = dlsym( RTLD_DEFAULT, "pw_wine_input_api" );
++     input_focus = dlsym( RTLD_DEFAULT, "pw_wine_input_focus" );
++ #ifdef SONAME_LIBVULKAN
++-- 
++2.43.0
+diff --git a/wine/ps5/pw_wine_sink.c b/wine/ps5/pw_wine_sink.c
+index 9629dda..c3b9372 100644
+--- a/wine/ps5/pw_wine_sink.c
++++ b/wine/ps5/pw_wine_sink.c
+@@ -186,9 +186,25 @@ static int same_pad(const PwWinePad *a,const PwWinePad *b)
+            a->right_trigger==b->right_trigger && a->thumb_lx==b->thumb_lx &&
+            a->thumb_ly==b->thumb_ly && a->thumb_rx==b->thumb_rx && a->thumb_ry==b->thumb_ry;
+ }
++/* PS5 PC Game Launcher 0.2.0-ps5steam.15 (Wine patch 1063, from Playden): how many times the pad
++ * (XInput or DualSense) connected or disconnected; a change wakes the driver, which tells the game's
++ * windows (WM_DEVICECHANGE). */
++static uint32_t pad_changes;
++static void wake_driver(void)
++{
++    char byte=1;
++    pthread_once(&wake_once,create_wake_pipe);
++    if(wake[1]!=-1 && write(wake[1],&byte,1)<0){}
++}
++uint32_t pw_wine_pad_changes(void)
++{
++    return __atomic_load_n(&pad_changes,__ATOMIC_RELAXED);
++}
+ void pw_wine_set_pad(const PwWinePad *pad)
+ {
++    int changed;
+     pthread_mutex_lock(&lock);
++    changed=(pad!=NULL)!=(pad_state.connected!=0);
+     if(!pad)pad_state.connected=0;
+     else if(!pad_state.connected || !same_pad(pad,&pad_state)) {
+         uint32_t packet=pad_state.packet+1;
+@@ -196,6 +212,7 @@ void pw_wine_set_pad(const PwWinePad *pad)
+         pad_state.packet=packet?packet:1;   /* 0 is never a packet */
+     }
+     pthread_mutex_unlock(&lock);
++    if(changed){__atomic_add_fetch(&pad_changes,1,__ATOMIC_RELAXED);wake_driver();}
+ }
+ int pw_wine_pad(PwWinePad *pad)
+ {
+@@ -230,7 +247,9 @@ static int same_dualsense(const PwDualSenseState *a,const PwDualSenseState *b)
+ }
+ void pw_wine_set_dualsense(const PwDualSenseState *state)
+ {
++    int changed;
+     pthread_mutex_lock(&dualsense_lock);
++    changed=(state!=NULL)!=(dualsense_state.connected!=0);
+     if(!state)dualsense_state.connected=0;
+     else {
+         uint32_t packet=dualsense_state.packet;
+@@ -239,6 +258,7 @@ void pw_wine_set_dualsense(const PwDualSenseState *state)
+         dualsense_state=*state;dualsense_state.connected=1;dualsense_state.packet=packet;
+     }
+     pthread_mutex_unlock(&dualsense_lock);
++    if(changed){__atomic_add_fetch(&pad_changes,1,__ATOMIC_RELAXED);wake_driver();}
+ }
+ int pw_wine_dualsense(PwDualSenseState *state)
+ {
+diff --git a/wine/ps5/pw_wine_sink.h b/wine/ps5/pw_wine_sink.h
+index 6e4d2ca..4d3729b 100644
+--- a/wine/ps5/pw_wine_sink.h
++++ b/wine/ps5/pw_wine_sink.h
+@@ -79,6 +79,8 @@ void pw_wine_sink_stats(PwWineSinkStats *stats);
+ /* The gamepad's newest state, or NULL when it is disconnected. The sink
+  * numbers the packets; the pad's own packet field is ignored. */
+ void pw_wine_set_pad(const PwWinePad *pad);
++/* Times the pad (XInput or DualSense) connected or disconnected (PS5 PC Game Launcher, Wine patch 1063). */
++uint32_t pw_wine_pad_changes(void);
+ /* 1 and the newest motor speeds (0..65535) when they changed since the
+  * last call, else 0. */
+ int pw_wine_rumble(uint32_t *left,uint32_t *right);
+-- 
+2.55.0
+

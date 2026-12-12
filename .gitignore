@@ -1,0 +1,60 @@
+# PS5 PC Game Launcher — what never goes to the public repository.
+# Checked by scripts/leak_scan.py (pre-commit / pre-push hooks in .githooks/).
+
+# Toolchains, build output, packages, console logs
+/.toolchain/
+/.local/
+/.cache/
+/build/
+/dist/
+/logs/
+/compile_commands.json
+packaging/pkgtool/bin/
+packaging/pkgtool/obj/
+node_modules/
+__pycache__/
+*.pyc
+*.o
+*.elf
+*.prx
+*.pkg
+*.zip
+.DS_Store
+# vendored upstream forwarder template (third_party/ps5-forwarder-format/UPSTREAM.json)
+!/third_party/ps5-forwarder-format/template/**
+
+# Local machine configuration (console/Mac addresses, locally generated CA)
+/config/network.json
+/config/server-ca.pem
+/config/*.local.*
+.env
+*.env
+
+# Development journals, plans and acceptance logs (private working notes)
+/CLAUDE.md
+/.claude/
+/PROGRESS.md
+/PROGRESS.en.md
+/PLAN.md
+/PLAN.en.md
+/docs/research/
+/docs/en/research/
+/docs/NIGHT_PLAN_*
+/docs/en/NIGHT_PLAN_*
+/docs/MORNING_*
+/docs/en/MORNING_*
+/docs/BACKLOG*
+/docs/en/BACKLOG*
+/docs/PLAN_*
+/docs/en/PLAN_*
+/docs/IMPLEMENTATION_LOG*
+/docs/en/IMPLEMENTATION_LOG*
+/docs/RELEASE_PLAN*
+/docs/en/RELEASE_PLAN*
+/docs/*_VERIFICATION.md
+/docs/en/*_VERIFICATION.md
+
+# Editors
+.vscode/
+.idea/
+*.swp

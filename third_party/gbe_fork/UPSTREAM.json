@@ -1,0 +1,72 @@
+{
+  "repository": "https://github.com/Detanup01/gbe_fork",
+  "license": "LGPL-3.0-only",
+  "tag": "release-2026_09_27",
+  "revision": "7103add7ca6ef3ef8353279219880068f2494fc8",
+  "release": {
+    "url": "https://github.com/Detanup01/gbe_fork/releases/download/release-2026_09_27/emu-win-release-vs22.7z",
+    "file": "emu-win-release-vs22.7z",
+    "size": 13455496,
+    "sha256": "300186c34f49a9ea75b33ce2af299267cc1dad0225cf45e81a229578d4e11c85"
+  },
+  "use": "release/regular: the game's steam_api(64).dll is replaced by these, unmodified (src/steamworks_layer.c, task 52). release/steamclient_experimental (steamclient(64).dll, GameOverlayRenderer(64).dll, unmodified): steamclient mode for games that verify the signature of their own steam_api.dll (DiRT Rally); the loaders are shipped for reference only - the title runs one Wine process, the layer names steamclient in the prefix registry instead (docs/STEAMWORKS_LAYER.md).",
+  "ship": {
+    "release/regular/x86/steam_api.dll": {
+      "to": "steam_api.dll",
+      "size": 9192360,
+      "sha256": "cae4372bceda997d6c73cebc1c14eb27d39b74a7999d8f28384bdfd8d746a79c"
+    },
+    "release/regular/x64/steam_api64.dll": {
+      "to": "steam_api64.dll",
+      "size": 11431336,
+      "sha256": "70d9826a402d3a78b0c07e9f7ea7c6832468a1113013f31ea570fccaa5445ea9"
+    },
+    "release/steamclient_experimental/steamclient.dll": {
+      "to": "steamclient.dll",
+      "size": 19845544,
+      "sha256": "64ce34be1c3ec008b6f661f7dc8e17ba7963cfa38e9a6b763ddf2b48e7cc4345"
+    },
+    "release/steamclient_experimental/steamclient64.dll": {
+      "to": "steamclient64.dll",
+      "size": 22596008,
+      "sha256": "319051c75609187f6d320b3df2d0da4eadbed72b4188144ff06fe6eff30a90d3"
+    },
+    "release/steamclient_experimental/steamclient_loader_x86.exe": {
+      "to": "steamclient_loader_x86.exe",
+      "size": 286632,
+      "sha256": "093c6968a7f93e552af41b2a456032dc4d62ed8cb2398cbcbef2dad2ff3cfa63"
+    },
+    "release/steamclient_experimental/steamclient_loader_x64.exe": {
+      "to": "steamclient_loader_x64.exe",
+      "size": 351656,
+      "sha256": "0c89b372ab57dd8c97480d22f2727d832daf59230472a1e5520c1b61c4371be1"
+    },
+    "release/steamclient_experimental/GameOverlayRenderer.dll": {
+      "to": "GameOverlayRenderer.dll",
+      "size": 1928104,
+      "sha256": "1d5774dc5e77f504babee197fece9eb36d913575fd77a29f7dfdc589f8ca65ab"
+    },
+    "release/steamclient_experimental/GameOverlayRenderer64.dll": {
+      "to": "GameOverlayRenderer64.dll",
+      "size": 1946536,
+      "sha256": "2348ed930ab3b1bdc924103a41659e7a2acd61e8960d33719144db34d5538a75"
+    }
+  },
+  "never_ship": [
+    "release/steamclient_experimental/extra_dlls/steamclient_extra_x86.dll",
+    "release/steamclient_experimental/extra_dlls/steamclient_extra_x64.dll"
+  ],
+  "never_ship_reason": "steamclient_extra patches SteamStub in memory for specific app ids, independent of the account's licences (docs/research/STEAM_CLOUD_STEAMSTUB_GBE.md section 4.4)",
+  "observed": {
+    "dos_stub_VLV_at_0x40": {
+      "steam_api64.dll": true,
+      "steamclient64.dll": true,
+      "steam_api.dll": false,
+      "steamclient.dll": false
+    },
+    "playden_pins_match": true
+  },
+  "files_sha256": {
+    "LICENSE": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118"
+  }
+}

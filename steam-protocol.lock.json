@@ -1,0 +1,22 @@
+{
+  "steam_user": {
+    "version": "5.3.0",
+    "source": "https://github.com/DoctorMcKay/node-steam-user",
+    "protocol_reference_sha256": {
+      "steammessages_base.proto": "535465e00c6fa0afcc38775d216a480010ca9093faa2457c0d132e9f7396289e",
+      "steammessages_auth.steamclient.proto": "23db694f1ca9d3ca0552b8636fb56510cc4b2ac3bde53cf08f44eda54ead8462",
+      "steammessages_clientserver_login.proto": "2e9d31abd02ee995a25c8205fc984f2ca60ed8e8d0c737ae67f409f17c2a017c",
+      "steammessages_clientserver_appinfo.proto": "1ad9e050a30a9bda68ffb5495d693b98d85344560379a9f5f1f022dbd4ee0cdb",
+      "steammessages_clientserver.proto": "e9177495324dbd6120290d50bbcc8c2151f0a096acaf2a79942136bb129d1c30",
+      "steammessages_player.steamclient.proto": "204912fbd87132c74d2042d914d83c67bcfea8ed0f3a9eac583692b1922f12ff"
+    }
+  },
+  "steam_session": {
+    "version": "1.9.4",
+    "source": "https://github.com/DoctorMcKay/node-steam-session"
+  },
+  "miniz": {
+    "tag": "3.1.0",
+    "manifest": "third_party/miniz/UPSTREAM.json"
+  }
+}

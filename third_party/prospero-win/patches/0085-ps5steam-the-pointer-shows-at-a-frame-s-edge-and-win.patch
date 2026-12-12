@@ -1,0 +1,1000 @@
+From c32cdffadb4c9029adce254e01ddaefdc00ba696 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 16 Nov 2026 21:27:09 +0100
+Subject: [PATCH] ps5steam: the pointer shows at a frame's edge and windows
+ keep their order on the screen (Wine patches 1147-1148)
+
+Playden's 0995, in two Wine patches: the drawn cursor crosses a frame's
+edge so it shows where the pointer is (launcher dialogs' OK), and the PS5
+driver's one-layer screen keeps windows in their Z order, repaints what a
+change uncovers and puts a fullscreen window's paint where its surface is
+under a smaller display mode. PW_WINDOW_ORDER=0 restores the old window
+composition. Playden's 0968 has nothing to fix here (no limit is read in
+the game's coordinates); tests/test_pw_screen_layout.c shows it.
+---
+ Makefile                                      |   4 +-
+ tests/test_build_wine_ps5.py                  |   4 +-
+ tests/test_pw_screen_layout.c                 | 318 ++++++++++++++++++
+ tools/build_wine_ps5.sh                       |   5 +
+ ...ere-the-pointer-is-at-a-frame-s-edge.patch | 115 +++++++
+ ...-keep-windows-in-order-on-the-screen.patch | 277 +++++++++++++++
+ wine/ps5/win32u/pw_screen_layout.h            | 175 ++++++++++
+ 7 files changed, 896 insertions(+), 2 deletions(-)
+ create mode 100644 tests/test_pw_screen_layout.c
+ create mode 100644 wine/patches/1147-win32u-ps5-show-where-the-pointer-is-at-a-frame-s-edge.patch
+ create mode 100644 wine/patches/1148-win32u-ps5-keep-windows-in-order-on-the-screen.patch
+ create mode 100644 wine/ps5/win32u/pw_screen_layout.h
+
+diff --git a/Makefile b/Makefile
+index 3fb2277..4250208 100644
+--- a/Makefile
++++ b/Makefile
+@@ -175,8 +175,10 @@ $(eval $(call test_rule,test_pw_thread_priority,tests/test_pw_thread_priority.c,
+ # PS5 PC Game Launcher (input, Wine patches 1137, 1139-1140): MapVirtualKeyEx's scan codes; the Xbox HID gamepad.
+ $(eval $(call test_rule,test_pw_mapvk,tests/test_pw_mapvk.c,))
+ $(eval $(call test_rule,test_pw_xinput_hid,tests/test_pw_xinput_hid.c,))
++# PS5 PC Game Launcher (win32u, Wine patches 1147-1148): the PS5 driver's pointer, cursor and window places.
++$(eval $(call test_rule,test_pw_screen_layout,tests/test_pw_screen_layout.c,-lm))
+ 
+-TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw_netctl_ps5 test_pw_desktop_send test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
++TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw_netctl_ps5 test_pw_desktop_send test_pw_screen_layout test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+ 	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index b40d8c8..a364145 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -156,7 +156,8 @@ def check_vk_runtime_staging() -> None:
+                                      ('input', 'xinput1_3', 'pw_xinput_hid.h'),
+                                      ('input', 'dinput', 'pw_xinput_hid.h'),
+                                      ('net', 'nsi', 'pw_netctl.h'),
+-                                     ('net', 'iphlpapi', 'pw_netctl.h')]:
++                                     ('net', 'iphlpapi', 'pw_netctl.h'),
++                                     ('win32u', 'win32u', 'pw_screen_layout.h')]:
+             if f'wine/ps5/{family}/' not in block:
+                 continue
+             original = base / f'wine/ps5/{family}/{name}'
+@@ -202,6 +203,7 @@ def check_vk_runtime_staging() -> None:
+     assert '"$root"/wine/ps5/threads/*.h' in stamp
+     assert '"$root/wine/ps5/input/pw_mapvk.h"' in stamp
+     assert '"$root/wine/ps5/input/pw_xinput_hid.h"' in stamp
++    assert '"$root/wine/ps5/win32u/pw_screen_layout.h"' in stamp
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_pw_screen_layout.c b/tests/test_pw_screen_layout.c
+new file mode 100644
+index 0000000..6fb4dab
+--- /dev/null
++++ b/tests/test_pw_screen_layout.c
+@@ -0,0 +1,318 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (Wine patches 1147-1148): the PS5 user driver's places for the pointer, the
++ * drawn cursor and the top-level windows (wine/ps5/win32u/pw_screen_layout.h). */
++#include "../wine/ps5/win32u/pw_screen_layout.h"
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++
++static int rect_is(struct pw_rect r, int left, int top, int right, int bottom)
++{
++    return r.left == left && r.top == top && r.right == right && r.bottom == bottom;
++}
++
++/* The display modes as win32u maps them onto a 1920x1080 desktop, and the pointer's reach there. */
++static void test_mode_mapping(void)
++{
++    unsigned num, den;
++    struct pw_rect r;
++    int x, steps;
++
++    /* Spider-Man 2 (2004), Sacred Underworld: 1024x768 is 240,0 to 1680,1080 */
++    r = pw_layout_mode_content(1920, 1080, 1024, 768);
++    assert(rect_is(r, 240, 0, 1680, 1080));
++    /* 800x600 (Warcraft III's cinematics), 640x480 */
++    assert(rect_is(pw_layout_mode_content(1920, 1080, 800, 600), 240, 0, 1680, 1080));
++    assert(rect_is(pw_layout_mode_content(1920, 1080, 640, 480), 240, 0, 1680, 1080));
++    /* 1280x1024 (5:4): 285,0 to 1635,1080 as win32u rounds it (1350 wide) */
++    r = pw_layout_mode_content(1920, 1080, 1280, 1024);
++    assert(rect_is(r, 285, 0, 1635, 1080));
++    /* the desktop's own size, and a wider-than-tall mode (letterboxed top and bottom) */
++    assert(rect_is(pw_layout_mode_content(1920, 1080, 1920, 1080), 0, 0, 1920, 1080));
++    assert(rect_is(pw_layout_mode_content(1920, 1080, 1280, 720), 0, 0, 1920, 1080));
++    r = pw_layout_mode_content(1920, 1080, 1920, 800);
++    assert(rect_is(r, 0, 140, 1920, 940));
++    /* a 3840x2160 desktop, and an 800x600 one (the default) */
++    assert(rect_is(pw_layout_mode_content(3840, 2160, 1024, 768), 480, 0, 3360, 2160));
++    assert(rect_is(pw_layout_mode_content(800, 600, 640, 480), 0, 0, 800, 600));
++
++    /* A point of the game's coordinates in the screen's: the game's 1024x768 window client area,
++     * where Playden's 0968 had its pointer stop (1024, 768 of the screen, 55% across and 72% down),
++     * is the whole part the mode covers, so nothing is read in the game's coordinates here. */
++    pw_layout_mode_ratio(1920, 1080, 1024, 768, &num, &den);
++    assert(num == 1080 && den == 768);
++    assert(pw_layout_mode_map(0, 512, 960, num, den) == 240);
++    assert(pw_layout_mode_map(1024, 512, 960, num, den) == 1680);
++    assert(pw_layout_mode_map(768, 384, 540, num, den) == 1080);
++    assert(pw_layout_mode_map(512, 512, 960, num, den) == 960);    /* centre on centre */
++    /* the game's OK button at 1000,740 is on screen at 1646,1041: inside the part, reachable */
++    assert(pw_layout_mode_map(1000, 512, 960, num, den) == 1646);
++    assert(pw_layout_mode_map(740, 384, 540, num, den) == 1041);
++
++    /* The stick moves the pointer right from the middle of the part: it reaches the part's last
++     * column (1679) and stops there, past the 1024 where 0968's limit stopped it. */
++    r = pw_layout_mode_content(1920, 1080, 1024, 768);
++    for (x = 960, steps = 0; steps < 200; steps++) x += pw_layout_shown_motion(x, 25, r.left, r.right, 1920);
++    assert(x == 1679);
++    for (steps = 0; steps < 200; steps++) x += pw_layout_shown_motion(x, -25, r.left, r.right, 1920);
++    assert(x == 240);
++    /* the screen's own edges are the server's to hold, and its motion still reported */
++    assert(pw_layout_shown_motion(0, -5, 0, 1920, 1920) == -5);
++    assert(pw_layout_shown_motion(1919, 5, 0, 1920, 1920) == 5);
++    /* already past a shown edge (a SetCursorPos): no motion further out, back in is free */
++    assert(pw_layout_shown_motion(100, -5, 240, 1680, 1920) == 0);
++    assert(pw_layout_shown_motion(100, 5, 240, 1680, 1920) == 5);
++    assert(pw_layout_shown_motion(1700, 5, 240, 1680, 1920) == 0);
++}
++
++/* The drawn cursor at a frame's edges (Playden 0995): a 32x32 arrow, visible 0..12 x 0..20, hotspot 0,0. */
++static void test_cursor_place(void)
++{
++    int y;
++
++    /* in the middle: where the pointer is */
++    assert(pw_layout_cursor_place(400, 1080, 0, 12) == 400);
++    /* a dialog-only frame of 480x200 with OK at y = 185: the arrow's tip is drawn at 185 (the old
++     * rule lifted it to 200 - 20 = 180, over the dialog's border); it goes on down until 8 rows of
++     * it remain */
++    assert(pw_layout_cursor_place(180, 200, 0, 20) == 180);
++    assert(pw_layout_cursor_place(185, 200, 0, 20) == 185);
++    assert(pw_layout_cursor_place(192, 200, 0, 20) == 192);
++    assert(pw_layout_cursor_place(199, 200, 0, 20) == 192);   /* 8 rows stay in sight */
++    /* the old rule held the whole image in: it stood at 180 from 180 on */
++    for (y = 0; y <= 192; y++) assert(pw_layout_cursor_place(y, 200, 0, 20) == y);
++    /* the top and left edges: a hotspot in the middle (a cross, visible 4..28) */
++    assert(pw_layout_cursor_place(-10, 1080, 4, 28) == -10);
++    assert(pw_layout_cursor_place(-20, 1080, 4, 28) == -20);  /* rows 20..27 stay in sight */
++    assert(pw_layout_cursor_place(-25, 1080, 4, 28) == -20);
++    assert(pw_layout_cursor_place(1075, 1080, 4, 28) == 1068);
++    /* an image smaller than PW_CURSOR_KEEP stays whole */
++    assert(pw_layout_cursor_place(1079, 1080, 0, 3) == 1077);
++    assert(pw_layout_cursor_place(-5, 1080, 0, 3) == 0);
++    /* an empty image (all transparent): kept within the frame, as before */
++    assert(pw_layout_cursor_place(-5, 1080, 0, 0) == 0);
++    assert(pw_layout_cursor_place(2000, 1080, 0, 0) == 1080);
++    /* a frame smaller than what stays (a 4-pixel strip): the edge rule wins, the image starts above it */
++    assert(pw_layout_cursor_place(2, 4, 0, 20) == -4);
++}
++
++/* A fullscreen window's surface under a display mode. */
++static void test_surface_rect(void)
++{
++    struct pw_rect monitor = {0, 0, 1920, 1080}, window = {240, 0, 1680, 1080}, r;
++    struct pw_rect inside = {250, 30, 1670, 1070}, other = {2000, 0, 2100, 100};
++
++    /* stretched over the monitor by win32u: the surface is where the window is */
++    r = pw_layout_surface_rect(&monitor, &window);
++    assert(rect_is(r, 240, 0, 1680, 1080));
++    /* a visible rect inside the window (decorations) is kept */
++    r = pw_layout_surface_rect(&inside, &window);
++    assert(rect_is(r, 250, 30, 1670, 1070));
++    /* the same rect (no mode, or not fullscreen) is kept */
++    r = pw_layout_surface_rect(&window, &window);
++    assert(rect_is(r, 240, 0, 1680, 1080));
++    /* one that misses the window is kept as it is */
++    r = pw_layout_surface_rect(&other, &window);
++    assert(rect_is(r, 2000, 0, 2100, 100));
++}
++
++struct collected { struct pw_rect parts[4096]; unsigned count; long area; };
++
++static void collect(const struct pw_rect *part, void *context)
++{
++    struct collected *c = context;
++
++    assert(!pw_layout_empty(part));
++    assert(c->count < 4096);
++    c->parts[c->count++] = *part;
++    c->area += (long)(part->right - part->left) * (part->bottom - part->top);
++}
++
++/* 1 when the point is in one of the parts (and in only one) */
++static int covered_once(const struct collected *c, int x, int y)
++{
++    unsigned i, n = 0;
++
++    for (i = 0; i < c->count; i++)
++        if (x >= c->parts[i].left && x < c->parts[i].right && y >= c->parts[i].top && y < c->parts[i].bottom) n++;
++    assert(n <= 1);
++    return n == 1;
++}
++
++static int inside(const struct pw_rect *r, int x, int y)
++{
++    return x >= r->left && x < r->right && y >= r->top && y < r->bottom;
++}
++
++/* A window's paint stops at the windows above it, checked pixel by pixel. */
++static void test_uncovered(void)
++{
++    struct pw_rect target = {0, 0, 64, 48};
++    struct pw_rect above[] = {{10, 10, 30, 20}, {20, 15, 50, 40}, {100, 100, 120, 120}, {0, 44, 64, 60}};
++    struct pw_rect all = {-10, -10, 100, 100};
++    struct collected c;
++    unsigned n;
++    int x, y;
++
++    for (n = 0; n <= 4; n++)
++    {
++        long expected = 0;
++
++        memset(&c, 0, sizeof(c));
++        pw_layout_uncovered(&target, above, n, collect, &c);
++        for (y = -2; y < 50; y++)
++            for (x = -2; x < 66; x++)
++            {
++                int want = inside(&target, x, y), i;
++
++                for (i = 0; i < (int)n; i++) if (inside(&above[i], x, y)) want = 0;
++                assert(covered_once(&c, x, y) == want);
++                expected += want;
++            }
++        assert(c.area == expected);
++    }
++    /* nothing above: the target whole, in one part */
++    memset(&c, 0, sizeof(c));
++    pw_layout_uncovered(&target, above + 2, 1, collect, &c);
++    assert(c.count == 1 && rect_is(c.parts[0], 0, 0, 64, 48));
++    /* a dialog over the whole window: nothing is painted */
++    memset(&c, 0, sizeof(c));
++    pw_layout_uncovered(&target, &all, 1, collect, &c);
++    assert(c.count == 0 && c.area == 0);
++    /* 64 windows above (PS5_MAX_WINDOWS), a grid of small dialogs: the depth is bounded by the count */
++    {
++        struct pw_rect grid[64];
++        long expected = 0;
++        int i;
++
++        for (i = 0; i < 64; i++) grid[i] = (struct pw_rect){(i % 8) * 8, (i / 8) * 6, (i % 8) * 8 + 4, (i / 8) * 6 + 3};
++        memset(&c, 0, sizeof(c));
++        pw_layout_uncovered(&target, grid, 64, collect, &c);
++        for (y = 0; y < 48; y++)
++            for (x = 0; x < 64; x++)
++            {
++                int want = 1;
++
++                for (i = 0; i < 64; i++) if (inside(&grid[i], x, y)) want = 0;
++                assert(covered_once(&c, x, y) == want);
++                expected += want;
++            }
++        assert(c.area == expected && expected == 64 * 48 - 64 * 12);
++    }
++}
++
++/* What a window's change asks of the driver, with the order kept and without (PW_WINDOW_ORDER=0). */
++static void test_window_change(void)
++{
++    unsigned a;
++
++    /* shown: repaint it, it may take the foreground; nothing else, either way */
++    a = pw_layout_window_change(0, 1, 0, 1, 1);
++    assert(a == (PW_LAYOUT_JUST_SHOWN | PW_LAYOUT_REPAINT));
++    assert(pw_layout_window_change(0, 1, 0, 1, 0) == a);
++    /* hidden or destroyed: clear its place, repaint the windows it covered */
++    assert(pw_layout_window_change(1, 0, 1, 1, 1) == (PW_LAYOUT_CLEAR_OLD | PW_LAYOUT_UNDER_OLD));
++    assert(pw_layout_window_change(1, 0, 1, 1, 0) == PW_LAYOUT_CLEAR_OLD);
++    /* moved: clear, repaint it and the windows its old and new places touch */
++    assert(pw_layout_window_change(1, 1, 0, 0, 1) ==
++           (PW_LAYOUT_CLEAR_OLD | PW_LAYOUT_UNDER_OLD | PW_LAYOUT_UNDER_NEW | PW_LAYOUT_REPAINT));
++    assert(pw_layout_window_change(1, 1, 0, 0, 0) == PW_LAYOUT_CLEAR_OLD);
++    /* restacked in place: it and the windows it overlaps repaint, when there are any */
++    assert(pw_layout_window_change(1, 1, 1, 1, 1) == (PW_LAYOUT_UNDER_OLD | PW_LAYOUT_REPAINT_UNDER));
++    assert(pw_layout_window_change(1, 1, 1, 1, 0) == 0);
++    /* nothing changed (SWP_NOZORDER, same rect): nothing to do */
++    assert(pw_layout_window_change(1, 1, 1, 0, 1) == 0);
++    /* not shown before nor after (a hidden window moved): nothing */
++    assert(pw_layout_window_change(0, 0, 0, 1, 1) == 0);
++    assert(pw_layout_window_change(0, 0, 0, 1, 0) == 0);
++}
++
++/* Review: the header gives what the code it replaced gave. Patch 1017's mode arithmetic as ps5drv.c had it
++ * (double ratio, roundf, clamped to the desktop), over desktop and mode sizes; Playden 0995's cursor clamp
++ * as written there, over places, frame sizes and image boxes. */
++static struct pw_rect old_mode_content(unsigned screen_width, unsigned screen_height, unsigned width, unsigned height)
++{
++    unsigned num = screen_width, den = width;
++    double ratio, from[2] = {width / 2.0, height / 2.0}, to[2] = {screen_width / 2.0, screen_height / 2.0};
++    double points[4] = {0, 0, width, height};
++    struct pw_rect r;
++    int i;
++
++    if ((unsigned long long)screen_width * height > (unsigned long long)screen_height * width)
++    {
++        num = screen_height;
++        den = height;
++    }
++    ratio = (double)num / den;
++    for (i = 0; i < 4; i++) points[i] = roundf((points[i] - from[i & 1]) * ratio + to[i & 1]);
++    r.left = pw_layout_max(0, (int)points[0]);
++    r.top = pw_layout_max(0, (int)points[1]);
++    r.right = pw_layout_min((int)screen_width, (int)points[2]);
++    r.bottom = pw_layout_min((int)screen_height, (int)points[3]);
++    return r;
++}
++
++static int playden_cursor_place(int place, int size, int box_low, int box_high)
++{
++    int keep = pw_layout_min(PW_CURSOR_KEEP, box_high - box_low);
++
++    return pw_layout_max(pw_layout_min(place, size - box_low - keep), keep - box_high);
++}
++
++static void test_same_as_replaced(void)
++{
++    static const unsigned screens[][2] = {{1920, 1080}, {3840, 2160}, {800, 600}, {1280, 720}, {2560, 1440}};
++    unsigned s, w, h;
++    int place, size, low, high;
++
++    for (s = 0; s < sizeof(screens) / sizeof(screens[0]); s++)
++        for (w = 1; w <= 4096; w += 37)
++            for (h = 1; h <= 2304; h += 29)
++            {
++                struct pw_rect a = pw_layout_mode_content(screens[s][0], screens[s][1], w, h);
++                struct pw_rect b = old_mode_content(screens[s][0], screens[s][1], w, h);
++
++                assert(rect_is(a, b.left, b.top, b.right, b.bottom));
++            }
++    for (size = 1; size <= 80; size += 3)
++        for (low = 0; low <= 32; low += 4)
++            for (high = low; high <= 64; high += 5)
++                for (place = -100; place <= 180; place++)
++                {
++                    int got = pw_layout_cursor_place(place, size, low, high);
++
++                    assert(got == playden_cursor_place(place, size, low, high));
++                    /* away from the edges the image is where the pointer is */
++                    if (place >= -low && place + high <= size) assert(got == place);
++                    /* when it fits, at least min(8, box) of its visible pixels stay in the frame */
++                    if (size >= high - low)
++                    {
++                        int keep = pw_layout_min(PW_CURSOR_KEEP, high - low);
++                        int shown = pw_layout_min(got + high, size) - pw_layout_max(got + low, 0);
++
++                        assert(shown >= keep);
++                    }
++                }
++}
++
++static void test_switch(void)
++{
++    assert(pw_layout_order_enabled(NULL));
++    assert(pw_layout_order_enabled(""));
++    assert(pw_layout_order_enabled("1"));
++    assert(!pw_layout_order_enabled("0"));
++    assert(!pw_layout_order_enabled("00"));
++}
++
++int main(void)
++{
++    test_mode_mapping();
++    test_cursor_place();
++    test_surface_rect();
++    test_uncovered();
++    test_window_change();
++    test_same_as_replaced();
++    test_switch();
++    puts("test_pw_screen_layout: ok");
++    return 0;
++}
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index fca2b06..f1089f3 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -359,6 +359,10 @@ cp "$root/wine/ps5/ntdll/pw_ntdll_query.h" "$tree/dlls/ntdll/pw_ntdll_query.h" |
+ # PS5 PC Game Launcher (Wine patch 1101): which sends to the desktop window are answered at once.
+ cp "$root/wine/ps5/win32u/pw_desktop_send.h" "$tree/dlls/win32u/pw_desktop_send.h" ||
+     fail "cannot stage the desktop window's send rule"
++# PS5 PC Game Launcher (Wine patches 1147-1148): the PS5 driver's pointer, cursor and window places, which ps5drv.c
++# includes under WINE_PS5_USER_DRIVER (the host Wine has no PS5 driver and stages nothing).
++cp "$root/wine/ps5/win32u/pw_screen_layout.h" "$tree/dlls/win32u/pw_screen_layout.h" ||
++    fail "cannot stage the PS5 driver's screen layout"
+ # PS5 PC Game Launcher (Wine patch 1103): a console program without a console window.
+ cp "$root/wine/ps5/console/pw_console_nowin.h" "$tree/dlls/kernelbase/pw_console_nowin.h" ||
+     fail "cannot stage the windowless console's rules"
+@@ -411,6 +415,7 @@ stamp=$(
+           "$root/wine/ps5/files/pw_base_dirs.h" "$root"/wine/ps5/net/*.h \
+           "$root/wine/ps5/memory/pw_wine_vm.h" "$root/wine/ps5/files/pw_disk_space.h" \
+           "$root/wine/ps5/ntdll/pw_ntdll_query.h" "$root/wine/ps5/win32u/pw_desktop_send.h" \
++          "$root/wine/ps5/win32u/pw_screen_layout.h" \
+           "$root/wine/ps5/console/pw_console_nowin.h" \
+           "$root/wine/ps5/d3dx9/pw_fx_function.h" \
+           "$root/wine/ps5/context/pw_debug_regs.h" \
+diff --git a/wine/patches/1147-win32u-ps5-show-where-the-pointer-is-at-a-frame-s-edge.patch b/wine/patches/1147-win32u-ps5-show-where-the-pointer-is-at-a-frame-s-edge.patch
+new file mode 100644
+index 0000000..9124169
+--- /dev/null
++++ b/wine/patches/1147-win32u-ps5-show-where-the-pointer-is-at-a-frame-s-edge.patch
+@@ -0,0 +1,115 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Sun, 1 Nov 2026 13:00:00 +0100
++Subject: [PATCH] win32u: PS5: show where the pointer is at a frame's edge.
++
++A launcher's dialog could not be clicked. The drawn cursor was moved to
++stay whole in the frame, so within a cursor's height of the bottom or
++right edge it stood still while the pointer went on. When a frame shows
++only one dialog (WINE_PS5_VIEW=window, or a dialog-sized launcher), its
++buttons are in that zone: the arrow sat on OK while the click landed on
++the dialog's border. Now the image may cross the edge, as on Windows;
++only the last PW_CURSOR_KEEP (8) pixels of an edge move it, which keeps
++it in sight.
++
++PS5 PC Game Launcher: the rule is pw_layout_cursor_place() in
++wine/ps5/win32u/pw_screen_layout.h (staged as
++dlls/win32u/pw_screen_layout.h by tools/build_wine_ps5.sh), with the
++display mode's place on the desktop (patch 1017's arithmetic, unchanged)
++and the pointer's stop at a shown edge, all checked on the host by
++tests/test_pw_screen_layout.c. Those also show why Playden's 0968 (its
++pointer held to a swapchain window's client area read in the game's
++coordinates, Spider-Man 2 at 1024x768 stopping at 1024,768 of a
++1920x1080 screen) has nothing to fix here: this driver never had that
++limit (Playden's 0950); the pointer stops at the part a mode covers in
++raw pixels, 240,0 to 1680,1080, and the hardware cursor is placed in
++the same pixels. Nothing is logged; nothing changes off the console.
++
++Games: launchers with dialogs (Batman: Arkham City, Fallout 3, Fallout:
++New Vegas), Spider-Man 2 (2004) at 1024x768.
++
++Ported to PS5 PC Game Launcher as Wine patch 1147 from Playden's runtime
++(leolobato/prospero-win d9c00be, wine/patches/0995-win32u-ps5-show-where-the-pointer-is-and-keep-windows-in-order.patch,
++the cursor part; commit 4c4c3ad by Leonardo Lobato), as PC5 also carries it
++(bornaradusin/PC5 3a2decc, Wine 1029). Wine is LGPL-2.1-or-later.
++---
++ dlls/win32u/ps5drv.c | 39 +++++++++++++++------------------------
++ 1 file changed, 15 insertions(+), 24 deletions(-)
++
++diff --git a/dlls/win32u/ps5drv.c b/dlls/win32u/ps5drv.c
++index 91b69a2..a7aa918 100644
++--- a/dlls/win32u/ps5drv.c
+++++ b/dlls/win32u/ps5drv.c
++@@ -62,6 +62,9 @@
++ 
++ #ifdef WINE_PS5_USER_DRIVER
++ 
+++/* the pointer's, the cursor's and the windows' places (wine/ps5/win32u/pw_screen_layout.h) */
+++#include "pw_screen_layout.h"
+++
++ WINE_DEFAULT_DEBUG_CHANNEL(ps5drv);
++ 
++ /* the layout of PwWineInput in wine/ps5/pw_wine_sink.h */
++@@ -141,17 +144,18 @@ static void clear_screen_rect( const RECT *rect )
++ }
++ 
++ /* screen_lock held: blend the cursor into out, a width x height copy of
++- * the screen area whose top left is origin.  The pointer reaches every
++- * pixel, so at the right and bottom edges an arrow's hotspot would leave
++- * all but its tip outside the frame, and a centred hotspot would do so at
++- * every edge; the drawn cursor is moved just enough to stay whole, as a
++- * console's pointer does, while the pointer itself stays where it is. */
+++ * the screen area whose top left is origin.  The image may cross the edge,
+++ * as on Windows, so it shows where the pointer is: a dialog's buttons sit
+++ * close to the bottom of a frame that shows only that dialog, and an image
+++ * kept whole stood still there while the pointer went on.  Enough of it
+++ * stays in the frame to be seen (PW_CURSOR_KEEP pixels), which moves it
+++ * only that close to an edge (pw_layout_cursor_place). */
++ static void draw_cursor( UINT32 *out, POINT origin, INT width, INT height )
++ {
++     INT left = cursor.x - cursor_hotspot.x - origin.x, top = cursor.y - cursor_hotspot.y - origin.y, x, y;
++ 
++-    left = max( min( left, width - cursor_box.right ), -cursor_box.left );
++-    top = max( min( top, height - cursor_box.bottom ), -cursor_box.top );
+++    left = pw_layout_cursor_place( left, width, cursor_box.left, cursor_box.right );
+++    top = pw_layout_cursor_place( top, height, cursor_box.top, cursor_box.bottom );
++     for (y = max( top, 0 ); y < min( top + (INT)cursor_height, height ); y++)
++     {
++         const UINT32 *src = cursor_image + (y - top) * cursor_width;
++@@ -283,22 +287,11 @@ static LONG ps5_ChangeDisplaySettings( DEVMODEW *displays, const WCHAR *primary_
++         pthread_mutex_lock( &screen_lock );
++         /* As win32u's map_monitor_rect maps the mode's corners: by the ratio of the sides
++          * that fit (source_virt_to_raw_ratio), about the desktop's centre. A 1024x768 mode
++-         * on a 1920x1080 desktop covers 240,0 to 1680,1080. */
+++         * on a 1920x1080 desktop covers 240,0 to 1680,1080 (pw_layout_mode_content). */
++         {
++-            UINT num = screen_width, den = width;
++-            double ratio, from[2] = {width / 2.0, height / 2.0}, to[2] = {screen_width / 2.0, screen_height / 2.0};
++-            double points[4] = {0, 0, width, height};
++-            int i;
+++            struct pw_rect part = pw_layout_mode_content( screen_width, screen_height, width, height );
++ 
++-            if ((UINT64)screen_width * height > (UINT64)screen_height * width)
++-            {
++-                num = screen_height;
++-                den = height;
++-            }
++-            ratio = (double)num / den;
++-            for (i = 0; i < 4; i++) points[i] = roundf( (points[i] - from[i & 1]) * ratio + to[i & 1] );
++-            SetRect( &content, max( 0, (INT)points[0] ), max( 0, (INT)points[1] ),
++-                     min( (INT)screen_width, (INT)points[2] ), min( (INT)screen_height, (INT)points[3] ));
+++            SetRect( &content, part.left, part.top, part.right, part.bottom );
++         }
++         TRACE( "mode %ux%u shown as %s\n", width, height, wine_dbgstr_rect( &content ));
++         present_screen();
++@@ -578,9 +571,7 @@ static BOOL server_cursor_pos( POINT *pos )
++  * that is not the screen's own (0 or screen_high - 1) */
++ static INT shown_motion( INT pos, INT delta, INT low, INT high, INT screen_high )
++ {
++-    if (delta < 0 && low > 0 && pos + delta < low) return min( low - pos, 0 );
++-    if (delta > 0 && high < screen_high && pos + delta > high - 1) return max( high - 1 - pos, 0 );
++-    return delta;
+++    return pw_layout_shown_motion( pos, delta, low, high, screen_high );
++ }
++ 
++ /* The title's mouse and stick move the pointer by relative motion, as a
+diff --git a/wine/patches/1148-win32u-ps5-keep-windows-in-order-on-the-screen.patch b/wine/patches/1148-win32u-ps5-keep-windows-in-order-on-the-screen.patch
+new file mode 100644
+index 0000000..697ee7f
+--- /dev/null
++++ b/wine/patches/1148-win32u-ps5-keep-windows-in-order-on-the-screen.patch
+@@ -0,0 +1,277 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Sun, 1 Nov 2026 13:00:00 +0100
++Subject: [PATCH] win32u: PS5: keep windows in order on the screen.
++
++A launcher's dialog was erased by the window under it, and closing it
++left a black hole.
++
++The screen has one layer, and a window's paint went onto it whatever was
++above that window, so a window that repainted under a dialog erased the
++dialog. Nothing repainted what a closed or moved window uncovered, which
++stayed black, as each top-level window keeps its own surface and Windows
++asks only the compositor to redraw. Paint now stops at the windows above
++(their order read from the server, only when more than one window is
++shown, again if the windows change meanwhile, three times at most), and
++windows uncovered by a change, and those moved or raised, repaint.
++
++A fullscreen window's visible rect is stretched over the whole monitor
++when a smaller display mode is set (map_window_rects_virt_to_raw), but
++its surface starts where the window does: a 1024x768 game's GDI paint
++went to 0,0 instead of 240,0 of a 1920x1080 desktop, cut on the left of
++the part the mode covers and black on its right. Windows are now kept
++with their visible rect clipped to the window, which is where their
++surface goes; any other visible rect is unchanged.
++
++PS5 PC Game Launcher: a window that only moves or is raised repaints but
++does not take the foreground (patch 1000 still runs for a window just
++shown). PW_WINDOW_ORDER=0 restores the composition before this patch
++(read once; one log line when set). The decisions are in
++wine/ps5/win32u/pw_screen_layout.h (pw_layout_uncovered,
++pw_layout_surface_rect, pw_layout_window_change), checked on the host by
++tests/test_pw_screen_layout.c. Patch 1042's mode-sized window is still
++found: a fullscreen window now sits where the mode is. Nothing changes
++off the console.
++
++Games: launchers with dialogs (Batman: Arkham City, Fallout 3, Fallout:
++New Vegas), GDI games at a display mode (Heroes of Might and Magic IV in
++2D, Warcraft III's cinematics).
++
++Ported to PS5 PC Game Launcher as Wine patch 1148 from Playden's runtime
++(leolobato/prospero-win d9c00be, wine/patches/0995-win32u-ps5-show-where-the-pointer-is-and-keep-windows-in-order.patch,
++the windows part; commit 4c4c3ad by Leonardo Lobato, the visible-rect
++clip added to it in commit 86d1917 by Leonardo Lobato). PC5 carries the
++order without the visible-rect change (bornaradusin/PC5 3a2decc, Wine
++1029). Wine is LGPL-2.1-or-later.
++---
++ dlls/win32u/ps5drv.c | 146 ++++++++++++++++++++++++++++++++++++++-----
++ 1 file changed, 129 insertions(+), 17 deletions(-)
++
++diff --git a/dlls/win32u/ps5drv.c b/dlls/win32u/ps5drv.c
++index a7aa918..6038130 100644
++--- a/dlls/win32u/ps5drv.c
+++++ b/dlls/win32u/ps5drv.c
++@@ -108,6 +108,8 @@ static RECT content;
++ static UINT32 *screen;
++ static struct ps5_window windows[PS5_MAX_WINDOWS];
++ static UINT window_count;
+++/* Changes whenever a top-level window is shown, hidden, moved, restacked or destroyed */
+++static UINT layout_generation;
++ static POINT cursor;
++ /* The cursor image, straight-alpha ARGB, NULL when hidden; frame is the
++  * screen with the cursor drawn over it, what the title is given. */
++@@ -303,6 +305,45 @@ static LONG ps5_ChangeDisplaySettings( DEVMODEW *displays, const WCHAR *primary_
++ /***********************************************************************
++  *           window surfaces
++  */
+++/* PW_WINDOW_ORDER=0: the composition before this patch, where a window's paint
+++ * goes onto the screen whatever is above it, nothing repaints what a change
+++ * uncovers, and a fullscreen window's paint starts at the monitor's corner. */
+++static BOOL window_order(void)
+++{
+++    static int enabled = -1;
+++
+++    if (enabled < 0)
+++    {
+++        enabled = pw_layout_order_enabled( getenv( "PW_WINDOW_ORDER" ) );
+++        if (!enabled) ERR( "wine-ps5: PW_WINDOW_ORDER=0: windows are composed without their order\n" );
+++    }
+++    return enabled;
+++}
+++
+++static inline struct pw_rect to_pw_rect( const RECT *rect )
+++{
+++    return (struct pw_rect){rect->left, rect->top, rect->right, rect->bottom};
+++}
+++
+++struct blit_context
+++{
+++    const BYTE *bits;
+++    UINT stride;
+++    const RECT *visible;
+++};
+++
+++/* screen_lock held: copy part, in screen coordinates, from the surface */
+++static void blit_part( const struct pw_rect *part, void *context )
+++{
+++    const struct blit_context *blit = context;
+++    INT y;
+++
+++    for (y = part->top; y < part->bottom; y++)
+++        memcpy( screen + y * screen_width + part->left,
+++                blit->bits + (y - blit->visible->top) * blit->stride + (part->left - blit->visible->left) * 4,
+++                (part->right - part->left) * 4 );
+++}
+++
++ static void ps5_surface_set_clip( struct window_surface *surface, const RECT *rects, UINT count )
++ {
++ }
++@@ -312,11 +353,31 @@ static BOOL ps5_surface_flush( struct window_surface *surface, const RECT *rect,
++                                const BITMAPINFO *shape_info, const void *shape_bits )
++ {
++     struct ps5_window *window;
++-    UINT stride = color_info->bmiHeader.biWidth * 4;
+++    UINT stride = color_info->bmiHeader.biWidth * 4, above_count = 0, generation = 0, shown, tries = 0, i;
++     RECT target, clip = {0, 0, screen_width, screen_height};
++-    INT y;
++-
++-    pthread_mutex_lock( &screen_lock );
+++    struct pw_rect above[PS5_MAX_WINDOWS], part;
+++    BOOL ordered = window_order();
+++    HWND *order = NULL;
+++
+++    /* The screen has one layer: a window's paint stops at the windows above it.
+++     * The order comes from the server, outside the lock, and only when another
+++     * window is there to cover this one. If the windows change meanwhile it is
+++     * read again (three times at most); a change that comes after the copy
+++     * repaints the windows it concerns. */
+++    for (;;)
+++    {
+++        pthread_mutex_lock( &screen_lock );
+++        if (!ordered || (tries && (generation == layout_generation || tries > 3))) break;
+++        generation = layout_generation;
+++        for (i = shown = 0; i < window_count; i++) if (windows[i].shown) shown++;
+++        pthread_mutex_unlock( &screen_lock );
+++        free( order );
+++        order = shown > 1 ? list_window_children( 0 ) : NULL;
+++        tries++;
+++    }
+++    /* the list has the top window first */
+++    for (i = 0; order && order[i] && order[i] != surface->hwnd && above_count < PS5_MAX_WINDOWS; i++)
+++        if ((window = find_window( order[i] )) && window->shown) above[above_count++] = to_pw_rect( &window->visible );
++     if ((window = find_window( surface->hwnd )) && window->shown)
++     {
++         /* dirty is relative to the surface, whose origin is the visible rect's */
++@@ -324,16 +385,15 @@ static BOOL ps5_surface_flush( struct window_surface *surface, const RECT *rect,
++         OffsetRect( &target, window->visible.left, window->visible.top );
++         if (intersect_rect( &target, &target, &clip ) && intersect_rect( &target, &target, &window->visible ))
++         {
++-            for (y = target.top; y < target.bottom; y++)
++-            {
++-                const BYTE *src = (const BYTE *)color_bits + (y - window->visible.top) * stride +
++-                                  (target.left - window->visible.left) * 4;
++-                memcpy( screen + y * screen_width + target.left, src, (target.right - target.left) * 4 );
++-            }
+++            struct blit_context blit = {color_bits, stride, &window->visible};
+++
+++            part = to_pw_rect( &target );
+++            pw_layout_uncovered( &part, above, above_count, blit_part, &blit );
++             present_screen();
++         }
++     }
++     pthread_mutex_unlock( &screen_lock );
+++    free( order );
++     return TRUE;
++ }
++ 
++@@ -405,6 +465,25 @@ static void register_input_fd(void)
++     NtClose( handle );
++ }
++ 
+++/* screen_lock held: the other shown windows that rect touches. Their paint is
+++ * all the screen has of them: no one repaints what a closed or moved window
+++ * uncovers, since each top-level window keeps its own surface. */
+++static UINT windows_under( HWND hwnd, const RECT *rect, HWND *found )
+++{
+++    RECT overlap;
+++    UINT i, count = 0;
+++
+++    for (i = 0; i < window_count; i++)
+++        if (windows[i].hwnd != hwnd && windows[i].shown && intersect_rect( &overlap, rect, &windows[i].visible ))
+++            found[count++] = windows[i].hwnd;
+++    return count;
+++}
+++
+++static void repaint_window( HWND hwnd )
+++{
+++    NtUserRedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN );
+++}
+++
++ static BOOL ps5_CreateWindow( HWND hwnd )
++ {
++     register_input_fd();
++@@ -452,7 +531,21 @@ static void ps5_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint,
++     struct ps5_window *window;
++     BOOL shown = (NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_VISIBLE) &&
++                  NtUserGetAncestor( hwnd, GA_PARENT ) == get_desktop_window();
++-    BOOL repaint = FALSE;
+++    BOOL repaint = FALSE, just_shown = FALSE, ordered = window_order();
+++    HWND uncovered[PS5_MAX_WINDOWS];
+++    UINT uncovered_count = 0, actions, i;
+++    RECT visible = new_rects->visible;
+++
+++    /* win32u stretches a fullscreen window's visible rect over the whole
+++     * monitor under a smaller display mode, past the window; its surface
+++     * still starts where the window does (pw_layout_surface_rect) */
+++    if (ordered)
+++    {
+++        struct pw_rect vis = to_pw_rect( &new_rects->visible ), win = to_pw_rect( &new_rects->window );
+++        struct pw_rect place = pw_layout_surface_rect( &vis, &win );
+++
+++        SetRect( &visible, place.left, place.top, place.right, place.bottom );
+++    }
++ 
++     pthread_mutex_lock( &screen_lock );
++     if (!(window = find_window( hwnd )) && shown && window_count < PS5_MAX_WINDOWS)
++@@ -463,36 +556,55 @@ static void ps5_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint,
++     }
++     if (window)
++     {
++-        if (window->shown && (!shown || !EqualRect( &window->visible, &new_rects->visible )))
+++        layout_generation++;
+++        actions = pw_layout_window_change( window->shown, shown, EqualRect( &window->visible, &visible ),
+++                                           !(swp_flags & SWP_NOZORDER), ordered );
+++        if (actions & PW_LAYOUT_UNDER_OLD)
+++        {
+++            RECT touched = window->visible;
+++
+++            if (actions & PW_LAYOUT_UNDER_NEW) union_rect( &touched, &touched, &visible );
+++            uncovered_count = windows_under( hwnd, &touched, uncovered );
+++        }
+++        if (actions & PW_LAYOUT_CLEAR_OLD)
++         {
++             clear_screen_rect( &window->visible );
++             present_screen();
++         }
++-        /* a window just shown may have painted before it had this surface */
++-        repaint = shown && !window->shown;
++-        window->visible = new_rects->visible;
+++        /* a window just shown may have painted before it had this surface, one
+++         * moved has only its old place on the screen, and one restacked over
+++         * others has their paint where they overlap */
+++        just_shown = (actions & PW_LAYOUT_JUST_SHOWN) != 0;
+++        repaint = (actions & PW_LAYOUT_REPAINT) || ((actions & PW_LAYOUT_REPAINT_UNDER) && uncovered_count);
+++        window->visible = visible;
++         window->shown = shown;
++     }
++     pthread_mutex_unlock( &screen_lock );
++-    if (repaint) NtUserRedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN );
++-    if (repaint) take_foreground( hwnd, swp_flags );
+++    if (repaint) repaint_window( hwnd );
+++    for (i = 0; i < uncovered_count; i++) repaint_window( uncovered[i] );
+++    if (just_shown) take_foreground( hwnd, swp_flags );
++ }
++ 
++ static void ps5_DestroyWindow( HWND hwnd )
++ {
++     struct ps5_window *window;
+++    HWND uncovered[PS5_MAX_WINDOWS];
+++    UINT uncovered_count = 0, i;
++ 
++     pthread_mutex_lock( &screen_lock );
++     if ((window = find_window( hwnd )))
++     {
+++        layout_generation++;
++         if (window->shown)
++         {
++             clear_screen_rect( &window->visible );
+++            if (window_order()) uncovered_count = windows_under( hwnd, &window->visible, uncovered );
++             present_screen();
++         }
++         *window = windows[--window_count];
++     }
++     pthread_mutex_unlock( &screen_lock );
+++    for (i = 0; i < uncovered_count; i++) repaint_window( uncovered[i] );
++ }
++ 
++ /* No explorer sizes the desktop the server created: make it the monitor. */
+diff --git a/wine/ps5/win32u/pw_screen_layout.h b/wine/ps5/win32u/pw_screen_layout.h
+new file mode 100644
+index 0000000..d247a4a
+--- /dev/null
++++ b/wine/ps5/win32u/pw_screen_layout.h
+@@ -0,0 +1,175 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_SCREEN_LAYOUT_H
++#define PW_SCREEN_LAYOUT_H
++/*
++ * PS5 PC Game Launcher (Wine patches 1147-1148, from Playden's prospero-win 0995): the rules the
++ * PS5 user driver (dlls/win32u/ps5drv.c) follows to place the pointer, its drawn image and the
++ * top-level windows on its one-layer screen. Pure decisions on rectangles in screen (raw desktop)
++ * pixels, so tests/test_pw_screen_layout.c checks them on the host. Header only: ps5drv.c
++ * includes it under WINE_PS5_USER_DRIVER (staged as dlls/win32u/pw_screen_layout.h by
++ * tools/build_wine_ps5.sh; the host Wine, which has no PS5 driver, needs no copy).
++ *
++ * The screen and the server's pointer are both in raw desktop pixels: win32u maps an application's
++ * display mode onto the desktop (map_monitor_rect), so a 1024x768 mode on a 1920x1080 desktop is
++ * the part 240,0 to 1680,1080, and the pointer stops at that part's edges (patch 1017). That is why
++ * Playden's 0968 (its swapchain window's client area read in the game's coordinates) has nothing
++ * to fix here: no limit is read in the game's coordinates.
++ */
++#include <math.h>
++
++struct pw_rect { int left, top, right, bottom; };
++
++/* How much of the drawn cursor stays in the frame at its edges (Playden 0995's PS5_CURSOR_KEEP). */
++enum { PW_CURSOR_KEEP = 8 };
++
++static inline int pw_layout_min(int a, int b) { return a < b ? a : b; }
++static inline int pw_layout_max(int a, int b) { return a > b ? a : b; }
++
++static inline int pw_layout_empty(const struct pw_rect *r) { return r->left >= r->right || r->top >= r->bottom; }
++
++/* Wine's intersect_rect: 1 and the overlap in *out when a and b overlap, else 0 and *out empty. */
++static inline int pw_layout_intersect(struct pw_rect *out, const struct pw_rect *a, const struct pw_rect *b)
++{
++    struct pw_rect r = {pw_layout_max(a->left, b->left), pw_layout_max(a->top, b->top),
++                        pw_layout_min(a->right, b->right), pw_layout_min(a->bottom, b->bottom)};
++
++    if (pw_layout_empty(&r)) { r.left = r.top = r.right = r.bottom = 0; *out = r; return 0; }
++    *out = r;
++    return 1;
++}
++
++/* One coordinate of a display mode's corner as win32u's map_monitor_rect maps it onto the desktop:
++ * about the centres, by the ratio of the sides that fit (source_virt_to_raw_ratio), rounded with
++ * roundf as there. Also maps a point of the game's coordinates to the screen's. */
++static inline int pw_layout_mode_map(double value, double from_centre, double to_centre, unsigned num, unsigned den)
++{
++    return (int)roundf((value - from_centre) * ((double)num / den) + to_centre);
++}
++
++/* The ratio a width x height mode is scaled by on a screen_width x screen_height desktop. */
++static inline void pw_layout_mode_ratio(unsigned screen_width, unsigned screen_height, unsigned width, unsigned height,
++                                        unsigned *num, unsigned *den)
++{
++    *num = screen_width;
++    *den = width;
++    if ((unsigned long long)screen_width * height > (unsigned long long)screen_height * width)
++    {
++        *num = screen_height;
++        *den = height;
++    }
++}
++
++/* The part of the desktop a width x height display mode covers (patch 1017's arithmetic), within the
++ * desktop. A mode the desktop's size covers it whole. width and height are non-zero. */
++static inline struct pw_rect pw_layout_mode_content(unsigned screen_width, unsigned screen_height,
++                                                    unsigned width, unsigned height)
++{
++    unsigned num, den;
++    struct pw_rect r;
++
++    pw_layout_mode_ratio(screen_width, screen_height, width, height, &num, &den);
++    r.left = pw_layout_max(0, pw_layout_mode_map(0, width / 2.0, screen_width / 2.0, num, den));
++    r.top = pw_layout_max(0, pw_layout_mode_map(0, height / 2.0, screen_height / 2.0, num, den));
++    r.right = pw_layout_min((int)screen_width, pw_layout_mode_map(width, width / 2.0, screen_width / 2.0, num, den));
++    r.bottom = pw_layout_min((int)screen_height, pw_layout_mode_map(height, height / 2.0, screen_height / 2.0, num, den));
++    return r;
++}
++
++/* The pointer's motion along one axis from pos, stopped at a shown edge (low, or high - 1) that is not
++ * the screen's own (0, or screen_high - 1): there the server stops it, and still reports the motion
++ * that scrolls a strategy game's map. */
++static inline int pw_layout_shown_motion(int pos, int delta, int low, int high, int screen_high)
++{
++    if (delta < 0 && low > 0 && pos + delta < low) return pw_layout_min(low - pos, 0);
++    if (delta > 0 && high < screen_high && pos + delta > high - 1) return pw_layout_max(high - 1 - pos, 0);
++    return delta;
++}
++
++/* Where the cursor image is drawn along one axis of a frame of size pixels: place is the pointer less
++ * the hotspot, in the frame; box_low..box_high the image's visible pixels. The image crosses the edge
++ * as on Windows, so it shows where the pointer is (a dialog's OK sits near the bottom of a frame that
++ * shows only that dialog); only PW_CURSOR_KEEP pixels of it, or all if fewer, stay in the frame, which
++ * moves it only that close to an edge. The old rule kept the whole image in, so within a cursor's
++ * height of the bottom or right edge the arrow stood still while the pointer went on. */
++static inline int pw_layout_cursor_place(int place, int size, int box_low, int box_high)
++{
++    int keep = pw_layout_min(PW_CURSOR_KEEP, box_high - box_low);
++
++    return pw_layout_max(pw_layout_min(place, size - box_low - keep), keep - box_high);
++}
++
++/* The rect a top-level window's surface is drawn at. win32u stretches a fullscreen window's visible
++ * rect over the whole monitor when a smaller display mode is set (map_window_rects_virt_to_raw), but
++ * the window's surface starts where the window does: the visible rect clipped to the window. A
++ * visible rect inside the window (any other window) is kept, as is one that misses it. */
++static inline struct pw_rect pw_layout_surface_rect(const struct pw_rect *visible, const struct pw_rect *window)
++{
++    struct pw_rect r;
++
++    return pw_layout_intersect(&r, visible, window) ? r : *visible;
++}
++
++/* The parts of target that none of the count rects in above covers, each given to emit; above is
++ * ordered top first and only rects that touch target count. At most count levels deep; the parts are
++ * disjoint and together are target less the union of above. */
++typedef void (*pw_layout_emit)(const struct pw_rect *part, void *context);
++
++static inline void pw_layout_uncovered(const struct pw_rect *target, const struct pw_rect *above, unsigned count,
++                                       pw_layout_emit emit, void *context)
++{
++    struct pw_rect over, part;
++
++    while (count && !pw_layout_intersect(&over, target, above)) { above++; count--; }
++    if (!count) { emit(target, context); return; }
++    /* what the first one leaves, in up to four parts, against the others */
++    part = (struct pw_rect){target->left, target->top, target->right, over.top};
++    if (!pw_layout_empty(&part)) pw_layout_uncovered(&part, above + 1, count - 1, emit, context);
++    part = (struct pw_rect){target->left, over.bottom, target->right, target->bottom};
++    if (!pw_layout_empty(&part)) pw_layout_uncovered(&part, above + 1, count - 1, emit, context);
++    part = (struct pw_rect){target->left, over.top, over.left, over.bottom};
++    if (!pw_layout_empty(&part)) pw_layout_uncovered(&part, above + 1, count - 1, emit, context);
++    part = (struct pw_rect){over.right, over.top, target->right, over.bottom};
++    if (!pw_layout_empty(&part)) pw_layout_uncovered(&part, above + 1, count - 1, emit, context);
++}
++
++/* What a top-level window's change asks of the driver (ps5_WindowPosChanged). */
++enum
++{
++    PW_LAYOUT_CLEAR_OLD     = 0x01, /* clear where it was: hidden or moved */
++    PW_LAYOUT_UNDER_OLD     = 0x02, /* repaint the shown windows its old rect touches */
++    PW_LAYOUT_UNDER_NEW     = 0x04, /* ... and those its new rect touches (moved) */
++    PW_LAYOUT_REPAINT       = 0x08, /* repaint the window itself */
++    PW_LAYOUT_REPAINT_UNDER = 0x10, /* repaint it if any window was found under it (restacked) */
++    PW_LAYOUT_JUST_SHOWN    = 0x20, /* first shown: may take the foreground */
++};
++
++/* was_shown/shown: before and after; same_rect: its rect did not change; restacked: the change may
++ * have moved it in the Z order (no SWP_NOZORDER); ordered: PW_WINDOW_ORDER is not 0. Not ordered,
++ * this is what the driver did before 1148: clear a hidden or moved window's old place and repaint a
++ * window just shown. */
++static inline unsigned pw_layout_window_change(int was_shown, int shown, int same_rect, int restacked, int ordered)
++{
++    int moved = was_shown && shown && !same_rect;
++    unsigned actions = 0;
++
++    if (shown && !was_shown) actions |= PW_LAYOUT_JUST_SHOWN | PW_LAYOUT_REPAINT;
++    if (was_shown && (!shown || moved))
++    {
++        actions |= PW_LAYOUT_CLEAR_OLD;
++        /* a window that moved has only its old place on the screen */
++        if (ordered) actions |= PW_LAYOUT_UNDER_OLD | (moved ? PW_LAYOUT_UNDER_NEW | PW_LAYOUT_REPAINT : 0);
++    }
++    /* restacked: whichever is now above owes the overlap its paint */
++    else if (ordered && was_shown && shown && restacked) actions |= PW_LAYOUT_UNDER_OLD | PW_LAYOUT_REPAINT_UNDER;
++    return actions;
++}
++
++/* PW_WINDOW_ORDER: unset, or not starting with '0', keeps the windows in their order on the screen
++ * and a fullscreen window's paint where its surface is (the default); "0" goes back to the
++ * composition before patch 1148 (as PW_FOREGROUND_ON_SHOW=0 reads its switch). */
++static inline int pw_layout_order_enabled(const char *value)
++{
++    return !(value && value[0] == '0');
++}
++
++#endif
+-- 
+2.55.0
+

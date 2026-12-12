@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# PS5Steam - the prospero-win host Wine cross-built on the native architecture
+# (linux/arm64 on an Apple Silicon Mac) for x86-64 Linux, so the template
+# prefix does not wait hours for an emulated build (docs/RUNTIME_BUILD.md,
+# "Wine hosta: kompilacja krzyżowa").
+#
+# Same Wine revision, patch series and configure arguments as prospero-win
+# tools/build_host_wine.sh; the PE modules are made by the same MinGW release
+# as in docker/runtime/Dockerfile.wine (Ubuntu 24.04 gcc-mingw-w64
+# 13.2.0-6ubuntu1+26.1), the x86-64 Unix side by Ubuntu's x86-64 cross GCC 13.
+# The result runs in the linux/amd64 template container (wineboot only).
+FROM ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates git curl xz-utils file make python3 \
+        build-essential flex bison pkg-config gettext \
+        gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 binutils-mingw-w64-i686 binutils-mingw-w64-x86-64 \
+        gcc-x86-64-linux-gnu binutils-x86-64-linux-gnu libc6-dev-amd64-cross \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /work

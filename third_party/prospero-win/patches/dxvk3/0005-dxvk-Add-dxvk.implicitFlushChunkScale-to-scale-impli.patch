@@ -1,0 +1,196 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Manuel Pereira <manuelpereiralds@gmail.com>
+Date: Sat, 10 Oct 2026 01:23:47 +0200
+Subject: [PATCH] [dxvk] Add dxvk.implicitFlushChunkScale to scale implicit
+ flush thresholds
+
+GpuFlushTracker::considerFlush hard-codes the chunk count thresholds of
+the implicit flush heuristic: strong hints flush at >= 3 CS chunks since
+the last flush, weak and medium hints at >= 6, scaling up with the number
+of pending submissions to at most 20. Those numbers are reasonable on a
+desktop CPU, but on the PlayStation 5 under Wine each resulting
+D3D9DeviceEx::ExecuteFlush costs about 0.43 ms on the CS thread.
+
+A console profile of GTA IV (D3D9, DXVK 2.6.2) shows the CS thread
+recording about 90 chunks per frame and the heuristic firing 14 times a
+frame, so roughly 6 ms of an 18 ms frame is spent on flush bookkeeping.
+Proper-Shaders GTA San Andreas shows 10 flushes a frame (4.5 ms). With
+DxvkSubmissionQueue allowing at most 8 queued command buffers, the many
+small submissions also cause the back-pressure stalls visible in
+DxvkSubmissionQueue::submit.
+
+Add a float option, dxvk.implicitFlushChunkScale (default 1.0), that
+multiplies the minimum and maximum chunk counts used by the heuristic.
+The tracker computes the scaled thresholds once at construction
+(min = max(1, round(3 * scale)), max = max(min, round(20 * scale)));
+non-positive values fall back to the defaults. The early flush when
+fewer than two submissions are pending is intentionally left alone so a
+large scale cannot starve the GPU, and explicit flushes and Present are
+unaffected. Both the D3D9 device and the D3D11 immediate context pass
+the option through from the DXVK device options. With the default value
+the thresholds are exactly the previous 3 and 20, so behaviour is
+unchanged unless the option is set.
+
+The option is documented in the sample dxvk.conf; for GTA IV a value of
+2.0 should roughly halve the number of implicit flushes per frame.
+
+Claude-Session: https://claude.ai/code/session_01SoNrfwsTpgaKvTvvuzKPAF
+
+Ported from mpereiraesaa/dxvk c4e490fef6b54a1694546c90c8dce20959373d8f (v2.6.2-prospero3), byte for byte (Zlib)
+
+diff --git a/dxvk.conf b/dxvk.conf
+index 1c58703a..59138452 100644
+--- a/dxvk.conf
++++ b/dxvk.conf
+@@ -136,6 +136,26 @@
+ # dxvk.disableNvLowLatency2 = Auto
+ 
+ 
++# Scales how much work DXVK batches up before it implicitly submits
++# commands to the GPU. By default DXVK submits once roughly 3 command
++# chunks have been recorded after a strong hint (e.g. a query or a
++# resource that is likely to be read back soon), or 6 to 20 chunks after
++# a weak hint, depending on how many submissions the GPU still has
++# queued. Each submission costs CPU time on the submission thread, so
++# games that record many small chunks per frame can spend several
++# milliseconds a frame just on submission bookkeeping. Values above 1.0
++# multiply those chunk counts, making implicit submissions rarer and
++# larger (2.0 roughly halves the number of submissions); values below 1.0
++# make them more frequent. Explicit flushes, Present, and the early
++# submission that kicks in when the GPU is about to run out of work are
++# not affected, so this does not starve the GPU, but higher values can
++# increase the latency of GPU readbacks.
++#
++# Supported values: Any positive number
++
++# dxvk.implicitFlushChunkScale = 1.0
++
++
+ # Override PCI vendor and device IDs reported to the application. Can
+ # cause the app to adjust behaviour depending on the selected values.
+ #
+diff --git a/src/d3d11/d3d11_context_imm.cpp b/src/d3d11/d3d11_context_imm.cpp
+index 2120f718..5c7aef85 100644
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -18,7 +18,7 @@ namespace dxvk {
+   : D3D11CommonContext<D3D11ImmediateContext>(pParent, Device, 0, DxvkCsChunkFlag::SingleUse),
+     m_csThread(Device, Device->createContext()),
+     m_submissionFence(new sync::CallbackFence()),
+-    m_flushTracker(GetMaxFlushType(pParent, Device)),
++    m_flushTracker(GetMaxFlushType(pParent, Device), Device->config().implicitFlushChunkScale),
+     m_stagingBufferFence(new sync::Fence(0)),
+     m_multithread(this, false, pParent->GetOptions()->enableContextLock),
+     m_videoContext(this, Device),
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index d4e06bb8..66f85e27 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -57,7 +57,7 @@ namespace dxvk {
+     , m_csThread           ( dxvkDevice, dxvkDevice->createContext() )
+     , m_csChunk            ( AllocCsChunk() )
+     , m_submissionFence    ( new sync::Fence() )
+-    , m_flushTracker       ( GetMaxFlushType() )
++    , m_flushTracker       ( GetMaxFlushType(), dxvkDevice->config().implicitFlushChunkScale )
+     , m_d3d9Interop        ( this )
+     , m_d3d9On12Args       ( pAdapter->Get9On12Args() )
+     , m_d3d9On12           ( this )
+diff --git a/src/dxvk/dxvk_options.cpp b/src/dxvk/dxvk_options.cpp
+index 3d3342bb..d7f1ba85 100644
+--- a/src/dxvk/dxvk_options.cpp
++++ b/src/dxvk/dxvk_options.cpp
+@@ -20,6 +20,7 @@ namespace dxvk {
+     tearFree              = config.getOption<Tristate>("dxvk.tearFree",               Tristate::Auto);
+     latencySleep          = config.getOption<Tristate>("dxvk.latencySleep",           Tristate::Auto);
+     latencyTolerance      = config.getOption<int32_t> ("dxvk.latencyTolerance",       1000);
++    implicitFlushChunkScale = config.getOption<float> ("dxvk.implicitFlushChunkScale", 1.0f);
+     disableNvLowLatency2  = config.getOption<Tristate>("dxvk.disableNvLowLatency2",   Tristate::Auto);
+     hideIntegratedGraphics = config.getOption<bool>   ("dxvk.hideIntegratedGraphics", false);
+     zeroMappedMemory      = config.getOption<bool>    ("dxvk.zeroMappedMemory",       false);
+diff --git a/src/dxvk/dxvk_options.h b/src/dxvk/dxvk_options.h
+index bd16d671..755e426f 100644
+--- a/src/dxvk/dxvk_options.h
++++ b/src/dxvk/dxvk_options.h
+@@ -52,6 +52,10 @@ namespace dxvk {
+     /// Latency tolerance, in microseconds
+     int32_t latencyTolerance = 0u;
+ 
++    /// Multiplier for the chunk count thresholds of the
++    /// implicit flush heuristic. 1.0 is DXVK's default.
++    float implicitFlushChunkScale = 1.0f;
++
+     /// Disable VK_NV_low_latency2. This extension
+     /// appears to be all sorts of broken on 32-bit.
+     Tristate disableNvLowLatency2 = Tristate::Auto;
+diff --git a/src/util/util_flush.cpp b/src/util/util_flush.cpp
+index a31970ed..12a6e918 100644
+--- a/src/util/util_flush.cpp
++++ b/src/util/util_flush.cpp
+@@ -1,12 +1,24 @@
++#include <algorithm>
++
+ #include "util_flush.h"
+ #include "util_string.h"
+ #include "log/log.h"
+ 
+ namespace dxvk {
+ 
+-  GpuFlushTracker::GpuFlushTracker(GpuFlushType maxType)
++  GpuFlushTracker::GpuFlushTracker(GpuFlushType maxType, float chunkScale)
+   : m_maxType(maxType) {
++    // Scale the built-in chunk count thresholds. Non-positive or NaN
++    // scales fall back to the defaults, and the scaled minimum is kept
++    // at least 1 so that strong hints can still flush at all.
++    constexpr uint32_t baseMinChunkCount =  3u;
++    constexpr uint32_t baseMaxChunkCount = 20u;
++
++    if (!(chunkScale > 0.0f))
++      chunkScale = 1.0f;
+ 
++    m_minChunkCount = std::max(1u, uint32_t(float(baseMinChunkCount) * chunkScale + 0.5f));
++    m_maxChunkCount = std::max(m_minChunkCount, uint32_t(float(baseMaxChunkCount) * chunkScale + 0.5f));
+   }
+ 
+   bool GpuFlushTracker::considerFlush(
+@@ -16,8 +28,8 @@ namespace dxvk {
+           uint64_t              estimatedCost) {
+     constexpr uint32_t minPendingSubmissions = 2;
+ 
+-    constexpr uint32_t minChunkCount =  3u;
+-    constexpr uint32_t maxChunkCount = 20u;
++    const uint32_t minChunkCount = m_minChunkCount;
++    const uint32_t maxChunkCount = m_maxChunkCount;
+ 
+     // Do not flush if there is nothing to flush
+     uint32_t chunkCount = uint32_t(chunkId - m_lastFlushChunkId);
+diff --git a/src/util/util_flush.h b/src/util/util_flush.h
+index 21543035..f77a2f7f 100644
+--- a/src/util/util_flush.h
++++ b/src/util/util_flush.h
+@@ -64,7 +64,15 @@ namespace dxvk {
+ 
+   public:
+ 
+-    GpuFlushTracker(GpuFlushType maxAllowed);
++    /**
++     * \brief Creates flush tracker
++     *
++     * \param [in] maxAllowed Strongest implicit flush type to honour
++     * \param [in] chunkScale Multiplier applied to the chunk count
++     *    thresholds of the implicit flush heuristic. 1.0 keeps the
++     *    built-in thresholds, larger values make implicit flushes rarer.
++     */
++    GpuFlushTracker(GpuFlushType maxAllowed, float chunkScale);
+ 
+     /**
+      * \brief Queries type of last missed submission request
+@@ -111,6 +119,9 @@ namespace dxvk {
+     GpuFlushType  m_maxType               = GpuFlushType::ImplicitWeakHint;
+     GpuFlushType  m_lastMissedType        = GpuFlushType::None;
+ 
++    uint32_t      m_minChunkCount         =  3u;
++    uint32_t      m_maxChunkCount         = 20u;
++
+     uint64_t      m_lastFlushChunkId      = 0ull;
+     uint64_t      m_lastFlushSubmissionId = 0ull;
+ 

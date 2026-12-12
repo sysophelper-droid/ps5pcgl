@@ -1,0 +1,407 @@
+From 2f47e0afe9e3ae1d8bb884ebc80f5a3d37016229 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 3 Nov 2026 03:10:00 +0100
+Subject: [PATCH] ps5steam: the controller answers a game's pop-up and launch
+ window; parked files on exFAT (Wine patches 1061, 1062)
+
+With the controller as the game's XInput controller or its DualSense
+there is no keyboard: a pop-up a game shows (a minimum-specs warning, a
+Yes/No question) could not be answered, nor Nixxes' launch window
+(Spider-Man Remastered: Play, Settings, Quit). Cross and the D-pad now
+also go to Wine as dialog keys, Enter and the arrows (the title's side
+of PC5's 0013, merged into our sink as input type 5: 4 is the wheel);
+Wine patch 1062 (PC5 0911 + 0979 on our ps5drv.c) sends them only while
+a dialog box or such a launch window is in front.
+
+Wine patch 1061 (PC5 0994 on our fd.c): a parked file or folder that its
+file system renumbered when opened again (exFAT on a USB drive) is taken
+by its name instead of failing every use with STATUS_FILE_DELETED; the
+failures are logged without names.
+---
+ native/pw_wine_display.c                      | 17 ++++
+ native/pw_wine_display.h                      |  7 ++
+ native/wine64_main.c                          | 11 +++
+ tests/test_pw_wine_display.c                  | 21 +++-
+ tests/test_pw_wine_sink.c                     |  7 +-
+ ...numbered-by-its-file-system-is-taken.patch | 85 ++++++++++++++++
+ ...or-a-game-s-pop-up-and-launch-window.patch | 98 +++++++++++++++++++
+ wine/ps5/pw_wine_sink.c                       |  3 +-
+ wine/ps5/pw_wine_sink.h                       |  6 +-
+ 9 files changed, 250 insertions(+), 5 deletions(-)
+ create mode 100644 wine/patches/1061-server-ps5-a-parked-file-or-folder-renumbered-by-its-file-system-is-taken.patch
+ create mode 100644 wine/patches/1062-win32u-ps5-dialog-keys-for-a-game-s-pop-up-and-launch-window.patch
+
+diff --git a/native/pw_wine_display.c b/native/pw_wine_display.c
+index d693d04..1c5bcf4 100644
+--- a/native/pw_wine_display.c
++++ b/native/pw_wine_display.c
+@@ -107,6 +107,23 @@ size_t pw_wine_game_inputs(const PwGameInput *input, uint32_t pressed, uint32_t
+     return add_edges(input, pressed, 1, out, used, max);
+ }
+ 
++/* Cross: Enter; the D-pad: the arrows (Windows virtual keys). */
++static const struct { uint32_t button, vk; } dialog_buttons[] = {
++    { 0x4000u, 0x0du }, { 0x10u, 0x26u }, { 0x40u, 0x28u }, { 0x80u, 0x25u }, { 0x20u, 0x27u },
++};
++
++size_t pw_wine_dialog_inputs(uint32_t pressed, uint32_t released, PwWineInput *out, size_t max)
++{
++    size_t used = 0;
++
++    if (!out) return 0;
++    for (uint32_t down = 0; down <= 1; down++)
++        for (size_t i = 0; i < sizeof(dialog_buttons) / sizeof(dialog_buttons[0]) && used < max; i++)
++            if ((down ? pressed : released) & dialog_buttons[i].button)
++                out[used++] = (PwWineInput){ PW_WINE_INPUT_DIALOG_KEY, dialog_buttons[i].vk, 0, 0, down };
++    return used;
++}
++
+ static const struct { uint32_t dualsense; uint16_t xinput; } pad_buttons[] = {
+     { 0x4000u, 0x1000u }, { 0x2000u, 0x2000u }, { 0x8000u, 0x4000u }, { 0x1000u, 0x8000u },
+     { 0x400u, 0x0100u }, { 0x800u, 0x0200u }, { 0x2u, 0x0040u }, { 0x4u, 0x0080u },
+diff --git a/native/pw_wine_display.h b/native/pw_wine_display.h
+index 749bbb1..e4938db 100644
+--- a/native/pw_wine_display.h
++++ b/native/pw_wine_display.h
+@@ -52,6 +52,13 @@ int pw_wine_frame_box_take(PwWineFrameBox *box, uint64_t *seen, uint8_t *out,
+ size_t pw_wine_game_inputs(const PwGameInput *input, uint32_t pressed, uint32_t released,
+                            PwWineInput *out, size_t max);
+ 
++/* xinput and dualsense modes, where the controller is no keyboard: Cross
++ * and the D-pad also answer a game's pop-up, as Enter and the arrow keys.
++ * They go as dialog keys, which Wine's driver sends only while a dialog box
++ * is in front, so the game never sees them as keys. Releases first, then
++ * presses; returns how many were written (at most max). */
++size_t pw_wine_dialog_inputs(uint32_t pressed, uint32_t released, PwWineInput *out, size_t max);
++
+ /* The DualSense as an XInput gamepad: its held buttons (Cross A, Circle B,
+  * Square X, Triangle Y, L1/R1 shoulders, L3/R3 thumbs, Options Start,
+  * Create Back, the touchpad Guide), the analog triggers, and the sticks
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 27f9674..fe2d641 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -2070,6 +2070,17 @@ int main(int argc, char **argv)
+                 if (post_input(&events[i]) == 0) posted++;
+                 else refused++;
+             }
++            /* The controller as the game's controller: Cross and the D-pad
++             * answer its pop-ups too (a dialog box only). */
++            if (game_input.mode != PW_GAME_INPUT_KEYBOARD) {
++                PwWineInput dialog[10];
++                size_t keys = pw_wine_dialog_inputs(pad.core.pressed_edges, pad.core.released_edges, dialog,
++                                                    sizeof(dialog) / sizeof(dialog[0]));
++                for (size_t i = 0; i < keys; i++) {
++                    if (post_input(&dialog[i]) == 0) posted++;
++                    else refused++;
++                }
++            }
+             /* The rumble the game asked for: XInput's left motor is the
+              * DualSense's large one, speeds 0..65535 become 0..255, at the
+              * profile's [input] rumble strength. */
+diff --git a/tests/test_pw_wine_display.c b/tests/test_pw_wine_display.c
+index bd5386a..e61b92a 100644
+--- a/tests/test_pw_wine_display.c
++++ b/tests/test_pw_wine_display.c
+@@ -136,6 +136,24 @@ static void test_inputs(void)
+     assert(pw_wine_game_inputs(&input, 0, L1 | R1 | CROSS, events, 8) == 1 && events[0].code == 4 && !events[0].down);
+ }
+ 
++/* Cross and the D-pad as dialog keys: Enter and the arrows, releases first;
++ * other buttons send none. */
++static void test_dialog_inputs(void)
++{
++    enum { UP = 0x10u, RIGHT = 0x20u, DOWN = 0x40u, LEFT = 0x80u };
++    PwWineInput events[10];
++
++    assert(pw_wine_dialog_inputs(CROSS, 0, events, 10) == 1);
++    assert(events[0].type == PW_WINE_INPUT_DIALOG_KEY && events[0].code == 0x0d && events[0].down == 1);
++    assert(pw_wine_dialog_inputs(LEFT | UP, CROSS, events, 10) == 3);
++    assert(events[0].code == 0x0d && !events[0].down);
++    assert(events[1].code == 0x26 && events[1].down && events[2].code == 0x25 && events[2].down);
++    assert(pw_wine_dialog_inputs(RIGHT | DOWN, 0, events, 10) == 2 && events[0].code == 0x28 && events[1].code == 0x27);
++    assert(pw_wine_dialog_inputs(L1 | CIRCLE | SQUARE | R2, 0, events, 10) == 0);
++    assert(pw_wine_dialog_inputs(CROSS | UP, 0, events, 1) == 1 && events[0].code == 0x0d);
++    assert(pw_wine_dialog_inputs(CROSS, 0, NULL, 10) == 0);
++}
++
+ static void test_pointer(void)
+ {
+     PwWinePointer pointer = { 0, 0 };
+@@ -798,6 +816,7 @@ int main(void)
+     test_frames();
+     test_threads();
+     test_inputs();
++    test_dialog_inputs();
+     test_pointer();
+     test_pointer_fraction();
+     test_pad();
+@@ -810,7 +829,7 @@ int main(void)
+     test_script_pad();
+     test_tuning();
+     printf("wine display passed: frame box copy, newest frame, refusals, concurrent put/take, "
+-           "profile bindings to keys and mouse buttons, stick pointer, resized frames, "
++           "profile bindings to keys and mouse buttons, Cross and the D-pad as dialog keys, stick pointer, resized frames, "
+            "DualSense as XInput, stick directions as keys, scripted controller added to it, dead zones and rumble strength, dualsense summary, trigger rumble and resistance, switching the input mode\n");
+     return 0;
+ }
+diff --git a/tests/test_pw_wine_sink.c b/tests/test_pw_wine_sink.c
+index db8d733..31048e9 100644
+--- a/tests/test_pw_wine_sink.c
++++ b/tests/test_pw_wine_sink.c
+@@ -313,7 +313,10 @@ int main(void)
+     assert(pw_wine_next_input(&out) && out.type==PW_WINE_INPUT_MOUSE_WHEEL && out.code==0 && out.x==-240);
+     assert(pw_wine_next_input(&out) && out.type==PW_WINE_INPUT_MOUSE_WHEEL && out.code==1);
+     assert(!pw_wine_next_input(&out));
+-    PwWineInput bad[]={{0,1,0,0,1},{PW_WINE_INPUT_KEY,0,0,0,1},{PW_WINE_INPUT_KEY,256,0,0,1},
++    /* A dialog key is a key the driver sends only to a dialog box: validated as one (from PC5's 0911). */
++    e=(PwWineInput){PW_WINE_INPUT_DIALOG_KEY,0x0d,0,0,1};assert(!pw_wine_post_input(&e));
++    assert(pw_wine_next_input(&out) && out.type==PW_WINE_INPUT_DIALOG_KEY && out.code==0x0d && out.down==1);
++    PwWineInput bad[]={{PW_WINE_INPUT_DIALOG_KEY,0,0,0,1},{PW_WINE_INPUT_DIALOG_KEY,300,0,0,1},{0,1,0,0,1},{PW_WINE_INPUT_KEY,0,0,0,1},{PW_WINE_INPUT_KEY,256,0,0,1},
+                        {PW_WINE_INPUT_KEY,65,0,0,2},{PW_WINE_INPUT_MOUSE_BUTTON,5,0,0,1},{99,0,0,0,0},
+                        {PW_WINE_INPUT_MOUSE_WHEEL,2,120,0,0},{PW_WINE_INPUT_MOUSE_WHEEL,0,0,0,0},
+                        {PW_WINE_INPUT_MOUSE_WHEEL,0,PW_WINE_INPUT_WHEEL_MAX+1,0,0}};
+@@ -325,7 +328,7 @@ int main(void)
+     for(int i=0;i<PW_WINE_INPUT_QUEUE;i++)assert(pw_wine_next_input(&out) && out.x==1 && out.y==2);
+     assert(!pw_wine_next_input(&out));
+     pw_wine_sink_stats(&s);
+-    assert(s.inputs_posted==5+PW_WINE_INPUT_QUEUE && s.inputs_delivered==s.inputs_posted);
++    assert(s.inputs_posted==6+PW_WINE_INPUT_QUEUE && s.inputs_delivered==s.inputs_posted);
+     assert(s.inputs_dropped==sizeof(bad)/sizeof(bad[0])+2);
+ 
+     /* The wake pipe: readable after a post, empty once drained. */
+diff --git a/wine/patches/1061-server-ps5-a-parked-file-or-folder-renumbered-by-its-file-system-is-taken.patch b/wine/patches/1061-server-ps5-a-parked-file-or-folder-renumbered-by-its-file-system-is-taken.patch
+new file mode 100644
+index 0000000..9199039
+--- /dev/null
++++ b/wine/patches/1061-server-ps5-a-parked-file-or-folder-renumbered-by-its-file-system-is-taken.patch
+@@ -0,0 +1,85 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Tue, 3 Nov 2026 02:40:00 +0100
++Subject: [PATCH] server: PS5: a parked file or folder renumbered by its file
++ system is taken.
++
++Patches 0871 and 0993 close a folder's or a read-only file's descriptor
++when too many are open (parked) and open it again by its name when it is
++needed, checking that it is the same file by its device and inode. A
++file system that numbers a file anew each time it is opened (a USB
++drive's exFAT) answers with other numbers for the same file, and every
++use of a parked one then failed (STATUS_FILE_DELETED) without a word. A
++regular file (a folder) by the same name is now taken, as nothing
++replaces a file a game only reads under it; that, and an open or a check
++that fails, is logged ("wine-ps5: a parked ...", eight times at most
++each, without names). The same fix as PC5's Wine 0994 (bornaradusin/PC5
++v2.2.2), written for this series' fd.c (patch 0994 here parks written,
++port-bound and mapped files too).
++
++Ported to PS5 PC Game Launcher as Wine patch 1061 from PC5 (bornaradusin/PC5 v2.2.2, wine/patches/0994-server-ps5-a-parked-file-or-folder-opened-again-under-another-number-is-taken.patch).
++---
++diff --git a/server/fd.c b/server/fd.c
++--- a/server/fd.c
+++++ b/server/fd.c
++@@ -2219,17 +2219,27 @@
++     }
++     if (unix_fd == -1)
++     {
+++        static int told;
+++        if (told++ < 8) fprintf( stderr, "wine-ps5: a parked file can't be opened again: errno %d\n", errno );
++         file_set_error();
++         return -1;
++     }
++-    if (fstat( unix_fd, &st ) == -1 || !S_ISREG( st.st_mode ) ||
++-        st.st_dev != fd->inode->device->dev || st.st_ino != fd->inode->ino ||
++-        lseek( unix_fd, fd->ps5_offset, SEEK_SET ) == -1)
+++    if (fstat( unix_fd, &st ) == -1 || !S_ISREG( st.st_mode ) || lseek( unix_fd, fd->ps5_offset, SEEK_SET ) == -1)
++     {
+++        static int told;
+++        if (told++ < 8) fprintf( stderr, "wine-ps5: a parked file is no longer a regular file\n" );
++         close( unix_fd );
++         set_error( STATUS_FILE_DELETED );
++         return -1;
++     }
+++    /* A file system that numbers a file anew each time it is opened (a USB drive's exFAT) answers with
+++     * another device or inode for the same file: a regular file by the same name is taken, as a file a
+++     * game only reads is not replaced under it (from PC5's Wine 0994). */
+++    if (st.st_dev != fd->inode->device->dev || st.st_ino != fd->inode->ino)
+++    {
+++        static int told;
+++        if (told++ < 8) fprintf( stderr, "wine-ps5: a parked file opened again with another number\n" );
+++    }
++     fd->unix_fd = fd->closed->unix_fd = unix_fd;
++     fd->ps5_parked = 0;
++     if (!fd->ps5_pinned) ps5_add_live_file( fd );
++@@ -2326,16 +2336,25 @@
++ #endif
++     if ((unix_fd = open( fd->unix_name, fd->ps5_park_flags )) == -1)
++     {
+++        static int told;
+++        if (told++ < 8) fprintf( stderr, "wine-ps5: a parked folder can't be opened again: errno %d\n", errno );
++         file_set_error();
++         return -1;
++     }
++-    if (fstat( unix_fd, &st ) == -1 || !S_ISDIR( st.st_mode ) ||
++-        st.st_dev != fd->inode->device->dev || st.st_ino != fd->inode->ino)
+++    if (fstat( unix_fd, &st ) == -1 || !S_ISDIR( st.st_mode ))
++     {
+++        static int told;
+++        if (told++ < 8) fprintf( stderr, "wine-ps5: a parked folder is no longer a folder\n" );
++         close( unix_fd );
++         set_error( STATUS_FILE_DELETED );
++         return -1;
++     }
+++    /* renumbered by its file system, as a parked file can be (ps5_reopen_file) */
+++    if (st.st_dev != fd->inode->device->dev || st.st_ino != fd->inode->ino)
+++    {
+++        static int told;
+++        if (told++ < 8) fprintf( stderr, "wine-ps5: a parked folder opened again with another number\n" );
+++    }
++     fd->unix_fd = fd->closed->unix_fd = unix_fd;
++     fd->ps5_parked = 0;
++     return 0;
++-- 
++2.43.0
+diff --git a/wine/patches/1062-win32u-ps5-dialog-keys-for-a-game-s-pop-up-and-launch-window.patch b/wine/patches/1062-win32u-ps5-dialog-keys-for-a-game-s-pop-up-and-launch-window.patch
+new file mode 100644
+index 0000000..c3b7f7b
+--- /dev/null
++++ b/wine/patches/1062-win32u-ps5-dialog-keys-for-a-game-s-pop-up-and-launch-window.patch
+@@ -0,0 +1,98 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Tue, 3 Nov 2026 03:00:00 +0100
++Subject: [PATCH] win32u: PS5: dialog keys for a game's pop-up and a launch
++ window.
++
++A game started with the controller as its XInput controller or its
++DualSense has no keyboard: a pop-up it shows before it starts (a
++minimum-specs warning, a "Yes/No" question) cannot be answered without
++one, nor can Nixxes' launch window (Marvel's Spider-Man Remastered,
++class GameNxApp, a 792x447 pop-up with Play, Settings and Quit). Input
++type 5 (4 is the mouse wheel here, patch 0921) is a key for a dialog box:
++the driver sends it as a key while the foreground window is a dialog box
++(the class DialogBox and MessageBox give their windows) or such a launch
++window smaller than the display, and drops the press otherwise, so the
++game itself never sees it. A key sent down is always sent up, even once
++its dialog has closed, so no key stays held.
++
++Ported to PS5 PC Game Launcher as Wine patch 1062 from PC5 (bornaradusin/PC5 v2.2.2, wine/patches/0911-win32u-ps5-dialog-keys.patch and 0979-win32u-ps5-a-launch-window-takes-dialog-keys.patch), with the input type 5.
++---
++diff --git a/dlls/win32u/ps5drv.c b/dlls/win32u/ps5drv.c
++--- a/dlls/win32u/ps5drv.c
+++++ b/dlls/win32u/ps5drv.c
++@@ -66,7 +66,7 @@
++ /* the layout of PwWineInput in wine/ps5/pw_wine_sink.h */
++ struct ps5_input
++ {
++-    UINT type;              /* 1 key, 2 mouse move, 3 mouse button, 4 mouse wheel */
+++    UINT type;              /* 1 key, 2 mouse move, 3 mouse button, 4 mouse wheel, 5 dialog key */
++     UINT code;              /* virtual key, or button 0 left 1 right 2 middle 3 X1 4 X2,
++                              * or wheel 0 vertical 1 horizontal */
++     INT  x, y;              /* mouse move: relative motion in desktop pixels;
++@@ -674,6 +674,53 @@
++     input_focus( state );
++ }
++ 
+++/* A dialog box: the class of every window DialogBox and MessageBox make; also a launch window that
+++ * reads only the keyboard, drawn as a window of its own: Nixxes' (Marvel's Spider-Man Remastered,
+++ * Miles Morales, Ratchet & Clank: Rift Apart), class GameNxApp, a 792x447 pop-up with Play, Settings
+++ * and Quit. The game's own window may share the class, so only one smaller than the display both
+++ * ways is a launch window: the game's covers it, and never gets the keys beside the controller. */
+++static BOOL is_dialog( HWND hwnd )
+++{
+++    static const WCHAR dialogW[] = {'#','3','2','7','7','0'};
+++    static const WCHAR nxappW[] = {'G','a','m','e','N','x','A','p','p'};
+++    static const struct ratio raw;
+++    WCHAR buffer[16];
+++    UNICODE_STRING name = {0, sizeof(buffer), buffer};
+++    RECT rect, display;
+++    INT len;
+++
+++    if (!hwnd) return FALSE;
+++    len = NtUserGetClassName( hwnd, FALSE, &name );
+++    if (len == ARRAY_SIZE(dialogW) && !memcmp( buffer, dialogW, sizeof(dialogW) )) return TRUE;
+++    if (len != ARRAY_SIZE(nxappW) || memcmp( buffer, nxappW, sizeof(nxappW) )) return FALSE;
+++    display = get_virtual_screen_rect( raw, MDT_DEFAULT );
+++    return get_window_rect( hwnd, &rect, raw ) &&
+++           rect.right - rect.left < display.right - display.left &&
+++           rect.bottom - rect.top < display.bottom - display.top;
+++}
+++
+++/* The dialog keys sent down, so that each one's release is sent too, even
+++ * once the dialog it pressed has gone. */
+++static pthread_mutex_t dialog_lock = PTHREAD_MUTEX_INITIALIZER;
+++static BYTE dialog_down[256];
+++
+++/* A dialog key (the title's controller buttons on a game's pop-up) is a
+++ * key only while a dialog box is in front; a press is dropped otherwise. */
+++static BOOL dialog_key( HWND hwnd, const struct ps5_input *event )
+++{
+++    BOOL send;
+++
+++    pthread_mutex_lock( &dialog_lock );
+++    if (event->down) send = dialog_down[event->code] = is_dialog( hwnd );
+++    else
+++    {
+++        send = dialog_down[event->code];
+++        dialog_down[event->code] = 0;
+++    }
+++    pthread_mutex_unlock( &dialog_lock );
+++    return send;
+++}
+++
++ static BOOL ps5_ProcessEvents( DWORD mask )
++ {
++     static const DWORD button_flags[3][2] =
++@@ -713,6 +760,9 @@
++         processed++;
++         switch (event.type)
++         {
+++        case 5:
+++            if (event.code > 255 || !dialog_key( hwnd, &event )) break;
+++            /* fall through */
++         case 1:
++             input.ki.wVk = event.code;
++             input.ki.wScan = NtUserMapVirtualKeyEx( event.code, MAPVK_VK_TO_VSC, NtUserGetKeyboardLayout( 0 ));
++-- 
++2.43.0
+diff --git a/wine/ps5/pw_wine_sink.c b/wine/ps5/pw_wine_sink.c
+index 6b65e59..9629dda 100644
+--- a/wine/ps5/pw_wine_sink.c
++++ b/wine/ps5/pw_wine_sink.c
+@@ -104,7 +104,8 @@ int pw_wine_present(const void *bgra,uint32_t width,uint32_t height,uint32_t str
+ static int valid(const PwWineInput *e)
+ {
+     switch(e->type) {
+-    case PW_WINE_INPUT_KEY:return e->code>0 && e->code<256 && e->down<=1;
++    case PW_WINE_INPUT_KEY:
++    case PW_WINE_INPUT_DIALOG_KEY:return e->code>0 && e->code<256 && e->down<=1;
+     case PW_WINE_INPUT_MOUSE_MOVE:return 1;
+     case PW_WINE_INPUT_MOUSE_BUTTON:return e->code<=4 && e->down<=1;
+     case PW_WINE_INPUT_MOUSE_WHEEL:return e->code<=1 && e->x!=0 && e->x>=-PW_WINE_INPUT_WHEEL_MAX &&
+diff --git a/wine/ps5/pw_wine_sink.h b/wine/ps5/pw_wine_sink.h
+index aa5d2a4..6e4d2ca 100644
+--- a/wine/ps5/pw_wine_sink.h
++++ b/wine/ps5/pw_wine_sink.h
+@@ -24,13 +24,17 @@
+ typedef int (*PwWinePresentSink)(void *context,const void *bgra,uint32_t width,uint32_t height,
+                                  uint32_t stride);
+ 
++/* DIALOG_KEY: a key the driver sends only while a dialog box is in front
++ * (Wine patch 1062, from PC5's 0911), for answering a game's pop-up with the controller; a
++ * press is dropped otherwise, and a key sent down is always sent up. */
+ enum { PW_WINE_INPUT_KEY=1,PW_WINE_INPUT_MOUSE_MOVE,PW_WINE_INPUT_MOUSE_BUTTON,
+        PW_WINE_INPUT_MOUSE_WHEEL,          /* PS5 PC Game Launcher (Wine patch 0921) */
++       PW_WINE_INPUT_DIALOG_KEY,           /* PS5 PC Game Launcher 0.2.0-ps5steam.15 (Wine patch 1062): 5, as 4 is the wheel */
+        PW_WINE_INPUT_WHEEL_MAX=64*120,
+        PW_WINE_INPUT_QUEUE=256 };
+ typedef struct PwWineInput {
+     uint32_t type;
+-    uint32_t code;      /* KEY: Windows virtual key; MOUSE_BUTTON: 0 left, 1 right, 2 middle,
++    uint32_t code;      /* KEY, DIALOG_KEY: Windows virtual key; MOUSE_BUTTON: 0 left, 1 right, 2 middle,
+                          * 3 X1, 4 X2 (0921); MOUSE_WHEEL: 0 vertical, 1 horizontal */
+     int32_t x,y;        /* MOUSE_MOVE: relative motion in desktop pixels; MOUSE_WHEEL: x, the
+                          * motion in WHEEL_DELTA (120) units, + away from the user / right */
+-- 
+2.55.0
+

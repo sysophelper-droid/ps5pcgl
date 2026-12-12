@@ -1,0 +1,15 @@
+@code = en
+@name = English
+@plural = en
+@format = 1
+t.hello = Hello
+t.games[one] = {count} game
+t.games[other] = {count} games
+t.greet = Hi, {name}! You have {count} tasks.
+t.short = Short text
+t.brace = Brace \{ literal
+t.multi = Line 1\nLine 2
+login.step = Scan the code with the app
+lan.title = Sign in with a phone
+lang.name.pl = Polski
+lang.name.en = English

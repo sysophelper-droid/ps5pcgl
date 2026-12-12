@@ -1,0 +1,454 @@
+From e2b761fb68db0bc2ca45c52393a5f4c69ffd0881 Mon Sep 17 00:00:00 2001
+From: bornaradusin <bornaradusin@users.noreply.github.com>
+Date: Mon, 16 Nov 2026 21:21:58 +0100
+Subject: [PATCH] ps5steam: every USB keyboard 0-3 read, a tapped button's key
+ goes down then up
+
+PEERS 32, title side (PS5 PC Game Launcher runtime 0.2.0-ps5steam.23).
+
+- A USB keyboard is read at each of the system's indexes 0 to 3 and the keys held on any of them
+  are taken together (pw_hid_ps5_keyboard_merge: each key once, at most PW_HID_KEYS, modifiers
+  ORed): a wireless mouse's receiver that is a keyboard too, plugged in first, took index 0 and the
+  real keyboard was never read. Indexes 1-3 are opened with index 0 (a refusal is quiet, the first
+  keyboard's own handle is skipped); one "keyboard index=N open=..." line for each one found.
+  Ported from PC5 (bornaradusin/PC5 3a2decc, patches/prospero-win/0124-PC5-16-bit-pictures-on-
+  the-Vulkan-renderer-and-every.patch, keyboard part; LGPL-2.1-or-later).
+- A button pressed and let go between two reads of the controller (a quick tap, or a read that came
+  late) had both edges in one batch: its key was released first and then pressed, so it stayed down
+  until the button was pressed again (keys stuck at random in Mega Man W-64). With the buttons held
+  at the end of the batch (pw_wine_taps), a tap's release now goes after its press; a button let go
+  and pressed again within one read still goes up, then down. The profile's keys (with the sticks'
+  directions) and Cross / the D-pad as a dialog's keys both. Ported from PC5 (bornaradusin/PC5
+  3a2decc, patches/prospero-win/0125-PC5-a-button-tapped-quickly-doesn-t-leave-its-key-do.patch;
+  LGPL-2.1-or-later).
+
+Tests: test_pw_hid_ps5 (a second keyboard at index 1, keys merged and released, a single
+keyboard's other indexes refused quietly, the merge's bound), test_pw_wine_display (taps, a tap
+beside a release and a press, max, the old order with held = pressed, dialog keys).
+---
+ native/pw_hid_ps5.c          | 43 +++++++++++++++---
+ native/pw_hid_ps5.h          | 10 ++++-
+ native/pw_wine_display.c     | 26 ++++++++---
+ native/pw_wine_display.h     | 14 ++++++
+ native/wine64_main.c         | 13 +++---
+ tests/test_pw_hid_ps5.c      | 85 ++++++++++++++++++++++++++++++++++--
+ tests/test_pw_wine_display.c | 36 +++++++++++++++
+ 7 files changed, 207 insertions(+), 20 deletions(-)
+
+diff --git a/native/pw_hid_ps5.c b/native/pw_hid_ps5.c
+index 4c1ad6c..74b2bc7 100644
+--- a/native/pw_hid_ps5.c
++++ b/native/pw_hid_ps5.c
+@@ -26,6 +26,18 @@ int pw_hid_ps5_keyboard_state(const uint8_t *state, PwHidKeyboard *out)
+     return 1;
+ }
+ 
++void pw_hid_ps5_keyboard_merge(PwHidKeyboard *into, const PwHidKeyboard *one)
++{
++    /* Held on any keyboard: each key once, as many as a report carries. */
++    into->modifiers |= one->modifiers;
++    for (int i = 0; i < PW_HID_KEYS; i++) {
++        int slot = 0;
++        if (!one->keys[i]) continue;
++        while (slot < PW_HID_KEYS && into->keys[slot] && into->keys[slot] != one->keys[i]) slot++;
++        if (slot < PW_HID_KEYS) into->keys[slot] = one->keys[i];
++    }
++}
++
+ int pw_hid_ps5_mouse_records(const uint8_t *records, int count, int32_t *dx, int32_t *dy,
+                              int32_t *wheel, int32_t *tilt, uint32_t *buttons, uint64_t *newest)
+ {
+@@ -92,6 +104,16 @@ static void open_keyboard(PwHidPs5 *hid)
+         handle = open(hid->user_id, 0, 0, param);
+     }
+     if (handle >= 0) hid->keyboard = handle;
++    /* The keyboards after the first (PC5 0124): the system refuses an index with none, quietly. */
++    for (int i = 0; handle >= 0 && i < PW_HID_PS5_KEYBOARDS - 1; i++) {
++        int more;
++        if (hid->more_keyboards[i] >= 0) continue;
++        more = open(hid->user_id, 0, i + 1, param);
++        if (more < 0 || more == handle) continue;
++        hid->more_keyboards[i] = more;
++        snprintf(line, sizeof(line), "keyboard index=%d open=%#x", i + 1, (unsigned)more);
++        logf_(hid, line);
++    }
+     if (handle >= 0 || !hid->keyboard_failed) {
+         snprintf(line, sizeof(line), "keyboard module=%#x init=%#x open=%#x user=%d", (unsigned)module,
+                  (unsigned)init_rc, (unsigned)handle, (int)hid->user_id);
+@@ -139,6 +161,7 @@ int pw_hid_ps5_open(PwHidPs5 *hid, const PwHidPs5Ops *ops, int32_t user_id)
+     hid->ops = *ops;
+     hid->user_id = user_id;
+     hid->keyboard = hid->mouse = -1;
++    for (int i = 0; i < PW_HID_PS5_KEYBOARDS - 1; i++) hid->more_keyboards[i] = -1;
+     return pw_hid_ps5_retry(hid);
+ }
+ 
+@@ -155,15 +178,25 @@ void pw_hid_ps5_poll(PwHidPs5 *hid, PwHidPs5Poll *poll)
+     memset(poll, 0, sizeof(*poll));
+     if (!hid) return;
+     if (hid->keyboard >= 0) {
+-        uint8_t state[PW_HID_PS5_KEYBOARD_STATE] = { 0 };
+         PwHidKeyboard now;
+-
+-        if (hid->keyboard_read_state(hid->keyboard, state) == 0) {
+-            pw_hid_ps5_keyboard_state(state, &now);
+-            if (hid->keyboard_dumps < PW_HID_PS5_DUMPS && (now.keys[0] || now.modifiers)) {
++        int read = 0;
++
++        memset(&now, 0, sizeof(now));
++        for (int k = 0; k < PW_HID_PS5_KEYBOARDS; k++) {
++            int32_t handle = k ? hid->more_keyboards[k - 1] : hid->keyboard;
++            uint8_t state[PW_HID_PS5_KEYBOARD_STATE] = { 0 };
++            PwHidKeyboard one;
++
++            if (handle < 0 || hid->keyboard_read_state(handle, state) != 0) continue;
++            read++;
++            pw_hid_ps5_keyboard_state(state, &one);
++            if (hid->keyboard_dumps < PW_HID_PS5_DUMPS && (one.keys[0] || one.modifiers)) {
+                 dump(hid, "keyboard state", state, sizeof(state));
+                 hid->keyboard_dumps++;
+             }
++            pw_hid_ps5_keyboard_merge(&now, &one);
++        }
++        if (read) {
+             poll->count += pw_hid_keyboard_events(&hid->keys, &now, poll->events + poll->count,
+                                                   PW_HID_PS5_EVENTS - poll->count);
+             hid->keys = now;
+diff --git a/native/pw_hid_ps5.h b/native/pw_hid_ps5.h
+index 7a8d48f..9384473 100644
+--- a/native/pw_hid_ps5.h
++++ b/native/pw_hid_ps5.h
+@@ -31,6 +31,10 @@
+ enum {
+     PW_HID_PS5_MOUSE_RECORD = 40, PW_HID_PS5_MOUSE_RECORDS = 64,
+     PW_HID_PS5_KEYBOARD_STATE = 96, PW_HID_PS5_DUMPS = 3,
++    /* PS5 PC Game Launcher (PEERS 32, PC5 0124): keyboards read, by the system's index 0-3. A wireless
++     * mouse's receiver is often a keyboard too (for its extra buttons); when it came first the real
++     * keyboard was index 1 and was never read. */
++    PW_HID_PS5_KEYBOARDS = 4,
+     PW_HID_PS5_EVENTS = 2 * (PW_HID_KEYS + 8) + 5,
+ };
+ 
+@@ -44,6 +48,7 @@ typedef struct PwHidPs5 {
+     PwHidPs5Ops ops;
+     int32_t user_id;
+     int32_t keyboard, mouse;                                  /* handles; -1 when absent */
++    int32_t more_keyboards[PW_HID_PS5_KEYBOARDS - 1];         /* indexes 1-3, opened with index 0; -1 when absent */
+     int keyboard_failed, mouse_failed;                        /* the last open failed (logged) */
+     int (*keyboard_read_state)(int32_t handle, void *state);
+     int (*mouse_read)(int32_t handle, void *records, int32_t count);
+@@ -72,7 +77,7 @@ int pw_hid_ps5_open(PwHidPs5 *hid, const PwHidPs5Ops *ops, int32_t user_id);
+  * after the start; a repeated failure is not logged again. PW_OK when
+  * either is open. */
+ int pw_hid_ps5_retry(PwHidPs5 *hid);
+-/* Reads both devices once. */
++/* Reads every keyboard and the mouse once: the keys are those held on any keyboard. */
+ void pw_hid_ps5_poll(PwHidPs5 *hid, PwHidPs5Poll *poll);
+ 
+ /* The layouts, for tests: a keyboard state (0 when disconnected), and the
+@@ -80,6 +85,9 @@ void pw_hid_ps5_poll(PwHidPs5 *hid, PwHidPs5Poll *poll);
+ int pw_hid_ps5_keyboard_state(const uint8_t *state, PwHidKeyboard *out);
+ int pw_hid_ps5_mouse_records(const uint8_t *records, int count, int32_t *dx, int32_t *dy,
+                              int32_t *wheel, int32_t *tilt, uint32_t *buttons, uint64_t *newest);
++/* PS5 PC Game Launcher (PC5 0124): the keys of one more keyboard added to those held on the others,
++ * each key once, as many as a report carries (PW_HID_KEYS); the modifiers ORed. */
++void pw_hid_ps5_keyboard_merge(PwHidKeyboard *into, const PwHidKeyboard *one);
+ /* PS5 PC Game Launcher: the raw button bits of count records, ORed. */
+ uint32_t pw_hid_ps5_mouse_raw_buttons(const uint8_t *records, int count);
+ 
+diff --git a/native/pw_wine_display.c b/native/pw_wine_display.c
+index 1e27e4b..182cbc8 100644
+--- a/native/pw_wine_display.c
++++ b/native/pw_wine_display.c
+@@ -100,11 +100,21 @@ static size_t add_edges(const PwGameInput *input, uint32_t edges, uint32_t down,
+ size_t pw_wine_game_inputs(const PwGameInput *input, uint32_t pressed, uint32_t released,
+                            PwWineInput *out, size_t max)
+ {
++    return pw_wine_game_inputs_held(input, pressed, released, pressed, out, max);
++}
++
++/* PS5 PC Game Launcher (PEERS 32, PC5 0125): a button with both edges in one batch that is up at its
++ * end was tapped: its release goes after its press, so its key is not left down. */
++size_t pw_wine_game_inputs_held(const PwGameInput *input, uint32_t pressed, uint32_t released, uint32_t held,
++                                PwWineInput *out, size_t max)
++{
++    uint32_t taps = pw_wine_taps(pressed, released, held);
+     size_t used;
+ 
+     if (!input || !out) return 0;
+-    used = add_edges(input, released, 0, out, 0, max);
+-    return add_edges(input, pressed, 1, out, used, max);
++    used = add_edges(input, released & ~taps, 0, out, 0, max);
++    used = add_edges(input, pressed, 1, out, used, max);
++    return add_edges(input, taps, 0, out, used, max);
+ }
+ 
+ /* Cross: Enter; the D-pad: the arrows (Windows virtual keys). */
+@@ -114,13 +124,19 @@ static const struct { uint32_t button, vk; } dialog_buttons[] = {
+ 
+ size_t pw_wine_dialog_inputs(uint32_t pressed, uint32_t released, PwWineInput *out, size_t max)
+ {
++    return pw_wine_dialog_inputs_held(pressed, released, pressed, out, max);
++}
++
++size_t pw_wine_dialog_inputs_held(uint32_t pressed, uint32_t released, uint32_t held, PwWineInput *out, size_t max)
++{
++    uint32_t taps = pw_wine_taps(pressed, released, held), edges[3] = { released & ~taps, pressed, taps };
+     size_t used = 0;
+ 
+     if (!out) return 0;
+-    for (uint32_t down = 0; down <= 1; down++)
++    for (int pass = 0; pass < 3; pass++)
+         for (size_t i = 0; i < sizeof(dialog_buttons) / sizeof(dialog_buttons[0]) && used < max; i++)
+-            if ((down ? pressed : released) & dialog_buttons[i].button)
+-                out[used++] = (PwWineInput){ PW_WINE_INPUT_DIALOG_KEY, dialog_buttons[i].vk, 0, 0, down };
++            if (edges[pass] & dialog_buttons[i].button)
++                out[used++] = (PwWineInput){ PW_WINE_INPUT_DIALOG_KEY, dialog_buttons[i].vk, 0, 0, pass == 1 };
+     return used;
+ }
+ 
+diff --git a/native/pw_wine_display.h b/native/pw_wine_display.h
+index d5e0dfe..574c151 100644
+--- a/native/pw_wine_display.h
++++ b/native/pw_wine_display.h
+@@ -51,6 +51,18 @@ int pw_wine_frame_box_take(PwWineFrameBox *box, uint64_t *seen, uint8_t *out,
+  * most max). */
+ size_t pw_wine_game_inputs(const PwGameInput *input, uint32_t pressed, uint32_t released,
+                            PwWineInput *out, size_t max);
++/* PS5 PC Game Launcher (PEERS 32, PC5 0125): the buttons tapped within one batch, given the buttons
++ * held at its end: pressed and let go (both edges) and up at the end. A button let go and pressed
++ * again within the batch is down at the end and is no tap. */
++static inline uint32_t pw_wine_taps(uint32_t pressed, uint32_t released, uint32_t held)
++{
++    return pressed & released & ~held;
++}
++/* The same as pw_wine_game_inputs, with the buttons held at the end of the batch: a tap's release goes
++ * after its press (a key released first and then pressed stayed down until the button was pressed
++ * again: keys stuck at random in Mega Man W-64). pw_wine_game_inputs is this with held = pressed. */
++size_t pw_wine_game_inputs_held(const PwGameInput *input, uint32_t pressed, uint32_t released, uint32_t held,
++                                PwWineInput *out, size_t max);
+ 
+ /* xinput and dualsense modes, where the controller is no keyboard: Cross
+  * and the D-pad also answer a game's pop-up, as Enter and the arrow keys.
+@@ -58,6 +70,8 @@ size_t pw_wine_game_inputs(const PwGameInput *input, uint32_t pressed, uint32_t
+  * is in front, so the game never sees them as keys. Releases first, then
+  * presses; returns how many were written (at most max). */
+ size_t pw_wine_dialog_inputs(uint32_t pressed, uint32_t released, PwWineInput *out, size_t max);
++/* The same, a tap's release after its press (pw_wine_game_inputs_held). */
++size_t pw_wine_dialog_inputs_held(uint32_t pressed, uint32_t released, uint32_t held, PwWineInput *out, size_t max);
+ 
+ /* The DualSense as an XInput gamepad: its held buttons (Cross A, Circle B,
+  * Square X, Triangle Y, L1/R1 shoulders, L3/R3 thumbs, Options Start,
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 7d06453..6837929 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -2696,9 +2696,11 @@ int main(int argc, char **argv)
+             uint32_t sticks = keys_on ? pw_wine_stick_buttons(seen, keys->mouse, stick_buttons) : 0;
+             uint32_t stick_pressed = sticks & ~stick_buttons, stick_released = stick_buttons & ~sticks;
+             stick_buttons = sticks;
+-            size_t count = keys_on ? pw_wine_game_inputs(keys, seen->core.pressed_edges | stick_pressed,
+-                                                         seen->core.released_edges | stick_released, events,
+-                                                         sizeof(events) / sizeof(events[0]) - 1) : 0;
++            /* A button tapped within one read has both edges: its key goes down, then up (PC5 0125). */
++            size_t count = keys_on ? pw_wine_game_inputs_held(keys, seen->core.pressed_edges | stick_pressed,
++                                                              seen->core.released_edges | stick_released,
++                                                              seen->core.previous_buttons | sticks, events,
++                                                              sizeof(events) / sizeof(events[0]) - 1) : 0;
+             if (keys_on && keys->mouse != PW_GAME_STICK_NONE && mouse_on) {   /* overlay: Mouse off */
+                 const PwPadPs5Stick *stick = keys->mouse == PW_GAME_STICK_LEFT ?
+                                              &seen->left_stick : &seen->right_stick;
+@@ -2715,8 +2717,9 @@ int main(int argc, char **argv)
+             if (game_input.mode != PW_GAME_INPUT_KEYBOARD) {
+                 PwWineInput dialog[10];
+                 const PwPadPs5 *answer = overlay_on ? seen : &pad;   /* overlay: the menu's presses are not the dialog's */
+-                size_t keys = pw_wine_dialog_inputs(answer->core.pressed_edges, answer->core.released_edges, dialog,
+-                                                    sizeof(dialog) / sizeof(dialog[0]));
++                size_t keys = pw_wine_dialog_inputs_held(answer->core.pressed_edges, answer->core.released_edges,
++                                                         answer->core.previous_buttons, dialog,
++                                                         sizeof(dialog) / sizeof(dialog[0]));
+                 for (size_t i = 0; i < keys; i++) {
+                     if (post_input(&dialog[i]) == 0) posted++;
+                     else refused++;
+diff --git a/tests/test_pw_hid_ps5.c b/tests/test_pw_hid_ps5.c
+index 3545064..74c48b4 100644
+--- a/tests/test_pw_hid_ps5.c
++++ b/tests/test_pw_hid_ps5.c
+@@ -13,6 +13,10 @@ static int keyboard_loads, mouse_loads, merged_refused, lines;
+ static int32_t opened_user, merged_flags[2];
+ static int merged_calls;
+ static uint8_t keyboard_state[PW_HID_PS5_KEYBOARD_STATE];
++/* PC5 0124: index 1 opens as handle 5 when there is a second keyboard; index 2 as the first's own
++ * handle (skipped); index 3 refused */
++static int second_keyboard, more_opens;
++static uint8_t second_state[PW_HID_PS5_KEYBOARD_STATE];
+ static uint8_t mouse_records[4 * PW_HID_PS5_MOUSE_RECORD];
+ static int mouse_count;
+ 
+@@ -25,9 +29,12 @@ static int32_t fake_load(const char *path)
+ static int fake_init(void) { return 0; }
+ static int fake_keyboard_open(int32_t user, int32_t type, int32_t index, void *param)
+ {
+-    (void)type; (void)index; (void)param;
++    (void)type; (void)param;
+     opened_user = user;
+-    return 3;
++    if (index) more_opens++;
++    if (index == 1) return second_keyboard ? 5 : -2;
++    if (index == 2) return 3;
++    return index ? -2 : 3;
+ }
+ static int fake_mouse_open(int32_t user, int32_t type, int32_t index, void *param)
+ {
+@@ -37,8 +44,8 @@ static int fake_mouse_open(int32_t user, int32_t type, int32_t index, void *para
+ }
+ static int fake_keyboard_read(int32_t handle, void *state)
+ {
+-    assert(handle == 3);
+-    memcpy(state, keyboard_state, sizeof(keyboard_state));
++    assert(handle == 3 || (handle == 5 && second_keyboard));
++    memcpy(state, handle == 5 ? second_state : keyboard_state, sizeof(keyboard_state));
+     return 0;
+ }
+ static int fake_mouse_read(int32_t handle, void *records, int32_t count)
+@@ -190,6 +197,74 @@ static void test_open_and_poll(void)
+     assert(poll.count == 2 && !poll.events[0].down && !poll.events[1].down && lines == 0);
+ }
+ 
++/* PC5 0124: a wireless mouse's receiver that is a keyboard too came first; the real keyboard is
++ * index 1, and its keys are read with the first one's. */
++static void test_more_keyboards(void)
++{
++    static const uint16_t a[1] = { 0x04 }, ba[2] = { 0x05, 0x04 };
++    PwHidPs5 hid;
++    PwHidPs5Poll poll;
++
++    keyboard_loads = 1;
++    mouse_loads = 0;
++    second_keyboard = 1;
++    more_opens = 0;
++    lines = 0;
++    assert(pw_hid_ps5_open(&hid, &ops, 1000) == PW_OK && hid.keyboard == 3 && hid.more_keyboards[0] == 5 &&
++           hid.more_keyboards[1] < 0 && hid.more_keyboards[2] < 0 && more_opens == 3);
++    assert(lines == 3);                                   /* keyboard, index 1, mouse refused */
++    keyboard(0, NULL, 0);                                 /* the receiver: nothing held */
++    memcpy(second_state, keyboard_state, sizeof(second_state));
++    put32(second_state + 20, 1);
++    put32(second_state + 28, 0x02);                       /* left Shift on the real keyboard */
++    memcpy(second_state + 32, a, 2);                      /* A */
++    pw_hid_ps5_poll(&hid, &poll);
++    assert(poll.count == 2 && poll.events[0].code == 0x10 && poll.events[0].down);
++    assert(poll.events[1].code == 'A' && poll.events[1].down);
++    /* B and A, A held on both: A once, B new, Shift kept */
++    keyboard(0, a, 1);
++    put32(second_state + 20, 2);
++    memcpy(second_state + 32, ba, 4);
++    pw_hid_ps5_poll(&hid, &poll);
++    assert(poll.count == 1 && poll.events[0].code == 'B' && poll.events[0].down);
++    /* A let go on the receiver only: still held on the keyboard, nothing */
++    keyboard(0, NULL, 0);
++    pw_hid_ps5_poll(&hid, &poll);
++    assert(poll.count == 0);
++    /* all let go: three releases */
++    memset(second_state + 32, 0, 4);
++    put32(second_state + 20, 0);
++    put32(second_state + 28, 0);
++    pw_hid_ps5_poll(&hid, &poll);
++    assert(poll.count == 3);
++    for (size_t i = 0; i < poll.count; i++) assert(!poll.events[i].down);
++    second_keyboard = 0;
++    /* a single keyboard: the other indexes refused quietly, the first one's handle at index 2 skipped */
++    more_opens = 0;
++    lines = 0;
++    assert(pw_hid_ps5_open(&hid, &ops, 1000) == PW_OK && hid.more_keyboards[0] < 0 && hid.more_keyboards[1] < 0 &&
++           hid.more_keyboards[2] < 0 && more_opens == 3 && lines == 2);
++}
++
++/* PC5 0124: merging keyboards' keys: each once, at most PW_HID_KEYS. */
++static void test_keyboard_merge(void)
++{
++    PwHidKeyboard into, one;
++
++    memset(&into, 0, sizeof(into));
++    memset(&one, 0, sizeof(one));
++    into.keys[0] = 0x04; into.modifiers = 0x01;
++    one.keys[0] = 0x04; one.keys[1] = 0; one.keys[2] = 0x05; one.modifiers = 0x20;   /* a hole: a usage > 0xff */
++    pw_hid_ps5_keyboard_merge(&into, &one);
++    assert(into.keys[0] == 0x04 && into.keys[1] == 0x05 && !into.keys[2] && into.modifiers == 0x21);
++    /* a full set: nothing more fits */
++    for (int i = 0; i < PW_HID_KEYS; i++) into.keys[i] = (uint8_t)(0x10 + i);
++    memset(&one, 0, sizeof(one));
++    one.keys[0] = 0x04; one.keys[1] = 0x10;
++    pw_hid_ps5_keyboard_merge(&into, &one);
++    for (int i = 0; i < PW_HID_KEYS; i++) assert(into.keys[i] == (uint8_t)(0x10 + i));
++}
++
+ /* pw_capture_ps5_off/on with a fake libSceShare and libSceScreenShot. */
+ static int share_loads, screenshot_loads, prohibit_rc, init_rc, calls_permit, calls_terminate, calls_enable;
+ static uint32_t prohibited, permitted;
+@@ -280,6 +355,8 @@ int main(void)
+     test_keyboard_layout();
+     test_mouse_layout();
+     test_open_and_poll();
++    test_more_keyboards();
++    test_keyboard_merge();
+     test_capture();
+     puts("ps5 usb keyboard and mouse passed");
+     return 0;
+diff --git a/tests/test_pw_wine_display.c b/tests/test_pw_wine_display.c
+index b705c3b..d6b0caf 100644
+--- a/tests/test_pw_wine_display.c
++++ b/tests/test_pw_wine_display.c
+@@ -114,6 +114,31 @@ static void test_inputs(void)
+     assert(pw_wine_game_inputs(&input, 0, 0, events, 8) == 0);
+     assert(pw_wine_game_inputs(NULL, L1, 0, events, 8) == 0 && pw_wine_game_inputs(&input, L1, 0, NULL, 8) == 0);
+ 
++    /* PC5 0125: a tap within one read (pressed and let go, up at the end): down, then up. */
++    assert(pw_wine_taps(L1, L1, 0) == L1 && pw_wine_taps(L1, L1, L1) == 0 && pw_wine_taps(L1, 0, 0) == 0);
++    assert(pw_wine_taps(L1 | CROSS, L1, 0) == L1 && pw_wine_taps(0, L1, 0) == 0);
++    assert(pw_wine_game_inputs_held(&input, L1, L1, 0, events, 8) == 2);
++    assert(events[0].code == 'Z' && events[0].down && events[1].code == 'Z' && !events[1].down);
++    /* let go and pressed again (down at the end): up, then down, as before */
++    assert(pw_wine_game_inputs_held(&input, L1, L1, L1, events, 8) == 2);
++    assert(events[0].code == 'Z' && !events[0].down && events[1].code == 'Z' && events[1].down);
++    /* a release beside a tap: the plain release first, the tap's last */
++    assert(pw_wine_game_inputs_held(&input, L1, L1 | CROSS, 0, events, 8) == 3);
++    assert(events[0].code == 0x20 && !events[0].down && events[1].code == 'Z' && events[1].down);
++    assert(events[2].code == 'Z' && !events[2].down);
++    /* a tap and a plain press: presses, then the tap's release */
++    assert(pw_wine_game_inputs_held(&input, L1 | CROSS, L1, CROSS, events, 8) == 3);
++    assert(events[2].code == 'Z' && !events[2].down && events[0].down && events[1].down);
++    /* bounded by max: the tap's release is the one left out */
++    assert(pw_wine_game_inputs_held(&input, L1, L1, 0, events, 1) == 1 && events[0].down);
++    /* pw_wine_game_inputs is held = pressed: releases first, as before */
++    assert(pw_wine_game_inputs(&input, L1, L1, events, 8) == 2 && !events[0].down && events[1].down);
++    assert(pw_wine_game_inputs_held(NULL, L1, L1, 0, events, 8) == 0);
++    assert(pw_wine_game_inputs_held(&input, L1, L1, 0, NULL, 8) == 0);
++    /* held with no edges in the batch: nothing; a plain release: its key up */
++    assert(pw_wine_game_inputs_held(&input, 0, 0, L1, events, 8) == 0);
++    assert(pw_wine_game_inputs_held(&input, 0, L1, 0, events, 8) == 1 && events[0].code == 'Z' && !events[0].down);
++
+     /* PS5 PC Game Launcher (mouse_wheel): a side button, and wheel notches on press only. */
+     static const char wheel_text[] = "[input]\nl1 = mouse_x2\nr1 = mouse_wheel_up\ncross = mouse_wheel_down\n"
+                                      "circle = mouse_wheel_right\nsquare = mouse_wheel_left\n";
+@@ -152,6 +177,17 @@ static void test_dialog_inputs(void)
+     assert(pw_wine_dialog_inputs(L1 | CIRCLE | SQUARE | R2, 0, events, 10) == 0);
+     assert(pw_wine_dialog_inputs(CROSS | UP, 0, events, 1) == 1 && events[0].code == 0x0d);
+     assert(pw_wine_dialog_inputs(CROSS, 0, NULL, 10) == 0);
++    /* PC5 0125: a tap within one read: Enter down, then up; pressed again: up, then down */
++    assert(pw_wine_dialog_inputs_held(CROSS, CROSS, 0, events, 10) == 2);
++    assert(events[0].code == 0x0d && events[0].down && events[1].code == 0x0d && !events[1].down);
++    assert(pw_wine_dialog_inputs_held(CROSS, CROSS, CROSS, events, 10) == 2 && !events[0].down && events[1].down);
++    assert(pw_wine_dialog_inputs_held(CROSS | UP, CROSS | LEFT, UP, events, 10) == 4);
++    assert(events[0].code == 0x25 && !events[0].down && events[1].code == 0x0d && events[1].down);
++    assert(events[2].code == 0x26 && events[2].down && events[3].code == 0x0d && !events[3].down);
++    assert(pw_wine_dialog_inputs_held(CROSS, CROSS, 0, NULL, 10) == 0);
++    /* bounded by max: the tap's release is the one left out; held with no edges: nothing */
++    assert(pw_wine_dialog_inputs_held(CROSS, CROSS, 0, events, 1) == 1 && events[0].code == 0x0d && events[0].down);
++    assert(pw_wine_dialog_inputs_held(0, 0, CROSS | UP, events, 10) == 0);
+ }
+ 
+ static void test_pointer(void)
+-- 
+2.55.0
+

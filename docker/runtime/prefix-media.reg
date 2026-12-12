@@ -1,0 +1,322 @@
+
+[Software\\Classes\\CLSID\\{083863F1-70DE-11D0-BD40-00A0C911CE86}\\Instance\\{F9D8D64E-A144-47DC-8EE0-F53498372C29}] 1793126645
+#time=1dd664324df2bac
+"CLSID"="{F9D8D64E-A144-47DC-8EE0-F53498372C29}"
+"FilterData"=hex:02,00,00,00,ff,ff,5f,00,03,00,00,00,00,00,00,00,30,70,69,33,\
+  00,00,00,00,00,00,00,00,01,00,00,00,00,00,00,00,00,00,00,00,30,74,79,33,00,\
+  00,00,00,88,00,00,00,98,00,00,00,31,70,69,33,08,00,00,00,00,00,00,00,01,00,\
+  00,00,00,00,00,00,00,00,00,00,30,74,79,33,00,00,00,00,a8,00,00,00,98,00,00,\
+  00,32,70,69,33,08,00,00,00,00,00,00,00,01,00,00,00,00,00,00,00,00,00,00,00,\
+  30,74,79,33,00,00,00,00,b8,00,00,00,98,00,00,00,83,eb,36,e4,4f,52,ce,11,9f,\
+  53,00,20,af,0b,a7,70,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,61,75,\
+  64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,76,69,64,73,00,00,10,00,80,00,00,\
+  aa,00,38,9b,71
+"FriendlyName"="GStreamer splitter filter"
+
+[Software\\Classes\\CLSID\\{1F1E273D-12C0-4B3A-8E9B-1933C2498AEA}] 1793126645
+#time=1dd6643245ff42c
+@="wg_h264_decoder"
+
+[Software\\Classes\\CLSID\\{1F1E273D-12C0-4B3A-8E9B-1933C2498AEA}\\InprocServer32] 1793126645
+#time=1dd6643245ff684
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\CLSID\\{1F302877-AAAB-40A3-B9E0-9F48DAF35BC8}] 1793126645
+#time=1dd6643246004b2
+@="wg_mp3_sink_factory"
+
+[Software\\Classes\\CLSID\\{1F302877-AAAB-40A3-B9E0-9F48DAF35BC8}\\InprocServer32] 1793126645
+#time=1dd66432460070a
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\CLSID\\{272BFBFB-50D0-4078-B600-1E959C301337}] 1793126645
+#time=1dd6643245f9982
+@="wg_avi_splitter"
+
+[Software\\Classes\\CLSID\\{272BFBFB-50D0-4078-B600-1E959C301337}\\InprocServer32] 1793126645
+#time=1dd6643245f9be4
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\CLSID\\{317DF618-5E5A-468A-9F15-D827A9A08162}] 1793126645
+#time=1dd6643245fd370
+@="Generic Decodebin Byte Stream Handler"
+
+[Software\\Classes\\CLSID\\{317DF618-5E5A-468A-9F15-D827A9A08162}\\InprocServer32] 1793126645
+#time=1dd6643245fd5c8
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\CLSID\\{3F839EC7-5EA6-49E1-80C2-1EA300F8B0E0}] 1793126645
+#time=1dd6643245fc2fe
+@="wg_wave_parser"
+
+[Software\\Classes\\CLSID\\{3F839EC7-5EA6-49E1-80C2-1EA300F8B0E0}\\InprocServer32] 1793126645
+#time=1dd6643245fc556
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\CLSID\\{5B4D4E54-0620-4CF9-94AE-7823965C28B6}] 1793126645
+#time=1dd6643245fdb9a
+@="wg_wma_decoder"
+
+[Software\\Classes\\CLSID\\{5B4D4E54-0620-4CF9-94AE-7823965C28B6}\\InprocServer32] 1793126645
+#time=1dd6643245fddf2
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\CLSID\\{5D5407D9-C6CA-4770-A7CC-27C0CB8A7627}] 1793126645
+#time=1dd664324600cdc
+@="wg_mpeg4_sink_factory"
+
+[Software\\Classes\\CLSID\\{5D5407D9-C6CA-4770-A7CC-27C0CB8A7627}\\InprocServer32] 1793126645
+#time=1dd664324600f34
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\CLSID\\{5ED2E5F6-BF3E-4180-83A4-4847CC5B4EA3}] 1793126645
+#time=1dd6643245faa30
+@="wg_mpeg_video_decoder"
+
+[Software\\Classes\\CLSID\\{5ED2E5F6-BF3E-4180-83A4-4847CC5B4EA3}\\InprocServer32] 1793126645
+#time=1dd6643245fac88
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\CLSID\\{62EE5DDB-4F52-48E2-8928-787B0253A0BC}] 1793126645
+#time=1dd6643245fec0c
+@="wg_wmv_decoder"
+
+[Software\\Classes\\CLSID\\{62EE5DDB-4F52-48E2-8928-787B0253A0BC}\\InprocServer32] 1793126645
+#time=1dd6643245fee64
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\CLSID\\{6C34DE69-4670-46CD-8CB4-1F2FA1DFFB65}] 1793126645
+#time=1dd6643245ffc56
+@="wg_h264_encoder"
+
+[Software\\Classes\\CLSID\\{6C34DE69-4670-46CD-8CB4-1F2FA1DFFB65}\\InprocServer32] 1793126645
+#time=1dd6643245ffeae
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\CLSID\\{84CD8E3E-B221-434A-8882-9D6C8DF490E1}] 1793126645
+#time=1dd6643245fb278
+@="wg_mp3_decoder"
+
+[Software\\Classes\\CLSID\\{84CD8E3E-B221-434A-8882-9D6C8DF490E1}\\InprocServer32] 1793126645
+#time=1dd6643245fb4da
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\CLSID\\{A8EDBF98-2442-42C5-85A1-AB05A580DF53}] 1793126645
+#time=1dd6643245fbad4
+@="wg_mpeg1_splitter"
+
+[Software\\Classes\\CLSID\\{A8EDBF98-2442-42C5-85A1-AB05A580DF53}\\InprocServer32] 1793126645
+#time=1dd6643245fbd22
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\CLSID\\{C9F285F8-4380-4121-971F-49A95316C27B}] 1793126645
+#time=1dd6643245fa1fc
+@="wg_mpeg_audio_decoder"
+
+[Software\\Classes\\CLSID\\{C9F285F8-4380-4121-971F-49A95316C27B}\\InprocServer32] 1793126645
+#time=1dd6643245fa45e
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\CLSID\\{E7889A8A-2083-4844-8370-5EE349B14503}] 1793126645
+#time=1dd6643245fe3c4
+@="wg_aac_decoder"
+
+[Software\\Classes\\CLSID\\{E7889A8A-2083-4844-8370-5EE349B14503}\\InprocServer32] 1793126645
+#time=1dd6643245fe612
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\CLSID\\{F9D8D64E-A144-47DC-8EE0-F53498372C29}] 1793126645
+#time=1dd6643245fcb1e
+@="GStreamer parser using decodebin"
+
+[Software\\Classes\\CLSID\\{F9D8D64E-A144-47DC-8EE0-F53498372C29}\\InprocServer32] 1793126645
+#time=1dd6643245fcd76
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\Media Type\\{e436eb83-524f-11ce-9f53-0020af0ba770}\\{ffffffff-128f-4dd1-ad22-becfa66ce7aa}] 1793126645
+#time=1dd664324df08ca
+"0"="0,1,00,0"
+"Source Filter"="{e436ebb5-524f-11ce-9f53-0020af0ba770}"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{083863F1-70DE-11D0-BD40-00A0C911CE86}\\Instance\\{F9D8D64E-A144-47DC-8EE0-F53498372C29}] 1793126649
+#time=1dd66432711d2c6
+"CLSID"="{F9D8D64E-A144-47DC-8EE0-F53498372C29}"
+"FilterData"=hex:02,00,00,00,ff,ff,5f,00,03,00,00,00,00,00,00,00,30,70,69,33,\
+  00,00,00,00,00,00,00,00,01,00,00,00,00,00,00,00,00,00,00,00,30,74,79,33,00,\
+  00,00,00,88,00,00,00,98,00,00,00,31,70,69,33,08,00,00,00,00,00,00,00,01,00,\
+  00,00,00,00,00,00,00,00,00,00,30,74,79,33,00,00,00,00,a8,00,00,00,98,00,00,\
+  00,32,70,69,33,08,00,00,00,00,00,00,00,01,00,00,00,00,00,00,00,00,00,00,00,\
+  30,74,79,33,00,00,00,00,b8,00,00,00,98,00,00,00,83,eb,36,e4,4f,52,ce,11,9f,\
+  53,00,20,af,0b,a7,70,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,61,75,\
+  64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,76,69,64,73,00,00,10,00,80,00,00,\
+  aa,00,38,9b,71
+"FriendlyName"="GStreamer splitter filter"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{1F1E273D-12C0-4B3A-8E9B-1933C2498AEA}] 1793126648
+#time=1dd6643267117c8
+@="wg_h264_decoder"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{1F1E273D-12C0-4B3A-8E9B-1933C2498AEA}\\InprocServer32] 1793126648
+#time=1dd664326711ae8
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{1F302877-AAAB-40A3-B9E0-9F48DAF35BC8}] 1793126648
+#time=1dd664326712d80
+@="wg_mp3_sink_factory"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{1F302877-AAAB-40A3-B9E0-9F48DAF35BC8}\\InprocServer32] 1793126648
+#time=1dd6643267130a0
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{272BFBFB-50D0-4078-B600-1E959C301337}] 1793126648
+#time=1dd66432670a162
+@="wg_avi_splitter"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{272BFBFB-50D0-4078-B600-1E959C301337}\\InprocServer32] 1793126648
+#time=1dd66432670a48c
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{317DF618-5E5A-468A-9F15-D827A9A08162}] 1793126648
+#time=1dd66432670ee56
+@="Generic Decodebin Byte Stream Handler"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{317DF618-5E5A-468A-9F15-D827A9A08162}\\InprocServer32] 1793126648
+#time=1dd66432670f20c
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{3F839EC7-5EA6-49E1-80C2-1EA300F8B0E0}] 1793126648
+#time=1dd66432670d8bc
+@="wg_wave_parser"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{3F839EC7-5EA6-49E1-80C2-1EA300F8B0E0}\\InprocServer32] 1793126648
+#time=1dd66432670dbd2
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{5B4D4E54-0620-4CF9-94AE-7823965C28B6}] 1793126648
+#time=1dd66432670f9b4
+@="wg_wma_decoder"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{5B4D4E54-0620-4CF9-94AE-7823965C28B6}\\InprocServer32] 1793126648
+#time=1dd66432670fcd4
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{5D5407D9-C6CA-4770-A7CC-27C0CB8A7627}] 1793126648
+#time=1dd664326713848
+@="wg_mpeg4_sink_factory"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{5D5407D9-C6CA-4770-A7CC-27C0CB8A7627}\\InprocServer32] 1793126648
+#time=1dd664326713b68
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{5ED2E5F6-BF3E-4180-83A4-4847CC5B4EA3}] 1793126648
+#time=1dd66432670b81e
+@="wg_mpeg_video_decoder"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{5ED2E5F6-BF3E-4180-83A4-4847CC5B4EA3}\\InprocServer32] 1793126648
+#time=1dd66432670bb34
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{62EE5DDB-4F52-48E2-8928-787B0253A0BC}] 1793126648
+#time=1dd664326710e86
+@="wg_wmv_decoder"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{62EE5DDB-4F52-48E2-8928-787B0253A0BC}\\InprocServer32] 1793126648
+#time=1dd664326711142
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{6C34DE69-4670-46CD-8CB4-1F2FA1DFFB65}] 1793126648
+#time=1dd664326712286
+@="wg_h264_encoder"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{6C34DE69-4670-46CD-8CB4-1F2FA1DFFB65}\\InprocServer32] 1793126648
+#time=1dd6643267125b0
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{84CD8E3E-B221-434A-8882-9D6C8DF490E1}] 1793126648
+#time=1dd66432670c2e6
+@="wg_mp3_decoder"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{84CD8E3E-B221-434A-8882-9D6C8DF490E1}\\InprocServer32] 1793126648
+#time=1dd66432670c5fc
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{A8EDBF98-2442-42C5-85A1-AB05A580DF53}] 1793126648
+#time=1dd66432670cdc2
+@="wg_mpeg1_splitter"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{A8EDBF98-2442-42C5-85A1-AB05A580DF53}\\InprocServer32] 1793126648
+#time=1dd66432670d11e
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{C9F285F8-4380-4121-971F-49A95316C27B}] 1793126648
+#time=1dd66432670ac34
+@="wg_mpeg_audio_decoder"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{C9F285F8-4380-4121-971F-49A95316C27B}\\InprocServer32] 1793126648
+#time=1dd66432670b03a
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{E7889A8A-2083-4844-8370-5EE349B14503}] 1793126648
+#time=1dd66432671047c
+@="wg_aac_decoder"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{E7889A8A-2083-4844-8370-5EE349B14503}\\InprocServer32] 1793126648
+#time=1dd664326710792
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{F9D8D64E-A144-47DC-8EE0-F53498372C29}] 1793126648
+#time=1dd66432670e3ac
+@="GStreamer parser using decodebin"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{F9D8D64E-A144-47DC-8EE0-F53498372C29}\\InprocServer32] 1793126648
+#time=1dd66432670e6b8
+@="C:\\windows\\system32\\winegstreamer.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\Wow6432Node\\Media Type\\{e436eb83-524f-11ce-9f53-0020af0ba770}\\{ffffffff-128f-4dd1-ad22-becfa66ce7aa}] 1793126649
+#time=1dd66432711a94a
+"0"="0,1,00,0"
+"Source Filter"="{e436ebb5-524f-11ce-9f53-0020af0ba770}"
+
+[Software\\Classes\\CLSID\\{1643E180-90F5-11CE-97D5-00AA0055595A}] 1793126645
+@="Color Space Converter"
+
+[Software\\Classes\\CLSID\\{1643E180-90F5-11CE-97D5-00AA0055595A}\\InprocServer32] 1793126645
+@="C:\\windows\\system32\\quartz.dll"
+"ThreadingModel"="Both"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{1643E180-90F5-11CE-97D5-00AA0055595A}] 1793126649
+@="Color Space Converter"
+
+[Software\\Classes\\Wow6432Node\\CLSID\\{1643E180-90F5-11CE-97D5-00AA0055595A}\\InprocServer32] 1793126649
+@="C:\\windows\\system32\\quartz.dll"
+"ThreadingModel"="Both"

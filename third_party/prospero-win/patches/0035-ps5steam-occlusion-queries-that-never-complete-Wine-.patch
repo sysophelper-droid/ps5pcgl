@@ -1,0 +1,232 @@
+From bb70de75defe06a83e62ab1d95b4398ccd411354 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 1 Nov 2026 22:20:00 +0100
+Subject: [PATCH 35/35] ps5steam: occlusion queries that never complete (Wine
+ patch 0996)
+
+Beyond: Two Souls reads its D3D11 occlusion queries back after every
+Present until GetData returns S_OK, with no limit; DXVK answers S_FALSE
+while RADV reports VK_NOT_READY, which it does until all sixteen render
+backends its PS5 winsys assumes have written. On the console the game
+showed about 20 frames, then spun with its sound playing.
+
+Wine patch 0996 (win32u) watches occlusion query pools: one that has
+given no complete result for PW_VK_OCCLUSION_TIMEOUT_MS (500 by default,
+0 off) while polled without VK_QUERY_RESULT_WAIT_BIT reads its not-ready
+queries with VK_QUERY_RESULT_PARTIAL_BIT and reports them available,
+until it completes one again. Counts on stderr: "wine-ps5: occlusion
+queries ...".
+---
+ ...cclusion-queries-that-never-complete.patch | 200 ++++++++++++++++++
+ 1 file changed, 200 insertions(+)
+ create mode 100644 wine/patches/0996-win32u-ps5-occlusion-queries-that-never-complete.patch
+
+diff --git a/wine/patches/0996-win32u-ps5-occlusion-queries-that-never-complete.patch b/wine/patches/0996-win32u-ps5-occlusion-queries-that-never-complete.patch
+new file mode 100644
+index 0000000..f6febdb
+--- /dev/null
++++ b/wine/patches/0996-win32u-ps5-occlusion-queries-that-never-complete.patch
+@@ -0,0 +1,200 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Sun, 1 Nov 2026 22:00:00 +0100
++Subject: [PATCH] win32u: ps5: occlusion queries that never complete
++
++Beyond: Two Souls reads up to 512 D3D11 occlusion queries back after
++every Present with ID3D11DeviceContext::GetData until it returns S_OK,
++with no limit and no sleep (the game's loop at 0x140c7c420). DXVK answers
++S_FALSE while vkGetQueryPoolResults says VK_NOT_READY, and RADV says that
++until every enabled render backend's slot of the query has its valid
++bit; the PS5 winsys assumes sixteen backends (provisional, not measured).
++On the console the game showed about 20 frames, then used 2.9 s of CPU a
++second with its sound playing and no frame again.
++
++The device's occlusion query pools are watched: a pool that has given no
++complete result for PW_VK_OCCLUSION_TIMEOUT_MS (500 by default, 0 turns
++this off) while it is polled without VK_QUERY_RESULT_WAIT_BIT has its
++not-ready queries read with VK_QUERY_RESULT_PARTIAL_BIT, the samples of
++the backends that wrote, and reported available, until it completes a
++query again. A pool that completes its queries never gets there. Counts
++only on stderr: "wine-ps5: occlusion queries ...".
++---
++diff --git a/dlls/win32u/vulkan.c b/dlls/win32u/vulkan.c
++--- a/dlls/win32u/vulkan.c
+++++ b/dlls/win32u/vulkan.c
++@@ -764,6 +764,162 @@
++     device->queue_count += create_info->queueCount;
++ }
++ 
+++#ifdef WINE_PS5_USER_DRIVER
+++#include <stdio.h>
+++#include <stdlib.h>
+++#include <time.h>
+++/* PS5 PC Game Launcher (0.2.0-ps5steam.11): occlusion queries that never
+++ * become available. A D3D11 game reads them back with ID3D11DeviceContext::
+++ * GetData until it returns S_OK (Beyond: Two Souls: no limit, no sleep, for
+++ * up to 512 queries after every Present); DXVK answers S_FALSE while
+++ * vkGetQueryPoolResults says VK_NOT_READY, and RADV says that until every
+++ * render backend's slot of the query has its valid bit, on the PS5 for the
+++ * sixteen backends its winsys assumes (radv_ps5_winsys.c: provisional until
+++ * measured). One slot never written, or a submission that never ends, and
+++ * the game spins forever with the GPU idle and its sound playing.
+++ *
+++ * So the device's occlusion pools are watched here: when a pool has given no
+++ * complete result for PW_VK_OCCLUSION_TIMEOUT_MS (500 by default; 0 turns
+++ * this off) while it is polled without VK_QUERY_RESULT_WAIT_BIT, a query
+++ * that is not ready is read with VK_QUERY_RESULT_PARTIAL_BIT -- the samples
+++ * of the backends that did write -- and reported available, until the pool
+++ * completes a query again. A pool that completes its queries never gets
+++ * here. The counts go to stderr (the session log's WINESERVER lines). */
+++enum { PS5_OCCLUSION_POOLS = 256 };
+++static struct { VkDevice device; VkQueryPool pool; ULONGLONG progress; } ps5_occlusion[PS5_OCCLUSION_POOLS];
+++static pthread_mutex_t ps5_occlusion_lock = PTHREAD_MUTEX_INITIALIZER;
+++static PFN_vkCreateQueryPool ps5_host_create_query_pool;
+++static PFN_vkDestroyQueryPool ps5_host_destroy_query_pool;
+++static PFN_vkGetQueryPoolResults ps5_host_get_query_pool_results;
+++static int ps5_occlusion_timeout_ms = -1;
+++static unsigned int ps5_occlusion_pools, ps5_occlusion_full;
+++static ULONGLONG ps5_occlusion_not_ready, ps5_occlusion_partial, ps5_occlusion_logged;
+++
+++static ULONGLONG ps5_occlusion_now_ms(void)
+++{
+++    struct timespec ts;
+++    clock_gettime( CLOCK_MONOTONIC, &ts );
+++    return (ULONGLONG)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+++}
+++
+++/* the lock held: pool's slot, or -1 */
+++static int ps5_occlusion_find( VkDevice device, VkQueryPool pool )
+++{
+++    for (int i = 0; i < PS5_OCCLUSION_POOLS; i++)
+++        if (ps5_occlusion[i].pool == pool && ps5_occlusion[i].device == device) return i;
+++    return -1;
+++}
+++
+++static VkResult ps5_vkCreateQueryPool( VkDevice device, const VkQueryPoolCreateInfo *info,
+++                                       const VkAllocationCallbacks *allocator, VkQueryPool *pool )
+++{
+++    VkResult res = ps5_host_create_query_pool( device, info, allocator, pool );
+++    int i;
+++
+++    if (res != VK_SUCCESS || !info || info->queryType != VK_QUERY_TYPE_OCCLUSION) return res;
+++    pthread_mutex_lock( &ps5_occlusion_lock );
+++    if ((i = ps5_occlusion_find( VK_NULL_HANDLE, VK_NULL_HANDLE )) >= 0)
+++    {
+++        ps5_occlusion[i].device = device;
+++        ps5_occlusion[i].pool = *pool;
+++        ps5_occlusion[i].progress = ps5_occlusion_now_ms();
+++        if (!ps5_occlusion_pools++)
+++            fprintf( stderr, "wine-ps5: occlusion queries watched timeout_ms=%d\n", ps5_occlusion_timeout_ms );
+++    }
+++    else if (!ps5_occlusion_full++) fprintf( stderr, "wine-ps5: occlusion queries more than %d pools\n", PS5_OCCLUSION_POOLS );
+++    pthread_mutex_unlock( &ps5_occlusion_lock );
+++    return res;
+++}
+++
+++static void ps5_vkDestroyQueryPool( VkDevice device, VkQueryPool pool, const VkAllocationCallbacks *allocator )
+++{
+++    int i;
+++
+++    if (pool != VK_NULL_HANDLE)
+++    {
+++        pthread_mutex_lock( &ps5_occlusion_lock );
+++        if ((i = ps5_occlusion_find( device, pool )) >= 0)
+++        {
+++            ps5_occlusion[i].device = VK_NULL_HANDLE;
+++            ps5_occlusion[i].pool = VK_NULL_HANDLE;
+++        }
+++        pthread_mutex_unlock( &ps5_occlusion_lock );
+++    }
+++    ps5_host_destroy_query_pool( device, pool, allocator );
+++}
+++
+++static VkResult ps5_vkGetQueryPoolResults( VkDevice device, VkQueryPool pool, uint32_t first, uint32_t count,
+++                                           size_t size, void *data, VkDeviceSize stride, VkQueryResultFlags flags )
+++{
+++    VkResult res = ps5_host_get_query_pool_results( device, pool, first, count, size, data, stride, flags );
+++    ULONGLONG now, partial = 0, not_ready = 0;
+++    BOOL stuck = FALSE;
+++    int i;
+++
+++    if ((res != VK_SUCCESS && res != VK_NOT_READY) ||
+++        (flags & (VK_QUERY_RESULT_WAIT_BIT | VK_QUERY_RESULT_PARTIAL_BIT))) return res;
+++    pthread_mutex_lock( &ps5_occlusion_lock );
+++    if ((i = ps5_occlusion_find( device, pool )) >= 0)
+++    {
+++        now = ps5_occlusion_now_ms();
+++        if (res == VK_SUCCESS) ps5_occlusion[i].progress = now;
+++        else
+++        {
+++            not_ready = ++ps5_occlusion_not_ready;
+++            stuck = now - ps5_occlusion[i].progress >= (ULONGLONG)ps5_occlusion_timeout_ms;
+++            if (stuck) partial = ++ps5_occlusion_partial;
+++        }
+++    }
+++    pthread_mutex_unlock( &ps5_occlusion_lock );
+++    if (!stuck) return res;
+++    res = ps5_host_get_query_pool_results( device, pool, first, count, size, data, stride,
+++                                           flags | VK_QUERY_RESULT_PARTIAL_BIT );
+++    if (res == VK_SUCCESS && (flags & VK_QUERY_RESULT_WITH_AVAILABILITY_BIT))
+++    {
+++        /* one value per occlusion query, then its availability */
+++        size_t value = (flags & VK_QUERY_RESULT_64_BIT) ? 8 : 4;
+++        for (uint32_t q = 0; q < count && (size_t)q * stride + 2 * value <= size; q++)
+++        {
+++            char *at = (char *)data + (size_t)q * stride + value;
+++            if (value == 8) *(uint64_t *)at = 1;
+++            else *(uint32_t *)at = 1;
+++        }
+++    }
+++    if (!(partial & (partial - 1)))
+++        fprintf( stderr, "wine-ps5: occlusion queries partial=%llu not_ready=%llu pools=%u timeout_ms=%d result=%d\n",
+++                 (unsigned long long)partial, (unsigned long long)not_ready, ps5_occlusion_pools,
+++                 ps5_occlusion_timeout_ms, res );
+++    return res;
+++}
+++
+++/* The device's query functions, once a device has its host functions. */
+++static void ps5_occlusion_hook( struct vulkan_device *device )
+++{
+++    if (ps5_occlusion_timeout_ms < 0)
+++    {
+++        const char *value = getenv( "PW_VK_OCCLUSION_TIMEOUT_MS" );
+++        long ms = value && *value ? strtol( value, NULL, 10 ) : 500;
+++        ps5_occlusion_timeout_ms = ms < 0 ? 0 : ms > 600000 ? 600000 : (int)ms;
+++        if (!ps5_occlusion_timeout_ms) fprintf( stderr, "wine-ps5: occlusion queries not watched\n" );
+++    }
+++    if (!ps5_occlusion_timeout_ms || !device->p_vkCreateQueryPool || !device->p_vkDestroyQueryPool ||
+++        !device->p_vkGetQueryPoolResults) return;
+++    pthread_mutex_lock( &ps5_occlusion_lock );
+++    if (!ps5_host_get_query_pool_results)
+++    {
+++        ps5_host_create_query_pool = device->p_vkCreateQueryPool;
+++        ps5_host_destroy_query_pool = device->p_vkDestroyQueryPool;
+++        ps5_host_get_query_pool_results = device->p_vkGetQueryPoolResults;
+++    }
+++    pthread_mutex_unlock( &ps5_occlusion_lock );
+++    /* one driver: every device's host functions are the same */
+++    if (device->p_vkGetQueryPoolResults != ps5_host_get_query_pool_results) return;
+++    device->p_vkCreateQueryPool = ps5_vkCreateQueryPool;
+++    device->p_vkDestroyQueryPool = ps5_vkDestroyQueryPool;
+++    device->p_vkGetQueryPoolResults = ps5_vkGetQueryPoolResults;
+++}
+++#endif
+++
++ static VkResult win32u_vkCreateDevice( VkPhysicalDevice client_physical_device, const VkDeviceCreateInfo *client_create_info,
++                                        const VkAllocationCallbacks *allocator, VkDevice *client_device_ptr )
++ {
++@@ -802,6 +958,9 @@
++     if (!device->p_##name) TRACE( "Device proc %s not found.\n", #name );
++     ALL_VK_DEVICE_FUNCS
++ #undef USE_VK_FUNC
+++#ifdef WINE_PS5_USER_DRIVER
+++    ps5_occlusion_hook( device );
+++#endif
++ 
++     for (i = 0; i < create_info->queueCreateInfoCount; i++) init_device_queues( device, create_info->pQueueCreateInfos + i, client_device );
++ 
++-- 
++2.43.0
+-- 
+2.55.0
+

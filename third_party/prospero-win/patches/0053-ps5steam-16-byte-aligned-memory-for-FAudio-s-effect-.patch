@@ -1,0 +1,103 @@
+From bcb5e5770385db45464fcad9f7fe378939519a4b Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 3 Nov 2026 16:46:18 +0100
+Subject: [PATCH] ps5steam: 16-byte aligned memory for FAudio's effect buffers
+ (Wine patch 1077)
+
+Metro: Last Light's own XAPO faulted on an 8-byte aligned buffer (movaps
+in 32-bit code): xaudio2's allocator hands FAudio 16-byte aligned blocks,
+as Windows' XAudio2 gives effects.
+---
+ ...2-hand-faudio-16-byte-aligned-memory.patch | 80 +++++++++++++++++++
+ 1 file changed, 80 insertions(+)
+ create mode 100644 wine/patches/1077-xaudio2-hand-faudio-16-byte-aligned-memory.patch
+
+diff --git a/wine/patches/1077-xaudio2-hand-faudio-16-byte-aligned-memory.patch b/wine/patches/1077-xaudio2-hand-faudio-16-byte-aligned-memory.patch
+new file mode 100644
+index 0000000..9577572
+--- /dev/null
++++ b/wine/patches/1077-xaudio2-hand-faudio-16-byte-aligned-memory.patch
+@@ -0,0 +1,80 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Tue, 3 Nov 2026 17:00:00 +0000
++Subject: [PATCH] xaudio2: Hand FAudio 16-byte aligned memory, as Windows'
++ XAudio2 gives effects.
++
++Metro: Last Light (32-bit) crashed at its first sound: its own XAPO loads
++the effect buffer with movaps, and FAudio's buffers came from
++CoTaskMemAlloc, 8-byte aligned in a 32-bit process (a general protection
++fault, "read access to FFFFFFFF"). Every block FAudio takes from xaudio2's
++allocator is now 16-byte aligned; the block CoTaskMemAlloc gave and the
++size are kept just before it, for free and realloc.
++
++Written for PS5 PC Game Launcher as Wine patch 1077 (LGPL-2.1-or-later).
++---
++ dlls/xaudio2_7/xaudio_allocator.c | 40 +++++++++++++++++++++++++++++---
++ 1 file changed, 37 insertions(+), 3 deletions(-)
++
++diff --git a/dlls/xaudio2_7/xaudio_allocator.c b/dlls/xaudio2_7/xaudio_allocator.c
++index 2f8e8e7..aff8bef 100644
++--- a/dlls/xaudio2_7/xaudio_allocator.c
+++++ b/dlls/xaudio2_7/xaudio_allocator.c
++@@ -17,22 +17,54 @@
++  */
++ 
++ #include <stdarg.h>
+++#include <string.h>
++ 
++ #define COBJMACROS
++ 
++ #include "ole2.h"
++ 
+++/* Windows' XAudio2 hands effects (XAPOs) 16-byte aligned buffers, and a game's own effect may use aligned SSE loads on
+++ * them (Metro: Last Light's movaps faulted on an 8-byte aligned buffer in 32-bit code): every block FAudio takes from
+++ * here is 16-byte aligned, the block CoTaskMemAlloc gave and its size kept just before it. */
+++struct aligned_header
+++{
+++    void *raw;
+++    size_t size;
+++};
+++
++ void* XAudio_Internal_Malloc(size_t size)
++ {
++-    return CoTaskMemAlloc(size);
+++    struct aligned_header *header;
+++    char *raw, *ptr;
+++
+++    if (size > ~(size_t)0 - 15 - sizeof(*header)) return NULL;
+++    if (!(raw = CoTaskMemAlloc(size + 15 + sizeof(*header)))) return NULL;
+++    ptr = (char *)(((UINT_PTR)raw + sizeof(*header) + 15) & ~(UINT_PTR)15);
+++    header = (struct aligned_header *)ptr - 1;
+++    header->raw = raw;
+++    header->size = size;
+++    return ptr;
++ }
++ 
++ void XAudio_Internal_Free(void* ptr)
++ {
++-    return CoTaskMemFree(ptr);
+++    if (ptr) CoTaskMemFree(((struct aligned_header *)ptr - 1)->raw);
++ }
++ 
++ void* XAudio_Internal_Realloc(void* ptr, size_t size)
++ {
++-    return CoTaskMemRealloc(ptr, size);
+++    void *copy;
+++    size_t old;
+++
+++    if (!ptr) return XAudio_Internal_Malloc(size);
+++    if (!size)
+++    {
+++        XAudio_Internal_Free(ptr);
+++        return NULL;
+++    }
+++    if (!(copy = XAudio_Internal_Malloc(size))) return NULL;
+++    old = ((struct aligned_header *)ptr - 1)->size;
+++    memcpy(copy, ptr, old < size ? old : size);
+++    XAudio_Internal_Free(ptr);
+++    return copy;
++ }
+-- 
+2.55.0
+

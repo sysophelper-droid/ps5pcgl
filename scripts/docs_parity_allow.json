@@ -1,0 +1,146 @@
+[
+ {
+  "file": "PLAN.md",
+  "check": "fences",
+  "detail": "code block 1 differs",
+  "reason": "architecture diagram: box labels are translated, the structure is the same"
+ },
+ {
+  "file": "docs/GAME_PRESETS_VERIFICATION.md",
+  "check": "paths",
+  "detail": "only PL: ps5pcgamelauncher/presets/preset-mysz.ps5pcgl",
+  "reason": "the exported file name comes from the preset name, which the trial gives per language (Mysz / Mouse)"
+ },
+ {
+  "file": "docs/GAME_PRESETS_VERIFICATION.md",
+  "check": "paths",
+  "detail": "only EN: ps5pcgamelauncher/presets/preset-mouse.ps5pcgl",
+  "reason": "the exported file name comes from the preset name, which the trial gives per language (Mysz / Mouse)"
+ },
+ {
+  "file": "docs/I18N.md",
+  "check": "fences",
+  "detail": "code block 1 differs",
+  "reason": "sample .lang file: each language shows its own catalogue (@code = pl/en, Polish plural forms one/few/many vs English one/other)"
+ },
+ {
+  "file": "docs/INSTALL_STORE.md",
+  "check": "fences",
+  "detail": "code block 1 differs",
+  "reason": "directory layout / pseudo-code with translated descriptions (same lines and names)"
+ },
+ {
+  "file": "docs/INSTALL_STORE.md",
+  "check": "fences",
+  "detail": "code block 2 differs",
+  "reason": "directory layout / pseudo-code with translated descriptions (same lines and names)"
+ },
+ {
+  "file": "docs/PLAN_E_H.md",
+  "check": "fences",
+  "detail": "code block 1 differs",
+  "reason": "architecture diagram: box labels are translated, the structure is the same"
+ },
+ {
+  "file": "docs/RUNTIME_10.md",
+  "check": "fences",
+  "detail": "code block 1 differs",
+  "reason": "log line format with a translated note in parentheses (contains =, so not stripped as a comment)"
+ },
+ {
+  "file": "docs/RUNTIME_12.md",
+  "check": "fences",
+  "detail": "code block 1 differs",
+  "reason": "decision pseudo-code with translated prose branches"
+ },
+ {
+  "file": "docs/RUNTIME_BUILD.md",
+  "check": "fences",
+  "detail": "code block 2 differs",
+  "reason": "package layout listing with translated descriptions in the right column"
+ },
+ {
+  "file": "docs/STEAM_CLOUD.md",
+  "check": "paths",
+  "detail": "only PL: %Korzeń%ścieżka/plik",
+  "reason": "placeholder path parts without <> (prefiks/prefix, %Korzeń%ścieżka/plik / %Root%path/file) are translated"
+ },
+ {
+  "file": "docs/STEAM_CLOUD.md",
+  "check": "paths",
+  "detail": "only PL: prefiks/drive_c/ProgramData",
+  "reason": "placeholder path parts without <> (prefiks/prefix, %Korzeń%ścieżka/plik / %Root%path/file) are translated"
+ },
+ {
+  "file": "docs/STEAM_CLOUD.md",
+  "check": "paths",
+  "detail": "only PL: prefiks/drive_c/users/prospero",
+  "reason": "placeholder path parts without <> (prefiks/prefix, %Korzeń%ścieżka/plik / %Root%path/file) are translated"
+ },
+ {
+  "file": "docs/STEAM_CLOUD.md",
+  "check": "paths",
+  "detail": "only PL: prefiks/drive_c/users/prospero/Documents",
+  "reason": "placeholder path parts without <> (prefiks/prefix, %Korzeń%ścieżka/plik / %Root%path/file) are translated"
+ },
+ {
+  "file": "docs/STEAM_CLOUD.md",
+  "check": "paths",
+  "detail": "only PL: prefiks/user.reg",
+  "reason": "placeholder path parts without <> (prefiks/prefix, %Korzeń%ścieżka/plik / %Root%path/file) are translated"
+ },
+ {
+  "file": "docs/STEAM_CLOUD.md",
+  "check": "paths",
+  "detail": "only EN: %Root%path/file",
+  "reason": "placeholder path parts without <> (prefiks/prefix, %Korzeń%ścieżka/plik / %Root%path/file) are translated"
+ },
+ {
+  "file": "docs/STEAM_CLOUD.md",
+  "check": "paths",
+  "detail": "only EN: prefix/drive_c/ProgramData",
+  "reason": "placeholder path parts without <> (prefiks/prefix, %Korzeń%ścieżka/plik / %Root%path/file) are translated"
+ },
+ {
+  "file": "docs/STEAM_CLOUD.md",
+  "check": "paths",
+  "detail": "only EN: prefix/drive_c/users/prospero",
+  "reason": "placeholder path parts without <> (prefiks/prefix, %Korzeń%ścieżka/plik / %Root%path/file) are translated"
+ },
+ {
+  "file": "docs/STEAM_CLOUD.md",
+  "check": "paths",
+  "detail": "only EN: prefix/drive_c/users/prospero/Documents",
+  "reason": "placeholder path parts without <> (prefiks/prefix, %Korzeń%ścieżka/plik / %Root%path/file) are translated"
+ },
+ {
+  "file": "docs/STEAM_CLOUD.md",
+  "check": "paths",
+  "detail": "only EN: prefix/user.reg",
+  "reason": "placeholder path parts without <> (prefiks/prefix, %Korzeń%ścieżka/plik / %Root%path/file) are translated"
+ },
+ {
+  "file": "docs/UI_2.md",
+  "check": "fences",
+  "detail": "code block 1 differs",
+  "reason": "data-flow diagram: labels are translated, the structure is the same"
+ },
+ {
+  "file": "docs/UI_RENDERER.md",
+  "check": "paths",
+  "detail": "only EN: batch.vert/frag",
+  "reason": "the English page keeps the Polish ASCII diagram verbatim and adds an English gloss that names these files"
+ },
+ {
+  "file": "docs/UI_RENDERER.md",
+  "check": "paths",
+  "detail": "only EN: draw_cpu.c",
+  "reason": "the English page keeps the Polish ASCII diagram verbatim and adds an English gloss that names these files"
+ },
+ {
+  "file": "docs/UI_RENDERER.md",
+  "check": "paths",
+  "detail": "only EN: ui_icons.c",
+  "reason": "the English page keeps the Polish ASCII diagram verbatim and adds an English gloss that names these files"
+ }
+]

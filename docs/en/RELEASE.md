@@ -1,0 +1,51 @@
+# Public release
+
+[Polska wersja](../RELEASE.md)
+
+The public repository on GitHub and the homebrew catalogs (recompstore.com, prosperostore.net). This document describes
+what goes into the repository, how private data is kept out, and what has to be done before a release.
+
+## What is public
+
+| Public | Local only (`.gitignore`) |
+| --- | --- |
+| `src/`, `console/`, `pe_helpers/`, `packaging/`, `scripts/`, `tests/`, `contract/`, `lang/`, `assets/`, `docker/`, `service/` | `.toolchain/`, `.local/`, `build/`, `dist/`, `logs/`, `.cache/` |
+| `third_party/` (the prospero-win fork as a patch series, locks, licenses) | `config/network.json`, `config/server-ca.pem` (this computer's network configuration) |
+| `README.md` (EN, the GitHub default), `README.pl.md`, `THIRD_PARTY.md`, `LICENSE` | `CLAUDE.md`, `.claude/`, `PROGRESS*`, `PLAN*` |
+| Technical documentation `docs/X.md` + `docs/en/X.md` | `docs/research/`, `NIGHT_PLAN_*`, `MORNING_*`, `BACKLOG*`, `PLAN_*`, `IMPLEMENTATION_LOG*`, `*_VERIFICATION.md` |
+
+Links from the public documentation to local files were turned into plain text.
+
+## Local data
+
+- `.local/console.env` — addresses for the scripts (`PS5_HOST=…`, `LOG_HOST=…`); read by `scripts/local_env.py`,
+  environment variables take precedence.
+- `.local/leak_terms.txt` — private words that must not appear in published files (one per line, case-insensitive).
+  Used by the scanner and the tests (`tests/leak_terms.py`); the list itself is never published.
+- `config/network.json` and `config/server-ca.pem` — created by `python3 scripts/service.py setup --host … --ps5 …`;
+  without them the build stops with a readable error.
+
+## Leak scanner
+
+`python3 scripts/leak_scan.py` checks the files git would publish: private IPv4 addresses, home paths, MAC addresses,
+words from `.local/leak_terms.txt`, files from private paths and files over 8 MiB. The hooks `.githooks/pre-commit`
+(`--staged`) and `.githooks/pre-push` (`--pushed`) are enabled with `git config core.hooksPath .githooks`. The
+documentation writes `$PS5_HOST` and `$LOG_HOST` instead of addresses.
+
+## Store requirements
+
+| Store | Requirements |
+| --- | --- |
+| prosperostore.net | A native title (`eboot.bin`, `sce_sys/param.json`), a `.zip` with the `<TITLEID>/` folder at the top, from a published GitHub release of a public repository; a new tag and a new asset for every version (no `latest`); `contentVersion` raised; an own Title ID (not someone else's); a square icon 512×512 (min. 256), up to 2 MiB; a license that allows redistribution; submitted as a PR with `apps/<TITLEID>.json` from the repository owner's account |
+| recompstore.com | A link to the GitHub repository, a description and pictures; no game files |
+
+## Before the first release
+
+1. A release build without this computer's addresses: a neutral `config/network.json` (`127.0.0.1`), no `--log-host`
+   (today the address from `config/network.json` is compiled into `network_config.h`).
+2. `contentId` in `packaging/sce_sys/param.json` without the `UP9000` prefix (Sony's prefix).
+3. The runtime downloaded by the app, with an own Title ID instead of upstream's `PPSA99995` (a separate stage).
+4. ~~Runtime `.33`: pin the fork after the changed test vectors of patch 0084~~ — done in `0.2.0-ps5steam.33`
+   ([RUNTIME_33.md](RUNTIME_33.md)).
+5. `python3 scripts/leak_scan.py` without findings, `make test` green, a check of a clone with only the tracked files.
+6. A 512×512 icon, a one-sentence description, release notes, tag `vX.Y.Z` and the `.zip` `PPSA99587-X.Y.Z.zip`.

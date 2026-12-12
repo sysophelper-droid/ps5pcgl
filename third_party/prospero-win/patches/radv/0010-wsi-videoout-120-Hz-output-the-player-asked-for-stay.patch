@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 15 Nov 2026 23:00:00 +0100
+Subject: [PATCH] wsi/videoout: 120 Hz output the player asked for stays on
+ under VRR
+
+RADV measures the vblank period right after VideoOut took 119.88 Hz and
+restores 59.94 Hz when the vblanks come more than 12.5 ms apart. Under
+VRR the display refreshes at its slowest while nothing flips, which is
+when that measurement runs, so a game asked for 120 Hz was put back to
+60 Hz on every VRR display (Playden's kit 0.20 fixed the same, its #98).
+
+With PW_PC5_HIGH_REFRESH=1, the player's own choice (a game's [display]
+refresh = 120 in PS5 PC Game Launcher), 119.88 Hz is kept whatever the
+idle period, and the log says so with the period measured. Without it
+(the title's param.json declaring the output) the check is as before.
+
+Written for PS5 PC Game Launcher as RADV patch 0010 (MIT, as Mesa).
+---
+ src/vulkan/wsi/wsi_common_videoout.c | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/src/vulkan/wsi/wsi_common_videoout.c b/src/vulkan/wsi/wsi_common_videoout.c
+index f648f1f..8db6b9d 100644
+--- a/src/vulkan/wsi/wsi_common_videoout.c
++++ b/src/vulkan/wsi/wsi_common_videoout.c
+@@ -440,7 +440,17 @@ videoout_open_locked(void)
+       out->high_frame_rate = configured == 0;
+       if (out->high_frame_rate) {
+          const uint64_t period = videoout_vblank_period_ns(out->handle);
+-         if (period > VIDEOOUT_HIGH_REFRESH_LIMIT_NS) {
++         /* PW_PC5_HIGH_REFRESH=1, the player's own choice: kept whatever the
++          * idle period. Under VRR the display refreshes at its slowest while
++          * nothing flips, so the vblanks measured before the first present
++          * come further apart than 119.88 Hz and the check below gave 120 Hz
++          * up for every game (as Playden's kit 0.20 found, its #98). */
++         const char *const wanted = getenv("PW_PC5_HIGH_REFRESH");
++         if (period > VIDEOOUT_HIGH_REFRESH_LIMIT_NS && wanted && !strcmp(wanted, "1")) {
++            fprintf(stderr,
++                    "wsi/videoout: presenting at 119.88 Hz as asked (an idle vblank every %.3f ms: VRR, or a TV "
++                    "at 60 Hz)\n", (double)period / 1e6);
++         } else if (period > VIDEOOUT_HIGH_REFRESH_LIMIT_NS) {
+             sceVideoOutConfigureOutput(out->handle, PS5_VIDEO_OUT_MODE_RESTORE, NULL, NULL, NULL);
+             out->high_frame_rate = false;
+             fprintf(stderr,
+-- 
+2.55.0
+

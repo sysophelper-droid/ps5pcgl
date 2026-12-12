@@ -1,0 +1,1088 @@
+From 8a97101c3c608898b961a28f63bd3af33d8bba57 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 16 Nov 2026 04:50:00 +0100
+Subject: [PATCH 68/72] ps5steam: D3DX9's effect compiler compiles (Wine
+ patches 1105-1106)
+
+ID3DXEffectCompiler was a stub in Wine: GetFunctionByName,
+CompileShader and CompileEffect failed, so games that build their
+shaders or effects through it at start drew nothing or stopped (BIT.TRIP
+RUNNER's shaders, Mini Ninjas' effects). Two Wine patches, authorship
+kept:
+
+- 1105 (Playden 1001, leolobato/prospero-win 88caebe = PC5 Wine 1011):
+  the compiler keeps the preprocessed source; GetFunctionByName finds a
+  function of it and CompileShader compiles it. Adapted: the name must be
+  an identifier (at most 256 characters, no locale), an empty source is
+  copied by its size, and D3DXCreateEffectCompilerFromFileW without an
+  include uses the from-file include, as D3DXCreateEffectFromFileExW
+  does.
+- 1106 (PC5 Wine 1015, fb458e5 patches/prospero-win/0149): CompileEffect
+  compiles the effect as fx_2_0 through D3DCompile, with the flags
+  D3DXCreateEffect uses for the DLL's SDK version (C_ASSERTs pin them);
+  wined3d's vkd3d-shader with our 1035-1039 writes the effect.
+
+Both add conformance tests to dlls/d3dx9_36/tests/effect.c (a function
+compiled by handle and by name, a #error source failing creation, an
+effect that D3DXCreateEffect loads, an effect that does not compile).
+The decisions are wine/ps5/d3dx9/pw_fx_function.h, staged beside
+d3dx9_36's effect.c by tools/build_wine_ps5.sh (and
+tools/build_host_wine.sh: effect.c includes it on every host) and in the
+configure stamp; host test test_pw_fx_function. d3dx9 was not among the
+PE modules: every d3dx9_24 ... d3dx9_43 (all built from d3dx9_36's
+source) joins them, so the runtime ships them instead of the release's.
+
+Ported from leolobato/prospero-win 88caebe
+wine/patches/1001-d3dx9-compile-a-function-of-the-source-in-effect-compiler-compileshader.patch
+and bornaradusin/PC5 fb458e5 patches/prospero-win/0149 (Wine 1015),
+LGPL-2.1-or-later.
+---
+ Makefile                                      |   4 +-
+ tests/test_build_wine_ps5.py                  |   7 +-
+ tests/test_pw_fx_function.c                   | 171 +++++++
+ tools/build_host_wine.sh                      |   5 +-
+ tools/build_wine_ps5.sh                       |  12 +-
+ ...rce-in-effect-compiler-compileshader.patch | 416 ++++++++++++++++++
+ ...ect-in-effect-compiler-compileeffect.patch | 219 +++++++++
+ wine/ps5/d3dx9/pw_fx_function.h               |  94 ++++
+ 8 files changed, 924 insertions(+), 4 deletions(-)
+ create mode 100644 tests/test_pw_fx_function.c
+ create mode 100644 wine/patches/1105-d3dx9-compile-a-function-of-the-source-in-effect-compiler-compileshader.patch
+ create mode 100644 wine/patches/1106-d3dx9-compile-the-effect-in-effect-compiler-compileeffect.patch
+ create mode 100644 wine/ps5/d3dx9/pw_fx_function.h
+
+diff --git a/Makefile b/Makefile
+index 40e583b..7afa5b2 100644
+--- a/Makefile
++++ b/Makefile
+@@ -159,8 +159,10 @@ $(eval $(call test_rule,test_pw_key_shared,tests/test_pw_key_shared.c,))
+ $(eval $(call test_rule,test_pw_net,tests/test_pw_net.c,))
+ $(eval $(call test_rule,test_pw_desktop_send,tests/test_pw_desktop_send.c,))
+ $(eval $(call test_rule,test_pw_console_nowin,tests/test_pw_console_nowin.c,))
++# PS5 PC Game Launcher (d3dx9, Wine patches 1105-1106): the effect compiler's decisions.
++$(eval $(call test_rule,test_pw_fx_function,tests/test_pw_fx_function.c,))
+ 
+-TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_desktop_send test_pw_console_nowin test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
++TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_desktop_send test_pw_console_nowin test_pw_fx_function test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+ 	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_wine_sink test_pw_dualsense \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index 2b80d24..c217c94 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -32,6 +32,9 @@ def check_patched_pe_staging() -> None:
+     assert 'PE_MODULES="$PE_MODULES iphlpapi"' in text
+     # 1102: msvcp80 and msvcp90 (ctype<char>::narrow as a vtable tail call) are patched PE modules.
+     assert 'PE_MODULES="$PE_MODULES msvcp80 msvcp90"' in text
++    # 1105-1106: every d3dx9 built from d3dx9_36's source (24-43) is a patched PE module.
++    added = ' '.join(re.findall(r'^PE_MODULES="\$PE_MODULES ([^"\n]+)"', text, re.M)).split()
++    assert all(f'd3dx9_{n}' in added for n in range(24, 44))
+     block = text.split('# The patched PE modules,', 1)[1].split('# The PRX link.', 1)[0]
+     block = block[block.index('rm -rf'):]
+     with tempfile.TemporaryDirectory() as directory:
+@@ -250,7 +253,8 @@ def check_vk_runtime_staging() -> None:
+                                      ('files', 'ntdll/unix', 'pw_disk_space.h'),
+                                      ('ntdll', 'ntdll', 'pw_ntdll_query.h'),
+                                      ('win32u', 'win32u', 'pw_desktop_send.h'),
+-                                     ('console', 'kernelbase', 'pw_console_nowin.h')]:
++                                     ('console', 'kernelbase', 'pw_console_nowin.h'),
++                                     ('d3dx9', 'd3dx9_36', 'pw_fx_function.h')]:
+             if f'wine/ps5/{family}/' not in block:
+                 continue
+             original = base / f'wine/ps5/{family}/{name}'
+@@ -289,6 +293,7 @@ def check_vk_runtime_staging() -> None:
+     assert '"$root/wine/ps5/ntdll/pw_ntdll_query.h"' in stamp
+     assert '"$root/wine/ps5/win32u/pw_desktop_send.h"' in stamp
+     assert '"$root/wine/ps5/console/pw_console_nowin.h"' in stamp
++    assert '"$root/wine/ps5/d3dx9/pw_fx_function.h"' in stamp
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_pw_fx_function.c b/tests/test_pw_fx_function.c
+new file mode 100644
+index 0000000..d60f607
+--- /dev/null
++++ b/tests/test_pw_fx_function.c
+@@ -0,0 +1,171 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (d3dx9): the effect compiler's decisions of Wine patches 1105-1106
++ * (wine/ps5/d3dx9/pw_fx_function.h, the code dlls/d3dx9_36/effect.c runs): which names
++ * GetFunctionByName hands a handle out for, the flags CompileEffect compiles with, and the size
++ * of the kept source's copy. */
++#include "../wine/ps5/d3dx9/pw_fx_function.h"
++#include <assert.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++/* The source as a counted buffer, without its terminating NUL, the way the compiler keeps it. */
++static int has(const char *source, const char *name)
++{
++    return pw_fx_has_function(source, strlen(source), name);
++}
++
++static void test_names(void)
++{
++    char longest[PW_FX_NAME_MAX + 2];
++
++    assert(pw_fx_name_length("vs_main") == 7);
++    assert(pw_fx_name_length("_x") == 2);
++    assert(pw_fx_name_length("a1") == 2);
++    assert(pw_fx_name_length("PS_Main_2") == 9);
++    assert(!pw_fx_name_length(NULL));
++    assert(!pw_fx_name_length(""));
++    assert(!pw_fx_name_length("1abc"));
++    assert(!pw_fx_name_length("vs main"));
++    assert(!pw_fx_name_length("vs_main()"));
++    assert(!pw_fx_name_length("("));
++    assert(!pw_fx_name_length("a.b"));
++    assert(!pw_fx_name_length("\xc3\xa9t\xc3\xa9"));
++    memset(longest, 'a', PW_FX_NAME_MAX);
++    longest[PW_FX_NAME_MAX] = 0;
++    assert(pw_fx_name_length(longest) == PW_FX_NAME_MAX);
++    longest[PW_FX_NAME_MAX] = 'a';
++    longest[PW_FX_NAME_MAX + 1] = 0;
++    assert(!pw_fx_name_length(longest));
++}
++
++static void test_functions(void)
++{
++    /* The BIT.TRIP RUNNER shape: two entry points, compiled by name. */
++    static const char runner[] =
++        "float4x4 wvp;\n"
++        "struct VS_OUT { float4 pos : POSITION; };\n"
++        "VS_OUT vs_main(float4 pos : POSITION) { VS_OUT o; o.pos = mul(pos, wvp); return o; }\n"
++        "float4 ps_main ( ) : COLOR { return 1; }\n";
++    static const char technique[] =
++        "technique t { pass p { VertexShader = compile vs_2_0 vs_main(); PixelShader = compile ps_2_0 ps_main\t\r\n(); } }";
++
++    assert(has(runner, "vs_main"));
++    assert(has(runner, "ps_main"));
++    assert(has(runner, "mul"));
++    /* Not functions, or not whole identifiers. */
++    assert(!has(runner, "wvp"));
++    assert(!has(runner, "VS_OUT"));
++    assert(!has(runner, "vs_mai"));
++    assert(!has(runner, "s_main"));
++    assert(!has(runner, "main"));
++    assert(!has(runner, "pos"));
++    assert(!has(runner, "missing"));
++    assert(!has(runner, "float4 ps_main"));
++    assert(!has(runner, "ps_main("));
++    assert(!has(runner, ""));
++    assert(!has(runner, NULL));
++    /* Called from a technique only, white space of every kind before '('. */
++    assert(has(technique, "vs_main"));
++    assert(has(technique, "ps_main"));
++    assert(!has(technique, "compile"));
++    assert(!has(technique, "vs_2_0"));
++    /* A constructor-like call is a call too: CompileShader then fails in the compiler. */
++    assert(has("return float4(0, 0, 0, 1);", "float4"));
++}
++
++static void test_bounds(void)
++{
++    /* The name at the very start and at the very end of the source. */
++    assert(has("f()", "f"));
++    assert(!has("f", "f"));
++    assert(!has("f ", "f"));
++    assert(!has("xf()", "f"));
++    assert(!has("f1()", "f"));
++    assert(has("x f()", "f"));
++    assert(has("x=f\n(", "f"));
++    /* A counted source: nothing past size is read, a '(' just beyond it does not count. */
++    {
++        const char buffer[] = "abc vs_main(";
++        assert(pw_fx_has_function(buffer, sizeof(buffer) - 1, "vs_main"));
++        assert(!pw_fx_has_function(buffer, sizeof(buffer) - 2, "vs_main"));
++        assert(!pw_fx_has_function(buffer, 6, "vs_main"));
++        assert(!pw_fx_has_function(buffer, 0, "vs_main"));
++        assert(!pw_fx_has_function(NULL, 10, "vs_main"));
++    }
++    /* A preprocessed source can hold NULs (and ends with one): they are not white space and do
++     * not end the scan. */
++    {
++        static const char nuls[] = "a\0b vs_main\0(\0 ps_main (";
++        assert(!pw_fx_has_function(nuls, sizeof(nuls), "vs_main"));
++        assert(pw_fx_has_function(nuls, sizeof(nuls), "ps_main"));
++        assert(pw_fx_has_function(nuls, sizeof(nuls) - 1, "ps_main"));
++    }
++    /* A source in a heap block of its exact size (AddressSanitizer catches a read past it). */
++    {
++        static const char text[] = "float4 g(float4 p) { return p; }";
++        size_t size = sizeof(text) - 1;
++        char *exact = malloc(size);
++
++        assert(exact);
++        memcpy(exact, text, size);
++        assert(pw_fx_has_function(exact, size, "g"));
++        assert(!pw_fx_has_function(exact, size, "p"));
++        assert(!pw_fx_has_function(exact, size, "return"));
++        free(exact);
++    }
++    /* A long run of near misses before the match. */
++    {
++        size_t size = 64 * 1024, at;
++        char *big = malloc(size);
++
++        assert(big);
++        for (at = 0; at + 8 <= size; at += 8) memcpy(big + at, "vs_mainx", 8);
++        assert(!pw_fx_has_function(big, size, "vs_main"));
++        /* Glued to the identifier before it, then on its own. */
++        memcpy(big + size - 8, "vs_main(", 8);
++        assert(!pw_fx_has_function(big, size, "vs_main"));
++        memcpy(big + size - 9, " vs_main(", 9);
++        assert(pw_fx_has_function(big, size, "vs_main"));
++        free(big);
++    }
++}
++
++static void test_flags(void)
++{
++    /* d3dx9effect.h / d3dcompiler.h values, as effect.c checks them with C_ASSERT. */
++    assert(PW_FX_NOT_CLONEABLE == 0x800u);
++    assert(PW_FX_LARGEADDRESSAWARE == 0x20000u);
++    assert(PW_FX_BACKWARDS_COMPATIBILITY == 0x1000u);
++    /* SDK 36 and older add backwards compatibility, newer libraries do not. */
++    assert(pw_fx_effect_compile_flags(0, 24) == 0x1000u);
++    assert(pw_fx_effect_compile_flags(0, 36) == 0x1000u);
++    assert(pw_fx_effect_compile_flags(0, 37) == 0);
++    assert(pw_fx_effect_compile_flags(0, 43) == 0);
++    /* The effect-only flags never reach the compiler; shader flags pass through. */
++    assert(pw_fx_effect_compile_flags(0x800u | 0x20000u, 43) == 0);
++    assert(pw_fx_effect_compile_flags(0x800u | 0x20000u, 36) == 0x1000u);
++    assert(pw_fx_effect_compile_flags(0x1u | 0x4u | 0x800u, 43) == (0x1u | 0x4u));
++    assert(pw_fx_effect_compile_flags(0x1000u, 43) == 0x1000u);
++    assert(pw_fx_effect_compile_flags(0xffffffffu, 43) == (0xffffffffu & ~0x20800u));
++    assert(pw_fx_effect_compile_flags(0xffffffffu, 36) == (0xffffffffu & ~0x20800u));
++}
++
++static void test_copy_size(void)
++{
++    assert(pw_fx_copy_size(0) == 1);
++    assert(pw_fx_copy_size(1) == 1);
++    assert(pw_fx_copy_size(4096) == 4096);
++}
++
++int main(void)
++{
++    test_names();
++    test_functions();
++    test_bounds();
++    test_flags();
++    test_copy_size();
++    printf("fx function passed: HLSL names and their bound, functions called or declared in a source and the "
++           "names that are not, the source's edges and NULs, CompileEffect's flags per SDK and the copy's size\n");
++    return 0;
++}
+diff --git a/tools/build_host_wine.sh b/tools/build_host_wine.sh
+index ce7bd22..10d044b 100755
+--- a/tools/build_host_wine.sh
++++ b/tools/build_host_wine.sh
+@@ -78,6 +78,9 @@ cp "$root/wine/ps5/ntdll/pw_ntdll_query.h" "$tree/dlls/ntdll/pw_ntdll_query.h" |
+ # PS5 PC Game Launcher (Wine patch 1103): kernelbase's console.c includes it on every host.
+ cp "$root/wine/ps5/console/pw_console_nowin.h" "$tree/dlls/kernelbase/pw_console_nowin.h" ||
+     fail "cannot stage the windowless console's rules"
++# PS5 PC Game Launcher (d3dx9, Wine patches 1105-1106): effect.c includes it on every host.
++cp "$root/wine/ps5/d3dx9/pw_fx_function.h" "$tree/dlls/d3dx9_36/pw_fx_function.h" ||
++    fail "cannot stage the effect compiler's decisions"
+ 
+ # winegstreamer's PE side is the console's media decoders and parsers (patch
+ # 0490), built here whether or not the PC has GStreamer; its Unix side and
+@@ -88,7 +91,7 @@ configure_args="--prefix=/usr --enable-archs=i386,x86_64 --disable-tests --enabl
+ stamp=$({ printf '%s\n' "$commit" "$configure_args"
+           for patch in $ordered; do cat "$patches/$patch"; done
+           cat "$root/wine/ps5/memory/pw_wine_vm.h" "$root/wine/ps5/ntdll/pw_ntdll_query.h" \
+-              "$root/wine/ps5/console/pw_console_nowin.h"; } | sha256sum | cut -c1-64)
++              "$root/wine/ps5/console/pw_console_nowin.h" "$root/wine/ps5/d3dx9/pw_fx_function.h"; } | sha256sum | cut -c1-64)
+ build=$work/build
+ if [ ! -f "$build/Makefile" ] || [ "$(cat "$build/.prospero-stamp" 2>/dev/null)" != "$stamp" ]; then
+     rm -rf "$build"
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 895d6c9..369892e 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -129,6 +129,11 @@ PE_MODULES="$PE_MODULES dinput dinput8 windows.gaming.input"
+ # PS5 PC Game Launcher 0.2.0-ps5steam.19 (1078, from PC5 0949): mmdevapi takes the driver's speakers each run, so a
+ # game's [audio] speakers (stereo, 5.1, 7.1) reaches DirectSound games in a prefix that once ran in stereo.
+ PE_MODULES="$PE_MODULES mmdevapi"
++# PS5 PC Game Launcher 0.2.0-ps5steam.21 (1105-1106, from Playden 1001 = PC5 1011 and PC5 1015): the effect compiler's
++# GetFunctionByName, CompileShader and CompileEffect, in every d3dx9 built from d3dx9_36's source (BIT.TRIP RUNNER,
++# Mini Ninjas). Its fx_2_0 effects come from wined3d's vkd3d-shader (1035-1039), which d3dcompiler_* calls.
++PE_MODULES="$PE_MODULES d3dx9_24 d3dx9_25 d3dx9_26 d3dx9_27 d3dx9_28 d3dx9_29 d3dx9_30 d3dx9_31 d3dx9_32 d3dx9_33"
++PE_MODULES="$PE_MODULES d3dx9_34 d3dx9_35 d3dx9_36 d3dx9_37 d3dx9_38 d3dx9_39 d3dx9_40 d3dx9_41 d3dx9_42 d3dx9_43"
+ # PS5 PC Game Launcher 0.2.0-ps5steam.19 (1081, pad_playstation): xinput1_3 (above) makes the title's controller a
+ # DualShock 4 in dualsense mode when the title sets PW_DUALSENSE_PAD=dualshock4.
+ # PS5 PC Game Launcher 0.2.0-ps5steam.21 (1087, from Playden's runtime 1018): iphlpapi lists the adapters without DNS
+@@ -341,6 +346,10 @@ cp "$root/wine/ps5/win32u/pw_desktop_send.h" "$tree/dlls/win32u/pw_desktop_send.
+ # PS5 PC Game Launcher (Wine patch 1103): a console program without a console window.
+ cp "$root/wine/ps5/console/pw_console_nowin.h" "$tree/dlls/kernelbase/pw_console_nowin.h" ||
+     fail "cannot stage the windowless console's rules"
++# PS5 PC Game Launcher (d3dx9, Wine patches 1105-1106): the effect compiler's decisions, which effect.c includes
++# (every d3dx9_NN builds it from d3dx9_36 through PARENTSRC).
++cp "$root/wine/ps5/d3dx9/pw_fx_function.h" "$tree/dlls/d3dx9_36/pw_fx_function.h" ||
++    fail "cannot stage the effect compiler's decisions"
+ 
+ cflags=${CFLAGS:--g -O2}
+ 
+@@ -355,7 +364,8 @@ stamp=$(
+           "$root/wine/ps5/files/pw_base_dirs.h" "$root"/wine/ps5/net/*.h \
+           "$root/wine/ps5/memory/pw_wine_vm.h" "$root/wine/ps5/files/pw_disk_space.h" \
+           "$root/wine/ps5/ntdll/pw_ntdll_query.h" "$root/wine/ps5/win32u/pw_desktop_send.h" \
+-          "$root/wine/ps5/console/pw_console_nowin.h"; } | sha256sum | cut -c1-64)
++          "$root/wine/ps5/console/pw_console_nowin.h" \
++          "$root/wine/ps5/d3dx9/pw_fx_function.h"; } | sha256sum | cut -c1-64)
+ build=$work/build
+ if [ ! -f "$build/Makefile" ] || [ "$(cat "$build/.prospero-stamp" 2>/dev/null)" != "$stamp" ]; then
+     rm -rf "$build"
+diff --git a/wine/patches/1105-d3dx9-compile-a-function-of-the-source-in-effect-compiler-compileshader.patch b/wine/patches/1105-d3dx9-compile-a-function-of-the-source-in-effect-compiler-compileshader.patch
+new file mode 100644
+index 0000000..0e36c5a
+--- /dev/null
++++ b/wine/patches/1105-d3dx9-compile-a-function-of-the-source-in-effect-compiler-compileshader.patch
+@@ -0,0 +1,416 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Sun, 8 Nov 2026 19:10:00 +0100
++Subject: [PATCH] d3dx9: Compile a function of the source in
++ ID3DXEffectCompiler::CompileShader.
++
++ID3DXEffectCompiler was a stub: GetFunctionByName returned NULL and
++CompileShader E_NOTIMPL. A game that builds its shaders from effect
++source this way fails every compile. BIT.TRIP RUNNER compiles each of
++its .fx shaders with D3DXCreateEffectCompiler, GetFunctionByName
++("vs_main", "ps_main") and CompileShader, then stops with "shader:
++failed to compile vertex shader".
++
++The compiler now preprocesses the source when it is made, with its
++defines and include interface, and keeps the result: the include
++interface may not outlive D3DXCreateEffectCompiler, and the
++preprocessor's messages are returned there. GetFunctionByName returns a
++handle, kept for the compiler's life, for a name the source calls as a
++function, and NULL for any other. CompileShader takes that handle or
++the function's name and compiles the function for the target as
++D3DXCompileShader does, with its constant table when asked. The other
++methods are still stubs.
++
++Adapted for PS5 PC Game Launcher (sysophelper):
++- the name test is pw_fx_has_function from the fork's
++  wine/ps5/d3dx9/pw_fx_function.h (staged beside effect.c by
++  tools/build_wine_ps5.sh, tested on the host by tests/test_pw_fx_function.c):
++  a name must be an HLSL identifier of at most 256 characters, so a
++  handle that is no name is read for at most 257 bytes, and no
++  locale-dependent isalnum is used;
++- an empty source (which Windows accepts, see test_create_effect_compiler)
++  still gets a buffer for its copy (pw_fx_copy_size), instead of
++  depending on malloc(0);
++- as the source is now preprocessed when the compiler is made,
++  D3DXCreateEffectCompilerFromFile without an include interface looks
++  for an #include beside the file, as D3DXCreateEffectFromFileEx does,
++  instead of failing to make the compiler;
++- conformance tests: test_effect_compiler_compile_shader (handles,
++  defines kept, vs_2_0/ps_2_0 with constant tables, a preprocessor
++  error failing the compiler with its messages, FromFile #include).
++
++Ported to PS5 PC Game Launcher as Wine patch 1105 from Playden (leolobato/prospero-win 88caebe, wine/patches/1001-d3dx9-compile-a-function-of-the-source-in-effect-compiler-compileshader.patch, LGPL-2.1-or-later); the same patch is PC5 Wine 1011 (bornaradusin/PC5 fb458e5, patches/prospero-win/0143).
++---
++ dlls/d3dx9_36/effect.c       | 138 ++++++++++++++++++++++++++++++++--
++ dlls/d3dx9_36/tests/effect.c | 140 +++++++++++++++++++++++++++++++++++
++ 2 files changed, 272 insertions(+), 6 deletions(-)
++
++diff --git a/dlls/d3dx9_36/effect.c b/dlls/d3dx9_36/effect.c
++index 4c2c5f9..50209df 100644
++--- a/dlls/d3dx9_36/effect.c
+++++ b/dlls/d3dx9_36/effect.c
++@@ -25,6 +25,9 @@
++ #include "d3dcompiler.h"
++ #include "winternl.h"
++ #include "wine/list.h"
+++/* PS5 PC Game Launcher: the effect compiler's decisions (wine/ps5/d3dx9/pw_fx_function.h in the
+++ * fork, staged here by tools/build_wine_ps5.sh). */
+++#include "pw_fx_function.h"
++ 
++ /* Constants for special INT/FLOAT conversation */
++ #define INT_FLOAT_MULTI 255.0f
++@@ -214,10 +217,24 @@ struct d3dx_effect_pool
++     ULONG64 version_counter;
++ };
++ 
+++struct effect_compiler_function
+++{
+++    struct list entry;
+++    char name[1];
+++};
+++
++ struct ID3DXEffectCompilerImpl
++ {
++     ID3DXEffectCompiler ID3DXEffectCompiler_iface;
++     LONG ref;
+++
+++    /* The source, preprocessed when the compiler was made: its includes and
+++     * defines are resolved then, as the caller's include interface may not
+++     * outlive that call. */
+++    char *data;
+++    SIZE_T data_size;
+++    /* The names GetFunctionByName handed out: a handle is one of them. */
+++    struct list functions;
++ };
++ 
++ static HRESULT d3dx9_effect_init_from_binary(struct d3dx_effect *effect,
++@@ -4646,6 +4663,11 @@ static ULONG WINAPI ID3DXEffectCompilerImpl_Release(ID3DXEffectCompiler *iface)
++ 
++     if (!refcount)
++     {
+++        struct effect_compiler_function *function, *next;
+++
+++        LIST_FOR_EACH_ENTRY_SAFE(function, next, &compiler->functions, struct effect_compiler_function, entry)
+++            free(function);
+++        free(compiler->data);
++         free(compiler);
++     }
++ 
++@@ -4760,11 +4782,37 @@ static D3DXHANDLE WINAPI ID3DXEffectCompilerImpl_GetFunction(ID3DXEffectCompiler
++     return NULL;
++ }
++ 
+++/* Whether the preprocessed source names a function called name: the name, an HLSL
+++ * identifier, as a whole identifier followed by an opening parenthesis
+++ * (pw_fx_has_function). */
+++static BOOL effect_compiler_has_function(const struct ID3DXEffectCompilerImpl *compiler, const char *name)
+++{
+++    return pw_fx_has_function(compiler->data, compiler->data_size, name);
+++}
+++
++ static D3DXHANDLE WINAPI ID3DXEffectCompilerImpl_GetFunctionByName(ID3DXEffectCompiler *iface, const char *name)
++ {
++-    FIXME("iface %p, name %s stub!\n", iface, debugstr_a(name));
+++    struct ID3DXEffectCompilerImpl *compiler = impl_from_ID3DXEffectCompiler(iface);
+++    struct effect_compiler_function *function;
+++    size_t length;
++ 
++-    return NULL;
+++    TRACE("iface %p, name %s.\n", iface, debugstr_a(name));
+++
+++    if (!name || !effect_compiler_has_function(compiler, name))
+++        return NULL;
+++
+++    LIST_FOR_EACH_ENTRY(function, &compiler->functions, struct effect_compiler_function, entry)
+++    {
+++        if (!strcmp(function->name, name))
+++            return (D3DXHANDLE)function->name;
+++    }
+++
+++    length = pw_fx_name_length(name);
+++    if (!(function = malloc(offsetof(struct effect_compiler_function, name[length + 1]))))
+++        return NULL;
+++    memcpy(function->name, name, length + 1);
+++    list_add_tail(&compiler->functions, &function->entry);
+++    return (D3DXHANDLE)function->name;
++ }
++ 
++ static D3DXHANDLE WINAPI ID3DXEffectCompilerImpl_GetAnnotation(ID3DXEffectCompiler *iface,
++@@ -5100,10 +5148,29 @@ static HRESULT WINAPI ID3DXEffectCompilerImpl_CompileShader(ID3DXEffectCompiler
++         const char *target, DWORD flags, ID3DXBuffer **shader, ID3DXBuffer **error_msgs,
++         ID3DXConstantTable **constant_table)
++ {
++-    FIXME("iface %p, function %p, target %s, flags %#lx, shader %p, error_msgs %p, constant_table %p stub!\n",
+++    struct ID3DXEffectCompilerImpl *compiler = impl_from_ID3DXEffectCompiler(iface);
+++    struct effect_compiler_function *entry;
+++    const char *name = NULL;
+++
+++    TRACE("iface %p, function %p, target %s, flags %#lx, shader %p, error_msgs %p, constant_table %p.\n",
++             iface, function, debugstr_a(target), flags, shader, error_msgs, constant_table);
++ 
++-    return E_NOTIMPL;
+++    LIST_FOR_EACH_ENTRY(entry, &compiler->functions, struct effect_compiler_function, entry)
+++    {
+++        if ((const char *)function == entry->name)
+++            name = entry->name;
+++    }
+++    /* As elsewhere in D3DX, a handle may also be the function's name. */
+++    if (!name && function && effect_compiler_has_function(compiler, (const char *)function))
+++        name = (const char *)function;
+++    if (!name || !target || !shader)
+++    {
+++        WARN("Invalid function %p, target %s or shader %p.\n", function, debugstr_a(target), shader);
+++        return D3DERR_INVALIDCALL;
+++    }
+++
+++    return D3DXCompileShader(compiler->data, compiler->data_size, NULL, NULL,
+++            name, target, flags, shader, error_msgs, constant_table);
++ }
++ 
++ static const struct ID3DXEffectCompilerVtbl ID3DXEffectCompiler_Vtbl =
++@@ -6820,8 +6887,36 @@ static HRESULT d3dx9_effect_compiler_init(struct ID3DXEffectCompilerImpl *compil
++ 
++     compiler->ID3DXEffectCompiler_iface.lpVtbl = &ID3DXEffectCompiler_Vtbl;
++     compiler->ref = 1;
+++    list_init(&compiler->functions);
++ 
++-    FIXME("ID3DXEffectCompiler implementation is only a stub.\n");
+++    /* Only CompileShader and GetFunctionByName are implemented: they compile
+++     * one function of the source as D3DXCompileShader would. */
+++    FIXME("ID3DXEffectCompiler implementation is incomplete.\n");
+++
+++    {
+++        ID3DBlob *preprocessed = NULL, *errors = NULL;
+++        HRESULT hr;
+++
+++        hr = D3DPreprocess(data, data_size, NULL, defines, include, &preprocessed, &errors);
+++        if (messages)
+++            *messages = errors;
+++        else if (errors)
+++            ID3D10Blob_Release(errors);
+++        if (FAILED(hr))
+++        {
+++            WARN("Failed to preprocess the effect, hr %#lx.\n", hr);
+++            return hr;
+++        }
+++        compiler->data_size = ID3D10Blob_GetBufferSize(preprocessed);
+++        /* An empty source makes an effect compiler on Windows too. */
+++        if (!(compiler->data = malloc(pw_fx_copy_size(compiler->data_size))))
+++        {
+++            ID3D10Blob_Release(preprocessed);
+++            return E_OUTOFMEMORY;
+++        }
+++        memcpy(compiler->data, ID3D10Blob_GetBufferPointer(preprocessed), compiler->data_size);
+++        ID3D10Blob_Release(preprocessed);
+++    }
++ 
++     return D3D_OK;
++ }
++@@ -6850,7 +6945,7 @@ HRESULT WINAPI D3DXCreateEffectCompiler(const char *data, UINT data_size, const
++     if (FAILED(hr))
++     {
++         WARN("Failed to initialize effect compiler\n");
++-        free(object);
+++        ID3DXEffectCompilerImpl_Release(&object->ID3DXEffectCompiler_iface);
++         return hr;
++     }
++ 
++@@ -7143,6 +7238,37 @@ HRESULT WINAPI D3DXCreateEffectCompilerFromFileW(const WCHAR *srcfile, const D3D
++     if (!srcfile)
++         return D3DERR_INVALIDCALL;
++ 
+++    if (!include)
+++    {
+++        struct d3dx_include_from_file include_from_file;
+++        const void *data;
+++        unsigned int data_size;
+++        char *filename_a;
+++
+++        /* The source is preprocessed when the compiler is made: an #include in it is
+++         * looked for beside the file, as D3DXCreateEffectFromFileEx does. */
+++        include_from_file.ID3DXInclude_iface.lpVtbl = &d3dx_include_from_file_vtbl;
+++        include = &include_from_file.ID3DXInclude_iface;
+++        size = WideCharToMultiByte(CP_ACP, 0, srcfile, -1, NULL, 0, NULL, NULL);
+++        if (!(filename_a = malloc(size)))
+++            return E_OUTOFMEMORY;
+++        WideCharToMultiByte(CP_ACP, 0, srcfile, -1, filename_a, size, NULL, NULL);
+++
+++        EnterCriticalSection(&from_file_mutex);
+++        ret = ID3DXInclude_Open(include, D3DXINC_LOCAL, filename_a, NULL, &data, &data_size);
+++        if (FAILED(ret))
+++        {
+++            LeaveCriticalSection(&from_file_mutex);
+++            free(filename_a);
+++            return D3DXERR_INVALIDDATA;
+++        }
+++        ret = D3DXCreateEffectCompiler(data, data_size, defines, include, flags, compiler, messages);
+++        ID3DXInclude_Close(include, data);
+++        LeaveCriticalSection(&from_file_mutex);
+++        free(filename_a);
+++        return ret;
+++    }
+++
++     ret = map_view_of_file(srcfile, &buffer, &size);
++ 
++     if (FAILED(ret))
++diff --git a/dlls/d3dx9_36/tests/effect.c b/dlls/d3dx9_36/tests/effect.c
++index 2b9f607..f98cf68 100644
++--- a/dlls/d3dx9_36/tests/effect.c
+++++ b/dlls/d3dx9_36/tests/effect.c
++@@ -508,6 +508,145 @@ done:
++     ok(!refcount, "Got unexpected refcount %lu.\n", refcount);
++ }
++ 
+++static const char effect_compiler_source[] =
+++    "float4 colour;\n"
+++    "float4 vs_main(float4 pos : POSITION) : POSITION { return pos * SCALE; }\n"
+++    "float4 ps_main() : COLOR { return colour; }\n"
+++    "technique t\n"
+++    "{\n"
+++    "    pass p\n"
+++    "    {\n"
+++    "        VertexShader = compile vs_2_0 vs_main();\n"
+++    "        PixelShader = compile ps_2_0 ps_main();\n"
+++    "    }\n"
+++    "}\n";
+++static const D3DXMACRO effect_compiler_defines[] = {{"SCALE", "2.0"}, {NULL, NULL}};
+++
+++/* GetFunctionByName and CompileShader (BIT.TRIP RUNNER builds its shaders this way). */
+++static void test_effect_compiler_compile_shader(void)
+++{
+++    static const char include_source[] = "#define SCALE 3.0\n";
+++    static const char error_source[] = "#error effect compiler test\nfloat4 f() : COLOR { return 0; }\n";
+++    static const char file_source[] =
+++        "#include \"effect_compiler.h\"\n"
+++        "float4 vs_main(float4 pos : POSITION) : POSITION { return pos * SCALE; }\n";
+++    ID3DXConstantTable *constants;
+++    ID3DXEffectCompiler *compiler;
+++    ID3DXBuffer *shader, *messages;
+++    char filename[MAX_PATH];
+++    D3DXHANDLE hvs, hps, h;
+++    ULONG refcount;
+++    HRESULT hr;
+++
+++    messages = (ID3DXBuffer *)0xdeadbeef;
+++    hr = D3DXCreateEffectCompiler(effect_compiler_source, sizeof(effect_compiler_source) - 1,
+++            effect_compiler_defines, NULL, 0, &compiler, &messages);
+++    ok(hr == D3D_OK, "Unexpected hr %#lx.\n", hr);
+++    ok(messages != (ID3DXBuffer *)0xdeadbeef, "Messages were not set.\n");
+++    if (messages && messages != (ID3DXBuffer *)0xdeadbeef)
+++        ID3DXBuffer_Release(messages);
+++    if (FAILED(hr))
+++        return;
+++
+++    hvs = compiler->lpVtbl->GetFunctionByName(compiler, "vs_main");
+++    ok(!!hvs, "Unexpected handle %p.\n", hvs);
+++    h = compiler->lpVtbl->GetFunctionByName(compiler, "vs_main");
+++    ok(h == hvs, "Unexpected handle %p, expected %p.\n", h, hvs);
+++    hps = compiler->lpVtbl->GetFunctionByName(compiler, "ps_main");
+++    ok(!!hps && hps != hvs, "Unexpected handle %p.\n", hps);
+++    h = compiler->lpVtbl->GetFunctionByName(compiler, "missing");
+++    ok(!h, "Unexpected handle %p.\n", h);
+++    h = compiler->lpVtbl->GetFunctionByName(compiler, "colour");
+++    ok(!h, "Unexpected handle %p.\n", h);
+++    h = compiler->lpVtbl->GetFunctionByName(compiler, "vs_mai");
+++    ok(!h, "Unexpected handle %p.\n", h);
+++
+++    /* SCALE comes from the defines given when the compiler was made. */
+++    shader = NULL;
+++    constants = NULL;
+++    hr = compiler->lpVtbl->CompileShader(compiler, hvs, "vs_2_0", 0, &shader, NULL, &constants);
+++    ok(hr == D3D_OK, "Unexpected hr %#lx.\n", hr);
+++    if (SUCCEEDED(hr))
+++    {
+++        ok(*(DWORD *)ID3DXBuffer_GetBufferPointer(shader) == D3DVS_VERSION(2, 0),
+++                "Unexpected version %#lx.\n", *(DWORD *)ID3DXBuffer_GetBufferPointer(shader));
+++        ok(!!constants, "No constant table.\n");
+++        ID3DXBuffer_Release(shader);
+++        if (constants)
+++            ID3DXConstantTable_Release(constants);
+++    }
+++
+++    shader = NULL;
+++    constants = NULL;
+++    hr = compiler->lpVtbl->CompileShader(compiler, hps, "ps_2_0", 0, &shader, NULL, &constants);
+++    ok(hr == D3D_OK, "Unexpected hr %#lx.\n", hr);
+++    if (SUCCEEDED(hr))
+++    {
+++        ok(*(DWORD *)ID3DXBuffer_GetBufferPointer(shader) == D3DPS_VERSION(2, 0),
+++                "Unexpected version %#lx.\n", *(DWORD *)ID3DXBuffer_GetBufferPointer(shader));
+++        ok(!!constants, "No constant table.\n");
+++        if (constants)
+++        {
+++            h = ID3DXConstantTable_GetConstantByName(constants, NULL, "colour");
+++            ok(!!h, "Constant colour was not found.\n");
+++            ID3DXConstantTable_Release(constants);
+++        }
+++        ID3DXBuffer_Release(shader);
+++    }
+++
+++    shader = NULL;
+++    hr = compiler->lpVtbl->CompileShader(compiler, NULL, "vs_2_0", 0, &shader, NULL, NULL);
+++    ok(FAILED(hr), "Unexpected hr %#lx.\n", hr);
+++    ok(!shader, "Unexpected shader %p.\n", shader);
+++
+++    refcount = compiler->lpVtbl->Release(compiler);
+++    ok(!refcount, "Got unexpected refcount %lu.\n", refcount);
+++
+++    /* The source is preprocessed when the compiler is made: an error there fails it, with the
+++     * preprocessor's messages. */
+++    compiler = (ID3DXEffectCompiler *)0xdeadbeef;
+++    messages = NULL;
+++    hr = D3DXCreateEffectCompiler(error_source, sizeof(error_source) - 1, NULL, NULL, 0, &compiler, &messages);
+++    ok(FAILED(hr), "Unexpected hr %#lx.\n", hr);
+++    ok(!!messages, "No messages.\n");
+++    if (messages)
+++        ID3DXBuffer_Release(messages);
+++    if (SUCCEEDED(hr))
+++        compiler->lpVtbl->Release(compiler);
+++
+++    /* An #include of a file is looked for beside it when no include interface is given. */
+++    if (!create_file("effect_compiler.fx", file_source, sizeof(file_source) - 1, filename))
+++    {
+++        skip("Couldn't create temporary file, skipping test.\n");
+++        return;
+++    }
+++    create_file("effect_compiler.h", include_source, sizeof(include_source) - 1, NULL);
+++
+++    messages = NULL;
+++    hr = D3DXCreateEffectCompilerFromFileA(filename, NULL, NULL, 0, &compiler, &messages);
+++    ok(hr == D3D_OK, "Unexpected hr %#lx.\n", hr);
+++    if (messages)
+++    {
+++        trace("D3DXCreateEffectCompilerFromFileA messages:\n%s", (char *)ID3DXBuffer_GetBufferPointer(messages));
+++        ID3DXBuffer_Release(messages);
+++    }
+++    if (SUCCEEDED(hr))
+++    {
+++        hvs = compiler->lpVtbl->GetFunctionByName(compiler, "vs_main");
+++        ok(!!hvs, "Unexpected handle %p.\n", hvs);
+++        shader = NULL;
+++        hr = compiler->lpVtbl->CompileShader(compiler, hvs, "vs_2_0", 0, &shader, NULL, NULL);
+++        ok(hr == D3D_OK, "Unexpected hr %#lx.\n", hr);
+++        if (shader)
+++            ID3DXBuffer_Release(shader);
+++        refcount = compiler->lpVtbl->Release(compiler);
+++        ok(!refcount, "Got unexpected refcount %lu.\n", refcount);
+++    }
+++
+++    delete_file("effect_compiler.fx");
+++    delete_file("effect_compiler.h");
+++}
+++
++ /*
++  * Parameter value test
++  */
++@@ -9284,6 +9423,7 @@ START_TEST(effect)
++ 
++     test_create_effect_and_pool(device);
++     test_create_effect_compiler();
+++    test_effect_compiler_compile_shader();
++     test_effect_parameter_value(device);
++     test_effect_setvalue_object(device);
++     test_effect_variable_names(device);
++-- 
++2.43.0
++
+diff --git a/wine/patches/1106-d3dx9-compile-the-effect-in-effect-compiler-compileeffect.patch b/wine/patches/1106-d3dx9-compile-the-effect-in-effect-compiler-compileeffect.patch
+new file mode 100644
+index 0000000..22887be
+--- /dev/null
++++ b/wine/patches/1106-d3dx9-compile-the-effect-in-effect-compiler-compileeffect.patch
+@@ -0,0 +1,219 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Fri, 13 Nov 2026 09:00:00 +0000
++Subject: [PATCH] d3dx9: Compile the effect in
++ ID3DXEffectCompiler::CompileEffect.
++
++CompileEffect was a stub that returned E_NOTIMPL and left the output
++buffer unset. Mini Ninjas builds its effects with
++D3DXCreateEffectCompiler and CompileEffect, then reads the size of the
++buffer it gets back, and crashed reading address 0x10. The effect is
++now compiled to an fx_2_0 binary from the source the compiler kept, as
++d3dx9_effect_init compiles an ASCII effect for D3DXCreateEffect, with
++the same flags; a failed compile is logged with the compiler's
++messages and returned to the caller.
++
++Adapted for PS5 PC Game Launcher (sysophelper): the flags come from
++pw_fx_effect_compile_flags in the fork's wine/ps5/d3dx9/pw_fx_function.h
++(tested on the host by tests/test_pw_fx_function.c; its constants are
++checked against d3dx9effect.h and d3dcompiler.h with C_ASSERT), and
++the fx_2_0 binary comes from our vkd3d-shader with the fx_2_0 pass
++assignments, sampler states, TRUE/FALSE states, NULL shader/texture
++states and ps_1_x-as-ps_2_0 shaders of Wine patches 1035-1039, so the
++effect Mini Ninjas compiles is the one D3DXCreateEffect builds from the
++same text. Conformance test: test_effect_compiler_compile_effect (an
++fx_2_0 binary that D3DXCreateEffect takes, with its technique and
++parameter; an effect that does not compile fails with the compiler's
++messages).
++
++Ported to PS5 PC Game Launcher as Wine patch 1106 from PC5 (bornaradusin/PC5 fb458e5, patches/prospero-win/0149, its wine/patches/1015-d3dx9-compile-the-effect-in-effect-compiler-compileeffect.patch, LGPL-2.1-or-later).
++---
++ dlls/d3dx9_36/effect.c       | 50 ++++++++++++++++++--
++ dlls/d3dx9_36/tests/effect.c | 88 ++++++++++++++++++++++++++++++++++++
++ 2 files changed, 134 insertions(+), 4 deletions(-)
++
++diff --git a/dlls/d3dx9_36/effect.c b/dlls/d3dx9_36/effect.c
++index 50209df..1b8eca7 100644
++--- a/dlls/d3dx9_36/effect.c
+++++ b/dlls/d3dx9_36/effect.c
++@@ -29,6 +29,10 @@
++  * fork, staged here by tools/build_wine_ps5.sh). */
++ #include "pw_fx_function.h"
++ 
+++C_ASSERT(PW_FX_NOT_CLONEABLE == D3DXFX_NOT_CLONEABLE);
+++C_ASSERT(PW_FX_LARGEADDRESSAWARE == D3DXFX_LARGEADDRESSAWARE);
+++C_ASSERT(PW_FX_BACKWARDS_COMPATIBILITY == D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY);
+++
++ /* Constants for special INT/FLOAT conversation */
++ #define INT_FLOAT_MULTI 255.0f
++ #define INT_FLOAT_MULTI_INVERSE (1/INT_FLOAT_MULTI)
++@@ -5139,9 +5143,46 @@ static HRESULT WINAPI ID3DXEffectCompilerImpl_GetLiteral(ID3DXEffectCompiler *if
++ static HRESULT WINAPI ID3DXEffectCompilerImpl_CompileEffect(ID3DXEffectCompiler *iface, DWORD flags,
++         ID3DXBuffer **effect, ID3DXBuffer **error_msgs)
++ {
++-    FIXME("iface %p, flags %#lx, effect %p, error_msgs %p stub!\n", iface, flags, effect, error_msgs);
+++    struct ID3DXEffectCompilerImpl *compiler = impl_from_ID3DXEffectCompiler(iface);
+++    ID3DBlob *bytecode = NULL, *errors = NULL;
+++    HRESULT hr;
++ 
++-    return E_NOTIMPL;
+++    TRACE("iface %p, flags %#lx, effect %p, error_msgs %p.\n", iface, flags, effect, error_msgs);
+++
+++    if (!effect)
+++    {
+++        WARN("Invalid effect %p.\n", effect);
+++        return D3DERR_INVALIDCALL;
+++    }
+++    *effect = NULL;
+++    if (error_msgs)
+++        *error_msgs = NULL;
+++
+++    /* The binary effect D3DXCreateEffect takes, compiled as it compiles an ASCII
+++     * effect (d3dx9_effect_init) from the source kept when the compiler was made. */
+++    hr = D3DCompile(compiler->data, compiler->data_size, NULL, NULL, NULL, NULL, "fx_2_0",
+++            pw_fx_effect_compile_flags(flags, D3DX_SDK_VERSION), 0, &bytecode, &errors);
+++    if (FAILED(hr))
+++        FIXME("Failed to compile the effect, hr %#lx: %s\n", hr,
+++                errors ? debugstr_a(ID3D10Blob_GetBufferPointer(errors)) : "no messages");
+++    if (error_msgs)
+++        *error_msgs = (ID3DXBuffer *)errors;
+++    else if (errors)
+++        ID3D10Blob_Release(errors);
+++    if (FAILED(hr))
+++    {
+++        if (bytecode)
+++            ID3D10Blob_Release(bytecode);
+++        return hr;
+++    }
+++    if (!bytecode)
+++    {
+++        FIXME("No output from effect compilation.\n");
+++        return D3DERR_INVALIDCALL;
+++    }
+++
+++    *effect = (ID3DXBuffer *)bytecode;
+++    return D3D_OK;
++ }
++ 
++ static HRESULT WINAPI ID3DXEffectCompilerImpl_CompileShader(ID3DXEffectCompiler *iface, D3DXHANDLE function,
++@@ -6889,8 +6930,9 @@ static HRESULT d3dx9_effect_compiler_init(struct ID3DXEffectCompilerImpl *compil
++     compiler->ref = 1;
++     list_init(&compiler->functions);
++ 
++-    /* Only CompileShader and GetFunctionByName are implemented: they compile
++-     * one function of the source as D3DXCompileShader would. */
+++    /* Only CompileShader, GetFunctionByName and CompileEffect are implemented:
+++     * they compile one function of the source as D3DXCompileShader would, or the
+++     * whole effect as D3DXCreateEffect would. */
++     FIXME("ID3DXEffectCompiler implementation is incomplete.\n");
++ 
++     {
++diff --git a/dlls/d3dx9_36/tests/effect.c b/dlls/d3dx9_36/tests/effect.c
++index f98cf68..db9e79d 100644
++--- a/dlls/d3dx9_36/tests/effect.c
+++++ b/dlls/d3dx9_36/tests/effect.c
++@@ -647,6 +647,93 @@ static void test_effect_compiler_compile_shader(void)
++     delete_file("effect_compiler.h");
++ }
++ 
+++/* CompileEffect (Mini Ninjas builds its effects this way). */
+++static void test_effect_compiler_compile_effect(IDirect3DDevice9 *device)
+++{
+++    static const char bad_source[] =
+++        "float4 f() : COLOR { return undeclared; }\n"
+++        "technique t { pass p { PixelShader = compile ps_2_0 f(); } }\n";
+++    ID3DXEffectCompiler *compiler;
+++    ID3DXBuffer *buffer, *messages;
+++    ID3DXEffect *effect;
+++    D3DXHANDLE h;
+++    ULONG refcount;
+++    HRESULT hr;
+++
+++    hr = D3DXCreateEffectCompiler(effect_compiler_source, sizeof(effect_compiler_source) - 1,
+++            effect_compiler_defines, NULL, 0, &compiler, NULL);
+++    ok(hr == D3D_OK, "Unexpected hr %#lx.\n", hr);
+++    if (FAILED(hr))
+++        return;
+++
+++    hr = compiler->lpVtbl->CompileEffect(compiler, 0, NULL, NULL);
+++    ok(FAILED(hr), "Unexpected hr %#lx.\n", hr);
+++
+++    buffer = NULL;
+++    messages = NULL;
+++    hr = compiler->lpVtbl->CompileEffect(compiler, 0, &buffer, &messages);
+++    ok(hr == D3D_OK, "Unexpected hr %#lx.\n", hr);
+++    if (messages)
+++    {
+++        trace("CompileEffect messages:\n%s", (char *)ID3DXBuffer_GetBufferPointer(messages));
+++        ID3DXBuffer_Release(messages);
+++    }
+++    ok(!!buffer, "No effect.\n");
+++    if (buffer)
+++    {
+++        ok(ID3DXBuffer_GetBufferSize(buffer) > sizeof(DWORD), "Unexpected size %lu.\n",
+++                ID3DXBuffer_GetBufferSize(buffer));
+++        ok(*(DWORD *)ID3DXBuffer_GetBufferPointer(buffer) == 0xfeff0901, "Unexpected tag %#lx.\n",
+++                *(DWORD *)ID3DXBuffer_GetBufferPointer(buffer));
+++
+++        /* The binary is an effect D3DXCreateEffect takes. */
+++        effect = NULL;
+++        hr = D3DXCreateEffect(device, ID3DXBuffer_GetBufferPointer(buffer), ID3DXBuffer_GetBufferSize(buffer),
+++                NULL, NULL, 0, NULL, &effect, NULL);
+++        ok(hr == D3D_OK, "Unexpected hr %#lx.\n", hr);
+++        if (effect)
+++        {
+++            h = effect->lpVtbl->GetTechniqueByName(effect, "t");
+++            ok(!!h, "Technique t was not found.\n");
+++            h = effect->lpVtbl->GetParameterByName(effect, NULL, "colour");
+++            ok(!!h, "Parameter colour was not found.\n");
+++            refcount = effect->lpVtbl->Release(effect);
+++            ok(!refcount, "Got unexpected refcount %lu.\n", refcount);
+++        }
+++        ID3DXBuffer_Release(buffer);
+++    }
+++
+++    refcount = compiler->lpVtbl->Release(compiler);
+++    ok(!refcount, "Got unexpected refcount %lu.\n", refcount);
+++
+++    /* An effect that does not compile fails with the compiler's messages (native may already
+++     * fail when the compiler is made). */
+++    messages = NULL;
+++    hr = D3DXCreateEffectCompiler(bad_source, sizeof(bad_source) - 1, NULL, NULL, 0, &compiler, &messages);
+++    if (messages)
+++        ID3DXBuffer_Release(messages);
+++    if (FAILED(hr))
+++        return;
+++    buffer = NULL;
+++    messages = NULL;
+++    hr = compiler->lpVtbl->CompileEffect(compiler, 0, &buffer, &messages);
+++    ok(FAILED(hr), "Unexpected hr %#lx.\n", hr);
+++    ok(!!messages, "No messages.\n");
+++    if (messages)
+++        ID3DXBuffer_Release(messages);
+++    if (buffer)
+++        ID3DXBuffer_Release(buffer);
+++
+++    buffer = NULL;
+++    hr = compiler->lpVtbl->CompileEffect(compiler, 0, &buffer, NULL);
+++    ok(FAILED(hr), "Unexpected hr %#lx.\n", hr);
+++    if (buffer)
+++        ID3DXBuffer_Release(buffer);
+++
+++    refcount = compiler->lpVtbl->Release(compiler);
+++    ok(!refcount, "Got unexpected refcount %lu.\n", refcount);
+++}
+++
++ /*
++  * Parameter value test
++  */
++@@ -9422,6 +9509,7 @@ START_TEST(effect)
++         return;
++ 
++     test_create_effect_and_pool(device);
+++    test_effect_compiler_compile_effect(device);
++     test_create_effect_compiler();
++     test_effect_compiler_compile_shader();
++     test_effect_parameter_value(device);
++-- 
++2.43.0
++
+diff --git a/wine/ps5/d3dx9/pw_fx_function.h b/wine/ps5/d3dx9/pw_fx_function.h
+new file mode 100644
+index 0000000..caadbaf
+--- /dev/null
++++ b/wine/ps5/d3dx9/pw_fx_function.h
+@@ -0,0 +1,94 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (d3dx9, Wine patches 1105-1106): the decisions of ID3DXEffectCompiler that
++ * dlls/d3dx9_36/effect.c takes, shared with the host test tests/test_pw_fx_function.c.
++ *
++ * 1105 (ported from leolobato/prospero-win 88caebe, Wine 1001 = PC5 Wine 1011): GetFunctionByName
++ * hands out a handle for a name the preprocessed effect source calls as a function, and
++ * CompileShader compiles that function. pw_fx_has_function is that test: the name is an HLSL
++ * identifier and it stands in the source as a whole identifier followed, past white space, by an
++ * opening parenthesis.
++ * 1106 (ported from PC5 Wine 1015): CompileEffect compiles the kept source to an fx_2_0 binary with
++ * the flags D3DXCreateEffect uses for an ASCII effect (d3dx9_effect_init): the SDK 36 and older
++ * libraries add backwards compatibility, and the two effect-only flags are not compiler flags.
++ *
++ * Header only, with no locale-dependent calls: tools/build_wine_ps5.sh stages it beside effect.c
++ * (dlls/d3dx9_36/pw_fx_function.h), which every d3dx9_NN builds through PARENTSRC. */
++#ifndef PW_FX_FUNCTION_H
++#define PW_FX_FUNCTION_H
++
++#include <stddef.h>
++#include <string.h>
++
++/* The longest function name looked for: longer names are not HLSL functions any game uses, and a
++ * bound keeps a stray handle (a pointer that is not a string) from being read without end. */
++#define PW_FX_NAME_MAX 256u
++
++/* The D3DX and D3DCompiler values pw_fx_effect_compile_flags works with; effect.c checks them
++ * against d3dx9effect.h and d3dcompiler.h with C_ASSERT. */
++#define PW_FX_NOT_CLONEABLE (1u << 11)            /* D3DXFX_NOT_CLONEABLE */
++#define PW_FX_LARGEADDRESSAWARE (1u << 17)        /* D3DXFX_LARGEADDRESSAWARE */
++#define PW_FX_BACKWARDS_COMPATIBILITY 0x00001000u /* D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY */
++
++static inline int pw_fx_ident_char(unsigned char c)
++{
++    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
++}
++
++static inline int pw_fx_space(unsigned char c)
++{
++    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f';
++}
++
++/* The length of name when it is an HLSL identifier (a letter or '_', then letters, digits or '_')
++ * of at most PW_FX_NAME_MAX characters, else 0. Reads at most PW_FX_NAME_MAX + 1 bytes. */
++static inline size_t pw_fx_name_length(const char *name)
++{
++    size_t length = 0;
++
++    if (!name) return 0;
++    if (!pw_fx_ident_char((unsigned char)name[0]) || (name[0] >= '0' && name[0] <= '9')) return 0;
++    while (length <= PW_FX_NAME_MAX && name[length])
++    {
++        if (!pw_fx_ident_char((unsigned char)name[length])) return 0;
++        ++length;
++    }
++    return length > PW_FX_NAME_MAX ? 0 : length;
++}
++
++/* Whether the source (size bytes, not necessarily terminated, possibly holding NULs) calls or
++ * declares a function called name: name as a whole identifier, then optional white space, then
++ * '('. A name that is not an identifier (pw_fx_name_length) never matches. */
++static inline int pw_fx_has_function(const char *data, size_t size, const char *name)
++{
++    size_t length = pw_fx_name_length(name), at;
++
++    if (!length || !data || size < length) return 0;
++    for (at = 0; at + length <= size; ++at)
++    {
++        size_t next = at + length;
++
++        if (data[at] != name[0] || memcmp(data + at, name, length)) continue;
++        if (at && pw_fx_ident_char((unsigned char)data[at - 1])) continue;
++        if (next < size && pw_fx_ident_char((unsigned char)data[next])) continue;
++        while (next < size && pw_fx_space((unsigned char)data[next])) ++next;
++        if (next < size && data[next] == '(') return 1;
++    }
++    return 0;
++}
++
++/* The D3DCompile flags for an effect compiled with the D3DX flags given (D3DXSHADER_* and
++ * D3DXFX_*), as d3dx9_effect_init compiles an ASCII effect: sdk_version is D3DX_SDK_VERSION. */
++static inline unsigned int pw_fx_effect_compile_flags(unsigned int flags, int sdk_version)
++{
++    return (sdk_version <= 36 ? PW_FX_BACKWARDS_COMPATIBILITY : 0u)
++            | (flags & ~(PW_FX_NOT_CLONEABLE | PW_FX_LARGEADDRESSAWARE));
++}
++
++/* The bytes to allocate for a copy of a preprocessed source of size bytes: never 0, so an empty
++ * effect (which native D3DX accepts) still gets a buffer. */
++static inline size_t pw_fx_copy_size(size_t size)
++{
++    return size ? size : 1;
++}
++
++#endif /* PW_FX_FUNCTION_H */
+-- 
+2.43.0
+

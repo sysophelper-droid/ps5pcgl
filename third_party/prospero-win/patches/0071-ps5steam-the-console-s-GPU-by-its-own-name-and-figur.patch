@@ -1,0 +1,335 @@
+From e6fac3686e670bc9ebdcf1100454fc2b0a22a75d Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 16 Nov 2026 05:20:00 +0100
+Subject: [PATCH 71/72] ps5steam: the console's GPU by its own name and figures
+ (Wine patches 1120-1121)
+
+Before, games saw the console's GPU as "PS5" with PCI ID 1002:0000 (RADV
+reported device 0, and win32u named the adapter after ps5drv's "PS5"),
+and AMD's GPU services as a GCN4 GPU with no compute units or clocks:
+games with an "Unsupported graphics card" check refused it, and
+wined3d failed to find a description. With RADV's patch 0012 (in the
+runtime's libvulkan.prx) the GPU reports 1002:73DF, the ID of Navi 22
+that wined3d, DXVK and VKD3D-Proton know. Two Wine patches from
+MihawkOS, authorship kept:
+
+- 1120 (MihawkOS 2408): on the console win32u names the adapter of
+  1002:73DF "AMD Radeon PlayStation 5 GPU" instead of its table's "AMD
+  Radeon RX 6700 XT" (the adapter, DXGI and Vulkan's deviceName); under
+  __PROSPERO__.
+- 1121 (MihawkOS 2409): amd_ags_x64 (our 1045, without a Unix side)
+  reports the console's figures for that ID with "PlayStation 5 GPU" in
+  its name (win32u's or RADV's own): RDNA2, 36 compute units (18 WGPs),
+  64 ROPs, 2230 MHz, 1750 MHz memory, 448 GB/s, 10.28 TFLOPS.
+
+MihawkOS takes the identity from PS5_Proton's pw_gpu_identity.h
+(GPL-3.0-or-later, with the Pro console's row and a model broker); it is
+not copied: the standard console's ID, name and figures are written in
+place. The GPU's registry key changes (DEV_0000 to DEV_73DF); win32u's
+device cleanup drops the old one in an existing prefix.
+
+Host test: tests/test_wine_gpu_identity.py takes each rule out of its
+patch and runs tests/test_win32u_gpu_name.c (with and without
+__PROSPERO__) and tests/test_ags_ps5_gpu.c.
+
+Ported from mihawk-99/PS5_MihawkOS ee6f530 wine/patches 2408 and 2409,
+LGPL-2.1-or-later.
+---
+ Makefile                                      |  1 +
+ tests/test_ags_ps5_gpu.c                      | 28 ++++++++
+ tests/test_win32u_gpu_name.c                  | 35 +++++++++
+ tests/test_wine_gpu_identity.py               | 56 +++++++++++++++
+ ...the-console-s-gpu-keeps-its-own-name.patch | 49 +++++++++++++
+ ...console-s-gpu-figures-without-libdrm.patch | 72 +++++++++++++++++++
+ 6 files changed, 241 insertions(+)
+ create mode 100644 tests/test_ags_ps5_gpu.c
+ create mode 100644 tests/test_win32u_gpu_name.c
+ create mode 100644 tests/test_wine_gpu_identity.py
+ create mode 100644 wine/patches/1120-win32u-ps5-the-console-s-gpu-keeps-its-own-name.patch
+ create mode 100644 wine/patches/1121-amd-ags-ps5-the-console-s-gpu-figures-without-libdrm.patch
+
+diff --git a/Makefile b/Makefile
+index 324831a..ac50cb6 100644
+--- a/Makefile
++++ b/Makefile
+@@ -243,6 +243,7 @@ test: $(addprefix $(BUILD)/,$(TESTS)) $(BUILD)/classify_x86 $(BUILD)/dbt_differe
+ 	CC="$(CC)" CFLAGS="$(CFLAGS)" python3 tests/test_wine_sndbuf_zero.py
+ 	CC="$(CC)" CFLAGS="$(CFLAGS)" python3 tests/test_wine_adapters_without_dns.py
+ 	CC="$(CC)" CFLAGS="$(CFLAGS)" python3 tests/test_wine_sock_buffer_halving.py
++	CC="$(CC)" CFLAGS="$(CFLAGS)" python3 tests/test_wine_gpu_identity.py
+ 	python3 tests/test_pw_install.py
+ 	python3 tests/test_pw_prefix.py
+ 	python3 tests/test_pw_gameplay_run.py
+diff --git a/tests/test_ags_ps5_gpu.c b/tests/test_ags_ps5_gpu.c
+new file mode 100644
+index 0000000..83222d5
+--- /dev/null
++++ b/tests/test_ags_ps5_gpu.c
+@@ -0,0 +1,28 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* Host test of Wine patch 1121's rule (amd_ags: the console's GPU figures): is_ps5_gpu, taken out of the patch by
++ * tests/test_wine_gpu_identity.py into AGS_RULE (the function's own lines, the leading '+' removed), compiled against the few
++ * Vulkan/Windows types it reads. The console's GPU is Navi 22's ID with the console's name, win32u's (Wine 1120) or
++ * RADV's own; a PC's RX 6700 XT, another ID or another vendor is not. */
++#include <stdio.h>
++#include <string.h>
++typedef int BOOL;
++typedef struct { unsigned vendorID, deviceID; char deviceName[256]; } VkPhysicalDeviceProperties;
++#include AGS_RULE
++static int failures;
++static void check(unsigned vendor, unsigned device, const char *name, int want) {
++    VkPhysicalDeviceProperties p = {vendor, device, {0}};
++    snprintf(p.deviceName, sizeof p.deviceName, "%s", name);
++    if (!!is_ps5_gpu(&p) != want) { fprintf(stderr, "is_ps5_gpu(%04x:%04x \"%s\") != %d\n", vendor, device, name, want); failures++; }
++}
++int main(void) {
++    check(0x1002, 0x73df, "AMD Radeon PlayStation 5 GPU", 1);             /* win32u's name (Wine 1120) */
++    check(0x1002, 0x73df, "PlayStation 5 GPU (RADV NAVI21)", 1);          /* RADV's own, no win32u override */
++    check(0x1002, 0x73df, "AMD Radeon RX 6700 XT", 0);                    /* a PC's own Navi 22 */
++    check(0x1002, 0x0000, "AMD Radeon PlayStation 5 GPU", 0);             /* the old RADV without its 0012 */
++    check(0x1002, 0x73bf, "AMD Radeon PlayStation 5 GPU", 0);             /* another ID */
++    check(0x10de, 0x73df, "AMD Radeon PlayStation 5 GPU", 0);             /* another vendor */
++    check(0x1002, 0x73df, "PS5", 0);                                      /* the name before Wine 1120 */
++    if (failures) return 1;
++    puts("test_ags_ps5_gpu passed");
++    return 0;
++}
+diff --git a/tests/test_win32u_gpu_name.c b/tests/test_win32u_gpu_name.c
+new file mode 100644
+index 0000000..8c3ce27
+--- /dev/null
++++ b/tests/test_win32u_gpu_name.c
+@@ -0,0 +1,35 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* Host test of Wine patch 1120's rule (win32u add_gpu: the console's GPU keeps its own name). tests/test_wine_gpu_identity.py
++ * takes the patch's lines from "#ifdef __PROSPERO__" to the context line that calls gpu_device_name into NAME_RULE and
++ * compiles this file twice: with __PROSPERO__ (the console) and without it (any other Wine build, which must keep
++ * win32u's table). gpu_device_name is a stand-in for win32u's table with the one entry that matters here. */
++#include <stdio.h>
++#include <string.h>
++struct pci_id { unsigned short vendor, device; };
++static const char *gpu_device_name(unsigned short vendor, unsigned short device, const char *default_name) {
++    if (vendor == 0x1002 && device == 0x73df) return "AMD Radeon RX 6700 XT";
++    return default_name;
++}
++static const char *pick(const struct pci_id *pci_id, const char *name) {
++#include NAME_RULE
++    return name;
++}
++static int failures;
++static void check(unsigned short vendor, unsigned short device, const char *given, const char *want) {
++    struct pci_id id = {vendor, device};
++    const char *got = pick(&id, given);
++    if (strcmp(got, want)) { fprintf(stderr, "%04x:%04x \"%s\" -> \"%s\", want \"%s\"\n", vendor, device, given, got, want); failures++; }
++}
++int main(void) {
++#ifdef __PROSPERO__
++    check(0x1002, 0x73df, "PS5", "AMD Radeon PlayStation 5 GPU");      /* RADV 0012's ID, ps5drv's "PS5" */
++#else
++    check(0x1002, 0x73df, "PS5", "AMD Radeon RX 6700 XT");             /* not the console: the table as before */
++#endif
++    check(0x1002, 0x0000, "PS5", "PS5");                               /* the old RADV (device 0): as before */
++    check(0x10de, 0x73df, "PS5", "PS5");                               /* another vendor: the table */
++    check(0x1002, 0x73bf, "PS5", "PS5");                               /* another ID: the table */
++    if (failures) return 1;
++    puts("test_win32u_gpu_name passed");
++    return 0;
++}
+diff --git a/tests/test_wine_gpu_identity.py b/tests/test_wine_gpu_identity.py
+new file mode 100644
+index 0000000..c29f49f
+--- /dev/null
++++ b/tests/test_wine_gpu_identity.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: LGPL-2.1-or-later
++"""Wine patches 1120 and 1121: the console's GPU (RADV's PCI ID 1002:73DF, radv
++patch 0012) keeps its own name in win32u, and AMD's GPU services report its
++figures without libdrm.
++
++Each rule is taken out of its patch (the function's or the block's own lines,
++the leading '+' removed) and compiled against a few stand-in types:
++tests/test_win32u_gpu_name.c with and without __PROSPERO__ (another Wine keeps
++win32u's table), tests/test_ags_ps5_gpu.c (the console's ID with the console's
++name, win32u's or RADV's own; a PC's RX 6700 XT, another ID or vendor is not).
++CC and CFLAGS as the Makefile passes them."""
++from pathlib import Path
++import os
++import shlex
++import subprocess
++import sys
++import tempfile
++
++ROOT = Path(__file__).resolve().parents[1]
++NAME = ROOT / "wine/patches/1120-win32u-ps5-the-console-s-gpu-keeps-its-own-name.patch"
++AGS = ROOT / "wine/patches/1121-amd-ags-ps5-the-console-s-gpu-figures-without-libdrm.patch"
++
++
++def compile_run(directory: Path, test: str, rule: str, macro: str, defines: list[str]) -> int:
++    include = directory / f"{macro.lower()}.inc"
++    include.write_text(rule)
++    exe = directory / "t"
++    cc = shlex.split(os.environ.get("CC", "cc"))
++    flags = shlex.split(os.environ.get("CFLAGS", "-O2"))
++    subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", *flags, *defines, f'-D{macro}="{include}"',
++                    str(ROOT / "tests" / test), "-o", str(exe)], check=True)
++    return subprocess.run([str(exe)]).returncode
++
++
++def main() -> int:
++    lines = NAME.read_text().splitlines()
++    start = lines.index("+#ifdef __PROSPERO__")
++    end = next(i for i in range(start, len(lines)) if lines[i].lstrip(" +").startswith("name = gpu_device_name("))
++    name_rule = "\n".join(line[1:] for line in lines[start:end + 1]) + "\n"
++    lines = AGS.read_text().splitlines()
++    start = next(i for i, line in enumerate(lines) if line.startswith("+static BOOL is_ps5_gpu("))
++    end = next(i for i in range(start, len(lines)) if lines[i] == "+}")
++    ags_rule = "\n".join(line[1:] for line in lines[start:end + 1]) + "\n"
++    rc = 0
++    with tempfile.TemporaryDirectory() as directory:
++        for defines in (["-D__PROSPERO__"], []):
++            rc |= compile_run(Path(directory), "test_win32u_gpu_name.c", name_rule, "NAME_RULE", defines)
++        rc |= compile_run(Path(directory), "test_ags_ps5_gpu.c", ags_rule, "AGS_RULE", [])
++    if not rc:
++        print("wine gpu identity passed: win32u's name of 1002:73DF on the console only, AGS's figures for it")
++    return rc
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/wine/patches/1120-win32u-ps5-the-console-s-gpu-keeps-its-own-name.patch b/wine/patches/1120-win32u-ps5-the-console-s-gpu-keeps-its-own-name.patch
+new file mode 100644
+index 0000000..fd99f80
+--- /dev/null
++++ b/wine/patches/1120-win32u-ps5-the-console-s-gpu-keeps-its-own-name.patch
+@@ -0,0 +1,49 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Mihawk <163614687+mihawk-99@users.noreply.github.com>
++Date: Sun, 1 Nov 2026 03:30:00 -0400
++Subject: [PATCH] win32u: ps5: the console's GPU keeps its own name
++
++RADV now reports Navi 22's PCI ID, 1002:73DF (RADV patch 0012), the retail
++RDNA2 Radeon of the console's class, which games that accept RDNA2 accept;
++it used to report 1002:0000, which a survival-horror demo refused as an
++"Unsupported graphics card". The PS5 driver registers the GPU as "PS5" with
++no PCI ID, so add_gpu takes Vulkan's, and gpu_device_name's table would
++then name it "AMD Radeon RX 6700 XT". On the console the GPU with that ID is
++now "AMD Radeon PlayStation 5 GPU", the name Windows' display adapter, DXGI
++(DXVK and VKD3D-Proton read Vulkan's) and Vulkan report: win32u gives
++Vulkan's deviceName the adapter's (get_gpu_info_from_uuid). "AMD Radeon"
++first, as games that look for a Radeon read the name. Before, the name was
++"PS5" everywhere.
++
++Ported to PS5 PC Game Launcher as Wine patch 1120 from PS5_MihawkOS
++(mihawk-99/PS5_MihawkOS ee6f530, wine/patches/2408-win32u-ps5-the-console-s-gpu-keeps-its-own-name.patch,
++LGPL-2.1+ as Wine). Mihawk OS takes the name from its PS5_Proton header
++src/pw_gpu_identity.h (GPL-3.0+, standard and Pro models); here only the
++standard console's ID and name, written in place, and the change is under
++__PROSPERO__.
++---
++ dlls/win32u/sysparams.c | 8 ++++++++
++ 1 file changed, 8 insertions(+)
++
++diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
++index 499a1e7..f9b8222 100644
++--- a/dlls/win32u/sysparams.c
+++++ b/dlls/win32u/sysparams.c
++@@ -1774,6 +1774,14 @@ static void add_gpu( const char *name, const struct pci_id *pci_id, const GUID *
++     if (!pci_id->vendor && !pci_id->device && vulkan_gpu) pci_id = &vulkan_gpu->pci_id;
++     if (!pci_id->vendor && !pci_id->device && opengl_gpu) pci_id = &opengl_gpu->pci_id;
++ 
+++#ifdef __PROSPERO__
+++    /* The console's GPU keeps its own name. RADV reports Navi 22's PCI ID, 1002:73DF (its patch 0012), which only
+++     * says which PC GPU games take it for; the table below would call it "AMD Radeon RX 6700 XT". Vulkan's device
+++     * then reports this name too (get_gpu_info_from_uuid), and DXGI (DXVK, VKD3D-Proton) and AGS read it there.
+++     * "AMD Radeon" first, as games that look for a Radeon read the name. */
+++    if (pci_id->vendor == 0x1002 && pci_id->device == 0x73df) name = "AMD Radeon PlayStation 5 GPU";
+++    else
+++#endif
++     name = gpu_device_name( pci_id->vendor, pci_id->device, name );
++     if (!strcmp( name, "Wine Adapter" ) && vulkan_gpu) name = vulkan_gpu->name;
++     if (!strcmp( name, "Wine Adapter" ) && opengl_gpu) name = opengl_gpu->name;
++-- 
++2.43.0
++
+diff --git a/wine/patches/1121-amd-ags-ps5-the-console-s-gpu-figures-without-libdrm.patch b/wine/patches/1121-amd-ags-ps5-the-console-s-gpu-figures-without-libdrm.patch
+new file mode 100644
+index 0000000..b4a5667
+--- /dev/null
++++ b/wine/patches/1121-amd-ags-ps5-the-console-s-gpu-figures-without-libdrm.patch
+@@ -0,0 +1,72 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Mihawk <163614687+mihawk-99@users.noreply.github.com>
++Date: Sun, 1 Nov 2026 03:30:00 -0400
++Subject: [PATCH] amd_ags: ps5: the console's GPU figures without libdrm
++
++AGS takes an AMD GPU's family, compute units and clocks from libdrm, through
++its Unix library, which the console's Wine does not have (Wine patch 1045
++leaves it out). It then reported a GCN4 GPU with no compute units, no
++clocks and no TFLOPS, a GPU below every game's minimum. When Vulkan's
++device is the console's GPU, Navi 22's PCI ID (RADV patch 0012) with the
++console's name (win32u's "AMD Radeon PlayStation 5 GPU", Wine patch 1120,
++or RADV's own "PlayStation 5 GPU (RADV ...)"), AGS now reports Sony's
++figures: RDNA2, 36 compute units (18 WGPs) at up to 2,230 MHz, 64 ROPs,
++1,750 MHz memory, 448 GB/s and 10.28 TFLOPS. The family is capped at what
++the game's AGS version knows, as for libdrm's answer. A PC's own Radeon,
++named as such, keeps the earlier behaviour.
++
++Ported to PS5 PC Game Launcher as Wine patch 1121 from PS5_MihawkOS
++(mihawk-99/PS5_MihawkOS ee6f530, wine/patches/2409-amd-ags-ps5-the-console-s-gpu-figures-without-libdrm.patch,
++LGPL-2.1+ as Wine). Mihawk OS reads the figures from its PS5_Proton header
++src/pw_gpu_identity.h (GPL-3.0+); here the standard console's figures are
++written in place, and the name is matched in part, so AGS also knows the
++GPU where Vulkan's name comes straight from RADV.
++---
++ dlls/amd_ags_x64/amd_ags_x64_main.c | 24 ++++++++++++++++++++++++
++ 1 file changed, 24 insertions(+)
++
++diff --git a/dlls/amd_ags_x64/amd_ags_x64_main.c b/dlls/amd_ags_x64/amd_ags_x64_main.c
++index 383d212..2e46576 100644
++--- a/dlls/amd_ags_x64/amd_ags_x64_main.c
+++++ b/dlls/amd_ags_x64/amd_ags_x64_main.c
++@@ -727,6 +727,16 @@ static void init_device_displays_511(const char *adapter_name, AGSDisplayInfo_51
++     heap_free(displays);
++ }
++ 
+++/* PS5: the console's GPU, which says what it is by Navi 22's PCI ID (RADV patch 0012) and its name: win32u's "AMD
+++ * Radeon PlayStation 5 GPU" (Wine patch 1120), or RADV's own "PlayStation 5 GPU (RADV ...)" where Vulkan's name comes
+++ * straight from the driver. A PC's own RX 6700 XT, named as such, is not taken for it. Its figures are Sony's: RDNA2,
+++ * 36 compute units at up to 2,230 MHz, 64 ROPs, 14 Gbps GDDR6 on 256 bits (1,750 MHz, 448 GB/s), 10.28 TFLOPS. */
+++static BOOL is_ps5_gpu(const VkPhysicalDeviceProperties *properties)
+++{
+++    return properties->vendorID == 0x1002 && properties->deviceID == 0x73df
+++            && strstr(properties->deviceName, "PlayStation 5 GPU");
+++}
+++
++ static int hide_apu(void)
++ {
++     static int cached = -1;
++@@ -811,6 +821,20 @@ static AGSReturnCode init_ags_context(AGSContext *context, int ags_version)
++                 SET_DEVICE_FIELD(device, memoryBandwidth, int, context->version, params.memory_bandwidth);
++                 SET_DEVICE_FIELD(device, teraFlops, float, context->version, params.teraflops);
++             }
+++            else if (is_ps5_gpu(vk_properties))
+++            {
+++                /* No libdrm to ask (the console's Wine has none): before, AGS reported a GCN4 GPU with no compute
+++                 * units and no clocks, below every game's minimum. */
+++                SET_DEVICE_FIELD(device, asicFamily, AsicFamily, context->version,
+++                        min(AsicFamily_RDNA2, amd_ags_info[context->version].max_asicFamily));
+++                SET_DEVICE_FIELD(device, numCUs, int, context->version, 36);
+++                SET_DEVICE_FIELD(device, numWGPs, int, context->version, 18);
+++                SET_DEVICE_FIELD(device, numROPs, int, context->version, 64);
+++                SET_DEVICE_FIELD(device, coreClock, int, context->version, 2230);
+++                SET_DEVICE_FIELD(device, memoryClock, int, context->version, 1750);
+++                SET_DEVICE_FIELD(device, memoryBandwidth, int, context->version, 448000);
+++                SET_DEVICE_FIELD(device, teraFlops, float, context->version, 10.28f);
+++            }
++             else
++             {
++                 SET_DEVICE_FIELD(device, asicFamily, AsicFamily, context->version, AsicFamily_GCN4);
++-- 
++2.43.0
++
+-- 
+2.43.0
+

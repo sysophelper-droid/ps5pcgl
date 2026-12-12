@@ -1,0 +1,747 @@
+From 730e1b9a487e3813cb6507620485826bb50b9255 Mon Sep 17 00:00:00 2001
+From: mpereiraesaa <manuelpereiralds@gmail.com>
+Date: Fri, 16 Oct 2026 19:50:18 +0200
+Subject: [PATCH] ps5steam: drain VideoOut's pending flips before the title
+ leaves (upstream #698)
+
+Once the display is RADV's, Wine ends the game's threads with a signal
+while its last frames are still on their way: the WSI's flip thread, a
+native thread of libvulkan.prx, submits a flip once the frame's fence
+signals. Replacing the process with sceSystemServiceLoadExec while such
+a flip is queued left the console at the system's "Closing" screen, and
+only a reboot recovered it (Project Eagle: three exits from the world
+hung; the same exits with a few milliseconds more before the replacement
+did not).
+
+libvulkan.prx exports pw_videoout_quiesce(): it polls
+sceVideoOutIsFlipPending until nothing has been pending for 20 ms (more
+than a refresh at 60 Hz), capped at 500 ms, taking none of the WSI's
+locks since a thread Wine ended may still hold one. The title calls it
+when the display was Vulkan's, before closing the diagnostics and
+LoadExec, and logs
+`PW_WINE64 display quiesce reason=.. status=.. waited_ms=.. pending=..`;
+an older driver without the export logs status=unavailable and goes on
+as before.
+
+Co-authored-by: Claude Fable 5.1 <noreply@anthropic.com>
+
+Ported from mpereiraesaa/prospero-win 2ccffbbd040753c2efd2f513c3b9fc3f43530529 native/wine64_main.c, tools/link_radv_prx.sh, wine/ps5/pw_vulkan_radv.c (LGPL-2.1-or-later; git format-patch sha256 8ec2090a13bff09ec81e0914457930ea29883e97d781de73a3ea25dbebc0c760)
+
+[ps5steam: ported by hand by sysophelper <sysophelper@gmail.com> onto
+v0.2.0 + fork patches 0001-0059 (runtime 0.2.0-ps5steam.21); upstream's
+hunks do not apply (its restart_title is the only way out there, and its
+libvulkan.prx exports differ). Adaptations:
+- the poll loop is upstream's, moved unchanged in behaviour (4 ms polls,
+  5 quiet ones, <= 0 counts as quiet, deadline, *waited_ms, *pending_last)
+  into the header-only wine/ps5/pw_videoout_quiesce.h behind an ops table
+  (is_pending, now_ms, sleep_us), so libvulkan.prx and the host test run
+  the same code; pw_vulkan_radv.c's pw_videoout_quiesce feeds it the
+  output handle its sceVideoOutOpen wrap already keeps;
+- link_radv_prx.sh exports it beside this fork's pw_videoout_stats,
+  pw_gpu_busy_ns and pw_videoout_overlay;
+- the title's decision (only once the title closed its output for the
+  driver's, Wine's dlsym with a NULL handle, unavailable without the
+  export, once per process) is native/pw_display_quiesce.c;
+- every way out drains first, not only restart_title: leave_game before
+  the return launch (sceSystemServiceLaunchApp of the caller: once
+  accepted the system closes this title) and before exit=1, exit_to_home,
+  restart_title. So do the game's handoff (Wine patches 1069-1072: Wine
+  exits), the guard's close (0054), the in-game menu's Quit (0056), the
+  Options+Create close and its close-timeout, which all end in leave_game;
+- tests/test_pw_videoout_quiesce.c: the loop with a fake VideoOut and
+  clock (no output, drained, errors as quiet, restarts, timeout, zero
+  timeout, slow clock) and the title's once-per-process call;
+  tests/test_display_quiesce_wiring.py: every function that calls
+  sceSystemServiceLoadExec or launches the caller drains first, Wine's
+  dlsym is resolved before the exit handler, libvulkan.prx exports it.]
+---
+ Makefile                             |   3 +-
+ native/pw_display_quiesce.c          |  38 ++++++
+ native/pw_display_quiesce.h          |  48 ++++++++
+ native/wine64_main.c                 |  41 ++++++-
+ tests/test_display_quiesce_wiring.py |  84 +++++++++++++
+ tests/test_pw_videoout_quiesce.c     | 174 +++++++++++++++++++++++++++
+ tools/build_native.sh                |   1 +
+ tools/link_radv_prx.sh               |   5 +-
+ wine/ps5/pw_videoout_quiesce.h       |  67 +++++++++++
+ wine/ps5/pw_vulkan_radv.c            |  52 +++++++-
+ 10 files changed, 508 insertions(+), 5 deletions(-)
+ create mode 100644 native/pw_display_quiesce.c
+ create mode 100644 native/pw_display_quiesce.h
+ create mode 100755 tests/test_display_quiesce_wiring.py
+ create mode 100644 tests/test_pw_videoout_quiesce.c
+ create mode 100644 wine/ps5/pw_videoout_quiesce.h
+
+diff --git a/Makefile b/Makefile
+index f918078..3f85170 100644
+--- a/Makefile
++++ b/Makefile
+@@ -78,6 +78,7 @@ $(eval $(call test_rule,test_pw_stall,tests/test_pw_stall.c native/pw_stall.c,))
+ $(eval $(call test_rule,test_pw_memory_guard,tests/test_pw_memory_guard.c src/pw_memory_guard.c,))
+ $(eval $(call test_rule,test_pw_overlay,tests/test_pw_overlay.c native/pw_overlay.c,))
+ $(eval $(call test_rule,test_pw_url,tests/test_pw_url.c native/pw_url_overlay.c native/pw_url_qr.c native/pw_overlay.c native/pw_stall.c,))
++$(eval $(call test_rule,test_pw_videoout_quiesce,tests/test_pw_videoout_quiesce.c native/pw_display_quiesce.c,))
+ $(eval $(call test_rule,test_pw_session_state,tests/test_pw_session_state.c native/pw_session_state.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_game_ini,tests/test_pw_game_ini.c native/pw_game_ini.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_title_sandbox,tests/test_pw_title_sandbox.c native/pw_title_sandbox.c,))
+@@ -155,7 +156,7 @@ $(eval $(call test_rule,test_pw_key_shared,tests/test_pw_key_shared.c,))
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+-	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_wine_sink test_pw_dualsense \
++	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_wine_sink test_pw_dualsense \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+diff --git a/native/pw_display_quiesce.c b/native/pw_display_quiesce.c
+new file mode 100644
+index 0000000..4658834
+--- /dev/null
++++ b/native/pw_display_quiesce.c
+@@ -0,0 +1,38 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "pw_display_quiesce.h"
++#include <stddef.h>
++
++PwDisplayQuiesceStage pw_display_quiesce(PwDisplayQuiesce *q, int display_vulkan,
++                                         void *(*dlsym)(void *, const char *), unsigned timeout_ms,
++                                         PwDisplayQuiesceResult *result)
++{
++    PwDisplayQuiesceResult r = { PW_DISPLAY_QUIESCE_NOT_VULKAN, 0, 0, 0 };
++    PwDisplayQuiesceFn quiesce = NULL;
++
++    if (!display_vulkan) {
++        /* nothing to drain yet; a later way out may still find the driver's */
++    } else if (q->done) {
++        r.stage = PW_DISPLAY_QUIESCE_ALREADY;
++    } else {
++        q->done = 1;
++        if (dlsym) quiesce = (PwDisplayQuiesceFn)(uintptr_t)dlsym(NULL, "pw_videoout_quiesce");
++        if (!quiesce) r.stage = PW_DISPLAY_QUIESCE_UNAVAILABLE;
++        else {
++            r.stage = PW_DISPLAY_QUIESCE_RAN;
++            r.status = quiesce(timeout_ms, &r.waited_ms, &r.pending);
++        }
++    }
++    if (result) *result = r;
++    return r.stage;
++}
++
++const char *pw_display_quiesce_stage_name(PwDisplayQuiesceStage stage)
++{
++    switch (stage) {
++    case PW_DISPLAY_QUIESCE_NOT_VULKAN: return "not-vulkan";
++    case PW_DISPLAY_QUIESCE_ALREADY: return "already";
++    case PW_DISPLAY_QUIESCE_UNAVAILABLE: return "unavailable";
++    case PW_DISPLAY_QUIESCE_RAN: return "ran";
++    }
++    return "?";
++}
+diff --git a/native/pw_display_quiesce.h b/native/pw_display_quiesce.h
+new file mode 100644
+index 0000000..22666fd
+--- /dev/null
++++ b/native/pw_display_quiesce.h
+@@ -0,0 +1,48 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_DISPLAY_QUIESCE_H
++#define PW_DISPLAY_QUIESCE_H
++/*
++ * The title's side of mpereiraesaa/prospero-win #698 (2ccffbbd): before the
++ * title leaves - sceSystemServiceLoadExec into itself (the launcher) or to
++ * the home screen, or sceSystemServiceLaunchApp of the calling title, which
++ * makes the system close this one - and only once the display is the GPU
++ * driver's (a game presented with Vulkan: the title closed its own output),
++ * it asks libvulkan.prx to drain VideoOut's pending flips
++ * (pw_videoout_quiesce, wine/ps5/pw_videoout_quiesce.h), found with Wine's
++ * dlsym among the modules Wine loaded (a NULL handle). An older driver
++ * without the export is "unavailable" and the title goes on as before.
++ * Once per process: every later way out finds it done.
++ */
++#include <stdint.h>
++
++/* How long the title lets the driver drain (2ccffbbd: 500 ms, flips 20 ms apart at most). */
++enum { PW_DISPLAY_QUIESCE_TIMEOUT_MS = 500 };
++
++typedef int (*PwDisplayQuiesceFn)(unsigned timeout_ms, unsigned *waited_ms, int *pending_last);
++
++typedef enum PwDisplayQuiesceStage {
++    PW_DISPLAY_QUIESCE_NOT_VULKAN = 0,   /* the title's own output: nothing of the driver's to drain */
++    PW_DISPLAY_QUIESCE_ALREADY,          /* an earlier way out drained it */
++    PW_DISPLAY_QUIESCE_UNAVAILABLE,      /* no Wine dlsym, or a driver without pw_videoout_quiesce */
++    PW_DISPLAY_QUIESCE_RAN               /* status, waited_ms and pending say how it went */
++} PwDisplayQuiesceStage;
++
++typedef struct PwDisplayQuiesce {
++    int done;
++} PwDisplayQuiesce;
++
++typedef struct PwDisplayQuiesceResult {
++    PwDisplayQuiesceStage stage;
++    int status;            /* the driver's: 1 no output open, 0 drained, -1 timed out with flips pending */
++    unsigned waited_ms;
++    int pending;
++} PwDisplayQuiesceResult;
++
++/* display_vulkan: the title closed its output for the driver's. dlsym: Wine's
++ * (NULL handle = every loaded module), or NULL. */
++PwDisplayQuiesceStage pw_display_quiesce(PwDisplayQuiesce *q, int display_vulkan,
++                                         void *(*dlsym)(void *, const char *), unsigned timeout_ms,
++                                         PwDisplayQuiesceResult *result);
++const char *pw_display_quiesce_stage_name(PwDisplayQuiesceStage stage);
++
++#endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 58c4ed8..7d06453 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -51,6 +51,7 @@
+ #include "pw_game_ini.h"
+ #include "../src/pw_tsc_calibrate.h"
+ #include "pw_wine_display.h"
++#include "pw_display_quiesce.h"
+ #include "../include/prospero_win.h"
+ 
+ #include <errno.h>
+@@ -481,6 +482,36 @@ static int wine_release_display(void *context)
+     return -1;
+ }
+ 
++/* Wine's dlsym, for the exports of the modules it loaded (libvulkan.prx). */
++static void *(*wine_dlsym_fn)(void *, const char *);
++static PwDisplayQuiesce display_quiesce_state;
++
++/* (mpereiraesaa/prospero-win #698, 2ccffbbd.) Once the display is Vulkan's,
++ * the game's last flips are still on their way when Wine exits: RADV's own
++ * flip thread submits them after the game's threads are gone. A process
++ * replaced with such a flip queued stayed at the system's "Closing" screen
++ * (Project Eagle, 2026-10-12). libvulkan.prx drains them
++ * (pw_videoout_quiesce, at most PW_DISPLAY_QUIESCE_TIMEOUT_MS); an older
++ * driver has no such export. Every way out of the title calls this before
++ * it lets the system close or replace the process; the first one drains. */
++static void display_quiesce(const char *reason)
++{
++    PwDisplayQuiesceResult r;
++
++    switch (pw_display_quiesce(&display_quiesce_state, __atomic_load_n(&display_closed, __ATOMIC_ACQUIRE),
++                               wine_dlsym_fn, PW_DISPLAY_QUIESCE_TIMEOUT_MS, &r)) {
++    case PW_DISPLAY_QUIESCE_UNAVAILABLE:
++        PS5LOG_LOG("PW_WINE64 display quiesce reason=%s status=unavailable", reason);
++        break;
++    case PW_DISPLAY_QUIESCE_RAN:
++        PS5LOG_LOG("PW_WINE64 display quiesce reason=%s status=%d waited_ms=%u pending=%d", reason, r.status,
++                   r.waited_ms, r.pending);
++        break;
++    default:
++        break;
++    }
++}
++
+ /* ---- sound -------------------------------------------------------------- */
+ 
+ /* Wine's audio driver (wine/wineps5) mixes every stream a game plays into
+@@ -829,6 +860,7 @@ static void restart_title(const PwWineApp *app, uint32_t cycle, const char *reas
+         PS5LOG_LOG("PW_WINE64 restart refused: arguments do not fit");
+         return;
+     }
++    display_quiesce(reason);
+     for (size_t i = 0; i < sizeof(eboots) / sizeof(eboots[0]); i++) {
+         PS5LOG_LOG("PW_WINE64 restart to=%s cycle=%u reason=%s eboot=%s", app ? app->id : "launcher",
+                    (unsigned)cycle, reason, eboots[i]);
+@@ -861,7 +893,10 @@ static int return_system_launch(const char *title, char *const argv[], const PwT
+  * system as a crash. Returns only when the system refused. */
+ static void exit_to_home(void)
+ {
+-    int rc = sceSystemServiceLoadExec("exit", NULL);
++    int rc;
++
++    display_quiesce("home");
++    rc = sceSystemServiceLoadExec("exit", NULL);
+     pw_diagnostics_resume();
+     PS5LOG_LOG("PW_WINE64 leave to=home failed rc=0x%08x", (unsigned)rc);
+ }
+@@ -1277,6 +1312,8 @@ static void leave_game(const char *reason)
+ {
+     guard_state_write(PW_SESSION_ENDED, reason);
+     session_end();
++    /* Before the return launch too: once accepted, the system closes this title. */
++    display_quiesce(reason);
+     if (launch.return_title[0]) {
+         static const PwTitleReturnOps ops = { return_load_module, sceSysmoduleGetModuleHandleInternal,
+                                               sceKernelDlsym, sceUserServiceGetForegroundUser,
+@@ -2012,6 +2049,8 @@ int main(int argc, char **argv)
+                start.segment_count, start.module_start_result, start.adopted != NULL,
+                start.virtual_stats != NULL);
+     install_early_fault_report(&start);
++    if (status == PW_OK)
++        wine_dlsym_fn = (void *(*)(void *, const char *))(uintptr_t)pw_prx_lookup(start.descriptor, "dlsym");
+     atexit(on_exit_report);
+     if (status == PW_OK) {
+         void (*set_sink)(void (*)(const char *, size_t)) = (void (*)(void (*)(const char *, size_t)))
+diff --git a/tests/test_display_quiesce_wiring.py b/tests/test_display_quiesce_wiring.py
+new file mode 100755
+index 0000000..4beec3e
+--- /dev/null
++++ b/tests/test_display_quiesce_wiring.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: LGPL-2.1-or-later
++"""The title drains VideoOut's pending flips before every way out.
++
++mpereiraesaa/prospero-win #698 (2ccffbbd): a process replaced or closed while
++the GPU driver's flip thread still has a flip queued stays at the system's
++"Closing" screen. tests/test_pw_videoout_quiesce.c covers the loop and the
++once-per-process decision; this holds the wiring native/wine64_main.c cannot
++be compiled for on a host: every function that calls sceSystemServiceLoadExec
++or launches the calling title (pw_title_return_launch, after which the system
++closes this one) calls display_quiesce first, Wine's dlsym is resolved before
++the exit handler is registered, and libvulkan.prx exports the drain.
++"""
++
++from __future__ import annotations
++
++import re
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++LEAVES = ("sceSystemServiceLoadExec(", "pw_title_return_launch(")
++
++
++def code(text: str) -> str:
++    """Comments and string contents blanked, line breaks kept."""
++    tokens = r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*.*?\*/|//[^\n]*'
++    return re.sub(tokens, lambda m: ''.join('\n' if c == '\n' else ' ' for c in m[0]), text, flags=re.S)
++
++
++def functions(text: str) -> dict[str, str]:
++    """Top-level function bodies of a C file in this project's style."""
++    found = {}
++    for match in re.finditer(r'^[A-Za-z_][^\n;=]*?\b([A-Za-z_]\w*)\s*\([^;{]*\)\s*\n\{\n', text, re.M):
++        end = text.find("\n}\n", match.end())
++        assert end > 0, match.group(1)
++        found[match.group(1)] = text[match.end():end]
++    return found
++
++
++def test_every_way_out_drains_first() -> None:
++    bodies = functions(code((ROOT / "native/wine64_main.c").read_text(encoding="utf-8")))
++    leaving = {name: body for name, body in bodies.items()
++               if name != "display_quiesce" and any(leave in body for leave in LEAVES)}
++    assert {"restart_title", "exit_to_home", "leave_game"} <= set(leaving), sorted(leaving)
++    for name, body in leaving.items():
++        drain = body.find("display_quiesce(")
++        assert drain >= 0, f"{name} leaves without display_quiesce"
++        for leave in LEAVES:
++            at = body.find(leave)
++            assert at < 0 or drain < at, f"{name}: {leave} before display_quiesce"
++    restart = leaving["restart_title"]
++    assert restart.find("display_quiesce(") < restart.find("pw_diagnostics_close("), "restart_title"
++    leave = leaving["leave_game"]
++    assert leave.find("display_quiesce(") < leave.find("pw_diagnostics_close("), "leave_game"
++
++
++def test_dlsym_before_exit_handler() -> None:
++    main = functions(code((ROOT / "native/wine64_main.c").read_text(encoding="utf-8")))["main"]
++    resolve, handler = main.find("wine_dlsym_fn ="), main.find("atexit(on_exit_report)")
++    assert 0 <= resolve < handler, (resolve, handler)
++
++
++def test_driver_exports_the_drain() -> None:
++    link = (ROOT / "tools/link_radv_prx.sh").read_text(encoding="utf-8")
++    assert re.search(r'gen_prx_descriptor\.py"[^\n]*\\\n(?:[^\n]*\\\n)*[^\n]*\bpw_videoout_quiesce\b', link)
++    driver = code((ROOT / "wine/ps5/pw_vulkan_radv.c").read_text(encoding="utf-8"))
++    assert re.search(r'^int pw_videoout_quiesce\(unsigned timeout_ms, unsigned \*waited_ms, int \*pending_last\)\n\{',
++                     driver, re.M)
++    assert "pw_videoout_quiesce_run(" in driver
++    title = (ROOT / "native/pw_display_quiesce.c").read_text(encoding="utf-8")
++    assert '"pw_videoout_quiesce"' in title
++    assert "native/pw_display_quiesce.c" in (ROOT / "tools/build_native.sh").read_text(encoding="utf-8")
++
++
++def main() -> int:
++    tests = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
++    for test in tests:
++        test()
++    print(f"display quiesce wiring passed: {len(tests)} checks")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/tests/test_pw_videoout_quiesce.c b/tests/test_pw_videoout_quiesce.c
+new file mode 100644
+index 0000000..734e639
+--- /dev/null
++++ b/tests/test_pw_videoout_quiesce.c
+@@ -0,0 +1,174 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* The drain of VideoOut's pending flips before the title leaves
++ * (mpereiraesaa/prospero-win #698, 2ccffbbd): libvulkan.prx's loop
++ * (wine/ps5/pw_videoout_quiesce.h) with a fake VideoOut and clock, and the
++ * title's once-per-process call (native/pw_display_quiesce.c). */
++#include "../wine/ps5/pw_videoout_quiesce.h"
++#include "../native/pw_display_quiesce.h"
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++
++typedef struct Fake {
++    const int *answers;     /* is_pending answers in order; the last repeats */
++    unsigned count, polls;
++    uint64_t now, sleeps, slept_us;
++    int32_t handle_seen;
++    uint64_t clock_step;    /* added on every now_ms, besides the sleeps */
++} Fake;
++
++static int fake_pending(void *context, int32_t handle)
++{
++    Fake *f = context;
++    int answer = f->answers[f->polls < f->count ? f->polls : f->count - 1];
++
++    f->handle_seen = handle;
++    f->polls++;
++    return answer;
++}
++
++static uint64_t fake_now(void *context)
++{
++    Fake *f = context;
++    f->now += f->clock_step;
++    return f->now;
++}
++
++static void fake_sleep(void *context, unsigned us)
++{
++    Fake *f = context;
++    f->sleeps++;
++    f->slept_us += us;
++    f->now += us / 1000u;
++}
++
++static int run(Fake *f, int32_t handle, unsigned timeout, unsigned *waited, int *pending)
++{
++    PwVideoOutQuiesceOps ops = { fake_pending, fake_now, fake_sleep, f };
++    return pw_videoout_quiesce_run(&ops, handle, timeout, waited, pending);
++}
++
++/* the title's side: a fake Wine dlsym and driver */
++static int driver_calls, driver_status;
++static unsigned driver_timeout;
++static const char *looked_up;
++static void *looked_handle = (void *)1;
++
++static int fake_driver(unsigned timeout_ms, unsigned *waited_ms, int *pending_last)
++{
++    driver_calls++;
++    driver_timeout = timeout_ms;
++    *waited_ms = 37;
++    *pending_last = 2;
++    return driver_status;
++}
++
++static void *dlsym_with(void *handle, const char *name)
++{
++    looked_handle = handle;
++    looked_up = name;
++    return strcmp(name, "pw_videoout_quiesce") == 0 ? (void *)(uintptr_t)fake_driver : NULL;
++}
++
++static void *dlsym_without(void *handle, const char *name)
++{
++    looked_handle = handle;
++    looked_up = name;
++    return NULL;
++}
++
++int main(void)
++{
++    unsigned waited = 99;
++    int pending = 99;
++
++    /* no output open: 1 at once, VideoOut never asked, outputs zeroed */
++    {
++        static const int a[] = { 1 };
++        Fake f = { a, 1, 0, 1000, 0, 0, -7, 0 };
++        assert(run(&f, -1, 500, &waited, &pending) == 1);
++        assert(f.polls == 0 && f.sleeps == 0 && waited == 0 && pending == 0);
++    }
++    /* nothing pending: five quiet polls 4 ms apart (four sleeps, 16 ms) and drained */
++    {
++        static const int a[] = { 0 };
++        Fake f = { a, 1, 0, 1000, 0, 0, -7, 0 };
++        assert(run(&f, 3, 500, &waited, &pending) == 0);
++        assert(f.handle_seen == 3 && f.polls == PW_VIDEOOUT_QUIESCE_SETTLED_POLLS && f.sleeps == 4);
++        assert(f.slept_us == 4u * PW_VIDEOOUT_QUIESCE_POLL_US && waited == 16 && pending == 0);
++    }
++    /* VideoOut's errors (< 0) count as nothing pending */
++    {
++        static const int a[] = { -2147352573 };
++        Fake f = { a, 1, 0, 0, 0, 0, -7, 0 };
++        assert(run(&f, 0, 500, &waited, &pending) == 0 && f.polls == 5 && pending == -2147352573);
++    }
++    /* flips pending for three polls, then a quiet one, a flip again, then quiet: the count restarts */
++    {
++        static const int a[] = { 1, 2, 1, 0, 1, 0 };
++        Fake f = { a, 6, 0, 50, 0, 0, -7, 0 };
++        assert(run(&f, 1, 500, &waited, &pending) == 0);
++        assert(f.polls == 5 + 5 && f.sleeps == 9 && waited == 36 && pending == 0);
++    }
++    /* never drains: stops at the deadline with -1, what VideoOut said last, how long */
++    {
++        static const int a[] = { 1 };
++        Fake f = { a, 1, 0, 7, 0, 0, -7, 0 };
++        assert(run(&f, 1, 500, &waited, &pending) == -1);
++        assert(pending == 1 && waited == 500 && f.polls == 126 && f.sleeps == 125);
++    }
++    /* a timeout of 0: one poll, no sleep */
++    {
++        static const int a[] = { 1 };
++        Fake f = { a, 1, 0, 0, 0, 0, -7, 0 };
++        assert(run(&f, 1, 0, &waited, &pending) == -1 && f.polls == 1 && f.sleeps == 0 && waited == 0);
++    }
++    /* a slow clock (each read 3 ms besides the sleeps) still ends by the deadline */
++    {
++        static const int a[] = { 1 };
++        Fake f = { a, 1, 0, 0, 0, 0, -7, 3 };
++        assert(run(&f, 1, 100, &waited, &pending) == -1 && waited >= 100 && waited < 100 + 3 + 4 + 3);
++    }
++    /* the outputs are optional */
++    {
++        static const int a[] = { 0 };
++        Fake f = { a, 1, 0, 0, 0, 0, -7, 0 };
++        assert(run(&f, 1, 500, NULL, NULL) == 0);
++    }
++
++    /* the title: nothing while the display is the title's own, and it may still come later */
++    {
++        PwDisplayQuiesce q = { 0 };
++        PwDisplayQuiesceResult r;
++        driver_calls = 0;
++        assert(pw_display_quiesce(&q, 0, dlsym_with, PW_DISPLAY_QUIESCE_TIMEOUT_MS, &r) ==
++               PW_DISPLAY_QUIESCE_NOT_VULKAN && driver_calls == 0 && !q.done && looked_up == NULL);
++        /* the driver's display: looked up in every module (NULL handle) and run once */
++        driver_status = -1;
++        assert(pw_display_quiesce(&q, 1, dlsym_with, PW_DISPLAY_QUIESCE_TIMEOUT_MS, &r) == PW_DISPLAY_QUIESCE_RAN);
++        assert(driver_calls == 1 && driver_timeout == 500 && looked_handle == NULL &&
++               strcmp(looked_up, "pw_videoout_quiesce") == 0);
++        assert(r.stage == PW_DISPLAY_QUIESCE_RAN && r.status == -1 && r.waited_ms == 37 && r.pending == 2);
++        /* every later way out finds it done */
++        assert(pw_display_quiesce(&q, 1, dlsym_with, PW_DISPLAY_QUIESCE_TIMEOUT_MS, &r) ==
++               PW_DISPLAY_QUIESCE_ALREADY && driver_calls == 1 && r.status == 0);
++        assert(pw_display_quiesce(&q, 1, dlsym_with, PW_DISPLAY_QUIESCE_TIMEOUT_MS, NULL) ==
++               PW_DISPLAY_QUIESCE_ALREADY && driver_calls == 1);
++    }
++    /* an older driver without the export, or no Wine dlsym: unavailable, once */
++    {
++        PwDisplayQuiesce q = { 0 };
++        PwDisplayQuiesceResult r;
++        driver_calls = 0;
++        assert(pw_display_quiesce(&q, 1, dlsym_without, 500, &r) == PW_DISPLAY_QUIESCE_UNAVAILABLE && q.done);
++        assert(pw_display_quiesce(&q, 1, dlsym_with, 500, &r) == PW_DISPLAY_QUIESCE_ALREADY && driver_calls == 0);
++        PwDisplayQuiesce q2 = { 0 };
++        assert(pw_display_quiesce(&q2, 1, NULL, 500, &r) == PW_DISPLAY_QUIESCE_UNAVAILABLE && driver_calls == 0);
++    }
++    assert(strcmp(pw_display_quiesce_stage_name(PW_DISPLAY_QUIESCE_NOT_VULKAN), "not-vulkan") == 0);
++    assert(strcmp(pw_display_quiesce_stage_name(PW_DISPLAY_QUIESCE_ALREADY), "already") == 0);
++    assert(strcmp(pw_display_quiesce_stage_name(PW_DISPLAY_QUIESCE_UNAVAILABLE), "unavailable") == 0);
++    assert(strcmp(pw_display_quiesce_stage_name(PW_DISPLAY_QUIESCE_RAN), "ran") == 0);
++    puts("test_pw_videoout_quiesce: ok");
++    return 0;
++}
+diff --git a/tools/build_native.sh b/tools/build_native.sh
+index e40600a..6c09b34 100755
+--- a/tools/build_native.sh
++++ b/tools/build_native.sh
+@@ -158,6 +158,7 @@ sources=(
+     native/pw_lapy_elevation.c native/pw_title_return.c native/pw_file_limits.c
+     native/pw_wine_display.c native/pw_wine_library.c native/pw_hid_ps5.c native/pw_wine_prefix.c native/pw_stall.c native/pw_game_ini.c native/pw_title_sandbox.c
+     native/pw_session_state.c src/pw_memory_guard.c native/pw_overlay.c native/pw_url_overlay.c native/pw_url_qr.c
++    native/pw_display_quiesce.c
+     src/pw_result.c src/pw_wine_start.c src/pw_wine_launch.c src/pw_game_profile.c src/pw_prefix_temp.c
+     src/pw_app_profile.c src/pw_profile_catalog.c src/pw_launcher_render.c src/pw_present.c
+     src/pw_pad.c src/pw_hid.c src/pw_spinner.c src/pw_script_input.c src/pw_tsc_calibrate.c
+diff --git a/tools/link_radv_prx.sh b/tools/link_radv_prx.sh
+index 41570fb..3fe9bc6 100755
+--- a/tools/link_radv_prx.sh
++++ b/tools/link_radv_prx.sh
+@@ -9,7 +9,8 @@
+ # two entry points. It writes PRX/libvulkan.shared.elf, the link log
+ # PRX/libvulkan.link.log and PRX/sce_module/libvulkan.prx, and prints the
+ # PS5_Mesa revision it linked. RADV's sceVideoOutOpen is wrapped so
+-# pw_vulkan_radv.c learns the output's handle for the hardware cursor.
++# pw_vulkan_radv.c learns the output's handle for the hardware cursor and
++# for draining the pending flips before the title leaves (pw_videoout_quiesce).
+ #
+ # Usage: tools/link_radv_prx.sh RADV_CHECKOUT PRX_DIR NATIVE_TOOL PIE_SCRIPT
+ set -euo pipefail
+@@ -55,7 +56,7 @@ for unit in pw_vk_radv_profile pw_vk_radv_profile_wrap; do
+ done
+ python3 "$root/tools/gen_prx_descriptor.py" "$work/obj/libvulkan_desc.c" \
+     vkGetInstanceProcAddr vkGetDeviceProcAddr pw_videoout_idle pw_videoout_show_tiled pw_videoout_cursor pw_videoout_stats \
+-    pw_gpu_busy_ns pw_videoout_overlay \
++    pw_gpu_busy_ns pw_videoout_overlay pw_videoout_quiesce \
+     pw_vk_radv_profile_set_frame_hook
+ "$sdk/bin/prospero-clang" -std=c11 -O2 -Wall -Wextra -Werror -fPIC -I"$root/wine/ps5" \
+     -c "$work/obj/libvulkan_desc.c" -o "$work/obj/libvulkan_desc.o"
+diff --git a/wine/ps5/pw_videoout_quiesce.h b/wine/ps5/pw_videoout_quiesce.h
+new file mode 100644
+index 0000000..9b7cd92
+--- /dev/null
++++ b/wine/ps5/pw_videoout_quiesce.h
+@@ -0,0 +1,67 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_VIDEOOUT_QUIESCE_H
++#define PW_VIDEOOUT_QUIESCE_H
++/*
++ * Draining VideoOut's pending flips before the title replaces or closes
++ * itself (mpereiraesaa/prospero-win #698, 2ccffbbd, pw_videoout_quiesce).
++ *
++ * Wine ends the game's threads with a signal while its last frames are still
++ * on their way: RADV's WSI flip thread, a native thread of libvulkan.prx,
++ * submits a flip once the frame's fence signals, and VideoOut shows it at a
++ * vblank. A process replaced with sceSystemServiceLoadExec (or closed by the
++ * system after sceSystemServiceLaunchApp) while such a flip is queued stayed
++ * at the system's "Closing" screen until a reboot (Project Eagle, 2026-10-12).
++ *
++ * The loop polls is_pending (sceVideoOutIsFlipPending) every
++ * PW_VIDEOOUT_QUIESCE_POLL_US until it has answered "nothing pending" (0 or
++ * an error, <= 0) PW_VIDEOOUT_QUIESCE_SETTLED_POLLS times in a row - 20 ms,
++ * more than a refresh at 60 Hz - or until timeout_ms has passed. It is
++ * polled, never waited for a vblank (a wait the output does not answer would
++ * hold the exit), and takes none of the WSI's locks, which a thread Wine
++ * ended may still hold. Header-only so libvulkan.prx (wine/ps5/
++ * pw_vulkan_radv.c) and the host test (tests/test_pw_videoout_quiesce.c)
++ * run the same code.
++ *
++ * Returns 1 with no output open (handle < 0: is_pending is not called),
++ * 0 drained, -1 when timeout_ms passed with flips still pending; *waited_ms
++ * (optional) says how long it took and *pending_last (optional) what
++ * VideoOut answered last.
++ */
++#include <stdint.h>
++
++enum { PW_VIDEOOUT_QUIESCE_POLL_US = 4000, PW_VIDEOOUT_QUIESCE_SETTLED_POLLS = 5,
++       PW_VIDEOOUT_QUIESCE_TIMEOUT_MS = 500 };
++
++typedef struct PwVideoOutQuiesceOps {
++    int (*is_pending)(void *context, int32_t handle);   /* > 0: a flip is pending */
++    uint64_t (*now_ms)(void *context);                   /* a monotonic clock */
++    void (*sleep_us)(void *context, unsigned us);
++    void *context;
++} PwVideoOutQuiesceOps;
++
++static inline int pw_videoout_quiesce_run(const PwVideoOutQuiesceOps *ops, int32_t handle, unsigned timeout_ms,
++                                          unsigned *waited_ms, int *pending_last)
++{
++    uint64_t started, deadline;
++    unsigned settled = 0;
++    int pending = 0, status = -1;
++
++    if (waited_ms) *waited_ms = 0;
++    if (pending_last) *pending_last = 0;
++    if (handle < 0) return 1;
++    started = ops->now_ms(ops->context);
++    deadline = started + timeout_ms;
++    for (;;) {
++        pending = ops->is_pending(ops->context, handle);
++        if (pending <= 0) settled++;
++        else settled = 0;
++        if (settled >= PW_VIDEOOUT_QUIESCE_SETTLED_POLLS) { status = 0; break; }
++        if (ops->now_ms(ops->context) >= deadline) break;
++        ops->sleep_us(ops->context, PW_VIDEOOUT_QUIESCE_POLL_US);
++    }
++    if (waited_ms) *waited_ms = (unsigned)(ops->now_ms(ops->context) - started);
++    if (pending_last) *pending_last = pending;
++    return status;
++}
++
++#endif
+diff --git a/wine/ps5/pw_vulkan_radv.c b/wine/ps5/pw_vulkan_radv.c
+index e1b5084..a79bc56 100644
+--- a/wine/ps5/pw_vulkan_radv.c
++++ b/wine/ps5/pw_vulkan_radv.c
+@@ -6,7 +6,8 @@
+  * The title's own presenter shows GDI frames through RADV's VideoOut WSI
+  * while no swapchain presents (pw_videoout_idle, pw_videoout_show_tiled),
+  * and win32u shows the application's cursor over the swapchain's frames
+- * with VideoOut's hardware cursor (pw_videoout_cursor).
++ * with VideoOut's hardware cursor (pw_videoout_cursor). Before the title
++ * replaces itself it drains VideoOut's pending flips (pw_videoout_quiesce).
+  * Linked by tools/link_radv_prx.sh. */
+ #include <errno.h>
+ #include <stdbool.h>
+@@ -15,11 +16,13 @@
+ #include <sys/types.h>
+ #include <unistd.h>
+ #include <string.h>
++#include <time.h>
+ #include <vulkan/vulkan.h>
+ #if defined(__PROSPERO__)
+ #include <x86intrin.h>
+ #endif
+ #include "pw_vk_radv_profile_wrap.h"
++#include "pw_videoout_quiesce.h"
+ 
+ PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(VkInstance instance, const char *name);
+ PFN_vkVoidFunction VKAPI_CALL vk_common_GetDeviceProcAddr(VkDevice device, const char *name);
+@@ -35,6 +38,7 @@ int pw_videoout_show_tiled(const void *tiled, uint64_t bytes, uint32_t width, ui
+ int pw_videoout_cursor(const uint32_t *argb, uint32_t width, uint32_t height, int32_t x, int32_t y,
+                        uint32_t space_width, uint32_t space_height);
+ int pw_videoout_overlay(const uint32_t *argb, uint32_t place, int magnify);
++int pw_videoout_quiesce(unsigned timeout_ms, unsigned *waited_ms, int *pending_last);
+ 
+ /* win32u asks the instance for vkGetDeviceProcAddr and then loads every
+  * device entry point through it, so both lookups go through the profile's
+@@ -313,3 +317,49 @@ ssize_t readlink(const char *path, char *buffer, size_t capacity)
+     errno = ENOENT;
+     return -1;
+ }
++
++/* --- leaving the process ---------------------------------------------------
++ * (mpereiraesaa/prospero-win #698, 2ccffbbd.) The title replaces the process
++ * with sceSystemServiceLoadExec once Wine has exited. Wine ends the game's
++ * threads with a signal, so the last frames they presented are still on
++ * their way: the WSI's flip thread, a thread of this library's own, submits
++ * a flip once the frame's fence signals, and VideoOut shows it at a vblank.
++ * A process replaced while such a flip is queued stayed at the system's
++ * "Closing" screen (Project Eagle, 2026-10-12: three exits from the world
++ * hung; the same exits with a few milliseconds more before the replacement
++ * did not). This waits until no flip has been pending for a refresh period,
++ * by wine/ps5/pw_videoout_quiesce.h's loop. It takes none of the WSI's
++ * locks, which a thread Wine ended may still hold. 1 with no output open,
++ * 0 drained, -1 when timeout_ms passed with flips still pending;
++ * *waited_ms says how long it took and *pending_last what VideoOut
++ * answered last. */
++extern int sceVideoOutIsFlipPending(int32_t handle);
++
++static int quiesce_is_pending(void *context, int32_t handle)
++{
++    (void)context;
++    return sceVideoOutIsFlipPending(handle);
++}
++
++static uint64_t quiesce_now_ms(void *context)
++{
++    struct timespec now;
++
++    (void)context;
++    clock_gettime(CLOCK_MONOTONIC, &now);
++    return (uint64_t)now.tv_sec * 1000u + (uint64_t)now.tv_nsec / 1000000u;
++}
++
++static void quiesce_sleep_us(void *context, unsigned us)
++{
++    (void)context;
++    usleep(us);
++}
++
++int pw_videoout_quiesce(unsigned timeout_ms, unsigned *waited_ms, int *pending_last)
++{
++    static const PwVideoOutQuiesceOps ops = { quiesce_is_pending, quiesce_now_ms, quiesce_sleep_us, NULL };
++
++    return pw_videoout_quiesce_run(&ops, __atomic_load_n(&videoout_handle, __ATOMIC_ACQUIRE), timeout_ms, waited_ms,
++                                   pending_last);
++}
+-- 
+2.55.0
+

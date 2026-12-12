@@ -1,0 +1,1434 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Module(ui): UI 2.0 main screens: Start, library grid, details, lists | Główne ekrany UI 2.0: Start, siatka biblioteki, szczegóły, listy */
+#include "ui_screens_internal.h"
+#include "cover_image.h"
+#include "game_details.h"
+#include "library_sort.h"
+#include "playtime_display.h"
+#include "session_reason.h"
+#include "i18n.h"
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+
+/* ---------- fixed texts (active language, lang/pl.lang and lang/en.lang) ---------- */
+const char *ui_notice_text(int notice)
+{
+    static const unsigned texts[UI_NOTICE_COUNT] = {I18N_KEY_COUNT,
+        I18N_NOTICE_UNAVAILABLE, I18N_NOTICE_FAVORITE_ADDED, I18N_NOTICE_FAVORITE_REMOVED, I18N_NOTICE_FAVORITES_FULL,
+        I18N_NOTICE_SAVE_FAILED, I18N_NOTICE_QUEUED, I18N_NOTICE_NO_TARGET, I18N_NOTICE_NO_SPACE, I18N_NOTICE_FAILED,
+        I18N_NOTICE_REFRESHING, I18N_NOTICE_STARTED, I18N_NOTICE_DLC, I18N_NOTICE_BUSY, I18N_NOTICE_PAUSED,
+        I18N_NOTICE_RESUMED, I18N_NOTICE_CANCELLED, I18N_NOTICE_PROFILE_SAVED, I18N_NOTICE_PROFILE_FAILED,
+        I18N_NOTICE_SETTINGS_SAVED, I18N_NOTICE_SETTINGS_FAILED, I18N_NOTICE_RESTART, I18N_NOTICE_CLOUD_STARTED,
+        I18N_NOTICE_CLOUD_DONE, I18N_NOTICE_CLOUD_FAILED, I18N_NOTICE_NOT_INSTALLED, I18N_NOTICE_OFFLINE,
+        I18N_NOTICE_TILE_CREATED, I18N_NOTICE_TILE_PENDING, I18N_NOTICE_TILE_FAILED, I18N_NOTICE_TILE_NO_DATA,
+        I18N_NOTICE_SAME_TARGET, I18N_NOTICE_PROFILE_RESET, I18N_NOTICE_PROFILE_INVALID, I18N_NOTICE_FPS_HUD,
+        I18N_NOTICE_FILES_MISSING, I18N_NOTICE_COVER_SAVED, I18N_NOTICE_COVER_RESTORED, I18N_NOTICE_COVER_FAILED,
+        I18N_NOTICE_SGDB_SAVED, I18N_NOTICE_SGDB_REMOVED, I18N_NOTICE_SGDB_FAILED, I18N_NOTICE_EPIC_CLOUD_STARTED,
+        I18N_NOTICE_EPIC_CLOUD_DONE, I18N_NOTICE_EPIC_CLOUD_FAILED, I18N_NOTICE_COVERS_STARTED, I18N_NOTICE_COVERS_DONE,
+        I18N_NOTICE_COVERS_CANCELLED, I18N_NOTICE_COVERS_EMPTY, I18N_NOTICE_CACHE_CLEARED, I18N_NOTICE_CACHE_FAILED,
+        I18N_NOTICE_SIGN_IN_STEAM, I18N_NOTICE_SIGN_IN_EPIC, I18N_NOTICE_TILE_REMOVED, I18N_NOTICE_TILE_GONE,
+        I18N_NOTICE_TILE_REMOVE_FAILED, I18N_NOTICE_META_SAVED, I18N_NOTICE_META_FAILED, I18N_NOTICE_LOCAL_QUEUED,
+        I18N_NOTICE_SIGN_IN_GOG, I18N_NOTICE_GOG_SOON, I18N_NOTICE_GOG_CLOUD_STARTED, I18N_NOTICE_GOG_CLOUD_DONE,
+        I18N_NOTICE_GOG_CLOUD_FAILED, I18N_NOTICE_DATA_CLEANED, I18N_NOTICE_DATA_FAILED, I18N_NOTICE_DATA_EMPTY,
+        I18N_NOTICE_WINDOWS_RESET, I18N_NOTICE_WINDOWS_RESET_NONE, I18N_NOTICE_WINDOWS_RESET_FAILED,
+        I18N_NOTICE_DLC_QUEUED, I18N_NOTICE_STEAM_PATH,
+        I18N_NOTICE_PRESET_SAVED, I18N_NOTICE_PRESET_APPLIED, I18N_NOTICE_PRESET_UPDATED, I18N_NOTICE_PRESET_PARTIAL, I18N_NOTICE_PRESET_RENAMED,
+        I18N_NOTICE_PRESET_DELETED, I18N_NOTICE_PRESET_UNLINKED, I18N_NOTICE_PRESET_EXPORTED, I18N_NOTICE_PRESET_IMPORTED,
+        I18N_NOTICE_PRESET_IMPORTED_GAME, I18N_NOTICE_PRESET_EXISTS, I18N_NOTICE_PRESET_FULL, I18N_NOTICE_PRESET_FAILED, I18N_NOTICE_PRESET_DAMAGED};
+    _Static_assert(sizeof(texts) / sizeof(texts[0]) == UI_NOTICE_COUNT, "one text per notice");
+    return notice > 0 && notice < UI_NOTICE_COUNT ? i18n_text(texts[notice]) : "";
+}
+/* "Ostatnia sesja: ..." of a session reason (session_reason.h codes kept in the model; text in the active language). 1 written. */
+static int last_session_text(const UiGameDetail *d, char *out, size_t size)
+{
+    static const unsigned keys[SESSION_REASON_COUNT] = {I18N_KEY_COUNT, I18N_DETAILS_LAST_SESSION_MISSING_DLL, I18N_DETAILS_LAST_SESSION_MISSING_MFC,
+        I18N_DETAILS_LAST_SESSION_WRONG_ARCH, I18N_DETAILS_LAST_SESSION_INSTALLER, I18N_DETAILS_LAST_SESSION_OPENGL, I18N_DETAILS_LAST_SESSION_CRASH_AT,
+        I18N_DETAILS_LAST_SESSION_CRASH, I18N_DETAILS_LAST_SESSION_NO_FRAME, I18N_DETAILS_LAST_SESSION_START_FAILED,
+        I18N_DETAILS_LAST_SESSION_CLOSE_TIMEOUT, I18N_DETAILS_LAST_SESSION_NO_LOG, I18N_DETAILS_LAST_SESSION_UNKNOWN,
+        I18N_DETAILS_LAST_SESSION_GUARD_MEMORY, I18N_DETAILS_LAST_SESSION_GUARD_NO_FRAME};
+    int code = d->last_code; char name[48], extra[24];
+    if (code <= SESSION_REASON_NONE || code >= SESSION_REASON_COUNT) return 0;
+    snprintf(name, sizeof(name), "%s", d->last_name[0] ? d->last_name : "?");
+    switch (code) {
+    case SESSION_REASON_MISSING_DLL: case SESSION_REASON_WRONG_ARCH: I18N_FORMAT(out, size, keys[code], I18N_ARG_STR("dll", name)); break;
+    case SESSION_REASON_MISSING_MFC:
+        session_reason_vc_label(d->last_vc, extra);
+        I18N_FORMAT(out, size, keys[code], I18N_ARG_STR("dll", name), I18N_ARG_STR("version", extra[0] ? extra : "?")); break;
+    case SESSION_REASON_INSTALLER: I18N_FORMAT(out, size, keys[code], I18N_ARG_STR("program", name)); break;
+    case SESSION_REASON_CRASH_AT:
+        snprintf(extra, sizeof(extra), "0x%llX", (unsigned long long)d->last_offset);
+        I18N_FORMAT(out, size, keys[code], I18N_ARG_STR("module", name), I18N_ARG_STR("offset", extra)); break;
+    case SESSION_REASON_GUARD_NO_FRAME:
+        if (d->last_seconds) I18N_FORMAT(out, size, keys[code], I18N_ARG_UINT("seconds", d->last_seconds));
+        else snprintf(out, size, "%s", i18n_text(I18N_DETAILS_LAST_SESSION_GUARD_NO_FRAME_ANY));
+        break;
+    default: snprintf(out, size, "%s", i18n_text(keys[code])); break;
+    }
+    return out[0] != 0;
+}
+static const char *install_text(int state)
+{
+    static const unsigned texts[UI_INSTALL_STATE_COUNT] = {I18N_STATE_INSTALL_NONE, I18N_STATE_INSTALL_QUEUED, I18N_STATE_INSTALL_DOWNLOADING,
+        I18N_STATE_INSTALL_PAUSED, I18N_STATE_INSTALL_VERIFYING, I18N_STATE_INSTALL_INSTALLED, I18N_STATE_INSTALL_UPDATE,
+        I18N_STATE_INSTALL_BROKEN, I18N_STATE_INSTALL_REMOVING, I18N_STATE_INSTALL_UNKNOWN};
+    return i18n_text(state >= 0 && state < UI_INSTALL_STATE_COUNT ? texts[state] : I18N_STATE_INSTALL_UNKNOWN);
+}
+static uint32_t install_color(int state)
+{
+    return state == UI_INSTALL_INSTALLED ? UI_COLOR_SUCCESS : state == UI_INSTALL_BROKEN ? UI_COLOR_DANGER :
+           state == UI_INSTALL_UPDATE || state == UI_INSTALL_PAUSED ? UI_COLOR_WARNING : UI_COLOR_ACCENT;
+}
+static const char *type_text(int type)
+{
+    static const unsigned texts[] = {I18N_STATE_TYPE_GAME, I18N_STATE_TYPE_DLC, I18N_STATE_TYPE_TOOL, I18N_STATE_TYPE_DEMO,
+                                     I18N_STATE_TYPE_OTHER, I18N_STATE_TYPE_UNKNOWN};
+    return i18n_text(type >= 0 && type <= 5 ? texts[type] : texts[5]);
+}
+static const char *compat_text(int v)
+{
+    static const unsigned texts[] = {I18N_STATE_COMPAT_UNKNOWN, I18N_STATE_COMPAT_WORKS, I18N_STATE_COMPAT_ISSUES, I18N_STATE_COMPAT_UNSUPPORTED};
+    return i18n_text(v >= 0 && v <= 3 ? texts[v] : texts[0]);
+}
+static const char *drm_text(int v)
+{
+    static const unsigned texts[] = {I18N_STATE_DRM_UNKNOWN, I18N_STATE_DRM_NONE, I18N_STATE_DRM_STEAMWORKS, I18N_STATE_DRM_STEAMSTUB,
+                                     I18N_STATE_DRM_STEAMSTUB_REMOVED, I18N_STATE_DRM_UNSUPPORTED};
+    return i18n_text(v >= 0 && v <= 5 ? texts[v] : texts[0]);
+}
+static const char *cloud_text(int v)
+{
+    static const unsigned texts[] = {I18N_STATE_CLOUD_UNKNOWN, I18N_STATE_CLOUD_SYNCED, I18N_STATE_CLOUD_CONFLICT, I18N_STATE_CLOUD_UNAVAILABLE,
+                                     I18N_STATE_CLOUD_SYNCING, I18N_STATE_CLOUD_ERROR};
+    return i18n_text(v >= 0 && v <= 5 ? texts[v] : texts[0]);
+}
+static const char *input_text(int v)
+{
+    static const unsigned texts[] = {I18N_STATE_INPUT_XBOX, I18N_STATE_INPUT_DUALSENSE, I18N_STATE_INPUT_KBM, I18N_STATE_INPUT_MIXED};
+    return i18n_text(v >= 0 && v <= 3 ? texts[v] : texts[0]);
+}
+static const char *storage_text(int status)
+{
+    static const unsigned texts[] = {I18N_STATE_STORAGE_READY, I18N_STATE_STORAGE_MISSING, I18N_STATE_STORAGE_NO_WRITE,
+                                     I18N_STATE_STORAGE_READ_ONLY, I18N_STATE_STORAGE_FAT32, I18N_STATE_STORAGE_READ_ERROR, I18N_STATE_STORAGE_FULL};
+    return i18n_text(status >= 0 && status <= 6 ? texts[status] : I18N_STATE_STORAGE_UNKNOWN);
+}
+static const char *account_text(int account)
+{
+    static const unsigned texts[] = {I18N_STATE_ACCOUNT_SIGNED_OUT, I18N_STATE_ACCOUNT_CONNECTING, I18N_STATE_ACCOUNT_ONLINE,
+                                     I18N_STATE_ACCOUNT_RECONNECTING, I18N_STATE_ACCOUNT_ERROR, I18N_STATE_ACCOUNT_LOGOUT};
+    return i18n_text(account >= 0 && account <= 5 ? texts[account] : texts[0]);
+}
+/* Item 15 (no provider is required): Steam's and Epic's accounts shown together (top bar, "Konta" tile and menu row) - the
+ * better state of the two (Online > Ponowne łączenie > Wylogowywanie > Łączenie > Błąd > Niezalogowano). */
+static int provider_account(int feature, int state)
+{
+    return feature != UI_FEATURE_READY ? UI_ACCOUNT_SIGNED_OUT : state == UI_EPIC_SIGNED_IN ? UI_ACCOUNT_READY :
+           state == UI_EPIC_RECONNECTING ? UI_ACCOUNT_RECONNECTING : state == UI_EPIC_WAITING || state == UI_EPIC_CONNECTING ? UI_ACCOUNT_CONNECTING :
+           state == UI_EPIC_INVALID || state == UI_EPIC_FAILED ? UI_ACCOUNT_ERROR : UI_ACCOUNT_SIGNED_OUT;
+}
+/* GOG joins the comparison (docs/GOG.md): the best state of Steam, Epic Games and GOG. */
+static int accounts_state(const UiModel *m)
+{
+    int epic = provider_account(m->epic.feature, m->epic.state), gog = provider_account(m->gog.feature, m->gog.state);
+    static const int rank[6] = {0, 2, 5, 4, 1, 3};   /* by UI_ACCOUNT_* */
+    int steam = m->account >= 0 && m->account <= UI_ACCOUNT_LOGOUT_PENDING ? m->account : UI_ACCOUNT_SIGNED_OUT;
+    int best = rank[epic] > rank[steam] ? epic : steam;
+    return rank[gog] > rank[best] ? gog : best;
+}
+/* B2 (2026-10-29): one badge per platform in the top bar (logo + coloured dot + short text), UI_BADGE_*. */
+static int badge_raw(const UiModel *m, unsigned provider)
+{
+    if (provider == PROVIDER_STEAM) {
+        static const int map[6] = {UI_BADGE_SIGNED_OUT, UI_BADGE_CONNECTING, UI_BADGE_ONLINE, UI_BADGE_OFFLINE, UI_BADGE_ERROR,
+                                   UI_BADGE_LOGOUT};   /* by UI_ACCOUNT_* */
+        return m->account >= 0 && m->account <= UI_ACCOUNT_LOGOUT_PENDING ? map[m->account] : UI_BADGE_SIGNED_OUT;
+    }
+    /* Epic and GOG: the same account states (PROVIDER_AUTH_*) and phases (UI_EPIC_PHASE_* = UI_GOG_PHASE_*). */
+    int feature, state, phase;
+    if (provider == PROVIDER_EPIC) { feature = m->epic.feature; state = m->epic.state; phase = m->epic.phase; }
+    else if (provider == PROVIDER_GOG) { feature = m->gog.feature; state = m->gog.state; phase = m->gog.phase; }
+    else return UI_BADGE_HIDDEN;
+    if (feature != UI_FEATURE_READY) return UI_BADGE_HIDDEN;
+    if (phase == UI_EPIC_PHASE_LOGOUT) return UI_BADGE_LOGOUT;
+    return state == UI_EPIC_SIGNED_IN ? UI_BADGE_ONLINE : state == UI_EPIC_RECONNECTING ? UI_BADGE_OFFLINE :
+           state == UI_EPIC_WAITING || state == UI_EPIC_CONNECTING || phase == UI_EPIC_PHASE_RESTORE ? UI_BADGE_CONNECTING :
+           state == UI_EPIC_INVALID || state == UI_EPIC_FAILED ? UI_BADGE_ERROR : UI_BADGE_SIGNED_OUT;
+}
+/* A signed-out platform with no games in the library was never used here (an Epic-only or Steam-only console): hidden, unless
+ * no platform would be left - then every available one shows "Wylogowano". */
+int ui_scr_account_badge(const UiModel *m, unsigned provider)
+{
+    if (!m || provider > PROVIDER_GOG) return UI_BADGE_HIDDEN;
+    int raw[3] = {badge_raw(m, PROVIDER_STEAM), badge_raw(m, PROVIDER_EPIC), badge_raw(m, PROVIDER_GOG)}, shown[3], any = 0;
+    for (unsigned p = 0; p < 3; ++p) { shown[p] = raw[p] != UI_BADGE_HIDDEN && (raw[p] != UI_BADGE_SIGNED_OUT || (m->providers >> p & 1u)); any |= shown[p]; }
+    return any ? (shown[provider] ? raw[provider] : UI_BADGE_HIDDEN) : raw[provider];
+}
+const char *ui_scr_badge_text(int badge)
+{
+    static const unsigned texts[UI_BADGE_COUNT] = {I18N_STATE_BADGE_ONLINE, I18N_STATE_BADGE_OFFLINE, I18N_STATE_BADGE_CONNECTING,
+                                                   I18N_STATE_BADGE_LOGOUT, I18N_STATE_BADGE_ERROR, I18N_STATE_BADGE_SIGNED_OUT};
+    return badge >= 0 && badge < UI_BADGE_COUNT ? i18n_text(texts[badge]) : "";
+}
+static uint32_t badge_color(int badge)
+{
+    return badge == UI_BADGE_ONLINE ? UI_COLOR_SUCCESS : badge == UI_BADGE_ERROR ? UI_COLOR_DANGER :
+           badge == UI_BADGE_SIGNED_OUT ? UI_COLOR_MUTED : UI_COLOR_WARNING;
+}
+/* The connected platforms ("Steam, Epic Games"), else the state of the accounts. */
+static void accounts_line(const UiModel *m, char *out, size_t capacity)
+{
+    int steam = m->account == UI_ACCOUNT_READY || m->account == UI_ACCOUNT_RECONNECTING;
+    int epic = m->epic.feature == UI_FEATURE_READY && (m->epic.state == UI_EPIC_SIGNED_IN || m->epic.state == UI_EPIC_RECONNECTING);
+    int gog = m->gog.feature == UI_FEATURE_READY && (m->gog.state == UI_EPIC_SIGNED_IN || m->gog.state == UI_EPIC_RECONNECTING);
+    if (steam || epic || gog) snprintf(out, capacity, "%s%s%s%s%s", steam ? "Steam" : "", steam && (epic || gog) ? ", " : "", epic ? "Epic Games" : "",
+                                       epic && gog ? ", " : "", gog ? "GOG" : "");
+    else snprintf(out, capacity, "%s", account_text(accounts_state(m)));
+}
+
+/* ---------- geometry ---------- */
+static uint32_t grid_total_rows(uint32_t total) { return (total + UI_GRID_COLUMNS - 1u) / UI_GRID_COLUMNS; }
+static float grid_max_scroll(uint32_t total)
+{
+    uint32_t rows = grid_total_rows(total);
+    /* The last row (cover + name) must end above the clip bottom, also focused: the zoom (UI_FOCUS_SCALE about the
+     * card's centre) moves its name ~13 px lower, so the name's descenders need 66 px under the cover, not 50
+     * (backlog 2026-10-29: the focused name of the last row was cut by the hint bar, CPU and GPU alike). */
+    float fit = (float)(UI_GRID_CLIP_BOTTOM - UI_GRID_TOP - UI_COVER_GRID_H - 66) / (float)UI_GRID_STEP_Y;
+    float max = (float)rows - 1.0f - fit;
+    return max > 0.0f ? max : 0.0f;
+}
+float ui_grid_target(uint32_t focus, uint32_t total)
+{
+    if (!total) return 0.0f;
+    if (focus >= total) focus = total - 1;
+    float row = (float)(focus / UI_GRID_COLUMNS), max = grid_max_scroll(total);
+    return row < max ? row : max;
+}
+void ui_grid_rows(float scroll, uint32_t total, uint32_t *first, uint32_t *last)
+{
+    uint32_t rows = grid_total_rows(total);
+    if (!(scroll >= 0.0f)) scroll = 0.0f;
+    if (scroll > (float)NAV_GRID_LIMIT) scroll = (float)NAV_GRID_LIMIT;
+    uint32_t f = (uint32_t)scroll; /* floor for non-negative values */
+    float bottom = scroll + (float)(UI_GRID_CLIP_BOTTOM - UI_GRID_TOP) / (float)UI_GRID_STEP_Y;
+    uint32_t l = (uint32_t)bottom;
+    if (!rows) { *first = 0; *last = 0; return; }
+    if (f >= rows) f = rows - 1;
+    if (l >= rows) l = rows - 1;
+    *first = f; *last = l < f ? f : l;
+}
+static int grid_shown(const Navigation *n, unsigned *focus)
+{
+    if (n->view == NAV_LICENSES) { *focus = n->exit_choice; return 1; }
+    if (nav_view_is_overlay(n->view) && nav_parent_view(n) == NAV_LICENSES) {
+        *focus = n->depth ? n->history[n->depth - 1].focus : 0;
+        return 1;
+    }
+    return 0;
+}
+static int start_shown(const Navigation *n)
+{
+    return n->view == NAV_MENU || (nav_view_is_overlay(n->view) && nav_parent_view(n) == NAV_MENU);
+}
+
+void ui_view_init(UiViewState *v) { memset(v, 0, sizeof(*v)); }
+void ui_view_letter(UiViewState *v, uint64_t now) { if (v) v->letter_at = now ? now : 1; }
+
+void ui_view_request(UiViewState *v, const Navigation *n, const AppShell *shell, const UiModel *m, uint64_t now,
+                     UiViewRequest *out)
+{
+    if (out) memset(out, 0, sizeof(*out));
+    if (!v || !n || !m) return;
+    unsigned focus = 0;
+    int view_changed = !v->initialized || v->view != n->view;
+    if (grid_shown(n, &focus)) {
+        float current = ui_anim_step(&v->grid, now, NULL), target = ui_grid_target(focus, m->total);
+        float distance = target > current ? target - current : current - target;
+        ui_anim_set(&v->grid, target, now, UI_ANIM_SCROLL_MS, !v->initialized || distance > (float)UI_GRID_SNAP_ROWS);
+        uint32_t first, last;
+        ui_grid_rows(ui_anim_step(&v->grid, now, NULL), m->total, &first, &last);
+        /* Visible rows, the rows the animation is still crossing and one page
+         * before and after them (cover prefetch, docs/GAME_COVERS.md). */
+        uint32_t from = first, to = last + 1u;
+        uint32_t tf, tl;
+        ui_grid_rows(target, m->total, &tf, &tl);
+        if (tf < from) from = tf;
+        if (tl + 1u > to) to = tl + 1u;
+        uint32_t page = last - first + 1u, pf = from > page ? from - page : 0u, pt = to + page;
+        if ((pt - pf + 1u) * UI_GRID_COLUMNS <= UI_WINDOW_MAX) { from = pf; to = pt; }
+        uint32_t start = from * UI_GRID_COLUMNS, count = (to - from + 1u) * UI_GRID_COLUMNS;
+        if (count > UI_WINDOW_MAX) count = UI_WINDOW_MAX;
+        if (out) { out->window_first = start; out->window_count = count; }
+    }
+    if (start_shown(n)) {
+        unsigned card = n->carousel_focus, count = m->carousel_count;
+        float start = v->carousel.to;
+        if ((float)card < start) start = (float)card;
+        if ((float)card > start + (float)(UI_CAROUSEL_VISIBLE - 1)) start = (float)card - (float)(UI_CAROUSEL_VISIBLE - 1);
+        float max = count > UI_CAROUSEL_VISIBLE ? (float)(count - UI_CAROUSEL_VISIBLE) : 0.0f;
+        if (start > max) start = max;
+        if (start < 0.0f) start = 0.0f;
+        ui_anim_set(&v->carousel, start, now, UI_ANIM_SCROLL_MS, !v->initialized);
+    }
+    if (n->view == NAV_DOWNLOADS || n->view == NAV_PROFILE || n->view == NAV_RUNTIME || n->view == NAV_PICK || n->view == NAV_COVER ||
+        n->view == NAV_GAME_PROFILE || n->view == NAV_META) {
+        /* first visible row: 5 download cards / 8 profile, "Profil gry", runtime or picker rows / 6 cover cards on screen */
+        float visible = n->view == NAV_DOWNLOADS ? 4.0f : n->view == NAV_COVER ? (float)(UI_COVER_PICK_VISIBLE - 1) : 7.0f;
+        /* back from a dialog over this list: keep the scroll position */
+        int fresh = view_changed && !(v->initialized && nav_view_is_overlay(v->view));
+        float start = fresh ? 0.0f : v->list.to, row = (float)n->exit_choice;
+        if (row < start) start = row;
+        if (row > start + visible) start = row - visible;
+        ui_anim_set(&v->list, start, now, UI_ANIM_SCROLL_MS, view_changed);
+    }
+    unsigned current = nav_current_focus(n);
+    if (view_changed || current != v->focus) {
+        ui_anim_set(&v->zoom, 0.0f, now, 0, 1);
+        ui_anim_set(&v->zoom, 1.0f, now, UI_ANIM_FOCUS_MS, 0);
+    }
+    v->view = n->view; v->focus = current; v->initialized = 1;
+    if (out) {
+        out->detail_appid = app_shell_game(shell, n);
+        out->storage_wanted = n->view == NAV_INSTALL || (n->view == NAV_CONTEXT && shell->menu_kind == APP_MENU_PRESET_EXPORT);   /* L3 export drives */
+    }
+}
+
+static unsigned add_cover(uint32_t *list, unsigned count, unsigned capacity, uint32_t appid)
+{
+    if (!appid || count >= capacity) return count;
+    for (unsigned i = 0; i < count; ++i) if (list[i] == appid) return count;
+    list[count] = appid;
+    return count + 1;
+}
+static const UiGame *window_game(const UiModel *m, uint32_t index)
+{
+    if (index < m->window_first || index - m->window_first >= m->window_count || index - m->window_first >= UI_WINDOW_MAX)
+        return NULL;
+    const UiGame *g = &m->window[index - m->window_first];
+    return g->appid ? g : NULL;
+}
+unsigned ui_view_covers(const UiViewState *v, const Navigation *n, const AppShell *shell, const UiModel *m,
+                        uint32_t *list, unsigned capacity)
+{
+    if (!v || !n || !m || !list) return 0;
+    unsigned count = 0, focus = 0;
+    uint32_t game = app_shell_game(shell, n);
+    /* The launch / session result screen (also under its Steam Cloud dialog) shows the game's cover:
+     * after the return from a game the app starts fresh and nothing else asks for it. */
+    unsigned base = nav_view_is_overlay(n->view) ? nav_parent_view(n) : n->view;
+    if (base == NAV_LAUNCH) count = add_cover(list, count, capacity, m->launch.appid);
+    else if (base == NAV_GAME && shell && n->ui2) count = add_cover(list, count, capacity, shell->game_appid);   /* details under a dialog */
+    if (game && n->view != NAV_CONTEXT) count = add_cover(list, count, capacity, game);
+    if (grid_shown(n, &focus)) {
+        const UiGame *g = window_game(m, focus);
+        if (g) count = add_cover(list, count, capacity, g->appid);
+        uint32_t first, last;
+        ui_grid_rows(v->grid.value, m->total, &first, &last);
+        for (uint32_t i = first * UI_GRID_COLUMNS; i < (last + 2u) * UI_GRID_COLUMNS && i < m->total; ++i)
+            if ((g = window_game(m, i))) count = add_cover(list, count, capacity, g->appid);
+        /* Prefetch: the next page, then the previous one (whatever the window holds). */
+        uint32_t page = last - first + 1u, below = last + 2u + page, above = first > page ? first - page : 0u;
+        for (uint32_t i = (last + 2u) * UI_GRID_COLUMNS; i < below * UI_GRID_COLUMNS && i < m->total; ++i)
+            if ((g = window_game(m, i))) count = add_cover(list, count, capacity, g->appid);
+        for (uint32_t i = first * UI_GRID_COLUMNS; i-- > above * UI_GRID_COLUMNS;)
+            if ((g = window_game(m, i))) count = add_cover(list, count, capacity, g->appid);
+    }
+    if (start_shown(n)) {
+        unsigned card = n->carousel_focus;
+        if (card < m->carousel_count && card < UI_CAROUSEL_MAX) count = add_cover(list, count, capacity, m->carousel[card].appid);
+        unsigned first = (unsigned)v->carousel.value;
+        for (unsigned i = first; i < first + UI_CAROUSEL_VISIBLE + 1u && i < m->carousel_count && i < UI_CAROUSEL_MAX; ++i)
+            count = add_cover(list, count, capacity, m->carousel[i].appid);
+        /* Prefetch: every other card of the carousel. */
+        for (unsigned i = 0; i < m->carousel_count && i < UI_CAROUSEL_MAX; ++i) count = add_cover(list, count, capacity, m->carousel[i].appid);
+    }
+    if (game) count = add_cover(list, count, capacity, game);
+    return count;
+}
+
+static unsigned add_large(UiLargeWant *list, unsigned count, unsigned capacity, uint32_t appid, int kind)
+{
+    if (!appid || count >= capacity) return count;
+    for (unsigned i = 0; i < count; ++i) if (list[i].appid == appid && list[i].kind == kind) return count;
+    list[count] = (UiLargeWant){appid, (uint8_t)kind, {0, 0, 0}};
+    return count + 1;
+}
+unsigned ui_view_large_covers(const UiViewState *v, const Navigation *n, const AppShell *shell, const UiModel *m,
+                              UiLargeWant *list, unsigned capacity)
+{
+    if (!v || !n || !m || !list) return 0;
+    unsigned count = 0;
+    unsigned base = nav_view_is_overlay(n->view) ? nav_parent_view(n) : n->view;
+    if (base == NAV_GAME && shell && n->ui2 && shell->game_appid) {
+        count = add_large(list, count, capacity, shell->game_appid, COVER_KIND_DETAIL);
+        count = add_large(list, count, capacity, shell->game_appid, COVER_KIND_HERO);
+    }
+    if (start_shown(n)) {
+        unsigned card = n->carousel_focus;
+        if (card < m->carousel_count && card < UI_CAROUSEL_MAX) count = add_large(list, count, capacity, m->carousel[card].appid, COVER_KIND_CAROUSEL);
+        unsigned first = (unsigned)v->carousel.value;
+        for (unsigned i = first; i < first + UI_CAROUSEL_VISIBLE + 1u && i < m->carousel_count && i < UI_CAROUSEL_MAX; ++i)
+            count = add_large(list, count, capacity, m->carousel[i].appid, COVER_KIND_CAROUSEL);
+        /* Prefetch: the cards one scroll step before and after the visible ones. */
+        if (first) count = add_large(list, count, capacity, m->carousel[first - 1u].appid, COVER_KIND_CAROUSEL);
+        for (unsigned i = first + UI_CAROUSEL_VISIBLE + 1u; i < first + 2u * UI_CAROUSEL_VISIBLE && i < m->carousel_count && i < UI_CAROUSEL_MAX; ++i)
+            count = add_large(list, count, capacity, m->carousel[i].appid, COVER_KIND_CAROUSEL);
+    }
+    /* Library grid: the focused game's details cover, so the details screen opens with it (prefetch, last). */
+    unsigned focus = 0;
+    if (grid_shown(n, &focus)) {
+        const UiGame *g = window_game(m, focus);
+        if (g) count = add_large(list, count, capacity, g->appid, COVER_KIND_DETAIL);
+    }
+    return count;
+}
+
+/* ---------- shared pieces ---------- */
+static int cover_of(const UiFrameInput *in, uint32_t appid, uint32_t *texture)
+{
+    *texture = 0;
+    if (!in->cover || !appid) return COVER_NONE;
+    int state = in->cover(in->cover_context, appid, texture);
+    if (state != COVER_READY) *texture = 0;
+    return state;
+}
+/* The high-resolution cover of a kind when it is ready, else the thumbnail (upscaled meanwhile). */
+static int cover_best(const UiFrameInput *in, uint32_t appid, int kind, uint32_t *texture)
+{
+    *texture = 0;
+    if (in->cover_large && appid && kind != COVER_KIND_THUMB && in->cover_large(in->cover_context, appid, kind, texture) == COVER_READY && *texture)
+        return COVER_READY;
+    return cover_of(in, appid, texture);
+}
+static void rec(UiCanvas *c, int rc) { if (rc) ++c->errors; }
+void ui_scr_rec(UiCanvas *c, int rc) { rec(c, rc); }
+int ui_scr_cover(const UiFrameInput *in, uint32_t appid, uint32_t *texture) { return cover_of(in, appid, texture); }
+unsigned ui_scr_focus(const UiFrameInput *in, unsigned view)
+{
+    const Navigation *n = in->nav;
+    if (n->view == view) return nav_current_focus(n);
+    for (unsigned i = n->depth; i; --i) if (n->history[i - 1].view == view) return n->history[i - 1].focus;
+    return 0;
+}
+
+static void top_bar(UiCanvas *c, const UiFrameInput *in, const char *title)
+{
+    const UiModel *m = in->model;
+    rec(c, dl_rect(c->dl, dl_make_rect(UI_MARGIN_X, UI_MARGIN_TOP, 5, 38), dl_rgb(UI_COLOR_ACCENT)));
+    float x = 145.0f + ui_text(c, UI_FONT_SMALL, "PS5 PC GAME LAUNCHER", 145, 124, UI_COLOR_TEXT);
+    if (title && *title) {
+        (void)ui_text(c, UI_FONT_SMALL, "·", x + 14, 124, UI_COLOR_MUTED);
+        (void)ui_text(c, UI_FONT_SMALL, title, x + 36, 124, UI_COLOR_MUTED);
+    }
+    /* Right side, from the right edge: accounts (B2: GOG, Epic, then Steam - Steam reads first), downloads, controller. */
+    float right = DL_VIRTUAL_WIDTH - UI_MARGIN_X, w;
+    for (int p = PROVIDER_GOG; p >= PROVIDER_STEAM; --p) {
+        int badge = ui_scr_account_badge(m, (unsigned)p);
+        if (badge == UI_BADGE_HIDDEN) continue;
+        w = ui_text_aligned(c, UI_FONT_SMALL, ui_scr_badge_text(badge), right, 124, UI_ALIGN_RIGHT, UI_COLOR_MUTED);
+        float lx = right - w - 42;   /* 30 px logo, 12 px to the text */
+        rec(c, ui_provider_logo(c->dl, (unsigned)p, lx, 99, 30, UI_ICON_STYLE_MONO));
+        rec(c, dl_circle(c->dl, lx + 27, 126, 8, dl_rgb(UI_COLOR_BACKGROUND_TOP)));   /* cut-out edge on the logo's corner */
+        rec(c, dl_circle(c->dl, lx + 27, 126, 6, dl_rgb(badge_color(badge))));
+        right = lx - 28;
+    }
+    right -= 28;
+    if (m->downloads_feature == UI_FEATURE_READY && m->download_count) {
+        const UiDownload *d = &m->downloads[0];
+        for (uint32_t i = 0; i < m->download_count && i < UI_DOWNLOAD_MAX; ++i) if (m->downloads[i].active) d = &m->downloads[i];
+        char text[48];
+        if (d->local && d->progress <= 100)
+            I18N_FORMAT(text, sizeof(text), I18N_UI_PHASE_PROGRESS, I18N_ARG_STR("phase", ui_download_local_text(d->local)), I18N_ARG_UINT("percent", d->progress));
+        else if (d->state == UI_INSTALL_DOWNLOADING && d->progress <= 100) I18N_FORMAT(text, sizeof(text), I18N_UI_DOWNLOADING, I18N_ARG_UINT("percent", d->progress));
+        else ui_format_plural(I18N_UI_TASKS, m->download_count, text);
+        w = ui_text_aligned(c, UI_FONT_SMALL, text, right, 124, UI_ALIGN_RIGHT, UI_COLOR_MUTED);
+        float sweep = d->progress <= 100 ? 6.2831853f * (float)d->progress / 100.0f : 1.5f;
+        rec(c, dl_ring(c->dl, right - w - 22, 114, 12, 3, dl_rgba(UI_COLOR_TEXT, 0.15f)));
+        rec(c, dl_arc(c->dl, right - w - 22, 114, 12, 3, 0, sweep < 0.1f ? 0.1f : sweep, dl_rgb(UI_COLOR_ACCENT), 1));
+        right -= w + 64;
+    }
+    if (!in->controller)
+        (void)ui_text_aligned(c, UI_FONT_SMALL, i18n_text(I18N_UI_CONNECT_CONTROLLER), right, 124, UI_ALIGN_RIGHT, UI_COLOR_WARNING);
+}
+static void finish(UiCanvas *c, const UiFrameInput *in, const UiHint *hints, unsigned count)
+{
+    ui_hints(c, hints, count, in->build);
+    const UiModel *m = in->model;
+    if (m->notice == UI_NOTICE_DATA_CLEANED || (m->notice == UI_NOTICE_DATA_FAILED && m->data_clean.freed)) {   /* "Zwolniono X GB" */
+        char size[32], text[96];
+        ui_format_bytes(m->data_clean.freed, size);
+        I18N_FORMAT(text, sizeof(text), m->notice == UI_NOTICE_DATA_CLEANED ? I18N_NOTICE_DATA_FREED : I18N_NOTICE_DATA_FREED_PARTIAL, I18N_ARG_STR("size", size));
+        ui_toast(c, text);
+    } else if (m->notice) ui_toast(c, ui_notice_text(m->notice));
+}
+void ui_scr_top_bar(UiCanvas *c, const UiFrameInput *in, const char *title) { top_bar(c, in, title); }
+void ui_scr_finish(UiCanvas *c, const UiFrameInput *in, const UiHint *hints, unsigned count) { finish(c, in, hints, count); }
+
+/* ---------- WP-J2 texts ---------- */
+const char *ui_start_tile_label(unsigned tile)
+{
+    return i18n_text(tile == 2 ? I18N_START_TILE_ACCOUNTS : tile == 4 ? I18N_START_TILE_SETTINGS : I18N_START_TILE_LIBRARY);
+}
+unsigned ui_start_tile_step(unsigned tile, int direction)
+{
+    static const unsigned order[3] = {0, 2, 4};
+    unsigned at = tile == 2 ? 1u : tile == 4 ? 2u : 0u;
+    return order[(at + (direction < 0 ? 2u : 1u)) % 3u];
+}
+const char *ui_launch_error_text(int e)
+{
+    static const unsigned texts[UI_LAUNCH_E_COUNT] = {I18N_KEY_COUNT,
+        I18N_LAUNCH_ERROR_UNAVAILABLE, I18N_LAUNCH_ERROR_RUNTIME_MISSING, I18N_LAUNCH_ERROR_RUNTIME_DAMAGED, I18N_LAUNCH_ERROR_NO_DATA,
+        I18N_LAUNCH_ERROR_NOT_INSTALLED, I18N_LAUNCH_ERROR_PROFILE, I18N_LAUNCH_ERROR_LICENSE, I18N_LAUNCH_ERROR_DRM,
+        I18N_LAUNCH_ERROR_LIBRARY_FULL, I18N_LAUNCH_ERROR_PREFIX, I18N_LAUNCH_ERROR_CLOUD, I18N_LAUNCH_ERROR_REFUSED,
+        I18N_LAUNCH_ERROR_NO_CLOSE, I18N_LAUNCH_ERROR_FAILED, I18N_LAUNCH_ERROR_BUSY, I18N_LAUNCH_ERROR_OFFLINE,
+        I18N_LAUNCH_ERROR_EXECUTABLE, I18N_LAUNCH_ERROR_UNSUPPORTED, I18N_LAUNCH_ERROR_STEAMWORKS, I18N_LAUNCH_ERROR_SPACE,
+        I18N_LAUNCH_ERROR_CANCELLED};
+    return e > 0 && e < UI_LAUNCH_E_COUNT ? i18n_text(texts[e]) : "";
+}
+const char *ui_launch_stage_text(int stage)
+{
+    static const unsigned texts[UI_LAUNCH_STAGE_COUNT] = {I18N_KEY_COUNT, I18N_LAUNCH_STAGE_RUNTIME, I18N_LAUNCH_STAGE_INSTALL,
+        I18N_LAUNCH_STAGE_LICENSE, I18N_LAUNCH_STAGE_EXECUTABLE, I18N_LAUNCH_STAGE_DRM, I18N_LAUNCH_STAGE_STEAMWORKS, I18N_LAUNCH_STAGE_PREFIX,
+        I18N_LAUNCH_STAGE_PROFILE, I18N_LAUNCH_STAGE_START};
+    return stage > 0 && stage < UI_LAUNCH_STAGE_COUNT ? i18n_text(texts[stage]) : "";
+}
+const char *ui_launch_outcome_text(int o)
+{
+    static const unsigned texts[UI_OUTCOME_COUNT] = {I18N_KEY_COUNT, I18N_LAUNCH_OUTCOME_UNKNOWN, I18N_LAUNCH_OUTCOME_CLEAN,
+        I18N_LAUNCH_OUTCOME_CRASH, I18N_LAUNCH_OUTCOME_NO_FRAME, I18N_LAUNCH_OUTCOME_CLOSE_TIMEOUT, I18N_LAUNCH_OUTCOME_START_FAILED,
+        I18N_LAUNCH_OUTCOME_NO_LOG};
+    return o > 0 && o < UI_OUTCOME_COUNT ? i18n_text(texts[o]) : "";
+}
+/* Cover card with state badge, progress, favourite star. */
+static void card(UiCanvas *c, const UiFrameInput *in, DlRect r, const UiGame *g, int kind)
+{
+    uint32_t texture = 0;
+    int state = g ? cover_best(in, g->appid, kind, &texture) : COVER_NONE;
+    ui_cover(c, r, texture, state, g ? g->name : "", UI_RADIUS_COVER);
+    if (!g) return;
+    int s = g->install;
+    int bar = s == UI_INSTALL_DOWNLOADING || s == UI_INSTALL_PAUSED || s == UI_INSTALL_QUEUED;
+    if (s != UI_INSTALL_NONE && s != UI_INSTALL_UNKNOWN && s < UI_INSTALL_STATE_COUNT) {
+        char text[32];
+        if (s == UI_INSTALL_DOWNLOADING && g->progress <= 100) snprintf(text, sizeof(text), "%u%%", g->progress);
+        else snprintf(text, sizeof(text), "%s", install_text(s));
+        (void)ui_badge(c, r.x + 10, r.y + 10, text, install_color(s), UI_COLOR_OVERLAY, 0.85f);
+        if (bar)
+            ui_progress(c, dl_make_rect(r.x + 12, r.y + r.h - 26, r.w - 24, 10),
+                        g->progress <= 100 ? (float)g->progress / 100.0f : -1.0f, s == UI_INSTALL_PAUSED ? UI_COLOR_WARNING : UI_COLOR_ACCENT);
+    } else bar = 0;
+    /* Item 66: platform logo of every game in the lower left corner (the top left holds the install state), above
+     * the progress bar while one is shown. */
+    if (GAME_ID_PROVIDER(g->appid) < PROVIDER_COUNT)
+        rec(c, ui_provider_badge(c->dl, GAME_ID_PROVIDER(g->appid), r.x + 10, r.y + r.h - 10 - UI_PROVIDER_BADGE - (bar ? 30 : 0), UI_PROVIDER_BADGE));
+    if (g->favorite) rec(c, dl_star(c->dl, r.x + r.w - 26, r.y + 26, 14, dl_rgb(UI_COLOR_WARNING), 0));
+}
+static void push_zoom(UiCanvas *c, DlRect r, float zoom)
+{
+    float scale = 1.0f + (UI_FOCUS_SCALE - 1.0f) * zoom;
+    rec(c, dl_push_transform(c->dl, scale, r.x + 0.5f * r.w, r.y + 0.5f * r.h, 0, 0));
+}
+
+/* ---------- Start ---------- */
+static void tile_icon(UiCanvas *c, int tile, float x, float y, uint32_t color)
+{
+    DlColor ink = dl_rgb(color);
+    if (tile == NAV_TILE_LIBRARY) {
+        rec(c, dl_rounded_rect(c->dl, dl_make_rect(x, y + 8, 26, 40), 5, dl_rgba(color, 0.45f)));
+        rec(c, dl_rounded_rect(c->dl, dl_make_rect(x + 16, y + 4, 26, 44), 5, dl_rgba(color, 0.7f)));
+        rec(c, dl_rounded_rect(c->dl, dl_make_rect(x + 32, y, 26, 48), 5, ink));
+    } else if (tile == NAV_TILE_DOWNLOADS) {
+        rec(c, dl_capsule(c->dl, x + 29, y + 2, x + 29, y + 26, 8, ink));
+        rec(c, dl_triangle(c->dl, dl_make_rect(x + 13, y + 20, 32, 20), ink, 0, 3.1415927f));
+        rec(c, dl_capsule(c->dl, x + 8, y + 48, x + 50, y + 48, 6, ink));
+    } else if (tile == NAV_TILE_ACCOUNT) {
+        rec(c, dl_circle(c->dl, x + 29, y + 14, 12, ink));
+        rec(c, dl_rounded_rect(c->dl, dl_make_rect(x + 9, y + 30, 40, 22), 11, ink));
+    } else {
+        rec(c, dl_ring(c->dl, x + 29, y + 26, 18, 7, ink));
+        for (int i = 0; i < 6; ++i) {
+            float sine, cosine;
+            dl_sincos(1.0471976f * (float)i, &sine, &cosine);
+            rec(c, dl_circle(c->dl, x + 29 + 22 * sine, y + 26 - 22 * cosine, 5, ink));
+        }
+    }
+}
+static void draw_start(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
+{
+    const Navigation *n = in->nav;
+    const UiModel *m = in->model;
+    int overlay = n->view != NAV_MENU;
+    unsigned selected = overlay && n->depth ? n->history[n->depth - 1].focus : n->selected;
+    top_bar(c, in, NULL);
+    static const unsigned kinds[] = {I18N_KEY_COUNT, I18N_START_CAROUSEL_RECENT, I18N_START_CAROUSEL_INSTALLED, I18N_START_CAROUSEL_FAVORITES,
+                                     I18N_START_CAROUSEL_LIBRARY};
+    const char *kind = m->carousel_kind >= 1 && m->carousel_kind <= 4 ? i18n_text(kinds[m->carousel_kind]) : "";
+    DlRect area = dl_make_rect(UI_MARGIN_X, UI_CAROUSEL_Y, DL_VIRTUAL_WIDTH - 2 * UI_MARGIN_X, UI_COVER_CAROUSEL_H);
+    unsigned count = m->carousel_count < UI_CAROUSEL_MAX ? m->carousel_count : UI_CAROUSEL_MAX;
+    if (*kind && count) (void)ui_text(c, UI_FONT_BODY, kind, UI_MARGIN_X, 204, UI_COLOR_TEXT);
+    int focus_on_carousel = selected >= NAV_CAROUSEL_FOCUS && !overlay;
+    unsigned focus_card = n->carousel_focus;
+    if (!count) {
+        ui_panel(c, area, UI_RADIUS_LARGE, UI_COLOR_PANEL, 0.55f);
+        const char *title = i18n_text(I18N_START_EMPTY), *body = i18n_text(I18N_START_EMPTY_BODY);
+        int spinner = 0;
+        if (m->library == UI_LIBRARY_SIGNED_OUT) {
+            title = i18n_text(m->gog.feature == UI_FEATURE_READY ? I18N_LIBRARY_SIGN_IN_ALL : I18N_LIBRARY_SIGN_IN_TWO);
+            body = i18n_text(I18N_START_SIGNED_OUT_BODY);
+        }
+        else if (m->library == UI_LIBRARY_LOADING) { title = i18n_text(I18N_LIBRARY_LOADING); body = NULL; spinner = 1; }
+        else if (m->library == UI_LIBRARY_FAILED) { title = i18n_text(I18N_LIBRARY_FAILED); body = i18n_text(I18N_START_FAILED_BODY); }
+        else if (m->library == UI_LIBRARY_EMPTY) { title = i18n_text(I18N_START_NO_GAMES); body = NULL; }
+        ui_message(c, area, title, body, spinner);
+    } else {
+        float scroll = ui_anim_step(&v->carousel, in->now, &c->animating);
+        float zoom = ui_anim_step(&v->zoom, in->now, &c->animating);
+        rec(c, dl_push_clip(c->dl, dl_make_rect(0, UI_CAROUSEL_Y - 40, DL_VIRTUAL_WIDTH, UI_COVER_CAROUSEL_H + 80)));
+        for (int pass = 0; pass < 2; ++pass)
+            for (unsigned i = 0; i < count; ++i) {
+                int focused = focus_on_carousel && i == focus_card;
+                if ((pass == 0) == focused) continue;
+                float x = UI_CAROUSEL_X + ((float)i - scroll) * (float)(UI_COVER_CAROUSEL_W + UI_COVER_CAROUSEL_GAP);
+                if (x > DL_VIRTUAL_WIDTH || x + UI_COVER_CAROUSEL_W < 0) continue;
+                DlRect r = dl_make_rect(x, UI_CAROUSEL_Y, UI_COVER_CAROUSEL_W, UI_COVER_CAROUSEL_H);
+                if (focused) { push_zoom(c, r, zoom); ui_focus_ring(c, r, UI_RADIUS_COVER); }
+                card(c, in, r, &m->carousel[i], COVER_KIND_CAROUSEL);
+                if (focused) dl_pop_transform(c->dl);
+            }
+        dl_pop_clip(c->dl);
+        if (focus_card < count) {
+            const UiGame *g = &m->carousel[focus_card];
+            (void)ui_text_fit(c, UI_FONT_BODY, g->name[0] ? g->name : i18n_text(I18N_UI_UNTITLED), UI_MARGIN_X, 740, 1100,
+                              focus_on_carousel ? UI_COLOR_TEXT : UI_COLOR_MUTED);
+            char line[PLAYTIME_TEXT_BYTES + 48], time[PLAYTIME_TEXT_BYTES];
+            (void)playtime_display_format(g->has_playtime ? 1 : 0, g->playtime_minutes, time);
+            I18N_FORMAT(line, sizeof(line), I18N_START_CAROUSEL_LINE, I18N_ARG_STR("state", install_text(g->install)), I18N_ARG_STR("time", time));
+            (void)ui_text_aligned(c, UI_FONT_SMALL, line, DL_VIRTUAL_WIDTH - UI_MARGIN_X, 740, UI_ALIGN_RIGHT, UI_COLOR_MUTED);
+        }
+    }
+    /* Tiles */
+    static const unsigned titles[NAV_START_TILES] = {I18N_START_TILE_LIBRARY, I18N_START_TILE_DOWNLOADS, I18N_START_TILE_ACCOUNTS, I18N_START_TILE_SETTINGS};
+    float tile_w = (DL_VIRTUAL_WIDTH - 2 * UI_MARGIN_X - 3 * UI_SPACE_M) / 4.0f, ty = 778, th = 150;
+    for (unsigned i = 0; i < NAV_START_TILES; ++i) {
+        char sub[64] = "";
+        if (i == NAV_TILE_LIBRARY) {
+            if (m->library == UI_LIBRARY_READY && m->tab_counts[UI_TAB_ALL] != UI_UNKNOWN)
+                ui_format_plural(I18N_START_SUB_GAMES, m->tab_counts[UI_TAB_ALL], sub);
+            else snprintf(sub, sizeof(sub), "%s", i18n_text(m->library == UI_LIBRARY_LOADING ? I18N_START_SUB_LOADING :
+                          m->library == UI_LIBRARY_SIGNED_OUT ? I18N_START_SUB_SIGN_IN : m->library == UI_LIBRARY_FAILED ?
+                          I18N_START_SUB_FAILED : I18N_START_SUB_NO_GAMES));
+        } else if (i == NAV_TILE_DOWNLOADS) {
+            if (m->downloads_feature != UI_FEATURE_READY) snprintf(sub, sizeof(sub), "%s", i18n_text(I18N_START_SUB_UNAVAILABLE));
+            else if (!m->download_count) snprintf(sub, sizeof(sub), "%s", i18n_text(I18N_START_SUB_NO_TASKS));
+            else ui_format_plural(I18N_START_SUB_QUEUED, m->download_count, sub);
+        } else if (i == NAV_TILE_ACCOUNT) accounts_line(m, sub, sizeof(sub));
+        else snprintf(sub, sizeof(sub), "%s", i18n_text(I18N_START_SUB_SETTINGS));
+        DlRect r = dl_make_rect(UI_MARGIN_X + (float)i * (tile_w + UI_SPACE_M), ty, tile_w, th);
+        int focused = !overlay && selected == i;
+        if (focused) ui_focus_ring(c, r, UI_RADIUS_LARGE);
+        rec(c, dl_rounded_rect(c->dl, r, UI_RADIUS_LARGE, dl_rgb(focused ? UI_COLOR_SELECTED : UI_COLOR_PANEL)));
+        tile_icon(c, (int)i, r.x + r.w - 92, r.y + 30, focused ? UI_COLOR_ACCENT : UI_COLOR_MUTED);
+        (void)ui_text(c, UI_FONT_BODY, i18n_text(titles[i]), r.x + 32, r.y + 66, UI_COLOR_TEXT);
+        (void)ui_text_fit(c, UI_FONT_SMALL, sub, r.x + 32, r.y + 112, r.w - 64, UI_COLOR_MUTED);
+    }
+    if (overlay) return;
+    UiHint hints[5];
+    unsigned h = 0;
+    hints[h++] = (UiHint){{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_SELECT)};
+    if (focus_on_carousel) {
+        hints[h++] = (UiHint){{UI_ICON_SQUARE, UI_ICON_NONE}, i18n_text(I18N_HINT_OPTIONS)};
+        hints[h++] = (UiHint){{UI_ICON_R3, UI_ICON_NONE}, i18n_text(I18N_HINT_FAVORITE)};
+    }
+    hints[h++] = (UiHint){{UI_ICON_OPTIONS, UI_ICON_NONE}, i18n_text(I18N_HINT_MENU)};
+    hints[h++] = (UiHint){{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_HINT_EXIT)};
+    finish(c, in, hints, h);
+}
+
+/* ---------- Library ---------- */
+static void draw_library(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
+{
+    const Navigation *n = in->nav;
+    const UiModel *m = in->model;
+    unsigned focus = 0;
+    (void)grid_shown(n, &focus);
+    int overlay = n->view != NAV_LICENSES;
+    top_bar(c, in, i18n_text(I18N_START_TILE_LIBRARY));
+    /* Tabs. Item 2: every tab carries how many entries it holds ("Wszystkie 567", "Steam 49", "Epic 518": games; "DLC i inne":
+     * the rest) once known - the whole library, not the search. Platform tabs (item 66) carry their logo before the label. */
+    int known = m->library == UI_LIBRARY_READY || m->library == UI_LIBRARY_EMPTY;
+    const char *sort = known ? library_sort_label(m->sort) : "";
+    char numbers[UI_TAB_COUNT][16];
+    float label_w[UI_TAB_COUNT], number_w[UI_TAB_COUNT], tabs_w = 0.0f;
+    unsigned shown = 0;
+    for (int i = 0; i < UI_TAB_COUNT; ++i) {
+        numbers[i][0] = 0; label_w[i] = number_w[i] = 0.0f;
+        if (!ui_tab_visible(m, i)) continue;
+        if (known && m->tab_counts[i] != UI_UNKNOWN) snprintf(numbers[i], sizeof(numbers[i]), "%u", (unsigned)m->tab_counts[i]);
+        label_w[i] = ui_text_measure(c, UI_FONT_SMALL, app_shell_tab_label(i));
+        number_w[i] = numbers[i][0] ? ui_text_measure(c, UI_FONT_SMALL, numbers[i]) + 10 : 0.0f;
+        tabs_w += label_w[i] + number_w[i] + (UI_TAB_PLATFORM(i) ? 34.0f : 0.0f); ++shown;
+    }
+    /* Row from L1 (x 190) to R1 and the sort label at the right edge: the padding shrinks before anything overlaps, then the
+     * sort label (also in the options menu) gives way. */
+    float room = DL_VIRTUAL_WIDTH - UI_MARGIN_X - 190.0f - 56.0f, sort_w = sort[0] ? ui_text_measure(c, UI_FONT_SMALL, sort) + 24.0f : 0.0f,
+          pad = 40.0f, gap = 12.0f;
+    if (shown && tabs_w + (float)shown * (pad + gap) > room - sort_w) { pad = 24.0f; gap = 6.0f; }
+    if (tabs_w + (float)shown * (pad + gap) > room - sort_w) { sort = ""; sort_w = 0.0f; }
+    rec(c, ui_icon_draw(c->dl, UI_ICON_L1, UI_MARGIN_X, 150, 40, UI_ICON_STYLE_MONO));
+    float x = 190;
+    for (unsigned at = 0; at < UI_TAB_COUNT; ++at) {
+        int i = ui_tab_order(at);
+        if (!ui_tab_visible(m, i)) continue;
+        float logo = UI_TAB_PLATFORM(i) ? 34.0f : 0.0f, w = label_w[i] + number_w[i] + pad + logo, inset = 0.5f * pad;
+        if (i == m->tab) rec(c, dl_rounded_rect(c->dl, dl_make_rect(x, 148, w, 44), 22, dl_rgb(UI_COLOR_ACCENT)));
+        if (logo > 0.0f)
+            rec(c, ui_provider_logo(c->dl, (unsigned)(i - UI_TAB_STEAM), x + inset - 8, 155, 30, i == m->tab ? UI_ICON_STYLE_MONO : UI_ICON_STYLE_INVERSE));
+        (void)ui_text(c, UI_FONT_SMALL, app_shell_tab_label(i), x + inset + logo, 180, i == m->tab ? UI_COLOR_OVERLAY : UI_COLOR_TEXT);
+        if (numbers[i][0])
+            (void)ui_text(c, UI_FONT_SMALL, numbers[i], x + inset + logo + label_w[i] + 10, 180, i == m->tab ? UI_COLOR_PANEL : UI_COLOR_MUTED);
+        x += w + gap;
+    }
+    rec(c, ui_icon_draw(c->dl, UI_ICON_R1, x + 8, 150, 40, UI_ICON_STYLE_MONO));
+    if (sort[0]) (void)ui_text_aligned(c, UI_FONT_SMALL, sort, DL_VIRTUAL_WIDTH - UI_MARGIN_X, 180, UI_ALIGN_RIGHT, UI_COLOR_MUTED);
+    /* A search sits in the header next to "Biblioteka" (the tab row is full): its text and the matches. */
+    if (m->query[0]) {
+        char query[SEARCH_MAX_BYTES + 64], count[48] = "";
+        if (known) ui_format_plural(I18N_LIBRARY_RESULTS, m->total, count);
+        if (count[0]) I18N_FORMAT(query, sizeof(query), I18N_LIBRARY_SEARCH_RESULTS, I18N_ARG_STR("query", m->query), I18N_ARG_STR("results", count));
+        else I18N_FORMAT(query, sizeof(query), I18N_LIBRARY_SEARCH, I18N_ARG_STR("query", m->query));
+        float qx = 145.0f + ui_text_measure(c, UI_FONT_SMALL, "PS5 PC GAME LAUNCHER") + 36.0f + ui_text_measure(c, UI_FONT_SMALL, i18n_text(I18N_START_TILE_LIBRARY)) + 48.0f,
+              qw = 1340.0f - qx;
+        if (qw > 640.0f) qw = 640.0f;
+        float tw = ui_text_measure(c, UI_FONT_SMALL, query) + 32.0f;
+        if (tw < qw) qw = tw;
+        rec(c, dl_rounded_rect(c->dl, dl_make_rect(qx - 16, 94, qw, 40), 20, dl_rgba(UI_COLOR_PANEL, 0.9f)));
+        (void)ui_text_fit(c, UI_FONT_SMALL, query, qx, 124, qw - 32, UI_COLOR_TEXT);
+    }
+    DlRect area = dl_make_rect(UI_MARGIN_X, UI_GRID_CLIP_TOP, DL_VIRTUAL_WIDTH - 2 * UI_MARGIN_X, UI_GRID_CLIP_BOTTOM - UI_GRID_CLIP_TOP);
+    if (m->library != UI_LIBRARY_READY || !m->total) {
+        unsigned title = I18N_LIBRARY_EMPTY, body = I18N_KEY_COUNT;   /* I18N_KEY_COUNT: no body */
+        int spinner = 0;
+        if (m->library == UI_LIBRARY_SIGNED_OUT) {
+            title = m->gog.feature == UI_FEATURE_READY ? I18N_LIBRARY_SIGN_IN_ALL : I18N_LIBRARY_SIGN_IN_TWO; body = I18N_LIBRARY_SIGNED_OUT_BODY;
+        }
+        else if (m->library == UI_LIBRARY_LOADING) { title = I18N_LIBRARY_LOADING; spinner = 1; }
+        else if (m->library == UI_LIBRARY_FAILED) {
+            title = I18N_LIBRARY_FAILED;
+            body = m->retry_seconds ? I18N_LIBRARY_RETRY_SOON : I18N_LIBRARY_RETRY_HINT;
+        } else if (m->query[0]) { title = I18N_LIBRARY_NO_RESULTS; body = I18N_LIBRARY_NO_RESULTS_BODY; }
+        else if (m->tab == UI_TAB_INSTALLED) { title = I18N_LIBRARY_NO_INSTALLED; body = I18N_LIBRARY_INSTALL_HINT; }
+        else if (m->tab == UI_TAB_FAVORITES) { title = I18N_LIBRARY_NO_FAVORITES; body = I18N_LIBRARY_NO_FAVORITES_BODY; }
+        else if (m->tab == UI_TAB_OTHER) { title = I18N_LIBRARY_NO_OTHER; }
+        else if (UI_TAB_PLATFORM(m->tab)) { title = I18N_LIBRARY_NO_PLATFORM; body = I18N_LIBRARY_NO_PLATFORM_BODY; }
+        ui_message(c, area, i18n_text(title), body < I18N_KEY_COUNT ? i18n_text(body) : NULL, spinner);
+    } else {
+        float scroll = ui_anim_step(&v->grid, in->now, &c->animating);
+        float zoom = ui_anim_step(&v->zoom, in->now, &c->animating);
+        uint32_t first, last;
+        ui_grid_rows(scroll, m->total, &first, &last);
+        rec(c, dl_push_clip(c->dl, dl_make_rect(0, UI_GRID_CLIP_TOP, DL_VIRTUAL_WIDTH, UI_GRID_CLIP_BOTTOM - UI_GRID_CLIP_TOP)));
+        for (int pass = 0; pass < 2; ++pass)
+            for (uint32_t i = first * UI_GRID_COLUMNS; i < (last + 1u) * UI_GRID_COLUMNS && i < m->total; ++i) {
+                int focused = !overlay && i == focus;
+                if ((pass == 0) == focused) continue;
+                uint32_t row = i / UI_GRID_COLUMNS, col = i % UI_GRID_COLUMNS;
+                float cx = UI_GRID_X + (float)col * UI_GRID_STEP_X;
+                float cy = UI_GRID_TOP + ((float)row - scroll) * UI_GRID_STEP_Y;
+                DlRect r = dl_make_rect(cx, cy, UI_COVER_GRID_W, UI_COVER_GRID_H);
+                const UiGame *g = window_game(m, i);
+                if (focused) { push_zoom(c, r, zoom); ui_focus_ring(c, r, UI_RADIUS_COVER); }
+                card(c, in, r, g, COVER_KIND_THUMB);
+                if (g) (void)ui_text_fit(c, UI_FONT_SMALL, g->name[0] ? g->name : i18n_text(I18N_UI_UNTITLED), cx, cy + UI_COVER_GRID_H + 40,
+                                         UI_COVER_GRID_W, focused ? UI_COLOR_TEXT : UI_COLOR_MUTED);
+                if (focused) dl_pop_transform(c->dl);
+            }
+        dl_pop_clip(c->dl);
+        /* Scrollbar */
+        uint32_t rows = grid_total_rows(m->total);
+        float max = grid_max_scroll(m->total), track = 700.0f;
+        if (max > 0.0f) {
+            float visible = (float)(UI_GRID_CLIP_BOTTOM - UI_GRID_TOP) / (float)UI_GRID_STEP_Y;
+            float thumb = track * visible / (float)rows;
+            if (thumb < 40.0f) thumb = 40.0f;
+            float pos = scroll / max;
+            if (pos > 1.0f) pos = 1.0f;
+            rec(c, dl_rounded_rect(c->dl, dl_make_rect(1840, UI_GRID_TOP, 8, track), 4, dl_rgba(UI_COLOR_TEXT, 0.12f)));
+            rec(c, dl_rounded_rect(c->dl, dl_make_rect(1840, UI_GRID_TOP + (track - thumb) * pos, 8, thumb), 4,
+                                   dl_rgba(UI_COLOR_TEXT, 0.6f)));
+        }
+        /* Letter / position overlay after L2/R2 */
+        if (v->letter_at && in->now - v->letter_at < UI_LETTER_MS) {
+            float t = (float)(in->now - v->letter_at) / (float)UI_LETTER_MS, alpha = t < 0.6f ? 1.0f : (1.0f - t) / 0.4f;
+            char text[48];
+            const UiGame *g = window_game(m, focus);
+            int by_name = m->sort == SORT_NAME_ASC || m->sort == SORT_NAME_DESC;
+            if (by_name && g && g->name[0]) {
+                const char *p = g->name, *s = g->name;
+                size_t len = font_utf8_next(&p) ? (size_t)(p - s) : 0;
+                if (len && len < 8) { memcpy(text, s, len); text[len] = 0; } else snprintf(text, sizeof(text), "#");
+            } else snprintf(text, sizeof(text), "%u / %u", focus + 1u, m->total);
+            int role = by_name ? UI_FONT_HEADING : UI_FONT_POLISH;
+            float w = ui_text_measure(c, role, text) + 96;
+            if (w < 200) w = 200;
+            rec(c, dl_push_opacity(c->dl, alpha));
+            ui_panel(c, dl_make_rect(0.5f * (DL_VIRTUAL_WIDTH - w), 440, w, 200), UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 0.92f);
+            (void)ui_text_aligned(c, role, text, 0.5f * DL_VIRTUAL_WIDTH, 540 + 0.35f * (float)font_atlas_ascent(role),
+                                  UI_ALIGN_CENTER, UI_COLOR_TEXT);
+            dl_pop_opacity(c->dl);
+            c->animating |= UI_ANIMATING_MOTION;
+        }
+    }
+    if (overlay) return;
+    int by_name = m->sort == SORT_NAME_ASC || m->sort == SORT_NAME_DESC;
+    UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_DETAILS)}, {{UI_ICON_SQUARE, UI_ICON_NONE}, i18n_text(I18N_HINT_OPTIONS)},
+                      {{UI_ICON_TRIANGLE, UI_ICON_NONE}, i18n_text(I18N_HINT_SEARCH)}, {{UI_ICON_L1, UI_ICON_R1}, i18n_text(I18N_HINT_TABS)},
+                      {{UI_ICON_L2, UI_ICON_R2}, i18n_text(by_name ? I18N_HINT_LETTER : I18N_HINT_SCROLL)}, {{UI_ICON_R3, UI_ICON_NONE}, i18n_text(I18N_HINT_FAVORITE)},
+                      {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_HINT_BACK)}};
+    finish(c, in, hints, (unsigned)(sizeof(hints) / sizeof(hints[0])));
+}
+
+/* ---------- Game details ---------- */
+static void info_block(UiCanvas *c, float x, float y, const char *label, const char *value, uint32_t color)
+{
+    (void)ui_text(c, UI_FONT_SMALL, label, x, y, UI_COLOR_MUTED);
+    /* Long values switch to the small role before they are shortened. */
+    int role = ui_text_measure(c, UI_FONT_BODY, value) > 300.0f ? UI_FONT_SMALL : UI_FONT_BODY;
+    (void)ui_text_fit(c, role, value, x, y + 46, 300, color);
+}
+static void draw_menu_rows(UiCanvas *c, const UiFrameInput *in, float x, float y, float w, unsigned focus, int active)
+{
+    const AppShell *s = in->shell;
+    /* Rows that fit on the screen; a longer menu (L2 "DLC", up to APP_MENU_MAX rows) scrolls with the focus. Menus that fit
+     * draw exactly as before. */
+    unsigned count = s->item_count < APP_MENU_MAX ? s->item_count : APP_MENU_MAX, fit = y < 1000.0f ? (unsigned)((1080.0f - y) / 74.0f) : 1u, first = 0;
+    if (!fit) fit = 1;
+    if (count > fit && focus < count) { first = focus > fit / 2 ? focus - fit / 2 : 0; if (first + fit > count) first = count - fit; }
+    for (unsigned i = first; i < count && i < first + fit; ++i) {
+        char value[64];
+        const char *label = app_shell_item_label(s, in->model, i, value, sizeof(value));
+        ui_button(c, dl_make_rect(x, y + (float)(i - first) * 74.0f, w, 62), label, value, active && i == focus, s->items[i].enabled);
+    }
+}
+/* Texts of the details tabs (docs/GAME_DESCRIPTIONS.md section 5), in one place for the later translation catalogue. */
+enum { DESC_TAB_INFO, DESC_TAB_TEXT, DESC_LOADING, DESC_MISSING, DESC_ERROR, DESC_ERROR_BODY, DESC_MISSING_BODY, DESC_HINT_SCROLL,
+       DESC_HINT_PAGE, DESC_HINT_RETRY, DESC_INLINE_ERROR, DESC_TEXT_COUNT };
+static const unsigned desc_keys[DESC_TEXT_COUNT] = {
+    I18N_DETAILS_TAB_INFO, I18N_DETAILS_TAB_DESCRIPTION, I18N_DETAILS_DESC_LOADING, I18N_DETAILS_DESC_MISSING, I18N_DETAILS_DESC_ERROR,
+    I18N_DETAILS_DESC_ERROR_BODY, I18N_DETAILS_DESC_MISSING_BODY, I18N_HINT_SCROLL, I18N_HINT_PAGE, I18N_HINT_TRY_AGAIN, I18N_DETAILS_DESC_ERROR};
+#define desc_texts(i) i18n_text(desc_keys[i])
+#define DESC_LINE_HEIGHT 46.0f
+/* L1 "Informacje" · "Opis" R1, right-aligned on the platform row; the active tab underlined. */
+static void desc_tabs(UiCanvas *c, int open)
+{
+    float right = 1800.0f, y = 210.0f, gap = 34.0f;
+    float w1 = ui_text_measure(c, UI_FONT_SMALL, desc_texts(DESC_TAB_INFO)), w2 = ui_text_measure(c, UI_FONT_SMALL, desc_texts(DESC_TAB_TEXT));
+    float r1 = ui_icon_width(UI_ICON_R1, 36), l1 = ui_icon_width(UI_ICON_L1, 36);
+    float x2 = right - r1 - 14 - w2, x1 = x2 - gap - w1, xl = x1 - 14 - l1;
+    rec(c, ui_icon_draw(c->dl, UI_ICON_L1, xl, y - 28, 36, UI_ICON_STYLE_MONO));
+    rec(c, ui_icon_draw(c->dl, UI_ICON_R1, right - r1, y - 28, 36, UI_ICON_STYLE_MONO));
+    (void)ui_text(c, UI_FONT_SMALL, desc_texts(DESC_TAB_INFO), x1, y, open ? UI_COLOR_MUTED : UI_COLOR_TEXT);
+    (void)ui_text(c, UI_FONT_SMALL, desc_texts(DESC_TAB_TEXT), x2, y, open ? UI_COLOR_TEXT : UI_COLOR_MUTED);
+    rec(c, dl_rounded_rect(c->dl, dl_make_rect(open ? x2 : x1, y + 10, open ? w2 : w1, 4), 2, dl_rgb(UI_COLOR_ACCENT)));
+}
+/* The tab "Opis": the full description in a scrolling panel (AppShell.desc_moves, clamped here), or its state. 1 when the
+ * text is longer than the panel. */
+static int desc_panel(UiViewState *v, UiCanvas *c, const UiFrameInput *in, uint32_t appid)
+{
+    const UiGameDetail *d = &in->model->detail;
+    const AppShell *s = in->shell;
+    DlRect r = dl_make_rect(580, 372, 1240, 568);
+    ui_panel(c, r, UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 1.0f);   /* opaque: the facts of "Informacje" stay underneath */
+    int state = d->game.appid == appid ? d->full_state : UI_DESC_LOADING;
+    if (state != UI_DESC_READY || !d->full_description[0]) {
+        DlRect m = dl_make_rect(r.x + 40, r.y + 40, r.w - 80, r.h - 80);
+        if (state == UI_DESC_ERROR) ui_message(c, m, desc_texts(DESC_ERROR), desc_texts(DESC_ERROR_BODY), 0);
+        else if (state == UI_DESC_MISSING || state == UI_DESC_READY) ui_message(c, m, desc_texts(DESC_MISSING), desc_texts(DESC_MISSING_BODY), 0);
+        else ui_message(c, m, desc_texts(DESC_LOADING), NULL, 0);
+        return 0;
+    }
+    float x = r.x + 40, width = r.w - 104, first = r.y + 64;
+    if (v->desc_appid != appid || v->desc_revision != d->full_revision || !v->desc_lines) {
+        if (v->desc_appid != appid) v->desc_top = 0;
+        v->desc_lines = ui_text_layout(c, UI_FONT_BODY, d->full_description, width, v->desc_line, UI_DESC_LINES_MAX);
+        v->desc_appid = appid; v->desc_revision = d->full_revision;
+    }
+    if (v->desc_epoch != s->desc_epoch) { v->desc_epoch = s->desc_epoch; v->desc_top = 0; v->desc_applied = 0; }   /* opened: moves count from 0 */
+    int visible = (int)((r.y + r.h - 28 - first) / DESC_LINE_HEIGHT) + 1, lines = (int)v->desc_lines;
+    int max_top = lines > visible ? lines - visible : 0, top = v->desc_top + (s->desc_moves - v->desc_applied);
+    v->desc_applied = s->desc_moves;
+    v->desc_top = top < 0 ? 0 : top > max_top ? max_top : top;
+    rec(c, dl_push_clip(c->dl, dl_make_rect(r.x, r.y + 12, r.w, r.h - 24)));
+    for (int i = 0; i < visible && v->desc_top + i < lines; ++i)
+        ui_text_line(c, UI_FONT_BODY, d->full_description, v->desc_line, (unsigned)(v->desc_top + i), x, first + DESC_LINE_HEIGHT * (float)i, width, UI_COLOR_TEXT);
+    dl_pop_clip(c->dl);
+    if (max_top > 0) {   /* scroll bar: track and the visible part */
+        float track = r.h - 64, ty = r.y + 32, tx = r.x + r.w - 30;
+        float h = track * (float)visible / (float)lines, at = ty + (track - h) * (float)v->desc_top / (float)max_top;
+        rec(c, dl_rounded_rect(c->dl, dl_make_rect(tx, ty, 6, track), 3, dl_rgb(UI_COLOR_DIVIDER)));
+        rec(c, dl_rounded_rect(c->dl, dl_make_rect(tx, at, 6, h < 24 ? 24 : h), 3, dl_rgb(UI_COLOR_ACCENT)));
+    }
+    return max_top > 0;
+}
+static void draw_game(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
+{
+    const Navigation *n = in->nav;
+    const UiModel *m = in->model;
+    const UiGameDetail *d = &m->detail;
+    int overlay = n->view != NAV_GAME;
+    uint32_t appid = in->shell->game_appid;
+    uint32_t texture = 0;
+    /* Library hero (960x310, half size) behind the top of the screen, fading into the background. */
+    if (in->cover_large && appid && in->cover_large(in->cover_context, appid, COVER_KIND_HERO, &texture) == COVER_READY && texture)
+        rec(c, dl_image_gradient(c->dl, texture, dl_make_rect(0, 0, DL_VIRTUAL_WIDTH, DL_VIRTUAL_WIDTH * (float)COVER_HERO_HEIGHT / (float)COVER_HERO_WIDTH),
+                                 dl_make_rect(0, 0, 1, 1), dl_rgba(0xffffff, 0.28f), dl_rgba(0xffffff, 0.0f), 0));
+    top_bar(c, in, i18n_text(I18N_DETAILS_TITLE));
+    int state = cover_best(in, appid, COVER_KIND_DETAIL, &texture);
+    ui_cover(c, dl_make_rect(UI_MARGIN_X, 196, UI_COVER_DETAIL_W, UI_COVER_DETAIL_H), texture, state, d->game.name, UI_RADIUS_LARGE);
+    if (d->game.appid != appid) { ui_message(c, dl_make_rect(600, 196, 1200, 630), i18n_text(I18N_UI_LOADING), NULL, 1); }
+    else {
+        const UiGame *g = &d->game;
+        /* Item 66: platform of the game (logo + name) above its title. */
+        unsigned provider = GAME_ID_PROVIDER(g->appid);
+        if (provider < PROVIDER_COUNT) {
+            rec(c, ui_provider_logo(c->dl, provider, 600, 186, UI_PROVIDER_LOGO_DETAIL, UI_ICON_STYLE_MONO));
+            (void)ui_text(c, UI_FONT_SMALL, ui_provider_label(provider), 600 + UI_PROVIDER_LOGO_DETAIL + 10, 210, UI_COLOR_MUTED);
+        }
+        (void)ui_text_wrap(c, UI_FONT_POLISH, g->name[0] ? g->name : i18n_text(I18N_UI_UNTITLED), 600, 272, 1200, 2, 74, UI_COLOR_TEXT);
+        if (g->favorite) rec(c, dl_star(c->dl, 1790, 236, 16, dl_rgb(UI_COLOR_WARNING), 0));
+        char time[PLAYTIME_TEXT_BYTES], files[160], size[32], line[96], date[32];
+        (void)playtime_display_format(g->has_playtime ? 1 : 0, g->playtime_minutes, time);
+        /* Four rows of facts (90 px apart), then the dates, the warning line and the description (docs/GAME_DESCRIPTIONS.md). */
+        info_block(c, 600, 410, i18n_text(I18N_DETAILS_LABEL_PLAYTIME), time, UI_COLOR_TEXT);
+        info_block(c, 920, 410, i18n_text(I18N_DETAILS_LABEL_TYPE), type_text(g->app_type), UI_COLOR_TEXT);
+        const char *where = "";
+        for (uint32_t i = 0; i < m->target_count && i < UI_TARGET_MAX; ++i) if (m->targets[i].id == d->target_id) where = m->targets[i].label;
+        if (g->install == UI_INSTALL_DOWNLOADING && g->progress <= 100) I18N_FORMAT(files, sizeof(files), I18N_UI_DOWNLOADING, I18N_ARG_UINT("percent", g->progress));
+        else if (d->target_id && *where)
+            I18N_FORMAT(files, sizeof(files), I18N_DETAILS_FILES_WHERE, I18N_ARG_STR("state", install_text(g->install)), I18N_ARG_STR("drive", where));
+        else snprintf(files, sizeof(files), "%s", install_text(g->install));
+        info_block(c, 600, 500, i18n_text(I18N_DETAILS_LABEL_FILES), files, install_color(g->install));
+        if (d->size_on_disk) ui_format_bytes(d->size_on_disk, size);
+        else if (d->required_bytes) ui_format_bytes(d->required_bytes, size);
+        else snprintf(size, sizeof(size), "%s", i18n_text(d->size_pending ? I18N_DETAILS_SIZE_CHECKING : d->size_unknown ? I18N_DETAILS_SIZE_UNKNOWN : I18N_DETAILS_SIZE_NO_DATA));
+        info_block(c, 920, 500, i18n_text(d->size_on_disk ? I18N_DETAILS_LABEL_ON_DISK : I18N_DETAILS_LABEL_INSTALL_SIZE), size, UI_COLOR_TEXT);
+        info_block(c, 600, 590, i18n_text(I18N_DETAILS_LABEL_COMPAT), d->has_profile ? compat_text(d->compat) : compat_text(0),
+                   d->compat == 1 ? UI_COLOR_SUCCESS : d->compat == 3 ? UI_COLOR_DANGER : d->compat == 2 ? UI_COLOR_WARNING : UI_COLOR_TEXT);
+        info_block(c, 920, 590, i18n_text(I18N_DETAILS_LABEL_DRM), drm_text(d->has_profile ? d->drm : 0), UI_COLOR_TEXT);
+        /* A running sync of this game first; else an upload left from an earlier session, else the profile's switch. */
+        const char *cloud = d->cloud == 4 || d->cloud == 2 ? cloud_text(d->cloud) : d->cloud_pending ? i18n_text(I18N_STATE_CLOUD_PENDING) :
+                            d->cloud_off ? i18n_text(I18N_STATE_CLOUD_OFF) : cloud_text(d->cloud);
+        if (provider == PROVIDER_LOCAL) info_block(c, 600, 680, i18n_text(I18N_DETAILS_LABEL_CLOUD), i18n_text(I18N_STATE_CLOUD_LOCAL), UI_COLOR_MUTED);   /* local games: no Cloud */
+        else info_block(c, 600, 680, ui_cloud_name(GAME_ID(provider, 1)), cloud,
+                        d->cloud == 2 || (d->cloud_pending && d->cloud != 4) ? UI_COLOR_WARNING : UI_COLOR_TEXT);
+        char controls[64];
+        if (d->input_auto) I18N_FORMAT(controls, sizeof(controls), I18N_STATE_INPUT_AUTO, I18N_ARG_STR("mode", input_text(d->has_profile ? d->input_mode : 0)));
+        else snprintf(controls, sizeof(controls), "%s", input_text(d->has_profile ? d->input_mode : 0));
+        info_block(c, 920, 680, i18n_text(I18N_DETAILS_LABEL_CONTROLS), controls, UI_COLOR_TEXT);
+        float y = 778;
+        if (d->last_played && !game_details_date(d->last_played, date)) I18N_FORMAT(line, sizeof(line), I18N_DETAILS_LAST_PLAYED, I18N_ARG_STR("date", date));
+        else snprintf(line, sizeof(line), "%s", i18n_text(I18N_DETAILS_NEVER_PLAYED));
+        (void)ui_text_fit(c, UI_FONT_SMALL, line, 600, y, 620, UI_COLOR_MUTED); y += 36;
+        /* Night 2026-11-15 P1 (docs/SESSION_REASON.md): what probably went wrong in the last session. */
+        if (d->last_code) { char why[192]; if (last_session_text(d, why, sizeof(why))) { (void)ui_text_fit(c, UI_FONT_SMALL, why, 600, y, 620, UI_COLOR_WARNING); y += 36; } }
+        if (d->has_sync && !game_details_date(d->synchronized_at, date)) {
+            I18N_FORMAT(line, sizeof(line), d->cached ? I18N_DETAILS_SYNCED_CACHED : I18N_DETAILS_SYNCED, I18N_ARG_STR("date", date));
+            (void)ui_text_fit(c, UI_FONT_SMALL, line, 600, y, 620, UI_COLOR_MUTED); y += 36;
+        }
+        /* A local game's data source (docs/LOCAL_GAMES.md section 11): never the AppID itself on this line. */
+        if (provider == PROVIDER_LOCAL && (d->local_match || d->local_renamed)) {
+            static const unsigned source[] = {I18N_KEY_COUNT, I18N_DETAILS_LOCAL_APPID_FILE, I18N_DETAILS_LOCAL_AUTO, I18N_DETAILS_LOCAL_CHOSEN};
+            snprintf(line, sizeof(line), "%s%s%s", d->local_match >= 1 && d->local_match < 4 ? i18n_text(source[d->local_match]) : "",
+                     d->local_match && d->local_renamed ? " · " : "", d->local_renamed ? i18n_text(I18N_DETAILS_LOCAL_RENAMED) : "");
+            (void)ui_text_fit(c, UI_FONT_SMALL, line, 600, y, 620, UI_COLOR_MUTED); y += 36;
+        }
+        const char *warning = NULL; uint32_t warning_color = UI_COLOR_WARNING;
+        /* An installed game of a signed-out platform (its kept title): launching asks to sign in first. */
+        int sign_in = app_shell_sign_in_needed(in->network, m, g->appid);
+        if (sign_in >= 0 && (g->install == UI_INSTALL_INSTALLED || g->install == UI_INSTALL_UPDATE))
+            warning = i18n_text(sign_in == PROVIDER_EPIC ? I18N_DETAILS_WARN_SIGN_IN_EPIC :
+                                sign_in == PROVIDER_GOG ? I18N_DETAILS_WARN_SIGN_IN_GOG : I18N_DETAILS_WARN_SIGN_IN_STEAM);
+        /* A local game left out of the install table (UI_INSTALLED_MAX shared with the other platforms' installs). */
+        else if (provider == PROVIDER_LOCAL && g->install == UI_INSTALL_NONE && m->local.overflow)
+            warning = i18n_text(I18N_DETAILS_WARN_LOCAL_LIMIT);
+        else if (d->unsupported)   /* Epic game of a publisher's launcher (DESIGN_H 0a.3); GOG game without Windows (GOG_DESIGN 2.2) */
+            warning = i18n_text(d->unsupported == 2 ? I18N_DETAILS_WARN_NO_WINDOWS : I18N_DETAILS_WARN_PUBLISHER);
+        /* Installed GOG game built on the Galaxy SDK: starts without the Galaxy service (GOG_DESIGN 4.3). */
+        else if (d->galaxy) warning = i18n_text(I18N_DETAILS_WARN_GALAXY);
+        else if (d->cloud_pending && d->cloud != 4) warning = i18n_text(I18N_DETAILS_WARN_CLOUD_PENDING);
+        /* Installed Epic game built on Epic Online Services (EOS SDK, bootstrapper, Easy Anti-Cheat): DESIGN_H 0a.6. */
+        else if (d->eos) warning = i18n_text(d->eos == 2 ? I18N_DETAILS_WARN_EOS_EAC : I18N_DETAILS_WARN_EOS);
+        /* Home tile (docs/GAME_TILES.md): the state the worker found, once asked. */
+        else if (d->tile > UI_TILE_CHECKING) {
+            warning = app_shell_tile_line(d->tile);
+            if (d->tile != UI_TILE_COLLISION && d->tile != UI_TILE_LEFTOVER) warning_color = UI_COLOR_MUTED;
+        }
+        if (warning) { (void)ui_text_fit(c, UI_FONT_SMALL, warning, 600, y, 620, warning_color); y += 36; }
+        /* Description: the lines left above the hint bar; LOADING never spins (the worker always ends in READY/MISSING). */
+        y += 8;
+        int lines = (int)((944.0f - y) / 34.0f) + 1;
+        if (lines > 0 && d->desc_state == UI_DESC_READY)
+            (void)ui_text_wrap(c, UI_FONT_SMALL, d->description, 600, y, 620, lines, 34, UI_COLOR_TEXT);
+        else if (lines > 0 && d->desc_state == UI_DESC_LOADING) (void)ui_text(c, UI_FONT_SMALL, desc_texts(DESC_LOADING), 600, y, UI_COLOR_MUTED);
+        else if (lines > 0 && d->desc_state == UI_DESC_MISSING) (void)ui_text(c, UI_FONT_SMALL, desc_texts(DESC_MISSING), 600, y, UI_COLOR_MUTED);
+        else if (lines > 0 && d->desc_state == UI_DESC_ERROR) (void)ui_text(c, UI_FONT_SMALL, desc_texts(DESC_INLINE_ERROR), 600, y, UI_COLOR_MUTED);
+    }
+    /* Tabs (2026-10-30): L1/R1 "Informacje" | "Opis"; "Opis" covers the facts and the menu with the whole description. */
+    int full = in->shell->desc_open && !overlay, scrollable = 0;
+    desc_tabs(c, full);
+    if (full) scrollable = desc_panel(v, c, in, appid);
+    else draw_menu_rows(c, in, 1250, 380, 550, n->view == NAV_GAME ? n->exit_choice : 0, !overlay);
+    if (overlay) return;
+    int installed = d->game.install == UI_INSTALL_INSTALLED || d->game.install == UI_INSTALL_UPDATE;
+    UiHint hints[6];
+    unsigned h = 0;
+    if (full) {
+        hints[h++] = (UiHint){{UI_ICON_L1, UI_ICON_R1}, desc_texts(DESC_TAB_INFO)};
+        if (scrollable) {
+            hints[h++] = (UiHint){{UI_ICON_DPAD, UI_ICON_NONE}, desc_texts(DESC_HINT_SCROLL)};
+            hints[h++] = (UiHint){{UI_ICON_L2, UI_ICON_R2}, desc_texts(DESC_HINT_PAGE)};
+        }
+        if (d->game.appid == appid && d->full_state == UI_DESC_ERROR) hints[h++] = (UiHint){{UI_ICON_CROSS, UI_ICON_NONE}, desc_texts(DESC_HINT_RETRY)};
+        hints[h++] = (UiHint){{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_HINT_BACK)};
+        finish(c, in, hints, h);
+        return;
+    }
+    hints[h++] = (UiHint){{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_SELECT)};
+    if (installed) hints[h++] = (UiHint){{UI_ICON_SQUARE, UI_ICON_NONE}, i18n_text(I18N_HINT_MANAGE)};
+    hints[h++] = (UiHint){{UI_ICON_L1, UI_ICON_R1}, desc_texts(DESC_TAB_TEXT)};
+    hints[h++] = (UiHint){{UI_ICON_R3, UI_ICON_NONE}, i18n_text(I18N_HINT_FAVORITE)};
+    hints[h++] = (UiHint){{UI_ICON_OPTIONS, UI_ICON_NONE}, i18n_text(I18N_HINT_MENU)};
+    hints[h++] = (UiHint){{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_HINT_BACK)};
+    finish(c, in, hints, h);
+}
+
+/* ---------- Downloads ---------- */
+static void draw_downloads(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
+{
+    const Navigation *n = in->nav;
+    const UiModel *m = in->model;
+    int overlay = n->view != NAV_DOWNLOADS;
+    top_bar(c, in, NULL);
+    (void)ui_text(c, UI_FONT_POLISH, i18n_text(I18N_START_TILE_DOWNLOADS), UI_MARGIN_X, 230, UI_COLOR_TEXT);
+    DlRect area = dl_make_rect(UI_MARGIN_X, 270, DL_VIRTUAL_WIDTH - 2 * UI_MARGIN_X, 640);
+    unsigned count = m->download_count < UI_DOWNLOAD_MAX ? m->download_count : UI_DOWNLOAD_MAX;
+    unsigned focus = overlay && n->depth ? n->history[n->depth - 1].focus : n->exit_choice;
+    if (m->downloads_feature != UI_FEATURE_READY)
+        ui_message(c, area, i18n_text(I18N_DOWNLOADS_UNAVAILABLE), i18n_text(I18N_DOWNLOADS_UNAVAILABLE_BODY), 0);
+    else if (!count) ui_message(c, area, i18n_text(I18N_DOWNLOADS_EMPTY), i18n_text(I18N_LIBRARY_INSTALL_HINT), 0);
+    else {
+        float scroll = ui_anim_step(&v->list, in->now, &c->animating);
+        rec(c, dl_push_clip(c->dl, area));
+        for (unsigned i = 0; i < count; ++i) {
+            const UiDownload *d = &m->downloads[i];
+            float y = area.y + ((float)i - scroll) * 126.0f;
+            if (y > area.y + area.h || y + 112 < area.y) continue;
+            DlRect r = dl_make_rect(area.x + 12, y + 6, area.w - 24, 108);
+            int focused = !overlay && i == focus;
+            if (focused) ui_focus_ring(c, r, UI_RADIUS_MEDIUM);
+            rec(c, dl_rounded_rect(c->dl, r, UI_RADIUS_MEDIUM, dl_rgb(focused ? UI_COLOR_SELECTED : UI_COLOR_PANEL)));
+            (void)ui_text_fit(c, UI_FONT_BODY, d->name[0] ? d->name : i18n_text(I18N_UI_UNTITLED), r.x + 28, r.y + 46, 900, UI_COLOR_TEXT);
+            const char *status = d->hint[0] && d->error ? d->hint : d->status[0] ? d->status : install_text(d->state);
+            /* WP-J2: the drive of the operation (destination of a move) after the state */
+            char with_target[280];
+            const char *where = "";
+            for (uint32_t t = 0; d->target_id && t < m->target_count && t < UI_TARGET_MAX; ++t)
+                if (m->targets[t].id == d->target_id) where = m->targets[t].label;
+            if (!d->error && d->hint[0]) {   /* a note (skipped depots) after the state */
+                snprintf(with_target, sizeof(with_target), "%s · %s", status, d->hint); status = with_target;
+            } else if (!d->hint[0] && *where) { snprintf(with_target, sizeof(with_target), "%s · %s", status, where); status = with_target; }
+            char right[96], done[32], total[32], rate[32], eta[32];
+            if (d->bytes_total) {
+                ui_format_bytes(d->bytes_done, done);
+                ui_format_bytes(d->bytes_total, total);
+                I18N_FORMAT(right, sizeof(right), I18N_DOWNLOADS_BYTES, I18N_ARG_STR("done", done), I18N_ARG_STR("total", total));
+            } else snprintf(right, sizeof(right), "%s", d->progress <= 100 ? "" : i18n_text(I18N_DETAILS_SIZE_UNKNOWN));
+            (void)ui_text_aligned(c, UI_FONT_SMALL, right, r.x + r.w - 28, r.y + 46, UI_ALIGN_RIGHT, UI_COLOR_TEXT);
+            if ((d->state == UI_INSTALL_DOWNLOADING || d->local) && !d->stopping) {   /* local phases: speed and time of that phase */
+                ui_format_rate(d->rate, rate);
+                ui_format_duration(d->eta_seconds == UI_UNKNOWN ? UINT32_MAX : d->eta_seconds, eta);
+                I18N_FORMAT(right, sizeof(right), I18N_DOWNLOADS_RATE_ETA, I18N_ARG_STR("rate", rate), I18N_ARG_STR("eta", eta));
+            } else if (d->retry_seconds) I18N_FORMAT(right, sizeof(right), I18N_DOWNLOADS_RETRY_IN, I18N_ARG_UINT("seconds", d->retry_seconds));
+            else right[0] = 0;
+            float right_w = ui_text_aligned(c, UI_FONT_SMALL, right, r.x + r.w - 28, r.y + 84, UI_ALIGN_RIGHT, UI_COLOR_MUTED);
+            /* the state line uses the row up to the speed/retry text (an error with its advice is long, also in English) */
+            float status_w = r.w - 56 - (right_w > 0 ? right_w + 40 : 0);
+            (void)ui_text_fit(c, UI_FONT_SMALL, status, r.x + 28, r.y + 84, status_w > 900 ? status_w : 900, d->error ? UI_COLOR_WARNING : UI_COLOR_MUTED);
+            if (d->state == UI_INSTALL_DOWNLOADING || d->state == UI_INSTALL_PAUSED || d->state == UI_INSTALL_VERIFYING)
+                ui_progress(c, dl_make_rect(r.x + 28, r.y + r.h - 14, r.w - 56, 6),
+                            d->progress <= 100 ? (float)d->progress / 100.0f : -1.0f,
+                            d->state == UI_INSTALL_PAUSED ? UI_COLOR_WARNING : UI_COLOR_ACCENT);
+        }
+        dl_pop_clip(c->dl);
+    }
+    if (overlay) return;
+    UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_DETAILS)},
+                      {{UI_ICON_SQUARE, UI_ICON_NONE}, focus < count ? ui_download_square_hint(&m->downloads[focus]) : i18n_text(I18N_HINT_PAUSE)},
+                      {{UI_ICON_TRIANGLE, UI_ICON_NONE}, i18n_text(I18N_HINT_CANCEL)}, {{UI_ICON_OPTIONS, UI_ICON_NONE}, i18n_text(I18N_HINT_MENU)},
+                      {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_HINT_BACK)}};
+    if (count) finish(c, in, hints, 5);
+    else finish(c, in, hints + 3, 2); /* only Menu and Back make sense */
+}
+
+const char *ui_download_local_text(int local)
+{
+    static const unsigned t[UI_LOCAL_COUNT] = {I18N_KEY_COUNT, I18N_DOWNLOADS_PHASE_COPY, I18N_DOWNLOADS_PHASE_VALIDATE, I18N_DOWNLOADS_PHASE_COMMIT,
+                                               I18N_DOWNLOADS_PHASE_CHECK, I18N_DOWNLOADS_PHASE_MOVE};
+    return local > 0 && local < UI_LOCAL_COUNT ? i18n_text(t[local]) : "";
+}
+const char *ui_download_square_hint(const UiDownload *d)
+{
+    if (!d) return "";
+    return i18n_text(d->state == UI_INSTALL_PAUSED ? I18N_HINT_RESUME : d->state == UI_INSTALL_UNKNOWN ? I18N_HINT_RETRY : I18N_HINT_PAUSE);
+}
+void ui_cancel_texts(int op, const char **title, const char **body, const char **button)
+{
+    unsigned t, x, k;
+    switch (op) {
+    case 2: t = I18N_CANCEL_UPDATE_TITLE; x = I18N_CANCEL_UPDATE_BODY; k = I18N_CANCEL_UPDATE_BUTTON; break;
+    case 3: t = I18N_CANCEL_VERIFY_TITLE; x = I18N_CANCEL_VERIFY_BODY; k = I18N_CANCEL_VERIFY_BUTTON; break;
+    case 4: t = I18N_CANCEL_UNINSTALL_TITLE; x = I18N_CANCEL_UNINSTALL_BODY; k = I18N_CANCEL_UNINSTALL_BUTTON; break;
+    case 5: case 7: t = I18N_CANCEL_MOVE_TITLE; x = I18N_CANCEL_MOVE_BODY; k = I18N_CANCEL_MOVE_BUTTON; break;
+    case 6: t = I18N_CANCEL_COPY_TITLE; x = I18N_CANCEL_COPY_BODY; k = I18N_CANCEL_COPY_BUTTON; break;
+    case 8: t = I18N_CANCEL_REMOVE_TITLE; x = I18N_CANCEL_UNINSTALL_BODY; k = I18N_CANCEL_REMOVE_BUTTON; break;
+    default: t = I18N_CANCEL_DOWNLOAD_TITLE; x = I18N_CANCEL_DOWNLOAD_BODY; k = I18N_CANCEL_DOWNLOAD_BUTTON; break;
+    }
+    if (title) *title = i18n_text(t);
+    if (body) *body = i18n_text(x);
+    if (button) *button = i18n_text(k);
+}
+
+/* ---------- overlays ---------- */
+static void draw_install(UiCanvas *c, const UiFrameInput *in)
+{
+    const UiModel *m = in->model;
+    const AppShell *s = in->shell;
+    const UiGameDetail *d = &m->detail;
+    ui_scrim(c, UI_ALPHA_SCRIM);
+    unsigned rows = m->target_count < UI_TARGET_MAX ? m->target_count : UI_TARGET_MAX;
+    float visible = (float)(rows ? (rows < 6 ? rows : 6) : 2);
+    float w = 1040, h = 236 + visible * 100.0f, x = 0.5f * (DL_VIRTUAL_WIDTH - w), y = 0.5f * (940 - h) + 40;
+    ui_panel(c, dl_make_rect(x, y, w, h), UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 0.98f);
+    (void)ui_text(c, UI_FONT_POLISH, i18n_text(s->install_move ? I18N_INSTALL_TITLE_MOVE : I18N_INSTALL_TITLE), x + 48, y + 84, UI_COLOR_TEXT);
+    (void)ui_text_fit(c, UI_FONT_BODY, d->game.name[0] ? d->game.name : i18n_text(I18N_UI_UNTITLED), x + 48, y + 138, w - 96, UI_COLOR_MUTED);
+    char need[96], size[32];
+    uint64_t required = s->install_move ? d->size_on_disk : d->required_bytes;
+    if (required) { ui_format_bytes(required, size); I18N_FORMAT(need, sizeof(need), I18N_INSTALL_NEED, I18N_ARG_STR("size", size)); }
+    else snprintf(need, sizeof(need), "%s", i18n_text(d->size_pending ? I18N_INSTALL_SIZE_CHECKING :
+                  d->size_unknown ? I18N_INSTALL_SIZE_UNKNOWN_STEAM : I18N_INSTALL_SIZE_UNKNOWN));
+    (void)ui_text(c, UI_FONT_SMALL, need, x + 48, y + 186, UI_COLOR_MUTED);
+    DlRect list = dl_make_rect(x + 32, y + 212, w - 64, visible * 100.0f);
+    unsigned focus = in->nav->exit_choice;
+    if (!m->storage_ready) ui_message(c, list, i18n_text(I18N_INSTALL_CHECKING), NULL, 1);
+    else if (!rows) ui_message(c, list, i18n_text(I18N_INSTALL_NO_DRIVES), i18n_text(I18N_INSTALL_NO_DRIVES_BODY), 0);
+    else {
+        unsigned first = focus >= 6 ? focus - 5 : 0;
+        for (unsigned i = first; i < rows && i < first + 6; ++i) {
+            const UiTarget *t = &m->targets[i];
+            DlRect r = dl_make_rect(list.x, list.y + (float)(i - first) * 100.0f + 6, list.w, 88);
+            int focused = i == focus, ready = t->status == 0;
+            int fits = !required || t->free_bytes >= required + 64ull * 1024ull * 1024ull;
+            if (focused) ui_focus_ring(c, r, UI_RADIUS_MEDIUM);
+            rec(c, dl_rounded_rect(c->dl, r, UI_RADIUS_MEDIUM, dl_rgb(focused ? UI_COLOR_SELECTED : UI_COLOR_PANEL)));
+            char label[64], free_text[32], total_text[32], value[96];
+            if (t->is_default) I18N_FORMAT(label, sizeof(label), I18N_INSTALL_DRIVE_DEFAULT, I18N_ARG_STR("drive", t->label));
+            else snprintf(label, sizeof(label), "%s", t->label);
+            (void)ui_text_fit(c, UI_FONT_BODY, label, r.x + 28, r.y + 42, 520, ready ? UI_COLOR_TEXT : UI_COLOR_MUTED);
+            const char *status = !ready ? storage_text(t->status) : !fits ? i18n_text(I18N_INSTALL_TOO_SMALL) : s->install_move &&
+                                 t->id == d->target_id ? i18n_text(I18N_INSTALL_CURRENT) : storage_text(0);
+            (void)ui_text(c, UI_FONT_SMALL, status, r.x + 28, r.y + 76, ready && fits ? UI_COLOR_SUCCESS : UI_COLOR_WARNING);
+            if (t->total_bytes) {
+                ui_format_bytes(t->free_bytes, free_text);
+                ui_format_bytes(t->total_bytes, total_text);
+                I18N_FORMAT(value, sizeof(value), I18N_INSTALL_FREE, I18N_ARG_STR("free", free_text), I18N_ARG_STR("total", total_text));
+                (void)ui_text_aligned(c, UI_FONT_SMALL, value, r.x + r.w - 28, r.y + 42, UI_ALIGN_RIGHT, UI_COLOR_TEXT);
+                float used = 1.0f - (float)((double)t->free_bytes / (double)t->total_bytes);
+                ui_progress(c, dl_make_rect(r.x + r.w - 328, r.y + 62, 300, 8), used < 0 ? 0 : used,
+                            fits ? UI_COLOR_ACCENT : UI_COLOR_WARNING);
+            }
+        }
+    }
+    UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(s->install_move ? I18N_HINT_MOVE : I18N_HINT_INSTALL)},
+                      {{UI_ICON_TRIANGLE, UI_ICON_NONE}, i18n_text(I18N_HINT_REFRESH)}, {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_HINT_CANCEL)}};
+    finish(c, in, hints, 3);
+}
+static void draw_context(UiCanvas *c, const UiFrameInput *in)
+{
+    const AppShell *s = in->shell;
+    const UiModel *m = in->model;
+    ui_scrim(c, 0.6f);
+    DlRect panel = dl_make_rect(1180, -40, 800, DL_VIRTUAL_HEIGHT + 80);
+    ui_panel(c, panel, UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 0.98f);
+    const char *title = i18n_text(s->menu_kind == APP_MENU_MANAGE ? I18N_MENU_MANAGE : s->menu_kind == APP_MENU_DLC ? I18N_MENU_DLC :
+                                  s->menu_kind == APP_MENU_PRESETS ? I18N_MENU_PRESETS : s->menu_kind == APP_MENU_PRESET ? I18N_MENU_PRESET :
+                                  s->menu_kind == APP_MENU_PRESET_EXPORT ? I18N_MENU_PRESET_EXPORT : s->menu_kind == APP_MENU_PRESET_IMPORT ? I18N_MENU_PRESET_IMPORT :
+                                  I18N_MENU_OPTIONS);
+    (void)ui_text(c, UI_FONT_POLISH, title, 1240, 150, UI_COLOR_TEXT);
+    const char *name = s->game_appid && m->detail.game.appid == s->game_appid ? m->detail.game.name : "";
+    /* L3: one preset's menu (and the export of it) names the preset */
+    const UiPresets *ps = &m->presets;
+    if ((s->menu_kind == APP_MENU_PRESET || (s->menu_kind == APP_MENU_PRESET_EXPORT && s->preset_export)) && ps->appid == s->game_appid &&
+        s->preset_index < ps->count && s->preset_index < UI_PRESET_MAX) name = ps->entries[s->preset_index].name;
+    if (s->game_appid && name[0]) (void)ui_text_fit(c, UI_FONT_SMALL, name, 1240, 196, 600, UI_COLOR_MUTED);
+    else if (!s->game_appid) (void)ui_text(c, UI_FONT_SMALL, i18n_text(I18N_START_TILE_LIBRARY), 1240, 196, UI_COLOR_MUTED);
+    draw_menu_rows(c, in, 1240, 236, 620, in->nav->exit_choice, 1);
+    UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_SELECT)}, {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_HINT_CLOSE)}};
+    finish(c, in, hints, 2);
+}
+static void draw_main_menu(UiCanvas *c, const UiFrameInput *in)
+{
+    static const unsigned labels[NAV_MAIN_COUNT] = {I18N_START_TILE_LIBRARY, I18N_START_TILE_DOWNLOADS, I18N_START_TILE_ACCOUNTS,
+                                                    I18N_MENU_CONNECTION, I18N_START_TILE_SETTINGS, I18N_MENU_HELP, I18N_MENU_EXIT};
+    ui_scrim(c, 0.6f);
+    ui_panel(c, dl_make_rect(-40, -40, 700, DL_VIRTUAL_HEIGHT + 80), UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 0.98f);
+    rec(c, dl_rect(c->dl, dl_make_rect(UI_MARGIN_X, UI_MARGIN_TOP, 5, 38), dl_rgb(UI_COLOR_ACCENT)));
+    (void)ui_text(c, UI_FONT_SMALL, "PS5 PC GAME LAUNCHER", 145, 124, UI_COLOR_TEXT);
+    (void)ui_text(c, UI_FONT_POLISH, i18n_text(I18N_MENU_TITLE), UI_MARGIN_X, 220, UI_COLOR_TEXT);
+    char value[48] = "";
+    for (unsigned i = 0; i < NAV_MAIN_COUNT; ++i) {
+        value[0] = 0;
+        if (i == NAV_MAIN_ACCOUNT) accounts_line(in->model, value, sizeof(value));
+        if (i == NAV_MAIN_DOWNLOADS && in->model->download_count)
+            snprintf(value, sizeof(value), "%u", in->model->download_count);
+        ui_button(c, dl_make_rect(UI_MARGIN_X - 20, 262 + (float)i * 78.0f, 500, 64), i18n_text(labels[i]), value,
+                  in->nav->exit_choice == i, 1);
+    }
+    UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_SELECT)}, {{UI_ICON_OPTIONS, UI_ICON_CIRCLE}, i18n_text(I18N_HINT_CLOSE)}};
+    finish(c, in, hints, 2);
+}
+/* Name of the game a dialog is about (details, carousel or queue), "" unknown. */
+static const char *confirm_title(const UiModel *m, uint32_t appid)
+{
+    const char *title = m->detail.game.appid == appid ? m->detail.game.name : "";
+    for (uint32_t i = 0; !title[0] && i < m->carousel_count && i < UI_CAROUSEL_MAX; ++i) if (m->carousel[i].appid == appid) title = m->carousel[i].name;
+    for (uint32_t i = 0; !title[0] && i < m->download_count && i < UI_DOWNLOAD_MAX; ++i) if (m->downloads[i].appid == appid) title = m->downloads[i].name;
+    return title;
+}
+/* "Odinstaluj…" (Steam/Epic/GOG) and "Usuń grę…" (local): "Nie" / "Usuń grę" (data kept) / "Usuń grę i dane"
+ * (docs/GAME_DATA_CLEANUP.md). */
+static void draw_remove_confirm(UiCanvas *c, const UiFrameInput *in)
+{
+    const AppShell *s = in->shell;
+    const UiModel *m = in->model;
+    int local = s->confirm_kind == APP_CONFIRM_LOCAL_DELETE;
+    float w = 1240, h = 470, x = 0.5f * (DL_VIRTUAL_WIDTH - w), y = 240;
+    ui_panel(c, dl_make_rect(x, y, w, h), UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 0.98f);
+    (void)ui_text(c, UI_FONT_POLISH, i18n_text(local ? I18N_CONFIRM_LOCAL_DELETE : I18N_CONFIRM_UNINSTALL), x + 48, y + 92, UI_COLOR_TEXT);
+    const char *title = confirm_title(m, s->confirm_appid);
+    if (title[0]) (void)ui_text_fit(c, UI_FONT_BODY, title, x + 48, y + 150, w - 96, UI_COLOR_MUTED);
+    char body[400];
+    if (local) snprintf(body, sizeof(body), "%s", i18n_text(I18N_CONFIRM_REMOVE_LOCAL_BODY));
+    else I18N_FORMAT(body, sizeof(body), I18N_CONFIRM_REMOVE_BODY, I18N_ARG_STR("cloud", ui_cloud_name(s->confirm_appid)));
+    (void)ui_text_wrap(c, UI_FONT_SMALL, body, x + 48, y + 206, w - 96, 3, 38, UI_COLOR_MUTED);
+    static const unsigned labels[APP_CONFIRM_REMOVE_CHOICES] = {I18N_UI_NO, I18N_CONFIRM_DELETE_GAME, I18N_CONFIRM_DELETE_GAME_DATA};
+    float gap = 24, bw = (w - 96 - 2 * gap) / 3;
+    for (unsigned i = 0; i < APP_CONFIRM_REMOVE_CHOICES; ++i)
+        ui_button(c, dl_make_rect(x + 48 + (float)i * (bw + gap), y + h - 100, bw, 64), i18n_text(labels[i]), NULL, in->nav->exit_choice == i, 1);
+    UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_CONFIRM)}, {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_HINT_BACK)}};
+    finish(c, in, hints, 2);
+}
+/* "Wyczyść dane odinstalowanych gier…": the scan result ("N gier, X GB") and the warning about unplugged drives. */
+static void draw_data_confirm(UiCanvas *c, const UiFrameInput *in)
+{
+    const UiDataClean *d = &in->model->data_clean;
+    float w = 1240, h = 470, x = 0.5f * (DL_VIRTUAL_WIDTH - w), y = 240;
+    ui_panel(c, dl_make_rect(x, y, w, h), UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 0.98f);
+    (void)ui_text(c, UI_FONT_POLISH, i18n_text(I18N_CONFIRM_DATA_TITLE), x + 48, y + 92, UI_COLOR_TEXT);
+    char line[160], size[32];
+    int ready = d->state == UI_DATA_READY && d->games;
+    if (d->state == UI_DATA_SCANNING || d->state == UI_DATA_IDLE) snprintf(line, sizeof(line), "%s", i18n_text(I18N_CONFIRM_DATA_SCANNING));
+    else if (ready) {
+        char amount[64];
+        app_shell_size_text(d->bytes, size);
+        if (d->at_least) I18N_FORMAT(amount, sizeof(amount), I18N_CONFIRM_DATA_AT_LEAST, I18N_ARG_STR("size", size));
+        else snprintf(amount, sizeof(amount), "%s", size);
+        I18N_FORMAT(line, sizeof(line), d->more ? I18N_CONFIRM_DATA_FOUND_MORE : I18N_CONFIRM_DATA_FOUND, I18N_ARG_UINT("count", d->games),
+                    I18N_ARG_STR("size", amount));
+    } else if (d->state == UI_DATA_FAILED)
+        snprintf(line, sizeof(line), "%s", i18n_text(d->error == 1 ? I18N_CONFIRM_DATA_LOADING : d->error == 2 ? I18N_CONFIRM_DATA_TOO_MANY :
+                                                     I18N_CONFIRM_DATA_FAILED));
+    else snprintf(line, sizeof(line), "%s", i18n_text(I18N_CONFIRM_DATA_NONE));
+    (void)ui_text_fit(c, UI_FONT_BODY, line, x + 48, y + 150, w - 96, ready ? UI_COLOR_TEXT : UI_COLOR_MUTED);
+    (void)ui_text_wrap(c, UI_FONT_SMALL, i18n_text(I18N_CONFIRM_DATA_BODY), x + 48, y + 206, w - 96, 3, 38, UI_COLOR_MUTED);
+    float bw = 420;
+    ui_button(c, dl_make_rect(x + w - 2 * bw - 72, y + h - 100, bw, 64), i18n_text(I18N_UI_NO), NULL, in->nav->exit_choice == 0, 1);
+    ui_button(c, dl_make_rect(x + w - bw - 48, y + h - 100, bw, 64), i18n_text(I18N_CONFIRM_CLEAR), NULL, in->nav->exit_choice == 1, ready);
+    UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_CONFIRM)}, {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_HINT_BACK)}};
+    finish(c, in, hints, 2);
+}
+static void draw_confirm(UiCanvas *c, const UiFrameInput *in)
+{
+    const AppShell *s = in->shell;
+    const UiModel *m = in->model;
+    ui_scrim(c, UI_ALPHA_SCRIM);
+    if (s->confirm_kind == APP_CONFIRM_UNINSTALL || s->confirm_kind == APP_CONFIRM_LOCAL_DELETE) { draw_remove_confirm(c, in); return; }
+    if (s->confirm_kind == APP_CONFIRM_DATA_CLEAN) { draw_data_confirm(c, in); return; }
+    float w = 980, h = 400, x = 0.5f * (DL_VIRTUAL_WIDTH - w), y = 260;
+    ui_panel(c, dl_make_rect(x, y, w, h), UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 0.98f);
+    int uninstall = s->confirm_kind == APP_CONFIRM_UNINSTALL, epic = s->confirm_kind == APP_CONFIRM_EPIC_LOGOUT;
+    /* Cancel: the texts follow the queued operation (uninstall, move, verify, update, download). */
+    const char *name = "", *ctitle, *cbody, *cbutton;
+    int op = 0;
+    int kind = s->confirm_kind;
+    if (kind == APP_CONFIRM_CLEAR_CACHE || kind == APP_CONFIRM_TILE_REMOVE || kind == APP_CONFIRM_SIGN_IN || kind == APP_CONFIRM_WINDOWS_RESET ||
+        kind == APP_CONFIRM_PRESET_DELETE) {
+        const char *heading = "", *body = "", *yes = "";
+        int provider = kind == APP_CONFIRM_SIGN_IN ? app_shell_sign_in_needed(in->network, m, s->confirm_appid) : -1;
+        if (kind == APP_CONFIRM_CLEAR_CACHE) {   /* Ustawienia -> Wyczyść cache */
+            heading = i18n_text(I18N_CONFIRM_CACHE_TITLE); yes = i18n_text(I18N_CONFIRM_CLEAR); body = i18n_text(I18N_CONFIRM_CACHE_BODY);
+        } else if (kind == APP_CONFIRM_TILE_REMOVE) {   /* Szczegóły gry -> Usuń kafelek */
+            heading = i18n_text(I18N_CONFIRM_TILE_TITLE); yes = i18n_text(I18N_CONFIRM_TILE_BUTTON); body = i18n_text(I18N_CONFIRM_TILE_BODY);
+        } else if (kind == APP_CONFIRM_WINDOWS_RESET) {   /* Zarządzaj -> Resetuj Windows (docs/WINDOWS_RESET.md) */
+            heading = i18n_text(I18N_CONFIRM_WINDOWS_RESET_TITLE); yes = i18n_text(I18N_CONFIRM_WINDOWS_RESET_BUTTON);
+            body = i18n_text(I18N_CONFIRM_WINDOWS_RESET_BODY);
+        } else if (kind == APP_CONFIRM_PRESET_DELETE) {   /* Moje presety -> Usuń preset (docs/GAME_PRESETS.md) */
+            heading = i18n_text(I18N_CONFIRM_PRESET_DELETE_TITLE); yes = i18n_text(I18N_CONFIRM_PRESET_DELETE_BUTTON);
+            body = i18n_text(I18N_CONFIRM_PRESET_DELETE_BODY);
+        } else {   /* an installed game of a signed-out platform */
+            heading = i18n_text(provider == PROVIDER_EPIC ? I18N_CONFIRM_SIGN_IN_EPIC : provider == PROVIDER_GOG ? I18N_CONFIRM_SIGN_IN_GOG : I18N_CONFIRM_SIGN_IN_STEAM);
+            yes = i18n_text(I18N_CONFIRM_SIGN_IN_BUTTON);
+            body = i18n_text(provider == PROVIDER_EPIC ? I18N_CONFIRM_SIGN_IN_EPIC_BODY : provider == PROVIDER_GOG ? I18N_CONFIRM_SIGN_IN_GOG_BODY
+                                                                                                                  : I18N_CONFIRM_SIGN_IN_STEAM_BODY);
+        }
+        if (kind == APP_CONFIRM_PRESET_DELETE) {   /* the preset's name, not the game's */
+            const UiPresets *ps = &m->presets;
+            if (ps->appid == s->confirm_appid && s->preset_index < ps->count && s->preset_index < UI_PRESET_MAX)
+                (void)ui_text_fit(c, UI_FONT_BODY, ps->entries[s->preset_index].name, x + 48, y + 150, w - 96, UI_COLOR_MUTED);
+        } else if (kind != APP_CONFIRM_CLEAR_CACHE) {
+            const char *title = m->detail.game.appid == s->confirm_appid ? m->detail.game.name : "";
+            for (uint32_t i = 0; !title[0] && i < m->carousel_count && i < UI_CAROUSEL_MAX; ++i)
+                if (m->carousel[i].appid == s->confirm_appid) title = m->carousel[i].name;
+            if (title[0]) (void)ui_text_fit(c, UI_FONT_BODY, title, x + 48, y + 150, w - 96, UI_COLOR_MUTED);
+        }
+        (void)ui_text(c, UI_FONT_POLISH, heading, x + 48, y + 92, UI_COLOR_TEXT);
+        (void)ui_text_wrap(c, UI_FONT_SMALL, body, x + 48, y + 206, w - 96, 2, 38, UI_COLOR_MUTED);
+        float bw = 420;
+        ui_button(c, dl_make_rect(x + w - 2 * bw - 72, y + h - 100, bw, 64), i18n_text(I18N_UI_NO), NULL, in->nav->exit_choice == 0, 1);
+        ui_button(c, dl_make_rect(x + w - bw - 48, y + h - 100, bw, 64), yes, NULL, in->nav->exit_choice == 1, 1);
+        UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_CONFIRM)}, {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_HINT_BACK)}};
+        finish(c, in, hints, 2);
+        return;
+    }
+    if (epic || kind == APP_CONFIRM_GOG_LOGOUT) {   /* Konto Epic Games / Konto GOG -> Wyloguj */
+        (void)ui_text(c, UI_FONT_POLISH, i18n_text(epic ? I18N_CONFIRM_LOGOUT_EPIC : I18N_CONFIRM_LOGOUT_GOG), x + 48, y + 92, UI_COLOR_TEXT);
+        (void)ui_text_wrap(c, UI_FONT_SMALL, i18n_text(epic ? I18N_CONFIRM_LOGOUT_EPIC_BODY : I18N_CONFIRM_LOGOUT_GOG_BODY),
+                           x + 48, y + 206, w - 96, 2, 38, UI_COLOR_MUTED);
+        float bw = 420;
+        ui_button(c, dl_make_rect(x + w - 2 * bw - 72, y + h - 100, bw, 64), i18n_text(I18N_UI_NO), NULL, in->nav->exit_choice == 0, 1);
+        ui_button(c, dl_make_rect(x + w - bw - 48, y + h - 100, bw, 64), i18n_text(I18N_CONFIRM_LOGOUT_BUTTON), NULL, in->nav->exit_choice == 1, 1);
+        UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_CONFIRM)}, {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_HINT_BACK)}};
+        finish(c, in, hints, 2);
+        return;
+    }
+    if (m->detail.game.appid == s->confirm_appid) name = m->detail.game.name;
+    for (uint32_t i = 0; i < m->download_count && i < UI_DOWNLOAD_MAX; ++i)
+        if (m->downloads[i].appid == s->confirm_appid) { op = m->downloads[i].op; break; }   /* open entries come first */
+    for (uint32_t i = 0; !name[0] && i < m->download_count && i < UI_DOWNLOAD_MAX; ++i)
+        if (m->downloads[i].appid == s->confirm_appid) name = m->downloads[i].name;
+    ui_cancel_texts(op, &ctitle, &cbody, &cbutton);
+    (void)ui_text(c, UI_FONT_POLISH, uninstall ? i18n_text(I18N_CONFIRM_UNINSTALL) : ctitle, x + 48, y + 92, UI_COLOR_TEXT);
+    if (name[0]) (void)ui_text_fit(c, UI_FONT_BODY, name, x + 48, y + 150, w - 96, UI_COLOR_MUTED);
+    (void)ui_text_wrap(c, UI_FONT_SMALL, uninstall ? i18n_text(I18N_CONFIRM_UNINSTALL_BODY) : cbody,
+                       x + 48, y + 206, w - 96, 2, 38, UI_COLOR_MUTED);
+    float bw = 420;
+    ui_button(c, dl_make_rect(x + w - 2 * bw - 72, y + h - 100, bw, 64), i18n_text(I18N_UI_NO), NULL, in->nav->exit_choice == 0, 1);
+    ui_button(c, dl_make_rect(x + w - bw - 48, y + h - 100, bw, 64), uninstall ? i18n_text(I18N_CONFIRM_UNINSTALL_BUTTON) : cbutton, NULL,
+              in->nav->exit_choice == 1, 1);
+    UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_CONFIRM)}, {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_HINT_BACK)}};
+    finish(c, in, hints, 2);
+}
+
+static void draw_base(UiViewState *v, UiCanvas *c, const UiFrameInput *in, unsigned view)
+{
+    int overlay = in->nav->view != view;
+    if (view == NAV_LICENSES) draw_library(v, c, in);
+    else if (view == NAV_GAME) draw_game(v, c, in);
+    else if (view == NAV_DOWNLOADS) draw_downloads(v, c, in);
+    else if (view == NAV_MENU) draw_start(v, c, in);
+    else if (view == NAV_DETAIL) ui_scr_help(v, c, in, overlay);
+    else if (view == NAV_LOGIN) ui_scr_login(v, c, in, overlay);
+    else if (view == NAV_CONNECTION) ui_scr_connection(v, c, in, overlay);
+    else if (view == NAV_NETWORK) ui_scr_network(v, c, in, overlay);
+    else if (view == NAV_STORAGE) ui_scr_storage(v, c, in, overlay);
+    else if (view == NAV_SETTINGS) ui_scr_settings(v, c, in, overlay);
+    else if (view == NAV_SEARCH) ui_scr_search(v, c, in, overlay);
+    else if (view == NAV_PROFILE) ui_scr_profile(v, c, in, overlay);
+    else if (view == NAV_GAME_PROFILE) ui_scr_game_profile(v, c, in, overlay);
+    else if (view == NAV_RUNTIME) ui_scr_runtime(v, c, in, overlay);
+    else if (view == NAV_PICK) ui_scr_pick(v, c, in, overlay);
+    else if (view == NAV_TEXT) ui_scr_text(v, c, in, overlay);
+    else if (view == NAV_COVER) ui_scr_cover_pick(v, c, in, overlay);
+    else if (view == NAV_EPIC) ui_scr_epic(v, c, in, overlay);
+    else if (view == NAV_GOG) ui_scr_gog(v, c, in, overlay);
+    else if (view == NAV_ACCOUNTS) ui_scr_accounts(v, c, in, overlay);
+    else if (view == NAV_META) ui_scr_meta(v, c, in, overlay);
+    else if (view == NAV_LAUNCH) ui_scr_launch(v, c, in, overlay);
+    else top_bar(c, in, NULL); /* overlay above another overlay: plain background */
+}
+/* Item 60: notes a view change (start of a transition at in->now) and returns the opacity and vertical offset of the
+ * running one (1, 0 when none or transitions are off). Closing an overlay back to its parent snaps. */
+static int transition_step(UiViewState *v, const UiFrameInput *in, UiCanvas *c, float *opacity, float *dy)
+{
+    unsigned view = in->nav->view, parent = nav_view_is_overlay(view) ? nav_parent_view(in->nav) : NAV_VIEW_COUNT;
+    if (v->shown_valid && view != v->shown_view) {
+        int closing = nav_view_is_overlay(v->shown_view) && view == v->shown_parent;
+        v->transition = closing ? UI_TRANSITION_NONE : nav_view_is_overlay(view) ? UI_TRANSITION_OVERLAY : UI_TRANSITION_SCREEN;
+        v->transition_at = in->now;
+    }
+    v->shown_view = view; v->shown_parent = parent; v->shown_valid = 1;
+    *opacity = 1.0f; *dy = 0.0f;
+    if (!in->transitions || !v->transition) return UI_TRANSITION_NONE;
+    int overlay = v->transition == UI_TRANSITION_OVERLAY;
+    uint64_t length = overlay ? UI_TRANSITION_OVERLAY_MS : UI_TRANSITION_SCREEN_MS;
+    uint64_t elapsed = in->now >= v->transition_at ? in->now - v->transition_at : 0;
+    if (elapsed >= length) { v->transition = UI_TRANSITION_NONE; return UI_TRANSITION_NONE; }
+    float t = ui_ease_out((float)elapsed / (float)length), from = overlay ? 0.0f : UI_TRANSITION_SCREEN_FROM;
+    float distance = overlay ? UI_TRANSITION_OVERLAY_DY : UI_TRANSITION_SCREEN_DY, off = distance * (1.0f - t);
+    *opacity = from + (1.0f - from) * t;
+    *dy = (float)(int)(off + 0.5f);   /* whole pixels */
+    c->animating |= UI_ANIMATING_MOTION;
+    return v->transition;
+}
+/* Pushes the transition state around a group (screen or overlay); 1 when something was pushed. */
+static int transition_push(UiCanvas *c, float opacity, float dy)
+{
+    if (dl_push_opacity(c->dl, opacity)) { ++c->errors; return 0; }
+    if (dl_push_transform(c->dl, 1.0f, 0.0f, 0.0f, 0.0f, dy)) { ++c->errors; dl_pop_opacity(c->dl); return 0; }
+    return 1;
+}
+static void transition_pop(UiCanvas *c) { dl_pop_transform(c->dl); dl_pop_opacity(c->dl); }
+int ui_screen_draw(UiViewState *v, const UiFrameInput *in, UiFrameResult *out)
+{
+    if (out) memset(out, 0, sizeof(*out));
+    if (!v || !in || !in->dl || !in->atlas || !in->nav || !in->shell || !in->model || !nav_view_is_v2(in->nav->view)) {
+        errno = EINVAL;
+        return -1;
+    }
+    UiCanvas canvas = {in->dl, in->atlas, in->now, 0, 0, 0};
+    UiCanvas *c = &canvas;
+    ui_background(c);
+    unsigned view = in->nav->view;
+    float fade, dy;
+    int transition = transition_step(v, in, c, &fade, &dy), pushed = 0;
+    if (nav_view_is_overlay(view)) {
+        unsigned parent = nav_parent_view(in->nav);
+        draw_base(v, c, in, nav_view_is_v2(parent) && !nav_view_is_overlay(parent) ? parent : NAV_VIEW_COUNT);
+        if (transition == UI_TRANSITION_OVERLAY) pushed = transition_push(c, fade, dy);
+        if (view == NAV_INSTALL) draw_install(c, in);
+        else if (view == NAV_CONTEXT) draw_context(c, in);
+        else if (view == NAV_MAIN_MENU) draw_main_menu(c, in);
+        else if (view == NAV_EXIT) ui_scr_exit(c, in);
+        else if (view == NAV_LOGOUT) ui_scr_logout(c, in);
+        else if (view == NAV_KEYS) ui_scr_keys(c, in);
+        else if (view == NAV_CLOUD) ui_scr_cloud(c, in);
+        else draw_confirm(c, in);
+        if (pushed) transition_pop(c);
+    } else {
+        if (transition == UI_TRANSITION_SCREEN) pushed = transition_push(c, fade, dy);
+        draw_base(v, c, in, view);
+        if (pushed) transition_pop(c);
+    }
+    if (out) { out->missing = c->missing; out->errors = c->errors; out->animating = c->animating; }
+    return 0;
+}

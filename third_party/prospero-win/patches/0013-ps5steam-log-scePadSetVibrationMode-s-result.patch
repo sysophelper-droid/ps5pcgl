@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 27 Oct 2026 12:00:00 +0100
+Subject: [PATCH] ps5steam: log scePadSetVibrationMode's result
+
+Upstream #695 (patch 0010) switches the DualSense to the dual-motor
+vibration mode right after scePadOpen and ignores the call's result. The
+pad keeps it (vibration_mode_rc, INT_MIN when the op is missing) and the
+title logs it once after opening the game's pad:
+
+  PW_WINE64 pad vibration_mode=2 rc=<result>
+
+so a console trial without rumble tells a refused call (rc < 0) from a
+mode that took and motors that still do not move.
+---
+ native/pw_pad_ps5.c     | 4 ++--
+ native/pw_pad_ps5.h     | 2 ++
+ native/wine64_main.c    | 3 +++
+ tests/test_pw_pad_ps5.c | 2 +-
+ 4 files changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/native/pw_pad_ps5.c b/native/pw_pad_ps5.c
+index 136e18a..6ec210a 100644
+--- a/native/pw_pad_ps5.c
++++ b/native/pw_pad_ps5.c
+@@ -79,7 +79,7 @@ int pw_pad_ps5_open(PwPadPs5 *pad,const PwPadPs5Ops *ops,
+ {
+     if(!pad || !valid_ops(ops))return PW_ERR_PRECONDITION;
+     memset(pad,0,sizeof(*pad));pad->ops=*ops;pad->user_id=-1;pad->pad_handle=-1;
+-    pad->close_rc=INT_MIN;pad->terminate_rc=INT_MIN;
++    pad->close_rc=INT_MIN;pad->terminate_rc=INT_MIN;pad->vibration_mode_rc=INT_MIN;
+     int status=pw_pad_init(&pad->core,map,map_count);if(status!=PW_OK)return status;
+     pad->user_initialize_rc=pad->ops.user_initialize(NULL);
+     pad->owns_user_service=pad->user_initialize_rc==0;
+@@ -90,7 +90,7 @@ int pw_pad_ps5_open(PwPadPs5 *pad,const PwPadPs5Ops *ops,
+     if(pad->pad_handle<0)goto failed;
+     pad->opened=1;centre_analog(pad);
+     if(pad->ops.pad_set_vibration_mode)
+-        pad->ops.pad_set_vibration_mode(pad->pad_handle,PW_PAD_PS5_VIBRATION_COMPATIBLE);
++        pad->vibration_mode_rc=pad->ops.pad_set_vibration_mode(pad->pad_handle,PW_PAD_PS5_VIBRATION_COMPATIBLE);
+     return PW_OK;
+ failed:
+     if(pad->owns_user_service){pad->terminate_rc=pad->ops.user_terminate();pad->owns_user_service=0;}
+diff --git a/native/pw_pad_ps5.h b/native/pw_pad_ps5.h
+index fbf5eac..3258b9d 100644
+--- a/native/pw_pad_ps5.h
++++ b/native/pw_pad_ps5.h
+@@ -61,6 +61,8 @@ typedef struct PwPadPs5 {
+     PwPad core;PwPadPs5Ops ops;int32_t user_id,pad_handle;
+     int user_initialize_rc,pad_init_rc,close_rc,terminate_rc,last_read_rc;
+     int vibration_rc,motion_rc,light_rc,trigger_rc;
++    /* scePadSetVibrationMode's result at open, INT_MIN when not called. */
++    int vibration_mode_rc;
+     uint64_t polls,empty_reads,read_errors,connected_samples,disconnected_samples,
+              intercepted_samples,generation_changes;
+     uint8_t last_generation;
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 0a8a833..f86232c 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1343,6 +1343,9 @@ int main(int argc, char **argv)
+         if (pad_status == PW_OK)
+             pad_status = pw_pad_ps5_open(&pad, &pad_ops, pad_open_map,
+                                          sizeof(pad_open_map) / sizeof(pad_open_map[0]));
++        /* PS5Steam: whether the motors were switched to the dual-motor mode (#695). */
++        if (pad_status == PW_OK)
++            PS5LOG_LOG("PW_WINE64 pad vibration_mode=%d rc=%d", PW_PAD_PS5_VIBRATION_COMPATIBLE, pad.vibration_mode_rc);
+         if (set_dualsense && pad_status == PW_OK) {
+             int motion = pw_pad_ps5_motion(&pad, 1);   /* for games that read the motion sensors */
+             PS5LOG_LOG("PW_WINE64 dualsense output=%d motion=%s rc=%d", dualsense_output != NULL,
+diff --git a/tests/test_pw_pad_ps5.c b/tests/test_pw_pad_ps5.c
+index 0dbb64a..409612d 100644
+--- a/tests/test_pw_pad_ps5.c
++++ b/tests/test_pw_pad_ps5.c
+@@ -41,7 +41,7 @@ int main(void)
+     assert(pw_pad_ps5_open(&pad,&ops,map,1)==PW_OK && pad.opened && pad.pad_handle==7);
+     assert(pad.left_stick.x==0x80 && pad.right_stick.y==0x80 && !pad.l2 && !pad.r2);
+     assert(init_calls==1&&foreground_calls==1&&pad_init_calls==1&&open_calls==1);
+-    assert(vibration_mode_calls==1 && vibration_mode_seen==PW_PAD_PS5_VIBRATION_COMPATIBLE);
++    assert(vibration_mode_calls==1 && vibration_mode_seen==PW_PAD_PS5_VIBRATION_COMPATIBLE && pad.vibration_mode_rc==0);
+     fixture[0]=(PwPadPs5Data){.buttons=L1|CREATE,.connected=1,.timestamp=1000,.connected_count=1};
+     fixture_count=1;assert(pw_pad_ps5_read(&pad)==PW_OK);
+     assert(pad.connected_samples==1 && pad.core.pressed_edges==(L1|CREATE));

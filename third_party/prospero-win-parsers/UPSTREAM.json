@@ -1,0 +1,19 @@
+{
+  "repository": "https://github.com/mpereiraesaa/prospero-win",
+  "tag": "v0.2.0",
+  "revision": "644e32e400c555e340d507383398c5d21b39b0b0",
+  "license": "LGPL-2.1-or-later",
+  "files_sha256": {
+    "LICENSE": "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95",
+    "include/prospero_win.h": "3b2c892da09fba35bc9f1319b66c496a742373b48fcb1eed6a66bf1603983f20",
+    "src/pw_app_profile.c": "f8cb6ea95c3088cd4900377707e8e4b997ab567f833f56c4844e53372def004e",
+    "src/pw_app_profile.h": "641110bbac22af30840cde698006a44cd83e253e9aa9c02857a796ba04ca7fd0",
+    "src/pw_game_profile.c": "c91b58825dfa888e590c4c3355e5ce9347fe727242593f565757e0a9ecace260",
+    "src/pw_game_profile.h": "e26d9adf1b6aeb1c7570665c11dbb09bcf5a8d61ff40897f0bd8fb3b9d06a573",
+    "src/pw_profile_catalog.c": "93f204bb82165d044e5abf3d28eae3b8cb4e203afa7123fbaeeae309068c99d3",
+    "src/pw_profile_catalog.h": "f300f8c1ea71170028f11763a51a224862236288d14f4b73ef50dfc89171bbc1",
+    "src/pw_wine_launch.c": "0b87732d4124e99fa98eb782fdb3cd53e7106ea9b85fcba74c3da98afe0d27a8",
+    "src/pw_wine_launch.h": "9eb5d51573b48e001cbb62421435451880d84fbbe01ce66af684ed764dc6ca66"
+  },
+  "scope": "Host-only contract tests: the profile, input preset, profiles.lst and argv parsers of the pinned runtime. Never compiled into PS5Steam builds (not under src/)."
+}

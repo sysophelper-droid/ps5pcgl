@@ -1,0 +1,117 @@
+From fe369c6cc385972d8c844a0ef11fedcc369ba1af Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Wed, 18 Nov 2026 22:00:00 +0100
+Subject: [PATCH] ps5steam: the shown view follows the window a Vulkan surface
+ was made for, Wine 1234
+
+Console, 2026-11-18, app 1.2.9, runtime 0.2.0-ps5steam.32, Call of
+Juarez (GOG, DXVK at 1920x1080): the mouse cursor stayed in the top-left
+corner and mouse look stopped turning at that box's edge. The game shows
+a small Java window before DXVK takes the screen; that was the last GDI
+frame, and the PS5 user driver recomputes its shown view (and the box it
+keeps the pointer in, Wine 0670) only when it presents a GDI frame. The
+whole-desktop view ("view = desktop") fixed it on the console; app 1.2.10
+sets that for CoJ.exe as a recipe.
+
+- wine/patches/1234 (win32u ps5drv.c): the top-level window a Vulkan
+  surface is made for is remembered; view_rect gives that window's
+  visible rectangle while it is shown, and move_cursor takes the view
+  from view_rect under Vulkan instead of the last frame. GDI games,
+  display modes and games without a shown Vulkan window are unchanged.
+  Logged once: "wine-ps5: the shown view follows the Vulkan window".
+---
+ ...shown-view-follows-the-vulkan-window.patch | 82 +++++++++++++++++++
+ 1 file changed, 82 insertions(+)
+ create mode 100644 wine/patches/1234-win32u-ps5-the-shown-view-follows-the-vulkan-window.patch
+
+diff --git a/wine/patches/1234-win32u-ps5-the-shown-view-follows-the-vulkan-window.patch b/wine/patches/1234-win32u-ps5-the-shown-view-follows-the-vulkan-window.patch
+new file mode 100644
+index 0000000..783b15c
+--- /dev/null
++++ b/wine/patches/1234-win32u-ps5-the-shown-view-follows-the-vulkan-window.patch
+@@ -0,0 +1,82 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Wed, 18 Nov 2026 22:00:00 +0100
++Subject: [PATCH] win32u: PS5: The shown view follows the window a Vulkan
++ surface was made for.
++
++Once a game presents through Vulkan (DXVK, VKD3D-Proton) the display
++shows its window's swapchain, but the driver kept the view of the last
++GDI frame: present_screen, which recomputes it, runs for GDI frames
++only. Call of Juarez (2006) shows a small Java window before DXVK takes
++the screen, so the view stayed that box in the top-left corner of its
++1920x1080 game, and move_cursor stopped the pointer at its edge - the
++cursor could not leave the corner and mouse look stopped turning. Its
++whole-desktop view worked around it (the app's recipe for CoJ.exe).
++
++The surface's top-level window is remembered when its Vulkan surface is
++made; from then on view_rect gives that window's visible rectangle (on
++the screen, while it is shown) and move_cursor takes the view from
++view_rect instead of the last frame. A GDI game, a game without a shown
++Vulkan window and display modes behave as before. Logged once:
++"wine-ps5: the shown view follows the Vulkan window" (no names).
++Nothing changes off the console.
++---
++ dlls/win32u/ps5drv.c | 24 +++++++++++++++++++++++-
++ 1 file changed, 23 insertions(+), 1 deletion(-)
++
++diff --git a/dlls/win32u/ps5drv.c b/dlls/win32u/ps5drv.c
++index 5e17e2d..2416ff5 100644
++--- a/dlls/win32u/ps5drv.c
+++++ b/dlls/win32u/ps5drv.c
++@@ -124,6 +124,13 @@ static RECT cursor_box;
++ static BOOL view_windows;
++ static RECT view;
++ static BOOL display_published;
+++/* The window a Vulkan surface was made for (its top-level window). Once a game
+++ * presents through Vulkan (DXVK, VKD3D-Proton) the display shows that window's
+++ * swapchain, not the last GDI frame, so the shown view - and the pointer kept
+++ * inside it - follows that window from then on. Call of Juarez's front window
+++ * (Java) was the last GDI frame, a small box in the top-left corner: the
+++ * pointer and mouse look stopped at its edge in the 1920x1080 game. */
+++static HWND vulkan_window;
++ static DWORD input_threads[PS5_MAX_WINDOWS];
++ static UINT input_thread_count;
++ 
++@@ -207,6 +214,12 @@ static RECT view_rect(void)
++     const RECT *window;
++     UINT i;
++ 
+++    if (vulkan_window)
+++    {
+++        struct ps5_window *shown = find_window( vulkan_window );
+++        if (shown && shown->shown && intersect_rect( &box, &shown->visible, &content )) return box;
+++        SetRectEmpty( &box );
+++    }
++     if ((window = mode_window())) return *window;
++     if (!view_windows) return content;
++     for (i = 0; i < window_count; i++)
++@@ -703,7 +716,7 @@ static void move_cursor( HWND hwnd, INT dx, INT dy )
++     POINT pos;
++ 
++     pthread_mutex_lock( &screen_lock );
++-    shown = view;
+++    shown = vulkan_window ? view_rect() : view;     /* no GDI frame updates it under Vulkan */
++     pthread_mutex_unlock( &screen_lock );
++     /* win32u coalesces a driver's motion until a button or NOCOALESCE sends
++      * it; each move goes to the server now, so the position read back is it */
++@@ -1157,6 +1170,15 @@ static VkResult ps5_vulkan_surface_create( struct client_surface *client, const
++     info.alphaMode = VK_DISPLAY_PLANE_ALPHA_OPAQUE_BIT_KHR;
++     info.imageExtent = modes[chosen].parameters.visibleRegion;
++     res = instance->p_vkCreateDisplayPlaneSurfaceKHR( instance->host.instance, &info, NULL, handle );
+++    if (res == VK_SUCCESS && client->hwnd)
+++    {
+++        HWND root = NtUserGetAncestor( client->hwnd, GA_ROOT );
+++
+++        pthread_mutex_lock( &screen_lock );
+++        if (!vulkan_window) ERR( "wine-ps5: the shown view follows the Vulkan window\n" );
+++        vulkan_window = root ? root : client->hwnd;
+++        pthread_mutex_unlock( &screen_lock );
+++    }
++     TRACE( "%s: mode %u of %u, %ux%u display plane surface 0x%s, res %d\n", debugstr_client_surface( client ),
++            chosen, count, info.imageExtent.width, info.imageExtent.height, wine_dbgstr_longlong( *handle ), res );
++     return res;
+-- 
+2.55.0
+

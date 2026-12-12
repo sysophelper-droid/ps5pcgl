@@ -1,0 +1,14 @@
+{
+  "api_version": 1,
+  "request_id": "0123456789abcdef0123456789abcdef",
+  "source": "fixture",
+  "kind": "auth",
+  "data": {
+    "state": "denied",
+    "attempt_id": "22222222222222222222222222222222",
+    "steam_id": null,
+    "challenge_uri": null,
+    "expires_at": null,
+    "poll_after_ms": null
+  }
+}

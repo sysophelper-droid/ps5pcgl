@@ -1,0 +1,898 @@
+From 530ebe946f98ce367793ff6d4c789aad5fd3ab36 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 17 Nov 2026 04:45:08 +0100
+Subject: [PATCH] ps5steam: a helper the profile names starts before the game
+ (C39 P4)
+
+PEERS C39 P4 (Team Fortress 2 / Portal 2 online need Valve's client
+running beside the game). On the children of 0088/0089: with
+PW_CHILDREN=1 and PW_HELPER=C:/dir/x.exe in the game's environment (the
+app writes both from the profile's [debug] env; off by default) the
+title starts that program from Wine's server-connected hook (Wine 1157),
+on Wine's main thread before the game loads, in a process of its own on
+the title's server, headless (the started programs' path: pw_child.elf
+through elfldr, a new server connection from pw_wineserver_connect,
+class "helper" in the logs). With PW_HELPER_READY=[seconds:]path the
+title also waits (1-120 s, 30 by default, 100 ms polls) for the helper
+to write that file below drive_c: "ok" = ready, "failed..." = it gave
+up; a file from an earlier start is removed first. The game starts in
+every case: a missing program, no server socket, an environment that
+does not fit, a failed start or a late helper only cost the wait. The
+helper ends with the other started programs when the title leaves.
+
+The profile's env values take no '\' or spaces, so the paths use '/'
+(parts of [A-Za-z0-9._+-], no empty, "." or ".." parts; the program
+ends in .exe; 95 bytes). The environment is the title's (libkernel's
+environ, looked up with sceKernelDlsym, so the title's imports do not
+change) filtered as for any started program (pw_children_env_drop,
+plus the helper's own two lines), with PW_CHILD=1, WINE_PS5_HEADLESS=1
+and winevulkan off. Logs: a constant status, the pid, the time waited
+and the program's FNV-1a hash - never a path or what the helper wrote.
+
+- native/pw_children_helper.[ch] (new): parse, environment, start + wait
+  through ops; tests/test_pw_children_helper.c (ASan/UBSan, fake ops);
+- native/pw_children_run.[ch]: PW_CHILDREN_RUN_CLASS_HELPER (5) logged
+  as "helper" (test_pw_children_run: a helper start);
+- native/wine64_main.c: parse after the started programs' module runs,
+  start from the hook; tools/build_native.sh, Makefile.
+
+No Wine change (no Wine patch numbers used); no new capability bit (the
+lines are in the PW_ family: an older title takes and ignores them).
+
+Idea: Playden's [helper] (leolobato/prospero-win 3c436a8,
+native/pw_helper_ps5.c, src/pw_game_profile.c helper_field), written
+anew on our children; no code taken.
+---
+ Makefile                        |   3 +-
+ native/pw_children_helper.c     | 210 +++++++++++++++++++++++++
+ native/pw_children_helper.h     | 117 ++++++++++++++
+ native/pw_children_run.c        |  16 +-
+ native/pw_children_run.h        |   4 +
+ native/wine64_main.c            |  62 +++++++-
+ tests/test_pw_children_helper.c | 262 ++++++++++++++++++++++++++++++++
+ tests/test_pw_children_run.c    |   6 +-
+ tools/build_native.sh           |   2 +-
+ 9 files changed, 672 insertions(+), 10 deletions(-)
+ create mode 100644 native/pw_children_helper.c
+ create mode 100644 native/pw_children_helper.h
+ create mode 100644 tests/test_pw_children_helper.c
+
+diff --git a/Makefile b/Makefile
+index a9777e0..f4bbcf5 100644
+--- a/Makefile
++++ b/Makefile
+@@ -100,6 +100,7 @@ $(eval $(call test_rule,test_pw_children_allow,tests/test_pw_children_allow.c,))
+ $(eval $(call test_rule,test_pw_children_wire,tests/test_pw_children_wire.c,))
+ $(eval $(call test_rule,test_pw_children_budget,tests/test_pw_children_budget.c,))
+ $(eval $(call test_rule,test_pw_children_run,tests/test_pw_children_run.c native/pw_children_run.c native/pw_children_io.c,-pthread))
++$(eval $(call test_rule,test_pw_children_helper,tests/test_pw_children_helper.c native/pw_children_helper.c,))
+ $(eval $(call test_rule,test_pw_session_state,tests/test_pw_session_state.c native/pw_session_state.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_game_ini,tests/test_pw_game_ini.c native/pw_game_ini.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_title_sandbox,tests/test_pw_title_sandbox.c native/pw_title_sandbox.c,))
+@@ -196,7 +197,7 @@ $(eval $(call test_rule,test_pw_screen_layout,tests/test_pw_screen_layout.c,-lm)
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw_netctl_ps5 test_pw_nettables test_pw_desktop_send test_pw_screen_layout test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+-	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_run \
++	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_run test_pw_children_helper \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+diff --git a/native/pw_children_helper.c b/native/pw_children_helper.c
+new file mode 100644
+index 0000000..626c4c7
+--- /dev/null
++++ b/native/pw_children_helper.c
+@@ -0,0 +1,210 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "pw_children_helper.h"
++
++#include <errno.h>
++#include <stdio.h>
++#include <string.h>
++
++static int is_alpha(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
++static int is_digit(char c) { return c >= '0' && c <= '9'; }
++
++static int path_char(char c)
++{
++    return is_alpha(c) || is_digit(c) || c == '.' || c == '-' || c == '_' || c == '+';
++}
++
++/* "C:/dir/x.exe" (the profile's env values take no '\\' or spaces: prospero_env_check, the title's profile parser): a
++ * drive, '/' parts of [A-Za-z0-9._+-], none empty, "." or "..", ending in .exe. */
++static int program_ok(const char *v)
++{
++    size_t n = strlen(v), part = 3;
++
++    if (n < 7 || n >= PW_HELPER_PATH_CAPACITY || !is_alpha(v[0]) || v[1] != ':' || v[2] != '/') return 0;
++    for (size_t i = 3; i <= n; i++) {
++        if (i < n && v[i] != '/') {
++            if (!path_char(v[i])) return 0;
++            continue;
++        }
++        /* a part ends: not empty, not "." or ".." */
++        if (i == part || (i - part == 1 && v[part] == '.') || (i - part == 2 && v[part] == '.' && v[part + 1] == '.'))
++            return 0;
++        part = i + 1;
++    }
++    return pw_children_lower(v[n - 4]) == '.' && pw_children_lower(v[n - 3]) == 'e' &&
++           pw_children_lower(v[n - 2]) == 'x' && pw_children_lower(v[n - 1]) == 'e';
++}
++
++static int parse(const char *program, const char *ready, PwHelperConfig *out)
++{
++    char name[PW_CHILDREN_NAME_MAX];
++
++    if (!out) return PW_HELPER_PARSE_NONE;
++    memset(out, 0, sizeof(*out));
++    if (!program || !program[0]) return PW_HELPER_PARSE_NONE;
++    if (!program_ok(program)) return PW_HELPER_PARSE_BAD_PROGRAM;
++    for (size_t i = 0; program[i]; i++) out->program[i] = program[i] == '/' ? '\\' : program[i];   /* Wine's C:\\... */
++    pw_children_base_name(program, name, sizeof(name));
++    out->hash = pw_children_hash(name);
++    if (!ready || !ready[0]) return PW_HELPER_PARSE_OK;
++
++    /* [<seconds>:]<relative path>, '/' separated, parts of [A-Za-z0-9._+-], none empty, "." or ".." */
++    const char *path = ready, *colon = strchr(ready, ':');
++    unsigned int wait = PW_HELPER_WAIT_DEFAULT_S;
++    if (colon) {
++        size_t digits = (size_t)(colon - ready);
++        if (!digits || digits > 3) return PW_HELPER_PARSE_BAD_WAIT;
++        wait = 0;
++        for (size_t i = 0; i < digits; i++) {
++            if (!is_digit(ready[i])) return PW_HELPER_PARSE_BAD_WAIT;
++            wait = wait * 10 + (unsigned int)(ready[i] - '0');
++        }
++        if (!wait || wait > PW_HELPER_WAIT_MAX_S) return PW_HELPER_PARSE_BAD_WAIT;
++        path = colon + 1;
++    }
++    size_t n = strlen(path), part = 0;
++    if (!n || n + 3 >= PW_HELPER_PATH_CAPACITY) return PW_HELPER_PARSE_BAD_READY;
++    for (size_t i = 0; i <= n; i++) {
++        if (i < n && path[i] != '/') {
++            if (!path_char(path[i])) return PW_HELPER_PARSE_BAD_READY;
++            continue;
++        }
++        if (i == part || (i - part == 1 && path[part] == '.') ||
++            (i - part == 2 && path[part] == '.' && path[part + 1] == '.'))
++            return PW_HELPER_PARSE_BAD_READY;
++        part = i + 1;
++    }
++    memcpy(out->ready, "C:\\", 3);
++    for (size_t i = 0; i < n; i++) out->ready[3 + i] = path[i] == '/' ? '\\' : path[i];
++    out->ready[3 + n] = 0;
++    out->wait_s = wait;
++    return PW_HELPER_PARSE_OK;
++}
++
++/* A malformed pair leaves nothing configured. */
++int pw_helper_parse(const char *program, const char *ready, PwHelperConfig *out)
++{
++    const int rc = parse(program, ready, out);
++    if (rc < 0) memset(out, 0, sizeof(*out));
++    return rc;
++}
++
++static int helper_line(const char *entry)
++{
++    return pw_children_starts(entry, PW_HELPER_ENV "=") || pw_children_starts(entry, PW_HELPER_READY_ENV "=");
++}
++
++int pw_helper_env(char *const *environ, const char **envp, size_t max, char *overrides, size_t size)
++{
++    const char *dll = NULL;
++    size_t n = 0, bytes = 0;
++
++    if (!environ || !envp || !overrides || max < 4) return -1;
++    for (size_t i = 0; environ[i]; i++)
++        if (pw_children_starts(environ[i], "WINEDLLOVERRIDES=")) dll = environ[i] + 17;
++    for (size_t i = 0; environ[i]; i++) {
++        if (pw_children_env_drop(environ[i], 0) || helper_line(environ[i])) continue;
++        if (n + 4 >= max) return -1;    /* room for this one, the three additions and the NULL */
++        envp[n++] = environ[i];
++        bytes += strlen(environ[i]) + 1;
++    }
++    if (pw_children_dll_overrides(dll, overrides, size)) return -1;
++    envp[n++] = overrides;
++    envp[n++] = PW_CHILDREN_CHILD_ON;
++    envp[n++] = PW_CHILDREN_HEADLESS_ON;
++    envp[n] = NULL;
++    bytes += strlen(overrides) + 1 + sizeof(PW_CHILDREN_CHILD_ON) + sizeof(PW_CHILDREN_HEADLESS_ON);
++    return pw_children_env_fits(n, bytes) ? (int)n : -1;
++}
++
++const char *pw_helper_status_name(int status)
++{
++    switch (status) {
++    case PW_HELPER_READY: return "ready";
++    case PW_HELPER_STARTED: return "started";
++    case PW_HELPER_REPORTED_FAILED: return "reported_failed";
++    case PW_HELPER_LATE: return "late";
++    case PW_HELPER_NO_PROGRAM: return "no_program";
++    case PW_HELPER_NO_SERVER: return "no_server";
++    case PW_HELPER_NO_ENV: return "no_env";
++    case PW_HELPER_NO_START: return "no_start";
++    case PW_HELPER_BAD_PATH: return "bad_path";
++    default: return "unknown";
++    }
++}
++
++/* What the ready file says: 1 ok, 2 failed, 0 nothing (yet). */
++static int ready_says(const char *text, long n)
++{
++    if (n >= 2 && text[0] == 'o' && text[1] == 'k' && (n == 2 || text[2] == '\n' || text[2] == '\r' || text[2] == ' '))
++        return 1;
++    if (n >= 6 && !memcmp(text, "failed", 6)) return 2;
++    return 0;
++}
++
++static int finish(const PwHelperConfig *config, const PwHelperOps *ops, PwHelperResult *result, int status)
++{
++    char line[192];
++
++    result->status = status;
++    if (ops->log) {
++        snprintf(line, sizeof(line), "PW_HELPER status=%s program=%08x pid=%d ready_file=%d wait_s=%u waited_ms=%u",
++                 pw_helper_status_name(status), config->hash, result->pid, config->ready[0] != 0, config->wait_s,
++                 result->waited_ms);
++        ops->log(ops->ctx, line);
++    }
++    return status;
++}
++
++int pw_helper_start(const PwHelperConfig *config, char *const *environ, const PwHelperOps *ops, PwHelperResult *result)
++{
++    enum { ENVP_MAX = PW_CHILDREN_ENV_ENTRIES_MAX + 1 };
++    static const char *envp[ENVP_MAX];          /* Wine's main thread only, once a run */
++    static char overrides[PW_CHILDREN_ENV_BYTES_MAX];
++    char host[1024], ready_host[1024], text[PW_HELPER_READY_BYTES];
++    const char *argv[3];
++    struct pw_children_spawn spawn;
++    int fd, pid;
++
++    if (!result) return PW_HELPER_NO_START;
++    memset(result, 0, sizeof(*result));
++    if (!config || !config->program[0] || !ops || !ops->server_socket || !ops->spawn || !ops->host_path)
++        return result->status = PW_HELPER_NO_START;
++    /* the program in the prefix, before anything starts */
++    if (ops->host_path(ops->ctx, config->program, host, sizeof(host))) return finish(config, ops, result, PW_HELPER_BAD_PATH);
++    if (ops->exists && !ops->exists(ops->ctx, host)) return finish(config, ops, result, PW_HELPER_NO_PROGRAM);
++    if (config->ready[0]) {
++        if (ops->host_path(ops->ctx, config->ready, ready_host, sizeof(ready_host)))
++            return finish(config, ops, result, PW_HELPER_BAD_PATH);
++        if (ops->remove) ops->remove(ops->ctx, ready_host);   /* a file from an earlier start says nothing now */
++    }
++    if (pw_helper_env(environ, envp, ENVP_MAX, overrides, sizeof(overrides)) < 0)
++        return finish(config, ops, result, PW_HELPER_NO_ENV);
++    if ((fd = ops->server_socket(ops->ctx)) < 0) return finish(config, ops, result, PW_HELPER_NO_SERVER);
++    argv[0] = "wine";
++    argv[1] = config->program;
++    argv[2] = NULL;
++    spawn.argv = argv;
++    spawn.envp = envp;
++    spawn.server_fd = fd;
++    spawn.klass = PW_HELPER_CLASS;
++    spawn.image_hash = config->hash;
++    pid = ops->spawn(ops->ctx, &spawn);
++    /* the start passed the socket on (or failed); the title's copy goes either way */
++    if (ops->close_fd) ops->close_fd(ops->ctx, fd);
++    if (pid <= 0) return finish(config, ops, result, PW_HELPER_NO_START);
++    result->pid = pid;
++    if (!config->ready[0] || !ops->read || !ops->now_ms || !ops->sleep_ms)
++        return finish(config, ops, result, PW_HELPER_STARTED);
++
++    const uint64_t start = ops->now_ms(ops->ctx), limit = (uint64_t)config->wait_s * 1000u;
++    for (;;) {
++        long n = ops->read(ops->ctx, ready_host, text, sizeof(text));
++        uint64_t now = ops->now_ms(ops->ctx);
++        int says = n > 0 ? ready_says(text, n) : 0;
++        result->waited_ms = (unsigned int)(now - start > limit ? limit : now - start);
++        if (says == 1) return finish(config, ops, result, PW_HELPER_READY);
++        if (says == 2) return finish(config, ops, result, PW_HELPER_REPORTED_FAILED);
++        if (now - start >= limit) return finish(config, ops, result, PW_HELPER_LATE);
++        ops->sleep_ms(ops->ctx, PW_HELPER_POLL_MS);
++    }
++}
+diff --git a/native/pw_children_helper.h b/native/pw_children_helper.h
+new file mode 100644
+index 0000000..51e5f27
+--- /dev/null
++++ b/native/pw_children_helper.h
+@@ -0,0 +1,117 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_CHILDREN_HELPER_H
++#define PW_CHILDREN_HELPER_H
++/* PS5 PC Game Launcher (children, PEERS C39 P4): a helper program the game's
++ * profile names, started before the game in a process of its own on the
++ * title's Wine server, headless.
++ *
++ * The idea is Playden's [helper] (leolobato/prospero-win 3c436a8,
++ * native/pw_helper_ps5.c, src/pw_game_profile.c helper_field: a Steam client
++ * host beside Team Fortress 2 / Portal 2, the game waits for a ready file);
++ * written anew on our children (fork 0088/0089): the process is started the
++ * way a program a game starts is (native/pw_children_run.h: pw_child.elf
++ * through elfldr, its own server connection from pw_wineserver_connect),
++ * not as a local process of the title.
++ *
++ * Off by default. It needs both lines in the game's environment (the app
++ * writes them from the profile's [debug] env, only with PW_CHILDREN=1):
++ *   PW_CHILDREN=1
++ *   PW_HELPER=C:/path/to/helper.exe   (a Windows path with a drive, '/' for '\\': the profile's env
++ *                                      values take no '\\' or spaces; parts of [A-Za-z0-9._+-])
++ *   PW_HELPER_READY=[<seconds>:]<path below drive_c, '/' separated>   (optional)
++ * Without PW_HELPER_READY the game goes on once the helper's Wine runs
++ * (READY of the loader); with it the title also waits, at most <seconds>
++ * (1..120, default 30), for the helper to write that file: "ok..." = ready,
++ * "failed..." = the helper gave up. In every case the game starts: a helper
++ * that cannot start, fails or is late only costs the wait. A file left from
++ * an earlier start is removed first.
++ *
++ * Runs on Wine's main thread in the server-connected hook (Wine patch 1157),
++ * once the server runs and before the game loads. Logs: a constant status,
++ * the pid, the time waited, the program as an FNV-1a hash of its base name -
++ * never the path, the ready file's name or the text the helper wrote.
++ *
++ * The parse and the environment are pure; the start goes through ops, so
++ * tests/test_pw_children_helper.c runs it on the host. */
++#include <stddef.h>
++#include <stdint.h>
++#include "../wine/ps5/children/pw_children_allow.h"
++
++#define PW_HELPER_ENV "PW_HELPER"
++#define PW_HELPER_READY_ENV "PW_HELPER_READY"
++
++enum {
++    PW_HELPER_PATH_CAPACITY = 96,   /* the profile's env value limit (95 bytes) and its NUL */
++    PW_HELPER_WAIT_DEFAULT_S = 30,
++    PW_HELPER_WAIT_MAX_S = 120,
++    PW_HELPER_POLL_MS = 100,
++    PW_HELPER_READY_BYTES = 64,     /* read of the ready file */
++    PW_HELPER_CLASS = 5,            /* the class in pw_children_run's logs ("helper"); not one of pw_children_allow's */
++};
++
++/* What the profile asked for. */
++typedef struct PwHelperConfig {
++    char program[PW_HELPER_PATH_CAPACITY];   /* "C:\...\x.exe" */
++    char ready[PW_HELPER_PATH_CAPACITY];     /* "C:\..." (made from the relative path), "" for none */
++    unsigned int wait_s;                     /* for ready; 0 when none */
++    uint32_t hash;                           /* pw_children_hash of the program's lower-case base name */
++} PwHelperConfig;
++
++/* Parse results. */
++enum {
++    PW_HELPER_PARSE_NONE = 0,       /* no PW_HELPER: nothing to start */
++    PW_HELPER_PARSE_OK = 1,
++    PW_HELPER_PARSE_BAD_PROGRAM = -1,
++    PW_HELPER_PARSE_BAD_READY = -2,
++    PW_HELPER_PARSE_BAD_WAIT = -3,
++};
++/* program and ready: the two variables' values (NULL when unset). */
++int pw_helper_parse(const char *program, const char *ready, PwHelperConfig *out);
++
++/* The helper's environment: environ minus what pw_children_env_drop leaves
++ * out and the helper's own lines (PW_HELPER, PW_HELPER_READY), plus
++ * WINEDLLOVERRIDES with winevulkan off, PW_CHILD=1 and WINE_PS5_HEADLESS=1
++ * (the title's WINEDEBUG stays). envp has max slots, the NULL included;
++ * overrides (size bytes) holds the WINEDLLOVERRIDES entry. The count, or -1
++ * when it does not fit (max, the bootstrap's 512 entries / 64 KiB). */
++int pw_helper_env(char *const *environ, const char **envp, size_t max, char *overrides, size_t size);
++
++typedef struct PwHelperOps {
++    void *ctx;
++    int (*server_socket)(void *ctx);                        /* a new client socket of the title's server, or -1 */
++    int (*spawn)(void *ctx, const struct pw_children_spawn *spawn);   /* pw_children_run_spawn: pid or -1 */
++    void (*close_fd)(void *ctx, int fd);
++    /* a Windows path as the title sees it on its file system: 0, or -1 */
++    int (*host_path)(void *ctx, const char *windows, char *out, size_t size);
++    int (*exists)(void *ctx, const char *path);             /* 1 there, 0 not */
++    void (*remove)(void *ctx, const char *path);
++    long (*read)(void *ctx, const char *path, char *out, size_t size);   /* bytes, -1 when not there */
++    uint64_t (*now_ms)(void *ctx);
++    void (*sleep_ms)(void *ctx, unsigned int ms);
++    void (*log)(void *ctx, const char *line);
++} PwHelperOps;
++
++/* Start outcomes (the log's status=; the game starts in every case). */
++enum {
++    PW_HELPER_READY = 0,            /* the ready file said ok */
++    PW_HELPER_STARTED = 1,          /* running; no ready file was asked for */
++    PW_HELPER_REPORTED_FAILED = 2,  /* the ready file said failed */
++    PW_HELPER_LATE = 3,             /* no answer in wait_s */
++    PW_HELPER_NO_PROGRAM = 4,       /* the program is not in the prefix */
++    PW_HELPER_NO_SERVER = 5,        /* no server socket */
++    PW_HELPER_NO_ENV = 6,           /* the environment does not fit */
++    PW_HELPER_NO_START = 7,         /* the start failed (pw_children_run logged the step) */
++    PW_HELPER_BAD_PATH = 8,         /* a path did not map */
++};
++const char *pw_helper_status_name(int status);
++
++typedef struct PwHelperResult {
++    int status;
++    int pid;                        /* > 0 once started */
++    unsigned int waited_ms;         /* for the ready file */
++} PwHelperResult;
++
++/* Starts the helper and waits for it as config says; logs one line. The status. */
++int pw_helper_start(const PwHelperConfig *config, char *const *environ, const PwHelperOps *ops, PwHelperResult *result);
++
++#endif
+diff --git a/native/pw_children_run.c b/native/pw_children_run.c
+index 9907d58..b1e2e39 100644
+--- a/native/pw_children_run.c
++++ b/native/pw_children_run.c
+@@ -24,6 +24,12 @@
+ #include <sys/un.h>
+ #include <unistd.h>
+ 
++/* C39 P4: a helper the profile names (native/pw_children_helper.h) comes with class 5, which is not one of the allow-list's. */
++static const char *run_class_name(unsigned int klass)
++{
++    return klass == PW_CHILDREN_RUN_CLASS_HELPER ? "helper" : pw_children_class_name(klass);
++}
++
+ #ifndef MSG_DONTWAIT
+ #define MSG_DONTWAIT 0x80
+ #endif
+@@ -94,7 +100,7 @@ static void ended_locked(Child *child, const char *how)
+     if (child->pid > 1 && ops.kill) alive = ops.kill(ops.ctx, child->pid, 0) == 0 ? 1 : errno == EPERM ? -1 : 0;
+     errno = saved;
+     say("PW_CHILDREN ended pid=%d program=%08x class=%s how=%s after_s=%llu lines=%u dropped=%u alive=%d",
+-        (int)child->pid, child->hash, pw_children_class_name(child->klass), how,
++        (int)child->pid, child->hash, run_class_name(child->klass), how,
+         (unsigned long long)((pw_children_io_now_ms() - child->started_ms) / 1000u), child->lines, child->dropped,
+         alive);
+ }
+@@ -443,7 +449,7 @@ int pw_children_run_spawn(const struct pw_children_spawn *spawn)
+         stats.refused++;
+         pthread_mutex_unlock(&lock);
+         say("PW_CHILDREN start refused program=%08x class=%s reason=%s running=%u starts=%u files=%d shm=%d "
+-            "direct_free_mib=%d pt=%d", spawn->image_hash, pw_children_class_name(spawn->klass),
++            "direct_free_mib=%d pt=%d", spawn->image_hash, run_class_name(spawn->klass),
+             pw_children_start_name(verdict), state.running, state.starts,
+             state.files == PW_CHILDREN_UNKNOWN ? -1 : (int)state.files,
+             state.shm == PW_CHILDREN_UNKNOWN ? -1 : (int)state.shm,
+@@ -559,7 +565,7 @@ int pw_children_run_spawn(const struct pw_children_spawn *spawn)
+     }
+     pthread_mutex_lock(&lock);
+     say("PW_CHILDREN started pid=%d program=%08x class=%s running=%u starts=%u ms=%llu", (int)pid, child->hash,
+-        pw_children_class_name(child->klass), running_locked(), starts,
++        run_class_name(child->klass), running_locked(), starts,
+         (unsigned long long)(pw_children_io_now_ms() - begun));
+     pthread_mutex_unlock(&lock);
+     pthread_mutex_unlock(&spawn_lock);
+@@ -578,7 +584,7 @@ fail_started:
+     if (!child->threads) release_slot_locked(child);
+     pthread_mutex_unlock(&lock);
+     say("PW_CHILDREN start failed program=%08x class=%s step=%s errno=%d pid=%d", spawn->image_hash,
+-        pw_children_class_name(spawn->klass), pw_children_run_step_name(step), error, (int)pid);
++        run_class_name(spawn->klass), pw_children_run_step_name(step), error, (int)pid);
+     pthread_mutex_unlock(&spawn_lock);
+     errno = error;
+     return -1;
+@@ -595,7 +601,7 @@ fail:
+     if (child) child->used = 0;
+     pthread_mutex_unlock(&lock);
+     say("PW_CHILDREN start failed program=%08x class=%s step=%s errno=%d", spawn->image_hash,
+-        pw_children_class_name(spawn->klass), pw_children_run_step_name(step), error);
++        run_class_name(spawn->klass), pw_children_run_step_name(step), error);
+     pthread_mutex_unlock(&spawn_lock);
+     errno = error ? error : EIO;
+     return -1;
+diff --git a/native/pw_children_run.h b/native/pw_children_run.h
+index 39a06d7..19062bb 100644
+--- a/native/pw_children_run.h
++++ b/native/pw_children_run.h
+@@ -78,6 +78,10 @@ enum {
+     PW_CHILDREN_RUN_LINES_MAX = 4000,     /* output lines logged per program, the rest counted */
+ };
+ 
++/* C39 P4: the class of a helper the profile names, started before the game (native/pw_children_helper.h); its
++ * own start limits and hidden-program rules are an allowed program's (not an installer: no hidden timeout). */
++enum { PW_CHILDREN_RUN_CLASS_HELPER = 5 };
++
+ /* Steps a start can fail at (the log's step=). */
+ enum {
+     PW_CHILDREN_RUN_STEP_LIMIT = 1, PW_CHILDREN_RUN_STEP_SLOT, PW_CHILDREN_RUN_STEP_SOCKET,
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index b3b6851..18af0cb 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -38,6 +38,7 @@
+ #include "pw_children.h"
+ #include "pw_children_ps5.h"
+ #include "pw_children_run.h"
++#include "pw_children_helper.h"
+ #include "pw_audio_ps5.h"
+ #include "pw_pad_ps5.h"
+ #include "pw_hid_ps5.h"
+@@ -59,6 +60,7 @@
+ #include "../include/prospero_win.h"
+ 
+ #include <errno.h>
++#include <fcntl.h>
+ #include <pthread.h>
+ #include <stddef.h>
+ #include <signal.h>
+@@ -1173,6 +1175,55 @@ static PwChildren children;
+ /* P3: the server's census of started programs (Wine patch 1162), found once the server runs */
+ static void (*children_census)(struct pw_children_census *out);
+ 
++/* ---- C39 P4: a helper the profile names (PW_HELPER, PW_HELPER_READY with PW_CHILDREN=1; native/pw_children_helper.h),
++ * started from the hook below on Wine's main thread before the game loads; the game starts whatever happens. */
++static PwHelperConfig children_helper;
++static int children_helper_wanted;              /* parsed OK and the started programs' module runs */
++static const char *children_helper_prefix;      /* the game's prefix as the title sees it */
++
++static int helper_server_socket(void *ctx) { (void)ctx; return pw_children_server_socket(&children); }
++static int helper_spawn(void *ctx, const struct pw_children_spawn *spawn) { (void)ctx; return pw_children_run_spawn(spawn); }
++static void helper_close(void *ctx, int fd) { (void)ctx; close(fd); }
++static int helper_host_path(void *ctx, const char *windows, char *out, size_t size)
++{
++    (void)ctx;
++    return children_helper_prefix ? pw_wine_launch_host_dir(children_helper_prefix, windows, out, size) : -1;
++}
++static int helper_exists(void *ctx, const char *path) { struct stat st; (void)ctx; return stat(path, &st) == 0 && S_ISREG(st.st_mode); }
++static void helper_remove(void *ctx, const char *path) { (void)ctx; (void)unlink(path); }
++static long helper_read(void *ctx, const char *path, char *out, size_t size)
++{
++    int fd;
++    ssize_t n;
++    (void)ctx;
++    if ((fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)) < 0) return -1;   /* the helper's file, never a link */
++    n = read(fd, out, size);
++    close(fd);
++    return n < 0 ? -1 : (long)n;
++}
++static uint64_t helper_now_ms(void *ctx) { (void)ctx; return now_ns() / 1000000u; }
++static void helper_sleep_ms(void *ctx, unsigned int ms) { (void)ctx; usleep(ms * 1000u); }
++static void helper_log(void *ctx, const char *line) { (void)ctx; PS5LOG_LOG("PW_WINE64 %s", line); }
++
++static void *libkernel_symbol(const char *name);
++
++static void children_helper_start(void)
++{
++    /* the environment Wine took as its own (the title's setenv): libkernel's environ, looked up rather than imported, so
++     * the title's imports stay as in .23's pinned build; not found = no helper (status no_env) */
++    void *environ_symbol = libkernel_symbol("environ");
++    char **environ_now = environ_symbol ? *(char ***)environ_symbol : NULL;
++    const PwHelperOps ops = {
++        NULL, helper_server_socket, helper_spawn, helper_close, helper_host_path, helper_exists, helper_remove,
++        helper_read, helper_now_ms, helper_sleep_ms, helper_log,
++    };
++    PwHelperResult result;
++
++    if (!children_helper_wanted) return;
++    children_helper_wanted = 0;                  /* once a run */
++    (void)pw_helper_start(&children_helper, environ_now, &ops, &result);
++}
++
+ static void children_server_connected(void)
+ {
+     const int status = pw_children_server_connected(&children, now_ns());
+@@ -1182,6 +1233,7 @@ static void children_server_connected(void)
+         children_census = (void (*)(struct pw_children_census *))(uintptr_t)children.wine.dlsym(
+             module, "pw_wineserver_children_census");
+     PS5LOG_LOG("PW_WINE64 children server_ready=1 connect=%d census=%d", status == 0, children_census != NULL);
++    children_helper_start();
+ }
+ 
+ /* P3: the title's figures for the start limits (native/pw_children_ps5.h) */
+@@ -2343,7 +2395,15 @@ int main(int argc, char **argv)
+                     .direct_free_mib = children_direct_free_mib,
+                     .title_mappings = children_title_mappings,
+                 };
+-                (void)pw_children_ps5_start(&children_ps5);
++                const int run_status = pw_children_ps5_start(&children_ps5);
++                /* C39 P4: the profile's helper, started from the server-connected hook */
++                const int helper_parse = pw_helper_parse(getenv(PW_HELPER_ENV), getenv(PW_HELPER_READY_ENV), &children_helper);
++                if (helper_parse != PW_HELPER_PARSE_NONE) {
++                    children_helper_prefix = prefix;
++                    children_helper_wanted = helper_parse == PW_HELPER_PARSE_OK && run_status == 0;
++                    PS5LOG_LOG("PW_WINE64 helper parse=%d run=%d program=%08x ready_file=%d wait_s=%u", helper_parse,
++                               run_status, children_helper.hash, children_helper.ready[0] != 0, children_helper.wait_s);
++                }
+             } else if (children.enabled) {
+                 PS5LOG_LOG("PW_WINE64 children spawn=0 status=%d data=%d", children_status,
+                            !strcmp(library_root, PW_WINE64_ROOT_DATA));
+diff --git a/tests/test_pw_children_helper.c b/tests/test_pw_children_helper.c
+new file mode 100644
+index 0000000..0e8f124
+--- /dev/null
++++ b/tests/test_pw_children_helper.c
+@@ -0,0 +1,262 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (children, PEERS C39 P4): a helper the profile names,
++ * started before the game (native/pw_children_helper.h) - the parse of
++ * PW_HELPER / PW_HELPER_READY, the helper's environment, and the start against
++ * fake ops: the order (program checked, old ready file removed, server socket,
++ * start, socket closed), the ready file's answers, the wait's end, every
++ * failure leaving the game to start, and the log line without names. */
++#include "../native/pw_children_helper.h"
++#include <assert.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++static void test_parse(void)
++{
++    PwHelperConfig c;
++    char long_path[128];
++
++    assert(pw_helper_parse(NULL, NULL, &c) == PW_HELPER_PARSE_NONE && !c.program[0]);
++    assert(pw_helper_parse("", "5:x", &c) == PW_HELPER_PARSE_NONE);
++    /* the profile writes '/' (its env values take no '\' or spaces); Wine gets C:\... */
++    assert(pw_helper_parse("C:/steam/steam.exe", NULL, &c) == PW_HELPER_PARSE_OK);
++    assert(!strcmp(c.program, "C:\\steam\\steam.exe") && !c.ready[0] && c.wait_s == 0);
++    assert(c.hash == pw_children_hash("steam.exe"));
++    assert(pw_helper_parse("c:/Steam-Host_2/v1.0+x/HOST.EXE", "", &c) == PW_HELPER_PARSE_OK);
++    assert(!strcmp(c.program, "c:\\Steam-Host_2\\v1.0+x\\HOST.EXE") && c.hash == pw_children_hash("host.exe"));
++    /* program: a drive, '/' parts of [A-Za-z0-9._+-], .exe, no empty, . or .. parts, fits 95 bytes */
++    const char *bad[] = {"steam.exe", "C:steam.exe", "C:\\steam\\steam.exe", "C:/steam/steam.dll", "\"C:/a/b.exe\"",
++                         "C:/a/../b.exe", "C:/./b.exe", "C:/a//b.exe", "C:/a\tb.exe", "C:/a?.exe", "C:/a|b.exe",
++                         "1:/a.exe", "C:/a:b.exe", "C:/a/", "C:/.exe/", "C:/a b.exe", "C:/a,b.exe", "C:/a=b.exe", "/a/b.exe"};
++    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
++        assert(pw_helper_parse(bad[i], NULL, &c) == PW_HELPER_PARSE_BAD_PROGRAM && !c.program[0]);
++    memset(long_path, 'a', sizeof(long_path));
++    memcpy(long_path, "C:/", 3);
++    memcpy(long_path + 91, ".exe", 5);              /* 95 bytes: fits */
++    assert(pw_helper_parse(long_path, NULL, &c) == PW_HELPER_PARSE_OK);
++    memset(long_path + 3, 'a', 90);
++    memcpy(long_path + 92, ".exe", 5);              /* 96 bytes: does not */
++    assert(pw_helper_parse(long_path, NULL, &c) == PW_HELPER_PARSE_BAD_PROGRAM);
++    /* ready: [seconds:]relative path below drive_c */
++    assert(pw_helper_parse("C:/h/h.exe", "steam/host.ready", &c) == PW_HELPER_PARSE_OK);
++    assert(!strcmp(c.ready, "C:\\steam\\host.ready") && c.wait_s == PW_HELPER_WAIT_DEFAULT_S);
++    assert(pw_helper_parse("C:/h/h.exe", "60:a-b_c.d+e", &c) == PW_HELPER_PARSE_OK);
++    assert(!strcmp(c.ready, "C:\\a-b_c.d+e") && c.wait_s == 60);
++    assert(pw_helper_parse("C:/h/h.exe", "120:r", &c) == PW_HELPER_PARSE_OK && c.wait_s == 120);
++    assert(pw_helper_parse("C:/h/h.exe", "1:r", &c) == PW_HELPER_PARSE_OK && c.wait_s == 1);
++    const char *bad_wait[] = {"0:r", "121:r", "1000:r", ":r", "a:r", "-1:r", "5x:r"};
++    for (size_t i = 0; i < sizeof(bad_wait) / sizeof(bad_wait[0]); i++)
++        assert(pw_helper_parse("C:/h/h.exe", bad_wait[i], &c) == PW_HELPER_PARSE_BAD_WAIT && !c.program[0]);
++    const char *bad_ready[] = {"/abs", "a//b", "a/", "../x", "a/../x", "./x", "a/./b", "a\\b", "a b", "30:", "x:y:z",
++                               "C:/x", "a,b", "a=b"};
++    for (size_t i = 0; i < sizeof(bad_ready) / sizeof(bad_ready[0]); i++) {
++        int rc = pw_helper_parse("C:/h/h.exe", bad_ready[i], &c);
++        assert(rc == PW_HELPER_PARSE_BAD_READY || rc == PW_HELPER_PARSE_BAD_WAIT);
++        assert(!c.program[0]);
++    }
++    memset(long_path, 'r', sizeof(long_path));
++    long_path[92] = 0;                              /* 92 + "C:\" = 95: fits */
++    assert(pw_helper_parse("C:/h/h.exe", long_path, &c) == PW_HELPER_PARSE_OK && strlen(c.ready) == 95);
++    long_path[92] = 'r';
++    long_path[93] = 0;
++    assert(pw_helper_parse("C:/h/h.exe", long_path, &c) == PW_HELPER_PARSE_BAD_READY);
++    assert(pw_helper_parse("C:/h/h.exe", NULL, NULL) == PW_HELPER_PARSE_NONE);
++}
++
++static int has(const char **envp, const char *entry)
++{
++    for (; *envp; envp++) if (!strcmp(*envp, entry)) return 1;
++    return 0;
++}
++
++static int has_name(const char **envp, const char *prefix)
++{
++    for (; *envp; envp++) if (!strncmp(*envp, prefix, strlen(prefix))) return 1;
++    return 0;
++}
++
++static void test_env(void)
++{
++    char *environ_[] = {"WINEPREFIX=/data/x/pfx", "PW_CHILDREN=1", "PW_CHILDREN_MAX=3", "PW_HELPER=C:/h/h.exe",
++                        "PW_HELPER_READY=30:r", "WINE_PS5_SERVER_FD=7", "WINESERVERSOCKET=4", "PW_HANDOFF=1",
++                        "PW_HANDOFF_DIR=/x", "WINEDLLOVERRIDES=dxgi=n;winevulkan=b", "WINEDEBUG=-all", "LC_ALL=pl_PL",
++                        "PW_CHILD=1", "WINE_PS5_HEADLESS=0", "noequals", NULL};
++    const char *envp[32];
++    char overrides[256];
++    int n = pw_helper_env(environ_, envp, 32, overrides, sizeof(overrides));
++    assert(n == 6);
++    assert(has(envp, "WINEPREFIX=/data/x/pfx") && has(envp, "WINEDEBUG=-all") && has(envp, "LC_ALL=pl_PL"));
++    assert(has(envp, "WINEDLLOVERRIDES=dxgi=n;winevulkan=d") && has(envp, "PW_CHILD=1") && has(envp, "WINE_PS5_HEADLESS=1"));
++    assert(!has_name(envp, "PW_CHILDREN") && !has_name(envp, "PW_HELPER") && !has_name(envp, "WINE_PS5_SERVER_FD") &&
++           !has_name(envp, "WINESERVERSOCKET") && !has_name(envp, "PW_HANDOFF") && !has(envp, "WINE_PS5_HEADLESS=0") &&
++           !has(envp, "noequals"));
++    assert(envp[n] == NULL);
++    /* no WINEDLLOVERRIDES in the title: winevulkan off alone */
++    char *bare[] = {"A=1", NULL};
++    assert(pw_helper_env(bare, envp, 32, overrides, sizeof(overrides)) == 4 && has(envp, "WINEDLLOVERRIDES=winevulkan=d"));
++    /* too many entries for max, too small an overrides buffer, bad arguments */
++    char *many[] = {"A=1", "B=1", "C=1", "D=1", NULL};
++    assert(pw_helper_env(many, envp, 6, overrides, sizeof(overrides)) == -1);
++    assert(pw_helper_env(many, envp, 8, overrides, sizeof(overrides)) == 7);
++    /* review: max is the array's size, the NULL included - an exact-size array (ASan sees one slot too many) */
++    {
++        const char **exact = malloc(8 * sizeof(*exact));
++        assert(exact && pw_helper_env(many, exact, 8, overrides, sizeof(overrides)) == 7 && exact[7] == NULL);
++        free(exact);
++        exact = malloc(7 * sizeof(*exact));
++        assert(exact && pw_helper_env(many, exact, 7, overrides, sizeof(overrides)) == -1);
++        free(exact);
++    }
++    assert(pw_helper_env(bare, envp, 32, overrides, 8) == -1);
++    assert(pw_helper_env(NULL, envp, 32, overrides, sizeof(overrides)) == -1);
++    assert(pw_helper_env(bare, envp, 3, overrides, sizeof(overrides)) == -1);
++}
++
++/* ---- the start against fake ops ---- */
++typedef struct Fake {
++    int socket_fd, spawn_pid, exists, map_fails;
++    int calls[16], ncalls;          /* order: 1 host_path, 2 exists, 3 remove, 4 socket, 5 spawn, 6 close, 7 read */
++    int closed_fd, removed;
++    const char *ready_text;         /* NULL: no file */
++    int ready_after_reads;          /* the file appears after this many reads */
++    int reads;
++    uint64_t now;
++    unsigned int slept;
++    char log[256];
++    const char *const *spawn_argv;
++    unsigned int spawn_class;
++    uint32_t spawn_hash;
++    int spawn_fd, spawn_env_child;
++} Fake;
++
++static void note(Fake *f, int what) { if (f->ncalls < 16) f->calls[f->ncalls++] = what; }
++static int f_socket(void *ctx) { Fake *f = ctx; note(f, 4); return f->socket_fd; }
++static int f_spawn(void *ctx, const struct pw_children_spawn *s)
++{
++    Fake *f = ctx;
++    note(f, 5);
++    f->spawn_argv = s->argv;
++    f->spawn_class = s->klass;
++    f->spawn_hash = s->image_hash;
++    f->spawn_fd = s->server_fd;
++    f->spawn_env_child = has((const char **)s->envp, "PW_CHILD=1") && has((const char **)s->envp, "WINE_PS5_HEADLESS=1");
++    return f->spawn_pid;
++}
++static void f_close(void *ctx, int fd) { Fake *f = ctx; note(f, 6); f->closed_fd = fd; }
++static int f_host(void *ctx, const char *w, char *out, size_t size)
++{
++    Fake *f = ctx;
++    note(f, 1);
++    if (f->map_fails) return -1;
++    snprintf(out, size, "/data/pfx/drive_c/%s", w + 3);
++    return 0;
++}
++static int f_exists(void *ctx, const char *p) { Fake *f = ctx; (void)p; note(f, 2); return f->exists; }
++static void f_remove(void *ctx, const char *p) { Fake *f = ctx; (void)p; note(f, 3); f->removed++; }
++static long f_read(void *ctx, const char *p, char *out, size_t size)
++{
++    Fake *f = ctx;
++    (void)p;
++    if (f->ncalls < 16 && (!f->ncalls || f->calls[f->ncalls - 1] != 7)) note(f, 7);
++    if (++f->reads <= f->ready_after_reads || !f->ready_text) return -1;
++    size_t n = strlen(f->ready_text);
++    if (n > size) n = size;
++    memcpy(out, f->ready_text, n);
++    return (long)n;
++}
++static uint64_t f_now(void *ctx) { return ((Fake *)ctx)->now; }
++static void f_sleep(void *ctx, unsigned int ms) { Fake *f = ctx; f->now += ms; f->slept += ms; }
++static void f_log(void *ctx, const char *line) { Fake *f = ctx; snprintf(f->log, sizeof(f->log), "%s", line); }
++
++static PwHelperOps ops_for(Fake *f)
++{
++    PwHelperOps o = {f, f_socket, f_spawn, f_close, f_host, f_exists, f_remove, f_read, f_now, f_sleep, f_log};
++    return o;
++}
++
++static Fake fake(void)
++{
++    Fake f;
++    memset(&f, 0, sizeof(f));
++    f.socket_fd = 42;
++    f.spawn_pid = 777;
++    f.exists = 1;
++    f.now = 1000;
++    return f;
++}
++
++static void test_start(void)
++{
++    char *env[] = {"WINEPREFIX=/p", "PW_CHILDREN=1", "PW_HELPER=C:/steam/steam.exe", NULL};
++    PwHelperConfig c;
++    PwHelperResult r;
++    Fake f;
++    PwHelperOps o;
++
++    /* no ready file: started once the start returned a pid; the order; the socket closed after */
++    assert(pw_helper_parse("C:/steam/steam.exe", NULL, &c) == PW_HELPER_PARSE_OK);
++    f = fake(); o = ops_for(&f);
++    assert(pw_helper_start(&c, env, &o, &r) == PW_HELPER_STARTED && r.pid == 777 && r.waited_ms == 0);
++    assert(f.ncalls == 5 && f.calls[0] == 1 && f.calls[1] == 2 && f.calls[2] == 4 && f.calls[3] == 5 && f.calls[4] == 6);
++    assert(f.closed_fd == 42 && f.spawn_fd == 42 && f.spawn_class == PW_HELPER_CLASS && f.spawn_hash == c.hash);
++    assert(!strcmp(f.spawn_argv[0], "wine") && !strcmp(f.spawn_argv[1], "C:\\steam\\steam.exe") && !f.spawn_argv[2]);
++    assert(f.spawn_env_child && f.removed == 0);
++    assert(strstr(f.log, "PW_HELPER status=started program=") && strstr(f.log, "pid=777") && !strstr(f.log, "steam"));
++
++    /* ready file: an old one removed before the start; "ok" after 5 reads -> ready, ~500 ms waited */
++    assert(pw_helper_parse("C:/steam/steam.exe", "10:steam/host.ready", &c) == PW_HELPER_PARSE_OK);
++    f = fake(); f.ready_text = "ok\n"; f.ready_after_reads = 5; o = ops_for(&f);
++    assert(pw_helper_start(&c, env, &o, &r) == PW_HELPER_READY && r.pid == 777 && r.waited_ms == 500);
++    assert(f.calls[0] == 1 && f.calls[1] == 2 && f.calls[2] == 1 && f.calls[3] == 3 && f.calls[4] == 4 &&
++           f.calls[5] == 5 && f.calls[6] == 6 && f.calls[7] == 7);
++    assert(f.removed == 1 && strstr(f.log, "status=ready") && strstr(f.log, "ready_file=1 wait_s=10 waited_ms=500"));
++    assert(!strstr(f.log, "host.ready"));
++    /* "failed <reason>": the helper gave up; the reason never reaches the log */
++    f = fake(); f.ready_text = "failed sign-in secret-account"; o = ops_for(&f);
++    assert(pw_helper_start(&c, env, &o, &r) == PW_HELPER_REPORTED_FAILED && r.waited_ms == 0);
++    assert(strstr(f.log, "status=reported_failed") && !strstr(f.log, "secret") && !strstr(f.log, "sign-in"));
++    /* nothing, or text that is neither (a partial write): late after wait_s, polling every 100 ms */
++    f = fake(); o = ops_for(&f);
++    assert(pw_helper_start(&c, env, &o, &r) == PW_HELPER_LATE && r.waited_ms == 10000 && f.slept == 10000);
++    f = fake(); f.ready_text = "o"; o = ops_for(&f);
++    assert(pw_helper_start(&c, env, &o, &r) == PW_HELPER_LATE);
++    f = fake(); f.ready_text = "okay"; o = ops_for(&f);
++    assert(pw_helper_start(&c, env, &o, &r) == PW_HELPER_LATE);
++    f = fake(); f.ready_text = "ok"; o = ops_for(&f);
++    assert(pw_helper_start(&c, env, &o, &r) == PW_HELPER_READY);
++
++    /* failures: each before or at the start, the game goes on; nothing started after a failed check */
++    f = fake(); f.exists = 0; o = ops_for(&f);
++    assert(pw_helper_start(&c, env, &o, &r) == PW_HELPER_NO_PROGRAM && r.pid == 0 && f.ncalls == 2);
++    f = fake(); f.map_fails = 1; o = ops_for(&f);
++    assert(pw_helper_start(&c, env, &o, &r) == PW_HELPER_BAD_PATH && f.ncalls == 1);
++    f = fake(); f.socket_fd = -1; o = ops_for(&f);
++    assert(pw_helper_start(&c, env, &o, &r) == PW_HELPER_NO_SERVER && f.removed == 1 && f.closed_fd == 0);
++    f = fake(); f.spawn_pid = -1; o = ops_for(&f);
++    assert(pw_helper_start(&c, env, &o, &r) == PW_HELPER_NO_START && f.closed_fd == 42 && f.reads == 0);
++    assert(strstr(f.log, "status=no_start") && strstr(f.log, "pid=0"));
++    /* an environment that does not fit the bootstrap */
++    static char big[PW_CHILDREN_ENV_ENTRIES_MAX + 8][8];
++    static char *bigenv[PW_CHILDREN_ENV_ENTRIES_MAX + 9];
++    for (int i = 0; i < PW_CHILDREN_ENV_ENTRIES_MAX + 8; i++) { snprintf(big[i], sizeof(big[i]), "V%d=1", i); bigenv[i] = big[i]; }
++    f = fake(); o = ops_for(&f);
++    assert(pw_helper_start(&c, bigenv, &o, &r) == PW_HELPER_NO_ENV && f.reads == 0);
++    /* bad arguments */
++    assert(pw_helper_start(NULL, env, &o, &r) == PW_HELPER_NO_START);
++    assert(pw_helper_start(&c, env, NULL, &r) == PW_HELPER_NO_START);
++    assert(pw_helper_start(&c, env, &o, NULL) == PW_HELPER_NO_START);
++    PwHelperConfig empty;
++    memset(&empty, 0, sizeof(empty));
++    assert(pw_helper_start(&empty, env, &o, &r) == PW_HELPER_NO_START);
++    for (int s = PW_HELPER_READY; s <= PW_HELPER_BAD_PATH; s++) assert(strcmp(pw_helper_status_name(s), "unknown"));
++    assert(!strcmp(pw_helper_status_name(99), "unknown"));
++}
++
++int main(void)
++{
++    test_parse();
++    test_env();
++    test_start();
++    printf("pw_children_helper: ok\n");
++    return 0;
++}
+diff --git a/tests/test_pw_children_run.c b/tests/test_pw_children_run.c
+index a3363b8..221246c 100644
+--- a/tests/test_pw_children_run.c
++++ b/tests/test_pw_children_run.c
+@@ -569,8 +569,10 @@ int main(void)
+     test_failures();
+     test_descendant_and_hidden();
+     test_deaf_loader();
+-    /* the ended programs' slots are given back at the next start: one more round, then nothing is left open */
+-    assert(spawn_one("C:\\g\\AntstreamArcade.exe", PW_CHILDREN_CLASS_CEF, MODE_NORMAL, NULL) > 0);
++    /* the ended programs' slots are given back at the next start: one more round, then nothing is left open; this one
++     * is a helper the profile names (C39 P4, class 5): logged as "helper", not "refused" */
++    assert(spawn_one("C:\\steam\\steam.exe", PW_CHILDREN_RUN_CLASS_HELPER, MODE_NORMAL, NULL) > 0);
++    assert(logged("class=helper") && !logged("class=refused"));
+     pw_children_run_stop("test");
+     wait_until(none_running, 3000);
+     wait_until(all_exited, 3000);
+diff --git a/tools/build_native.sh b/tools/build_native.sh
+index 75ef5c7..d5655a5 100755
+--- a/tools/build_native.sh
++++ b/tools/build_native.sh
+@@ -158,7 +158,7 @@ sources=(
+     native/pw_lapy_elevation.c native/pw_title_return.c native/pw_file_limits.c
+     native/pw_wine_display.c native/pw_wine_library.c native/pw_hid_ps5.c native/pw_wine_prefix.c native/pw_stall.c native/pw_game_ini.c native/pw_title_sandbox.c
+     native/pw_session_state.c src/pw_memory_guard.c native/pw_overlay.c native/pw_url_overlay.c native/pw_url_qr.c
+-    native/pw_display_quiesce.c native/pw_netctl_ps5.c native/pw_children.c native/pw_children_io.c native/pw_children_run.c native/pw_children_ps5.c
++    native/pw_display_quiesce.c native/pw_netctl_ps5.c native/pw_children.c native/pw_children_io.c native/pw_children_run.c native/pw_children_ps5.c native/pw_children_helper.c
+     src/pw_result.c src/pw_wine_start.c src/pw_wine_launch.c src/pw_game_profile.c src/pw_prefix_temp.c
+     src/pw_app_profile.c src/pw_profile_catalog.c src/pw_launcher_render.c src/pw_present.c
+     src/pw_pad.c src/pw_hid.c src/pw_spinner.c src/pw_script_input.c src/pw_tsc_calibrate.c
+-- 
+2.55.0
+

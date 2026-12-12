@@ -1,0 +1,1421 @@
+From f87cfe0d4e58adf92f9f8774ce3c2148db12bedb Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 17 Nov 2026 19:58:01 +0100
+Subject: [PATCH] ps5steam: the child loader maps the Wine modules ntdll opens
+ (C39)
+
+Console, 2026-11-17, runtime 0.2.0-ps5steam.27, Antstream Arcade with
+PW_CHILDREN=1 (the CEF helper is a 32-bit program, WoW64): "at 124: 183
+by the kernel's table, 2 ours, 0 unresolved", "at 127: ntdll mapped in
+user space, status 0", ntdll's steps 1-6, hooks, Wine's thread, "wine
+startup: ... server connected", ntdll.dll and wow64.dll (PE) loaded. Then
+wow64.dll's load of wow64native.dll took its Unix side through ntdll's
+dlopen, that is pw_wine_dl and libkernel's sceKernelLoadStartModule:
+
+  trace:seh:handle_syscall_fault code=c0000005 addr=800484000 ip=800484000
+  err:seh:handle_syscall_fault syscall fault 0xc0000005 at 800484000
+  err:wow:load_environment_cpu_dll wow64native.dll not loaded (c0000142)
+
+and wowprospero.dll the same at 0x800494000, "load_64bit_module failed to
+load dll c0000142", the end. The kernel's loader mapped the fake-signed
+modules and their text faulted, the pager error that stopped ntdll itself
+in .25 (fork 0096).
+
+- src/pw_prx_elf.c/.h (pure, host-tested):
+  - pw_prx_elf_from_self: the Wine build's "<module>.prx" is a plaintext
+    signed container (magic 0xEEF51454, every stored segment neither
+    encrypted nor compressed); the ELF it wraps comes back as
+    ps5-native-tool's `self --extract` gives it (prx-foundation
+    tooling/native/self_container.cpp): the stored ELF and program
+    headers, each stored segment at its program header's offset, zeros
+    elsewhere. An encrypted or compressed segment (a retail module) is
+    ERR_UNSUPPORTED. So no further unsigned ELF has to ship: every Unix
+    module of the package (also wow64native, libgnutls and secur32, which
+    come from the prospero-win release, not from this Wine build) is
+    readable as it is.
+  - pw_prx_elf_load records the image's dynamic symbol table (size from
+    DT_SCE_SYMTABSZ, else DT_HASH's nchain, only inside the image);
+    pw_prx_elf_export: the address of a defined "NID#lib#mod" symbol by
+    its NID, the export table the kernel matches a sibling's import with.
+  - pw_prx_elf_names_library ("libSceNet.sprx" names "libSceNet", not
+    "libSceNetCtl"), pw_prx_elf_routed (a Wine module: "/<dir>/<name>.prx"
+    outside /system/, not with PW_CHILD_KERNEL_LOADER=1), and the module
+    registry (by path, library name and handle; ntdll keeps 0x7fe00001,
+    the next ones the handles after it; a path loaded again is the same
+    module, one reference more).
+  - tests/test_pw_prx_elf.c: test_runtime28 (a container around the test
+    image, rebuilt and loaded; refusals; the export table; names; routing;
+    the registry to 32 modules).
+- native/pw_prx_elf_ps5.c/.h: any module this loader maps gets this
+  loader's sceKernelLoadStartModule (NID wzvqT4UqKX8),
+  sceKernelStopUnloadModule (QKd0qM58Qes) and sceKernelDlsym (LwG8g3niqwA)
+  besides .26's sceKernelGetModuleInfo. A routed module is read from
+  "<path>.elf" when it ships (ntdll's), else from the container itself;
+  mapped as ntdll is (reserved range, relocation, text into JIT memory);
+  its imports of a Wine module this loader holds ("ntdll", "win32u", by
+  the module's SCE_IMPORT_LIB table) resolve against that module's export
+  table, a sibling it imports from that is not held yet is loaded first
+  from the same directory (at most 4 deep), libkernel's as in .27, another
+  system library's by the module list's names (read again once when it
+  is not there; never loaded here: MihawkOS saw a system module's load
+  stop such a process for good). module_start is left to pw_wine_dl, as
+  with the kernel's loader. A system library, a missing file or a
+  container this loader cannot read goes to the kernel. An unload drops a
+  reference and keeps the mapping. Module info and dlsym answer this
+  loader's handles from the image, any other handle from the kernel. The
+  stub line says "of a Wine module" now.
+- native/child/pw_child.c: lines for each module ntdll opens (Wine's own
+  module names and numbers only):
+    at 130: module <m> user-space next, <n> bytes from its .elf|the container, depth <d>
+    at 131: module <m> user-space, status <s>, <n> segments, <n> libraries, handle 0x<h>
+    at 131: module <m> imports <a> by Wine modules, <b> by dlsym, <c> by the
+            kernel's table, <d> ours, <u> unresolved; text <j> by JIT memory,
+            <k> by the kernel's mprotect, <f> refused; list again <r>
+    module <m>: unresolved import <NID>   (up to 4)
+    at 132: module <m> kernel (<reason>)
+    at 133: module <m> kernel, handle 0x<h>
+    at 134: module <m> needs <library>, loaded first
+    at 135: module <m> again, handle 0x<h>, references <n>
+    at 136: module <m> unload, handle 0x<h>, references <n>, kept mapped
+  and at 120: "lowest module <name> 0x<s>-0x<e>, this loader's text 0x<a>".
+  The "reservation refused for 10000-68000000: 400000-454000 is
+  executable" lines of .27 are not this loader: pw_child.elf is position
+  independent and elfldr maps it elsewhere; 0x400000-0x584000 is the
+  carrier elfldr starts every payload in (its eboot.bin, which the kernel
+  places there; PS5_MihawkOS docs/IA32_DESIGN.md measured the same map).
+  Wine places a relocatable program elsewhere (MihawkOS: 0x110000), and
+  giving the carrier's range back broke relocatable programs there, so it
+  is left as it is; the new line shows the map on this console.
+
+The host harness of the launcher (tests/runtime28_modules_harness.c)
+rebuilds each of the 18 Unix modules of the .27 package from its
+container and loads them with this core in host memory: every one loads,
+every import of ntdll and win32u resolves through the export tables, the
+rebuilt ntdll equals ntdll.prx.elf in its headers, PT_LOAD and
+PT_DYNAMIC bytes.
+---
+ native/child/pw_child.c |  46 +++-
+ native/pw_prx_elf_ps5.c | 484 +++++++++++++++++++++++++++++++---------
+ native/pw_prx_elf_ps5.h |  60 ++++-
+ src/pw_prx_elf.c        | 189 +++++++++++++++-
+ src/pw_prx_elf.h        |  58 ++++-
+ tests/test_pw_prx_elf.c | 135 ++++++++++-
+ 6 files changed, 851 insertions(+), 121 deletions(-)
+
+diff --git a/native/child/pw_child.c b/native/child/pw_child.c
+index f04e98e..da26235 100644
+--- a/native/child/pw_child.c
++++ b/native/child/pw_child.c
+@@ -36,6 +36,13 @@
+  * names the module list's libkernel candidates (system library names and
+  * handles), a second "at 124" line counts what each resolved.
+  *
++ * Runtime .28 (.27's lines: ntdll ran, then its dlopen of wow64native's and
++ * wowprospero's Unix side faulted in the kernel's loader): the modules ntdll
++ * opens go to the same loader (native/pw_prx_elf_ps5.h), "at 130" ... "at
++ * 136" for each; "at 120" also names the lowest mapped module (elfldr's
++ * carrier eboot.bin at 0x400000, not this loader) that Wine's low reservation
++ * meets, and this loader's own text.
++ *
+  * Its own lines name the program by its hash only. Built with the payload SDK
+  * as an ELF of its own (tools/build_native.sh: pw_child.elf beside the
+  * title's eboot.bin), never into the title. From PC5's loader
+@@ -179,7 +186,19 @@ static void load_progress(int stage, int done, long long value)
+     else say("at %d: ntdll step %d (%lld)", at, stage, value);
+ }
+ 
+-/* The user-space loader's steps (native/pw_prx_elf_ps5.h): at 120 ... 127, numbers and system library names only. */
++static const char *kernel_reason(int reason)
++{
++    switch (reason) {
++    case PW_PRX_ELF_PS5_KERNEL_SYSTEM: return "not a Wine module";
++    case PW_PRX_ELF_PS5_KERNEL_NO_FILE: return "no file";
++    case PW_PRX_ELF_PS5_KERNEL_CONTAINER: return "not a plaintext container";
++    case PW_PRX_ELF_PS5_KERNEL_FULL: return "no slot left";
++    default: return "?";
++    }
++}
++
++/* The user-space loader's steps (native/pw_prx_elf_ps5.h): at 120 ... 127 for ntdll, at 130 ... 136 (runtime .28)
++ * for a module ntdll opens; numbers, system library names and Wine's own module names only. */
+ static void elf_progress(int point, const PwPrxElfPs5Stats *s)
+ {
+     char counts[8 * 12 + 1];
+@@ -192,6 +211,9 @@ static void elf_progress(int point, const PwPrxElfPs5Stats *s)
+         for (unsigned i = 0; i < s->candidates && i < PW_PRX_ELF_KERNEL_CANDIDATES; i++)
+             say("libkernel candidate %u: %s, handle 0x%x", i, s->candidate_name[i][0] ? s->candidate_name[i] : "(fixed)",
+                 (unsigned)s->candidate_handle[i]);   /* a system library's name */
++        /* runtime .28: what holds the low addresses Wine reserves (elfldr's carrier), and where this loader runs */
++        say("at 120: lowest module %s 0x%llx-0x%llx, this loader's text 0x%llx", s->low_name[0] ? s->low_name : "-",
++            s->low_start, s->low_end, s->self_text);
+         break;
+     case PW_PRX_ELF_PS5_READ: say("at 121: ntdll.prx.elf read, %lld bytes", s->file_bytes); break;
+     case PW_PRX_ELF_PS5_RESERVED: say("at 122: %lld bytes mapped read-write, reserved %d", s->span, s->reserved); break;
+@@ -216,6 +238,28 @@ static void elf_progress(int point, const PwPrxElfPs5Stats *s)
+         say("at 126: text %u by JIT memory, %u by the kernel's mprotect, %u refused; read-only data %u refused",
+             s->text_jit, s->text_kernel, s->text_failed, s->data_failed); break;
+     case PW_PRX_ELF_PS5_LOADED: say("at 127: ntdll mapped in user space, status %d", s->status); break;
++    /* runtime .28: a module ntdll opens (its base name: one of Wine's own modules) */
++    case PW_PRX_ELF_PS5_MODULE_NEXT:
++        say("at 130: module %s user-space next, %lld bytes from %s, depth %d", s->module, s->file_bytes,
++            s->source == PW_PRX_ELF_PS5_FROM_ELF ? "its .elf" : "the container", s->depth); break;
++    case PW_PRX_ELF_PS5_MODULE_LOADED:
++        say("at 131: module %s user-space, status %d, %u segments, %u libraries, handle 0x%x", s->module, s->status,
++            s->segments, s->libraries, (unsigned)s->handle);
++        say("at 131: module %s imports %u by Wine modules, %u by dlsym, %u by the kernel's table, %u ours, "
++            "%u unresolved; text %u by JIT memory, %u by the kernel's mprotect, %u refused; list again %u", s->module,
++            s->by_module, s->by_dlsym, s->by_kernel, s->by_override, s->unresolved, s->text_jit, s->text_kernel,
++            s->text_failed, s->system_relisted);
++        for (unsigned i = 0; i < s->unresolved && i < PW_PRX_ELF_PS5_UNRESOLVED_KEPT; i++)
++            say("module %s: unresolved import %s", s->module, s->unresolved_nid[i]);   /* a symbol's NID */
++        break;
++    case PW_PRX_ELF_PS5_MODULE_KERNEL: say("at 132: module %s kernel (%s)", s->module, kernel_reason(s->reason)); break;
++    case PW_PRX_ELF_PS5_MODULE_KERNEL_DONE: say("at 133: module %s kernel, handle 0x%x", s->module, (unsigned)s->handle); break;
++    case PW_PRX_ELF_PS5_MODULE_NEEDS: say("at 134: module %s needs %s, loaded first", s->module, s->needs); break;
++    case PW_PRX_ELF_PS5_MODULE_AGAIN:
++        say("at 135: module %s again, handle 0x%x, references %u", s->module, (unsigned)s->handle, s->references); break;
++    case PW_PRX_ELF_PS5_MODULE_UNLOAD:
++        say("at 136: module %s unload, handle 0x%x, references %u, kept mapped", s->module, (unsigned)s->handle,
++            s->references); break;
+     default: break;
+     }
+ }
+diff --git a/native/pw_prx_elf_ps5.c b/native/pw_prx_elf_ps5.c
+index 84cce23..3cd7d7f 100644
+--- a/native/pw_prx_elf_ps5.c
++++ b/native/pw_prx_elf_ps5.c
+@@ -3,8 +3,10 @@
+  * read-write, text turned into JIT memory (jit_over), the import resolver over the process's module list.
+  * PS5 PC Game Launcher (children, runtime .26): ntdll only, its data stays anonymous memory (MihawkOS moves it to
+  * direct memory), the payload SDK's kernel symbol table and kernel mprotect as fallbacks, the module-info override,
+- * counters instead of lines. Runtime .27: every libkernel candidate, a function per unresolved NID.
+- * native/pw_prx_elf_ps5.h says why. */
++ * counters instead of lines. Runtime .27: every libkernel candidate, a function per unresolved NID. Runtime .28: the
++ * Wine modules ntdll opens (MihawkOS's sibling load_start, image handles and NID export table), from the shipped
++ * "<path>.elf" or from the plaintext container itself, a sibling a module imports from loaded first, the other
++ * system libraries by the module list's names. native/pw_prx_elf_ps5.h says why. */
+ #include "pw_prx_elf_ps5.h"
+ #include <errno.h>
+ #include <fcntl.h>
+@@ -24,6 +26,8 @@ extern int sceKernelGetModuleList(int32_t *handles, size_t capacity, size_t *cou
+ extern int sceKernelGetModuleInfo(int32_t handle, void *info);
+ extern int32_t sceKernelLoadStartModule(const char *path, size_t argc, const void *argv, uint32_t flags,
+                                         const void *option, int *result);
++extern int sceKernelStopUnloadModule(int32_t handle, size_t argc, const void *argv, uint32_t flags,
++                                     const void *option, int *result);
+ /* The payload SDK's crt (ps5/kernel.h): the kernel's own tables, through elfldr's kernel access. */
+ extern intptr_t kernel_dynlib_resolve(pid_t pid, uint32_t handle, const char *nid);
+ extern int kernel_mprotect(pid_t pid, intptr_t address, size_t bytes, int protection);
+@@ -33,31 +37,44 @@ extern int kernel_mprotect(pid_t pid, intptr_t address, size_t bytes, int protec
+ #define MAX_RUNS 32
+ #define KERNEL_HANDLE 0x2001   /* libkernel, as pw_child.c's own sceKernelDlsym */
+ #define SDK_KERNEL_HANDLE 0x1  /* libkernel where the payload SDK's rtld finds sceKernelDlsym there (rtld_sprx.c) */
+-/* nid_encode("sceKernelGetModuleInfo"): ntdll's import of it comes to pw_prx_elf_ps5_module_info */
+-#define MODULE_INFO_NID "kUpgrXIrz7Q"
++/* nid_encode(<name>) of the libkernel functions a module this loader maps gets from it instead of the kernel */
++#define MODULE_INFO_NID "kUpgrXIrz7Q"   /* sceKernelGetModuleInfo */
++#define LOAD_START_NID "wzvqT4UqKX8"    /* sceKernelLoadStartModule (runtime .28) */
++#define STOP_UNLOAD_NID "QKd0qM58Qes"   /* sceKernelStopUnloadModule (runtime .28) */
++#define DLSYM_NID "LwG8g3niqwA"         /* sceKernelDlsym (runtime .28) */
++#define SCE_KERNEL_ERROR_ESRCH ((int32_t)0x80020003)
+ 
+ typedef struct Loader {
+     uintptr_t at, span;
+-    int failed;
++    int failed, depth;
+     PwPrxElfProtection prots[MAX_PROTS];
+     uint32_t prot_count;
+     PwPrxElfLibraries libraries;
+     int32_t handles[PW_PRX_ELF_MAX_LIBRARIES];   /* 0: not looked up, -1: none */
++    PwPrxElfPs5Stats *stats;
+ } Loader;
+ 
+-static PwPrxElfImage image;
+-static int image_loaded;
+-static PwPrxElfPs5Stats stats;
++static PwPrxElfRegistry registry;   /* ntdll first (PW_PRX_ELF_PS5_HANDLE), then the modules it opens */
++static PwPrxElfImage ntdll_image;   /* the core writes here, so the fault line knows the segments from the first map */
++static PwPrxElfPs5Stats stats;      /* ntdll's load */
++static PwPrxElfPs5Stats module_stats[PW_PRX_ELF_PS5_DEPTH + 1];   /* a module ntdll opens, and its siblings */
+ static PwPrxElfPs5Step step;
+ static int32_t libc_module = -1;
+ static PwPrxElfCandidate kernel_candidates[PW_PRX_ELF_KERNEL_CANDIDATES];
+ static uint32_t kernel_candidate_count;
+ static int modules_scanned;
++enum { LIST = 256 };
++static int32_t list_handles[LIST];
++static char list_names[LIST][PW_PRX_MAX_NAME];
++static size_t list_count;
++
++_Static_assert(PW_PRX_ELF_PS5_HANDLE == PW_PRX_ELF_FIRST_HANDLE, "ntdll keeps .26's handle");
+ 
+ void pw_prx_elf_ps5_set_step(PwPrxElfPs5Step callback) { step = callback; }
+-const PwPrxElfImage *pw_prx_elf_ps5_image(void) { return image.segment_count ? &image : NULL; }
++const PwPrxElfImage *pw_prx_elf_ps5_image(void) { return ntdll_image.segment_count ? &ntdll_image : NULL; }
+ const PwPrxElfPs5Stats *pw_prx_elf_ps5_stats(void) { return &stats; }
+-static void point(int at) { if (step) step(at, &stats); }
++static void point_of(int at, const PwPrxElfPs5Stats *s) { if (step) step(at, s); }
++static void point(int at) { point_of(at, &stats); }
+ 
+ /* ---- imports ---- */
+ 
+@@ -73,40 +90,73 @@ static void log_name(char *out, size_t size, const char *name)
+     out[i] = 0;
+ }
+ 
++/* The process's module list by name (runtime .28: kept for the other system libraries' handles). */
++static void read_list(void)
++{
++    size_t count = 0;
++    if ((stats.list_status = sceKernelGetModuleList(list_handles, LIST, &count))) count = 0;
++    if (count > LIST) count = LIST;
++    list_count = count;
++    for (size_t i = 0; i < count; i++) {
++        union { uint64_t size; uint8_t bytes[PW_PRX_MODULE_INFO_BYTES]; } info;
++        list_names[i][0] = 0;
++        memset(&info, 0, sizeof(info));
++        info.size = PW_PRX_MODULE_INFO_BYTES;
++        if (sceKernelGetModuleInfo(list_handles[i], &info)) continue;
++        memcpy(list_names[i], info.bytes + 8, sizeof(list_names[i]) - 1);
++        list_names[i][sizeof(list_names[i]) - 1] = 0;
++    }
++}
++
++/* The lowest mapped module of the list (elfldr's carrier eboot.bin sits at 0x400000) and this loader's text. */
++static void lowest_module(void)
++{
++    stats.low_start = stats.low_end = 0;
++    stats.self_text = (unsigned long long)((uintptr_t)&pw_prx_elf_ps5_load & ~(uintptr_t)(PAGE - 1));
++    for (size_t i = 0; i < list_count; i++) {
++        union { uint64_t size; uint8_t bytes[PW_PRX_MODULE_INFO_BYTES]; } info;
++        PwPrxSegment segments[PW_PRX_MAX_SEGMENTS];
++        uint32_t count = 0;
++        uintptr_t start = UINTPTR_MAX, end = 0;
++        memset(&info, 0, sizeof(info));
++        info.size = PW_PRX_MODULE_INFO_BYTES;
++        if (sceKernelGetModuleInfo(list_handles[i], &info) ||
++            pw_prx_parse_module_info(info.bytes, NULL, segments, &count) != PW_PRX_OK || !count)
++            continue;
++        for (uint32_t s = 0; s < count; s++) {
++            uintptr_t at = (uintptr_t)segments[s].address;
++            if (at < start) start = at;
++            if (at + segments[s].size > end) end = at + segments[s].size;
++        }
++        if (stats.low_end && start >= stats.low_start) continue;
++        stats.low_start = start;
++        stats.low_end = end;
++        log_name(stats.low_name, sizeof(stats.low_name), list_names[i]);
++    }
++}
++
+ /* libSceLibcInternal and the libkernel candidates by the module list's names, once (MihawkOS scan_modules; runtime
+  * .27: every "libkernel*" module, not the first only, then the payload SDK's 0x1 and the title's 0x2001). */
+ static void scan_modules(void)
+ {
+-    enum { LIST = 256 };
+-    static int32_t handles[LIST];
+-    static char names[LIST][PW_PRX_MAX_NAME];
+     static const char *name_of[LIST];
+     static const int32_t fixed[] = { SDK_KERNEL_HANDLE, KERNEL_HANDLE };
+-    size_t count = 0;
+     if (modules_scanned) return;
+     modules_scanned = 1;
+-    if ((stats.list_status = sceKernelGetModuleList(handles, LIST, &count))) count = 0;
+-    if (count > LIST) count = LIST;
+-    stats.modules = (unsigned)count;
+-    for (size_t i = 0; i < count; i++) {
+-        union { uint64_t size; uint8_t bytes[PW_PRX_MODULE_INFO_BYTES]; } info;
+-        name_of[i] = NULL;
+-        memset(&info, 0, sizeof(info));
+-        info.size = PW_PRX_MODULE_INFO_BYTES;
+-        if (sceKernelGetModuleInfo(handles[i], &info)) continue;
+-        memcpy(names[i], info.bytes + 8, sizeof(names[i]) - 1);
+-        names[i][sizeof(names[i]) - 1] = 0;
+-        name_of[i] = names[i];
+-        if (libc_module < 0 && !strncmp(names[i], "libSceLibcInternal", 18)) libc_module = handles[i];
++    read_list();
++    stats.modules = (unsigned)list_count;
++    for (size_t i = 0; i < list_count; i++) {
++        name_of[i] = list_names[i][0] ? list_names[i] : NULL;
++        if (libc_module < 0 && name_of[i] && !strncmp(list_names[i], "libSceLibcInternal", 18)) libc_module = list_handles[i];
+     }
+-    kernel_candidate_count = pw_prx_elf_kernel_candidates(name_of, handles, (uint32_t)count, fixed,
++    kernel_candidate_count = pw_prx_elf_kernel_candidates(name_of, list_handles, (uint32_t)list_count, fixed,
+                                                           sizeof(fixed) / sizeof(fixed[0]), kernel_candidates,
+                                                           PW_PRX_ELF_KERNEL_CANDIDATES);
+     stats.candidates = kernel_candidate_count;
+     for (uint32_t i = 0; i < kernel_candidate_count; i++) {
+         stats.candidate_handle[i] = kernel_candidates[i].handle;
+         if (kernel_candidates[i].from >= 0)
+-            log_name(stats.candidate_name[i], sizeof(stats.candidate_name[i]), names[kernel_candidates[i].from]);
++            log_name(stats.candidate_name[i], sizeof(stats.candidate_name[i]), list_names[kernel_candidates[i].from]);
+     }
+     if (libc_module < 0) {
+         int result = 0;
+@@ -115,17 +165,37 @@ static void scan_modules(void)
+         if (module > 0) libc_module = module;
+     }
+     stats.libc_handle = libc_module;
++    lowest_module();
++}
++
++/* Another system library (libSceNet, libSceVideoOut, ...) by the list's names, the list read again once when it
++ * does not name it (counted in system_relisted). Never loaded here: MihawkOS saw a system module's load in this
++ * carrier stop the process for good (libSceSystemService); an import it cannot answer gets its stub. */
++static int32_t system_handle(Loader *loader, const char *library)
++{
++    for (int pass = 0; pass < 2; pass++) {
++        for (size_t i = 0; i < list_count; i++)
++            if (pw_prx_elf_names_library(list_names[i], library)) {
++                loader->stats->system_relisted += pass;
++                return list_handles[i];
++            }
++        if (!pass) read_list();
++    }
++    return -1;
+ }
+ 
+ /* A library of the import table -> its handle: -1 for libkernel (the candidates answer it) and for a library this
+- * process does not name. */
++ * process does not have. */
+ static int32_t library_handle(Loader *loader, int index)
+ {
+     const char *name;
+     if (index < 0 || index >= PW_PRX_ELF_MAX_LIBRARIES) return -1;
+     if (loader->handles[index]) return loader->handles[index];
+     name = loader->libraries.names[index];
+-    loader->handles[index] = !strcmp(name, "libSceLibcInternal") ? libc_module : -1;
++    if (!strcmp(name, "libSceLibcInternal")) loader->handles[index] = libc_module;
++    else if (!strncmp(name, "libSce", 6)) loader->handles[index] = system_handle(loader, name);
++    else loader->handles[index] = -1;
++    if (!loader->handles[index]) loader->handles[index] = -1;
+     return loader->handles[index];
+ }
+ 
+@@ -141,7 +211,7 @@ static unsigned stub_count;
+ 
+ static void unresolved_called(unsigned slot)
+ {
+-    static const char head[] = "pw_prx_elf: unresolved import ", tail[] = " of ntdll was called\n";
++    static const char head[] = "pw_prx_elf: unresolved import ", tail[] = " of a Wine module was called\n";
+     char line[sizeof(head) + sizeof(stub_nid[0]) + sizeof(tail)];
+     size_t n = sizeof(head) - 1, length = slot < PW_PRX_ELF_PS5_STUBS ? strlen(stub_nid[slot]) : 0;
+     memcpy(line, head, n);
+@@ -178,55 +248,72 @@ static uintptr_t unresolved_stub(const char *nid)
+     return (uintptr_t)stubs[stub_count++];
+ }
+ 
+-static uintptr_t lookup(int32_t handle, const char *nid)
++static uintptr_t lookup(PwPrxElfPs5Stats *s, int32_t handle, const char *nid)
+ {
+     void *address = NULL;
+     intptr_t found;
+     if (handle <= 0) return 0;
+-    if (!sceKernelDlsym(handle, nid, &address) && address) { stats.by_dlsym++; return (uintptr_t)address; }
+-    if ((found = kernel_dynlib_resolve(getpid(), (uint32_t)handle, nid)) > 0) { stats.by_kernel++; return (uintptr_t)found; }
++    if (!sceKernelDlsym(handle, nid, &address) && address) { s->by_dlsym++; return (uintptr_t)address; }
++    if ((found = kernel_dynlib_resolve(getpid(), (uint32_t)handle, nid)) > 0) { s->by_kernel++; return (uintptr_t)found; }
+     return 0;
+ }
+ 
+ /* Each libkernel candidate in order; the one that answered is counted. */
+-static uintptr_t lookup_kernel(const char *nid, int libkernel)
++static uintptr_t lookup_kernel(PwPrxElfPs5Stats *s, const char *nid, int libkernel)
+ {
+     uintptr_t address;
+     for (uint32_t i = 0; i < kernel_candidate_count; i++)
+-        if ((address = lookup(kernel_candidates[i].handle, nid))) {
+-            if (libkernel) stats.by_candidate[i]++;
+-            else stats.other_by_candidate++;
++        if ((address = lookup(s, kernel_candidates[i].handle, nid))) {
++            if (libkernel) s->by_candidate[i]++;
++            else s->other_by_candidate++;
+             return address;
+         }
+     return 0;
+ }
+ 
++/* libkernel's module functions a module this loader maps gets from this loader (runtime .26: module info; .28: the
++ * load, the unload and dlsym, so ntdll's own dlopen of a Wine module comes here). */
++static uintptr_t overridden(const char *nid)
++{
++    if (!strcmp(nid, MODULE_INFO_NID)) return (uintptr_t)pw_prx_elf_ps5_module_info;
++    if (!strcmp(nid, LOAD_START_NID)) return (uintptr_t)pw_prx_elf_ps5_wine_load_start;
++    if (!strcmp(nid, STOP_UNLOAD_NID)) return (uintptr_t)pw_prx_elf_ps5_stop_unload;
++    if (!strcmp(nid, DLSYM_NID)) return (uintptr_t)pw_prx_elf_ps5_dlsym;
++    return 0;
++}
++
+ static uintptr_t resolve_import(void *opaque, const char *name, const char *library)
+ {
+     Loader *loader = opaque;
++    PwPrxElfPs5Stats *s = loader->stats;
++    PwPrxElfModule *module;
+     uintptr_t address;
+     int32_t handle;
+     int index;
+-    if (!strcmp(name, MODULE_INFO_NID)) { stats.by_override++; return (uintptr_t)pw_prx_elf_ps5_module_info; }
++    if ((address = overridden(name))) { s->by_override++; return address; }
+     scan_modules();
+     index = library ? pw_prx_elf_library_index(library) : -1;
+-    if (is_kernel_library(loader, index)) {
+-        if ((address = lookup_kernel(name, 1))) return address;
++    /* a Wine module this loader holds (win32u's imports of ntdll, winevulkan's of win32u): its export table only */
++    if (index >= 0 && index < PW_PRX_ELF_MAX_LIBRARIES && loader->libraries.names[index][0] &&
++        (module = pw_prx_elf_registry_library(&registry, loader->libraries.names[index]))) {
++        if ((address = pw_prx_elf_export(&module->image, name))) { s->by_module++; return address; }
++    } else if (is_kernel_library(loader, index)) {
++        if ((address = lookup_kernel(s, name, 1))) return address;
+     } else {
+         handle = library_handle(loader, index);
+-        if ((address = lookup(handle, name))) return address;
++        if ((address = lookup(s, handle, name))) return address;
+         /* a library its own handle does not answer, a plain name or one this process does not name: libkernel's
+          * candidates, then (no handle of its own) libSceLibcInternal */
+-        if ((address = lookup_kernel(name, 0))) return address;
+-        if (handle < 0 && (address = lookup(libc_module, name))) return address;
++        if ((address = lookup_kernel(s, name, 0))) return address;
++        if (handle < 0 && (address = lookup(s, libc_module, name))) return address;
+     }
+-    if (stats.unresolved < PW_PRX_ELF_PS5_UNRESOLVED_KEPT) {
++    if (s->unresolved < PW_PRX_ELF_PS5_UNRESOLVED_KEPT) {
+         size_t length = strlen(name);
+-        if (length >= sizeof(stats.unresolved_nid[0])) length = sizeof(stats.unresolved_nid[0]) - 1;
+-        memcpy(stats.unresolved_nid[stats.unresolved], name, length);
+-        stats.unresolved_nid[stats.unresolved][length] = 0;
++        if (length >= sizeof(s->unresolved_nid[0])) length = sizeof(s->unresolved_nid[0]) - 1;
++        memcpy(s->unresolved_nid[s->unresolved], name, length);
++        s->unresolved_nid[s->unresolved][length] = 0;
+     }
+-    stats.unresolved++;
++    s->unresolved++;
+     return unresolved_stub(name);
+ }
+ 
+@@ -275,122 +362,299 @@ static int jit_over(uintptr_t address, size_t bytes)
+     return sceKernelMprotect((void *)address, bytes, PROT_READ | PROT_EXEC);
+ }
+ 
+-static int apply_protections(Loader *loader)
++static int apply_protections(Loader *loader, int ntdll)
+ {
++    PwPrxElfPs5Stats *s = loader->stats;
+     PwPrxElfProtection runs[MAX_RUNS];
+     int count = pw_prx_elf_protection_runs(loader->prots, loader->prot_count, loader->at, loader->span, PAGE, runs,
+                                            MAX_RUNS);
+     if (count < 0) return -1;
+-    stats.runs = (unsigned)count;
+-    point(PW_PRX_ELF_PS5_PROTECTING);
++    s->runs = (unsigned)count;
++    if (ntdll) point(PW_PRX_ELF_PS5_PROTECTING);
+     for (int i = 0; i < count; i++) {
+         const PwPrxElfProtection *run = &runs[i];
+         if (run->prot & PW_PROT_EXEC) {
+-            if (!jit_over(run->address, run->bytes)) stats.text_jit++;
+-            else if (!kernel_mprotect(getpid(), (intptr_t)run->address, run->bytes, PROT_READ | PROT_EXEC)) stats.text_kernel++;
+-            else stats.text_failed++;
++            if (!jit_over(run->address, run->bytes)) s->text_jit++;
++            else if (!kernel_mprotect(getpid(), (intptr_t)run->address, run->bytes, PROT_READ | PROT_EXEC)) s->text_kernel++;
++            else s->text_failed++;
+         } else if (!(run->prot & PW_PROT_WRITE)) {
+-            if (sceKernelMprotect((void *)run->address, run->bytes, PROT_READ)) stats.data_failed++;
++            if (sceKernelMprotect((void *)run->address, run->bytes, PROT_READ)) s->data_failed++;
+         }
+     }
+-    return stats.text_failed ? -1 : 0;
++    return s->text_failed ? -1 : 0;
+ }
+ 
+ /* ---- the load ---- */
+ 
+-int pw_prx_elf_ps5_load(const char *elf_path, PwPrxElfImage *out)
++/* A whole file into memory (at most PW_PRX_ELF_PS5_MAX_FILE): 0, -ENOENT-like 1 when it does not open, or a status. */
++static int read_file(const char *path, uint8_t **out, size_t *size)
+ {
+-    static Loader loader;
+     struct stat info;
+-    uint8_t *bytes = NULL;
+-    uintptr_t min = 0, max = 0, low;
+-    void *at = NULL;
+-    int fd = -1, status;
+-
+-    memset(&stats, 0, sizeof(stats));
+-    memset(&loader, 0, sizeof(loader));
+-    if (!elf_path || !out) return stats.status = PW_PRX_ELF_ERR_ARGUMENT;
+-    modules_scanned = 0;   /* the stats were cleared: the list and the candidates again */
+-    scan_modules();
+-    point(PW_PRX_ELF_PS5_MODULES);
+-    if ((fd = open(elf_path, O_RDONLY)) < 0) { status = PW_PRX_ELF_ERR_ARGUMENT; goto done; }
+-    if (fstat(fd, &info) || info.st_size <= 0 || info.st_size > PW_PRX_ELF_PS5_MAX_FILE) { status = PW_PRX_ELF_ERR_LIMIT; goto done; }
+-    if (!(bytes = malloc((size_t)info.st_size))) { status = PW_PRX_ELF_ERR_LIMIT; goto done; }
++    uint8_t *bytes;
++    int fd = open(path, O_RDONLY), status = PW_PRX_ELF_OK;
++    *out = NULL;
++    *size = 0;
++    if (fd < 0) return 1;
++    if (fstat(fd, &info) || info.st_size <= 0 || info.st_size > PW_PRX_ELF_PS5_MAX_FILE) { close(fd); return PW_PRX_ELF_ERR_LIMIT; }
++    if (!(bytes = malloc((size_t)info.st_size))) { close(fd); return PW_PRX_ELF_ERR_LIMIT; }
+     for (size_t got = 0; got < (size_t)info.st_size;) {
+         ssize_t n = read(fd, bytes + got, (size_t)info.st_size - got);
+         if (n < 0 && errno == EINTR) continue;
+-        if (n <= 0) { status = PW_PRX_ELF_ERR_TRUNCATED; goto done; }
++        if (n <= 0) { status = PW_PRX_ELF_ERR_TRUNCATED; break; }
+         got += (size_t)n;
+     }
+-    stats.file_bytes = info.st_size;
+-    point(PW_PRX_ELF_PS5_READ);
++    close(fd);
++    if (status != PW_PRX_ELF_OK) { free(bytes); return status; }
++    *out = bytes;
++    *size = (size_t)info.st_size;
++    return PW_PRX_ELF_OK;
++}
++
++static int load_routed(const char *path, int depth, PwPrxElfModule **out);
++
++/* A sibling a module imports from ("win32u" for winevulkan) that this loader does not hold yet, loaded first from
++ * the module's own directory when it is there (the kernel's loader would find it loaded). */
++static void load_siblings(const char *path, const PwPrxElfLibraries *libraries, int depth, PwPrxElfPs5Stats *s)
++{
++    char sibling[PW_PRX_ELF_PATH];
++    const char *slash = strrchr(path, '/');
++    size_t directory = slash ? (size_t)(slash - path) + 1 : 0;
++    for (unsigned i = 0; i < PW_PRX_ELF_MAX_LIBRARIES; i++) {
++        const char *name = libraries->names[i];
++        size_t length = strlen(name);
++        PwPrxElfModule *module = NULL;
++        if (!name[0] || !strncmp(name, "libkernel", 9) || !strncmp(name, "libSce", 6) || strchr(name, '/') ||
++            pw_prx_elf_registry_library(&registry, name) || directory + length + sizeof(".prx") > sizeof(sibling))
++            continue;
++        memcpy(sibling, path, directory);
++        memcpy(sibling + directory, name, length);
++        memcpy(sibling + directory + length, ".prx", sizeof(".prx"));
++        if (access(sibling, R_OK)) continue;   /* a system library this loader does not know: the kernel's names */
++        log_name(s->needs, sizeof(s->needs), name);
++        point_of(PW_PRX_ELF_PS5_MODULE_NEEDS, s);
++        if (depth >= PW_PRX_ELF_PS5_DEPTH) continue;
++        (void)load_routed(sibling, depth + 1, &module);
++    }
++}
+ 
+-    if ((status = pw_prx_elf_span(bytes, (size_t)info.st_size, &min, &max)) != PW_PRX_ELF_OK) goto done;
+-    (void)pw_prx_elf_libraries(bytes, (size_t)info.st_size, &loader.libraries);
+-    for (unsigned i = 0; i < PW_PRX_ELF_MAX_LIBRARIES; i++) stats.libraries += loader.libraries.names[i][0] != 0;
++/* One image from its ELF bytes into a reserved range, relocated and protected; the stats in s. */
++static int map_image(const char *path, const uint8_t *bytes, size_t size, int depth, int ntdll, PwPrxElfPs5Stats *s,
++                     PwPrxElfImage *image)
++{
++    Loader *loader = calloc(1, sizeof(*loader));
++    uintptr_t min = 0, max = 0, low;
++    void *at = NULL;
++    int status;
++
++    if (!loader) return PW_PRX_ELF_ERR_LIMIT;
++    loader->stats = s;
++    loader->depth = depth;
++    memset(image, 0, sizeof(*image));
++    if ((status = pw_prx_elf_span(bytes, size, &min, &max)) != PW_PRX_ELF_OK) goto done;
++    (void)pw_prx_elf_libraries(bytes, size, &loader->libraries);
++    for (unsigned i = 0; i < PW_PRX_ELF_MAX_LIBRARIES; i++) s->libraries += loader->libraries.names[i][0] != 0;
++    if (!ntdll) load_siblings(path, &loader->libraries, depth, s);
+     low = min & ~(uintptr_t)(PAGE - 1);
+-    loader.span = (max - low + PAGE - 1) & ~(uintptr_t)(PAGE - 1);
+-    stats.span = (long long)loader.span;
+-    if (!sceKernelReserveVirtualRange(&at, loader.span, 0, PAGE) && at) {
++    loader->span = (max - low + PAGE - 1) & ~(uintptr_t)(PAGE - 1);
++    s->span = (long long)loader->span;
++    if (!sceKernelReserveVirtualRange(&at, loader->span, 0, PAGE) && at) {
+         void *mapped = NULL;
+-        stats.reserved = 1;
+-        if (sceKernelMmap(at, loader.span, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE | MAP_FIXED, -1, 0, &mapped) ||
++        s->reserved = 1;
++        if (sceKernelMmap(at, loader->span, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE | MAP_FIXED, -1, 0, &mapped) ||
+             mapped != at) { status = PW_PRX_ELF_ERR_MAP; goto done; }
+-    } else if (sceKernelMmap(NULL, loader.span, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0, &at) || !at) {
++    } else if (sceKernelMmap(NULL, loader->span, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0, &at) || !at) {
+         status = PW_PRX_ELF_ERR_MAP;
+         goto done;
+     }
+-    loader.at = (uintptr_t)at;
+-    point(PW_PRX_ELF_PS5_RESERVED);
+-
+-    /* the core writes straight into the static image, so the fault line knows the segments from the first map */
+-    status = pw_prx_elf_load(bytes, (size_t)info.st_size, loader.at - low, map_segment, record_protection,
+-                             resolve_import, &loader, &image);
+-    if (status == PW_PRX_ELF_OK && loader.failed) status = PW_PRX_ELF_ERR_MAP;
+-    stats.segments = image.segment_count;
+-    stats.status = status;
+-    point(PW_PRX_ELF_PS5_RELOCATED);
+-    point(PW_PRX_ELF_PS5_IMPORTS);
+-    if (status != PW_PRX_ELF_OK) goto done;
+-    if (apply_protections(&loader)) status = PW_PRX_ELF_ERR_PROTECT;
+-    stats.status = status;
+-    point(PW_PRX_ELF_PS5_PROTECTED);
++    loader->at = (uintptr_t)at;
++    if (ntdll) point(PW_PRX_ELF_PS5_RESERVED);
++
++    status = pw_prx_elf_load(bytes, size, loader->at - low, map_segment, record_protection, resolve_import, loader,
++                             image);
++    if (status == PW_PRX_ELF_OK && loader->failed) status = PW_PRX_ELF_ERR_MAP;
++    s->segments = image->segment_count;
++    s->status = status;
++    if (ntdll) { point(PW_PRX_ELF_PS5_RELOCATED); point(PW_PRX_ELF_PS5_IMPORTS); }
+     if (status != PW_PRX_ELF_OK) goto done;
+-    image_loaded = 1;
+-    *out = image;
++    if (apply_protections(loader, ntdll)) status = PW_PRX_ELF_ERR_PROTECT;
++    s->status = status;
++    if (ntdll) point(PW_PRX_ELF_PS5_PROTECTED);
+ done:
+-    if (fd >= 0) close(fd);
+-    free(bytes);
+-    stats.status = status;
++    free(loader);
++    s->status = status;
+     return status;
+ }
+ 
++int pw_prx_elf_ps5_load(const char *elf_path, PwPrxElfImage *out)
++{
++    uint8_t *bytes = NULL;
++    size_t size = 0;
++    int status;
++
++    memset(&stats, 0, sizeof(stats));
++    if (!elf_path || !out) return stats.status = PW_PRX_ELF_ERR_ARGUMENT;
++    modules_scanned = 0;   /* the stats were cleared: the list and the candidates again */
++    scan_modules();
++    point(PW_PRX_ELF_PS5_MODULES);
++    if ((status = read_file(elf_path, &bytes, &size)) != PW_PRX_ELF_OK) {
++        if (status == 1) status = PW_PRX_ELF_ERR_ARGUMENT;
++        return stats.status = status;
++    }
++    stats.file_bytes = (long long)size;
++    point(PW_PRX_ELF_PS5_READ);
++    log_name(stats.module, sizeof(stats.module), "ntdll.prx");
++    status = map_image(elf_path, bytes, size, 0, 1, &stats, &ntdll_image);
++    free(bytes);
++    if (status == PW_PRX_ELF_OK) *out = ntdll_image;
++    return stats.status = status;
++}
++
+ int32_t pw_prx_elf_ps5_load_start(const char *path, size_t argc, const void *argv, uint32_t flags,
+                                   const void *option, int *result)
+ {
+     static char elf_path[1024];
+     PwPrxElfImage loaded;
++    PwPrxElfModule *module;
+     size_t length = path ? strlen(path) : 0;
+     int status;
+     (void)argc; (void)argv; (void)flags; (void)option;
+     if (result) *result = 0;
++    if ((module = pw_prx_elf_registry_path(&registry, path ? path : ""))) {   /* a second try after a failure */
++        module->references++;
++        return module->handle;
++    }
+     if (!length || length + sizeof(".elf") > sizeof(elf_path)) status = PW_PRX_ELF_ERR_ARGUMENT;
+     else {
+         memcpy(elf_path, path, length);
+         memcpy(elf_path + length, ".elf", sizeof(".elf"));
+         status = pw_prx_elf_ps5_load(elf_path, &loaded);
+     }
++    if (status == PW_PRX_ELF_OK && !(module = pw_prx_elf_registry_add(&registry, path, &loaded)))
++        status = PW_PRX_ELF_ERR_LIMIT;
+     if (status != PW_PRX_ELF_OK) {
+         if (result) *result = status;
+         return status;
+     }
++    stats.handle = module->handle;
+     point(PW_PRX_ELF_PS5_LOADED);
+-    return PW_PRX_ELF_PS5_HANDLE;
++    return module->handle;
++}
++
++/* A Wine module ntdll opens: "<path>.elf" when shipped, else the plaintext container itself. 0 and *out, 1 when
++ * the kernel should load it (stats reason set), or a negative status. */
++static int load_routed(const char *path, int depth, PwPrxElfModule **out)
++{
++    PwPrxElfPs5Stats *s = &module_stats[depth];
++    char elf_path[PW_PRX_ELF_PATH + 8];
++    uint8_t *bytes = NULL, *elf = NULL;
++    size_t size = 0, elf_size = 0, length = strlen(path);
++    PwPrxElfImage image;
++    const char *base = strrchr(path, '/');
++    int status;
++
++    *out = NULL;
++    memset(s, 0, sizeof(*s));
++    s->depth = depth;
++    log_name(s->module, sizeof(s->module), base ? base + 1 : path);
++    if ((*out = pw_prx_elf_registry_path(&registry, path))) {
++        (*out)->references++;
++        s->handle = (*out)->handle;
++        s->references = (*out)->references;
++        point_of(PW_PRX_ELF_PS5_MODULE_AGAIN, s);
++        return PW_PRX_ELF_OK;
++    }
++    if (registry.count >= PW_PRX_ELF_MODULES) { s->reason = PW_PRX_ELF_PS5_KERNEL_FULL; return 1; }
++    scan_modules();
++    memcpy(elf_path, path, length);
++    memcpy(elf_path + length, ".elf", sizeof(".elf"));
++    if ((status = read_file(elf_path, &bytes, &size)) == PW_PRX_ELF_OK) s->source = PW_PRX_ELF_PS5_FROM_ELF;
++    else if (status == 1 && (status = read_file(path, &bytes, &size)) == PW_PRX_ELF_OK) {
++        if (pw_prx_elf_from_self(bytes, size, NULL, 0, &elf_size) != PW_PRX_ELF_OK ||
++            elf_size > PW_PRX_ELF_PS5_MAX_FILE || !(elf = malloc(elf_size)) ||
++            pw_prx_elf_from_self(bytes, size, elf, elf_size, &elf_size) != PW_PRX_ELF_OK) {
++            free(bytes);
++            free(elf);
++            s->reason = PW_PRX_ELF_PS5_KERNEL_CONTAINER;   /* encrypted, compressed or no container: a retail module */
++            return 1;
++        }
++        free(bytes);
++        bytes = elf;
++        size = elf_size;
++        s->source = PW_PRX_ELF_PS5_FROM_CONTAINER;
++    }
++    if (status == 1) { s->reason = PW_PRX_ELF_PS5_KERNEL_NO_FILE; return 1; }
++    if (status != PW_PRX_ELF_OK) { s->status = status; point_of(PW_PRX_ELF_PS5_MODULE_LOADED, s); return status; }
++    s->file_bytes = (long long)size;
++    point_of(PW_PRX_ELF_PS5_MODULE_NEXT, s);
++    status = map_image(path, bytes, size, depth, 0, s, &image);
++    free(bytes);
++    if (status == PW_PRX_ELF_OK && !(*out = pw_prx_elf_registry_add(&registry, path, &image)))
++        status = PW_PRX_ELF_ERR_LIMIT;
++    s->status = status;
++    s->handle = *out ? (*out)->handle : 0;
++    point_of(PW_PRX_ELF_PS5_MODULE_LOADED, s);
++    return status;
++}
++
++int32_t pw_prx_elf_ps5_wine_load_start(const char *path, size_t argc, const void *argv, uint32_t flags,
++                                       const void *option, int *result)
++{
++    PwPrxElfPs5Stats *s = &module_stats[0];
++    PwPrxElfModule *module = NULL;
++    int status;
++    int32_t handle;
++    if (result) *result = 0;
++    if (pw_prx_elf_routed(path, NULL)) {
++        if ((status = load_routed(path, 0, &module)) == PW_PRX_ELF_OK) return module->handle;
++        if (status < 0) {
++            if (result) *result = status;
++            return status;
++        }
++    } else {
++        const char *base = path ? strrchr(path, '/') : NULL;
++        memset(s, 0, sizeof(*s));
++        log_name(s->module, sizeof(s->module), base ? base + 1 : path ? path : "");
++        s->reason = PW_PRX_ELF_PS5_KERNEL_SYSTEM;
++    }
++    point_of(PW_PRX_ELF_PS5_MODULE_KERNEL, s);
++    handle = sceKernelLoadStartModule(path, argc, argv, flags, option, result);
++    s->handle = handle;
++    point_of(PW_PRX_ELF_PS5_MODULE_KERNEL_DONE, s);
++    return handle;
++}
++
++int pw_prx_elf_ps5_stop_unload(int32_t handle, size_t argc, const void *argv, uint32_t flags, const void *option,
++                               int *result)
++{
++    PwPrxElfModule *module = pw_prx_elf_registry_handle(&registry, handle);
++    PwPrxElfPs5Stats *s = &module_stats[0];
++    if (!module) return sceKernelStopUnloadModule(handle, argc, argv, flags, option, result);
++    if (result) *result = 0;
++    if (module->references) module->references--;
++    memset(s, 0, sizeof(*s));
++    log_name(s->module, sizeof(s->module), module->name);
++    s->handle = handle;
++    s->references = module->references;
++    point_of(PW_PRX_ELF_PS5_MODULE_UNLOAD, s);   /* the mapping stays: code may still point into it */
++    return 0;
++}
++
++int pw_prx_elf_ps5_dlsym(int32_t handle, const char *symbol, void **address)
++{
++    PwPrxElfModule *module = pw_prx_elf_registry_handle(&registry, handle);
++    uintptr_t found;
++    if (!module) return sceKernelDlsym(handle, symbol, address);
++    if (!symbol || !address) return SCE_KERNEL_ERROR_ESRCH;
++    found = pw_prx_elf_export(&module->image, symbol);
++    if (!found) found = (uintptr_t)pw_prx_lookup(module->image.descriptor, symbol);
++    *address = (void *)found;
++    return found ? 0 : SCE_KERNEL_ERROR_ESRCH;
+ }
+ 
+ int pw_prx_elf_ps5_module_info(int32_t handle, void *info)
+ {
+-    if (handle != PW_PRX_ELF_PS5_HANDLE) return sceKernelGetModuleInfo(handle, info);
+-    if (!image_loaded || !info) return -1;
+-    return pw_prx_elf_module_info(&image, "ntdll.prx", info) == PW_PRX_ELF_OK ? 0 : -1;
++    PwPrxElfModule *module = pw_prx_elf_registry_handle(&registry, handle);
++    if (!module) return sceKernelGetModuleInfo(handle, info);
++    if (!info || !module->image.segment_count) return -1;
++    return pw_prx_elf_module_info(&module->image, module->name, info) == PW_PRX_ELF_OK ? 0 : -1;
+ }
+diff --git a/native/pw_prx_elf_ps5.h b/native/pw_prx_elf_ps5.h
+index 2cef135..0e3ca64 100644
+--- a/native/pw_prx_elf_ps5.h
++++ b/native/pw_prx_elf_ps5.h
+@@ -33,7 +33,29 @@
+  * 0x2001), and an import another library does not answer against them too.
+  * The stats name the candidates (system library names and handles) and count
+  * what each resolved. An unresolved import's slot gets a function of its own
+- * (one per distinct NID, PW_PRX_ELF_PS5_STUBS), so a call says which NID. */
++ * (one per distinct NID, PW_PRX_ELF_PS5_STUBS), so a call says which NID.
++ *
++ * Runtime .28 (console 2026-11-17, .27, a WoW64 child: ntdll ran, connected
++ * to the server, loaded wow64.dll; then its dlopen of wow64native's and
++ * wowprospero's Unix side faulted at the first text page, 0x800484000 and
++ * 0x800494000, the kernel's loader again): ntdll's imports of
++ * sceKernelLoadStartModule, sceKernelStopUnloadModule and sceKernelDlsym come
++ * here too (any module this loader maps gets them). A Wine module
++ * ("<dir>/<name>.prx", pw_prx_elf_routed) is mapped by this loader: from
++ * "<path>.elf" when shipped (ntdll's), else from the .prx itself, which the
++ * Wine build signs as a plaintext container (pw_prx_elf_from_self). Each one
++ * gets a handle of its own (pw_prx_elf_registry); its imports of another Wine
++ * module ("NID#lib#mod" whose library is "ntdll", "win32u", ...) resolve
++ * against that module's export table (pw_prx_elf_export), and a sibling it
++ * imports from that is not loaded yet is loaded first from the same
++ * directory. module_start is not called here, as the kernel does not:
++ * pw_wine_dl calls it. A system library, a missing file or a container this
++ * loader cannot read (encrypted: a retail module) goes to the kernel. An
++ * unload keeps the mapping (the handle answers again on the next load).
++ * Lines: at 130-136 (pw_child.c), names of Wine's own modules and numbers
++ * only. The module list scan also reports the lowest mapped module (the
++ * elfldr carrier's eboot.bin at 0x400000, which Wine's low reservation meets)
++ * and where this loader's own text is. */
+ #include "../src/pw_prx_elf.h"
+ 
+ enum {
+@@ -44,7 +66,17 @@ enum {
+     PW_PRX_ELF_PS5_MODULE_NAME = 32,      /* a candidate's module name as logged (system library names) */
+     /* the points pw_prx_elf_ps5_load reports, in order */
+     PW_PRX_ELF_PS5_MODULES = 0, PW_PRX_ELF_PS5_READ, PW_PRX_ELF_PS5_RESERVED, PW_PRX_ELF_PS5_RELOCATED,
+-    PW_PRX_ELF_PS5_IMPORTS, PW_PRX_ELF_PS5_PROTECTING, PW_PRX_ELF_PS5_PROTECTED, PW_PRX_ELF_PS5_LOADED
++    PW_PRX_ELF_PS5_IMPORTS, PW_PRX_ELF_PS5_PROTECTING, PW_PRX_ELF_PS5_PROTECTED, PW_PRX_ELF_PS5_LOADED,
++    /* runtime .28: a module ntdll opens (pw_child.c prints "at 130" ... "at 136") */
++    PW_PRX_ELF_PS5_MODULE_NEXT = 10, PW_PRX_ELF_PS5_MODULE_LOADED, PW_PRX_ELF_PS5_MODULE_KERNEL,
++    PW_PRX_ELF_PS5_MODULE_KERNEL_DONE, PW_PRX_ELF_PS5_MODULE_NEEDS, PW_PRX_ELF_PS5_MODULE_AGAIN,
++    PW_PRX_ELF_PS5_MODULE_UNLOAD,
++    PW_PRX_ELF_PS5_DEPTH = 4,             /* siblings loaded for a module's imports, nested at most this deep */
++    /* why a module went to the kernel */
++    PW_PRX_ELF_PS5_KERNEL_SYSTEM = 1, PW_PRX_ELF_PS5_KERNEL_NO_FILE, PW_PRX_ELF_PS5_KERNEL_CONTAINER,
++    PW_PRX_ELF_PS5_KERNEL_FULL,
++    /* where a module's image came from */
++    PW_PRX_ELF_PS5_FROM_ELF = 1, PW_PRX_ELF_PS5_FROM_CONTAINER
+ };
+ 
+ typedef struct PwPrxElfPs5Stats {
+@@ -64,6 +96,17 @@ typedef struct PwPrxElfPs5Stats {
+     char candidate_name[PW_PRX_ELF_KERNEL_CANDIDATES][PW_PRX_ELF_PS5_MODULE_NAME];   /* "" for a fixed handle */
+     unsigned by_candidate[PW_PRX_ELF_KERNEL_CANDIDATES];   /* libkernel imports each one resolved */
+     unsigned other_by_candidate;  /* imports of another library its own handle did not answer, a candidate did */
++    /* runtime .28 */
++    char module[PW_PRX_ELF_PS5_MODULE_NAME];   /* a Wine module's base name ("win32u.prx"), sanitised */
++    char needs[PW_PRX_ELF_PS5_MODULE_NAME];    /* MODULE_NEEDS: the sibling's library name */
++    int depth, source, reason;    /* nesting, PW_PRX_ELF_PS5_FROM_*, PW_PRX_ELF_PS5_KERNEL_* */
++    int32_t handle;               /* ours, or the kernel's answer (MODULE_KERNEL_DONE) */
++    unsigned references;
++    unsigned by_module;           /* imports a Wine module this loader holds answered (its export table) */
++    unsigned system_relisted;     /* other system libraries found only after reading the module list again */
++    /* the module list's lowest mapped module (the carrier) and this loader's text, for Wine's low reservation */
++    char low_name[PW_PRX_ELF_PS5_MODULE_NAME];
++    unsigned long long low_start, low_end, self_text;
+ } PwPrxElfPs5Stats;
+ 
+ /* Called at each point with the stats so far (pw_child prints its "at 12x" line). */
+@@ -77,10 +120,19 @@ int pw_prx_elf_ps5_load(const char *elf_path, PwPrxElfImage *image);
+  * a negative status (result gets it too). */
+ int32_t pw_prx_elf_ps5_load_start(const char *path, size_t argc, const void *argv, uint32_t flags,
+                                   const void *option, int *result);
+-/* PwWineStartOps.module_info, and ntdll's sceKernelGetModuleInfo: the image for PW_PRX_ELF_PS5_HANDLE, the
+- * kernel's answer for any other handle. */
++/* PwWineStartOps.module_info, and ntdll's sceKernelGetModuleInfo: the image for a handle of this loader
++ * (PW_PRX_ELF_PS5_HANDLE and, runtime .28, the modules after it), the kernel's answer for any other handle. */
+ int pw_prx_elf_ps5_module_info(int32_t handle, void *info);
+ /* The loaded image (NULL before), for the fault line; the stats of the last load. */
+ const PwPrxElfImage *pw_prx_elf_ps5_image(void);
+ const PwPrxElfPs5Stats *pw_prx_elf_ps5_stats(void);
++/* Runtime .28: ntdll's sceKernelLoadStartModule, sceKernelStopUnloadModule and sceKernelDlsym in the child (the
++ * imports of any module this loader maps). A routed Wine module is mapped here (a handle of this loader), anything
++ * else goes to the kernel. Unload: one reference less, the mapping stays. Dlsym: the module's export by NID, or the
++ * descriptor's name, for a handle of this loader; the kernel's for any other. */
++int32_t pw_prx_elf_ps5_wine_load_start(const char *path, size_t argc, const void *argv, uint32_t flags,
++                                       const void *option, int *result);
++int pw_prx_elf_ps5_stop_unload(int32_t handle, size_t argc, const void *argv, uint32_t flags, const void *option,
++                               int *result);
++int pw_prx_elf_ps5_dlsym(int32_t handle, const char *symbol, void **address);
+ #endif
+diff --git a/src/pw_prx_elf.c b/src/pw_prx_elf.c
+index 2ed7278..8fb9d2c 100644
+--- a/src/pw_prx_elf.c
++++ b/src/pw_prx_elf.c
+@@ -13,9 +13,9 @@ enum {
+     ELF64_EHDR_SIZE = 64, ELF64_PHDR_SIZE = 56, ELF64_SYM_SIZE = 24, ELF64_RELA_SIZE = 24,
+     ET_DYN = 3, ET_SCE_MODULE = 0xfe18, EM_X86_64 = 62, PT_LOAD = 1, PT_DYNAMIC = 2,
+     PF_X = 1, PF_W = 2,
+-    DT_NULL = 0, DT_PLTRELSZ = 2, DT_STRTAB = 5, DT_SYMTAB = 6, DT_RELA = 7, DT_RELASZ = 8,
++    DT_NULL = 0, DT_PLTRELSZ = 2, DT_HASH = 4, DT_STRTAB = 5, DT_SYMTAB = 6, DT_RELA = 7, DT_RELASZ = 8,
+     DT_RELAENT = 9, DT_STRSZ = 10, DT_SYMENT = 11, DT_REL = 17, DT_RELSZ = 18,
+-    DT_PLTREL = 20, DT_JMPREL = 23,
++    DT_PLTREL = 20, DT_JMPREL = 23, DT_SCE_SYMTABSZ = 0x6100003f,
+     R_X86_64_NONE = 0, R_X86_64_64 = 1, R_X86_64_GLOB_DAT = 6, R_X86_64_JUMP_SLOT = 7,
+     R_X86_64_RELATIVE = 8, SHN_UNDEF = 0
+ };
+@@ -172,7 +172,8 @@ int pw_prx_elf_load(const void *bytes, size_t size, uintptr_t preferred_base,
+     uint32_t load_count = 0;
+     uint64_t phoff, dynamic_offset = 0, dynamic_size = 0;
+     uint64_t rela_vaddr = 0, rela_size = 0, symtab_vaddr = 0, strtab_vaddr = 0, strtab_size = 0;
+-    uint64_t jmprel_vaddr = 0, jmprel_size = 0, rel_size = 0;
++    uint64_t jmprel_vaddr = 0, jmprel_size = 0, rel_size = 0, hash_vaddr = 0, symtab_bytes = 0;
++    int have_hash = 0;
+     int have_dynamic = 0, have_rela = 0, have_symtab = 0, have_strtab = 0, have_jmprel = 0;
+     uintptr_t bias = 0, high = 0, rela = 0, symtab = 0, strtab = 0, jmprel = 0;
+     uint64_t rela_count = 0, jmprel_count = 0;
+@@ -278,6 +279,8 @@ int pw_prx_elf_load(const void *bytes, size_t size, uintptr_t preferred_base,
+         case DT_REL:
+             break;
+         case DT_RELSZ: rel_size = value; break;
++        case DT_HASH: hash_vaddr = value; have_hash = 1; break;   /* runtime .28: the export table's size */
++        case DT_SCE_SYMTABSZ: symtab_bytes = value; break;
+         default:
+             break;
+         }
+@@ -340,6 +343,22 @@ int pw_prx_elf_load(const void *bytes, size_t size, uintptr_t preferred_base,
+     }
+     out->module_start =
+         (int (*)(size_t, const void *))pw_prx_lookup(out->descriptor, "module_start");
++    /* PS5 PC Game Launcher (runtime .28): the dynamic symbol table as loaded, for pw_prx_elf_export (a sibling's
++     * imports of this module); its size from DT_SCE_SYMTABSZ, else DT_HASH's nchain, and only when it lies in the
++     * image */
++    if (symtab && strtab) {
++        uintptr_t hash;
++        uint64_t count = symtab_bytes / ELF64_SYM_SIZE;
++        if (!count && have_hash && image_range(out, hash_vaddr, 8, &hash) == PW_PRX_ELF_OK)
++            count = read32((const void *)(hash + 4));
++        if (count && count <= UINT32_MAX && count <= (UINTPTR_MAX - symtab) / ELF64_SYM_SIZE &&
++            image_contains(out, symtab, (size_t)count * ELF64_SYM_SIZE)) {
++            out->symtab = symtab;
++            out->strtab = strtab;
++            out->strtab_size = (size_t)strtab_size;
++            out->symbol_count = (uint32_t)count;
++        }
++    }
+     return PW_PRX_ELF_OK;
+ }
+ 
+@@ -536,3 +555,167 @@ uint32_t pw_prx_elf_kernel_candidates(const char *const *names, const int32_t *h
+         if (fixed[i] > 0 && !candidate_known(out, n, fixed[i])) out[n++] = (PwPrxElfCandidate){ fixed[i], -1 };
+     return n;
+ }
++
++/* ---- PS5 PC Game Launcher (runtime .28): the Unix modules ntdll opens itself ---- */
++
++enum {
++    SELF_MAGIC = 0xEEF51454u, SELF_MAGIC_ALTERNATE = 0x1D3D154Fu, SELF_HEADER = 0x20, SELF_ENTRY = 0x20,
++    SELF_ENCRYPTED = 0x2, SELF_COMPRESSED = 0x8, SELF_BLOCKED = 0x800
++};
++
++int pw_prx_elf_is_self(const void *bytes, size_t size)
++{
++    uint32_t magic;
++    if (!bytes || size < SELF_HEADER) return 0;
++    magic = read32(bytes);
++    return magic == SELF_MAGIC || magic == SELF_MAGIC_ALTERNATE;
++}
++
++int pw_prx_elf_from_self(const void *bytes, size_t size, void *out, size_t capacity, size_t *elf_size)
++{
++    const uint8_t *self = bytes, *elf;
++    uint8_t *to = out;
++    uint32_t count, phnum;
++    size_t table_end, headers;
++    uint64_t total;
++
++    if (!bytes || !elf_size) return PW_PRX_ELF_ERR_ARGUMENT;
++    *elf_size = 0;
++    if (!pw_prx_elf_is_self(bytes, size)) return PW_PRX_ELF_ERR_FORMAT;
++    count = read16(self + 0x18);
++    table_end = SELF_HEADER + (size_t)count * SELF_ENTRY;
++    if (table_end > size || size - table_end < ELF64_EHDR_SIZE) return PW_PRX_ELF_ERR_TRUNCATED;
++    elf = self + table_end;
++    if (memcmp(elf, "\x7f" "ELF", 4) || elf[4] != 2 || elf[5] != 1 || read64(elf + 32) != ELF64_EHDR_SIZE ||
++        read16(elf + 54) != ELF64_PHDR_SIZE)
++        return PW_PRX_ELF_ERR_FORMAT;
++    phnum = read16(elf + 56);
++    if (!phnum) return PW_PRX_ELF_ERR_FORMAT;
++    if (phnum > PW_PRX_ELF_MAX_PHDRS) return PW_PRX_ELF_ERR_LIMIT;
++    headers = ELF64_EHDR_SIZE + (size_t)phnum * ELF64_PHDR_SIZE;
++    if (size - table_end < headers) return PW_PRX_ELF_ERR_TRUNCATED;
++    total = headers;
++    for (uint32_t i = 0; i < phnum; i++) {
++        const uint8_t *ph = elf + ELF64_EHDR_SIZE + (size_t)i * ELF64_PHDR_SIZE;
++        uint64_t offset = read64(ph + 8), filesz = read64(ph + 32);
++        if (offset > UINT64_MAX - filesz) return PW_PRX_ELF_ERR_OVERFLOW;
++        if (offset + filesz > total) total = offset + filesz;
++    }
++    if (total > SIZE_MAX) return PW_PRX_ELF_ERR_OVERFLOW;
++    /* every stored segment checked before anything is written: a retail module stays the kernel's */
++    for (uint32_t i = 0; i < count; i++) {
++        const uint8_t *entry = self + SELF_HEADER + (size_t)i * SELF_ENTRY;
++        uint64_t flags = read64(entry), offset = read64(entry + 8), stored = read64(entry + 16);
++        if (!(flags & SELF_BLOCKED)) continue;
++        if (flags & (SELF_ENCRYPTED | SELF_COMPRESSED)) return PW_PRX_ELF_ERR_UNSUPPORTED;
++        if (!file_range(offset, stored, size)) return PW_PRX_ELF_ERR_TRUNCATED;
++    }
++    *elf_size = (size_t)total;
++    if (!out) return PW_PRX_ELF_OK;
++    if (capacity < (size_t)total) return PW_PRX_ELF_ERR_LIMIT;
++    memset(to, 0, (size_t)total);
++    for (uint32_t i = 0; i < count; i++) {
++        const uint8_t *entry = self + SELF_HEADER + (size_t)i * SELF_ENTRY;
++        uint64_t flags = read64(entry), offset = read64(entry + 8), stored = read64(entry + 16);
++        uint32_t id = (uint32_t)(flags >> 20) & 0xffffu;
++        const uint8_t *ph;
++        uint64_t at, length;
++        if (!(flags & SELF_BLOCKED) || id >= phnum) continue;
++        ph = elf + ELF64_EHDR_SIZE + (size_t)id * ELF64_PHDR_SIZE;
++        at = read64(ph + 8);
++        length = read64(ph + 32);
++        if (stored < length) length = stored;
++        memcpy(to + at, self + offset, (size_t)length);   /* at + length <= total: total covers every header */
++    }
++    memcpy(to, elf, headers);
++    return PW_PRX_ELF_OK;
++}
++
++uintptr_t pw_prx_elf_export(const PwPrxElfImage *image, const char *nid)
++{
++    size_t length;
++    if (!image || !nid || !image->symtab || !image->strtab) return 0;
++    length = bounded_length(nid, PW_PRX_ELF_MAX_NAME);
++    if (!length || length >= PW_PRX_ELF_MAX_NAME) return 0;
++    for (uint32_t i = 1; i < image->symbol_count; i++) {
++        const uint8_t *symbol = (const uint8_t *)(image->symtab + (uintptr_t)i * ELF64_SYM_SIZE);
++        uint32_t name = read32(symbol);
++        uint64_t value = read64(symbol + 8);
++        const char *text;
++        if (read16(symbol + 6) == SHN_UNDEF || !name || name >= image->strtab_size ||
++            image->strtab_size - name <= length)
++            continue;
++        text = (const char *)(image->strtab + name);
++        if (memcmp(text, nid, length) || text[length] != '#') continue;
++        return value > UINTPTR_MAX - image->base ? 0 : image->base + (uintptr_t)value;
++    }
++    return 0;
++}
++
++int pw_prx_elf_names_library(const char *module, const char *library)
++{
++    size_t length;
++    if (!module || !library || !*library) return 0;
++    length = bounded_length(library, PW_PRX_ELF_LIBRARY_NAME);
++    if (length >= PW_PRX_ELF_LIBRARY_NAME || strncmp(module, library, length)) return 0;
++    return module[length] == 0 || module[length] == '.';
++}
++
++int pw_prx_elf_routed(const char *path, const char *kernel_loader)
++{
++    size_t length;
++    const char *base;
++    if (!path || !pw_prx_elf_wanted(kernel_loader)) return 0;
++    length = bounded_length(path, PW_PRX_ELF_PATH);
++    if (length < 5 || length >= PW_PRX_ELF_PATH || path[0] != '/' || !strncmp(path, "/system/", 8)) return 0;
++    base = strrchr(path, '/') + 1;
++    return strlen(base) > 4 && !strcmp(path + length - 4, ".prx");
++}
++
++PwPrxElfModule *pw_prx_elf_registry_path(PwPrxElfRegistry *registry, const char *path)
++{
++    if (!registry || !path) return NULL;
++    for (uint32_t i = 0; i < registry->count && i < PW_PRX_ELF_MODULES; i++)
++        if (!strcmp(registry->modules[i].path, path)) return &registry->modules[i];
++    return NULL;
++}
++
++PwPrxElfModule *pw_prx_elf_registry_library(PwPrxElfRegistry *registry, const char *library)
++{
++    if (!registry || !library) return NULL;
++    for (uint32_t i = 0; i < registry->count && i < PW_PRX_ELF_MODULES; i++)
++        if (pw_prx_elf_names_library(registry->modules[i].name, library)) return &registry->modules[i];
++    return NULL;
++}
++
++PwPrxElfModule *pw_prx_elf_registry_handle(PwPrxElfRegistry *registry, int32_t handle)
++{
++    if (!registry || handle < PW_PRX_ELF_FIRST_HANDLE) return NULL;
++    if ((uint32_t)(handle - PW_PRX_ELF_FIRST_HANDLE) >= registry->count ||
++        (uint32_t)(handle - PW_PRX_ELF_FIRST_HANDLE) >= PW_PRX_ELF_MODULES)
++        return NULL;
++    return &registry->modules[handle - PW_PRX_ELF_FIRST_HANDLE];
++}
++
++PwPrxElfModule *pw_prx_elf_registry_add(PwPrxElfRegistry *registry, const char *path, const PwPrxElfImage *image)
++{
++    PwPrxElfModule *module;
++    const char *base;
++    size_t length, base_length;
++    if (!registry || !path || !image || registry->count >= PW_PRX_ELF_MODULES) return NULL;
++    length = bounded_length(path, PW_PRX_ELF_PATH);
++    if (!length || length >= PW_PRX_ELF_PATH || pw_prx_elf_registry_path(registry, path)) return NULL;
++    base = strrchr(path, '/');
++    base = base ? base + 1 : path;
++    base_length = strlen(base);
++    if (!base_length || base_length >= PW_PRX_ELF_MODULE_NAME) return NULL;
++    module = &registry->modules[registry->count];
++    memset(module, 0, sizeof(*module));
++    memcpy(module->path, path, length);
++    memcpy(module->name, base, base_length);
++    module->handle = PW_PRX_ELF_FIRST_HANDLE + (int32_t)registry->count;
++    module->references = 1;
++    module->image = *image;
++    registry->count++;
++    return module;
++}
+diff --git a/src/pw_prx_elf.h b/src/pw_prx_elf.h
+index 5e85f06..47515f0 100644
+--- a/src/pw_prx_elf.h
++++ b/src/pw_prx_elf.h
+@@ -6,7 +6,9 @@
+  * PS5 PC Game Launcher (children, PEERS C39, runtime .26): the module-info
+  * record, the library table, the image span, the page protection plan and the
+  * loader choice added here, so that the console glue (native/pw_prx_elf_ps5.c)
+- * keeps no parsing of its own.
++ * keeps no parsing of its own. Runtime .28: the container reader, the export
++ * table, the routing rule and the module registry (end of this file), and
++ * pw_prx_elf_load records the image's dynamic symbol table.
+  *
+  * User-space loader for the unsigned Wine module ELFs (the staged
+  * "<name>.prx.elf" files). A payload helper runs in a system carrier process,
+@@ -96,6 +98,10 @@ typedef struct PwPrxElfImage {
+     uint32_t segment_count;         /* mapped segments, valid even on failure */
+     const PwPrxDescriptor *descriptor;
+     int (*module_start)(size_t, const void *); /* NULL when not exported */
++    /* runtime .28: the dynamic symbol table as loaded (0 when the image has none), for pw_prx_elf_export */
++    uintptr_t symtab, strtab;
++    size_t strtab_size;
++    uint32_t symbol_count;          /* DT_SCE_SYMTABSZ / 24, else DT_HASH's nchain, else 0 */
+ } PwPrxElfImage;
+ 
+ /* Map, copy, relocate, protect and find the descriptor of one module image.
+@@ -144,4 +150,54 @@ typedef struct PwPrxElfCandidate { int32_t handle, from; } PwPrxElfCandidate;
+ uint32_t pw_prx_elf_kernel_candidates(const char *const *names, const int32_t *handles, uint32_t count,
+                                       const int32_t *fixed, uint32_t fixed_count, PwPrxElfCandidate *out,
+                                       uint32_t capacity);
++
++/* ---- runtime .28: the Unix modules ntdll opens itself (win32u, wowprospero, wow64native, ...) ----
++ *
++ * On the console (.27, a WoW64 child) ntdll ran, then its dlopen of wow64native's and wowprospero's Unix side went
++ * through the kernel's sceKernelLoadStartModule and faulted at their first text page (the pager error that stopped
++ * ntdll itself in .25). These helpers let the child's loader take those loads too: */
++
++/* A plaintext signed container (the Wine build's "<module>.prx": magic 0xEEF51454 or 0x1D3D154F, every stored
++ * segment neither encrypted nor compressed) back into the ELF it wraps, as ps5-native-tool's `self --extract` does
++ * (prx-foundation tooling/native/self_container.cpp): the ELF and program headers the container stores, each stored
++ * segment at its program header's file offset, zeros elsewhere (section headers and version records are not
++ * restored; the loader reads neither). out NULL: only *elf_size. Returns PW_PRX_ELF_OK, ERR_FORMAT (no such
++ * container, or no ELF in it), ERR_UNSUPPORTED (an encrypted or compressed segment: a retail module, the kernel's),
++ * ERR_TRUNCATED, ERR_OVERFLOW, ERR_LIMIT (more program headers than PW_PRX_ELF_MAX_PHDRS, or capacity < *elf_size). */
++int pw_prx_elf_is_self(const void *bytes, size_t size);
++int pw_prx_elf_from_self(const void *bytes, size_t size, void *out, size_t capacity, size_t *elf_size);
++
++/* The address a loaded image exports under an import's NID: its defined dynamic symbol "NID#lib#mod" (the export
++ * table the kernel would match a sibling's "NID#x#y" import against). 0 when none. */
++uintptr_t pw_prx_elf_export(const PwPrxElfImage *image, const char *nid);
++
++/* Whether a module name ("libSceNet.sprx", "win32u.prx", "ntdll") names the library an import table names
++ * ("libSceNet", "win32u"): equal up to the module name's first '.'. */
++int pw_prx_elf_names_library(const char *module, const char *library);
++
++/* Whether ntdll's sceKernelLoadStartModule(path) goes to the child's own loader: a Wine module ("<dir>/<name>.prx"
++ * outside /system/, never "*.sprx"), and PW_CHILD_KERNEL_LOADER (kernel_loader) not exactly "1". */
++int pw_prx_elf_routed(const char *path, const char *kernel_loader);
++
++/* The modules the child's loader holds, by path, by library name and by handle: the first gets
++ * PW_PRX_ELF_FIRST_HANDLE (ntdll's, as .26), the next ones the handles after it (never a kernel handle). A path
++ * loaded again is the same module (one more reference), as the kernel answers it. */
++enum { PW_PRX_ELF_MODULES = 32, PW_PRX_ELF_PATH = 512, PW_PRX_ELF_MODULE_NAME = 64,
++       PW_PRX_ELF_FIRST_HANDLE = 0x7fe00001 };
++typedef struct PwPrxElfModule {
++    char path[PW_PRX_ELF_PATH];
++    char name[PW_PRX_ELF_MODULE_NAME];   /* the path's base name, "win32u.prx" */
++    int32_t handle;
++    uint32_t references;
++    PwPrxElfImage image;
++} PwPrxElfModule;
++typedef struct PwPrxElfRegistry {
++    PwPrxElfModule modules[PW_PRX_ELF_MODULES];
++    uint32_t count;
++} PwPrxElfRegistry;
++PwPrxElfModule *pw_prx_elf_registry_path(PwPrxElfRegistry *registry, const char *path);
++PwPrxElfModule *pw_prx_elf_registry_library(PwPrxElfRegistry *registry, const char *library);
++PwPrxElfModule *pw_prx_elf_registry_handle(PwPrxElfRegistry *registry, int32_t handle);
++/* A new module (one reference), or NULL: full, a path too long or empty, a base name too long, a path held already. */
++PwPrxElfModule *pw_prx_elf_registry_add(PwPrxElfRegistry *registry, const char *path, const PwPrxElfImage *image);
+ #endif
+diff --git a/tests/test_pw_prx_elf.c b/tests/test_pw_prx_elf.c
+index e805d89..e145957 100644
+--- a/tests/test_pw_prx_elf.c
++++ b/tests/test_pw_prx_elf.c
+@@ -2,7 +2,8 @@
+ /* Ported from PS5_MihawkOS ee6f530 tests/test_pw_prx_elf.c (GPL-3.0-or-later, Mihawk); PS5 PC Game Launcher
+  * (children, runtime .26): the loader choice is PW_CHILD_KERNEL_LOADER here, and the helpers this launcher added
+  * (span, the library table and token, the module-info record, the page protection plan) plus a two-segment image
+- * shaped like ntdll.prx.elf (text, data, the SCE import tags, NID#B#C imports, a bias that must not change). */
++ * shaped like ntdll.prx.elf (text, data, the SCE import tags, NID#B#C imports, a bias that must not change).
++ * Runtime .28: the plaintext container reader, the export table, the routing rule and the module registry. */
+ #include "../src/pw_prx_elf.h"
+ #include <assert.h>
+ #include <elf.h>
+@@ -410,6 +411,135 @@ static void test_kernel_candidates(void)
+     assert(pw_prx_elf_kernel_candidates(names, handles, 8, fixed, 2, out, 1) == 0);
+ }
+ 
++/* ---- runtime .28: the container reader, the export table, the routing rule, the registry ---- */
++
++enum { S_TABLE = 0x20 + 2 * 0x20, S_HEADERS = 64 + 2 * 56, S_DATA = 0x200, S_SIZE = S_DATA + LOAD_FILESZ };
++static _Alignas(16) uint8_t self_file[S_SIZE], rebuilt[IMAGE_SIZE];
++
++/* build_image's ELF in a plaintext container as ps5-native-tool's `self --sign` writes one: a digest entry, then the
++ * PT_LOAD's data entry (id 0, blocked), the ELF and program headers after the table, the segment at S_DATA. */
++static void build_self(uint64_t data_flags)
++{
++    uint64_t digest = (1ull << 20) | 0x10004, flags = (0ull << 20) | data_flags, offset = S_DATA, bytes = LOAD_FILESZ;
++    uint32_t magic = 0xEEF51454u;
++    uint16_t count = 2;
++    memset(self_file, 0, sizeof self_file);
++    memcpy(self_file, &magic, 4);
++    memcpy(self_file + 0x18, &count, 2);
++    memcpy(self_file + 0x20, &digest, 8);
++    memcpy(self_file + 0x40, &flags, 8);
++    memcpy(self_file + 0x48, &offset, 8);
++    memcpy(self_file + 0x50, &bytes, 8);
++    memcpy(self_file + 0x58, &bytes, 8);
++    memcpy(self_file + S_TABLE, file, S_HEADERS);
++    memcpy(self_file + S_DATA, file + LOAD_OFFSET, LOAD_FILESZ);
++}
++
++static void test_runtime28(void)
++{
++    PwPrxElfImage image;
++    size_t size = 0;
++
++    /* the container back into the ELF: headers and the PT_LOAD's bytes where they were, zeros elsewhere */
++    reset();
++    build_image(PF_R | PF_W | PF_X, 1);
++    build_self(0x2804);
++    assert(pw_prx_elf_is_self(self_file, sizeof self_file) && !pw_prx_elf_is_self(file, sizeof file));
++    assert(pw_prx_elf_from_self(self_file, sizeof self_file, NULL, 0, &size) == PW_PRX_ELF_OK);
++    assert(size == LOAD_OFFSET + LOAD_FILESZ);
++    memset(rebuilt, 0x5a, sizeof rebuilt);
++    assert(pw_prx_elf_from_self(self_file, sizeof self_file, rebuilt, sizeof rebuilt, &size) == PW_PRX_ELF_OK);
++    assert(!memcmp(rebuilt, file, S_HEADERS) && !memcmp(rebuilt + LOAD_OFFSET, file + LOAD_OFFSET, LOAD_FILESZ));
++    for (size_t i = S_HEADERS; i < LOAD_OFFSET; i++) assert(rebuilt[i] == 0);
++    assert(rebuilt[LOAD_OFFSET + LOAD_FILESZ] == 0x5a);   /* nothing past the ELF's end */
++    resolved_nid = 0x1234;
++    assert(pw_prx_elf_load(rebuilt, size, 0, test_map, test_protect, test_resolve, NULL, &image) == PW_PRX_ELF_OK);
++    assert(image.descriptor && image.module_start);
++    /* refusals: capacity, an encrypted or compressed segment (a retail module: the kernel's), no container, cut */
++    assert(pw_prx_elf_from_self(self_file, sizeof self_file, rebuilt, size - 1, &size) == PW_PRX_ELF_ERR_LIMIT);
++    build_self(0x2804 | 0x2);
++    assert(pw_prx_elf_from_self(self_file, sizeof self_file, NULL, 0, &size) == PW_PRX_ELF_ERR_UNSUPPORTED);
++    build_self(0x2804 | 0x8);
++    assert(pw_prx_elf_from_self(self_file, sizeof self_file, rebuilt, sizeof rebuilt, &size) == PW_PRX_ELF_ERR_UNSUPPORTED);
++    build_self(0x2804);
++    assert(pw_prx_elf_from_self(file, sizeof file, NULL, 0, &size) == PW_PRX_ELF_ERR_FORMAT);
++    assert(pw_prx_elf_from_self(self_file, S_DATA + 8, NULL, 0, &size) == PW_PRX_ELF_ERR_TRUNCATED);
++    assert(pw_prx_elf_from_self(self_file, S_TABLE + 8, NULL, 0, &size) == PW_PRX_ELF_ERR_TRUNCATED);
++    assert(pw_prx_elf_from_self(NULL, 0, NULL, 0, &size) == PW_PRX_ELF_ERR_ARGUMENT);
++    build_self(0x804 | (5ull << 20));   /* an id past the program headers: skipped, as the tool does */
++    assert(pw_prx_elf_from_self(self_file, sizeof self_file, rebuilt, sizeof rebuilt, &size) == PW_PRX_ELF_OK);
++    assert(rebuilt[LOAD_OFFSET + 0x20] == 0);
++
++    /* the export table: a defined "NID#lib#mod" symbol, found by its NID only */
++    reset();
++    build_image(PF_R | PF_W | PF_X, 1);
++    memcpy(file + LOAD_OFFSET + STR_OFFSET + 29, "Exp12345678#", 12);   /* was "plain_symbol" */
++    ((Elf64_Sym *)(file + LOAD_OFFSET + SYM_OFFSET))[2].st_shndx = 1;
++    ((Elf64_Sym *)(file + LOAD_OFFSET + SYM_OFFSET))[2].st_value = 0x34;
++    assert(pw_prx_elf_load(file, sizeof file, 0, test_map, test_protect, test_resolve, NULL, &image) == PW_PRX_ELF_OK);
++    assert(image.symbol_count == 0 && pw_prx_elf_export(&image, "Exp12345678") == 0);   /* no size: no table */
++    reset();
++    ((Elf64_Dyn *)(file + LOAD_OFFSET + DYN_OFFSET))[10].d_tag = 0x6100003f;          /* DT_SCE_SYMTABSZ */
++    ((Elf64_Dyn *)(file + LOAD_OFFSET + DYN_OFFSET))[10].d_un.d_val = SYM_COUNT * sizeof(Elf64_Sym);
++    assert(pw_prx_elf_load(file, sizeof file, 0, test_map, test_protect, test_resolve, NULL, &image) == PW_PRX_ELF_OK);
++    assert(image.symbol_count == SYM_COUNT && image.symtab == (uintptr_t)arena + SYM_OFFSET);
++    assert(pw_prx_elf_export(&image, "Exp12345678") == (uintptr_t)arena + 0x34);
++    assert(pw_prx_elf_export(&image, "NID12345678") == 0);   /* undefined: an import, not an export */
++    assert(pw_prx_elf_export(&image, "Exp1234567") == 0 && pw_prx_elf_export(&image, "") == 0);
++    assert(pw_prx_elf_export(NULL, "Exp12345678") == 0 && pw_prx_elf_export(&image, NULL) == 0);
++    reset();
++    ((Elf64_Dyn *)(file + LOAD_OFFSET + DYN_OFFSET))[10].d_un.d_val = 0x10000 * sizeof(Elf64_Sym);   /* past the image */
++    assert(pw_prx_elf_load(file, sizeof file, 0, test_map, test_protect, test_resolve, NULL, &image) == PW_PRX_ELF_OK);
++    assert(image.symbol_count == 0);
++
++    /* a module name against an import table's library */
++    assert(pw_prx_elf_names_library("libSceNet.sprx", "libSceNet") && pw_prx_elf_names_library("win32u.prx", "win32u"));
++    assert(pw_prx_elf_names_library("ntdll", "ntdll") && !pw_prx_elf_names_library("libSceNetCtl.sprx", "libSceNet"));
++    assert(!pw_prx_elf_names_library("ntdll.prx", "ntdl") && !pw_prx_elf_names_library("ntdll.prx", ""));
++    assert(!pw_prx_elf_names_library(NULL, "ntdll") && !pw_prx_elf_names_library("ntdll.prx", NULL));
++
++    /* which loads the child's loader takes */
++    assert(pw_prx_elf_routed("/app0/win/wine/lib/wine/x86_64-unix/win32u.prx", NULL) == 1);
++    assert(pw_prx_elf_routed("/data/w/x86_64-unix/wowprospero.prx", "0") == 1);
++    assert(pw_prx_elf_routed("/app0/win/wine/lib/wine/x86_64-unix/win32u.prx", "1") == 0);
++    assert(pw_prx_elf_routed("/system/common/lib/libSceNet.sprx", NULL) == 0);
++    assert(pw_prx_elf_routed("/system/x86_64-unix/win32u.prx", NULL) == 0);
++    assert(pw_prx_elf_routed("/app0/sce_module/libc.sprx", NULL) == 0);
++    assert(pw_prx_elf_routed("win32u.prx", NULL) == 0 && pw_prx_elf_routed("/a/b.so", NULL) == 0);
++    assert(pw_prx_elf_routed("/a/.prx", NULL) == 0 && pw_prx_elf_routed(NULL, NULL) == 0);
++
++    /* the registry: handles from PW_PRX_ELF_FIRST_HANDLE, by path, library and handle, a path held once */
++    {
++        static PwPrxElfRegistry registry;
++        static char path[PW_PRX_ELF_PATH + 8];
++        PwPrxElfModule *ntdll, *win32u;
++        memset(&registry, 0, sizeof registry);
++        ntdll = pw_prx_elf_registry_add(&registry, "/w/x86_64-unix/ntdll.prx", &image);
++        win32u = pw_prx_elf_registry_add(&registry, "/w/x86_64-unix/win32u.prx", &image);
++        assert(ntdll && ntdll->handle == PW_PRX_ELF_FIRST_HANDLE && ntdll->references == 1 && !strcmp(ntdll->name, "ntdll.prx"));
++        assert(win32u && win32u->handle == PW_PRX_ELF_FIRST_HANDLE + 1 && win32u->image.symtab == image.symtab);
++        assert(!pw_prx_elf_registry_add(&registry, "/w/x86_64-unix/win32u.prx", &image));
++        assert(pw_prx_elf_registry_path(&registry, "/w/x86_64-unix/win32u.prx") == win32u);
++        assert(!pw_prx_elf_registry_path(&registry, "/w/win32u.prx"));
++        assert(pw_prx_elf_registry_library(&registry, "ntdll") == ntdll && !pw_prx_elf_registry_library(&registry, "win32"));
++        assert(pw_prx_elf_registry_handle(&registry, PW_PRX_ELF_FIRST_HANDLE + 1) == win32u);
++        assert(!pw_prx_elf_registry_handle(&registry, PW_PRX_ELF_FIRST_HANDLE + 2));
++        assert(!pw_prx_elf_registry_handle(&registry, 0x2001) && !pw_prx_elf_registry_handle(&registry, -1));
++        assert(!pw_prx_elf_registry_add(&registry, "", &image) && !pw_prx_elf_registry_add(&registry, "/w/", &image));
++        memset(path, 'a', sizeof path - 1);
++        path[0] = '/';
++        assert(!pw_prx_elf_registry_add(&registry, path, &image));                    /* path too long */
++        path[100] = 0;
++        assert(!pw_prx_elf_registry_add(&registry, path, &image));                    /* base name too long */
++        for (int i = 2; i < PW_PRX_ELF_MODULES; i++) {
++            snprintf(path, sizeof path, "/w/m%d.prx", i);
++            assert(pw_prx_elf_registry_add(&registry, path, &image));
++        }
++        assert(registry.count == PW_PRX_ELF_MODULES && !pw_prx_elf_registry_add(&registry, "/w/last.prx", &image));
++        assert(pw_prx_elf_registry_handle(&registry, PW_PRX_ELF_FIRST_HANDLE + PW_PRX_ELF_MODULES - 1));
++    }
++}
++
+ int main(void)
+ {
+     PwPrxElfImage image;
+@@ -514,10 +644,11 @@ int main(void)
+ 
+     test_launcher_additions();
+     test_kernel_candidates();
++    test_runtime28();
+ 
+     printf("prx elf passed: PT_LOAD map/copy/BSS, RELATIVE/GLOB_DAT/JUMP_SLOT/R_X86_64_64, "
+            "RX/RW protection after relocation, descriptor and module_start, typed failures, "
+            "loader choice (PW_CHILD_KERNEL_LOADER=1), span, libraries, module info, page plan, two segments, "
+-           "libkernel candidates\n");
++           "libkernel candidates, plaintext container, export table, routing, registry\n");
+     return 0;
+ }
+-- 
+2.55.0
+

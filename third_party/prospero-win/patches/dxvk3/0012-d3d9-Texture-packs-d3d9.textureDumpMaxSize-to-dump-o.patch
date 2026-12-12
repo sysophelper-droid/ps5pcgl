@@ -1,0 +1,131 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Manuel Pereira <manuelpereiralds@gmail.com>
+Date: Sat, 17 Oct 2026 20:17:00 +0200
+Subject: [PATCH] [d3d9] Texture packs: d3d9.textureDumpMaxSize to dump only
+ small textures
+
+Collecting a game's interface art while playing should not write every
+large texture too (Dino Crisis' room HD pages are 2000x2000, 16 MB each as
+TGA). d3d9.textureDumpMaxSize leaves out textures wider or taller than it;
+0, the default, dumps every size.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_016MyHVqmwbeYr8c22Gk53EZ
+
+Ported from mpereiraesaa/dxvk c8408a31d7b0af778bc6c4a5904e068a7d7cbc9e (v2.6.2-prospero3), adapted to DXVK 3.1.1: the D3D9 device constructor configures the pack after InitShaderOptions (Zlib)
+
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index 74cbdad4..37e089c3 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -66,7 +66,7 @@ namespace dxvk {
+ 
+     InitShaderOptions();
+ 
+-    m_texturePack.configure(m_d3d9Options.textureDump, m_d3d9Options.texturePack);
++    m_texturePack.configure(m_d3d9Options.textureDump, m_d3d9Options.textureDumpMaxSize, m_d3d9Options.texturePack);
+ 
+     // If we can SWVP, then we use an extended constant set
+     // as SWVP has many more slots available than HWVP.
+@@ -9342,15 +9342,17 @@ namespace dxvk {
+      || !D3D9TexturePack::supportsFormat(format))
+       return;
+ 
+-    // Only sizes the pack has, unless every upload is being dumped.
+-    if (!m_texturePack.dumping() && !m_texturePack.hasSize(BlockCount.width, BlockCount.height))
++    // Only sizes the pack has or the dump takes.
++    bool dump = m_texturePack.dumpsSize(BlockCount.width, BlockCount.height);
++
++    if (!dump && !m_texturePack.hasSize(BlockCount.width, BlockCount.height))
+       return;
+ 
+     // The whole level, not the dirty box: the hash names the texture.
+     uint64_t hash = D3D9TexturePack::hash(pData,
+       size_t(BlockCount.width) * ElementSize, BlockCount.height, Pitch);
+ 
+-    if (m_texturePack.dumping())
++    if (dump)
+       m_texturePack.dump(hash, format, pData, BlockCount.width, BlockCount.height, Pitch);
+ 
+     if (!m_texturePack.replacing())
+diff --git a/src/d3d9/d3d9_options.cpp b/src/d3d9/d3d9_options.cpp
+index d4c46917..c6d7ac05 100644
+--- a/src/d3d9/d3d9_options.cpp
++++ b/src/d3d9/d3d9_options.cpp
+@@ -81,6 +81,7 @@ namespace dxvk {
+     this->weakRenderTargetFlushHint     = config.getOption<bool>        ("d3d9.weakRenderTargetFlushHint",     false);
+     this->texturePack                   = config.getOption<std::string> ("d3d9.texturePack",                   "");
+     this->textureDump                   = config.getOption<std::string> ("d3d9.textureDump",                   "");
++    this->textureDumpMaxSize            = config.getOption<int32_t>     ("d3d9.textureDumpMaxSize",            0);
+ 
+     std::string texturePackEnv = env::getEnvVar("DXVK_TEXTURE_PACK");
+     std::string textureDumpEnv = env::getEnvVar("DXVK_TEXTURE_DUMP");
+diff --git a/src/d3d9/d3d9_options.h b/src/d3d9/d3d9_options.h
+index a252c3fa..ac035260 100644
+--- a/src/d3d9/d3d9_options.h
++++ b/src/d3d9/d3d9_options.h
+@@ -195,6 +195,10 @@ namespace dxvk {
+     /// Where each distinct texture upload is written once, the art a pack
+     /// starts from. DXVK_TEXTURE_DUMP overrides.
+     std::string textureDump;
++
++    /// Largest width or height dumped; 0 dumps every size. Keeps a dump of
++    /// a game's interface from filling up with its large textures.
++    uint32_t textureDumpMaxSize;
+   };
+ 
+ }
+diff --git a/src/d3d9/d3d9_texture_pack.cpp b/src/d3d9/d3d9_texture_pack.cpp
+index dbb606e9..ee157b50 100644
+--- a/src/d3d9/d3d9_texture_pack.cpp
++++ b/src/d3d9/d3d9_texture_pack.cpp
+@@ -29,8 +29,9 @@ namespace dxvk {
+   }
+ 
+ 
+-  void D3D9TexturePack::configure(const std::string& dumpDir, const std::string& packDir) {
++  void D3D9TexturePack::configure(const std::string& dumpDir, uint32_t dumpMaxSize, const std::string& packDir) {
+     m_dumpDir = dumpDir;
++    m_dumpMaxSize = dumpMaxSize;
+     m_packDir = packDir;
+ 
+     if (m_packDir.empty())
+diff --git a/src/d3d9/d3d9_texture_pack.h b/src/d3d9/d3d9_texture_pack.h
+index e5ef3f7b..5f7de3e9 100644
+--- a/src/d3d9/d3d9_texture_pack.h
++++ b/src/d3d9/d3d9_texture_pack.h
+@@ -30,7 +30,8 @@ namespace dxvk {
+    * from dxvk.conf, or the environment, which wins:
+    *
+    *  - d3d9.textureDump / DXVK_TEXTURE_DUMP=<dir> writes each distinct
+-   *    upload once, as <dir>/<w>x<h>-<hash>.tga, the art a pack starts from.
++   *    upload once, as <dir>/<w>x<h>-<hash>.tga, the art a pack starts from;
++   *    d3d9.textureDumpMaxSize leaves out textures wider or taller than it.
+    *  - d3d9.texturePack / DXVK_TEXTURE_PACK=<dir> replaces an upload whose
+    *    size and hash have a <dir>/<w>x<h>-<hash>.png. The image may be any
+    *    size; games that sample with normalised coordinates show it at its
+@@ -53,10 +54,15 @@ namespace dxvk {
+       std::vector<uint8_t> bgra;
+     };
+ 
+-    void configure(const std::string& dumpDir, const std::string& packDir);
++    void configure(const std::string& dumpDir, uint32_t dumpMaxSize, const std::string& packDir);
+ 
+     bool dumping() const { return !m_dumpDir.empty(); }
+ 
++    /// Whether uploads of this size are dumped
++    bool dumpsSize(uint32_t width, uint32_t height) const {
++      return dumping() && (!m_dumpMaxSize || (width <= m_dumpMaxSize && height <= m_dumpMaxSize));
++    }
++
+     bool replacing() const { return !m_packDir.empty(); }
+ 
+     /// Whether the pack has any image for textures of this size
+@@ -89,6 +95,7 @@ namespace dxvk {
+   private:
+ 
+     std::string                   m_dumpDir;
++    uint32_t                      m_dumpMaxSize = 0;
+     std::string                   m_packDir;
+     struct Key {
+       uint64_t hash;

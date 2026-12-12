@@ -1,0 +1,410 @@
+From 083d450b153f187ae38afb6639ae40cb70f23730 Mon Sep 17 00:00:00 2001
+From: Leo Lobato <leo@lobato.org>
+Date: Sat, 17 Oct 2026 09:39:21 +0200
+Subject: [PATCH] ntdll: report the PS5 title's memory budget (#688)
+
+Use the title's direct-memory pool and largest free block for Windows
+memory queries when the sandbox's BSD readings are zero. Preserve the
+compatibility floor and synthetic page-file budget, with allocation
+limits still enforced by the kernel.
+
+Adapt commit 6d69b53608d5c94fed294bbc51b9479c82f146ba onto upstream/main.
+Number the Wine patch 0603 beside the execution-core memory patches;
+0964 followed video patches present only in the fork. Keep the one-time
+log gates atomic and account for Wine's lowest physical page so physical
+availability cannot exceed the reported total.
+
+Add host kernel stubs and budget regression cases, plus a pinned-source
+check of the actual Wine queries and Windows memory-field conversion.
+Document the optimistic reporting policy and allowlist the new patch.
+
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ PUBLICATION_ALLOWLIST.txt                     |   1 +
+ docs/WINE_PS5_BUILD.md                        |  21 ++++
+ tests/test_build_wine_ps5.py                  | 113 ++++++++++++++++++
+ tests/test_pw_wine_dmem_ps5.c                 |  48 ++++++++
+ ...-ntdll-report-the-ps5-title-s-memory.patch |  78 ++++++++++++
+ wine/ps5/pw_wine_dmem_ps5.c                   |  25 ++++
+ 6 files changed, 286 insertions(+)
+ create mode 100644 wine/patches/0603-ntdll-report-the-ps5-title-s-memory.patch
+
+diff --git a/PUBLICATION_ALLOWLIST.txt b/PUBLICATION_ALLOWLIST.txt
+index ba650ad..badf89e 100644
+--- a/PUBLICATION_ALLOWLIST.txt
++++ b/PUBLICATION_ALLOWLIST.txt
+@@ -217,6 +217,7 @@ wine/patches/0590-ntdll-ps5-repair-null-fs-on-unix-entry.patch
+ wine/patches/0600-ntdll-ps5-direct-memory-for-anonymous-memory.patch
+ wine/patches/0601-ntdll-ps5-keep-i386-images-below-4gib.patch
+ wine/patches/0602-ntdll-map-unaligned-shared-sections-private.patch
++wine/patches/0603-ntdll-report-the-ps5-title-s-memory.patch
+ wine/patches/0610-ntdll-ps5-segv-hook-for-the-wow64-cpu.patch
+ wine/patches/0611-wow64-ps5-take-the-cpu-from-the-environment.patch
+ wine/patches/0620-ntdll-generic-processor-topology.patch
+diff --git a/docs/WINE_PS5_BUILD.md b/docs/WINE_PS5_BUILD.md
+index ff6ac8d..8eb8adc 100644
+--- a/docs/WINE_PS5_BUILD.md
++++ b/docs/WINE_PS5_BUILD.md
+@@ -192,6 +192,27 @@ area, where the guest saw its base truncated to 32 bits. The host tests run the
+ for physical memory, reservations that refuse to overlap, execute refused at
+ map time) with 20,000 random operations checked page by page.
+ 
++Patch 0603 reports the title's direct-memory pool to Windows memory queries
++instead of the BSD sysctls, which can return zero inside the title sandbox.
++`virtual_get_system_info` uses the pool for physical pages;
++`get_performance_info` uses it for physical memory and its page-file budget,
++with the largest free direct-memory block as the availability estimate.
++Wine adds the physical and synthetic page-file budgets when computing commit
++limits, so reported total and available commit are twice the corresponding
++physical estimates.
++The [Windows `MEMORYSTATUSEX` contract](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/ns-sysinfoapi-memorystatusex)
++defines the page-file fields as commit limits and available commit, so this
++budget does not imply disk-backed swap on the console. The helper keeps an
++optimistic 1 GiB availability floor, capped at the total, and a 4 GiB total
++fallback when the pool query returns zero. Neither estimate reserves memory;
++allocation can still fail below the reported availability. Raw kernel and
++BSD readings are logged once. `tests/test_pw_wine_dmem_ps5.c` covers normal
++readings, failed queries, the fallback, the floor and the cap with host kernel
++stubs. With the pinned Wine source present, `tests/test_build_wine_ps5.py`
++also runs the patched queries and Windows field conversion, checking physical
++page counts, commit capacity and bounded memory load. Rebuild `ntdll.prx` to
++use the change.
++
+ ## PRX modules
+ 
+ The console does not load ELF shared objects, so after the ELF link the
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index 69071b3..ad7d942 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -4,6 +4,7 @@
+ from __future__ import annotations
+ import os
+ import re
++import shlex
+ import subprocess
+ import tempfile
+ from pathlib import Path
+@@ -75,6 +76,7 @@ make() {
+ 
+ 
+ def main() -> int:
++    check_memory_status()
+     check_vk_runtime_staging()
+     check_patched_pe_staging()
+     # The committed series itself.
+@@ -112,6 +114,117 @@ def main() -> int:
+     return 0
+ 
+ 
++def check_memory_status() -> None:
++    """Run the patched Wine queries and its Windows field conversion, if sourced."""
++    source = Path(os.environ.get("PROSPERO_WINE_SOURCE", ROOT / ".deps/wine/source"))
++    paths = ("dlls/ntdll/unix/system.c", "dlls/ntdll/unix/virtual.c")
++    if not all((source / path).is_file() for path in (*paths, "dlls/kernelbase/memory.c")):
++        print("wine memory status integration skipped: needs the pinned Wine source")
++        return
++
++    def function(text: str, signature: str) -> str:
++        start = text.index(signature)
++        end = text.index("\n{", start) + 2
++        depth = 1
++        while depth:
++            depth += (text[end] == "{") - (text[end] == "}")
++            end += 1
++        return text[start:end]
++
++    with tempfile.TemporaryDirectory() as directory:
++        tree = Path(directory)
++        for path in paths:
++            target = tree / path
++            target.parent.mkdir(parents=True, exist_ok=True)
++            target.write_text((source / path).read_text())
++            for patch in sorted((ROOT / "wine/patches").glob("*.patch")):
++                if f"diff --git a/{path} " in patch.read_text():
++                    subprocess.run(["git", "apply", f"--include={path}", str(patch)],
++                                   cwd=tree, check=True)
++        perf = function((tree / paths[0]).read_text(), "static void get_performance_info(")
++        basic = function((tree / paths[1]).read_text(), "void virtual_get_system_info(")
++        memory = (source / "dlls/kernelbase/memory.c").read_text()
++        fields = memory[memory.index("    status->dwMemoryLoad     = 0;"):]
++        fields = fields[:fields.index("\n    TRACE_(virtual)")]
++        harness = r'''
++#include <assert.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#undef linux
++#undef __APPLE__
++#define __PROSPERO__ 1
++#define max(a,b) ((a) > (b) ? (a) : (b))
++#define MESSAGE(...) fprintf(stderr, __VA_ARGS__)
++typedef unsigned long long ULONGLONG;
++typedef uintptr_t ULONG_PTR;
++typedef int BOOL;
++typedef struct {
++    unsigned MmHighestPhysicalPage, unknown, KeMaximumIncrement, PageSize;
++    unsigned MmLowestPhysicalPage, MmNumberOfPhysicalPages, AllocationGranularity;
++    void *LowestUserAddress, *HighestUserAddress;
++    uintptr_t ActiveProcessorsAffinityMask;
++    unsigned NumberOfProcessors;
++} SYSTEM_BASIC_INFORMATION;
++typedef struct {
++    struct { ULONGLONG QuadPart; } IdleTime;
++    unsigned AvailablePages, TotalCommittedPages, TotalCommitLimit;
++} SYSTEM_PERFORMANCE_INFORMATION;
++typedef struct {
++    unsigned dwMemoryLoad;
++    ULONGLONG ullTotalPhys, ullAvailPhys, ullTotalPageFile, ullAvailPageFile;
++    ULONGLONG ullTotalVirtual, ullAvailVirtual, ullAvailExtendedVirtual;
++} MEMORYSTATUSEX;
++static unsigned page_size = 4096, granularity_mask = 65535;
++static char *user_space_limit = (char *)0x7fff0000;
++static struct { unsigned NumberOfProcessors; } peb_value = {8}, *peb = &peb_value;
++static uintptr_t get_system_affinity_mask(void) { return 255; }
++static char *get_wow_user_space_limit(void) { return user_space_limit; }
++static ULONGLONG budget_total, budget_available;
++void __wine_ps5_memory_budget(ULONGLONG *total, ULONGLONG *available)
++{
++    *total = budget_total;
++    *available = budget_available;
++}
++'''
++        harness += perf + "\n" + basic + r'''
++static void memory_status(MEMORYSTATUSEX *status)
++{
++    SYSTEM_BASIC_INFORMATION basic_info;
++    SYSTEM_PERFORMANCE_INFORMATION perf_info;
++    struct { ULONGLONG WorkingSetSize; } vmc = {0};
++    virtual_get_system_info(&basic_info, 0);
++    get_performance_info(&perf_info);
++'''
++        harness += fields + r'''
++}
++int main(void)
++{
++    const ULONGLONG gib = 1024ull * 1024 * 1024;
++    const ULONGLONG cases[][2] = {{12 * gib, 10 * gib}, {256 * 1024 * 1024, 256 * 1024 * 1024}};
++    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
++        MEMORYSTATUSEX status = {0};
++        budget_total = cases[i][0]; budget_available = cases[i][1];
++        memory_status(&status);
++        assert(status.ullTotalPhys == cases[i][0]);
++        assert(status.ullAvailPhys == cases[i][1]);
++        assert(status.ullTotalPageFile == 2 * cases[i][0]);
++        assert(status.ullAvailPageFile == 2 * cases[i][1]);
++        assert(status.ullAvailPageFile >= 0x20000000);
++        assert(status.dwMemoryLoad <= 100);
++    }
++}
++'''
++        cfile, executable = tree / "memory_status.c", tree / "memory_status"
++        cfile.write_text(harness)
++        subprocess.run(shlex.split(os.environ.get("CC", "cc")) +
++                       ["-std=c11", "-Wall", "-Wextra", "-Werror", str(cfile), "-o", str(executable)],
++                       check=True)
++        result = subprocess.run([str(executable)], capture_output=True, text=True)
++        assert result.returncode == 0, result.stdout + result.stderr
++    print("wine memory status integration passed: physical pages, commit budget and memory load")
++
++
+ def check_vk_runtime_staging() -> None:
+     text = SCRIPT.read_text()
+     block = text.split('# Stage Vulkan batching', 1)[1].split('\ncflags=', 1)[0]
+diff --git a/tests/test_pw_wine_dmem_ps5.c b/tests/test_pw_wine_dmem_ps5.c
+index 63794de..d9bf965 100644
+--- a/tests/test_pw_wine_dmem_ps5.c
++++ b/tests/test_pw_wine_dmem_ps5.c
+@@ -24,10 +24,57 @@ void *__wine_ps5_mmap(void *address, size_t bytes, int protection, int flags, in
+ int __wine_ps5_munmap(void *address, size_t bytes);
+ int __wine_ps5_mprotect(void *address, size_t bytes, int protection);
+ unsigned int __wine_ps5_memory_stats(uint64_t *out, unsigned int count);
++void __wine_ps5_memory_budget(unsigned long long *total, unsigned long long *available);
+ 
+ enum { PAGE = 0x4000, PHYS_PAGES = 256 };
+ static int phys_fd, refuse_map, cpu_only_refused;
+ static unsigned char allocated[PHYS_PAGES];
++static size_t budget_pool, budget_free;
++static int budget_status, budget_queries;
++
++size_t sceKernelGetDirectMemorySize(void) { return budget_pool; }
++int sceKernelAvailableDirectMemorySize(int64_t start, int64_t end, size_t alignment, int64_t *address,
++                                      size_t *bytes)
++{
++    assert(start == 0 && end == (int64_t)budget_pool && alignment == PAGE);
++    budget_queries++;
++    *address = PAGE;
++    *bytes = budget_free;
++    return budget_status;
++}
++
++static void test_memory_budget(void)
++{
++    const unsigned long long gib = 1024ull * 1024 * 1024;
++    const struct {
++        size_t pool, free;
++        int status;
++        unsigned long long total, available;
++    } cases[] = {
++        /* Console readings replace the sandbox's zero BSD readings. */
++        { 12 * gib, 12232ull * 1024 * 1024, 0, 12 * gib, 12232ull * 1024 * 1024 },
++        /* Fragmentation or a failed query must not trigger the 512 MiB startup check. */
++        { 12 * gib, 256 * 1024 * 1024, 0, 12 * gib, gib },
++        { 12 * gib, 0, 0, 12 * gib, gib },
++        { 12 * gib, 10 * gib, -1, 12 * gib, gib },
++        /* An unavailable pool query uses the fallback without a free-block query. */
++        { 0, 0, 0, 4 * gib, gib },
++        /* Availability never exceeds the reported pool, even below the floor. */
++        { 256 * 1024 * 1024, 0, 0, 256 * 1024 * 1024, 256 * 1024 * 1024 },
++        { 2 * gib, 3 * gib, 0, 2 * gib, 2 * gib },
++    };
++
++    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
++        unsigned long long total = 0, available = 0;
++        budget_pool = cases[i].pool;
++        budget_free = cases[i].free;
++        budget_status = cases[i].status;
++        budget_queries = 0;
++        __wine_ps5_memory_budget(&total, &available);
++        assert(total == cases[i].total && available == cases[i].available);
++        assert(budget_queries == (cases[i].pool != 0));
++    }
++}
+ 
+ int sceKernelReserveVirtualRange(void **address, size_t bytes, int flags, size_t alignment)
+ {
+@@ -133,6 +180,7 @@ int main(void)
+     char path[] = "/tmp/pw_wine_dmem_ps5_XXXXXX";
+     int file;
+ 
++    test_memory_budget();
+     phys_fd = memfd_create("pw_wine_dmem_ps5", 0);
+     assert(phys_fd >= 0 && !ftruncate(phys_fd, (off_t)PHYS_PAGES * PAGE));
+     test_refused();
+diff --git a/wine/patches/0603-ntdll-report-the-ps5-title-s-memory.patch b/wine/patches/0603-ntdll-report-the-ps5-title-s-memory.patch
+new file mode 100644
+index 0000000..c377551
+--- /dev/null
++++ b/wine/patches/0603-ntdll-report-the-ps5-title-s-memory.patch
+@@ -0,0 +1,78 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Mon, 12 Oct 2026 16:00:00 +0200
++Subject: [PATCH] ntdll: Report the PS5 title's memory budget.
++
++The BSD memory sysctls and sysconf(_SC_PHYS_PAGES) can return zero
++inside a PS5 title sandbox. Together with Wine's one-page page-file
++fallback, this leaves Windows programs with almost no reported memory.
++Fallout: New Vegas rejects startup below 512 MiB of available page file.
++
++Use the title's direct-memory budget for physical memory and an equally
++sized synthetic page-file budget. Wine adds the two budgets when computing
++the commit limit; this does not provide disk-backed swap. The shared helper
++in wine/ps5/pw_wine_dmem_ps5.c also supplies the physical-page count. Log
++the kernel readings and the replaced BSD readings once for diagnosis.
++---
++ dlls/ntdll/unix/system.c  | 22 ++++++++++++++++++++++
++ dlls/ntdll/unix/virtual.c |  8 +++++++-
++ 2 files changed, 29 insertions(+), 1 deletion(-)
++
++diff --git a/dlls/ntdll/unix/system.c b/dlls/ntdll/unix/system.c
++--- a/dlls/ntdll/unix/system.c
+++++ b/dlls/ntdll/unix/system.c
++@@ -2633,6 +2633,11 @@
++     }
++ }
++ 
+++#ifdef __PROSPERO__
+++/* wine/ps5/pw_wine_dmem_ps5.c: the title's memory, not the console's. */
+++extern void __wine_ps5_memory_budget( unsigned long long *total, unsigned long long *available );
+++#endif
+++
++ static void get_performance_info( SYSTEM_PERFORMANCE_INFORMATION *info )
++ {
++     unsigned long long totalram = 0, freeram = 0, totalswap = 0, freeswap = 0;
++@@ -2794,6 +2799,23 @@
++     }
++ #endif
++ 
+++#ifdef __PROSPERO__
+++    {
+++        /* The sandbox's BSD readings may be zero. Use the title's memory
+++         * budget and an equally sized synthetic page-file budget; this
+++         * does not create disk-backed swap. */
+++        static int logged;
+++        unsigned long long sysctl_total = totalram, sysctl_free = freeram;
+++
+++        __wine_ps5_memory_budget( &totalram, &freeram );
+++        totalswap = totalram;
+++        freeswap = freeram;
+++        if (!__atomic_exchange_n( &logged, 1, __ATOMIC_RELAXED ))
+++            MESSAGE( "wine: memory %llu MiB, %llu MiB free, page file the same (sysctl %llu MiB, %llu MiB free)\n",
+++                     totalram >> 20, freeram >> 20, sysctl_total >> 20, sysctl_free >> 20 );
+++    }
+++#endif
+++
++     /* Titan Quest refuses to run if TotalPageFile <= TotalPhys */
++     if (!totalswap) totalswap = page_size;
++ 
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -4175,7 +4175,14 @@
++  */
++ void virtual_get_system_info( SYSTEM_BASIC_INFORMATION *info, BOOL wow64 )
++ {
++-#if defined(HAVE_SYSINFO) \
+++#ifdef __PROSPERO__
+++    /* Include MmLowestPhysicalPage below when reporting the title's budget. */
+++    extern void __wine_ps5_memory_budget( unsigned long long *total, unsigned long long *available );
+++    unsigned long long total, available;
+++
+++    __wine_ps5_memory_budget( &total, &available );
+++    info->MmHighestPhysicalPage = max(1, total / page_size) + 1;
+++#elif defined(HAVE_SYSINFO) \
++     && defined(HAVE_STRUCT_SYSINFO_TOTALRAM) && defined(HAVE_STRUCT_SYSINFO_MEM_UNIT)
++     struct sysinfo sinfo;
++ 
+diff --git a/wine/ps5/pw_wine_dmem_ps5.c b/wine/ps5/pw_wine_dmem_ps5.c
+index da2f3de..d9f7613 100644
+--- a/wine/ps5/pw_wine_dmem_ps5.c
++++ b/wine/ps5/pw_wine_dmem_ps5.c
+@@ -25,6 +25,9 @@ extern int sceKernelMapDirectMemory(void **address, size_t bytes, int protection
+ extern int sceKernelMprotect(const void *address, size_t bytes, int protection);
+ extern int sceKernelMunmap(void *address, size_t bytes);
+ extern int sceKernelReleaseDirectMemory(int64_t offset, size_t bytes);
++extern size_t sceKernelGetDirectMemorySize(void);
++extern int sceKernelAvailableDirectMemorySize(int64_t start, int64_t end, size_t alignment, int64_t *address,
++                                              size_t *bytes);
+ 
+ enum {
+     PAGE = 0x4000,
+@@ -276,3 +279,25 @@ unsigned int __wine_ps5_memory_stats(uint64_t *out, unsigned int count)
+     for (unsigned int i = 0; i < count && i < 8; i++) out[i] = values[i];
+     return 8;
+ }
++
++/* Wine patch 0603 uses the title's direct-memory pool as physical memory.
++ * The largest free block estimates availability, with an optimistic 1 GiB
++ * floor to keep fragmented or unavailable readings from rejecting startup.
++ * If the pool query returns zero, report a 4 GiB fallback. These estimates
++ * do not reserve memory; the kernel still enforces allocation limits. */
++void __wine_ps5_memory_budget(unsigned long long *total, unsigned long long *available)
++{
++    enum { GIB = 1024 * 1024 * 1024 };
++    static int logged;
++    size_t pool = sceKernelGetDirectMemorySize(), free_bytes = 0;
++    int64_t where = 0;
++    int status = pool ? sceKernelAvailableDirectMemorySize(0, (int64_t)pool, PAGE, &where, &free_bytes) : -1;
++
++    if (status) free_bytes = 0;
++    if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
++        fprintf(stderr, "wine-ps5: direct memory %zu MiB, largest free block %zu MiB (status %#x)\n",
++                pool >> 20, free_bytes >> 20, (unsigned)status);
++    *total = pool ? pool : 4ull * GIB;
++    *available = free_bytes > GIB ? free_bytes : GIB;
++    if (*available > *total) *available = *total;
++}
+-- 
+2.55.0
+

@@ -1,0 +1,654 @@
+From 4b0b06c3711f035f1375e0d8683aa4da4016b3af Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 17 Nov 2026 16:20:10 +0100
+Subject: [PATCH] ps5steam: the child loader says where it stops, a fatal
+ signal's line, children lines in the session log (C39)
+
+Console, 2026-11-17, app 1.2.2, runtime 0.2.0-ps5steam.24, Antstream
+Arcade with PW_CHILDREN=1, elfldr on 9021, the title's ps5log (dev.conf):
+
+  PW_CHILDREN ready loader_bytes=113472 max_running=4 supervisor=1
+  PW_CHILDREN hand-over sockets in folder 4 of 4
+  PW_CHILD 864: pw_child e82c52d8: pid 864 starts (game's)
+  PW_CHILDREN ended pid=864 program=e82c52d8 class=cef how=output-closed after_s=0 lines=1 dropped=0 alive=1
+  PW_CHILDREN start failed program=e82c52d8 class=cef step=ready errno=54 pid=864
+
+three times, about 0.7 s each. elfldr, the send, accept, HELLO, HANDOVER
+and HELD all work; then pw_child.elf ends without a word: none of its
+later lines ("ntdll.prx did not load ...", "ntdll load status=...",
+"failed at ...") arrive, so a signal ends it somewhere between HELD and
+the end of pw_wine_start_load (the environment, the setenv calls,
+sceKernelLoadStartModule of ntdll.prx, its module_start, the lookups).
+The title's own PW_CHILDREN lines went to ps5log only, not to
+session-N.log, which had only Wine's "did not start as a process of its
+own (errno 54)".
+
+Diagnostics, no change to what the loader does:
+
+- native/child/pw_child.c: numbered checkpoint lines "at <n>: ..." -
+  1 fault report and standard input, 2 held (environment entries),
+  3 environment set (n of m), 4 the server socket variables,
+  5 ntdll next, 6 ntdll again after the title's libc.prx, 7 ntdll loaded
+  (segments, module_start result), 8 hook lookups, 9 hooks set,
+  10 Wine's thread next, 11 Wine's thread started - and inside
+  pw_wine_start_load "at 100+2*step+done: ntdll step <s> ..." before and
+  after each step (1 load, 2 module info, 3 descriptor, 4 entry,
+  5 module_start, 6 adopt) with the call's result. Numbers and fixed
+  text only; say() already writes each line with one write(2).
+- A fatal signal (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGSYS) on a
+  64 KiB alternate stack, until Wine installs its own handlers: one line
+  "pw_child <hash>: fault signal=<n> addr=0x.. pc=0x.. at=<checkpoint>"
+  with "ntdll_segment=<i> offset=0x.." when pc is in ntdll's segments
+  (known before its module_start runs) or "module=none", written with
+  write(2) from fixed buffers (native/pw_children_fault.c, host test
+  tests/test_pw_children_fault.c), then _exit(128+sig). RIP is read at
+  the ucontext offset the title's early fault report uses (224).
+  A SIGKILL cannot be caught: then the last "at" line is the answer.
+- src/pw_wine_start.h: PwWineStartOps.progress, optional (NULL in the
+  title), called before and after each step of pw_wine_start_load;
+  tests/test_pw_wine_start.c checks the steps, their values and that a
+  failure stops the report.
+- native/pw_children_ps5.c: its lines (PW_CHILDREN ..., the child's
+  forwarded PW_CHILD <pid>: ..., the census) go through
+  pw_diagnostics_log like wine64_main.c's, so they are in session-N.log
+  without dev.conf, and on ps5log as before.
+
+Switch: PW_CHILDREN=1 (off by default); without it nothing changes.
+---
+ Makefile                       |  3 +-
+ native/child/pw_child.c        | 77 ++++++++++++++++++++++++++++++++--
+ native/pw_children_fault.c     | 65 ++++++++++++++++++++++++++++
+ native/pw_children_fault.h     | 25 +++++++++++
+ native/pw_children_ps5.c       |  5 +++
+ native/wine64_main.c           |  2 +-
+ src/pw_wine_start.c            | 32 ++++++++++----
+ src/pw_wine_start.h            |  4 ++
+ tests/test_pw_children_fault.c | 56 +++++++++++++++++++++++++
+ tests/test_pw_wine_start.c     | 35 +++++++++++++++-
+ tools/build_native.sh          |  2 +-
+ 11 files changed, 289 insertions(+), 17 deletions(-)
+ create mode 100644 native/pw_children_fault.c
+ create mode 100644 native/pw_children_fault.h
+ create mode 100644 tests/test_pw_children_fault.c
+
+diff --git a/Makefile b/Makefile
+index f4bbcf5..60199a3 100644
+--- a/Makefile
++++ b/Makefile
+@@ -101,6 +101,7 @@ $(eval $(call test_rule,test_pw_children_wire,tests/test_pw_children_wire.c,))
+ $(eval $(call test_rule,test_pw_children_budget,tests/test_pw_children_budget.c,))
+ $(eval $(call test_rule,test_pw_children_run,tests/test_pw_children_run.c native/pw_children_run.c native/pw_children_io.c,-pthread))
+ $(eval $(call test_rule,test_pw_children_helper,tests/test_pw_children_helper.c native/pw_children_helper.c,))
++$(eval $(call test_rule,test_pw_children_fault,tests/test_pw_children_fault.c native/pw_children_fault.c,))
+ $(eval $(call test_rule,test_pw_session_state,tests/test_pw_session_state.c native/pw_session_state.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_game_ini,tests/test_pw_game_ini.c native/pw_game_ini.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_title_sandbox,tests/test_pw_title_sandbox.c native/pw_title_sandbox.c,))
+@@ -197,7 +198,7 @@ $(eval $(call test_rule,test_pw_screen_layout,tests/test_pw_screen_layout.c,-lm)
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw_netctl_ps5 test_pw_nettables test_pw_desktop_send test_pw_screen_layout test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+-	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_run test_pw_children_helper \
++	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_run test_pw_children_helper test_pw_children_fault \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+diff --git a/native/child/pw_child.c b/native/child/pw_child.c
+index 093f1d0..a5329ca 100644
+--- a/native/child/pw_child.c
++++ b/native/child/pw_child.c
+@@ -19,6 +19,11 @@
+  * of the control socket goes, so does this process. The program's
+  * ExitProcess ends it through exit().
+  *
++ * Runtime .25 (a console run died silently after HELD): numbered checkpoint
++ * lines on the way to Wine ("at <n>: ...", with the steps of
++ * pw_wine_start_load) and, until Wine's own handlers, a fatal signal's line
++ * (native/pw_children_fault.h) from an alternate stack, then _exit(128+sig).
++ *
+  * Its own lines name the program by its hash only. Built with the payload SDK
+  * as an ELF of its own (tools/build_native.sh: pw_child.elf beside the
+  * title's eboot.bin), never into the title. From PC5's loader
+@@ -26,6 +31,7 @@
+  * rewritten for our wire, ntdll's helper role and the memory report. */
+ #include "../../wine/ps5/children/pw_children_allow.h"
+ #include "../../wine/ps5/children/pw_children_wire.h"
++#include "../pw_children_fault.h"
+ #include "../pw_children_io.h"
+ #include "pw_wine_start.h"
+ #include "prospero_win.h"
+@@ -60,6 +66,7 @@ static int control = -1;
+ static uint32_t program;   /* the program's hash, for this loader's lines */
+ static pthread_mutex_t send_lock = PTHREAD_MUTEX_INITIALIZER;
+ static PwWineStart start;
++static volatile sig_atomic_t checkpoint;   /* the last "at <n>" line, for the fault line */
+ 
+ /* ---- output: a line each, to the title's log ---- */
+ 
+@@ -77,6 +84,9 @@ static void say(const char *format, ...)
+     (void)!write(1, line, (size_t)n);
+ }
+ 
++/* A checkpoint: its number for the fault line, then its line (numbers only). */
++#define AT(n, ...) do { checkpoint = (n); say("at " #n ": " __VA_ARGS__); } while (0)
++
+ static void wine_output(const char *text, size_t size)
+ {
+     while (size) {
+@@ -106,6 +116,52 @@ static void failed(int step, long long status)
+     _exit(2);
+ }
+ 
++/* ---- a fatal signal before Wine has handlers: one line, write(2) only ---- */
++
++enum { FAULT_STACK = 64u << 10, UCONTEXT_RIP = 224 };   /* RIP at the offset the title measured (wine64_main.c) */
++
++static void fault(int sig, siginfo_t *info, void *opaque)
++{
++    char line[PW_CHILDREN_FAULT_LINE];
++    uint64_t pc = 0;
++    size_t n;
++
++    if (opaque) memcpy(&pc, (const uint8_t *)opaque + UCONTEXT_RIP, sizeof(pc));
++    /* start's segments are filled before ntdll's module_start runs (src/pw_wine_start.c) */
++    n = pw_children_fault_line(line, sizeof(line), program, sig, (uint64_t)(uintptr_t)(info ? info->si_addr : NULL), pc,
++                               (int)checkpoint, start.segments, start.segment_count);
++    (void)!write(1, line, n);
++    _exit(128 + sig);
++}
++
++static int fault_report(void)
++{
++    static uint8_t alternate[FAULT_STACK];
++    static const int signals[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGSYS };
++    struct sigaction action;
++    stack_t stack;
++    int installed = 0;
++
++    memset(&stack, 0, sizeof(stack));
++    stack.ss_sp = alternate;
++    stack.ss_size = sizeof(alternate);
++    const int on_stack = sigaltstack(&stack, NULL) == 0;
++    memset(&action, 0, sizeof(action));
++    action.sa_sigaction = fault;
++    action.sa_flags = SA_SIGINFO | SA_RESETHAND | (on_stack ? SA_ONSTACK : 0);
++    sigemptyset(&action.sa_mask);
++    for (unsigned i = 0; i < sizeof(signals) / sizeof(signals[0]); i++) installed += sigaction(signals[i], &action, NULL) == 0;
++    return installed * 2 + on_stack;   /* 13: all six on the alternate stack */
++}
++
++static void load_progress(int stage, int done, long long value)
++{
++    const int at = 100 + stage * 2 + done;
++    checkpoint = at;
++    if (done) say("at %d: ntdll step %d done, %lld", at, stage, value);
++    else say("at %d: ntdll step %d (%lld)", at, stage, value);
++}
++
+ /* ---- Wine's threads by kernel id: the title's forwarded signals reach them here (Wine 1161) ---- */
+ 
+ static struct { long tid; pthread_t thread; } threads[MAX_THREADS];
+@@ -250,13 +306,15 @@ int main(void)
+     struct pw_children_boot_header header;
+     struct pw_children_frame frame;
+     struct sockaddr_un address;
+-    static const PwWineStartOps start_ops = { sceKernelLoadStartModule, sceKernelGetModuleInfo, set_env, no_thread };
++    static const PwWineStartOps start_ops = { sceKernelLoadStartModule, sceKernelGetModuleInfo, set_env, no_thread,
++                                              load_progress };
+     PwWineStartConfig config;
+     char *payload, name[PW_CHILDREN_NAME_MAX];
+-    int link, rights[2], server_fd, null, status;
+-    uint32_t size;
++    int link, rights[2], server_fd, null, status, faults;
++    uint32_t size, env_set = 0;
+ 
+     signal(SIGPIPE, SIG_IGN);
++    faults = fault_report();
+     if (pw_children_io_read(0, &header, sizeof(header), pw_children_io_now_ms() + BOOT_MS) ||
+         !(size = pw_children_boot_payload_size(&header)) || !(payload = malloc(size)) ||
+         pw_children_io_read(0, payload, size, pw_children_io_now_ms() + BOOT_MS) ||
+@@ -267,6 +325,7 @@ int main(void)
+     pw_children_base_name(boot.argc > 1 ? boot.argv[1] : boot.argv[0], name, sizeof(name));
+     program = pw_children_hash(name);
+     say("pid %d starts (%s)", (int)getpid(), boot.flags & PW_CHILDREN_BOOT_DESCENDANT ? "descendant" : "game's");
++    AT(1, "fault report %d, standard input %d", faults, null >= 0);
+ 
+     /* HELLO, the hand-over, HELD */
+     memset(&address, 0, sizeof(address));
+@@ -285,19 +344,22 @@ int main(void)
+     pw_children_frame_set(&frame, PW_CHILDREN_HELD, (int32_t)getpid(), 0, 0);
+     if (pw_children_io_send(link, &frame, NULL, NULL, 0, 0)) failed(PW_CHILDREN_STEP_HANDOVER, errno);
+     close(link);
++    AT(2, "held, %u environment entries", (unsigned)boot.envc);
+ 
+     /* the environment Wine gave, and the server socket: a started process's (WINESERVERSOCKET) in the
+      * helper role (WINE_PS5_SERVER_FD, Wine 1155), before ntdll first reads its role */
+     for (uint32_t i = 0; i < boot.envc; i++) {
+         char *pair = strdup(boot.envp[i]), *eq = pair ? strchr(pair, '=') : NULL;
+-        if (eq && eq != pair) { *eq = 0; (void)setenv(pair, eq + 1, 1); }
++        if (eq && eq != pair) { *eq = 0; env_set += setenv(pair, eq + 1, 1) == 0; }
+         free(pair);
+     }
++    AT(3, "environment set, %u of %u", (unsigned)env_set, (unsigned)boot.envc);
+     snprintf(fd_text, sizeof(fd_text), "%d", server_fd);
+     if (setenv("WINESERVERSOCKET", fd_text, 1) || setenv("WINE_PS5_SERVER_FD", fd_text, 1) ||
+         setenv("WINE_PS5_HEADLESS", "1", 1) || setenv("PW_CHILD", "1", 1))
+         failed(PW_CHILDREN_STEP_WINE, errno);
+     (void)unsetenv("PW_CHILDREN");   /* a started program is never a title */
++    AT(4, "server socket variables set");
+ 
+     /* ntdll.prx as the title loads it; the title's own libc module first when the console wants it */
+     memset(&config, 0, sizeof(config));
+@@ -314,6 +376,7 @@ int main(void)
+             config.prefix = prefix;
+         }
+     }
++    AT(5, "ntdll next, prefix %d", config.prefix != NULL);
+     status = pw_wine_start_load(&start, &config, &start_ops);
+     if (status != PW_OK && start.stage == PW_WINE_START_LOAD && boot.app0[0]) {
+         int result = 0;
+@@ -321,10 +384,12 @@ int main(void)
+         int32_t module = sceKernelLoadStartModule(libc_path, 0, NULL, 0, NULL, &result);
+         say("ntdll.prx did not load (0x%x): the title's libc.prx loaded as 0x%x", (unsigned)start.module,
+             (unsigned)module);
++        AT(6, "ntdll again after libc.prx (result %d)", result);
+         status = pw_wine_start_load(&start, &config, &start_ops);
+     }
+     say("ntdll load status=%d stage=%d", status, start.stage);
+     if (status != PW_OK) failed(PW_CHILDREN_STEP_NTDLL, start.module < 0 ? start.module : status);
++    AT(7, "ntdll loaded, %u segments, module_start %d", (unsigned)start.segment_count, start.module_start_result);
+     {
+         void (*set_sink)(void (*)(const char *, size_t)) = (void (*)(void (*)(const char *, size_t)))
+             (uintptr_t)pw_prx_lookup(start.descriptor, "__wine_ps5_set_output_sink");
+@@ -333,14 +398,17 @@ int main(void)
+                 start.descriptor, "__wine_ps5_set_thread_registry");
+         void (*set_spawn)(pw_children_spawn_fn) =
+             (void (*)(pw_children_spawn_fn))(uintptr_t)pw_prx_lookup(start.descriptor, "__wine_ps5_set_spawn");
++        AT(8, "hook lookups done");
+         if (set_sink) set_sink(wine_output);
+         if (set_registry) set_registry(thread_register, thread_unregister);
+         if (set_spawn) set_spawn(spawn);
+         say("hooks output=%d threads=%d spawn=%d", set_sink != NULL, set_registry != NULL, set_spawn != NULL);
+         if (!set_registry || !set_spawn) failed(PW_CHILDREN_STEP_NTDLL, -1);   /* an ntdll from before 1160/1161 */
+     }
++    AT(9, "hooks set, Wine's environment next");
+     if (!config.prefix || (status = pw_wine_start_environment(&start, &config, &start_ops)) != PW_OK)
+         failed(PW_CHILDREN_STEP_WINE, config.prefix ? status : -2);
++    AT(10, "Wine's thread next, %u MiB stack", (unsigned)(WINE_STACK >> 20));
+     {
+         pthread_attr_t attr;
+         pthread_t thread;
+@@ -354,6 +422,7 @@ int main(void)
+         if (status) failed(PW_CHILDREN_STEP_WINE, status);
+         pthread_detach(thread);
+     }
++    AT(11, "Wine's thread started, READY next");
+     pw_children_frame_set(&frame, PW_CHILDREN_READY, 0, 0, 0);
+     send_frame(&frame, NULL, NULL, 0);
+     report_memory();
+diff --git a/native/pw_children_fault.c b/native/pw_children_fault.c
+new file mode 100644
+index 0000000..aba6cb9
+--- /dev/null
++++ b/native/pw_children_fault.c
+@@ -0,0 +1,65 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (children, PEERS C39, runtime .25): the loader's fault
++ * line (pw_children_fault.h). */
++#include "pw_children_fault.h"
++
++static size_t put_text(char *line, size_t n, const char *text)
++{
++    while (*text) line[n++] = *text++;
++    return n;
++}
++
++static size_t put_hex(char *line, size_t n, uint64_t value, int digits)
++{
++    int shift = 60;
++    while (digits <= 0 && shift > 0 && !((value >> shift) & 15)) shift -= 4;   /* no leading zeros */
++    if (digits > 0) shift = (digits - 1) * 4;
++    for (; shift >= 0; shift -= 4) line[n++] = "0123456789abcdef"[(value >> shift) & 15];
++    return n;
++}
++
++static size_t put_int(char *line, size_t n, long long value)
++{
++    char digits[24];
++    int count = 0;
++    unsigned long long magnitude = value < 0 ? 0ull - (unsigned long long)value : (unsigned long long)value;
++    if (value < 0) line[n++] = '-';
++    do { digits[count++] = (char)('0' + magnitude % 10); magnitude /= 10; } while (magnitude);
++    while (count) line[n++] = digits[--count];
++    return n;
++}
++
++size_t pw_children_fault_line(char *line, size_t size, uint32_t program, int signal, uint64_t address,
++                              uint64_t pc, int checkpoint, const PwPrxSegment *segments, uint32_t count)
++{
++    size_t n = 0;
++    int segment = -1;
++    uint64_t offset = 0;
++
++    if (!line || size < PW_CHILDREN_FAULT_LINE) return 0;
++    if (count > PW_PRX_MAX_SEGMENTS) count = PW_PRX_MAX_SEGMENTS;
++    for (uint32_t i = 0; segments && i < count; i++) {
++        uint64_t base = (uint64_t)(uintptr_t)segments[i].address;
++        if (base && pc >= base && pc - base < segments[i].size) { segment = (int)i; offset = pc - base; break; }
++    }
++    n = put_text(line, n, "pw_child ");
++    n = put_hex(line, n, program, 8);
++    n = put_text(line, n, ": fault signal=");
++    n = put_int(line, n, signal);
++    n = put_text(line, n, " addr=0x");
++    n = put_hex(line, n, address, 0);
++    n = put_text(line, n, " pc=0x");
++    n = put_hex(line, n, pc, 0);
++    n = put_text(line, n, " at=");
++    n = put_int(line, n, checkpoint);
++    if (segment >= 0) {
++        n = put_text(line, n, " ntdll_segment=");
++        n = put_int(line, n, segment);
++        n = put_text(line, n, " offset=0x");
++        n = put_hex(line, n, offset, 0);
++    } else {
++        n = put_text(line, n, " module=none");
++    }
++    line[n++] = '\n';
++    return n;   /* at most 147 bytes (9+8+15+11+8+16+6+16+4+11+15+1+10+16+1), below PW_CHILDREN_FAULT_LINE */
++}
+diff --git a/native/pw_children_fault.h b/native/pw_children_fault.h
+new file mode 100644
+index 0000000..d28de1d
+--- /dev/null
++++ b/native/pw_children_fault.h
+@@ -0,0 +1,25 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_CHILDREN_FAULT_H
++#define PW_CHILDREN_FAULT_H
++/* PS5 PC Game Launcher (children, PEERS C39, runtime .25): the one line a
++ * started program's loader (native/child/pw_child.c) writes when a fatal
++ * signal ends it before Wine has handlers of its own.
++ *
++ *   pw_child <hash>: fault signal=<n> addr=0x<hex> pc=0x<hex> at=<checkpoint> ntdll_segment=<i> offset=0x<hex>
++ *
++ * with "module=none" in place of the segment when pc is outside ntdll's
++ * segments (or they are not known yet). Numbers and addresses only, never a
++ * path or a name. Async-signal-safe: no locks, no allocation, no formatting
++ * library; the caller writes the line with write(2). Host-tested
++ * (tests/test_pw_children_fault.c). */
++#include <stddef.h>
++#include <stdint.h>
++#include "../wine/ps5/pw_wine_prx.h"
++
++enum { PW_CHILDREN_FAULT_LINE = 192 };
++
++/* Formats the line (with its newline) into line[size]; returns its length, 0
++ * when size is below PW_CHILDREN_FAULT_LINE. segments may be NULL. */
++size_t pw_children_fault_line(char *line, size_t size, uint32_t program, int signal, uint64_t address,
++                              uint64_t pc, int checkpoint, const PwPrxSegment *segments, uint32_t count);
++#endif
+diff --git a/native/pw_children_ps5.c b/native/pw_children_ps5.c
+index f7c84af..bda0840 100644
+--- a/native/pw_children_ps5.c
++++ b/native/pw_children_ps5.c
+@@ -6,6 +6,11 @@
+ #include "pw_file_limits.h"
+ #include "ps5log/ps5log.h"
+ #include "ps5log/ps5log_ps5_net.h"
++#include "pw_diagnostics.h"
++/* Runtime .25: these lines (PW_CHILDREN ..., a child's forwarded PW_CHILD <pid>: ...) go to the session log
++ * as wine64_main.c's do (pw_diagnostics_log: the saved file and ps5log alike), not to ps5log only. */
++#undef PS5LOG_LOG
++#define PS5LOG_LOG(...) pw_diagnostics_log(__VA_ARGS__)
+ 
+ #include <errno.h>
+ #include <fcntl.h>
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 18af0cb..c4068d2 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1873,7 +1873,7 @@ int main(int argc, char **argv)
+     static char effective_dll_overrides[PW_APP_DLL_OVERRIDES_CAPACITY + sizeof(";opengl32=n")];
+     static char ntdll_dir[256], ntdll_path[288];
+     static const PwWineStartOps ops = {
+-        sceKernelLoadStartModule, sceKernelGetModuleInfo, set_env, start_thread };
++        sceKernelLoadStartModule, sceKernelGetModuleInfo, set_env, start_thread, NULL };
+     static PwWineStartConfig config = {
+         .ntdll_path = ntdll_path,
+         .ntdll_dir = ntdll_dir,
+diff --git a/src/pw_wine_start.c b/src/pw_wine_start.c
+index 84b4b71..69f47b3 100644
+--- a/src/pw_wine_start.c
++++ b/src/pw_wine_start.c
+@@ -10,6 +10,11 @@ static int fail(PwWineStart *start, int stage, int status)
+     return status < 0 ? status : PW_ERR_STATE;
+ }
+ 
++static void progress(const PwWineStartOps *ops, int stage, int done, long long value)
++{
++    if (ops->progress) ops->progress(stage, done, value);
++}
++
+ int pw_wine_start_load(PwWineStart *start, const PwWineStartConfig *config,
+                        const PwWineStartOps *ops)
+ {
+@@ -25,23 +30,28 @@ int pw_wine_start_load(PwWineStart *start, const PwWineStartConfig *config,
+     memset(start, 0, sizeof(*start));
+ 
+     start->stage = PW_WINE_START_LOAD;
++    progress(ops, PW_WINE_START_LOAD, 0, 0);
+     start->module = ops->load_start(config->ntdll_path, 0, NULL, 0, NULL, &result);
++    progress(ops, PW_WINE_START_LOAD, 1, start->module);
+     if (start->module <= 0) return fail(start, PW_WINE_START_LOAD, start->module);
+ 
+     /* FW 12.02 clears the record's size word on success; the parser checks
+      * it, so the expected size is restored before parsing. */
+     memset(info, 0, sizeof(info));
+     memcpy(info, &size_word, sizeof(size_word));
+-    if ((status = ops->module_info(start->module, info)) != 0)
+-        return fail(start, PW_WINE_START_MODULE_INFO, status);
++    progress(ops, PW_WINE_START_MODULE_INFO, 0, 0);
++    status = ops->module_info(start->module, info);
++    progress(ops, PW_WINE_START_MODULE_INFO, 1, status);
++    if (status != 0) return fail(start, PW_WINE_START_MODULE_INFO, status);
+     memcpy(info, &size_word, sizeof(size_word));
+     if ((status = pw_prx_parse_module_info(info, NULL, start->segments,
+                                            &start->segment_count)) != PW_PRX_OK)
+         return fail(start, PW_WINE_START_MODULE_INFO, status);
+ 
+-    if ((status = pw_prx_find_descriptor(start->segments, start->segment_count,
+-                                         &start->descriptor)) != PW_PRX_OK)
+-        return fail(start, PW_WINE_START_DESCRIPTOR, status);
++    progress(ops, PW_WINE_START_DESCRIPTOR, 0, start->segment_count);
++    status = pw_prx_find_descriptor(start->segments, start->segment_count, &start->descriptor);
++    progress(ops, PW_WINE_START_DESCRIPTOR, 1, status);
++    if (status != PW_PRX_OK) return fail(start, PW_WINE_START_DESCRIPTOR, status);
+ 
+     start->wine_main = (void (*)(int, char **))pw_prx_lookup(start->descriptor, "__wine_main");
+     start->virtual_stats = (unsigned int (*)(uint64_t *, unsigned int))
+@@ -50,17 +60,23 @@ int pw_wine_start_load(PwWineStart *start, const PwWineStartConfig *config,
+         pw_prx_lookup(start->descriptor, "__wine_ps5_memory_stats");
+     start->fault_top = (unsigned int (*)(uint64_t *, unsigned int))
+         pw_prx_lookup(start->descriptor, "__wine_virtual_fault_top");
++    progress(ops, PW_WINE_START_ENTRY, 1, start->wine_main != NULL);
+     if (!start->wine_main) return fail(start, PW_WINE_START_ENTRY, PW_ERR_NOT_FOUND);
+ 
+     /* The firmware loads the module without running its entry. */
+     module_start = (int (*)(size_t, const void *))pw_prx_lookup(start->descriptor, "module_start");
+-    if (module_start && (start->module_start_result = module_start(0, NULL)) != 0)
++    progress(ops, PW_WINE_START_MODULE_START, 0, module_start != NULL);
++    if (module_start) start->module_start_result = module_start(0, NULL);
++    progress(ops, PW_WINE_START_MODULE_START, 1, start->module_start_result);
++    if (start->module_start_result != 0)
+         return fail(start, PW_WINE_START_MODULE_START, start->module_start_result);
+ 
+     /* Let dladdr name ntdll, which Wine uses to find its own directory. */
+     adopt = (void *(*)(const char *, int32_t))pw_prx_lookup(start->descriptor, "pw_wine_dl_adopt");
+-    if (adopt && !(start->adopted = adopt(config->ntdll_path, start->module)))
+-        return fail(start, PW_WINE_START_ADOPT, PW_ERR_STATE);
++    progress(ops, PW_WINE_START_ADOPT, 0, adopt != NULL);
++    if (adopt) start->adopted = adopt(config->ntdll_path, start->module);
++    progress(ops, PW_WINE_START_ADOPT, 1, start->adopted != NULL);
++    if (adopt && !start->adopted) return fail(start, PW_WINE_START_ADOPT, PW_ERR_STATE);
+ 
+     start->stage = PW_WINE_START_ADOPT;
+     return PW_OK;
+diff --git a/src/pw_wine_start.h b/src/pw_wine_start.h
+index 2645cb2..3c8470c 100644
+--- a/src/pw_wine_start.h
++++ b/src/pw_wine_start.h
+@@ -34,6 +34,10 @@ typedef struct PwWineStartOps {
+     int (*set_env)(const char *name, const char *value);
+     /* Runs entry(arg) on a new thread with at least stack_bytes of stack. */
+     int (*start_thread)(void (*entry)(void *), void *arg, size_t stack_bytes);
++    /* Optional (NULL: none): called before (done 0) and after (done 1, with the
++     * call's result) each step of pw_wine_start_load, so a loader that dies
++     * inside one can say which (native/child/pw_child.c, runtime .25). */
++    void (*progress)(int stage, int done, long long value);
+ } PwWineStartOps;
+ 
+ typedef struct PwWineStartEnv { const char *name, *value; } PwWineStartEnv;
+diff --git a/tests/test_pw_children_fault.c b/tests/test_pw_children_fault.c
+new file mode 100644
+index 0000000..3ff72c6
+--- /dev/null
++++ b/tests/test_pw_children_fault.c
+@@ -0,0 +1,56 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (children, runtime .25): the loader's fault line. */
++#include "../native/pw_children_fault.h"
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++
++int main(void)
++{
++    char line[PW_CHILDREN_FAULT_LINE + 8];
++    static const uint8_t text[0x1000], data[0x100];
++    PwPrxSegment segments[2] = { { text, sizeof(text), 5 }, { data, sizeof(data), 3 } };
++    const uint64_t base = (uint64_t)(uintptr_t)text;
++    char expected[256];
++    size_t n;
++
++    /* pc inside ntdll's first segment: the segment and the offset */
++    n = pw_children_fault_line(line, sizeof(line), 0xe82c52d8u, 11, 0x68, base + 0x2a7, 14, segments, 2);
++    line[n] = 0;
++    assert(n && line[n - 1] == '\n');
++    snprintf(expected, sizeof(expected), "pw_child e82c52d8: fault signal=11 addr=0x68 pc=0x%llx at=14 ntdll_segment=0 offset=0x2a7\n",
++             (unsigned long long)(base + 0x2a7));
++    assert(!strcmp(line, expected));
++
++    /* the second segment; a zero address prints as 0x0 */
++    n = pw_children_fault_line(line, sizeof(line), 7, 10, 0, (uint64_t)(uintptr_t)data + 0xff, 3, segments, 2);
++    line[n] = 0;
++    snprintf(expected, sizeof(expected), "pw_child 00000007: fault signal=10 addr=0x0 pc=0x%llx at=3 ntdll_segment=1 offset=0xff\n",
++             (unsigned long long)(uintptr_t)data + 0xff);
++    assert(!strcmp(line, expected));
++
++    /* one past the end (the first segment alone: the linker may put data right after it), no segments yet,
++     * or a NULL table: module=none */
++    n = pw_children_fault_line(line, sizeof(line), 1, 4, 0x10, base + sizeof(text), 0, segments, 1);
++    line[n] = 0;
++    assert(strstr(line, " at=0 module=none\n") && !strstr(line, "ntdll_segment"));
++    n = pw_children_fault_line(line, sizeof(line), 1, 6, 0x10, base, -1, segments, 0);
++    line[n] = 0;
++    assert(strstr(line, "signal=6 ") && strstr(line, " at=-1 module=none\n"));
++    n = pw_children_fault_line(line, sizeof(line), 1, 6, 0x10, base, 2, NULL, 2);
++    line[n] = 0;
++    assert(strstr(line, " module=none\n"));
++
++    /* the widest line fits; a short buffer is refused */
++    n = pw_children_fault_line(line, PW_CHILDREN_FAULT_LINE, 0xffffffffu, -2147483647 - 1, UINT64_MAX,
++                               UINT64_MAX, -2147483647 - 1, NULL, 0);
++    assert(n > 0 && n <= 147 && line[n - 1] == '\n');
++    line[n] = 0;
++    assert(!strcmp(line, "pw_child ffffffff: fault signal=-2147483648 addr=0xffffffffffffffff pc=0xffffffffffffffff "
++                         "at=-2147483648 module=none\n"));
++    assert(pw_children_fault_line(line, PW_CHILDREN_FAULT_LINE - 1, 1, 11, 0, 0, 0, NULL, 0) == 0);
++    assert(pw_children_fault_line(NULL, sizeof(line), 1, 11, 0, 0, 0, NULL, 0) == 0);
++
++    printf("children fault line passed: ntdll segment and offset, module=none, widest line, short buffer\n");
++    return 0;
++}
+diff --git a/tests/test_pw_wine_start.c b/tests/test_pw_wine_start.c
+index 8ae57d0..be5faaa 100644
+--- a/tests/test_pw_wine_start.c
++++ b/tests/test_pw_wine_start.c
+@@ -103,6 +103,15 @@ static int fake_thread(void (*entry)(void *), void *arg, size_t stack)
+     return 0;
+ }
+ 
++/* runtime .25: the steps pw_wine_start_load reports, as "stage.done=value;" */
++static char progress_log[512];
++static void fake_progress(int stage, int done, long long value)
++{
++    char item[48];
++    snprintf(item, sizeof(item), "%d.%d=%lld;", stage, done, value);
++    strcat(progress_log, item);
++}
++
+ static void build_module(int with_optional)
+ {
+     static const char *const names[EXPORTS] = { "__wine_main", "module_start",
+@@ -127,7 +136,8 @@ int main(void)
+ {
+     static const PwWineStartEnv extra[] = { { "WINEDEBUG", "err+all" } };
+     static const char *const argv[] = { "wine", "C:\\Games\\Pinball\\PINBALL.EXE" };
+-    const PwWineStartOps ops = { fake_load, fake_info, fake_env, fake_thread };
++    const PwWineStartOps ops = { fake_load, fake_info, fake_env, fake_thread, NULL };
++    const PwWineStartOps traced = { fake_load, fake_info, fake_env, fake_thread, fake_progress };
+     PwWineStartConfig config = {
+         .ntdll_path = "/app0/win/wine/lib/wine/x86_64-unix/ntdll.prx",
+         .ntdll_dir = "/app0/win/wine/lib/wine/x86_64-unix",
+@@ -169,6 +179,27 @@ int main(void)
+     assert(calls_module_start == 0 && calls_adopt == 0 && !start.adopted && !start.virtual_stats &&
+            !start.memory_stats);
+ 
++    /* runtime .25: each step before and after, with its result; a failure stops the report */
++    calls_module_start = calls_adopt = 0;
++    build_module(1);
++    progress_log[0] = 0;
++    assert(pw_wine_start_load(&start, &config, &traced) == PW_OK);
++    assert(!strcmp(progress_log, "1.0=0;1.1=68;2.0=0;2.1=0;3.0=2;3.1=0;4.1=1;5.0=1;5.1=0;6.0=1;6.1=1;"));
++    build_module(0);
++    progress_log[0] = 0;
++    assert(pw_wine_start_load(&start, &config, &traced) == PW_OK);
++    assert(!strcmp(progress_log, "1.0=0;1.1=68;2.0=0;2.1=0;3.0=2;3.1=0;4.1=1;5.0=0;5.1=0;6.0=0;6.1=0;"));
++    load_result = -5;
++    progress_log[0] = 0;
++    assert(pw_wine_start_load(&start, &config, &traced) == -5 && !strcmp(progress_log, "1.0=0;1.1=-5;"));
++    load_result = 0x44;
++    build_module(1);
++    calls_module_start = 1;              /* the fake entry fails */
++    progress_log[0] = 0;
++    assert(pw_wine_start_load(&start, &config, &traced) < 0 && start.stage == PW_WINE_START_MODULE_START);
++    assert(strstr(progress_log, "5.0=1;5.1=-1;") && !strstr(progress_log, "6."));
++    calls_module_start = 0;
++
+     /* Failures report the stage they stopped at. */
+     load_result = -5;
+     assert(pw_wine_start_load(&start, &config, &ops) < 0 && start.stage == PW_WINE_START_LOAD);
+@@ -198,6 +229,6 @@ int main(void)
+     assert(pw_wine_start_run(&start, &config, &ops) == PW_ERR_PRECONDITION);
+ 
+     printf("wine start passed: load, zeroed size word, descriptor, module_start once, adopt, "
+-           "environment, thread entry and staged failures\n");
++           "progress steps, environment, thread entry and staged failures\n");
+     return 0;
+ }
+diff --git a/tools/build_native.sh b/tools/build_native.sh
+index d5655a5..3923af8 100755
+--- a/tools/build_native.sh
++++ b/tools/build_native.sh
+@@ -212,7 +212,7 @@ cp "$lapy_helper_elf" "$dist/lapy.elf"
+ # (native/child/pw_child.c), an ELF of its own that elfldr runs - beside the eboot, never part of it. The title
+ # reads it only with PW_CHILDREN=1 (native/pw_children_ps5.h).
+ "$sdk/bin/prospero-clang" -std=c11 -O2 -Wall -Wextra -Werror -I"$root/src" -I"$root/include" -I"$root/native" \
+-    "$root/native/child/pw_child.c" "$root/native/pw_children_io.c" "$root/src/pw_wine_start.c" \
++    "$root/native/child/pw_child.c" "$root/native/pw_children_io.c" "$root/native/pw_children_fault.c" "$root/src/pw_wine_start.c" \
+     "$root/wine/ps5/pw_wine_prx.c" -lpthread -o "$dist/pw_child.elf"
+ [[ $(od -An -tx1 -N4 "$dist/pw_child.elf" | tr -d ' \n') == 7f454c46 ]] || {
+     echo "pw_child.elf is not an ELF file" >&2; exit 2; }
+-- 
+2.55.0
+

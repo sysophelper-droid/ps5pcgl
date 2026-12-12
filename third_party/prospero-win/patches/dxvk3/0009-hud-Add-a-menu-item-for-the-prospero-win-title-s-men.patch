@@ -1,0 +1,197 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Manuel Pereira <manuelpereiralds@gmail.com>
+Date: Sat, 17 Oct 2026 17:50:16 +0200
+Subject: [PATCH] [hud] Add a "menu" item for the prospero-win title's menu
+
+On a PS5, the prospero-win title keeps an in-game menu (L3+R3) and its
+Wine hands the menu's text to the game through a private process
+information class, ProcessWineTitleMenu (prospero-win patch 0973). The
+item asks once a frame and draws the menu centred on the image: the
+title in the HUD's red, the selected line in yellow with a marker, the
+others light grey. Without the class the first query fails and the
+item stops asking and draws nothing, so the same build runs anywhere.
+
+Enable it with DXVK_HUD=menu (the title sets it for profiles with
+[display] menu = true).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_016MyHVqmwbeYr8c22Gk53EZ
+
+Adapted to DXVK 3.1.1: HudItem::render takes the command list
+(const Rc<DxvkCommandList>&) instead of DxvkContextObjects; the item,
+the process information class 0x50574D01 and struct pw_title_menu
+(version 1, 16 lines of 48 columns) are unchanged, so the prospero-win
+title menu (ps5steam fork 0056, Wine patch 1082) draws the same.
+
+Ported from mpereiraesaa/dxvk 447ca365e47ac25247e81bcd53304d30d6272b76 (v2.6.2-prospero3), adapted to DXVK 3.1.1 (Zlib)
+
+diff --git a/src/dxvk/hud/dxvk_hud.cpp b/src/dxvk/hud/dxvk_hud.cpp
+index 0ef6e85e..d61412a7 100644
+--- a/src/dxvk/hud/dxvk_hud.cpp
++++ b/src/dxvk/hud/dxvk_hud.cpp
+@@ -27,6 +27,7 @@ namespace dxvk::hud {
+     addItem<HudCsThreadItem>("cs", -1, device);
+     addItem<HudGpuLoadItem>("gpuload", -1, device);
+     addItem<HudCompilerActivityItem>("compiler", -1, device);
++    addItem<HudTitleMenuItem>("menu", -1);
+   }
+ 
+ 
+diff --git a/src/dxvk/hud/dxvk_hud_item.cpp b/src/dxvk/hud/dxvk_hud_item.cpp
+index 39098ab6..26fdcb4d 100644
+--- a/src/dxvk/hud/dxvk_hud_item.cpp
++++ b/src/dxvk/hud/dxvk_hud_item.cpp
+@@ -1464,4 +1464,92 @@ namespace dxvk::hud {
+     return position;
+   }
+ 
++
++
++  HudTitleMenuItem::HudTitleMenuItem() {
++#ifdef _WIN32
++    HMODULE ntdll = ::GetModuleHandleA("ntdll.dll");
++
++    if (ntdll)
++      m_query = reinterpret_cast<QueryProc>(reinterpret_cast<void*>(
++        ::GetProcAddress(ntdll, "NtQueryInformationProcess")));
++#endif
++  }
++
++
++  HudTitleMenuItem::~HudTitleMenuItem() {
++
++  }
++
++
++  void HudTitleMenuItem::update(dxvk::high_resolution_clock::time_point time) {
++    if (!m_query)
++      return;
++
++    TitleMenu menu = { };
++
++    // A Wine without the class never gains it: stop asking.
++    if (m_query(reinterpret_cast<void*>(intptr_t(-1)), ProcessInfoClass, &menu, sizeof(menu), nullptr)
++     || menu.version != MenuVersion) {
++      m_query = nullptr;
++      m_menu = { };
++      return;
++    }
++
++    menu.lines = std::min(menu.lines, MenuLines);
++    menu.title[MenuColumns - 1] = '\0';
++
++    for (uint32_t i = 0; i < menu.lines; i++)
++      menu.line[i][MenuColumns - 1] = '\0';
++
++    m_menu = menu;
++  }
++
++
++  HudPos HudTitleMenuItem::render(
++    const Rc<DxvkCommandList>&ctx,
++    const HudPipelineKey&     key,
++    const HudOptions&         options,
++          HudRenderer&        renderer,
++          HudPos              position) {
++    if (!m_menu.open)
++      return position;
++
++    constexpr uint32_t TitleSize = 28;
++    constexpr uint32_t LineSize = 22;
++    constexpr int32_t LineHeight = 34;
++
++    // The font is monospaced; centre the widest line on the image.
++    VkExtent2D surface = renderer.getPushConstants().surfaceSize;
++    int32_t width = int32_t(float(surface.width) / options.scale);
++    int32_t height = int32_t(float(surface.height) / options.scale);
++
++    auto textWidth = [] (uint32_t size, size_t length) {
++      return int32_t(length * size * g_hudFont.advance / g_hudFont.size);
++    };
++
++    int32_t widest = textWidth(TitleSize, std::strlen(m_menu.title));
++
++    for (uint32_t i = 0; i < m_menu.lines; i++)
++      widest = std::max(widest, textWidth(LineSize, std::strlen(m_menu.line[i]) + 2));
++
++    int32_t x = std::max(8, (width - widest) / 2);
++    int32_t y = std::max(position.y + int32_t(TitleSize), (height - LineHeight * int32_t(m_menu.lines + 2)) / 2);
++
++    // Colours are 0xAABBGGRR: the title in the HUD's red, the selected line
++    // in yellow, the others light grey.
++    renderer.drawText(TitleSize, { x, y }, 0xff4040ffu, m_menu.title);
++    y += LineHeight + LineHeight / 2;
++
++    for (uint32_t i = 0; i < m_menu.lines; i++) {
++      bool selected = int32_t(i) == m_menu.selected;
++
++      renderer.drawText(LineSize, { x, y }, selected ? 0xff40ffffu : 0xffc0c0c0u,
++        str::format(selected ? "> " : "  ", m_menu.line[i]));
++      y += LineHeight;
++    }
++
++    return position;
++  }
++
+ }
+diff --git a/src/dxvk/hud/dxvk_hud_item.h b/src/dxvk/hud/dxvk_hud_item.h
+index e75c4600..eb87c955 100644
+--- a/src/dxvk/hud/dxvk_hud_item.h
++++ b/src/dxvk/hud/dxvk_hud_item.h
+@@ -777,4 +777,56 @@ namespace dxvk::hud {
+ 
+   };
+ 
++
++  /**
++   * \brief prospero-win title menu
++   *
++   * On a PS5, the prospero-win title keeps an in-game menu (opened with
++   * L3+R3) and its Wine hands the menu's text to the game through a
++   * private process information class (prospero-win patch 0973). This
++   * item asks once a frame and draws the menu in the middle of the image.
++   * Without the class the first query fails and the item draws nothing.
++   */
++  class HudTitleMenuItem : public HudItem {
++
++  public:
++
++    HudTitleMenuItem();
++
++    ~HudTitleMenuItem();
++
++    void update(dxvk::high_resolution_clock::time_point time);
++
++    HudPos render(
++      const Rc<DxvkCommandList>&ctx,
++      const HudPipelineKey&     key,
++      const HudOptions&         options,
++            HudRenderer&        renderer,
++            HudPos              position);
++
++  private:
++
++    // struct pw_title_menu, prospero-win's wine/ps5/menu/pw_title_menu.h
++    constexpr static uint32_t ProcessInfoClass = 0x50574D01u;
++    constexpr static uint32_t MenuVersion = 1u;
++    constexpr static uint32_t MenuLines = 16u;
++    constexpr static uint32_t MenuColumns = 48u;
++
++    struct TitleMenu {
++      uint32_t version;
++      uint32_t sequence;
++      uint32_t open;
++      uint32_t lines;
++      int32_t  selected;
++      char     title[MenuColumns];
++      char     line[MenuLines][MenuColumns];
++    };
++
++    using QueryProc = int32_t (__stdcall *)(void*, uint32_t, void*, uint32_t, uint32_t*);
++
++    QueryProc   m_query = nullptr;
++    TitleMenu   m_menu = { };
++
++  };
++
+ }

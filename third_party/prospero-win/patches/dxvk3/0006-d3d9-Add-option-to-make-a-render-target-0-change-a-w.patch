@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Manuel Pereira <manuelpereiralds@gmail.com>
+Date: Sat, 10 Oct 2026 02:00:02 +0200
+Subject: [PATCH] [d3d9] Add option to make a render target 0 change a weak
+ flush hint
+
+d3d9.weakRenderTargetFlushHint (default False) makes a change of render
+target 0 an ImplicitWeakHint instead of an ImplicitStrongHint. A strong
+hint submits once 3 command chunks are pending, a weak one once 6, so a
+game that changes RT0 hundreds of times a frame goes from a 3-chunk to a
+6-chunk submission cadence. The console profile of GTA IV shows 14
+ExecuteFlush calls a frame at about 0.43 ms each, 6 ms of CS thread time
+a frame; the weak hint should roughly halve that. Locks and queries still
+force a submission when fewer than two are in flight, and the EndScene
+and query hints are unchanged. Off by default so it can be A/B tested.
+
+Claude-Session: https://claude.ai/code/session_01CiY4gC3WzT5sHhDK5Uwozc
+
+Ported from mpereiraesaa/dxvk 00a16318d9f2c188320fcce71ca0b32d86119537 (v2.6.2-prospero3), adapted to DXVK 3.1.1: SetRenderTargetInternal sets the render target before the flush hint (Zlib)
+
+diff --git a/dxvk.conf b/dxvk.conf
+index 59138452..e35c98f2 100644
+--- a/dxvk.conf
++++ b/dxvk.conf
+@@ -929,6 +929,24 @@
+ 
+ # d3d9.ignoreDefaultBufferLockRange = False
+ 
++
++# Weak flush hint on render target change
++#
++# By default a change of render target 0 is a strong hint to submit the
++# recorded commands to the GPU, so that a render-to-texture result can be
++# read back with low latency: a submission happens once three command
++# chunks are pending. Games that switch the main render target hundreds
++# of times per frame therefore submit very often, and every submission
++# costs CS thread time. With this option such a change is only a weak
++# hint, so a submission happens once six chunks are pending. Locks and
++# queries still force a submission when fewer than two are in flight,
++# so readback latency is not affected.
++#
++# Supported values:
++# - True/False
++
++# d3d9.weakRenderTargetFlushHint = False
++
+ # Dref scaling for DXS0/FVF
+ #
+ # Some early D3D8 games expect Dref (depth texcoord Z) to be on the range of
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index 66f85e27..da0368e9 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -1713,8 +1713,9 @@ namespace dxvk {
+ 
+     m_state.renderTargets[RenderTargetIndex] = rt;
+ 
+-    // Do a strong flush if the first render target is changed.
+-    ConsiderFlush(RenderTargetIndex == 0
++    // Do a strong flush if the first render target is changed, unless the
++    // config asks for the weak hint (d3d9.weakRenderTargetFlushHint).
++    ConsiderFlush(RenderTargetIndex == 0 && !m_d3d9Options.weakRenderTargetFlushHint
+       ? GpuFlushType::ImplicitStrongHint
+       : GpuFlushType::ImplicitWeakHint);
+ 
+diff --git a/src/d3d9/d3d9_options.cpp b/src/d3d9/d3d9_options.cpp
+index 240a8900..84e7251e 100644
+--- a/src/d3d9/d3d9_options.cpp
++++ b/src/d3d9/d3d9_options.cpp
+@@ -78,6 +78,7 @@ namespace dxvk {
+     this->countLosableResources         = config.getOption<bool>        ("d3d9.countLosableResources",         true);
+     this->reproducibleCommandStream     = config.getOption<bool>        ("d3d9.reproducibleCommandStream",     false);
+     this->extraFrontbuffer              = config.getOption<bool>        ("d3d9.extraFrontbuffer",              false);
++    this->weakRenderTargetFlushHint     = config.getOption<bool>        ("d3d9.weakRenderTargetFlushHint",     false);
+ 
+     // D3D8 options
+     this->drefScaling = config.getOption<int32_t>("d3d8.scaleDref", 0);
+diff --git a/src/d3d9/d3d9_options.h b/src/d3d9/d3d9_options.h
+index 5d804b5b..77183bb8 100644
+--- a/src/d3d9/d3d9_options.h
++++ b/src/d3d9/d3d9_options.h
+@@ -179,6 +179,14 @@ namespace dxvk {
+ 
+     /// Add an extra front buffer to make GetFrontBufferData() work correctly when the swapchain only has a single buffer
+     bool extraFrontbuffer;
++
++    /// Treat a change of render target 0 as a weak flush hint instead of a
++    /// strong one. A strong hint submits the recorded commands to the GPU
++    /// once three command chunks are pending, a weak hint once six are, so
++    /// games that switch the main render target hundreds of times per frame
++    /// submit about half as often. Locks and queries still force a submission
++    /// when fewer than two are in flight, so readback latency is unaffected.
++    bool weakRenderTargetFlushHint;
+   };
+ 
+ }

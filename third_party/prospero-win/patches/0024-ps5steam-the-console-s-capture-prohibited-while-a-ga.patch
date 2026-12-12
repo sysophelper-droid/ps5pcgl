@@ -1,0 +1,350 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Fri, 30 Oct 2026 02:00:00 +0100
+Subject: [PATCH 24/24] ps5steam: the console's capture prohibited while a game
+ runs
+
+Create is half of the title's combinations (Options + Create closes,
+Create + Triangle switches the input mode) and every press made the
+console take a screenshot. The user's decision (2026-10-30): keep the
+combinations, prohibit the console's screenshots and video recording
+while a game runs. By default, in every game, once Wine's environment
+is set, the title tries:
+
+- libSceShare (sysmodule 0x010f): sceShareInitialize(128 KiB, 700, 0),
+  sceShareFeatureProhibit(1 video recording | 2 screenshot), the
+  declarations of SharpProspero (SvenGDK, a PS5 SDK; only the names and
+  values are taken); Prohibit is tried even when Initialize refuses (it
+  may have been initialized already);
+- libSceScreenShot (0x009c, the PS4 API, also in the PS5's libraries):
+  sceScreenShotDisable();
+
+and at the game's end, whichever way it ends, permits again what it
+prohibited (Permit, Terminate after a good Initialize, Enable). The
+calls run on a detached thread of their own, once per process: one that
+blocks or fails never holds the game's start; the end undoes only what a
+finished thread did ("capture on skipped=pending" otherwise - the
+prohibition ends with the process). A module or a function the system
+does not have is skipped (-1), never called through NULL.
+
+Capture stays on with [debug] env = PW_CAPTURE_OFF=0 in the game's
+profile (=1 prohibits whatever else says), or the file
+/data/prospero-win/capture-on. Only the results are logged:
+
+  PW_WINE64 capture off share=<handle|status> init=.. prohibit=..
+    screenshot=.. disable=.. active=<0/1> gate=<default|env|file>
+  PW_WINE64 capture on permit=.. terminate=.. enable=..
+  PW_WINE64 capture unchanged gate=<env|file>
+---
+ native/pw_hid_ps5.c     | 58 ++++++++++++++++++++++++++-
+ native/pw_hid_ps5.h     | 28 ++++++++++++++
+ native/wine64_main.c    | 57 ++++++++++++++++++++++++++-
+ tests/test_pw_hid_ps5.c | 86 +++++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 227 insertions(+), 2 deletions(-)
+
+diff --git a/native/pw_hid_ps5.c b/native/pw_hid_ps5.c
+index 1a201e6..9a33299 100644
+--- a/native/pw_hid_ps5.c
++++ b/native/pw_hid_ps5.c
+@@ -208,6 +208,59 @@ void pw_hid_ps5_poll(PwHidPs5 *hid, PwHidPs5Poll *poll)
+     }
+ }
+ 
++int pw_capture_ps5_off(PwCapturePs5 *c, const PwHidPs5Ops *ops, char *line, size_t size)
++{
++    int (*init)(size_t, int, uint64_t) = NULL, (*prohibit)(uint32_t) = NULL, (*disable)(void) = NULL;
++
++    if (!c || !ops || !ops->load_module || !ops->resolve || !line || !size) return 0;
++    memset(c, 0, sizeof(*c));
++    c->share_init = c->share_prohibit = c->screenshot_disable = -1;
++    c->share = ops->load_module("libSceShare");
++    if (c->share >= 0 && !ops->resolve(c->share, "sceShareInitialize", (void **)&init) &&
++        !ops->resolve(c->share, "sceShareFeatureProhibit", (void **)&prohibit) && init && prohibit) {
++        (void)ops->resolve(c->share, "sceShareFeaturePermit", (void **)&c->share_permit);
++        (void)ops->resolve(c->share, "sceShareTerminate", (void **)&c->share_terminate);
++        c->share_init = init(PW_CAPTURE_PS5_HEAP, PW_CAPTURE_PS5_PRIORITY, 0);
++        c->share_prohibit = prohibit(PW_CAPTURE_PS5_FLAGS);
++    }
++    c->screenshot = ops->load_module("libSceScreenShot");
++    if (c->screenshot >= 0 && !ops->resolve(c->screenshot, "sceScreenShotDisable", (void **)&disable) && disable) {
++        (void)ops->resolve(c->screenshot, "sceScreenShotEnable", (void **)&c->screenshot_enable);
++        c->screenshot_disable = disable();
++    }
++    c->active = c->share_prohibit == 0 || c->screenshot_disable == 0;
++    snprintf(line, size, "capture off share=%#x init=%#x prohibit=%#x screenshot=%#x disable=%#x active=%d",
++             (unsigned)c->share, (unsigned)c->share_init, (unsigned)c->share_prohibit, (unsigned)c->screenshot,
++             (unsigned)c->screenshot_disable, c->active);
++    return c->active;
++}
++
++int pw_capture_ps5_gate(const char *env, int on_file, const char **gate)
++{
++    const char *unused;
++
++    if (!gate) gate = &unused;
++    if (env && (!strcmp(env, "0") || !strcmp(env, "1"))) { *gate = "env"; return env[0] == '1'; }
++    if (on_file) { *gate = "file"; return 0; }
++    *gate = "default";
++    return 1;
++}
++
++void pw_capture_ps5_on(PwCapturePs5 *c, char *line, size_t size)
++{
++    int permit = -1, terminate = -1, enable = -1;
++
++    if (!c || !line || !size) return;
++    line[0] = 0;
++    if (!c->active) return;
++    c->active = 0;
++    if (c->share_prohibit == 0 && c->share_permit) permit = c->share_permit(PW_CAPTURE_PS5_FLAGS);
++    if (c->share_init == 0 && c->share_terminate) terminate = c->share_terminate();
++    if (c->screenshot_disable == 0 && c->screenshot_enable) enable = c->screenshot_enable();
++    snprintf(line, size, "capture on permit=%#x terminate=%#x enable=%#x", (unsigned)permit, (unsigned)terminate,
++             (unsigned)enable);
++}
++
+ #ifndef PW_HID_PS5_HOST_TEST
+ int sceSysmoduleLoadModule(uint16_t id);
+ int sceSysmoduleGetModuleHandleInternal(uint32_t id, int32_t *handle);
+@@ -219,6 +272,9 @@ int sceKernelDlsym(int32_t handle, const char *symbol, void **address);
+  * title, does so on hardware). */
+ static const struct { const char *name; uint16_t id; } sysmodules[] = {
+     { "libSceKeyboard", 0x0106 }, { "libSceMouse", 0x00a9 },
++    /* PS5 PC Game Launcher, pw_capture_ps5_off: SharpProspero's
++     * SCE_SYSMODULE_SHARE, fpPS4's SCE_SYSMODULE_SCREEN_SHOT */
++    { "libSceShare", 0x010f }, { "libSceScreenShot", 0x009c },
+ };
+ 
+ /* The system's handle for a module it loaded, by its id (measured on the
+@@ -249,7 +305,7 @@ void pw_hid_ps5_preload(void (*log)(const char *line))
+ {
+     char line[96];
+ 
+-    for (size_t i = 0; i < sizeof(sysmodules) / sizeof(sysmodules[0]); i++) {
++    for (size_t i = 0; i < 2; i++) {        /* the keyboard and the mouse only */
+         int status = sceSysmoduleLoadModule(sysmodules[i].id);
+         snprintf(line, sizeof(line), "preload %s id=%#x status=%#x handle=%d", sysmodules[i].name,
+                  (unsigned)sysmodules[i].id, (unsigned)status, (int)sysmodule_handle(sysmodules[i].id));
+diff --git a/native/pw_hid_ps5.h b/native/pw_hid_ps5.h
+index e5fc1fd..c3bd51d 100644
+--- a/native/pw_hid_ps5.h
++++ b/native/pw_hid_ps5.h
+@@ -83,6 +83,34 @@ int pw_hid_ps5_mouse_records(const uint8_t *records, int count, int32_t *dx, int
+ /* PS5 PC Game Launcher: the raw button bits of count records, ORed. */
+ uint32_t pw_hid_ps5_mouse_raw_buttons(const uint8_t *records, int count);
+ 
++/* PS5 PC Game Launcher: the console's capture (the Create button's
++ * screenshot and video clip) prohibited while a game runs, by default
++ * (docs: PS5 PC Game Launcher's RUNTIME_06.md, pw_capture_ps5_gate). libSceShare
++ * (sysmodule 0x010f, as SharpProspero declares it: sceShareInitialize(heap,
++ * priority, affinity), sceShareFeatureProhibit/Permit(flags: 1 video
++ * recording, 2 screenshot), sceShareTerminate) and the PS4 API
++ * libSceScreenShot (0x009c: sceScreenShotDisable/Enable), each tried; only
++ * the results are logged. */
++enum { PW_CAPTURE_PS5_FLAGS = 0x3, PW_CAPTURE_PS5_HEAP = 128 * 1024, PW_CAPTURE_PS5_PRIORITY = 700 };
++typedef struct PwCapturePs5 {
++    int32_t share, screenshot;          /* module handles, or the load status (< 0) */
++    int32_t share_init, share_prohibit, screenshot_disable;   /* results; -1 not called */
++    int (*share_permit)(uint32_t flags);
++    int (*share_terminate)(void);
++    int (*screenshot_enable)(void);
++    int active;
++} PwCapturePs5;
++/* Prohibits what it can; line gets the results. 1 when anything was
++ * prohibited (pw_capture_ps5_on undoes it), else 0. */
++int pw_capture_ps5_off(PwCapturePs5 *capture, const PwHidPs5Ops *ops, char *line, size_t size);
++/* Whether a game prohibits capture: yes by default; the game's profile
++ * decides with [debug] env = PW_CAPTURE_OFF=0 (no) or =1 (yes), else the
++ * file <data root>/capture-on (on_file 1) leaves capture on. gate gets
++ * "default", "env" or "file". */
++int pw_capture_ps5_gate(const char *env, int on_file, const char **gate);
++/* Permits again what pw_capture_ps5_off prohibited (once). */
++void pw_capture_ps5_on(PwCapturePs5 *capture, char *line, size_t size);
++
+ /* The system's functions, on the console. */
+ const PwHidPs5Ops *pw_hid_ps5_system_ops(void (*log)(const char *line));
+ /* Loads both modules early: before the title's /data grant, since a title
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 39309ba..fb943dc 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -718,6 +718,48 @@ static void dualsense_feedback_off(PwPadPs5 *pad);
+  * the session log). */
+ static PwHidPs5 *session_hid;
+ static int mouse_wheel_invert;
++/* PS5 PC Game Launcher: the console's capture (Create's screenshot, video
++ * clips) prohibited while the game runs, by default; [debug] env =
++ * PW_CAPTURE_OFF=0 or the file <data root>/capture-on leaves it on
++ * (pw_capture_ps5_gate). The system calls run on a thread of their own, so a
++ * call that blocks or fails never holds the game's start: their results are
++ * only logged, and the end permits again only what a finished thread
++ * prohibited. */
++static PwCapturePs5 capture;
++static int capture_state;            /* 0 not asked, 1 the thread runs, 2 done */
++static const char *capture_gate = "default";
++#define PW_WINE64_CAPTURE_ON_FILE PW_WINE64_ROOT_DATA "/capture-on"
++
++static void hid_log(const char *line);
++
++static void *capture_off_thread(void *unused)
++{
++    char line[192];
++
++    (void)unused;
++    pw_capture_ps5_off(&capture, pw_hid_ps5_system_ops(hid_log), line, sizeof(line));
++    PS5LOG_LOG("PW_WINE64 %s gate=%s", line, capture_gate);
++    __atomic_store_n(&capture_state, 2, __ATOMIC_RELEASE);
++    return NULL;
++}
++
++/* Once per process: a second call (another start in the same process) does nothing. */
++static void capture_off_start(void)
++{
++    pthread_attr_t attr;
++    pthread_t thread;
++    int expected = 0, rc;
++
++    if (!__atomic_compare_exchange_n(&capture_state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
++    rc = pthread_attr_init(&attr);
++    if (!rc) rc = pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
++    if (!rc) rc = pthread_create(&thread, &attr, capture_off_thread, NULL);
++    pthread_attr_destroy(&attr);
++    if (rc) {
++        PS5LOG_LOG("PW_WINE64 capture off thread=%d gate=%s", rc, capture_gate);
++        __atomic_store_n(&capture_state, 0, __ATOMIC_RELEASE);
++    }
++}
+ #define PW_WINE64_WHEEL_DELTA 120
+ 
+ /* The game's end, whichever way it ended: once. The controller as the
+@@ -739,7 +781,14 @@ static void session_end(void)
+                    (unsigned long long)session_hid->wheel_notches, (unsigned long long)session_hid->tilt_notches,
+                    (unsigned long long)session_hid->middle_presses, (unsigned long long)session_hid->side_presses,
+                    (unsigned)session_hid->buttons_seen);
+-
++    {
++        char line[160];
++        int state = __atomic_load_n(&capture_state, __ATOMIC_ACQUIRE);
++        if (state == 2) {
++            pw_capture_ps5_on(&capture, line, sizeof(line));
++            if (line[0]) PS5LOG_LOG("PW_WINE64 %s", line);
++        } else if (state == 1) PS5LOG_LOG("PW_WINE64 capture on skipped=pending");   /* ends with the process */
++    }
+     if (ds_summary_on) {
+         char line[256];   /* effects in 16 digits since 0.2.0-ps5steam.6 */
+         if (!ds_read_count) PS5LOG_LOG("PW_WINE64 dualsense summary unavailable=sink");
+@@ -1556,6 +1605,12 @@ int main(int argc, char **argv)
+         /* The profile's [debug] env is in this process's environment now. */
+         const char *invert = getenv("PW_MOUSE_WHEEL_INVERT");
+         mouse_wheel_invert = invert && invert[0] == '1';
++        struct stat on_file;   /* stat: an import the title already has */
++        int on = stat(PW_WINE64_CAPTURE_ON_FILE, &on_file) == 0;
++        if (status == PW_OK) {
++            if (pw_capture_ps5_gate(getenv("PW_CAPTURE_OFF"), on, &capture_gate)) capture_off_start();
++            else PS5LOG_LOG("PW_WINE64 capture unchanged gate=%s", capture_gate);
++        }
+     }
+     if (status == PW_OK) {
+         status = pw_wine_start_run(&start, &config, &ops);
+diff --git a/tests/test_pw_hid_ps5.c b/tests/test_pw_hid_ps5.c
+index f3a98fb..3545064 100644
+--- a/tests/test_pw_hid_ps5.c
++++ b/tests/test_pw_hid_ps5.c
+@@ -190,11 +190,97 @@ static void test_open_and_poll(void)
+     assert(poll.count == 2 && !poll.events[0].down && !poll.events[1].down && lines == 0);
+ }
+ 
++/* pw_capture_ps5_off/on with a fake libSceShare and libSceScreenShot. */
++static int share_loads, screenshot_loads, prohibit_rc, init_rc, calls_permit, calls_terminate, calls_enable;
++static uint32_t prohibited, permitted;
++static size_t share_heap;
++static int32_t cap_load(const char *name)
++{
++    if (!strcmp(name, "libSceShare")) return share_loads ? 11 : (int32_t)0x80020001;
++    if (!strcmp(name, "libSceScreenShot")) return screenshot_loads ? 12 : -1;
++    return -1;
++}
++static int share_init(size_t heap, int prio, uint64_t affinity) { (void)prio; (void)affinity; share_heap = heap; return init_rc; }
++static int share_prohibit(uint32_t flags) { prohibited = flags; return prohibit_rc; }
++static int share_permit(uint32_t flags) { permitted = flags; calls_permit++; return 0; }
++static int share_terminate(void) { calls_terminate++; return 0; }
++static int shot_disable(void) { return 0; }
++static int shot_enable(void) { calls_enable++; return 0; }
++static int cap_resolve(int32_t module, const char *name, void **address)
++{
++    static const struct { int32_t module; const char *name; void *address; } table[] = {
++        { 11, "sceShareInitialize", (void *)share_init }, { 11, "sceShareFeatureProhibit", (void *)share_prohibit },
++        { 11, "sceShareFeaturePermit", (void *)share_permit }, { 11, "sceShareTerminate", (void *)share_terminate },
++        { 12, "sceScreenShotDisable", (void *)shot_disable }, { 12, "sceScreenShotEnable", (void *)shot_enable },
++    };
++    for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++)
++        if (table[i].module == module && !strcmp(table[i].name, name)) { *address = table[i].address; return 0; }
++    return -1;
++}
++
++static void test_capture(void)
++{
++    static const PwHidPs5Ops cap_ops = { cap_load, cap_resolve, NULL };
++    PwCapturePs5 c;
++    char line[160];
++    const char *gate = NULL;
++
++    /* The gate (decision 2026-10-30): prohibited by default; the profile's
++     * PW_CAPTURE_OFF=0 or the file capture-on leave capture on; the
++     * profile's 0 or 1 wins over the file; anything else is the default. */
++    assert(pw_capture_ps5_gate(NULL, 0, &gate) == 1 && !strcmp(gate, "default"));
++    assert(pw_capture_ps5_gate("0", 0, &gate) == 0 && !strcmp(gate, "env"));
++    assert(pw_capture_ps5_gate(NULL, 1, &gate) == 0 && !strcmp(gate, "file"));
++    assert(pw_capture_ps5_gate("1", 1, &gate) == 1 && !strcmp(gate, "env"));
++    assert(pw_capture_ps5_gate("0", 1, &gate) == 0 && !strcmp(gate, "env"));
++    assert(pw_capture_ps5_gate("", 0, &gate) == 1 && !strcmp(gate, "default"));
++    assert(pw_capture_ps5_gate("yes", 1, &gate) == 0 && !strcmp(gate, "file"));
++    assert(pw_capture_ps5_gate(NULL, 0, NULL) == 1);
++
++    /* Neither module: nothing called, nothing to undo. */
++    share_loads = screenshot_loads = 0;
++    assert(pw_capture_ps5_off(&c, &cap_ops, line, sizeof(line)) == 0 && !c.active);
++    assert(strstr(line, "share=0x80020001") && strstr(line, "prohibit=0xffffffff") && strstr(line, "active=0"));
++    pw_capture_ps5_on(&c, line, sizeof(line));
++    assert(!line[0] && !calls_permit && !calls_enable);
++
++    /* Both: prohibited and disabled, then permitted, terminated, enabled once. */
++    share_loads = screenshot_loads = 1;
++    assert(pw_capture_ps5_off(&c, &cap_ops, line, sizeof(line)) == 1);
++    assert(share_heap == PW_CAPTURE_PS5_HEAP && prohibited == 3 && strstr(line, "disable=0 active=1"));
++    pw_capture_ps5_on(&c, line, sizeof(line));
++    assert(permitted == 3 && calls_permit == 1 && calls_terminate == 1 && calls_enable == 1);
++    assert(!strcmp(line, "capture on permit=0 terminate=0 enable=0"));
++    pw_capture_ps5_on(&c, line, sizeof(line));
++    assert(!line[0] && calls_permit == 1);
++
++    /* The share service refuses (a fake-signed title): only the screenshot
++     * API is undone; Terminate still follows a good Initialize. */
++    prohibit_rc = (int)0x80f00001u;
++    assert(pw_capture_ps5_off(&c, &cap_ops, line, sizeof(line)) == 1);
++    pw_capture_ps5_on(&c, line, sizeof(line));
++    assert(calls_permit == 1 && calls_terminate == 2 && calls_enable == 2);
++    assert(!strcmp(line, "capture on permit=0xffffffff terminate=0 enable=0"));
++
++    /* Initialize refused (or already initialized): Prohibit is still tried,
++     * Terminate is not; with Prohibit refused too and no screenshot module,
++     * nothing is undone - only the line tells. */
++    init_rc = (int)0x80f00002u; prohibit_rc = (int)0x80f00001u; screenshot_loads = 0;
++    assert(pw_capture_ps5_off(&c, &cap_ops, line, sizeof(line)) == 0 && strstr(line, "init=0x80f00002"));
++    pw_capture_ps5_on(&c, line, sizeof(line));
++    assert(!line[0] && calls_terminate == 2 && calls_permit == 1);
++    init_rc = 1; prohibit_rc = 0;
++    assert(pw_capture_ps5_off(&c, &cap_ops, line, sizeof(line)) == 1);
++    pw_capture_ps5_on(&c, line, sizeof(line));
++    assert(calls_permit == 2 && calls_terminate == 2 && !strcmp(line, "capture on permit=0 terminate=0xffffffff enable=0xffffffff"));
++}
++
+ int main(void)
+ {
+     test_keyboard_layout();
+     test_mouse_layout();
+     test_open_and_poll();
++    test_capture();
+     puts("ps5 usb keyboard and mouse passed");
+     return 0;
+ }

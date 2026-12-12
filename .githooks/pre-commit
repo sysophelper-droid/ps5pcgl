@@ -1,0 +1,3 @@
+#!/bin/sh
+# Leak scan of the staged files (scripts/leak_scan.py); enable: git config core.hooksPath .githooks
+exec python3 "$(git rev-parse --show-toplevel)/scripts/leak_scan.py" --staged

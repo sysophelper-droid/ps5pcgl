@@ -1,0 +1,319 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef PS5PCGL_APP_SHELL_H
+#define PS5PCGL_APP_SHELL_H
+#include "navigation.h"
+#include "network_client.h"
+#include "game_details.h"
+#include "ui_model.h"
+#include "library_search.h"
+#include "input_keyboard.h"
+/* Glue between navigation and the services (docs/APP_NAVIGATION.md,
+ * docs/UI_2.md section 4). Pure: no IO, no clocks; the frame loop
+ * (video_ps5.c) executes the returned AppActions.
+ *
+ * Two controller models (Navigation.ui2): the legacy renderer.c screens
+ * (8-row library pages, details from the page) and UI 2.0 (library grid
+ * over UiModel, game menus, install dialog, confirmations, intents for
+ * ui_bridge). Account, QR, logout, connection, diagnostics and the search
+ * keyboard are shared by both. UI 2.0 also drives the settings list, the
+ * control profile editor with its key picker, the Steam Cloud decision
+ * dialog and the launch screen (docs/UI_2.md section 4, WP-J2); those two
+ * dialogs open by themselves once per new decision/launch of the model. */
+
+#define APP_MENU_MAX 40u     /* rows of a menu or of Ustawienia (<= NAV_LIST_LIMIT; Ustawienia with every feature: 19 rows; the L2 "DLC"
+                              * menu: up to UI_DLC_MAX rows, scrolled by the screen) */
+#define APP_INTENT_MAX 4u    /* intents per frame */
+#define APP_RESTORE_FRAMES 30u /* frames to find a game again after tab/sort/search */
+/* Menus shown by NAV_GAME (APP_MENU_DETAIL) and NAV_CONTEXT. */
+enum { APP_MENU_NONE, APP_MENU_LIBRARY, APP_MENU_DETAIL, APP_MENU_MANAGE,
+       APP_MENU_DLC /* night 2026-11-15 L2: DLC of an installed Steam game (docs/STEAM_INSTALL_L2.md) */,
+       /* night 2026-11-15 L3 "Moje presety" (docs/GAME_PRESETS.md), opened from "Profil gry" (the editor stays open): the list,
+        * one preset (AppShell.preset_index), the drive of an export, the files of an import */
+       APP_MENU_PRESETS, APP_MENU_PRESET, APP_MENU_PRESET_EXPORT, APP_MENU_PRESET_IMPORT };
+#define APP_MENU_IS_PRESET(kind) ((kind) >= APP_MENU_PRESETS && (kind) <= APP_MENU_PRESET_IMPORT)
+enum {
+    APP_ITEM_NONE, APP_ITEM_DETAILS, APP_ITEM_PLAY, APP_ITEM_INSTALL, APP_ITEM_PAUSE, APP_ITEM_RESUME, APP_ITEM_CANCEL,
+    APP_ITEM_MANAGE, APP_ITEM_VERIFY, APP_ITEM_UPDATE, APP_ITEM_MOVE, APP_ITEM_UNINSTALL, APP_ITEM_FAVORITE,
+    APP_ITEM_PROFILE, APP_ITEM_CLOUD, APP_ITEM_TILE, APP_ITEM_SORT, APP_ITEM_TAB, APP_ITEM_SEARCH,
+    APP_ITEM_CLEAR_SEARCH, APP_ITEM_REFRESH,
+    /* WP-J2: Cloud dialog, launch screen, settings rows */
+    APP_ITEM_CLOUD_LOCAL, APP_ITEM_CLOUD_REMOTE, APP_ITEM_CLOUD_ACCOUNT, APP_ITEM_CLOUD_SKIP,
+    APP_ITEM_LAUNCH_CANCEL, APP_ITEM_LAUNCH_RETRY, APP_ITEM_LAUNCH_SKIP_CLOUD, APP_ITEM_LAUNCH_CLOSE,
+    APP_ITEM_SET_START, APP_ITEM_SET_TARGET, APP_ITEM_SET_RENDERER, APP_ITEM_SET_TILES, APP_ITEM_SET_STORAGE,
+    /* wave 4: game language (depots + Steamworks) */
+    APP_ITEM_SET_LANGUAGE,
+    /* custom covers */
+    APP_ITEM_COVER, APP_ITEM_SET_SGDB, APP_ITEM_SET_SGDB_REMOVE,
+    /* Epic Games account: settings row, then the rows of NAV_EPIC */
+    APP_ITEM_SET_EPIC, APP_ITEM_EPIC_QR, APP_ITEM_EPIC_CODE, APP_ITEM_EPIC_CODE_ENTER, APP_ITEM_EPIC_CANCEL, APP_ITEM_EPIC_SYNC,
+    APP_ITEM_EPIC_LOGOUT,
+    /* "Konta" (NAV_ACCOUNTS, item 15): Konto Steam (then APP_ITEM_SET_EPIC opens Konto Epic Games) */
+    APP_ITEM_ACCOUNT_STEAM,
+    /* Ustawienia: "Synchronizuj biblioteki przy starcie" (ui-prefs v3; read once per start) */
+    APP_ITEM_SET_SYNC,
+    /* 2026-10-28: Szczegóły gry "Usuń kafelek…" (instead of "Utwórz kafelek" while the game has a tile), Ustawienia
+     * "Pobierz wszystkie okładki" (cross again interrupts it) and "Wyczyść cache…" */
+    APP_ITEM_TILE_REMOVE, APP_ITEM_SET_COVERS, APP_ITEM_SET_CACHE,
+    /* 2026-10-29, local games stage 2 (docs/LOCAL_GAMES.md section 11): "Zarządzaj…" of a local game */
+    APP_ITEM_META_SEARCH, APP_ITEM_META_RENAME, APP_ITEM_META_UNMATCH, APP_ITEM_LOCAL_COPY, APP_ITEM_LOCAL_MOVE, APP_ITEM_LOCAL_DELETE,
+    /* GOG account (docs/GOG.md): settings / "Konta" row, then the rows of NAV_GOG */
+    APP_ITEM_SET_GOG, APP_ITEM_GOG_LAN, APP_ITEM_GOG_CODE, APP_ITEM_GOG_CODE_ENTER, APP_ITEM_GOG_CANCEL, APP_ITEM_GOG_SYNC,
+    APP_ITEM_GOG_LOGOUT,
+    /* Ustawienia: "Wyczyść dane odinstalowanych gier…" (docs/GAME_DATA_CLEANUP.md) */
+    APP_ITEM_SET_DATA,
+    /* Ustawienia: "Okładki SteamGridDB dla GOG i Epic" (ui-prefs v4; docs/GAME_COVERS.md "SteamGridDB dla gier spoza Steam") */
+    APP_ITEM_SET_SGDB_AUTO,
+    /* Ustawienia: "Pokaż zakładkę DLC i inne" (ui-prefs v5, 2026-10-30; the tab is hidden by default) */
+    APP_ITEM_SET_DLC_TAB,
+    /* Ustawienia: "Język aplikacji / App language" (docs/I18N.md; ui-lang.txt): Systemowy / Polski / English */
+    APP_ITEM_SET_APP_LANGUAGE,
+    /* Ustawienia: "Dźwięki interfejsu" (ui-prefs v6, docs/UI_SOUNDS.md) and "Wersja" (version + build, nothing to change) */
+    APP_ITEM_SET_SOUNDS, APP_ITEM_SET_VERSION,
+    /* Night 2026-11-15 P3: "Zarządzaj…" -> "Resetuj Windows…" (confirmed; docs/WINDOWS_RESET.md) */
+    APP_ITEM_WINDOWS_RESET,
+    /* Night 2026-11-15 L2 (docs/STEAM_INSTALL_L2.md): "Zarządzaj…" of an installed Steam game -> "DLC…" (APP_MENU_DLC: one row per
+     * DLC, AppMenuItem.index = UiDlcList entry; a state row while the list loads / failed / is empty) and "Ścieżka Steam" */
+    APP_ITEM_DLC, APP_ITEM_STEAM_PATH, APP_ITEM_DLC_ENTRY, APP_ITEM_DLC_STATUS,
+    /* Night 2026-11-15 L3 "Moje presety" (docs/GAME_PRESETS.md). APP_MENU_PRESETS: one row per preset (index = UiPresets entry;
+     * cross opens APP_MENU_PRESET) or a state row, "Zapisz jako mój preset…", "Odłącz od presetu" (when the game uses one),
+     * "Eksportuj ustawienia gry…", "Importuj z pliku…". APP_MENU_PRESET: "Użyj dla tej gry", "Zaktualizuj z ustawień tej gry",
+     * "Zmień nazwę…", "Eksportuj do pliku…", "Usuń preset…". APP_MENU_PRESET_EXPORT: one row per drive (index = UiTarget).
+     * APP_MENU_PRESET_IMPORT: one row per file found (index = UiPresets file) or a state row. */
+    APP_ITEM_PRESET_ENTRY, APP_ITEM_PRESET_STATUS, APP_ITEM_PRESET_SAVE, APP_ITEM_PRESET_UNLINK, APP_ITEM_PRESET_EXPORT_GAME,
+    APP_ITEM_PRESET_IMPORT, APP_ITEM_PRESET_APPLY, APP_ITEM_PRESET_UPDATE, APP_ITEM_PRESET_RENAME, APP_ITEM_PRESET_EXPORT,
+    APP_ITEM_PRESET_DELETE, APP_ITEM_PRESET_TARGET, APP_ITEM_PRESET_FILE, APP_ITEM_PRESET_FILES_STATUS,
+    APP_ITEM_COUNT
+};
+/* Interface sound of a frame (AppActions.sound, docs/UI_SOUNDS.md): the cursor moved to another element (any list, grid,
+ * carousel, keyboard or dialog button; scrolling the "Opis" text too), or a tab changed (library L1/R1 or the "Zakładka"
+ * menu row, details "Informacje" | "Opis"). A tab change wins over a move in the same frame. */
+enum { APP_SOUND_NONE, APP_SOUND_MOVE, APP_SOUND_TAB };
+/* Tab "Opis" of the details (docs/GAME_DESCRIPTIONS.md section 5): the list of NAV_GAME has APP_DESC_ROWS rows and stays on
+ * the middle one; up/down (D-pad, left stick, with repeat) scroll APP_DESC_STEP lines, L2/R2 APP_DESC_PAGE lines. */
+#define APP_DESC_ROWS 3u
+#define APP_DESC_STEP 2
+#define APP_DESC_PAGE 10
+#define APP_SHELL_LANGUAGE_ROW 1 /* settings have the "Język gier" row (ui_screens_system.c description) */
+/* Controls editor rows (NAV_PROFILE, "Profil gry" -> Sterowanie): 7 value rows, then UI_BIND_COUNT bindings. Dead zones
+ * and rumble reach runtimes with the deadzone capability (0.2.0-ps5steam.4, docs/GAME_PAD.md section 6). */
+enum { APP_PROFILE_MODE, APP_PROFILE_PRESET, APP_PROFILE_MOUSE, APP_PROFILE_SPEED, APP_PROFILE_DEADZONE, APP_PROFILE_TRIGGER,
+       APP_PROFILE_RUMBLE, APP_PROFILE_FIXED };
+#define APP_PROFILE_ROWS (APP_PROFILE_FIXED + UI_BIND_COUNT)
+/* Runtime .5 rows (docs/GAME_PAD.md section 8): logical numbers after the bindings, shown after "Siła wibracji" and only when
+ * the installed runtime declares ds_extras (triggers, light bar) / input_switch (the keys of the in-game switch, which is always
+ * on since 2026-10-30: no "Przełączanie w grze" row). Without them the visible rows are exactly the logical rows 0..APP_PROFILE_ROWS-1. */
+/* Runtime .19 (docs/RUNTIME_INTEGRATION_19.md): "Gracze" after them, only when the runtime declares players4. */
+enum { APP_PROFILE_TRIGGER_RUMBLE = APP_PROFILE_ROWS, APP_PROFILE_TRIGGER_RESISTANCE, APP_PROFILE_LIGHT_BAR,
+       APP_PROFILE_SWITCH_PRESET, APP_PROFILE_PLAYERS, APP_PROFILE_ALL_ROWS };
+#define APP_PROFILE_IS_BINDING(row) ((row) >= APP_PROFILE_FIXED && (row) < APP_PROFILE_ROWS)
+/* "Profil gry" hub rows (NAV_GAME_PROFILE). */
+enum { APP_GP_EXECUTABLE, APP_GP_ARGUMENTS, APP_GP_WORKDIR, APP_GP_GRAPHICS, APP_GP_DDRAW, APP_GP_CONTROLS, APP_GP_RUNTIME, APP_GP_CLOUD,
+       APP_GP_STEAM, APP_GP_LANGUAGE /* "Język gry" (2026-10-28) */,
+       APP_GP_PRESETS /* "Moje presety" (night 2026-11-15 L3): shown only with UiModel.preset_feature (app_shell_game_profile_rows) */,
+       APP_GP_ROWS };
+/* Runtime options rows (NAV_RUNTIME): display and runtime values, "Własne kanały Wine" (a text row, NAV_TEXT), then
+ * UI_ENV_MAX environment variables. */
+enum { APP_RT_DESKTOP, APP_RT_SCALING, APP_RT_VIEW, APP_RT_FPS, APP_RT_CPU, APP_RT_THREADS, APP_RT_SHARED_INPUT, APP_RT_FAST_CLOCK,
+       APP_RT_WINE_DEBUG, APP_RT_WINE_CHANNELS, APP_RT_ENV };
+#define APP_RT_ROWS (APP_RT_ENV + UI_ENV_MAX)
+#define APP_RT_TEXT_ROW(row) ((row) >= APP_RT_WINE_CHANNELS && (row) < APP_RT_ROWS)   /* cross opens the keyboard, square clears */
+/* Runtime .19 rows (docs/RUNTIME_INTEGRATION_19.md): logical numbers after the environment rows, shown after "Szybki zegar (TSC)"
+ * and only when the installed runtime declares audio_surround / refresh_120 / overlay / memory_guard. Without them the visible
+ * rows are exactly the logical rows 0..APP_RT_ROWS-1 (app_shell_runtime_rows / app_shell_runtime_logical). */
+enum { APP_RT_AUDIO = APP_RT_ROWS, APP_RT_REFRESH, APP_RT_OVERLAY, APP_RT_GUARD, APP_RT_NO_FRAME, APP_RT_CHILDREN /* runtime .23 */,
+       APP_RT_DXVK /* runtime .23: "DXVK" (C37, capability dxvk3) */,
+       APP_RT_D3DX /* 1.2.8: "Natywny D3DX" (docs/D3DX_NATIVE.md; the app's own, every runtime): shown last, after the environment rows */,
+       APP_RT_ALL_ROWS };
+/* NAV_PICK lists the game's .exe files, its folders or its languages ("Język gry"); row 0 = Automatycznie. */
+enum { APP_PICK_NONE, APP_PICK_EXECUTABLE, APP_PICK_WORKDIR, APP_PICK_LANGUAGE };
+/* NAV_TEXT edits the launch arguments or one environment variable (UI_PTEXT_* field). Errors: PROSPERO_ENV_* for
+ * a variable, APP_TEXT_ARGS_ERROR + PROSPERO_ARGS_* for the arguments. */
+#define APP_TEXT_ARGS_ERROR 100
+#define APP_TEXT_KEY_ERROR 200   /* NAV_TEXT of the SteamGridDB key: not 16..64 letters/digits */
+#define APP_TEXT_CODE_ERROR 300  /* NAV_TEXT of the Epic authorization code: not 32 hexadecimal characters */
+#define APP_TEXT_EMPTY_ERROR 400 /* NAV_TEXT "Wyszukaj dane gry…": nothing to search for */
+#define APP_TEXT_GOG_ERROR 301   /* NAV_TEXT of the GOG code: not a GOG login address / code (app_shell_gog_code_valid) */
+#define APP_TEXT_WINE_ERROR 500  /* NAV_TEXT "Własne kanały Wine": not [a-z0-9_+-,]{1,95} (prospero_winedebug_check) */
+#define APP_SPEED_MIN 100u
+#define APP_SPEED_MAX 20000u
+#define APP_DEADZONE_MAX 50u   /* GAME_DEADZONE_MAX: stick and trigger dead zones */
+#define APP_RUMBLE_MAX 100u
+/* 2026-10-28: "Wyczyść cache" (Ustawienia), "Usuń kafelek" (Szczegóły gry), "Zaloguj się do Steam / Epic Games" before an
+ * installed game of a signed-out platform starts (its button opens Konto Steam / Konto Epic Games). */
+enum { APP_CONFIRM_NONE, APP_CONFIRM_UNINSTALL, APP_CONFIRM_CANCEL, APP_CONFIRM_EPIC_LOGOUT, APP_CONFIRM_CLEAR_CACHE, APP_CONFIRM_TILE_REMOVE,
+       APP_CONFIRM_SIGN_IN, APP_CONFIRM_LOCAL_DELETE /* "Usuń grę…" of a local game */, APP_CONFIRM_GOG_LOGOUT,
+       APP_CONFIRM_DATA_CLEAN /* Ustawienia: "Wyczyść dane odinstalowanych gier…" (docs/GAME_DATA_CLEANUP.md) */,
+       APP_CONFIRM_WINDOWS_RESET /* Zarządzaj… -> "Resetuj Windows…" (docs/WINDOWS_RESET.md) */,
+       APP_CONFIRM_PRESET_DELETE /* Moje presety -> "Usuń preset…" (AppShell.preset_index; docs/GAME_PRESETS.md) */ };
+/* Buttons of the confirmation dialog: 3 for "Odinstaluj…" / "Usuń grę…" ("Nie", "Usuń grę", "Usuń grę i dane"; focus 2 =
+ * UI_REMOVE_PURGE), else 2 ("Nie", yes). app_shell_list_count gives it for NAV_CONFIRM (navigation moves over them). */
+#define APP_CONFIRM_REMOVE_CHOICES 3u
+unsigned app_shell_confirm_choices(int confirm_kind);
+/* Value of the "Język aplikacji" row for a preference ("auto" / "pl" / "en"), from the i18n catalogue (UI thread). */
+void app_shell_app_language_text(const char *preference,char *out,size_t capacity);
+/* Size for the settings value and the cleanup dialog: "2,4 GB", "512 MB" (1024-based, decimal comma). */
+void app_shell_size_text(uint64_t bytes,char out[32]);
+typedef struct { uint8_t item, enabled, index; } AppMenuItem;   /* index: APP_ITEM_DLC_ENTRY's UiDlcList entry */
+
+#define APP_KEY_QUEUE 32u     /* USB keyboard events per frame (more are dropped) */
+typedef struct {
+    int startup_checked,fetch_pending,focus_after_load;
+    uint32_t load_moves,load_accepts;
+    int focus_account_after_check;
+    uint32_t account_moves,account_accepts;
+    int qr_pending;
+    char qr_previous_attempt[33];
+    SearchEditor search;
+    int search_active;
+    uint32_t library_selected;
+    int detail_valid;
+    GameDetails detail;
+    /* ---- UI 2.0 (Navigation.ui2) ---- */
+    uint32_t game_appid;      /* subject of NAV_GAME, game menus, NAV_INSTALL, NAV_CONFIRM */
+    int menu_kind;            /* APP_MENU_* of NAV_CONTEXT */
+    AppMenuItem items[APP_MENU_MAX];
+    unsigned item_count;      /* rows of the current NAV_GAME / NAV_CONTEXT list */
+    int confirm_kind;         /* APP_CONFIRM_* */
+    uint32_t confirm_appid;
+    int install_move;         /* NAV_INSTALL chooses a move destination */
+    uint32_t grid_appid;      /* game under the grid focus (kept across tab/sort/search) */
+    uint32_t restore_appid;   /* focus this game again once it is found */
+    unsigned restore_frames;
+    int catalog_requested;    /* the Start screen asked for the library once per sign-in */
+    /* ---- WP-J2 ---- */
+    unsigned bind_slot;       /* NAV_KEYS edits this binding (0..UI_BIND_COUNT-1) */
+    uint32_t launch_seen;     /* UiLaunch.session already shown */
+    uint32_t cloud_seen;      /* UiCloud.revision of a decision already shown */
+    /* ---- wave 4 review fixes ---- */
+    uint32_t launch_fail_seen;/* UiLaunch.session whose failure was already shown */
+    int menu_start;           /* NAV_CONTEXT library menu opened from the Start carousel */
+    int live_requested;       /* a saved library was refreshed once in this sign-in (licence gates) */
+    /* ---- "Profil gry" ---- */
+    int pick_kind;            /* APP_PICK_* shown by NAV_PICK */
+    unsigned text_field;      /* UI_PTEXT_ARGUMENTS or UI_PTEXT_ENV + slot edited by NAV_TEXT */
+    TextEditor text;
+    /* ---- Konto Epic Games ---- */
+    int epic_code_view;       /* NAV_EPIC shows the authorization-code fallback (its QR and "Wpisz kod…") */
+    /* ---- "Synchronizuj biblioteki przy starcie" (item 7) ---- */
+    int start_sync;           /* -1 preferences not known yet, 0 off, 1 on: read once per start (a later change applies next time) */
+    int start_sync_steam;     /* Steam's library was synced (or loaded from the network) in this run */
+    int start_sync_epic;      /* the Epic sync of this start was asked for (or Epic synced anyway) */
+    /* ---- 2026-10-29: game descriptions and local games stage 2 ---- */
+    int desc_open;            /* NAV_GAME shows the tab "Opis" (L1/R1 switch "Informacje" | "Opis", 2026-10-30) */
+    int desc_moves;           /* tab "Opis": lines scrolled so far (+ down); the screen applies the change, clamped */
+    uint32_t desc_epoch;      /* tab "Opis" opened again: the screen starts at its top */
+    unsigned desc_menu_focus; /* the menu row of "Informacje", given back when the tab closes */
+    int install_local;        /* NAV_INSTALL chooses the destination of a local game's move */
+    /* ---- Konto GOG ---- */
+    int gog_code_view;        /* NAV_GOG shows the typed-code fallback (the login QR and "Wpisz kod…") */
+    int start_sync_gog;       /* the GOG sync of this start was asked for */
+    /* ---- USB keyboard (docs/TEXT_INPUT.md): typed keys of this frame, used and wiped by the next update ---- */
+    KbdEvent keys[APP_KEY_QUEUE];
+    unsigned key_count;
+    unsigned run_index;       /* L2: AppMenuItem.index of the row being run */
+    /* ---- night 2026-11-15 L3 "Moje presety" ---- */
+    unsigned preset_index;    /* UiPresets entry of APP_MENU_PRESET, its rename keyboard and its delete question */
+    int preset_export;        /* APP_MENU_PRESET_EXPORT writes: 0 the game's settings, 1 the preset of preset_index */
+} AppShell;
+
+typedef struct {
+    int sort_mode;uint32_t sort_appid;
+    int query_set;char query[SEARCH_MAX_BYTES+1];
+    int network_mode,hide_login,hide_library,cancel_network,page_delta,filter,logout;
+    /* ---- UI 2.0 ---- */
+    UiIntent intents[APP_INTENT_MAX];
+    unsigned intent_count;
+    int jump;                 /* -1/+1: L2/R2 letter jump from the grid focus (ui_bridge_jump) */
+    int notice;               /* UI_NOTICE_* to show (refused action), 0 none */
+    int focus_first;          /* library grid focus back to the first entry (new query) */
+    int settings_tile;        /* -1/+1: previous/next start tile, then save (UI 2.0 settings) */
+    /* "Profil gry": a text field applied (ui_bridge_profile_text), 0 none */
+    unsigned text_field;
+    uint32_t text_appid;
+    char text[TEXT_EDITOR_BYTES+1];
+    int sound;                /* APP_SOUND_*: played by the frame loop while "Dźwięki interfejsu" is on */
+} AppActions;
+
+uint32_t app_shell_cover_appid(const AppShell *shell,const Navigation *nav,const NetworkStatus *network);
+void app_shell_init(AppShell *shell);
+/* USB keyboard events for the next app_shell_update(_ui): typed text goes to the open keyboard (search, NAV_TEXT field),
+ * Enter applies, Esc cancels; in the UI 2.0 library a typed character opens the search with it (docs/TEXT_INPUT.md). */
+void app_shell_keys(AppShell *shell,const KbdEvent *keys,unsigned count);
+/* Legacy controller (Navigation.ui2 == 0); same as app_shell_update_ui with no model. */
+AppActions app_shell_update(AppShell *shell,Navigation *nav,const Navigation *before,const NetworkStatus *network);
+/* Both controllers; model (UI 2.0 data from ui_bridge) is required when nav->ui2. */
+AppActions app_shell_update_ui(AppShell *shell,Navigation *nav,const Navigation *before,const NetworkStatus *network,
+                               const UiModel *model);
+/* Rows of the current UI 2.0 list view (feed nav_list before nav_update). Konto Steam (NAV_LOGIN): its buttons,
+ * APP_LOGIN_BUTTONS with "Synchronizuj bibliotekę" (APP_LOGIN_SYNC) while signed in, else 4. */
+unsigned app_shell_list_count(const AppShell *shell,const Navigation *nav,const UiModel *model);
+/* Konto Steam (docs/STEAM_LIBRARY_SYNC.md): buttons 0..3 (2x2: sign in, check, library/cancel, sign out), then the full-width
+ * "Synchronizuj bibliotekę" row while the account is signed in (app_shell_steam_sync_row). */
+#define APP_LOGIN_SYNC 4u
+#define APP_LOGIN_BUTTONS 5u
+int app_shell_steam_sync_row(const UiModel *model);
+/* A Steam library sync may start now (signed in, the worker idle, no sync or automatic retry pending). */
+int app_shell_steam_sync_ready(const NetworkStatus *network);
+/* Konto Steam's sync row: label and its value ("Trwa…", "Ponów", "", ...); value may be "". Never NULL. */
+const char *app_shell_steam_sync_label(const UiModel *model,char *value,size_t capacity);
+/* AppID shown by the current/underlying UI 2.0 game view (detail request), 0 none. */
+uint32_t app_shell_game(const AppShell *shell,const Navigation *nav);
+/* Text of a menu row in the app language (catalogue, UI thread) (dynamic for favourite/sort/tab); value may be
+ * "" (right-aligned secondary text). Never NULL. */
+const char *app_shell_item_label(const AppShell *shell,const UiModel *model,unsigned index,char *value,size_t capacity);
+/* Name of a library tab ("Wszystkie", ...), "" when invalid. */
+const char *app_shell_tab_label(int tab);
+/* Controls editor row (logical APP_PROFILE_*): label (app language), value text into value ("" none). Never NULL. */
+const char *app_shell_profile_row(const UiModel *model,unsigned row,char *value,size_t capacity);
+/* Visible rows of the controls editor for the installed runtime, and the logical row of a visible one (APP_PROFILE_ALL_ROWS
+ * past the end). */
+unsigned app_shell_profile_rows(const UiModel *model);
+unsigned app_shell_profile_logical(const UiModel *model,unsigned visible);
+/* Rows of the "Profil gry" hub: APP_GP_ROWS, without "Moje presety" when the build has no presets op. */
+unsigned app_shell_game_profile_rows(const UiModel *model);
+/* "Profil gry" hub and runtime options rows: label, value into value ("" none). Never NULL. */
+const char *app_shell_game_profile_row(const UiModel *model,unsigned row,char *value,size_t capacity);
+const char *app_shell_runtime_row(const UiModel *model,unsigned row,char *value,size_t capacity);
+/* Row enabled (CPU only for 32-bit or unknown executables, pickers need the installed files). */
+int app_shell_runtime_row_enabled(const UiModel *model,unsigned row);
+/* Visible "Opcje runtime" rows for the installed runtime, and the logical row (APP_RT_*) of a visible one (APP_RT_ALL_ROWS past
+ * the end). */
+unsigned app_shell_runtime_rows(const UiModel *model);
+unsigned app_shell_runtime_logical(const UiModel *model,unsigned visible);
+/* PROVIDER_* the player has to sign in to before appid starts (its platform's account is not known), -1 none. */
+int app_shell_sign_in_needed(const NetworkStatus *network,const UiModel *model,uint32_t appid);
+/* Short state (app language) of a Home tile (UI_TILE_*, "" unknown) and its full sentence for the details screen. */
+const char *app_shell_tile_text(int tile);
+const char *app_shell_tile_line(int tile);
+/* Rows of NAV_PICK for a kind (Automatycznie + the listed files/folders/languages). */
+unsigned app_shell_pick_count(const UiModel *model,int kind);
+/* Row of the current choice in NAV_PICK (0 = automatic or not listed). */
+unsigned app_shell_pick_current(const UiModel *model,int kind);
+/* NAV_META rows: the results of the search of the game on screen (0 while searching / failed). */
+unsigned app_shell_meta_rows(const AppShell *shell,const UiModel *model);
+/* NAV_COVER rows: the picker's candidates, then "Przywróć okładkę Steam". */
+unsigned app_shell_cover_rows(const UiModel *model);
+/* Row of the picker's "Szukaj inną nazwą…" card (a game outside Steam, a SteamGridDB key saved, the listing ended; the
+ * last row, after "Przywróć okładkę"), or -1 when the picker has none. */
+int app_shell_cover_search_row(const UiModel *model);
+/* Label (app language) of a picker candidate kind (UI_PICK_KIND_*). */
+const char *app_shell_cover_kind_label(int kind);
+/* 1 when typed is an Epic authorization code: 32 hexadecimal characters, surrounding spaces/quotes and case tolerated
+ * (epic_auth_code_normalize; app_shell has no link dependency on it). */
+int app_shell_epic_code_valid(const char *typed);
+/* 1 when typed looks like what GOG's login gives (the same rules as gog_auth_code_extract, no link dependency): the
+ * redirect address https://embed.gog.com|www.gog.com/on_login_success?...code=<code>... or the bare code; code 16..256
+ * characters of [A-Za-z0-9_-] (%XX decoded in the address); surrounding spaces/quotes tolerated. */
+int app_shell_gog_code_valid(const char *typed);
+/* Text (app language) of the NAV_TEXT error of the editor ("" none). */
+const char *app_shell_text_error(const AppShell *shell);
+/* Key picker (NAV_KEYS): binding and label of key index (< NAV_KEY_MAX),
+ * index of a binding (-1 when not on the picker). Keys NAV_KEY_COUNT..NAV_KEY_MAX-1 are the runtime .6 mouse values
+ * (side buttons, wheel notches): app_shell_key_count shows them only for a runtime with UI_RUNTIME_CAP_MOUSE_WHEEL. */
+uint16_t app_shell_key_binding(unsigned index);
+const char *app_shell_key_label(unsigned index);
+int app_shell_key_index(uint16_t binding);
+unsigned app_shell_key_count(const UiModel *model);   /* NAV_KEY_COUNT, or NAV_KEY_MAX with the mouse_wheel capability */
+/* Display text of a binding ("Spacja", "Mysz: lewy", "—" none, "VK 0x5B"). */
+void app_shell_binding_label(uint16_t binding,char *out,size_t capacity);
+#endif

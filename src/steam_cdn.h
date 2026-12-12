@@ -1,0 +1,42 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Steam CDN client: keep-alive HTTPS (public CA bundle), chunk processing.
+ * One SteamCdn = one persistent connection; use one per download thread. */
+#ifndef PS5PCGL_STEAM_CDN_H
+#define PS5PCGL_STEAM_CDN_H
+#include <stdatomic.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "steam_depot.h"
+#include "steam_manifest.h"
+typedef struct SteamCdn SteamCdn;
+SteamCdn *steam_cdn_create(const SteamCdnServer *server,atomic_int *cancelled);
+void steam_cdn_destroy(SteamCdn *cdn);
+/* A connection to host (lowercase name, HTTPS port 443) whose requests may use any absolute path (Epic CDN:
+ * "/Builds/.../ChunksV4/..."). Same keep-alive client, limits and secrecy rules as steam_cdn_create. */
+SteamCdn *steam_cdn_create_host(const char *host,atomic_int *cancelled);
+/* GET path (must start with "/depot/", or any "/..." for steam_cdn_create_host); body bounded by limit (managed memory,
+ * caller memory_free). Reconnects once on a closed keep-alive connection.
+ * 0 with *status set (any HTTP status), or STEAM_IO_*. */
+int steam_cdn_get(SteamCdn *cdn,const char *path,size_t limit,unsigned char **body,size_t *size,int *status);
+/* Paths: "/depot/<id>/manifest/<gid>/5/<code>" and "/depot/<id>/chunk/<sha1 hex>". */
+int steam_cdn_manifest_path(uint32_t depot,uint64_t gid,uint64_t code,char *out,size_t capacity);
+int steam_cdn_chunk_path(uint32_t depot,const unsigned char sha[20],char *out,size_t capacity);
+/* Decrypts (steam_symm_decrypt), decompresses (PK zip / VZa LZMA / VSZa zstd)
+ * and verifies size, Steam Adler-32 and SHA-1 against ref. out must hold
+ * ref->size_original bytes. scratch must hold size bytes (decrypt buffer).
+ * 0 ok; STEAM_IO_PROTOCOL on any mismatch. */
+int steam_chunk_process(const unsigned char *data,size_t size,const unsigned char key[32],const SteamChunkRef *ref,unsigned char *scratch,unsigned char *out);
+/* ---- WP-C backward-compatible extensions (docs/STEAM_CDN.md) ---- */
+/* steam_chunk_process without a scratch buffer: data (size bytes) is decrypted in place and its
+ * contents are destroyed; out must not overlap data. Same checks and results. */
+int steam_chunk_process_inplace(unsigned char *data,size_t size,const unsigned char key[32],const SteamChunkRef *ref,unsigned char *out);
+/* Largest chunk accepted by steam_chunk_process (size_original and size_compressed). */
+#define STEAM_CHUNK_MAX_SIZE (16u*1024u*1024u)
+/* Like steam_cdn_get, but a 2xx body is written into the caller's buffer (no allocation);
+ * a body larger than capacity is STEAM_IO_LIMIT. For non-2xx statuses *size is 0. */
+int steam_cdn_get_into(SteamCdn *cdn,const char *path,unsigned char *buffer,size_t capacity,size_t *size,int *status);
+/* Retry-After (delta seconds, capped at 3600) of the last response; 0 when absent. */
+unsigned steam_cdn_retry_after(const SteamCdn *cdn);
+typedef struct {uint64_t requests,connections,reconnects,body_bytes;} SteamCdnStats;
+void steam_cdn_stats(const SteamCdn *cdn,SteamCdnStats *out);
+#endif

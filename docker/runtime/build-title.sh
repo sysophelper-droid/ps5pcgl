@@ -1,0 +1,158 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# PS5Steam - build the prospero-win title (PPSA99995 eboot.bin) from v0.2.0
+# plus our fork patches, and the Lapy one-shot helper for PPSA99587, inside
+# docker/runtime/Dockerfile.title (scripts/runtime_build.py title|lapy).
+#
+#   build-title.sh title   fork eboot.bin -> /out/title/
+#   build-title.sh control unpatched v0.2.0 eboot.bin -> /out/control/ (compared
+#                          with the release's eboot.bin: is this environment
+#                          faithful to upstream's?)
+#   build-title.sh lapy    lapy.elf for PPSA99587 (+ PPSA99995 control build,
+#                          compared with the release's lapy.elf) -> /out/lapy/
+#
+# Mounts: /downloads (read-only: SDK v0.42 zip, zlib tarball), /patches
+# (read-only: third_party/prospero-win/patches), /out. Work tree: /work.
+# Inputs (environment): PW_REPOSITORY PW_COMMIT FOUNDATION_REPOSITORY
+# FOUNDATION_COMMIT SDK_ZIP SDK_SHA256 ZLIB_TARBALL LAPY_REPOSITORY LAPY_COMMIT
+# LAPY_TITLE.
+set -euo pipefail
+
+fail() { echo "build-title: $*" >&2; exit 1; }
+log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" | tee -a /out/progress.log; }
+: "${PW_REPOSITORY:?}" "${PW_COMMIT:?}" "${FOUNDATION_REPOSITORY:?}" "${FOUNDATION_COMMIT:?}"
+: "${SDK_ZIP:?}" "${SDK_SHA256:?}" "${ZLIB_TARBALL:?}"
+mode=${1:?usage: build-title.sh title|control|lapy}
+mkdir -p /out /work
+
+fetch() { # fetch DIR REPOSITORY COMMIT: a clean checkout of exactly COMMIT
+    local dir=$1 repo=$2 commit=$3
+    if [[ $(git -C "$dir" rev-parse HEAD 2>/dev/null || true) != "$commit" ]]; then
+        rm -rf "$dir"; git init -q "$dir"
+        git -C "$dir" fetch -q --depth 1 "$repo" "$commit" || fail "cannot fetch $commit from $repo"
+        git -C "$dir" checkout -q --detach FETCH_HEAD
+    fi
+    git -C "$dir" checkout -q --force --detach "$commit"
+    git -C "$dir" clean -q -fdx
+    [[ $(git -C "$dir" rev-parse HEAD) == "$commit" ]] || fail "$repo: checkout is not $commit"
+}
+
+# The SDK the foundation and the Lapy helper pin (v0.42), from the local
+# download checked against the pin, never fetched by the build itself.
+sdk_ready() {
+    local sdk=/work/sdk/ps5-payload-sdk
+    if [[ ! -x $sdk/bin/prospero-lld ]]; then
+        echo "$SDK_SHA256  /downloads/$SDK_ZIP" | sha256sum --check --strict --quiet || fail "SDK zip hash"
+        rm -rf /work/sdk; mkdir -p /work/sdk; unzip -q "/downloads/$SDK_ZIP" -d /work/sdk
+    fi
+    [[ -x $sdk/bin/prospero-lld ]] || fail "SDK incomplete"
+    echo "$sdk"
+}
+
+foundation_ready() {
+    local f=/work/foundation sdk
+    sdk=$(sdk_ready)
+    fetch "$f" "$FOUNDATION_REPOSITORY" "$FOUNDATION_COMMIT"
+    mkdir -p "$f/.deps/native/zlib"
+    ln -sfn "$sdk" "$f/.deps/native/ps5-payload-sdk"
+    cp "/downloads/$ZLIB_TARBALL" "$f/.deps/native/zlib/$ZLIB_TARBALL"
+    bash "$f/tools/setup-native-dependencies.sh" --skip-sdk > /out/foundation-deps.log 2>&1 || fail "foundation deps"
+    bash "$f/tools/rebuild-libc.sh" > /out/foundation-libc.log 2>&1 || fail "foundation libc.prx"
+}
+
+build_title() { # build_title OUTDIR [patches...]
+    local out=$1; shift
+    local tree=/work/prospero-win
+    fetch "$tree" "$PW_REPOSITORY" "$PW_COMMIT"
+    for patch in "$@"; do
+        # Fixed identities and dates: the same patches give the same commit
+        # ids, so the title's PW_BUILD_ID is reproducible.
+        GIT_COMMITTER_NAME=sysophelper GIT_COMMITTER_EMAIL=sysophelper@gmail.com \
+            git -C "$tree" am -q --committer-date-is-author-date "$patch" || fail "patch does not apply: $patch"
+    done
+    rm -rf "$out"; mkdir -p "$out"
+    (cd "$tree" && PW_FOUNDATION_READY=1 PS5_NATIVE_FOUNDATION=/work/foundation PS5_CLANG=clang-18 \
+        bash tools/build_native.sh) > "$out/build_native.log" 2>&1 || { tail -30 "$out/build_native.log" >&2; fail "title build failed"; }
+    cp "$tree/dist/PPSA99995/eboot.bin" "$out/eboot.bin"
+    # PEERS C39 (children, fork patches with Wine 1160-1162): the loader of programs a game starts, beside the eboot
+    if [[ -f $tree/dist/PPSA99995/pw_child.elf ]]; then cp "$tree/dist/PPSA99995/pw_child.elf" "$out/pw_child.elf"; fi
+    cp "$tree/build/native/PW_DYNAMIC_IMPORTS.txt" "$out/" 2>/dev/null || true
+    git -C "$tree" log --format='%H %s' "$PW_COMMIT..HEAD" > "$out/patches.txt"
+    git -C "$tree" rev-parse HEAD > "$out/build_id.txt"
+    (cd "$out" && sha256sum eboot.bin > SHA256SUMS && if [[ -f pw_child.elf ]]; then sha256sum pw_child.elf > pw_child.elf.sha256; fi)
+    # The fork's own host tests for what the patches touch (Linux: getdents).
+    if [[ $# -gt 0 ]]; then
+        make -C "$tree" -s CC=clang-18 build/host/test_pw_wine_launch build/host/test_pw_title_return \
+            build/host/test_pw_profile_catalog build/host/test_pw_wine_library build/host/test_pw_game_profile \
+            build/host/test_pw_wine_display build/host/test_pw_pad_ps5 build/host/test_pw_dualsense build/host/test_pw_stall \
+            build/host/test_pw_game_ini build/host/test_pw_wine_sink build/host/test_pw_title_sandbox build/host/test_pw_audio_mix \
+            build/host/test_pw_audio_ps5 build/host/test_pw_memory_guard build/host/test_pw_session_state \
+            build/host/test_pw_overlay build/host/test_pw_base_layers build/host/test_pw_url \
+            build/host/test_pw_videoout_quiesce \
+            build/host/test_pw_children_run build/host/test_pw_children_wire build/host/test_pw_children_budget build/host/test_pw_children_dmem build/host/test_pw_children_log build/host/test_pw_log_redact build/host/test_pw_children_helper \
+            build/host/test_pw_children_fault build/host/test_pw_wine_start build/host/test_pw_prx_elf \
+            build/host/test_pw_wine_d3d_config build/host/test_pw_hid_ps5 build/host/test_pw_netctl build/host/test_pw_netctl_ps5 \
+            > "$out/host_tests.log" 2>&1 || fail "fork host tests did not build"
+        for test in test_pw_wine_launch test_pw_title_return test_pw_profile_catalog test_pw_wine_library \
+                    test_pw_game_profile test_pw_wine_display test_pw_pad_ps5 test_pw_dualsense test_pw_stall \
+                    test_pw_game_ini test_pw_wine_sink test_pw_title_sandbox test_pw_audio_mix \
+                    test_pw_audio_ps5 test_pw_memory_guard test_pw_session_state test_pw_overlay test_pw_base_layers test_pw_url \
+                    test_pw_videoout_quiesce test_pw_children_run test_pw_children_wire test_pw_children_budget test_pw_children_dmem test_pw_children_log test_pw_log_redact test_pw_children_helper \
+                    test_pw_children_fault test_pw_wine_start test_pw_prx_elf \
+                    test_pw_wine_d3d_config test_pw_hid_ps5 test_pw_netctl test_pw_netctl_ps5; do
+            "$tree/build/host/$test" >> "$out/host_tests.log" 2>&1 || fail "fork host test failed: $test"
+        done
+        python3 "$tree/tests/test_native_contract.py" >> "$out/host_tests.log" 2>&1 || fail "native contract"
+        python3 "$tree/tests/test_title_identity.py" >> "$out/host_tests.log" 2>&1 || fail "title identity"
+        # Fork 0060 (upstream #698): every way out drains VideoOut's flips first.
+        python3 "$tree/tests/test_display_quiesce_wiring.py" >> "$out/host_tests.log" 2>&1 || fail "display quiesce wiring"
+    fi
+    {
+        echo "prospero-win: $PW_REPOSITORY $PW_COMMIT + $# patch(es)"
+        echo "foundation: $FOUNDATION_REPOSITORY $FOUNDATION_COMMIT"
+        echo "sdk: $SDK_ZIP $SDK_SHA256"
+        echo "clang: $(clang-18 --version | head -1)"
+        echo "build_id: $(cat "$out/build_id.txt")"
+    } > "$out/PROVENANCE.txt"
+}
+
+case $mode in
+title)
+    log "title: foundation"; foundation_ready
+    log "title: fork build"
+    shopt -s nullglob; patches=(/patches/*.patch); shopt -u nullglob
+    [[ ${#patches[@]} -gt 0 ]] || fail "no patches in /patches"
+    build_title /out/title "${patches[@]}"
+    log "title: $(cut -c1-64 /out/title/SHA256SUMS)"
+    ;;
+control)
+    log "control: foundation"; foundation_ready
+    log "control: unpatched v0.2.0 build"
+    build_title /out/control
+    log "control: $(cut -c1-64 /out/control/SHA256SUMS)"
+    ;;
+lapy)
+    : "${LAPY_REPOSITORY:?}" "${LAPY_COMMIT:?}" "${LAPY_TITLE:?}"
+    sdk=$(sdk_ready)
+    fetch /work/prospero-win "$PW_REPOSITORY" "$PW_COMMIT"   # ps5log client (native/ps5log)
+    fetch /work/lapy "$LAPY_REPOSITORY" "$LAPY_COMMIT"
+    rm -rf /out/lapy; mkdir -p /out/lapy
+    for title in "$LAPY_TITLE" PPSA99995; do
+        log "lapy: helper for $title"
+        (cd /work/lapy && PS5_PAYLOAD_SDK="$sdk" python3 tools/build_owned_daemon.py --sdk "$sdk" \
+            --logging-client /work/prospero-win/native/ps5log --elf-helper --title "$title") \
+            > "/out/lapy/build-$title.log" 2>&1 || { tail -20 "/out/lapy/build-$title.log" >&2; fail "lapy build $title"; }
+        mkdir -p "/out/lapy/$title"
+        cp "/work/lapy/build/owned_root_helper-$title/"{lapy.elf,lapy-manifest.json,manifest.json} "/out/lapy/$title/"
+    done
+    (cd /out/lapy && sha256sum */lapy.elf > SHA256SUMS)
+    {
+        echo "lapy: $LAPY_REPOSITORY $LAPY_COMMIT"
+        echo "logging client: $PW_REPOSITORY $PW_COMMIT native/ps5log"
+        echo "sdk: $SDK_ZIP $SDK_SHA256"
+        echo "clang: $(clang-18 --version | head -1)"
+    } > /out/lapy/PROVENANCE.txt
+    log "lapy: $(tr '\n' ' ' < /out/lapy/SHA256SUMS)"
+    ;;
+*) fail "unknown mode $mode" ;;
+esac

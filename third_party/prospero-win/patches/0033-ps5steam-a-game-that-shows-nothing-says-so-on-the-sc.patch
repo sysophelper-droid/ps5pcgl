@@ -1,0 +1,830 @@
+From 1ff984faa860fd23eb14957f785a395be6a2cf84 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 1 Nov 2026 22:00:00 +0100
+Subject: [PATCH 33/35] ps5steam: a game that shows nothing says so on the
+ screen
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A first start can compile shaders for minutes with only the loading
+spinner on the screen, and a hung game leaves its last frame there: the
+player cannot tell waiting from a hang. The title now counts a frame as
+one the game put (GDI) or its swapchain presenting (RADV's VideoOut WSI
+stays busy for 150 ms after a swapchain's flip, and the title's own flips
+leave it idle), and after 10 s without one (native/pw_stall.h):
+
+- before the game has shown anything, the loading spinner gets
+  "Przygotowywanie gry… M:SS" (since the start) and "(pierwsze
+  uruchomienie może potrwać kilka minut)";
+- once its swapchain has presented, a black screen with "Gra nie
+  odpowiada od M:SS" (since the last frame), through RADV's WSI while it
+  is idle, redrawn every 250 ms;
+- both with "Options + Create (1 s) — zamknij grę".
+
+The first new frame ends it. A GDI-only game redraws only what changed, so
+it never counts as frozen. The text is drawn with the file's own 5x10 dot
+font (ASCII, ąćęłńóśźż, the ellipsis and the em dash): the title has no
+font with Polish letters. [debug] env = PW_STALL_OVERLAY=0 turns the
+overlay off. Log: "PW_WINE64 stall start|end kind=first|frozen
+after_ms=...", "PW_WINE64 vk presenting=0|1 at_ms=..." (the first 40
+changes), "PW_WINE64 stall watch ...".
+
+At 20 s of one stall, once, a detached title thread asks Wine where its
+threads are (__wine_ps5_thread_dump, Wine patch 0995, when ntdll has it)
+and logs them twice, 5 s apart: "PW_WINE64 stall threads n=...", a line
+per thread (CPU time and its change since the first round, where the
+signal found it, the pc as image+rva, return addresses on its stack) and
+the images. PW_STALL_DUMP=0 turns it off.
+---
+ Makefile              |   3 +-
+ native/pw_stall.c     | 319 ++++++++++++++++++++++++++++++++++++++++++
+ native/pw_stall.h     | 100 +++++++++++++
+ native/wine64_main.c  | 123 ++++++++++++++++
+ tests/test_pw_stall.c | 137 ++++++++++++++++++
+ tools/build_native.sh |   2 +-
+ 6 files changed, 682 insertions(+), 2 deletions(-)
+ create mode 100644 native/pw_stall.c
+ create mode 100644 native/pw_stall.h
+ create mode 100644 tests/test_pw_stall.c
+
+diff --git a/Makefile b/Makefile
+index f18a1b0..20ebd66 100644
+--- a/Makefile
++++ b/Makefile
+@@ -73,6 +73,7 @@ $(eval $(call test_rule,test_vk_wire,tests/test_vk_wire.c wine/ps5/pw_vk_wire.c
+ $(eval $(call test_rule,test_pw_wine_library,tests/test_pw_wine_library.c native/pw_wine_library.c src/pw_game_profile.c src/pw_app_profile.c src/pw_profile_catalog.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_hid,tests/test_pw_hid.c src/pw_hid.c,))
+ $(eval $(call test_rule,test_pw_spinner,tests/test_pw_spinner.c src/pw_spinner.c,))
++$(eval $(call test_rule,test_pw_stall,tests/test_pw_stall.c native/pw_stall.c,))
+ $(eval $(call test_rule,test_pw_file_limits,tests/test_pw_file_limits.c native/pw_file_limits.c,))
+ $(eval $(call test_rule,test_pw_hid_ps5,tests/test_pw_hid_ps5.c native/pw_hid_ps5.c src/pw_hid.c,-DPW_HID_PS5_HOST_TEST))
+ $(eval $(call test_rule,test_pw_wine_display,tests/test_pw_wine_display.c native/pw_wine_display.c src/pw_game_profile.c src/pw_app_profile.c src/pw_script_input.c,-pthread))
+@@ -147,7 +148,7 @@ $(eval $(call test_rule,test_pw_key_shared,tests/test_pw_key_shared.c,))
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+-	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_wine_dl test_pw_wine_sink test_pw_dualsense \
++	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_wine_dl test_pw_wine_sink test_pw_dualsense \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+diff --git a/native/pw_stall.c b/native/pw_stall.c
+new file mode 100644
+index 0000000..7a5df36
+--- /dev/null
++++ b/native/pw_stall.c
+@@ -0,0 +1,319 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "pw_stall.h"
++#include <stdio.h>
++#include <string.h>
++
++void pw_stall_init(PwStall *stall, uint64_t now_ns)
++{
++    memset(stall, 0, sizeof(*stall));
++    stall->started_ns = now_ns;
++}
++
++unsigned pw_stall_tick(PwStall *stall, uint64_t now_ns, int content, int frame, int watch_frozen,
++                       uint64_t *after_ms)
++{
++    unsigned events = 0;
++    int want = PW_STALL_NONE;
++    uint64_t since = 0;
++
++    if (!stall->content && content) {
++        stall->content = 1;
++        stall->last_ns = now_ns;
++    }
++    if (stall->content && frame) stall->last_ns = now_ns;
++    if (!stall->content) {
++        since = stall->started_ns;
++        if (now_ns - since >= (uint64_t)PW_STALL_AFTER_MS * 1000000u) want = PW_STALL_FIRST;
++    } else if (watch_frozen && stall->last_ns) {
++        since = stall->last_ns;
++        if (now_ns - since >= (uint64_t)PW_STALL_AFTER_MS * 1000000u) want = PW_STALL_FROZEN;
++    }
++    if (stall->kind != PW_STALL_NONE && want != stall->kind) {
++        if (after_ms) *after_ms = (now_ns - stall->since_ns) / 1000000u;
++        stall->kind = PW_STALL_NONE;
++        events |= PW_STALL_ENDED;
++    }
++    if (want != PW_STALL_NONE && stall->kind == PW_STALL_NONE) {
++        stall->kind = want;
++        stall->since_ns = since;
++        stall->count++;
++        if (after_ms) *after_ms = (now_ns - since) / 1000000u;
++        events |= PW_STALL_BEGUN;
++    }
++    if (stall->kind != PW_STALL_NONE && !stall->dumped &&
++        now_ns - stall->since_ns >= (uint64_t)PW_STALL_DUMP_MS * 1000000u) {
++        stall->dumped = 1;
++        events |= PW_STALL_DUMP;
++    }
++    return events;
++}
++
++uint64_t pw_stall_elapsed_ms(const PwStall *stall, uint64_t now_ns)
++{
++    return stall->kind == PW_STALL_NONE || now_ns < stall->since_ns ? 0 : (now_ns - stall->since_ns) / 1000000u;
++}
++
++const char *pw_stall_kind_name(int kind)
++{
++    return kind == PW_STALL_FIRST ? "first" : kind == PW_STALL_FROZEN ? "frozen" : "none";
++}
++
++void pw_stall_lines(int kind, uint64_t elapsed_ms, char line0[64], const char *lines[3])
++{
++    unsigned long long seconds = elapsed_ms / 1000u;
++
++    lines[0] = lines[1] = lines[2] = NULL;
++    line0[0] = 0;
++    if (kind == PW_STALL_NONE) return;
++    snprintf(line0, 64, kind == PW_STALL_FIRST ? "Przygotowywanie gry\xe2\x80\xa6 %llu:%02llu" :
++             "Gra nie odpowiada od %llu:%02llu", seconds / 60u, seconds % 60u);
++    lines[0] = line0;
++    lines[1] = kind == PW_STALL_FIRST ? "(pierwsze uruchomienie mo\xc5\xbc" "e potrwa\xc4\x87 kilka minut)" : NULL;
++    lines[2] = "Options + Create (1 s) \xe2\x80\x94 zamknij gr\xc4\x99";
++}
++
++/* ---- the font ------------------------------------------------------------ */
++
++/* Ten rows of five dots, bit 4 the leftmost column: capitals and digits on
++ * rows 1-7, small letters' bodies on rows 3-7, accents on rows 1-2,
++ * descenders and ogoneks on rows 8-9. Original to this file. */
++typedef struct PwStallGlyph { uint32_t code; uint8_t rows[10]; } PwStallGlyph;
++static const PwStallGlyph pw_stall_glyphs[] = {
++    { 0x0020, { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 } },  /*   */
++    { 0x0021, { 0x00, 0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04, 0x00, 0x00 } },  /* ! */
++    { 0x0028, { 0x00, 0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02, 0x00, 0x00 } },  /* ( */
++    { 0x0029, { 0x00, 0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08, 0x00, 0x00 } },  /* ) */
++    { 0x002b, { 0x00, 0x00, 0x00, 0x04, 0x04, 0x1f, 0x04, 0x04, 0x00, 0x00 } },  /* + */
++    { 0x002c, { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x08, 0x00 } },  /* , */
++    { 0x002d, { 0x00, 0x00, 0x00, 0x00, 0x00, 0x0e, 0x00, 0x00, 0x00, 0x00 } },  /* - */
++    { 0x002e, { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00 } },  /* . */
++    { 0x002f, { 0x00, 0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10, 0x00, 0x00 } },  /* / */
++    { 0x0030, { 0x00, 0x0e, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0e, 0x00, 0x00 } },  /* 0 */
++    { 0x0031, { 0x00, 0x04, 0x0c, 0x04, 0x04, 0x04, 0x04, 0x0e, 0x00, 0x00 } },  /* 1 */
++    { 0x0032, { 0x00, 0x0e, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1f, 0x00, 0x00 } },  /* 2 */
++    { 0x0033, { 0x00, 0x1f, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0e, 0x00, 0x00 } },  /* 3 */
++    { 0x0034, { 0x00, 0x02, 0x06, 0x0a, 0x12, 0x1f, 0x02, 0x02, 0x00, 0x00 } },  /* 4 */
++    { 0x0035, { 0x00, 0x1f, 0x10, 0x1e, 0x01, 0x01, 0x11, 0x0e, 0x00, 0x00 } },  /* 5 */
++    { 0x0036, { 0x00, 0x06, 0x08, 0x10, 0x1e, 0x11, 0x11, 0x0e, 0x00, 0x00 } },  /* 6 */
++    { 0x0037, { 0x00, 0x1f, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08, 0x00, 0x00 } },  /* 7 */
++    { 0x0038, { 0x00, 0x0e, 0x11, 0x11, 0x0e, 0x11, 0x11, 0x0e, 0x00, 0x00 } },  /* 8 */
++    { 0x0039, { 0x00, 0x0e, 0x11, 0x11, 0x0f, 0x01, 0x02, 0x0c, 0x00, 0x00 } },  /* 9 */
++    { 0x003a, { 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x04, 0x00, 0x00 } },  /* : */
++    { 0x003f, { 0x00, 0x0e, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04, 0x00, 0x00 } },  /* ? */
++    { 0x0041, { 0x00, 0x0e, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11, 0x00, 0x00 } },  /* A */
++    { 0x0042, { 0x00, 0x1e, 0x11, 0x11, 0x1e, 0x11, 0x11, 0x1e, 0x00, 0x00 } },  /* B */
++    { 0x0043, { 0x00, 0x0e, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0e, 0x00, 0x00 } },  /* C */
++    { 0x0044, { 0x00, 0x1e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1e, 0x00, 0x00 } },  /* D */
++    { 0x0045, { 0x00, 0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f, 0x00, 0x00 } },  /* E */
++    { 0x0046, { 0x00, 0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x10, 0x00, 0x00 } },  /* F */
++    { 0x0047, { 0x00, 0x0e, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0f, 0x00, 0x00 } },  /* G */
++    { 0x0048, { 0x00, 0x11, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11, 0x00, 0x00 } },  /* H */
++    { 0x0049, { 0x00, 0x0e, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0e, 0x00, 0x00 } },  /* I */
++    { 0x004a, { 0x00, 0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0c, 0x00, 0x00 } },  /* J */
++    { 0x004b, { 0x00, 0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11, 0x00, 0x00 } },  /* K */
++    { 0x004c, { 0x00, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1f, 0x00, 0x00 } },  /* L */
++    { 0x004d, { 0x00, 0x11, 0x1b, 0x15, 0x15, 0x11, 0x11, 0x11, 0x00, 0x00 } },  /* M */
++    { 0x004e, { 0x00, 0x11, 0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x00, 0x00 } },  /* N */
++    { 0x004f, { 0x00, 0x0e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e, 0x00, 0x00 } },  /* O */
++    { 0x0050, { 0x00, 0x1e, 0x11, 0x11, 0x1e, 0x10, 0x10, 0x10, 0x00, 0x00 } },  /* P */
++    { 0x0051, { 0x00, 0x0e, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0d, 0x00, 0x00 } },  /* Q */
++    { 0x0052, { 0x00, 0x1e, 0x11, 0x11, 0x1e, 0x14, 0x12, 0x11, 0x00, 0x00 } },  /* R */
++    { 0x0053, { 0x00, 0x0f, 0x10, 0x10, 0x0e, 0x01, 0x01, 0x1e, 0x00, 0x00 } },  /* S */
++    { 0x0054, { 0x00, 0x1f, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x00 } },  /* T */
++    { 0x0055, { 0x00, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e, 0x00, 0x00 } },  /* U */
++    { 0x0056, { 0x00, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0a, 0x04, 0x00, 0x00 } },  /* V */
++    { 0x0057, { 0x00, 0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0a, 0x00, 0x00 } },  /* W */
++    { 0x0058, { 0x00, 0x11, 0x11, 0x0a, 0x04, 0x0a, 0x11, 0x11, 0x00, 0x00 } },  /* X */
++    { 0x0059, { 0x00, 0x11, 0x11, 0x0a, 0x04, 0x04, 0x04, 0x04, 0x00, 0x00 } },  /* Y */
++    { 0x005a, { 0x00, 0x1f, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1f, 0x00, 0x00 } },  /* Z */
++    { 0x0061, { 0x00, 0x00, 0x00, 0x0e, 0x01, 0x0f, 0x11, 0x0f, 0x00, 0x00 } },  /* a */
++    { 0x0062, { 0x00, 0x10, 0x10, 0x1e, 0x11, 0x11, 0x11, 0x1e, 0x00, 0x00 } },  /* b */
++    { 0x0063, { 0x00, 0x00, 0x00, 0x0e, 0x10, 0x10, 0x10, 0x0e, 0x00, 0x00 } },  /* c */
++    { 0x0064, { 0x00, 0x01, 0x01, 0x0f, 0x11, 0x11, 0x11, 0x0f, 0x00, 0x00 } },  /* d */
++    { 0x0065, { 0x00, 0x00, 0x00, 0x0e, 0x11, 0x1f, 0x10, 0x0e, 0x00, 0x00 } },  /* e */
++    { 0x0066, { 0x00, 0x06, 0x08, 0x1e, 0x08, 0x08, 0x08, 0x08, 0x00, 0x00 } },  /* f */
++    { 0x0067, { 0x00, 0x00, 0x00, 0x0f, 0x11, 0x11, 0x11, 0x0f, 0x01, 0x0e } },  /* g */
++    { 0x0068, { 0x00, 0x10, 0x10, 0x16, 0x19, 0x11, 0x11, 0x11, 0x00, 0x00 } },  /* h */
++    { 0x0069, { 0x00, 0x04, 0x00, 0x0c, 0x04, 0x04, 0x04, 0x0e, 0x00, 0x00 } },  /* i */
++    { 0x006a, { 0x00, 0x02, 0x00, 0x06, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0c } },  /* j */
++    { 0x006b, { 0x00, 0x10, 0x10, 0x12, 0x14, 0x18, 0x14, 0x12, 0x00, 0x00 } },  /* k */
++    { 0x006c, { 0x00, 0x0c, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0e, 0x00, 0x00 } },  /* l */
++    { 0x006d, { 0x00, 0x00, 0x00, 0x1a, 0x15, 0x15, 0x15, 0x15, 0x00, 0x00 } },  /* m */
++    { 0x006e, { 0x00, 0x00, 0x00, 0x16, 0x19, 0x11, 0x11, 0x11, 0x00, 0x00 } },  /* n */
++    { 0x006f, { 0x00, 0x00, 0x00, 0x0e, 0x11, 0x11, 0x11, 0x0e, 0x00, 0x00 } },  /* o */
++    { 0x0070, { 0x00, 0x00, 0x00, 0x1e, 0x11, 0x11, 0x11, 0x1e, 0x10, 0x10 } },  /* p */
++    { 0x0071, { 0x00, 0x00, 0x00, 0x0f, 0x11, 0x11, 0x11, 0x0f, 0x01, 0x01 } },  /* q */
++    { 0x0072, { 0x00, 0x00, 0x00, 0x16, 0x19, 0x10, 0x10, 0x10, 0x00, 0x00 } },  /* r */
++    { 0x0073, { 0x00, 0x00, 0x00, 0x0f, 0x10, 0x0e, 0x01, 0x1e, 0x00, 0x00 } },  /* s */
++    { 0x0074, { 0x00, 0x08, 0x08, 0x1e, 0x08, 0x08, 0x09, 0x06, 0x00, 0x00 } },  /* t */
++    { 0x0075, { 0x00, 0x00, 0x00, 0x11, 0x11, 0x11, 0x13, 0x0d, 0x00, 0x00 } },  /* u */
++    { 0x0076, { 0x00, 0x00, 0x00, 0x11, 0x11, 0x11, 0x0a, 0x04, 0x00, 0x00 } },  /* v */
++    { 0x0077, { 0x00, 0x00, 0x00, 0x11, 0x11, 0x15, 0x15, 0x0a, 0x00, 0x00 } },  /* w */
++    { 0x0078, { 0x00, 0x00, 0x00, 0x11, 0x0a, 0x04, 0x0a, 0x11, 0x00, 0x00 } },  /* x */
++    { 0x0079, { 0x00, 0x00, 0x00, 0x11, 0x11, 0x11, 0x11, 0x0f, 0x01, 0x0e } },  /* y */
++    { 0x007a, { 0x00, 0x00, 0x00, 0x1f, 0x02, 0x04, 0x08, 0x1f, 0x00, 0x00 } },  /* z */
++    { 0x00f3, { 0x00, 0x02, 0x04, 0x0e, 0x11, 0x11, 0x11, 0x0e, 0x00, 0x00 } },
++    { 0x0105, { 0x00, 0x00, 0x00, 0x0e, 0x01, 0x0f, 0x11, 0x0f, 0x02, 0x01 } },
++    { 0x0107, { 0x00, 0x02, 0x04, 0x0e, 0x10, 0x10, 0x10, 0x0e, 0x00, 0x00 } },
++    { 0x0119, { 0x00, 0x00, 0x00, 0x0e, 0x11, 0x1f, 0x10, 0x0e, 0x02, 0x01 } },
++    { 0x0142, { 0x00, 0x0c, 0x04, 0x05, 0x06, 0x0c, 0x04, 0x0e, 0x00, 0x00 } },
++    { 0x0144, { 0x00, 0x02, 0x04, 0x16, 0x19, 0x11, 0x11, 0x11, 0x00, 0x00 } },
++    { 0x015b, { 0x00, 0x02, 0x04, 0x0f, 0x10, 0x0e, 0x01, 0x1e, 0x00, 0x00 } },
++    { 0x017a, { 0x00, 0x02, 0x04, 0x1f, 0x02, 0x04, 0x08, 0x1f, 0x00, 0x00 } },
++    { 0x017c, { 0x00, 0x04, 0x00, 0x1f, 0x02, 0x04, 0x08, 0x1f, 0x00, 0x00 } },
++    { 0x2014, { 0x00, 0x00, 0x00, 0x00, 0x00, 0x1f, 0x00, 0x00, 0x00, 0x00 } },
++    { 0x2026, { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x15, 0x00, 0x00 } },
++};
++
++/* The next code point of UTF-8 text, advancing *text; '?' for a malformed
++ * sequence (one byte skipped). */
++static uint32_t next_code(const char **text)
++{
++    const unsigned char *s = (const unsigned char *)*text;
++    uint32_t code;
++    int more;
++
++    if (s[0] < 0x80) { *text += 1; return s[0]; }
++    if ((s[0] & 0xe0) == 0xc0) { code = s[0] & 0x1fu; more = 1; }
++    else if ((s[0] & 0xf0) == 0xe0) { code = s[0] & 0x0fu; more = 2; }
++    else { *text += 1; return '?'; }
++    for (int i = 1; i <= more; i++) {
++        if ((s[i] & 0xc0) != 0x80) { *text += 1; return '?'; }
++        code = code << 6 | (s[i] & 0x3fu);
++    }
++    *text += 1 + more;
++    return code;
++}
++
++static const PwStallGlyph *glyph(uint32_t code)
++{
++    const PwStallGlyph *unknown = NULL;
++
++    for (size_t i = 0; i < sizeof(pw_stall_glyphs) / sizeof(pw_stall_glyphs[0]); i++) {
++        if (pw_stall_glyphs[i].code == code) return &pw_stall_glyphs[i];
++        if (pw_stall_glyphs[i].code == '?') unknown = &pw_stall_glyphs[i];
++    }
++    return unknown;
++}
++
++uint32_t pw_stall_text_width(const char *text, uint32_t scale)
++{
++    uint32_t glyphs = 0;
++
++    while (text && *text) {
++        (void)next_code(&text);
++        glyphs++;
++    }
++    return glyphs ? (glyphs * 6u - 1u) * scale : 0;
++}
++
++static void fill(uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride, int32_t x, int32_t y,
++                 int32_t w, int32_t h, uint32_t colour)
++{
++    for (int32_t j = y < 0 ? 0 : y; j < y + h && j < (int32_t)height; j++)
++        for (int32_t i = x < 0 ? 0 : x; i < x + w && i < (int32_t)width; i++)
++            pixels[(size_t)j * stride + (uint32_t)i] = colour;
++}
++
++void pw_stall_text(uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride, int32_t x, int32_t y,
++                   const char *text, uint32_t scale, uint32_t colour)
++{
++    while (text && *text) {
++        const PwStallGlyph *g = glyph(next_code(&text));
++        for (int32_t row = 0; g && row < 10; row++)
++            for (int32_t col = 0; col < 5; col++)
++                if (g->rows[row] & (0x10u >> col))
++                    fill(pixels, width, height, stride, x + col * (int32_t)scale, y + row * (int32_t)scale,
++                         (int32_t)scale, (int32_t)scale, colour);
++        x += 6 * (int32_t)scale;
++    }
++}
++
++void pw_stall_draw(uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride, int kind,
++                   uint64_t elapsed_ms)
++{
++    char line0[64];
++    const char *lines[3];
++    /* sizes for the spinner's 960x540, which the screen shows twice as large */
++    const uint32_t big = height >= 1080 ? 6 : 3, small = height >= 1080 ? 4 : 2;
++    const uint32_t colours[3] = { 0xffffffu, 0xb4b4b4u, 0xb4b4b4u };
++    int32_t y = (int32_t)(height * 62u / 100u);
++
++    pw_stall_lines(kind, elapsed_ms, line0, lines);
++    if (!lines[0]) return;
++    int32_t band = 0;
++    for (int i = 0; i < 3; i++) if (lines[i]) band += (int32_t)(12 * (i ? small : big));
++    fill(pixels, width, height, stride, 0, y - (int32_t)(2 * small), (int32_t)width, band + (int32_t)(2 * small),
++         0x101010u);
++    for (int i = 0; i < 3; i++) {
++        uint32_t scale = i ? small : big;
++        if (!lines[i]) continue;
++        pw_stall_text(pixels, width, height, stride, ((int32_t)width - (int32_t)pw_stall_text_width(lines[i], scale)) / 2,
++                      y, lines[i], scale, colours[i]);
++        y += (int32_t)(12 * scale);
++    }
++}
++
++/* ---- the threads' dump ----------------------------------------------------- */
++
++const char *pw_stall_dump_where(uint32_t where)
++{
++    return where == 1 ? "win" : where == 2 ? "syscall" : where == 3 ? "handler" : "none";
++}
++
++void pw_stall_dump_address(const PwStallDump *dump, uint64_t address, char *out, size_t size)
++{
++    for (uint32_t i = 0; dump && i < dump->images && i < PW_STALL_DUMP_IMAGES; i++) {
++        const PwStallDumpImage *image = &dump->image[i];
++        if (address >= image->base && address - image->base < image->size) {
++            char name[33];
++            memcpy(name, image->name, sizeof(image->name));
++            name[32] = 0;
++            if (name[0]) snprintf(out, size, "%s+0x%llx", name, (unsigned long long)(address - image->base));
++            else snprintf(out, size, "0x%llx+0x%llx", (unsigned long long)image->base,
++                          (unsigned long long)(address - image->base));
++            return;
++        }
++    }
++    snprintf(out, size, "0x%llx", (unsigned long long)address);
++}
++
++size_t pw_stall_dump_line(const PwStallDump *dump, uint32_t i, const PwStallDump *previous, char *out, size_t size)
++{
++    const PwStallDumpThread *t;
++    char cpu[24] = "-", dcpu[24] = "-", where[64];
++    size_t used;
++    int n;
++
++    if (!dump || i >= dump->count || i >= PW_STALL_DUMP_THREADS || !out || !size) return 0;
++    t = &dump->threads[i];
++    if (t->cpu_ns >= 0) snprintf(cpu, sizeof(cpu), "%lld", (long long)(t->cpu_ns / 1000000));
++    for (uint32_t j = 0; previous && t->cpu_ns >= 0 && j < previous->count && j < PW_STALL_DUMP_THREADS; j++)
++        if (previous->threads[j].tid == t->tid && previous->threads[j].cpu_ns >= 0) {
++            snprintf(dcpu, sizeof(dcpu), "%lld", (long long)((t->cpu_ns - previous->threads[j].cpu_ns) / 1000000));
++            break;
++        }
++    n = snprintf(out, size, "stall thread tid=%04x cpu_ms=%s dcpu_ms=%s at=%s", t->tid, cpu, dcpu,
++                 pw_stall_dump_where(t->where));
++    if (n < 0 || (size_t)n >= size) return 0;
++    used = (size_t)n;
++    if (t->where) {
++        pw_stall_dump_address(dump, t->pc, where, sizeof(where));
++        n = snprintf(out + used, size - used, " pc=%s", where);
++        if (n < 0 || (size_t)n >= size - used) return 0;
++        used += (size_t)n;
++        if (t->where != 1) {
++            pw_stall_dump_address(dump, t->rip, where, sizeof(where));
++            n = snprintf(out + used, size - used, " rip=%s", where);
++            if (n < 0 || (size_t)n >= size - used) return 0;
++            used += (size_t)n;
++        }
++        for (uint32_t f = 0; f < t->frame_count && f < PW_STALL_DUMP_FRAMES; f++) {
++            pw_stall_dump_address(dump, t->frames[f], where, sizeof(where));
++            n = snprintf(out + used, size - used, "%s%s", f ? "," : " frames=", where);
++            if (n < 0 || (size_t)n >= size - used) return 0;
++            used += (size_t)n;
++        }
++    }
++    return used;
++}
+diff --git a/native/pw_stall.h b/native/pw_stall.h
+new file mode 100644
+index 0000000..0292ef8
+--- /dev/null
++++ b/native/pw_stall.h
+@@ -0,0 +1,100 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_STALL_H
++#define PW_STALL_H
++/*
++ * PS5 PC Game Launcher (0.2.0-ps5steam.11): a game that shows nothing. A
++ * first start can compile shaders for minutes with only the loading spinner
++ * on screen, and a game that hangs leaves its last frame there; either way
++ * the player cannot tell waiting from a hang. The title watches for frames
++ * and, after PW_STALL_AFTER_MS without one, says so on the screen:
++ *   first   "Przygotowywanie gry… M:SS" (since the start), with
++ *           "(pierwsze uruchomienie może potrwać kilka minut)";
++ *   frozen  "Gra nie odpowiada od M:SS" (since the last frame);
++ * both with "Options + Create (1 s) — zamknij grę". A game has shown
++ * something by the loading spinner's rule; a frozen game is told apart from
++ * a still one only where frames keep coming while it runs (a Vulkan
++ * swapchain): a GDI game redraws only what changed. The first new frame ends
++ * the stall. The text is drawn by this file's own 5x10 dot font (the title
++ * has no font with Polish letters): ASCII letters, digits, a few marks, the
++ * letters ąćęłńóśźż, the ellipsis and the em dash.
++ */
++#include <stddef.h>
++#include <stdint.h>
++
++enum {
++    PW_STALL_NONE = 0, PW_STALL_FIRST = 1, PW_STALL_FROZEN = 2,
++    PW_STALL_AFTER_MS = 10000,       /* without a frame before the overlay */
++    PW_STALL_DUMP_MS = 20000,        /* a stall this long: the threads' dump, once */
++    PW_STALL_BEGUN = 1u, PW_STALL_ENDED = 2u, PW_STALL_DUMP = 4u,   /* pw_stall_tick's events */
++};
++
++typedef struct PwStall {
++    uint64_t started_ns;    /* the game's start */
++    uint64_t last_ns;       /* its last frame since it has shown something, 0 none */
++    int content;            /* it has shown something */
++    int kind;               /* PW_STALL_* now */
++    uint64_t since_ns;      /* the stall's start of counting: started_ns or the last frame */
++    uint32_t count;         /* stalls begun */
++    int dumped;             /* PW_STALL_DUMP given */
++} PwStall;
++
++void pw_stall_init(PwStall *stall, uint64_t now_ns);
++/* One look: content, the game has shown something (it stays shown); frame,
++ * a new frame since the last look; watch_frozen, frames come while the game
++ * runs. Returns PW_STALL_* event bits; *after_ms is the stall's length when
++ * one began or ended (an end comes before a begin in the same look). */
++unsigned pw_stall_tick(PwStall *stall, uint64_t now_ns, int content, int frame, int watch_frozen,
++                       uint64_t *after_ms);
++/* How long the stall now has lasted, as shown (0 without one). */
++uint64_t pw_stall_elapsed_ms(const PwStall *stall, uint64_t now_ns);
++const char *pw_stall_kind_name(int kind);
++
++/* The overlay's lines, UTF-8, for kind after elapsed_ms: up to three, NULL
++ * where there is none; line[0] holds the time as M:SS. */
++void pw_stall_lines(int kind, uint64_t elapsed_ms, char line0[64], const char *lines[3]);
++/* The width in pixels of UTF-8 text at scale (6 * scale a glyph, the last
++ * without its gap). */
++uint32_t pw_stall_text_width(const char *text, uint32_t scale);
++/* Draws text at (x, y) into a B,G,R,X image of width x height, stride pixels
++ * a row, clipped to it; unknown characters as '?'. */
++void pw_stall_text(uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride, int32_t x, int32_t y,
++                   const char *text, uint32_t scale, uint32_t colour);
++/* The overlay for kind over an image (the loading spinner's 960x540, or a
++ * black one): its lines centred in the lower part, below the spinner's ring,
++ * on a dark band. */
++void pw_stall_draw(uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride, int kind,
++                   uint64_t elapsed_ms);
++
++/* Where the game's threads are (Wine patch 0995, __wine_ps5_thread_dump in
++ * ntdll.prx: the same layout), for the session log when a stall reaches
++ * PW_STALL_DUMP_MS, twice, PW_STALL_DUMP_AGAIN_MS apart:
++ *   PW_WINE64 stall threads n=<asked> total=<Wine threads> answered=<n> round=<1|2> status=<0-3>
++ *   PW_WINE64 stall thread tid=<hex> cpu_ms=<total|-> dcpu_ms=<since round 1|-> at=<win|syscall|handler|none>
++ *             pc=<image>+0x<rva> [rip=0x<host pc>] frames=<image>+0x<rva>,...
++ *   PW_WINE64 stall image base=0x<hex> size=0x<hex> name=<export name|->
++ * pc is the Windows side's (the caller of a system call); an image without
++ * an export name is shown by its base address. */
++enum {
++    PW_STALL_DUMP_AGAIN_MS = 5000,
++    PW_STALL_DUMP_MAGIC = 0x50574454, PW_STALL_DUMP_THREADS = 64, PW_STALL_DUMP_FRAMES = 6, PW_STALL_DUMP_IMAGES = 32,
++};
++typedef struct PwStallDumpThread {
++    uint32_t tid, where;          /* where: 0 no answer, 1 Windows code, 2 a system call, 3 a signal handler */
++    int64_t cpu_ns;               /* -1 unknown */
++    uint64_t rip, pc;
++    uint32_t frame_count, reserved;
++    uint64_t frames[PW_STALL_DUMP_FRAMES];
++} PwStallDumpThread;
++typedef struct PwStallDumpImage { uint64_t base, size; char name[32]; } PwStallDumpImage;
++typedef struct PwStallDump {
++    uint32_t magic, status, count, total, images, reserved;
++    PwStallDumpThread threads[PW_STALL_DUMP_THREADS];
++    PwStallDumpImage image[PW_STALL_DUMP_IMAGES];
++} PwStallDump;
++/* address as <image>+0x<rva> (the image's export name, or 0x<base>), or 0x<address> outside the images. */
++void pw_stall_dump_address(const PwStallDump *dump, uint64_t address, char *out, size_t size);
++/* Thread i's line after "PW_WINE64 "; previous: the first round's dump, or
++ * NULL. The line's length, 0 when it does not fit. */
++size_t pw_stall_dump_line(const PwStallDump *dump, uint32_t i, const PwStallDump *previous, char *out, size_t size);
++const char *pw_stall_dump_where(uint32_t where);
++#endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 91cf914..041e7d3 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -42,6 +42,7 @@
+ #include "pw_wine_prefix.h"
+ #include "../src/pw_present.h"
+ #include "../src/pw_spinner.h"
++#include "pw_stall.h"
+ #include "../src/pw_tsc_calibrate.h"
+ #include "pw_wine_display.h"
+ #include "../include/prospero_win.h"
+@@ -542,6 +543,16 @@ static void vulkan_frames_resolve(VulkanFrames *vf, const PwPrxDescriptor *ntdll
+  * frames until then are not shown. Half a second passes first, so a game
+  * that is quick to show something never flashes it.
+  */
++/* PS5 PC Game Launcher (0.2.0-ps5steam.11): a game that shows nothing for
++ * PW_STALL_AFTER_MS gets the overlay of native/pw_stall.h (the loading
++ * spinner's image while it has shown nothing, a black one when its
++ * swapchain stopped), unless [debug] env = PW_STALL_OVERLAY=0; at
++ * PW_STALL_DUMP_MS the session log gets where its threads are, twice
++ * (Wine patch 0995), unless PW_STALL_DUMP=0. */
++static PwStall stall;
++static int stall_overlay = 1, stall_dump = 1;
++enum { PW_WINE64_STALL_REDRAW_MS = 250, PW_WINE64_VK_CHANGES_LOGGED = 40, PW_WINE64_STALL_WAIT_MS = 20 };
++
+ enum { PW_WINE64_SPINNER_DELAY_MS = 500, PW_WINE64_SPINNER_STEP_MS = 83,
+        PW_WINE64_PRESENTING_MS = 1000 };
+ typedef struct Loading {
+@@ -578,6 +589,9 @@ static const PwPresentFrame *loading_frame(Loading *loading, uint64_t now, uint6
+     }
+     pw_spinner_draw(loading->pixels, PW_SPINNER_WIDTH, PW_SPINNER_HEIGHT, PW_SPINNER_WIDTH,
+                     loading->step++);
++    if (stall_overlay && stall.kind == PW_STALL_FIRST)
++        pw_stall_draw(loading->pixels, PW_SPINNER_WIDTH, PW_SPINNER_HEIGHT, PW_SPINNER_WIDTH, stall.kind,
++                      pw_stall_elapsed_ms(&stall, now));
+     loading->next_ns = now + PW_WINE64_SPINNER_STEP_MS * 1000000ull;
+     *frame = (PwPresentFrame){ (const uint8_t *)loading->pixels, PW_SPINNER_WIDTH, PW_SPINNER_HEIGHT,
+                                PW_SPINNER_WIDTH * 4, PW_PRESENT_BGRX8 };
+@@ -644,6 +658,57 @@ static int show_scaled(PwVideoOutPs5 *video, const PwPresentView *view, int scal
+     return pw_videoout_ps5_present_scaled(video, &frame, scaling, 0x000000u);
+ }
+ 
++/* The threads' dump (native/pw_stall.h), on its own thread: the main loop keeps
++ * reading the pad, so Options + Create still closes the game. */
++static int (*thread_dump)(PwStallDump *, unsigned int, unsigned int);
++
++static void stall_dump_log(const PwStallDump *dump, int count, int round, const PwStallDump *previous)
++{
++    char line[640];
++    uint32_t answered = 0;
++
++    for (uint32_t i = 0; count > 0 && i < dump->count && i < PW_STALL_DUMP_THREADS; i++)
++        answered += dump->threads[i].where != 0;
++    PS5LOG_LOG("PW_WINE64 stall threads n=%d total=%u answered=%u round=%d status=%u", count, dump->total,
++               answered, round, dump->status);
++    for (uint32_t i = 0; count > 0 && i < dump->count && i < PW_STALL_DUMP_THREADS; i++)
++        if (pw_stall_dump_line(dump, i, previous, line, sizeof(line))) PS5LOG_LOG("PW_WINE64 %s", line);
++    for (uint32_t i = 0; count > 0 && i < dump->images && i < PW_STALL_DUMP_IMAGES; i++) {
++        char name[33];
++        memcpy(name, dump->image[i].name, 32);
++        name[32] = 0;
++        PS5LOG_LOG("PW_WINE64 stall image base=%#llx size=%#llx name=%s", (unsigned long long)dump->image[i].base,
++                   (unsigned long long)dump->image[i].size, name[0] ? name : "-");
++    }
++}
++
++static void *stall_dump_thread(void *arg)
++{
++    static PwStallDump dumps[2];
++    (void)arg;
++    for (int round = 0; round < 2; round++) {
++        if (round) usleep(PW_STALL_DUMP_AGAIN_MS * 1000u);
++        int count = thread_dump(&dumps[round], sizeof(dumps[round]), PW_WINE64_STALL_WAIT_MS);
++        if (count < 0 || dumps[round].magic != PW_STALL_DUMP_MAGIC) {
++            PS5LOG_LOG("PW_WINE64 stall threads unavailable rc=%d", count);
++            break;
++        }
++        stall_dump_log(&dumps[round], count, round + 1, round ? &dumps[0] : NULL);
++    }
++    return NULL;
++}
++
++static void stall_dump_start(void)
++{
++    pthread_t thread;
++    pthread_attr_t attr;
++    int rc = pthread_attr_init(&attr);
++
++    if (!rc) rc = pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
++    if (!rc) rc = pthread_create(&thread, &attr, stall_dump_thread, NULL);
++    if (rc) PS5LOG_LOG("PW_WINE64 stall threads thread=%d", rc);
++}
++
+ /* ---- fd 1 and fd 2 -> ps5log ------------------------------------------- */
+ 
+ /* The in-process wineserver writes its errors with fprintf(stderr), and a
+@@ -1713,6 +1778,13 @@ int main(int argc, char **argv)
+         /* The profile's [debug] env is in this process's environment now. */
+         const char *invert = getenv("PW_MOUSE_WHEEL_INVERT");
+         mouse_wheel_invert = invert && invert[0] == '1';
++        const char *overlay = getenv("PW_STALL_OVERLAY"), *dump = getenv("PW_STALL_DUMP");
++        stall_overlay = !(overlay && overlay[0] == '0');
++        stall_dump = !(dump && dump[0] == '0');
++        thread_dump = (int (*)(PwStallDump *, unsigned int, unsigned int))
++            (uintptr_t)pw_prx_lookup(start.descriptor, "__wine_ps5_thread_dump");
++        PS5LOG_LOG("PW_WINE64 stall watch overlay=%d dump=%d threads=%d after_ms=%d", stall_overlay, stall_dump,
++                   thread_dump != NULL, PW_STALL_AFTER_MS);
+         struct stat on_file;   /* stat: an import the title already has */
+         int on = stat(PW_WINE64_CAPTURE_ON_FILE, &on_file) == 0;
+         if (status == PW_OK) {
+@@ -1981,6 +2053,57 @@ int main(int argc, char **argv)
+             if (!vulkan_frames.resolved) vulkan_frames_resolve(&vulkan_frames, start.descriptor);
+             (void)vulkan_frames_show(&vulkan_frames, &shown_sequence, scaling, &loading, now, started);
+         }
++        /* PS5 PC Game Launcher (0.2.0-ps5steam.11): a frame is one the game put
++         * (GDI) or its swapchain presenting (RADV's VideoOut WSI is busy for
++         * 150 ms after a swapchain's flip; the title's own flips leave it
++         * idle). Only a swapchain's frames tell a hang from a still screen. */
++        if (status == PW_OK) {
++            static uint64_t stall_put, stall_next_draw, vk_changes;
++            static int vk_presenting = -1, vk_seen;
++            static uint32_t *stall_pixels;
++            int frame = 0, before = stall.kind;
++            uint64_t put = __atomic_load_n(&frames.sequence, __ATOMIC_RELAXED), after = 0;
++
++            if (!stall.started_ns) pw_stall_init(&stall, started);
++            if (put != stall_put) { stall_put = put; frame = 1; }
++            if (__atomic_load_n(&display_closed, __ATOMIC_ACQUIRE) && vulkan_frames.resolved && vulkan_frames.idle) {
++                int presenting = !vulkan_frames.idle();
++                if (presenting) frame = vk_seen = 1;
++                if (presenting != vk_presenting) {
++                    if (vk_changes++ < PW_WINE64_VK_CHANGES_LOGGED)
++                        PS5LOG_LOG("PW_WINE64 vk presenting=%d at_ms=%llu", presenting,
++                                   (unsigned long long)((now - started) / 1000000u));
++                    vk_presenting = presenting;
++                }
++            }
++            unsigned events = pw_stall_tick(&stall, now, loading.content, frame, vk_seen, &after);
++            if (events & PW_STALL_ENDED)
++                PS5LOG_LOG("PW_WINE64 stall end kind=%s after_ms=%llu", pw_stall_kind_name(before),
++                           (unsigned long long)after);
++            if (events & PW_STALL_BEGUN)
++                PS5LOG_LOG("PW_WINE64 stall start kind=%s after_ms=%llu overlay=%d vk_presenting=%d frames_put=%llu "
++                           "vk_shown=%llu", pw_stall_kind_name(stall.kind), (unsigned long long)after, stall_overlay,
++                           vk_presenting, (unsigned long long)put, (unsigned long long)vulkan_frames.shown);
++            if ((events & PW_STALL_DUMP) && stall_dump && thread_dump) stall_dump_start();
++            /* frozen: the swapchain stopped, its last frame on the screen */
++            if (stall_overlay && stall.kind == PW_STALL_FROZEN && vulkan_frames.tiled && vulkan_frames.idle &&
++                now >= stall_next_draw && vulkan_frames.idle()) {
++                if (!stall_pixels) {
++                    void *pixels = mmap(NULL, (size_t)PW_SPINNER_WIDTH * PW_SPINNER_HEIGHT * 4,
++                                        PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
++                    stall_pixels = pixels == MAP_FAILED ? NULL : pixels;
++                }
++                if (stall_pixels) {
++                    const PwPresentFrame image = { (const uint8_t *)stall_pixels, PW_SPINNER_WIDTH, PW_SPINNER_HEIGHT,
++                                                   PW_SPINNER_WIDTH * 4, PW_PRESENT_BGRX8 };
++                    memset(stall_pixels, 0, (size_t)PW_SPINNER_WIDTH * PW_SPINNER_HEIGHT * 4);
++                    pw_stall_draw(stall_pixels, PW_SPINNER_WIDTH, PW_SPINNER_HEIGHT, PW_SPINNER_WIDTH, stall.kind,
++                                  pw_stall_elapsed_ms(&stall, now));
++                    (void)vulkan_frames_flip(&vulkan_frames, &image, PW_PRESENT_SCALE_FIT);
++                }
++                stall_next_draw = now + PW_WINE64_STALL_REDRAW_MS * 1000000ull;
++            }
++        }
+         if (!presented) usleep(PW_WINE64_TICK_US);
+ 
+         /* Closing: Options+Create held for a second, or the deadline, asks
+diff --git a/tests/test_pw_stall.c b/tests/test_pw_stall.c
+new file mode 100644
+index 0000000..23be760
+--- /dev/null
++++ b/tests/test_pw_stall.c
+@@ -0,0 +1,137 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "../native/pw_stall.h"
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++
++#define S 1000000000ull
++static uint32_t image[960 * 540], question_image[960 * 540];
++
++static uint32_t lit(uint32_t colour)
++{
++    uint32_t n = 0;
++    for (size_t i = 0; i < sizeof(image) / sizeof(image[0]); i++) n += image[i] == colour;
++    return n;
++}
++
++int main(void)
++{
++    PwStall s;
++    uint64_t after = 0;
++    char line0[64];
++    const char *lines[3];
++
++    /* first: nothing shown for 10 s from the start, ends when the game shows something */
++    pw_stall_init(&s, 100 * S);
++    assert(pw_stall_tick(&s, 109 * S, 0, 0, 0, &after) == 0 && s.kind == PW_STALL_NONE);
++    assert(pw_stall_tick(&s, 110 * S, 0, 1, 1, &after) == PW_STALL_BEGUN && s.kind == PW_STALL_FIRST);
++    assert(after == 10000 && pw_stall_elapsed_ms(&s, 115 * S) == 15000);
++    assert(pw_stall_tick(&s, 119 * S, 0, 0, 0, &after) == 0);
++    assert(pw_stall_tick(&s, 120 * S, 0, 0, 0, &after) == PW_STALL_DUMP);
++    assert(pw_stall_tick(&s, 125 * S, 0, 0, 0, &after) == 0);     /* the dump once */
++    assert(pw_stall_tick(&s, 130 * S, 1, 0, 1, &after) == PW_STALL_ENDED && after == 30000);
++    assert(s.kind == PW_STALL_NONE && s.content);
++    /* frozen: only where frames keep coming */
++    assert(pw_stall_tick(&s, 141 * S, 1, 0, 0, &after) == 0 && s.kind == PW_STALL_NONE);
++    assert(pw_stall_tick(&s, 141 * S, 1, 0, 1, &after) == PW_STALL_BEGUN && s.kind == PW_STALL_FROZEN);
++    assert(after == 11000 && s.count == 2);
++    assert(pw_stall_tick(&s, 145 * S, 1, 1, 1, &after) == PW_STALL_ENDED && after == 15000);
++    assert(pw_stall_tick(&s, 154 * S, 1, 0, 1, &after) == 0);
++    assert(pw_stall_tick(&s, 155 * S, 1, 0, 1, &after) == PW_STALL_BEGUN);
++    assert(pw_stall_tick(&s, 175 * S, 1, 0, 1, &after) == 0);       /* dumped already */
++    assert(!strcmp(pw_stall_kind_name(PW_STALL_FROZEN), "frozen") && !strcmp(pw_stall_kind_name(1), "first"));
++    /* a long first stall's dump */
++    pw_stall_init(&s, 0);
++    assert(pw_stall_tick(&s, 25 * S, 0, 0, 0, &after) == (PW_STALL_BEGUN | PW_STALL_DUMP) && after == 25000);
++
++    /* the text */
++    pw_stall_lines(PW_STALL_FIRST, 83999, line0, lines);
++    assert(!strcmp(lines[0], "Przygotowywanie gry\xe2\x80\xa6 1:23"));
++    assert(!strcmp(lines[1], "(pierwsze uruchomienie mo\xc5\xbc" "e potrwa\xc4\x87 kilka minut)"));
++    assert(!strcmp(lines[2], "Options + Create (1 s) \xe2\x80\x94 zamknij gr\xc4\x99"));
++    pw_stall_lines(PW_STALL_FROZEN, 725000, line0, lines);
++    assert(!strcmp(lines[0], "Gra nie odpowiada od 12:05") && !lines[1] && lines[2]);
++    pw_stall_lines(PW_STALL_NONE, 1, line0, lines);
++    assert(!lines[0] && !lines[1] && !lines[2]);
++    /* a multi-byte letter is one glyph */
++    assert(pw_stall_text_width("a", 2) == 10 && pw_stall_text_width("\xc4\x99\xc4\x99", 1) == 11);
++    assert(pw_stall_text_width("", 3) == 0);
++
++    /* every letter of the text has its own glyph: none drawn as '?' */
++    {
++        const char *all[] = { "Przygotowywanie gry\xe2\x80\xa6 0123456789:",
++                              ("(pierwsze uruchomienie mo\xc5\xbc" "e potrwa\xc4\x87 kilka minut)"),
++                              "Options + Create (1 s) \xe2\x80\x94 zamknij gr\xc4\x99", "Gra nie odpowiada od",
++                              "\xc4\x85\xc4\x87\xc4\x99\xc5\x82\xc5\x84\xc3\xb3\xc5\x9b\xc5\xba\xc5\xbc" };
++        uint32_t question;
++        memset(image, 0, sizeof(image));
++        pw_stall_text(image, 960, 540, 960, 0, 0, "?", 1, 0xffffffu);
++        question = lit(0xffffffu);
++        memcpy(question_image, image, sizeof(image));
++        for (size_t t = 0; t < sizeof(all) / sizeof(all[0]); t++) {
++            const char *p = all[t];
++            while (*p) {
++                char one[5] = { 0 };
++                size_t n = ((unsigned char)*p < 0x80) ? 1 : ((unsigned char)*p & 0xe0) == 0xc0 ? 2 : 3;
++                memcpy(one, p, n);
++                p += n;
++                memset(image, 0, sizeof(image));
++                pw_stall_text(image, 960, 540, 960, 0, 0, one, 1, 0xffffffu);
++                if (one[0] != '?' && one[0] != ' ')
++                    assert(memcmp(image, question_image, sizeof(image)) || !"a glyph is missing");
++            }
++        }
++        /* a malformed sequence is '?' */
++        memset(image, 0, sizeof(image));
++        pw_stall_text(image, 960, 540, 960, 0, 0, "\xc4", 1, 0xffffffu);
++        assert(lit(0xffffffu) == question);
++    }
++
++    /* the overlay: below the spinner's ring, clipped, on a band */
++    memset(image, 0, sizeof(image));
++    pw_stall_draw(image, 960, 540, 960, PW_STALL_FIRST, 5000);
++    for (uint32_t y = 0; y < 540 * 55 / 100; y++)
++        for (uint32_t x = 0; x < 960; x++) assert(image[y * 960 + x] == 0);
++    assert(lit(0xffffffu) > 100 && lit(0xb4b4b4u) > 100 && lit(0x101010u) > 1000);
++    memset(image, 0, sizeof(image));
++    pw_stall_draw(image, 960, 540, 960, PW_STALL_NONE, 5000);
++    assert(lit(0) == 960 * 540);
++    /* text off the image is clipped */
++    pw_stall_text(image, 960, 540, 960, 950, 535, "WWW", 4, 0xffffffu);
++    pw_stall_text(image, 960, 540, 960, -50, -50, "WWW", 4, 0xffffffu);
++    /* the threads' dump: the layout of Wine patch 0995's struct pw_thread_dump */
++    {
++        static PwStallDump d1, d2;
++        char line[512], at[64];
++        _Static_assert(sizeof(PwStallDumpThread) == 88 && sizeof(PwStallDumpImage) == 48, "0995's layout");
++        _Static_assert(sizeof(PwStallDump) == 24 + 64 * 88 + 32 * 48, "0995's layout");
++        d1.magic = d2.magic = PW_STALL_DUMP_MAGIC;
++        d1.count = d2.count = 2;
++        d1.images = d2.images = 2;
++        d1.image[0] = d2.image[0] = (PwStallDumpImage){ 0x140000000ull, 0x2000000, "" };
++        d1.image[1] = d2.image[1] = (PwStallDumpImage){ 0x8ffd3d0000ull, 0x100000, "d3d11.dll" };
++        d1.threads[0] = (PwStallDumpThread){ 0x24, 1, 4000000000ll, 0x140c7c45eull, 0x140c7c45eull, 2, 0,
++                                             { 0x8ffd3d1234ull, 0x140c7f900ull } };
++        d1.threads[1] = (PwStallDumpThread){ 0x7c, 0, -1, 0, 0, 0, 0, { 0 } };
++        d2.threads[0] = d1.threads[0];
++        d2.threads[0].cpu_ns = 8900000000ll;
++        d2.threads[1] = (PwStallDumpThread){ 0x7c, 2, 5000000, 0x812345678ull, 0x8ffd3d0010ull, 0, 0, { 0 } };
++        pw_stall_dump_address(&d1, 0x140000010ull, at, sizeof(at));
++        assert(!strcmp(at, "0x140000000+0x10"));
++        pw_stall_dump_address(&d1, 0x1234ull, at, sizeof(at));
++        assert(!strcmp(at, "0x1234"));
++        assert(pw_stall_dump_line(&d1, 0, NULL, line, sizeof(line)));
++        assert(!strcmp(line, "stall thread tid=0024 cpu_ms=4000 dcpu_ms=- at=win pc=0x140000000+0xc7c45e "
++                             "frames=d3d11.dll+0x1234,0x140000000+0xc7f900"));
++        assert(pw_stall_dump_line(&d1, 1, NULL, line, sizeof(line)));
++        assert(!strcmp(line, "stall thread tid=007c cpu_ms=- dcpu_ms=- at=none"));
++        assert(pw_stall_dump_line(&d2, 0, &d1, line, sizeof(line)) && strstr(line, "cpu_ms=8900 dcpu_ms=4900 "));
++        assert(pw_stall_dump_line(&d2, 1, &d1, line, sizeof(line)));
++        assert(!strcmp(line, "stall thread tid=007c cpu_ms=5 dcpu_ms=- at=syscall pc=d3d11.dll+0x10 rip=0x812345678"));
++        assert(!pw_stall_dump_line(&d2, 2, &d1, line, sizeof(line)));
++        assert(!pw_stall_dump_line(&d2, 0, &d1, line, 20));
++        assert(!strcmp(pw_stall_dump_where(3), "handler"));
++    }
++    printf("test_pw_stall: ok\n");
++    return 0;
++}
+diff --git a/tools/build_native.sh b/tools/build_native.sh
+index f6f58bb..5c9fe49 100755
+--- a/tools/build_native.sh
++++ b/tools/build_native.sh
+@@ -156,7 +156,7 @@ sources=(
+     native/wine64_main.c native/pw_diagnostics.c native/pw_audio_ps5.c native/pw_pad_ps5.c native/pw_agc_ps5.c
+     native/pw_agc_submit_lifecycle.c native/pw_videoout_ps5.c native/pw_data_mount.c
+     native/pw_lapy_elevation.c native/pw_title_return.c native/pw_file_limits.c
+-    native/pw_wine_display.c native/pw_wine_library.c native/pw_hid_ps5.c native/pw_wine_prefix.c
++    native/pw_wine_display.c native/pw_wine_library.c native/pw_hid_ps5.c native/pw_wine_prefix.c native/pw_stall.c
+     src/pw_result.c src/pw_wine_start.c src/pw_wine_launch.c src/pw_game_profile.c src/pw_prefix_temp.c
+     src/pw_app_profile.c src/pw_profile_catalog.c src/pw_launcher_render.c src/pw_present.c
+     src/pw_pad.c src/pw_hid.c src/pw_spinner.c src/pw_script_input.c src/pw_tsc_calibrate.c
+-- 
+2.55.0
+

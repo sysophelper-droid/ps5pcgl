@@ -1,0 +1,666 @@
+From 99ae58b2003c74b60f0264823a4336769fb60a01 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 16 Nov 2026 04:20:00 +0100
+Subject: [PATCH 65/72] ps5steam: a drive's free space less the console's /data
+ reserve (Wine patches 1095-1096)
+
+The rules of a drive's size and free space as a title sees them move into
+wine/ps5/files/pw_disk_space.h, small static inline functions with no
+system calls: FreeBSD statfs figures to statvfs's (the fork's fstatvfs,
+from PC5 0120: negative counts are none, free never above the total, a
+missing or absurd block size is ENOSYS), the title's root directory
+(Wine patch 1095, from Playden's runtime: Z:\ reports /data), and the
+console's reserve (Wine patch 1096): the console refuses writes to /data
+while statfs still reports about 50-60 GB free, so the launcher keeps
+60 GiB of /data out of its own space checks, and games are now told the
+same - the free space of the volume /data is on less 60 GiB, rounded up to
+whole blocks, never below zero; USB drives keep all theirs.
+PW_DATA_RESERVE_MB sets the reserve in MiB (0: none; unset, not a plain
+number or above 16 TiB: 60 GiB).
+
+Games: Dead Space 2 (a division by zero after GetDiskFreeSpace failed;
+it saved with no drive), Prototype, any game that checks the free space
+before it saves.
+
+- 1095 (Playden 0979, leolobato/prospero-win 37576d0, Leonardo Lobato):
+  statvfs_for_size() reports /data for the title's root (Z:\, and
+  GetDiskFreeSpace(NULL) of a program running from Z:).
+- 1096 (ours): statvfs_for_size() on top of 1095 with pw_disk_space.h:
+  the same root rule, and the reserve on /data's volume (the same device,
+  or - FreeBSD zeroes f_fsid for a title - the same block size and
+  total).
+
+tools/build_wine_ps5.sh stages the header beside ntdll's file.c and
+fingerprints it (a new header changes the stamp: Wine is reconfigured
+once); tests/test_pw_disk_space.c runs the rules on the host and
+tests/test_build_wine_ps5.py checks the staging.
+
+Ported from leolobato/prospero-win d9c00be (commit 37576d0)
+wine/patches/0979-ntdll-ps5-report-the-storage-for-a-title-s-root.patch,
+LGPL-2.1-or-later.
+---
+ Makefile                                      |   3 +-
+ docs/WINE_PS5_BUILD.md                        |   9 +-
+ tests/test_build_wine_ps5.py                  |   4 +-
+ tests/test_pw_disk_space.c                    | 159 ++++++++++++++++++
+ tools/build_wine_ps5.sh                       |   6 +-
+ ...eport-the-storage-for-a-title-s-root.patch |  77 +++++++++
+ ...e-s-reserve-out-of-data-s-free-space.patch | 107 ++++++++++++
+ wine/ps5/files/pw_disk_space.h                | 103 ++++++++++++
+ wine/ps5/pw_wine_compat_libc.c                |  27 +--
+ 9 files changed, 481 insertions(+), 14 deletions(-)
+ create mode 100644 tests/test_pw_disk_space.c
+ create mode 100644 wine/patches/1095-ntdll-ps5-report-the-storage-for-a-title-s-root.patch
+ create mode 100644 wine/patches/1096-ntdll-ps5-keep-the-console-s-reserve-out-of-data-s-free-space.patch
+ create mode 100644 wine/ps5/files/pw_disk_space.h
+
+diff --git a/Makefile b/Makefile
+index c497c5b..442d010 100644
+--- a/Makefile
++++ b/Makefile
+@@ -80,6 +80,7 @@ $(eval $(call test_rule,test_pw_memory_guard,tests/test_pw_memory_guard.c src/pw
+ $(eval $(call test_rule,test_pw_overlay,tests/test_pw_overlay.c native/pw_overlay.c,))
+ $(eval $(call test_rule,test_pw_url,tests/test_pw_url.c native/pw_url_overlay.c native/pw_url_qr.c native/pw_overlay.c native/pw_stall.c,))
+ $(eval $(call test_rule,test_pw_videoout_quiesce,tests/test_pw_videoout_quiesce.c native/pw_display_quiesce.c,))
++$(eval $(call test_rule,test_pw_disk_space,tests/test_pw_disk_space.c,))
+ $(eval $(call test_rule,test_pw_session_state,tests/test_pw_session_state.c native/pw_session_state.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_game_ini,tests/test_pw_game_ini.c native/pw_game_ini.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_title_sandbox,tests/test_pw_title_sandbox.c native/pw_title_sandbox.c,))
+@@ -158,7 +159,7 @@ $(eval $(call test_rule,test_pw_net,tests/test_pw_net.c,))
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+-	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_wine_sink test_pw_dualsense \
++	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_wine_sink test_pw_dualsense \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+diff --git a/docs/WINE_PS5_BUILD.md b/docs/WINE_PS5_BUILD.md
+index 5f72d74..409c2b8 100644
+--- a/docs/WINE_PS5_BUILD.md
++++ b/docs/WINE_PS5_BUILD.md
+@@ -874,7 +874,14 @@ The compat layer now provides these:
+ - `fstatvfs` answers from libkernel's own `_fstatfs` export, so a drive's size
+   and free space (`GetDiskFreeSpace(Ex)`) are the console's: failing, a game
+   that checks the space before it saves got zeros (Dead Space 2's division by
+-  zero);
++  zero). The figures' rules (FreeBSD statfs to statvfs, negative counts as
++  none, a missing block size as `ENOSYS`) are `wine/ps5/files/pw_disk_space.h`,
++  which ntdll's `file.c` also includes (staged beside it by
++  `tools/build_wine_ps5.sh`): PS5 PC Game Launcher's Wine patch 1095 answers
++  for the title's root (`Z:\`) with `/data`'s figures, and 1096 keeps the
++  console's own reserve (60 GiB, `PW_DATA_RESERVE_MB`, 0 for none) out of the
++  free space of the volume `/data` is on, never below zero, as the launcher's
++  own space checks do; `tests/test_pw_disk_space.c` runs them on the host;
+ - `link` and `ptrace` fail with `EPERM`;
+ - `umask` is remembered.
+ 
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index 8d11414..232652b 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -244,7 +244,8 @@ def check_vk_runtime_staging() -> None:
+                                      ('files', 'ntdll/unix', 'pw_base_dirs.h'),
+                                      ('net', 'ntdll/unix', 'pw_ip_cmsg.h'),
+                                      ('net', '../server', 'pw_sock_buffer.h'),
+-                                     ('memory', 'ntdll/unix', 'pw_wine_vm.h')]:
++                                     ('memory', 'ntdll/unix', 'pw_wine_vm.h'),
++                                     ('files', 'ntdll/unix', 'pw_disk_space.h')]:
+             if f'wine/ps5/{family}/' not in block:
+                 continue
+             original = base / f'wine/ps5/{family}/{name}'
+@@ -279,6 +280,7 @@ def check_vk_runtime_staging() -> None:
+     assert '"$root/wine/ps5/files/pw_base_dirs.h"' in stamp
+     assert '"$root"/wine/ps5/net/*.h' in stamp
+     assert '"$root/wine/ps5/memory/pw_wine_vm.h"' in stamp
++    assert '"$root/wine/ps5/files/pw_disk_space.h"' in stamp
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_pw_disk_space.c b/tests/test_pw_disk_space.c
+new file mode 100644
+index 0000000..631fdf9
+--- /dev/null
++++ b/tests/test_pw_disk_space.c
+@@ -0,0 +1,159 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (disk): a drive's size and free space as a title sees them
++ * (wine/ps5/files/pw_disk_space.h: the fork's fstatvfs and Wine patches 1095-1096). */
++#include "../wine/ps5/files/pw_disk_space.h"
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++
++#define GIB (1024ull * 1024ull * 1024ull)
++#define MIB (1024ull * 1024ull)
++
++/* Wine's get_full_size_info: allocation units of 4096 bytes from the statvfs block size. */
++static uint64_t units(uint64_t frsize, uint64_t count) { return frsize * count / 4096; }
++
++static void test_from_statfs(void)
++{
++    pw_disk_figures f;
++
++    memset(&f, 0x5a, sizeof(f));
++    /* A console-like /data: 4 KiB blocks, 64 KiB transfers, 825 GiB total, 200 GiB free. */
++    assert(!pw_disk_from_statfs(4096, 65536, 825 * GIB / 4096, 210 * GIB / 4096, (int64_t)(200 * GIB / 4096),
++                                1000000, 900000, 0x1234abcdu, 255, &f));
++    assert(f.frsize == 4096 && f.bsize == 65536);
++    assert(f.blocks == 825 * GIB / 4096 && f.bfree == 210 * GIB / 4096 && f.bavail == 200 * GIB / 4096);
++    assert(f.files == 1000000 && f.ffree == 900000 && f.fsid == 0x1234abcdu && f.namemax == 255);
++
++    /* No optimal size (or an absurd one): the block size. */
++    assert(!pw_disk_from_statfs(512, 0, 100, 50, 40, 0, 0, 0, 0, &f) && f.bsize == 512 && f.frsize == 512);
++    assert(!pw_disk_from_statfs(512, (uint64_t)PW_DISK_MAX_BLOCK + 1, 100, 50, 40, 0, 0, 0, 0, &f) && f.bsize == 512);
++
++    /* Negative counts (FreeBSD's reserved blocks for root) are none, not huge. */
++    assert(!pw_disk_from_statfs(4096, 4096, 100, 10, -5, 7, -1, 0, 0, &f));
++    assert(f.bavail == 0 && f.ffree == 0 && f.files == 7);
++
++    /* Free never exceeds the total, available never exceeds free. */
++    assert(!pw_disk_from_statfs(4096, 4096, 100, 150, 120, 5, 9, 0, 0, &f));
++    assert(f.bfree == 100 && f.bavail == 100 && f.ffree == 5);
++    assert(!pw_disk_from_statfs(4096, 4096, 100, 30, 60, 0, 0, 0, 0, &f));
++    assert(f.bfree == 30 && f.bavail == 30);
++
++    /* No answer: a missing or absurd block size (a game divided by zeros), or nowhere to put it. */
++    assert(pw_disk_from_statfs(0, 4096, 100, 50, 50, 0, 0, 0, 0, &f) == -1);
++    assert(pw_disk_from_statfs((uint64_t)PW_DISK_MAX_BLOCK * 2, 4096, 100, 50, 50, 0, 0, 0, 0, &f) == -1);
++    assert(pw_disk_from_statfs(4096, 4096, 100, 50, 50, 0, 0, 0, 0, NULL) == -1);
++    assert(!pw_disk_from_statfs(PW_DISK_MAX_BLOCK, 0, 1, 1, 1, 0, 0, 0, 0, &f) && f.frsize == PW_DISK_MAX_BLOCK);
++}
++
++static void test_reserve_bytes(void)
++{
++    const uint64_t standard = 60 * GIB;
++    static const char *const fallback[] = { "", "abc", "-1", "+5", " 10", "10 ", "1e3", "0x10", "12.5",
++                                            "16777217", "99999999999999999999999999" };
++
++    assert(PW_DISK_DEFAULT_RESERVE_MB * MIB == standard);
++    assert(pw_disk_reserve_bytes(NULL) == standard);
++    for (size_t i = 0; i < sizeof(fallback) / sizeof(fallback[0]); i++)
++        assert(pw_disk_reserve_bytes(fallback[i]) == standard);
++    assert(pw_disk_reserve_bytes("0") == 0);
++    assert(pw_disk_reserve_bytes("000") == 0);
++    assert(pw_disk_reserve_bytes("1") == MIB);
++    assert(pw_disk_reserve_bytes("51200") == 50 * GIB);
++    assert(pw_disk_reserve_bytes("61440") == standard);
++    assert(pw_disk_reserve_bytes("16777216") == (uint64_t)PW_DISK_MAX_RESERVE_MB * MIB);
++}
++
++static void test_apply_reserve(void)
++{
++    pw_disk_figures f;
++
++    /* 200 GiB available on /data: a game sees 140 GiB, the total stays the drive's. */
++    assert(!pw_disk_from_statfs(4096, 65536, 825 * GIB / 4096, 210 * GIB / 4096, (int64_t)(200 * GIB / 4096),
++                                0, 0, 1, 255, &f));
++    pw_disk_apply_reserve(&f, pw_disk_reserve_bytes(NULL));
++    assert(f.blocks == 825 * GIB / 4096);
++    assert(units(f.frsize, f.bavail) * 4096 == 140 * GIB);
++    assert(units(f.frsize, f.bfree) * 4096 == 150 * GIB);
++
++    /* 55 GiB reported, where the console already refuses writes: full, never negative. */
++    assert(!pw_disk_from_statfs(4096, 4096, 825 * GIB / 4096, 55 * GIB / 4096, (int64_t)(55 * GIB / 4096),
++                                0, 0, 1, 255, &f));
++    pw_disk_apply_reserve(&f, 60 * GIB);
++    assert(f.bavail == 0 && f.bfree == 0 && f.blocks == 825 * GIB / 4096);
++
++    /* Exactly the reserve: none left. One block more: one block. */
++    f.frsize = 4096; f.bfree = f.bavail = 60 * GIB / 4096;
++    pw_disk_apply_reserve(&f, 60 * GIB);
++    assert(f.bavail == 0 && f.bfree == 0);
++    f.bfree = f.bavail = 60 * GIB / 4096 + 1;
++    pw_disk_apply_reserve(&f, 60 * GIB);
++    assert(f.bavail == 1 && f.bfree == 1);
++
++    /* A reserve that is not whole blocks is rounded up, so a game never gets the console's last bytes. */
++    f.frsize = 4096; f.bfree = f.bavail = 10;
++    pw_disk_apply_reserve(&f, 4097);
++    assert(f.bavail == 8 && f.bfree == 8);
++
++    /* No reserve, no block size or no figures: nothing changes. */
++    f.frsize = 4096; f.bfree = 7; f.bavail = 5;
++    pw_disk_apply_reserve(&f, 0);
++    assert(f.bfree == 7 && f.bavail == 5);
++    f.frsize = 0;
++    pw_disk_apply_reserve(&f, 60 * GIB);
++    assert(f.bfree == 7 && f.bavail == 5);
++    pw_disk_apply_reserve(NULL, 60 * GIB);
++
++    /* The largest reserve on huge blocks does not overflow. */
++    f.frsize = PW_DISK_MAX_BLOCK; f.bfree = f.bavail = UINT64_MAX;
++    pw_disk_apply_reserve(&f, pw_disk_reserve_bytes("16777216"));
++    assert(f.bavail == UINT64_MAX - (uint64_t)PW_DISK_MAX_RESERVE_MB * MIB / PW_DISK_MAX_BLOCK);
++}
++
++static void test_title_root(void)
++{
++    /* "/" (Z:\) is the title's root: only that directory, by device and inode. */
++    assert(pw_disk_is_title_root(1, 7, 2, 7, 2));
++    assert(!pw_disk_is_title_root(0, 7, 2, 7, 2));      /* a file with the same numbers: not a directory */
++    assert(!pw_disk_is_title_root(1, 7, 3, 7, 2));      /* another directory on the root's file system */
++    assert(!pw_disk_is_title_root(1, 8, 2, 7, 2));      /* the same inode on another device (/data's root) */
++}
++
++static void test_on_data(void)
++{
++    pw_disk_figures data, same, usb, fresh;
++
++    assert(!pw_disk_from_statfs(4096, 65536, 825 * GIB / 4096, 100, 90, 0, 0, 0x77, 255, &data));
++    same = data; same.bavail = 80;                       /* the same volume a moment later */
++    assert(!pw_disk_from_statfs(32768, 32768, 1900 * GIB / 32768, 100, 90, 0, 0, 0x77, 255, &usb));
++    assert(!pw_disk_from_statfs(4096, 4096, 931 * GIB / 4096, 100, 90, 0, 0, 0x77, 255, &fresh));
++
++    assert(pw_disk_on_data(5, 5, &usb, &data));          /* the same device: always /data's volume */
++    assert(pw_disk_on_data(5, 5, NULL, NULL));
++    assert(pw_disk_on_data(9, 5, &same, &data));         /* another device, the same file system */
++    assert(!pw_disk_on_data(9, 5, &usb, &data));         /* a USB drive keeps all its space */
++    assert(!pw_disk_on_data(9, 5, &fresh, &data));       /* another total: another volume */
++    same.fsid = 0x78;
++    assert(!pw_disk_on_data(9, 5, &same, &data));        /* another file system id */
++    same = data; same.blocks = 0; data.blocks = 0;
++    assert(!pw_disk_on_data(9, 5, &same, &data));        /* nothing known: not /data's */
++    assert(!pw_disk_on_data(9, 5, NULL, &data));
++
++    /* A title is not privileged, and FreeBSD then hands it a file system id of 0 for every
++     * volume: the block size and the total still tell /data's volume from a USB drive. */
++    data.blocks = 825 * GIB / 4096; data.fsid = 0;
++    same = data; same.bavail = 70; usb.fsid = 0; fresh.fsid = 0;
++    assert(pw_disk_on_data(9, 5, &same, &data));
++    assert(!pw_disk_on_data(9, 5, &usb, &data));
++    assert(!pw_disk_on_data(9, 5, &fresh, &data));
++}
++
++int main(void)
++{
++    test_from_statfs();
++    test_reserve_bytes();
++    test_apply_reserve();
++    test_title_root();
++    test_on_data();
++    puts("test_pw_disk_space passed");
++    return 0;
++}
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 36602f7..aad4a23 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -323,6 +323,10 @@ cp "$root/wine/ps5/net/pw_sock_buffer.h" "$tree/server/pw_sock_buffer.h" ||
+ # PS5 PC Game Launcher (memory, Wine patches 1089-1094): virtual memory's decisions, which virtual.c includes.
+ cp "$root/wine/ps5/memory/pw_wine_vm.h" "$tree/dlls/ntdll/unix/pw_wine_vm.h" ||
+     fail "cannot stage the virtual-memory rules"
++# PS5 PC Game Launcher (disk, Wine patch 1096): a drive's free space and the console's /data reserve,
++# which file.c includes (pw_wine_compat_libc.c's fstatvfs includes it from wine/ps5).
++cp "$root/wine/ps5/files/pw_disk_space.h" "$tree/dlls/ntdll/unix/pw_disk_space.h" ||
++    fail "cannot stage the disk space rules"
+ 
+ cflags=${CFLAGS:--g -O2}
+ 
+@@ -335,7 +339,7 @@ stamp=$(
+           "$root"/wine/ps5/vulkan/*.[ch] "$root/wine/ps5/time/pw_qpc_clock.h" "$root/wine/ps5/input/pw_key_shared.h" \
+           "$root/wine/ps5/input/pw_dualsense.h" "$root/wine/ps5/menu/pw_title_menu.h" \
+           "$root/wine/ps5/files/pw_base_dirs.h" "$root"/wine/ps5/net/*.h \
+-          "$root/wine/ps5/memory/pw_wine_vm.h"; } | sha256sum | cut -c1-64)
++          "$root/wine/ps5/memory/pw_wine_vm.h" "$root/wine/ps5/files/pw_disk_space.h"; } | sha256sum | cut -c1-64)
+ build=$work/build
+ if [ ! -f "$build/Makefile" ] || [ "$(cat "$build/.prospero-stamp" 2>/dev/null)" != "$stamp" ]; then
+     rm -rf "$build"
+diff --git a/wine/patches/1095-ntdll-ps5-report-the-storage-for-a-title-s-root.patch b/wine/patches/1095-ntdll-ps5-report-the-storage-for-a-title-s-root.patch
+new file mode 100644
+index 0000000..4c3c259
+--- /dev/null
++++ b/wine/patches/1095-ntdll-ps5-report-the-storage-for-a-title-s-root.patch
+@@ -0,0 +1,77 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Leonardo Lobato <leo@lobato.org>
++Date: Wed, 4 Nov 2026 13:00:00 +0100
++Subject: [PATCH] ntdll: Report the storage for a title's root directory on
++ PS5.
++
++Z: maps to a PS5 title's root directory, a filesystem of a few megabytes
++that nothing can be stored in. Paths under Z:\data report the console's
++storage, but Z:\ itself reported under one megabyte free, and so did a
++NULL root for a program running from Z:, which is where games run from.
++A game checking the root of its own drive would find it full.
++
++When the size of the root directory is asked for, report /data's. Other
++directories keep their own, and the call falls back to the root's own
++figures if /data cannot be read.
++
++In PS5 PC Game Launcher every game runs from Z:\data\... (or Z:\mnt\usbN\...),
++so GetDiskFreeSpace(NULL) and GetDiskFreeSpaceEx("Z:\") answered with the
++title root's figures. Together with the fork's fstatvfs (libkernel _fstatfs,
++ported from PC5 0120), these now report the console's storage. Wine patch
++1096 subtracts the space the console keeps for itself on /data.
++
++Ported to PS5 PC Game Launcher as Wine patch 1095 from Playden's runtime (leolobato/prospero-win d9c00be, commit 37576d0, wine/patches/0979-ntdll-ps5-report-the-storage-for-a-title-s-root.patch) (LGPL-2.1-or-later).
++---
++ dlls/ntdll/unix/file.c | 29 +++++++++++++++++++++++++++++
++ 1 file changed, 29 insertions(+)
++
++diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
++index 707c9e7..9479378 100644
++--- a/dlls/ntdll/unix/file.c
+++++ b/dlls/ntdll/unix/file.c
++@@ -2222,6 +2222,31 @@ done:
++ }
++ #endif
++ 
+++#ifdef __PROSPERO__
+++/***********************************************************************
+++ *           statvfs_for_size
+++ *
+++ * A title's root directory holds a few megabytes nothing can be stored in. It
+++ * is Z:\, and the drive of a program running from Z:, so a game that checks
+++ * the root of its own drive would find it full: report the storage instead.
+++ */
+++static int statvfs_for_size( int fd, const struct stat *st, struct statvfs *stfs )
+++{
+++    struct stat root;
+++    int data_fd;
+++
+++    if (S_ISDIR(st->st_mode) && !stat( "/", &root ) &&
+++        st->st_dev == root.st_dev && st->st_ino == root.st_ino &&
+++        (data_fd = open( "/data", O_RDONLY )) != -1)
+++    {
+++        int ret = fstatvfs( data_fd, stfs );
+++        close( data_fd );
+++        if (!ret) return 0;
+++    }
+++    return fstatvfs( fd, stfs );
+++}
+++#endif
+++
++ static NTSTATUS get_full_size_info(int fd, FILE_FS_FULL_SIZE_INFORMATION *info) {
++     struct stat st;
++     ULONGLONG bsize;
++@@ -2241,7 +2266,11 @@ static NTSTATUS get_full_size_info(int fd, FILE_FS_FULL_SIZE_INFORMATION *info)
++ 
++     /* Linux's fstatvfs is buggy */
++ #if !defined(linux) || !defined(HAVE_FSTATFS)
+++#ifdef __PROSPERO__
+++    if (statvfs_for_size( fd, &st, &stfs ) < 0) return errno_to_status( errno );
+++#else
++     if (fstatvfs( fd, &stfs ) < 0) return errno_to_status( errno );
+++#endif
++     bsize = stfs.f_frsize;
++ #else
++     if (fstatfs( fd, &stfs ) < 0) return errno_to_status( errno );
++-- 
++2.55.0
+diff --git a/wine/patches/1096-ntdll-ps5-keep-the-console-s-reserve-out-of-data-s-free-space.patch b/wine/patches/1096-ntdll-ps5-keep-the-console-s-reserve-out-of-data-s-free-space.patch
+new file mode 100644
+index 0000000..c089a33
+--- /dev/null
++++ b/wine/patches/1096-ntdll-ps5-keep-the-console-s-reserve-out-of-data-s-free-space.patch
+@@ -0,0 +1,107 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Mon, 16 Nov 2026 03:00:00 +0100
++Subject: [PATCH] ntdll: Keep the console's reserve out of /data's free space
++ on PS5.
++
++The console refuses writes to /data while statfs still reports about
++50-60 GB free: DiRT Rally filled /data with 96 GiB reported, and the
++launcher has since kept 60 GiB of /data out of its own space checks
++(APP_PATHS_CONSOLE_RESERVE). With the fork's fstatvfs (PC5 0120) and
++Wine patch 1095 games now see /data's figures, and a game that checks
++the space before it saves was told about room the console will not give
++it: the save then fails half written instead of being refused cleanly.
++
++GetDiskFreeSpace(Ex) on the volume /data is on (the same device, or the
++same file system id, block size and total) now reports its free space
++less that reserve, rounded up to whole blocks and never below zero. The
++total is unchanged, and other volumes (USB drives) keep all their free
++space. PW_DATA_RESERVE_MB sets the reserve in MiB (0: none); unset, not a
++plain number or above 16 TiB, it is the launcher's 60 GiB.
++
++The rules are wine/ps5/files/pw_disk_space.h, staged beside file.c by
++tools/build_wine_ps5.sh and run on the host by the fork's
++tests/test_pw_disk_space.c.
++
++Games: Dead Space 2, Prototype, any game that checks the free space
++before it saves.
++---
++ dlls/ntdll/unix/file.c | 50 +++++++++++++++++++++++++++++++++++-------
++ 1 file changed, 42 insertions(+), 8 deletions(-)
++
++diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
++index 9479378..c9a67e0 100644
++--- a/dlls/ntdll/unix/file.c
+++++ b/dlls/ntdll/unix/file.c
++@@ -2223,27 +2223,61 @@ done:
++ #endif
++ 
++ #ifdef __PROSPERO__
+++/* PS5 PC Game Launcher (disk, Wine patch 1096): the figures' rules, host tested (pw_disk_space.h). */
+++#include "pw_disk_space.h"
+++
+++static void statvfs_to_disk( const struct statvfs *stfs, pw_disk_figures *f )
+++{
+++    f->frsize = stfs->f_frsize;
+++    f->bsize = stfs->f_bsize;
+++    f->blocks = stfs->f_blocks;
+++    f->bfree = stfs->f_bfree;
+++    f->bavail = stfs->f_bavail;
+++    f->files = stfs->f_files;
+++    f->ffree = stfs->f_ffree;
+++    f->fsid = stfs->f_fsid;
+++    f->namemax = stfs->f_namemax;
+++}
+++
++ /***********************************************************************
++  *           statvfs_for_size
++  *
++  * A title's root directory holds a few megabytes nothing can be stored in. It
++  * is Z:\, and the drive of a program running from Z:, so a game that checks
++  * the root of its own drive would find it full: report the storage instead.
+++ *
+++ * The console refuses writes to /data while statfs still reports about 50-60 GB
+++ * free, so the volume /data is on reports its free space less the reserve the
+++ * launcher keeps out of its own checks (60 GiB, PW_DATA_RESERVE_MB; 0: none),
+++ * never below zero. Other volumes (USB drives) keep all theirs.
++  */
++ static int statvfs_for_size( int fd, const struct stat *st, struct statvfs *stfs )
++ {
++-    struct stat root;
++-    int data_fd;
+++    struct stat root, data_st;
+++    struct statvfs data;
+++    pw_disk_figures figures, data_figures;
+++    int data_fd, have_data = 0;
++ 
++-    if (S_ISDIR(st->st_mode) && !stat( "/", &root ) &&
++-        st->st_dev == root.st_dev && st->st_ino == root.st_ino &&
++-        (data_fd = open( "/data", O_RDONLY )) != -1)
+++    if ((data_fd = open( "/data", O_RDONLY )) != -1)
++     {
++-        int ret = fstatvfs( data_fd, stfs );
+++        have_data = !fstatvfs( data_fd, &data ) && !fstat( data_fd, &data_st );
++         close( data_fd );
++-        if (!ret) return 0;
++     }
++-    return fstatvfs( fd, stfs );
+++    if (have_data && !stat( "/", &root ) &&
+++        pw_disk_is_title_root( S_ISDIR(st->st_mode), st->st_dev, st->st_ino, root.st_dev, root.st_ino ))
+++        *stfs = data;
+++    else if (fstatvfs( fd, stfs ) < 0) return -1;
+++    if (!have_data) return 0;
+++
+++    statvfs_to_disk( stfs, &figures );
+++    statvfs_to_disk( &data, &data_figures );
+++    if (pw_disk_on_data( st->st_dev, data_st.st_dev, &figures, &data_figures ))
+++    {
+++        pw_disk_apply_reserve( &figures, pw_disk_reserve_bytes( getenv( "PW_DATA_RESERVE_MB" ) ) );
+++        stfs->f_bfree = figures.bfree;
+++        stfs->f_bavail = figures.bavail;
+++    }
+++    return 0;
++ }
++ #endif
++ 
++-- 
++2.55.0
+diff --git a/wine/ps5/files/pw_disk_space.h b/wine/ps5/files/pw_disk_space.h
+new file mode 100644
+index 0000000..525d668
+--- /dev/null
++++ b/wine/ps5/files/pw_disk_space.h
+@@ -0,0 +1,103 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (disk, Wine patches 1095-1096 and the fork's fstatvfs): a drive's size and free
++ * space as a title can see them. Only figures here, no system calls: pw_wine_compat_libc.c (fstatvfs from
++ * libkernel's _fstatfs) and ntdll's file.c (statvfs_for_size) call these, and tests/test_pw_disk_space.c
++ * runs them on the host.
++ *
++ * - A title's statfs answers in FreeBSD's layout (f_bsize the fundamental block, f_iosize the optimal
++ *   transfer, signed f_bavail/f_ffree); statvfs wants the fundamental block in f_frsize, as FreeBSD's
++ *   libc fstatvfs puts it. A missing or absurd block size is no answer (a game divided by zeros).
++ * - The console refuses writes to /data while statfs still reports about 50-60 GB free (DiRT Rally
++ *   filled /data with 96 GiB reported), so the launcher keeps 60 GiB of /data out of its own space
++ *   checks (APP_PATHS_CONSOLE_RESERVE). Games are told the same: the free space of the volume /data is
++ *   on, less that reserve, never below zero. PW_DATA_RESERVE_MB changes it (0: none).
++ * - The title's root directory (Z:\, and the root of a program running from Z:) is a few megabytes
++ *   nothing can be stored in: its size is asked of /data instead (Playden's runtime, Wine 0979). */
++#ifndef PW_DISK_SPACE_H
++#define PW_DISK_SPACE_H
++
++#include <stdint.h>
++
++#define PW_DISK_DEFAULT_RESERVE_MB 61440u          /* 60 GiB, the launcher's APP_PATHS_CONSOLE_RESERVE */
++#define PW_DISK_MAX_RESERVE_MB     (1u << 24)      /* 16 TiB: anything above is a mistake, not a reserve */
++#define PW_DISK_MAX_BLOCK          (1u << 30)      /* as the launcher's storage_targets query() */
++
++typedef struct pw_disk_figures
++{
++    uint64_t frsize;    /* fundamental block: the unit of blocks, bfree and bavail */
++    uint64_t bsize;     /* optimal transfer size */
++    uint64_t blocks, bfree, bavail;
++    uint64_t files, ffree;
++    uint64_t fsid, namemax;
++} pw_disk_figures;
++
++/* FreeBSD statfs figures to statvfs's. Negative counts are none; free counts never exceed the total.
++ * 0, or -1 when the block size is missing or absurd (the caller fails with ENOSYS rather than hand a
++ * game zeros to divide by). */
++static inline int pw_disk_from_statfs( uint64_t bsize, uint64_t iosize, uint64_t blocks, uint64_t bfree,
++                                       int64_t bavail, uint64_t files, int64_t ffree, uint64_t fsid,
++                                       uint64_t namemax, pw_disk_figures *out )
++{
++    if (!out || !bsize || bsize > PW_DISK_MAX_BLOCK) return -1;
++    out->frsize = bsize;
++    out->bsize = iosize && iosize <= PW_DISK_MAX_BLOCK ? iosize : bsize;
++    out->blocks = blocks;
++    out->bfree = bfree < blocks ? bfree : blocks;
++    out->bavail = bavail > 0 ? (uint64_t)bavail : 0;
++    if (out->bavail > out->bfree) out->bavail = out->bfree;
++    out->files = files;
++    out->ffree = ffree > 0 ? (uint64_t)ffree : 0;
++    if (out->ffree > files) out->ffree = files;
++    out->fsid = fsid;
++    out->namemax = namemax;
++    return 0;
++}
++
++/* PW_DATA_RESERVE_MB: decimal mebibytes, 0 for none. Unset, empty, not a plain number or above
++ * PW_DISK_MAX_RESERVE_MB: the default, so a typo never hands a game the console's own space. */
++static inline uint64_t pw_disk_reserve_bytes( const char *mb )
++{
++    uint64_t value = 0;
++    const char *p = mb;
++
++    if (!p || !*p) return (uint64_t)PW_DISK_DEFAULT_RESERVE_MB << 20;
++    for (; *p; p++)
++    {
++        if (*p < '0' || *p > '9') return (uint64_t)PW_DISK_DEFAULT_RESERVE_MB << 20;
++        value = value * 10 + (uint64_t)(*p - '0');
++        if (value > PW_DISK_MAX_RESERVE_MB) return (uint64_t)PW_DISK_DEFAULT_RESERVE_MB << 20;
++    }
++    return value << 20;
++}
++
++/* Take the reserve (rounded up to whole blocks) out of the free counts, never below zero. The total
++ * is left as it is: the drive is that big, only less of it is the game's. */
++static inline void pw_disk_apply_reserve( pw_disk_figures *f, uint64_t reserve_bytes )
++{
++    uint64_t blocks;
++
++    if (!f || !reserve_bytes || !f->frsize) return;
++    blocks = reserve_bytes / f->frsize + (reserve_bytes % f->frsize != 0);
++    f->bavail = f->bavail > blocks ? f->bavail - blocks : 0;
++    f->bfree = f->bfree > blocks ? f->bfree - blocks : 0;
++}
++
++/* Is a directory the title's root ("/", stat'ed by the caller)? Its size is then /data's. */
++static inline int pw_disk_is_title_root( int is_directory, uint64_t dev, uint64_t ino,
++                                         uint64_t root_dev, uint64_t root_ino )
++{
++    return is_directory && dev == root_dev && ino == root_ino;
++}
++
++/* Is a file on the volume /data is on? The same device, or (a sandbox may show one volume under
++ * several devices) the same file system id with the same block size and total. A USB drive differs
++ * in its total, so it keeps all its free space. */
++static inline int pw_disk_on_data( uint64_t dev, uint64_t data_dev, const pw_disk_figures *f,
++                                   const pw_disk_figures *data )
++{
++    if (dev == data_dev) return 1;
++    return f && data && f->frsize && f->blocks && f->frsize == data->frsize &&
++           f->blocks == data->blocks && f->fsid == data->fsid;
++}
++
++#endif /* PW_DISK_SPACE_H */
+diff --git a/wine/ps5/pw_wine_compat_libc.c b/wine/ps5/pw_wine_compat_libc.c
+index 701b3b7..1073f5b 100644
+--- a/wine/ps5/pw_wine_compat_libc.c
++++ b/wine/ps5/pw_wine_compat_libc.c
+@@ -3,6 +3,7 @@
+  * (exported to win32u.so) and into wineserver; each signature is checked
+  * against the SDK's FreeBSD headers. */
+ #include "pw_wine_compat.h"
++#include "files/pw_disk_space.h"
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <langinfo.h>
+@@ -61,21 +62,27 @@ int _fstatfs(int fd,struct statfs *buf);
+ int fstatvfs(int fd,struct statvfs *buf)
+ {
+     union { struct statfs st; uint64_t room[512]; } answer;
++    pw_disk_figures figures;
+     if(!buf){errno=EFAULT;return -1;}
+     memset(&answer,0,sizeof(answer));
+     if(_fstatfs(fd,&answer.st))return -1;
+-    if(!answer.st.f_bsize){errno=ENOSYS;return -1;}
++    /* PS5 PC Game Launcher (disk): the figures' rules are pw_disk_space.h, run on the host by
++     * tests/test_pw_disk_space.c; a missing or absurd block size is still ENOSYS. */
++    if(pw_disk_from_statfs((uint64_t)answer.st.f_bsize,(uint64_t)answer.st.f_iosize,(uint64_t)answer.st.f_blocks,
++                           (uint64_t)answer.st.f_bfree,(int64_t)answer.st.f_bavail,(uint64_t)answer.st.f_files,
++                           (int64_t)answer.st.f_ffree,(uint32_t)answer.st.f_fsid.val[0],(uint64_t)answer.st.f_namemax,
++                           &figures)){errno=ENOSYS;return -1;}
+     memset(buf,0,sizeof(*buf));
+-    buf->f_frsize=answer.st.f_bsize;
+-    buf->f_bsize=answer.st.f_iosize?answer.st.f_iosize:answer.st.f_bsize;
+-    buf->f_blocks=answer.st.f_blocks;
+-    buf->f_bfree=answer.st.f_bfree;
+-    buf->f_bavail=answer.st.f_bavail>0?(fsblkcnt_t)answer.st.f_bavail:0;
+-    buf->f_files=answer.st.f_files;
+-    buf->f_ffree=answer.st.f_ffree>0?(fsfilcnt_t)answer.st.f_ffree:0;
++    buf->f_frsize=(unsigned long)figures.frsize;
++    buf->f_bsize=(unsigned long)figures.bsize;
++    buf->f_blocks=(fsblkcnt_t)figures.blocks;
++    buf->f_bfree=(fsblkcnt_t)figures.bfree;
++    buf->f_bavail=(fsblkcnt_t)figures.bavail;
++    buf->f_files=(fsfilcnt_t)figures.files;
++    buf->f_ffree=(fsfilcnt_t)figures.ffree;
+     buf->f_favail=buf->f_ffree;
+-    buf->f_fsid=(unsigned long)(uint32_t)answer.st.f_fsid.val[0];
+-    buf->f_namemax=answer.st.f_namemax;
++    buf->f_fsid=(unsigned long)figures.fsid;
++    buf->f_namemax=(unsigned long)figures.namemax;
+     return 0;
+ }
+ int link(const char *from,const char *to){(void)from;(void)to;return pw_compat_no_link();}
+-- 
+2.43.0
+

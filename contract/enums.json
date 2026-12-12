@@ -1,0 +1,43 @@
+{
+  "app_types": [
+    "game",
+    "dlc",
+    "tool",
+    "demo",
+    "unknown"
+  ],
+  "entitlements": [
+    "owned",
+    "free",
+    "temporary",
+    "family"
+  ],
+  "auth_states": [
+    "signed_out",
+    "waiting_for_confirmation",
+    "connecting",
+    "authenticated",
+    "denied",
+    "cancelled",
+    "expired",
+    "reconnecting",
+    "session_invalid",
+    "failed"
+  ],
+  "error_http_status": {
+    "INVALID_REQUEST": 400,
+    "LIMIT_EXCEEDED": 413,
+    "UNSUPPORTED_VERSION": 426,
+    "PAIRING_REQUIRED": 403,
+    "AUTH_REQUIRED": 401,
+    "STALE_ATTEMPT": 409,
+    "AUTH_DENIED": 403,
+    "AUTH_CANCELLED": 409,
+    "AUTH_EXPIRED": 410,
+    "STEAM_UNAVAILABLE": 503,
+    "RATE_LIMITED": 429,
+    "INVALID_CURSOR": 400,
+    "SNAPSHOT_EXPIRED": 409,
+    "INTERNAL_ERROR": 500
+  }
+}

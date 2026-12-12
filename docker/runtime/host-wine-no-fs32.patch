@@ -1,0 +1,44 @@
+--- a/dlls/ntdll/unix/signal_x86_64.c
++++ b/dlls/ntdll/unix/signal_x86_64.c
+@@ -26,6 +26,13 @@
+ 
+ #include "config.h"
+ 
++/* PS5Steam template build only (docker/runtime/build-host-dbt.sh): this host
++ * Wine runs under an x86-64 emulator with no 32-bit mode and no int $0x80
++ * (Rosetta), like the console, so i386 code goes through the WoW64 CPU
++ * backend (prospero-win wowprospero) with its own FS base, as __PROSPERO__
++ * builds do: no 32-bit %fs selector, no LDT. */
++#define PS5STEAM_HOST_DBT 1
++
+ #include <assert.h>
+ #include <pthread.h>
+ #include <signal.h>
+@@ -3071,7 +3078,7 @@
+     struct amd64_thread_data *thread_data = (struct amd64_thread_data *)&teb->GdiTebBatch;
+     WOW_TEB *wow_teb = get_wow_teb( teb );
+ 
+-#ifndef __PROSPERO__
++#if !defined(__PROSPERO__) && !PS5STEAM_HOST_DBT
+     if (wow_teb)
+     {
+         if (!fs32_sel)
+@@ -3099,7 +3106,7 @@
+ {
+     struct amd64_thread_data *thread_data = (struct amd64_thread_data *)&teb->GdiTebBatch;
+ 
+-#ifndef __PROSPERO__
++#if !defined(__PROSPERO__) && !PS5STEAM_HOST_DBT
+     if (teb->WowTebOffset && !fs32_sel) ldt_free_entry( thread_data->fs );
+ #endif
+ }
+@@ -3192,7 +3199,9 @@
+     {
+ #ifdef __linux__
+         cs32_sel = 0x23;
++#if !PS5STEAM_HOST_DBT
+         fs32_sel = alloc_fs_sel( -1, wow_teb );
++#endif
+ #elif defined(__APPLE__)
+         cs32_sel = ldt_alloc_entry( ldt_make_cs32_entry() );
+ #elif defined(__FreeBSD__)

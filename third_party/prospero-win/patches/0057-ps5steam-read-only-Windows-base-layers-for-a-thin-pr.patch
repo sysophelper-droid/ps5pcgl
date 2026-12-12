@@ -1,0 +1,1151 @@
+From cb331ec67014af5aa7a9350b91cc1311aeaf24be Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 16 Nov 2026 02:30:00 +0100
+Subject: [PATCH] ps5steam: read-only Windows base layers for a thin prefix
+ (Wine patch 1083)
+
+Base layers (capability base_layers), the runtime side of PS5 PC Game
+Launcher's "fat runtime, thin prefix": a profile's [prefix] section
+names up to four read-only folders, each a mirror of C:\windows, with
+base = <absolute path> lines in search order (letters, digits, _ - . /,
+no .., no //, no trailing /; a repeat or a fifth line is refused). The
+title keeps those that are folders, joins them with ':' into
+PW_BASE_DIRS in its environment, which Wine takes as its own, and logs
+"base layers=N asked=N missing=N layout=thin|thick|none"; a [debug] env
+line can't set PW_BASE_DIRS. The layout comes from the launcher's stamp
+drive_c/.ps5steam-template: "thin/1:<version>" is a thin prefix, which
+without a layer gets a warning in the log (Wine's own DLLs are still
+served, patch 1049).
+
+Wine patch 1083 serves a name the prefix's drive_c/windows lacks, in any
+folder below it, from the first layer whose same folder has it as a
+regular file (exact name, lower case, or any spelling it lists), before
+Wine's own folder (1049); lists the layers' files in the prefix's
+listings (1050), so win32u loads a layer's fonts; copies a layer's file
+into the prefix before a change, rename or delete (1050's copy); and
+opens a served file for FILE_OPEN_IF (OPEN_ALWAYS) instead of making an
+empty one. The layers' parsing and lookup are
+wine/ps5/files/pw_base_dirs.h, staged into dlls/ntdll/unix by
+tools/build_wine_ps5.sh and run on the host by
+tests/test_pw_base_layers.c with the title's side
+(native/pw_wine_prefix.c: pw_wine_prefix_base_dirs,
+pw_wine_prefix_layout); tests/test_pw_game_profile.c covers [prefix].
+
+Without [prefix] nothing changes: no PW_BASE_DIRS, and Wine 1083 then
+does what 1049/1050 did.
+---
+ Makefile                                      |   3 +-
+ native/pw_wine_prefix.c                       |  40 +++
+ native/pw_wine_prefix.h                       |  15 +
+ native/wine64_main.c                          |  17 +
+ src/pw_game_profile.c                         |  37 +-
+ src/pw_game_profile.h                         |  21 +-
+ tests/test_build_wine_ps5.py                  |   4 +-
+ tests/test_pw_base_layers.c                   | 212 ++++++++++++
+ tests/test_pw_game_profile.c                  |  53 ++-
+ tools/build_wine_ps5.sh                       |   6 +-
+ ...dows-base-layer-beside-a-thin-prefix.patch | 322 ++++++++++++++++++
+ wine/ps5/files/pw_base_dirs.h                 | 180 ++++++++++
+ 12 files changed, 901 insertions(+), 9 deletions(-)
+ create mode 100644 tests/test_pw_base_layers.c
+ create mode 100644 wine/patches/1083-ntdll-ps5-serve-a-windows-base-layer-beside-a-thin-prefix.patch
+ create mode 100644 wine/ps5/files/pw_base_dirs.h
+
+diff --git a/Makefile b/Makefile
+index ad12fee..f4ebb8e 100644
+--- a/Makefile
++++ b/Makefile
+@@ -59,6 +59,7 @@ $(eval $(call test_rule,test_pw_game_profile,tests/test_pw_game_profile.c src/pw
+ $(eval $(call test_rule,test_pw_prefix_temp,tests/test_pw_prefix_temp.c src/pw_prefix_temp.c native/pw_wine_prefix.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_tsc_calibrate,tests/test_pw_tsc_calibrate.c src/pw_tsc_calibrate.c,))
+ $(eval $(call test_rule,test_pw_wine_prefix_cpu,tests/test_pw_wine_prefix_cpu.c src/pw_prefix_temp.c native/pw_wine_prefix.c,-D_DEFAULT_SOURCE))
++$(eval $(call test_rule,test_pw_base_layers,tests/test_pw_base_layers.c src/pw_prefix_temp.c native/pw_wine_prefix.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_vk_present_interval,tests/test_vk_present_interval.c,-I.))
+ $(BUILD)/test_vk_present_interval: wine/ps5/vulkan/pw_vk_present_interval.h
+ $(eval $(call test_rule,test_vk_radv_profile,tests/test_vk_radv_profile.c wine/ps5/pw_vk_radv_profile.c,-Iwine/ps5))
+@@ -152,7 +153,7 @@ $(eval $(call test_rule,test_pw_qpc_clock,tests/test_pw_qpc_clock.c,))
+ $(eval $(call test_rule,test_pw_key_shared,tests/test_pw_key_shared.c,))
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+-	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
++	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+ 	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_wine_sink test_pw_dualsense \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+diff --git a/native/pw_wine_prefix.c b/native/pw_wine_prefix.c
+index 416024a..d8f3743 100644
+--- a/native/pw_wine_prefix.c
++++ b/native/pw_wine_prefix.c
+@@ -310,3 +310,43 @@ int pw_wine_prefix_zink_install(const char *prefix, const char *provider,
+     }
+     return PW_OK;
+ }
++
++int pw_wine_prefix_base_dirs(const PwGamePrefix *prefix, char *out, size_t cap, unsigned *missing)
++{
++    size_t used = 0;
++    int kept = 0;
++    unsigned left = 0;
++
++    if (missing) *missing = 0;
++    if (!out || !cap) return -1;
++    out[0] = 0;
++    for (unsigned i = 0; prefix && i < prefix->base_count && i < PW_GAME_BASE_MAX; i++) {
++        struct stat st;
++        const char *end = memchr(prefix->base[i], 0, PW_GAME_BASE_PATH);
++        size_t n = end ? (size_t)(end - prefix->base[i]) : PW_GAME_BASE_PATH;
++
++        if (!n || n >= PW_GAME_BASE_PATH || stat(prefix->base[i], &st) || !S_ISDIR(st.st_mode)) { left++; continue; }
++        if (used + (used ? 1 : 0) + n + 1 > cap) { out[0] = 0; return -1; }
++        if (used) out[used++] = ':';
++        memcpy(out + used, prefix->base[i], n);
++        used += n;
++        out[used] = 0;
++        kept++;
++    }
++    if (missing) *missing = left;
++    return kept;
++}
++
++int pw_wine_prefix_layout(const char *prefix)
++{
++    char path[1024], stamp[64] = {0};
++    FILE *file;
++    size_t n;
++
++    if (!prefix || snprintf(path, sizeof(path), "%s/drive_c/.ps5steam-template", prefix) >= (int)sizeof(path))
++        return PW_PREFIX_NO_STAMP;
++    if (!(file = fopen(path, "rb"))) return PW_PREFIX_NO_STAMP;
++    n = fread(stamp, 1, sizeof(stamp) - 1, file);
++    fclose(file);
++    return n >= 7 && !memcmp(stamp, "thin/1:", 7) ? PW_PREFIX_THIN : PW_PREFIX_THICK;
++}
+diff --git a/native/pw_wine_prefix.h b/native/pw_wine_prefix.h
+index e56ba11..5aea30d 100644
+--- a/native/pw_wine_prefix.h
++++ b/native/pw_wine_prefix.h
+@@ -3,6 +3,7 @@
+ #define PW_WINE_PREFIX_H
+ #include "../src/pw_prefix_temp.h"
+ #include "../src/pw_app_profile.h"
++#include "../src/pw_game_profile.h"
+ 
+ /* Reads <prefix>/user.reg, if there is one, and creates the temp folders it
+  * names and C:\windows\temp under <prefix>/drive_c (src/pw_prefix_temp.h).
+@@ -33,4 +34,18 @@ int pw_wine_prefix_cpu_install(const char *prefix, const char *source, const cha
+ int pw_wine_prefix_zink_install(const char *prefix, const char *provider,
+                                 PwAppArchitecture architecture, unsigned *copied);
+ 
++
++/* PS5 PC Game Launcher (base_layers, Wine patch 1083): the profile's [prefix]
++ * base folders that are folders, in order, joined with ':' into out (cap
++ * bytes) for PW_BASE_DIRS; "" when none. Returns how many it kept, -1 when
++ * out is too small; *missing (may be NULL) counts the ones left out. */
++int pw_wine_prefix_base_dirs(const PwGamePrefix *prefix, char *out, size_t cap, unsigned *missing);
++
++/* The layout the launcher's stamp <prefix>/drive_c/.ps5steam-template names:
++ * PW_PREFIX_THIN for a thin prefix ("thin/1:<version>", the files every game
++ * shares served from base layers), PW_PREFIX_THICK for any other stamp (a
++ * whole copy of the template), PW_PREFIX_NO_STAMP when there is none. */
++enum { PW_PREFIX_NO_STAMP = -1, PW_PREFIX_THICK = 0, PW_PREFIX_THIN = 1 };
++int pw_wine_prefix_layout(const char *prefix);
++
+ #endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 9f3092f..46a96b9 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1910,6 +1910,23 @@ int main(int argc, char **argv)
+             PS5LOG_LOG("PW_WINE64 prefix temp folders=%d last=%s", folders,
+                        temp.count ? temp.folders[temp.count - 1] : "-");
+         }
++        {
++            /* PS5 PC Game Launcher (base_layers, Wine patch 1083): the profile's [prefix] base folders, those
++             * that are there, as PW_BASE_DIRS in the title's environment, which Wine takes as its own. Wine
++             * serves a name the prefix's drive_c/windows lacks from them, before its own DLLs. */
++            static char base_dirs[PW_GAME_BASE_MAX * PW_GAME_BASE_PATH];
++            unsigned base_missing = 0;
++            int base_layers = pw_wine_prefix_base_dirs(&game->prefix, base_dirs, sizeof(base_dirs), &base_missing);
++            int layout = pw_wine_prefix_layout(prefix);
++
++            if (base_layers > 0) setenv("PW_BASE_DIRS", base_dirs, 1);
++            else unsetenv("PW_BASE_DIRS");
++            PS5LOG_LOG("PW_WINE64 base layers=%d asked=%u missing=%u layout=%s", base_layers,
++                       game->prefix.base_count, base_missing,
++                       layout == PW_PREFIX_THIN ? "thin" : layout == PW_PREFIX_THICK ? "thick" : "none");
++            if (layout == PW_PREFIX_THIN && base_layers <= 0)
++                PS5LOG_LOG("PW_WINE64 base warning: a thin prefix without a base layer, only Wine's own DLLs are served");
++        }
+         if (PW_WINE64_WAIT_WATCHDOG) setenv("WINE_PS5_WAIT_WATCHDOG", "1", 1);
+         /* [application] arguments follow the executable in Wine's argv. */
+         int words = pw_wine_launch_split(game->app.arguments, argument_words,
+diff --git a/src/pw_game_profile.c b/src/pw_game_profile.c
+index e0f5491..fd28eb6 100644
+--- a/src/pw_game_profile.c
++++ b/src/pw_game_profile.c
+@@ -289,7 +289,32 @@ static int display_field(PwGameDisplay *display, uint32_t *seen, const uint8_t *
+ }
+ 
+ enum { SECTION_NONE, SECTION_APPLICATION, SECTION_DISPLAY, SECTION_INPUT, SECTION_DEBUG, SECTION_RUNTIME,
+-       SECTION_AUDIO, SECTION_GUARD, SECTION_OVERLAY };
++       SECTION_AUDIO, SECTION_GUARD, SECTION_OVERLAY, SECTION_PREFIX };
++
++/* [prefix] base (PS5 PC Game Launcher, 0.2.0-ps5steam.19, base_layers): up to PW_GAME_BASE_MAX distinct absolute
++ * folders of letters, digits and _ - . / without .. or // or a trailing /, kept in order (Wine patch 1083 checks
++ * the same, wine/ps5/files/pw_base_dirs.h). */
++static int prefix_field(PwGamePrefix *prefix, const uint8_t *key, size_t key_length, const uint8_t *v, size_t n)
++{
++    if (!is(key, key_length, "base")) return PW_ERR_UNSUPPORTED;
++    if (prefix->base_count >= PW_GAME_BASE_MAX) return PW_ERR_LIMIT;
++    if (n < 2 || n >= PW_GAME_BASE_PATH || v[0] != '/' || v[n - 1] == '/') return PW_ERR_MALFORMED;
++    for (size_t i = 0; i < n; i++) {
++        const uint8_t c = v[i];
++        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' ||
++              c == '.' || c == '/'))
++            return PW_ERR_MALFORMED;
++        if (c == '/' && i + 1 < n && v[i + 1] == '/') return PW_ERR_MALFORMED;
++        if (c == '/' && i + 1 < n && v[i + 1] == '.' && (i + 2 == n || v[i + 2] == '/' ||
++            (v[i + 2] == '.' && (i + 3 == n || v[i + 3] == '/'))))
++            return PW_ERR_MALFORMED;
++    }
++    for (unsigned i = 0; i < prefix->base_count; i++)
++        if (strlen(prefix->base[i]) == n && !memcmp(prefix->base[i], v, n)) return PW_ERR_MALFORMED;
++    memcpy(prefix->base[prefix->base_count], v, n);
++    prefix->base[prefix->base_count++][n] = 0;
++    return PW_OK;
++}
+ 
+ /* [overlay] (PS5 PC Game Launcher, 0.2.0-ps5steam.19): menu, and the menu's words as text_<key>; each key once. */
+ static int overlay_field(PwGameOverlay *overlay, uint32_t *seen, const uint8_t *key, size_t key_length,
+@@ -454,7 +479,8 @@ static int section_of(const uint8_t *begin, const uint8_t *end)
+            is(begin, (size_t)(end - begin), "runtime") ? SECTION_RUNTIME :
+            is(begin, (size_t)(end - begin), "audio") ? SECTION_AUDIO :
+            is(begin, (size_t)(end - begin), "guard") ? SECTION_GUARD :
+-           is(begin, (size_t)(end - begin), "overlay") ? SECTION_OVERLAY : -1;
++           is(begin, (size_t)(end - begin), "overlay") ? SECTION_OVERLAY :
++           is(begin, (size_t)(end - begin), "prefix") ? SECTION_PREFIX : -1;
+ }
+ 
+ /* [debug] winedebug = Wine's channel list (e.g. +seh,warn+module,-all):
+@@ -486,7 +512,8 @@ static int debug_env_field(PwGameProfile *profile, const uint8_t *value, size_t
+ {
+     /* VKD3D_ (PS5 PC Game Launcher 0.2.0-ps5steam.16): VKD3D-Proton's own switches, e.g. VKD3D_DISABLE_EXTENSIONS. */
+     static const char *const families[] = { "PW_", "DXVK_", "MESA_", "GALLIUM_", "ZINK_", "RADV_", "VK_", "VKD3D_" };
+-    static const char *const title_set[] = { "PW_VK_BATCH", "PW_INPUT_SHARED_FAST", "GALLIUM_DRIVER" };
++    /* PW_BASE_DIRS (base_layers): only from [prefix] base, which the title checks. */
++    static const char *const title_set[] = { "PW_VK_BATCH", "PW_INPUT_SHARED_FAST", "GALLIUM_DRIVER", "PW_BASE_DIRS" };
+     const uint8_t *equals = memchr(value, '=', value_length);
+     size_t name_length, data_length;
+     PwGameDebugEnv *entry;
+@@ -601,7 +628,9 @@ static int parse_sections(const uint8_t *bytes, size_t length, PwGameProfile *pr
+         value = equals + 1;
+         trim(&value, &end);
+         if (begin == key_end) return PW_ERR_MALFORMED;
+-        int status = section == SECTION_AUDIO ?
++        int status = section == SECTION_PREFIX ?
++            prefix_field(&profile->prefix, begin, (size_t)(key_end - begin), value, (size_t)(end - value)) :
++            section == SECTION_AUDIO ?
+             audio_field(&profile->audio, &audio_seen, begin, (size_t)(key_end - begin), value, (size_t)(end - value)) :
+             section == SECTION_OVERLAY ?
+             overlay_field(&profile->overlay, &overlay_seen, begin, (size_t)(key_end - begin), value, (size_t)(end - value)) :
+diff --git a/src/pw_game_profile.h b/src/pw_game_profile.h
+index a6edb25..0b43707 100644
+--- a/src/pw_game_profile.h
++++ b/src/pw_game_profile.h
+@@ -113,6 +113,16 @@
+  *   close_text = ...            ; control characters, up to 159 bytes; default:
+  *   stall_text = ...            ; the title's English)
+  *
++ *   [prefix]                    ; PS5 PC Game Launcher (0.2.0-ps5steam.19, base_layers;
++ *                               ; Wine patch 1083, wine/ps5/files/pw_base_dirs.h)
++ *   base = /data/x/base/windows ; a read-only folder mirroring C:\windows that
++ *   base = /data/x/redist       ; Wine serves names the prefix's drive_c/windows
++ *                               ; lacks from, in the order given, before Wine's
++ *                               ; own; up to 4 lines, each a distinct absolute
++ *                               ; path of letters, digits, _ - . / (no .. or //,
++ *                               ; no trailing /); a folder that isn't there is
++ *                               ; left out at launch (PW_BASE_DIRS, logged)
++ *
+  *   [runtime]
+  *   thread_scheduling = true    ; Windows threads take turns and get their
+  *                               ; priorities (WINE_PS5_SCHED=1); true/false
+@@ -250,6 +260,14 @@ typedef struct PwGameOverlay {
+     char text[PW_OVERLAY_TEXTS][PW_OVERLAY_TEXT_BYTES];
+ } PwGameOverlay;
+ 
++/* [prefix] (PS5 PC Game Launcher, 0.2.0-ps5steam.19, base_layers): the
++ * read-only Windows base layers of a thin prefix, in search order. */
++enum { PW_GAME_BASE_MAX = 4, PW_GAME_BASE_PATH = 192 };
++typedef struct PwGamePrefix {
++    unsigned base_count;
++    char base[PW_GAME_BASE_MAX][PW_GAME_BASE_PATH];
++} PwGamePrefix;
++
+ /* [runtime] cpu: the CPU backend a 32-bit game runs under. */
+ typedef enum PwGameCpu {
+     PW_GAME_CPU_DEFAULT = 0,    /* native */
+@@ -288,10 +306,11 @@ typedef struct PwGameProfile {
+     PwGameAudio audio;          /* [audio], stereo by default */
+     PwGameGuard guard;          /* [guard], the defaults until set */
+     PwGameOverlay overlay;      /* [overlay], off until set */
++    PwGamePrefix prefix;        /* [prefix], no base layer until set */
+ } PwGameProfile;
+ 
+ /* Parse a whole profile. [application] must come first; [display],
+- * [input], [debug], [runtime], [audio], [guard] and [overlay] are optional, once each.
++ * [input], [debug], [runtime], [audio], [guard], [overlay] and [prefix] are optional, once each.
+  * PW_OK or a PW_ERR_* status. */
+ int pw_game_profile_parse(const uint8_t *bytes, size_t length, PwGameProfile *profile);
+ /* The variables runtime sets in Wine's environment, into env, which has
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index b92f956..f5846b6 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -125,7 +125,8 @@ def check_vk_runtime_staging() -> None:
+         for family, module, name in [('time', 'ntdll', 'pw_qpc_clock.h'),
+                                      ('input', 'win32u', 'pw_key_shared.h'),
+                                      ('input', 'xinput1_3', 'pw_dualsense.h'),
+-                                     ('menu', 'ntdll', 'pw_title_menu.h')]:
++                                     ('menu', 'ntdll', 'pw_title_menu.h'),
++                                     ('files', 'ntdll/unix', 'pw_base_dirs.h')]:
+             if f'wine/ps5/{family}/' not in block:
+                 continue
+             original = base / f'wine/ps5/{family}/{name}'
+@@ -157,6 +158,7 @@ def check_vk_runtime_staging() -> None:
+     assert '"$root"/wine/ps5/vulkan/*.[ch]' in stamp
+     assert '"$root/wine/ps5/input/pw_dualsense.h"' in stamp
+     assert '"$root/wine/ps5/menu/pw_title_menu.h"' in stamp
++    assert '"$root/wine/ps5/files/pw_base_dirs.h"' in stamp
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_pw_base_layers.c b/tests/test_pw_base_layers.c
+new file mode 100644
+index 0000000..1c57d1f
+--- /dev/null
++++ b/tests/test_pw_base_layers.c
+@@ -0,0 +1,212 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (base_layers): Wine patch 1083's parsing and lookup
++ * (wine/ps5/files/pw_base_dirs.h, the code ntdll's file.c runs) and the
++ * title's side (native/pw_wine_prefix.c: PW_BASE_DIRS, the prefix's layout),
++ * on a temporary tree. */
++#include "../native/pw_wine_prefix.h"
++#include "../wine/ps5/files/pw_base_dirs.h"
++#include <assert.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++static char root[] = "/tmp/pw_base_layers_XXXXXX";
++
++static void mk(const char *rel)
++{
++    char path[512];
++    snprintf(path, sizeof(path), "%s/%s", root, rel);
++    assert(!mkdir(path, 0777));
++}
++
++static void put(const char *rel, const char *text)
++{
++    char path[512];
++    FILE *file;
++    snprintf(path, sizeof(path), "%s/%s", root, rel);
++    assert((file = fopen(path, "wb")) && fwrite(text, 1, strlen(text), file) == strlen(text) && !fclose(file));
++}
++
++/* path (malloc'd, freed here) is a file holding text: the host's file system may ignore case. */
++static int holds(char *path, const char *text)
++{
++    char buffer[64] = {0};
++    FILE *file;
++    size_t n = 0;
++    if (path && (file = fopen(path, "rb"))) { n = fread(buffer, 1, sizeof(buffer) - 1, file); fclose(file); }
++    free(path);
++    return n == strlen(text) && !memcmp(buffer, text, n);
++}
++
++static void test_parse(void)
++{
++    pw_base_dirs d;
++    pw_base_dirs_parse(NULL, &d);
++    assert(d.count == 0 && d.refused == 0);
++    pw_base_dirs_parse("", &d);
++    assert(d.count == 0 && d.refused == 0);
++    pw_base_dirs_parse("/data/base/windows:/data/redist/windows", &d);
++    assert(d.count == 2 && !strcmp(d.dir[0], "/data/base/windows") && !strcmp(d.dir[1], "/data/redist/windows"));
++    /* empty entries are skipped, malformed ones and a fifth are refused */
++    pw_base_dirs_parse("::/a::relative:/b/../c:/c/./d:/d//e:/e/:/f:/g:/h:/i", &d);
++    assert(d.count == 4 && !strcmp(d.dir[0], "/a") && !strcmp(d.dir[1], "/f") && !strcmp(d.dir[3], "/h"));
++    assert(d.refused == 6);
++    pw_base_dirs_parse("/x/..:/x/.:/.", &d);
++    assert(d.count == 0 && d.refused == 3);
++    /* dots inside names are fine */
++    pw_base_dirs_parse("/data/.base/v1.2/..x", &d);
++    assert(d.count == 1);
++    {
++        char long_path[PW_BASE_DIR_PATH + 2];
++        memset(long_path, 'a', sizeof(long_path) - 1); long_path[0] = '/'; long_path[sizeof(long_path) - 1] = 0;
++        pw_base_dirs_parse(long_path, &d);
++        assert(d.count == 0 && d.refused == 1);
++        long_path[PW_BASE_DIR_PATH - 1] = 0;
++        pw_base_dirs_parse(long_path, &d);
++        assert(d.count == 1);
++    }
++}
++
++static void test_rel(void)
++{
++    const char *rel;
++    size_t n;
++    const char *cfg = "/data/prospero-win/prefixes/steam-1";
++    char dir[256];
++
++    snprintf(dir, sizeof(dir), "%s/drive_c/windows/system32", cfg);
++    assert(pw_base_windows_rel(cfg, dir, strlen(dir), &rel, &n) && n == 9 && !strncmp(rel, "/system32", n));
++    snprintf(dir, sizeof(dir), "%s/drive_c/windows", cfg);
++    assert(pw_base_windows_rel(cfg, dir, strlen(dir), &rel, &n) && n == 0);
++    snprintf(dir, sizeof(dir), "%s/dosdevices/c:/windows/Microsoft.NET/Framework/v4.0.30319", cfg);
++    assert(pw_base_windows_rel(cfg, dir, strlen(dir), &rel, &n) && !strncmp(rel, "/Microsoft.NET/Framework/v4.0.30319", n));
++    /* outside the prefix's Windows */
++    snprintf(dir, sizeof(dir), "%s/drive_c/windowsx", cfg);
++    assert(!pw_base_windows_rel(cfg, dir, strlen(dir), &rel, &n));
++    snprintf(dir, sizeof(dir), "%s/drive_c/users/prospero", cfg);
++    assert(!pw_base_windows_rel(cfg, dir, strlen(dir), &rel, &n));
++    assert(!pw_base_windows_rel(cfg, "/data/other/drive_c/windows", 27, &rel, &n));
++    assert(!pw_base_windows_rel(NULL, dir, strlen(dir), &rel, &n));
++    /* only dir_len bytes count */
++    snprintf(dir, sizeof(dir), "%s/drive_c/windows/system32/x", cfg);
++    assert(pw_base_windows_rel(cfg, dir, strlen(dir) - 2, &rel, &n) && n == 9);
++}
++
++static void test_find(void)
++{
++    char base1[300], base2[300], *path;
++    (void)path;
++    pw_base_dirs d;
++    char env[700];
++
++    mk("base1"); mk("base1/system32"); mk("base1/Fonts"); mk("base1/mono"); mk("base1/mono/Lib");
++    mk("base1/system32/sub.dll");    /* a folder, never served */
++    put("base1/system32/d3d11.dll", "dxvk d3d11");
++    put("base1/system32/OpenAL32.dll", "openal");
++    put("base1/Fonts/arial.ttf", "liberation sans");
++    put("base1/mono/Lib/Mono.Posix.dll", "mono");
++    mk("base2"); mk("base2/system32"); mk("base2/syswow64");
++    put("base2/system32/d3d11.dll", "pool d3d11");
++    put("base2/syswow64/mfc80u.dll", "mfc 2005");
++    snprintf(base1, sizeof(base1), "%s/base1", root);
++    snprintf(base2, sizeof(base2), "%s/base2", root);
++
++    /* exact, lower case, any spelling */
++    assert(holds(pw_base_find(base1, "/system32", 9, "d3d11.dll"), "dxvk d3d11"));
++    assert(holds(pw_base_find(base1, "/system32", 9, "D3D11.DLL"), "dxvk d3d11"));
++    assert(holds(pw_base_find(base1, "/system32", 9, "openal32.dll"), "openal"));
++    assert(holds(pw_base_find(base1, "/mono/Lib", 9, "MONO.POSIX.DLL"), "mono"));
++    assert(holds(pw_base_find(base1, "/Fonts", 6, "Arial.TTF"), "liberation sans"));
++    /* not there, a folder, a folder the layer lacks, names it never serves */
++    assert(!pw_base_find(base1, "/system32", 9, "kernel32.dll"));
++    assert(!pw_base_find(base1, "/system32", 9, "sub.dll"));
++    assert(!pw_base_find(base1, "/syswow64", 9, "mfc80u.dll"));
++    assert(!pw_base_find(base1, "/system32", 9, ".."));
++    assert(!pw_base_find(base1, "", 0, "system32"));
++    assert(!pw_base_find(base1, "/system32", 9, "a\\b.dll"));
++    assert(!pw_base_find(base1, "/system32", 9, ""));
++
++    /* layers in order: the first that has the name serves it */
++    snprintf(env, sizeof(env), "%s:%s", base1, base2);
++    pw_base_dirs_parse(env, &d);
++    assert(d.count == 2);
++    {
++        unsigned found = 99;
++        for (unsigned i = 0; i < d.count && found == 99; i++)
++            if ((path = pw_base_find(d.dir[i], "/syswow64", 9, "MFC80U.dll"))) { found = i; free(path); }
++        assert(found == 1);
++        found = 99;
++        for (unsigned i = 0; i < d.count && found == 99; i++)
++            if ((path = pw_base_find(d.dir[i], "/system32", 9, "d3d11.dll"))) { found = i; free(path); }
++        assert(found == 0);
++    }
++    /* which layer a served path is in (patch 1050's copy before a change, NtDeleteFile) */
++    {
++        char inside[400];
++        snprintf(inside, sizeof(inside), "%s/syswow64/mfc80u.dll", base2);
++        assert(pw_base_dirs_owner(&d, inside) == 1);
++        snprintf(inside, sizeof(inside), "%s2/x.dll", base1);     /* base12 is not base1 */
++        assert(pw_base_dirs_owner(&d, inside) == -1);
++        assert(pw_base_dirs_owner(&d, base1) == -1);
++        assert(pw_base_dirs_owner(&d, "/data/prospero-win/prefixes/x/drive_c/windows/system32/a.dll") == -1);
++        assert(pw_base_dirs_owner(NULL, inside) == -1);
++    }
++}
++
++static void test_title_side(void)
++{
++    PwGamePrefix p;
++    char out[PW_GAME_BASE_MAX * PW_GAME_BASE_PATH], prefix[300], stamp[400];
++    unsigned missing = 9;
++    FILE *file;
++
++    memset(&p, 0, sizeof(p));
++    assert(pw_wine_prefix_base_dirs(&p, out, sizeof(out), &missing) == 0 && !out[0] && missing == 0);
++    p.base_count = 3;
++    snprintf(p.base[0], sizeof(p.base[0]), "%s/base1", root);
++    snprintf(p.base[1], sizeof(p.base[1]), "%s/not-there", root);
++    snprintf(p.base[2], sizeof(p.base[2]), "%s/base2", root);
++    assert(pw_wine_prefix_base_dirs(&p, out, sizeof(out), &missing) == 2 && missing == 1);
++    {
++        char want[700];
++        snprintf(want, sizeof(want), "%s/base1:%s/base2", root, root);
++        assert(!strcmp(out, want));
++    }
++    /* a file is no layer */
++    snprintf(p.base[1], sizeof(p.base[1]), "%s/base1/Fonts/arial.ttf", root);
++    assert(pw_wine_prefix_base_dirs(&p, out, sizeof(out), &missing) == 2 && missing == 1);
++    /* too small an output is refused whole */
++    assert(pw_wine_prefix_base_dirs(&p, out, 8, &missing) == -1 && !out[0]);
++    assert(pw_wine_prefix_base_dirs(&p, out, 0, NULL) == -1);
++    assert(pw_wine_prefix_base_dirs(NULL, out, sizeof(out), NULL) == 0 && !out[0]);
++
++    /* the layout from the launcher's stamp */
++    snprintf(prefix, sizeof(prefix), "%s/prefix", root);
++    assert(pw_wine_prefix_layout(prefix) == PW_PREFIX_NO_STAMP);
++    mk("prefix"); mk("prefix/drive_c");
++    snprintf(stamp, sizeof(stamp), "%s/drive_c/.ps5steam-template", prefix);
++    assert((file = fopen(stamp, "wb")) && fputs("0.2.0-ps5steam.19", file) >= 0 && !fclose(file));
++    assert(pw_wine_prefix_layout(prefix) == PW_PREFIX_THICK);
++    assert((file = fopen(stamp, "wb")) && fputs("thin/1:0.2.0-ps5steam.19\n", file) >= 0 && !fclose(file));
++    assert(pw_wine_prefix_layout(prefix) == PW_PREFIX_THIN);
++    assert((file = fopen(stamp, "wb")) && fputs("thin/", file) >= 0 && !fclose(file));
++    assert(pw_wine_prefix_layout(prefix) == PW_PREFIX_THICK);
++    assert(pw_wine_prefix_layout(NULL) == PW_PREFIX_NO_STAMP);
++}
++
++int main(void)
++{
++    char command[600];
++    assert(mkdtemp(root));
++    test_parse();
++    test_rel();
++    test_find();
++    test_title_side();
++    snprintf(command, sizeof(command), "rm -rf '%s'", root);
++    assert(!system(command));
++    printf("base layers passed: PW_BASE_DIRS parsing and its refusals, the path below C:\\windows, a layer's file "
++           "in any spelling, layers in order, the layer a path is in, the title's PW_BASE_DIRS and the prefix's layout\n");
++    return 0;
++}
+diff --git a/tests/test_pw_game_profile.c b/tests/test_pw_game_profile.c
+index d5ceb3e..f13bc16 100644
+--- a/tests/test_pw_game_profile.c
++++ b/tests/test_pw_game_profile.c
+@@ -845,6 +845,56 @@ static void test_overlay(void)
+     assert(preset("[overlay]\nmenu = on\n", &in) == PW_ERR_MALFORMED);
+ }
+ 
++/* PS5 PC Game Launcher 0.2.0-ps5steam.19: [prefix] base, the thin prefix's read-only Windows layers (Wine 1083). */
++static void test_prefix_base(void)
++{
++    PwGameProfile p;
++    PwGameEnv env[PW_GAME_DEBUG_ENV_MAX];
++    assert(parse(APP, &p) == PW_OK && p.prefix.base_count == 0);
++    assert(parse(APP "[prefix]\nbase = /data/prospero-win/base/0.2.0-ps5steam.19/windows\n"
++                 "base = /data/prospero-win/redist/windows\n", &p) == PW_OK);
++    assert(p.prefix.base_count == 2 && !strcmp(p.prefix.base[0], "/data/prospero-win/base/0.2.0-ps5steam.19/windows"));
++    assert(!strcmp(p.prefix.base[1], "/data/prospero-win/redist/windows"));
++    /* four at most, in order */
++    assert(parse(APP "[prefix]\nbase = /a\nbase = /b\nbase = /c\nbase = /d\n", &p) == PW_OK && p.prefix.base_count == 4 &&
++           !strcmp(p.prefix.base[3], "/d"));
++    assert(parse(APP "[prefix]\nbase = /a\nbase = /b\nbase = /c\nbase = /d\nbase = /e\n", &p) == PW_ERR_LIMIT);
++    /* refused: relative, .., //, ./, a trailing /, odd characters, a repeat, another key, the section twice */
++    assert(parse(APP "[prefix]\nbase = data/base\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[prefix]\nbase = /data/../etc\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[prefix]\nbase = /data/..\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[prefix]\nbase = /data/./base\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[prefix]\nbase = /data//base\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[prefix]\nbase = /data/base/\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[prefix]\nbase = /data/a:b\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[prefix]\nbase = /data/my base\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[prefix]\nbase = /\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[prefix]\nbase = /a\nbase = /a\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[prefix]\nlayout = thin\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[prefix]\nbase = /a\n[prefix]\nbase = /b\n", &p) == PW_ERR_MALFORMED);
++    /* names with dots stay allowed: a version folder */
++    assert(parse(APP "[prefix]\nbase = /data/.hidden/v1.2/windows\n", &p) == PW_OK && p.prefix.base_count == 1);
++    {
++        char text[700], path[PW_GAME_BASE_PATH + 1];
++        memset(path, 'a', sizeof(path) - 1); path[0] = '/'; path[sizeof(path) - 1] = 0;
++        snprintf(text, sizeof(text), APP "[prefix]\nbase = %s\n", path);
++        assert(parse(text, &p) == PW_ERR_MALFORMED);
++        path[PW_GAME_BASE_PATH - 1] = 0;
++        snprintf(text, sizeof(text), APP "[prefix]\nbase = %s\n", path);
++        assert(parse(text, &p) == PW_OK && strlen(p.prefix.base[0]) == PW_GAME_BASE_PATH - 1);
++    }
++    /* PW_BASE_DIRS comes only from [prefix] base */
++    assert(parse(APP "[debug]\nenv = PW_BASE_DIRS=/data/x\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[debug]\nenv = PW_NATIVE_PROFILE=1\n", &p) == PW_OK && pw_game_debug_env(&p, env) == 1);
++    /* an input preset holds no [prefix] */
++    {
++        PwGameInput input;
++        static const char preset[] = "[input]\nmode = xinput\n[prefix]\nbase = /a\n";
++        pw_game_input_init(&input);
++        assert(pw_game_input_parse((const uint8_t *)preset, sizeof(preset) - 1, &input) == PW_ERR_MALFORMED);
++    }
++}
++
+ int main(void)
+ {
+     test_graphics_env();
+@@ -861,7 +911,8 @@ int main(void)
+     test_default_mode();
+     test_audio_refresh_guard();
+     test_overlay();
++    test_prefix_base();
+     printf("game profile passed: application plus display and input, every binding kind, "
+-           "runtime settings and their environment, the CPU backend choice, debug env variables, refusals, shared presets overridden by the profile, dead zones and rumble strength, trigger rumble and resistance, the light bar, switching the mode in the game, [audio] speakers, [display] refresh as asked, [guard], [overlay]\n");
++           "runtime settings and their environment, the CPU backend choice, debug env variables, refusals, shared presets overridden by the profile, dead zones and rumble strength, trigger rumble and resistance, the light bar, switching the mode in the game, [audio] speakers, [display] refresh as asked, [guard], [overlay], [prefix] base\n");
+     return 0;
+ }
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index fed9421..34792c0 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -306,6 +306,9 @@ cp "$root/wine/ps5/input/pw_dualsense.h" "$tree/dlls/xinput1_3/pw_dualsense.h" |
+ # PS5 PC Game Launcher (overlay, Wine patch 1082): the title's menu as DXVK's HUD reads it.
+ cp "$root/wine/ps5/menu/pw_title_menu.h" "$tree/dlls/ntdll/pw_title_menu.h" ||
+     fail "cannot stage the title-menu ABI"
++# PS5 PC Game Launcher (base_layers, Wine patch 1083): the base layers' parsing and lookup, which file.c includes.
++cp "$root/wine/ps5/files/pw_base_dirs.h" "$tree/dlls/ntdll/unix/pw_base_dirs.h" ||
++    fail "cannot stage the base layers' lookup"
+ 
+ cflags=${CFLAGS:--g -O2}
+ 
+@@ -316,7 +319,8 @@ stamp=$(
+       for patch in $ordered; do cat "$patches/$patch"; done
+       cat "$root/tools/stage_vk_batch.py" "$root/tools/generate_vk_codecs.py" "$root"/wine/ps5/pw_vk_*.[ch] \
+           "$root"/wine/ps5/vulkan/*.[ch] "$root/wine/ps5/time/pw_qpc_clock.h" "$root/wine/ps5/input/pw_key_shared.h" \
+-          "$root/wine/ps5/input/pw_dualsense.h" "$root/wine/ps5/menu/pw_title_menu.h"; } | sha256sum | cut -c1-64)
++          "$root/wine/ps5/input/pw_dualsense.h" "$root/wine/ps5/menu/pw_title_menu.h" \
++          "$root/wine/ps5/files/pw_base_dirs.h"; } | sha256sum | cut -c1-64)
+ build=$work/build
+ if [ ! -f "$build/Makefile" ] || [ "$(cat "$build/.prospero-stamp" 2>/dev/null)" != "$stamp" ]; then
+     rm -rf "$build"
+diff --git a/wine/patches/1083-ntdll-ps5-serve-a-windows-base-layer-beside-a-thin-prefix.patch b/wine/patches/1083-ntdll-ps5-serve-a-windows-base-layer-beside-a-thin-prefix.patch
+new file mode 100644
+index 0000000..8588470
+--- /dev/null
++++ b/wine/patches/1083-ntdll-ps5-serve-a-windows-base-layer-beside-a-thin-prefix.patch
+@@ -0,0 +1,322 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Sun, 15 Nov 2026 07:00:00 +0000
++Subject: [PATCH] ntdll: PS5: serve a read-only Windows base layer beside a
++ thin prefix.
++
++PS5 PC Game Launcher's thin prefix (M1, "fat runtime, thin prefix")
++keeps a game's registry, its dosdevices, its users' folders and the
++folders of drive_c/windows, but not the files every game shares: the
++template's DLLs (Wine's builtin placeholders, DXVK, VKD3D-Proton,
++OpenAL Soft, winegstreamer), Microsoft.NET's skeleton, the fonts, and
++the Visual C++, MFC and PhysX DLLs the launcher takes from owned games'
++installers into a pool on the console. Patches 1049/1050 (PC5 0985/0986)
++already serve Wine's own DLLs missing from system32 and syswow64; this
++extends them to layers.
++
++PW_BASE_DIRS, set by the title from the profile's [prefix] base lines,
++lists up to four absolute folders (':' between them), each a mirror of
++C:\windows. A name missing from the prefix's drive_c/windows/<rel>, in
++any folder below it, opened to read (FILE_OPEN, FILE_OVERWRITE) is the
++first layer's <layer>/<rel>/<name> that is a regular file: the exact
++name, in lower case, or any spelling the layer's folder lists. Then, for
++system32 and syswow64, Wine's own folder as before. The prefix's own
++file always wins, so a game's or an installer's copy is found first.
++
++A listing of any folder of C:\windows adds the layers' regular files
++whose names it doesn't have, each with its own size and time, before
++Wine's own; win32u's font loader lists C:\windows\Fonts this way, so a
++layer's fonts are loaded. An open that would change a layer's file, or
++delete or rename it, copies it into the prefix first and opens the copy
++(1050's copy, now for layers too); NtDeleteFile of a served file leaves
++it. FILE_OPEN_IF (OPEN_ALWAYS) of a name only a layer or Wine has opens
++that file, or the game's copy of it to change it, where it made an
++empty new file before (also for Wine's own files under 1049); only in
++the prefix's C:\windows, so a game's new files elsewhere cost no second
++lookup.
++
++Layers are read once; the log has "wine-ps5: base layers=N missing=M
++refused=R" and each layer's first served file. Without PW_BASE_DIRS
++nothing changes: a thick prefix, or the title of an older launcher.
++The parsing and the lookup are wine/ps5/files/pw_base_dirs.h, which the
++fork's tests/test_pw_base_dirs.c runs on the host.
++---
++ dlls/ntdll/unix/file.c | 205 +++++++++++++++++++++++++++++++++++++++--
++ 1 file changed, 199 insertions(+), 6 deletions(-)
++
++diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
++index 114fca0..707c9e7 100644
++--- a/dlls/ntdll/unix/file.c
+++++ b/dlls/ntdll/unix/file.c
++@@ -2729,6 +2729,133 @@ done:
++ #ifdef __PROSPERO__
++ static NTSTATUS read_directory_data_ps5( struct dir_data *data, int fd, const UNICODE_STRING *mask );
++ 
+++/* PS5 PC Game Launcher (base_layers, Wine patch 1083): read-only Windows base layers, searched after the
+++ * prefix's own drive_c/windows and before Wine's own folder (pw_base_dirs.h). PW_BASE_DIRS is read once. */
+++#include "pw_base_dirs.h"
+++
+++static pw_base_dirs ps5_base;
+++static int ps5_base_read;
+++static unsigned int ps5_base_served;    /* bit per layer: its first file was logged */
+++static pthread_mutex_t ps5_base_mutex = PTHREAD_MUTEX_INITIALIZER;
+++static HANDLE ps5_listing_handle;       /* the directory init_cached_dir_data reads, under dir_mutex */
+++static char *unix_name_from_nt_name( HANDLE handle );
+++
+++static const pw_base_dirs *ps5_base_layers(void)
+++{
+++    if (__atomic_load_n( &ps5_base_read, __ATOMIC_ACQUIRE )) return &ps5_base;
+++    pthread_mutex_lock( &ps5_base_mutex );
+++    if (!ps5_base_read)
+++    {
+++        unsigned int i, missing = 0;
+++        struct stat st;
+++
+++        pw_base_dirs_parse( getenv( "PW_BASE_DIRS" ), &ps5_base );
+++        for (i = 0; i < ps5_base.count; i++)
+++            if (stat( ps5_base.dir[i], &st ) || !S_ISDIR( st.st_mode )) missing++;
+++        if (ps5_base.count || ps5_base.refused)
+++            MESSAGE( "wine-ps5: base layers=%u missing=%u refused=%u\n", ps5_base.count, missing, ps5_base.refused );
+++        __atomic_store_n( &ps5_base_read, 1, __ATOMIC_RELEASE );
+++    }
+++    pthread_mutex_unlock( &ps5_base_mutex );
+++    return &ps5_base;
+++}
+++
+++/* A layer's file served for the first time: logged once a layer, by its path below C:\windows. */
+++static void ps5_base_note( unsigned int layer, const char *rel, size_t rel_len, const char *name )
+++{
+++    unsigned int bit = 1u << layer;
+++    if (__atomic_fetch_or( &ps5_base_served, bit, __ATOMIC_RELAXED ) & bit) return;
+++    MESSAGE( "wine-ps5: base layer %u serves C:\\windows%.*s\\%s (later ones are not logged)\n",
+++             layer + 1, (int)rel_len, rel, name );
+++}
+++
+++/* The file of name in the first base layer that has one for the prefix's folder dir (dir_len bytes), or NULL;
+++ * *layer is its index. */
+++static char *ps5_base_file( const char *dir, size_t dir_len, const char *name, unsigned int *layer )
+++{
+++    const pw_base_dirs *layers = ps5_base_layers();
+++    const char *rel;
+++    size_t rel_len;
+++    unsigned int i;
+++
+++    if (!layers->count || !config_dir || !pw_base_windows_rel( config_dir, dir, dir_len, &rel, &rel_len )) return NULL;
+++    for (i = 0; i < layers->count; i++)
+++    {
+++        char *path = pw_base_find( layers->dir[i], rel, rel_len, name );
+++        if (path)
+++        {
+++            *layer = i;
+++            ps5_base_note( i, rel, rel_len, name );
+++            return path;
+++        }
+++    }
+++    return NULL;
+++}
+++
+++/* Appends to a listing of the prefix's folder the regular files of each base layer's same folder whose names the
+++ * listing doesn't have yet (append_entry_at, below, adds each with its own path). */
+++static BOOL append_entry_at( struct dir_data *data, const char *name, const char *unix_path,
+++                             const UNICODE_STRING *mask );
+++
+++static NTSTATUS ps5_list_base_files( struct dir_data *data, const UNICODE_STRING *mask )
+++{
+++    const pw_base_dirs *layers = ps5_base_layers();
+++    char *unix_name = NULL;
+++    const char *rel;
+++    size_t rel_len;
+++    unsigned int i, j, had = data->count;
+++
+++    if (!layers->count || !ps5_listing_handle || !config_dir) return STATUS_SUCCESS;
+++    if (server_get_unix_name( ps5_listing_handle, &unix_name ) && !(unix_name = unix_name_from_nt_name( ps5_listing_handle )))
+++        return STATUS_SUCCESS;
+++    if (!pw_base_windows_rel( config_dir, unix_name, strlen( unix_name ), &rel, &rel_len ))
+++    {
+++        free( unix_name );
+++        return STATUS_SUCCESS;
+++    }
+++    for (i = 0; i < layers->count; i++)
+++    {
+++        char *folder = pw_base_join( layers->dir[i], rel, rel_len, NULL );
+++        struct dirent *de;
+++        DIR *dir;
+++
+++        if (!folder) break;
+++        if (!(dir = opendir( folder )))
+++        {
+++            free( folder );
+++            continue;
+++        }
+++        while ((de = readdir( dir )))
+++        {
+++            char *file;
+++            BOOL have = FALSE;
+++
+++            if (de->d_name[0] == '.' || !pw_base_name_ok( de->d_name )) continue;
+++            for (j = 0; j < data->count && !have; j++)
+++            {
+++                const char *seen = strrchr( data->names[j].unix_name, '/' );
+++                have = !strcasecmp( seen ? seen + 1 : data->names[j].unix_name, de->d_name );
+++            }
+++            if (have) continue;
+++            if (!(file = pw_base_join( folder, "", 0, de->d_name ))) break;
+++            if (pw_base_is_file( file ) && !append_entry_at( data, de->d_name, file, mask ))
+++            {
+++                free( file );
+++                closedir( dir );
+++                free( folder );
+++                free( unix_name );
+++                return STATUS_NO_MEMORY;
+++            }
+++            free( file );
+++        }
+++        closedir( dir );
+++        free( folder );
+++    }
+++    free( unix_name );
+++    TRACE( "%u files of the base layers listed\n", data->count - had );
+++    return STATUS_SUCCESS;
+++}
+++
++ /* The prefix's system32 or syswow64 that fd is, as Wine patch 0985 serves Wine's own DLLs
++  * missing from it: Wine's folder for its architecture ("/x86_64-windows", "/i386-windows"),
++  * or NULL for any other directory. */
++@@ -2836,7 +2963,8 @@ static NTSTATUS read_directory_data( struct dir_data *data, int fd, const UNICOD
++ {
++     NTSTATUS status;
++ #ifdef __PROSPERO__
++-    if (!(status = read_directory_data_ps5( data, fd, mask ))) status = ps5_list_wine_system_files( data, fd, mask );
+++    if (!(status = read_directory_data_ps5( data, fd, mask ))) status = ps5_list_base_files( data, mask );
+++    if (!status) status = ps5_list_wine_system_files( data, fd, mask );
++     return status;
++ }
++ 
++@@ -3010,7 +3138,13 @@ static unsigned int get_cached_dir_data( HANDLE handle, struct dir_data **data_r
++ 
++     if (!dir_data_cache[entry])
++     {
+++#ifdef __PROSPERO__
+++        ps5_listing_handle = handle;    /* ps5_list_base_files, under dir_mutex */
++         status = init_cached_dir_data( &dir_data_cache[entry], fd, mask );
+++        ps5_listing_handle = 0;
+++#else
+++        status = init_cached_dir_data( &dir_data_cache[entry], fd, mask );
+++#endif
++         if (status == STATUS_NO_SUCH_FILE && !fresh_handle) status = STATUS_NO_MORE_FILES;
++     }
++ 
++@@ -4043,8 +4177,8 @@ static NTSTATUS ps5_wine_system_file( char **buffer, int *unix_len, int pos, con
++     };
++     size_t config_len = strlen( config_dir );
++     const char *dir = *buffer, *pe_dir = NULL;
++-    char lower[MAX_DIR_ENTRY_LEN + 1], *path;
++-    unsigned int i;
+++    char lower[MAX_DIR_ENTRY_LEN + 1], exact[MAX_DIR_ENTRY_LEN + 1], *path;
+++    unsigned int i, layer;
++     struct stat st;
++     int ret;
++ 
++@@ -4053,16 +4187,33 @@ static NTSTATUS ps5_wine_system_file( char **buffer, int *unix_len, int pos, con
++         if ((size_t)pos - config_len == strlen( folders[i].folder ) &&
++             !strncmp( dir + config_len, folders[i].folder, pos - config_len ))
++             pe_dir = folders[i].pe_dir;
++-    if (!pe_dir) return STATUS_OBJECT_NAME_NOT_FOUND;
++-    /* Wine's files are named in lower case ASCII: any other name isn't one of them. */
+++    /* Wine's files and the base layers' are named in ASCII: any other name isn't one of them. */
++     if (length > MAX_DIR_ENTRY_LEN) return STATUS_OBJECT_NAME_NOT_FOUND;
++     for (ret = 0; ret < length; ret++)
++     {
++         WCHAR c = name[ret];
++         if (c >= 0x80 || c == '/' || c < 32) return STATUS_OBJECT_NAME_NOT_FOUND;
+++        exact[ret] = c;
++         lower[ret] = (c >= 'A' && c <= 'Z') ? c + 32 : c;
++     }
++-    lower[length] = 0;
+++    exact[length] = lower[length] = 0;
+++    /* PS5 PC Game Launcher (Wine patch 1083): a base layer's file for any folder of C:\windows, before Wine's own. */
+++    if ((path = ps5_base_file( dir, pos, exact, &layer )))
+++    {
+++        size_t needed = strlen( path ) + 1;
+++        if ((size_t)*unix_len < needed)
+++        {
+++            char *bigger = realloc( *buffer, needed );
+++            if (!bigger) { free( path ); return STATUS_NO_MEMORY; }
+++            *buffer = bigger;
+++            *unix_len = needed;
+++        }
+++        memcpy( *buffer, path, needed );
+++        TRACE( "%s: base layer %u's %s\n", debugstr_wn( name, length ), layer + 1, path );
+++        free( path );
+++        return STATUS_SUCCESS;
+++    }
+++    if (!pe_dir) return STATUS_OBJECT_NAME_NOT_FOUND;
++     if (!strcmp( lower, "." ) || !strcmp( lower, ".." ) || (length > 2 && !strcmp( lower + length - 2, ".a" )))
++         return STATUS_OBJECT_NAME_NOT_FOUND;   /* Wine's import libraries are no Windows files */
++     for (i = 0; dll_paths[i]; i++)
++@@ -5246,6 +5397,8 @@ NTSTATUS open_unix_file( HANDLE *handle, const char *unix_name, ACCESS_MASK acce
++ static BOOL ps5_is_wine_own( const char *unix_name )
++ {
++     unsigned int i;
+++    /* PS5 PC Game Launcher (Wine patch 1083): a base layer's file is shared by every game too. */
+++    if (pw_base_dirs_owner( ps5_base_layers(), unix_name ) >= 0) return TRUE;
++     for (i = 0; dll_paths[i]; i++)
++     {
++         size_t len = strlen( dll_paths[i] );
++@@ -5256,6 +5409,15 @@ static BOOL ps5_is_wine_own( const char *unix_name )
++     return FALSE;
++ }
++ 
+++/* 1 when unix_name's folder is in the prefix's C:\windows, where a base layer or Wine may serve a name: only there
+++ * does FILE_OPEN_IF look for a served file (Wine patch 1083), so a game's new files elsewhere cost nothing more. */
+++static BOOL ps5_in_windows( const char *unix_name )
+++{
+++    const char *slash = strrchr( unix_name, '/' ), *rel;
+++    size_t rel_len;
+++    return slash && config_dir && pw_base_windows_rel( config_dir, unix_name, slash - unix_name, &rel, &rel_len );
+++}
+++
++ /* 1 when an open would change the file or its name: then a game's own copy is made first. */
++ static BOOL ps5_open_changes( ACCESS_MASK access, ULONG disposition, ULONG options )
++ {
++@@ -5441,6 +5603,37 @@ NTSTATUS WINAPI NtCreateFile( HANDLE *handle, ACCESS_MASK access, OBJECT_ATTRIBU
++             free( own_nt.Buffer );
++         }
++     }
+++    /* PS5 PC Game Launcher (Wine patch 1083): FILE_OPEN_IF (OPEN_ALWAYS) of a name the prefix lacks but a base
+++     * layer or Wine serves opens that file, as on a Windows that held a copy, instead of making an empty one;
+++     * to change it, the game's own copy is made first, where the prefix would have made the new file. */
+++    if (status == STATUS_NO_SUCH_FILE && disposition == FILE_OPEN_IF && unix_name &&
+++        !(options & (FILE_OPEN_BY_FILE_ID | FILE_DIRECTORY_FILE)) && ps5_in_windows( unix_name ))
+++    {
+++        OBJECT_ATTRIBUTES served_attr = *attr;
+++        UNICODE_STRING served_nt;
+++        char *served = NULL;
+++
+++        if (!get_nt_and_unix_names( &served_attr, &served_nt, &served, FILE_OPEN, options & FILE_OPEN_REPARSE_POINT ) &&
+++            served && ps5_is_wine_own( served ))
+++        {
+++            if (ps5_open_changes( access, disposition, options ))
+++                status = ps5_copy_wine_own( served, unix_name );
+++            else
+++            {
+++                free( unix_name );
+++                free( nt_name.Buffer );
+++                unix_name = served;
+++                nt_name = served_nt;
+++                new_attr = served_attr;
+++                if (new_attr.ObjectName == &served_nt) new_attr.ObjectName = &nt_name;
+++                served = NULL;
+++                served_nt.Buffer = NULL;
+++                status = STATUS_SUCCESS;
+++            }
+++        }
+++        free( served );
+++        free( served_nt.Buffer );
+++    }
++ #endif
++ 
++     if (status == STATUS_BAD_DEVICE_TYPE)
++-- 
++2.55.0
++
+diff --git a/wine/ps5/files/pw_base_dirs.h b/wine/ps5/files/pw_base_dirs.h
+new file mode 100644
+index 0000000..1779e23
+--- /dev/null
++++ b/wine/ps5/files/pw_base_dirs.h
+@@ -0,0 +1,180 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_BASE_DIRS_H
++#define PW_BASE_DIRS_H
++/* PS5 PC Game Launcher (base_layers, Wine patch 1083): read-only Windows
++ * base layers a thin prefix is served from. PW_BASE_DIRS (set by the title
++ * from the profile's [prefix] base lines) lists up to PW_BASE_DIRS_MAX
++ * absolute folders, ':' between them; each mirrors C:\windows (its
++ * system32, syswow64, Fonts, ...). A name missing from the prefix's
++ * drive_c/windows/<rel> is the first layer's <layer>/<rel>/<name> that is a
++ * regular file, then Wine's own (patch 1049, system32/syswow64 only). The
++ * prefix's own file always wins; a change copies the layer's file into the
++ * prefix first (patch 1050), so a layer is never written.
++ *
++ * Plain C and libc only: ntdll's file.c includes it (staged by
++ * tools/build_wine_ps5.sh into dlls/ntdll/unix), and tests/test_pw_base_dirs.c
++ * runs the same code on the host. */
++#include <dirent.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++#include <sys/stat.h>
++
++enum { PW_BASE_DIRS_MAX = 4, PW_BASE_DIR_PATH = 256, PW_BASE_NAME_MAX = 255 };
++
++typedef struct pw_base_dirs
++{
++    unsigned count;                         /* layers kept */
++    unsigned refused;                       /* entries left out (malformed, too many) */
++    char dir[PW_BASE_DIRS_MAX][PW_BASE_DIR_PATH];
++} pw_base_dirs;
++
++/* One layer's path: absolute, no "//", no "." or ".." element, no trailing
++ * '/', printable ASCII without ':' or '\\', shorter than PW_BASE_DIR_PATH. */
++static inline int pw_base_dir_ok( const char *p, size_t n )
++{
++    size_t i;
++    if (n < 2 || n >= PW_BASE_DIR_PATH || p[0] != '/' || p[n - 1] == '/') return 0;
++    for (i = 0; i < n; i++)
++    {
++        unsigned char c = (unsigned char)p[i];
++        if (c < 0x21 || c > 0x7e || c == ':' || c == '\\') return 0;
++        if (c == '/' && p[i + 1] == '/') return 0;
++        if (c == '/' && p[i + 1] == '.' && (i + 2 == n || p[i + 2] == '/')) return 0;
++        if (c == '/' && p[i + 1] == '.' && p[i + 2] == '.' && (i + 3 == n || p[i + 3] == '/')) return 0;
++    }
++    return 1;
++}
++
++/* PW_BASE_DIRS: the layers in order; malformed or extra entries are counted
++ * in refused and left out, an empty or missing text gives none. */
++static inline void pw_base_dirs_parse( const char *text, pw_base_dirs *out )
++{
++    memset( out, 0, sizeof(*out) );
++    while (text && *text)
++    {
++        const char *end = strchr( text, ':' );
++        size_t n = end ? (size_t)(end - text) : strlen( text );
++        if (n)
++        {
++            if (out->count < PW_BASE_DIRS_MAX && pw_base_dir_ok( text, n ))
++            {
++                memcpy( out->dir[out->count], text, n );
++                out->dir[out->count++][n] = 0;
++            }
++            else out->refused++;
++        }
++        text = end ? end + 1 : NULL;
++    }
++}
++
++/* The path below C:\windows of dir (dir_len bytes, a folder of the prefix
++ * config_dir): "" for C:\windows itself, "/system32", "/Fonts", ... in
++ * *rel (rel_len bytes), 1; 0 for any folder outside the prefix's Windows. */
++static inline int pw_base_windows_rel( const char *config_dir, const char *dir, size_t dir_len,
++                                       const char **rel, size_t *rel_len )
++{
++    static const char *const roots[] = { "/drive_c/windows", "/dosdevices/c:/windows" };
++    size_t config_len = config_dir ? strlen( config_dir ) : 0, i;
++
++    if (!config_len || dir_len <= config_len || strncmp( dir, config_dir, config_len )) return 0;
++    for (i = 0; i < sizeof(roots) / sizeof(roots[0]); i++)
++    {
++        size_t root_len = strlen( roots[i] );
++        if (dir_len - config_len < root_len || strncmp( dir + config_len, roots[i], root_len )) continue;
++        if (dir_len - config_len > root_len && dir[config_len + root_len] != '/') continue;
++        *rel = dir + config_len + root_len;
++        *rel_len = dir_len - config_len - root_len;
++        return 1;
++    }
++    return 0;
++}
++
++/* A Windows file name a layer may serve: printable ASCII, no '/' or '\\',
++ * not "." or "..", at most PW_BASE_NAME_MAX bytes. */
++static inline int pw_base_name_ok( const char *name )
++{
++    size_t n = strlen( name ), i;
++    if (!n || n > PW_BASE_NAME_MAX || !strcmp( name, "." ) || !strcmp( name, ".." )) return 0;
++    for (i = 0; i < n; i++)
++        if ((unsigned char)name[i] < 0x20 || (unsigned char)name[i] > 0x7e || name[i] == '/' || name[i] == '\\')
++            return 0;
++    return 1;
++}
++
++static inline char *pw_base_join( const char *a, const char *b, size_t b_len, const char *c )
++{
++    size_t a_len = strlen( a ), c_len = c ? strlen( c ) : 0;
++    char *out = malloc( a_len + b_len + c_len + 2 );
++    if (!out) return NULL;
++    memcpy( out, a, a_len );
++    memcpy( out + a_len, b, b_len );
++    out[a_len + b_len] = 0;
++    if (c)
++    {
++        out[a_len + b_len] = '/';
++        memcpy( out + a_len + b_len + 1, c, c_len + 1 );
++    }
++    return out;
++}
++
++static inline int pw_base_is_file( const char *path )
++{
++    struct stat st;
++    return !stat( path, &st ) && S_ISREG( st.st_mode );
++}
++
++/* The layer's file for name in <layer><rel>, as Windows finds names: the
++ * exact name, then in lower case (Wine's own names), then any spelling found
++ * by listing the folder. A malloc'd path of a regular file, or NULL. */
++static inline char *pw_base_find( const char *layer, const char *rel, size_t rel_len, const char *name )
++{
++    char lower[PW_BASE_NAME_MAX + 1], *path, *folder;
++    size_t n, i;
++    struct dirent *de;
++    DIR *d;
++
++    if (!pw_base_name_ok( name )) return NULL;
++    if (!(path = pw_base_join( layer, rel, rel_len, name ))) return NULL;
++    if (pw_base_is_file( path )) return path;
++    free( path );
++    n = strlen( name );
++    for (i = 0; i <= n; i++) lower[i] = (name[i] >= 'A' && name[i] <= 'Z') ? name[i] + 32 : name[i];
++    if (strcmp( lower, name ))
++    {
++        if (!(path = pw_base_join( layer, rel, rel_len, lower ))) return NULL;
++        if (pw_base_is_file( path )) return path;
++        free( path );
++    }
++    if (!(folder = pw_base_join( layer, rel, rel_len, NULL ))) return NULL;
++    path = NULL;
++    if ((d = opendir( folder )))
++    {
++        while (!path && (de = readdir( d )))
++        {
++            if (strcasecmp( de->d_name, name )) continue;
++            if ((path = pw_base_join( folder, "", 0, de->d_name )) && !pw_base_is_file( path ))
++            {
++                free( path );
++                path = NULL;
++            }
++        }
++        closedir( d );
++    }
++    free( folder );
++    return path;
++}
++
++/* The layer index (0-based) unix_name lies in, or -1. */
++static inline int pw_base_dirs_owner( const pw_base_dirs *dirs, const char *unix_name )
++{
++    unsigned i;
++    for (i = 0; dirs && unix_name && i < dirs->count; i++)
++    {
++        size_t n = strlen( dirs->dir[i] );
++        if (!strncmp( unix_name, dirs->dir[i], n ) && unix_name[n] == '/') return (int)i;
++    }
++    return -1;
++}
++
++#endif
+-- 
+2.55.0
+

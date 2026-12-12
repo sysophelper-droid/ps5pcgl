@@ -1,0 +1,388 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 27 Oct 2026 12:00:00 +0100
+Subject: [PATCH] ps5steam: the dead zones and rumble strength on the game's
+ pad
+
+The title applies the profile's [input] stick_deadzone, trigger_deadzone
+and rumble (previous patch) where the DualSense becomes the game's
+controller:
+
+- pw_wine_stick_deadzone: a round dead zone of percent of 128; past it
+  the distance is stretched (127 steps = full tilt) so each edge stays the
+  edge, direction kept, each axis clamped. Integer only (isqrt).
+- pw_wine_trigger_deadzone: at or below percent of 255 released, the rest
+  stretched to 0..255.
+- pw_wine_rumble_strength: percent of a motor level, rounded.
+- pw_wine_game_pad_tuned / pw_wine_dualsense_state_tuned: the xinput and
+  dualsense conversions with them; the pad's own state, the pointer and
+  the stick keys stay untouched.
+
+wine64_main uses the tuned conversions for XInput controller 0 and the
+DualSense, scales XInput's rumble and the DualSense's motors, and logs
+"PW_WINE64 input tuning stick_deadzone=.. trigger_deadzone=.. rumble=.."
+once per game. With no lines (0, 0, 100) every value is as before.
+---
+ docs/CONTROLS.md             | 25 ++++++++++
+ native/pw_wine_display.c     | 95 +++++++++++++++++++++++++++++++++++
+ native/pw_wine_display.h     | 17 +++++++
+ native/wine64_main.c         | 20 +++++---
+ tests/test_pw_wine_display.c | 96 +++++++++++++++++++++++++++++++++++-
+ 5 files changed, 246 insertions(+), 7 deletions(-)
+
+diff --git a/docs/CONTROLS.md b/docs/CONTROLS.md
+index 5917979..0d3febb 100644
+--- a/docs/CONTROLS.md
++++ b/docs/CONTROLS.md
+@@ -124,6 +124,31 @@ DualSense. Button lines still add keys, as in an XInput preset.
+ mode = dualsense
+ ```
+ 
++### Dead zones and rumble strength
++
++Three `[input]` lines tune what the game gets from the controller, in
++either mode, in a preset or a profile (the profile's line wins):
++
++```ini
++[input]
++mode = xinput
++; percent of each stick's travel read as centred (0-50, default 0)
++stick_deadzone = 15
++; the same for L2 and R2 (0-50, default 0)
++trigger_deadzone = 10
++; the motors' strength in percent of what the game asks (0-100, default 100)
++rumble = 60
++```
++
++The stick's dead zone is round: inside it the stick is centred, and past it
++the rest of the travel is stretched so the edge still reaches full tilt, in
++the same direction. A trigger at or below its dead zone is released, the rest
++stretched to its full range. Only the game's XInput controller and DualSense
++see them; a stick moving the pointer or sending keys keeps its own
++thresholds. `rumble = 0` turns the motors off; the triggers' effects in
++dualsense mode stay as the game sets them. The names and ranges are
++Playden's.
++
+ ### DirectInput
+ 
+ Games that read a controller through DirectInput (many games from before
+diff --git a/native/pw_wine_display.c b/native/pw_wine_display.c
+index 17e5073..a06d1c3 100644
+--- a/native/pw_wine_display.c
++++ b/native/pw_wine_display.c
+@@ -154,6 +154,101 @@ int pw_wine_dualsense_state(const PwPadPs5 *pad, PwDualSenseState *out)
+     return 1;
+ }
+ 
++static uint32_t isqrt(uint64_t value)
++{
++    uint64_t root = 0, bit = 1ull << 62;
++
++    while (bit > value) bit >>= 2;
++    while (bit) {
++        if (value >= root + bit) { value -= root + bit; root = (root >> 1) + bit; }
++        else root >>= 1;
++        bit >>= 2;
++    }
++    return (uint32_t)root;
++}
++
++void pw_wine_stick_deadzone(PwPadPs5Stick *stick, uint32_t percent)
++{
++    if (!stick || !percent) return;
++    if (percent > PW_GAME_DEADZONE_MAX) percent = PW_GAME_DEADZONE_MAX;
++    int32_t dx = (int32_t)stick->x - 0x80, dy = (int32_t)stick->y - 0x80;
++    /* In 1/256 of a raw step: the distance, the dead zone, and full tilt as
++     * 127 steps (the shorter side), so each edge stays the edge. A corner
++     * or the longer side past full tilt stretches past it too and each axis
++     * is then clamped, so diagonals keep their reach. */
++    int64_t distance = isqrt((uint64_t)(dx * dx + dy * dy) << 16), zone = (int64_t)percent * 128 * 256 / 100,
++            full = 127 * 256;
++    if (distance <= zone) { stick->x = stick->y = 0x80; return; }
++    int64_t reach = (distance - zone) * full / (full - zone);
++    int32_t axis[2] = { dx, dy };
++    for (int i = 0; i < 2; i++) {
++        int64_t scaled = (int64_t)axis[i] * reach, half = distance / 2;
++        scaled = (scaled + (scaled < 0 ? -half : half)) / distance;
++        axis[i] = (int32_t)(scaled < -128 ? -128 : scaled > 127 ? 127 : scaled);
++    }
++    stick->x = (uint8_t)(axis[0] + 0x80);
++    stick->y = (uint8_t)(axis[1] + 0x80);
++}
++
++uint8_t pw_wine_trigger_deadzone(uint8_t value, uint32_t percent)
++{
++    if (!percent) return value;
++    if (percent > PW_GAME_DEADZONE_MAX) percent = PW_GAME_DEADZONE_MAX;
++    uint32_t zone = percent * 255u / 100u;
++    if (value <= zone) return 0;
++    return (uint8_t)(((uint32_t)(value - zone) * 255u + (255u - zone) / 2u) / (255u - zone));
++}
++
++uint8_t pw_wine_rumble_strength(uint8_t level, uint32_t percent)
++{
++    if (percent >= 100) return level;
++    return (uint8_t)(((uint32_t)level * percent + 50u) / 100u);
++}
++
++static void tune(const PwPadPs5 *pad, const PwGameInput *input, PwPadPs5Stick stick[2], uint8_t trigger[2])
++{
++    stick[0] = pad->left_stick;
++    stick[1] = pad->right_stick;
++    trigger[0] = pad->l2;
++    trigger[1] = pad->r2;
++    for (int i = 0; input && i < 2; i++) {
++        pw_wine_stick_deadzone(&stick[i], input->stick_deadzone);
++        trigger[i] = pw_wine_trigger_deadzone(trigger[i], input->trigger_deadzone);
++    }
++}
++
++int pw_wine_game_pad_tuned(const PwPadPs5 *pad, const PwGameInput *input, PwWinePad *out)
++{
++    PwPadPs5Stick stick[2];
++    uint8_t trigger[2];
++
++    if (!pw_wine_game_pad(pad, out)) return 0;
++    tune(pad, input, stick, trigger);
++    out->left_trigger = trigger[0];
++    out->right_trigger = trigger[1];
++    out->thumb_lx = pad_axis(stick[0].x, 0);
++    out->thumb_ly = pad_axis(stick[0].y, 1);
++    out->thumb_rx = pad_axis(stick[1].x, 0);
++    out->thumb_ry = pad_axis(stick[1].y, 1);
++    return 1;
++}
++
++int pw_wine_dualsense_state_tuned(const PwPadPs5 *pad, const PwGameInput *input, PwDualSenseState *out)
++{
++    PwPadPs5Stick stick[2];
++    uint8_t trigger[2];
++
++    if (!pw_wine_dualsense_state(pad, out)) return 0;
++    tune(pad, input, stick, trigger);
++    out->lx = stick[0].x;
++    out->ly = stick[0].y;
++    out->rx = stick[1].x;
++    out->ry = stick[1].y;
++    out->l2 = trigger[0];
++    out->r2 = trigger[1];
++    return 1;
++}
++
+ uint32_t pw_wine_dualsense_feedback(PwDualSenseFeedback *state, const PwDualSenseOutput *out)
+ {
+     uint32_t send = 0;
+diff --git a/native/pw_wine_display.h b/native/pw_wine_display.h
+index 9a5c1b6..5d9efbc 100644
+--- a/native/pw_wine_display.h
++++ b/native/pw_wine_display.h
+@@ -67,6 +67,23 @@ int pw_wine_game_pad(const PwPadPs5 *pad, PwWinePad *out);
+  * and a neutral state otherwise. */
+ int pw_wine_dualsense_state(const PwPadPs5 *pad, PwDualSenseState *out);
+ 
++/* PS5Steam: the profile's [input] stick_deadzone, trigger_deadzone and
++ * rumble (src/pw_game_profile.h) on what the game gets. A stick (0..255,
++ * 0x80 centred) inside the round dead zone of percent (of 128) is centred;
++ * past it the distance is stretched so the edge still reaches full tilt,
++ * the direction kept (each axis clamped to its range). A trigger (0..255) at or below percent of 255 is 0,
++ * the rest stretched to 0..255. A motor level is percent of itself,
++ * rounded. 0 percent (100 for rumble) changes nothing; dead zones above
++ * PW_GAME_DEADZONE_MAX count as that. */
++void pw_wine_stick_deadzone(PwPadPs5Stick *stick, uint32_t percent);
++uint8_t pw_wine_trigger_deadzone(uint8_t value, uint32_t percent);
++uint8_t pw_wine_rumble_strength(uint8_t level, uint32_t percent);
++/* pw_wine_game_pad and pw_wine_dualsense_state with input's dead zones on
++ * the sticks and the triggers (NULL input: none). Buttons, the touchpad and
++ * motion as they are. */
++int pw_wine_game_pad_tuned(const PwPadPs5 *pad, const PwGameInput *input, PwWinePad *out);
++int pw_wine_dualsense_state_tuned(const PwPadPs5 *pad, const PwGameInput *input, PwDualSenseState *out);
++
+ /* dualsense mode without PC5's title (PS5Steam): what of the game's output
+  * reports the title sends on besides the motors, the light bar and the
+  * triggers' effects (in libScePad's terms, pw_dualsense_trigger), each only
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 8e8b338..0a8a833 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1000,7 +1000,7 @@ static void dualsense_feedback_off(PwPadPs5 *pad)
+  * the triggers' effects, which once the game sets them replace PC5's own;
+  * without PC5 (PS5Steam) the light bar and the triggers' effects as the
+  * game sets them. */
+-static void dualsense_effects(PwPadPs5 *pad, const PwDualSenseOutput *out, uint64_t *count)
++static void dualsense_effects(PwPadPs5 *pad, const PwDualSenseOutput *out, uint32_t rumble, uint64_t *count)
+ {
+     uint8_t large = out->motor_large, small = out->motor_small;
+ #ifdef PW_PC5
+@@ -1025,6 +1025,9 @@ static void dualsense_effects(PwPadPs5 *pad, const PwDualSenseOutput *out, uint6
+ #else
+     dualsense_feedback_send(pad, out);
+ #endif
++    /* PS5Steam: the profile's [input] rumble strength. */
++    large = pw_wine_rumble_strength(large, rumble);
++    small = pw_wine_rumble_strength(small, rumble);
+     int vibrate = pw_pad_ps5_vibrate(pad, large, small);
+     if (!(*count)++ || vibrate != PW_OK)
+         PS5LOG_LOG("PW_WINE64 dualsense output set=%#x motors=%u/%u light=%02x%02x%02x triggers=%#x/%#x "
+@@ -1262,6 +1265,9 @@ int main(int argc, char **argv)
+                    game->input.preset[0] ? game->input.preset : "-",
+                    game_input.mode == PW_GAME_INPUT_XINPUT ? "xinput" : game_input.mode == PW_GAME_INPUT_DUALSENSE ? "dualsense" : "keyboard", (int)game_input.mouse,
+                    effective_dll_overrides[0] ? effective_dll_overrides : "-");
++        PS5LOG_LOG("PW_WINE64 input tuning stick_deadzone=%u trigger_deadzone=%u rumble=%u",
++                   (unsigned)game_input.stick_deadzone, (unsigned)game_input.trigger_deadzone,
++                   (unsigned)game_input.rumble);
+         /* What Wine gives the game as NumberOfProcessors. */
+         PS5LOG_LOG("PW_WINE64 cpus online=%ld", sysconf(_SC_NPROCESSORS_ONLN));
+         {
+@@ -1481,7 +1487,7 @@ int main(int argc, char **argv)
+          * stays down until its release. */
+         if (set_pad) {
+             PwWinePad state;
+-            int connected = pw_wine_game_pad(pad_read ? &pad : NULL, &state), scripted = 0;
++            int connected = pw_wine_game_pad_tuned(pad_read ? &pad : NULL, &game_input, &state), scripted = 0;
+ #if PW_WINE64_SCRIPT
+             scripted = script_input.pad_events != 0;
+             connected = pw_wine_script_pad(&state, connected, &script_pad, scripted);
+@@ -1492,11 +1498,11 @@ int main(int argc, char **argv)
+          * the game sent it back. */
+         if (set_dualsense && pad_read) {
+             PwDualSenseState state;
+-            set_dualsense(pw_wine_dualsense_state(&pad, &state) ? &state : NULL);
++            set_dualsense(pw_wine_dualsense_state_tuned(&pad, &game_input, &state) ? &state : NULL);
+         }
+         if (dualsense_output && pad_status == PW_OK) {
+             PwDualSenseOutput out;
+-            if (dualsense_output(&out)) dualsense_effects(&pad, &out, &dualsense_outputs);
++            if (dualsense_output(&out)) dualsense_effects(&pad, &out, game_input.rumble, &dualsense_outputs);
+         }
+         if (pad_read) {
+             /* The sticks' directions, for the keys a profile binds to them. */
+@@ -1518,10 +1524,12 @@ int main(int argc, char **argv)
+                 else refused++;
+             }
+             /* The rumble the game asked for: XInput's left motor is the
+-             * DualSense's large one, speeds 0..65535 become 0..255. */
++             * DualSense's large one, speeds 0..65535 become 0..255, at the
++             * profile's [input] rumble strength. */
+             uint32_t left, right;
+             if (rumble && rumble(&left, &right) == 1) {
+-                int vibrate = pw_pad_ps5_vibrate(&pad, (uint8_t)(left >> 8), (uint8_t)(right >> 8));
++                int vibrate = pw_pad_ps5_vibrate(&pad, pw_wine_rumble_strength((uint8_t)(left >> 8), game_input.rumble),
++                                                 pw_wine_rumble_strength((uint8_t)(right >> 8), game_input.rumble));
+                 if (!vibrations++ || vibrate != PW_OK)
+                     PS5LOG_LOG("PW_WINE64 rumble left=%u right=%u status=%s rc=%d", (unsigned)left,
+                                (unsigned)right, pw_result_name(vibrate), pad.vibration_rc);
+diff --git a/tests/test_pw_wine_display.c b/tests/test_pw_wine_display.c
+index 2271197..e1b9804 100644
+--- a/tests/test_pw_wine_display.c
++++ b/tests/test_pw_wine_display.c
+@@ -225,6 +225,99 @@ static void test_pad(void)
+     assert(xinput.thumb_lx == 64 * 32767 / 127 && xinput.thumb_ly == 64 * 32767 / 128);
+ }
+ 
++/* PS5Steam: [input] stick_deadzone, trigger_deadzone and rumble on the
++ * game's XInput controller and DualSense. */
++static PwPadPs5Stick tuned_stick(uint8_t x, uint8_t y, uint32_t percent)
++{
++    PwPadPs5Stick stick = { x, y };
++    pw_wine_stick_deadzone(&stick, percent);
++    return stick;
++}
++
++static int stick_is(PwPadPs5Stick stick, uint8_t x, uint8_t y) { return stick.x == x && stick.y == y; }
++
++static void test_tuning(void)
++{
++    PwPadPs5 pad;
++    PwWinePad xinput, plain;
++    PwDualSenseState state;
++    PwGameInput input;
++
++    /* Sticks: 0 changes nothing; inside the round zone centred; past it
++     * stretched, each edge still the edge, diagonals kept. */
++    assert(stick_is(tuned_stick(0x81, 0x7f, 0), 0x81, 0x7f) && stick_is(tuned_stick(0, 0xff, 0), 0, 0xff));
++    pw_wine_stick_deadzone(NULL, 20);
++    assert(stick_is(tuned_stick(153, 128, 20), 128, 128) && stick_is(tuned_stick(128, 103, 20), 128, 128));
++    assert(stick_is(tuned_stick(146, 146, 20), 128, 128));      /* 25.5 steps away on the diagonal */
++    assert(stick_is(tuned_stick(154, 128, 20), 129, 128) && stick_is(tuned_stick(192, 128, 20), 176, 128));
++    assert(stick_is(tuned_stick(150, 150, 20), 133, 133) && stick_is(tuned_stick(200, 100, 20), 188, 105));
++    assert(stick_is(tuned_stick(255, 128, 20), 255, 128) && stick_is(tuned_stick(0, 128, 20), 0, 128));
++    assert(stick_is(tuned_stick(128, 0, 20), 128, 0) && stick_is(tuned_stick(128, 255, 20), 128, 255));
++    assert(stick_is(tuned_stick(255, 255, 20), 255, 255) && stick_is(tuned_stick(0, 0, 20), 0, 0));
++    assert(stick_is(tuned_stick(192, 128, 50), 128, 128) && stick_is(tuned_stick(200, 128, 50), 144, 128));
++    assert(stick_is(tuned_stick(200, 128, 90), 144, 128));       /* above 50: as 50 */
++    for (uint32_t percent = 1; percent <= PW_GAME_DEADZONE_MAX; percent++) {
++        int up = -1, down = 256;
++        for (int x = 128; x <= 255; x++) {
++            PwPadPs5Stick s = tuned_stick((uint8_t)x, 128, percent);
++            assert(s.y == 128 && s.x >= up);
++            up = s.x;
++        }
++        for (int x = 128; x >= 0; x--) {
++            PwPadPs5Stick s = tuned_stick((uint8_t)x, 128, percent);
++            assert(s.x <= down);
++            down = s.x;
++        }
++        assert(up == 255 && down == 0);
++    }
++    /* Triggers: at or below the zone 0, the rest stretched to 0..255. */
++    assert(pw_wine_trigger_deadzone(1, 0) == 1 && pw_wine_trigger_deadzone(25, 10) == 0);
++    assert(pw_wine_trigger_deadzone(26, 10) == 1 && pw_wine_trigger_deadzone(100, 10) == 83);
++    assert(pw_wine_trigger_deadzone(127, 50) == 0 && pw_wine_trigger_deadzone(128, 50) == 2);
++    assert(pw_wine_trigger_deadzone(127, 99) == 0);
++    for (uint32_t percent = 0; percent <= PW_GAME_DEADZONE_MAX; percent++) {
++        int previous = 0;
++        for (int v = 0; v <= 255; v++) {
++            int now = pw_wine_trigger_deadzone((uint8_t)v, percent);
++            assert(now >= previous);
++            previous = now;
++        }
++        assert(previous == 255);
++    }
++    /* Rumble: percent of the level, rounded; 100 and above as asked. */
++    assert(pw_wine_rumble_strength(255, 60) == 153 && pw_wine_rumble_strength(255, 0) == 0);
++    assert(pw_wine_rumble_strength(1, 50) == 1 && pw_wine_rumble_strength(1, 49) == 0);
++    assert(pw_wine_rumble_strength(200, 100) == 200 && pw_wine_rumble_strength(200, 150) == 200);
++    assert(pw_wine_rumble_strength(100, 33) == 33 && pw_wine_rumble_strength(0, 100) == 0);
++
++    /* The game's XInput controller and DualSense, with and without them. */
++    memset(&pad, 0, sizeof(pad));
++    pw_game_input_init(&input);
++    pad.left_stick = (PwPadPs5Stick){ 153, 128 };
++    pad.right_stick = (PwPadPs5Stick){ 255, 128 };
++    pad.l2 = 25;
++    pad.r2 = 255;
++    assert(pw_wine_game_pad_tuned(&pad, &input, &xinput) == 0 && !xinput.connected);
++    assert(pw_wine_dualsense_state_tuned(&pad, &input, &state) == 0 && state.lx == 0x80);
++    pad.core.connected = 1;
++    pad.core.previous_buttons = 0x4000u;
++    assert(pw_wine_game_pad(&pad, &plain) == 1);
++    assert(pw_wine_game_pad_tuned(&pad, &input, &xinput) == 1 && !memcmp(&plain, &xinput, sizeof(plain)));
++    assert(pw_wine_game_pad_tuned(&pad, NULL, &xinput) == 1 && !memcmp(&plain, &xinput, sizeof(plain)));
++    input.stick_deadzone = 20;
++    input.trigger_deadzone = 10;
++    assert(pw_wine_game_pad_tuned(&pad, &input, &xinput) == 1 && xinput.buttons == 0x1000u);
++    assert(!xinput.thumb_lx && !xinput.thumb_ly && xinput.thumb_rx == 32767 && !xinput.thumb_ry);
++    assert(!xinput.left_trigger && xinput.right_trigger == 255);
++    assert(pad.left_stick.x == 153 && pad.l2 == 25);            /* the pad itself stays */
++    pad.touch.fingers = 1;
++    pad.touch.touch[0] = (PwPadPs5Touch){ 100, 200, 3, { 0 } };
++    assert(pw_wine_dualsense_state_tuned(&pad, &input, &state) == 1 && state.buttons == 0x4000u);
++    assert(state.lx == 128 && state.ly == 128 && state.rx == 255 && state.ry == 128);
++    assert(!state.l2 && state.r2 == 255 && state.touches == 1 && state.touch_x[0] == 100);
++    assert(pw_wine_game_pad_tuned(&pad, &input, NULL) == 0 && pw_wine_dualsense_state_tuned(&pad, &input, NULL) == 0);
++}
++
+ /* PS5Steam: the light bar and the triggers' effects a game sets, sent once
+  * each and again only when they change. */
+ static void test_dualsense_feedback(void)
+@@ -451,8 +544,9 @@ int main(void)
+     test_dualsense_feedback();
+     test_stick_buttons();
+     test_script_pad();
++    test_tuning();
+     printf("wine display passed: frame box copy, newest frame, refusals, concurrent put/take, "
+            "profile bindings to keys and mouse buttons, stick pointer, resized frames, "
+-           "DualSense as XInput, stick directions as keys, scripted controller added to it\n");
++           "DualSense as XInput, stick directions as keys, scripted controller added to it, dead zones and rumble strength\n");
+     return 0;
+ }

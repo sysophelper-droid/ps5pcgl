@@ -1,0 +1,124 @@
+From 4982c6d882005ed603f2aa536551b352b2e9b11b Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 1 Nov 2026 23:00:00 +0100
+Subject: [PATCH 36/38] ps5steam: a keyboard and a mouse in the raw input
+ device list (Wine patch 0997)
+
+The console runs no device manager, so no keyboard or mouse device
+interface is ever registered and GetRawInputDeviceList lists neither.
+Windows always lists both, and Beyond: Two Souls destroys its keyboard
+device on every input update while the list has no RIM_TYPEKEYBOARD
+(0x140bff3de): no key ever reached the game. Wine patch 0997 lists the
+server's own mouse and keyboard (WINE_MOUSE_HANDLE, WINE_KEYBOARD_HANDLE,
+the hDevice of WM_INPUT) when the device interfaces gave none, with the
+info hidclass reports for them. PW_RAWINPUT_DEVICES=0 turns it off; the
+session log says which once ("wine-ps5: raw input keyboard and mouse:
+listed|off").
+---
+ ...a-mouse-in-the-raw-input-device-list.patch | 94 +++++++++++++++++++
+ 1 file changed, 94 insertions(+)
+ create mode 100644 wine/patches/0997-win32u-ps5-a-keyboard-and-a-mouse-in-the-raw-input-device-list.patch
+
+diff --git a/wine/patches/0997-win32u-ps5-a-keyboard-and-a-mouse-in-the-raw-input-device-list.patch b/wine/patches/0997-win32u-ps5-a-keyboard-and-a-mouse-in-the-raw-input-device-list.patch
+new file mode 100644
+index 0000000..ca30ce0
+--- /dev/null
++++ b/wine/patches/0997-win32u-ps5-a-keyboard-and-a-mouse-in-the-raw-input-device-list.patch
+@@ -0,0 +1,94 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Sun, 1 Nov 2026 23:00:00 +0100
++Subject: [PATCH] win32u: ps5: a keyboard and a mouse in the raw input device list
++
++The console runs no device manager (no winedevice, winebus or hidclass),
++so no keyboard or mouse device interface is registered and
++GetRawInputDeviceList lists neither. Windows always lists a keyboard and a
++mouse, and a game may take an empty list for "no keyboard": Beyond: Two
++Souls checks the list for a RIM_TYPEKEYBOARD on every input update
++(0x140bff3de) and destroys its keyboard device while there is none, so no
++key ever reached it.
++
++The title's input reaches the server as its mouse and keyboard, which
++WM_INPUT names WINE_MOUSE_HANDLE and WINE_KEYBOARD_HANDLE, the handles
++hidclass gives a real one: when the device interfaces gave no mouse or no
++keyboard, those handles are listed with the info hidclass reports for
++them, so GetRawInputDeviceInfo answers for the hDevice of WM_INPUT too.
++PW_RAWINPUT_DEVICES=0 turns this off; stderr says which, once.
++---
++diff --git a/dlls/win32u/rawinput.c b/dlls/win32u/rawinput.c
++--- a/dlls/win32u/rawinput.c
+++++ b/dlls/win32u/rawinput.c
++@@ -281,6 +281,58 @@
++     NtClose( class_key );
++ }
++ 
+++#ifdef WINE_PS5_USER_DRIVER
+++#include <stdio.h>
+++#include <stdlib.h>
+++/* PS5 PC Game Launcher (0.2.0-ps5steam.12): the console runs no device
+++ * manager (no winedevice, winebus or hidclass), so no keyboard or mouse
+++ * device interface is ever registered and the list above stays without
+++ * them. Windows always lists a keyboard and a mouse, and a game may take
+++ * an empty list for "no keyboard": Beyond: Two Souls checks
+++ * GetRawInputDeviceList for a RIM_TYPEKEYBOARD on every input update
+++ * (0x140bff3de) and destroys its keyboard device while there is none, so
+++ * no key ever reached it. The title's input reaches the server as its
+++ * mouse and keyboard, which WM_INPUT names WINE_MOUSE_HANDLE and
+++ * WINE_KEYBOARD_HANDLE (server/queue.c), the handles hidclass gives a real
+++ * one, so those two are listed when the device interfaces gave none, with
+++ * the info hidclass reports for them. PW_RAWINPUT_DEVICES=0 turns this
+++ * off. */
+++static int ps5_rawinput_devices = -1;
+++
+++static void ps5_add_input_device( HANDLE handle, DWORD type, const char *path )
+++{
+++    static const RID_DEVICE_INFO_KEYBOARD keyboard_info = {0, 0, 1, 12, 3, 101};
+++    static const RID_DEVICE_INFO_MOUSE mouse_info = {1, 5, 0, FALSE};
+++    struct device *device;
+++
+++    LIST_FOR_EACH_ENTRY( device, &devices, struct device, entry )
+++        if (device->handle == handle || device->info.dwType == type) return;
+++    if (!(device = calloc( 1, sizeof(*device) ))) return;
+++    asciiz_to_unicode( device->path, path );
+++    device->handle = handle;
+++    device->info.cbSize = sizeof(device->info);
+++    device->info.dwType = type;
+++    if (type == RIM_TYPEMOUSE) device->info.mouse = mouse_info;
+++    else device->info.keyboard = keyboard_info;
+++    list_add_tail( &devices, &device->entry );
+++}
+++
+++static void ps5_add_input_devices(void)
+++{
+++    if (ps5_rawinput_devices < 0)
+++    {
+++        const char *value = getenv( "PW_RAWINPUT_DEVICES" );
+++        ps5_rawinput_devices = !(value && value[0] == '0');
+++        fprintf( stderr, "wine-ps5: raw input keyboard and mouse: %s\n", ps5_rawinput_devices ? "listed" : "off" );
+++    }
+++    if (!ps5_rawinput_devices) return;
+++    ps5_add_input_device( WINE_MOUSE_HANDLE, RIM_TYPEMOUSE,
+++                          "\\\\?\\ROOT#PS5_MOUSE#0000#{378de44c-56ef-11d1-bc8c-00a0c91405dd}" );
+++    ps5_add_input_device( WINE_KEYBOARD_HANDLE, RIM_TYPEKEYBOARD,
+++                          "\\\\?\\ROOT#PS5_KEYBOARD#0000#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}" );
+++}
+++#endif
+++
++ static void rawinput_update_device_list( BOOL force )
++ {
++     unsigned int ticks = NtGetTickCount();
++@@ -303,6 +355,9 @@
++     enumerate_devices( RIM_TYPEMOUSE, guid_devinterface_mouseW );
++     enumerate_devices( RIM_TYPEKEYBOARD, guid_devinterface_keyboardW );
++     enumerate_devices( RIM_TYPEHID, guid_devinterface_hidW );
+++#ifdef WINE_PS5_USER_DRIVER
+++    ps5_add_input_devices();
+++#endif
++ }
++ 
++ static struct device *find_device_from_handle( HANDLE handle, BOOL refresh )
++-- 
++2.43.0
+-- 
+2.55.0
+

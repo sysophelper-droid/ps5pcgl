@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# PS5Steam - pinned Linux environment for prospero-win's PS5 Wine modules
+# (win/wine/lib/wine/x86_64-unix/*.prx) built with upstream's unchanged
+# tools/build_wine_ps5.sh (docs/RUNTIME_BUILD.md "Moduły Wine PS5",
+# scripts/runtime_build.py wine-ps5, docker/runtime/build-wine-ps5.sh).
+#
+# The PRX modules are PS5 x86-64 code made by Clang 18 (the payload SDK's
+# prospero-clang, -target x86_64-sie-ps5), like the title, so the container
+# runs natively (linux/arm64 on an Apple Silicon Mac). Wine's configure needs
+# the two MinGW cross compilers (--enable-archs=i386,x86_64) and the
+# build_wine_ps5.sh PE step uses them; those PE files are not shipped (the
+# runtime keeps the release's PE modules). gcc/flex/bison build Wine's own
+# tools (winebuild, widl, ...) natively. unifdef shows what a Wine patch
+# changes outside __PROSPERO__ (host builds, the prefix template). nasm (since
+# runtime 0.2.0-ps5steam.4, image tag :2): the fork's 0006 (PC5 0009) builds
+# FFmpeg's LGPL parts for winedmo.prx/winegstreamer.prx with its x86 assembly
+# (tools/build_ffmpeg_ps5.sh).
+#
+# The image holds tools only; sources are fetched at pinned commits when the
+# container runs.
+FROM ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates git wget curl unzip xz-utils file make python3 \
+        clang-18 lld-18 llvm-18 \
+        build-essential flex bison unifdef nasm \
+        gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 binutils-mingw-w64-i686 binutils-mingw-w64-x86-64 \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV PATH=/usr/lib/llvm-18/bin:$PATH LLVM_CONFIG=/usr/lib/llvm-18/bin/llvm-config
+WORKDIR /work

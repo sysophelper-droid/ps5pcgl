@@ -1,0 +1,447 @@
+From 10c220e887d11b7f607b3b27fa64d16633800bda Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 1 Nov 2026 23:10:00 +0100
+Subject: [PATCH 37/38] ps5steam: a game's input calls and the foreground in
+ the session log (Wine patch 0998)
+
+A game that presents frames but takes no input left no trace in the
+log. ntdll.prx's sink gets pw_wine_input_api, pw_wine_input_focus and
+pw_wine_input_stats, and counts the reads of the XInput pad
+(pw_wine_pad). Wine patch 0998 has win32u's PS5 driver find the first two
+with dlsym and count GetRawInputDeviceList, GetRawInputData,
+GetRawInputBuffer, RegisterRawInputDevices, GetKeyboardState (and its
+answers of zeros on a thread with no input state), GetAsyncKeyState and
+GetKeyState, and report where the foreground is when it changes (at most
+every 250 ms): a foreground window, the newest shown one, its thread's
+active window, a focus window inside it, minimized, the shown windows.
+
+The title logs "PW_WINE64 input watch stats=0|1", "PW_WINE64 focus
+fg=... newest=... active=... focus=... inside=... iconic=... windows=..."
+(the first 40 changes), "PW_WINE64 input api raw_list=... key_state=...
+xinput=... ds_reads=..." every 5 s and "PW_WINE64 input summary ..." at the
+end. Counts and flags only.
+---
+ native/wine64_main.c                          |  38 ++++
+ tests/test_pw_wine_sink.c                     |  14 ++
+ tools/build_wine_ps5.sh                       |   1 +
+ ...ame-s-input-calls-and-the-foreground.patch | 212 ++++++++++++++++++
+ wine/ps5/pw_wine_sink.c                       |  21 ++
+ wine/ps5/pw_wine_sink.h                       |  23 ++
+ 6 files changed, 309 insertions(+)
+ create mode 100644 wine/patches/0998-win32u-ps5-count-a-game-s-input-calls-and-the-foreground.patch
+
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 041e7d3..dd66f4f 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -824,6 +824,19 @@ static void exit_to_home(void)
+ static PwDualSenseSummary ds_summary;
+ static int ds_summary_on;
+ static uint32_t (*ds_read_count)(void);
++/* The input calls the game made and where the foreground is (Wine patch
++ * 0998, ntdll.prx's sink; 0.2.0-ps5steam.12), or NULL. */
++static void (*input_stats)(PwWineInputStats *);
++
++static void input_api_line(const char *what, const PwWineInputStats *in)
++{
++    PS5LOG_LOG("PW_WINE64 input %s raw_list=%llu raw_data=%llu raw_buffer=%llu raw_register=%llu key_state=%llu "
++               "key_state_none=%llu async_key=%llu key=%llu xinput=%llu ds_reads=%u focus=%#x focus_changes=%u", what,
++               (unsigned long long)in->api[0], (unsigned long long)in->api[1], (unsigned long long)in->api[2],
++               (unsigned long long)in->api[3], (unsigned long long)in->api[4], (unsigned long long)in->api[7],
++               (unsigned long long)in->api[5], (unsigned long long)in->api[6], (unsigned long long)in->pad_reads,
++               ds_read_count ? ds_read_count() : 0u, in->focus, in->focus_changes);
++}
+ 
+ /* PS5 PC Game Launcher (ds_extras): the profile's trigger rumble and
+  * resistance (native/pw_wine_display.h), and the game's pad once open. */
+@@ -955,6 +968,11 @@ static void session_end(void)
+             if (line[0]) PS5LOG_LOG("PW_WINE64 %s", line);
+         } else if (state == 1) PS5LOG_LOG("PW_WINE64 capture on skipped=pending");   /* ends with the process */
+     }
++    if (input_stats) {
++        PwWineInputStats in;
++        input_stats(&in);
++        input_api_line("summary", &in);
++    }
+     if (ds_summary_on) {
+         char line[256];   /* effects in 16 digits since 0.2.0-ps5steam.6 */
+         if (!ds_read_count) PS5LOG_LOG("PW_WINE64 dualsense summary unavailable=sink");
+@@ -1785,6 +1803,8 @@ int main(int argc, char **argv)
+             (uintptr_t)pw_prx_lookup(start.descriptor, "__wine_ps5_thread_dump");
+         PS5LOG_LOG("PW_WINE64 stall watch overlay=%d dump=%d threads=%d after_ms=%d", stall_overlay, stall_dump,
+                    thread_dump != NULL, PW_STALL_AFTER_MS);
++        input_stats = (void (*)(PwWineInputStats *))(uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_input_stats");
++        PS5LOG_LOG("PW_WINE64 input watch stats=%d", input_stats != NULL);
+         struct stat on_file;   /* stat: an import the title already has */
+         int on = stat(PW_WINE64_CAPTURE_ON_FILE, &on_file) == 0;
+         if (status == PW_OK) {
+@@ -2137,6 +2157,24 @@ int main(int argc, char **argv)
+             leave_game("close-timeout");
+             break;
+         }
++        if (tick % 60 == 0 && input_stats) {
++            /* Where the foreground is, when it changed (the first 40), and
++             * the game's input calls every 5 s (Wine patch 0998). */
++            static uint32_t focus_seen;
++            static unsigned focus_lines;
++            PwWineInputStats in;
++            input_stats(&in);
++            if (in.focus_changes != focus_seen) {
++                focus_seen = in.focus_changes;
++                if (focus_lines++ < PW_WINE64_VK_CHANGES_LOGGED)
++                    PS5LOG_LOG("PW_WINE64 focus fg=%u newest=%u active=%u focus=%u inside=%u iconic=%u windows=%u "
++                               "changes=%u at_ms=%llu", in.focus & 1u, (in.focus >> 1) & 1u, (in.focus >> 2) & 1u,
++                               (in.focus >> 3) & 1u, (in.focus >> 4) & 1u, (in.focus >> 5) & 1u,
++                               (in.focus >> 8) & 0xffu, in.focus_changes,
++                               (unsigned long long)((now - started) / 1000000u));
++            }
++            if (tick % 300 == 0) input_api_line("api", &in);
++        }
+         if (tick % 60 == 0) {
+             uint64_t v[16] = { 0 };
+             PwFileCensus census;
+diff --git a/tests/test_pw_wine_sink.c b/tests/test_pw_wine_sink.c
+index 452c29f..db8d733 100644
+--- a/tests/test_pw_wine_sink.c
++++ b/tests/test_pw_wine_sink.c
+@@ -244,6 +244,20 @@ static void test_dualsense(void)
+     assert(pw_wine_dualsense_read_count()==0);
+     pw_wine_dualsense_reads(41);pw_wine_dualsense_reads(42);
+     assert(pw_wine_dualsense_read_count()==42);
++    /* The input calls a game made and where the foreground was (Wine patch 0998). */
++    PwWineInputStats input;
++    pw_wine_input_stats(&input);
++    assert(input.api[0]==0 && input.focus==0 && input.focus_changes==0);
++    uint64_t pads=input.pad_reads;
++    pw_wine_input_api(0);pw_wine_input_api(4);pw_wine_input_api(4);pw_wine_input_api(7);
++    pw_wine_input_api(PW_WINE_INPUT_API_COUNT);pw_wine_input_api(~0u);      /* ignored */
++    pw_wine_input_focus(0x11f);pw_wine_input_focus(0x103);
++    PwWinePad probe;
++    assert(pw_wine_pad(&probe)>=0);
++    pw_wine_input_stats(&input);
++    assert(input.api[0]==1 && input.api[4]==2 && input.api[7]==1 && input.api[1]==0 && input.api[6]==0);
++    assert(input.focus==0x103 && input.focus_changes==2 && input.pad_reads==pads+1);
++    pw_wine_input_stats(NULL);
+     /* Wine's DualSense thread does not wait for a frame the title is slow with. */
+     int tag;
+     pthread_t thread;
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 951e2dd..feff708 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -442,6 +442,7 @@ if [ "$prx_status" = 0 ]; then
+         pw_wine_set_pad pw_wine_rumble pw_wine_pad pw_wine_set_rumble \
+         pw_wine_set_dualsense pw_wine_dualsense_output pw_wine_dualsense pw_wine_dualsense_report \
+         pw_wine_dualsense_reads pw_wine_dualsense_read_count \
++        pw_wine_input_api pw_wine_input_focus pw_wine_input_stats \
+         pw_wine_set_audio_sink pw_wine_audio_available pw_wine_audio_output \
+         __wine_virtual_stats __wine_virtual_fault_top __wine_ps5_thread_dump __wine_ps5_set_output_sink __wine_ps5_memory_stats pw_cwd_set \
+         __wine_ps5_set_segv_hook __wine_ps5_set_segv_unresolved_hook pw_wine_set_display_release pw_wine_release_display \
+diff --git a/wine/patches/0998-win32u-ps5-count-a-game-s-input-calls-and-the-foreground.patch b/wine/patches/0998-win32u-ps5-count-a-game-s-input-calls-and-the-foreground.patch
+new file mode 100644
+index 0000000..5cf9263
+--- /dev/null
++++ b/wine/patches/0998-win32u-ps5-count-a-game-s-input-calls-and-the-foreground.patch
+@@ -0,0 +1,212 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Sun, 1 Nov 2026 23:10:00 +0100
++Subject: [PATCH] win32u: ps5: count a game's input calls and say where the
++ foreground is
++
++A game that shows frames but takes no input leaves no trace in the
++session log. The PS5 driver now finds pw_wine_input_api and
++pw_wine_input_focus in the title's sink (ntdll.prx) with dlsym, as it does
++the input queue, and win32u counts with them what a game calls:
++GetRawInputDeviceList, GetRawInputData, GetRawInputBuffer,
++RegisterRawInputDevices, GetKeyboardState (and how often it answered with
++zeros, on a thread with no input state), GetAsyncKeyState and GetKeyState.
++ProcessEvents also tells it, at most every 250 ms and only when it
++changes, where the foreground is: whether there is one, whether it is the
++newest shown top-level window, its thread's active window, whether that
++thread has a focus window inside it, whether it is minimized, and how many
++windows are shown. Counts and flags only; without the sink nothing
++happens.
++---
++diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
++--- a/dlls/win32u/win32u_private.h
+++++ b/dlls/win32u/win32u_private.h
++@@ -36,6 +36,22 @@
++  * its own user driver (ps5drv.c) and the server creates the desktop. */
++ #define WINE_PS5_USER_DRIVER 1
++ #endif
+++#ifdef WINE_PS5_USER_DRIVER
+++/* ps5drv.c: the input calls a game makes, counted for the title's session
+++ * log (counts only; PS5 PC Game Launcher 0.2.0-ps5steam.12) */
+++enum
+++{
+++    PS5_INPUT_API_RAW_LIST,         /* GetRawInputDeviceList */
+++    PS5_INPUT_API_RAW_DATA,         /* GetRawInputData */
+++    PS5_INPUT_API_RAW_BUFFER,       /* GetRawInputBuffer */
+++    PS5_INPUT_API_RAW_REGISTER,     /* RegisterRawInputDevices */
+++    PS5_INPUT_API_KEY_STATE,        /* GetKeyboardState */
+++    PS5_INPUT_API_ASYNC_KEY,        /* GetAsyncKeyState */
+++    PS5_INPUT_API_KEY,              /* GetKeyState */
+++    PS5_INPUT_API_KEY_STATE_NONE,   /* GetKeyboardState on a thread with no input state: zeros */
+++};
+++extern void ps5_note_input_api( UINT what );
+++#endif
++ #include "wine/server.h"
++ 
++ 
++diff --git a/dlls/win32u/rawinput.c b/dlls/win32u/rawinput.c
++--- a/dlls/win32u/rawinput.c
+++++ b/dlls/win32u/rawinput.c
++@@ -385,6 +385,9 @@
++     struct device *device;
++ 
++     TRACE( "device_list %p, device_count %p, size %u.\n", device_list, device_count, size );
+++#ifdef WINE_PS5_USER_DRIVER
+++    ps5_note_input_api( PS5_INPUT_API_RAW_LIST );
+++#endif
++ 
++     if (size != sizeof(*device_list))
++     {
++@@ -512,6 +515,9 @@
++     UINT count;
++ 
++     TRACE( "data %p, data_size %p, header_size %u\n", data, data_size, header_size );
+++#ifdef WINE_PS5_USER_DRIVER
+++    ps5_note_input_api( PS5_INPUT_API_RAW_BUFFER );
+++#endif
++ 
++     if (header_size != sizeof(RAWINPUTHEADER))
++     {
++@@ -555,6 +561,9 @@
++ 
++     TRACE( "handle %p, command %#x, data %p, data_size %p, header_size %u.\n",
++            handle, command, data, data_size, header_size );
+++#ifdef WINE_PS5_USER_DRIVER
+++    ps5_note_input_api( PS5_INPUT_API_RAW_DATA );
+++#endif
++ 
++     if (!(msg_data = thread_info->rawinput) || msg_data->hw_id != (UINT_PTR)handle)
++     {
++@@ -722,6 +731,9 @@
++     UINT i;
++ 
++     TRACE( "devices %p, device_count %u, device_size %u.\n", devices, device_count, device_size );
+++#ifdef WINE_PS5_USER_DRIVER
+++    ps5_note_input_api( PS5_INPUT_API_RAW_REGISTER );
+++#endif
++ 
++     if (device_size != sizeof(RAWINPUTDEVICE))
++     {
++diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
++--- a/dlls/win32u/input.c
+++++ b/dlls/win32u/input.c
++@@ -903,6 +903,9 @@
++     BYTE state = 0;
++     SHORT ret = 0;
++ 
+++#ifdef WINE_PS5_USER_DRIVER
+++    ps5_note_input_api( PS5_INPUT_API_ASYNC_KEY );
+++#endif
++     if (key < 0 || key >= 256) return 0;
++ 
++     check_for_events( QS_ALLINPUT );
++@@ -1130,6 +1133,10 @@
++     SHORT retval = 0;
++     NTSTATUS status;
++ 
+++#ifdef WINE_PS5_USER_DRIVER
+++    ps5_note_input_api( PS5_INPUT_API_KEY );
+++#endif
+++
++     while ((status = get_shared_input( GetCurrentThreadId(), &lock, &input_shm )) == STATUS_PENDING)
++     {
++         ret = !!input_shm->keystate_lock; /* needs a request for sync_input_keystate if desktop keystate differs. */
++@@ -1167,10 +1174,16 @@
++     UINT i;
++ 
++     TRACE("(%p)\n", state);
+++#ifdef WINE_PS5_USER_DRIVER
+++    ps5_note_input_api( PS5_INPUT_API_KEY_STATE );
+++#endif
++ 
++     while ((status = get_shared_input( GetCurrentThreadId(), &lock, &input_shm )) == STATUS_PENDING)
++         memcpy( state, (const void *)input_shm->keystate, 256 );
++     if (status) memset( state, 0, 256 );
+++#ifdef WINE_PS5_USER_DRIVER
+++    if (status) ps5_note_input_api( PS5_INPUT_API_KEY_STATE_NONE );
+++#endif
++ 
++     for (i = 0; i < 256; i++) state[i] &= 0x81;
++     return TRUE;
++diff --git a/dlls/win32u/ps5drv.c b/dlls/win32u/ps5drv.c
++--- a/dlls/win32u/ps5drv.c
+++++ b/dlls/win32u/ps5drv.c
++@@ -85,6 +85,11 @@
++ static int (*present_frame)( const void *bgra, UINT width, UINT height, UINT stride );
++ static int (*next_input)( struct ps5_input *input );
++ static int (*input_fd)(void);
+++/* PS5 PC Game Launcher (0.2.0-ps5steam.12): the title's counters of the
+++ * input calls a game makes and of where the foreground is (counts and
+++ * flags only), when ntdll.prx's sink has them */
+++static void (*input_api)( UINT what );
+++static void (*input_focus)( UINT state );
++ 
++ static pthread_mutex_t screen_lock = PTHREAD_MUTEX_INITIALIZER;
++ static UINT screen_width = 800, screen_height = 600;
++@@ -554,6 +559,47 @@
++     return FALSE;
++ }
++ 
+++void ps5_note_input_api( UINT what )
+++{
+++    if (input_api) input_api( what );
+++}
+++
+++/* Where the foreground is, for the title's log when it changes, looked at
+++ * at most every 250 ms: bit 0 there is a foreground window, 1 it is the
+++ * newest shown top-level window, 2 it is its thread's active window, 3 its
+++ * thread has a focus window, 4 that is the foreground window or inside it,
+++ * 5 it is minimized; bits 8-15 how many top-level windows are shown. A
+++ * game reads keys only while it has the focus (Beyond: Two Souls sets its
+++ * keyboard's flag on WM_SETFOCUS and clears it on WM_KILLFOCUS). */
+++static void report_focus( HWND foreground )
+++{
+++    static DWORD last_tick;
+++    static UINT last_state = ~0u;
+++    GUITHREADINFO info = {.cbSize = sizeof(info)};
+++    DWORD tick = NtGetTickCount(), tid;
+++    UINT state, shown = 0, i;
+++    HWND newest = 0;
+++
+++    if (!input_focus || tick - last_tick < 250) return;
+++    last_tick = tick;
+++    pthread_mutex_lock( &screen_lock );
+++    for (i = 0; i < window_count; i++)
+++        if (windows[i].shown) { shown++; newest = windows[i].hwnd; }
+++    pthread_mutex_unlock( &screen_lock );
+++    state = (foreground != 0) | (foreground && foreground == newest) << 1 | min( shown, 255 ) << 8;
+++    if (foreground && (tid = get_window_thread( foreground, NULL )) && NtUserGetGUIThreadInfo( tid, &info ))
+++    {
+++        state |= (info.hwndActive == foreground) << 2;
+++        state |= (info.hwndFocus != 0) << 3;
+++        state |= (info.hwndFocus && (info.hwndFocus == foreground ||
+++                                     NtUserGetAncestor( info.hwndFocus, GA_ROOT ) == foreground)) << 4;
+++    }
+++    if (foreground && (NtUserGetWindowLongW( foreground, GWL_STYLE ) & WS_MINIMIZE)) state |= 1 << 5;
+++    if (state == last_state) return;
+++    last_state = state;
+++    input_focus( state );
+++}
+++
++ static BOOL ps5_ProcessEvents( DWORD mask )
++ {
++     static const DWORD button_flags[3][2] =
++@@ -574,6 +620,7 @@
++          * the foreground, so keyboard input has somewhere to go */
++         NtUserSetForegroundWindow( hwnd );
++     }
+++    report_focus( hwnd );
++     if (input_fd)
++     {
++         /* drain the wake pipe first: input posted from now on wakes again */
++@@ -951,6 +998,8 @@
++     present_frame = dlsym( RTLD_DEFAULT, "pw_wine_present" );
++     next_input = dlsym( RTLD_DEFAULT, "pw_wine_next_input" );
++     input_fd = dlsym( RTLD_DEFAULT, "pw_wine_input_fd" );
+++    input_api = dlsym( RTLD_DEFAULT, "pw_wine_input_api" );
+++    input_focus = dlsym( RTLD_DEFAULT, "pw_wine_input_focus" );
++ #ifdef SONAME_LIBVULKAN
++     release_display = dlsym( RTLD_DEFAULT, "pw_wine_release_display" );
++ #endif
++-- 
++2.43.0
+diff --git a/wine/ps5/pw_wine_sink.c b/wine/ps5/pw_wine_sink.c
+index 0ee67e5..6b65e59 100644
+--- a/wine/ps5/pw_wine_sink.c
++++ b/wine/ps5/pw_wine_sink.c
+@@ -26,6 +26,9 @@ static PwDualSenseState dualsense_state;
+ static PwDualSenseOutput dualsense_out;
+ static uint32_t dualsense_out_seen;
+ static uint32_t dualsense_reads;   /* atomic: read at the game's end, without a lock */
++/* Atomic too: win32u counts on every thread that asks for input. */
++static uint64_t input_api_counts[PW_WINE_INPUT_API_COUNT],pad_reads;
++static uint32_t input_focus_state,input_focus_changes;
+ /* Audio has its own lock: its sink blocks for a grain, which must not hold
+  * up frames or input. */
+ static pthread_mutex_t audio_lock=PTHREAD_MUTEX_INITIALIZER;
+@@ -197,6 +200,7 @@ int pw_wine_pad(PwWinePad *pad)
+ {
+     int connected;
+     if(!pad)return 0;
++    __atomic_add_fetch(&pad_reads,1,__ATOMIC_RELAXED);
+     pthread_mutex_lock(&lock);
+     connected=pad_state.connected!=0;
+     if(connected)*pad=pad_state;
+@@ -267,6 +271,23 @@ uint32_t pw_wine_dualsense_read_count(void)
+ {
+     return __atomic_load_n(&dualsense_reads,__ATOMIC_RELAXED);
+ }
++void pw_wine_input_api(uint32_t what)
++{
++    if(what<PW_WINE_INPUT_API_COUNT)__atomic_add_fetch(&input_api_counts[what],1,__ATOMIC_RELAXED);
++}
++void pw_wine_input_focus(uint32_t state)
++{
++    __atomic_store_n(&input_focus_state,state,__ATOMIC_RELAXED);
++    __atomic_add_fetch(&input_focus_changes,1,__ATOMIC_RELEASE);
++}
++void pw_wine_input_stats(PwWineInputStats *out)
++{
++    if(!out)return;
++    for(int i=0;i<PW_WINE_INPUT_API_COUNT;i++)out->api[i]=__atomic_load_n(&input_api_counts[i],__ATOMIC_RELAXED);
++    out->pad_reads=__atomic_load_n(&pad_reads,__ATOMIC_RELAXED);
++    out->focus_changes=__atomic_load_n(&input_focus_changes,__ATOMIC_ACQUIRE);
++    out->focus=__atomic_load_n(&input_focus_state,__ATOMIC_RELAXED);
++}
+ int pw_wine_dualsense_output(PwDualSenseOutput *output)
+ {
+     int changed;
+diff --git a/wine/ps5/pw_wine_sink.h b/wine/ps5/pw_wine_sink.h
+index 1761aab..aa5d2a4 100644
+--- a/wine/ps5/pw_wine_sink.h
++++ b/wine/ps5/pw_wine_sink.h
+@@ -89,6 +89,22 @@ int pw_wine_dualsense_output(PwDualSenseOutput *output);
+ /* PS5 PC Game Launcher: how many input reports games have taken from the
+  * DualSense so far, as xinput last said (patch 0920); 0 until it does. */
+ uint32_t pw_wine_dualsense_read_count(void);
++/* PS5 PC Game Launcher (0.2.0-ps5steam.12): the input calls a game made,
++ * which win32u's PS5 driver counts (Wine patch 0998), the reads of the
++ * XInput pad (pw_wine_pad), and where the foreground was, for the title's
++ * session log. Counts and flags only. */
++enum { PW_WINE_INPUT_API_COUNT=8 };
++typedef struct PwWineInputStats {
++    uint64_t api[PW_WINE_INPUT_API_COUNT];  /* win32u's PS5_INPUT_API_*: 0 GetRawInputDeviceList,
++                                             * 1 GetRawInputData, 2 GetRawInputBuffer,
++                                             * 3 RegisterRawInputDevices, 4 GetKeyboardState,
++                                             * 5 GetAsyncKeyState, 6 GetKeyState,
++                                             * 7 GetKeyboardState answered with zeros */
++    uint64_t pad_reads;                     /* pw_wine_pad calls: xinput reading the pad */
++    uint32_t focus;                         /* the newest foreground flags (0998), 0 before any */
++    uint32_t focus_changes;                 /* how many times the driver reported them */
++} PwWineInputStats;
++void pw_wine_input_stats(PwWineInputStats *stats);
+ 
+ /* Driver side. -1 when no sink is set or the arguments are invalid. */
+ int pw_wine_present(const void *bgra,uint32_t width,uint32_t height,uint32_t stride);
+@@ -114,6 +130,13 @@ int pw_wine_dualsense(PwDualSenseState *state);
+ int pw_wine_dualsense_report(const uint8_t *report,uint32_t size);
+ /* The input reports games have taken so far (patch 0920). */
+ void pw_wine_dualsense_reads(uint32_t reads);
++/* One input call of a game (Wine patch 0998); what >= PW_WINE_INPUT_API_COUNT
++ * is ignored. */
++void pw_wine_input_api(uint32_t what);
++/* Where the foreground is now (Wine patch 0998: bit 0 a foreground window,
++ * 1 the newest shown window, 2 active, 3 a focus window, 4 the focus inside
++ * it, 5 minimized, 8-15 shown windows). */
++void pw_wine_input_focus(uint32_t state);
+ /* 1 when the title set an audio sink: the audio driver offers its device
+  * only then. */
+ int pw_wine_audio_available(void);
+-- 
+2.55.0
+

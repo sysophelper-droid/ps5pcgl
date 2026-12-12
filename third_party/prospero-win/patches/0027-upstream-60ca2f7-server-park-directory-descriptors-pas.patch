@@ -1,0 +1,630 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: larryliu985 <156041621+larryliu985@users.noreply.github.com>
+Date: Thu, 29 Oct 2026 01:36:00 +1100
+Subject: [PATCH 27/29] server: park directory descriptors past a threshold on
+ PS5 (patch 0871) (#697)
+
+.NET's FileSystemEnumerator opens a handle to every subdirectory it finds
+while it lists a tree, and keeps the handles queued until it lists each one.
+In Wine each directory handle holds a server descriptor, and on PS5 the
+in-process server's descriptors count against the title's own limit, so a
+large tree (SMAPI's scan of a mods folder) failed with "Too many open files".
+
+Past the first 64 directories open at once, the server closes a directory's
+descriptor once its open has been checked and opens it again by name, with
+O_DIRECTORY and the same device and inode, the first time it is needed
+(get_unix_fd, dup_fd_object, locks, reparse points, disposition, rename and
+end of file). A dismounted directory is never opened again.
+WINE_PS5_PARK_DIRECTORIES=0 parks nothing, =N moves the threshold.
+
+tests/test_wine_directory_handles.py lists 3001 directories with every
+subdirectory handle queued; it passes on the PC either way and is the
+console's check. With PROSPERO_TEST_NOFILE=512 on the host Wine, the stock
+server fails it with STATUS_TOO_MANY_OPENED_FILES at about 230 queued
+handles, and a server built with -DPS5_PARK_DIRECTORIES passes.
+
+Whether an fd is parked is tested inline, so one that is not costs one bit
+test and no call. Renaming a directory through one handle gives the other
+handles to it that are parked its new name; a rename of a directory above a
+parked one is still not followed.
+
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+(cherry picked from commit 60ca2f7402daa8e38e03831d43f2ab02f4fd793e)
+---
+ Makefile                                      |   2 +
+ PUBLICATION_ALLOWLIST.txt                     |   3 +
+ docs/WINE_PS5_BUILD.md                        |   1 +
+ tests/test_wine_directory_handles.py          |  55 +++
+ tests/wine_directory_handles.c                | 138 ++++++++
+ ...erver-ps5-park-directory-descriptors.patch | 322 ++++++++++++++++++
+ 6 files changed, 521 insertions(+)
+ create mode 100644 tests/test_wine_directory_handles.py
+ create mode 100644 tests/wine_directory_handles.c
+ create mode 100644 wine/patches/0871-server-ps5-park-directory-descriptors.patch
+
+diff --git a/Makefile b/Makefile
+index 49e5dc6..094faa5 100644
+--- a/Makefile
++++ b/Makefile
+@@ -181,6 +181,7 @@ test: $(addprefix $(BUILD)/,$(TESTS)) $(BUILD)/classify_x86 $(BUILD)/dbt_differe
+ 	python3 tests/test_wine_seh_fp_state.py
+ 	python3 tests/test_wine_narrow_syscall_args.py
+ 	python3 tests/test_wine_sched_probe.py
++	python3 tests/test_wine_directory_handles.py
+ 	python3 tests/test_wine_fixed_reserve.py
+ 	python3 tests/test_wine_process_counters.py
+ 	python3 tests/test_wine_processor_times.py
+@@ -250,6 +251,7 @@ wine-check: test
+ 	python3 tests/test_wine_seh_fp_state.py
+ 	python3 tests/test_wine_narrow_syscall_args.py
+ 	python3 tests/test_wine_sched_probe.py
++	python3 tests/test_wine_directory_handles.py
+ 	python3 tests/test_wine_fixed_reserve.py
+ 	python3 tests/test_wine_process_counters.py
+ 	python3 tests/test_wine_processor_times.py
+diff --git a/PUBLICATION_ALLOWLIST.txt b/PUBLICATION_ALLOWLIST.txt
+index 0865090..d8a32e1 100644
+--- a/PUBLICATION_ALLOWLIST.txt
++++ b/PUBLICATION_ALLOWLIST.txt
+@@ -377,6 +377,7 @@ tests/test_wine_shared_mutex_client.py
+ 
+ wine/patches/0880-wine-ps5-runtime-defaults.patch
+ wine/patches/0870-server-ps5-release-image-view-fds.patch
++wine/patches/0871-server-ps5-park-directory-descriptors.patch
+ tests/fixtures/wine_image_view_fds.c
+ tests/test_wine_image_view_fds.py
+ docs/IMAGE_VIEW_FD_LIFETIME.md
+@@ -412,6 +413,8 @@ tests/wine_narrow_syscall_args.c
+ wine/patches/0894-win32u-extend-narrow-syscall-arguments-on-clang.patch
+ tests/test_wine_fixed_reserve.py
+ tests/wine_fixed_reserve.c
++tests/test_wine_directory_handles.py
++tests/wine_directory_handles.c
+ wine/patches/0897-ntdll-ps5-back-fixed-reservations-with-direct-memory.patch
+ tests/test_wine_process_counters.py
+ tests/wine_process_counters.c
+diff --git a/docs/WINE_PS5_BUILD.md b/docs/WINE_PS5_BUILD.md
+index ce9233f..9f90cf8 100644
+--- a/docs/WINE_PS5_BUILD.md
++++ b/docs/WINE_PS5_BUILD.md
+@@ -109,6 +109,7 @@ before evaluating a candidate built from that cache.
+ | 0614 | `wow64`: when the environment's `wow64native.dll` does not start (ntdll reports no native readiness, patch 0883), the process loads `wowprospero.dll` and runs on the translator instead of ending at its first 32-bit instruction; the log has `wow64native.dll did not start (<status>); using wowprospero.dll` |
+ | 0770 | `server`, `ntdll`: on PS5, the client thread runs sync-object and handle requests itself under a server lock instead of waking the server thread twice through the pipes; see [Sync requests on the client threads](#sync-requests-on-the-client-threads) |
+ | 0790 | `server`, `ntdll`: opt-in immediate mutex acquire/release using the authoritative server object without request marshalling or waiter allocation; see [Immediate mutex calls](#immediate-mutex-calls) |
++| 0871 | `server`: past the first 64 directories open at once, a directory's descriptor is closed once its open is checked ("parked") and opened again by name, with `O_DIRECTORY` and the same device and inode, the first time it is needed. .NET keeps a handle open for every subdirectory still to list, so SMAPI's scan of a large mods folder ran out of descriptors (EMFILE); on a host Wine with a 512-descriptor limit the stock server fails such a listing of 3001 directories (`tests/test_wine_directory_handles.py`, `PROSPERO_TEST_NOFILE=512`) at about 230 queued handles and a server built with `PS5_PARK_DIRECTORIES` completes it. Renaming the directory through another handle gives the parked ones its new name, but a parked handle does not follow a rename of a directory above it, hence the threshold. Whether an fd is parked is tested inline, so one that is not costs no call. `WINE_PS5_PARK_DIRECTORIES=0` parks nothing, `=N` moves the threshold |
+ | 0877 | `secur32`: a handshake GnuTLS fails for a reason schannel does not map logs the GnuTLS code and message and the clock through the err channel (and a fatal alert the clock), where the caller saw SEC_E_INTERNAL_ERROR and gnutls_perror went to stderr; on the console a date behind the certificates' makes every chain not yet valid |
+ | 0878 | `crypt32`: on PS5 the root store is filled from `share/wine/ca-certificates.crt` beside the runtime, found from crypt32.prx's own path, before the system paths a title cannot see; a bundle that is not there is an error in the log, since no chain then verifies |
+ | 0879 | `win32u`: the PS5 driver's ProcessEvents reports the wake pipe as handled whenever it read it; the pipe is every GUI thread's queue fd, so a thread whose events another thread had taken kept QS_DRIVER set with its fd unarmed, and a zero-timeout message wait (DirectInput's GetDeviceState) spun until the next input, so a game stalled while a button was held |
+diff --git a/tests/test_wine_directory_handles.py b/tests/test_wine_directory_handles.py
+new file mode 100644
+index 0000000..1240648
+--- /dev/null
++++ b/tests/test_wine_directory_handles.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: LGPL-2.1-or-later
++"""A tree whose subdirectories are all open at once can be listed: 1500
++queued directory handles, opened relative to their parents as .NET's
++FileSystemEnumerator does (wine/patches/0871).
++
++Needs the host Wine from tools/build_host_wine.sh (PROSPERO_HOST_WINE, default
++.deps/wine-host/install/usr/bin/wine) and x86_64-w64-mingw32-gcc; without either
++the check is skipped with a message. The PC passes without the patch too: the
++same program is the console's check. PROSPERO_TEST_NOFILE=<n> runs Wine and its
++server under that descriptor limit; with 512, a server built without
++PS5_PARK_DIRECTORIES fails with STATUS_TOO_MANY_OPENED_FILES and one built with
++it (-DPS5_PARK_DIRECTORIES) passes."""
++from __future__ import annotations
++
++import os
++import resource
++import shutil
++import subprocess
++import sys
++import tempfile
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++SOURCE = ROOT / "tests" / "wine_directory_handles.c"
++
++
++def main() -> int:
++    wine = os.environ.get("PROSPERO_HOST_WINE", str(ROOT / ".deps/wine-host/install/usr/bin/wine"))
++    compiler = shutil.which("x86_64-w64-mingw32-gcc")
++    if not os.access(wine, os.X_OK) or not compiler:
++        print("wine directory handles skipped: needs the host Wine and x86_64-w64-mingw32-gcc")
++        return 0
++    limit = int(os.environ.get("PROSPERO_TEST_NOFILE", "0"))
++
++    def lower_limit():
++        if limit:
++            resource.setrlimit(resource.RLIMIT_NOFILE, (limit, limit))
++
++    with tempfile.TemporaryDirectory() as directory:
++        exe = Path(directory) / "wine_directory_handles.exe"
++        subprocess.run([compiler, "-O1", "-o", str(exe), str(SOURCE), "-lntdll"], check=True)
++        env = dict(os.environ, WINEPREFIX=str(Path(directory) / "pfx"), WINEDEBUG="-all",
++                   WINEDLLOVERRIDES="mscoree,mshtml=;winemenubuilder.exe=d")
++        done = subprocess.run([wine, str(exe)], capture_output=True, text=True, env=env,
++                              preexec_fn=lower_limit)
++        assert done.returncode == 0, f"{done.stdout}{done.stderr}"
++        assert "directory-handles verdict=pass" in done.stdout, done.stdout
++    print("wine directory handles passed: 3001 directories listed with every subdirectory handle queued"
++          + (f" (descriptor limit {limit})" if limit else ""))
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/tests/wine_directory_handles.c b/tests/wine_directory_handles.c
+new file mode 100644
+index 0000000..416ffb2
+--- /dev/null
++++ b/tests/wine_directory_handles.c
+@@ -0,0 +1,138 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later
++ * A tree whose subdirectories are all open at once can be listed (patch
++ * 0871). .NET's FileSystemEnumerator opens each subdirectory relative to
++ * its parent's handle (NtCreateFile with RootDirectory) as soon as it finds
++ * it, and keeps the handle queued until it lists the directory; this does the
++ * same over 1500 directories, each with one below it and a file. On the
++ * console every queued handle held a server descriptor in the title's own
++ * descriptor table, until the server parked them. */
++#include <windows.h>
++#include <winternl.h>
++#include <stdio.h>
++#include <string.h>
++
++NTSTATUS NTAPI NtQueryDirectoryFile(HANDLE, HANDLE, PVOID, PVOID, PIO_STATUS_BLOCK, PVOID, ULONG,
++                                    FILE_INFORMATION_CLASS, BOOLEAN, PUNICODE_STRING, BOOLEAN);
++
++#define WIDE 1500
++#define QUEUE (2 * WIDE + 2)
++
++typedef struct {  /* FILE_DIRECTORY_INFORMATION */
++    ULONG NextEntryOffset, FileIndex;
++    LARGE_INTEGER CreationTime, LastAccessTime, LastWriteTime, ChangeTime, EndOfFile, AllocationSize;
++    ULONG FileAttributes, FileNameLength;
++    WCHAR FileName[1];
++} DIR_INFO;
++
++static HANDLE queue[QUEUE];
++static BYTE buffer[64 * 1024];
++
++static HANDLE open_relative(HANDLE root, const WCHAR *name, ULONG len, NTSTATUS *status)
++{
++    UNICODE_STRING us = { (USHORT)len, (USHORT)len, (WCHAR *)name };
++    OBJECT_ATTRIBUTES attr;
++    IO_STATUS_BLOCK io;
++    HANDLE handle = NULL;
++
++    memset(&attr, 0, sizeof(attr));
++    attr.Length = sizeof(attr);
++    attr.RootDirectory = root;
++    attr.ObjectName = &us;
++    attr.Attributes = OBJ_CASE_INSENSITIVE;
++    *status = NtCreateFile(&handle, FILE_LIST_DIRECTORY | SYNCHRONIZE, &attr, &io, NULL, 0,
++                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN,
++                           FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT,
++                           NULL, 0);
++    return *status ? NULL : handle;
++}
++
++static void tree(const WCHAR *top, BOOL create)
++{
++    WCHAR path[MAX_PATH];
++    int i;
++
++    for (i = 0; i < WIDE; i++)
++    {
++        swprintf(path, MAX_PATH, L"%ls\\d%d", top, i);
++        if (create) CreateDirectoryW(path, NULL);
++        swprintf(path, MAX_PATH, L"%ls\\d%d\\inner", top, i);
++        if (create) CreateDirectoryW(path, NULL);
++        swprintf(path, MAX_PATH, L"%ls\\d%d\\inner\\f.txt", top, i);
++        if (create) CloseHandle(CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL));
++        else
++        {
++            DeleteFileW(path);
++            swprintf(path, MAX_PATH, L"%ls\\d%d\\inner", top, i);
++            RemoveDirectoryW(path);
++            swprintf(path, MAX_PATH, L"%ls\\d%d", top, i);
++            RemoveDirectoryW(path);
++        }
++    }
++    if (!create) RemoveDirectoryW(top);
++}
++
++int main(void)
++{
++    WCHAR top[MAX_PATH];
++    int head = 0, tail = 0, listed = 0, files = 0, longest = 0, failed = 0;
++    NTSTATUS status = 0;
++
++    GetTempPathW(MAX_PATH, top);
++    swprintf(top + lstrlenW(top), MAX_PATH - lstrlenW(top), L"pw-directory-handles-%lu", GetCurrentProcessId());
++    CreateDirectoryW(top, NULL);
++    tree(top, TRUE);
++
++    queue[tail++] = CreateFileW(top, FILE_LIST_DIRECTORY | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE,
++                                NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
++    if (queue[0] == INVALID_HANDLE_VALUE) { printf("directory-handles verdict=fail open-root\n"); return 1; }
++
++    while (head < tail && !failed)
++    {
++        HANDLE dir = queue[head++];
++        BOOLEAN restart = TRUE;
++
++        for (;;)
++        {
++            IO_STATUS_BLOCK io;
++            DIR_INFO *info = (DIR_INFO *)buffer;
++
++            status = NtQueryDirectoryFile(dir, NULL, NULL, NULL, &io, buffer, sizeof(buffer),
++                                          1 /* FileDirectoryInformation */, FALSE, NULL, restart);
++            restart = FALSE;
++            if (status == 0x80000006 /* STATUS_NO_MORE_FILES */) { status = 0; break; }
++            if (status) { failed = 1; break; }
++            for (;;)
++            {
++                ULONG n = info->FileNameLength;
++                BOOL dot = (n == 2 && info->FileName[0] == '.') ||
++                           (n == 4 && info->FileName[0] == '.' && info->FileName[1] == '.');
++
++                if (!dot && (info->FileAttributes & FILE_ATTRIBUTE_DIRECTORY))
++                {
++                    HANDLE sub = open_relative(dir, info->FileName, n, &status);
++
++                    if (!sub || tail == QUEUE) { failed = 1; break; }
++                    queue[tail++] = sub;
++                    if (tail - head > longest) longest = tail - head;
++                }
++                else if (!dot) files++;
++                if (!info->NextEntryOffset) break;
++                info = (DIR_INFO *)((BYTE *)info + info->NextEntryOffset);
++            }
++            if (failed) break;
++        }
++        CloseHandle(dir);
++        listed++;
++    }
++    while (head < tail) CloseHandle(queue[head++]);
++    tree(top, FALSE);
++
++    if (failed || listed != 2 * WIDE + 1 || files != WIDE)
++    {
++        printf("directory-handles verdict=fail status=%08lx listed=%d files=%d longest=%d\n",
++               (unsigned long)status, listed, files, longest);
++        return 1;
++    }
++    printf("directory-handles verdict=pass listed=%d files=%d longest=%d\n", listed, files, longest);
++    return 0;
++}
+diff --git a/wine/patches/0871-server-ps5-park-directory-descriptors.patch b/wine/patches/0871-server-ps5-park-directory-descriptors.patch
+new file mode 100644
+index 0000000..1c42f45
+--- /dev/null
++++ b/wine/patches/0871-server-ps5-park-directory-descriptors.patch
+@@ -0,0 +1,322 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Fri, 16 Oct 2026 21:00:00 +0000
++Subject: [PATCH] server: Park directory descriptors past a threshold on PS5.
++
++A PS5 title has few file descriptors, and the in-process server's count
++against them. .NET opens a handle to every subdirectory it finds while it
++lists a tree and keeps the handles queued until it lists each one, so a
++large tree (SMAPI's scan of a mods folder) failed with "Too many open
++files": each queued handle held a server descriptor. Past the first 64
++directories open at once, close a directory's descriptor once its open has
++been checked, and open it again by name the first time it is needed:
++get_unix_fd, dup_fd_object, locks, reparse points, disposition, rename and
++end of file. The name must lead to a directory with the same device and
++inode, opened with O_DIRECTORY, or the handle fails; renaming the directory
++through another handle gives the parked ones its new name. A dismounted
++directory is never opened again. Whether an fd is parked is tested inline,
++so one that is not costs no call. WINE_PS5_PARK_DIRECTORIES=0 parks nothing, =N moves
++the threshold.
++
++tests/test_wine_directory_handles.py lists 3001 directories with each
++one's handle queued, as .NET does. Under a host Wine and a 512-descriptor
++limit, the stock server fails it with STATUS_TOO_MANY_OPENED_FILES at about
++230 queued handles; one built with PS5_PARK_DIRECTORIES completes it.
++---
++ server/fd.c | 157 +++++++++++++++++++++++++++++++++++++++++++++++++++-
++ 1 file changed, 155 insertions(+), 2 deletions(-)
++
++diff --git a/server/fd.c b/server/fd.c
++index 6c254e6..dedaa63 100644
++--- a/server/fd.c
+++++ b/server/fd.c
++@@ -132,6 +132,10 @@ struct closed_fd
++     char           *unix_name;  /* name to unlink on close, points to parent fd unix_name */
++ };
++ 
+++#if defined(__PROSPERO__) && !defined(PS5_PARK_DIRECTORIES)
+++#define PS5_PARK_DIRECTORIES
+++#endif
+++
++ struct fd
++ {
++     struct object        obj;         /* object header */
++@@ -161,8 +165,25 @@ struct fd
++     struct completion   *completion;  /* completion object attached to this fd */
++     apc_param_t          comp_key;    /* completion key to set in completion events */
++     unsigned int         comp_flags;  /* completion flags */
+++#ifdef PS5_PARK_DIRECTORIES
+++    unsigned int         ps5_parked :1;  /* a directory whose unix_fd is closed until needed */
+++    unsigned int         ps5_counted :1; /* counted in ps5_directory_fds */
+++    int                  ps5_park_flags; /* open() flags to open it again with */
+++#endif
++ };
++ 
+++#ifdef PS5_PARK_DIRECTORIES
+++static unsigned int ps5_directory_fds;  /* directory fds alive, parked or not (see ps5_park_directory) */
+++static int ps5_reopen_directory( struct fd *fd );
+++
+++/* 0 when the fd has its unix_fd (again), -1 with the error set. Inline, so
+++ * an fd that is not parked costs one test and no call. */
+++static inline int ps5_unpark_directory( struct fd *fd )
+++{
+++    return fd->ps5_parked ? ps5_reopen_directory( fd ) : 0;
+++}
+++#endif
+++
++ static void fd_dump( struct object *obj, int verbose );
++ static struct object *fd_get_sync( struct object *obj );
++ static void fd_destroy( struct object *obj );
++@@ -1577,6 +1598,9 @@ obj_handle_t lock_fd( struct fd *fd, file_pos_t start, file_pos_t count, int sha
++         set_error( STATUS_INVALID_DEVICE_REQUEST );
++         return 0;
++     }
+++#ifdef PS5_PARK_DIRECTORIES
+++    if (ps5_unpark_directory( fd ) == -1) return 0;
+++#endif
++ 
++     /* don't allow wrapping locks */
++     if (end && end < start)
++@@ -1654,6 +1678,9 @@ static void fd_destroy( struct object *obj )
++     free_async_queue( &fd->write_q );
++     free_async_queue( &fd->wait_q );
++ 
+++#ifdef PS5_PARK_DIRECTORIES
+++    if (fd->ps5_counted) ps5_directory_fds--;
+++#endif
++     if (fd->map_addr) free_map_addr( fd->map_addr, fd->map_size );
++     if (fd->completion) release_object( fd->completion );
++     remove_fd_locks( fd );
++@@ -1764,6 +1791,9 @@ static inline void unmount_fd( struct fd *fd )
++     fd->unix_fd = -1;
++     fd->no_fd_status = STATUS_VOLUME_DISMOUNTED;
++     fd->closed->unix_fd = -1;
+++#ifdef PS5_PARK_DIRECTORIES
+++    fd->ps5_parked = 0;  /* dismounted for good: never open it again */
+++#endif
++     fd->closed->disp_flags = 0;
++ 
++     /* stop using Unix locks on this fd (existing locks have been removed by close) */
++@@ -1794,6 +1824,11 @@ static struct fd *alloc_fd_object(void)
++     fd->cacheable  = 0;
++     fd->fs_locks   = 1;
++     fd->poll_index = -1;
+++#ifdef PS5_PARK_DIRECTORIES
+++    fd->ps5_parked = 0;
+++    fd->ps5_counted = 0;
+++    fd->ps5_park_flags = 0;
+++#endif
++     fd->completion = NULL;
++     fd->comp_flags = 0;
++     init_async_queue( &fd->read_q );
++@@ -1839,6 +1874,11 @@ struct fd *alloc_pseudo_fd( const struct fd_ops *fd_user_ops, struct object *use
++     fd->completion = NULL;
++     fd->comp_flags = 0;
++     fd->no_fd_status = STATUS_BAD_DEVICE_TYPE;
+++#ifdef PS5_PARK_DIRECTORIES
+++    fd->ps5_parked = 0;
+++    fd->ps5_counted = 0;
+++    fd->ps5_park_flags = 0;
+++#endif
++     init_async_queue( &fd->read_q );
++     init_async_queue( &fd->write_q );
++     init_async_queue( &fd->wait_q );
++@@ -1853,13 +1893,95 @@ struct fd *alloc_pseudo_fd( const struct fd_ops *fd_user_ops, struct object *use
++     return fd;
++ }
++ 
+++#ifdef PS5_PARK_DIRECTORIES
+++/* A PS5 title has few file descriptors, and the in-process server's count
+++ * against them. .NET opens a handle to every subdirectory it finds while it
+++ * lists a tree, and keeps the handles queued until it lists each one, so a
+++ * large tree ran out of descriptors (EMFILE, "Too many open files"). Past
+++ * the first PS5_PARK_THRESHOLD directories open at once, a directory's
+++ * descriptor is closed once the open has been checked ("parked") and opened
+++ * again by its name the first time it is needed, after which it stays open.
+++ * The name must then lead to a directory with the same device and inode, or
+++ * the handle fails. That check cannot tell a directory deleted and created
+++ * again under a recycled inode number while it was parked, and a parked
+++ * handle no longer follows a rename of a directory above it: hence the
+++ * threshold, so ordinary use keeps Wine's behaviour.
+++ * WINE_PS5_PARK_DIRECTORIES=0 parks nothing; =N moves the threshold to N. */
+++#define PS5_PARK_THRESHOLD 64
+++
+++static int ps5_park_threshold(void)
+++{
+++    static int threshold = -1;
+++    const char *value;
+++
+++    if (threshold == -1)
+++    {
+++        value = getenv( "WINE_PS5_PARK_DIRECTORIES" );
+++        threshold = value && *value ? atoi( value ) : PS5_PARK_THRESHOLD;
+++        if (threshold < 0) threshold = 0;
+++    }
+++    return threshold;
+++}
+++
+++static void ps5_park_directory( struct fd *fd, int flags )
+++{
+++    int threshold = ps5_park_threshold();
+++
+++    if (!fd->ps5_counted)
+++    {
+++        fd->ps5_counted = 1;
+++        ps5_directory_fds++;
+++    }
+++    if (!threshold || ps5_directory_fds <= (unsigned int)threshold) return;
+++    if (fd->unix_fd == -1 || !fd->inode || !fd->closed || !fd->unix_name || fd->closed->disp_flags ||
+++        !list_empty( &fd->inode->locks ))
+++        return;
+++    close( fd->unix_fd );
+++    fd->unix_fd = fd->closed->unix_fd = -1;
+++    fd->ps5_park_flags = O_RDONLY | (flags & ~(O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC));
+++#ifdef O_DIRECTORY
+++    fd->ps5_park_flags |= O_DIRECTORY;  /* never block on, or open, whatever took the name */
+++#endif
+++    fd->ps5_parked = 1;
+++}
+++
+++/* a parked fd's unix_fd, opened again by its name (see ps5_unpark_directory) */
+++static int ps5_reopen_directory( struct fd *fd )
+++{
+++    struct stat st;
+++    int unix_fd;
+++
+++    if ((unix_fd = open( fd->unix_name, fd->ps5_park_flags )) == -1)
+++    {
+++        file_set_error();
+++        return -1;
+++    }
+++    if (fstat( unix_fd, &st ) == -1 || !S_ISDIR( st.st_mode ) ||
+++        st.st_dev != fd->inode->device->dev || st.st_ino != fd->inode->ino)
+++    {
+++        close( unix_fd );
+++        set_error( STATUS_FILE_DELETED );
+++        return -1;
+++    }
+++    fd->unix_fd = fd->closed->unix_fd = unix_fd;
+++    fd->ps5_parked = 0;
+++    return 0;
+++}
+++#define PS5_UNPARK_OR_RETURN(fd) do { if (ps5_unpark_directory( fd ) == -1) return; } while (0)
+++#else
+++#define PS5_UNPARK_OR_RETURN(fd) do { } while (0)
+++#endif
+++
++ /* duplicate an fd object for a different user */
++ struct fd *dup_fd_object( struct fd *orig, unsigned int access, unsigned int sharing, unsigned int options )
++ {
++     unsigned int err;
++-    struct fd *fd = alloc_fd_object();
+++    struct fd *fd;
++ 
++-    if (!fd) return NULL;
+++#ifdef PS5_PARK_DIRECTORIES
+++    if (ps5_unpark_directory( orig ) == -1) return NULL;
+++#endif
+++    if (!(fd = alloc_fd_object())) return NULL;
++ 
++     fd->options    = options;
++     fd->cacheable  = orig->cacheable;
++@@ -2239,6 +2361,9 @@ struct fd *open_fd( struct fd *root, const char *name, struct unicode_str nt_nam
++     }
++ #endif
++ 
+++#ifdef PS5_PARK_DIRECTORIES
+++    if (S_ISDIR( st.st_mode )) ps5_park_directory( fd, flags );
+++#endif
++     if (root_fd != -1) fchdir( server_dir_fd ); /* go back to the server dir */
++     return fd;
++ 
++@@ -2294,6 +2419,9 @@ int is_fd_overlapped( struct fd *fd )
++ /* retrieve the unix fd for an object */
++ int get_unix_fd( struct fd *fd )
++ {
+++#ifdef PS5_PARK_DIRECTORIES
+++    if (ps5_unpark_directory( fd ) == -1) return -1;
+++#endif
++     if (fd->unix_fd == -1) set_error( fd->no_fd_status );
++     return fd->unix_fd;
++ }
++@@ -2343,6 +2471,9 @@ int check_fd_events( struct fd *fd, int events )
++ {
++     struct pollfd pfd;
++ 
+++#ifdef PS5_PARK_DIRECTORIES
+++    if (fd->ps5_parked) return events;  /* a parked directory has an inode */
+++#endif
++     if (fd->unix_fd == -1) return POLLERR;
++     if (fd->inode) return events;  /* regular files are always signaled */
++ 
++@@ -2614,6 +2745,7 @@ static void set_reparse_point( struct fd *fd, struct async *async )
++     struct stat st;
++     size_t len;
++ 
+++    PS5_UNPARK_OR_RETURN( fd );
++     if (!fd->unix_name)
++     {
++         set_error( STATUS_OBJECT_TYPE_MISMATCH );
++@@ -2665,6 +2797,7 @@ static void get_reparse_point( struct fd *fd, struct async *async )
++     char buffer[MAXIMUM_REPARSE_DATA_BUFFER_SIZE];
++     int ret;
++ 
+++    PS5_UNPARK_OR_RETURN( fd );
++     if (!fd->unix_name)
++     {
++         set_error( STATUS_OBJECT_TYPE_MISMATCH );
++@@ -2708,6 +2841,7 @@ static void delete_reparse_point( struct fd *fd, struct async *async )
++     char *base_name;
++     size_t len;
++ 
+++    PS5_UNPARK_OR_RETURN( fd );
++     if (!fd->unix_name)
++     {
++         set_error( STATUS_OBJECT_TYPE_MISMATCH );
++@@ -2876,6 +3010,7 @@ static void set_fd_disposition( struct fd *fd, unsigned int flags )
++ {
++     struct stat st;
++ 
+++    PS5_UNPARK_OR_RETURN( fd );
++     if (!fd->inode)
++     {
++         set_error( STATUS_OBJECT_TYPE_MISMATCH );
++@@ -2951,6 +3086,7 @@ static void set_fd_name( struct fd *fd, struct fd *root, const char *nameptr, da
++     char *name;
++     const unsigned int replace = flags & FILE_RENAME_REPLACE_IF_EXISTS;
++ 
+++    PS5_UNPARK_OR_RETURN( fd );
++     if (!fd->inode || !fd->unix_name)
++     {
++         set_error( STATUS_OBJECT_TYPE_MISMATCH );
++@@ -3077,6 +3213,22 @@ static void set_fd_name( struct fd *fd, struct fd *root, const char *nameptr, da
++     free( name );
++     if (!fd->unix_name)
++         set_error( STATUS_NO_MEMORY );
+++#ifdef PS5_PARK_DIRECTORIES
+++    else
+++    {
+++        /* other handles to this directory that are parked open it again by
+++         * its new name */
+++        struct fd *fd_ptr;
+++        char *unix_name;
+++
+++        LIST_FOR_EACH_ENTRY( fd_ptr, &fd->inode->open, struct fd, inode_entry )
+++        {
+++            if (!fd_ptr->ps5_parked || !(unix_name = strdup( fd->unix_name ))) continue;
+++            free( fd_ptr->unix_name );
+++            fd_ptr->closed->unix_name = fd_ptr->unix_name = unix_name;
+++        }
+++    }
+++#endif
++     return;
++ 
++ failed:
++@@ -3093,6 +3245,7 @@ static void set_fd_eof( struct fd *fd, file_pos_t eof )
++         return;
++     }
++ 
+++    PS5_UNPARK_OR_RETURN( fd );
++     if (fd->unix_fd == -1)
++     {
++         set_error( fd->no_fd_status );

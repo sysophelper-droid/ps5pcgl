@@ -1,0 +1,134 @@
+"""Start-up order of src/main.c (integration, docs/DOWNLOADS.md section 2):
+Lapy /data grant (native app only) -> download_prepare_root (private root
+selection and /download0 -> /data migration) -> runtime return arguments ->
+screen. Without a grant the private root stays the legacy /download0 root.
+main.c is built as the interactive payload and as the native app (-Dmain)
+against the real app_paths.c and runtime_launch.c; ASan + UBSan."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parent.parent
+SESSION = '0f1e2d3c-4b5a-4987-8a6b-5c4d3e2f1a0b'
+FLAGS = ['/usr/bin/clang', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+         '-fno-sanitize-recover=undefined']
+
+
+class MainStartupTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        work = Path(cls.tmp.name)
+        (work / 'build_info.h').write_text('#define PS5PCGL_BUILD_ID "test"\n#define PS5PCGL_SDK_VERSION "v0.44"\n'
+                                           '#define PS5PCGL_LOG_HOST ""\n#define PS5PCGL_LOG_PORT 9022\n#define PS5PCGL_DIAG_SELFTEST 0\n'
+                                           '#define PS5PCGL_SCREEN_ENABLED 1\n#define PS5PCGL_INTERACTIVE 1\n'
+                                           '#define PS5PCGL_SCREEN_SECONDS 20\n#define PS5PCGL_PERF_PROBE 0\n')
+        include = ['-I', str(work), '-I', str(ROOT / 'src')]
+        common = []
+        for name in ['app_paths.c', 'runtime_launch.c', 'runtime_prospero.c', 'memory_budget.c', 'i18n.c', 'i18n_plural.c', 'i18n_store.c',
+                     'private_store.c', 'settings_platform.c']:
+            obj = work / (name + '.o')
+            subprocess.run([*FLAGS, *include, '-c', str(ROOT / 'src' / name), '-o', str(obj)], check=True)
+            common.append(str(obj))
+        harness = work / 'harness.o'
+        subprocess.run([*FLAGS, *include, '-c', str(ROOT / 'tests/main_startup_harness.c'), '-o', str(harness)], check=True)
+        cls.programs = {}
+        for flavour, defines in [('payload', []), ('native', ['-DPS5PCGL_NATIVE_APP=1'])]:
+            main = work / f'main-{flavour}.o'
+            subprocess.run([*FLAGS, *include, *defines, '-Dmain=ps5steam_main', '-c', str(ROOT / 'src/main.c'), '-o', str(main)], check=True)
+            program = work / f'startup-{flavour}'
+            subprocess.run([*FLAGS, str(harness), str(main), *common, '-o', str(program)], check=True)
+            cls.programs[flavour] = program
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def run_startup(self, flavour, lapy, *args, legacy_store=True):
+        work = Path(tempfile.mkdtemp(dir=self.tmp.name))
+        legacy, data, app0 = work / 'download0' / 'ps5steam', work / 'data' / 'ps5steam', work / 'app0'
+        (work / 'download0').mkdir()
+        (work / 'data').mkdir()
+        app0.mkdir()
+        if legacy_store:
+            legacy.mkdir(mode=0o700)
+            (legacy / 'settings.bin').write_bytes(b'S' * 64)
+        out = subprocess.run([str(self.programs[flavour]), str(legacy), str(data), str(app0), lapy, *args], capture_output=True,
+                             text=True, timeout=60, env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout), legacy, data, app0
+
+    def test_payload_keeps_the_legacy_root_and_never_asks_lapy(self):
+        r, legacy, data, _ = self.run_startup('payload', 'ok')
+        self.assertEqual(r['order'], ['diag_init', 'prepare_root', 'video'])
+        self.assertEqual((r['lapy_step'], r['granted'], r['root_kind']), (-1, 0, 0))
+        self.assertEqual(r['root_at_video'], str(legacy))
+        self.assertTrue((legacy / 'settings.bin').is_file())
+        self.assertFalse(any(data.iterdir()) if data.exists() else False)
+
+    def test_payload_first_start_creates_the_legacy_root_0700(self):
+        r, legacy, _, _ = self.run_startup('payload', 'ok', legacy_store=False)
+        self.assertEqual(r['root_at_video'], str(legacy))
+        self.assertTrue(legacy.is_dir())
+        self.assertEqual(legacy.stat().st_mode & 0o777, 0o700)
+        self.assertFalse(r['root_failed'])
+
+    def test_native_grant_migrates_before_any_store_and_before_the_screen(self):
+        r, legacy, data, app0 = self.run_startup('native', 'ok')
+        self.assertEqual(r['order'], ['np_init', 'diag_init', 'kbd_preload', 'lapy', 'prepare_root', 'video'])   # keyboard before the grant
+        self.assertEqual(r['helper'], str(app0 / 'lapy.elf'))
+        self.assertEqual((r['granted'], r['root_kind']), (1, 1))
+        self.assertEqual(r['root_at_video'], str(data))
+        self.assertEqual((data / 'settings.bin').read_bytes(), b'S' * 64)
+
+    def test_native_without_grant_keeps_download0(self):
+        for mode in ['denied', 'data-hidden']:
+            with self.subTest(mode=mode):
+                r, legacy, data, _ = self.run_startup('native', mode)
+                self.assertLess(r['lapy_step'], r['prepare_step'])
+                self.assertEqual((r['granted'], r['root_kind']), (0, 0))
+                self.assertEqual(r['root_at_video'], str(legacy))
+                self.assertTrue((legacy / 'settings.bin').is_file())
+                self.assertFalse((data / 'settings.bin').exists())
+
+    def test_runtime_return_arguments_reach_the_bridge_before_the_screen(self):
+        for flavour in ['payload', 'native']:
+            with self.subTest(flavour=flavour):
+                r, *_ = self.run_startup(flavour, 'ok', 'from=prospero-win', f'session={SESSION}', 'exit=3')
+                self.assertLess(r['prepare_step'], r['return_step'])
+                self.assertLess(r['return_step'], r['video_step'])
+                self.assertEqual((r['session'], r['has_exit'], r['exit']), (SESSION, 1, 3))
+                r, *_ = self.run_startup(flavour, 'ok', 'from=prospero-win', f'session={SESSION}', 'exit=unknown')
+                self.assertEqual((r['return_step'] >= 0, r['has_exit']), (True, 0))
+
+    def test_tile_launch_arguments_reach_the_bridge_before_the_screen(self):
+        """psfwd tile: --launch steam:<appid> [--exit-after-game] -> ui_bridge_net_set_launch; malformed -> runtime.failed 850 only."""
+        for flavour in ['payload', 'native']:
+            with self.subTest(flavour=flavour):
+                r, *_ = self.run_startup(flavour, 'ok', '--launch', 'steam:220', '--exit-after-game')
+                self.assertLess(r['prepare_step'], r['launch_step'])
+                self.assertLess(r['launch_step'], r['video_step'])
+                self.assertEqual((r['launch_appid'], r['launch_exit'], r['launch_bad']), (220, 1, 0))
+                r, *_ = self.run_startup(flavour, 'ok', '--launch=steam:4294967295')
+                self.assertEqual((r['launch_appid'], r['launch_exit']), (4294967295, 0))
+        for args in [['--launch', 'steam:0'], ['--launch', 'steam:0220'], ['--launch', 'epic:5'], ['--launch']]:
+            with self.subTest(args=args):
+                r, *_ = self.run_startup('payload', 'ok', *args)
+                self.assertEqual((r['launch_step'], r['launch_bad']), (-1, 1))
+                self.assertIn('video', r['order'])
+        r, *_ = self.run_startup('payload', 'ok', 'from=prospero-win', f'session={SESSION}', 'exit=0')
+        self.assertEqual((r['launch_step'], r['launch_bad']), (-1, 0))
+
+    def test_other_arguments_are_not_a_runtime_return(self):
+        for args in [[], ['--launch', 'steam:220'], [f'session={SESSION}', 'exit=0'], ['from=other']]:
+            with self.subTest(args=args):
+                r, *_ = self.run_startup('payload', 'ok', *args)
+                self.assertEqual(r['return_step'], -1)
+                self.assertNotIn('set_return', r['order'])
+
+
+if __name__ == '__main__':
+    unittest.main()

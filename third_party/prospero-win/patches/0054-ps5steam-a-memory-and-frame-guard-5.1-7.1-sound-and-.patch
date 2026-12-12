@@ -1,0 +1,2298 @@
+From 0b2135b03e5ff2de57f9af39b0fa7be6aa90a477 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 15 Nov 2026 23:30:00 +0100
+Subject: [PATCH] ps5steam: a memory and frame guard, 5.1/7.1 sound and 120 Hz
+ output (Wine patches 1078-1080)
+
+The memory guard (capability memory_guard). About once a second the
+title reads the game's memory: its resident flexible memory
+(sceKernelGetResidentFmemCount, which the console counts as system
+memory), the largest free block of direct memory and the flexible
+memory still free, the two kernel calls looked up in libkernel so a
+firmware without them only leaves those pools unread. The marks depend
+on the console (a Pro has more than 12288 MiB of direct memory): the
+resident ones are MihawkOS v5.0.0-alpha-5's for the same counter (a
+PS5 warns at 1750 MiB, a Pro at 850 and stops at 950), the free ones
+are 512/128 MiB of direct and 32/4 MiB of flexible memory. A profile's
+[guard] section overrides each, turns the memory marks off, picks the
+model and sets the console notifications' texts. A warning shows a
+notification once, again only after the pool came back past the mark.
+A stop mark held for 10 s, or no frame for 180 s (no_frame_s, 0 off; a
+swapchain's flips, or any frame until a GDI game's first), asks the
+game to close as Options+Create does, and the title leaves it as before
+when it doesn't. A gap of more than 5 s between samples (rest mode) is
+not counted. The session-state file at [guard] state says why
+(ps5pcgl-session-state/1: state, reason, warning, end, the extremes),
+written at the start, at a warning, at the close and at the end; the
+log has codes and amounts only. src/pw_memory_guard.c and
+native/pw_session_state.c are host-tested.
+
+Surround (capability audio_surround), ported from PC5's 0116
+(bornaradusin/PC5 fb458e5, LGPL-2.1-or-later): [audio] speakers = 5.1
+or 7.1 opens the console's port in standard-order 7.1, the mixer routes
+each channel to its own speaker (5.1's back pair on the sides), Wine's
+driver offers games that many speakers (WINE_PS5_SPEAKERS) and Wine
+patch 1078 (PC5's 0949) makes mmdevapi take the driver's speakers each
+run. Refused, stereo as before.
+
+120 Hz (capability refresh_120), ported from PC5's 0096: [display]
+refresh = 120 sets PW_PC5_HIGH_REFRESH=1 for RADV (0004/0008, and our
+0010 keeps it under VRR), and where the output takes VideoOut's
+high-frame-rate mode the title sets WINE_PS5_REFRESH=120: Wine patches
+1079 and 1080 (MihawkOS 0924 and 1188 via PC5's 0946 and 0947) report
+120 Hz modes and keep them in a virtual desktop. refresh = 60 keeps
+59.94 Hz; a [debug] env line still decides.
+---
+ Makefile                                      |   4 +-
+ native/pw_audio_ps5.c                         |  19 +-
+ native/pw_audio_ps5.h                         |  10 +-
+ native/pw_session_state.c                     |  96 ++++++++
+ native/pw_session_state.h                     |  62 +++++
+ native/pw_videoout_ps5.c                      |  10 +
+ native/pw_videoout_ps5.h                      |   3 +
+ native/wine64_main.c                          | 213 +++++++++++++++++-
+ src/pw_audio_mix.c                            |  92 ++++++--
+ src/pw_audio_mix.h                            |  28 ++-
+ src/pw_game_profile.c                         | 131 ++++++++++-
+ src/pw_game_profile.h                         |  67 +++++-
+ src/pw_memory_guard.c                         | 129 +++++++++++
+ src/pw_memory_guard.h                         |  92 ++++++++
+ tests/test_pw_audio_mix.c                     |  65 ++++++
+ tests/test_pw_audio_ps5.c                     |  21 +-
+ tests/test_pw_game_profile.c                  |  82 ++++++-
+ tests/test_pw_memory_guard.c                  | 144 ++++++++++++
+ tests/test_pw_session_state.c                 | 123 ++++++++++
+ tools/build_native.sh                         |   1 +
+ tools/build_wine_ps5.sh                       |   3 +
+ ...i-ps5-the-speakers-follow-the-driver.patch |  46 ++++
+ ...he-refresh-rate-asked-of-the-display.patch |  42 ++++
+ ...al-desktop-offers-the-display-s-rate.patch |  64 ++++++
+ wine/wineps5/unix.c                           |  47 +++-
+ 25 files changed, 1529 insertions(+), 65 deletions(-)
+ create mode 100644 native/pw_session_state.c
+ create mode 100644 native/pw_session_state.h
+ create mode 100644 src/pw_memory_guard.c
+ create mode 100644 src/pw_memory_guard.h
+ create mode 100644 tests/test_pw_memory_guard.c
+ create mode 100644 tests/test_pw_session_state.c
+ create mode 100644 wine/patches/1078-mmdevapi-ps5-the-speakers-follow-the-driver.patch
+ create mode 100644 wine/patches/1079-win32u-ps5-report-the-refresh-rate-asked-of-the-display.patch
+ create mode 100644 wine/patches/1080-win32u-a-virtual-desktop-offers-the-display-s-rate.patch
+
+diff --git a/Makefile b/Makefile
+index b58a442..3fb779b 100644
+--- a/Makefile
++++ b/Makefile
+@@ -74,6 +74,8 @@ $(eval $(call test_rule,test_pw_wine_library,tests/test_pw_wine_library.c native
+ $(eval $(call test_rule,test_pw_hid,tests/test_pw_hid.c src/pw_hid.c,))
+ $(eval $(call test_rule,test_pw_spinner,tests/test_pw_spinner.c src/pw_spinner.c,))
+ $(eval $(call test_rule,test_pw_stall,tests/test_pw_stall.c native/pw_stall.c,))
++$(eval $(call test_rule,test_pw_memory_guard,tests/test_pw_memory_guard.c src/pw_memory_guard.c,))
++$(eval $(call test_rule,test_pw_session_state,tests/test_pw_session_state.c native/pw_session_state.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_game_ini,tests/test_pw_game_ini.c native/pw_game_ini.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_title_sandbox,tests/test_pw_title_sandbox.c native/pw_title_sandbox.c,))
+ $(eval $(call test_rule,test_pw_file_limits,tests/test_pw_file_limits.c native/pw_file_limits.c,))
+@@ -150,7 +152,7 @@ $(eval $(call test_rule,test_pw_key_shared,tests/test_pw_key_shared.c,))
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+-	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_wine_sink test_pw_dualsense \
++	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_wine_sink test_pw_dualsense \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+diff --git a/native/pw_audio_ps5.c b/native/pw_audio_ps5.c
+index 496bc27..6d9900c 100644
+--- a/native/pw_audio_ps5.c
++++ b/native/pw_audio_ps5.c
+@@ -4,7 +4,11 @@
+ 
+ enum { PW_AUDIO_PS5_USER_SYSTEM=0xff, PW_AUDIO_PS5_PORT_MAIN=0,
+        PW_AUDIO_PS5_PORT_INDEX=0, PW_AUDIO_PS5_FORMAT_S16_STEREO=1,
+-       PW_AUDIO_PS5_VOLUME_FLAGS=3, PW_AUDIO_PS5_VOLUME_0DB=0x8000 };
++       /* 8 channels in the standard order (Windows'); the plain 8-channel format
++        * has the side and back pairs the other way round */
++       PW_AUDIO_PS5_FORMAT_S16_8CH_STD=6,
++       PW_AUDIO_PS5_VOLUME_FLAGS=3, PW_AUDIO_PS5_VOLUME_FLAGS_8CH=0xff,
++       PW_AUDIO_PS5_VOLUME_0DB=0x8000 };
+ 
+ #ifndef PW_AUDIO_PS5_HOST_TEST
+ extern int sceAudioOutInit(void);
+@@ -41,17 +45,24 @@ int pw_audio_ps5_platform_ops(PwAudioPs5Ops *ops)
+ }
+ 
+ int pw_audio_ps5_open_port(const PwAudioPs5Ops *ops,int *handle)
++{
++    return pw_audio_ps5_open_port_channels(ops,PW_AUDIO_PS5_CHANNELS,handle);
++}
++
++int pw_audio_ps5_open_port_channels(const PwAudioPs5Ops *ops,unsigned channels,int *handle)
+ {
+     int32_t volumes[8];
+-    if(!ops || !handle || !ops->init || !ops->open || !ops->volume || !ops->close)
++    if(!ops || !handle || !ops->init || !ops->open || !ops->volume || !ops->close ||
++       (channels!=PW_AUDIO_PS5_CHANNELS && channels!=PW_AUDIO_PS5_SURROUND_CHANNELS))
+         return PW_ERR_PRECONDITION;
++    const int surround=channels==PW_AUDIO_PS5_SURROUND_CHANNELS;
+     if(ops->init()<0)return PW_ERR_STATE;
+     int port=ops->open(PW_AUDIO_PS5_USER_SYSTEM,PW_AUDIO_PS5_PORT_MAIN,
+         PW_AUDIO_PS5_PORT_INDEX,PW_AUDIO_PS5_GRAIN,PW_AUDIO_PS5_RATE,
+-        PW_AUDIO_PS5_FORMAT_S16_STEREO);
++        surround?PW_AUDIO_PS5_FORMAT_S16_8CH_STD:PW_AUDIO_PS5_FORMAT_S16_STEREO);
+     if(port<0)return PW_ERR_STATE;
+     for(unsigned i=0;i<8;i++)volumes[i]=PW_AUDIO_PS5_VOLUME_0DB;
+-    if(ops->volume(port,PW_AUDIO_PS5_VOLUME_FLAGS,volumes)<0) {
++    if(ops->volume(port,surround?PW_AUDIO_PS5_VOLUME_FLAGS_8CH:PW_AUDIO_PS5_VOLUME_FLAGS,volumes)<0) {
+         (void)ops->close(port);return PW_ERR_STATE;
+     }
+     *handle=port;
+diff --git a/native/pw_audio_ps5.h b/native/pw_audio_ps5.h
+index deed9ca..53a2ade 100644
+--- a/native/pw_audio_ps5.h
++++ b/native/pw_audio_ps5.h
+@@ -4,13 +4,14 @@
+ /*
+  * The console's main audio port, for a caller that mixes and clocks
+  * itself: Wine's audio driver (wine/wineps5) hands the title one grain of
+- * 16-bit stereo at a time, and each output call returns when the port has
++ * 16-bit stereo (or 7.1, for a game's surround Sound output) at a time, and each output call returns when the port has
+  * taken it.
+  */
+ #include "../include/prospero_win.h"
+ #include <stdint.h>
+ 
+-enum { PW_AUDIO_PS5_RATE=48000, PW_AUDIO_PS5_GRAIN=256, PW_AUDIO_PS5_CHANNELS=2 };
++enum { PW_AUDIO_PS5_RATE=48000, PW_AUDIO_PS5_GRAIN=256, PW_AUDIO_PS5_CHANNELS=2,
++       PW_AUDIO_PS5_SURROUND_CHANNELS=8 };
+ 
+ typedef struct PwAudioPs5Ops {
+     int (*init)(void);
+@@ -28,5 +29,10 @@ int pw_audio_ps5_platform_ops(PwAudioPs5Ops *);
+  * then calls ops->output(*handle, grain) and ops->close(*handle).
+  * PW_ERR_STATE when the library refuses. */
+ int pw_audio_ps5_open_port(const PwAudioPs5Ops *ops,int *handle);
++/* The same with channels per frame: PW_AUDIO_PS5_CHANNELS (stereo) or
++ * PW_AUDIO_PS5_SURROUND_CHANNELS (7.1 in Windows' order: front left and
++ * right, centre, low frequency, back left and right, side left and right).
++ * The console mixes 7.1 down for what the TV or receiver takes. */
++int pw_audio_ps5_open_port_channels(const PwAudioPs5Ops *ops,unsigned channels,int *handle);
+ 
+ #endif
+diff --git a/native/pw_session_state.c b/native/pw_session_state.c
+new file mode 100644
+index 0000000..86a330b
+--- /dev/null
++++ b/native/pw_session_state.c
+@@ -0,0 +1,96 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "pw_session_state.h"
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++static int word_in(const char *word, const char *const *words, size_t count)
++{
++    for (size_t i = 0; word && i < count; i++) if (!strcmp(word, words[i])) return 1;
++    return 0;
++}
++
++/* The caller's session id: 8-4-4-4-12 lowercase hex, as the title takes it (pw_wine_launch). */
++static int session_ok(const char *s)
++{
++    if (strlen(s) != 36) return 0;
++    for (int i = 0; i < 36; i++) {
++        const char c = s[i];
++        if (i == 8 || i == 13 || i == 18 || i == 23) { if (c != '-') return 0; }
++        else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return 0;
++    }
++    return 1;
++}
++
++static void number(char *out, size_t size, uint32_t value)
++{
++    if (value == PW_SESSION_STATE_NONE) snprintf(out, size, "-");
++    else snprintf(out, size, "%u", (unsigned)value);
++}
++
++size_t pw_session_state_format(const PwSessionState *s, char *out, size_t size)
++{
++    static const char *const reasons[] = { "none", "memory_resident", "memory_direct", "memory_flexible", "no_frame" };
++    static const char *const ends[] = { "wine-exit", "close-timeout", "start-failed", "refused" };
++    static const char *const states[] = { "running", "closing", "ended" };
++    char resident[12], direct[12], flexible[12];
++    const char *session;
++    int n;
++
++    if (!s || !out || !size || (unsigned)s->state > PW_SESSION_ENDED) return 0;
++    session = s->session && s->session[0] ? s->session : "-";
++    if (strcmp(session, "-") && !session_ok(session)) return 0;
++    if (!word_in(s->reason, reasons, 5) || !word_in(s->warning, reasons, 4) ||
++        (s->end && !word_in(s->end, ends, 4)) || !s->model || (strcmp(s->model, "ps5") && strcmp(s->model, "pro")))
++        return 0;
++    number(resident, sizeof(resident), s->resident_peak_mib);
++    number(direct, sizeof(direct), s->direct_free_min_mib);
++    number(flexible, sizeof(flexible), s->flexible_free_min_mib);
++    n = snprintf(out, size,
++                 "format=" PW_SESSION_STATE_FORMAT "\nsession=%s\nstate=%s\nreason=%s\nwarning=%s\nend=%s\nmodel=%s\n"
++                 "resident_peak_mib=%s\ndirect_free_min_mib=%s\nflexible_free_min_mib=%s\nwarnings=%u\n"
++                 "suspensions=%u\nlongest_frame_gap_s=%llu\nframes=%llu\nuptime_s=%llu\n",
++                 session, states[s->state], s->reason, s->warning, s->end ? s->end : "-", s->model, resident, direct,
++                 flexible, (unsigned)s->warnings, (unsigned)s->suspensions, (unsigned long long)s->longest_frame_gap_s,
++                 (unsigned long long)s->frames, (unsigned long long)s->uptime_s);
++    if (n <= 0 || (size_t)n >= size || (size_t)n > PW_SESSION_STATE_MAX) { out[0] = 0; return 0; }
++    return (size_t)n;
++}
++
++int pw_session_state_path_ok(const char *path)
++{
++    size_t n = path ? strlen(path) : 0;
++    if (n < 2 || n > PW_SESSION_STATE_PATH - 5 || path[0] != '/' || path[n - 1] == '/' ||
++        strstr(path, "..") || strstr(path, "//"))
++        return 0;
++    for (size_t i = 0; i < n; i++) {
++        const char c = path[i];
++        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' ||
++              c == '.' || c == '/'))
++            return 0;
++    }
++    return 1;
++}
++
++int pw_session_state_write(const char *path, const PwSessionState *state)
++{
++    char text[PW_SESSION_STATE_MAX + 1], temp[PW_SESSION_STATE_PATH];
++    size_t length, done = 0;
++    int fd;
++
++    if (!pw_session_state_path_ok(path)) { errno = EINVAL; return -1; }
++    if (!(length = pw_session_state_format(state, text, sizeof(text)))) { errno = EINVAL; return -1; }
++    snprintf(temp, sizeof(temp), "%s.tmp", path);
++    fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
++    if (fd < 0) return -1;
++    while (done < length) {
++        ssize_t wrote = write(fd, text + done, length - done);
++        if (wrote < 0 && errno == EINTR) continue;
++        if (wrote <= 0) { int error = wrote < 0 ? errno : EIO; close(fd); unlink(temp); errno = error; return -1; }
++        done += (size_t)wrote;
++    }
++    if (close(fd) != 0 || rename(temp, path) != 0) { int error = errno; unlink(temp); errno = error; return -1; }
++    return 0;
++}
+diff --git a/native/pw_session_state.h b/native/pw_session_state.h
+new file mode 100644
+index 0000000..25280e2
+--- /dev/null
++++ b/native/pw_session_state.h
+@@ -0,0 +1,62 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_SESSION_STATE_H
++#define PW_SESSION_STATE_H
++/*
++ * PS5 PC Game Launcher (runtime 0.2.0-ps5steam.19, capability memory_guard):
++ * the session-state file a caller reads after the game, at the path of the
++ * profile's [guard] state. Plain ASCII lines key=value, in this order, at
++ * most PW_SESSION_STATE_MAX bytes, replaced whole (written beside it, then
++ * renamed) at the start, at a warning, at the guard's close and at the end:
++ *
++ *   format=ps5pcgl-session-state/1
++ *   session=<the caller's session= uuid, or ->
++ *   state=running|closing|ended
++ *   reason=none|memory_resident|memory_direct|memory_flexible|no_frame
++ *   warning=none|memory_resident|memory_direct|memory_flexible
++ *   end=-|wine-exit|close-timeout|start-failed|refused
++ *   model=ps5|pro
++ *   resident_peak_mib=<n>|-
++ *   direct_free_min_mib=<n>|-
++ *   flexible_free_min_mib=<n>|-
++ *   warnings=<n>
++ *   suspensions=<n>
++ *   longest_frame_gap_s=<n>
++ *   frames=<n>
++ *   uptime_s=<n>
++ *
++ * reason is why the guard closed the game (none: it did not); warning the
++ * last warning it gave; end how the title left (the return= reason word).
++ * A file left at state=running means the title ended without a word: a
++ * crash or the console's own stop. Never a name, a path or a secret.
++ */
++#include <stddef.h>
++#include <stdint.h>
++
++enum { PW_SESSION_STATE_MAX = 640, PW_SESSION_STATE_PATH = 192 };
++#define PW_SESSION_STATE_FORMAT "ps5pcgl-session-state/1"
++#define PW_SESSION_STATE_NONE 0xffffffffu
++
++typedef enum PwSessionStateKind { PW_SESSION_RUNNING = 0, PW_SESSION_CLOSING, PW_SESSION_ENDED } PwSessionStateKind;
++
++typedef struct PwSessionState {
++    const char *session;            /* NULL or "": - */
++    PwSessionStateKind state;
++    const char *reason, *warning;   /* pw_guard_reason_name's words */
++    const char *end;                /* NULL: - */
++    const char *model;              /* "ps5" or "pro" */
++    uint32_t resident_peak_mib, direct_free_min_mib, flexible_free_min_mib;   /* PW_SESSION_STATE_NONE: - */
++    uint32_t warnings, suspensions;
++    uint64_t longest_frame_gap_s, frames, uptime_s;
++} PwSessionState;
++
++/* The file's text into out; its length, or 0 when it does not fit or a word
++ * is not one the format allows. */
++size_t pw_session_state_format(const PwSessionState *state, char *out, size_t size);
++/* Whether path is one the title writes: absolute, at most
++ * PW_SESSION_STATE_PATH - 5 bytes, of letters, digits and _ - . / only, no
++ * "..", no "//", not ending in /. */
++int pw_session_state_path_ok(const char *path);
++/* Format and replace the file at path (path.tmp, then rename). 0, or -1
++ * with errno. */
++int pw_session_state_write(const char *path, const PwSessionState *state);
++#endif
+diff --git a/native/pw_videoout_ps5.c b/native/pw_videoout_ps5.c
+index 0a1c0be..e283306 100644
+--- a/native/pw_videoout_ps5.c
++++ b/native/pw_videoout_ps5.c
+@@ -46,6 +46,10 @@ extern void sceVideoOutSetBufferAttribute2(void *,uint64_t,uint32_t,uint32_t,uin
+                                             uint64_t,uint32_t,uint64_t);
+ extern int sceVideoOutRegisterBuffers2(int32_t,int32_t,int32_t,void *,int32_t,void *,int32_t,void *);
+ extern int sceVideoOutWaitVblank(int32_t);
++extern int sceVideoOutIsOutputSupported(int32_t,uint32_t,const void *,const void *,const void *);
++/* VideoOut's high-frame-rate output mode, as RADV asks for it (PS5_Mesa
++ * wsi_common_videoout.c, PS5_VIDEO_OUT_MODE_HIGH_FRAME_RATE). */
++#define PW_VIDEOOUT_PS5_MODE_HIGH_FRAME_RATE 15u
+ extern int sceSystemServiceHideSplashScreen(void);
+ 
+ /* Column and row parts of the tiled index, filled once at open, and the
+@@ -84,6 +88,12 @@ vm_failed:
+ state_failed:
+     (void)pw_videoout_ps5_close(video);return PW_ERR_STATE;
+ }
++int pw_videoout_ps5_high_rate(const PwVideoOutPs5 *video)
++{
++    if(!video||!video->opened||video->handle<0)return -1;
++    int supported=sceVideoOutIsOutputSupported(video->handle,PW_VIDEOOUT_PS5_MODE_HIGH_FRAME_RATE,NULL,NULL,NULL);
++    return supported>0?1:supported==0?0:supported;
++}
+ int pw_videoout_ps5_close(PwVideoOutPs5 *video)
+ {
+     if(!video)return PW_ERR_PRECONDITION;
+diff --git a/native/pw_videoout_ps5.h b/native/pw_videoout_ps5.h
+index ad14057..09ed0cd 100644
+--- a/native/pw_videoout_ps5.h
++++ b/native/pw_videoout_ps5.h
+@@ -12,6 +12,9 @@ typedef struct PwVideoOutPs5 {
+ } PwVideoOutPs5;
+ int pw_videoout_ps5_open(PwVideoOutPs5 *);
+ int pw_videoout_ps5_close(PwVideoOutPs5 *);
++/* 1 when the output (the TV, as the console's 120 Hz setting allows) takes
++ * VideoOut's high-frame-rate mode, 119.88 Hz; 0 when not, <0 on failure. */
++int pw_videoout_ps5_high_rate(const PwVideoOutPs5 *);
+ int pw_videoout_ps5_present(PwVideoOutPs5 *,const PwPresentView *);
+ /* frame scaled to the whole screen by mode (PW_PRESENT_SCALE_*), the rest
+  * background (B,G,R), drawn straight into the tiled scanout: one pass over
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 4f695be..ec1a421 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -44,6 +44,8 @@
+ #include "../src/pw_present.h"
+ #include "../src/pw_spinner.h"
+ #include "pw_stall.h"
++#include "pw_session_state.h"
++#include "../src/pw_memory_guard.h"
+ #include "pw_game_ini.h"
+ #include "../src/pw_tsc_calibrate.h"
+ #include "pw_wine_display.h"
+@@ -487,6 +489,10 @@ _Static_assert(PW_WINE_AUDIO_GRAIN == PW_AUDIO_PS5_GRAIN && PW_WINE_AUDIO_RATE =
+                "Wine's audio grain is the port's");
+ static PwAudioPs5Ops audio_ops;
+ static int audio_port = -1;
++/* PS5 PC Game Launcher (audio_surround, from PC5's 0116): channels per frame the port takes, 2, or 8 (7.1)
++ * for a game's [audio] speakers = 5.1 or 7.1 (WINE_PS5_SPEAKERS 6 or 8, which Wine's driver reads too: it
++ * offers games 5.1 or 7.1). */
++static unsigned audio_channels = PW_AUDIO_PS5_CHANNELS;
+ /* Grains played, and those with any sound in them. */
+ static volatile unsigned long audio_grains, audio_audible;
+ 
+@@ -494,7 +500,7 @@ static int wine_audio(void *context, const int16_t *frames)
+ {
+     (void)context;
+     audio_grains++;
+-    for (size_t i = 0; i < 2u * PW_WINE_AUDIO_GRAIN; i++)
++    for (size_t i = 0; i < (size_t)audio_channels * PW_WINE_AUDIO_GRAIN; i++)
+         if (frames[i]) { audio_audible++; break; }
+     return audio_ops.output(audio_port, frames) < 0 ? -1 : 0;
+ }
+@@ -1005,12 +1011,159 @@ static void session_end(void)
+     }
+ }
+ 
++/* ---- the memory and frame guard (PS5 PC Game Launcher 0.2.0-ps5steam.19, memory_guard) ----------------
++ * About once a second the title reads the game's memory (src/pw_memory_guard.h) and whether frames still come.
++ * A warning shows the console's notification once; a stop mark held for stop_after_s, or no frame for
++ * no_frame_s, asks the game to close as Options+Create does and says why in the session-state file
++ * (native/pw_session_state.h) at the profile's [guard] state, which the caller reads afterwards. The frame
++ * watch counts a swapchain's flips; a GDI game, whose still screen sends no frames, is watched only until its
++ * first frame. The log carries codes and amounts only. */
++size_t sceKernelGetDirectMemorySize(void);
++static PwGuard guard;
++static int guard_on, guard_state_failed;
++static PwGuardModel guard_model = PW_GUARD_MODEL_PS5;
++static const PwGameGuard *guard_profile;
++static uint64_t guard_started_ns, guard_frames, guard_samples;
++static volatile int guard_close_pending;
++static int (*guard_resident)(int, uint64_t *, uint64_t *);
++static int (*guard_direct)(int64_t, int64_t, size_t, int64_t *, size_t *);
++
++/* libkernel's own symbol, which a title can't import where the firmware lacks it: looked up in the module
++ * the title runs with (handle 0x2001, as Playden's prospero-win does for its notifications). */
++static void *libkernel_symbol(const char *name)
++{
++    void *symbol = NULL;
++    return sceKernelDlsym(0x2001, name, &symbol) == 0 ? symbol : NULL;
++}
++
++/* The console's notification, over whatever the game draws; its result, or -1 without the call. */
++static int title_notify(const char *text)
++{
++    static struct { char header[45]; char message[3075]; } request;
++    static int (*send)(int, void *, size_t, int);
++    static int looked;
++    if (!looked) { looked = 1; send = (int (*)(int, void *, size_t, int))libkernel_symbol("sceKernelSendNotificationRequest"); }
++    if (!send || !text) return -1;
++    memset(&request, 0, sizeof(request));
++    snprintf(request.message, sizeof(request.message), "%s", text);
++    return send(0, &request, sizeof(request), 0);
++}
++
++static void guard_state_write(PwSessionStateKind kind, const char *end)
++{
++    if (!guard_on || !guard_profile || !guard_profile->state[0]) return;
++    const PwSessionState state = {
++        launch.session, kind, pw_guard_reason_name(guard.closed_reason), pw_guard_reason_name(guard.last_warning),
++        end, pw_guard_model_name(guard_model),
++        guard.resident_peak ? guard.resident_peak : PW_SESSION_STATE_NONE,
++        guard.direct_free_min == PW_GUARD_UNKNOWN ? PW_SESSION_STATE_NONE : guard.direct_free_min,
++        guard.flexible_free_min == PW_GUARD_UNKNOWN ? PW_SESSION_STATE_NONE : guard.flexible_free_min,
++        guard.warnings, guard.suspensions, guard.longest_frame_gap_ms / 1000u, guard_frames,
++        (now_ns() - guard_started_ns) / 1000000000u };
++    if (pw_session_state_write(guard_profile->state, &state) != 0 && !guard_state_failed++)
++        PS5LOG_LOG("PW_WINE64 guard state write failed errno=%d", errno);
++}
++
++/* The guard's marks: the console's (or the profile's model's), the profile's own where it sets them. */
++static void guard_start(const PwGameProfile *game)
++{
++    PwGuardMarks marks;
++    const uint64_t direct = (uint64_t)sceKernelGetDirectMemorySize();
++    guard_profile = game ? &game->guard : NULL;
++    guard_model = guard_profile && guard_profile->model == PW_GAME_GUARD_MODEL_PRO ? PW_GUARD_MODEL_PRO :
++                  guard_profile && guard_profile->model == PW_GAME_GUARD_MODEL_PS5 ? PW_GUARD_MODEL_PS5 :
++                  pw_guard_model_of(direct);
++    pw_guard_marks_default(guard_model, &marks);
++    if (guard_profile) {
++        uint32_t *const fields[PW_GAME_GUARD_MARKS] = { &marks.resident_warn, &marks.resident_stop,
++            &marks.direct_warn, &marks.direct_stop, &marks.flexible_warn, &marks.flexible_stop };
++        for (size_t i = 0; i < PW_GAME_GUARD_MARKS; i++)
++            *fields[i] = !guard_profile->memory ? 0u : guard_profile->marks[i] != PW_GAME_GUARD_DEFAULT ?
++                         guard_profile->marks[i] : *fields[i];
++        if (guard_profile->stop_after_s != PW_GAME_GUARD_DEFAULT) marks.stop_after_ms = guard_profile->stop_after_s * 1000u;
++        if (guard_profile->no_frame_s != PW_GAME_GUARD_DEFAULT) marks.no_frame_ms = guard_profile->no_frame_s * 1000u;
++    }
++    guard_resident = (int (*)(int, uint64_t *, uint64_t *))libkernel_symbol("sceKernelGetResidentFmemCount");
++    guard_direct = (int (*)(int64_t, int64_t, size_t, int64_t *, size_t *))
++                   libkernel_symbol("sceKernelAvailableDirectMemorySize");
++    pw_guard_init(&guard, &marks);
++    guard_started_ns = now_ns();
++    guard_on = 1;
++    PS5LOG_LOG("PW_WINE64 guard model=%s direct_mib=%llu resident=%u/%u direct_free=%u/%u flexible_free=%u/%u "
++               "stop_after_s=%u no_frame_s=%u state=%d counters=%d%d", pw_guard_model_name(guard_model),
++               (unsigned long long)(direct >> 20), marks.resident_warn, marks.resident_stop, marks.direct_warn,
++               marks.direct_stop, marks.flexible_warn, marks.flexible_stop, marks.stop_after_ms / 1000u,
++               marks.no_frame_ms / 1000u, guard_profile && guard_profile->state[0], guard_resident != NULL,
++               guard_direct != NULL);
++    guard_state_write(PW_SESSION_RUNNING, NULL);
++}
++
++/* One sample, at most once a second: frames is the frame watch's count (see above). */
++static void guard_tick(uint64_t now, uint64_t frames)
++{
++    static uint64_t next;
++    PwGuardSample sample;
++    PwGuardReason reason;
++    uint64_t resident = 0, mapped = 0;
++    int64_t at = 0;
++    size_t largest = 0, flexible = 0;
++    const int64_t total = (int64_t)sceKernelGetDirectMemorySize();
++
++    if (!guard_on || now < next) return;
++    next = now + 1000000000ull;
++    guard_frames = frames;
++    guard_samples++;
++    sample.now_ms = now / 1000000u;
++    sample.resident_mib = guard_resident && guard_resident(getpid(), &resident, &mapped) == 0 ?
++                          (uint32_t)(resident >> 20) : PW_GUARD_UNKNOWN;
++    sample.direct_free_mib = guard_direct && total > 0 && guard_direct(0, total, 0x4000, &at, &largest) == 0 ?
++                             (uint32_t)(largest >> 20) : PW_GUARD_UNKNOWN;
++    sample.flexible_free_mib = sceKernelAvailableFlexibleMemorySize(&flexible) == 0 ? (uint32_t)(flexible >> 20) :
++                               PW_GUARD_UNKNOWN;
++    sample.frames = frames;
++    if (guard_samples % 30 == 1)
++        PS5LOG_LOG("PW_WINE64 guard sample resident_mib=%d direct_free_mib=%d flexible_free_mib=%d frames=%llu "
++                   "frame_gap_ms=%llu", sample.resident_mib == PW_GUARD_UNKNOWN ? -1 : (int)sample.resident_mib,
++                   sample.direct_free_mib == PW_GUARD_UNKNOWN ? -1 : (int)sample.direct_free_mib,
++                   sample.flexible_free_mib == PW_GUARD_UNKNOWN ? -1 : (int)sample.flexible_free_mib,
++                   (unsigned long long)frames, (unsigned long long)(sample.now_ms - guard.frame_at_ms));
++    switch (pw_guard_sample(&guard, &sample, &reason)) {
++    case PW_GUARD_WARN: {
++        const int rc = title_notify(guard_profile && guard_profile->warn_text[0] ? guard_profile->warn_text :
++                                    "PS5 PC Game Launcher: memory is running low. Save your game.");
++        PS5LOG_LOG("PW_WINE64 guard warn reason=%s resident_mib=%d direct_free_mib=%d flexible_free_mib=%d notify=%d",
++                   pw_guard_reason_name(reason), sample.resident_mib == PW_GUARD_UNKNOWN ? -1 : (int)sample.resident_mib,
++                   sample.direct_free_mib == PW_GUARD_UNKNOWN ? -1 : (int)sample.direct_free_mib,
++                   sample.flexible_free_mib == PW_GUARD_UNKNOWN ? -1 : (int)sample.flexible_free_mib, rc);
++        guard_state_write(PW_SESSION_RUNNING, NULL);
++        break;
++    }
++    case PW_GUARD_CLOSE: {
++        const int stall = reason == PW_GUARD_REASON_NO_FRAME;
++        const char *text = guard_profile && (stall ? guard_profile->stall_text : guard_profile->close_text)[0] ?
++                           (stall ? guard_profile->stall_text : guard_profile->close_text) :
++                           stall ? "PS5 PC Game Launcher: the game has shown no picture for a long time. Closing it." :
++                                   "PS5 PC Game Launcher: memory is nearly full. Closing the game.";
++        const int rc = title_notify(text);
++        PS5LOG_LOG("PW_WINE64 guard close reason=%s frame_gap_ms=%llu warnings=%u notify=%d",
++                   pw_guard_reason_name(reason), (unsigned long long)(sample.now_ms - guard.frame_at_ms),
++                   guard.warnings, rc);
++        guard_state_write(PW_SESSION_CLOSING, NULL);
++        guard_close_pending = 1;
++        break;
++    }
++    default:
++        break;
++    }
++}
++
+ /* The game ended for reason: start the title that started it again
+  * (return=<TITLE>, with from=prospero-win, its session= and reason=), or
+  * close to the home screen (exit=1), or, as before, restart into this
+  * title's launcher. Returns only when none of these worked. */
+ static void leave_game(const char *reason)
+ {
++    guard_state_write(PW_SESSION_ENDED, reason);
+     session_end();
+     if (launch.return_title[0]) {
+         static const PwTitleReturnOps ops = { return_load_module, sceSysmoduleGetModuleHandleInternal,
+@@ -1660,11 +1813,10 @@ int main(int argc, char **argv)
+             }
+             if (debug_count) PS5LOG_LOG("PW_WINE64 debug_env=%s", names);
+         }
+-        /* refresh and opengl_thread set the PS5 OpenGL SDK's output rate and
+-         * glthread; Zink, which replaced it, has neither, so they are ignored. */
+-        if (game->display.refresh != 60 || game->display.opengl_thread)
+-            PS5LOG_LOG("PW_WINE64 ignored display refresh=%u opengl_thread=%d (no longer supported)",
+-                       (unsigned)game->display.refresh, game->display.opengl_thread);
++        /* opengl_thread set the PS5 OpenGL SDK's glthread; Zink, which replaced it, has none, so it is
++         * ignored. refresh asks for 120 Hz output since 0.2.0-ps5steam.19 (refresh_120, below). */
++        if (game->display.opengl_thread)
++            PS5LOG_LOG("PW_WINE64 ignored display opengl_thread=%d (no longer supported)", game->display.opengl_thread);
+         PS5LOG_LOG("PW_WINE64 profile id=%s prefix=%s desktop=%s scaling=%d view=%s show_fps=%d input=%s "
+                    "preset=%s mode=%s mouse=%d dll_overrides=%s", game->app.id, prefix,
+                    desktop[0] ? desktop : "default",
+@@ -1749,6 +1901,23 @@ int main(int argc, char **argv)
+             ds_summary_on = set_dualsense != NULL;
+         }
+         video_status = pw_videoout_ps5_open(&video);
++        /* PS5 PC Game Launcher (refresh_120, from PC5's 0096): [display] refresh = 120 asks RADV for VideoOut's
++         * 119.88 Hz output (RADV 0004/0008: PW_PC5_HIGH_REFRESH=1; 0010 keeps it under VRR) and, where the TV
++         * takes it, tells Wine (WINE_PS5_REFRESH=120: Wine 1079/1080 report and keep 120 Hz modes); refresh = 60
++         * keeps 59.94 Hz. A [debug] env line PW_PC5_HIGH_REFRESH, set before this, still decides. */
++        {
++            const char *wanted = getenv("PW_PC5_HIGH_REFRESH");
++            const int from_profile = !wanted && game && game->display.refresh_set;
++            if (from_profile) setenv("PW_PC5_HIGH_REFRESH", game->display.refresh == 120 ? "1" : "0", 1);
++            wanted = getenv("PW_PC5_HIGH_REFRESH");
++            const int asked = wanted && !strcmp(wanted, "1");
++            const int high = asked && video_status == PW_OK ? pw_videoout_ps5_high_rate(&video) : 0;
++            if (high == 1) setenv("WINE_PS5_REFRESH", "120", 1);
++            else unsetenv("WINE_PS5_REFRESH");
++            PS5LOG_LOG("PW_WINE64 120hz wanted=%d from=%s output=%s", asked,
++                       from_profile ? "profile" : wanted ? "env" : "-",
++                       !asked ? "-" : high == 1 ? "supported" : high == 0 ? "not-supported" : "unknown");
++        }
+         pad_status = pw_pad_ps5_platform_ops(&pad_ops);
+         if (pad_status == PW_OK)
+             pad_status = pw_pad_ps5_open(&pad, &pad_ops, pad_open_map,
+@@ -1810,10 +1979,22 @@ int main(int argc, char **argv)
+             void (*set_audio)(PwWineAudioSink, void *) = (void (*)(PwWineAudioSink, void *))
+                 (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_set_audio_sink");
+             int audio_status = set_audio ? pw_audio_ps5_platform_ops(&audio_ops) : PW_ERR_NOT_FOUND;
+-            if (audio_status == PW_OK) audio_status = pw_audio_ps5_open_port(&audio_ops, &audio_port);
++            /* PS5 PC Game Launcher (audio_surround): [audio] speakers = 5.1 or 7.1 opens the port in 7.1
++             * (Windows' order) and tells Wine's driver how many speakers to offer; the console mixes 7.1
++             * down to what the TV or receiver takes. Refused: stereo, and the driver offers stereo. */
++            const unsigned wanted = game ? pw_game_audio_speakers(game) : 2u;
++            audio_channels = wanted > 2 ? PW_AUDIO_PS5_SURROUND_CHANNELS : PW_AUDIO_PS5_CHANNELS;
++            if (audio_status == PW_OK)
++                audio_status = pw_audio_ps5_open_port_channels(&audio_ops, audio_channels, &audio_port);
++            if (audio_status != PW_OK && audio_channels != PW_AUDIO_PS5_CHANNELS && set_audio) {
++                PS5LOG_LOG("PW_WINE64 audio surround refused status=%s: stereo", pw_result_name(audio_status));
++                audio_channels = PW_AUDIO_PS5_CHANNELS;
++                audio_status = pw_audio_ps5_open_port_channels(&audio_ops, audio_channels, &audio_port);
++            }
++            setenv("WINE_PS5_SPEAKERS", audio_channels == PW_AUDIO_PS5_CHANNELS ? "2" : wanted == 6 ? "6" : "8", 1);
+             if (audio_status == PW_OK) set_audio(wine_audio, NULL);
+-            PS5LOG_LOG("PW_WINE64 audio sink=%d port=%d status=%s", set_audio != NULL, audio_port,
+-                       pw_result_name(audio_status));
++            PS5LOG_LOG("PW_WINE64 audio sink=%d port=%d status=%s speakers=%u channels=%u", set_audio != NULL, audio_port,
++                       pw_result_name(audio_status), audio_channels == PW_AUDIO_PS5_CHANNELS ? 2u : wanted, audio_channels);
+         }
+         char game_host_dir[PW_WINE_LIBRARY_PATH + PW_APP_ID_CAPACITY + PW_APP_PATH_CAPACITY] = "";
+         /* The game starts in its profile's working directory. A title
+@@ -1884,6 +2065,8 @@ int main(int argc, char **argv)
+         status = pw_wine_start_run(&start, &config, &ops);
+         PS5LOG_LOG("PW_WINE64 run status=%d", status);
+     }
++    /* PS5 PC Game Launcher (memory_guard): the guard watches from the game's start. */
++    if (status == PW_OK) guard_start(game);
+ #if PW_WINE64_SCRIPT
+     const uint64_t script_start_ns = now_ns();
+     script_keys_load(library_root);
+@@ -2170,6 +2353,14 @@ int main(int argc, char **argv)
+                     vk_presenting = presenting;
+                 }
+             }
++            /* PS5 PC Game Launcher (memory_guard): the frame watch's count. A swapchain's frames, or any
++             * frame until the first; after a GDI game's first frame every sample counts as one (a still
++             * GDI screen sends nothing, so only a swapchain tells a hang). */
++            {
++                static uint64_t guard_count, guard_any;
++                if (frame) guard_count++, guard_any = 1;
++                guard_tick(now, vk_seen || !guard_any ? guard_count : guard_count + tick);
++            }
+             unsigned events = pw_stall_tick(&stall, now, loading.content, frame, vk_seen, &after);
+             if (events & PW_STALL_ENDED)
+                 PS5LOG_LOG("PW_WINE64 stall end kind=%s after_ms=%llu", pw_stall_kind_name(before),
+@@ -2214,7 +2405,7 @@ int main(int argc, char **argv)
+         combo_ticks = pad_status == PW_OK && (pad.core.previous_buttons & PAD_CLOSE) == PAD_CLOSE ?
+                       combo_ticks + 1 : 0;
+         if (!close_requested &&
+-            (combo_ticks >= PW_WINE64_TICKS_PER_S ||
++            (combo_ticks >= PW_WINE64_TICKS_PER_S || guard_close_pending ||
+              (PW_WINE64_SECONDS && now - started >= (uint64_t)PW_WINE64_SECONDS * 1000000000u))) {
+             static const PwWineInput alt_f4[] = {
+                 { PW_WINE_INPUT_KEY, 0x12, 0, 0, 1 }, { PW_WINE_INPUT_KEY, 0x73, 0, 0, 1 },
+@@ -2229,7 +2420,7 @@ int main(int argc, char **argv)
+ #endif
+             for (size_t i = 0; post_input && i < sizeof(alt_f4) / sizeof(alt_f4[0]); i++)
+                 (void)post_input(&alt_f4[i]);
+-            PS5LOG_LOG("PW_WINE64 close requested by=%s", combo_ticks ? "combo" : "deadline");
++            PS5LOG_LOG("PW_WINE64 close requested by=%s", combo_ticks ? "combo" : guard_close_pending ? "guard" : "deadline");
+         }
+         if (close_requested && now - close_requested >= (uint64_t)PW_WINE64_CLOSE_WAIT_S * 1000000000u) {
+             PS5LOG_LOG("PW_WINE64 close timeout: leaving the game");
+diff --git a/src/pw_audio_mix.c b/src/pw_audio_mix.c
+index fe35c21..d639e5a 100644
+--- a/src/pw_audio_mix.c
++++ b/src/pw_audio_mix.c
+@@ -51,17 +51,56 @@ int pw_audio_mix_format_check(const PwAudioMixFormat *format)
+     return format->block_align==format->channels*(format->bits/8u)?PW_OK:PW_ERR_UNSUPPORTED;
+ }
+ 
+-/* The weights folding each channel into the left and right outputs, times its gain. */
+-static void fold_weights(PwAudioMixStream *stream)
++/* The outputs of 7.1, in Windows' order. */
++enum { OUT_FL,OUT_FR,OUT_FC,OUT_LFE,OUT_BL,OUT_BR,OUT_SL,OUT_SR };
++
++/* Where a speaker of the stream's goes in 7.1: up to two outputs, each at weight. A stream
++ * without side speakers (5.1 as most games play it, quad) has its back pair on the sides,
++ * where 5.1's surround speakers stand. */
++static unsigned surround_route(uint32_t speaker,uint32_t mask,unsigned out[2],float weight[2])
++{
++    int sides=(mask&(SIDE_LEFT|SIDE_RIGHT))!=0;
++    weight[0]=weight[1]=1;
++    switch(speaker) {
++    case FRONT_LEFT:case TOP_FRONT_LEFT:out[0]=OUT_FL;return 1;
++    case FRONT_RIGHT:case TOP_FRONT_RIGHT:out[0]=OUT_FR;return 1;
++    case FRONT_CENTER:case TOP_CENTER:case TOP_FRONT_CENTER:out[0]=OUT_FC;return 1;
++    case LOW_FREQUENCY:out[0]=OUT_LFE;return 1;
++    case BACK_LEFT:case TOP_BACK_LEFT:out[0]=sides?OUT_BL:OUT_SL;return 1;
++    case BACK_RIGHT:case TOP_BACK_RIGHT:out[0]=sides?OUT_BR:OUT_SR;return 1;
++    case SIDE_LEFT:out[0]=OUT_SL;return 1;
++    case SIDE_RIGHT:out[0]=OUT_SR;return 1;
++    case FRONT_LEFT_OF_CENTER:out[0]=OUT_FL;out[1]=OUT_FC;weight[0]=weight[1]=SIDE;return 2;
++    case FRONT_RIGHT_OF_CENTER:out[0]=OUT_FR;out[1]=OUT_FC;weight[0]=weight[1]=SIDE;return 2;
++    case BACK_CENTER:case TOP_BACK_CENTER:
++        out[0]=sides?OUT_BL:OUT_SL;out[1]=sides?OUT_BR:OUT_SR;weight[0]=weight[1]=SIDE;return 2;
++    default:return 0;
++    }
++}
++
++/* How much of each channel goes to each output, times its gain: folded to stereo, or
++ * each to its own speaker of 7.1. */
++static void route_weights(PwAudioMixStream *stream)
+ {
+     const PwAudioMixFormat *format=&stream->format;
+     uint32_t mask=format->channel_mask;
+     if(bit_count(mask)<format->channels && format->channels<=PW_AUDIO_MIX_USUAL_CHANNELS)
+         mask=usual_mask[format->channels];
++    const uint32_t all=mask;
++    memset(stream->route,0,sizeof(stream->route));
+     for(unsigned channel=0;channel<format->channels;channel++) {
+         uint32_t speaker=mask&-mask;
+-        float left=0,right=0;
++        float *route=stream->route[channel],gain=stream->gain[channel];
+         mask&=mask-1;
++        if(stream->outputs==PW_AUDIO_MIX_SURROUND) {
++            unsigned out[2];float weight[2];
++            /* mono stays on the front pair, as in stereo */
++            if(format->channels==1){route[OUT_FL]=route[OUT_FR]=gain;continue;}
++            unsigned count=surround_route(speaker,all,out,weight);
++            for(unsigned i=0;i<count;i++)route[out[i]]+=weight[i]*gain;
++            continue;
++        }
++        float left=0,right=0;
+         if(format->channels==1)left=right=1;
+         else if(speaker==FRONT_LEFT)left=1;
+         else if(speaker==FRONT_RIGHT)right=1;
+@@ -70,8 +109,7 @@ static void fold_weights(PwAudioMixStream *stream)
+         else if(speaker&CENTER)left=right=SIDE;
+         /* the low-frequency channel is not folded in: speakers reproduce
+          * what they can of the others' bass */
+-        stream->left[channel]=left*stream->gain[channel];
+-        stream->right[channel]=right*stream->gain[channel];
++        route[0]=left*gain;route[1]=right*gain;
+     }
+ }
+ 
+@@ -84,7 +122,8 @@ int pw_audio_mix_stream_init(PwAudioMixStream *stream,const PwAudioMixFormat *fo
+     memset(stream,0,sizeof(*stream));
+     stream->format=*format;stream->frames=frames;stream->capacity=capacity;
+     for(unsigned channel=0;channel<PW_AUDIO_MIX_MAX_CHANNELS;channel++)stream->gain[channel]=1;
+-    fold_weights(stream);
++    stream->outputs=PW_AUDIO_MIX_STEREO;
++    route_weights(stream);
+     pw_audio_mix_stream_reset(stream);
+     return pw_audio_mix_set_rate(stream,format->rate);
+ }
+@@ -94,7 +133,19 @@ void pw_audio_mix_stream_reset(PwAudioMixStream *stream)
+     if(!stream)return;
+     stream->offset=stream->held=0;stream->consumed=0;
+     stream->phase=ONE;      /* the first output frame reads one */
+-    stream->previous[0]=stream->previous[1]=stream->current[0]=stream->current[1]=0;
++    memset(stream->previous,0,sizeof(stream->previous));
++    memset(stream->current,0,sizeof(stream->current));
++}
++
++int pw_audio_mix_set_outputs(PwAudioMixStream *stream,uint32_t outputs)
++{
++    if(!stream)return PW_ERR_PRECONDITION;
++    if(outputs!=PW_AUDIO_MIX_STEREO && outputs!=PW_AUDIO_MIX_SURROUND)return PW_ERR_UNSUPPORTED;
++    stream->outputs=outputs;
++    route_weights(stream);
++    memset(stream->previous,0,sizeof(stream->previous));
++    memset(stream->current,0,sizeof(stream->current));
++    return PW_OK;
+ }
+ 
+ int pw_audio_mix_set_rate(PwAudioMixStream *stream,uint32_t rate)
+@@ -113,7 +164,7 @@ int pw_audio_mix_set_gain(PwAudioMixStream *stream,const float *gain,uint32_t co
+         float value=gain[channel];
+         stream->gain[channel]=value>1?1:value>0?value:0;
+     }
+-    fold_weights(stream);
++    route_weights(stream);
+     return PW_OK;
+ }
+ 
+@@ -138,18 +189,20 @@ static float sample(const uint8_t *at,const PwAudioMixFormat *format)
+     }
+ }
+ 
+-/* Take the oldest held frame, folded to stereo, as the resampler's current one. */
++/* Take the oldest held frame, routed to the outputs, as the resampler's current one. */
+ static void take_frame(PwAudioMixStream *stream)
+ {
+     const PwAudioMixFormat *format=&stream->format;
+     const uint8_t *at=stream->frames+(size_t)stream->offset*format->block_align;
+-    float left=0,right=0;
++    float mixed[PW_AUDIO_MIX_SURROUND]={0};
++    const unsigned outputs=stream->outputs;
+     for(unsigned channel=0;channel<format->channels;channel++) {
+         float value=sample(at+channel*(format->bits/8u),format);
+-        left+=value*stream->left[channel];right+=value*stream->right[channel];
++        const float *route=stream->route[channel];
++        for(unsigned out=0;out<outputs;out++)mixed[out]+=value*route[out];
+     }
+-    stream->previous[0]=stream->current[0];stream->previous[1]=stream->current[1];
+-    stream->current[0]=left;stream->current[1]=right;
++    memcpy(stream->previous,stream->current,sizeof(stream->previous));
++    memcpy(stream->current,mixed,sizeof(stream->current));
+     if(++stream->offset==stream->capacity)stream->offset=0;
+     stream->held--;stream->consumed++;
+ }
+@@ -158,6 +211,7 @@ uint32_t pw_audio_mix_add(PwAudioMixStream *stream,float *accumulator,uint32_t f
+ {
+     uint32_t done=0;
+     if(!stream || !accumulator)return 0;
++    const unsigned outputs=stream->outputs;
+     for(;done<frames;done++) {
+         while(stream->phase>=ONE) {
+             if(!stream->held)return done;
+@@ -165,17 +219,23 @@ uint32_t pw_audio_mix_add(PwAudioMixStream *stream,float *accumulator,uint32_t f
+             stream->phase-=ONE;
+         }
+         float t=(float)(uint32_t)stream->phase*(1.0f/4294967296.0f);
+-        accumulator[2*done]+=stream->previous[0]+(stream->current[0]-stream->previous[0])*t;
+-        accumulator[2*done+1]+=stream->previous[1]+(stream->current[1]-stream->previous[1])*t;
++        float *frame=accumulator+(size_t)outputs*done;
++        for(unsigned out=0;out<outputs;out++)
++            frame[out]+=stream->previous[out]+(stream->current[out]-stream->previous[out])*t;
+         stream->phase+=stream->step;
+     }
+     return done;
+ }
+ 
+ void pw_audio_mix_store(const float *accumulator,int16_t *output,uint32_t frames)
++{
++    pw_audio_mix_store_channels(accumulator,output,frames,PW_AUDIO_MIX_STEREO);
++}
++
++void pw_audio_mix_store_channels(const float *accumulator,int16_t *output,uint32_t frames,uint32_t channels)
+ {
+     if(!accumulator || !output)return;
+-    for(uint32_t i=0;i<2*frames;i++) {
++    for(size_t i=0;i<(size_t)channels*frames;i++) {
+         float value=accumulator[i];
+         value=value>1?1:value<-1?-1:value;
+         value*=32767;
+diff --git a/src/pw_audio_mix.h b/src/pw_audio_mix.h
+index ae79e28..447fd29 100644
+--- a/src/pw_audio_mix.h
++++ b/src/pw_audio_mix.h
+@@ -5,12 +5,14 @@
+ 
+ /* The mixer of Wine's PS5 audio driver (wine/wineps5): it turns the streams
+  * Windows programs play, in whatever PCM format each one chose, into the
+- * console's one output format, 16-bit stereo at 48 kHz.
++ * console's one output format, 16-bit at 48 kHz: stereo, or 7.1 when a
++ * game's Sound output in PC5 asks for surround.
+  *
+  * Each stream reads from a ring of frames its driver fills (mmdevapi's
+  * local buffer). Mixing converts every sample to float, applies the
+- * stream's per-channel gain, folds the channels down to stereo by speaker
+- * position, resamples linearly to 48 kHz and adds the result to a float
++ * stream's per-channel gain, routes the channels to the output's speakers
++ * by position (folding them down to stereo, or each to its own of 7.1),
++ * resamples linearly to 48 kHz and adds the result to a float
+  * accumulator; store then clamps the sum to 16 bits. A stream that runs out
+  * of frames adds silence and resumes where it stopped.
+  *
+@@ -25,6 +27,9 @@ enum {
+     PW_AUDIO_MIX_MIN_RATE=1000,PW_AUDIO_MIX_MAX_RATE=384000,
+     /* PCM: 8-bit unsigned, 16/24/32-bit signed little-endian; FLOAT: 32-bit */
+     PW_AUDIO_MIX_PCM=1,PW_AUDIO_MIX_FLOAT=3,
++    /* the output: stereo, or 7.1 as Windows orders it (front left, front right, centre,
++     * low frequency, back left, back right, side left, side right) */
++    PW_AUDIO_MIX_STEREO=2,PW_AUDIO_MIX_SURROUND=8,
+ };
+ 
+ typedef struct PwAudioMixFormat {
+@@ -43,16 +48,21 @@ typedef struct PwAudioMixStream {
+     uint32_t offset,held;       /* the oldest unplayed frame, and how many there are */
+     uint64_t consumed;          /* frames taken from the ring since init or reset */
+     float gain[PW_AUDIO_MIX_MAX_CHANNELS];
+-    float left[PW_AUDIO_MIX_MAX_CHANNELS],right[PW_AUDIO_MIX_MAX_CHANNELS];
++    uint32_t outputs;           /* PW_AUDIO_MIX_STEREO or PW_AUDIO_MIX_SURROUND */
++    /* how much of each channel goes to each output, times its gain */
++    float route[PW_AUDIO_MIX_MAX_CHANNELS][PW_AUDIO_MIX_SURROUND];
+     uint64_t step,phase;        /* input frames per output frame, and position: 32.32 */
+-    float previous[2],current[2];
++    float previous[PW_AUDIO_MIX_SURROUND],current[PW_AUDIO_MIX_SURROUND];
+ } PwAudioMixStream;
+ 
+ /* PW_OK when the mixer can play the format; PW_ERR_UNSUPPORTED otherwise. */
+ int pw_audio_mix_format_check(const PwAudioMixFormat *format);
+-/* A stream of format reading the ring frames[capacity], empty, at unity gain. */
++/* A stream of format reading the ring frames[capacity], empty, at unity gain,
++ * mixed to stereo. */
+ int pw_audio_mix_stream_init(PwAudioMixStream *stream,const PwAudioMixFormat *format,
+                              const uint8_t *frames,uint32_t capacity);
++/* Mix the stream to outputs channels (PW_AUDIO_MIX_STEREO or PW_AUDIO_MIX_SURROUND). */
++int pw_audio_mix_set_outputs(PwAudioMixStream *stream,uint32_t outputs);
+ /* Forget the held frames and the resampler's history (a stopped stream's Reset). */
+ void pw_audio_mix_stream_reset(PwAudioMixStream *stream);
+ /* Play the same frames at another rate (IAudioClockAdjustment). */
+@@ -60,11 +70,13 @@ int pw_audio_mix_set_rate(PwAudioMixStream *stream,uint32_t rate);
+ /* One gain per channel of the stream's format, 0 (silent) to 1 (unity). */
+ int pw_audio_mix_set_gain(PwAudioMixStream *stream,const float *gain,uint32_t count);
+ 
+-/* Add frames 48 kHz stereo frames of the stream to accumulator (left,right
+- * pairs). Returns how many of them had data: fewer than frames when the
++/* Add frames 48 kHz frames of the stream to accumulator, interleaved, as
++ * many channels each as the stream's outputs. Returns how many of them had data: fewer than frames when the
+  * ring ran out. */
+ uint32_t pw_audio_mix_add(PwAudioMixStream *stream,float *accumulator,uint32_t frames);
+ /* Clamp frames accumulated stereo frames into 16-bit output. */
+ void pw_audio_mix_store(const float *accumulator,int16_t *output,uint32_t frames);
++/* The same for frames of channels each. */
++void pw_audio_mix_store_channels(const float *accumulator,int16_t *output,uint32_t frames,uint32_t channels);
+ 
+ #endif
+diff --git a/src/pw_game_profile.c b/src/pw_game_profile.c
+index cdda97e..91791f7 100644
+--- a/src/pw_game_profile.c
++++ b/src/pw_game_profile.c
+@@ -263,6 +263,7 @@ static int display_field(PwGameDisplay *display, uint32_t *seen, const uint8_t *
+         if (is(v, n, "60")) display->refresh = 60;
+         else if (is(v, n, "120")) display->refresh = 120;
+         else return PW_ERR_UNSUPPORTED;
++        display->refresh_set = 1;
+         *seen |= 16u;
+         return PW_OK;
+     }
+@@ -277,7 +278,119 @@ static int display_field(PwGameDisplay *display, uint32_t *seen, const uint8_t *
+     return PW_ERR_UNSUPPORTED;
+ }
+ 
+-enum { SECTION_NONE, SECTION_APPLICATION, SECTION_DISPLAY, SECTION_INPUT, SECTION_DEBUG, SECTION_RUNTIME };
++enum { SECTION_NONE, SECTION_APPLICATION, SECTION_DISPLAY, SECTION_INPUT, SECTION_DEBUG, SECTION_RUNTIME,
++       SECTION_AUDIO, SECTION_GUARD };
++
++/* [audio] speakers (PS5 PC Game Launcher, 0.2.0-ps5steam.19): stereo, 5.1 or 7.1 (2, 6, 8), once. */
++static int audio_field(PwGameAudio *audio, uint32_t *seen, const uint8_t *key, size_t key_length,
++                       const uint8_t *v, size_t n)
++{
++    if (!is(key, key_length, "speakers")) return PW_ERR_UNSUPPORTED;
++    if (*seen & 1u) return PW_ERR_MALFORMED;
++    if (is(v, n, "stereo") || is(v, n, "2")) audio->speakers = 2;
++    else if (is(v, n, "5.1") || is(v, n, "6")) audio->speakers = 6;
++    else if (is(v, n, "7.1") || is(v, n, "8")) audio->speakers = 8;
++    else return PW_ERR_UNSUPPORTED;
++    *seen |= 1u;
++    return PW_OK;
++}
++
++/* [guard] state: an absolute path of letters, digits and _ - . / without .. or //
++ * (native/pw_session_state.h checks the same before it writes). */
++static int guard_path(const uint8_t *v, size_t n, char *out)
++{
++    if (n < 2 || n > PW_GAME_GUARD_PATH - 5 || v[0] != '/' || v[n - 1] == '/') return PW_ERR_MALFORMED;
++    for (size_t i = 0; i < n; i++) {
++        const uint8_t c = v[i];
++        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' ||
++              c == '.' || c == '/'))
++            return PW_ERR_MALFORMED;
++        if (i && (c == '/' || c == '.') && v[i - 1] == c) return PW_ERR_MALFORMED;
++    }
++    memcpy(out, v, n);
++    out[n] = 0;
++    return PW_OK;
++}
++
++/* [guard] *_text: a notification's text, UTF-8 without control characters. */
++static int guard_text(const uint8_t *v, size_t n, char *out)
++{
++    if (!n || n >= PW_GAME_GUARD_TEXT) return PW_ERR_MALFORMED;
++    for (size_t i = 0; i < n; i++) if (v[i] < 0x20u || v[i] == 0x7fu) return PW_ERR_MALFORMED;
++    memcpy(out, v, n);
++    out[n] = 0;
++    return PW_OK;
++}
++
++/* [guard] (PS5 PC Game Launcher, 0.2.0-ps5steam.19): each key once. */
++static int guard_field(PwGameGuard *guard, uint32_t *seen, const uint8_t *key, size_t key_length,
++                       const uint8_t *v, size_t n)
++{
++    static const char *const marks[PW_GAME_GUARD_MARKS] = {
++        "resident_warn_mib", "resident_stop_mib", "direct_warn_mib", "direct_stop_mib", "flexible_warn_mib",
++        "flexible_stop_mib" };
++    static const char *const texts[] = { "warn_text", "close_text", "stall_text" };
++    char *const text_fields[] = { guard->warn_text, guard->close_text, guard->stall_text };
++    uint32_t value, bit;
++
++    for (size_t i = 0; i < PW_GAME_GUARD_MARKS; i++) {
++        if (!is(key, key_length, marks[i])) continue;
++        bit = 1u << i;
++        if (*seen & bit) return PW_ERR_MALFORMED;
++        if (number(v, n, &value) != PW_OK) return PW_ERR_MALFORMED;
++        if (value > PW_GAME_GUARD_MIB_MAX) return PW_ERR_UNSUPPORTED;
++        guard->marks[i] = value;
++        *seen |= bit;
++        return PW_OK;
++    }
++    for (size_t i = 0; i < sizeof(texts) / sizeof(texts[0]); i++) {
++        if (!is(key, key_length, texts[i])) continue;
++        bit = 1u << (16 + i);
++        if (*seen & bit) return PW_ERR_MALFORMED;
++        *seen |= bit;
++        return guard_text(v, n, text_fields[i]);
++    }
++    if (is(key, key_length, "memory")) {
++        if (*seen & (1u << 8)) return PW_ERR_MALFORMED;
++        if (is(v, n, "on") || is(v, n, "true") || is(v, n, "1")) guard->memory = 1;
++        else if (is(v, n, "off") || is(v, n, "false") || is(v, n, "0")) guard->memory = 0;
++        else return PW_ERR_UNSUPPORTED;
++        *seen |= 1u << 8;
++        return PW_OK;
++    }
++    if (is(key, key_length, "model")) {
++        if (*seen & (1u << 9)) return PW_ERR_MALFORMED;
++        if (is(v, n, "auto")) guard->model = PW_GAME_GUARD_MODEL_AUTO;
++        else if (is(v, n, "ps5")) guard->model = PW_GAME_GUARD_MODEL_PS5;
++        else if (is(v, n, "pro")) guard->model = PW_GAME_GUARD_MODEL_PRO;
++        else return PW_ERR_UNSUPPORTED;
++        *seen |= 1u << 9;
++        return PW_OK;
++    }
++    if (is(key, key_length, "stop_after_s") || is(key, key_length, "no_frame_s")) {
++        const int stop = is(key, key_length, "stop_after_s");
++        bit = 1u << (stop ? 10 : 11);
++        if (*seen & bit) return PW_ERR_MALFORMED;
++        if (number(v, n, &value) != PW_OK) return PW_ERR_MALFORMED;
++        if (stop ? value < 1 || value > PW_GAME_GUARD_STOP_AFTER_MAX : value > PW_GAME_GUARD_NO_FRAME_MAX)
++            return PW_ERR_UNSUPPORTED;
++        *(stop ? &guard->stop_after_s : &guard->no_frame_s) = value;
++        *seen |= bit;
++        return PW_OK;
++    }
++    if (is(key, key_length, "state")) {
++        if (*seen & (1u << 12)) return PW_ERR_MALFORMED;
++        *seen |= 1u << 12;
++        return guard_path(v, n, guard->state);
++    }
++    return PW_ERR_UNSUPPORTED;
++}
++
++unsigned pw_game_audio_speakers(const PwGameProfile *profile)
++{
++    const uint32_t speakers = profile ? profile->audio.speakers : 2;
++    return speakers == 6 || speakers == 8 ? speakers : 2;
++}
+ 
+ /* One line: its trimmed extent and where the next begins. */
+ static size_t next_line(const uint8_t *bytes, size_t length, size_t cursor,
+@@ -301,7 +414,9 @@ static int section_of(const uint8_t *begin, const uint8_t *end)
+            is(begin, (size_t)(end - begin), "display") ? SECTION_DISPLAY :
+            is(begin, (size_t)(end - begin), "input") ? SECTION_INPUT :
+            is(begin, (size_t)(end - begin), "debug") ? SECTION_DEBUG :
+-           is(begin, (size_t)(end - begin), "runtime") ? SECTION_RUNTIME : -1;
++           is(begin, (size_t)(end - begin), "runtime") ? SECTION_RUNTIME :
++           is(begin, (size_t)(end - begin), "audio") ? SECTION_AUDIO :
++           is(begin, (size_t)(end - begin), "guard") ? SECTION_GUARD : -1;
+ }
+ 
+ /* [debug] winedebug = Wine's channel list (e.g. +seh,warn+module,-all):
+@@ -419,7 +534,7 @@ static int parse_sections(const uint8_t *bytes, size_t length, PwGameProfile *pr
+                           PwGameInput *input_only, size_t *application_end)
+ {
+     int section = SECTION_NONE;
+-    uint32_t seen_sections = 0, display_seen = 0, runtime_seen = 0;
++    uint32_t seen_sections = 0, display_seen = 0, runtime_seen = 0, audio_seen = 0, guard_seen = 0;
+     size_t cursor = 0;
+ 
+     while (cursor < length) {
+@@ -448,7 +563,11 @@ static int parse_sections(const uint8_t *bytes, size_t length, PwGameProfile *pr
+         value = equals + 1;
+         trim(&value, &end);
+         if (begin == key_end) return PW_ERR_MALFORMED;
+-        int status = section == SECTION_DEBUG ?
++        int status = section == SECTION_AUDIO ?
++            audio_field(&profile->audio, &audio_seen, begin, (size_t)(key_end - begin), value, (size_t)(end - value)) :
++            section == SECTION_GUARD ?
++            guard_field(&profile->guard, &guard_seen, begin, (size_t)(key_end - begin), value, (size_t)(end - value)) :
++            section == SECTION_DEBUG ?
+             debug_field(profile, begin, (size_t)(key_end - begin), value, (size_t)(end - value)) :
+             section == SECTION_RUNTIME ?
+             runtime_field(&profile->runtime, &runtime_seen, begin, (size_t)(key_end - begin),
+@@ -545,6 +664,10 @@ int pw_game_profile_parse(const uint8_t *bytes, size_t length, PwGameProfile *pr
+     parsed.input.mouse_speed = 0;       /* unset until a line sets it */
+     parsed.display.show_fps = 1;        /* on unless the profile says false */
+     parsed.display.refresh = 60;
++    parsed.audio.speakers = 2;
++    parsed.guard.memory = 1;
++    for (size_t i = 0; i < PW_GAME_GUARD_MARKS; i++) parsed.guard.marks[i] = PW_GAME_GUARD_DEFAULT;
++    parsed.guard.stop_after_s = parsed.guard.no_frame_s = PW_GAME_GUARD_DEFAULT;
+     if ((status = parse_sections(bytes, length, &parsed, NULL, &application_end)) != PW_OK)
+         return status;
+     if ((status = pw_app_profile_parse(bytes, application_end, &parsed.app)) != PW_OK)
+diff --git a/src/pw_game_profile.h b/src/pw_game_profile.h
+index a72adea..7949635 100644
+--- a/src/pw_game_profile.h
++++ b/src/pw_game_profile.h
+@@ -11,8 +11,14 @@
+  *   view = window          ; window: show the game's windows; desktop: all of it
+  *   show_fps = true        ; a frame-rate counter in the top left (default: true):
+  *                          ; DXVK's HUD, or Mesa's for graphics = opengl
+- *   refresh = 120          ; accepted and ignored: it set the PS5 OpenGL SDK's
+- *   opengl_thread = true   ; output rate and glthread, which Zink replaced
++ *   refresh = 120          ; PS5 PC Game Launcher (0.2.0-ps5steam.19, refresh_120):
++ *                          ; 120 asks for VideoOut's 119.88 Hz output where the
++ *                          ; TV takes it (RADV, PW_PC5_HIGH_REFRESH=1) and tells
++ *                          ; Wine (WINE_PS5_REFRESH=120: display modes at 120 Hz);
++ *                          ; 60 keeps 59.94 Hz (PW_PC5_HIGH_REFRESH=0); unset:
++ *                          ; as before (a [debug] env line still decides)
++ *   opengl_thread = true   ; accepted and ignored: it set the PS5 OpenGL SDK's
++ *                          ; glthread, which Zink replaced
+  *
+  *   [input]
+  *   preset = pinball       ; an input file shared between profiles
+@@ -72,6 +78,32 @@
+  *                               ; or GALLIUM_HUD while show_fps is on);
+  *                               ; values: letters, digits and _ + - , . = : /
+  *
++ *   [audio]                     ; PS5 PC Game Launcher (0.2.0-ps5steam.19, audio_surround)
++ *   speakers = 7.1              ; stereo (default), 5.1 or 7.1 (or 2, 6, 8): the
++ *                               ; game is offered that many speakers (Wine's
++ *                               ; driver, WINE_PS5_SPEAKERS) and the console's
++ *                               ; port opens in 7.1; refused, stereo
++ *
++ *   [guard]                     ; PS5 PC Game Launcher (0.2.0-ps5steam.19, memory_guard;
++ *                               ; src/pw_memory_guard.h, native/pw_session_state.h)
++ *   memory = on                 ; on (default) or off: the memory marks; off
++ *                               ; keeps the frame watch
++ *   model = auto                ; auto (default: the console's direct memory
++ *                               ; tells), ps5 or pro: whose default marks
++ *   resident_warn_mib = 1750    ; the marks in MiB, 0-65535, 0 off; unset: the
++ *   resident_stop_mib = 0       ; console's. resident: the title's resident
++ *   direct_warn_mib = 512       ; flexible memory reaching it; direct and
++ *   direct_stop_mib = 128       ; flexible: the free memory falling to it
++ *   flexible_warn_mib = 32
++ *   flexible_stop_mib = 4
++ *   stop_after_s = 10           ; a stop mark held this long closes (1-600)
++ *   no_frame_s = 180            ; no frame this long closes (0-3600, 0 off)
++ *   state = /data/x/1.state     ; the session-state file (absolute; letters,
++ *                               ; digits, _ - . / only; no .. or //)
++ *   warn_text = ...             ; the console notifications' texts (UTF-8, no
++ *   close_text = ...            ; control characters, up to 159 bytes; default:
++ *   stall_text = ...            ; the title's English)
++ *
+  *   [runtime]
+  *   thread_scheduling = true    ; Windows threads take turns and get their
+  *                               ; priorities (WINE_PS5_SCHED=1); true/false
+@@ -165,10 +197,31 @@ typedef struct PwGameDisplay {
+     PwGameScaling scaling;
+     PwGameView view;            /* window by default: a small game fills the TV */
+     int show_fps;               /* the graphics backend's frame-rate counter */
+-    uint32_t refresh;           /* parsed (60 or 120) but unused since Zink */
++    uint32_t refresh;           /* 60 or 120 */
++    int refresh_set;            /* refresh was in the profile (0.2.0-ps5steam.19) */
+     int opengl_thread;          /* parsed but unused since Zink */
+ } PwGameDisplay;
+ 
++/* [audio] (0.2.0-ps5steam.19): the speakers a game is offered, 2, 6 or 8. */
++typedef struct PwGameAudio { uint32_t speakers; } PwGameAudio;
++
++/* [guard] (0.2.0-ps5steam.19): the memory and frame guard's settings. */
++enum { PW_GAME_GUARD_RESIDENT_WARN = 0, PW_GAME_GUARD_RESIDENT_STOP, PW_GAME_GUARD_DIRECT_WARN,
++       PW_GAME_GUARD_DIRECT_STOP, PW_GAME_GUARD_FLEXIBLE_WARN, PW_GAME_GUARD_FLEXIBLE_STOP, PW_GAME_GUARD_MARKS,
++       PW_GAME_GUARD_TEXT = 160, PW_GAME_GUARD_PATH = 192, PW_GAME_GUARD_MIB_MAX = 65535,
++       PW_GAME_GUARD_STOP_AFTER_MAX = 600, PW_GAME_GUARD_NO_FRAME_MAX = 3600 };
++#define PW_GAME_GUARD_DEFAULT 0xffffffffu
++typedef enum PwGameGuardModel { PW_GAME_GUARD_MODEL_AUTO = 0, PW_GAME_GUARD_MODEL_PS5,
++                                PW_GAME_GUARD_MODEL_PRO } PwGameGuardModel;
++typedef struct PwGameGuard {
++    int memory;                             /* 1 unless memory = off */
++    PwGameGuardModel model;
++    uint32_t marks[PW_GAME_GUARD_MARKS];    /* MiB; PW_GAME_GUARD_DEFAULT: the console's */
++    uint32_t stop_after_s, no_frame_s;      /* PW_GAME_GUARD_DEFAULT: the guard's */
++    char state[PW_GAME_GUARD_PATH];         /* "": no session-state file */
++    char warn_text[PW_GAME_GUARD_TEXT], close_text[PW_GAME_GUARD_TEXT], stall_text[PW_GAME_GUARD_TEXT];
++} PwGameGuard;
++
+ /* [runtime] cpu: the CPU backend a 32-bit game runs under. */
+ typedef enum PwGameCpu {
+     PW_GAME_CPU_DEFAULT = 0,    /* native */
+@@ -204,11 +257,13 @@ typedef struct PwGameProfile {
+     PwGameDebugEnv debug_env[PW_GAME_DEBUG_ENV_MAX];    /* [debug] env lines */
+     size_t debug_env_count;
+     PwGameRuntime runtime;      /* [runtime], everything off by default */
++    PwGameAudio audio;          /* [audio], stereo by default */
++    PwGameGuard guard;          /* [guard], the defaults until set */
+ } PwGameProfile;
+ 
+ /* Parse a whole profile. [application] must come first; [display],
+- * [input], [debug] and [runtime] are optional, once each. PW_OK or a
+- * PW_ERR_* status. */
++ * [input], [debug], [runtime], [audio] and [guard] are optional, once each.
++ * PW_OK or a PW_ERR_* status. */
+ int pw_game_profile_parse(const uint8_t *bytes, size_t length, PwGameProfile *profile);
+ /* The variables runtime sets in Wine's environment, into env, which has
+  * room for PW_GAME_RUNTIME_ENV_MAX; how many. fast_clock is not among them:
+@@ -234,6 +289,8 @@ size_t pw_game_graphics_env(const PwGameProfile *profile, PwGameEnv *env);
+ /* The [debug] env variables, into env, which has room for
+  * PW_GAME_DEBUG_ENV_MAX; how many. The strings live in profile. */
+ size_t pw_game_debug_env(const PwGameProfile *profile, PwGameEnv *env);
++/* The speakers [audio] offers the game: 2, 6 or 8. */
++unsigned pw_game_audio_speakers(const PwGameProfile *profile);
+ /* An input with nothing bound, keyboard mode, no pointer. */
+ void pw_game_input_init(PwGameInput *input);
+ /* Parse an input preset file (one [input] section, no preset= line) into
+diff --git a/src/pw_memory_guard.c b/src/pw_memory_guard.c
+new file mode 100644
+index 0000000..ed22a75
+--- /dev/null
++++ b/src/pw_memory_guard.c
+@@ -0,0 +1,129 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "pw_memory_guard.h"
++#include <string.h>
++
++PwGuardModel pw_guard_model_of(uint64_t direct_bytes)
++{
++    return (direct_bytes >> 20) > PW_GUARD_PRO_DIRECT_MIB ? PW_GUARD_MODEL_PRO : PW_GUARD_MODEL_PS5;
++}
++
++void pw_guard_marks_default(PwGuardModel model, PwGuardMarks *marks)
++{
++    if (!marks) return;
++    /* resident: MihawkOS v5.0.0-alpha-5's marks for this counter (a Pro warns at 850 and stops at 950 MiB;
++     * a standard PS5 warns at about 1750 MiB and swaps rather than freezing, so no resident stop) */
++    *marks = (PwGuardMarks){ model == PW_GUARD_MODEL_PRO ? 850u : 1750u, model == PW_GUARD_MODEL_PRO ? 950u : 0u,
++                             512u, 128u, 32u, 4u, PW_GUARD_STOP_AFTER_MS, PW_GUARD_NO_FRAME_MS };
++}
++
++void pw_guard_init(PwGuard *guard, const PwGuardMarks *marks)
++{
++    if (!guard) return;
++    memset(guard, 0, sizeof(*guard));
++    if (marks) guard->marks = *marks;
++    guard->direct_free_min = guard->flexible_free_min = PW_GUARD_UNKNOWN;
++}
++
++const char *pw_guard_reason_name(PwGuardReason reason)
++{
++    switch (reason) {
++    case PW_GUARD_REASON_RESIDENT: return "memory_resident";
++    case PW_GUARD_REASON_DIRECT: return "memory_direct";
++    case PW_GUARD_REASON_FLEXIBLE: return "memory_flexible";
++    case PW_GUARD_REASON_NO_FRAME: return "no_frame";
++    default: return "none";
++    }
++}
++
++const char *pw_guard_model_name(PwGuardModel model)
++{
++    return model == PW_GUARD_MODEL_PRO ? "pro" : model == PW_GUARD_MODEL_PS5 ? "ps5" : "auto";
++}
++
++/* Where a pool stands: 2 at its stop mark, 1 at its warning mark, 0 neither,
++ * -1 back past the warning by the hysteresis (the warning may be said again). */
++static int level_used(uint32_t value, uint32_t warn, uint32_t stop, uint32_t hysteresis)
++{
++    if (value == PW_GUARD_UNKNOWN) return 0;
++    if (stop && value >= stop) return 2;
++    if (warn && value >= warn) return 1;
++    return !warn || value + hysteresis < warn ? -1 : 0;
++}
++
++static int level_free(uint32_t value, uint32_t warn, uint32_t stop, uint32_t hysteresis)
++{
++    if (value == PW_GUARD_UNKNOWN) return 0;
++    if (stop && value <= stop) return 2;
++    if (warn && value <= warn) return 1;
++    return !warn || value > warn + hysteresis ? -1 : 0;
++}
++
++PwGuardVerdict pw_guard_sample(PwGuard *guard, const PwGuardSample *sample, PwGuardReason *reason)
++{
++    PwGuardReason unused, stop = PW_GUARD_REASON_NONE, warn = PW_GUARD_REASON_NONE;
++    const PwGuardMarks *m;
++    uint64_t now;
++    int levels[3];
++
++    if (!reason) reason = &unused;
++    *reason = PW_GUARD_REASON_NONE;
++    if (!guard || !sample) return PW_GUARD_FINE;
++    m = &guard->marks;
++    now = sample->now_ms;
++    if (guard->sampled && now < guard->last_ms) return PW_GUARD_FINE;
++    if (sample->resident_mib != PW_GUARD_UNKNOWN && sample->resident_mib > guard->resident_peak)
++        guard->resident_peak = sample->resident_mib;
++    if (sample->direct_free_mib < guard->direct_free_min) guard->direct_free_min = sample->direct_free_mib;
++    if (sample->flexible_free_mib < guard->flexible_free_min) guard->flexible_free_min = sample->flexible_free_mib;
++    if (!guard->sampled) {
++        guard->sampled = 1;
++        guard->frame_at_ms = now;
++        guard->last_frames = sample->frames;
++    } else if (now - guard->last_ms > PW_GUARD_GAP_MS) {
++        /* the title did not run: what was not measured decides nothing */
++        guard->suspensions++;
++        guard->frame_at_ms = now;
++        guard->stopping = 0;
++    }
++    guard->last_ms = now;
++    if (sample->frames != guard->last_frames) {
++        if (now - guard->frame_at_ms > guard->longest_frame_gap_ms) guard->longest_frame_gap_ms = now - guard->frame_at_ms;
++        guard->last_frames = sample->frames;
++        guard->frame_at_ms = now;
++    }
++    if (guard->closed) return PW_GUARD_FINE;
++
++    levels[0] = level_used(sample->resident_mib, m->resident_warn, m->resident_stop, PW_GUARD_HYSTERESIS_MIB);
++    levels[1] = level_free(sample->direct_free_mib, m->direct_warn, m->direct_stop, PW_GUARD_HYSTERESIS_MIB);
++    levels[2] = level_free(sample->flexible_free_mib, m->flexible_warn, m->flexible_stop,
++                           PW_GUARD_FLEXIBLE_HYSTERESIS_MIB);
++    for (int i = 0; i < 3; i++) {
++        const PwGuardReason pool = (PwGuardReason)(PW_GUARD_REASON_RESIDENT + i);
++        if (levels[i] < 0) guard->warned &= ~(1u << pool);
++        if (levels[i] == 2 && stop == PW_GUARD_REASON_NONE) stop = pool;
++        if (levels[i] >= 1 && !(guard->warned & (1u << pool)) && warn == PW_GUARD_REASON_NONE) warn = pool;
++    }
++    if (stop == PW_GUARD_REASON_NONE) guard->stopping = 0;
++    else if (!guard->stopping || guard->stop_reason != stop) {
++        guard->stopping = 1;
++        guard->stop_since_ms = now;
++        guard->stop_reason = stop;
++    }
++    if (guard->stopping && now - guard->stop_since_ms >= m->stop_after_ms) {
++        guard->closed = 1;
++        guard->closed_reason = *reason = stop;
++        return PW_GUARD_CLOSE;
++    }
++    if (m->no_frame_ms && now - guard->frame_at_ms >= m->no_frame_ms) {
++        guard->closed = 1;
++        guard->closed_reason = *reason = PW_GUARD_REASON_NO_FRAME;
++        return PW_GUARD_CLOSE;
++    }
++    if (warn != PW_GUARD_REASON_NONE) {
++        guard->warned |= 1u << warn;
++        guard->warnings++;
++        guard->last_warning = *reason = warn;
++        return PW_GUARD_WARN;
++    }
++    return PW_GUARD_FINE;
++}
+diff --git a/src/pw_memory_guard.h b/src/pw_memory_guard.h
+new file mode 100644
+index 0000000..b4355db
+--- /dev/null
++++ b/src/pw_memory_guard.h
+@@ -0,0 +1,92 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_MEMORY_GUARD_H
++#define PW_MEMORY_GUARD_H
++/*
++ * PS5 PC Game Launcher (runtime 0.2.0-ps5steam.19, capability memory_guard):
++ * the title's guard over a game's memory and frames. The title samples about
++ * once a second and acts on the verdict:
++ *
++ *   - three pools: the title's resident flexible memory (the console counts it
++ *     as system memory: sceKernelGetResidentFmemCount), the direct memory
++ *     still free (the largest free block) and the flexible memory still free
++ *     (sceKernelAvailableFlexibleMemorySize). A pool reading
++ *     PW_GUARD_UNKNOWN decides nothing;
++ *   - a warning when a pool reaches its warning mark, said once until the
++ *     pool comes back past the mark by its hysteresis;
++ *   - a close when a pool stays at its stop mark for stop_after_ms, or when no
++ *     frame came for no_frame_ms; said once, the guard then stays quiet.
++ *
++ * Time comes from the samples. A gap of more than PW_GUARD_GAP_MS between two
++ * samples is a suspension (rest mode, the title in the background): the frame
++ * and stop clocks start again from it, so a game left in the background is
++ * not closed for the time the title did not run.
++ *
++ * The marks per console (pw_guard_marks_default): the resident marks are
++ * MihawkOS v5.0.0-alpha-5's for the same counter (a standard PS5 warns at
++ * about 1750 MiB and has no resident stop; a PS5 Pro warns at 850 MiB and
++ * stops at 950 MiB); the direct and flexible marks are ours (512/128 MiB
++ * and 32/4 MiB free). The console is a Pro when the application's direct
++ * memory is above 12288 MiB, as MihawkOS tells them apart. A profile
++ * overrides every mark ([guard], src/pw_game_profile.h).
++ *
++ * No platform calls: host-tested (tests/test_pw_memory_guard.c).
++ */
++#include <stddef.h>
++#include <stdint.h>
++
++#define PW_GUARD_UNKNOWN UINT32_MAX
++enum {
++    PW_GUARD_GAP_MS = 5000,                 /* a longer gap between samples is a suspension */
++    PW_GUARD_STOP_AFTER_MS = 10000,         /* a stop mark held this long closes the game */
++    PW_GUARD_NO_FRAME_MS = 180000,          /* no frame this long closes the game (0: off) */
++    PW_GUARD_PRO_DIRECT_MIB = 12288,        /* more direct memory than this: a PS5 Pro */
++    PW_GUARD_HYSTERESIS_MIB = 64,           /* resident and direct: back past the warning by this */
++    PW_GUARD_FLEXIBLE_HYSTERESIS_MIB = 8,   /* flexible: the same */
++};
++
++typedef enum PwGuardModel { PW_GUARD_MODEL_AUTO = 0, PW_GUARD_MODEL_PS5, PW_GUARD_MODEL_PRO } PwGuardModel;
++/* Why the guard warned or closed. The names (pw_guard_reason_name) are the
++ * session-state file's (docs/RUNTIME_19.md section 0). */
++typedef enum PwGuardReason {
++    PW_GUARD_REASON_NONE = 0, PW_GUARD_REASON_RESIDENT, PW_GUARD_REASON_DIRECT, PW_GUARD_REASON_FLEXIBLE,
++    PW_GUARD_REASON_NO_FRAME,
++} PwGuardReason;
++typedef enum PwGuardVerdict { PW_GUARD_FINE = 0, PW_GUARD_WARN, PW_GUARD_CLOSE } PwGuardVerdict;
++
++/* MiB. resident_*: used, the mark reached at or above; direct_* and
++ * flexible_*: free, the mark reached at or below. 0: the mark is off. */
++typedef struct PwGuardMarks {
++    uint32_t resident_warn, resident_stop, direct_warn, direct_stop, flexible_warn, flexible_stop;
++    uint32_t stop_after_ms, no_frame_ms;
++} PwGuardMarks;
++
++typedef struct PwGuardSample {
++    uint64_t now_ms;                        /* monotonic */
++    uint32_t resident_mib, direct_free_mib, flexible_free_mib;   /* PW_GUARD_UNKNOWN: not read */
++    uint64_t frames;                        /* every frame shown so far, any path */
++} PwGuardSample;
++
++typedef struct PwGuard {
++    PwGuardMarks marks;
++    uint64_t last_ms, frame_at_ms, stop_since_ms, last_frames;
++    uint32_t warned;                        /* 1 << reason: warned and not yet back past the mark */
++    PwGuardReason stop_reason, closed_reason, last_warning;
++    int sampled, closed, stopping;
++    /* For the session state and the log: extremes and counts since init. */
++    uint32_t resident_peak, direct_free_min, flexible_free_min;
++    uint32_t warnings, suspensions;
++    uint64_t longest_frame_gap_ms;
++} PwGuard;
++
++/* PS5 or Pro from the application's direct memory in bytes (0: not known, a PS5). */
++PwGuardModel pw_guard_model_of(uint64_t direct_bytes);
++/* The default marks of a console (AUTO is taken as a PS5). */
++void pw_guard_marks_default(PwGuardModel model, PwGuardMarks *marks);
++void pw_guard_init(PwGuard *guard, const PwGuardMarks *marks);
++/* One sample (one older than the last is ignored). PW_GUARD_WARN or
++ * PW_GUARD_CLOSE with *reason set, once each as described above. */
++PwGuardVerdict pw_guard_sample(PwGuard *guard, const PwGuardSample *sample, PwGuardReason *reason);
++/* "none", "memory_resident", "memory_direct", "memory_flexible", "no_frame". */
++const char *pw_guard_reason_name(PwGuardReason reason);
++const char *pw_guard_model_name(PwGuardModel model);
++#endif
+diff --git a/tests/test_pw_audio_mix.c b/tests/test_pw_audio_mix.c
+index 1aa5ff6..59e1462 100644
+--- a/tests/test_pw_audio_mix.c
++++ b/tests/test_pw_audio_mix.c
+@@ -282,6 +282,70 @@ static void test_mix_and_store(void)
+     assert(out[0]==16384 && out[1]==-16384 && out[2]==0 && out[3]==-1);
+ }
+ 
++/* Surround: each channel on its own speaker of 7.1, in Windows' order. */
++static void test_surround(void)
++{
++    static float out8[8*4];
++    PwAudioMixStream s;
++    int16_t ring[8*2]={0};
++    int16_t grain[8*2];
++    PwAudioMixFormat f=pcm(48000,8,16);
++    for(int i=0;i<8;i++)ring[i]=(int16_t)(1000*(i+1));
++    assert(pw_audio_mix_stream_init(&s,&f,(const uint8_t *)ring,2)==PW_OK && s.outputs==2);
++    assert(pw_audio_mix_set_outputs(NULL,8)==PW_ERR_PRECONDITION);
++    assert(pw_audio_mix_set_outputs(&s,6)==PW_ERR_UNSUPPORTED && s.outputs==2);
++    assert(pw_audio_mix_set_outputs(&s,PW_AUDIO_MIX_SURROUND)==PW_OK);
++    s.held=2;
++    memset(out8,0,sizeof(out8));
++    assert(pw_audio_mix_add(&s,out8,2)==2);
++    /* the first frame comes out second: the resampler's history is first */
++    for(int i=0;i<8;i++)assert(out8[i]==0 && near(out8[8+i],ring[i]/32768.0f));
++    pw_audio_mix_store_channels(out8,grain,2,8);
++    assert(grain[0]==0 && grain[8]==1000 && grain[15]==8000);
++
++    /* 5.1 without a mask (back pair): the back pair plays on the sides, as 5.1's surround */
++    int16_t ring6[6*2]={0};
++    f=pcm(48000,6,16);
++    for(int i=0;i<6;i++)ring6[i]=(int16_t)(1000*(i+1));
++    assert(pw_audio_mix_stream_init(&s,&f,(const uint8_t *)ring6,2)==PW_OK);
++    assert(pw_audio_mix_set_outputs(&s,8)==PW_OK);
++    s.held=2;memset(out8,0,sizeof(out8));
++    assert(pw_audio_mix_add(&s,out8,2)==2);
++    const float *frame=out8+8;
++    assert(near(frame[0],1000/32768.0f) && near(frame[1],2000/32768.0f) && near(frame[2],3000/32768.0f));
++    assert(near(frame[3],4000/32768.0f) && frame[4]==0 && frame[5]==0);
++    assert(near(frame[6],5000/32768.0f) && near(frame[7],6000/32768.0f));
++
++    /* stereo stays on the front pair; mono on both of it */
++    int16_t ring2[2*2]={3000,-3000,0,0};
++    f=pcm(48000,2,16);
++    assert(pw_audio_mix_stream_init(&s,&f,(const uint8_t *)ring2,2)==PW_OK && pw_audio_mix_set_outputs(&s,8)==PW_OK);
++    s.held=2;memset(out8,0,sizeof(out8));
++    assert(pw_audio_mix_add(&s,out8,2)==2);
++    assert(near(out8[8],3000/32768.0f) && near(out8[9],-3000/32768.0f));
++    for(int i=2;i<8;i++)assert(out8[8+i]==0);
++    int16_t ring1[2]={2000,0};
++    f=pcm(48000,1,16);
++    assert(pw_audio_mix_stream_init(&s,&f,(const uint8_t *)ring1,2)==PW_OK && pw_audio_mix_set_outputs(&s,8)==PW_OK);
++    s.held=2;memset(out8,0,sizeof(out8));
++    assert(pw_audio_mix_add(&s,out8,2)==2);
++    assert(near(out8[8],2000/32768.0f) && near(out8[9],2000/32768.0f) && out8[10]==0);
++
++    /* the gain still applies, and stereo again folds */
++    f=pcm(48000,8,16);
++    assert(pw_audio_mix_stream_init(&s,&f,(const uint8_t *)ring,2)==PW_OK && pw_audio_mix_set_outputs(&s,8)==PW_OK);
++    const float gain[8]={1,1,1,1,1,1,0.5f,0};
++    assert(pw_audio_mix_set_gain(&s,gain,8)==PW_OK);
++    s.held=2;memset(out8,0,sizeof(out8));
++    assert(pw_audio_mix_add(&s,out8,2)==2);
++    assert(near(out8[14],3500/32768.0f) && out8[15]==0);
++    assert(pw_audio_mix_set_outputs(&s,2)==PW_OK);
++    s.offset=0;s.held=2;s.phase=(uint64_t)1<<32;memset(out8,0,sizeof(out8));
++    assert(pw_audio_mix_add(&s,out8,2)==2);
++    /* left, second out: 1000 + centre 3000*0.707 + back 5000*0.707 + side 7000*0.5*0.707 */
++    assert(near(out8[2],(1000+(3000+5000+3500)*0.70710678f)/32768.0f));
++}
++
+ int main(void)
+ {
+     test_format_check();
+@@ -294,6 +358,7 @@ int main(void)
+     test_downsample();
+     test_wrap_underrun_reset();
+     test_mix_and_store();
++    test_surround();
+     puts("audio mix passed");
+     return 0;
+ }
+diff --git a/tests/test_pw_audio_ps5.c b/tests/test_pw_audio_ps5.c
+index b2e4ce5..4094858 100644
+--- a/tests/test_pw_audio_ps5.c
++++ b/tests/test_pw_audio_ps5.c
+@@ -4,13 +4,14 @@
+ #include <string.h>
+ 
+ static unsigned inits,opens,volumes,outputs,closes;
++static uint32_t want_format=1;static int want_flags=3;
+ static int16_t last[PW_AUDIO_PS5_GRAIN*2];
+ 
+ static int op_init(void){inits++;return 0;}
+ static int op_open(int u,int t,int i,uint32_t g,uint32_t r,uint32_t f)
+-{assert(u==0xff&&t==0&&i==0&&g==256&&r==48000&&f==1);opens++;return 7;}
++{assert(u==0xff&&t==0&&i==0&&g==256&&r==48000&&f==want_format);opens++;return 7;}
+ static int op_volume(int h,int flags,const int32_t *v)
+-{assert(h==7&&flags==3&&v[0]==0x8000&&v[7]==0x8000);volumes++;return 0;}
++{assert(h==7&&flags==want_flags&&v[0]==0x8000&&v[7]==0x8000);volumes++;return 0;}
+ static int op_output(int h,const void *p)
+ {
+     assert(h==7);memcpy(last,p,sizeof(last));outputs++;return 0;
+@@ -51,9 +52,25 @@ static void test_open_port(void)
+     inits=opens=volumes=outputs=closes=0;
+ }
+ 
++/* 7.1 for a game's surround Sound output: the standard-order 8-channel format, every
++ * channel's volume set. */
++static void test_open_surround(void)
++{
++    PwAudioPs5Ops ops={op_init,op_open,op_volume,op_output,op_close};
++    int handle=-1;
++    inits=opens=volumes=outputs=closes=0;
++    assert(pw_audio_ps5_open_port_channels(&ops,6,&handle)==PW_ERR_PRECONDITION && !inits && handle==-1);
++    want_format=6;want_flags=0xff;
++    assert(pw_audio_ps5_open_port_channels(&ops,8,&handle)==PW_OK && handle==7 && opens==1 && volumes==1);
++    want_format=1;want_flags=3;handle=-1;
++    assert(pw_audio_ps5_open_port_channels(&ops,2,&handle)==PW_OK && handle==7 && opens==2);
++    inits=opens=volumes=outputs=closes=0;
++}
++
+ int main(void)
+ {
+     test_open_port();
++    test_open_surround();
+     PwAudioPs5Ops ops;
+     assert(pw_audio_ps5_platform_ops(NULL)==PW_ERR_PRECONDITION);
+     /* The host build has no console library behind the ops. */
+diff --git a/tests/test_pw_game_profile.c b/tests/test_pw_game_profile.c
+index bda17fa..934f57e 100644
+--- a/tests/test_pw_game_profile.c
++++ b/tests/test_pw_game_profile.c
+@@ -677,6 +677,85 @@ static void test_debug_env(void)
+            PW_GAME_CPU_ENV_MAX + PW_GAME_CLOCK_ENV_MAX + PW_GAME_DEBUG_ENV_MAX <= PW_WINE_START_MAX_ENV);
+ }
+ 
++/* PS5 PC Game Launcher 0.2.0-ps5steam.19: [audio] speakers, [display] refresh as asked, [guard]. */
++static void test_audio_refresh_guard(void)
++{
++    PwGameProfile p;
++    assert(parse(APP, &p) == PW_OK);
++    assert(p.audio.speakers == 2 && pw_game_audio_speakers(&p) == 2 && pw_game_audio_speakers(NULL) == 2);
++    assert(p.display.refresh == 60 && !p.display.refresh_set);
++    assert(p.guard.memory == 1 && p.guard.model == PW_GAME_GUARD_MODEL_AUTO && !p.guard.state[0]);
++    for (int i = 0; i < PW_GAME_GUARD_MARKS; i++) assert(p.guard.marks[i] == PW_GAME_GUARD_DEFAULT);
++    assert(p.guard.stop_after_s == PW_GAME_GUARD_DEFAULT && p.guard.no_frame_s == PW_GAME_GUARD_DEFAULT);
++    assert(!p.guard.warn_text[0] && !p.guard.close_text[0] && !p.guard.stall_text[0]);
++    assert(parse(APP "[audio]\nspeakers = 7.1\n[display]\nrefresh = 60\n", &p) == PW_OK);
++    assert(pw_game_audio_speakers(&p) == 8 && p.display.refresh == 60 && p.display.refresh_set);
++    assert(parse(APP "[audio]\nspeakers = 5.1\n", &p) == PW_OK && pw_game_audio_speakers(&p) == 6);
++    assert(parse(APP "[audio]\nspeakers = 6\n", &p) == PW_OK && pw_game_audio_speakers(&p) == 6);
++    assert(parse(APP "[audio]\nspeakers = stereo\n", &p) == PW_OK && pw_game_audio_speakers(&p) == 2);
++    assert(parse(APP "[audio]\nspeakers = 8\n[display]\nrefresh = 120\n", &p) == PW_OK);
++    assert(pw_game_audio_speakers(&p) == 8 && p.display.refresh == 120 && p.display.refresh_set);
++    assert(parse(APP "[audio]\nspeakers = 4\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[audio]\nspeakers = 2\nspeakers = 8\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[audio]\nchannels = 2\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[audio]\n[audio]\n", &p) == PW_ERR_MALFORMED);
++
++    assert(parse(APP "[guard]\nmemory = off\nmodel = pro\nresident_warn_mib = 800\nresident_stop_mib = 0\n"
++                 "direct_warn_mib = 1024\ndirect_stop_mib = 256\nflexible_warn_mib = 16\nflexible_stop_mib = 2\n"
++                 "stop_after_s = 30\nno_frame_s = 0\nstate = /data/ps5pcgamelauncher/launch/0123.state\n"
++                 "warn_text = Mało pamięci: zapisz grę.\nclose_text = Zamykam grę (pamięć).\n"
++                 "stall_text = Gra nie pokazuje obrazu; zamykam ją.\n", &p) == PW_OK);
++    assert(p.guard.memory == 0 && p.guard.model == PW_GAME_GUARD_MODEL_PRO);
++    assert(p.guard.marks[PW_GAME_GUARD_RESIDENT_WARN] == 800 && p.guard.marks[PW_GAME_GUARD_RESIDENT_STOP] == 0);
++    assert(p.guard.marks[PW_GAME_GUARD_DIRECT_WARN] == 1024 && p.guard.marks[PW_GAME_GUARD_DIRECT_STOP] == 256);
++    assert(p.guard.marks[PW_GAME_GUARD_FLEXIBLE_WARN] == 16 && p.guard.marks[PW_GAME_GUARD_FLEXIBLE_STOP] == 2);
++    assert(p.guard.stop_after_s == 30 && p.guard.no_frame_s == 0);
++    assert(!strcmp(p.guard.state, "/data/ps5pcgamelauncher/launch/0123.state"));
++    assert(!strcmp(p.guard.warn_text, "Mało pamięci: zapisz grę."));
++    assert(!strcmp(p.guard.stall_text, "Gra nie pokazuje obrazu; zamykam ją."));
++    assert(parse(APP "[guard]\nmodel = ps5\nno_frame_s = 3600\nstop_after_s = 600\n", &p) == PW_OK);
++    assert(p.guard.model == PW_GAME_GUARD_MODEL_PS5 && p.guard.no_frame_s == 3600 && p.guard.stop_after_s == 600);
++    assert(parse(APP "[guard]\nresident_warn_mib = 65536\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[guard]\nresident_warn_mib = -1\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[guard]\nstop_after_s = 0\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[guard]\nstop_after_s = 601\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[guard]\nno_frame_s = 3601\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[guard]\nmodel = ps4\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[guard]\nmemory = maybe\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[guard]\nno_frame_s = 1\nno_frame_s = 2\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[guard]\nwarn_text = a\nwarn_text = b\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[guard]\nwarn_text = tab\there\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[guard]\nstate = relative/x.state\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[guard]\nstate = /data/../x.state\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[guard]\nstate = /data//x.state\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[guard]\nstate = /data/x state\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[guard]\nstate = /data/x/\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[guard]\nstate = C:\\x.state\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[guard]\npage_tables = 1\n", &p) == PW_ERR_UNSUPPORTED);
++    {
++        char text[512];
++        char state[PW_GAME_GUARD_PATH + 8];
++        memset(state, 'a', sizeof(state)); state[0] = '/';
++        state[PW_GAME_GUARD_PATH - 5] = 0;
++        snprintf(text, sizeof(text), APP "[guard]\nstate = %s\n", state);
++        assert(parse(text, &p) == PW_OK && strlen(p.guard.state) == PW_GAME_GUARD_PATH - 5);
++        state[PW_GAME_GUARD_PATH - 5] = 'a'; state[PW_GAME_GUARD_PATH - 4] = 0;
++        snprintf(text, sizeof(text), APP "[guard]\nstate = %s\n", state);
++        assert(parse(text, &p) == PW_ERR_MALFORMED);
++        char words[PW_GAME_GUARD_TEXT + 1];
++        memset(words, 'w', sizeof(words)); words[PW_GAME_GUARD_TEXT - 1] = 0;
++        snprintf(text, sizeof(text), APP "[guard]\nclose_text = %s\n", words);
++        assert(parse(text, &p) == PW_OK && strlen(p.guard.close_text) == PW_GAME_GUARD_TEXT - 1);
++        words[PW_GAME_GUARD_TEXT - 1] = 'w'; words[PW_GAME_GUARD_TEXT] = 0;
++        snprintf(text, sizeof(text), APP "[guard]\nclose_text = %s\n", words);
++        assert(parse(text, &p) == PW_ERR_MALFORMED);
++    }
++    /* an input preset holds only [input] */
++    PwGameInput in;
++    pw_game_input_init(&in);
++    assert(preset("[guard]\nmemory = off\n", &in) == PW_ERR_MALFORMED);
++}
++
+ int main(void)
+ {
+     test_graphics_env();
+@@ -691,7 +770,8 @@ int main(void)
+     test_trigger_extras();
+     test_switch();
+     test_default_mode();
++    test_audio_refresh_guard();
+     printf("game profile passed: application plus display and input, every binding kind, "
+-           "runtime settings and their environment, the CPU backend choice, debug env variables, refusals, shared presets overridden by the profile, dead zones and rumble strength, trigger rumble and resistance, the light bar, switching the mode in the game\n");
++           "runtime settings and their environment, the CPU backend choice, debug env variables, refusals, shared presets overridden by the profile, dead zones and rumble strength, trigger rumble and resistance, the light bar, switching the mode in the game, [audio] speakers, [display] refresh as asked, [guard]\n");
+     return 0;
+ }
+diff --git a/tests/test_pw_memory_guard.c b/tests/test_pw_memory_guard.c
+new file mode 100644
+index 0000000..94a0d7f
+--- /dev/null
++++ b/tests/test_pw_memory_guard.c
+@@ -0,0 +1,144 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "../src/pw_memory_guard.h"
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++
++#define U PW_GUARD_UNKNOWN
++
++static PwGuardVerdict at(PwGuard *g, uint64_t ms, uint32_t resident, uint32_t direct, uint32_t flexible,
++                         uint64_t frames, PwGuardReason *reason)
++{
++    const PwGuardSample s = { ms, resident, direct, flexible, frames };
++    return pw_guard_sample(g, &s, reason);
++}
++
++static void test_models_and_names(void)
++{
++    PwGuardMarks m;
++    assert(pw_guard_model_of(0) == PW_GUARD_MODEL_PS5);
++    assert(pw_guard_model_of(12288ull << 20) == PW_GUARD_MODEL_PS5);       /* the standard console's 12288 MiB */
++    assert(pw_guard_model_of(12928ull << 20) == PW_GUARD_MODEL_PRO);
++    pw_guard_marks_default(PW_GUARD_MODEL_PS5, &m);
++    assert(m.resident_warn == 1750 && m.resident_stop == 0 && m.direct_warn == 512 && m.direct_stop == 128);
++    assert(m.flexible_warn == 32 && m.flexible_stop == 4 && m.stop_after_ms == 10000 && m.no_frame_ms == 180000);
++    pw_guard_marks_default(PW_GUARD_MODEL_PRO, &m);
++    assert(m.resident_warn == 850 && m.resident_stop == 950);
++    pw_guard_marks_default(PW_GUARD_MODEL_AUTO, &m);
++    assert(m.resident_warn == 1750);
++    assert(!strcmp(pw_guard_reason_name(PW_GUARD_REASON_NONE), "none"));
++    assert(!strcmp(pw_guard_reason_name(PW_GUARD_REASON_RESIDENT), "memory_resident"));
++    assert(!strcmp(pw_guard_reason_name(PW_GUARD_REASON_DIRECT), "memory_direct"));
++    assert(!strcmp(pw_guard_reason_name(PW_GUARD_REASON_FLEXIBLE), "memory_flexible"));
++    assert(!strcmp(pw_guard_reason_name(PW_GUARD_REASON_NO_FRAME), "no_frame"));
++    assert(!strcmp(pw_guard_model_name(PW_GUARD_MODEL_PRO), "pro") && !strcmp(pw_guard_model_name(PW_GUARD_MODEL_PS5), "ps5"));
++    assert(pw_guard_sample(NULL, NULL, NULL) == PW_GUARD_FINE);
++}
++
++/* A warning once, again only after the pool came back past the mark by the hysteresis. */
++static void test_warning_hysteresis(void)
++{
++    PwGuardMarks m;
++    PwGuard g;
++    PwGuardReason r;
++    pw_guard_marks_default(PW_GUARD_MODEL_PRO, &m);
++    m.no_frame_ms = 0;
++    pw_guard_init(&g, &m);
++    assert(at(&g, 0, 700, U, U, 0, &r) == PW_GUARD_FINE && r == PW_GUARD_REASON_NONE);
++    assert(at(&g, 1000, 850, U, U, 0, &r) == PW_GUARD_WARN && r == PW_GUARD_REASON_RESIDENT);
++    assert(at(&g, 2000, 900, U, U, 0, &r) == PW_GUARD_FINE);
++    assert(at(&g, 3000, 800, U, U, 0, &r) == PW_GUARD_FINE);     /* under 850 but within 64 MiB */
++    assert(at(&g, 4000, 860, U, U, 0, &r) == PW_GUARD_FINE);     /* still warned */
++    assert(at(&g, 5000, 780, U, U, 0, &r) == PW_GUARD_FINE);     /* 780 + 64 < 850: armed again */
++    assert(at(&g, 6000, 851, U, U, 0, &r) == PW_GUARD_WARN && r == PW_GUARD_REASON_RESIDENT);
++    assert(g.warnings == 2 && g.resident_peak == 900 && g.last_warning == PW_GUARD_REASON_RESIDENT);
++
++    /* free pools warn at or below their mark */
++    pw_guard_init(&g, &m);
++    assert(at(&g, 0, U, 600, 100, 0, &r) == PW_GUARD_FINE);
++    assert(at(&g, 1000, U, 512, 100, 0, &r) == PW_GUARD_WARN && r == PW_GUARD_REASON_DIRECT);
++    assert(at(&g, 2000, U, 500, 30, 0, &r) == PW_GUARD_WARN && r == PW_GUARD_REASON_FLEXIBLE);
++    assert(at(&g, 3000, U, 500, 39, 0, &r) == PW_GUARD_FINE);    /* 39 <= 32 + 8 */
++    assert(at(&g, 4000, U, 500, 41, 0, &r) == PW_GUARD_FINE);    /* armed again */
++    assert(at(&g, 5000, U, 500, 31, 0, &r) == PW_GUARD_WARN && r == PW_GUARD_REASON_FLEXIBLE);
++    assert(g.direct_free_min == 500 && g.flexible_free_min == 30);
++}
++
++/* The stop mark held for stop_after_ms closes, once; a dip out of it starts the hold again. */
++static void test_stop_hold(void)
++{
++    PwGuardMarks m;
++    PwGuard g;
++    PwGuardReason r;
++    pw_guard_marks_default(PW_GUARD_MODEL_PRO, &m);
++    m.no_frame_ms = 0;
++    pw_guard_init(&g, &m);
++    assert(at(&g, 0, 960, U, U, 0, &r) == PW_GUARD_WARN && r == PW_GUARD_REASON_RESIDENT);
++    for (uint64_t t = 1000; t < 10000; t += 1000) assert(at(&g, t, 960, U, U, 0, &r) == PW_GUARD_FINE);
++    assert(at(&g, 9500, 940, U, U, 0, &r) == PW_GUARD_FINE);    /* out of the stop band */
++    for (uint64_t t = 10000; t < 20000; t += 1000) assert(at(&g, t, 955, U, U, 0, &r) == PW_GUARD_FINE);
++    assert(at(&g, 20000, 955, U, U, 0, &r) == PW_GUARD_CLOSE && r == PW_GUARD_REASON_RESIDENT);
++    assert(g.closed && g.closed_reason == PW_GUARD_REASON_RESIDENT);
++    assert(at(&g, 21000, 990, U, U, 0, &r) == PW_GUARD_FINE && r == PW_GUARD_REASON_NONE);
++
++    /* direct memory at its stop mark; a standard PS5 has no resident stop */
++    pw_guard_marks_default(PW_GUARD_MODEL_PS5, &m);
++    pw_guard_init(&g, &m);
++    assert(at(&g, 0, 3000, 100, U, 0, &r) == PW_GUARD_WARN && r == PW_GUARD_REASON_RESIDENT);
++    assert(at(&g, 1000, 3000, 100, U, 1, &r) == PW_GUARD_WARN && r == PW_GUARD_REASON_DIRECT);
++    for (uint64_t t = 2000; t < 10000; t += 1000) assert(at(&g, t, 3000, 100, U, t, &r) == PW_GUARD_FINE);
++    assert(at(&g, 10000, 3000, 100, U, 2, &r) == PW_GUARD_CLOSE && r == PW_GUARD_REASON_DIRECT);
++
++    /* stop_after 0: at once; a mark of 0 is off */
++    m = (PwGuardMarks){ 0, 0, 0, 0, 0, 4, 0, 0 };
++    pw_guard_init(&g, &m);
++    assert(at(&g, 0, 99999, 0, 5, 0, &r) == PW_GUARD_FINE);
++    assert(at(&g, 1000, 99999, 0, 4, 0, &r) == PW_GUARD_CLOSE && r == PW_GUARD_REASON_FLEXIBLE);
++}
++
++/* No frame for no_frame_ms closes; frames, and a suspension, start the clock again. */
++static void test_no_frame_and_suspension(void)
++{
++    PwGuardMarks m;
++    PwGuard g;
++    PwGuardReason r;
++    pw_guard_marks_default(PW_GUARD_MODEL_PS5, &m);
++    m.no_frame_ms = 10000;
++    pw_guard_init(&g, &m);
++    assert(at(&g, 100000, U, U, U, 0, &r) == PW_GUARD_FINE);
++    for (uint64_t t = 101000; t < 110000; t += 1000) assert(at(&g, t, U, U, U, 0, &r) == PW_GUARD_FINE);
++    assert(at(&g, 109000, U, U, U, 5, &r) == PW_GUARD_FINE);     /* a frame */
++    assert(g.longest_frame_gap_ms == 9000);
++    for (uint64_t t = 110000; t < 119000; t += 1000) assert(at(&g, t, U, U, U, 5, &r) == PW_GUARD_FINE);
++    /* rest mode: 60 s without a sample is not 60 s without a frame */
++    assert(at(&g, 179000, U, U, U, 5, &r) == PW_GUARD_FINE && g.suspensions == 1);
++    for (uint64_t t = 180000; t < 189000; t += 1000) assert(at(&g, t, U, U, U, 5, &r) == PW_GUARD_FINE);
++    assert(at(&g, 189000, U, U, U, 5, &r) == PW_GUARD_CLOSE && r == PW_GUARD_REASON_NO_FRAME);
++    /* an older sample is ignored */
++    pw_guard_init(&g, &m);
++    assert(at(&g, 5000, U, U, U, 0, &r) == PW_GUARD_FINE);
++    assert(at(&g, 4000, U, U, U, 0, &r) == PW_GUARD_FINE && g.last_ms == 5000);
++    /* no_frame 0: off */
++    m.no_frame_ms = 0;
++    pw_guard_init(&g, &m);
++    for (uint64_t t = 0; t < 600000; t += 1000) assert(at(&g, t, U, U, U, 0, &r) == PW_GUARD_FINE);
++    /* the suspension also restarts a stop hold */
++    pw_guard_marks_default(PW_GUARD_MODEL_PRO, &m);
++    m.no_frame_ms = 0;
++    pw_guard_init(&g, &m);
++    assert(at(&g, 0, 990, U, U, 0, &r) == PW_GUARD_WARN);
++    assert(at(&g, 9000, 990, U, U, 0, &r) == PW_GUARD_FINE);    /* a gap of 9 s: suspended */
++    assert(at(&g, 18000, 990, U, U, 0, &r) == PW_GUARD_FINE);
++    for (uint64_t t = 19000; t < 28000; t += 1000) assert(at(&g, t, 990, U, U, 0, &r) == PW_GUARD_FINE);
++    assert(at(&g, 28000, 990, U, U, 0, &r) == PW_GUARD_CLOSE && r == PW_GUARD_REASON_RESIDENT && g.suspensions == 2);
++}
++
++int main(void)
++{
++    test_models_and_names();
++    test_warning_hysteresis();
++    test_stop_hold();
++    test_no_frame_and_suspension();
++    puts("memory guard passed");
++    return 0;
++}
+diff --git a/tests/test_pw_session_state.c b/tests/test_pw_session_state.c
+new file mode 100644
+index 0000000..0dabcd4
+--- /dev/null
++++ b/tests/test_pw_session_state.c
+@@ -0,0 +1,123 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef _DEFAULT_SOURCE
++#define _DEFAULT_SOURCE
++#endif
++#include "../native/pw_session_state.h"
++#include <assert.h>
++#include <errno.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++static const char *const expected =
++    "format=ps5pcgl-session-state/1\n"
++    "session=0123abcd-0000-4000-8000-00000000beef\n"
++    "state=closing\n"
++    "reason=memory_direct\n"
++    "warning=memory_resident\n"
++    "end=-\n"
++    "model=pro\n"
++    "resident_peak_mib=912\n"
++    "direct_free_min_mib=120\n"
++    "flexible_free_min_mib=-\n"
++    "warnings=2\n"
++    "suspensions=1\n"
++    "longest_frame_gap_s=7\n"
++    "frames=4321\n"
++    "uptime_s=600\n";
++
++static PwSessionState sample(void)
++{
++    PwSessionState s = { "0123abcd-0000-4000-8000-00000000beef", PW_SESSION_CLOSING, "memory_direct", "memory_resident",
++                         NULL, "pro", 912, 120, PW_SESSION_STATE_NONE, 2, 1, 7, 4321, 600 };
++    return s;
++}
++
++static void test_format(void)
++{
++    char out[PW_SESSION_STATE_MAX + 1];
++    PwSessionState s = sample();
++    size_t n = pw_session_state_format(&s, out, sizeof(out));
++    assert(n == strlen(expected) && !strcmp(out, expected));
++    /* the widest file fits */
++    s = (PwSessionState){ NULL, PW_SESSION_ENDED, "memory_flexible", "memory_flexible", "close-timeout", "ps5",
++                          4000000000u, 4000000000u, 4000000000u, 4000000000u, 4000000000u,
++                          UINT64_MAX, UINT64_MAX, UINT64_MAX };
++    n = pw_session_state_format(&s, out, sizeof(out));
++    assert(n > 0 && n <= PW_SESSION_STATE_MAX && strstr(out, "session=-\n") && strstr(out, "end=close-timeout\n"));
++    /* words outside the format are refused */
++    s = sample(); s.reason = "game name";
++    assert(!pw_session_state_format(&s, out, sizeof(out)));
++    s = sample(); s.warning = "no_frame";               /* no_frame is a close reason, never a warning */
++    assert(!pw_session_state_format(&s, out, sizeof(out)));
++    s = sample(); s.end = "crashed";
++    assert(!pw_session_state_format(&s, out, sizeof(out)));
++    s = sample(); s.model = "ps4";
++    assert(!pw_session_state_format(&s, out, sizeof(out)));
++    s = sample(); s.session = "/data/secret";
++    assert(!pw_session_state_format(&s, out, sizeof(out)));
++    s = sample(); s.state = (PwSessionStateKind)7;
++    assert(!pw_session_state_format(&s, out, sizeof(out)));
++    s = sample();
++    assert(!pw_session_state_format(&s, out, 32) && !out[0]);
++    assert(!pw_session_state_format(NULL, out, sizeof(out)));
++}
++
++static void test_paths(void)
++{
++    char longest[PW_SESSION_STATE_PATH];
++    assert(pw_session_state_path_ok("/data/ps5pcgamelauncher/launch/0123.state"));
++    assert(!pw_session_state_path_ok(NULL) && !pw_session_state_path_ok("") && !pw_session_state_path_ok("/"));
++    assert(!pw_session_state_path_ok("relative/state"));
++    assert(!pw_session_state_path_ok("/data/../etc/state"));
++    assert(!pw_session_state_path_ok("/data//state"));
++    assert(!pw_session_state_path_ok("/data/state/"));
++    assert(!pw_session_state_path_ok("/data/st ate"));
++    assert(!pw_session_state_path_ok("/data/st\\ate"));
++    memset(longest, 'a', sizeof(longest));
++    longest[0] = '/';
++    longest[PW_SESSION_STATE_PATH - 5] = 0;
++    assert(pw_session_state_path_ok(longest));
++    longest[PW_SESSION_STATE_PATH - 5] = 'a';
++    longest[PW_SESSION_STATE_PATH - 4] = 0;
++    assert(!pw_session_state_path_ok(longest));
++}
++
++static void test_write(void)
++{
++    char dir[] = "/tmp/pw_session_stateXXXXXX", path[256], temp[260], text[1024];
++    PwSessionState s = sample();
++    FILE *f;
++    size_t n;
++    assert(mkdtemp(dir));
++    snprintf(path, sizeof(path), "%s/game.state", dir);
++    snprintf(temp, sizeof(temp), "%s.tmp", path);
++    assert(pw_session_state_write(path, &s) == 0);
++    assert((f = fopen(path, "rb")) && (n = fread(text, 1, sizeof(text) - 1, f)) > 0 && !fclose(f));
++    text[n] = 0;
++    assert(!strcmp(text, expected) && access(temp, F_OK) != 0);
++    /* replaced whole */
++    s.state = PW_SESSION_ENDED; s.end = "wine-exit";
++    assert(pw_session_state_write(path, &s) == 0);
++    assert((f = fopen(path, "rb")) && (n = fread(text, 1, sizeof(text) - 1, f)) > 0 && !fclose(f));
++    text[n] = 0;
++    assert(strstr(text, "state=ended\n") && strstr(text, "end=wine-exit\n"));
++    errno = 0;
++    assert(pw_session_state_write("relative", &s) == -1 && errno == EINVAL);
++    s.reason = "bad";
++    assert(pw_session_state_write(path, &s) == -1 && errno == EINVAL);
++    snprintf(temp, sizeof(temp), "%s/missing/game.state", dir);
++    s = sample();
++    assert(pw_session_state_write(temp, &s) == -1 && errno == ENOENT);
++    assert(unlink(path) == 0 && rmdir(dir) == 0);
++}
++
++int main(void)
++{
++    test_format();
++    test_paths();
++    test_write();
++    puts("session state passed");
++    return 0;
++}
+diff --git a/tools/build_native.sh b/tools/build_native.sh
+index 728dd96..4fc7ba4 100755
+--- a/tools/build_native.sh
++++ b/tools/build_native.sh
+@@ -157,6 +157,7 @@ sources=(
+     native/pw_agc_submit_lifecycle.c native/pw_videoout_ps5.c native/pw_data_mount.c
+     native/pw_lapy_elevation.c native/pw_title_return.c native/pw_file_limits.c
+     native/pw_wine_display.c native/pw_wine_library.c native/pw_hid_ps5.c native/pw_wine_prefix.c native/pw_stall.c native/pw_game_ini.c native/pw_title_sandbox.c
++    native/pw_session_state.c src/pw_memory_guard.c
+     src/pw_result.c src/pw_wine_start.c src/pw_wine_launch.c src/pw_game_profile.c src/pw_prefix_temp.c
+     src/pw_app_profile.c src/pw_profile_catalog.c src/pw_launcher_render.c src/pw_present.c
+     src/pw_pad.c src/pw_hid.c src/pw_spinner.c src/pw_script_input.c src/pw_tsc_calibrate.c
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 26e0e58..58538ef 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -126,6 +126,9 @@ PE_MODULES="$PE_MODULES crtdll msvcr70 msvcr71 msvcr80 msvcr90 msvcr100 msvcr110
+ # PS5 PC Game Launcher 0.2.0-ps5steam.15 (1073-1076, from PC5): the title's controller for games that read it through
+ # Windows.Gaming.Input (windows.gaming.input) or DirectInput and winmm's joystick calls (dinput, dinput8).
+ PE_MODULES="$PE_MODULES dinput dinput8 windows.gaming.input"
++# PS5 PC Game Launcher 0.2.0-ps5steam.19 (1078, from PC5 0949): mmdevapi takes the driver's speakers each run, so a
++# game's [audio] speakers (stereo, 5.1, 7.1) reaches DirectSound games in a prefix that once ran in stereo.
++PE_MODULES="$PE_MODULES mmdevapi"
+ # Everything optional but FreeType (built below) is off: the console has none
+ # of these libraries, and a configure-time probe against the payload SDK must
+ # not pick up host headers.
+diff --git a/wine/patches/1078-mmdevapi-ps5-the-speakers-follow-the-driver.patch b/wine/patches/1078-mmdevapi-ps5-the-speakers-follow-the-driver.patch
+new file mode 100644
+index 0000000..aac4442
+--- /dev/null
++++ b/wine/patches/1078-mmdevapi-ps5-the-speakers-follow-the-driver.patch
+@@ -0,0 +1,46 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: bornaradusin <bornaradusin@users.noreply.github.com>
++Date: Mon, 2 Nov 2026 21:00:00 +0000
++Subject: [PATCH] mmdevapi: PS5: the speakers follow the driver.
++
++mmdevapi kept the first PhysicalSpeakers it stored in the registry, so a
++prefix that once ran in stereo told DirectSound games stereo for good. On
++PS5 the audio driver's speakers change between runs with each game's
++Sound output in PC5 (stereo, 5.1 or 7.1), so the driver's answer now
++replaces the kept one each time the devices are listed. A driver without an answer
++leaves what is kept.
++
++Ported to PS5 PC Game Launcher as Wine patch 1078 from PC5 (bornaradusin/PC5 fb458e5,
++patches/prospero-win/0116, its wine/patches/0949-mmdevapi-ps5-the-speakers-follow-the-driver.patch),
++where a game's [audio] speakers sets WINE_PS5_SPEAKERS.
++
++diff --git a/dlls/mmdevapi/devenum.c b/dlls/mmdevapi/devenum.c
++index 8440b5d..c7aea97 100644
++--- a/dlls/mmdevapi/devenum.c
+++++ b/dlls/mmdevapi/devenum.c
++@@ -542,18 +542,11 @@ static MMDevice *MMDevice_Create(const WCHAR *name, GUID *id, EDataFlow flow, DW
++                 MMDevice_SetPropValue(id, flow, &PKEY_AudioEndpoint_FormFactor, &pv);
++             }
++ 
+++            /* PS5: the driver's speakers replace the ones kept from an earlier run, as
+++             * each game's Sound output in PC5 changes them between runs; a driver
+++             * without an answer leaves what is kept */
++             if (flow != eCapture)
++-            {
++-                PROPVARIANT pv2;
++-
++-                PropVariantInit(&pv2);
++-
++-                /* make read-write by not overwriting if already set */
++-                if (FAILED(MMDevice_GetPropValue(id, flow, &PKEY_AudioEndpoint_PhysicalSpeakers, &pv2)) || pv2.vt != VT_UI4)
++-                    set_driver_prop_value(id, flow, &PKEY_AudioEndpoint_PhysicalSpeakers);
++-
++-                PropVariantClear(&pv2);
++-            }
+++                set_driver_prop_value(id, flow, &PKEY_AudioEndpoint_PhysicalSpeakers);
++ 
++             pv.vt = VT_LPWSTR;
++             pv.pwszVal = drvs.module_name;
++-- 
++2.43.0
++
+diff --git a/wine/patches/1079-win32u-ps5-report-the-refresh-rate-asked-of-the-display.patch b/wine/patches/1079-win32u-ps5-report-the-refresh-rate-asked-of-the-display.patch
+new file mode 100644
+index 0000000..507b634
+--- /dev/null
++++ b/wine/patches/1079-win32u-ps5-report-the-refresh-rate-asked-of-the-display.patch
+@@ -0,0 +1,42 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Mihawk <163614687+mihawk-99@users.noreply.github.com>
++Date: Sun, 4 Oct 2026 23:30:00 -0400
++Subject: [PATCH] win32u: on PS5, report the refresh rate the title asked of the display
++
++The PS5 driver's one display mode said 60 Hz whatever the output did. A game that opts in to 119.88 Hz
++output (PS5_Proton's PROTON_120HZ, which points RADV at the title's high-frame-rate declaration) ran
++at 119.88 Hz on the console (2026-10-04, record removed from the tree; in git history: the shell reports 2560x1440 at 119.8801 Hz, frames paced
++at 8.5 ms) while a Java game's debug screen still said "@60Hz", read from this mode. The title now
++passes the rate it asked for in WINE_PS5_REFRESH; without it the mode stays at 60 Hz.
++
++Ported to PS5 PC Game Launcher as Wine patch 1079 from PC5 (bornaradusin/PC5 fb458e5,
++patches/prospero-win/0096, its wine/patches/0946-win32u-ps5-report-the-refresh-rate-asked-of-the-display.patch),
++first PS5_MihawkOS 0924 (mihawk-99/PS5_MihawkOS); the title sets WINE_PS5_REFRESH=120 for a
++game's [display] refresh = 120 where the output takes 119.88 Hz.
++---
++  dlls/win32u/ps5drv.c | 5 ++++-
++  1 file changed, 4 insertions(+), 1 deletion(-)
++
++diff --git a/dlls/win32u/ps5drv.c b/dlls/win32u/ps5drv.c
++index 6c8da1b..9c4870d 100644
++--- a/dlls/win32u/ps5drv.c
+++++ b/dlls/win32u/ps5drv.c
++@@ -203,6 +203,9 @@ static UINT ps5_UpdateDisplayDevices( const struct gdi_device_manager *manager,
++     struct pci_id pci_id = {0};
++     struct gdi_monitor monitor = {0};
++     DEVMODEW mode = {.dmSize = sizeof(mode)};
+++    /* WINE_PS5_REFRESH: the rate the title asked of the display (120 for a game that opts in
+++     * to 119.88 Hz output); a game reads it to pace itself and to show it */
+++    const char *refresh = getenv( "WINE_PS5_REFRESH" );
++ 
++     mode.dmFields = DM_DISPLAYORIENTATION | DM_BITSPERPEL | DM_PELSWIDTH | DM_PELSHEIGHT |
++                     DM_DISPLAYFLAGS | DM_DISPLAYFREQUENCY | DM_POSITION;
++@@ -210,7 +213,7 @@ static UINT ps5_UpdateDisplayDevices( const struct gdi_device_manager *manager,
++     mode.dmBitsPerPel = 32;
++     mode.dmPelsWidth = screen_width;
++     mode.dmPelsHeight = screen_height;
++-    mode.dmDisplayFrequency = 60;
+++    mode.dmDisplayFrequency = refresh && atoi( refresh ) > 0 ? atoi( refresh ) : 60;
++ 
++     SetRect( &monitor.rc_monitor, 0, 0, screen_width, screen_height );
++     monitor.rc_work = monitor.rc_monitor;
+diff --git a/wine/patches/1080-win32u-a-virtual-desktop-offers-the-display-s-rate.patch b/wine/patches/1080-win32u-a-virtual-desktop-offers-the-display-s-rate.patch
+new file mode 100644
+index 0000000..cb303e7
+--- /dev/null
++++ b/wine/patches/1080-win32u-a-virtual-desktop-offers-the-display-s-rate.patch
+@@ -0,0 +1,64 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Mihawk <163614687+mihawk-99@users.noreply.github.com>
++Date: Fri, 17 Oct 2026 20:30:00 -0400
++Subject: [PATCH] win32u: a virtual desktop offers the display's rate
++
++With PROTON_120HZ=1 every process in the Mihawk OS session published the PS5 driver's 1920x1080@120, yet programs
++there were offered only 60 Hz (PS5_Proton's modes-p2-2026-10-17-03: all six publishes at 120, the probe reading 36
++modes at 60; the same probe outside a virtual desktop read 60 and 120). In a virtual desktop win32u reports the driver's
++source as detached and adds its own: add_virtual_source made that source's starting mode the display's with the rate
++forced to 60, and Proton's emulate_modeset then collapsed the virtual modes it had generated (at 60 and the display's
++rate) to that one mode and rebuilt them from its 60. The virtual source now starts at the display's own rate, and keeps
++the modes add_virtual_source generated, so a game's later 60 Hz mode change no longer drops the 120 Hz modes for the
++rest of the session. Outside a virtual desktop nothing changes.
++
++Ported to PS5 PC Game Launcher as Wine patch 1080 from PC5 (bornaradusin/PC5 fb458e5,
++patches/prospero-win/0096, its wine/patches/0947-win32u-a-virtual-desktop-offers-the-display-s-rate.patch),
++first PS5_MihawkOS 1188 (mihawk-99/PS5_MihawkOS); the title sets WINE_PS5_REFRESH=120 for a
++game's [display] refresh = 120 where the output takes 119.88 Hz.
++---
++ dlls/win32u/sysparams.c | 12 +++++++++---
++ 1 file changed, 9 insertions(+), 3 deletions(-)
++
++--- a/dlls/win32u/sysparams.c
+++++ b/dlls/win32u/sysparams.c
++@@ -1098,6 +1098,7 @@
++     /* for the virtual desktop settings */
++     BOOL is_primary;
++     DEVMODEW primary;
+++    BOOL adding_virtual;   /* add_virtual_source's modes, already the virtual desktop's own */
++ };
++ 
++ static void link_device( const char *instance, const char *class )
++@@ -2326,7 +2327,10 @@
++     assert( !list_empty( &sources ) );
++     source = LIST_ENTRY( list_tail( &sources ), struct source, entry );
++ 
++-    if (emulate_modeset)
+++    /* A virtual desktop's source keeps the modes add_virtual_source generated: rebuilding them from its current mode
+++     * would take that mode's rate (the display's 119.88 Hz lost to the 60 a game set). */
+++    if (ctx->adding_virtual) {}
+++    else if (emulate_modeset)
++     {
++         modes = current;
++         modes_count = 1;
++@@ -2988,7 +2992,8 @@
++     if (!read_source_mode( source->key, ENUM_CURRENT_SETTINGS, &current ))
++     {
++         current = ctx->primary;
++-        current.dmDisplayFrequency = 60;
+++        /* the display's own rate (the PS5's 119.88 Hz under PROTON_120HZ), as get_virtual_modes offers it */
+++        if (current.dmDisplayFrequency <= 1) current.dmDisplayFrequency = 60;
++         current.dmPelsWidth = initial.dmPelsWidth;
++         current.dmPelsHeight = initial.dmPelsHeight;
++     }
++@@ -3001,7 +3006,9 @@
++ 
++     /* Expose the virtual source display modes as physical modes, to avoid DPI scaling */
++     if (!(modes = get_virtual_modes( &initial, &maximum, NULL, 0, &modes_count ))) return STATUS_NO_MEMORY;
+++    ctx->adding_virtual = TRUE;
++     add_modes( &current, modes_count, modes, ctx );
+++    ctx->adding_virtual = FALSE;
++     free( modes );
++ 
++     return STATUS_SUCCESS;
+diff --git a/wine/wineps5/unix.c b/wine/wineps5/unix.c
+index b8525ba..b5432ec 100644
+--- a/wine/wineps5/unix.c
++++ b/wine/wineps5/unix.c
+@@ -12,7 +12,9 @@
+  * (wine/ps5/pw_wine_sink.h), which returns once the console's port has
+  * taken it, so the port is the clock. The sink is found with dlsym, as the
+  * user driver finds pw_wine_present; without one the driver reports itself
+- * unavailable.
++ * unavailable. The console's format is stereo, or 7.1 when a game's Sound
++ * output in PC5 is 5.1 or 7.1 (WINE_PS5_SPEAKERS, which the title sets to 2
++ * when the console would not open 7.1): games are then offered 5.1 or 7.1.
+  *
+  * The stream, buffer, timing and WoW64 code follows Wine's OSS driver
+  * (dlls/wineoss.drv/oss.c, Copyright 2011 Andrew Eikum for CodeWeavers,
+@@ -82,6 +84,25 @@ static HANDLE mixer_thread;
+ static int (*audio_available)(void);
+ static int (*audio_output)(const int16_t *frames);
+ 
++/* The speakers games are offered (2, 6 or 8) and the channels the console takes (2 or 8),
++ * from WINE_PS5_SPEAKERS. */
++static UINT32 speakers(void)
++{
++    static UINT32 count;
++    if (!count)
++    {
++        const char *wanted = getenv("WINE_PS5_SPEAKERS");
++        count = wanted && !strcmp(wanted, "8") ? 8 : wanted && !strcmp(wanted, "6") ? 6 : 2;
++        ERR("speakers %u: games are offered %s\n", count, count == 8 ? "7.1" : count == 6 ? "5.1" : "stereo");
++    }
++    return count;
++}
++
++static UINT32 output_channels(void)
++{
++    return speakers() == 2 ? PW_AUDIO_MIX_STEREO : PW_AUDIO_MIX_SURROUND;
++}
++
+ static NTSTATUS ps5_not_implemented(void *args)
+ {
+     return STATUS_SUCCESS;
+@@ -310,7 +331,8 @@ static NTSTATUS ps5_create_stream(void *args)
+         params->result = E_OUTOFMEMORY;
+         goto exit;
+     }
+-    if (pw_audio_mix_stream_init(&stream->mix, &format, stream->local_buffer, stream->bufsize_frames))
++    if (pw_audio_mix_stream_init(&stream->mix, &format, stream->local_buffer, stream->bufsize_frames) ||
++        pw_audio_mix_set_outputs(&stream->mix, output_channels()))
+     {
+         params->result = AUDCLNT_E_UNSUPPORTED_FORMAT;
+         goto exit;
+@@ -360,8 +382,9 @@ static NTSTATUS ps5_release_stream(void *args)
+  * title, which returns once the console's port took it. */
+ static void mixer_loop(void *args)
+ {
+-    static float accumulator[2 * PW_WINE_AUDIO_GRAIN];
+-    static int16_t grain[2 * PW_WINE_AUDIO_GRAIN];
++    static float accumulator[PW_AUDIO_MIX_SURROUND * PW_WINE_AUDIO_GRAIN];
++    static int16_t grain[PW_AUDIO_MIX_SURROUND * PW_WINE_AUDIO_GRAIN];
++    const UINT32 channels = output_channels();
+     struct ps5_stream *stream;
+     BOOL playing;
+ 
+@@ -377,7 +400,7 @@ static void mixer_loop(void *args)
+             continue;
+         }
+ 
+-        memset(accumulator, 0, sizeof(accumulator));
++        memset(accumulator, 0, channels * PW_WINE_AUDIO_GRAIN * sizeof(*accumulator));
+         for (stream = streams; stream; stream = stream->next)
+         {
+             if (!stream->playing) continue;
+@@ -389,7 +412,7 @@ static void mixer_loop(void *args)
+                 if (stream->event) NtSetEvent(stream->event, NULL);
+             }
+         }
+-        pw_audio_mix_store(accumulator, grain, PW_WINE_AUDIO_GRAIN);
++        pw_audio_mix_store_channels(accumulator, grain, PW_WINE_AUDIO_GRAIN, channels);
+         pthread_mutex_unlock(&lock);
+ 
+         if (!audio_output || audio_output(grain))
+@@ -593,7 +616,7 @@ static NTSTATUS ps5_is_format_supported(void *args)
+     return STATUS_SUCCESS;
+ }
+ 
+-/* What the mixer adds in: float stereo at the console's rate. */
++/* What the mixer adds in: float at the console's rate, stereo or the game's surround. */
+ static NTSTATUS ps5_get_mix_format(void *args)
+ {
+     struct get_mix_format_params *params = args;
+@@ -606,14 +629,15 @@ static NTSTATUS ps5_get_mix_format(void *args)
+     }
+ 
+     fmt->Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+-    fmt->Format.nChannels = 2;
++    fmt->Format.nChannels = speakers();
+     fmt->Format.nSamplesPerSec = PW_WINE_AUDIO_RATE;
+     fmt->Format.wBitsPerSample = 32;
+     fmt->Format.nBlockAlign = fmt->Format.nChannels * fmt->Format.wBitsPerSample / 8;
+     fmt->Format.nAvgBytesPerSec = fmt->Format.nSamplesPerSec * fmt->Format.nBlockAlign;
+     fmt->Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+     fmt->Samples.wValidBitsPerSample = fmt->Format.wBitsPerSample;
+-    fmt->dwChannelMask = KSAUDIO_SPEAKER_STEREO;
++    fmt->dwChannelMask = speakers() == 8 ? KSAUDIO_SPEAKER_7POINT1_SURROUND
++                       : speakers() == 6 ? KSAUDIO_SPEAKER_5POINT1 : KSAUDIO_SPEAKER_STEREO;
+     fmt->SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+ 
+     params->result = S_OK;
+@@ -800,7 +824,7 @@ static NTSTATUS ps5_is_started(void *args)
+  * without one as no sound device (Splinter Cell: Conviction's says "no sound device was found").
+  * The console's output is HDMI audio from its AMD chip, named as an HD Audio function; the last
+  * part is from the endpoint's GUID, as Windows uses a persistent random number. Their speakers
+- * are stereo, as the mixer plays. */
++ * are what the mixer plays: stereo, 5.1 or 7.1 (Wine patch 0949 makes them current each run). */
+ static NTSTATUS ps5_get_prop_value(void *args)
+ {
+     static const GUID PKEY_AudioEndpoint_GUID = {
+@@ -835,7 +859,8 @@ static NTSTATUS ps5_get_prop_value(void *args)
+     else if (!memcmp(&params->prop->fmtid, &PKEY_AudioEndpoint_GUID, sizeof(GUID)) && params->prop->pid == 3)
+     {
+         params->value->vt = VT_UI4;   /* PhysicalSpeakers */
+-        params->value->ulVal = 0x3;   /* SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT */
++        params->value->ulVal = speakers() == 8 ? KSAUDIO_SPEAKER_7POINT1_SURROUND
++                             : speakers() == 6 ? KSAUDIO_SPEAKER_5POINT1 : KSAUDIO_SPEAKER_STEREO;
+         params->result = S_OK;
+     }
+     return STATUS_SUCCESS;
+-- 
+2.55.0
+

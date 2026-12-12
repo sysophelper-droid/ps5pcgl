@@ -1,0 +1,100 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Start-up order of src/main.c (tests/test_main_startup.py): main.c is built
+ * with -Dmain=ps5steam_main (as payload or with PS5PCGL_NATIVE_APP=1) and
+ * linked with the real app_paths.c and runtime_launch.c; the platform calls
+ * (Lapy, the download manager's download_prepare_root, the bridge, the screen)
+ * are recorders. Usage:
+ *   main_startup_harness <legacy> <data> <app0> <lapy: ok|denied|data-hidden> [app args...]
+ * stdout: one JSON line with the recorded calls in order. */
+#include "app_paths.h"
+#include "diagnostics.h"
+#include "lapy_client.h"
+#include "runtime_launch.h"
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int ps5steam_main(int argc, char **argv);
+
+static char trace[4096];
+static int step, lapy_mode;
+static int lapy_step = -1, prepare_step = -1, return_step = -1, video_step = -1, prepare_granted = -1, return_exit = 0, return_has_exit = 0;
+static int root_failed = 0, launch_step = -1, launch_exit = -1, launch_bad = 0;
+static unsigned launch_appid = 0;
+static char helper_seen[APP_PATHS_MAX], root_at_video[APP_PATHS_MAX], session_seen[64];
+static void add(const char *what) { size_t n = strlen(trace); snprintf(trace + n, sizeof(trace) - n, "%s\"%s\"", n ? "," : "", what); }
+
+void diag_init(const char *build, const char *sdk, const char *host, int port) { (void)build; (void)sdk; (void)host; (void)port; add("diag_init"); }
+void diag_emit(diag_event event, int result, int error)
+{
+    (void)error;
+    if (event == DIAG_RUNTIME_FAILED && result == 101) root_failed = 1;
+    if (event == DIAG_RUNTIME_FAILED && result == 850) launch_bad = 1;
+}
+void diag_finish(int exit_code) { (void)exit_code; }
+int np_init(void) { add("np_init"); return 0; }
+typedef struct { char reserved[45]; char message[3075]; } notification_request;
+int sceKernelSendNotificationRequest(int kind, notification_request *r, size_t size, int flags) { (void)kind; (void)r; (void)size; (void)flags; return 0; }
+
+static const LocalNetOps fake_net;
+static const LapyHostOps fake_host;
+/* input_keyboard.c: the keyboard module loads before the Lapy grant (after it the console refuses it, PS5 2026-10-30). */
+void kbd_preload(void) { add("kbd_preload"); }
+const LocalNetOps *local_net_default(void) { return &fake_net; }
+const LapyHostOps *lapy_native_host(void) { return &fake_host; }
+int lapy_grant_data(const LocalNetOps *net, const LapyHostOps *host, const char *helper, unsigned wait_ms, LapyResult *out)
+{
+    if (net != &fake_net || host != &fake_host || wait_ms != LAPY_DATA_WAIT_MS || !out) exit(20);
+    lapy_step = step++; add("lapy");
+    snprintf(helper_seen, sizeof(helper_seen), "%s", helper);
+    memset(out, 0, sizeof(*out));
+    if (lapy_mode == 0) { out->data_after = out->elevated_after = 1; return 0; }
+    if (lapy_mode == 2) return 0;   /* reported success but /data still hidden: no grant */
+    errno = ENOENT; return -1;
+}
+/* download_manager.c body (app_paths selection + migration, root folder 0700). */
+int download_prepare_root(int data_granted, AppPathsReport *report)
+{
+    prepare_step = step++; prepare_granted = data_granted; add("prepare_root");
+    int result = app_paths_init(data_granted, report);
+    if (app_paths_mkdirs(app_paths_private_root(), 0700) && errno != EEXIST) return -1;
+    return result;
+}
+void ui_bridge_net_set_return(int from_runtime, const char *session, int has_exit, int exit_code)
+{
+    if (!from_runtime) exit(21);
+    return_step = step++; add("set_return");
+    snprintf(session_seen, sizeof(session_seen), "%s", session);
+    return_has_exit = has_exit; return_exit = exit_code;
+}
+void ui_bridge_net_set_launch(uint32_t appid, int exit_after_game)
+{
+    launch_step = step++; add("set_launch");
+    launch_appid = appid; launch_exit = exit_after_game;
+}
+int video_show_screen(unsigned seconds, const char *build, int interactive)
+{
+    (void)seconds; (void)build;
+    if (!interactive) exit(22);
+    video_step = step++; add("video");
+    snprintf(root_at_video, sizeof(root_at_video), "%s", app_paths_private_root());
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 5) return 2;
+    lapy_mode = !strcmp(argv[4], "ok") ? 0 : !strcmp(argv[4], "data-hidden") ? 2 : 1;
+    app_paths_set_roots_for_test(argv[1], argv[2], NULL, NULL, argv[3]);
+    char *app_argv[16] = {"eboot.bin"};
+    int app_argc = 1;
+    for (int i = 5; i < argc && app_argc < 15; ++i) app_argv[app_argc++] = argv[i];
+    int rc = ps5steam_main(app_argc, app_argv);
+    printf("{\"rc\":%d,\"order\":[%s],\"lapy_step\":%d,\"prepare_step\":%d,\"return_step\":%d,\"video_step\":%d,"
+           "\"granted\":%d,\"helper\":\"%s\",\"root_at_video\":\"%s\",\"root_kind\":%d,\"session\":\"%s\",\"has_exit\":%d,\"exit\":%d,"
+           "\"root_failed\":%d,\"launch_step\":%d,\"launch_appid\":%u,\"launch_exit\":%d,\"launch_bad\":%d}\n",
+           rc, trace, lapy_step, prepare_step, return_step, video_step, prepare_granted, helper_seen, root_at_video,
+           app_paths_root_kind(), session_seen, return_has_exit, return_exit, root_failed, launch_step, launch_appid, launch_exit, launch_bad);
+    return 0;
+}

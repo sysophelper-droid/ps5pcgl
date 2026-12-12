@@ -1,0 +1,20 @@
+# Fixture catalogue of tests/test_i18n.py (source: keys, parameters, budgets).
+@code = pl
+@name = Polski
+@plural = pl
+@format = 1
+t.hello = Cześć
+# {count} = liczba gier
+t.games[one] = {count} gra
+t.games[few] = {count} gry
+t.games[many] = {count} gier
+# {name} = nazwa gry, {count} = liczba
+t.greet = Witaj, {name}! Masz {count} zadań.
+@max = 20
+t.short = Krótki tekst
+t.brace = Nawias \{ dosłowny
+t.multi = Linia 1\nLinia 2
+login.step = Zeskanuj kod aplikacją
+lan.title = Logowanie przez telefon
+lang.name.pl = Polski
+lang.name.en = English

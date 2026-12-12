@@ -1,0 +1,16 @@
+{
+  "repository": "https://github.com/heydemoura/ps5-forwarder-format",
+  "revision": "22e8762ad7dbd01e18bd8c0e95f86461fdf8aaf4",
+  "license": "GPL-3.0-or-later",
+  "files_sha256": {
+    "LICENSE": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+    "SPEC.md": "b25f06f3e41d3eb74dd562353e05ed8a8213b9217f13079a70050450672d7564",
+    "include/psfwd.h": "7cab117da901dbfa2a4dbf69f798b822e18b4a01cf205787922a109e4725268c",
+    "schema/forwarder.schema.json": "99f50da2bdb71e44a25cc4965be3e64d4b5b11e13546c4880ef1b7c84373e299",
+    "src/psfwd.c": "383305c346b165a339b849662fffce72609f262e957190f3007cb79997db8f70",
+    "template/eboot.bin": "3944ed19d258d348be0dda445959740919be4f727d6e6766e783b8a01c298331",
+    "template/launcher.elf": "21013001a777ffacf2d1104984989c705e57b5d855c45090fe8ba12cfa465d84",
+    "template/sce_module/libc.prx": "e6ff45d16adf687855cc3b33b0c8a4132b6504360b221e0a34c7e99fb3ba0036"
+  },
+  "scope": "Forwarder program template (eboot.bin, sce_module/libc.prx) copied byte-for-byte into per-game tiles, launcher.elf payload for 127.0.0.1:10199, SPEC v1 and JSON schema. include/psfwd.h + src/psfwd.c (reference library) are compiled only by host tests as the contract reader/writer; PS5Steam's own writer is src/psfwd_tile.c."
+}

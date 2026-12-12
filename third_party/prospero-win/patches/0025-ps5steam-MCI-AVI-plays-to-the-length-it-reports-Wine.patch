@@ -1,0 +1,148 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Fri, 30 Oct 2026 19:00:00 +0100
+Subject: [PATCH 25/26] ps5steam: MCI AVI plays to the length it reports (Wine
+ patch 0923)
+
+A.D. 2044 (GOG) said no multimedia driver was installed: its intro,
+INTRO0.AVI, has dwTotalFrames 2095 in the main header but 2086 frames in
+the video stream and the index. The game asks MCI_STATUS_LENGTH (2095,
+from the main header) and plays MCI_FROM 0 MCI_TO 2095; mciavi32 refuses
+any frame past dwPlayableVideoFrames (2086, the indexed frames) with
+MCIERR_OUTOFRANGE (0x11a). Wine patch 0923 ends a play, seek or step to
+a frame between the two at the last playable one; past dwTotalFrames is
+still out of range. Upstream Wine (master, 2026-10) has the same checks.
+
+build_wine_ps5.sh builds mciavi32.dll (i386, x86_64) from the patched
+tree, for the package.
+---
+ PUBLICATION_ALLOWLIST.txt                     |  1 +
+ docs/WINE_PS5_BUILD.md                        |  1 +
+ tools/build_wine_ps5.sh                       |  2 +
+ ...y-and-seek-to-the-length-mci-reports.patch | 80 +++++++++++++++++++
+ 4 files changed, 84 insertions(+)
+ create mode 100644 wine/patches/0923-mciavi32-play-and-seek-to-the-length-mci-reports.patch
+
+diff --git a/PUBLICATION_ALLOWLIST.txt b/PUBLICATION_ALLOWLIST.txt
+index be07512..0865090 100644
+--- a/PUBLICATION_ALLOWLIST.txt
++++ b/PUBLICATION_ALLOWLIST.txt
+@@ -560,6 +560,7 @@ wine/patches/0919-dnsapi-report-unavailable-unix-backend.patch
+ wine/patches/0920-xinput-ps5-count-the-dualsense-reports-games-take.patch
+ wine/patches/0921-win32u-ps5-the-mouse-wheel-and-the-side-buttons.patch
+ wine/patches/0922-faudio-import-upstream-release-26-10.patch
++wine/patches/0923-mciavi32-play-and-seek-to-the-length-mci-reports.patch
+ 
+ 
+ 
+diff --git a/docs/WINE_PS5_BUILD.md b/docs/WINE_PS5_BUILD.md
+index 300b27a..ce9233f 100644
+--- a/docs/WINE_PS5_BUILD.md
++++ b/docs/WINE_PS5_BUILD.md
+@@ -131,6 +131,7 @@ before evaluating a candidate built from that cache.
+ | 0920 | `xinput`: dualsense mode: `dualsense.c` counts the input reports a game takes (reads answered, `IOCTL_HID_GET_INPUT_REPORT`; not raw input, which is sent regardless) and the Unix side passes the total to the title's sink (`pw_wine_dualsense_reads`), for the title's session summary (counts only) |
+ | 0921 | `win32u`: the PS5 driver takes the sink's mouse wheel (type 4: vertical or horizontal, in `WHEEL_DELTA` units) and the side buttons (buttons 3 and 4) and sends them as `MOUSEEVENTF_WHEEL`/`MOUSEEVENTF_HWHEEL` and `MOUSEEVENTF_XDOWN`/`XUP` with `XBUTTON1`/`XBUTTON2`, so games get `WM_MOUSEWHEEL`, `WM_MOUSEHWHEEL`, `WM_XBUTTON*` and the raw input DirectInput reads (PS5 PC Game Launcher) |
+ | 0922 | `faudio`: Wine's own commit `c23103d80838` (Alexandre Julliard, 2026-10-01, "faudio: Import upstream release 26.10."), unchanged: FAudio 26.10 over the pinned revision's 26.09, whose resampler wrote past `resampled_audio`/`decoded_audio` once a voice changed pitch (FAudio #414, #422, Wine bug 60294; upstream `a3b49d6`, `2ead980`, `ee01836`, `833705a`, `81a5b8a`). GRIP (Unreal Engine 4, XAudio2_7) crashed in the audio thread after minutes. The XAudio2 PE modules (`xaudio2_0`–`xaudio2_9`) are built with it (PS5 PC Game Launcher) |
++| 0923 | `mciavi32`: play, seek and step to a frame between `dwPlayableVideoFrames` (the indexed frames) and the main header's `dwTotalFrames` (what `MCI_STATUS_LENGTH` reports) end at the last playable frame instead of `MCIERR_OUTOFRANGE`; A.D. 2044's intro (`INTRO0.AVI`: 2095 / 2086 frames) reported no multimedia driver. `mciavi32.dll` (i386, x86_64) is built with it (PS5 PC Game Launcher) |
+ 
+ ## Allocator
+ 
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 62b1cfb..4dfd53b 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -112,6 +112,8 @@ PE_MODULES="$PE_MODULES dnsapi"
+ # 0922 brings to Wine's import of FAudio 26.10 (26.09 overran its resample
+ # buffer: games crashed in the audio thread, FAudio #414).
+ PE_MODULES="$PE_MODULES xaudio2_0 xaudio2_1 xaudio2_2 xaudio2_3 xaudio2_4 xaudio2_5 xaudio2_6 xaudio2_7 xaudio2_8 xaudio2_9"
++# PS5 PC Game Launcher: MCI's AVI player, patch 0923 (play to the length it reports).
++PE_MODULES="$PE_MODULES mciavi32"
+ # Everything optional but FreeType (built below) is off: the console has none
+ # of these libraries, and a configure-time probe against the payload SDK must
+ # not pick up host headers.
+diff --git a/wine/patches/0923-mciavi32-play-and-seek-to-the-length-mci-reports.patch b/wine/patches/0923-mciavi32-play-and-seek-to-the-length-mci-reports.patch
+new file mode 100644
+index 0000000..8d7d001
+--- /dev/null
++++ b/wine/patches/0923-mciavi32-play-and-seek-to-the-length-mci-reports.patch
+@@ -0,0 +1,80 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Fri, 30 Oct 2026 19:00:00 +0100
++Subject: [PATCH] mciavi32: play, seek and step to the length MCI reports
++
++MCI_STATUS_LENGTH answers the main header's dwTotalFrames, while play,
++seek and step refuse a frame past dwPlayableVideoFrames, which
++MCIAVI_GetInfoVideo cuts to the frames the index holds. An AVI whose
++main header counts more frames than its video stream (A.D. 2044's
++INTRO0.AVI: dwTotalFrames 2095, strh length and index 2086) cannot be
++played to its own length: the game asks the length, plays MCI_FROM 0
++MCI_TO 2095 and gets MCIERR_OUTOFRANGE, then reports that no multimedia
++driver is installed.
++
++A frame between the two counts is now the end of what can be played
++(dwPlayableVideoFrames, the end a play without MCI_TO already uses: the
++player stops at dwCurrVideoFrame >= dwToVideoFrame, and the painter shows
++the last indexed frame for a position at the end). A frame past
++dwTotalFrames is still MCIERR_OUTOFRANGE; a file whose counts agree is
++unchanged. Step is treated the same way, so a seek and a step to the
++same position agree.
++---
++ dlls/mciavi32/mciavi.c | 21 +++
++ 1 file changed, 18 insertions(+), 3 deletions(-)
++
++diff --git a/dlls/mciavi32/mciavi.c b/dlls/mciavi32/mciavi.c
++--- a/dlls/mciavi32/mciavi.c
+++++ b/dlls/mciavi32/mciavi.c
++@@ -538,6 +538,21 @@
++ }
++ 
++ /***************************************************************************
+++ * 				MCIAVI_ClampToPlayable		[internal]
+++ *
+++ * MCI_STATUS_LENGTH reports the main header's dwTotalFrames, but only
+++ * dwPlayableVideoFrames (the frames the index holds) can be shown. An
+++ * application that plays or seeks to the length it was told must not be
+++ * refused: a position between the two is the end of what can be played.
+++ */
+++static DWORD MCIAVI_ClampToPlayable(const WINE_MCIAVI *wma, DWORD frame)
+++{
+++    if (frame > wma->dwPlayableVideoFrames && frame <= wma->mah.dwTotalFrames)
+++        return wma->dwPlayableVideoFrames;
+++    return frame;
+++}
+++
+++/***************************************************************************
++  * 				MCIAVI_mciPlay			[internal]
++  */
++ static	DWORD	MCIAVI_mciPlay(UINT wDevID, DWORD dwFlags, LPMCI_PLAY_PARMS lpParms)
++@@ -578,7 +593,7 @@
++ 	dwFromFrame = MCIAVI_ConvertTimeFormatToFrame(wma, lpParms->dwFrom);
++     }
++     if (dwFlags & MCI_TO) {
++-	dwToFrame = MCIAVI_ConvertTimeFormatToFrame(wma, lpParms->dwTo);
+++	dwToFrame = MCIAVI_ClampToPlayable(wma, MCIAVI_ConvertTimeFormatToFrame(wma, lpParms->dwTo));
++     }
++     if (dwToFrame > wma->dwPlayableVideoFrames)
++     {
++@@ -761,7 +776,7 @@
++     if (position&(position-1))	return MCIERR_FLAGS_NOT_COMPATIBLE;
++ 
++     if (dwFlags & MCI_TO) {
++-	position = MCIAVI_ConvertTimeFormatToFrame(wma, lpParms->dwTo);
+++	position = MCIAVI_ClampToPlayable(wma, MCIAVI_ConvertTimeFormatToFrame(wma, lpParms->dwTo));
++ 	if (position > wma->dwPlayableVideoFrames)
++ 	    return MCIERR_OUTOFRANGE;
++     } else if (dwFlags & MCI_SEEK_TO_START) {
++@@ -864,7 +879,7 @@
++ 
++     if (dwFlags & MCI_DGV_STEP_FRAMES)  delta = lpParms->dwFrames;
++     if (dwFlags & MCI_DGV_STEP_REVERSE) delta = -delta;
++-    position = wma->dwCurrVideoFrame + delta;
+++    position = MCIAVI_ClampToPlayable(wma, wma->dwCurrVideoFrame + delta);
++     if (position > wma->dwPlayableVideoFrames) return MCIERR_OUTOFRANGE;
++     if (dwFlags & MCI_TEST)	return 0;
++ 
++-- 
++2.43.0
++

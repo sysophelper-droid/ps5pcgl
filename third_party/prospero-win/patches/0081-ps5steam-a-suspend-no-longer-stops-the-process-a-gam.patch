@@ -1,0 +1,1997 @@
+From a29e37b5c31ec2569db4f3ac4442b608af615fb7 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 16 Nov 2026 21:24:36 +0100
+Subject: [PATCH] ps5steam: a suspend no longer stops the process, a game stays
+ below the title (Wine patches 1132-1134)
+
+Three Wine patches from MihawkOS, authorship kept, adapted to this tree:
+
+- 1132 (MihawkOS 2454): with PW_SAFE_SUSPEND=1 a SuspendThread (a
+  garbage collector, a minidump, CEF's sampler) or a SIGQUIT that lands
+  while a Wine thread asks for or holds a lock of the console's Unix side
+  taken with signals open waits until it has let go: ntdll's heap and
+  working directory (through the new pw_wine_heap_set_guard and
+  pw_cwd_set_guard hooks), the directory prefixes (1032), the read-ahead
+  and write-gather caches (1028, 1029) and the thread-alert entries (1008;
+  the wait drops the guard for its sleep). Off by default; one log line when on.
+- 1133 (MihawkOS 1172): a thread suspended in __wine_syscall_dispatcher's
+  return restarts the return from its frame, so its reported context is
+  the call's and not the half-restored Unix registers (CEF's stack
+  sampler faulted below the main thread's stack). On by default;
+  PW_SAFE_SUSPEND=0 turns it off.
+- 1134 (MihawkOS 2405 + 2432): with PW_THREAD_PRIORITY_CEILING=1 (or a
+  floor 701..767) a game's Windows threads run SCHED_RR from 767 with
+  above-normal bands one step up each, never above 701, below every
+  title thread (SCHED_FIFO 700). It wins over WINE_PS5_SCHED (0882).
+
+The decisions are header-only rules in wine/ps5/threads/
+(pw_suspend_guard.h, pw_thread_priority.h), staged by
+tools/build_wine_ps5.sh beside signal_x86_64.c and server/thread.c and
+part of the configure stamp. Host tests: tests/test_pw_suspend_guard.c
+(modes, the deferral state machine, real signals raced against a guarded
+loop, the rewind window), tests/test_pw_thread_priority.c (switch,
+0882's table unchanged, the ceiling's table for every floor), and guard
+checks added to tests/test_pw_wine_heap.c and tests/test_pw_wine_cwd.c.
+
+Integration (runtime 0.2.0-ps5steam.23): 1132 is rebased on Wine 1126,
+which moves the descriptor's loan to write-gather's copy just before the
+lock that 1132 now guards (write_gather_start); its other hunks are unchanged.
+
+The heap's guard test is a function of its own and its declaration sits
+before pw_wine_heap_usable_size, so the commit applies in both the
+title's tree and the Wine build's (whose upstream patches give the heap a
+backing; pw_wine_heap_set_backing, called once at start before any game
+thread, keeps its plain mutex).
+---
+ Makefile                                      |   6 +-
+ tests/test_build_wine_ps5.py                  |   5 +-
+ tests/test_pw_suspend_guard.c                 | 224 ++++++++++
+ tests/test_pw_thread_priority.c               |  83 ++++
+ tests/test_pw_wine_cwd.c                      |  21 +-
+ tests/test_pw_wine_heap.c                     |  45 ++
+ tools/build_wine_ps5.sh                       |  10 +-
+ ...of-the-unix-side-s-open-signal-locks.patch | 412 ++++++++++++++++++
+ ...-s-return-reports-the-call-s-context.patch | 167 +++++++
+ ...priorities-below-the-title-s-threads.patch | 117 +++++
+ wine/ps5/pw_wine_cwd.c                        | 104 +++--
+ wine/ps5/pw_wine_cwd.h                        |   6 +
+ wine/ps5/pw_wine_heap.c                       |  50 ++-
+ wine/ps5/pw_wine_heap.h                       |   6 +
+ wine/ps5/threads/pw_suspend_guard.h           | 128 ++++++
+ wine/ps5/threads/pw_thread_priority.h         |  99 +++++
+ 16 files changed, 1426 insertions(+), 57 deletions(-)
+ create mode 100644 tests/test_pw_suspend_guard.c
+ create mode 100644 tests/test_pw_thread_priority.c
+ create mode 100644 wine/patches/1132-ntdll-ps5-a-suspend-waits-until-the-thread-lets-go-of-the-unix-side-s-open-signal-locks.patch
+ create mode 100644 wine/patches/1133-ntdll-a-thread-suspended-in-a-system-call-s-return-reports-the-call-s-context.patch
+ create mode 100644 wine/patches/1134-server-ps5-a-game-in-the-title-keeps-its-windows-priorities-below-the-title-s-threads.patch
+ create mode 100644 wine/ps5/threads/pw_suspend_guard.h
+ create mode 100644 wine/ps5/threads/pw_thread_priority.h
+
+diff --git a/Makefile b/Makefile
+index e4037ef..51c36c7 100644
+--- a/Makefile
++++ b/Makefile
+@@ -166,8 +166,12 @@ $(eval $(call test_rule,test_pw_desktop_send,tests/test_pw_desktop_send.c,))
+ $(eval $(call test_rule,test_pw_console_nowin,tests/test_pw_console_nowin.c,))
+ # PS5 PC Game Launcher (d3dx9, Wine patches 1105-1106): the effect compiler's decisions.
+ $(eval $(call test_rule,test_pw_fx_function,tests/test_pw_fx_function.c,))
++# PS5 PC Game Launcher (threads, Wine patches 1132-1134): the suspend guard, the return rewind and the
++# Windows threads' native priorities.
++$(eval $(call test_rule,test_pw_suspend_guard,tests/test_pw_suspend_guard.c,-pthread))
++$(eval $(call test_rule,test_pw_thread_priority,tests/test_pw_thread_priority.c,))
+ 
+-TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_desktop_send test_pw_console_nowin test_pw_fx_function test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
++TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_desktop_send test_pw_console_nowin test_pw_fx_function test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+ 	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index 3a91ec3..8a3aae2 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -149,7 +149,9 @@ def check_vk_runtime_staging() -> None:
+                                      ('context', 'ntdll/unix', 'pw_debug_regs.h'),
+                                      ('media', 'winegstreamer', 'pw_media_rules.h'),
+                                      ('files', '../server', 'pw_fd_loans.h'),
+-                                     ('files', 'ntdll/unix', 'pw_fd_loans.h')]:
++                                     ('files', 'ntdll/unix', 'pw_fd_loans.h'),
++                                     ('threads', 'ntdll/unix', 'pw_suspend_guard.h'),
++                                     ('threads', '../server', 'pw_thread_priority.h')]:
+             if f'wine/ps5/{family}/' not in block:
+                 continue
+             original = base / f'wine/ps5/{family}/{name}'
+@@ -192,6 +194,7 @@ def check_vk_runtime_staging() -> None:
+     assert '"$root/wine/ps5/context/pw_debug_regs.h"' in stamp
+     assert '"$root/wine/ps5/media/pw_media_rules.h"' in stamp
+     assert '"$root/wine/ps5/files/pw_fd_loans.h"' in stamp
++    assert '"$root"/wine/ps5/threads/*.h' in stamp
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_pw_suspend_guard.c b/tests/test_pw_suspend_guard.c
+new file mode 100644
+index 0000000..d03e30a
+--- /dev/null
++++ b/tests/test_pw_suspend_guard.c
+@@ -0,0 +1,224 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* The suspend guard of Wine 1132 and the return rewind of Wine 1133 (wine/ps5/threads/pw_suspend_guard.h, from
++ * MihawkOS 2454 and 1172): PW_SAFE_SUSPEND's modes, the deferral state machine (enter, leave, defer, drop) alone and
++ * with real signals raced against a thread going in and out of a guarded region, and the rewind's window and
++ * fixups for the labels of __wine_syscall_dispatcher's return. */
++#define _GNU_SOURCE
++#include "../wine/ps5/threads/pw_suspend_guard.h"
++#include <assert.h>
++#include <pthread.h>
++#include <sched.h>
++#include <signal.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++/* The thread under test's state, as amd64_thread_data keeps it, and what its handler saw. */
++static unsigned int depth, pending;
++static volatile sig_atomic_t handled, deferred, handled_inside, inside;
++
++/* The handler as usr1_handler does it: deferred while inside, else it runs (and must find the thread outside). */
++static void handler(int signal)
++{
++    if (pw_suspend_guard_defer( &depth, &pending, signal )) { deferred++; return; }
++    if (inside) handled_inside++;
++    handled++;
++}
++
++/* ps5_suspend_guard_leave: raise again what landed meanwhile. */
++static void leave_and_raise(void)
++{
++    unsigned int raise = pw_suspend_guard_leave( &depth, &pending );
++    for (int signal = 1; signal < 32; signal++)
++        if (raise & (1u << signal)) pthread_kill( pthread_self(), signal );
++}
++
++static void test_modes(void)
++{
++    assert(pw_safe_suspend_mode( NULL ) == PW_SAFE_SUSPEND_DEFAULT);
++    assert(pw_safe_suspend_mode( "" ) == PW_SAFE_SUSPEND_DEFAULT);
++    assert(pw_safe_suspend_mode( "1" ) == PW_SAFE_SUSPEND_ON);
++    assert(pw_safe_suspend_mode( "0" ) == PW_SAFE_SUSPEND_OFF);
++    assert(pw_safe_suspend_mode( "10" ) == PW_SAFE_SUSPEND_DEFAULT);
++    assert(pw_safe_suspend_mode( "01" ) == PW_SAFE_SUSPEND_DEFAULT);
++    assert(pw_safe_suspend_mode( "yes" ) == PW_SAFE_SUSPEND_DEFAULT);
++    assert(pw_safe_suspend_mode( "1 " ) == PW_SAFE_SUSPEND_DEFAULT);
++    /* Off by default; the rewind is on unless "0". */
++    assert(!pw_safe_suspend_defers( PW_SAFE_SUSPEND_DEFAULT ) && pw_safe_suspend_rewinds( PW_SAFE_SUSPEND_DEFAULT ));
++    assert(pw_safe_suspend_defers( PW_SAFE_SUSPEND_ON ) && pw_safe_suspend_rewinds( PW_SAFE_SUSPEND_ON ));
++    assert(!pw_safe_suspend_defers( PW_SAFE_SUSPEND_OFF ) && !pw_safe_suspend_rewinds( PW_SAFE_SUSPEND_OFF ));
++}
++
++static void test_state_machine(void)
++{
++    unsigned int d = 0, p = 0;
++
++    /* Outside: nothing is deferred, a stray leave does nothing. */
++    assert(!pw_suspend_guard_defer( &d, &p, SIGUSR1 ) && !p);
++    assert(!pw_suspend_guard_leave( &d, &p ) && !d && !p);
++    /* Inside: deferred, raised by the leave. */
++    pw_suspend_guard_enter( &d );
++    assert(d == 1 && pw_suspend_guard_defer( &d, &p, SIGUSR1 ) && p == 1u << SIGUSR1);
++    assert(pw_suspend_guard_leave( &d, &p ) == 1u << SIGUSR1 && !d && !p);
++    /* Nested: only the last leave raises; two signals, each once; a repeated signal is one bit. */
++    pw_suspend_guard_enter( &d ); pw_suspend_guard_enter( &d );
++    assert(pw_suspend_guard_defer( &d, &p, SIGUSR1 ) && pw_suspend_guard_defer( &d, &p, SIGQUIT ));
++    assert(pw_suspend_guard_defer( &d, &p, SIGUSR1 ));
++    assert(!pw_suspend_guard_leave( &d, &p ) && d == 1 && p == ((1u << SIGUSR1) | (1u << SIGQUIT)));
++    assert(pw_suspend_guard_leave( &d, &p ) == ((1u << SIGUSR1) | (1u << SIGQUIT)) && !d && !p);
++    /* Signals outside 1..31 are never deferred. */
++    pw_suspend_guard_enter( &d );
++    assert(!pw_suspend_guard_defer( &d, &p, 0 ) && !pw_suspend_guard_defer( &d, &p, 32 ) &&
++           !pw_suspend_guard_defer( &d, &p, -1 ) && !p);
++    assert(!pw_suspend_guard_leave( &d, &p ) && !d);
++    /* Nothing landed: the leave raises nothing. */
++    pw_suspend_guard_enter( &d );
++    assert(!pw_suspend_guard_leave( &d, &p ) && !d);
++
++    /* The sleep inside a held lock: nothing pending, the guard is dropped and taken back after. */
++    pw_suspend_guard_enter( &d );
++    assert(pw_suspend_guard_drop( &d, &p ) && !d);
++    assert(!pw_suspend_guard_defer( &d, &p, SIGUSR1 ));    /* while it sleeps a suspend runs at once */
++    pw_suspend_guard_enter( &d );
++    assert(d == 1 && !pw_suspend_guard_leave( &d, &p ) && !d);
++    /* Pending: not dropped, the count stays, the caller lets go and the leave raises it. */
++    pw_suspend_guard_enter( &d );
++    assert(pw_suspend_guard_defer( &d, &p, SIGUSR1 ));
++    assert(!pw_suspend_guard_drop( &d, &p ) && d == 1 && p == 1u << SIGUSR1);
++    assert(pw_suspend_guard_leave( &d, &p ) == 1u << SIGUSR1 && !d && !p);
++    /* Off (no count): a drop is always allowed. */
++    assert(pw_suspend_guard_drop( &d, &p ) && !d);
++    /* Nested inside another guarded lock, the drop keeps the outer count. */
++    pw_suspend_guard_enter( &d ); pw_suspend_guard_enter( &d );
++    assert(pw_suspend_guard_drop( &d, &p ) && d == 1);
++    pw_suspend_guard_enter( &d );
++    assert(!pw_suspend_guard_leave( &d, &p ) && !pw_suspend_guard_leave( &d, &p ) && !d);
++    /* Nested with a signal noted: the drop cannot raise it (only the outer lock's last leave can), so it lets the
++     * caller sleep instead of sending it round again and again; the outer leave raises it. */
++    pw_suspend_guard_enter( &d ); pw_suspend_guard_enter( &d );
++    assert(pw_suspend_guard_defer( &d, &p, SIGUSR1 ));
++    assert(pw_suspend_guard_drop( &d, &p ) && d == 1 && p == 1u << SIGUSR1);
++    pw_suspend_guard_enter( &d );
++    assert(!pw_suspend_guard_leave( &d, &p ) && d == 1 && p == 1u << SIGUSR1);
++    assert(pw_suspend_guard_leave( &d, &p ) == 1u << SIGUSR1 && !d && !p);
++}
++
++/* Real signals on this thread, raised from inside and outside. */
++static void test_signals_self(void)
++{
++    handled = deferred = handled_inside = 0;
++    pw_suspend_guard_enter( &depth ); inside = 1;
++    pthread_kill( pthread_self(), SIGUSR1 );
++    assert(deferred == 1 && !handled);
++    inside = 0; leave_and_raise();
++    assert(handled == 1 && !handled_inside && !depth && !pending);
++    pthread_kill( pthread_self(), SIGUSR1 );
++    assert(handled == 2 && deferred == 1);
++}
++
++/* A second thread signals the first while it goes in and out of a guarded region: no handler runs inside, every
++ * deferral is raised again. */
++static pthread_t target;
++static volatile int stop;
++
++static void *signaller(void *unused)
++{
++    (void)unused;
++    for (int i = 0; i < 20000 && !stop; i++)
++    {
++        pthread_kill( target, SIGUSR1 );
++        if (!(i & 15)) sched_yield();
++    }
++    stop = 1;
++    return NULL;
++}
++
++static void test_signals_raced(void)
++{
++    pthread_t other;
++    unsigned long rounds = 0;
++
++    handled = deferred = handled_inside = 0;
++    target = pthread_self();
++    stop = 0;
++    assert(!pthread_create( &other, NULL, signaller, NULL ));
++    while (!stop)
++    {
++        pw_suspend_guard_enter( &depth ); inside = 1;
++        for (volatile int spin = 0; spin < 200; spin++) ;
++        inside = 0; leave_and_raise();
++        /* a drop as the alert wait does it */
++        pw_suspend_guard_enter( &depth ); inside = 1;
++        for (volatile int spin = 0; spin < 50; spin++) ;
++        inside = 0;
++        if (!pw_suspend_guard_drop( &depth, &pending )) leave_and_raise();
++        else
++        {
++            for (volatile int spin = 0; spin < 50; spin++) ;   /* the sleep: a suspend runs at once */
++            pw_suspend_guard_enter( &depth ); inside = 1;
++            for (volatile int spin = 0; spin < 50; spin++) ;
++            inside = 0; leave_and_raise();
++        }
++        rounds++;
++    }
++    assert(!pthread_join( other, NULL ));
++    assert(!depth && !pending && !handled_inside);
++    assert(handled > 0 && rounds > 0);
++    printf("raced: %lu rounds, %d handled, %d deferred and raised again\n", rounds, (int)handled, (int)deferred);
++}
++
++static void test_rewind(void)
++{
++    /* The dispatcher's labels in their order in the code. */
++    const struct pw_syscall_return_marks m = { .dispatcher = 0x1000, .rax_in_r11 = 0x1200, .rax_back = 0x1220,
++                                               .r15_loaded = 0x1240, .rip_in_r10 = 0x1300, .end = 0x1400 };
++    const uint64_t frame = 0x7f0000;
++
++    /* Before the window (inside the call: rsp below the frame), in the program, or past the dispatcher: nothing. */
++    assert(!pw_syscall_return_rewind( &m, 0x1100, frame - 0x200, frame ));
++    assert(!pw_syscall_return_rewind( &m, 0x0fff, frame + 0x70, frame ));
++    assert(!pw_syscall_return_rewind( &m, 0x1400, frame + 0x70, frame ));
++    assert(!pw_syscall_return_rewind( &m, 0x500000, frame + 0x70, frame ));
++    /* On the program's stack (the plain tail switched): nothing. */
++    assert(!pw_syscall_return_rewind( &m, 0x1250, 0x14fff00, frame ));
++    assert(!pw_syscall_return_rewind( &m, 0x1250, frame + 0x78, frame ));
++    assert(!pw_syscall_return_rewind( &m, 0x1250, frame, frame ));
++    /* No frame or no marks: nothing. */
++    assert(!pw_syscall_return_rewind( &m, 0x1100, 0x70, 0 ));
++    assert(!pw_syscall_return_rewind( NULL, 0x1100, frame + 0x70, frame ));
++    /* Just after the leaq: a plain restart. */
++    assert(pw_syscall_return_rewind( &m, 0x1100, frame + 0x70, frame ) == PW_REWIND);
++    /* Around xrstor: the return value is in %r11 (the label itself on, rax_back off). */
++    assert(pw_syscall_return_rewind( &m, 0x1200, frame + 0x70, frame ) == (PW_REWIND | PW_REWIND_RAX_R11));
++    assert(pw_syscall_return_rewind( &m, 0x121f, frame + 0x70, frame ) == (PW_REWIND | PW_REWIND_RAX_R11));
++    assert(pw_syscall_return_rewind( &m, 0x1220, frame + 0x70, frame ) == PW_REWIND);
++    /* After %r15 is loaded: frame->r15 back, at 0x70 and once a tail pushed the flags (0x68). */
++    assert(pw_syscall_return_rewind( &m, 0x1240, frame + 0x70, frame ) == (PW_REWIND | PW_REWIND_R15));
++    assert(pw_syscall_return_rewind( &m, 0x12a0, frame + 0x68, frame ) == (PW_REWIND | PW_REWIND_R15));
++    /* The instrumentation tail after its xchg: the return address too. */
++    assert(pw_syscall_return_rewind( &m, 0x1300, frame + 0x70, frame ) ==
++           (PW_REWIND | PW_REWIND_R15 | PW_REWIND_RIP_R10));
++    assert(pw_syscall_return_rewind( &m, 0x1310, frame + 0x68, frame ) ==
++           (PW_REWIND | PW_REWIND_R15 | PW_REWIND_RIP_R10));
++    /* rsp below the frame never wraps into the window. */
++    assert(!pw_syscall_return_rewind( &m, 0x1100, frame - 0x10, frame ));
++    assert(PW_REWIND_EFLAGS_CLEAR == 0x40500u);
++}
++
++int main(void)
++{
++    struct sigaction action;
++
++    memset( &action, 0, sizeof(action) );
++    action.sa_handler = handler;
++    sigemptyset( &action.sa_mask );
++    assert(!sigaction( SIGUSR1, &action, NULL ));
++
++    test_modes();
++    test_state_machine();
++    test_signals_self();
++    test_signals_raced();
++    test_rewind();
++    printf("suspend guard passed: modes, state machine, drop, real signals deferred and raised again, rewind window\n");
++    return 0;
++}
+diff --git a/tests/test_pw_thread_priority.c b/tests/test_pw_thread_priority.c
+new file mode 100644
+index 0000000..57d12bc
+--- /dev/null
++++ b/tests/test_pw_thread_priority.c
+@@ -0,0 +1,83 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* The native priorities of a game's Windows threads in the title (wine/ps5/threads/pw_thread_priority.h, Wine
++ * patch 1134, from MihawkOS 2405 and 2432): PW_THREAD_PRIORITY_CEILING's parsing, which mapping applies, 0882's
++ * mapping unchanged, and the ceiling's table for every effective priority and floor: never above 701, never below
++ * the floor, never lower for a higher Windows priority. */
++#include "../wine/ps5/threads/pw_thread_priority.h"
++#include <assert.h>
++#include <stdio.h>
++
++int main(void)
++{
++    /* The switch. */
++    assert(pw_priority_ceiling_floor( NULL ) == 0);
++    assert(pw_priority_ceiling_floor( "" ) == 0);
++    assert(pw_priority_ceiling_floor( "0" ) == 0);
++    assert(pw_priority_ceiling_floor( "1" ) == 767);
++    assert(pw_priority_ceiling_floor( "701" ) == 701);
++    assert(pw_priority_ceiling_floor( "740" ) == 740);
++    assert(pw_priority_ceiling_floor( "767" ) == 767);
++    assert(pw_priority_ceiling_floor( "700" ) == 0);      /* level with the title: refused */
++    assert(pw_priority_ceiling_floor( "768" ) == 0);
++    assert(pw_priority_ceiling_floor( "256" ) == 0);
++    assert(pw_priority_ceiling_floor( "0767" ) == 0);     /* four digits */
++    assert(pw_priority_ceiling_floor( "7670" ) == 0);
++    assert(pw_priority_ceiling_floor( "99999999999" ) == 0);
++    assert(pw_priority_ceiling_floor( "-1" ) == 0);
++    assert(pw_priority_ceiling_floor( "1 " ) == 0);
++    assert(pw_priority_ceiling_floor( "yes" ) == 0);
++    assert(pw_priority_ceiling_floor( "11" ) == 0);
++
++    /* Which mapping: the ceiling wins over WINE_PS5_SCHED. */
++    assert(pw_sched_mode( 0, 0 ) == PW_SCHED_OFF);
++    assert(pw_sched_mode( 0, 1 ) == PW_SCHED_RR700);
++    assert(pw_sched_mode( 767, 0 ) == PW_SCHED_CEILING);
++    assert(pw_sched_mode( 767, 1 ) == PW_SCHED_CEILING);
++    assert(pw_thread_native_priority( PW_SCHED_OFF, 15, 767 ) == 0);
++
++    /* 0882's mapping, unchanged (WINE_PS5_SCHED=1). */
++    {
++        static const int want[32] = { 700, 700, 700, 700, 700, 700, 700, 700, 700, 699, 699, 698, 698, 697, 697, 696,
++                                      695, 695, 695, 695, 695, 695, 695, 695, 695, 695, 695, 695, 695, 695, 695, 695 };
++        for (int effective = 0; effective < 32; effective++)
++            assert(pw_thread_native_priority( PW_SCHED_RR700, effective, 0 ) == want[effective]);
++    }
++
++    /* The ceiling from 767: the bands of a normal class, the high class and the realtime class. */
++    assert(pw_thread_native_priority( PW_SCHED_CEILING, 1, 767 ) == 767);    /* idle */
++    assert(pw_thread_native_priority( PW_SCHED_CEILING, 6, 767 ) == 767);    /* lowest */
++    assert(pw_thread_native_priority( PW_SCHED_CEILING, 8, 767 ) == 767);    /* normal */
++    assert(pw_thread_native_priority( PW_SCHED_CEILING, 9, 767 ) == 766);    /* above normal */
++    assert(pw_thread_native_priority( PW_SCHED_CEILING, 10, 767 ) == 765);   /* highest */
++    assert(pw_thread_native_priority( PW_SCHED_CEILING, 11, 767 ) == 764);
++    assert(pw_thread_native_priority( PW_SCHED_CEILING, 13, 767 ) == 763);   /* the high class's normal */
++    assert(pw_thread_native_priority( PW_SCHED_CEILING, 15, 767 ) == 762);   /* time critical */
++    assert(pw_thread_native_priority( PW_SCHED_CEILING, 24, 767 ) == 761);   /* the realtime class */
++    assert(pw_thread_native_priority( PW_SCHED_CEILING, 31, 767 ) == 761);
++    /* A floor near the ceiling: clamped at 701. */
++    assert(pw_thread_native_priority( PW_SCHED_CEILING, 8, 703 ) == 703);
++    assert(pw_thread_native_priority( PW_SCHED_CEILING, 9, 703 ) == 702);
++    assert(pw_thread_native_priority( PW_SCHED_CEILING, 10, 703 ) == 701);
++    assert(pw_thread_native_priority( PW_SCHED_CEILING, 15, 703 ) == 701);
++    assert(pw_thread_native_priority( PW_SCHED_CEILING, 31, 701 ) == 701);
++    /* A floor out of range is taken as 767. */
++    assert(pw_thread_native_priority( PW_SCHED_CEILING, 8, 0 ) == 767);
++    assert(pw_thread_native_priority( PW_SCHED_CEILING, 8, 700 ) == 767);
++    assert(pw_thread_native_priority( PW_SCHED_CEILING, 8, 900 ) == 767);
++
++    /* Every floor and effective priority: within [701, floor], below every title thread, monotonic. */
++    for (int floor = 701; floor <= 767; floor++)
++    {
++        int last = floor + 1;
++        for (int effective = -2; effective < 40; effective++)
++        {
++            int priority = pw_thread_native_priority( PW_SCHED_CEILING, effective, floor );
++            assert(priority >= PW_PRIORITY_CEILING && priority <= floor && priority > PW_PRIORITY_TITLE);
++            assert(priority <= last);   /* the console's scale: smaller is higher */
++            last = priority;
++            if (effective <= 8) assert(priority == floor);
++        }
++    }
++    printf("thread priority passed: switch, mode, 0882 table, ceiling table for floors 701..767\n");
++    return 0;
++}
+diff --git a/tests/test_pw_wine_cwd.c b/tests/test_pw_wine_cwd.c
+index 6529356..427d5dd 100644
+--- a/tests/test_pw_wine_cwd.c
++++ b/tests/test_pw_wine_cwd.c
+@@ -23,6 +23,11 @@ ssize_t __real_readlink(const char *path, char *buffer, size_t size);
+ 
+ static char root[64];
+ 
++/* The suspend guard (pw_cwd_set_guard, Wine 1132): every hold of a lock between an enter and a leave. */
++static unsigned guard_depth, guard_enters, guard_leaves;
++static void guard_enter(void) { guard_depth++; guard_enters++; }
++static void guard_leave(void) { assert(guard_depth > 0); guard_depth--; guard_leaves++; }
++
+ static void expect_cwd(const char *want)
+ {
+     char buffer[PW_CWD_PATH_MAX];
+@@ -505,8 +510,22 @@ int main(void)
+     assert(!unlinkat(AT_FDCWD, "prefix/dosdevices/c:", 0) && !unlink("prefix/dosdevices/z:"));
+     assert(!rmdir("prefix/dosdevices"));
+     assert(!close(dir_fd) && !rmdir("prefix") && !rmdir(root));
++    /* With the suspend guard set, every lock taken is let go between an enter and a leave. */
++    {
++        char here[PW_CWD_PATH_MAX];
++        int fd;
++
++        pw_cwd_set_guard(guard_enter, guard_leave);
++        assert(getcwd(here, sizeof(here)) == here && guard_enters && !guard_depth);
++        assert(!chdir("/") && !guard_depth);
++        expect_cwd("/");
++        assert((fd = open("/", O_RDONLY | O_DIRECTORY)) >= 0 && !guard_depth);
++        assert(!fchdir(fd) && !close(fd) && !guard_depth);
++        assert(!chdir(here) || errno == ENOENT);
++        assert(!guard_depth && guard_enters == guard_leaves && guard_enters >= 5);
++    }
+     printf("wine cwd passed: fold, link table, prefix set-up, virtual symlinks and their saved "
+            "table, links read before a file is created, access, fchdir, *at, stale and untracked "
+-           "descriptors, getcwd buffers, process directory unchanged\n");
++           "descriptors, getcwd buffers, process directory unchanged, suspend guard\n");
+     return 0;
+ }
+diff --git a/tests/test_pw_wine_heap.c b/tests/test_pw_wine_heap.c
+index 598469d..3fa8b05 100644
+--- a/tests/test_pw_wine_heap.c
++++ b/tests/test_pw_wine_heap.c
+@@ -29,6 +29,50 @@ static void *worker(void *seed_pointer)
+     return NULL;
+ }
+ 
++/* The suspend guard (pw_wine_heap_set_guard, Wine 1132): enter before every hold of the mutex, leave after it, from
++ * the same thread, never nested inside the heap. guard_inside marks a hook calling back into the heap. */
++static _Thread_local unsigned guard_depth,guard_inside;
++static unsigned long guard_enters,guard_leaves,guard_stats_in_leave;
++static void guard_enter(void)
++{
++    assert(!guard_depth);   /* the heap never holds its mutex across a call to the hook */
++    guard_depth++;__atomic_add_fetch(&guard_enters,1,__ATOMIC_RELAXED);
++}
++static void guard_leave(void)
++{
++    if(guard_inside)return;
++    assert(guard_depth==1);guard_depth--;__atomic_add_fetch(&guard_leaves,1,__ATOMIC_RELAXED);
++    /* The mutex is free here: a call back into the heap does not deadlock. */
++    if((__atomic_load_n(&guard_leaves,__ATOMIC_RELAXED)&63)==0) {
++        guard_inside=1;PwWineHeapStats s;
++        pw_wine_heap_stats(&s);guard_inside=0;
++        __atomic_add_fetch(&guard_stats_in_leave,1,__ATOMIC_RELAXED);
++    }
++}
++static void guard_enter_hook(void){if(guard_inside)return;guard_enter();}
++
++/* Wine 1132's guard around every hold of the heap's mutex: a function of its own, called before the threads' round
++ * in main, so the same hunk applies where the heap also has a backing (the Wine build's upstream patches). */
++static void test_suspend_guard(void)
++{
++    PwWineHeapStats s;pthread_t threads[THREADS];
++    /* The suspend guard: one enter and one leave around every hold, the failure paths too, in every thread. */
++    pw_wine_heap_set_guard(guard_enter_hook,guard_leave);
++    unsigned long before=guard_enters;
++    void *g=pw_wine_heap_malloc(40);assert(g && guard_enters==before+1 && guard_leaves==guard_enters && !guard_depth);
++    g=pw_wine_heap_realloc(g,4000);assert(g && guard_enters==before+2 && guard_leaves==guard_enters);
++    assert(pw_wine_heap_usable_size(g)>=4000 && guard_enters==before+3);
++    pw_wine_heap_free(g);assert(guard_enters==before+4 && guard_leaves==guard_enters && !guard_depth);
++    assert(!pw_wine_heap_calloc(SIZE_MAX/2,4) && guard_enters==before+5 && guard_leaves==guard_enters);
++    assert(!pw_wine_heap_memalign(64,SIZE_MAX-8) && guard_enters==before+6 && guard_leaves==guard_enters);
++    g=pw_wine_heap_calloc(10,10);assert(g && guard_leaves==guard_enters && !guard_depth);pw_wine_heap_free(g);
++    pw_wine_heap_stats(&s);assert(guard_leaves==guard_enters && !guard_depth);
++    for(uintptr_t t=0;t<THREADS;t++)assert(!pthread_create(&threads[t],NULL,worker,(void *)(t+100)));
++    for(unsigned t=0;t<THREADS;t++)assert(!pthread_join(threads[t],NULL));
++    assert(guard_leaves==guard_enters && guard_enters>before+THREADS*ROUNDS/2 && guard_stats_in_leave>0);
++    pw_wine_heap_stats(&s);assert(s.live_bytes==0 && s.allocations==s.frees);
++}
++
+ int main(void)
+ {
+     PwWineHeapStats s;pw_wine_heap_stats(&s);assert(!s.live_bytes && !s.allocations);
+@@ -99,6 +143,7 @@ int main(void)
+     uint8_t *twice=pw_wine_heap_memalign(128,32);assert(twice);
+     pw_wine_heap_free(twice);pw_wine_heap_free(twice);
+     pw_wine_heap_stats(&s);assert(s.foreign_frees==5 && s.live_bytes==0);
++    test_suspend_guard();
+     /* Concurrent use keeps every block intact and returns to zero live bytes. */
+     pthread_t threads[THREADS];
+     for(uintptr_t t=0;t<THREADS;t++)assert(!pthread_create(&threads[t],NULL,worker,(void *)(t+1)));
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 62c2ed5..e55d582 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -374,6 +374,13 @@ cp "$root/wine/ps5/files/pw_fd_loans.h" "$tree/server/pw_fd_loans.h" ||
+     fail "cannot stage the file parking rules"
+ cp "$root/wine/ps5/files/pw_fd_loans.h" "$tree/dlls/ntdll/unix/pw_fd_loans.h" ||
+     fail "cannot stage the descriptor loans' table"
++# PS5 PC Game Launcher (threads, Wine patches 1132-1134, from MihawkOS 2454, 1172, 2405 and 2432): the suspend
++# guard and the system call return rewind (signal_x86_64.c), and the Windows threads' native priorities
++# (server/thread.c).
++cp "$root/wine/ps5/threads/pw_suspend_guard.h" "$tree/dlls/ntdll/unix/pw_suspend_guard.h" ||
++    fail "cannot stage the suspend guard"
++cp "$root/wine/ps5/threads/pw_thread_priority.h" "$tree/server/pw_thread_priority.h" ||
++    fail "cannot stage the thread priority rules"
+ 
+ cflags=${CFLAGS:--g -O2}
+ 
+@@ -392,7 +399,8 @@ stamp=$(
+           "$root/wine/ps5/d3dx9/pw_fx_function.h" \
+           "$root/wine/ps5/context/pw_debug_regs.h" \
+           "$root/wine/ps5/media/pw_media_rules.h" \
+-          "$root/wine/ps5/files/pw_fd_loans.h"; } | sha256sum | cut -c1-64)
++          "$root/wine/ps5/files/pw_fd_loans.h" \
++          "$root"/wine/ps5/threads/*.h; } | sha256sum | cut -c1-64)
+ build=$work/build
+ if [ ! -f "$build/Makefile" ] || [ "$(cat "$build/.prospero-stamp" 2>/dev/null)" != "$stamp" ]; then
+     rm -rf "$build"
+diff --git a/wine/patches/1132-ntdll-ps5-a-suspend-waits-until-the-thread-lets-go-of-the-unix-side-s-open-signal-locks.patch b/wine/patches/1132-ntdll-ps5-a-suspend-waits-until-the-thread-lets-go-of-the-unix-side-s-open-signal-locks.patch
+new file mode 100644
+index 0000000..a530d43
+--- /dev/null
++++ b/wine/patches/1132-ntdll-ps5-a-suspend-waits-until-the-thread-lets-go-of-the-unix-side-s-open-signal-locks.patch
+@@ -0,0 +1,412 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Mihawk <163614687+mihawk-99@users.noreply.github.com>
++Date: Mon, 2 Nov 2026 18:00:00 -0400
++Subject: [PATCH] ntdll: PS5: a suspend waits until the thread lets go of the
++ Unix side's open-signal locks.
++
++A thread suspended (SuspendThread: a runtime's garbage collector, a
++minidump, a crash reporter, CEF's stack sampler) while it held a lock of
++Wine's Unix side that is taken with signals open kept it, and the next
++thread to ask for it stopped for good - often the suspending thread
++itself, which goes on to allocate, close a handle or wake a waiter while
++the others are stopped. MihawkOS found it with a probe whose four workers
++write files and make events while its main thread suspends them: the
++main thread hung between create_event and close_handle, the merged
++writes' lock held by a suspended worker (MihawkOS a8-rel3-base-2026-11-02).
++Upstream Wine takes its own Unix-side locks with signals blocked; the
++console's added ones are not. In this tree they are ntdll's single heap
++(wine/ps5/pw_wine_heap.c: every malloc of ntdll, win32u and the Unix
++libraries), the working directory and descriptor table
++(wine/ps5/pw_wine_cwd.c: every open and close), the directories a
++process resolved (Wine 1032: every path lookup), the read-ahead pieces
++(Wine 1028) and gathered writes (Wine 1029, flushed by every close and
++handle use), and the thread-alert entries (Wine 1008: every critical
++section, SRW lock and WaitOnAddress wake).
++
++With PW_SAFE_SUSPEND=1 those locks take the suspend guard
++(wine/ps5/threads/pw_suspend_guard.h): a Wine thread counts how deep it
++is inside them, from before it asks for one until it has let go (two
++words in amd64_thread_data). SIGUSR1 (suspend) and SIGQUIT (the end of
++the thread) landing meanwhile are noted, their handler returns at once,
++and the last leave raises them again, so the handler runs a moment later
++holding nothing; a raised SIGUSR1 for a thread resumed in between is the
++spurious one Wine already ignores. The thread-alert wait drops the guard
++for its sleep (a thread blocked on a critical section is suspended at
++once, as before) and takes a suspend that landed before the sleep after
++letting go of its entry's lock. A thread without Wine's thread data
++(Mesa's, the title's own) is never suspended and is not guarded. The
++heap and the working directory are guarded through hooks ntdll sets once
++in signal_init_process (pw_wine_heap_set_guard, pw_cwd_set_guard); the
++in-process server's copies of both run with signals blocked and have
++none.
++
++Adapted: MihawkOS keeps the count in its in-process synchronization
++device's thread slots (src/pw_ntsync.c, patch 0923), which this tree does
++not have, and guards its write buffer, thread alerts, heap, descriptor
++budget and free direct memory query. Here the count lives in the
++thread's own TEB data, the guarded locks are this tree's (above), the
++alert wait is guarded too, and the whole guard is behind a switch.
++
++Switch: PW_SAFE_SUSPEND, read once by signal_init_process. "1" turns the
++guard on and logs one line ("wine-ps5: safe suspend on"); unset or any
++other value leaves every lock as before ("0" also turns off Wine 1133's
++return rewind). The decisions are host-tested
++(tests/test_pw_suspend_guard.c, tests/test_pw_wine_heap.c,
++tests/test_pw_wine_cwd.c). Only built with __PROSPERO__; nothing changes
++off the console. Games: Unity games (Boehm GC stop-the-world, crash
++handler minidumps), .NET and Mono runtimes, CEF launchers.
++
++Ported from MihawkOS ee6f530 wine/patches/2454-ntdll-ps5-a-suspend-waits-until-the-thread-lets-go-of-the-unix-side-s-open-signal-locks.patch (LGPL-2.1-or-later)
++Ported to PS5 PC Game Launcher as Wine patch 1132 from MihawkOS (mihawk-99/PS5_MihawkOS ee6f530, wine/patches/2454-ntdll-ps5-a-suspend-waits-until-the-thread-lets-go-of-the-unix-side-s-open-signal-locks.patch), adapted by sysophelper <sysophelper@gmail.com>.
++---
++ dlls/ntdll/unix/file.c          | 38 +++++++++-----
++ dlls/ntdll/unix/signal_x86_64.c | 92 +++++++++++++++++++++++++++++++++
++ dlls/ntdll/unix/sync.c          | 32 ++++++++++--
++ 3 files changed, 144 insertions(+), 18 deletions(-)
++
++diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
++index 20d0d19..79005eb 100644
++--- a/dlls/ntdll/unix/file.c
+++++ b/dlls/ntdll/unix/file.c
++@@ -4088,6 +4088,16 @@ static NTSTATUS resolve_reparse_point( int fd, int root_fd, OBJECT_ATTRIBUTES *a
++  * path kept here, checked with one fstatat (still a directory, the same device and inode), and resolves only what
++  * follows; a missing name below it is answered by that directory's kept names (dir_listing_find). A directory resolved
++  * the slow way is kept. 1024 slots; when three quarters are used the table starts again. */
+++/* Locks of this file taken with signals open (the directory prefixes below, the read-ahead pieces and the gathered
+++ * writes): a thread suspended holding one of them (SuspendThread, as a garbage collector or a minidump does) stopped
+++ * every other thread's next path lookup, small read, close or handle use, the suspending thread's own among them.
+++ * With PW_SAFE_SUSPEND=1 a suspend that lands while a thread asks for or holds them waits until it has let go
+++ * (Wine 1132, signal_x86_64.c). */
+++extern void ps5_suspend_guard_enter(void);
+++extern void ps5_suspend_guard_leave(void);
+++static void ps5_guarded_lock( pthread_mutex_t *mutex ) { ps5_suspend_guard_enter(); mutex_lock( mutex ); }
+++static void ps5_guarded_unlock( pthread_mutex_t *mutex ) { mutex_unlock( mutex ); ps5_suspend_guard_leave(); }
+++
++ enum { DIR_PREFIXES = 1024 };
++ struct dir_prefix
++ {
++@@ -4144,7 +4154,7 @@ static void dir_prefix_add( int root_fd, const char *unix_name, int base_len, in
++ 
++     if (fstatat( root_fd, unix_name, &st, 0 ) == -1 || !S_ISDIR( st.st_mode )) return;
++     if (!(key = dir_prefix_key( unix_name, base_len, path, len, &key_len, &hash ))) return;
++-    mutex_lock( &dir_prefix_mutex );
+++    ps5_guarded_lock( &dir_prefix_mutex );
++     if (dir_prefix_count >= DIR_PREFIXES * 3 / 4) dir_prefix_clear();
++     for (slot = hash & (DIR_PREFIXES - 1); dir_prefixes[slot].key; slot = (slot + 1) & (DIR_PREFIXES - 1))
++         if (dir_prefixes[slot].hash == hash && dir_prefixes[slot].key_len == key_len &&
++@@ -4167,7 +4177,7 @@ static void dir_prefix_add( int root_fd, const char *unix_name, int base_len, in
++         memset( &dir_prefixes[slot], 0, sizeof(dir_prefixes[slot]) );
++         dir_prefix_count--;
++     }
++-    mutex_unlock( &dir_prefix_mutex );
+++    ps5_guarded_unlock( &dir_prefix_mutex );
++ }
++ 
++ /* The longest directory of name (name_len WCHARs, components separated by backslashes) kept for this base
++@@ -4189,7 +4199,7 @@ static int dir_prefix_find( int root_fd, char **buffer, int *unix_len, int pos,
++ 
++         if (name[end] != '\\') continue;
++         if (!(key = dir_prefix_key( *buffer, pos, name, end, &key_len, &hash ))) return 0;
++-        mutex_lock( &dir_prefix_mutex );
+++        ps5_guarded_lock( &dir_prefix_mutex );
++         for (slot = hash & (DIR_PREFIXES - 1); dir_prefixes[slot].key; slot = (slot + 1) & (DIR_PREFIXES - 1))
++             if (dir_prefixes[slot].hash == hash && dir_prefixes[slot].key_len == key_len &&
++                 !memcmp( dir_prefixes[slot].key, key, key_len ))
++@@ -4199,7 +4209,7 @@ static int dir_prefix_find( int root_fd, char **buffer, int *unix_len, int pos,
++                 ino = dir_prefixes[slot].ino;
++                 break;
++             }
++-        mutex_unlock( &dir_prefix_mutex );
+++        ps5_guarded_unlock( &dir_prefix_mutex );
++         free( key );
++         if (!resolved) continue;
++         length = strlen( resolved );
++@@ -7116,9 +7126,9 @@ static pthread_mutex_t read_ahead_mutex = PTHREAD_MUTEX_INITIALIZER;
++ static void read_ahead_forget(void)
++ {
++     unsigned int i;
++-    mutex_lock( &read_ahead_mutex );
+++    ps5_guarded_lock( &read_ahead_mutex );
++     for (i = 0; i < READ_AHEAD_PIECES; i++) read_aheads[i].length = 0, read_aheads[i].dev = 0, read_aheads[i].ino = 0;
++-    mutex_unlock( &read_ahead_mutex );
+++    ps5_guarded_unlock( &read_ahead_mutex );
++ }
++ 
++ /* Small writes gathered. The console's kernel writes exactly what is asked, at about a millisecond a write
++@@ -7171,9 +7181,9 @@ static void write_gather_flush_locked(void)
++ void write_gather_flush(void)
++ {
++     if (!__atomic_load_n( &write_gather_kept, __ATOMIC_ACQUIRE )) return;
++-    mutex_lock( &write_gather_mutex );
+++    ps5_guarded_lock( &write_gather_mutex );
++     write_gather_flush_locked();
++-    mutex_unlock( &write_gather_mutex );
+++    ps5_guarded_unlock( &write_gather_mutex );
++ }
++ 
++ /* A write that can be gathered at all: small, synchronous, without an event or APC. */
++@@ -7188,7 +7198,7 @@ static BOOL write_gather_add( HANDLE handle, const void *buffer, ULONG length, c
++     BOOL kept = FALSE;
++ 
++     if (!__atomic_load_n( &write_gather_kept, __ATOMIC_ACQUIRE )) return FALSE;
++-    mutex_lock( &write_gather_mutex );
+++    ps5_guarded_lock( &write_gather_mutex );
++     if (write_gather.handle == handle && write_gather.length + length <= WRITE_GATHER_SIZE &&
++         (!offset || offset->QuadPart == FILE_USE_FILE_POINTER_POSITION ||
++          offset->QuadPart == write_gather.start + (off_t)write_gather.length))
++@@ -7198,7 +7208,7 @@ static BOOL write_gather_add( HANDLE handle, const void *buffer, ULONG length, c
++         kept = TRUE;
++     }
++     else write_gather_flush_locked();
++-    mutex_unlock( &write_gather_mutex );
+++    ps5_guarded_unlock( &write_gather_mutex );
++     return kept;
++ }
++ 
++@@ -7214,7 +7224,7 @@ static BOOL write_gather_start( HANDLE handle, int fd, const void *buffer, ULONG
++     /* PS5 PC Game Launcher (Wine patch 1126): the copy keeps the file position the writes kept here still have
++      * to move, so it keeps the descriptor's loan too: the server parks the file only once they are written */
++     server_move_unix_fd_loan( fd, copy );
++-    mutex_lock( &write_gather_mutex );
+++    ps5_guarded_lock( &write_gather_mutex );
++     write_gather_flush_locked();
++     write_gather.handle = handle;
++     write_gather.fd = copy;
++@@ -7222,7 +7232,7 @@ static BOOL write_gather_start( HANDLE handle, int fd, const void *buffer, ULONG
++     write_gather.length = length;
++     memcpy( write_gather.data, buffer, length );
++     __atomic_store_n( &write_gather_kept, 1, __ATOMIC_RELEASE );
++-    mutex_unlock( &write_gather_mutex );
+++    ps5_guarded_unlock( &write_gather_mutex );
++     return TRUE;
++ }
++ 
++@@ -7237,7 +7247,7 @@ static int read_ahead_read( int fd, void *buffer, ULONG length, off_t pos )
++ 
++     if (fstat( fd, &st ) == -1 || !S_ISREG( st.st_mode ) || pos < 0) return -1;
++     if (pos >= st.st_size) return 0;
++-    mutex_lock( &read_ahead_mutex );
+++    ps5_guarded_lock( &read_ahead_mutex );
++     for (i = 0; i < READ_AHEAD_PIECES; i++)
++         if (read_aheads[i].data && read_aheads[i].dev == st.st_dev && read_aheads[i].ino == st.st_ino)
++         {
++@@ -7274,7 +7284,7 @@ static int read_ahead_read( int fd, void *buffer, ULONG length, off_t pos )
++     if (copied < 0) copied = 0;
++     memcpy( buffer, piece->data + (pos - piece->start), copied );
++ done:
++-    mutex_unlock( &read_ahead_mutex );
+++    ps5_guarded_unlock( &read_ahead_mutex );
++     return copied;
++ }
++ #endif
++diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
++index 17a4c2d..11ce6c3 100644
++--- a/dlls/ntdll/unix/signal_x86_64.c
+++++ b/dlls/ntdll/unix/signal_x86_64.c
++@@ -647,6 +647,8 @@ struct amd64_thread_data
++     DWORD                 fs_repair_count; /* 0348 repairs in a row in that same state */
++     ULONGLONG             fs_repair_time;  /* 0350 when the last one was, in microseconds */
++     DWORD                 fs_repair_misses; /* 0358 repairs the kernel didn't apply: their accesses are done here */
+++    unsigned int          suspend_depth;   /* 035c guarded Unix-side locks the thread is inside (pw_suspend_guard.h) */
+++    unsigned int          suspend_pending; /* 0360 signals that landed meanwhile, raised again by the last leave */
++ #endif
++ };
++ 
++@@ -664,6 +666,64 @@ static inline struct amd64_thread_data *amd64_thread_data( struct thread_data *d
++     return (struct amd64_thread_data *)get_teb_data( data )->cpu_data;
++ }
++ 
+++#ifdef __PROSPERO__
+++/* PS5 PC Game Launcher, Wine patch 1132 (from MihawkOS 2454): a suspend does not stop the process in a lock of the
+++ * console's Unix side taken with signals open (wine/ps5/threads/pw_suspend_guard.h). Those locks call
+++ * ps5_suspend_guard_enter before asking for the lock and ps5_suspend_guard_leave after letting it go: ntdll's heap
+++ * and working directory (wine/ps5, through their guard hooks), the read-ahead and write-gather caches (file.c) and
+++ * the thread-alert entries (sync.c). SIGUSR1 (suspend) and SIGQUIT (end the thread) landing inside are noted, and
+++ * the last leave raises them again. Only Wine threads take part: a thread without Wine's data (Mesa's, the title's)
+++ * is never suspended and goes through unguarded. PW_SAFE_SUSPEND=1 turns it on, read once by signal_init_process. */
+++#include "pw_suspend_guard.h"
+++
+++static int pw_safe_suspend = PW_SAFE_SUSPEND_DEFAULT;
+++
+++static struct amd64_thread_data *pw_suspend_guard_thread(void)
+++{
+++    struct thread_data *data;
+++
+++    if (!pw_safe_suspend_defers( __atomic_load_n( &pw_safe_suspend, __ATOMIC_ACQUIRE ) )) return NULL;
+++    if (!(data = get_thread_data())) return NULL;
+++    return amd64_thread_data( data );
+++}
+++
+++void ps5_suspend_guard_enter(void)
+++{
+++    struct amd64_thread_data *thread = pw_suspend_guard_thread();
+++
+++    if (thread) pw_suspend_guard_enter( &thread->suspend_depth );
+++}
+++
+++void ps5_suspend_guard_leave(void)
+++{
+++    struct amd64_thread_data *thread = pw_suspend_guard_thread();
+++    unsigned int raise;
+++    int signal;
+++
+++    if (!thread || !(raise = pw_suspend_guard_leave( &thread->suspend_depth, &thread->suspend_pending ))) return;
+++    for (signal = 1; signal < 32; signal++)
+++        if (raise & (1u << signal)) pthread_kill( pthread_self(), signal );
+++}
+++
+++/* Before the thread-alert wait sleeps holding its entry's lock: 0 when a signal landed, see pw_suspend_guard_drop. */
+++int ps5_suspend_guard_drop(void)
+++{
+++    struct amd64_thread_data *thread = pw_suspend_guard_thread();
+++
+++    return !thread || pw_suspend_guard_drop( &thread->suspend_depth, &thread->suspend_pending );
+++}
+++
+++/* In the handler of SIGUSR1 or SIGQUIT: TRUE when the thread is inside a guarded lock and the signal waits. */
+++static BOOL pw_suspend_deferred( struct thread_data *data, int signal )
+++{
+++    struct amd64_thread_data *thread;
+++
+++    if (!pw_safe_suspend_defers( __atomic_load_n( &pw_safe_suspend, __ATOMIC_ACQUIRE ) )) return FALSE;
+++    if (!(thread = amd64_thread_data( data ))) return FALSE;
+++    return pw_suspend_guard_defer( &thread->suspend_depth, &thread->suspend_pending, signal );
+++}
+++#endif
+++
++ static unsigned int frame_size;
++ static unsigned int xstate_size = sizeof(XSAVE_AREA_HEADER);
++ static UINT64 xstate_extended_features;
++@@ -3383,6 +3443,14 @@ static void __attribute__((used)) quit_handler( int signal, siginfo_t *siginfo,
++     ucontext_t *sigcontext = _sigcontext;
++     struct thread_data *data = init_handler( sigcontext );
++ 
+++#ifdef __PROSPERO__
+++    if (pw_suspend_deferred( data, signal ))
+++    {
+++        leave_handler( data, sigcontext );
+++        return;
+++    }
+++#endif
+++
++     if (is_inside_syscall( data, RSP_sig(sigcontext) )) abort_thread( 0 );
++     user_mode_abort_thread( 0, get_syscall_frame( data ));
++ }
++@@ -3398,6 +3466,14 @@ static void __attribute__((used)) usr1_handler( int signal, siginfo_t *siginfo,
++     ucontext_t *sigcontext = _sigcontext;
++     struct thread_data *data = init_handler( sigcontext );
++ 
+++#ifdef __PROSPERO__
+++    if (pw_suspend_deferred( data, signal ))
+++    {
+++        leave_handler( data, sigcontext );
+++        return;
+++    }
+++#endif
+++
++     if (!data->teb)
++     {
++         server_select( NULL, 0, SELECT_INTERRUPTIBLE, 0, NULL, NULL );
++@@ -3806,6 +3882,22 @@ void signal_init_process( TEB *teb )
++     WOW_TEB *wow_teb = get_wow_teb( teb );
++     void *ptr;
++ 
+++#ifdef __PROSPERO__
+++    {
+++        /* wine/ps5/pw_wine_heap.c and pw_wine_cwd.c, linked into ntdll: their locks take the suspend guard too */
+++        extern void pw_wine_heap_set_guard( void (*enter)(void), void (*leave)(void) );
+++        extern void pw_cwd_set_guard( void (*enter)(void), void (*leave)(void) );
+++        int mode = pw_safe_suspend_mode( getenv( "PW_SAFE_SUSPEND" ) );
+++
+++        __atomic_store_n( &pw_safe_suspend, mode, __ATOMIC_RELEASE );
+++        if (pw_safe_suspend_defers( mode ))
+++        {
+++            pw_wine_heap_set_guard( ps5_suspend_guard_enter, ps5_suspend_guard_leave );
+++            pw_cwd_set_guard( ps5_suspend_guard_enter, ps5_suspend_guard_leave );
+++            MESSAGE( "wine-ps5: safe suspend on (PW_SAFE_SUSPEND=1)\n" );
+++        }
+++    }
+++#endif
++     if (user_shared_data->XState.Size) xstate_size = user_shared_data->XState.Size - sizeof(XSAVE_FORMAT);
++     frame_size = offsetof( struct syscall_frame, xstate ) + xstate_size;
++     xstate_extended_features = user_shared_data->XState.EnabledFeatures & ~(UINT64)3;
++diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
++index b9a77e9..899fb8f 100644
++--- a/dlls/ntdll/unix/sync.c
+++++ b/dlls/ntdll/unix/sync.c
++@@ -3477,6 +3477,13 @@ NTSTATUS WINAPI NtQueryInformationAtom( RTL_ATOM atom, ATOM_INFORMATION_CLASS cl
++ }
++ 
++ 
+++#ifdef __PROSPERO__
+++/* signal_x86_64.c (Wine 1132): the suspend guard around the entries' locks */
+++extern void ps5_suspend_guard_enter(void);
+++extern void ps5_suspend_guard_leave(void);
+++extern int ps5_suspend_guard_drop(void);
+++#endif
+++
++ union tid_alert_entry
++ {
++ #ifdef __PROSPERO__
++@@ -3628,10 +3635,13 @@ NTSTATUS WINAPI NtAlertThreadByThreadId( HANDLE tid )
++     if (!entry) return STATUS_INVALID_CID;
++ 
++ #ifdef __PROSPERO__
+++    /* taken with signals open: with PW_SAFE_SUSPEND=1 a suspend that lands inside waits until it is let go (Wine 1132) */
+++    ps5_suspend_guard_enter();
++     pthread_mutex_lock( &entry->p.lock );
++     entry->p.alerted = 1;
++     pthread_cond_signal( &entry->p.cond );
++     pthread_mutex_unlock( &entry->p.lock );
+++    ps5_suspend_guard_leave();
++     return STATUS_SUCCESS;
++ #elif defined(USE_FUTEX)
++     {
++@@ -3709,15 +3719,19 @@ NTSTATUS WINAPI NtWaitForAlertByThreadId( const void *address, const LARGE_INTEG
++                 end = get_absolute_timeout( timeout );
++         }
++ 
+++        /* The entry's lock is taken with signals open (Wine 1132): with PW_SAFE_SUSPEND=1 a suspend that lands while
+++         * this thread holds it waits until it has let go, but never while it sleeps: the guard is dropped for the
+++         * sleep, and a suspend that landed before is taken first, holding nothing. */
+++        ps5_suspend_guard_enter();
++         pthread_mutex_lock( &entry->p.lock );
++         while (!entry->p.alerted)
++         {
++-            int ret;
+++            struct timespec when = { 0 };
+++            int ret = 0;
++ 
++             if (timeout)
++             {
++                 LONGLONG timeleft = update_timeout( end );
++-                struct timespec when;
++ 
++                 if (timeleft <= 0)
++                 {
++@@ -3728,13 +3742,23 @@ NTSTATUS WINAPI NtWaitForAlertByThreadId( const void *address, const LARGE_INTEG
++                 when.tv_sec += timeleft / (ULONGLONG)TICKSPERSEC;
++                 when.tv_nsec += (timeleft % TICKSPERSEC) * 100;
++                 if (when.tv_nsec >= 1000000000) { when.tv_sec++; when.tv_nsec -= 1000000000; }
++-                ret = pthread_cond_timedwait( &entry->p.cond, &entry->p.lock, &when );
++-                if (ret == ETIMEDOUT && !entry->p.alerted) { status = STATUS_TIMEOUT; break; }
++             }
+++            if (!ps5_suspend_guard_drop())
+++            {
+++                pthread_mutex_unlock( &entry->p.lock );
+++                ps5_suspend_guard_leave();
+++                ps5_suspend_guard_enter();
+++                pthread_mutex_lock( &entry->p.lock );
+++                continue;
+++            }
+++            if (timeout) ret = pthread_cond_timedwait( &entry->p.cond, &entry->p.lock, &when );
++             else pthread_cond_wait( &entry->p.cond, &entry->p.lock );
+++            ps5_suspend_guard_enter();
+++            if (ret == ETIMEDOUT && !entry->p.alerted) { status = STATUS_TIMEOUT; break; }
++         }
++         if (status == STATUS_ALERTED) entry->p.alerted = 0;
++         pthread_mutex_unlock( &entry->p.lock );
+++        ps5_suspend_guard_leave();
++         return status;
++     }
++ #elif defined(USE_FUTEX)
+diff --git a/wine/patches/1133-ntdll-a-thread-suspended-in-a-system-call-s-return-reports-the-call-s-context.patch b/wine/patches/1133-ntdll-a-thread-suspended-in-a-system-call-s-return-reports-the-call-s-context.patch
+new file mode 100644
+index 0000000..dcbcd1c
+--- /dev/null
++++ b/wine/patches/1133-ntdll-a-thread-suspended-in-a-system-call-s-return-reports-the-call-s-context.patch
+@@ -0,0 +1,167 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: PS5_Proton <local>
++Date: Fri, 16 Oct 2026 12:00:00 -0400
++Subject: [PATCH] ntdll: a thread suspended in a system call's return reports
++ the call's context.
++
++__wine_syscall_dispatcher's return points %rsp into the frame (leaq
++0x70(%rcx),%rsp) and then restores the program's registers from it. From
++there to its iretq or its switch to the user stack, is_inside_syscall
++says no, so usr1_handler saved the interrupted Unix registers as the
++thread's context: %rip in ntdll.so, %rsp the frame + 0x70 in the kernel
++stack. Upstream has the same window. CEF's stack sampler
++(base::StackCopierSuspend) suspends the main thread ten times a second
++and copies its stack from that %rsp up to StackBase; on the PS5 the
++kernel stack sits right below the main thread's Windows stack, so the
++copy ran into the no-access page at the bottom of the Windows stack and
++the browser died (MihawkOS, 2026-10-16). A garbage collector or a crash
++reporter that scans from a suspended thread's %rsp, or reads its
++registers, is misled the same way.
++
++A suspend that lands there now starts the return again from the frame:
++%rsp back to the frame, %r13 to the TEB, the return value in %rax, %rip
++at __wine_syscall_dispatcher_return (as handle_syscall_fault already
++does). The thread then suspends as one inside the call does: the frame's
++context is reported and a context set meanwhile applies. Three things
++live outside the frame in the window, each found by a label: the return
++value (in %r11 around xrstor), %r15 (the iretq tails push over its slot)
++and the return address (the instrumentation tail swaps it into %r10).
++AC, DF and TF that a tail's popfq may have taken from the program are
++cleared for the Unix side.
++
++MihawkOS measured it on the host with a sampler that suspends the main
++thread for 5 s, takes its context, reads its stack from %rsp to
++StackBase and sets the context back: without the change 4405 of 144952
++contexts had %rsp outside the stack, with it 0 of 151117. This tree's
++dispatcher return is the same code; the four labels sit at the same
++instructions (checked in the PS5 object: rax_in_r11 after movq %rax,%r11,
++rax_back after movq %r11,%rax, r15_loaded after movq 0x68(%rcx),%r15,
++rip_in_r10 after xchgq %r10,(%rsp), all inside __wine_syscall_dispatcher).
++
++Adapted: the window and fixup decision is pw_syscall_return_rewind in
++wine/ps5/threads/pw_suspend_guard.h (host-tested,
++tests/test_pw_suspend_guard.c), the handler takes Wine 1132's thread
++data, and it is PS5-only. It is on by default as a plain fix;
++PW_SAFE_SUSPEND=0 turns it off (one log line) if it ever regresses.
++Games: CEF launchers and in-game browsers, Unity (GC stop-the-world),
++crash reporters.
++
++Ported from MihawkOS ee6f530 wine/patches/1172-ntdll-a-thread-suspended-in-a-system-call-s-return-reports-the-call-s-context.patch (LGPL-2.1-or-later)
++Ported to PS5 PC Game Launcher as Wine patch 1133 from MihawkOS (mihawk-99/PS5_MihawkOS ee6f530, wine/patches/1172-ntdll-a-thread-suspended-in-a-system-call-s-return-reports-the-call-s-context.patch), adapted by sysophelper <sysophelper@gmail.com>.
++---
++ dlls/ntdll/unix/signal_x86_64.c | 58 +++++++++++++++++++++++++++++++++
++ 1 file changed, 58 insertions(+)
++
++diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
++index 11ce6c3..531d02e 100644
++--- a/dlls/ntdll/unix/signal_x86_64.c
+++++ b/dlls/ntdll/unix/signal_x86_64.c
++@@ -3456,6 +3456,49 @@ static void __attribute__((used)) quit_handler( int signal, siginfo_t *siginfo,
++ }
++ 
++ 
+++#ifdef __PROSPERO__
+++/***********************************************************************
+++ *           pw_rewind_syscall_return
+++ *
+++ * Wine 1133 (from MihawkOS 1172): from "leaq 0x70(%rcx),%rsp" on, __wine_syscall_dispatcher's return runs with %rsp
+++ * inside the frame, so is_inside_syscall says no while the registers are half the frame's and half the Unix side's.
+++ * A suspend taken there reported the Unix registers (CEF's stack sampler then read the main thread's stack from an
+++ * %rsp in the kernel stack and faulted at the no-access page under its Windows stack). The return starts again from
+++ * the frame instead, so the thread suspends as one inside the call: the frame's context is reported and changes
+++ * apply. What lives outside the frame at that point: the return value (in %r11 around xrstor), %r15 (the tails push
+++ * over its slot) and the return address (the instrumentation tail swaps it into %r10). The decision is
+++ * pw_syscall_return_rewind (pw_suspend_guard.h). PW_SAFE_SUSPEND=0 turns it off.
+++ */
+++static void pw_rewind_syscall_return( struct thread_data *data, ucontext_t *sigcontext )
+++{
+++    extern const void *__wine_syscall_dispatcher_return_rax_in_r11_ptr, *__wine_syscall_dispatcher_return_rax_back_ptr;
+++    extern const void *__wine_syscall_dispatcher_return_r15_loaded_ptr, *__wine_syscall_dispatcher_return_rip_in_r10_ptr;
+++    struct syscall_frame *frame = get_syscall_frame( data );
+++    struct pw_syscall_return_marks marks;
+++    unsigned int what;
+++
+++    if (!frame || !pw_safe_suspend_rewinds( __atomic_load_n( &pw_safe_suspend, __ATOMIC_ACQUIRE ) )) return;
+++    marks.dispatcher = (ULONG_PTR)__wine_syscall_dispatcher;
+++    marks.end = (ULONG_PTR)__wine_syscall_dispatcher_return;
+++    marks.rax_in_r11 = (ULONG_PTR)__wine_syscall_dispatcher_return_rax_in_r11_ptr;
+++    marks.rax_back = (ULONG_PTR)__wine_syscall_dispatcher_return_rax_back_ptr;
+++    marks.r15_loaded = (ULONG_PTR)__wine_syscall_dispatcher_return_r15_loaded_ptr;
+++    marks.rip_in_r10 = (ULONG_PTR)__wine_syscall_dispatcher_return_rip_in_r10_ptr;
+++    what = pw_syscall_return_rewind( &marks, RIP_sig(sigcontext), RSP_sig(sigcontext), (ULONG_PTR)frame );
+++    if (!what) return;
+++    if (what & PW_REWIND_RAX_R11) RAX_sig(sigcontext) = R11_sig(sigcontext);
+++    if (what & PW_REWIND_R15) frame->r15 = R15_sig(sigcontext);
+++    if (what & PW_REWIND_RIP_R10) frame->rip = R10_sig(sigcontext);
+++    TRACE_(seh)( "suspended at %p in a system call's return, %#lx above its frame\n", (void *)RIP_sig(sigcontext),
+++                 (unsigned long)(RSP_sig(sigcontext) - (ULONG_PTR)frame) );
+++    EFL_sig(sigcontext) &= ~PW_REWIND_EFLAGS_CLEAR;
+++    R13_sig(sigcontext) = (ULONG_PTR)data->teb;
+++    RSP_sig(sigcontext) = (ULONG_PTR)frame;
+++    RIP_sig(sigcontext) = (ULONG_PTR)__wine_syscall_dispatcher_return;
+++}
+++#endif
+++
+++
++ /**********************************************************************
++  *		usr1_handler
++  *
++@@ -3472,6 +3515,7 @@ static void __attribute__((used)) usr1_handler( int signal, siginfo_t *siginfo,
++         leave_handler( data, sigcontext );
++         return;
++     }
+++    if (data->teb) pw_rewind_syscall_return( data, sigcontext );
++ #endif
++ 
++     if (!data->teb)
++@@ -3896,6 +3940,8 @@ void signal_init_process( TEB *teb )
++             pw_cwd_set_guard( ps5_suspend_guard_enter, ps5_suspend_guard_leave );
++             MESSAGE( "wine-ps5: safe suspend on (PW_SAFE_SUSPEND=1)\n" );
++         }
+++        else if (!pw_safe_suspend_rewinds( mode ))
+++            MESSAGE( "wine-ps5: the system call return rewind is off (PW_SAFE_SUSPEND=0)\n" );
++     }
++ #endif
++     if (user_shared_data->XState.Size) xstate_size = user_shared_data->XState.Size - sizeof(XSAVE_FORMAT);
++@@ -4366,15 +4412,18 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
++                    "2:\tcmpb $0,0x7ffe0285\n\t"    /* user_shared_data->ProcessorFeatures[PF_XSAVE_ENABLED] */
++                    "jz 3f\n\t"
++                    "movq %rax,%r11\n\t"
+++                   __ASM_LOCAL_LABEL("__wine_syscall_dispatcher_return_rax_in_r11") ":\n\t"
++                    "movl 0x7ffe03d8,%eax\n\t"      /* user_shared_data->XState.EnabledFeatures */
++                    "movl 0x7ffe03dc,%edx\n\t"
++                    "xrstor64 0xc0(%rcx)\n\t"
++                    "movq %r11,%rax\n\t"
+++                   __ASM_LOCAL_LABEL("__wine_syscall_dispatcher_return_rax_back") ":\n\t"
++                    "movl 0xb4(%rcx),%edx\n\t"      /* frame->restore_flags */
++                    "jmp 4f\n"
++                    "3:\tfxrstor64 0xc0(%rcx)\n"
++                    "4:\tmovq 0x98(%rcx),%rbp\n\t"
++                    "movq 0x68(%rcx),%r15\n\t"
+++                   __ASM_LOCAL_LABEL("__wine_syscall_dispatcher_return_r15_loaded") ":\n\t"
++                    "movq 0x60(%rcx),%r14\n\t"
++                    "movq 0x58(%rcx),%r13\n\t"
++                    "movq 0x50(%rcx),%r12\n\t"
++@@ -4442,6 +4491,7 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
++                    "testl $0x2,%edx\n\t"          /* CONTEXT_INTEGER */
++                    "jnz 1b\n\t"
++                    "xchgq %r10,(%rsp)\n\t"
+++                   __ASM_LOCAL_LABEL("__wine_syscall_dispatcher_return_rip_in_r10") ":\n\t"
++                    "pushq %r11\n\t"
++                    /* make sure that if trap flag is set the trap happens on the first instruction after iret */
++                    "andq $~0x4000,(%rsp)\n\t" /* make sure NT flag is not set, or iretq will fault */
++@@ -4653,6 +4703,14 @@ __ASM_GLOBAL_FUNC( __wine_unix_call_dispatcher,
++                    "pushq 0x70(%rcx)\n\t"          /* frame->rip */
++                    "ret" )
++ 
+++__ASM_GLOBAL_POINTER( __ASM_NAME("__wine_syscall_dispatcher_return_rax_in_r11_ptr"),
+++                      __ASM_LOCAL_LABEL("__wine_syscall_dispatcher_return_rax_in_r11") )
+++__ASM_GLOBAL_POINTER( __ASM_NAME("__wine_syscall_dispatcher_return_rax_back_ptr"),
+++                      __ASM_LOCAL_LABEL("__wine_syscall_dispatcher_return_rax_back") )
+++__ASM_GLOBAL_POINTER( __ASM_NAME("__wine_syscall_dispatcher_return_r15_loaded_ptr"),
+++                      __ASM_LOCAL_LABEL("__wine_syscall_dispatcher_return_r15_loaded") )
+++__ASM_GLOBAL_POINTER( __ASM_NAME("__wine_syscall_dispatcher_return_rip_in_r10_ptr"),
+++                      __ASM_LOCAL_LABEL("__wine_syscall_dispatcher_return_rip_in_r10") )
++ __ASM_GLOBAL_POINTER( __ASM_NAME("__wine_syscall_dispatcher_prolog_end_ptr"),
++                       __ASM_LOCAL_LABEL("__wine_syscall_dispatcher_prolog_end") )
++ __ASM_GLOBAL_POINTER( __ASM_NAME("__wine_syscall_dispatcher_gs_load_ptr"),
+diff --git a/wine/patches/1134-server-ps5-a-game-in-the-title-keeps-its-windows-priorities-below-the-title-s-threads.patch b/wine/patches/1134-server-ps5-a-game-in-the-title-keeps-its-windows-priorities-below-the-title-s-threads.patch
+new file mode 100644
+index 0000000..4574569
+--- /dev/null
++++ b/wine/patches/1134-server-ps5-a-game-in-the-title-keeps-its-windows-priorities-below-the-title-s-threads.patch
+@@ -0,0 +1,117 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Mihawk <163614687+mihawk-99@users.noreply.github.com>
++Date: Mon, 2 Nov 2026 10:00:00 -0400
++Subject: [PATCH] server: PS5: a game in the title keeps its Windows priorities
++ below the title's threads.
++
++Every thread of a PS5 title is SCHED_FIFO at 700, the console's own
++level and that of the payloads, and equal FIFO threads never share a
++CPU. A strategy game run in the title froze the whole console after
++282 s (MihawkOS, a tester's standard PS5, 2026-10-31): the title's own
++main loop had been kept off its CPUs for 1 to 2.8 s at a time, 38 times
++and more each minute, by the game's 13 threads and DXVK's 13 compiler
++threads at that level on the title's 13 CPUs. Wine 0882
++(WINE_PS5_SCHED=1, off by default) gives Windows threads SCHED_RR from
++700 upwards, which lets equal threads share CPUs but still keeps a busy
++game level with, or above, the title's loop, this in-process server, the
++present path and input.
++
++With PW_THREAD_PRIORITY_CEILING=1 every Windows thread of the game takes
++SCHED_RR from a floor of 767, the console's lowest (a value 701..767
++sets another floor). On that floor alone a Windows priority would do
++nothing (MihawkOS: a time-critical thread woke as late as a normal one,
++p99 5.3 ms), so above-normal bands go one native step up each from the
++floor, as 0882 maps them from 700: above normal 766, highest 765, the
++high class 764 and 763, time critical 762, the realtime class 761, and
++never above 701. Normal and below stay at the floor (the console has no
++boost for a starved thread). No game thread then outranks a title
++thread. Threads get it as they register with the server (init_thread
++already applies the priority once ntdll has registered the thread, Wine
++0882), and again on every priority change.
++
++Adapted: MihawkOS runs a game in the title through a thread start hook
++(2405) and a separate server path keyed on WINE_PS5_SCHED_TITLE (2432);
++here 0882's apply_thread_priority already reaches every Windows thread
++at its start, so the change is the mapping. The table (0882's unchanged,
++and the ceiling's) and the switch's parsing live in
++wine/ps5/threads/pw_thread_priority.h, host-tested
++(tests/test_pw_thread_priority.c). The switch is read once by
++init_threading, wins over WINE_PS5_SCHED, and logs one line when on.
++Unset, "0" or any other value: nothing changes. Only built with
++__PROSPERO__. Games: CPU-heavy strategy and simulation games, games that
++compile many shaders at once with DXVK or VKD3D-Proton.
++
++Ported from MihawkOS ee6f530 wine/patches/2405-ntdll-ps5-a-game-in-the-title-is-scheduled-as-in-a-helper.patch and wine/patches/2432-server-ps5-a-game-in-the-title-keeps-its-windows-priorities-below-the-title.patch (LGPL-2.1-or-later)
++Ported to PS5 PC Game Launcher as Wine patch 1134 from MihawkOS (mihawk-99/PS5_MihawkOS ee6f530, wine/patches/2405-ntdll-ps5-a-game-in-the-title-is-scheduled-as-in-a-helper.patch, wine/patches/2432-server-ps5-a-game-in-the-title-keeps-its-windows-priorities-below-the-title.patch, src/pw_helper_sched.h pw_helper_sched_windows_priority), adapted by sysophelper <sysophelper@gmail.com>.
++---
++ server/thread.c | 33 ++++++++++++++++++++-------------
++ 1 file changed, 20 insertions(+), 13 deletions(-)
++
++diff --git a/server/thread.c b/server/thread.c
++index d23a29d..c34011e 100644
++--- a/server/thread.c
+++++ b/server/thread.c
++@@ -333,6 +333,7 @@ static void apply_thread_priority( struct thread *thread )
++ #elif defined(__PROSPERO__)
++ 
++ #include <sys/stat.h>
+++#include "pw_thread_priority.h"
++ 
++ /* A PS5 title's threads are SCHED_FIFO at priority 700, on a scale from 256
++  * (highest) to 767, and threads of one FIFO priority never share a CPU
++@@ -346,8 +347,17 @@ static void apply_thread_priority( struct thread *thread )
++  * never runs while the CPUs are busy, and this scheduler has nothing like
++  * Windows' boost for starved threads. Nothing goes above 695, below the
++  * title's own threads. It is off unless WINE_PS5_SCHED=1 is set or the file
++- * /data/prospero-win/pw_sched exists. */
+++ * /data/prospero-win/pw_sched exists.
+++ *
+++ * PW_THREAD_PRIORITY_CEILING=1 (Wine 1134) puts the game's Windows threads
+++ * below every title thread instead: SCHED_RR from a floor of 767 (or the
+++ * value given, 701..767), above-normal bands one step up each from it, never
+++ * above 701 (wine/ps5/threads/pw_thread_priority.h). A busy game then can no
+++ * longer keep the title's loop, this server, present and input off the CPUs.
+++ * It wins over WINE_PS5_SCHED. */
++ static int ps5_scheduling;
+++static int ps5_priority_floor;
+++C_ASSERT( PW_PRIORITY_REALTIME_BASE == LOW_REALTIME_PRIORITY );
++ 
++ void init_threading(void)
++ {
++@@ -355,27 +365,24 @@ void init_threading(void)
++     struct stat st;
++ 
++     ps5_scheduling = setting ? !strcmp( setting, "1" ) : !stat( "/data/prospero-win/pw_sched", &st );
++-}
++-
++-static int ps5_native_priority( int effective_priority )
++-{
++-    if (effective_priority <= 8) return 700;          /* normal and below */
++-    if (effective_priority <= 10) return 699;         /* above normal, highest */
++-    if (effective_priority <= 12) return 698;
++-    if (effective_priority <= 14) return 697;         /* the high priority class */
++-    if (effective_priority < LOW_REALTIME_PRIORITY) return 696;   /* time critical */
++-    return 695;                                       /* the realtime class */
+++    ps5_priority_floor = pw_priority_ceiling_floor( getenv( "PW_THREAD_PRIORITY_CEILING" ) );
+++    if (ps5_priority_floor)
+++        fprintf( stderr, "wine-ps5: thread priority ceiling on: Windows threads SCHED_RR %d to %d "
+++                 "(PW_THREAD_PRIORITY_CEILING)\n", ps5_priority_floor,
+++                 pw_priority_under_ceiling( LOW_REALTIME_PRIORITY, ps5_priority_floor ) );
++ }
++ 
++ static void apply_thread_priority( struct thread *thread )
++ {
++     /* wine/ps5/pw_wine_threads.c, the threads ntdll registered by kernel id */
++     extern int pw_wine_thread_set_priority( long tid, int policy, int priority );
+++    int mode = pw_sched_mode( ps5_priority_floor, ps5_scheduling );
++     int status;
++ 
++-    if (!ps5_scheduling || thread->unix_tid == -1) return;
+++    if (mode == PW_SCHED_OFF || thread->unix_tid == -1) return;
++     status = pw_wine_thread_set_priority( thread->unix_tid, SCHED_RR,
++-                                          ps5_native_priority( get_effective_thread_priority( thread )));
+++                                          pw_thread_native_priority( mode, get_effective_thread_priority( thread ),
+++                                                                     ps5_priority_floor ));
++     if (status && debug_level)
++         fprintf( stderr, "%04x: native priority not set: %d\n", thread->id, status );
++ }
+diff --git a/wine/ps5/pw_wine_cwd.c b/wine/ps5/pw_wine_cwd.c
+index d5430b8..8c99090 100644
+--- a/wine/ps5/pw_wine_cwd.c
++++ b/wine/ps5/pw_wine_cwd.c
+@@ -7,6 +7,34 @@
+ #include <sys/stat.h>
+ #include <unistd.h>
+ 
++/* The guard around every hold of this module's locks (pw_cwd_set_guard): none until set. leave is published before
++ * enter, so a call that saw enter always finds leave. */
++static void (*guard_enter)(void), (*guard_leave)(void);
++
++void pw_cwd_set_guard(void (*enter)(void), void (*leave)(void))
++{
++    __atomic_store_n(&guard_leave, leave, __ATOMIC_RELEASE);
++    __atomic_store_n(&guard_enter, enter, __ATOMIC_RELEASE);
++}
++
++static void guard_in(void)
++{
++    void (*enter)(void) = __atomic_load_n(&guard_enter, __ATOMIC_ACQUIRE);
++    if (enter) enter();
++}
++
++static void guarded_rdlock(pthread_rwlock_t *lock) { guard_in(); pthread_rwlock_rdlock(lock); }
++static void guarded_wrlock(pthread_rwlock_t *lock) { guard_in(); pthread_rwlock_wrlock(lock); }
++
++static void guarded_unlock(pthread_rwlock_t *lock)
++{
++    void (*leave)(void);
++
++    pthread_rwlock_unlock(lock);
++    leave = __atomic_load_n(&guard_leave, __ATOMIC_ACQUIRE);
++    if (leave) leave();
++}
++
+ static pthread_rwlock_t cwd_lock = PTHREAD_RWLOCK_INITIALIZER;
+ static char cwd[PW_CWD_PATH_MAX] = "/";
+ static char *fd_paths[PW_CWD_MAX_FDS];
+@@ -23,10 +51,10 @@ size_t pw_cwd_get(char *out, size_t size)
+ {
+     size_t length;
+ 
+-    pthread_rwlock_rdlock(&cwd_lock);
++    guarded_rdlock(&cwd_lock);
+     length = strlen(cwd);
+     if (copy_out(cwd, length, out, size)) length = 0;
+-    pthread_rwlock_unlock(&cwd_lock);
++    guarded_unlock(&cwd_lock);
+     return length;
+ }
+ 
+@@ -65,9 +93,9 @@ int pw_cwd_set(const char *absolute)
+     char folded[PW_CWD_PATH_MAX];
+ 
+     if (pw_cwd_fold(absolute, folded, sizeof(folded))) return -1;
+-    pthread_rwlock_wrlock(&cwd_lock);
++    guarded_wrlock(&cwd_lock);
+     memcpy(cwd, folded, strlen(folded) + 1);
+-    pthread_rwlock_unlock(&cwd_lock);
++    guarded_unlock(&cwd_lock);
+     return 0;
+ }
+ 
+@@ -91,9 +119,9 @@ int pw_cwd_join(const char *base, const char *path, char *out, size_t size)
+     if (path[0] == '/') return copy_out(path, strlen(path), out, size);
+     if (!path[0]) { errno = ENOENT; return -1; }
+     if (base) return join_locked(base, path, out, size);
+-    pthread_rwlock_rdlock(&cwd_lock);
++    guarded_rdlock(&cwd_lock);
+     status = join_locked(cwd, path, out, size);
+-    pthread_rwlock_unlock(&cwd_lock);
++    guarded_unlock(&cwd_lock);
+     return status;
+ }
+ 
+@@ -103,10 +131,10 @@ void pw_cwd_track(int fd, const char *absolute)
+ 
+     if (fd < 0 || fd >= PW_CWD_MAX_FDS || !absolute || absolute[0] != '/') return;
+     copy = strdup(absolute);
+-    pthread_rwlock_wrlock(&cwd_lock);
++    guarded_wrlock(&cwd_lock);
+     free(fd_paths[fd]);
+     fd_paths[fd] = copy;           /* NULL when out of memory: untracked */
+-    pthread_rwlock_unlock(&cwd_lock);
++    guarded_unlock(&cwd_lock);
+ }
+ 
+ void pw_cwd_forget(int fd)
+@@ -114,10 +142,10 @@ void pw_cwd_forget(int fd)
+     char *old;
+ 
+     if (fd < 0 || fd >= PW_CWD_MAX_FDS) return;
+-    pthread_rwlock_wrlock(&cwd_lock);
++    guarded_wrlock(&cwd_lock);
+     old = fd_paths[fd];
+     fd_paths[fd] = NULL;
+-    pthread_rwlock_unlock(&cwd_lock);
++    guarded_unlock(&cwd_lock);
+     free(old);
+ }
+ 
+@@ -126,9 +154,9 @@ int pw_cwd_fd_path(int fd, char *out, size_t size)
+     int status = -1;
+ 
+     if (fd < 0 || fd >= PW_CWD_MAX_FDS) return -1;
+-    pthread_rwlock_rdlock(&cwd_lock);
++    guarded_rdlock(&cwd_lock);
+     if (fd_paths[fd]) status = copy_out(fd_paths[fd], strlen(fd_paths[fd]), out, size);
+-    pthread_rwlock_unlock(&cwd_lock);
++    guarded_unlock(&cwd_lock);
+     return status;
+ }
+ 
+@@ -140,9 +168,9 @@ int pw_cwd_resolve_at(int dirfd, int at_fdcwd, const char *path, char *out, size
+     if (path[0] == '/' || dirfd == at_fdcwd) return pw_cwd_join(NULL, path, out, size);
+     if (!path[0]) { errno = ENOENT; return -1; }
+     if (dirfd < 0 || dirfd >= PW_CWD_MAX_FDS) { errno = EBADF; return -1; }
+-    pthread_rwlock_rdlock(&cwd_lock);
++    guarded_rdlock(&cwd_lock);
+     status = fd_paths[dirfd] ? join_locked(fd_paths[dirfd], path, out, size) : -2;
+-    pthread_rwlock_unlock(&cwd_lock);
++    guarded_unlock(&cwd_lock);
+     if (status == -2) { errno = EBADF; status = -1; }
+     return status;
+ }
+@@ -185,7 +213,7 @@ int pw_cwd_link_add(const char *absolute, const char *target)
+     if (!strcmp(folded, "/") || strpbrk(folded, "\t\n")) { errno = EINVAL; return -1; }
+     path = strdup(folded);
+     copy = strdup(target);
+-    pthread_rwlock_wrlock(&cwd_lock);
++    guarded_wrlock(&cwd_lock);
+     if (!path || !copy) { errno = ENOMEM; status = -1; }
+     else if (find_link_locked(folded) >= 0) { errno = EEXIST; status = -1; }
+     else if (link_count == PW_CWD_MAX_LINKS) { errno = ENOSPC; status = -1; }
+@@ -194,7 +222,7 @@ int pw_cwd_link_add(const char *absolute, const char *target)
+         links[link_count++].target = copy;
+         path = copy = NULL;
+     }
+-    pthread_rwlock_unlock(&cwd_lock);
++    guarded_unlock(&cwd_lock);
+     free(path);
+     free(copy);
+     return status;
+@@ -207,13 +235,13 @@ int pw_cwd_link_remove(const char *absolute)
+     int i;
+ 
+     if (pw_cwd_fold(absolute, folded, sizeof(folded))) return -1;
+-    pthread_rwlock_wrlock(&cwd_lock);
++    guarded_wrlock(&cwd_lock);
+     if ((i = find_link_locked(folded)) >= 0) {
+         path = links[i].path;
+         target = links[i].target;
+         links[i] = links[--link_count];
+     }
+-    pthread_rwlock_unlock(&cwd_lock);
++    guarded_unlock(&cwd_lock);
+     if (i < 0) { errno = ENOENT; return -1; }
+     free(path);
+     free(target);
+@@ -227,13 +255,13 @@ ssize_t pw_cwd_link_target(const char *absolute, char *out, size_t size)
+     int i;
+ 
+     if (pw_cwd_fold(absolute, folded, sizeof(folded))) return -1;
+-    pthread_rwlock_rdlock(&cwd_lock);
++    guarded_rdlock(&cwd_lock);
+     if ((i = find_link_locked(folded)) >= 0) {
+         length = (ssize_t)strlen(links[i].target);
+         if ((size_t)length > size) length = (ssize_t)size;   /* readlink() truncates */
+         memcpy(out, links[i].target, (size_t)length);
+     }
+-    pthread_rwlock_unlock(&cwd_lock);
++    guarded_unlock(&cwd_lock);
+     if (i < 0) errno = EINVAL;
+     return length;
+ }
+@@ -249,9 +277,9 @@ int pw_cwd_follow(const char *absolute, int follow_last, char *out, size_t size)
+     const char *p;
+ 
+     if (!absolute || absolute[0] != '/') { errno = EINVAL; return -1; }
+-    pthread_rwlock_rdlock(&cwd_lock);
++    guarded_rdlock(&cwd_lock);
+     if (!link_count || copy_out(absolute, strlen(absolute), todo, sizeof(todo))) {
+-        pthread_rwlock_unlock(&cwd_lock);
++        guarded_unlock(&cwd_lock);
+         return copy_out(absolute, strlen(absolute), out, size);
+     }
+     done[0] = 0;
+@@ -302,7 +330,7 @@ int pw_cwd_follow(const char *absolute, int follow_last, char *out, size_t size)
+             done[used] = 0;
+         }
+     }
+-    pthread_rwlock_unlock(&cwd_lock);
++    guarded_unlock(&cwd_lock);
+     if (status) return -1;
+     /* No link on the way: the path goes to the kernel as it came. */
+     if (!hops) return copy_out(absolute, strlen(absolute), out, size);
+@@ -337,16 +365,16 @@ int pw_cwd_probe_directory(const char *absolute)
+ 
+     /* Every file a game creates asks about its directory: a known one takes
+      * only the shared lock. */
+-    pthread_rwlock_rdlock(&cwd_lock);
++    guarded_rdlock(&cwd_lock);
+     if (find_probed_locked(absolute, slot) >= 0) needed = 0;
+-    pthread_rwlock_unlock(&cwd_lock);
++    guarded_unlock(&cwd_lock);
+     if (!needed) return 0;
+-    pthread_rwlock_wrlock(&cwd_lock);
++    guarded_wrlock(&cwd_lock);
+     for (tries = 0; tries < PW_CWD_MAX_PROBED; tries++, slot = (slot + 1) % PW_CWD_MAX_PROBED) {
+         if (!probed[slot]) { probed[slot] = strdup(absolute); break; }  /* NULL: probe again */
+         if (!strcmp(probed[slot], absolute)) { needed = 0; break; }
+     }
+-    pthread_rwlock_unlock(&cwd_lock);
++    guarded_unlock(&cwd_lock);
+     return needed;
+ }
+ 
+@@ -355,7 +383,7 @@ ssize_t pw_cwd_links_format(const char *directory, char *out, size_t size)
+     size_t used = 0, i, length = strlen(directory);
+     int status = 0;
+ 
+-    pthread_rwlock_rdlock(&cwd_lock);
++    guarded_rdlock(&cwd_lock);
+     for (i = 0; i < link_count && !status; i++) {
+         const char *name = links[i].path + parent_length(links[i].path);
+         size_t name_length, target_length = strlen(links[i].target);
+@@ -371,7 +399,7 @@ ssize_t pw_cwd_links_format(const char *directory, char *out, size_t size)
+         out[used + name_length + 1 + target_length] = '\n';
+         used += name_length + target_length + 2;
+     }
+-    pthread_rwlock_unlock(&cwd_lock);
++    guarded_unlock(&cwd_lock);
+     if (status) return -1;
+     out[used] = 0;
+     return (ssize_t)used;
+@@ -409,7 +437,7 @@ int pw_cwd_links_end_with(const char *directory, char c)
+     size_t i, length = strlen(directory);
+     int found = 0;
+ 
+-    pthread_rwlock_rdlock(&cwd_lock);
++    guarded_rdlock(&cwd_lock);
+     for (i = 0; i < link_count && !found; i++) {
+         const char *path = links[i].path;
+         size_t path_length = strlen(path);
+@@ -417,7 +445,7 @@ int pw_cwd_links_end_with(const char *directory, char c)
+         found = parent_length(path) == length && !strncmp(path, directory, length) &&
+                 path[path_length - 1] == c;
+     }
+-    pthread_rwlock_unlock(&cwd_lock);
++    guarded_unlock(&cwd_lock);
+     return found;
+ }
+ 
+@@ -480,13 +508,13 @@ void pw_cwd_listings_enable(int enable)
+     char *old[PW_CWD_MAX_LISTINGS];
+     size_t i;
+ 
+-    pthread_rwlock_wrlock(&listing_lock);
++    guarded_wrlock(&listing_lock);
+     __atomic_store_n(&listings_on, !!enable, __ATOMIC_RELEASE);
+     for (i = 0; i < PW_CWD_MAX_LISTINGS; i++) {
+         old[i] = enable ? NULL : listings[i].names;
+         if (!enable) memset(&listings[i], 0, sizeof(listings[i]));
+     }
+-    pthread_rwlock_unlock(&listing_lock);
++    guarded_unlock(&listing_lock);
+     for (i = 0; i < PW_CWD_MAX_LISTINGS; i++) free(old[i]);
+ }
+ 
+@@ -501,7 +529,7 @@ int pw_cwd_listing_visit(const struct stat *dir, unsigned long changes_before, p
+         count(&stats.reads);
+         return 0;
+     }
+-    pthread_rwlock_rdlock(&listing_lock);
++    guarded_rdlock(&listing_lock);
+     for (i = 0; i < PW_CWD_MAX_LISTINGS && !found; i++) {
+         struct listing *l = &listings[i];
+ 
+@@ -524,7 +552,7 @@ int pw_cwd_listing_visit(const struct stat *dir, unsigned long changes_before, p
+         *reparse_names = found->reparse_names;
+         count(&stats.hits);
+     }
+-    pthread_rwlock_unlock(&listing_lock);
++    guarded_unlock(&listing_lock);
+     if (!found) count(&stats.reads);
+     return found != NULL;
+ }
+@@ -543,9 +571,9 @@ void pw_cwd_listing_store(const struct stat *dir, unsigned long changes_before,
+     memcpy(copy, names, bytes);
+     for (i = 0; i < count_of_names; i++, name += strlen(name) + 1)
+         reparse_names |= name[0] && name[strlen(name) - 1] == '?';
+-    pthread_rwlock_wrlock(&listing_lock);
++    guarded_wrlock(&listing_lock);
+     if (!listings_on) {        /* turned off meanwhile */
+-        pthread_rwlock_unlock(&listing_lock);
++        guarded_unlock(&listing_lock);
+         free(copy);
+         return;
+     }
+@@ -570,7 +598,7 @@ void pw_cwd_listing_store(const struct stat *dir, unsigned long changes_before,
+     slot->bytes = bytes;
+     slot->count = count_of_names;
+     slot->reparse_names = reparse_names;
+-    pthread_rwlock_unlock(&listing_lock);
++    guarded_unlock(&listing_lock);
+     count(&stats.stores);
+     free(old);
+ }
+diff --git a/wine/ps5/pw_wine_cwd.h b/wine/ps5/pw_wine_cwd.h
+index f11b45d..51d95f0 100644
+--- a/wine/ps5/pw_wine_cwd.h
++++ b/wine/ps5/pw_wine_cwd.h
+@@ -135,6 +135,12 @@ unsigned long pw_cwd_changes(void);
+ void pw_cwd_changed(void);
+ /* Keep listings (1) or forget them all and read directories again (0). */
+ void pw_cwd_listings_enable(int enable);
++/* Called around every hold of this module's locks, enter before asking for one and leave after letting it go. ntdll
++ * sets its suspend guard here when PW_SAFE_SUSPEND=1 (Wine 1132, wine/ps5/threads/pw_suspend_guard.h): a thread
++ * suspended holding the working directory's lock stopped every other thread's next open and close. The in-process
++ * server's copy has none: its code runs with signals blocked. Set once; a leave without its enter (the guard set in
++ * between) must do nothing. */
++void pw_cwd_set_guard(void (*enter)(void), void (*leave)(void));
+ 
+ /* Called with each name of a directory in readdir() order, "." and ".."
+  * included, until it returns nonzero. It must not call the wrapped
+diff --git a/wine/ps5/pw_wine_heap.c b/wine/ps5/pw_wine_heap.c
+index c677631..8359202 100644
+--- a/wine/ps5/pw_wine_heap.c
++++ b/wine/ps5/pw_wine_heap.c
+@@ -26,6 +26,26 @@ typedef struct LargeHeader { uint64_t mapped; uint64_t requested; } LargeHeader;
+ _Static_assert(sizeof(Header)==HEADER,"header size");
+ 
+ static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
++/* The guard around every hold of the mutex (pw_wine_heap_set_guard): none until set. leave is published before
++ * enter, so a call that saw enter always finds leave. */
++static void (*guard_enter)(void),(*guard_leave)(void);
++void pw_wine_heap_set_guard(void (*enter)(void),void (*leave)(void))
++{
++    __atomic_store_n(&guard_leave,leave,__ATOMIC_RELEASE);
++    __atomic_store_n(&guard_enter,enter,__ATOMIC_RELEASE);
++}
++static void heap_lock(void)
++{
++    void (*enter)(void)=__atomic_load_n(&guard_enter,__ATOMIC_ACQUIRE);
++    if(enter)enter();
++    pthread_mutex_lock(&lock);
++}
++static void heap_unlock(void)
++{
++    pthread_mutex_unlock(&lock);
++    void (*leave)(void)=__atomic_load_n(&guard_leave,__ATOMIC_ACQUIRE);
++    if(leave)leave();
++}
+ static FreeBlock *free_lists[CLASSES];
+ static uint8_t *spans[MAX_SPANS];
+ static uint32_t span_count;
+@@ -172,13 +192,13 @@ static Header *owned_aligned(const void *pointer,void **base)
+ 
+ void *pw_wine_heap_malloc(size_t bytes)
+ {
+-    pthread_mutex_lock(&lock);void *result=allocate(bytes);pthread_mutex_unlock(&lock);
++    heap_lock();void *result=allocate(bytes);heap_unlock();
+     return result;
+ }
+ void *pw_wine_heap_calloc(size_t count,size_t bytes)
+ {
+     if(bytes && count>SIZE_MAX/bytes) {
+-        pthread_mutex_lock(&lock);stats.failures++;pthread_mutex_unlock(&lock);return NULL;
++        heap_lock();stats.failures++;heap_unlock();return NULL;
+     }
+     void *result=pw_wine_heap_malloc(count*bytes);
+     if(result)memset(result,0,count*bytes);
+@@ -189,9 +209,9 @@ void *pw_wine_heap_memalign(size_t alignment,size_t bytes)
+     if(!alignment || (alignment&(alignment-1)))return NULL;
+     if(alignment<=HEADER)return pw_wine_heap_malloc(bytes);
+     if(bytes>SIZE_MAX-alignment || alignment>UINT32_MAX) {
+-        pthread_mutex_lock(&lock);stats.failures++;pthread_mutex_unlock(&lock);return NULL;
++        heap_lock();stats.failures++;heap_unlock();return NULL;
+     }
+-    pthread_mutex_lock(&lock);
++    heap_lock();
+     uint8_t *base=allocate(bytes+alignment),*result=NULL;
+     if(base) {
+         /* base is 16-byte aligned, so the gap is 16..alignment bytes and the
+@@ -199,13 +219,13 @@ void *pw_wine_heap_memalign(size_t alignment,size_t bytes)
+         result=(uint8_t *)(((uintptr_t)base+HEADER+alignment-1)&~(uintptr_t)(alignment-1));
+         *(Header *)(result-HEADER)=(Header){MAGIC_ALIGNED,(uint32_t)(result-base),(uint32_t)bytes};
+     }
+-    pthread_mutex_unlock(&lock);
++    heap_unlock();
+     return result;
+ }
+ void pw_wine_heap_free(void *pointer)
+ {
+     if(!pointer)return;
+-    pthread_mutex_lock(&lock);
++    heap_lock();
+     void *base;
+     Header *header=owned(pointer);
+     if(header)release(header);
+@@ -213,13 +233,13 @@ void pw_wine_heap_free(void *pointer)
+         ((Header *)((uint8_t *)pointer-HEADER))->magic=0;release(header);
+     }
+     else stats.foreign_frees++;
+-    pthread_mutex_unlock(&lock);
++    heap_unlock();
+ }
+ void *pw_wine_heap_realloc(void *pointer,size_t bytes)
+ {
+     if(!pointer)return pw_wine_heap_malloc(bytes);
+     if(!bytes){pw_wine_heap_free(pointer);return NULL;}
+-    pthread_mutex_lock(&lock);
++    heap_lock();
+     void *base;
+     Header *header=owned(pointer);
+     if(!header && (header=owned_aligned(pointer,&base))) {
+@@ -228,38 +248,38 @@ void *pw_wine_heap_realloc(void *pointer,size_t bytes)
+         void *moved=allocate(bytes);
+         if(moved){memcpy(moved,pointer,old<bytes?old:bytes);
+                   ((Header *)((uint8_t *)pointer-HEADER))->magic=0;release(header);}
+-        pthread_mutex_unlock(&lock);
++        heap_unlock();
+         return moved;
+     }
+     if(!header) {
+         /* Not ours: its size is unknown, so it cannot be moved safely. */
+-        stats.failures++;pthread_mutex_unlock(&lock);return NULL;
++        stats.failures++;heap_unlock();return NULL;
+     }
+     size_t old=header->requested;
+     if(header->magic==MAGIC_SMALL && bytes+HEADER<=class_bytes(header->class_index) &&
+        bytes<=UINT32_MAX) {
+         note_live((int64_t)bytes-(int64_t)old);header->requested=(uint32_t)bytes;
+-        pthread_mutex_unlock(&lock);return pointer;
++        heap_unlock();return pointer;
+     }
+     void *moved=allocate(bytes);
+     if(moved){memcpy(moved,pointer,old<bytes?old:bytes);release(header);}
+-    pthread_mutex_unlock(&lock);
++    heap_unlock();
+     return moved;
+ }
+ size_t pw_wine_heap_usable_size(const void *pointer)
+ {
+-    pthread_mutex_lock(&lock);
++    heap_lock();
+     void *base;
+     Header *header=owned(pointer);size_t usable=0;
+     if(!header && owned_aligned(pointer,&base))
+         usable=((Header *)((const uint8_t *)pointer-HEADER))->requested;
+     else if(header)usable=header->magic==MAGIC_SMALL?class_bytes(header->class_index)-HEADER:
+         (size_t)(((LargeHeader *)header-1)->mapped-HEADER-sizeof(LargeHeader));
+-    pthread_mutex_unlock(&lock);
++    heap_unlock();
+     return usable;
+ }
+ void pw_wine_heap_stats(PwWineHeapStats *out)
+ {
+     if(!out)return;
+-    pthread_mutex_lock(&lock);*out=stats;pthread_mutex_unlock(&lock);
++    heap_lock();*out=stats;heap_unlock();
+ }
+diff --git a/wine/ps5/pw_wine_heap.h b/wine/ps5/pw_wine_heap.h
+index a174297..7f7a9b0 100644
+--- a/wine/ps5/pw_wine_heap.h
++++ b/wine/ps5/pw_wine_heap.h
+@@ -22,6 +22,12 @@ void pw_wine_heap_free(void *pointer);
+ /* A block aligned to alignment, a power of two; free and realloc take it
+  * like any other. NULL for a bad alignment or no memory. */
+ void *pw_wine_heap_memalign(size_t alignment,size_t bytes);
++/* Called around every hold of the heap's mutex, enter before asking for it and leave after letting it go. ntdll sets
++ * its suspend guard here when PW_SAFE_SUSPEND=1 (Wine 1132, wine/ps5/threads/pw_suspend_guard.h): a thread suspended
++ * holding the mutex stopped every other thread's next malloc, the suspending thread's own among them. The in-process
++ * server's copy has none: its code runs with signals blocked. Set once; the hooks must not allocate, and a leave
++ * without its enter (the guard set in between) must do nothing. */
++void pw_wine_heap_set_guard(void (*enter)(void),void (*leave)(void));
+ /* Usable bytes of a block this heap returned, 0 for anything else. */
+ size_t pw_wine_heap_usable_size(const void *pointer);
+ void pw_wine_heap_stats(PwWineHeapStats *stats);
+diff --git a/wine/ps5/threads/pw_suspend_guard.h b/wine/ps5/threads/pw_suspend_guard.h
+new file mode 100644
+index 0000000..d74ee19
+--- /dev/null
++++ b/wine/ps5/threads/pw_suspend_guard.h
+@@ -0,0 +1,128 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_SUSPEND_GUARD_H
++#define PW_SUSPEND_GUARD_H
++/* Suspending a thread on PS5 without stopping the process (Wine patches 1132-1133, from MihawkOS 2454 and 1172).
++ *
++ * SuspendThread (a runtime's garbage collector, a minidump, CEF's stack sampler) reaches a thread as SIGUSR1, and
++ * Wine's handler parks the thread inside it until it is resumed. Upstream Wine takes its own Unix-side locks with
++ * signals blocked, but several locks of the console's Unix side are taken with signals open: the one heap of
++ * ntdll.so (wine/ps5/pw_wine_heap.c, every malloc of ntdll, win32u and the Unix libraries), the working directory
++ * and descriptor table (wine/ps5/pw_wine_cwd.c, every open and close), the small-read and small-write caches
++ * (Wine 1028, 1029, every read, close and handle use) and the thread-alert entries (Wine 1008, every critical
++ * section and SRW lock). A thread suspended holding one of them kept it, and the next thread to ask for it - often
++ * the suspending one - stopped for good.
++ *
++ * The guard: a thread counts how deep it is inside such a lock (from before it asks for it until it has let go);
++ * a suspend (or a SIGQUIT that ends the thread) landing meanwhile is noted and the handler returns at once; the
++ * last leave raises the noted signals again, so the handler runs a moment later holding nothing. Nothing is lost:
++ * a raised SIGUSR1 for a thread no longer suspended is the spurious one Wine already ignores.
++ *
++ * PW_SAFE_SUSPEND (read once by ntdll): "1" turns the guard on (with the return rewind below); unset or any other
++ * value keeps the guard off and the rewind on; "0" turns both off.
++ *
++ * The return rewind (Wine 1172 from MihawkOS): from "leaq 0x70(%rcx),%rsp" in __wine_syscall_dispatcher's return
++ * until the switch to the program's stack, %rsp is inside the syscall frame and Wine took the half-restored Unix
++ * registers for the thread's context (rip in ntdll.so, rsp in the kernel stack); a stack sampler then read from
++ * there and faulted below the Windows stack. A suspend landing there now restarts the return from the frame.
++ *
++ * Header-only, no Wine types: the state lives in two unsigned ints of the thread's own data, changed only by the
++ * thread and by its own signal handlers, with atomics, so it is safe inside a handler. Host-tested in
++ * tests/test_pw_suspend_guard.c. */
++#include <stdint.h>
++
++enum { PW_SAFE_SUSPEND_OFF = 0, PW_SAFE_SUSPEND_DEFAULT = 1, PW_SAFE_SUSPEND_ON = 2 };
++
++/* The mode from PW_SAFE_SUSPEND's value (NULL when unset). */
++static inline int pw_safe_suspend_mode( const char *value )
++{
++    if (value && value[0] == '1' && !value[1]) return PW_SAFE_SUSPEND_ON;
++    if (value && value[0] == '0' && !value[1]) return PW_SAFE_SUSPEND_OFF;
++    return PW_SAFE_SUSPEND_DEFAULT;
++}
++static inline int pw_safe_suspend_defers( int mode ) { return mode == PW_SAFE_SUSPEND_ON; }
++static inline int pw_safe_suspend_rewinds( int mode ) { return mode != PW_SAFE_SUSPEND_OFF; }
++
++/* Entering a guarded lock: before asking for it. */
++static inline void pw_suspend_guard_enter( unsigned int *depth )
++{
++    __atomic_add_fetch( depth, 1, __ATOMIC_SEQ_CST );
++}
++
++/* Leaving a guarded lock, after letting it go: the signals (bit n for signal n) to raise again now, 0 when the
++ * thread is still inside another one or nothing landed. A leave without its enter (the guard was turned on in
++ * between) does nothing. */
++static inline unsigned int pw_suspend_guard_leave( unsigned int *depth, unsigned int *pending )
++{
++    if (!__atomic_load_n( depth, __ATOMIC_SEQ_CST )) return 0;
++    if (__atomic_sub_fetch( depth, 1, __ATOMIC_SEQ_CST )) return 0;
++    return __atomic_exchange_n( pending, 0, __ATOMIC_SEQ_CST );
++}
++
++/* In the handler of a deferrable signal: 1 when the thread is inside a guarded lock, and the signal is noted for
++ * the last leave; 0 when the handler goes on as before. Signals outside 1..31 are never deferred. */
++static inline int pw_suspend_guard_defer( const unsigned int *depth, unsigned int *pending, int signal )
++{
++    if (signal <= 0 || signal >= 32) return 0;
++    if (!__atomic_load_n( depth, __ATOMIC_SEQ_CST )) return 0;
++    __atomic_fetch_or( pending, 1u << signal, __ATOMIC_SEQ_CST );
++    return 1;
++}
++
++/* A thread about to sleep on a condition while it holds a guarded lock (the thread-alert wait): a sleeping thread
++ * must take a suspend at once, so the guard is dropped for the sleep. 1: dropped, sleep, and take it back with
++ * pw_suspend_guard_enter when the sleep returns. 0: a signal landed while the thread was inside; the guard is kept,
++ * and the caller lets go of the lock, leaves (which raises it) and starts again. The count is dropped before the
++ * pending signals are read, so a signal landing after the read is not deferred (its handler runs at once). Still
++ * inside another guarded lock after the drop: 1, the noted signals stay for that lock's last leave (letting go of
++ * this one would raise nothing, and the caller would go round without end). */
++static inline int pw_suspend_guard_drop( unsigned int *depth, const unsigned int *pending )
++{
++    if (!__atomic_load_n( depth, __ATOMIC_SEQ_CST )) return 1;
++    if (__atomic_sub_fetch( depth, 1, __ATOMIC_SEQ_CST )) return 1;
++    if (!__atomic_load_n( pending, __ATOMIC_SEQ_CST )) return 1;
++    __atomic_add_fetch( depth, 1, __ATOMIC_SEQ_CST );
++    return 0;
++}
++
++/* The return rewind's decision. marks are the addresses of __wine_syscall_dispatcher's labels. */
++struct pw_syscall_return_marks
++{
++    uint64_t dispatcher;     /* __wine_syscall_dispatcher */
++    uint64_t end;            /* __wine_syscall_dispatcher_return (the function after it) */
++    uint64_t rax_in_r11;     /* after "movq %rax,%r11": the return value is in %r11 ... */
++    uint64_t rax_back;       /* ... until after "movq %r11,%rax" */
++    uint64_t r15_loaded;     /* after "movq 0x68(%rcx),%r15": a tail's push may cover frame->r15 */
++    uint64_t rip_in_r10;     /* after "xchgq %r10,(%rsp)": the return address is in %r10 */
++};
++enum
++{
++    PW_REWIND = 1,             /* restart the return from the frame */
++    PW_REWIND_RAX_R11 = 2,     /* the return value is %r11's */
++    PW_REWIND_R15 = 4,         /* frame->r15 takes %r15 back */
++    PW_REWIND_RIP_R10 = 8,     /* frame->rip takes %r10 back */
++};
++
++/* What a suspend that interrupted rip with rsp, for a thread whose syscall frame is at frame, has to do: 0 when it
++ * is not in the return's window (inside the call, in the program, or past the switch to the program's stack), else
++ * PW_REWIND with the fixups. The window: rip inside the dispatcher, rsp at frame + 0x70 (after the leaq) or
++ * frame + 0x68 (a tail pushed the flags). */
++static inline unsigned int pw_syscall_return_rewind( const struct pw_syscall_return_marks *marks, uint64_t rip,
++                                                     uint64_t rsp, uint64_t frame )
++{
++    unsigned int what = PW_REWIND;
++    uint64_t above;
++
++    if (!marks || !frame || rip < marks->dispatcher || rip >= marks->end) return 0;
++    if (rsp < frame) return 0;
++    above = rsp - frame;
++    if (above != 0x70 && above != 0x68) return 0;
++    if (rip >= marks->rax_in_r11 && rip < marks->rax_back) what |= PW_REWIND_RAX_R11;
++    if (rip >= marks->r15_loaded) what |= PW_REWIND_R15;
++    if (rip >= marks->rip_in_r10) what |= PW_REWIND_RIP_R10;
++    return what;
++}
++
++/* The flags a tail's popfq may have taken from the program, cleared for the Unix side: AC, DF and TF. */
++#define PW_REWIND_EFLAGS_CLEAR 0x40500u
++
++#endif
+diff --git a/wine/ps5/threads/pw_thread_priority.h b/wine/ps5/threads/pw_thread_priority.h
+new file mode 100644
+index 0000000..cba7e53
+--- /dev/null
++++ b/wine/ps5/threads/pw_thread_priority.h
+@@ -0,0 +1,99 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_THREAD_PRIORITY_H
++#define PW_THREAD_PRIORITY_H
++/* The native scheduling of a game's Windows threads in the title (Wine patch 1134, from MihawkOS 2405 and 2432).
++ *
++ * Every thread of a PS5 title is SCHED_FIFO at 700, on the console's scale from 256 (highest) to 767 (lowest), and
++ * threads of one FIFO priority never share a CPU. A game run in the title therefore competes with the title's own
++ * threads (its loop, the in-process server, present and input) and with the console's at their level: MihawkOS saw
++ * a strategy game freeze the whole console after 282 s, its title loop kept off its CPUs for 1 to 2.8 s at a time by
++ * the game's 13 threads and DXVK's 13 compiler threads. Wine 0882 (WINE_PS5_SCHED=1) gives Windows threads SCHED_RR
++ * from 700 upwards (normal at 700, time critical 696, the realtime class 695): equal threads share CPUs, but a busy
++ * game still sits level with or above the title.
++ *
++ * PW_THREAD_PRIORITY_CEILING (read once by the in-process server): "1" puts every Windows thread of the game on
++ * SCHED_RR from a floor of 767, the lowest; a value 701..767 sets that floor. Above-normal bands go one native step up
++ * each from the floor, as 0882 maps them from 700, but never above 701: no game thread outranks a title thread. Normal
++ * and below stay at the floor (the console has no boost for a starved thread). Unset, "0" or anything else: off, and
++ * WINE_PS5_SCHED keeps its meaning. When both are set the ceiling wins.
++ *
++ * effective: Wine's effective priority of a thread (its class's base plus its own, 1..31; 16 and up is the realtime
++ * class), as server/thread.c computes it.
++ *
++ * Header-only, no Wine types; host-tested in tests/test_pw_thread_priority.c. */
++
++enum
++{
++    PW_PRIORITY_TITLE = 700,          /* every title thread: SCHED_FIFO at this */
++    PW_PRIORITY_CEILING = 701,        /* the highest a game thread takes under the ceiling */
++    PW_PRIORITY_LOWEST = 767,         /* the console's lowest, the default floor */
++    PW_PRIORITY_REALTIME_BASE = 16,   /* LOW_REALTIME_PRIORITY */
++};
++enum { PW_SCHED_OFF = 0, PW_SCHED_RR700 = 1, PW_SCHED_CEILING = 2 };
++
++/* The floor PW_THREAD_PRIORITY_CEILING asks for (NULL when unset): 0 for off. */
++static inline int pw_priority_ceiling_floor( const char *value )
++{
++    int number = 0;
++    const char *p;
++
++    if (!value || !value[0] || value[0] == '0') return 0;
++    if (value[0] == '1' && !value[1]) return PW_PRIORITY_LOWEST;
++    for (p = value; *p; p++)
++    {
++        if (*p < '0' || *p > '9' || p - value >= 3) return 0;   /* three digits, no leading zero */
++        number = number * 10 + (*p - '0');
++    }
++    return number >= PW_PRIORITY_CEILING && number <= PW_PRIORITY_LOWEST ? number : 0;
++}
++
++/* Which mapping applies: the ceiling's floor (0: off) and WINE_PS5_SCHED's choice (0882: on when "1"). */
++static inline int pw_sched_mode( int ceiling_floor, int rr700 )
++{
++    if (ceiling_floor) return PW_SCHED_CEILING;
++    return rr700 ? PW_SCHED_RR700 : PW_SCHED_OFF;
++}
++
++/* How many native steps above the floor a Windows priority goes: 0 for normal and below. */
++static inline int pw_priority_steps( int effective )
++{
++    if (effective <= 8) return 0;                          /* normal and below */
++    if (effective <= 10) return effective - 8;             /* above normal 1, highest 2 */
++    if (effective <= 12) return 3;
++    if (effective <= 14) return 4;                         /* the high priority class */
++    if (effective < PW_PRIORITY_REALTIME_BASE) return 5;   /* time critical */
++    return 6;                                              /* the realtime class */
++}
++
++/* 0882's mapping (WINE_PS5_SCHED=1), unchanged: 700 for normal and below, 699 above normal and highest, 698, 697,
++ * 696 time critical, 695 the realtime class. */
++static inline int pw_priority_rr700( int effective )
++{
++    if (effective <= 8) return 700;
++    if (effective <= 10) return 699;
++    if (effective <= 12) return 698;
++    if (effective <= 14) return 697;
++    if (effective < PW_PRIORITY_REALTIME_BASE) return 696;
++    return 695;
++}
++
++/* The ceiling's mapping: floor minus the steps, never above PW_PRIORITY_CEILING. A floor outside 701..767 is taken
++ * as 767. */
++static inline int pw_priority_under_ceiling( int effective, int floor )
++{
++    int priority;
++
++    if (floor < PW_PRIORITY_CEILING || floor > PW_PRIORITY_LOWEST) floor = PW_PRIORITY_LOWEST;
++    priority = floor - pw_priority_steps( effective );
++    return priority < PW_PRIORITY_CEILING ? PW_PRIORITY_CEILING : priority;
++}
++
++/* The native priority for a mode (SCHED_RR in both mappings), or 0 when the thread is left as it is. */
++static inline int pw_thread_native_priority( int mode, int effective, int floor )
++{
++    if (mode == PW_SCHED_CEILING) return pw_priority_under_ceiling( effective, floor );
++    if (mode == PW_SCHED_RR700) return pw_priority_rr700( effective );
++    return 0;
++}
++
++#endif
+-- 
+2.55.0
+

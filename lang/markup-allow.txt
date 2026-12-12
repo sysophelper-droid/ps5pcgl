@@ -1,0 +1,3 @@
+# Keys whose texts may contain "://", "www." or "<" (docs/I18N.md). Empty on purpose: addresses stay in code.
+# mod.storage.name.chars lists the characters Windows file names refuse (<>:"/\|?*): plain text, not markup.
+mod.storage.name.chars

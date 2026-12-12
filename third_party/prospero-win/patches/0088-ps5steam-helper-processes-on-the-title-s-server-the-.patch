@@ -1,0 +1,1723 @@
+From 5f571d2dcf9cb80e03f83d301408003559ecaa18 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 16 Nov 2026 22:14:57 +0100
+Subject: [PATCH] ps5steam: helper processes on the title's server, the base
+ (Wine patches 1155-1159)
+
+PEERS C39 P1. A game may run a second Windows process: CEF's
+--type=gpu-process/renderer/utility of Antstream Arcade, a Steam client
+beside Team Fortress 2, an installer. A PS5 title cannot run a second
+wineserver, but its in-process server accepts a client on any socket it
+made, so a helper process can connect to the title's server through a
+socket the title passes down. This commit ports the Wine side of that from
+Playden (leolobato/prospero-win 3c436a8, Wine 1011-1015, LGPL) and gives
+the title the pieces a helper start needs. It starts no helper yet (P2).
+
+Wine (all under __PROSPERO__; without PW_CHILDREN=1 and WINE_PS5_SERVER_FD
+nothing changes for any game):
+- 1155: WINE_PS5_SERVER_FD names the server socket of a helper: no server
+  module, no shortcuts that need the server in-process (0770, 0810/0820,
+  0885-0888, the thread table, 0890's listings); ps5_children_role() reads
+  the role once and logs one line when it is not "neither";
+- 1156: the syscall dispatcher slot at 0x7ffe1000 shares the USD's host
+  page (0530): with helpers each process maps a jump of its own after the
+  USD page and the slot holds the jump's address (Playden 1012, MihawkOS
+  2300) - only with helpers, 0530 stays otherwise;
+- 1157: __wine_ps5_set_server_connected_hook, run on Wine's main thread
+  once the server is connected and before the program loads;
+- 1158: WINE_PS5_HEADLESS=1 (only with a server socket): no Vulkan, the
+  display configuration read from the title, nothing published;
+- 1159: a system APC to a live thread of another process stays queued for
+  its next wait (Playden 1015: without it the title asserted in
+  release_object within 90 s); the title's own threads are never taken.
+The rules are in wine/ps5/children/pw_children_rules.h, staged into
+dlls/ntdll/unix, dlls/win32u and server (and the configure stamp), with the
+host test test_pw_children_rules (the jump's bytes also run on x86-64).
+
+wine/ps5/pw_wine_threads.c: the thread table answers EPERM, not ESRCH, for
+another process: the server takes ESRCH to mean the thread died (Playden).
+ntdll.prx exports __wine_ps5_set_server_connected_hook.
+
+Title: native/pw_children.[ch] - the switch (PW_CHILDREN, exactly "1",
+from the profile's env), the hook registered before the run, the server's
+pw_wineserver_connect found among the modules Wine loaded once the server
+runs (Wine's dlopen(NULL): never a second server), and a descriptor
+passed with a message over a Unix socket (SCM_RIGHTS) with nothing leaked
+when a peer sends more; host test test_pw_children. Logs:
+"PW_WINE64 children enabled=1 status=%d hook=%d" and
+"PW_WINE64 children server_ready=1 connect=%d" (only with the switch).
+
+Runtime 0.2.0-ps5steam.23 (night 2026-11-16/17).
+---
+ Makefile                                      |   4 +-
+ native/pw_children.c                          | 152 +++++++++++
+ native/pw_children.h                          |  77 ++++++
+ native/wine64_main.c                          |  28 ++
+ tests/test_build_wine_ps5.py                  |   6 +-
+ tests/test_pw_children.c                      | 251 ++++++++++++++++++
+ tests/test_pw_children_rules.c                | 158 +++++++++++
+ tests/test_pw_wine_threads.c                  |   5 +-
+ tools/build_native.sh                         |   2 +-
+ tools/build_wine_ps5.sh                       |  11 +-
+ ...ess-to-the-title-s-in-process-server.patch | 123 +++++++++
+ ...or-every-process-of-a-title-s-server.patch | 158 +++++++++++
+ ...tle-act-once-the-server-is-connected.patch |  65 +++++
+ ...e-title-in-a-headless-helper-process.patch | 156 +++++++++++
+ ...a-thread-of-a-title-s-helper-process.patch |  96 +++++++
+ wine/ps5/children/pw_children_rules.h         | 148 +++++++++++
+ wine/ps5/pw_wine_threads.c                    |   5 +-
+ wine/ps5/pw_wine_threads.h                    |   3 +-
+ 18 files changed, 1440 insertions(+), 8 deletions(-)
+ create mode 100644 native/pw_children.c
+ create mode 100644 native/pw_children.h
+ create mode 100644 tests/test_pw_children.c
+ create mode 100644 tests/test_pw_children_rules.c
+ create mode 100644 wine/patches/1155-ntdll-ps5-connect-a-helper-process-to-the-title-s-in-process-server.patch
+ create mode 100644 wine/patches/1156-ntdll-ps5-keep-one-syscall-dispatcher-slot-value-for-every-process-of-a-title-s-server.patch
+ create mode 100644 wine/patches/1157-ntdll-ps5-let-the-title-act-once-the-server-is-connected.patch
+ create mode 100644 wine/patches/1158-win32u-ps5-leave-the-display-to-the-title-in-a-headless-helper-process.patch
+ create mode 100644 wine/patches/1159-server-ps5-keep-system-apcs-for-a-thread-of-a-title-s-helper-process.patch
+ create mode 100644 wine/ps5/children/pw_children_rules.h
+
+diff --git a/Makefile b/Makefile
+index 48f808e..de89960 100644
+--- a/Makefile
++++ b/Makefile
+@@ -94,6 +94,8 @@ $(eval $(call test_rule,test_pw_media_rules,tests/test_pw_media_rules.c,))
+ $(eval $(call test_rule,test_pw_fd_loans,tests/test_pw_fd_loans.c,-pthread))
+ # PS5 PC Game Launcher (media, Wine patches 1179, 1180, 1186): the rules ported from GE-Proton.
+ $(eval $(call test_rule,test_pw_media_ge,tests/test_pw_media_ge.c,))
++$(eval $(call test_rule,test_pw_children_rules,tests/test_pw_children_rules.c,))
++$(eval $(call test_rule,test_pw_children,tests/test_pw_children.c native/pw_children.c,))
+ $(eval $(call test_rule,test_pw_session_state,tests/test_pw_session_state.c native/pw_session_state.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_game_ini,tests/test_pw_game_ini.c native/pw_game_ini.c,-D_DEFAULT_SOURCE))
+ $(eval $(call test_rule,test_pw_title_sandbox,tests/test_pw_title_sandbox.c native/pw_title_sandbox.c,))
+@@ -189,7 +191,7 @@ $(eval $(call test_rule,test_pw_screen_layout,tests/test_pw_screen_layout.c,-lm)
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw_netctl_ps5 test_pw_desktop_send test_pw_screen_layout test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+-	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense \
++	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+diff --git a/native/pw_children.c b/native/pw_children.c
+new file mode 100644
+index 0000000..02ca7eb
+--- /dev/null
++++ b/native/pw_children.c
+@@ -0,0 +1,152 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "pw_children.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/uio.h>
++#include <unistd.h>
++
++int pw_children_enabled(const char *value)
++{
++    return value && value[0] == '1' && !value[1];
++}
++
++int pw_children_send_fd(int channel, int fd, const void *message, size_t size)
++{
++    union { struct cmsghdr header; char space[CMSG_SPACE(sizeof(int))]; } control;
++    struct iovec io;
++    struct msghdr msg;
++    struct cmsghdr *cmsg;
++    ssize_t sent;
++
++    if (channel < 0 || fd < 0 || !message || !size || size > PW_CHILDREN_MESSAGE_MAX) {
++        errno = EINVAL;
++        return -1;
++    }
++    memset(&control, 0, sizeof(control));
++    memset(&msg, 0, sizeof(msg));
++    io.iov_base = (void *)message;
++    io.iov_len = size;
++    msg.msg_iov = &io;
++    msg.msg_iovlen = 1;
++    msg.msg_control = control.space;
++    msg.msg_controllen = sizeof(control.space);
++    cmsg = CMSG_FIRSTHDR(&msg);
++    cmsg->cmsg_level = SOL_SOCKET;
++    cmsg->cmsg_type = SCM_RIGHTS;
++    cmsg->cmsg_len = CMSG_LEN(sizeof(int));
++    memcpy(CMSG_DATA(cmsg), &fd, sizeof(int));
++    do sent = sendmsg(channel, &msg, 0);
++    while (sent < 0 && errno == EINTR);
++    if (sent < 0) return -1;
++    if ((size_t)sent != size) {
++        errno = EMSGSIZE;  /* a stream socket took part of it: the descriptor went with the first byte */
++        return -1;
++    }
++    return 0;
++}
++
++/* Closes every descriptor a control message carried. */
++static void close_received(struct msghdr *msg)
++{
++    for (struct cmsghdr *cmsg = CMSG_FIRSTHDR(msg); cmsg; cmsg = CMSG_NXTHDR(msg, cmsg)) {
++        if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS) continue;
++        size_t count = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
++        for (size_t i = 0; i < count; i++) {
++            int fd;
++            memcpy(&fd, CMSG_DATA(cmsg) + i * sizeof(int), sizeof(int));
++            if (fd >= 0) close(fd);
++        }
++    }
++}
++
++long pw_children_recv_fd(int channel, int *fd, void *message, size_t capacity)
++{
++    /* room for a few descriptors, so that a peer sending more is seen and refused */
++    union { struct cmsghdr header; char space[CMSG_SPACE(4 * sizeof(int))]; } control;
++    struct iovec io;
++    struct msghdr msg;
++    ssize_t got;
++    int found = -1, count = 0;
++
++    if (fd) *fd = -1;
++    if (channel < 0 || !fd || !message || !capacity) {
++        errno = EINVAL;
++        return -1;
++    }
++    memset(&control, 0, sizeof(control));
++    memset(&msg, 0, sizeof(msg));
++    io.iov_base = message;
++    io.iov_len = capacity;
++    msg.msg_iov = &io;
++    msg.msg_iovlen = 1;
++    msg.msg_control = control.space;
++    msg.msg_controllen = sizeof(control.space);
++#ifdef MSG_CMSG_CLOEXEC
++    const int flags = MSG_CMSG_CLOEXEC;
++#else
++    const int flags = 0;
++#endif
++    do got = recvmsg(channel, &msg, flags);
++    while (got < 0 && errno == EINTR);
++    if (got < 0) return -1;
++    if (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) {
++        close_received(&msg);
++        errno = EMSGSIZE;
++        return -1;
++    }
++    for (struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg); cmsg; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
++        if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS) continue;
++        size_t n = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
++        if (n >= 1 && count == 0) memcpy(&found, CMSG_DATA(cmsg), sizeof(int));
++        count += (int)n;
++    }
++    if (count > 1) {
++        close_received(&msg);
++        errno = EMSGSIZE;
++        return -1;
++    }
++    if (got == 0) {
++        /* the peer closed, or an empty datagram: a descriptor that came with it is not kept */
++        if (found >= 0) close(found);
++        return 0;
++    }
++    if (found >= 0) (void)fcntl(found, F_SETFD, FD_CLOEXEC);
++    *fd = found;
++    return (long)got;
++}
++
++int pw_children_prepare(PwChildren *children, const char *switch_value, const PwChildrenWine *wine)
++{
++    if (!children) return -1;
++    memset(children, 0, sizeof(*children));
++    children->enabled = pw_children_enabled(switch_value);
++    if (!children->enabled) return 0;
++    if (!wine || !wine->set_hook || !wine->dlopen || !wine->dlsym || !wine->hook)
++        return -1;
++    children->wine = *wine;
++    wine->set_hook(wine->hook);
++    children->hook_set = 1;
++    return 0;
++}
++
++int pw_children_server_connected(PwChildren *children, uint64_t now_ns)
++{
++    void *module;
++
++    if (!children || !children->hook_set) return -1;
++    children->server_ready = 1;
++    children->ready_ns = now_ns;
++    if (!(module = children->wine.dlopen(NULL, 2 /* RTLD_NOW */))) return -1;
++    children->server_connect = (int (*)(const char *))(uintptr_t)children->wine.dlsym(module, "pw_wineserver_connect");
++    return children->server_connect ? 0 : -1;
++}
++
++int pw_children_server_socket(const PwChildren *children)
++{
++    /* the server started with ntdll's first connection: no NLS directory now */
++    if (!children || !children->server_ready || !children->server_connect) return -1;
++    return children->server_connect(NULL);
++}
+diff --git a/native/pw_children.h b/native/pw_children.h
+new file mode 100644
+index 0000000..addd8be
+--- /dev/null
++++ b/native/pw_children.h
+@@ -0,0 +1,77 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_CHILDREN_H
++#define PW_CHILDREN_H
++/* PS5 PC Game Launcher (children, PEERS C39 P1): the title's side of helper
++ * processes on its in-process Wine server.
++ *
++ * P1 (runtime 0.2.0-ps5steam.23) only prepares: with PW_CHILDREN=1 in the
++ * game's environment the title resolves Wine's server-connected hook (Wine
++ * patch 1157) and the server's pw_wineserver_connect, and the hook marks the
++ * moment the server runs. Nothing is started yet; P2 starts helpers from the
++ * hook or on a game's CreateProcess (docs: DESIGN of C39 P2/P3).
++ *
++ * Here also the two pieces every helper start needs, host-tested:
++ * - one more client socket from the title's server (server_connect);
++ * - passing that socket, and a short message, to the helper over a Unix
++ *   socket (SCM_RIGHTS): pw_children_send_fd / pw_children_recv_fd.
++ * The title never forks (rfork_thread from a title panics the console's
++ * kernel); a helper is a separate process started another way (P2). */
++#include <stddef.h>
++#include <stdint.h>
++
++enum {
++    PW_CHILDREN_MESSAGE_MAX = 256,  /* bytes that travel with a descriptor */
++};
++
++/* The switch, as Wine reads it (wine/ps5/children/pw_children_rules.h): exactly "1". */
++int pw_children_enabled(const char *value);
++
++/* Sends fd and message (1..PW_CHILDREN_MESSAGE_MAX bytes; at least one byte
++ * must travel with a descriptor) over the Unix socket channel. 0, or -1 with
++ * errno (EINVAL for bad arguments; a partial send is EMSGSIZE). EINTR is retried. */
++int pw_children_send_fd(int channel, int fd, const void *message, size_t size);
++
++/* Receives one message of at most capacity bytes and the descriptor that came
++ * with it: the message's size (>0) with *fd set (-1 when none came), 0 when
++ * the peer closed or an empty message came (*fd -1: a descriptor that came with
++ * it is closed), -1 with errno. A truncated message or more than one
++ * descriptor is refused (EMSGSIZE), closing every descriptor received, so
++ * nothing leaks into the title's ~256 file budget. Received descriptors are
++ * close-on-exec. */
++long pw_children_recv_fd(int channel, int *fd, void *message, size_t capacity);
++
++/* What the title found in Wine; each pointer may be NULL (an older runtime). */
++typedef struct PwChildrenWine {
++    void (*set_hook)(void (*hook)(void));  /* __wine_ps5_set_server_connected_hook (ntdll.prx) */
++    /* Wine's own loader (ntdll.prx exports both): dlopen(NULL) is the handle that searches every
++     * module already loaded, so finding the server's export never loads a second server */
++    void *(*dlopen)(const char *path, int flags);
++    void *(*dlsym)(void *module, const char *name);
++    void (*hook)(void);                 /* the title's function for the hook */
++} PwChildrenWine;
++
++/* The title's state for helpers. */
++typedef struct PwChildren {
++    int enabled;                       /* PW_CHILDREN=1 */
++    int hook_set;                      /* Wine's server-connected hook is registered */
++    int server_ready;                  /* the hook ran: the server serves other connections */
++    int (*server_connect)(const char *nls_dir);  /* the server module's pw_wineserver_connect, once ready */
++    uint64_t ready_ns;                 /* when the hook ran (the title's clock), 0 before */
++    PwChildrenWine wine;
++} PwChildren;
++
++/* Prepares helpers when enabled: registers the hook. 0 when prepared or
++ * disabled (nothing done), -1 when enabled but Wine lacks a piece (an older
++ * runtime: the game then runs without helpers). */
++int pw_children_prepare(PwChildren *children, const char *switch_value, const PwChildrenWine *wine);
++
++/* From the title's hook, on Wine's main thread once the server runs: finds
++ * pw_wineserver_connect among the modules Wine loaded (the server module
++ * ntdll loaded; nothing is loaded here). 0 when a helper can be connected,
++ * -1 when not. */
++int pw_children_server_connected(PwChildren *children, uint64_t now_ns);
++
++/* One more client socket from the title's server, or -1 (not ready, or no server). */
++int pw_children_server_socket(const PwChildren *children);
++
++#endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index abbe44c..3675e1d 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -35,6 +35,7 @@
+ #include "pw_title_return.h"
+ #include "pw_data_mount.h"
+ #include "pw_file_limits.h"
++#include "pw_children.h"
+ #include "pw_audio_ps5.h"
+ #include "pw_pad_ps5.h"
+ #include "pw_hid_ps5.h"
+@@ -1156,6 +1157,20 @@ static void session_end(void)
+     }
+ }
+ 
++/* ---- helper processes (PS5 PC Game Launcher, children, PEERS C39 P1) ------------------------------------
++ * With PW_CHILDREN=1 in the game's environment (the app sets it from the profile; off by default) the title
++ * registers Wine's server-connected hook (Wine patch 1157) and, once the server runs, finds the server's
++ * pw_wineserver_connect: a helper process gets its connection from there (Wine patches 1155-1159,
++ * native/pw_children.h). P1 starts no helper yet; the hook only marks when the server is ready. */
++static PwChildren children;
++
++static void children_server_connected(void)
++{
++    const int status = pw_children_server_connected(&children, now_ns());
++
++    PS5LOG_LOG("PW_WINE64 children server_ready=1 connect=%d", status == 0);
++}
++
+ /* ---- the memory and frame guard (PS5 PC Game Launcher 0.2.0-ps5steam.19, memory_guard) ----------------
+  * About once a second the title reads the game's memory (src/pw_memory_guard.h) and whether frames still come.
+  * A warning shows the console's notification once; a stop mark held for stop_after_s, or no frame for
+@@ -2245,6 +2260,19 @@ int main(int argc, char **argv)
+         }
+         status = pw_wine_start_environment(&start, &config, &ops);
+         PS5LOG_LOG("PW_WINE64 environment status=%d", status);
++        /* PS5 PC Game Launcher (children): helper processes only with PW_CHILDREN=1 (the profile's env). */
++        {
++            const PwChildrenWine children_wine = {
++                .set_hook = (void (*)(void (*)(void)))(uintptr_t)pw_prx_lookup(start.descriptor,
++                                                                            "__wine_ps5_set_server_connected_hook"),
++                .dlopen = (void *(*)(const char *, int))(uintptr_t)pw_prx_lookup(start.descriptor, "dlopen"),
++                .dlsym = wine_dlsym_fn,
++                .hook = children_server_connected,
++            };
++            const int children_status = pw_children_prepare(&children, getenv("PW_CHILDREN"), &children_wine);
++            if (children.enabled)
++                PS5LOG_LOG("PW_WINE64 children enabled=1 status=%d hook=%d", children_status, children.hook_set);
++        }
+         /* The profile's [debug] env is in this process's environment now. */
+         /* PS5 PC Game Launcher (net, Wine 1142-1144): with PW_REAL_NETTABLES=1 the console's network for
+          * Wine's network tables (WINE_PS5_NETCTL); without it libSceNetCtl is not called. */
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index 61b268f..aba3611 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -160,7 +160,10 @@ def check_vk_runtime_staging() -> None:
+                                      ('net', 'iphlpapi', 'pw_netctl.h'),
+                                      ('win32u', 'win32u', 'pw_screen_layout.h'),
+                                      ('media', 'qasf', 'pw_media_ge.h'),
+-                                     ('media', 'winegstreamer', 'pw_media_ge.h')]:
++                                     ('media', 'winegstreamer', 'pw_media_ge.h'),
++                                     ('children', 'ntdll/unix', 'pw_children_rules.h'),
++                                     ('children', 'win32u', 'pw_children_rules.h'),
++                                     ('children', '../server', 'pw_children_rules.h')]:
+             if f'wine/ps5/{family}/' not in block:
+                 continue
+             original = base / f'wine/ps5/{family}/{name}'
+@@ -209,6 +212,7 @@ def check_vk_runtime_staging() -> None:
+     assert '"$root/wine/ps5/input/pw_xinput_hid.h"' in stamp
+     assert '"$root/wine/ps5/win32u/pw_screen_layout.h"' in stamp
+     assert '"$root/wine/ps5/media/pw_media_ge.h"' in stamp
++    assert '"$root/wine/ps5/children/pw_children_rules.h"' in stamp
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_pw_children.c b/tests/test_pw_children.c
+new file mode 100644
+index 0000000..4c92edf
+--- /dev/null
++++ b/tests/test_pw_children.c
+@@ -0,0 +1,251 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (children, PEERS C39 P1): the title's side of helper
++ * processes (native/pw_children.h) - the switch, a descriptor passed with a
++ * message over a Unix socket (SCM_RIGHTS) and nothing leaked when a peer
++ * sends too much, and the order of the server-connected hook. */
++#include "../native/pw_children.h"
++#include <assert.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <unistd.h>
++
++static int open_count(void)
++{
++    int count = 0;
++    for (int fd = 0; fd < 256; fd++)
++        if (fcntl(fd, F_GETFD) != -1) count++;
++    return count;
++}
++
++static void test_switch(void)
++{
++    assert(pw_children_enabled("1"));
++    assert(!pw_children_enabled(NULL));
++    assert(!pw_children_enabled(""));
++    assert(!pw_children_enabled("0"));
++    assert(!pw_children_enabled("11"));
++    assert(!pw_children_enabled("1 "));
++    assert(!pw_children_enabled("yes"));
++    assert(!pw_children_enabled("true"));
++}
++
++static void test_pass(int type)
++{
++    int pair[2], pipe_fds[2], got = -2;
++    char text[PW_CHILDREN_MESSAGE_MAX], byte = 0;
++    const char hello[] = "server 1";
++
++    if (socketpair(AF_UNIX, type, 0, pair)) {
++        assert(type != SOCK_STREAM);  /* macOS has no SOCK_SEQPACKET for AF_UNIX */
++        return;
++    }
++    assert(!pipe(pipe_fds));
++    assert(!pw_children_send_fd(pair[0], pipe_fds[1], hello, sizeof(hello)));
++    close(pipe_fds[1]);
++    memset(text, 0, sizeof(text));
++    assert(pw_children_recv_fd(pair[1], &got, text, sizeof(text)) == (long)sizeof(hello));
++    assert(!strcmp(text, hello));
++    assert(got >= 0);
++    assert(fcntl(got, F_GETFD) & FD_CLOEXEC);
++    /* the descriptor received is the pipe's write end */
++    assert(write(got, "x", 1) == 1);
++    assert(read(pipe_fds[0], &byte, 1) == 1 && byte == 'x');
++    close(got);
++    close(pipe_fds[0]);
++    /* a message without a descriptor: *fd is -1 */
++    assert(send(pair[0], "m", 1, 0) == 1);
++    assert(pw_children_recv_fd(pair[1], &got, text, sizeof(text)) == 1 && got == -1 && text[0] == 'm');
++    /* the peer closed */
++    close(pair[0]);
++    assert(pw_children_recv_fd(pair[1], &got, text, sizeof(text)) == 0 && got == -1);
++    close(pair[1]);
++}
++
++/* Two descriptors in one message: refused, both closed in the receiver. */
++static void test_too_many(void)
++{
++    int pair[2], a[2], got = 5, before;
++    char text[16];
++    union { struct cmsghdr header; char space[CMSG_SPACE(2 * sizeof(int))]; } control;
++    struct iovec io = { (void *)"zz", 2 };
++    struct msghdr msg;
++
++    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
++    assert(!pipe(a));
++    memset(&control, 0, sizeof(control));
++    memset(&msg, 0, sizeof(msg));
++    msg.msg_iov = &io;
++    msg.msg_iovlen = 1;
++    msg.msg_control = control.space;
++    msg.msg_controllen = sizeof(control.space);
++    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
++    cmsg->cmsg_level = SOL_SOCKET;
++    cmsg->cmsg_type = SCM_RIGHTS;
++    cmsg->cmsg_len = CMSG_LEN(2 * sizeof(int));
++    memcpy(CMSG_DATA(cmsg), a, 2 * sizeof(int));
++    assert(sendmsg(pair[0], &msg, 0) == 2);
++    close(a[0]);
++    close(a[1]);
++    before = open_count();
++    errno = 0;
++    assert(pw_children_recv_fd(pair[1], &got, text, sizeof(text)) == -1 && errno == EMSGSIZE && got == -1);
++    assert(open_count() == before);  /* the two received copies were closed */
++    close(pair[0]);
++    close(pair[1]);
++}
++
++/* A datagram longer than the buffer: refused, its descriptor closed. */
++static void test_truncated(void)
++{
++    int pair[2], p[2], got = 5, before;
++    char text[4];
++    const char longer[] = "longer than four";
++
++    assert(!socketpair(AF_UNIX, SOCK_DGRAM, 0, pair));
++    assert(!pipe(p));
++    assert(!pw_children_send_fd(pair[0], p[0], longer, sizeof(longer)));
++    close(p[0]);
++    before = open_count();
++    errno = 0;
++    assert(pw_children_recv_fd(pair[1], &got, text, sizeof(text)) == -1 && errno == EMSGSIZE && got == -1);
++    assert(open_count() == before);
++    close(p[1]);
++    close(pair[0]);
++    close(pair[1]);
++}
++
++/* An empty datagram with a descriptor: 0 like a closed peer, the descriptor closed, not leaked. */
++static void test_empty_with_fd(void)
++{
++    int pair[2], p[2], got = 5, before;
++    char text[8];
++    union { struct cmsghdr header; char space[CMSG_SPACE(sizeof(int))]; } control;
++    struct iovec io = { (void *)"", 0 };
++    struct msghdr msg;
++
++    assert(!socketpair(AF_UNIX, SOCK_DGRAM, 0, pair));
++    assert(!pipe(p));
++    memset(&control, 0, sizeof(control));
++    memset(&msg, 0, sizeof(msg));
++    msg.msg_iov = &io;
++    msg.msg_iovlen = 1;
++    msg.msg_control = control.space;
++    msg.msg_controllen = sizeof(control.space);
++    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
++    cmsg->cmsg_level = SOL_SOCKET;
++    cmsg->cmsg_type = SCM_RIGHTS;
++    cmsg->cmsg_len = CMSG_LEN(sizeof(int));
++    memcpy(CMSG_DATA(cmsg), &p[0], sizeof(int));
++    if (sendmsg(pair[0], &msg, 0) == 0) {  /* a host that refuses an empty datagram has nothing to test */
++        close(p[0]);
++        before = open_count();
++        assert(pw_children_recv_fd(pair[1], &got, text, sizeof(text)) == 0 && got == -1);
++        assert(open_count() == before);  /* the received copy was closed */
++    } else close(p[0]);
++    close(p[1]);
++    close(pair[0]);
++    close(pair[1]);
++}
++
++static void test_arguments(void)
++{
++    int pair[2], got;
++    char big[PW_CHILDREN_MESSAGE_MAX + 1], text[8];
++
++    memset(big, 'a', sizeof(big));
++    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
++    errno = 0; assert(pw_children_send_fd(-1, 0, "a", 1) == -1 && errno == EINVAL);
++    errno = 0; assert(pw_children_send_fd(pair[0], -1, "a", 1) == -1 && errno == EINVAL);
++    errno = 0; assert(pw_children_send_fd(pair[0], 0, NULL, 1) == -1 && errno == EINVAL);
++    errno = 0; assert(pw_children_send_fd(pair[0], 0, "a", 0) == -1 && errno == EINVAL);
++    errno = 0; assert(pw_children_send_fd(pair[0], 0, big, sizeof(big)) == -1 && errno == EINVAL);
++    assert(!pw_children_send_fd(pair[0], 0, big, PW_CHILDREN_MESSAGE_MAX));  /* the most allowed */
++    errno = 0; assert(pw_children_recv_fd(-1, &got, text, sizeof(text)) == -1 && errno == EINVAL);
++    errno = 0; assert(pw_children_recv_fd(pair[1], NULL, text, sizeof(text)) == -1 && errno == EINVAL);
++    errno = 0; assert(pw_children_recv_fd(pair[1], &got, NULL, 1) == -1 && errno == EINVAL && got == -1);
++    errno = 0; assert(pw_children_recv_fd(pair[1], &got, text, 0) == -1 && errno == EINVAL);
++    close(pair[0]);
++    close(pair[1]);
++}
++
++/* ---- the hook's order, with a fake Wine ---- */
++static void (*registered)(void);
++static int dlopen_calls, connect_calls, have_connect = 1;
++static const char *last_nls = "unset";
++static char module_token;
++
++static void fake_set_hook(void (*hook)(void)) { registered = hook; }
++static void *fake_dlopen(const char *path, int flags)
++{
++    dlopen_calls++;
++    assert(flags == 2);
++    return path ? NULL : &module_token;  /* only the handle of the modules already loaded */
++}
++static void *fake_dlsym(void *module, const char *name)
++{
++    assert(module == &module_token);
++    return have_connect && !strcmp(name, "pw_wineserver_connect") ? (void *)0x1 : NULL;
++}
++static int fake_connect(const char *nls)
++{
++    connect_calls++;
++    last_nls = nls;
++    return 42;
++}
++static void title_hook(void) {}
++
++static void test_prepare(void)
++{
++    PwChildren children;
++    PwChildrenWine wine = { fake_set_hook, fake_dlopen, fake_dlsym, title_hook };
++    PwChildrenWine missing = wine;
++
++    /* off: nothing registered, nothing loaded */
++    registered = NULL;
++    assert(pw_children_prepare(&children, NULL, &wine) == 0 && !children.enabled && !children.hook_set);
++    assert(pw_children_prepare(&children, "0", &wine) == 0 && !children.enabled);
++    assert(!registered && dlopen_calls == 0);
++    assert(pw_children_server_connected(&children, 5) == -1 && !children.server_ready);
++    assert(pw_children_server_socket(&children) == -1);
++    /* on, but an older runtime without the hook: no helpers */
++    missing.set_hook = NULL;
++    assert(pw_children_prepare(&children, "1", &missing) == -1 && children.enabled && !children.hook_set);
++    missing = wine; missing.dlopen = NULL;
++    assert(pw_children_prepare(&children, "1", &missing) == -1);
++    assert(pw_children_prepare(&children, "1", NULL) == -1);
++    assert(!registered && dlopen_calls == 0);
++    /* on: the hook is registered at once, the server module is loaded only once it runs */
++    assert(pw_children_prepare(&children, "1", &wine) == 0 && children.hook_set && registered == title_hook);
++    assert(dlopen_calls == 0 && pw_children_server_socket(&children) == -1);
++    assert(pw_children_server_connected(&children, 1234) == 0);
++    assert(children.server_ready && children.ready_ns == 1234 && dlopen_calls == 1);
++    children.server_connect = fake_connect;  /* the fake dlsym's pointer stands for the export */
++    assert(pw_children_server_socket(&children) == 42 && connect_calls == 1 && last_nls == NULL);
++    /* a server module without the export */
++    have_connect = 0;
++    assert(pw_children_prepare(&children, "1", &wine) == 0);
++    assert(pw_children_server_connected(&children, 1) == -1 && children.server_ready);
++    assert(pw_children_server_socket(&children) == -1);
++    /* no hook registered: the hook's function finds nothing to do */
++    have_connect = 1;
++    memset(&children, 0, sizeof(children));
++    assert(pw_children_server_connected(&children, 1) == -1 && !children.server_ready);
++    assert(pw_children_prepare(NULL, "1", &wine) == -1);
++}
++
++int main(void)
++{
++    test_switch();
++    test_pass(SOCK_STREAM);
++    test_pass(SOCK_SEQPACKET);
++    test_too_many();
++    test_truncated();
++    test_empty_with_fd();
++    test_arguments();
++    test_prepare();
++    puts("pw_children: ok");
++    return 0;
++}
+diff --git a/tests/test_pw_children_rules.c b/tests/test_pw_children_rules.c
+new file mode 100644
+index 0000000..1197cf0
+--- /dev/null
++++ b/tests/test_pw_children_rules.c
+@@ -0,0 +1,158 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (children, PEERS C39 P1, Wine patches 1155-1159): the
++ * rules of helper processes on the title's server
++ * (wine/ps5/children/pw_children_rules.h) - who is a title, a helper or
++ * neither, the server socket's number, headless only for a helper, the
++ * syscall slot's layout and its jump, and which threads keep a system APC. */
++#include "../wine/ps5/children/pw_children_rules.h"
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <unistd.h>
++
++static void test_switches(void)
++{
++    assert(pw_children_switch_on("1"));
++    assert(!pw_children_switch_on(NULL) && !pw_children_switch_on("") && !pw_children_switch_on("0"));
++    assert(!pw_children_switch_on("10") && !pw_children_switch_on(" 1") && !pw_children_switch_on("on"));
++
++    /* neither: no switch, no socket - the .22 behaviour */
++    assert(pw_children_role(NULL, NULL) == PW_CHILDREN_OFF);
++    assert(pw_children_role("0", NULL) == PW_CHILDREN_OFF);
++    assert(pw_children_role("", "") == PW_CHILDREN_OFF);
++    assert(pw_children_role("yes", NULL) == PW_CHILDREN_OFF);
++    /* the title */
++    assert(pw_children_role("1", NULL) == PW_CHILDREN_TITLE);
++    assert(pw_children_role("1", "") == PW_CHILDREN_TITLE);
++    /* a helper, whatever the switch; even a socket that does not parse (ntdll stops on it) */
++    assert(pw_children_role(NULL, "7") == PW_CHILDREN_CHILD);
++    assert(pw_children_role("1", "7") == PW_CHILDREN_CHILD);
++    assert(pw_children_role(NULL, "x") == PW_CHILDREN_CHILD);
++
++    /* headless only for a helper */
++    assert(pw_children_headless("1", "7"));
++    assert(!pw_children_headless("1", NULL));
++    assert(!pw_children_headless("1", ""));
++    assert(!pw_children_headless("0", "7"));
++    assert(!pw_children_headless(NULL, "7"));
++    assert(!pw_children_headless("true", "7"));
++}
++
++static void test_parse_fd(void)
++{
++    assert(pw_children_parse_fd("0") == 0);
++    assert(pw_children_parse_fd("3") == 3);
++    assert(pw_children_parse_fd("007") == 7);
++    assert(pw_children_parse_fd("255") == 255);
++    assert(pw_children_parse_fd("65535") == 65535);
++    assert(pw_children_parse_fd("65536") == -1);
++    assert(pw_children_parse_fd("99999") == -1);
++    assert(pw_children_parse_fd("100000") == -1);
++    assert(pw_children_parse_fd("99999999999999999999") == -1);
++    assert(pw_children_parse_fd(NULL) == -1);
++    assert(pw_children_parse_fd("") == -1);
++    assert(pw_children_parse_fd("-1") == -1);
++    assert(pw_children_parse_fd("+3") == -1);
++    assert(pw_children_parse_fd("3x") == -1);   /* atoi took it as 3 */
++    assert(pw_children_parse_fd(" 3") == -1);
++    assert(pw_children_parse_fd("3 ") == -1);
++    assert(pw_children_parse_fd("0x10") == -1);
++}
++
++static void test_slot(void)
++{
++    const uintptr_t usd = 0x7ffe0000u;
++
++    /* 4 KiB hosts: Wine's private slot page, helpers or not */
++    assert(pw_children_slot_mode(4096, 4096, 0) == PW_CHILDREN_SLOT_PRIVATE);
++    assert(pw_children_slot_mode(4096, 4096, 1) == PW_CHILDREN_SLOT_PRIVATE);
++    /* the console's 16 KiB pages: 0530 without helpers, the jump with them */
++    assert(pw_children_slot_mode(16384, 4096, 0) == PW_CHILDREN_SLOT_USD);
++    assert(pw_children_slot_mode(16384, 4096, 1) == PW_CHILDREN_SLOT_JUMP);
++    /* three pages must fit the USD's 64 KiB block */
++    assert(pw_children_slot_mode(8192, 4096, 1) == PW_CHILDREN_SLOT_JUMP);
++    assert(pw_children_slot_mode(21845, 4096, 1) == PW_CHILDREN_SLOT_JUMP);
++    assert(pw_children_slot_mode(21846, 4096, 1) == PW_CHILDREN_SLOT_USD);
++    assert(pw_children_slot_mode(65536, 4096, 1) == PW_CHILDREN_SLOT_USD);
++    assert(pw_children_slot_mode(65536, 4096, 0) == PW_CHILDREN_SLOT_USD);
++
++    /* the layout on the console: USD 0x7ffe0000, jump 0x7ffe4000, target 0x7ffe8000, all in the block */
++    assert(pw_children_jump_address(usd, 16384) == 0x7ffe4000u);
++    assert(pw_children_target_address(usd, 16384) == 0x7ffe8000u);
++    assert(pw_children_target_address(usd, 16384) + 16384 <= usd + PW_CHILDREN_USD_BLOCK);
++    /* the slot (USD + 4 KiB) is in the USD's own host page, not in the jump's */
++    assert(usd + 4096 < pw_children_jump_address(usd, 16384));
++
++    /* the jump's bytes: ff 25 and the displacement from the end of the instruction */
++    {
++        unsigned char code[PW_CHILDREN_JUMP_BYTES];
++        int32_t disp;
++        assert(!pw_children_jump_encode(code, 0x7ffe4000u, 0x7ffe8000u));
++        assert(code[0] == 0xff && code[1] == 0x25);
++        memcpy(&disp, code + 2, 4);
++        assert(disp == 0x4000 - 6);
++        assert(code[2] == 0xfa && code[3] == 0x3f && code[4] == 0 && code[5] == 0);  /* little-endian 0x3ffa */
++        /* backwards and at the limits of a 32-bit displacement */
++        assert(!pw_children_jump_encode(code, 0x10000, 0x8000));
++        memcpy(&disp, code + 2, 4);
++        assert(disp == -0x8006);
++        assert(!pw_children_jump_encode(code, 0x1000, 0x1000 + 6 + (uintptr_t)INT32_MAX));
++        assert(pw_children_jump_encode(code, 0x1000, 0x1000 + 6 + (uintptr_t)INT32_MAX + 1) == -1);
++        assert(!pw_children_jump_encode(code, (uintptr_t)1 << 40, ((uintptr_t)1 << 40) + 6 - 0x80000000u));
++        assert(pw_children_jump_encode(code, (uintptr_t)1 << 40, ((uintptr_t)1 << 40) + 5 - 0x80000000u) == -1);
++    }
++}
++
++#if defined(__x86_64__)
++/* The jump really jumps: a page with the bytes, the target behind it, called as the PE thunks call the slot. */
++static int reached(int value) { return value * 3; }
++static void test_jump_runs(void)
++{
++    const size_t page = (size_t)sysconf(_SC_PAGESIZE);
++    unsigned char *block = mmap(NULL, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    void **target;
++    int (*call)(int);
++
++    if (block == MAP_FAILED) return;
++    target = (void **)(block + page);
++    if (pw_children_jump_encode(block, (uintptr_t)block, (uintptr_t)target)) { munmap(block, 2 * page); return; }
++    *target = (void *)(uintptr_t)reached;
++    if (mprotect(block, page, PROT_READ | PROT_EXEC)) { munmap(block, 2 * page); return; }  /* W^X host: skip */
++    call = (int (*)(int))(uintptr_t)block;
++    assert(call(14) == 42);
++    munmap(block, 2 * page);
++    puts("pw_children_rules: the jump ran");
++}
++#endif
++
++static void test_apc(void)
++{
++    const long title = 1000;
++
++    /* the title's own threads: never remote, so a failed signal gives up as before */
++    assert(!pw_children_remote_thread(title, 1001, title));
++    assert(!pw_children_keep_system_apc(0, pw_children_remote_thread(title, 1001, title)));
++    assert(pw_children_keep_system_apc(1, pw_children_remote_thread(title, 1001, title)));
++    /* a dead thread (send_thread_signal set -1 on ESRCH): never kept */
++    assert(!pw_children_remote_thread(-1, -1, title));
++    assert(!pw_children_remote_thread(2000, -1, title));
++    assert(!pw_children_remote_thread(-1, 2001, title));
++    /* a live thread of a helper: kept */
++    assert(pw_children_remote_thread(2000, 2001, title));
++    assert(pw_children_keep_system_apc(0, 1));
++    assert(pw_children_keep_system_apc(1, 1));
++}
++
++int main(void)
++{
++    test_switches();
++    test_parse_fd();
++    test_slot();
++#if defined(__x86_64__)
++    test_jump_runs();
++#endif
++    test_apc();
++    puts("pw_children_rules: ok");
++    return 0;
++}
+diff --git a/tests/test_pw_wine_threads.c b/tests/test_pw_wine_threads.c
+index 6b7f037..72fc39b 100644
+--- a/tests/test_pw_wine_threads.c
++++ b/tests/test_pw_wine_threads.c
+@@ -50,9 +50,10 @@ int main(void)
+         assert(pw_wine_thread_set_priority(7,policy,param.sched_priority)==ESRCH);
+     }
+ 
+-    /* Unknown ids and other processes are ESRCH. */
++    /* An unknown id is ESRCH; another process (a helper on the server, Wine
++     * patch 1155) is EPERM, since its threads are alive but not in this table. */
+     errno=0;assert(pw_wine_thread_kill(getpid(),7,SIGUSR1)==-1 && errno==ESRCH);
+-    errno=0;assert(pw_wine_thread_kill(getpid()+1,4242,SIGUSR1)==-1 && errno==ESRCH);
++    errno=0;assert(pw_wine_thread_kill(getpid()+1,4242,SIGUSR1)==-1 && errno==EPERM);
+ 
+     /* Registering an id again replaces it; unregistering removes it. */
+     assert(!pw_wine_thread_register(4242,pthread_self()));
+diff --git a/tools/build_native.sh b/tools/build_native.sh
+index a0b950c..30a9b70 100755
+--- a/tools/build_native.sh
++++ b/tools/build_native.sh
+@@ -158,7 +158,7 @@ sources=(
+     native/pw_lapy_elevation.c native/pw_title_return.c native/pw_file_limits.c
+     native/pw_wine_display.c native/pw_wine_library.c native/pw_hid_ps5.c native/pw_wine_prefix.c native/pw_stall.c native/pw_game_ini.c native/pw_title_sandbox.c
+     native/pw_session_state.c src/pw_memory_guard.c native/pw_overlay.c native/pw_url_overlay.c native/pw_url_qr.c
+-    native/pw_display_quiesce.c native/pw_netctl_ps5.c
++    native/pw_display_quiesce.c native/pw_netctl_ps5.c native/pw_children.c
+     src/pw_result.c src/pw_wine_start.c src/pw_wine_launch.c src/pw_game_profile.c src/pw_prefix_temp.c
+     src/pw_app_profile.c src/pw_profile_catalog.c src/pw_launcher_render.c src/pw_present.c
+     src/pw_pad.c src/pw_hid.c src/pw_spinner.c src/pw_script_input.c src/pw_tsc_calibrate.c
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index fb0be97..bc5cc21 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -419,6 +419,13 @@ for dir in qasf winegstreamer; do
+     cp "$root/wine/ps5/media/pw_media_ge.h" "$tree/dlls/$dir/pw_media_ge.h" ||
+         fail "cannot stage the GE video rules for $dir"
+ done
++# PS5 PC Game Launcher (children, Wine patches 1155-1159): helper processes on the title's server - the role, the
++# server socket's number, the syscall slot's jump (ntdll's server.c, signal_x86_64.c), headless (win32u's ps5drv.c)
++# and the system APCs kept for a helper's threads (the server's thread.c). Included under __PROSPERO__ only.
++for dir in dlls/ntdll/unix dlls/win32u server; do
++    cp "$root/wine/ps5/children/pw_children_rules.h" "$tree/$dir/pw_children_rules.h" ||
++        fail "cannot stage the helper processes' rules"
++done
+ 
+ cflags=${CFLAGS:--g -O2}
+ 
+@@ -442,7 +449,8 @@ stamp=$(
+           "$root/wine/ps5/files/pw_fd_loans.h" \
+           "$root"/wine/ps5/threads/*.h \
+           "$root/wine/ps5/input/pw_mapvk.h" "$root/wine/ps5/input/pw_xinput_hid.h" \
+-          "$root/wine/ps5/media/pw_media_ge.h"; } | sha256sum | cut -c1-64)
++          "$root/wine/ps5/media/pw_media_ge.h" \
++          "$root/wine/ps5/children/pw_children_rules.h"; } | sha256sum | cut -c1-64)
+ build=$work/build
+ if [ ! -f "$build/Makefile" ] || [ "$(cat "$build/.prospero-stamp" 2>/dev/null)" != "$stamp" ]; then
+     rm -rf "$build"
+@@ -595,6 +603,7 @@ if [ "$prx_status" = 0 ]; then
+         pw_wine_set_audio_sink pw_wine_audio_available pw_wine_audio_output \
+         __wine_virtual_stats __wine_virtual_fault_top __wine_ps5_thread_dump __wine_ps5_set_output_sink __wine_ps5_memory_stats pw_cwd_set \
+         __wine_ps5_set_segv_hook __wine_ps5_set_segv_unresolved_hook pw_wine_set_display_release pw_wine_release_display \
++        __wine_ps5_set_server_connected_hook \
+         --optional-from "$build/dlls/ntdll/ntdll.so" --nm "$sdk/bin/prospero-nm" \
+         --optional-export __wine_prospero_native_wow64_caps
+     python3 "$root/tools/gen_prx_descriptor.py" "$prx/obj/win32u_desc.c" __wine_unix_lib_init
+diff --git a/wine/patches/1155-ntdll-ps5-connect-a-helper-process-to-the-title-s-in-process-server.patch b/wine/patches/1155-ntdll-ps5-connect-a-helper-process-to-the-title-s-in-process-server.patch
+new file mode 100644
+index 0000000..a37d906
+--- /dev/null
++++ b/wine/patches/1155-ntdll-ps5-connect-a-helper-process-to-the-title-s-in-process-server.patch
+@@ -0,0 +1,123 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Mon, 9 Nov 2026 22:00:00 +0100
++Subject: [PATCH] ntdll: PS5: Connect a helper process to the title's
++ in-process server.
++
++A title can run a second process beside itself, and the in-process server
++(patch 0110) accepts a client on any socket it made, whichever process
++holds the other end. A second process therefore needs no server of its
++own: the title asks its server for one more connection
++(pw_wineserver_connect) and passes the socket down (SCM_RIGHTS).
++
++WINE_PS5_SERVER_FD names that socket. With it set, ntdll loads no server
++module and uses the descriptor as its connection. Every request then goes
++through the socket: no direct calls (0770), no shared mutex words
++(0810/0820) or shared event/semaphore words (0885-0888), and no thread
++table, all of which need the server in the same process. The listings kept
++for names a search missed (0890) are off, because the server counts its
++name changes in the title's process.
++
++The server signals threads through a table in its own process, so it
++cannot interrupt a thread of the second process; system APCs still reach
++that thread at its next wait on the server (patch 1159).
++
++ps5_children_role() reads the role once: the title with PW_CHILDREN=1
++(exactly "1"), a helper (WINE_PS5_SERVER_FD set) or neither, and logs one
++line when it is not "neither". The rules are in
++wine/ps5/children/pw_children_rules.h (host test test_pw_children_rules):
++the descriptor must be decimal 0-65535 (Playden's atoi took "3x" as 3).
++
++Games: none yet on their own; this is the base of helper processes (PEERS
++C39: CEF sub-processes of Antstream Arcade, a Steam client beside Team
++Fortress 2). Switch: without WINE_PS5_SERVER_FD and PW_CHILDREN nothing
++changes (a game's process connects exactly as in 0.2.0-ps5steam.22).
++
++Ported to PS5 PC Game Launcher as Wine patch 1155 from Playden
++(leolobato/prospero-win 3c436a8, wine/patches/1011-ntdll-ps5-connect-to-a-server-in-another-process-of-the-title.patch),
++adapted: strict descriptor parsing, the role helper with its log line
++(LGPL-2.1-or-later).
++---
++ dlls/ntdll/unix/server.c       | 48 ++++++++++++++++++++++++++++++++++
++ dlls/ntdll/unix/unix_private.h |  2 ++
++ 2 files changed, 50 insertions(+)
++
++diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
++index 92ae9c3..b8a409f 100644
++--- a/dlls/ntdll/unix/server.c
+++++ b/dlls/ntdll/unix/server.c
++@@ -1944,6 +1944,33 @@ static void share_name_changes( void *module )
++     pw_cwd_listings_enable( enable );
++     fprintf( stderr, "wine-ps5: directory listings for missed names: %s\n", enable ? "on" : "off" );
++ }
+++
+++#include "pw_children_rules.h"
+++
+++/***********************************************************************
+++ *           ps5_children_role
+++ *
+++ * PS5 PC Game Launcher (children, PEERS C39): whether this process is the
+++ * title that lets helper processes on its server (PW_CHILDREN=1), such a
+++ * process (WINE_PS5_SERVER_FD) or neither (wine/ps5/children/pw_children_rules.h).
+++ * Read once; one line when it is not "neither".
+++ */
+++int ps5_children_role(void)
+++{
+++    static int role = -1;
+++
+++    if (role == -1)
+++    {
+++        int found = pw_children_role( getenv( PW_CHILDREN_ENV ), getenv( PW_CHILDREN_SERVER_FD_ENV ) );
+++
+++        if (found == PW_CHILDREN_TITLE)
+++            fprintf( stderr, "wine-ps5: PW_CHILDREN=1: helper processes may run on this title's server\n" );
+++        else if (found == PW_CHILDREN_CHILD)
+++            fprintf( stderr, "wine-ps5: a helper process on the title's server\n" );
+++        role = found;
+++    }
+++    return role;
+++}
++ #endif
++ 
++ /***********************************************************************
++@@ -1960,6 +1987,27 @@ static int connect_inprocess_server(void)
++     int (*connect_server)( const char * );
++     int fd;
++ 
+++#ifdef __PROSPERO__
+++    /* A helper process of a title (Wine patch 1155, PEERS C39): the title's
+++     * in-process server made this connection and the title passed the socket
+++     * down. There is no server module to load: every request goes through
+++     * the socket, with none of the shortcuts that need the server in this
+++     * process (direct calls, shared mutex and sync words, the thread table),
+++     * and no listings kept for missed names, whose changes the server counts
+++     * in the title's process. */
+++    if (ps5_children_role() == PW_CHILDREN_CHILD)
+++    {
+++        const char *value = getenv( PW_CHILDREN_SERVER_FD_ENV );
+++
+++        fd = pw_children_parse_fd( value );
+++        if (fd < 0 || fcntl( fd, F_GETFD ) == -1)
+++            fatal_error( "WINE_PS5_SERVER_FD does not name an open descriptor: %s\n", value );
+++        pw_cwd_listings_enable( 0 );
+++        fprintf( stderr, "wine-ps5: server in the title's main process, socket %d\n", fd );
+++        return fd;
+++    }
+++#endif
+++
++     if (dladdr( connect_inprocess_server, &info ) && info.dli_fname) dir = strdup( info.dli_fname );
++     if (dir && (p = strrchr( dir, '/' ))) *p = 0;
++     else
++diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
++index c6e6aa7..8fae9ce 100644
++--- a/dlls/ntdll/unix/unix_private.h
+++++ b/dlls/ntdll/unix/unix_private.h
++@@ -272,6 +272,8 @@ struct pw_sample_out
++ };
++ extern BOOL pw_sample_threads( const pthread_t *threads, const DWORD *tids, unsigned int count,
++                                unsigned int wait_ms, struct pw_sample_out *out );
+++/* PS5 PC Game Launcher (children, Wine patch 1155): PW_CHILDREN_OFF, _TITLE or _CHILD */
+++extern int ps5_children_role(void);
++ #endif
++ extern void server_leave_uninterrupted_section( pthread_mutex_t *mutex, sigset_t *sigset );
++ extern unsigned int server_select( const union select_op *select_op, data_size_t size, UINT flags,
+diff --git a/wine/patches/1156-ntdll-ps5-keep-one-syscall-dispatcher-slot-value-for-every-process-of-a-title-s-server.patch b/wine/patches/1156-ntdll-ps5-keep-one-syscall-dispatcher-slot-value-for-every-process-of-a-title-s-server.patch
+new file mode 100644
+index 0000000..760f265
+--- /dev/null
++++ b/wine/patches/1156-ntdll-ps5-keep-one-syscall-dispatcher-slot-value-for-every-process-of-a-title-s-server.patch
+@@ -0,0 +1,158 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Mon, 9 Nov 2026 22:00:00 +0100
++Subject: [PATCH] ntdll: PS5: Keep one syscall dispatcher slot value for every
++ process of a title's server.
++
++With host pages larger than 4 KiB the dispatcher slot at 0x7ffe1000 is
++part of the host page that holds KUSER_SHARED_DATA (patch 0530), a view of
++the server's USD section. Every process of the server maps that section,
++so with a helper process (patch 1155) they all write the same slot, each
++with the address of its own dispatcher. A second process that loads ntdll
++at another address then leaves the first one calling into unmapped memory
++at its next system call (PC5's helper processes crashed this way).
++
++With helpers (PW_CHILDREN=1 in the title, WINE_PS5_SERVER_FD in a helper)
++the slot holds the address of a jump that every process maps for itself
++at the same place, in the two host pages after the USD's: "jmp *target",
++and the target in a writable page behind it. The slot gets the same value
++from every process, and each process keeps its dispatcher address, and
++the switch to the instrumentation dispatcher, in its own target. Nothing
++else is mapped in the 64 KiB block that starts with the USD; host pages
++over 21 KiB keep 0530's slot (the three pages would not fit). A single
++step that stops on the jump is handled like one that stops on the
++dispatcher's first instruction, since the state is the same. One line is
++logged with the jump's address.
++
++Only ntdll's unix side changes: the thunks in the PE modules still call
++through 0x7ffe1000. Hosts with 4 KiB pages keep their private slot page.
++The layout and the jump's bytes are in wine/ps5/children/pw_children_rules.h
++(host test test_pw_children_rules).
++
++Switch: off without PW_CHILDREN=1 and WINE_PS5_SERVER_FD - the slot holds
++the dispatcher's address as in 0.2.0-ps5steam.22.
++
++Ported to PS5 PC Game Launcher as Wine patch 1156 from Playden
++(leolobato/prospero-win 3c436a8, wine/patches/1012-ntdll-one-syscall-dispatcher-slot-value-for-every-process.patch;
++MihawkOS carries the same change as its Wine 2300), adapted: only with
++helper processes, the layout check (LGPL-2.1-or-later).
++---
++ dlls/ntdll/unix/signal_x86_64.c | 67 ++++++++++++++++++++++++++++++++-
++ 1 file changed, 66 insertions(+), 1 deletion(-)
++
++diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
++index 17a4c2d..8045568 100644
++--- a/dlls/ntdll/unix/signal_x86_64.c
+++++ b/dlls/ntdll/unix/signal_x86_64.c
++@@ -27,6 +27,7 @@
++ #include "config.h"
++ 
++ #include <assert.h>
+++#include <errno.h>
++ #include <pthread.h>
++ #include <signal.h>
++ #include <dlfcn.h>
++@@ -85,6 +86,7 @@ extern void _thread_set_tsd_base(uint64_t);
++ #include "unix_private.h"
++ #ifdef __PROSPERO__
++ #include "pw_debug_regs.h"
+++#include "pw_children_rules.h"
++ #endif
++ #include "wine/debug.h"
++ 
++@@ -678,6 +680,14 @@ static inline struct thread_data *get_current_thread_data(void)
++ 
++ extern void __wine_syscall_dispatcher_instrumentation(void);
++ static void *instrumentation_callback;
+++#ifdef __PROSPERO__
+++/* PS5 PC Game Launcher (children, Wine patch 1156): where this process keeps
+++ * its dispatcher's address, and the jump that reads it, when the fixed slot
+++ * is shared with the other processes of the title's server
+++ * (see signal_init_process); NULL otherwise. */
+++static void **syscall_dispatcher_target;
+++static void *syscall_dispatcher_jump;
+++#endif
++ static pthread_mutex_t instrumentation_callback_mutex = PTHREAD_MUTEX_INITIALIZER;
++ 
++ void set_process_instrumentation_callback( void *callback )
++@@ -686,6 +696,9 @@ void set_process_instrumentation_callback( void *callback )
++     sigset_t sigset;
++     void *old;
++ 
+++#ifdef __PROSPERO__
+++    if (syscall_dispatcher_target) ptr = syscall_dispatcher_target;
+++#endif
++     server_enter_uninterrupted_section( &instrumentation_callback_mutex, &sigset );
++     old = InterlockedExchangePointer( &instrumentation_callback, callback );
++     if (!old && callback)      InterlockedExchangePointer( ptr, __wine_syscall_dispatcher_instrumentation );
++@@ -2468,7 +2481,12 @@ static BOOL handle_syscall_trap( struct thread_data *data, ucontext_t *sigcontex
++     /* disallow single-stepping through a syscall */
++ 
++     if ((void *)RIP_sig( sigcontext ) == __wine_syscall_dispatcher
++-        || (void *)RIP_sig( sigcontext ) == __wine_syscall_dispatcher_instrumentation)
+++        || (void *)RIP_sig( sigcontext ) == __wine_syscall_dispatcher_instrumentation
+++#ifdef __PROSPERO__
+++        /* the per-process jump (1156): the same state as the dispatcher's first instruction */
+++        || (syscall_dispatcher_jump && (void *)RIP_sig( sigcontext ) == syscall_dispatcher_jump)
+++#endif
+++        )
++     {
++         extern const void *__wine_syscall_dispatcher_prolog_end_ptr;
++ 
++@@ -3820,9 +3838,56 @@ void signal_init_process( TEB *teb )
++          * to a host page). Store the pointer through that view. */
++         const size_t host_page = virtual_host_page_size();
++ 
+++#ifdef __PROSPERO__
+++        /* PS5 PC Game Launcher (children, Wine patch 1156, from Playden's
+++         * 1012): every process of the title's server maps the USD section,
+++         * so with helper processes (PW_CHILDREN=1 in the title, a server
+++         * socket in a helper) they would all write this one slot, each with
+++         * its own dispatcher. The slot then holds the address of a jump that
+++         * every process maps for itself at the same place, in the two host
+++         * pages after the USD's: "jmp *target", and the target in a writable
+++         * page behind it. Without helpers nothing changes. */
+++        if (pw_children_slot_mode( host_page, page_size, ps5_children_role() != PW_CHILDREN_OFF )
+++            == PW_CHILDREN_SLOT_JUMP)
+++        {
+++            unsigned char *jump = (unsigned char *)pw_children_jump_address( (uintptr_t)user_shared_data, host_page );
+++            void **target = (void **)pw_children_target_address( (uintptr_t)user_shared_data, host_page );
+++            unsigned char code[PW_CHILDREN_JUMP_BYTES];
+++
+++            if (pw_children_jump_encode( code, (uintptr_t)jump, (uintptr_t)target ))
+++            {
+++                ERR( "the syscall dispatcher jump cannot reach %p\n", target );
+++                exit(1);
+++            }
+++            if (anon_mmap_fixed( jump, 2 * host_page, PROT_READ | PROT_WRITE, 0 ) == MAP_FAILED)
+++            {
+++                ERR( "cannot map the syscall dispatcher jump at %p: %s\n", jump, strerror(errno) );
+++                exit(1);
+++            }
+++            memcpy( jump, code, sizeof(code) );
+++            *target = __wine_syscall_dispatcher;
+++            if (mprotect( jump, host_page, PROT_READ | PROT_EXEC ))
+++            {
+++                ERR( "cannot make the syscall dispatcher jump executable: %s\n", strerror(errno) );
+++                exit(1);
+++            }
+++            syscall_dispatcher_jump = jump;
+++            syscall_dispatcher_target = target;
+++            if (*(void **)ptr != (void *)jump)
+++            {
+++                mprotect( user_shared_data, host_page, PROT_READ | PROT_WRITE );
+++                *(void **)ptr = jump;
+++                mprotect( user_shared_data, host_page, PROT_READ );
+++            }
+++            fprintf( stderr, "wine-ps5: syscall dispatcher slot: a jump of this process at %p\n", jump );
+++        }
+++        else
+++#endif
+++        {
++         mprotect( user_shared_data, host_page, PROT_READ | PROT_WRITE );
++         *(void **)ptr = __wine_syscall_dispatcher;
++         mprotect( user_shared_data, host_page, PROT_READ );
+++        }
++     }
++     else
++     {
+diff --git a/wine/patches/1157-ntdll-ps5-let-the-title-act-once-the-server-is-connected.patch b/wine/patches/1157-ntdll-ps5-let-the-title-act-once-the-server-is-connected.patch
+new file mode 100644
+index 0000000..4ae8aa5
+--- /dev/null
++++ b/wine/patches/1157-ntdll-ps5-let-the-title-act-once-the-server-is-connected.patch
+@@ -0,0 +1,65 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Mon, 9 Nov 2026 22:30:00 +0100
++Subject: [PATCH] ntdll: PS5: Let the title act once the server is connected.
++
++A program may need a helper process beside it from its first instruction:
++a client that looks for its service as it starts. The title can start
++that process (patch 1155) only when the server runs, and the program must
++not run before the process is ready.
++
++__wine_ps5_set_server_connected_hook registers a function that the main
++thread calls right after its connection to the server, before it maps the
++USD and loads the program. The server is already serving other
++connections then, and the program starts when the function returns.
++
++Switch: the title registers a hook only with PW_CHILDREN=1; without one
++nothing changes. The export must be listed for ntdll.prx
++(tools/build_wine_ps5.sh).
++
++Ported to PS5 PC Game Launcher as Wine patch 1157 from Playden
++(leolobato/prospero-win 3c436a8, wine/patches/1013-ntdll-ps5-let-the-title-act-once-the-server-is-connected.patch)
++(LGPL-2.1-or-later).
++---
++ dlls/ntdll/unix/loader.c | 21 +++++++++++++++++++++
++ 1 file changed, 21 insertions(+)
++
++diff --git a/dlls/ntdll/unix/loader.c b/dlls/ntdll/unix/loader.c
++index 5928893..5c85d9e 100644
++--- a/dlls/ntdll/unix/loader.c
+++++ b/dlls/ntdll/unix/loader.c
++@@ -1881,6 +1881,20 @@ static void startup_mark( const char *step )
++     }
++ }
++ 
+++#ifdef __PROSPERO__
+++/* PS5 PC Game Launcher (children, Wine patch 1157, from Playden's 1013): the
+++ * title may have work to do once the server runs and before the program
+++ * does, such as starting a helper process on that server for a program that
+++ * looks for its helper as it starts. The title registers it only with
+++ * PW_CHILDREN=1; it runs on this thread, so the program waits for it. */
+++static void (*ps5_server_connected_hook)(void);
+++
+++DECLSPEC_EXPORT void __wine_ps5_set_server_connected_hook( void (*hook)(void) )
+++{
+++    ps5_server_connected_hook = hook;
+++}
+++#endif
+++
++ static void start_main_thread(void)
++ {
++     TEB *teb;
++@@ -1892,6 +1906,13 @@ static void start_main_thread(void)
++     startup_mark( "server_init_process" );
++     startup_info_size = server_init_process();
++     startup_mark( "server connected" );
+++#ifdef __PROSPERO__
+++    if (ps5_server_connected_hook)
+++    {
+++        ps5_server_connected_hook();
+++        startup_mark( "server connected hook done" );
+++    }
+++#endif
++     virtual_map_user_shared_data();
++     init_cpu_info();
++     init_files();
+diff --git a/wine/patches/1158-win32u-ps5-leave-the-display-to-the-title-in-a-headless-helper-process.patch b/wine/patches/1158-win32u-ps5-leave-the-display-to-the-title-in-a-headless-helper-process.patch
+new file mode 100644
+index 0000000..d52a3cc
+--- /dev/null
++++ b/wine/patches/1158-win32u-ps5-leave-the-display-to-the-title-in-a-headless-helper-process.patch
+@@ -0,0 +1,156 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Tue, 10 Nov 2026 08:00:00 +0100
++Subject: [PATCH] win32u: PS5: Leave the display to the title in a headless
++ helper process.
++
++A helper process of a title (patch 1155) starts without the system's
++module preload, so it has none of the graphics modules: the imports of the
++Vulkan driver stay empty there. win32u lists the GPUs through Vulkan when
++it builds the display configuration, and the first call into the driver
++jumps to an empty import. The syscall fails, and the window or socket
++set-up that asked for it fails with it.
++
++That process shares the title's server, window station and registry, so
++the display configuration it would publish, without the GPU and with its
++own desktop size, would also become the title's.
++
++WINE_PS5_HEADLESS=1 in a process that also has WINE_PS5_SERVER_FD names
++such a process (a title is never headless):
++- vulkan_init_once() loads no Vulkan driver, so every caller (the display
++  configuration, D3DKMT, winevulkan) finds none;
++- the display cache reads the configuration the title's process
++  publishes, and has a virtual monitor until there is one; it lists no GPU
++  and publishes nothing, even when forced, and sets no monitors on the
++  window station;
++- the PS5 driver leaves the desktop window's size alone.
++One line is logged when a process is headless.
++
++Switch: without both variables nothing changes.
++
++Ported to PS5 PC Game Launcher as Wine patch 1158 from Playden
++(leolobato/prospero-win 3c436a8, wine/patches/1014-win32u-ps5-leave-the-display-to-the-title-in-a-headless-process.patch),
++adapted: headless only with a server socket, the rule in
++wine/ps5/children/pw_children_rules.h (LGPL-2.1-or-later).
++---
++ dlls/win32u/ps5drv.c         | 30 ++++++++++++++++++++++++++++++
++ dlls/win32u/sysparams.c      | 22 ++++++++++++++++++++++
++ dlls/win32u/vulkan.c         |  3 +++
++ dlls/win32u/win32u_private.h |  2 ++
++ 4 files changed, 57 insertions(+)
++
++diff --git a/dlls/win32u/ps5drv.c b/dlls/win32u/ps5drv.c
++index 91b69a2..8743f1e 100644
++--- a/dlls/win32u/ps5drv.c
+++++ b/dlls/win32u/ps5drv.c
++@@ -507,6 +507,9 @@ static void ps5_SetDesktopWindow( HWND hwnd )
++ {
++     RECT rect = {0, 0, screen_width, screen_height};
++ 
+++    /* the process that shows the title sizes the desktop it shares (1158) */
+++    if (ps5_headless()) return;
+++
++     SERVER_START_REQ( set_window_pos )
++     {
++         req->handle    = wine_server_user_handle( hwnd );
++@@ -1115,6 +1118,33 @@ static const struct user_driver_funcs ps5_user_driver =
++ #endif
++ };
++ 
+++#include "pw_children_rules.h"
+++
+++/***********************************************************************
+++ *           ps5_headless
+++ *
+++ * PS5 PC Game Launcher (children, Wine patch 1158, from Playden's 1014): a
+++ * helper process runs beside the process that shows the title, on the same
+++ * server (WINE_PS5_SERVER_FD), and WINE_PS5_HEADLESS=1 says it has no GPU:
+++ * the console leaves the graphics modules out of a second process, so the
+++ * imports of the Vulkan driver stay empty there. It loads no Vulkan, and it
+++ * leaves the desktop window and the display configuration, which it shares
+++ * with the title through the server's window station and registry, to the
+++ * process that shows the title. A title is never headless
+++ * (wine/ps5/children/pw_children_rules.h).
+++ */
+++BOOL ps5_headless(void)
+++{
+++    static int headless = -1;
+++
+++    if (headless == -1)
+++    {
+++        headless = pw_children_headless( getenv( PW_CHILDREN_HEADLESS_ENV ), getenv( PW_CHILDREN_SERVER_FD_ENV ) );
+++        if (headless) fprintf( stderr, "wine-ps5: headless helper process: no Vulkan, no display of its own\n" );
+++    }
+++    return headless;
+++}
+++
++ /***********************************************************************
++  *           ps5_install_user_driver
++  *
++diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
++index f9b8222..f341719 100644
++--- a/dlls/win32u/sysparams.c
+++++ b/dlls/win32u/sysparams.c
++@@ -2671,6 +2671,9 @@ static BOOL update_display_cache_from_registry( UINT64 serial )
++     if ((ret = !list_empty( &sources ) && !list_empty( &monitors )))
++         last_query_display_time = key.LastWriteTime.QuadPart;
++ 
+++#ifdef WINE_PS5_USER_DRIVER
+++    if (!ps5_headless())  /* a helper process sets nothing on the window station it shares (1158) */
+++#endif
++     set_winstation_monitors( FALSE );
++     release_display_device_init_mutex( mutex );
++     return ret;
++@@ -2917,6 +2920,25 @@ static BOOL lock_display_devices( BOOL force )
++         return TRUE;
++     }
++ 
+++#ifdef WINE_PS5_USER_DRIVER
+++    /* PS5 PC Game Launcher (children, Wine patch 1158): a headless helper
+++     * process reads the display configuration the process that shows the
+++     * title publishes, and has a virtual monitor until there is one. It lists
+++     * no GPU and publishes nothing, even when forced: the window station and
+++     * the registry keys are shared with that process. */
+++    if (ps5_headless())
+++    {
+++        if (!update_display_cache_from_registry( serial ))
+++        {
+++            TRACE( "headless: a virtual monitor until the display is published\n" );
+++            clear_display_devices();
+++            list_add_tail( &monitors, &virtual_monitor.entry );
+++        }
+++        monitor_update_serial = serial;
+++        return TRUE;
+++    }
+++#endif
+++
++     if (!force && !update_display_cache_from_registry( serial )) force = TRUE;
++     if (force)
++     {
++diff --git a/dlls/win32u/vulkan.c b/dlls/win32u/vulkan.c
++index 62c3246..8405f57 100644
++--- a/dlls/win32u/vulkan.c
+++++ b/dlls/win32u/vulkan.c
++@@ -3246,6 +3246,9 @@ static void vulkan_init_once(void)
++     uint32_t count = 0;
++     VkResult res;
++ 
+++#ifdef WINE_PS5_USER_DRIVER
+++    if (ps5_headless()) return;  /* a helper process has no GPU (Wine patch 1158) */
+++#endif
++ #ifdef SONAME_LIBVULKAN
++     vulkan_handle = dlopen( SONAME_LIBVULKAN, RTLD_NOW );
++     if (!vulkan_handle) ERR( "Failed to load %s\n", SONAME_LIBVULKAN );
++diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
++index 4f19881..b84897d 100644
++--- a/dlls/win32u/win32u_private.h
+++++ b/dlls/win32u/win32u_private.h
++@@ -51,6 +51,8 @@ enum
++     PS5_INPUT_API_KEY_STATE_NONE,   /* GetKeyboardState on a thread with no input state: zeros */
++ };
++ extern void ps5_note_input_api( UINT what );
+++/* ps5drv.c (children, Wine patch 1158): a helper process of the title, without Vulkan or a display of its own */
+++extern BOOL ps5_headless(void);
++ #endif
++ #include "wine/server.h"
++ 
+diff --git a/wine/patches/1159-server-ps5-keep-system-apcs-for-a-thread-of-a-title-s-helper-process.patch b/wine/patches/1159-server-ps5-keep-system-apcs-for-a-thread-of-a-title-s-helper-process.patch
+new file mode 100644
+index 0000000..4bb4778
+--- /dev/null
++++ b/wine/patches/1159-server-ps5-keep-system-apcs-for-a-thread-of-a-title-s-helper-process.patch
+@@ -0,0 +1,96 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Tue, 10 Nov 2026 09:30:00 +0100
++Subject: [PATCH] server: PS5: Keep system APCs for a thread of a title's
++ helper process.
++
++The threads of a helper process of a title (patch 1155) can't be sent
++signals: the in-process server signals through the title's thread table,
++which answers EPERM for another process (wine/ps5/pw_wine_threads.c; ESRCH
++would mark the thread dead). queue_apc() then failed for a system APC to
++such a thread whenever the thread was not waiting on the server. Wine
++expects that only for a terminated process: the APC is destroyed at once,
++which completes its async from inside async_terminate(). A socket async
++that went this way had no reference left when its socket was closed, and
++free_async_queue() released it again: release_object() asserted
++(object.c) and the title aborted. Playden's Steam client in a second
++process hit this within 90 seconds (Team Fortress 2).
++
++Such a thread keeps its unix ids while it lives and takes its system APCs
++at its next wait on the server, so the APC now stays queued for a live
++thread of another process. A process-wide APC that finds no thread to
++signal goes to the first live thread of that process for the same reason.
++The title's own threads (unix pid of the server's process) are never taken
++by either path, so they behave exactly as before; the rule is in
++wine/ps5/children/pw_children_rules.h (host test test_pw_children_rules).
++
++Switch: none needed - without a helper process no thread has another unix
++pid, and nothing changes.
++
++Ported to PS5 PC Game Launcher as Wine patch 1159 from Playden
++(leolobato/prospero-win 3c436a8, wine/patches/1015-server-ps5-keep-system-apcs-for-a-title-s-second-process.patch),
++adapted: only threads of another process are kept (Playden kept any thread
++with a unix tid) (LGPL-2.1-or-later).
++---
++ server/thread.c | 33 +++++++++++++++++++++++++++++++++
++ 1 file changed, 33 insertions(+)
++
++diff --git a/server/thread.c b/server/thread.c
++index d23a29d..e6bc2e5 100644
++--- a/server/thread.c
+++++ b/server/thread.c
++@@ -59,6 +59,9 @@
++ #include "request.h"
++ #include "user.h"
++ #include "security.h"
+++#ifdef __PROSPERO__
+++#include "pw_children_rules.h"
+++#endif
++ 
++ 
++ /* thread queues */
++@@ -1586,6 +1589,23 @@ static int queue_apc( struct process *process, struct thread *thread, struct thr
++                 }
++             }
++         }
+++#ifdef __PROSPERO__
+++        /* PS5 PC Game Launcher (children, Wine patch 1159, from Playden's
+++         * 1015): the threads of a helper process on the title's server can't
+++         * be signalled (the server signals through the title's thread table);
+++         * a live one takes the call at its next wait on the server. The
+++         * title's own threads are never taken here. */
+++        if (!thread)
+++        {
+++            LIST_FOR_EACH_ENTRY( candidate, &process->thread_list, struct thread, proc_entry )
+++            {
+++                if (candidate->state == TERMINATED) continue;
+++                if (!pw_children_remote_thread( candidate->unix_pid, candidate->unix_tid, getpid() )) continue;
+++                thread = candidate;
+++                break;
+++            }
+++        }
+++#endif
++         if (!thread) return 0;  /* nothing found */
++         if (!(queue = get_apc_queue( thread, apc->call.type ))) return 1;
++     }
++@@ -1596,7 +1616,20 @@ static int queue_apc( struct process *process, struct thread *thread, struct thr
++         /* send signal for system APCs if needed */
++         if (queue == &thread->system_apc && list_empty( queue ) && !is_in_apc_wait( thread ))
++         {
+++#ifdef __PROSPERO__
+++            /* a thread of a helper process (1159) can't be signalled but keeps
+++             * its unix ids while it lives: it takes the call at its next wait
+++             * on the server. Failing here would complete an async at once,
+++             * which free_async_queue() then releases again (object.c assert).
+++             * The title's own threads give up as before. */
+++            int sent = send_thread_signal( thread, SIGUSR1 );
+++
+++            if (!pw_children_keep_system_apc( sent, pw_children_remote_thread( thread->unix_pid, thread->unix_tid,
+++                                                                              getpid() ) ))
+++                return 0;
+++#else
++             if (!send_thread_signal( thread, SIGUSR1 )) return 0;
+++#endif
++         }
++         /* cancel a possible previous APC with the same owner */
++         if (apc->owner) thread_cancel_apc( thread, apc->owner, apc->call.type );
+diff --git a/wine/ps5/children/pw_children_rules.h b/wine/ps5/children/pw_children_rules.h
+new file mode 100644
+index 0000000..d63d32b
+--- /dev/null
++++ b/wine/ps5/children/pw_children_rules.h
+@@ -0,0 +1,148 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_CHILDREN_RULES_H
++#define PW_CHILDREN_RULES_H
++/* PS5 PC Game Launcher (children, PEERS C39 P1, Wine patches 1155-1159): the
++ * decisions of a second Wine process that runs on the title's in-process
++ * server (Playden's Wine 1011-1015, leolobato/prospero-win 3c436a8, adapted).
++ *
++ * Roles, from the environment:
++ * - a child: WINE_PS5_SERVER_FD names the socket the title passed down
++ *   (pw_wineserver_connect in the title, SCM_RIGHTS); ntdll loads no server
++ *   module and every request goes through that socket (1155);
++ * - the title with PW_CHILDREN=1 (exactly "1"): children may connect, so the
++ *   syscall dispatcher slot in the shared USD page holds a per-process jump
++ *   (1156) and the title may act once its server runs (1157);
++ * - neither: nothing changes (runtime 0.2.0-ps5steam.22 behaviour).
++ * A child is headless (no Vulkan, no display of its own, 1158) only with
++ * WINE_PS5_HEADLESS=1 *and* a server socket: a title is never headless.
++ * The server keeps a system APC for a live thread of another process, which
++ * it cannot signal (1159); its own threads are untouched.
++ *
++ * Plain C, no allocation, no libc state: staged by tools/build_wine_ps5.sh
++ * into dlls/ntdll/unix/, dlls/win32u/ and server/; tests/test_pw_children_rules.c
++ * runs the same code on the host. */
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++
++#define PW_CHILDREN_ENV "PW_CHILDREN"
++#define PW_CHILDREN_SERVER_FD_ENV "WINE_PS5_SERVER_FD"
++#define PW_CHILDREN_HEADLESS_ENV "WINE_PS5_HEADLESS"
++
++enum
++{
++    PW_CHILDREN_OFF = 0,    /* no switch, no socket: as 0.2.0-ps5steam.22 */
++    PW_CHILDREN_TITLE = 1,  /* PW_CHILDREN=1 in the process that runs the server */
++    PW_CHILDREN_CHILD = 2,  /* WINE_PS5_SERVER_FD set: a second process on the title's server */
++};
++
++enum
++{
++    PW_CHILDREN_FD_MAX = 65535,        /* a descriptor number the console can hand out */
++    PW_CHILDREN_USD_BLOCK = 0x10000,   /* the 64 KiB allocation block that starts with KUSER_SHARED_DATA */
++    PW_CHILDREN_JUMP_BYTES = 6,        /* jmp *disp32(%rip) */
++};
++
++/* The syscall dispatcher slot at 0x7ffe1000 (USD + 4 KiB). */
++enum
++{
++    PW_CHILDREN_SLOT_PRIVATE = 0,  /* 4 KiB host pages: the slot has a private page of its own (Wine) */
++    PW_CHILDREN_SLOT_USD = 1,      /* larger host pages: the dispatcher's address in the shared USD page (0530) */
++    PW_CHILDREN_SLOT_JUMP = 2,     /* larger host pages and processes on one server: a per-process jump (1156) */
++};
++
++/* A switch is on only as exactly "1" (as PW_CHROMIUM_MEMORY, PW_SMALL_SECTIONS). */
++static inline int pw_children_switch_on( const char *value )
++{
++    return value && value[0] == '1' && !value[1];
++}
++
++/* The descriptor WINE_PS5_SERVER_FD names: decimal digits only, 0..PW_CHILDREN_FD_MAX,
++ * no sign, no spaces; -1 for anything else (Playden's atoi took "3x" as 3). */
++static inline int pw_children_parse_fd( const char *value )
++{
++    long fd = 0;
++    size_t i;
++
++    if (!value || !value[0]) return -1;
++    for (i = 0; value[i]; i++)
++    {
++        if (value[i] < '0' || value[i] > '9' || i >= 5) return -1;
++        fd = fd * 10 + (value[i] - '0');
++    }
++    return fd <= PW_CHILDREN_FD_MAX ? (int)fd : -1;
++}
++
++/* The role of this process. A non-empty server socket makes a child even when
++ * it does not parse: ntdll then stops with an error rather than starting a
++ * second server (which a child cannot run). */
++static inline int pw_children_role( const char *children, const char *server_fd )
++{
++    if (server_fd && server_fd[0]) return PW_CHILDREN_CHILD;
++    return pw_children_switch_on( children ) ? PW_CHILDREN_TITLE : PW_CHILDREN_OFF;
++}
++
++/* Headless (1158): only a child, and only when asked. */
++static inline int pw_children_headless( const char *headless, const char *server_fd )
++{
++    return pw_children_switch_on( headless ) && server_fd && server_fd[0];
++}
++
++/* Where the slot's value lives. shared: processes share the server (role != OFF).
++ * The jump needs the USD host page, the jump's page and the target's page
++ * inside the 64 KiB block that Wine reserves for the USD and nothing else
++ * maps: three 16 KiB pages fit, three 64 KiB pages do not (then 0530 stays). */
++static inline int pw_children_slot_mode( size_t host_page, size_t page, int shared )
++{
++    if (host_page <= page) return PW_CHILDREN_SLOT_PRIVATE;
++    if (!shared) return PW_CHILDREN_SLOT_USD;
++    if (host_page > PW_CHILDREN_USD_BLOCK / 3) return PW_CHILDREN_SLOT_USD;
++    return PW_CHILDREN_SLOT_JUMP;
++}
++
++/* The jump's place: the host page after the USD's, and its target in the page
++ * after that (writable, one pointer per process). */
++static inline uintptr_t pw_children_jump_address( uintptr_t usd, size_t host_page )
++{
++    return usd + host_page;
++}
++
++static inline uintptr_t pw_children_target_address( uintptr_t usd, size_t host_page )
++{
++    return usd + 2 * host_page;
++}
++
++/* "jmp *disp32(%rip)" at jump, reading the address at target: 0 and the six
++ * bytes in code, or -1 when target is out of a 32-bit displacement's reach. */
++static inline int pw_children_jump_encode( unsigned char code[PW_CHILDREN_JUMP_BYTES], uintptr_t jump,
++                                           uintptr_t target )
++{
++    const int64_t displacement = (int64_t)target - (int64_t)(jump + PW_CHILDREN_JUMP_BYTES);
++    int32_t disp32;
++
++    if (displacement < INT32_MIN || displacement > INT32_MAX) return -1;
++    disp32 = (int32_t)displacement;
++    code[0] = 0xff;
++    code[1] = 0x25;
++    memcpy( code + 2, &disp32, sizeof(disp32) );  /* x86-64 is little-endian */
++    return 0;
++}
++
++/* A thread of another process on this server (1159): its unix pid is not the
++ * server's (the server runs in the title), and it has not been seen to die
++ * (send_thread_signal sets both ids to -1 on ESRCH). The title's own threads
++ * never are. */
++static inline int pw_children_remote_thread( long unix_pid, long unix_tid, long server_pid )
++{
++    return unix_pid != -1 && unix_tid != -1 && unix_pid != server_pid;
++}
++
++/* queue_apc's system APC: give up (0) when the signal could not be sent,
++ * unless the thread is a live thread of another process, which takes the
++ * APC at its next wait on the server (1). */
++static inline int pw_children_keep_system_apc( int signal_sent, int remote )
++{
++    return signal_sent || remote;
++}
++
++#endif
+diff --git a/wine/ps5/pw_wine_threads.c b/wine/ps5/pw_wine_threads.c
+index 2dad159..0e6a796 100644
+--- a/wine/ps5/pw_wine_threads.c
++++ b/wine/ps5/pw_wine_threads.c
+@@ -41,7 +41,10 @@ void pw_wine_thread_unregister(long tid)
+ int pw_wine_thread_kill(pid_t pid,long tid,int signal)
+ {
+     int status;
+-    if(pid!=getpid()){errno=ESRCH;return -1;}
++    /* A helper process on the server (Wine patch 1155, PS5 PC Game Launcher
++     * children) registers nothing here. EPERM, not ESRCH: the server takes
++     * ESRCH to mean the thread died (from Playden's prospero-win 3c436a8). */
++    if(pid!=getpid()){errno=EPERM;return -1;}
+     pthread_mutex_lock(&lock);
+     Entry *entry=find_locked(tid);
+     status=entry?pthread_kill(entry->thread,signal):ESRCH;
+diff --git a/wine/ps5/pw_wine_threads.h b/wine/ps5/pw_wine_threads.h
+index 42b34ec..e66fb5f 100644
+--- a/wine/ps5/pw_wine_threads.h
++++ b/wine/ps5/pw_wine_threads.h
+@@ -16,7 +16,8 @@ enum { PW_WINE_THREADS_MAX = 1024 };
+ int pw_wine_thread_register(long tid,pthread_t thread);
+ void pw_wine_thread_unregister(long tid);
+ /* thr_kill2 on the registered threads of this process: 0, or -1 with
+- * errno ESRCH for another process or an unknown id. */
++ * errno ESRCH for an unknown id, or EPERM for another process: a helper
++ * process on the server (Wine patch 1155) is alive but out of reach. */
+ int pw_wine_thread_kill(pid_t pid,long tid,int signal);
+ /* pthread_setschedparam on a registered thread: 0, or an errno value (ESRCH
+  * for an unknown id, or what the system refused). */
+-- 
+2.55.0
+

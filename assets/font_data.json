@@ -1,0 +1,26 @@
+{
+  "heading": {
+    "font": "BarlowSemiCondensed-SemiBold.ttf",
+    "size": 96,
+    "glyphs": 331,
+    "alpha_bytes": 1055435
+  },
+  "body": {
+    "font": "Barlow-Regular.ttf",
+    "size": 42,
+    "glyphs": 331,
+    "alpha_bytes": 225747
+  },
+  "small": {
+    "font": "Barlow-Regular.ttf",
+    "size": 28,
+    "glyphs": 331,
+    "alpha_bytes": 95448
+  },
+  "polish": {
+    "font": "Barlow-Regular.ttf",
+    "size": 62,
+    "glyphs": 331,
+    "alpha_bytes": 483890
+  }
+}

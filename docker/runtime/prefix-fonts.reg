@@ -1,0 +1,12 @@
+;; PS5 PC Game Launcher 0.2.0-ps5steam.19 (M1): the names games ask for, given to the Liberation fonts (SIL OFL 1.1)
+;; in C:\windows\Fonts (components.liberation_fonts): metric-compatible Arial, Times New Roman and Courier New
+;; (as PC5 tools/make-prefix.py FONT_REPLACEMENTS and Proton's wine.inf). Merged into the template's user.reg by
+;; runtime_build.py template-overlay. Wine leaves out a replacement whose own font is there.
+
+[Software\\Wine\\Fonts\\Replacements] 0
+#time=0
+"Arial"="Liberation Sans"
+"Courier New"="Liberation Mono"
+"Helvetica"="Liberation Sans"
+"Times"="Liberation Serif"
+"Times New Roman"="Liberation Serif"

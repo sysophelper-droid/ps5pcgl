@@ -1,0 +1,521 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Thu, 29 Oct 2026 02:10:00 +0100
+Subject: [PATCH] ps5steam: dualsense, a summary of the session in the log
+
+In dualsense mode nothing said whether a game read the DualSense at all,
+or which of its features it used: a console trial had to be judged by
+feel. The title now counts, and logs once when the game ends (whichever
+way: the game's own exit, Options+Create, the close timeout):
+
+  PW_WINE64 dualsense summary reads=<u> writes=<u> touch=<u> motion=<u>
+            effects=0x<hex> light=<0/1> motors=<0/1> unknown=<u>
+
+counts only, nothing about the game:
+
+- reads: input reports the game took, which Wine's xinput counts (reads
+  answered and IOCTL_HID_GET_INPUT_REPORT; raw input is sent whether
+  anything reads it or not) and gives the sink with each report (Wine
+  patch 0920, sink pw_wine_dualsense_reads, the title's
+  pw_wine_dualsense_read_count). Without the sink's export the title logs
+  "PW_WINE64 dualsense summary unavailable=sink" instead: no count is not
+  zero.
+- writes: output reports that asked the controller anything (the sink's
+  sequence); light and motors: the game set the light bar, ran a motor.
+- touch, motion: the states sent with a finger on the touchpad, and with
+  the controller turning (0.1 rad/s on an axis).
+- effects: 1 << (mode & 31) of each trigger effect mode 0x01-0x27 the
+  game sent; unknown: effects whose mode pw_dualsense_trigger does not
+  know, counted when a trigger's mode changes to one.
+
+The summary is native/pw_wine_display.c's (PwDualSenseSummary), tested on
+the host with tests/test_pw_wine_display.c; the sink's part with
+tests/test_pw_wine_sink.c.
+---
+ PUBLICATION_ALLOWLIST.txt                     |   1 +
+ docs/WINE_PS5_BUILD.md                        |   1 +
+ native/pw_wine_display.c                      |  45 ++++++++
+ native/pw_wine_display.h                      |  27 +++++
+ native/wine64_main.c                          |  36 +++++-
+ tests/test_pw_wine_display.c                  |  65 ++++++++++-
+ tests/test_pw_wine_sink.c                     |   4 +
+ tools/build_wine_ps5.sh                       |   1 +
+ ...unt-the-dualsense-reports-games-take.patch | 109 ++++++++++++++++++
+ wine/ps5/pw_wine_sink.c                       |   9 ++
+ wine/ps5/pw_wine_sink.h                       |   5 +
+ 11 files changed, 300 insertions(+), 3 deletions(-)
+ create mode 100644 wine/patches/0920-xinput-ps5-count-the-dualsense-reports-games-take.patch
+
+diff --git a/PUBLICATION_ALLOWLIST.txt b/PUBLICATION_ALLOWLIST.txt
+index ca976fd..38763c5 100644
+--- a/PUBLICATION_ALLOWLIST.txt
++++ b/PUBLICATION_ALLOWLIST.txt
+@@ -554,6 +554,7 @@ docs/wine-worker-desktop.md
+ 
+ wine/patches/0910-win32u-ps5-worker-desktop-cache.patch
+ wine/patches/0919-dnsapi-report-unavailable-unix-backend.patch
++wine/patches/0920-xinput-ps5-count-the-dualsense-reports-games-take.patch
+ 
+ 
+ 
+diff --git a/docs/WINE_PS5_BUILD.md b/docs/WINE_PS5_BUILD.md
+index 8119c62..fc835fc 100644
+--- a/docs/WINE_PS5_BUILD.md
++++ b/docs/WINE_PS5_BUILD.md
+@@ -127,6 +127,7 @@ before evaluating a candidate built from that cache.
+ | 0899 | `include`: list the PS5 sync headers (0810, 0820, 0885, 0887) in `include/Makefile.in`, which makedep needs to resolve them; configure failed without it |
+ | 0902 | `win32u`: the PS5 driver sends the arrows, Insert, Delete, Home, End, Page Up, Page Down, right Ctrl and Alt, the Windows and menu keys and keypad `/` with `KEYEVENTF_EXTENDEDKEY`; their scan codes are the keypad's without it, so DirectInput reported the keypad's 8 for the up arrow and a game's arrow-key bindings never fired |
+ | 0903 | `ntdll`: a signal frame keeps the FS base it was taken with when the thread resumes where it was; the host's is set only where the handler sends a context to Wine's 64-bit code (the exception dispatcher, a different 64-bit context). The native WoW64 CPU sets the guest FS just before it switches to 32-bit code, and a signal in that window used to send the thread into its 32-bit code with the host FS (GTA San Andreas' DXVK workers crashing at startup in `RtlEnterCriticalSection`) |
++| 0920 | `xinput`: dualsense mode: `dualsense.c` counts the input reports a game takes (reads answered, `IOCTL_HID_GET_INPUT_REPORT`; not raw input, which is sent regardless) and the Unix side passes the total to the title's sink (`pw_wine_dualsense_reads`), for the title's session summary (counts only) |
+ 
+ ## Allocator
+ 
+diff --git a/native/pw_wine_display.c b/native/pw_wine_display.c
+index a06d1c3..f6fffa0 100644
+--- a/native/pw_wine_display.c
++++ b/native/pw_wine_display.c
+@@ -1,5 +1,6 @@
+ /* SPDX-License-Identifier: LGPL-2.1-or-later */
+ #include "pw_wine_display.h"
++#include <stdio.h>
+ #include <string.h>
+ 
+ int pw_wine_frame_box_init(PwWineFrameBox *box, uint8_t *storage, size_t bytes)
+@@ -277,6 +278,50 @@ uint32_t pw_wine_dualsense_feedback(PwDualSenseFeedback *state, const PwDualSens
+     return send;
+ }
+ 
++void pw_dualsense_summary_state(PwDualSenseSummary *summary, const PwDualSenseState *state)
++{
++    if (!summary || !state || !state->connected) return;
++    if (state->touches) summary->touch++;
++    for (int i = 0; i < 3; i++)
++        if (state->gyro[i] > PW_DUALSENSE_SUMMARY_MOTION || state->gyro[i] < -PW_DUALSENSE_SUMMARY_MOTION) {
++            summary->motion++;
++            break;
++        }
++}
++
++void pw_dualsense_summary_output(PwDualSenseSummary *summary, const PwDualSenseOutput *out)
++{
++    static const uint32_t trigger_bit[2] = { PW_DUALSENSE_LEFT_TRIGGER, PW_DUALSENSE_RIGHT_TRIGGER };
++
++    if (!summary || !out) return;
++    if (out->sequence > summary->writes) summary->writes = out->sequence;
++    if (out->set & PW_DUALSENSE_LIGHT) summary->light = 1;
++    if ((out->set & PW_DUALSENSE_MOTORS) && (out->motor_large || out->motor_small)) summary->motors = 1;
++    for (int i = 0; i < 2; i++) {
++        uint8_t code = out->trigger[i][0];
++        if (!(out->set & trigger_bit[i])) continue;
++        if (code >= 0x01 && code <= 0x27) summary->effects |= 1u << (code & 31);
++        if ((summary->mode_seen & (1u << i)) && summary->mode[i] == code) continue;
++        summary->mode[i] = code;
++        summary->mode_seen |= (uint8_t)(1u << i);
++        if (!pw_dualsense_trigger_known(code)) summary->unknown++;
++    }
++}
++
++size_t pw_dualsense_summary_line(const PwDualSenseSummary *summary, char *line, size_t size)
++{
++    int length;
++
++    if (!summary || !line || !size) return 0;
++    length = snprintf(line, size, "dualsense summary reads=%llu writes=%llu touch=%llu motion=%llu effects=0x%x "
++                      "light=%u motors=%u unknown=%llu", (unsigned long long)summary->reads,
++                      (unsigned long long)summary->writes, (unsigned long long)summary->touch,
++                      (unsigned long long)summary->motion, (unsigned)summary->effects, (unsigned)summary->light,
++                      (unsigned)summary->motors, (unsigned long long)summary->unknown);
++    if (length < 0 || (size_t)length >= size) { line[0] = 0; return 0; }
++    return (size_t)length;
++}
++
+ int pw_wine_script_pad(PwWinePad *pad, int connected, const PwScriptPad *script, int scripted)
+ {
+     if (!pad) return 0;
+diff --git a/native/pw_wine_display.h b/native/pw_wine_display.h
+index 5d9efbc..f6afd8e 100644
+--- a/native/pw_wine_display.h
++++ b/native/pw_wine_display.h
+@@ -100,6 +100,33 @@ typedef struct PwDualSenseFeedback {
+  * holds the values to send and remembers them. 0 for NULL arguments. */
+ uint32_t pw_wine_dualsense_feedback(PwDualSenseFeedback *state, const PwDualSenseOutput *out);
+ 
++/* PS5 PC Game Launcher (ds_summary): what a game did with its DualSense in
++ * dualsense mode, as counts only, for one line in the session log when the
++ * game ends:
++ *   PW_WINE64 dualsense summary reads=<u> writes=<u> touch=<u> motion=<u>
++ *             effects=0x<hex> light=<0/1> motors=<0/1> unknown=<u>
++ * reads: input reports the game took (the sink counts them, Wine's
++ * xinput); writes: output reports that asked anything (the sink numbers
++ * them); touch and motion: the states sent with a finger on the touchpad
++ * and with the controller turning (PW_DUALSENSE_SUMMARY_MOTION radians a
++ * second on an axis); effects: 1 << (mode & 31) for each trigger effect
++ * mode 0x01-0x27 the game sent; light and motors: whether it set the light
++ * bar, and ran the motors; unknown: effects whose mode
++ * pw_dualsense_trigger_known does not know (each time a trigger's mode
++ * changes to one). */
++#define PW_DUALSENSE_SUMMARY_MOTION 0.1f
++typedef struct PwDualSenseSummary {
++    uint64_t reads, writes, touch, motion, unknown;
++    uint32_t effects;
++    uint8_t light, motors;
++    uint8_t mode[2], mode_seen;   /* each trigger's last mode byte, bit i: [i] valid */
++} PwDualSenseSummary;
++void pw_dualsense_summary_state(PwDualSenseSummary *summary, const PwDualSenseState *state);
++void pw_dualsense_summary_output(PwDualSenseSummary *summary, const PwDualSenseOutput *out);
++/* The line's text after "PW_WINE64 ", NUL-terminated: its length, or 0
++ * when it does not fit. */
++size_t pw_dualsense_summary_line(const PwDualSenseSummary *summary, char *line, size_t size);
++
+ /* A script build's scripted controller (src/pw_script_input.h) added to
+  * the real one in pad, which pw_wine_game_pad filled (connected says
+  * whether it is): the scripted buttons join the held ones, and each stick
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index f86232c..7a0b5f6 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -653,12 +653,36 @@ static void exit_to_home(void)
+     PS5LOG_LOG("PW_WINE64 leave to=home failed rc=0x%08x", (unsigned)rc);
+ }
+ 
++/* PS5 PC Game Launcher (ds_summary): what the game did with its DualSense
++ * in dualsense mode, counts only, logged once when the game ends
++ * (native/pw_wine_display.h); the reads come from the sink (Wine patch
++ * 0920). */
++static PwDualSenseSummary ds_summary;
++static int ds_summary_on;
++static uint32_t (*ds_read_count)(void);
++
++/* The game's end, whichever way it ended: once. */
++static void session_end(void)
++{
++    static int ended;
++    if (__atomic_exchange_n(&ended, 1, __ATOMIC_ACQ_REL)) return;
++    if (ds_summary_on) {
++        char line[192];
++        if (!ds_read_count) PS5LOG_LOG("PW_WINE64 dualsense summary unavailable=sink");
++        else {
++            ds_summary.reads = ds_read_count();
++            if (pw_dualsense_summary_line(&ds_summary, line, sizeof(line))) PS5LOG_LOG("PW_WINE64 %s", line);
++        }
++    }
++}
++
+ /* The game ended for reason: start the title that started it again
+  * (return=<TITLE>, with from=prospero-win, its session= and reason=), or
+  * close to the home screen (exit=1), or, as before, restart into this
+  * title's launcher. Returns only when none of these worked. */
+ static void leave_game(const char *reason)
+ {
++    session_end();
+     if (launch.return_title[0]) {
+         static const PwTitleReturnOps ops = { return_load_module, sceSysmoduleGetModuleHandleInternal,
+                                               sceKernelDlsym, sceUserServiceGetForegroundUser,
+@@ -1337,6 +1361,9 @@ int main(int argc, char **argv)
+                 (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_set_dualsense");
+             dualsense_output = (int (*)(PwDualSenseOutput *))
+                 (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_dualsense_output");
++            ds_read_count = (uint32_t (*)(void))(uintptr_t)pw_prx_lookup(start.descriptor,
++                                                                         "pw_wine_dualsense_read_count");
++            ds_summary_on = set_dualsense != NULL;
+         }
+         video_status = pw_videoout_ps5_open(&video);
+         pad_status = pw_pad_ps5_platform_ops(&pad_ops);
+@@ -1501,11 +1528,16 @@ int main(int argc, char **argv)
+          * the game sent it back. */
+         if (set_dualsense && pad_read) {
+             PwDualSenseState state;
+-            set_dualsense(pw_wine_dualsense_state_tuned(&pad, &game_input, &state) ? &state : NULL);
++            int connected = pw_wine_dualsense_state_tuned(&pad, &game_input, &state);
++            set_dualsense(connected ? &state : NULL);
++            pw_dualsense_summary_state(&ds_summary, &state);
+         }
+         if (dualsense_output && pad_status == PW_OK) {
+             PwDualSenseOutput out;
+-            if (dualsense_output(&out)) dualsense_effects(&pad, &out, game_input.rumble, &dualsense_outputs);
++            if (dualsense_output(&out)) {
++                pw_dualsense_summary_output(&ds_summary, &out);
++                dualsense_effects(&pad, &out, game_input.rumble, &dualsense_outputs);
++            }
+         }
+         if (pad_read) {
+             /* The sticks' directions, for the keys a profile binds to them. */
+diff --git a/tests/test_pw_wine_display.c b/tests/test_pw_wine_display.c
+index e1b9804..1e215d1 100644
+--- a/tests/test_pw_wine_display.c
++++ b/tests/test_pw_wine_display.c
+@@ -359,6 +359,68 @@ static void test_dualsense_feedback(void)
+     assert(pw_wine_dualsense_feedback(&state, &out) == PW_DUALSENSE_FEEDBACK_TRIGGERS && !state.triggers[1].mode);
+ }
+ 
++/* PS5 PC Game Launcher: a dualsense session's summary, counts only. */
++static void test_dualsense_summary(void)
++{
++    PwDualSenseSummary summary;
++    PwDualSenseState state;
++    PwDualSenseOutput out;
++    uint8_t report[PW_DUALSENSE_OUTPUT_SIZE];
++    char line[160];
++
++    memset(&summary, 0, sizeof(summary));
++    memset(&out, 0, sizeof(out));
++    assert(pw_dualsense_summary_line(&summary, line, sizeof(line)) && !strcmp(line,
++           "dualsense summary reads=0 writes=0 touch=0 motion=0 effects=0x0 light=0 motors=0 unknown=0"));
++    assert(!pw_dualsense_summary_line(&summary, line, 20) && !line[0]);   /* too long: nothing */
++    assert(!pw_dualsense_summary_line(NULL, line, sizeof(line)));
++    /* States: a finger, motion past the threshold (either sign), neither,
++     * and a disconnected one with a finger (not counted). */
++    memset(&state, 0, sizeof(state));
++    state.connected = 1;
++    pw_dualsense_summary_state(&summary, &state);
++    state.touches = 1;
++    pw_dualsense_summary_state(&summary, &state);
++    state.touches = 0; state.gyro[2] = -0.5f;
++    pw_dualsense_summary_state(&summary, &state);
++    state.gyro[2] = 0.05f; state.accel[1] = 1.0f;   /* at rest: no motion */
++    pw_dualsense_summary_state(&summary, &state);
++    state.touches = 2; state.gyro[0] = 1.0f; state.gyro[1] = 1.0f;
++    pw_dualsense_summary_state(&summary, &state);
++    state.connected = 0;
++    pw_dualsense_summary_state(&summary, &state);
++    pw_dualsense_summary_state(&summary, NULL);
++    assert(summary.touch == 2 && summary.motion == 2);
++    /* Output: motors at 0 are not motors running; the light bar; the
++     * triggers' modes as a mask and the unknown ones counted per change. */
++    memset(report, 0, sizeof(report));
++    report[0] = 2; report[1] = 0x03;
++    assert(pw_dualsense_parse_output(report, sizeof(report), &out) == 1);
++    pw_dualsense_summary_output(&summary, &out);
++    assert(summary.writes == 1 && !summary.motors && !summary.light && !summary.effects);
++    report[3] = 9;
++    assert(pw_dualsense_parse_output(report, sizeof(report), &out) == 1);
++    pw_dualsense_summary_output(&summary, &out);
++    assert(summary.writes == 2 && summary.motors);
++    report[1] = 0x0c; report[2] = 0x04; report[11] = 0x26; report[22] = 0x11;
++    assert(pw_dualsense_parse_output(report, sizeof(report), &out) == 1);
++    pw_dualsense_summary_output(&summary, &out);
++    pw_dualsense_summary_output(&summary, &out);   /* the same again: no new unknown, writes as the sink's */
++    assert(summary.light && summary.effects == (1u << 6 | 1u << 17) && !summary.unknown && summary.writes == 3);
++    report[11] = 0x7f; report[22] = 0x05;
++    assert(pw_dualsense_parse_output(report, sizeof(report), &out) == 1);
++    pw_dualsense_summary_output(&summary, &out);
++    pw_dualsense_summary_output(&summary, &out);
++    assert(summary.unknown == 1 && summary.effects == (1u << 5 | 1u << 6 | 1u << 17));
++    report[11] = 0x24;
++    assert(pw_dualsense_parse_output(report, sizeof(report), &out) == 1);
++    pw_dualsense_summary_output(&summary, &out);
++    assert(summary.unknown == 2 && (summary.effects & (1u << 4)));
++    summary.reads = 1234;
++    assert(pw_dualsense_summary_line(&summary, line, sizeof(line)) && !strcmp(line,
++           "dualsense summary reads=1234 writes=5 touch=2 motion=2 effects=0x20070 light=1 motors=1 unknown=2"));
++}
++
+ /* The sticks' directions as buttons, with a release threshold below the
+  * press one, the pointer's stick left out, and nothing while disconnected. */
+ /* dualsense mode: the pad in full. */
+@@ -542,11 +604,12 @@ int main(void)
+     test_pad();
+     test_dualsense_state();
+     test_dualsense_feedback();
++    test_dualsense_summary();
+     test_stick_buttons();
+     test_script_pad();
+     test_tuning();
+     printf("wine display passed: frame box copy, newest frame, refusals, concurrent put/take, "
+            "profile bindings to keys and mouse buttons, stick pointer, resized frames, "
+-           "DualSense as XInput, stick directions as keys, scripted controller added to it, dead zones and rumble strength\n");
++           "DualSense as XInput, stick directions as keys, scripted controller added to it, dead zones and rumble strength, dualsense summary\n");
+     return 0;
+ }
+diff --git a/tests/test_pw_wine_sink.c b/tests/test_pw_wine_sink.c
+index 27df79f..7b531ab 100644
+--- a/tests/test_pw_wine_sink.c
++++ b/tests/test_pw_wine_sink.c
+@@ -240,6 +240,10 @@ static void test_dualsense(void)
+     report[1]=0;report[2]=0x04;report[45]=1;report[46]=2;report[47]=3;
+     assert(pw_wine_dualsense_report(report,sizeof(report))==1 && pw_wine_dualsense_output(&out)==1);
+     assert(out.light[0]==1 && out.light[2]==3 && out.motor_large==20 && (out.set&PW_DUALSENSE_LIGHT));
++    /* The input reports games took, as xinput last said (patch 0920). */
++    assert(pw_wine_dualsense_read_count()==0);
++    pw_wine_dualsense_reads(41);pw_wine_dualsense_reads(42);
++    assert(pw_wine_dualsense_read_count()==42);
+     /* Wine's DualSense thread does not wait for a frame the title is slow with. */
+     int tag;
+     pthread_t thread;
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 1116d6d..e62a92a 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -435,6 +435,7 @@ if [ "$prx_status" = 0 ]; then
+         pw_wine_present pw_wine_next_input pw_wine_input_fd \
+         pw_wine_set_pad pw_wine_rumble pw_wine_pad pw_wine_set_rumble \
+         pw_wine_set_dualsense pw_wine_dualsense_output pw_wine_dualsense pw_wine_dualsense_report \
++        pw_wine_dualsense_reads pw_wine_dualsense_read_count \
+         pw_wine_set_audio_sink pw_wine_audio_available pw_wine_audio_output \
+         __wine_virtual_stats __wine_virtual_fault_top __wine_ps5_set_output_sink __wine_ps5_memory_stats pw_cwd_set \
+         __wine_ps5_set_segv_hook __wine_ps5_set_segv_unresolved_hook pw_wine_set_display_release pw_wine_release_display \
+diff --git a/wine/patches/0920-xinput-ps5-count-the-dualsense-reports-games-take.patch b/wine/patches/0920-xinput-ps5-count-the-dualsense-reports-games-take.patch
+new file mode 100644
+index 0000000..0e57b57
+--- /dev/null
++++ b/wine/patches/0920-xinput-ps5-count-the-dualsense-reports-games-take.patch
+@@ -0,0 +1,109 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Thu, 29 Oct 2026 02:10:00 +0100
++Subject: [PATCH] xinput: ps5: count the DualSense's input reports games take
++
++The title logs a summary of what a game did with its DualSense when the
++game ends (counts only), and whether the game read the controller at all
++is the first thing it asks. dualsense.c counts the input reports a game
++takes (a read answered, from the queue or when a report comes, and
++IOCTL_HID_GET_INPUT_REPORT) and passes the total with each report it
++asks the Unix side for; the Unix side hands it to the title's sink
++(pw_wine_dualsense_reads), when the sink has it. Raw input (WM_INPUT) is
++not counted: Wine sends it whether anything reads it or not.
++---
++ dlls/xinput1_3/dualsense.c | 11 +++++++++--
++ dlls/xinput1_3/unixlib.c   |  5 +++++
++ dlls/xinput1_3/unixlib.h   |  1 +
++ 3 files changed, 15 insertions(+), 2 deletions(-)
++
++diff --git a/dlls/xinput1_3/dualsense.c b/dlls/xinput1_3/dualsense.c
++--- a/dlls/xinput1_3/dualsense.c
+++++ b/dlls/xinput1_3/dualsense.c
++@@ -126,6 +126,7 @@ static struct
++     struct list files;
++     BYTE report[DS_INPUT_SIZE]; /* the newest input report */
++     BYTE counter;
+++    UINT32 reads;               /* input reports games took: reads answered, IOCTL_HID_GET_INPUT_REPORT */
++     BYTE *in;
++     ULONG in_capacity;
++     UINT64 next_read;
++@@ -302,7 +303,7 @@ static struct ds_file *find_file( client_ptr_t ptr )
++  * waiting there or else into the queue, and to raw input. */
++ static void send_report(void)
++ {
++-    struct xinput_dualsense_input params = {.counter = ds.counter++};
+++    struct xinput_dualsense_input params = {.counter = ds.counter++, .reads = ds.reads};
++     UINT buffer[(sizeof(struct hid_packet) + DS_INPUT_SIZE + sizeof(UINT) - 1) / sizeof(UINT)];
++     struct hid_packet *hid = (struct hid_packet *)buffer;
++     INPUT input = {.type = INPUT_HARDWARE};
++@@ -322,6 +323,7 @@ static void send_report(void)
++             complete_irp( read->irp, STATUS_SUCCESS, ds.report, DS_INPUT_SIZE );
++             list_remove( &read->entry );
++             free( read );
+++            ds.reads++;
++         }
++         else queue_push( file, ds.report );
++     }
++@@ -427,7 +429,11 @@ static void dispatch_read( struct ds_file *file, ULONG size, HANDLE irp, struct
++     else if (queue_pop( file, report ))
++     {
++         if (!result_data( result, report, DS_INPUT_SIZE )) result->status = STATUS_NO_MEMORY;
++-        else result->info = DS_INPUT_SIZE;
+++        else
+++        {
+++            result->info = DS_INPUT_SIZE;
+++            ds.reads++;
+++        }
++     }
++     else if (!(read = malloc( sizeof(*read) ))) result->status = STATUS_NO_MEMORY;
++     else
++@@ -520,6 +526,7 @@ static NTSTATUS hid_ioctl( struct ds_file *file, ULONG code, const BYTE *in, ULO
++         if (out[0] != DS_INPUT_ID || out_size < ds.collection->InputLength) return STATUS_INVALID_PARAMETER;
++         memcpy( out, ds.report, DS_INPUT_SIZE );
++         *info = DS_INPUT_SIZE;
+++        ds.reads++;
++         return STATUS_SUCCESS;
++     case IOCTL_HID_GET_FEATURE:
++         if (!out_size) return STATUS_INVALID_USER_BUFFER;
++diff --git a/dlls/xinput1_3/unixlib.c b/dlls/xinput1_3/unixlib.c
++--- a/dlls/xinput1_3/unixlib.c
+++++ b/dlls/xinput1_3/unixlib.c
++@@ -71,11 +71,15 @@ static NTSTATUS pad_rumble( void *args )
++  * title reads back (pw_wine_dualsense_report). */
++ static int (*title_dualsense)( PwDualSenseState *state );
++ static int (*title_dualsense_report)( const uint8_t *report, uint32_t size );
+++/* Optional: how many input reports games have taken, for the title's
+++ * session summary (counts only). */
+++static void (*title_dualsense_reads)( uint32_t reads );
++ 
++ static NTSTATUS dualsense_init( void *args )
++ {
++     title_dualsense = dlsym( RTLD_DEFAULT, "pw_wine_dualsense" );
++     title_dualsense_report = dlsym( RTLD_DEFAULT, "pw_wine_dualsense_report" );
+++    title_dualsense_reads = dlsym( RTLD_DEFAULT, "pw_wine_dualsense_reads" );
++     return title_dualsense && title_dualsense_report ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
++ }
++ 
++@@ -103,6 +107,7 @@ static NTSTATUS dualsense_input( void *args )
++     PwDualSenseState state;
++ 
++     if (!title_dualsense) return STATUS_NOT_SUPPORTED;
+++    if (title_dualsense_reads) title_dualsense_reads( params->reads );
++     params->connected = title_dualsense( &state ) != 0;
++     params->packet = state.packet;
++     pw_dualsense_input( &state, params->counter, params->data );
++diff --git a/dlls/xinput1_3/unixlib.h b/dlls/xinput1_3/unixlib.h
++--- a/dlls/xinput1_3/unixlib.h
+++++ b/dlls/xinput1_3/unixlib.h
++@@ -64,6 +64,7 @@ struct xinput_dualsense_feature
++ struct xinput_dualsense_input
++ {
++     UINT32 counter;               /* in: the report's counter */
+++    UINT32 reads;                 /* in: the input reports games have taken so far */
++     UINT32 connected;             /* out */
++     UINT32 packet;                /* out: changes whenever the controller's state does */
++     BYTE data[64];                /* out: input report 1 */
++-- 
++2.43.0
++
+diff --git a/wine/ps5/pw_wine_sink.c b/wine/ps5/pw_wine_sink.c
+index d2adce4..704ecf3 100644
+--- a/wine/ps5/pw_wine_sink.c
++++ b/wine/ps5/pw_wine_sink.c
+@@ -25,6 +25,7 @@ static pthread_mutex_t dualsense_lock=PTHREAD_MUTEX_INITIALIZER;
+ static PwDualSenseState dualsense_state;
+ static PwDualSenseOutput dualsense_out;
+ static uint32_t dualsense_out_seen;
++static uint32_t dualsense_reads;   /* atomic: read at the game's end, without a lock */
+ /* Audio has its own lock: its sink blocks for a grain, which must not hold
+  * up frames or input. */
+ static pthread_mutex_t audio_lock=PTHREAD_MUTEX_INITIALIZER;
+@@ -256,6 +257,14 @@ int pw_wine_dualsense_report(const uint8_t *report,uint32_t size)
+     pthread_mutex_unlock(&dualsense_lock);
+     return asked;
+ }
++void pw_wine_dualsense_reads(uint32_t reads)
++{
++    __atomic_store_n(&dualsense_reads,reads,__ATOMIC_RELAXED);
++}
++uint32_t pw_wine_dualsense_read_count(void)
++{
++    return __atomic_load_n(&dualsense_reads,__ATOMIC_RELAXED);
++}
+ int pw_wine_dualsense_output(PwDualSenseOutput *output)
+ {
+     int changed;
+diff --git a/wine/ps5/pw_wine_sink.h b/wine/ps5/pw_wine_sink.h
+index 6022422..4fa5219 100644
+--- a/wine/ps5/pw_wine_sink.h
++++ b/wine/ps5/pw_wine_sink.h
+@@ -82,6 +82,9 @@ void pw_wine_set_dualsense(const PwDualSenseState *state);
+ /* 1 and what the game's output reports asked (motors, light bar, the
+  * triggers' effects) when it changed since the last call, else 0. */
+ int pw_wine_dualsense_output(PwDualSenseOutput *output);
++/* PS5 PC Game Launcher: how many input reports games have taken from the
++ * DualSense so far, as xinput last said (patch 0920); 0 until it does. */
++uint32_t pw_wine_dualsense_read_count(void);
+ 
+ /* Driver side. -1 when no sink is set or the arguments are invalid. */
+ int pw_wine_present(const void *bgra,uint32_t width,uint32_t height,uint32_t stride);
+@@ -105,6 +108,8 @@ int pw_wine_dualsense(PwDualSenseState *state);
+ /* An output report a game sent the DualSense (report 2): 1 when it asked
+  * anything, which the title then reads. */
+ int pw_wine_dualsense_report(const uint8_t *report,uint32_t size);
++/* The input reports games have taken so far (patch 0920). */
++void pw_wine_dualsense_reads(uint32_t reads);
+ /* 1 when the title set an audio sink: the audio driver offers its device
+  * only then. */
+ int pw_wine_audio_available(void);

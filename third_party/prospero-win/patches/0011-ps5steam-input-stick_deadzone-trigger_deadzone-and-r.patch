@@ -1,0 +1,183 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 27 Oct 2026 12:00:00 +0100
+Subject: [PATCH] ps5steam: [input] stick_deadzone, trigger_deadzone and rumble
+
+The profile's and the preset's [input] take three more keys, named and
+ranged as Playden's (leolobato/playden-ps5 src/runtime/prospero_profile.cpp,
+"settings-input-tuning"):
+
+  stick_deadzone = 0-50     percent of each stick's travel read as centred
+  trigger_deadzone = 0-50   the same for L2 and R2
+  rumble = 0-100            the motors' strength in percent (default 100)
+
+Each once per file; out of range, not a decimal number, or twice is
+PW_ERR_MALFORMED, as for mouse_speed. A profile's line overrides its
+preset's (pw_game_input_overlay); they bind nothing, so a profile with only
+them still defaults to xinput mode. The title applies them in the next
+patch. PS5Steam declares the runtime capability "deadzone" for both.
+---
+ src/pw_game_profile.c        | 23 +++++++++++++++++--
+ src/pw_game_profile.h        | 16 ++++++++++++-
+ tests/test_pw_game_profile.c | 44 +++++++++++++++++++++++++++++++++++-
+ 3 files changed, 79 insertions(+), 4 deletions(-)
+
+diff --git a/src/pw_game_profile.c b/src/pw_game_profile.c
+index 8bf102b..0183137 100644
+--- a/src/pw_game_profile.c
++++ b/src/pw_game_profile.c
+@@ -2,7 +2,9 @@
+ #include "pw_game_profile.h"
+ #include <string.h>
+ 
+-enum { SET_MODE = 1u << 0, SET_MOUSE = 1u << 1, SET_SPEED = 1u << 2, SET_PRESET = 1u << 3 };
++enum { SET_MODE = 1u << 0, SET_MOUSE = 1u << 1, SET_SPEED = 1u << 2, SET_PRESET = 1u << 3,
++       SET_STICK_DEADZONE = 1u << 4, SET_TRIGGER_DEADZONE = 1u << 5, SET_RUMBLE = 1u << 6,
++       SET_TUNING = SET_STICK_DEADZONE | SET_TRIGGER_DEADZONE | SET_RUMBLE };
+ 
+ /* DualSense buttons in PW_GAME_BUTTON order, with their scePadRead bits. */
+ static const struct { const char *name; uint32_t mask; } buttons[PW_GAME_BUTTON_COUNT] = {
+@@ -144,6 +146,19 @@ static int input_field(PwGameInput *input, const uint8_t *key, size_t key_length
+         input->set |= SET_SPEED;
+         return PW_OK;
+     }
++    /* PS5Steam: the dead zones and the rumble strength, in percent, once each. */
++    if (is(key, key_length, "stick_deadzone") || is(key, key_length, "trigger_deadzone") ||
++        is(key, key_length, "rumble")) {
++        int stick = is(key, key_length, "stick_deadzone"), rumble = is(key, key_length, "rumble");
++        uint32_t bit = stick ? SET_STICK_DEADZONE : rumble ? SET_RUMBLE : SET_TRIGGER_DEADZONE, value;
++        uint8_t *field = stick ? &input->stick_deadzone : rumble ? &input->rumble : &input->trigger_deadzone;
++        if ((input->set & bit) || number(v, n, &value) != PW_OK ||
++            value > (uint32_t)(rumble ? PW_GAME_RUMBLE_MAX : PW_GAME_DEADZONE_MAX))
++            return PW_ERR_MALFORMED;
++        *field = (uint8_t)value;
++        input->set |= bit;
++        return PW_OK;
++    }
+     for (size_t i = 0; i < PW_GAME_BUTTON_COUNT; i++) {
+         if (!is(key, key_length, buttons[i].name)) continue;
+         PwGameBinding parsed = { buttons[i].mask, 0, 0 };
+@@ -465,6 +480,7 @@ void pw_game_input_init(PwGameInput *input)
+     if (!input) return;
+     memset(input, 0, sizeof(*input));
+     input->mouse_speed = PW_GAME_MOUSE_SPEED_DEFAULT;
++    input->rumble = PW_GAME_RUMBLE_DEFAULT;
+     for (size_t i = 0; i < PW_GAME_BUTTON_COUNT; i++) input->bindings[i].mask = buttons[i].mask;
+ }
+ 
+@@ -515,7 +531,10 @@ void pw_game_input_overlay(PwGameInput *base, const PwGameInput *overrides)
+     if (overrides->set & SET_MODE) base->mode = overrides->mode;
+     if (overrides->set & SET_MOUSE) base->mouse = overrides->mouse;
+     if (overrides->set & SET_SPEED) base->mouse_speed = overrides->mouse_speed;
+-    base->set |= overrides->set & (SET_MODE | SET_MOUSE | SET_SPEED);
++    if (overrides->set & SET_STICK_DEADZONE) base->stick_deadzone = overrides->stick_deadzone;
++    if (overrides->set & SET_TRIGGER_DEADZONE) base->trigger_deadzone = overrides->trigger_deadzone;
++    if (overrides->set & SET_RUMBLE) base->rumble = overrides->rumble;
++    base->set |= overrides->set & (SET_MODE | SET_MOUSE | SET_SPEED | SET_TUNING);
+     for (size_t i = 0; i < PW_GAME_BUTTON_COUNT; i++)
+         if (overrides->bindings[i].kind != PW_GAME_BIND_UNSET) base->bindings[i] = overrides->bindings[i];
+ }
+diff --git a/src/pw_game_profile.h b/src/pw_game_profile.h
+index 99cf08f..7a555c0 100644
+--- a/src/pw_game_profile.h
++++ b/src/pw_game_profile.h
+@@ -27,6 +27,15 @@
+  *   left_stick_up = w      ; a stick's direction, bound like a button: down
+  *                          ; while the stick is pushed that way (the stick
+  *                          ; the pointer follows sends no keys)
++ *   stick_deadzone = 15    ; percent of each stick's travel the game reads
++ *                          ; as centred (round), the rest stretched to full
++ *                          ; reach: 0-50, default 0. The game's XInput
++ *                          ; controller and DualSense only; the pointer and
++ *                          ; the stick keys keep their own thresholds
++ *   trigger_deadzone = 10  ; the same for L2 and R2 (0-50, default 0)
++ *   rumble = 60            ; the motors' strength in percent of what the
++ *                          ; game asks: 0-100, default 100 (0 turns rumble
++ *                          ; off). Names and ranges as Playden's
+  *
+  *   [debug]
+  *   winedebug = +seh,+virtual   ; Wine's debug channels for this game (default:
+@@ -85,6 +94,7 @@ enum {
+     PW_GAME_DESKTOP_MIN_W = 320, PW_GAME_DESKTOP_MIN_H = 200,
+     PW_GAME_DESKTOP_MAX_W = 3840, PW_GAME_DESKTOP_MAX_H = 2160,
+     PW_GAME_MOUSE_SPEED_DEFAULT = 1200, PW_GAME_MOUSE_SPEED_MAX = 20000,
++    PW_GAME_DEADZONE_MAX = 50, PW_GAME_RUMBLE_DEFAULT = 100, PW_GAME_RUMBLE_MAX = 100,
+     PW_GAME_WINEDEBUG_CAPACITY = 128,
+     PW_GAME_DEBUG_ENV_MAX = 5, PW_GAME_DEBUG_ENV_NAME = 48, PW_GAME_DEBUG_ENV_VALUE = 96,
+ };
+@@ -111,7 +121,11 @@ typedef struct PwGameInput {
+     uint32_t mouse_speed;
+     PwGameBinding bindings[PW_GAME_BUTTON_COUNT];   /* in PW_GAME_BUTTON order */
+     char preset[PW_APP_ID_CAPACITY];
+-    uint32_t set;       /* which of mode/mouse/mouse_speed a file set (overlay) */
++    /* Percent: the sticks' and the triggers' dead zones (0 none), the
++     * motors' strength (PW_GAME_RUMBLE_DEFAULT: as the game asks). */
++    uint8_t stick_deadzone, trigger_deadzone, rumble;
++    uint32_t set;       /* which of mode/mouse/mouse_speed and the dead zones and
++                           rumble a file set (overlay) */
+ } PwGameInput;
+ 
+ typedef struct PwGameDisplay {
+diff --git a/tests/test_pw_game_profile.c b/tests/test_pw_game_profile.c
+index de5a38d..048b3af 100644
+--- a/tests/test_pw_game_profile.c
++++ b/tests/test_pw_game_profile.c
+@@ -363,6 +363,47 @@ static void test_presets(void)
+         assert(!(pw_game_button_mask(i) & 0x801fffffu));
+ }
+ 
++/* PS5Steam: [input] stick_deadzone, trigger_deadzone (0-50) and rumble
++ * (0-100), in a profile or a preset, the profile's over the preset's. */
++static void test_tuning(void)
++{
++    PwGameInput input;
++    PwGameProfile p;
++
++    pw_game_input_init(&input);
++    assert(!input.stick_deadzone && !input.trigger_deadzone && input.rumble == PW_GAME_RUMBLE_DEFAULT);
++    assert(parse(APP, &p) == PW_OK && !p.input.set && p.input.rumble == PW_GAME_RUMBLE_DEFAULT);
++    assert(parse(APP "[input]\nmode = xinput\nstick_deadzone = 15\ntrigger_deadzone = 50\nrumble = 0\n", &p) == PW_OK);
++    assert(p.input.stick_deadzone == 15 && p.input.trigger_deadzone == 50 && !p.input.rumble);
++    assert(parse(APP "[input]\nSTICK_DEADZONE = 0\nrumble = 100\n", &p) == PW_OK);
++    assert(!p.input.stick_deadzone && p.input.rumble == 100);
++    /* Out of range, not a number, twice: refused. */
++    static const char *const bad[] = {
++        "stick_deadzone = 51\n", "trigger_deadzone = 51\n", "rumble = 101\n", "stick_deadzone = -1\n",
++        "stick_deadzone = 1.5\n", "rumble = \n", "rumble = 50%\n", "stick_deadzone = 0x10\n",
++        "rumble = 1000000000\n", "stick_deadzone = 5\nstick_deadzone = 5\n", "rumble = 5\nrumble = 6\n",
++    };
++    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
++        char text[1024];
++        snprintf(text, sizeof(text), "%s[input]\n%s", APP, bad[i]);
++        assert(parse(text, &p) == PW_ERR_MALFORMED);
++    }
++    assert(parse(APP "[input]\nstick_dead_zone = 5\n", &p) == PW_ERR_UNSUPPORTED);
++    /* A preset sets them; the profile's lines win, the rest stays. */
++    pw_game_input_init(&input);
++    assert(preset("[input]\nstick_deadzone = 20\ntrigger_deadzone = 5\nrumble = 70\n", &input) == PW_OK);
++    assert(input.stick_deadzone == 20 && input.trigger_deadzone == 5 && input.rumble == 70);
++    assert(parse(APP "[input]\npreset = pad\nrumble = 30\n", &p) == PW_OK);
++    pw_game_input_overlay(&input, &p.input);
++    assert(input.stick_deadzone == 20 && input.trigger_deadzone == 5 && input.rumble == 30);
++    assert(preset("[input]\nrumble = 101\n", &input) == PW_ERR_MALFORMED && input.rumble == 30);
++    /* They bind nothing: a profile with only them still defaults to xinput. */
++    pw_game_input_init(&input);
++    assert(preset("[input]\nstick_deadzone = 10\n", &input) == PW_OK);
++    pw_game_input_default_mode(&input);
++    assert(input.mode == PW_GAME_INPUT_XINPUT && input.stick_deadzone == 10);
++}
++
+ /* Nothing bound and no mode set: xinput, so the DualSense reaches games
+  * that read a gamepad while the keyboard and mouse still work. */
+ static void test_default_mode(void)
+@@ -528,8 +569,9 @@ int main(void)
+     test_debug_env();
+     test_refusals();
+     test_presets();
++    test_tuning();
+     test_default_mode();
+     printf("game profile passed: application plus display and input, every binding kind, "
+-           "runtime settings and their environment, the CPU backend choice, debug env variables, refusals, shared presets overridden by the profile\n");
++           "runtime settings and their environment, the CPU backend choice, debug env variables, refusals, shared presets overridden by the profile, dead zones and rumble strength\n");
+     return 0;
+ }

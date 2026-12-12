@@ -1,0 +1,260 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bornaradusin <bornaradusin@users.noreply.github.com>
+Date: Tue, 3 Nov 2026 13:30:00 +0000
+Subject: [PATCH] radv/ps5: Copies, clears, resets and barriers split a long
+ stream too
+
+Order of the Sinking Star froze as its first chapter ended: the command
+list that loads the next level lost the device ("a submission holds more
+words between two splits than one AGC submission can"). Loading a level
+of 1,295 textures and 2,596 meshes records long runs of copies, fills,
+layout transitions and query resets with no draw or dispatch among them,
+so the stream had nowhere to split.
+
+A copy, blit, resolve, clear, fill, buffer update, query pool reset or
+pipeline barrier recorded on its own now splits the stream when a split
+is due, as a draw, a dispatch and a timestamp do (patch 0006). Each starts
+from the command buffer's state as it stands, which a split re-emits, and
+the deferrals (active queries, streamout, conditional rendering, an
+inherited render pass) still hold.
+
+PS5 PC Game Launcher: the new split points go through
+radv_split_cmd_stream_before_transfer, so RADV_PS5_SPLIT_TRANSFERS=0 in
+the environment (read once; one log line when set) splits before draws,
+dispatches and timestamps only, as with patches 0001-0012. The comment of
+radv_split_cmd_stream_if_due names the new split points, and a query pool
+reset on a video queue, which returns early, doesn't split.
+
+Ported to PS5 PC Game Launcher as RADV patch 0013 from PC5
+(bornaradusin/PC5 3a2decc, patches/radv/0009-radv-ps5-Copies-clears-resets-and-barriers-split-a-l.patch,
+MIT as Mesa): its call sites as they are, through the switch above.
+---
+ src/amd/vulkan/meta/radv_meta_blit.c    |  2 ++
+ src/amd/vulkan/meta/radv_meta_buffer.c  |  6 ++++
+ src/amd/vulkan/meta/radv_meta_clear.c   |  4 +++
+ src/amd/vulkan/meta/radv_meta_copy.c    |  6 ++++
+ src/amd/vulkan/meta/radv_meta_resolve.c |  2 ++
+ src/amd/vulkan/radv_cmd_buffer.c        | 47 +++++++++++++++++++++----
+ src/amd/vulkan/radv_cmd_buffer.h        |  3 ++
+ src/amd/vulkan/radv_query.c             |  2 ++
+ 8 files changed, 66 insertions(+), 6 deletions(-)
+
+diff --git a/src/amd/vulkan/meta/radv_meta_blit.c b/src/amd/vulkan/meta/radv_meta_blit.c
+index 1119ef3..b549d61 100644
+--- a/src/amd/vulkan/meta/radv_meta_blit.c
++++ b/src/amd/vulkan/meta/radv_meta_blit.c
+@@ -526,6 +526,8 @@ radv_CmdBlitImage2(VkCommandBuffer commandBuffer, const VkBlitImageInfo2 *pBlitI
+    VK_FROM_HANDLE(radv_image, src_image, pBlitImageInfo->srcImage);
+    VK_FROM_HANDLE(radv_image, dst_image, pBlitImageInfo->dstImage);
+ 
++   radv_split_cmd_stream_before_transfer(cmd_buffer);
++
+    radv_suspend_conditional_rendering(cmd_buffer);
+ 
+    radv_meta_begin(cmd_buffer);
+diff --git a/src/amd/vulkan/meta/radv_meta_buffer.c b/src/amd/vulkan/meta/radv_meta_buffer.c
+index 559272a..20f922b 100644
+--- a/src/amd/vulkan/meta/radv_meta_buffer.c
++++ b/src/amd/vulkan/meta/radv_meta_buffer.c
+@@ -327,6 +327,8 @@ radv_CmdFillBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer, VkDeviceSi
+    VK_FROM_HANDLE(radv_cmd_buffer, cmd_buffer, commandBuffer);
+    VK_FROM_HANDLE(radv_buffer, dst_buffer, dstBuffer);
+ 
++   radv_split_cmd_stream_before_transfer(cmd_buffer);
++
+    radv_suspend_conditional_rendering(cmd_buffer);
+ 
+    radv_meta_begin(cmd_buffer);
+@@ -389,6 +391,8 @@ radv_CmdCopyBuffer2(VkCommandBuffer commandBuffer, const VkCopyBufferInfo2 *pCop
+    const VkAddressCopyFlagsKHR src_copy_flags = radv_get_copy_flags_from_bo(src_buffer->bo);
+    const VkAddressCopyFlagsKHR dst_copy_flags = radv_get_copy_flags_from_bo(dst_buffer->bo);
+ 
++   radv_split_cmd_stream_before_transfer(cmd_buffer);
++
+    radv_suspend_conditional_rendering(cmd_buffer);
+ 
+    radv_meta_begin(cmd_buffer);
+@@ -488,6 +492,8 @@ radv_CmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer, VkDevice
+ 
+    const VkAddressCopyFlagsKHR dst_copy_flags = radv_get_copy_flags_from_bo(dst_buffer->bo);
+ 
++   radv_split_cmd_stream_before_transfer(cmd_buffer);
++
+    radv_suspend_conditional_rendering(cmd_buffer);
+ 
+    radv_meta_begin(cmd_buffer);
+diff --git a/src/amd/vulkan/meta/radv_meta_clear.c b/src/amd/vulkan/meta/radv_meta_clear.c
+index 7f7651a..0c82cb1 100644
+--- a/src/amd/vulkan/meta/radv_meta_clear.c
++++ b/src/amd/vulkan/meta/radv_meta_clear.c
+@@ -1870,6 +1870,8 @@ radv_CmdClearColorImage(VkCommandBuffer commandBuffer, VkImage image_h, VkImageL
+    VK_FROM_HANDLE(radv_image, image, image_h);
+    bool cs;
+ 
++   radv_split_cmd_stream_before_transfer(cmd_buffer);
++
+    radv_suspend_conditional_rendering(cmd_buffer);
+ 
+    cs = cmd_buffer->qf == RADV_QUEUE_COMPUTE || !radv_image_is_renderable(image);
+@@ -1891,6 +1893,8 @@ radv_CmdClearDepthStencilImage(VkCommandBuffer commandBuffer, VkImage image_h, V
+    VK_FROM_HANDLE(radv_cmd_buffer, cmd_buffer, commandBuffer);
+    VK_FROM_HANDLE(radv_image, image, image_h);
+ 
++   radv_split_cmd_stream_before_transfer(cmd_buffer);
++
+    radv_suspend_conditional_rendering(cmd_buffer);
+ 
+    radv_meta_begin(cmd_buffer);
+diff --git a/src/amd/vulkan/meta/radv_meta_copy.c b/src/amd/vulkan/meta/radv_meta_copy.c
+index b48ad04..1c235de 100644
+--- a/src/amd/vulkan/meta/radv_meta_copy.c
++++ b/src/amd/vulkan/meta/radv_meta_copy.c
+@@ -304,6 +304,8 @@ radv_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer, const VkCopyBufferToIm
+ 
+    const VkAddressCopyFlagsKHR src_copy_flags = radv_get_copy_flags_from_bo(src_buffer->bo);
+ 
++   radv_split_cmd_stream_before_transfer(cmd_buffer);
++
+    radv_suspend_conditional_rendering(cmd_buffer);
+ 
+    radv_meta_begin(cmd_buffer);
+@@ -515,6 +517,8 @@ radv_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer, const VkCopyImageToBuf
+ 
+    const VkAddressCopyFlagsKHR dst_copy_flags = radv_get_copy_flags_from_bo(dst_buffer->bo);
+ 
++   radv_split_cmd_stream_before_transfer(cmd_buffer);
++
+    radv_suspend_conditional_rendering(cmd_buffer);
+ 
+    radv_meta_begin(cmd_buffer);
+@@ -807,6 +811,8 @@ radv_CmdCopyImage2(VkCommandBuffer commandBuffer, const VkCopyImageInfo2 *pCopyI
+    const struct radv_physical_device *pdev = radv_device_physical(device);
+    struct radv_cmd_stream *cs = cmd_buffer->cs;
+ 
++   radv_split_cmd_stream_before_transfer(cmd_buffer);
++
+    radv_suspend_conditional_rendering(cmd_buffer);
+ 
+    radv_meta_begin(cmd_buffer);
+diff --git a/src/amd/vulkan/meta/radv_meta_resolve.c b/src/amd/vulkan/meta/radv_meta_resolve.c
+index e3430c9..5acd67d 100644
+--- a/src/amd/vulkan/meta/radv_meta_resolve.c
++++ b/src/amd/vulkan/meta/radv_meta_resolve.c
+@@ -217,6 +217,8 @@ radv_CmdResolveImage2(VkCommandBuffer commandBuffer, const VkResolveImageInfo2 *
+    const VkResolveImageModeInfoKHR *resolve_mode_info =
+       vk_find_struct_const(pResolveImageInfo->pNext, RESOLVE_IMAGE_MODE_INFO_KHR);
+ 
++   radv_split_cmd_stream_before_transfer(cmd_buffer);
++
+    radv_suspend_conditional_rendering(cmd_buffer);
+ 
+    radv_meta_begin(cmd_buffer);
+diff --git a/src/amd/vulkan/radv_cmd_buffer.c b/src/amd/vulkan/radv_cmd_buffer.c
+index e319cc6..2699f43 100644
+--- a/src/amd/vulkan/radv_cmd_buffer.c
++++ b/src/amd/vulkan/radv_cmd_buffer.c
+@@ -47,6 +47,8 @@
+ #include "aco_interface.h"
+ 
+ #include "util/compiler.h"
++#include "util/u_atomic.h"
++#include "util/u_debug.h"
+ #include "util/fast_idiv_by_const.h"
+ #include "util/perf/u_trace.h"
+ 
+@@ -13924,12 +13926,13 @@ radv_bind_graphics_shaders(struct radv_cmd_buffer *cmd_buffer)
+ 
+ /* A winsys whose submissions each start from reset GPU state and hold a
+  * limited number of words (the PlayStation 5's) asks for a long stream to be
+- * split. The split falls before a draw, a dispatch or a timestamp, and from
+- * there the command buffer re-emits its state as if it had just begun,
+- * everything it has bound kept: the submission after the split starts with
+- * the same preamble. State that re-emission does not restore (streamout,
+- * conditional rendering, active queries, an inherited render pass) defers the
+- * split until it ends. */
++ * split. The split falls before a draw, a dispatch or a timestamp, and before
++ * a copy, blit, resolve, clear, fill, buffer update, query pool reset or
++ * pipeline barrier (radv_split_cmd_stream_before_transfer), and from there the
++ * command buffer re-emits its state as if it had just begun, everything it has
++ * bound kept: the submission after the split starts with the same preamble.
++ * State that re-emission does not restore (streamout, conditional rendering,
++ * active queries, an inherited render pass) defers the split until it ends. */
+ void
+ radv_split_cmd_stream_if_due(struct radv_cmd_buffer *cmd_buffer)
+ {
+@@ -13993,6 +13996,36 @@ radv_split_cmd_stream_if_due(struct radv_cmd_buffer *cmd_buffer)
+       radv_emit_rendering_area(cmd_buffer);
+ }
+ 
++/* A level load records long runs of copies, fills, layout transitions and
++ * query resets with no draw or dispatch among them (Order of the Sinking Star:
++ * 1,295 textures and 2,596 meshes as its first chapter ended), so the stream
++ * had nowhere to split and the device was lost. Each of them now splits it
++ * when a split is due, as a draw does. RADV_PS5_SPLIT_TRANSFERS=0 splits
++ * before draws, dispatches and timestamps only, as before; read once. */
++static bool
++radv_ps5_split_transfers(void)
++{
++   static int enabled = -1;
++   int value = p_atomic_read(&enabled);
++   if (unlikely(value < 0)) {
++      value = debug_get_bool_option("RADV_PS5_SPLIT_TRANSFERS", true);
++      if (p_atomic_cmpxchg(&enabled, -1, value) == -1 && !value)
++         fprintf(stderr, "radv/ps5: RADV_PS5_SPLIT_TRANSFERS=0: copies, clears, resets and barriers don't split "
++                         "a long stream\n");
++   }
++   return value;
++}
++
++void
++radv_split_cmd_stream_before_transfer(struct radv_cmd_buffer *cmd_buffer)
++{
++   struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
++
++   if (likely(!device->ws->cs_split_due) || !radv_ps5_split_transfers())
++      return;
++   radv_split_cmd_stream_if_due(cmd_buffer);
++}
++
+ /* MUST inline this function to avoid massive perf loss in drawoverhead */
+ ALWAYS_INLINE static bool
+ radv_before_draw(struct radv_cmd_buffer *cmd_buffer, const struct radv_draw_info *info, uint32_t drawCount, bool dgc)
+@@ -17365,6 +17398,8 @@ radv_CmdPipelineBarrier2(VkCommandBuffer commandBuffer, const VkDependencyInfo *
+       barrier_reason = RGP_BARRIER_EXTERNAL_CMD_PIPELINE_BARRIER;
+    }
+ 
++   radv_split_cmd_stream_before_transfer(cmd_buffer);
++
+    radv_barrier(cmd_buffer, 1, pDependencyInfo, barrier_reason);
+ }
+ 
+diff --git a/src/amd/vulkan/radv_cmd_buffer.h b/src/amd/vulkan/radv_cmd_buffer.h
+index b0a4b18..846ef8f 100644
+--- a/src/amd/vulkan/radv_cmd_buffer.h
++++ b/src/amd/vulkan/radv_cmd_buffer.h
+@@ -852,6 +852,9 @@ void radv_emit_cache_flush(struct radv_cmd_buffer *cmd_buffer);
+ 
+ void radv_split_cmd_stream_if_due(struct radv_cmd_buffer *cmd_buffer);
+ 
++/* Before a copy, blit, resolve, clear, fill, buffer update, query pool reset or barrier (RADV_PS5_SPLIT_TRANSFERS). */
++void radv_split_cmd_stream_before_transfer(struct radv_cmd_buffer *cmd_buffer);
++
+ void radv_emit_set_predication_state(struct radv_cmd_buffer *cmd_buffer, bool draw_visible, unsigned pred_op,
+                                      uint64_t va);
+ 
+diff --git a/src/amd/vulkan/radv_query.c b/src/amd/vulkan/radv_query.c
+index bc8812d..a32c53c 100644
+--- a/src/amd/vulkan/radv_query.c
++++ b/src/amd/vulkan/radv_query.c
+@@ -2713,6 +2713,8 @@ radv_CmdResetQueryPool(VkCommandBuffer commandBuffer, VkQueryPool queryPool, uin
+       /* video queries don't work like this */
+       return;
+ 
++   radv_split_cmd_stream_before_transfer(cmd_buffer);
++
+    /* Make sure to sync all previous work if the given command buffer has
+     * pending active queries. Otherwise the GPU might write queries data
+     * after the reset operation.
+-- 
+2.55.0
+

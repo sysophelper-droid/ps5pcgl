@@ -1,0 +1,69 @@
+{
+  "api_version": 1,
+  "request_id": "0123456789abcdef0123456789abcdef",
+  "source": "fixture",
+  "kind": "library_page",
+  "data": {
+    "account_steam_id": "76561198000000001",
+    "snapshot_id": "11111111111111111111111111111111",
+    "synchronized_at": 1792530000,
+    "total_count": 6,
+    "games": [
+      {
+        "appid": 1001,
+        "name": "Zażółć gęślą jaźń",
+        "app_type": "game",
+        "entitlement": "owned",
+        "cover_key": "fixture-1001",
+        "playtime_minutes": 0,
+        "last_played_at": 1792530000
+      },
+      {
+        "appid": 1002,
+        "name": "Nieznany czas gry",
+        "app_type": "game",
+        "entitlement": "free",
+        "cover_key": null,
+        "playtime_minutes": null,
+        "last_played_at": null
+      },
+      {
+        "appid": 1003,
+        "name": "Gra z długim czasem",
+        "app_type": "game",
+        "entitlement": "owned",
+        "cover_key": "fixture-1003",
+        "playtime_minutes": 12345,
+        "last_played_at": 1792530000
+      },
+      {
+        "appid": 1004,
+        "name": "Narzędzie testowe",
+        "app_type": "tool",
+        "entitlement": "owned",
+        "cover_key": "fixture-1004",
+        "playtime_minutes": 1,
+        "last_played_at": 1792530000
+      },
+      {
+        "appid": 1005,
+        "name": "Dodatek testowy",
+        "app_type": "dlc",
+        "entitlement": "owned",
+        "cover_key": "fixture-1005",
+        "playtime_minutes": 0,
+        "last_played_at": 1792530000
+      },
+      {
+        "appid": 1006,
+        "name": "絵と音 🎮",
+        "app_type": "game",
+        "entitlement": "temporary",
+        "cover_key": "fixture-1006",
+        "playtime_minutes": 4294967295,
+        "last_played_at": 1792530000
+      }
+    ],
+    "next_cursor": null
+  }
+}

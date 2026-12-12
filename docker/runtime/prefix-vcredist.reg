@@ -1,0 +1,86 @@
+;; PS5 PC Game Launcher 0.2.0-ps5steam.19 (M1): the Visual C++ 2010, 2012 and 2013 runtimes recorded as installed,
+;; as their redistributables record them, at the versions of Wine's own msvcr100/msvcr110/msvcr120, in both registry
+;; views for both architectures (values from PC5 2.2.6 title/pc5_game.c pc5_prefix_runtimes, LGPL-2.1-or-later).
+;; 2015-2022 (VisualStudio\14.0\VC\Runtimes) is Wine's own wine.inf; 2005/2008 have no such record (MSI products
+;; and WinSxS, Wine's builtin msvcr80/msvcr90): not claimed. Merged into the template's system.reg by
+;; runtime_build.py template-overlay (make_template.apply_overlay).
+
+[Software\\Microsoft\\VisualStudio\\12.0\\VC\\Runtimes\\x64] 0
+#time=0
+"Bld"=dword:00009ed8
+"Installed"=dword:00000001
+"Major"=dword:0000000c
+"Minor"=dword:00000000
+"Rbld"=dword:00000000
+"Version"="v12.0.40664.00"
+
+[Software\\Microsoft\\VisualStudio\\11.0\\VC\\Runtimes\\x64] 0
+#time=0
+"Installed"=dword:00000001
+"Major"=dword:0000000b
+"Minor"=dword:00000000
+
+[Software\\Microsoft\\VisualStudio\\10.0\\VC\\VCRedist\\x64] 0
+#time=0
+"Installed"=dword:00000001
+"Version"="v10.0.30319"
+
+[Software\\Microsoft\\VisualStudio\\12.0\\VC\\Runtimes\\x86] 0
+#time=0
+"Bld"=dword:00009ed8
+"Installed"=dword:00000001
+"Major"=dword:0000000c
+"Minor"=dword:00000000
+"Rbld"=dword:00000000
+"Version"="v12.0.40664.00"
+
+[Software\\Microsoft\\VisualStudio\\11.0\\VC\\Runtimes\\x86] 0
+#time=0
+"Installed"=dword:00000001
+"Major"=dword:0000000b
+"Minor"=dword:00000000
+
+[Software\\Microsoft\\VisualStudio\\10.0\\VC\\VCRedist\\x86] 0
+#time=0
+"Installed"=dword:00000001
+"Version"="v10.0.30319"
+
+[Software\\Wow6432Node\\Microsoft\\VisualStudio\\12.0\\VC\\Runtimes\\x64] 0
+#time=0
+"Bld"=dword:00009ed8
+"Installed"=dword:00000001
+"Major"=dword:0000000c
+"Minor"=dword:00000000
+"Rbld"=dword:00000000
+"Version"="v12.0.40664.00"
+
+[Software\\Wow6432Node\\Microsoft\\VisualStudio\\11.0\\VC\\Runtimes\\x64] 0
+#time=0
+"Installed"=dword:00000001
+"Major"=dword:0000000b
+"Minor"=dword:00000000
+
+[Software\\Wow6432Node\\Microsoft\\VisualStudio\\10.0\\VC\\VCRedist\\x64] 0
+#time=0
+"Installed"=dword:00000001
+"Version"="v10.0.30319"
+
+[Software\\Wow6432Node\\Microsoft\\VisualStudio\\12.0\\VC\\Runtimes\\x86] 0
+#time=0
+"Bld"=dword:00009ed8
+"Installed"=dword:00000001
+"Major"=dword:0000000c
+"Minor"=dword:00000000
+"Rbld"=dword:00000000
+"Version"="v12.0.40664.00"
+
+[Software\\Wow6432Node\\Microsoft\\VisualStudio\\11.0\\VC\\Runtimes\\x86] 0
+#time=0
+"Installed"=dword:00000001
+"Major"=dword:0000000b
+"Minor"=dword:00000000
+
+[Software\\Wow6432Node\\Microsoft\\VisualStudio\\10.0\\VC\\VCRedist\\x86] 0
+#time=0
+"Installed"=dword:00000001
+"Version"="v10.0.30319"

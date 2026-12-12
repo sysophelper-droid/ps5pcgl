@@ -1,0 +1,185 @@
+From 8de9b57caa0a01c22c432911dfee90fabae14ba0 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 3 Nov 2026 11:53:51 +0100
+Subject: [PATCH] ps5steam: a stall watch that counts flips, and VKD3D_
+ variables in a profile
+
+Horizon Zero Dawn stayed black with its swapchain busy: the title counted
+a game frame whenever RADV's swapchain wasn't idle, which a present stuck
+on its fence also is, so the stall watch never fired and never dumped the
+threads. libvulkan.prx exports pw_videoout_stats (RADV patch 0009 of PS5
+PC Game Launcher: flips submitted, presents queued, the fence wait), the
+title counts a frame only when RADV flipped, and the alive line logs
+vk_flips, vk_queued and vk_wait_ms. Without the export nothing changes.
+
+A profile's [debug] env takes VKD3D-Proton's VKD3D_ variables too (e.g.
+VKD3D_DISABLE_EXTENSIONS).
+---
+ native/wine64_main.c         | 26 +++++++++++++++++++++-----
+ src/pw_game_profile.c        |  3 ++-
+ src/pw_game_profile.h        |  2 +-
+ tests/test_pw_game_profile.c |  4 ++++
+ tools/link_radv_prx.sh       |  2 +-
+ wine/ps5/pw_vulkan_radv.c    | 10 ++++++++++
+ 6 files changed, 39 insertions(+), 8 deletions(-)
+
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index fe2d641..141b4c1 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -514,6 +514,8 @@ typedef struct VulkanFrames {
+     int resolved;
+     int (*idle)(void);
+     int (*show_tiled)(const void *, uint64_t, uint32_t, uint32_t);
++    /* PS5 PC Game Launcher: RADV's flips, queued presents and fence wait (pw_videoout_stats), NULL without them. */
++    void (*stats)(int64_t *, uint32_t *, uint64_t *);
+     uint32_t *tiled;
+     uint64_t shown, busy, failed;
+ } VulkanFrames;
+@@ -528,14 +530,15 @@ static void vulkan_frames_resolve(VulkanFrames *vf, const PwPrxDescriptor *ntdll
+         vf->idle = (int (*)(void))(uintptr_t)wine_dlsym(NULL, "pw_videoout_idle");
+         vf->show_tiled = (int (*)(const void *, uint64_t, uint32_t, uint32_t))
+             (uintptr_t)wine_dlsym(NULL, "pw_videoout_show_tiled");
++        vf->stats = (void (*)(int64_t *, uint32_t *, uint64_t *))(uintptr_t)wine_dlsym(NULL, "pw_videoout_stats");
+     }
+     if (vf->idle && vf->show_tiled) {
+         void *tiled = mmap(NULL, PW_VIDEOOUT_PS5_FRAME_BYTES, PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANON, -1, 0);
+         vf->tiled = tiled == MAP_FAILED ? NULL : tiled;
+     }
+-    PS5LOG_LOG("PW_WINE64 vulkan frames idle=%d show=%d buffer=%d", vf->idle != NULL,
+-               vf->show_tiled != NULL, vf->tiled != NULL);
++    PS5LOG_LOG("PW_WINE64 vulkan frames idle=%d show=%d buffer=%d stats=%d", vf->idle != NULL,
++               vf->show_tiled != NULL, vf->tiled != NULL, vf->stats != NULL);
+ }
+ 
+ /*
+@@ -2140,7 +2143,17 @@ int main(int argc, char **argv)
+             if (put != stall_put) { stall_put = put; frame = 1; }
+             if (__atomic_load_n(&display_closed, __ATOMIC_ACQUIRE) && vulkan_frames.resolved && vulkan_frames.idle) {
+                 int presenting = !vulkan_frames.idle();
+-                if (presenting) frame = vk_seen = 1;
++                /* With RADV's counters a frame is a flip that happened: a present stuck on its fence keeps the
++                 * swapchain busy but shows nothing (Horizon Zero Dawn), and the stall watch then dumps the threads. */
++                if (presenting) vk_seen = 1;
++                if (vulkan_frames.stats) {
++                    static int64_t flips_seen;
++                    int64_t flips = 0; uint32_t queued = 0; uint64_t waiting = 0;
++                    vulkan_frames.stats(&flips, &queued, &waiting);
++                    if (flips != flips_seen) { flips_seen = flips; frame = 1; }
++                } else if (presenting) {
++                    frame = 1;
++                }
+                 if (presenting != vk_presenting) {
+                     if (vk_changes++ < PW_WINE64_VK_CHANGES_LOGGED)
+                         PS5LOG_LOG("PW_WINE64 vk presenting=%d at_ms=%llu", presenting,
+@@ -2239,15 +2252,18 @@ int main(int argc, char **argv)
+                     fdmap_log(alive_lines == 1 ? "start" : "alive");
+                 }
+             }
++            int64_t vk_flips = -1; uint32_t vk_queued = 0; uint64_t vk_wait = 0;
++            if (vulkan_frames.stats) vulkan_frames.stats(&vk_flips, &vk_queued, &vk_wait);
+             PS5LOG_LOG("PW_WINE64 alive tick=%llu sink_calls=%lu frames_put=%llu shown=%llu "
+                        "rejected=%llu last=%ux%u inputs=%llu refused=%llu vk_shown=%llu vk_busy=%llu "
+-                       "cpu_ms=%llu audio=%lu audible=%lu files=%u fds=%u",
++                       "cpu_ms=%llu audio=%lu audible=%lu files=%u fds=%u vk_flips=%lld vk_queued=%u vk_wait_ms=%llu",
+                        (unsigned long long)tick, sink_calls, (unsigned long long)frames.sequence,
+                        (unsigned long long)shown, (unsigned long long)frames.rejected,
+                        frames.width, frames.height, (unsigned long long)posted,
+                        (unsigned long long)refused, (unsigned long long)vulkan_frames.shown,
+                        (unsigned long long)vulkan_frames.busy, cpu_ms(), audio_grains, audio_audible,
+-                       census.files, census.fds);
++                       census.files, census.fds, (long long)vk_flips, vk_queued,
++                       (unsigned long long)(vk_wait / 1000000u));
+             if (start.virtual_stats && tick % 300 == 0) {
+                 static uint64_t faults_logged;
+ 
+diff --git a/src/pw_game_profile.c b/src/pw_game_profile.c
+index bd1b913..cdda97e 100644
+--- a/src/pw_game_profile.c
++++ b/src/pw_game_profile.c
+@@ -331,7 +331,8 @@ static int same(const uint8_t *text, size_t length, const char *name)
+  * the whole profile is read. */
+ static int debug_env_field(PwGameProfile *profile, const uint8_t *value, size_t value_length)
+ {
+-    static const char *const families[] = { "PW_", "DXVK_", "MESA_", "GALLIUM_", "ZINK_", "RADV_", "VK_" };
++    /* VKD3D_ (PS5 PC Game Launcher 0.2.0-ps5steam.16): VKD3D-Proton's own switches, e.g. VKD3D_DISABLE_EXTENSIONS. */
++    static const char *const families[] = { "PW_", "DXVK_", "MESA_", "GALLIUM_", "ZINK_", "RADV_", "VK_", "VKD3D_" };
+     static const char *const title_set[] = { "PW_VK_BATCH", "PW_INPUT_SHARED_FAST", "GALLIUM_DRIVER" };
+     const uint8_t *equals = memchr(value, '=', value_length);
+     size_t name_length, data_length;
+diff --git a/src/pw_game_profile.h b/src/pw_game_profile.h
+index f83d04f..a72adea 100644
+--- a/src/pw_game_profile.h
++++ b/src/pw_game_profile.h
+@@ -65,7 +65,7 @@
+  *                               ; the title's, err+all,+loaddll,+process)
+  *   env = PW_NATIVE_PROFILE=1   ; one more variable for Wine's environment,
+  *                               ; up to 5 env lines: names start with PW_,
+- *                               ; DXVK_, MESA_, GALLIUM_, ZINK_, RADV_ or VK_,
++ *                               ; DXVK_, MESA_, GALLIUM_, ZINK_, RADV_, VK_ or VKD3D_,
+  *                               ; and may not be one the title sets itself
+  *                               ; (PW_VK_BATCH, PW_INPUT_SHARED_FAST,
+  *                               ; PW_QPC_TSC_*, GALLIUM_DRIVER, and DXVK_HUD
+diff --git a/tests/test_pw_game_profile.c b/tests/test_pw_game_profile.c
+index 5ca7c77..bda17fa 100644
+--- a/tests/test_pw_game_profile.c
++++ b/tests/test_pw_game_profile.c
+@@ -632,6 +632,10 @@ static void test_debug_env(void)
+     assert(parse(APP "[debug]\nenv = ZINK_DESCRIPTORS=lazy\n", &p) == PW_OK);
+     assert(p.debug_env_count == 1 && !strcmp(p.debug_env[0].name, "ZINK_DESCRIPTORS") &&
+            !strcmp(p.debug_env[0].value, "lazy"));
++    /* VKD3D-Proton's own switches (0.2.0-ps5steam.16). */
++    assert(parse(APP "[debug]\nenv = VKD3D_DISABLE_EXTENSIONS=VK_KHR_present_wait\n", &p) == PW_OK);
++    assert(p.debug_env_count == 1 && !strcmp(p.debug_env[0].name, "VKD3D_DISABLE_EXTENSIONS") &&
++           !strcmp(p.debug_env[0].value, "VK_KHR_present_wait"));
+     /* A value may itself hold '=': only the first one splits. */
+     assert(parse(APP "[debug]\nenv = DXVK_CONFIG=d3d9.maxFrameRate=60\n", &p) == PW_OK);
+     assert(!strcmp(p.debug_env[0].name, "DXVK_CONFIG") && !strcmp(p.debug_env[0].value, "d3d9.maxFrameRate=60"));
+diff --git a/tools/link_radv_prx.sh b/tools/link_radv_prx.sh
+index 04ba740..00dfd15 100755
+--- a/tools/link_radv_prx.sh
++++ b/tools/link_radv_prx.sh
+@@ -54,7 +54,7 @@ for unit in pw_vk_radv_profile pw_vk_radv_profile_wrap; do
+         -c "$root/wine/ps5/$unit.c" -o "$work/obj/$unit.o"
+ done
+ python3 "$root/tools/gen_prx_descriptor.py" "$work/obj/libvulkan_desc.c" \
+-    vkGetInstanceProcAddr vkGetDeviceProcAddr pw_videoout_idle pw_videoout_show_tiled pw_videoout_cursor \
++    vkGetInstanceProcAddr vkGetDeviceProcAddr pw_videoout_idle pw_videoout_show_tiled pw_videoout_cursor pw_videoout_stats \
+     pw_vk_radv_profile_set_frame_hook
+ "$sdk/bin/prospero-clang" -std=c11 -O2 -Wall -Wextra -Werror -fPIC -I"$root/wine/ps5" \
+     -c "$work/obj/libvulkan_desc.c" -o "$work/obj/libvulkan_desc.o"
+diff --git a/wine/ps5/pw_vulkan_radv.c b/wine/ps5/pw_vulkan_radv.c
+index 44a5fe2..bc48054 100644
+--- a/wine/ps5/pw_vulkan_radv.c
++++ b/wine/ps5/pw_vulkan_radv.c
+@@ -24,9 +24,11 @@
+ PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(VkInstance instance, const char *name);
+ PFN_vkVoidFunction VKAPI_CALL vk_common_GetDeviceProcAddr(VkDevice device, const char *name);
+ bool wsi_videoout_idle(void);
++void wsi_videoout_stats(int64_t *flips, uint32_t *queued, uint64_t *waiting_ns);
+ int wsi_videoout_show_tiled(const void *tiled, uint64_t bytes, uint32_t width, uint32_t height);
+ bool wsi_videoout_present_rect(VkRect2D *rect, VkExtent2D *frame);
+ int pw_videoout_idle(void);
++void pw_videoout_stats(int64_t *flips, uint32_t *queued, uint64_t *waiting_ns);
+ int pw_videoout_show_tiled(const void *tiled, uint64_t bytes, uint32_t width, uint32_t height);
+ int pw_videoout_cursor(const uint32_t *argb, uint32_t width, uint32_t height, int32_t x, int32_t y,
+                        uint32_t space_width, uint32_t space_height);
+@@ -54,6 +56,14 @@ int pw_videoout_idle(void)
+     return wsi_videoout_idle();
+ }
+ 
++/* PS5 PC Game Launcher: the flips RADV submitted, the presents queued and how
++ * long the oldest has waited on its fence (RADV patch 0009), for the title's
++ * stall watch: a present stuck on the GPU is not a frame. */
++void pw_videoout_stats(int64_t *flips, uint32_t *queued, uint64_t *waiting_ns)
++{
++    wsi_videoout_stats(flips, queued, waiting_ns);
++}
++
+ /* --- the hardware cursor -------------------------------------------------
+  * VideoOut composes up to two 64x64 cursor images over whatever the output
+  * shows, at a position in the shown frame's pixels (measured on FW 12.02:
+-- 
+2.55.0
+

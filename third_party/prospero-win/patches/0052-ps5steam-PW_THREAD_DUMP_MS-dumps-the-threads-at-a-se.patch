@@ -1,0 +1,55 @@
+From 1bb792800e20216cebeeee7a3f602e95673b3cd6 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 3 Nov 2026 15:01:36 +0100
+Subject: [PATCH] ps5steam: PW_THREAD_DUMP_MS dumps the threads at a set time
+
+Horizon Zero Dawn presents black frames at 60 Hz: no stall begins, so
+the stall watch never dumps where its threads are. With [debug] env =
+PW_THREAD_DUMP_MS=<ms> (1000-600000) the title dumps them once at that
+time after the start (two rounds, Wine patch 0995), frames or not.
+---
+ native/wine64_main.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 141b4c1..f2ac127 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -558,6 +558,9 @@ static void vulkan_frames_resolve(VulkanFrames *vf, const PwPrxDescriptor *ntdll
+  * (Wine patch 0995), unless PW_STALL_DUMP=0. */
+ static PwStall stall;
+ static int stall_overlay = 1, stall_dump = 1;
++/* PS5 PC Game Launcher: [debug] env = PW_THREAD_DUMP_MS=<ms> dumps the threads once at that time after the start, frames
++ * or not (Horizon Zero Dawn presented black frames, so no stall ever began); 0 or unset: off. */
++static unsigned thread_dump_at_ms;
+ enum { PW_WINE64_STALL_REDRAW_MS = 250, PW_WINE64_VK_CHANGES_LOGGED = 40, PW_WINE64_STALL_WAIT_MS = 20 };
+ 
+ enum { PW_WINE64_SPINNER_DELAY_MS = 500, PW_WINE64_SPINNER_STEP_MS = 83,
+@@ -1835,6 +1838,12 @@ int main(int argc, char **argv)
+         const char *overlay = getenv("PW_STALL_OVERLAY"), *dump = getenv("PW_STALL_DUMP");
+         stall_overlay = !(overlay && overlay[0] == '0');
+         stall_dump = !(dump && dump[0] == '0');
++        const char *dump_at = getenv("PW_THREAD_DUMP_MS");
++        if (dump_at) {
++            unsigned long ms = strtoul(dump_at, NULL, 10);
++            thread_dump_at_ms = ms >= 1000 && ms <= 600000 ? (unsigned)ms : 0;
++            PS5LOG_LOG("PW_WINE64 thread dump at_ms=%u", thread_dump_at_ms);
++        }
+         thread_dump = (int (*)(PwStallDump *, unsigned int, unsigned int))
+             (uintptr_t)pw_prx_lookup(start.descriptor, "__wine_ps5_thread_dump");
+         PS5LOG_LOG("PW_WINE64 stall watch overlay=%d dump=%d threads=%d after_ms=%d", stall_overlay, stall_dump,
+@@ -2170,6 +2179,11 @@ int main(int argc, char **argv)
+                            "vk_shown=%llu", pw_stall_kind_name(stall.kind), (unsigned long long)after, stall_overlay,
+                            vk_presenting, (unsigned long long)put, (unsigned long long)vulkan_frames.shown);
+             if ((events & PW_STALL_DUMP) && stall_dump && thread_dump) stall_dump_start();
++            if (thread_dump_at_ms && thread_dump && now - started >= (uint64_t)thread_dump_at_ms * 1000000u) {
++                PS5LOG_LOG("PW_WINE64 thread dump requested at_ms=%u vk_presenting=%d", thread_dump_at_ms, vk_presenting);
++                thread_dump_at_ms = 0;
++                stall_dump_start();
++            }
+             /* frozen: the swapchain stopped, its last frame on the screen */
+             if (stall_overlay && stall.kind == PW_STALL_FROZEN && vulkan_frames.tiled && vulkan_frames.idle &&
+                 now >= stall_next_draw && vulkan_frames.idle()) {
+-- 
+2.55.0
+

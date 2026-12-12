@@ -1,0 +1,22 @@
+{
+  "repository": "https://github.com/mpereiraesaa/ps5-native-app-boilerplate",
+  "original_author": "BlackBearReloaded",
+  "revision": "38c9175869f101c8ab7f2c14195c69c5e581e905",
+  "files_sha256": {
+    "LICENSE": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+    "app-symbols.map": "470ce72a27a7be8e35dd7a25b485faa733d61570bdaf24d3c75bb4e3e3c63cf7",
+    "app_crt.cpp": "a99fe406e36d8ce82e68e0245898ba064e28a56a9853f746e9cf13d23cc17a00",
+    "elf_object.cpp": "2fc0f25fb67e1dd1b1a7c91e78e7ae191a1d08f95b9ac4047c6a252606077ae9",
+    "elf_object.hpp": "fc12dd8f98cfb282cad5b0a541338e49b8ccbb87006a89cc5fff05ea4fe3aacb",
+    "hash.hpp": "f76621a0d649f0920debbe813cc562498aa478d5c503de73b66e7cf4db9d4e5d",
+    "libc_builder.cpp": "fb9e4eb66ef6c1d9e9bcfd059a3a3aaf86156fe065838303a0c3fbd789786a1a",
+    "native_app_builder.cpp": "b975e8ad177f0f1e039f70ef4e055bf71040cb26a6469307af392be1693acb18",
+    "ps5-pie.ld": "fbc52518761b58b703a2225c847c5f44a81523cd0e751755adf890ae0f0dd74c",
+    "runtime/api-surface.txt": "d9a81aec01f077817c35f3225f8325126bd63fd077a57734454a1868f6b25052",
+    "runtime/imports.txt": "ef8f04e17c355495ee8120ef28b1648f7d4380eb5b9baeb7ab50034ffacfe8ea",
+    "sce_module_writer.cpp": "e217ed0974fffcfd25f3d0fc300f1371f067f52c49a2b61bab7c429896cf4f48",
+    "sce_module_writer.hpp": "b80586c50b72b7ff4160c0944903390299f723ad7629b4ccb162275d1023761d",
+    "self_container.cpp": "a0f9fb36fac13dd07bea05044e5165c35de39cdc5ef4b386bcc6789a0a939e61",
+    "self_container.hpp": "c06a754fb6897b816154a598cdc7413dcbb2260baed54e00d8e854bbed9b7100"
+  }
+}

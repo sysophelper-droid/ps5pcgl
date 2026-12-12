@@ -1,0 +1,127 @@
+From 6de7e31c1bda49513798adc7a61912e80888320e Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 16 Nov 2026 05:30:00 +0100
+Subject: [PATCH 72/72] ps5steam: [debug] env takes LC_ALL, the game's Windows
+ locale
+
+Wine sets the game's Windows locale (user and system) from the Unix
+locale when it starts, and on the console setlocale knows no locale, so
+it reads LC_ALL itself (ntdll/unix/env.c unix_to_win_locale); with no
+LC_ALL every game saw en-US. The launcher now writes
+LC_ALL=<ll_CC>.UTF-8 from the game language the player chose for the
+game or the launcher's language (Unity's systemLanguage, games without
+a language menu), as PC5 does from the console's language.
+
+[debug] env takes the one name LC_ALL besides the families, with a
+locale name [a-z]{2,3}(_[A-Z]{2})?(.UTF-8)? as its value (anything else
+is malformed, so a profile still cannot hand Wine an arbitrary string).
+The title sets it before Wine starts, like every [debug] env line.
+Runtime manifest capability: game_locale (an older parser refuses the
+profile with LC_ALL, so the launcher writes it only for a runtime that
+declares it).
+
+Host test: test_pw_game_profile (locale names taken, malformed values
+and a second LC_ALL refused, LANG, LC_MESSAGES and LC_ALLX still
+outside the families, LC_ALL beside another env line).
+
+Ported from PC5 v2.3.13 fb458e5 patches/prospero-win/0001 (LC_ALL from
+the console language; LGPL-2.1+), written for [debug] env.
+---
+ src/pw_game_profile.c        | 22 +++++++++++++++++++++-
+ src/pw_game_profile.h        |  2 ++
+ tests/test_pw_game_profile.c | 22 ++++++++++++++++++++++
+ 3 files changed, 45 insertions(+), 1 deletion(-)
+
+diff --git a/src/pw_game_profile.c b/src/pw_game_profile.c
+index 3157f1c..2b9677a 100644
+--- a/src/pw_game_profile.c
++++ b/src/pw_game_profile.c
+@@ -545,11 +545,27 @@ static int same(const uint8_t *text, size_t length, const char *name)
+     return strlen(name) == length && !memcmp(text, name, length);
+ }
+ 
++/* LC_ALL's value: a locale name, [a-z]{2,3}(_[A-Z]{2})?(.UTF-8)? (pl_PL.UTF-8). */
++static int locale_value(const uint8_t *v, size_t n)
++{
++    size_t at = 0;
++
++    while (at < n && at < 3 && v[at] >= 'a' && v[at] <= 'z') at++;
++    if (at < 2) return 0;
++    if (at < n && v[at] == '_') {
++        if (n - at < 3 || v[at + 1] < 'A' || v[at + 1] > 'Z' || v[at + 2] < 'A' || v[at + 2] > 'Z') return 0;
++        at += 3;
++    }
++    return at == n || (n - at == 6 && !memcmp(v + at, ".UTF-8", 6));
++}
++
+ /* [debug] env = NAME=VALUE (src/pw_game_profile.h): only the families of
+  * variables a game's graphics and the native CPU read, never one the title
+  * sets itself, so a profile adds diagnostics but cannot change what the
+  * title decides. DXVK_HUD/GALLIUM_HUD are checked against show_fps after
+- * the whole profile is read. */
++ * the whole profile is read. LC_ALL with a locale name is the one variable
++ * outside the families (PS5 PC Game Launcher 0.2.0-ps5steam.21, game_locale):
++ * Wine takes the game's Windows locale from it when it starts. */
+ static int debug_env_field(PwGameProfile *profile, const uint8_t *value, size_t value_length)
+ {
+     /* VKD3D_ (PS5 PC Game Launcher 0.2.0-ps5steam.16): VKD3D-Proton's own switches, e.g. VKD3D_DISABLE_EXTENSIONS. */
+@@ -573,6 +589,10 @@ static int debug_env_field(PwGameProfile *profile, const uint8_t *value, size_t
+     }
+     for (size_t i = 0; i < sizeof(families) / sizeof(families[0]); i++)
+         family |= starts(value, name_length, families[i]);
++    if (same(value, name_length, "LC_ALL")) {
++        if (!locale_value(equals + 1, data_length)) return PW_ERR_MALFORMED;
++        family = 1;
++    }
+     if (!family || starts(value, name_length, "PW_QPC_TSC_")) return PW_ERR_UNSUPPORTED;
+     for (size_t i = 0; i < sizeof(title_set) / sizeof(title_set[0]); i++)
+         if (same(value, name_length, title_set[i])) return PW_ERR_UNSUPPORTED;
+diff --git a/src/pw_game_profile.h b/src/pw_game_profile.h
+index 1356e1f..daf2b48 100644
+--- a/src/pw_game_profile.h
++++ b/src/pw_game_profile.h
+@@ -81,6 +81,8 @@
+  *   env = PW_NATIVE_PROFILE=1   ; one more variable for Wine's environment,
+  *                               ; up to 5 env lines: names start with PW_,
+  *                               ; DXVK_, MESA_, GALLIUM_, ZINK_, RADV_, VK_ or VKD3D_,
++ *                               ; or are LC_ALL with a locale name such as
++ *                               ; pl_PL.UTF-8 (the game's Windows locale),
+  *                               ; and may not be one the title sets itself
+  *                               ; (PW_VK_BATCH, PW_INPUT_SHARED_FAST,
+  *                               ; PW_QPC_TSC_*, GALLIUM_DRIVER, and DXVK_HUD
+diff --git a/tests/test_pw_game_profile.c b/tests/test_pw_game_profile.c
+index 9f510a6..e24c7b6 100644
+--- a/tests/test_pw_game_profile.c
++++ b/tests/test_pw_game_profile.c
+@@ -657,6 +657,28 @@ static void test_debug_env(void)
+     assert(parse(APP "[debug]\nenv = VKD3D_DISABLE_EXTENSIONS=VK_KHR_present_wait\n", &p) == PW_OK);
+     assert(p.debug_env_count == 1 && !strcmp(p.debug_env[0].name, "VKD3D_DISABLE_EXTENSIONS") &&
+            !strcmp(p.debug_env[0].value, "VK_KHR_present_wait"));
++    /* LC_ALL, the game's Windows locale (0.2.0-ps5steam.21, game_locale): the one name outside the families, with a
++     * locale name [a-z]{2,3}(_[A-Z]{2})?(.UTF-8)? as its value; anything else is malformed. */
++    const char *locales[] = {"pl_PL.UTF-8", "en_US.UTF-8", "fil_PH.UTF-8", "pl", "pl_PL", "ja.UTF-8"};
++    for (size_t i = 0; i < sizeof(locales) / sizeof(locales[0]); i++) {
++        char text[256];
++        snprintf(text, sizeof(text), APP "[debug]\nenv = LC_ALL=%s\n", locales[i]);
++        assert(parse(text, &p) == PW_OK && p.debug_env_count == 1 && !strcmp(p.debug_env[0].name, "LC_ALL") &&
++               !strcmp(p.debug_env[0].value, locales[i]) && pw_game_debug_env(&p, env) == 1);
++    }
++    const char *bad_locales[] = {"C", "pl_PL.utf8", "PL_pl.UTF-8", "p", "pols_PL", "pl_P", "pl_PLX", "pl_PL.UTF-8x",
++                                 "pl-PL", "pl_PL.UTF-16", "pl_pl"};
++    for (size_t i = 0; i < sizeof(bad_locales) / sizeof(bad_locales[0]); i++) {
++        char text[256];
++        snprintf(text, sizeof(text), APP "[debug]\nenv = LC_ALL=%s\n", bad_locales[i]);
++        assert(parse(text, &p) == PW_ERR_MALFORMED);
++    }
++    assert(parse(APP "[debug]\nenv = LC_ALL=pl_PL.UTF-8\nenv = LC_ALL=en_US.UTF-8\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[debug]\nenv = LC_ALLX=pl_PL.UTF-8\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[debug]\nenv = LANG=pl_PL.UTF-8\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[debug]\nenv = LC_MESSAGES=pl_PL.UTF-8\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[debug]\nenv = LC_ALL=pl_PL.UTF-8\nenv = DXVK_LOG_LEVEL=info\n", &p) == PW_OK &&
++           pw_game_debug_env(&p, env) == 2 && !strcmp(env[0].name, "LC_ALL") && !strcmp(env[1].name, "DXVK_LOG_LEVEL"));
+     /* A value may itself hold '=': only the first one splits. */
+     assert(parse(APP "[debug]\nenv = DXVK_CONFIG=d3d9.maxFrameRate=60\n", &p) == PW_OK);
+     assert(!strcmp(p.debug_env[0].name, "DXVK_CONFIG") && !strcmp(p.debug_env[0].value, "d3d9.maxFrameRate=60"));
+-- 
+2.43.0
+

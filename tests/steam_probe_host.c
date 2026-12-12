@@ -1,0 +1,6 @@
+/* Public, unauthenticated network probe. Never prints QR or protobuf payload. */
+#include "steam_cm.h"
+#include "memory_budget.h"
+#include <stdio.h>
+int main(void){atomic_int cancelled;atomic_init(&cancelled,0);SteamCM *cm=steam_cm_create(&cancelled,NULL,NULL);if(!cm)return 2;int rc=steam_cm_connect(cm);int result=0;size_t size=0;if(!rc){unsigned char body[128],device[96];SteamWriter w,d;sw_init(&d,device,sizeof(device));sw_string(&d,1,"PS5 PC Game Launcher");sw_var(&d,2,1);sw_var(&d,3,20);sw_var(&d,4,1);sw_init(&w,body,sizeof(body));sw_bytes(&w,3,device,d.size);SteamSlice response;rc=steam_cm_request(cm,9804,(SteamSlice){body,w.size},"Authentication.BeginAuthSessionViaQR#1",10000,&response,&result);if(!rc){char challenge[256];SteamSlice request;uint64_t id;size=response.size;if(result!=1||sr_string(response,2,challenge,sizeof(challenge))!=1||sr_slice(response,3,&request)!=1||!request.size||sr_u64(response,1,&id)!=1)rc=-6;}}
+ steam_cm_destroy(cm);MemoryStats m;memory_stats(&m);printf("{\"transport_result\":%d,\"steam_result\":%d,\"response_bytes\":%zu,\"managed_end\":%llu,\"managed_peak\":%llu}\n",rc,result,size,(unsigned long long)m.current,(unsigned long long)m.peak);return rc||m.current?1:0;}

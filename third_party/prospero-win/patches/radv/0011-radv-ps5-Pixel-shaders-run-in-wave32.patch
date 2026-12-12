@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leonardo Lobato <leo@lobato.org>
+Date: Sat, 24 Oct 2026 09:17:17 +0200
+Subject: [PATCH] radv/ps5: Pixel shaders run in wave32
+
+The console's GPU stopped for good inside wave64 pixel shaders: Stray hung
+on every load of its first level, in a pixel shader, with every buffer and
+image the draw used mapped and the packets sound. The same shaders in
+wave32 (RADV_PERFTEST=pswave32) load and play, so pixel shaders now
+default to wave32 on the console. RADV_PS5_PS_WAVE64=1 keeps wave64, for
+comparisons. Compute, geometry and ray tracing keep their wave sizes.
+
+The wave size is in the shader cache key (radv_device_init_cache_key), so
+pipelines cached in wave64 are not reused; they compile again once.
+
+Ported to PS5 PC Game Launcher as RADV patch 0011 from leolobato/PS5_Mesa
+15f78ec35243 src/amd/vulkan/radv_physical_device.c (MIT, as Mesa), byte for
+byte; first found with Playden (leolobato/playden-ps5).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/amd/vulkan/radv_physical_device.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/src/amd/vulkan/radv_physical_device.c b/src/amd/vulkan/radv_physical_device.c
+index e9fa9530d..66348cfcd 100644
+--- a/src/amd/vulkan/radv_physical_device.c
++++ b/src/amd/vulkan/radv_physical_device.c
+@@ -2816,6 +2816,14 @@ radv_physical_device_try_create(struct radv_instance *instance, drmDevicePtr drm
+       /* For pixel shaders, wave64 is recommended. */
+       if (instance->perftest_flags & RADV_PERFTEST_PS_WAVE_32)
+          pdev->ps_wave_size = 32;
++#ifdef RADV_PS5
++      /* The console's GPU stops for good inside wave64 pixel shaders that run
++       * fine in wave32: Stray's first level hung on every load in its pixel
++       * shaders, with every draw's memory mapped, and loads and plays with
++       * them in wave32. RADV_PS5_PS_WAVE64 keeps wave64 for comparisons. */
++      if (!debug_get_bool_option("RADV_PS5_PS_WAVE64", false))
++         pdev->ps_wave_size = 32;
++#endif
+ 
+       if (instance->perftest_flags & RADV_PERFTEST_GE_WAVE_32)
+          pdev->ge_wave_size = 32;
+-- 
+2.55.0
+

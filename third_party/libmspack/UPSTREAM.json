@@ -1,0 +1,47 @@
+{
+  "repository": "https://github.com/kyz/libmspack",
+  "tag": "v1.11",
+  "revision": "305907723a4e7ab2018e58040059ffb5e77db837",
+  "upstream_paths": {
+    "COPYING.LIB": "libmspack/COPYING.LIB",
+    "mspack/cab.h": "libmspack/mspack/cab.h",
+    "mspack/cabd.c": "libmspack/mspack/cabd.c",
+    "mspack/lzx.h": "libmspack/mspack/lzx.h",
+    "mspack/lzxd.c": "libmspack/mspack/lzxd.c",
+    "mspack/macros.h": "libmspack/mspack/macros.h",
+    "mspack/mspack.h": "libmspack/mspack/mspack.h",
+    "mspack/mszip.h": "libmspack/mspack/mszip.h",
+    "mspack/mszipd.c": "libmspack/mspack/mszipd.c",
+    "mspack/qtm.h": "libmspack/mspack/qtm.h",
+    "mspack/qtmd.c": "libmspack/mspack/qtmd.c",
+    "mspack/readbits.h": "libmspack/mspack/readbits.h",
+    "mspack/readhuff.h": "libmspack/mspack/readhuff.h",
+    "mspack/system.c": "libmspack/mspack/system.c",
+    "mspack/system.h": "libmspack/mspack/system.h"
+  },
+  "license": "LGPL-2.1-or-later (COPYING.LIB); compiled through src/mspack_*.c",
+  "scope": "MS Cabinet decompressor (cabd) with LZX, MSZIP and Quantum, for the legacy PhysX DLLs of docs/PHYSX.md",
+  "files_sha256": {
+    "COPYING.LIB": "a190dc9c8043755d90f8b0a75fa66b9e42d4af4c980bf5ddc633f0124db3cee7",
+    "mspack/cab.h": "3e132b386dd241994a79cb9ad03fc8fa5776ed700d598dfc65caa55152bd61c9",
+    "mspack/cabd.c": "de8ac1589ae36bc1ef9e76ba9e5e66c10f94c1bd153caa9f70e28669269ec297",
+    "mspack/lzx.h": "22b1ffa9ddc15aa5fac95d4f4f0c60486f590e55636a17ab94f3ad1b770f907f",
+    "mspack/lzxd.c": "622183f03bac71a12327bc9f036395dcb5c3b7c6cc7d766785de24ac1354256a",
+    "mspack/macros.h": "29a9628cd7a8881bd36defb811209c2a48852e0bf6899d579d6cb80d65337b0d",
+    "mspack/mspack.h": "df9e9e2b18cc145e6cf652a43ffbc88bde21bfd6fd3024318fbc2140a4efd059",
+    "mspack/mszip.h": "05e153c26abff41ccd5ebfee7587670a2adcb8707bc503de95025de987feaae4",
+    "mspack/mszipd.c": "04ba76766f723552df4dc35b455ccdf6f6a795d13a549f68a314a2bae1d277ba",
+    "mspack/qtm.h": "26c66e12cade704e680e8e874562498fe3769cc93be410f65d53d120a762907d",
+    "mspack/qtmd.c": "56b5076da4e8776c4d89810855c5cc6d10c4326b79276bdf2bd5e79e926b856c",
+    "mspack/readbits.h": "7c849edb9b939b4eb1e9e2b895b7fee3eb19e23d0a1dab87c6c504cf007010ab",
+    "mspack/readhuff.h": "446c7ca1cfb11a80cd1b4e86006abea3f6052059636361ddb1e227f29ccee560",
+    "mspack/system.c": "b210cdf97963588a9dc9989846a3283480237c36ab757f093ed43866267102cc",
+    "mspack/system.h": "98997127296c7baccd61b5ade9362cab509c9664b00259f9f62e6008b7369e42"
+  },
+  "test_fixtures": {
+    "tests/fixtures/libmspack/mszip_lzx_qtm.cab": "0ce0b55fe705b744d41bb361170c0467db30da0c7f9bdd386d5dade71a78e171",
+    "tests/fixtures/libmspack/normal_2files_1folder.cab": "590791307b407a6ec6d885542952b7eb6575defde68e06d25bac4f41a9b634fd",
+    "tests/fixtures/libmspack/cve-2015-4471-lzx-under-read.cab": "4afbf92314b20625970123acc9dc9682b745765ce16ae1e08ae857e333c74e85",
+    "tests/fixtures/libmspack/lzx-premature-matches.cab": "09f25f73b76058196f27486dbb3ca4ff8f57d5cba5f548db727844155b911244"
+  }
+}

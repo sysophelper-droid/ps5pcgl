@@ -1,0 +1,269 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bornaradusin <bornaradusin@users.noreply.github.com>
+Date: Thu, 5 Nov 2026 10:00:00 +0000
+Subject: [PATCH] wsi/videoout: A movie's window takes the display while the
+ game stands still
+
+Romance of the Three Kingdoms XI's 1920x1080 picture stood still while its
+opening movie played in a 1914x1048 window of its own, whose swapchain was
+never shown (patch 0014): nothing was seen, and the game waited for good.
+
+A never-shown swapchain is now out of date once the owner hasn't presented
+for half a second too, and a newer, smaller window's next one then takes
+the display, as a window's does from an owner that stopped. The game's own
+window, older and larger, takes it back as soon as it presents again, movie
+playing or not, so a game that draws on while its movie plays keeps its
+picture (Blade & Sword stopped with none when its movie kept the display).
+
+PS5 PC Game Launcher: the rule is WSI_VIDEOOUT_RULE_MOVIE of
+wsi_videoout_takeover_rules, in force only with patch 0014's
+WSI_VIDEOOUT_RULE_HIDDEN, and RADV_PS5_MOVIE_TAKEOVER=0 in the environment
+(read once with the output's lock; one log line when set) leaves such a
+swapchain never shown while the owner stands still, as patch 0014 alone
+did: no WSI_VIDEOOUT_STALE for a newer, smaller window and no
+WSI_VIDEOOUT_BACK.
+
+Ported to PS5 PC Game Launcher as RADV patch 0015 from PC5
+(bornaradusin/PC5 3a2decc, patches/radv/0012-wsi-videoout-A-movie-s-window-takes-the-display-whil.patch,
+MIT as Mesa): its hunks by hand onto patch 0014's switch and pacing, the
+rule's checks as PC5 has them.
+---
+ src/vulkan/wsi/wsi_common_videoout.c          | 62 +++++++++++++++----
+ src/vulkan/wsi/wsi_common_videoout_takeover.h | 42 +++++++++++--
+ 2 files changed, 87 insertions(+), 17 deletions(-)
+
+diff --git a/src/vulkan/wsi/wsi_common_videoout.c b/src/vulkan/wsi/wsi_common_videoout.c
+index 1c612c8..b239715 100644
+--- a/src/vulkan/wsi/wsi_common_videoout.c
++++ b/src/vulkan/wsi/wsi_common_videoout.c
+@@ -48,11 +48,14 @@
+  * of its own, and the screen stayed black), and one takes it from an owner
+  * that hasn't presented for half a second (a window hidden but not
+  * destroyed). A smaller, newer window (a movie's inside the game's) gets a
+- * swapchain never shown, paced as FIFO, out of date once the display changes
+- * hands (RADV_PS5_HIDDEN_SWAPCHAIN=0: refused, as before); a smaller, older
+- * one is refused. The owner it was taken from is retired; while the newer one
+- * has the display, the older window's new swapchains are refused, and once it
+- * is destroyed the older window's next one takes the display back.
++ * swapchain never shown, paced as FIFO, while the owner presents
++ * (RADV_PS5_HIDDEN_SWAPCHAIN=0: refused, as before), and takes the display
++ * once the owner stopped presenting; the game's own window takes it back as
++ * soon as it presents again (RADV_PS5_MOVIE_TAKEOVER=0: the movie's stays
++ * never shown). A smaller, older one is refused. The owner it was taken from
++ * is retired; while the newer one has the display, the older window's new
++ * swapchains are refused, and once it is destroyed the older window's next
++ * one takes the display back.
+  */
+ 
+ #include <assert.h>
+@@ -311,13 +314,22 @@ videoout_output_init_once(void)
+    mtx_init(&videoout_output.lock, mtx_plain);
+    cnd_init(&videoout_output.changed);
+    /* PS5 PC Game Launcher: RADV_PS5_HIDDEN_SWAPCHAIN=0, the way back from patch
+-    * 0014, refuses a newer, smaller window's swapchain again. */
++    * 0014 (and with it 0015's), refuses a newer, smaller window's swapchain again. */
+    videoout_output.rules = WSI_VIDEOOUT_RULES_ALL;
+    const char *hidden = getenv("RADV_PS5_HIDDEN_SWAPCHAIN");
+    if (hidden && !strcmp(hidden, "0")) {
+       videoout_output.rules &= ~WSI_VIDEOOUT_RULE_HIDDEN;
+       fprintf(stderr, "wsi/videoout: RADV_PS5_HIDDEN_SWAPCHAIN=0: a newer, smaller window's swapchain is refused\n");
+    }
++   /* RADV_PS5_MOVIE_TAKEOVER=0, the way back from patch 0015: a newer,
++    * smaller window's swapchain stays never shown while the owner stands
++    * still (patch 0014 alone). */
++   const char *movie = getenv("RADV_PS5_MOVIE_TAKEOVER");
++   if (movie && !strcmp(movie, "0")) {
++      videoout_output.rules &= ~WSI_VIDEOOUT_RULE_MOVIE;
++      fprintf(stderr, "wsi/videoout: RADV_PS5_MOVIE_TAKEOVER=0: a movie's window doesn't take the display from a "
++                      "game standing still\n");
++   }
+ }
+ 
+ struct wsi_videoout_swapchain {
+@@ -349,6 +361,10 @@ struct wsi_videoout_swapchain {
+     * another, which may then take it. */
+    bool hidden;
+    uint64_t hidden_serial;
++   /* It took the display as a newer, smaller window's picture from an owner that stopped
++    * presenting (a movie's inside the game's): the game's own window takes it back as soon as
++    * it presents (WSI_VIDEOOUT_BACK). */
++   bool inside;
+    uint32_t hidden_next;
+    /* When its next present may return: one a refresh, as a shown one's go. */
+    uint64_t hidden_due_ns;
+@@ -1450,6 +1466,22 @@ videoout_free_buffer_locked(uint32_t first, uint32_t count, bool *vblank)
+    return best;
+ }
+ 
++/* A never-shown swapchain is out of date once the display changes hands, and once its owner
++ * stopped presenting (wsi_common_videoout_takeover.h, unless RADV_PS5_MOVIE_TAKEOVER=0): the
++ * program makes another, which may then take the display. */
++static bool
++videoout_hidden_out_of_date_locked(const struct wsi_videoout_swapchain *chain)
++{
++   const struct wsi_videoout_swapchain *current = videoout_output.current;
++   if (chain->retired || chain->hidden_serial != videoout_current_serial)
++      return true;
++   if (!current || !(videoout_output.rules & WSI_VIDEOOUT_RULE_MOVIE))
++      return false;
++   const struct wsi_videoout_window owner = { current->surface_age, current->extent.width, current->extent.height,
++                                              current->presented, current->present_ns, current->inside };
++   return wsi_videoout_owner_stale(&owner, os_time_get_nano());
++}
++
+ static VkResult
+ videoout_swapchain_acquire_next_image(struct wsi_swapchain *wsi_chain, const VkAcquireNextImageInfoKHR *info,
+                                       uint32_t *image_index)
+@@ -1462,7 +1494,7 @@ videoout_swapchain_acquire_next_image(struct wsi_swapchain *wsi_chain, const VkA
+       /* Any image the program doesn't hold: wsi_common_queue_present waits
+        * for an image's last present before it is drawn into again. */
+       mtx_lock(&out->lock);
+-      const bool out_of_date = chain->retired || chain->hidden_serial != videoout_current_serial;
++      const bool out_of_date = videoout_hidden_out_of_date_locked(chain);
+       mtx_unlock(&out->lock);
+       if (out_of_date)
+          return VK_ERROR_OUT_OF_DATE_KHR;
+@@ -1540,7 +1572,7 @@ videoout_swapchain_queue_present(struct wsi_swapchain *wsi_chain, uint32_t image
+ 
+    if (chain->hidden) {
+       mtx_lock(&out->lock);
+-      const bool out_of_date = chain->retired || chain->hidden_serial != videoout_current_serial;
++      const bool out_of_date = videoout_hidden_out_of_date_locked(chain);
+       if (!out_of_date)
+          chain->present_ns = os_time_get_nano();
+       const bool high = out->handle >= 0 && out->high_frame_rate;
+@@ -1641,10 +1673,10 @@ videoout_display_free_locked(const struct wsi_videoout_swapchain *old, uint64_t
+                              const char **why, bool *hidden)
+ {
+    const struct wsi_videoout_swapchain *current = videoout_output.current;
+-   struct wsi_videoout_window owner = { 0 }, chain = { age, extent.width, extent.height, false, 0 };
++   struct wsi_videoout_window owner = { 0 }, chain = { age, extent.width, extent.height, false, 0, false };
+    if (current)
+       owner = (struct wsi_videoout_window){ current->surface_age, current->extent.width, current->extent.height,
+-                                            current->presented, current->present_ns };
++                                            current->presented, current->present_ns, current->inside };
+    *why = NULL;
+    *hidden = false;
+    switch (wsi_videoout_takeover_rules(current ? &owner : NULL, current && current == old, &chain, os_time_get_nano(),
+@@ -1655,7 +1687,10 @@ videoout_display_free_locked(const struct wsi_videoout_swapchain *old, uint64_t
+       *why = "a newer window's";
+       return true;
+    case WSI_VIDEOOUT_STALE:
+-      *why = "a window's";
++      *why = age > current->surface_age ? "a newer, smaller window's" : "a window's";
++      return true;
++   case WSI_VIDEOOUT_BACK:
++      *why = "an older, larger window's";
+       return true;
+    case WSI_VIDEOOUT_HIDDEN:
+       *hidden = true;
+@@ -1806,11 +1841,14 @@ videoout_surface_create_swapchain(VkIcdSurfaceBase *icd_surface, VkDevice device
+       if (why)
+          fprintf(stderr, "wsi/videoout: %s %ux%u swapchain takes the display from a %ux%u one%s\n", why, extent.width,
+                  extent.height, out->current->extent.width, out->current->extent.height,
+-                 age > out->current->surface_age ? "" : " that stopped presenting");
++                 !strcmp(why, "a window's") || !strcmp(why, "a newer, smaller window's") ? " that stopped presenting"
++                 : !strcmp(why, "an older, larger window's")                               ? " inside it"
++                                                                                            : "");
+       else if (out->current != old)
+          fprintf(stderr, "wsi/videoout: a swapchain that never presented gives the display to a new one\n");
+       out->current->retired = true;
+    }
++   chain->inside = why && !strcmp(why, "a newer, smaller window's");
+    out->current = chain;
+    videoout_current_serial++;
+    mtx_unlock(&out->lock);
+diff --git a/src/vulkan/wsi/wsi_common_videoout_takeover.h b/src/vulkan/wsi/wsi_common_videoout_takeover.h
+index 8002804..7602d77 100644
+--- a/src/vulkan/wsi/wsi_common_videoout_takeover.h
++++ b/src/vulkan/wsi/wsi_common_videoout_takeover.h
+@@ -30,6 +30,17 @@
+  * then crashed: such a window now gets a swapchain of its own that is never
+  * shown, out of date once the display changes hands.
+  *
++ * Unless the owner stopped presenting: a game that waits for its movie to end
++ * draws nothing meanwhile (Romance of the Three Kingdoms XI: its 1920x1080
++ * picture stood still while the movie played in its 1914x1048 window, so
++ * nothing was seen and the game waited for good). The movie's picture then
++ * takes the display, as a window's does from an owner that stopped: a
++ * never-shown swapchain is out of date once the owner hasn't presented for
++ * half a second, and the movie's next one takes it. The game's own window,
++ * older and larger than the movie's, takes it back as soon as the game draws
++ * again, so a game that draws on while its movie plays (Blade & Sword: taking
++ * the display from it for good stopped it with no picture) keeps its picture.
++ *
+  * Except an older window's picture, of any window's size, once the owner on a
+  * newer window stopped presenting: that window was left behind and the game
+  * goes on in its own. Ruined King, changing its resolution, shows a 3840x2160
+@@ -53,6 +64,7 @@ struct wsi_videoout_window {
+    uint32_t width, height; /* its picture's size */
+    bool presented;        /* it has queued a present */
+    uint64_t present_ns;   /* when it last queued one */
++   bool inside;           /* it took the display as a newer, smaller window's picture (a movie's, WSI_VIDEOOUT_STALE) */
+ };
+ 
+ enum wsi_videoout_takeover {
+@@ -61,6 +73,7 @@ enum wsi_videoout_takeover {
+    WSI_VIDEOOUT_NEWER,    /* a newer window's picture covering the owner's */
+    WSI_VIDEOOUT_STALE,    /* a picture covering the owner's, or an older window's, the owner stopped presenting */
+    WSI_VIDEOOUT_HIDDEN,   /* a newer window's smaller picture: a swapchain of its own, never shown */
++   WSI_VIDEOOUT_BACK,     /* an older window's picture around a newer, smaller owner's: the game's, drawing again */
+ };
+ 
+ /* A window's picture, not a helper window's (wined3d's 10x10 probe, a 113x2 strip). */
+@@ -70,12 +83,23 @@ wsi_videoout_window_sized(uint32_t width, uint32_t height)
+    return width >= 320 && height >= 200;
+ }
+ 
++/* Whether the owner presented once and not for half a second since. */
++static inline bool
++wsi_videoout_owner_stale(const struct wsi_videoout_window *owner, uint64_t now_ns)
++{
++   return owner && owner->presented && now_ns - owner->present_ns >= WSI_VIDEOOUT_STALE_NS;
++}
++
+ /* The rules a later patch added, each with its way back in the environment
+  * (PS5 PC Game Launcher, read once by wsi_common_videoout.c):
+  * RADV_PS5_HIDDEN_SWAPCHAIN=0 refuses a newer, smaller window's swapchain
+- * again, as patches 0003-0012 did. */
++ * again, as patches 0003-0012 did, and with it RADV_PS5_MOVIE_TAKEOVER=0
++ * leaves it never shown while the owner stands still (patch 0014 alone).
++ * The movie's rule needs the hidden one: without a never-shown swapchain
++ * there is nothing to go out of date when the game stands still. */
+ #define WSI_VIDEOOUT_RULE_HIDDEN 0x1u /* a newer, smaller window's swapchain is never shown (RADV 0014) */
+-#define WSI_VIDEOOUT_RULES_ALL   WSI_VIDEOOUT_RULE_HIDDEN
++#define WSI_VIDEOOUT_RULE_MOVIE  0x2u /* ... and takes the display while the owner stands still (RADV 0015) */
++#define WSI_VIDEOOUT_RULES_ALL   (WSI_VIDEOOUT_RULE_HIDDEN | WSI_VIDEOOUT_RULE_MOVIE)
+ 
+ /* owner: what has the display, or NULL; replaces: the new one is its oldSwapchain's; now_ns: the time;
+  * rules: WSI_VIDEOOUT_RULE_* in force. */
+@@ -87,15 +111,23 @@ wsi_videoout_takeover_rules(const struct wsi_videoout_window *owner, bool replac
+       return WSI_VIDEOOUT_FREE;
+    if (!wsi_videoout_window_sized(chain->width, chain->height))
+       return WSI_VIDEOOUT_REFUSED;
++   const bool stale = wsi_videoout_owner_stale(owner, now_ns);
++   const bool movie = (rules & WSI_VIDEOOUT_RULE_HIDDEN) && (rules & WSI_VIDEOOUT_RULE_MOVIE);
+    if (chain->width < owner->width || chain->height < owner->height) {
+       if (chain->age < owner->age)
+-         return now_ns - owner->present_ns >= WSI_VIDEOOUT_STALE_NS ? WSI_VIDEOOUT_STALE : WSI_VIDEOOUT_REFUSED;
+-      return rules & WSI_VIDEOOUT_RULE_HIDDEN ? WSI_VIDEOOUT_HIDDEN : WSI_VIDEOOUT_REFUSED;
++         return stale ? WSI_VIDEOOUT_STALE : WSI_VIDEOOUT_REFUSED;
++      if (!(rules & WSI_VIDEOOUT_RULE_HIDDEN))
++         return WSI_VIDEOOUT_REFUSED;
++      return stale && movie ? WSI_VIDEOOUT_STALE : WSI_VIDEOOUT_HIDDEN;
+    }
+    if (chain->age > owner->age)
+       return WSI_VIDEOOUT_NEWER;
+-   if (now_ns - owner->present_ns >= WSI_VIDEOOUT_STALE_NS)
++   if (stale)
+       return WSI_VIDEOOUT_STALE;
++   /* An older window around the picture of a newer, smaller one that took the display while the
++    * game stood still: the game's own, drawing again over its movie. */
++   if (movie && owner->inside && (chain->width > owner->width || chain->height > owner->height))
++      return WSI_VIDEOOUT_BACK;
+    return WSI_VIDEOOUT_REFUSED;
+ }
+ 
+-- 
+2.55.0
+

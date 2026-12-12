@@ -1,0 +1,211 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 1 Nov 2026 17:00:00 +0100
+Subject: [PATCH 29/29] ps5steam: the title's descriptors in the alive line and
+ the session's end
+
+A PS5 title can hold about 256 files from open() (wine/patches/0993's
+measurement), and Batman: Arkham Origins ran out after two minutes of
+loading ("Too many open files", then UE3 could not read its
+localization). Patch 0993 parks read-only files past a budget; how close
+a game comes to the limit was not in the log. Counts only:
+
+- the alive line ends with "files=<n> fds=<n>": the descriptors open()
+  made (regular files and directories; a client's copy of a server
+  descriptor is counted again, so an upper bound) and all of them;
+- when Wine logs "Too many open files", a census (at most 5):
+  "PW_WINE64 files emfile=<n> open=.. dirs=.. fds=.. fifos=.. sockets=..
+  other=.. highest=..";
+- at the game's end "PW_WINE64 files peak=<files> fds_peak=<fds>
+  emfile=<lines>".
+
+pw_file_census scans the descriptors from 0 until 64 closed ones in a
+row past the highest open one (fstat only).
+---
+ native/pw_file_limits.c     | 22 +++++++++++++++++++++
+ native/pw_file_limits.h     | 13 +++++++++++++
+ native/wine64_main.c        | 28 ++++++++++++++++++++++++--
+ tests/test_pw_file_limits.c | 39 +++++++++++++++++++++++++++++++++++++
+ 4 files changed, 100 insertions(+), 2 deletions(-)
+
+diff --git a/native/pw_file_limits.c b/native/pw_file_limits.c
+index f981340..0ba9c27 100644
+--- a/native/pw_file_limits.c
++++ b/native/pw_file_limits.c
+@@ -2,6 +2,7 @@
+ #include "pw_file_limits.h"
+ 
+ #include <errno.h>
++#include <sys/stat.h>
+ 
+ static long long limit_value(rlim_t value)
+ {
+@@ -38,6 +39,27 @@ int pw_file_limits_raise_with(const PwFileLimitsOps *ops, PwFileLimits *limits)
+     return limit.rlim_cur == limit.rlim_max ? 0 : -1;
+ }
+ 
++void pw_file_census(PwFileCensus *c, int gap)
++{
++    struct stat st;
++    int misses = 0;
++
++    c->fds = c->files = c->dirs = c->fifos = c->sockets = c->other = 0;
++    c->highest = -1;
++    if (gap < 1) gap = 1;
++    for (int fd = 0; misses < gap && fd < 1 << 20; fd++) {
++        if (fstat(fd, &st)) { misses++; continue; }
++        misses = 0;
++        c->highest = fd;
++        c->fds++;
++        if (S_ISREG(st.st_mode)) c->files++;
++        else if (S_ISDIR(st.st_mode)) { c->files++; c->dirs++; }
++        else if (S_ISFIFO(st.st_mode)) c->fifos++;
++        else if (S_ISSOCK(st.st_mode)) c->sockets++;
++        else c->other++;
++    }
++}
++
+ int pw_file_limits_raise(PwFileLimits *limits)
+ {
+     static const PwFileLimitsOps ops = { getrlimit, setrlimit };
+diff --git a/native/pw_file_limits.h b/native/pw_file_limits.h
+index 4d997f6..8f008cb 100644
+--- a/native/pw_file_limits.h
++++ b/native/pw_file_limits.h
+@@ -27,4 +27,17 @@ typedef struct PwFileLimits {
+ int pw_file_limits_raise_with(const PwFileLimitsOps *ops, PwFileLimits *limits);
+ int pw_file_limits_raise(PwFileLimits *limits);
+ 
++/* PS5 PC Game Launcher: what the title's descriptors are, for the session log
++ * (counts only). files counts the descriptors open() made - regular files
++ * and directories, the kind the console allows about 256 of; a client's copy
++ * of a server descriptor shares the file and is counted again here, so files
++ * is an upper bound. Pipes, sockets and the rest do not count against it. */
++typedef struct PwFileCensus {
++    unsigned fds, files, dirs, fifos, sockets, other;
++    int highest;              /* the highest open descriptor, -1 for none */
++} PwFileCensus;
++/* Descriptors are scanned from 0 until gap closed ones in a row past the
++ * highest open one (the kernel hands out the lowest free number). */
++void pw_file_census(PwFileCensus *census, int gap);
++
+ #endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 373469f..32bd457 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -327,6 +327,19 @@ static size_t sink_used;
+ static pthread_mutex_t sink_lock = PTHREAD_MUTEX_INITIALIZER;
+ static volatile unsigned long sink_calls;
+ 
++/* PS5 PC Game Launcher: the title's descriptors in the alive line (files: the
++ * ones open() made, the kind a title has about 256 of), their peaks, and a
++ * census when Wine reports "Too many open files" (counts only). */
++#define PW_WINE64_FILE_CENSUS_GAP 64
++#define PW_WINE64_EMFILE_CENSUS_MAX 5
++static unsigned files_peak, fds_peak, emfile_lines;
++static void file_census_note(PwFileCensus *census)
++{
++    pw_file_census(census, PW_WINE64_FILE_CENSUS_GAP);
++    if (census->files > files_peak) files_peak = census->files;
++    if (census->fds > fds_peak) fds_peak = census->fds;
++}
++
+ static void wine_output_sink(const char *str, size_t len)
+ {
+     sink_calls++;
+@@ -335,6 +348,13 @@ static void wine_output_sink(const char *str, size_t len)
+         if (str[i] == '\n' || sink_used == sizeof(sink_line) - 1) {
+             sink_line[sink_used] = 0;
+             PS5LOG_LOG("WINE %s", sink_line);
++            if (strstr(sink_line, "Too many open files") && emfile_lines++ < PW_WINE64_EMFILE_CENSUS_MAX) {
++                PwFileCensus census;
++                file_census_note(&census);
++                PS5LOG_LOG("PW_WINE64 files emfile=%u open=%u dirs=%u fds=%u fifos=%u sockets=%u other=%u highest=%d",
++                           emfile_lines, census.files, census.dirs, census.fds, census.fifos, census.sockets,
++                           census.other, census.highest);
++            }
+             sink_used = 0;
+             if (str[i] == '\n') continue;
+         }
+@@ -777,6 +797,7 @@ static void session_end(void)
+ #endif
+     }
+     if (switch_on) PS5LOG_LOG("PW_WINE64 input switch count=%u", (unsigned)input_switch.count);
++    PS5LOG_LOG("PW_WINE64 files peak=%u fds_peak=%u emfile=%u", files_peak, fds_peak, emfile_lines);
+     if (session_hid && session_hid->mouse >= 0)
+         PS5LOG_LOG("PW_WINE64 hid mouse summary wheel=%llu tilt=%llu middle=%llu side=%llu buttons_seen=%#x",
+                    (unsigned long long)session_hid->wheel_notches, (unsigned long long)session_hid->tilt_notches,
+@@ -1909,15 +1930,18 @@ int main(int argc, char **argv)
+         }
+         if (tick % 60 == 0) {
+             uint64_t v[16] = { 0 };
++            PwFileCensus census;
+ 
++            file_census_note(&census);
+             PS5LOG_LOG("PW_WINE64 alive tick=%llu sink_calls=%lu frames_put=%llu shown=%llu "
+                        "rejected=%llu last=%ux%u inputs=%llu refused=%llu vk_shown=%llu vk_busy=%llu "
+-                       "cpu_ms=%llu audio=%lu audible=%lu",
++                       "cpu_ms=%llu audio=%lu audible=%lu files=%u fds=%u",
+                        (unsigned long long)tick, sink_calls, (unsigned long long)frames.sequence,
+                        (unsigned long long)shown, (unsigned long long)frames.rejected,
+                        frames.width, frames.height, (unsigned long long)posted,
+                        (unsigned long long)refused, (unsigned long long)vulkan_frames.shown,
+-                       (unsigned long long)vulkan_frames.busy, cpu_ms(), audio_grains, audio_audible);
++                       (unsigned long long)vulkan_frames.busy, cpu_ms(), audio_grains, audio_audible,
++                       census.files, census.fds);
+             if (start.virtual_stats && tick % 300 == 0) {
+                 static uint64_t faults_logged;
+ 
+diff --git a/tests/test_pw_file_limits.c b/tests/test_pw_file_limits.c
+index b2bfe0c..b3c03de 100644
+--- a/tests/test_pw_file_limits.c
++++ b/tests/test_pw_file_limits.c
+@@ -39,8 +39,47 @@ static void reset(rlim_t soft, rlim_t hard)
+     clamp = 0;
+ }
+ 
++/* PS5 PC Game Launcher: the census counts what is open, by kind, and stops
++ * a gap past the highest descriptor. */
++#include <fcntl.h>
++#include <sys/socket.h>
++#include <unistd.h>
++static void test_census(void)
++{
++    PwFileCensus before, after;
++    int files[5], pipes[2], pair[2];
++
++    pw_file_census(&before, 64);
++    for (int i = 0; i < 4; i++) files[i] = open("/dev/null", O_RDONLY);
++    files[4] = open(".", O_RDONLY);
++    int piped = pipe(pipes), paired = socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
++    int reg = open(__FILE__, O_RDONLY);
++    for (int i = 0; i < 5; i++) assert(files[i] >= 0);
++    assert(!piped && !paired);
++    assert(reg >= 0);
++    pw_file_census(&after, 64);
++    assert(after.fds == before.fds + 10);
++    assert(after.files == before.files + 2 && after.dirs == before.dirs + 1);   /* this file, "." */
++    assert(after.fifos == before.fifos + 2 && after.sockets == before.sockets + 2);
++    assert(after.other == before.other + 4);                                       /* /dev/null */
++    assert(after.highest >= reg);
++    /* A hole below the gap is crossed; a gap of 1 stops at the first one. */
++    int hole = files[0];
++    close(hole);
++    PwFileCensus holed;
++    pw_file_census(&holed, 64);
++    assert(holed.fds == after.fds - 1 && holed.highest == after.highest);
++    pw_file_census(&holed, 1);
++    assert(holed.highest < after.highest || hole > after.highest);
++    for (int i = 1; i < 5; i++) close(files[i]);
++    close(pipes[0]); close(pipes[1]); close(pair[0]); close(pair[1]); close(reg);
++    pw_file_census(&after, 64);
++    assert(after.fds == before.fds && after.files == before.files);
++}
++
+ int main(void)
+ {
++    test_census();
+     PwFileLimits limits;
+ 
+     /* soft below hard: raised */

@@ -1,0 +1,161 @@
+"""DXVK 3.1.1 for one game (src/dxvk_select.c, C37, capability dxvk3): the runtime's dxvk3/{x64,x86} DLLs into a thick or a thin
+prefix and back, idempotent, never over a foreign DLL, a missing source writes nothing, and the way back under a runtime without
+dxvk3 (rollback) through the marker. ASan/UBSan build."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parent.parent
+ENV = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0', 'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'}
+DLLS = ('d3d8', 'd3d9', 'd3d10core', 'd3d11', 'dxgi')
+ARCH = {'x64': 'system32', 'x86': 'syswow64'}
+ZERO = {'rc': 0, 'errno': 0, 'copied': 0, 'removed': 0, 'kept': 0, 'foreign': 0}
+MARKER = 'drive_c/windows/.ps5pcgl-dxvk3'
+
+
+class DxvkSelectTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory(); cls.exe = Path(cls.tmp.name) / 'dxvk_select'
+        subprocess.run(['/usr/bin/clang', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+                        '-fno-sanitize-recover=undefined', '-I', str(ROOT / 'src'), str(ROOT / 'tests/dxvk_select_harness.c'),
+                        str(ROOT / 'src/dxvk_select.c'), '-o', str(cls.exe)], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        self.w = Path(tempfile.mkdtemp(dir=self.tmp.name))
+        self.rt, self.tp = self.w / 'rt', self.w / 'template'
+        for arch, folder in ARCH.items():
+            for i, dll in enumerate(DLLS):
+                three = self.rt / 'dxvk3' / arch / f'{dll}.dll'; three.parent.mkdir(parents=True, exist_ok=True)
+                three.write_bytes(b'MZ three ' + dll.encode() + arch.encode() * (100 + i) + b'\0' * 70000)   # > one chunk
+                tmpl = self.tp / 'drive_c/windows' / folder / f'{dll}.dll'; tmpl.parent.mkdir(parents=True, exist_ok=True)
+                tmpl.write_bytes(b'MZ two ' + dll.encode() + arch.encode() * (50 + i))
+
+    def prefix(self, thin):
+        p = self.w / ('thin' if thin else 'thick')
+        for folder in ARCH.values():
+            (p / 'drive_c/windows' / folder).mkdir(parents=True, exist_ok=True)
+            if not thin:
+                for dll in DLLS:
+                    (p / 'drive_c/windows' / folder / f'{dll}.dll').write_bytes((self.tp / 'drive_c/windows' / folder / f'{dll}.dll').read_bytes())
+        return p
+
+    def apply(self, prefix, thin, want, rt=None):
+        r = subprocess.run([str(self.exe), 'apply', str(rt or self.rt), str(self.tp), str(prefix), str(thin), str(want)],
+                           capture_output=True, text=True, env=ENV, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[-3000:]); return json.loads(r.stdout)
+
+    def has(self, prefix, kind):
+        """kind: 'three', 'two' or None (missing) for every one of the ten files"""
+        for arch, folder in ARCH.items():
+            for dll in DLLS:
+                f = prefix / 'drive_c/windows' / folder / f'{dll}.dll'
+                want = {'three': self.rt / 'dxvk3' / arch / f'{dll}.dll', 'two': self.tp / 'drive_c/windows' / folder / f'{dll}.dll'}.get(kind)
+                if kind is None: self.assertFalse(f.exists(), f)
+                else: self.assertEqual(f.read_bytes(), want.read_bytes(), f)
+        self.assertFalse(list(prefix.rglob('*.ps5pcgl-new')))
+
+    def test_thick_prefix_there_and_back(self):
+        p = self.prefix(0)
+        self.assertEqual(self.apply(p, 0, 3), {'rc': 0, 'errno': 0, 'copied': 10, 'removed': 0, 'kept': 0, 'foreign': 0})
+        self.has(p, 'three'); self.assertTrue((p / 'drive_c/windows/.ps5pcgl-dxvk3').read_text().startswith('ps5pcgl-dxvk3/1\n'))
+        self.assertEqual(self.apply(p, 0, 3)['kept'], 10)           # idempotent: nothing written again
+        self.assertEqual(self.apply(p, 0, 0), {'rc': 0, 'errno': 0, 'copied': 10, 'removed': 0, 'kept': 0, 'foreign': 0})
+        self.has(p, 'two'); self.assertFalse((p / 'drive_c/windows/.ps5pcgl-dxvk3').exists())
+        self.assertEqual(self.apply(p, 0, 0), ZERO)                 # no marker: nothing read, nothing written
+
+    def test_thin_prefix_copies_and_removes(self):
+        p = self.prefix(1)
+        self.assertEqual(self.apply(p, 1, 3)['copied'], 10); self.has(p, 'three')
+        r = self.apply(p, 1, 0); self.assertEqual((r['rc'], r['removed']), (0, 10)); self.has(p, None)
+        self.assertEqual(self.apply(p, 1, 0), ZERO)                  # the base layer serves the template's
+
+    def test_a_foreign_dll_stops_everything(self):
+        p = self.prefix(0); (p / 'drive_c/windows/syswow64/d3d9.dll').write_bytes(b'MZ reshade')
+        r = self.apply(p, 0, 3); self.assertEqual((r['rc'], r['foreign'], r['copied']), (1, 1, 0))
+        self.assertEqual((p / 'drive_c/windows/syswow64/d3d9.dll').read_bytes(), b'MZ reshade')
+        self.assertEqual((p / 'drive_c/windows/system32/d3d11.dll').read_bytes(), (self.tp / 'drive_c/windows/system32/d3d11.dll').read_bytes())
+
+    def test_a_missing_source_writes_nothing(self):
+        p = self.prefix(0); (self.rt / 'dxvk3/x86/dxgi.dll').unlink()
+        r = self.apply(p, 0, 3); self.assertEqual((r['rc'], r['errno'], r['copied']), (-1, 2, 0)); self.has(p, 'two')
+
+    def test_rollback_runtime_without_dxvk3_goes_back_by_the_marker(self):
+        for thin in (0, 1):
+            with self.subTest(thin=thin):
+                p = self.prefix(thin); self.assertEqual(self.apply(p, thin, 3)['rc'], 0)
+                old = self.w / f'old{thin}'; old.mkdir()                 # a runtime folder without dxvk3/
+                r = self.apply(p, thin, 0, rt=old); self.assertEqual(r['rc'], 0)
+                self.has(p, None if thin else 'two'); self.assertFalse((p / 'drive_c/windows/.ps5pcgl-dxvk3').exists())
+                self.assertEqual(self.apply(p, thin, 3, rt=old)['rc'], -1)   # DXVK 3 cannot be chosen there
+
+    def test_default_without_marker_leaves_every_prefix_alone(self):
+        # the default for a game that never asked for DXVK 3: a thick prefix missing a DLL, or holding a foreign one, is not touched
+        p = self.prefix(0); (p / 'drive_c/windows/system32/d3d11.dll').unlink()
+        (p / 'drive_c/windows/syswow64/d3d9.dll').write_bytes(b'MZ reshade')
+        self.assertEqual(self.apply(p, 0, 0), ZERO)
+        self.assertFalse((p / 'drive_c/windows/system32/d3d11.dll').exists())
+        self.assertEqual((p / 'drive_c/windows/syswow64/d3d9.dll').read_bytes(), b'MZ reshade')
+        old = self.w / 'old'; old.mkdir()                                 # also under a runtime without dxvk3
+        self.assertEqual(self.apply(p, 0, 0, rt=old), ZERO)
+        q = self.prefix(1); self.assertEqual(self.apply(q, 1, 0), ZERO); self.assertFalse((q / MARKER).exists())
+
+    def rebuild(self):
+        """the runtime's dxvk3 is replaced by another build (a runtime update): new bytes and new sizes"""
+        for arch in ARCH:
+            for dll in DLLS:
+                f = self.rt / 'dxvk3' / arch / f'{dll}.dll'; f.write_bytes(f.read_bytes() + b'build 2')
+
+    def test_an_update_to_another_dxvk3_build_replaces_our_copies(self):
+        for thin in (0, 1):
+            with self.subTest(thin=thin):
+                self.setUp(); p = self.prefix(thin); self.assertEqual(self.apply(p, thin, 3)['copied'], 10)
+                self.rebuild()
+                self.assertEqual(self.apply(p, thin, 3), {'rc': 0, 'errno': 0, 'copied': 10, 'removed': 0, 'kept': 0, 'foreign': 0})
+                self.has(p, 'three')
+                text = (p / MARKER).read_text().splitlines(); self.assertEqual(len(text), 11)   # header + the new build only
+                self.rebuild()                                               # and back to the default from an older copy
+                r = self.apply(p, thin, 0); self.assertEqual((r['rc'], r['foreign']), (0, 0))
+                self.has(p, None if thin else 'two'); self.assertFalse((p / MARKER).exists())
+
+    def test_the_marker_comes_before_the_copies(self):
+        # a start that stops halfway (here: syswow64 cannot be written) leaves copies that are ours by the marker
+        p = self.prefix(1); wow = p / 'drive_c/windows/syswow64'; wow.chmod(0o555)
+        try:
+            r = self.apply(p, 1, 3); self.assertEqual((r['rc'], r['errno'], r['copied']), (-1, 13, 5))
+        finally:
+            wow.chmod(0o755)
+        self.assertTrue((p / MARKER).exists())
+        self.rebuild()                                                       # even after the runtime's build changed
+        r = self.apply(p, 1, 0); self.assertEqual((r['rc'], r['removed'], r['foreign']), (0, 5, 0)); self.has(p, None)
+
+    def test_same_size_is_not_ours(self):
+        # under a runtime without dxvk3 a file is ours only by size and digest: a foreign file of the same size stays
+        p = self.prefix(1); self.assertEqual(self.apply(p, 1, 3)['rc'], 0)
+        f = p / 'drive_c/windows/system32/d3d11.dll'; f.write_bytes(bytes(len(f.read_bytes())))
+        old = self.w / 'old'; old.mkdir()
+        r = self.apply(p, 1, 0, rt=old); self.assertEqual((r['rc'], r['foreign'], r['removed']), (1, 1, 0))
+        self.assertEqual(f.read_bytes(), bytes(f.stat().st_size)); self.assertTrue((p / MARKER).exists())
+
+    def test_a_bad_marker_is_read_safely(self):
+        p = self.prefix(1); self.assertEqual(self.apply(p, 1, 3)['rc'], 0)
+        for text in ('ps5pcgl-dxvk3/1\n' + 'x64/d3d11.dll 99999999999999999999 zz\n' * 200, 'garbage', '', 'ps5pcgl-dxvk3/1\nx64/d3d11.dll 5'):
+            with self.subTest(text=text[:20]):
+                (p / MARKER).write_text(text)
+                r = self.apply(p, 1, 3); self.assertEqual((r['rc'], r['foreign']), (0, 0))   # the runtime's files are still known
+                self.assertEqual(len((p / MARKER).read_text().splitlines()), 11)
+        r = self.apply(p, 1, 0); self.assertEqual((r['rc'], r['removed']), (0, 10)); self.has(p, None)
+
+    def test_bad_arguments(self):
+        self.assertEqual(self.apply(self.prefix(0), 0, 2)['errno'], 22)
+
+
+if __name__ == '__main__':
+    unittest.main()

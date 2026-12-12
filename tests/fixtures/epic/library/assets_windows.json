@@ -1,0 +1,42 @@
+[
+ {
+  "appName": "Kinglet",
+  "labelName": "Live-Windows",
+  "buildVersion": "1.0.4-CL-123456-Windows",
+  "hash": "ab",
+  "metadata": {
+   "installationPoolId": "x"
+  },
+  "catalogItemId": "11111111111111111111111111111111",
+  "namespace": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+  "assetId": "Kinglet"
+ },
+ {
+  "appName": "KingletDLC1",
+  "labelName": "Live",
+  "buildVersion": "1.0.1",
+  "catalogItemId": "22222222222222222222222222222222",
+  "namespace": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+  "assetId": "KingletDLC1"
+ },
+ {
+  "appName": "Heron",
+  "labelName": "Live-Beta",
+  "buildVersion": "9.9",
+  "catalogItemId": "55555555555555555555555555555555",
+  "namespace": "cd34ef56ab12cd34ef56ab12cd34ef56"
+ },
+ {
+  "appName": "Heron",
+  "buildVersion": "2.0 (Windows)",
+  "catalogItemId": "55555555555555555555555555555555",
+  "namespace": "wrongns"
+ },
+ {
+  "appName": "NotOwned",
+  "labelName": "Live",
+  "buildVersion": "1",
+  "catalogItemId": "00000000000000000000000000000000",
+  "namespace": "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+ }
+]

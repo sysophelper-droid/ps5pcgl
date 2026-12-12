@@ -1,0 +1,1064 @@
+From f6b2a14c900f0dcc9d7189419a6cdb0e345c7ba1 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 3 Nov 2026 04:00:00 +0100
+Subject: [PATCH 47/48] ps5steam: protected pages that share a host page with
+ writable ones fault (Wine patches 1064-1068, from PC5 and Playden)
+
+With 16 KiB host pages, a 4 KiB page made read-only or inaccessible next
+to a writable one stayed writable: emulators that recompile code
+protect the pages holding it and rely on the fault to drop stale code
+(DuckStation ran Dino Crisis 2's old code). Wine patches 1064-1065 are
+PC5's 0974/0975 (bornaradusin/PC5 v2.2.2; upstream #718/#739), 1066-1068
+Playden's later fixes 0987-0989 (leolobato/prospero-win 7cccb5d): a host
+page loses writing when one of its pages lacks it, an access that faults
+only because of a neighbour is stepped over, a host page that runs hot
+keeps the union of its pages' protections (Darkwood had dropped to
+5 fps), a write beside a code page is never reported (Slay the Spire 2),
+the kernel's own writes beside a protected page succeed (ReadFile
+returned ERROR_NOACCESS), and a hot write is reported to the program only
+with PW_SUBPAGE_REPORT=1.
+---
+ ...otected-pages-that-share-a-host-page.patch | 361 ++++++++++++++++++
+ ...-beside-an-inaccessible-page-run-hot.patch | 206 ++++++++++
+ ...es-only-beside-a-read-only-data-page.patch |  68 ++++
+ ...-write-a-page-beside-a-protected-one.patch | 283 ++++++++++++++
+ ...ide-a-read-only-page-only-on-request.patch |  81 ++++
+ 5 files changed, 999 insertions(+)
+ create mode 100644 wine/patches/1064-ntdll-fault-on-protected-pages-that-share-a-host-page.patch
+ create mode 100644 wine/patches/1065-ntdll-keep-a-host-page-whole-when-accesses-beside-an-inaccessible-page-run-hot.patch
+ create mode 100644 wine/patches/1066-ntdll-report-hot-writes-only-beside-a-read-only-data-page.patch
+ create mode 100644 wine/patches/1067-ntdll-let-the-kernel-write-a-page-beside-a-protected-one.patch
+ create mode 100644 wine/patches/1068-ntdll-report-hot-writes-beside-a-read-only-page-only-on-request.patch
+
+diff --git a/wine/patches/1064-ntdll-fault-on-protected-pages-that-share-a-host-page.patch b/wine/patches/1064-ntdll-fault-on-protected-pages-that-share-a-host-page.patch
+new file mode 100644
+index 0000000..96c5586
+--- /dev/null
++++ b/wine/patches/1064-ntdll-fault-on-protected-pages-that-share-a-host-page.patch
+@@ -0,0 +1,361 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Sun, 25 Oct 2026 16:00:00 +0200
++Subject: [PATCH] ntdll: Fault on protected pages that share a host page with
++ writable ones.
++
++With host pages larger than Windows pages (16 KiB on the PS5), a host
++page's protection was the union of its four pages'. A page made
++read-only or inaccessible next to a writable one stayed writable, so a
++write to it raised nothing. Emulators that recompile code protect the
++4 KiB pages holding it and rely on that fault to drop stale code:
++DuckStation ran Dino Crisis 2's old code after the game loaded new code
++over it, and jumped into garbage.
++
++Outside images, a host page now loses writing (or all access) when one
++of its committed pages lacks it. An access that faults only because of
++such a neighbour is let through: the host page is opened for one
++instruction, single-stepped, and closed again on the trap, with no
++exception for the program. When a host page has had 256 such writes,
++the next one is reported as a write to its read-only page instead: a
++program that protects pages to learn when they change drops that
++protection, and the host page stops faulting (on the PS5 a step costs
++far more than on a PC, and DuckStation took twelve thousand a second
++beside one code page; it switches such a page to checking its code
++instead). The count starts again after a report, so a program that
++keeps the page read-only is not caught in a loop. Images keep the
++union, so code and data sections sharing a host page cost nothing.
++Guard and write-watch pages keep their existing handling.
++
++WINE_HOST_PAGE_SIZE (x86-64 PC builds only) makes the PC's Wine keep
++larger host pages, to run the console's scheme there:
++tests/test_wine_subpage_protect.py uses it.
++
++Ported to PS5 PC Game Launcher as Wine patch 1064 from PC5 (bornaradusin/PC5 v2.2.2, wine/patches/0974-ntdll-fault-on-protected-pages-that-share-a-host-page.patch; upstream #718/#739).
++---
++  dlls/ntdll/unix/signal_x86_64.c |  13 +++-
++  dlls/ntdll/unix/unix_private.h  |   3 +
++  dlls/ntdll/unix/virtual.c       | 160 ++++++++++++++++++++++++++++++++++++++--
++  server/mapping.c                |   8 ++
++  4 files changed, 174 insertions(+), 10 deletions(-)
++
++diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
++index 69706ec..8592cb4 100644
++--- a/dlls/ntdll/unix/signal_x86_64.c
+++++ b/dlls/ntdll/unix/signal_x86_64.c
++@@ -3135,6 +3135,8 @@ static void __attribute__((used)) segv_handler( int signal, siginfo_t *siginfo,
++ #endif
++             )
++         {
+++            /* a neighbour's protection only: run the instruction, then close the host page */
+++            if (data->subpage_step) EFL_sig(sigcontext) |= 0x100;
++             leave_handler( data, sigcontext );
++             return;
++         }
++@@ -3199,6 +3201,13 @@ static void __attribute__((used)) trap_handler( int signal, siginfo_t *siginfo,
++ 
++     if (handle_syscall_trap( data, sigcontext, siginfo )) return;
++ 
+++    if (TRAP_sig(sigcontext) == TRAP_x86_TRCTRAP && virtual_subpage_step_done( data ))
+++    {
+++        EFL_sig(sigcontext) &= ~0x100;  /* the step virtual_handle_fault asked for */
+++        leave_handler( data, sigcontext );
+++        return;
+++    }
+++
++     save_context( data, &context, sigcontext );
++ 
++     switch (TRAP_sig(sigcontext))
++@@ -3644,13 +3653,13 @@ void signal_init_process( TEB *teb )
++ 
++     /* sneak in a syscall dispatcher pointer at a fixed address (7ffe1000) */
++     ptr = (char *)user_shared_data + page_size;
++-    if ((size_t)sysconf( _SC_PAGESIZE ) > page_size)
+++    if (virtual_host_page_size() > page_size)
++     {
++         /* With host pages larger than 4 KiB (16 KiB on PS5) this slot shares
++          * a host page with KUSER_SHARED_DATA, which is already mapped as a
++          * read-only view of the USD section (the server sizes that section
++          * to a host page). Store the pointer through that view. */
++-        const size_t host_page = sysconf( _SC_PAGESIZE );
+++        const size_t host_page = virtual_host_page_size();
++ 
++         mprotect( user_shared_data, host_page, PROT_READ | PROT_WRITE );
++         *(void **)ptr = __wine_syscall_dispatcher;
++diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
++index a1fcb5b..4108ec1 100644
++--- a/dlls/ntdll/unix/unix_private.h
+++++ b/dlls/ntdll/unix/unix_private.h
++@@ -122,6 +122,7 @@ struct thread_data
++     unsigned int ps5_mutex_token; /* occupies the padding before ps5_sleep_asked on x86_64 */
++ #endif
++     LONGLONG     ps5_sleep_asked;   /* microseconds of sleep asked since then */
+++    void        *subpage_step;      /* host page to close again after a single step (virtual_handle_fault) */
++     char         debug_info[0x800]; /* debug_info structure */
++     char         signal_stack[];    /* signal stack */
++     /* char kernel_stack[] */
++@@ -332,7 +333,9 @@ extern NTSTATUS virtual_alloc_thread_stack( INITIAL_TEB *stack, ULONG_PTR limit_
++                                             SIZE_T reserve_size, SIZE_T commit_size, BOOL guard_page );
++ extern void virtual_map_user_shared_data(void);
++ extern void virtual_init_user_shared_data(void);
+++extern SIZE_T virtual_host_page_size(void);
++ extern NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec, void *stack );
+++extern BOOL virtual_subpage_step_done( struct thread_data *data );
++ extern unsigned int virtual_locked_server_call( void *req_ptr );
++ extern ssize_t virtual_locked_read( int fd, void *addr, size_t size );
++ extern ssize_t virtual_locked_pread( int fd, void *addr, size_t size, off_t offset );
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++index 4790798..490531a 100644
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -401,8 +401,9 @@ static const UINT_PTR page_mask = 0xfff;
++ static const UINT_PTR granularity_mask = 0xffff;
++ 
++ /* PS5 hosts use 16 KiB pages: keep 4 KiB Windows pages over a larger host
++- * page, the same scheme as 16 KiB-page aarch64 hosts. */
++-#if defined(__aarch64__) || defined(__PROSPERO__)
+++ * page, the same scheme as 16 KiB-page aarch64 hosts. An x86-64 PC can keep
+++ * larger host pages too (WINE_HOST_PAGE_SIZE), to run the console's scheme. */
+++#if defined(__aarch64__) || defined(__PROSPERO__) || defined(__x86_64__)
++ static UINT_PTR host_page_size;
++ static UINT_PTR host_page_mask;
++ #else
++@@ -668,6 +669,16 @@ static void mmap_add_reserved_area( void *addr, SIZE_T size )
++     struct list *ptr, *next;
++     void *end, *area_end;
++ 
+++#if defined(__x86_64__) && !defined(__PROSPERO__)
+++    if (host_page_size > page_size)  /* WINE_HOST_PAGE_SIZE: the preloader's areas are 4 KiB-aligned */
+++    {
+++        char *start = ROUND_ADDR( (char *)addr + host_page_mask, host_page_mask );
+++        char *limit = ROUND_ADDR( (char *)addr + size, host_page_mask );
+++        if (limit <= start) return;
+++        size = limit - start;
+++        addr = start;
+++    }
+++#endif
++     assert( !((UINT_PTR)addr & host_page_mask) );
++     assert( !(size & host_page_mask) );
++ 
++@@ -1399,6 +1410,17 @@ static BYTE get_page_vprot( const void *addr )
++ }
++ 
++ 
+++/***********************************************************************
+++ *           virtual_host_page_size
+++ *
+++ * The host page Wine keeps: the system's, or a larger one (WINE_HOST_PAGE_SIZE).
+++ */
+++SIZE_T virtual_host_page_size(void)
+++{
+++    return host_page_size;
+++}
+++
+++
++ /***********************************************************************
++  *           get_host_page_vprot
++  *
++@@ -2293,6 +2315,40 @@ static inline int mprotect_exec( void *base, size_t size, int unix_prot )
++ }
++ 
++ 
+++/***********************************************************************
+++ *           get_host_page_unix_prot
+++ *
+++ * The protection to give a host page that holds several pages. It is the union of
+++ * theirs, except in memory that is not an image: there a committed page that is
+++ * read-only, or inaccessible, takes writing, or all access, away from the whole
+++ * host page, so that touching it faults as on Windows. Accesses that only fault
+++ * because of such a neighbour are stepped over in virtual_handle_fault.
+++ */
+++static int get_host_page_unix_prot( const void *addr, const char *start, const char *end, BYTE set, BYTE clear )
+++{
+++    const char *page = ROUND_ADDR( addr, host_page_mask );
+++    struct file_view *view;
+++    int prot, page_prot;
+++    BYTE vprot;
+++    size_t i;
+++
+++    prot = get_unix_prot( (get_host_page_vprot( addr ) & ~clear) | set );
+++    if (host_page_size == page_size || !(prot & (PROT_READ | PROT_WRITE))) return prot;
+++    if (!(view = find_view( addr, 0 )) || (view->protect & SEC_IMAGE)) return prot;
+++    for (i = 0; i < host_page_size; i += page_size)
+++    {
+++        vprot = get_page_vprot( page + i );
+++        /* set and clear apply to the range being changed, not to its neighbours */
+++        if (page + i >= start && page + i < end) vprot = (vprot & ~clear) | set;
+++        if (!(vprot & VPROT_COMMITTED) || (vprot & (VPROT_GUARD | VPROT_WRITEWATCH))) continue;
+++        page_prot = get_unix_prot( vprot );
+++        if (!(page_prot & PROT_READ)) prot &= ~(PROT_READ | PROT_WRITE | PROT_EXEC);
+++        else if (!(page_prot & PROT_WRITE)) prot &= ~PROT_WRITE;
+++    }
+++    return prot ? prot : PROT_NONE;
+++}
+++
+++
++ /***********************************************************************
++  *           mprotect_range
++  *
++@@ -2302,17 +2358,15 @@ static int mprotect_range( void *base, size_t size, BYTE set, BYTE clear )
++ {
++     size_t i, count;
++     char *addr = ROUND_ADDR( base, host_page_mask );
+++    char *start = ROUND_ADDR( base, page_mask ), *end = (char *)base + size;
++     int prot, next;
++-    BYTE vprot;
++ 
++     size = ROUND_SIZE( base, size, host_page_mask );
++ 
++-    vprot = get_host_page_vprot( addr );
++-    prot = get_unix_prot( (vprot & ~clear) | set );
+++    prot = get_host_page_unix_prot( addr, start, end, set, clear );
++     for (count = i = 1; i < size / host_page_size; i++, count++)
++     {
++-        vprot = get_host_page_vprot( addr + count * host_page_size );
++-        next = get_unix_prot( (vprot & ~clear) | set );
+++        next = get_host_page_unix_prot( addr + count * host_page_size, start, end, set, clear );
++         if (next == prot) continue;
++         if (mprotect_exec( addr, count * host_page_size, prot )) return -1;
++         addr += count * host_page_size;
++@@ -4177,8 +4231,15 @@ void virtual_init(void)
++     pthread_mutex_init( &virtual_mutex, &attr );
++     pthread_mutexattr_destroy( &attr );
++ 
++-#if defined(__aarch64__) || defined(__PROSPERO__)
+++#if defined(__aarch64__) || defined(__PROSPERO__) || defined(__x86_64__)
++     host_page_size = sysconf( _SC_PAGESIZE );
+++#if defined(__x86_64__) && !defined(__PROSPERO__)
+++    {
+++        const char *env = getenv( "WINE_HOST_PAGE_SIZE" );
+++        UINT_PTR size = env ? strtoul( env, NULL, 0 ) : 0;
+++        if (size > host_page_size && size <= 0x10000 && !(size & (size - 1))) host_page_size = size;
+++    }
+++#endif
++     host_page_mask = host_page_size - 1;
++     TRACE( "host page size: %uk\n", (UINT)host_page_size / 1024 );
++ #endif
++@@ -5157,6 +5218,45 @@ static NTSTATUS grow_thread_stack( struct thread_data *data, char *page, struct
++ }
++ 
++ 
+++/* Steps over writes beside a read-only page before such writes count as hot. */
+++#define SUBPAGE_HOT_STEPS 256
+++
+++static struct { const char *page; unsigned int steps; } subpage_heat[64];
+++
+++/***********************************************************************
+++ *           subpage_hot_write
+++ *
+++ * Counts a write stepped over in a host page because a page in it is read-only.
+++ * Once the host page has had SUBPAGE_HOT_STEPS of them, returns that read-only
+++ * page, to report the write there instead; NULL to step this one. The count
+++ * starts again after a report, so a program that keeps the page read-only gets
+++ * one report per SUBPAGE_HOT_STEPS writes and the rest are stepped, not a loop.
+++ */
+++static char *subpage_hot_write( char *page )
+++{
+++    unsigned int slot = ((UINT_PTR)page / host_page_size) % ARRAY_SIZE(subpage_heat);
+++    char *ro = NULL;
+++    size_t i;
+++    BYTE vprot;
+++
+++    if (subpage_heat[slot].page != page)
+++    {
+++        subpage_heat[slot].page = page;
+++        subpage_heat[slot].steps = 0;
+++    }
+++    if (++subpage_heat[slot].steps < SUBPAGE_HOT_STEPS) return NULL;
+++    for (i = 0; i < host_page_size && !ro; i += page_size)
+++    {
+++        vprot = get_page_vprot( page + i );
+++        if ((vprot & VPROT_COMMITTED) && !(vprot & (VPROT_GUARD | VPROT_WRITEWATCH)) &&
+++            (get_unix_prot( vprot ) & PROT_READ) && !(get_unix_prot( vprot ) & PROT_WRITE))
+++            ro = page + i;
+++    }
+++    if (ro) subpage_heat[slot].steps = 0;
+++    return ro;
+++}
+++
+++
++ /***********************************************************************
++  *           is_stack_reserve
++  *
++@@ -5252,6 +5352,31 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
++                 ret = STATUS_SUCCESS;
++         }
++     }
+++    if (ret == STATUS_ACCESS_VIOLATION && host_page_size != page_size && !data->subpage_step)
+++    {
+++        /* The page itself allows the access and the host page only refuses it for a
+++         * neighbour's sake: open the host page for one instruction, and close it
+++         * again in virtual_subpage_step_done when the single step traps. */
+++        int need = err == EXCEPTION_WRITE_FAULT ? PROT_WRITE : err == EXCEPTION_EXECUTE_FAULT ? PROT_EXEC : PROT_READ;
+++        int prot = get_unix_prot( get_page_vprot( addr ) );
+++        char *protected_page;
+++
+++        if (!(prot & need) || (get_host_page_unix_prot( page, NULL, NULL, 0, 0 ) & need))
+++            ;
+++        else if (err == EXCEPTION_WRITE_FAULT && (protected_page = subpage_hot_write( page )))
+++        {
+++            /* Writes beside a read-only page come too often to step each one: report a
+++             * write to that page instead, as if this one had touched it. A program that
+++             * protects pages to learn when they change (an emulator's recompiled code)
+++             * then drops its protection, and the host page is writable again. */
+++            rec->ExceptionInformation[1] = (ULONG_PTR)protected_page;
+++        }
+++        else if (!mprotect_exec( page, host_page_size, get_unix_prot( get_host_page_vprot( page ) ) ))
+++        {
+++            data->subpage_step = page;
+++            ret = STATUS_SUCCESS;
+++        }
+++    }
++     fault_top_note( addr, err, get_page_vprot( addr ), vprot, ret, rec->ExceptionAddress );
++     mutex_unlock( &virtual_mutex );
++     rec->ExceptionCode = ret;
++@@ -5259,6 +5384,25 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
++ }
++ 
++ 
+++/***********************************************************************
+++ *           virtual_subpage_step_done
+++ *
+++ * Called on the single step after virtual_handle_fault opened a host page for
+++ * one instruction: closes it again. Returns FALSE when no step was pending.
+++ */
+++BOOL virtual_subpage_step_done( struct thread_data *data )
+++{
+++    char *page = data->subpage_step;
+++
+++    if (!page) return FALSE;
+++    mutex_lock( &virtual_mutex );  /* no need for signal masking inside signal handler */
+++    mprotect_range( page, host_page_size, 0, 0 );
+++    data->subpage_step = NULL;
+++    mutex_unlock( &virtual_mutex );
+++    return TRUE;
+++}
+++
+++
++ /***********************************************************************
++  *           virtual_setup_exception
++  */
++diff --git a/server/mapping.c b/server/mapping.c
++index 67a6c18..a66c23a 100644
++--- a/server/mapping.c
+++++ b/server/mapping.c
++@@ -225,6 +225,14 @@ static inline mem_size_t round_size( mem_size_t size, mem_size_t mask )
++ void init_memory(void)
++ {
++     host_page_mask = sysconf( _SC_PAGESIZE ) - 1;
+++#if defined(__x86_64__) && !defined(__PROSPERO__)
+++    {
+++        /* ntdll's WINE_HOST_PAGE_SIZE: sections are sized to the host page it keeps */
+++        const char *env = getenv( "WINE_HOST_PAGE_SIZE" );
+++        unsigned long size = env ? strtoul( env, NULL, 0 ) : 0;
+++        if (size > host_page_mask + 1 && size <= 0x10000 && !(size & (size - 1))) host_page_mask = size - 1;
+++    }
+++#endif
++     free_map_addr( 0x60000000, 0x1c000000 );
++     free_map_addr( 0x600000000000, 0x100000000000 );
++ }
++-- 
++2.43.0
+diff --git a/wine/patches/1065-ntdll-keep-a-host-page-whole-when-accesses-beside-an-inaccessible-page-run-hot.patch b/wine/patches/1065-ntdll-keep-a-host-page-whole-when-accesses-beside-an-inaccessible-page-run-hot.patch
+new file mode 100644
+index 0000000..742753c
+--- /dev/null
++++ b/wine/patches/1065-ntdll-keep-a-host-page-whole-when-accesses-beside-an-inaccessible-page-run-hot.patch
+@@ -0,0 +1,206 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Thu, 29 Oct 2026 18:00:00 +0100
++Subject: [PATCH] ntdll: Keep a host page whole when accesses beside an
++ inaccessible page run hot.
++
++Patch 0974 steps over every access that faults only because another page
++in its host page is protected, and reports a hot write beside a read-only
++page to the program. Nothing ended the stepping beside an inaccessible
++page: reads are not counted, and a write there has no read-only page to
++report. Unity's Mono garbage collector (Darkwood) writes and reads a heap
++page beside such a page all the time, and the console stepped about
++13,000 faults a second: loading took minutes and the game ran at 5 fps
++instead of 120.
++
++Every stepped access now counts. When a host page has had 256 of them, a
++write beside a read-only page is still reported there; any other access
++gives the host page the union of its pages' protections, as before 0974,
++and runs again. The host page is split again when a protection in it
++changes. A thread that faulted on the host page while another kept it
++whole runs its access again instead of getting an access violation.
++
++Ported to PS5 PC Game Launcher as Wine patch 1065 from PC5 (bornaradusin/PC5 v2.2.2, wine/patches/0975-ntdll-keep-a-host-page-whole-when-accesses-beside-an-inaccessible-page-run-hot.patch; upstream #718/#739).
++---
++ dlls/ntdll/unix/virtual.c | 107 ++++++++++++++++++++++++++++----------
++ 1 file changed, 80 insertions(+), 27 deletions(-)
++
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++index 1d98ad6..843fb1e 100644
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -1521,6 +1521,44 @@ static SIZE_T get_vprot_range_size( char *base, SIZE_T size, BYTE mask, BYTE *vp
++     return size;
++ }
++ 
+++/* Accesses stepped over in a host page before they count as hot. */
+++#define SUBPAGE_HOT_STEPS 256
+++
+++/* Host pages whose accesses are stepped over (virtual_handle_fault); whole marks one
+++ * that ran hot beside an inaccessible page and keeps the union of its pages'
+++ * protections until one of them changes. */
+++static struct { const char *page; unsigned int steps; BOOL whole; } subpage_heat[64];
+++
+++/***********************************************************************
+++ *           subpage_forget
+++ *
+++ * A protection changes in a range: its host pages are split again.
+++ */
+++static void subpage_forget( const void *addr, size_t size )
+++{
+++    unsigned int i;
+++
+++    if (host_page_size == page_size) return;
+++    for (i = 0; i < ARRAY_SIZE(subpage_heat); i++)
+++        if (subpage_heat[i].whole && subpage_heat[i].page + host_page_size > (const char *)addr &&
+++            subpage_heat[i].page < (const char *)addr + size)
+++            subpage_heat[i].whole = FALSE;
+++}
+++
+++
+++/***********************************************************************
+++ *           subpage_whole
+++ *
+++ * Whether a host page ran hot and keeps the union of its pages' protections.
+++ */
+++static BOOL subpage_whole( const char *page )
+++{
+++    unsigned int slot = ((UINT_PTR)page / host_page_size) % ARRAY_SIZE(subpage_heat);
+++
+++    return subpage_heat[slot].page == page && subpage_heat[slot].whole;
+++}
+++
+++
++ /***********************************************************************
++  *           set_page_vprot
++  *
++@@ -1531,6 +1569,8 @@ static void set_page_vprot( const void *addr, size_t size, BYTE vprot )
++     size_t idx = (size_t)addr >> page_shift;
++     size_t end = ((size_t)addr + size + page_mask) >> page_shift;
++ 
+++    subpage_forget( addr, size );
+++
++ #ifdef _WIN64
++     while (idx >> pages_vprot_shift != end >> pages_vprot_shift)
++     {
++@@ -1555,6 +1595,8 @@ static void set_page_vprot_bits( const void *addr, size_t size, BYTE set, BYTE c
++     size_t idx = (size_t)addr >> page_shift;
++     size_t end = ((size_t)addr + size + page_mask) >> page_shift;
++ 
+++    subpage_forget( addr, size );
+++
++ #ifdef _WIN64
++     for ( ; idx < end; idx++)
++     {
++@@ -2355,7 +2397,8 @@ static inline int mprotect_exec( void *base, size_t size, int unix_prot )
++  * theirs, except in memory that is not an image: there a committed page that is
++  * read-only, or inaccessible, takes writing, or all access, away from the whole
++  * host page, so that touching it faults as on Windows. Accesses that only fault
++- * because of such a neighbour are stepped over in virtual_handle_fault.
+++ * because of such a neighbour are stepped over in virtual_handle_fault, until
+++ * they run hot beside an inaccessible page (subpage_hot).
++  */
++ static int get_host_page_unix_prot( const void *addr, const char *start, const char *end, BYTE set, BYTE clear )
++ {
++@@ -2368,6 +2411,7 @@ static int get_host_page_unix_prot( const void *addr, const char *start, const c
++     prot = get_unix_prot( (get_host_page_vprot( addr ) & ~clear) | set );
++     if (host_page_size == page_size || !(prot & (PROT_READ | PROT_WRITE))) return prot;
++     if (!(view = find_view( addr, 0 )) || (view->protect & SEC_IMAGE)) return prot;
+++    if (subpage_whole( page )) return prot;
++     for (i = 0; i < host_page_size; i += page_size)
++     {
++         vprot = get_page_vprot( page + i );
++@@ -5209,24 +5253,22 @@ static NTSTATUS grow_thread_stack_to( struct thread_data *data, char *page, stru
++ }
++ 
++ 
++-/* Steps over writes beside a read-only page before such writes count as hot. */
++-#define SUBPAGE_HOT_STEPS 256
++-
++-static struct { const char *page; unsigned int steps; } subpage_heat[64];
++-
++ /***********************************************************************
++- *           subpage_hot_write
+++ *           subpage_hot
++  *
++- * Counts a write stepped over in a host page because a page in it is read-only.
++- * Once the host page has had SUBPAGE_HOT_STEPS of them, returns that read-only
++- * page, to report the write there instead; NULL to step this one. The count
++- * starts again after a report, so a program that keeps the page read-only gets
++- * one report per SUBPAGE_HOT_STEPS writes and the rest are stepped, not a loop.
++- */
++-static char *subpage_hot_write( char *page )
+++ * Counts an access stepped over in a host page because a page in it is read-only
+++ * or inaccessible. Returns FALSE to step this one, until the host page has had
+++ * SUBPAGE_HOT_STEPS of them. Then a write beside a read-only page is reported
+++ * there instead (*report): the count starts again, so a program that keeps the
+++ * page read-only gets one report per SUBPAGE_HOT_STEPS writes and the rest are
+++ * stepped, not a loop. Any other hot access cannot be reported to the program
+++ * (a read, or a write beside an inaccessible page that the program never touches,
+++ * as a garbage collector's heap): the host page keeps the union of its pages'
+++ * protections, as without this scheme, until one of them changes.
+++ */
+++static BOOL subpage_hot( char *page, BOOL write, char **report )
++ {
++     unsigned int slot = ((UINT_PTR)page / host_page_size) % ARRAY_SIZE(subpage_heat);
++-    char *ro = NULL;
++     size_t i;
++     BYTE vprot;
++ 
++@@ -5234,17 +5276,20 @@ static char *subpage_hot_write( char *page )
++     {
++         subpage_heat[slot].page = page;
++         subpage_heat[slot].steps = 0;
+++        subpage_heat[slot].whole = FALSE;
++     }
++-    if (++subpage_heat[slot].steps < SUBPAGE_HOT_STEPS) return NULL;
++-    for (i = 0; i < host_page_size && !ro; i += page_size)
+++    if (++subpage_heat[slot].steps < SUBPAGE_HOT_STEPS) return FALSE;
+++    subpage_heat[slot].steps = 0;
+++    *report = NULL;
+++    for (i = 0; write && i < host_page_size && !*report; i += page_size)
++     {
++         vprot = get_page_vprot( page + i );
++         if ((vprot & VPROT_COMMITTED) && !(vprot & (VPROT_GUARD | VPROT_WRITEWATCH)) &&
++             (get_unix_prot( vprot ) & PROT_READ) && !(get_unix_prot( vprot ) & PROT_WRITE))
++-            ro = page + i;
+++            *report = page + i;
++     }
++-    if (ro) subpage_heat[slot].steps = 0;
++-    return ro;
+++    if (!*report) subpage_heat[slot].whole = TRUE;
+++    return TRUE;
++ }
++ 
++ 
++@@ -5317,15 +5362,23 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
++         int prot = get_unix_prot( get_page_vprot( addr ) );
++         char *protected_page;
++ 
++-        if (!(prot & need) || (get_host_page_unix_prot( page, NULL, NULL, 0, 0 ) & need))
+++        if (!(prot & need))
++             ;
++-        else if (err == EXCEPTION_WRITE_FAULT && (protected_page = subpage_hot_write( page )))
+++        else if (get_host_page_unix_prot( page, NULL, NULL, 0, 0 ) & need)
+++        {
+++            /* another thread kept the host page whole while this access faulted */
+++            if (subpage_whole( page )) ret = STATUS_SUCCESS;
+++        }
+++        else if (subpage_hot( page, err == EXCEPTION_WRITE_FAULT, &protected_page ))
++         {
++-            /* Writes beside a read-only page come too often to step each one: report a
++-             * write to that page instead, as if this one had touched it. A program that
++-             * protects pages to learn when they change (an emulator's recompiled code)
++-             * then drops its protection, and the host page is writable again. */
++-            rec->ExceptionInformation[1] = (ULONG_PTR)protected_page;
+++            /* Accesses beside a protected page come too often to step each one. Beside a
+++             * read-only page, report a write to that page instead, as if this one had
+++             * touched it: a program that protects pages to learn when they change (an
+++             * emulator's recompiled code) then drops its protection, and the host page is
+++             * writable again. Otherwise give the host page the union of its pages'
+++             * protections and run the access again. */
+++            if (protected_page) rec->ExceptionInformation[1] = (ULONG_PTR)protected_page;
+++            else if (!mprotect_range( page, host_page_size, 0, 0 )) ret = STATUS_SUCCESS;
++         }
++         else if (!mprotect_exec( page, host_page_size, get_unix_prot( get_host_page_vprot( page ) ) ))
++         {
+diff --git a/wine/patches/1066-ntdll-report-hot-writes-only-beside-a-read-only-data-page.patch b/wine/patches/1066-ntdll-report-hot-writes-only-beside-a-read-only-data-page.patch
+new file mode 100644
+index 0000000..baa5fb3
+--- /dev/null
++++ b/wine/patches/1066-ntdll-report-hot-writes-only-beside-a-read-only-data-page.patch
+@@ -0,0 +1,68 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Fri, 30 Oct 2026 09:00:00 +0100
++Subject: [PATCH] ntdll: Report hot writes only beside a read-only data page.
++
++Patch 0986 reports a hot write beside a read-only page to the program,
++as a write to that page, so that a program that protects pages to learn
++when they change drops the protection. A code page counted as read-only
++too. .NET's stubs keep a code page and the data page its code reads side
++by side, and the runtime writes that data page all the time: after 256
++writes in a host page, the next one was reported as an access violation
++on the code page. .NET has no handler for it and ended the process
++(Slay the Spire 2, a Godot .NET game, at its first Godot.Image).
++
++A hot write beside an executable page is now treated as one beside an
++inaccessible page: the host page keeps the union of its pages'
++protections until one of them changes. Writes beside a read-only data
++page are still reported.
++
++Ported to PS5 PC Game Launcher as Wine patch 1066 from Playden (leolobato/prospero-win 7cccb5d, wine/patches/0987-ntdll-report-hot-writes-only-beside-a-read-only-data-page.patch).
++---
++ dlls/ntdll/unix/virtual.c | 19 ++++++++++---------
++ 1 file changed, 10 insertions(+), 9 deletions(-)
++
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++index 1608c38fc2..2c7556af19 100644
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -5254,13 +5254,14 @@ static NTSTATUS grow_thread_stack_to( struct thread_data *data, char *page, stru
++  *
++  * Counts an access stepped over in a host page because a page in it is read-only
++  * or inaccessible. Returns FALSE to step this one, until the host page has had
++- * SUBPAGE_HOT_STEPS of them. Then a write beside a read-only page is reported
++- * there instead (*report): the count starts again, so a program that keeps the
++- * page read-only gets one report per SUBPAGE_HOT_STEPS writes and the rest are
++- * stepped, not a loop. Any other hot access cannot be reported to the program
++- * (a read, or a write beside an inaccessible page that the program never touches,
++- * as a garbage collector's heap): the host page keeps the union of its pages'
++- * protections, as without this scheme, until one of them changes.
+++ * SUBPAGE_HOT_STEPS of them. Then a write beside a read-only page that holds no
+++ * code is reported there instead (*report): the count starts again, so a program
+++ * that keeps the page read-only gets one report per SUBPAGE_HOT_STEPS writes and
+++ * the rest are stepped, not a loop. Any other hot access cannot be reported to
+++ * the program (a read, a write beside an inaccessible page that the program never
+++ * touches, as a garbage collector's heap, or a write beside a code page, as .NET's
+++ * stubs, whose data page sits next to their code): the host page keeps the union
+++ * of its pages' protections, as without this scheme, until one of them changes.
++  */
++ static BOOL subpage_hot( char *page, BOOL write, char **report )
++ {
++@@ -5280,7 +5281,7 @@ static BOOL subpage_hot( char *page, BOOL write, char **report )
++     for (i = 0; write && i < host_page_size && !*report; i += page_size)
++     {
++         vprot = get_page_vprot( page + i );
++-        if ((vprot & VPROT_COMMITTED) && !(vprot & (VPROT_GUARD | VPROT_WRITEWATCH)) &&
+++        if ((vprot & VPROT_COMMITTED) && !(vprot & (VPROT_GUARD | VPROT_WRITEWATCH | VPROT_EXEC)) &&
++             (get_unix_prot( vprot ) & PROT_READ) && !(get_unix_prot( vprot ) & PROT_WRITE))
++             *report = page + i;
++     }
++@@ -5368,7 +5369,7 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
++         else if (subpage_hot( page, err == EXCEPTION_WRITE_FAULT, &protected_page ))
++         {
++             /* Accesses beside a protected page come too often to step each one. Beside a
++-             * read-only page, report a write to that page instead, as if this one had
+++             * read-only data page, report a write to that page instead, as if this one had
++              * touched it: a program that protects pages to learn when they change (an
++              * emulator's recompiled code) then drops its protection, and the host page is
++              * writable again. Otherwise give the host page the union of its pages'
+diff --git a/wine/patches/1067-ntdll-let-the-kernel-write-a-page-beside-a-protected-one.patch b/wine/patches/1067-ntdll-let-the-kernel-write-a-page-beside-a-protected-one.patch
+new file mode 100644
+index 0000000..1b77620
+--- /dev/null
++++ b/wine/patches/1067-ntdll-let-the-kernel-write-a-page-beside-a-protected-one.patch
+@@ -0,0 +1,283 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Fri, 30 Oct 2026 12:00:00 +0100
++Subject: [PATCH] ntdll: Let the kernel write a page beside a protected one.
++
++Patch 0974 takes writing away from a whole host page when one of its
++pages is read-only or inaccessible, and steps over the writes to the
++other pages when they fault. The kernel's own writes don't fault: a
++read() into a writable page beside a protected one failed with EFAULT,
++and ReadFile returned ERROR_NOACCESS for a buffer Windows would fill.
++
++check_write_access now opens such a host page for the write, after
++checking that every page written allows it, and restore_write_access
++protects it again afterwards, as write watches already do. Reads,
++server replies, socket receives and NtWriteVirtualMemory's copy go
++through it. A read that starts in a host page nobody protected stops
++short at such a page instead of failing: it is finished with the page
++open. A socket receive whose copy fails loses its datagram, so a
++receive into such a page opens it before receiving. A thread that
++faults again on the host page it is stepping over, because another
++thread protected it again meanwhile, has it opened again.
++
++Ported to PS5 PC Game Launcher as Wine patch 1067 from Playden (leolobato/prospero-win 7cccb5d, wine/patches/0988-ntdll-let-the-kernel-write-a-page-beside-a-protected-one.patch).
++---
++ dlls/ntdll/unix/virtual.c | 144 +++++++++++++++++++++++++++++++++++++++++++++++++++---------
++ 1 file changed, 122 insertions(+), 22 deletions(-)
++
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++index 2c7556af19..15a6946406 100644
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -5350,7 +5350,11 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
++                 ret = STATUS_SUCCESS;
++         }
++     }
++-    if (ret == STATUS_ACCESS_VIOLATION && host_page_size != page_size && !data->subpage_step)
+++    /* A thread can fault again on the host page it is stepping over when another thread
+++     * protects that page again first (restore_write_access, virtual_subpage_step_done):
+++     * it is opened again for the same instruction. */
+++    if (ret == STATUS_ACCESS_VIOLATION && host_page_size != page_size &&
+++        (!data->subpage_step || data->subpage_step == page))
++     {
++         /* The page itself allows the access and the host page only refuses it for a
++          * neighbour's sake: open the host page for one instruction, and close it
++@@ -5468,11 +5472,16 @@ void *virtual_setup_exception( struct thread_data *data, void *stack_ptr, size_t
++  *           check_write_access
++  *
++  * Check if the memory range is writable, temporarily disabling write watches if necessary.
+++ * A host page that lost writing only because another page in it is protected
+++ * (get_host_page_unix_prot) is opened for the write too (*subpage): the kernel writes
+++ * the range itself, and a write it makes cannot be stepped over in virtual_handle_fault.
+++ * restore_write_access protects the range again.
++  */
++-static NTSTATUS check_write_access( void *base, size_t size, BOOL *has_write_watch )
+++static NTSTATUS check_write_access( void *base, size_t size, BOOL *has_write_watch, BOOL *subpage )
++ {
++     size_t i;
++     char *addr = ROUND_ADDR( base, host_page_mask );
+++    char *page, *end = (char *)base + size;
++ 
++     size = ROUND_SIZE( base, size, host_page_mask );
++     for (i = 0; i < size; i += host_page_size)
++@@ -5482,12 +5491,58 @@ static NTSTATUS check_write_access( void *base, size_t size, BOOL *has_write_wat
++         if (!(get_unix_prot( vprot & ~VPROT_WRITEWATCH ) & PROT_WRITE))
++             return STATUS_INVALID_USER_BUFFER;
++     }
+++    /* the pages written must allow it themselves, not only their host page */
+++    if (host_page_size != page_size)
+++        for (page = ROUND_ADDR( base, page_mask ); page < end; page += page_size)
+++            if (!(get_unix_prot( get_page_vprot( page ) & ~VPROT_WRITEWATCH ) & PROT_WRITE))
+++                return STATUS_INVALID_USER_BUFFER;
++     if (*has_write_watch)
++         mprotect_range( addr, size, 0, VPROT_WRITEWATCH );  /* temporarily enable write access */
+++    for (i = 0; host_page_size != page_size && i < size; i += host_page_size)
+++    {
+++        if (get_host_page_unix_prot( addr + i, ROUND_ADDR( base, page_mask ), end, 0, VPROT_WRITEWATCH ) & PROT_WRITE)
+++            continue;
+++        if (!mprotect_exec( addr + i, host_page_size, get_unix_prot( get_host_page_vprot( addr + i ) & ~VPROT_WRITEWATCH ) ))
+++            *subpage = TRUE;
+++    }
++     return STATUS_SUCCESS;
++ }
++ 
++ 
+++/***********************************************************************
+++ *           subpage_write_split
+++ *
+++ * Whether a range touches a host page that refuses writing only because another page
+++ * in it is protected (get_host_page_unix_prot), where the kernel can't write. The caller
+++ * holds virtual_mutex.
+++ */
+++static BOOL subpage_write_split( const void *base, size_t size )
+++{
+++    char *addr = ROUND_ADDR( base, host_page_mask );
+++    size_t i;
+++
+++    if (host_page_size == page_size || !size) return FALSE;
+++    size = ROUND_SIZE( base, size, host_page_mask );
+++    for (i = 0; i < size; i += host_page_size)
+++        if ((get_unix_prot( get_host_page_vprot( addr + i ) & ~VPROT_WRITEWATCH ) & PROT_WRITE) &&
+++            !(get_host_page_unix_prot( addr + i, NULL, NULL, 0, VPROT_WRITEWATCH ) & PROT_WRITE))
+++            return TRUE;
+++    return FALSE;
+++}
+++
+++
+++/***********************************************************************
+++ *           restore_write_access
+++ *
+++ * Protect a range again after check_write_access and the write it allowed.
+++ */
+++static void restore_write_access( void *base, size_t size, size_t accessed_size, BOOL has_write_watch, BOOL subpage )
+++{
+++    if (has_write_watch) update_write_watches( base, size, accessed_size );
+++    else if (subpage) mprotect_range( base, size, 0, 0 );
+++}
+++
+++
++ /***********************************************************************
++  *           virtual_locked_server_call
++  */
++@@ -5497,16 +5552,16 @@ unsigned int virtual_locked_server_call( void *req_ptr )
++     sigset_t sigset;
++     void *addr = req->reply_data;
++     data_size_t size = req->u.req.request_header.reply_size;
++-    BOOL has_write_watch = FALSE;
+++    BOOL has_write_watch = FALSE, subpage = FALSE;
++     unsigned int ret;
++ 
++     if (!size) return wine_server_call( req_ptr );
++ 
++     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
++-    if (!(ret = check_write_access( addr, size, &has_write_watch )))
+++    if (!(ret = check_write_access( addr, size, &has_write_watch, &subpage )))
++     {
++         ret = server_call_unlocked( req );
++-        if (has_write_watch) update_write_watches( addr, size, wine_server_reply_size( req ));
+++        restore_write_access( addr, size, wine_server_reply_size( req ), has_write_watch, subpage );
++     }
++     else memset( &req->u.reply, 0, sizeof(req->u.reply) );
++     server_leave_uninterrupted_section( &virtual_mutex, &sigset );
++@@ -5520,18 +5575,34 @@ unsigned int virtual_locked_server_call( void *req_ptr )
++ ssize_t virtual_locked_read( int fd, void *addr, size_t size )
++ {
++     sigset_t sigset;
++-    BOOL has_write_watch = FALSE;
+++    BOOL has_write_watch = FALSE, subpage = FALSE;
++     int err = EFAULT;
++ 
++     ssize_t ret = read( fd, addr, size );
++-    if (ret != -1 || use_kernel_writewatch || errno != EFAULT) return ret;
+++    if (ret > 0 && (size_t)ret < size && host_page_size != page_size)
+++    {
+++        /* the kernel stops short at a page beside a protected one: finish the read with it open */
+++        char *rest = (char *)addr + ret;
+++        BOOL more_watch = FALSE, more_subpage = FALSE;
+++
+++        server_enter_uninterrupted_section( &virtual_mutex, &sigset );
+++        if (subpage_write_split( rest, 1 ) && !check_write_access( rest, size - ret, &more_watch, &more_subpage ))
+++        {
+++            ssize_t more = read( fd, rest, size - ret );
+++            restore_write_access( rest, size - ret, max( 0, more ), more_watch, more_subpage );
+++            if (more > 0) ret += more;
+++        }
+++        server_leave_uninterrupted_section( &virtual_mutex, &sigset );
+++        return ret;
+++    }
+++    if (ret != -1 || (use_kernel_writewatch && host_page_size == page_size) || errno != EFAULT) return ret;
++ 
++     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
++-    if (!check_write_access( addr, size, &has_write_watch ))
+++    if (!check_write_access( addr, size, &has_write_watch, &subpage ))
++     {
++         ret = read( fd, addr, size );
++         err = errno;
++-        if (has_write_watch) update_write_watches( addr, size, max( 0, ret ));
+++        restore_write_access( addr, size, max( 0, ret ), has_write_watch, subpage );
++     }
++     server_leave_uninterrupted_section( &virtual_mutex, &sigset );
++     errno = err;
++@@ -5545,18 +5616,34 @@ ssize_t virtual_locked_read( int fd, void *addr, size_t size )
++ ssize_t virtual_locked_pread( int fd, void *addr, size_t size, off_t offset )
++ {
++     sigset_t sigset;
++-    BOOL has_write_watch = FALSE;
+++    BOOL has_write_watch = FALSE, subpage = FALSE;
++     int err = EFAULT;
++ 
++     ssize_t ret = pread( fd, addr, size, offset );
++-    if (ret != -1 || use_kernel_writewatch || errno != EFAULT) return ret;
+++    if (ret > 0 && (size_t)ret < size && host_page_size != page_size)
+++    {
+++        /* the kernel stops short at a page beside a protected one: finish the read with it open */
+++        char *rest = (char *)addr + ret;
+++        BOOL more_watch = FALSE, more_subpage = FALSE;
+++
+++        server_enter_uninterrupted_section( &virtual_mutex, &sigset );
+++        if (subpage_write_split( rest, 1 ) && !check_write_access( rest, size - ret, &more_watch, &more_subpage ))
+++        {
+++            ssize_t more = pread( fd, rest, size - ret, offset + ret );
+++            restore_write_access( rest, size - ret, max( 0, more ), more_watch, more_subpage );
+++            if (more > 0) ret += more;
+++        }
+++        server_leave_uninterrupted_section( &virtual_mutex, &sigset );
+++        return ret;
+++    }
+++    if (ret != -1 || (use_kernel_writewatch && host_page_size == page_size) || errno != EFAULT) return ret;
++ 
++     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
++-    if (!check_write_access( addr, size, &has_write_watch ))
+++    if (!check_write_access( addr, size, &has_write_watch, &subpage ))
++     {
++         ret = pread( fd, addr, size, offset );
++         err = errno;
++-        if (has_write_watch) update_write_watches( addr, size, max( 0, ret ));
+++        restore_write_access( addr, size, max( 0, ret ), has_write_watch, subpage );
++     }
++     server_leave_uninterrupted_section( &virtual_mutex, &sigset );
++     errno = err;
++@@ -5571,23 +5658,36 @@ ssize_t virtual_locked_recvmsg( int fd, struct msghdr *hdr, int flags )
++ {
++     sigset_t sigset;
++     size_t i;
++-    BOOL has_write_watch = FALSE;
+++    BOOL has_write_watch = FALSE, subpage = FALSE, split = FALSE;
++     int err = EFAULT;
+++    ssize_t ret = -1;
++ 
++-    ssize_t ret = recvmsg( fd, hdr, flags );
++-    if (ret != -1 || use_kernel_writewatch || errno != EFAULT) return ret;
+++    if (host_page_size != page_size)
+++    {
+++        /* a datagram whose copy fails is gone: a buffer beside a protected page is opened
+++         * before the first receive, not after it */
+++        server_enter_uninterrupted_section( &virtual_mutex, &sigset );
+++        for (i = 0; i < hdr->msg_iovlen && !split; i++)
+++            split = subpage_write_split( hdr->msg_iov[i].iov_base, hdr->msg_iov[i].iov_len );
+++        server_leave_uninterrupted_section( &virtual_mutex, &sigset );
+++    }
+++    if (!split)
+++    {
+++        ret = recvmsg( fd, hdr, flags );
+++        if (ret != -1 || (use_kernel_writewatch && host_page_size == page_size) || errno != EFAULT) return ret;
+++    }
++ 
++     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
++     for (i = 0; i < hdr->msg_iovlen; i++)
++-        if (check_write_access( hdr->msg_iov[i].iov_base, hdr->msg_iov[i].iov_len, &has_write_watch ))
+++        if (check_write_access( hdr->msg_iov[i].iov_base, hdr->msg_iov[i].iov_len, &has_write_watch, &subpage ))
++             break;
++     if (i == hdr->msg_iovlen)
++     {
++         ret = recvmsg( fd, hdr, flags );
++         err = errno;
++     }
++-    if (has_write_watch)
++-        while (i--) update_write_watches( hdr->msg_iov[i].iov_base, hdr->msg_iov[i].iov_len, 0 );
+++    if (has_write_watch || subpage)
+++        while (i--) restore_write_access( hdr->msg_iov[i].iov_base, hdr->msg_iov[i].iov_len, 0, has_write_watch, subpage );
++ 
++     server_leave_uninterrupted_section( &virtual_mutex, &sigset );
++     errno = err;
++@@ -5724,17 +5824,17 @@ SIZE_T virtual_uninterrupted_read_memory( const void *addr, void *buffer, SIZE_T
++  */
++ NTSTATUS virtual_uninterrupted_write_memory( void *addr, const void *buffer, SIZE_T size )
++ {
++-    BOOL has_write_watch = FALSE;
+++    BOOL has_write_watch = FALSE, subpage = FALSE;
++     sigset_t sigset;
++     NTSTATUS ret;
++ 
++     if (!size) return STATUS_SUCCESS;
++ 
++     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
++-    if (!(ret = check_write_access( addr, size, &has_write_watch )))
+++    if (!(ret = check_write_access( addr, size, &has_write_watch, &subpage )))
++     {
++         memcpy( addr, buffer, size );
++-        if (has_write_watch) update_write_watches( addr, size, size );
+++        restore_write_access( addr, size, size, has_write_watch, subpage );
++     }
++     server_leave_uninterrupted_section( &virtual_mutex, &sigset );
++     return ret;
+diff --git a/wine/patches/1068-ntdll-report-hot-writes-beside-a-read-only-page-only-on-request.patch b/wine/patches/1068-ntdll-report-hot-writes-beside-a-read-only-page-only-on-request.patch
+new file mode 100644
+index 0000000..19a381e
+--- /dev/null
++++ b/wine/patches/1068-ntdll-report-hot-writes-beside-a-read-only-page-only-on-request.patch
+@@ -0,0 +1,81 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: prospero-win <prospero-win@invalid>
++Date: Fri, 30 Oct 2026 12:00:00 +0100
++Subject: [PATCH] ntdll: Report hot writes beside a read-only page only on
++ request.
++
++Patch 0974 reports the 256th stepped write beside a read-only page to
++the program as a write to that page. An emulator that protects pages to
++learn when they change catches it and drops the protection. A program
++that doesn't handle it, as most games, ends with an access violation it
++did not cause.
++
++The report is now made only with PW_SUBPAGE_REPORT=1 in the
++environment. Otherwise a hot write beside a read-only page gives the
++host page the union of its pages' protections until one of them
++changes, as hot accesses beside an inaccessible page or a code page
++already do.
++
++Ported to PS5 PC Game Launcher as Wine patch 1068 from Playden (leolobato/prospero-win 7cccb5d, wine/patches/0989-ntdll-report-hot-writes-beside-a-read-only-page-only-on-request.patch).
++---
++ dlls/ntdll/unix/virtual.c | 26 +++++++++++++++++---------
++ 1 file changed, 17 insertions(+), 9 deletions(-)
++
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++index 15a6946406..d94da42187 100644
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -1529,6 +1529,10 @@ static SIZE_T get_vprot_range_size( char *base, SIZE_T size, BYTE mask, BYTE *vp
++  * protections until one of them changes. */
++ static struct { const char *page; unsigned int steps; BOOL whole; } subpage_heat[64];
++ 
+++/* PW_SUBPAGE_REPORT=1: hot writes beside a read-only data page are reported to the
+++ * program (subpage_hot), for emulators that drop recompiled code when told. */
+++static BOOL subpage_report;
+++
++ /***********************************************************************
++  *           subpage_forget
++  *
++@@ -4245,6 +4249,10 @@ void virtual_init(void)
++     host_page_mask = host_page_size - 1;
++     TRACE( "host page size: %uk\n", (UINT)host_page_size / 1024 );
++ #endif
+++    {
+++        const char *env = getenv( "PW_SUBPAGE_REPORT" );
+++        subpage_report = env && !strcmp( env, "1" );
+++    }
++ 
++ #ifdef _WIN64
++     host_addr_space_limit = get_host_addr_space_limit();
++@@ -5254,14 +5262,14 @@ static NTSTATUS grow_thread_stack_to( struct thread_data *data, char *page, stru
++  *
++  * Counts an access stepped over in a host page because a page in it is read-only
++  * or inaccessible. Returns FALSE to step this one, until the host page has had
++- * SUBPAGE_HOT_STEPS of them. Then a write beside a read-only page that holds no
++- * code is reported there instead (*report): the count starts again, so a program
++- * that keeps the page read-only gets one report per SUBPAGE_HOT_STEPS writes and
++- * the rest are stepped, not a loop. Any other hot access cannot be reported to
++- * the program (a read, a write beside an inaccessible page that the program never
++- * touches, as a garbage collector's heap, or a write beside a code page, as .NET's
++- * stubs, whose data page sits next to their code): the host page keeps the union
++- * of its pages' protections, as without this scheme, until one of them changes.
+++ * SUBPAGE_HOT_STEPS of them. With PW_SUBPAGE_REPORT=1, a write beside a read-only
+++ * page that holds no code is then reported there instead (*report): the count
+++ * starts again, so a program that keeps the page read-only gets one report per
+++ * SUBPAGE_HOT_STEPS writes and the rest are stepped, not a loop. That only helps a
+++ * program that handles the report, such as an emulator, and ends one that doesn't,
+++ * as most games. Any other hot access (all of them without PW_SUBPAGE_REPORT, a
+++ * read, a write beside an inaccessible page or a code page) gives the host page the
+++ * union of its pages' protections, as without this scheme, until one of them changes.
++  */
++ static BOOL subpage_hot( char *page, BOOL write, char **report )
++ {
++@@ -5278,7 +5286,7 @@ static BOOL subpage_hot( char *page, BOOL write, char **report )
++     if (++subpage_heat[slot].steps < SUBPAGE_HOT_STEPS) return FALSE;
++     subpage_heat[slot].steps = 0;
++     *report = NULL;
++-    for (i = 0; write && i < host_page_size && !*report; i += page_size)
+++    for (i = 0; write && subpage_report && i < host_page_size && !*report; i += page_size)
++     {
++         vprot = get_page_vprot( page + i );
++         if ((vprot & VPROT_COMMITTED) && !(vprot & (VPROT_GUARD | VPROT_WRITEWATCH | VPROT_EXEC)) &&
+-- 
+2.55.0
+

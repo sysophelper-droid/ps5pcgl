@@ -1,0 +1,478 @@
+From 79ecb86ca9155a5b5e42e9de374a9632f2706d05 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 1 Nov 2026 22:10:00 +0100
+Subject: [PATCH 34/35] ps5steam: where each Wine thread is, for a stalled game
+ (Wine patch 0995)
+
+The title cannot stop a Wine thread or read its context, and the console
+has no ptrace. Wine patch 0995 exports __wine_ps5_thread_dump from
+ntdll.prx: the TEB list (the virtual lock only tried, for half a second),
+then SIGUSR2 to each thread in turn, whose handler runs on the thread's
+signal stack through the raw entry Wine's own handlers use and only
+copies the interrupted pc, the Windows side's pc (the syscall frame's in
+a system call), up to 192 words of the Windows stack and the thread's
+CPU time (CLOCK_THREAD_CPUTIME_ID). It names the code by image view and
+export name and finds return addresses that follow a call instruction.
+---
+ tools/build_wine_ps5.sh                       |   2 +-
+ ...5-where-each-thread-is-for-the-title.patch | 435 ++++++++++++++++++
+ 2 files changed, 436 insertions(+), 1 deletion(-)
+ create mode 100644 wine/patches/0995-ntdll-ps5-where-each-thread-is-for-the-title.patch
+
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 4dfd53b..951e2dd 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -443,7 +443,7 @@ if [ "$prx_status" = 0 ]; then
+         pw_wine_set_dualsense pw_wine_dualsense_output pw_wine_dualsense pw_wine_dualsense_report \
+         pw_wine_dualsense_reads pw_wine_dualsense_read_count \
+         pw_wine_set_audio_sink pw_wine_audio_available pw_wine_audio_output \
+-        __wine_virtual_stats __wine_virtual_fault_top __wine_ps5_set_output_sink __wine_ps5_memory_stats pw_cwd_set \
++        __wine_virtual_stats __wine_virtual_fault_top __wine_ps5_thread_dump __wine_ps5_set_output_sink __wine_ps5_memory_stats pw_cwd_set \
+         __wine_ps5_set_segv_hook __wine_ps5_set_segv_unresolved_hook pw_wine_set_display_release pw_wine_release_display \
+         --optional-from "$build/dlls/ntdll/ntdll.so" --nm "$sdk/bin/prospero-nm" \
+         --optional-export __wine_prospero_native_wow64_caps
+diff --git a/wine/patches/0995-ntdll-ps5-where-each-thread-is-for-the-title.patch b/wine/patches/0995-ntdll-ps5-where-each-thread-is-for-the-title.patch
+new file mode 100644
+index 0000000..92423d3
+--- /dev/null
++++ b/wine/patches/0995-ntdll-ps5-where-each-thread-is-for-the-title.patch
+@@ -0,0 +1,435 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Sun, 1 Nov 2026 22:00:00 +0100
++Subject: [PATCH] ntdll: ps5: where each thread is, for the title's log
++
++A game that stops showing frames while its CPU time keeps rising (Beyond:
++Two Souls on the PS5: about 20 frames, then 2.9 s of CPU a second, sound
++still playing) leaves no trace of what its threads do. The title cannot
++stop a Wine thread or read its context, and the console has no ptrace.
++
++__wine_ps5_thread_dump, called on a title thread, lists Wine's threads
++(the TEB list, the virtual lock only tried for half a second: a stalled
++game may hold it) and asks each in turn with SIGUSR2, which Wine used
++only to check the kernel's signal frame at startup. The handler runs on
++the thread's signal stack through the same raw entry as Wine's own
++handlers (host FS first), and only copies: the interrupted pc and stack
++pointer, the Windows side's pc (the syscall frame's while the thread is
++in a system call), up to 192 words of its Windows stack below the TEB's
++stack base, and clock_gettime(CLOCK_THREAD_CPUTIME_ID). It takes no lock
++and changes nothing in the thread; SIGUSR2 is in server_block_set, so a
++thread inside a server call answers when it leaves it, or not within
++the title's wait (at most 100 ms a thread). The dump then names the
++code: the SEC_IMAGE view each address lies in, with its export
++directory's name, and up to six return addresses on the copied stack
++that follow a call instruction in an image's executable pages.
++---
++diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
++--- a/dlls/ntdll/unix/unix_private.h
+++++ b/dlls/ntdll/unix/unix_private.h
++@@ -257,6 +257,20 @@
++ extern void server_enter_uninterrupted_section( pthread_mutex_t *mutex, sigset_t *sigset );
++ extern int ps5_slow_log(void);
++ extern ULONGLONG ps5_now_us(void);
+++#ifdef __PROSPERO__
+++/* PS5 PC Game Launcher: a thread's place, for __wine_ps5_thread_dump
+++ * (virtual.c), from pw_sample_threads (signal_x86_64.c). */
+++#define PW_SAMPLE_OUT_STACK 192
+++struct pw_sample_out
+++{
+++    DWORD   tid, answered, where, words;
+++    ULONG64 rip, win_rip, win_rbp;
+++    LONG64  cpu_ns;
+++    ULONG64 stack[PW_SAMPLE_OUT_STACK];
+++};
+++extern BOOL pw_sample_threads( const pthread_t *threads, const DWORD *tids, unsigned int count,
+++                               unsigned int wait_ms, struct pw_sample_out *out );
+++#endif
++ extern void server_leave_uninterrupted_section( pthread_mutex_t *mutex, sigset_t *sigset );
++ extern unsigned int server_select( const union select_op *select_op, data_size_t size, UINT flags,
++                                    timeout_t abs_timeout, struct context_data *context, struct user_apc *user_apc );
++diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
++--- a/dlls/ntdll/unix/signal_x86_64.c
+++++ b/dlls/ntdll/unix/signal_x86_64.c
++@@ -951,6 +951,7 @@
++ PW_NATIVE_SIGNAL_ENTRY( usr1 )
++ PW_NATIVE_SIGNAL_ENTRY( trap )
++ PW_NATIVE_SIGNAL_ENTRY( segv )
+++PW_NATIVE_SIGNAL_ENTRY( pw_sample )
++ #undef PW_NATIVE_SIGNAL_ENTRY
++ #define PW_SIGNAL_HANDLER(name) (pw_native_kernel.syscall ? pw_native_##name##_handler : name##_handler)
++ #else
++@@ -2957,6 +2958,148 @@
++ }
++ 
++ 
+++#ifdef __PROSPERO__
+++/**********************************************************************
+++ *		pw_sample_handler
+++ *
+++ * PS5 PC Game Launcher: where a thread is, for the title's log when a game
+++ * stops showing frames (__wine_ps5_thread_dump in virtual.c). The title's
+++ * thread asks one thread at a time with SIGUSR2 (only the startup check in
+++ * pw_native_frame_verified used it, and gives it back): the handler copies
+++ * the interrupted pc and stack pointer, the Windows side's (the syscall
+++ * frame's while the thread is in a system call), up to PW_SAMPLE_STACK
+++ * words of the Windows stack between its pointer and the TEB's stack base,
+++ * and the thread's CPU time, and returns. It takes no lock, calls nothing
+++ * but clock_gettime, and changes nothing in the thread. SIGUSR2 is in
+++ * server_block_set, so a thread inside the server or a critical section
+++ * answers when it leaves it, or not at all within the title's wait.
+++ */
+++#define PW_SAMPLE_SLOTS 64
+++#define PW_SAMPLE_STACK PW_SAMPLE_OUT_STACK
+++struct pw_sample
+++{
+++    LONG    state;      /* 0 free, 1 asked, 2 answered */
+++    DWORD   tid;
+++    DWORD   where;      /* 1 Windows code, 2 a system call (win_* are its caller's), 3 a signal handler */
+++    DWORD   words;      /* stack words copied */
+++    ULONG64 rip, rsp, win_rip, win_rsp, win_rbp;
+++    LONG64  cpu_ns;     /* -1 unknown */
+++    ULONG64 stack[PW_SAMPLE_STACK];
+++};
+++static struct pw_sample pw_samples[PW_SAMPLE_SLOTS];
+++
+++static void __attribute__((used)) pw_sample_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
+++{
+++    ucontext_t *sigcontext = _sigcontext;
+++    struct thread_data *data = get_current_thread_data();
+++    struct syscall_frame *frame;
+++    struct pw_sample *sample = NULL;
+++    struct timespec ts;
+++    TEB *teb = data->teb;
+++    ULONG64 rsp = RSP_sig(sigcontext);
+++    unsigned int i;
+++
+++    for (i = 0; i < PW_SAMPLE_SLOTS; i++)
+++        if (__atomic_load_n( &pw_samples[i].state, __ATOMIC_ACQUIRE ) == 1 && pw_samples[i].tid == data->tid)
+++        {
+++            sample = &pw_samples[i];
+++            break;
+++        }
+++    if (!sample) return;
+++    sample->rip = RIP_sig(sigcontext);
+++    sample->rsp = rsp;
+++    sample->words = 0;
+++    if (!teb) sample->where = 3;
+++    else if (is_inside_signal_stack( data, (void *)rsp )) sample->where = 3;
+++    else if (is_inside_syscall( data, rsp ))
+++    {
+++        sample->where = 2;
+++        if ((frame = get_syscall_frame( data )))
+++        {
+++            sample->win_rip = frame->rip;
+++            sample->win_rsp = frame->rsp;
+++            sample->win_rbp = frame->rbp;
+++        }
+++    }
+++    else
+++    {
+++        sample->where = 1;
+++        sample->win_rip = sample->rip;
+++        sample->win_rsp = rsp;
+++        sample->win_rbp = RBP_sig(sigcontext);
+++    }
+++    if (teb && sample->win_rsp && !(sample->win_rsp & 7) &&
+++        sample->win_rsp >= (ULONG_PTR)teb->Tib.StackLimit && sample->win_rsp < (ULONG_PTR)teb->Tib.StackBase)
+++    {
+++        ULONG64 words = ((ULONG_PTR)teb->Tib.StackBase - sample->win_rsp) / sizeof(ULONG64);
+++        if (words > PW_SAMPLE_STACK) words = PW_SAMPLE_STACK;
+++        memcpy( sample->stack, (void *)sample->win_rsp, words * sizeof(ULONG64) );
+++        sample->words = words;
+++    }
+++    sample->cpu_ns = clock_gettime( CLOCK_THREAD_CPUTIME_ID, &ts ) ? -1 :
+++                     (LONG64)ts.tv_sec * 1000000000 + ts.tv_nsec;
+++    __atomic_store_n( &sample->state, 2, __ATOMIC_RELEASE );
+++}
+++
+++/***********************************************************************
+++ *           pw_sample_threads
+++ *
+++ * Ask each of count threads where it is, one after another, waiting up to
+++ * wait_ms for each answer; answered[i] says which did. Called from a title
+++ * thread, not a Wine one. A late answer lands in its own slot, which is
+++ * not reused in this call. Returns FALSE when SIGUSR2 cannot be installed.
+++ */
+++BOOL pw_sample_threads( const pthread_t *threads, const DWORD *tids, unsigned int count,
+++                        unsigned int wait_ms, struct pw_sample_out *out )
+++{
+++    static LONG installed;
+++    unsigned int i, waited;
+++
+++    if (count > PW_SAMPLE_SLOTS) count = PW_SAMPLE_SLOTS;
+++    if (!__atomic_load_n( &installed, __ATOMIC_ACQUIRE ))
+++    {
+++        struct sigaction action;
+++
+++        memset( &action, 0, sizeof(action) );
+++        action.sa_mask = server_block_set;
+++        action.sa_flags = SA_SIGINFO | SA_RESTART | SA_ONSTACK;
+++        action.sa_sigaction = PW_SIGNAL_HANDLER(pw_sample);
+++        if (pw_native_sigaction( SIGUSR2, &action, NULL ) == -1) return FALSE;
+++        __atomic_store_n( &installed, 1, __ATOMIC_RELEASE );
+++    }
+++    for (i = 0; i < PW_SAMPLE_SLOTS; i++) __atomic_store_n( &pw_samples[i].state, 0, __ATOMIC_RELEASE );
+++    for (i = 0; i < count; i++)
+++    {
+++        struct pw_sample *sample = &pw_samples[i];
+++
+++        memset( &out[i], 0, sizeof(out[i]) );
+++        out[i].tid = tids[i];
+++        memset( sample, 0, sizeof(*sample) );
+++        sample->tid = tids[i];
+++        __atomic_store_n( &sample->state, 1, __ATOMIC_RELEASE );
+++        if (pthread_kill( threads[i], SIGUSR2 ))
+++        {
+++            __atomic_store_n( &sample->state, 0, __ATOMIC_RELEASE );
+++            continue;
+++        }
+++        for (waited = 0; waited < wait_ms * 10 &&
+++             __atomic_load_n( &sample->state, __ATOMIC_ACQUIRE ) != 2; waited++)
+++            usleep( 100 );
+++        if (__atomic_load_n( &sample->state, __ATOMIC_ACQUIRE ) != 2) continue;
+++        out[i].answered = 1;
+++        out[i].where = sample->where;
+++        out[i].rip = sample->rip;
+++        out[i].win_rip = sample->win_rip;
+++        out[i].win_rbp = sample->win_rbp;
+++        out[i].cpu_ns = sample->cpu_ns;
+++        out[i].words = sample->words;
+++        memcpy( out[i].stack, sample->stack, sample->words * sizeof(ULONG64) );
+++    }
+++    return TRUE;
+++}
+++#endif
+++
+++
++ #if defined(__APPLE__) || defined(__linux__)
++ /**********************************************************************
++  *		sigsys_handler
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -7854,3 +7854,219 @@
++ }
++ 
++ #endif  /* _WIN64 */
+++
+++#ifdef __PROSPERO__
+++/***********************************************************************
+++ * PS5 PC Game Launcher: the title's log when a game stops showing frames
+++ * (0.2.0-ps5steam.11). __wine_ps5_thread_dump lists Wine's threads (the
+++ * TEB list), has each say where it is (pw_sample_threads: SIGUSR2, one
+++ * thread at a time, a few milliseconds each), and names the code: the
+++ * image (a SEC_IMAGE view) each address lies in, with the name in its
+++ * export directory, and up to PW_DUMP_FRAMES return addresses found on the
+++ * copied stack, each one that follows a call instruction in an image. It
+++ * runs on a title thread, never a Wine one; the virtual lock is only tried
+++ * (a stalled game may hold it), and nothing in a thread is changed.
+++ */
+++#define PW_DUMP_MAGIC   0x50574454  /* "PWDT" */
+++#define PW_DUMP_THREADS 64
+++#define PW_DUMP_FRAMES  6
+++#define PW_DUMP_IMAGES  32
+++struct pw_dump_thread
+++{
+++    UINT32 tid, where;      /* where: 0 no answer, 1 Windows code, 2 a system call, 3 a signal handler */
+++    INT64  cpu_ns;          /* -1 unknown */
+++    UINT64 rip;             /* where the signal found it */
+++    UINT64 pc;              /* the Windows side's pc (rip, or the system call's caller) */
+++    UINT32 frame_count, reserved;
+++    UINT64 frames[PW_DUMP_FRAMES];
+++};
+++struct pw_dump_image
+++{
+++    UINT64 base, size;
+++    char   name[32];        /* the export directory's name, "" when none */
+++};
+++struct pw_thread_dump
+++{
+++    UINT32 magic, status;   /* status: 0 done, 1 the thread list was busy, 2 no SIGUSR2, 3 the images were busy */
+++    UINT32 count, total, images, reserved;
+++    struct pw_dump_thread threads[PW_DUMP_THREADS];
+++    struct pw_dump_image image[PW_DUMP_IMAGES];
+++};
+++
+++static BOOL pw_dump_lock( sigset_t *sigset )
+++{
+++    unsigned int i;
+++
+++    pthread_sigmask( SIG_BLOCK, &server_block_set, sigset );
+++    for (i = 0; i < 500; i++)
+++    {
+++        if (!pthread_mutex_trylock( &virtual_mutex )) return TRUE;
+++        usleep( 1000 );
+++    }
+++    pthread_sigmask( SIG_SETMASK, sigset, NULL );
+++    return FALSE;
+++}
+++
+++static void pw_dump_unlock( sigset_t *sigset )
+++{
+++    pthread_mutex_unlock( &virtual_mutex );
+++    pthread_sigmask( SIG_SETMASK, sigset, NULL );
+++}
+++
+++/* virtual_mutex held: whether size bytes at addr lie in view and their pages are committed and readable */
+++static BOOL pw_dump_readable( const struct file_view *view, const void *addr, size_t size )
+++{
+++    const char *p = addr, *end = p + size;
+++
+++    if (!size || end < p || p < (const char *)view->base || end > (const char *)view->base + view->size) return FALSE;
+++    for (p = ROUND_ADDR( p, page_mask ); p < end; p += page_mask + 1)
+++    {
+++        BYTE vprot = get_page_vprot( p );
+++        if ((vprot & (VPROT_READ | VPROT_COMMITTED)) != (VPROT_READ | VPROT_COMMITTED) || (vprot & VPROT_GUARD))
+++            return FALSE;
+++    }
+++    return TRUE;
+++}
+++
+++/* virtual_mutex held: the image view address lies in, or NULL */
+++static struct file_view *pw_dump_image_view( UINT64 address )
+++{
+++    struct file_view *view;
+++
+++    if (!address || !(view = find_view( (const void *)(ULONG_PTR)address, 1 ))) return NULL;
+++    return (view->protect & SEC_IMAGE) ? view : NULL;
+++}
+++
+++/* virtual_mutex held: the name in view's export directory, letters, digits and . _ - only */
+++static void pw_dump_image_name( const struct file_view *view, char *name, size_t size )
+++{
+++    const char *base = view->base;
+++    const IMAGE_DOS_HEADER *dos = view->base;
+++    const IMAGE_NT_HEADERS64 *nt;
+++    const IMAGE_EXPORT_DIRECTORY *exports;
+++    const char *text;
+++    size_t i;
+++
+++    name[0] = 0;
+++    if (!pw_dump_readable( view, dos, sizeof(*dos) ) || dos->e_magic != IMAGE_DOS_SIGNATURE ||
+++        dos->e_lfanew <= 0 || dos->e_lfanew > 0x10000) return;
+++    nt = (const IMAGE_NT_HEADERS64 *)(base + dos->e_lfanew);
+++    if (!pw_dump_readable( view, nt, sizeof(*nt) ) || nt->Signature != IMAGE_NT_SIGNATURE ||
+++        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
+++        nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_EXPORT ||
+++        !nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress) return;
+++    exports = (const IMAGE_EXPORT_DIRECTORY *)(base + nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress);
+++    if (!pw_dump_readable( view, exports, sizeof(*exports) ) || !exports->Name) return;
+++    text = base + exports->Name;
+++    for (i = 0; i + 1 < size && pw_dump_readable( view, text + i, 1 ) && text[i]; i++)
+++    {
+++        char c = text[i];
+++        name[i] = ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+++                   c == '.' || c == '_' || c == '-') ? c : '?';
+++    }
+++    name[i] = 0;
+++}
+++
+++/* virtual_mutex held: note address's image in the dump's table */
+++static void pw_dump_note_image( struct pw_thread_dump *dump, UINT64 address )
+++{
+++    struct file_view *view = pw_dump_image_view( address );
+++    unsigned int i;
+++
+++    if (!view) return;
+++    for (i = 0; i < dump->images; i++) if (dump->image[i].base == (ULONG_PTR)view->base) return;
+++    if (dump->images == PW_DUMP_IMAGES) return;
+++    dump->image[i].base = (ULONG_PTR)view->base;
+++    dump->image[i].size = view->size;
+++    pw_dump_image_name( view, dump->image[i].name, sizeof(dump->image[i].name) );
+++    dump->images++;
+++}
+++
+++/* virtual_mutex held: whether address follows a call instruction in an image's code */
+++static BOOL pw_dump_return_address( UINT64 address )
+++{
+++    struct file_view *view = pw_dump_image_view( address );
+++    const unsigned char *b = (const unsigned char *)(ULONG_PTR)address;
+++
+++    if (!view || !pw_dump_readable( view, b - 7, 7 ) || !(get_page_vprot( b - 1 ) & VPROT_EXEC)) return FALSE;
+++    return b[-5] == 0xe8 ||                                               /* call rel32 */
+++           (b[-6] == 0xff && b[-5] == 0x15) ||                            /* call [rip+disp32] */
+++           (b[-2] == 0xff && (b[-1] & 0xf8) == 0xd0) ||                   /* call reg */
+++           (b[-3] == 0xff && (b[-2] & 0xf8) == 0x50) ||                   /* call [reg+disp8] */
+++           (b[-4] == 0xff && b[-3] == 0x54) ||                            /* call [sib+disp8] */
+++           (b[-6] == 0xff && (b[-5] & 0xf8) == 0x90) ||                   /* call [reg+disp32] */
+++           (b[-7] == 0xff && b[-6] == 0x94) ||                            /* call [sib+disp32] */
+++           (b[-2] == 0xff && (b[-1] & 0xf8) == 0x10);                     /* call [reg] */
+++}
+++
+++DECLSPEC_EXPORT int __wine_ps5_thread_dump( struct pw_thread_dump *dump, unsigned int size, unsigned int wait_ms )
+++{
+++    static pthread_t threads[PW_DUMP_THREADS];
+++    static DWORD tids[PW_DUMP_THREADS];
+++    static struct pw_sample_out samples[PW_DUMP_THREADS];
+++    struct thread_data *data;
+++    sigset_t sigset;
+++    unsigned int i, j, count = 0, total = 0;
+++
+++    if (!dump || size != sizeof(*dump)) return -1;
+++    memset( dump, 0, sizeof(*dump) );
+++    dump->magic = PW_DUMP_MAGIC;
+++    if (wait_ms > 100) wait_ms = 100;
+++    if (!pw_dump_lock( &sigset ))
+++    {
+++        dump->status = 1;
+++        return 0;
+++    }
+++    LIST_FOR_EACH_ENTRY( data, &teb_list, struct thread_data, entry )
+++    {
+++        total++;
+++        if (count == PW_DUMP_THREADS || !data->teb) continue;
+++        threads[count] = data->pthread_id;
+++        tids[count++] = data->tid;
+++    }
+++    pw_dump_unlock( &sigset );
+++    dump->total = total;
+++    dump->count = count;
+++    if (!pw_sample_threads( threads, tids, count, wait_ms, samples ))
+++    {
+++        dump->status = 2;
+++        for (i = 0; i < count; i++) dump->threads[i].tid = tids[i];
+++        return count;
+++    }
+++    for (i = 0; i < count; i++)
+++    {
+++        struct pw_dump_thread *thread = &dump->threads[i];
+++
+++        thread->tid = samples[i].tid;
+++        thread->cpu_ns = samples[i].answered ? samples[i].cpu_ns : -1;
+++        if (!samples[i].answered) continue;
+++        thread->where = samples[i].where;
+++        thread->rip = samples[i].rip;
+++        thread->pc = samples[i].win_rip;
+++    }
+++    if (!pw_dump_lock( &sigset ))
+++    {
+++        dump->status = 3;
+++        return count;
+++    }
+++    for (i = 0; i < count; i++)
+++    {
+++        struct pw_dump_thread *thread = &dump->threads[i];
+++
+++        if (!samples[i].answered) continue;
+++        pw_dump_note_image( dump, thread->rip );
+++        pw_dump_note_image( dump, thread->pc );
+++        for (j = 0; j < samples[i].words && j < PW_SAMPLE_OUT_STACK && thread->frame_count < PW_DUMP_FRAMES; j++)
+++        {
+++            UINT64 word = samples[i].stack[j];
+++
+++            if (thread->frame_count && thread->frames[thread->frame_count - 1] == word) continue;
+++            if (!pw_dump_return_address( word )) continue;
+++            thread->frames[thread->frame_count++] = word;
+++            pw_dump_note_image( dump, word );
+++        }
+++    }
+++    pw_dump_unlock( &sigset );
+++    return count;
+++}
+++#endif
++-- 
++2.43.0
+-- 
+2.55.0
+

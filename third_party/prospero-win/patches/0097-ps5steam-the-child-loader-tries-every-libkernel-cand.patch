@@ -1,0 +1,694 @@
+From cae54a3f79ad96e87428ca2c9b75d6655f40bafd Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 17 Nov 2026 18:59:16 +0100
+Subject: [PATCH] ps5steam: the child loader tries every libkernel candidate
+ (C39)
+
+Console, 2026-11-17, runtime 0.2.0-ps5steam.26, Antstream Arcade with
+PW_CHILDREN=1; the child's lines:
+
+  at 121: ntdll.prx.elf read, 1002572 bytes
+  at 123: relocated, status 0, 5 segments, 2 libraries
+  at 124: imports 0 by dlsym, 66 by the kernel's table, 2 ours, 117 unresolved
+  unresolved import mqQMh1zPPT8 / 7H0iTOciTLo / 9BcDykPmo1I / PfccT7qURYE
+  at 126: text 1 by JIT memory, 0 by the kernel's mprotect, 0 refused; ...
+  at 127: ntdll ma
+
+then "start failed ... step=ready errno=54". Every libSceLibcInternal
+import resolved through the kernel's table, every libkernel one (119, two
+ours) failed: scan_modules kept only the first module whose name starts
+with "libkernel" and fell back to 0x2001 only when none matched.
+
+- src/pw_prx_elf.c/.h: pw_prx_elf_kernel_candidates, pure: every module of
+  the list whose name starts with "libkernel" (list order, handle > 0),
+  then fixed handles, each handle once, at most
+  PW_PRX_ELF_KERNEL_CANDIDATES (8) with room kept for the fixed ones.
+  tests/test_pw_prx_elf.c: test_kernel_candidates.
+- native/pw_prx_elf_ps5.c/.h: the module list is read at the start of the
+  load; a libkernel import is tried against each candidate in order
+  (sceKernelDlsym, then kernel_dynlib_resolve, per handle), the fixed
+  handles being the payload SDK's 0x1 (its rtld uses it where
+  sceKernelDlsym resolves there) and the title's 0x2001. An import another
+  library's own handle does not answer (or a plain name) is tried against
+  the candidates too, then libSceLibcInternal as before;
+  libSceLibcInternal's own imports resolve as in .26. The stats name the
+  candidates (module names sanitised to [A-Za-z0-9_.-]) and count what
+  each resolved. An unresolved import's slots get a function per distinct
+  NID (128, then one shared), which writes
+  "pw_prx_elf: unresolved import <NID> of ntdll was called" and ends.
+- native/child/pw_child.c: "at 120: modules <n> (list <s>),
+  libSceLibcInternal 0x<h>, <k> libkernel candidates" and up to 8
+  "libkernel candidate <i>: <name>, handle 0x<h>" lines, a second
+  "at 124: libkernel by candidate <n> <n> ...; other libraries by a
+  candidate <n>" line.
+- native/pw_children_run.c (title): "at 127: ntdll ma" was cut by the
+  title, not by the child (its lines are up to 400 bytes), most likely so:
+  the reader reads 1024 bytes at a time, the start failed and the stream
+  was shut down, and FreeBSD's soshutdown flushes what was not read yet -
+  the rest of the line and whatever followed (the unresolved import's
+  line, a fault line) were lost. A
+  failed start and a closed control socket now let the output reader drain
+  first (drain_output: until 60 ms without new bytes, 500 ms at most).
+  tests/test_pw_children_run.c: a loader that writes 41 lines and ends
+  before READY, with a reader that takes 64 bytes per 5 ms and a shutdown
+  that discards unread bytes as FreeBSD does: its last line is logged
+  (fails without drain_output); the final descriptor count waits 700 ms.
+---
+ native/child/pw_child.c      |  23 +++++-
+ native/pw_children_run.c     |  40 +++++++++-
+ native/pw_prx_elf_ps5.c      | 145 +++++++++++++++++++++++++++++------
+ native/pw_prx_elf_ps5.h      |  27 ++++++-
+ src/pw_prx_elf.c             |  21 +++++
+ src/pw_prx_elf.h             |  11 +++
+ tests/test_pw_children_run.c |  43 ++++++++++-
+ tests/test_pw_prx_elf.c      |  39 +++++++++-
+ 8 files changed, 315 insertions(+), 34 deletions(-)
+
+diff --git a/native/child/pw_child.c b/native/child/pw_child.c
+index 294fee1..f04e98e 100644
+--- a/native/child/pw_child.c
++++ b/native/child/pw_child.c
+@@ -32,6 +32,10 @@
+  * (descriptor, module_start, adopt) run as before; "at 121" ... "at 127" for
+  * the loader's own steps. PW_CHILD_KERNEL_LOADER=1 keeps the kernel's loader.
+  *
++ * Runtime .27 (.26's lines: all 117 libkernel imports unresolved): "at 120"
++ * names the module list's libkernel candidates (system library names and
++ * handles), a second "at 124" line counts what each resolved.
++ *
+  * Its own lines name the program by its hash only. Built with the payload SDK
+  * as an ELF of its own (tools/build_native.sh: pw_child.elf beside the
+  * title's eboot.bin), never into the title. From PC5's loader
+@@ -175,18 +179,35 @@ static void load_progress(int stage, int done, long long value)
+     else say("at %d: ntdll step %d (%lld)", at, stage, value);
+ }
+ 
+-/* The user-space loader's steps (native/pw_prx_elf_ps5.h): at 121 ... 127, numbers only. */
++/* The user-space loader's steps (native/pw_prx_elf_ps5.h): at 120 ... 127, numbers and system library names only. */
+ static void elf_progress(int point, const PwPrxElfPs5Stats *s)
+ {
++    char counts[8 * 12 + 1];
++    size_t used = 0;
+     checkpoint = 120 + point;
+     switch (point) {
++    case PW_PRX_ELF_PS5_MODULES:
++        say("at 120: modules %u (list %d), libSceLibcInternal 0x%x, %u libkernel candidates", s->modules, s->list_status,
++            (unsigned)s->libc_handle, s->candidates);
++        for (unsigned i = 0; i < s->candidates && i < PW_PRX_ELF_KERNEL_CANDIDATES; i++)
++            say("libkernel candidate %u: %s, handle 0x%x", i, s->candidate_name[i][0] ? s->candidate_name[i] : "(fixed)",
++                (unsigned)s->candidate_handle[i]);   /* a system library's name */
++        break;
+     case PW_PRX_ELF_PS5_READ: say("at 121: ntdll.prx.elf read, %lld bytes", s->file_bytes); break;
+     case PW_PRX_ELF_PS5_RESERVED: say("at 122: %lld bytes mapped read-write, reserved %d", s->span, s->reserved); break;
+     case PW_PRX_ELF_PS5_RELOCATED:
+         say("at 123: relocated, status %d, %u segments, %u libraries", s->status, s->segments, s->libraries); break;
+     case PW_PRX_ELF_PS5_IMPORTS:
++        counts[0] = 0;
++        for (unsigned i = 0; i < s->candidates && i < PW_PRX_ELF_KERNEL_CANDIDATES; i++) {
++            int n = snprintf(counts + used, sizeof(counts) - used, i ? " %u" : "%u", s->by_candidate[i]);
++            if (n < 0 || (size_t)n >= sizeof(counts) - used) break;
++            used += (size_t)n;
++        }
+         say("at 124: imports %u by dlsym, %u by the kernel's table, %u ours, %u unresolved", s->by_dlsym, s->by_kernel,
+             s->by_override, s->unresolved);
++        say("at 124: libkernel by candidate %s; other libraries by a candidate %u", counts[0] ? counts : "-",
++            s->other_by_candidate);
+         for (unsigned i = 0; i < s->unresolved && i < PW_PRX_ELF_PS5_UNRESOLVED_KEPT; i++)
+             say("unresolved import %s", s->unresolved_nid[i]);   /* a system symbol's NID */
+         break;
+diff --git a/native/pw_children_run.c b/native/pw_children_run.c
+index b1e2e39..7b69d1f 100644
+--- a/native/pw_children_run.c
++++ b/native/pw_children_run.c
+@@ -41,6 +41,8 @@ typedef struct Child {
+     uint64_t started_ms;
+     uint32_t hash;
+     unsigned int klass, lines, dropped;
++    uint64_t received;   /* output bytes read, for drain_output */
++    int output_closed;
+     uint64_t resident, mappings;
+     uint32_t wine_threads;
+     int stopping;
+@@ -143,8 +145,14 @@ static void *read_output(void *arg)
+         if (n < 0 && errno == EINTR) continue;
+         if (n <= 0) break;
+         pw_children_lines_feed(&child->out, buffer, (size_t)n, emit_line, child);
++        pthread_mutex_lock(&lock);
++        child->received += (uint64_t)n;
++        pthread_mutex_unlock(&lock);
+     }
+     pw_children_lines_flush(&child->out, emit_line, child);
++    pthread_mutex_lock(&lock);
++    child->output_closed = 1;
++    pthread_mutex_unlock(&lock);
+     ended(child, "output-closed");
+     thread_done(child);
+     return NULL;
+@@ -226,6 +234,31 @@ static int control_frame(Child *child, const struct pw_children_frame *frame, co
+     return result;
+ }
+ 
++static void sleep_ms(unsigned int ms);
++
++/* Runtime .27: a loader that ended still has its last lines in the stream (a console run lost ".26"'s "at 127" line
++ * after 16 bytes, and whatever followed it): shutting the stream down discards what was not read yet (FreeBSD's
++ * soshutdown flushes the receive buffer), so before that the output reader gets until it read nothing new for
++ * DRAIN_QUIET_MS (DRAIN_MAX_MS at most). Called without `lock`. */
++enum { DRAIN_STEP_MS = 20, DRAIN_QUIET_MS = 60, DRAIN_MAX_MS = 500 };
++static void drain_output(Child *child)
++{
++    uint64_t last = 0;
++    unsigned int quiet = 0;
++    for (unsigned int waited = 0; waited < DRAIN_MAX_MS && quiet < DRAIN_QUIET_MS; waited += DRAIN_STEP_MS) {
++        uint64_t now;
++        int closed;
++        pthread_mutex_lock(&lock);
++        now = child->received;
++        closed = child->output_closed || child->stream < 0 || !child->threads;   /* no reader */
++        pthread_mutex_unlock(&lock);
++        if (closed) return;
++        quiet = waited && now == last ? quiet + DRAIN_STEP_MS : 0;
++        last = now;
++        sleep_ms(DRAIN_STEP_MS);
++    }
++}
++
+ static void *read_control(void *arg)
+ {
+     Child *child = arg;
+@@ -239,7 +272,9 @@ static void *read_control(void *arg)
+     }
+     free(payload);
+     ended(child, "control-closed");
+-    /* the loader is gone; elfldr may still hold the stream, so the output reader is told to stop */
++    /* the loader is gone; elfldr may still hold the stream, so the output reader is told to stop - after its last
++     * lines */
++    drain_output(child);
+     pthread_mutex_lock(&lock);
+     if (child->stream >= 0 && ops.stream_shutdown) ops.stream_shutdown(ops.ctx, child->stream);
+     pthread_mutex_unlock(&lock);
+@@ -277,6 +312,8 @@ static Child *take_slot(void)
+         slot->started_ms = 0;
+         slot->hash = 0;
+         slot->klass = slot->lines = slot->dropped = 0;
++        slot->received = 0;
++        slot->output_closed = 0;
+         slot->resident = slot->mappings = UINT64_MAX;
+         slot->wine_threads = 0;
+         memset(&slot->out, 0, sizeof(slot->out));
+@@ -576,6 +613,7 @@ fail_started:
+     pw_children_frame_set(&frame, PW_CHILDREN_STOP, 0, 0, 0);
+     send_locked_frame(child, &frame, MSG_DONTWAIT);
+     if (ops.kill) (void)ops.kill(ops.ctx, pid, SIGKILL);
++    drain_output(child);   /* its last lines say why */
+     pthread_mutex_lock(&lock);
+     stats.failed++;
+     ended_locked(child, "start-failed");
+diff --git a/native/pw_prx_elf_ps5.c b/native/pw_prx_elf_ps5.c
+index 0167114..84cce23 100644
+--- a/native/pw_prx_elf_ps5.c
++++ b/native/pw_prx_elf_ps5.c
+@@ -3,7 +3,8 @@
+  * read-write, text turned into JIT memory (jit_over), the import resolver over the process's module list.
+  * PS5 PC Game Launcher (children, runtime .26): ntdll only, its data stays anonymous memory (MihawkOS moves it to
+  * direct memory), the payload SDK's kernel symbol table and kernel mprotect as fallbacks, the module-info override,
+- * counters instead of lines. native/pw_prx_elf_ps5.h says why. */
++ * counters instead of lines. Runtime .27: every libkernel candidate, a function per unresolved NID.
++ * native/pw_prx_elf_ps5.h says why. */
+ #include "pw_prx_elf_ps5.h"
+ #include <errno.h>
+ #include <fcntl.h>
+@@ -31,6 +32,7 @@ extern int kernel_mprotect(pid_t pid, intptr_t address, size_t bytes, int protec
+ #define MAX_PROTS 16
+ #define MAX_RUNS 32
+ #define KERNEL_HANDLE 0x2001   /* libkernel, as pw_child.c's own sceKernelDlsym */
++#define SDK_KERNEL_HANDLE 0x1  /* libkernel where the payload SDK's rtld finds sceKernelDlsym there (rtld_sprx.c) */
+ /* nid_encode("sceKernelGetModuleInfo"): ntdll's import of it comes to pw_prx_elf_ps5_module_info */
+ #define MODULE_INFO_NID "kUpgrXIrz7Q"
+ 
+@@ -47,7 +49,9 @@ static PwPrxElfImage image;
+ static int image_loaded;
+ static PwPrxElfPs5Stats stats;
+ static PwPrxElfPs5Step step;
+-static int32_t kernel_module = -1, libc_module = -1;
++static int32_t libc_module = -1;
++static PwPrxElfCandidate kernel_candidates[PW_PRX_ELF_KERNEL_CANDIDATES];
++static uint32_t kernel_candidate_count;
+ static int modules_scanned;
+ 
+ void pw_prx_elf_ps5_set_step(PwPrxElfPs5Step callback) { step = callback; }
+@@ -57,53 +61,123 @@ static void point(int at) { if (step) step(at, &stats); }
+ 
+ /* ---- imports ---- */
+ 
+-/* libkernel and libSceLibcInternal by the module list's names, once (MihawkOS scan_modules). */
++/* A module name as the log may show it: letters, digits, "_.-", anything else '?'. */
++static void log_name(char *out, size_t size, const char *name)
++{
++    size_t i = 0;
++    for (; i + 1 < size && name[i]; i++) {
++        const char c = name[i];
++        out[i] = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' ||
++                 c == '-' ? c : '?';
++    }
++    out[i] = 0;
++}
++
++/* libSceLibcInternal and the libkernel candidates by the module list's names, once (MihawkOS scan_modules; runtime
++ * .27: every "libkernel*" module, not the first only, then the payload SDK's 0x1 and the title's 0x2001). */
+ static void scan_modules(void)
+ {
+-    int32_t handles[256];
++    enum { LIST = 256 };
++    static int32_t handles[LIST];
++    static char names[LIST][PW_PRX_MAX_NAME];
++    static const char *name_of[LIST];
++    static const int32_t fixed[] = { SDK_KERNEL_HANDLE, KERNEL_HANDLE };
+     size_t count = 0;
+     if (modules_scanned) return;
+     modules_scanned = 1;
+-    if (sceKernelGetModuleList(handles, 256, &count)) return;
+-    for (size_t i = 0; i < count && i < 256; i++) {
++    if ((stats.list_status = sceKernelGetModuleList(handles, LIST, &count))) count = 0;
++    if (count > LIST) count = LIST;
++    stats.modules = (unsigned)count;
++    for (size_t i = 0; i < count; i++) {
+         union { uint64_t size; uint8_t bytes[PW_PRX_MODULE_INFO_BYTES]; } info;
+-        char name[PW_PRX_MAX_NAME];
++        name_of[i] = NULL;
+         memset(&info, 0, sizeof(info));
+         info.size = PW_PRX_MODULE_INFO_BYTES;
+         if (sceKernelGetModuleInfo(handles[i], &info)) continue;
+-        memcpy(name, info.bytes + 8, sizeof(name) - 1);
+-        name[sizeof(name) - 1] = 0;
+-        if (kernel_module < 0 && !strncmp(name, "libkernel", 9)) kernel_module = handles[i];
+-        else if (libc_module < 0 && !strncmp(name, "libSceLibcInternal", 18)) libc_module = handles[i];
++        memcpy(names[i], info.bytes + 8, sizeof(names[i]) - 1);
++        names[i][sizeof(names[i]) - 1] = 0;
++        name_of[i] = names[i];
++        if (libc_module < 0 && !strncmp(names[i], "libSceLibcInternal", 18)) libc_module = handles[i];
++    }
++    kernel_candidate_count = pw_prx_elf_kernel_candidates(name_of, handles, (uint32_t)count, fixed,
++                                                          sizeof(fixed) / sizeof(fixed[0]), kernel_candidates,
++                                                          PW_PRX_ELF_KERNEL_CANDIDATES);
++    stats.candidates = kernel_candidate_count;
++    for (uint32_t i = 0; i < kernel_candidate_count; i++) {
++        stats.candidate_handle[i] = kernel_candidates[i].handle;
++        if (kernel_candidates[i].from >= 0)
++            log_name(stats.candidate_name[i], sizeof(stats.candidate_name[i]), names[kernel_candidates[i].from]);
+     }
+-    if (kernel_module < 0) kernel_module = KERNEL_HANDLE;
+     if (libc_module < 0) {
+         int result = 0;
+         int32_t module = sceKernelLoadStartModule("/system/common/lib/libSceLibcInternal.sprx", 0, NULL, 0, NULL,
+                                                   &result);
+         if (module > 0) libc_module = module;
+     }
++    stats.libc_handle = libc_module;
+ }
+ 
++/* A library of the import table -> its handle: -1 for libkernel (the candidates answer it) and for a library this
++ * process does not name. */
+ static int32_t library_handle(Loader *loader, int index)
+ {
+     const char *name;
+     if (index < 0 || index >= PW_PRX_ELF_MAX_LIBRARIES) return -1;
+     if (loader->handles[index]) return loader->handles[index];
+-    scan_modules();
+     name = loader->libraries.names[index];
+-    loader->handles[index] = !strncmp(name, "libkernel", 9) ? kernel_module :
+-                             !strcmp(name, "libSceLibcInternal") ? libc_module : -1;
++    loader->handles[index] = !strcmp(name, "libSceLibcInternal") ? libc_module : -1;
+     return loader->handles[index];
+ }
+ 
+-static void unresolved_import(void)
++static int is_kernel_library(const Loader *loader, int index)
+ {
+-    static const char line[] = "pw_prx_elf: an unresolved import of ntdll was called\n";
+-    (void)!write(1, line, sizeof(line) - 1);
++    return index >= 0 && index < PW_PRX_ELF_MAX_LIBRARIES && !strncmp(loader->libraries.names[index], "libkernel", 9);
++}
++
++/* ---- an unresolved import: a function per NID that says which, then ends the process ---- */
++
++static char stub_nid[PW_PRX_ELF_PS5_STUBS][12];
++static unsigned stub_count;
++
++static void unresolved_called(unsigned slot)
++{
++    static const char head[] = "pw_prx_elf: unresolved import ", tail[] = " of ntdll was called\n";
++    char line[sizeof(head) + sizeof(stub_nid[0]) + sizeof(tail)];
++    size_t n = sizeof(head) - 1, length = slot < PW_PRX_ELF_PS5_STUBS ? strlen(stub_nid[slot]) : 0;
++    memcpy(line, head, n);
++    if (!length) { memcpy(line + n, "?", 1); n++; }
++    memcpy(line + n, slot < PW_PRX_ELF_PS5_STUBS ? stub_nid[slot] : "", length);
++    n += length;
++    memcpy(line + n, tail, sizeof(tail) - 1);
++    n += sizeof(tail) - 1;
++    (void)!write(1, line, n);
+     _exit(3);
+ }
+ 
++static void unresolved_import(void) { unresolved_called(PW_PRX_ELF_PS5_STUBS); }
++
++#define STUB(h, l) static void stub_##h##l(void) { unresolved_called(0x##h##l); }
++#define STUB_ROW(h) STUB(h, 0) STUB(h, 1) STUB(h, 2) STUB(h, 3) STUB(h, 4) STUB(h, 5) STUB(h, 6) STUB(h, 7) \
++    STUB(h, 8) STUB(h, 9) STUB(h, a) STUB(h, b) STUB(h, c) STUB(h, d) STUB(h, e) STUB(h, f)
++STUB_ROW(0) STUB_ROW(1) STUB_ROW(2) STUB_ROW(3) STUB_ROW(4) STUB_ROW(5) STUB_ROW(6) STUB_ROW(7)
++#define STUB_REF(h) stub_##h##0, stub_##h##1, stub_##h##2, stub_##h##3, stub_##h##4, stub_##h##5, stub_##h##6, \
++    stub_##h##7, stub_##h##8, stub_##h##9, stub_##h##a, stub_##h##b, stub_##h##c, stub_##h##d, stub_##h##e, stub_##h##f
++static void (*const stubs[PW_PRX_ELF_PS5_STUBS])(void) = {
++    STUB_REF(0), STUB_REF(1), STUB_REF(2), STUB_REF(3), STUB_REF(4), STUB_REF(5), STUB_REF(6), STUB_REF(7)
++};
++_Static_assert(sizeof(stubs) / sizeof(stubs[0]) == PW_PRX_ELF_PS5_STUBS, "one function per stub slot");
++
++/* The function an unresolved NID's slots get: the same one for the same NID, unresolved_import past the table. */
++static uintptr_t unresolved_stub(const char *nid)
++{
++    size_t length = strlen(nid);
++    if (length >= sizeof(stub_nid[0])) return (uintptr_t)unresolved_import;   /* a NID is 11 characters */
++    for (unsigned i = 0; i < stub_count; i++) if (!strcmp(stub_nid[i], nid)) return (uintptr_t)stubs[i];
++    if (stub_count == PW_PRX_ELF_PS5_STUBS) return (uintptr_t)unresolved_import;
++    memcpy(stub_nid[stub_count], nid, length + 1);
++    return (uintptr_t)stubs[stub_count++];
++}
++
+ static uintptr_t lookup(int32_t handle, const char *nid)
+ {
+     void *address = NULL;
+@@ -114,17 +188,37 @@ static uintptr_t lookup(int32_t handle, const char *nid)
+     return 0;
+ }
+ 
++/* Each libkernel candidate in order; the one that answered is counted. */
++static uintptr_t lookup_kernel(const char *nid, int libkernel)
++{
++    uintptr_t address;
++    for (uint32_t i = 0; i < kernel_candidate_count; i++)
++        if ((address = lookup(kernel_candidates[i].handle, nid))) {
++            if (libkernel) stats.by_candidate[i]++;
++            else stats.other_by_candidate++;
++            return address;
++        }
++    return 0;
++}
++
+ static uintptr_t resolve_import(void *opaque, const char *name, const char *library)
+ {
+     Loader *loader = opaque;
+     uintptr_t address;
+     int32_t handle;
++    int index;
+     if (!strcmp(name, MODULE_INFO_NID)) { stats.by_override++; return (uintptr_t)pw_prx_elf_ps5_module_info; }
+-    handle = library ? library_handle(loader, pw_prx_elf_library_index(library)) : -1;
+-    if ((address = lookup(handle, name))) return address;
+-    if (handle < 0) {   /* a plain name or a library this process does not name: the two system libraries */
+-        scan_modules();
+-        if ((address = lookup(kernel_module, name)) || (address = lookup(libc_module, name))) return address;
++    scan_modules();
++    index = library ? pw_prx_elf_library_index(library) : -1;
++    if (is_kernel_library(loader, index)) {
++        if ((address = lookup_kernel(name, 1))) return address;
++    } else {
++        handle = library_handle(loader, index);
++        if ((address = lookup(handle, name))) return address;
++        /* a library its own handle does not answer, a plain name or one this process does not name: libkernel's
++         * candidates, then (no handle of its own) libSceLibcInternal */
++        if ((address = lookup_kernel(name, 0))) return address;
++        if (handle < 0 && (address = lookup(libc_module, name))) return address;
+     }
+     if (stats.unresolved < PW_PRX_ELF_PS5_UNRESOLVED_KEPT) {
+         size_t length = strlen(name);
+@@ -133,7 +227,7 @@ static uintptr_t resolve_import(void *opaque, const char *name, const char *libr
+         stats.unresolved_nid[stats.unresolved][length] = 0;
+     }
+     stats.unresolved++;
+-    return (uintptr_t)unresolved_import;
++    return unresolved_stub(name);
+ }
+ 
+ /* ---- memory ---- */
+@@ -216,6 +310,9 @@ int pw_prx_elf_ps5_load(const char *elf_path, PwPrxElfImage *out)
+     memset(&stats, 0, sizeof(stats));
+     memset(&loader, 0, sizeof(loader));
+     if (!elf_path || !out) return stats.status = PW_PRX_ELF_ERR_ARGUMENT;
++    modules_scanned = 0;   /* the stats were cleared: the list and the candidates again */
++    scan_modules();
++    point(PW_PRX_ELF_PS5_MODULES);
+     if ((fd = open(elf_path, O_RDONLY)) < 0) { status = PW_PRX_ELF_ERR_ARGUMENT; goto done; }
+     if (fstat(fd, &info) || info.st_size <= 0 || info.st_size > PW_PRX_ELF_PS5_MAX_FILE) { status = PW_PRX_ELF_ERR_LIMIT; goto done; }
+     if (!(bytes = malloc((size_t)info.st_size))) { status = PW_PRX_ELF_ERR_LIMIT; goto done; }
+diff --git a/native/pw_prx_elf_ps5.h b/native/pw_prx_elf_ps5.h
+index e7f7957..2cef135 100644
+--- a/native/pw_prx_elf_ps5.h
++++ b/native/pw_prx_elf_ps5.h
+@@ -23,16 +23,28 @@
+  * load through the kernel (the next step, docs/RUNTIME_26.md).
+  *
+  * Only numbers reach the log (PwPrxElfPs5Stats), and the NIDs of unresolved
+- * imports (system symbol hashes, never a path or a name). */
++ * imports (system symbol hashes, never a path or a name).
++ *
++ * Runtime .27 (console 2026-11-17, .26: "imports 0 by dlsym, 66 by the
++ * kernel's table, 2 ours, 117 unresolved" - every libkernel import failed
++ * against the first "libkernel*" module of the list alone): a libkernel import
++ * is tried against every candidate pw_prx_elf_kernel_candidates gives (each
++ * "libkernel*" module of the list, then the payload SDK's handle 0x1, then
++ * 0x2001), and an import another library does not answer against them too.
++ * The stats name the candidates (system library names and handles) and count
++ * what each resolved. An unresolved import's slot gets a function of its own
++ * (one per distinct NID, PW_PRX_ELF_PS5_STUBS), so a call says which NID. */
+ #include "../src/pw_prx_elf.h"
+ 
+ enum {
+     PW_PRX_ELF_PS5_HANDLE = 0x7fe00001,   /* never a kernel module handle */
+     PW_PRX_ELF_PS5_MAX_FILE = 64 << 20,
+     PW_PRX_ELF_PS5_UNRESOLVED_KEPT = 4,
++    PW_PRX_ELF_PS5_STUBS = 128,           /* unresolved NIDs that get a function naming them; later ones share one */
++    PW_PRX_ELF_PS5_MODULE_NAME = 32,      /* a candidate's module name as logged (system library names) */
+     /* the points pw_prx_elf_ps5_load reports, in order */
+-    PW_PRX_ELF_PS5_READ = 1, PW_PRX_ELF_PS5_RESERVED, PW_PRX_ELF_PS5_RELOCATED, PW_PRX_ELF_PS5_IMPORTS,
+-    PW_PRX_ELF_PS5_PROTECTING, PW_PRX_ELF_PS5_PROTECTED, PW_PRX_ELF_PS5_LOADED
++    PW_PRX_ELF_PS5_MODULES = 0, PW_PRX_ELF_PS5_READ, PW_PRX_ELF_PS5_RESERVED, PW_PRX_ELF_PS5_RELOCATED,
++    PW_PRX_ELF_PS5_IMPORTS, PW_PRX_ELF_PS5_PROTECTING, PW_PRX_ELF_PS5_PROTECTED, PW_PRX_ELF_PS5_LOADED
+ };
+ 
+ typedef struct PwPrxElfPs5Stats {
+@@ -43,6 +55,15 @@ typedef struct PwPrxElfPs5Stats {
+     unsigned by_dlsym, by_kernel, by_override, unresolved;
+     unsigned runs, text_jit, text_kernel, text_failed, data_failed;
+     char unresolved_nid[PW_PRX_ELF_PS5_UNRESOLVED_KEPT][16];
++    /* the module list and the libkernel candidates (PW_PRX_ELF_PS5_MODULES) */
++    int list_status;              /* sceKernelGetModuleList's */
++    unsigned modules;             /* handles the list gave */
++    int32_t libc_handle;          /* libSceLibcInternal's, -1: none */
++    unsigned candidates;
++    int32_t candidate_handle[PW_PRX_ELF_KERNEL_CANDIDATES];
++    char candidate_name[PW_PRX_ELF_KERNEL_CANDIDATES][PW_PRX_ELF_PS5_MODULE_NAME];   /* "" for a fixed handle */
++    unsigned by_candidate[PW_PRX_ELF_KERNEL_CANDIDATES];   /* libkernel imports each one resolved */
++    unsigned other_by_candidate;  /* imports of another library its own handle did not answer, a candidate did */
+ } PwPrxElfPs5Stats;
+ 
+ /* Called at each point with the stats so far (pw_child prints its "at 12x" line). */
+diff --git a/src/pw_prx_elf.c b/src/pw_prx_elf.c
+index dc49568..2ed7278 100644
+--- a/src/pw_prx_elf.c
++++ b/src/pw_prx_elf.c
+@@ -515,3 +515,24 @@ int pw_prx_elf_wanted(const char *kernel_loader)
+ {
+     return !(kernel_loader && !strcmp(kernel_loader, "1"));
+ }
++
++static int candidate_known(const PwPrxElfCandidate *out, uint32_t n, int32_t handle)
++{
++    for (uint32_t i = 0; i < n; i++) if (out[i].handle == handle) return 1;
++    return 0;
++}
++
++uint32_t pw_prx_elf_kernel_candidates(const char *const *names, const int32_t *handles, uint32_t count,
++                                      const int32_t *fixed, uint32_t fixed_count, PwPrxElfCandidate *out,
++                                      uint32_t capacity)
++{
++    uint32_t n = 0, listed;
++    if (!out || (count && (!names || !handles)) || (fixed_count && !fixed) || fixed_count > capacity) return 0;
++    listed = capacity - fixed_count;
++    for (uint32_t i = 0; i < count && n < listed; i++)
++        if (names[i] && !strncmp(names[i], "libkernel", 9) && handles[i] > 0 && !candidate_known(out, n, handles[i]))
++            out[n++] = (PwPrxElfCandidate){ handles[i], (int32_t)i };
++    for (uint32_t i = 0; i < fixed_count && n < capacity; i++)
++        if (fixed[i] > 0 && !candidate_known(out, n, fixed[i])) out[n++] = (PwPrxElfCandidate){ fixed[i], -1 };
++    return n;
++}
+diff --git a/src/pw_prx_elf.h b/src/pw_prx_elf.h
+index 5e6b082..5e85f06 100644
+--- a/src/pw_prx_elf.h
++++ b/src/pw_prx_elf.h
+@@ -133,4 +133,15 @@ int pw_prx_elf_protection_runs(const PwPrxElfProtection *requests, uint32_t coun
+ /* Whether the started program's loader maps ntdll itself (1) or asks the kernel (0): the kernel only when
+  * PW_CHILD_KERNEL_LOADER is exactly "1" (value NULL: unset). */
+ int pw_prx_elf_wanted(const char *kernel_loader);
++
++/* The handles a libkernel import is tried against, in order (runtime .27: on the console every libkernel import of
++ * ntdll failed against the first "libkernel*" module of the list alone): each module of the list whose name starts
++ * with "libkernel" (handle > 0, list order), then the fixed handles (the payload SDK's 0x1, the title's 0x2001), each
++ * handle once. capacity - fixed_count entries at most come from the list, so the fixed handles always fit. `from`
++ * is the list index, or -1 for a fixed handle. Returns the number of candidates (0 on a bad argument). */
++enum { PW_PRX_ELF_KERNEL_CANDIDATES = 8 };
++typedef struct PwPrxElfCandidate { int32_t handle, from; } PwPrxElfCandidate;
++uint32_t pw_prx_elf_kernel_candidates(const char *const *names, const int32_t *handles, uint32_t count,
++                                      const int32_t *fixed, uint32_t fixed_count, PwPrxElfCandidate *out,
++                                      uint32_t capacity);
+ #endif
+diff --git a/tests/test_pw_children_run.c b/tests/test_pw_children_run.c
+index 221246c..487a2f4 100644
+--- a/tests/test_pw_children_run.c
++++ b/tests/test_pw_children_run.c
+@@ -26,7 +26,7 @@
+ #include <time.h>
+ #include <unistd.h>
+ 
+-enum { MODE_NORMAL, MODE_BAD_TOKEN_FIRST, MODE_FAILED, MODE_SILENT, MODE_DESCENDANT, MODE_NO_READY, MODE_DEAF };
++enum { MODE_NORMAL, MODE_BAD_TOKEN_FIRST, MODE_FAILED, MODE_SILENT, MODE_DESCENDANT, MODE_NO_READY, MODE_DEAF, MODE_DIES };
+ 
+ static const uint8_t elf[64] = { 0x7f, 'E', 'L', 'F', 2, 1, 1 };
+ static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+@@ -34,6 +34,7 @@ static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
+ static int next_mode = MODE_NORMAL;
+ static int next_pid = 50000;
+ static int kill_probe_eperm;   /* kill(pid, 0) answers EPERM, as for a process the title may not signal */
++static int slow_reader;        /* stream_recv takes 64 bytes per 5 ms, so a shutdown can come before the last lines */
+ 
+ typedef struct Fake {
+     int used, pid, mode, stream, control, link, exited, killed;
+@@ -145,6 +146,19 @@ static void *fake_loader(void *arg)
+         static const char out[] = "wine-ps5: a helper process on the title's server\r\nline two\nunfinished";
+         (void)!write(f->stream, out, sizeof(out) - 1);
+     }
++    if (f->mode == MODE_DIES) {
++        /* runtime .26 on the console: many lines, then the process ends (an unresolved import) before READY; the
++         * last line must still reach the log */
++        char line[96];
++        for (int i = 0; i < 40; i++) {
++            int n = snprintf(line, sizeof(line), "pw_child 0000abcd: at %d: a checkpoint line long enough to count\n",
++                             200 + i);
++            (void)!write(f->stream, line, (size_t)n);
++        }
++        static const char last[] = "pw_prx_elf: unresolved import AbCdEfGhIjK of ntdll was called\n";
++        (void)!write(f->stream, last, sizeof(last) - 1);
++        goto out;
++    }
+     if (f->mode == MODE_FAILED) {
+         pw_children_frame_set(&frame, PW_CHILDREN_FAILED, PW_CHILDREN_STEP_NTDLL, -22, 0);
+         (void)pw_children_io_send(f->control, &frame, NULL, NULL, 0, 0);
+@@ -241,9 +255,21 @@ static int connect_loader(void *ctx)
+ }
+ 
+ static long stream_send(void *ctx, int fd, const void *data, size_t size) { (void)ctx; return send(fd, data, size, 0); }
+-static long stream_recv(void *ctx, int fd, void *data, size_t size) { (void)ctx; return recv(fd, data, size, 0); }
++static long stream_recv(void *ctx, int fd, void *data, size_t size)
++{
++    (void)ctx;
++    if (slow_reader) { sleep_ms(5); if (size > 64) size = 64; }
++    return recv(fd, data, size, 0);
++}
+ static void stream_close(void *ctx, int fd) { (void)ctx; close(fd); }
+-static void stream_shutdown(void *ctx, int fd) { (void)ctx; shutdown(fd, SHUT_RDWR); }
++/* as on the console (FreeBSD's soshutdown flushes the receive buffer): what was not read yet is lost */
++static void stream_shutdown(void *ctx, int fd)
++{
++    char sink[4096];
++    (void)ctx;
++    while (recv(fd, sink, sizeof(sink), MSG_DONTWAIT) > 0) {}
++    shutdown(fd, SHUT_RDWR);
++}
+ 
+ static int fake_kill(void *ctx, pid_t pid, int sig)
+ {
+@@ -502,6 +528,15 @@ static void test_failures(void)
+     assert(spawn_one("C:\\g\\nw.exe", PW_CHILDREN_CLASS_CEF, MODE_SILENT, NULL) == -1 && errno == ETIMEDOUT);
+     assert(logged("step=accept"));
+ 
++    /* one that writes many lines and ends before READY (runtime .27): its last line is in the log */
++    slow_reader = 1;
++    errno = 0;
++    assert(spawn_one("C:\\g\\nw.exe", PW_CHILDREN_CLASS_CEF, MODE_DIES, NULL) == -1);
++    slow_reader = 0;
++    assert(logged("at 239: a checkpoint line long enough to count"));
++    assert(logged(": pw_prx_elf: unresolved import AbCdEfGhIjK of ntdll was called"));
++    wait_until(all_exited, 3000);
++
+     /* one that connects but never gets Wine going */
+     errno = 0;
+     assert(spawn_one("C:\\g\\nw.exe", PW_CHILDREN_CLASS_CEF, MODE_NO_READY, NULL) == -1 && errno == ETIMEDOUT);
+@@ -576,7 +611,7 @@ int main(void)
+     pw_children_run_stop("test");
+     wait_until(none_running, 3000);
+     wait_until(all_exited, 3000);
+-    sleep_ms(50);   /* the readers finish */
++    sleep_ms(700);   /* the readers finish (a stream is shut down after up to 500 ms of drain_output) */
+     pw_children_run_reset_for_test();
+     {
+         /* every slot is given back while elfldr still holds its copies: no reader waits on one (a failed start
+diff --git a/tests/test_pw_prx_elf.c b/tests/test_pw_prx_elf.c
+index b380aa6..e805d89 100644
+--- a/tests/test_pw_prx_elf.c
++++ b/tests/test_pw_prx_elf.c
+@@ -375,6 +375,41 @@ static void test_launcher_additions(void)
+     }
+ }
+ 
++/* runtime .27: every libkernel* module of the list, then the fixed handles, each once, the fixed ones always kept */
++static void test_kernel_candidates(void)
++{
++    static const char *const names[] = { "libSceLibcInternal", "libkernel_sys", NULL, "libkernel", "libkernelx",
++                                         "libkernel_web", "libSceSysmodule", "libkernel" };
++    static const int32_t handles[] = { 0x2, 0x2001, 0x7, 0x1, 0, 0x30, 0x40, 0x31 };
++    static const int32_t fixed[] = { 0x1, 0x2001 };
++    PwPrxElfCandidate out[PW_PRX_ELF_KERNEL_CANDIDATES];
++    uint32_t n = pw_prx_elf_kernel_candidates(names, handles, 8, fixed, 2, out, PW_PRX_ELF_KERNEL_CANDIDATES);
++
++    /* libkernel_sys 0x2001 (1), libkernel 0x1 (3), libkernelx with handle 0 skipped, libkernel_web 0x30 (5),
++     * the second "libkernel" 0x31 (7); the fixed 0x1 and 0x2001 are already there */
++    assert(n == 4);
++    assert(out[0].handle == 0x2001 && out[0].from == 1 && out[1].handle == 0x1 && out[1].from == 3);
++    assert(out[2].handle == 0x30 && out[2].from == 5 && out[3].handle == 0x31 && out[3].from == 7);
++    /* no list: the fixed handles alone, in order */
++    n = pw_prx_elf_kernel_candidates(NULL, NULL, 0, fixed, 2, out, PW_PRX_ELF_KERNEL_CANDIDATES);
++    assert(n == 2 && out[0].handle == 0x1 && out[0].from == -1 && out[1].handle == 0x2001 && out[1].from == -1);
++    /* a list without libkernel: the fixed handles */
++    n = pw_prx_elf_kernel_candidates(names, handles, 1, fixed, 2, out, PW_PRX_ELF_KERNEL_CANDIDATES);
++    assert(n == 2 && out[0].handle == 0x1);
++    /* more libkernel modules than room: the list fills capacity - fixed, the fixed ones still fit */
++    {
++        static const char *const many[] = { "libkernel", "libkernel", "libkernel", "libkernel" };
++        static const int32_t many_handles[] = { 0x10, 0x11, 0x12, 0x13 };
++        n = pw_prx_elf_kernel_candidates(many, many_handles, 4, fixed, 2, out, 4);
++        assert(n == 4 && out[0].handle == 0x10 && out[1].handle == 0x11 && out[2].handle == 0x1 && out[3].handle == 0x2001);
++    }
++    /* bad arguments */
++    assert(pw_prx_elf_kernel_candidates(names, NULL, 8, fixed, 2, out, 8) == 0);
++    assert(pw_prx_elf_kernel_candidates(names, handles, 8, NULL, 2, out, 8) == 0);
++    assert(pw_prx_elf_kernel_candidates(names, handles, 8, fixed, 2, NULL, 8) == 0);
++    assert(pw_prx_elf_kernel_candidates(names, handles, 8, fixed, 2, out, 1) == 0);
++}
++
+ int main(void)
+ {
+     PwPrxElfImage image;
+@@ -478,9 +513,11 @@ int main(void)
+     assert(pw_prx_elf_wanted("11") == 1 && pw_prx_elf_wanted("1") == 0);
+ 
+     test_launcher_additions();
++    test_kernel_candidates();
+ 
+     printf("prx elf passed: PT_LOAD map/copy/BSS, RELATIVE/GLOB_DAT/JUMP_SLOT/R_X86_64_64, "
+            "RX/RW protection after relocation, descriptor and module_start, typed failures, "
+-           "loader choice (PW_CHILD_KERNEL_LOADER=1), span, libraries, module info, page plan, two segments\n");
++           "loader choice (PW_CHILD_KERNEL_LOADER=1), span, libraries, module info, page plan, two segments, "
++           "libkernel candidates\n");
+     return 0;
+ }
+-- 
+2.55.0
+

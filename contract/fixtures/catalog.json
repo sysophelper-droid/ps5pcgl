@@ -1,0 +1,68 @@
+{
+  "api_version": 1,
+  "request_id": "00000000000000000000000000000000",
+  "source": "fixture",
+  "kind": "catalog_page",
+  "data": {
+    "account_steam_id": "76561198000000001",
+    "snapshot_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "synchronized_at": 1792600000,
+    "total_count": 7,
+    "package_count": 2,
+    "offset": 0,
+    "next_cursor": null,
+    "counts": [
+      2,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "missing_names": 1,
+    "apps": [
+      {
+        "appid": 1,
+        "name": "Gra testowa „Zażółć”",
+        "app_type": "game",
+        "source_type": "game"
+      },
+      {
+        "appid": 2,
+        "name": "DLC testowe",
+        "app_type": "dlc",
+        "source_type": "dlc"
+      },
+      {
+        "appid": 3,
+        "name": "Narzędzie",
+        "app_type": "tool",
+        "source_type": "tool"
+      },
+      {
+        "appid": 4,
+        "name": "Demo",
+        "app_type": "demo",
+        "source_type": "demo"
+      },
+      {
+        "appid": 5,
+        "name": "Ścieżka dźwiękowa",
+        "app_type": "other",
+        "source_type": "music"
+      },
+      {
+        "appid": 6,
+        "name": null,
+        "app_type": "unknown",
+        "source_type": null
+      },
+      {
+        "appid": 7,
+        "name": "Druga gra",
+        "app_type": "game",
+        "source_type": "game"
+      }
+    ]
+  }
+}
