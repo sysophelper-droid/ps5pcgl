@@ -1571,6 +1571,60 @@ class GameLaunchTests(unittest.TestCase):
         self.assertEqual((back['finish'], q['compat'], q['last_played']), (0, COMPAT_WORKS, 1700000000))
         self.assertEqual((q['graphics'], q['ddraw'], q['overrides'] & 24), (3, 1, 24), back)
 
+    def private_runtime(self):
+        version = '0.2.0-ps5steam.34'
+        old = self.runtime(version=version)
+        rt = self.work / 'data/ps5steam-runtime' / ('pw-' + version)
+        old.rename(rt)
+        dll = rt / 'win/wine/lib/wine/x86_64-unix/ntdll.prx'
+        dll.parent.mkdir(parents=True)
+        dll.write_bytes(b'ntdll')
+        (self.work / 'app0/pw.bin').write_bytes(b'host')
+        return rt, dll
+
+    def test_loadexec_prepares_private_data_and_refuses_a_second_prefix_on_rollback(self):
+        self.install()
+        rt, dll = self.private_runtime()
+        old = self.work / 'prospero'
+        (old / 'profiles').mkdir()
+        (old / 'profiles/steam-220.profile').write_bytes(b'old')
+        save = Path('prefixes/steam-220/drive_c/users/prospero/Documents/save')
+        (old / save).parent.mkdir(parents=True)
+        (old / save).write_bytes(b'progress')
+        new = self.private / 'prospero'
+        for origin, target in [(0, 'return=PPSA99587'), (1, 'exit=1')]:
+            r = self.run_launch('start', origin=origin)
+            self.assertEqual(r['prepare']['version'], '0.2.0-ps5steam.34', r)
+            self.assertEqual((r['start']['method'], r['start']['error'], r['launches']), (4, E['REFUSED'], 1))
+            self.assertEqual(r['argv'].split(), ['profile=steam-220', 'session=' + r['start']['session'], target,
+                                                'runtime=/data/ps5pcgamelauncher-runtime/' + rt.name])
+            self.assertEqual((new / save).read_bytes(), b'progress')
+            self.assertTrue((new / 'input/ps5steam-xinput.input').is_file())
+            self.assertIn('steam-220.profile', (new / 'profiles/profiles.lst').read_text())
+        self.runtime()
+        dll.unlink()
+        r = self.run_launch('start')
+        self.assertEqual(r['prepare']['error'], E['PREFIX'])
+        self.assertIn('saves', r['prepare']['reason_en'])
+        self.assertFalse((old / 'prefixes/steam-220').exists())
+
+    def test_private_selection_requires_host_ntdll_and_matching_manifest(self):
+        self.install()
+        rt, dll = self.private_runtime()
+        self.runtime()
+        host, doc = self.work / 'app0/pw.bin', rt / 'ps5steam-runtime.json'
+        for f, replacement in [(host, None), (dll, None), (doc, None), (doc, b'{'), (doc, manifest({}, VERSION).encode())]:
+            content = f.read_bytes()
+            if replacement is None:
+                f.unlink()
+            else:
+                f.write_bytes(replacement)
+            r = self.run_launch('start')
+            self.assertEqual((r['prepare']['version'], r['start']['method']), (VERSION, 1))
+            self.assertNotIn('runtime=', r['argv'])
+            self.assertFalse((self.private / 'prospero').exists())
+            f.write_bytes(content)
+
     def test_happy_path_prepares_every_stage_and_starts_the_runtime(self):
         self.runtime()
         self.install()
@@ -3155,6 +3209,14 @@ class GameLaunchTests(unittest.TestCase):
         args = self.epic_args()
         self.assertEqual(args.split().count('-epicfix'), 1, args); self.assertNotIn('-gogfix', args)
         self.assertTrue(r['game_fixes'] and set(r['game_fixes']) == {128 | 4}, r)   # prepare and the start's own build: words each time
+
+    def test_loadexec_return_discards_open_playtime_and_scrubs_epic_profile(self):
+        self.epic_game()
+        self.private_runtime()
+        r = self.epic_launch()
+        self.assertEqual((r['start']['method'], r['start']['error']), (4, E['REFUSED']))
+        self.assertFalse((self.private / 'epic-playtime-queue.bin').exists())
+        self.assertNotIn(EXCHANGE, (self.private / 'prospero/profiles/epic-7.profile').read_text())
 
     def test_epic_launch_with_exchange_code_and_scrub_after_the_session(self):
         self.runtime()

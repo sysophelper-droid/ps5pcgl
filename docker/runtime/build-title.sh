@@ -22,7 +22,10 @@ fail() { echo "build-title: $*" >&2; exit 1; }
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" | tee -a /out/progress.log; }
 : "${PW_REPOSITORY:?}" "${PW_COMMIT:?}" "${FOUNDATION_REPOSITORY:?}" "${FOUNDATION_COMMIT:?}"
 : "${SDK_ZIP:?}" "${SDK_SHA256:?}" "${ZLIB_TARBALL:?}"
-mode=${1:?usage: build-title.sh title|control|lapy}
+mode=${1:?usage: build-title.sh title|intitle|control|lapy}
+# intitle (docs/research/RUNTIME_PRIVATE.md): the fork's host for /app0/pw.bin of the launcher's title PPSA99587
+# (PW_IN_TITLE=1 in tools/build_native.sh) -> /out/intitle/eboot.bin (the packager ships it as pw.bin).
+in_title=0; [[ $mode == intitle ]] && in_title=1
 mkdir -p /out /work
 
 fetch() { # fetch DIR REPOSITORY COMMIT: a clean checkout of exactly COMMIT
@@ -71,11 +74,13 @@ build_title() { # build_title OUTDIR [patches...]
             git -C "$tree" am -q --committer-date-is-author-date "$patch" || fail "patch does not apply: $patch"
     done
     rm -rf "$out"; mkdir -p "$out"
-    (cd "$tree" && PW_FOUNDATION_READY=1 PS5_NATIVE_FOUNDATION=/work/foundation PS5_CLANG=clang-18 \
+    local dist="$tree/dist/PPSA99995" binary=eboot.bin
+    [[ $in_title == 1 ]] && { dist="$tree/dist/PPSA99587"; binary=pw.bin; rm -rf "$dist"; }
+    (cd "$tree" && PW_FOUNDATION_READY=1 PS5_NATIVE_FOUNDATION=/work/foundation PS5_CLANG=clang-18 PW_IN_TITLE=$in_title \
         bash tools/build_native.sh) > "$out/build_native.log" 2>&1 || { tail -30 "$out/build_native.log" >&2; fail "title build failed"; }
-    cp "$tree/dist/PPSA99995/eboot.bin" "$out/eboot.bin"
+    cp "$dist/$binary" "$out/eboot.bin"
     # PEERS C39 (children, fork patches with Wine 1160-1162): the loader of programs a game starts, beside the eboot
-    if [[ -f $tree/dist/PPSA99995/pw_child.elf ]]; then cp "$tree/dist/PPSA99995/pw_child.elf" "$out/pw_child.elf"; fi
+    if [[ -f $dist/pw_child.elf ]]; then cp "$dist/pw_child.elf" "$out/pw_child.elf"; fi
     cp "$tree/build/native/PW_DYNAMIC_IMPORTS.txt" "$out/" 2>/dev/null || true
     git -C "$tree" log --format='%H %s' "$PW_COMMIT..HEAD" > "$out/patches.txt"
     git -C "$tree" rev-parse HEAD > "$out/build_id.txt"
@@ -124,6 +129,14 @@ title)
     [[ ${#patches[@]} -gt 0 ]] || fail "no patches in /patches"
     build_title /out/title "${patches[@]}"
     log "title: $(cut -c1-64 /out/title/SHA256SUMS)"
+    ;;
+intitle)
+    log "intitle: foundation"; foundation_ready
+    log "intitle: fork build (PW_IN_TITLE=1, PPSA99587)"
+    shopt -s nullglob; patches=(/patches/*.patch); shopt -u nullglob
+    [[ ${#patches[@]} -gt 0 ]] || fail "no patches in /patches"
+    build_title /out/intitle "${patches[@]}"
+    log "intitle: $(cut -c1-64 /out/intitle/SHA256SUMS)"
     ;;
 control)
     log "control: foundation"; foundation_ready

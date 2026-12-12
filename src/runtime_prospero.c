@@ -1510,6 +1510,11 @@ int runtime_check(const char *runtime_dir,unsigned flags,RuntimeInfo *info)
     int read=runtime_read_file(path,RUNTIME_MANIFEST_LIMIT,&doc,&n);
     if(read){r->status=read==1?RUNTIME_STATUS_MANIFEST:RUNTIME_STATUS_IO;goto report;}
     if(runtime_manifest_parse(doc,n,r)){r->status=RUNTIME_STATUS_MANIFEST;goto report;}
+    if((flags&RUNTIME_CHECK_PRIVATE)||app_paths_private_runtime()){
+        if(strcmp(r->version,PS5PCGL_PRIVATE_RUNTIME_VERSION)){r->status=RUNTIME_STATUS_MANIFEST;goto report;}
+        if(snprintf(path,sizeof(path),"%s/win/wine/lib/wine/x86_64-unix/ntdll.prx",root)>=(int)sizeof(path)||
+           lstat(path,&st)||!S_ISREG(st.st_mode)){r->status=RUNTIME_STATUS_FILE_MISSING;goto report;}
+    }
     if((flags&RUNTIME_CHECK_FULL)&&!(buffer=memory_alloc(HASH_BUFFER))){r->status=RUNTIME_STATUS_IO;goto report;}
     {
         size_t v,cursor,item;Entry e;int k;

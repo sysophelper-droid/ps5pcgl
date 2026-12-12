@@ -29,6 +29,7 @@
 #include "app_paths.h"
 #include "diagnostics.h"
 #include "epic_overlay.h"
+#include "epic_playtime.h"
 #include "game_launch.h"
 #include "game_fixes.h"
 #include "game_id.h"
@@ -317,7 +318,16 @@ static uint32_t b_user(void *c, int32_t *u) { (void)c; *u = 1; return 0; }
 static uint64_t now_value = 1700000000;
 static uint64_t b_now(void *c) { (void)c; return now_value; }
 static int b_random(void *c, unsigned char *d, size_t n) { (void)c; for (size_t i = 0; i < n; ++i) d[i] = (unsigned char)(i * 29 + 3); return 0; }
-static const RuntimeLaunchBackend fake_backend = {NULL, b_init, b_lnc, b_system, b_user, NULL, b_now, b_random};
+static uint32_t b_exec(void *c, const char *path, const char **argv)
+{
+    if (strcmp(path, "/app0/pw.bin") || !argv[3] || argv[4]) abort();
+    if (!strncmp(argv[0], "profile=epic-", 13)) {
+        EpicPlaytimeQueueInfo q;
+        if (epic_playtime_queue_info(app_paths_private_root(), 0, &q) || q.open != 1) abort();
+    }
+    return b_lnc(c, path, argv, NULL);  /* even a zero return means the process was not replaced */
+}
+static const RuntimeLaunchBackend fake_backend = {NULL, b_init, b_lnc, b_system, b_user, NULL, b_now, b_random, b_exec};
 /* ---- 127.0.0.1: nothing listens (ShadowMountPlus absent) ---- */
 static int n_connect(void *c, unsigned port, unsigned timeout) { (void)c; (void)port; (void)timeout; errno = ECONNREFUSED; return -1; }
 static int n_send(void *c, int fd, const void *d, size_t n, unsigned t) { (void)c; (void)fd; (void)d; (void)n; (void)t; errno = EPIPE; return -1; }
@@ -545,6 +555,7 @@ int main(int argc, char **argv)
     app_paths_set_roots_for_test(legacy, data, homebrew, prospero, app0);
     AppPathsReport paths;
     if (app_paths_init(num(argc, argv, "nodata", 0) ? 0 : 1, &paths) < 0) { fprintf(stderr, "app_paths_init %d\n", errno); return 3; }
+    (void)runtime_launch_init();
     const char *cmd = argv[2];
     fake.appid = (uint32_t)num(argc, argv, "appid", 220);
     /* fixes=1: a fixes table of our own for Steam 220 in place of the generated one (PEERS C40, src/game_fixes.c). */

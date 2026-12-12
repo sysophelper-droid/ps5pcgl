@@ -278,7 +278,7 @@ int runtime_profile_id(uint32_t appid,char out[32]);
 int runtime_preset_dropped(unsigned input_mode,int preset);
 /* Render the whole .profile text (<= 8192 bytes). RUNTIME_OK or RUNTIME_E_*. */
 int runtime_profile_render(const RuntimeLaunchSpec *spec,uint32_t caps,char *out,size_t capacity,size_t *length);
-/* Render and write /data/prospero-win/profiles/steam-<appid>.profile atomically;
+/* Render and write the active <stem>.profile atomically;
  * sha256_hex (optional) gets the content digest for the launch journal. */
 int runtime_profile_install(const RuntimeLaunchSpec *spec,uint32_t caps,char sha256_hex[65]);
 
@@ -310,13 +310,16 @@ int runtime_profiles_merge(const char *existing,size_t length,const char *const 
 int runtime_profiles_sync(const uint32_t *appids,size_t count,uint32_t caps,RuntimeListReport *report);
 
 /* ---- installed runtime ------------------------------------------------------ */
+#ifndef PS5PCGL_PRIVATE_RUNTIME_VERSION
+#define PS5PCGL_PRIVATE_RUNTIME_VERSION "0.2.0-ps5steam.34"
+#endif
 #define RUNTIME_MANIFEST_NAME "ps5steam-runtime.json"
 #define RUNTIME_TEMPLATE_MANIFEST "template.json"
 #define RUNTIME_MANIFEST_LIMIT (8u*1024u*1024u)
 #define RUNTIME_MANIFEST_FILES 65536u
 #define RUNTIME_PREFIX_SPARE (256ull*1024u*1024u)
 #define RUNTIME_STAMP "drive_c/.ps5steam-template"
-enum {RUNTIME_CHECK_QUICK=0,RUNTIME_CHECK_FULL=1,RUNTIME_CHECK_REPAIR_EXEC=2};
+enum {RUNTIME_CHECK_QUICK=0,RUNTIME_CHECK_FULL=1,RUNTIME_CHECK_REPAIR_EXEC=2,RUNTIME_CHECK_PRIVATE=4};
 enum {RUNTIME_STATUS_OK,RUNTIME_STATUS_MISSING,RUNTIME_STATUS_MANIFEST,RUNTIME_STATUS_FILE_MISSING,
       RUNTIME_STATUS_SIZE,RUNTIME_STATUS_HASH,RUNTIME_STATUS_EXEC,RUNTIME_STATUS_IO};
 typedef struct {
@@ -327,7 +330,7 @@ typedef struct {
     uint64_t bytes;
     char gbe[48];                     /* "gbe": gbe_fork tag under APP_PATH_GBE, "" if absent */
 } RuntimeInfo;
-/* Check runtime_dir (default /data/homebrew/PPSA99995 when NULL) against its
+/* Check runtime_dir (selected package when NULL) against its
  * manifest {"version", "files":[{"path","sha256","exec","size"?}],
  * "capabilities"?:[...]}. Returns status (>=0), -1 only for bad arguments. */
 int runtime_check(const char *runtime_dir,unsigned flags,RuntimeInfo *info);

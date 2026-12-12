@@ -23,6 +23,13 @@
 enum { BUFFER=64*1024, DEPTH=4, MARKER_SIZE=64 };
 static char legacy_root[APP_PATHS_MAX]=APP_PATHS_LEGACY_ROOT,data_root[APP_PATHS_MAX]=APP_PATHS_DATA_ROOT;
 static char homebrew_root[APP_PATHS_MAX]=APP_PATHS_HOMEBREW,prospero_root[APP_PATHS_MAX]=APP_PATHS_PROSPERO;
+static char legacy_pw[APP_PATHS_MAX]=APP_PATHS_PROSPERO,private_package[APP_PATHS_MAX],runtime_word[sizeof(APP_PATHS_RUNTIME_ROOT)+64];
+static int pw_blocked,pw_selected;
+static void reset_runtime(void)
+{
+    memcpy(prospero_root,legacy_pw,sizeof(prospero_root));private_package[0]=runtime_word[0]=0;pw_blocked=pw_selected=0;
+}
+const char *app_paths_private_runtime(void){return runtime_word[0]?runtime_word:NULL;}
 static char app0_root[APP_PATHS_MAX]="/app0";
 /* Item 67: the pre-rebrand /data root ("" = none) and the runtime bundle in use ("" = <data root>-runtime). */
 static char old_data_root[APP_PATHS_MAX]=APP_PATHS_OLD_DATA_ROOT,shared_root[APP_PATHS_MAX]="";
@@ -50,7 +57,8 @@ void app_paths_set_roots_for_test(const char *legacy,const char *data,const char
     if(legacy) (void)copy_text(legacy_root,sizeof(legacy_root),legacy);
     if(data) (void)copy_text(data_root,sizeof(data_root),data);
     if(homebrew) (void)copy_text(homebrew_root,sizeof(homebrew_root),homebrew);
-    if(prospero) (void)copy_text(prospero_root,sizeof(prospero_root),prospero);
+    if(prospero) (void)copy_text(legacy_pw,sizeof(legacy_pw),prospero);
+    reset_runtime();
     if(app0) (void)copy_text(app0_root,sizeof(app0_root),app0);
     if(data){old_data_root[0]=0;shared_root[0]=0;}
     memcpy(active_root,legacy_root,sizeof(active_root));active_kind=APP_ROOT_LEGACY;
@@ -71,6 +79,16 @@ static int safe_component(const char *s)
     for(const char *p=s;*p;++p) if(!((*p>='a'&&*p<='z')||(*p>='A'&&*p<='Z')||(*p>='0'&&*p<='9')||*p=='-'||*p=='_'||*p=='.')) return 0;
     return !strstr(s,"..");
 }
+int app_paths_runtime_valid(const char *dir)
+{
+    size_t n=sizeof(APP_PATHS_RUNTIME_ROOT)-1;
+    if(!dir||strncmp(dir,APP_PATHS_RUNTIME_ROOT,n))return 0;
+    const char *part=dir+n;
+    if(!part[0]||!strcmp(part,".")||!strcmp(part,".."))return 0;
+    size_t i=0;
+    while(part[i]&&i<64&&strchr("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-",part[i]))++i;
+    return !part[i];
+}
 static int mount_path(const char *s)
 {
     if(!s||s[0]!='/'||strlen(s)>256||strstr(s,"/.")||strstr(s,"//")) return 0;
@@ -84,6 +102,8 @@ int app_paths_build(AppPath which,uint32_t appid,const char *arg,char *out,size_
     char stem[GAME_ID_STEM_MAX];
     if(!out||!capacity||(unsigned)which>=APP_PATH_COUNT||(needs_appid&&game_id_stem(appid,stem,sizeof(stem))<0)){errno=EINVAL;if(out&&capacity)out[0]=0;return -1;}
     out[0]=0;
+    if(pw_blocked&&(which==APP_PATH_RUNTIME_APP||(which>=APP_PATH_PW_PROFILES&&which<=APP_PATH_PW_LOGS)||
+                    (which>=APP_PATH_PW_BASE&&which<=APP_PATH_PW_STATE))){errno=pw_blocked;return -1;}
     switch(which) {
     case APP_PATH_PRIVATE_ROOT: return format(out,capacity,"%s",active_root,NULL,0);
     case APP_PATH_GAME_PROFILES: return format(out,capacity,"%s/profiles",active_root,NULL,0);
@@ -104,13 +124,20 @@ int app_paths_build(AppPath which,uint32_t appid,const char *arg,char *out,size_
     case APP_PATH_GAME:
         if(!mount_path(arg)){errno=EINVAL;return -1;}
         return format(out,capacity,"%s/" APP_PATHS_NAME "/games/%s",arg,stem,0);
-    case APP_PATH_RUNTIME_APP: return format(out,capacity,"%s/" APP_PATHS_RUNTIME_TITLE_ID,homebrew_root,NULL,0);
+    case APP_PATH_RUNTIME_PRIVATE:
+        if(!safe_component(arg)||strlen(arg)>61){errno=EINVAL;return -1;}
+        return format(out,capacity,"%s" APP_PATHS_SHARED_SUFFIX "/pw-%s",data_root,arg,0);
+    case APP_PATH_RUNTIME_APP:
+        if(private_package[0]) return format(out,capacity,"%s",private_package,NULL,0);
+        return format(out,capacity,"%s/" APP_PATHS_RUNTIME_TITLE_ID,homebrew_root,NULL,0);
     case APP_PATH_PW_PROFILES: return format(out,capacity,"%s/profiles",prospero_root,NULL,0);
     case APP_PATH_PW_PROFILE: return format(out,capacity,"%s/profiles/%s.profile",prospero_root,stem,0);
     case APP_PATH_PW_LIST: return format(out,capacity,"%s/profiles/profiles.lst",prospero_root,NULL,0);
     case APP_PATH_PW_INPUT: return format(out,capacity,"%s/input",prospero_root,NULL,0);
     case APP_PATH_PW_PREFIXES: return format(out,capacity,"%s/prefixes",prospero_root,NULL,0);
-    case APP_PATH_PW_PREFIX: return format(out,capacity,"%s/prefixes/%s",prospero_root,stem,0);
+    case APP_PATH_PW_PREFIX:
+        if(app_paths_prefix_safe(appid))return -1;
+        return format(out,capacity,"%s/prefixes/%s",prospero_root,stem,0);
     case APP_PATH_PW_LOGS: return format(out,capacity,"%s/logs",prospero_root,NULL,0);
     case APP_PATH_PW_BASE: return format(out,capacity,"%s/base",prospero_root,NULL,0);
     case APP_PATH_PW_REDIST: return format(out,capacity,"%s/redist/windows",prospero_root,NULL,0);
@@ -692,12 +719,8 @@ static int rewrite_file(const char *path,const char *mount,int with_runtime,AppR
 /* "<provider key>-<digits>" (game_id_stem), optionally with suffix. */
 static int managed_stem(const char *s,const char *suffix)
 {
-    size_t n=strlen(s),k=suffix?strlen(suffix):0,i=0;
-    if(n<=k||(k&&strcmp(s+n-k,suffix))) return 0;
-    n-=k;while(i<n&&s[i]>='a'&&s[i]<='z')++i;
-    if(!i||i+1>=n||s[i]!='-') return 0;
-    for(++i;i<n;++i) if(s[i]<'0'||s[i]>'9') return 0;
-    return 1;
+    size_t n=game_id_parse_stem(s,NULL);
+    return n&&!strcmp(s+n,suffix?suffix:"");
 }
 static int rewrite_prospero(const char *mount,int with_runtime,AppRebrandReport *r)
 {
@@ -811,8 +834,190 @@ int app_paths_games_dir(const char *mount,char *out,size_t capacity)
     return 0;
 }
 
+/* ---- private Wine data (R2) ------------------------------------------------------
+ * Single writer, before workers. Freeze the complete plan before the first rename.
+ * On restart each inode must be in exactly one place. Prefixes are opaque directories:
+ * never walk, merge, copy or remove saves. No profiles.lst, logs or shared caches. */
+#define PW_PENDING "migration.pending"
+#define PW_DONE "migration.done"
+#define PW_MARK "ps5pcgl-pw/1\n"
+enum {PW_PREFIX,PW_PROFILE,PW_INPUT,PW_DIRS,PW_SCAN_LIMIT=65536};
+static const char *const pw_dirs[PW_DIRS]={"prefixes","profiles","input"};
+typedef struct {uint64_t dev,ino;uint32_t kind;char name[81];} PwMove;
+typedef struct {uint32_t count,crc;PwMove moves[APP_PATHS_MIGRATION_FILES];} PwPlan;
+
+static int pw_dir(const char *path,int create)
+{
+    struct stat st;
+    if(lstat(path,&st)){
+        if(errno!=ENOENT)return -1;
+        if(!create)return 1;
+        if(mkdir(path,0700)||lstat(path,&st))return -1;
+    }
+    if(!S_ISDIR(st.st_mode)){errno=ENOTDIR;return -1;}
+    return 0;
+}
+static int pw_name(unsigned kind,const char *name)
+{
+    if(kind==PW_INPUT){
+        size_t n=strlen(name);
+        return n>15&&store_name(name)&&!strncmp(name,"ps5steam-",9)&&!strcmp(name+n-6,".input");
+    }
+    return managed_stem(name,kind==PW_PROFILE?".profile":NULL);
+}
+static int pw_add(PwPlan *p,const char *dir,unsigned kind,const char *name)
+{
+    char path[APP_PATHS_MAX];struct stat st;
+    if(join(path,dir,name))return -1;
+    if(lstat(path,&st))return kind==PW_PREFIX&&errno==ENOENT?0:-1;
+    if(kind==PW_PREFIX?!S_ISDIR(st.st_mode):(!S_ISREG(st.st_mode)||st.st_nlink>1)){errno=EINVAL;return -1;}
+    if(p->count>=APP_PATHS_MIGRATION_FILES){errno=E2BIG;return -1;}
+    PwMove *m=&p->moves[p->count++];m->kind=kind;m->dev=st.st_dev;m->ino=st.st_ino;
+    memcpy(m->name,name,strlen(name)+1);return 0;
+}
+static int pw_scan(PwPlan *p)
+{
+    char dir[APP_PATHS_MAX],prefixes[APP_PATHS_MAX],reset[APP_PATHS_MAX];
+    if(join(prefixes,legacy_pw,"prefixes"))return -1;
+    for(unsigned k=PW_PROFILE;k<=PW_INPUT;++k){
+        if(join(dir,legacy_pw,pw_dirs[k]))return -1;
+        AppDir *d=app_dir_open(dir);if(!d){if(errno==ENOENT)continue;return -1;}
+        unsigned seen=0;int rc=0;const char *name;
+        while((name=app_dir_next(d,NULL))){
+            if(++seen>PW_SCAN_LIMIT){errno=E2BIG;rc=-1;break;}
+            if(!pw_name(k,name))continue;
+            if(k==PW_PROFILE){
+                char stem[GAME_ID_STEM_MAX];size_t n=game_id_parse_stem(name,NULL);
+                memcpy(stem,name,n);stem[n]=0;
+                struct stat st;
+                if(format(reset,sizeof(reset),"%s/%s.reset-old",prefixes,stem,0)){rc=-1;break;}
+                if(!lstat(reset,&st)){errno=EBUSY;rc=-1;break;}
+                if(errno!=ENOENT||pw_add(p,prefixes,PW_PREFIX,stem)){rc=-1;break;}
+            }
+            if(pw_add(p,dir,k,name)){rc=-1;break;}
+        }
+        if(errno)rc=-1;
+        app_dir_close(d);if(rc)return -1;
+    }
+    return 0;
+}
+static int pw_move(const PwMove *m,const char *root,int resume,int commit)
+{
+    char src[APP_PATHS_MAX],dst[APP_PATHS_MAX],from[APP_PATHS_MAX],to[APP_PATHS_MAX];struct stat a,b,parent;
+    if(m->kind>=PW_DIRS||!memchr(m->name,0,sizeof(m->name))||!pw_name(m->kind,m->name)){errno=EINVAL;return -1;}
+    const char *dir=pw_dirs[m->kind];
+    if(join(src,legacy_pw,dir)||join(dst,root,dir)||join(from,src,m->name)||join(to,dst,m->name)||lstat(dst,&parent))return -1;
+    int missing=lstat(from,&a);
+    if(missing&&errno!=ENOENT)return -1;
+    int exists=!lstat(to,&b);
+    if(!exists&&errno!=ENOENT)return -1;
+    if(exists&&(!missing||!resume)){errno=EEXIST;return -1;}
+    if(missing&&!exists){errno=ENOENT;return -1;}
+    const struct stat *st=exists?&b:&a;
+    if((uint64_t)st->st_dev!=m->dev||(uint64_t)st->st_ino!=m->ino||
+       (m->kind==PW_PREFIX?!S_ISDIR(st->st_mode):(!S_ISREG(st->st_mode)||st->st_nlink>1))){errno=EINVAL;return -1;}
+    if(st->st_dev!=parent.st_dev){errno=EXDEV;return -1;}
+    if(!commit)return 0;
+    if(!exists&&(checkpoint()||rename(from,to)))return -1;
+    if(fsync_path(dst)||fsync_path(src))return -1;
+    return 0;
+}
+static int pw_plan(PwPlan *p,const char *root,const char *pending)
+{
+    struct stat st;
+    int resume=!lstat(pending,&st);
+    if(!resume&&errno!=ENOENT)return -1;
+    if(resume){
+        if(!S_ISREG(st.st_mode)||st.st_size<8||(uint64_t)st.st_size>sizeof(*p)){errno=EINVAL;return -1;}
+        int fd=open(pending,O_RDONLY|O_NOFOLLOW);if(fd<0)return -1;
+        ssize_t n=read_full(fd,(unsigned char *)p,sizeof(*p));close(fd);
+        if(n<8||p->count>APP_PATHS_MIGRATION_FILES||(size_t)n!=8+p->count*sizeof(PwMove)||
+           p->crc!=crc32((unsigned char *)p->moves,p->count*sizeof(PwMove))){errno=EINVAL;return -1;}
+    }else if(pw_scan(p))return -1;
+    for(unsigned i=0;i<p->count;++i)if(pw_move(&p->moves[i],root,resume,0))return -1;
+    if(!resume){
+        size_t bytes=p->count*sizeof(PwMove);
+        p->crc=crc32((unsigned char *)p->moves,bytes);
+        char tmp[APP_PATHS_MAX];if(join(tmp,root,".migration.tmp"))return -1;
+        if(unlink(tmp)&&errno!=ENOENT)return -1;
+        int fd=open(tmp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0600);if(fd<0)return -1;
+        int rc=write_all(fd,(unsigned char *)p,8+bytes)||fsync(fd),error=errno;
+        if(close(fd)&&!rc)return -1;
+        if(rc){errno=error;return -1;}
+        if(rename(tmp,pending)||fsync_path(root))return -1;
+    }
+    for(unsigned i=0;i<p->count;++i)if(pw_move(&p->moves[i],root,resume,1))return -1;
+    if(checkpoint()||write_named(root,PW_DONE,PW_MARK))return -1;
+    diag_emit(DIAG_RUNTIME_STAGE,110,(int)p->count);return 0;
+}
+static int pw_migrate(const char *root)
+{
+    char path[APP_PATHS_MAX],pending[APP_PATHS_MAX];struct stat st;
+    if(pw_dir(root,1)||join(path,root,PW_DONE)||join(pending,root,PW_PENDING))return -1;
+    if(!lstat(path,&st)){
+        if(!S_ISREG(st.st_mode)){errno=EINVAL;return -1;}
+        int fd=open(path,O_RDONLY|O_NOFOLLOW);if(fd<0)return -1;
+        unsigned char mark[sizeof(PW_MARK)];ssize_t n=read_full(fd,mark,sizeof(mark));close(fd);
+        if(n!=sizeof(mark)-1||memcmp(mark,PW_MARK,sizeof(mark)-1)){errno=EINVAL;return -1;}
+        /* A crash after the commit marker can leave the pending record. */
+        if(!unlink(pending)){if(fsync_path(root))return -1;}
+        else if(errno!=ENOENT)return -1;
+        for(unsigned k=0;k<PW_DIRS;++k)
+            if(join(path,root,pw_dirs[k])||pw_dir(path,0)<0)return -1;
+        return 0;
+    }
+    if(errno!=ENOENT||fsync_path(data_root)||pw_dir(legacy_pw,0)<0)return -1;
+    for(unsigned k=0;k<PW_DIRS;++k)
+        if(join(path,legacy_pw,pw_dirs[k])||pw_dir(path,0)<0||join(path,root,pw_dirs[k])||pw_dir(path,1))return -1;
+    PwPlan *p=memory_calloc(1,sizeof(*p));if(!p){errno=ENOMEM;return -1;}
+    int rc=pw_plan(p,root,pending),error=errno;memory_free(p);
+    if(rc){errno=error;return -1;}
+    if(unlink(pending)||fsync_path(root))return -1;
+    return 0;
+}
+int app_paths_select_runtime(const char *version)
+{
+    reset_runtime();
+    if(active_kind!=APP_ROOT_DATA)return 0;
+    pw_selected=1;
+    char root[APP_PATHS_MAX],package[APP_PATHS_MAX];
+    if(join(root,data_root,"prospero"))goto fail;
+    if(!version){
+        /* Do not regenerate legacy profiles or presets halfway through a move. */
+        struct stat st;
+        if(join(package,root,PW_PENDING))goto fail;
+        if(!lstat(package,&st)){errno=EBUSY;goto fail;}
+        if(errno!=ENOENT)goto fail;
+        return 0;
+    }
+    if(strcmp(active_root,data_root)){errno=EBUSY;goto fail;}
+    if(app_paths_build(APP_PATH_RUNTIME_PRIVATE,0,version,package,sizeof(package))||pw_migrate(root))goto fail;
+    strcpy(prospero_root,root);strcpy(private_package,package);
+    snprintf(runtime_word,sizeof(runtime_word),APP_PATHS_RUNTIME_ROOT "pw-%s",version);
+    diag_emit(DIAG_RUNTIME_STAGE,111,0);return 1;
+fail:
+    pw_blocked=errno?errno:EIO;diag_emit(DIAG_RUNTIME_FAILED,110,pw_blocked);errno=pw_blocked;return -1;
+}
+/* Never start with a fresh prefix over an orphan, an interrupted reset or a rollback. */
+int app_paths_prefix_safe(uint32_t appid)
+{
+    if(pw_blocked){errno=pw_blocked;return -1;}
+    if(!pw_selected)return 0;
+    char stem[GAME_ID_STEM_MAX],other[APP_PATHS_MAX],path[APP_PATHS_MAX];struct stat st;
+    if(game_id_stem(appid,stem,sizeof(stem))<0){errno=EINVAL;return -1;}
+    if(private_package[0])strcpy(other,legacy_pw);
+    else if(join(other,data_root,"prospero"))return -1;
+    for(int reset=0;reset<2;++reset){
+        if(format(path,sizeof(path),reset?"%s/prefixes/%s.reset-old":"%s/prefixes/%s",other,stem,0))return -1;
+        if(!lstat(path,&st)){diag_emit(DIAG_RUNTIME_FAILED,112,EEXIST);errno=EEXIST;return -1;}
+        if(errno!=ENOENT)return -1;
+    }
+    return 0;
+}
+
 int app_paths_init(int data_granted,AppPathsReport *report)
 {
+    reset_runtime();
     AppPathsReport local;AppPathsReport *r=report?report:&local;memset(r,0,sizeof(*r));
     if(!data_granted) {
         memcpy(active_root,legacy_root,sizeof(active_root));active_kind=APP_ROOT_LEGACY;

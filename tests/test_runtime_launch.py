@@ -82,6 +82,37 @@ class RuntimeLaunchTests(unittest.TestCase):
                            capture_output=True,text=True,env=ENV).stdout.split()
         self.assertEqual(out,['1','1','0','0','0','0','0'])
 
+    def test_loadexec_journals_before_exec_and_every_return_is_failure(self):
+        folder='/data/ps5pcgamelauncher-runtime/pw-0.2.0-ps5steam.34'
+        for origin,word,code in [(0,'return=PPSA99587',0x80020001),(1,'exit=1',0)]:
+            r=self.start((2<<28)|7,origin,'--dir='+folder,'--no-user','--exec='+str(code))
+            self.assertEqual((r['rc'],r['method'],r['accepted'],r['queued'],r['before_exec']),(-1,4,0,0,1))
+            self.assertEqual(r['calls'],[{'fn':'load_exec','title':'/app0/pw.bin',
+                              'argv':['profile=gog-7','session='+r['session'],word,'runtime='+folder]}])
+            j=r['journal']
+            self.assertEqual((j['state'],j['method'],j['outcome'],j['ended_at']),(2,4,OUT['start_failed'],1700000000))
+            self.assertEqual((r['exec_code'],r['stored_code']),(code,code))
+            data=json.loads((self.private/'launch'/(r['session']+'.json')).read_text())
+            self.assertEqual((data['method'],data['codes']),('loadexec',[0,0,0,code]))
+        r=self.start(220,0,'--dir='+folder,'--no-exec')
+        self.assertEqual((r['errno'],r['calls'],r['journal']['outcome']),(errno.ENOSYS,[],OUT['start_failed']))
+
+    def test_loadexec_replacement_recovered_from_return_argv_zero(self):
+        folder='/data/ps5pcgamelauncher-runtime/'+'a'*64
+        subprocess.run([self.bin,'start',self.private,'220','0','--dir='+folder,'--replace'],check=True,env=ENV)
+        j=json.loads(next((self.private/'launch').glob('*.json')).read_text())
+        self.assertEqual((j['method'],j['state']),('loadexec','launched'))
+        self.write_logs(self.work/'pw/logs',{0:LOGS['clean']},'1')
+        r=self.h('recover',self.private,self.work/'pw',1700000300,'from=prospero-win','session='+j['session'],'exit=0','reason=wine-exit')
+        self.assertEqual((r['journal']['method'],r['journal']['outcome'],r['managed_end']),(4,OUT['clean'],0))
+
+    def test_loadexec_rejects_bad_directories_before_journaling(self):
+        root='/data/ps5pcgamelauncher-runtime/'
+        for path in ['', '/data/other/pw-1',root,root+'..',root+'a/b',root+'a b',root+'x'*65,root+'pw-1+2']:
+            r=self.start(220,0,'--dir='+path)
+            self.assertEqual((r['rc'],r['errno'],r['calls']),(-1,errno.EINVAL,[]))
+        self.assertFalse((self.private/'launch').exists())
+
     def test_lncutil_launch_journal_and_parameters(self):
         r=self.start()
         self.assertEqual((r['rc'],r['accepted'],r['queued'],r['method'],r['codes']),(0,1,0,1,[0,0,0]))

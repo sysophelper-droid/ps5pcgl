@@ -56,6 +56,7 @@ HTTP_PORT = 8888         # web file manager (.toolchain/reference/web-file-manag
 TRANSPORTS = ("auto", "ftp", "http")
 SMP_PORT = 10101         # src/smp_client.h
 TITLE = "PPSA99995"      # src/app_paths.h APP_PATHS_RUNTIME_TITLE_ID
+APP_TITLE = "PPSA99587"  # in-title host /app0/pw.bin (docs/research/RUNTIME_PRIVATE.md)
 HOMEBREW = "/data/homebrew"
 DATA = "/data"
 CHUNK = 1 << 16
@@ -96,14 +97,35 @@ def mb(size):
 
 # ---- sources ------------------------------------------------------------------------
 
-def sources(parts=("runtime", "template"), runtime=RUNTIME, lock=PW_LOCK):
-    """Verified local zips, runtime first."""
+def sources(parts=("runtime", "template"), runtime=RUNTIME, lock=PW_LOCK, in_title=False):
+    """Verified local zips, runtime first. in_title: the package of the host inside PPSA99587 (runtime_build.py
+    package --in-title): pw-<version>/ and runtime/gbe/ under /data/ps5pcgamelauncher-runtime, plus its pw.bin
+    copied to /data/homebrew/PPSA99587/pw.bin; nothing of PPSA99995, no ShadowMountPlus registration."""
     pw = json.loads(Path(lock).read_text())
     version = pw["fork"]["runtime_version"]
     template_version = version
     found = []
     try:
-        if "runtime" in parts:
+        if "runtime" in parts and in_title:
+            folder = Path(runtime) / "package" / f"{version}-in-title"
+            package = json.loads((folder / "package.json").read_text())
+            host = f"pw-{version}/"
+            if (package.get("format"), package.get("version"), package.get("zip_root"), package.get("layout"),
+                    package.get("host_dir")) != ("ps5steam-runtime-package/1", version, f"{DATA}/{RUNTIME_DIR}",
+                                                 "in-title", host.rstrip("/")) or package.get("eboot") != "fork":
+                raise DeployError(f"{folder / 'package.json'}: to nie jest pakiet --in-title wersji {version}.")
+            archive = folder / package["zip"]
+            digest = sha256_file(archive)
+            if digest != package["zip_sha256"] or read_sums(folder / "SHA256SUMS").get(package["zip"]) != digest:
+                raise DeployError(f"{archive.name}: suma nie zgadza sie z package.json/SHA256SUMS.")
+            gbe = package["gbe"]["dir"].strip("/") + "/"
+            if not gbe.startswith("runtime/gbe/") or gbe.count("/") != 3:
+                raise DeployError("Nieoczekiwany katalog gbe w package.json.")
+            template_version = package["template_version"]
+            found.append({"name": "runtime", "zip": archive, "sha256": digest, "version": version, "in_title": True,
+                          "roots": [host, gbe], "manifests": {host + "ps5steam-runtime.json": host, gbe + "gbe.json": gbe},
+                          "copies": {host + "pw.bin": f"{HOMEBREW}/{APP_TITLE}/pw.bin"}})
+        elif "runtime" in parts:
             folder = Path(runtime) / "package" / version
             package = json.loads((folder / "package.json").read_text())
             if (package.get("format"), package.get("version"), package.get("zip_root")) != (
@@ -179,7 +201,8 @@ def plan(source, runtime_dir=RUNTIME_DIR):
             for entry in document.get("files", []):
                 entries[base + entry["path"]] = entry
             for folder in document.get("dirs", []):
-                dirs.add(f"{DATA}/{console_name(base + folder, runtime_dir)}".rstrip("/"))
+                dirs.add(f"{DATA}/{runtime_dir}/{base}{folder}".rstrip("/") if source.get("in_title") else
+                         f"{DATA}/{console_name(base + folder, runtime_dir)}".rstrip("/"))
     for info in infos:
         name = info.filename
         if not safe_member(name) or not any(name.startswith(root) for root in source["roots"]):
@@ -190,7 +213,8 @@ def plan(source, runtime_dir=RUNTIME_DIR):
         entry = entries.get(name)
         if entry is not None and entry["size"] != info.file_size:
             raise DeployError(f"{source['zip'].name}: {name!r} ma inny rozmiar niz w manifescie.")
-        items.append({"member": name, "remote": f"{DATA}/{console_name(name, runtime_dir)}", "size": info.file_size,
+        remote = f"{DATA}/{runtime_dir}/{name}" if source.get("in_title") else f"{DATA}/{console_name(name, runtime_dir)}"
+        items.append({"member": name, "remote": remote, "size": info.file_size,
                       "exec": bool(mode & 0o111) or bool(entry and entry.get("exec")),
                       "sha256": entry["sha256"] if entry else None})
     missing = sorted(set(entries) - names)
@@ -201,8 +225,12 @@ def plan(source, runtime_dir=RUNTIME_DIR):
         while folder != DATA:
             dirs.add(folder)
             folder = posixpath.dirname(folder)
+    # In-title: the host also goes into the app's own folder (the launcher LoadExecs the literal /app0/pw.bin).
+    for member, remote in source.get("copies", {}).items():
+        twin = next(item for item in items if item["member"] == member)
+        items.append({**twin, "remote": remote, "exec": True})
     # Manifests last: until they arrive the console sees an incomplete runtime, never a stale-complete one.
-    items.sort(key=lambda item: (item["member"] in source["manifests"], item["member"]))
+    items.sort(key=lambda item: (item["member"] in source["manifests"], item["member"], item["remote"]))
     return items, sorted(dirs, key=lambda folder: (folder.count("/"), folder))
 
 
@@ -686,12 +714,14 @@ def set_exec(remote, item, entry, report, log):
 def deploy(host=None, port=FTP_PORT, parts=("runtime", "template"), *, dry_run=False, verify="sha", recheck=False,
            user="anonymous", password="", timeout=30, retries=3, smp=True, smp_port=SMP_PORT, runtime=RUNTIME,
            lock=PW_LOCK, state_path=STATE, factory=ftplib.FTP, opener=urllib.request.urlopen, log=print,
-           transport="auto", http_port=HTTP_PORT, busy_wait=None):
+           transport="auto", http_port=HTTP_PORT, busy_wait=None, in_title=False):
     if verify not in ("sha", "size"):
         raise DeployError("--verify: sha albo size.")
     if transport not in TRANSPORTS:
         raise DeployError("--transport: auto, ftp albo http.")
-    found = sources(parts, runtime, lock)
+    found = sources(parts, runtime, lock, in_title)
+    if in_title:
+        smp = False   # nothing to register: the host is part of PPSA99587
     plans = []
     for source in found:
         items, dirs = plan(source)
@@ -713,7 +743,7 @@ def deploy(host=None, port=FTP_PORT, parts=("runtime", "template"), *, dry_run=F
     verified = state["targets"].setdefault(f"{host}:{port}", {})
     remote = open_remote(transport, host, port, http_port, user, password, timeout, factory, opener, log, busy_wait)
     report["transport"] = remote.name
-    folder = runtime_folder(remote.listing(DATA))
+    folder = RUNTIME_DIR if in_title else runtime_folder(remote.listing(DATA))   # the app reads the private kit there only
     report["runtime_dir"] = f"{DATA}/{folder}"
     if folder != RUNTIME_DIR:
         log(f"Na konsoli jest tylko {DATA}/{folder} (aplikacja jeszcze nie przeniosla danych): wysylam tam; "
@@ -862,6 +892,8 @@ def main(argv=None):
     parser.add_argument("--timeout", type=float, default=30)
     parser.add_argument("--retries", type=int, default=3)
     parser.add_argument("--no-smp", action="store_true", help="bez rejestracji w ShadowMountPlus")
+    parser.add_argument("--in-title", action="store_true",
+                        help="pakiet hosta w tytule PPSA99587 (pw-<wersja>/ i /data/homebrew/PPSA99587/pw.bin; bez PPSA99995)")
     parser.add_argument("--smp-port", type=int, default=SMP_PORT)
     parser.add_argument("--runtime-dir", type=Path, default=RUNTIME, help=argparse.SUPPRESS)
     parser.add_argument("--lock", type=Path, default=PW_LOCK, help=argparse.SUPPRESS)
@@ -880,7 +912,7 @@ def main(argv=None):
         deploy(args.host, args.port, parts, dry_run=args.dry_run, verify=args.verify, recheck=args.recheck,
                user=args.user, password=password, timeout=args.timeout, retries=args.retries, smp=not args.no_smp,
                smp_port=args.smp_port, runtime=args.runtime_dir, lock=args.lock, state_path=args.state,
-               transport=args.transport, http_port=args.http_port)
+               transport=args.transport, http_port=args.http_port, in_title=args.in_title)
     except (DeployError, OSError, EOFError, ftplib.Error, http.client.HTTPException, zipfile.BadZipFile,
             ValueError) as error:
         hint = ""

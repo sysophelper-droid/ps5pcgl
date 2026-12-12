@@ -841,7 +841,7 @@ confirm.uninstall_button = Uninstall
 
 # ---------- launch ----------
 launch.error.unavailable = Launching games is not available in this version yet.
-launch.error.runtime_missing = Prospero Win (PPSA99995) is missing. Install the runtime package.
+launch.error.runtime_missing = Prospero Win is missing. Install the runtime package.
 launch.error.runtime_damaged = The game runtime files are incomplete or damaged. Install them again.
 launch.error.no_data = No access to /data. Start elfldr (port 9021) and try again.
 launch.error.not_installed = The game is not installed or its files are incomplete.
@@ -1497,7 +1497,7 @@ mod.install.plan.unknown = Unknown installation plan error
 
 # ---------- launch ----------
 mod.launch.error.unavailable = Launching games needs the native PS5 PC Game Launcher app.
-mod.launch.error.runtime_missing = Prospero Win (PPSA99995) is missing. Install the runtime package.
+mod.launch.error.runtime_missing = Prospero Win is missing. Install the runtime package.
 mod.launch.error.runtime_damaged = The game runtime files are incomplete or damaged. Install them again.
 mod.launch.error.no_data = No access to /data. Start elfldr (port 9021) and try again.
 mod.launch.error.not_installed = The game is not installed or its files are incomplete.
@@ -2139,7 +2139,7 @@ sys.runtime.help.cpu = 32-bit games only. Native runs the game code directly (fa
 sys.runtime.help.sched = Windows threads get a queue and priorities (WINE_PS5_SCHED). May help games that stutter.
 sys.runtime.help.keystate = Key state from Wine shared memory (faster GetKeyState). For games that often check the keyboard.
 sys.runtime.help.tsc = QueryPerformanceCounter from the TSC counter when the runtime confirms it is stable. Reduces clock overhead.
-sys.runtime.help.wine_debug = This game's WINEDEBUG channels. Off: the runtime's default channels. Basic: err+all, +seh, +loaddll, +process. Detailed: also warnings, +file and +module. Log: /data/prospero-win/logs/session-N.log.
+sys.runtime.help.wine_debug = This game's WINEDEBUG channels. Off: the runtime's default channels. Basic: err+all, +seh, +loaddll, +process. Detailed: also warnings, +file and +module. Log: logs/session-N.log.
 sys.runtime.help.wine_channels = Your own WINEDEBUG channel list instead of the log level, e.g. +reg,+seh or warn+all,+d3d. Lowercase letters, digits and _ + - , up to 95 characters. Cross edits, Square deletes.
 sys.runtime.help.env = Extra Wine environment variable: NAME=VALUE. The name starts with PW_, DXVK_, MESA_, GALLIUM_, ZINK_, RADV_ or VK_. Cross edits, Square deletes. For advanced users.
 sys.runtime.help.audio = How many speakers the game gets. 5.1 and 7.1 need such a sound output on the console; when the console refuses, the game plays in stereo.
@@ -2356,3 +2356,5 @@ url.title = Continue on your phone
 url.scan = Scan the QR code with your phone, or open:
 url.code = Code: {code}
 url.close = Circle — close (the game keeps waiting)
+
+mod.launch.reason.saves = Game saves cannot be used safely. Check the data migration.

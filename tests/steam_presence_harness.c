@@ -92,6 +92,11 @@ int main(int argc,char **argv){
         SteamPresenceRequest out;int rc=steam_presence_request_take(dir,strtoull(argv[3],NULL,10),&out);
         printf("{\"rc\":%d,\"left\":%d}\n",rc,has(dir,"presence.req"));return 0;
     }
+    if(!strcmp(s,"default-watch")){
+        SteamPresenceWatch w;if(steam_presence_watch_init(&w,STEAM_PRESENCE_LOGS_DIR,220,1800000000))return 3;
+        int legacy=!strcmp(w.dir,STEAM_PRESENCE_LOGS_DIR);
+        printf("{\"legacy\":%d,\"game\":%d}\n",legacy,legacy?-1:steam_presence_watch(&w));return 0;
+    }
     if(!strcmp(s,"watch")){   /* watch <dir> appid started: one call, repeated calls with "times" */
         SteamPresenceWatch w;if(steam_presence_watch_init(&w,dir,(uint32_t)strtoul(argv[3],NULL,0),strtoull(argv[4],NULL,10))){printf("{\"init\":-1}\n");return 0;}
         int g=steam_presence_watch(&w);printf("{\"game\":%d,\"found\":%d,\"index\":%u}\n",g,w.found,w.index);return 0;

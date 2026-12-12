@@ -1072,7 +1072,7 @@ confirm.uninstall_button = Odinstaluj
 # ---------- launch: uruchamianie gry (błędy, etapy, wynik sesji) ----------
 # Powód nieudanego uruchomienia (ekran uruchamiania)
 launch.error.unavailable = Uruchamianie gier nie jest jeszcze dostępne w tej wersji.
-launch.error.runtime_missing = Brak środowiska Prospero Win (PPSA99995). Zainstaluj pakiet runtime.
+launch.error.runtime_missing = Brak środowiska Prospero Win. Zainstaluj pakiet runtime.
 launch.error.runtime_damaged = Pliki środowiska gier są niekompletne lub uszkodzone. Zainstaluj je ponownie.
 launch.error.no_data = Brak dostępu do /data. Uruchom elfldr (port 9021) i spróbuj ponownie.
 launch.error.not_installed = Gra nie jest zainstalowana albo jej pliki są niekompletne.
@@ -1919,7 +1919,7 @@ mod.install.plan.unknown = Nieznany błąd planu instalacji
 # ---------- launch: uruchamianie gry (game_launch.c) ----------
 # Komunikat błędu uruchamiania (GAME_LAUNCH_E_*)
 mod.launch.error.unavailable = Uruchamianie gier wymaga aplikacji natywnej PS5 PC Game Launcher.
-mod.launch.error.runtime_missing = Brak środowiska Prospero Win (PPSA99995). Zainstaluj pakiet runtime.
+mod.launch.error.runtime_missing = Brak środowiska Prospero Win. Zainstaluj pakiet runtime.
 mod.launch.error.runtime_damaged = Pliki środowiska gier są niekompletne lub uszkodzone. Zainstaluj je ponownie.
 mod.launch.error.no_data = Brak dostępu do /data. Uruchom elfldr (port 9021) i spróbuj ponownie.
 mod.launch.error.not_installed = Gra nie jest zainstalowana albo jej pliki są niekompletne.
@@ -2734,7 +2734,7 @@ sys.runtime.help.cpu = Tylko gry 32-bitowe. Natywny uruchamia kod gry bezpośred
 sys.runtime.help.sched = Wątki Windows dostają kolejkę i priorytety (WINE_PS5_SCHED). Może pomóc grom, które się zacinają.
 sys.runtime.help.keystate = Stan klawiszy z pamięci współdzielonej Wine (szybsze GetKeyState). Dla gier często sprawdzających klawiaturę.
 sys.runtime.help.tsc = QueryPerformanceCounter z licznika TSC, gdy runtime potwierdzi jego stabilność. Zmniejsza narzut zegara.
-sys.runtime.help.wine_debug = Kanały WINEDEBUG tej gry. Wyłączony: domyślne kanały runtime. Podstawowy: err+all, +seh, +loaddll, +process. Szczegółowy: także ostrzeżenia, +file i +module. Log: /data/prospero-win/logs/session-N.log.
+sys.runtime.help.wine_debug = Kanały WINEDEBUG tej gry. Wyłączony: domyślne kanały runtime. Podstawowy: err+all, +seh, +loaddll, +process. Szczegółowy: także ostrzeżenia, +file i +module. Log: logs/session-N.log.
 sys.runtime.help.wine_channels = Własna lista kanałów WINEDEBUG zamiast poziomu logu, np. +reg,+seh albo warn+all,+d3d. Małe litery, cyfry i znaki _ + - , do 95 znaków. Krzyżyk edytuje, kwadrat usuwa.
 sys.runtime.help.env = Dodatkowa zmienna środowiska Wine: NAZWA=WARTOŚĆ. Nazwa zaczyna się od PW_, DXVK_, MESA_, GALLIUM_, ZINK_, RADV_ albo VK_. Krzyżyk edytuje, kwadrat usuwa. Dla zaawansowanych.
 sys.runtime.help.audio = Ile głośników dostaje gra. 5.1 i 7.1 wymagają takiego wyjścia dźwięku konsoli; gdy konsola odmówi, gra gra w stereo.
@@ -3060,3 +3060,6 @@ url.scan = Zeskanuj kod QR telefonem albo otwórz:
 url.code = Kod: {code}
 @max = 127
 url.close = Kółko — zamknij (gra dalej czeka)
+
+@max = 95
+mod.launch.reason.saves = Nie można bezpiecznie użyć zapisów gry. Sprawdź migrację danych.

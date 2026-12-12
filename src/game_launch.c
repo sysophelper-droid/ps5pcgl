@@ -2740,6 +2740,7 @@ int game_launch_prepare(const GameLaunchOps *ops,uint32_t appid,atomic_int *canc
     int epic=GAME_ID_PROVIDER(appid)==PROVIDER_EPIC&&game_id_valid(appid),local=GAME_ID_PROVIDER(appid)==PROVIDER_LOCAL&&game_id_valid(appid),
         gog=GAME_ID_PROVIDER(appid)==PROVIDER_GOG&&game_id_valid(appid);
     if(!game_id_steam_appid(appid)&&!(epic&&ops->epic_session)&&!(local&&ops->local_info)&&!gog) return fail(report,GAME_LAUNCH_E_UNAVAILABLE,ENOTSUP,FOREIGN_PROVIDER);
+    if(app_paths_prefix_safe(appid))return fail(report,GAME_LAUNCH_E_PREFIX,errno,I18N_MOD_LAUNCH_REASON_SAVES);
     Work *w=memory_calloc(1,sizeof(*w));
     if(!w) return fail(report,GAME_LAUNCH_E_FAILED,ENOMEM,NO_REASON);
     pthread_mutex_lock(&game_lock);
@@ -2751,6 +2752,24 @@ int game_launch_prepare(const GameLaunchOps *ops,uint32_t appid,atomic_int *canc
 }
 
 /* ---------- start ---------- */
+typedef struct {const GameLaunchOps *ops;Work *work;uint32_t appid;int opened;} PlaytimeStart;
+static void playtime_start(void *context,const char *session)
+{
+    PlaytimeStart *ctx=context;const GameLaunchOps *o=ctx->ops;Work *w=ctx->work;uint32_t appid=ctx->appid;
+    /* GOG playtime: the session opens now (product of the install) and closes in game_launch_finish; it is sent after the
+     * session with the GOG account (DownloadGogPlaytimeHook) or waits in the queue. */
+    if(GAME_ID_PROVIDER(appid)==PROVIDER_GOG){char root[PATH],game[STORAGE_PATH_MAX];GogInstallInfo *gi=memory_alloc(sizeof(*gi));int ok=gi&&o->locate&&!o->locate(o->context,appid,game,sizeof(game))&&!gog_install_info_load(game,gi)&&gi->id==appid;
+        if(!ok||app_paths_build(APP_PATH_PRIVATE_ROOT,0,NULL,root,sizeof(root))||gog_playtime_begin(root,appid,gi->product,session,0))
+            diag_emit(DIAG_RUNTIME_FAILED,DIAG_GOG_PLAYTIME,PLAYTIME_BEGIN*1000+(errno>0&&errno<1000?errno:999));
+        else ctx->opened=1;
+        if(gi){memset(gi,0,sizeof(*gi));memory_free(gi);}}
+    /* Epic playtime: the session opens now (account of the launch, "" offline) and closes in game_launch_finish. */
+    if(w){char root[PATH];
+        if(app_paths_build(APP_PATH_PRIVATE_ROOT,0,NULL,root,sizeof(root))||epic_playtime_begin(root,appid,w->epic.app_name,w->epic_account[0]?w->epic_account:NULL,session,0))
+            diag_emit(DIAG_RUNTIME_FAILED,DIAG_EPIC_PLAYTIME,PLAYTIME_BEGIN*1000+(errno>0&&errno<1000?errno:999));
+        else ctx->opened=1;}
+}
+
 int game_launch_start(const GameLaunchOps *o,uint32_t appid,int origin,const GameLaunchReport *prepared,GameLaunchReport *r)
 {
     if(!r){errno=EINVAL;return -1;}
@@ -2761,6 +2780,7 @@ int game_launch_start(const GameLaunchOps *o,uint32_t appid,int origin,const Gam
         gog=GAME_ID_PROVIDER(appid)==PROVIDER_GOG&&game_id_valid(appid);
     if(!game_id_steam_appid(appid)&&!(epic&&o->epic_session)&&!(local&&o->local_info)&&!gog) return fail(r,GAME_LAUNCH_E_UNAVAILABLE,ENOTSUP,FOREIGN_PROVIDER);
     if(!o->backend) return fail(r,GAME_LAUNCH_E_UNAVAILABLE,ENOSYS,NO_REASON);
+    if(app_paths_prefix_safe(appid))return fail(r,GAME_LAUNCH_E_PREFIX,errno,I18N_MOD_LAUNCH_REASON_SAVES);
     Work *w=NULL;
     pthread_mutex_lock(&game_lock);
     stage(o,r,GAME_LAUNCH_STAGE_START);
@@ -2793,6 +2813,9 @@ int game_launch_start(const GameLaunchOps *o,uint32_t appid,int origin,const Gam
         }
     }
     RuntimeLaunchRequest request;memset(&request,0,sizeof(request));
+    PlaytimeStart play={o,w,appid,0};
+    if(epic||gog){request.on_launch=playtime_start;request.launch_context=&play;}
+    request.runtime_dir=app_paths_private_runtime();
     request.appid=appid;request.origin=origin;memcpy(request.profile_sha256,r->profile_sha256,sizeof(request.profile_sha256));
     /* Steam presence: the payload keeps the account "in game" while our app is closed (docs/PLAYTIME.md section 2). */
     int presence=0;
@@ -2801,19 +2824,14 @@ int game_launch_start(const GameLaunchOps *o,uint32_t appid,int origin,const Gam
         else diag_emit(DIAG_RUNTIME_STAGE,STEAM_PRESENCE_DIAG,PRESENCE_APP_NO_SESSION);
     }
     if(runtime_launch_start(o->backend,&request,&r->launch)){int error=errno?errno:EIO;
+        if(play.opened){
+            const char *root=app_paths_private_root();
+            if(gog)(void)gog_playtime_end(root,r->launch.session,appid,0,0,0);
+            else (void)epic_playtime_end(root,r->launch.session,appid,0,0,0);
+        }
         if(presence){(void)o->presence(o->context,0);diag_emit(DIAG_RUNTIME_STAGE,STEAM_PRESENCE_DIAG,PRESENCE_APP_CANCELLED);}
         fail(r,GAME_LAUNCH_E_REFUSED,error,NO_REASON);goto done;}
     diag_emit(DIAG_RUNTIME_STAGE,DIAG_STARTED,origin);
-    /* GOG playtime: the session opens now (product of the install) and closes in game_launch_finish; it is sent after the
-     * session with the GOG account (DownloadGogPlaytimeHook) or waits in the queue. */
-    if(gog){char root[PATH],game[STORAGE_PATH_MAX];GogInstallInfo *gi=memory_alloc(sizeof(*gi));int ok=gi&&o->locate&&!o->locate(o->context,appid,game,sizeof(game))&&!gog_install_info_load(game,gi)&&gi->id==appid;
-        if(!ok||app_paths_build(APP_PATH_PRIVATE_ROOT,0,NULL,root,sizeof(root))||gog_playtime_begin(root,appid,gi->product,r->launch.session,0))
-            diag_emit(DIAG_RUNTIME_FAILED,DIAG_GOG_PLAYTIME,PLAYTIME_BEGIN*1000+(errno>0&&errno<1000?errno:999));
-        if(gi){memset(gi,0,sizeof(*gi));memory_free(gi);}}
-    /* Epic playtime: the session opens now (account of the launch, "" offline) and closes in game_launch_finish. */
-    if(epic&&w){char root[PATH];
-        if(app_paths_build(APP_PATH_PRIVATE_ROOT,0,NULL,root,sizeof(root))||epic_playtime_begin(root,appid,w->epic.app_name,w->epic_account[0]?w->epic_account:NULL,r->launch.session,0))
-            diag_emit(DIAG_RUNTIME_FAILED,DIAG_EPIC_PLAYTIME,PLAYTIME_BEGIN*1000+(errno>0&&errno<1000?errno:999));}
     rc=0;
 done:{int error=errno;
     if(epic&&rc) (void)epic_scrub(appid);   /* not started: the exchange code leaves the .profile now */

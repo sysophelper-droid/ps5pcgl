@@ -29,7 +29,7 @@ class SteamPresenceTests(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.exe = Path(cls.tmp.name) / 'steam_presence_asan'
         subprocess.run(['/usr/bin/clang', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
-                        '-fno-sanitize-recover=undefined', '-I', str(ROOT / 'src'), str(ROOT / 'tests/steam_presence_harness.c'),
+                        '-fno-sanitize-recover=undefined', '-DSTEAM_PRESENCE_PRIVATE_ROOT="prospero"', '-I', str(ROOT / 'src'), str(ROOT / 'tests/steam_presence_harness.c'),
                         str(ROOT / 'src/steam_presence.c'), '-o', str(cls.exe)], check=True)
 
     @classmethod
@@ -43,7 +43,7 @@ class SteamPresenceTests(unittest.TestCase):
 
     def h(self, scenario, *args, stdin=None):
         r = subprocess.run([str(self.exe), scenario, str(self.dir), *map(str, args)], capture_output=True, text=True, env=ENV,
-                           timeout=120, input=stdin)
+                           timeout=120, input=stdin, cwd=self.dir)
         self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-4000:])
         return json.loads(r.stdout)
 
@@ -114,6 +114,14 @@ class SteamPresenceTests(unittest.TestCase):
         self.assertEqual(self.h('take', NOW), {'rc': 1, 'left': 0})
 
     # ---- session-log watch -------------------------------------------------------------------------------
+    def test_default_watch_follows_the_prepared_private_prefix(self):
+        logs = self.dir / 'prospero/logs'
+        logs.mkdir(parents=True)
+        (logs / 'session-0.log').write_text(head('steam-220', NOW))
+        self.assertEqual(self.h('default-watch')['legacy'], 1)
+        (self.dir / 'prospero/prefixes/steam-220').mkdir(parents=True)
+        self.assertEqual(self.h('default-watch'), {'legacy': 0, 'game': RUNNING})
+
     def test_watch_finds_this_launch_and_sees_the_end(self):
         self.assertEqual(self.h('watch', 220, NOW)['game'], WAITING)
         (self.dir / 'session-3.log').write_text(head('steam-330', NOW + 2))       # another game

@@ -94,7 +94,7 @@ typedef struct {
     /* Optional: progress of the running stage (GAME_LAUNCH_STAGE_*, bytes; total 0 = none). */
     void (*progress)(void *context,int stage,uint64_t done,uint64_t total);
     const RuntimeLaunchBackend *backend; /* runtime_launch_native_backend(); NULL = GAME_LAUNCH_E_UNAVAILABLE at start */
-    const char *runtime_dir;             /* NULL = /data/homebrew/PPSA99995 */
+    const char *runtime_dir;             /* NULL = selected runtime package */
     const char *language;                /* default game language ("Język gier", Steam name), NULL/unknown = console
                                           * language (steamworks_language_resolve); the profile's "Język gry" wins,
                                           * then the game's languages decide (game_launch_languages) */

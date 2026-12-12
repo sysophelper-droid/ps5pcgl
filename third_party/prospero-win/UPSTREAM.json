@@ -14,7 +14,7 @@
     "title_id": "PPSA99995"
   },
   "fork": {
-    "runtime_version": "0.2.0-ps5steam.33",
+    "runtime_version": "0.2.0-ps5steam.34",
     "upstream_runtime_version": "0.2.0",
     "capabilities": [
       "return",
@@ -47,9 +47,9 @@
       "wine_d3d_config",
       "child_processes"
     ],
-    "eboot_sha256": "6ab4703105cd49717fa4001e2dbd122415b5a44835b9cab63596a17ef3ad092e",
-    "eboot_build_id": "fe369c6cc385972d8c844a0ef11fedcc369ba1af",
-    "child_loader_sha256": "d9f18517206b0f2f171b02e47f34304c7dd79cd102379346d26476b08b7648a5",
+    "eboot_sha256": "",
+    "eboot_build_id": "",
+    "child_loader_sha256": "",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
       {
@@ -721,6 +721,12 @@
         "sha256": "6a8b45f8904b25315b4023f6394e3876afac37bb591d6b6e285c020f0c58caf5",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: the shown view follows the window a Vulkan surface was made for, Wine 1234",
         "capabilities": []
+      },
+      {
+        "file": "0104-ps5pcgl-run-Wine-as-a-second-executable-in-the-launc.patch",
+        "sha256": "19d66c2c3f165bc1520b57c960ed355045e45c44aebff137929a04a7ffb25fdf",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: run Wine as a second executable in the launcher title",
+        "capabilities": []
       }
     ],
     "not_carried": {
@@ -770,7 +776,8 @@
       "0.2.0-ps5steam.29",
       "0.2.0-ps5steam.30",
       "0.2.0-ps5steam.31",
-      "0.2.0-ps5steam.32"
+      "0.2.0-ps5steam.32",
+      "0.2.0-ps5steam.33"
     ],
     "previous": {
       "0.2.0-ps5steam.2": {
@@ -906,6 +913,11 @@
         "eboot_sha256": "e7b1e84bf9508bda56e6cf47ddf80ccaaff2e9cdd8a9a79ac160a5234d0967a9",
         "eboot_build_id": "c02a3e74fb37bf257e97a8ac786c0334facb8fc7",
         "child_loader_sha256": "d9f18517206b0f2f171b02e47f34304c7dd79cd102379346d26476b08b7648a5"
+      },
+      "0.2.0-ps5steam.33": {
+        "eboot_sha256": "6ab4703105cd49717fa4001e2dbd122415b5a44835b9cab63596a17ef3ad092e",
+        "eboot_build_id": "fe369c6cc385972d8c844a0ef11fedcc369ba1af",
+        "child_loader_sha256": "d9f18517206b0f2f171b02e47f34304c7dd79cd102379346d26476b08b7648a5"
       }
     }
   },
@@ -963,7 +975,7 @@
       "note": "wineboot writes timestamps into the registry; every build has another zip digest. The reference digest is the 2026-10-25 build tested with src/runtime_prospero.c.",
       "content_version": "0.2.0-ps5steam.1",
       "content_zip_sha256": "3a0e7209c7fdf789cf592c052b69038f01c434a435fabfa0424c1f1e90a34468",
-      "zip_sha256": "289e8120ed9a42f9e4f724f458334b5d95897f446368f92ee1950dcb16247a9d",
+      "zip_sha256": "",
       "previous_zip_sha256": {
         "0.2.0-ps5steam.2": "3c71fccd6dd25b2a64baf1b06a215ab196a717641aa69c0d295a92f7354d2b89",
         "0.2.0-ps5steam.3": "0779e0531c95f81cdaf2b69a39754bb5b0644c31c4583323ae34892053217eae",
@@ -995,7 +1007,8 @@
         "0.2.0-ps5steam.29": "b70086ba39d2ba1a970ccb984eacc4daa4d6d01000d4d4b5a5f0c42e34c7d2a3",
         "0.2.0-ps5steam.30": "3636f284a4487106a25b7f0861c09d97273be7680eb54145d33dcbeff80803c5",
         "0.2.0-ps5steam.31": "78f148d36cbb87d8025f14011f7c07f68bb2834c492ac431a1dfc440c321b7c9",
-        "0.2.0-ps5steam.32": "0dd86dbd57b638659563fb34098ce5e49b5d475096106cf4a01ddeb22d19fef4"
+        "0.2.0-ps5steam.32": "0dd86dbd57b638659563fb34098ce5e49b5d475096106cf4a01ddeb22d19fef4",
+        "0.2.0-ps5steam.33": "289e8120ed9a42f9e4f724f458334b5d95897f446368f92ee1950dcb16247a9d"
       },
       "previous_retag_reason": "0.2.0-ps5steam.3 changes the title, ntdll.prx, xinput1_3.prx and the PE modules ntdll, xinput1_3 (i386, x86_64) and wow64win (x86_64): everything a host Wine with the new Wine patches 0474-0476 would write differently into the prefix is a builtin PE placeholder (system32/syswow64 ntdll.dll, xinput1_3.dll, wow64win.dll), which Wine's loader replaces with the runtime's own module from win/wine/lib/wine (unix/loader.c load_builtin); wineboot runs none of the changed code (PW_DUALSENSE unset, xinput has no registration, no hardware input from 32-bit code), so the registry and every other file stay; the template files of 0.2.0-ps5steam.1 are kept byte for byte under the new version (D13)",
       "registries": [

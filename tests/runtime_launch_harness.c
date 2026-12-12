@@ -43,10 +43,21 @@ static int f_psfwd(void *c,const char *t,int argc,const char *const *argv,uint32
 }
 static uint64_t f_now(void *c){(void)c;return fake.now;}
 static int f_random(void *c,unsigned char *d,size_t n){(void)c;if(fake.random_fail)return -1;for(size_t i=0;i<n;++i)d[i]=(unsigned char)(i*37+11);return 0;}
+static int before_exec,replace_image;
+static uint32_t exec_code;
+static uint32_t f_exec(void *c,const char *path,const char **argv)
+{
+    (void)c;RuntimeJournal j;
+    before_exec=!runtime_journal_read(argv[1]+8,&j)&&j.method==RUNTIME_METHOD_LOADEXEC&&j.state==RUNTIME_STATE_LAUNCHED&&
+                j.outcome==RUNTIME_OUTCOME_UNKNOWN&&!j.ended_at&&!j.codes[3];
+    record("load_exec",path,argv,-1,NULL);
+    if(replace_image)exit(before_exec?0:3);
+    return exec_code;
+}
 static RuntimeLaunchBackend backend(void)
 {
     RuntimeLaunchBackend b={NULL,fake.has_init?f_init:NULL,fake.has_lnc?f_lnc:NULL,fake.has_system?f_system:NULL,
-                            fake.has_user?f_user:NULL,fake.psfwd_mode>=0?f_psfwd:NULL,f_now,f_random};
+                            fake.has_user?f_user:NULL,fake.psfwd_mode>=0?f_psfwd:NULL,f_now,f_random,f_exec};
     return b;
 }
 static void journal_json(const RuntimeJournal *j)
@@ -95,11 +106,17 @@ int main(int argc,char **argv)
         RuntimeLaunchRequest q;memset(&q,0,sizeof(q));q.appid=(uint32_t)strtoul(argv[3],NULL,10);q.origin=atoi(argv[4]);
         strcpy(q.profile_sha256,"ab");
         for(int i=5;i<argc;++i) if(!strncmp(argv[i],"--title=",8)) q.runtime_title=argv[i]+8; else if(!strncmp(argv[i],"--return=",9)) q.return_title=argv[i]+9;
+        for(int i=5;i<argc;++i){
+            if(!strncmp(argv[i],"--dir=",6))q.runtime_dir=argv[i]+6;
+            if(!strncmp(argv[i],"--exec=",7))exec_code=(uint32_t)strtoul(argv[i]+7,NULL,0);
+            if(!strcmp(argv[i],"--replace"))replace_image=1;
+            if(!strcmp(argv[i],"--no-exec"))b.load_exec=NULL;
+        }
         RuntimeLaunchResult r;errno=0;int rc=runtime_launch_start(&b,&q,&r);int error=errno;
         RuntimeJournal j;memset(&j,0,sizeof(j));int jr=r.session[0]?runtime_journal_read(r.session,&j):1;
         printf("{\"rc\":%d,\"errno\":%d,\"accepted\":%d,\"queued\":%d,\"method\":%d,\"codes\":[%u,%u,%u],\"user_code\":%u,\"session\":\"%s\",\"calls\":[%s],\"journal_rc\":%d,\"journal\":",
                rc,rc?error:0,r.accepted,r.queued,r.method,r.codes[0],r.codes[1],r.codes[2],r.user_code,r.session,calls,jr);
-        journal_json(&j);printf(",\"managed_end\":%llu}\n",managed());return 0;
+        journal_json(&j);printf(",\"before_exec\":%d,\"exec_code\":%u,\"stored_code\":%u",before_exec,r.codes[3],j.codes[3]);printf(",\"managed_end\":%llu}\n",managed());return 0;
     }
     if(!strcmp(c,"argv")&&argc>=5) {
         char storage[RUNTIME_LAUNCH_ARGS][RUNTIME_LAUNCH_ARG_SIZE];const char *words[RUNTIME_LAUNCH_ARGS+1];

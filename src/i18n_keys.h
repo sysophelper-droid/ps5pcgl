@@ -896,6 +896,7 @@ enum {
     I18N_MOD_LAUNCH_REASON_PUBLISHER_LAUNCHER,   /* mod.launch.reason.publisher_launcher */
     I18N_MOD_LAUNCH_REASON_READ,   /* mod.launch.reason.read */
     I18N_MOD_LAUNCH_REASON_RUNTIME_OLD,   /* mod.launch.reason.runtime_old */
+    I18N_MOD_LAUNCH_REASON_SAVES,   /* mod.launch.reason.saves */
     I18N_MOD_LAUNCH_REASON_SIGN_IN,   /* mod.launch.reason.sign_in */
     I18N_MOD_LAUNCH_REASON_STEAM_DATA,   /* mod.launch.reason.steam_data */
     I18N_MOD_LAUNCH_REASON_STEAMSTUB_TLS_WHY,   /* mod.launch.reason.steamstub_tls_why */

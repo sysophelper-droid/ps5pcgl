@@ -1114,6 +1114,20 @@ class RuntimeProsperoTests(unittest.TestCase):
             (d/p).parent.mkdir(parents=True,exist_ok=True);(d/p).write_bytes(data);(d/p).chmod(0o755 if ex else 0o644)
         (d/'ps5steam-runtime.json').write_text(manifest(files,version,caps))
         return d,files
+    def test_private_package_requires_pinned_version_and_regular_ntdll(self):
+        d,files=self.runtime_dir(version='0.2.0-ps5steam.34')
+        doc=d/'ps5steam-runtime.json'
+        self.assertEqual(self.h('check',d,4)['status'],0)
+        doc.write_text(manifest(files,'0.2.0-ps5steam.33'))
+        self.assertEqual(self.h('check',d,4)['status'],2)
+        self.assertEqual(self.h('check',d,0)['status'],0)
+        dll=d/'win/wine/lib/wine/x86_64-unix/ntdll.prx'
+        doc.write_text(manifest({},'0.2.0-ps5steam.34'))
+        dll.unlink()
+        self.assertEqual(self.h('check',d,4)['status'],3)
+        dll.symlink_to(d/'eboot.bin')
+        self.assertEqual(self.h('check',d,4)['status'],3)
+
     def test_runtime_check_levels_and_damage(self):
         d,files=self.runtime_dir(['return','exit','stick_keys','future-thing'])
         for flags in (0,1):

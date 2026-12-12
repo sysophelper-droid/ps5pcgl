@@ -4,6 +4,7 @@
  * payload (console/presence_payload.c) binds SteamPresenceOps to steam_native, the app binds the send to elfldr. */
 #include "steam_presence.h"
 #include "game_id.h"
+#include "app_paths.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -72,8 +73,19 @@ static int head_of(const SteamPresenceWatch *w,unsigned index,uint64_t *time,int
     if(ok&&fd_out){*fd_out=fd;}else close(fd);
     if(ok)*time=when;return ok;
 }
+/* The presence payload is a separate process. Preparation has already made the
+ * prefix, and app_paths_prefix_safe disallows a legacy launch with a private one. */
+#ifndef STEAM_PRESENCE_PRIVATE_ROOT
+#define STEAM_PRESENCE_PRIVATE_ROOT APP_PATHS_DATA_ROOT "/prospero"
+#endif
 int steam_presence_watch_init(SteamPresenceWatch *w,const char *logs_dir,uint32_t appid,uint64_t started_at){
-    if(!w||!logs_dir||strlen(logs_dir)>=sizeof(w->dir)||!game_id_steam_appid(appid)){errno=EINVAL;return -1;}
+    if(!w||!logs_dir||!game_id_steam_appid(appid)){errno=EINVAL;return -1;}
+    if(!strcmp(logs_dir,STEAM_PRESENCE_LOGS_DIR)){
+        char prefix[PATH_MAX_LEN];struct stat st;
+        if(snprintf(prefix,sizeof(prefix),STEAM_PRESENCE_PRIVATE_ROOT "/prefixes/steam-%u",appid)<(int)sizeof(prefix)&&
+           !lstat(prefix,&st)&&S_ISDIR(st.st_mode))logs_dir=STEAM_PRESENCE_PRIVATE_ROOT "/logs";
+    }
+    if(strlen(logs_dir)>=sizeof(w->dir)){errno=ENAMETOOLONG;return -1;}
     memset(w,0,sizeof(*w));strcpy(w->dir,logs_dir);w->appid=appid;w->started_at=started_at;return 0;
 }
 int steam_presence_watch(SteamPresenceWatch *w){

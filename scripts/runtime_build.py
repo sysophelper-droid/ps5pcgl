@@ -118,6 +118,8 @@ COMPONENTS = OUT / "components"
 REGISTRY_DIR = DOCKER_DIR                       # prefix-media.reg, prefix-dotnet.reg (UPSTREAM.json components)
 WINE_LICENSE_DIR = "win/wine/share/wine/licenses"  # beside fonts/ (codecs stage, already on the console)
 TITLE_ID = "PPSA99995"
+IN_TITLE_ID = "PPSA99587"            # docs/research/RUNTIME_PRIVATE.md: the host is /app0/pw.bin of the app's title
+IN_TITLE_DROPPED = {"eboot.bin", "lapy.elf"}
 # Progress of the host Wine build: PE modules linked so far against the
 # modules the tree has (two architectures each). Shell run in the container.
 WINE_PROGRESS = ("cd /work/wine-host/build 2>/dev/null || { echo 0 0; exit 0; }; "
@@ -356,12 +358,13 @@ def title_cmd(args) -> int:
     problems = verify_tree()
     if problems:
         raise BuildError("verify first: " + "; ".join(problems))
-    mode = "control" if args.control else "title"
+    mode = "control" if args.control else "intitle" if getattr(args, "in_title", False) else "title"
     run_title_container(mode, pw)
     eboot = OUT / "title-build" / mode / "eboot.bin"
     digest = rm.sha256_file(eboot)
     say(f"{mode} eboot.bin {digest}")
-    pinned = pw["fork"].get("control_eboot_sha256" if args.control else "eboot_sha256")
+    pinned = pw["fork"].get("control_eboot_sha256" if args.control else "in_title_eboot_sha256" if mode == "intitle"
+                            else "eboot_sha256")
     if pinned and digest != pinned:
         # The build is reproducible: another digest means other inputs.
         raise BuildError(f"{mode} eboot.bin {digest} is not the locked {pinned}; review the change and update "
@@ -1235,7 +1238,8 @@ def release_members(release_zip: Path) -> list[zipfile.ZipInfo]:
 
 def build_package(*, release_zip: Path, eboot: Path | None, gbe_dir: Path, out_dir: Path, pw: dict, gbe: dict,
                   template_version: str | None = None, wine_modules: dict[str, Path] | None = None,
-                  extras: dict[str, Path] | None = None, source_notes: list[str] | None = None) -> dict:
+                  extras: dict[str, Path] | None = None, source_notes: list[str] | None = None,
+                  in_title: bool = False) -> dict:
     """Assemble the runtime package. eboot None = the release's own title
     (no capabilities). wine_modules: rebuilt Wine modules (name -> path) that
     replace the release's in win/wine/lib/wine: x86_64-unix/<x>.prx or
@@ -1244,9 +1248,16 @@ def build_package(*, release_zip: Path, eboot: Path | None, gbe_dir: Path, out_d
     ps5steam-source/upstream, the fork's beside them); a module the release
     lacks only when wine_ps5.added names it. extras: files the components
     add (path under the title folder -> source; never one of the release's),
-    source_notes: their lines in ps5steam-source/SOURCE.txt. Returns the
-    package description."""
+    source_notes: their lines in ps5steam-source/SOURCE.txt. in_title
+    (docs/research/RUNTIME_PRIVATE.md): the host runs inside the app's title
+    PPSA99587 as /app0/pw.bin - the zip is rooted at
+    /data/ps5pcgamelauncher-runtime with pw-<version>/ (Wine files, pw.bin,
+    pw_child.elf, the manifest) and runtime/gbe/<tag>/, and carries none of
+    PPSA99995's title files (eboot.bin, sce_sys/, sce_module/, its lapy.elf):
+    no second title, no tile. Returns the package description."""
     fork = eboot is not None
+    if in_title and not fork:
+        raise BuildError("the in-title package needs the fork's in-title host (runtime_build.py title --in-title)")
     wine_modules, extras = dict(wine_modules or {}), dict(extras or {})
     if (wine_modules or extras) and not fork:
         raise BuildError("rebuilt Wine modules and components belong to the fork package")
@@ -1255,11 +1266,13 @@ def build_package(*, release_zip: Path, eboot: Path | None, gbe_dir: Path, out_d
     capabilities = sorted(pw["fork"]["capabilities"], key=rm.CAPABILITIES.index) if fork else []
     out_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out_dir) as scratch:
-        title = Path(scratch) / "homebrew" / TITLE_ID
+        title = Path(scratch) / (f"pw-{version}" if in_title else f"homebrew/{TITLE_ID}")
         modes = {}
         with zipfile.ZipFile(release_zip) as archive:
             for info in release_members(release_zip):
                 rel = info.filename[len(TITLE_ID) + 1:]
+                if in_title and (rel in IN_TITLE_DROPPED or rel.startswith(("sce_sys/", "sce_module/"))):
+                    continue   # the launcher's own title files serve the host (same libc.prx, its own lapy.elf)
                 target = title / rel
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with archive.open(info) as source, target.open("wb") as handle:
@@ -1280,7 +1293,9 @@ def build_package(*, release_zip: Path, eboot: Path | None, gbe_dir: Path, out_d
             wine_files.append({"path": rel, "sha256": rm.sha256_file(title / rel),
                                **({"added": True} if name in added else {})})
         if fork:
-            shutil.copyfile(eboot, title / "eboot.bin")
+            host = "pw.bin" if in_title else "eboot.bin"
+            shutil.copyfile(eboot, title / host)
+            modes[host] = 0o755
             # PEERS C39 (children): the loader of programs a game starts, which the title sends to elfldr; built
             # beside eboot.bin (docker/runtime/build-title.sh), required once child_processes is declared.
             child_loader = eboot.parent / "pw_child.elf"
@@ -1323,7 +1338,8 @@ def build_package(*, release_zip: Path, eboot: Path | None, gbe_dir: Path, out_d
             modes[rel] = 0o644
         files, _dirs = rm.scan(title, exec_paths=lambda path, mode: bool(modes.get(path, 0o644) & 0o111))
         doc = rm.document(version, files, capabilities=capabilities, extra={
-            "kind": "prospero-win", "title_id": TITLE_ID, "base": pw["tag"], "base_revision": pw["revision"],
+            "kind": "prospero-win", "title_id": IN_TITLE_ID if in_title else TITLE_ID,
+            **({"layout": "in-title", "host": "pw.bin"} if in_title else {}), "base": pw["tag"], "base_revision": pw["revision"],
             "release_sha256": pw["release"]["sha256"], "eboot": "fork" if fork else "release",
             "patches": patches, **({"wine": "rebuilt", "wine_patches": wine_patches, "wine_modules": wine_files}
                                    if wine_files else {}),
@@ -1334,8 +1350,9 @@ def build_package(*, release_zip: Path, eboot: Path | None, gbe_dir: Path, out_d
             raise BuildError("runtime manifest: " + "; ".join(problems[:10]))
         rm.write_text_atomic(title / RUNTIME_MANIFEST, rm.dumps(doc))
         modes[RUNTIME_MANIFEST] = 0o644
-        members = [(f"homebrew/{TITLE_ID}/{rel}", title / rel, mode) for rel, mode in modes.items()]
-        gbe_base = f"ps5steam/runtime/gbe/{gbe['tag']}/"
+        root = f"pw-{version}" if in_title else f"homebrew/{TITLE_ID}"
+        members = [(f"{root}/{rel}", title / rel, mode) for rel, mode in modes.items()]
+        gbe_base = f"runtime/gbe/{gbe['tag']}/" if in_title else f"ps5steam/runtime/gbe/{gbe['tag']}/"
         gbe_doc = json.loads((gbe_dir / "gbe.json").read_text())
         for entry in gbe_doc["files"]:
             source = gbe_dir / entry["path"]
@@ -1343,12 +1360,13 @@ def build_package(*, release_zip: Path, eboot: Path | None, gbe_dir: Path, out_d
                 raise BuildError(f"gbe {entry['path']} changed since gbe.json")
             members.append((gbe_base + entry["path"], source, 0o644))
         members.append((gbe_base + "gbe.json", gbe_dir / "gbe.json", 0o644))
-        name = f"ps5steam-runtime-{version}.zip"
+        name = f"ps5pcgl-runtime-{version}.zip" if in_title else f"ps5steam-runtime-{version}.zip"
         digest = rm.write_zip(out_dir / name, members)
         shutil.copyfile(title / RUNTIME_MANIFEST, out_dir / RUNTIME_MANIFEST)
     package = {"format": "ps5steam-runtime-package/1", "version": version, "zip": name, "zip_sha256": digest,
-               "zip_root": "/data", "capabilities": capabilities, "eboot": doc["eboot"],
-               "eboot_sha256": next(f["sha256"] for f in files if f["path"] == "eboot.bin"),
+               "zip_root": "/data/ps5pcgamelauncher-runtime" if in_title else "/data", "capabilities": capabilities,
+               "eboot": doc["eboot"], **({"layout": "in-title", "host_dir": f"pw-{version}"} if in_title else {}),
+               "eboot_sha256": next(f["sha256"] for f in files if f["path"] == ("pw.bin" if in_title else "eboot.bin")),
                "runtime_manifest_sha256": rm.sha256_file(out_dir / RUNTIME_MANIFEST),
                "files": len(files), "bytes": sum(f["size"] for f in files),
                "gbe": {"tag": gbe["tag"], "dir": gbe_base.rstrip("/")},
@@ -1368,7 +1386,10 @@ def package_cmd(args) -> int:
     problems = verify_tree()
     if problems:
         raise BuildError("verify first: " + "; ".join(problems))
-    eboot = None if args.upstream else OUT / "title-build/title/eboot.bin"
+    in_title = getattr(args, "in_title", False)
+    if in_title and args.upstream:
+        raise BuildError("--in-title needs the fork's host")
+    eboot = None if args.upstream else OUT / f"title-build/{'intitle' if in_title else 'title'}/eboot.bin"
     if eboot is not None and not eboot.is_file():
         raise BuildError("no fork eboot.bin: run runtime_build.py title (or package --upstream)")
     gbe_dir = OUT / "gbe" / gbe["tag"]
@@ -1377,15 +1398,16 @@ def package_cmd(args) -> int:
     version = pw["fork"]["runtime_version"] if eboot else pw["fork"]["upstream_runtime_version"]
     wine_modules = wine_ps5_outputs(pw) if eboot and "wine_ps5" in pw else None
     extras, notes = package_extras(pw) if eboot and "components" in pw else (None, None)
-    if eboot and pw["fork"].get("eboot_sha256") and rm.sha256_file(eboot) != pw["fork"]["eboot_sha256"]:
-        raise BuildError(f"title-build eboot.bin is not the locked {pw['fork']['eboot_sha256']}: run runtime_build.py title")
+    pin_key = "in_title_eboot_sha256" if in_title else "eboot_sha256"
+    if eboot and pw["fork"].get(pin_key) and rm.sha256_file(eboot) != pw["fork"][pin_key]:
+        raise BuildError(f"title-build eboot.bin is not the locked {pw['fork'][pin_key]}: run runtime_build.py title")
     # PEERS C39: the loader beside it is pinned with the title (runtime_build.py pin, fork.child_loader_sha256)
     loader, pinned_loader = (eboot.parent / "pw_child.elf" if eboot else None), pw["fork"].get("child_loader_sha256")
     if loader and pinned_loader and loader.is_file() and rm.sha256_file(loader) != pinned_loader:
         raise BuildError(f"title-build pw_child.elf is not the locked {pinned_loader}: run runtime_build.py title")
     package = build_package(release_zip=DOWNLOADS / pw["release"]["file"], eboot=eboot, gbe_dir=gbe_dir,
-                            out_dir=OUT / "package" / version, pw=pw, gbe=gbe, wine_modules=wine_modules,
-                            extras=extras, source_notes=notes)
+                            out_dir=OUT / "package" / (f"{version}-in-title" if in_title else version), pw=pw, gbe=gbe,
+                            wine_modules=wine_modules, extras=extras, source_notes=notes, in_title=in_title)
     say(f"package {package['zip']} {package['zip_sha256']} ({package['files']} files, "
         f"capabilities {','.join(package['capabilities']) or 'none'}"
         + (f", Wine modules {','.join(package['wine_modules'])}" if package.get("wine_modules") else "") + ")")
@@ -1785,6 +1807,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("gbe").set_defaults(func=gbe_cmd)
     p = sub.add_parser("title")
     p.add_argument("--control", action="store_true", help="unpatched v0.2.0, compared with the release")
+    p.add_argument("--in-title", action="store_true",
+                   help="the host for /app0/pw.bin of PPSA99587 (docs/research/RUNTIME_PRIVATE.md) -> title-build/intitle/")
     p.set_defaults(func=title_cmd)
     sub.add_parser("lapy").set_defaults(func=lapy_cmd)
     p = sub.add_parser("wine-ps5")
@@ -1801,6 +1825,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("status").set_defaults(func=status_cmd)
     p = sub.add_parser("package")
     p.add_argument("--upstream", action="store_true", help="the release's own eboot.bin, no capabilities")
+    p.add_argument("--in-title", action="store_true",
+                   help="package for the host inside PPSA99587 (pw-<version>/, pw.bin, no PPSA99995 title files)")
     p.set_defaults(func=package_cmd)
     sub.add_parser("template-retag").set_defaults(func=template_retag_cmd)
     sub.add_parser("template-overlay").set_defaults(func=template_overlay_cmd)

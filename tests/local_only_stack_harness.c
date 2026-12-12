@@ -123,7 +123,7 @@ static uint32_t b_system(void *c,const char *t,const char **argv,RuntimeLaunchPa
 static uint32_t b_user(void *c,int32_t *u){(void)c;*u=1;return 0;}
 static uint64_t b_now(void *c){(void)c;return (uint64_t)time(NULL);}
 static int b_random(void *c,unsigned char *d,size_t n){(void)c;for(size_t i=0;i<n;++i)d[i]=(unsigned char)(i*29+3);return 0;}
-static const RuntimeLaunchBackend fake_backend={NULL,b_init,b_lnc,b_system,b_user,NULL,b_now,b_random};
+static const RuntimeLaunchBackend fake_backend={NULL,b_init,b_lnc,b_system,b_user,NULL,b_now,b_random,NULL};
 const RuntimeLaunchBackend *runtime_launch_native_backend(void){return &fake_backend;}
 /* EOS overlay download: not part of this test (the launch never fails on it, docs/EPIC_LAUNCH.md). */
 int epic_overlay_ensure(const char *dir,const char *token,atomic_int *cancel){(void)dir;(void)token;(void)cancel;return -1;}

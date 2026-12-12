@@ -30,6 +30,17 @@ int main(int argc,char **argv)
 {
     if(argc<2) return 2;
     const char *cmd=argv[1];
+    if(!strcmp(cmd,"pw")&&argc>=6){
+        app_paths_set_roots_for_test(argv[2],argv[3],NULL,argv[4],NULL);
+        if(app_paths_init(1,NULL)<0)return 3;
+        app_paths_fail_at_for_test((unsigned)atoi(argv[5]),EIO);
+        int rc=app_paths_select_runtime(argc>6?NULL:"0.2.0-ps5steam.34"),error=errno;
+        char path[APP_PATHS_MAX];int blocked=app_paths_build(APP_PATH_PW_PREFIX,220,NULL,path,sizeof(path));
+        MemoryStats m;memory_stats(&m);
+        printf("{\"rc\":%d,\"errno\":%d,\"blocked\":%d,\"prefix\":\"%s\",\"managed_end\":%llu}\n",
+               rc,rc<0?error:0,blocked,path,(unsigned long long)m.current);
+        return 0;
+    }
     if(!strcmp(cmd,"migrate")&&argc>=4) {
         /* migrate <legacy> <data> [fail_at errno] [space_bytes|-] */
         app_paths_set_roots_for_test(argv[2],argv[3],NULL,NULL,NULL);
@@ -88,10 +99,10 @@ int main(int argc,char **argv)
         app_paths_set_roots_for_test(argv[2],argv[3],argv[4],argv[5],NULL);
         if(atoi(argv[6])) {AppPathsReport r;(void)app_paths_init(1,&r);}
         static const char *const names[APP_PATH_COUNT]={"private","game_profiles","game_profile","cloud","launch","runtime","template",
-            "games","game","runtime_app","pw_profiles","pw_profile","pw_list","pw_input","pw_prefixes","pw_prefix","pw_logs","homebrew","gbe","local","pw_base","pw_redist","pw_state"};
+            "games","game","runtime_app","pw_profiles","pw_profile","pw_list","pw_input","pw_prefixes","pw_prefix","pw_logs","homebrew","gbe","local","pw_base","pw_redist","pw_state","runtime_private"};
         printf("{");
         for(int i=0;i<APP_PATH_COUNT;++i) {
-            char out[APP_PATHS_MAX];const char *arg=i==APP_PATH_TEMPLATE?"0.2.0-ps5steam1":i==APP_PATH_GAMES||i==APP_PATH_GAME?"/mnt/usb0":NULL;
+            char out[APP_PATHS_MAX];const char *arg=i==APP_PATH_RUNTIME_PRIVATE?"0.2.0-ps5steam.34":i==APP_PATH_TEMPLATE?"0.2.0-ps5steam1":i==APP_PATH_GAMES||i==APP_PATH_GAME?"/mnt/usb0":NULL;
             int rc=app_paths_build((AppPath)i,220,arg,out,sizeof(out));
             printf("%s\"%s\":\"%s\"",i?",":"",names[i],rc?"<error>":out);
         }
@@ -109,6 +120,11 @@ int main(int argc,char **argv)
         assert(app_paths_build(APP_PATH_TEMPLATE,0,"../x",out,sizeof(out))==-1);
         assert(app_paths_build(APP_PATH_TEMPLATE,0,"a/b",out,sizeof(out))==-1);
         assert(app_paths_build(APP_PATH_TEMPLATE,0,NULL,out,sizeof(out))==-1);
+        assert(app_paths_build(APP_PATH_RUNTIME_PRIVATE,0,"../escape",out,sizeof(out))==-1);
+        assert(app_paths_build(APP_PATH_RUNTIME_PRIVATE,0,"a+b",out,sizeof(out))==-1);
+        char version[63];memset(version,'a',62);version[62]=0;
+        assert(app_paths_build(APP_PATH_RUNTIME_PRIVATE,0,version,out,sizeof(out))==-1);
+        version[61]=0;assert(!app_paths_build(APP_PATH_RUNTIME_PRIVATE,0,version,out,sizeof(out))&&app_paths_runtime_valid(out));
         assert(app_paths_build(APP_PATH_COUNT,0,NULL,out,sizeof(out))==-1);
         assert(app_paths_build(APP_PATH_PRIVATE_ROOT,0,NULL,small,sizeof(small))==-1&&errno==ENAMETOOLONG&&!small[0]);
         /* Item 65 (src/game_id.h): the top 4 bits name the provider. The largest Steam AppID keeps its old name;

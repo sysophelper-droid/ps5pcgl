@@ -70,6 +70,7 @@ class AppPathsTests(unittest.TestCase):
         self.assertEqual(paths['template'],str(w/'data-runtime/runtime/template/0.2.0-ps5steam1'))
         self.assertEqual(paths['game'],'/mnt/usb0/ps5pcgamelauncher/games/steam-220')
         self.assertEqual(paths['games'],'/mnt/usb0/ps5pcgamelauncher/games')
+        self.assertEqual(paths['runtime_private'],str(w/'data-runtime/pw-0.2.0-ps5steam.34'))
         self.assertEqual(paths['runtime_app'],str(w/'homebrew/PPSA99995'))
         self.assertEqual(paths['pw_profile'],str(w/'pw/profiles/steam-220.profile'))
         self.assertEqual(paths['pw_list'],str(w/'pw/profiles/profiles.lst'))
@@ -82,6 +83,93 @@ class AppPathsTests(unittest.TestCase):
         self.assertEqual(granted['private'],str(w/'data'))
         self.assertEqual(granted['launch'],str(w/'data/launch'))
         self.assertEqual(self.run_json('build-errors'),{'ok':1})
+
+    def pw_start(self,fail=0,legacy=False):
+        r=self.run_json('pw',self.work/'legacy',self.work/'data',self.work/'pw',fail,*(['legacy'] if legacy else []))
+        self.assertEqual(r['managed_end'],0)
+        return r
+
+    def pw_tree(self):
+        old,new=self.work/'pw',self.work/'data/prospero'
+        for part in ('profiles','prefixes','input','logs'):(old/part).mkdir(parents=True)
+        for stem in ('steam-220','epic-2','gog-3','local-268435455'):
+            (old/'profiles'/(stem+'.profile')).write_bytes(b'old')
+            prefix=old/'prefixes'/stem
+            (prefix/'drive_c/users').mkdir(parents=True)
+            (prefix/'drive_c/users/save').write_bytes(b'progress')
+        (old/'input/ps5steam-wasd.input').write_bytes(b'preset')
+        return old,new
+
+    def test_pw_moves_only_our_pairs_once_and_keeps_foreign_data(self):
+        old,new=self.pw_tree()
+        for stem in ['steam-0','steam-0220','custom-123','epic-268435456','local-2.extra','gog-2x']:
+            (old/'profiles'/(stem+'.profile')).write_bytes(b'foreign')
+            (old/'prefixes'/stem).mkdir()
+        (old/'prefixes/steam-777').mkdir()  # no matching profile
+        for path in ('input/custom.input','input/ps5steam-x.input.bak','profiles/profiles.lst','logs/session-0.log'):
+            (old/path).write_bytes(b'foreign')
+        moved={'steam-220','epic-2','gog-3','local-268435455'}
+        before={p:p.stat().st_ino for p in old.rglob('*')}
+        r=self.pw_start()
+        self.assertEqual((r['rc'],r['prefix']),(1,str(new/'prefixes/steam-220')))
+        for stem in ('steam-220','epic-2','gog-3','local-268435455'):
+            for path in ('profiles/'+stem+'.profile','prefixes/'+stem):
+                self.assertEqual((new/path).stat().st_ino,before[old/path])
+                self.assertFalse((old/path).exists())
+            self.assertEqual((new/'prefixes'/stem/'drive_c/users/save').read_bytes(),b'progress')
+        self.assertEqual((new/'input/ps5steam-wasd.input').read_bytes(),b'preset')
+        for p,ino in before.items():
+            if moved.intersection(p.relative_to(old).parts) or p.stem in moved or p.name=='ps5steam-wasd.input':continue
+            self.assertEqual(p.stat().st_ino,ino)
+        self.assertFalse((new/'profiles/profiles.lst').exists())
+        self.assertFalse((new/'logs').exists())
+        (old/'profiles/steam-777.profile').write_bytes(b'later')
+        self.assertEqual(self.pw_start()['rc'],1)
+        self.assertTrue((old/'profiles/steam-777.profile').exists())
+        self.assertEqual(self.pw_start(legacy=True)['blocked'],-1)
+
+    def test_pw_crash_after_prefix_before_profile_and_last_marker(self):
+        old,new=self.pw_tree()
+        for i in range(1,11):
+            r=self.pw_start(fail=2 if i<10 else 1)
+            self.assertEqual((r['rc'],r['errno'],r['blocked']),(-1,errno.EIO,-1))
+            self.assertTrue((new/'migration.pending').is_file())
+            self.assertEqual(self.pw_start(legacy=True)['errno'],errno.EBUSY)
+            self.assertFalse((new/'migration.done').exists())
+            for stem in ('steam-220','epic-2','gog-3','local-268435455'):
+                copies=[f.read_bytes() for root in (old,new) if (f:=root/'prefixes'/stem/'drive_c/users/save').exists()]
+                self.assertEqual(copies,[b'progress'])
+        self.assertEqual(self.pw_start()['rc'],1)
+        self.assertFalse((new/'migration.pending').exists())
+        self.assertTrue((new/'migration.done').is_file())
+        self.assertEqual(self.pw_start()['rc'],1)
+
+    def test_pw_collision_link_and_unfinished_reset_block_before_first_move(self):
+        old,new=self.pw_tree()
+        dst=new/'prefixes/steam-220';dst.mkdir(parents=True)
+        self.assertEqual(self.pw_start()['errno'],errno.EEXIST)
+        self.assertTrue((old/'prefixes/steam-220/drive_c/users/save').exists())
+        dst.rmdir()
+        for link in (old/'profiles/steam-1.profile',old/'prefixes/steam-220.reset-old',new/'prefixes/steam-220'):
+            link.symlink_to(old/'logs')
+            self.assertEqual(self.pw_start()['rc'],-1)
+            self.assertEqual(len(list((old/'prefixes').glob('*/drive_c/users/save'))),4)
+            self.assertFalse((new/'migration.pending').exists())
+            link.unlink()
+        (old/'prefixes').rename(old/'real')
+        (old/'prefixes').symlink_to(old/'real')
+        self.assertEqual(self.pw_start()['rc'],-1)
+        self.assertTrue((old/'real/steam-220/drive_c/users/save').exists())
+
+    def test_pw_changed_source_or_corrupt_progress_is_never_guessed(self):
+        old,new=self.pw_tree()
+        self.assertEqual(self.pw_start(fail=1)['rc'],-1)
+        (old/'prefixes/steam-220').rename(old/'kept')
+        (old/'prefixes/steam-220').mkdir()
+        self.assertEqual(self.pw_start()['rc'],-1)
+        (new/'migration.pending').write_bytes(b'bad')
+        self.assertEqual(self.pw_start()['rc'],-1)
+        self.assertEqual((old/'kept/drive_c/users/save').read_bytes(),b'progress')
 
     def test_fresh_console_creates_marked_data_root(self):
         r=self.run_json('migrate',self.work/'missing',self.work/'data')

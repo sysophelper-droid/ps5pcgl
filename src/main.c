@@ -77,6 +77,7 @@ static int prepare_data_root(int argc, char **argv)
     AppPathsReport report;
     memset(&report, 0, sizeof(report));
     if (download_prepare_root(granted, &report) < 0) diag_emit(DIAG_RUNTIME_FAILED, 101, errno);
+    (void)runtime_launch_init();   /* R2: select package and migrate Wine data before any worker */
     int conflict = report.rebrand.state == APP_REBRAND_CONFLICT;
 #if defined(PS5PCGL_LOADEXEC_PROBE) && PS5PCGL_LOADEXEC_PROBE
     if (granted) native_loadexec_probe(argc, argv);   /* docs/research/RUNTIME_PRIVATE.md R1, test build only */

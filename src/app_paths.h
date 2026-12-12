@@ -30,6 +30,7 @@
  * (FTP/file manager, owned by another uid): kept outside the private root, which this
  * title must create and own itself. Always <data root>"-runtime". */
 #define APP_PATHS_SHARED_SUFFIX "-runtime"
+#define APP_PATHS_RUNTIME_ROOT APP_PATHS_DATA_ROOT APP_PATHS_SHARED_SUFFIX "/"
 #define APP_PATHS_HOMEBREW "/data/homebrew"
 #define APP_PATHS_PROSPERO "/data/prospero-win"
 #define APP_PATHS_SANDBOX_APP0 "/mnt/sandbox/" APP_PATHS_TITLE_ID "_000/app0"
@@ -67,21 +68,23 @@ typedef enum {
     APP_PATH_TEMPLATE,           /* <private>/runtime/template/<arg=version> */
     APP_PATH_GAMES,              /* <arg=mount>/ps5pcgamelauncher/games ("/data" or "/mnt/usbN") */
     APP_PATH_GAME,               /* <arg=mount>/ps5pcgamelauncher/games/<stem> */
-    APP_PATH_RUNTIME_APP,        /* /data/homebrew/PPSA99995 */
-    APP_PATH_PW_PROFILES,        /* /data/prospero-win/profiles */
-    APP_PATH_PW_PROFILE,         /* /data/prospero-win/profiles/<stem>.profile */
-    APP_PATH_PW_LIST,            /* /data/prospero-win/profiles/profiles.lst */
-    APP_PATH_PW_INPUT,           /* /data/prospero-win/input */
-    APP_PATH_PW_PREFIXES,        /* /data/prospero-win/prefixes */
-    APP_PATH_PW_PREFIX,          /* /data/prospero-win/prefixes/<stem> */
-    APP_PATH_PW_LOGS,            /* /data/prospero-win/logs */
+    APP_PATH_RUNTIME_APP,        /* selected package, default /data/homebrew/PPSA99995 */
+    /* <pw> = /data/prospero-win or <data>/prospero, selected once before workers. */
+    APP_PATH_PW_PROFILES,        /* <pw>/profiles */
+    APP_PATH_PW_PROFILE,         /* <pw>/profiles/<stem>.profile */
+    APP_PATH_PW_LIST,            /* <pw>/profiles/profiles.lst */
+    APP_PATH_PW_INPUT,           /* <pw>/input */
+    APP_PATH_PW_PREFIXES,        /* <pw>/prefixes */
+    APP_PATH_PW_PREFIX,          /* <pw>/prefixes/<stem> */
+    APP_PATH_PW_LOGS,            /* <pw>/logs */
     APP_PATH_HOMEBREW,           /* /data/homebrew */
     APP_PATH_GBE,                /* <shared>/runtime/gbe/<arg=tag> (gbe_fork from the runtime package) */
     APP_PATH_LOCAL,              /* <private>/local (local games copied over FTP, docs/LOCAL_GAMES.md) */
-    /* runtime .19 (docs/RUNTIME_INTEGRATION_19.md): shared with the runtime title, so under /data/prospero-win (0777) */
-    APP_PATH_PW_BASE,            /* /data/prospero-win/base (M1: <version>/windows base layers + .ps5pcgl-base) */
-    APP_PATH_PW_REDIST,          /* /data/prospero-win/redist/windows (M1: VC++/MFC/PhysX pool, system32 + syswow64) */
-    APP_PATH_PW_STATE,           /* /data/prospero-win/state (M2: <stem>.state session state files of the guard) */
+    /* runtime .19 (docs/RUNTIME_INTEGRATION_19.md): base layers and session state */
+    APP_PATH_PW_BASE,            /* <pw>/base (M1: <version>/windows base layers + .ps5pcgl-base) */
+    APP_PATH_PW_REDIST,          /* <pw>/redist/windows (M1: VC++/MFC/PhysX pool, system32 + syswow64) */
+    APP_PATH_PW_STATE,           /* <pw>/state (M2: <stem>.state session state files of the guard) */
+    APP_PATH_RUNTIME_PRIVATE,    /* <data>-runtime/pw-<arg=version>, component <= 64 */
     APP_PATH_COUNT
 } AppPath;
 
@@ -123,6 +126,12 @@ int app_paths_root_kind(void);
  * start) is adopted: the store is copied into it and the marker written last.
  * Call once at start, single-threaded, before stores are opened. */
 int app_paths_init(int data_granted,AppPathsReport *report);
+/* After app_paths_init, before workers. NULL selects the legacy title. A verified
+ * version migrates managed data once. On error PW access is blocked until retry. */
+int app_paths_select_runtime(const char *version);
+const char *app_paths_private_runtime(void);   /* canonical LoadExec word value, NULL for legacy */
+int app_paths_runtime_valid(const char *dir);
+int app_paths_prefix_safe(uint32_t appid);     /* 0 if safe to prepare, -1 if saves may be elsewhere */
 /* Migration as a separate step (also used by tests). 0 done, -1 errno. */
 int app_paths_migrate(const char *legacy,const char *data,AppPathsReport *report);
 /* Item 67: rename old_root -> new_root (same file system, one rename(2)) and

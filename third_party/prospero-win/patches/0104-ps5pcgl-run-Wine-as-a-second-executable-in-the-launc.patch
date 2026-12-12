@@ -1,0 +1,635 @@
+From 931b3a279c5c0ad2a27e440800de5fe2a7a6ad42 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sat, 12 Dec 2026 23:24:50 +0100
+Subject: [PATCH] ps5pcgl: run Wine as a second executable in the launcher
+ title
+
+FW 13.60 accepts the literal /app0/pw.bin for LoadExec, while the
+sandbox path can end the process without starting its replacement.
+Keep internal restarts on pw.bin and return the session to eboot.bin
+after draining the display. Tile launches still leave to Home.
+
+Select one versioned Wine tree after the data grant and use the
+launcher's own data and Lapy helper. Set both values of WINE_PS5_SCHED
+so the existing modules need no rebuild or shared scheduling marker.
+Gate this on PW_IN_TITLE to preserve standalone installations.
+---
+ Makefile                    |   3 +-
+ native/pw_wine_library.h    |   2 +-
+ native/wine64_main.c        | 118 +++++++++++++++++++++++++++++++-----
+ src/pw_wine_launch.c        |  27 +++++++++
+ src/pw_wine_launch.h        |  22 ++++++-
+ tests/test_pw_wine_launch.c |  32 ++++++++++
+ tools/build_native.sh       |  97 ++++++++++++++++++++---------
+ 7 files changed, 256 insertions(+), 45 deletions(-)
+
+diff --git a/Makefile b/Makefile
+index 2f66b29..87e38fa 100644
+--- a/Makefile
++++ b/Makefile
+@@ -53,6 +53,7 @@ $(eval $(call test_rule,test_pw_wine_sink,tests/test_pw_wine_sink.c wine/ps5/pw_
+ $(eval $(call test_rule,test_pw_dualsense,tests/test_pw_dualsense.c,))
+ $(eval $(call test_rule,test_pw_wine_start,tests/test_pw_wine_start.c src/pw_wine_start.c wine/ps5/pw_wine_prx.c,-I.))
+ $(eval $(call test_rule,test_pw_wine_launch,tests/test_pw_wine_launch.c src/pw_wine_launch.c,))
++$(eval $(call test_rule,test_pw_wine_launch_in_title,tests/test_pw_wine_launch.c src/pw_wine_launch.c,-DPW_IN_TITLE=1))
+ $(eval $(call test_rule,test_pw_title_return,tests/test_pw_title_return.c native/pw_title_return.c src/pw_wine_launch.c,))
+ $(eval $(call test_rule,test_pw_script_input,tests/test_pw_script_input.c src/pw_script_input.c,))
+ $(eval $(call test_rule,test_pw_game_profile,tests/test_pw_game_profile.c src/pw_game_profile.c src/pw_app_profile.c,))
+@@ -205,7 +206,7 @@ $(eval $(call test_rule,test_pw_xinput_hid,tests/test_pw_xinput_hid.c,))
+ $(eval $(call test_rule,test_pw_screen_layout,tests/test_pw_screen_layout.c,-lm))
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw_netctl_ps5 test_pw_nettables test_pw_desktop_send test_pw_screen_layout test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+-	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
++	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_wine_launch_in_title test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+ 	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_kernel test_pw_children_dmem test_pw_children_log test_pw_log_redact test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+diff --git a/native/pw_wine_library.h b/native/pw_wine_library.h
+index e9b08be..23c4d05 100644
+--- a/native/pw_wine_library.h
++++ b/native/pw_wine_library.h
+@@ -9,7 +9,7 @@
+  *                                    cannot be listed (src/pw_profile_catalog.h)
+  *   <root>/input/<preset>.input      input presets shared between profiles
+  *
+- * <root> is /data/prospero-win on the console. Nothing is built in: a game
++ * <root> is PW_WINE64_ROOT_DATA after the grant. Nothing is built in: a game
+  * appears by adding its profile. An index, when present, says exactly what
+  * is offered; otherwise the directory is listed with readdir, which works on
+  * /data once it is granted, then with getdents. Files are read with
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 8403663..280afc2 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -77,7 +77,14 @@
+ #include <time.h>
+ #include <unistd.h>
+ 
++#ifndef PW_TITLE_ID
+ #define PW_TITLE_ID "PPSA99995"
++#endif
++#if PW_IN_TITLE
++#define PW_SELF_BIN "pw.bin"
++#else
++#define PW_SELF_BIN "eboot.bin"
++#endif
+ #define PW_APP_NAME "prospero-win-wine64"
+ 
+ /* Where the title's Wine runtime can be seen: /app0 inside the sandbox;
+@@ -89,9 +96,17 @@
+ #define PW_SANDBOX_APP0 "/mnt/sandbox/" PW_TITLE_ID "_000/app0"
+ /* The sandbox this start runs from: _000 unless a newer one has the title's eboot (pw_title_sandbox_find, at the start). */
+ static char sandbox_app0[PW_TITLE_SANDBOX_PATH_SIZE] = PW_SANDBOX_APP0;
++#if !PW_IN_TITLE
+ static const char *const runtime_roots[] = { "/app0", sandbox_app0 };
++enum { runtime_root_count = sizeof(runtime_roots) / sizeof(runtime_roots[0]) };
++#endif
+ /* The title's data: profiles/, input/, prefix/ and prefixes/<name>. */
++#ifndef PW_WINE64_ROOT_DATA
+ #define PW_WINE64_ROOT_DATA "/data/prospero-win"            /* when /data is granted */
++#define PW_EMPTY_LIBRARY "ADD PROFILES TO /DATA/PROSPERO-WIN/PROFILES"
++#else
++#define PW_EMPTY_LIBRARY "ADD PROFILES TO " PW_WINE64_ROOT_DATA "/profiles"
++#endif
+ #define PW_WINE64_ROOT_SANDBOX "/download0/prospero-win"    /* sandbox fallback */
+ #ifndef PW_WINE64_DEBUG
+ /* No +seh: WoW64 callback returns unwind with 80000026 many times a second
+@@ -859,20 +874,29 @@ static int sandbox_probe(const char *dir, const char *eboot, uint64_t *made, voi
+ static void children_stop(const char *reason);
+ 
+ /* Replace this process with the title again: app's game, or the launcher
+- * when app is NULL. /app0 is not visible once /data is granted, so the
+- * sandbox's view of the same eboot is tried next. Returns only on failure. */
++ * when app is NULL. LoadExec needs the literal /app0 name even when stat
++ * cannot see it after the grant. Only try the sandbox name on failure. */
+ static void restart_title(const PwWineApp *app, uint32_t cycle, const char *reason)
+ {
+     static char sandbox_eboot[PW_TITLE_SANDBOX_PATH_SIZE + 16];
+-    const char *const eboots[] = { "/app0/eboot.bin", sandbox_eboot };
++    const char *const eboots[] = { "/app0/" PW_SELF_BIN, sandbox_eboot };
+     static char storage[2 * PW_WINE_LAUNCH_PATH_MAX + 64];
+-    char *next[PW_WINE_LAUNCH_ARGS];
++    char *next[PW_WINE_LAUNCH_ARGS + PW_IN_TITLE];
+ 
+-    snprintf(sandbox_eboot, sizeof(sandbox_eboot), "%s/eboot.bin", sandbox_app0);
+-    if (!pw_wine_launch_argv(app, cycle, storage, sizeof(storage), next, PW_WINE_LAUNCH_ARGS)) {
++    snprintf(sandbox_eboot, sizeof(sandbox_eboot), "%s/" PW_SELF_BIN, sandbox_app0);
++    size_t count = pw_wine_launch_argv(app, cycle, storage, sizeof(storage), next, PW_WINE_LAUNCH_ARGS);
++    if (!count) {
+         PS5LOG_LOG("PW_WINE64 restart refused: arguments do not fit");
+         return;
+     }
++#if PW_IN_TITLE
++    if (launch.runtime[0]) {
++        static char word[sizeof("runtime=") - 1 + sizeof(launch.runtime)];
++        snprintf(word, sizeof(word), "runtime=%s", launch.runtime);
++        next[count++] = word;
++        next[count] = NULL;
++    }
++#endif
+     children_stop(reason);
+     display_quiesce(reason);
+     for (size_t i = 0; i < sizeof(eboots) / sizeof(eboots[0]); i++) {
+@@ -897,11 +921,13 @@ int sceUserServiceGetForegroundUser(int32_t *user);
+  * close it before it leaves to the home screen itself. */
+ enum { PW_WINE64_RETURN_WAIT_MS = 5000, PW_WINE64_RETURN_POLL_MS = 100 };
+ 
++#if !PW_IN_TITLE
+ static int return_load_module(uint32_t id) { return sceSysmoduleLoadModuleInternal(id); }
+ static int return_system_launch(const char *title, char *const argv[], const PwTitleLaunchParams *params)
+ {
+     return sceSystemServiceLaunchApp(title, argv, params);
+ }
++#endif
+ 
+ /* Close to the home screen. Ending the process instead is reported by the
+  * system as a crash. Returns only when the system refused. */
+@@ -1440,13 +1466,28 @@ static void leave_game(const char *reason)
+     children_stop(reason);
+     display_quiesce(reason);
+     if (launch.return_title[0]) {
++#if !PW_IN_TITLE
+         static const PwTitleReturnOps ops = { return_load_module, sceSysmoduleGetModuleHandleInternal,
+                                               sceKernelDlsym, sceUserServiceGetForegroundUser,
+                                               return_system_launch };
++#endif
+         static char storage[192];
+         char *words[PW_WINE_LAUNCH_RETURN_ARGS];
+-        PwTitleReturnResult result = { PW_TITLE_RETURN_ARGUMENTS, 0, 0, 0 };
+         int rc = -1;
++#if PW_IN_TITLE
++        /* A successful LoadExec can replace us before it returns. Flush first. */
++        PS5LOG_LOG("PW_WINE64 return to=%s reason=%s path=loadexec", PW_TITLE_ID, reason);
++        pw_diagnostics_close(reason);
++        if (pw_wine_launch_return_argv(&launch, reason, storage, sizeof(storage), words,
++                                       PW_WINE_LAUNCH_RETURN_ARGS))
++            rc = sceSystemServiceLoadExec("/app0/eboot.bin", words);
++        if (rc != 0) {
++            pw_diagnostics_resume();
++            PS5LOG_LOG("PW_WINE64 return failed rc=0x%08x", (unsigned)rc);
++            pw_diagnostics_close(reason);
++        }
++#else
++        PwTitleReturnResult result = { PW_TITLE_RETURN_ARGUMENTS, 0, 0, 0 };
+ 
+         if (pw_wine_launch_return_argv(&launch, reason, storage, sizeof(storage), words,
+                                        PW_WINE_LAUNCH_RETURN_ARGS))
+@@ -1456,6 +1497,7 @@ static void leave_game(const char *reason)
+                    pw_title_return_stage_name(result.stage), (unsigned)result.lncutil_code,
+                    (unsigned)result.system_code, (unsigned)result.user_code);
+         pw_diagnostics_close(reason);
++#endif
+         /* Accepted: the system closes this title, then starts the caller. */
+         for (unsigned waited = 0; rc == 0 && waited < PW_WINE64_RETURN_WAIT_MS; waited += PW_WINE64_RETURN_POLL_MS)
+             usleep(PW_WINE64_RETURN_POLL_MS * 1000u);
+@@ -1564,7 +1606,7 @@ static void run_launcher(void)
+     uint8_t *frame = mmap(NULL, frame_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+     PwLauncherScene scene = { items, 0, PW_LAUNCHER_RENDER_NONE,
+         launch.refused ? "THAT GAME IS NOT IN THE LIBRARY" :
+-        !catalog_count ? "ADD PROFILES TO /DATA/PROSPERO-WIN/PROFILES" :
++        !catalog_count ? PW_EMPTY_LIBRARY :
+         launch.cycle ? "WELCOME BACK" : "CHOOSE A GAME" };
+     static PwHidPs5 hid;
+     int video_status = pw_videoout_ps5_open(&video), pad_status = pw_pad_ps5_platform_ops(&pad_ops);
+@@ -1932,6 +1974,11 @@ int main(int argc, char **argv)
+     }
+     if (status != 0) {
+         PS5LOG_LOG("PW_WINE64 startup blocked reason=data-helper-incomplete");
++#if PW_IN_TITLE
++        /* No catalog, but the caller can still receive a startup failure. */
++        (void)pw_wine_launch_parse(argc, argv, NULL, 0, &launch);
++        if (launch.return_title[0] || launch.exit_after) leave_game("start-failed");
++#endif
+         ps5log_close("data-helper-incomplete");
+         return 1;
+     }
+@@ -1946,8 +1993,34 @@ int main(int argc, char **argv)
+                launch.exit_after);
+     /* A caller that named an unknown profile gets the refusal back at once
+      * rather than this title's launcher. */
++#if PW_IN_TITLE
++    if (launch.refused && (launch.return_title[0] || launch.exit_after)) {
++        leave_game("refused");
++        return 1;
++    }
++#else
+     if (launch.mode != PW_WINE_LAUNCH_GAME && launch.refused && launch.return_title[0]) leave_game("refused");
++#endif
+     if (launch.mode != PW_WINE_LAUNCH_GAME) run_launcher();
++#if PW_IN_TITLE
++    /* open_library has completed the /data grant. Select one kit for all
++     * modules and children, never fill holes in it from another version. */
++    const char *kit = NULL;
++    struct stat marker;
++    if (launch.runtime[0]) {
++        snprintf(ntdll_path, sizeof(ntdll_path), "%s" PW_WINE64_RUNTIME "/ntdll.prx", launch.runtime);
++        if (stat(ntdll_path, &marker) == 0 && S_ISREG(marker.st_mode)) kit = launch.runtime;
++        else PS5LOG_LOG("PW_WINE64 runtime kit missing ntdll, using title");
++    }
++    const char *const runtime_roots[] = { kit ? kit : "/app0", sandbox_app0 };
++    const size_t runtime_root_count = kit ? 1 : 2;
++    /* Wine 0882/1134 only probe the upstream marker if the variable is
++     * absent. Set both outcomes before the profile's environment overrides. */
++    if (setenv("WINE_PS5_SCHED", stat(PW_WINE64_ROOT_DATA "/pw_sched", &marker) == 0 ? "1" : "0", 1)) {
++        leave_game("start-failed");
++        return 1;
++    }
++#endif
+     wine_argv[1] = launch.executable;
+     /* The game's profile: its prefix, desktop, scaling and input. A bare
+      * path= runs in the default prefix with nothing bound. */
+@@ -2002,6 +2075,9 @@ int main(int argc, char **argv)
+             extra[config.extra_env_count++] = (PwWineStartEnv){ "WINEDLLOVERRIDES", effective_dll_overrides };
+         else if (overrides_status != PW_OK) {
+             PS5LOG_LOG("PW_WINE64 DLL overrides refused: %s", game->app.id);
++#if PW_IN_TITLE
++            leave_game("start-failed");
++#endif
+             return 1;
+         }
+         {
+@@ -2013,7 +2089,7 @@ int main(int argc, char **argv)
+         if (game->app.graphics == PW_APP_GRAPHICS_ZINK) {
+             int provider_status = PW_ERR_NOT_FOUND;
+             unsigned copied = 0;
+-            for (size_t i = 0; i < sizeof(runtime_roots) / sizeof(runtime_roots[0]); i++) {
++            for (size_t i = 0; i < runtime_root_count; i++) {
+                 char provider[512];
+                 int length = snprintf(provider, sizeof(provider), "%s/win/mesa-zink/%s", runtime_roots[i],
+                     game->app.architecture == PW_APP_ARCH_PE32 ? "i386-windows" : "x86_64-windows");
+@@ -2023,7 +2099,12 @@ int main(int argc, char **argv)
+             }
+             PS5LOG_LOG("PW_WINE64 zink provider=%s copied=%u architecture=%s", pw_result_name(provider_status),
+                        copied, game->app.architecture == PW_APP_ARCH_PE32 ? "pe32" : "pe64");
+-            if (provider_status != PW_OK) return 1;
++            if (provider_status != PW_OK) {
++#if PW_IN_TITLE
++                leave_game("start-failed");
++#endif
++                return 1;
++            }
+         }
+         /* xinput mode: SDL2 games (Half-Life) look for controllers through
+          * raw input first, which Wine on the PS5 has none of, and then skip
+@@ -2078,8 +2159,7 @@ int main(int argc, char **argv)
+                 extra[config.extra_env_count++] = (PwWineStartEnv){ cpu_env[i].name, cpu_env[i].value };
+             /* WoW64 loads its CPU from the prefix's system32; when this copy
+              * fails, patch 0611 falls back to the prefix's own CPU. */
+-            for (size_t i = 0; cpu_count && installed < 0 &&
+-                               i < sizeof(runtime_roots) / sizeof(runtime_roots[0]); i++) {
++            for (size_t i = 0; cpu_count && installed < 0 && i < runtime_root_count; i++) {
+                 char source[256];
+                 snprintf(source, sizeof(source), "%s" PW_WINE64_PE_RUNTIME "/wow64native.dll",
+                          runtime_roots[i]);
+@@ -2164,7 +2244,7 @@ int main(int argc, char **argv)
+         }
+     }
+ 
+-    for (size_t i = 0; i < sizeof(runtime_roots) / sizeof(runtime_roots[0]); i++) {
++    for (size_t i = 0; i < runtime_root_count; i++) {
+         struct stat st;
+         snprintf(ntdll_dir, sizeof(ntdll_dir), "%s" PW_WINE64_RUNTIME, runtime_roots[i]);
+         snprintf(ntdll_path, sizeof(ntdll_path), "%s/ntdll.prx", ntdll_dir);
+@@ -2395,7 +2475,7 @@ int main(int argc, char **argv)
+                 children_start = &start;
+                 snprintf(child_loader, sizeof(child_loader), "%s/pw_child.elf", sandbox_app0);
+                 snprintf(child_ntdll, sizeof(child_ntdll), "%s" PW_WINE64_RUNTIME "/ntdll.prx", sandbox_app0);
+-                const PwChildrenPs5 children_ps5 = {
++                PwChildrenPs5 children_ps5 = {
+                     .loader_paths = { "/app0/pw_child.elf", child_loader },
+                     .app0 = sandbox_app0, .ntdll = child_ntdll, .data_root = PW_WINE64_ROOT_DATA,
+                     .max_value = getenv(PW_CHILDREN_MAX_ENV),
+@@ -2406,6 +2486,16 @@ int main(int argc, char **argv)
+                     .direct_free_mib = children_direct_free_mib,
+                     .title_mappings = children_title_mappings,
+                 };
++#if PW_IN_TITLE
++                if (kit) {
++                    /* Only libc.prx still comes from the title's app0. */
++                    static char kit_loader[sizeof(launch.runtime) + sizeof("/pw_child.elf")];
++                    snprintf(kit_loader, sizeof(kit_loader), "%s/pw_child.elf", kit);
++                    children_ps5.loader_paths[0] = kit_loader;
++                    children_ps5.loader_paths[1] = NULL;
++                    children_ps5.ntdll = ntdll_path;
++                }
++#endif
+                 const int run_status = pw_children_ps5_start(&children_ps5);
+                 /* C39 P4: the profile's helper, started from the server-connected hook */
+                 const int helper_parse = pw_helper_parse(getenv(PW_HELPER_ENV), getenv(PW_HELPER_READY_ENV), &children_helper);
+diff --git a/src/pw_wine_launch.c b/src/pw_wine_launch.c
+index bb0aee2..f4ec4f7 100644
+--- a/src/pw_wine_launch.c
++++ b/src/pw_wine_launch.c
+@@ -51,6 +51,24 @@ int pw_wine_launch_session_valid(const char *session)
+     return 1;
+ }
+ 
++#if PW_IN_TITLE
++/* runtime= names one version under the launcher's kit directory. Never
++ * accept a path separator or traversal in the version component. */
++static int valid_runtime(const char *dir)
++{
++    size_t i;
++    if (strncmp(dir, PW_WINE_RUNTIME_PREFIX, sizeof(PW_WINE_RUNTIME_PREFIX) - 1)) return 0;
++    dir += sizeof(PW_WINE_RUNTIME_PREFIX) - 1;
++    for (i = 0; dir[i]; i++) {
++        char c = dir[i];
++        if (i >= PW_WINE_RUNTIME_VERSION_MAX || (c == '.' && dir[i + 1] == '.')) return 0;
++        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
++              c == '.' || c == '_' || c == '-')) return 0;
++    }
++    return i != 0;
++}
++#endif
++
+ int pw_wine_launch_parse(int argc, char *const *argv, const PwWineApp *apps, size_t count,
+                          PwWineLaunch *out)
+ {
+@@ -65,6 +83,12 @@ int pw_wine_launch_parse(int argc, char *const *argv, const PwWineApp *apps, siz
+         if ((value = value_of(word, "profile"))) profile = value;
+         else if ((value = value_of(word, "path"))) path = value;
+         else if ((value = value_of(word, "cycle")) && parse_count(value, &out->cycle)) out->cycle = 0;
++#if PW_IN_TITLE
++        else if ((value = value_of(word, "runtime"))) {
++            if (valid_runtime(value)) memcpy(out->runtime, value, strlen(value) + 1);
++            else out->runtime[0] = 0;
++        }
++#endif
+         else if ((value = value_of(word, "return"))) {
+             /* the last word counts, as for the others; a malformed one clears */
+             if (pw_wine_launch_title_valid(value)) memcpy(out->return_title, value, PW_WINE_LAUNCH_TITLE);
+@@ -75,6 +99,9 @@ int pw_wine_launch_parse(int argc, char *const *argv, const PwWineApp *apps, siz
+         }
+         else if ((value = value_of(word, "exit"))) out->exit_after = !strcmp(value, "1");
+     }
++#if PW_IN_TITLE
++    if (out->exit_after) out->return_title[0] = 0;
++#endif
+     if (profile) {
+         for (size_t i = 0; i < count && !out->app; i++)
+             if (apps[i].id && !strcmp(apps[i].id, profile)) out->app = &apps[i];
+diff --git a/src/pw_wine_launch.h b/src/pw_wine_launch.h
+index 1c5042f..4aa57e3 100644
+--- a/src/pw_wine_launch.h
++++ b/src/pw_wine_launch.h
+@@ -14,17 +14,32 @@
+  *   return=<TITLE> the title that started the game (PPSA12345): when the game
+  *                  ends, that title is launched again instead of this
+  *                  title's launcher (native/pw_title_return.h);
++ *   runtime=<dir>  PW_IN_TITLE only, /data/ps5pcgamelauncher-runtime/
++ *                  followed by 1..64 ASCII letters, digits, '.', '_' or '-'
++ *                  (no ".."). After the grant, a kit with ntdll.prx supplies
++ *                  win/ and pw_child.elf. Otherwise use the title's files.
+  *   session=<uuid> the caller's id for this run (lower-case UUID), handed
+  *                  back with return= and written to the session log;
+  *   exit=1         when the game ends the title closes to the home screen
+  *                  (a game started from a home screen tile).
++ * LoadExec supplies the first word at argv[0]. In-title, exit=1 wins over
++ * return=, which always returns to /app0/eboot.bin in the same title.
+  * With neither profile nor path the title shows the launcher, as when the
+- * system starts it (argc 1, empty argv[0]). A malformed return=, session= or
+- * exit= is ignored, as is any unknown word.
++ * system starts it (argc 1, empty argv[0]). The last value wins. A malformed
++ * runtime=, return=, session= or exit= clears that setting. Unknown words
++ * are ignored, including the internal launcher=1 marker.
+  */
+ #include <stddef.h>
+ #include <stdint.h>
+ 
++#ifndef PW_IN_TITLE
++#define PW_IN_TITLE 0
++#endif
++#if PW_IN_TITLE
++#define PW_WINE_RUNTIME_PREFIX "/data/ps5pcgamelauncher-runtime/"
++enum { PW_WINE_RUNTIME_VERSION_MAX = 64 };
++#endif
++
+ enum { PW_WINE_LAUNCH_PATH_MAX = 260, PW_WINE_LAUNCH_ARGS = 4, PW_WINE_LAUNCH_WORDS = 32,
+        PW_WINE_LAUNCH_TITLE = 10, PW_WINE_LAUNCH_SESSION = 37, PW_WINE_LAUNCH_REASON = 24,
+        PW_WINE_LAUNCH_RETURN_ARGS = 5 };
+@@ -47,6 +62,9 @@ typedef struct PwWineLaunch {
+     char return_title[PW_WINE_LAUNCH_TITLE];      /* return=, or "" */
+     char session[PW_WINE_LAUNCH_SESSION];         /* session=, or "" */
+     unsigned exit_after;                          /* exit=1 */
++#if PW_IN_TITLE
++    char runtime[sizeof(PW_WINE_RUNTIME_PREFIX) + PW_WINE_RUNTIME_VERSION_MAX]; /* runtime=, or "" */
++#endif
+ } PwWineLaunch;
+ 
+ /* Decide from argv. Always fills out; a refused game falls back to the
+diff --git a/tests/test_pw_wine_launch.c b/tests/test_pw_wine_launch.c
+index 1fda787..0e30dc5 100644
+--- a/tests/test_pw_wine_launch.c
++++ b/tests/test_pw_wine_launch.c
+@@ -73,6 +73,35 @@ static void test_parse(void)
+     assert(!pw_wine_launch_parse(1, profile, NULL, 0, &l) && l.refused);
+ }
+ 
++#if PW_IN_TITLE
++static void test_runtime(void)
++{
++    char *library[] = { "runtime=" PW_WINE_RUNTIME_PREFIX "0.2.0-ps5steam.34_RC", "profile=pinball",
++                        "session=0f8fad5b-d9cb-469f-a165-70867728950e", "return=PPSA99587" };
++    char *tile[] = { "exit=1", "return=PPSA99587", "profile=notepad" };
++    char *bad[] = { "runtime=", "runtime=/data/other/v1", "runtime=" PW_WINE_RUNTIME_PREFIX,
++                    "runtime=" PW_WINE_RUNTIME_PREFIX "..", "runtime=" PW_WINE_RUNTIME_PREFIX "a..b",
++                    "runtime=" PW_WINE_RUNTIME_PREFIX "v1/", "runtime=" PW_WINE_RUNTIME_PREFIX "v1/win",
++                    "runtime=" PW_WINE_RUNTIME_PREFIX "v 1", "runtime=" PW_WINE_RUNTIME_PREFIX "v+1",
++                    "runtime=" PW_WINE_RUNTIME_PREFIX "v\\1", "runtime=" PW_WINE_RUNTIME_PREFIX "v%2f" };
++    char limit[] = "runtime=" PW_WINE_RUNTIME_PREFIX "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdefX";
++    char *words[] = { "runtime=" PW_WINE_RUNTIME_PREFIX "a", limit };
++    PwWineLaunch l = parse(4, library);
++    assert(!strcmp(l.runtime, PW_WINE_RUNTIME_PREFIX "0.2.0-ps5steam.34_RC"));
++    assert(l.app == &apps[0] && l.session[0] && !strcmp(l.return_title, "PPSA99587"));
++    l = parse(3, tile);
++    assert(l.exit_after && !l.return_title[0] && !l.runtime[0]);
++    assert(!strcmp(parse(1, words).runtime, PW_WINE_RUNTIME_PREFIX "a"));
++    assert(!parse(2, words).runtime[0]);
++    limit[sizeof(limit) - 2] = 0;
++    assert(!strcmp(parse(2, words).runtime, limit + 8));
++    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
++        words[1] = bad[i];
++        assert(!parse(2, words).runtime[0]);
++    }
++}
++#endif
++
+ static void test_argv(void)
+ {
+     char storage[256], tiny[12], *argv[PW_WINE_LAUNCH_ARGS];
+@@ -217,6 +246,9 @@ static void test_host_dir(void)
+ int main(void)
+ {
+     test_parse();
++#if PW_IN_TITLE
++    test_runtime();
++#endif
+     test_argv();
+     test_return();
+     test_split();
+diff --git a/tools/build_native.sh b/tools/build_native.sh
+index f3e7106..153ce0f 100755
+--- a/tools/build_native.sh
++++ b/tools/build_native.sh
+@@ -12,6 +12,10 @@
+ #                          its dependencies, which would mutate a tree the
+ #                          laboratory's other projects share (default 0)
+ #   PW_NATIVE_MODE         wine64, the only mode (accepted for older scripts)
++#   PW_IN_TITLE           1 builds pw.bin and pw_child.elf only. The launcher
++#                         owns eboot.bin, sce_sys, sce_module and lapy.elf.
++#   PW_TITLE_ID           default PPSA99587 in-title, PPSA99995 standalone
++#   PW_WINE64_ROOT_DATA   default /data/ps5pcgamelauncher/prospero in-title
+ #   PW_OUTPUT_SUFFIX       isolated build/dist suffix, e.g. -wine-smoke
+ #   PW_WINE64_SCRIPT       1 drives the launcher unattended (validation)
+ #   PW_WINE64_SECONDS      close each game after this many seconds; 0 never
+@@ -39,7 +43,23 @@ wine64_script=${PW_WINE64_SCRIPT:-0}
+ wine64_seconds=${PW_WINE64_SECONDS:-0}
+ wine64_cycles=${PW_WINE64_SCRIPT_CYCLES:-2}
+ wine64_watchdog=${PW_WINE64_WAIT_WATCHDOG:-0}
++in_title=${PW_IN_TITLE:-0}
++data_root=${PW_WINE64_ROOT_DATA:-}
+ title_id=PPSA99995
++binary=eboot.bin
++if [[ $in_title == 1 ]]; then
++    title_id=PPSA99587
++    data_root=${data_root:-/data/ps5pcgamelauncher/prospero}
++    binary=pw.bin
++elif [[ $in_title != 0 ]]; then
++    echo "PW_IN_TITLE must be 0 or 1" >&2; exit 2
++fi
++title_id=${PW_TITLE_ID:-$title_id}
++[[ $title_id =~ ^[A-Z]{4}[0-9]{5}$ ]] || {
++    echo "PW_TITLE_ID must have four capital letters and five digits" >&2; exit 2; }
++[[ -z $data_root || ( $data_root =~ ^/data/[A-Za-z0-9._/-]+$ && $data_root != *..* &&
++    $data_root != */ && $data_root != *//* ) ]] || {
++    echo "PW_WINE64_ROOT_DATA must be a directory under /data without '..' or trailing slash" >&2; exit 2; }
+ 
+ [[ $native_mode == wine64 ]] || {
+     echo "PW_NATIVE_MODE must be wine64: the direct Win32 runtime was removed" >&2; exit 2; }
+@@ -53,19 +73,22 @@ title_id=PPSA99995
+     echo "PW_OUTPUT_SUFFIX must contain only letters, digits, '_' or '-'" >&2
+     exit 2
+ }
+-helper_download=$(mktemp -d "${TMPDIR:-/tmp}/prospero-lapy-helper.XXXXXX")
+-trap 'rm -rf -- "$helper_download"' EXIT
+-python3 "$root/tools/fetch_lapy_helper.py" \
+-    --repo mpereiraesaa/PS5-Lapy-JB-Daemon --tag "$lapy_release" \
+-    --sha256 "$lapy_elf_sha256" --out "$helper_download"
+-lapy_helper_elf="$helper_download/lapy.elf"
+-helper_magic=$(od -An -tx1 -N4 "$lapy_helper_elf" | tr -d ' \n')
+-[[ $helper_magic == 7f454c46 ]] || {
+-    echo "Lapy release $lapy_release helper is not an ELF file" >&2
+-    exit 2
+-}
+-python3 - "$root" "$lapy_helper_elf" "$helper_download/lapy-manifest.json" \
+-    "$title_id" "$root/native/lapy_elevation_protocol.h" <<'PY'
++# The standalone release helper is pinned to its own title. Never fetch
++# or stage it for the launcher's title.
++if [[ $in_title == 0 ]]; then
++    helper_download=$(mktemp -d "${TMPDIR:-/tmp}/prospero-lapy-helper.XXXXXX")
++    trap 'rm -rf -- "$helper_download"' EXIT
++    python3 "$root/tools/fetch_lapy_helper.py" \
++        --repo mpereiraesaa/PS5-Lapy-JB-Daemon --tag "$lapy_release" \
++        --sha256 "$lapy_elf_sha256" --out "$helper_download"
++    lapy_helper_elf="$helper_download/lapy.elf"
++    helper_magic=$(od -An -tx1 -N4 "$lapy_helper_elf" | tr -d ' \n')
++    [[ $helper_magic == 7f454c46 ]] || {
++        echo "Lapy release $lapy_release helper is not an ELF file" >&2
++        exit 2
++    }
++    python3 - "$root" "$lapy_helper_elf" "$helper_download/lapy-manifest.json" \
++        "$title_id" "$root/native/lapy_elevation_protocol.h" <<'PY'
+ import json, pathlib, sys
+ sys.path.insert(0, sys.argv[1])
+ from tools.fetch_lapy_helper import validate_helper_manifest
+@@ -77,6 +100,7 @@ try:
+ except ValueError as error:
+     raise SystemExit(str(error))
+ PY
++fi
+ 
+ if [[ ! -e $foundation/.git ]]; then
+     mkdir -p -- "$(dirname -- "$foundation")"
+@@ -135,9 +159,12 @@ fi
+ build="$root/build/native$output_suffix"
+ dist="$root/dist/$title_id$output_suffix"
+ rm -rf -- "$build" "$dist"
+-mkdir -p "$build/obj" "$build/import-stubs" "$dist/sce_sys" "$dist/sce_module"
+-cp "$helper_download/release.json" "$build/lapy-helper-release.json"
+-cp "$helper_download/lapy-manifest.json" "$build/lapy-helper-manifest.json"
++mkdir -p "$build/obj" "$build/import-stubs" "$dist"
++if [[ $in_title == 0 ]]; then
++    mkdir -p "$dist/sce_sys" "$dist/sce_module"
++    cp "$helper_download/release.json" "$build/lapy-helper-release.json"
++    cp "$helper_download/lapy-manifest.json" "$build/lapy-helper-manifest.json"
++fi
+ 
+ cc=(env PS5_PAYLOAD_SDK="$sdk" sh "$foundation/tooling/prospero-clang18")
+ # A source archive has no Git metadata; its builds report "unknown".
+@@ -152,6 +179,16 @@ common=(-DPW_BUILD_ID=\""$build_id"\" -O2 -Wall -Wextra -Werror -ffunction-secti
+         -DPW_WINE64_SCRIPT="$wine64_script" -DPW_WINE64_SECONDS="$wine64_seconds"
+         -DPW_WINE64_SCRIPT_CYCLES="$wine64_cycles" -DPW_WINE64_WAIT_WATCHDOG="$wine64_watchdog")
+ 
++if [[ $in_title == 1 ]]; then
++    common+=(-DPW_IN_TITLE=1)
++fi
++if [[ $in_title == 1 || -n ${PW_TITLE_ID:-} ]]; then
++    common+=("-DPW_TITLE_ID=\"$title_id\"")
++fi
++if [[ -n $data_root ]]; then
++    common+=("-DPW_WINE64_ROOT_DATA=\"$data_root\"")
++fi
++
+ sources=(
+     native/wine64_main.c native/pw_diagnostics.c native/pw_audio_ps5.c native/pw_pad_ps5.c native/pw_agc_ps5.c
+     native/pw_agc_submit_lifecycle.c native/pw_videoout_ps5.c native/pw_data_mount.c
+@@ -200,14 +237,16 @@ objects+=("$build/obj/ps5log.o" "$build/obj/ps5log_ps5_net.o")
+     --stub "$build/import-stubs/libSceAgc.so" \
+     --stub "$build/import-stubs/libSceAgcDriver.so" \
+     --companion-sdk 0x08050001 --file-name eboot.elf
+-"$tool" self --sign --in "$build/eboot.elf" --out "$dist/eboot.bin" \
++"$tool" self --sign --in "$build/eboot.elf" --out "$dist/$binary" \
+     --magic 0x1D3D154F
+-# The console installer copies icon0.png into /user/app/<title> and aborts
+-# the whole registration if it is absent, so it is not optional.
+-[[ -f $root/sce_sys/icon0.png ]] || python3 "$root/tools/make_icon.py"
+-cp "$root/sce_sys/param.json" "$root/sce_sys/icon0.png" "$dist/sce_sys/"
+-cp "$foundation/runtime/libc.prx" "$dist/sce_module/libc.prx"
+-cp "$lapy_helper_elf" "$dist/lapy.elf"
++if [[ $in_title == 0 ]]; then
++    # The console installer copies icon0.png into /user/app/<title> and aborts
++    # the whole registration if it is absent, so it is not optional.
++    [[ -f $root/sce_sys/icon0.png ]] || python3 "$root/tools/make_icon.py"
++    cp "$root/sce_sys/param.json" "$root/sce_sys/icon0.png" "$dist/sce_sys/"
++    cp "$foundation/runtime/libc.prx" "$dist/sce_module/libc.prx"
++    cp "$lapy_helper_elf" "$dist/lapy.elf"
++fi
+ # PS5 PC Game Launcher (children, PEERS C39 P2): the loader of a program a game starts as a process of its own
+ # (native/child/pw_child.c), an ELF of its own that elfldr runs - beside the eboot, never part of it. The title
+ # reads it only with PW_CHILDREN=1 (native/pw_children_ps5.h). Runtime .26: it maps ntdll's unsigned ELF itself
+@@ -223,9 +262,13 @@ cp "$lapy_helper_elf" "$dist/lapy.elf"
+ # (exec fails with EACCES) and its loader refuses a PRX without it ("mount
+ # flag / attribute error"), so mark both here. An FTP upload may still reset
+ # the modes; docs/GETTING_STARTED.md says what to do then.
+-chmod 755 "$dist/eboot.bin" "$dist/sce_module/libc.prx"
+-if [[ -f $dev_conf ]]; then
+-    cp "$dev_conf" "$dist/dev.conf"
++if [[ $in_title == 1 ]]; then
++    chmod 755 "$dist/pw.bin"
++else
++    chmod 755 "$dist/eboot.bin" "$dist/sce_module/libc.prx"
++    if [[ -f $dev_conf ]]; then
++        cp "$dev_conf" "$dist/dev.conf"
++    fi
+ fi
+ 
+ # Every dynamic import in the linked ELF is reviewed, per the porting
+@@ -244,4 +287,4 @@ else
+     echo "llvm-readelf unavailable: dynamic-import review skipped" >&2
+ fi
+ 
+-sha256sum "$build/eboot.elf" "$dist/eboot.bin"
++sha256sum "$build/eboot.elf" "$dist/$binary"
+-- 
+2.55.0
+

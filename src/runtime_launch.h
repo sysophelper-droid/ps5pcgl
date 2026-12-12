@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Handing a game to prospero-win (PPSA99995) and learning how it ended
+/* Handing a game to prospero-win and learning how it ended
  * (docs/GAME_LAUNCH.md). The platform calls sit behind an injected backend
  * so the sequencing, fallbacks and journal are host-tested. */
 
@@ -25,7 +25,7 @@ typedef struct {
 } RuntimeLaunchParameters;
 
 enum {RUNTIME_ORIGIN_LIBRARY=0,RUNTIME_ORIGIN_TILE=1};
-enum {RUNTIME_METHOD_NONE=0,RUNTIME_METHOD_LNC=1,RUNTIME_METHOD_SYSTEM=2,RUNTIME_METHOD_PSFWD=3};
+enum {RUNTIME_METHOD_NONE=0,RUNTIME_METHOD_LNC=1,RUNTIME_METHOD_SYSTEM=2,RUNTIME_METHOD_PSFWD=3,RUNTIME_METHOD_LOADEXEC=4};
 
 typedef struct {
     void *context;
@@ -39,6 +39,7 @@ typedef struct {
     int (*psfwd_launch)(void *context,const char *title,int argc,const char *const *argv,uint32_t *stage,uint32_t codes[2]);
     uint64_t (*now)(void *context);                       /* UTC seconds */
     int (*random)(void *context,unsigned char *data,size_t size);
+    uint32_t (*load_exec)(void *context,const char *path,const char **argv); /* success never returns */
 } RuntimeLaunchBackend;
 /* Console backend (dynamic SystemService resolution as in Playden); NULL in
  * host/payload builds. */
@@ -50,10 +51,13 @@ typedef struct {
     char profile_sha256[65];          /* runtime_profile_install digest ("" unknown) */
     const char *runtime_title;        /* NULL = PPSA99995 */
     const char *return_title;         /* NULL = PPSA99587 */
+    const char *runtime_dir;          /* NULL = legacy title, otherwise LoadExec in our title */
+    void (*on_launch)(void *context,const char *session); /* before LoadExec or after LaunchApp accepts */
+    void *launch_context;
 } RuntimeLaunchRequest;
 typedef struct {
-    int accepted,queued,method;       /* method that accepted (RUNTIME_METHOD_*) */
-    uint32_t codes[3];                /* raw result per method (0 = not tried) */
+    int accepted,queued,method;       /* attempted LoadExec or accepting method (RUNTIME_METHOD_*) */
+    uint32_t codes[4];                /* raw result per method (0 = not tried) */
     uint32_t user_code;               /* foreground user lookup result */
     char session[37];                 /* uuid v4 */
 } RuntimeLaunchResult;
@@ -65,7 +69,10 @@ int runtime_launch_title_valid(const char *title);
  * unpatched runtime. Returns the word count, or -1. argv is NULL-terminated. */
 int runtime_launch_build_argv(uint32_t appid,int origin,const char *session,const char *return_title,
                               char storage[RUNTIME_LAUNCH_ARGS][RUNTIME_LAUNCH_ARG_SIZE],const char *argv[RUNTIME_LAUNCH_ARGS+1]);
-/* Journal + launch with fallbacks LncUtil -> SystemService -> psfwd.
+/* Once after data grant/root setup, before stores and workers: 1 private, 0 legacy,
+ * -1 migration blocked (diagnostic emitted). */
+int runtime_launch_init(void);
+/* Journal + LoadExec (success replaces the process), or legacy fallbacks LncUtil -> SystemService -> psfwd.
  * 0 accepted (expect to be closed), -1 refused (errno; result has codes). */
 int runtime_launch_start(const RuntimeLaunchBackend *backend,const RuntimeLaunchRequest *request,RuntimeLaunchResult *result);
 
@@ -86,7 +93,7 @@ typedef struct {
     char session[37];
     uint32_t appid;
     int origin,state,method,outcome;
-    uint32_t codes[3];
+    uint32_t codes[4];
     uint64_t started_at,ended_at;
     char profile_sha256[65];
 } RuntimeJournal;
@@ -122,7 +129,7 @@ typedef struct {
 } RuntimeSessionReport;
 /* Classify one session log text (first line PW_REPORT/1). Exposed for tests. */
 int runtime_session_classify(const char *text,size_t size,uint32_t appid,uint64_t not_before,RuntimeSessionReport *out);
-/* Search logs_dir (default /data/prospero-win/logs) newest first via next.txt
+/* Search logs_dir (default APP_PATH_PW_LOGS) newest first via next.txt
  * for the session of appid started at/after started_at. 0 (out->found tells), -1 IO. */
 int runtime_session_find(const char *logs_dir,uint32_t appid,uint64_t started_at,RuntimeSessionReport *out);
 /* After our app starts again: pending journal entry -> session log ->

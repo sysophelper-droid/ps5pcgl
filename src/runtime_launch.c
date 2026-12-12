@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Module(launch): Handing a game to prospero-win (PPSA99995) and learning how it ended | Przekazanie gry do prospero-win (PPSA99995) i odczyt sposobu zakończenia
+ * Module(launch): Wine host via LoadExec or legacy title, launch journal and session recovery | Host Wine przez LoadExec lub osobny tytuł, dziennik startu i odzyskiwanie sesji
  * Launch sequencing after Playden's TitleBackend (GPL-3.0-or-later, pattern
  * only) and the prospero-win argv/session-log contracts (LGPL-2.1-or-later). */
 #include "runtime_launch.h"
@@ -71,24 +71,56 @@ static void make_session(const RuntimeLaunchBackend *b,char out[37])
 }
 static uint64_t now_of(const RuntimeLaunchBackend *b){if(b&&b->now)return b->now(b->context);time_t t=time(NULL);return t>0?(uint64_t)t:0;}
 
+int runtime_launch_init(void)
+{
+    char app0[PATH],host[PATH],dir[PATH];struct stat st;
+    /* The host is found through /app0 or the first sandbox, else in the installed folder itself (after the grant
+     * /app0 is hidden and the console may use a later sandbox number); LoadExec still gets the literal /app0/pw.bin. */
+    int found=!app_paths_app0(app0,sizeof(app0))&&snprintf(host,sizeof(host),"%s/pw.bin",app0)<(int)sizeof(host)&&
+              !stat(host,&st)&&S_ISREG(st.st_mode);
+    if(!found)found=!stat(APP_PATHS_HOMEBREW "/" APP_PATHS_TITLE_ID "/pw.bin",&st)&&S_ISREG(st.st_mode);
+    /* Repair exec bits: a deploy over the web file manager may not set them (the old runtime check does the same). */
+    if(app_paths_root_kind()!=APP_ROOT_DATA||!found||
+       app_paths_build(APP_PATH_RUNTIME_PRIVATE,0,PS5PCGL_PRIVATE_RUNTIME_VERSION,dir,sizeof(dir))||
+       runtime_check(dir,RUNTIME_CHECK_PRIVATE|RUNTIME_CHECK_REPAIR_EXEC,NULL)!=RUNTIME_STATUS_OK)return app_paths_select_runtime(NULL);
+    return app_paths_select_runtime(PS5PCGL_PRIVATE_RUNTIME_VERSION);
+}
+
 int runtime_launch_start(const RuntimeLaunchBackend *b,const RuntimeLaunchRequest *q,RuntimeLaunchResult *out)
 {
     RuntimeLaunchResult local;RuntimeLaunchResult *r=out?out:&local;memset(r,0,sizeof(*r));
     if(!b||!q||!q->appid||(q->origin!=RUNTIME_ORIGIN_LIBRARY&&q->origin!=RUNTIME_ORIGIN_TILE)){errno=EINVAL;return -1;}
     const char *title=q->runtime_title?q->runtime_title:APP_PATHS_RUNTIME_TITLE_ID;
     if(!runtime_launch_title_valid(title)||(q->return_title&&!runtime_launch_title_valid(q->return_title))){errno=EINVAL;return -1;}
+    if(q->runtime_dir&&(!app_paths_runtime_valid(q->runtime_dir)||(q->return_title&&strcmp(q->return_title,APP_PATHS_TITLE_ID)))){errno=EINVAL;return -1;}
     make_session(b,r->session);
     char storage[RUNTIME_LAUNCH_ARGS][RUNTIME_LAUNCH_ARG_SIZE];const char *argv[RUNTIME_LAUNCH_ARGS+1];
     int argc=runtime_launch_build_argv(q->appid,q->origin,r->session,q->return_title,storage,argv);
     if(argc<0){errno=EINVAL;return -1;}
     RuntimeJournal j;memset(&j,0,sizeof(j));
     memcpy(j.session,r->session,sizeof(j.session));j.appid=q->appid;j.origin=q->origin;j.state=RUNTIME_STATE_LAUNCHING;
+    if(q->runtime_dir){
+        int n=snprintf(storage[argc],sizeof(storage[argc]),"runtime=%s",q->runtime_dir);
+        if(n<0||n>=RUNTIME_LAUNCH_ARG_SIZE){errno=E2BIG;return -1;}
+        argv[argc]=storage[argc];argv[argc+1]=NULL;
+        j.state=RUNTIME_STATE_LAUNCHED;j.method=RUNTIME_METHOD_LOADEXEC;
+    }
     j.started_at=now_of(b);
     if(memchr(q->profile_sha256,0,sizeof(q->profile_sha256))) memcpy(j.profile_sha256,q->profile_sha256,sizeof(j.profile_sha256));
     (void)runtime_journal_prune();
     /* The journal entry must exist before the system closes this app. */
     if(runtime_journal_write(&j)) {int error=errno;diag_emit(DIAG_RUNTIME_FAILED,501,error);errno=error;return -1;}
     diag_emit(DIAG_RUNTIME_STAGE,500,q->origin);
+    if(q->runtime_dir){
+        /* R1b: the sandbox path is for stat only. The literal /app0 path is mandatory. */
+        r->method=j.method;
+        if(b->load_exec&&q->on_launch)q->on_launch(q->launch_context,r->session);
+        diag_emit(DIAG_RUNTIME_STAGE,504,q->origin);
+        uint32_t code=b->load_exec?b->load_exec(b->context,"/app0/pw.bin",argv):0x80000001u;
+        r->codes[3]=j.codes[3]=code;j.state=RUNTIME_STATE_FAILED;j.outcome=RUNTIME_OUTCOME_START_FAILED;j.ended_at=now_of(b);
+        if(runtime_journal_write(&j))diag_emit(DIAG_RUNTIME_FAILED,502,errno);
+        diag_emit(DIAG_RUNTIME_FAILED,504,(int)code);errno=b->load_exec?EIO:ENOSYS;return -1;
+    }
     int32_t user=-1;
     r->user_code=b->foreground_user?b->foreground_user(b->context,&user):0x80000001u;
     int have_user=!r->user_code&&user>=0;
@@ -121,6 +153,7 @@ int runtime_launch_start(const RuntimeLaunchBackend *b,const RuntimeLaunchReques
     j.state=r->accepted?RUNTIME_STATE_LAUNCHED:RUNTIME_STATE_FAILED;
     if(!r->accepted) {j.ended_at=now_of(b);j.outcome=RUNTIME_OUTCOME_START_FAILED;}
     int journal=runtime_journal_write(&j),error=errno;
+    if(r->accepted&&q->on_launch)q->on_launch(q->launch_context,r->session);
     if(r->accepted) {diag_emit(DIAG_RUNTIME_STAGE,500+r->method,r->queued);if(journal)diag_emit(DIAG_RUNTIME_FAILED,502,error);return 0;}
     uint32_t last=r->codes[2]?r->codes[2]:r->codes[1]?r->codes[1]:r->codes[0]?r->codes[0]:r->user_code;
     diag_emit(DIAG_RUNTIME_FAILED,500,(int)last);
@@ -175,7 +208,7 @@ int runtime_launch_parse_return(int argc,char *const *argv,RuntimeReturnArgs *ou
 
 /* ---- journal ----------------------------------------------------------------------- */
 static const char *const states[]={"launching","launched","failed","ended"};
-static const char *const methods[]={"none","lnc","system","psfwd"};
+static const char *const methods[]={"none","lnc","system","psfwd","loadexec"};
 static const char *const outcomes[RUNTIME_OUTCOME_COUNT]={"unknown","clean","crash","no-frame","close-timeout","start-failed","no-log"};
 const char *runtime_outcome_name(int o){return o>=0&&o<RUNTIME_OUTCOME_COUNT?outcomes[o]:"unknown";}
 static int lookup(const char *const *names,int count,const char *value){for(int i=0;i<count;++i)if(!strcmp(names[i],value))return i;return -1;}
@@ -190,15 +223,16 @@ static int journal_dir(char out[PATH])
 int runtime_journal_write(const RuntimeJournal *j)
 {
     char dir[PATH],path[PATH],text[1024];size_t used=0;
-    if(!j||!session_valid(j->session)||!j->appid||j->state<0||j->state>3||j->method<0||j->method>3||j->outcome<0||j->outcome>=RUNTIME_OUTCOME_COUNT){errno=EINVAL;return -1;}
+    if(!j||!session_valid(j->session)||!j->appid||j->state<0||j->state>3||j->method<0||j->method>RUNTIME_METHOD_LOADEXEC||j->outcome<0||j->outcome>=RUNTIME_OUTCOME_COUNT){errno=EINVAL;return -1;}
     if(journal_dir(dir)||snprintf(path,sizeof(path),"%s/%s.json",dir,j->session)>=(int)sizeof(path)) return -1;
     int n=snprintf(text,sizeof(text),"{\"format\":\"ps5pcgl-launch/1\",\"session\":\"%s\",\"appid\":%u,\"origin\":\"%s\",\"profile_sha256\":",
                    j->session,j->appid,j->origin==RUNTIME_ORIGIN_TILE?"tile":"library");
     if(n<0||(size_t)n>=sizeof(text)){errno=E2BIG;return -1;}
     used=(size_t)n;
     if(runtime_json_put_string(text,sizeof(text),&used,j->profile_sha256)){errno=E2BIG;return -1;}
-    n=snprintf(text+used,sizeof(text)-used,",\"started_at\":%llu,\"state\":\"%s\",\"method\":\"%s\",\"codes\":[%u,%u,%u],\"ended_at\":%llu,\"outcome\":\"%s\"}\n",
-               (unsigned long long)j->started_at,states[j->state],methods[j->method],j->codes[0],j->codes[1],j->codes[2],
+    char extra[16]="";if(j->method==RUNTIME_METHOD_LOADEXEC)snprintf(extra,sizeof(extra),",%u",j->codes[3]);
+    n=snprintf(text+used,sizeof(text)-used,",\"started_at\":%llu,\"state\":\"%s\",\"method\":\"%s\",\"codes\":[%u,%u,%u%s],\"ended_at\":%llu,\"outcome\":\"%s\"}\n",
+               (unsigned long long)j->started_at,states[j->state],methods[j->method],j->codes[0],j->codes[1],j->codes[2],extra,
                (unsigned long long)j->ended_at,outcomes[j->outcome]);
     if(n<0||(size_t)n>=sizeof(text)-used){errno=E2BIG;return -1;}
     used+=(size_t)n;
@@ -220,11 +254,11 @@ static int journal_parse(const char *s,size_t n,RuntimeJournal *j)
     if(runtime_json_find(s,n,0,"started_at",&v)||runtime_json_u64(s,n,v,&j->started_at)) return -1;
     if(runtime_json_find(s,n,0,"ended_at",&v)||runtime_json_u64(s,n,v,&j->ended_at)) return -1;
     if(runtime_json_find(s,n,0,"state",&v)||runtime_json_string(s,n,v,text,sizeof(text))||(j->state=lookup(states,4,text))<0) return -1;
-    if(runtime_json_find(s,n,0,"method",&v)||runtime_json_string(s,n,v,text,sizeof(text))||(j->method=lookup(methods,4,text))<0) return -1;
+    if(runtime_json_find(s,n,0,"method",&v)||runtime_json_string(s,n,v,text,sizeof(text))||(j->method=lookup(methods,RUNTIME_METHOD_LOADEXEC+1,text))<0) return -1;
     if(runtime_json_find(s,n,0,"outcome",&v)||runtime_json_string(s,n,v,text,sizeof(text))||(j->outcome=lookup(outcomes,RUNTIME_OUTCOME_COUNT,text))<0) return -1;
     if(runtime_json_find(s,n,0,"codes",&v)||s[v]!='[') return -1;
     cursor=v;
-    for(unsigned i=0;i<3;++i){if(runtime_json_next(s,n,&cursor,&item)!=1||runtime_json_u64(s,n,item,&u)||u>0xffffffffu)return -1;j->codes[i]=(uint32_t)u;}
+    for(unsigned i=0;i<(j->method==RUNTIME_METHOD_LOADEXEC?4u:3u);++i){if(runtime_json_next(s,n,&cursor,&item)!=1||runtime_json_u64(s,n,item,&u)||u>0xffffffffu)return -1;j->codes[i]=(uint32_t)u;}
     return runtime_json_next(s,n,&cursor,&item)==0?0:-1;
 }
 int runtime_journal_read(const char *session,RuntimeJournal *j)
@@ -462,6 +496,9 @@ int sceSysmoduleLoadModuleInternal(uint32_t id);
 int sceSysmoduleGetModuleHandleInternal(uint32_t id,int32_t *handle);
 int sceKernelDlsym(int handle,const char *symbol,void **address);
 int sceUserServiceGetForegroundUser(int32_t *user);
+/* Same SystemService import as the native exit and the R1b probe. */
+int sceSystemServiceLoadExec(const char *path,const char **argv);
+static uint32_t native_load_exec(void *c,const char *path,const char **argv){(void)c;return (uint32_t)sceSystemServiceLoadExec(path,argv);}
 typedef uint32_t (*LncInit)(void);
 typedef uint32_t (*Launch)(const char *,const char **,RuntimeLaunchParameters *);
 static LncInit lnc_init;static Launch lnc_launch,system_launch;static int resolved;
@@ -509,7 +546,7 @@ static int native_random(void *c,unsigned char *data,size_t size)
     while(size){size_t chunk=size>256?256:size,got=chunk;if(sysctl(mib,2,data,&got,NULL,0)||!got||got>chunk)return -1;data+=got;size-=got;}
     return 0;
 }
-static const RuntimeLaunchBackend native={NULL,native_lnc_initialize,native_lnc_launch,native_system_launch,native_user,native_psfwd,native_now,native_random};
+static const RuntimeLaunchBackend native={NULL,native_lnc_initialize,native_lnc_launch,native_system_launch,native_user,native_psfwd,native_now,native_random,native_load_exec};
 const RuntimeLaunchBackend *runtime_launch_native_backend(void){return &native;}
 #else
 const RuntimeLaunchBackend *runtime_launch_native_backend(void){return NULL;}
