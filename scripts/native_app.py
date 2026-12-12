@@ -339,7 +339,7 @@ def release_zip():
     return target
 
 
-def build(log_host="", seconds=20, performance_probe=False, gpu=False, gpu_probe=False, release=False):
+def build(log_host="", seconds=20, performance_probe=False, gpu=False, gpu_probe=False, release=False, loadexec_probe=False):
     gpu = gpu or gpu_probe
     if release: log_host = ""   # docs/RELEASE.md: no address of this computer in a public build
     upstream = json.loads((VENDOR / "UPSTREAM.json").read_text())
@@ -347,7 +347,7 @@ def build(log_host="", seconds=20, performance_probe=False, gpu=False, gpu_probe
         if ps5.sha256(VENDOR / name) != digest:
             raise RuntimeError(f"Zmienione zrodlo narzedzia natywnego: {name}")
     ps5.build(log_host=log_host, screen_seconds=seconds, interactive=True, performance_probe=performance_probe,
-              variant="gpu-probe" if gpu_probe else "gpu" if gpu else "", release=release)
+              variant="gpu-probe" if gpu_probe else "gpu" if gpu else "", release=release, loadexec_probe=loadexec_probe)
     base = json.loads((ps5.DIST / "build-info.json").read_text())
     llvm, env = ps5.environment()
     import network_deps
@@ -689,6 +689,8 @@ def main():
     parser.add_argument("--cpu", action="store_true", help="Wariant zapasowy bez Vulkan (renderer CPU, osobny build id)")
     parser.add_argument("--gpu-probe", action="store_true", help="Wariant GPU z proba renderera (zadanie 59); implikuje --gpu")
     parser.add_argument("--timeout", type=int, default=180)
+    parser.add_argument("--loadexec-probe", action="store_true",
+                        help="Wariant testowy (docs/research/RUNTIME_PRIVATE.md R1): LoadExec do kopii /app0/pw.bin i z powrotem")
     parser.add_argument("--sign", choices=["a", "b"], default="b",
                         help="pkg: a = moduly podpisane przez native_app (jak instalacja folderowa), b = eboot.bin i libc.prx "
                              "podpisane przez LibProsperoPkg z surowych ELF (docs/PACKAGING.md §6)")
@@ -698,7 +700,7 @@ def main():
     if args.cpu and (args.gpu or args.gpu_probe): parser.error("--cpu wyklucza --gpu i --gpu-probe.")
     args.gpu = not args.cpu and not args.performance_probe   # GPU (RADV) by default since 2026-11-01 (PROGRESS.md item 60)
     if args.action == "build":
-        build(args.log_host, args.seconds, args.performance_probe, args.gpu, args.gpu_probe)
+        build(args.log_host, args.seconds, args.performance_probe, args.gpu, args.gpu_probe, loadexec_probe=args.loadexec_probe)
         return
     if args.action == "release":
         release_zip()
@@ -721,14 +723,14 @@ def main():
         route.connect((target, 9022))
         local = route.getsockname()[0]
     if args.action == "install":
-        build(local, args.seconds, gpu=args.gpu, gpu_probe=args.gpu_probe)
+        build(local, args.seconds, gpu=args.gpu, gpu_probe=args.gpu_probe, loadexec_probe=args.loadexec_probe)
         manifest_path = ps5.DIST / "installer-build-info.json"
         manifest = json.loads(manifest_path.read_text())
     elif args.action == "repair":
         manifest_path = build_repair(local)
         manifest = json.loads(manifest_path.read_text())
     elif args.action == "update":
-        build(local, args.seconds, gpu=args.gpu, gpu_probe=args.gpu_probe)
+        build(local, args.seconds, gpu=args.gpu, gpu_probe=args.gpu_probe, loadexec_probe=args.loadexec_probe)
         manifest_path = build_update(local)
         manifest = json.loads(manifest_path.read_text())
     elif args.action == "reregister":

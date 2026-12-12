@@ -187,7 +187,7 @@ def doctor():
 
 
 def build(log_host=None, log_port=9022, selftest=False, headless=False, screen_seconds=20, interactive=False, performance_probe=False,
-          variant="", release=False):
+          variant="", release=False, loadexec_probe=False):
     if log_host:
         log_host = str(ipaddress.IPv4Address(log_host))
     else:
@@ -231,6 +231,9 @@ def build(log_host=None, log_port=9022, selftest=False, headless=False, screen_s
     config = {"log_host": log_host, "log_port": log_port, "selftest": bool(selftest)}
     screen = {"enabled": not headless, "seconds": None if interactive else screen_seconds,
               "interactive": bool(interactive), "width": 1920, "height": 1080, "performance_probe": bool(performance_probe)}
+    if loadexec_probe:
+        # docs/research/RUNTIME_PRIVATE.md R1: a test build only, with its own build ID.
+        screen["loadexec_probe"] = True
     if variant:
         # Native GPU flavours (native_app.py --gpu/--gpu-probe) get their own build ID.
         screen["variant"] = str(variant)
@@ -246,7 +249,8 @@ def build(log_host=None, log_port=9022, selftest=False, headless=False, screen_s
         f'#define PS5PCGL_SCREEN_ENABLED {int(not headless)}\n'
         f'#define PS5PCGL_INTERACTIVE {int(bool(interactive))}\n'
         f'#define PS5PCGL_SCREEN_SECONDS {screen_seconds}\n'
-        f'#define PS5PCGL_PERF_PROBE {int(bool(performance_probe))}\n')
+        f'#define PS5PCGL_PERF_PROBE {int(bool(performance_probe))}\n'
+        f'#define PS5PCGL_LOADEXEC_PROBE {int(bool(loadexec_probe))}\n')
     candidate = BUILD / "ps5pcgl-hello.next.elf"
     sources = payload_sources(headless, interactive)
     args = [SDK / "bin/prospero-clang", "-std=c11", "-O2", "-g", "-Wall", "-Wextra", "-Werror",

@@ -55,6 +55,9 @@ int sceKernelSendNotificationRequest(int, notification_request *, size_t, int);
  *    850) and the app starts normally.
  * Failures only degrade: the stores report their own errors on screen. */
 /* Returns 1 when both data folders exist (item 67 conflict: shown in the start notification). */
+#if defined(PS5PCGL_LOADEXEC_PROBE) && PS5PCGL_LOADEXEC_PROBE
+void native_loadexec_probe(int argc, char **argv);
+#endif
 static int prepare_data_root(int argc, char **argv)
 {
     int granted = 0;
@@ -75,6 +78,9 @@ static int prepare_data_root(int argc, char **argv)
     memset(&report, 0, sizeof(report));
     if (download_prepare_root(granted, &report) < 0) diag_emit(DIAG_RUNTIME_FAILED, 101, errno);
     int conflict = report.rebrand.state == APP_REBRAND_CONFLICT;
+#if defined(PS5PCGL_LOADEXEC_PROBE) && PS5PCGL_LOADEXEC_PROBE
+    if (granted) native_loadexec_probe(argc, argv);   /* docs/research/RUNTIME_PRIVATE.md R1, test build only */
+#endif
     RuntimeReturnArgs back;
     memset(&back, 0, sizeof(back));
     if (runtime_launch_parse_return(argc, argv, &back) == 1)
