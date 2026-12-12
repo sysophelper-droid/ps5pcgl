@@ -86,13 +86,19 @@ def build(host=False):
     return SOURCE,archive
 
 
-def configuration(directory):
+# Public release (docs/RELEASE.md "Przed pierwszym wydaniem" 1): nothing of this computer - loopback, no service CA (the
+# legacy service backend is unused with PS5PCGL_BACKEND_NATIVE; its TLS setup then fails cleanly on the empty CA).
+RELEASE_NETWORK={'host':'127.0.0.1','tls_name':'127.0.0.1','dns_probe':'example.com','port':8443,'untrusted_port':8444,
+                 'slow_port':8445,'connect_timeout_ms':2000,'request_timeout_ms':5000}
+
+
+def configuration(directory,release=False):
     """Only public trust material enters the client build."""
     import ipaddress
-    if not (ROOT/'config/network.json').exists() or not (ROOT/'config/server-ca.pem').exists():
+    if not release and (not (ROOT/'config/network.json').exists() or not (ROOT/'config/server-ca.pem').exists()):
         raise RuntimeError('Brak config/network.json lub config/server-ca.pem (lokalne, nie w repozytorium) / missing local '
                            'network config: python3 scripts/service.py setup --host 127.0.0.1 --ps5 127.0.0.1')
-    config=json.loads((ROOT/'config/network.json').read_text())
+    config=dict(RELEASE_NETWORK) if release else json.loads((ROOT/'config/network.json').read_text())
     host=str(ipaddress.IPv4Address(config['host']))
     if config['tls_name']!=host: raise RuntimeError('Nazwa TLS musi odpowiadac skonfigurowanemu adresowi.')
     lines=['#define PS5PCGL_BACKEND_NATIVE 1']
@@ -103,7 +109,7 @@ def configuration(directory):
         value=config[key]
         if type(value) is not int or not 0<value<65536: raise RuntimeError('Nieprawidlowa konfiguracja sieci.')
         lines.append('#define PS5PCGL_'+name+' '+str(value))
-    ca=(ROOT/'config/server-ca.pem').read_text()
+    ca='' if release else (ROOT/'config/server-ca.pem').read_text()
     if len(ca)>8192 or 'PRIVATE KEY' in ca: raise RuntimeError('Nieprawidlowy publiczny certyfikat CA.')
     lines.append('#define PS5PCGL_SERVICE_CA '+json.dumps(ca))
     directory.mkdir(parents=True,exist_ok=True)

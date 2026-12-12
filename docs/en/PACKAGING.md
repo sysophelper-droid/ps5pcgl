@@ -61,8 +61,8 @@ Rules:
 - Contents: exactly the app's package files (`PACKAGE_FILES`: `eboot.bin`, `sce_module/libc.prx`, `sce_sys/icon0.png`,
   `pic0.dds`, `pic1.dds`, `param.json`, `lapy.elf`, `psfwd/…`), copied into a clean folder `build/pkg-stage`; each file is
   checked against its hash in `dist/native-build-info.json`.
-- Identifiers from `param.json`: Title ID `PPSA99587`, Content ID `UP9000-PPSA99587_00-PS5STEAM00000001` (unchanged since the
-  first version — the same tile as the folder install), `contentVersion` from the app version ([VERSIONING.md](VERSIONING.md)).
+- Identifiers from `param.json`: Title ID `PPSA99587`, Content ID `XX0000-PPSA99587_00-PS5PCGL000000001` (since 1.2.13; before
+  `UP9000-PPSA99587_00-PS5STEAM00000001` with Sony's prefix; the same Title ID and tile as the folder install), `contentVersion` from the app version ([VERSIONING.md](VERSIONING.md)).
 - Package version (`NN.NN`, required by the format): `MAJOR.MINOR` of the app version (1.0.0 → `01.00`). The patch number is
   in the file name and in `contentVersion`.
 

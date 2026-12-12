@@ -19,7 +19,7 @@ wersji = migracja). Projekt: `docs/research/DESIGN_H.md` §4 i decyzje §0a. Kod
 | Prefiksy payloadów pldmgr, nazwy ELF w `dist/` | `ps5steam{diag,install,update,…}`, `ps5steam-*.elf` | `ps5pcgl{…}`, `ps5pcgl-*.elf`; stare wpisy `ps5steam…` nadal liczą się do limitu dwóch wersji i są sprzątane |
 | Dziennik startu gier | `ps5steam-launch/1` | zapis `ps5pcgl-launch/1`, odczyt obu |
 | User-Agent (Steam CDN, transport, SteamGridDB) | `PS5Steam/1` | `PS5PCGameLauncher/1` |
-| Title ID / contentId | `PPSA99587`, `UP9000-PPSA99587_00-PS5STEAM00000001` | **bez zmian** (nowy Title ID = nowa aplikacja, nowe przyznanie `/data`) |
+| Title ID / contentId | `PPSA99587`, `UP9000-PPSA99587_00-PS5STEAM00000001` | Title ID **bez zmian** (nowy Title ID = nowa aplikacja, nowe przyznanie `/data`); contentId od 1.2.13 `XX0000-PPSA99587_00-PS5PCGL000000001` (bez prefiksu Sony, [RELEASE.md](RELEASE.md)) |
 
 ## Co celowo zostaje (decyzje nocy, do przeglądu rano)
 

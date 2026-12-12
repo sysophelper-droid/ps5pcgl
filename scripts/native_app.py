@@ -317,14 +317,37 @@ def build_presence(env, tls_source, tls_archive):
             *["src/" + name for name in PRESENCE_SOURCES]], "embedded_in": "eboot.bin", "pldmgr": False}
 
 
-def build(log_host="", seconds=20, performance_probe=False, gpu=False, gpu_probe=False):
+def release_zip():
+    """Public release (docs/RELEASE.md): a build without this computer's addresses, packed as PPSA99587-<version>.zip
+    with the PPSA99587/ folder at the top (prosperostore.net), plus its SHA-256 line."""
+    import zipfile
+    package = build(gpu=True, release=True)   # the default GPU (RADV) variant, as on the console
+    version = (ROOT / "VERSION").read_text().strip()
+    source = ps5.DIST / TITLE
+    out = ps5.DIST / "release"; out.mkdir(exist_ok=True)
+    target = out / f"{TITLE}-{version}.zip"
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+        for path in sorted(source.rglob("*")):
+            if path.is_file():
+                info = zipfile.ZipInfo(f"{TITLE}/{path.relative_to(source).as_posix()}", (2026, 1, 1, 0, 0, 0))
+                info.external_attr = (0o755 if path.name.endswith((".bin", ".elf")) else 0o644) << 16
+                info.compress_type = zipfile.ZIP_DEFLATED
+                z.writestr(info, path.read_bytes())
+    digest = ps5.sha256(target)
+    (out / f"{TITLE}-{version}.zip.sha256").write_text(f"{digest}  {target.name}\n")
+    print(f"Wydanie {version} / {package.get('build_id', '?') if isinstance(package, dict) else '?'}: {target} ({target.stat().st_size} B, sha256 {digest})")
+    return target
+
+
+def build(log_host="", seconds=20, performance_probe=False, gpu=False, gpu_probe=False, release=False):
     gpu = gpu or gpu_probe
+    if release: log_host = ""   # docs/RELEASE.md: no address of this computer in a public build
     upstream = json.loads((VENDOR / "UPSTREAM.json").read_text())
     for name, digest in upstream["files_sha256"].items():
         if ps5.sha256(VENDOR / name) != digest:
             raise RuntimeError(f"Zmienione zrodlo narzedzia natywnego: {name}")
     ps5.build(log_host=log_host, screen_seconds=seconds, interactive=True, performance_probe=performance_probe,
-              variant="gpu-probe" if gpu_probe else "gpu" if gpu else "")
+              variant="gpu-probe" if gpu_probe else "gpu" if gpu else "", release=release)
     base = json.loads((ps5.DIST / "build-info.json").read_text())
     llvm, env = ps5.environment()
     import network_deps
@@ -654,7 +677,7 @@ def build_reregister(log_host, mode):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["build", "install", "capture", "repair", "update", "reregister", "pkg"])
+    parser.add_argument("action", choices=["build", "install", "capture", "repair", "update", "reregister", "pkg", "release"])
     parser.add_argument("--mode", choices=sorted(REREGISTER_MODES), default="meta",
                         help="reregister: meta (odswiezenie metadanych), full (SMP uninstall + ponowna rejestracja), "
                              "restore (przywrocenie kopii); docs/REBRAND.md")
@@ -676,6 +699,9 @@ def main():
     args.gpu = not args.cpu and not args.performance_probe   # GPU (RADV) by default since 2026-11-01 (PROGRESS.md item 60)
     if args.action == "build":
         build(args.log_host, args.seconds, args.performance_probe, args.gpu, args.gpu_probe)
+        return
+    if args.action == "release":
+        release_zip()
         return
     if args.action == "pkg":
         # Distribution package (docs/PACKAGING.md): without a log host (no UDP diagnostics to this Mac); a --diagnostic

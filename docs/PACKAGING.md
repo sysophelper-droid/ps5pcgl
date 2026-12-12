@@ -62,8 +62,8 @@ Zasady:
 - Zawartość: dokładnie pliki pakietu aplikacji (`PACKAGE_FILES`: `eboot.bin`, `sce_module/libc.prx`, `sce_sys/icon0.png`,
   `pic0.dds`, `pic1.dds`, `param.json`, `lapy.elf`, `psfwd/…`), skopiowane do czystego katalogu `build/pkg-stage`; każdy plik
   jest sprawdzany z sumą z `dist/native-build-info.json`.
-- Identyfikatory z `param.json`: Title ID `PPSA99587`, Content ID `UP9000-PPSA99587_00-PS5STEAM00000001` (bez zmian od pierwszej
-  wersji — ten sam kafelek co instalacja folderowa), `contentVersion` z wersji aplikacji ([VERSIONING.md](VERSIONING.md)).
+- Identyfikatory z `param.json`: Title ID `PPSA99587`, Content ID `XX0000-PPSA99587_00-PS5PCGL000000001` (od 1.2.13; wcześniej
+  `UP9000-PPSA99587_00-PS5STEAM00000001` z prefiksem Sony; ten sam Title ID i kafelek co instalacja folderowa), `contentVersion` z wersji aplikacji ([VERSIONING.md](VERSIONING.md)).
 - Wersja pakietu (`NN.NN`, wymagana przez format): `MAJOR.MINOR` wersji aplikacji (1.0.0 → `01.00`). Numer poprawki jest
   w nazwie pliku i w `contentVersion`.
 

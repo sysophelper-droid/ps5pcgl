@@ -41,9 +41,10 @@ adresów piszemy `$PS5_HOST` i `$LOG_HOST`.
 
 ## Przed pierwszym wydaniem
 
-1. Build wydania bez adresów tego komputera: neutralny `config/network.json` (`127.0.0.1`), bez `--log-host`
-   (dziś adres z `config/network.json` jest wkompilowany w `network_config.h`).
-2. `contentId` w `packaging/sce_sys/param.json` bez prefiksu `UP9000` (prefiks Sony).
+1. ~~Build wydania bez adresów tego komputera~~ — `python3 scripts/native_app.py release`: bez `--log-host`, konfiguracja
+   sieci `127.0.0.1` i bez lokalnego CA (`network_deps.RELEASE_NETWORK`), wynik `dist/release/PPSA99587-<wersja>.zip`
+   z folderem `PPSA99587/` na górze i plik `.sha256`.
+2. ~~`contentId` bez prefiksu `UP9000`~~ — od 1.2.13 `XX0000-PPSA99587_00-PS5PCGL000000001`.
 3. Runtime pobierany przez aplikację, z własnym Title ID zamiast `PPSA99995` z upstreamu (osobny etap).
 4. ~~Runtime `.33`: przypięcie forka po zmianie wektorów testowych łatki 0084~~ — zrobione w `0.2.0-ps5steam.33`
    ([RUNTIME_33.md](RUNTIME_33.md)).

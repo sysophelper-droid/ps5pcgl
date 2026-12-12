@@ -187,7 +187,7 @@ def doctor():
 
 
 def build(log_host=None, log_port=9022, selftest=False, headless=False, screen_seconds=20, interactive=False, performance_probe=False,
-          variant=""):
+          variant="", release=False):
     if log_host:
         log_host = str(ipaddress.IPv4Address(log_host))
     else:
@@ -257,7 +257,7 @@ def build(log_host=None, log_port=9022, selftest=False, headless=False, screen_s
     if interactive:
         import network_deps
         tls_source,tls_archive=network_deps.build()
-        network_deps.configuration(BUILD)
+        network_deps.configuration(BUILD, release=release)
         args += ["-I", tls_source / "include", "-I", ROOT / "src", '-DMBEDTLS_CONFIG_FILE="tls_config.h"',
                  tls_archive, "-lSceNet", "-lSceRandom"]
     run(args, env=env, cwd=ROOT)

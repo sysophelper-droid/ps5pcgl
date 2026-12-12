@@ -45,7 +45,9 @@ class FakeCdn:
     def __init__(self,handler,cert='server'):
         self.handler=handler;self.connections=0;self.requests=[];self.errors=[];self.lock=threading.Lock();self.stop=False
         self.ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);self.ctx.load_cert_chain(ROOT/'.local/service'/f'{cert}.pem',ROOT/'.local/service'/f'{cert}.key')
-        self.sock=socket.socket();self.sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);self.sock.bind(('127.0.0.1',0));self.sock.listen(8);self.sock.settimeout(0.1)
+        # Backlog 32 (was 8): up to 16 fetchers connect at once after a restart; an overflowing queue made the client
+        # reconnect and the keep-alive count of test_crash_mid_download_resumes_from_the_journal fail (2026-12-12).
+        self.sock=socket.socket();self.sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);self.sock.bind(('127.0.0.1',0));self.sock.listen(32);self.sock.settimeout(0.1)
         self.port=self.sock.getsockname()[1];self.threads=[];self.acceptor=threading.Thread(target=self.accept,daemon=True);self.acceptor.start()
 
     def accept(self):

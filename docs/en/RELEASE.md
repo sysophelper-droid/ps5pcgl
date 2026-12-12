@@ -41,9 +41,10 @@ documentation writes `$PS5_HOST` and `$LOG_HOST` instead of addresses.
 
 ## Before the first release
 
-1. A release build without this computer's addresses: a neutral `config/network.json` (`127.0.0.1`), no `--log-host`
-   (today the address from `config/network.json` is compiled into `network_config.h`).
-2. `contentId` in `packaging/sce_sys/param.json` without the `UP9000` prefix (Sony's prefix).
+1. ~~A release build without this computer's addresses~~ — `python3 scripts/native_app.py release`: no `--log-host`, a
+   `127.0.0.1` network configuration and no local CA (`network_deps.RELEASE_NETWORK`), result
+   `dist/release/PPSA99587-<version>.zip` with the `PPSA99587/` folder at the top and a `.sha256` file.
+2. ~~`contentId` without the `UP9000` prefix~~ — since 1.2.13 `XX0000-PPSA99587_00-PS5PCGL000000001`.
 3. The runtime downloaded by the app, with an own Title ID instead of upstream's `PPSA99995` (a separate stage).
 4. ~~Runtime `.33`: pin the fork after the changed test vectors of patch 0084~~ — done in `0.2.0-ps5steam.33`
    ([RUNTIME_33.md](RUNTIME_33.md)).
