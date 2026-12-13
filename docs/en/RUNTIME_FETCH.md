@@ -4,8 +4,8 @@
 
 Status: **implemented and verified on the host 2026-12-13** (`src/release_fetch.c`, `src/runtime_fetch.c`, pin
 `src/runtime_pin_data.h`, `scripts/runtime_build.py publish`; tests `tests/test_runtime_fetch.py` 28/28, ASan/UBSan, commit
-`93b17d6`). On the console — not verified yet ([RUNTIME_FETCH_VERIFICATION.md](RUNTIME_FETCH_VERIFICATION.md)). Plan:
-[NIGHT_PLAN_2026-12-13.md](NIGHT_PLAN_2026-12-13.md) stage 1a; background: [research/RUNTIME_PRIVATE.md](research/RUNTIME_PRIVATE.md),
+`93b17d6`). On the console — not verified yet (RUNTIME_FETCH_VERIFICATION.md). Plan:
+NIGHT_PLAN_2026-12-13.md stage 1a; background: research/RUNTIME_PRIVATE.md,
 [RELEASE.md](RELEASE.md) ("Before the first release", item 3).
 
 ## 1. Purpose

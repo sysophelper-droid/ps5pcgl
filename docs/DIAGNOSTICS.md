@@ -200,7 +200,7 @@ Bez AppID, PackageID, SteamID i nazw. Tabela i interpretacja: `docs/research/STE
 
 ## Pobieranie runtime'u i aktualizacja aplikacji
 
-Zdarzenia `runtime.stage` (INFO) i `runtime.failed` (ERROR), kody 1000+ (2026-12-13, [NIGHT_PLAN_2026-12-13.md](NIGHT_PLAN_2026-12-13.md)).
+Zdarzenia `runtime.stage` (INFO) i `runtime.failed` (ERROR), kody 1000+ (2026-12-13, NIGHT_PLAN_2026-12-13.md).
 Bez ścieżek, nazw plików, adresów URL i treści notatek wydania — tylko stałe kody, liczby i numery błędów.
 
 | Kod | Zdarzenie | Znaczenie (`error`) |

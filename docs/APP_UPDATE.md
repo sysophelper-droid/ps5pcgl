@@ -4,7 +4,7 @@
 
 Stan: **zaimplementowane i sprawdzone na hoście 2026-12-13** (`src/app_update.c`, wspólne pobieranie `src/release_fetch.c`;
 testy `tests/test_app_update.py` 24/24, ASan/UBSan, commit `93b17d6`). Na konsoli — niesprawdzone
-([APP_UPDATE_VERIFICATION.md](APP_UPDATE_VERIFICATION.md)). Plan: [NIGHT_PLAN_2026-12-13.md](NIGHT_PLAN_2026-12-13.md)
+(APP_UPDATE_VERIFICATION.md). Plan: NIGHT_PLAN_2026-12-13.md
 etap 1b. Projekt, stany i ograniczenia opisuje też nagłówek `src/app_update.h`.
 
 ## 1. Cel i UI

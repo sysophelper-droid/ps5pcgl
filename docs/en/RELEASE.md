@@ -45,8 +45,22 @@ documentation writes `$PS5_HOST` and `$LOG_HOST` instead of addresses.
    `127.0.0.1` network configuration and no local CA (`network_deps.RELEASE_NETWORK`), result
    `dist/release/PPSA99587-<version>.zip` with the `PPSA99587/` folder at the top and a `.sha256` file.
 2. ~~`contentId` without the `UP9000` prefix~~ — since 1.2.13 `XX0000-PPSA99587_00-PS5PCGL000000001`.
-3. The runtime downloaded by the app, with an own Title ID instead of upstream's `PPSA99995` (a separate stage).
+3. ~~The runtime downloaded by the app, with an own Title ID instead of upstream's `PPSA99995`~~ — built (1.3.0), the console
+   trial is pending: the runtime inside title `PPSA99587` (`pw.bin` in the app zip), download from the
+   `runtime-0.2.0-ps5steam.36` release ([RUNTIME_FETCH.md](RUNTIME_FETCH.md)), app self-update ([APP_UPDATE.md](APP_UPDATE.md)).
 4. ~~Runtime `.33`: pin the fork after the changed test vectors of patch 0084~~ — done in `0.2.0-ps5steam.33`
    ([RUNTIME_33.md](RUNTIME_33.md)).
 5. `python3 scripts/leak_scan.py` without findings, `make test` green, a check of a clone with only the tracked files.
+   State 2026-12-13 (1.3.1 tree): scanner 0 findings; `make test` on the 1.3.0 tree — 2594 tests, 12 failures, all
+   pre-existing: 11 from runtime `.36` not being pinned (empty `eboot_build_id`), and the twelfth,
+   `test_runtime23.Runtime23Children.test_project_scripts`, expects an obsolete hard-coded command copying `pw_child.elf`
+   from `dist/PPSA99995` (the build script now copies from `$dist`) — that one keeps failing after the pin too; so
+   `make test` is not green until the pin, nor after it without fixing the test. Clone with only the tracked files:
+   `93b17d6` (a separate worktree: scanner 0, that stage's tests 62/62) and a clean clone of `a8b3959` (without `.local/`) —
+   the CI steps passed: `modules_map.py --check`, `docs_parity.py` (120 pairs, 0 mismatches), `i18n.py check` 100/100,
+   `leak_scan.py` on 1382 files — 0 findings.
 6. A 512×512 icon, a one-sentence description, release notes, tag `vX.Y.Z` and the `.zip` `PPSA99587-X.Y.Z.zip`.
+   State 2026-12-13: tag, zip and notes ready as drafts (`v1.3.0`, `v1.3.1` prerelease, `runtime-0.2.0-ps5steam.36`),
+   unpublished; `sce_sys/icon0.png` in the 1.3.0 zip is a 512×512 PNG, 12 893 B; the repository description on GitHub is
+   set (one sentence: "Homebrew for a jailbroken PS5 that runs Windows PC games you own from Steam, Epic Games, GOG and local
+   folders.").

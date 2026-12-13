@@ -198,7 +198,7 @@ No AppID, PackageID, SteamID or names. Table and interpretation: `docs/research/
 
 ## Runtime download and app update
 
-Events `runtime.stage` (INFO) and `runtime.failed` (ERROR), codes 1000+ (2026-12-13, [NIGHT_PLAN_2026-12-13.md](NIGHT_PLAN_2026-12-13.md)).
+Events `runtime.stage` (INFO) and `runtime.failed` (ERROR), codes 1000+ (2026-12-13, NIGHT_PLAN_2026-12-13.md).
 No paths, file names, URLs or release-note text — only fixed codes, numbers and error numbers.
 
 | Code | Event | Meaning (`error`) |

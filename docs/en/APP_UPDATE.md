@@ -4,7 +4,7 @@
 
 Status: **implemented and verified on the host 2026-12-13** (`src/app_update.c`, shared download `src/release_fetch.c`;
 tests `tests/test_app_update.py` 24/24, ASan/UBSan, commit `93b17d6`). On the console — not verified yet
-([APP_UPDATE_VERIFICATION.md](APP_UPDATE_VERIFICATION.md)). Plan: [NIGHT_PLAN_2026-12-13.md](NIGHT_PLAN_2026-12-13.md)
+(APP_UPDATE_VERIFICATION.md). Plan: NIGHT_PLAN_2026-12-13.md
 stage 1b. The design, states and limits are also described in the header `src/app_update.h`.
 
 ## 1. Purpose and UI

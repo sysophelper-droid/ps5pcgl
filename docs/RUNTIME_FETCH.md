@@ -4,8 +4,8 @@
 
 Stan: **zaimplementowane i sprawdzone na hoście 2026-12-13** (`src/release_fetch.c`, `src/runtime_fetch.c`, przypięcie
 `src/runtime_pin_data.h`, `scripts/runtime_build.py publish`; testy `tests/test_runtime_fetch.py` 28/28, ASan/UBSan, commit
-`93b17d6`). Na konsoli — niesprawdzone ([RUNTIME_FETCH_VERIFICATION.md](RUNTIME_FETCH_VERIFICATION.md)). Plan:
-[NIGHT_PLAN_2026-12-13.md](NIGHT_PLAN_2026-12-13.md) etap 1a; tło: [research/RUNTIME_PRIVATE.md](research/RUNTIME_PRIVATE.md),
+`93b17d6`). Na konsoli — niesprawdzone (RUNTIME_FETCH_VERIFICATION.md). Plan:
+NIGHT_PLAN_2026-12-13.md etap 1a; tło: research/RUNTIME_PRIVATE.md,
 [RELEASE.md](RELEASE.md) („Przed pierwszym wydaniem”, poz. 3).
 
 ## 1. Cel
