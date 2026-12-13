@@ -95,7 +95,9 @@ int runtime_launch_start(const RuntimeLaunchBackend *b,const RuntimeLaunchReques
     if(q->runtime_dir&&(!app_paths_runtime_valid(q->runtime_dir)||(q->return_title&&strcmp(q->return_title,APP_PATHS_TITLE_ID)))){errno=EINVAL;return -1;}
     make_session(b,r->session);
     char storage[RUNTIME_LAUNCH_ARGS][RUNTIME_LAUNCH_ARG_SIZE];const char *argv[RUNTIME_LAUNCH_ARGS+1];
-    int argc=runtime_launch_build_argv(q->appid,q->origin,r->session,q->return_title,storage,argv);
+    /* In-title host: a game a Home tile started comes back to the app too (2026-12-13), which settles the session at once
+     * (playtime, Cloud) and stays open; ending the title from a tile session left the shell refusing later tile starts. */
+    int argc=runtime_launch_build_argv(q->appid,q->runtime_dir?RUNTIME_ORIGIN_LIBRARY:q->origin,r->session,q->return_title,storage,argv);
     if(argc<0){errno=EINVAL;return -1;}
     RuntimeJournal j;memset(&j,0,sizeof(j));
     memcpy(j.session,r->session,sizeof(j.session));j.appid=q->appid;j.origin=q->origin;j.state=RUNTIME_STATE_LAUNCHING;

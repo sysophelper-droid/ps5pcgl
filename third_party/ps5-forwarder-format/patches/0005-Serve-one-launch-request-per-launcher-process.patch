@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 13 Dec 2026 00:00:00 +0000
+Subject: [PATCH 5/5] Serve one launch request per launcher process
+
+A launcher process that once started PS5 PC Game Launcher's title is
+refused (0x80940033) at every later request, also with SkipLaunchCheck,
+while a fresh process is accepted (FW 13.60, 2026-12-13). The launcher
+now ends after answering one request (a probe connection does not
+count), so the forwarder starts a new one through elfldr for each tile.
+
+Origin: https://github.com/heydemoura/ps5-forwarder-format @ 22e8762ad7dbd01e18bd8c0e95f86461fdf8aaf4
+SPDX-License-Identifier: GPL-3.0-or-later
+---
+diff --git a/launcher/launcher.c b/launcher/launcher.c
+index 236b816..cbc2dfb 100644
+--- a/launcher/launcher.c
++++ b/launcher/launcher.c
+@@ -84,6 +84,9 @@ int sceSystemServiceLaunchApp(const char *title_id, char *const argv[],
+                               struct launch_param *param);
+ 
+ static int g_log = -1;
++// One request per process: a caller that once started PS5 PC Game Launcher is refused (0x80940033) every later time,
++// even with SkipLaunchCheck, while a fresh process is accepted (FW 13.60); the forwarder starts a new launcher per tile.
++static int g_served;
+ 
+ static void log_line(const char *format, ...)
+ {
+@@ -155,6 +158,7 @@ static void write_all(int fd, const unsigned char *buffer, size_t size)
+ 
+ static void reply(int fd, uint32_t stage, int32_t first_rc, int32_t second_rc, int32_t user)
+ {
++    g_served = 1;
+     unsigned char out[REPLY_SIZE];
+     memset(out, 0, sizeof(out));
+     put_u32(out + 0x00, MAGIC);
+@@ -313,5 +317,10 @@ int main(void)
+         }
+         serve(client);
+         close(client);
++        if (g_served)
++            break;
+     }
++    log_line("request served; this launcher ends (one request per process)");
++    close(server);
++    return 0;
+ }

@@ -84,7 +84,8 @@ class RuntimeLaunchTests(unittest.TestCase):
 
     def test_loadexec_journals_before_exec_and_every_return_is_failure(self):
         folder='/data/ps5pcgamelauncher-runtime/pw-0.2.0-ps5steam.36'
-        for origin,word,code in [(0,'return=PPSA99587',0x80020001),(1,'exit=1',0)]:
+        # 2026-12-13: a tile start (origin 1) comes back to the app too in the in-title model; the journal keeps origin tile.
+        for origin,word,code in [(0,'return=PPSA99587',0x80020001),(1,'return=PPSA99587',0)]:
             r=self.start((2<<28)|7,origin,'--dir='+folder,'--no-user','--exec='+str(code))
             self.assertEqual((r['rc'],r['method'],r['accepted'],r['queued'],r['before_exec']),(-1,4,0,0,1))
             self.assertEqual(r['calls'],[{'fn':'load_exec','title':'/app0/pw.bin',
