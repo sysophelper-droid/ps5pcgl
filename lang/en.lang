@@ -1317,6 +1317,8 @@ runtime.fetch.confirm.repair_body = Checking every file of runtime {version} tak
 runtime.fetch.confirm.repair_button = Repair
 runtime.fetch.notice.installed = Runtime installed — restart the app
 runtime.fetch.notice.failed = The runtime download failed — see Settings > Runtime
+# 1.4.2: the job finished with no restart needed (only the prefix template was added)
+runtime.fetch.notice.ready = Runtime ready — you can start the game
 
 bridge.cloud_name.steam = Steam Cloud
 bridge.cloud_name.epic = Epic Cloud

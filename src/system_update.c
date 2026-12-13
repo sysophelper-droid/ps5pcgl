@@ -49,9 +49,12 @@ static void ready_locked(void)
     if(state_ready)return;
     const RuntimeFetchPin *p=runtime_fetch_pin();
     state.feature=UI_FEATURE_READY;
-    if(p){snprintf(state.rt_version,sizeof(state.rt_version),"%s",p->version?p->version:"");state.rt_zip=p->zip_size;state.rt_unpacked=p->unpacked;}
+    if(p)snprintf(state.rt_version,sizeof(state.rt_version),"%s",p->version?p->version:"");
+    runtime_fetch_needed(&state.rt_zip,&state.rt_unpacked);
     state_ready=1;
 }
+/* 1.4.2: the sizes shown are what a download job would fetch now (the template alone when only it is missing). */
+static void needed_locked(void){runtime_fetch_needed(&state.rt_zip,&state.rt_unpacked);}
 static int writes_locked(void)
 {
     return state.job==UI_SYS_CMD_RUNTIME||state.job==UI_SYS_CMD_REPAIR||state.job==UI_SYS_CMD_INSTALL||state.job==UI_SYS_CMD_ROLLBACK;
@@ -98,6 +101,7 @@ void system_update_startup(int resume_result,int runtime_state)
     pthread_mutex_lock(&lock);
     ready_locked();
     state.rt_state=runtime_state<0?UI_RTF_UNAVAILABLE:runtime_state<4?runtime_map[runtime_state]:UI_RTF_CORRUPT;
+    needed_locked();
     if(resume_result==APP_UPDATE_RESUME_CLEANUP)sdiag(DIAG_RUNTIME_STAGE,1134,0);   /* leftovers only: retried, games go on */
     else if(resume_result<0){
         /* A real failure: the restart is offered (it runs the resume again); from the second start in a row with the same
@@ -126,7 +130,7 @@ static void runtime_status(void)
     RuntimeFetchStatus s;memset(&s,0,sizeof(s));   /* in_recovery was set when the job was created */
     int rc=runtime_fetch_status(RUNTIME_FETCH_QUICK,&s);
     pthread_mutex_lock(&lock);
-    in_recovery=0;state.rt_state=rc<0?UI_RTF_UNAVAILABLE:rc<4?runtime_map[rc]:UI_RTF_CORRUPT;
+    in_recovery=0;state.rt_state=rc<0?UI_RTF_UNAVAILABLE:rc<4?runtime_map[rc]:UI_RTF_CORRUPT;needed_locked();
     pthread_mutex_unlock(&lock);
 }
 /* The commit point of the runtime (STAGE_COMMIT) and of the app swap (STAGE_SWAP): under the lock that accepts a cancel - a
@@ -154,13 +158,14 @@ static void runtime_job(unsigned flags)
     pthread_mutex_lock(&lock);
     /* Installed or repaired: used from the next start only (the runtime is selected once, before any worker exists). A check
      * that found nothing to do changed no file: no restart. A failure after the commit point: its recovery runs at start. */
-    if(!rc){state.rt_state=UI_RTF_OK;state.rt_error=0;state.rt_error_class=0;if(r.downloaded)restart_locked(UI_RESTART_RUNTIME);}
+    /* The template alone (1.4.2) is read by every launch from its folder: no restart for it. */
+    if(!rc){state.rt_state=UI_RTF_OK;state.rt_error=0;state.rt_error_class=0;if(r.downloaded&&r.parts!=RUNTIME_FETCH_PART_TEMPLATE)restart_locked(UI_RESTART_RUNTIME);}
     else if(rc==RELEASE_FETCH_E_CANCELLED){state.rt_state=UI_RTF_CANCELLED;state.rt_error=(int16_t)rc;state.rt_error_class=UI_SYSERR_CANCELLED;++state.cancelled_seq;}
     else{
         state.rt_state=UI_RTF_FAILED;state.rt_error=(int16_t)rc;state.rt_error_class=(uint8_t)system_update_error_class(0,rc,0,r.http_status);
         if(committing)restart_locked(UI_RESTART_RUNTIME);
     }
-    state.rt_stage=(uint8_t)r.stage;state.rt_done=state.rt_total=0;
+    state.rt_stage=(uint8_t)r.stage;state.rt_done=state.rt_total=0;needed_locked();
     pthread_mutex_unlock(&lock);
 }
 static void prev_read(void)

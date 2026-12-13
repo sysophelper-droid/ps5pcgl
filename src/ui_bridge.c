@@ -1351,7 +1351,8 @@ static void system_poll(UiBridge *b)
     if (cancelled) { b->system_cancelled_seen = y->cancelled_seq; notice(b, UI_NOTICE_CANCELLED); }
     else {
         if (b->system_rt_seen == UI_RTF_RUNNING && y->rt_state != UI_RTF_RUNNING)
-            notice(b, y->rt_state == UI_RTF_OK ? UI_NOTICE_RUNTIME_INSTALLED : UI_NOTICE_RUNTIME_FAILED);
+            notice(b, y->rt_state != UI_RTF_OK ? UI_NOTICE_RUNTIME_FAILED :   /* 1.4.2: the template alone needs no restart */
+                      y->restart_pending & UI_RESTART_RUNTIME ? UI_NOTICE_RUNTIME_INSTALLED : UI_NOTICE_RUNTIME_READY);
         if ((b->system_up_seen == UI_UPD_INSTALLING || b->system_up_seen == UI_UPD_ROLLING_BACK) && y->up_state == UI_UPD_JOB_FAILED) notice(b, UI_NOTICE_UPDATE_FAILED);
     }
     if (b->system_up_seen == UI_UPD_CHECKING && y->up_state != UI_UPD_CHECKING) {

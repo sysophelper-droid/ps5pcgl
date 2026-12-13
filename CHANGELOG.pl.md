@@ -2,6 +2,11 @@
 
 [English version](CHANGELOG.md)
 
+## 1.4.2 (2026-12-13)
+
+- Poprawka (zgłoszenie #1): gry nie zatrzymują się już na „Sprawdzanie gry i runtime'u” z komunikatem „Brak szablonu środowiska Windows dla tej wersji runtime” na konsolach, na których runtime pobrała aplikacja. Szablon prefiksu Wine jest teraz osobnym zasobem wydania runtime'u z przypiętą sumą SHA-256 (`ps5pcgl-template-0.2.0-ps5steam.36.zip`), który instaluje „Pobierz runtime”; bez niego runtime jest uznawany za niepełny.
+- Gdy runtime jest już pobrany, pobierany jest tylko szablon (ok. 131 MB), bez ponownego pobierania runtime'u i bez ponownego uruchamiania aplikacji. Ustawienia → Runtime i pytanie przy „Graj” pokazują rozmiar, który naprawdę trzeba pobrać.
+
 ## 1.4.0 (2026-12-13)
 
 - Repozytorium zawiera prawdziwy `contentVersion` w `packaging/sce_sys/param.json` i ikonę aplikacji `packaging/sce_sys/icon0.png` — katalogi homebrew (ProsperoStore) czytają je z tagu wydania.

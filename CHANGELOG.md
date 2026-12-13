@@ -2,6 +2,11 @@
 
 [Wersja polska](CHANGELOG.pl.md)
 
+## 1.4.2 (2026-12-13)
+
+- Fix (issue #1): games no longer stop at "Checking the game and runtime" with "No Windows environment template for this runtime version" on consoles where the runtime was downloaded by the app. The Wine prefix template is now a separate, SHA-256 pinned asset of the runtime release (`ps5pcgl-template-0.2.0-ps5steam.36.zip`) that "Download runtime" installs; the runtime counts as incomplete without it.
+- If the runtime is already downloaded, only the template (about 131 MB) is fetched, without a second runtime download and without an app restart. Settings → Runtime and the prompt on "Play" show the size that actually has to be downloaded.
+
 ## 1.4.0 (2026-12-13)
 
 - The repository carries the real `contentVersion` in `packaging/sce_sys/param.json` and the app icon `packaging/sce_sys/icon0.png`: homebrew catalogues (ProsperoStore) read them from the release tag.
