@@ -93,6 +93,8 @@ class FakeEpic(FakeServer):
     def __init__(self, certs, cloud=None):
         self.builds = {}         # appName -> Build
         self.requests = []       # (host, method, path, query)
+        self.probes = []
+        self.probe_delay = {}
         self.cdn_faults = []     # (host, path prefix, status) consumed once each
         self.delay = 0.0
         self.refuse = set()      # appNames the assets API answers 403
@@ -112,8 +114,10 @@ class FakeEpic(FakeServer):
             return super().handle(tls, method, target, headers, body)
         path, _, query = target.partition('?')
         with self.mlock:
-            self.requests.append((host, method, path, query, headers.get('authorization')))
-            fault = next((f for f in self.cdn_faults if f[0] == host and path.startswith(f[1])), None)
+            probe = 'range' in headers
+            records = self.probes if probe else self.requests
+            records.append((host, method, path, query, headers.get('authorization')))
+            fault = next((f for f in self.cdn_faults if not probe and f[0] == host and path.startswith(f[1])), None)
             if fault: self.cdn_faults.remove(fault)
         if fault: return tls.sendall(response(fault[2], b'busy', ['Connection: close'], reason='Busy'))
         if host == LAUNCHER:
@@ -124,7 +128,8 @@ class FakeEpic(FakeServer):
             app = parts[13]
             if app in self.refuse or app not in self.builds: return tls.sendall(response(403 if app in self.refuse else 404, b'{}', ['Connection: close']))
             return tls.sendall(response(200, json.dumps(self.assets(app)).encode(), ['Content-Type: application/json', 'Connection: close']))
-        if self.delay and '/Chunks' in path: time.sleep(self.delay)
+        delay = self.probe_delay.get(host, 0) if probe else self.delay
+        if delay and '/Chunks' in path: time.sleep(delay)
         for app, b in self.builds.items():
             base = '/Builds/Org/o-test/%s/default/' % app
             if not path.startswith(base): continue

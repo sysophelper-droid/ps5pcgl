@@ -114,6 +114,7 @@ typedef struct {
     unsigned (*base_count)(void *ctx);
     int (*decode)(void *ctx,const EpicManifest *m,uint32_t c,const unsigned char *data,size_t size,unsigned char *window,size_t capacity,size_t *out);
     int (*renew)(void *ctx,atomic_int *cancel);
+    unsigned (*chunk_base_count)(void *ctx,const EpicManifest *m,uint32_t c);
     size_t max_window;                         /* largest window accepted (0 = EPIC_CHUNK_MAX_WINDOW) */
 } EpicChunkSource;
 typedef struct {
@@ -125,12 +126,19 @@ typedef struct {
     const EpicManifest *const *others;unsigned other_count; /* target manifests of the other packages: their files are never removed */
     const EpicAssets *assets;                  /* CDN bases and chunk keys (Epic; NULL with a source) */
     const EpicChunkSource *source;             /* NULL = Epic CDN (assets); else chunks of another provider (GOG) */
+    void (*cdn_prepare)(void *ctx,const EpicManifest *m,uint32_t c,const EpicAssets *a,const EpicChunkSource *s,
+                        char manual[128],char automatic[128]);   /* initiating thread, before downloads */
+    void (*cdn_failed)(void *ctx,const char *host);               /* worker thread */
     unsigned workers;                          /* 1..EPIC_INSTALL_WORKERS (0 = 4) */
     size_t buffer_budget;                      /* bytes for chunk buffers (each worker: compressed + window) */
     uint64_t reserve;                          /* free space kept beyond INSTALL_SPACE_RESERVE (console reserve) */
     atomic_int *cancel;
     EpicInstallProgressFn progress;void *ctx;  /* caller's thread, at most every ~200 ms and at phase changes */
 } EpicPackageSpec;
+/* Provider mirror locations for the install and short benchmarks. Paths can contain secrets. */
+unsigned epic_install_cdn_count(const EpicManifest *m,uint32_t c,const EpicAssets *a,const EpicChunkSource *s);
+int epic_install_cdn_location(const EpicManifest *m,uint32_t c,const EpicAssets *a,const EpicChunkSource *s,
+                              unsigned base,char host[128],char *path,size_t cap);
 /* Plan, download, verify and commit one package. On EPIC_INSTALL_OK the files match target, the stored manifest is
  * target and the commit marker "commit-<pkg>" still exists (the caller saves the record, then epic_install_commit_done).
  * Any failure keeps the journal and staged data for the next run (the same target continues where it stopped). */

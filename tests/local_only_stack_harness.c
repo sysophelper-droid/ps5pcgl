@@ -66,12 +66,18 @@ int download_install_table(DownloadManager *d,uint32_t *revision,InstallScanEntr
 }
 unsigned download_installed(DownloadManager *d,uint32_t *appids,unsigned capacity){(void)d;if(!installed_appid||!capacity)return 0;appids[0]=installed_appid;return 1;}
 static int dm_refuse(void){++dm_calls;errno=ENOSYS;return -1;}
+#include "download_updates_stub.h"
 int download_enqueue_install(DownloadManager *d,uint32_t appid,uint32_t target,const char *name){(void)d;(void)appid;(void)target;(void)name;return dm_refuse();}
 int download_enqueue_update(DownloadManager *d,uint32_t appid){(void)d;(void)appid;return dm_refuse();}
 int download_enqueue_verify(DownloadManager *d,uint32_t appid){(void)d;(void)appid;return dm_refuse();}
 int download_enqueue_uninstall(DownloadManager *d,uint32_t appid){(void)d;(void)appid;return dm_refuse();}
 int download_enqueue_move(DownloadManager *d,uint32_t appid,uint32_t target){(void)d;(void)appid;(void)target;return dm_refuse();}
 int download_enqueue_named(DownloadManager *d,uint32_t appid,int op,uint32_t dest,unsigned flags,const char *name){(void)d;(void)appid;(void)op;(void)dest;(void)flags;(void)name;return dm_refuse();}
+int download_offline_refresh(DownloadManager *d){(void)d;return -1;}
+unsigned download_offline_rows(DownloadManager *d,OfflineRow *rows,unsigned cap,int *scanning){
+ (void)d;(void)rows;(void)cap;if(scanning)*scanning=0;return 0;
+}
+int download_enqueue_offline(DownloadManager *d,uint32_t source,uint32_t target){(void)d;(void)source;(void)target;return -1;}
 int download_enqueue_local(DownloadManager *d,uint32_t appid,int op,uint32_t target,const char *name){(void)d;(void)appid;(void)op;(void)target;(void)name;return dm_refuse();}
 int download_enqueue_local_ex(DownloadManager *d,uint32_t appid,int op,uint32_t target,const char *name,unsigned flags){(void)flags;return download_enqueue_local(d,appid,op,target,name);}
 int download_enqueue_uninstall_ex(DownloadManager *d,uint32_t appid,unsigned flags){(void)flags;return download_enqueue_uninstall(d,appid);}   /* docs/GAME_DATA_CLEANUP.md */

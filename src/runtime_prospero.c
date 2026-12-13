@@ -1089,7 +1089,8 @@ int runtime_profile_render(const RuntimeLaunchSpec *s,uint32_t caps,char *out,si
     char exe_only[260];int base=wd?runtime_windows_path_at(wd,NULL,exe_only,sizeof(exe_only)):runtime_windows_path(s->install_dir,NULL,exe_only,sizeof(exe_only));
     if(base) return base;
     if(!strcmp(exe,exe_only)) return RUNTIME_E_EXECUTABLE;
-    if(s->working_dir[0]) {
+    if(s->working_dir_root) strcpy(cwd,exe_only);
+    else if(s->working_dir[0]) {
         rc=wd?runtime_windows_path_at(wd,s->working_dir,cwd,sizeof(cwd)):runtime_windows_path(s->install_dir,s->working_dir,cwd,sizeof(cwd));
         if(rc) return rc==RUNTIME_E_EXECUTABLE?RUNTIME_E_WORKING_DIR:rc;
     } else {

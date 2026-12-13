@@ -324,6 +324,19 @@ int game_preset_store_save(const char *dir,const GamePresetSet *set){
 static int join(char *out,size_t capacity,const char *a,const char *b){
  int n=snprintf(out,capacity,"%s/%s",a,b);if(n<0||(size_t)n>=capacity){out[0]=0;errno=ENAMETOOLONG;return -1;}return 0;
 }
+/* "<mount>/ps5pcgamelauncher" and "<mount>/" GAME_PRESET_DIR are real directories (lstat: never a link - a drive can be
+ * prepared on a PC, and a link would send an export or an import off it). create: made when missing; dir: the presets folder.
+ * 0 or -1 errno (ENOENT, ELOOP, ENOTDIR). */
+static int preset_dirs(const char *mount,int create,char *dir,size_t capacity){
+ static const char *const levels[]={"ps5pcgamelauncher",GAME_PRESET_DIR};
+ for(unsigned i=0;i<2;++i){struct stat st;
+  if(join(dir,capacity,mount,levels[i]))return -1;
+  if(lstat(dir,&st)){if(errno!=ENOENT||!create||(mkdir(dir,0755)&&errno!=EEXIST)||lstat(dir,&st))return -1;}
+  if(S_ISLNK(st.st_mode)){errno=ELOOP;return -1;}
+  if(!S_ISDIR(st.st_mode)){errno=ENOTDIR;return -1;}
+ }
+ return 0;
+}
 static int write_all(int fd,const unsigned char *p,size_t n){
  while(n){ssize_t w=write(fd,p,n);if(w<0){if(errno==EINTR)continue;return -1;}if(!w){errno=EIO;return -1;}p+=w;n-=(size_t)w;}
  return 0;
@@ -336,8 +349,7 @@ int game_preset_export(const char *mount,const GamePresetExchange *x,uint32_t pr
  unsigned char *buf=memory_alloc(GAME_PRESET_FILE_MAX);size_t size=0;
  if(!buf){errno=ENOMEM;return -1;}
  int rc=game_preset_exchange_encode(x,buf,GAME_PRESET_FILE_MAX,&size),error=errno,fd=-1;
- if(!rc&&(join(dir,sizeof(dir),mount,"ps5pcgamelauncher")||(mkdir(dir,0755)&&errno!=EEXIST)||join(dir,sizeof(dir),mount,GAME_PRESET_DIR)||
-          (mkdir(dir,0755)&&errno!=EEXIST)||join(full,sizeof(full),mount,rel)||join(tmp,sizeof(tmp),dir,".preset.tmp"))){rc=-1;error=errno;}
+ if(!rc&&(preset_dirs(mount,1,dir,sizeof(dir))||join(full,sizeof(full),mount,rel)||join(tmp,sizeof(tmp),dir,".preset.tmp"))){rc=-1;error=errno;}
  if(!rc&&(fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW,0644))<0){rc=-1;error=errno;}
  if(fd>=0){
   if(write_all(fd,buf,size)||fsync(fd)){rc=-1;error=errno;}
@@ -367,6 +379,7 @@ int game_preset_import_read(const char *mount,const char *path,GamePresetExchang
  char full[1024];struct stat st;
  if(!mount||mount[0]!='/'||!path||!x||!relative_ok(path)){errno=EINVAL;return -1;}
  if(join(full,sizeof(full),mount,path))return -1;
+ if(strchr(path,'/')){char dir[1024];if(preset_dirs(mount,0,dir,sizeof(dir)))return -1;}   /* never through a linked folder */
  int fd=open(full,O_RDONLY|O_NOFOLLOW);
  if(fd<0)return -1;
  if(fstat(fd,&st)){int error=errno;close(fd);errno=error;return -1;}
@@ -380,7 +393,7 @@ int game_preset_import_read(const char *mount,const char *path,GamePresetExchang
 }
 static void scan_dir(const char *mount,uint32_t target,const char *sub,GamePresetFileInfo *out,unsigned capacity,unsigned *count){
  char dir[1024];DIR *d;struct dirent *e;
- if(sub?join(dir,sizeof(dir),mount,sub):snprintf(dir,sizeof(dir),"%s",mount)<0)return;
+ if(sub?(strcmp(sub,GAME_PRESET_DIR)?join(dir,sizeof(dir),mount,sub):preset_dirs(mount,0,dir,sizeof(dir))):snprintf(dir,sizeof(dir),"%s",mount)<0)return;
  if(!(d=opendir(dir)))return;
  GamePresetExchange *x=memory_alloc(sizeof(*x));
  for(unsigned seen=0;x&&*count<capacity&&seen<4096&&(e=readdir(d));++seen){

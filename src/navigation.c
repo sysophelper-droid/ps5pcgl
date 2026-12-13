@@ -28,7 +28,7 @@ const char *nav_title(unsigned view)
         I18N_NAV_VIEW_STORAGE,I18N_NAV_VIEW_SEARCH,I18N_NAV_VIEW_MENU,I18N_NAV_VIEW_OPTIONS,I18N_NAV_VIEW_INSTALL,I18N_NAV_VIEW_DOWNLOADS,
         I18N_NAV_VIEW_CONFIRM,I18N_NAV_VIEW_CONTROLS,I18N_NAV_VIEW_KEY_PICK,I18N_NAV_VIEW_CLOUD,I18N_NAV_VIEW_LAUNCH,I18N_NAV_VIEW_GAME_PROFILE,
         I18N_NAV_VIEW_PICK,I18N_NAV_VIEW_RUNTIME,I18N_NAV_VIEW_TEXT,I18N_NAV_VIEW_COVER,I18N_NAV_VIEW_EPIC,I18N_NAV_VIEW_ACCOUNTS,
-        I18N_NAV_VIEW_META,I18N_NAV_VIEW_GOG};
+        I18N_NAV_VIEW_META,I18N_NAV_VIEW_GOG,I18N_UPDATES_TITLE,I18N_CDN_TITLE};
     _Static_assert(sizeof(names)/sizeof(names[0])==NAV_VIEW_COUNT,"one title per view");
     return i18n_text(view<NAV_VIEW_COUNT?names[view]:I18N_NAV_VIEW_START);
 }
@@ -49,7 +49,7 @@ static int list_view(unsigned view)
 {
     return view==NAV_MAIN_MENU||view==NAV_CONTEXT||view==NAV_INSTALL||view==NAV_GAME||view==NAV_DOWNLOADS||
            view==NAV_SETTINGS||view==NAV_PROFILE||view==NAV_CLOUD||view==NAV_LAUNCH||view==NAV_GAME_PROFILE||view==NAV_PICK||
-           view==NAV_RUNTIME||view==NAV_COVER||view==NAV_EPIC||view==NAV_ACCOUNTS||view==NAV_META||view==NAV_GOG;
+           view==NAV_RUNTIME||view==NAV_COVER||view==NAV_EPIC||view==NAV_ACCOUNTS||view==NAV_META||view==NAV_GOG||view==NAV_UPDATES||view==NAV_CDN;
 }
 static unsigned current_focus(const Navigation *s){return s->view==NAV_MENU?s->selected:s->exit_choice;}
 unsigned nav_current_focus(const Navigation *s){return s?current_focus(s):0;}
@@ -156,7 +156,8 @@ void nav_keys(Navigation *s,unsigned count)
 void nav_list(Navigation *s,unsigned count)
 {
     if(!s)return;
-    s->list_count=count>NAV_LIST_LIMIT?NAV_LIST_LIMIT:count;
+    unsigned limit=s->view==NAV_UPDATES||s->view==NAV_CDN?NAV_GRID_LIMIT:NAV_LIST_LIMIT;
+    s->list_count=count>limit?limit:count;
     s->list_owner=s->view;
     if(s->ui2&&list_view(s->view))s->exit_choice=clamp_focus(s,s->view,s->exit_choice);
     if(s->ui2&&s->view==NAV_LOGIN&&s->list_count&&s->exit_choice>=s->list_count)s->exit_choice=2;   /* the sync row left (signed out) */

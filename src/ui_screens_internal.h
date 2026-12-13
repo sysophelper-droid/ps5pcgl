@@ -29,6 +29,7 @@ void ui_scr_login(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overl
 void ui_scr_connection(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);
 void ui_scr_network(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);
 void ui_scr_storage(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);
+void ui_scr_cdn(UiCanvas *c, const UiFrameInput *in, int overlay);
 void ui_scr_settings(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);
 void ui_scr_search(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);
 void ui_scr_profile(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);

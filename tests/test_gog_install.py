@@ -115,7 +115,7 @@ class Deps:
 class FakeGog:
     def __init__(self, certs, build, deps):
         self.build, self.deps, self.old = build, deps, []
-        self.requests, self.lock = [], threading.Lock()
+        self.requests, self.probes, self.lock = [], [], threading.Lock()
         self.faults = []            # (host, path prefix, status) consumed once
         self.link_calls, self.stale_links = 0, 0   # the first stale_links secure links hand out an expired signature (sig1)
         self.expire = False                        # chunks accept only sig2 signatures
@@ -164,8 +164,10 @@ class FakeGog:
     def route(self, method, target, headers):
         host = headers.get('host'); path, _, query = target.partition('?')
         with self.lock:
-            self.requests.append((host, path, query, headers.get('authorization')))
-            fault = next((f for f in self.faults if f[0] == host and path.startswith(f[1])), None)
+            probe = 'range' in headers
+            records = self.probes if probe else self.requests
+            records.append((host, path, query, headers.get('authorization')))
+            fault = next((f for f in self.faults if not probe and f[0] == host and path.startswith(f[1])), None)
             if fault: self.faults.remove(fault)
         if fault: return fault[2], b'busy'
         b, d = self.build, self.deps

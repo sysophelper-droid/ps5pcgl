@@ -35,6 +35,7 @@
 struct SteamCdn{
  SteamTLS *tls;atomic_int *cancelled;
  char host[128];unsigned port,connect_ms,header_ms,body_ms,retry_after;
+ uint64_t probe_deadline;
  int any_path;                 /* steam_cdn_create_host: any absolute path (Epic CDN) */
  SteamCdnStats stats;
  char header[CDN_HEADER_LIMIT+1];
@@ -50,9 +51,12 @@ static int token_char(char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||digit(c
 
 /* ---------------------------------------------------------------- connection */
 static void drop(SteamCdn *c){if(c->tls){steam_tls_destroy(c->tls);c->tls=NULL;}}
+static uint64_t io_deadline(const SteamCdn *c,unsigned ms){
+ uint64_t end=np_milliseconds()+ms;return c->probe_deadline&&c->probe_deadline<end?c->probe_deadline:end;
+}
 static int open_connection(SteamCdn *c){
  c->tls=steam_tls_create(c->cancelled);if(!c->tls)return STEAM_IO_LIMIT;
- int rc=steam_tls_open(c->tls,c->host,c->port,np_milliseconds()+c->connect_ms);
+ int rc=steam_tls_open(c->tls,c->host,c->port,io_deadline(c,c->connect_ms));
  if(rc){drop(c);return rc;}
  ++c->stats.connections;return 0;
 }
@@ -184,7 +188,7 @@ static int exchange(SteamCdn *c,const char *path,const CdnTarget *t,int *started
  char request[CDN_PATH_LIMIT+320];
  int n=snprintf(request,sizeof(request),"GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: PS5PCGameLauncher/1\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n\r\n",path,c->host);
  if(n<0||(size_t)n>=sizeof(request)){mbedtls_platform_zeroize(request,sizeof(request));return STEAM_IO_LIMIT;}
- uint64_t deadline=np_milliseconds()+c->header_ms;
+ uint64_t deadline=io_deadline(c,c->header_ms);
  /* The path may carry a manifest request code or a CDN auth token (?token): wipe the copy. */
  int rc=steam_tls_write(c->tls,request,(size_t)n,deadline);mbedtls_platform_zeroize(request,sizeof(request));if(rc)return rc;
  if((rc=read_head(c,deadline,started)))return rc;
@@ -192,7 +196,7 @@ static int exchange(SteamCdn *c,const char *path,const CdnTarget *t,int *started
  c->retry_after=r.retry_after;
  if(r.status<200)return STEAM_IO_PROTOCOL; /* no Expect sent; interim/upgrade responses are not valid here */
  *t->status=r.status;*keep=!r.close;
- int empty=r.status==204||r.status==304;uint64_t body_deadline=np_milliseconds()+c->body_ms;
+ int empty=r.status==204||r.status==304;uint64_t body_deadline=io_deadline(c,c->body_ms);
  if(r.status<300){
   if(r.encoded)return STEAM_IO_PROTOCOL;
   if(empty){if(!t->into&&!(*t->body=memory_alloc(1)))return STEAM_IO_LIMIT;*t->size=0;return 0;}
@@ -232,6 +236,41 @@ int steam_cdn_get(SteamCdn *c,const char *path,size_t limit,unsigned char **body
 }
 int steam_cdn_get_into(SteamCdn *c,const char *path,unsigned char *buffer,size_t capacity,size_t *size,int *status){
  CdnTarget t={1,buffer,capacity,NULL,size,status};return perform(c,path,&t);
+}
+/* Probe body: streamed into a sink (never stored), at most STEAM_CDN_PROBE_BYTES; *got counts what arrived. 0 = the whole
+ * response (or the byte limit) was read; STEAM_IO_TIMEOUT = the deadline passed while bytes were still coming. */
+static int probe_body(SteamCdn *c,const CdnResponse *r,uint64_t deadline,uint64_t *got){
+ unsigned char sink[16384];uint64_t left=r->has_length?r->length:0;int rc=0;
+ for(;;){
+  if(*got>=STEAM_CDN_PROBE_BYTES)return 0;
+  if(!left){if(r->has_length)return 0;if((rc=chunk_size(c,&left,deadline)))return rc;if(!left)return 0;}
+  size_t n=left>sizeof(sink)?sizeof(sink):(size_t)left;if(n>STEAM_CDN_PROBE_BYTES-*got)n=(size_t)(STEAM_CDN_PROBE_BYTES-*got);
+  rc=steam_tls_read(c->tls,sink,n,deadline);if(rc<=0)return rc?rc:STEAM_IO_ERROR;
+  *got+=(uint64_t)rc;left-=(uint64_t)rc;c->stats.body_bytes+=(uint64_t)rc;
+  if(!r->has_length&&!left&&(rc=chunk_end(c,deadline)))return rc;
+ }
+}
+uint32_t steam_cdn_probe(SteamCdn *c,const char *path,unsigned ms){
+ if(!c||!ms||!valid_path(c,path)||atomic_load(c->cancelled))return 0;
+ uint64_t start=np_milliseconds(),sent=0,got=0;c->probe_deadline=start+ms;drop(c);++c->stats.requests;
+ int rc=open_connection(c),started=0;
+ if(!rc){
+  char request[CDN_PATH_LIMIT+320];
+  int n=snprintf(request,sizeof(request),"GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: PS5PCGameLauncher/1\r\nAccept: */*\r\nAccept-Encoding: identity\r\n"
+                 "Range: bytes=0-" STEAM_CDN_PROBE_LAST "\r\nConnection: close\r\n\r\n",path,c->host);
+  if(n<0||(size_t)n>=sizeof(request))rc=STEAM_IO_LIMIT;
+  else{sent=np_milliseconds();rc=steam_tls_write(c->tls,request,(size_t)n,c->probe_deadline);}
+  mbedtls_platform_zeroize(request,sizeof(request));   /* the path may carry a CDN token */
+  CdnResponse r;
+  if(!rc&&!(rc=read_head(c,c->probe_deadline,&started))&&!(rc=parse_head(c->header,&r))){
+   if((r.status!=200&&r.status!=206)||r.encoded||(!r.has_length&&!r.chunked))rc=STEAM_IO_PROTOCOL;
+   else rc=probe_body(c,&r,c->probe_deadline,&got);
+  }
+ }
+ uint64_t end=np_milliseconds();c->probe_deadline=0;drop(c);
+ /* A complete response counts; a cut-off one only with enough bytes for a rate (slow links still get a number). */
+ if((rc&&!(rc==STEAM_IO_TIMEOUT&&got>=STEAM_CDN_PROBE_MIN))||!got||!sent)return 0;
+ uint64_t elapsed=end-sent,rate=got*1000ull/(elapsed?elapsed:1);return rate>UINT32_MAX?UINT32_MAX:(uint32_t)rate;
 }
 int steam_cdn_manifest_path(uint32_t depot,uint64_t gid,uint64_t code,char *out,size_t capacity){
  if(!out||!capacity||!depot||!gid){errno=EINVAL;return -1;}

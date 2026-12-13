@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Module(launch): Persistent per-game profile: executable, arguments, runtime options | Trwały profil gry: plik startowy, argumenty, opcje runtime */
 #include "game_profile.h"
+#include "local_batch.h"
 #include "diagnostics.h"
 #include "game_id.h"
 #include "i18n_code.h"
@@ -267,10 +268,13 @@ int game_profile_runtime_default(const GameRuntimeOptions *r){
  return r&&!r->desktop_width&&!r->desktop_height&&!r->scaling&&!r->view&&!r->show_fps&&!r->cpu&&!r->thread_scheduling&&
   !r->shared_input&&!r->fast_clock&&!r->env_count;
 }
-static int detected_ok(const GameProfileDetected *d){
+static int launch_path_ok(uint32_t appid,const char *path,size_t cap){
+ return path_ok(path,cap,1)||(GAME_ID_PROVIDER(appid)==PROVIDER_LOCAL&&path_ok(path,cap,0)&&local_batch_name(path));
+}
+static int detected_ok(uint32_t appid,const GameProfileDetected *d){
  return d->arch<=64&&(d->arch==0||d->arch==32||d->arch==64)&&d->graphics<=GAME_GRAPHICS_D3D12&&d->drm<=GAME_DRM_UNSUPPORTED&&
   d->compat<=GAME_COMPAT_UNSUPPORTED&&d->reason<=GAME_REASON_USER&&d->steamstub_variant<=STEAMSTUB_UNKNOWN&&d->confidence<=2&&
-  d->role<=PE_ROLE_TOOL&&path_ok(d->executable,sizeof(d->executable),1)&&utf8_text(d->arguments,sizeof(d->arguments),0)&&
+  d->role<=PE_ROLE_TOOL&&launch_path_ok(appid,d->executable,sizeof(d->executable))&&utf8_text(d->arguments,sizeof(d->arguments),0)&&
   path_ok(d->working_dir,sizeof(d->working_dir),0)&&utf8_text(d->note,sizeof(d->note),0)&&note_valid(&d->note_code);
 }
 int game_profile_validate(const GameProfile *p){
@@ -285,9 +289,9 @@ int game_profile_validate(const GameProfile *p){
     !p->mouse_speed||p->mouse_speed>20000)goto bad;
  for(int i=0;i<GAME_PROFILE_BUTTONS;++i)if(!binding_valid(p->buttons[i]))goto bad;
  for(int i=0;i<GAME_PROFILE_STICK_KEYS;++i)if(!binding_valid(p->stick_keys[i]))goto bad;
- if(!path_ok(p->executable,sizeof(p->executable),1)||!path_ok(p->working_dir,sizeof(p->working_dir),0)||
+ if(!launch_path_ok(p->appid,p->executable,sizeof(p->executable))||!path_ok(p->working_dir,sizeof(p->working_dir),0)||
     !path_ok(p->unwrapped,sizeof(p->unwrapped),1)||!utf8_text(p->arguments,sizeof(p->arguments),0)||
-    !utf8_text(p->compat_note,sizeof(p->compat_note),0)||!note_valid(&p->compat_code)||!detected_ok(&p->detected)||!runtime_ok(&p->runtime))goto bad;
+    !utf8_text(p->compat_note,sizeof(p->compat_note),0)||!note_valid(&p->compat_code)||!detected_ok(p->appid,&p->detected)||!runtime_ok(&p->runtime))goto bad;
  if(!memchr(p->wine_channels,0,sizeof(p->wine_channels))||(p->wine_channels[0]&&!prospero_winedebug_check(p->wine_channels)))goto bad;
  return 0;
 bad:errno=EINVAL;return -1;
@@ -300,7 +304,7 @@ int game_profile_apply_detection(GameProfile *p,const GameDetection *d){
  if(!p||!d){errno=EINVAL;return -1;}
  GameProfileDetected x;memset(&x,0,sizeof(x));
  if(d->launch){
-  if(path_ok(d->launch->executable,sizeof(d->launch->executable),1))copy_text(x.executable,sizeof(x.executable),d->launch->executable);
+  if(launch_path_ok(p->appid,d->launch->executable,sizeof(d->launch->executable)))copy_text(x.executable,sizeof(x.executable),d->launch->executable);
   if(utf8_text(d->launch->arguments,sizeof(d->launch->arguments),0))copy_text(x.arguments,sizeof(x.arguments),d->launch->arguments);
   if(path_ok(d->launch->working_dir,sizeof(d->launch->working_dir),0))copy_text(x.working_dir,sizeof(x.working_dir),d->launch->working_dir);
   x.confidence=d->launch->confidence<=2?d->launch->confidence:0;x.role=d->launch->role<=PE_ROLE_TOOL?d->launch->role:PE_ROLE_TOOL;
@@ -361,7 +365,7 @@ static void follow_executable(GameProfile *p){
  copy_text(p->working_dir,sizeof(p->working_dir),detected?x->working_dir:"");
 }
 int game_profile_set_executable(GameProfile *p,const char *path,uint8_t arch){
- if(!p||(path&&(!path[0]||!path_ok(path,GAME_PROFILE_PATH,1)))||(arch!=0&&arch!=32&&arch!=64)){errno=EINVAL;return -1;}
+ if(!p||(path&&(!path[0]||!launch_path_ok(p->appid,path,GAME_PROFILE_PATH)))||(arch!=0&&arch!=32&&arch!=64)){errno=EINVAL;return -1;}
  if(path){copy_text(p->executable,sizeof(p->executable),path);p->arch=arch;p->overrides|=GAME_OVERRIDE_EXECUTABLE;}
  else{
   p->overrides&=~(uint32_t)GAME_OVERRIDE_EXECUTABLE;

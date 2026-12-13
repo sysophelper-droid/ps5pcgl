@@ -1921,6 +1921,38 @@ int main(int argc,char **argv)
         model.launch.cloud_failed=1;tick2(0,1);tick2(0,1);focus_item(APP_ITEM_LAUNCH_SKIP_CLOUD);a=press2(NAV_ACCEPT);assert(!a.intent_count&&a.notice==UI_NOTICE_BUSY);
         model.system.busy=0;model.system.restart_pending=UI_RESTART_APP;shell.update_seen=model.system.restart_seq;
         focus_item(APP_ITEM_LAUNCH_SKIP_CLOUD);a=press2(NAV_ACCEPT);assert(!a.intent_count&&n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_UPDATE_RESTART);
+    }else if(scenario==94){
+        init2();model.updates_feature=UI_FEATURE_READY;model.updates.ready=1u<<PROVIDER_GOG;
+        model.updates.count=1;model.updates.games[0].appid=GAME_ID(PROVIDER_GOG,5);
+        nav_open(&n,NAV_DOWNLOADS);tick2(0,1);press2(NAV_ACCEPT);assert(n.view==NAV_UPDATES);
+        AppActions a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_UPDATES_CHECK);
+        model.updates.checking=1;a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_UPDATES_CANCEL);
+        model.updates.checking=0;nav_focus(&n,UI_UPDATES_ACTIONS);a=press2(NAV_ACCEPT);
+        assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_UPDATES_TOGGLE&&a.intents[0].appid==GAME_ID(PROVIDER_GOG,5));
+        nav_focus(&n,1);a=press2(NAV_ACCEPT);assert(!a.intent_count);
+        model.updates.games[0].selected=1;a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_UPDATES_ENQUEUE&&!a.intents[0].value);
+        nav_focus(&n,2);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_UPDATES_ENQUEUE&&a.intents[0].value==1);
+        press2(NAV_BACK);assert(n.view==NAV_DOWNLOADS);
+        nav_open(&n,NAV_SETTINGS);tick2(0,1);tick2(0,1);focus_item(APP_ITEM_SET_CDN);press2(NAV_ACCEPT);assert(n.view==NAV_CDN);
+        press2(NAV_LEFT);assert(shell.cdn_provider==PROVIDER_GOG);
+        model.cdn_provider=PROVIDER_GOG+1;model.cdn.connected=1;model.cdn.count=1;tick2(0,1);
+        nav_focus(&n,1);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_CDN_TEST&&a.intents[0].appid==PROVIDER_GOG);
+        nav_focus(&n,3);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_CDN_SELECT&&a.intents[0].value==1);
+    }else if(scenario==95){
+        init2();net.auth_state=0;net.catalog=0;net.licenses_state=0;model.offline.feature=UI_FEATURE_READY;
+        nav_open(&n,NAV_SETTINGS);tick2(0,1);focus_item(APP_ITEM_OFFLINE);a=press2(NAV_ACCEPT);
+        assert(n.view==NAV_CONTEXT&&shell.menu_kind==APP_MENU_OFFLINE&&a.intent_count==1&&a.intents[0].kind==UI_INTENT_OFFLINE_SCAN);
+        model.offline.count=1;OfflineRow *row=&model.offline.rows[0];row->id=OFFLINE_JOB_TAG|1u;row->status=INNO_OK;
+        snprintf(row->name,sizeof(row->name),"Synthetic game");
+        model.target_count=1;model.targets[0].id=16;model.targets[0].is_default=1;
+        tick2(0,1);focus_item(APP_ITEM_OFFLINE_FILE);a=press2(NAV_ACCEPT);
+        assert(n.view==NAV_INSTALL&&shell.offline_pick.id==row->id&&!app_shell_game(&shell,&n));
+        a=press2(NAV_ACCEPT);
+        assert(n.view==NAV_CONTEXT&&a.intent_count==1&&a.intents[0].kind==UI_INTENT_OFFLINE_INSTALL&&
+               a.intents[0].appid==row->id&&a.intents[0].value==16);
+        nav_open(&n,NAV_DOWNLOADS);model.download_count=1;model.downloads[0].appid=row->id;tick2(0,1);
+        press2(NAV_TRIANGLE);assert(n.view==NAV_CONFIRM);press2(NAV_RIGHT);a=press2(NAV_ACCEPT);
+        assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_CANCEL&&a.intents[0].appid==row->id);
     }else abort();
     return 0;
 }

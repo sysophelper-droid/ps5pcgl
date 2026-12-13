@@ -43,6 +43,16 @@ int store_test_fstatfs(int fd,struct statfs *fs)
 int main(int argc,char **argv)
 {
     if(argc<3) return 2;
+    if(!strcmp(argv[2],"cdn")){
+        SettingsCdnHost cfg[3]={0},decoded[3],invalid={{0}};
+        int ok=!settings_cdn_host(&cfg[1],"CDN-2.Example")&&!strcmp(cfg[1].host,"cdn-2.example");
+        ok=ok&&!settings_cdn_decode(decoded,3,cfg,sizeof(cfg))&&!memcmp(cfg,decoded,sizeof(cfg));
+        memset(invalid.host,'a',sizeof(invalid.host));ok=ok&&settings_cdn_host(&decoded[0],invalid.host)<0;
+        ok=ok&&settings_cdn_decode(decoded,3,cfg,sizeof(cfg)-1)<0;
+        ok=ok&&settings_cdn_host(&cfg[0],"cdn.example/token")<0&&settings_cdn_host(&cfg[0],"user@cdn.example")<0;
+        ok=ok&&settings_cdn_host(&cfg[0],"cdn.example:443")<0&&settings_cdn_host(&cfg[0],"a..example")<0;
+        printf("{\"valid\":%d}\n",ok);return ok?0:1;
+    }
     SettingsStore store;int rc=settings_store_open(&store,argv[1]);
     if(!rc && !strcmp(argv[2],"hold")) {puts("locked");fflush(stdout);pause();}
     if(!rc && strcmp(argv[2],"load")) rc=settings_store_save(&store,argc>3 ? (unsigned)atoi(argv[3]) : 0,!strcmp(argv[2],"interrupt"));

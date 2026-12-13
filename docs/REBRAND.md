@@ -96,8 +96,9 @@ z `FULL`/`NOT_WRITABLE`), przechodzi
 `app_paths_rebrand_mount(/mnt/usbN)` pod blokadą sond zapisu: `/mnt/usbN/ps5steam` → `/mnt/usbN/ps5pcgamelauncher`
 (rename w obrębie woluminu exFAT) i przepisanie odwołań `Z:\mnt\usbN\ps5steam` w profilach/rejestrach (stage 30).
 Katalog gier celu (`StorageTarget.games`) to nowy katalog, a gdy istnieje tylko stary (zmiana nazwy nieudana albo
-jeszcze nie wykonana) — stary; gry pozostają widoczne. Sondy zapisu używają nazw `.ps5pcgl-probe(.tmp)`, stare resztki
-`.ps5steam-probe(.tmp)` są usuwane, obcy katalog o starej nazwie zostaje.
+jeszcze nie wykonana) — stary; gry pozostają widoczne. Sondy zapisu używają nazw `.ps5pcgl-probe-<pid>(.tmp)` (od 1.4.2), stare resztki
+`.ps5steam-probe(.tmp)` i `.ps5pcgl-probe(.tmp)` są usuwane, obcy katalog o starej nazwie zostaje. Na pamięci rozszerzonej
+(`/mnt/ext*`) stary folder `ps5steam` nie jest używany (`docs/EXTENDED_STORAGE.md`).
 
 ## Przegląd po wdrożeniu (2026-10-26, noc)
 

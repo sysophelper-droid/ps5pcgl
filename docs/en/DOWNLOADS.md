@@ -413,7 +413,10 @@ Never: appid, names, paths, hosts, keys, codes, tokens.
 | `download.state` | 4213 queue save failed | errno |
 | `download.state` | 4216 “Verify files” finished | damaged chunks + missing files |
 | `download.state` | 4217 cleanup after cancellation | 1 installation removed, 2 version restored, 3 repair → damaged, 4 interrupted commit → damaged |
-| `download.state` | 4218 update check | `DL_UPDATE_*` |
+| `download.state` | 4218 update check (until 1.4.1; replaced by 4274 from 1.4.2) | `DL_UPDATE_*` |
+| `download.state` | 4274 game update check (from 1.4.2, [GAME_UPDATES.md](GAME_UPDATES.md)) | `DL_UPDATE_*` |
+| `download.state` | 4275 update available, size estimate unavailable | 0 |
+| `download.state` | 4276 update or download server state not saved (retried later) | 0 |
 | `download.state` | 4220 `forget_account` hook after logout / account change | number of game folders |
 | `download.state` | 4223 Cloud decision discarded (game being moved/uninstalled) | 0 |
 | `download.state` | 4225 depots skipped without a license (package filter + key refusals) | count |
@@ -424,6 +427,7 @@ Never: appid, names, paths, hosts, keys, codes, tokens.
 | `depot.stage` | 30 depot plan | chunks to download |
 | `depot.stage` | 31 CDN server list | number of servers |
 | `depot.stage` | 32 depot committed | files written |
+| `depot.stage` | 4277 download server test completed (from 1.4.2) | number of samples |
 | `depot.failed` | 4201 CDN transport of a chunk | `STEAM_IO_*` |
 | `depot.failed` | 4203 HTTP status ≠ 2xx | status |
 | `depot.failed` | 4204 corrupted chunk (decryption/decompression/checksum) | `STEAM_IO_*` |
@@ -434,6 +438,7 @@ Never: appid, names, paths, hosts, keys, codes, tokens.
 | `depot.failed` | 4209 CM request | EResult > 1 or `STEAM_IO_*` / 1 (offline) |
 | `depot.failed` | 4214 `prepare_game` hook refused | operation |
 | `depot.failed` | 4215 no depots to install | count (≤ 0) |
+| `depot.failed` | 4278 a measured download server failed, its rating invalidated (from 1.4.2) | 0 |
 | `depot.failed` | 4219 appinfo for game launch (`download_app_info`) failed | EResult > 1 or 0 |
 | `depot.failed` | 4224 game DLC list (`download_app_dlc`) failed | 0 |
 

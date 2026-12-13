@@ -150,11 +150,26 @@ static int ensure_dir(const char *path){
  if(!S_ISDIR(st.st_mode)){errno=ENOTDIR;return -1;}
  return 0;
 }
-/* mkdir -p for a games root (system links above it are allowed). */
+/* A games root "<mount>/<launcher folder>/games" and its launcher folder are real directories when they exist: the two
+ * levels below a drive's mount are the drive's content (prepared on a PC: untrusted) and a link there would send installs,
+ * moves and removals off the drive. Links above (the system's own) are allowed. 0 (also when missing) or -1 ELOOP/ENOTDIR. */
+static int root_safe(const char *root){
+ char p[PATHBUF];size_t n=root?strlen(root):0;if(!n||n>=sizeof(p)){errno=n?ENAMETOOLONG:EINVAL;return -1;}
+ memcpy(p,root,n+1);while(n>1&&p[n-1]=='/')p[--n]=0;
+ for(int level=0;level<2;++level){
+  struct stat st;
+  if(!lstat(p,&st)){if(S_ISLNK(st.st_mode)){errno=ELOOP;return -1;}if(!S_ISDIR(st.st_mode)){errno=ENOTDIR;return -1;}}
+  else if(errno!=ENOENT)return -1;
+  char *slash=strrchr(p,'/');if(!slash||slash==p)break;*slash=0;
+ }
+ return 0;
+}
+/* mkdir -p for a games root (system links above its last two levels are allowed: root_safe). */
 static int ensure_root(const char *root){
  if(!root||root[0]!='/'){errno=EINVAL;return -1;}
  char p[PATHBUF];size_t n=strlen(root);if(n>=sizeof(p)){errno=ENAMETOOLONG;return -1;}
  memcpy(p,root,n+1);while(n>1&&p[n-1]=='/')p[--n]=0;
+ if(root_safe(p))return -1;
  for(size_t i=1;i<=n;++i){
   if(i<n&&p[i]!='/')continue;
   char c=p[i];p[i]=0;struct stat st;
@@ -162,7 +177,7 @@ static int ensure_root(const char *root){
   if(!S_ISDIR(st.st_mode)){p[i]=c;errno=ENOTDIR;return -1;}
   p[i]=c;
  }
- return 0;
+ return root_safe(p);   /* again: a link created meanwhile is not followed further */
 }
 /* Creates the parent directories of a relative path below base (no links followed). */
 static int make_parents(const char *base,const char *relative){
@@ -1418,7 +1433,8 @@ static int remove_tree(char *path,dev_t dev,unsigned depth,atomic_int *cancelled
   if(!S_ISDIR(st.st_mode)||st.st_dev!=dev){close(fd);errno=S_ISDIR(st.st_mode)?EXDEV:ENOTDIR;return -1;}
   DIR *d=fdopendir(fd);if(!d){int e=errno;close(fd);errno=e;return -1;}
   unsigned removed=0;struct dirent *e;int rc=0;
-  while((e=readdir(d))){
+  for(;;){
+   errno=0;if(!(e=readdir(d))){if(errno)rc=-1;break;}   /* a read error is not the end of the directory */
    if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))continue;
    if(keep&&!strcmp(e->d_name,keep))continue;
    if(cancelled&&atomic_load(cancelled)){errno=ECANCELED;rc=-1;break;}
@@ -1666,6 +1682,7 @@ static int remove_game(const char *game,atomic_int *cancelled,uint32_t appid){
 }
 int install_remove(const char *root,uint32_t appid,atomic_int *cancelled){
  char game[PATHBUF];if(install_game_dir(root,appid,game,sizeof(game)))return -1;
+ if(root_safe(root)){int e=errno;failure(ST_REMOVE,e);errno=e;return -1;}
  int rc=remove_game(game,cancelled,appid);
  if(rc<0){int e=errno;failure(ST_REMOVE,e);errno=e;return -1;}
  if(!rc){sync_dir(root);stage(ST_REMOVED,0);}
@@ -1697,19 +1714,31 @@ static int copy_verified(const char *src,const char *dst,unsigned char *buf,size
  done:{int e=errno;if(in>=0)close(in);if(out>=0)close(out);errno=e;}
  return rc;
 }
+/* The metadata a move leaves behind: the install record (written for the copy by the move itself) and the state of an
+ * install/update session (Steam journals, verification state and checkpoints, staging; Epic/GOG journals, staging and
+ * direct-write marks; commit marks; temporaries). Everything else moves with the game - the stored manifests of every
+ * provider, epic-game.bin / gog-game.bin (launch records), skipped.bin, options.bin, languages, launch caches - so a moved
+ * game launches like before (1.4.2 review: the old allowlist kept only Steam's files and left Epic/GOG games unlaunchable). */
 static int skip_meta(const char *name){
- /* Copy only stored manifests, the refused-depot list and the Steam options (L2) from the metadata directory. */
+ static const char *const exact[]={"install.rec","install.rec.tmp","install.rec.bak","staging"};
+ static const char *const prefix[]={"journal-","verified-","check-","commit-","epic-journal-","gog-journal-","epic-stage-","gog-stage-",
+  "epic-direct-","gog-direct-"};
  size_t n=strlen(name);
- return !(n>13&&!strncmp(name,"manifest-",9)&&!strcmp(name+n-4,".bin"))&&strcmp(name,"skipped.bin")&&strcmp(name,"options.bin");
+ for(unsigned i=0;i<sizeof(exact)/sizeof(exact[0]);++i)if(!strcmp(name,exact[i]))return 1;
+ for(unsigned i=0;i<sizeof(prefix)/sizeof(prefix[0]);++i)if(!strncmp(name,prefix[i],strlen(prefix[i])))return 1;
+ return n>4&&!strcmp(name+n-4,".tmp");
 }
-/* Walks src; with dst copies (directories created, files verified), else sums sizes. */
-static int walk_copy(char *src,char *dst,dev_t dev,unsigned depth,int in_meta,uint32_t block,uint64_t *total,uint64_t *raw,Pass *v,atomic_int *cancelled){
+typedef struct {uint64_t total,raw,files;} Tally;   /* allocation (block-rounded), file bytes, regular files */
+/* Walks src; with dst copies (directories created, files verified), else sums sizes. A directory read error fails the walk
+ * (never taken for the end of a directory: the copy would be incomplete). */
+static int walk_copy(char *src,char *dst,dev_t dev,unsigned depth,int in_meta,uint32_t block,Tally *t,Pass *v,atomic_int *cancelled){
  if(depth>INSTALL_TREE_MAX_DEPTH){errno=ELOOP;return -1;}
  size_t ns=strlen(src),nd=dst?strlen(dst):0;
  int fd=open(src,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);if(fd<0)return -1;
  DIR *d=fdopendir(fd);if(!d){int e=errno;close(fd);errno=e;return -1;}
  struct dirent *e;int rc=0;unsigned long count=0;
- while(!rc&&(e=readdir(d))){
+ while(!rc){
+  errno=0;if(!(e=readdir(d))){if(errno)rc=-1;break;}
   if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))continue;
   if(++count>INSTALL_SCAN_MAX_ENTRIES*10ul){errno=E2BIG;rc=-1;break;}
   if(cancelled&&atomic_load(cancelled)){errno=ECANCELED;rc=-1;break;}
@@ -1722,16 +1751,52 @@ static int walk_copy(char *src,char *dst,dev_t dev,unsigned depth,int in_meta,ui
    if(st.st_dev!=dev){errno=EXDEV;rc=-1;}
    else{int meta_dir=depth==0&&!strcmp(e->d_name,INSTALL_META);
     if(dst&&ensure_dir(dst))rc=-1;
-    else rc=walk_copy(src,dst,dev,depth+1,meta_dir,block,total,raw,v,cancelled);}
+    else{t->total=add_sat(t->total,block?block:4096);rc=walk_copy(src,dst,dev,depth+1,meta_dir,block,t,v,cancelled);}}
   }
   else if(S_ISREG(st.st_mode)){
-   *total=add_sat(*total,round_up((uint64_t)st.st_size,block));*raw=add_sat(*raw,(uint64_t)st.st_size);
+   t->total=add_sat(t->total,round_up((uint64_t)st.st_size,block));t->raw=add_sat(t->raw,(uint64_t)st.st_size);++t->files;
    if(dst&&copy_verified(src,dst,v->buf,v->cap,v))rc=-1;
   }
   src[ns]=0;if(dst)dst[nd]=0;
  }
  {int x=errno;closedir(d);errno=x;}
  return rc;
+}
+/* Move transactions (1.4.2 review): "<private>/move-<id>.txn" in the launcher's private storage on /data, written after the
+ * copy was verified and before the copy is switched to INSTALLED+MOVED. Recovery removes a source only on such a record that
+ * names both targets and matches the copy's inventory - a record on a drive (untrusted: it can be prepared on a PC) never
+ * authorizes deleting a game on another drive. Off (no private dir): switched moves are not completed by recovery. */
+enum {TXN_SIZE=36};
+static char txn_dir[PATHBUF];
+void install_store_set_private_dir(const char *dir){
+ size_t n=dir?strlen(dir):0;if(n>=sizeof(txn_dir))n=0;memcpy(txn_dir,dir?dir:"",n);txn_dir[n]=0;
+}
+static int txn_path(char out[PATHBUF],uint32_t appid,const char *suffix){
+ if(!txn_dir[0]){errno=ENOTSUP;return -1;}
+ char name[40];snprintf(name,sizeof(name),"move-%08x.txn%s",(unsigned)appid,suffix);return join(out,txn_dir,name);
+}
+typedef struct {uint32_t appid,from,to;uint64_t files,raw;} MoveTxn;
+static int txn_save(const MoveTxn *x){
+ char tmp[PATHBUF],final[PATHBUF];if(txn_path(tmp,x->appid,".tmp")||txn_path(final,x->appid,"")||ensure_dir(txn_dir))return -1;
+ unsigned char b[TXN_SIZE-4];memcpy(b,"PMV1",4);put(b+4,x->appid,4);put(b+8,x->from,4);put(b+12,x->to,4);put(b+16,x->files,8);put(b+24,x->raw,8);
+ Out o;if(out_open(&o,tmp))return -1;out_put(&o,b,sizeof(b));return out_commit(&o,tmp,final,NULL,txn_dir);
+}
+/* 0 loaded, 1 none, -1 unreadable or corrupt. */
+static int txn_load(uint32_t appid,MoveTxn *x){
+ char p[PATHBUF];if(txn_path(p,appid,""))return 1;
+ int fd=open(p,O_RDONLY|O_NOFOLLOW);if(fd<0)return errno==ENOENT?1:-1;
+ unsigned char b[TXN_SIZE+1];ssize_t n;do n=read(fd,b,sizeof(b));while(n<0&&errno==EINTR);close(fd);
+ if(n!=TXN_SIZE||memcmp(b,"PMV1",4)||crc32_update(0,b,TXN_SIZE-4)!=(uint32_t)get(b+TXN_SIZE-4,4)){errno=EBADMSG;return -1;}
+ x->appid=(uint32_t)get(b+4,4);x->from=(uint32_t)get(b+8,4);x->to=(uint32_t)get(b+12,4);x->files=get(b+16,8);x->raw=get(b+24,8);
+ if(x->appid!=appid){errno=EBADMSG;return -1;}
+ return 0;
+}
+static void txn_drop(uint32_t appid){char p[PATHBUF];if(!txn_path(p,appid,"")&&!unlink_regular(p))sync_dir(txn_dir);}
+/* Inventory of an installed game folder (what a move copies): 0 and *t, or -1 errno. */
+static int inventory(const char *game,Tally *t){
+ char p[PATHBUF];struct stat st;memset(t,0,sizeof(*t));
+ if(lstat(game,&st))return -1;if(!S_ISDIR(st.st_mode)){errno=ENOTDIR;return -1;}
+ memcpy(p,game,strlen(game)+1);return walk_copy(p,NULL,st.st_dev,0,0,4096,t,NULL,NULL);
 }
 int install_move(const StorageTarget *from,const StorageTarget *to,uint32_t appid,uint64_t keep_free,atomic_int *cancelled){
  return install_move_ex(from,to,appid,keep_free,cancelled,NULL,NULL);
@@ -1740,6 +1805,7 @@ int install_move_ex(const StorageTarget *from,const StorageTarget *to,uint32_t a
  if(!from||!to||from->id==to->id||(from->status!=STORAGE_STATUS_READY&&from->status!=STORAGE_STATUS_FULL)||to->status!=STORAGE_STATUS_READY){errno=EINVAL;return -1;}
  char sg[PATHBUF],dg[PATHBUF];
  if(install_game_dir(from->games,appid,sg,sizeof(sg))||install_game_dir(to->games,appid,dg,sizeof(dg)))return -1;
+ if(root_safe(from->games)||root_safe(to->games))return -1;
  InstallRecord r;int rc=install_record_load(sg,&r);
  if(rc){if(rc==1)errno=ENOENT;return -1;}
  if(r.state!=INSTALL_INSTALLED){errno=EBUSY;return -1;}
@@ -1751,24 +1817,29 @@ int install_move_ex(const StorageTarget *from,const StorageTarget *to,uint32_t a
  }
  stage(ST_MOVE,0);
  Pass v;if(pass_open(&v,cancelled,progress,ctx,INSTALL_PROGRESS_MOVE))return -1;
- char a[PATHBUF],b[PATHBUF];uint64_t total=0,raw=0;memcpy(a,sg,strlen(sg)+1);
+ char a[PATHBUF],b[PATHBUF];Tally size={0,0,0};memcpy(a,sg,strlen(sg)+1);
  struct stat ss;if(lstat(sg,&ss)){pass_close(&v);return -1;}
- if(walk_copy(a,NULL,ss.st_dev,0,0,to->block_size,&total,&raw,&v,cancelled)){int e=errno;pass_close(&v);failure(ST_MOVE,e);errno=e;return -1;}
- uint64_t avail=0;int space=total>UINT64_MAX-keep_free?(errno=ENOSPC,1):install_space_check(to->mount,total+keep_free,&avail);
+ if(walk_copy(a,NULL,ss.st_dev,0,0,to->block_size,&size,&v,cancelled)){int e=errno;pass_close(&v);failure(ST_MOVE,e);errno=e;return -1;}
+ uint64_t avail=0,total=size.total;int space=total>UINT64_MAX-keep_free?(errno=ENOSPC,1):install_space_check(to->mount,total+keep_free,&avail);
  if(space){int e=space==1?ENOSPC:errno;pass_close(&v);failure(ST_MOVE,e);errno=e;return -1;}
- v.total=raw;pass_show(&v,1);
+ v.total=size.raw;pass_show(&v,1);
  InstallRecord x=r;x.state=INSTALL_STAGING;x.flags=INSTALL_FLAG_MOVING;x.target_id=to->id;x.moved_from=from->id;x.updated_utc=now_utc();
  int err=0;char m[PATHBUF];
  if(ensure_root(to->games)||ensure_dir(dg)||join(m,dg,INSTALL_META)||ensure_dir(m)||install_record_save(dg,&x))err=errno;
- if(!err){memcpy(a,sg,strlen(sg)+1);memcpy(b,dg,strlen(dg)+1);total=0;
-  uint64_t again=0;if(walk_copy(a,b,ss.st_dev,0,0,to->block_size,&total,&again,&v,cancelled))err=errno;}
+ Tally copied={0,0,0},check;
+ if(!err){memcpy(a,sg,strlen(sg)+1);memcpy(b,dg,strlen(dg)+1);if(walk_copy(a,b,ss.st_dev,0,0,to->block_size,&copied,&v,cancelled))err=errno;}
  pass_close(&v);
+ /* The copy's own inventory (read from the destination) must be what was copied before the source may go. */
+ if(!err){if(inventory(dg,&check))err=errno?errno:EIO;else if(check.files!=copied.files||check.raw!=copied.raw)err=EIO;}
+ MoveTxn txn={appid,from->id,to->id,copied.files,copied.raw};
+ if(!err&&txn_dir[0]&&txn_save(&txn))err=errno;
  if(!err){x.state=INSTALL_INSTALLED;x.flags=INSTALL_FLAG_MOVED;x.updated_utc=now_utc();if(install_record_save(dg,&x))err=errno;}
+ if(err&&txn_dir[0])txn_drop(appid);
  if(err){(void)remove_game(dg,NULL,appid);failure(ST_MOVE,err);errno=err;return -1;}
  sync_dir(to->games);
  /* Switched: the copy is authoritative. Source removal failures are recovered later. */
  if(remove_game(sg,cancelled,appid)<0){failure(ST_REMOVE,errno);stage(ST_MOVED,1);return 0;}
- x.flags=0;x.updated_utc=now_utc();(void)install_record_save(dg,&x);
+ x.flags=0;x.updated_utc=now_utc();if(!install_record_save(dg,&x))txn_drop(appid);
  sync_dir(from->games);stage(ST_MOVED,0);
  return 0;
 }
@@ -1785,6 +1856,7 @@ int install_scan(const StorageTarget *targets,unsigned target_count,InstallScanE
  for(unsigned t=0;t<target_count;++t){
   const StorageTarget *g=&targets[t];
   if(g->status!=STORAGE_STATUS_READY&&g->status!=STORAGE_STATUS_READ_ONLY&&g->status!=STORAGE_STATUS_FULL)continue;
+  if(root_safe(g->games))continue;   /* a link as the games folder of a drive: nothing listed through it */
   DIR *d=opendir(g->games);if(!d)continue;
   struct dirent *e;unsigned seen=0;
   while((e=readdir(d))&&seen++<INSTALL_SCAN_MAX_ENTRIES){
@@ -1822,6 +1894,11 @@ int install_recover(const StorageTarget *targets,unsigned target_count,atomic_in
  for(unsigned i=0;i<n&&!rc;++i){
   InstallScanEntry *x=&v[i];if(x->record||x->state!=INSTALL_INSTALLED||!(x->flags&INSTALL_FLAG_MOVED))continue;
   const StorageTarget *g=target_by_id(targets,target_count,x->target_id);if(!g||g->status!=STORAGE_STATUS_READY)continue;
+  /* Only a move of ours completes: its private record names both targets and the copy still holds what was copied. */
+  char game[PATHBUF];MoveTxn txn;Tally have;
+  if(install_game_dir(g->games,x->appid,game,sizeof(game)))continue;
+  if(txn_load(x->appid,&txn)||txn.from!=x->moved_from||txn.to!=x->target_id){failure(ST_RECOVER,EPERM);continue;}
+  if(inventory(game,&have)||have.files!=txn.files||have.raw!=txn.raw){failure(ST_RECOVER,EIO);continue;}
   for(unsigned j=0;j<n;++j){
    InstallScanEntry *y=&v[j];if(j==i||y->appid!=x->appid||y->target_id!=x->moved_from||y->state==INSTALL_NONE)continue;
    const StorageTarget *s=target_by_id(targets,target_count,y->target_id);if(!s||s->status!=STORAGE_STATUS_READY)continue;
@@ -1829,8 +1906,8 @@ int install_recover(const StorageTarget *targets,unsigned target_count,atomic_in
    y->state=INSTALL_NONE;++done;
   }
   if(rc)break;
-  char game[PATHBUF];InstallRecord r;
-  if(!install_game_dir(g->games,x->appid,game,sizeof(game))&&!install_record_load(game,&r)){r.flags&=~INSTALL_FLAG_MOVED;r.updated_utc=now_utc();if(!install_record_save(game,&r))++done;}
+  InstallRecord r;
+  if(!install_record_load(game,&r)){r.flags&=~INSTALL_FLAG_MOVED;r.updated_utc=now_utc();if(!install_record_save(game,&r)){++done;txn_drop(x->appid);}}
  }
  memory_free(v);
  stage(ST_RECOVER,done);

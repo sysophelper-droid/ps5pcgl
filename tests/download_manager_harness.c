@@ -35,6 +35,7 @@
  *   effective:<appid>              download_game_language without depots (the wanted language)
  * DM_GAME_LANGUAGE=<appid>:<index>[,...] = DownloadConfig.game_language (profile "Język gry" overrides).
  *   faults:<n>:<ms>:<MiB>          next n Job allocations fail, picked entries wait ms, internal-drive reserve
+ *   extreserve:<MiB>               reserve of the extended storage targets (/mnt/ext*, storage_targets_set_ext_reserve)
  *   slowread:<us>                  install_store reads sleep us first (slow disk)
  *   hashed                         chunks finish re-read (install.stage 18), finish runs, checkpoints (19)
  * Epic games (docs/EPIC_INSTALL.md):
@@ -251,6 +252,29 @@ static void app_state(uint32_t appid){
  printf("{\"cmd\":\"app\",\"rc\":%d,\"appid\":%u,\"install_state\":%u,\"target\":%u,\"size\":%llu,\"build\":%u,\"update\":%u,\"queued\":%d,\"size_known\":%u,\"install_size\":%llu,\"download_size\":%llu,\"steam_path\":%u}\n",
   rc,a.appid,a.install_state,a.target_id,(unsigned long long)a.size_on_disk,a.build_id,a.update,a.queued,a.size_known,(unsigned long long)a.install_size,(unsigned long long)a.download_size,a.steam_path);
 }
+static void seed_install(uint32_t id,uint32_t depot,uint64_t gid){
+ char root[STORAGE_PATH_MAX],game[STORAGE_PATH_MAX];InstallRecord r;
+ InstallDepot d={.depot_id=depot,.target_gid=gid};
+ int n=snprintf(root,sizeof(root),"%s/ps5pcgamelauncher/games",data_dir);
+ if(n<0||(size_t)n>=sizeof(root)||app_paths_mkdirs(root,0700)||
+    install_begin(root,id,1,&d,1,&r)||install_game_dir(root,id,game,sizeof(game)))exit(4);
+ r.state=INSTALL_INSTALLED;r.flags=0;r.build_id=1;r.depots[0].manifest_gid=gid;
+ if(install_record_save(game,&r))exit(4);
+}
+static void updates_view(void){
+ GameUpdates u;download_updates_status(dm,&u);
+ printf("{\"cmd\":\"updates\",\"checking\":%u,\"waiting\":%u,\"failed\":%u,\"ready\":%u,\"games\":[",u.checking,u.waiting,u.failed,u.ready);
+ for(unsigned i=0;i<u.count;++i){const GameUpdate *g=&u.games[i];
+  printf("%s{\"appid\":%u,\"selected\":%u,\"download_known\":%u,\"disk_known\":%u,\"download\":%llu,\"delta\":%lld}",
+   i?",":"",g->appid,g->selected,g->download_known,g->disk_known,(unsigned long long)g->download,(long long)g->disk_delta);}
+ puts("]}");
+}
+static void cdn_view(unsigned provider){
+ CdnView v;download_cdn_status(dm,provider,&v);
+ printf("{\"cmd\":\"cdnview\",\"testing\":%u,\"waiting\":%u,\"manual\":\"%s\",\"winner\":\"%s\",\"hosts\":{",v.testing,v.waiting,v.manual.host,v.winner);
+ for(unsigned i=0;i<v.count;++i)printf("%s\"%s\":%u",i?",":"",v.hosts[i].host,v.hosts[i].bytes_per_second);
+ puts("}}");
+}
 static void status(void){
  DownloadStatus s;download_status(dm,&s);
  printf("{\"cmd\":\"status\",\"count\":%u,\"active\":%d,\"ready\":%d,\"persist_error\":%d,\"account_ready\":%d,\"entries\":[",s.count,s.active,s.ready,s.persist_error,s.account_ready);
@@ -327,11 +351,18 @@ int main(int argc,char **argv){
   if(!strcmp(cmd,"start"))start();
   else if(!strcmp(cmd,"testcfg"))download_manager_test_config(appid,(unsigned)strtoul(b,NULL,10),(unsigned)strtoul(c,NULL,10));
   else if(!strcmp(cmd,"faults")){download_manager_test_faults(appid,(unsigned)strtoul(b,NULL,10),(uint64_t)strtoull(c,NULL,10)<<20);printf("{\"cmd\":\"faults\"}\n");}
+  else if(!strcmp(cmd,"extreserve")){storage_targets_set_ext_reserve((uint64_t)strtoull(a,NULL,10)<<20);printf("{\"cmd\":\"extreserve\"}\n");}
   else if(!strcmp(cmd,"login"))login();
   else if(!strcmp(cmd,"signin"))signin();
   else if(!strcmp(cmd,"connect")){steam_test_connect_override("127.0.0.1",appid);printf("{\"cmd\":\"connect\"}\n");}
   else if(!strcmp(cmd,"epicon")){epic_on=1;printf("{\"cmd\":\"epicon\"}\n");}
   else if(!strcmp(cmd,"localon")){local_on=1;printf("{\"cmd\":\"localon\"}\n");}
+  else if(!strcmp(cmd,"offline")){
+   OfflineRow rows[OFFLINE_INSTALL_MAX];unsigned n=0;int pending=0;rc=download_offline_refresh(dm);
+   for(unsigned wait=0;!rc&&wait<500;++wait){n=download_offline_rows(dm,rows,OFFLINE_INSTALL_MAX,&pending);if(!pending)break;usleep(10000);}
+   uint32_t id=n?rows[0].id:0;if(id)rc=download_enqueue_offline(dm,id,appid);
+   printf("{\"cmd\":\"offline\",\"count\":%u,\"id\":%u,\"rc\":%d}\n",n,id,rc);
+  }
   else if(!strcmp(cmd,"local")){rc=download_enqueue_local(dm,appid,atoi(b),c?(uint32_t)strtoul(c,NULL,10):0,"Gra lokalna");printf("{\"cmd\":\"local\",\"rc\":%d,\"errno\":%d}\n",rc,rc?errno:0);}
   else if(!strcmp(cmd,"localp")){rc=download_enqueue_local_ex(dm,appid,atoi(b),c?(uint32_t)strtoul(c,NULL,10):0,"Gra lokalna",DL_ENQUEUE_PURGE);printf("{\"cmd\":\"localp\",\"rc\":%d,\"errno\":%d}\n",rc,rc?errno:0);}
   else if(!strcmp(cmd,"uninstallp")){rc=download_enqueue_uninstall_ex(dm,appid,b?(unsigned)strtoul(b,NULL,10):DL_ENQUEUE_PURGE);printf("{\"cmd\":\"uninstallp\",\"rc\":%d,\"errno\":%d}\n",rc,rc?errno:0);}
@@ -365,6 +396,17 @@ int main(int argc,char **argv){
   else if(!strcmp(cmd,"up")){rc=download_move_up(dm,appid);printf("{\"cmd\":\"up\",\"rc\":%d,\"errno\":%d}\n",rc,rc?errno:0);}
   else if(!strcmp(cmd,"clear")){rc=download_clear_finished(dm);printf("{\"cmd\":\"clear\",\"rc\":%d}\n",rc);}
   else if(!strcmp(cmd,"check")){rc=download_check_updates(dm,appid);printf("{\"cmd\":\"check\",\"rc\":%d,\"errno\":%d}\n",rc,rc?errno:0);}
+  else if(!strcmp(cmd,"seedinstall"))seed_install(appid,(uint32_t)strtoul(b,NULL,10),strtoull(c,NULL,10));
+  else if(!strcmp(cmd,"updates"))updates_view();
+  else if(!strcmp(cmd,"waitcheck")){GameUpdates u;for(unsigned i=0;i<20000;++i){download_updates_status(dm,&u);if(!u.checking)break;usleep(1000);}updates_view();}
+  else if(!strcmp(cmd,"stopcheck")){rc=download_updates_cancel(dm);printf("{\"cmd\":\"stopcheck\",\"rc\":%d}\n",rc);}
+  else if(!strcmp(cmd,"selectupdate")){rc=download_updates_select(dm,appid);printf("{\"cmd\":\"selectupdate\",\"rc\":%d}\n",rc);}
+  else if(!strcmp(cmd,"queueupdates")){rc=download_updates_enqueue(dm,appid!=0);printf("{\"cmd\":\"queueupdates\",\"rc\":%d}\n",rc);}
+  else if(!strcmp(cmd,"cdntest")){rc=download_cdn_test(dm,appid);printf("{\"cmd\":\"cdntest\",\"rc\":%d}\n",rc);}
+  else if(!strcmp(cmd,"cdnwait")){CdnView v;for(unsigned i=0;i<20000;++i){download_cdn_status(dm,appid,&v);if(!v.testing)break;usleep(1000);}cdn_view(appid);}
+  else if(!strcmp(cmd,"cdnview"))cdn_view(appid);
+  else if(!strcmp(cmd,"statemode")){rc=chmod(state_dir,(mode_t)strtoul(a,NULL,8));printf("{\"cmd\":\"statemode\",\"rc\":%d}\n",rc);}   /* F6: failing state writes */
+  else if(!strcmp(cmd,"cdnpick")){rc=download_cdn_select(dm,appid,(unsigned)strtoul(b,NULL,10));printf("{\"cmd\":\"cdnpick\",\"rc\":%d}\n",rc);}
   else if(!strcmp(cmd,"size")){rc=download_query_size(dm,appid);printf("{\"cmd\":\"size\",\"rc\":%d}\n",rc);}
   else if(!strcmp(cmd,"wait"))wait_state(appid,(unsigned)strtoul(b,NULL,10),(unsigned)strtoul(c,NULL,10));
   else if(!strcmp(cmd,"bytes"))wait_bytes(appid,strtoull(b,NULL,10),(unsigned)strtoul(c,NULL,10));

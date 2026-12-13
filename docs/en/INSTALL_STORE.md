@@ -264,14 +264,24 @@ completes it.
 - `install_move(from, to, appid, cancel)`: only an `INSTALLED` game; space = rounded size
   of the tree + 64 MiB; a copy with the record `STAGING|MOVING`; every file (including files written by
   the game in the installation directory and saved manifests) copied with the source SHA-1 and a re-read
-  of the copy; then the target record `INSTALLED|MOVED`, the source record `REMOVING`, removal
-  of the source, clearing `MOVED`. A failure before the switch → `install_recover` removes
-  the incomplete copy (source untouched); after the switch → completes the removal of the source.
+  of the copy; everything in `.ps5steam/` moves except the install record and session state
+  (journals, staging, `check-`/`commit-`/`epic-direct-`, `*.tmp`) — including `epic-game.bin`,
+  `gog-game.bin` and the stored Epic/GOG manifests (since 1.4.2; before, a moved Epic/GOG game
+  did not start). A `readdir` error aborts the copy; the copy's inventory (files, bytes) must
+  match what was copied; then the private transaction `move-<id>.txn`
+  (`install_store_set_private_dir`, download manager: `state_dir` on `/data`), the target record
+  `INSTALLED|MOVED`, the source record `REMOVING`, removal of the source, clearing `MOVED`, removal
+  of the transaction. A failure before the switch → `install_recover` removes the incomplete copy
+  (source untouched); after the switch → completes the removal of the source. The games root and
+  the folder above it must be real directories (`root_safe`, `lstat`): a link → `ELOOP` on
+  install, move, scan and removal.
 - `install_scan(targets, …)`: `steam-<appid>` directories (canonical number notation, no
   links) on `READY`/`READ_ONLY` targets, up to 100,000 entries per directory; missing or
   corrupt record → state `BROKEN` with `record` 1/−1.
 - `install_recover(targets, …)`: resumes `REMOVING`, removes incomplete move copies,
-  finishes switched moves (duplicate at `moved_from`).
+  finishes switched moves (duplicate at `moved_from`) — only with a private transaction that
+  names the same drives and a matching inventory of the copy; a record on a drive (untrusted:
+  it can be prepared on a PC) never removes a game on another drive by itself.
 
 ## Diagnostics
 

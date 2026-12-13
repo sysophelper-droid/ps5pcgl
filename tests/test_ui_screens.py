@@ -186,6 +186,9 @@ class UiScreensTests(unittest.TestCase):
             count += sum(1 for i in range(0, len(row), 3) if (row[i] * 3 + row[i + 1] * 6 + row[i + 2]) // 10 > luma)
         return count
 
+    def test_updates_and_cdn_screens_draw_unknowns_and_rates(self):
+        self.assertEqual(self.run_harness("updates"), {"updates": 1, "cdn": 1})
+
     def test_b2_top_bar_badges_per_platform(self):
         """B2: Steam and Epic each have a badge (logo, dot, short text); a platform signed out with no games in the library is
         hidden while the other one is shown; texts have every glyph."""
@@ -253,6 +256,12 @@ class UiScreensTests(unittest.TestCase):
         self.assertTrue(all(t.startswith("[") for t in row["catalog"]))
         outside = {t for v in result["capture"] for t in v["literals"]}
         print(f"\ni18n capture (xx-long): {len(outside)} distinct texts outside the catalogue in {len(views)} views")
+
+    def test_offline_install_picker_shows_the_installer_size(self):
+        """Review L6: the target picker of an offline installer shows the {app} size of the scan's header pass (not the
+        installer's version); without it the "size unknown" text."""
+        result = self.run_harness("offline-size")
+        self.assertEqual((result["version_shown"], min(result["sized"], 1), min(result["unknown"], 1)), (0, 1, 1), result)
 
     def test_grid_is_virtualised_for_20000_entries(self):
         result = self.run_harness("virtual")

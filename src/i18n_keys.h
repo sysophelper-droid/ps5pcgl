@@ -85,6 +85,17 @@ enum {
     I18N_CANCEL_VERIFY_BODY,   /* cancel.verify.body */
     I18N_CANCEL_VERIFY_BUTTON,   /* cancel.verify.button */
     I18N_CANCEL_VERIFY_TITLE,   /* cancel.verify.title */
+    I18N_CDN_AUTOMATIC,   /* cdn.automatic */
+    I18N_CDN_CANCEL,   /* cdn.cancel */
+    I18N_CDN_HELP,   /* cdn.help */
+    I18N_CDN_NO_HOSTS,   /* cdn.no_hosts */
+    I18N_CDN_OFFLINE,   /* cdn.offline */
+    I18N_CDN_PROVIDER,   /* cdn.provider */
+    I18N_CDN_SPEED,   /* cdn.speed */
+    I18N_CDN_TEST,   /* cdn.test */
+    I18N_CDN_TESTING,   /* cdn.testing */
+    I18N_CDN_TITLE,   /* cdn.title */
+    I18N_CDN_WAITING,   /* cdn.waiting */
     I18N_COMMON_NO,   /* common.no */
     I18N_COMMON_UNAVAILABLE,   /* common.unavailable */
     I18N_COMMON_YES,   /* common.yes */
@@ -1147,6 +1158,18 @@ enum {
     I18N_NOTICE_WINDOWS_RESET,   /* notice.windows_reset */
     I18N_NOTICE_WINDOWS_RESET_FAILED,   /* notice.windows_reset_failed */
     I18N_NOTICE_WINDOWS_RESET_NONE,   /* notice.windows_reset_none */
+    I18N_OFFLINE_BZIP2,   /* offline.bzip2 */
+    I18N_OFFLINE_CHECKSUM,   /* offline.checksum */
+    I18N_OFFLINE_EMPTY,   /* offline.empty */
+    I18N_OFFLINE_ENCRYPTED,   /* offline.encrypted */
+    I18N_OFFLINE_EXTRACT,   /* offline.extract */
+    I18N_OFFLINE_INSTALL,   /* offline.install */
+    I18N_OFFLINE_INVALID,   /* offline.invalid */
+    I18N_OFFLINE_LIMIT,   /* offline.limit */
+    I18N_OFFLINE_SCAN,   /* offline.scan */
+    I18N_OFFLINE_SCANNING,   /* offline.scanning */
+    I18N_OFFLINE_TITLE,   /* offline.title */
+    I18N_OFFLINE_VERSION,   /* offline.version */
     I18N_OVERLAY_BACK,   /* overlay.back */
     I18N_OVERLAY_CLOSE,   /* overlay.close */
     I18N_OVERLAY_CONTROLLER,   /* overlay.controller */
@@ -1666,6 +1689,8 @@ enum {
     I18N_STATE_TYPE_OTHER,   /* state.type.other */
     I18N_STATE_TYPE_TOOL,   /* state.type.tool */
     I18N_STATE_TYPE_UNKNOWN,   /* state.type.unknown */
+    I18N_STORAGE_EXT_EXTENDED,   /* storage.ext.extended */
+    I18N_STORAGE_EXT_M2,   /* storage.ext.m2 */
     I18N_SYS_ACCOUNT_CANCELLED,   /* sys.account.cancelled */
     I18N_SYS_ACCOUNT_CHECKING_CODE,   /* sys.account.checking_code */
     I18N_SYS_ACCOUNT_CONNECTED,   /* sys.account.connected */
@@ -2328,6 +2353,21 @@ enum {
     I18N_UI_PHASE_PROGRESS,   /* ui.phase_progress */
     I18N_UI_TASKS,   /* ui.tasks [plural] */
     I18N_UI_UNTITLED,   /* ui.untitled */
+    I18N_UPDATES_ALL,   /* updates.all */
+    I18N_UPDATES_CANCEL,   /* updates.cancel */
+    I18N_UPDATES_CHECK,   /* updates.check */
+    I18N_UPDATES_CHECKING,   /* updates.checking */
+    I18N_UPDATES_DISK,   /* updates.disk */
+    I18N_UPDATES_DOWNLOAD,   /* updates.download */
+    I18N_UPDATES_EMPTY,   /* updates.empty */
+    I18N_UPDATES_GROW,   /* updates.grow */
+    I18N_UPDATES_INCOMPLETE,   /* updates.incomplete */
+    I18N_UPDATES_OFFLINE,   /* updates.offline */
+    I18N_UPDATES_SELECTED,   /* updates.selected */
+    I18N_UPDATES_SHRINK,   /* updates.shrink */
+    I18N_UPDATES_TITLE,   /* updates.title */
+    I18N_UPDATES_UNKNOWN,   /* updates.unknown */
+    I18N_UPDATES_WAITING,   /* updates.waiting */
     I18N_URL_CLOSE,   /* url.close */
     I18N_URL_CODE,   /* url.code */
     I18N_URL_SCAN,   /* url.scan */

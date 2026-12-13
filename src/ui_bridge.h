@@ -165,6 +165,8 @@ typedef struct {
     /* Download manager state: downloads_feature, downloads[], download_count,
      * and per-game install overlays come from here. */
     void (*downloads)(void *context, UiModel *model);
+    void (*updates)(void *context, GameUpdates *out);
+    void (*cdn)(void *context, unsigned provider, CdnView *out);
     /* Availability of install/launch/manage/cloud/tile actions (UI_FEATURE_*). */
     void (*features)(void *context, UiModel *model);
     /* Executes an intent that needs a service (install, play, pause...).
@@ -339,6 +341,7 @@ typedef struct {
      * a new scan (LOCAL_CMD_RESCAN). 0 or -1 errno. */
     void (*local_status)(void *context, UiLocal *out);
     int (*local_rescan)(void *context);
+    unsigned (*offline_rows)(void *context,OfflineRow *rows,unsigned cap,int *scanning);
     /* Local games, stage 2 and descriptions (docs/LOCAL_GAMES.md section 11, docs/GAME_DESCRIPTIONS.md; NULL: none). UI thread,
      * non-blocking: the search/change state; the player's query and new name (copied). 0 queued or -1 errno. The pick,
      * "Usuń dopasowanie", closing the results and the copy/move/removal go through action (UI_INTENT_META_*, LOCAL_*); the

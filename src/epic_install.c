@@ -26,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -152,6 +153,18 @@ static int url_split(const char *url,char host[128],char *path,size_t cap){
 static size_t headroom(void){
     MemoryStats m;memory_stats(&m);uint64_t free_bytes=APP_MEMORY_LIMIT>m.current?APP_MEMORY_LIMIT-m.current:0;
     uint64_t keep=8u*1024u*1024u;return free_bytes>keep?(size_t)(free_bytes-keep):0;
+}
+unsigned epic_install_cdn_count(const EpicManifest *m,uint32_t c,const EpicAssets *a,const EpicChunkSource *s){
+    if(s){if(s->chunk_base_count)return s->chunk_base_count(s->ctx,m,c);return s->base_count?s->base_count(s->ctx):1u;}
+    return a?a->cdn.base_count:0;
+}
+int epic_install_cdn_location(const EpicManifest *m,uint32_t c,const EpicAssets *a,const EpicChunkSource *s,
+                              unsigned base,char host[128],char *path,size_t cap){
+    char url[EPIC_CHUNK_URL_MAX],rel[200];int n=-1;
+    if(s)n=s->chunk_url(s->ctx,m,c,base,url,sizeof(url));
+    else if(a){const EpicCdnEntry *e=epic_cdn_pick(&a->cdn,base);
+        if(e&&epic_manifest_chunk_path(m,c,rel,sizeof(rel))>=0)n=epic_cdn_chunk_url(e,rel,0,url,sizeof(url));}
+    int rc=n<0?-1:url_split(url,host,path,cap);wipe(url,sizeof(url));return rc;
 }
 int epic_install_fetch_manifest(const EpicAssets *a,size_t limit,atomic_int *cancel,EpicManifest *out){
     if(!a||!out||!a->cdn.count)return EPIC_INSTALL_E_ARGUMENT;memset(out,0,sizeof(*out));
@@ -348,13 +361,14 @@ typedef struct Run Run;
 static uint64_t np_microseconds(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint64_t)t.tv_sec*1000000u+(uint64_t)t.tv_nsec/1000u;}
 #define WORKER_FDS 8u   /* open stage files per worker (least recently used closes); 16 x 16 hit the console's per-process limit (EMFILE, 2026-10-28) */
 #define WORKER_BLOCK 32u   /* consecutive chunks (file order) a worker takes at once: one worker writes a run of files (God of War, 2026-10-28) */
-typedef struct {Run *run;pthread_t thread;int started;SteamCdn *cdn;char host[128];unsigned base;unsigned char *comp,*window;
+typedef struct {Run *run;pthread_t thread;int started;SteamCdn *cdn;char host[128];unsigned base,group,initial_base;unsigned char *comp,*window;
                 uint32_t fd_file[WORKER_FDS];int fd[WORKER_FDS];uint64_t fd_used[WORKER_FDS],fd_clock;uint32_t blk_next,blk_end;} Worker;
 static void worker_fds_init(Worker *w){for(unsigned i=0;i<WORKER_FDS;++i){w->fd[i]=-1;w->fd_used[i]=0;}w->fd_clock=0;w->blk_next=w->blk_end=0;}
 /* 0, or errno of a failed close (data may not have reached the disk). */
 static int worker_fds_close(Worker *w){int err=0;for(unsigned i=0;i<WORKER_FDS;++i)if(w->fd[i]>=0){if(close(w->fd[i])&&!err)err=errno?errno:EIO;w->fd[i]=-1;}return err;}
 struct Run {
     const EpicPackageSpec *spec;const EpicManifest *m;
+    char manual[128],automatic[128];
     uint8_t *write,*need,*done;uint32_t *rev_first,*rev,*part_file;uint32_t *todo;uint32_t todo_count,todo_next;
     _Atomic uint64_t net_us,decode_us,write_us,wire_bytes;   /* worker time per phase (speed diagnostics, codes only) */
     _Atomic uint64_t open_us,close_us,pwrite_us,opens;       /* the write phase split (2026-10-28) */
@@ -406,58 +420,78 @@ static int scatter(Run *r,Worker *wk,uint32_t c,const unsigned char *window,int 
     }
     return 0;
 }
+/* Try the chosen mirrors first and retain the provider's fallback order for the rest. */
+static void cdn_order(const Run *r,uint32_t c,unsigned bases,unsigned order[EPIC_CDN_MAX]){
+    unsigned first=EPIC_CDN_MAX,second=EPIC_CDN_MAX,k=0;char host[128],path[EPIC_CHUNK_URL_MAX];
+    if(r->manual[0]||r->automatic[0])for(unsigned i=0;i<bases;++i){
+        if(epic_install_cdn_location(r->m,c,r->spec->assets,r->spec->source,i,host,path,sizeof(path)))continue;
+        if(!strcasecmp(host,r->manual)&&first==EPIC_CDN_MAX)first=i;
+        else if(!strcasecmp(host,r->automatic)&&second==EPIC_CDN_MAX)second=i;
+    }
+    wipe(path,sizeof(path));
+    if(first<bases)order[k++]=first;if(second<bases&&second!=first)order[k++]=second;
+    for(unsigned i=0;i<bases;++i)if(i!=first&&i!=second)order[k++]=i;
+}
+static void cdn_failed(Run *r,const char *host){
+    if(r->spec->cdn_failed)r->spec->cdn_failed(r->spec->ctx,host);
+}
 /* One chunk over the CDN bases (the worker's base first). 0, or EPIC_INSTALL_E_* (transport -> NETWORK, data -> CDN). */
 /* The same through an EpicChunkSource (GOG): its URLs, its decoder; 401/403 renews the source (EPIC_INSTALL_RENEWALS). */
 static int fetch_chunk_source(Worker *w,uint32_t c,size_t *wire){
     Run *r=w->run;const EpicManifest *m=r->m;const EpicChunkSource *src=r->spec->source;
-    char url[EPIC_CHUNK_URL_MAX],path[EPIC_CHUNK_URL_MAX],host[128];unsigned bases=src->base_count?src->base_count(src->ctx):1u;if(!bases)bases=1;
+    char path[EPIC_CHUNK_URL_MAX],host[128];unsigned bases=epic_install_cdn_count(m,c,NULL,src),order[EPIC_CDN_MAX];
+    if(!bases||bases>EPIC_CDN_MAX)return EPIC_INSTALL_E_CDN;
+    unsigned group=m->chunks[c].group;if(w->group!=group){w->group=group;w->base=w->initial_base;}
+    cdn_order(r,c,bases,order);
     unsigned tries=bases*2u<3u?3u:bases*2u,renewed=0;int last=EPIC_INSTALL_E_CDN;
     for(unsigned t=0;t<tries;++t){
-        if(atomic_load(&r->abort)){wipe(url,sizeof(url));return EPIC_INSTALL_E_CANCELLED;}
+        if(atomic_load(&r->abort))return EPIC_INSTALL_E_CANCELLED;
         if(test_delay_ms)usleep(test_delay_ms*1000u);
-        if(src->chunk_url(src->ctx,m,c,w->base+t,url,sizeof(url))<0||url_split(url,host,path,sizeof(path))){wipe(url,sizeof(url));wipe(path,sizeof(path));return EPIC_INSTALL_E_CDN;}
-        wipe(url,sizeof(url));
+        if(epic_install_cdn_location(m,c,NULL,src,order[(w->base+t)%bases],host,path,sizeof(path))){wipe(path,sizeof(path));continue;}
         if(!w->cdn||strcmp(w->host,host)){steam_cdn_destroy(w->cdn);w->cdn=steam_cdn_create_host(host,&r->abort);if(!w->cdn){wipe(path,sizeof(path));return EPIC_INSTALL_E_MEMORY;}memcpy(w->host,host,sizeof(host));}
         size_t size=0;int status=0;uint64_t t0=np_microseconds();int rc=steam_cdn_get_into(w->cdn,path,w->comp,r->comp_cap,&size,&status);atomic_fetch_add(&r->net_us,np_microseconds()-t0);
         wipe(path,sizeof(path));
         if(rc==STEAM_IO_CANCELLED)return EPIC_INSTALL_E_CANCELLED;
-        if(rc){steam_cdn_destroy(w->cdn);w->cdn=NULL;last=rc==STEAM_IO_LIMIT?EPIC_INSTALL_E_CDN:EPIC_INSTALL_E_NETWORK;continue;}
+        if(rc){cdn_failed(r,host);steam_cdn_destroy(w->cdn);w->cdn=NULL;last=rc==STEAM_IO_LIMIT?EPIC_INSTALL_E_CDN:EPIC_INSTALL_E_NETWORK;continue;}
         if((status==401||status==403)&&src->renew&&renewed<EPIC_INSTALL_RENEWALS){   /* signed URL expired: new link, same base again */
             ++renewed;pthread_mutex_lock(&r->lock);r->http_status=status;pthread_mutex_unlock(&r->lock);
-            if(!src->renew(src->ctx,&r->abort)){atomic_fetch_add(&r->renewals,1);--t;continue;}
+            if(!src->renew(src->ctx,&r->abort)){
+                atomic_fetch_add(&r->renewals,1);unsigned n=epic_install_cdn_count(m,c,NULL,src);
+                if(n&&n<=EPIC_CDN_MAX){bases=n;cdn_order(r,c,bases,order);}--t;continue;}
             if(atomic_load(&r->abort))return EPIC_INSTALL_E_CANCELLED;}
-        if(status!=200){pthread_mutex_lock(&r->lock);r->http_status=status;pthread_mutex_unlock(&r->lock);last=EPIC_INSTALL_E_CDN;continue;}
+        if(status!=200){cdn_failed(r,host);pthread_mutex_lock(&r->lock);r->http_status=status;pthread_mutex_unlock(&r->lock);last=EPIC_INSTALL_E_CDN;continue;}
         size_t out=0;uint64_t t1=np_microseconds();int d=src->decode(src->ctx,m,c,w->comp,size,w->window,r->window_cap,&out);atomic_fetch_add(&r->decode_us,np_microseconds()-t1);atomic_fetch_add(&r->wire_bytes,size);
         if(d==EPIC_CHUNK_E_MEMORY)return EPIC_INSTALL_E_MEMORY;
-        if(d||out!=m->chunks[c].window_size){pthread_mutex_lock(&r->lock);r->chunk_error=d?d:EPIC_CHUNK_E_SIZE;pthread_mutex_unlock(&r->lock);last=EPIC_INSTALL_E_CDN;continue;}
-        w->base+=t;*wire=size;return 0;
+        if(d||out!=m->chunks[c].window_size){cdn_failed(r,host);pthread_mutex_lock(&r->lock);r->chunk_error=d?d:EPIC_CHUNK_E_SIZE;pthread_mutex_unlock(&r->lock);last=EPIC_INSTALL_E_CDN;continue;}
+        w->base=(w->base+t)%bases;*wire=size;return 0;
     }
     return last;
 }
 static int fetch_chunk(Worker *w,uint32_t c,size_t *wire){
     Run *r=w->run;if(r->spec->source)return fetch_chunk_source(w,c,wire);const EpicManifest *m=r->m;const EpicManifestChunk *ch=&m->chunks[c];const EpicCdnList *cdn=&r->spec->assets->cdn;
-    char rel[200],url[URL_MAX],path[URL_MAX],host[128];if(epic_manifest_chunk_path(m,c,rel,sizeof(rel))<0)return EPIC_INSTALL_E_CDN;
+    char path[URL_MAX],host[128];
     const unsigned char *key=chunk_key(r,c);
     if(!key&&m->chunk_secrets){const EpicManifestGuid *g=&m->chunk_secrets[c].secret_guid;if(g->v[0]|g->v[1]|g->v[2]|g->v[3])return EPIC_INSTALL_E_KEY;}
-    unsigned bases=cdn->base_count?cdn->base_count:1,tries=bases*2u<3u?3u:bases*2u;int last=EPIC_INSTALL_E_CDN;
+    unsigned bases=cdn->base_count,order[EPIC_CDN_MAX];if(!bases||bases>EPIC_CDN_MAX)return EPIC_INSTALL_E_CDN;
+    cdn_order(r,c,bases,order);unsigned tries=bases*2u<3u?3u:bases*2u;int last=EPIC_INSTALL_E_CDN;
     for(unsigned t=0;t<tries;++t){
         if(atomic_load(&r->abort))return EPIC_INSTALL_E_CANCELLED;
         if(test_delay_ms)usleep(test_delay_ms*1000u);
-        const EpicCdnEntry *e=epic_cdn_pick(cdn,w->base+t);
-        if(!e||epic_cdn_chunk_url(e,rel,0,url,sizeof(url))<0||url_split(url,host,path,sizeof(path)))return EPIC_INSTALL_E_CDN;
+        if(epic_install_cdn_location(m,c,r->spec->assets,NULL,order[(w->base+t)%bases],host,path,sizeof(path))){wipe(path,sizeof(path));continue;}
         if(!w->cdn||strcmp(w->host,host)){steam_cdn_destroy(w->cdn);w->cdn=steam_cdn_create_host(host,&r->abort);if(!w->cdn)return EPIC_INSTALL_E_MEMORY;memcpy(w->host,host,sizeof(host));}
         size_t size=0;int status=0;uint64_t t0=np_microseconds();int rc=steam_cdn_get_into(w->cdn,path,w->comp,r->comp_cap,&size,&status);atomic_fetch_add(&r->net_us,np_microseconds()-t0);
+        wipe(path,sizeof(path));
         if(rc==STEAM_IO_CANCELLED)return EPIC_INSTALL_E_CANCELLED;
-        if(rc){steam_cdn_destroy(w->cdn);w->cdn=NULL;last=rc==STEAM_IO_LIMIT?EPIC_INSTALL_E_CDN:EPIC_INSTALL_E_NETWORK;continue;}
-        if(status!=200){pthread_mutex_lock(&r->lock);r->http_status=status;pthread_mutex_unlock(&r->lock);last=EPIC_INSTALL_E_CDN;continue;}
+        if(rc){cdn_failed(r,host);steam_cdn_destroy(w->cdn);w->cdn=NULL;last=rc==STEAM_IO_LIMIT?EPIC_INSTALL_E_CDN:EPIC_INSTALL_E_NETWORK;continue;}
+        if(status!=200){cdn_failed(r,host);pthread_mutex_lock(&r->lock);r->http_status=status;pthread_mutex_unlock(&r->lock);last=EPIC_INSTALL_E_CDN;continue;}
         EpicChunkExpect x;memset(&x,0,sizeof(x));
         x.flags=EPIC_EXPECT_GUID|EPIC_EXPECT_WINDOW|EPIC_EXPECT_ROLLING|EPIC_VERIFY_REQUIRE_HASH|(ch->has_sha?EPIC_EXPECT_SHA1|EPIC_VERIFY_SKIP_ROLLING:0);
         memcpy(x.guid,ch->guid.v,16);memcpy(x.sha1,ch->sha,20);x.rolling=ch->hash;x.window_size=ch->window_size;x.key=key;x.key_size=key?32:0;
         size_t out=0;uint64_t t1=np_microseconds();int d=epic_chunk_decode(w->comp,size,&x,w->window,r->window_cap,&out,NULL);atomic_fetch_add(&r->decode_us,np_microseconds()-t1);atomic_fetch_add(&r->wire_bytes,size);
         if(d==EPIC_CHUNK_E_KEY)return EPIC_INSTALL_E_KEY;
         if(d==EPIC_CHUNK_E_MEMORY)return EPIC_INSTALL_E_MEMORY;
-        if(d||out!=ch->window_size){pthread_mutex_lock(&r->lock);r->chunk_error=d?d:EPIC_CHUNK_E_SIZE;pthread_mutex_unlock(&r->lock);last=EPIC_INSTALL_E_CDN;continue;}
-        w->base+=t;*wire=size;return 0;
+        if(d||out!=ch->window_size){cdn_failed(r,host);pthread_mutex_lock(&r->lock);r->chunk_error=d?d:EPIC_CHUNK_E_SIZE;pthread_mutex_unlock(&r->lock);last=EPIC_INSTALL_E_CDN;continue;}
+        w->base=(w->base+t)%bases;*wire=size;return 0;
     }
     return last;
 }
@@ -519,8 +553,15 @@ static int run_download(Run *r,EpicPackageStats *st,Report *rep){
     else if(budget<comp+win&&room>=comp+win)budget=comp+win;
     while(want>1&&(size_t)want*(comp+win)>budget)--want;
     if((size_t)want*(comp+win)>budget&&budget<comp+win)return EPIC_INSTALL_E_MEMORY;
+    if(s->cdn_prepare){
+        uint32_t best=UINT32_MAX;
+        for(uint32_t c=0,n=0;c<m->chunk_count&&n<16;++c)if(r->need[c]&&!r->done[c]){
+            if(best==UINT32_MAX||m->chunks[c].file_size>m->chunks[best].file_size)best=c;++n;}
+        if(best!=UINT32_MAX)s->cdn_prepare(s->ctx,m,best,s->assets,s->source,r->manual,r->automatic);
+    }
+    if(s->cancel&&atomic_load(s->cancel))return EPIC_INSTALL_E_CANCELLED;
     r->comp_cap=comp;r->window_cap=win;
-    for(unsigned i=0;i<want;++i){Worker *w=&r->w[i];memset(w,0,sizeof(*w));worker_fds_init(w);w->run=r;w->base=i;
+    for(unsigned i=0;i<want;++i){Worker *w=&r->w[i];memset(w,0,sizeof(*w));worker_fds_init(w);w->run=r;w->base=w->initial_base=r->manual[0]||r->automatic[0]?0:i;w->group=UINT32_MAX;
         if(!(w->comp=memory_alloc(comp))||!(w->window=memory_alloc(win))){memory_free(w->comp);w->comp=NULL;break;}r->workers=i+1;}
     if(!r->workers)return EPIC_INSTALL_E_MEMORY;
     r->stop=0;r->error=0;r->active=0;atomic_store(&r->abort,0);

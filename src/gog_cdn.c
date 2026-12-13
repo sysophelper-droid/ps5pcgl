@@ -153,6 +153,11 @@ static int src_url(void *ctx,const EpicManifest *m,uint32_t c,unsigned base,char
 static unsigned src_bases(void *ctx){
     GogSource *s=ctx;unsigned n=1;pthread_mutex_lock(&s->lock);for(unsigned i=0;i<GOG_SOURCE_SLOTS;++i)if(s->list[i]&&s->list[i]->count>n)n=s->list[i]->count;pthread_mutex_unlock(&s->lock);return n;
 }
+static unsigned src_chunk_bases(void *ctx,const EpicManifest *m,uint32_t c){
+    GogSource *s=ctx;if(!m||c>=m->chunk_count||m->chunks[c].group>=GOG_SOURCE_SLOTS)return 0;
+    unsigned slot=m->chunks[c].group;pthread_mutex_lock(&s->lock);
+    unsigned n=s->list[slot]?s->list[slot]->count:0;pthread_mutex_unlock(&s->lock);return n;
+}
 static int src_decode(void *ctx,const EpicManifest *m,uint32_t c,const unsigned char *data,size_t size,unsigned char *window,size_t cap,size_t *out){
     (void)ctx;if(!m||c>=m->chunk_count)return EPIC_CHUNK_E_ARG;const EpicManifestChunk *ch=&m->chunks[c];if(ch->has_sha!=2)return EPIC_CHUNK_E_NOHASH;
     return gog_chunk_decode((const unsigned char *)ch->guid.v,ch->sha,ch->window_size,data,size,window,cap,out);
@@ -173,5 +178,5 @@ static int src_renew(void *ctx,atomic_int *cancel){
     s->renewed_at=np_milliseconds();pthread_mutex_unlock(&s->lock);return rc;
 }
 void gog_source_bind(GogSource *s,EpicChunkSource *o){
-    if(!o)return;memset(o,0,sizeof(*o));o->ctx=s;o->chunk_url=src_url;o->base_count=src_bases;o->decode=src_decode;o->renew=src_renew;o->max_window=EPIC_MANIFEST_GOG_MAX_WINDOW;
+    if(!o)return;memset(o,0,sizeof(*o));o->ctx=s;o->chunk_url=src_url;o->base_count=src_bases;o->chunk_base_count=src_chunk_bases;o->decode=src_decode;o->renew=src_renew;o->max_window=EPIC_MANIFEST_GOG_MAX_WINDOW;
 }

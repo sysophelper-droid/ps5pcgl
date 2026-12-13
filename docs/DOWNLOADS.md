@@ -409,7 +409,10 @@ Nigdy: appid, nazwy, ścieżki, hosty, klucze, kody, tokeny.
 | `download.state` | 4213 zapis kolejki nieudany | errno |
 | `download.state` | 4216 „Sprawdź pliki” zakończone | uszkodzone fragmenty + brakujące pliki |
 | `download.state` | 4217 sprzątanie po anulowaniu | 1 usunięto instalację, 2 przywrócono wersję, 3 naprawa → uszkodzona, 4 przerwany commit → uszkodzona |
-| `download.state` | 4218 sprawdzenie aktualizacji | `DL_UPDATE_*` |
+| `download.state` | 4218 sprawdzenie aktualizacji (do 1.4.1; od 1.4.2 zastąpione przez 4274) | `DL_UPDATE_*` |
+| `download.state` | 4274 sprawdzenie aktualizacji gry (od 1.4.2, [GAME_UPDATES.md](GAME_UPDATES.md)) | `DL_UPDATE_*` |
+| `download.state` | 4275 aktualizacja dostępna, rozmiaru nie da się oszacować | 0 |
+| `download.state` | 4276 nie zapisano stanu aktualizacji ani serwerów pobierania (ponowienie później) | 0 |
 | `download.state` | 4220 hak `forget_account` po wylogowaniu / zmianie konta | liczba folderów gier |
 | `download.state` | 4223 decyzja Cloud odrzucona (gra przenoszona/odinstalowywana) | 0 |
 | `download.state` | 4225 depoty pominięte bez licencji (filtr pakietów + odmowy klucza) | liczba |
@@ -420,6 +423,7 @@ Nigdy: appid, nazwy, ścieżki, hosty, klucze, kody, tokeny.
 | `depot.stage` | 30 plan depotu | fragmenty do pobrania |
 | `depot.stage` | 31 lista serwerów CDN | liczba serwerów |
 | `depot.stage` | 32 depot zatwierdzony | zapisane pliki |
+| `depot.stage` | 4277 test serwerów pobierania zakończony (od 1.4.2) | liczba pomiarów |
 | `depot.failed` | 4201 transport CDN fragmentu | `STEAM_IO_*` |
 | `depot.failed` | 4203 status HTTP ≠ 2xx | status |
 | `depot.failed` | 4204 fragment uszkodzony (deszyfrowanie/dekompresja/suma) | `STEAM_IO_*` |
@@ -430,6 +434,7 @@ Nigdy: appid, nazwy, ścieżki, hosty, klucze, kody, tokeny.
 | `depot.failed` | 4209 żądanie CM | EResult > 1 albo `STEAM_IO_*` / 1 (offline) |
 | `depot.failed` | 4214 hak `prepare_game` odmówił | operacja |
 | `depot.failed` | 4215 brak depotów do instalacji | liczba (≤ 0) |
+| `depot.failed` | 4278 zmierzony serwer pobierania zawiódł, jego ocena unieważniona (od 1.4.2) | 0 |
 | `depot.failed` | 4219 appinfo dla uruchamiania gry (`download_app_info`) nieudane | EResult > 1 albo 0 |
 | `depot.failed` | 4224 lista DLC gry (`download_app_dlc`) nieudana | 0 |
 

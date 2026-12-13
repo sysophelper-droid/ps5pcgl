@@ -2532,6 +2532,25 @@ static void tile_poll(UiBridge *b)
 }
 
 static void custom_covers_poll(UiBridge *b, const NetworkStatus *n);
+static void model_updates(UiBridge *b,const UiViewRequest *r)
+{
+    UiModel *m=&b->model;
+    m->updates_feature=b->ops.updates&&b->ops.cdn ? UI_FEATURE_READY : UI_FEATURE_MISSING;
+    if(r&&r->update_focus&&b->ops.updates){
+        b->ops.updates(b->ops.context,&m->updates);
+        if(m->updates.count>GAME_UPDATES_MAX)m->updates.count=GAME_UPDATES_MAX;
+        m->updates_first=ui_updates_first(m->updates.count+UI_UPDATES_ACTIONS,r->update_focus-1);
+        for(unsigned i=0;i<UI_UPDATES_ROWS;++i){unsigned row=m->updates_first+i;
+            memset(m->update_names[i],0,sizeof(m->update_names[i]));
+            if(row>=UI_UPDATES_ACTIONS&&row-UI_UPDATES_ACTIONS<m->updates.count){UiGame g;
+                (void)game_lookup(b,m->updates.games[row-UI_UPDATES_ACTIONS].appid,&g);copy_name(m->update_names[i],g.name);}}
+    }else m->updates.count=0;
+    if(r&&r->cdn_provider&&r->cdn_provider<=CDN_PROVIDER_COUNT&&b->ops.cdn){
+        m->cdn_provider=r->cdn_provider;
+        b->ops.cdn(b->ops.context,r->cdn_provider-1,&m->cdn);
+        if(m->cdn.count>CDN_HOST_COUNT)m->cdn.count=CDN_HOST_COUNT;
+    }else m->cdn_provider=0;
+}
 static void sgdb_poll(UiBridge *b);
 static int cover_intent(UiBridge *b, const UiIntent *in);
 void ui_bridge_sync(UiBridge *b, const NetworkStatus *n, const UiViewRequest *r, uint64_t now)
@@ -2552,6 +2571,10 @@ void ui_bridge_sync(UiBridge *b, const NetworkStatus *n, const UiViewRequest *r,
     if (b->ops.gog_status && b->ops.gog_command) { b->ops.gog_status(b->ops.context, &m->gog); m->gog.feature = UI_FEATURE_READY; }
     memset(&m->local, 0, sizeof(m->local));
     if (b->ops.local_status && b->ops.local_rescan) { b->ops.local_status(b->ops.context, &m->local); m->local.feature = UI_FEATURE_READY; }
+    if (b->ops.offline_rows) {
+        m->offline.feature = UI_FEATURE_READY;
+        m->offline.count = b->ops.offline_rows(b->ops.context,m->offline.rows,OFFLINE_INSTALL_MAX,&m->offline.scanning);
+    }
     /* "Dane gier": the search of NAV_META and the last change of a local game's data (one notice per finished change). */
     {
         uint32_t epoch = m->meta.job_epoch;
@@ -2607,6 +2630,7 @@ void ui_bridge_sync(UiBridge *b, const NetworkStatus *n, const UiViewRequest *r,
     model_window(b, n, r);
     b->find_stale = 0;   /* lists rebuilt for the current tab/sort */
     model_carousel(b);
+    model_updates(b,r);
     model_detail(b, n, r);
     model_targets(b);
     if (m->notice && now - m->notice_at >= UI_NOTICE_MS) m->notice = UI_NOTICE_NONE;
@@ -2821,10 +2845,10 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
         if (b->ops.action) (void)b->ops.action(b->ops.context, in, "");
         notice(b, UI_NOTICE_REFRESHING);
         return 0;
-    case UI_INTENT_INSTALL: case UI_INTENT_MOVE: case UI_INTENT_LOCAL_COPY: case UI_INTENT_LOCAL_MOVE: {
+    case UI_INTENT_OFFLINE_INSTALL: case UI_INTENT_INSTALL: case UI_INTENT_MOVE: case UI_INTENT_LOCAL_COPY: case UI_INTENT_LOCAL_MOVE: {
         /* GOG games: no installs before part B (UI_GOG_INSTALL_READY, docs/GOG.md). */
         if (!UI_GOG_INSTALL_READY && in->kind == UI_INTENT_INSTALL && GAME_ID_PROVIDER(in->appid) == PROVIDER_GOG) { notice(b, UI_NOTICE_GOG_SOON); return 1; }
-        int moving = in->kind != UI_INTENT_INSTALL;
+        int moving = in->kind != UI_INTENT_INSTALL && in->kind != UI_INTENT_OFFLINE_INSTALL;
         if ((in->kind == UI_INTENT_LOCAL_COPY || in->kind == UI_INTENT_LOCAL_MOVE) && GAME_ID_PROVIDER(in->appid) != PROVIDER_LOCAL) { errno = EINVAL; return -1; }
         const StorageTarget *t = b->targets_valid ? storage_targets_find(&b->targets, in->value) : NULL;
         if (!t || t->status != STORAGE_STATUS_READY) { notice(b, UI_NOTICE_NO_TARGET); return 1; }
@@ -2854,8 +2878,11 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
     case UI_INTENT_PAUSE: notice(b, UI_NOTICE_PAUSED); break;
     case UI_INTENT_RESUME: notice(b, UI_NOTICE_RESUMED); break;
     case UI_INTENT_CANCEL: notice(b, UI_NOTICE_CANCELLED); break;
-    case UI_INTENT_INSTALL: case UI_INTENT_UPDATE: case UI_INTENT_VERIFY: case UI_INTENT_MOVE: case UI_INTENT_UNINSTALL:
+    case UI_INTENT_OFFLINE_INSTALL: case UI_INTENT_INSTALL: case UI_INTENT_UPDATE: case UI_INTENT_VERIFY: case UI_INTENT_MOVE: case UI_INTENT_UNINSTALL:
+    case UI_INTENT_UPDATES_ENQUEUE:
         notice(b, UI_NOTICE_QUEUED); break;
+    case UI_INTENT_UPDATES_CHECK: case UI_INTENT_UPDATES_CANCEL: case UI_INTENT_UPDATES_TOGGLE:
+    case UI_INTENT_CDN_SELECT: case UI_INTENT_CDN_TEST: break;
     default: notice(b, UI_NOTICE_STARTED); break;
     }
     if (in->kind == UI_INTENT_INSTALL || in->kind == UI_INTENT_UNINSTALL || in->kind == UI_INTENT_MOVE) b->storage_at = 0;

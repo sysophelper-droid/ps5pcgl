@@ -281,6 +281,10 @@ void ui_view_request(UiViewState *v, const Navigation *n, const AppShell *shell,
         /* back from a dialog over this list: keep the scroll position */
         int fresh = view_changed && !(v->initialized && nav_view_is_overlay(v->view));
         float start = fresh ? 0.0f : v->list.to, row = (float)n->exit_choice;
+        if (n->view == NAV_DOWNLOADS && m->updates_feature == UI_FEATURE_READY) {
+            visible = 3.0f;
+            if (row > 0) row -= 1.0f;
+        }
         if (row < start) start = row;
         if (row > start + visible) start = row - visible;
         ui_anim_set(&v->list, start, now, UI_ANIM_SCROLL_MS, view_changed);
@@ -292,6 +296,9 @@ void ui_view_request(UiViewState *v, const Navigation *n, const AppShell *shell,
     }
     v->view = n->view; v->focus = current; v->initialized = 1;
     if (out) {
+        unsigned base=nav_view_is_overlay(n->view)?nav_parent_view(n):n->view;
+        if(base==NAV_UPDATES)out->update_focus=ui_scr_focus(&(UiFrameInput){.nav=n},NAV_UPDATES)+1;
+        if(base==NAV_CDN&&shell)out->cdn_provider=shell->cdn_provider+1;
         out->detail_appid = app_shell_game(shell, n);
         out->storage_wanted = n->view == NAV_INSTALL || (n->view == NAV_CONTEXT && shell->menu_kind == APP_MENU_PRESET_EXPORT);   /* L3 export drives */
     }
@@ -1014,9 +1021,13 @@ static void draw_downloads(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
     int overlay = n->view != NAV_DOWNLOADS;
     top_bar(c, in, NULL);
     (void)ui_text(c, UI_FONT_POLISH, i18n_text(I18N_START_TILE_DOWNLOADS), UI_MARGIN_X, 230, UI_COLOR_TEXT);
-    DlRect area = dl_make_rect(UI_MARGIN_X, 270, DL_VIRTUAL_WIDTH - 2 * UI_MARGIN_X, 640);
+    unsigned head = m->updates_feature == UI_FEATURE_READY;
+    if (head) ui_button(c, dl_make_rect(UI_MARGIN_X, 262, DL_VIRTUAL_WIDTH - 2 * UI_MARGIN_X, 58),
+                        i18n_text(I18N_UPDATES_TITLE), NULL, !overlay && !n->exit_choice, 1);
+    DlRect area = dl_make_rect(UI_MARGIN_X, 270 + head * 66, DL_VIRTUAL_WIDTH - 2 * UI_MARGIN_X, 640 - head * 66);
     unsigned count = m->download_count < UI_DOWNLOAD_MAX ? m->download_count : UI_DOWNLOAD_MAX;
     unsigned focus = overlay && n->depth ? n->history[n->depth - 1].focus : n->exit_choice;
+    focus = focus >= head ? focus - head : count;
     if (m->downloads_feature != UI_FEATURE_READY)
         ui_message(c, area, i18n_text(I18N_DOWNLOADS_UNAVAILABLE), i18n_text(I18N_DOWNLOADS_UNAVAILABLE_BODY), 0);
     else if (!count) ui_message(c, area, i18n_text(I18N_DOWNLOADS_EMPTY), i18n_text(I18N_LIBRARY_INSTALL_HINT), 0);
@@ -1070,8 +1081,67 @@ static void draw_downloads(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
                       {{UI_ICON_SQUARE, UI_ICON_NONE}, focus < count ? ui_download_square_hint(&m->downloads[focus]) : i18n_text(I18N_HINT_PAUSE)},
                       {{UI_ICON_TRIANGLE, UI_ICON_NONE}, i18n_text(I18N_HINT_CANCEL)}, {{UI_ICON_OPTIONS, UI_ICON_NONE}, i18n_text(I18N_HINT_MENU)},
                       {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_HINT_BACK)}};
-    if (count) finish(c, in, hints, 5);
+    if (head && focus == count) {
+        hints[0].label = i18n_text(I18N_HINT_SELECT); hints[1] = hints[3]; hints[2] = hints[4];
+        finish(c, in, hints, 3);
+    } else if (count) finish(c, in, hints, 5);
     else finish(c, in, hints + 3, 2); /* only Menu and Back make sense */
+}
+
+static void draw_updates(UiCanvas *c, const UiFrameInput *in, int overlay)
+{
+    const UiModel *m = in->model;
+    unsigned focus = ui_scr_focus(in, NAV_UPDATES), count = m->updates.count + UI_UPDATES_ACTIONS;
+    unsigned first = ui_updates_first(count, focus);
+    top_bar(c, in, NULL);
+    (void)ui_text(c, UI_FONT_POLISH, i18n_text(I18N_UPDATES_TITLE), UI_MARGIN_X, 230, UI_COLOR_TEXT);
+    unsigned status = m->updates.waiting ? I18N_UPDATES_WAITING : m->updates.checking ? I18N_UPDATES_CHECKING : !m->updates.ready ? I18N_UPDATES_OFFLINE :
+                      m->updates.failed ? I18N_UPDATES_INCOMPLETE : !m->updates.count ? I18N_UPDATES_EMPTY : I18N_KEY_COUNT;
+    if (status != I18N_KEY_COUNT)
+        (void)ui_text_fit(c, UI_FONT_SMALL, i18n_text(status), UI_MARGIN_X, 284, 1650, UI_COLOR_MUTED);
+    if (m->updates.count) {
+        (void)ui_text_aligned(c, UI_FONT_SMALL, i18n_text(I18N_UPDATES_DOWNLOAD), 1480, 332, UI_ALIGN_RIGHT, UI_COLOR_MUTED);
+        (void)ui_text_aligned(c, UI_FONT_SMALL, i18n_text(I18N_UPDATES_DISK), 1800, 332, UI_ALIGN_RIGHT, UI_COLOR_MUTED);
+    }
+    for (unsigned row = first; row < count && row < first + UI_UPDATES_ROWS; ++row) {
+        DlRect r = dl_make_rect(UI_MARGIN_X, 350 + (float)(row - first) * 80, 1720, 67);
+        int focused = !overlay && row == focus;
+        if (row < UI_UPDATES_ACTIONS) {
+            unsigned key = row == 0 ? (m->updates.checking ? I18N_UPDATES_CANCEL : I18N_UPDATES_CHECK) :
+                           row == 1 ? I18N_UPDATES_SELECTED : I18N_UPDATES_ALL;
+            ui_button(c, r, i18n_text(key), NULL, focused, app_shell_updates_enabled(m,row));
+            continue;
+        }
+        const GameUpdate *g = &m->updates.games[row - UI_UPDATES_ACTIONS];
+        if (focused) ui_focus_ring(c,r,UI_RADIUS_MEDIUM);
+        rec(c, dl_rounded_rect(c->dl,r,UI_RADIUS_MEDIUM,dl_rgb(focused?UI_COLOR_SELECTED:UI_COLOR_PANEL)));
+        DlRect check = dl_make_rect(r.x+25,r.y+20,26,26);
+        rec(c, dl_rounded_rect(c->dl,check,5,dl_rgb(g->selected?UI_COLOR_ACCENT:UI_COLOR_MUTED)));
+        if (g->selected) {
+            rec(c, dl_capsule(c->dl,check.x+6,check.y+13,check.x+11,check.y+18,3,dl_rgb(UI_COLOR_PANEL)));
+            rec(c, dl_capsule(c->dl,check.x+11,check.y+18,check.x+20,check.y+7,3,dl_rgb(UI_COLOR_PANEL)));
+        } else rec(c, dl_rounded_rect(c->dl,dl_make_rect(check.x+3,check.y+3,20,20),3,dl_rgb(UI_COLOR_PANEL)));
+        unsigned slot = row >= m->updates_first ? row - m->updates_first : UI_UPDATES_ROWS;
+        const char *name = slot < UI_UPDATES_ROWS ? m->update_names[slot] : "";
+        (void)ui_text_fit(c, UI_FONT_BODY, *name ? name : i18n_text(I18N_UI_UNTITLED), r.x+72, r.y+46, 825, UI_COLOR_TEXT);
+        (void)ui_text_fit(c, UI_FONT_SMALL, ui_provider_label(GAME_ID_PROVIDER(g->appid)), 1035, r.y+46, 220, UI_COLOR_MUTED);
+        char download[32], disk[48], size[32];
+        const char *unknown = i18n_text(I18N_UPDATES_UNKNOWN);
+        if (g->download_known) ui_format_bytes(g->download,download);
+        if (g->disk_known) {
+            uint64_t delta = g->disk_delta < 0 ? 0u-(uint64_t)g->disk_delta : (uint64_t)g->disk_delta;
+            ui_format_bytes(delta,size);
+            if (delta) I18N_FORMAT(disk,sizeof(disk),g->disk_delta<0?I18N_UPDATES_SHRINK:I18N_UPDATES_GROW,I18N_ARG_STR("size",size));
+            else snprintf(disk,sizeof(disk),"%s",size);
+        }
+        (void)ui_text_aligned(c, UI_FONT_SMALL, g->download_known?download:unknown, 1480, r.y+46, UI_ALIGN_RIGHT, UI_COLOR_TEXT);
+        (void)ui_text_aligned(c, UI_FONT_SMALL, g->disk_known?disk:unknown, 1800, r.y+46, UI_ALIGN_RIGHT, UI_COLOR_TEXT);
+    }
+    if (!overlay) {
+        UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE},i18n_text(I18N_HINT_SELECT)},
+                          {{UI_ICON_CIRCLE, UI_ICON_NONE},i18n_text(I18N_HINT_BACK)}};
+        finish(c,in,hints,2);
+    }
 }
 
 const char *ui_download_local_text(int local)
@@ -1113,11 +1183,14 @@ static void draw_install(UiCanvas *c, const UiFrameInput *in)
     float visible = (float)(rows ? (rows < 6 ? rows : 6) : 2);
     float w = 1040, h = 236 + visible * 100.0f, x = 0.5f * (DL_VIRTUAL_WIDTH - w), y = 0.5f * (940 - h) + 40;
     ui_panel(c, dl_make_rect(x, y, w, h), UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 0.98f);
-    (void)ui_text(c, UI_FONT_POLISH, i18n_text(s->install_move ? I18N_INSTALL_TITLE_MOVE : I18N_INSTALL_TITLE), x + 48, y + 84, UI_COLOR_TEXT);
-    (void)ui_text_fit(c, UI_FONT_BODY, d->game.name[0] ? d->game.name : i18n_text(I18N_UI_UNTITLED), x + 48, y + 138, w - 96, UI_COLOR_MUTED);
+    (void)ui_text(c, UI_FONT_POLISH, i18n_text(s->offline_pick.id ? I18N_OFFLINE_INSTALL : s->install_move ? I18N_INSTALL_TITLE_MOVE : I18N_INSTALL_TITLE), x + 48, y + 84, UI_COLOR_TEXT);
+    (void)ui_text_fit(c, UI_FONT_BODY, s->offline_pick.id ? s->offline_pick.name : d->game.name[0] ? d->game.name : i18n_text(I18N_UI_UNTITLED), x + 48, y + 138, w - 96, UI_COLOR_MUTED);
     char need[96], size[32];
-    uint64_t required = s->install_move ? d->size_on_disk : d->required_bytes;
-    if (required) { ui_format_bytes(required, size); I18N_FORMAT(need, sizeof(need), I18N_INSTALL_NEED, I18N_ARG_STR("size", size)); }
+    /* Offline installer: the {app} total from the scan's header pass; unknown stays "size unknown", never zero. */
+    int sized = s->offline_pick.id && s->offline_pick.sized;
+    uint64_t required = s->offline_pick.id ? (sized ? s->offline_pick.bytes : 0) : s->install_move ? d->size_on_disk : d->required_bytes;
+    if (required || sized) { ui_format_bytes(required, size); I18N_FORMAT(need, sizeof(need), I18N_INSTALL_NEED, I18N_ARG_STR("size", size)); }
+    else if (s->offline_pick.id) snprintf(need, sizeof(need), "%s", i18n_text(I18N_INSTALL_SIZE_UNKNOWN));
     else snprintf(need, sizeof(need), "%s", i18n_text(d->size_pending ? I18N_INSTALL_SIZE_CHECKING :
                   d->size_unknown ? I18N_INSTALL_SIZE_UNKNOWN_STEAM : I18N_INSTALL_SIZE_UNKNOWN));
     (void)ui_text(c, UI_FONT_SMALL, need, x + 48, y + 186, UI_COLOR_MUTED);
@@ -1163,7 +1236,7 @@ static void draw_context(UiCanvas *c, const UiFrameInput *in)
     ui_scrim(c, 0.6f);
     DlRect panel = dl_make_rect(1180, -40, 800, DL_VIRTUAL_HEIGHT + 80);
     ui_panel(c, panel, UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 0.98f);
-    const char *title = i18n_text(s->menu_kind == APP_MENU_MANAGE ? I18N_MENU_MANAGE : s->menu_kind == APP_MENU_DLC ? I18N_MENU_DLC :
+    const char *title = i18n_text(s->menu_kind == APP_MENU_OFFLINE ? I18N_OFFLINE_TITLE : s->menu_kind == APP_MENU_MANAGE ? I18N_MENU_MANAGE : s->menu_kind == APP_MENU_DLC ? I18N_MENU_DLC :
                                   s->menu_kind == APP_MENU_PRESETS ? I18N_MENU_PRESETS : s->menu_kind == APP_MENU_PRESET ? I18N_MENU_PRESET :
                                   s->menu_kind == APP_MENU_PRESET_EXPORT ? I18N_MENU_PRESET_EXPORT : s->menu_kind == APP_MENU_PRESET_IMPORT ? I18N_MENU_PRESET_IMPORT :
                                   s->menu_kind == APP_MENU_RUNTIME ? I18N_RUNTIME_FETCH_ROW : s->menu_kind == APP_MENU_UPDATE ? I18N_APP_UPDATE_ROW :
@@ -1179,7 +1252,7 @@ static void draw_context(UiCanvas *c, const UiFrameInput *in)
         if (s->menu_kind == APP_MENU_RUNTIME) app_shell_runtime_text(m, state, sizeof(state)); else app_shell_update_text(m, state, sizeof(state));
         (void)ui_text_fit(c, UI_FONT_SMALL, state, 1240, 196, 600, UI_COLOR_MUTED);
     } else if (s->game_appid && name[0]) (void)ui_text_fit(c, UI_FONT_SMALL, name, 1240, 196, 600, UI_COLOR_MUTED);
-    else if (!s->game_appid) (void)ui_text(c, UI_FONT_SMALL, i18n_text(I18N_START_TILE_LIBRARY), 1240, 196, UI_COLOR_MUTED);
+    else if (!s->game_appid && s->menu_kind != APP_MENU_OFFLINE) (void)ui_text(c, UI_FONT_SMALL, i18n_text(I18N_START_TILE_LIBRARY), 1240, 196, UI_COLOR_MUTED);
     draw_menu_rows(c, in, 1240, 236, 620, in->nav->exit_choice, 1);
     UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_SELECT)}, {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_HINT_CLOSE)}};
     finish(c, in, hints, 2);
@@ -1416,6 +1489,8 @@ static void draw_base(UiViewState *v, UiCanvas *c, const UiFrameInput *in, unsig
     if (view == NAV_LICENSES) draw_library(v, c, in);
     else if (view == NAV_GAME) draw_game(v, c, in);
     else if (view == NAV_DOWNLOADS) draw_downloads(v, c, in);
+    else if (view == NAV_UPDATES) draw_updates(c, in, overlay);
+    else if (view == NAV_CDN) ui_scr_cdn(c, in, overlay);
     else if (view == NAV_MENU) draw_start(v, c, in);
     else if (view == NAV_DETAIL) ui_scr_help(v, c, in, overlay);
     else if (view == NAV_LOGIN) ui_scr_login(v, c, in, overlay);

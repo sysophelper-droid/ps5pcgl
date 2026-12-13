@@ -140,6 +140,8 @@ int network_catalog_find(NetworkClient *client,uint32_t appid);
 /* Owned record by AppID, any filter or query (binary search of the
  * AppID-sorted records). 0 found, 1 absent, -1 not ready. */
 int network_catalog_lookup(NetworkClient *client,uint32_t appid,ContractApp *out);
+/* One owned game from the provider, independent of the current UI filter. 0 when unknown. */
+uint32_t network_provider_sample(NetworkClient *client,unsigned provider);
 void network_licenses_hide(NetworkClient *client);
 void network_status(NetworkClient *client,NetworkStatus *status);
 /* Use a separate NetworkClient for artwork: API/QR work has its own worker.

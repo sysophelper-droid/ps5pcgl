@@ -205,6 +205,11 @@ int download_enqueue_named(DownloadManager *d, uint32_t appid, int op, uint32_t 
     if (op == DL_OP_UNINSTALL) return download_enqueue_uninstall_ex(d, appid, flags);
     return download_enqueue_move(d, appid, dest);
 }
+int download_offline_refresh(DownloadManager *d){(void)d;return -1;}
+unsigned download_offline_rows(DownloadManager *d,OfflineRow *rows,unsigned cap,int *scanning){
+ (void)d;(void)rows;(void)cap;if(scanning)*scanning=0;return 0;
+}
+int download_enqueue_offline(DownloadManager *d,uint32_t source,uint32_t target){(void)d;(void)source;(void)target;return -1;}
 int download_enqueue_local(DownloadManager *d, uint32_t appid, int op, uint32_t target, const char *name) { (void)d; (void)op; (void)name; return record(C_MOVE, appid, target); }
 /* docs/GAME_DATA_CLEANUP.md: the purge flag of "Usuń grę i dane", the cleanup thread's scan / local registry / purge */
 static unsigned last_flags;
@@ -225,6 +230,22 @@ int game_launch_data_purge(uint32_t appid, GameDataResult *r) { memset(r, 0, siz
 int download_pause(DownloadManager *d, uint32_t appid) { (void)d; return record(C_PAUSE, appid, 0); }
 int download_resume(DownloadManager *d, uint32_t appid) { (void)d; return record(C_RESUME, appid, 0); }
 int download_cancel(DownloadManager *d, uint32_t appid) { (void)d; return record(C_CANCEL, appid, 0); }
+static unsigned checks,stopped_checks,bulk_updates,server_tests,server_row;
+static uint32_t selected_update,server_provider;
+int download_check_updates(DownloadManager *d,uint32_t id){(void)d;CHECK(!id);++checks;return 0;}
+int download_updates_cancel(DownloadManager *d){(void)d;++stopped_checks;return 0;}
+int download_updates_select(DownloadManager *d,uint32_t id){(void)d;selected_update=id;return 0;}
+int download_updates_enqueue(DownloadManager *d,int all){(void)d;bulk_updates=1u+(unsigned)all;return 0;}
+void download_updates_status(DownloadManager *d,GameUpdates *out){
+    (void)d;memset(out,0,sizeof(*out));out->ready=1u<<PROVIDER_GOG;out->count=1;
+    out->games[0]=(GameUpdate){.appid=0x12345u,.selected=selected_update==0x12345u,.download_known=1,.download=4096};
+}
+void download_cdn_status(DownloadManager *d,unsigned provider,CdnView *out){
+    (void)d;memset(out,0,sizeof(*out));if(provider!=PROVIDER_GOG)return;
+    out->connected=1;out->count=1;snprintf(out->hosts[0].host,sizeof(out->hosts[0].host),"cdn.example");out->hosts[0].bytes_per_second=1000000;
+}
+int download_cdn_select(DownloadManager *d,unsigned provider,unsigned row){(void)d;server_provider=provider;server_row=row;return 0;}
+int download_cdn_test(DownloadManager *d,unsigned provider){(void)d;server_provider=provider;++server_tests;return 0;}
 void download_storage_refresh(DownloadManager *d) { (void)d; ++calls[C_REFRESH]; }
 void download_status(DownloadManager *d, DownloadStatus *out) { (void)d; *out = queue; }
 int download_app_state(DownloadManager *d, uint32_t appid, DownloadAppState *out) { (void)d; *out = app_state; out->appid = appid; return 0; }
@@ -558,16 +579,34 @@ int main(void)
     UiBridge *b = ui_bridge_net_create(&network_object, &images_object, &dm_object);
     CHECK(b && cover_capacity == UI_NET_IMAGE_SLOTS);
     /* catalog window: one call per window move, never more rows than the window */
-    UiViewRequest r = {200, 64, 0, 0};
+    UiViewRequest r = {200, 64, 0, 0, 0, 0};
     ui_bridge_sync(b, &status, &r, 1000);
     const UiModel *m = ui_bridge_model(b);
     CHECK(m->total == 300 && m->window_first == 200 && m->window_count == 64 && m->window[0].appid == 20000u + 100000u + 200u &&
           m->window[63].appid == 20000u + 100000u + 263u && !strcmp(m->window[5].name, "Gra 00205"));
     CHECK(window_calls >= 1 && window_calls <= 3 && window_rows_max <= UI_WINDOW_MAX && filter_changes == 0);
+    CHECK(m->updates_feature==UI_FEATURE_READY);
+    {
+        UiViewRequest req=r;req.update_focus=UI_UPDATES_ACTIONS+1;
+        ui_bridge_sync(b,&status,&req,1001);
+        CHECK(m->updates.count==1&&m->updates.games[0].download_known&&m->updates.games[0].download==4096);
+        CHECK(!strcmp(m->update_names[UI_UPDATES_ACTIONS],"Zachowany tytuł"));
+        UiIntent input={UI_INTENT_UPDATES_TOGGLE,0x12345u,0};
+        CHECK(!ui_bridge_intent(b,&input,1001)&&selected_update==0x12345u);
+        input=(UiIntent){UI_INTENT_UPDATES_CHECK,0,0};CHECK(!ui_bridge_intent(b,&input,1001)&&checks==1);
+        input.kind=UI_INTENT_UPDATES_CANCEL;CHECK(!ui_bridge_intent(b,&input,1002)&&stopped_checks==1);
+        input=(UiIntent){UI_INTENT_UPDATES_ENQUEUE,0,1};CHECK(!ui_bridge_intent(b,&input,1002)&&bulk_updates==2);
+        req.update_focus=0;req.cdn_provider=PROVIDER_GOG+1;ui_bridge_sync(b,&status,&req,1002);
+        CHECK(!m->updates.count&&m->cdn.count==1&&!strcmp(m->cdn.hosts[0].host,"cdn.example"));
+        input=(UiIntent){UI_INTENT_CDN_TEST,PROVIDER_GOG,0};CHECK(!ui_bridge_intent(b,&input,1003)&&server_tests==1&&server_provider==PROVIDER_GOG);
+        input=(UiIntent){UI_INTENT_CDN_SELECT,PROVIDER_GOG,1};CHECK(!ui_bridge_intent(b,&input,1003)&&server_provider==PROVIDER_GOG&&server_row==1);
+        ui_bridge_sync(b,&status,&r,1003);
+    }
+
     /* 20 000 games: the last window is reached with one call (no page walk) */
     games = 20000; status.licenses_total = 20000; status.catalog_counts[0] = 20000; catalog_publish();
     uint32_t calls_before = window_calls;
-    UiViewRequest last = {19936, 64, 0, 0};
+    UiViewRequest last = {19936, 64, 0, 0, 0, 0};
     ui_bridge_sync(b, &status, &last, 1004);
     CHECK(m->total == 20000 && m->window_first == 19936 && m->window_count == 64 &&
           m->window[0].appid == 20000u + 100000u + 19936u && m->window[63].appid == 20000u + 100000u + 19999u);
@@ -578,7 +617,11 @@ int main(void)
     CHECK(ui_bridge_find(b, 20000u + 700000u + 3u) == -1);                           /* other filter */
     /* "DLC i inne" uses the not-games filter (one change, not a cycle) */
     UiIntent tab = {UI_INTENT_TAB, 0, UI_TAB_OTHER}, show_dlc = {UI_INTENT_PREF_DLC_TAB, 0, 1};
-    UiViewRequest top = {0, 64, 0, 0};
+    UiViewRequest top = {0, 64, 0, 0, 0, 0};
+    for (unsigned i = 0; i < 500 && m->prefs.state == UI_PREFS_LOADING; ++i) {
+        usleep(2000); ui_bridge_sync(b, &status, &last, 1008);
+    }
+    CHECK(m->prefs.state == UI_PREFS_LOADED);
     CHECK(!ui_bridge_intent(b, &show_dlc, 1009));   /* the tab is hidden by default (2026-10-30) */
     CHECK(!ui_bridge_intent(b, &tab, 1010));
     ui_bridge_sync(b, &status, &top, 1016);
@@ -591,13 +634,13 @@ int main(void)
     ui_bridge_sync(b, &status, &r, 1033);
     CHECK(status.catalog_filter == 0 && filter_changes == 2 && m->window[0].appid == 20000u + 100000u + 200u);
     /* details of a game outside the window (a DLC): name from the AppID lookup */
-    UiViewRequest dlc = {200, 64, 20000u + 700000u + 7u, 0};
+    UiViewRequest dlc = {200, 64, 20000u + 700000u + 7u, 0, 0, 0};
     uint32_t lookups = lookup_calls;
     ui_bridge_sync(b, &status, &dlc, 1034);
     CHECK(lookup_calls > lookups && m->detail.valid && !strcmp(m->detail.game.name, "Gra 00007"));
     /* not ready: no rows, lookups absent, filter refused */
     catalog_down = 1;
-    UiViewRequest gone = {0, 64, 20000u + 700000u + 8u, 0};
+    UiViewRequest gone = {0, 64, 20000u + 700000u + 8u, 0, 0, 0};
     status.metadata_updated_at = 99; /* new catalog key: the window is fetched again */
     ui_bridge_sync(b, &status, &gone, 1036);
     CHECK(m->total == 0 && m->window_count == 0 && !m->detail.valid);
@@ -681,7 +724,7 @@ int main(void)
     fail_errno = 0;
     /* details: size query once, then the size; update available */
     memset(&app_state, 0, sizeof(app_state)); size_queries = 0; /* the DLC detail above asked once */
-    UiViewRequest d = {200, 64, 20000u + 100000u + 205u, 0};
+    UiViewRequest d = {200, 64, 20000u + 100000u + 205u, 0, 0, 0};
     ui_bridge_sync(b, &status, &d, 1100);
     ui_bridge_sync(b, &status, &d, 1116);
     CHECK(size_queries == 1 && m->detail.size_pending && !m->detail.required_bytes && !strcmp(m->detail.game.name, "Gra 00205"));
@@ -965,7 +1008,7 @@ int main(void)
     CHECK(!strcmp(launch_language_seen, "(auto)") && owned_dlc_seen == 2);   /* test glue: fresh NetOps, automatic language */
     /* an install size that never arrives: "Rozmiar nieznany" after UI_SIZE_TIMEOUT_MS */
     memset(&app_state, 0, sizeof(app_state)); app_state.queued = -1;
-    { UiViewRequest sd = {0, 64, 20000u + 100000u + 207u, 0};
+    { UiViewRequest sd = {0, 64, 20000u + 100000u + 207u, 0, 0, 0};
       ui_bridge_sync(b, &status, &sd, 20000);
       CHECK(m->detail.size_pending && !m->detail.size_unknown);
       ui_bridge_sync(b, &status, &sd, 20000 + UI_SIZE_TIMEOUT_MS - 1);
@@ -1078,12 +1121,12 @@ int main(void)
     /* kept titles: handed over after the install table, the kept name shown for a game outside the library */
     for (int i = 0; i < 100 && !keep_calls; ++i) { usleep(2000); ui_bridge_sync(b, &status, &r, 4011); }
     CHECK(keep_calls >= 1 && keep_count == 2 && (kept_ids[0] == GAME || kept_ids[1] == GAME));
-    { UiViewRequest kept = {0, 64, 0x12345u, 0};
+    { UiViewRequest kept = {0, 64, 0x12345u, 0, 0, 0};
       ui_bridge_sync(b, &status, &kept, 4012);
       CHECK(m->detail.valid && m->detail.kept_title && !strcmp(m->detail.game.name, "Zachowany tytuł")); }
     /* tile state of an installed game, "Usuń kafelek", "Utwórz kafelek" after a removal */
     memset(&app_state, 0, sizeof(app_state)); app_state.queued = -1; app_state.install_state = INSTALL_INSTALLED;
-    { UiViewRequest tile = {0, 64, GAME, 0};
+    { UiViewRequest tile = {0, 64, GAME, 0, 0, 0};
       ui_bridge_sync(b, &status, &tile, 4020);
       for (int i = 0; i < 100 && m->detail.tile != UI_TILE_READY; ++i) { usleep(2000); ui_bridge_sync(b, &status, &tile, 4021 + (uint64_t)i); }
       CHECK(m->detail.game.appid == GAME && m->detail.tile == UI_TILE_READY);
@@ -1106,7 +1149,7 @@ int main(void)
     languages_mask = steamworks_language_bit("english") | steamworks_language_bit("french");
     { UiIntent pr = {UI_INTENT_PROFILE, GAME, 0};
       CHECK(!ui_bridge_intent(b, &pr, 5000));
-      UiViewRequest none = {0, 64, 0, 0};
+      UiViewRequest none = {0, 64, 0, 0, 0, 0};
       for (int i = 0; i < 200 && !(m->profile.state == UI_PROFILE_READY && m->profile.language_state == UI_GAME_LANG_READY); ++i)
           { usleep(2000); ui_bridge_sync(b, &status, &none, 5001 + (uint64_t)i); }
       CHECK(m->profile.state == UI_PROFILE_READY && m->profile.language_state == UI_GAME_LANG_READY && m->profile.language_count == 2);
@@ -1130,7 +1173,7 @@ int main(void)
         b = ui_bridge_net_create(&network_object, &images_object, &dm_object);
         CHECK(b);
         m = ui_bridge_model(b);
-        UiViewRequest none = {0, 0, 0, 0};
+        UiViewRequest none = {0, 0, 0, 0, 0, 0};
         ui_bridge_sync(b, &status, &none, 8000);
         CHECK(m->data_feature == UI_FEATURE_READY && m->data_clean.state == UI_DATA_IDLE);
         UiIntent scan = {UI_INTENT_DATA_SCAN, 0, 0}, clean = {UI_INTENT_DATA_CLEAN, 0, 0};

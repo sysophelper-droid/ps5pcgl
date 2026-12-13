@@ -35,18 +35,19 @@ NET = ['steam_artwork.c', 'steam_vdf.c', 'steam_wire.c', 'network_client.c', 'tl
        'metadata_cache.c', 'cover_cache.c', 'private_store.c', 'library_search.c', 'library_sort.c','i18n.c', 'i18n_plural.c', 'game_details.c',
        'playtime_display.c', 'cover_image.c', 'performance.c', 'net_platform.c', 'contract.c', 'contract_json.c', 'pairing_store.c',
        'settings_platform.c', 'qr_code.c', 'app_paths.c', 'cover_choice.c','sgdb_match.c', 'provider.c', 'provider_steam.c']
-DM = ['download_manager.c', 'game_data.c', 'local_manage.c', 'install_store.c', 'storage_targets.c', 'steam_cdn.c', 'steam_crypto.c', 'steam_lzma.c',
+DM = ['download_manager.c', 'offline_install.c', 'inno_setup.c', 'settings_store.c', 'game_data.c', 'local_manage.c', 'install_store.c', 'storage_targets.c', 'steam_cdn.c', 'steam_crypto.c', 'steam_lzma.c',
       'steam_zstd.c', 'steam_inflate.c', 'steam_transport.c', 'steam_manifest.c', 'steamworks_layer.c',
       # Epic games through the same queue (docs/EPIC_INSTALL.md): installer engine, stored manifests, facts, Epic Cloud.
       'epic_install.c', 'epic_store.c', 'epic_games.c', 'epic_cloud.c', 'epic_launch.c', 'epic_chunk.c', 'epic_manifest.c',
       # GOG games (docs/GOG_INSTALL.md, docs/GOG_CLOUD.md): content-system v2 through the same engine, registry, Cloud.
-      'gog_install.c', 'gog_cdn.c', 'gog_cloud.c', 'gog_launch.c', 'gog_playtime.c', 'gog_manifest.c', 'gog_json.c', 'gog_library.c', 'html_text.c', 'gog_auth.c', 'session_store.c']
+      'gog_install.c', 'gog_task.c', 'gog_cdn.c', 'gog_cloud.c', 'gog_launch.c', 'gog_playtime.c', 'gog_manifest.c', 'gog_json.c', 'gog_library.c', 'html_text.c', 'gog_auth.c', 'session_store.c']
 ENV = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0', 'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'}
 QUEUED, RUNNING, PAUSED, WAITING, DONE, FAILED, CANCELLED = range(7)
 INSTALL, UPDATE, VERIFY, UNINSTALL, MOVE = 1, 2, 3, 4, 5
 ERR = dict(NONE=0, OFFLINE=1, NETWORK=2, CDN=3, NOT_OWNED=4, NO_DEPOTS=5, MANIFEST=6, SPACE=7, STORAGE=8, IO=9, PLAN=10, MEMORY=11, DAMAGED=12)
 INSTALLED_STATE = 4
 INTERNAL, USB0 = 1, 16
+EXT0, M2 = 32, 33   # STORAGE_ID_EXT: /mnt/ext0 extended storage, /mnt/ext1 M.2 SSD
 KEY201 = bytes(range(1, 33))
 KEY401 = bytes(range(101, 133))
 FAULT_WRITE = 1
@@ -742,6 +743,30 @@ class DownloadManagerTests(unittest.TestCase):
         # 2026-12-12: the queued uninstall carries the game's title (Pobieranie showed "Untitled").
         self.assertIn('Named game', [e['name'] for e in self.find(out, 'status')['entries'] if e['op'] == UNINSTALL])
 
+    def test_extended_storage_install_move_uninstall_and_reserve(self):
+        """docs/EXTENDED_STORAGE.md: /mnt/ext1 (M.2, id 33) and /mnt/ext0 (id 32) are ordinary install targets - install,
+        move to USB and back, uninstall - and their reserve (STORAGE_EXT_RESERVE on the console) counts in the space check."""
+        (self.work / 'mnt' / 'ext1').mkdir(); (self.work / 'mnt' / 'ext0').mkdir()
+        c = self.cdn(self.v1, self.dlc401)
+        cfg = self.config('c.txt', self.game20(), [c.port])
+        out = self.run_dm(cfg, 'start', 'login', 'targets', f'install:20:{M2}', 'wait:20:4:60000', 'app:20', 'end')
+        listed = self.find(out, 'targets')['list']
+        self.assertIn({'id': M2, 'status': 0}, listed); self.assertIn({'id': EXT0, 'status': 0}, listed)
+        self.assertEqual(self.find(out, 'wait')['state'], DONE)
+        self.assertEqual((self.find(out, 'app')['install_state'], self.find(out, 'app')['target']), (INSTALLED_STATE, M2))
+        self.assert_v1_files('mnt/ext1')
+        out = self.run_dm(cfg, 'start', f'move:20:{USB0}', 'wait:20:4:60000', 'app:20', f'move:20:{EXT0}', 'wait:20:4:60000', 'app:20', 'end')
+        self.assertEqual(self.find(out, 'app')['target'], USB0); self.assertEqual(self.find(out, 'app', 1)['target'], EXT0)
+        exe = self.game_dir('mnt/ext0') / 'game.exe'; self.assertEqual(exe.read_bytes(), self.exe_v1)
+        self.assertFalse(self.game_dir('mnt/ext1').exists()); self.assertFalse(self.game_dir('mnt/usb0').exists())
+        # A reserve larger than the drive: a move to the M.2 pauses with "no space", the game stays where it is.
+        out = self.run_dm(cfg, 'start', 'extreserve:100000000', f'move:20:{M2}', 'wait:20:2:30000', 'app:20', 'extreserve:0', 'end')
+        w = self.find(out, 'wait'); self.assertEqual((w['state'], w['error']), (PAUSED, ERR['SPACE']))
+        self.assertEqual(exe.read_bytes(), self.exe_v1); self.assertEqual(self.find(out, 'app')['target'], EXT0)
+        out = self.run_dm(cfg, 'start', 'cancel:20', 'uninstalln:20', 'wait:20:4:60000', 'app:20', 'end')
+        self.assertEqual(self.find(out, 'app')['install_state'], 0)
+        self.assertFalse(self.game_dir('mnt/ext0').exists()); self.assertFalse(self.game_dir('mnt/ext1').exists())
+
     def test_move_off_a_full_drive_works_and_a_full_destination_reports_no_space(self):
         """Review: a game on a FULL /data could not be moved to USB (probe_target and install_move_ex wanted READY), and
         a destination that turned FULL retried forever as DL_ERR_STORAGE. The write probe is forced to ENOSPC here."""
@@ -840,10 +865,10 @@ class DownloadManagerTests(unittest.TestCase):
     def tree_of(self, root):
         return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob('*')) if p.is_file()}
 
-    def local_run(self, src, kind, *cmds, extra_env=None):
+    def local_run(self, src, kind, *cmds, extra_env=None, target=None):
         c = self.cdn(self.v1)
         cfg = self.config('c.txt', self.game20(), [c.port])
-        target = 1 if kind == 0 else 16
+        target = target or (1 if kind == 0 else 16)
         env = {'DM_LOCAL': '%d:%s:%d:%d' % (self.LOCAL_ID, src, target, kind), 'DM_LOCAL_DIR': str(self.work / 'state' / 'local')}
         env.update(extra_env or {})
         return self.run_dm(cfg, 'localon', 'start', *cmds, 'localcalls', 'status', 'end', env=env, timeout=20000)
@@ -872,6 +897,69 @@ class DownloadManagerTests(unittest.TestCase):
         self.assertFalse(src.exists())
         self.assertEqual([p.name for p in (self.work / 'state' / 'local').iterdir()], [])        # no trash left
         calls = self.find(out, 'localcalls'); self.assertEqual((calls['placed'], calls['moved']), (1, 1))
+
+    def test_local_move_to_and_from_extended_storage(self):
+        """Extended storage (docs/EXTENDED_STORAGE.md): <mount>/Games of /mnt/ext1 (M.2) is a local-games root like a USB
+        drive's - a move from USB lands there, a copy from there to the console verifies and keeps the source."""
+        (self.work / 'mnt' / 'ext1').mkdir()
+        src = self.work / 'mnt' / 'usb0' / 'Games' / 'Baz'; files = self.local_tree(src)
+        out = self.local_run(src, 1, f'local:{self.LOCAL_ID}:{self.L_MOVE}:{M2}', f'wait:{self.LOCAL_ID}:{DONE}:30000')
+        self.assertEqual(self.find(out, 'wait')['state'], DONE, out)
+        dest = self.work / 'mnt' / 'ext1' / 'Games' / 'Baz'
+        self.assertEqual(self.tree_of(dest), files); self.assertFalse(src.exists())
+        out = self.local_run(dest, 1, f'local:{self.LOCAL_ID}:{self.L_COPY}:1', f'wait:{self.LOCAL_ID}:{DONE}:30000', target=M2)
+        self.assertEqual(self.find(out, 'wait')['state'], DONE, out)
+        self.assertEqual(self.tree_of(self.work / 'state' / 'local' / 'Baz'), files); self.assertEqual(self.tree_of(dest), files)
+        # Delete on extended storage: inside a recognised root, so allowed.
+        out = self.local_run(dest, 1, f'local:{self.LOCAL_ID}:{self.L_DELETE}', f'wait:{self.LOCAL_ID}:{DONE}:30000', target=M2)
+        self.assertEqual(self.find(out, 'wait')['state'], DONE, out); self.assertFalse(dest.exists())
+
+    def test_local_staging_and_trash_only_in_the_launcher_folder(self):
+        """1.4.2 review: staging and trash lived in the drive's shared <mount>/Games and the cleanup removed anything with
+        our prefix there. Now both live in <mount>/ps5pcgamelauncher (the private local folder on /data) and the cleanup
+        removes only names we make, only there: look-alike folders in Games stay."""
+        (self.work / 'mnt' / 'ext1' / 'Games').mkdir(parents=True)
+        tag = '%08x' % self.LOCAL_ID
+        foreign = [self.work / 'mnt' / 'ext1' / 'Games' / ('.ps5pcgl-copy-' + tag), self.work / 'mnt' / 'ext1' / 'Games' / ('.ps5pcgl-trash-' + tag)]
+        for f in foreign:
+            (f / 'theirs').mkdir(parents=True); (f / 'theirs' / 'keep.txt').write_bytes(b'k')
+        own = self.work / 'mnt' / 'ext1' / 'ps5pcgamelauncher'
+        (own / ('.ps5pcgl-copy-' + tag) / 'stale').mkdir(parents=True)   # a leftover of ours: removed
+        (own / '.ps5pcgl-copy-mine').mkdir()                              # not a name we make: kept
+        src = self.work / 'mnt' / 'usb0' / 'Games' / 'Qux'; files = self.local_tree(src)
+        out = self.local_run(src, 1, f'local:{self.LOCAL_ID}:{self.L_MOVE}:{M2}', f'wait:{self.LOCAL_ID}:{DONE}:30000')
+        self.assertEqual(self.find(out, 'wait')['state'], DONE, out)
+        dest = self.work / 'mnt' / 'ext1' / 'Games' / 'Qux'
+        self.assertEqual(self.tree_of(dest), files); self.assertFalse(src.exists())
+        for f in foreign:
+            self.assertEqual((f / 'theirs' / 'keep.txt').read_bytes(), b'k')
+        self.assertEqual(sorted(p.name for p in own.iterdir()), ['.ps5pcgl-copy-mine'])
+        # The source's trash went to usb0's launcher folder, not to its Games folder.
+        self.assertEqual(list((self.work / 'mnt' / 'usb0' / 'Games').iterdir()), [])
+        out = self.local_run(dest, 1, f'local:{self.LOCAL_ID}:{self.L_DELETE}', f'wait:{self.LOCAL_ID}:{DONE}:30000', target=M2)
+        self.assertEqual(self.find(out, 'wait')['state'], DONE, out); self.assertFalse(dest.exists())
+        self.assertEqual(sorted(p.name for p in (self.work / 'mnt' / 'ext1' / 'Games').iterdir()), sorted(f.name for f in foreign))
+
+    def test_local_source_on_a_drive_whose_launcher_folder_is_not_writable(self):
+        """1.4.2 review (P2): <mount>/Games is read where it is - a copy from it does not depend on the install probe of the
+        drive's launcher folder (here a file: the drive is NOT_WRITABLE as an install target)."""
+        (self.work / 'mnt' / 'ext1').mkdir()
+        (self.work / 'mnt' / 'ext1' / 'ps5pcgamelauncher').write_bytes(b'not a folder')
+        src = self.work / 'mnt' / 'ext1' / 'Games' / 'Ro'; files = self.local_tree(src)
+        out = self.local_run(src, 1, f'local:{self.LOCAL_ID}:{self.L_COPY}:1', f'wait:{self.LOCAL_ID}:{DONE}:30000', target=M2)
+        self.assertEqual(self.find(out, 'wait')['state'], DONE, out)
+        self.assertEqual(self.tree_of(self.work / 'state' / 'local' / 'Ro'), files); self.assertEqual(self.tree_of(src), files)
+
+    def test_local_space_preflight_never_wraps(self):
+        """1.4.2 review: logical sizes on a drive are untrusted - 16385 sparse files of 1 PiB sum past 2^64. The sum
+        saturates and the job fails with no space at once instead of starting a copy that wrapped past the check."""
+        src = self.work / 'mnt' / 'usb0' / 'Games' / 'Huge'; src.mkdir(parents=True)
+        for i in range(16385):
+            with open(src / ('f%05d.bin' % i), 'wb') as f:
+                f.truncate(1 << 50 if i < 16384 else 4096)
+        out = self.local_run(src, 1, f'local:{self.LOCAL_ID}:{self.L_COPY}:1', f'wait:{self.LOCAL_ID}:{FAILED}:30000')
+        self.assertEqual(self.find(out, 'wait')['error'], ERR['SPACE'], out)
+        self.assertFalse((self.work / 'state' / 'local' / 'Huge').exists())
 
     def test_local_name_conflict_is_never_overwritten(self):
         src = self.work / 'mnt' / 'usb0' / 'Games' / 'Foo'; files = self.local_tree(src)
@@ -904,6 +992,19 @@ class DownloadManagerTests(unittest.TestCase):
         self.assertFalse(src.exists()); self.assertEqual((keep / 'precious.txt').read_bytes(), b'x')
         self.assertEqual(list((self.work / 'mnt' / 'usb0' / 'Games').iterdir()), [])
         self.assertGreaterEqual(self.find(out, 'localcalls')['rescan'], 1)
+
+    def test_offline_installer_uses_the_queue_without_an_account(self):
+        from tests.make_test_inno import make_installer
+        usb = self.work / 'mnt' / 'usb0' / 'gameinstall'
+        game = b'synthetic data' * 16384
+        make_installer(usb / 'setup_fixture.exe', [(r'{app}\game.exe', game)], codec=4, split=True)
+        job = (0xf << 28) + 1
+        out = self.run_dm(self.config('offline.txt', [], []), 'localon', 'start', 'offline:1', f'wait:{job}:{DONE}:30000',
+                          'localcalls', 'end', env={'DM_TEST_OFFLINE_USB': '1'})
+        self.assertEqual(self.find(out, 'offline'), {'cmd': 'offline', 'count': 1, 'id': job, 'rc': 0})
+        self.assertEqual(self.find(out, 'wait')['state'], DONE)
+        self.assertGreaterEqual(self.find(out, 'localcalls')['rescan'], 1)
+        self.assertEqual((self.work / 'data/ps5pcgamelauncher/games/setup_fixture/game.exe').read_bytes(), game)
 
     def test_local_jobs_refused_without_ops_and_for_other_games(self):
         c = self.cdn(self.v1); cfg = self.config('c.txt', self.game20(), [c.port])
@@ -988,8 +1089,11 @@ class DownloadManagerTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from('<I', rec, body)[0], zlib.crc32(bytes(rec[:body])))   # record layout as expected
         struct.pack_into('<I', rec, 16, epic); struct.pack_into('<I', rec, body, zlib.crc32(bytes(rec[:body])))
         (foreign / '.ps5steam/install.rec').write_bytes(bytes(rec))
-        out = self.run_dm(cfg, 'start', 'login', 'sleep:300', 'table', f'check:{epic}', f'size:{epic}', f'dlc:{epic}', f'appinfo:{epic}',
-                          f'cloud:{epic}:1', f'pendadd:{epic}', 'pending', 'check:0', 'sleep:800', 'calls', 'end')
+        # Both sessions start without a saved update-check time (1.4.2: the start-up check is throttled per provider) and wait
+        # for it; Check now then always checks again (a manual check repeats one that was running), so the counts are exact.
+        (self.work / 'state/game-updates.bin').unlink(missing_ok=True)
+        out = self.run_dm(cfg, 'start', 'login', 'sleep:300', 'waitcheck', 'table', f'check:{epic}', f'size:{epic}', f'dlc:{epic}', f'appinfo:{epic}',
+                          f'cloud:{epic}:1', f'pendadd:{epic}', 'pending', 'check:0', 'waitcheck', 'sleep:300', 'calls', 'end')
         self.assertIn(epic, [e[0] for e in self.find(out, 'table')['entries']])          # the scan sees it (shared record format)
         self.assertEqual(self.find(out, 'check')['errno'], errno.ENOTSUP)
         self.assertEqual(self.find(out, 'size')['rc'], -1)
@@ -1001,8 +1105,10 @@ class DownloadManagerTests(unittest.TestCase):
         calls = self.find(out, 'calls')
         # Baseline: the same session without the foreign folder makes exactly as many Steam PICS requests.
         shutil.rmtree(foreign)
-        base = self.find(self.run_dm(cfg, 'start', 'login', 'sleep:300', 'check:0', 'sleep:800', 'calls', 'end'), 'calls')
+        (self.work / 'state/game-updates.bin').unlink(missing_ok=True)
+        base = self.find(self.run_dm(cfg, 'start', 'login', 'sleep:300', 'waitcheck', 'check:0', 'waitcheck', 'sleep:300', 'calls', 'end'), 'calls')
         self.assertEqual((calls['appinfo'], calls['apptext']), (base['appinfo'], base['apptext']))
+        self.assertEqual(base['appinfo'], 2)                     # the start-up check and Check now: one PICS request each
         self.assertEqual(c.chunk_requests(), self.v1.chunk_count() + self.dlc401.chunk_count())   # nothing downloaded again
 
     def test_queue_operations_and_corrupt_or_newer_queue_file(self):

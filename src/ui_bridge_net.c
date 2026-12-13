@@ -406,6 +406,14 @@ static int ui_state(const DownloadEntryStatus *e)
     default: return UI_INSTALL_UNKNOWN; /* failed/cancelled: never overrides the install record */
     }
 }
+static void net_updates(void *context, GameUpdates *out)
+{
+    NetOps *o=context;download_updates_status(o->downloads,out);
+}
+static void net_cdn(void *context, unsigned provider, CdnView *out)
+{
+    NetOps *o=context;download_cdn_status(o->downloads,provider,out);
+}
 static void net_downloads(void *context, UiModel *model)
 {
     NetOps *o = context;
@@ -443,7 +451,8 @@ static void net_downloads(void *context, UiModel *model)
             d->appid = e->appid; d->state = (uint8_t)ui_state(e); d->op = e->op;
             d->active = (int)i == o->queue.active;
             d->target_id = (e->op == DL_OP_MOVE || e->op == DL_OP_LOCAL_COPY || e->op == DL_OP_LOCAL_MOVE) && e->dest_id ? e->dest_id : e->target_id;
-            d->bytes_done = e->bytes_done; d->bytes_total = e->bytes_total;
+            d->bytes_done = e->op == DL_OP_OFFLINE_INSTALL ? e->write_done : e->bytes_done;
+            d->bytes_total = e->op == DL_OP_OFFLINE_INSTALL ? e->write_total : e->bytes_total;
             /* Verification, commit, copies: the phase's own bytes, progress, speed and ETA (not "nieznany"). */
             if (e->state == DL_STATE_RUNNING && e->phase_total) {
                 d->local = (uint8_t)(e->phase == DL_PHASE_REUSE ? UI_LOCAL_REUSE : e->phase == DL_PHASE_VALIDATE ? UI_LOCAL_VALIDATE :
@@ -462,7 +471,7 @@ static void net_downloads(void *context, UiModel *model)
             /* Texts in the active language (UI thread, docs/I18N.md): re-made at every sync, so a language change shows at
              * the next frame. The operation/phase/state/error texts still come from download_manager (stage E3 turns them
              * into codes resolved here). */
-            const char *phase = local && e->phase == DL_PHASE_MOVE ? i18n_text(I18N_BRIDGE_DOWNLOAD_LOCAL_COPY) : local && e->phase == DL_PHASE_PLAN ?
+            const char *phase = e->op == DL_OP_OFFLINE_INSTALL && e->phase == DL_PHASE_MOVE ? i18n_text(I18N_OFFLINE_EXTRACT) : local && e->phase == DL_PHASE_MOVE ? i18n_text(I18N_BRIDGE_DOWNLOAD_LOCAL_COPY) : local && e->phase == DL_PHASE_PLAN ?
                                 i18n_text(I18N_BRIDGE_DOWNLOAD_LOCAL_PLAN) : local && e->phase == DL_PHASE_REMOVE ? i18n_text(I18N_BRIDGE_DOWNLOAD_LOCAL_REMOVE) :
                                 download_phase_text(e->phase);
             I18N_FORMAT(d->status, sizeof(d->status), I18N_BRIDGE_DOWNLOAD_STATUS, I18N_ARG_STR("operation", download_op_text(e->op)),
@@ -478,6 +487,8 @@ static void net_downloads(void *context, UiModel *model)
             /* DOWNLOAD_NAME_MAX < UI_NAME_BYTES; the name is cut on a character boundary by the manager. */
             size_t n = strnlen(e->name, sizeof(e->name) - 1);
             memcpy(d->name, e->name, n);
+            if(!n&&e->op==DL_OP_UPDATE){ContractApp a={0};if(network_title_lookup(o->network,e->appid,&a)!=1&&a.appid==e->appid)
+                snprintf(d->name,sizeof(d->name),"%s",a.name);}
         }
 }
 static void net_features(void *context, UiModel *model)
@@ -1131,6 +1142,9 @@ static void net_local_status(void *context, UiLocal *out)
     out->games = s.games; out->roots_usb = s.roots_usb; out->no_exe = s.no_exe; out->unsupported = s.unsupported;
     out->overflow = o->local_overflow;
 }
+static unsigned net_offline_rows(void *context,OfflineRow *rows,unsigned cap,int *scanning){
+    NetOps *o=context;return download_offline_rows(o->downloads,rows,cap,scanning);
+}
 static int net_local_rescan(void *context) { NetOps *o = context; return local_library_command(o->local, LOCAL_CMD_RESCAN); }
 /* ---------- Home tiles ---------- */
 static int net_tile_create(void *context, uint32_t appid, const char *name, const uint32_t *cover, int user)
@@ -1316,6 +1330,12 @@ static int net_action(void *context, const UiIntent *in, const char *name)
     DownloadManager *dm = o->downloads;
     if (!in) { errno = EINVAL; return -1; }
     switch (in->kind) {
+    case UI_INTENT_UPDATES_CHECK: if (!dm) break; return download_check_updates(dm,0);
+    case UI_INTENT_UPDATES_CANCEL: if (!dm) break; return download_updates_cancel(dm);
+    case UI_INTENT_UPDATES_TOGGLE: if (!dm) break; return download_updates_select(dm,in->appid);
+    case UI_INTENT_UPDATES_ENQUEUE: if (!dm) break; return download_updates_enqueue(dm,in->value!=0);
+    case UI_INTENT_CDN_SELECT: if (!dm) break; return download_cdn_select(dm,in->appid,in->value);
+    case UI_INTENT_CDN_TEST: if (!dm) break; return download_cdn_test(dm,in->appid);
     case UI_INTENT_INSTALL: if (!dm) break; return download_enqueue_install(dm, in->appid, in->value, name);
     /* The queue row keeps the game's title ("Untitled" otherwise, 2026-12-12). */
     case UI_INTENT_UPDATE: if (!dm) break; return download_enqueue_named(dm, in->appid, DL_OP_UPDATE, 0, 0, name);
@@ -1328,6 +1348,8 @@ static int net_action(void *context, const UiIntent *in, const char *name)
     case UI_INTENT_CANCEL: if (!dm) break; return download_cancel(dm, in->appid);
     case UI_INTENT_REFRESH_TARGETS: if (dm) download_storage_refresh(dm); return 0;
     /* Local games, stage 2 (docs/LOCAL_GAMES.md section 11): files through the download manager's queue, data through game_meta. */
+    case UI_INTENT_OFFLINE_SCAN: if (!dm) break; return download_offline_refresh(dm);
+    case UI_INTENT_OFFLINE_INSTALL: if (!dm) break; return download_enqueue_offline(dm,in->appid,in->value);
     case UI_INTENT_LOCAL_COPY: if (!dm) break; return download_enqueue_local(dm, in->appid, DL_OP_LOCAL_COPY, in->value, name);
     case UI_INTENT_LOCAL_MOVE: if (!dm) break; return download_enqueue_local(dm, in->appid, DL_OP_LOCAL_MOVE, in->value, name);
     case UI_INTENT_LOCAL_DELETE:   /* value UI_REMOVE_PURGE: "Usuń grę i dane" (docs/GAME_DATA_CLEANUP.md) */
@@ -1639,7 +1661,7 @@ UiBridge *ui_bridge_net_create(NetworkClient *network, NetworkClient *images, st
         .catalog_find = net_catalog_find, .catalog_lookup = net_catalog_lookup,
         .cover_request = net_cover_request, .cover_view = net_cover_view,
         .large_request = net_large_request, .large_take = net_large_take,
-        .downloads = net_downloads, .features = net_features, .action = net_action, .detail = net_detail,
+        .downloads = net_downloads, .updates = downloads ? net_updates : NULL, .cdn = downloads ? net_cdn : NULL, .features = net_features, .action = net_action, .detail = net_detail,
         .preferred_target = net_preferred_target,
         .favorites_read = net_favorites_read, .favorites_write = net_favorites_write,
         .storage_refresh = net_storage_refresh, .profile_read = net_profile_read,
@@ -1659,6 +1681,7 @@ UiBridge *ui_bridge_net_create(NetworkClient *network, NetworkClient *images, st
         .tile_create = net_tile_create, .tile_wanted = net_tile_wanted,
         .epic_status = epic_request ? net_epic_status : NULL, .epic_command = epic_request ? net_epic_command : NULL,
         .gog_status = gog_request ? net_gog_status : NULL, .gog_command = gog_request ? net_gog_command : NULL,
+        .offline_rows = local_request ? net_offline_rows : NULL,
         .local_status = local_request ? net_local_status : NULL, .local_rescan = local_request ? net_local_rescan : NULL,
         .meta_status = meta_request ? net_meta_status : NULL, .meta_search = meta_request ? net_meta_search : NULL,
         .meta_rename = meta_request ? net_meta_rename : NULL,

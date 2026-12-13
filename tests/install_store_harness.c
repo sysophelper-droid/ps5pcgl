@@ -296,6 +296,15 @@ static int remove_cmd(int argc,char **argv){
 /* Targets come from test roots: internal mount + usb parent (plain directories). */
 static void targets(char **argv,StorageTargetList *l){
  storage_targets_set_roots_for_test(argv[2],argv[3],0);memset(l,0,sizeof(*l));storage_targets_refresh(l);
+ /* Move transactions in a private folder next to the internal root (the app: the download manager's state_dir). */
+ static char private_dir[1100];snprintf(private_dir,sizeof(private_dir),"%s.private",argv[2]);(void)mkdir(private_dir,0700);
+ install_store_set_private_dir(private_dir);
+}
+/* forge-moved <game> <moved_from>: the record says INSTALLED + MOVED from another target (as a drive prepared on a PC could). */
+static int forge_cmd(int argc,char **argv){
+ (void)argc;InstallRecord r;int rc=install_record_load(argv[2],&r);
+ if(!rc){r.state=INSTALL_INSTALLED;r.flags=INSTALL_FLAG_MOVED;r.moved_from=(uint32_t)strtoul(argv[3],NULL,10);rc=install_record_save(argv[2],&r);}
+ printf("{\"rc\":%d}\n",rc);return 0;
 }
 static int move_cmd(int argc,char **argv){
  (void)argc;StorageTargetList l;targets(argv,&l);
@@ -353,6 +362,7 @@ int main(int argc,char **argv){
  if(!strcmp(c,"move")&&argc>=7)return move_cmd(argc,argv);
  if(!strcmp(c,"scan")&&argc>=4)return scan_cmd(argc,argv);
  if(!strcmp(c,"recover")&&argc>=4)return recover_cmd(argc,argv);
+ if(!strcmp(c,"forge-moved")&&argc>=4)return forge_cmd(argc,argv);
  if(!strcmp(c,"space")&&argc>=4)return space_cmd(argc,argv);
  if(!strcmp(c,"set-state")&&argc>=4)return state_cmd(argc,argv);
  if(!strcmp(c,"texts"))return texts_cmd();

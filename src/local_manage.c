@@ -28,7 +28,8 @@ static int measure_dir(Job *j,size_t len,unsigned depth){
         if(lstat(j->a,&st)){rc=-1;j->a[len]=0;break;}
         if(S_ISLNK(st.st_mode)){errno=ELOOP;rc=-1;j->a[len]=0;break;}
         if(S_ISDIR(st.st_mode)){if(depth+1>LOCAL_MANAGE_DEPTH_MAX){errno=E2BIG;rc=-1;j->a[len]=0;break;}++j->stats->dirs;if(measure_dir(j,n,depth+1)){rc=-1;j->a[len]=0;break;}}
-        else if(S_ISREG(st.st_mode)){++j->stats->files;j->stats->bytes+=(uint64_t)st.st_size;}
+        else if(S_ISREG(st.st_mode)){++j->stats->files;uint64_t z=st.st_size>0?(uint64_t)st.st_size:0;   /* saturating: sizes come from the drive */
+            j->stats->bytes=j->stats->bytes>UINT64_MAX-z?UINT64_MAX:j->stats->bytes+z;}
         else{errno=ENOTSUP;rc=-1;j->a[len]=0;break;}   /* devices, sockets, fifos: not a game folder */
         j->a[len]=0;}
     int er=errno;closedir(d);errno=er;return rc;
@@ -120,12 +121,18 @@ int local_manage_inside(const char *dir,const char *const *roots,unsigned count)
 }
 int local_manage_temp(const char *root,const char *prefix,uint32_t id,char *out,size_t cap){
     char name[48];snprintf(name,sizeof(name),"%s%08x",prefix,(unsigned)id);return local_manage_join(root,name,out,cap);}
+/* Exactly a name local_manage_temp makes: prefix + 8 lowercase hex digits (1.4.2 review: nothing else is ours). */
+static int own_temp(const char *name){
+    static const char *const prefix[]={LOCAL_MANAGE_STAGING,LOCAL_MANAGE_TRASH};
+    for(unsigned i=0;i<2;++i){size_t p=strlen(prefix[i]);if(strncmp(name,prefix[i],p)||strlen(name)!=p+8)continue;
+        unsigned k=0;for(;k<8;++k){char c=name[p+k];if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))break;}if(k==8)return 1;}
+    return 0;
+}
 int local_manage_cleanup(const char *root){
     if(!root){errno=EINVAL;return -1;}DIR *d=opendir(root);if(!d)return -1;struct dirent *e;int removed=0;
     char names[16][48];unsigned n=0;
     while((e=readdir(d))&&n<16){size_t k=strlen(e->d_name);
-        if(k<sizeof(names[0])&&(!strncmp(e->d_name,LOCAL_MANAGE_STAGING,strlen(LOCAL_MANAGE_STAGING))||!strncmp(e->d_name,LOCAL_MANAGE_TRASH,strlen(LOCAL_MANAGE_TRASH))))
-            memcpy(names[n++],e->d_name,k+1);}
+        if(k<sizeof(names[0])&&own_temp(e->d_name))memcpy(names[n++],e->d_name,k+1);}
     closedir(d);
     for(unsigned i=0;i<n;++i){char path[STORAGE_PATH_MAX];if(!local_manage_join(root,names[i],path,sizeof(path))&&!local_manage_remove(path,NULL))++removed;}
     return removed;

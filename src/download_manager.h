@@ -20,11 +20,13 @@
 #include "app_paths.h"
 #include "epic_games.h"
 #include "gog_auth.h"
+#include "game_updates.h"
 #include "install_store.h"
 #include "memory_budget.h"
 #include "network_client.h"
 #include "steam_cloud.h"
 #include "storage_targets.h"
+#include "offline_install.h"
 
 #define DOWNLOAD_QUEUE_MAX 32u
 #define DOWNLOAD_CONNECTIONS 16u              /* CDN connections (fetcher threads), upper bound */
@@ -45,7 +47,7 @@
 /* Local-game jobs (docs/LOCAL_GAMES.md section 11): only on the player's explicit action, never persisted in downloads.bin
  * (an interrupted copy leaves a staging folder that is removed later, the source is untouched until its copy is verified). */
 typedef enum {DL_OP_NONE=0,DL_OP_INSTALL=1,DL_OP_UPDATE=2,DL_OP_VERIFY=3,DL_OP_UNINSTALL=4,DL_OP_MOVE=5,
-              DL_OP_LOCAL_COPY=6,DL_OP_LOCAL_MOVE=7,DL_OP_LOCAL_DELETE=8,DL_OP_COUNT} DownloadOp;
+              DL_OP_LOCAL_COPY=6,DL_OP_LOCAL_MOVE=7,DL_OP_LOCAL_DELETE=8,DL_OP_OFFLINE_INSTALL=9,DL_OP_COUNT} DownloadOp;
 typedef enum {
     DL_STATE_QUEUED=0,    /* waiting for its turn */
     DL_STATE_RUNNING=1,   /* the download thread works on it */
@@ -80,6 +82,7 @@ typedef enum {
     DL_ERR_BUSY=14,        /* game is being moved/removed elsewhere */
     DL_ERR_INTERNAL=15,
     DL_ERR_EXISTS=16,      /* local game: a folder of that name already exists on the destination (never overwritten) */
+    DL_ERR_INNO_FORMAT, DL_ERR_INNO_VERSION, DL_ERR_INNO_CHECKSUM, DL_ERR_INNO_ENCRYPTED, DL_ERR_INNO_BZIP2, DL_ERR_INNO_LIMIT,
     DL_ERR_COUNT
 } DownloadError;
 /* Short advice shown under an error (download_hint_key / download_hint_text). */
@@ -248,6 +251,10 @@ int download_enqueue_named(DownloadManager *dm,uint32_t appid,int op,uint32_t de
 int download_enqueue_local(DownloadManager *dm,uint32_t appid,int op,uint32_t target_id,const char *name);
 /* The same with DL_ENQUEUE_PURGE (DL_OP_LOCAL_DELETE only, else EINVAL). */
 int download_enqueue_local_ex(DownloadManager *dm,uint32_t appid,int op,uint32_t target_id,const char *name,unsigned flags);
+/* USB catalogue and RAM-only install jobs. IDs are queue handles, distinct from game IDs. */
+int download_offline_refresh(DownloadManager *dm);
+unsigned download_offline_rows(DownloadManager *dm,OfflineRow *rows,unsigned cap,int *scanning);
+int download_enqueue_offline(DownloadManager *dm,uint32_t source,uint32_t target);
 /* Pause/resume/cancel the unfinished entry of appid (ENOENT none). Resume
  * also re-queues the newest FAILED entry of appid ("Ponów"). Cancel of a
  * fresh install removes its staging and the partial game folder; a cancelled
@@ -262,8 +269,16 @@ int download_cancel(DownloadManager *dm,uint32_t appid);
 int download_move_up(DownloadManager *dm,uint32_t appid);
 /* Drops DONE/FAILED/CANCELLED entries; returns how many. */
 int download_clear_finished(DownloadManager *dm);
-/* Re-checks Steam for updates of one installed game (appid) or of all (0). */
+/* Re-checks one installed game (appid) or all connected providers (0). */
 int download_check_updates(DownloadManager *dm,uint32_t appid);
+void download_updates_status(DownloadManager *dm,GameUpdates *out);
+int download_updates_cancel(DownloadManager *dm);
+int download_updates_select(DownloadManager *dm,uint32_t appid);
+int download_updates_enqueue(DownloadManager *dm,int all);
+void download_cdn_status(DownloadManager *dm,unsigned provider,CdnView *out);
+int download_cdn_select(DownloadManager *dm,unsigned provider,unsigned row);
+int download_cdn_test(DownloadManager *dm,unsigned provider);
+
 /* Asynchronous install size query (appinfo on the worker; selected depots of
  * this account); result in download_app_state (size_known). 0 started, 1
  * busy (one query at a time), -1 ENOTCONN signed out / ENOMEM. */
