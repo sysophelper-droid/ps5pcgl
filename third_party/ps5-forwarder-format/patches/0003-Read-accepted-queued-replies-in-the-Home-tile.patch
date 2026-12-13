@@ -1,0 +1,73 @@
+From 36d9d776988f1f514620c55221b711a062c8dc3d Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 13 Dec 2026 00:00:00 +0000
+Subject: [PATCH 3/3] Read accepted queued replies in the Home tile
+
+Use the fork port for the tile client and close the tile promptly when
+the system queues the target. Preserve support for legacy double-queued
+replies and the version 1 packet layout.
+
+Origin: https://github.com/heydemoura/ps5-forwarder-format @ 22e8762ad7dbd01e18bd8c0e95f86461fdf8aaf4
+SPDX-License-Identifier: GPL-3.0-or-later
+---
+ forwarder/src/main.c | 4 +++-
+ include/psfwd.h      | 4 ++--
+ src/psfwd.c          | 6 +++++-
+ 3 files changed, 10 insertions(+), 4 deletions(-)
+
+diff --git a/forwarder/src/main.c b/forwarder/src/main.c
+index f044ed8..c19a6a7 100644
+--- a/forwarder/src/main.c
++++ b/forwarder/src/main.c
+@@ -4,7 +4,7 @@
+  * SPDX-License-Identifier: GPL-3.0-or-later
+  *
+  * Every forwarder runs this same program. It reads forwarder.json next to it
+- * and asks the launcher on 127.0.0.1:10199 to start the target with the
++ * and asks the launcher on the configured loopback port to start the target with the
+  * arguments listed there: an app may not start another app itself. When no
+  * launcher is running it starts the one it carries (launcher/, embedded at
+  * build time) through elfldr first, so nothing has to be loaded beforehand.
+@@ -131,6 +131,8 @@ int main(void)
+ 
+     /* The system closes this tile as the target starts. */
+     log_line("launch requested; waiting to be closed");
++    if (result.status == PSFWD_QUEUED)
++        return 0;
+     for (int i = 0; i < 200; ++i)
+         usleep(100 * 1000);
+     log_line("still open after 20 s; closing");
+diff --git a/include/psfwd.h b/include/psfwd.h
+index 2224ecd..2e7d786 100644
+--- a/include/psfwd.h
++++ b/include/psfwd.h
+@@ -118,10 +118,10 @@ size_t psfwd_param_json(const psfwd_spec *spec, char *out, size_t size);
+ 
+ /* ---- the launcher ---------------------------------------------------------
+  * An app may not start another app, so forwarders ask a resident payload on
+- * 127.0.0.1:10199 (SPEC.md, "The launcher"). */
++ * the configured loopback port (SPEC.md, "The launcher"). */
+ 
+ #ifndef PSFWD_LAUNCHER_PORT
+-#define PSFWD_LAUNCHER_PORT 10199
++#define PSFWD_LAUNCHER_PORT 10197
+ #endif
+ #ifndef PSFWD_ELFLDR_PORT
+ #define PSFWD_ELFLDR_PORT 9021
+diff --git a/src/psfwd.c b/src/psfwd.c
+index 5f13624..273ebd8 100644
+--- a/src/psfwd.c
++++ b/src/psfwd.c
+@@ -1095,7 +1095,11 @@ int psfwd_launch(const char *target, int argc, const char *const *argv,
+     result->user = (int32_t)get_u32(reply + 0x14);
+     switch (result->stage)
+     {
+-    case 0: result->status = PSFWD_LAUNCHED; break;
++    case 0:
++        result->status = result->first_rc == QUEUED_RC || result->second_rc == QUEUED_RC
++                             ? PSFWD_QUEUED
++                             : PSFWD_LAUNCHED;
++        break;
+     case 1: result->status = PSFWD_BAD_REQUEST; break;
+     case 2: result->status = PSFWD_NO_USER; break;
+     case 3:

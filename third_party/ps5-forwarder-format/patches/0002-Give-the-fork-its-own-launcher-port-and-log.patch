@@ -1,0 +1,68 @@
+From d8e030076c3ebe17a716a98d813a09e072083ebf Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 13 Dec 2026 00:00:00 +0000
+Subject: [PATCH 2/3] Give the fork its own launcher port and log
+
+Keep the loopback bind and the compile-time port override. Log launch
+codes without recording arguments in the persistent application log.
+
+Origin: https://github.com/heydemoura/ps5-forwarder-format @ 22e8762ad7dbd01e18bd8c0e95f86461fdf8aaf4
+SPDX-License-Identifier: GPL-3.0-or-later
+---
+ launcher/launcher.c | 14 ++++++--------
+ 1 file changed, 6 insertions(+), 8 deletions(-)
+
+diff --git a/launcher/launcher.c b/launcher/launcher.c
+index cd562ea..9a65f65 100644
+--- a/launcher/launcher.c
++++ b/launcher/launcher.c
+@@ -28,8 +28,8 @@
+ //     0x10  i32  second_rc  ... and with a sized parameter block (0 if unused)
+ //     0x14  i32  user       the foreground user the title was started for
+ //
+-// It listens on 127.0.0.1 only and logs to /data/forwarder-manager/
+-// launcher.log.
++// It listens on 127.0.0.1 only and logs to
++// /data/ps5pcgamelauncher/forwarder-launcher.log.
+ 
+ #include <errno.h>
+ #include <fcntl.h>
+@@ -45,7 +45,7 @@
+ #include <unistd.h>
+ 
+ #ifndef LAUNCHER_PORT
+-#define LAUNCHER_PORT 10199
++#define LAUNCHER_PORT 10197
+ #endif
+ #define MAGIC 0x4C574650u // "PFWL"
+ #define VERSION 1u
+@@ -56,9 +56,9 @@
+ #define QUEUED_RC 0x80940010u
+ 
+ #ifndef LOG_DIR
+-#define LOG_DIR "/data/forwarder-manager"
++#define LOG_DIR "/data/ps5pcgamelauncher"
+ #endif
+-#define LOG_PATH LOG_DIR "/launcher.log"
++#define LOG_PATH LOG_DIR "/forwarder-launcher.log"
+ 
+ enum stage
+ {
+@@ -221,8 +221,6 @@ static void serve(int fd)
+     const int user_rc = sceUserServiceGetForegroundUser(&user);
+     log_line("request: start %s for user 0x%08X (foreground rc=0x%08X)", target, (unsigned)user,
+              (unsigned)user_rc);
+-    for (uint32_t i = 0; i < n; ++i)
+-        log_line("  argv[%u] = %s", i, argv[i]);
+     if (user_rc < 0 || user == -1)
+     {
+         reply(fd, STAGE_NO_USER, user_rc, 0, user);
+@@ -271,7 +269,7 @@ int main(void)
+     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+     if (bind(server, (struct sockaddr *)&address, sizeof(address)) != 0)
+     {
+-        // Another launcher (this one, or ps5-app-launcher) already serves.
++        // Another instance may already be serving this port.
+         log_line("bind() failed: %s; a launcher is already running", strerror(errno));
+         close(server);
+         return 0;

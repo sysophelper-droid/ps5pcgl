@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 13 Dec 2026 00:00:00 +0000
+Subject: [PATCH 4/4] Retry a refused launch with SkipLaunchCheck
+
+Once PS5 PC Game Launcher's title has root (its /data helper), the system
+refuses sceSystemServiceLaunchApp of it with 0x80940033 for both plain
+parameter blocks; a third try with check_flag = 1 (offset 24, as Playden's
+LaunchParameters) is accepted (FW 13.60, 2026-12-13). The reply's second
+code is the last attempt's.
+
+Origin: https://github.com/heydemoura/ps5-forwarder-format @ 22e8762ad7dbd01e18bd8c0e95f86461fdf8aaf4
+SPDX-License-Identifier: GPL-3.0-or-later
+---
+diff --git a/launcher/launcher.c b/launcher/launcher.c
+index 9a65f65..236b816 100644
+--- a/launcher/launcher.c
++++ b/launcher/launcher.c
+@@ -245,8 +245,24 @@ static void serve(int fd)
+     const int second = sceSystemServiceLaunchApp(target, argv, &param);
+     log_line("sceSystemServiceLaunchApp(%s) structsize=%u rc=0x%08X", target,
+              (unsigned)sizeof(param), (unsigned)second);
+-    const int accepted = second >= 0 || (uint32_t)second == QUEUED_RC;
+-    reply(fd, accepted ? STAGE_LAUNCHED : STAGE_REFUSED, first, second, user);
++    int accepted = second >= 0 || (uint32_t)second == QUEUED_RC;
++    int last = second;
++    if (!accepted)
++    {
++        // A title that was given root (PS5 PC Game Launcher's /data helper) is refused with 0x80940033 unless the launch
++        // skips the launch check: check_flag = 1 at offset 24 of the 32-byte block (Playden's LaunchParameters).
++        memset(&param, 0, sizeof(param));
++        param.size = sizeof(param);
++        param.user_id = user;
++        const uint32_t skip_launch_check = 1;
++        memcpy(param.reserved + 16, &skip_launch_check, sizeof(skip_launch_check));
++        last = sceSystemServiceLaunchApp(target, argv, &param);
++        log_line("sceSystemServiceLaunchApp(%s) structsize=%u check_flag=1 rc=0x%08X", target,
++                 (unsigned)sizeof(param), (unsigned)last);
++        accepted = last >= 0 || (uint32_t)last == QUEUED_RC;
++    }
++    // second_rc carries the code of the last attempt that was made.
++    reply(fd, accepted ? STAGE_LAUNCHED : STAGE_REFUSED, first, last, user);
+ }
+ 
+ int main(void)

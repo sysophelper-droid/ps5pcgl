@@ -1,0 +1,58 @@
+From da6751261ebd81e44a2512f9ea7c56b1405e35d5 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 13 Dec 2026 00:00:00 +0000
+Subject: [PATCH 1/3] Treat a queued launch as accepted
+
+Avoid a second LaunchApp call once the first call queues the title.
+Keep both status fields in the version 1 reply.
+
+Origin: https://github.com/heydemoura/ps5-forwarder-format @ 22e8762ad7dbd01e18bd8c0e95f86461fdf8aaf4
+SPDX-License-Identifier: GPL-3.0-or-later
+---
+ launcher/launcher.c | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/launcher/launcher.c b/launcher/launcher.c
+index 22b68d9..cd562ea 100644
+--- a/launcher/launcher.c
++++ b/launcher/launcher.c
+@@ -22,10 +22,10 @@
+ //   reply, 0x18 bytes
+ //     0x00  u32  magic   'PFWL'
+ //     0x04  u32  version 1
+-//     0x08  u32  stage      0 launched, 1 bad request, 2 no signed-in user,
++//     0x08  u32  stage      0 accepted, 1 bad request, 2 no signed-in user,
+ //                           3 the system refused the launch
+ //     0x0C  i32  first_rc   sceSystemServiceLaunchApp, plain parameters
+-//     0x10  i32  second_rc  ... and with a sized parameter block
++//     0x10  i32  second_rc  ... and with a sized parameter block (0 if unused)
+ //     0x14  i32  user       the foreground user the title was started for
+ //
+ // It listens on 127.0.0.1 only and logs to /data/forwarder-manager/
+@@ -53,6 +53,7 @@
+ #define REPLY_SIZE 0x18
+ #define ARGS_SIZE 0x1000
+ #define MAX_ARGS 64
++#define QUEUED_RC 0x80940010u
+ 
+ #ifndef LOG_DIR
+ #define LOG_DIR "/data/forwarder-manager"
+@@ -235,7 +236,7 @@ static void serve(int fd)
+     param.user_id = user;
+     const int first = sceSystemServiceLaunchApp(target, argv, &param);
+     log_line("sceSystemServiceLaunchApp(%s) structsize=0 rc=0x%08X", target, (unsigned)first);
+-    if (first >= 0)
++    if (first >= 0 || (uint32_t)first == QUEUED_RC)
+     {
+         reply(fd, STAGE_LAUNCHED, first, 0, user);
+         return;
+@@ -246,7 +247,8 @@ static void serve(int fd)
+     const int second = sceSystemServiceLaunchApp(target, argv, &param);
+     log_line("sceSystemServiceLaunchApp(%s) structsize=%u rc=0x%08X", target,
+              (unsigned)sizeof(param), (unsigned)second);
+-    reply(fd, second >= 0 ? STAGE_LAUNCHED : STAGE_REFUSED, first, second, user);
++    const int accepted = second >= 0 || (uint32_t)second == QUEUED_RC;
++    reply(fd, accepted ? STAGE_LAUNCHED : STAGE_REFUSED, first, second, user);
+ }
+ 
+ int main(void)

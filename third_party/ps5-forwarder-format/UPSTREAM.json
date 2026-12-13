@@ -10,7 +10,19 @@
     "src/psfwd.c": "383305c346b165a339b849662fffce72609f262e957190f3007cb79997db8f70",
     "template/eboot.bin": "3944ed19d258d348be0dda445959740919be4f727d6e6766e783b8a01c298331",
     "template/launcher.elf": "21013001a777ffacf2d1104984989c705e57b5d855c45090fe8ba12cfa465d84",
-    "template/sce_module/libc.prx": "e6ff45d16adf687855cc3b33b0c8a4132b6504360b221e0a34c7e99fb3ba0036"
+    "template/sce_module/libc.prx": "e6ff45d16adf687855cc3b33b0c8a4132b6504360b221e0a34c7e99fb3ba0036",
+    "src-upstream/forwarder/embed_payload.py": "0120e66ace69b2839e57deffe69b9eadbb5f6b7241d7b1e34ccbddd0eff6751c",
+    "src-upstream/forwarder/src/main.c": "7969aa118c24d29f6c7f501df3c57a40b0c41bfa6c818728141a877aad9101c4",
+    "src-upstream/forwarder/src/psfwd_lib.c": "8b39468650c35ec1eb0b29b66f8778a303404f5215205f12d3e55bc7978a1eb3",
+    "src-upstream/include/psfwd.h": "7cab117da901dbfa2a4dbf69f798b822e18b4a01cf205787922a109e4725268c",
+    "src-upstream/launcher/launcher.c": "f5b5a6ed9ad36e265445cd57ea539a231605ccdf9e9210854636e9c48b315e92",
+    "src-upstream/src/psfwd.c": "383305c346b165a339b849662fffce72609f262e957190f3007cb79997db8f70"
   },
-  "scope": "Forwarder program template (eboot.bin, sce_module/libc.prx) copied byte-for-byte into per-game tiles, launcher.elf payload for 127.0.0.1:10199, SPEC v1 and JSON schema. include/psfwd.h + src/psfwd.c (reference library) are compiled only by host tests as the contract reader/writer; PS5Steam's own writer is src/psfwd_tile.c."
+  "scope": "Forwarder program template (eboot.bin, sce_module/libc.prx) copied byte-for-byte into per-game tiles, launcher.elf payload for 127.0.0.1:10199, SPEC v1 and JSON schema. include/psfwd.h + src/psfwd.c (reference library) are compiled only by host tests as the contract reader/writer; PS5Steam's own writer is src/psfwd_tile.c. src-upstream/ contains the original build inputs at the same revision. The ordered patch series builds the fork.",
+  "patches_sha256": {
+    "patches/0001-Treat-a-queued-launch-as-accepted.patch": "7d1cf0e03732fa1bb0ce234343196d712b2557c9b60bcb2962353b843607dc39",
+    "patches/0002-Give-the-fork-its-own-launcher-port-and-log.patch": "185b1739238a1113f1624d3c67bd54ce7954613c8abb3c0552f162b1da37d278",
+    "patches/0003-Read-accepted-queued-replies-in-the-Home-tile.patch": "cf8c1aa98bef084225efe1508150803f978eec2ebb8a26100bd42253cc8eaddb",
+    "patches/0004-Retry-a-refused-launch-with-SkipLaunchCheck.patch": "3019dfb30c4fbb6253db390ed04b529887632d4822134eb5c93b6faa20f2516f"
+  }
 }

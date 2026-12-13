@@ -22,6 +22,7 @@
 #include "download_manager.h"
 #include "i18n_store.h"
 #include "runtime_launch.h"
+#include "psfwd_tile.h"
 #include "ui_bridge.h"
 #endif
 #if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
@@ -81,6 +82,7 @@ static int prepare_data_root(int argc, char **argv)
     memset(&report, 0, sizeof(report));
     if (download_prepare_root(granted, &report) < 0) diag_emit(DIAG_RUNTIME_FAILED, 101, errno);
     (void)runtime_launch_init();   /* R2: select package and migrate Wine data before any worker */
+    if (granted) (void)psfwd_tile_refresh(NULL, NULL);   /* existing Home tiles get the current forwarder program */
     int conflict = report.rebrand.state == APP_REBRAND_CONFLICT;
 #if defined(PS5PCGL_LOADEXEC_PROBE) && PS5PCGL_LOADEXEC_PROBE
     if (granted) native_loadexec_probe(argc, argv);   /* docs/research/RUNTIME_PRIVATE.md R1, test build only */

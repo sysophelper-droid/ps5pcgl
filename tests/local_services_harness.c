@@ -166,6 +166,7 @@ int main(int argc,char **argv)
         else if(!strcmp(argv[2],"optout-set")||!strcmp(argv[2],"optout-clear"))
             rc=psfwd_tile_optout_set(appid,!strcmp(argv[2],"optout-set"),argc>=5&&strncmp(argv[4],"--",2)&&strcmp(argv[4],"-")?argv[4]:NULL);
         else if(!strcmp(argv[2],"find")) rc=psfwd_tile_find(appid,r.title_id);
+        else if(!strcmp(argv[2],"refresh")) {unsigned n=0;rc=psfwd_tile_refresh(tpl,&n);r.replaced=(int)n;}
         else rc=psfwd_tile_allocate(r.title_id);
         int error=rc?errno:0;memory_free(px);tile_json(rc,error,&r);return 0;
     }

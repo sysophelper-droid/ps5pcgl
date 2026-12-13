@@ -62,6 +62,7 @@ int download_prepare_root(int data_granted, AppPathsReport *report)
     return result;
 }
 void native_exit_home(void) { puts("native_exit_home"); exit(0); }   /* fork 0106: home=1 closes the app before the UI */
+int psfwd_tile_refresh(const char *template_dir, unsigned *updated) { (void)template_dir; if (updated) *updated = 0; return 0; }
 void ui_bridge_net_set_return(int from_runtime, const char *session, int has_exit, int exit_code)
 {
     if (!from_runtime) exit(21);

@@ -100,3 +100,13 @@ Before and after each step you can check over FTP (2121): `ls /data/homebrew` an
 8. “Remove tile” twice in a row → the second time “The tile was already removed.”, nothing else changes.
 9. (If it can be forced) SMP stopped at the moment of removal → the folder disappears, details: “registration left to clean up” („rejestracja do wyczyszczenia”);
    after starting SMP, another “Remove tile” → state “removed by you”, no dead tile in the PS5 menu.
+
+## 6. Building the forwarder template
+
+`/usr/bin/python3 scripts/native_app.py forwarder` checks the SHA-256 digests of the sources and numbered
+patches in `third_party/ps5-forwarder-format/UPSTREAM.json`. It builds `launcher.elf` and embeds it in
+the native `eboot.bin`. Outputs go to `build/forwarder/template/` and hashes to `build/forwarder/manifest.json`.
+The app build packages these files under `psfwd/` and compiles the verifier with the hashes of that template.
+
+The launcher and tile use `127.0.0.1:10197`. Code `0x80940010` means the launch is queued, so the launcher
+finishes handling the request and the tile closes. Launch return codes go to `/data/ps5pcgamelauncher/forwarder-launcher.log`.

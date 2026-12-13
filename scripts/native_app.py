@@ -10,6 +10,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 
 import ps5
 import native_imports
@@ -34,13 +35,14 @@ PW_LOCK = ROOT / "third_party/prospero-win/UPSTREAM.json"
 LAPY = ps5.TOOLS / "runtime/lapy" / TITLE / "lapy.elf"
 PSFWD = ROOT / "third_party/ps5-forwarder-format"
 PSFWD_HEADER = ROOT / "src/psfwd_tile.h"
+PSFWD_WORK = ps5.BUILD / "forwarder"
+PSFWD_PORT = 10197
 PSFWD_MACROS = {"eboot.bin": "PSFWD_EBOOT_SHA256", "sce_module/libc.prx": "PSFWD_LIBC_SHA256",
                 "launcher.elf": "PSFWD_LAUNCHER_SHA256"}
 
 
-def companions():
-    """{package path: (source, sha256)} for lapy.elf and the psfwd template; every
-    file is checked against its pinned third_party UPSTREAM.json digest."""
+def companions(forwarder=None):
+    """Verified package inputs. With no fork manifest, use the upstream template."""
     lapy = json.loads(PW_LOCK.read_text())["build"]["lapy"]
     if lapy.get("target_title") != TITLE:
         raise RuntimeError("Helper Lapy w UPSTREAM.json nie jest zbudowany dla PPSA99587.")
@@ -51,26 +53,30 @@ def companions():
         if (info.get("elf_sha256"), info.get("build_id"), info.get("target_title")) != (
                 lapy["helper_sha256"], lapy["helper_build_id"], TITLE):
             raise RuntimeError("lapy-manifest.json nie odpowiada przypietemu helperowi Lapy.")
-    upstream = json.loads((PSFWD / "UPSTREAM.json").read_text())["files_sha256"]
-    header = PSFWD_HEADER.read_text()
-    for name, macro in PSFWD_MACROS.items():
-        digest = upstream["template/" + name]
-        if f'#define {macro} "{digest}"' not in header:
-            raise RuntimeError(f"src/psfwd_tile.h ({macro}) nie zgadza sie z UPSTREAM.json szablonu psfwd.")
-        sources["psfwd/" + name] = (PSFWD / "template" / name, digest)
+    if forwarder is None:
+        upstream = json.loads((PSFWD / "UPSTREAM.json").read_text())["files_sha256"]
+        header = PSFWD_HEADER.read_text()
+        for name, macro in PSFWD_MACROS.items():
+            digest = upstream["template/" + name]
+            if f'#define {macro} "{digest}"' not in header:
+                raise RuntimeError(f"src/psfwd_tile.h ({macro}) nie zgadza sie z UPSTREAM.json szablonu psfwd.")
+            sources["psfwd/" + name] = (PSFWD / "template" / name, digest)
+    else:
+        for name in PSFWD_MACROS:
+            sources["psfwd/" + name] = (PSFWD_WORK / "template" / name, forwarder["files_sha256"][name])
     for name, (path, digest) in sources.items():
         if not path.is_file():
             hint = "; zbuduj helper: python3 scripts/runtime_build.py lapy" if name == "lapy.elf" else ""
             raise RuntimeError(f"Brak pliku pakietu {name}: {path}{hint}")
         if ps5.sha256(path) != digest:
-            raise RuntimeError(f"{name}: suma nie zgadza sie z przypietym UPSTREAM.json.")
+            raise RuntimeError(f"{name}: suma nie zgadza sie z manifestem.")
     return sources
 
 
-def stage_companions(app):
+def stage_companions(app, forwarder=None):
     """Copies the verified companions into the package folder; returns their sums."""
     staged = {}
-    for name, (source, digest) in companions().items():
+    for name, (source, digest) in companions(forwarder).items():
         target = app / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
@@ -339,13 +345,128 @@ def release_zip():
     return target
 
 
-def build(log_host="", seconds=20, performance_probe=False, gpu=False, gpu_probe=False, release=False, loadexec_probe=False):
-    gpu = gpu or gpu_probe
-    if release: log_host = ""   # docs/RELEASE.md: no address of this computer in a public build
+def native_tool_inputs():
     upstream = json.loads((VENDOR / "UPSTREAM.json").read_text())
     for name, digest in upstream["files_sha256"].items():
         if ps5.sha256(VENDOR / name) != digest:
             raise RuntimeError(f"Zmienione zrodlo narzedzia natywnego: {name}")
+    return upstream
+
+
+def build_native_tools(host, work):
+    host.mkdir(parents=True, exist_ok=True)
+    work.mkdir(parents=True, exist_ok=True)
+    common = ["/usr/bin/clang++", "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror"]
+    ps5.run([*common, VENDOR / "libc_builder.cpp", "-o", host / "libc-builder"])
+    # Keep the verified upstream files untouched; record our narrow metadata
+    # correction in the source manifest and generated build source.
+    reader = work / "elf_object.cpp"
+    reader.write_text(native_imports.appcontent_reader((VENDOR / "elf_object.cpp").read_text()))
+    tool, libc = host / "ps5-native-tool", work / "libc.prx"
+    ps5.run([*common, "-I", VENDOR, *[VENDOR / name for name in ["native_app_builder.cpp", "self_container.cpp",
+             "sce_module_writer.cpp"]], reader, "-lz", "-o", tool])
+    ps5.run([host / "libc-builder", VENDOR / "runtime/api-surface.txt",
+             VENDOR / "runtime/imports.txt", work / "libc.raw.elf"])
+    ps5.run([tool, "self", "--sign", "--in", work / "libc.raw.elf", "--out", libc])
+    if ps5.sha256(libc) != SHIM_SHA:
+        raise RuntimeError("Wygenerowany shim nie pasuje do przypietej sumy.")
+    return tool, libc
+
+
+def native_compile_flags():
+    return ["-target", "x86_64-sie-ps5", "-fvisibility-nodllstorageclass=default",
+            "-isysroot", ps5.SDK, "-isystem", ps5.SDK / "target/include/c++/v1",
+            "-isystem", ps5.SDK / "target/include", "-fno-stack-protector", "-fno-plt",
+            "-femulated-tls", "-O2", "-Wall", "-Wextra", "-Werror", "-ffunction-sections",
+            "-fdata-sections", f"-ffile-prefix-map={ROOT}=."]
+
+
+def prepare_forwarder(work):
+    """Verify the vendored inputs before applying the ordered local patch series."""
+    upstream = json.loads((PSFWD / "UPSTREAM.json").read_text())
+    prefix = "src-upstream/"
+    sources = {name: digest for name, digest in upstream["files_sha256"].items() if name.startswith(prefix)}
+    patches = upstream["patches_sha256"]
+    series = {path.relative_to(PSFWD).as_posix() for path in (PSFWD / "patches").glob("*.patch")}
+    if not sources or not patches or series != patches.keys():
+        raise RuntimeError("Niepelne przypiecie zrodel lub latek forwardera.")
+    inputs = {**sources, **patches}
+    contents = {}
+    for name, digest in inputs.items():
+        path = PSFWD / name
+        if not path.is_file():
+            raise RuntimeError(f"Forwarder SHA-256: {name}")
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise RuntimeError(f"Forwarder SHA-256: {name}")
+        contents[name] = data
+    for name in sources:
+        target = work / name[len(prefix):]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(contents[name])
+    git_env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(work.resolve().parent)}
+    ps5.run(["git", "apply", "--no-index"], cwd=work, env=git_env,
+            input=b"".join(contents[name] for name in sorted(patches)))
+    return upstream["revision"], inputs
+
+
+def forwarder_defines(manifest):
+    return [f"#define PSFWD_LAUNCHER_PORT {manifest['port']}u",
+            *[f'#define {macro} "{manifest["files_sha256"][name]}"' for name, macro in PSFWD_MACROS.items()]]
+
+
+def build_forwarder(llvm, env, tool, libc):
+    """Build the Home tile and resident launcher from the offline source pin."""
+    PSFWD_WORK.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="work-", dir=PSFWD_WORK) as directory:
+        work = Path(directory)
+        revision, inputs = prepare_forwarder(work)
+        template = work / "template"
+        (template / "sce_module").mkdir(parents=True)
+        ps5.run([ps5.SDK / "bin/prospero-clang", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                 f"-DLAUNCHER_PORT={PSFWD_PORT}", f"-ffile-prefix-map={work}=.",
+                 "-o", "template/launcher.elf", "launcher/launcher.c", "-lSceSystemService", "-lSceUserService"],
+                cwd=work, env=env)
+        ps5.run([sys.executable, "forwarder/embed_payload.py", "template/launcher.elf",
+                 "forwarder/src/launcher_payload.inc"], cwd=work)
+        flags = [*native_compile_flags(), f"-ffile-prefix-map={work}=.", f"-DPSFWD_LAUNCHER_PORT={PSFWD_PORT}",
+                 "-I", "include"]
+        objects = []
+        for source in ["forwarder/src/main.c", "forwarder/src/psfwd_lib.c"]:
+            obj = Path(source).with_suffix(".o")
+            ps5.run([llvm / "clang", "-std=c11", *flags, "-c", source, "-o", obj], cwd=work)
+            objects.append(obj)
+        crt, pie, elf = work / "app_crt.o", work / "llvm-pie.elf", work / "eboot.elf"
+        ps5.run([llvm / "clang++", "-std=c++20", *flags, "-fno-exceptions", "-fno-rtti",
+                 "-c", VENDOR / "app_crt.cpp", "-o", crt], cwd=work)
+        stubs = ps5.SDK / "target/lib"
+        ps5.run([ps5.SDK / "bin/prospero-lld", "-T", VENDOR / "ps5-pie.ld", "--eh-frame-hdr",
+                 "--version-script", VENDOR / "app-symbols.map", "-e", "_start", "-o", pie,
+                 crt, *objects, "--as-needed", *sorted(stubs.glob("*.so"))], cwd=work, env=env)
+        ps5.run([tool, "link", "--in", pie, "--out", elf, "--stub-dir", stubs, "--module-sdk", "0x02000009",
+                 "--companion-sdk", "0x08050001", "--file-name", "eboot.elf"])
+        ps5.run([tool, "self", "--sign", "--in", elf, "--out", template / "eboot.bin", "--magic", "0x1D3D154F"])
+        shutil.copyfile(libc, template / "sce_module/libc.prx")
+        if (template / "eboot.bin").read_bytes()[:4] != struct.pack("<I", 0x1D3D154F):
+            raise RuntimeError("Forwarder eboot.bin nie jest SELF.")
+        files = {name: ps5.sha256(template / name) for name in PSFWD_MACROS}
+        build_inputs = ["toolchain.lock.json", "third_party/native-app/UPSTREAM.json",
+                        "scripts/native_app.py", "scripts/native_imports.py"]
+        manifest = {"revision": revision, "port": PSFWD_PORT, "inputs_sha256": inputs, "files_sha256": files,
+                    "build_inputs_sha256": {name: ps5.sha256(ROOT / name) for name in build_inputs}}
+        (work / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+        output = PSFWD_WORK / "template"
+        (output / "sce_module").mkdir(parents=True, exist_ok=True)
+        for name in files:
+            (template / name).replace(output / name)
+        (work / "manifest.json").replace(PSFWD_WORK / "manifest.json")
+    return manifest
+
+
+def build(log_host="", seconds=20, performance_probe=False, gpu=False, gpu_probe=False, release=False, loadexec_probe=False):
+    gpu = gpu or gpu_probe
+    if release: log_host = ""   # docs/RELEASE.md: no address of this computer in a public build
+    upstream = native_tool_inputs()
     ps5.build(log_host=log_host, screen_seconds=seconds, interactive=True, performance_probe=performance_probe,
               variant="gpu-probe" if gpu_probe else "gpu" if gpu else "", release=release, loadexec_probe=loadexec_probe)
     base = json.loads((ps5.DIST / "build-info.json").read_text())
@@ -354,28 +475,15 @@ def build(log_host="", seconds=20, performance_probe=False, gpu=False, gpu_probe
     tls_source,tls_archive=network_deps.build()
     WORK.mkdir(parents=True, exist_ok=True)
     presence = build_presence(env, tls_source, tls_archive)
-    HOST.mkdir(parents=True, exist_ok=True)
-    cxx = "/usr/bin/clang++"
-    common = [cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror"]
-    ps5.run([*common, VENDOR / "libc_builder.cpp", "-o", HOST / "libc-builder"])
-    # Keep the verified upstream files untouched; record our narrow metadata
-    # correction in the source manifest and generated build source.
-    reader = WORK / "elf_object.cpp"
-    reader.write_text(native_imports.appcontent_reader((VENDOR / "elf_object.cpp").read_text()))
-    ps5.run([*common, "-I", VENDOR, *[VENDOR / name for name in ["native_app_builder.cpp", "self_container.cpp",
-             "sce_module_writer.cpp"]], reader, "-lz", "-o", HOST / "ps5-native-tool"])
-    tool = HOST / "ps5-native-tool"
-    ps5.run([HOST / "libc-builder", VENDOR / "runtime/api-surface.txt",
-             VENDOR / "runtime/imports.txt", WORK / "libc.raw.elf"])
-    ps5.run([tool, "self", "--sign", "--in", WORK / "libc.raw.elf", "--out", WORK / "libc.prx"])
-    if ps5.sha256(WORK / "libc.prx") != SHIM_SHA:
-        raise RuntimeError("Wygenerowany shim nie pasuje do przypietej sumy.")
-    flags = ["-target", "x86_64-sie-ps5", "-fvisibility-nodllstorageclass=default",
-             "-isysroot", ps5.SDK, "-isystem", ps5.SDK / "target/include/c++/v1",
-             "-isystem", ps5.SDK / "target/include", "-fno-stack-protector", "-fno-plt",
-             "-femulated-tls", "-O2", "-Wall", "-Wextra", "-Werror", "-ffunction-sections",
-             "-fdata-sections", "-I", ps5.BUILD, "-DPS5PCGL_NATIVE_APP=1",
-             f"-ffile-prefix-map={ROOT}=."]
+    tool, libc = build_native_tools(HOST, WORK)
+    forwarder = build_forwarder(llvm, env, tool, libc)
+    # Apply the package's hashes and port after reading the legacy header.
+    # Host tests and the upstream template still use the source header directly.
+    pins = WORK / "forwarder_pins.h"
+    pins.write_text('#include "psfwd_tile.h"\n' +
+                    ''.join(f'#undef {value}\n' for value in ["PSFWD_LAUNCHER_PORT", *PSFWD_MACROS.values()]) +
+                    '\n'.join(forwarder_defines(forwarder)) + '\n')
+    flags = [*native_compile_flags(), "-I", ps5.BUILD, "-DPS5PCGL_NATIVE_APP=1"]
     flags += ["-I",tls_source / "include","-I",ROOT / "src",'-DMBEDTLS_CONFIG_FILE="tls_config.h"',
               "-idirafter",ROOT / "third_party/libmspack/mspack"]   # libmspack's own headers (docs/PHYSX.md), searched last
     radv = None
@@ -406,6 +514,8 @@ def build(log_host="", seconds=20, performance_probe=False, gpu=False, gpu_probe
     for source in sorted((ROOT / "src").glob("*.c")):
         obj = objdir / (source.stem + ".o")
         extra = []
+        if source.name in {"psfwd_tile.c", "runtime_launch.c"}:
+            extra += ["-include", pins]
         if gpu_probe and source.name == "video_ps5.c":
             # gpu_probe.c provides video_show_screen and falls back to this one.
             extra = ["-Dvideo_show_screen=video_show_screen_cpu"]
@@ -446,19 +556,18 @@ def build(log_host="", seconds=20, performance_probe=False, gpu=False, gpu_probe
     (APP / "sce_module").mkdir(exist_ok=True)
     ps5.run([tool, "self", "--sign", "--in", WORK / "eboot.elf", "--out", APP / "eboot.bin",
              "--magic", "0x1D3D154F"])
-    shutil.copy2(WORK / "libc.prx", APP / "sce_module/libc.prx")
+    shutil.copy2(libc, APP / "sce_module/libc.prx")
     write_param(APP / "sce_sys/param.json", base["version"])
     render_icon(APP / "sce_sys/icon0.png")
     render_background(APP / "sce_sys")
-    stage_companions(APP)
+    stage_companions(APP, forwarder)
     files = PACKAGE_FILES
     lapy = json.loads(PW_LOCK.read_text())["build"]["lapy"]
     package = {**base, "kind": "native-folder-app", "title_id": TITLE, "content_version": ps5.content_version(base["version"]),
                "files_sha256": {name: ps5.sha256(APP / name) for name in files},
                "native_tool_revision": upstream["revision"], "runtime_test": "NOT_RUN_ON_PS5"}
     package["companions"] = {"lapy.elf": {"helper_build_id": lapy["helper_build_id"], "lock": "third_party/prospero-win/UPSTREAM.json"},
-                             "psfwd": {"revision": json.loads((PSFWD / "UPSTREAM.json").read_text())["revision"],
-                                       "lock": "third_party/ps5-forwarder-format/UPSTREAM.json"}}
+                             "psfwd": {**forwarder, "lock": "third_party/ps5-forwarder-format/UPSTREAM.json"}}
     package["native_import_module_aliases"] = {"libSceAppContent": "libSceAppContentUtil"}
     # Raw ELFs before our signing: the .pkg variant "b" lets LibProsperoPkg fake-sign them (docs/PACKAGING.md §6).
     package["raw_sha256"] = {"eboot.elf": ps5.sha256(WORK / "eboot.elf"), "libc.raw.elf": ps5.sha256(WORK / "libc.raw.elf")}
@@ -677,7 +786,7 @@ def build_reregister(log_host, mode):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["build", "install", "capture", "repair", "update", "reregister", "pkg", "release"])
+    parser.add_argument("action", choices=["build", "forwarder", "install", "capture", "repair", "update", "reregister", "pkg", "release"])
     parser.add_argument("--mode", choices=sorted(REREGISTER_MODES), default="meta",
                         help="reregister: meta (odswiezenie metadanych), full (SMP uninstall + ponowna rejestracja), "
                              "restore (przywrocenie kopii); docs/REBRAND.md")
@@ -699,6 +808,17 @@ def main():
     if not 1 <= args.timeout <= 300: parser.error("Timeout musi byc w zakresie 1–300 s.")
     if args.cpu and (args.gpu or args.gpu_probe): parser.error("--cpu wyklucza --gpu i --gpu-probe.")
     args.gpu = not args.cpu and not args.performance_probe   # GPU (RADV) by default since 2026-11-01 (PROGRESS.md item 60)
+    if args.action == "forwarder":
+        native_tool_inputs()
+        llvm, env = ps5.environment()
+        PSFWD_WORK.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="tools-", dir=PSFWD_WORK) as directory:
+            work = Path(directory)
+            tool, libc = build_native_tools(work, work)
+            forwarder = build_forwarder(llvm, env, tool, libc)
+        print(PSFWD_WORK / "manifest.json")
+        print("\n".join(forwarder_defines(forwarder)))
+        return
     if args.action == "build":
         build(args.log_host, args.seconds, args.performance_probe, args.gpu, args.gpu_probe, loadexec_probe=args.loadexec_probe)
         return

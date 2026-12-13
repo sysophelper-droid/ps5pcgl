@@ -3197,7 +3197,7 @@ int game_launch_release(void *ctx,uint32_t appid,const char *game_dir,int reason
     if(reason==RELEASE_UNINSTALL&&app_paths_root_kind()==APP_ROOT_DATA) {
         SmpClient smp;smp_client_init(&smp,o&&o->net?o->net:local_net_default());
         PsfwdTileReport tile;
-        if(game_id_steam_appid(appid)&&psfwd_tile_remove(appid,&smp,&tile)<0) diag_emit(DIAG_RUNTIME_FAILED,DIAG_RELEASE_FAILED,errno);   /* tiles: Steam games only */
+        if(game_id_valid(appid)&&psfwd_tile_remove(appid,&smp,&tile)<0) diag_emit(DIAG_RUNTIME_FAILED,DIAG_RELEASE_FAILED,errno);   /* tiles of every provider (2026-12-13) */
         if(GAME_ID_PROVIDER(appid)==PROVIDER_EPIC) (void)epic_scrub(appid);
         char path[PATH];
         if(!app_paths_build(APP_PATH_PW_PROFILE,appid,NULL,path,sizeof(path))&&unlink(path)&&errno!=ENOENT)

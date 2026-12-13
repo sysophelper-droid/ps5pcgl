@@ -163,6 +163,19 @@ class PsfwdTileTests(unittest.TestCase):
         self.assertEqual(self.tile('create',225)['title'],'PPSA99201')
         self.assertFalse(any(p.name.startswith('.') for p in self.homebrew.iterdir()))
 
+    def test_refresh_gives_our_tiles_the_current_program_only(self):
+        # 2026-12-13: tiles made earlier get the current forwarder program (it asks for SkipLaunchCheck); a folder without
+        # our tag stays untouched and a second pass changes nothing.
+        self.assertEqual(self.tile('create',220)['rc'],0)
+        d=self.homebrew/'PPSA99200';(d/'eboot.bin').write_bytes(b'old forwarder program')
+        other=self.homebrew/'PPSA99300';(other/'sce_module').mkdir(parents=True);(other/'eboot.bin').write_bytes(b'not ours')
+        r=self.tile('refresh',220);self.assertEqual((r['rc'],r['replaced']),(0,1))
+        self.assertEqual((d/'eboot.bin').read_bytes(),(FWD/'template/eboot.bin').read_bytes())
+        self.assertEqual(stat.S_IMODE((d/'eboot.bin').stat().st_mode),0o777)
+        self.assertFalse((d/'eboot.bin.new').exists())
+        self.assertEqual((other/'eboot.bin').read_bytes(),b'not ours')
+        r=self.tile('refresh',220);self.assertEqual((r['rc'],r['replaced']),(0,0))
+
     def test_tile_refusals(self):
         r=self.tile('create',0);self.assertEqual((r['rc'],r['errno']),(-1,errno.EINVAL))
         r=self.tile('create',220,template=self.work/'none');self.assertEqual((r['rc'],r['errno']),(-1,errno.ENOENT))

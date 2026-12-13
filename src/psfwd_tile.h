@@ -113,4 +113,7 @@ int psfwd_launcher_decode(const unsigned char in[PSFWD_REPLY_SIZE],PsfwdReply *r
  * up to 3 s; send the request, read the reply. 0 launched/queued, -1 otherwise. */
 int psfwd_launcher_launch(const LocalNetOps *net,const char *target,int argc,const char *const *argv,
                           const unsigned char *elf,size_t elf_size,PsfwdReply *reply);
+/* Our existing tiles get the current verified forwarder program (eboot.bin, libc.prx); template_dir NULL = <app0>/psfwd.
+ * 0 (updated = tiles changed) or -1 errno. */
+int psfwd_tile_refresh(const char *template_dir,unsigned *updated);
 #endif

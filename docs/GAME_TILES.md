@@ -100,3 +100,13 @@ Przed i po każdym kroku można sprawdzić przez FTP (2121): `ls /data/homebrew`
 8. „Usuń kafelek” dwa razy pod rząd → drugi raz „Kafelek był już usunięty.”, nic innego się nie zmienia.
 9. (Jeśli da się wymusić) SMP zatrzymany w chwili usuwania → folder znika, szczegóły: „rejestracja do wyczyszczenia”;
    po uruchomieniu SMP ponowne „Usuń kafelek” → stan „usunięty przez Ciebie”, w menu PS5 brak martwego kafelka.
+
+## 6. Budowanie szablonu forwardera
+
+`/usr/bin/python3 scripts/native_app.py forwarder` sprawdza SHA-256 źródeł i numerowanych łatek z
+`third_party/ps5-forwarder-format/UPSTREAM.json`. Buduje `launcher.elf` i osadza go w natywnym
+`eboot.bin`. Wyniki trafiają do `build/forwarder/template/`, a sumy do `build/forwarder/manifest.json`.
+Build aplikacji pakuje te pliki pod `psfwd/` i kompiluje weryfikator z sumami tego samego szablonu.
+
+Launcher i kafelek używają `127.0.0.1:10197`. Kod `0x80940010` oznacza start w kolejce, więc launcher kończy
+obsługę żądania, a kafelek się zamyka. Kody wywołań są zapisywane w `/data/ps5pcgamelauncher/forwarder-launcher.log`.

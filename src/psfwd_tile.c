@@ -293,6 +293,42 @@ static int allocate_from(unsigned first,char out[16])
     }
     errno=ENOSPC;return -1;
 }
+/* Our tiles get the current forwarder program (SPEC "Upgrading"): eboot.bin and sce_module/libc.prx of every tile
+ * whose tag names it ours are replaced when they differ from the verified template (copy with its digest, then a rename
+ * over the old file); forwarder.json, the picture and the registration stay. 2026-12-13: the program asks the launcher
+ * for SkipLaunchCheck (our title is refused without it once it has root), so tiles made earlier must be upgraded.
+ * runtime.stage 716: tiles updated; runtime.failed 716: errno of the first failure. */
+static int template_of(const char *template_dir,char out[PATH]);
+int psfwd_tile_refresh(const char *template_dir,unsigned *updated)
+{
+    char tpl[PATH],root[PATH];unsigned count=0;int failed=0;
+    if(updated)*updated=0;
+    if(template_of(template_dir,tpl)||psfwd_template_verify(tpl)) return -1;
+    if(app_paths_build(APP_PATH_HOMEBREW,0,NULL,root,sizeof(root))) return -1;
+    AppDir *d=app_dir_open(root);if(!d) return errno==ENOENT?0:-1;
+    const char *e;
+    while((e=app_dir_next(d,NULL))) {
+        char dir[PATH];
+        if(!tile_id(e)||join(dir,root,e)||!tile_owner(dir,e)) continue;
+        static const char *const files[2][2]={{"eboot.bin",PSFWD_EBOOT_SHA256},{"sce_module/libc.prx",PSFWD_LIBC_SHA256}};
+        int changed=0;
+        for(unsigned i=0;i<2&&!failed;++i) {
+            char from[PATH],to[PATH],next[PATH];
+            if(join(to,dir,files[i][0])) {failed=errno;break;}
+            if(!file_hash_is(to,files[i][1])) continue;
+            if(join(from,tpl,files[i][0])||snprintf(next,sizeof(next),"%s.new",to)>=(int)sizeof(next)) {failed=ENAMETOOLONG;break;}
+            if(copy_file(from,next,0777,files[i][1])||rename(next,to)) {failed=errno?errno:EIO;(void)unlink(next);break;}
+            changed=1;
+        }
+        if(failed) break;
+        count+=(unsigned)changed;
+    }
+    app_dir_close(d);
+    if(count) diag_emit(DIAG_RUNTIME_STAGE,716,(int)count);
+    if(failed) {diag_emit(DIAG_RUNTIME_FAILED,716,failed);errno=failed;}
+    if(updated)*updated=count;
+    return failed?-1:0;
+}
 int psfwd_tile_allocate(char title_id[16]){if(!title_id){errno=EINVAL;return -1;}return allocate_from(PSFWD_FIRST_ID,title_id);}
 static int create_at(const PsfwdTileSpec *spec,const char *template_dir,const char *id,int replace)
 {
