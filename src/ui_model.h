@@ -70,6 +70,9 @@ enum { UI_RUNTIME_UNKNOWN, UI_RUNTIME_MISSING, UI_RUNTIME_READY, UI_RUNTIME_OUTD
 #define UI_RUNTIME_CAP_CHILD_PROCESSES (1u << 29)
 #define UI_RUNTIME_CAP_WINE_D3D_CONFIG (1u << 30)
 #define UI_RUNTIME_CAP_DXVK3 (1u << 31)          /* "DXVK" (C37: DXVK 3.1.1 per game) shown only with dxvk3 */
+/* Runtime .37 (== RUNTIME_CAP_HUD, docs/PERF_OVERLAY.md): "Limit klatek" shown only with hud; "Nakładka wydajności" draws on the cursor
+ * plane (every renderer) instead of DXVK's HUD. */
+#define UI_RUNTIME_CAP_HUD (1u << 7)
 /* Feature availability for actions whose backend is not integrated yet. */
 enum { UI_FEATURE_MISSING, UI_FEATURE_READY };
 /* Short notices shown in the toast row (fixed Polish texts, ui_notice_text). */
@@ -303,7 +306,13 @@ typedef struct {
     uint8_t show_dlc_tab;    /* 1: "Pokaż zakładkę DLC i inne" (ui-prefs.bin v5, byte 19 bit 2; default 0 = tab hidden) */
     uint8_t sounds_off;      /* 1: "Dźwięki interfejsu" off (ui-prefs.bin v6, byte 19 bit 3; default 0 = sounds on; docs/UI_SOUNDS.md) */
     uint8_t update_test;     /* 1: "Kanał testowy" of the app update (ui-prefs.bin v7, byte 19 bit 4; default 0 = releases only) */
+    /* ui-perf.bin beside ui-prefs.bin (runtime .37, docs/PERF_OVERLAY.md; the previous app reads ui-prefs.bin as before) */
+    uint8_t fps_limit;       /* "Limit klatek (domyślny)": UI_FPS_LIMIT_* (default off) */
+    uint8_t hud_corner;      /* "Nakładka wydajności: róg": UI_HUD_* (default top left) */
+    uint8_t hud_small;       /* 1: "Nakładka wydajności: rozmiar" 1x (default 0 = 2x) */
 } UiPrefs;
+enum { UI_FPS_LIMIT_OFF, UI_FPS_LIMIT_30, UI_FPS_LIMIT_40, UI_FPS_LIMIT_60, UI_FPS_LIMIT_PREF_COUNT };
+enum { UI_HUD_TOP_LEFT, UI_HUD_TOP_RIGHT, UI_HUD_BOTTOM_LEFT, UI_HUD_BOTTOM_RIGHT, UI_HUD_PREF_COUNT };
 
 /* ---- 2026-12-13: Ustawienia "Runtime" and "Aktualizacja aplikacji" (system_update.c; docs/NIGHT_PLAN_2026-12-13.md row 2) ---- */
 /* State of the pinned runtime (runtime_fetch_status) and of the last job. */
@@ -430,6 +439,7 @@ typedef struct {
     uint8_t children;        /* runtime .23 (record version 13, row only with UI_RUNTIME_CAP_CHILD_PROCESSES): GAME_CHILDREN_* */
     uint8_t dxvk;            /* runtime .23 (record version 14, row only with UI_RUNTIME_CAP_DXVK3): GAME_DXVK_* */
     uint8_t d3dx;            /* 1.2.8 (record version 15): "Natywny D3DX", GAME_D3DX_* */
+    uint8_t fps_limit;       /* runtime .37 (profile sidecar <stem>.x.bin, row only with UI_RUNTIME_CAP_HUD): "Limit klatek", GAME_FPS_LIMIT_* */
     /* "Język gry" (docs/GAME_PROFILES.md): the profile's choice (settings index, 0 = Automatycznie: Ustawienia -> Język gier),
      * the game's languages (game_launch_languages on the worker) and what a launch would use (steamworks_language_effective) */
     uint8_t language;        /* 0..UI_LANGUAGE_CHOICES-1 */
@@ -799,6 +809,10 @@ enum { UI_INTENT_NONE, UI_INTENT_TAB, UI_INTENT_FAVORITE, UI_INTENT_DETAIL, UI_I
        /* 2026-12-13 (system_update.c) */
        UI_INTENT_SYSTEM,           /* value = UI_SYS_CMD(UI_SYS_CMD_*, channel): runtime download / app update jobs */
        UI_INTENT_PREF_UPDATE_TEST, /* value = 0/1: "Kanał testowy" of the app update (ui-prefs.bin v7) */
+       /* runtime .37 (docs/PERF_OVERLAY.md, ui-perf.bin) */
+       UI_INTENT_PREF_FPS_LIMIT,   /* value = UI_FPS_LIMIT_*: "Limit klatek (domyślny)" */
+       UI_INTENT_PREF_HUD_CORNER,  /* value = UI_HUD_*: "Nakładka wydajności: róg" */
+       UI_INTENT_PREF_HUD_SIZE,    /* value = 1 small (1x) / 0 large (2x) */
        UI_INTENT_COUNT };
 #define UI_COVER_RESTORE 0xffffffffu
 typedef struct { int kind; uint32_t appid, value; } UiIntent;
@@ -820,7 +834,9 @@ enum { UI_PFIELD_MODE = 1, UI_PFIELD_PRESET, UI_PFIELD_MOUSE, UI_PFIELD_SPEED, U
        /* runtime .19 (record version 12): players 1..4, GAME_AUDIO_*, GAME_REFRESH_*, GAME_OVERLAY_*, GAME_GUARD_*, GAME_NO_FRAME_* */
        UI_PFIELD_PLAYERS, UI_PFIELD_AUDIO, UI_PFIELD_REFRESH, UI_PFIELD_OVERLAY, UI_PFIELD_GUARD, UI_PFIELD_NO_FRAME,
        /* runtime .23 (record version 13): GAME_CHILDREN_*; (record version 14): GAME_DXVK_*; 1.2.8 (record version 15): GAME_D3DX_* */
-       UI_PFIELD_CHILDREN, UI_PFIELD_DXVK, UI_PFIELD_D3DX };
+       UI_PFIELD_CHILDREN, UI_PFIELD_DXVK, UI_PFIELD_D3DX,
+       /* runtime .37 (the profile's sidecar, not the record): GAME_FPS_LIMIT_* */
+       UI_PFIELD_FPS_LIMIT };
 /* Text fields of ui_bridge_profile_text: launch arguments, [debug] env entry of a slot. */
 enum { UI_PTEXT_ARGUMENTS = 1, UI_PTEXT_ENV = 16, UI_PTEXT_SGDB_KEY = 64 /* Ustawienia: SteamGridDB key (secret) */,
        UI_PTEXT_EPIC_CODE = 65 /* Konto Epic Games: authorization code (secret, never kept) */,

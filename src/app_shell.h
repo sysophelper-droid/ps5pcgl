@@ -91,6 +91,8 @@ enum {
     APP_ITEM_SET_RUNTIME, APP_ITEM_SET_UPDATE, APP_ITEM_RT_DOWNLOAD, APP_ITEM_RT_REPAIR, APP_ITEM_RT_CANCEL,
     APP_ITEM_UPD_CHECK, APP_ITEM_UPD_INSTALL, APP_ITEM_UPD_ROLLBACK, APP_ITEM_UPD_CANCEL, APP_ITEM_UPD_TEST, APP_ITEM_UPD_RESTART,
     APP_ITEM_LAUNCH_RUNTIME,
+    /* Runtime .37 (docs/PERF_OVERLAY.md, ui-perf.bin): Ustawienia "Limit klatek (domyślny)", "Nakładka wydajności: róg", "…: rozmiar" */
+    APP_ITEM_SET_FPS_LIMIT, APP_ITEM_SET_HUD_CORNER, APP_ITEM_SET_HUD_SIZE,
     APP_ITEM_COUNT
 };
 /* Interface sound of a frame (AppActions.sound, docs/UI_SOUNDS.md): the cursor moved to another element (any list, grid,
@@ -131,6 +133,7 @@ enum { APP_RT_DESKTOP, APP_RT_SCALING, APP_RT_VIEW, APP_RT_FPS, APP_RT_CPU, APP_
  * rows are exactly the logical rows 0..APP_RT_ROWS-1 (app_shell_runtime_rows / app_shell_runtime_logical). */
 enum { APP_RT_AUDIO = APP_RT_ROWS, APP_RT_REFRESH, APP_RT_OVERLAY, APP_RT_GUARD, APP_RT_NO_FRAME, APP_RT_CHILDREN /* runtime .23 */,
        APP_RT_DXVK /* runtime .23: "DXVK" (C37, capability dxvk3) */,
+       APP_RT_FPS_LIMIT /* runtime .37: "Limit klatek" (capability hud; docs/PERF_OVERLAY.md) */,
        APP_RT_D3DX /* 1.2.8: "Natywny D3DX" (docs/D3DX_NATIVE.md; the app's own, every runtime): shown last, after the environment rows */,
        APP_RT_ALL_ROWS };
 /* NAV_PICK lists the game's .exe files, its folders or its languages ("Język gry"); row 0 = Automatycznie. */
@@ -300,6 +303,10 @@ unsigned app_shell_game_profile_rows(const UiModel *model);
 /* "Profil gry" hub and runtime options rows: label, value into value ("" none). Never NULL. */
 const char *app_shell_game_profile_row(const UiModel *model,unsigned row,char *value,size_t capacity);
 const char *app_shell_runtime_row(const UiModel *model,unsigned row,char *value,size_t capacity);
+/* Runtime .37 "Limit klatek": the value of a GAME_FPS_LIMIT_* (GLOBAL names Ustawienia's default), and the next one in the cycle
+ * (GLOBAL, off, 30, 40 only with 120 Hz output, 60; backwards with step). */
+void app_shell_fps_limit_text(const UiModel *model,unsigned limit,char *value,size_t capacity);
+unsigned app_shell_fps_limit_next(unsigned limit,int refresh_120,unsigned step);
 /* Row enabled (CPU only for 32-bit or unknown executables, pickers need the installed files). */
 int app_shell_runtime_row_enabled(const UiModel *model,unsigned row);
 /* Visible "Opcje runtime" rows for the installed runtime, and the logical row (APP_RT_*) of a visible one (APP_RT_ALL_ROWS past

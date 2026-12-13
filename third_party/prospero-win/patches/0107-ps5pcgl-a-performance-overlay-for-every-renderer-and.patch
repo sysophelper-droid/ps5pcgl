@@ -1,0 +1,1349 @@
+From 7ce1b915e8708e380f8cde3a5939610420418fdf Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 13 Dec 2026 18:30:00 +0100
+Subject: [PATCH] ps5pcgl: a performance overlay for every renderer and a frame
+ limit
+
+The launcher's frame counter was DXVK's HUD: Direct3D 8-11 only. A game
+on VKD3D-Proton (Direct3D 12), Zink (OpenGL) or GDI showed nothing, and
+a frame limit existed only as DXVK's dxgi.maxFrameRate in a [debug] env
+line.
+
+[hud] show = on draws a performance overlay on VideoOut's second
+hardware cursor, as PC5's HUD does (bornaradusin/PC5 0001, 0008, 0052),
+so it shows over every renderer at no cost to the game's GPU work: over
+a swapchain's frames through libvulkan.prx's pw_videoout_overlay, which
+now places it in any corner, and over the title's own (GDI) frames on
+the title's VideoOut (pw_videoout_ps5_overlay, 64 KiB of direct memory
+for its two images). Once a second, seven lines of 5x7 glyphs in a
+64x64 image, twice its size with size = 2 (the default): frames a
+second and the mean frame time (RADV's flips, a GDI game's frames put),
+the process's CPU time over the cores (getrusage, hw.ncpu), the GPU's
+time on the game's work (RADV 0002), the game's memory (Wine's direct
+memory, else the guard's resident figure), and the CPU's and the SoC
+sensor's temperatures (libkernel's sceKernelGetCpuTemperature and
+sceKernelGetSocSensorTemperature, looked up, not imported). A number
+the title can't read shows as a dash, never as zero. corner =
+top_left|top_right|bottom_left|bottom_right. A web address's QR code
+(url_open) has the cursor while it shows.
+
+[display] fps_limit = 1..240|off sets PW_FPS_LIMIT for RADV's flip
+thread (RADV patch 0016: every N-th vblank where the rate divides the
+refresh) and holds a GDI game's frames to one each 1/fps s. A [debug]
+env PW_FPS_LIMIT still decides. The GDI wait runs in ntdll's
+pw_wine_present before it takes the sink's lock, which the title's
+input and pad calls take too: the title sets it with the new
+pw_wine_set_present_pace (ntdll.prx's descriptor), so a held frame
+holds the game only.
+
+Leaving stays bounded. libvulkan.prx's drain (pw_videoout_quiesce) calls
+RADV's wsi_videoout_stop_flips on each poll: no flip is submitted after
+it, and a present the flip thread holds - the frame limit's wait - is
+pending until it is let go. The overlay's cursor lock is taken within
+50 ms or not at all (-4), as the title hides the overlay at the end,
+after Wine ended the game's threads, one of which may have died holding
+it; the GDI counts at the end are read with a bounded trylock. The
+title's cursor memory goes back only after a disable that succeeded or
+once the output is closed. A web address's QR code takes the cursor:
+the overlay is hidden first, also where the code shows as the full
+picture and on the title's own output.
+
+The numbers, the image and the GDI pacing are in native/pw_perf_hud.c,
+host-tested (tests/test_pw_perf_hud.c); the profile's keys in
+tests/test_pw_game_profile.c. The log has counts only: "PW_WINE64 hud
+show=1 corner=.. size=.. cpus=.. cpu_temp=.. soc_temp=..", "hud draw
+on=.. rc=..", "fps_limit=.. from=..", and a "hud summary" at the end.
+Without the new keys nothing changes.
+---
+ Makefile                     |   4 +-
+ native/pw_perf_hud.c         | 196 +++++++++++++++++++++++++++++++++++
+ native/pw_perf_hud.h         | 102 ++++++++++++++++++
+ native/pw_videoout_ps5.c     |  58 ++++++++++-
+ native/pw_videoout_ps5.h     |   6 ++
+ native/wine64_main.c         | 146 ++++++++++++++++++++++++++
+ src/pw_game_profile.c        |  51 ++++++++-
+ src/pw_game_profile.h        |  25 ++++-
+ tests/test_pw_game_profile.c |  37 ++++++-
+ tests/test_pw_perf_hud.c     | 166 +++++++++++++++++++++++++++++
+ tests/test_pw_wine_sink.c    |  47 +++++++++
+ tools/build_native.sh        |   2 +-
+ tools/build_wine_ps5.sh      |   2 +-
+ wine/ps5/pw_vulkan_radv.c    |  38 ++++++-
+ wine/ps5/pw_wine_sink.c      |  11 ++
+ wine/ps5/pw_wine_sink.h      |   6 ++
+ 16 files changed, 882 insertions(+), 15 deletions(-)
+ create mode 100644 native/pw_perf_hud.c
+ create mode 100644 native/pw_perf_hud.h
+ create mode 100644 tests/test_pw_perf_hud.c
+
+diff --git a/Makefile b/Makefile
+index 87e38fa..2be039a 100644
+--- a/Makefile
++++ b/Makefile
+@@ -88,6 +88,8 @@ $(eval $(call test_rule,test_pw_spinner,tests/test_pw_spinner.c src/pw_spinner.c
+ $(eval $(call test_rule,test_pw_stall,tests/test_pw_stall.c native/pw_stall.c,))
+ $(eval $(call test_rule,test_pw_memory_guard,tests/test_pw_memory_guard.c src/pw_memory_guard.c,))
+ $(eval $(call test_rule,test_pw_overlay,tests/test_pw_overlay.c native/pw_overlay.c,))
++# PS5 PC Game Launcher (hud, 0.2.0-ps5steam.37): the performance overlay on the cursor plane and a GDI frame limit.
++$(eval $(call test_rule,test_pw_perf_hud,tests/test_pw_perf_hud.c native/pw_perf_hud.c,))
+ $(eval $(call test_rule,test_pw_url,tests/test_pw_url.c native/pw_url_overlay.c native/pw_url_qr.c native/pw_overlay.c native/pw_stall.c,))
+ $(eval $(call test_rule,test_pw_videoout_quiesce,tests/test_pw_videoout_quiesce.c native/pw_display_quiesce.c,))
+ $(eval $(call test_rule,test_pw_disk_space,tests/test_pw_disk_space.c,))
+@@ -207,7 +209,7 @@ $(eval $(call test_rule,test_pw_screen_layout,tests/test_pw_screen_layout.c,-lm)
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw_netctl_ps5 test_pw_nettables test_pw_desktop_send test_pw_screen_layout test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_wine_launch_in_title test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+-	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_kernel test_pw_children_dmem test_pw_children_log test_pw_log_redact test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
++	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_perf_hud test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_kernel test_pw_children_dmem test_pw_children_log test_pw_log_redact test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+diff --git a/native/pw_perf_hud.c b/native/pw_perf_hud.c
+new file mode 100644
+index 0000000..5558357
+--- /dev/null
++++ b/native/pw_perf_hud.c
+@@ -0,0 +1,196 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (hud, 0.2.0-ps5steam.37): the performance overlay's numbers and image, and a GDI game's frame
++ * limit (native/pw_perf_hud.h). Pure logic: host-tested (tests/test_pw_perf_hud.c). */
++#include "pw_perf_hud.h"
++#include <stdio.h>
++#include <string.h>
++
++/* 5x7 glyphs, rows top to bottom, bit 4 the leftmost column. */
++static const uint8_t digits[10][7] = {
++    { 0x0e, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0e }, { 0x04, 0x0c, 0x04, 0x04, 0x04, 0x04, 0x0e },
++    { 0x0e, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1f }, { 0x1f, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0e },
++    { 0x02, 0x06, 0x0a, 0x12, 0x1f, 0x02, 0x02 }, { 0x1f, 0x10, 0x1e, 0x01, 0x01, 0x11, 0x0e },
++    { 0x06, 0x08, 0x10, 0x1e, 0x11, 0x11, 0x0e }, { 0x1f, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08 },
++    { 0x0e, 0x11, 0x11, 0x0e, 0x11, 0x11, 0x0e }, { 0x0e, 0x11, 0x11, 0x0f, 0x01, 0x02, 0x0c },
++};
++static const uint8_t letters[26][7] = {
++    { 0x0e, 0x11, 0x11, 0x11, 0x1f, 0x11, 0x11 }, { 0x1e, 0x11, 0x11, 0x1e, 0x11, 0x11, 0x1e },   /* A B */
++    { 0x0e, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0e }, { 0x1c, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1c },   /* C D */
++    { 0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f }, { 0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x10 },   /* E F */
++    { 0x0e, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0f }, { 0x11, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11 },   /* G H */
++    { 0x0e, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0e }, { 0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0c },   /* I J */
++    { 0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11 }, { 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1f },   /* K L */
++    { 0x11, 0x1b, 0x15, 0x15, 0x11, 0x11, 0x11 }, { 0x11, 0x11, 0x19, 0x15, 0x13, 0x11, 0x11 },   /* M N */
++    { 0x0e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e }, { 0x1e, 0x11, 0x11, 0x1e, 0x10, 0x10, 0x10 },   /* O P */
++    { 0x0e, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0d }, { 0x1e, 0x11, 0x11, 0x1e, 0x14, 0x12, 0x11 },   /* Q R */
++    { 0x0f, 0x10, 0x10, 0x0e, 0x01, 0x01, 0x1e }, { 0x1f, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04 },   /* S T */
++    { 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e }, { 0x11, 0x11, 0x11, 0x11, 0x11, 0x0a, 0x04 },   /* U V */
++    { 0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0a }, { 0x11, 0x11, 0x0a, 0x04, 0x0a, 0x11, 0x11 },   /* W X */
++    { 0x11, 0x11, 0x11, 0x0a, 0x04, 0x04, 0x04 }, { 0x1f, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1f },   /* Y Z */
++};
++static const uint8_t space[7], percent[7] = { 0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03 },
++    dot[7] = { 0, 0, 0, 0, 0, 0x0c, 0x0c }, colon[7] = { 0, 0x0c, 0x0c, 0, 0x0c, 0x0c, 0 },
++    slash[7] = { 0, 0x01, 0x02, 0x04, 0x08, 0x10, 0 }, minus[7] = { 0, 0, 0, 0x0e, 0, 0, 0 },
++    dash[7] = { 0, 0, 0, 0x1f, 0, 0, 0 };
++
++const uint8_t *pw_perf_hud_glyph(char c)
++{
++    if (c >= '0' && c <= '9') return digits[c - '0'];
++    if (c >= 'A' && c <= 'Z') return letters[c - 'A'];
++    switch (c) {
++    case ' ': return space;
++    case '%': return percent;
++    case '.': return dot;
++    case ':': return colon;
++    case '/': return slash;
++    case '-': return minus;
++    case PW_PERF_HUD_DASH: return dash;
++    default: return NULL;
++    }
++}
++
++void pw_perf_sampler_init(PwPerfSampler *sampler) { memset(sampler, 0, sizeof(*sampler)); }
++
++void pw_perf_sample(PwPerfSampler *s, const PwPerfReading *r, PwPerfStats *out)
++{
++    *out = (PwPerfStats){ PW_PERF_UNKNOWN, PW_PERF_UNKNOWN, PW_PERF_UNKNOWN, PW_PERF_UNKNOWN, PW_PERF_UNKNOWN,
++                          PW_PERF_UNKNOWN, PW_PERF_UNKNOWN };
++    out->memory_mib = r->memory_mib;
++    if (r->cpu_temp_ok && pw_perf_temperature_ok(r->cpu_temp_c)) out->cpu_temp_c = (uint32_t)r->cpu_temp_c;
++    if (r->soc_temp_ok && pw_perf_temperature_ok(r->soc_temp_c)) out->soc_temp_c = (uint32_t)r->soc_temp_c;
++    if (s->have && r->now_ns > s->last.now_ns) {
++        const uint64_t elapsed = r->now_ns - s->last.now_ns;
++        if (r->frames_ok && s->last.frames_ok && r->frames >= s->last.frames) {
++            const uint64_t made = r->frames - s->last.frames;
++            const uint64_t fps_x10 = made * 10000000000ull / elapsed;
++            out->fps_x10 = (uint32_t)(fps_x10 > 99999u ? 99999u : fps_x10);
++            if (made) out->frame_us = (uint32_t)(elapsed / 1000u / made);
++        }
++        if (r->busy_ok && s->last.busy_ok && r->busy_ns >= s->last.busy_ns) {
++            const uint64_t percent = (r->busy_ns - s->last.busy_ns) * 100u / elapsed;
++            out->gpu_percent = (uint32_t)(percent > 100 ? 100 : percent);
++        }
++        if (r->cpu_ok && s->last.cpu_ok && r->cpus && r->cpu_us >= s->last.cpu_us) {
++            const uint64_t percent = (r->cpu_us - s->last.cpu_us) * 100000u / (elapsed * r->cpus);
++            out->cpu_percent = (uint32_t)(percent > 100 ? 100 : percent);
++        }
++    }
++    s->last = *r;
++    s->have = 1;
++}
++
++int pw_perf_temperature_ok(int32_t celsius) { return celsius >= 1 && celsius <= 150; }
++
++/* label (4 columns) and value right-aligned in the other six */
++static void line(char out[PW_PERF_HUD_COLUMNS + 1], const char *label, const char *value)
++{
++    size_t n = strlen(value);
++    if (n > PW_PERF_HUD_COLUMNS - 4) n = PW_PERF_HUD_COLUMNS - 4;
++    memset(out, ' ', PW_PERF_HUD_COLUMNS);
++    memcpy(out, label, strlen(label) < 4 ? strlen(label) : 4);
++    memcpy(out + PW_PERF_HUD_COLUMNS - n, value, n);
++    out[PW_PERF_HUD_COLUMNS] = 0;
++}
++
++/* tenths as "59.9" up to 999.9, whole above */
++static void tenths(char *out, size_t capacity, uint32_t x10)
++{
++    if (x10 == PW_PERF_UNKNOWN) snprintf(out, capacity, "%c", PW_PERF_HUD_DASH);
++    else if (x10 >= 10000u) snprintf(out, capacity, "%u", x10 / 10u > 9999u ? 9999u : x10 / 10u);
++    else snprintf(out, capacity, "%u.%u", x10 / 10u, x10 % 10u);
++}
++
++static void whole(char *out, size_t capacity, uint32_t value, const char *unit)
++{
++    if (value == PW_PERF_UNKNOWN) snprintf(out, capacity, "%c", PW_PERF_HUD_DASH);
++    else snprintf(out, capacity, "%u%s", value > 9999u ? 9999u : value, unit);
++}
++
++void pw_perf_hud_lines(const PwPerfStats *st, char lines[PW_PERF_HUD_LINES][PW_PERF_HUD_COLUMNS + 1])
++{
++    char v[16];
++    tenths(v, sizeof(v), st->fps_x10);
++    line(lines[0], "FPS", v);
++    /* microseconds to tenths of a millisecond, rounded; above 999.9 ms whole milliseconds */
++    tenths(v, sizeof(v), st->frame_us == PW_PERF_UNKNOWN ? PW_PERF_UNKNOWN :
++                         st->frame_us >= 4000000000u ? 39999999u : (st->frame_us + 50u) / 100u);
++    line(lines[1], "MS", v);
++    whole(v, sizeof(v), st->cpu_percent, "%");
++    line(lines[2], "CPU", v);
++    whole(v, sizeof(v), st->gpu_percent, "%");
++    line(lines[3], "GPU", v);
++    if (st->memory_mib == PW_PERF_UNKNOWN) snprintf(v, sizeof(v), "%c", PW_PERF_HUD_DASH);
++    else if (st->memory_mib < 1024u) snprintf(v, sizeof(v), "%uM", st->memory_mib);
++    else {
++        const uint32_t gib_x10 = (uint32_t)(((uint64_t)st->memory_mib * 10u + 512u) / 1024u);
++        snprintf(v, sizeof(v), "%u.%uG", gib_x10 / 10u, gib_x10 % 10u);
++    }
++    line(lines[4], "MEM", v);
++    whole(v, sizeof(v), st->cpu_temp_c, "C");
++    line(lines[5], "TCPU", v);
++    whole(v, sizeof(v), st->soc_temp_c, "C");
++    line(lines[6], "TSOC", v);
++}
++
++enum { BACKGROUND = 0xa0000000u, LABEL = 0xffb8c0c8u, VALUE = 0xffffffffu, LEFT = 2, TOP = 1 };
++
++void pw_perf_hud_draw(const PwPerfStats *stats, uint32_t argb[PW_PERF_HUD_PIXELS])
++{
++    char lines[PW_PERF_HUD_LINES][PW_PERF_HUD_COLUMNS + 1];
++    pw_perf_hud_lines(stats, lines);
++    for (size_t i = 0; i < PW_PERF_HUD_PIXELS; i++) argb[i] = BACKGROUND;
++    for (int l = 0; l < PW_PERF_HUD_LINES; l++)
++        for (int c = 0; c < PW_PERF_HUD_COLUMNS; c++) {
++            const uint8_t *g = pw_perf_hud_glyph(lines[l][c]);
++            const uint32_t color = c < 4 ? LABEL : VALUE;
++            if (!g) continue;
++            for (int y = 0; y < PW_PERF_HUD_GLYPH_H; y++)
++                for (int x = 0; x < PW_PERF_HUD_GLYPH_W; x++)
++                    if (g[y] & (0x10u >> x))
++                        argb[(TOP + l * PW_PERF_HUD_LINE + y) * PW_PERF_HUD_SIDE + LEFT + c * PW_PERF_HUD_ADVANCE + x] =
++                            color;
++        }
++}
++
++uint32_t pw_perf_hud_place(unsigned corner)
++{
++    return corner == PW_PERF_HUD_TOP_RIGHT ? PW_VIDEOOUT_PLACE_TOP_RIGHT :
++           corner == PW_PERF_HUD_BOTTOM_LEFT ? PW_VIDEOOUT_PLACE_BOTTOM_LEFT :
++           corner == PW_PERF_HUD_BOTTOM_RIGHT ? PW_VIDEOOUT_PLACE_BOTTOM_RIGHT : PW_VIDEOOUT_PLACE_TOP_LEFT;
++}
++
++void pw_perf_hud_position(unsigned corner, uint32_t side, uint32_t frame_w, uint32_t frame_h, uint32_t *x,
++                          uint32_t *y)
++{
++    const uint32_t margin = frame_h / 24u;
++    const int right = corner == PW_PERF_HUD_TOP_RIGHT || corner == PW_PERF_HUD_BOTTOM_RIGHT;
++    const int bottom = corner == PW_PERF_HUD_BOTTOM_LEFT || corner == PW_PERF_HUD_BOTTOM_RIGHT;
++    *x = !right ? margin : frame_w > side + margin ? frame_w - side - margin : 0;
++    *y = !bottom ? margin : frame_h > side + margin ? frame_h - side - margin : 0;
++}
++
++void pw_frame_limit_init(PwFrameLimit *limit, uint32_t fps)
++{
++    memset(limit, 0, sizeof(*limit));
++    if (!fps || fps > PW_PERF_FPS_LIMIT_MAX) return;
++    limit->fps = fps;
++    limit->interval_ns = 1000000000ull / fps;
++}
++
++uint64_t pw_frame_limit_wait(PwFrameLimit *limit, uint64_t now_ns)
++{
++    uint64_t wait = 0;
++    if (!limit->interval_ns) return 0;
++    if (limit->next_ns && now_ns < limit->next_ns) {
++        wait = limit->next_ns - now_ns;
++        limit->waited++;
++        limit->next_ns += limit->interval_ns;
++    } else if (limit->next_ns && now_ns < limit->next_ns + limit->interval_ns) {
++        limit->late++;
++        limit->next_ns += limit->interval_ns;
++    } else {
++        if (limit->next_ns) limit->late++;
++        limit->next_ns = now_ns + limit->interval_ns;
++    }
++    return wait;
++}
+diff --git a/native/pw_perf_hud.h b/native/pw_perf_hud.h
+new file mode 100644
+index 0000000..b829839
+--- /dev/null
++++ b/native/pw_perf_hud.h
+@@ -0,0 +1,102 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_PERF_HUD_H
++#define PW_PERF_HUD_H
++#include <stddef.h>
++#include <stdint.h>
++
++/* PS5 PC Game Launcher (hud, 0.2.0-ps5steam.37): the performance overlay of
++ * [hud] show = on, drawn on VideoOut's second hardware cursor so it shows
++ * over every renderer - DXVK, VKD3D-Proton, Zink (libvulkan.prx's
++ * pw_videoout_overlay) and a GDI game's frames on the title's own VideoOut
++ * (pw_videoout_ps5_overlay) - at no cost to the game's GPU work, as PC5's
++ * HUD does (bornaradusin/PC5 0001, 0008, 0052).
++ *
++ * The image is 64x64 straight-alpha ARGB, shown at that size or twice it
++ * (the display's 2x magnification), in a corner of the shown picture. Seven
++ * lines of ten 5x7 glyphs (ASCII capitals, digits, % . : / - and a dash):
++ *
++ *   FPS   59.9   frames a second (RADV's flips, a GDI game's frames put)
++ *   MS    16.7   the mean time between them
++ *   CPU    34%   the process's CPU time over the cores it may run on
++ *   GPU    81%   the GPU's time on the game's work (RADV 0002)
++ *   MEM   5.2G   the game's memory (Wine's direct memory, else resident)
++ *   TCPU   62C   the CPU's temperature (libkernel)
++ *   TSOC   55C   the SoC sensor's temperature (libkernel)
++ *
++ * A number the title could not read shows as a dash, never as zero.
++ *
++ * The frame limit of [display] fps_limit for the frames a GDI game puts
++ * (pw_frame_limit_wait, in the title's present sink): Vulkan swapchains are
++ * held to it by RADV's flip thread (PW_FPS_LIMIT, RADV patch 0016). */
++enum {
++    PW_PERF_HUD_SIDE = 64, PW_PERF_HUD_PIXELS = PW_PERF_HUD_SIDE * PW_PERF_HUD_SIDE,
++    PW_PERF_HUD_LINES = 7, PW_PERF_HUD_COLUMNS = 10,
++    PW_PERF_HUD_GLYPH_W = 5, PW_PERF_HUD_GLYPH_H = 7, PW_PERF_HUD_ADVANCE = 6, PW_PERF_HUD_LINE = 9,
++    PW_PERF_HUD_PERIOD_MS = 1000,           /* the title samples and redraws once a second */
++    PW_PERF_FPS_LIMIT_MAX = 240,
++};
++/* The corners of [hud] corner, in that order. */
++enum { PW_PERF_HUD_TOP_LEFT = 0, PW_PERF_HUD_TOP_RIGHT, PW_PERF_HUD_BOTTOM_LEFT, PW_PERF_HUD_BOTTOM_RIGHT,
++       PW_PERF_HUD_CORNERS };
++/* libvulkan.prx's pw_videoout_overlay places (wine/ps5/pw_vulkan_radv.c): TOP_RIGHT and CENTRE since
++ * 0.2.0-ps5steam.20, the other three corners since .37 (an older library puts them top right). */
++enum { PW_VIDEOOUT_PLACE_TOP_RIGHT = 0, PW_VIDEOOUT_PLACE_CENTRE = 1, PW_VIDEOOUT_PLACE_TOP_LEFT = 2,
++       PW_VIDEOOUT_PLACE_BOTTOM_LEFT = 3, PW_VIDEOOUT_PLACE_BOTTOM_RIGHT = 4 };
++#define PW_PERF_UNKNOWN UINT32_MAX
++/* The dash glyph's character in a line ("-" is the minus sign). */
++#define PW_PERF_HUD_DASH '\x7f'
++
++typedef struct PwPerfStats {
++    uint32_t fps_x10;           /* frames a second, times ten */
++    uint32_t frame_us;          /* the mean time between frames */
++    uint32_t cpu_percent, gpu_percent;
++    uint32_t memory_mib;
++    uint32_t cpu_temp_c, soc_temp_c;
++} PwPerfStats;
++
++/* One reading, as the title takes it; *_ok 0 when that source is missing. */
++typedef struct PwPerfReading {
++    uint64_t now_ns;
++    uint64_t frames; int frames_ok;     /* flips or frames put so far */
++    uint64_t busy_ns; int busy_ok;      /* the GPU's time on the game's work so far */
++    uint64_t cpu_us; int cpu_ok;        /* the process's CPU time so far */
++    uint32_t cpus;                      /* cores the process may run on, 0 unknown */
++    uint32_t memory_mib;                /* PW_PERF_UNKNOWN when unknown */
++    int32_t cpu_temp_c, soc_temp_c; int cpu_temp_ok, soc_temp_ok;
++} PwPerfReading;
++
++/* The rates are over the time between two readings: the first gives only
++ * the memory and the temperatures. */
++typedef struct PwPerfSampler {
++    int have;
++    PwPerfReading last;
++} PwPerfSampler;
++
++void pw_perf_sampler_init(PwPerfSampler *sampler);
++void pw_perf_sample(PwPerfSampler *sampler, const PwPerfReading *reading, PwPerfStats *out);
++/* The seven lines, NUL-terminated, at most PW_PERF_HUD_COLUMNS each. */
++void pw_perf_hud_lines(const PwPerfStats *stats, char lines[PW_PERF_HUD_LINES][PW_PERF_HUD_COLUMNS + 1]);
++/* The 64x64 image: a dark translucent panel, labels grey, values white. */
++void pw_perf_hud_draw(const PwPerfStats *stats, uint32_t argb[PW_PERF_HUD_PIXELS]);
++/* A glyph's seven rows (bit 4 the leftmost of five), or NULL for a character outside the font. */
++const uint8_t *pw_perf_hud_glyph(char c);
++/* libvulkan.prx's place for a corner (TOP_LEFT for anything else). */
++uint32_t pw_perf_hud_place(unsigned corner);
++/* Where the image goes on a frame_w x frame_h picture (the title's own output: 1920x1080), side 64 or
++ * 128 (magnified), a margin of a 24th of the height, as libvulkan.prx places it. */
++void pw_perf_hud_position(unsigned corner, uint32_t side, uint32_t frame_w, uint32_t frame_h, uint32_t *x,
++                          uint32_t *y);
++/* A temperature reading in degrees Celsius taken as real: 1..150. */
++int pw_perf_temperature_ok(int32_t celsius);
++
++/* [display] fps_limit for a GDI game's frames: one frame each 1/fps s. */
++typedef struct PwFrameLimit {
++    uint32_t fps;
++    uint64_t interval_ns, next_ns;
++    uint64_t waited, late;
++} PwFrameLimit;
++void pw_frame_limit_init(PwFrameLimit *limit, uint32_t fps);
++/* How long the frame put at now_ns waits before it goes; the cadence holds while frames come late by
++ * less than an interval and starts again after a longer pause. 0 without a limit. */
++uint64_t pw_frame_limit_wait(PwFrameLimit *limit, uint64_t now_ns);
++#endif
+diff --git a/native/pw_videoout_ps5.c b/native/pw_videoout_ps5.c
+index e283306..95e6739 100644
+--- a/native/pw_videoout_ps5.c
++++ b/native/pw_videoout_ps5.c
+@@ -51,6 +51,15 @@ extern int sceVideoOutIsOutputSupported(int32_t,uint32_t,const void *,const void
+  * wsi_common_videoout.c, PS5_VIDEO_OUT_MODE_HIGH_FRAME_RATE). */
+ #define PW_VIDEOOUT_PS5_MODE_HIGH_FRAME_RATE 15u
+ extern int sceSystemServiceHideSplashScreen(void);
++/* PS5 PC Game Launcher (hud, 0.2.0-ps5steam.37): VideoOut's second hardware cursor over the title's own frames, as
++ * libvulkan.prx shows it over a swapchain's (wine/ps5/pw_vulkan_radv.c) and PC5's title does (bornaradusin/PC5
++ * title/pc5_game_ps5.c). */
++extern int sceVideoOutCursorEnable(int32_t,int32_t,const void *);
++extern int sceVideoOutCursorDisable(int32_t,int32_t);
++extern int sceVideoOutCursorSetImageAddress(int32_t,int32_t,const void *);
++extern int sceVideoOutCursorSetPosition(int32_t,int32_t,uint32_t,uint32_t);
++extern int sceVideoOutCursorSet2xMagnify(int32_t,int32_t,int32_t);
++enum { CURSOR_INDEX=1,CURSOR_SIDE=64,CURSOR_IMAGE_BYTES=CURSOR_SIDE*CURSOR_SIDE*4,CURSOR_MEMORY=64<<10 };
+ 
+ /* Column and row parts of the tiled index, filled once at open, and the
+  * scaler's rows. */
+@@ -60,7 +69,7 @@ static PwVideoOutScaleRows scale_rows;
+ int pw_videoout_ps5_open(PwVideoOutPs5 *video)
+ {
+     if(!video)return PW_ERR_PRECONDITION;memset(video,0,sizeof(*video));
+-    video->handle=-1;video->physical=-1;
++    video->handle=-1;video->physical=-1;video->cursor_physical=-1;
+     pw_videoout_tiles_init(&tiles);
+     int status=pw_agc_ps5_open(&video->agc);if(status!=PW_OK)return status;
+     video->handle=sceVideoOutOpen(0xff,0,0,NULL);if(video->handle<0)goto state_failed;
+@@ -94,10 +103,55 @@ int pw_videoout_ps5_high_rate(const PwVideoOutPs5 *video)
+     int supported=sceVideoOutIsOutputSupported(video->handle,PW_VIDEOOUT_PS5_MODE_HIGH_FRAME_RATE,NULL,NULL,NULL);
+     return supported>0?1:supported==0?0:supported;
+ }
++/* The cursor goes before the output, hidden. Its memory goes back only once the display no longer reads it: after a
++ * disable that succeeded, or once the output is closed (pw_videoout_ps5_close calls this again then). A failed disable,
++ * unmap or release keeps the state for that next try and is counted; 0 when nothing of the cursor is left. */
++static int cursor_close(PwVideoOutPs5 *video)
++{
++    if(video->cursor_enabled) {
++        if(video->handle>=0&&sceVideoOutCursorDisable(video->handle,CURSOR_INDEX)){video->cursor_failures++;return -1;}
++        video->cursor_enabled=0;
++    }
++    if(video->cursor_memory){if(sceKernelMunmap(video->cursor_memory,CURSOR_MEMORY)){video->cursor_failures++;return -1;}
++                             video->cursor_memory=NULL;}
++    if(video->cursor_physical>=0){if(sceKernelReleaseDirectMemory(video->cursor_physical,CURSOR_MEMORY)){video->cursor_failures++;return -1;}
++                                  video->cursor_physical=-1;}
++    return 0;
++}
++int pw_videoout_ps5_overlay(PwVideoOutPs5 *video,const uint32_t *argb,uint32_t x,uint32_t y,int magnify)
++{
++    if(!video||!video->opened||video->handle<0)return PW_ERR_STATE;
++    if(!argb){if(video->cursor_enabled&&!sceVideoOutCursorDisable(video->handle,CURSOR_INDEX))video->cursor_enabled=0;
++              return video->cursor_enabled?PW_ERR_STATE:PW_OK;}
++    if(!video->cursor_memory) {
++        if(video->cursor_failures>=4)return PW_ERR_VM;   /* asked again each second: give up after a few */
++        size_t pool=sceKernelGetDirectMemorySize();void *address=NULL;
++        if(sceKernelAllocateDirectMemory(0,(int64_t)pool,CURSOR_MEMORY,CURSOR_MEMORY,3,&video->cursor_physical)<0){
++            video->cursor_physical=-1;video->cursor_failures++;return PW_ERR_VM;}
++        if(sceKernelMapDirectMemory(&address,CURSOR_MEMORY,0x33,0,video->cursor_physical,CURSOR_MEMORY)<0){
++            (void)sceKernelReleaseDirectMemory(video->cursor_physical,CURSOR_MEMORY);video->cursor_physical=-1;
++            video->cursor_failures++;return PW_ERR_VM;}
++        video->cursor_memory=address;video->cursor_slot=0;
++    }
++    /* two images written alternately: the one on screen never changes under the display */
++    const unsigned slot=video->cursor_enabled?video->cursor_slot^1u:video->cursor_slot;
++    uint8_t *image=(uint8_t *)video->cursor_memory+(size_t)slot*CURSOR_IMAGE_BYTES;
++    memcpy(image,argb,CURSOR_IMAGE_BYTES);
++    for(size_t at=0;at<CURSOR_IMAGE_BYTES;at+=64)__builtin_ia32_clflush(image+at);   /* the display reads memory */
++    __builtin_ia32_mfence();
++    int rc=video->cursor_enabled?sceVideoOutCursorSetImageAddress(video->handle,CURSOR_INDEX,image):
++                                 sceVideoOutCursorEnable(video->handle,CURSOR_INDEX,image);
++    if(rc)return PW_ERR_STATE;
++    video->cursor_slot=slot;video->cursor_enabled=1;
++    if(video->cursor_magnify!=(magnify?1:0)&&!sceVideoOutCursorSet2xMagnify(video->handle,CURSOR_INDEX,magnify?1:0))
++        video->cursor_magnify=magnify?1:0;
++    return sceVideoOutCursorSetPosition(video->handle,CURSOR_INDEX,x,y)?PW_ERR_STATE:PW_OK;
++}
+ int pw_videoout_ps5_close(PwVideoOutPs5 *video)
+ {
+     if(!video)return PW_ERR_PRECONDITION;
+     int status=PW_OK;
++    const int cursor_left=cursor_close(video);
+     video->unregister_rc=video->close_rc=video->munmap_rc=video->release_rc=0;
+     if(video->buffers_registered) {
+         video->unregister_rc=sceVideoOutUnregisterBuffers(video->handle,0);
+@@ -112,6 +166,8 @@ int pw_videoout_ps5_close(PwVideoOutPs5 *video)
+         video->close_rc=sceVideoOutClose(video->handle);
+         if(video->close_rc)status=PW_ERR_STATE;else video->handle=-1;
+     }
++    /* a cursor whose disable failed: its memory once the output is closed (kept while it is not) */
++    if(cursor_left&&cursor_close(video))status=PW_ERR_STATE;
+     video->opened=0;
+     if(video->mapped) {
+         video->munmap_rc=sceKernelMunmap(video->memory,MEMORY_BYTES);
+diff --git a/native/pw_videoout_ps5.h b/native/pw_videoout_ps5.h
+index 09ed0cd..e0b6a6d 100644
+--- a/native/pw_videoout_ps5.h
++++ b/native/pw_videoout_ps5.h
+@@ -9,12 +9,18 @@ typedef struct PwVideoOutPs5 {
+     PwAgcPs5 agc;
+     int handle;unsigned index,opened,allocated,mapped,buffers_registered;uint64_t flips;
+     int unregister_rc,close_rc,munmap_rc,release_rc,agc_close_rc;
++    /* PS5 PC Game Launcher (hud): the second cursor's two 64x64 images (64 KiB of direct memory) */
++    void *cursor_memory;int64_t cursor_physical;unsigned cursor_slot,cursor_failures;int cursor_enabled,cursor_magnify;
+ } PwVideoOutPs5;
+ int pw_videoout_ps5_open(PwVideoOutPs5 *);
+ int pw_videoout_ps5_close(PwVideoOutPs5 *);
+ /* 1 when the output (the TV, as the console's 120 Hz setting allows) takes
+  * VideoOut's high-frame-rate mode, 119.88 Hz; 0 when not, <0 on failure. */
+ int pw_videoout_ps5_high_rate(const PwVideoOutPs5 *);
++/* PS5 PC Game Launcher (hud, 0.2.0-ps5steam.37): a 64x64 straight-alpha ARGB image on VideoOut's second
++ * cursor at x,y of the 1920x1080 output (twice its size when magnify), over the title's own frames; NULL
++ * hides it. Its memory goes with pw_videoout_ps5_close. PW_OK, PW_ERR_VM or PW_ERR_STATE. */
++int pw_videoout_ps5_overlay(PwVideoOutPs5 *,const uint32_t *argb,uint32_t x,uint32_t y,int magnify);
+ int pw_videoout_ps5_present(PwVideoOutPs5 *,const PwPresentView *);
+ /* frame scaled to the whole screen by mode (PW_PRESENT_SCALE_*), the rest
+  * background (B,G,R), drawn straight into the tiled scanout: one pass over
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 71b9d4e..234f498 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -53,6 +53,7 @@
+ #include "../src/pw_memory_guard.h"
+ #include "pw_overlay.h"
+ #include "pw_url_overlay.h"
++#include "pw_perf_hud.h"
+ #include "pw_game_ini.h"
+ #include "../src/pw_tsc_calibrate.h"
+ #include "pw_wine_display.h"
+@@ -483,6 +484,25 @@ static void wine_output_sink(const char *str, size_t len)
+ static PwWineFrameBox frames;
+ static uint8_t *frame_shown;
+ 
++/* PS5 PC Game Launcher (hud, 0.2.0-ps5steam.37): [display] fps_limit for a GDI game's frames - the frame waits, on
++ * the game's own thread, until its time (native/pw_perf_hud.h), in ntdll's pw_wine_present before it takes the sink's
++ * lock (pw_wine_set_present_pace), so the wait holds the game only and never the title's input and pad calls; a Vulkan
++ * swapchain's flips wait in RADV's flip thread (PW_FPS_LIMIT, RADV patch 0016). gdi_limit's cadence and counts are
++ * under gdi_limit_lock, which is never held across the wait. */
++static PwFrameLimit gdi_limit;
++static pthread_mutex_t gdi_limit_lock = PTHREAD_MUTEX_INITIALIZER;
++static int gdi_paced;   /* the pace call is set (ntdll has pw_wine_set_present_pace) */
++
++static void wine_present_pace(void *context)
++{
++    (void)context;
++    if (!gdi_limit.interval_ns) return;
++    pthread_mutex_lock(&gdi_limit_lock);
++    const uint64_t wait = pw_frame_limit_wait(&gdi_limit, now_ns());
++    pthread_mutex_unlock(&gdi_limit_lock);
++    if (wait) usleep((useconds_t)(wait / 1000u));
++}
++
+ static int wine_present(void *context, const void *bgra, uint32_t width, uint32_t height,
+                         uint32_t stride)
+ {
+@@ -1065,6 +1085,18 @@ static int (*take_url)(char *, uint32_t);
+ static void (*url_stats)(uint32_t *, uint32_t *);
+ static int (*url_cursor)(const uint32_t *, uint32_t, int);   /* vulkan_frames.overlay, for the end */
+ 
++/* PS5 PC Game Launcher (hud, 0.2.0-ps5steam.37): the performance overlay of [hud] show = on on VideoOut's second
++ * cursor (native/pw_perf_hud.h), once a second: over a swapchain's frames through libvulkan.prx's
++ * pw_videoout_overlay, over the title's own (GDI) through pw_videoout_ps5_overlay. The web address's QR code
++ * (url_open) has the cursor while it shows. Numbers the title can't read show as a dash. Counts only in the log. */
++enum { PW_WINE64_HUD_RETRY_MS = 250, PW_WINE64_HUD_LOGGED = 6, PW_WINE64_HUD_END_TRIES = 50 };
++static int hud_on, hud_magnify, hud_where;     /* hud_where: 0 not shown, 1 the title's output, 2 libvulkan.prx's */
++static unsigned hud_corner, hud_draws, hud_failed, hud_lines, hud_cpus;
++static int (*hud_cursor)(const uint32_t *, uint32_t, int);   /* vulkan_frames.overlay, for the end */
++static int (*hud_cpu_temperature)(int *);
++static int (*hud_soc_temperature)(int, int *);
++static PwPerfSampler hud_sampler;
++
+ static void url_start(const PwGameProfile *game)
+ {
+     unsigned texts = 0;
+@@ -1176,6 +1208,24 @@ static void session_end(void)
+                    url_overlay.replaced, url_overlay.qr_failed, url_overlay.closed_circle, url_overlay.closed_combo,
+                    url_overlay.expired, url_screens);
+     }
++    if (hud_on || gdi_limit.interval_ns) {   /* hud: counts only */
++        /* Wine has ended the game's threads: one may have died holding a lock, so neither wait is unbounded -
++         * libvulkan.prx's cursor lock (pw_videoout_overlay gives up after CURSOR_TRY_MS, -4) and gdi_limit_lock
++         * (tried PW_WINE64_HUD_END_TRIES times a millisecond apart; the counts are -1 without it). */
++        const int hidden = hud_where == 2 && hud_cursor ? hud_cursor(NULL, 0, 0) : 0;
++        long long waited = -1, late = -1;
++        for (int i = 0; i < PW_WINE64_HUD_END_TRIES; i++) {
++            if (pthread_mutex_trylock(&gdi_limit_lock) == 0) {
++                waited = (long long)gdi_limit.waited, late = (long long)gdi_limit.late;
++                pthread_mutex_unlock(&gdi_limit_lock);
++                break;
++            }
++            usleep(1000);
++        }
++        PS5LOG_LOG("PW_WINE64 hud summary show=%d draws=%u failed=%u cpus=%u cpu_temp=%d soc_temp=%d hide=%d gdi_limit=%u "
++                   "gdi_paced=%d gdi_waited=%lld gdi_late=%lld", hud_on, hud_draws, hud_failed, hud_cpus,
++                   hud_cpu_temperature != NULL, hud_soc_temperature != NULL, hidden, gdi_limit.fps, gdi_paced, waited, late);
++    }
+     if (players_limit) {   /* players4: counts only, no user ids */
+         unsigned open = 0;
+         for (int i = 0; i < PW_PAD_PLAYERS; i++)
+@@ -2396,6 +2446,37 @@ int main(int argc, char **argv)
+                        from_profile ? "profile" : wanted ? "env" : "-",
+                        !asked ? "-" : high == 1 ? "supported" : high == 0 ? "not-supported" : "unknown");
+         }
++        /* PS5 PC Game Launcher (hud, 0.2.0-ps5steam.37): [display] fps_limit holds a game to that many frames a second -
++         * RADV's flips (PW_FPS_LIMIT, RADV patch 0016) and a GDI game's frames (wine_present). A [debug] env line
++         * PW_FPS_LIMIT, set before this, still decides. [hud] show = on: the performance overlay. */
++        {
++            const char *asked = getenv("PW_FPS_LIMIT");
++            const int from_profile = !asked && game && game->display.fps_limit;
++            char text[8];
++            if (from_profile) {
++                snprintf(text, sizeof(text), "%u", (unsigned)game->display.fps_limit);
++                setenv("PW_FPS_LIMIT", text, 1);
++            }
++            asked = getenv("PW_FPS_LIMIT");
++            uint32_t fps = 0;
++            for (const char *c = asked ? asked : ""; *c && fps <= PW_PERF_FPS_LIMIT_MAX; c++)
++                fps = *c >= '0' && *c <= '9' ? fps * 10u + (uint32_t)(*c - '0') : PW_PERF_FPS_LIMIT_MAX + 1u;
++            pw_frame_limit_init(&gdi_limit, fps <= PW_PERF_FPS_LIMIT_MAX ? fps : 0);
++            if (asked) PS5LOG_LOG("PW_WINE64 fps_limit=%u from=%s", gdi_limit.fps, from_profile ? "profile" : "env");
++            if (game && game->hud.show) {
++                int mib[2] = { CTL_HW, HW_NCPU }, cpus = 0;
++                size_t length = sizeof(cpus);
++                hud_on = 1;
++                hud_corner = game->hud.corner < PW_PERF_HUD_CORNERS ? game->hud.corner : PW_PERF_HUD_TOP_LEFT;
++                hud_magnify = game->hud.magnify != 0;
++                hud_cpus = sysctl(mib, 2, &cpus, &length, NULL, 0) == 0 && cpus > 0 && cpus <= 64 ? (unsigned)cpus : 0;
++                hud_cpu_temperature = (int (*)(int *))libkernel_symbol("sceKernelGetCpuTemperature");
++                hud_soc_temperature = (int (*)(int, int *))libkernel_symbol("sceKernelGetSocSensorTemperature");
++                pw_perf_sampler_init(&hud_sampler);
++                PS5LOG_LOG("PW_WINE64 hud show=1 corner=%u size=%d cpus=%u cpu_temp=%d soc_temp=%d", hud_corner,
++                           hud_magnify ? 2 : 1, hud_cpus, hud_cpu_temperature != NULL, hud_soc_temperature != NULL);
++            }
++        }
+         pad_status = pw_pad_ps5_platform_ops(&pad_ops);
+         if (pad_status == PW_OK)
+             pad_status = pw_pad_ps5_open(&pad, &pad_ops, pad_open_map,
+@@ -2454,6 +2535,10 @@ int main(int argc, char **argv)
+                 pw_wine_frame_box_init(&frames, storage, PW_WINE64_MAX_FRAME) == 0) {
+                 frame_shown = storage + PW_WINE64_MAX_FRAME;
+                 if (set_present) set_present(wine_present, NULL);
++                /* hud: the GDI frame limit's wait, before the sink's lock (an older ntdll: no GDI limit) */
++                void (*set_pace)(PwWinePresentPace, void *) = (void (*)(PwWinePresentPace, void *))
++                    (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_set_present_pace");
++                if (set_present && set_pace && gdi_limit.interval_ns) set_pace(wine_present_pace, NULL), gdi_paced = 1;
+             }
+         }
+         {
+@@ -2736,6 +2821,14 @@ int main(int argc, char **argv)
+             char url[PW_URL_BYTES];
+             if (take_url(url, sizeof(url))) {
+                 const int shown = pw_url_overlay_show(&url_overlay, url, now) == 0;
++                /* hud: the address has the cursor while it shows - the performance overlay leaves it first, also where
++                 * the QR code then can't go on the cursor (the full-frame picture) and on the title's own (GDI) output */
++                if (shown && hud_where) {
++                    const int hid = hud_where == 2 ? (hud_cursor ? hud_cursor(NULL, 0, 0) : -9) :
++                                    video_status == PW_OK ? pw_videoout_ps5_overlay(&video, NULL, 0, 0, 0) : -8;
++                    if (hud_lines++ < PW_WINE64_HUD_LOGGED) PS5LOG_LOG("PW_WINE64 hud hide for=url rc=%d", hid);
++                    hud_where = 0;
++                }
+                 if (url_lines++ < PW_WINE64_URL_LOGGED)
+                     PS5LOG_LOG("PW_WINE64 url show host=%s code=%d qr=%d shown=%d at_ms=%llu", shown ? url_overlay.host : "-",
+                                url_overlay.code[0] != 0, url_overlay.qr_size, shown,
+@@ -2806,6 +2899,59 @@ int main(int argc, char **argv)
+                 }
+             }
+         }
++        /* hud: once a second, the numbers and the image; the QR code of a web address has the cursor meanwhile */
++        if (hud_on) {
++            static uint64_t hud_at;
++            static uint32_t hud_image[PW_PERF_HUD_PIXELS];
++            const int vk = __atomic_load_n(&display_closed, __ATOMIC_ACQUIRE);
++            if (hud_where == 1 && vk) hud_where = 0;   /* the title's output closed, its cursor with it */
++            if (url_overlay.visible) hud_where = 0;
++            else if (now - hud_at >= (hud_where ? PW_PERF_HUD_PERIOD_MS : PW_WINE64_HUD_RETRY_MS) * 1000000ull) {
++                PwPerfReading r;
++                PwPerfStats st;
++                struct rusage usage;
++                uint64_t m[8] = { 0 };
++                int64_t flips = -1;
++                uint32_t queued = 0;
++                uint64_t waiting = 0;
++                int rc;
++                hud_at = now;
++                memset(&r, 0, sizeof(r));
++                r.now_ns = now;
++                if (vk && !vulkan_frames.resolved) vulkan_frames_resolve(&vulkan_frames, start.descriptor);
++                if (vk && vulkan_frames.stats) vulkan_frames.stats(&flips, &queued, &waiting);
++                if (vk) r.frames_ok = flips >= 0, r.frames = flips >= 0 ? (uint64_t)flips : 0;
++                else r.frames_ok = 1, r.frames = __atomic_load_n(&frames.sequence, __ATOMIC_RELAXED);
++                r.busy_ok = vk && vulkan_frames.gpu_busy && vulkan_frames.gpu_busy(&r.busy_ns);
++                r.cpu_ok = getrusage(RUSAGE_SELF, &usage) == 0;   /* else a dash: usage is not read */
++                if (r.cpu_ok)
++                    r.cpu_us = (uint64_t)(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000000u +
++                               (uint64_t)(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec);
++                r.cpus = hud_cpus;
++                if (start.memory_stats) start.memory_stats(m, 8);
++                r.memory_mib = m[0] ? (uint32_t)(m[0] >> 20) :
++                               guard_last.resident_mib != PW_GUARD_UNKNOWN ? guard_last.resident_mib : PW_PERF_UNKNOWN;
++                r.cpu_temp_ok = hud_cpu_temperature && hud_cpu_temperature(&r.cpu_temp_c) == 0;
++                r.soc_temp_ok = hud_soc_temperature && hud_soc_temperature(0, &r.soc_temp_c) == 0;
++                pw_perf_sample(&hud_sampler, &r, &st);
++                pw_perf_hud_draw(&st, hud_image);
++                if (vk) {
++                    hud_cursor = vulkan_frames.overlay;
++                    rc = hud_cursor ? hud_cursor(hud_image, pw_perf_hud_place(hud_corner), hud_magnify) : -9;
++                    hud_where = rc == 0 ? 2 : 0;
++                } else if (video_status == PW_OK) {
++                    uint32_t x, y;
++                    pw_perf_hud_position(hud_corner, hud_magnify ? 2u * PW_PERF_HUD_SIDE : PW_PERF_HUD_SIDE,
++                                         PW_VIDEOOUT_PS5_WIDTH, PW_VIDEOOUT_PS5_HEIGHT, &x, &y);
++                    rc = pw_videoout_ps5_overlay(&video, hud_image, x, y, hud_magnify);
++                    hud_where = rc == PW_OK ? 1 : 0;
++                } else rc = -8;
++                if (hud_where) hud_draws++;
++                else hud_failed++;
++                if ((!hud_where || hud_draws == 1) && hud_lines++ < PW_WINE64_HUD_LOGGED)
++                    PS5LOG_LOG("PW_WINE64 hud draw on=%s rc=%d", vk ? "vulkan" : "title", rc);
++            }
++        }
+         static PwPadPs5 overlay_pad;
+         int overlay_mode = -1;
+         if (overlay_on && pad_read && !url_overlay.visible) {
+diff --git a/src/pw_game_profile.c b/src/pw_game_profile.c
+index fff2177..4432ec3 100644
+--- a/src/pw_game_profile.c
++++ b/src/pw_game_profile.c
+@@ -286,11 +286,50 @@ static int display_field(PwGameDisplay *display, uint32_t *seen, const uint8_t *
+         *seen |= 32u;
+         return PW_OK;
+     }
++    /* PS5 PC Game Launcher (hud, 0.2.0-ps5steam.37): frames a second at most, off or 1..240. */
++    if (is(key, key_length, "fps_limit")) {
++        uint32_t fps;
++        if (*seen & 64u) return PW_ERR_MALFORMED;
++        if (is(v, n, "off") || is(v, n, "0")) fps = 0;
++        else if (n > 3 || number(v, n, &fps) != PW_OK || !fps || fps > PW_GAME_FPS_LIMIT_MAX) return PW_ERR_UNSUPPORTED;
++        display->fps_limit = fps;
++        *seen |= 64u;
++        return PW_OK;
++    }
++    return PW_ERR_UNSUPPORTED;
++}
++
++/* [hud] (PS5 PC Game Launcher, 0.2.0-ps5steam.37): show, corner and size of the performance overlay; each once. */
++static int hud_field(PwGameHud *hud, uint32_t *seen, const uint8_t *key, size_t key_length, const uint8_t *v, size_t n)
++{
++    static const char *const corners[] = { "top_left", "top_right", "bottom_left", "bottom_right" };
++    if (is(key, key_length, "show")) {
++        if (*seen & 1u) return PW_ERR_MALFORMED;
++        if (is(v, n, "on") || is(v, n, "true") || is(v, n, "1")) hud->show = 1;
++        else if (is(v, n, "off") || is(v, n, "false") || is(v, n, "0")) hud->show = 0;
++        else return PW_ERR_UNSUPPORTED;
++        *seen |= 1u;
++        return PW_OK;
++    }
++    if (is(key, key_length, "corner")) {
++        if (*seen & 2u) return PW_ERR_MALFORMED;
++        for (unsigned i = 0; i < sizeof(corners) / sizeof(corners[0]); i++)
++            if (is(v, n, corners[i])) { hud->corner = i; *seen |= 2u; return PW_OK; }
++        return PW_ERR_UNSUPPORTED;
++    }
++    if (is(key, key_length, "size")) {
++        if (*seen & 4u) return PW_ERR_MALFORMED;
++        if (is(v, n, "1")) hud->magnify = 0;
++        else if (is(v, n, "2")) hud->magnify = 1;
++        else return PW_ERR_UNSUPPORTED;
++        *seen |= 4u;
++        return PW_OK;
++    }
+     return PW_ERR_UNSUPPORTED;
+ }
+ 
+ enum { SECTION_NONE, SECTION_APPLICATION, SECTION_DISPLAY, SECTION_INPUT, SECTION_DEBUG, SECTION_RUNTIME,
+-       SECTION_AUDIO, SECTION_GUARD, SECTION_OVERLAY, SECTION_PREFIX, SECTION_STALL, SECTION_URL };
++       SECTION_AUDIO, SECTION_GUARD, SECTION_OVERLAY, SECTION_PREFIX, SECTION_STALL, SECTION_URL, SECTION_HUD };
+ 
+ /* [stall] (PS5 PC Game Launcher, 0.2.0-ps5steam.20, stall_text): the stall overlay's words as text_<key>; each key once. */
+ static int stall_field(PwGameStall *stall, uint32_t *seen, const uint8_t *key, size_t key_length, const uint8_t *v, size_t n)
+@@ -523,7 +562,8 @@ static int section_of(const uint8_t *begin, const uint8_t *end)
+            is(begin, (size_t)(end - begin), "overlay") ? SECTION_OVERLAY :
+            is(begin, (size_t)(end - begin), "prefix") ? SECTION_PREFIX :
+            is(begin, (size_t)(end - begin), "stall") ? SECTION_STALL :
+-           is(begin, (size_t)(end - begin), "url") ? SECTION_URL : -1;
++           is(begin, (size_t)(end - begin), "url") ? SECTION_URL :
++           is(begin, (size_t)(end - begin), "hud") ? SECTION_HUD : -1;
+ }
+ 
+ /* [debug] winedebug = Wine's channel list (e.g. +seh,warn+module,-all):
+@@ -670,7 +710,7 @@ static int parse_sections(const uint8_t *bytes, size_t length, PwGameProfile *pr
+ {
+     int section = SECTION_NONE;
+     uint32_t seen_sections = 0, display_seen = 0, runtime_seen = 0, audio_seen = 0, guard_seen = 0, overlay_seen = 0,
+-             stall_seen = 0, url_seen = 0;
++             stall_seen = 0, url_seen = 0, hud_seen = 0;
+     size_t cursor = 0;
+ 
+     while (cursor < length) {
+@@ -699,7 +739,9 @@ static int parse_sections(const uint8_t *bytes, size_t length, PwGameProfile *pr
+         value = equals + 1;
+         trim(&value, &end);
+         if (begin == key_end) return PW_ERR_MALFORMED;
+-        int status = section == SECTION_URL ?
++        int status = section == SECTION_HUD ?
++            hud_field(&profile->hud, &hud_seen, begin, (size_t)(key_end - begin), value, (size_t)(end - value)) :
++            section == SECTION_URL ?
+             url_field(&profile->url, &url_seen, begin, (size_t)(key_end - begin), value, (size_t)(end - value)) :
+             section == SECTION_STALL ?
+             stall_field(&profile->stall, &stall_seen, begin, (size_t)(key_end - begin), value, (size_t)(end - value)) :
+@@ -829,6 +871,7 @@ int pw_game_profile_parse(const uint8_t *bytes, size_t length, PwGameProfile *pr
+     parsed.input.mouse_speed = 0;       /* unset until a line sets it */
+     parsed.display.show_fps = 1;        /* on unless the profile says false */
+     parsed.display.refresh = 60;
++    parsed.hud.magnify = 1;             /* hud: twice its size unless size = 1 */
+     parsed.audio.speakers = 2;
+     parsed.guard.memory = 1;
+     for (size_t i = 0; i < PW_GAME_GUARD_MARKS; i++) parsed.guard.marks[i] = PW_GAME_GUARD_DEFAULT;
+diff --git a/src/pw_game_profile.h b/src/pw_game_profile.h
+index 0abddbf..8cfdbce 100644
+--- a/src/pw_game_profile.h
++++ b/src/pw_game_profile.h
+@@ -19,6 +19,19 @@
+  *                          ; as before (a [debug] env line still decides)
+  *   opengl_thread = true   ; accepted and ignored: it set the PS5 OpenGL SDK's
+  *                          ; glthread, which Zink replaced
++ *   fps_limit = 30         ; PS5 PC Game Launcher (0.2.0-ps5steam.37, hud): at
++ *                          ; most that many frames a second, 1..240 or off
++ *                          ; (default): a Vulkan swapchain's flips by RADV
++ *                          ; (PW_FPS_LIMIT, RADV patch 0016: every N-th vblank
++ *                          ; where the rate divides the refresh), a GDI game's
++ *                          ; frames in the title's present sink
++ *
++ *   [hud]                  ; PS5 PC Game Launcher (0.2.0-ps5steam.37, hud): the
++ *   show = on              ; performance overlay on VideoOut's second cursor
++ *   corner = top_left      ; (native/pw_perf_hud.h), every renderer; on|off,
++ *   size = 2               ; top_left|top_right|bottom_left|bottom_right, 1|2
++ *                          ; (2: the display's 2x magnification); off, top_left
++ *                          ; and 2 by default
+  *
+  *   [input]
+  *   preset = pinball       ; an input file shared between profiles
+@@ -251,8 +264,17 @@ typedef struct PwGameDisplay {
+     uint32_t refresh;           /* 60 or 120 */
+     int refresh_set;            /* refresh was in the profile (0.2.0-ps5steam.19) */
+     int opengl_thread;          /* parsed but unused since Zink */
++    uint32_t fps_limit;         /* frames a second at most, 0 none (0.2.0-ps5steam.37) */
+ } PwGameDisplay;
+ 
++/* [hud] (PS5 PC Game Launcher, 0.2.0-ps5steam.37): the performance overlay. */
++enum { PW_GAME_FPS_LIMIT_MAX = 240 };
++typedef struct PwGameHud {
++    int show;
++    unsigned corner;            /* PW_PERF_HUD_* order: top_left, top_right, bottom_left, bottom_right */
++    int magnify;                /* size = 2 */
++} PwGameHud;
++
+ /* [audio] (0.2.0-ps5steam.19): the speakers a game is offered, 2, 6 or 8. */
+ typedef struct PwGameAudio { uint32_t speakers; } PwGameAudio;
+ 
+@@ -350,10 +372,11 @@ typedef struct PwGameProfile {
+     PwGamePrefix prefix;        /* [prefix], no base layer until set */
+     PwGameStall stall;          /* [stall], the title's English until set */
+     PwGameUrl url;              /* [url], off until set */
++    PwGameHud hud;              /* [hud], off until set (0.2.0-ps5steam.37) */
+ } PwGameProfile;
+ 
+ /* Parse a whole profile. [application] must come first; [display],
+- * [input], [debug], [runtime], [audio], [guard], [overlay], [prefix], [stall] and [url] are optional, once each.
++ * [input], [debug], [runtime], [audio], [guard], [overlay], [prefix], [stall], [url] and [hud] are optional, once each.
+  * PW_OK or a PW_ERR_* status. */
+ int pw_game_profile_parse(const uint8_t *bytes, size_t length, PwGameProfile *profile);
+ /* The variables runtime sets in Wine's environment, into env, which has
+diff --git a/tests/test_pw_game_profile.c b/tests/test_pw_game_profile.c
+index fee52b1..f574700 100644
+--- a/tests/test_pw_game_profile.c
++++ b/tests/test_pw_game_profile.c
+@@ -1030,6 +1030,40 @@ static void test_prefix_base(void)
+     }
+ }
+ 
++/* PS5 PC Game Launcher (hud, 0.2.0-ps5steam.37): [display] fps_limit and [hud]. */
++static void test_hud_fps_limit(void)
++{
++    PwGameProfile p;
++    assert(parse(APP, &p) == PW_OK && !p.display.fps_limit && !p.hud.show && p.hud.corner == 0 && p.hud.magnify == 1);
++    assert(parse(APP "[display]\nfps_limit = 30\n", &p) == PW_OK && p.display.fps_limit == 30);
++    assert(parse(APP "[display]\nfps_limit = 40\nrefresh = 120\n", &p) == PW_OK && p.display.fps_limit == 40 &&
++           p.display.refresh == 120);
++    assert(parse(APP "[display]\nfps_limit = 240\n", &p) == PW_OK && p.display.fps_limit == 240);
++    assert(parse(APP "[display]\nfps_limit = off\n", &p) == PW_OK && !p.display.fps_limit);
++    assert(parse(APP "[display]\nfps_limit = 0\n", &p) == PW_OK && !p.display.fps_limit);
++    assert(parse(APP "[display]\nfps_limit = 241\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[display]\nfps_limit = 0030\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[display]\nfps_limit = -30\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[display]\nfps_limit = 30fps\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[display]\nfps_limit =\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[display]\nfps_limit = 30\nfps_limit = 60\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[hud]\nshow = on\ncorner = bottom_right\nsize = 1\n", &p) == PW_OK && p.hud.show == 1 &&
++           p.hud.corner == 3 && p.hud.magnify == 0);
++    assert(parse(APP "[hud]\nshow = true\ncorner = top_right\nsize = 2\n", &p) == PW_OK && p.hud.show &&
++           p.hud.corner == 1 && p.hud.magnify == 1);
++    assert(parse(APP "[hud]\ncorner = bottom_left\n", &p) == PW_OK && !p.hud.show && p.hud.corner == 2);
++    assert(parse(APP "[hud]\nshow = off\ncorner = top_left\n", &p) == PW_OK && !p.hud.show && !p.hud.corner);
++    /* refused: an unknown key or value, a key twice, the section twice */
++    assert(parse(APP "[hud]\nshow = yes\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[hud]\ncorner = centre\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[hud]\nsize = 3\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[hud]\nfps = on\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[hud]\nshow = on\nshow = off\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[hud]\ncorner = top_left\ncorner = top_left\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[hud]\nsize = 1\nsize = 1\n", &p) == PW_ERR_MALFORMED);
++    assert(parse(APP "[hud]\nshow = on\n[hud]\nshow = on\n", &p) == PW_ERR_MALFORMED);
++}
++
+ int main(void)
+ {
+     test_graphics_env();
+@@ -1049,7 +1083,8 @@ int main(void)
+     test_stall();
+     test_url();
+     test_prefix_base();
++    test_hud_fps_limit();
+     printf("game profile passed: application plus display and input, every binding kind, "
+-           "runtime settings and their environment, the CPU backend choice, debug env variables, refusals, shared presets overridden by the profile, dead zones and rumble strength, trigger rumble and resistance, the light bar, switching the mode in the game, [audio] speakers, [display] refresh as asked, [guard], [overlay], [prefix] base, [stall], [url]\n");
++           "runtime settings and their environment, the CPU backend choice, debug env variables, refusals, shared presets overridden by the profile, dead zones and rumble strength, trigger rumble and resistance, the light bar, switching the mode in the game, [audio] speakers, [display] refresh as asked, [guard], [overlay], [prefix] base, [stall], [url], [display] fps_limit and [hud]\n");
+     return 0;
+ }
+diff --git a/tests/test_pw_perf_hud.c b/tests/test_pw_perf_hud.c
+new file mode 100644
+index 0000000..91ea476
+--- /dev/null
++++ b/tests/test_pw_perf_hud.c
+@@ -0,0 +1,166 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (hud): the performance overlay's numbers, lines and image, and a GDI game's frame limit
++ * (native/pw_perf_hud.h). */
++#include "../native/pw_perf_hud.h"
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++
++static const PwPerfStats unknown = { PW_PERF_UNKNOWN, PW_PERF_UNKNOWN, PW_PERF_UNKNOWN, PW_PERF_UNKNOWN,
++                                     PW_PERF_UNKNOWN, PW_PERF_UNKNOWN, PW_PERF_UNKNOWN };
++
++static void test_lines(void)
++{
++    char l[PW_PERF_HUD_LINES][PW_PERF_HUD_COLUMNS + 1];
++    PwPerfStats s = { 599, 16683, 34, 81, 5325, 62, 55 };
++    pw_perf_hud_lines(&s, l);
++    assert(!strcmp(l[0], "FPS   59.9"));
++    assert(!strcmp(l[1], "MS    16.7"));
++    assert(!strcmp(l[2], "CPU    34%"));
++    assert(!strcmp(l[3], "GPU    81%"));
++    assert(!strcmp(l[4], "MEM   5.2G"));
++    assert(!strcmp(l[5], "TCPU   62C"));
++    assert(!strcmp(l[6], "TSOC   55C"));
++    /* what the title could not read is a dash, never zero */
++    pw_perf_hud_lines(&unknown, l);
++    for (int i = 0; i < PW_PERF_HUD_LINES; i++) {
++        assert(strlen(l[i]) == PW_PERF_HUD_COLUMNS);
++        assert(l[i][PW_PERF_HUD_COLUMNS - 1] == PW_PERF_HUD_DASH && !strchr(l[i], '0'));
++    }
++    /* limits: everything still fits ten columns */
++    PwPerfStats big = { 2000000, 3999999999u, 100, 100, 70000, 150, 149 };
++    pw_perf_hud_lines(&big, l);
++    for (int i = 0; i < PW_PERF_HUD_LINES; i++) assert(strlen(l[i]) == PW_PERF_HUD_COLUMNS);
++    assert(!strcmp(l[0], "FPS   9999") && !strcmp(l[2], "CPU   100%") && !strcmp(l[4], "MEM  68.4G"));
++    PwPerfStats small = { 1200, 8333, 0, 0, 900, 1, 1 };
++    pw_perf_hud_lines(&small, l);
++    assert(!strcmp(l[0], "FPS  120.0") && !strcmp(l[1], "MS     8.3") && !strcmp(l[2], "CPU     0%") &&
++           !strcmp(l[4], "MEM   900M"));
++    /* every character of every line has a glyph */
++    for (int i = 0; i < PW_PERF_HUD_LINES; i++)
++        for (int c = 0; c < PW_PERF_HUD_COLUMNS; c++) assert(pw_perf_hud_glyph(l[i][c]));
++    assert(!pw_perf_hud_glyph('a') && !pw_perf_hud_glyph('\n') && pw_perf_hud_glyph('Z') && pw_perf_hud_glyph('/'));
++}
++
++static void test_sample(void)
++{
++    PwPerfSampler s;
++    PwPerfStats st;
++    PwPerfReading r = { 1000000000ull, 100, 1, 5000000ull, 1, 2000000ull, 1, 8, 4096, 60, 50, 1, 1 };
++    pw_perf_sampler_init(&s);
++    pw_perf_sample(&s, &r, &st);
++    /* the first reading: no rates yet, memory and temperatures */
++    assert(st.fps_x10 == PW_PERF_UNKNOWN && st.frame_us == PW_PERF_UNKNOWN && st.cpu_percent == PW_PERF_UNKNOWN &&
++           st.gpu_percent == PW_PERF_UNKNOWN && st.memory_mib == 4096 && st.cpu_temp_c == 60 && st.soc_temp_c == 50);
++    r.now_ns += 1000000000ull;
++    r.frames += 60;
++    r.busy_ns += 400000000ull;          /* 40% of the second */
++    r.cpu_us += 2000000ull;             /* two cores' worth of eight: 25% */
++    r.cpu_temp_c = 0;                   /* a sensor that says 0 is not read */
++    r.soc_temp_ok = 0;
++    pw_perf_sample(&s, &r, &st);
++    assert(st.fps_x10 == 600 && st.frame_us == 16666 && st.gpu_percent == 40 && st.cpu_percent == 25);
++    assert(st.cpu_temp_c == PW_PERF_UNKNOWN && st.soc_temp_c == PW_PERF_UNKNOWN);
++    /* sources missing: their numbers unknown, the others still there */
++    r.now_ns += 500000000ull;
++    r.frames += 15;
++    r.busy_ok = 0;
++    r.cpus = 0;
++    pw_perf_sample(&s, &r, &st);
++    assert(st.fps_x10 == 300 && st.gpu_percent == PW_PERF_UNKNOWN && st.cpu_percent == PW_PERF_UNKNOWN);
++    /* no frames in a second: 0 frames a second, but no frame time */
++    r.now_ns += 1000000000ull;
++    r.busy_ok = 1;
++    pw_perf_sample(&s, &r, &st);
++    assert(st.fps_x10 == 0 && st.frame_us == PW_PERF_UNKNOWN && st.gpu_percent == PW_PERF_UNKNOWN);
++    /* a counter that went back (a new swapchain's) or a clock that did not move: unknown */
++    r.now_ns += 1000000000ull;
++    r.frames = 3;
++    pw_perf_sample(&s, &r, &st);
++    assert(st.fps_x10 == PW_PERF_UNKNOWN);
++    pw_perf_sample(&s, &r, &st);
++    assert(st.fps_x10 == PW_PERF_UNKNOWN && st.cpu_percent == PW_PERF_UNKNOWN);
++    /* the GPU's share stays at most 100 */
++    r.now_ns += 1000000000ull;
++    r.busy_ns += 3000000000ull;
++    pw_perf_sample(&s, &r, &st);
++    assert(st.gpu_percent == 100);
++}
++
++static void test_draw(void)
++{
++    static uint32_t image[PW_PERF_HUD_PIXELS];
++    PwPerfStats s = { 599, 16683, 34, 81, 5325, 62, 55 };
++    unsigned lit = 0, panel = 0;
++    pw_perf_hud_draw(&s, image);
++    for (size_t i = 0; i < PW_PERF_HUD_PIXELS; i++) {
++        if (image[i] == 0xa0000000u) panel++;
++        else { lit++; assert(image[i] >> 24 == 0xff); }
++    }
++    assert(lit > 300 && panel + lit == PW_PERF_HUD_PIXELS);
++    /* the "F" of FPS: its top row lit from column 2, five pixels */
++    for (int x = 2; x < 7; x++) assert(image[1 * PW_PERF_HUD_SIDE + x] != 0xa0000000u);
++    /* the last line ends inside the image: rows 1 + 6 * 9 .. + 6 */
++    assert(1 + (PW_PERF_HUD_LINES - 1) * PW_PERF_HUD_LINE + PW_PERF_HUD_GLYPH_H <= PW_PERF_HUD_SIDE);
++    assert(2 + PW_PERF_HUD_COLUMNS * PW_PERF_HUD_ADVANCE - 1 <= PW_PERF_HUD_SIDE);
++    pw_perf_hud_draw(&unknown, image);
++}
++
++static void test_place(void)
++{
++    uint32_t x, y;
++    assert(pw_perf_hud_place(PW_PERF_HUD_TOP_LEFT) == PW_VIDEOOUT_PLACE_TOP_LEFT);
++    assert(pw_perf_hud_place(PW_PERF_HUD_TOP_RIGHT) == PW_VIDEOOUT_PLACE_TOP_RIGHT);
++    assert(pw_perf_hud_place(PW_PERF_HUD_BOTTOM_LEFT) == PW_VIDEOOUT_PLACE_BOTTOM_LEFT);
++    assert(pw_perf_hud_place(PW_PERF_HUD_BOTTOM_RIGHT) == PW_VIDEOOUT_PLACE_BOTTOM_RIGHT);
++    assert(pw_perf_hud_place(9) == PW_VIDEOOUT_PLACE_TOP_LEFT);
++    pw_perf_hud_position(PW_PERF_HUD_TOP_LEFT, 128, 1920, 1080, &x, &y);
++    assert(x == 45 && y == 45);
++    pw_perf_hud_position(PW_PERF_HUD_BOTTOM_RIGHT, 128, 1920, 1080, &x, &y);
++    assert(x == 1920 - 128 - 45 && y == 1080 - 128 - 45);
++    pw_perf_hud_position(PW_PERF_HUD_TOP_RIGHT, 64, 1920, 1080, &x, &y);
++    assert(x == 1920 - 64 - 45 && y == 45);
++    pw_perf_hud_position(PW_PERF_HUD_BOTTOM_LEFT, 128, 100, 100, &x, &y);
++    assert(x == 4 && y == 0);
++}
++
++static void test_frame_limit(void)
++{
++    PwFrameLimit l;
++    uint64_t t = 5000;
++    pw_frame_limit_init(&l, 0);
++    assert(!pw_frame_limit_wait(&l, t) && !l.interval_ns);
++    pw_frame_limit_init(&l, 241);
++    assert(!l.interval_ns);
++    pw_frame_limit_init(&l, 30);
++    assert(l.interval_ns == 33333333u);
++    /* a game putting frames every 5 ms is held to one each 33.3 ms */
++    assert(pw_frame_limit_wait(&l, t) == 0);
++    uint64_t went = t;
++    for (int i = 0; i < 30; i++) {
++        t += 5000000u;
++        uint64_t w = pw_frame_limit_wait(&l, t);
++        t += w;
++        assert(t - went == 33333333u);
++        went = t;
++    }
++    assert(l.waited == 30 && l.late == 0);
++    /* a frame a little late keeps the cadence; a long pause starts it again */
++    t += 33333333u + 1000000u;
++    assert(pw_frame_limit_wait(&l, t) == 0 && l.late == 1);
++    t += 200000000u;
++    assert(pw_frame_limit_wait(&l, t) == 0 && l.late == 2 && l.next_ns == t + l.interval_ns);
++    pw_frame_limit_init(&l, 40);
++    assert(l.interval_ns == 25000000u);
++}
++
++int main(void)
++{
++    test_lines();
++    test_sample();
++    test_draw();
++    test_place();
++    test_frame_limit();
++    puts("test_pw_perf_hud: ok");
++    return 0;
++}
+diff --git a/tests/test_pw_wine_sink.c b/tests/test_pw_wine_sink.c
+index 491ec09..f223fc1 100644
+--- a/tests/test_pw_wine_sink.c
++++ b/tests/test_pw_wine_sink.c
+@@ -405,6 +405,52 @@ static void test_url(void)
+     pw_wine_url_stats(NULL,NULL);
+ }
+ 
++/* PS5 PC Game Launcher (hud, 0.2.0-ps5steam.37): the GDI frame limit's pace call runs on the presenting thread before
++ * the sink's lock, so the title's input calls go on while a frame waits; then the frame reaches the sink. */
++static int pace_calls,pace_input_done,pace_sink_calls;
++static void *pace_seen;
++static void *pace_poster(void *arg)
++{
++    PwWineInput e={PW_WINE_INPUT_KEY,0x41,0,0,1};
++    (void)arg;
++    assert(pw_wine_post_input(&e)==0);
++    __atomic_store_n(&pace_input_done,1,__ATOMIC_RELEASE);
++    return NULL;
++}
++static void pace(void *context)
++{
++    pthread_t thread;
++    pace_calls++;pace_seen=context;
++    assert(pace_calls==pace_sink_calls+1);   /* before the frame goes to the sink */
++    assert(!pthread_create(&thread,NULL,pace_poster,NULL));
++    for(int waited=0;waited<1000&&!__atomic_load_n(&pace_input_done,__ATOMIC_ACQUIRE);waited++)usleep(1000);
++    assert(__atomic_load_n(&pace_input_done,__ATOMIC_ACQUIRE));   /* the lock was free while the frame waited */
++    assert(!pthread_join(thread,NULL));
++    __atomic_store_n(&pace_input_done,0,__ATOMIC_RELEASE);
++}
++static int pace_sink(void *context,const void *bgra,uint32_t w,uint32_t h,uint32_t stride)
++{
++    (void)context;(void)bgra;(void)w;(void)h;(void)stride;
++    pace_sink_calls++;
++    return 0;
++}
++static void test_present_pace(void)
++{
++    uint32_t frame[4*3]={0};
++    int tag;
++    PwWineInput out;
++    while(pw_wine_next_input(&out)){}
++    pw_wine_set_present_sink(pace_sink,NULL);
++    pw_wine_set_present_pace(pace,&tag);
++    assert(pw_wine_present(frame,4,3,16)==0 && pw_wine_present(frame,4,3,16)==0);
++    assert(pace_calls==2 && pace_sink_calls==2 && pace_seen==&tag);
++    for(int i=0;i<2;i++)assert(pw_wine_next_input(&out) && out.code==0x41);
++    assert(!pw_wine_next_input(&out));
++    pw_wine_set_present_pace(NULL,NULL);
++    assert(pw_wine_present(frame,4,3,16)==0 && pace_calls==2 && pace_sink_calls==3);
++    pw_wine_set_present_sink(NULL,NULL);
++}
++
+ int main(void)
+ {
+     test_url();
+@@ -514,5 +560,6 @@ int main(void)
+     test_dualsense();
+     test_players();
+     test_display_release();
++    test_present_pace();
+     return 0;
+ }
+diff --git a/tools/build_native.sh b/tools/build_native.sh
+index 153ce0f..2450e85 100755
+--- a/tools/build_native.sh
++++ b/tools/build_native.sh
+@@ -194,7 +194,7 @@ sources=(
+     native/pw_agc_submit_lifecycle.c native/pw_videoout_ps5.c native/pw_data_mount.c
+     native/pw_lapy_elevation.c native/pw_title_return.c native/pw_file_limits.c
+     native/pw_wine_display.c native/pw_wine_library.c native/pw_hid_ps5.c native/pw_wine_prefix.c native/pw_stall.c native/pw_game_ini.c native/pw_title_sandbox.c
+-    native/pw_session_state.c src/pw_memory_guard.c native/pw_overlay.c native/pw_url_overlay.c native/pw_url_qr.c
++    native/pw_session_state.c src/pw_memory_guard.c native/pw_overlay.c native/pw_perf_hud.c native/pw_url_overlay.c native/pw_url_qr.c
+     native/pw_display_quiesce.c native/pw_netctl_ps5.c native/pw_children.c native/pw_children_io.c native/pw_children_run.c native/pw_children_ps5.c native/pw_children_helper.c
+     src/pw_result.c src/pw_wine_start.c src/pw_wine_launch.c src/pw_game_profile.c src/pw_prefix_temp.c
+     src/pw_app_profile.c src/pw_profile_catalog.c src/pw_launcher_render.c src/pw_present.c
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index db880c8..4327127 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -608,7 +608,7 @@ if [ "$prx_status" = 0 ]; then
+     python3 "$root/tools/gen_prx_descriptor.py" "$prx/obj/ntdll_desc.c" \
+         __wine_main pw_wine_dl_adopt dlopen dlsym dlerror \
+         pw_wine_heap_stats pw_wine_heap_malloc pw_wine_heap_free \
+-        pw_wine_set_present_sink pw_wine_post_input pw_wine_sink_stats \
++        pw_wine_set_present_sink pw_wine_set_present_pace pw_wine_post_input pw_wine_sink_stats \
+         pw_wine_present pw_wine_next_input pw_wine_input_fd \
+         pw_wine_set_pad pw_wine_rumble pw_wine_pad pw_wine_set_rumble \
+         pw_wine_set_dualsense pw_wine_dualsense_output pw_wine_dualsense pw_wine_dualsense_report \
+diff --git a/wine/ps5/pw_vulkan_radv.c b/wine/ps5/pw_vulkan_radv.c
+index a79bc56..25fbe0c 100644
+--- a/wine/ps5/pw_vulkan_radv.c
++++ b/wine/ps5/pw_vulkan_radv.c
+@@ -30,6 +30,7 @@ bool wsi_videoout_idle(void);
+ void wsi_videoout_stats(int64_t *flips, uint32_t *queued, uint64_t *waiting_ns);
+ int wsi_videoout_show_tiled(const void *tiled, uint64_t bytes, uint32_t width, uint32_t height);
+ bool wsi_videoout_present_rect(VkRect2D *rect, VkExtent2D *frame);
++bool wsi_videoout_stop_flips(void);
+ int pw_videoout_idle(void);
+ void pw_videoout_stats(int64_t *flips, uint32_t *queued, uint64_t *waiting_ns);
+ bool radv_ps5_gpu_busy_ns(uint64_t *ns);
+@@ -134,6 +135,24 @@ static void cursor_unlock(void)
+     __atomic_store_n(&cursor.lock, 0, __ATOMIC_RELEASE);
+ }
+ 
++/* PS5 PC Game Launcher (hud, 0.2.0-ps5steam.37): the lock for the title's own cursor picture (pw_videoout_overlay), taken
++ * within about CURSOR_TRY_MS or not at all. The title also hides that picture at a session's end, after Wine ended the
++ * game's threads - one of them may have died holding the lock in pw_videoout_cursor, and an unbounded spin would keep
++ * the title from ever leaving. 1 taken, 0 not. */
++enum { CURSOR_TRY_SPINS = 1000, CURSOR_TRY_MS = 50 };
++static int cursor_trylock(void)
++{
++    for (unsigned spin = 0; spin < CURSOR_TRY_SPINS; spin++) {
++        if (!__atomic_exchange_n(&cursor.lock, 1, __ATOMIC_ACQUIRE)) return 1;
++        __builtin_ia32_pause();
++    }
++    for (unsigned waited = 0; waited < CURSOR_TRY_MS; waited++) {
++        usleep(1000);
++        if (!__atomic_exchange_n(&cursor.lock, 1, __ATOMIC_ACQUIRE)) return 1;
++    }
++    return 0;
++}
++
+ /* Under the lock: the images' memory, once. */
+ static int cursor_setup(void)
+ {
+@@ -231,8 +250,11 @@ int pw_videoout_cursor(const uint32_t *argb, uint32_t width, uint32_t height, in
+  * HUD does (bornaradusin/PC5 0008, 0052): argb is a 64x64 straight-alpha ARGB image, shown twice its
+  * size when magnify, placed by place (PW_VIDEOOUT_OVERLAY_*) inside the shown frame with a margin of
+  * a 24th of its height. The images are the third and fourth of the cursor memory, written
+- * alternately. NULL hides it. 0 shown or hidden, 1 no output yet, <0 failed. */
+-enum { PW_VIDEOOUT_OVERLAY_TOP_RIGHT = 0, PW_VIDEOOUT_OVERLAY_CENTRE = 1 };
++ * alternately. NULL hides it. 0 shown or hidden, 1 no output yet, <0 failed. PS5 PC Game Launcher (hud,
++ * 0.2.0-ps5steam.37): the other three corners too, for the performance overlay (native/pw_perf_hud.h); the lock
++ * within CURSOR_TRY_MS or -4, nothing changed (cursor_trylock). */
++enum { PW_VIDEOOUT_OVERLAY_TOP_RIGHT = 0, PW_VIDEOOUT_OVERLAY_CENTRE = 1, PW_VIDEOOUT_OVERLAY_TOP_LEFT = 2,
++       PW_VIDEOOUT_OVERLAY_BOTTOM_LEFT = 3, PW_VIDEOOUT_OVERLAY_BOTTOM_RIGHT = 4 };
+ static struct { int enabled, current, magnify; uint32_t shown[CURSOR_PIXELS]; } overlay;
+ 
+ int pw_videoout_overlay(const uint32_t *argb, uint32_t place, int magnify)
+@@ -240,7 +262,7 @@ int pw_videoout_overlay(const uint32_t *argb, uint32_t place, int magnify)
+     int handle = __atomic_load_n(&videoout_handle, __ATOMIC_ACQUIRE), rc = 0;
+ 
+     if (handle < 0) return 1;
+-    cursor_lock();
++    if (!cursor_trylock()) return -4;
+     if (!argb) {
+         if (overlay.enabled) sceVideoOutCursorDisable(handle, 1);
+         overlay.enabled = 0;
+@@ -280,8 +302,10 @@ int pw_videoout_overlay(const uint32_t *argb, uint32_t place, int magnify)
+             x = rect.offset.x + ((int64_t)rect.extent.width - side) / 2;
+             y = rect.offset.y + ((int64_t)rect.extent.height - side) / 2;
+         } else {
+-            x = rect.offset.x + (int64_t)rect.extent.width - side - margin;
+-            y = rect.offset.y + margin;
++            const int left = place == PW_VIDEOOUT_OVERLAY_TOP_LEFT || place == PW_VIDEOOUT_OVERLAY_BOTTOM_LEFT;
++            const int bottom = place == PW_VIDEOOUT_OVERLAY_BOTTOM_LEFT || place == PW_VIDEOOUT_OVERLAY_BOTTOM_RIGHT;
++            x = left ? rect.offset.x + margin : rect.offset.x + (int64_t)rect.extent.width - side - margin;
++            y = bottom ? rect.offset.y + (int64_t)rect.extent.height - side - margin : rect.offset.y + margin;
+         }
+         rc = sceVideoOutCursorSetPosition(handle, 1, (uint32_t)(x > 0 ? x : 0), (uint32_t)(y > 0 ? y : 0));
+     }
+@@ -335,9 +359,13 @@ ssize_t readlink(const char *path, char *buffer, size_t capacity)
+  * answered last. */
+ extern int sceVideoOutIsFlipPending(int32_t handle);
+ 
++/* PS5 PC Game Launcher (0.2.0-ps5steam.37, RADV patch 0016): the WSI's flip thread submits no flip from the first
++ * poll on, and a present it holds between its frame's fence and its submit - the frame limit's wait, up to a second -
++ * counts as pending until that thread has let it go; a flip it submitted meanwhile is pending in VideoOut. */
+ static int quiesce_is_pending(void *context, int32_t handle)
+ {
+     (void)context;
++    if (wsi_videoout_stop_flips()) return 1;
+     return sceVideoOutIsFlipPending(handle);
+ }
+ 
+diff --git a/wine/ps5/pw_wine_sink.c b/wine/ps5/pw_wine_sink.c
+index 1907879..559696e 100644
+--- a/wine/ps5/pw_wine_sink.c
++++ b/wine/ps5/pw_wine_sink.c
+@@ -9,6 +9,9 @@
+ static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
+ static PwWinePresentSink sink;
+ static void *sink_context;
++/* hud (0.2.0-ps5steam.37): set once by the title before Wine starts, read without the lock */
++static PwWinePresentPace pace;
++static void *pace_context;
+ static PwWineDisplayRelease display_release;
+ static void *display_context;
+ static pthread_mutex_t release_lock=PTHREAD_MUTEX_INITIALIZER;
+@@ -69,6 +72,11 @@ void pw_wine_set_present_sink(PwWinePresentSink new_sink,void *context)
+     sink=new_sink;sink_context=context;
+     pthread_mutex_unlock(&lock);
+ }
++void pw_wine_set_present_pace(PwWinePresentPace new_pace,void *context)
++{
++    __atomic_store_n(&pace_context,context,__ATOMIC_RELAXED);
++    __atomic_store_n(&pace,new_pace,__ATOMIC_RELEASE);
++}
+ void pw_wine_set_display_release(PwWineDisplayRelease release,void *context)
+ {
+     pthread_mutex_lock(&lock);
+@@ -102,6 +110,9 @@ int pw_wine_release_display(void)
+ int pw_wine_present(const void *bgra,uint32_t width,uint32_t height,uint32_t stride)
+ {
+     int status=-1;
++    /* The frame limit waits first, without the lock (hud). */
++    const PwWinePresentPace paced=__atomic_load_n(&pace,__ATOMIC_ACQUIRE);
++    if(paced)paced(__atomic_load_n(&pace_context,__ATOMIC_RELAXED));
+     /* The lock also serialises frames: the sink sees one at a time. */
+     pthread_mutex_lock(&lock);
+     if(sink && bgra && width && height && stride>=width*4u)
+diff --git a/wine/ps5/pw_wine_sink.h b/wine/ps5/pw_wine_sink.h
+index 30bad29..a7e301b 100644
+--- a/wine/ps5/pw_wine_sink.h
++++ b/wine/ps5/pw_wine_sink.h
+@@ -50,6 +50,11 @@ enum { PW_WINE_AUDIO_RATE=48000,PW_WINE_AUDIO_GRAIN=256 };
+  * console's output clocks the caller. Returns the sink's result. */
+ typedef int (*PwWineAudioSink)(void *context,const int16_t *frames);
+ 
++/* PS5 PC Game Launcher (hud, 0.2.0-ps5steam.37): the title's frame limit for a GDI game ([display] fps_limit): called
++ * by pw_wine_present on the presenting thread before it takes the sink's lock, so the wait holds the game only, never
++ * the title's input and pad calls, which take that lock too. */
++typedef void (*PwWinePresentPace)(void *context);
++
+ /* Hands the video output over to a Vulkan display-plane surface; 0 once
+  * the title no longer uses it. */
+ typedef int (*PwWineDisplayRelease)(void *context);
+@@ -80,6 +85,7 @@ enum { PW_WINE_PADS=4 };
+ 
+ /* Title side. */
+ void pw_wine_set_present_sink(PwWinePresentSink sink,void *context);
++void pw_wine_set_present_pace(PwWinePresentPace pace,void *context);
+ void pw_wine_set_audio_sink(PwWineAudioSink sink,void *context);
+ void pw_wine_set_display_release(PwWineDisplayRelease release,void *context);
+ /* 0, or -1 when the queue is full or the event is invalid. */
+-- 
+2.55.0
+

@@ -85,6 +85,10 @@ static int load_spec(const char *path,RuntimeLaunchSpec *s)
         else if(!strcmp(k,"base_count")) s->base_count=(uint8_t)atoi(v);
         else if(!strncmp(k,"stall_text.",11)) {for(unsigned i=0;i<RUNTIME_STALL_TEXTS;++i)if(!strcmp(k+11,runtime_stall_text_keys[i]))set_text(s->stall_text[i],RUNTIME_STALL_TEXT,v);}   /* runtime .20 */
         else if(!strcmp(k,"url_open")) s->url_open=(uint8_t)atoi(v);   /* runtime .20 R2 */
+        else if(!strcmp(k,"hud")) s->hud=(uint8_t)atoi(v);   /* runtime .37 (hud) */
+        else if(!strcmp(k,"hud_corner")) s->hud_corner=(uint8_t)atoi(v);
+        else if(!strcmp(k,"hud_size")) s->hud_size=(uint8_t)atoi(v);
+        else if(!strcmp(k,"fps_limit")) s->fps_limit=(uint8_t)atoi(v);
         else if(!strncmp(k,"url_text.",9)) {for(unsigned i=0;i<RUNTIME_URL_TEXTS;++i)if(!strcmp(k+9,runtime_url_text_keys[i]))set_text(s->url_text[i],RUNTIME_URL_TEXT,v);}
         else if(!strcmp(k,"unterminated")) memset(s->name,'a',sizeof(s->name));
         else if(!strncmp(k,"button.",7)) {for(int i=0;i<RUNTIME_BUTTONS;++i) if(!strcmp(k+7,runtime_button_names[i])) set_text(s->buttons[i],RUNTIME_KEY_SIZE,v);}

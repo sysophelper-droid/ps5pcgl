@@ -115,6 +115,7 @@ typedef struct {
     uint32_t tile_wanted[UI_NET_TILE_WANTED]; unsigned tile_wanted_count;
     int tile_template;          /* <app0>/psfwd/eboot.bin exists (checked once at creation) */
     atomic_uint language;       /* steamworks_language_choice index, 0 = console language */
+    atomic_uint perf;           /* UI_PERF_PACK of Ustawienia (runtime .37): frame limit, overlay corner and size */
     atomic_uint runtime_caps; atomic_int runtime_caps_known; /* RUNTIME_CAP_* from the last runtime check */
     /* Epic Games account (UI thread): the worker's status and the QR modules made from its payloads (secrets: wiped) */
     EpicAccount *epic; EpicAccountStatus epic_status;
@@ -878,6 +879,11 @@ static void gl_ops(NetOps *o, GameLaunchOps *ops)
     if (o->gog) ops->gog_session = gl_gog_session;
     unsigned language = atomic_load(&o->language);
     ops->language = language ? steamworks_language_choice(language) : NULL;   /* NULL: console language */
+    unsigned perf = atomic_load(&o->perf);   /* runtime .37: Ustawienia's defaults (docs/PERF_OVERLAY.md) */
+    static const uint8_t limits[UI_FPS_LIMIT_PREF_COUNT] = {GAME_FPS_LIMIT_OFF, GAME_FPS_LIMIT_30, GAME_FPS_LIMIT_40, GAME_FPS_LIMIT_60};
+    ops->fps_limit = limits[(perf & 15u) < UI_FPS_LIMIT_PREF_COUNT ? perf & 15u : 0u];
+    ops->hud_corner = (uint8_t)((perf >> 4 & 15u) < UI_HUD_PREF_COUNT ? perf >> 4 & 15u : 0u);
+    ops->hud_small = (uint8_t)(perf >> 8 & 1u);
 }
 static void publish_failure(NetOps *o, const GameLaunchReport *r)
 {
@@ -1070,6 +1076,12 @@ static int net_launch_cleanup(void *context)
     gl_ops(o, &ops);
     unsigned dropped = 0;
     return game_launch_profiles_cleanup(&ops, &dropped) < 0 ? -1 : 0;
+}
+/* ---------- runtime .37: Ustawienia's frame limit and performance overlay ---------- */
+static void net_perf(void *context, unsigned packed)
+{
+    NetOps *o = context;
+    atomic_store(&o->perf, packed);
 }
 /* ---------- game language ---------- */
 static void net_language(void *context, const char *language)
@@ -1288,11 +1300,15 @@ int ui_bridge_net_prefs_load(UiPrefs *out)
     out->state = UI_PREFS_LOADED;
     unsigned char data[UI_PREFS_FILE_SIZE];
     size_t size = 0;
-    if (net_favorites_read(NULL, UI_PREFS_FILE, data, sizeof(data), &size)) return 1;
     UiPrefs read;
-    if (ui_prefs_decode(data, size, &read)) return 1;
-    *out = read;
-    return 0;
+    int rc = 1;
+    if (!net_favorites_read(NULL, UI_PREFS_FILE, data, sizeof(data), &size) && !ui_prefs_decode(data, size, &read)) { *out = read; rc = 0; }
+    /* runtime .37: ui-perf.bin on top, independent of ui-prefs.bin (a missing or invalid ui-prefs.bin keeps a valid
+     * ui-perf.bin; absent, newer or corrupt ui-perf.bin: the defaults; decode writes only on success) */
+    unsigned char perf[UI_PREFS_FILE_SIZE];
+    size_t perf_size = 0;
+    if (!net_favorites_read(NULL, UI_PREFS_PERF_FILE, perf, sizeof(perf), &perf_size)) (void)ui_prefs_perf_decode(perf, perf_size, out);
+    return rc;
 }
 static int net_action(void *context, const UiIntent *in, const char *name)
 {
@@ -1589,9 +1605,14 @@ UiBridge *ui_bridge_net_create(NetworkClient *network, NetworkClient *images, st
     atomic_init(&o->runtime_caps, 0); atomic_init(&o->runtime_caps_known, 0);
     {   /* The game language is known before the first download job can pick depots. */
         UiPrefs prefs;
-        unsigned language = ui_bridge_net_prefs_load(&prefs) == 0 && prefs.language < UI_LANGUAGE_CHOICES ? prefs.language : 0;
+        int loaded = ui_bridge_net_prefs_load(&prefs) == 0;
+        unsigned language = loaded && prefs.language < UI_LANGUAGE_CHOICES ? prefs.language : 0;
         atomic_init(&o->language, language);
         if (downloads && language) (void)download_set_language(downloads, steamworks_language_choice(language));
+        /* runtime .37: a launch before the UI applies the preferences (a game started from its tile) uses them too;
+         * ui-perf.bin counts even without a valid ui-prefs.bin (prefs_load overlays it on the defaults) */
+        atomic_init(&o->perf, UI_PERF_PACK(prefs.fps_limit < UI_FPS_LIMIT_PREF_COUNT ? prefs.fps_limit : 0,
+                                                    prefs.hud_corner < UI_HUD_PREF_COUNT ? prefs.hud_corner : 0, prefs.hud_small ? 1 : 0));
     }
     o->auto_appid = launch_request_appid; o->auto_exit = launch_request_exit; o->auto_pending = launch_request_appid != 0;
     o->epic = epic_request;
@@ -1622,7 +1643,7 @@ UiBridge *ui_bridge_net_create(NetworkClient *network, NetworkClient *images, st
         .preferred_target = net_preferred_target,
         .favorites_read = net_favorites_read, .favorites_write = net_favorites_write,
         .storage_refresh = net_storage_refresh, .profile_read = net_profile_read,
-        .install_table = net_install_table, .language = net_language, .launch_cleanup = net_launch_cleanup,
+        .install_table = net_install_table, .language = net_language, .perf = net_perf, .launch_cleanup = net_launch_cleanup,
         .release = net_release,
         .cloud = net_cloud, .cloud_sync = net_cloud_sync, .provider_ready = net_provider_ready, .cloud_resolve = net_cloud_resolve, .cloud_dismiss = net_cloud_dismiss,
         .cloud_pending = net_cloud_pending, .cloud_pending_add = net_cloud_pending_add,

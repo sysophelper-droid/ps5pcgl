@@ -35,6 +35,8 @@
  * of them is used; v1-v12 read children as 0.
  * v14: v13 + u8 dxvk (runtime .23, C37: GAME_DXVK_DEFAULT or GAME_DXVK_3). Written only when set; v1-v13 read it as 0.
  * v15: v14 + u8 d3dx (1.2.8: GAME_D3DX_*). Written only when set; v1-v14 read it as 0 (GAME_D3DX_AUTO).
+ * Runtime .37 settings (fps_limit) are not in the record: the previous app refuses a newer version and any extra byte, and an
+ * app rollback ("Przywróć") must leave every game launchable. They go to the sidecar "<stem>.x.bin" (see sidecar_encode).
  * Note strings (compat_note, detected note), every version: "#n<code>.<variant>.<arch>" = GAME_NOTE_* (game_profile.h);
  * other text is a note of an older build (a Polish sentence: recognised as its code on read) or free text. */
 static const unsigned char MAGIC[8]={'P','S','5','G','P','R','F',0};
@@ -273,7 +275,7 @@ static int detected_ok(const GameProfileDetected *d){
 }
 int game_profile_validate(const GameProfile *p){
  if(!p||!p->appid||(p->overrides&~GAME_OVERRIDE_ALL)||(p->arch!=0&&p->arch!=32&&p->arch!=64)||p->graphics>GAME_GRAPHICS_2D||p->children>GAME_CHILDREN_ON||
-    (p->dxvk!=GAME_DXVK_DEFAULT&&p->dxvk!=GAME_DXVK_3)||p->d3dx>GAME_D3DX_OFF||
+    (p->dxvk!=GAME_DXVK_DEFAULT&&p->dxvk!=GAME_DXVK_3)||p->d3dx>GAME_D3DX_OFF||p->fps_limit>=GAME_FPS_LIMIT_COUNT||
     p->input_mode>GAME_INPUT_PLAYSTATION||p->players>GAME_PLAYERS_MAX||p->audio>GAME_AUDIO_71||p->refresh>GAME_REFRESH_120||
     p->overlay>GAME_OVERLAY_OFF||p->guard>GAME_GUARD_OFF||p->no_frame>GAME_NO_FRAME_OFF||p->preset>GAME_PRESET_ARROWS||p->mouse_stick>GAME_MOUSE_RIGHT_STICK||p->deadzone>GAME_DEADZONE_MAX||
     p->trigger_deadzone>GAME_DEADZONE_MAX||p->rumble>100||
@@ -526,6 +528,40 @@ int game_profile_decode(const unsigned char *data,size_t size,GameProfile *p){
 }
 
 static int record_name(uint32_t appid,char out[32]){char stem[GAME_ID_STEM_MAX];if(game_id_stem(appid,stem,sizeof(stem))<0){errno=EINVAL;return -1;}snprintf(out,32,"%s.bin",stem);return 0;}
+/* Sidecar "<stem>.x.bin" (runtime .37, docs/PERF_OVERLAY.md), the settings a record the previous app still reads cannot hold:
+ * "PS5GPRX\0" @0, u32 version 2 @8, u32 size 56 @12, u32 appid @16, u32 CRC-32 of bytes 0..19 and 24..55 @20, u32 the CRC of
+ * the record it goes with @24 (that record's bytes 20..23), u8 fps_limit @28 (GAME_FPS_LIMIT_*, not GLOBAL), 3 zero bytes,
+ * then the identity of that record's file as written (private_store_identity): u64 inode @32, i64 mtime seconds @40, u32 mtime
+ * nanoseconds @48, u32 size @52.
+ * It counts only beside the very record file it was written with: every save replaces the record (a new file by rename: a new
+ * inode while the old one still exists, a later time), so a record an older app saved since - also after deleting the
+ * profile and recreating an identical one, same bytes and CRC - leaves it unused (the settings are those of the app that saved
+ * last). An older app can only write after a rollback (an app restart), so its time is later even at 1 s granularity, and an
+ * inode reused by then still differs in time. Absent, foreign, newer or corrupt reads as the defaults, never as an error;
+ * written with the record when one of its settings is set, removed when none is. An older app never opens it. A copy of the
+ * profiles (new inodes) drops the binding too: the limit reads as GLOBAL then. Version 1 (32 B, CRC only, never released)
+ * reads as foreign. */
+enum{SIDECAR_SIZE=56,SIDECAR_VERSION=2};
+static const unsigned char SIDECAR_MAGIC[8]={'P','S','5','G','P','R','X',0};
+static int sidecar_name(uint32_t appid,char out[32]){char stem[GAME_ID_STEM_MAX];if(game_id_stem(appid,stem,sizeof(stem))<0){errno=EINVAL;return -1;}snprintf(out,32,"%s.x.bin",stem);return 0;}
+static int sidecar_wanted(const GameProfile *p){return p->fps_limit!=GAME_FPS_LIMIT_GLOBAL;}
+static void sidecar_bind(const PrivateStoreIdentity *id,unsigned char out[24]){
+ store32(out,(uint32_t)id->inode);store32(out+4,(uint32_t)(id->inode>>32));store32(out+8,(uint32_t)(uint64_t)id->mtime_s);
+ store32(out+12,(uint32_t)((uint64_t)id->mtime_s>>32));store32(out+16,id->mtime_ns);store32(out+20,id->size>UINT32_MAX?UINT32_MAX:(uint32_t)id->size);
+}
+static void sidecar_encode(const GameProfile *p,uint32_t record_crc_value,const PrivateStoreIdentity *id,unsigned char out[SIDECAR_SIZE]){
+ memset(out,0,SIDECAR_SIZE);memcpy(out,SIDECAR_MAGIC,8);store32(out+8,SIDECAR_VERSION);store32(out+12,SIDECAR_SIZE);store32(out+16,p->appid);
+ store32(out+24,record_crc_value);out[28]=p->fps_limit;sidecar_bind(id,out+32);store32(out+20,record_crc(out,SIDECAR_SIZE));
+}
+/* 1 applied to p, 0 not (another record's or record file's, foreign, corrupt): p is untouched then. */
+static int sidecar_apply(const unsigned char *d,size_t size,uint32_t record_crc_value,const PrivateStoreIdentity *id,GameProfile *p){
+ unsigned char bound[24];sidecar_bind(id,bound);
+ if(size!=SIDECAR_SIZE||memcmp(d,SIDECAR_MAGIC,8)||le32(d+8)!=SIDECAR_VERSION||le32(d+12)!=SIDECAR_SIZE||le32(d+16)!=p->appid||
+    le32(d+20)!=record_crc(d,SIDECAR_SIZE)||le32(d+24)!=record_crc_value||d[29]||d[30]||d[31]||memcmp(d+32,bound,sizeof(bound)))return 0;
+ GameProfile q=*p;q.fps_limit=d[28];
+ if(q.fps_limit==GAME_FPS_LIMIT_GLOBAL||game_profile_validate(&q))return 0;
+ *p=q;return 1;
+}
 int game_profile_store_open(PrivateStore *s,const char *dir){
  if(!s||!dir||dir[0]!='/'){errno=EINVAL;return -1;}
  if(mkdir(dir,0700)&&errno!=EEXIST)return -1;
@@ -541,6 +577,9 @@ int game_profile_load(PrivateStore *s,uint32_t appid,GameProfile *p){
  if(game_profile_decode(data,size,&q)||q.appid!=appid){
   int error=errno==ENOTSUP?ENOTSUP:EINVAL;diag_emit(DIAG_PROFILE_STAGE,error==ENOTSUP?STAGE_NEWER:STAGE_CORRUPT,error);errno=error;return -1;
  }
+ char extra[32];unsigned char side[SIDECAR_SIZE];size_t side_size=0;PrivateStoreIdentity id;
+ if(!sidecar_name(appid,extra)&&!private_store_read(s,extra,side,sizeof(side),&side_size)&&!private_store_identity(s,name,&id))
+  (void)sidecar_apply(side,side_size,le32(data+20),&id,&q);
  *p=q;diag_emit(DIAG_PROFILE_STAGE,STAGE_LOADED,0);return 0;
 }
 int game_profile_save(PrivateStore *s,const GameProfile *p){
@@ -551,10 +590,19 @@ int game_profile_save(PrivateStore *s,const GameProfile *p){
  /* An oversized record is not ours to replace (newer format or foreign); removal is explicit. */
  if(rc<0){int error=errno==EINVAL?EFBIG:errno;diag_emit(DIAG_PROFILE_STAGE,error==EFBIG?STAGE_NEWER:STAGE_SAVE_FAILED,error);errno=error;return -1;}
  if(private_store_write(s,name,data,size)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
+ /* the sidecar after the record it names (a failure between: the record alone, its sidecar unused - the defaults) */
+ char extra[32];unsigned char side[SIDECAR_SIZE];
+ if(sidecar_name(p->appid,extra)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
+ /* bound to the record file just written (its identity unknown: a failure, the old sidecar no longer matches) */
+ if(sidecar_wanted(p)){PrivateStoreIdentity id;
+  if(private_store_identity(s,name,&id)){int error=errno?errno:EIO;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
+  sidecar_encode(p,le32(data+20),&id,side);
+  if(private_store_write(s,extra,side,sizeof(side))){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}}
+ else if(private_store_remove(s,extra)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
  diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVED,0);return 0;
 }
 int game_profile_remove(PrivateStore *s,uint32_t appid){
- char name[32];if(!s||record_name(appid,name))return -1;
- if(private_store_remove(s,name))return -1;
+ char name[32],extra[32];if(!s||record_name(appid,name)||sidecar_name(appid,extra))return -1;
+ if(private_store_remove(s,name)||private_store_remove(s,extra))return -1;
  diag_emit(DIAG_PROFILE_STAGE,STAGE_REMOVED,0);return 0;
 }

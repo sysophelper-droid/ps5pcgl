@@ -54,6 +54,24 @@ class Release(unittest.TestCase):
         self.out = self.tmp / "out"
         self.last = max(p["file"] for p in self.doc["fork"]["patches"])
         self.n = int(self.last[:4])
+        if self.from_pinned:
+            self.stand_in_pins()
+
+    # Bump and Pin start from a pinned release. The tree's lock may be a release on its way - bumped, its builds not pinned
+    # yet (0.2.0-ps5steam.37 between task T4 and the integration's pin): then stand-in builds pin it on the copy, the
+    # tree's lock untouched, so these tests check bump and pin as they would after that pin. Any other problem stays.
+    from_pinned = False
+
+    def stand_in_pins(self):
+        found = rr.problems(self.doc, self.patches, CAPS, pinned=True)
+        if not found or not all("is not pinned yet: runtime_build.py pin first" in p for p in found):
+            return
+        self.builds(self.old, eboot=b"stand-in title of the release on its way")
+        rc, _, err = self.cli("pin", "--derivation", "stand-in", "--changed", "stand-in", "--date", "2026-11-17")
+        self.assertEqual(rc, 0, err)
+        shutil.rmtree(self.out)
+        self.doc, self.text, self.ascii = rr.load(self.lock)
+        self.assertEqual(rr.problems(self.doc, self.patches, CAPS, pinned=True), [])
 
     def add_patch(self, number: int, subject: str, **kw) -> Path:
         path = self.patches / f"{number:04d}-ps5steam-{subject.replace(' ', '-')}.patch"
@@ -122,6 +140,17 @@ class Format(Release):
             loaded, text, flag = rr.load(self.lock)
             self.assertEqual((rr.dumps(loaded, flag), flag), (text, ensure_ascii))
 
+    def test_tree_lock_pinned_or_explicitly_pending(self):
+        """The tree's lock is a pinned release, or one on its way whose only problems are its pins not written yet (all of
+        title, build id, template and loader empty together); nothing else may be wrong in either state."""
+        found = rr.problems(self.doc, self.patches, CAPS, pinned=True)
+        self.assertTrue(all("is not pinned yet: runtime_build.py pin first" in p for p in found), found)
+        if found:
+            fork, template = self.doc["fork"], self.doc["build"]["template"]
+            self.assertEqual((fork["eboot_sha256"], fork["eboot_build_id"], template["zip_sha256"]), ("", "", ""))
+            self.assertIn(fork.get("child_loader_sha256"), ("", None))
+            self.assertEqual(rr.problems(self.doc, self.patches, CAPS, pinned=False), [])
+
     def test_versions(self):
         self.assertEqual(rr.next_version("0.2.0-ps5steam.9"), "0.2.0-ps5steam.10")
         for bad in ("0.2.0", "0.2.0-ps5steam.", "0.2.0-ps5steam.0", "0.2.0-ps5steam.x"):
@@ -130,6 +159,8 @@ class Format(Release):
 
 
 class Bump(Release):
+    from_pinned = True
+
     def test_title_only_bump(self):
         self.add_patch(self.n + 1, "a title change")
         rc, out, err = self.cli("bump")
@@ -241,6 +272,8 @@ class Bump(Release):
 
 
 class Pin(Release):
+    from_pinned = True
+
     def bumped(self) -> str:
         self.add_patch(self.n + 1, "a title change")
         self.assertEqual(self.cli("bump")[0], 0)

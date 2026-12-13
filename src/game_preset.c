@@ -45,6 +45,7 @@ static void copy_rest(GameProfile *d,const GameProfile *s){
  /* runtime .19 settings (record version 12): not tied to one game, so a preset carries them */
  d->players=s->players;d->audio=s->audio;d->refresh=s->refresh;d->overlay=s->overlay;d->guard=s->guard;d->no_frame=s->no_frame;
  d->children=s->children;d->dxvk=s->dxvk;d->d3dx=s->d3dx;   /* runtime .23 (record versions 13, 14), 1.2.8 (15) */
+ /* runtime .37 fps_limit is not in a record (game_profile.h: the sidecar beside a game's own): a preset leaves it alone */
 }
 void game_preset_capture(GameProfile *settings,const GameProfile *p){
  if(!settings||!p)return;

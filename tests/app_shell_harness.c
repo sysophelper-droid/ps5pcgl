@@ -411,8 +411,12 @@ int main(int argc,char **argv)
         /* 2026-10-30: "Pokaż zakładkę DLC i inne" (row 10, after the SteamGridDB covers row). */
         /* docs/I18N.md: "Język aplikacji / App language" is row 14, always enabled (own file ui-lang.txt); then (2026-11-02,
          * docs/UI_SOUNDS.md, docs/VERSIONING.md) "Dźwięki interfejsu" (ui-prefs: disabled while loading) and "Wersja aplikacji". */
-        assert(shell.item_count==17&&shell.items[15].item==APP_ITEM_SET_SOUNDS&&!shell.items[15].enabled&&
-               shell.items[16].item==APP_ITEM_SET_VERSION&&shell.items[16].enabled&&
+        /* Runtime .37 (docs/PERF_OVERLAY.md): "Limit klatek (domyślny)", "Nakładka wydajności: róg" and "…: rozmiar" after "Dźwięki
+         * interfejsu" (ui-prefs: disabled while loading). */
+        assert(shell.item_count==20&&shell.items[15].item==APP_ITEM_SET_SOUNDS&&!shell.items[15].enabled&&
+               shell.items[16].item==APP_ITEM_SET_FPS_LIMIT&&!shell.items[16].enabled&&shell.items[17].item==APP_ITEM_SET_HUD_CORNER&&
+               shell.items[18].item==APP_ITEM_SET_HUD_SIZE&&!shell.items[18].enabled&&
+               shell.items[19].item==APP_ITEM_SET_VERSION&&shell.items[19].enabled&&
                shell.items[14].item==APP_ITEM_SET_APP_LANGUAGE&&shell.items[14].enabled&&shell.items[0].item==APP_ITEM_SET_START&&shell.items[1].item==APP_ITEM_SET_TARGET&&
                !shell.items[1].enabled&&!shell.items[2].enabled&&shell.items[4].item==APP_ITEM_SET_LANGUAGE&&shell.items[5].item==APP_ITEM_SET_SGDB&&
                shell.items[6].item==APP_ITEM_ACCOUNT_STEAM&&shell.items[6].enabled&&shell.items[7].item==APP_ITEM_SET_EPIC&&
@@ -422,9 +426,25 @@ int main(int argc,char **argv)
         /* PS5 2026-11-02: with every feature (GOG account and data cleanup rows too) Ustawienia has 17 rows; the old limit of 16
          * dropped "Język aplikacji", the last one. */
         {UiModel keep=model;model.gog.feature=UI_FEATURE_READY;model.data_feature=UI_FEATURE_READY;tick2(0,1);
-         assert(shell.item_count==19&&shell.items[16].item==APP_ITEM_SET_APP_LANGUAGE&&shell.items[16].enabled&&
-                shell.items[18].item==APP_ITEM_SET_VERSION&&shell.item_count<=APP_MENU_MAX);
-         model=keep;tick2(0,1);assert(shell.item_count==17);}
+         assert(shell.item_count==22&&shell.items[16].item==APP_ITEM_SET_APP_LANGUAGE&&shell.items[16].enabled&&
+                shell.items[21].item==APP_ITEM_SET_VERSION&&shell.item_count<=APP_MENU_MAX);
+         model=keep;tick2(0,1);assert(shell.item_count==20);}
+        /* Runtime .37: the three rows step through their values (cross/right next, left previous) and show them. */
+        {UiModel keep=model;model.prefs.state=UI_PREFS_LOADED;tick2(0,1);char value[64];
+         focus_item(APP_ITEM_SET_FPS_LIMIT);a=press2(NAV_ACCEPT);
+         assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_FPS_LIMIT&&a.intents[0].value==UI_FPS_LIMIT_30);
+         a=press2(NAV_LEFT);assert(a.intents[0].kind==UI_INTENT_PREF_FPS_LIMIT&&a.intents[0].value==UI_FPS_LIMIT_60);
+         app_shell_item_label(&shell,&model,(unsigned)has_item(APP_ITEM_SET_FPS_LIMIT),value,sizeof(value));assert(!strcmp(value,"Bez limitu"));
+         model.prefs.fps_limit=UI_FPS_LIMIT_40;
+         assert(!strcmp(app_shell_item_label(&shell,&model,(unsigned)has_item(APP_ITEM_SET_FPS_LIMIT),value,sizeof(value)),"Limit klatek (domyślny)")&&
+                !strcmp(value,"40 kl./s"));
+         focus_item(APP_ITEM_SET_HUD_CORNER);a=press2(NAV_LEFT);
+         assert(a.intents[0].kind==UI_INTENT_PREF_HUD_CORNER&&a.intents[0].value==UI_HUD_BOTTOM_RIGHT);
+         model.prefs.hud_corner=UI_HUD_BOTTOM_RIGHT;a=press2(NAV_ACCEPT);assert(a.intents[0].value==UI_HUD_TOP_LEFT);
+         app_shell_item_label(&shell,&model,(unsigned)has_item(APP_ITEM_SET_HUD_CORNER),value,sizeof(value));assert(!strcmp(value,"Prawy dolny"));
+         focus_item(APP_ITEM_SET_HUD_SIZE);a=press2(NAV_ACCEPT);assert(a.intents[0].kind==UI_INTENT_PREF_HUD_SIZE&&a.intents[0].value==1);
+         app_shell_item_label(&shell,&model,(unsigned)has_item(APP_ITEM_SET_HUD_SIZE),value,sizeof(value));assert(!strcmp(value,"Duży (128 px)"));
+         model=keep;tick2(0,1);nav_focus(&n,0);}
         a=press2(NAV_ACCEPT);assert(a.settings_tile==1&&n.view==NAV_SETTINGS);
         a=press2(NAV_RIGHT);assert(a.settings_tile==1&&n.exit_choice==0);
         a=press2(NAV_LEFT);assert(a.settings_tile==-1);
@@ -512,11 +532,12 @@ int main(int argc,char **argv)
         model.prefs.sounds_off=1;tick2(0,1);app_shell_item_label(&shell,&model,15,value,sizeof(value));assert(!strcmp(value,"Wyłączone"));
         a=press2(NAV_RIGHT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_SOUNDS&&a.intents[0].value==1&&a.sound==APP_SOUND_NONE);
         model.prefs.sounds_off=0;
-        a=press2(NAV_DOWN);assert(n.exit_choice==16&&a.sound==APP_SOUND_MOVE);
-        assert(!strcmp(app_shell_item_label(&shell,&model,16,value,sizeof(value)),"Wersja aplikacji")&&!strcmp(value,"0.0.0-dev (build host)"));
+        a=press2(NAV_DOWN);assert(n.exit_choice==16&&a.sound==APP_SOUND_MOVE);   /* runtime .37: the frame limit and overlay rows */
+        press2(NAV_DOWN);press2(NAV_DOWN);press2(NAV_DOWN);assert(n.exit_choice==19);
+        assert(!strcmp(app_shell_item_label(&shell,&model,19,value,sizeof(value)),"Wersja aplikacji")&&!strcmp(value,"0.0.0-dev (build host)"));
         a=press2(NAV_ACCEPT);assert(!a.intent_count&&n.view==NAV_SETTINGS);a=press2(NAV_RIGHT);assert(!a.intent_count);
         a=press2(NAV_DOWN);assert(n.exit_choice==0&&a.sound==APP_SOUND_MOVE);   /* the list wraps: a move, with its sound */
-        press2(NAV_UP);press2(NAV_UP);press2(NAV_UP);assert(n.exit_choice==14);
+        for(int k=0;k<6;++k)press2(NAV_UP);assert(n.exit_choice==14);
         (void)i18n_set_preference("en");
         a=press2(NAV_RIGHT);assert(a.intents[0].value==0);(void)i18n_set_preference(i18n_choice(0));
         app_shell_item_label(&shell,&model,14,value,sizeof(value));assert(!strcmp(value,"System (English)"));   /* English console */
@@ -1653,6 +1674,24 @@ int main(int argc,char **argv)
         model.runtime_caps&=~UI_RUNTIME_CAP_CHILD_PROCESSES;tick2(0,1);
         assert(app_shell_list_count(&shell,&n,&model)==APP_RT_ROWS+7&&app_shell_runtime_logical(&model,at+5)==APP_RT_DXVK);   /* alone */
         model.runtime_caps&=~UI_RUNTIME_CAP_DXVK3;tick2(0,1);
+        /* Runtime .37 (hud): "Limit klatek" right after "Wyjście 120 Hz"; Domyślny (Ustawienia's value) / Bez limitu / 30 / 40 only
+         * with 120 Hz output / 60; "Nakładka wydajności: Włączona" says it draws over every API. */
+        model.runtime_caps|=UI_RUNTIME_CAP_HUD;tick2(0,1);
+        assert(app_shell_list_count(&shell,&n,&model)==APP_RT_ROWS+7&&app_shell_runtime_logical(&model,at+1)==APP_RT_REFRESH&&
+               app_shell_runtime_logical(&model,at+2)==APP_RT_FPS_LIMIT&&app_shell_runtime_logical(&model,at+3)==APP_RT_OVERLAY);
+        model.prefs.fps_limit=UI_FPS_LIMIT_30;
+        assert(!strcmp(app_shell_runtime_row(&model,APP_RT_FPS_LIMIT,v,sizeof(v)),"Limit klatek")&&!strcmp(v,"Domyślny (30 kl./s)"));
+        p->refresh=0;nav_focus(&n,at+2);a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_FPS_LIMIT,GAME_FPS_LIMIT_OFF));
+        p->fps_limit=GAME_FPS_LIMIT_30;a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_FPS_LIMIT,GAME_FPS_LIMIT_60));   /* 40 skipped at 60 Hz */
+        a=press2(NAV_SQUARE);assert(!a.intent_count);
+        p->refresh=GAME_REFRESH_120;a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_FPS_LIMIT,GAME_FPS_LIMIT_40));
+        p->fps_limit=GAME_FPS_LIMIT_GLOBAL;a=press2(NAV_LEFT);assert(PSET(UI_PFIELD_FPS_LIMIT,GAME_FPS_LIMIT_60));
+        p->fps_limit=GAME_FPS_LIMIT_40;app_shell_runtime_row(&model,APP_RT_FPS_LIMIT,v,sizeof(v));assert(!strcmp(v,"40 kl./s"));
+        assert(app_shell_fps_limit_next(GAME_FPS_LIMIT_60,0,0)==GAME_FPS_LIMIT_GLOBAL&&app_shell_fps_limit_next(GAME_FPS_LIMIT_60,0,1)==GAME_FPS_LIMIT_30&&
+               app_shell_fps_limit_next(GAME_FPS_LIMIT_60,1,1)==GAME_FPS_LIMIT_40&&app_shell_fps_limit_next(200,0,0)==GAME_FPS_LIMIT_OFF);
+        p->show_fps=GAME_FPS_ON;app_shell_runtime_row(&model,APP_RT_FPS,v,sizeof(v));assert(!strcmp(v,"Włączona (każde API)"));
+        model.runtime_caps&=~UI_RUNTIME_CAP_HUD;app_shell_runtime_row(&model,APP_RT_FPS,v,sizeof(v));assert(!strcmp(v,"FPS"));
+        p->show_fps=0;p->fps_limit=GAME_FPS_LIMIT_GLOBAL;p->refresh=0;model.prefs.fps_limit=0;tick2(0,1);
         nav_focus(&n,APP_RT_CPU);p->arch=64;a=press2(NAV_ACCEPT);assert(a.notice==UI_NOTICE_UNAVAILABLE);   /* earlier rows unchanged */
     }else if(scenario==91){
         /* Night 2026-11-15 L3 (docs/GAME_PRESETS.md): "Moje presety" row of "Profil gry" only with the op; its menus stay inside

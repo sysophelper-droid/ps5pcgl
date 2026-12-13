@@ -2183,7 +2183,7 @@ class GameLaunchTests(unittest.TestCase):
         self.runtime(caps=('return', 'exit', 'stick_keys', 'library128', 'deadzone'), version='0.2.0-ps5steam.4')
         self.install()
         self.assertEqual(self.run_launch()['prepare']['rc'], 0)
-        want = dict(players=2, audio=1, refresh=1, overlay=2, guard=1, no_frame=2, children=1, dxvk=3)
+        want = dict(players=2, audio=1, refresh=1, overlay=2, guard=1, no_frame=2, children=1, dxvk=3, d3dx=2, fps_limit=3)
         r = self.h('edit', game=self.game, release=0, controls=0, **want)
         self.assertEqual((r['rc'], {k: r['profile'][k] for k in want}), (0, want), r)
         # a launch-side update (detection, session) keeps the editor's values
@@ -2191,9 +2191,62 @@ class GameLaunchTests(unittest.TestCase):
         p = self.h('edit', game=self.game, release=0, controls=0)['profile']
         self.assertEqual({k: p[k] for k in want}, want, p)
         # back to the defaults
-        back = dict(players=0, audio=0, refresh=0, overlay=0, guard=0, no_frame=0, children=0, dxvk=0)
+        back = dict(players=0, audio=0, refresh=0, overlay=0, guard=0, no_frame=0, children=0, dxvk=0, d3dx=0, fps_limit=0)
         p = self.h('edit', game=self.game, release=0, controls=0, **back)['profile']
         self.assertEqual({k: p[k] for k in back}, back, p)
+
+    def test_runtime_37_performance_overlay_and_frame_limit(self):
+        """Runtime .37 (capability hud, docs/PERF_OVERLAY.md, docs/RUNTIME_37.md section 0): "Nakładka wydajności: Włączona" is the
+        title's overlay on VideoOut's second cursor ([hud] in Ustawienia's corner and size, DXVK's counter off) for every API;
+        "Rozszerzona" keeps DXVK's HUD where DXVK draws and is the cursor overlay elsewhere. "Limit klatek": the profile's, or
+        Ustawienia's for "Domyślny"; 40 only with 120 Hz output; the fork's parser takes the profile. A runtime without hud gets
+        none of it (the counter and no limit, as before)."""
+        caps = ('return', 'exit', 'stick_keys', 'library128', 'deadzone', 'refresh_120', 'hud')
+        self.runtime(caps=caps, version='0.2.0-ps5steam.37')
+        self.install()
+        fork_ok = lambda: self.assertEqual(self.contract('profile', self.work / 'prospero/profiles/steam-220.profile',
+                                                         self.work / 'prospero/input', fork=True)['status'], PW_OK)
+        for graphics in (1, 2, 3):   # DXVK, OpenGL (Zink), GDI
+            with self.subTest(graphics=graphics):
+                self.assertEqual(self.h('override', show_fps=1, graphics=graphics)['rc'], 0)
+                r = self.run_launch(hudcorner=2, hudsmall=1)
+                text = self.profile_text()
+                self.assertEqual((r['prepare']['rc'], r['prepare']['overlay']), (0, 3), r)
+                self.assertIn('show_fps = false\n', text); self.assertNotIn('DXVK_HUD', text)
+                self.assertIn('\n[hud]\nshow = on\ncorner = bottom_left\nsize = 1\n', text)
+                fork_ok()
+        r = self.run_launch(hudcorner=1)
+        self.assertIn('\n[hud]\nshow = on\ncorner = top_right\nsize = 2\n', self.profile_text())
+        self.assertEqual(self.h('override', show_fps=2, graphics=1)['rc'], 0)   # Rozszerzona with DXVK: its HUD, no [hud]
+        r = self.run_launch()
+        text = self.profile_text()
+        self.assertEqual(r['prepare']['overlay'], 2); self.assertIn('env = DXVK_HUD=fps,frametimes,memory,gpuload\n', text)
+        self.assertNotIn('[hud]', text); fork_ok()
+        self.assertEqual(self.h('override', graphics=2)['rc'], 0)              # Rozszerzona elsewhere: the cursor overlay
+        r = self.run_launch()
+        self.assertEqual(r['prepare']['overlay'], 3); self.assertIn('[hud]\nshow = on\n', self.profile_text())
+        self.assertEqual(self.h('override', show_fps=0, graphics=1)['rc'], 0)
+        r = self.run_launch()
+        self.assertEqual(r['prepare']['overlay'], 0); self.assertNotIn('[hud]', self.profile_text())
+        # "Limit klatek": GLOBAL takes Ustawienia's (GAME_FPS_LIMIT_*: 1 off, 2 30, 3 40, 4 60), the profile's own wins
+        for profile, default, refresh, line, dropped in ((0, 0, 0, None, 0), (0, 2, 0, 30, 0), (4, 2, 0, 60, 0), (1, 4, 0, None, 0),
+                                                        (3, 0, 0, None, 1), (0, 3, 0, None, 1), (3, 0, 1, 40, 0), (0, 3, 1, 40, 0)):
+            with self.subTest(profile=profile, default=default, refresh=refresh):
+                self.assertEqual(self.h('override', fps_limit=profile, refresh=refresh)['rc'], 0)
+                r = self.run_launch(fpsdefault=default)
+                text = self.profile_text()
+                self.assertEqual((r['prepare']['rc'], r['prepare']['fps_limit'], r['prepare']['fps_limit_dropped']),
+                                 (0, line or 0, dropped), r)
+                if line: self.assertIn('fps_limit = %d\n' % line, text)
+                else: self.assertNotIn('fps_limit', text)
+                fork_ok()
+        # a runtime without hud (.36): the runtime's counter, no limit (an older parser refuses both keys)
+        self.runtime(caps=('return', 'exit', 'stick_keys', 'library128', 'deadzone', 'refresh_120'), version='0.2.0-ps5steam.36')
+        self.assertEqual(self.h('override', show_fps=1, fps_limit=2, refresh=0)['rc'], 0)
+        r = self.run_launch(hudcorner=3)
+        text = self.profile_text()
+        self.assertEqual((r['prepare']['overlay'], r['prepare']['fps_limit'], r['prepare']['fps_limit_dropped']), (1, 0, 1), r)
+        self.assertIn('show_fps = true\n', text); self.assertNotIn('[hud]', text); self.assertNotIn('fps_limit', text)
 
     def test_performance_overlay_extended_is_dxvk_hud_for_dxvk_games(self):
         """"Nakładka wydajności: Rozszerzona" (show_fps byte 2): DXVK's HUD through [debug] env with show_fps = false for

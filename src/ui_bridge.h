@@ -77,6 +77,11 @@
 #define UI_PREFS_FILE "ui-prefs.bin"
 #define UI_PREFS_MAGIC "PS5UIPR1"
 #define UI_PREFS_FILE_SIZE 24u
+/* Runtime .37 (docs/PERF_OVERLAY.md): Ustawienia's frame limit and performance overlay, a file of the same size beside ui-prefs.bin */
+#define UI_PREFS_PERF_FILE "ui-perf.bin"
+#define UI_PREFS_PERF_MAGIC "PS5UIPF1"
+/* ops.perf's value: UI_FPS_LIMIT_* | UI_HUD_* << 4 | hud_small << 8 */
+#define UI_PERF_PACK(fps_limit, corner, small) ((unsigned)(fps_limit) | (unsigned)(corner) << 4 | (unsigned)(small) << 8)
 #define UI_LAUNCH_CLOSE_WAIT_MS 20000u   /* RUNTIME_LAUNCH_CLOSE_WAIT_MS: still running after this = did not start */
 #define UI_CLOUD_START_WAIT_MS 10000u    /* Cloud sync busy (another sync) for longer: the Cloud step fails */
 #define UI_AFTER_CLOUD_RETRY_MS 2000u    /* after a session: retry starting the upload (sign-in pending) */
@@ -244,6 +249,9 @@ typedef struct {
      * name, NULL = console language); called after the preferences load and
      * on every change. */
     void (*language)(void *context, const char *language);
+    /* UI thread (runtime .37, docs/PERF_OVERLAY.md): Ustawienia's "Limit klatek (domyślny)" and the performance overlay's corner and
+     * size for the next launches, packed as UI_PERF_PACK; called after the preferences load and on every change. NULL: none. */
+    void (*perf)(void *context, unsigned packed);
     /* Worker, once at start-up: runtime check and profiles.lst upkeep
      * (game_launch_profiles_cleanup). 0 done, 1 not ready yet (retried after
      * UI_CLEANUP_RETRY_MS), -1 failed (not retried). */
@@ -443,6 +451,9 @@ int ui_favorites_name(const char *steam_id, char out[40]);
  * state is not stored. */
 int ui_prefs_encode(const UiPrefs *prefs, unsigned char out[UI_PREFS_FILE_SIZE]);
 int ui_prefs_decode(const unsigned char *data, size_t size, UiPrefs *prefs);
+/* ui-perf.bin (runtime .37): fps_limit, hud_corner, hud_small only; decode sets only those (0, or -1 with errno and prefs unchanged). */
+int ui_prefs_perf_encode(const UiPrefs *prefs, unsigned char out[UI_PREFS_FILE_SIZE]);
+int ui_prefs_perf_decode(const unsigned char *data, size_t size, UiPrefs *prefs);
 
 /* Console operations (ui_bridge_net.c, interactive builds). images and
  * downloads may be NULL (covers unavailable / install actions disabled).

@@ -11,4 +11,8 @@ int private_store_read(PrivateStore *,const char *name,void *,size_t capacity,si
 /* Atomic, read-back verified replacement, with fsync before publication. */
 int private_store_write(PrivateStore *,const char *name,const void *,size_t size);
 int private_store_remove(PrivateStore *,const char *name);
+/* Identity of a stored file (the same checks as a read): inode, modification time, size. Every write replaces the file
+ * (a new inode, a new time), so a binding to it breaks on any rewrite - also by an older app. 0 found, 1 absent, -1 else. */
+typedef struct {uint64_t inode;int64_t mtime_s;uint32_t mtime_ns;uint64_t size;} PrivateStoreIdentity;
+int private_store_identity(PrivateStore *,const char *name,PrivateStoreIdentity *out);
 #endif

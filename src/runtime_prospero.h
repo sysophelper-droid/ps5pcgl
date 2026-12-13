@@ -56,7 +56,9 @@ enum {
     RUNTIME_CAP_MENU=1u<<4,       /* [display] menu (upstream after v0.2.0) */
     RUNTIME_CAP_LIBRARY128=1u<<5, /* profiles.lst limit 128 instead of 32 */
     RUNTIME_CAP_VKD3D=1u<<6,      /* D3D12 DLLs available to prefixes */
-    RUNTIME_CAP_HUD=1u<<7,        /* cursor-plane HUD (PC5 0008) */
+    RUNTIME_CAP_HUD=1u<<7,        /* cursor-plane HUD (PC5 0008): first declared by runtime .37 (fork 0107, RADV 0016) for [hud] show,
+                                   * corner, size (the performance overlay on VideoOut's second cursor, every renderer) and
+                                   * [display] fps_limit (docs/PERF_OVERLAY.md, docs/RUNTIME_37.md section 0) */
     RUNTIME_CAP_DEADZONE=1u<<8,   /* [input] stick_deadzone, trigger_deadzone (0..50), rumble (0..100): runtime 0.2.0-ps5steam.4
                                    * (names and ranges of Playden's "settings-input-tuning"); before it the title refuses them */
     RUNTIME_CAP_WINE_DEBUG=1u<<9, /* [debug] winedebug = <channels>: the title's own key since v0.2.0
@@ -240,7 +242,14 @@ typedef struct {
      * (runtime_url_text_keys order, "" = the title's English); 0 writes nothing (Wine refuses winebrowser as before). */
     uint8_t url_open;
     char url_text[RUNTIME_URL_TEXTS][RUNTIME_URL_TEXT];
+    /* Runtime .37 (docs/RUNTIME_37.md section 0), only with RUNTIME_CAP_HUD: hud 1 writes [hud] show = on, corner
+     * (RUNTIME_HUD_*) and size (hud_size 1 or 2; 0 = the title's 2); fps_limit 1..RUNTIME_FPS_LIMIT_MAX writes [display]
+     * fps_limit, 0 none. */
+    uint8_t hud,hud_corner,hud_size;
+    uint8_t fps_limit;
 } RuntimeLaunchSpec;
+enum {RUNTIME_HUD_TOP_LEFT,RUNTIME_HUD_TOP_RIGHT,RUNTIME_HUD_BOTTOM_LEFT,RUNTIME_HUD_BOTTOM_RIGHT,RUNTIME_HUD_CORNERS};
+#define RUNTIME_FPS_LIMIT_MAX 240u
 /* Render errors (also diag profile.stage error values). */
 enum {RUNTIME_OK=0,RUNTIME_E_ARGUMENT=1,RUNTIME_E_APPID,RUNTIME_E_NAME,RUNTIME_E_INSTALL_DIR,RUNTIME_E_EXECUTABLE,
       RUNTIME_E_WORKING_DIR,RUNTIME_E_PATH_LONG,RUNTIME_E_ARGUMENTS,RUNTIME_E_DLL_OVERRIDES,RUNTIME_E_ARCH,

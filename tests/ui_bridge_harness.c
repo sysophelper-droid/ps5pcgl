@@ -110,9 +110,20 @@ static char file_name[64];
 static unsigned char prefs_data[64];
 static size_t prefs_size;
 static int prefs_present, prefs_read_errno, prefs_write_fail, prefs_writes;
+/* ui-perf.bin (runtime .37): a third one */
+static unsigned char perf_data[64];
+static size_t perf_size;
+static int perf_present, perf_writes, perf_reads;
 static int fake_read(void *c, const char *name, unsigned char *buffer, size_t capacity, size_t *size)
 {
     (void)c;
+    if (!strcmp(name, UI_PREFS_PERF_FILE)) {
+        ++perf_reads;
+        if (!perf_present) return 1;
+        if (perf_size > capacity) { errno = EFBIG; return -1; }
+        memcpy(buffer, perf_data, perf_size); *size = perf_size;
+        return 0;
+    }
     if (!strcmp(name, UI_PREFS_FILE)) {
         if (prefs_read_errno) { errno = prefs_read_errno; return -1; }
         if (!prefs_present) return 1;
@@ -137,6 +148,12 @@ static int fake_write(void *c, const char *name, const unsigned char *buffer, si
         ++lang_writes;
         if (lang_write_fail || size >= sizeof(lang_file)) { errno = EIO; return -1; }
         memcpy(lang_file, buffer, size); lang_file[size] = 0;
+        return 0;
+    }
+    if (!strcmp(name, UI_PREFS_PERF_FILE)) {
+        ++perf_writes;
+        if (size > sizeof(perf_data)) { errno = EIO; return -1; }
+        memcpy(perf_data, buffer, size); perf_size = size; perf_present = 1;
         return 0;
     }
     if (!strcmp(name, UI_PREFS_FILE)) {
@@ -315,6 +332,8 @@ static int fake_table(void *c, uint32_t *revision, InstallScanEntry *out, unsign
 static int language_calls;
 static char language_seen[32];
 static void fake_language(void *c, const char *language) { (void)c; ++language_calls; snprintf(language_seen, sizeof(language_seen), "%s", language ? language : "(auto)"); }
+static int perf_calls; static unsigned perf_seen = 0xffffu;   /* runtime .37: ops.perf */
+static void fake_perf(void *c, unsigned packed) { (void)c; ++perf_calls; perf_seen = packed; }
 static atomic_int cleanup_calls, cleanup_not_ready;
 static int fake_cleanup(void *c)
 {
@@ -897,7 +916,8 @@ static int app_language(void)
 }
 static int prefs(void)
 {
-    UiPrefs in = {STORAGE_ID_USB(1), UI_RENDERER_CPU, UI_TILES_AFTER_INSTALL, 0, 0, 0, 0, 0, 0, 0}, out;
+    UiPrefs in = {STORAGE_ID_USB(1), UI_RENDERER_CPU, UI_TILES_AFTER_INSTALL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, out;
+    perf_present = 0;
     unsigned char data[UI_PREFS_FILE_SIZE];
     CHECK(!ui_prefs_encode(&in, data) && !memcmp(data, UI_PREFS_MAGIC, 8), 200);
     CHECK(!ui_prefs_decode(data, sizeof(data), &out) && out.default_target == STORAGE_ID_USB(1) && out.renderer == UI_RENDERER_CPU &&
@@ -990,6 +1010,35 @@ static int prefs(void)
             CHECK(ui_prefs_decode(data, sizeof(data), &out) && errno == EINVAL, 2866);
         }
     }
+    {   /* runtime .37 (docs/PERF_OVERLAY.md): the frame limit and the overlay never in ui-prefs.bin (still version 1-7, which the previous
+         * app reads) but in ui-perf.bin; decoding it sets only those three */
+        UiPrefs perf = in; perf.fps_limit = UI_FPS_LIMIT_40; perf.hud_corner = UI_HUD_BOTTOM_RIGHT; perf.hud_small = 1;
+        CHECK(!ui_prefs_encode(&perf, data) && get_u32(data + 8) == 1 && data[16] == UI_RENDERER_CPU && data[17] == UI_TILES_AFTER_INSTALL, 2870);
+        CHECK(!ui_prefs_decode(data, sizeof(data), &out) && !out.fps_limit && !out.hud_corner && !out.hud_small, 2871);
+        CHECK(!ui_prefs_perf_encode(&perf, data) && !memcmp(data, UI_PREFS_PERF_MAGIC, 8) && get_u32(data + 8) == 1 && data[12] == UI_FPS_LIMIT_40 &&
+              data[13] == UI_HUD_BOTTOM_RIGHT && data[14] == 1 && !data[15] && !data[19], 2872);
+        UiPrefs onto = in; onto.update_test = 1; onto.language = 3;
+        CHECK(!ui_prefs_perf_decode(data, sizeof(data), &onto) && onto.fps_limit == UI_FPS_LIMIT_40 && onto.hud_corner == UI_HUD_BOTTOM_RIGHT &&
+              onto.hud_small == 1 && onto.update_test == 1 && onto.language == 3 && onto.renderer == UI_RENDERER_CPU, 2873);
+        UiPrefs keep = in;
+        unsigned char bad[UI_PREFS_FILE_SIZE];
+        for (int k = 0; k < 7; ++k) {   /* corrupt, newer, short, foreign: refused, nothing set */
+            memcpy(bad, data, sizeof(bad));
+            size_t n = sizeof(bad);
+            if (k == 0) bad[12] = UI_FPS_LIMIT_PREF_COUNT; else if (k == 1) bad[13] = UI_HUD_PREF_COUNT; else if (k == 2) bad[14] = 2;
+            else if (k == 3) bad[17] = 1; else if (k == 4) bad[8] = 2; else if (k == 5) n = 23; else memcpy(bad, UI_PREFS_MAGIC, 8);
+            if (k <= 4) {   /* a valid CRC: the field itself is refused */
+                uint32_t c = 0xffffffffu;
+                for (int i = 0; i < 20; ++i) { c ^= bad[i]; for (int t = 0; t < 8; ++t) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u))); }
+                c = ~c; bad[20] = (unsigned char)c; bad[21] = (unsigned char)(c >> 8); bad[22] = (unsigned char)(c >> 16); bad[23] = (unsigned char)(c >> 24);
+            }
+            CHECK(ui_prefs_perf_decode(bad, n, &keep) && errno == (k == 4 ? ENOTSUP : EINVAL) && !keep.fps_limit && !keep.hud_corner && !keep.hud_small, 2874);
+        }
+        bad[0] = 0; memcpy(bad, data, sizeof(bad)); bad[20] ^= 1; CHECK(ui_prefs_perf_decode(bad, sizeof(bad), &keep) && errno == EINVAL, 2878);
+        perf.fps_limit = UI_FPS_LIMIT_PREF_COUNT; CHECK(ui_prefs_perf_encode(&perf, data) && errno == EINVAL, 2875);
+        perf.fps_limit = 0; perf.hud_corner = UI_HUD_PREF_COUNT; CHECK(ui_prefs_perf_encode(&perf, data) && errno == EINVAL, 2876);
+        perf.hud_corner = 0; perf.hud_small = 2; CHECK(ui_prefs_perf_encode(&perf, data) && errno == EINVAL, 2877);
+    }
     {   /* item 7: version 3 only with "Synchronizuj biblioteki przy starcie" on (byte 19); v1/v2 files load with it off */
         UiPrefs sync = in; sync.sync_start = 1;
         CHECK(!ui_prefs_encode(&sync, data) && get_u32(data + 8) == 3 && data[19] == 1, 229);
@@ -1073,7 +1122,7 @@ static int wave4(void)
     targets(); prefs_present = 0; prefs_writes = 0; detail_size = 0;
     memset(installed, 0, sizeof(installed)); installed_count = 0;
     UiBridgeOps o = ops();
-    o.install_table = fake_table; o.language = fake_language; o.launch_cleanup = fake_cleanup;
+    o.install_table = fake_table; o.language = fake_language; o.launch_cleanup = fake_cleanup; o.perf = fake_perf; perf_calls = 0;
     table_ready = 0; table_calls = table_copies = 0; atomic_store(&scan_calls, 0); language_calls = 0;
     atomic_store(&cleanup_calls, 0); atomic_store(&cleanup_not_ready, 2);
     UiBridge *b = ui_bridge_create(&o);
@@ -1136,13 +1185,50 @@ static int wave4(void)
     CHECK(prefs_writes == 1 && prefs_data[8] == 2 && prefs_data[18] == 1 && language_calls == 2, 417);
     lang.value = UI_LANGUAGE_CHOICES; CHECK(ui_bridge_intent(b, &lang, clock_ms) == -1 && errno == EINVAL, 418);
     ui_bridge_destroy(b);
-    language_calls = 0;
+    language_calls = 0; perf_calls = 0;
     b = ui_bridge_create(&o);
     m = settle(b, 0, 12, 0);
     CHECK(language_calls == 1 && !strcmp(language_seen, "polish") && m->prefs.language == 1, 419);
     lang.value = 0; CHECK(!ui_bridge_intent(b, &lang, clock_ms) && !strcmp(language_seen, "(auto)"), 420);
     m = settle(b, 0, 12, 0);
     CHECK(prefs_data[8] == 1 && prefs_data[18] == 0, 421);                   /* automatic: older builds read the file again */
+    /* runtime .37 (docs/PERF_OVERLAY.md): Ustawienia's frame limit and overlay corner/size reach the launches (ops.perf) once the
+     * preferences are known and on every change, saved in ui-perf.bin alone - ui-prefs.bin stays the file the previous app reads */
+    CHECK(perf_calls == 1 && perf_seen == 0 && perf_reads >= 1, 430);
+    int before = prefs_writes; unsigned char kept[UI_PREFS_FILE_SIZE]; memcpy(kept, prefs_data, sizeof(kept));
+    UiIntent fps = {UI_INTENT_PREF_FPS_LIMIT, 0, UI_FPS_LIMIT_30}, corner = {UI_INTENT_PREF_HUD_CORNER, 0, UI_HUD_TOP_RIGHT},
+             size = {UI_INTENT_PREF_HUD_SIZE, 0, 1};
+    CHECK(!ui_bridge_intent(b, &fps, clock_ms) && perf_calls == 2 && perf_seen == UI_PERF_PACK(UI_FPS_LIMIT_30, 0, 0), 431);
+    CHECK(!ui_bridge_intent(b, &corner, clock_ms) && !ui_bridge_intent(b, &size, clock_ms) &&
+          perf_seen == UI_PERF_PACK(UI_FPS_LIMIT_30, UI_HUD_TOP_RIGHT, 1) && ui_bridge_model(b)->prefs.hud_small == 1, 432);
+    m = settle(b, 0, 12, 0);
+    UiPrefs back; memset(&back, 0, sizeof(back));
+    CHECK(perf_writes >= 1 && prefs_writes == before && !memcmp(kept, prefs_data, sizeof(kept)) &&
+          !ui_prefs_perf_decode(perf_data, perf_size, &back) && back.fps_limit == UI_FPS_LIMIT_30 && back.hud_corner == UI_HUD_TOP_RIGHT &&
+          back.hud_small == 1, 433);
+    fps.value = UI_FPS_LIMIT_PREF_COUNT; corner.value = UI_HUD_PREF_COUNT; size.value = 2;
+    CHECK(ui_bridge_intent(b, &fps, clock_ms) == -1 && errno == EINVAL && ui_bridge_intent(b, &corner, clock_ms) == -1 &&
+          ui_bridge_intent(b, &size, clock_ms) == -1 && perf_calls == 4, 434);
+    ui_bridge_destroy(b);
+    /* the next start reads them back from ui-perf.bin; an older app's ui-prefs.bin save leaves them */
+    perf_calls = 0;
+    b = ui_bridge_create(&o);
+    m = settle(b, 0, 12, 0);
+    CHECK(m->prefs.fps_limit == UI_FPS_LIMIT_30 && m->prefs.hud_corner == UI_HUD_TOP_RIGHT && m->prefs.hud_small == 1 &&
+          perf_seen == UI_PERF_PACK(UI_FPS_LIMIT_30, UI_HUD_TOP_RIGHT, 1) && m->prefs.state == UI_PREFS_LOADED, 435);
+    fps.value = 0; corner.value = 0; size.value = 0;
+    CHECK(!ui_bridge_intent(b, &fps, clock_ms) && !ui_bridge_intent(b, &corner, clock_ms) && !ui_bridge_intent(b, &size, clock_ms) &&
+          perf_seen == 0, 436);
+    m = settle(b, 0, 12, 0);
+    memset(&back, 0x55, sizeof(back));
+    CHECK(!ui_prefs_perf_decode(perf_data, perf_size, &back) && !back.fps_limit && !back.hud_corner && !back.hud_small, 437);
+    /* a corrupt ui-perf.bin: the defaults, the settings still writable */
+    ui_bridge_destroy(b);
+    perf_data[12] = 0x7f;
+    b = ui_bridge_create(&o);
+    m = settle(b, 0, 12, 0);
+    CHECK(m->prefs.state == UI_PREFS_LOADED && !m->prefs.fps_limit && m->prefs.language == 0, 438);
+    perf_present = 0;
     ui_bridge_destroy(b);
     /* a newer preferences file: read-only, automatic language */
     prefs_data[8] = 8; language_calls = 0;   /* v3 sync (item 7), v4 SteamGridDB covers (2026-10-29), v5 DLC tab (2026-10-30), v6 sounds, v7 test channel */

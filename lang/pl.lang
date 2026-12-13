@@ -1598,6 +1598,52 @@ app.update.notice.failed = Aktualizacja aplikacji nie powiodła się — szczeg�
 app.update.notice.restart_required = Gry ruszą po ponownym uruchomieniu aplikacji
 app.update.notice.changed = Wersja do instalacji się zmieniła — sprawdź pytanie jeszcze raz
 
+# ---------- perf / fps: nakładka wydajności i limit klatek, runtime .37 (docs/PERF_OVERLAY.md; src/app_shell.c, ui_screens_system.c) ----------
+# Ustawienia: etykiety wierszy (wartości w buforze 64 B)
+@max = 63
+perf.row.corner = Nakładka wydajności: róg
+@max = 63
+perf.row.size = Nakładka wydajności: rozmiar
+@max = 63
+perf.corner.top_left = Lewy górny
+@max = 63
+perf.corner.top_right = Prawy górny
+@max = 63
+perf.corner.bottom_left = Lewy dolny
+@max = 63
+perf.corner.bottom_right = Prawy dolny
+@max = 63
+perf.size.small = Mały (64 px)
+@max = 63
+perf.size.large = Duży (128 px)
+# Opcje runtime > "Nakładka wydajności": wartość "Włączona" przy runtime z nakładką na płaszczyźnie kursora
+@max = 63
+perf.value.on = Włączona (każde API)
+perf.help.corner = Róg obrazu, w którym gra pokazuje nakładkę wydajności (Opcje runtime gry > Nakładka wydajności: Włączona).
+perf.help.size = Duży: obraz nakładki powiększony dwukrotnie przez wyświetlacz (128 px), czytelny na telewizorze. Mały: 64 px.
+perf.help.settings_extra = Nakładka pokazuje FPS, czas klatki, CPU, GPU, pamięć i temperatury; wartość, której PS5 nie podaje, to "—". Działa z runtime'em 0.2.0-ps5steam.37 lub nowszym.
+perf.help.row = Włączona: FPS, czas klatki, obciążenie CPU i GPU, pamięć gry i temperatury na płaszczyźnie kursora — z każdym API (DXVK, VKD3D, OpenGL, GDI), bez kosztu dla gry. Brak danych = "—". Rozszerzona: HUD DXVK (Direct3D 8–11). Róg i rozmiar: Ustawienia.
+perf.note.extended = Ta gra nie rysuje przez DXVK: Rozszerzona pokaże nakładkę z płaszczyzny kursora.
+@max = 63
+fps.row.limit = Limit klatek
+@max = 63
+fps.row.default = Limit klatek (domyślny)
+@max = 63
+fps.value.off = Bez limitu
+@max = 63
+fps.value.30 = 30 kl./s
+@max = 63
+fps.value.40 = 40 kl./s
+@max = 63
+fps.value.60 = 60 kl./s
+# {value} = fps.value.* z Ustawień
+@max = 63
+fps.value.global = Domyślny ({value})
+fps.help.row = Najwyżej tyle klatek na sekundę — dla każdego API: klatki Vulkan co któryś vblank (30 przy 60 Hz: co drugi), gry GDI w tytule. Mniej grzania i równiejszy obraz. 40 kl./s tylko przy wyjściu 120 Hz. Domyślny: wartość z Ustawień.
+fps.help.default = Limit klatek dla gier, których profil ma "Domyślny". Gra może ustawić własny w Opcjach runtime.
+fps.help.default_extra = 40 kl./s działa tylko w grach z wyjściem 120 Hz; w pozostałych gra działa bez limitu. Wymaga runtime'u 0.2.0-ps5steam.37 lub nowszego.
+fps.note.needs_120 = 40 kl./s wymaga wyjścia 120 Hz tej gry — bez niego gra działa bez limitu.
+
 # ---------- runtime.fetch: Ustawienia > „Runtime” i pobieranie runtime'u przed grą (src/system_update.c, runtime_fetch.c) ----------
 # Etykieta wiersza Ustawień i tytuł jego menu
 runtime.fetch.row = Runtime

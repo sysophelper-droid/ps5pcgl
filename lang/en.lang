@@ -1287,6 +1287,33 @@ app.update.notice.failed = The app update failed — see Settings
 app.update.notice.restart_required = Games start after the app restarts
 app.update.notice.changed = The version to install changed — check the question again
 
+# ---------- perf / fps ----------
+perf.row.corner = Performance overlay: corner
+perf.row.size = Performance overlay: size
+perf.corner.top_left = Top left
+perf.corner.top_right = Top right
+perf.corner.bottom_left = Bottom left
+perf.corner.bottom_right = Bottom right
+perf.size.small = Small (64 px)
+perf.size.large = Large (128 px)
+perf.value.on = On (every API)
+perf.help.corner = The corner of the picture where a game shows the performance overlay (game's Runtime options > Performance overlay: On).
+perf.help.size = Large: the overlay's image doubled by the display (128 px), readable on a TV. Small: 64 px.
+perf.help.settings_extra = The overlay shows FPS, frame time, CPU, GPU, memory and temperatures; a value the PS5 does not give is "—". Needs runtime 0.2.0-ps5steam.37 or newer.
+perf.help.row = On: FPS, frame time, CPU and GPU load, the game's memory and temperatures on the cursor plane — with every API (DXVK, VKD3D, OpenGL, GDI), at no cost to the game. No data = "—". Extended: DXVK's HUD (Direct3D 8–11). Corner and size: Settings.
+perf.note.extended = This game does not draw through DXVK: Extended shows the cursor-plane overlay.
+fps.row.limit = Frame limit
+fps.row.default = Frame limit (default)
+fps.value.off = No limit
+fps.value.30 = 30 fps
+fps.value.40 = 40 fps
+fps.value.60 = 60 fps
+fps.value.global = Default ({value})
+fps.help.row = At most this many frames a second — for every API: Vulkan frames on every Nth vblank (30 at 60 Hz: every second one), GDI games in the title. Less heat and a steadier picture. 40 fps only with 120 Hz output. Default: the value from Settings.
+fps.help.default = The frame limit of games whose profile says "Default". A game can set its own in Runtime options.
+fps.help.default_extra = 40 fps works only in games with 120 Hz output; others run without a limit. Needs runtime 0.2.0-ps5steam.37 or newer.
+fps.note.needs_120 = 40 fps needs this game's 120 Hz output — without it the game runs without a limit.
+
 # ---------- runtime.fetch: Settings > "Runtime" and the runtime download before a game (src/system_update.c, runtime_fetch.c) ----------
 runtime.fetch.row = Runtime
 runtime.fetch.value.ready = {version} · ready

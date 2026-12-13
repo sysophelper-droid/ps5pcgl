@@ -1,0 +1,322 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 13 Dec 2026 18:00:00 +0100
+Subject: [PATCH] wsi/videoout: A game's frames held to PW_FPS_LIMIT a second
+
+PS5 PC Game Launcher's frame limit (a game's [display] fps_limit, 30, 40
+or 60) is one place for every renderer that presents through VideoOut:
+DXVK, VKD3D-Proton and Zink. DXVK's own dxgi.maxFrameRate covered only
+Direct3D 8-11, and only through a [debug] env line.
+
+The flip thread waits before it submits a flip, with the lock free, so
+the present queue fills and the game's next acquire waits as well. Where
+the rate divides the refresh (30 at 59.94 Hz: every second vblank; 30,
+40 or 60 at 119.88 Hz: every fourth, third or second) it sleeps until
+half a period before the vblank after which the flip is due, waits for
+that vblank and submits, so the flip shows N vblanks after the one
+before. The first flip waits for a vblank as well, so the phase is known
+from the start; a flip whose frame came after its vblank goes at once,
+and the next is due N periods after the vblank it shows on, by the
+phase of the last vblank waited for, so the interval holds on start and
+after a stall. Any other rate, 40 at 59.94 Hz, is paced by the clock
+alone. A rate of the refresh or more limits nothing (FIFO flips once a
+vblank anyway), nor does an unset or malformed variable. The rules are
+in wsi_common_videoout_limit.h, apart from the backend, for a host test;
+one log line says the limit taken. CPU frames (wsi_videoout_show_tiled)
+are not limited.
+
+The title drains VideoOut's flips before it leaves (pw_videoout_quiesce
+in libvulkan.prx; a process replaced with a flip on its way stayed at
+the system's "Closing" screen). A flip held by the limit, up to a second,
+was not yet a flip VideoOut had pending, so the drain could end before
+it was submitted. wsi_videoout_stop_flips, which the drain calls on each
+poll and which takes no lock: from its first call the flip thread
+submits no flip - a present waiting for its frame or held by the limit
+is dropped, the wait sleeps in 2 ms slices so a stop ends it - and it
+answers true while the flip thread still holds a present between its
+frame's fence and its submit, so the drain waits for that as well.
+
+Written for PS5 PC Game Launcher as RADV patch 0016 (MIT, as Mesa).
+---
+ src/vulkan/wsi/wsi_common_videoout.c       |  73 +++++++++-
+ src/vulkan/wsi/wsi_common_videoout_limit.h | 150 +++++++++++++++++++++
+ 2 files changed, 220 insertions(+), 3 deletions(-)
+ create mode 100644 src/vulkan/wsi/wsi_common_videoout_limit.h
+
+diff --git a/src/vulkan/wsi/wsi_common_videoout.c b/src/vulkan/wsi/wsi_common_videoout.c
+index b239715..fbfec10 100644
+--- a/src/vulkan/wsi/wsi_common_videoout.c
++++ b/src/vulkan/wsi/wsi_common_videoout.c
+@@ -74,6 +74,7 @@
+ #include "vk_util.h"
+ #include "wsi_common_entrypoints.h"
+ #include "wsi_common_private.h"
++#include "wsi_common_videoout_limit.h"
+ #include "wsi_common_videoout_scale.h"
+ #include "wsi_common_videoout_takeover.h"
+ 
+@@ -294,6 +295,14 @@ struct wsi_videoout_output {
+    /* The takeover rules in force (WSI_VIDEOOUT_RULE_*, wsi_common_videoout_takeover.h): all of them
+     * but those whose way back the environment asked for, read once. */
+    unsigned rules;
++   /* PS5 PC Game Launcher: the frame limit of PW_FPS_LIMIT (wsi_common_videoout_limit.h), set once the display is
++    * open and its rate known; the flip thread's own. */
++   struct wsi_videoout_limit limit;
++   /* PS5 PC Game Launcher: set once the title drains the display before it leaves (wsi_videoout_stop_flips): no flip
++    * is submitted from then on. held: the flip thread has a present between its frame's fence and its submit. Both
++    * atomic, read and written without the lock, which a thread Wine ended may still hold. */
++   bool stopping, held;
++   uint32_t dropped;   /* flips not submitted after the stop; under the lock */
+ 
+    /* The flip thread and its queue. */
+    bool thread_started;
+@@ -508,6 +517,22 @@ videoout_open_locked(void)
+    } else {
+       fprintf(stderr, "wsi/videoout: 120 Hz output not asked for; presenting at 59.94 Hz\n");
+    }
++   /* PS5 PC Game Launcher: PW_FPS_LIMIT (a game's [display] fps_limit) holds the flips to that many a second. */
++   const char *const asked = getenv("PW_FPS_LIMIT");
++   if (asked && *asked) {
++      const uint32_t fps = wsi_videoout_limit_parse(asked);
++      wsi_videoout_limit_init(&out->limit, fps,
++                              out->high_frame_rate ? VIDEOOUT_HIGH_REFRESH_MILLIHERTZ : VIDEOOUT_REFRESH_MILLIHERTZ);
++      if (out->limit.mode == WSI_VIDEOOUT_LIMIT_VBLANK)
++         fprintf(stderr, "wsi/videoout: frames limited to %u a second: a flip every %u vblanks\n", fps,
++                 out->limit.vblanks);
++      else if (out->limit.mode == WSI_VIDEOOUT_LIMIT_CLOCK)
++         fprintf(stderr, "wsi/videoout: frames limited to %u a second: a flip every %.3f ms by the clock\n", fps,
++                 (double)out->limit.interval_ns / 1e6);
++      else
++         fprintf(stderr, "wsi/videoout: PW_FPS_LIMIT=%s limits nothing at %s Hz\n", fps ? asked : "-",
++                 out->high_frame_rate ? "119.88" : "59.94");
++   }
+    return true;
+ }
+ 
+@@ -655,11 +680,40 @@ videoout_flip_thread(void *data)
+       wsi->WaitForFences(chain->base.device, 1, &present.fence, VK_TRUE, UINT64_MAX);
+       __atomic_store_n(&out->fence_wait_ns, 0, __ATOMIC_RELAXED);
+ 
++      /* PS5 PC Game Launcher: held until the flip is submitted or dropped, so the title's drain before it leaves waits
++       * for it (wsi_videoout_stop_flips); a stop seen after this is the drain's, which then waits for held to clear. */
++      __atomic_store_n(&out->held, true, __ATOMIC_SEQ_CST);
++      bool stopped = __atomic_load_n(&out->stopping, __ATOMIC_SEQ_CST);
++
++      /* PS5 PC Game Launcher: the frame limit waits here, the lock free, so the queue fills and the game waits too;
++       * in slices of at most WSI_VIDEOOUT_LIMIT_SLICE_NS, so a stop ends the wait. */
++      uint64_t vblank_ns = 0;
++      if (out->limit.mode != WSI_VIDEOOUT_LIMIT_OFF && !stopped) {
++         for (uint64_t sleep_ns; !stopped && (sleep_ns = wsi_videoout_limit_sleep_ns(&out->limit, os_time_get_nano()));
++              stopped = __atomic_load_n(&out->stopping, __ATOMIC_SEQ_CST))
++            os_time_sleep((int64_t)(MIN2(sleep_ns, WSI_VIDEOOUT_LIMIT_SLICE_NS) / 1000u));
++         if (!stopped && wsi_videoout_limit_wait_vblank(&out->limit, os_time_get_nano()) &&
++             sceVideoOutWaitVblank(out->handle) == 0)
++            vblank_ns = os_time_get_nano();
++         stopped = __atomic_load_n(&out->stopping, __ATOMIC_SEQ_CST);
++      }
++      /* Dropped: nothing more to wait for, even if the lock below is never free again. */
++      if (stopped)
++         __atomic_store_n(&out->held, false, __ATOMIC_SEQ_CST);
++
+       mtx_lock(&out->lock);
++      stopped = stopped || __atomic_load_n(&out->stopping, __ATOMIC_SEQ_CST);
+       const int64_t argument = out->flip_argument + 1;
+-      const int result = sceVideoOutSubmitFlip(out->handle, (int32_t)present.buffer, PS5_VIDEO_OUT_FLIP_VSYNC,
+-                                               argument);
+-      if (result == 0) {
++      const uint64_t submit_ns = os_time_get_nano();
++      const int result = stopped ? -1 : sceVideoOutSubmitFlip(out->handle, (int32_t)present.buffer,
++                                                              PS5_VIDEO_OUT_FLIP_VSYNC, argument);
++      if (out->limit.mode != WSI_VIDEOOUT_LIMIT_OFF && !stopped)
++         wsi_videoout_limit_flipped(&out->limit, submit_ns, vblank_ns);
++      if (stopped) {
++         /* the title is leaving: the frame is not shown (only the first is told) */
++         if (!out->dropped++)
++            fprintf(stderr, "wsi/videoout: the title is leaving: flips are no longer submitted\n");
++      } else if (result == 0) {
+          out->flip_argument = argument;
+          out->buffer[present.buffer].argument = argument;
+          out->swapchain_flip_ns = os_time_get_nano();
+@@ -667,6 +721,7 @@ videoout_flip_thread(void *data)
+          fprintf(stderr, "wsi/videoout: sceVideoOutSubmitFlip(%u) failed: 0x%08x\n", present.buffer,
+                  (unsigned)result);
+       }
++      __atomic_store_n(&out->held, false, __ATOMIC_SEQ_CST);
+       out->buffer[present.buffer].pending = false;
+       out->queue_head = (out->queue_head + 1) % ARRAY_SIZE(out->queue);
+       out->queue_count--;
+@@ -705,6 +760,18 @@ wsi_videoout_stats(int64_t *flips, uint32_t *queued, uint64_t *waiting_ns)
+    *waiting_ns = since ? os_time_get_nano() - since : 0;
+ }
+ 
++/* PS5 PC Game Launcher (0.2.0-ps5steam.37): the title drains VideoOut before it leaves (wine/ps5/pw_vulkan_radv.c,
++ * pw_videoout_quiesce): from the first call on, the flip thread submits no flip - a present waiting for its frame or
++ * held by the frame limit (PW_FPS_LIMIT, up to a second) is dropped - and true while it still holds one between its
++ * frame's fence and its submit, so the drain waits for it as it does for a flip VideoOut has pending. Takes no lock. */
++bool wsi_videoout_stop_flips(void);
++bool
++wsi_videoout_stop_flips(void)
++{
++   __atomic_store_n(&videoout_output.stopping, true, __ATOMIC_SEQ_CST);
++   return __atomic_load_n(&videoout_output.held, __ATOMIC_SEQ_CST);
++}
++
+ bool
+ wsi_videoout_idle(void)
+ {
+diff --git a/src/vulkan/wsi/wsi_common_videoout_limit.h b/src/vulkan/wsi/wsi_common_videoout_limit.h
+new file mode 100644
+index 0000000..f54f31b
+--- /dev/null
++++ b/src/vulkan/wsi/wsi_common_videoout_limit.h
+@@ -0,0 +1,150 @@
++/*
++ * Copyright © 2026 sysophelper
++ *
++ * SPDX-License-Identifier: MIT
++ */
++
++/*
++ * A frame limit for VideoOut's flips (wsi_common_videoout.c), apart from the
++ * rest of the backend so a host test can check it on its own.
++ *
++ * PW_FPS_LIMIT=<frames a second> (PS5 PC Game Launcher, a game's [display]
++ * fps_limit) holds a game's swapchain to that many flips a second, whatever
++ * draws it (DXVK, VKD3D-Proton, Zink): the flip thread waits before it
++ * submits a flip, so the queue fills and the game's next acquire waits too.
++ *
++ * Where the rate divides the refresh (30 at 59.94 Hz: every second vblank;
++ * 30, 40 or 60 at 119.88 Hz: every fourth, third or second), each flip is
++ * paced by vblanks: the thread sleeps until half a period before the vblank
++ * after which the flip is due, waits for that vblank and submits, so the flip
++ * shows on the vblank after it, N periods after the one before. The first
++ * flip waits for a vblank too, so the phase is known from the start. A flip
++ * whose frame came after its vblank goes at once; it shows on the vblank
++ * after the last one waited for plus whole periods, and the next flip is due
++ * N periods after that one, so the interval holds on start and after a stall.
++ * Any other rate (40 at 59.94 Hz) is paced by the clock alone: one flip each
++ * 1/fps seconds. A rate of the refresh or more limits nothing (FIFO already
++ * flips once a vblank), nor does 0, an unset variable or a malformed one.
++ * The flip thread sleeps in slices of WSI_VIDEOOUT_LIMIT_SLICE_NS, so the
++ * title's drain before it leaves stops a wait at once.
++ */
++
++#ifndef WSI_COMMON_VIDEOOUT_LIMIT_H
++#define WSI_COMMON_VIDEOOUT_LIMIT_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++/* The rates a profile may ask for: 1..WSI_VIDEOOUT_LIMIT_MAX. */
++#define WSI_VIDEOOUT_LIMIT_MAX 240u
++/* The longest single sleep of the flip thread's wait (a stop is seen within it). */
++#define WSI_VIDEOOUT_LIMIT_SLICE_NS UINT64_C(2000000)
++
++enum wsi_videoout_limit_mode {
++   WSI_VIDEOOUT_LIMIT_OFF = 0,
++   WSI_VIDEOOUT_LIMIT_VBLANK, /* every vblanks-th vblank */
++   WSI_VIDEOOUT_LIMIT_CLOCK,  /* every interval_ns */
++};
++
++struct wsi_videoout_limit {
++   enum wsi_videoout_limit_mode mode;
++   uint32_t fps, vblanks;
++   uint64_t period_ns, interval_ns;
++   /* From when the next flip may wait for its vblank (VBLANK) or go (CLOCK); 0 before the first flip. */
++   uint64_t next_ns;
++   /* VBLANK: right after the last vblank waited for, 0 before the first; the phase of the ones after it. */
++   uint64_t vblank_ns;
++   /* Flips that waited, and those whose frame came after their time. */
++   uint64_t waited, late;
++};
++
++/* The rate of PW_FPS_LIMIT's text: 1..WSI_VIDEOOUT_LIMIT_MAX, 0 for none, "0", "off" or anything else. */
++static inline uint32_t
++wsi_videoout_limit_parse(const char *text)
++{
++   uint32_t fps = 0;
++   if (!text || !*text)
++      return 0;
++   for (const char *c = text; *c; c++) {
++      if (*c < '0' || *c > '9' || fps > WSI_VIDEOOUT_LIMIT_MAX)
++         return 0;
++      fps = fps * 10u + (uint32_t)(*c - '0');
++   }
++   return fps <= WSI_VIDEOOUT_LIMIT_MAX ? fps : 0;
++}
++
++/* The limit for fps frames a second on a display refreshing at refresh_millihertz (59940 or 119880). */
++static inline void
++wsi_videoout_limit_init(struct wsi_videoout_limit *limit, uint32_t fps, uint32_t refresh_millihertz)
++{
++   *limit = (struct wsi_videoout_limit){.fps = fps};
++   if (!fps || !refresh_millihertz || (uint64_t)fps * 1000u >= refresh_millihertz)
++      return;
++   limit->period_ns = UINT64_C(1000000000000) / refresh_millihertz;
++   limit->interval_ns = UINT64_C(1000000000) / fps;
++   /* Every N-th vblank where refresh / N is within half a frame a second of the rate asked. */
++   const uint32_t vblanks = (refresh_millihertz + fps * 500u) / (fps * 1000u);
++   const uint64_t got = vblanks ? refresh_millihertz / vblanks : 0;
++   if (vblanks >= 2 && got + 500u >= (uint64_t)fps * 1000u && got <= (uint64_t)fps * 1000u + 500u) {
++      limit->mode = WSI_VIDEOOUT_LIMIT_VBLANK;
++      limit->vblanks = vblanks;
++   } else {
++      limit->mode = WSI_VIDEOOUT_LIMIT_CLOCK;
++   }
++}
++
++/* How long the flip thread sleeps, from now, before this flip (then, for VBLANK, waits for a vblank when
++ * wsi_videoout_limit_wait_vblank says so). */
++static inline uint64_t
++wsi_videoout_limit_sleep_ns(const struct wsi_videoout_limit *limit, uint64_t now_ns)
++{
++   if (limit->mode == WSI_VIDEOOUT_LIMIT_OFF || !limit->next_ns || now_ns >= limit->next_ns)
++      return 0;
++   return limit->next_ns - now_ns;
++}
++
++/* Whether this flip waits for a vblank first: VBLANK pacing, the first flip (to find the phase) and every one whose
++ * frame came before its vblank - half a period after next_ns; a later one goes at once (waiting would cost a period). */
++static inline bool
++wsi_videoout_limit_wait_vblank(const struct wsi_videoout_limit *limit, uint64_t now_ns)
++{
++   return limit->mode == WSI_VIDEOOUT_LIMIT_VBLANK && (!limit->next_ns || now_ns < limit->next_ns + limit->period_ns / 2);
++}
++
++/* After the flip was submitted at now_ns; vblank_ns: when the vblank it waited for returned, 0 when it did not wait
++ * (or the wait failed). */
++static inline void
++wsi_videoout_limit_flipped(struct wsi_videoout_limit *limit, uint64_t now_ns, uint64_t vblank_ns)
++{
++   if (limit->mode == WSI_VIDEOOUT_LIMIT_OFF)
++      return;
++   if (limit->mode == WSI_VIDEOOUT_LIMIT_CLOCK) {
++      /* Keep the cadence while late by less than an interval; start again from now after a longer stall. */
++      if (limit->next_ns && now_ns > limit->next_ns)
++         limit->late++;
++      else if (limit->next_ns)
++         limit->waited++;
++      limit->next_ns = limit->next_ns && now_ns < limit->next_ns + limit->interval_ns ? limit->next_ns + limit->interval_ns
++                                                                                      : now_ns + limit->interval_ns;
++      return;
++   }
++   /* Submitted right after vblank V: it shows at V + 1 period, the next is due at V + 1 + N periods, so it waits for
++    * vblank V + N, from half a period before it. Submitted at once, V is the last vblank before now by the phase of
++    * the last one waited for; with none yet (a failed wait), the phase is not known: N - 1 periods from now lie
++    * between vblanks V + N - 1 and V + N whatever it is. */
++   uint64_t base = 0;
++   if (vblank_ns) {
++      if (limit->next_ns)
++         limit->waited++;
++      limit->vblank_ns = base = vblank_ns;
++   } else {
++      if (limit->next_ns)
++         limit->late++;
++      if (limit->vblank_ns && now_ns >= limit->vblank_ns)
++         base = limit->vblank_ns + (now_ns - limit->vblank_ns) / limit->period_ns * limit->period_ns;
++   }
++   limit->next_ns = base ? base + limit->vblanks * limit->period_ns - limit->period_ns / 2
++                         : now_ns + (limit->vblanks - 1) * limit->period_ns;
++}
++
++#endif

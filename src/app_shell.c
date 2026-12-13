@@ -278,6 +278,10 @@ static void build_items(AppShell *s,const Navigation *n,const UiModel *m)
         push(s,APP_ITEM_SET_STORAGE,1);
         push(s,APP_ITEM_SET_APP_LANGUAGE,1);   /* the rows above keep their places (bilingual label) */
         push(s,APP_ITEM_SET_SOUNDS,m->prefs.state==UI_PREFS_LOADED);
+        /* runtime .37 (docs/PERF_OVERLAY.md): defaults of every game; a runtime without hud ignores them */
+        push(s,APP_ITEM_SET_FPS_LIMIT,m->prefs.state==UI_PREFS_LOADED);
+        push(s,APP_ITEM_SET_HUD_CORNER,m->prefs.state==UI_PREFS_LOADED);
+        push(s,APP_ITEM_SET_HUD_SIZE,m->prefs.state==UI_PREFS_LOADED);
         push(s,APP_ITEM_SET_VERSION,1);         /* information only: cross and left/right do nothing */
         /* 2026-12-13 (system_update.c): their action menus; the build without the service shows no rows */
         if(m->system.feature==UI_FEATURE_READY){push(s,APP_ITEM_SET_UPDATE,1);push(s,APP_ITEM_SET_RUNTIME,1);}
@@ -362,7 +366,8 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
         NO_TEXT /* APP_ITEM_PRESET_FILE: the file */,NO_TEXT /* APP_ITEM_PRESET_FILES_STATUS */,
         I18N_RUNTIME_FETCH_ROW,I18N_APP_UPDATE_ROW,I18N_RUNTIME_FETCH_ITEM_DOWNLOAD,I18N_RUNTIME_FETCH_ITEM_REPAIR,I18N_RUNTIME_FETCH_ITEM_CANCEL,
         I18N_APP_UPDATE_ITEM_CHECK,NO_TEXT /* APP_ITEM_UPD_INSTALL: "Zainstaluj X" */,NO_TEXT /* APP_ITEM_UPD_ROLLBACK: "Przywróć X" */,
-        I18N_APP_UPDATE_ITEM_CANCEL,I18N_APP_UPDATE_ITEM_TEST,I18N_APP_UPDATE_ITEM_RESTART,I18N_RUNTIME_FETCH_ITEM_DOWNLOAD};
+        I18N_APP_UPDATE_ITEM_CANCEL,I18N_APP_UPDATE_ITEM_TEST,I18N_APP_UPDATE_ITEM_RESTART,I18N_RUNTIME_FETCH_ITEM_DOWNLOAD,
+        I18N_FPS_ROW_DEFAULT,I18N_PERF_ROW_CORNER,I18N_PERF_ROW_SIZE};
     _Static_assert(sizeof(labels)/sizeof(labels[0])==APP_ITEM_COUNT,"one label per item");
     const char *label=it->item<APP_ITEM_COUNT?tx(labels[it->item]):"";
     if(it->item==APP_ITEM_FAVORITE)label=i18n_text(game_favorite(m,s->game_appid)?I18N_SHELL_ITEM_FAVORITE_REMOVE:I18N_SHELL_ITEM_FAVORITE_ADD);
@@ -477,6 +482,15 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
         else if(it->item==APP_ITEM_SET_APP_LANGUAGE)app_shell_app_language_text(i18n_preference(),value,capacity);
         else if(it->item==APP_ITEM_SET_SOUNDS&&m&&m->prefs.state!=UI_PREFS_LOADING)
             put(value,capacity,m->prefs.sounds_off?I18N_SHELL_VALUE_OFF:I18N_SHELL_VALUE_ON);
+        else if(it->item==APP_ITEM_SET_FPS_LIMIT&&m&&m->prefs.state!=UI_PREFS_LOADING){
+            static const unsigned short t[UI_FPS_LIMIT_PREF_COUNT]={I18N_FPS_VALUE_OFF,I18N_FPS_VALUE_30,I18N_FPS_VALUE_40,I18N_FPS_VALUE_60};
+            put(value,capacity,t[m->prefs.fps_limit<UI_FPS_LIMIT_PREF_COUNT?m->prefs.fps_limit:0]);
+        }else if(it->item==APP_ITEM_SET_HUD_CORNER&&m&&m->prefs.state!=UI_PREFS_LOADING){
+            static const unsigned short t[UI_HUD_PREF_COUNT]={I18N_PERF_CORNER_TOP_LEFT,I18N_PERF_CORNER_TOP_RIGHT,I18N_PERF_CORNER_BOTTOM_LEFT,
+                                                             I18N_PERF_CORNER_BOTTOM_RIGHT};
+            put(value,capacity,t[m->prefs.hud_corner<UI_HUD_PREF_COUNT?m->prefs.hud_corner:0]);
+        }else if(it->item==APP_ITEM_SET_HUD_SIZE&&m&&m->prefs.state!=UI_PREFS_LOADING)
+            put(value,capacity,m->prefs.hud_small?I18N_PERF_SIZE_SMALL:I18N_PERF_SIZE_LARGE);
         else if(it->item==APP_ITEM_SET_VERSION)
             I18N_FORMAT(value,capacity,I18N_SHELL_VALUE_VERSION,I18N_ARG_STR("version",PS5PCGL_VERSION),I18N_ARG_STR("build",PS5PCGL_BUILD_ID));
         else if(it->item==APP_ITEM_SET_RUNTIME&&m)app_shell_runtime_text(m,value,capacity);
@@ -873,6 +887,21 @@ static unsigned desktop_choice(const UiProfileEdit *p)
     for(unsigned i=1;i<UI_DESKTOP_CHOICES;++i){unsigned w,h;ui_desktop_size(i,&w,&h);if(w==p->desktop_width&&h==p->desktop_height)return i;}
     return 0;
 }
+void app_shell_fps_limit_text(const UiModel *m,unsigned limit,char *value,size_t capacity)
+{
+    static const unsigned short own[GAME_FPS_LIMIT_COUNT]={I18N_FPS_VALUE_OFF,I18N_FPS_VALUE_OFF,I18N_FPS_VALUE_30,I18N_FPS_VALUE_40,I18N_FPS_VALUE_60};
+    static const unsigned short global[UI_FPS_LIMIT_PREF_COUNT]={I18N_FPS_VALUE_OFF,I18N_FPS_VALUE_30,I18N_FPS_VALUE_40,I18N_FPS_VALUE_60};
+    if(!value||!capacity)return;
+    if(limit!=GAME_FPS_LIMIT_GLOBAL){put(value,capacity,own[limit<GAME_FPS_LIMIT_COUNT?limit:GAME_FPS_LIMIT_OFF]);return;}
+    unsigned g=m&&m->prefs.fps_limit<UI_FPS_LIMIT_PREF_COUNT?m->prefs.fps_limit:0u;
+    I18N_FORMAT(value,capacity,I18N_FPS_VALUE_GLOBAL,I18N_ARG_STR("value",i18n_text(global[g])));
+}
+unsigned app_shell_fps_limit_next(unsigned limit,int refresh_120,unsigned step)
+{
+    unsigned v=limit<GAME_FPS_LIMIT_COUNT?limit:GAME_FPS_LIMIT_GLOBAL;
+    do v=(v+(step?GAME_FPS_LIMIT_COUNT-1u:1u))%GAME_FPS_LIMIT_COUNT;while(v==GAME_FPS_LIMIT_40&&!refresh_120);
+    return v;
+}
 int app_shell_runtime_row_enabled(const UiModel *m,unsigned row)
 {
     return m&&row<APP_RT_ALL_ROWS&&(row!=APP_RT_CPU||m->profile.arch!=64);
@@ -884,6 +913,7 @@ static unsigned runtime_extra_rows(const UiModel *m,unsigned rows[APP_RT_ALL_ROW
     if(!m||!m->runtime_caps_known)return 0;
     if(m->runtime_caps&UI_RUNTIME_CAP_AUDIO_SURROUND)rows[n++]=APP_RT_AUDIO;
     if(m->runtime_caps&UI_RUNTIME_CAP_REFRESH_120)rows[n++]=APP_RT_REFRESH;
+    if(m->runtime_caps&UI_RUNTIME_CAP_HUD)rows[n++]=APP_RT_FPS_LIMIT;   /* runtime .37: next to the 120 Hz output it depends on (40) */
     if(m->runtime_caps&UI_RUNTIME_CAP_OVERLAY)rows[n++]=APP_RT_OVERLAY;
     if(m->runtime_caps&UI_RUNTIME_CAP_MEMORY_GUARD){rows[n++]=APP_RT_GUARD;rows[n++]=APP_RT_NO_FRAME;}
     if(m->runtime_caps&UI_RUNTIME_CAP_CHILD_PROCESSES)rows[n++]=APP_RT_CHILDREN;   /* runtime .23 (C39) */
@@ -908,7 +938,7 @@ const char *app_shell_runtime_row(const UiModel *m,unsigned row,char *value,size
     static const unsigned short labels[APP_RT_ENV]={I18N_SHELL_RT_DESKTOP,I18N_SHELL_RT_SCALING,I18N_SHELL_RT_VIEW,I18N_SHELL_RT_FPS,I18N_SHELL_RT_CPU,
         I18N_SHELL_RT_THREADS,I18N_SHELL_RT_SHARED_INPUT,I18N_SHELL_RT_FAST_CLOCK,I18N_SHELL_RT_WINE_DEBUG,I18N_SHELL_RT_WINE_CHANNELS};
     static const unsigned short labels19[APP_RT_ALL_ROWS-APP_RT_ROWS]={I18N_SHELL_RT_AUDIO,I18N_SHELL_RT_REFRESH,I18N_SHELL_RT_OVERLAY,I18N_SHELL_RT_GUARD,
-        I18N_SHELL_RT_NO_FRAME,I18N_SHELL_RT_CHILDREN,I18N_SHELL_RT_DXVK,I18N_SHELL_RT_D3DX};
+        I18N_SHELL_RT_NO_FRAME,I18N_SHELL_RT_CHILDREN,I18N_SHELL_RT_DXVK,I18N_FPS_ROW_LIMIT,I18N_SHELL_RT_D3DX};
     static char env_labels[UI_ENV_MAX][64];   /* "Zmienna środowiska N" (UI thread; formatted per call, valid until the next) */
     if(value&&capacity)value[0]=0;
     if(row>=APP_RT_ALL_ROWS)return "";
@@ -930,7 +960,9 @@ const char *app_shell_runtime_row(const UiModel *m,unsigned row,char *value,size
         snprintf(value,capacity,"%s",p->scaling<3?tx(t[p->scaling]):"?");break;}
     case APP_RT_VIEW:put(value,capacity,p->view?I18N_SHELL_RT_VIEW_DESKTOP:I18N_SHELL_RT_VIEW_WINDOW);break;
     case APP_RT_FPS:{static const unsigned short t[]={I18N_SHELL_RT_FPS_OFF,I18N_SHELL_RT_FPS_ON,I18N_SHELL_RT_FPS_EXTENDED};
-        snprintf(value,capacity,"%s",p->show_fps<3?tx(t[p->show_fps]):"?");break;}
+        /* runtime .37 (hud): "Włączona" is the cursor-plane overlay over every renderer */
+        if(p->show_fps==GAME_FPS_ON&&m->runtime_caps_known&&(m->runtime_caps&UI_RUNTIME_CAP_HUD))put(value,capacity,I18N_PERF_VALUE_ON);
+        else snprintf(value,capacity,"%s",p->show_fps<3?tx(t[p->show_fps]):"?");break;}
     case APP_RT_CPU:{static const unsigned short t[]={I18N_SHELL_AUTO,I18N_SHELL_RT_CPU_NATIVE,I18N_SHELL_RT_CPU_TRANSLATOR};
         if(p->arch==64)put(value,capacity,I18N_SHELL_RT_CPU_64);
         else snprintf(value,capacity,"%s",p->cpu<3?tx(t[p->cpu]):"?");break;}
@@ -951,6 +983,7 @@ const char *app_shell_runtime_row(const UiModel *m,unsigned row,char *value,size
         snprintf(value,capacity,"%s",p->no_frame<4?tx(t[p->no_frame]):"?");break;}
     case APP_RT_CHILDREN:put(value,capacity,p->children?I18N_COMMON_YES:I18N_COMMON_NO);break;
     case APP_RT_DXVK:put(value,capacity,p->dxvk==GAME_DXVK_3?I18N_SHELL_RT_DXVK_3:I18N_SHELL_RT_DXVK_DEFAULT);break;
+    case APP_RT_FPS_LIMIT:app_shell_fps_limit_text(m,p->fps_limit,value,capacity);break;   /* runtime .37 (the profile's sidecar) */
     case APP_RT_D3DX:{static const unsigned short t[]={I18N_SHELL_RT_D3DX_AUTO,I18N_SHELL_RT_D3DX_ON,I18N_SHELL_RT_D3DX_OFF};
         snprintf(value,capacity,"%s",p->d3dx<3?tx(t[p->d3dx]):"?");break;}
     default:{
@@ -1203,6 +1236,12 @@ static void settings_item(AppShell *s,Navigation *n,const UiModel *m,int item,in
     case APP_ITEM_SET_SGDB_AUTO:add_intent(a,UI_INTENT_PREF_SGDB_COVERS,0,m->prefs.sgdb_covers?0u:1u);break;
     case APP_ITEM_SET_DLC_TAB:add_intent(a,UI_INTENT_PREF_DLC_TAB,0,m->prefs.show_dlc_tab?0u:1u);break;
     case APP_ITEM_SET_SOUNDS:add_intent(a,UI_INTENT_PREF_SOUNDS,0,m->prefs.sounds_off?1u:0u);break;   /* value 1 = on */
+    /* runtime .37: cross/right next, left previous */
+    case APP_ITEM_SET_FPS_LIMIT:add_intent(a,UI_INTENT_PREF_FPS_LIMIT,0,
+        ((m->prefs.fps_limit<UI_FPS_LIMIT_PREF_COUNT?m->prefs.fps_limit:0u)+(step<0?UI_FPS_LIMIT_PREF_COUNT-1u:1u))%UI_FPS_LIMIT_PREF_COUNT);break;
+    case APP_ITEM_SET_HUD_CORNER:add_intent(a,UI_INTENT_PREF_HUD_CORNER,0,
+        ((m->prefs.hud_corner<UI_HUD_PREF_COUNT?m->prefs.hud_corner:0u)+(step<0?UI_HUD_PREF_COUNT-1u:1u))%UI_HUD_PREF_COUNT);break;
+    case APP_ITEM_SET_HUD_SIZE:add_intent(a,UI_INTENT_PREF_HUD_SIZE,0,m->prefs.hud_small?0u:1u);break;
     case APP_ITEM_SET_COVERS:if(!dir)add_intent(a,UI_INTENT_COVERS_ALL,0,m->cover_bulk.state==UI_BULK_RUNNING?0u:1u);break;
     case APP_ITEM_SET_CACHE:if(!dir){s->confirm_kind=APP_CONFIRM_CLEAR_CACHE;s->confirm_appid=0;nav_open(n,NAV_CONFIRM);}break;
     case APP_ITEM_SET_RUNTIME:if(!dir)open_menu(s,n,APP_MENU_RUNTIME,0);break;   /* 2026-12-13: action menus, no value to step */
@@ -1427,6 +1466,7 @@ static void runtime_row(AppShell *s,Navigation *n,const UiModel *m,unsigned row,
     case APP_RT_CHILDREN:if(dir==2)return;field=UI_PFIELD_CHILDREN;v=!p->children;break;   /* runtime .23 (record version 13) */
     case APP_RT_DXVK:if(dir==2)return;field=UI_PFIELD_DXVK;v=p->dxvk==GAME_DXVK_3?GAME_DXVK_DEFAULT:GAME_DXVK_3;break;   /* runtime .23 (record version 14) */
     case APP_RT_D3DX:if(dir==2)return;field=UI_PFIELD_D3DX;v=((p->d3dx<3?p->d3dx:0u)+(step?2u:1u))%3u;break;   /* 1.2.8 (record version 15) */
+    case APP_RT_FPS_LIMIT:if(dir==2)return;field=UI_PFIELD_FPS_LIMIT;v=app_shell_fps_limit_next(p->fps_limit,p->refresh==GAME_REFRESH_120,step);break;
     case APP_RT_WINE_CHANNELS:
         if(dir==2){if(p->wine_channels[0]){a->text_field=UI_PTEXT_WINE_CHANNELS;a->text_appid=p->appid;memset(a->text,0,sizeof(a->text));}return;}
         if(!dir)open_text(s,n,UI_PTEXT_WINE_CHANNELS,p->wine_channels,UI_WINE_CHANNELS_BYTES-1u);

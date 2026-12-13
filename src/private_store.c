@@ -46,6 +46,17 @@ int private_store_read(PrivateStore *s,const char *name,void *buffer,size_t capa
  struct stat st;int rc=-1;if(!fstat(fd,&st)&&st.st_size>=0&&(uint64_t)st.st_size<=capacity){if(!transfer(fd,buffer,(size_t)st.st_size,0)){*size=(size_t)st.st_size;rc=0;}}else errno=EINVAL;
  int error=errno;close(fd);errno=error;return rc;
 }
+int private_store_identity(PrivateStore *s,const char *name,PrivateStoreIdentity *out){
+ if(!out){errno=EINVAL;return -1;}memset(out,0,sizeof(*out));int fd=open_file(s,name,O_RDONLY);if(fd<0)return errno==ENOENT?1:-1;
+ struct stat st;int rc=fstat(fd,&st)||st.st_size<0?-1:0,error=errno;close(fd);
+ if(rc){errno=error?error:EIO;return -1;}
+#if defined(__APPLE__)
+ out->mtime_s=(int64_t)st.st_mtimespec.tv_sec;out->mtime_ns=(uint32_t)st.st_mtimespec.tv_nsec;
+#else
+ out->mtime_s=(int64_t)st.st_mtim.tv_sec;out->mtime_ns=(uint32_t)st.st_mtim.tv_nsec;
+#endif
+ out->inode=(uint64_t)st.st_ino;out->size=(uint64_t)st.st_size;return 0;
+}
 int private_store_remove(PrivateStore *s,const char *name){
  int fd=open_file(s,name,O_RDONLY);if(fd<0)return errno==ENOENT?0:-1;close(fd);char p[1200];if(path(s,name,p))return -1;if(unlink(p))return -1;return fsync(s->directory_fd);
 }

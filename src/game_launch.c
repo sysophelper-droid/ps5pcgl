@@ -1153,8 +1153,16 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
     /* "Nakładka wydajności: Rozszerzona": DXVK's HUD for Direct3D 8-11 through DXVK (Playden dxvk.hud values); show_fps
      * stays false (the title refuses DXVK_HUD next to it). Other APIs (OpenGL/Zink, GDI, Direct3D 12) get the counter. */
     r->overlay=s->show_fps;
+    /* Runtime .37 (hud, docs/PERF_OVERLAY.md): "Włączona" is the title's performance overlay on VideoOut's second cursor, over
+     * every renderer (DXVK, VKD3D-Proton, Zink, GDI), in Ustawienia's corner and size; DXVK's counter stays off (r->overlay 3).
+     * "Rozszerzona" keeps DXVK's HUD where DXVK draws; elsewhere it is the cursor overlay too. */
+    int cursor_hud=(caps&RUNTIME_CAP_HUD)&&(ro->show_fps==GAME_FPS_ON||ro->show_fps==GAME_FPS_EXTENDED);
     if(ro->show_fps==GAME_FPS_EXTENDED&&s->graphics==RUNTIME_GFX_DXVK&&s->env_count<RUNTIME_ENV_MAX) {
-        s->show_fps=0;copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,GAME_FPS_EXTENDED_HUD);r->overlay=2;
+        s->show_fps=0;copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,GAME_FPS_EXTENDED_HUD);r->overlay=2;cursor_hud=0;
+    }
+    if(cursor_hud) {
+        s->show_fps=0;s->hud=1;s->hud_corner=o->hud_corner<RUNTIME_HUD_CORNERS?o->hud_corner:RUNTIME_HUD_TOP_LEFT;s->hud_size=o->hud_small?1:2;
+        r->overlay=3;
     }
     /* An OpenGL program built before 2006 (the COFF time stamp; Quake III engine era): its extension string copied into a
      * fixed buffer overflowed with today's list (Return to Castle Wolfenstein, from Playden's game_probe); Mesa then lists
@@ -1291,6 +1299,13 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
     }
     diag_emit(DIAG_PROFILE_STAGE,PROFILE_STAGE_PAD,(int)(game_profile_pad_signals(p)|(hid?PAD_DIAG_DUALSENSE:0)|PAD_DIAG_MARK));
     runtime19_spec(appid,caps,p,s,r);
+    /* Runtime .37 (hud): "Limit klatek" - the profile's, or Ustawienia's for GLOBAL. 40 only with 120 Hz output (every third vblank
+     * at 119.88 Hz); a runtime without hud has no key for it (an older parser refuses the profile): none, and the report says so. */
+    {
+        unsigned want=p->fps_limit==GAME_FPS_LIMIT_GLOBAL?o->fps_limit:p->fps_limit,fps=game_fps_limit_value(want);
+        if(fps&&(!(caps&RUNTIME_CAP_HUD)||(fps==40u&&s->refresh!=120))){fps=0;r->fps_limit_dropped=1;}
+        s->fps_limit=(uint8_t)fps;r->fps_limit=(uint8_t)fps;
+    }
     if(mode==GAME_INPUT_KEYBOARD_MOUSE||mode==GAME_INPUT_MIXED) {
         static const uint8_t stick[3]={RUNTIME_STICK_NONE,RUNTIME_STICK_LEFT,RUNTIME_STICK_RIGHT};
         s->mouse_stick=p->mouse_stick<3?stick[p->mouse_stick]:RUNTIME_STICK_NONE;
@@ -3265,6 +3280,7 @@ static void merge_edit(GameProfile *p,const void *ctx)
      * out, "Procesy pomocnicze" fell back to "Nie" after every save). */
     p->players=edit->players;p->audio=edit->audio;p->refresh=edit->refresh;p->overlay=edit->overlay;p->guard=edit->guard;
     p->no_frame=edit->no_frame;p->children=edit->children;p->dxvk=edit->dxvk;
+    p->d3dx=edit->d3dx;p->fps_limit=edit->fps_limit;   /* record version 15 (1.2.8: was left out, reverting after a save); the sidecar (runtime .37) */
     /* "Profil gry": executable, arguments and working directory (with or without the player's override bit:
      * "automatic" values are refreshed from the stored detection below) and the runtime options. */
     const uint32_t launch=GAME_OVERRIDE_EXECUTABLE|GAME_OVERRIDE_ARGUMENTS|GAME_OVERRIDE_WORKING_DIR;

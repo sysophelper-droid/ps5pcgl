@@ -409,7 +409,18 @@ int app_paths_build(AppPath which, uint32_t appid, const char *arg, char *out, s
 { (void)which; (void)appid; (void)arg; snprintf(out, capacity, "/tmp/none/profiles"); return 0; }
 int private_store_open(PrivateStore *s, const char *d, const char *l) { (void)d; (void)l; memset(s, 0, sizeof(*s)); return 0; }
 void private_store_close(PrivateStore *s) { (void)s; }
-int private_store_read(PrivateStore *s, const char *n, void *b, size_t c, size_t *size) { (void)s; (void)n; (void)b; (void)c; (void)size; return 1; }
+/* ui-prefs.bin / ui-perf.bin served from memory (size 0: absent) for ui_bridge_net_prefs_load; everything else absent. */
+static unsigned char stub_prefs[UI_PREFS_FILE_SIZE], stub_perf[UI_PREFS_FILE_SIZE];
+static size_t stub_prefs_size, stub_perf_size;
+int private_store_read(PrivateStore *s, const char *n, void *b, size_t c, size_t *size)
+{
+    (void)s;
+    const unsigned char *d = !strcmp(n, UI_PREFS_FILE) ? stub_prefs : !strcmp(n, UI_PREFS_PERF_FILE) ? stub_perf : NULL;
+    size_t z = d == stub_prefs ? stub_prefs_size : d == stub_perf ? stub_perf_size : 0;
+    if (!z) return 1;
+    if (z > c) { errno = EINVAL; return -1; }
+    memcpy(b, d, z); *size = z; return 0;
+}
 int private_store_write(PrivateStore *s, const char *n, const void *b, size_t size) { (void)s; (void)n; (void)b; (void)size; return 0; }
 int game_profile_store_open(PrivateStore *s, const char *d) { (void)d; memset(s, 0, sizeof(*s)); return 0; }
 static int profile_drm = GAME_DRM_STEAMWORKS, profile_invalid, profile_saved;
@@ -969,6 +980,25 @@ int main(void)
     UiPrefs prefs;
     CHECK(ui_bridge_net_prefs_load(&prefs) == 1 && prefs.state == UI_PREFS_LOADED && prefs.renderer == UI_RENDERER_AUTO);
     CHECK(ui_bridge_net_prefs_load(NULL) == -1 && errno == EINVAL);
+    {   /* runtime .37 follow-up: a valid ui-perf.bin counts without ui-prefs.bin (early tile launch) and with an invalid
+         * or newer one; a corrupt ui-perf.bin leaves the defaults on top of a valid ui-prefs.bin */
+        UiPrefs perf = {0}, base = {0};
+        perf.fps_limit = UI_FPS_LIMIT_30; perf.hud_corner = UI_HUD_TOP_RIGHT; perf.hud_small = 1;
+        CHECK(!ui_prefs_perf_encode(&perf, stub_perf)); stub_perf_size = UI_PREFS_FILE_SIZE;
+        CHECK(ui_bridge_net_prefs_load(&prefs) == 1 && prefs.state == UI_PREFS_LOADED && prefs.renderer == UI_RENDERER_AUTO &&
+              prefs.fps_limit == UI_FPS_LIMIT_30 && prefs.hud_corner == UI_HUD_TOP_RIGHT && prefs.hud_small == 1);
+        memset(stub_prefs, 0x5a, sizeof(stub_prefs)); stub_prefs_size = UI_PREFS_FILE_SIZE;   /* invalid ui-prefs.bin */
+        CHECK(ui_bridge_net_prefs_load(&prefs) == 1 && prefs.renderer == UI_RENDERER_AUTO && !prefs.language &&
+              prefs.fps_limit == UI_FPS_LIMIT_30 && prefs.hud_corner == UI_HUD_TOP_RIGHT && prefs.hud_small == 1);
+        base.state = UI_PREFS_LOADED; base.renderer = UI_RENDERER_CPU;
+        CHECK(!ui_prefs_encode(&base, stub_prefs));
+        CHECK(ui_bridge_net_prefs_load(&prefs) == 0 && prefs.renderer == UI_RENDERER_CPU && prefs.fps_limit == UI_FPS_LIMIT_30 &&
+              prefs.hud_corner == UI_HUD_TOP_RIGHT && prefs.hud_small == 1);
+        stub_perf[20] ^= 1;   /* CRC broken: defaults */
+        CHECK(ui_bridge_net_prefs_load(&prefs) == 0 && prefs.renderer == UI_RENDERER_CPU && !prefs.fps_limit && !prefs.hud_corner &&
+              !prefs.hud_small);
+        stub_prefs_size = stub_perf_size = 0;
+    }
     MemoryStats ms;
     memory_stats(&ms);
     CHECK(ms.current == 0);

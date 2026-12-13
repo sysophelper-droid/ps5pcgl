@@ -1371,6 +1371,8 @@ class Runtime23Radv(unittest.TestCase):
         if before:                                          # 0001-0012 are .22's, byte for byte
             self.assertEqual(radv['patches'][:12], before['patches'])
         released = radv['previous'].get(VERSION) or radv if not is_current() else radv   # .24 left RADV as .23 had it
+        if released is radv and radv['previous'].get('0.2.0-ps5steam.36'):      # .37 (RADV 0016): .23's pins kept from .24 to .36
+            released = radv['previous']['0.2.0-ps5steam.36']
         self.assertEqual((released['ps5_mesa']['patched_revision'] if 'ps5_mesa' in released else released['patched_revision'],
                           released['archive_sha256']), (RADV_REVISION, RADV_ARCHIVE))
         self.assertEqual(radv['previous'][PREVIOUS], {'patched_revision': 'a13d2e2370ac52af1822d39accbb04a1084d5f1f',

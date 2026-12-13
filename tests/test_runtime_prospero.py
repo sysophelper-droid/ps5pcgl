@@ -789,6 +789,31 @@ class RuntimeProsperoTests(unittest.TestCase):
         self.assertEqual(rc,0);self.assertIn(b'mode = playstation\n',text);self.assertNotIn(b'preset =',text)   # the pad alone
         self.assertEqual(self.fork_parse(path)['status'],PW_OK,text)
         rc,_,_=self.render(CAP_RETURN|c['pad_playstation'],input_mode=5);self.assertEqual(rc,E['INPUT'])
+    # ---- runtime 0.2.0-ps5steam.37 (docs/RUNTIME_37.md section 0, docs/PERF_OVERLAY.md) -----------------------------------
+    def test_runtime_37_hud_and_fps_limit_follow_the_hud_capability(self):
+        CAP_HUD=self.h('capbits','hud')['bits'][0];self.assertEqual(CAP_HUD,1<<7)
+        fields=dict(hud=1,hud_corner=3,hud_size=1,fps_limit=40,refresh=120)
+        rc,text,path=self.render(CAP_RETURN,**fields);self.assertEqual(rc,0)   # an older title refuses both: nothing written
+        self.assertNotIn(b'[hud]',text);self.assertNotIn(b'fps_limit',text);self.contract_ok(path)
+        rc,text,path=self.render(CAP_RETURN|CAP_HUD,**fields);self.assertEqual(rc,0)
+        self.assertIn(b'\n[hud]\nshow = on\ncorner = bottom_right\nsize = 1\n',text);self.assertIn(b'fps_limit = 40\n',text)
+        self.assertEqual(self.fork_parse(path)['status'],PW_OK,text)            # the fork's parser (patch 0107) takes them
+        self.assertNotEqual(self.parse('profile',path)['status'],PW_OK)        # the pinned parser refuses them
+        for corner,name in enumerate((b'top_left',b'top_right',b'bottom_left',b'bottom_right')):
+            with self.subTest(corner=corner):
+                rc,text,path=self.render(CAP_RETURN|CAP_HUD,hud=1,hud_corner=corner,hud_size=2);self.assertEqual(rc,0)
+                self.assertIn(b'corner = '+name+b'\nsize = 2\n',text);self.assertEqual(self.fork_parse(path)['status'],PW_OK,text)
+        rc,text,path=self.render(CAP_RETURN|CAP_HUD,hud=1);self.assertEqual(rc,0)   # size 0: the title's (2), no line
+        self.assertIn(b'[hud]\nshow = on\ncorner = top_left\n',text);self.assertNotIn(b'size =',text)
+        self.assertEqual(self.fork_parse(path)['status'],PW_OK,text)
+        rc,text,path=self.render(CAP_RETURN|CAP_HUD,hud=0,fps_limit=0);self.assertEqual(rc,0)   # defaults: no lines
+        self.assertNotIn(b'[hud]',text);self.assertNotIn(b'fps_limit',text)
+        for fps in (30,60,240):
+            rc,text,path=self.render(CAP_RETURN|CAP_HUD,fps_limit=fps);self.assertIn(b'fps_limit = %d\n'%fps,text)
+            self.assertEqual(self.fork_parse(path)['status'],PW_OK,text)
+        for key,value in (('hud',2),('hud_corner',4),('hud_size',3),('fps_limit',241)):
+            with self.subTest(key=key,value=value):
+                rc,_,_=self.render(CAP_RETURN|CAP_HUD,**{key:value});self.assertEqual(rc,E['DISPLAY'])
     def test_overlay_adds_menu_to_the_extended_counter(self):
         c=self.caps19()
         rc,text,path=self.render(CAP_RETURN|c['overlay'],overlay=1,env='DXVK_HUD=fps,frametimes,memory,gpuload')
@@ -888,7 +913,7 @@ class RuntimeProsperoTests(unittest.TestCase):
         later=0
         for b in self.h('capbits','vkd3d','media','dotnet','ds_extras','ds_summary','input_switch','mouse_wheel','amd_ags','vkd3d_env',
                         *self.CAPS19,'stall_text','url_open','chromium_memory','game_locale',
-                        'wine_d3d_config','dxvk3','child_processes')['bits']:later|=b   # .4, .5, .6, .15, .16, .19, .20, .21 and .23 additions
+                        'wine_d3d_config','dxvk3','child_processes','hud')['bits']:later|=b   # .4, .5, .6, .15, .16, .19, .20, .21, .23 and .37 additions
         self.assertEqual(pinned&~(CAP_DUALSENSE|CAP_DEADZONE|later),CAP_RETURN|CAP_EXIT|CAP_STICK|CAP_LIB128)
         manifest_py=(ROOT/'docker/runtime/runtime_manifest.py').read_text()
         for c in fork:self.assertIn('"%s"'%c,manifest_py)

@@ -284,6 +284,11 @@ log "$variant: checks"
     # 0.2.0-ps5steam.23 (RADV 0013-0015): the ways back of the transfer splits, the never-shown swapchain and the movie's takeover.
     echo "libvulkan.prx strings (RADV 0013-0015):"
     strings -a "$out/prx/libvulkan.prx" 2>/dev/null | grep -xE 'RADV_PS5_(SPLIT_TRANSFERS|HIDDEN_SWAPCHAIN|MOVIE_TAKEOVER)' | sort -u || echo "  (none)"
+    # 0.2.0-ps5steam.37 (hud, fork 0107; RADV 0016): the GDI frame limit's call outside the sink's lock, the swapchain's.
+    echo "ntdll.prx descriptor names (hud, fork 0107):"
+    strings -a "$out/prx/ntdll.prx" | grep -xE 'pw_wine_set_present_pace' | sort -u || echo "  (none)"
+    echo "libvulkan.prx strings (RADV 0016):"
+    strings -a "$out/prx/libvulkan.prx" 2>/dev/null | grep -xE 'PW_FPS_LIMIT' | sort -u || echo "  (none)"
     echo "ntdll.prx strings (Wine 1089-1096):"
     strings -a "$out/prx/ntdll.prx" | grep -E '^(PW_CHROMIUM_MEMORY|PW_PS5_GPU_REGION|WINE_PS5_HIGH_RESERVE_ELSEWHERE|PW_DATA_RESERVE_MB)$|^wine-ps5: the GPU driver.s device memory %p-%p' | sort -u || echo "  (none)"
     echo "wineserver.prx strings (Wine 1088):"
@@ -418,6 +423,7 @@ if [[ $variant == patched ]]; then
         grep -qx "$symbol" "$out/checks.txt" || fail "ntdll lacks $symbol (url_open, fork 0059)"
     done
     grep -q '^wine-ps5: winebrowser: the web address on %s went to the title' "$out/checks.txt" || fail "ntdll.prx lacks Wine 1084's message"
+    grep -qx 'pw_wine_set_present_pace' "$out/checks.txt" || fail "ntdll lacks pw_wine_set_present_pace (hud, fork 0107)"
     if [[ -f $out/prx/libvulkan.prx ]]; then
         grep -qx 'pw_videoout_overlay' "$out/checks.txt" || fail "libvulkan.prx lacks pw_videoout_overlay (url_open, fork 0059)"
     fi
@@ -427,6 +433,7 @@ if [[ $variant == patched ]]; then
         grep -qx 'RADV_PS5_SPLIT_TRANSFERS' "$out/checks.txt" || fail "libvulkan.prx lacks RADV_PS5_SPLIT_TRANSFERS (RADV 0013)"
         grep -qx 'RADV_PS5_HIDDEN_SWAPCHAIN' "$out/checks.txt" || fail "libvulkan.prx lacks RADV_PS5_HIDDEN_SWAPCHAIN (RADV 0014)"
         grep -qx 'RADV_PS5_MOVIE_TAKEOVER' "$out/checks.txt" || fail "libvulkan.prx lacks RADV_PS5_MOVIE_TAKEOVER (RADV 0015)"
+        grep -qx 'PW_FPS_LIMIT' "$out/checks.txt" || fail "libvulkan.prx lacks PW_FPS_LIMIT (RADV 0016)"
     fi
     for name in PW_CHROMIUM_MEMORY PW_PS5_GPU_REGION WINE_PS5_HIGH_RESERVE_ELSEWHERE PW_DATA_RESERVE_MB; do
         grep -qx "$name" "$out/checks.txt" || fail "ntdll.prx does not read $name (Wine 1089-1096)"

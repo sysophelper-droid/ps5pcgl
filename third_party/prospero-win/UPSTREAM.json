@@ -14,7 +14,7 @@
     "title_id": "PPSA99995"
   },
   "fork": {
-    "runtime_version": "0.2.0-ps5steam.36",
+    "runtime_version": "0.2.0-ps5steam.37",
     "upstream_runtime_version": "0.2.0",
     "capabilities": [
       "return",
@@ -45,11 +45,12 @@
       "game_locale",
       "dxvk3",
       "wine_d3d_config",
-      "child_processes"
+      "child_processes",
+      "hud"
     ],
-    "eboot_sha256": "feea025702ec7f5e26d851fa09b0c1d96935dbb556b771778ba6aaa4080b1b0e",
-    "eboot_build_id": "71cc025dde607e55e967db9ff39085f15a814a1d",
-    "child_loader_sha256": "d9f18517206b0f2f171b02e47f34304c7dd79cd102379346d26476b08b7648a5",
+    "eboot_sha256": "",
+    "eboot_build_id": "",
+    "child_loader_sha256": "",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
       {
@@ -739,6 +740,14 @@
         "sha256": "6fd64a8ec7557e39fc8cc529c7d29e86aef187a1c39090cbe6dac2aef1e09fe7",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: a game started from a tile leaves through the launcher",
         "capabilities": []
+      },
+      {
+        "file": "0107-ps5pcgl-a-performance-overlay-for-every-renderer-and.patch",
+        "sha256": "81a4534fe4a30e9ac5031b641699739e80bb74a02ddfbea8f1688ec70066bc8b",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: a performance overlay for every renderer and a frame limit",
+        "capabilities": [
+          "hud"
+        ]
       }
     ],
     "not_carried": {
@@ -791,7 +800,8 @@
       "0.2.0-ps5steam.32",
       "0.2.0-ps5steam.33",
       "0.2.0-ps5steam.34",
-      "0.2.0-ps5steam.35"
+      "0.2.0-ps5steam.35",
+      "0.2.0-ps5steam.36"
     ],
     "previous": {
       "0.2.0-ps5steam.2": {
@@ -942,6 +952,11 @@
         "eboot_sha256": "8879d0d937ce4d3b233de93fbfddeebc313cb36703f357a63a5dd08c1cda59fa",
         "eboot_build_id": "1d60a029e02a74115ba17ed979272c86de06bfdc",
         "child_loader_sha256": "d9f18517206b0f2f171b02e47f34304c7dd79cd102379346d26476b08b7648a5"
+      },
+      "0.2.0-ps5steam.36": {
+        "eboot_sha256": "feea025702ec7f5e26d851fa09b0c1d96935dbb556b771778ba6aaa4080b1b0e",
+        "eboot_build_id": "71cc025dde607e55e967db9ff39085f15a814a1d",
+        "child_loader_sha256": "d9f18517206b0f2f171b02e47f34304c7dd79cd102379346d26476b08b7648a5"
       }
     }
   },
@@ -999,7 +1014,7 @@
       "note": "wineboot writes timestamps into the registry; every build has another zip digest. The reference digest is the 2026-10-25 build tested with src/runtime_prospero.c.",
       "content_version": "0.2.0-ps5steam.1",
       "content_zip_sha256": "3a0e7209c7fdf789cf592c052b69038f01c434a435fabfa0424c1f1e90a34468",
-      "zip_sha256": "39dd25883f0dea23ba67aa53ae5a2f147e58fbff0cb25f63a6aefe39afe0161f",
+      "zip_sha256": "",
       "previous_zip_sha256": {
         "0.2.0-ps5steam.2": "3c71fccd6dd25b2a64baf1b06a215ab196a717641aa69c0d295a92f7354d2b89",
         "0.2.0-ps5steam.3": "0779e0531c95f81cdaf2b69a39754bb5b0644c31c4583323ae34892053217eae",
@@ -1034,7 +1049,8 @@
         "0.2.0-ps5steam.32": "0dd86dbd57b638659563fb34098ce5e49b5d475096106cf4a01ddeb22d19fef4",
         "0.2.0-ps5steam.33": "289e8120ed9a42f9e4f724f458334b5d95897f446368f92ee1950dcb16247a9d",
         "0.2.0-ps5steam.34": "42909c31606f7870116eb5f40cb2e4d57d47b1f0f7f6899d28936ffa23800b6e",
-        "0.2.0-ps5steam.35": "9a37feb82385b4a970f884f2f8768eafb6e705f9c4e1b37e54a9baedfcdf4bd8"
+        "0.2.0-ps5steam.35": "9a37feb82385b4a970f884f2f8768eafb6e705f9c4e1b37e54a9baedfcdf4bd8",
+        "0.2.0-ps5steam.36": "39dd25883f0dea23ba67aa53ae5a2f147e58fbff0cb25f63a6aefe39afe0161f"
       },
       "previous_retag_reason": "0.2.0-ps5steam.3 changes the title, ntdll.prx, xinput1_3.prx and the PE modules ntdll, xinput1_3 (i386, x86_64) and wow64win (x86_64): everything a host Wine with the new Wine patches 0474-0476 would write differently into the prefix is a builtin PE placeholder (system32/syswow64 ntdll.dll, xinput1_3.dll, wow64win.dll), which Wine's loader replaces with the runtime's own module from win/wine/lib/wine (unix/loader.c load_builtin); wineboot runs none of the changed code (PW_DUALSENSE unset, xinput has no registration, no hardware input from 32-bit code), so the registry and every other file stay; the template files of 0.2.0-ps5steam.1 are kept byte for byte under the new version (D13)",
       "registries": [
@@ -1495,7 +1511,7 @@
       "x86_64-unix/ntdll.prx.elf"
     ],
     "modules_sha256": {
-      "x86_64-unix/ntdll.prx": "024444efd225e586ca473ec04bdbab878308f94569ebfa6321cb0d7669939462",
+      "x86_64-unix/ntdll.prx": "aeb19007a24b337537bf17e3670ffcbf2ee127c4b12e558324d1bc038cc2bf6f",
       "x86_64-unix/xinput1_3.prx": "b135a53c8b605547556ce68c8923f2ae32f92ede5a2ead261cf21a99953b223b",
       "x86_64-windows/ntdll.dll": "9ab8e223f592239e9d73f645ae262c026c251c9c9175b83007e61d9678905534",
       "x86_64-windows/xinput1_3.dll": "82515053ccb0fe4abcbce39153d38d5947d983f160a0acb37160ce88cc85a6d7",
@@ -1576,7 +1592,7 @@
       "i386-windows/ucrtbase.dll": "367b44359ee1f744095f0ed3c04a56d2c328e2cafc37981fbb078454ace06e45",
       "x86_64-windows/wow64.dll": "b16f508c2f2997477214489dc6cee423f6daebee840eee2f38e5861861d78d67",
       "x86_64-unix/wineps5.prx": "aca9c3399ebf031a35bb3920038015cb9362e6119274bd05a5d359d4f277737c",
-      "x86_64-unix/libvulkan.prx": "7df928f13706c9ede1c7b712f1e4a44e802338126cb61ee926661fa66cfd9ada",
+      "x86_64-unix/libvulkan.prx": "405f955cb9c326457926caae400eb9fbdf32802fafcc6274096bdbfaad9a440b",
       "x86_64-windows/dinput.dll": "b9877fb0ebb2915c0d9d40bf29d22a99112f3613c7cd4dd343e7be3c0394e68a",
       "i386-windows/dinput.dll": "b32b70c43cf0844f3aa42d6a613286ccebb2b2424f23975441898239ddb32f97",
       "x86_64-windows/dinput8.dll": "478e29eb0a24d7afbf589951c6dec551a5f16aa35560881edbc3354c5cfc5c45",
@@ -1652,10 +1668,10 @@
       "x86_64-windows/amstream.dll": "caeda452d0d5f6449558d4b454c7206315c5725fd095c62f34e4ac1056d204cd",
       "x86_64-windows/qasf.dll": "0dea2c0efeaaca1fcc31eecaa1b7d238657b705e61302ad41a2427a924ed6762",
       "x86_64-windows/mfmediaengine.dll": "3189679d1f3ea63d5a7ea2d9605087ac2113852d03f8bcd85096ea1a57070621",
-      "x86_64-unix/ntdll.prx.elf": "5398321565be098f97360e444e5e1cfb8ba7fdd883ae832990c16b6295dd9354"
+      "x86_64-unix/ntdll.prx.elf": "7a5da9d06fdbb094c6ef13342592deb3cf55fe72f92f62408b87350b437cd668"
     },
     "modules_size": {
-      "x86_64-unix/ntdll.prx": 878930,
+      "x86_64-unix/ntdll.prx": 879106,
       "x86_64-unix/xinput1_3.prx": 11062,
       "x86_64-windows/ntdll.dll": 4804521,
       "x86_64-windows/xinput1_3.dll": 606918,
@@ -1736,7 +1752,7 @@
       "i386-windows/ucrtbase.dll": 3951276,
       "x86_64-windows/wow64.dll": 1588722,
       "x86_64-unix/wineps5.prx": 47667,
-      "x86_64-unix/libvulkan.prx": 24722684,
+      "x86_64-unix/libvulkan.prx": 24724556,
       "x86_64-windows/dinput.dll": 1792176,
       "i386-windows/dinput.dll": 1506822,
       "x86_64-windows/dinput8.dll": 1787532,
@@ -1812,7 +1828,7 @@
       "x86_64-windows/amstream.dll": 1386019,
       "x86_64-windows/qasf.dll": 1390699,
       "x86_64-windows/mfmediaengine.dll": 1314895,
-      "x86_64-unix/ntdll.prx.elf": 1003068
+      "x86_64-unix/ntdll.prx.elf": 1003180
     },
     "control": {
       "note": "runtime_build.py wine-ps5 --control (v0.2.0, 88 Wine patches) in the same container, with the same SOURCE_DATE_EPOCH: ntdll.prx, dwrite, opengl32, wineps5, wineserver, winevulkan, wowprospero, ws2_32 and xinput1_3.prx are byte for byte the release's; win32u (1198 B), libfreetype (124 B) and crypt32 (no GnuTLS build) differ and are not shipped. Every PE module build_wine_ps5.sh makes (ntdll, win32u, xinput1_1/1_2/1_3/1_4/uap, quartz, winevulkan, wow64; i386 and x86_64) is the release's but for the link stamp and checksum; wow64win.dll, which the release takes from its host Wine stripped and file-aligned to 512, has the release's sections at the same addresses with the same contents (build id aside)",
@@ -2931,6 +2947,11 @@
       },
       "0.2.0-ps5steam.32": {
         "x86_64-unix/win32u.prx": "a0fc21d1b51f74066a742299ff2c80a3c1d14cf904056cf03c1137a74f2b12a3"
+      },
+      "0.2.0-ps5steam.36": {
+        "x86_64-unix/libvulkan.prx": "7df928f13706c9ede1c7b712f1e4a44e802338126cb61ee926661fa66cfd9ada",
+        "x86_64-unix/ntdll.prx": "024444efd225e586ca473ec04bdbab878308f94569ebfa6321cb0d7669939462",
+        "x86_64-unix/ntdll.prx.elf": "5398321565be098f97360e444e5e1cfb8ba7fdd883ae832990c16b6295dd9354"
       }
     },
     "not_shipped_changed": {
@@ -2974,7 +2995,7 @@
       "ps5_mesa": {
         "repository": "https://github.com/mpereiraesaa/PS5_Mesa.git",
         "revision": "01d70579b8d410d6a482e36c6f184798ae4c83ad",
-        "patched_revision": "4c20a72f082a48d82351f227ae9f3a0c2a094ca1",
+        "patched_revision": "6de06ab30df6fe9a973f1943daf5026877baac7c",
         "license": "MIT (Mesa)"
       },
       "payload_sdk": {
@@ -3041,10 +3062,14 @@
         {
           "file": "radv/0015-wsi-videoout-A-movie-s-window-takes-the-display-whil.patch",
           "sha256": "ef9b42769cb68216d9cb88d2114e97dbcae5e040377220a47a70b1462a9b8cb4"
+        },
+        {
+          "file": "radv/0016-wsi-videoout-A-game-s-frames-held-to-PW_FPS_LIMIT-a-.patch",
+          "sha256": "aab81e9aa8ef846d66c38d0733d7115ae33b4c5d83ab55313b48b0becdc6dbe3"
         }
       ],
-      "origin": "bornaradusin/PC5 v2.2.2 patches/radv 0001-0008, byte for byte (MIT), and 0009 of PS5 PC Game Launcher (wsi_videoout_stats for the title's stall watch); 0.2.0-ps5steam.21: 0011 = leolobato/PS5_Mesa 15f78ec35243 (pixel shaders in wave32 unless RADV_PS5_PS_WAVE64 is true; Stray's GPU hangs, Leonardo Lobato) and 0012 = PC5 fb458e5 patches/radv/0011 (PCI ID 1002:73DF, after MihawkOS 2408; bornaradusin), both MIT, authors kept; applied as one commit of fixed names and dates (docker/radv-title/build-radv-title.sh); 0.2.0-ps5steam.23 (PEERS B25/B26): 0013 = PC5 3a2decc patches/radv/0009 (copies, clears, resets and barriers split a long stream too; RADV_PS5_SPLIT_TRANSFERS=0 is the way back), 0014 = PC5 patches/radv/0010 (a newer, smaller window gets a swapchain that is never shown, its presents paced at the refresh; RADV_PS5_HIDDEN_SWAPCHAIN=0), 0015 = PC5 patches/radv/0012 (a movie's window takes the display while the owner stopped presenting for 0.5 s, the owner takes it back; RADV_PS5_MOVIE_TAKEOVER=0), all bornaradusin, MIT, authors kept, switches and pacing ours",
-      "archive_sha256": "546a024309ca241e2dab727b6a8f38dc688c346099fda5696c5ba75a39edac54",
+      "origin": "bornaradusin/PC5 v2.2.2 patches/radv 0001-0008, byte for byte (MIT), and 0009 of PS5 PC Game Launcher (wsi_videoout_stats for the title's stall watch); 0.2.0-ps5steam.21: 0011 = leolobato/PS5_Mesa 15f78ec35243 (pixel shaders in wave32 unless RADV_PS5_PS_WAVE64 is true; Stray's GPU hangs, Leonardo Lobato) and 0012 = PC5 fb458e5 patches/radv/0011 (PCI ID 1002:73DF, after MihawkOS 2408; bornaradusin), both MIT, authors kept; applied as one commit of fixed names and dates (docker/radv-title/build-radv-title.sh); 0.2.0-ps5steam.23 (PEERS B25/B26): 0013 = PC5 3a2decc patches/radv/0009 (copies, clears, resets and barriers split a long stream too; RADV_PS5_SPLIT_TRANSFERS=0 is the way back), 0014 = PC5 patches/radv/0010 (a newer, smaller window gets a swapchain that is never shown, its presents paced at the refresh; RADV_PS5_HIDDEN_SWAPCHAIN=0), 0015 = PC5 patches/radv/0012 (a movie's window takes the display while the owner stopped presenting for 0.5 s, the owner takes it back; RADV_PS5_MOVIE_TAKEOVER=0), all bornaradusin, MIT, authors kept, switches and pacing ours; 0.2.0-ps5steam.37: 0016 of PS5 PC Game Launcher (PW_FPS_LIMIT: a game's flips held to that many a second, every N-th vblank where the rate divides the refresh, MIT as Mesa)",
+      "archive_sha256": "3650956fa6eafbed63ad64793b54970859ed7d33334a2d82d2f1b391b3320802",
       "volume": "ps5steam-pc5-radv",
       "built_by": "scripts/runtime_build.py radv: the ps5steam-radv image (docker/radv/Dockerfile), PS5_Vulkan's tools/setup-native-dependencies.sh and tools/build-radv.sh release",
       "previous": {
@@ -3066,6 +3091,11 @@
           "patched_revision": "a13d2e2370ac52af1822d39accbb04a1084d5f1f",
           "archive_sha256": "d795bad8cd31ce4ebf0f7dbcdc9f137cd2a003b504eefb6ffc7862dae6d0949d",
           "patches": 12
+        },
+        "0.2.0-ps5steam.36": {
+          "patched_revision": "4c20a72f082a48d82351f227ae9f3a0c2a094ca1",
+          "archive_sha256": "546a024309ca241e2dab727b6a8f38dc688c346099fda5696c5ba75a39edac54",
+          "patches": 15
         }
       }
     }

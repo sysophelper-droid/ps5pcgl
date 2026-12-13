@@ -525,6 +525,17 @@ enum {
     I18N_FMT_TIME_HOURS,   /* fmt.time.hours */
     I18N_FMT_TIME_MINUTES,   /* fmt.time.minutes */
     I18N_FMT_TIME_SECONDS,   /* fmt.time.seconds */
+    I18N_FPS_HELP_DEFAULT,   /* fps.help.default */
+    I18N_FPS_HELP_DEFAULT_EXTRA,   /* fps.help.default_extra */
+    I18N_FPS_HELP_ROW,   /* fps.help.row */
+    I18N_FPS_NOTE_NEEDS_120,   /* fps.note.needs_120 */
+    I18N_FPS_ROW_DEFAULT,   /* fps.row.default */
+    I18N_FPS_ROW_LIMIT,   /* fps.row.limit */
+    I18N_FPS_VALUE_30,   /* fps.value.30 */
+    I18N_FPS_VALUE_40,   /* fps.value.40 */
+    I18N_FPS_VALUE_60,   /* fps.value.60 */
+    I18N_FPS_VALUE_GLOBAL,   /* fps.value.global */
+    I18N_FPS_VALUE_OFF,   /* fps.value.off */
     I18N_GUARD_CLOSE,   /* guard.close */
     I18N_GUARD_STALL,   /* guard.stall */
     I18N_GUARD_WARN,   /* guard.warn */
@@ -1162,6 +1173,20 @@ enum {
     I18N_OVERLAY_ON,   /* overlay.on */
     I18N_OVERLAY_STATISTICS,   /* overlay.statistics */
     I18N_OVERLAY_TITLE,   /* overlay.title */
+    I18N_PERF_CORNER_BOTTOM_LEFT,   /* perf.corner.bottom_left */
+    I18N_PERF_CORNER_BOTTOM_RIGHT,   /* perf.corner.bottom_right */
+    I18N_PERF_CORNER_TOP_LEFT,   /* perf.corner.top_left */
+    I18N_PERF_CORNER_TOP_RIGHT,   /* perf.corner.top_right */
+    I18N_PERF_HELP_CORNER,   /* perf.help.corner */
+    I18N_PERF_HELP_ROW,   /* perf.help.row */
+    I18N_PERF_HELP_SETTINGS_EXTRA,   /* perf.help.settings_extra */
+    I18N_PERF_HELP_SIZE,   /* perf.help.size */
+    I18N_PERF_NOTE_EXTENDED,   /* perf.note.extended */
+    I18N_PERF_ROW_CORNER,   /* perf.row.corner */
+    I18N_PERF_ROW_SIZE,   /* perf.row.size */
+    I18N_PERF_SIZE_LARGE,   /* perf.size.large */
+    I18N_PERF_SIZE_SMALL,   /* perf.size.small */
+    I18N_PERF_VALUE_ON,   /* perf.value.on */
     I18N_RUNTIME_FETCH_CONFIRM_BODY,   /* runtime.fetch.confirm.body */
     I18N_RUNTIME_FETCH_CONFIRM_BUTTON,   /* runtime.fetch.confirm.button */
     I18N_RUNTIME_FETCH_CONFIRM_REPAIR_BODY,   /* runtime.fetch.confirm.repair_body */

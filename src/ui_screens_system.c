@@ -826,6 +826,12 @@ void ui_scr_settings(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int ov
     } else if (item == APP_ITEM_SET_SGDB) {
         text = i18n_text(I18N_SYS_SETTINGS_HELP_SGDB);
         extra = i18n_text(m->sgdb_key == UI_SGDB_KEY_SAVED ? I18N_SYS_SETTINGS_SGDB_SAVED : I18N_SYS_SETTINGS_SGDB_NONE);
+    } else if (item == APP_ITEM_SET_FPS_LIMIT) {   /* runtime .37 (docs/PERF_OVERLAY.md) */
+        text = i18n_text(I18N_FPS_HELP_DEFAULT);
+        extra = i18n_text(I18N_FPS_HELP_DEFAULT_EXTRA);
+    } else if (item == APP_ITEM_SET_HUD_CORNER || item == APP_ITEM_SET_HUD_SIZE) {
+        text = i18n_text(item == APP_ITEM_SET_HUD_CORNER ? I18N_PERF_HELP_CORNER : I18N_PERF_HELP_SIZE);
+        extra = i18n_text(I18N_PERF_HELP_SETTINGS_EXTRA);
     } else if (item == APP_ITEM_SET_APP_LANGUAGE) {   /* docs/I18N.md: own file ui-lang.txt, applied at once */
         text = i18n_text(I18N_SETTINGS_APP_LANGUAGE_HELP);
         extra = i18n_text(I18N_SETTINGS_APP_LANGUAGE_EXTRA);
@@ -1359,14 +1365,16 @@ static const char *runtime_text(const UiFrameInput *in, unsigned visible, char *
     *values = !APP_RT_TEXT_ROW(row);
     return app_shell_runtime_row(in->model, row, value, capacity);
 }
-static const char *runtime_help(unsigned row)
+static const char *runtime_help(const UiModel *m, unsigned row)
 {
+    /* runtime .37 (hud): "Nakładka wydajności" is the cursor-plane overlay of every renderer */
+    if (row == APP_RT_FPS && m && m->runtime_caps_known && (m->runtime_caps & UI_RUNTIME_CAP_HUD)) return i18n_text(I18N_PERF_HELP_ROW);
     static const unsigned help[APP_RT_ENV] = {I18N_SYS_RUNTIME_HELP_RESOLUTION, I18N_SYS_RUNTIME_HELP_SCALING, I18N_SYS_RUNTIME_HELP_VIEW,
         I18N_SYS_RUNTIME_HELP_FPS, I18N_SYS_RUNTIME_HELP_CPU, I18N_SYS_RUNTIME_HELP_SCHED, I18N_SYS_RUNTIME_HELP_KEYSTATE, I18N_SYS_RUNTIME_HELP_TSC,
         I18N_SYS_RUNTIME_HELP_WINE_DEBUG, I18N_SYS_RUNTIME_HELP_WINE_CHANNELS};
     static const unsigned help19[APP_RT_ALL_ROWS - APP_RT_ROWS] = {I18N_SYS_RUNTIME_HELP_AUDIO, I18N_SYS_RUNTIME_HELP_REFRESH, I18N_SYS_RUNTIME_HELP_OVERLAY,
         I18N_SYS_RUNTIME_HELP_GUARD, I18N_SYS_RUNTIME_HELP_NO_FRAME, I18N_SYS_RUNTIME_HELP_CHILDREN, I18N_SYS_RUNTIME_HELP_DXVK,
-        I18N_SYS_RUNTIME_HELP_D3DX};
+        I18N_FPS_HELP_ROW, I18N_SYS_RUNTIME_HELP_D3DX};
     if (row >= APP_RT_ROWS && row < APP_RT_ALL_ROWS) return i18n_text(help19[row - APP_RT_ROWS]);
     if (row < APP_RT_ENV) return i18n_text(help[row]);
     return i18n_text(I18N_SYS_RUNTIME_HELP_ENV);
@@ -1385,7 +1393,10 @@ void ui_scr_runtime(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int ove
         unsigned graphics = p->graphics ? p->graphics : p->detected_graphics;   /* GAME_GRAPHICS_*, 0 unknown */
         unsigned key = focus == APP_RT_CPU && p->arch == 64 ? I18N_SYS_RUNTIME_NOTE_64BIT :
                        focus == APP_RT_FPS && p->show_fps == GAME_FPS_EXTENDED && graphics && graphics != GAME_GRAPHICS_DXVK ?
-                           I18N_SYS_RUNTIME_NOTE_NO_DXVK :
+                           (m->runtime_caps_known && (m->runtime_caps & UI_RUNTIME_CAP_HUD) ? I18N_PERF_NOTE_EXTENDED : I18N_SYS_RUNTIME_NOTE_NO_DXVK) :
+                       focus == APP_RT_FPS_LIMIT && p->refresh != GAME_REFRESH_120 &&
+                           (p->fps_limit == GAME_FPS_LIMIT_40 || (p->fps_limit == GAME_FPS_LIMIT_GLOBAL && m->prefs.fps_limit == UI_FPS_LIMIT_40)) ?
+                           I18N_FPS_NOTE_NEEDS_120 :
                        (focus == APP_RT_WINE_DEBUG || focus == APP_RT_WINE_CHANNELS) && no_wine_debug ?
                            I18N_SYS_RUNTIME_NOTE_NO_WINE_DEBUG :
                        focus == APP_RT_WINE_DEBUG && p->wine_channels[0] ? I18N_SYS_RUNTIME_NOTE_OWN_CHANNELS :
@@ -1395,7 +1406,7 @@ void ui_scr_runtime(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int ove
                            I18N_SYS_RUNTIME_NOTE_NO_OVERLAY :
                        focus >= APP_RT_ENV && focus < APP_RT_ROWS ? I18N_SYS_RUNTIME_NOTE_ENV : I18N_KEY_COUNT;
         const char *note = key < I18N_KEY_COUNT ? i18n_text(key) : "";
-        DlRect panel = help_panel(c, app_shell_runtime_row(m, focus, value, 0), runtime_help(focus), note);
+        DlRect panel = help_panel(c, app_shell_runtime_row(m, focus, value, 0), runtime_help(m, focus), note);
         profile_state_line(c, p, panel);
     }
     if (overlay) return;

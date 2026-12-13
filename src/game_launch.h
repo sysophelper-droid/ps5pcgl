@@ -98,6 +98,9 @@ typedef struct {
     const char *language;                /* default game language ("Język gier", Steam name), NULL/unknown = console
                                           * language (steamworks_language_resolve); the profile's "Język gry" wins,
                                           * then the game's languages decide (game_launch_languages) */
+    /* Runtime .37 (docs/PERF_OVERLAY.md), Ustawienia's defaults: fps_limit GAME_FPS_LIMIT_* for a profile's GLOBAL (0 = none, as
+     * OFF), hud_corner RUNTIME_HUD_* and hud_small (1: 1x, else 2x) of the performance overlay. */
+    uint8_t fps_limit,hud_corner,hud_small;
     const LocalNetOps *net;              /* tiles/SMP, NULL = local_net_default() */
     const char *tile_template;           /* psfwd template, NULL = <app0>/psfwd */
     /* Epic games (docs/EPIC_LAUNCH.md; NULL: Epic games are not launched). epic_session: copy of the signed-in Epic
@@ -156,8 +159,11 @@ typedef struct {
                                             bar (RUNTIME_CAP_DS_EXTRAS), 4 in-game switch (RUNTIME_CAP_INPUT_SWITCH), 8 mouse side
                                             buttons / wheel bindings (RUNTIME_CAP_MOUSE_WHEEL) */
     uint8_t mouse_dropped;               /* bindings to the mouse side buttons / wheel left out: the runtime lacks mouse_wheel */
-    uint8_t overlay;                     /* "Nakładka wydajności": 0 off, 1 the runtime's FPS counter, 2 DXVK's HUD ([debug] env) */
+    uint8_t overlay;                     /* "Nakładka wydajności": 0 off, 1 the runtime's FPS counter, 2 DXVK's HUD ([debug] env), 3 the cursor-plane
+                                            overlay of runtime .37 ([hud] show = on, every renderer) */
     uint8_t menu;                        /* runtime .19 "Nakładka w grze": [overlay] menu = on written (capability overlay) */
+    uint8_t fps_limit;                   /* runtime .37: [display] fps_limit written (frames a second, 0 none) */
+    uint8_t fps_limit_dropped;           /* runtime .37: 40 asked without 120 Hz output, or the runtime lacks hud: none written */
     unsigned steamworks_dlls;            /* steam_api DLLs handled by the layer */
     uint8_t steam_client;                /* 1: gbe steamclient mode (the game's own steam_api kept) */
     uint8_t steam_client_fallback;       /* steamclient wanted, the runtime bundle lacks it: library mode used */

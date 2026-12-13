@@ -295,7 +295,7 @@ class GameProfileTests(unittest.TestCase):
         newer = bytearray(data)
         struct.pack_into("<I", newer, 8, 16)
         self.assertEqual(self.decode(bytes(newer)), {"rc": -1, "errno": errno.ENOTSUP})
-        self.assertEqual(self.run_harness("invalid"), [-1] * 72 + [0, 0])
+        self.assertEqual(self.run_harness("invalid"), [-1] * 74 + [0, 0])
 
     def test_version_2_record_carries_the_directdraw_choice_and_version_1_still_loads(self):
         # Default DirectDraw: still written as version 1 (older builds keep reading and saving it).
@@ -682,6 +682,104 @@ class GameProfileTests(unittest.TestCase):
         self.assertEqual(self.run_harness("save", self.store, 26, 26)["rc"], 0)
         self.assertEqual(struct.unpack_from("<I", (self.store / "steam-26.bin").read_bytes(), 8)[0], 15)
         self.assertEqual(self.run_harness("load", self.store, 26)["profile"]["d3dx"], 2)
+
+    def test_frame_limit_lives_in_a_sidecar_the_previous_app_never_reads(self):
+        """Runtime 0.2.0-ps5steam.37 (docs/PERF_OVERLAY.md): fps_limit ("Limit klatek": 0 the default of Ustawienia, 1 off, 2 30, 3 40,
+        4 60) is not in the record - 1.4.1 refuses version 16 and any extra byte, and after "Przywróć" every game must stay
+        launchable - but in "<stem>.x.bin" beside it, tied to the record's CRC and file identity. The record keeps the lowest version that holds
+        the rest (1 alone, 15 with "Natywny D3DX"); 0 writes no sidecar and removes one; a sidecar of another record (an older
+        app saved since), a corrupt or foreign one reads as 0, never as an error."""
+        self.assertEqual(self.run_harness("save", self.store, 28, 28)["rc"], 0)
+        record, side = self.store / "steam-28.bin", self.store / "steam-28.x.bin"
+        self.assertEqual(struct.unpack_from("<I", record.read_bytes(), 8)[0], 1)   # what 1.4.1 reads
+        data = side.read_bytes()
+        self.assertEqual((len(data), data[:8], struct.unpack_from("<III", data, 8)), (56, b"PS5GPRX\0", (2, 56, 28)))
+        self.assertEqual(struct.unpack_from("<I", data, 24)[0], struct.unpack_from("<I", record.read_bytes(), 20)[0])
+        self.assertEqual((data[28], data[29:32]), (2, b"\0\0\0"))
+        st = record.stat()
+        self.assertEqual(struct.unpack_from("<QqII", data, 32), (st.st_ino, st.st_mtime_ns // 10**9, st.st_mtime_ns % 10**9, st.st_size))
+        self.assertEqual(struct.unpack_from("<I", data, 20)[0], zlib.crc32(data[24:], zlib.crc32(data[:20])) & 0xFFFFFFFF)
+        self.assertEqual(self.run_harness("load", self.store, 28)["profile"]["fps_limit"], 2)
+        # with the version 15 byte: still a version 15 record
+        self.assertEqual(self.run_harness("save", self.store, 29, 29)["rc"], 0)
+        self.assertEqual(struct.unpack_from("<I", (self.store / "steam-29.bin").read_bytes(), 8)[0], 15)
+        loaded = self.run_harness("load", self.store, 29)["profile"]
+        self.assertEqual((loaded["fps_limit"], loaded["d3dx"]), (1, 1))
+        # the encoded record alone (presets) carries no limit
+        self.assertEqual(self.decode(record.read_bytes())["profile"]["fps_limit"], 0)
+        # an older app saved the record since (another CRC): the sidecar is not used
+        rec = bytearray(record.read_bytes()); rec[34] ^= 1                         # favorite (bytes[6] @28): another save
+        record.write_bytes(self.reseal(bytes(rec)))
+        r = self.run_harness("load", self.store, 28)
+        self.assertEqual((r["rc"], r["profile"]["fps_limit"]), (0, 0))
+        record.unlink(); side.unlink()
+        self.assertEqual(self.run_harness("save", self.store, 28, 28)["rc"], 0)
+        good = side.read_bytes()
+        for case, bad in {"short": good[:55], "long": good + b"\0", "magic": b"PS5GPRF\0" + good[8:],
+                          "version": good[:8] + bytes([1]) + good[9:], "crc": good[:20] + bytes([good[20] ^ 1]) + good[21:],
+                          "global": None, "five": None, "pad": None, "appid": None}.items():
+            if bad is None:   # a valid CRC, a bad field
+                b = bytearray(good)
+                if case == "global": b[28] = 0
+                elif case == "five": b[28] = 5
+                elif case == "pad": b[30] = 1
+                else: struct.pack_into("<I", b, 16, 29)
+                struct.pack_into("<I", b, 20, zlib.crc32(bytes(b[24:]), zlib.crc32(bytes(b[:20]))) & 0xFFFFFFFF)
+                bad = bytes(b)
+            with self.subTest(case=case):
+                side.write_bytes(bad)
+                r = self.run_harness("load", self.store, 28)
+                self.assertEqual((r["rc"], r["profile"]["fps_limit"]), (0, 0))
+        # back to 0 (the default of Ustawienia): the sidecar goes; removing the profile removes both
+        side.write_bytes(good)
+        self.assertEqual(self.run_harness("save", self.store, 28, 1)["rc"], 0)
+        self.assertEqual((struct.unpack_from("<I", record.read_bytes(), 8)[0], side.exists()), (1, False))
+        self.assertEqual(self.run_harness("save", self.store, 28, 28)["rc"], 0)
+        self.assertTrue(side.exists())
+        self.assertEqual(self.run_harness("remove", self.store, 28)["rc"], 0)
+        self.assertEqual((record.exists(), side.exists()), (False, False))
+
+    def test_frame_limit_sidecar_dies_with_its_record_file_not_only_its_crc(self):
+        """Follow-up to runtime .37: after "Przywróć" to 1.4.1, deleting the profile and recreating an identical one gives the
+        same bytes and CRC; the sidecar the old app never removes must not revive its limit. It is bound to the record file
+        it was written with (inode, mtime, size): 1.4.1 replaces the record by rename (a new inode) and writes later, so either
+        a new inode (here with the very same mtime) or a new mtime (here on the same inode) leaves it unused."""
+        self.assertEqual(self.run_harness("save", self.store, 28, 28)["rc"], 0)
+        record, side = self.store / "steam-28.bin", self.store / "steam-28.x.bin"
+        good_record, good_side, st = record.read_bytes(), side.read_bytes(), record.stat()
+        self.assertEqual(self.run_harness("load", self.store, 28)["profile"]["fps_limit"], 2)
+
+        def write_like_141(data, mtime_ns):   # private_store_write of 1.4.1: a new 0600 file renamed over the record
+            tmp = self.store / "steam-28.bin.tmp"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            os.write(fd, data); os.fsync(fd); os.close(fd)
+            os.utime(tmp, ns=(mtime_ns, mtime_ns))
+            os.replace(tmp, record)
+        # 1.4.1: remove the profile (the record only), recreate the identical one - same bytes, same CRC, same mtime
+        record.unlink()
+        write_like_141(good_record, st.st_mtime_ns)
+        self.assertNotEqual(record.stat().st_ino, st.st_ino)
+        self.assertEqual((record.read_bytes(), side.read_bytes()), (good_record, good_side))
+        r = self.run_harness("load", self.store, 28)
+        self.assertEqual((r["rc"], r["profile"]["fps_limit"]), (0, 0))
+        # same inode and bytes, a later mtime (a rewrite in place): unused too
+        self.assertEqual(self.run_harness("save", self.store, 28, 28)["rc"], 0)
+        self.assertEqual(self.run_harness("load", self.store, 28)["profile"]["fps_limit"], 2)
+        st = record.stat()
+        os.utime(record, ns=(st.st_mtime_ns + 10**9, st.st_mtime_ns + 10**9))
+        r = self.run_harness("load", self.store, 28)
+        self.assertEqual((r["rc"], r["profile"]["fps_limit"]), (0, 0))
+        # the untouched file again (mtime restored): the binding holds; a save by this app rebinds
+        os.utime(record, ns=(st.st_mtime_ns, st.st_mtime_ns))
+        self.assertEqual(self.run_harness("load", self.store, 28)["profile"]["fps_limit"], 2)
+        self.assertEqual(self.run_harness("save", self.store, 28, 28)["rc"], 0)
+        self.assertEqual(self.run_harness("load", self.store, 28)["profile"]["fps_limit"], 2)
+        # a version 1 sidecar (32 B, CRC only, never released): foreign
+        old = bytearray(side.read_bytes()[:32]); struct.pack_into("<II", old, 8, 1, 32)
+        struct.pack_into("<I", old, 20, zlib.crc32(bytes(old[24:]), zlib.crc32(bytes(old[:20]))) & 0xFFFFFFFF)
+        side.write_bytes(bytes(old))
+        r = self.run_harness("load", self.store, 28)
+        self.assertEqual((r["rc"], r["profile"]["fps_limit"]), (0, 0))
 
     def test_extended_overlay_keeps_one_environment_line_for_dxvk_hud(self):
         OK, HUD, TOO_MANY = 0, 6, 8

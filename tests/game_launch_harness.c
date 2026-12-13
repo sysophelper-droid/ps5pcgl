@@ -371,10 +371,10 @@ static void print_report(const char *key, int rc, const GameLaunchReport *r)
         printf(",");json_text("reason_pl", pl);printf(",");json_text("reason_en", en);
     }
     printf(",\"version\":\"%s\",\"caps\":%u,\"sha\":\"%s\",\"drm\":%u,\"compat\":%u,\"stub\":%u,\"unwrapped\":%u,\"input_fallback\":%u,"
-           "\"steamworks\":%u,\"steam_client\":%u,\"client_fallback\":%u,\"prefix_files\":%u,\"prefix_already\":%d,\"method\":%d,\"session\":\"%s\",\"licence_cached\":%u,\"appinfo_cached\":%u,\"epic_offline\":%u,\"graphics_fallback\":%u,\"tuning\":%u,\"overlay\":%u,\"mouse_dropped\":%u",
+           "\"steamworks\":%u,\"steam_client\":%u,\"client_fallback\":%u,\"prefix_files\":%u,\"prefix_already\":%d,\"method\":%d,\"session\":\"%s\",\"licence_cached\":%u,\"appinfo_cached\":%u,\"epic_offline\":%u,\"graphics_fallback\":%u,\"tuning\":%u,\"overlay\":%u,\"mouse_dropped\":%u,\"fps_limit\":%u,\"fps_limit_dropped\":%u",
            r->runtime_version, r->caps, r->profile_sha256, r->drm, r->compat, r->stub_variant, r->unwrapped, r->input_fallback,
            r->steamworks_dlls, r->steam_client, r->steam_client_fallback, r->prefix.files_total, r->prefix.already, r->launch.method, r->launch.session,
-           r->licence_cached, r->appinfo_cached, r->epic_offline, r->graphics_fallback, r->tuning, r->overlay, r->mouse_dropped);
+           r->licence_cached, r->appinfo_cached, r->epic_offline, r->graphics_fallback, r->tuning, r->overlay, r->mouse_dropped, r->fps_limit, r->fps_limit_dropped);
     printf(",\"gog_galaxy\":%u", r->gog_galaxy);
     printf(",\"lang\":{\"language\":\"%s\",\"reason\":%u,", r->language, r->language_reason);
     json_text("note", r->language_note); printf("}}");
@@ -411,6 +411,7 @@ static void print_profile(uint32_t appid)
                p->trigger_deadzone, p->rumble, p->trigger_rumble, p->trigger_resistance, p->light_bar, p->input_switch, p->switch_preset);
         printf("\"players\":%u,\"audio\":%u,\"refresh\":%u,\"overlay\":%u,\"guard\":%u,\"no_frame\":%u,\"children\":%u,\"dxvk\":%u,",
                p->players, p->audio, p->refresh, p->overlay, p->guard, p->no_frame, p->children, p->dxvk);
+        printf("\"d3dx\":%u,\"fps_limit\":%u,", p->d3dx, p->fps_limit);
         json_text("executable", p->executable); printf(",");
         json_text("unwrapped", p->unwrapped); printf(",");
         json_text("arguments", p->arguments); printf(",");
@@ -615,6 +616,9 @@ int main(int argc, char **argv)
     }
     const char *language = opt(argc, argv, "language", NULL);
     if (language) ops.language = strcmp(language, "-") ? language : NULL;
+    /* runtime .37: Ustawienia's frame limit (GAME_FPS_LIMIT_*) and the overlay's corner / small size */
+    ops.fps_limit = (uint8_t)num(argc, argv, "fpsdefault", 0); ops.hud_corner = (uint8_t)num(argc, argv, "hudcorner", 0);
+    ops.hud_small = (uint8_t)num(argc, argv, "hudsmall", 0);
     if (num(argc, argv, "noinstalled", 0)) ops.installed = NULL;
     if (fake.applangs) { if (!strcmp(fake.applangs, "none")) fake.applangs = ""; ops.app_languages = f_app_languages; }
     presence_mode = (int)num(argc, argv, "presence", 0);
@@ -679,6 +683,7 @@ int main(int argc, char **argv)
             if ((v = num(argc, argv, "children", -1)) >= 0) p->children = (uint8_t)v;   /* runtime .23 (record version 13) */
             if ((v = num(argc, argv, "dxvk", -1)) >= 0) p->dxvk = (uint8_t)v;           /* runtime .23 (record version 14, C37) */
             if ((v = num(argc, argv, "d3dx", -1)) >= 0) p->d3dx = (uint8_t)v;           /* 1.2.8 (record version 15) */
+            if ((v = num(argc, argv, "fps_limit", -1)) >= 0) p->fps_limit = (uint8_t)v; /* runtime .37 (the profile's sidecar) */
             for (int b = 0; b < GAME_PROFILE_BUTTONS; ++b) {   /* bind_<button>=<binding word>: a player's key (custom preset) */
                 char key[32]; snprintf(key, sizeof(key), "bind_%s", game_button_token(b));
                 if ((v = num(argc, argv, key, -1)) >= 0) { p->buttons[b] = (uint16_t)v; p->preset = GAME_PRESET_CUSTOM; p->overrides |= GAME_OVERRIDE_INPUT; }
@@ -837,6 +842,8 @@ int main(int argc, char **argv)
             if ((v = num(argc, argv, "no_frame", -1)) >= 0) snap->no_frame = (uint8_t)v;
             if ((v = num(argc, argv, "children", -1)) >= 0) snap->children = (uint8_t)v;
             if ((v = num(argc, argv, "dxvk", -1)) >= 0) snap->dxvk = (uint8_t)v;
+            if ((v = num(argc, argv, "d3dx", -1)) >= 0) snap->d3dx = (uint8_t)v;           /* 1.2.8 (merge_edit regression) */
+            if ((v = num(argc, argv, "fps_limit", -1)) >= 0) snap->fps_limit = (uint8_t)v; /* runtime .37 */
             if (rc >= 0) rc = game_launch_profile_edit(snap);
         }
         memory_free(snap);

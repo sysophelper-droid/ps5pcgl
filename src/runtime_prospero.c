@@ -1061,6 +1061,8 @@ int runtime_profile_render(const RuntimeLaunchSpec *s,uint32_t caps,char *out,si
     }
     if(s->scaling>RUNTIME_SCALING_STRETCH||s->cpu>RUNTIME_CPU_TRANSLATOR||s->view_desktop>1||s->show_fps>1||s->thread_scheduling>1||
        s->shared_input>1||s->fast_clock>1) return RUNTIME_E_DISPLAY;
+    /* runtime .37 (hud): the title's ranges */
+    if(s->hud>1||s->hud_corner>=RUNTIME_HUD_CORNERS||s->hud_size>2||s->fps_limit>RUNTIME_FPS_LIMIT_MAX) return RUNTIME_E_DISPLAY;
     /* [debug] env: exactly what the pinned parser accepts (5 lines, families, title-owned names, HUD vs show_fps). */
     if(s->env_count>RUNTIME_ENV_MAX||prospero_env_list_check(s->env,s->env_count,s->show_fps,NULL)||s->vkd3d_no_present_wait>1) return RUNTIME_E_ENV;
     for(unsigned i=0;!(caps&RUNTIME_CAP_VKD3D_ENV)&&i<s->env_count;++i) if(!strncmp(s->env[i],"VKD3D_",6)) return RUNTIME_E_ENV;
@@ -1159,6 +1161,8 @@ int runtime_profile_render(const RuntimeLaunchSpec *s,uint32_t caps,char *out,si
     add(&t,"show_fps = %s\n",s->show_fps?"true":"false");
     if(s->menu&&(caps&RUNTIME_CAP_MENU)) add(&t,"menu = true\n");
     if(s->refresh&&(caps&RUNTIME_CAP_REFRESH_120)) add(&t,"refresh = %u\n",(unsigned)s->refresh);
+    /* runtime .37 (hud): an older parser refuses the key, so only with the capability; none = no line */
+    if(s->fps_limit&&(caps&RUNTIME_CAP_HUD)) add(&t,"fps_limit = %u\n",(unsigned)s->fps_limit);
     add(&t,"\n[input]\n");
     if(preset>=0&&!runtime_preset_dropped(s->input_mode,preset)) add(&t,"preset = %s\n",s->preset);
     add(&t,"mode = %s\n",modes[s->input_mode]);
@@ -1238,6 +1242,12 @@ int runtime_profile_render(const RuntimeLaunchSpec *s,uint32_t caps,char *out,si
     if((caps&RUNTIME_CAP_URL_OPEN)&&s->url_open) {
         add(&t,"\n[url]\nopen = on\n");
         for(unsigned i=0;i<RUNTIME_URL_TEXTS;++i) if(s->url_text[i][0]) add(&t,"text_%s = %s\n",runtime_url_text_keys[i],s->url_text[i]);
+    }
+    /* runtime .37 [hud] (fork 0107): the performance overlay on VideoOut's second cursor (an older title refuses the section) */
+    if((caps&RUNTIME_CAP_HUD)&&s->hud) {
+        static const char *const corners[RUNTIME_HUD_CORNERS]={"top_left","top_right","bottom_left","bottom_right"};
+        add(&t,"\n[hud]\nshow = on\ncorner = %s\n",corners[s->hud_corner]);
+        if(s->hud_size) add(&t,"size = %u\n",(unsigned)s->hud_size);
     }
     if(t.overflow||t.length>PROFILE_LIMIT){out[0]=0;return RUNTIME_E_TOO_LARGE;}
     if(length)*length=t.length;

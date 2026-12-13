@@ -23,6 +23,8 @@ enum { JOB_SAVE = 1, JOB_LOAD = 2, JOB_STORAGE = 4, JOB_PROFILES = 8,
        JOB_WINDOWS_RESET = 4194304,
        /* night 2026-11-15 L3: "Moje presety" (docs/GAME_PRESETS.md) */
        JOB_PRESET = 8388608 };
+/* The preferences files a JOB_PREFS_SAVE writes: ui-prefs.bin, ui-perf.bin (runtime .37). */
+enum { PREFS_FILE_MAIN = 1, PREFS_FILE_PERF = 2 };
 /* Tile jobs (one at a time): "tile after install", "Utwórz kafelek", "Usuń kafelek". */
 enum { TILE_AUTO, TILE_USER, TILE_REMOVE };
 _Static_assert(sizeof(((UiGameDetail *)0)->last_name) == sizeof(((UiProfileSummary *)0)->last_name), "session reason name");
@@ -114,6 +116,10 @@ struct UiBridge {
     UiPrefs prefs;
     unsigned char prefs_out[UI_PREFS_FILE_SIZE], prefs_in[UI_PREFS_FILE_SIZE];
     size_t prefs_in_size;
+    /* ui-perf.bin (runtime .37): the same, read with ui-prefs.bin; prefs_save_files: PREFS_FILE_* to write (under the lock) */
+    unsigned char perf_out[UI_PREFS_FILE_SIZE], perf_in[UI_PREFS_FILE_SIZE];
+    size_t perf_in_size;
+    int perf_load_rc; unsigned prefs_save_files;
     int prefs_load_rc, prefs_load_errno, prefs_load_done, prefs_save_rc, prefs_save_done, prefs_notice;
     /* interface language (ui-lang.txt, docs/I18N.md): the line to write (under the lock) and its result */
     char ui_lang_out[I18N_CODE_BYTES + 1];
@@ -151,6 +157,7 @@ struct UiBridge {
     int cleanup_state; uint64_t cleanup_at;     /* 0 pending, 1 running, 2 finished */
     int cleanup_done, cleanup_rc;               /* worker result (under the lock) */
     int language_applied;                       /* prefs.language passed to ops.language, -1 none yet */
+    int perf_applied;                           /* UI_PERF_PACK passed to ops.perf, -1 none yet (runtime .37) */
     /* ---- wave 4 review fixes ---- */
     int find_stale;                             /* tab/sort changed since the last sync: ui_bridge_find waits */
     uint32_t after_appid;                       /* Cloud upload of a session result closed before it started */
@@ -443,8 +450,10 @@ static void *worker(void *context)
             /* WP-J2 jobs, one kind at a time (each publishes under the lock). */
             unsigned extra = jobs & (JOB_PREFS_LOAD | JOB_PREFS_SAVE | JOB_EDIT_LOAD | JOB_EDIT_SAVE | JOB_EDIT_RESET | JOB_PREFLIGHT | JOB_LAUNCH |
                                      JOB_RECOVER);
-            unsigned char prefs[UI_PREFS_FILE_SIZE];
-            memcpy(prefs, b->prefs_out, sizeof(prefs));
+            unsigned char prefs[UI_PREFS_FILE_SIZE], perf[UI_PREFS_FILE_SIZE];
+            memcpy(prefs, b->prefs_out, sizeof(prefs)); memcpy(perf, b->perf_out, sizeof(perf));
+            const unsigned prefs_files = extra & JOB_PREFS_SAVE ? b->prefs_save_files : 0u;
+            if (extra & JOB_PREFS_SAVE) b->prefs_save_files = 0;
             uint32_t appid = b->edit_job_appid, launch_appid = b->job_appid, session = b->job_session;
             /* A launch job whose session was cancelled (or replaced) while it
              * waited in the queue does not run; a live one clears any earlier
@@ -459,16 +468,20 @@ static void *worker(void *context)
             uint8_t saved_language = work->language;
             pthread_mutex_unlock(&b->lock);
             int prefs_rc = 0, prefs_errno = 0, save_rc = 0, edit_rc = 0, edit_errno = 0, edit_save = 0, rc = -1, error = UI_LAUNCH_E_UNAVAILABLE;
-            unsigned char in[UI_PREFS_FILE_SIZE] = {0};
-            size_t in_size = 0;
+            unsigned char in[UI_PREFS_FILE_SIZE] = {0}, perf_in[UI_PREFS_FILE_SIZE] = {0};
+            size_t in_size = 0, perf_size = 0;
+            int perf_rc = 1;
             UiLaunchReport report;
             memset(&report, 0, sizeof(report));
-            if (extra & JOB_PREFS_SAVE)
+            if (prefs_files & PREFS_FILE_MAIN)
                 save_rc = b->ops.favorites_write ? b->ops.favorites_write(b->ops.context, UI_PREFS_FILE, prefs, sizeof(prefs)) : -1;
+            if ((prefs_files & PREFS_FILE_PERF) && !save_rc)
+                save_rc = b->ops.favorites_write ? b->ops.favorites_write(b->ops.context, UI_PREFS_PERF_FILE, perf, sizeof(perf)) : -1;
             if (extra & JOB_PREFS_LOAD) {
                 errno = 0;
                 prefs_rc = b->ops.favorites_read ? b->ops.favorites_read(b->ops.context, UI_PREFS_FILE, in, sizeof(in), &in_size) : 1;
                 prefs_errno = errno;
+                perf_rc = b->ops.favorites_read ? b->ops.favorites_read(b->ops.context, UI_PREFS_PERF_FILE, perf_in, sizeof(perf_in), &perf_size) : 1;
             }
             if (extra & JOB_EDIT_SAVE) { edit_save = b->ops.profile_save ? b->ops.profile_save(b->ops.context, work) : -1; }
             int reset_rc = 0;
@@ -507,6 +520,8 @@ static void *worker(void *context)
                 b->prefs_load_done = 1; b->prefs_load_rc = prefs_rc; b->prefs_load_errno = prefs_errno;
                 b->prefs_in_size = prefs_rc == 0 && in_size <= sizeof(in) ? in_size : 0;
                 memcpy(b->prefs_in, in, sizeof(in));
+                b->perf_load_rc = perf_rc; b->perf_in_size = perf_rc == 0 && perf_size <= sizeof(perf_in) ? perf_size : 0;
+                memcpy(b->perf_in, perf_in, sizeof(perf_in));
             }
             if (extra & JOB_EDIT_SAVE) {
                 b->edit_save_done = 1; b->edit_save_rc = edit_save; b->edit_saved_appid = saved_appid; b->edit_saved_mode = saved_mode;
@@ -632,7 +647,7 @@ UiBridge *ui_bridge_create(const UiBridgeOps *ops)
     if (!b->view || !b->favorites || !b->local || !b->edit || !b->edit_out || !b->edit_in || !b->worker_edit || !b->preset_profile) goto fail;
     b->renderer_backend = -1;
     b->model.renderer_backend = -1;
-    b->language_applied = -1;
+    b->language_applied = -1; b->perf_applied = -1;
     /* Preferences load once (per device); the session result once per start. */
     b->prefs.state = b->ops.favorites_read ? UI_PREFS_LOADING : UI_PREFS_LOADED;
     b->jobs = (b->ops.favorites_read ? JOB_PREFS_LOAD : 0u) | (b->ops.launch_recover ? JOB_RECOVER : 0u);
@@ -1440,6 +1455,27 @@ int ui_prefs_decode(const unsigned char *d, size_t size, UiPrefs *p)
     p->state = UI_PREFS_LOADED;
     return 0;
 }
+/* ui-perf.bin (runtime .37, docs/PERF_OVERLAY.md): Ustawienia's frame limit and performance overlay, beside ui-prefs.bin and not in
+ * it - the previous app refuses a ui-prefs.bin of a newer version or with unknown bits, and an app rollback must keep the settings
+ * it knows. "PS5UIPF1" @0, u32 version 1 @8, u8 fps_limit (UI_FPS_LIMIT_*) @12, u8 hud_corner (UI_HUD_*) @13, u8 hud_small @14,
+ * zero @15..19, u32 CRC-32 of bytes 0..19 @20. Absent, newer or corrupt: the defaults (no limit, top left, 2x), never read-only. */
+int ui_prefs_perf_encode(const UiPrefs *p, unsigned char out[UI_PREFS_FILE_SIZE])
+{
+    if (!p || !out || p->fps_limit >= UI_FPS_LIMIT_PREF_COUNT || p->hud_corner >= UI_HUD_PREF_COUNT || p->hud_small > 1) { errno = EINVAL; return -1; }
+    memset(out, 0, UI_PREFS_FILE_SIZE);
+    memcpy(out, UI_PREFS_PERF_MAGIC, 8); put32(out + 8, 1); out[12] = p->fps_limit; out[13] = p->hud_corner; out[14] = p->hud_small;
+    put32(out + 20, crc32(out, 20));
+    return 0;
+}
+int ui_prefs_perf_decode(const unsigned char *d, size_t size, UiPrefs *p)
+{
+    if (!d || !p || size != UI_PREFS_FILE_SIZE || memcmp(d, UI_PREFS_PERF_MAGIC, 8)) { errno = EINVAL; return -1; }
+    if (get32(d + 8) != 1) { errno = get32(d + 8) > 1 ? ENOTSUP : EINVAL; return -1; }
+    if (crc32(d, 20) != get32(d + 20) || d[12] >= UI_FPS_LIMIT_PREF_COUNT || d[13] >= UI_HUD_PREF_COUNT || d[14] > 1 || d[15] || d[16] || d[17] ||
+        d[18] || d[19]) { errno = EINVAL; return -1; }
+    p->fps_limit = d[12]; p->hud_corner = d[13]; p->hud_small = d[14];   /* only these: the rest is ui-prefs.bin's */
+    return 0;
+}
 static void prefs_poll(UiBridge *b)
 {
     if (!b->thread_started) return;
@@ -1453,6 +1489,8 @@ static void prefs_poll(UiBridge *b)
         /* absent or corrupt: defaults (the next save replaces it); unreadable or newer: read-only */
         else if (b->prefs_load_rc == 1 || (b->prefs_load_rc == 0 && error == EINVAL)) b->prefs.state = UI_PREFS_LOADED;
         else b->prefs.state = UI_PREFS_READONLY;
+        /* runtime .37: ui-perf.bin on top; absent, newer or corrupt leaves the defaults */
+        if (b->perf_load_rc == 0) (void)ui_prefs_perf_decode(b->perf_in, b->perf_in_size, &b->prefs);
     }
     if (b->prefs_save_done) {
         b->prefs_save_done = 0;
@@ -1495,15 +1533,29 @@ static int prefs_change(UiBridge *b, const UiIntent *in)
     } else if (in->kind == UI_INTENT_PREF_UPDATE_TEST) {
         if (in->value > 1) { errno = EINVAL; return -1; }
         next.update_test = (uint8_t)in->value;  /* the next check (Sprawdź teraz, next start) uses it */
+    } else if (in->kind == UI_INTENT_PREF_FPS_LIMIT) {   /* runtime .37: the next launches use them (perf_poll) */
+        if (in->value >= UI_FPS_LIMIT_PREF_COUNT) { errno = EINVAL; return -1; }
+        next.fps_limit = (uint8_t)in->value;
+    } else if (in->kind == UI_INTENT_PREF_HUD_CORNER) {
+        if (in->value >= UI_HUD_PREF_COUNT) { errno = EINVAL; return -1; }
+        next.hud_corner = (uint8_t)in->value;
+    } else if (in->kind == UI_INTENT_PREF_HUD_SIZE) {
+        if (in->value > 1) { errno = EINVAL; return -1; }
+        next.hud_small = (uint8_t)in->value;
     } else {
         if (in->value >= UI_TILES_PREF_COUNT) { errno = EINVAL; return -1; }
         next.tiles = (uint8_t)in->value;
     }
+    /* runtime .37: the frame limit and the overlay go to ui-perf.bin alone, the rest to ui-prefs.bin alone */
+    const int perf = in->kind == UI_INTENT_PREF_FPS_LIMIT || in->kind == UI_INTENT_PREF_HUD_CORNER || in->kind == UI_INTENT_PREF_HUD_SIZE;
     unsigned char out[UI_PREFS_FILE_SIZE];
-    if (ui_prefs_encode(&next, out) || !b->ops.favorites_write || !b->thread_started) { notice(b, UI_NOTICE_SETTINGS_FAILED); return 1; }
+    if ((perf ? ui_prefs_perf_encode(&next, out) : ui_prefs_encode(&next, out)) || !b->ops.favorites_write || !b->thread_started) {
+        notice(b, UI_NOTICE_SETTINGS_FAILED); return 1;
+    }
     b->prefs = next;
     pthread_mutex_lock(&b->lock);
-    memcpy(b->prefs_out, out, sizeof(out)); b->prefs_notice = code;
+    memcpy(perf ? b->perf_out : b->prefs_out, out, sizeof(out)); b->prefs_notice = code;
+    b->prefs_save_files |= perf ? PREFS_FILE_PERF : PREFS_FILE_MAIN;
     b->jobs |= JOB_PREFS_SAVE; pthread_cond_signal(&b->condition);
     pthread_mutex_unlock(&b->lock);
     return 0;
@@ -1540,6 +1592,16 @@ static void language_poll(UiBridge *b)
     b->language_applied = (int)choice;
     if (b->ops.language) b->ops.language(b->ops.context, choice ? name : NULL);
 }
+/* Runtime .37 (docs/PERF_OVERLAY.md): Ustawienia's frame limit and overlay corner/size to the launches, once loaded and on change. */
+static void perf_poll(UiBridge *b)
+{
+    const UiPrefs *p = &b->prefs;
+    int packed = (int)UI_PERF_PACK(p->fps_limit < UI_FPS_LIMIT_PREF_COUNT ? p->fps_limit : 0, p->hud_corner < UI_HUD_PREF_COUNT ? p->hud_corner : 0,
+                                   p->hud_small ? 1 : 0);
+    if (p->state == UI_PREFS_LOADING || b->perf_applied == packed) return;
+    b->perf_applied = packed;
+    if (b->ops.perf) b->ops.perf(b->ops.context, (unsigned)packed);
+}
 /* One-time start-up upkeep on the worker (runtime check, profiles.lst). */
 static void cleanup_poll(UiBridge *b)
 {
@@ -1569,7 +1631,7 @@ static void edit_to_model(UiBridge *b)
     e->trigger_rumble = g->trigger_rumble; e->trigger_resistance = g->trigger_resistance; e->light_bar = g->light_bar;
     e->input_switch = g->input_switch; e->switch_preset = g->switch_preset;
     e->players = g->players; e->audio = g->audio; e->refresh = g->refresh; e->overlay = g->overlay; e->guard = g->guard; e->no_frame = g->no_frame;
-    e->children = g->children; e->dxvk = g->dxvk; e->d3dx = g->d3dx;
+    e->children = g->children; e->dxvk = g->dxvk; e->d3dx = g->d3dx; e->fps_limit = g->fps_limit;
     e->mouse_speed = g->mouse_speed;
     for (unsigned i = 0; i < UI_BIND_BUTTONS; ++i) e->bindings[i] = g->buttons[i];
     for (unsigned i = 0; i < UI_BIND_STICKS; ++i) e->bindings[UI_BIND_BUTTONS + i] = g->stick_keys[i];
@@ -1866,6 +1928,7 @@ static int edit_set(UiBridge *b, const UiIntent *in)
     case UI_PFIELD_CHILDREN: if (v > GAME_CHILDREN_ON) goto invalid; g->children = (uint8_t)v; break;   /* runtime .23 */
     case UI_PFIELD_DXVK: if (v != GAME_DXVK_DEFAULT && v != GAME_DXVK_3) goto invalid; g->dxvk = (uint8_t)v; break;   /* runtime .23 (C37) */
     case UI_PFIELD_D3DX: if (v > GAME_D3DX_OFF) goto invalid; g->d3dx = (uint8_t)v; break;   /* 1.2.8 (docs/D3DX_NATIVE.md) */
+    case UI_PFIELD_FPS_LIMIT: if (v >= GAME_FPS_LIMIT_COUNT) goto invalid; g->fps_limit = (uint8_t)v; break;   /* runtime .37 */
     case UI_PFIELD_LANGUAGE: {   /* Automatycznie, or one of the game's languages (the picker's rows) */
         int listed_language = v == 0 || v == g->language;
         for (unsigned i = 0; i < e->language_count && i < UI_LANGUAGE_CHOICES; ++i) listed_language |= e->language_choices[i] == v;
@@ -2525,6 +2588,7 @@ void ui_bridge_sync(UiBridge *b, const NetworkStatus *n, const UiViewRequest *r,
     m->prefs = b->prefs;
     m->i18n_generation = i18n_generation();   /* texts re-derived below follow the active language */
     language_poll(b);
+    perf_poll(b);
     cleanup_poll(b);
     edit_poll(b);
     files_poll(b);
@@ -2577,9 +2641,10 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
         return 0;
     /* ---- WP-J2 ---- */
     case UI_INTENT_DEFAULT_TARGET: case UI_INTENT_PREF_RENDERER: case UI_INTENT_PREF_TILES: case UI_INTENT_PREF_LANGUAGE:
-    case UI_INTENT_PREF_SYNC: case UI_INTENT_PREF_SGDB_COVERS: case UI_INTENT_PREF_DLC_TAB: case UI_INTENT_PREF_SOUNDS: case UI_INTENT_PREF_UPDATE_TEST: {
+    case UI_INTENT_PREF_SYNC: case UI_INTENT_PREF_SGDB_COVERS: case UI_INTENT_PREF_DLC_TAB: case UI_INTENT_PREF_SOUNDS: case UI_INTENT_PREF_UPDATE_TEST:
+    case UI_INTENT_PREF_FPS_LIMIT: case UI_INTENT_PREF_HUD_CORNER: case UI_INTENT_PREF_HUD_SIZE: {
         int rc = prefs_change(b, in);
-        if (!rc) { m->prefs = b->prefs; language_poll(b); }
+        if (!rc) { m->prefs = b->prefs; language_poll(b); perf_poll(b); }
         return rc;
     }
     case UI_INTENT_PREF_APP_LANGUAGE: {

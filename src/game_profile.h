@@ -57,6 +57,10 @@
 /* Version 15 = version 14 + one byte (1.2.8, docs/D3DX_NATIVE.md): d3dx (GAME_D3DX_*, "Natywny D3DX" of the runtime options).
  * Written only when set; versions 1-14 read it as GAME_D3DX_AUTO. */
 #define GAME_PROFILE_VERSION 15u
+/* Runtime 0.2.0-ps5steam.37 (docs/PERF_OVERLAY.md): fps_limit (GAME_FPS_LIMIT_*, "Limit klatek" of the runtime options; GLOBAL = the
+ * default of Ustawienia) is not in the record - the previous app refuses a newer version - but in the sidecar "<stem>.x.bin"
+ * beside it (game_profile_load/save/remove), read only with the record it was written with; GLOBAL without one. An encoded record
+ * (game_profile_encode, presets) does not carry it. */
 #define GAME_LANGUAGE_CHOICES 31u   /* == STEAMWORKS_LANGUAGE_CHOICES (asserted in game_launch.c) */
 #define GAME_PROFILE_RECORD_MAX 4096u
 #define GAME_PROFILE_PATH PE_PATH_MAX
@@ -99,6 +103,10 @@ enum {GAME_DXVK_DEFAULT=0,GAME_DXVK_3=3};
 /* "Natywny D3DX" (record version 15, docs/D3DX_NATIVE.md): AUTO = for the games of the fixes table's D3DX rows, ON = also for
  * this game (its D3DX imports), OFF = never (also against the table). */
 enum {GAME_D3DX_AUTO=0,GAME_D3DX_ON=1,GAME_D3DX_OFF=2};
+/* "Limit klatek" (sidecar <stem>.x.bin, runtime capability hud: [display] fps_limit): GLOBAL = Ustawienia's default, OFF, 30, 40
+ * (offered only with 120 Hz output: every third vblank at 119.88 Hz), 60. game_fps_limit_value: frames a second, 0 none. */
+enum {GAME_FPS_LIMIT_GLOBAL=0,GAME_FPS_LIMIT_OFF=1,GAME_FPS_LIMIT_30=2,GAME_FPS_LIMIT_40=3,GAME_FPS_LIMIT_60=4,GAME_FPS_LIMIT_COUNT};
+static inline unsigned game_fps_limit_value(unsigned limit){return limit==GAME_FPS_LIMIT_30?30u:limit==GAME_FPS_LIMIT_40?40u:limit==GAME_FPS_LIMIT_60?60u:0u;}
 /* DirectDraw (ddraw.dll): GAME = whatever the game ships or Wine's default load order,
  * WINE = Wine's builtin forced (prospero-win dll_overrides "ddraw=b"). Player's choice only. */
 enum {GAME_DDRAW_GAME=0,GAME_DDRAW_WINE=1};
@@ -220,6 +228,7 @@ typedef struct {
     uint8_t children;                    /* record version 13: "Procesy pomocnicze", GAME_CHILDREN_* */
     uint8_t dxvk;                        /* record version 14: "DXVK", GAME_DXVK_* */
     uint8_t d3dx;                        /* record version 15: "Natywny D3DX", GAME_D3DX_* */
+    uint8_t fps_limit;                   /* sidecar <stem>.x.bin (not in the record): "Limit klatek", GAME_FPS_LIMIT_* */
 } GameProfile;
 
 /* Bindings (buttons and stick keys) that need the runtime's mouse_wheel capability (record version 11). */

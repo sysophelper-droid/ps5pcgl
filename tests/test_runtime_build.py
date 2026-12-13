@@ -14,6 +14,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -61,7 +62,24 @@ SIX_CAPS |= 1 << 27 | 1 << 28
 # .23 (docs/RUNTIME_23.md section 0): bits of the capabilities a lock or package adds after .22, by name; dxvk3 = bit 31
 # (PEERS C37, components.dxvk3: DXVK 3.1.1 beside the title, opt-in per game). Bit 29 stays child_processes (C39).
 LATER_CAPS = {"wine_d3d_config": 1 << 30, "dxvk3": 1 << 31,   # 0.2.0-ps5steam.23 (fork 0074; component dxvk3)
-              "child_processes": 1 << 29}                         # .23 (fork 0089, C39: pw_child.elf, PW_CHILDREN=1)
+              "child_processes": 1 << 29,                         # .23 (fork 0089, C39: pw_child.elf, PW_CHILDREN=1)
+              "hud": 1 << 7}                                      # .37 (fork 0107: [hud], [display] fps_limit)
+
+
+def pending_release(pw: dict) -> str | None:
+    """The release before the lock's current one when that one is on its way: bumped (runtime_build.py bump) and its
+    title, build id, pw_child.elf and template all still unpinned together, the release before pinned in full under
+    previous - else None, and the current release's own pins must be there. The pins of the release on its way are
+    written by runtime_build.py pin at integration (0.2.0-ps5steam.37: after task T5)."""
+    fork, template = pw["fork"], pw["build"]["template"]
+    if any(fork.get(key) for key in ("eboot_sha256", "eboot_build_id", "child_loader_sha256")) or template.get("zip_sha256"):
+        return None
+    base, number = fork["runtime_version"].rsplit(".", 1)
+    before = f"{base}.{int(number) - 1}"
+    title = fork.get("previous", {}).get(before, {})
+    pinned = (re.fullmatch(r"[0-9a-f]{64}", title.get("eboot_sha256", "")) and re.fullmatch(r"[0-9a-f]{40}", title.get("eboot_build_id", ""))
+              and re.fullmatch(r"[0-9a-f]{64}", template.get("previous_zip_sha256", {}).get(before, "")))
+    return before if pinned and fork["previous_runtime_versions"][-1:] == [before] else None
 
 
 def caps_of(names) -> int:
@@ -281,7 +299,8 @@ class Package(unittest.TestCase):
         package = self.build("p1")
         version = self.pw["fork"]["runtime_version"]
         self.assertEqual(package["version"], version)
-        self.assertEqual(package["capabilities"], ["return", "exit", "stick_keys", "dualsense", "library128", "vkd3d",
+        self.assertEqual(package["capabilities"], ["return", "exit", "stick_keys", "dualsense", "library128", "vkd3d"] +
+                         (["hud"] if "hud" in self.pw["fork"]["capabilities"] else []) + [   # .37 (fork 0107)
                                                    "deadzone", "media", "dotnet", "ds_extras", "ds_summary",
                                                    "input_switch", "mouse_wheel", "amd_ags", "vkd3d_env",
                                                    "memory_guard", "audio_surround", "refresh_120",
@@ -777,8 +796,12 @@ class WinePs5Pins(unittest.TestCase):
         self.assertEqual(fork["previous"]["0.2.0-ps5steam.21"]["eboot_build_id"], "6f84ec071d154933159a6034d5c5bac88ff7c69a")
         self.assertEqual(fork["eboot_sha256"] if current == 22 else fork["previous"]["0.2.0-ps5steam.22"]["eboot_sha256"],
                          "1ef231826749855823c04e62ed75f20ce0d7c37ea0977a5f62c09edfc8861839")
-        self.assertRegex(fork["eboot_build_id"], r"^[0-9a-f]{40}$")
-        self.assertNotIn(fork["eboot_sha256"], [p["eboot_sha256"] for p in fork["previous"].values()])
+        # A release on its way (bumped, not pinned): the release before carries the pins these checks read.
+        before = pending_release(self.pw)
+        title = fork["previous"][before] if before else fork
+        self.assertRegex(title["eboot_build_id"], r"^[0-9a-f]{40}$")
+        if not before:
+            self.assertNotIn(fork["eboot_sha256"], [p["eboot_sha256"] for p in fork["previous"].values()])
         self.assertEqual(self.pw["tag"], "v0.2.0")
         self.assertEqual(self.pw["revision"], "644e32e400c555e340d507383398c5d21b39b0b0")
         self.assertEqual(self.pw["release"]["sha256"],
@@ -786,7 +809,7 @@ class WinePs5Pins(unittest.TestCase):
         # The title changes with 0004/0005 (the .2 one is kept as the previous pin).
         self.assertEqual(self.pw["fork"]["previous"]["0.2.0-ps5steam.2"]["eboot_sha256"],
                          "49ae1f91e704f356cf42566590af98b5c95286cfd573171a773251efee248431")
-        self.assertEqual(len(self.pw["fork"]["eboot_sha256"]), 64)
+        self.assertEqual(len(title["eboot_sha256"]), 64)
         self.assertNotEqual(self.pw["fork"]["eboot_sha256"], self.pw["fork"]["previous"]["0.2.0-ps5steam.2"]["eboot_sha256"])
         # .4 rebuilds the title (pad 0010-0013); the deployed .3 one stays the previous pin, for a rollback.
         self.assertEqual(self.pw["fork"]["previous"]["0.2.0-ps5steam.3"]["eboot_sha256"],
@@ -808,6 +831,33 @@ class WinePs5Pins(unittest.TestCase):
                                                            "players4", "pad_playstation", "overlay", "base_layers",
                                                            "stall_text", "url_open", "chromium_memory", "game_locale"])
         self.assertEqual(self.gbe["tag"], "release-2026_09_27")
+
+    def test_pending_release_only_when_explicit(self):
+        """pending_release: a lock with any pin of its current release written is a pinned one (checked in full); one with
+        none written is on its way only when the release before is pinned in full."""
+        pw = json.loads(json.dumps(self.pw))
+        fork, template = pw["fork"], pw["build"]["template"]
+        before = pending_release(pw)
+        if before:   # pin the copy by hand: no longer pending
+            fork["eboot_sha256"], fork["eboot_build_id"], template["zip_sha256"] = "a" * 64, "b" * 40, "c" * 64
+            self.assertIsNone(pending_release(pw))
+        else:        # unpin the copy: pending, as after bump
+            fork["previous"][fork["runtime_version"]] = {"eboot_sha256": fork["eboot_sha256"], "eboot_build_id": fork["eboot_build_id"]}
+            template["previous_zip_sha256"][fork["runtime_version"]] = template["zip_sha256"]
+            fork["previous_runtime_versions"].append(fork["runtime_version"])
+            base, number = fork["runtime_version"].rsplit(".", 1)
+            fork["runtime_version"] = f"{base}.{int(number) + 1}"
+            fork["eboot_sha256"] = fork["eboot_build_id"] = template["zip_sha256"] = ""
+            fork["child_loader_sha256"] = ""
+            self.assertEqual(pending_release(pw), f"{base}.{number}")
+        fork["eboot_sha256"], fork["eboot_build_id"], template["zip_sha256"] = "", "", ""
+        fork["child_loader_sha256"] = "d" * 64                                       # one pin written: not pending
+        self.assertIsNone(pending_release(pw))
+        fork["child_loader_sha256"] = ""
+        last = fork["previous_runtime_versions"][-1]
+        saved = fork["previous"].pop(last)                                            # the release before not pinned
+        self.assertIsNone(pending_release(pw))
+        fork["previous"][last] = saved
 
     def test_upstream_memory_patches(self):
         """0.2.0-ps5steam.5: #470 (the Unix heap in direct memory) and #727 (Wine 0982, the high area up to
@@ -918,8 +968,12 @@ class WinePs5Pins(unittest.TestCase):
         template = self.pw["build"]["template"]
         self.assertEqual(template["content_version"], "0.2.0-ps5steam.1")
         self.assertEqual(template["content_zip_sha256"], template["reference_zip_sha256"])
-        self.assertEqual(len(template["zip_sha256"]), 64)
-        self.assertNotIn(template["zip_sha256"], template["previous_zip_sha256"].values())
+        before = pending_release(self.pw)   # a release on its way: the template of the release before is pinned
+        if before:
+            self.assertEqual(len(template["previous_zip_sha256"][before]), 64)
+        else:
+            self.assertEqual(len(template["zip_sha256"]), 64)
+            self.assertNotIn(template["zip_sha256"], template["previous_zip_sha256"].values())
 
     def test_ship_names(self):
         for good in ("x86_64-unix/ntdll.prx", "i386-windows/xinput1_3.dll", "x86_64-windows/wow64win.dll",
