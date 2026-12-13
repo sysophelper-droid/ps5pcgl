@@ -68,8 +68,8 @@ documentation writes `$PS5_HOST` and `$LOG_HOST` instead of addresses.
    State 2026-12-13 (1.3.1 tree): scanner 0 findings; `make test` on the 1.3.0 tree — 2594 tests, 12 failures, all
    pre-existing: 11 from runtime `.36` not being pinned (empty `eboot_build_id`), and the twelfth,
    `test_runtime23.Runtime23Children.test_project_scripts`, expects an obsolete hard-coded command copying `pw_child.elf`
-   from `dist/PPSA99995` (the build script now copies from `$dist`) — that one keeps failing after the pin too; so
-   `make test` is not green until the pin, nor after it without fixing the test. Clone with only the tracked files:
+   from `dist/PPSA99995` (the build script now copies from `$dist`) — that one keeps failing after the pin too; fixed
+   2026-12-13: `.36` pinned ([RUNTIME_36.md](RUNTIME_36.md)) and the test matched to the script — `test_runtime*` 662 OK. Clone with only the tracked files:
    `93b17d6` (a separate worktree: scanner 0, that stage's tests 62/62) and a clean clone of `a8b3959` (without `.local/`) —
    the CI steps passed: `modules_map.py --check`, `docs_parity.py` (120 pairs, 0 mismatches), `i18n.py check` 100/100,
    `leak_scan.py` on 1382 files — 0 findings.

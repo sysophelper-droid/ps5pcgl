@@ -68,7 +68,7 @@ adresów piszemy `$PS5_HOST` i `$LOG_HOST`.
    istniejące wcześniej: 11 z runtime'u `.36` bez przypięcia (pusty `eboot_build_id`), a dwunasty,
    `test_runtime23.Runtime23Children.test_project_scripts`, oczekuje przestarzałego, wpisanego na sztywno polecenia
    kopiowania `pw_child.elf` z `dist/PPSA99995` (skrypt budowy kopiuje dziś z `$dist`) — ten nie przejdzie także po pin;
-   `make test` nie jest więc zielony ani do czasu pin, ani po nim bez poprawki testu. Klon z samymi plikami śledzonymi:
+   Poprawione 2026-12-13: `.36` przypięty ([RUNTIME_36.md](RUNTIME_36.md)) i test dopasowany do skryptu — `test_runtime*` 662 OK. Klon z samymi plikami śledzonymi:
    `93b17d6` (osobne drzewo robocze: skaner 0, testy tego etapu 62/62) oraz czysty klon `a8b3959` (bez `.local/`) — kroki CI
    przeszły: `modules_map.py --check`, `docs_parity.py` (120 par, 0 rozbieżności), `i18n.py check` 100/100, `leak_scan.py`
    na 1382 plikach — 0 znalezisk.
