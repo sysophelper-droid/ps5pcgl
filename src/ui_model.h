@@ -8,6 +8,7 @@
 #include "qr_code.h"
 #include "i18n.h"
 #include "i18n_code.h"
+#include "offline_install.h"
 /* Data the UI 2.0 screens draw (docs/UI_2.md section 4). Plain old data,
  * filled on the UI thread by ui_bridge from NetworkClient, the download
  * manager, game profiles, storage targets and the runtime; screens and
@@ -717,6 +718,7 @@ typedef struct {
     uint32_t accounts_known;
     /* Local games ("Lokalne"): always known for launching (no account) */
     UiLocal local;
+    struct {OfflineRow rows[OFFLINE_INSTALL_MAX];unsigned count;int feature,scanning;} offline;
     int meta_feature;        /* UI_FEATURE_*: "Wyszukaj dane gry…", "Zmień nazwę…", descriptions (game_meta.c) */
     UiMetaSearch meta;
     /* Ustawienia: "Pobierz wszystkie okładki", "Wyczyść cache" (UI_FEATURE_* when the ops exist) */
@@ -799,6 +801,7 @@ enum { UI_INTENT_NONE, UI_INTENT_TAB, UI_INTENT_FAVORITE, UI_INTENT_DETAIL, UI_I
        /* 2026-12-13 (system_update.c) */
        UI_INTENT_SYSTEM,           /* value = UI_SYS_CMD(UI_SYS_CMD_*, channel): runtime download / app update jobs */
        UI_INTENT_PREF_UPDATE_TEST, /* value = 0/1: "Kanał testowy" of the app update (ui-prefs.bin v7) */
+       UI_INTENT_OFFLINE_SCAN, UI_INTENT_OFFLINE_INSTALL,
        UI_INTENT_COUNT };
 #define UI_COVER_RESTORE 0xffffffffu
 typedef struct { int kind; uint32_t appid, value; } UiIntent;

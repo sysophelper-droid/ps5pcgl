@@ -332,6 +332,12 @@ int main(int argc,char **argv){
   else if(!strcmp(cmd,"connect")){steam_test_connect_override("127.0.0.1",appid);printf("{\"cmd\":\"connect\"}\n");}
   else if(!strcmp(cmd,"epicon")){epic_on=1;printf("{\"cmd\":\"epicon\"}\n");}
   else if(!strcmp(cmd,"localon")){local_on=1;printf("{\"cmd\":\"localon\"}\n");}
+  else if(!strcmp(cmd,"offline")){
+   OfflineRow rows[OFFLINE_INSTALL_MAX];unsigned n=0;int pending=0;rc=download_offline_refresh(dm);
+   for(unsigned wait=0;!rc&&wait<500;++wait){n=download_offline_rows(dm,rows,OFFLINE_INSTALL_MAX,&pending);if(!pending)break;usleep(10000);}
+   uint32_t id=n?rows[0].id:0;if(id)rc=download_enqueue_offline(dm,id,appid);
+   printf("{\"cmd\":\"offline\",\"count\":%u,\"id\":%u,\"rc\":%d}\n",n,id,rc);
+  }
   else if(!strcmp(cmd,"local")){rc=download_enqueue_local(dm,appid,atoi(b),c?(uint32_t)strtoul(c,NULL,10):0,"Gra lokalna");printf("{\"cmd\":\"local\",\"rc\":%d,\"errno\":%d}\n",rc,rc?errno:0);}
   else if(!strcmp(cmd,"localp")){rc=download_enqueue_local_ex(dm,appid,atoi(b),c?(uint32_t)strtoul(c,NULL,10):0,"Gra lokalna",DL_ENQUEUE_PURGE);printf("{\"cmd\":\"localp\",\"rc\":%d,\"errno\":%d}\n",rc,rc?errno:0);}
   else if(!strcmp(cmd,"uninstallp")){rc=download_enqueue_uninstall_ex(dm,appid,b?(unsigned)strtoul(b,NULL,10):DL_ENQUEUE_PURGE);printf("{\"cmd\":\"uninstallp\",\"rc\":%d,\"errno\":%d}\n",rc,rc?errno:0);}

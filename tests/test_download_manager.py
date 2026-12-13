@@ -35,12 +35,12 @@ NET = ['steam_artwork.c', 'steam_vdf.c', 'steam_wire.c', 'network_client.c', 'tl
        'metadata_cache.c', 'cover_cache.c', 'private_store.c', 'library_search.c', 'library_sort.c','i18n.c', 'i18n_plural.c', 'game_details.c',
        'playtime_display.c', 'cover_image.c', 'performance.c', 'net_platform.c', 'contract.c', 'contract_json.c', 'pairing_store.c',
        'settings_platform.c', 'qr_code.c', 'app_paths.c', 'cover_choice.c','sgdb_match.c', 'provider.c', 'provider_steam.c']
-DM = ['download_manager.c', 'game_data.c', 'local_manage.c', 'install_store.c', 'storage_targets.c', 'steam_cdn.c', 'steam_crypto.c', 'steam_lzma.c',
+DM = ['download_manager.c', 'offline_install.c', 'inno_setup.c', 'game_data.c', 'local_manage.c', 'install_store.c', 'storage_targets.c', 'steam_cdn.c', 'steam_crypto.c', 'steam_lzma.c',
       'steam_zstd.c', 'steam_inflate.c', 'steam_transport.c', 'steam_manifest.c', 'steamworks_layer.c',
       # Epic games through the same queue (docs/EPIC_INSTALL.md): installer engine, stored manifests, facts, Epic Cloud.
       'epic_install.c', 'epic_store.c', 'epic_games.c', 'epic_cloud.c', 'epic_launch.c', 'epic_chunk.c', 'epic_manifest.c',
       # GOG games (docs/GOG_INSTALL.md, docs/GOG_CLOUD.md): content-system v2 through the same engine, registry, Cloud.
-      'gog_install.c', 'gog_cdn.c', 'gog_cloud.c', 'gog_launch.c', 'gog_playtime.c', 'gog_manifest.c', 'gog_json.c', 'gog_library.c', 'html_text.c', 'gog_auth.c', 'session_store.c']
+      'gog_install.c', 'gog_task.c', 'gog_cdn.c', 'gog_cloud.c', 'gog_launch.c', 'gog_playtime.c', 'gog_manifest.c', 'gog_json.c', 'gog_library.c', 'html_text.c', 'gog_auth.c', 'session_store.c']
 ENV = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0', 'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'}
 QUEUED, RUNNING, PAUSED, WAITING, DONE, FAILED, CANCELLED = range(7)
 INSTALL, UPDATE, VERIFY, UNINSTALL, MOVE = 1, 2, 3, 4, 5
@@ -904,6 +904,19 @@ class DownloadManagerTests(unittest.TestCase):
         self.assertFalse(src.exists()); self.assertEqual((keep / 'precious.txt').read_bytes(), b'x')
         self.assertEqual(list((self.work / 'mnt' / 'usb0' / 'Games').iterdir()), [])
         self.assertGreaterEqual(self.find(out, 'localcalls')['rescan'], 1)
+
+    def test_offline_installer_uses_the_queue_without_an_account(self):
+        from tests.make_test_inno import make_installer
+        usb = self.work / 'mnt' / 'usb0' / 'gameinstall'
+        game = b'synthetic data' * 16384
+        make_installer(usb / 'setup_fixture.exe', [(r'{app}\game.exe', game)], codec=4, split=True)
+        job = (0xf << 28) + 1
+        out = self.run_dm(self.config('offline.txt', [], []), 'localon', 'start', 'offline:1', f'wait:{job}:{DONE}:30000',
+                          'localcalls', 'end', env={'DM_TEST_OFFLINE_USB': '1'})
+        self.assertEqual(self.find(out, 'offline'), {'cmd': 'offline', 'count': 1, 'id': job, 'rc': 0})
+        self.assertEqual(self.find(out, 'wait')['state'], DONE)
+        self.assertGreaterEqual(self.find(out, 'localcalls')['rescan'], 1)
+        self.assertEqual((self.work / 'data/ps5pcgamelauncher/games/setup_fixture/game.exe').read_bytes(), game)
 
     def test_local_jobs_refused_without_ops_and_for_other_games(self):
         c = self.cdn(self.v1); cfg = self.config('c.txt', self.game20(), [c.port])

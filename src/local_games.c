@@ -5,6 +5,9 @@
  * (Games/ folder on a drive, "-shipping" preferred, small stubs and helper programs demoted) were rewritten from a
  * description of PC5's behaviour; no PC5 code is copied. Nothing here logs names or paths - only counts and errno. */
 #include "local_games.h"
+#include "local_batch.h"
+#include "offline_install.h"
+#include "app_paths.h"
 #include "diagnostics.h"
 #include "memory_budget.h"
 #include "private_store.h"
@@ -204,10 +207,11 @@ int local_games_read_appid(const char *dir,uint32_t *appid){
 
 /* ---------------- ranking ---------------- */
 typedef struct {char path[PE_PATH_MAX];unsigned depth;uint64_t size;int score,rejected,unsupported;uint8_t arch;} Candidate;
-typedef struct {Candidate *c;uint32_t count;uint64_t size;uint32_t exe_dropped;} Collect;
+typedef struct {Candidate *c;uint32_t count;uint64_t size;uint32_t exe_dropped,batches;char batch[PE_PATH_MAX];} Collect;
 static int ends_exe(const char *s){size_t n=strlen(s);return n>4&&s[n-4]=='.'&&(s[n-3]|32)=='e'&&(s[n-2]|32)=='x'&&(s[n-1]|32)=='e';}
 static int collect_visit(void *ctx,const char *rel,unsigned depth,uint64_t size){
     Collect *c=ctx;c->size+=size;
+    if(local_batch_name(rel)&&strlen(rel)<sizeof(c->batch)){++c->batches;if(c->batches==1)strcpy(c->batch,rel);}
     if(ends_exe(rel)){if(c->count>=LOCAL_EXE_MAX){++c->exe_dropped;return 0;}
         Candidate *k=&c->c[c->count++];memset(k,0,sizeof(*k));snprintf(k->path,sizeof(k->path),"%s",rel);k->depth=depth;k->size=size;}
     return 0;}
@@ -258,6 +262,7 @@ int local_games_inspect(const char *dir,const char *folder,atomic_int *cancelled
     memory_free(img);
     if(best>=0){Candidate *k=&c.c[best];memcpy(out->exe,k->path,strlen(k->path)+1);out->arch=k->arch;
         int pre=prescore(k,folder);if(unsupported_score>pre)out->problem=LOCAL_PROBLEM_UNSUPPORTED;}
+    else if(c.batches==1)strcpy(out->exe,c.batch);
     else out->problem=unsupported_score>-100000?LOCAL_PROBLEM_UNSUPPORTED:LOCAL_PROBLEM_NO_EXE;
     memory_free(c.c);return 0;
 }
@@ -292,10 +297,17 @@ static int find_games_dir(const char *mount,char *out,size_t cap){
     if(snprintf(out,cap,"%s/%s",mount,best)>=(int)cap){errno=ENAMETOOLONG;return -1;}
     struct stat st;if(lstat(out,&st))return -1;if(!S_ISDIR(st.st_mode)){errno=ENOTDIR;return -1;}return 0;}
 typedef struct {LocalGame *games;uint32_t count;char (*keys)[LOCAL_KEY_MAX];} Acc;
-static int scan_root(const char *root,int kind,uint32_t target_id,LocalRegistry *reg,atomic_int *cancelled,Acc *acc,LocalScanStats *st){
+static int read_offline_marker(const char *path,char name[LOCAL_NAME_MAX+1]){
+    int fd=local_game_open(path,OFFLINE_MARKER,0);if(fd<0)return 0;
+    char b[sizeof(OFFLINE_MARKER_MAGIC)+INNO_TEXT_MAX];ssize_t n=read(fd,b,sizeof(b));close(fd);
+    size_t magic=sizeof(OFFLINE_MARKER_MAGIC)-1;
+    if(n<(ssize_t)magic||(size_t)n>=sizeof(b)||memcmp(b,OFFLINE_MARKER_MAGIC,magic)||memchr(b+magic,0,(size_t)n-magic))return 0;
+    b[n]=0;name[0]=0;if((size_t)n>magic)local_games_clean_name(b+magic,name,LOCAL_NAME_MAX+1);return 1;
+}
+static int scan_root(const char *root,int kind,uint32_t target_id,int managed,LocalRegistry *reg,atomic_int *cancelled,Acc *acc,LocalScanStats *st){
     Names names;uint32_t dropped=0;if(read_names(root,&names,&dropped)){int e=errno;if(e==ENOMEM)return -1;++st->roots_absent;diag_emit(DIAG_LOCAL_SCAN,3,e);return 0;}
     ++st->roots_scanned;st->limit_entries+=dropped?1:0;
-    char path[STORAGE_PATH_MAX],key[LOCAL_KEY_MAX];int rc=0;
+    char path[STORAGE_PATH_MAX],key[LOCAL_KEY_MAX],title[LOCAL_NAME_MAX+1];int rc=0;
     for(uint32_t i=0;i<names.count;++i){const char *n=names.list[i];
         if(cancelled_now(cancelled)){errno=ECANCELED;rc=-1;break;}
         if(skipped_name(n))continue;
@@ -303,13 +315,21 @@ static int scan_root(const char *root,int kind,uint32_t target_id,LocalRegistry 
         struct stat s;if(lstat(path,&s))continue;
         if(S_ISLNK(s.st_mode)){++st->skipped_symlinks;continue;}if(!S_ISDIR(s.st_mode))continue;
         if(storage_name_component_check(n,strlen(n))!=STORAGE_NAME_OK||local_games_key(kind,n,key,sizeof(key))){++st->invalid_names;continue;}
+        title[0]=0;
+        int marked=read_offline_marker(path,title);
+        if(managed){
+            if(!marked)continue;
+            /* Slot-independent like "usb/<folder>": a drive in another port (usb0 -> usb1) keeps its games' IDs. */
+            int len=snprintf(key,sizeof(key),"%s/%s",kind==LOCAL_ROOT_DATA?"offline-data":"offline-usb",n);
+            if(len<0||(size_t)len>=sizeof(key)){++st->invalid_names;continue;}
+        }
         ++st->folders;int dup=0;
         for(uint32_t k=0;k<acc->count&&!dup;++k)dup=!storage_name_compare_fold(acc->keys[k],key);
         if(dup){++st->duplicates;continue;}
         if(acc->count>=LOCAL_GAMES_MAX){++st->limit_games;continue;}
         if(folder_hook)folder_hook(path);
         LocalGame *g=&acc->games[acc->count];
-        if(local_games_inspect(path,n,cancelled,g,st)){if(errno==ECANCELED||errno==ENOMEM){rc=-1;break;}continue;}
+        if(local_games_inspect(path,title[0]?title:n,cancelled,g,st)){if(errno==ECANCELED||errno==ENOMEM){rc=-1;break;}continue;}
         uint32_t number;int collided=0;
         if(local_registry_assign(reg,key,&number,&collided)){if(errno==ENOSPC){++st->registry_full;continue;}rc=-1;break;}
         st->collisions+=collided?1:0;
@@ -326,11 +346,15 @@ int local_games_scan(const StorageTargetList *targets,const char *local_dir,Loca
     Acc acc={0};acc.games=memory_alloc(LOCAL_GAMES_MAX*sizeof(*acc.games));acc.keys=memory_alloc(LOCAL_GAMES_MAX*sizeof(*acc.keys));
     if(!acc.games||!acc.keys){memory_free(acc.games);memory_free(acc.keys);errno=ENOMEM;return -1;}
     int rc=0;
-    if(local_dir&&local_dir[0])rc=scan_root(local_dir,LOCAL_ROOT_DATA,STORAGE_ID_INTERNAL,reg,cancelled,&acc,&st);
+    if(local_dir&&local_dir[0])rc=scan_root(local_dir,LOCAL_ROOT_DATA,STORAGE_ID_INTERNAL,0,reg,cancelled,&acc,&st);
     for(uint32_t t=0;!rc&&targets&&t<targets->count&&t<STORAGE_TARGET_MAX;++t){const StorageTarget *x=&targets->targets[t];
-        if(x->kind!=STORAGE_KIND_USB||(x->status!=STORAGE_STATUS_READY&&x->status!=STORAGE_STATUS_READ_ONLY&&x->status!=STORAGE_STATUS_FULL))continue;
-        char games[STORAGE_PATH_MAX];if(find_games_dir(x->mount,games,sizeof(games))){++st.roots_absent;diag_emit(DIAG_LOCAL_SCAN,3,errno);continue;}
-        rc=scan_root(games,LOCAL_ROOT_USB,x->id,reg,cancelled,&acc,&st);}
+        if(x->status!=STORAGE_STATUS_READY&&x->status!=STORAGE_STATUS_READ_ONLY&&x->status!=STORAGE_STATUS_FULL)continue;
+        char games[STORAGE_PATH_MAX];struct stat gs;int n=snprintf(games,sizeof(games),"%s/" APP_PATHS_NAME "/games",x->mount);
+        if(n>0&&(size_t)n<sizeof(games)&&!lstat(games,&gs)&&S_ISDIR(gs.st_mode))
+            rc=scan_root(games,x->kind==STORAGE_KIND_INTERNAL?LOCAL_ROOT_DATA:LOCAL_ROOT_USB,x->id,1,reg,cancelled,&acc,&st);
+        if(rc||x->kind!=STORAGE_KIND_USB)continue;
+        if(find_games_dir(x->mount,games,sizeof(games))){++st.roots_absent;diag_emit(DIAG_LOCAL_SCAN,3,errno);continue;}
+        rc=scan_root(games,LOCAL_ROOT_USB,x->id,0,reg,cancelled,&acc,&st);}
     int e=errno;memory_free(acc.keys);
     if(rc){memory_free(acc.games);if(e==ECANCELED)diag_emit(DIAG_LOCAL_SCAN,13,0);errno=e;return -1;}
     st.games=acc.count;st.registry_new=reg->count-before;

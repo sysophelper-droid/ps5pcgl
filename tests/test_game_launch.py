@@ -30,7 +30,7 @@ import make_test_pe  # noqa: E402
 from tests.test_runtime_prospero import fork_parsers, build_contract  # noqa: E402
 
 ENV = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0', 'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'}
-SOURCES = ['game_launch.c', 'cef_proxy.c', 'i18n.c', 'i18n_plural.c', 'app_paths.c', 'install_store.c', 'storage_targets.c', 'pe_image.c', 'steamstub.c', 'game_profile.c',
+SOURCES = ['game_launch.c', 'local_batch.c', 'gog_task.c', 'cef_proxy.c', 'i18n.c', 'i18n_plural.c', 'app_paths.c', 'install_store.c', 'storage_targets.c', 'pe_image.c', 'steamstub.c', 'game_profile.c',
            'steamworks_layer.c', 'runtime_prospero.c', 'runtime_launch.c', 'psfwd_tile.c', 'smp_client.c', 'lapy_client.c',
            'net_platform.c', 'private_store.c', 'settings_platform.c', 'memory_budget.c',
            'epic_store.c', 'epic_games.c', 'epic_launch.c',   # Epic games: stored manifests, install facts, command line
@@ -358,6 +358,86 @@ class GameLaunchTests(unittest.TestCase):
         self.assertEqual(files['rc'], 0, files)
         self.assertEqual(sorted(f['path'] for f in files['files']), ['Moon Lander.exe', 'bin/Other.exe'])
         self.assertEqual({f['path']: f['arch'] for f in files['files']}, {'Moon Lander.exe': 64, 'bin/Other.exe': 32})
+
+    def test_local_batch_override_uses_the_program_and_working_directory(self):
+        self.runtime()
+        self.local_dir = self.local_game()
+        (self.local_dir / 'bin').mkdir()
+        (self.local_dir / 'Moon Lander.exe').rename(self.local_dir / 'bin/Moon Lander.exe')
+        (self.local_dir / 'launch.cmd').write_text('@echo off\ncd /d "%~dp0bin"\nstart "" "Moon Lander.exe" -wrapper "a b"\n')
+        self.assertEqual(self.local_launch('override', exe_override='launch.cmd')['rc'], 0)
+        result = self.local_launch('prepare', local_exe='bin/Moon Lander.exe')
+        self.assertEqual(result['prepare']['rc'], 0, result)
+        profile = (self.work / 'prospero/profiles/local-5.profile').read_text()
+        self.assertIn('executable = Z:' + str(self.local_dir / 'bin/Moon Lander.exe').replace('/', '\\'), profile)
+        self.assertIn('working_directory = Z:' + str(self.local_dir / 'bin').replace('/', '\\'), profile)
+        self.assertIn('-wrapper "a b"', profile)
+        self.assertEqual(result['profile']['executable'], 'launch.cmd')
+        (self.local_dir / 'launch.cmd').write_text('"bin/Moon Lander.exe"\n')
+        result = self.local_launch('prepare', local_exe='bin/Moon Lander.exe')
+        self.assertEqual(result['prepare']['rc'], 0, result)
+        profile = (self.work / 'prospero/profiles/local-5.profile').read_text()
+        self.assertIn('working_directory = Z:' + str(self.local_dir).replace('/', '\\') + '\n', profile)
+        (self.local_dir / 'launch.cmd').write_text('call complex.cmd\n')
+        result = self.local_launch('prepare', local_exe='bin/Moon Lander.exe')
+        self.assertEqual(result['prepare']['error'], E['EXECUTABLE'], result)
+
+    def test_local_gog_play_task_is_used_before_exe_ranking(self):
+        self.runtime()
+        self.local_dir = self.local_game()
+        (self.local_dir / 'bin').mkdir()
+        (self.local_dir / 'bin/Play.exe').write_bytes((self.local_dir / 'Moon Lander.exe').read_bytes())
+        (self.local_dir / 'goggame-1.info').write_text(json.dumps({'playTasks': [
+            {'type': 'FileTask', 'category': 'game', 'isPrimary': True, 'path': 'bin/Play.exe',
+             'workingDir': 'bin', 'arguments': '-chosen "a b"'}]}))
+        result = self.local_launch('prepare')
+        self.assertEqual(result['prepare']['rc'], 0, result)
+        self.assertEqual(result['profile']['executable'], 'bin/Play.exe')
+        profile = (self.work / 'prospero/profiles/local-5.profile').read_text()
+        self.assertIn('-chosen "a b"', profile)
+
+    def test_local_batch_override_starts_in_its_own_folder(self):
+        """Review L4: a .bat picked by the player (no working-directory override) resolves against its own folder, like a
+        double click in Explorer - the same result as the scan's pick."""
+        self.runtime()
+        self.local_dir = self.local_game()
+        (self.local_dir / 'bin').mkdir()
+        (self.local_dir / 'Moon Lander.exe').rename(self.local_dir / 'bin/Moon Lander.exe')
+        (self.local_dir / 'bin/run.bat').write_text('@echo off\r\n"Moon Lander.exe" -x\r\n')
+        self.assertEqual(self.local_launch('override', exe_override='bin/run.bat')['rc'], 0)
+        result = self.local_launch('prepare', local_exe='bin/Moon Lander.exe')
+        self.assertEqual(result['prepare']['rc'], 0, result)
+        profile = (self.work / 'prospero/profiles/local-5.profile').read_text()
+        self.assertIn('executable = Z:' + str(self.local_dir / 'bin/Moon Lander.exe').replace('/', '\\'), profile)
+        self.assertIn('working_directory = Z:' + str(self.local_dir / 'bin').replace('/', '\\'), profile)
+        self.assertIn('-x', profile)
+
+    def test_local_gog_task_prefers_the_base_game_over_dlc(self):
+        """Review L5: with DLC .info files next to the base game's, the one with gameId == rootGameId wins (not the
+        lexicographically smallest ID)."""
+        self.runtime()
+        self.local_dir = self.local_game()
+        (self.local_dir / 'bin').mkdir()
+        exe = (self.local_dir / 'Moon Lander.exe').read_bytes()
+        (self.local_dir / 'bin/Play.exe').write_bytes(exe)
+        (self.local_dir / 'bin/Expansion.exe').write_bytes(exe)
+        task = lambda path: {'type': 'FileTask', 'category': 'game', 'isPrimary': True, 'path': path}
+        (self.local_dir / 'goggame-1111.info').write_text(json.dumps(
+            {'gameId': '1111', 'rootGameId': '2222', 'playTasks': [task('bin/Expansion.exe')]}))
+        (self.local_dir / 'goggame-1000.info').write_text(json.dumps({'gameId': '1000', 'rootGameId': '2222'}))
+        (self.local_dir / 'goggame-2222.info').write_text(json.dumps(
+            {'gameId': '2222', 'rootGameId': '2222', 'playTasks': [task('bin/Play.exe')]}))
+        result = self.local_launch('prepare')
+        self.assertEqual(result['prepare']['rc'], 0, result)
+        self.assertEqual(result['profile']['executable'], 'bin/Play.exe')
+        # Without rootGameId anywhere: the numerically smallest ID (9 before 10), not the string order.
+        for f in self.local_dir.glob('goggame-*.info'):
+            f.unlink()
+        (self.local_dir / 'goggame-10.info').write_text(json.dumps({'playTasks': [task('bin/Expansion.exe')]}))
+        (self.local_dir / 'goggame-9.info').write_text(json.dumps({'playTasks': [task('bin/Play.exe')]}))
+        result = self.local_launch('prepare')
+        self.assertEqual(result['prepare']['rc'], 0, result)
+        self.assertEqual(result['profile']['executable'], 'bin/Play.exe')
 
     def test_local_drive_missing(self):
         self.runtime()

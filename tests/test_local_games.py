@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import make_test_pe as M  # noqa: E402
 
-SOURCES = ['local_games.c', 'pe_image.c', 'storage_targets.c', 'i18n.c', 'i18n_plural.c', 'app_paths.c', 'private_store.c', 'memory_budget.c', 'settings_platform.c']
+SOURCES = ['local_games.c', 'local_batch.c', 'pe_image.c', 'storage_targets.c', 'i18n.c', 'i18n_plural.c', 'app_paths.c', 'private_store.c', 'memory_budget.c', 'settings_platform.c']
 ENV = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=1' if sys.platform != 'darwin' else 'detect_leaks=0',
        'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'}
 LOCAL = 3 << 28

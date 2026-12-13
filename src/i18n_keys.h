@@ -1136,6 +1136,18 @@ enum {
     I18N_NOTICE_WINDOWS_RESET,   /* notice.windows_reset */
     I18N_NOTICE_WINDOWS_RESET_FAILED,   /* notice.windows_reset_failed */
     I18N_NOTICE_WINDOWS_RESET_NONE,   /* notice.windows_reset_none */
+    I18N_OFFLINE_BZIP2,   /* offline.bzip2 */
+    I18N_OFFLINE_CHECKSUM,   /* offline.checksum */
+    I18N_OFFLINE_EMPTY,   /* offline.empty */
+    I18N_OFFLINE_ENCRYPTED,   /* offline.encrypted */
+    I18N_OFFLINE_EXTRACT,   /* offline.extract */
+    I18N_OFFLINE_INSTALL,   /* offline.install */
+    I18N_OFFLINE_INVALID,   /* offline.invalid */
+    I18N_OFFLINE_LIMIT,   /* offline.limit */
+    I18N_OFFLINE_SCAN,   /* offline.scan */
+    I18N_OFFLINE_SCANNING,   /* offline.scanning */
+    I18N_OFFLINE_TITLE,   /* offline.title */
+    I18N_OFFLINE_VERSION,   /* offline.version */
     I18N_OVERLAY_BACK,   /* overlay.back */
     I18N_OVERLAY_CLOSE,   /* overlay.close */
     I18N_OVERLAY_CONTROLLER,   /* overlay.controller */

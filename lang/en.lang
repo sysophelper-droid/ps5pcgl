@@ -2439,3 +2439,17 @@ url.code = Code: {code}
 url.close = Circle — close (the game keeps waiting)
 
 mod.launch.reason.saves = Game saves cannot be used safely. Check the data migration.
+
+# USB offline installers
+offline.title = Offline installers
+offline.install = Install offline game
+offline.scan = Scan USB again
+offline.scanning = Looking for installers…
+offline.empty = No installers in USB gameinstall folders
+offline.invalid = Invalid or truncated Inno Setup installer
+offline.version = Unsupported Inno Setup format
+offline.checksum = Installer checksum failed
+offline.encrypted = Encrypted installers are unsupported
+offline.bzip2 = Bzip2 compression is unsupported
+offline.limit = Installer exceeds extraction limits
+offline.extract = Extracting game files…

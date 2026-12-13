@@ -1512,6 +1512,9 @@ static int texts(void)
     for (int i = 1; i < UI_NOTICE_COUNT; ++i) { missing += dl_text(dl, atlas, UI_FONT_BODY, ui_notice_text(i), 0, 50, dl_rgb(0xffffff), NULL); ++count; }
     if (ui_notice_text(0)[0] || ui_notice_text(UI_NOTICE_COUNT)[0] || ui_notice_text(-1)[0]) return 1;
     setup(60);
+    model.offline.count = 1;
+    snprintf(model.offline.rows[0].name, sizeof(model.offline.rows[0].name), "Game");
+    snprintf(model.offline.rows[0].version, sizeof(model.offline.rows[0].version), "1.0");
     for (int item = 1; item < APP_ITEM_COUNT; ++item) {
         shell.items[0] = (AppMenuItem){(uint8_t)item, (uint8_t)(item & 1), 0};
         shell.item_count = 1;
@@ -1931,6 +1934,42 @@ static int i18n_switch(void)
     return !(ok && next);
 }
 
+/* Review L6: the offline install target picker shows the installer's {app} size from the scan (not its version) and an
+ * unknown size as "size unknown". stdout {"sized":1,"unknown":1,"version_shown":0}. */
+static unsigned offline_found_need, offline_found_unknown, offline_found_version;
+static char offline_need_text[96];
+static void offline_capture(void *context, const char *text, int cut)
+{
+    (void)context; (void)cut;
+    if (!strcmp(text, offline_need_text)) ++offline_found_need;
+    if (!strcmp(text, i18n_text(I18N_INSTALL_SIZE_UNKNOWN))) ++offline_found_unknown;
+    if (!strcmp(text, "9.8.7")) ++offline_found_version;
+}
+static int offline_size(void)
+{
+    uint64_t clock = 1000;
+    unsigned need = 0, unknown = 0, version = 0;
+    for (int sized = 1; sized >= 0; --sized) {
+        setup(60);
+        OfflineRow *r = &shell.offline_pick; memset(r, 0, sizeof(*r));
+        r->id = OFFLINE_JOB_TAG | 1u; snprintf(r->name, sizeof(r->name), "Game"); snprintf(r->version, sizeof(r->version), "9.8.7");
+        r->sized = sized; r->bytes = sized ? 3ull << 30 : 0; r->files = 12;
+        char size[32]; ui_format_bytes(r->bytes, size);
+        I18N_FORMAT(offline_need_text, sizeof(offline_need_text), I18N_INSTALL_NEED, I18N_ARG_STR("size", size));
+        nav_open(&nav, NAV_INSTALL); nav_list(&nav, 3); nav_focus(&nav, 0);
+        Navigation before = nav; (void)app_shell_update_ui(&shell, &nav, &before, &net, &model);
+        offline_found_need = offline_found_unknown = offline_found_version = 0;
+        ui_render_invalidate(render); dl_text_capture(offline_capture, NULL);
+        Frame f = frame(clock += 400);
+        dl_text_capture(NULL, NULL);
+        if (check(&f, "offline-size")) return 2;
+        if (sized) need = offline_found_need; else unknown = offline_found_unknown;
+        version += offline_found_version;
+    }
+    printf("{\"sized\":%u,\"unknown\":%u,\"version_shown\":%u}\n", need, unknown, version);
+    return !(need && unknown && !version);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) return 2;
@@ -1951,6 +1990,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "transitions")) rc = transitions_check();
     else if (!strcmp(argv[1], "capture") && argc > 2) rc = capture(argv[2]);
     else if (!strcmp(argv[1], "i18n-switch")) rc = i18n_switch();
+    else if (!strcmp(argv[1], "offline-size")) rc = offline_size();
     else rc = 2;
     ui_render_destroy(render);
     MemoryStats ms;

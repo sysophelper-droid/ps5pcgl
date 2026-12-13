@@ -18,7 +18,7 @@ import network_deps  # noqa: E402
 import make_test_pe as M  # noqa: E402
 from gog_fake import FakeServer, make_certs, response, trust_source  # noqa: E402
 
-SOURCES = ['local_games.c', 'local_library.c', 'local_meta.c', 'local_manage.c', 'provider_local.c', 'provider.c', 'game_meta.c', 'steam_store.c','html_text.c',
+SOURCES = ['local_games.c', 'local_batch.c', 'local_library.c', 'local_meta.c', 'local_manage.c', 'provider_local.c', 'provider.c', 'game_meta.c', 'steam_store.c','html_text.c',
            'gog_json.c', 'steam_transport.c', 'steam_wire.c', 'memory_budget.c', 'net_platform.c', 'tls_platform.c', 'private_store.c',
            'settings_platform.c', 'contract_json.c', 'pe_image.c', 'storage_targets.c', 'i18n.c', 'i18n_plural.c', 'app_paths.c']
 ENV = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0', 'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'}
@@ -132,6 +132,18 @@ class LocalMetaTests(unittest.TestCase):
         self.assertEqual(data[:4], b'LCMD'); self.assertEqual(oct((self.w / 'priv/local-meta.bin').stat().st_mode & 0o777), '0o600')
         for line in self.stderr.splitlines():
             self.assertNotIn('Foo', line); self.assertNotIn('Half', line)
+
+    def test_offline_installed_game_keeps_its_metadata_after_rescan(self):
+        games = self.w / 'data/ps5pcgamelauncher/games'
+        installed = self.game(games, 'setup_fixture')
+        (installed / '.ps5pcgl-offline').write_text('PCGL-INNO\nSynthetic Product')
+        self.game(games, 'other-provider')
+        initial = self.listed(self.h('list'))
+        self.assertEqual(list(initial), ['Synthetic Product'])
+        self.h('rename', 'Synthetic Product', 'My Local Game', 'match', 'Synthetic Product', '70', 'Half-Life')
+        saved = self.listed(self.h('list'))['Synthetic Product']
+        self.assertEqual((saved['id'], saved['name'], saved['appid']),
+                         (initial['Synthetic Product']['id'], 'My Local Game', 70))
 
     def test_corrupt_meta_file_is_kept_aside(self):
         self.game(self.games, 'Foo')

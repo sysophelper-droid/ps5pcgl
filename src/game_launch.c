@@ -2,6 +2,8 @@
 /* Module(launch): Launch pipeline of an installed game: preparation stages up to prospero-win | Potok uruchamiania zainstalowanej gry: etapy przygotowania aż do prospero-win */
 #include "game_launch.h"
 #include "local_games.h"
+#include "local_batch.h"
+#include "gog_install.h"
 #include "app_paths.h"
 #include "epic_overlay.h"
 #include "diagnostics.h"
@@ -137,7 +139,7 @@ enum {PROFILE_STAGE_PAD=7,PAD_DIAG_DUALSENSE=64,PAD_DIAG_MARK=128};
 enum {MARKER_SDL=1,MARKER_UNITY=2,MARKER_REWIRED=3};
 enum {PLAYTIME_BEGIN=1,PLAYTIME_END=2,PLAYTIME_NO_END=3};
 /* DownloadOp values of download_manager.h (asserted in ui_bridge_net.c). */
-enum {RELEASE_UNINSTALL=4};
+enum {RELEASE_UNINSTALL=4,DIAG_LOCAL_BATCH=902};
 #define LIST_LIMIT (64u*1024u)
 #define PATH APP_PATHS_MAX
 
@@ -2545,6 +2547,56 @@ static int local_steamworks(const GameLaunchOps *o,Work *w,const GameProfile *p,
     if(s) return fail(r,GAME_LAUNCH_E_STEAMWORKS,result.error?result.error:EIO,steamworks_message_key(s));
     return 0;
 }
+/* Root-level GOG task files are often present alongside manually imported games too. With DLC the folder holds several
+ * goggame-<id>.info: the base game (gameId == rootGameId, task.root 2) wins over unknown (1) over DLC (0), then one with a
+ * usable FileTask, then the numerically smallest ID. Bounded: TASK_ROOT_MAX entries read, TASK_INFO_MAX files parsed. */
+static int local_gog_info(const char *game,const char *name,GogTask *task){
+    int fd=local_game_open(game,name,0);if(fd<0)return 0;
+    struct stat st;size_t n=0;int ok=0;
+    if(!fstat(fd,&st)&&st.st_size>0&&st.st_size<=GOG_INFO_FILE_MAX){
+        char *data=memory_alloc((size_t)st.st_size);
+        if(data){
+            while(n<(size_t)st.st_size){ssize_t k=read(fd,data+n,(size_t)st.st_size-n);if(k<0&&errno==EINTR)continue;if(k<=0)break;n+=(size_t)k;}
+            ok=n==(size_t)st.st_size&&!gog_parse_info(data,n,task);
+            memory_free(data);
+        }
+    }
+    close(fd);return ok;
+}
+static int id_less(const char *a,const char *b){size_t x=strlen(a),y=strlen(b);return x!=y?x<y:strcmp(a,b)<0;}
+static int local_gog_task(const char *game,GogTask *task,PeImage *image){
+    enum {TASK_ROOT_MAX=1024,TASK_INFO_MAX=16};
+    DIR *d=opendir(game);if(!d)return 0;
+    struct dirent *entry;char names[TASK_INFO_MAX][64];unsigned count=0,seen=0;
+    while(seen++<TASK_ROOT_MAX&&count<TASK_INFO_MAX&&(entry=readdir(d))){
+        const char *name=entry->d_name;
+        if(strncasecmp(name,"goggame-",8))continue;
+        size_t digits=strspn(name+8,"0123456789");
+        if(digits&&digits<=20&&!strcasecmp(name+8+digits,".info"))strcpy(names[count++],name);
+    }
+    closedir(d);
+    int best=-1,best_score=-1;GogTask *candidate=memory_alloc(sizeof(*candidate));if(!candidate)return 0;
+    for(unsigned i=0;i<count;++i){
+        if(!local_gog_info(game,names[i],candidate))continue;
+        int usable=candidate->found&&(ends_ci(candidate->path,".exe")||local_batch_name(candidate->path));
+        int score=candidate->root*2+usable;
+        char id[32],old[32];snprintf(id,sizeof(id),"%.*s",(int)strspn(names[i]+8,"0123456789"),names[i]+8);
+        if(best>=0)snprintf(old,sizeof(old),"%.*s",(int)strspn(names[best]+8,"0123456789"),names[best]+8);
+        if(score>best_score||(score==best_score&&id_less(id,old))){best=(int)i;best_score=score;*task=*candidate;}
+    }
+    memory_free(candidate);
+    if(best<0||!task->found||(!ends_ci(task->path,".exe")&&!local_batch_name(task->path)))return 0;
+    int fd=local_game_open(game,task->path,0);if(fd<0)return 0;
+    if(!local_batch_name(task->path)){
+        struct stat target;if(fstat(fd,&target)||target.st_size<0){close(fd);return 0;}
+        PeReader rd={.fd=fd,.size=(uint64_t)target.st_size};
+        if(pe_parse(&rd,image)||image->is_dll||(image->arch!=32&&image->arch!=64)){close(fd);return 0;}
+    }
+    close(fd);
+    if(task->working_dir[0]){fd=local_game_open(game,task->working_dir,1);if(fd<0)task->working_dir[0]=0;else close(fd);}
+    return 1;
+}
+
 /* Local game (docs/LOCAL_GAMES.md section 5): in place, no record, no SteamStub; the Steam layer only for an owned copy of a
  * Steam game whose profile has PW_LOCAL_STEAM=1 (item 33b). */
 static int prepare_local_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *cancel,GameLaunchReport *r,Work *w)
@@ -2575,7 +2627,9 @@ static int prepare_local_locked(const GameLaunchOps *o,uint32_t appid,atomic_int
     /* The verdict concerns the scan's pick: the player's own executable (GAME_OVERRIDE_EXECUTABLE) always wins and is judged
      * by its own imports below (game_profile_apply_detection). */
     int overridden=(p->overrides&GAME_OVERRIDE_EXECUTABLE)&&p->executable[0];
-    if(problem==LOCAL_PROBLEM_UNSUPPORTED&&!overridden) return fail(r,GAME_LAUNCH_E_UNSUPPORTED,ENOTSUP,I18N_MOD_LAUNCH_REASON_LOCAL_UNSUPPORTED);
+    GogTask task;int have_task=!overridden&&local_gog_task(w->game,&task,&w->image);
+    if(have_task)copy_utf8(scanned,sizeof(scanned),task.path);
+    if(problem==LOCAL_PROBLEM_UNSUPPORTED&&!overridden&&!have_task) return fail(r,GAME_LAUNCH_E_UNSUPPORTED,ENOTSUP,I18N_MOD_LAUNCH_REASON_LOCAL_UNSUPPORTED);
     /* 4. executable: the player's choice, else the scan's ranking */
     stage(o,r,GAME_LAUNCH_STAGE_EXECUTABLE);
     unsigned files=0;int steam_api=0;
@@ -2587,6 +2641,19 @@ static int prepare_local_locked(const GameLaunchOps *o,uint32_t appid,atomic_int
     }
     const char *exe=overridden?p->executable:chosen?w->choice.executable:"";
     if(!exe[0]) return fail(r,GAME_LAUNCH_E_EXECUTABLE,ENOENT,I18N_MOD_LAUNCH_REASON_LOCAL_NO_EXE);
+    if(have_task){
+        if(task.working_dir[0])copy_utf8(w->choice.working_dir,sizeof(w->choice.working_dir),task.working_dir);
+        copy_utf8(w->choice.arguments,sizeof(w->choice.arguments),task.arguments);
+    }
+    /* A batch file starts in its own folder (as from Explorer) unless the player set a working directory. */
+    char batch_cwd[PATH];if(overridden)folder_of(p->executable,batch_cwd,sizeof(batch_cwd));else batch_cwd[0]=0;
+    LocalBatch batch;int batch_rc=local_batch_resolve(w->game,exe,
+        (p->overrides&GAME_OVERRIDE_WORKING_DIR)?p->working_dir:chosen&&!overridden?w->choice.working_dir:batch_cwd,&batch);
+    if(batch_rc<0){
+        diag_emit(DIAG_RUNTIME_STAGE,DIAG_LOCAL_BATCH,-batch_rc);
+        return fail(r,GAME_LAUNCH_E_EXECUTABLE,EINVAL,I18N_MOD_LAUNCH_REASON_EXE_INVALID);
+    }
+    if(!batch_rc)exe=batch.executable;
     PeReader reader;
     if(join(w->source,sizeof(w->source),w->game,exe)||pe_reader_file(&reader,w->source))
         return fail(r,GAME_LAUNCH_E_EXECUTABLE,errno,I18N_MOD_LAUNCH_REASON_EXE_MISSING);
@@ -2637,7 +2704,16 @@ static int prepare_local_locked(const GameLaunchOps *o,uint32_t appid,atomic_int
     stage(o,r,GAME_LAUNCH_STAGE_PROFILE);
     unsigned written=0;
     if(runtime_presets_install(r->caps,&written)) return fail(r,GAME_LAUNCH_E_PROFILE,errno,I18N_MOD_LAUNCH_REASON_PRESETS);
+    if(!batch_rc){
+        char args[GAME_PROFILE_ARGUMENTS];
+        int n=snprintf(args,sizeof(args),"%s%s%s",batch.arguments,batch.arguments[0]&&p->arguments[0]?" ":"",p->arguments);
+        if(n<0||(size_t)n>=sizeof(args)||gog_launch_count_words(args)>GOG_LAUNCH_WORDS_MAX)
+            return fail(r,GAME_LAUNCH_E_PROFILE,EINVAL,I18N_MOD_LAUNCH_REASON_ARGS_LONG);
+        copy_utf8(p->arguments,sizeof(p->arguments),args);copy_utf8(p->executable,sizeof(p->executable),exe);
+        copy_utf8(p->working_dir,sizeof(p->working_dir),batch.working_dir);p->unwrapped[0]=0;
+    }
     if(build_spec(o,w,appid,r->caps,r)) return -1;
+    w->spec.working_dir_root=(uint8_t)(!batch_rc&&!batch.working_dir[0]);
     dxvk_choice(o,w,r);   /* C37: DXVK 3.1.1 or the template's in the prefix (best effort) */
     int render=runtime_profile_render(&w->spec,r->caps,w->text,sizeof(w->text),NULL);
     if(render) {
@@ -3334,7 +3410,8 @@ static int list_locked(const GameLaunchOps *o,uint32_t appid,Work *w,GameLaunchF
     /* .exe files: normalised, ranked; the first GAME_LAUNCH_PICK_MAX kept (insertion into a sorted list). */
     for(unsigned i=0;i<files;++i) {
         GameLaunchFile f;memset(&f,0,sizeof(f));
-        if(pe_normalize_path(w->files[i].path,f.path,sizeof(f.path))||!ends_ci(f.path,".exe")) continue;
+        if(pe_normalize_path(w->files[i].path,f.path,sizeof(f.path))||(!ends_ci(f.path,".exe")&&
+           !(GAME_ID_PROVIDER(appid)==PROVIDER_LOCAL&&local_batch_name(f.path)))) continue;
         f.size=w->files[i].size;f.role=(uint8_t)pe_classify_path(f.path);
         int dup=0;for(unsigned k=0;k<out->file_count;++k)dup|=!strcmp(out->files[k].path,f.path);
         if(dup) continue;
