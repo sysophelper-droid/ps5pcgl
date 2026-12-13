@@ -63,7 +63,8 @@ adresów piszemy `$PS5_HOST` i `$LOG_HOST`.
    `v1.3.1` jako prerelease.
 4. ~~Runtime `.33`: przypięcie forka po zmianie wektorów testowych łatki 0084~~ — zrobione w `0.2.0-ps5steam.33`
    ([RUNTIME_33.md](RUNTIME_33.md)).
-5. `python3 scripts/leak_scan.py` bez znalezisk, `make test` zielony, sprawdzenie klona z samymi plikami śledzonymi.
+5. ~~`python3 scripts/leak_scan.py` bez znalezisk, `make test` zielony, sprawdzenie klona z samymi plikami śledzonymi~~ —
+   zrobione 2026-12-13: pełne `make test` na drzewie 1.4.1 (`af4b7b6`) 2602 testy OK (13 pominiętych).
    Stan 2026-12-13 (drzewo 1.3.1): skaner 0 znalezisk; `make test` na drzewie 1.3.0 — 2594 testy, 12 niepowodzeń, wszystkie
    istniejące wcześniej: 11 z runtime'u `.36` bez przypięcia (pusty `eboot_build_id`), a dwunasty,
    `test_runtime23.Runtime23Children.test_project_scripts`, oczekuje przestarzałego, wpisanego na sztywno polecenia

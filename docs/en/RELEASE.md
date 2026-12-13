@@ -64,7 +64,8 @@ documentation writes `$PS5_HOST` and `$LOG_HOST` instead of addresses.
    `v1.3.1` as a prerelease.
 4. ~~Runtime `.33`: pin the fork after the changed test vectors of patch 0084~~ — done in `0.2.0-ps5steam.33`
    ([RUNTIME_33.md](RUNTIME_33.md)).
-5. `python3 scripts/leak_scan.py` without findings, `make test` green, a check of a clone with only the tracked files.
+5. ~~`python3 scripts/leak_scan.py` without findings, `make test` green, a check of a clone with only the tracked files~~ —
+   done 2026-12-13: full `make test` on the 1.4.1 tree (`af4b7b6`) 2602 tests OK (13 skipped).
    State 2026-12-13 (1.3.1 tree): scanner 0 findings; `make test` on the 1.3.0 tree — 2594 tests, 12 failures, all
    pre-existing: 11 from runtime `.36` not being pinned (empty `eboot_build_id`), and the twelfth,
    `test_runtime23.Runtime23Children.test_project_scripts`, expects an obsolete hard-coded command copying `pw_child.elf`
