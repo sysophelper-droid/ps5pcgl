@@ -26,6 +26,18 @@ class ForwarderBuildTests(unittest.TestCase):
                             "-o", harness], check=True)
             subprocess.run([harness], check=True, timeout=10)
 
+    def test_tile_never_ends_its_process(self):
+        # A title process that returns or calls exit() shows CE-108255-1; the tile leaves through LoadExec("exit").
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            native_app.prepare_forwarder(work)
+            source = (work / "forwarder/src/main.c").read_text()
+            main = source[source.index("int main(void)"):]
+            self.assertNotIn("return 0;", main)
+            self.assertNotIn("exit(1)", source)
+            self.assertIn('sceSystemServiceLoadExec("exit", NULL);', source)
+            self.assertIn("        leave();\n", main)
+
     def test_patched_inputs_are_reproducible(self):
         upstream = json.loads((native_app.PSFWD / "UPSTREAM.json").read_text())
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 13 Dec 2026 00:00:00 +0000
+Subject: [PATCH 6/6] Leave the Home tile through the shell, not by exiting
+
+A title process that returns from main or calls exit() is reported by
+the system as a crash (CE-108255-1): with a queued launch (0x80940010)
+every tile start showed "A problem occurred with this game or app"
+before the target opened (FW 13.60, 2026-12-13). The tile now leaves
+with sceSystemServiceLoadExec("exit"), as a game shell does, after a
+queued or accepted launch, after the 20 s wait and after a failure.
+
+Origin: https://github.com/heydemoura/ps5-forwarder-format @ 22e8762ad7dbd01e18bd8c0e95f86461fdf8aaf4
+SPDX-License-Identifier: GPL-3.0-or-later
+---
+diff --git a/forwarder/src/main.c b/forwarder/src/main.c
+index c19a6a7..18b7999 100644
+--- a/forwarder/src/main.c
++++ b/forwarder/src/main.c
+@@ -31,6 +31,7 @@ struct notification
+ 
+ int sceKernelSendNotificationRequest(uint32_t device, void *request, size_t size, int blocking);
+ int sceKernelDebugOutText(int channel, const char *text);
++int sceSystemServiceLoadExec(const char *path, const char *const *argv);
+ 
+ static char g_title[PSFWD_TITLE_ID_SIZE] = "PPSA00000";
+ 
+@@ -48,6 +49,15 @@ static void log_line(const char *format, ...)
+     (void)sceKernelDebugOutText(0, line);
+ }
+ 
++/* A title process that just ends is reported as a crash (CE-108255-1); the tile leaves through the shell instead. */
++static void leave(void) __attribute__((noreturn));
++static void leave(void)
++{
++    (void)sceSystemServiceLoadExec("exit", NULL);
++    for (;;)
++        usleep(100 * 1000);
++}
++
+ static void fail(const char *message) __attribute__((noreturn));
+ static void fail(const char *message)
+ {
+@@ -56,7 +66,7 @@ static void fail(const char *message)
+     memset(&request, 0, sizeof(request));
+     (void)snprintf(request.message, sizeof(request.message), "Forwarder: %s", message);
+     (void)sceKernelSendNotificationRequest(0, &request, sizeof(request), 0);
+-    exit(1);
++    leave();
+ }
+ 
+ /* The tile's own title ID, from its param.json. */
+@@ -132,9 +142,9 @@ int main(void)
+     /* The system closes this tile as the target starts. */
+     log_line("launch requested; waiting to be closed");
+     if (result.status == PSFWD_QUEUED)
+-        return 0;
++        leave();
+     for (int i = 0; i < 200; ++i)
+         usleep(100 * 1000);
+     log_line("still open after 20 s; closing");
+-    return 0;
++    leave();
+ }

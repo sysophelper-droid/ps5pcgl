@@ -24,6 +24,7 @@
     "patches/0002-Give-the-fork-its-own-launcher-port-and-log.patch": "185b1739238a1113f1624d3c67bd54ce7954613c8abb3c0552f162b1da37d278",
     "patches/0003-Read-accepted-queued-replies-in-the-Home-tile.patch": "cf8c1aa98bef084225efe1508150803f978eec2ebb8a26100bd42253cc8eaddb",
     "patches/0004-Retry-a-refused-launch-with-SkipLaunchCheck.patch": "3019dfb30c4fbb6253db390ed04b529887632d4822134eb5c93b6faa20f2516f",
-    "patches/0005-Serve-one-launch-request-per-launcher-process.patch": "4bbb0effdb4b92a389ef843003d6afa7fd6aedb7847468dfd99df6e1f58b765b"
+    "patches/0005-Serve-one-launch-request-per-launcher-process.patch": "4bbb0effdb4b92a389ef843003d6afa7fd6aedb7847468dfd99df6e1f58b765b",
+    "patches/0006-Leave-the-Home-tile-through-the-shell.patch": "4b0a09bb8fb598ca8700f9a6a7e3de70ca9b79f8d32050d06d529cb66e08315e"
   }
 }
