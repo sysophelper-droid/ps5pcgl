@@ -2,6 +2,10 @@
 
 [English version](CHANGELOG.md)
 
+## 1.4.1 (2026-12-13, wydanie wstępne)
+
+- Pierwsze codzienne wydanie wstępne na kanale testowym, opublikowane jako `PPSA99587-1.4.1-test.zip`; te same funkcje co 1.4.0.
+
 ## 1.4.0 (2026-12-13)
 
 - Repozytorium zawiera prawdziwy `contentVersion` w `packaging/sce_sys/param.json` i ikonę aplikacji `packaging/sce_sys/icon0.png` — katalogi homebrew (ProsperoStore) czytają je z tagu wydania.

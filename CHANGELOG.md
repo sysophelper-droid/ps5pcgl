@@ -2,6 +2,10 @@
 
 [Wersja polska](CHANGELOG.pl.md)
 
+## 1.4.1 (2026-12-13, prerelease)
+
+- First daily prerelease on the test channel, published as `PPSA99587-1.4.1-test.zip`; same features as 1.4.0.
+
 ## 1.4.0 (2026-12-13)
 
 - The repository carries the real `contentVersion` in `packaging/sce_sys/param.json` and the app icon `packaging/sce_sys/icon0.png`: homebrew catalogues (ProsperoStore) read them from the release tag.
