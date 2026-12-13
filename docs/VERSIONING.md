@@ -40,4 +40,23 @@ drugą linię „Runtime <wersja runtime'u>”. Stały znacznik „PS5 PC Game L
 
 1. Zmień `VERSION` (np. `1.1.0`).
 2. Wpis w `PROGRESS.md` i `PROGRESS.en.md` (wersja, build, co nowego).
-3. `python3 scripts/native_app.py pkg` — pakiet do dystrybucji; dla własnej konsoli `update` jak dotąd.
+3. `python3 scripts/native_app.py release` — archiwum `dist/release/PPSA99587-X.Y.Z.zip` do wydania na GitHubie (pakiet
+   `.pkg` nie startuje, [PACKAGING.md](PACKAGING.md)); dla własnej konsoli `update` jak dotąd.
+
+## 4. Kanały wydań na GitHubie
+
+Decyzja użytkownika z 2026-12-13 (od 1.3.0). Aplikacja wybiera aktualizację według [APP_UPDATE.md](APP_UPDATE.md): kanał
+stabilny widzi tylko wydania zwykłe, kanał testowy (Ustawienia → Aktualizacja aplikacji → Kanał testowy) także wydania
+wstępne; zawsze wygrywa najwyższa wersja wyższa od zainstalowanej.
+
+| Kanał | Wydanie GitHub | Numer | Przykład |
+| --- | --- | --- | --- |
+| Testowy (codzienne aktualizacje) | prerelease, nie „Latest” | PATCH + 1 | 1.3.1, 1.3.2, 1.3.3 … |
+| Stabilny | zwykłe wydanie, „Latest” | MINOR + 1, PATCH = 0 | 1.4.0, potem 1.5.0 |
+
+- Po wydaniu stabilnym `X.Y.0` kolejne wydania wstępne to `X.Y.1`, `X.Y.2` … aż do następnego stabilnego `X.(Y+1).0`.
+- Konsola z kanałem testowym dostaje też każde wydanie stabilne (jest wyższe od ostatniego wstępnego).
+- Tag `vX.Y.Z`, zasób `PPSA99587-X.Y.Z.zip`, nigdy `latest` w nazwie; każde wydanie ma nowy tag i nowy plik
+  ([RELEASE.md](RELEASE.md)).
+- Publikacja wydania wstępnego: `gh release edit vX.Y.Z --draft=false --prerelease --latest=false`; stabilnego:
+  `gh release edit vX.Y.0 --draft=false --latest`.

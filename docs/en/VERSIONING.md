@@ -40,4 +40,23 @@ the ELF file (tools and tests look for it there) and in the console payloads' no
 
 1. Change `VERSION` (e.g. `1.1.0`).
 2. An entry in `PROGRESS.md` and `PROGRESS.en.md` (version, build, what is new).
-3. `python3 scripts/native_app.py pkg` — the distribution package; for your own console `update` as before.
+3. `python3 scripts/native_app.py release` — the archive `dist/release/PPSA99587-X.Y.Z.zip` for the GitHub release (the
+   `.pkg` package does not start, [PACKAGING.md](PACKAGING.md)); for your own console `update` as before.
+
+## 4. Release channels on GitHub
+
+User decision of 2026-12-13 (since 1.3.0). The app picks an update as described in [APP_UPDATE.md](APP_UPDATE.md): the
+stable channel sees only regular releases, the test channel (Settings → App update → Test channel) also prereleases; the
+highest version above the installed one always wins.
+
+| Channel | GitHub release | Number | Example |
+| --- | --- | --- | --- |
+| Test (daily updates) | prerelease, not "Latest" | PATCH + 1 | 1.3.1, 1.3.2, 1.3.3 … |
+| Stable | regular release, "Latest" | MINOR + 1, PATCH = 0 | 1.4.0, then 1.5.0 |
+
+- After a stable release `X.Y.0` the next prereleases are `X.Y.1`, `X.Y.2` … until the next stable `X.(Y+1).0`.
+- A console on the test channel also gets every stable release (it is higher than the last prerelease).
+- Tag `vX.Y.Z`, asset `PPSA99587-X.Y.Z.zip`, never `latest` in the name; every release has a new tag and a new file
+  ([RELEASE.md](RELEASE.md)).
+- Publishing a prerelease: `gh release edit vX.Y.Z --draft=false --prerelease --latest=false`; a stable one:
+  `gh release edit vX.Y.0 --draft=false --latest`.

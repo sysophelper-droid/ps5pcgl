@@ -45,9 +45,11 @@ adresów piszemy `$PS5_HOST` i `$LOG_HOST`.
    sieci `127.0.0.1` i bez lokalnego CA (`network_deps.RELEASE_NETWORK`), wynik `dist/release/PPSA99587-<wersja>.zip`
    z folderem `PPSA99587/` na górze i plik `.sha256`.
 2. ~~`contentId` bez prefiksu `UP9000`~~ — od 1.2.13 `XX0000-PPSA99587_00-PS5PCGL000000001`.
-3. ~~Runtime pobierany przez aplikację, z własnym Title ID zamiast `PPSA99995` z upstreamu~~ — zbudowane (1.3.0), próba na
-   konsoli czeka: runtime w tytule `PPSA99587` (`pw.bin` w zipie aplikacji), pobieranie z wydania
+3. ~~Runtime pobierany przez aplikację, z własnym Title ID zamiast `PPSA99995` z upstreamu~~ — zbudowane (1.3.0), pobieranie
+   runtime'u i samoaktualizacja potwierdzone na konsoli 2026-12-13: runtime w tytule `PPSA99587` (`pw.bin` w zipie aplikacji), pobieranie z wydania
    `runtime-0.2.0-ps5steam.36` ([RUNTIME_FETCH.md](RUNTIME_FETCH.md)), samoaktualizacja aplikacji ([APP_UPDATE.md](APP_UPDATE.md)).
+   Od 2026-12-13 repozytorium jest publiczne; opublikowane wydania `v1.3.0` (Latest) i `runtime-0.2.0-ps5steam.36`,
+   `v1.3.1` jako prerelease.
 4. ~~Runtime `.33`: przypięcie forka po zmianie wektorów testowych łatki 0084~~ — zrobione w `0.2.0-ps5steam.33`
    ([RUNTIME_33.md](RUNTIME_33.md)).
 5. `python3 scripts/leak_scan.py` bez znalezisk, `make test` zielony, sprawdzenie klona z samymi plikami śledzonymi.
@@ -60,7 +62,6 @@ adresów piszemy `$PS5_HOST` i `$LOG_HOST`.
    przeszły: `modules_map.py --check`, `docs_parity.py` (120 par, 0 rozbieżności), `i18n.py check` 100/100, `leak_scan.py`
    na 1382 plikach — 0 znalezisk.
 6. Ikona 512×512, opis jednym zdaniem, notatki wydania, tag `vX.Y.Z` i `.zip` `PPSA99587-X.Y.Z.zip`.
-   Stan 2026-12-13: tag, zip i notatki gotowe jako wersje robocze (`v1.3.0`, `v1.3.1` prerelease, `runtime-0.2.0-ps5steam.36`),
-   nieopublikowane; `sce_sys/icon0.png` w zipie 1.3.0 to PNG 512×512, 12 893 B; opis repozytorium na GitHubie ustawiony
+   Stan 2026-12-13: tag, zip i notatki opublikowane (`v1.3.0` Latest, `v1.3.1` prerelease, `runtime-0.2.0-ps5steam.36`); `sce_sys/icon0.png` w zipie 1.3.0 to PNG 512×512, 12 893 B; opis repozytorium na GitHubie ustawiony
    (jedno zdanie: „Homebrew for a jailbroken PS5 that runs Windows PC games you own from Steam, Epic Games, GOG and local
    folders.”).
