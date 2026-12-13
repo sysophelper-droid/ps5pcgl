@@ -609,13 +609,15 @@ int psfwd_tile_unregister(const LocalNetOps *net,const char *title_id,uint32_t *
     *st=PSFWD_REMOVER_NO_PAYLOAD;
     if(elfldr_send_payload(net,elf,size,3000)) return -1;
     int fd=-1;
-    for(unsigned waited=0;fd<0&&waited<=3000;waited+=100){fd=net->connect(net->context,PSFWD_REMOVER_PORT,500);if(fd<0) net->sleep_ms(net->context,100);}
+    for(unsigned waited=0;fd<0&&waited<=8000;waited+=100){fd=net->connect(net->context,PSFWD_REMOVER_PORT,500);if(fd<0) net->sleep_ms(net->context,100);}
+    /* 6 = the payload never listened (not started, or ended); 7 = connected but no reply in time. */
     *st=PSFWD_REMOVER_NO_REPLY;
     if(fd<0){errno=ECONNREFUSED;return -1;}
+    *st=PSFWD_REMOVER_NO_REPLY+1;
     unsigned char request[PSFWD_REMOVER_REQUEST_SIZE]={0},answer[PSFWD_REMOVER_REPLY_SIZE];
     le32(request,PSFWD_REMOVER_MAGIC);le32(request+4,1);memcpy(request+8,title_id,9);
     int rc=-1;
-    if(!net->send(net->context,fd,request,sizeof(request),3000)&&!local_net_recv_all(net,fd,answer,sizeof(answer),10000)
+    if(!net->send(net->context,fd,request,sizeof(request),3000)&&!local_net_recv_all(net,fd,answer,sizeof(answer),20000)
        &&rd32(answer)==PSFWD_REMOVER_MAGIC&&rd32(answer+4)==1) {*st=rd32(answer+8);*cd=rd32(answer+12);rc=*st==PSFWD_REMOVER_DONE?0:-1;}
     net->close(net->context,fd);
     if(rc) errno=EIO;

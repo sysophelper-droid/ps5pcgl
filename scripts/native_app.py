@@ -333,7 +333,8 @@ def build_remover(env):
     work.mkdir(parents=True, exist_ok=True)
     output = work / "tile_remover.elf"
     ps5.run([ps5.SDK / "bin/prospero-clang", "-std=c11", "-Os", "-Wall", "-Wextra", "-Werror", f"-ffile-prefix-map={ROOT}=.",
-             "-I", ROOT / "src", "-o", output, ROOT / "console/tile_remover_payload.c", "-lSceAppInstUtil"], env=env, cwd=ROOT)
+             "-I", ROOT / "src", "-o", output, ROOT / "console/tile_remover_payload.c",
+             "-lSceIpmi", "-lSceAppInstUtil", "-lSceUserService", "-lSceSystemService"], env=env, cwd=ROOT)
     data = output.read_bytes()
     if data[:7] != b"\x7fELF\x02\x01\x01" or struct.unpack_from("<HH", data, 16) != (3, 62):
         raise RuntimeError("Payload usuwania kafelka: nieoczekiwany typ ELF.")
