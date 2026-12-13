@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Module(install): Install targets: /data and USB exFAT drives with free space | Miejsca instalacji: /data i nośniki USB exFAT z wolnym miejscem */
+/* Module(install): Install targets: /data, USB exFAT drives and PS5 extended storage (M.2, /mnt/ext*) with free space | Miejsca instalacji: /data, nośniki USB exFAT i pamięć rozszerzona PS5 (M.2, /mnt/ext*) z wolnym miejscem */
 #include "storage_targets.h"
 #include "app_paths.h"
 #include "diagnostics.h"
@@ -13,6 +13,7 @@
 #include <sys/mount.h>
 #include <sys/param.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
 /* fstatfs is exported only by libkernel_sys; the title's libkernel exports
@@ -24,6 +25,14 @@ int _fstatfs(int fd,struct statfs *buffer);
 #endif
 #ifndef O_DIRECTORY
 #define O_DIRECTORY 0
+#endif
+#if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
+/* openat: the title's libkernel exports the system call only as _openat (mkdirat, renameat, unlinkat are not exported:
+ * those steps go by path and are checked through the descriptors afterwards). */
+int _openat(int fd,const char *path,int flags,...);
+#define open_at _openat
+#else
+#define open_at openat
 #endif
 
 static char internal_root[STORAGE_ROOT_MAX]="/data";
@@ -147,14 +156,18 @@ unsigned storage_status_key(int status){
  }
 }
 const char *storage_status_text(int status){return i18n_text(storage_status_key(status));}
+/* /mnt/ext1 is the M.2 SSD, /mnt/ext0 the USB extended storage (docs/EXTENDED_STORAGE.md section 1). */
+static unsigned ext_key(unsigned slot){return slot==STORAGE_EXT_SLOT_M2?I18N_STORAGE_EXT_M2:I18N_STORAGE_EXT_EXTENDED;}
 /* The label of a target in lang (built-in table: any thread). */
 static void label_in(int lang,unsigned index,char *out,size_t cap){
- if(index){I18nArg a=I18N_ARG_UINT("number",index);(void)i18n_builtin_format(lang,out,cap,I18N_MOD_STORAGE_TARGET_USB,&a,1);}
+ if(index>=STORAGE_EXT_INDEX)(void)i18n_builtin_format(lang,out,cap,ext_key(index-STORAGE_EXT_INDEX),NULL,0);
+ else if(index){I18nArg a=I18N_ARG_UINT("number",index);(void)i18n_builtin_format(lang,out,cap,I18N_MOD_STORAGE_TARGET_USB,&a,1);}
  else (void)i18n_builtin_format(lang,out,cap,I18N_MOD_STORAGE_TARGET_INTERNAL,NULL,0);
 }
 int storage_target_label(const StorageTarget *t,char *out,size_t cap){
  if(!t||!out||!cap){errno=EINVAL;return -1;}
  if(t->kind==STORAGE_KIND_USB){I18nArg a=I18N_ARG_UINT("number",(unsigned)t->slot+1u);return i18n_format(out,cap,I18N_MOD_STORAGE_TARGET_USB,&a,1)<0?-1:0;}
+ if(t->kind==STORAGE_KIND_EXT)return i18n_format(out,cap,ext_key(t->slot),NULL,0)<0?-1:0;
  return i18n_format(out,cap,I18N_MOD_STORAGE_TARGET_INTERNAL,NULL,0)<0?-1:0;
 }
 
@@ -190,82 +203,132 @@ int storage_space(const char *path,uint64_t *free_bytes,uint64_t *total_bytes,ui
 static int transfer(int fd,unsigned char *p,size_t n,int writing){
  for(size_t at=0;at<n;){ssize_t r=writing?write(fd,p+at,n-at):read(fd,p+at,n-at);if(r<0&&errno==EINTR)continue;if(r<=0){if(!r)errno=EIO;return -1;}at+=(size_t)r;}return 0;
 }
-static int clear_probe(const char *path){
- struct stat st;if(lstat(path,&st))return errno==ENOENT?0:-1;
- if(!S_ISREG(st.st_mode)){errno=EEXIST;return -1;}
- return unlink(path);
+/* A real directory name below the directory dir: no link followed, same device. fd, or -1 errno (ENOENT missing, ELOOP a link,
+ * ENOTDIR not a directory, EXDEV another file system: a mount point or a stale mount). */
+static int sub_dir(int dir,const char *name,uint64_t dev){
+ int fd=open_at(dir,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
+ if(fd<0){if(errno==EMLINK)errno=ELOOP;return -1;}   /* FreeBSD: O_NOFOLLOW on a link is EMLINK */
+ struct stat st;int e=0;
+ if(fstat(fd,&st))e=errno;else if(!S_ISDIR(st.st_mode))e=ENOTDIR;else if((uint64_t)st.st_dev!=dev)e=EXDEV;
+ if(e){close(fd);errno=e;return -1;}
+ return fd;
 }
-/* Atomic replacement test: write+fsync a temporary, rename it, read it back, remove it. */
-static int write_probe(const char *mount){
+/* Folders of ours below the launcher folder of a drive (untrusted content: prepared on a PC) must be real directories on the
+ * drive itself, else installs, removals and preset exports would follow a link off it. 0 or -1 errno (ELOOP, ENOTDIR, EXDEV). */
+static int own_dirs_safe(int app,uint64_t dev){
+ static const char *const names[]={"games","presets"};
+ for(unsigned i=0;i<2;++i){int fd=sub_dir(app,names[i],dev);if(fd>=0)close(fd);else if(errno!=ENOENT)return -1;}
+ return 0;
+}
+/* Leftover probe file name in dir (dirfd + its path): removed when it is a regular file, kept (EEXIST) when it is anything else. */
+static int clear_probe(int dir,const char *path,const char *name){
+ char p[STORAGE_ROOT_MAX+96];if(snprintf(p,sizeof(p),"%s/%s",path,name)>=(int)sizeof(p)){errno=ENAMETOOLONG;return -1;}
+ int fd=open_at(dir,name,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
+ if(fd<0){if(errno==ENOENT)return 0;if(errno==ELOOP||errno==EMLINK)errno=EEXIST;return -1;}
+ struct stat st;int reg=!fstat(fd,&st)&&S_ISREG(st.st_mode);close(fd);
+ if(!reg){errno=EEXIST;return -1;}
+ return unlink(p)&&errno!=ENOENT?-1:0;
+}
+/* The launcher folder of a drive, opened below the verified mount descriptor mfd (docs/EXTENDED_STORAGE.md section 9):
+ * "ps5pcgamelauncher", on USB "ps5steam" while only that one exists (item 67); extended storage uses only the canonical
+ * name and gets it created when create. dir: its path. fd, -1 with ENOENT (none: USB probes in the root) or another errno. */
+static int app_dir(const StorageTarget *t,int mfd,uint64_t dev,int create,char *dir,size_t cap){
+ const char *name=APP_PATHS_NAME;int fd=sub_dir(mfd,name,dev);
+ if(fd<0&&errno==ENOENT&&t->kind!=STORAGE_KIND_EXT){name=APP_PATHS_OLD_NAME;fd=sub_dir(mfd,name,dev);}
+ if(fd<0&&errno==ENOENT&&t->kind==STORAGE_KIND_EXT&&create){
+  name=APP_PATHS_NAME;if(snprintf(dir,cap,"%s/%s",t->mount,name)>=(int)cap){errno=ENAMETOOLONG;return -1;}
+  if(mkdir(dir,0777)&&errno!=EEXIST)return -1;
+  fd=sub_dir(mfd,name,dev);   /* the folder must be the one below the verified mount, not one a vanished mount left behind */
+ }
+ if(fd<0)return -1;
+ if(snprintf(dir,cap,"%s/%s",t->mount,name)>=(int)cap){close(fd);errno=ENAMETOOLONG;return -1;}
+ return fd;
+}
+/* Atomic replacement test in the launcher folder (or the drive root while a USB drive has none): write+fsync a temporary of a
+ * name unique to this process (O_EXCL, relative to the folder's descriptor), rename it, read it back by descriptor (content
+ * unique to this probe: the renamed file is the one in this folder; exFAT inode numbers change on rename), remove it.
+ * Extended storage is the console's own drive: nothing of ours in its root, not even for a moment. write_test 0: only the
+ * folder checks (a read-only drive whose games are still listed). */
+static int write_probe(const StorageTarget *t,int mfd,uint64_t dev,int write_test){
 #ifdef DOWNLOAD_MANAGER_TEST
  /* Test only: a drive reported full (ENOSPC) by the write probe. */
- {const char *full=getenv("DM_TEST_FULL_MOUNT");if(full&&*full&&!strcmp(full,mount)){errno=ENOSPC;return -1;}}
+ if(write_test){const char *full=getenv("DM_TEST_FULL_MOUNT");if(full&&*full&&!strcmp(full,t->mount)){errno=ENOSPC;return -1;}}
 #endif
- char dir[STORAGE_ROOT_MAX+32],tmp[STORAGE_ROOT_MAX+64],final[STORAGE_ROOT_MAX+64];struct stat st;
- app_folder(mount,dir,sizeof(dir));
- if(lstat(dir,&st)||!S_ISDIR(st.st_mode))snprintf(dir,sizeof(dir),"%s",mount); /* never through a link */
- /* Leftovers of the probe names before item 67 (only after a crash mid-probe). */
- snprintf(tmp,sizeof(tmp),"%s/.ps5steam-probe.tmp",dir);snprintf(final,sizeof(final),"%s/.ps5steam-probe",dir);(void)clear_probe(tmp);(void)clear_probe(final);
- snprintf(tmp,sizeof(tmp),"%s/.ps5pcgl-probe.tmp",dir);snprintf(final,sizeof(final),"%s/.ps5pcgl-probe",dir);
- if(clear_probe(tmp)||clear_probe(final))return -1;
- unsigned char data[512],back[512];for(unsigned i=0;i<sizeof(data);++i)data[i]=(unsigned char)(i*31u+7u);
- int fd=open(tmp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0644);if(fd<0)return -1;
- int rc=-1;
- if(transfer(fd,data,sizeof(data),1)||fsync(fd)){int e=errno;close(fd);unlink(tmp);errno=e;return -1;}
- if(close(fd)){int e=errno;unlink(tmp);errno=e;return -1;}
- if(rename(tmp,final)){int e=errno;unlink(tmp);errno=e;return -1;}
- fd=open(final,O_RDONLY|O_NOFOLLOW);
+ char dir[STORAGE_ROOT_MAX+32],tmp[STORAGE_ROOT_MAX+96],final[STORAGE_ROOT_MAX+96],tn[48],fn[48];
+ int drive=storage_kind_drive(t->kind),dfd=app_dir(t,mfd,dev,write_test,dir,sizeof(dir));
+ /* A drive's folder that is a link or another file system: NOT_WRITABLE (never through it); /data keeps its old root fallback. */
+ if(dfd<0&&drive&&(errno!=ENOENT||t->kind==STORAGE_KIND_EXT)){if(errno==ENOENT&&!write_test)return 0;if(errno==ELOOP||errno==EXDEV)errno=ENOTDIR;return -1;}
+ if(dfd>=0&&drive&&own_dirs_safe(dfd,dev)){int e=errno;close(dfd);errno=e;return -1;}
+ if(!write_test){if(dfd>=0)close(dfd);return 0;}
+ if(dfd<0){if((dfd=dup(mfd))<0)return -1;snprintf(dir,sizeof(dir),"%s",t->mount);}
+ /* Leftovers of the fixed probe names before 1.4.2 (only after a crash mid-probe). */
+ (void)clear_probe(dfd,dir,".ps5steam-probe.tmp");(void)clear_probe(dfd,dir,".ps5steam-probe");
+ (void)clear_probe(dfd,dir,".ps5pcgl-probe.tmp");(void)clear_probe(dfd,dir,".ps5pcgl-probe");
+ snprintf(tn,sizeof(tn),".ps5pcgl-probe-%ld.tmp",(long)getpid());snprintf(fn,sizeof(fn),".ps5pcgl-probe-%ld",(long)getpid());
+ snprintf(tmp,sizeof(tmp),"%s/%s",dir,tn);snprintf(final,sizeof(final),"%s/%s",dir,fn);
+ if(clear_probe(dfd,dir,tn)||clear_probe(dfd,dir,fn)){int e=errno;close(dfd);errno=e;return -1;}
+ static unsigned serial;unsigned char data[512],back[512];
+ uint64_t mark=((uint64_t)(unsigned long)getpid()<<32)^((uint64_t)++serial<<16)^(uint64_t)time(NULL);
+ for(unsigned i=0;i<sizeof(data);++i)data[i]=(unsigned char)(i*31u+7u+(unsigned)(mark>>((i&7)*8)));
+ int fd=open_at(dfd,tn,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0644),rc=-1;
+ if(fd<0){int e=errno;close(dfd);errno=e;return -1;}
+ if(transfer(fd,data,sizeof(data),1)||fsync(fd)){int e=errno;close(fd);unlink(tmp);close(dfd);errno=e;return -1;}
+ if(close(fd)){int e=errno;unlink(tmp);close(dfd);errno=e;return -1;}
+ if(rename(tmp,final)){int e=errno;unlink(tmp);close(dfd);errno=e;return -1;}
+ fd=open_at(dfd,fn,O_RDONLY|O_NOFOLLOW);
  if(fd>=0){if(!transfer(fd,back,sizeof(back),0)){if(!memcmp(back,data,sizeof(data)))rc=0;else errno=EIO;}int e=errno;close(fd);errno=e;}
- {int e=errno;if(unlink(final)&&!rc){rc=-1;e=errno;}errno=e;}
+ {int e=errno;if(unlink(final)&&!rc){rc=-1;e=errno;}close(dfd);errno=e;}
  return rc;
 }
-/* One fixed probe name per directory: concurrent probes (hot-plug refresh on
- * one thread, download manager on another) would delete each other's file
- * and report a writable drive as NOT_WRITABLE, so probes are serialized. */
+/* One probe name per process and directory: concurrent probes (hot-plug refresh on one thread, download manager on another)
+ * would delete each other's file and report a writable drive as NOT_WRITABLE, so probes are serialized. */
 static pthread_mutex_t probe_lock=PTHREAD_MUTEX_INITIALIZER;
-static int write_probe_locked(const char *mount){
- pthread_mutex_lock(&probe_lock);int rc=write_probe(mount),e=errno;pthread_mutex_unlock(&probe_lock);errno=e;return rc;
+static int write_probe_locked(const StorageTarget *t,int mfd,uint64_t dev,int write_test){
+ pthread_mutex_lock(&probe_lock);int rc=write_probe(t,mfd,dev,write_test),e=errno;pthread_mutex_unlock(&probe_lock);errno=e;return rc;
 }
 static int probe(StorageTarget *t,int write_test);
 int storage_target_probe(StorageTarget *t){return probe(t,1);}
-/* write_test 0 (storage_targets_presence): mount, statfs and read-only flag only - nothing is written to the drive. */
+/* write_test 0 (storage_targets_presence, local-game readers of <mount>/Games): mount, statfs and read-only flag only -
+ * nothing is written, the launcher folder is not looked at. */
 static int probe(StorageTarget *t,int write_test){
  if(!t){errno=EINVAL;return -1;}
  t->free_bytes=t->total_bytes=0;t->block_size=0;t->fs=STORAGE_FS_UNKNOWN;t->fs_name[0]=0;t->error=0;
  struct stat st,parent;
  if(!t->mount[0]){t->status=STORAGE_STATUS_ABSENT;t->error=ENAMETOOLONG;errno=ENOENT;return -1;}
- t->dev=0;
- if(stat(t->mount,&st)){t->error=errno;t->status=(errno==ENOENT||errno==ENOTDIR)?STORAGE_STATUS_ABSENT:STORAGE_STATUS_IO_ERROR;errno=t->error;return -1;}
- if(!S_ISDIR(st.st_mode)){t->status=STORAGE_STATUS_ABSENT;t->error=errno=ENOTDIR;return -1;}
+ t->dev=0;int drive=storage_kind_drive(t->kind);
+ /* A drive slot is opened without following a link; everything below goes through this descriptor. */
+ int fd=open(t->mount,O_RDONLY|O_DIRECTORY|(drive?O_NOFOLLOW:0));
+ if(fd<0){t->error=errno==EMLINK?ELOOP:errno;t->status=(t->error==ENOENT||t->error==ENOTDIR||t->error==ELOOP)?STORAGE_STATUS_ABSENT:STORAGE_STATUS_IO_ERROR;errno=t->error;return -1;}
+ if(fstat(fd,&st)){t->error=errno;close(fd);t->status=STORAGE_STATUS_IO_ERROR;errno=t->error;return -1;}
+ if(!S_ISDIR(st.st_mode)){close(fd);t->status=STORAGE_STATUS_ABSENT;t->error=errno=ENOTDIR;return -1;}
  t->dev=(uint64_t)st.st_dev;
- if(t->kind==STORAGE_KIND_USB&&require_mount){
-  /* /mnt/usbN may linger as an empty directory after unplugging. */
-  if(stat(usb_parent,&parent)){t->error=errno;t->status=STORAGE_STATUS_IO_ERROR;errno=t->error;return -1;}
-  if(parent.st_dev==st.st_dev){t->status=STORAGE_STATUS_ABSENT;t->error=errno=ENXIO;return -1;}
+ if(drive&&require_mount){
+  /* /mnt/usbN (and /mnt/extN) may linger as an empty directory after unplugging: the opened directory must be a mount. */
+  if(stat(usb_parent,&parent)){t->error=errno;close(fd);t->status=STORAGE_STATUS_IO_ERROR;errno=t->error;return -1;}
+  if(parent.st_dev==st.st_dev){close(fd);t->status=STORAGE_STATUS_ABSENT;t->error=errno=ENXIO;return -1;}
  }
- int fd=open(t->mount,O_RDONLY|O_DIRECTORY);
- if(fd<0){t->error=errno;t->status=errno==ENOENT?STORAGE_STATUS_ABSENT:STORAGE_STATUS_IO_ERROR;errno=t->error;return -1;}
  int readonly=0,rc=query(fd,&t->free_bytes,&t->total_bytes,&t->block_size,t->fs_name,sizeof(t->fs_name),&readonly);
- int error=errno;close(fd);
- if(rc){t->error=error;t->status=STORAGE_STATUS_IO_ERROR;errno=error;return -1;}
+ if(rc){t->error=errno;close(fd);t->status=STORAGE_STATUS_IO_ERROR;errno=t->error;return -1;}
  t->fs=(uint8_t)classify(t->fs_name);
- if(t->fs==STORAGE_FS_FAT){t->status=STORAGE_STATUS_UNSUPPORTED;t->error=errno=EFBIG;return -1;}
- if(readonly){t->status=STORAGE_STATUS_READ_ONLY;t->error=errno=EROFS;return -1;}
- if(!write_test){t->status=STORAGE_STATUS_READY;return 0;}
- /* A full drive (console: /data filled by DiRT Rally) is not "not writable": its games must stay visible. */
- if(write_probe_locked(t->mount)){t->error=errno?errno:EIO;t->status=t->error==ENOSPC||t->error==EDQUOT?STORAGE_STATUS_FULL:STORAGE_STATUS_NOT_WRITABLE;errno=t->error;return -1;}
+ if(t->fs==STORAGE_FS_FAT){close(fd);t->status=STORAGE_STATUS_UNSUPPORTED;t->error=errno=EFBIG;return -1;}
+ /* A full drive (console: /data filled by DiRT Rally) is not "not writable": its games must stay visible. A read-only drive
+  * gets only the folder checks (its games stay listed). */
+ if(write_test&&write_probe_locked(t,fd,t->dev,!readonly)){
+  t->error=errno?errno:EIO;close(fd);
+  t->status=t->error==ENOSPC||t->error==EDQUOT?STORAGE_STATUS_FULL:STORAGE_STATUS_NOT_WRITABLE;errno=t->error;return -1;}
+ if(readonly){close(fd);t->status=STORAGE_STATUS_READ_ONLY;t->error=errno=EROFS;return -1;}
  /* Free space after the probe (the probe itself is removed again). */
- fd=open(t->mount,O_RDONLY|O_DIRECTORY);
- if(fd>=0){(void)query(fd,&t->free_bytes,&t->total_bytes,&t->block_size,NULL,0,NULL);close(fd);}
- t->status=STORAGE_STATUS_READY;return 0;
+ if(write_test)(void)query(fd,&t->free_bytes,&t->total_bytes,&t->block_size,NULL,0,NULL);
+ close(fd);t->status=STORAGE_STATUS_READY;return 0;
 }
 static void setup(StorageTarget *t,unsigned index){
- memset(t,0,sizeof(*t));
- t->kind=index?STORAGE_KIND_USB:STORAGE_KIND_INTERNAL;t->slot=(uint8_t)(index?index-1:0);
- t->id=index?STORAGE_ID_USB(index-1):STORAGE_ID_INTERNAL;
- int n=index?(usb_parent[0]?snprintf(t->mount,sizeof(t->mount),"%s/usb%u",usb_parent,index-1):-1)
+ memset(t,0,sizeof(*t));int ext=index>=STORAGE_EXT_INDEX;
+ t->kind=ext?STORAGE_KIND_EXT:index?STORAGE_KIND_USB:STORAGE_KIND_INTERNAL;t->slot=(uint8_t)(ext?index-STORAGE_EXT_INDEX:index?index-1:0);
+ t->id=ext?STORAGE_ID_EXT(t->slot):index?STORAGE_ID_USB(index-1):STORAGE_ID_INTERNAL;
+ int n=index?(usb_parent[0]?snprintf(t->mount,sizeof(t->mount),ext?"%s/ext%u":"%s/usb%u",usb_parent,(unsigned)t->slot):-1)
             :(internal_root[0]?snprintf(t->mount,sizeof(t->mount),"%s",internal_root):-1);
  if(n<0||(size_t)n>=sizeof(t->mount))t->mount[0]=0;
+ else if(ext)snprintf(t->games,sizeof(t->games),"%s/" APP_PATHS_NAME "/games",t->mount);   /* never the legacy folder */
  else{char app[STORAGE_ROOT_MAX+32];app_folder(t->mount,app,sizeof(app));snprintf(t->games,sizeof(t->games),"%s/games",app);}
  label_in(I18N_LANG_PL,index,t->label,sizeof(t->label));   /* deprecated Polish label: the UI uses storage_target_label */
 }
@@ -314,13 +377,17 @@ const StorageTarget *storage_targets_find(const StorageTargetList *l,uint32_t id
 /* The console keeps 50-60 GB of /data for itself (app_paths.h): space checks of the UI subtract it as
  * download_manager's console_reserve does before a job, so /data is not picked for an install bound to fail. */
 #if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
-static uint64_t internal_reserve=APP_PATHS_CONSOLE_RESERVE;
+static uint64_t internal_reserve=APP_PATHS_CONSOLE_RESERVE,ext_reserve=STORAGE_EXT_RESERVE;
 #else
-static uint64_t internal_reserve=0;
+static uint64_t internal_reserve=0,ext_reserve=0;
 #endif
 void storage_targets_set_internal_reserve(uint64_t bytes){internal_reserve=bytes;}
+void storage_targets_set_ext_reserve(uint64_t bytes){ext_reserve=bytes;}
+uint64_t storage_target_reserve(const StorageTarget *t){
+ return !t?0:t->kind==STORAGE_KIND_INTERNAL?internal_reserve:t->kind==STORAGE_KIND_EXT?ext_reserve:0;
+}
 uint64_t storage_target_usable(const StorageTarget *t){
- if(!t)return 0;uint64_t r=t->kind==STORAGE_KIND_INTERNAL?internal_reserve:0;return t->free_bytes>r?t->free_bytes-r:0;
+ if(!t)return 0;uint64_t r=storage_target_reserve(t);return t->free_bytes>r?t->free_bytes-r:0;
 }
 int storage_targets_default(const StorageTargetList *l,uint32_t preferred,uint64_t required){
  if(!l){errno=EINVAL;return -1;}

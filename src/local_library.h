@@ -17,7 +17,7 @@ typedef int (*LocalAttach)(void *ctx,unsigned provider,ContractApp *apps,uint32_
 enum {LOCAL_CMD_RESCAN=1};
 typedef struct {
     int scanning,ready;            /* ready: at least one scan finished */
-    uint32_t games,roots_usb,revision,no_exe,unsupported;
+    uint32_t games,roots_usb,revision,no_exe,unsupported;   /* roots_usb: drives with a Games folder scanned (USB and extended storage) */
     uint64_t last_scan_utc;
     int last_error;                /* errno of the last failed scan / attach, 0 */
 } LocalStatus;

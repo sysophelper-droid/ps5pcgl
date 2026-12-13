@@ -25,11 +25,11 @@
 #define GAME_PRESET_SET_FILE_MAX (32u+GAME_PRESET_MAX*(8u+GAME_PRESET_NAME+GAME_PROFILE_RECORD_MAX)+GAME_PRESET_LINKS*8u)
 #define GAME_PRESET_FILE_VERSION 1u
 #define GAME_PRESET_FILE_MAX (32u+GAME_PRESET_NAME+GAME_PROFILE_RECORD_MAX)
-#define GAME_PRESET_DIR "ps5pcgamelauncher/presets"   /* under a drive's mount ("/data", "/mnt/usbN") */
+#define GAME_PRESET_DIR "ps5pcgamelauncher/presets"   /* under a drive's mount ("/data", "/mnt/usbN", "/mnt/extN") */
 #define GAME_PRESET_EXT ".ps5pcgl"
 #define GAME_PRESET_PATH 96u             /* relative path of an exchange file under its mount */
 #define GAME_PRESET_SCAN_MAX 24u         /* exchange files listed for "Importuj z pliku…" */
-#define GAME_PRESET_MOUNTS 9u            /* == STORAGE_TARGET_MAX */
+#define GAME_PRESET_MOUNTS 11u           /* == STORAGE_TARGET_MAX (internal, 8 USB, 2 extended storage) */
 
 typedef struct {uint32_t id;char name[GAME_PRESET_NAME];GameProfile settings;} GamePreset;   /* settings.appid = GAME_PRESET_RECORD_ID */
 typedef struct {uint32_t game,preset;} GamePresetLink;

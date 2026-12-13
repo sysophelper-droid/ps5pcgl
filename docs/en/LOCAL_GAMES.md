@@ -264,7 +264,7 @@ paths or volume labels**.
 | 14 | local games outside the installed table (`UI_INSTALLED_MAX` = 256 shared with Steam/Epic installations; change of count) | count |
 
 Local game start: the existing `runtime.stage/failed` (800–849) unchanged; an additional `DIAG_RUNTIME_STAGE` code **861**
-`DIAG_LOCAL_PREPARED` “local game prepared” (`error_number` = `root_kind`; 851–860 are taken — checked 2026-10-29).
+`DIAG_LOCAL_PREPARED` “local game prepared” (`error_number` = `root_kind`: 0 `/data`, 1 USB, 2 extended storage `/mnt/ext*` — [EXTENDED_STORAGE.md](EXTENDED_STORAGE.md); 851–860 are taken — checked 2026-10-29).
 
 ## 7. Tests (host)
 
@@ -448,18 +448,23 @@ Flow (`job_local`, `local_manage.c`):
 2. Copy/move: target ≠ source, medium ready, the target has **no** folder with that name (case-insensitive comparison) →
    otherwise `DL_ERR_EXISTS` “A folder with this name already exists at the destination” („Na nośniku docelowym jest już folder o tej nazwie”) (we never overwrite or merge).
 3. Measurement (≤ 200,000 entries, depth ≤ 32; link, device, limit exceeded → `DL_ERR_PLAN`, the copy must be complete);
-   space: `size + 64 MiB + /data reserve` (60 GiB `APP_PATHS_CONSOLE_RESERVE` on the internal console storage) → otherwise
-   `DL_ERR_SPACE`.
-4. Copy to `<target>/.ps5pcgl-copy-<id>` (the scan skips names starting with a dot): each file written, `fsync`, read back and
+   space: `size + one block per file and folder + 64 MiB + the target's reserve` (60 GiB `APP_PATHS_CONSOLE_RESERVE` on the
+   internal console storage, `STORAGE_EXT_RESERVE` on extended storage; since 1.4.2 every addition checked, sizes from the
+   drive saturated) → otherwise `DL_ERR_SPACE`; the reserve is checked again before the copy's `rename`.
+4. Copy to `<work folder>/.ps5pcgl-copy-<id>`, where the work folder (since 1.4.2) is the private `<private>/local` on
+   `/data` and `<mount>/ps5pcgamelauncher` on a drive (the same file system, never the shared `<mount>/Games`): each file written, `fsync`, read back and
    compared with the source (size + SHA-256); any error or cancellation removes the working folder.
 5. `rename` to the target name (conflict re-checked), then `local_library_placed`: a **move** re-keys the
    registry (`local_registry_rekey`: `usb/X` → `data/X`, the same number, so **the same `GAME_ID`**, profile, favourites, prefix
    and playtime stay; any number the scan managed to assign to the new key goes to `retired/<n>`) and the
    `local-meta.bin` entry; a **copy** gets a new number (its own profile, as in §3) and the player's choices (name, manual match).
-6. Move: only now is the source renamed → `.ps5pcgl-trash-<id>` (the game disappears from the library), then deleted without following
+6. Move: only now is the source renamed → `.ps5pcgl-trash-<id>` in the work folder of the source's drive (the game disappears from the library), then deleted without following
    links (a link is removed itself, never its target). Failed rename of the source → `DL_ERR_IO`, the copy stays (4233).
-7. Delete: folder → `.ps5pcgl-trash-<id>` in the same root, rescan, deletion (not interruptible — the game is already gone);
-   leftovers are removed by the “Local” thread's start (`<private>/local`) and by every subsequent local job (target root).
+7. Delete: folder → `.ps5pcgl-trash-<id>` in the work folder of that drive, rescan, deletion (not interruptible — the game
+   is already gone); leftovers are removed by the “Local” thread's start (`<private>/local`) and by every subsequent local
+   job (the target's work folder) — only names of exactly that form (`.ps5pcgl-copy-`/`-trash-` + 8 hex digits). The
+   source may be the `Games` folder of a drive whose app folder fails the write probe (`NOT_WRITABLE`): a copy to the
+   console works.
 
 **The Wine prefix and saves stay** with “Delete game” („Usuń grę”) (`prefixes/local-<n>`, `profiles/local-<n>.bin` are not touched). Since
 2026-10-29 the question “Delete the game from storage?” has a third button **“Delete all”** („Usuń grę i dane”): after the folder is successfully deleted, the

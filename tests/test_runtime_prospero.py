@@ -1298,9 +1298,16 @@ class RuntimeProsperoTests(unittest.TestCase):
     def test_windows_paths(self):
         cases=[('/data/ps5steam/games/steam-1','bin/x.exe','Z:\\data\\ps5steam\\games\\steam-1\\bin\\x.exe'),
                ('/mnt/usb0/ps5steam/games/steam-1','a\\b\\.\\c.exe','Z:\\mnt\\usb0\\ps5steam\\games\\steam-1\\a\\b\\c.exe'),
-               ('/','-','Z:\\'),('//data//x/','-','Z:\\data\\x')]
+               ('/','-','Z:\\'),('//data//x/','-','Z:\\data\\x'),
+               # Extended storage (docs/EXTENDED_STORAGE.md): M.2 /mnt/ext1 and USB extended storage /mnt/ext0 map through Z: too.
+               ('/mnt/ext1/ps5pcgamelauncher/games/epic-3','Bin/Game.exe','Z:\\mnt\\ext1\\ps5pcgamelauncher\\games\\epic-3\\Bin\\Game.exe'),
+               ('/mnt/ext0/Games/Moon Lander','-','Z:\\mnt\\ext0\\Games\\Moon Lander')]
         for posix,rel,expected in cases:
             self.assertEqual(self.h('winpath',posix,rel),{'rc':0,'path':expected})
+        # A whole profile for a game on the M.2: executable and working folder on Z:\mnt\ext1.
+        rc,text,_=self.render(install_dir='/mnt/ext1/ps5pcgamelauncher/games/steam-220')
+        self.assertEqual(rc,0)
+        self.assertIn(b'Z:\\mnt\\ext1\\ps5pcgamelauncher\\games\\steam-220\\hl2.exe',text)
         for posix,rel in [('/data/a:b','-'),('/data/a\\b','-'),('/data/..','-'),('/data','a/../b'),('/data','a"b'),('/data','a. /b')]:
             self.assertNotEqual(self.h('winpath',posix,rel)['rc'],0,(posix,rel))
 

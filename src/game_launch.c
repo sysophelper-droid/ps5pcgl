@@ -65,7 +65,7 @@ enum {DIAG_STAGE=800,DIAG_PREPARED=820,DIAG_STARTED=821,DIAG_DLC_LIST=822,DIAG_F
       DIAG_LANGUAGE=858 /* game language: STEAMWORKS_LANGUAGE_* reason * 4 + GAME_LANGUAGES_* source (no names) */,
       DIAG_DUALSENSE_SUMMARY=859 /* session's "dualsense summary" (docs/RUNTIME_05.md section 0): stage = use mask, failed = unknown effects */,
       DIAG_INPUT_SWITCH=860 /* session's "input switch count": control mode switches in the game */,
-      DIAG_LOCAL_PREPARED=861 /* local game prepared (docs/LOCAL_GAMES.md section 6): root kind 0 /data, 1 USB */,
+      DIAG_LOCAL_PREPARED=861 /* local game prepared (docs/LOCAL_GAMES.md section 6): root kind 0 /data, 1 USB, 2 extended storage /mnt/ext* */,
       DIAG_GOG_PLAYTIME=862 /* GOG playtime queue (docs/GOG_CLOUD.md "Czas gry"): stage, errno */,
       DIAG_MOUSE_WHEEL=863 /* runtime .6 mouse bindings (docs/GAME_PAD.md section 8): stage = written, failed = left out (no mouse_wheel) */,
       DIAG_PHYSX=864 /* legacy PhysX DLLs (docs/PHYSX.md): stage = DLLs written; failed = PHYSX_* * 1000 + errno (< 1000) */,
@@ -2647,7 +2647,7 @@ static int prepare_local_locked(const GameLaunchOps *o,uint32_t appid,atomic_int
         return fail_code(r,GAME_LAUNCH_E_PROFILE,EINVAL,&c);
     }
     if(runtime_profile_install(&w->spec,r->caps,r->profile_sha256)) return fail(r,GAME_LAUNCH_E_PROFILE,errno,I18N_MOD_LAUNCH_REASON_PROFILE_SAVE);
-    diag_emit(DIAG_RUNTIME_STAGE,DIAG_LOCAL_PREPARED,strncmp(w->game,"/mnt/usb",8)?0:1);
+    diag_emit(DIAG_RUNTIME_STAGE,DIAG_LOCAL_PREPARED,!strncmp(w->game,"/mnt/usb",8)?1:!strncmp(w->game,"/mnt/ext",8)?2:0);
     diag_emit(DIAG_RUNTIME_STAGE,DIAG_PREPARED,r->drm);
     return 0;
 }

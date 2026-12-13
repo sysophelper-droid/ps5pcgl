@@ -4,10 +4,12 @@
  *   component <hex> | path <hex> | cmp <hex> <hex> | hash <hex> <hex>
  *   roots <internal|-> <usb_parent|-> <require_mount> | refresh | presence (no write probe)
  *   set <index> <status> <free_bytes> | default <preferred_id> <required>
+ *   reserve <bytes> | ext-reserve <bytes> | usable <index> | label <index> <pl|en>
  *   space <path> | texts | find <id> | probe-race <index> <rounds> | hook <on|off|fail|->
  */
 #include "storage_targets.h"
 #include "diagnostics.h"
+#include "i18n.h"
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -75,9 +77,20 @@ int main(void){
   }else if(!strcmp(cmd,"set")){
    unsigned i=(unsigned)atoi(a);if(i>=STORAGE_TARGET_MAX){printf("{\"error\":1}\n");continue;}
    list.count=STORAGE_TARGET_MAX;list.targets[i].status=(uint8_t)atoi(b);list.targets[i].free_bytes=strtoull(c,NULL,10);
-   list.targets[i].id=i?STORAGE_ID_USB(i-1):STORAGE_ID_INTERNAL;list.targets[i].kind=i?STORAGE_KIND_USB:STORAGE_KIND_INTERNAL;printf("{\"rc\":0}\n");
+   int ext=i>=STORAGE_EXT_INDEX;list.targets[i].slot=(uint8_t)(ext?i-STORAGE_EXT_INDEX:i?i-1:0);
+   list.targets[i].id=ext?STORAGE_ID_EXT(i-STORAGE_EXT_INDEX):i?STORAGE_ID_USB(i-1):STORAGE_ID_INTERNAL;list.targets[i].kind=ext?STORAGE_KIND_EXT:i?STORAGE_KIND_USB:STORAGE_KIND_INTERNAL;printf("{\"rc\":0}\n");
   }else if(!strcmp(cmd,"reserve")){
    storage_targets_set_internal_reserve(strtoull(a,NULL,10));printf("{\"rc\":0}\n");
+  }else if(!strcmp(cmd,"ext-reserve")){
+   storage_targets_set_ext_reserve(strtoull(a,NULL,10));printf("{\"rc\":0}\n");
+  }else if(!strcmp(cmd,"usable")){
+   unsigned i=(unsigned)atoi(a);if(i>=STORAGE_TARGET_MAX){printf("{\"error\":1}\n");continue;}
+   printf("{\"usable\":%llu,\"reserve\":%llu}\n",(unsigned long long)storage_target_usable(&list.targets[i]),(unsigned long long)storage_target_reserve(&list.targets[i]));
+  }else if(!strcmp(cmd,"label")){
+   /* label <index> <pl|en>: storage_target_label of a target in the active language */
+   unsigned i=(unsigned)atoi(a);if(i>=STORAGE_TARGET_MAX){printf("{\"error\":1}\n");continue;}
+   (void)i18n_set_language(!strcmp(b,"en")?"en":"pl");char out[32];int rc=storage_target_label(&list.targets[i],out,sizeof(out));
+   printf("{\"rc\":%d,\"label\":",rc);json_string(rc?"":out);printf("}\n");(void)i18n_set_language("pl");
   }else if(!strcmp(cmd,"default")){
    errno=0;int rc=storage_targets_default(&list,(uint32_t)strtoul(a,NULL,10),strtoull(b,NULL,10));
    printf("{\"rc\":%d,\"errno\":%d}\n",rc,rc<0?errno:0);

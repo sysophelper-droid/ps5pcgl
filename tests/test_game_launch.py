@@ -311,8 +311,8 @@ class GameLaunchTests(unittest.TestCase):
         self.assertFalse((self.work / 'prospero/profiles/steam-220.profile').exists())
 
     # ---- local games (docs/LOCAL_GAMES.md section 5) ----------------------------------------------
-    def local_game(self, name='Moon Lander', exe='Moon Lander.exe', steam_api=False):
-        game = self.work / 'mnt/usb1/Games' / name
+    def local_game(self, name='Moon Lander', exe='Moon Lander.exe', steam_api=False, drive='usb1'):
+        game = self.work / 'mnt' / drive / 'Games' / name
         (game / 'data').mkdir(parents=True, exist_ok=True)
         (game / exe).write_bytes(make_test_pe.make_game(arch=64, imports=('kernel32.dll', 'd3d11.dll'), tls=True).build())
         (game / 'data/level.pak').write_bytes(b'P' * 1000)
@@ -344,6 +344,21 @@ class GameLaunchTests(unittest.TestCase):
         self.assertIn('executable = ' + windows + '\\Moon Lander.exe', text)
         self.assertTrue((self.work / 'prospero/prefixes/local-5').is_dir())
         self.assertTrue(r['argv'].startswith('profile=local-5 '), r['argv'])
+
+    def test_local_prepare_from_extended_storage(self):
+        """docs/EXTENDED_STORAGE.md: a game in <M.2>/Games (/mnt/ext1) prepares like one on USB - the profile points at
+        Z:\\...\\mnt\\ext1\\..., nothing is written into the game folder."""
+        self.runtime()
+        self.local_dir = self.local_game(drive='ext1')
+        before = self.tree(self.local_dir)
+        r = self.local_launch()
+        p, st = r['prepare'], r['start']
+        self.assertEqual((p['rc'], p['error'], st['rc'], r['launches']), (0, 0, 0, 1), r)
+        text = (self.work / 'prospero/profiles/local-5.profile').read_text()
+        windows = 'Z:' + str(self.local_dir).replace('/', '\\')
+        self.assertIn('\\mnt\\ext1\\Games\\Moon Lander', windows)
+        self.assertIn('executable = ' + windows + '\\Moon Lander.exe', text)
+        self.assertEqual(self.tree(self.local_dir), before)
 
     def test_local_profile_override_wins(self):
         self.runtime()
@@ -3258,6 +3273,33 @@ class GameLaunchTests(unittest.TestCase):
         self.assertNotIn(EXCHANGE, text)
         self.assertIn('-AUTH_TYPE=exchangecode -epicapp=Sugar', text)
         self.assertEqual(self.contract('profile', self.epic_profile(), self.work / 'prospero/input')['status'], PW_OK)
+
+    def test_epic_and_gog_games_moved_to_extended_storage_still_launch(self):
+        """1.4.2 review: a move copied only Steam's metadata, so a moved Epic/GOG game lost its launch record (epic-game.bin,
+        gog-game.bin) and stored manifest while its source was already deleted. Moved to the M.2 slot (and an Epic game on to
+        USB extended storage), both prepare like before the move."""
+        self.runtime()
+        self.epic_game(command='-nosplash')
+        r = self.h('move', appid=EPIC_ID, src=1, dst=33)
+        self.assertEqual(r['rc'], 0, r)
+        moved = Path(r['dir'])
+        self.assertEqual(moved, self.work / 'mnt/ext1/ps5pcgamelauncher/games/epic-7')
+        self.assertFalse((self.private / 'games/epic-7').exists())
+        p = self.epic_launch('prepare', game=moved)['prepare']
+        self.assertEqual(p['rc'], 0, p)
+        r = self.h('move', appid=EPIC_ID, src=33, dst=32)
+        self.assertEqual(r['rc'], 0, r)
+        self.assertEqual(self.epic_launch('prepare', game=Path(r['dir']))['prepare']['rc'], 0)
+        gog_id = (2 << 28) | 5
+        game = self.private / 'games' / 'gog-5'
+        (game / 'bin').mkdir(parents=True, exist_ok=True)
+        (game / 'bin/Game.exe').write_bytes(make_test_pe.make_game(arch=64, imports=('kernel32.dll',), tls=True).build())
+        self.assertEqual(self.h('gogrecord', game, 'bin/Game.exe', appid=gog_id)['rc'], 0)
+        r = self.h('move', appid=gog_id, src=1, dst=33)
+        self.assertEqual(r['rc'], 0, r)
+        self.assertFalse(game.exists())
+        p = self.h('prepare', appid=gog_id, game=r['dir'], name='Gra GOG')['prepare']
+        self.assertEqual(p['rc'], 0, p)
 
     def test_epic_launch_offline_rules_and_exchange_failure(self):
         self.runtime()

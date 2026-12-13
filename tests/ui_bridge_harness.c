@@ -346,8 +346,13 @@ static void targets(void)
         t->slot = (uint8_t)(i ? i - 1 : 0); t->status = i <= 1 ? STORAGE_STATUS_READY : i == 2 ? STORAGE_STATUS_READ_ONLY : STORAGE_STATUS_ABSENT;
         t->fs = i ? STORAGE_FS_EXFAT : STORAGE_FS_POSIX; t->total_bytes = 1000ull << 30; t->free_bytes = i == 1 ? 500ull << 30 : 2ull << 30;
         snprintf(t->label, sizeof(t->label), i ? "USB %u" : "Pamięć wewnętrzna", i);
+        /* docs/EXTENDED_STORAGE.md: /mnt/ext0 absent, /mnt/ext1 (M.2) ready with 300 GiB free. */
+        if (i >= STORAGE_EXT_INDEX) {
+            t->kind = STORAGE_KIND_EXT; t->slot = (uint8_t)(i - STORAGE_EXT_INDEX); t->id = STORAGE_ID_EXT(t->slot); t->fs = STORAGE_FS_POSIX;
+            t->status = t->slot == STORAGE_EXT_SLOT_M2 ? STORAGE_STATUS_READY : STORAGE_STATUS_ABSENT; t->free_bytes = 300ull << 30;
+        }
     }
-    fake_targets.ready = 2;
+    fake_targets.ready = 3;
 }
 static NetworkStatus net;
 static void signed_in(void)
@@ -559,11 +564,14 @@ static int installed_tabs(void)
           m->detail.last_played == 1700000300u && m->detail.target_id == STORAGE_ID_USB(0) && m->detail.size_on_disk == 2ull << 30, 74);
     CHECK(m->detail.size_pending && !m->detail.required_bytes, 75);
     /* Targets: absent USB slots hidden, preferred USB 1 default. */
-    CHECK(m->storage_ready && m->target_count == 3 && m->default_target == STORAGE_ID_USB(0) && m->targets[1].is_default, 76);
+    CHECK(m->storage_ready && m->target_count == 4 && m->default_target == STORAGE_ID_USB(0) && m->targets[1].is_default, 76);
     /* docs/I18N.md section 9: drive names in the active language (storage_target_label), made again at every sync */
     CHECK(!strcmp(m->targets[0].label, "Pamięć wewnętrzna") && !strcmp(m->targets[1].label, "USB 1"), 761);
+    CHECK(m->targets[3].id == STORAGE_ID_EXT(STORAGE_EXT_SLOT_M2) && m->targets[3].kind == STORAGE_KIND_EXT && !strcmp(m->targets[3].label, "Dysk SSD M.2") &&
+          m->targets[3].free_bytes == 300ull << 30 && !m->targets[3].is_default, 763);
     (void)i18n_set_language("en"); m = frame_sync(b, 0, 12, 0, 0);
-    CHECK(!strcmp(m->targets[0].label, i18n_builtin_text(I18N_LANG_EN, I18N_MOD_STORAGE_TARGET_INTERNAL)) && !strcmp(m->targets[1].label, "USB 1"), 762);
+    CHECK(!strcmp(m->targets[0].label, i18n_builtin_text(I18N_LANG_EN, I18N_MOD_STORAGE_TARGET_INTERNAL)) && !strcmp(m->targets[1].label, "USB 1") &&
+          !strcmp(m->targets[3].label, "M.2 SSD"), 762);
     (void)i18n_set_language("pl"); m = frame_sync(b, 0, 12, 0, 0);
     UiIntent tab = {UI_INTENT_TAB, 0, UI_TAB_INSTALLED};
     (void)ui_bridge_intent(b, &tab, clock_ms);
@@ -610,6 +618,13 @@ static int intents(void)
     in.value = STORAGE_ID_USB(0);
     CHECK(ui_bridge_intent(b, &in, clock_ms) == 0 && ui_bridge_model(b)->notice == UI_NOTICE_QUEUED && action_calls == 1 &&
           last_intent.value == STORAGE_ID_USB(0) && !strcmp(last_name, "B00004"), 95);
+    /* Extended storage: an install to the M.2 goes through; its reserve (STORAGE_EXT_RESERVE on the console) counts. */
+    in.value = STORAGE_ID_EXT(STORAGE_EXT_SLOT_M2);
+    storage_targets_set_ext_reserve(295ull << 30);
+    CHECK(ui_bridge_intent(b, &in, clock_ms) == 1 && ui_bridge_model(b)->notice == UI_NOTICE_NO_SPACE && action_calls == 1, 951);
+    storage_targets_set_ext_reserve(0);
+    CHECK(ui_bridge_intent(b, &in, clock_ms) == 0 && action_calls == 2 && last_intent.value == STORAGE_ID_EXT(STORAGE_EXT_SLOT_M2), 952);
+    in.value = STORAGE_ID_USB(0);
     action_rc = 1; action_errno = EEXIST;
     CHECK(ui_bridge_intent(b, &in, clock_ms) == 1 && ui_bridge_model(b)->notice == UI_NOTICE_BUSY, 96);
     action_errno = ENOSYS;

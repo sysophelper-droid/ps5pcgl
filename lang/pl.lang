@@ -2225,6 +2225,12 @@ mod.steamworks.unknown = Nieznany błąd warstwy Steamworks.
 mod.storage.target.internal = Pamięć wewnętrzna
 @max = 31
 mod.storage.target.usb = USB {number}
+# Pamięć rozszerzona PS5 (UiTarget.label, 32 B; docs/EXTENDED_STORAGE.md): /mnt/ext1 = dysk M.2 w gnieździe konsoli,
+# /mnt/ext0 = dysk USB sformatowany przez konsolę jako pamięć rozszerzona
+@max = 31
+storage.ext.m2 = Dysk SSD M.2
+@max = 31
+storage.ext.extended = Pamięć rozszerzona
 # Stan nośnika (STORAGE_STATUS_*)
 mod.storage.status.ready = Gotowy
 mod.storage.status.absent = Nośnik niepodłączony

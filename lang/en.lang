@@ -1688,6 +1688,8 @@ mod.steamworks.unknown = Unknown Steamworks layer error.
 # ---------- storage ----------
 mod.storage.target.internal = Internal storage
 mod.storage.target.usb = USB {number}
+storage.ext.m2 = M.2 SSD
+storage.ext.extended = Extended storage
 mod.storage.status.ready = Ready
 mod.storage.status.absent = Storage not connected
 mod.storage.status.not_writable = Cannot write to storage

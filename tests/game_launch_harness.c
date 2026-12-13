@@ -705,6 +705,25 @@ int main(int argc, char **argv)
         }
         memory_free(p);
         printf("\"rc\":%d", rc);
+    } else if (!strcmp(cmd, "move")) {
+        /* move src=<target id> dst=<target id>: install_move between <work>/data (internal) and <work>/mnt/{usbN,extN}
+         * (plain folders), move transactions in <work>/move-private; prints the game folder on the destination. */
+        char internal[1024], mnt[1024], priv[1024], slot[1100];
+        snprintf(internal, sizeof(internal), "%s/data", argv[1]); snprintf(mnt, sizeof(mnt), "%s/mnt", argv[1]);
+        snprintf(priv, sizeof(priv), "%s/move-private", argv[1]);
+        (void)mkdir(mnt, 0755); (void)mkdir(priv, 0700);
+        const char *slots[] = {"usb0", "ext0", "ext1"};
+        for (unsigned i = 0; i < 3; ++i) { snprintf(slot, sizeof(slot), "%s/%s", mnt, slots[i]); (void)mkdir(slot, 0755); }
+        storage_targets_set_roots_for_test(internal, mnt, 0); install_store_set_private_dir(priv);
+        StorageTargetList *l = memory_calloc(1, sizeof(*l)); int rc = -1, e = ENOMEM; char dir[1024] = "";
+        if (l) {
+            (void)storage_targets_refresh(l);
+            const StorageTarget *from = storage_targets_find(l, (uint32_t)num(argc, argv, "src", 1)), *to = storage_targets_find(l, (uint32_t)num(argc, argv, "dst", 33));
+            rc = install_move(from, to, fake.appid, 0, &cancel); e = errno;
+            if (!rc && install_game_dir(to->games, fake.appid, dir, sizeof(dir))) dir[0] = 0;
+            memory_free(l);
+        }
+        printf("\"rc\":%d,\"errno\":%d,", rc, rc ? e : 0); json_text("dir", dir);
     } else if (!strcmp(cmd, "prepare") || !strcmp(cmd, "start")) {
         GameLaunchReport prepared, started;
         memset(&started, 0, sizeof(started));

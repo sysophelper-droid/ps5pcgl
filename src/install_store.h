@@ -267,7 +267,10 @@ int install_space_check(const char *path,uint64_t required,uint64_t *available);
  * 1 absent, -1 error (ECANCELED, EXDEV, ...). */
 int install_remove(const char *games_root,uint32_t appid,atomic_int *cancelled);
 /* Copies an INSTALLED game to another target, verifies the copy (SHA-1 of
- * every file vs. the source), switches the records and removes the source.
+ * every file vs. the source, then the copy's inventory: files and bytes),
+ * writes the move transaction (install_store_set_private_dir), switches the
+ * records and removes the source. All metadata but the install record and
+ * install-session state moves along (Epic/GOG launch records, manifests).
  * Space: tree size + keep_free (space the destination must keep for others,
  * e.g. the console's own reserve on /data) + reserve. 0 moved, -1 error
  * (source unchanged unless the switch already happened, in which case
@@ -286,9 +289,15 @@ typedef struct {
 /* 0 complete, 1 truncated to capacity (*count = stored entries), -1 error. */
 int install_scan(const StorageTarget *targets,unsigned target_count,InstallScanEntry *out,unsigned capacity,unsigned *count);
 /* Resumes REMOVING entries, discards interrupted move copies (STAGING+MOVING)
- * and completes switched moves (source removed when the copy is INSTALLED
- * with MOVED and moved_from == source target). *actions = operations done. */
+ * and completes switched moves: the source is removed only when the copy is
+ * INSTALLED with MOVED, the private move transaction names the same source and
+ * destination targets and the copy's inventory matches it (records on drives
+ * are untrusted: they never authorize removing a game on another drive).
+ * *actions = operations done. */
 int install_recover(const StorageTarget *targets,unsigned target_count,atomic_int *cancelled,unsigned *actions);
+/* Directory of the move transactions ("move-<id>.txn"): the launcher's private storage on /data (download manager: its
+ * state_dir). NULL or "" = off: moves work, but recovery never completes a switched move. Not thread-safe; set at start. */
+void install_store_set_private_dir(const char *dir);
 
 #ifdef INSTALL_STORE_TEST
 enum {INSTALL_FAULT_WRITE=1,INSTALL_FAULT_FSYNC,INSTALL_FAULT_RENAME,INSTALL_FAULT_MKDIR,INSTALL_FAULT_UNLINK,

@@ -328,7 +328,7 @@ int local_games_scan(const StorageTargetList *targets,const char *local_dir,Loca
     int rc=0;
     if(local_dir&&local_dir[0])rc=scan_root(local_dir,LOCAL_ROOT_DATA,STORAGE_ID_INTERNAL,reg,cancelled,&acc,&st);
     for(uint32_t t=0;!rc&&targets&&t<targets->count&&t<STORAGE_TARGET_MAX;++t){const StorageTarget *x=&targets->targets[t];
-        if(x->kind!=STORAGE_KIND_USB||(x->status!=STORAGE_STATUS_READY&&x->status!=STORAGE_STATUS_READ_ONLY&&x->status!=STORAGE_STATUS_FULL))continue;
+        if(!storage_kind_drive(x->kind)||(x->status!=STORAGE_STATUS_READY&&x->status!=STORAGE_STATUS_READ_ONLY&&x->status!=STORAGE_STATUS_FULL))continue;
         char games[STORAGE_PATH_MAX];if(find_games_dir(x->mount,games,sizeof(games))){++st.roots_absent;diag_emit(DIAG_LOCAL_SCAN,3,errno);continue;}
         rc=scan_root(games,LOCAL_ROOT_USB,x->id,reg,cancelled,&acc,&st);}
     int e=errno;memory_free(acc.keys);

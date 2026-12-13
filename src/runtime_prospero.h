@@ -175,7 +175,7 @@ extern const char *const runtime_stick_key_names[RUNTIME_STICK_KEYS];
 typedef struct {
     uint32_t appid;
     char name[257];                 /* display name, UTF-8 (cut to 96 bytes) */
-    char install_dir[512];          /* POSIX game folder (/data/... or /mnt/usbN/...) */
+    char install_dir[512];          /* POSIX game folder (/data/..., /mnt/usbN/... or /mnt/extN/...) */
     char executable[260];           /* relative to install_dir, '/' or '\\' */
     char working_dir[260];          /* relative to install_dir, "" = folder of the executable */
     char arguments[513];

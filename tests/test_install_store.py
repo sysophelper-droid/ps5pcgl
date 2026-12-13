@@ -2,6 +2,7 @@
 updates with chunk reuse, repair, malicious manifests, removal, moves between
 targets, scan/recovery and runs on real exFAT images (hdiutil)."""
 import hashlib
+import errno
 import json
 import os
 from pathlib import Path
@@ -785,6 +786,88 @@ class InstallStoreTests(unittest.TestCase):
         self.assertEqual(self.run_h("move", internal, usb, 1, 16, 440)["errno"], 17)
         self.run_h("set-state", self.game(), UPDATING)
         self.assertEqual(self.run_h("move", internal, usb, 1, 16, 440)["errno"], 16)
+
+    def test_move_carries_every_launch_record_and_leaves_session_state(self):
+        """1.4.2 review: the move copied only Steam's metadata (manifest-*, skipped, options), so a moved Epic/GOG game lost
+        epic-game.bin / gog-game.bin and its stored manifest and could not start while its source was already gone. Now all
+        metadata moves except the install record and install-session state."""
+        internal, usb = self.targets()
+        d = Depot().add("a.bin", self.data(300))
+        self.install(d.write(self.base / "m.txt", self.store))
+        meta = self.game() / ".ps5steam"
+        keep = {"epic-game.bin": b"E" * 40, "gog-game.bin": b"G" * 40, "epic-manifest-7.bin": b"M" * 64,
+                "gog-manifest-9.bin": b"N" * 64, "languages.bin": b"L" * 16, "appinfo.bin": b"A" * 32, "overlay-check": b"1",
+                "physx/PhysXCore.dll": b"P" * 10}
+        drop = {"journal-1001.bin": b"j", "verified-1001.bin": b"v", "check-1001.bin": b"c", "commit-7": b"",
+                "epic-journal-7.bin": b"j", "gog-journal-9.bin": b"j", "epic-direct-7": b"", "epic-stage-7/x": b"s",
+                "options.bin.tmp": b"t"}
+        for name, body in {**keep, **drop}.items():
+            (meta / name).parent.mkdir(parents=True, exist_ok=True)
+            (meta / name).write_bytes(body)
+        out = self.run_h("move", internal, usb, 1, 16, 440)
+        self.assertEqual(out["rc"], 0, out)
+        moved = self.game(root=usb / "usb0/ps5pcgamelauncher/games") / ".ps5steam"
+        for name, body in keep.items():
+            self.assertEqual((moved / name).read_bytes(), body, name)
+        for name in drop:
+            self.assertFalse((moved / name).exists(), name)
+        self.assertFalse((moved / "epic-stage-7").exists())
+        self.assertFalse(self.game().exists())
+
+    def test_recovery_needs_the_private_move_record_to_remove_a_source(self):
+        """1.4.2 review: a record on a drive (prepared on a PC) saying INSTALLED + MOVED from /data made recovery delete the
+        intact /data copy. Now only a private move transaction (written by the move itself) that names both targets and
+        matches the copy's inventory completes a switched move."""
+        internal, usb = self.targets()
+        d = Depot().add("a.bin", self.data(300)).add("x/b.bin", self.data(100))
+        m = d.write(self.base / "m.txt", self.store)
+        self.install(m)
+        usb_games = usb / "usb0/ps5pcgamelauncher/games"
+        self.install(m, root=usb_games)
+        self.assertEqual(self.run_h("forge-moved", self.game(root=usb_games), 1)["rc"], 0)
+        out = self.run_h("recover", internal, usb)
+        self.assertEqual((out["rc"], out["actions"]), (0, 0), out)
+        self.assertEqual(tree(self.game()), d.expected)                       # the /data copy stays
+        self.assertEqual(self.run_h("record", self.game())["record"]["state"], INSTALLED)
+        # A genuine move cut short after the switch: completed - but not when the copy lost a file meanwhile.
+        shutil.rmtree(usb_games)
+        # renames: copy record (STAGING), private move record, copy record (INSTALLED+MOVED), source record (REMOVING)
+        self.run_h("move", internal, usb, 1, 16, 440, "--fault", "rename:4:0", expect_crash=True)
+        rec = self.run_h("record", self.game(root=usb_games))["record"]
+        self.assertEqual((rec["state"], rec["flags"]), (INSTALLED, 2))
+        self.assertEqual(self.run_h("record", self.game())["record"]["state"], INSTALLED)
+        (self.game(root=usb_games) / "x/b.bin").unlink()
+        out = self.run_h("recover", internal, usb)
+        self.assertEqual(out["actions"], 0, out)
+        self.assertEqual(tree(self.game()), d.expected)
+        self.assertTrue(any((self.base / "data.private").glob("move-*.txn")))
+        (self.game(root=usb_games) / "x/b.bin").write_bytes(d.expected["x/b.bin"])
+        out = self.run_h("recover", internal, usb)
+        self.assertEqual(out["rc"], 0, out)
+        self.assertFalse(self.game().exists())
+        self.assertEqual(tree(self.game(root=usb_games)), d.expected)
+        self.assertEqual(list((self.base / "data.private").glob("move-*.txn")), [])   # done: the record goes
+
+    def test_linked_games_folder_on_a_drive_is_never_followed(self):
+        """1.4.2 review: <mount>/ps5pcgamelauncher/games as a link (a drive prepared on a PC) - removal, scan and installs
+        through it are refused; what the link points at stays untouched."""
+        internal, usb = self.targets()
+        d = Depot().add("a.bin", self.data(300))
+        m = d.write(self.base / "m.txt", self.store)
+        elsewhere = self.base / "elsewhere"
+        self.install(m, root=elsewhere)
+        (usb / "usb0/ps5pcgamelauncher").mkdir(parents=True)
+        link = usb / "usb0/ps5pcgamelauncher/games"
+        os.symlink(elsewhere, link)
+        self.assertEqual(self.run_h("remove", link, 440)["errno"], errno.ELOOP)
+        self.assertEqual(self.install(m, root=link, appid=441)["rc"], -1)
+        self.assertEqual(tree(self.game(root=elsewhere)), d.expected)
+        self.assertFalse(self.game(441, root=elsewhere).exists())
+        self.assertEqual([e["target"] for e in self.run_h("scan", internal, usb)["entries"]], [])
+        os.unlink(link)
+        os.symlink(elsewhere, usb / "usb0/ps5pcgamelauncher/real")   # a link elsewhere in the folder is no obstacle
+        link.mkdir()
+        self.assertEqual(self.install(m, root=link)["rc"], 0)
 
     # ---- scan ----
     def test_scan_lists_games_on_all_targets_and_ignores_junk(self):

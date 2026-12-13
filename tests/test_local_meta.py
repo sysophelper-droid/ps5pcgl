@@ -202,8 +202,12 @@ class LocalMetaTests(unittest.TestCase):
         self.game(self.games, 'X')
         self.assertEqual([x['ok'] for x in self.h('inside', self.games / 'X', self.games, '--', 'inside', self.w / 'src' / 'G', self.games, '--')], [1, 0])
         (self.games / '.ps5pcgl-copy-00000001' / 'x').mkdir(parents=True); (self.games / '.ps5pcgl-trash-00000002').mkdir()
+        # 1.4.2 review: only names local_manage_temp makes (prefix + 8 lowercase hex) are ours; look-alikes stay
+        foreign = ['.ps5pcgl-copy-mine', '.ps5pcgl-trash-0000000G', '.ps5pcgl-copy-000000011']
+        for name in foreign: (self.games / name).mkdir()
         self.assertEqual(self.h('cleanup', self.games)[0]['rc'], 2)
-        self.assertEqual(sorted(p.name for p in self.games.iterdir()), ['X'])
+        self.assertEqual(sorted(p.name for p in self.games.iterdir()), sorted(foreign + ['X']))
+        for name in foreign: (self.games / name).rmdir()
 
     # ---- game_meta.c ----
     def store(self, route):

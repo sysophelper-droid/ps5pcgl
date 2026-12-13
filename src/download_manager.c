@@ -763,16 +763,13 @@ static int prepare_game(Job *j,int reason,JobResult *res){
  diag_emit(DIAG_DEPOT_FAILED,4214,reason);set_result(res,J_FAILED,DL_ERR_IO,0);return -1;
 }
 /* Space needed on the target beyond what install_store reserves: the console
- * keeps 50-60 GB of /data for itself (app_paths.h). */
+ * keeps 50-60 GB of /data for itself (app_paths.h), extended storage keeps
+ * STORAGE_EXT_RESERVE (storage_target_reserve; docs/EXTENDED_STORAGE.md). */
 static uint64_t console_reserve(const StorageTarget *t){
 #ifdef DOWNLOAD_MANAGER_TEST
- if(test_reserve)return t->kind==STORAGE_KIND_INTERNAL?test_reserve:0;
+ if(test_reserve&&t->kind==STORAGE_KIND_INTERNAL)return test_reserve;
 #endif
-#if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
- return t->kind==STORAGE_KIND_INTERNAL?APP_PATHS_CONSOLE_RESERVE:0;
-#else
- (void)t;return 0;
-#endif
+ return storage_target_reserve(t);
 }
 
 /* ------------------------------------------------------------------ CDN servers */
@@ -2110,10 +2107,30 @@ static int name_taken(const char *root,const char *folder){
  DIR *d=opendir(root);if(!d)return 0;struct dirent *e;int taken=0;
  while(!taken&&(e=readdir(d)))taken=!storage_name_compare_fold(e->d_name,folder);closedir(d);return taken;}
 static void local_rescan(DownloadManager *dm){if(dm->local.rescan)dm->local.rescan(dm->local.context);}
+/* Launcher-owned folder for the staging copy and the trash of a local job, on the file system of the games root (rename):
+ * the private local folder on /data, "<mount>/<launcher folder>" on a drive (created; a real directory on the drive, never a
+ * link) - never the shared <mount>/Games, whose other entries are not ours (1.4.2 review). 0 or -1 errno. */
+static int local_temp_root(DownloadManager *dm,const StorageTarget *t,char *out,size_t cap){
+ if(!t||t->kind==STORAGE_KIND_INTERNAL){if(!dm->local_dir[0]){errno=ENOENT;return -1;}if(snprintf(out,cap,"%s",dm->local_dir)>=(int)cap){errno=ENAMETOOLONG;return -1;}return 0;}
+ const char *slash=strrchr(t->games,'/');size_t n=slash?(size_t)(slash-t->games):0;
+ if(!n||n>=cap){errno=ENAMETOOLONG;return -1;}memcpy(out,t->games,n);out[n]=0;
+ struct stat st;if(lstat(out,&st)&&(errno!=ENOENT||(mkdir(out,0777)&&errno!=EEXIST)||lstat(out,&st)))return -1;
+ if(!S_ISDIR(st.st_mode)){errno=ENOTDIR;return -1;}
+ if(t->dev&&(uint64_t)st.st_dev!=t->dev){errno=EXDEV;return -1;}
+ return 0;
+}
+/* The temp folder for a game folder in root (a recognised local root): the drive whose <mount>/Games it is, or /data. */
+static int local_temp_for(DownloadManager *dm,const char *root,char *out,size_t cap){
+ if(dm->local_dir[0]&&!strcmp(root,dm->local_dir))return local_temp_root(dm,NULL,out,cap);
+ char games[STORAGE_PATH_MAX];
+ for(uint32_t i=0;i<dm->targets.count&&i<STORAGE_TARGET_MAX;++i){const StorageTarget *t=&dm->targets.targets[i];
+  if(storage_kind_drive(t->kind)&&!usb_games_root(t,games,sizeof(games),0)&&!strcmp(games,root))return local_temp_root(dm,t,out,cap);}
+ errno=ENOENT;return -1;
+}
 static void job_local(Job *j){
  JobResult *res=&j->result;DownloadManager *dm=j->dm;const DownloadLocalOps *o=&dm->local;
- char *src=memory_alloc(4*STORAGE_PATH_MAX);if(!src){set_result(res,J_RETRY,DL_ERR_MEMORY,0);return;}
- char *root=src+STORAGE_PATH_MAX,*dest=root+STORAGE_PATH_MAX,*temp=dest+STORAGE_PATH_MAX;
+ char *src=memory_alloc(5*STORAGE_PATH_MAX);if(!src){set_result(res,J_RETRY,DL_ERR_MEMORY,0);return;}
+ char *root=src+STORAGE_PATH_MAX,*dest=root+STORAGE_PATH_MAX,*temp=dest+STORAGE_PATH_MAX,*own=NULL;
  uint32_t source_target=0;int kind=0,rc=o->source(o->context,j->appid,src,STORAGE_PATH_MAX,&source_target,&kind);
  if(rc==3){set_result(res,J_RETRY,DL_ERR_STORAGE,0);goto done;}
  if(rc){set_result(res,J_FAILED,DL_ERR_NOT_INSTALLED,0);goto done;}
@@ -2121,15 +2138,16 @@ static void job_local(Job *j){
   char usb[STORAGE_TARGET_MAX][STORAGE_PATH_MAX];const char *roots[STORAGE_TARGET_MAX+1];unsigned n=0;
   if(dm->local_dir[0])roots[n++]=dm->local_dir;
   for(uint32_t i=0;i<dm->targets.count&&i<STORAGE_TARGET_MAX;++i){const StorageTarget *t=&dm->targets.targets[i];
-   if(t->kind==STORAGE_KIND_USB&&(t->status==STORAGE_STATUS_READY||t->status==STORAGE_STATUS_READ_ONLY||t->status==STORAGE_STATUS_FULL)&&
-      !usb_games_root(t,usb[n],STORAGE_PATH_MAX,0))roots[n]=usb[n],++n;}
+   /* A source is read where it is: its drive's launcher folder need not be writable (NOT_WRITABLE: the install probe only). */
+   if(storage_kind_drive(t->kind)&&(t->status==STORAGE_STATUS_READY||t->status==STORAGE_STATUS_READ_ONLY||t->status==STORAGE_STATUS_FULL||
+      t->status==STORAGE_STATUS_NOT_WRITABLE)&&!usb_games_root(t,usb[n],STORAGE_PATH_MAX,0))roots[n]=usb[n],++n;}
   if(!local_manage_inside(src,roots,n)){diag_emit(DIAG_DOWNLOAD_STATE,4230,1);set_result(res,J_FAILED,DL_ERR_INTERNAL,0);goto done;}
  }
- const char *slash=strrchr(src,'/'),*folder=slash+1;size_t pl=(size_t)(slash-src);memcpy(root,src,pl);root[pl]=0;
+ const char *slash=strrchr(src,'/'),*folder=slash+1;size_t pl=(size_t)(slash-src);memcpy(root,src,pl);root[pl]=0;own=temp+STORAGE_PATH_MAX;
  if(source_target&&find_target(dm,source_target,&j->target))memset(&j->target,0,sizeof(j->target));
  if(j->op==DL_OP_LOCAL_DELETE){
   set_phase(j,DL_PHASE_REMOVE);
-  if(local_manage_temp(root,LOCAL_MANAGE_TRASH,j->appid,temp,STORAGE_PATH_MAX)){set_result(res,J_FAILED,DL_ERR_PLAN,0);goto done;}
+  if(local_temp_for(dm,root,own,STORAGE_PATH_MAX)||local_manage_temp(own,LOCAL_MANAGE_TRASH,j->appid,temp,STORAGE_PATH_MAX)){set_result(res,J_FAILED,DL_ERR_PLAN,0);goto done;}
   (void)local_manage_remove(temp,NULL);   /* a leftover of an interrupted removal */
   if(rename(src,temp)){int e=errno;if(j->target.id)io_failure(j,e,res);else set_result(res,J_FAILED,DL_ERR_IO,0);goto done;}
   local_rescan(dm);   /* the game leaves the library now; its files go below (not interrupted: it is gone already) */
@@ -2144,9 +2162,10 @@ static void job_local(Job *j){
   memcpy(dest,dm->local_dir,strlen(dm->local_dir)+1);struct stat st;
   if(lstat(dest,&st)&&(errno!=ENOENT||mkdir(dest,0777))){io_failure(j,errno,res);goto done;}
  }else if(usb_games_root(&j->target,dest,STORAGE_PATH_MAX,1)){io_failure(j,errno,res);goto done;}
- (void)local_manage_cleanup(dest);
  if(name_taken(dest,folder)){set_result(res,J_FAILED,DL_ERR_EXISTS,0);goto done;}   /* never overwritten, never merged */
- if(local_manage_temp(dest,LOCAL_MANAGE_STAGING,j->appid,temp,STORAGE_PATH_MAX)){set_result(res,J_FAILED,DL_ERR_PLAN,0);goto done;}
+ if(local_temp_root(dm,&j->target,own,STORAGE_PATH_MAX)){io_failure(j,errno,res);goto done;}
+ (void)local_manage_cleanup(own);   /* only our own leftovers, only in our own folder */
+ if(local_manage_temp(own,LOCAL_MANAGE_STAGING,j->appid,temp,STORAGE_PATH_MAX)){set_result(res,J_FAILED,DL_ERR_PLAN,0);goto done;}
  set_phase(j,DL_PHASE_PLAN);
  LocalTreeStats tree;
  if(local_manage_measure(src,&tree,j->cancel)){int e=errno;
@@ -2154,8 +2173,12 @@ static void job_local(Job *j){
   else if(e==ELOOP||e==E2BIG||e==ENOTSUP||e==ENAMETOOLONG)set_result(res,J_FAILED,DL_ERR_PLAN,0);
   else set_result(res,J_RETRY,DL_ERR_STORAGE,0);   /* the source drive went away */
   goto done;}
- uint64_t need=tree.bytes+console_reserve(&j->target)+64u*1024u*1024u;
- if(j->target.free_bytes<need){set_result(res,J_FAILED,DL_ERR_SPACE,0);goto done;}   /* the 60 GiB /data reserve included */
+ /* Allocation estimate with checked arithmetic (a crafted drive can report any sizes): the bytes, up to one block more per
+  * file and folder (rounding, directory entries), 64 MiB margin, the target's reserve (60 GiB /data, extended storage). */
+ uint64_t blk=j->target.block_size?j->target.block_size:4096u,entries=(uint64_t)tree.files+tree.dirs+1u,need=tree.bytes,reserve=console_reserve(&j->target);
+ int wrap=entries>UINT64_MAX/blk;if(!wrap)wrap=need>UINT64_MAX-entries*blk;if(!wrap)need+=entries*blk;
+ if(!wrap)wrap=need>UINT64_MAX-64u*1024u*1024u;if(!wrap)need+=64u*1024u*1024u;if(!wrap)wrap=need>UINT64_MAX-reserve;if(!wrap)need+=reserve;
+ if(wrap||j->target.free_bytes<need){set_result(res,J_FAILED,DL_ERR_SPACE,0);goto done;}   /* the 60 GiB /data reserve included */
  set_phase(j,DL_PHASE_MOVE);j->phase_done=0;j->phase_total=tree.bytes;publish(j,1);   /* the bar from the first frame */
  if(local_manage_copy(src,temp,&tree,local_progress,j,j->cancel)){int e=errno;
   if(e==ECANCELED&&atomic_load(j->cancel))set_result(res,J_ABORT,DL_ERR_NONE,0);
@@ -2163,6 +2186,8 @@ static void job_local(Job *j){
   else if(e==ELOOP||e==E2BIG||e==ENOTSUP)set_result(res,J_FAILED,DL_ERR_PLAN,0);
   else io_failure(j,e,res);
   goto done;}
+ /* The reserve again before the copy is published: the estimate may have been short (or others wrote meanwhile). */
+ {uint64_t left=0;if(reserve&&(storage_space(temp,&left,NULL,NULL)||left<reserve)){(void)local_manage_remove(temp,NULL);set_result(res,J_FAILED,DL_ERR_SPACE,0);goto done;}}
  if(name_taken(dest,folder)||local_manage_join(dest,folder,root,STORAGE_PATH_MAX)){(void)local_manage_remove(temp,NULL);set_result(res,J_FAILED,DL_ERR_EXISTS,0);goto done;}
  if(rename(temp,root)){int e=errno;(void)local_manage_remove(temp,NULL);io_failure(j,e,res);goto done;}
  /* root now holds the final folder. The game's number (move) or the player's choices (copy) follow it. */
@@ -2171,7 +2196,7 @@ static void job_local(Job *j){
   set_phase(j,DL_PHASE_REMOVE);
   /* Only after the verified copy: the source folder goes to its own trash name, then away. */
   const char *s2=strrchr(src,'/');size_t sl=(size_t)(s2-src);char *src_root=dest;memcpy(src_root,src,sl);src_root[sl]=0;
-  if(local_manage_temp(src_root,LOCAL_MANAGE_TRASH,j->appid,temp,STORAGE_PATH_MAX)||rename(src,temp)){
+  if(local_temp_for(dm,src_root,own,STORAGE_PATH_MAX)||local_manage_temp(own,LOCAL_MANAGE_TRASH,j->appid,temp,STORAGE_PATH_MAX)||rename(src,temp)){
    diag_emit(DIAG_DOWNLOAD_STATE,4233,errno);local_rescan(dm);set_result(res,J_FAILED,DL_ERR_IO,0);goto done;}   /* copied; the source stays */
   local_rescan(dm);
   if(local_manage_remove(temp,NULL))diag_emit(DIAG_DOWNLOAD_STATE,4231,errno);
@@ -2407,6 +2432,7 @@ DownloadManager *download_manager_create(const DownloadConfig *config){
  if(!dir||dir[0]!='/'||strlen(dir)>=APP_PATHS_MAX){errno=EINVAL;return NULL;}
  DownloadManager *dm=memory_calloc(1,sizeof(*dm));if(!dm)return NULL;
  snprintf(dm->state_dir,sizeof(dm->state_dir),"%s",dir);
+ install_store_set_private_dir(dm->state_dir);   /* move transactions: recovery trusts only these (install_store.h) */
  atomic_init(&dm->language,steamworks_language_index(config->language)); /* NULL/""/unknown: console language */
  dm->connections=config->connections&&config->connections<DOWNLOAD_CONNECTIONS?config->connections:DOWNLOAD_CONNECTIONS;
  dm->processors=config->processors&&config->processors<DOWNLOAD_PROCESSORS?config->processors:DOWNLOAD_PROCESSORS;

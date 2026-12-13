@@ -250,6 +250,19 @@ class LocalGamesTests(unittest.TestCase):
         self.assertTrue((self.w / 'priv' / 'local-ids.bin').exists())
         self.assertEqual(oct((self.w / 'priv' / 'local-ids.bin').stat().st_mode & 0o777), '0o600')
 
+    # 13b (docs/EXTENDED_STORAGE.md): <mount>/Games of extended storage (/mnt/ext0, /mnt/ext1 M.2) is scanned like a
+    # USB drive's (root kind 1, one key space): a game moved from USB to the M.2 keeps its number.
+    def test_extended_storage_games_folder_scanned_and_id_kept(self):
+        self.put(self.usb(0) / 'Foo' / 'Foo.exe', pe(size=2 * MIB))
+        first = self.scan()['games'][0]
+        (self.w / 'mnt' / 'ext1').mkdir(parents=True)
+        os.rename(self.w / 'mnt' / 'usb0' / 'Games', self.w / 'mnt' / 'ext1' / 'Games')
+        self.put(self.w / 'mnt' / 'ext0' / 'games' / 'Bar' / 'Bar.exe', pe(size=2 * MIB))
+        s = self.scan()
+        n = self.by_name(s)
+        self.assertEqual((n['Foo']['id'], n['Foo']['target'], n['Foo']['root']), (first['id'], 33, 1))
+        self.assertEqual((n['Bar']['target'], n['Bar']['root']), (32, 1))
+
     # 14
     def test_id_case_fold(self):
         self.put(self.usb(0) / 'Foo' / 'Foo.exe', pe(size=2 * MIB))

@@ -13,6 +13,7 @@ in all three variants (payload, interactive payload, native).
 | --- | --- | --- | --- | --- |
 | 0 | `STORAGE_ID_INTERNAL` = 1 | `/data` | `/data/ps5pcgamelauncher/games` | “Internal storage” („Pamięć wewnętrzna”) |
 | 1–8 | `STORAGE_ID_USB(n)` = 16+n | `/mnt/usb0` … `/mnt/usb7` | `/mnt/usbN/ps5pcgamelauncher/games` | “USB 1” … “USB 8” |
+| 9–10 | `STORAGE_ID_EXT(n)` = 32+n | `/mnt/ext0` (USB extended storage), `/mnt/ext1` (M.2) | `/mnt/extN/ps5pcgamelauncher/games` | “Extended storage”, “M.2 SSD” — [EXTENDED_STORAGE.md](EXTENDED_STORAGE.md) |
 
 The label never contains the volume name (it may contain personal data) or the device
 path. The id is fixed for a mount slot and is used to remember the default
@@ -33,12 +34,14 @@ For each slot, in order:
    others → UNKNOWN (allowed; the exFAT naming rules apply everywhere anyway).
 5. `MNT_RDONLY` → `READ_ONLY` (`EROFS`).
 6. Atomic write test (`.ps5pcgl-probe`) in `<mount>/ps5pcgamelauncher` (as long as only the old one exists: `<mount>/ps5steam`), if it exists, or in `<mount>`. A USB device that has just become ready first goes through `app_paths_rebrand_mount` (item 67, `docs/REBRAND.md`):
-   `.ps5steam-probe.tmp` (`O_CREAT|O_EXCL|O_NOFOLLOW`, 512 B, `fsync`) → `rename` to
-   `.ps5steam-probe` → read back and compare → `unlink`. A leftover after a crash (a regular file)
-   is removed; a foreign entry with that name (e.g. a directory) is not touched and yields
-   `NOT_WRITABLE`/`EEXIST`. Failure → `NOT_WRITABLE` with `errno` (e.g. `/data` without
+   since 1.4.2 `.ps5pcgl-probe-<pid>.tmp` (`openat` relative to the folder descriptor, `O_CREAT|O_EXCL|O_NOFOLLOW`, 512 B
+   of content unique to the probe, `fsync`) → `rename` to `.ps5pcgl-probe-<pid>` → read back through the descriptor and
+   compare → `unlink`. A drive slot is opened without following a link, the app folder through `openat(…, O_NOFOLLOW)` on
+   the same device, linked `games`/`presets` → `NOT_WRITABLE` (`docs/EXTENDED_STORAGE.md` section 9). A leftover after a
+   crash (a regular file with the old fixed name `.ps5pcgl-probe`/`.ps5steam-probe`) is removed; a foreign entry with such
+   a name (e.g. a directory) is not touched and is no obstacle. Failure → `NOT_WRITABLE` with `errno` (e.g. `/data` without
    a grant from Lapy → `EACCES`/`EPERM`). The test is serialized with a mutex: a concurrent
-   `refresh` (hot-plug thread) and `storage_target_probe` (download manager) would use the same
+   `refresh` (hot-plug thread) and `storage_target_probe` (download manager) in one process would use the same
    file name and delete each other's file (false `NOT_WRITABLE`; verifier fix).
 7. Free space read again → `READY`.
 
@@ -80,7 +83,7 @@ table covers more characters, so a collision in another script may go undetected
 ## Diagnostics
 
 The `storage.target` event on every slot change in `refresh`:
-`result = slot×100 + state×10 + type` (slot 0 internal, 1–8 USB; state
+`result = slot×100 + state×10 + type` (slot 0 internal, 1–8 USB, 9–10 `/mnt/ext0`–`/mnt/ext1`; state
 `STORAGE_STATUS_*` 0–5; type `STORAGE_FS_*` 0–3), `error` = free GiB (≤ 1,000,000) for
 `READY`, otherwise `errno`. No paths, volume names or identifiers.
 
@@ -99,7 +102,7 @@ USB slots. Static settings — only before `refresh`, not multithreaded.
 
 ## Decisions
 
-- PS5 extended storage (`/mnt/ext*`) is out of scope (plan, user's decision).
+- PS5 extended storage (`/mnt/ext*`) since 1.4.2: [EXTENDED_STORAGE.md](EXTENDED_STORAGE.md) (out of scope before — no way to test).
 - FAT32 is rejected as a game target (files > 4 GiB); the PS5 does not mount NTFS.
 - The application's private root (`app_paths`, WP-F) is not used here: the games directory on
   internal storage is always `/data/ps5pcgamelauncher/games` (DESIGN §2); without the `/data` grant

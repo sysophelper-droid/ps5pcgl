@@ -1,6 +1,7 @@
 """Storage targets: exFAT/Windows naming rules, case folding, target detection,
 hot-plug refresh, default target choice and real exFAT/FAT32 images (hdiutil)."""
 import json
+import errno
 import os
 from pathlib import Path
 import shutil
@@ -12,6 +13,8 @@ ROOT = Path(__file__).resolve().parent.parent
 ENV = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0:abort_on_error=1", "UBSAN_OPTIONS": "halt_on_error=1"}
 READY, ABSENT, NOT_WRITABLE, READ_ONLY, UNSUPPORTED, IO_ERROR, FULL = range(7)
 FS_UNKNOWN, FS_EXFAT, FS_FAT, FS_POSIX = range(4)
+KIND_INTERNAL, KIND_USB, KIND_EXT = 1, 2, 3
+EXT0, M2 = 32, 33  # STORAGE_ID_EXT(0) /mnt/ext0 extended storage, STORAGE_ID_EXT(1) /mnt/ext1 M.2
 (N_OK, N_EMPTY, N_DOT, N_CHAR, N_CONTROL, N_TRAILING, N_RESERVED, N_TOO_LONG, N_UTF8,
  N_PATH_TOO_LONG, N_ABSOLUTE) = range(11)
 
@@ -201,8 +204,10 @@ class StorageTargetsTests(unittest.TestCase):
         (internal / "ps5steam").mkdir()
         out = self.refresh(internal, usb)
         t = out["targets"]
-        self.assertEqual(out["count"], 9)
-        self.assertEqual([x["id"] for x in t], [1] + [16 + i for i in range(8)])
+        self.assertEqual(out["count"], 11)
+        self.assertEqual([x["id"] for x in t], [1] + [16 + i for i in range(8)] + [32, 33])
+        self.assertEqual([x["kind"] for x in t[9:]], [KIND_EXT, KIND_EXT])
+        self.assertEqual([x["status"] for x in t[9:]], [ABSENT, ABSENT])
         self.assertEqual(t[0]["status"], READY)
         self.assertEqual(t[0]["fs"], FS_POSIX)
         self.assertEqual(t[0]["label"], "Pamięć wewnętrzna")
@@ -218,17 +223,19 @@ class StorageTargetsTests(unittest.TestCase):
         self.assertEqual(t[4]["error"], 20)  # ENOTDIR
         self.assertEqual(t[5]["status"], READY)
         self.assertFalse((usb / "usb4" / ".ps5steam-probe.tmp").exists())
-        self.assertEqual(t[6]["status"], NOT_WRITABLE)
-        self.assertEqual(t[6]["error"], 17)  # EEXIST: never deletes a foreign directory
+        # 1.4.2 review: the probe uses a name unique to the process (O_EXCL), so a foreign directory with the old fixed name
+        # is no obstacle any more - and it is never deleted.
+        self.assertEqual(t[6]["status"], READY)
         self.assertTrue((usb / "usb5" / ".ps5pcgl-probe").is_dir())
+        self.assertEqual(sorted(p.name for p in (usb / "usb5").iterdir()), [".ps5pcgl-probe"])
         self.assertEqual(t[7]["status"], READY)
         self.assertTrue((usb / "usb6" / ".ps5steam-probe").is_dir())
-        self.assertEqual(out["ready"], 4)
+        self.assertEqual(out["ready"], 5)
         # Probe files never stay behind (probe in <mount>/ps5steam while only the old folder exists).
         self.assertEqual(sorted(p.name for p in internal.rglob("*")), ["ps5steam"])
         self.assertEqual(list((usb / "usb0").iterdir()), [])
         # Diagnostics: one event per slot on the first refresh; codes only, no paths.
-        self.assertEqual(out["events"], 9)
+        self.assertEqual(out["events"], 11)
         self.assertEqual([x["games"] for x in t[1:3]], [str(usb / "usb0/ps5pcgamelauncher/games"),
                                                          str(usb / "usb1/ps5pcgamelauncher/games")])
         self.assertEqual(out["log"][0][0], 0 * 100 + READY * 10 + FS_POSIX)
@@ -278,6 +285,135 @@ class StorageTargetsTests(unittest.TestCase):
         self.assertEqual(self.h("hook", "-")["calls"], [])
         self.assertEqual(out["targets"][4]["games"], str(usb / "usb3/ps5steam/games"))
         self.h("hook", "off")
+
+    # ---- extended storage (docs/EXTENDED_STORAGE.md) ----
+    def test_extended_storage_detected_with_labels_and_own_probe_folder(self):
+        """/mnt/ext0 (USB extended storage) and /mnt/ext1 (M.2) are targets 32 and 33 at list indices 9 and 10, with
+        their own labels; the write probe runs inside <mount>/ps5pcgamelauncher (created), never in the drive's root."""
+        internal, mnt = self.root / "data", self.root / "mnt"
+        internal.mkdir()
+        (mnt / "ext0").mkdir(parents=True)
+        (mnt / "ext1").mkdir()
+        (mnt / "ext1" / "user").mkdir()  # the console's own data: untouched
+        out = self.refresh(internal, mnt)
+        t = out["targets"]
+        self.assertEqual(out["ready"], 3)
+        for index, ident, slot in ((9, EXT0, 0), (10, M2, 1)):
+            with self.subTest(index=index):
+                x = t[index]
+                self.assertEqual((x["id"], x["kind"], x["slot"], x["status"]), (ident, KIND_EXT, slot, READY), x)
+                self.assertEqual(x["mount"], str(mnt / f"ext{slot}"))
+                self.assertEqual(x["games"], str(mnt / f"ext{slot}/ps5pcgamelauncher/games"))
+                self.assertGreater(x["free"], 0)
+        self.assertEqual(t[9]["label"], "Pamięć rozszerzona")
+        self.assertEqual(t[10]["label"], "Dysk SSD M.2")
+        self.assertEqual(self.h("label", 10, "pl")["label"], "Dysk SSD M.2")
+        self.assertEqual(self.h("label", 10, "en")["label"], "M.2 SSD")
+        self.assertEqual(self.h("label", 9, "en")["label"], "Extended storage")
+        self.assertEqual(self.h("label", 1, "en")["label"], "USB 1")
+        # Only our folder in the root (empty: the probe file is gone again); the console's folder untouched.
+        self.assertEqual(sorted(p.name for p in (mnt / "ext1").iterdir()), ["ps5pcgamelauncher", "user"])
+        self.assertEqual(list((mnt / "ext1/ps5pcgamelauncher").iterdir()), [])
+        self.assertEqual(list((mnt / "ext1/user").iterdir()), [])
+        # Diagnostics: slot index 9 and 10 in the result code, free GiB as the error.
+        self.assertEqual(out["log"][9][0], 9 * 100 + READY * 10 + FS_POSIX)
+        self.assertEqual(out["log"][10][0], 10 * 100 + READY * 10 + FS_POSIX)
+        # Another refresh: no change, no event, no generation.
+        again = self.h("refresh")
+        self.assertEqual((again["events"], again["generation"]), (0, out["generation"]))
+
+    def test_extended_storage_not_writable_read_only_and_stale_mount(self):
+        internal, mnt = self.root / "data", self.root / "mnt"
+        internal.mkdir()
+        (mnt / "ext1").mkdir(parents=True)
+        (mnt / "ext1").chmod(0o500)  # our folder cannot be created
+        (mnt / "ext0").mkdir()
+        (mnt / "ext0" / "ps5pcgamelauncher").write_text("a file, not our folder")
+        try:
+            t = self.refresh(internal, mnt)["targets"]
+            self.assertEqual((t[10]["status"], t[10]["error"]), (NOT_WRITABLE, 13))  # EACCES
+            self.assertEqual((t[9]["status"], t[9]["error"]), (NOT_WRITABLE, 20))   # ENOTDIR: never probes in the root
+            self.assertEqual(sorted(p.name for p in (mnt / "ext0").iterdir()), ["ps5pcgamelauncher"])
+            # presence (local games reader) still lists them: no write probe.
+            p = self.h("presence")["targets"]
+            self.assertEqual((p[9]["status"], p[10]["status"]), (READY, READY))
+        finally:
+            (mnt / "ext1").chmod(0o755)
+        # Strict mode: /mnt/extN left as a plain directory (no drive) is ABSENT, like /mnt/usbN.
+        strict = self.refresh(internal, mnt, 1)["targets"]
+        self.assertEqual((strict[9]["status"], strict[9]["error"]), (ABSENT, 6))  # ENXIO
+        self.assertEqual((strict[10]["status"], strict[10]["error"]), (ABSENT, 6))
+
+    def test_extended_storage_link_as_app_folder_is_refused(self):
+        internal, mnt = self.root / "data", self.root / "mnt"
+        internal.mkdir()
+        (mnt / "ext1").mkdir(parents=True)
+        (self.root / "elsewhere").mkdir()
+        os.symlink(self.root / "elsewhere", mnt / "ext1" / "ps5pcgamelauncher")
+        t = self.refresh(internal, mnt)["targets"]
+        self.assertEqual((t[10]["status"], t[10]["error"]), (NOT_WRITABLE, 20))  # never through a link
+        self.assertEqual(list((self.root / "elsewhere").iterdir()), [])
+
+    def test_links_below_a_drive_are_refused(self):
+        """1.4.2 review: drives are prepared on a PC. A link as the slot itself, or as games/presets below the launcher
+        folder (USB and extended storage), would send installs, removals and preset exports off the drive: such a drive is
+        not a target (NOT_WRITABLE / ABSENT) and nothing is written through the link. Local-game readers (presence) do not
+        look at the launcher folder."""
+        internal, mnt = self.root / "data", self.root / "mnt"
+        internal.mkdir()
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        (mnt / "ext1" / "ps5pcgamelauncher").mkdir(parents=True)
+        os.symlink(elsewhere, mnt / "ext1" / "ps5pcgamelauncher" / "games")
+        (mnt / "usb0" / "ps5pcgamelauncher").mkdir(parents=True)
+        os.symlink(elsewhere, mnt / "usb0" / "ps5pcgamelauncher" / "presets")
+        (mnt / "usb1" / "ps5steam").mkdir(parents=True)          # legacy folder of a USB drive: checked the same way
+        os.symlink(elsewhere, mnt / "usb1" / "ps5steam" / "games")
+        os.symlink(elsewhere, mnt / "ext0")                       # the slot itself is a link
+        (mnt / "usb2" / "ps5pcgamelauncher" / "games").mkdir(parents=True)   # real folders: fine
+        t = self.refresh(internal, mnt)["targets"]
+        link = (errno.ELOOP, errno.ENOTDIR)   # O_NOFOLLOW|O_DIRECTORY on a link: ELOOP or ENOTDIR depending on the system
+        for i, status in ((10, NOT_WRITABLE), (1, NOT_WRITABLE), (2, NOT_WRITABLE), (9, ABSENT)):
+            self.assertEqual(t[i]["status"], status, t[i])
+            self.assertIn(t[i]["error"], link, t[i])
+        self.assertEqual(t[3]["status"], READY)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+        p = self.h("presence")["targets"]
+        self.assertEqual((p[1]["status"], p[2]["status"], p[10]["status"]), (READY, READY, READY))
+
+    def test_extended_storage_never_uses_the_legacy_folder(self):
+        """1.4.2 review: only USB drives had a ps5steam folder before item 67. On extended storage a ps5steam folder is not
+        ours: the games root and the probe use ps5pcgamelauncher (created), the other folder stays untouched."""
+        internal, mnt = self.root / "data", self.root / "mnt"
+        internal.mkdir()
+        (mnt / "ext1" / "ps5steam" / "games").mkdir(parents=True)
+        t = self.refresh(internal, mnt)["targets"]
+        self.assertEqual(t[10]["status"], READY, t[10])
+        self.assertEqual(t[10]["games"], str(mnt / "ext1/ps5pcgamelauncher/games"))
+        self.assertEqual(sorted(p.name for p in (mnt / "ext1").iterdir()), ["ps5pcgamelauncher", "ps5steam"])
+        self.assertEqual(list((mnt / "ext1/ps5steam/games").iterdir()), [])
+        self.assertEqual(list((mnt / "ext1/ps5pcgamelauncher").iterdir()), [])
+
+    def test_extended_storage_reserve_and_default_choice(self):
+        GiB = 1 << 30
+        self.h("roots", self.root / "none", self.root / "none", 0)
+        self.h("refresh")
+        self.h("set", 10, READY, 100 * GiB)   # M.2
+        self.h("set", 1, READY, 60 * GiB)     # USB 1
+        self.assertEqual(self.h("usable", 10), {"usable": 100 * GiB, "reserve": 0})  # host build: no reserve by default
+        self.assertEqual(self.h("default", M2, 0)["rc"], 10)        # preferred M.2
+        self.assertEqual(self.h("default", 0, 0)["rc"], 10)         # internal absent -> most free space
+        self.assertEqual(self.h("find", M2)["index"], 10)
+        self.assertEqual(self.h("find", EXT0)["index"], 9)
+        self.h("ext-reserve", 50 * GiB)
+        self.assertEqual(self.h("usable", 10), {"usable": 50 * GiB, "reserve": 50 * GiB})
+        self.assertEqual(self.h("usable", 1), {"usable": 60 * GiB, "reserve": 0})       # USB: never a reserve
+        self.assertEqual(self.h("default", 0, 0)["rc"], 1)          # USB now has more usable space
+        self.assertEqual(self.h("default", M2, 55 * GiB)["rc"], 1)  # preferred M.2 too small with its reserve
+        self.assertEqual(self.h("default", M2, 61 * GiB), {"rc": -1, "errno": 28})
+        self.h("set", 10, READY, 10 * GiB)
+        self.assertEqual(self.h("usable", 10)["usable"], 0)         # never below zero
+        self.h("ext-reserve", 0)
 
     def test_concurrent_probes_do_not_report_false_errors(self):
         # Verifier regression: refresh (hot-plug thread) and storage_target_probe
@@ -414,6 +550,16 @@ class StorageTargetsTests(unittest.TestCase):
             self.assertLess(t["total"], 25 * 1024 * 1024)
             self.assertGreater(t["free"], 16 * 1024 * 1024)
             self.assertEqual([p.name for p in (usb / "usb0").iterdir() if not p.name.startswith(".fseventsd")], [])
+
+    def test_mounted_image_as_m2_is_ready_in_strict_mode(self):
+        """A real mount at <parent>/ext1 (strict mode, as on the console): READY; our folder is the only thing left."""
+        internal, mnt = self.root / "data", self.root / "mnt"
+        internal.mkdir()
+        mnt.mkdir()
+        with Image(self, self.root, mnt / "ext1", "ExFAT", "24m"):
+            t = self.refresh(internal, mnt, 1)["targets"][10]
+            self.assertEqual((t["status"], t["id"], t["fs"]), (READY, M2, FS_EXFAT), t)
+            self.assertEqual([p.name for p in (mnt / "ext1").iterdir() if not p.name.startswith((".fseventsd", "._"))], ["ps5pcgamelauncher"])  # ._: macOS metadata
 
     def test_read_only_exfat_and_fat32_images_are_rejected(self):
         internal, usb = self.root / "data", self.root / "mnt"

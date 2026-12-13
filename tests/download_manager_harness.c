@@ -35,6 +35,7 @@
  *   effective:<appid>              download_game_language without depots (the wanted language)
  * DM_GAME_LANGUAGE=<appid>:<index>[,...] = DownloadConfig.game_language (profile "Język gry" overrides).
  *   faults:<n>:<ms>:<MiB>          next n Job allocations fail, picked entries wait ms, internal-drive reserve
+ *   extreserve:<MiB>               reserve of the extended storage targets (/mnt/ext*, storage_targets_set_ext_reserve)
  *   slowread:<us>                  install_store reads sleep us first (slow disk)
  *   hashed                         chunks finish re-read (install.stage 18), finish runs, checkpoints (19)
  * Epic games (docs/EPIC_INSTALL.md):
@@ -327,6 +328,7 @@ int main(int argc,char **argv){
   if(!strcmp(cmd,"start"))start();
   else if(!strcmp(cmd,"testcfg"))download_manager_test_config(appid,(unsigned)strtoul(b,NULL,10),(unsigned)strtoul(c,NULL,10));
   else if(!strcmp(cmd,"faults")){download_manager_test_faults(appid,(unsigned)strtoul(b,NULL,10),(uint64_t)strtoull(c,NULL,10)<<20);printf("{\"cmd\":\"faults\"}\n");}
+  else if(!strcmp(cmd,"extreserve")){storage_targets_set_ext_reserve((uint64_t)strtoull(a,NULL,10)<<20);printf("{\"cmd\":\"extreserve\"}\n");}
   else if(!strcmp(cmd,"login"))login();
   else if(!strcmp(cmd,"signin"))signin();
   else if(!strcmp(cmd,"connect")){steam_test_connect_override("127.0.0.1",appid);printf("{\"cmd\":\"connect\"}\n");}

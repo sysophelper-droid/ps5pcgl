@@ -1641,6 +1641,8 @@ enum {
     I18N_STATE_TYPE_OTHER,   /* state.type.other */
     I18N_STATE_TYPE_TOOL,   /* state.type.tool */
     I18N_STATE_TYPE_UNKNOWN,   /* state.type.unknown */
+    I18N_STORAGE_EXT_EXTENDED,   /* storage.ext.extended */
+    I18N_STORAGE_EXT_M2,   /* storage.ext.m2 */
     I18N_SYS_ACCOUNT_CANCELLED,   /* sys.account.cancelled */
     I18N_SYS_ACCOUNT_CHECKING_CODE,   /* sys.account.checking_code */
     I18N_SYS_ACCOUNT_CONNECTED,   /* sys.account.connected */

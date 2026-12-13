@@ -13,6 +13,7 @@ we wszystkich trzech wariantach (payload, payload interaktywny, natywny).
 | --- | --- | --- | --- | --- |
 | 0 | `STORAGE_ID_INTERNAL` = 1 | `/data` | `/data/ps5pcgamelauncher/games` | „Pamięć wewnętrzna” |
 | 1–8 | `STORAGE_ID_USB(n)` = 16+n | `/mnt/usb0` … `/mnt/usb7` | `/mnt/usbN/ps5pcgamelauncher/games` | „USB 1” … „USB 8” |
+| 9–10 | `STORAGE_ID_EXT(n)` = 32+n | `/mnt/ext0` (pamięć rozszerzona USB), `/mnt/ext1` (M.2) | `/mnt/extN/ps5pcgamelauncher/games` | „Pamięć rozszerzona”, „Dysk SSD M.2” — [EXTENDED_STORAGE.md](EXTENDED_STORAGE.md) |
 
 Etykieta nigdy nie zawiera nazwy woluminu (może zawierać dane osobowe) ani ścieżki
 urządzenia. Id jest stałe dla gniazda montowania i służy do zapamiętania domyślnego
@@ -33,12 +34,14 @@ Dla każdego gniazda kolejno:
    inne → UNKNOWN (dopuszczone, reguły nazw exFAT i tak obowiązują wszędzie).
 5. `MNT_RDONLY` → `READ_ONLY` (`EROFS`).
 6. Test atomowego zapisu (`.ps5pcgl-probe`) w `<mount>/ps5pcgamelauncher` (dopóki istnieje tylko stary: `<mount>/ps5steam`), jeśli istnieje, lub w `<mount>`. Nośnik USB, który właśnie stał się gotowy, przechodzi najpierw `app_paths_rebrand_mount` (pozycja 67, `docs/REBRAND.md`):
-   `.ps5steam-probe.tmp` (`O_CREAT|O_EXCL|O_NOFOLLOW`, 512 B, `fsync`) → `rename` na
-   `.ps5steam-probe` → odczyt i porównanie → `unlink`. Pozostałość po awarii (zwykły plik)
-   jest usuwana; obcy wpis o tej nazwie (np. katalog) nie jest ruszany i daje
-   `NOT_WRITABLE`/`EEXIST`. Niepowodzenie → `NOT_WRITABLE` z `errno` (np. `/data` bez
+   od 1.4.2 `.ps5pcgl-probe-<pid>.tmp` (`openat` względem deskryptora folderu, `O_CREAT|O_EXCL|O_NOFOLLOW`, 512 B
+   treści unikalnej dla próby, `fsync`) → `rename` na `.ps5pcgl-probe-<pid>` → odczyt przez deskryptor i porównanie →
+   `unlink`. Gniazdo dysku otwierane bez podążania za dowiązaniem, folder aplikacji przez `openat(…, O_NOFOLLOW)` na tym
+   samym urządzeniu, dowiązane `games`/`presets` → `NOT_WRITABLE` (`docs/EXTENDED_STORAGE.md` sekcja 9). Pozostałość po
+   awarii (zwykły plik o starej stałej nazwie `.ps5pcgl-probe`/`.ps5steam-probe`) jest usuwana; obcy wpis o takiej nazwie
+   (np. katalog) nie jest ruszany i nie przeszkadza. Niepowodzenie → `NOT_WRITABLE` z `errno` (np. `/data` bez
    przyznania przez Lapy → `EACCES`/`EPERM`). Test jest serializowany mutexem: równoległe
-   `refresh` (wątek hot-plug) i `storage_target_probe` (menedżer pobierania) używałyby tej
+   `refresh` (wątek hot-plug) i `storage_target_probe` (menedżer pobierania) w jednym procesie używałyby tej
    samej nazwy pliku i wzajemnie go usuwały (fałszywe `NOT_WRITABLE`; poprawka weryfikatora).
 7. Ponowny odczyt wolnego miejsca → `READY`.
 
@@ -80,7 +83,7 @@ upcase exFAT obejmuje więcej znaków, więc kolizja w innym piśmie może nie z
 ## Diagnostyka
 
 Zdarzenie `storage.target` przy każdej zmianie gniazda w `refresh`:
-`result = gniazdo×100 + stan×10 + typ` (gniazdo 0 wewnętrzna, 1–8 USB; stan
+`result = gniazdo×100 + stan×10 + typ` (gniazdo 0 wewnętrzna, 1–8 USB, 9–10 `/mnt/ext0`–`/mnt/ext1`; stan
 `STORAGE_STATUS_*` 0–5; typ `STORAGE_FS_*` 0–3), `error` = wolne GiB (≤ 1 000 000) dla
 `READY`, w przeciwnym razie `errno`. Bez ścieżek, nazw woluminów i identyfikatorów.
 
@@ -97,7 +100,7 @@ gniazd USB. Ustawienia statyczne — tylko przed `refresh`, nie wielowątkowo.
 
 ## Decyzje
 
-- Pamięć rozszerzona PS5 (`/mnt/ext*`) poza zakresem (plan, decyzja użytkownika).
+- Pamięć rozszerzona PS5 (`/mnt/ext*`) od 1.4.2: [EXTENDED_STORAGE.md](EXTENDED_STORAGE.md) (wcześniej poza zakresem — brak możliwości testu).
 - FAT32 odrzucany jako cel gier (pliki > 4 GiB); NTFS PS5 nie montuje.
 - Korzeń prywatny aplikacji (`app_paths`, WP-F) nie jest tu używany: katalog gier na
   pamięci wewnętrznej to zawsze `/data/ps5pcgamelauncher/games` (DESIGN §2); bez przyznania `/data`
