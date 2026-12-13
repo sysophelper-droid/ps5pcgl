@@ -2489,6 +2489,10 @@ void ui_bridge_sync(UiBridge *b, const NetworkStatus *n, const UiViewRequest *r,
     if (b->ops.gog_status && b->ops.gog_command) { b->ops.gog_status(b->ops.context, &m->gog); m->gog.feature = UI_FEATURE_READY; }
     memset(&m->local, 0, sizeof(m->local));
     if (b->ops.local_status && b->ops.local_rescan) { b->ops.local_status(b->ops.context, &m->local); m->local.feature = UI_FEATURE_READY; }
+    if (b->ops.offline_rows) {
+        m->offline.feature = UI_FEATURE_READY;
+        m->offline.count = b->ops.offline_rows(b->ops.context,m->offline.rows,OFFLINE_INSTALL_MAX,&m->offline.scanning);
+    }
     /* "Dane gier": the search of NAV_META and the last change of a local game's data (one notice per finished change). */
     {
         uint32_t epoch = m->meta.job_epoch;
@@ -2756,10 +2760,10 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
         if (b->ops.action) (void)b->ops.action(b->ops.context, in, "");
         notice(b, UI_NOTICE_REFRESHING);
         return 0;
-    case UI_INTENT_INSTALL: case UI_INTENT_MOVE: case UI_INTENT_LOCAL_COPY: case UI_INTENT_LOCAL_MOVE: {
+    case UI_INTENT_OFFLINE_INSTALL: case UI_INTENT_INSTALL: case UI_INTENT_MOVE: case UI_INTENT_LOCAL_COPY: case UI_INTENT_LOCAL_MOVE: {
         /* GOG games: no installs before part B (UI_GOG_INSTALL_READY, docs/GOG.md). */
         if (!UI_GOG_INSTALL_READY && in->kind == UI_INTENT_INSTALL && GAME_ID_PROVIDER(in->appid) == PROVIDER_GOG) { notice(b, UI_NOTICE_GOG_SOON); return 1; }
-        int moving = in->kind != UI_INTENT_INSTALL;
+        int moving = in->kind != UI_INTENT_INSTALL && in->kind != UI_INTENT_OFFLINE_INSTALL;
         if ((in->kind == UI_INTENT_LOCAL_COPY || in->kind == UI_INTENT_LOCAL_MOVE) && GAME_ID_PROVIDER(in->appid) != PROVIDER_LOCAL) { errno = EINVAL; return -1; }
         const StorageTarget *t = b->targets_valid ? storage_targets_find(&b->targets, in->value) : NULL;
         if (!t || t->status != STORAGE_STATUS_READY) { notice(b, UI_NOTICE_NO_TARGET); return 1; }
@@ -2789,7 +2793,7 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
     case UI_INTENT_PAUSE: notice(b, UI_NOTICE_PAUSED); break;
     case UI_INTENT_RESUME: notice(b, UI_NOTICE_RESUMED); break;
     case UI_INTENT_CANCEL: notice(b, UI_NOTICE_CANCELLED); break;
-    case UI_INTENT_INSTALL: case UI_INTENT_UPDATE: case UI_INTENT_VERIFY: case UI_INTENT_MOVE: case UI_INTENT_UNINSTALL:
+    case UI_INTENT_OFFLINE_INSTALL: case UI_INTENT_INSTALL: case UI_INTENT_UPDATE: case UI_INTENT_VERIFY: case UI_INTENT_MOVE: case UI_INTENT_UNINSTALL:
         notice(b, UI_NOTICE_QUEUED); break;
     default: notice(b, UI_NOTICE_STARTED); break;
     }

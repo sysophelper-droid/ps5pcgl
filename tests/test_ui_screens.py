@@ -254,6 +254,12 @@ class UiScreensTests(unittest.TestCase):
         outside = {t for v in result["capture"] for t in v["literals"]}
         print(f"\ni18n capture (xx-long): {len(outside)} distinct texts outside the catalogue in {len(views)} views")
 
+    def test_offline_install_picker_shows_the_installer_size(self):
+        """Review L6: the target picker of an offline installer shows the {app} size of the scan's header pass (not the
+        installer's version); without it the "size unknown" text."""
+        result = self.run_harness("offline-size")
+        self.assertEqual((result["version_shown"], min(result["sized"], 1), min(result["unknown"], 1)), (0, 1, 1), result)
+
     def test_grid_is_virtualised_for_20000_entries(self):
         result = self.run_harness("virtual")
         self.assertEqual(result["ok"], 1)

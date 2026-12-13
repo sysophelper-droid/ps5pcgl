@@ -38,7 +38,7 @@ PAYLOAD_NETWORK_SOURCES = frozenset({
     # SteamStub (Mbed TLS AES), game profiles (private_store), console-local
     # TCP clients (net_platform: elfldr/Lapy, ShadowMountPlus, psfwd launcher),
     # the launch pipeline (all of the above).
-    "download_manager.c", "steamstub.c", "game_profile.c", "lapy_client.c", "smp_client.c", "psfwd_tile.c",
+    "download_manager.c", "offline_install.c", "inno_setup.c", "steamstub.c", "game_profile.c", "lapy_client.c", "smp_client.c", "psfwd_tile.c",
     "game_launch.c",
     # Legacy PhysX DLLs from the game's installer (docs/PHYSX.md): part of the launch pipeline, with libmspack.
     "physx_redist.c", "vc_redist.c", "cab_view.c", "dotnet_heap.c", "install_script.c", "gog_script.c", "d3dx_native.c",
@@ -59,7 +59,7 @@ PAYLOAD_NETWORK_SOURCES = frozenset({
     # provider.c (registry) and game_id.h have no network code and stay.
     "session_store.c", "provider_steam.c",
     # Local games (docs/LOCAL_GAMES.md): the id registry (private_store), the "Lokalne" worker and its provider.
-    "local_games.c", "local_library.c", "provider_local.c",
+    "local_games.c", "local_batch.c", "local_library.c", "provider_local.c",
     # Local games stage 2 and descriptions (docs/LOCAL_GAMES.md section 11): local-meta.bin (private_store), the copy/verify
     # work (Mbed TLS SHA-256) and the "Dane gier" worker (public store search over steam_transport).
     "local_meta.c", "local_manage.c", "game_meta.c",
@@ -72,7 +72,7 @@ PAYLOAD_NETWORK_SOURCES = frozenset({
     # GOG stage 2 (install/launch/cloud): the chunk CDN and secure links (steam_transport, steam_cdn), the install
     # orchestration (steam_cdn, content-system) and GOG Cloud (steam_tls, auth). gog_launch.c (facts file, command line,
     # registry fragment) and gog_playtime.c (queue; transport injected) have no network code and stay.
-    "gog_cdn.c", "gog_install.c", "gog_cloud.c",
+    "gog_cdn.c", "gog_install.c", "gog_task.c", "gog_cloud.c",
     # Interface language (docs/I18N.md): ui-lang.txt through private_store. i18n.c / i18n_plural.c / i18n_parse.c have no IO
     # and stay.
     "i18n_store.c",

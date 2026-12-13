@@ -20,7 +20,7 @@
 #define LOCAL_PE_PARSE_MAX 8u         /* best pre-scored candidates read by pe_parse */
 #define LOCAL_NAME_MAX CONTRACT_MAX_NAME_UTF8_BYTES
 #define LOCAL_REGISTRY_MAX 4096u      /* keys in local-ids.bin (numbers never return to the pool) */
-#define LOCAL_KEY_MAX 772u            /* "usb/" + folder name (<= 765 UTF-8 bytes) + NUL */
+#define LOCAL_KEY_MAX 788u            /* root key and folder name (<= 765 UTF-8 bytes) */
 #define LOCAL_REGISTRY_FILE "local-ids.bin"
 #define LOCAL_REGISTRY_FILE_MAX (4u*1024u*1024u)
 #define LOCAL_GAMES_DIR "Games"       /* folder on a USB drive, matched case-insensitively */

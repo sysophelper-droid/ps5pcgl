@@ -25,7 +25,12 @@ static int text_ok(const unsigned char *s,size_t n,size_t max,int empty_ok){
         if(!k||k>n-i||(k==1&&(c<0x20||c==0x7f)))return 0;for(size_t j=1;j<k;++j)if((s[i+j]&0xc0)!=0x80)return 0;
         if(k==2&&c<0xc2)return 0;i+=k;}
     return 1;}
-static int key_ok(const char *key){size_t n=strlen(key);return text_ok((const unsigned char *)key,n,LOCAL_KEY_MAX,0)&&(!strncmp(key,"data/",5)||!strncmp(key,"usb/",4));}
+static int key_ok(const char *key){
+    size_t n=strlen(key);if(!text_ok((const unsigned char *)key,n,LOCAL_KEY_MAX,0))return 0;
+    if(!strncmp(key,"data/",5)||!strncmp(key,"usb/",4))return 1;
+    const char *folder=!strncmp(key,"offline-data/",13)?key+13:!strncmp(key,"offline-usb/",12)?key+12:NULL;
+    return folder&&!storage_name_component_check(folder,strlen(folder));
+}
 void local_meta_free(LocalMeta *m){if(!m)return;if(m->entries){memset(m->entries,0,LOCAL_META_MAX*sizeof(*m->entries));memory_free(m->entries);}memset(m,0,sizeof(*m));}
 LocalMetaEntry *local_meta_find(LocalMeta *m,const char *key){
     if(!m||!key)return NULL;for(uint32_t i=0;i<m->count;++i)if(!storage_name_compare_fold(m->entries[i].key,key))return &m->entries[i];return NULL;}

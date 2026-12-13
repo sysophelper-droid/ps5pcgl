@@ -205,6 +205,11 @@ int download_enqueue_named(DownloadManager *d, uint32_t appid, int op, uint32_t 
     if (op == DL_OP_UNINSTALL) return download_enqueue_uninstall_ex(d, appid, flags);
     return download_enqueue_move(d, appid, dest);
 }
+int download_offline_refresh(DownloadManager *d){(void)d;return -1;}
+unsigned download_offline_rows(DownloadManager *d,OfflineRow *rows,unsigned cap,int *scanning){
+ (void)d;(void)rows;(void)cap;if(scanning)*scanning=0;return 0;
+}
+int download_enqueue_offline(DownloadManager *d,uint32_t source,uint32_t target){(void)d;(void)source;(void)target;return -1;}
 int download_enqueue_local(DownloadManager *d, uint32_t appid, int op, uint32_t target, const char *name) { (void)d; (void)op; (void)name; return record(C_MOVE, appid, target); }
 /* docs/GAME_DATA_CLEANUP.md: the purge flag of "Usuń grę i dane", the cleanup thread's scan / local registry / purge */
 static unsigned last_flags;

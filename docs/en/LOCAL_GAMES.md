@@ -505,3 +505,14 @@ search (number of results / −code), 5/6/7 automation (matched: kind / none: nu
 - A scan during a copy may briefly assign the copy a new number — `rekey` withdraws it (§11.4 item 5).
 - Downloading artwork and descriptions of matched games depends on public Steam addresses (no sign-in); automatically matched
   names may be in English — the player changes them with “Rename…”.
+
+## 12. Offline installers and launch scripts
+
+Games can also be installed from a matching `setup_*.exe` and `setup_*-N.bin` set in `gameinstall/` on an exFAT drive.
+See [Offline installers](OFFLINE_INSTALLERS.md) for details.
+
+A local game's profile can select a `.bat` or `.cmd`. If ranking finds no EXE, it can use the sole script in the game folder.
+The launcher recognises `cd`, `cd /d`, `start ""`, `start /d`, a plain EXE command with arguments, quoting, `%~dp0` in paths,
+`@echo off`, `rem` and `::`. A script the player selects without a working directory
+override starts in its own folder, as with a double click in Explorer. The program and working directory must stay inside the game folder. Script arguments precede
+profile arguments. Scripts with commands outside this grammar retain the previous launch behaviour and record a diagnostic code.

@@ -3201,3 +3201,17 @@ url.close = Kółko — zamknij (gra dalej czeka)
 
 @max = 95
 mod.launch.reason.saves = Nie można bezpiecznie użyć zapisów gry. Sprawdź migrację danych.
+
+# Instalatory offline z USB
+offline.title = Instalatory offline
+offline.install = Instalacja gry offline
+offline.scan = Skanuj USB ponownie
+offline.scanning = Szukanie instalatorów…
+offline.empty = Brak instalatorów w folderach gameinstall na USB
+offline.invalid = Nieprawidłowy lub ucięty instalator Inno Setup
+offline.version = Nieobsługiwany format Inno Setup
+offline.checksum = Błędna suma kontrolna instalatora
+offline.encrypted = Szyfrowane instalatory nie są obsługiwane
+offline.bzip2 = Kompresja bzip2 nie jest obsługiwana
+offline.limit = Instalator przekracza limity rozpakowania
+offline.extract = Rozpakowywanie plików gry…

@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
 import network_deps  # noqa: E402
 
-SOURCES = ['gog_install.c', 'gog_launch.c', 'gog_manifest.c', 'gog_json.c', 'gog_cdn.c', 'epic_manifest.c', 'epic_chunk.c', 'steam_cdn.c', 'steam_transport.c',
+SOURCES = ['gog_install.c', 'gog_task.c', 'gog_launch.c', 'gog_manifest.c', 'gog_json.c', 'gog_cdn.c', 'epic_manifest.c', 'epic_chunk.c', 'steam_cdn.c', 'steam_transport.c',
            'steam_crypto.c', 'steam_inflate.c', 'steam_lzma.c', 'steam_zstd.c', 'steam_wire.c', 'storage_targets.c', 'i18n.c', 'i18n_plural.c', 'memory_budget.c', 'net_platform.c', 'tls_platform.c', 'contract_json.c']
 ENV = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0', 'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'}
 GOG_ID = (2 << 28) | 5

@@ -495,3 +495,14 @@ wyszukiwanie (liczba wyników / −kod), 5/6/7 automat (dopasowano: rodzaj / bra
 - Skan w trakcie kopii może na chwilę nadać kopii nowy numer — `rekey` go wycofuje (§11.4 p. 5).
 - Pobieranie grafik i opisów dopasowanych gier zależy od publicznych adresów Steam (bez logowania); nazwy dopasowane
   automatycznie mogą być angielskie — gracz zmienia je „Zmień nazwę…”.
+
+## 12. Instalatory offline i skrypty startowe
+
+Gry można też zainstalować z pasującego zestawu `setup_*.exe` i plików `setup_*-N.bin` w folderze `gameinstall/` na dysku exFAT.
+Szczegóły opisuje [Instalatory offline](OFFLINE_INSTALLERS.md).
+
+W profilu gry lokalnej można wybrać `.bat` lub `.cmd`. Jeżeli ranking nie znajdzie programu EXE, może użyć jedynego skryptu.
+Launcher rozpoznaje `cd`, `cd /d`, `start ""`, `start /d`, prosty start EXE z argumentami, cudzysłowy, `%~dp0` w ścieżkach,
+`@echo off`, `rem` oraz `::`. Skrypt wybrany przez gracza bez własnego katalogu roboczego startuje w swoim folderze,
+jak po dwukrotnym kliknięciu w Eksploratorze. Program i katalog roboczy muszą leżeć w folderze gry. Scalenie argumentów odbywa się w kolejności
+skrypt, profil gry. Skrypty z poleceniami spoza tej gramatyki zachowują dotychczasowe zachowanie startu, z kodem diagnostycznym.

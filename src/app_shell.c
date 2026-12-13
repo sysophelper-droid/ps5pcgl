@@ -249,6 +249,11 @@ static void build_items(AppShell *s,const Navigation *n,const UiModel *m)
         }
         push(s,APP_ITEM_UPD_TEST,m->prefs.state==UI_PREFS_LOADED);
         if(y->restart_pending||y->version_mismatch)push(s,APP_ITEM_UPD_RESTART,!y->busy);   /* last: a later check never moves it under the focus */
+    }else if(n->view==NAV_CONTEXT&&s->menu_kind==APP_MENU_OFFLINE){
+        push(s,APP_ITEM_OFFLINE_SCAN,!m->offline.scanning);
+        if(m->offline.scanning||!m->offline.count)push(s,APP_ITEM_OFFLINE_STATUS,0);
+        else for(unsigned i=0;i<m->offline.count&&i<OFFLINE_INSTALL_MAX;++i)
+            push_at(s,APP_ITEM_OFFLINE_FILE,m->offline.rows[i].status==INNO_OK,i);
     }else if(n->view==NAV_CONTEXT&&s->menu_kind==APP_MENU_LIBRARY){
         if(appid){push(s,APP_ITEM_DETAILS,1);push_install_items(s,m,appid,0);push(s,APP_ITEM_FAVORITE,m->favorites_loaded);}
         /* From the Start carousel: only actions whose result Start shows (sort, tab and search change the hidden grid). */
@@ -258,7 +263,9 @@ static void build_items(AppShell *s,const Navigation *n,const UiModel *m)
         push(s,APP_ITEM_SEARCH,m->library==UI_LIBRARY_READY);
         if(m->query[0])push(s,APP_ITEM_CLEAR_SEARCH,1);
         push(s,APP_ITEM_REFRESH,1);
+        if(m->offline.feature==UI_FEATURE_READY)push(s,APP_ITEM_OFFLINE,1);
     }else if(n->view==NAV_SETTINGS){
+        if(m->offline.feature==UI_FEATURE_READY)push(s,APP_ITEM_OFFLINE,1);
         push(s,APP_ITEM_SET_START,1);
         push(s,APP_ITEM_SET_TARGET,m->prefs.state==UI_PREFS_LOADED&&m->storage_ready);
         push(s,APP_ITEM_SET_RENDERER,m->prefs.state==UI_PREFS_LOADED);
@@ -362,9 +369,24 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
         NO_TEXT /* APP_ITEM_PRESET_FILE: the file */,NO_TEXT /* APP_ITEM_PRESET_FILES_STATUS */,
         I18N_RUNTIME_FETCH_ROW,I18N_APP_UPDATE_ROW,I18N_RUNTIME_FETCH_ITEM_DOWNLOAD,I18N_RUNTIME_FETCH_ITEM_REPAIR,I18N_RUNTIME_FETCH_ITEM_CANCEL,
         I18N_APP_UPDATE_ITEM_CHECK,NO_TEXT /* APP_ITEM_UPD_INSTALL: "Zainstaluj X" */,NO_TEXT /* APP_ITEM_UPD_ROLLBACK: "Przywróć X" */,
-        I18N_APP_UPDATE_ITEM_CANCEL,I18N_APP_UPDATE_ITEM_TEST,I18N_APP_UPDATE_ITEM_RESTART,I18N_RUNTIME_FETCH_ITEM_DOWNLOAD};
+        I18N_APP_UPDATE_ITEM_CANCEL,I18N_APP_UPDATE_ITEM_TEST,I18N_APP_UPDATE_ITEM_RESTART,I18N_RUNTIME_FETCH_ITEM_DOWNLOAD,
+        I18N_OFFLINE_TITLE,I18N_OFFLINE_SCAN,NO_TEXT,NO_TEXT};
     _Static_assert(sizeof(labels)/sizeof(labels[0])==APP_ITEM_COUNT,"one label per item");
     const char *label=it->item<APP_ITEM_COUNT?tx(labels[it->item]):"";
+    if(m&&it->item==APP_ITEM_OFFLINE_STATUS)return tx(m->offline.scanning?I18N_OFFLINE_SCANNING:I18N_OFFLINE_EMPTY);
+    if(m&&it->item==APP_ITEM_OFFLINE_FILE&&it->index<m->offline.count&&it->index<OFFLINE_INSTALL_MAX){
+        const OfflineRow *r=&m->offline.rows[it->index];unsigned status=I18N_OFFLINE_INVALID;
+        switch(r->status){
+        case INNO_VERSION:status=I18N_OFFLINE_VERSION;break;
+        case INNO_CHECKSUM:status=I18N_OFFLINE_CHECKSUM;break;
+        case INNO_ENCRYPTED:status=I18N_OFFLINE_ENCRYPTED;break;
+        case INNO_BZIP2:status=I18N_OFFLINE_BZIP2;break;
+        case INNO_LIMIT:status=I18N_OFFLINE_LIMIT;break;
+        default:break;
+        }
+        if(value&&capacity)snprintf(value,capacity,"%s",r->status?tx(status):r->version);
+        return r->name;
+    }
     if(it->item==APP_ITEM_FAVORITE)label=i18n_text(game_favorite(m,s->game_appid)?I18N_SHELL_ITEM_FAVORITE_REMOVE:I18N_SHELL_ITEM_FAVORITE_ADD);
     if(it->item==APP_ITEM_CLOUD&&GAME_ID_PROVIDER(s->game_appid)!=PROVIDER_STEAM)label=ui_cloud_name(s->game_appid);   /* Epic / GOG Cloud of their games */
     if(it->item==APP_ITEM_CANCEL&&GAME_ID_PROVIDER(s->game_appid)==PROVIDER_LOCAL)label=i18n_text(I18N_SHELL_ITEM_CANCEL_OPERATION);   /* copy/move/removal */
@@ -611,7 +633,7 @@ int app_shell_runtime_needed(const UiModel *m)
 uint32_t app_shell_game(const AppShell *s,const Navigation *n)
 {
     if(!s||!n||!n->ui2)return 0;
-    if(n->view==NAV_GAME||n->view==NAV_INSTALL)return s->game_appid;
+    if(n->view==NAV_GAME||n->view==NAV_INSTALL)return s->offline_pick.id&&n->view==NAV_INSTALL?0:s->game_appid;
     if(n->view==NAV_CONFIRM&&(s->confirm_kind==APP_CONFIRM_UNINSTALL||s->confirm_kind==APP_CONFIRM_TILE_REMOVE||s->confirm_kind==APP_CONFIRM_SIGN_IN||
                               s->confirm_kind==APP_CONFIRM_WINDOWS_RESET))
         return s->confirm_appid?s->confirm_appid:s->game_appid;
@@ -1025,6 +1047,9 @@ static void system_gate(AppShell *s,Navigation *n,const UiModel *m,AppActions *a
     if(y->restart_pending&&!y->busy&&!y->restart_requested){s->confirm_kind=APP_CONFIRM_UPDATE_RESTART;s->confirm_appid=0;nav_open(n,NAV_CONFIRM);}
     else a->notice=y->restart_pending||y->restart_requested?UI_NOTICE_RESTART_REQUIRED:UI_NOTICE_BUSY;
 }
+static void open_offline(AppShell *s,Navigation *n,AppActions *a){
+    close_menu(n);open_menu(s,n,APP_MENU_OFFLINE,0);add_intent(a,UI_INTENT_OFFLINE_SCAN,0,0);
+}
 static void run_item(AppShell *s,Navigation *n,const NetworkStatus *net,const UiModel *m,int item,int enabled,AppActions *a)
 {
     uint32_t appid=s->game_appid;
@@ -1044,13 +1069,22 @@ static void run_item(AppShell *s,Navigation *n,const NetworkStatus *net,const Ui
         else if(app_shell_runtime_needed(m)){s->confirm_kind=APP_CONFIRM_RUNTIME;s->confirm_repair=0;s->confirm_appid=appid;nav_open(n,NAV_CONFIRM);}
         else add_intent(a,UI_INTENT_PLAY,appid,0);
         break;
+    case APP_ITEM_OFFLINE:open_offline(s,n,a);break;
+    case APP_ITEM_OFFLINE_SCAN:add_intent(a,UI_INTENT_OFFLINE_SCAN,0,0);break;
+    case APP_ITEM_OFFLINE_FILE:
+        if(m&&s->run_index<m->offline.count&&s->run_index<OFFLINE_INSTALL_MAX){
+            s->offline_pick=m->offline.rows[s->run_index];s->install_move=0;s->install_local=0;s->game_appid=0;
+            nav_open(n,NAV_INSTALL);add_intent(a,UI_INTENT_REFRESH_TARGETS,0,0);
+            for(unsigned i=0;i<m->target_count&&i<UI_TARGET_MAX;++i)if(m->targets[i].is_default)nav_focus(n,i);
+        }
+        break;
     case APP_ITEM_INSTALL:
-        close_menu(n);s->install_move=0;s->install_local=0;s->game_appid=appid;nav_open(n,NAV_INSTALL);
+        s->offline_pick.id=0;close_menu(n);s->install_move=0;s->install_local=0;s->game_appid=appid;nav_open(n,NAV_INSTALL);
         /* The dialog starts on the default drive (settings or most free space). */
         for(uint32_t i=0;m&&n->view==NAV_INSTALL&&i<m->target_count&&i<UI_TARGET_MAX;++i)if(m->targets[i].is_default)nav_focus(n,i);
         break;
     case APP_ITEM_MOVE:
-        close_menu(n);s->install_move=1;s->install_local=0;s->game_appid=appid;nav_open(n,NAV_INSTALL);
+        s->offline_pick.id=0;close_menu(n);s->install_move=1;s->install_local=0;s->game_appid=appid;nav_open(n,NAV_INSTALL);
         /* The dialog starts on the first drive the game can move to (never its current one). */
         for(uint32_t i=0;m&&n->view==NAV_INSTALL&&i<m->target_count&&i<UI_TARGET_MAX;++i)
             if(m->targets[i].id!=m->detail.target_id&&m->targets[i].status==0){nav_focus(n,i);break;}
@@ -1111,7 +1145,7 @@ static void run_item(AppShell *s,Navigation *n,const NetworkStatus *net,const Ui
     case APP_ITEM_META_UNMATCH:add_intent(a,UI_INTENT_META_UNMATCH,appid,0);close_menu(n);break;
     case APP_ITEM_LOCAL_COPY:add_intent(a,UI_INTENT_LOCAL_COPY,appid,STORAGE_ID_INTERNAL);close_menu(n);break;
     case APP_ITEM_LOCAL_MOVE:
-        close_menu(n);s->install_move=1;s->install_local=1;s->game_appid=appid;nav_open(n,NAV_INSTALL);
+        s->offline_pick.id=0;close_menu(n);s->install_move=1;s->install_local=1;s->game_appid=appid;nav_open(n,NAV_INSTALL);
         for(uint32_t i=0;m&&n->view==NAV_INSTALL&&i<m->target_count&&i<UI_TARGET_MAX;++i)
             if(m->targets[i].id!=m->detail.target_id&&m->targets[i].status==0){nav_focus(n,i);break;}
         break;
@@ -1181,6 +1215,7 @@ static void settings_item(AppShell *s,Navigation *n,const UiModel *m,int item,in
     if(!enabled){if(!dir)a->notice=UI_NOTICE_UNAVAILABLE;return;}
     int step=dir<0?-1:1;
     switch(item){
+    case APP_ITEM_OFFLINE:if(!dir)open_offline(s,n,a);break;
     case APP_ITEM_SET_START:a->settings_tile=step;break;
     case APP_ITEM_SET_TARGET:{
         /* Automatycznie, then every drive that is ready, in list order. */
@@ -1560,7 +1595,8 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
     int settings_dialog=(n->view==NAV_TEXT&&(s->text_field==UI_PTEXT_SGDB_KEY||s->text_field==UI_PTEXT_EPIC_CODE||s->text_field==UI_PTEXT_GOG_CODE))||
                         (n->view==NAV_CONFIRM&&(s->confirm_kind==APP_CONFIRM_EPIC_LOGOUT||s->confirm_kind==APP_CONFIRM_CLEAR_CACHE||s->confirm_kind==APP_CONFIRM_DATA_CLEAN||
                                                 s->confirm_kind==APP_CONFIRM_SIGN_IN||s->confirm_kind==APP_CONFIRM_GOG_LOGOUT||APP_CONFIRM_IS_SYSTEM(s->confirm_kind)))||
-                        (n->view==NAV_CONTEXT&&APP_MENU_IS_SYSTEM(s->menu_kind));
+                        (n->view==NAV_CONTEXT&&(APP_MENU_IS_SYSTEM(s->menu_kind)||s->menu_kind==APP_MENU_OFFLINE))||
+                        (n->view==NAV_INSTALL&&s->offline_pick.id)||(n->view==NAV_CONFIRM&&s->confirm_kind==APP_CONFIRM_CANCEL&&OFFLINE_JOB_ID(s->confirm_appid));
     if(!signed_in&&game_view(n->view)&&!settings_dialog){
         for(unsigned guard=0;guard<NAV_HISTORY_LIMIT+1&&game_view(n->view);++guard)nav_back(n);
         s->confirm_kind=APP_CONFIRM_NONE;
@@ -1643,6 +1679,7 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
                 if(t->status!=0)a->notice=UI_NOTICE_NO_TARGET;
                 else if(s->install_move&&same)a->notice=UI_NOTICE_SAME_TARGET;
                 else if(need&&t->free_bytes<need+64ull*1024ull*1024ull)a->notice=UI_NOTICE_NO_SPACE;
+                else if(s->offline_pick.id){add_intent(a,UI_INTENT_OFFLINE_INSTALL,s->offline_pick.id,t->id);nav_back(n);}
                 else{add_intent(a,s->install_local?UI_INTENT_LOCAL_MOVE:s->install_move?UI_INTENT_MOVE:UI_INTENT_INSTALL,s->game_appid,t->id);nav_back(n);}
             }
         }else if(b->view==NAV_CONFIRM&&n->view==NAV_CONFIRM&&s->confirm_kind==APP_CONFIRM_DATA_CLEAN&&b->exit_choice==1&&
@@ -1679,7 +1716,8 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
             if(b->exit_choice<app_shell_meta_rows(s,m)){add_intent(a,UI_INTENT_META_PICK,s->game_appid,b->exit_choice);nav_back(n);}
             else if(m->meta.state==UI_META_READY||m->meta.state==UI_META_FAILED)open_text(s,n,UI_PTEXT_LOCAL_QUERY,m->meta.query,UI_META_QUERY_BYTES-1u);
         }else if(b->view==NAV_DOWNLOADS&&n->view==NAV_DOWNLOADS){
-            if(b->exit_choice<m->download_count&&b->exit_choice<UI_DOWNLOAD_MAX&&signed_in)open_game(s,n,m->downloads[b->exit_choice].appid);
+            if(b->exit_choice<m->download_count&&b->exit_choice<UI_DOWNLOAD_MAX&&signed_in&&!OFFLINE_JOB_ID(m->downloads[b->exit_choice].appid))
+                open_game(s,n,m->downloads[b->exit_choice].appid);
         }
     }
     /* ---- other buttons (DESIGN_E_G section 4 button map) ---- */
@@ -1750,6 +1788,7 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
     if(n->view!=NAV_CONFIRM&&b->view==NAV_CONFIRM)s->confirm_kind=APP_CONFIRM_NONE;
     /* ---- leaving the WP-J2 screens ---- */
     /* L3: circle in a preset sub-menu goes back to the list ("Moje presety"), not to the hub. */
+    if(b->view==NAV_INSTALL&&n->view!=NAV_INSTALL)s->offline_pick.id=0;
     if(b->view==NAV_CONTEXT&&APP_MENU_IS_PRESET(s->menu_kind)&&s->menu_kind!=APP_MENU_PRESETS&&n->view==NAV_GAME_PROFILE&&n->depth<b->depth){
         s->menu_kind=APP_MENU_PRESETS;nav_open(n,NAV_CONTEXT);if(n->view==NAV_CONTEXT)nav_focus(n,0);}
     /* "Moje presety" menus, their keyboard and their delete question belong to "Profil gry": the editor stays open. */

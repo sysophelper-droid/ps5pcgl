@@ -178,6 +178,7 @@ typedef struct {
     char install_dir[512];          /* POSIX game folder (/data/..., /mnt/usbN/... or /mnt/extN/...) */
     char executable[260];           /* relative to install_dir, '/' or '\\' */
     char working_dir[260];          /* relative to install_dir, "" = folder of the executable */
+    uint8_t working_dir_root;       /* use install_dir itself */
     char arguments[513];
     char extra_dll_overrides[257];  /* appended after the graphics table, WINEDLLOVERRIDES syntax */
     uint8_t arch;                   /* 32 or 64 */
