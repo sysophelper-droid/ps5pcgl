@@ -32,8 +32,9 @@ Since 2026-11-02 the app has a **version number** next to the build ID. The firs
   ([PACKAGING.md](PACKAGING.md)).
 - **The `PROGRESS.md` journal:** a deployment gives the version and the build (e.g. “1.0.0 / `a44672558143`”).
 
-The PS5 startup notification stays unchanged (“PS5 PC Game Launcher: ELF dziala! Build …”) — tools and tests recognize this
-fixed text.
+The app's startup notification (since 1.2.20) shows “PS5 PC Game Launcher v<version>” and, when the private runtime is
+selected, a second line “Runtime <runtime version>”. The fixed marker “PS5 PC Game Launcher: ELF dziala! Build …” stays only in
+the ELF file (tools and tests look for it there) and in the console payloads' notifications (installer, updater, repair).
 
 ## 3. Releasing a new version
 

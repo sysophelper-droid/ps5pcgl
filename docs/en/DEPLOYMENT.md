@@ -61,7 +61,7 @@ is unchanged (the same tile, the same `/data` grant). Order (each step with cons
 3. **First start from the tile = migration** (before any worker thread; no game may be running then — on the PS5
    starting the application closes the runtime anyway). Expected in the logs (`make capture` / the update log capture):
    `rebrand.stage 3` (migration), `10` (runtime moved), `20`/`21` (number of profiles/registries), `runtime.stage 101`,
-   field `app` = `ps5pcgamelauncher`, the notification “PS5 PC Game Launcher: ELF dziala! Build …”.
+   field `app` = `ps5pcgamelauncher`, the notification “PS5 PC Game Launcher v<version>” (up to 1.2.19: “… ELF dziala! Build …”).
    `rebrand.stage 91` = rename failed: the application runs on the old folder and will retry at the next start;
    `90` = both folders exist (nothing touched, the new one is used; the startup notification says so).
 4. **Check:** Steam library without QR, Epic account without logging in, installed games visible and “Installed”,

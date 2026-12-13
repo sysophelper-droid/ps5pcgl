@@ -61,7 +61,7 @@ bez zmian (ten sam kafelek, to samo przyznanie `/data`). Kolejność (każdy kro
 3. **Pierwszy start z kafelka = migracja** (przed jakimkolwiek wątkiem roboczym; gra nie może wtedy działać — na PS5
    start aplikacji i tak zamyka runtime). W logach (`make capture` / zbiór logów aktualizacji) oczekiwane:
    `rebrand.stage 3` (migracja), `10` (runtime przeniesiony), `20`/`21` (liczba profili/rejestrów), `runtime.stage 101`,
-   pole `app` = `ps5pcgamelauncher`, powiadomienie „PS5 PC Game Launcher: ELF dziala! Build …”.
+   pole `app` = `ps5pcgamelauncher`, powiadomienie „PS5 PC Game Launcher v<wersja>” (do 1.2.19: „… ELF dziala! Build …”).
    `rebrand.stage 91` = zmiana nazwy nieudana: aplikacja działa na starym katalogu i ponowi przy następnym starcie;
    `90` = oba katalogi istnieją (nic nie ruszone, używany nowy; powiadomienie startowe o tym mówi).
 4. **Sprawdzenie:** biblioteka Steam bez QR, konto Epic bez logowania, zainstalowane gry widoczne i „Zainstalowano”,

@@ -116,4 +116,27 @@ int psfwd_launcher_launch(const LocalNetOps *net,const char *target,int argc,con
 /* Our existing tiles get the current verified forwarder program (eboot.bin, libc.prx); template_dir NULL = <app0>/psfwd.
  * 0 (updated = tiles changed) or -1 errno. */
 int psfwd_tile_refresh(const char *template_dir,unsigned *updated);
+
+/* ---- tile remover payload (console/tile_remover_payload.c) ------------------------------
+ * ShadowMountPlus refuses games/uninstall while a title runs (the app always is one). The app sends the remover to
+ * elfldr; it serves one request on 127.0.0.1:PSFWD_REMOVER_PORT: request {u32 magic, u32 version 1, char title[9],
+ * pad}, reply {u32 magic, u32 version 1, u32 stage, u32 code}. Only an ID of our tile range whose folder is gone. */
+#define PSFWD_REMOVER_PORT 10196u
+#define PSFWD_REMOVER_MAGIC 0x31524D54u   /* "TMR1" */
+#define PSFWD_REMOVER_REQUEST_SIZE 24u
+#define PSFWD_REMOVER_REPLY_SIZE 16u
+#define PSFWD_REMOVER_ELF_LIMIT (256u*1024u)
+enum {PSFWD_REMOVER_DONE=0,PSFWD_REMOVER_BAD_REQUEST=1,PSFWD_REMOVER_FOLDER_PRESENT=2,PSFWD_REMOVER_INIT_FAILED=3,
+      PSFWD_REMOVER_REFUSED=4,PSFWD_REMOVER_NO_PAYLOAD=5,PSFWD_REMOVER_NO_REPLY=6};
+/* Same IDs as the tile allocator: PPSA99200-99899 without the reserved ones in that range (tests compare). */
+static inline int psfwd_remover_title_ok(const char *t)
+{
+    unsigned v=0;
+    if(!t||t[0]!='P'||t[1]!='P'||t[2]!='S'||t[3]!='A') return 0;
+    for(unsigned i=4;i<9;++i){if(t[i]<'0'||t[i]>'9') return 0;v=v*10+(unsigned)(t[i]-'0');}
+    return !t[9]&&v>=PSFWD_FIRST_ID&&v<=PSFWD_LAST_ID&&v!=99203u&&v!=99764u&&v!=99587u;
+}
+/* Unregister a retired tile ID through the remover (embedded in the native app; elsewhere PSFWD_REMOVER_NO_PAYLOAD).
+ * 0 accepted (asynchronous), -1 with stage and code set. */
+int psfwd_tile_unregister(const LocalNetOps *net,const char *title_id,uint32_t *stage,uint32_t *code);
 #endif

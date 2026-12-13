@@ -111,6 +111,13 @@ int main(int argc,char **argv)
         return 0;
     }
     if(!strcmp(c,"titles")) {for(int i=2;i<argc;++i) printf("%s%d%d%d",i>2?" ":"",psfwd_title_valid(argv[i]),psfwd_title_reserved(argv[i]),smp_title_allowed(argv[i]));printf("\n");return 0;}
+    if(!strcmp(c,"remover-titles")) {   /* psfwd_remover_title_ok == the tile allocator's IDs, over PPSA99000-99999 */
+        unsigned bad=0,ok=0;char t[16];
+        for(unsigned v=99000;v<=99999;++v){snprintf(t,sizeof(t),"PPSA%05u",v);int want=v>=PSFWD_FIRST_ID&&v<=PSFWD_LAST_ID&&!psfwd_title_reserved(t);
+            if(psfwd_remover_title_ok(t)!=want) ++bad;ok+=(unsigned)want;}
+        bad+=(unsigned)psfwd_remover_title_ok("PPSA992000")+(unsigned)psfwd_remover_title_ok("CUSA99200")+(unsigned)psfwd_remover_title_ok(NULL);
+        uint32_t st=9,cd=9;int rc=psfwd_tile_unregister(local_net_default(),"PPSA99200",&st,&cd),e=errno;
+        printf("{\"mismatch\":%u,\"allowed\":%u,\"rc\":%d,\"errno\":%d,\"stage\":%u}\n",bad,ok,rc,e,st);return 0;}
     if(!strcmp(c,"forwarder")&&argc>=3) {char out[2048];size_t n=0;int rc=psfwd_forwarder_json((uint32_t)strtoul(argv[2],NULL,10),out,sizeof(out),&n);if(!rc)fwrite(out,1,n,stdout);return rc?1:0;}
     if(!strcmp(c,"param")&&argc>=4) {char out[4096];size_t n=0;int rc=psfwd_param_json(argv[2],argv[3],out,sizeof(out),&n);if(!rc)fwrite(out,1,n,stdout);return rc?1:0;}
     if(!strcmp(c,"icon")&&argc>=5) {

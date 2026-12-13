@@ -8,7 +8,7 @@
 
 Kolumna „Testy” to pliki `tests/test_*.py`, które wymieniają nazwę pliku `.c` (najpierw własne `test_<moduł>*`, najwyżej 4, reszta jako „+N innych”); „Zależności” to nagłówki projektu (bez `.h`) dołączane przez `#include "…"` (bez własnego nagłówka i bez `third_party/`).
 
-Moduły: 155.
+Moduły: 156.
 
 ## Platforma i rdzeń
 
@@ -21,7 +21,7 @@ Moduły: 155.
 | [`src/input_ps5.c`](../src/input_ps5.c) | Wejście DualSense przez scePad mapowane na przyciski nawigacji | `input_ps5.h` | diagnostics | `test_navigation` |
 | [`src/lan_paste.c`](../src/lan_paste.c) | Jednorazowa strona w sieci lokalnej do wklejenia kodu logowania z telefonu | `lan_paste.h` | i18n, memory_budget, net_platform | `test_lan_paste`, `test_epic_only_stack`, `test_gog_account`, `test_provider_contract` (+1 innych) |
 | [`src/lapy_client.c`](../src/lapy_client.c) | Klient podniesienia uprawnień Lapy (jednorazowy pomocnik elfldr przez lokalny TCP) | `lapy_client.h` | diagnostics, memory_budget, net_platform, runtime_prospero | `test_lapy_client`, `test_epic_only_stack`, `test_game_launch`, `test_ps5_build` (+1 innych) |
-| [`src/main.c`](../src/main.c) | Punkt wejścia payloadu: kolejność startu, magazyny, wątki i pętla klatek | — | app_paths, build_info, diagnostics, download_manager, i18n_store, input_keyboard, lapy_client, memory_budget, net_platform, psfwd_tile, runtime_launch, ui_bridge, video_ps5 | `test_main_startup`, `test_diagnostics`, `test_docs_parity`, `test_draw_vk` (+2 innych) |
+| [`src/main.c`](../src/main.c) | Punkt wejścia payloadu: kolejność startu, magazyny, wątki i pętla klatek | — | app_paths, build_info, diagnostics, download_manager, i18n_store, input_keyboard, lapy_client, memory_budget, net_platform, psfwd_tile, runtime_launch, runtime_prospero, ui_bridge, video_ps5 | `test_main_startup`, `test_diagnostics`, `test_docs_parity`, `test_draw_vk` (+3 innych) |
 | [`src/memory_budget.c`](../src/memory_budget.c) | Zarządzany budżet pamięci (64-512 MiB) dla dużych buforów mapowanych | `memory_budget.h` | diagnostics | `test_app_paths`, `test_cef_proxy`, `test_contract`, `test_cover_cache` (+75 innych) |
 | [`src/native_lifecycle.c`](../src/native_lifecycle.c) | Natywne zamknięcie aplikacji przez powłokę systemu (sceSystemServiceLoadExec) | — | app_paths, build_info, diagnostics, memory_budget | `test_draw_vk` |
 | [`src/net_platform.c`](../src/net_platform.c) | Natywne gniazda libSceNet, nieblokujące IO i DNS | `net_platform.h` | — | `test_contract`, `test_cover_choice`, `test_download_manager`, `test_entropy` (+28 innych) |
@@ -164,7 +164,7 @@ Moduły: 155.
 | [`src/pe_image.c`](../src/pe_image.c) | Ograniczony czytnik PE32/PE32+: sekcje, importy, TLS, CLR, wskazówki grafiki | `pe_image.h` | — | `test_pe_image`, `test_cef_proxy`, `test_d3dx_native`, `test_epic_only_stack` (+9 innych) |
 | [`src/physx_redist.c`](../src/physx_redist.c) | Biblioteki PhysX System Software z instalatora gry | `physx_redist.h` | cab_view, memory_budget | `test_physx_redist`, `test_epic_only_stack`, `test_game_launch`, `test_msi_package` |
 | [`src/prefix_reset.c`](../src/prefix_reset.c) | Resetuj Windows: nowy prefiks Wine dla gry z zachowaniem danych gracza | `prefix_reset.h` | app_paths, memory_budget | `test_prefix_reset`, `test_epic_only_stack`, `test_game_launch` |
-| [`src/psfwd_tile.c`](../src/psfwd_tile.c) | Kafelki Home gier w formacie PS5 Forwarder i klient payloadu launchera | `psfwd_tile.h` | app_paths, diagnostics, game_id, memory_budget, runtime_prospero | `test_psfwd_tile`, `test_psfwd_tile_removal`, `test_epic_only_stack`, `test_game_launch` (+1 innych) |
+| [`src/psfwd_tile.c`](../src/psfwd_tile.c) | Kafelki Home gier w formacie PS5 Forwarder i klient payloadu launchera | `psfwd_tile.h` | app_paths, diagnostics, game_id, memory_budget, runtime_prospero, tile_remover_elf | `test_psfwd_tile`, `test_psfwd_tile_removal`, `test_epic_only_stack`, `test_game_launch` (+1 innych) |
 | [`src/redist_install.c`](../src/redist_install.c) | Redystrybucje ze skryptów instalacyjnych instalowane w prefiksie bez ich instalatorów | `redist_install.h` | burn_bundle, memory_budget, msi_package, physx_redist, runtime_prospero, steam_vdf | `test_epic_only_stack`, `test_game_launch`, `test_msi_package` |
 | [`src/redist_pool.c`](../src/redist_pool.c) | Wspólna pula bibliotek redystrybucyjnych Visual C++/MFC i PhysX | `redist_pool.h` | — | `test_epic_only_stack`, `test_game_launch`, `test_runtime19_app`, `test_vc_redist` |
 | [`src/runtime_launch.c`](../src/runtime_launch.c) | Host Wine przez LoadExec lub osobny tytuł, dziennik startu i odzyskiwanie sesji | `runtime_launch.h` | app_paths, diagnostics, game_id, lapy_client, memory_budget, psfwd_tile, runtime_prospero | `test_runtime_launch`, `test_epic_only_stack`, `test_game_launch`, `test_gog_only_stack` (+3 innych) |
@@ -231,6 +231,7 @@ Moduły: 155.
 | [`console/repair_screen.c`](../console/repair_screen.c) | Payload naprawy: poprawia uprawnienia po porównaniu bajt po bajcie | — | build_info, console_lang, diagnostics, install_data | `test_installer` |
 | [`console/reregister_screen.c`](../console/reregister_screen.c) | Ponowna rejestracja kafelka Home po rebrandingu | — | build_info, console_lang, diagnostics, reregister_data | `test_reregister` |
 | [`console/steam_probe.c`](../console/steam_probe.c) | Payload sondy transportu Steam CM (start sesji QR) | — | build_info, diagnostics, memory_budget, net_platform, qr_code, steam_cm | — |
+| [`console/tile_remover_payload.c`](../console/tile_remover_payload.c) | Jednorazowy payload wyrejestrowujący usunięty kafelek Home | — | psfwd_tile | — |
 | [`console/update_screen.c`](../console/update_screen.c) | Payload aktualizatora: zweryfikowana podmiana znanego pakietu | — | build_info, console_lang, diagnostics, update_data | `test_pkg_build`, `test_update` |
 
 ## Własne DLL Windows (pe_helpers/)

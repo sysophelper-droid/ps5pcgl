@@ -1592,7 +1592,7 @@ class GameLaunchTests(unittest.TestCase):
         (old / save).parent.mkdir(parents=True)
         (old / save).write_bytes(b'progress')
         new = self.private / 'prospero'
-        for origin, target in [(0, 'return=PPSA99587'), (1, 'exit=1')]:
+        for origin, target in [(0, 'return=PPSA99587'), (1, 'return=PPSA99587')]:   # tile games return to the app (1.2.18)
             r = self.run_launch('start', origin=origin)
             self.assertEqual(r['prepare']['version'], '0.2.0-ps5steam.36', r)
             self.assertEqual((r['start']['method'], r['start']['error'], r['launches']), (4, E['REFUSED'], 1))

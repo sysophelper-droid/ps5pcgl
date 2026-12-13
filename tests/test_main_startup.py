@@ -69,6 +69,17 @@ class MainStartupTests(unittest.TestCase):
         self.assertTrue((legacy / 'settings.bin').is_file())
         self.assertFalse(any(data.iterdir()) if data.exists() else False)
 
+    def test_notification_shows_name_and_version_only(self):
+        # 2026-12-13: "PS5 PC Game Launcher v<version>" (+ "Runtime <version>" with the private runtime), no build marker.
+        r, _, _, _ = self.run_startup('payload', 'ok')
+        self.assertEqual(r['notification'], 'PS5 PC Game Launcher v0.0.0-dev')
+        r, _, _, _ = self.run_startup('native', 'ok')
+        self.assertTrue(r['notification'].startswith('PS5 PC Game Launcher v0.0.0-dev'), r['notification'])
+        self.assertNotIn('ELF', r['notification'])
+        source = (ROOT / 'src/main.c').read_text()
+        self.assertIn('"\\nRuntime " PS5PCGL_PRIVATE_RUNTIME_VERSION', source)
+        self.assertIn('static volatile const char marker[] = "PS5 PC Game Launcher: ELF dziala! Build "', source)
+
     def test_payload_first_start_creates_the_legacy_root_0700(self):
         r, legacy, _, _ = self.run_startup('payload', 'ok', legacy_store=False)
         self.assertEqual(r['root_at_video'], str(legacy))

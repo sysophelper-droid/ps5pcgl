@@ -422,6 +422,15 @@ int psfwd_tile_install(const PsfwdTileSpec *spec,const char *template_dir,const 
     }
     return 0;
 }
+/* SMP refuses games/uninstall while a title runs (always, for the app): the remover payload unregisters the ID. */
+static int unregister_refused(const SmpClient *smp,const char *id,SmpResult *s)
+{
+    uint32_t stage=PSFWD_REMOVER_NO_PAYLOAD,code=0;
+    if(s->stage!=SMP_STAGE_REFUSED||!smp->net) return -1;
+    int rc=psfwd_tile_unregister(smp->net,id,&stage,&code);
+    if(rc){diag_emit(DIAG_RUNTIME_FAILED,718,(int)(stage*1000u+(code&0xfffu)));return -1;}
+    diag_emit(DIAG_RUNTIME_STAGE,717,0);return 0;
+}
 int psfwd_tile_remove(uint32_t appid,const SmpClient *smp,PsfwdTileReport *report)
 {
     PsfwdTileReport local;PsfwdTileReport *r=report?report:&local;memset(r,0,sizeof(*r));r->smp_state=-1;
@@ -440,7 +449,7 @@ int psfwd_tile_remove(uint32_t appid,const SmpClient *smp,PsfwdTileReport *repor
     if(smp) {
         SmpResult s;
         (void)smp_remove_source(smp,r->title_id,&s);
-        int ok=!smp_uninstall(smp,r->title_id,&s);
+        int ok=!smp_uninstall(smp,r->title_id,&s)||!unregister_refused(smp,r->title_id,&s);
         r->smp_state=ok?SMP_STAGE_DONE:s.stage;r->smp_code=s.code;
     }
     if(removed) {diag_emit(DIAG_RUNTIME_FAILED,713,remove_error);errno=remove_error;return -1;}
@@ -575,7 +584,7 @@ int psfwd_tile_remove_user(uint32_t appid,const SmpClient *smp,PsfwdTileReport *
     memcpy(r->title_id,recorded,10);
     SmpResult s;
     (void)smp_remove_source(smp,recorded,&s);
-    int ok=!smp_uninstall(smp,recorded,&s);
+    int ok=!smp_uninstall(smp,recorded,&s)||!unregister_refused(smp,recorded,&s);
     r->smp_state=ok?SMP_STAGE_DONE:s.stage;r->smp_code=s.code;
     diag_emit(DIAG_RUNTIME_STAGE,711,r->smp_state);
     return 0;
@@ -584,6 +593,35 @@ int psfwd_tile_remove_user(uint32_t appid,const SmpClient *smp,PsfwdTileReport *
 /* ---- launcher payload ---------------------------------------------------------------- */
 static void le32(unsigned char *p,uint32_t v){p[0]=(unsigned char)v;p[1]=(unsigned char)(v>>8);p[2]=(unsigned char)(v>>16);p[3]=(unsigned char)(v>>24);}
 static uint32_t rd32(const unsigned char *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
+/* ---- tile remover payload ---------------------------------------------------------------- */
+#if defined(PS5PCGL_NATIVE_APP)&&__has_include("tile_remover_elf.h")
+#include "tile_remover_elf.h"
+static const unsigned char *remover_elf(size_t *size){*size=sizeof(tile_remover_elf);return tile_remover_elf;}
+#else
+static const unsigned char *remover_elf(size_t *size){*size=0;return NULL;}
+#endif
+int psfwd_tile_unregister(const LocalNetOps *net,const char *title_id,uint32_t *stage,uint32_t *code)
+{
+    uint32_t st_local,code_local;uint32_t *st=stage?stage:&st_local,*cd=code?code:&code_local;*st=PSFWD_REMOVER_BAD_REQUEST;*cd=0;
+    if(!net||!psfwd_remover_title_ok(title_id)){errno=EINVAL;return -1;}
+    size_t size=0;const unsigned char *elf=remover_elf(&size);
+    if(!elf||!size||size>PSFWD_REMOVER_ELF_LIMIT){*st=PSFWD_REMOVER_NO_PAYLOAD;errno=ENOSYS;return -1;}
+    *st=PSFWD_REMOVER_NO_PAYLOAD;
+    if(elfldr_send_payload(net,elf,size,3000)) return -1;
+    int fd=-1;
+    for(unsigned waited=0;fd<0&&waited<=3000;waited+=100){fd=net->connect(net->context,PSFWD_REMOVER_PORT,500);if(fd<0) net->sleep_ms(net->context,100);}
+    *st=PSFWD_REMOVER_NO_REPLY;
+    if(fd<0){errno=ECONNREFUSED;return -1;}
+    unsigned char request[PSFWD_REMOVER_REQUEST_SIZE]={0},answer[PSFWD_REMOVER_REPLY_SIZE];
+    le32(request,PSFWD_REMOVER_MAGIC);le32(request+4,1);memcpy(request+8,title_id,9);
+    int rc=-1;
+    if(!net->send(net->context,fd,request,sizeof(request),3000)&&!local_net_recv_all(net,fd,answer,sizeof(answer),10000)
+       &&rd32(answer)==PSFWD_REMOVER_MAGIC&&rd32(answer+4)==1) {*st=rd32(answer+8);*cd=rd32(answer+12);rc=*st==PSFWD_REMOVER_DONE?0:-1;}
+    net->close(net->context,fd);
+    if(rc) errno=EIO;
+    return rc;
+}
+
 int psfwd_launcher_encode(const char *target,int argc,const char *const *argv,unsigned char out[PSFWD_REQUEST_SIZE])
 {
     if(!out||!psfwd_title_valid(target)||argc<0||argc>64||(argc&&!argv)) return -1;

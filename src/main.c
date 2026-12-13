@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "build_info.h"
+#include "app_version.h"
 #include "diagnostics.h"
 #if PS5PCGL_SCREEN_ENABLED
 #include "memory_budget.h"
@@ -22,6 +23,7 @@
 #include "download_manager.h"
 #include "i18n_store.h"
 #include "runtime_launch.h"
+#include "runtime_prospero.h"
 #include "psfwd_tile.h"
 #include "ui_bridge.h"
 #endif
@@ -140,10 +142,13 @@ int main(int argc, char **argv)
     (void)argc; (void)argv;
 #endif
 
-    /* The prefix "PS5 PC Game Launcher: ELF dziala! Build" is fixed and never translated: tools detect it
-     * (scripts/ps5.py, tests/test_reregister.py, console/performance_payload.c). */
+    /* The notification shows the name, version and the private runtime when one was selected (2026-12-13). Tools
+     * still find the fixed marker "PS5 PC Game Launcher: ELF dziala! Build" in the ELF (scripts/ps5.py), never on screen. */
+    static volatile const char marker[] = "PS5 PC Game Launcher: ELF dziala! Build " PS5PCGL_BUILD_ID;
+    (void)marker[0];
+    const char *runtime = app_paths_private_runtime() ? "\nRuntime " PS5PCGL_PRIVATE_RUNTIME_VERSION : "";
     snprintf(request.message, sizeof(request.message),
-             "PS5 PC Game Launcher: ELF dziala! Build %s%s%s", PS5PCGL_BUILD_ID, second[0] ? "\n" : "", second);
+             "PS5 PC Game Launcher v%s%s%s%s", PS5PCGL_VERSION, runtime, second[0] ? "\n" : "", second);
     int result = sceKernelSendNotificationRequest(0, &request, sizeof(request), 0);
 
     diag_emit(result == 0 ? DIAG_NOTIFICATION_OK : DIAG_NOTIFICATION_FAILED,

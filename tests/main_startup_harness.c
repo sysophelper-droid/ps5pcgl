@@ -35,7 +35,11 @@ void diag_emit(diag_event event, int result, int error)
 void diag_finish(int exit_code) { (void)exit_code; }
 int np_init(void) { add("np_init"); return 0; }
 typedef struct { char reserved[45]; char message[3075]; } notification_request;
-int sceKernelSendNotificationRequest(int kind, notification_request *r, size_t size, int flags) { (void)kind; (void)r; (void)size; (void)flags; return 0; }
+static char notified[3100];
+int sceKernelSendNotificationRequest(int kind, notification_request *r, size_t size, int flags) {
+    (void)kind; (void)size; (void)flags; size_t n = 0;   /* kept JSON-safe: newline as \n */
+    for (const char *c = r->message; *c && n + 3 < sizeof(notified); ++c) { if (*c == '\n') { notified[n++] = '\\'; notified[n++] = 'n'; } else if (*c != '"' && *c != '\\') notified[n++] = *c; }
+    notified[n] = 0; return 0; }
 
 static const LocalNetOps fake_net;
 static const LapyHostOps fake_host;
@@ -95,8 +99,8 @@ int main(int argc, char **argv)
     int rc = ps5steam_main(app_argc, app_argv);
     printf("{\"rc\":%d,\"order\":[%s],\"lapy_step\":%d,\"prepare_step\":%d,\"return_step\":%d,\"video_step\":%d,"
            "\"granted\":%d,\"helper\":\"%s\",\"root_at_video\":\"%s\",\"root_kind\":%d,\"session\":\"%s\",\"has_exit\":%d,\"exit\":%d,"
-           "\"root_failed\":%d,\"launch_step\":%d,\"launch_appid\":%u,\"launch_exit\":%d,\"launch_bad\":%d}\n",
+           "\"root_failed\":%d,\"launch_step\":%d,\"launch_appid\":%u,\"launch_exit\":%d,\"launch_bad\":%d,\"notification\":\"%s\"}\n",
            rc, trace, lapy_step, prepare_step, return_step, video_step, prepare_granted, helper_seen, root_at_video,
-           app_paths_root_kind(), session_seen, return_has_exit, return_exit, root_failed, launch_step, launch_appid, launch_exit, launch_bad);
+           app_paths_root_kind(), session_seen, return_has_exit, return_exit, root_failed, launch_step, launch_appid, launch_exit, launch_bad, notified);
     return 0;
 }

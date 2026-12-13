@@ -32,8 +32,9 @@ Od 2026-11-02 aplikacja ma **numer wersji** obok identyfikatora buildu. Pierwsza
   ([PACKAGING.md](PACKAGING.md)).
 - **Dziennik `PROGRESS.md`:** przy wdrożeniu podajemy wersję i build (np. „1.0.0 / `a44672558143`”).
 
-Powiadomienie startowe PS5 zostaje bez zmian („PS5 PC Game Launcher: ELF dziala! Build …”) — narzędzia i testy rozpoznają
-ten stały tekst.
+Powiadomienie startowe aplikacji (od 1.2.20) pokazuje „PS5 PC Game Launcher v<wersja>” i, gdy wybrany jest prywatny runtime,
+drugą linię „Runtime <wersja runtime'u>”. Stały znacznik „PS5 PC Game Launcher: ELF dziala! Build …” zostaje tylko w pliku ELF
+(narzędzia i testy go tam szukają) oraz w powiadomieniach payloadów konsoli (instalator, aktualizator, naprawa).
 
 ## 3. Wydanie nowej wersji
 

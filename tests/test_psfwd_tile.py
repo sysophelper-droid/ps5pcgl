@@ -191,7 +191,7 @@ class PsfwdTileTests(unittest.TestCase):
         (d/'ps5steam-tile.json').write_text('{"appid":220,"title_id":"PPSA99301"}')
         self.assertEqual(self.tile('find',220)['rc'],1)
 
-    def smp_server(self,games,count,log,add_status=0,scan_status=0):
+    def smp_server(self,games,count,log,add_status=0,scan_status=0,uninstall_status=0):
         def handler(conn):
             data=b''
             while b'\r\n\r\n' not in data:data+=conn.recv(4096)
@@ -203,6 +203,7 @@ class PsfwdTileTests(unittest.TestCase):
             if path=='/api/v1/games':reply={'status':0,'games':games}
             elif path=='/api/v1/manual/add':reply={'status':add_status}
             elif path=='/api/v1/scan':reply={'status':scan_status}
+            elif path=='/api/v1/games/uninstall':reply={'status':uninstall_status}
             payload=json.dumps(reply).encode()
             conn.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n'%len(payload)+payload)
         return Server(handler,count)
@@ -238,6 +239,18 @@ class PsfwdTileTests(unittest.TestCase):
         (self.homebrew/'PPSA99201').rename(self.homebrew/'.old-PPSA99201')
         self.assertEqual(self.tile('find',220)['title'],'PPSA99200')
         self.assertTrue((self.homebrew/'.old-PPSA99201').exists())
+
+    def test_remover_ids_and_refused_uninstall(self):
+        # SMP refuses games/uninstall while a title runs (2026-12-13): the app falls back to the remover payload, which
+        # only the native app embeds. Its ID check matches the allocator exactly; without the payload the state stays 7.
+        r=self.run_bin('remover-titles')
+        self.assertEqual((r['mismatch'],r['allowed'],r['rc'],r['errno'],r['stage']),(0,697,-1,errno.ENOSYS,5))
+        self.assertEqual(self.tile('create',220)['title'],'PPSA99200')
+        log=[];srv=self.smp_server([],2,log,uninstall_status=1)
+        r=self.tile('remove',220,ports={10101:srv.port});srv.close()
+        self.assertEqual((r['rc'],r['title'],r['smp_state']),(0,'PPSA99200',7))
+        self.assertEqual([p for p,_ in log],['/api/v1/manual/remove','/api/v1/games/uninstall'])
+        self.assertFalse((self.homebrew/'PPSA99200').exists())
 
     def test_remove_deregisters_even_when_the_folder_cannot_be_deleted(self):
         # Verifier fix: a failed delete after the rename used to skip SMP, leaving a registration
