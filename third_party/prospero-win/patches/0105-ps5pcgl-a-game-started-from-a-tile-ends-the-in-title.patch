@@ -1,0 +1,63 @@
+From 1d60a029e02a74115ba17ed979272c86de06bfdc Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 13 Dec 2026 00:55:42 +0100
+Subject: [PATCH] ps5pcgl: a game started from a tile ends the in-title host by
+ its app id
+
+LoadExec("exit") alone from /app0/pw.bin left the launcher's title in a
+state where the next start from a game tile was refused by the shell
+(sceSystemServiceLaunchApp 0x80940033 twice, FW 13.60). The first start
+after a console restart worked, every later one failed.
+
+Ask the shell to end the title by its own app id first, as PC5 closes a
+game started from its tile, and keep LoadExec("exit") as the fallback.
+Only the in-title build (PW_IN_TITLE) changes.
+
+Ported to PS5 PC Game Launcher from PC5 (bornaradusin/PC5 5bc45038,
+patches/prospero-win/0053-PC5-a-game-a-home-screen-tile-started-closes-as-an-a.patch,
+GPL-3.0-or-later).
+---
+ native/wine64_main.c | 20 +++++++++++++++++++-
+ 1 file changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 280afc2..4856209 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -929,14 +929,32 @@ static int return_system_launch(const char *title, char *const argv[], const PwT
+ }
+ #endif
+ 
++#if PW_IN_TITLE
++int sceSystemServiceGetAppIdOfRunningBigApp(void);
++int sceSystemServiceKillApp(int app_id, int how, int reason, int core_dump);
++#endif
++
+ /* Close to the home screen. Ending the process instead is reported by the
+- * system as a crash. Returns only when the system refused. */
++ * system as a crash. Returns only when the system refused.
++ * In-title (pw.bin of the launcher's title): LoadExec("exit") alone left the title in a state where the next start
++ * from a game tile was refused (sceSystemServiceLaunchApp 0x80940033, FW 13.60, 2026-12-13); the shell is asked to end
++ * the title by its own app id first, as PC5 does for its tiles (bornaradusin/PC5 5bc45038,
++ * patches/prospero-win/0053, GPL-3.0-or-later), and LoadExec("exit") stays the fallback. */
+ static void exit_to_home(void)
+ {
+     int rc;
+ 
+     children_stop("home");
+     display_quiesce("home");
++#if PW_IN_TITLE
++    {
++        int app = sceSystemServiceGetAppIdOfRunningBigApp(), killed = -1;
++        PS5LOG_LOG("PW_WINE64 leave to=home app=%d path=kill", app);
++        if (app > 0) killed = sceSystemServiceKillApp(app, -1, 0, 0);
++        for (int i = 0; killed >= 0 && i < 100; i++) usleep(100000);   /* the shell ends the title */
++        PS5LOG_LOG("PW_WINE64 leave to=home kill rc=0x%08x, trying exit", (unsigned)killed);
++    }
++#endif
+     rc = sceSystemServiceLoadExec("exit", NULL);
+     pw_diagnostics_resume();
+     PS5LOG_LOG("PW_WINE64 leave to=home failed rc=0x%08x", (unsigned)rc);
+-- 
+2.55.0
+

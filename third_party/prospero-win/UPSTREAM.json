@@ -14,7 +14,7 @@
     "title_id": "PPSA99995"
   },
   "fork": {
-    "runtime_version": "0.2.0-ps5steam.34",
+    "runtime_version": "0.2.0-ps5steam.35",
     "upstream_runtime_version": "0.2.0",
     "capabilities": [
       "return",
@@ -727,6 +727,12 @@
         "sha256": "19d66c2c3f165bc1520b57c960ed355045e45c44aebff137929a04a7ffb25fdf",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: run Wine as a second executable in the launcher title",
         "capabilities": []
+      },
+      {
+        "file": "0105-ps5pcgl-a-game-started-from-a-tile-ends-the-in-title.patch",
+        "sha256": "703960438fc8d6ca3ee825bc1d56a047272b48fc5b715aec2432244ba39bd3eb",
+        "origin": "ported from PC5 (bornaradusin/PC5 5bc45038, patches/prospero-win/0053, GPL-3.0-or-later)",
+        "capabilities": []
       }
     ],
     "not_carried": {
@@ -777,7 +783,8 @@
       "0.2.0-ps5steam.30",
       "0.2.0-ps5steam.31",
       "0.2.0-ps5steam.32",
-      "0.2.0-ps5steam.33"
+      "0.2.0-ps5steam.33",
+      "0.2.0-ps5steam.34"
     ],
     "previous": {
       "0.2.0-ps5steam.2": {
@@ -918,6 +925,11 @@
         "eboot_sha256": "6ab4703105cd49717fa4001e2dbd122415b5a44835b9cab63596a17ef3ad092e",
         "eboot_build_id": "fe369c6cc385972d8c844a0ef11fedcc369ba1af",
         "child_loader_sha256": "d9f18517206b0f2f171b02e47f34304c7dd79cd102379346d26476b08b7648a5"
+      },
+      "0.2.0-ps5steam.34": {
+        "eboot_sha256": "6928217d2bf4f3839854514e98e8f28aac9fd0b0cab7d58485d556fbfc0ea2b4",
+        "eboot_build_id": "931b3a279c5c0ad2a27e440800de5fe2a7a6ad42",
+        "child_loader_sha256": "d9f18517206b0f2f171b02e47f34304c7dd79cd102379346d26476b08b7648a5"
       }
     }
   },
@@ -1008,7 +1020,8 @@
         "0.2.0-ps5steam.30": "3636f284a4487106a25b7f0861c09d97273be7680eb54145d33dcbeff80803c5",
         "0.2.0-ps5steam.31": "78f148d36cbb87d8025f14011f7c07f68bb2834c492ac431a1dfc440c321b7c9",
         "0.2.0-ps5steam.32": "0dd86dbd57b638659563fb34098ce5e49b5d475096106cf4a01ddeb22d19fef4",
-        "0.2.0-ps5steam.33": "289e8120ed9a42f9e4f724f458334b5d95897f446368f92ee1950dcb16247a9d"
+        "0.2.0-ps5steam.33": "289e8120ed9a42f9e4f724f458334b5d95897f446368f92ee1950dcb16247a9d",
+        "0.2.0-ps5steam.34": "42909c31606f7870116eb5f40cb2e4d57d47b1f0f7f6899d28936ffa23800b6e"
       },
       "previous_retag_reason": "0.2.0-ps5steam.3 changes the title, ntdll.prx, xinput1_3.prx and the PE modules ntdll, xinput1_3 (i386, x86_64) and wow64win (x86_64): everything a host Wine with the new Wine patches 0474-0476 would write differently into the prefix is a builtin PE placeholder (system32/syswow64 ntdll.dll, xinput1_3.dll, wow64win.dll), which Wine's loader replaces with the runtime's own module from win/wine/lib/wine (unix/loader.c load_builtin); wineboot runs none of the changed code (PW_DUALSENSE unset, xinput has no registration, no hardware input from 32-bit code), so the registry and every other file stay; the template files of 0.2.0-ps5steam.1 are kept byte for byte under the new version (D13)",
       "registries": [
@@ -1071,7 +1084,9 @@
       "derivation_0.2.0-ps5steam.32": "0.2.0-ps5steam.31's template overlay under the new version: 0.2.0-ps5steam.32 changes ntdll.prx and ntdll.prx.elf (Wine 1233, fork 0102), the title and pw_child.elf, none of which is in the prefix (prefix content unchanged); single run (no reproducibility comparison)",
       "files_0.2.0-ps5steam.32": 1932,
       "derivation_0.2.0-ps5steam.33": "0.2.0-ps5steam.32's template overlay under the new version: 0.2.0-ps5steam.33 changes win32u.prx (Wine 1234, fork 0103) and the title (fork 0084's host test vectors rewritten: the series' commit ids and the eboot build id change), none of which is in the prefix (prefix content unchanged); single run (no reproducibility comparison)",
-      "files_0.2.0-ps5steam.33": 1932
+      "files_0.2.0-ps5steam.33": 1932,
+      "derivation_0.2.0-ps5steam.34": "the template of 0.2.0-ps5steam.33 overlaid under the new version (runtime_build.py template-overlay), unchanged content",
+      "files_0.2.0-ps5steam.34": 1932
     }
   },
   "files_sha256": {
@@ -1992,6 +2007,11 @@
       "runtime_0.2.0-ps5steam.33": {
         "date": "2026-11-18",
         "changed_vs_0.2.0-ps5steam.32": "vs 0.2.0-ps5steam.32: fork 0103 (Wine 1234): the shown view follows the window a Vulkan surface was made for (Call of Juarez's pointer and mouse look); only win32u.prx and the title change (the title rebuilt from the series with fork 0084's host test vectors rewritten to documentation addresses)",
+        "wine_series": "277 patches, fac272379087e2aa483e7ef12be7e57aeb04d8c75854365bfc5a23caf63eedae"
+      },
+      "runtime_0.2.0-ps5steam.34": {
+        "date": "2026-12-13",
+        "changed_vs_0.2.0-ps5steam.33": "fork 0104: the Wine host can run as /app0/pw.bin inside the launcher title PPSA99587 (PW_IN_TITLE builds only); the standalone title is unchanged in behaviour",
         "wine_series": "277 patches, fac272379087e2aa483e7ef12be7e57aeb04d8c75854365bfc5a23caf63eedae"
       }
     },

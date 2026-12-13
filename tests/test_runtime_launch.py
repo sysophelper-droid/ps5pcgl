@@ -83,7 +83,7 @@ class RuntimeLaunchTests(unittest.TestCase):
         self.assertEqual(out,['1','1','0','0','0','0','0'])
 
     def test_loadexec_journals_before_exec_and_every_return_is_failure(self):
-        folder='/data/ps5pcgamelauncher-runtime/pw-0.2.0-ps5steam.34'
+        folder='/data/ps5pcgamelauncher-runtime/pw-0.2.0-ps5steam.35'
         for origin,word,code in [(0,'return=PPSA99587',0x80020001),(1,'exit=1',0)]:
             r=self.start((2<<28)|7,origin,'--dir='+folder,'--no-user','--exec='+str(code))
             self.assertEqual((r['rc'],r['method'],r['accepted'],r['queued'],r['before_exec']),(-1,4,0,0,1))
@@ -166,9 +166,13 @@ class RuntimeLaunchTests(unittest.TestCase):
         self.assertEqual((r['rc'],r['calls']),(-1,[]))
 
     def test_app_and_return_arguments(self):
-        cases=[(['--launch','steam:220','--exit-after-game'],(1,220,1)),(['','--launch=steam:4294967295'],(1,4294967295,0)),
+        # 2026-12-13: <key>:<local id> of every provider (Home tiles of Epic, GOG and local games); a Steam id keeps the
+        # provider bits clear, so 2^28 and above is no game id.
+        cases=[(['--launch','steam:220','--exit-after-game'],(1,220,1)),(['','--launch=steam:268435455'],(1,268435455,0)),
+               (['--launch','steam:268435456'],(-1,0,0)),(['--launch','epic:5','--exit-after-game'],(1,(1<<28)|5,1)),
+               (['--launch','local:3'],(1,(3<<28)|3,0)),(['--launch','xbox:1'],(-1,0,0)),(['--launch','gog:'],(-1,0,0)),
                (['--exit-after-game'],(0,0,0)),([],(0,0,0)),(['--launch'],(-1,0,0)),(['--launch','steam:0'],(-1,0,0)),
-               (['--launch','steam:01'],(-1,0,0)),(['--launch','steam:4294967296'],(-1,0,0)),(['--launch','gog:1'],(-1,0,0)),
+               (['--launch','steam:01'],(-1,0,0)),(['--launch','steam:4294967296'],(-1,0,0)),(['--launch','gog:1'],(1,(2<<28)|1,0)),
                (['--launch','steam:22a'],(-1,0,0)),(['--rom','x','--launch','steam:7'],(1,7,0))]
         for words,expected in cases:
             r=self.h('appargs',*words);self.assertEqual((r['rc'],r['appid'],r['exit']),expected,words)

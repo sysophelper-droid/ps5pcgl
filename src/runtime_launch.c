@@ -179,7 +179,11 @@ int runtime_launch_parse_app_args(int argc,char *const *argv,RuntimeAppArgs *out
         if(!strcmp(w,"--exit-after-game")) out->exit_after_game=1;
         else if(!strcmp(w,"--launch")||!strncmp(w,"--launch=",9)) {
             const char *v=w[8]=='='?w+9:(i+1<argc?argv[++i]:NULL);
-            if(!v||strncmp(v,"steam:",6)||parse_appid(v+6,&out->appid)){memset(out,0,sizeof(*out));return -1;}
+            /* <key>:<local id> of a provider (psfwd_forwarder_json): steam:<appid>, epic:/gog:/local:<n>. */
+            const char *colon=v?strchr(v,':'):NULL;unsigned provider=PROVIDER_COUNT;uint32_t local=0;
+            for(unsigned p=0;colon&&p<PROVIDER_COUNT;++p){const char *k=game_id_provider_key(p);if(strlen(k)==(size_t)(colon-v)&&!strncmp(v,k,(size_t)(colon-v)))provider=p;}
+            if(provider==PROVIDER_COUNT||parse_appid(colon+1,&local)||local>GAME_ID_LOCAL_MAX){memset(out,0,sizeof(*out));return -1;}
+            out->appid=((uint32_t)provider<<28)|local;
             launch=1;
         }
     }

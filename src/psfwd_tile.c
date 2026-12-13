@@ -45,8 +45,9 @@ static int put_text(char *out,size_t capacity,size_t *used,const char *text)
 int psfwd_forwarder_json(uint32_t appid,char *out,size_t capacity,size_t *length)
 {
     char game[32];size_t used=0;
-    if(!game_id_steam_appid(appid)||!out||!capacity) return -1;   /* other providers: "<key>:<id>" with their launch (DESIGN_H 1.4 step 7) */
-    snprintf(game,sizeof(game),"steam:%u",appid);
+    /* "<key>:<local id>" of any provider (steam:<appid> as before; epic:/gog:/local: since 2026-12-13, DESIGN_H 1.4 step 7). */
+    if(!game_id_valid(appid)||!out||!capacity){errno=EINVAL;return -1;}
+    snprintf(game,sizeof(game),"%s:%u",game_id_provider_key(GAME_ID_PROVIDER(appid)),(unsigned)GAME_ID_LOCAL(appid));
     if(put_text(out,capacity,&used,"{\n  \"format\": ")||put_string(out,capacity,&used,"ps5-forwarder/1")||
        put_text(out,capacity,&used,",\n  \"target\": ")||put_string(out,capacity,&used,APP_PATHS_TITLE_ID)||
        put_text(out,capacity,&used,",\n  \"args\": [\n    ")||put_string(out,capacity,&used,"--launch")||
@@ -296,35 +297,35 @@ int psfwd_tile_allocate(char title_id[16]){if(!title_id){errno=EINVAL;return -1;
 static int create_at(const PsfwdTileSpec *spec,const char *template_dir,const char *id,int replace)
 {
     char root[PATH],final[PATH],stage[PATH],old[PATH],p[PATH],from[PATH],name[256],side[48];
-    char *text=NULL;unsigned char *png=NULL;size_t n=0;int rc=-1;
+    char *text=NULL;unsigned char *png=NULL;size_t n=0;int rc=-1,step=0;   /* step: runtime.failed 713 (which one failed) */
     if(app_paths_build(APP_PATH_HOMEBREW,0,NULL,root,sizeof(root))||app_paths_mkdirs(root,0777)||join(final,root,id)) return -1;
     snprintf(side,sizeof(side),".staging-%s",id);if(join(stage,root,side)) return -1;
     snprintf(side,sizeof(side),".old-%s",id);if(join(old,root,side)) return -1;
     if(remove_tree(stage,0)||remove_tree(old,0)) return -1;
     /* Best effort: a folder psfwd_tile_remove retired but could not delete. */
     snprintf(side,sizeof(side),".removing-%s",id);if(!join(p,root,side)) (void)remove_tree(p,0);
-    if(mkdir(stage,0777)||chmod(stage,0777)||join(p,stage,"sce_sys")||mkdir(p,0777)||chmod(p,0777)||
-       join(p,stage,"sce_module")||mkdir(p,0777)||chmod(p,0777)) goto done;
-    if(join(from,template_dir,"eboot.bin")||join(p,stage,"eboot.bin")||copy_file(from,p,0777,PSFWD_EBOOT_SHA256)) goto done;
-    if(join(from,template_dir,"sce_module/libc.prx")||join(p,stage,"sce_module/libc.prx")||copy_file(from,p,0777,PSFWD_LIBC_SHA256)) goto done;
+    step=1;if(mkdir(stage,0777)||chmod(stage,0777)||(step=2,join(p,stage,"sce_sys"))||mkdir(p,0777)||chmod(p,0777)||
+       (step=3,join(p,stage,"sce_module"))||mkdir(p,0777)||chmod(p,0777)) goto done;
+    step=4;if(join(from,template_dir,"eboot.bin")||join(p,stage,"eboot.bin")||copy_file(from,p,0777,PSFWD_EBOOT_SHA256)) goto done;
+    step=5;if(join(from,template_dir,"sce_module/libc.prx")||join(p,stage,"sce_module/libc.prx")||copy_file(from,p,0777,PSFWD_LIBC_SHA256)) goto done;
     if(!(text=memory_alloc(8192))) goto done;
-    if(psfwd_forwarder_json(spec->appid,text,8192,&n)||join(p,stage,"forwarder.json")||write_file(p,text,n,0666)) goto done;
+    step=6;if(psfwd_forwarder_json(spec->appid,text,8192,&n)||join(p,stage,"forwarder.json")||write_file(p,text,n,0666)) goto done;
     clean_name(spec->name,spec->appid,name);
-    if(psfwd_param_json(id,name,text,8192,&n)||join(p,stage,"sce_sys/param.json")||write_file(p,text,n,0666)) goto done;
-    if(join(p,stage,"sce_sys/icon0.png")) goto done;
+    step=7;if(psfwd_param_json(id,name,text,8192,&n)||join(p,stage,"sce_sys/param.json")||write_file(p,text,n,0666)) goto done;
+    step=8;if(join(p,stage,"sce_sys/icon0.png")) goto done;
     if(!spec->cover&&replace&&!join(from,final,"sce_sys/icon0.png")&&!access(from,R_OK)) {
         /* No new picture: keep the one the tile already has (SPEC §4). */
         if(copy_file(from,p,0666,NULL)) goto done;
     } else {
         if(psfwd_icon_png(spec->cover,spec->cover_width,spec->cover_height,&png,&n)||write_file(p,png,n,0666)) goto done;
     }
-    if(tag_json(spec->appid,id,text,8192,&n)||join(p,stage,PSFWD_TAG_FILE)||write_file(p,text,n,0666)) goto done;
-    if(replace&&rename(final,old)) goto done;
-    if(rename(stage,final)) {int error=errno;if(replace)(void)rename(old,final);errno=error;goto done;}
+    step=9;if(tag_json(spec->appid,id,text,8192,&n)||join(p,stage,PSFWD_TAG_FILE)||write_file(p,text,n,0666)) goto done;
+    step=10;if(replace&&rename(final,old)) goto done;
+    step=11;if(rename(stage,final)) {int error=errno;if(replace)(void)rename(old,final);errno=error;goto done;}
     if(replace) (void)remove_tree(old,0);
     {int fd=open(root,O_RDONLY|O_DIRECTORY);if(fd>=0){(void)fsync(fd);close(fd);}}
     rc=0;
-    done:{int error=errno;memory_free(text);memory_free(png);if(rc)(void)remove_tree(stage,0);errno=error;}
+    done:{int error=errno;memory_free(text);memory_free(png);if(rc){diag_emit(DIAG_RUNTIME_FAILED,713,step);(void)remove_tree(stage,0);}errno=error;}
     return rc;
 }
 static int template_of(const char *template_dir,char out[PATH])
