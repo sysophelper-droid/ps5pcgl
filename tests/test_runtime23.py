@@ -1135,7 +1135,10 @@ class Runtime23Children(unittest.TestCase):
         self.assertIn('fail "ntdll.prx does not export $export (children, Wine 1157/1160/1161)"', script)
         self.assertIn('for export in pw_wine_set_remote_kill pw_wineserver_children_census; do', script)
         title = (ROOT / 'docker/runtime/build-title.sh').read_text()
-        self.assertIn('cp "$tree/dist/PPSA99995/pw_child.elf" "$out/pw_child.elf"', title)
+        # The loader comes from the title's dist folder: PPSA99995, or PPSA99587 for the in-title host (since .34).
+        self.assertIn('local dist="$tree/dist/PPSA99995"', title)
+        self.assertIn('dist="$tree/dist/PPSA99587"', title)
+        self.assertIn('cp "$dist/pw_child.elf" "$out/pw_child.elf"', title)
         for test in ('test_pw_children_run', 'test_pw_children_wire', 'test_pw_children_budget'):
             self.assertIn(f'build/host/{test}', title)
         build = (ROOT / 'scripts/runtime_build.py').read_text()
