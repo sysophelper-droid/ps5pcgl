@@ -1752,6 +1752,136 @@ int main(int argc,char **argv)
         for(unsigned i=1;i<shell.item_count;++i)assert(!shell.items[i].enabled);
         net.auth_state=0;model.account=UI_ACCOUNT_SIGNED_OUT;a=tick2(0,1);closed=0;for(unsigned i=0;i<a.intent_count;++i)closed+=a.intents[i].kind==UI_INTENT_PROFILE_CLOSE;
         assert(n.view!=NAV_CONTEXT&&n.view!=NAV_GAME_PROFILE&&closed==1);
+    }else if(scenario==93){
+        /* 2026-12-13 (docs/NIGHT_PLAN_2026-12-13.md row 2): Ustawienia "Aktualizacja aplikacji" and "Runtime" after "Wersja aplikacji"
+         * (only with the service), their action menus, the questions, the restart question once per install, a game start without
+         * the runtime asks to download it, a failed launch for a missing runtime offers it too. */
+        init2();n.selected=NAV_TILE_SETTINGS;press2(NAV_ACCEPT);assert(n.view==NAV_SETTINGS);
+        assert(has_item(APP_ITEM_SET_RUNTIME)<0&&has_item(APP_ITEM_SET_UPDATE)<0);
+        UiSysUpdate *y=&model.system;y->feature=UI_FEATURE_READY;y->rt_state=UI_RTF_MISSING;y->rt_zip=374019138ull;y->rt_unpacked=1098088376ull;
+        snprintf(y->rt_version,sizeof(y->rt_version),"0.2.0-ps5steam.36");y->up_state=UI_UPD_CURRENT;snprintf(y->up_current,sizeof(y->up_current),"1.3.0");
+        model.prefs.state=UI_PREFS_LOADED;tick2(0,1);tick2(0,1);   /* the list length reaches navigation one frame later */
+        int up=has_item(APP_ITEM_SET_UPDATE),rt=has_item(APP_ITEM_SET_RUNTIME),ver=has_item(APP_ITEM_SET_VERSION);
+        assert(ver>=0&&up==ver+1&&rt==ver+2&&shell.item_count==(unsigned)rt+1);
+        char v[96];
+        assert(!strcmp(app_shell_item_label(&shell,&model,(unsigned)up,v,sizeof(v)),"Aktualizacja aplikacji")&&!strcmp(v,"Aktualna (1.3.0)"));
+        assert(!strcmp(app_shell_item_label(&shell,&model,(unsigned)rt,v,sizeof(v)),"Runtime")&&!strcmp(v,"Brak — pobierz (357 MB)"));
+        /* Runtime menu: download + repair; each asks first (the Play question), then one intent and the menu stays */
+        focus_item(APP_ITEM_SET_RUNTIME);a=press2(NAV_RIGHT);assert(!a.intent_count&&n.view==NAV_SETTINGS);
+        a=press2(NAV_ACCEPT);tick2(0,1);
+        assert(n.view==NAV_CONTEXT&&shell.menu_kind==APP_MENU_RUNTIME&&shell.item_count==2&&shell.items[0].item==APP_ITEM_RT_DOWNLOAD&&shell.items[1].item==APP_ITEM_RT_REPAIR);
+        assert(!strcmp(app_shell_item_label(&shell,&model,0,v,sizeof(v)),"Pobierz runtime")&&!strcmp(v,"357 MB"));
+        a=press2(NAV_ACCEPT);assert(!a.intent_count&&n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_RUNTIME&&!shell.confirm_repair&&!shell.confirm_appid);
+        press2(NAV_RIGHT);a=press2(NAV_ACCEPT);
+        assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_SYSTEM&&a.intents[0].value==UI_SYS_CMD(UI_SYS_CMD_RUNTIME,0)&&n.view==NAV_CONTEXT);
+        y->rt_state=UI_RTF_RUNNING;y->busy=1;y->job=UI_SYS_CMD_RUNTIME;y->can_cancel=1;y->rt_stage=3;y->rt_done=187009569ull;y->rt_total=374019138ull;tick2(0,1);
+        assert(shell.item_count==1&&shell.items[0].item==APP_ITEM_RT_CANCEL&&shell.items[0].enabled);
+        app_shell_runtime_text(&model,v,sizeof(v));assert(!strcmp(v,"Pobieranie 50%"));
+        a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].value==UI_SYS_CMD(UI_SYS_CMD_CANCEL,0));
+        y->can_cancel=0;y->rt_stage=6;tick2(0,1);assert(shell.items[0].item==APP_ITEM_RT_CANCEL&&!shell.items[0].enabled);   /* commit: too late */
+        a=press2(NAV_ACCEPT);assert(!a.intent_count&&a.notice==UI_NOTICE_UNAVAILABLE);
+        y->rt_state=UI_RTF_FAILED;y->busy=0;y->rt_error_class=UI_SYSERR_SPACE;app_shell_runtime_text(&model,v,sizeof(v));assert(!strcmp(v,"Błąd: za mało miejsca"));
+        y->rt_error_class=UI_SYSERR_OTHER;y->rt_error=-22;app_shell_runtime_text(&model,v,sizeof(v));assert(!strcmp(v,"Błąd: kod -22"));
+        y->rt_state=UI_RTF_OK;y->job=0;tick2(0,1);assert(shell.item_count==1&&shell.items[0].item==APP_ITEM_RT_REPAIR);
+        a=press2(NAV_ACCEPT);assert(!a.intent_count&&n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_RUNTIME&&shell.confirm_repair);
+        press2(NAV_RIGHT);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].value==UI_SYS_CMD(UI_SYS_CMD_REPAIR,0));
+        app_shell_runtime_text(&model,v,sizeof(v));assert(!strcmp(v,"0.2.0-ps5steam.36 · gotowy"));
+        press2(NAV_BACK);assert(n.view==NAV_SETTINGS);
+        /* App update menu: check, install the version found (question with its notes), roll back, test channel */
+        y->up_state=UI_UPD_AVAILABLE;snprintf(y->up_sha256,sizeof(y->up_sha256),"%064d",1);snprintf(y->up_version,sizeof(y->up_version),"1.3.1");snprintf(y->up_prev,sizeof(y->up_prev),"1.2.21");
+        snprintf(y->notes,sizeof(y->notes),"Line one\nLine two");
+        tick2(0,1);focus_item(APP_ITEM_SET_UPDATE);a=press2(NAV_ACCEPT);tick2(0,1);
+        assert(n.view==NAV_CONTEXT&&shell.menu_kind==APP_MENU_UPDATE&&has_item(APP_ITEM_UPD_CHECK)==0&&has_item(APP_ITEM_UPD_INSTALL)==1&&
+               has_item(APP_ITEM_UPD_ROLLBACK)==2&&has_item(APP_ITEM_UPD_TEST)==3&&shell.item_count==4);
+        assert(!strcmp(app_shell_item_label(&shell,&model,1,v,sizeof(v)),"Zainstaluj 1.3.1")&&!strcmp(app_shell_item_label(&shell,&model,2,v,sizeof(v)),"Przywróć 1.2.21"));
+        assert(!strcmp(app_shell_item_label(&shell,&model,3,v,sizeof(v)),"Kanał testowy")&&!strcmp(v,"Nie"));
+        a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].value==UI_SYS_CMD(UI_SYS_CMD_CHECK,0));
+        model.prefs.update_test=1;a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].value==UI_SYS_CMD(UI_SYS_CMD_CHECK,1));
+        focus_item(APP_ITEM_UPD_TEST);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_UPDATE_TEST&&a.intents[0].value==0);
+        model.prefs.update_test=0;
+        focus_item(APP_ITEM_UPD_INSTALL);a=press2(NAV_ACCEPT);
+        assert(n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_UPDATE_INSTALL&&!a.intent_count&&app_shell_list_count(&shell,&n,&model)==2);
+        a=press2(NAV_ACCEPT);assert(n.view==NAV_CONTEXT&&!a.intent_count);   /* "Nie" */
+        focus_item(APP_ITEM_UPD_INSTALL);press2(NAV_ACCEPT);press2(NAV_RIGHT);a=press2(NAV_ACCEPT);
+        /* exactly the version and SHA-256 the question showed, as the install text (a change meanwhile does not leak in) */
+        char want[96];snprintf(want,sizeof(want),"1.3.1 %064d",1);
+        assert(!a.intent_count&&a.text_field==UI_PTEXT_UPDATE_INSTALL&&!strcmp(a.text,want)&&n.view==NAV_CONTEXT);
+        /* the bridge refused it (the update offered changed): the question opens again with the new one */
+        snprintf(y->up_version,sizeof(y->up_version),"1.3.2");snprintf(y->up_sha256,sizeof(y->up_sha256),"%064d",2);model.system_stale=1;tick2(0,1);
+        assert(n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_UPDATE_INSTALL&&!strcmp(shell.confirm_version,"1.3.2"));
+        snprintf(y->up_version,sizeof(y->up_version),"1.3.3");   /* changed again while the question is open: still what it showed */
+        press2(NAV_RIGHT);a=press2(NAV_ACCEPT);snprintf(want,sizeof(want),"1.3.2 %064d",2);assert(a.text_field==UI_PTEXT_UPDATE_INSTALL&&!strcmp(a.text,want));
+        snprintf(y->up_version,sizeof(y->up_version),"1.3.1");
+        y->up_state=UI_UPD_INSTALLING;y->busy=1;y->job=UI_SYS_CMD_INSTALL;y->can_cancel=1;y->up_stage=2;y->up_done=1;y->up_total=4;tick2(0,1);
+        assert(has_item(APP_ITEM_UPD_CANCEL)==0&&has_item(APP_ITEM_UPD_CHECK)<0&&has_item(APP_ITEM_UPD_INSTALL)<0);
+        app_shell_update_text(&model,v,sizeof(v));assert(!strcmp(v,"Instalowanie 25%"));
+        /* installed: the restart question opens by itself once (over the menu); "Później" keeps the app running */
+        y->up_state=UI_UPD_INSTALLED;y->busy=0;y->job=0;y->restart_pending=UI_RESTART_APP;y->restart_seq=1;y->up_version[0]=0;
+        snprintf(y->up_installed,sizeof(y->up_installed),"1.3.1");a=tick2(0,1);
+        assert(n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_UPDATE_RESTART&&!a.intent_count);
+        a=press2(NAV_ACCEPT);assert(n.view!=NAV_CONFIRM&&!a.intent_count);
+        for(int i=0;i<5;++i)tick2(0,1);assert(n.view!=NAV_CONFIRM);
+        if(n.view!=NAV_CONTEXT){nav_open(&n,NAV_CONTEXT);shell.menu_kind=APP_MENU_UPDATE;}
+        tick2(0,1);assert(has_item(APP_ITEM_UPD_RESTART)==(int)shell.item_count-1);   /* last row, under the test channel */
+        app_shell_update_text(&model,v,sizeof(v));assert(!strcmp(v,"1.3.1: uruchom ponownie"));
+        /* a later check keeps the restart row (restart_pending is its own flag) and its place */
+        y->up_state=UI_UPD_CURRENT;tick2(0,1);assert(has_item(APP_ITEM_UPD_RESTART)==(int)shell.item_count-1);
+        tick2(0,1);focus_item(APP_ITEM_UPD_RESTART);a=press2(NAV_ACCEPT);
+        assert(!a.intent_count&&n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_UPDATE_RESTART);   /* always asked */
+        press2(NAV_RIGHT);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].value==UI_SYS_CMD(UI_SYS_CMD_RESTART,0));
+        /* a rollback: its question, then the restart question again (a new sequence) */
+        y->up_state=UI_UPD_CURRENT;tick2(0,1);focus_item(APP_ITEM_UPD_ROLLBACK);press2(NAV_ACCEPT);
+        assert(n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_UPDATE_ROLLBACK);
+        press2(NAV_RIGHT);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].value==UI_SYS_CMD(UI_SYS_CMD_ROLLBACK,0));
+        y->up_state=UI_UPD_ROLLED_BACK;y->restart_seq=2;tick2(0,1);
+        assert(n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_UPDATE_RESTART);
+        press2(NAV_RIGHT);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].value==UI_SYS_CMD(UI_SYS_CMD_RESTART,0));
+        /* error texts per class */
+        app_shell_system_error(UI_SYSERR_NETWORK,-2,v,sizeof(v));assert(!strcmp(v,"brak połączenia"));
+        app_shell_system_error(UI_SYSERR_LIMIT,-4,v,sizeof(v));assert(!strcmp(v,"limit GitHuba, spróbuj później"));
+        app_shell_system_error(UI_SYSERR_CHECKSUM,-7,v,sizeof(v));assert(!strcmp(v,"zła suma kontrolna"));
+        app_shell_system_error(UI_SYSERR_BUSY,-24,v,sizeof(v));assert(!strcmp(v,"już trwa"));
+        /* a game without the runtime: Play asks to download it; "Pobierz" starts the job; while it runs Play waits */
+        UiSysUpdate keep=*y;init2();model.launch_feature=UI_FEATURE_READY;model.system=keep;model.system.rt_state=UI_RTF_MISSING;model.runtime=UI_RUNTIME_MISSING;
+        model.system.restart_pending=0;model.system.restart_seq=0;model.system.up_state=UI_UPD_CURRENT;
+        press2(NAV_ACCEPT);press2(NAV_RIGHT);press2(NAV_ACCEPT);tick2(0,1);assert(n.view==NAV_GAME&&shell.game_appid==501);
+        assert(app_shell_runtime_needed(&model));
+        focus_item(APP_ITEM_PLAY);a=press2(NAV_ACCEPT);
+        assert(n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_RUNTIME&&shell.confirm_appid==501&&!a.intent_count&&app_shell_game(&shell,&n)==501);
+        press2(NAV_RIGHT);a=press2(NAV_ACCEPT);
+        assert(n.view==NAV_GAME&&a.intent_count==1&&a.intents[0].kind==UI_INTENT_SYSTEM&&a.intents[0].value==UI_SYS_CMD(UI_SYS_CMD_RUNTIME,0));
+        model.system.rt_state=UI_RTF_RUNNING;model.system.busy=1;focus_item(APP_ITEM_PLAY);a=press2(NAV_ACCEPT);assert(a.notice==UI_NOTICE_BUSY&&!a.intent_count&&n.view==NAV_GAME);
+        /* installed: games wait for the restart - Play asks to restart instead (the runtime is no longer "needed") */
+        model.system.busy=0;model.system.rt_state=UI_RTF_OK;model.system.restart_pending=UI_RESTART_RUNTIME;shell.update_seen=model.system.restart_seq=5;
+        assert(!app_shell_runtime_needed(&model));app_shell_runtime_text(&model,v,sizeof(v));assert(!strcmp(v,"Zainstalowany — uruchom ponownie"));
+        focus_item(APP_ITEM_PLAY);a=press2(NAV_ACCEPT);assert(!a.intent_count&&n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_UPDATE_RESTART);
+        press2(NAV_BACK);assert(n.view==NAV_GAME);
+        model.system.restart_pending=0;model.system.resume_error=-21;
+        assert(!ui_system_blocks_launch(&model.system));   /* a repeated resume failure is shown, games may go on */
+        app_shell_update_text(&model,v,sizeof(v));assert(!strcmp(v,"Przerwana aktualizacja — uruchom ponownie"));
+        model.system.resume_error=0;model.system.up_state=UI_UPD_UNAVAILABLE;app_shell_update_text(&model,v,sizeof(v));assert(!strcmp(v,"Niedostępna bez /data"));
+        /* another version on the disk without a swap of this start (a deploy): shown with an optional restart, games not blocked */
+        model.system.up_state=UI_UPD_CURRENT;model.system.version_mismatch=1;snprintf(model.system.up_installed,sizeof(model.system.up_installed),"1.2.21");
+        assert(!ui_system_blocks_launch(&model.system));app_shell_update_text(&model,v,sizeof(v));assert(!strcmp(v,"1.2.21: uruchom ponownie"));
+        model.system.version_mismatch=0;model.system.up_installed[0]=0;
+        model.system.up_state=UI_UPD_CURRENT;
+        /* the pinned runtime is there (another build) or the selected one works: Play starts as before */
+        model.system.rt_state=UI_RTF_OTHER;assert(!app_shell_runtime_needed(&model));
+        model.system.rt_state=UI_RTF_MISSING;model.runtime=UI_RUNTIME_READY;assert(!app_shell_runtime_needed(&model));
+        focus_item(APP_ITEM_PLAY);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PLAY);
+        model.system.feature=UI_FEATURE_MISSING;model.runtime=UI_RUNTIME_MISSING;assert(!app_shell_runtime_needed(&model));
+        /* a failed launch for a missing runtime: "Pobierz runtime" on the launch screen opens the same question */
+        model.system.feature=UI_FEATURE_READY;model.launch.state=UI_LAUNCH_FAILED;model.launch.session=7;model.launch.appid=501;
+        model.launch.error=UI_LAUNCH_E_RUNTIME_MISSING;tick2(0,1);tick2(0,1);
+        assert(n.view==NAV_LAUNCH&&has_item(APP_ITEM_LAUNCH_RUNTIME)>=0);
+        focus_item(APP_ITEM_LAUNCH_RUNTIME);a=press2(NAV_ACCEPT);assert(n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_RUNTIME&&shell.confirm_appid==501);
+        model.launch.error=UI_LAUNCH_E_LICENSE;press2(NAV_BACK);tick2(0,1);assert(n.view==NAV_LAUNCH&&has_item(APP_ITEM_LAUNCH_RUNTIME)<0);
+        /* "Spróbuj ponownie" waits for a running job too */
+        model.system.busy=1;tick2(0,1);focus_item(APP_ITEM_LAUNCH_RETRY);a=press2(NAV_ACCEPT);assert(!a.intent_count&&a.notice==UI_NOTICE_BUSY);
+        /* "Uruchom bez synchronizacji" too; with a restart pending both open the restart question */
+        model.launch.cloud_failed=1;tick2(0,1);tick2(0,1);focus_item(APP_ITEM_LAUNCH_SKIP_CLOUD);a=press2(NAV_ACCEPT);assert(!a.intent_count&&a.notice==UI_NOTICE_BUSY);
+        model.system.busy=0;model.system.restart_pending=UI_RESTART_APP;shell.update_seen=model.system.restart_seq;
+        focus_item(APP_ITEM_LAUNCH_SKIP_CLOUD);a=press2(NAV_ACCEPT);assert(!a.intent_count&&n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_UPDATE_RESTART);
     }else abort();
     return 0;
 }

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Module(ui): UI 2.0 main screens: Start, library grid, details, lists | Główne ekrany UI 2.0: Start, siatka biblioteki, szczegóły, listy */
 #include "ui_screens_internal.h"
+#include "app_version.h"
 #include "cover_image.h"
 #include "game_details.h"
 #include "library_sort.h"
@@ -35,7 +36,9 @@ const char *ui_notice_text(int notice)
         I18N_NOTICE_DLC_QUEUED, I18N_NOTICE_STEAM_PATH,
         I18N_NOTICE_PRESET_SAVED, I18N_NOTICE_PRESET_APPLIED, I18N_NOTICE_PRESET_UPDATED, I18N_NOTICE_PRESET_PARTIAL, I18N_NOTICE_PRESET_RENAMED,
         I18N_NOTICE_PRESET_DELETED, I18N_NOTICE_PRESET_UNLINKED, I18N_NOTICE_PRESET_EXPORTED, I18N_NOTICE_PRESET_IMPORTED,
-        I18N_NOTICE_PRESET_IMPORTED_GAME, I18N_NOTICE_PRESET_EXISTS, I18N_NOTICE_PRESET_FULL, I18N_NOTICE_PRESET_FAILED, I18N_NOTICE_PRESET_DAMAGED};
+        I18N_NOTICE_PRESET_IMPORTED_GAME, I18N_NOTICE_PRESET_EXISTS, I18N_NOTICE_PRESET_FULL, I18N_NOTICE_PRESET_FAILED, I18N_NOTICE_PRESET_DAMAGED,
+        I18N_APP_UPDATE_NOTICE_AVAILABLE, I18N_RUNTIME_FETCH_NOTICE_INSTALLED, I18N_RUNTIME_FETCH_NOTICE_FAILED, I18N_APP_UPDATE_NOTICE_FAILED,
+        I18N_APP_UPDATE_NOTICE_RESTART_REQUIRED, I18N_APP_UPDATE_NOTICE_CHANGED};
     _Static_assert(sizeof(texts) / sizeof(texts[0]) == UI_NOTICE_COUNT, "one text per notice");
     return notice > 0 && notice < UI_NOTICE_COUNT ? i18n_text(texts[notice]) : "";
 }
@@ -1163,6 +1166,7 @@ static void draw_context(UiCanvas *c, const UiFrameInput *in)
     const char *title = i18n_text(s->menu_kind == APP_MENU_MANAGE ? I18N_MENU_MANAGE : s->menu_kind == APP_MENU_DLC ? I18N_MENU_DLC :
                                   s->menu_kind == APP_MENU_PRESETS ? I18N_MENU_PRESETS : s->menu_kind == APP_MENU_PRESET ? I18N_MENU_PRESET :
                                   s->menu_kind == APP_MENU_PRESET_EXPORT ? I18N_MENU_PRESET_EXPORT : s->menu_kind == APP_MENU_PRESET_IMPORT ? I18N_MENU_PRESET_IMPORT :
+                                  s->menu_kind == APP_MENU_RUNTIME ? I18N_RUNTIME_FETCH_ROW : s->menu_kind == APP_MENU_UPDATE ? I18N_APP_UPDATE_ROW :
                                   I18N_MENU_OPTIONS);
     (void)ui_text(c, UI_FONT_POLISH, title, 1240, 150, UI_COLOR_TEXT);
     const char *name = s->game_appid && m->detail.game.appid == s->game_appid ? m->detail.game.name : "";
@@ -1170,7 +1174,11 @@ static void draw_context(UiCanvas *c, const UiFrameInput *in)
     const UiPresets *ps = &m->presets;
     if ((s->menu_kind == APP_MENU_PRESET || (s->menu_kind == APP_MENU_PRESET_EXPORT && s->preset_export)) && ps->appid == s->game_appid &&
         s->preset_index < ps->count && s->preset_index < UI_PRESET_MAX) name = ps->entries[s->preset_index].name;
-    if (s->game_appid && name[0]) (void)ui_text_fit(c, UI_FONT_SMALL, name, 1240, 196, 600, UI_COLOR_MUTED);
+    if (APP_MENU_IS_SYSTEM(s->menu_kind)) {   /* 2026-12-13: Ustawienia "Runtime" / "Aktualizacja aplikacji": the row's state */
+        char state[96];
+        if (s->menu_kind == APP_MENU_RUNTIME) app_shell_runtime_text(m, state, sizeof(state)); else app_shell_update_text(m, state, sizeof(state));
+        (void)ui_text_fit(c, UI_FONT_SMALL, state, 1240, 196, 600, UI_COLOR_MUTED);
+    } else if (s->game_appid && name[0]) (void)ui_text_fit(c, UI_FONT_SMALL, name, 1240, 196, 600, UI_COLOR_MUTED);
     else if (!s->game_appid) (void)ui_text(c, UI_FONT_SMALL, i18n_text(I18N_START_TILE_LIBRARY), 1240, 196, UI_COLOR_MUTED);
     draw_menu_rows(c, in, 1240, 236, 620, in->nav->exit_choice, 1);
     UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_SELECT)}, {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_HINT_CLOSE)}};
@@ -1257,6 +1265,68 @@ static void draw_data_confirm(UiCanvas *c, const UiFrameInput *in)
     UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_CONFIRM)}, {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_HINT_BACK)}};
     finish(c, in, hints, 2);
 }
+/* 2026-12-13 (system_update.c): download the runtime, install the update found (its release notes, paragraph by paragraph),
+ * roll back to the backup, restart after an install / rollback. Two buttons: "Nie" / "Później" and the action. */
+static void draw_system_confirm(UiCanvas *c, const UiFrameInput *in)
+{
+    const AppShell *s = in->shell;
+    const UiSysUpdate *y = &in->model->system;
+    int kind = s->confirm_kind, install = kind == APP_CONFIRM_UPDATE_INSTALL;
+    float w = install ? 1240 : 980, h = install ? 640 : 400, x = 0.5f * (DL_VIRTUAL_WIDTH - w), y0 = install ? 180 : 260;
+    ui_panel(c, dl_make_rect(x, y0, w, h), UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 0.98f);
+    char heading[160] = "", line[200] = "", body[400] = "", size[32], unpacked[32];
+    unsigned yes = I18N_RUNTIME_FETCH_CONFIRM_BUTTON, no = I18N_UI_NO;
+    if (kind == APP_CONFIRM_RUNTIME) {   /* the download, or "Napraw (pełne sprawdzenie)" from Ustawienia */
+        int repair = s->confirm_repair;
+        snprintf(heading, sizeof(heading), "%s", i18n_text(repair ? I18N_RUNTIME_FETCH_CONFIRM_REPAIR_TITLE : I18N_RUNTIME_FETCH_CONFIRM_TITLE));
+        app_shell_size_text(y->rt_zip, size); app_shell_size_text(y->rt_unpacked, unpacked);
+        I18N_FORMAT(body, sizeof(body), repair ? I18N_RUNTIME_FETCH_CONFIRM_REPAIR_BODY : I18N_RUNTIME_FETCH_CONFIRM_BODY, I18N_ARG_STR("version", y->rt_version),
+                    I18N_ARG_STR("size", size), I18N_ARG_STR("unpacked", unpacked));
+        if (repair) yes = I18N_RUNTIME_FETCH_CONFIRM_REPAIR_BUTTON;
+        const char *title = s->confirm_appid ? confirm_title(in->model, s->confirm_appid) : "";
+        snprintf(line, sizeof(line), "%s", title);
+    } else if (install) {
+        I18N_FORMAT(heading, sizeof(heading), I18N_APP_UPDATE_CONFIRM_INSTALL_TITLE, I18N_ARG_STR("version", s->confirm_version[0] ? s->confirm_version : y->up_version));
+        I18N_FORMAT(line, sizeof(line), y->up_prerelease ? I18N_APP_UPDATE_CONFIRM_INSTALL_CURRENT_TEST : I18N_APP_UPDATE_CONFIRM_INSTALL_CURRENT,
+                    I18N_ARG_STR("current", y->up_current[0] ? y->up_current : PS5PCGL_VERSION));
+        yes = I18N_APP_UPDATE_CONFIRM_INSTALL_BUTTON;
+    } else if (kind == APP_CONFIRM_UPDATE_ROLLBACK) {
+        I18N_FORMAT(heading, sizeof(heading), I18N_APP_UPDATE_CONFIRM_ROLLBACK_TITLE, I18N_ARG_STR("version", y->up_prev));
+        snprintf(body, sizeof(body), "%s", i18n_text(I18N_APP_UPDATE_CONFIRM_ROLLBACK_BODY));
+        yes = I18N_APP_UPDATE_CONFIRM_ROLLBACK_BUTTON;
+    } else {
+        snprintf(heading, sizeof(heading), "%s", i18n_text(I18N_APP_UPDATE_CONFIRM_RESTART_TITLE));
+        /* the reason that matters most: an unfinished swap, then the app's new version, then the runtime */
+        if (y->restart_pending & UI_RESTART_RESUME) snprintf(body, sizeof(body), "%s", i18n_text(I18N_APP_UPDATE_CONFIRM_RESTART_BODY_RESUME));
+        else if (((y->restart_pending & UI_RESTART_APP) || y->version_mismatch) && y->up_installed[0])
+            I18N_FORMAT(body, sizeof(body), y->up_state == UI_UPD_ROLLED_BACK ? I18N_APP_UPDATE_CONFIRM_RESTART_BODY_ROLLBACK : I18N_APP_UPDATE_CONFIRM_RESTART_BODY,
+                        I18N_ARG_STR("version", y->up_installed));
+        else I18N_FORMAT(body, sizeof(body), I18N_APP_UPDATE_CONFIRM_RESTART_BODY_RUNTIME, I18N_ARG_STR("version", y->rt_version));
+        yes = I18N_APP_UPDATE_CONFIRM_RESTART_BUTTON; no = I18N_APP_UPDATE_CONFIRM_RESTART_LATER;
+    }
+    (void)ui_text_fit(c, UI_FONT_POLISH, heading, x + 48, y0 + 92, w - 96, UI_COLOR_TEXT);
+    if (line[0]) (void)ui_text_fit(c, UI_FONT_BODY, line, x + 48, y0 + 150, w - 96, UI_COLOR_MUTED);
+    if (install) {   /* release notes: plain text with line breaks (untrusted: drawn, never logged) */
+        const char *p = y->notes;
+        int left = 8;
+        float at = y0 + 206;
+        if (!p[0]) (void)ui_text(c, UI_FONT_SMALL, i18n_text(I18N_APP_UPDATE_CONFIRM_INSTALL_NO_NOTES), x + 48, at, UI_COLOR_MUTED);
+        while (*p && left > 0) {
+            const char *e = strchr(p, '\n');
+            size_t n = e ? (size_t)(e - p) : strlen(p);
+            char para[UI_UPD_NOTES_BYTES];
+            if (n >= sizeof(para)) n = sizeof(para) - 1;
+            memcpy(para, p, n); para[n] = 0;
+            if (para[0]) { int used = ui_text_wrap(c, UI_FONT_SMALL, para, x + 48, at, w - 96, left, 38, UI_COLOR_MUTED); left -= used; at += 38.0f * (float)used; }
+            p = e ? e + 1 : p + n;
+        }
+    } else (void)ui_text_wrap(c, UI_FONT_SMALL, body, x + 48, y0 + 206, w - 96, 3, 38, UI_COLOR_MUTED);
+    float bw = 420;
+    ui_button(c, dl_make_rect(x + w - 2 * bw - 72, y0 + h - 100, bw, 64), i18n_text(no), NULL, in->nav->exit_choice == 0, 1);
+    ui_button(c, dl_make_rect(x + w - bw - 48, y0 + h - 100, bw, 64), i18n_text(yes), NULL, in->nav->exit_choice == 1, 1);
+    UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_CONFIRM)}, {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_HINT_BACK)}};
+    finish(c, in, hints, 2);
+}
 static void draw_confirm(UiCanvas *c, const UiFrameInput *in)
 {
     const AppShell *s = in->shell;
@@ -1264,6 +1334,7 @@ static void draw_confirm(UiCanvas *c, const UiFrameInput *in)
     ui_scrim(c, UI_ALPHA_SCRIM);
     if (s->confirm_kind == APP_CONFIRM_UNINSTALL || s->confirm_kind == APP_CONFIRM_LOCAL_DELETE) { draw_remove_confirm(c, in); return; }
     if (s->confirm_kind == APP_CONFIRM_DATA_CLEAN) { draw_data_confirm(c, in); return; }
+    if (APP_CONFIRM_IS_SYSTEM(s->confirm_kind)) { draw_system_confirm(c, in); return; }
     float w = 980, h = 400, x = 0.5f * (DL_VIRTUAL_WIDTH - w), y = 260;
     ui_panel(c, dl_make_rect(x, y, w, h), UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 0.98f);
     int uninstall = s->confirm_kind == APP_CONFIRM_UNINSTALL, epic = s->confirm_kind == APP_CONFIRM_EPIC_LOGOUT;

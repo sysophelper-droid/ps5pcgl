@@ -1,0 +1,179 @@
+# Pobieranie runtime'u przez aplikację
+
+[English version](en/RUNTIME_FETCH.md)
+
+Stan: **zaimplementowane i sprawdzone na hoście 2026-12-13** (`src/release_fetch.c`, `src/runtime_fetch.c`, przypięcie
+`src/runtime_pin_data.h`, `scripts/runtime_build.py publish`; testy `tests/test_runtime_fetch.py` 28/28, ASan/UBSan, commit
+`93b17d6`). Na konsoli — niesprawdzone ([RUNTIME_FETCH_VERIFICATION.md](RUNTIME_FETCH_VERIFICATION.md)). Plan:
+[NIGHT_PLAN_2026-12-13.md](NIGHT_PLAN_2026-12-13.md) etap 1a; tło: [research/RUNTIME_PRIVATE.md](research/RUNTIME_PRIVATE.md),
+[RELEASE.md](RELEASE.md) („Przed pierwszym wydaniem”, poz. 3).
+
+## 1. Cel
+
+Prywatny runtime Wine (`0.2.0-ps5steam.36`) działa wewnątrz tytułu aplikacji `PPSA99587`: host `/app0/pw.bin` startuje z
+folderu aplikacji, a pliki runtime'u leżą w `/data/ps5pcgamelauncher-runtime/pw-<wersja>/`. Po wydaniu publicznym użytkownik
+nie wgrywa runtime'u z Maca — aplikacja pobiera go sama z wydania GitHuba `runtime-0.2.0-ps5steam.36`:
+
+- bez tytułu `PPSA99995` i bez osobnego kafelka (runtime to tylko pliki na `/data`);
+- `pw.bin` **nie** jest w zipie runtime'u — jedzie w zipie aplikacji (`PPSA99587/pw.bin`, `native_app.py release`);
+- wersja i suma zipa są **przypięte w buildzie** aplikacji: aplikacja pobiera dokładnie ten jeden plik i niczego nie wybiera
+  z listy wydań.
+
+W UI (opis ogólny; szczegóły integracji jeszcze się zmieniają): wiersz „Runtime” w Ustawieniach (stan, pobranie, naprawa),
+pytanie o pobranie przy „Graj”, gdy runtime'u brak, oraz ponowne uruchomienie aplikacji po instalacji runtime'u.
+
+## 2. Przypięcie (`src/runtime_pin_data.h`)
+
+Plik generuje `python3 scripts/runtime_build.py publish` (nie edytować ręcznie). Test
+`test_app_pin_matches_the_runtime_the_app_launches` pilnuje, że przypięta wersja to `PS5PCGL_PRIVATE_RUNTIME_VERSION`
+z `src/runtime_prospero.h`; inaczej zadanie kończy się `RUNTIME_FETCH_E_PIN`.
+
+| Pole | Wartość (`.36`) |
+| --- | --- |
+| `RUNTIME_PIN_VERSION` | `0.2.0-ps5steam.36` |
+| `RUNTIME_PIN_ZIP` | `ps5pcgl-runtime-0.2.0-ps5steam.36.zip` |
+| `RUNTIME_PIN_ZIP_SIZE` | 374 019 138 B |
+| `RUNTIME_PIN_ZIP_SHA256` | `d1939ef846086269206494a8bf5397340b79af2856f48db2d9ba0dd681977d37` |
+| `RUNTIME_PIN_MANIFEST_SHA256` | `29225a1afa1ec67402febd71e3790b39ac32b7dcee6c880700a9f358c65313ba` (`ps5steam-runtime.json` bez wpisu `pw.bin`) |
+| `RUNTIME_PIN_GBE` / `RUNTIME_PIN_GBE_SHA256` | `release-2026_09_27` / `af77ddf711fa80662b16f9179ebfdc3dabf23753d2c84a26a9862feee9fb42f9` (`gbe.json`) |
+| `RUNTIME_PIN_ENTRIES` | 2 487 wpisów zipa (wszystkie pliki) |
+| `RUNTIME_PIN_FILES` | 2 475 plików manifestu runtime'u |
+| `RUNTIME_PIN_UNPACKED` | 1 098 088 376 B po rozpakowaniu |
+
+Adres pobierania budowany w kodzie (`runtime_fetch_url_path`):
+`https://github.com/<owner>/<repo>/releases/download/runtime-<wersja>/<zip>` (`RELEASE_FETCH_OWNER` /
+`RELEASE_FETCH_REPO` z `src/release_fetch.h`). `pw.bin` wydania `.36`: sha256
+`9a62f403c701cf61b17e5470a85fd105ed1590546767f6c0ff159d7e8550d639` (z `release.json`).
+
+## 3. Układ folderów na konsoli
+
+Korzeń runtime'u: `/data/ps5pcgamelauncher-runtime/` (rodzic `APP_PATH_RUNTIME_PRIVATE`).
+
+| Ścieżka (pod korzeniem) | Rola |
+| --- | --- |
+| `pw-<wersja>/` | zainstalowany runtime (z manifestem `ps5steam-runtime.json`); inne `pw-*` zostają do wycofania |
+| `runtime/gbe/<tag>/` | gbe_fork z manifestem `gbe.json`; ponownie użyty tylko po pełnej kontroli |
+| `.download-<wersja>.zip.part` | pobieranie w toku; zostaje po przerwaniu albo anulowaniu i jest wznawiane (Range) |
+| `.download-<wersja>.zip` | pobrany zip po kontroli sumy; usuwany po instalacji |
+| `.staging-<wersja>-<token><n>/` | rozpakowanie jednego zadania (nowa nazwa dla każdego zadania); zawsze usuwany, stare przy następnym zadaniu |
+| `.commit-<wersja>` | dziennik podmiany pary `pw` + `gbe` (`had_pw had_gbe new_gbe`); istnieje tylko w trakcie podmiany |
+| `.old-pw-<wersja>/`, `.old-gbe-<tag>/` | poprzednia kopia podczas podmiany; usuwana po jej zakończeniu |
+| `.kept-pw-<wersja>/` | `pw-<wersja>` innej kompilacji (stan `OTHER`, np. wgranie z Maca) zachowany przy zastąpieniu |
+| `.install-lock` | blokada instalatora z tokenem procesu (jedno zadanie naraz) |
+
+## 4. Zadanie i etapy
+
+`runtime_fetch_run` działa na wątku roboczym; etapy (`RUNTIME_FETCH_STAGE_*`):
+
+| Etap | Nazwa | Co robi |
+| --- | --- | --- |
+| 1 | CHECK | przypięcie = wersja uruchamiana; korzeń i blokada; odzysk przerwanej podmiany; kontrola stanu (szybka, przy naprawie pełna); `OK` → koniec |
+| 2 | SPACE | wolne miejsce: brakująca część zipa + rozpakowanie, ponad rezerwę `/data` |
+| 3 | DOWNLOAD | HTTPS z przekierowaniami GitHuba, wznawianie, kontrola rozmiaru i SHA-256 |
+| 4 | EXTRACT | ponowna kontrola miejsca, rozpakowanie do `.staging-…` |
+| 5 | VERIFY | liczba wpisów = przypięta; pełna kontrola `pw` i `gbe` wobec przypiętych manifestów; nic poza nimi |
+| 6 | COMMIT | podmiana pary z dziennikiem; stara kompilacja do `.kept-pw-…` przy stanie `OTHER` |
+| 7 | CLEANUP | usunięcie staging i zipa |
+| 8 | DONE | gotowe |
+
+Stan runtime'u (`runtime_fetch_status`): 0 `OK`, 1 `MISSING` (brak `pw-<wersja>`), 2 `CORRUPT` (brak pliku, inny rozmiar
+albo suma, zepsuty gbe), 3 `OTHER` (manifest nie jest przypiętym — inna kompilacja). Tryb szybki: sumy manifestów, obecność
+i rozmiar każdego pliku; pełny: także SHA-256 każdego pliku i brak plików spoza manifestów. Brakujące bity wykonywania
+plików `exec` są naprawiane (`chmod 0755`).
+
+Flagi zadania: `RUNTIME_FETCH_REPAIR` (najpierw pełna kontrola, pobranie tylko gdy nie przejdzie), `RUNTIME_FETCH_FORCE`
+(pobranie i zastąpienie mimo dobrej kontroli).
+
+### Kody błędów
+
+| Kod | Nazwa | Znaczenie |
+| --- | --- | --- |
+| −1 | `RELEASE_FETCH_E_ARG` | zły argument albo adres spoza dozwolonych hostów |
+| −2 | `RELEASE_FETCH_E_NET` | połączenie, TLS, odczyt, za wolny transfer (do wznowienia) |
+| −3 | `RELEASE_FETCH_E_HTTP` | nieoczekiwany status HTTP (np. 404 przy prywatnym repozytorium) |
+| −4 | `RELEASE_FETCH_E_REDIRECT` | za dużo przekierowań albo przekierowanie na niedozwolony host |
+| −5 | `RELEASE_FETCH_E_SIZE` | rozmiar inny niż przypięty |
+| −6 | `RELEASE_FETCH_E_DIGEST` | SHA-256 inna niż przypięta (plik częściowy usunięty) |
+| −7 | `RELEASE_FETCH_E_IO` | operacja na plikach |
+| −8 | `RELEASE_FETCH_E_SPACE` | za mało miejsca (rezerwa `/data` zachowana) |
+| −9 | `RELEASE_FETCH_E_ZIP` | zip uszkodzony, nieobsługiwana metoda, zły CRC |
+| −10 | `RELEASE_FETCH_E_PATH` | wpis wychodzi poza cel (ścieżka bezwzględna, `..`, dowiązanie) |
+| −11 | `RELEASE_FETCH_E_LIMIT` | za dużo wpisów albo za duża suma rozmiarów |
+| −12 | `RELEASE_FETCH_E_CANCELLED` | anulowane |
+| −13 | `RELEASE_FETCH_E_MEMORY` | brak pamięci |
+| −14 | `RELEASE_FETCH_E_JSON` | niepoprawny JSON |
+| −20 | `RUNTIME_FETCH_E_MANIFEST` | rozpakowany manifest (albo `gbe.json`) nie jest przypiętym |
+| −21 | `RUNTIME_FETCH_E_VERIFY` | rozpakowany plik inny niż w manifeście albo zip ma inne wpisy |
+| −22 | `RUNTIME_FETCH_E_PIN` | przypięcie nie jest wersją uruchamianą przez aplikację |
+| −23 | `RUNTIME_FETCH_E_ROOT` | brak korzenia runtime'u na `/data` albo to nie folder |
+| −24 | `RUNTIME_FETCH_E_BUSY` | trwa inne zadanie instalacji |
+
+## 5. Gwarancje integralności
+
+- **Hosty:** dokładna lista (`github.com`, `api.github.com`, `objects.githubusercontent.com`,
+  `release-assets.githubusercontent.com`, `codeload.github.com`); przekierowanie poza nią, na `http://` albo ponad 5
+  przekierowań → `RELEASE_FETCH_E_REDIRECT`. Zawsze TLS (port 443, stos TLS aplikacji); zwykły HTTP istnieje tylko w buildzie
+  testowym (`-DRELEASE_FETCH_TEST`).
+- **Zip:** rozmiar i SHA-256 wobec przypięcia; po pobraniu suma liczona **ponownie z pliku na dysku** (jeden zwykły plik bez
+  dodatkowych twardych dowiązań), dopiero potem `rename` z `.part`. Gotowy plik po awarii też jest sprawdzany od nowa, nigdy
+  po nazwie.
+- **Wznawianie:** `Range` od długości `.part`; 416 → raz od zera; 200 zamiast 206 → od zera; zła suma po wznowieniu → raz od
+  zera (zachowane bajty mogły być śmieciami po utracie zasilania); `fsync` co 32 MiB. Martwe połączenie: nagłówki w 30 s,
+  co najmniej 64 KiB na 60 s, inaczej `E_NET` z zachowaniem `.part`; do 3 ponowień w jednym zadaniu.
+- **Rozpakowanie** (`release_fetch_unzip`): tylko `stored`/`deflate`, zip64; bez szyfrowania i archiwów dzielonych; nagłówek
+  lokalny zgodny z katalogiem centralnym; CRC-32 każdego pliku; odmowa nazw bezwzględnych, `..`, `.`, `//`, `\`, `:`, znaków
+  sterujących i dowiązań; limity liczby wpisów i sumy rozmiarów z przypięcia.
+- **Pełny spis:** liczba wpisów = `RUNTIME_PIN_ENTRIES`, manifesty = przypięte sumy, każdy plik z manifestu o właściwym
+  rozmiarze i SHA-256, liczba plików `pw` = `RUNTIME_PIN_FILES`, w staging nic poza `pw-<wersja>/` i `runtime/gbe/<tag>/`.
+- **gbe:** zainstalowany folder gbe jest ponownie użyty tylko po pełnej kontroli (inne wersje runtime'u mogą dzielić tag);
+  inaczej podmieniany razem z `pw` jako para.
+
+## 6. Odzysk
+
+- **Przerwana podmiana** (jest `.commit-<wersja>`): przy następnym zadaniu albo sprawdzeniu stanu (gdy żadne zadanie nie
+  trwa) każdy folder pary wraca do stanu sprzed podmiany — z `.old-*` albo jest usuwany, jeśli wcześniej go nie było.
+- **Bez dziennika:** `.old-*` obok istniejącego folderu to resztka zakończonej podmiany (usuwana); `.old-*` bez folderu to
+  jedyna kopia (przywracana).
+- **Staging** innych zadań (`.staging-*`) jest usuwany na początku zadania; nieudane zadanie zawsze usuwa swój staging.
+- **Zip:** po anulowaniu albo braku miejsca zostaje do wznowienia; po nieudanym rozpakowaniu/kontroli jest usuwany (pasował do
+  sumy, więc błąd był lokalny — następna próba pobiera od nowa).
+- **Blokada:** `.install-lock` z tokenem innego uruchomienia procesu (aplikacja po awarii) jest przejmowana jako nieaktualna.
+- **Stan `OTHER`:** zastępowany `pw-<wersja>` trafia do `.kept-pw-<wersja>` (poprzedni `.kept-pw-…` jest usuwany); stan
+  `CORRUPT` jest po prostu zastępowany.
+
+## 7. Miejsce
+
+Potrzebne ponad rezerwę `APP_PATHS_CONSOLE_RESERVE` (60 GiB „wolnych” na `/data`) i margines 16 MiB: brakująca część zipa
+(do 374 019 138 B) + 1 098 088 376 B rozpakowania — razem ok. **1,37 GiB** (1 472 107 514 B) przy pierwszym pobraniu.
+Podmiana to `rename` (bez dodatkowego miejsca). Przed rozpakowaniem miejsce jest sprawdzane ponownie.
+
+## 8. Diagnostyka
+
+Zdarzenia `runtime.stage` / `runtime.failed`, kody 1000+ ([DIAGNOSTICS.md](DIAGNOSTICS.md), „Pobieranie runtime'u
+i aktualizacja aplikacji”): 1001–1008 etap, 1010–1013 stan (`error` = liczba złych plików), `runtime.failed` 1001–1008 =
+etap porażki z `error` = −kod. Bez ścieżek, nazw plików i adresów URL.
+
+## 9. Znane ograniczenia
+
+- Foldery `0777`, pliki `0644`/`0755` — jak w sprawdzonym wgraniu z Maca; runtime działa w tym samym tytule, a inne homebrew
+  na PS5 i tak ma te same uprawnienia (nie jest granicą zaufania).
+- Jeden proces aplikacji naraz: blokada na dysku zakłada, że nie działają równocześnie dwie kopie aplikacji.
+- Brak podpisu niezależnego od GitHuba: zaufanie = przypięta w buildzie SHA-256 (zip nie pochodzący z wydania nie przejdzie
+  kontroli, ale nowy runtime wymaga nowego builda aplikacji).
+- Stare `pw-*` nie są usuwane automatycznie (zostają do wycofania; zajmują miejsce).
+- Pobieranie ma sens dopiero, gdy repozytorium jest publiczne (prywatne → 404, `E_HTTP`).
+
+## 10. Publikacja nowego runtime'u
+
+1. Pakiet in-title: `runtime_build.py package --in-title` (po zwykłym wydaniu runtime'u — skill `runtime-release`,
+   [RUNTIME_BUILD.md](RUNTIME_BUILD.md)).
+2. `python3 scripts/runtime_build.py publish` → `dist/release/runtime-<wersja>/` (zip bez `pw.bin`, `ps5steam-runtime.json`,
+   `SHA256SUMS`, `SOURCES.txt`, `release.json`, `pw.bin` dla zipa aplikacji) i przypięcie `src/runtime_pin_data.h`.
+3. Wydanie GitHuba z tagiem `runtime-<wersja>` i **5 zasobami**: zip, `ps5steam-runtime.json`, `release.json`,
+   `SHA256SUMS`, `SOURCES.txt` (`pw.bin` nie jest zasobem runtime'u). Sumy zasobów muszą się zgadzać z `release.json`.
+4. Build aplikacji z nowym przypięciem (`PS5PCGL_PRIVATE_RUNTIME_VERSION` = nowa wersja) i `native_app.py release` (bierze
+   `pw.bin` z `dist/release/runtime-<wersja>/`) → wydanie aplikacji ([APP_UPDATE.md](APP_UPDATE.md) §8). Aplikacja zawsze
+   pobiera tylko runtime przypięty w swoim buildzie.
+
+Stan `.36` (2026-12-13): wersja robocza wydania `runtime-0.2.0-ps5steam.36` z 5 zasobami (sumy = przypięcie), do
+opublikowania razem z wydaniem aplikacji.

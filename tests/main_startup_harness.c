@@ -10,6 +10,8 @@
 #include "diagnostics.h"
 #include "lapy_client.h"
 #include "runtime_launch.h"
+#include "runtime_fetch.h"
+#include "system_update.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -65,6 +67,15 @@ int download_prepare_root(int data_granted, AppPathsReport *report)
     if (app_paths_mkdirs(app_paths_private_root(), 0700) && errno != EEXIST) return -1;
     return result;
 }
+/* app_update.c: an interrupted update swap is finished/undone right after the data root exists, before the runtime selection. */
+static int resume_step = -1, resume_result = 0, startup_resume = 99, startup_runtime = 99, restart_wanted = 0, restart_calls = 0;
+int app_update_resume_on_start(void) { resume_step = step++; add("update_resume"); return resume_result; }
+/* runtime_fetch.c: the runtime swap's recovery and state, before the runtime selection; system_update.c gets both results. */
+int runtime_fetch_status(unsigned mode, RuntimeFetchStatus *out) { if (mode != RUNTIME_FETCH_QUICK || !out) exit(23); add("runtime_recover"); return RUNTIME_FETCH_STATE_MISSING; }
+void system_update_startup(int resume, int runtime) { add("system_startup"); startup_resume = resume; startup_runtime = runtime; }
+/* "Uruchom ponownie": LoadExec only after the screen (its teardown) returned. */
+int system_update_restart_requested(void) { return restart_wanted; }
+int app_update_restart(void) { add("restart"); ++restart_calls; return -1; }
 void native_exit_home(void) { puts("native_exit_home"); exit(0); }   /* fork 0106: home=1 closes the app before the UI */
 int psfwd_tile_refresh(const char *template_dir, unsigned *updated) { (void)template_dir; if (updated) *updated = 0; return 0; }
 void ui_bridge_net_set_return(int from_runtime, const char *session, int has_exit, int exit_code)
@@ -92,6 +103,8 @@ int main(int argc, char **argv)
 {
     if (argc < 5) return 2;
     lapy_mode = !strcmp(argv[4], "ok") ? 0 : !strcmp(argv[4], "data-hidden") ? 2 : 1;
+    if (getenv("STARTUP_RESUME")) resume_result = atoi(getenv("STARTUP_RESUME"));
+    restart_wanted = getenv("STARTUP_RESTART") != NULL;
     app_paths_set_roots_for_test(argv[1], argv[2], NULL, NULL, argv[3]);
     char *app_argv[16] = {"eboot.bin"};
     int app_argc = 1;
@@ -99,8 +112,8 @@ int main(int argc, char **argv)
     int rc = ps5steam_main(app_argc, app_argv);
     printf("{\"rc\":%d,\"order\":[%s],\"lapy_step\":%d,\"prepare_step\":%d,\"return_step\":%d,\"video_step\":%d,"
            "\"granted\":%d,\"helper\":\"%s\",\"root_at_video\":\"%s\",\"root_kind\":%d,\"session\":\"%s\",\"has_exit\":%d,\"exit\":%d,"
-           "\"root_failed\":%d,\"launch_step\":%d,\"launch_appid\":%u,\"launch_exit\":%d,\"launch_bad\":%d,\"notification\":\"%s\"}\n",
+           "\"root_failed\":%d,\"resume_step\":%d,\"startup_resume\":%d,\"startup_runtime\":%d,\"restart_calls\":%d,\"launch_step\":%d,\"launch_appid\":%u,\"launch_exit\":%d,\"launch_bad\":%d,\"notification\":\"%s\"}\n",
            rc, trace, lapy_step, prepare_step, return_step, video_step, prepare_granted, helper_seen, root_at_video,
-           app_paths_root_kind(), session_seen, return_has_exit, return_exit, root_failed, launch_step, launch_appid, launch_exit, launch_bad, notified);
+           app_paths_root_kind(), session_seen, return_has_exit, return_exit, root_failed, resume_step, startup_resume, startup_runtime, restart_calls, launch_step, launch_appid, launch_exit, launch_bad, notified);
     return 0;
 }

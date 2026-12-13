@@ -20,10 +20,13 @@
 #endif
 #if PS5PCGL_SCREEN_ENABLED && PS5PCGL_INTERACTIVE
 #include "app_paths.h"
+#include "app_update.h"
 #include "download_manager.h"
 #include "i18n_store.h"
 #include "runtime_launch.h"
 #include "runtime_prospero.h"
+#include "runtime_fetch.h"
+#include "system_update.h"
 #include "psfwd_tile.h"
 #include "ui_bridge.h"
 #endif
@@ -50,6 +53,8 @@ int sceKernelSendNotificationRequest(int, notification_request *, size_t, int);
  *    /data/ps5pcgamelauncher, docs/REBRAND.md), private root selection,
  *    /download0 -> /data migration after a grant, root folder 0700. Without a
  *    grant the root stays /download0/ps5steam exactly as before;
+ *    then app_update_resume_on_start finishes or undoes an app update swap a power cut interrupted (docs/NIGHT_PLAN_2026-12-13.md
+ *    row 1b; runtime.stage 1130 + APP_UPDATE_RESUME_*, runtime.failed 1130 with -result);
  * 3. return arguments of the patched runtime (from=prospero-win session=...)
  *    for the session result; the bridge's worker runs runtime_launch_recover;
  * 4. a launch asked by our own arguments (psfwd Home tile: "--launch
@@ -83,6 +88,15 @@ static int prepare_data_root(int argc, char **argv)
     AppPathsReport report;
     memset(&report, 0, sizeof(report));
     if (download_prepare_root(granted, &report) < 0) diag_emit(DIAG_RUNTIME_FAILED, 101, errno);
+    int resumed = app_update_resume_on_start();   /* before any worker; nothing to do without a /data root */
+    if (resumed < 0) diag_emit(DIAG_RUNTIME_FAILED, 1130, -resumed);
+    else if (resumed) diag_emit(DIAG_RUNTIME_STAGE, 1130 + resumed, 0);
+    /* The runtime download's recovery (a swap of pw-<version> a power cut interrupted: .old-* / journal, when it gets the install
+     * lock) runs before the selection, so the generation it leaves is the one selected. Both results reach Ustawienia. */
+    RuntimeFetchStatus fetched;
+    memset(&fetched, 0, sizeof(fetched));
+    int runtime_state = runtime_fetch_status(RUNTIME_FETCH_QUICK, &fetched);
+    system_update_startup(resumed, runtime_state);   /* a failed resume blocks games; an older program asks for a restart */
     (void)runtime_launch_init();   /* R2: select package and migrate Wine data before any worker */
     if (granted) (void)psfwd_tile_refresh(NULL, NULL);   /* existing Home tiles get the current forwarder program */
     int conflict = report.rebrand.state == APP_REBRAND_CONFLICT;
@@ -146,7 +160,11 @@ int main(int argc, char **argv)
      * still find the fixed marker "PS5 PC Game Launcher: ELF dziala! Build" in the ELF (scripts/ps5.py), never on screen. */
     static volatile const char marker[] = "PS5 PC Game Launcher: ELF dziala! Build " PS5PCGL_BUILD_ID;
     (void)marker[0];
+#if PS5PCGL_SCREEN_ENABLED && PS5PCGL_INTERACTIVE
     const char *runtime = app_paths_private_runtime() ? "\nRuntime " PS5PCGL_PRIVATE_RUNTIME_VERSION : "";
+#else
+    const char *runtime = "";   /* headless payload: no runtime selection */
+#endif
     snprintf(request.message, sizeof(request.message),
              "PS5 PC Game Launcher v%s%s%s%s", PS5PCGL_VERSION, runtime, second[0] ? "\n" : "", second);
     int result = sceKernelSendNotificationRequest(0, &request, sizeof(request), 0);
@@ -157,6 +175,11 @@ int main(int argc, char **argv)
 #if PS5PCGL_SCREEN_ENABLED
     if (video_show_screen(PS5PCGL_SCREEN_SECONDS, PS5PCGL_BUILD_ID, PS5PCGL_INTERACTIVE) != 0)
         exit_code = 1;
+#if PS5PCGL_INTERACTIVE
+    /* "Uruchom ponownie" (app update / runtime, system_update.c): the frame loop ended and its teardown stopped every worker
+     * (bridge, downloads, settings, accounts, the update worker); only now the new program replaces this one. Returns on failure. */
+    if (system_update_restart_requested()) { diag_emit(DIAG_RUNTIME_STAGE, 1108, 1); (void)app_update_restart(); exit_code = 1; }
+#endif
 #endif
     diag_finish(exit_code);
     return exit_code;

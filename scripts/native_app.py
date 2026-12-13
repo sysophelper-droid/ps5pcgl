@@ -350,22 +350,80 @@ def build_remover(env):
             "embedded_in": "eboot.bin", "pldmgr": False}
 
 
+def private_runtime_version():
+    """PS5PCGL_PRIVATE_RUNTIME_VERSION of src/runtime_prospero.h (the runtime this app selects and launches)."""
+    import re
+    match = re.search(r'#define PS5PCGL_PRIVATE_RUNTIME_VERSION "([^"]+)"', (ROOT / "src/runtime_prospero.h").read_text())
+    if not match:
+        raise SystemExit("Brak PS5PCGL_PRIVATE_RUNTIME_VERSION w src/runtime_prospero.h")
+    return match.group(1)
+
+
+def release_host():
+    """Bytes of dist/release/runtime-<version>/pw.bin for the release zip: copied to a temporary file first, the copy checked
+    against pw_bin_sha256 of release.json (written by `runtime_build.py publish` next to it), and exactly those bytes packed.
+    A clear stop when it is missing, another file, or a link anywhere on the way (dist, dist/release, the runtime folder)."""
+    version = private_runtime_version()
+    folder = ps5.DIST / "release" / f"runtime-{version}"
+    host, meta = folder / "pw.bin", folder / "release.json"
+    for link in [ps5.DIST, ps5.DIST / "release", folder, host, meta]:
+        if link.is_symlink():
+            raise SystemExit(f"dist/release/runtime-{version}: pw.bin / release.json / ich foldery nie moga byc dowiazaniami")
+    if not host.is_file() or host.stat().st_size == 0 or not meta.is_file():
+        raise SystemExit(f"Brak dist/release/runtime-{version}/pw.bin albo release.json: najpierw `python3 scripts/runtime_build.py publish` "
+                         f"(runtime {version}, pw.bin trafia do zipu aplikacji)")
+    info = json.loads(meta.read_text())
+    expected = info.get("pw_bin_sha256", "")
+    with tempfile.TemporaryDirectory() as work:
+        copy = Path(work) / "pw.bin"
+        shutil.copyfile(host, copy, follow_symlinks=False)
+        data = copy.read_bytes()
+    if info.get("version") != version or not expected or hashlib.sha256(data).hexdigest() != expected:
+        raise SystemExit(f"dist/release/runtime-{version}/pw.bin nie zgadza sie z release.json (pw_bin_sha256 / version)")
+    return data
+
+
+def release_links(source):
+    """Stop when dist, the title folder or any PACKAGE_FILES entry (or a folder on its way) is a link."""
+    for name in PACKAGE_FILES:
+        chain = [ps5.DIST, source] + [source / part for part in Path(name).parents if str(part) != "."] + [source / name]
+        if any(link.is_symlink() for link in chain):
+            raise SystemExit(f"{TITLE}/{name}: dowiazanie w pakiecie wydania")
+
+
+def release_mode(name):
+    """Zip mode policy, the same as app_update's: executables and modules 0755, everything else 0644."""
+    return 0o755 if name.endswith((".bin", ".elf", ".prx", ".sprx")) else 0o644
+
+
 def release_zip():
     """Public release (docs/RELEASE.md): a build without this computer's addresses, packed as PPSA99587-<version>.zip
-    with the PPSA99587/ folder at the top (prosperostore.net), plus its SHA-256 line."""
+    with the PPSA99587/ folder at the top (prosperostore.net), plus its SHA-256 line (of the zip).
+    Exactly PACKAGE_FILES of the built folder (no walk: nothing else that happens to lie there) plus the private runtime's
+    host PPSA99587/pw.bin (/app0/pw.bin): the runtime downloaded by the app does not have it (docs/NIGHT_PLAN_2026-12-13.md
+    decisions); it comes from dist/release/runtime-<PS5PCGL_PRIVATE_RUNTIME_VERSION>/pw.bin, checked against release.json."""
     import zipfile
+    host = release_host()   # before the build: a missing, linked or different pw.bin stops here (its checked bytes)
+    source = ps5.DIST / TITLE
+    release_links(source)   # before build() writes into the folder: a link there would redirect its writes
     package = build(gpu=True, release=True)   # the default GPU (RADV) variant, as on the console
     version = (ROOT / "VERSION").read_text().strip()
-    source = ps5.DIST / TITLE
+    release_links(source)
+    inputs = []
+    for name in PACKAGE_FILES:
+        path = source / name
+        if not path.is_file():
+            raise SystemExit(f"Brak {TITLE}/{name} w zbudowanym pakiecie")
+        inputs.append((name, path))
+    inputs.append(("pw.bin", None))
     out = ps5.DIST / "release"; out.mkdir(exist_ok=True)
     target = out / f"{TITLE}-{version}.zip"
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
-        for path in sorted(source.rglob("*")):
-            if path.is_file():
-                info = zipfile.ZipInfo(f"{TITLE}/{path.relative_to(source).as_posix()}", (2026, 1, 1, 0, 0, 0))
-                info.external_attr = (0o755 if path.name.endswith((".bin", ".elf")) else 0o644) << 16
-                info.compress_type = zipfile.ZIP_DEFLATED
-                z.writestr(info, path.read_bytes())
+        for name, path in sorted(inputs):
+            info = zipfile.ZipInfo(f"{TITLE}/{name}", (2026, 1, 1, 0, 0, 0))
+            info.external_attr = release_mode(name) << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            z.writestr(info, host if path is None else path.read_bytes())   # pw.bin: the checked bytes of the copy
     digest = ps5.sha256(target)
     (out / f"{TITLE}-{version}.zip.sha256").write_text(f"{digest}  {target.name}\n")
     print(f"Wydanie {version} / {package.get('build_id', '?') if isinstance(package, dict) else '?'}: {target} ({target.stat().st_size} B, sha256 {digest})")

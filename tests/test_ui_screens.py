@@ -109,7 +109,9 @@ VIEWS = ["start", "start-carousel", "library", "library-scrolled", "library-lett
          # night 2026-11-15: "Ostatnia sesja: ..." on the details (P1) and the "Resetuj Windows…" question (P3)
          "details-last-session", "confirm-windows-reset",
          # night 2026-11-15 L3 (docs/GAME_PRESETS.md): "Moje presety" row of "Profil gry" and its menu
-         "game-profile-presets", "presets-menu"]
+         "game-profile-presets", "presets-menu",
+         # 2026-12-13 (docs/NIGHT_PLAN_2026-12-13.md row 2): "Aktualizacja aplikacji" / "Runtime" rows, menus and questions
+         "settings-update", "runtime-menu", "update-menu", "confirm-update-install", "confirm-runtime", "confirm-update-restart"]
 # docs/I18N.md: the same views with the app language English (ui_screens_harness.c en_steps, named "<view>-en")
 EN_VIEWS = ["start", "start-carousel", "library", "library-query", "details", "details-installed", "details-description-open", "install",
             "context", "main-menu", "confirm", "downloads", "downloads-verify", "start-signed-out", "help", "exit", "login-qr",

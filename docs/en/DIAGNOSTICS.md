@@ -195,3 +195,27 @@ code, `error` = a number 0–20 000. Codes:
   size, games kept and moved to “DLC and other” („DLC i inne”), entries outside the catalog, games after classification.
 
 No AppID, PackageID, SteamID or names. Table and interpretation: `docs/research/STEAM_GAME_COUNT.md` §6–7.
+
+## Runtime download and app update
+
+Events `runtime.stage` (INFO) and `runtime.failed` (ERROR), codes 1000+ (2026-12-13, [NIGHT_PLAN_2026-12-13.md](NIGHT_PLAN_2026-12-13.md)).
+No paths, file names, URLs or release-note text — only fixed codes, numbers and error numbers.
+
+| Code | Event | Meaning (`error`) |
+| --- | --- | --- |
+| 1001–1008 | `runtime.stage` | runtime download stage (`src/runtime_fetch.c`): 1 check, 2 space, 3 download, 4 unpack, 5 file check, 6 swap, 7 cleanup, 8 done |
+| 1010–1013 | `runtime.stage` | state of the pinned runtime: 0 fine, 1 missing, 2 damaged, 3 another build (`error` = number of bad files) |
+| 1001–1008 | `runtime.failed` | stage at which the runtime download failed (`error` = −code `RELEASE_FETCH_E_*` / `RUNTIME_FETCH_E_*`) |
+| 1101–1109 | `runtime.stage` | a Settings job starts (`src/system_update.c`): 1100 + `UI_SYS_CMD_*` (1 app start, 2 "Check now", 3 install, 4 restore, 5 runtime download, 6 repair, 8 restart, 9 runtime state; `error` = channel 0/1) |
+| 1120 / 1121 | `runtime.stage` | check: a newer version exists (`error` = 1 test version) / the app is up to date |
+| 1122 / 1123 | `runtime.stage` | update installed / backup restored |
+| 1125 | `runtime.stage` | a restart is required (`error` = `UI_RESTART_*` bits: 1 runtime, 2 app, 4 unfinished swap); games wait |
+| 1126 | `runtime.stage` | the app exit did not wait for a slow update check: the thread was detached after 10 s and is silent from then on (writing jobs and the runtime recovery are never detached) |
+| 1134 | `runtime.stage` | app start: only leftovers remained after a swap (`APP_UPDATE_RESUME_CLEANUP`); games are not blocked |
+| 1136 | `runtime.stage` | app start: the version on the disk (param.json) differs from the running program without a swap at this start (e.g. a deploy from a computer): shown in the row, games are not blocked |
+| 1135 | `runtime.stage` | app start: the same swap-completion error for the second start in a row — games are no longer blocked (`error` = number of starts) |
+| 1108 | `runtime.stage` | restart: `error` 0 accepted, 1 LoadExec after every thread stopped |
+| 1131–1133 | `runtime.stage` | app start: an interrupted swap was completed / abandoned / undone from the backup (`APP_UPDATE_RESUME_*`) |
+| 1130 | `runtime.failed` | app start: the swap journal could not be finished (`error` = −`APP_UPDATE_E_*`; retried at the next start) |
+| 1141–1149 | `runtime.failed` | an update job failed: 1140 + `UI_SYS_CMD_*` (`error` = −`APP_UPDATE_E_*`; 1148 = restart failed) |
+| 1150 / 1151 | `runtime.failed` | detail of the last update failure: HTTP status / errno |

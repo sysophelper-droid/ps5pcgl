@@ -1,0 +1,315 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Harness of src/system_update.c (tests/test_system_update.py): runtime_fetch_*, app_update_* and diagnostics are fakes driven
+ * by the scenario; the real worker thread runs. Exit 0 = every check passed. */
+#include "system_update.h"
+#include "app_update.h"
+#include "diagnostics.h"
+#include "runtime_fetch.h"
+#include <errno.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define CHECK(cond, code) do { if (!(cond)) { fprintf(stderr, "check failed line %d: %s\n", __LINE__, #cond); return code; } } while (0)
+
+/* ---- fakes ---- */
+static const RuntimeFetchPin pin = {"0.2.0-ps5steam.36", "z.zip", "", "", "", "", 374019138ull, 1098088376ull, 2487u, 2475u};
+const RuntimeFetchPin *runtime_fetch_pin(void) { return &pin; }
+static int status_rc = RUNTIME_FETCH_STATE_MISSING; static atomic_int status_gate;
+int runtime_fetch_status(unsigned mode, RuntimeFetchStatus *out)
+{
+    (void)mode; memset(out, 0, sizeof(*out)); if (status_rc >= 0) out->state = status_rc;
+    while (atomic_load(&status_gate)) usleep(1000);   /* the recovery writes: never detached */
+    return status_rc;
+}
+static atomic_int gate;                 /* 1: the fake job waits until released (or cancelled while it may be) */
+static int run_rc, run_http, run_calls, run_downloaded = 1, run_stage = RUNTIME_FETCH_STAGE_DOWNLOAD, run_deaf; static unsigned run_flags;
+/* Like runtime_fetch_run: cancel honoured before the commit; the STAGE_COMMIT callback, then one read of the flag (the
+ * handshake), then the commit ignores it. run_deaf: a download that does not look at the flag (it reaches the commit). */
+int runtime_fetch_run(const RuntimeFetchJob *job, RuntimeFetchReport *report)
+{
+    ++run_calls; run_flags = job->flags; memset(report, 0, sizeof(*report));
+    job->stage(job->ctx, run_stage); job->progress(job->ctx, 50, 200);
+    while (atomic_load(&gate)) {
+        if (run_stage < RUNTIME_FETCH_STAGE_COMMIT && !run_deaf && atomic_load(job->cancel)) { report->stage = run_stage; return RELEASE_FETCH_E_CANCELLED; }
+        usleep(1000);
+    }
+    if (run_stage < RUNTIME_FETCH_STAGE_COMMIT) {
+        if (atomic_load(job->cancel)) { report->stage = run_stage; return RELEASE_FETCH_E_CANCELLED; }
+        job->stage(job->ctx, RUNTIME_FETCH_STAGE_COMMIT);
+        if (atomic_load(job->cancel)) { report->stage = RUNTIME_FETCH_STAGE_COMMIT; return RELEASE_FETCH_E_CANCELLED; }
+    }
+    report->stage = run_rc ? RUNTIME_FETCH_STAGE_COMMIT : RUNTIME_FETCH_STAGE_DONE; report->error = run_rc; report->http_status = run_http;
+    report->downloaded = run_downloaded;
+    return run_rc;
+}
+static int check_rc; static AppUpdateInfo check_info; static int check_calls, check_channel, check_force; static atomic_int check_gate;
+int app_update_check(int channel, int force, AppUpdateInfo *info)
+{
+    ++check_calls; check_channel = channel; check_force = force; *info = check_info;
+    while (atomic_load(&check_gate)) usleep(1000);   /* a slow API answer (no cancel flag) */
+    return check_rc;
+}
+static int install_rc, rollback_rc, install_calls, rollback_calls, install_stage = APP_UPDATE_STAGE_DOWNLOAD; static char prev[16] = "";
+int app_update_install(const AppUpdateInfo *info, atomic_int *cancel, AppUpdateProgress progress, void *ctx)
+{
+    ++install_calls; if (strcmp(info->version, check_info.version)) return APP_UPDATE_E_ARG;
+    progress(ctx, install_stage, 1, 4);
+    if (install_stage == APP_UPDATE_STAGE_SWAP && atomic_load(cancel)) return APP_UPDATE_E_CANCELLED;   /* the handshake read */
+    while (atomic_load(&gate)) { if (atomic_load(cancel) && install_stage < APP_UPDATE_STAGE_SWAP) return APP_UPDATE_E_CANCELLED; usleep(1000); }
+    if (!install_rc) snprintf(prev, sizeof(prev), "1.2.21");
+    return install_rc;
+}
+int app_update_rollback(atomic_int *cancel, AppUpdateProgress progress, void *ctx)
+{
+    ++rollback_calls; progress(ctx, APP_UPDATE_STAGE_ROLLBACK, 1, 2);
+    while (atomic_load(&gate)) { if (atomic_load(cancel)) return APP_UPDATE_E_CANCELLED; usleep(1000); }
+    if (!rollback_rc) snprintf(prev, sizeof(prev), "1.3.1");
+    return rollback_rc;
+}
+int app_update_prev_version(char out[16]) { if (!prev[0]) return 1; snprintf(out, 16, "%s", prev); return 0; }
+static uint32_t folder_version = 0; static int folder_known = 0, resume_failures = 0, detached_calls = 0;
+int app_update_folder_read(uint32_t *v) { if (!folder_known) return -1; *v = folder_version; return 0; }
+void app_update_detached(void) { ++detached_calls; }
+int app_update_resume_failures(void) { return resume_failures; }
+int app_update_parse_version(const char *text, uint32_t *packed) { (void)text; *packed = 1003000u; return 0; }   /* this program: 1.3.0 */
+void app_update_format_version(uint32_t packed, char out[16]) { snprintf(out, 16, "%u.%u.%u", packed / 1000000u, packed / 1000u % 1000u, packed % 1000u); }
+static AppUpdateStatus last;
+void app_update_last_status(AppUpdateStatus *out) { *out = last; }
+static int diag_codes[256]; static unsigned diag_count; static pthread_mutex_t diag_lock = PTHREAD_MUTEX_INITIALIZER;
+void diag_emit(diag_event event, int result, int error)
+{ (void)error; pthread_mutex_lock(&diag_lock); if (diag_count < 256) diag_codes[diag_count++] = (event == DIAG_RUNTIME_FAILED ? -1 : 1) * result; pthread_mutex_unlock(&diag_lock); }
+static int emitted(int code)
+{ int hit = 0; pthread_mutex_lock(&diag_lock); for (unsigned i = 0; i < diag_count; ++i) if (diag_codes[i] == code) hit = 1; pthread_mutex_unlock(&diag_lock); return hit; }
+static void diag_clear(void) { pthread_mutex_lock(&diag_lock); diag_count = 0; pthread_mutex_unlock(&diag_lock); }
+
+static UiSysUpdate wait_idle(void)
+{
+    UiSysUpdate s;
+    for (int i = 0; i < 5000; ++i) { system_update_status(&s); if (!s.busy) break; usleep(1000); }
+    return s;
+}
+static UiSysUpdate wait_done(uint64_t done)
+{
+    UiSysUpdate s;
+    for (int i = 0; i < 2000; ++i) { system_update_status(&s); if (s.rt_done == done || s.up_done == done) break; usleep(1000); }
+    return s;
+}
+static void *release_later(void *arg) { atomic_int *g = arg; usleep(200000); atomic_store(g, 0); return NULL; }
+static UiSysUpdate start_check_found(void)
+{
+    check_rc = 0; UiSysUpdate s;
+    if (system_update_command(UI_SYS_CMD(UI_SYS_CMD_CHECK, 0))) memset(&s, 0, sizeof(s));
+    return wait_idle();
+}
+
+int main(void)
+{
+    UiSysUpdate s;
+    system_update_status(&s);
+    CHECK(s.feature == UI_FEATURE_READY && !s.busy && s.rt_zip == 374019138ull && s.rt_unpacked == 1098088376ull &&
+          !strcmp(s.rt_version, "0.2.0-ps5steam.36") && s.rt_state == UI_RTF_UNKNOWN && s.up_state == UI_UPD_IDLE && !s.restart_pending, 1);
+    /* bad commands */
+    CHECK(system_update_command(0) == -1 && errno == EINVAL, 2);
+    CHECK(system_update_command(UI_SYS_CMD_COUNT) == -1 && errno == EINVAL, 3);
+    CHECK(system_update_command(UI_SYS_CMD(UI_SYS_CMD_CHECK, 2)) == -1 && errno == EINVAL, 4);
+    CHECK(system_update_command(UI_SYS_CMD(UI_SYS_CMD_CHECK, 0) | 5u << 16) == -1 && errno == EINVAL, 5);
+    CHECK(system_update_command(UI_SYS_CMD_INSTALL) == -1 && errno == EINVAL, 6);                 /* only system_update_install */
+    CHECK(system_update_command(UI_SYS_CMD_CANCEL) == -1 && errno == ENOENT, 7);
+    char sha[65]; snprintf(sha, sizeof(sha), "%064d", 7);
+    CHECK(system_update_install("1.3.1", sha) == -1 && errno == ENOENT && !install_calls, 8);   /* nothing found */
+    CHECK(system_update_install("1.3.1", "abc") == -1 && errno == EINVAL, 80);
+    CHECK(system_update_command(UI_SYS_CMD_ROLLBACK) == -1 && errno == ENOENT && !rollback_calls, 9);   /* no backup */
+    /* start-up: the runtime is missing, no backup, an update with notes (cut at a UTF-8 boundary) on the test channel */
+    check_rc = 0; snprintf(check_info.version, sizeof(check_info.version), "1.3.1"); snprintf(check_info.current, sizeof(check_info.current), "1.3.0");
+    memcpy(check_info.sha256, sha, 65); check_info.prerelease = 1;
+    memset(check_info.notes, 'a', UI_UPD_NOTES_BYTES - 2); memcpy(check_info.notes + UI_UPD_NOTES_BYTES - 2, "\xc5\x82xyz", 6);
+    CHECK(system_update_command(UI_SYS_CMD(UI_SYS_CMD_STARTUP, 1)) == 0, 10);
+    s = wait_idle();
+    CHECK(s.rt_state == UI_RTF_MISSING && s.up_state == UI_UPD_AVAILABLE && !strcmp(s.up_version, "1.3.1") && !strcmp(s.up_sha256, sha) &&
+          !strcmp(s.up_current, "1.3.0") && s.up_prerelease == 1 && s.up_found_seq == 1 && !s.up_prev[0] && check_channel == 1 && check_force == 0, 12);
+    CHECK(strlen(s.notes) == UI_UPD_NOTES_BYTES - 2 && s.notes[UI_UPD_NOTES_BYTES - 3] == 'a', 13);   /* the 2-byte letter did not fit */
+    CHECK(emitted(1101) && emitted(1120), 14);
+    /* the runtime download: progress, one job at a time, cancellable before its commit; installed: a restart is needed */
+    atomic_store(&gate, 1);
+    CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 20);
+    s = wait_done(50);
+    CHECK(s.busy && s.job == UI_SYS_CMD_RUNTIME && s.rt_state == UI_RTF_RUNNING && s.rt_stage == RUNTIME_FETCH_STAGE_DOWNLOAD && s.rt_total == 200 && s.can_cancel, 21);
+    CHECK(system_update_command(UI_SYS_CMD_CHECK) == -1 && errno == EBUSY, 22);
+    CHECK(system_update_command(UI_SYS_CMD_RESTART) == -1 && errno == EBUSY && !system_update_restart_requested(), 23);
+    atomic_store(&gate, 0);
+    s = wait_idle();
+    CHECK(s.rt_state == UI_RTF_OK && s.restart_pending == UI_RESTART_RUNTIME && s.restart_seq == 1 && !s.job && run_flags == 0 && emitted(1105) && emitted(1125), 24);
+    /* a repair that found nothing to download: no new restart reason */
+    run_downloaded = 0; CHECK(system_update_command(UI_SYS_CMD_REPAIR) == 0, 25); s = wait_idle(); run_downloaded = 1;
+    CHECK(s.rt_state == UI_RTF_OK && s.restart_seq == 1 && run_flags == RUNTIME_FETCH_REPAIR, 26);
+    /* handshake 1: the commit point passed -> cancel refused (EPERM), the job finishes */
+    atomic_store(&gate, 1); run_stage = RUNTIME_FETCH_STAGE_COMMIT;
+    CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 27);
+    s = wait_done(50);
+    CHECK(s.busy && !s.can_cancel && system_update_command(UI_SYS_CMD_CANCEL) == -1 && errno == EPERM, 28);
+    atomic_store(&gate, 0); s = wait_idle(); run_stage = RUNTIME_FETCH_STAGE_DOWNLOAD;
+    CHECK(s.rt_state == UI_RTF_OK && !s.cancelled_seq && s.restart_seq == 2, 29);
+    /* handshake 2: a cancel accepted while the download did not look at the flag stops the job at its commit point */
+    atomic_store(&gate, 1); run_deaf = 1;
+    CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 290);
+    wait_done(50);
+    CHECK(system_update_command(UI_SYS_CMD_CANCEL) == 0, 291);
+    atomic_store(&gate, 0); s = wait_idle(); run_deaf = 0;
+    CHECK(s.rt_state == UI_RTF_CANCELLED && s.cancelled_seq == 1 && s.restart_seq == 2, 292);
+    /* cancel while downloading: the job's result says so (cancelled_seq), asked once */
+    atomic_store(&gate, 1);
+    CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 30);
+    wait_done(50);
+    CHECK(system_update_command(UI_SYS_CMD_CANCEL) == 0, 31);
+    system_update_status(&s); CHECK((s.cancelling && !s.can_cancel) || !s.busy, 32);
+    CHECK(!s.busy || (system_update_command(UI_SYS_CMD_CANCEL) == -1 && (errno == EPERM || errno == ENOENT)), 320);
+    s = wait_idle(); atomic_store(&gate, 0);
+    CHECK(s.rt_state == UI_RTF_CANCELLED && s.rt_error_class == UI_SYSERR_CANCELLED && !s.cancelling && s.cancelled_seq == 2, 33);
+    /* failures: classes and codes; one after the commit point asks for the restart (its recovery runs at start) */
+    run_rc = RELEASE_FETCH_E_NET; CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 40); s = wait_idle();
+    CHECK(s.rt_state == UI_RTF_FAILED && s.rt_error == RELEASE_FETCH_E_NET && s.rt_error_class == UI_SYSERR_NETWORK && s.restart_seq == 3, 41);
+    run_rc = RELEASE_FETCH_E_HTTP; run_http = 429; CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 42); s = wait_idle();
+    CHECK(s.rt_error_class == UI_SYSERR_LIMIT, 43);
+    run_rc = RUNTIME_FETCH_E_VERIFY; run_http = 0; CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 44); s = wait_idle();
+    CHECK(s.rt_error_class == UI_SYSERR_CHECKSUM, 45);
+    run_rc = RELEASE_FETCH_E_SPACE; CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 46); s = wait_idle();
+    CHECK(s.rt_error_class == UI_SYSERR_SPACE, 47);
+    run_rc = RUNTIME_FETCH_E_BUSY; CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 55); s = wait_idle();
+    CHECK(s.rt_error_class == UI_SYSERR_BUSY, 56);
+    run_rc = RUNTIME_FETCH_E_ROOT; CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 48); s = wait_idle();
+    CHECK(s.rt_error_class == UI_SYSERR_OTHER && s.rt_error == RUNTIME_FETCH_E_ROOT, 49);
+    run_rc = 0;
+    CHECK(system_update_error_class(1, APP_UPDATE_E_DOWNLOAD, RELEASE_FETCH_E_DIGEST, 0) == UI_SYSERR_CHECKSUM &&
+          system_update_error_class(1, APP_UPDATE_E_RATE, 0, 0) == UI_SYSERR_LIMIT && system_update_error_class(1, APP_UPDATE_E_TITLE, 0, 0) == UI_SYSERR_OTHER &&
+          system_update_error_class(1, APP_UPDATE_E_HTTP, 0, 403) == UI_SYSERR_LIMIT && system_update_error_class(0, 0, 0, 0) == UI_SYSERR_NONE, 50);
+    status_rc = -1; CHECK(system_update_command(UI_SYS_CMD_RUNTIME_STATUS) == 0, 51); s = wait_idle();
+    CHECK(s.rt_state == UI_RTF_UNAVAILABLE, 52);
+    status_rc = RUNTIME_FETCH_STATE_OTHER; CHECK(system_update_command(UI_SYS_CMD_RUNTIME_STATUS) == 0, 53); s = wait_idle();
+    CHECK(s.rt_state == UI_RTF_OTHER, 54);
+    /* install: bound to version + SHA-256 the question showed; cancelled before the swap keeps it offered; then installed */
+    char other[65]; memcpy(other, sha, 65); other[63] = '8';
+    CHECK(system_update_install("1.3.1", other) == -1 && errno == ESTALE && !install_calls, 59);
+    CHECK(system_update_install("1.3.10", sha) == -1 && errno == ESTALE && !install_calls, 590);
+    atomic_store(&gate, 1);
+    CHECK(system_update_install("1.3.1", sha) == 0, 60);
+    s = wait_done(1);
+    CHECK(s.up_state == UI_UPD_INSTALLING && s.up_stage == APP_UPDATE_STAGE_DOWNLOAD && s.up_total == 4 && s.can_cancel, 61);
+    CHECK(system_update_command(UI_SYS_CMD_CANCEL) == 0, 62);
+    s = wait_idle(); atomic_store(&gate, 0);
+    CHECK(s.up_state == UI_UPD_AVAILABLE && s.cancelled_seq == 3 && !(s.restart_pending & UI_RESTART_APP), 63);
+    CHECK(system_update_install("1.3.1", sha) == 0, 64); s = wait_idle();
+    CHECK(s.up_state == UI_UPD_INSTALLED && (s.restart_pending & UI_RESTART_APP) && !strcmp(s.up_installed, "1.3.1") && !s.up_version[0] &&
+          !strcmp(s.up_prev, "1.2.21") && install_calls == 2 && emitted(1122), 65);
+    CHECK(system_update_install("1.3.1", sha) == -1 && errno == ENOENT, 66);   /* nothing to install again */
+    /* a later check keeps the restart pending and the version installed (its own field) */
+    uint32_t seq = s.restart_seq;
+    check_rc = 1; CHECK(system_update_command(UI_SYS_CMD(UI_SYS_CMD_CHECK, 0)) == 0, 67); s = wait_idle();
+    CHECK(s.up_state == UI_UPD_CURRENT && (s.restart_pending & UI_RESTART_APP) && s.restart_seq == seq && !strcmp(s.up_installed, "1.3.1"), 68);
+    s = start_check_found(); CHECK(!strcmp(s.up_installed, "1.3.1") && !strcmp(s.up_version, "1.3.1"), 680);
+    /* rollback: cancelled while it stages the backup -> the state before it, one cancel; then done; a failure */
+    atomic_store(&gate, 1);
+    CHECK(system_update_command(UI_SYS_CMD_ROLLBACK) == 0, 69);
+    s = wait_done(1); CHECK(s.up_state == UI_UPD_ROLLING_BACK && s.can_cancel, 690);
+    CHECK(system_update_command(UI_SYS_CMD_CANCEL) == 0, 691);
+    s = wait_idle(); atomic_store(&gate, 0);
+    CHECK(s.up_state == UI_UPD_AVAILABLE && s.cancelled_seq == 4, 692);
+    CHECK(system_update_command(UI_SYS_CMD_ROLLBACK) == 0, 70); s = wait_idle();
+    CHECK(s.up_state == UI_UPD_ROLLED_BACK && !strcmp(s.up_installed, "1.2.21") && !strcmp(s.up_prev, "1.3.1") && s.restart_seq == seq + 1 && emitted(1123), 71);
+    rollback_rc = APP_UPDATE_E_IO; last.stage = APP_UPDATE_STAGE_SWAP; last.error = EIO;
+    CHECK(system_update_command(UI_SYS_CMD_ROLLBACK) == 0, 72); s = wait_idle();
+    CHECK(s.up_state == UI_UPD_JOB_FAILED && s.up_error == APP_UPDATE_E_IO && s.up_error_class == UI_SYSERR_OTHER && s.cancelled_seq == 4 &&
+          emitted(-(1140 + UI_SYS_CMD_ROLLBACK)) && emitted(-1151) && !s.resume_error, 73);   /* before its commit: games not blocked */
+    rollback_rc = 0;
+    /* an install that fails after its commit point (the swap began): games blocked until the restart runs the resume */
+    s = start_check_found(); install_stage = APP_UPDATE_STAGE_SWAP; install_rc = APP_UPDATE_E_IO;
+    CHECK(system_update_install("1.3.1", sha) == 0, 74); s = wait_idle(); install_stage = APP_UPDATE_STAGE_DOWNLOAD; install_rc = 0;
+    CHECK(s.up_state == UI_UPD_JOB_FAILED && s.resume_error == APP_UPDATE_E_IO && (s.restart_pending & UI_RESTART_RESUME) && ui_system_blocks_launch(&s), 75);
+    /* checks: GitHub's limit; no /data root (legacy start): unavailable, not "code N"; one cooldown for forced checks */
+    check_rc = APP_UPDATE_E_RATE; last.http = 403; last.error = 0;
+    system_update_set_clock_for_test(1000000);
+    CHECK(system_update_command(UI_SYS_CMD(UI_SYS_CMD_CHECK, 0)) == 0, 81); s = wait_idle();
+    CHECK(s.up_state == UI_UPD_FAILED && s.up_error_class == UI_SYSERR_LIMIT && s.up_http == 403 && check_force == 1 && check_channel == 0 && !s.up_version[0], 82);
+    system_update_set_clock_for_test(1000000 + SYSTEM_UPDATE_RECHECK_MS - 1);
+    CHECK(system_update_command(UI_SYS_CMD(UI_SYS_CMD_CHECK, 0)) == 0, 83); s = wait_idle();
+    CHECK(check_force == 0, 84);   /* sooner than the cooldown: a plain check (cache / app_update's own block) */
+    system_update_set_clock_for_test(1000000 + 2 * SYSTEM_UPDATE_RECHECK_MS);
+    check_rc = APP_UPDATE_E_ROOT; last.http = 0;
+    CHECK(system_update_command(UI_SYS_CMD(UI_SYS_CMD_CHECK, 0)) == 0, 85); s = wait_idle();
+    CHECK(check_force == 1 && s.up_state == UI_UPD_UNAVAILABLE && !s.up_error_class, 86);
+    system_update_set_clock_for_test(0);
+    /* restart: only marked (the teardown follows); nothing new starts afterwards */
+    CHECK(system_update_command(UI_SYS_CMD_RESTART) == 0 && system_update_restart_requested(), 87);
+    system_update_status(&s); CHECK(s.restart_requested, 88);
+    CHECK(system_update_command(UI_SYS_CMD(UI_SYS_CMD_CHECK, 0)) == -1 && errno == EBUSY && system_update_install("1.3.1", sha) == -1, 89);
+    /* start-up: a real resume failure blocks games (restart offered); from the second start in a row it no longer blocks; leftovers
+     * only (CLEANUP) never block; the version on the disk (param.json) against this program's, older ones too, every start */
+    system_update_reset_for_test();
+    resume_failures = 1; system_update_startup(APP_UPDATE_E_JOURNAL, RUNTIME_FETCH_STATE_OK);
+    system_update_status(&s);
+    CHECK(s.resume_error == APP_UPDATE_E_JOURNAL && (s.restart_pending & UI_RESTART_RESUME) && s.restart_seq == 1 && s.rt_state == UI_RTF_OK &&
+          ui_system_blocks_launch(&s), 90);
+    system_update_reset_for_test();
+    resume_failures = 2; diag_clear(); system_update_startup(APP_UPDATE_E_JOURNAL, -1);
+    system_update_status(&s);
+    CHECK(s.resume_error == APP_UPDATE_E_JOURNAL && !s.restart_pending && !ui_system_blocks_launch(&s) && s.rt_state == UI_RTF_UNAVAILABLE && emitted(1135), 91);
+    system_update_reset_for_test();
+    resume_failures = -1; system_update_startup(APP_UPDATE_E_JOURNAL, -1); system_update_status(&s);   /* not countable: never blocks */
+    CHECK(s.resume_error == APP_UPDATE_E_JOURNAL && !ui_system_blocks_launch(&s), 910);
+    resume_failures = 0;
+    system_update_reset_for_test();
+    diag_clear(); system_update_startup(APP_UPDATE_RESUME_CLEANUP, RUNTIME_FETCH_STATE_MISSING); system_update_status(&s);
+    CHECK(!s.resume_error && !s.restart_pending && emitted(1134), 92);
+    system_update_reset_for_test();
+    folder_known = 1;
+    folder_version = 1003001u; diag_clear(); system_update_startup(APP_UPDATE_RESUME_NOTHING, RUNTIME_FETCH_STATE_MISSING); system_update_status(&s);
+    CHECK(!s.restart_pending && s.version_mismatch && !ui_system_blocks_launch(&s) && !strcmp(s.up_installed, "1.3.1") && emitted(1136), 93);   /* a deploy */
+    system_update_reset_for_test();
+    folder_version = 1003001u; system_update_startup(APP_UPDATE_RESUME_COMPLETED, RUNTIME_FETCH_STATE_MISSING); system_update_status(&s);
+    CHECK(s.restart_pending == UI_RESTART_APP && s.up_state == UI_UPD_INSTALLED && !strcmp(s.up_installed, "1.3.1") && !s.version_mismatch, 930);
+    system_update_reset_for_test();
+    folder_version = 0; system_update_startup(APP_UPDATE_RESUME_COMPLETED, -1); system_update_status(&s);   /* 0.0.0 is a version */
+    CHECK(s.restart_pending == UI_RESTART_APP && s.up_state == UI_UPD_ROLLED_BACK && !strcmp(s.up_installed, "0.0.0"), 931);
+    system_update_reset_for_test();
+    folder_version = 1002021u; system_update_startup(APP_UPDATE_RESUME_COMPLETED, -1); system_update_status(&s);
+    CHECK(s.restart_pending == UI_RESTART_APP && s.up_state == UI_UPD_ROLLED_BACK && !strcmp(s.up_installed, "1.2.21"), 94);   /* older on disk */
+    system_update_reset_for_test();
+    folder_version = 1003000u; system_update_startup(APP_UPDATE_RESUME_COMPLETED, -1); system_update_status(&s);
+    CHECK(!s.restart_pending, 95);
+    system_update_reset_for_test();
+    folder_known = 0; system_update_startup(APP_UPDATE_RESUME_COMPLETED, -1); system_update_status(&s); CHECK(!s.restart_pending && !s.version_mismatch, 96);
+    /* exit during a slow check (no cancel flag): bounded wait, then detached and silent from then on */
+    system_update_reset_for_test(); system_update_set_stop_wait_for_test(50);
+    check_rc = 1; atomic_store(&check_gate, 1);
+    CHECK(system_update_command(UI_SYS_CMD(UI_SYS_CMD_CHECK, 0)) == 0, 100);
+    usleep(20000); diag_clear();
+    system_update_stop();
+    CHECK(emitted(1126) && detached_calls == 1, 101);
+    diag_clear(); atomic_store(&check_gate, 0); s = wait_idle();
+    CHECK(!s.busy && !emitted(1121), 102);   /* the detached worker no longer logs */
+    /* exit during the runtime recovery of the start-up job: waited for (it writes), never detached */
+    system_update_reset_for_test(); system_update_set_stop_wait_for_test(50);
+    atomic_store(&status_gate, 1); check_rc = 1;
+    CHECK(system_update_command(UI_SYS_CMD(UI_SYS_CMD_STARTUP, 0)) == 0, 105);
+    usleep(20000); diag_clear();
+    pthread_t helper; pthread_create(&helper, NULL, release_later, &status_gate);
+    system_update_stop(); pthread_join(helper, NULL);
+    system_update_status(&s);
+    CHECK(!emitted(1126) && !s.busy && detached_calls == 1, 106);
+    /* exit during the swap of an install: waited for to the end (no detach) */
+    system_update_reset_for_test(); check_rc = 0;
+    s = start_check_found(); CHECK(s.up_state == UI_UPD_AVAILABLE, 110);
+    install_stage = APP_UPDATE_STAGE_SWAP; atomic_store(&gate, 1); diag_clear();
+    CHECK(system_update_install("1.3.1", sha) == 0, 111);
+    s = wait_done(1); CHECK(s.busy && !s.can_cancel && system_update_command(UI_SYS_CMD_CANCEL) == -1 && errno == EPERM, 112);
+    pthread_create(&helper, NULL, release_later, &gate);
+    system_update_stop(); pthread_join(helper, NULL);
+    system_update_status(&s);
+    CHECK(!emitted(1126) && !s.busy && s.up_state == UI_UPD_INSTALLED, 113);
+    system_update_reset_for_test();
+    printf("{\"system_update\":true}\n");
+    return 0;
+}

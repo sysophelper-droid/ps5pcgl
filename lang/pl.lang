@@ -1518,6 +1518,138 @@ shell.text_error.epic_code = Kod autoryzacyjny Epic to 32 znaki: cyfry 0–9 i l
 shell.text_error.empty = Wpisz nazwę gry do wyszukania.
 shell.text_error.wine = Kanały Wine: małe litery, cyfry i znaki _ + - , (np. +reg,+seh), najwyżej 95 znaków.
 shell.text_error.gog_code = To nie jest adres z logowania GOG. Wpisz cały adres (embed.gog.com/on_login_success…) albo wartość po »code=«.
+# ---------- app.update: Ustawienia > „Aktualizacja aplikacji” (src/system_update.c, app_update.c; docs/NIGHT_PLAN_2026-12-13.md) ----------
+# Etykieta wiersza Ustawień i tytuł jego menu
+app.update.row = Aktualizacja aplikacji
+# Wartości wiersza; {version} = numer wersji („1.3.1”), {percent} = postęp 0–100, {reason} = krótki powód błędu (app.update.error.*)
+@max = 63
+app.update.value.idle = Nie sprawdzono
+@max = 63
+app.update.value.checking = Sprawdzanie…
+@max = 63
+app.update.value.current = Aktualna ({version})
+@max = 63
+app.update.value.available = Dostępna {version}
+@max = 63
+app.update.value.available_test = Dostępna {version} (testowa)
+@max = 63
+app.update.value.failed = Błąd: {reason}
+@max = 63
+app.update.value.installing = Instalowanie {percent}%
+@max = 63
+app.update.value.working = Instalowanie…
+@max = 63
+app.update.value.restart = {version}: uruchom ponownie
+@max = 63
+app.update.value.rolling_back = Przywracanie…
+@max = 63
+app.update.value.unavailable = Niedostępna bez /data
+@max = 63
+app.update.value.resume_failed = Przerwana aktualizacja — uruchom ponownie
+# Wiersze menu „Aktualizacja aplikacji”
+app.update.item.check = Sprawdź teraz
+# {version} = wersja do zainstalowania / przywrócenia
+app.update.item.install = Zainstaluj {version}
+app.update.item.rollback = Przywróć {version}
+app.update.item.cancel = Przerwij instalację
+app.update.item.test = Kanał testowy
+app.update.item.restart = Uruchom ponownie teraz
+# Opis wiersza (panel po prawej) i druga linia (kolor akcentu)
+app.update.help = Sprawdza nowe wersje aplikacji w wydaniach na GitHubie przy starcie i na żądanie. Przed instalacją zapisuje kopię obecnej wersji, do której można wrócić.
+app.update.extra.test = Kanał testowy włączony: proponowane są też wersje testowe.
+app.update.extra.stable = Kanał testowy wyłączony: tylko wydania.
+# Pytanie przed instalacją; {version} = nowa wersja, {current} = zainstalowana
+app.update.confirm.install.title = Zainstalować wersję {version}?
+app.update.confirm.install.current = Obecna wersja: {current}
+app.update.confirm.install.current_test = Obecna wersja: {current} · nowa jest wersją testową
+app.update.confirm.install.no_notes = Brak opisu zmian.
+app.update.confirm.install.button = Zainstaluj
+# Pytanie przed przywróceniem kopii; {version} = wersja z kopii
+app.update.confirm.rollback.title = Przywrócić wersję {version}?
+app.update.confirm.rollback.body = Pliki aplikacji wrócą do kopii zapisanej przed ostatnią aktualizacją. Nowa wersja zostanie w kopii, więc można do niej wrócić tak samo.
+app.update.confirm.rollback.button = Przywróć
+# Pytanie po instalacji / przywróceniu; {version} = wersja, która zacznie działać
+app.update.confirm.restart.title = Uruchomić aplikację ponownie?
+app.update.confirm.restart.body = Zainstalowano wersję {version}. Zacznie działać po ponownym uruchomieniu aplikacji.
+app.update.confirm.restart.body_rollback = Przywrócono wersję {version}. Zacznie działać po ponownym uruchomieniu aplikacji.
+# … po pobraniu / naprawie runtime'u ({version} = wersja runtime'u) i gdy przerwanej przy starcie aktualizacji nie dało się dokończyć
+app.update.confirm.restart.body_runtime = Runtime {version} jest zainstalowany. Gry uruchomią się po ponownym uruchomieniu aplikacji.
+app.update.confirm.restart.body_resume = Przerwanej aktualizacji nie udało się dokończyć przy starcie. Gry ruszą po ponownym uruchomieniu — aplikacja spróbuje jeszcze raz.
+app.update.confirm.restart.later = Później
+app.update.confirm.restart.button = Uruchom ponownie
+# Krótkie powody błędów (pobieranie runtime'u i aktualizacja); {code} = numer błędu
+@max = 47
+app.update.error.network = brak połączenia
+@max = 47
+app.update.error.space = za mało miejsca
+@max = 47
+app.update.error.checksum = zła suma kontrolna
+@max = 47
+app.update.error.limit = limit GitHuba, spróbuj później
+@max = 47
+app.update.error.cancelled = przerwano
+@max = 47
+app.update.error.busy = już trwa
+@max = 47
+app.update.error.other = kod {code}
+# Powiadomienia
+app.update.notice.available = Dostępna nowa wersja aplikacji — Ustawienia > Aktualizacja aplikacji
+app.update.notice.failed = Aktualizacja aplikacji nie powiodła się — szczegóły w Ustawieniach
+app.update.notice.restart_required = Gry ruszą po ponownym uruchomieniu aplikacji
+app.update.notice.changed = Wersja do instalacji się zmieniła — sprawdź pytanie jeszcze raz
+
+# ---------- runtime.fetch: Ustawienia > „Runtime” i pobieranie runtime'u przed grą (src/system_update.c, runtime_fetch.c) ----------
+# Etykieta wiersza Ustawień i tytuł jego menu
+runtime.fetch.row = Runtime
+# Wartości wiersza; {version} = wersja runtime'u, {size} = rozmiar pobierania, {percent} = postęp 0–100, {reason} = app.update.error.*
+@max = 63
+runtime.fetch.value.ready = {version} · gotowy
+@max = 63
+runtime.fetch.value.missing = Brak — pobierz ({size})
+@max = 63
+runtime.fetch.value.corrupt = Uszkodzony — napraw
+@max = 63
+runtime.fetch.value.other = Inna kompilacja
+@max = 63
+runtime.fetch.value.unavailable = Niedostępny bez /data
+@max = 63
+runtime.fetch.value.checking = Sprawdzanie…
+@max = 63
+runtime.fetch.value.cancelled = Przerwano
+@max = 63
+runtime.fetch.value.failed = Błąd: {reason}
+@max = 63
+runtime.fetch.value.space = Sprawdzanie miejsca…
+@max = 63
+runtime.fetch.value.download = Pobieranie {percent}%
+@max = 63
+runtime.fetch.value.extract = Rozpakowywanie {percent}%
+@max = 63
+runtime.fetch.value.verify = Sprawdzanie plików {percent}%
+@max = 63
+runtime.fetch.value.finish = Kończenie…
+@max = 63
+runtime.fetch.value.restart = Zainstalowany — uruchom ponownie
+# Wiersze menu „Runtime” (i ekranu nieudanego uruchomienia gry)
+runtime.fetch.item.download = Pobierz runtime
+runtime.fetch.item.repair = Napraw (pełne sprawdzenie)
+runtime.fetch.item.cancel = Przerwij pobieranie
+# Opis wiersza; {size} = do pobrania, {unpacked} = na dysku po rozpakowaniu
+runtime.fetch.help = Wine runtime, w którym działają gry: {size} do pobrania, {unpacked} po rozpakowaniu. Pobierany z wydania na GitHubie i sprawdzany sumą SHA-256.
+runtime.fetch.extra.other = Na konsoli jest inna kompilacja tej wersji. Napraw zastąpi ją wersją z wydania.
+runtime.fetch.extra.repair = Napraw sprawdza sumę każdego pliku (kilka minut) i pobiera runtime ponownie tylko wtedy, gdy coś się nie zgadza.
+# Pytanie przy starcie gry bez runtime'u; {version}, {size}, {unpacked} jak wyżej
+runtime.fetch.confirm.title = Pobrać runtime?
+runtime.fetch.confirm.body = Do uruchamiania gier potrzebny jest runtime {version}: {size} do pobrania, {unpacked} na dysku konsoli. Postęp: Ustawienia > Runtime.
+runtime.fetch.confirm.button = Pobierz
+# To samo pytanie przed „Napraw (pełne sprawdzenie)”
+runtime.fetch.confirm.repair_title = Naprawić runtime?
+runtime.fetch.confirm.repair_body = Sprawdzenie sumy każdego pliku runtime'u {version} trwa kilka minut. Gdy coś się nie zgadza, pobiera {size} ({unpacked} na dysku konsoli).
+runtime.fetch.confirm.repair_button = Napraw
+# Powiadomienia
+runtime.fetch.notice.installed = Runtime zainstalowany — uruchom aplikację ponownie
+runtime.fetch.notice.failed = Pobieranie runtime'u nie powiodło się — szczegóły w Ustawieniach > Runtime
+
 # ---------- bridge: teksty, które mostek (ui_bridge*.c) wkłada do modelu ----------
 # Usługa Cloud gry (etykiety, powiadomienia)
 bridge.cloud_name.steam = Steam Cloud

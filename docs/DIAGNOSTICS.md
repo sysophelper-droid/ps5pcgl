@@ -197,3 +197,27 @@ pola, `error` = liczba 0–20 000. Kody:
   zachowane z licencji spoza pakietu 0 (68, od 2026-10-30).
 
 Bez AppID, PackageID, SteamID i nazw. Tabela i interpretacja: `docs/research/STEAM_GAME_COUNT.md` §6–7.
+
+## Pobieranie runtime'u i aktualizacja aplikacji
+
+Zdarzenia `runtime.stage` (INFO) i `runtime.failed` (ERROR), kody 1000+ (2026-12-13, [NIGHT_PLAN_2026-12-13.md](NIGHT_PLAN_2026-12-13.md)).
+Bez ścieżek, nazw plików, adresów URL i treści notatek wydania — tylko stałe kody, liczby i numery błędów.
+
+| Kod | Zdarzenie | Znaczenie (`error`) |
+| --- | --- | --- |
+| 1001–1008 | `runtime.stage` | etap pobierania runtime'u (`src/runtime_fetch.c`): 1 sprawdzenie, 2 miejsce, 3 pobieranie, 4 rozpakowanie, 5 weryfikacja plików, 6 podmiana, 7 sprzątanie, 8 gotowe |
+| 1010–1013 | `runtime.stage` | stan przypiętego runtime'u: 0 w porządku, 1 brak, 2 uszkodzony, 3 inna kompilacja (`error` = liczba złych plików) |
+| 1001–1008 | `runtime.failed` | etap, na którym pobieranie runtime'u się nie powiodło (`error` = −kod `RELEASE_FETCH_E_*` / `RUNTIME_FETCH_E_*`) |
+| 1101–1109 | `runtime.stage` | start zadania Ustawień (`src/system_update.c`): 1100 + `UI_SYS_CMD_*` (1 start aplikacji, 2 „Sprawdź teraz”, 3 instalacja, 4 przywrócenie, 5 pobranie runtime'u, 6 naprawa, 8 ponowne uruchomienie, 9 stan runtime'u; `error` = kanał 0/1) |
+| 1120 / 1121 | `runtime.stage` | sprawdzenie: jest nowsza wersja (`error` = 1 wersja testowa) / aplikacja aktualna |
+| 1122 / 1123 | `runtime.stage` | aktualizacja zainstalowana / przywrócona kopia |
+| 1125 | `runtime.stage` | potrzebne ponowne uruchomienie (`error` = bity `UI_RESTART_*`: 1 runtime, 2 aplikacja, 4 nieudane dokończenie podmiany); gry czekają |
+| 1126 | `runtime.stage` | zamknięcie aplikacji nie doczekało się wolnego sprawdzenia aktualizacji: wątek odłączony po 10 s i od tej chwili milczy (zadania zapisujące i odzyskiwanie runtime'u nigdy nie są odłączane) |
+| 1134 | `runtime.stage` | start aplikacji: po podmianie zostały tylko resztki (`APP_UPDATE_RESUME_CLEANUP`); gry nie są blokowane |
+| 1136 | `runtime.stage` | start aplikacji: wersja na dysku (param.json) inna niż uruchomiony program bez podmiany przy tym starcie (np. wgranie z komputera): pokazana w wierszu, gry nie są blokowane |
+| 1135 | `runtime.stage` | start aplikacji: ten sam błąd dokończenia podmiany drugi raz z rzędu — gry już nie są blokowane (`error` = liczba startów) |
+| 1108 | `runtime.stage` | ponowne uruchomienie: `error` 0 przyjęte, 1 LoadExec po zamknięciu wszystkich wątków |
+| 1131–1133 | `runtime.stage` | start aplikacji: przerwana podmiana dokończona / porzucona / cofnięta z kopii (`APP_UPDATE_RESUME_*`) |
+| 1130 | `runtime.failed` | start aplikacji: dziennik podmiany nie dał się dokończyć (`error` = −`APP_UPDATE_E_*`; ponowna próba przy następnym starcie) |
+| 1141–1149 | `runtime.failed` | zadanie aktualizacji nieudane: 1140 + `UI_SYS_CMD_*` (`error` = −`APP_UPDATE_E_*`; 1148 = ponowne uruchomienie nieudane) |
+| 1150 / 1151 | `runtime.failed` | szczegół ostatniego błędu aktualizacji: status HTTP / errno |

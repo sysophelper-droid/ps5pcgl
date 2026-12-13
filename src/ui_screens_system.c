@@ -744,7 +744,10 @@ void ui_scr_settings(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int ov
     unsigned focus = ui_scr_focus(in, NAV_SETTINGS);
     /* Up to eight rows end above the hint bar; a longer list (Konto Steam, Konto Epic Games, synchronizacja przy starcie)
      * scrolls with the focus, which stays one row above the last visible one while rows follow. */
-    unsigned count = s->item_count < APP_MENU_MAX ? s->item_count : APP_MENU_MAX, shown = count > 8 ? 8 : count, first = 0;
+    unsigned count = s->item_count < APP_MENU_MAX ? s->item_count : APP_MENU_MAX, shown, first = 0;
+    /* Under a menu of its own (2026-12-13: "Runtime" / "Aktualizacja aplikacji") the items are the menu's: no rows drawn. */
+    if (count && s->items[0].item != APP_ITEM_SET_START) count = 0;
+    shown = count > 8 ? 8 : count;
     if (count > shown && focus + 2 > shown) first = focus + 2 - shown;
     if (first + shown > count) first = count - shown;
     float step = count > 7 ? 76.0f : 84.0f, height = count > 7 ? 64.0f : 70.0f;
@@ -767,7 +770,7 @@ void ui_scr_settings(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int ov
     ui_panel(c, panel, UI_RADIUS_LARGE, UI_COLOR_PANEL, 0.7f);
     int item = focus < s->item_count ? s->items[focus].item : APP_ITEM_NONE;
     const char *text = "", *extra = "";
-    char line[160] = "";
+    char line[160] = "", help[400] = "";
     if (item == APP_ITEM_SET_START) {
         text = i18n_text(I18N_SYS_SETTINGS_HELP_START);
         const SettingsStatus *st = in->settings;
@@ -830,6 +833,15 @@ void ui_scr_settings(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int ov
         text = i18n_text(I18N_SYS_SETTINGS_HELP_SOUNDS);
     } else if (item == APP_ITEM_SET_VERSION) {
         text = i18n_text(I18N_SYS_SETTINGS_HELP_VERSION);
+    } else if (item == APP_ITEM_SET_RUNTIME) {   /* 2026-12-13 (system_update.c) */
+        char size[32], unpacked[32];
+        app_shell_size_text(m->system.rt_zip, size); app_shell_size_text(m->system.rt_unpacked, unpacked);
+        I18N_FORMAT(help, sizeof(help), I18N_RUNTIME_FETCH_HELP, I18N_ARG_STR("size", size), I18N_ARG_STR("unpacked", unpacked));
+        text = help;
+        extra = i18n_text(m->system.rt_state == UI_RTF_OTHER ? I18N_RUNTIME_FETCH_EXTRA_OTHER : I18N_RUNTIME_FETCH_EXTRA_REPAIR);
+    } else if (item == APP_ITEM_SET_UPDATE) {
+        text = i18n_text(I18N_APP_UPDATE_HELP);
+        extra = i18n_text(m->prefs.update_test ? I18N_APP_UPDATE_EXTRA_TEST : I18N_APP_UPDATE_EXTRA_STABLE);
     }
 #ifdef APP_SHELL_LANGUAGE_ROW   /* app_shell.h with the "Język gier" row (wave 4 integration) */
     else if (item == APP_ITEM_SET_LANGUAGE) {
@@ -846,6 +858,12 @@ void ui_scr_settings(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int ov
         UiHint key[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_NEW_KEY)}, {{UI_ICON_SQUARE, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_DELETE_KEY)},
                         {{UI_ICON_OPTIONS, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_MENU)}, {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_BACK)}};
         ui_scr_finish(c, in, key, 4);
+        return;
+    }
+    if (item == APP_ITEM_SET_RUNTIME || item == APP_ITEM_SET_UPDATE) {   /* 2026-12-13: an action menu, no value to step */
+        UiHint act[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_SELECT)}, {{UI_ICON_OPTIONS, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_MENU)},
+                        {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_BACK)}};
+        ui_scr_finish(c, in, act, 3);
         return;
     }
     if (item == APP_ITEM_SET_COVERS || item == APP_ITEM_SET_CACHE || item == APP_ITEM_SET_DATA) {   /* actions, no value to step */

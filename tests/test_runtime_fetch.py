@@ -534,6 +534,15 @@ class RuntimeFetchTests(unittest.TestCase):
     def runtime(self):
         return self.work / 'ps5pcgamelauncher-runtime'
 
+    def test_legacy_root_without_data_is_unavailable_not_missing(self):
+        # 2026-12-13 review: without the /data grant the app has no runtime root: status -1 (Ustawienia: "unavailable"), and the
+        # job refuses before any request.
+        r = self.run_h('status', self.data, self.pin_file(), 0, env={'RUNTIME_FETCH_LEGACY_ROOT': '1'})
+        self.assertEqual(r['rc'], -1)
+        s = self.release_server()
+        r = self.run_h('fetch', '127.0.0.1', s.port, self.data, self.pin_file(), 0, env={'RUNTIME_FETCH_LEGACY_ROOT': '1'})
+        self.assertEqual(r['rc'], -23)
+
     def test_fresh_install_then_nothing_to_do(self):
         self.assertEqual(self.status()['state'], MISSING)
         older = self.runtime / 'pw-0.2.0-ps5steam.35'; older.mkdir(parents=True); (older / 'keep').write_text('rollback')

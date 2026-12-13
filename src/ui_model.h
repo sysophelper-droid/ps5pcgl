@@ -115,6 +115,11 @@ enum { UI_NOTICE_NONE, UI_NOTICE_UNAVAILABLE, UI_NOTICE_FAVORITE_ADDED, UI_NOTIC
        UI_NOTICE_PRESET_SAVED, UI_NOTICE_PRESET_APPLIED, UI_NOTICE_PRESET_UPDATED, UI_NOTICE_PRESET_PARTIAL, UI_NOTICE_PRESET_RENAMED,
        UI_NOTICE_PRESET_DELETED, UI_NOTICE_PRESET_UNLINKED, UI_NOTICE_PRESET_EXPORTED, UI_NOTICE_PRESET_IMPORTED,
        UI_NOTICE_PRESET_IMPORTED_GAME, UI_NOTICE_PRESET_EXISTS, UI_NOTICE_PRESET_FULL, UI_NOTICE_PRESET_FAILED, UI_NOTICE_PRESET_DAMAGED,
+       /* 2026-12-13 (system_update.c): a newer app version found at start (see Ustawienia), the runtime download finished / failed,
+        * the update check / install / rollback failed (the row says why) */
+       UI_NOTICE_UPDATE_AVAILABLE, UI_NOTICE_RUNTIME_INSTALLED, UI_NOTICE_RUNTIME_FAILED, UI_NOTICE_UPDATE_FAILED,
+       /* games wait for the restart; the update offered changed under its question (asked again) */
+       UI_NOTICE_RESTART_REQUIRED, UI_NOTICE_UPDATE_CHANGED,
        UI_NOTICE_COUNT };
 /* Cloud service of a game's provider for labels ("Steam Cloud", Epic / GOG Cloud; catalogue text: UI thread only). */
 static inline const char *ui_cloud_name(uint32_t appid){unsigned p=GAME_ID_PROVIDER(appid);
@@ -297,7 +302,76 @@ typedef struct {
     uint8_t sgdb_covers;     /* 1: "Okładki SteamGridDB dla GOG i Epic" (ui-prefs.bin v4, byte 19 bit 1; default 0) */
     uint8_t show_dlc_tab;    /* 1: "Pokaż zakładkę DLC i inne" (ui-prefs.bin v5, byte 19 bit 2; default 0 = tab hidden) */
     uint8_t sounds_off;      /* 1: "Dźwięki interfejsu" off (ui-prefs.bin v6, byte 19 bit 3; default 0 = sounds on; docs/UI_SOUNDS.md) */
+    uint8_t update_test;     /* 1: "Kanał testowy" of the app update (ui-prefs.bin v7, byte 19 bit 4; default 0 = releases only) */
 } UiPrefs;
+
+/* ---- 2026-12-13: Ustawienia "Runtime" and "Aktualizacja aplikacji" (system_update.c; docs/NIGHT_PLAN_2026-12-13.md row 2) ---- */
+/* State of the pinned runtime (runtime_fetch_status) and of the last job. */
+enum { UI_RTF_UNKNOWN, UI_RTF_CHECKING, UI_RTF_OK, UI_RTF_MISSING, UI_RTF_CORRUPT, UI_RTF_OTHER, UI_RTF_UNAVAILABLE /* no /data root */,
+       UI_RTF_RUNNING /* download / repair */, UI_RTF_FAILED, UI_RTF_CANCELLED };
+/* App update: never checked, checking, up to date, update available, check failed, installing, installed, rolling back, rolled
+ * back, install / rollback failed, unavailable (no /data root). Installed / rolled back also set UiSysUpdate.restart_pending. */
+enum { UI_UPD_IDLE, UI_UPD_CHECKING, UI_UPD_CURRENT, UI_UPD_AVAILABLE, UI_UPD_FAILED, UI_UPD_INSTALLING, UI_UPD_INSTALLED,
+       UI_UPD_ROLLING_BACK, UI_UPD_ROLLED_BACK, UI_UPD_JOB_FAILED, UI_UPD_UNAVAILABLE };
+/* Error classes shown as short texts (system_update_error_class); the code is shown with OTHER. */
+enum { UI_SYSERR_NONE, UI_SYSERR_NETWORK, UI_SYSERR_SPACE, UI_SYSERR_CHECKSUM, UI_SYSERR_LIMIT, UI_SYSERR_CANCELLED,
+       UI_SYSERR_BUSY /* another runtime install job runs: "already in progress" */, UI_SYSERR_OTHER };
+/* Why the app has to restart before games start again (UiSysUpdate.restart_pending bits): a runtime installed or repaired (the
+ * runtime selection runs only at start), the app updated / rolled back (the running program is the old one), an interrupted
+ * update swap that could not be finished at start (app_update_resume_on_start failed). */
+#define UI_RESTART_RUNTIME 1u
+#define UI_RESTART_APP 2u
+#define UI_RESTART_RESUME 4u
+/* Commands of UI_INTENT_SYSTEM (value) / system_update_command: the start-up check (runtime state, backup, app update; value =
+ * channel), "Sprawdź teraz" (value = channel), install (system_update_install with the version and SHA-256 the question showed), roll back, runtime
+ * download / full repair, cancel the running job, restart into the app (after the normal teardown), runtime state again. */
+enum { UI_SYS_CMD_STARTUP = 1, UI_SYS_CMD_CHECK, UI_SYS_CMD_INSTALL, UI_SYS_CMD_ROLLBACK, UI_SYS_CMD_RUNTIME, UI_SYS_CMD_REPAIR,
+       UI_SYS_CMD_CANCEL, UI_SYS_CMD_RESTART, UI_SYS_CMD_RUNTIME_STATUS, UI_SYS_CMD_COUNT };
+/* UI_PTEXT_UPDATE_INSTALL text (the confirmed install, AppActions.text): "<version> <sha256>" of the update the question showed. */
+#define UI_SYS_CMD(command, channel) ((uint32_t)(command) | (uint32_t)(channel) << 8)
+#define UI_UPD_NOTES_BYTES 1024u   /* release notes shown in the install question (plain text, cut) */
+typedef struct {
+    uint8_t feature;         /* UI_FEATURE_*: the service exists (interactive build) */
+    uint8_t busy;            /* a job runs (one at a time: runtime or app) */
+    uint8_t job;             /* UI_SYS_CMD_* of the running job, 0 none */
+    uint8_t can_cancel;      /* the running job may still be cancelled (before its commit stage, not asked yet) */
+    uint8_t cancelling;      /* cancel asked, the job has not ended yet */
+    uint8_t restart_pending; /* UI_RESTART_* bits: games refuse to start until the app restarts */
+    uint8_t restart_requested; /* "Uruchom ponownie" accepted: the frame loop ends, the teardown runs, then LoadExec */
+    uint8_t version_mismatch; /* the version on the disk differs from this program's without a swap of this start: shown
+                               * (up_installed), a restart offered, games not blocked (a deploy, an interrupted copy) */
+    uint32_t restart_seq;    /* grows when a restart reason is added (the restart question opens once per value) */
+    uint32_t cancelled_seq;  /* grows when a job ended cancelled (the only source of the "cancelled" notice) */
+    int16_t resume_error;    /* APP_UPDATE_E_* of a failed resume at start / an update that failed after its commit, 0 none */
+    /* runtime */
+    uint8_t rt_state;        /* UI_RTF_* */
+    uint8_t rt_stage;        /* RUNTIME_FETCH_STAGE_* while RUNNING / of a failure */
+    uint8_t rt_error_class;  /* UI_SYSERR_* of FAILED */
+    int16_t rt_error;        /* RELEASE_FETCH_E_* / RUNTIME_FETCH_E_* of FAILED, 0 none */
+    uint64_t rt_done, rt_total;     /* bytes of the running stage (total 0 = unknown) */
+    uint64_t rt_zip, rt_unpacked;   /* pinned download size / size after unpacking */
+    char rt_version[32];     /* pinned runtime version */
+    /* app update */
+    uint8_t up_state;        /* UI_UPD_* */
+    uint8_t up_stage;        /* APP_UPDATE_STAGE_* while INSTALLING / ROLLING_BACK / of a failure */
+    uint8_t up_error_class;  /* UI_SYSERR_* of FAILED / JOB_FAILED */
+    uint8_t up_prerelease;   /* the update found is a test version */
+    int16_t up_error;        /* APP_UPDATE_E_* of FAILED / JOB_FAILED */
+    uint16_t up_http;        /* HTTP status of the failure, 0 none */
+    uint64_t up_done, up_total;
+    char up_version[16];     /* update found ("1.3.1"), "" none */
+    char up_sha256[65];      /* its SHA-256 (hex): the install question is bound to version + digest (system_update_install) */
+    char up_installed[16];   /* version an install / rollback / start-up swap left on the disk (the restart question), "" none */
+    char up_current[16];     /* installed version compared against */
+    char up_prev[16];        /* version a rollback leads to, "" no backup */
+    uint32_t up_found_seq;   /* grows with every check that found an update */
+    char notes[UI_UPD_NOTES_BYTES]; /* release notes of up_version (untrusted text: shown, never logged) */
+} UiSysUpdate;
+/* Game starts wait for the jobs and for a restart (a new runtime or app is used only after it; docs/NIGHT_PLAN_2026-12-13.md). */
+static inline int ui_system_blocks_launch(const UiSysUpdate *y)
+{
+    return y->feature == UI_FEATURE_READY && (y->busy || y->restart_pending || y->restart_requested);
+}
 
 /* Game profile ("Profil gry": NAV_GAME_PROFILE hub, NAV_PICK, NAV_RUNTIME, NAV_TEXT) and its
  * controls editor (NAV_PROFILE): 17 buttons in game_profile order, then the 8 stick
@@ -666,6 +740,8 @@ typedef struct {
     UiDlcList dlc;               /* L2: the last DLC list asked for */
     int preset_feature;          /* UI_FEATURE_*: L3 "Moje presety" (ops.preset_run; docs/GAME_PRESETS.md) */
     UiPresets presets;           /* L3: the presets as the last command left them */
+    UiSysUpdate system;          /* 2026-12-13: Ustawienia "Runtime" / "Aktualizacja aplikacji" (ops.system_*) */
+    uint32_t system_stale;       /* grows when an install was refused because the update offered changed (app_shell asks again) */
 } UiModel;
 
 /* Intents produced by app_shell, executed by ui_bridge. */
@@ -720,6 +796,9 @@ enum { UI_INTENT_NONE, UI_INTENT_TAB, UI_INTENT_FAVORITE, UI_INTENT_DETAIL, UI_I
        UI_INTENT_STEAM_PATH,       /* value = 1 on / 0 off: "Ścieżka Steam" of appid */
        /* Night 2026-11-15 L3 (docs/GAME_PRESETS.md) */
        UI_INTENT_PRESET,           /* value = UI_PRESET_VALUE(UI_PRESET_CMD_*, row, drive) for game appid */
+       /* 2026-12-13 (system_update.c) */
+       UI_INTENT_SYSTEM,           /* value = UI_SYS_CMD(UI_SYS_CMD_*, channel): runtime download / app update jobs */
+       UI_INTENT_PREF_UPDATE_TEST, /* value = 0/1: "Kanał testowy" of the app update (ui-prefs.bin v7) */
        UI_INTENT_COUNT };
 #define UI_COVER_RESTORE 0xffffffffu
 typedef struct { int kind; uint32_t appid, value; } UiIntent;
@@ -750,6 +829,7 @@ enum { UI_PTEXT_ARGUMENTS = 1, UI_PTEXT_ENV = 16, UI_PTEXT_SGDB_KEY = 64 /* Usta
        UI_PTEXT_SGDB_QUERY = 69 /* Okładka…: "Szukaj inną nazwą…" of a game outside Steam (RAM only) */,
        UI_PTEXT_WINE_CHANNELS = 70 /* Opcje runtime: "Własne kanały Wine" ("" removes them) */,
        UI_PTEXT_PRESET_NAME = 71 /* "Zapisz jako mój preset…": the new preset's name */,
+       UI_PTEXT_UPDATE_INSTALL = 72 /* Aktualizacja aplikacji: the confirmed install, "<version> <sha256>" (system_update_install) */,
        UI_PTEXT_PRESET_RENAME = 128 /* + row of UiPresets.entries (0..UI_PRESET_MAX-1): "Zmień nazwę…" */ };
 /* UiBridgeOps.profile_change kinds. */
 enum { UI_PCHANGE_INPUT_AUTO = 1, UI_PCHANGE_EXECUTABLE, UI_PCHANGE_WORKDIR, UI_PCHANGE_ARGUMENTS, UI_PCHANGE_ENV };

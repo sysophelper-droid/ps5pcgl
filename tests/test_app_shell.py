@@ -124,3 +124,5 @@ class AppShellTests(unittest.TestCase):
     def test_l3_presets_menus_inside_the_editor(self):self.check(91)
     # Runtime .19 (docs/RUNTIME_INTEGRATION_19.md): "Gracze", PlayStation mode and the "Opcje runtime" rows of the capabilities
     def test_runtime_19_rows_follow_the_capabilities(self):self.check(92)
+    # 2026-12-13 (docs/NIGHT_PLAN_2026-12-13.md row 2): Ustawienia "Runtime" / "Aktualizacja aplikacji", questions, runtime before a game
+    def test_runtime_download_and_app_update_rows_menus_questions_and_game_start(self):self.check(93)

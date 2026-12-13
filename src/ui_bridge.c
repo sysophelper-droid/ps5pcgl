@@ -199,6 +199,10 @@ struct UiBridge {
     uint32_t detail_titles;                     /* titles_revision of the details' lookup */
     uint32_t detail_catalog;                    /* B3: NetworkStatus.catalog_revision of the details' playtime */
     unsigned names_generation;                  /* i18n_generation() of model.language_names (docs/I18N.md: re-made on a change) */
+    /* 2026-12-13 Ustawienia "Runtime" / "Aktualizacja aplikacji" (ops.system_*): the start-up check (once, then retried while the
+     * network is not up), the last state seen (notices on job ends), a check the player asked for (no "update available" notice) */
+    uint64_t system_first, system_retry_at; unsigned system_tries, system_start_fails; int system_started, system_user_check;
+    uint8_t system_rt_seen, system_up_seen; uint32_t system_cancelled_seen, system_restart_seen;
 };
 
 /* ---------- small helpers ---------- */
@@ -1310,6 +1314,53 @@ static int sign_in_notice(int provider)
     return provider == PROVIDER_EPIC ? UI_NOTICE_SIGN_IN_EPIC : provider == PROVIDER_GOG ? UI_NOTICE_SIGN_IN_GOG :
            provider == PROVIDER_STEAM ? UI_NOTICE_SIGN_IN_STEAM : UI_NOTICE_UNAVAILABLE;
 }
+/* 2026-12-13 (system_update.c): the start-up check UI_SYSTEM_START_MS after the first sync once the preferences are known
+ * (their "Kanał testowy"), retried UI_SYSTEM_RETRY_MS later up to UI_SYSTEM_TRIES times while it fails for the network
+ * (no connection yet at start); notices when a job ends. */
+#define UI_SYSTEM_START_MS 4000u
+#define UI_SYSTEM_RETRY_MS 60000u
+#define UI_SYSTEM_TRIES 3u
+static int launch_running(const UiModel *m) { return m->launch.state >= UI_LAUNCH_PREFLIGHT && m->launch.state <= UI_LAUNCH_WAITING; }
+static int system_gate_notice(const UiSysUpdate *y) { return y->restart_pending || y->restart_requested ? UI_NOTICE_RESTART_REQUIRED : UI_NOTICE_BUSY; }
+static void system_poll(UiBridge *b)
+{
+    UiModel *m = &b->model;
+    if (!b->ops.system_status || !b->ops.system_command) { memset(&m->system, 0, sizeof(m->system)); return; }
+    b->ops.system_status(b->ops.context, &m->system);
+    UiSysUpdate *y = &m->system;
+    if (!b->system_first) { b->system_first = b->now ? b->now : 1; b->system_cancelled_seen = y->cancelled_seq; b->system_restart_seen = y->restart_seq; }
+    uint32_t channel = m->prefs.update_test ? 1u : 0u;
+    /* Never while a game is being started (its launch jobs refuse to run beside a system job). */
+    int idle = !y->busy && !launch_running(m) && !y->restart_requested;
+    if (!b->system_started && m->prefs.state != UI_PREFS_LOADING && b->now - b->system_first >= UI_SYSTEM_START_MS && idle) {
+        if (!b->ops.system_command(b->ops.context, UI_SYS_CMD(UI_SYS_CMD_STARTUP, channel))) {
+            b->system_started = 1; b->system_tries = 1; b->system_user_check = 0; b->ops.system_status(b->ops.context, y);
+        } else if (++b->system_start_fails >= UI_SYSTEM_TRIES) b->system_started = 1;   /* refused 3 times: no check in this run */
+        else b->system_first = b->now;   /* try again later */
+    } else if (b->system_started && idle && y->up_state == UI_UPD_FAILED && y->up_error_class == UI_SYSERR_NETWORK && !b->system_user_check &&
+               b->system_tries && b->system_tries < UI_SYSTEM_TRIES) {
+        if (!b->system_retry_at) b->system_retry_at = b->now + UI_SYSTEM_RETRY_MS;
+        else if (b->now >= b->system_retry_at) {
+            ++b->system_tries; b->system_retry_at = 0;   /* counted also when refused: at most UI_SYSTEM_TRIES attempts */
+            if (!b->ops.system_command(b->ops.context, UI_SYS_CMD(UI_SYS_CMD_CHECK, channel))) b->ops.system_status(b->ops.context, y);
+        }
+    }
+    /* Ends of jobs: a cancelled job (its result, never the request) only says "cancelled"; else the runtime download (ready /
+     * failed), an install or rollback that failed, a check of the player that failed, an update found by the start-up check. */
+    int cancelled = y->cancelled_seq != b->system_cancelled_seen;
+    if (cancelled) { b->system_cancelled_seen = y->cancelled_seq; notice(b, UI_NOTICE_CANCELLED); }
+    else {
+        if (b->system_rt_seen == UI_RTF_RUNNING && y->rt_state != UI_RTF_RUNNING)
+            notice(b, y->rt_state == UI_RTF_OK ? UI_NOTICE_RUNTIME_INSTALLED : UI_NOTICE_RUNTIME_FAILED);
+        if ((b->system_up_seen == UI_UPD_INSTALLING || b->system_up_seen == UI_UPD_ROLLING_BACK) && y->up_state == UI_UPD_JOB_FAILED) notice(b, UI_NOTICE_UPDATE_FAILED);
+    }
+    if (b->system_up_seen == UI_UPD_CHECKING && y->up_state != UI_UPD_CHECKING) {
+        if (y->up_state == UI_UPD_AVAILABLE && !b->system_user_check) notice(b, UI_NOTICE_UPDATE_AVAILABLE);
+        else if (y->up_state == UI_UPD_FAILED && b->system_user_check) notice(b, UI_NOTICE_UPDATE_FAILED);
+        b->system_user_check = 0;
+    }
+    b->system_rt_seen = y->rt_state; b->system_up_seen = y->up_state;
+}
 static void covers_clear(UiBridge *b);
 /* "Pobierz wszystkie okładki" (started with the account at the next sync) and "Wyczyść cache" (the covers on screen are
  * dropped once it is done: the next frames load them again). */
@@ -1364,11 +1415,11 @@ int ui_prefs_encode(const UiPrefs *p, unsigned char out[UI_PREFS_FILE_SIZE])
     if (!p || !out || p->renderer >= UI_RENDERER_PREF_COUNT || p->tiles >= UI_TILES_PREF_COUNT || p->language >= UI_LANGUAGE_CHOICES) {
         errno = EINVAL; return -1;
     }
-    if (p->sync_start > 1 || p->sgdb_covers > 1 || p->show_dlc_tab > 1 || p->sounds_off > 1) { errno = EINVAL; return -1; }
+    if (p->sync_start > 1 || p->sgdb_covers > 1 || p->show_dlc_tab > 1 || p->sounds_off > 1 || p->update_test > 1) { errno = EINVAL; return -1; }
     memset(out, 0, UI_PREFS_FILE_SIZE);
     /* The lowest version that holds the values: earlier builds keep reading a file without the newer settings. */
-    memcpy(out, UI_PREFS_MAGIC, 8); put32(out + 8, p->sounds_off ? 6 : p->show_dlc_tab ? 5 : p->sgdb_covers ? 4 : p->sync_start ? 3 : p->language ? 2 : 1); put32(out + 12, p->default_target);
-    out[16] = p->renderer; out[17] = p->tiles; out[18] = p->language; out[19] = (unsigned char)(p->sync_start | p->sgdb_covers << 1 | p->show_dlc_tab << 2 | p->sounds_off << 3);
+    memcpy(out, UI_PREFS_MAGIC, 8); put32(out + 8, p->update_test ? 7 : p->sounds_off ? 6 : p->show_dlc_tab ? 5 : p->sgdb_covers ? 4 : p->sync_start ? 3 : p->language ? 2 : 1); put32(out + 12, p->default_target);
+    out[16] = p->renderer; out[17] = p->tiles; out[18] = p->language; out[19] = (unsigned char)(p->sync_start | p->sgdb_covers << 1 | p->show_dlc_tab << 2 | p->sounds_off << 3 | p->update_test << 4);
     put32(out + 20, crc32(out, 20));
     return 0;
 }
@@ -1376,16 +1427,16 @@ int ui_prefs_decode(const unsigned char *d, size_t size, UiPrefs *p)
 {
     if (!d || !p || size != UI_PREFS_FILE_SIZE || memcmp(d, UI_PREFS_MAGIC, 8)) { errno = EINVAL; return -1; }
     uint32_t version = get32(d + 8);
-    if (version > 6) { errno = ENOTSUP; return -1; }
+    if (version > 7) { errno = ENOTSUP; return -1; }
     /* v1: no language (byte 18 = 0); v2: + language; v3 (2026-10-27): + byte 19 "Synchronizuj biblioteki przy starcie";
      * v4 (2026-10-29): byte 19 bit 1 "Okładki SteamGridDB dla GOG i Epic"; v5 (2026-10-30): bit 2 "Pokaż zakładkę DLC i inne";
-     * v6 (2026-11-02): bit 3 "Dźwięki interfejsu" off. Migration: older files load with the newer settings at their default
+     * v6 (2026-11-02): bit 3 "Dźwięki interfejsu" off; v7 (2026-12-13): bit 4 "Kanał testowy" of the app update. Migration: older files load with the newer settings at their default
      * (off; the sounds on). */
     if (version < 1 || crc32(d, 20) != get32(d + 20) || d[16] >= UI_RENDERER_PREF_COUNT || d[17] >= UI_TILES_PREF_COUNT ||
-        (version == 1 ? d[18] != 0 : d[18] >= UI_LANGUAGE_CHOICES) || (version < 3 ? d[19] != 0 : d[19] > (version < 4 ? 1 : version < 5 ? 3 : version < 6 ? 7 : 15))) { errno = EINVAL; return -1; }
+        (version == 1 ? d[18] != 0 : d[18] >= UI_LANGUAGE_CHOICES) || (version < 3 ? d[19] != 0 : d[19] > (version < 4 ? 1 : version < 5 ? 3 : version < 6 ? 7 : version < 7 ? 15 : 31))) { errno = EINVAL; return -1; }
     memset(p, 0, sizeof(*p));
     p->default_target = get32(d + 12); p->renderer = d[16]; p->tiles = d[17]; p->language = d[18]; p->sync_start = d[19] & 1u; p->sgdb_covers = d[19] >> 1 & 1u;
-    p->show_dlc_tab = d[19] >> 2 & 1u; p->sounds_off = d[19] >> 3 & 1u;
+    p->show_dlc_tab = d[19] >> 2 & 1u; p->sounds_off = d[19] >> 3 & 1u; p->update_test = d[19] >> 4 & 1u;
     p->state = UI_PREFS_LOADED;
     return 0;
 }
@@ -1441,6 +1492,9 @@ static int prefs_change(UiBridge *b, const UiIntent *in)
     } else if (in->kind == UI_INTENT_PREF_SOUNDS) {
         if (in->value > 1) { errno = EINVAL; return -1; }
         next.sounds_off = (uint8_t)!in->value;  /* the frame loop reads model->prefs every frame */
+    } else if (in->kind == UI_INTENT_PREF_UPDATE_TEST) {
+        if (in->value > 1) { errno = EINVAL; return -1; }
+        next.update_test = (uint8_t)in->value;  /* the next check (Sprawdź teraz, next start) uses it */
     } else {
         if (in->value >= UI_TILES_PREF_COUNT) { errno = EINVAL; return -1; }
         next.tiles = (uint8_t)in->value;
@@ -1864,6 +1918,21 @@ int ui_bridge_profile_text(UiBridge *b, uint32_t appid, unsigned field, const ch
     if (!b || !text) { errno = EINVAL; return -1; }
     b->now = now;
     if (field == UI_PTEXT_SGDB_KEY) return sgdb_key_text(b, text);
+    if (field == UI_PTEXT_UPDATE_INSTALL) {   /* 2026-12-13: the confirmed install, "<version> <sha256>" of the question */
+        char version[16], sha[65]; const char *space = strchr(text, ' ');
+        if (!space || (size_t)(space - text) >= sizeof(version) || strlen(space + 1) != 64) { errno = EINVAL; return -1; }
+        memcpy(version, text, (size_t)(space - text)); version[space - text] = 0; memcpy(sha, space + 1, 65);
+        if (!b->ops.system_install) { notice(b, UI_NOTICE_UNAVAILABLE); return 1; }
+        if (launch_running(&b->model)) { notice(b, UI_NOTICE_BUSY); return 1; }
+        errno = 0;
+        if (b->ops.system_install(b->ops.context, version, sha)) {
+            if (errno == ESTALE) { ++b->model.system_stale; notice(b, UI_NOTICE_UPDATE_CHANGED); return 1; }
+            notice(b, errno == EBUSY ? UI_NOTICE_BUSY : errno == ENOENT || errno == EINVAL ? UI_NOTICE_UNAVAILABLE : UI_NOTICE_FAILED); return 1;
+        }
+        b->ops.system_status(b->ops.context, &b->model.system);
+        b->system_rt_seen = b->model.system.rt_state; b->system_up_seen = b->model.system.up_state;
+        return 0;
+    }
     if (field == UI_PTEXT_SGDB_QUERY) {   /* "Szukaj inną nazwą…": the open picker of a game outside Steam lists again */
         size_t k = 0, n = strlen(text); while (text[k] == ' ') ++k; while (n > k && text[n - 1] == ' ') --n;
         if (!appid || GAME_ID_IS_STEAM(appid) || appid != b->pick_appid || !b->ops.cover_pick_query || n == k) { notice(b, UI_NOTICE_UNAVAILABLE); return 1; }
@@ -1941,10 +2010,14 @@ static int cloud_notice(int error)
 }
 
 /* ---------- launch flow ---------- */
+static void launch_fail(UiBridge *b, int error);
 static void launch_dispatch(UiBridge *b, unsigned kind)
 {
     UiLaunch *l = &b->model.launch;
     b->launch_waiting = 0;
+    /* A start queued behind the editor's save (or the Cloud step) is dropped when a system job or a pending restart now blocks
+     * games (2026-12-13): the launch fails as busy instead of running beside it. */
+    if (ui_system_blocks_launch(&b->model.system)) { launch_fail(b, UI_LAUNCH_E_BUSY); notice(b, system_gate_notice(&b->model.system)); return; }
     pthread_mutex_lock(&b->lock);
     b->job_session = l->session; b->job_appid = l->appid; b->job_kind = kind; b->job_done = 0;
     b->jobs |= kind; pthread_cond_signal(&b->condition);
@@ -2078,6 +2151,8 @@ static int launch_begin(UiBridge *b, uint32_t appid, const char *name)
     UiLaunch *l = &b->model.launch;
     if (!b->ops.launch_preflight || !b->ops.launch_start || !b->thread_started) { errno = ENOSYS; return -1; }
     if (l->state >= UI_LAUNCH_PREFLIGHT && l->state <= UI_LAUNCH_WAITING) { errno = EBUSY; return -1; }
+    /* 2026-12-13: no game while a runtime / update job runs (EBUSY) or before the restart they need (EAGAIN). */
+    if (ui_system_blocks_launch(&b->model.system)) { errno = b->model.system.busy && !b->model.system.restart_pending ? EBUSY : EAGAIN; return -1; }
     after_keep(b);
     memset(l, 0, sizeof(*l));
     l->state = UI_LAUNCH_PREFLIGHT; l->appid = appid;
@@ -2129,7 +2204,7 @@ static void launch_poll(UiBridge *b, const NetworkStatus *n)
     }
     /* Launch asked by the app's arguments (Home tile): once, after the start-up
      * result was picked up and its Cloud upload is no longer pending. */
-    if (b->ops.launch_auto && b->recovered && (l->state == UI_LAUNCH_IDLE || (l->state == UI_LAUNCH_RESULT &&
+    if (b->ops.launch_auto && b->recovered && !ui_system_blocks_launch(&m->system) && (l->state == UI_LAUNCH_IDLE || (l->state == UI_LAUNCH_RESULT &&
         l->after_cloud != UI_STEP_PENDING && l->after_cloud != UI_STEP_ACTIVE))) {
         uint32_t appid = b->ops.launch_auto(b->ops.context, n, b->now);
         if (appid) {
@@ -2223,12 +2298,15 @@ static int launch_intent(UiBridge *b, const UiIntent *in)
         return 0;
     case UI_INTENT_LAUNCH_RETRY:
         if (l->state != UI_LAUNCH_FAILED) return 1;
+        if (ui_system_blocks_launch(&b->model.system)) {   /* the failed screen stays: a job runs / a restart comes first */
+            notice(b, system_gate_notice(&b->model.system)); return 1; }
         { uint32_t appid = l->appid; char name[UI_NAME_BYTES]; memcpy(name, l->name, sizeof(name));
           l->state = UI_LAUNCH_IDLE;
           if (launch_begin(b, appid, name)) { notice(b, UI_NOTICE_UNAVAILABLE); return 1; } }
         return 0;
     case UI_INTENT_LAUNCH_SKIP_CLOUD:
         if (l->state != UI_LAUNCH_FAILED || !l->cloud_failed) return 1;
+        if (ui_system_blocks_launch(&b->model.system)) { notice(b, system_gate_notice(&b->model.system)); return 1; }   /* the failed screen stays */
         if (b->ops.cloud_dismiss) b->ops.cloud_dismiss(b->ops.context);
         l->steps[UI_LAUNCH_STEP_CLOUD] = UI_STEP_SKIPPED;
         launch_runtime(b);
@@ -2443,6 +2521,7 @@ void ui_bridge_sync(UiBridge *b, const NetworkStatus *n, const UiViewRequest *r,
     m->preset_feature = b->ops.preset_run && b->thread_started ? UI_FEATURE_READY : UI_FEATURE_MISSING;   /* L3: m->presets is the UI copy */
     m->renderer_backend = b->renderer_backend; m->gpu_build = b->gpu_build;
     prefs_poll(b);
+    system_poll(b);
     m->prefs = b->prefs;
     m->i18n_generation = i18n_generation();   /* texts re-derived below follow the active language */
     language_poll(b);
@@ -2498,7 +2577,7 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
         return 0;
     /* ---- WP-J2 ---- */
     case UI_INTENT_DEFAULT_TARGET: case UI_INTENT_PREF_RENDERER: case UI_INTENT_PREF_TILES: case UI_INTENT_PREF_LANGUAGE:
-    case UI_INTENT_PREF_SYNC: case UI_INTENT_PREF_SGDB_COVERS: case UI_INTENT_PREF_DLC_TAB: case UI_INTENT_PREF_SOUNDS: {
+    case UI_INTENT_PREF_SYNC: case UI_INTENT_PREF_SGDB_COVERS: case UI_INTENT_PREF_DLC_TAB: case UI_INTENT_PREF_SOUNDS: case UI_INTENT_PREF_UPDATE_TEST: {
         int rc = prefs_change(b, in);
         if (!rc) { m->prefs = b->prefs; language_poll(b); }
         return rc;
@@ -2571,7 +2650,7 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
         const char *name = m->detail.game.appid == in->appid ? m->detail.game.name : "";
         for (uint32_t i = 0; !name[0] && i < m->carousel_count && i < UI_CAROUSEL_MAX; ++i) if (m->carousel[i].appid == in->appid) name = m->carousel[i].name;
         for (uint32_t i = 0; !name[0] && i < m->window_count && i < UI_WINDOW_MAX; ++i) if (m->window[i].appid == in->appid) name = m->window[i].name;
-        if (launch_begin(b, in->appid, name)) { notice(b, errno == EBUSY ? UI_NOTICE_BUSY : UI_NOTICE_UNAVAILABLE); return 1; }
+        if (launch_begin(b, in->appid, name)) { notice(b, errno == EBUSY ? UI_NOTICE_BUSY : errno == EAGAIN ? UI_NOTICE_RESTART_REQUIRED : UI_NOTICE_UNAVAILABLE); return 1; }
         return 0;
     }
     case UI_INTENT_LAUNCH_CANCEL: case UI_INTENT_LAUNCH_RETRY: case UI_INTENT_LAUNCH_SKIP_CLOUD: case UI_INTENT_LAUNCH_CLOSE:
@@ -2641,6 +2720,20 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
         if (b->ops.cache_clear(b->ops.context)) { notice(b, errno == EBUSY ? UI_NOTICE_BUSY : errno == ENOSYS ? UI_NOTICE_UNAVAILABLE : UI_NOTICE_CACHE_FAILED); return 1; }
         b->clear_waiting = 1; m->cache_clear = UI_CLEAR_RUNNING;
         return 0;
+    case UI_INTENT_SYSTEM: {   /* 2026-12-13: Ustawienia "Runtime" / "Aktualizacja aplikacji" (the questions are app_shell's) */
+        if (!b->ops.system_command) { notice(b, UI_NOTICE_UNAVAILABLE); return 1; }
+        int command = (int)(in->value & 0xffu);
+        if (command != UI_SYS_CMD_CANCEL && launch_running(m)) { notice(b, UI_NOTICE_BUSY); return 1; }   /* a game is being started */
+        errno = 0;
+        if (b->ops.system_command(b->ops.context, in->value)) {
+            notice(b, errno == EBUSY || errno == EPERM ? UI_NOTICE_BUSY : errno == ENOENT || errno == EINVAL ? UI_NOTICE_UNAVAILABLE : UI_NOTICE_FAILED); return 1;
+        }
+        if (command == UI_SYS_CMD_CHECK) b->system_user_check = 1;
+        b->ops.system_status(b->ops.context, &m->system);   /* the row shows the job at once; its end is seen by system_poll */
+        b->system_rt_seen = m->system.rt_state; b->system_up_seen = m->system.up_state;
+        if (command == UI_SYS_CMD_RUNTIME || command == UI_SYS_CMD_REPAIR) notice(b, UI_NOTICE_STARTED);
+        return 0;
+    }
     case UI_INTENT_DATA_SCAN: case UI_INTENT_DATA_CLEAN: {   /* docs/GAME_DATA_CLEANUP.md (both confirmed in app_shell) */
         if (m->data_feature != UI_FEATURE_READY) { notice(b, UI_NOTICE_UNAVAILABLE); return 1; }
         int scan = in->kind == UI_INTENT_DATA_SCAN, state = m->data_clean.state;

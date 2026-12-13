@@ -543,7 +543,7 @@ static void steam_synced(void)
     memset(&model.steam_sync, 0, sizeof(model.steam_sync));
     model.steam_sync.state = UI_STEAM_SYNC_READY; model.steam_sync.games = 523; model.steam_sync.synchronized_at = 1793232000u;
 }
-#define VIEW_STEPS 155   /* the Polish views; VIEW_TOTAL below adds the English pass */
+#define VIEW_STEPS 161   /* the Polish views; VIEW_TOTAL below adds the English pass */
 /* docs/I18N.md: the English pass - these steps again with the app language English, named "<view>-en" (goldens of the English
  * texts: start, library, details and Opis, search keyboard, downloads, Ustawienia, Konta, Steam/Epic/GOG sign-in, game profile,
  * Sterowanie, launch with errors, questions, Pomoc, Cloud). Step numbers = positions in VIEWS of tests/test_ui_screens.py. */
@@ -1133,6 +1133,35 @@ static int views(const char *dir)
             nav_open(&nav, NAV_GAME); nav_open(&nav, NAV_GAME_PROFILE); nav_list(&nav, APP_GP_ROWS); nav_focus(&nav, APP_GP_PRESETS);
             if (step == 154) { shell.menu_kind = APP_MENU_PRESETS; nav_open(&nav, NAV_CONTEXT); focus_item = APP_ITEM_PRESET_SAVE; }
         }
+        /* 2026-12-13 (docs/NIGHT_PLAN_2026-12-13.md row 2): Ustawienia "Aktualizacja aplikacji" with an update found, the "Runtime" menu
+         * while downloading, the "Aktualizacja aplikacji" menu, the install question with its notes, the runtime question before a
+         * game, the restart question */
+        else if (step >= 155 && step <= 160) {
+            static const char *const sys_names[6] = {"settings-update", "runtime-menu", "update-menu", "confirm-update-install", "confirm-runtime",
+                                                     "confirm-update-restart"};
+            name = sys_names[step - 155];
+            UiSysUpdate *y = &model.system; memset(y, 0, sizeof(*y));
+            y->feature = UI_FEATURE_READY; y->rt_state = UI_RTF_MISSING; y->rt_zip = 374019138ull; y->rt_unpacked = 1098088376ull;
+            snprintf(y->rt_version, sizeof(y->rt_version), "0.2.0-ps5steam.36"); snprintf(y->up_current, sizeof(y->up_current), "1.3.0");
+            y->up_state = UI_UPD_AVAILABLE; y->up_prerelease = 1; snprintf(y->up_version, sizeof(y->up_version), "1.3.1");
+            snprintf(y->up_prev, sizeof(y->up_prev), "1.2.21");
+            snprintf(y->notes, sizeof(y->notes), "Pobieranie runtime'u z aplikacji (Ustawienia > Runtime).\nSamoaktualizacja z kopią poprzedniej wersji i "
+                     "przywracaniem.\n\nPoprawki: kafelki Home znikają po usunięciu gry; dłuższe oczekiwanie na usunięcie kafelka.");
+            if (step == 155) { nav_open(&nav, NAV_SETTINGS); focus_item = APP_ITEM_SET_UPDATE; }
+            else if (step == 156) {
+                y->rt_state = UI_RTF_RUNNING; y->busy = 1; y->job = UI_SYS_CMD_RUNTIME; y->can_cancel = 1; y->rt_stage = 3; y->rt_done = 157088037ull; y->rt_total = 374019138ull;
+                nav_open(&nav, NAV_SETTINGS); shell.menu_kind = APP_MENU_RUNTIME; shell.game_appid = 0; nav_open(&nav, NAV_CONTEXT);
+            } else if (step == 157 || step == 158) {
+                nav_open(&nav, NAV_SETTINGS); shell.menu_kind = APP_MENU_UPDATE; shell.game_appid = 0; nav_open(&nav, NAV_CONTEXT); focus_item = APP_ITEM_UPD_INSTALL;
+                if (step == 158) { shell.confirm_kind = APP_CONFIRM_UPDATE_INSTALL; shell.confirm_appid = 0; nav_open(&nav, NAV_CONFIRM); nav_focus(&nav, 1); focus_item = 0; }
+            } else if (step == 159) {
+                shell.game_appid = 1006; nav_open(&nav, NAV_LICENSES); nav_open(&nav, NAV_GAME);
+                shell.confirm_kind = APP_CONFIRM_RUNTIME; shell.confirm_appid = 1006; nav_open(&nav, NAV_CONFIRM); nav_focus(&nav, 1);
+            } else {
+                y->up_state = UI_UPD_INSTALLED; y->restart_pending = UI_RESTART_APP; y->restart_seq = 1; snprintf(y->up_installed, sizeof(y->up_installed), "1.3.1"); shell.update_seen = 1; nav_open(&nav, NAV_SETTINGS);
+                shell.confirm_kind = APP_CONFIRM_UPDATE_RESTART; nav_open(&nav, NAV_CONFIRM); nav_focus(&nav, 1);
+            }
+        }
         if (view_lang) { snprintf(en_name, sizeof(en_name), "%s-en", name); name = en_name; }
         /* list views need their items: one app_shell pass builds them */
         if (nav.view == NAV_GAME || nav.view == NAV_CONTEXT || nav.view == NAV_SETTINGS || nav.view == NAV_CLOUD || nav.view == NAV_LAUNCH ||
@@ -1163,6 +1192,7 @@ static int views(const char *dir)
         desc_view = 0; memset(&model.meta, 0, sizeof(model.meta)); shell.desc_open = 0; shell.desc_moves = 0;
         model.detail.full_state = UI_DESC_NONE; model.detail.full_description[0] = 0;
         tile_view = 0; last_view = 0; model.preset_feature = UI_FEATURE_MISSING; memset(&model.presets, 0, sizeof(model.presets));
+        memset(&model.system, 0, sizeof(model.system)); shell.update_seen = 0;
         printf("%s{\"name\":\"%s\",\"instances\":%u,\"missing\":%d,\"errors\":%d,\"record_us\":%llu,\"raster_us\":%llu}",
                k ? "," : "", name, f.instances, f.missing, f.errors, (unsigned long long)f.record_us, (unsigned long long)f.raster_us);
     }

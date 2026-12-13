@@ -66,6 +66,7 @@ python3 scripts/runtime_build.py manifest DIR --version V [--capability C]  # ma
 python3 scripts/runtime_build.py bump [--version V] [--origin T] [--capability C] [--dry-run]  # następne wydanie w locku (niżej)
 python3 scripts/runtime_build.py pin --derivation T --changed T [--dry-run]  # przypięcia z budów + kopia locka przy pakiecie
 python3 scripts/runtime_build.py unpin [--dry-run]  # otwiera przypięcia bieżącego, niewgranego wydania do przebudowy (niżej)
+python3 scripts/runtime_build.py publish            # wydanie GitHuba z pakietu in-title + przypięcie aplikacji (niżej)
 ```
 
 Każda budowa najpierw wykonuje `verify`; budowy tytułu i Lapy są **powtarzalne bajt w bajt**
@@ -608,6 +609,25 @@ bajt), manifest `938048fd20a3053e40415bffd65bcf85d0397c4c7f0dafb3f1955fea444fe7b
 `a38113a2c1fc4476ca43c76a5d79753359cc83f84a691eb0deff8b81feb070c0`, manifest `cce686ce…702790`;
 `0.2.0-ps5steam.1` — 1 790 plików, 433 474 421 B, zip `d8f3b696…6ed440`
 (sumy w weryfikacji).
+
+## Wydanie GitHuba runtime'u (`publish`)
+
+`python3 scripts/runtime_build.py publish [--version V] [--package DIR] [--out DIR] [--pin PLIK|--no-pin]` (2026-12-13)
+robi z pakietu in-title (`package --in-title`, domyślnie `.toolchain/runtime/package/<wersja>-in-title`) folder wydania
+`dist/release/runtime-<wersja>/`, z którego aplikacja pobiera runtime ([RUNTIME_FETCH.md](RUNTIME_FETCH.md)):
+
+- `ps5pcgl-runtime-<wersja>.zip` — powtarzalny zip (sortowane wpisy, stałe daty) z `pw-<wersja>/` i `runtime/gbe/<tag>/`
+  **bez `pw.bin`**; manifest w środku traci wpis `pw.bin`;
+- `ps5steam-runtime.json` (ten manifest), `SHA256SUMS`, `SOURCES.txt` (LGPL: seria łatek forka i przypięte rewizje
+  upstreamu), `release.json` (sumy, liczby, rozmiar po rozpakowaniu) oraz `pw.bin` dla zipa aplikacji
+  (`native_app.py release`);
+- przypięcie aplikacji `src/runtime_pin_data.h` (zapisywane na końcu, tylko gdy się zmienia).
+
+Folder powstaje w katalogu tymczasowym i jest sprawdzany przed przeniesieniem na miejsce: bezpieczne nazwy (`[A-Za-z0-9._-]`),
+same zwykłe pliki, każdy plik manifestu i `gbe.json` obecny i zgodny, nic spoza manifestów, CRC zipa, `pw.bin` = wpis
+manifestu pakietu. Na GitHub idzie 5 zasobów (zip, manifest, `release.json`, `SHA256SUMS`, `SOURCES.txt`) pod tagiem
+`runtime-<wersja>`. Testy: `tests/test_runtime_fetch.py` (`test_publish_*`). `.36`: zip 374 019 138 B, sha256
+`d1939ef846086269206494a8bf5397340b79af2856f48db2d9ba0dd681977d37`, 2 487 wpisów.
 
 ## Format manifestów (`docker/runtime/runtime_manifest.py`)
 

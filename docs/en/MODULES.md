@@ -8,7 +8,7 @@
 
 The "Tests" column lists the `tests/test_*.py` files that name the `.c` file (own `test_<module>*` first, at most 4, the rest as "+N more"); "Depends on" lists the project headers (without `.h`) pulled in with `#include "…"` (without the own header and without `third_party/`).
 
-Modules: 159.
+Modules: 160.
 
 ## Platform and core
 
@@ -21,7 +21,7 @@ Modules: 159.
 | [`src/input_ps5.c`](../../src/input_ps5.c) | DualSense input through scePad mapped to navigation buttons | `input_ps5.h` | diagnostics | `test_navigation` |
 | [`src/lan_paste.c`](../../src/lan_paste.c) | One-time LAN page for pasting a login code from a phone | `lan_paste.h` | i18n, memory_budget, net_platform | `test_lan_paste`, `test_epic_only_stack`, `test_gog_account`, `test_provider_contract` (+1 more) |
 | [`src/lapy_client.c`](../../src/lapy_client.c) | Lapy elevation client (elfldr one-shot helper over local TCP) | `lapy_client.h` | diagnostics, memory_budget, net_platform, runtime_prospero | `test_lapy_client`, `test_epic_only_stack`, `test_game_launch`, `test_ps5_build` (+1 more) |
-| [`src/main.c`](../../src/main.c) | Payload entry point: start-up order, stores, workers and the frame loop | — | app_paths, app_version, build_info, diagnostics, download_manager, i18n_store, input_keyboard, lapy_client, memory_budget, net_platform, psfwd_tile, runtime_launch, runtime_prospero, ui_bridge, video_ps5 | `test_main_startup`, `test_diagnostics`, `test_docs_parity`, `test_draw_vk` (+3 more) |
+| [`src/main.c`](../../src/main.c) | Payload entry point: start-up order, stores, workers and the frame loop | — | app_paths, app_update, app_version, build_info, diagnostics, download_manager, i18n_store, input_keyboard, lapy_client, memory_budget, net_platform, psfwd_tile, runtime_fetch, runtime_launch, runtime_prospero, system_update, ui_bridge, video_ps5 | `test_main_startup`, `test_diagnostics`, `test_docs_parity`, `test_draw_vk` (+3 more) |
 | [`src/memory_budget.c`](../../src/memory_budget.c) | Managed memory budget (64-512 MiB) for large mapped buffers | `memory_budget.h` | diagnostics | `test_app_paths`, `test_app_update`, `test_cef_proxy`, `test_contract` (+77 more) |
 | [`src/native_lifecycle.c`](../../src/native_lifecycle.c) | Native app exit through the shell (sceSystemServiceLoadExec) | — | app_paths, build_info, diagnostics, memory_budget | `test_draw_vk` |
 | [`src/net_platform.c`](../../src/net_platform.c) | Native libSceNet sockets, nonblocking IO and DNS | `net_platform.h` | — | `test_contract`, `test_cover_choice`, `test_download_manager`, `test_entropy` (+29 more) |
@@ -32,7 +32,7 @@ Modules: 159.
 | [`src/steam_transport.c`](../../src/steam_transport.c) | TLS and WebSocket transport over pinned public CAs | `steam_transport.h` | memory_budget, net_platform, steam_roots | `test_steam_transport`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+15 more) |
 | [`src/tls_platform.c`](../../src/tls_platform.c) | Mbed TLS platform hooks: UTC time and entropy | — | net_platform | `test_contract`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+22 more) |
 | [`src/video_layout.c`](../../src/video_layout.c) | VideoOut tiled surface layout (from SDL_ps5tilemap) | `video_layout.h` | — | `test_renderer` |
-| [`src/video_ps5.c`](../../src/video_ps5.c) | VideoOut set-up and the frame loop: input, navigation, shell, draw | `video_ps5.h` | app_paths, app_shell, build_info, diagnostics, download_manager, epic_account, game_launch, game_meta, gog_account, i18n_store, input_keyboard, input_ps5, local_library, memory_budget, network_client, performance, renderer, settings_store, ui_bridge, ui_render, ui_screens, ui_sound, video_layout | `test_epic_only_stack`, `test_gog_only_stack`, `test_ps5_build`, `test_ui_render` |
+| [`src/video_ps5.c`](../../src/video_ps5.c) | VideoOut set-up and the frame loop: input, navigation, shell, draw | `video_ps5.h` | app_paths, app_shell, build_info, diagnostics, download_manager, epic_account, game_launch, game_meta, gog_account, i18n_store, input_keyboard, input_ps5, local_library, memory_budget, network_client, performance, renderer, settings_store, system_update, ui_bridge, ui_render, ui_screens, ui_sound, video_layout | `test_epic_only_stack`, `test_gog_only_stack`, `test_ps5_build`, `test_ui_render` |
 
 ## Private root, sessions and settings
 
@@ -145,6 +145,7 @@ Modules: 159.
 | [`src/install_store.c`](../../src/install_store.c) | Install store: per-game record, journal, verification, updates, moves | `install_store.h` | diagnostics, game_id, i18n, memory_budget | `test_install_store`, `test_download_manager`, `test_epic_only_stack`, `test_epic_overlay` (+4 more) |
 | [`src/release_fetch.c`](../../src/release_fetch.c) | GitHub release assets: HTTPS GET with redirects, resumable SHA-256 checked download, confined zip extraction | `release_fetch.h` | app_paths, memory_budget, net_platform, runtime_prospero, steam_transport | `test_runtime_fetch` |
 | [`src/storage_targets.c`](../../src/storage_targets.c) | Install targets: /data and USB exFAT drives with free space | `storage_targets.h` | app_paths, diagnostics, i18n | `test_storage_targets`, `test_download_manager`, `test_epic_manifest`, `test_epic_only_stack` (+11 more) |
+| [`src/system_update.c`](../../src/system_update.c) | Settings jobs on one worker: runtime download/repair and the app self-update with rollback | `system_update.h` | app_update, app_version, diagnostics, runtime_fetch | `test_system_update`, `test_ui_bridge` |
 
 ## Game launch and runtime
 
@@ -196,7 +197,7 @@ Modules: 159.
 | [`src/ui_bridge_net.c`](../../src/ui_bridge_net.c) | Console operations of the UI bridge (network, downloads, storage) | — | app_paths, build_info, cover_image, diagnostics, download_manager, epic_account, epic_cloud, epic_install, epic_launch, epic_library, epic_overlay, epic_playtime, game_data, game_launch, game_meta, game_preset, game_profile, gog_account, gog_cloud, gog_launch, gog_playtime, local_games, local_library, memory_budget, network_client, private_store, psfwd_tile, qr_code, runtime_launch, runtime_prospero, smp_client, steam_cloud, steam_native, steamgriddb, steamworks_layer, ui_bridge | `test_epic_only_stack`, `test_ps5_build`, `test_ui_bridge` |
 | [`src/ui_icons.c`](../../src/ui_icons.c) | DualSense button and platform logo icons drawn as strokes | `ui_icons.h` | font_atlas, i18n, ui_theme | `test_ui_icons`, `test_draw_list`, `test_ui_screens` |
 | [`src/ui_render.c`](../../src/ui_render.c) | Render loop of the draw list on the CPU or GPU backend with timings | `ui_render.h` | diagnostics, memory_budget, ui_theme, ui_widgets | `test_ui_render`, `test_ui_screens` |
-| [`src/ui_screens.c`](../../src/ui_screens.c) | UI 2.0 main screens: Start, library grid, details, lists | `ui_screens.h` | cover_image, game_details, i18n, library_sort, playtime_display, session_reason, ui_screens_internal | `test_ui_screens` |
+| [`src/ui_screens.c`](../../src/ui_screens.c) | UI 2.0 main screens: Start, library grid, details, lists | `ui_screens.h` | app_version, cover_image, game_details, i18n, library_sort, playtime_display, session_reason, ui_screens_internal | `test_ui_screens` |
 | [`src/ui_screens_system.c`](../../src/ui_screens_system.c) | UI 2.0 system screens: account, dialogs, settings, help, keyboard | — | game_details, game_id, game_profile, library_search, ui_screens_internal | `test_ui_screens` |
 | [`src/ui_sound.c`](../../src/ui_sound.c) | Interface sounds: synthesis and the sceAudioOut thread | `ui_sound.h` | diagnostics | `test_ui_sound` |
 | [`src/ui_widgets.c`](../../src/ui_widgets.c) | UI 2.0 widgets: text measure and wrap, buttons, lists | `ui_widgets.h` | cover_image, i18n | `test_ui_screens` |

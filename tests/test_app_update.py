@@ -14,6 +14,7 @@ ROOT=Path(__file__).resolve().parent.parent
 ENV={**os.environ,'ASAN_OPTIONS':'detect_leaks=0:abort_on_error=0','UBSAN_OPTIONS':'halt_on_error=1:print_stacktrace=1'}
 SAN=['-fsanitize=address,undefined','-fno-sanitize-recover=undefined']
 OWNER_REPO='sysophelper-droid/ps5pcgl'
+JOURNAL='PS5PCGL-UPDATE 1\n'
 
 def content_version(v):
     a,b,c=(int(x) for x in v.split('.'));return f'{a:02d}.{b:03d}.{c:03d}'
@@ -128,6 +129,9 @@ class AppUpdateTests(unittest.TestCase):
         self.assertEqual(self.select([nested])['rc'],0)
         bidi='a\u202eb\u2066c\u200fd\u200ee\u2069f\u202ag'
         self.assertEqual(self.select([self.release('1.3.1',body=bidi)])['notes'],'abcdefg')
+        # every Bidi_Control (U+061C, U+200E/F, U+202A-E, U+2066-9) and the C1 controls U+0080-U+009F are dropped; U+00A0 and later stay
+        every='x'+''.join(chr(c) for c in [0x61c,0x200e,0x200f,*range(0x202a,0x202f),*range(0x2066,0x206a),*range(0x80,0xa0)])+'y\u00a0\u061bz'
+        self.assertEqual(self.select([self.release('1.3.1',body=every)])['notes'],'xy\u00a0\u061bz')
     def test_garbage_and_huge_answers(self):
         for text in ['not json','{"tag_name":"v9.0.0"}','[{"tag_name":"v9.0.0",','',' ']:
             p=self.work/'g.json';p.write_text(text)
@@ -271,6 +275,31 @@ class AppUpdateTests(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.upd.iterdir()),[])
         self.assertEqual(read_tree(self.app),old)
         self.assertEqual(self.run_json('resume',self.work/'none',self.work/'none-work')['rc'],0)
+
+    def test_resume_cleanup_is_not_a_failure_and_failures_are_counted_per_start(self):
+        # 2026-12-13 review (defect B): leftovers that cannot be removed after a complete swap (journal state 3) are CLEANUP (4),
+        # never a failure; a real failure counts consecutive starts with the same result, a good start clears it.
+        old=self.installed('1.3.0')
+        write_tree(self.upd,{'journal':(JOURNAL+'op=1\nstate=3\n').encode(),'staging/x/f':b'1'})
+        (self.upd/'staging/x').chmod(0o500)
+        try:
+            r=self.run_json('resume',self.app,self.upd)
+        finally:
+            (self.upd/'staging/x').chmod(0o700)
+        self.assertEqual((r['rc'],r['failures'],r['folder']),(4,0,1003000))
+        self.assertEqual(read_tree(self.app),old)
+        self.assertEqual(self.run_json('resume',self.app,self.upd)['rc'],1)   # cleaned now: state 3 finished
+        shutil.rmtree(self.app);(self.work/'real').mkdir();(self.app).symlink_to(self.work/'real')   # app folder is a link: fails
+        (self.upd/'journal').write_text(JOURNAL+'op=1\nstate=2\n')
+        a=self.run_json('resume',self.app,self.upd);b=self.run_json('resume',self.app,self.upd)
+        self.assertEqual((a['rc'],a['failures'],b['rc'],b['failures']),(-15,1,-15,2))
+        self.app.unlink();write_tree(self.app,old);(self.upd/'journal').unlink()
+        self.assertEqual(self.run_json('resume',self.app,self.upd)['failures'],0)
+        self.assertFalse((self.upd/'resume.failed').exists())
+        # the count cannot be stored (resume.failed is a folder): -1, the caller never blocks on it
+        shutil.rmtree(self.app);(self.app).symlink_to(self.work/'real');(self.upd/'journal').write_text(JOURNAL+'op=1\nstate=2\n')
+        (self.upd/'resume.failed').mkdir()
+        r=self.run_json('resume',self.app,self.upd);self.assertEqual((r['rc'],r['failures']),(-15,-1))
 
     # ---- power cut at every step ------------------------------------------------------------------------------------
     def crash_loop(self,run,old,new,after=None):

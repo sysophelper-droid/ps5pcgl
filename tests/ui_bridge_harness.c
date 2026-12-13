@@ -897,13 +897,13 @@ static int app_language(void)
 }
 static int prefs(void)
 {
-    UiPrefs in = {STORAGE_ID_USB(1), UI_RENDERER_CPU, UI_TILES_AFTER_INSTALL, 0, 0, 0, 0, 0, 0}, out;
+    UiPrefs in = {STORAGE_ID_USB(1), UI_RENDERER_CPU, UI_TILES_AFTER_INSTALL, 0, 0, 0, 0, 0, 0, 0}, out;
     unsigned char data[UI_PREFS_FILE_SIZE];
     CHECK(!ui_prefs_encode(&in, data) && !memcmp(data, UI_PREFS_MAGIC, 8), 200);
     CHECK(!ui_prefs_decode(data, sizeof(data), &out) && out.default_target == STORAGE_ID_USB(1) && out.renderer == UI_RENDERER_CPU &&
           out.tiles == UI_TILES_AFTER_INSTALL && out.state == UI_PREFS_LOADED, 201);
     data[12] ^= 1; CHECK(ui_prefs_decode(data, sizeof(data), &out) && errno == EINVAL, 202); data[12] ^= 1;
-    data[8] = 7; CHECK(ui_prefs_decode(data, sizeof(data), &out) && errno == ENOTSUP, 203); data[8] = 1;
+    data[8] = 8; CHECK(ui_prefs_decode(data, sizeof(data), &out) && errno == ENOTSUP, 203); data[8] = 1;
     /* wave 4: version 1 while the game language is automatic, version 2 with a language (byte 18) */
     CHECK(get_u32(data + 8) == 1 && data[18] == 0, 221);
     UiPrefs lang = in; lang.language = 5;
@@ -971,6 +971,25 @@ static int prefs(void)
         c = ~c; data[20] = (unsigned char)c; data[21] = (unsigned char)(c >> 8); data[22] = (unsigned char)(c >> 16); data[23] = (unsigned char)(c >> 24);
         CHECK(ui_prefs_decode(data, sizeof(data), &out) && errno == EINVAL, 2857);
     }
+    {   /* 2026-12-13: version 7 only with the app update's "Kanał testowy" on (byte 19 bit 4); older files: releases only */
+        UiPrefs test = in; test.update_test = 1;
+        CHECK(!ui_prefs_encode(&test, data) && get_u32(data + 8) == 7 && data[19] == 16, 2860);
+        CHECK(!ui_prefs_decode(data, sizeof(data), &out) && out.update_test == 1 && !out.sounds_off, 2861);
+        test.sounds_off = test.show_dlc_tab = 1;
+        CHECK(!ui_prefs_encode(&test, data) && get_u32(data + 8) == 7 && data[19] == 28 && !ui_prefs_decode(data, sizeof(data), &out) &&
+              out.update_test == 1 && out.sounds_off == 1 && out.show_dlc_tab == 1, 2862);
+        UiPrefs v6 = in; v6.sounds_off = 1;
+        CHECK(!ui_prefs_encode(&v6, data) && get_u32(data + 8) == 6 && !ui_prefs_decode(data, sizeof(data), &out) && !out.update_test, 2863);
+        test.update_test = 2; CHECK(ui_prefs_encode(&test, data) && errno == EINVAL, 2864);
+        /* bit 4 in a v6 file, or byte 19 above 31 in v7 (valid CRC): corrupt */
+        for (int v = 6; v <= 7; ++v) {
+            CHECK(!ui_prefs_encode(&in, data), 2865);
+            data[8] = (unsigned char)v; data[19] = v == 7 ? 32 : 16; uint32_t c = 0xffffffffu;
+            for (int i = 0; i < 20; ++i) { c ^= data[i]; for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u))); }
+            c = ~c; data[20] = (unsigned char)c; data[21] = (unsigned char)(c >> 8); data[22] = (unsigned char)(c >> 16); data[23] = (unsigned char)(c >> 24);
+            CHECK(ui_prefs_decode(data, sizeof(data), &out) && errno == EINVAL, 2866);
+        }
+    }
     {   /* item 7: version 3 only with "Synchronizuj biblioteki przy starcie" on (byte 19); v1/v2 files load with it off */
         UiPrefs sync = in; sync.sync_start = 1;
         CHECK(!ui_prefs_encode(&sync, data) && get_u32(data + 8) == 3 && data[19] == 1, 229);
@@ -1037,7 +1056,7 @@ static int prefs(void)
     CHECK(m->prefs.state == UI_PREFS_LOADED && m->prefs.sync_start == 1 && m->prefs.default_target == STORAGE_ID_INTERNAL, 240);
     ui_bridge_destroy(b);
     /* newer file: read-only, never overwritten */
-    prefs_data[8] = 7; prefs_writes = 0;   /* v4 "Okładki SteamGridDB dla GOG i Epic" (2026-10-29), v5 "Pokaż zakładkę DLC i inne", v6 sounds */
+    prefs_data[8] = 8; prefs_writes = 0;   /* v4 "Okładki SteamGridDB dla GOG i Epic" (2026-10-29), v5 "Pokaż zakładkę DLC i inne", v6 sounds, v7 test channel */
     b = ui_bridge_create(&o);
     m = settle(b, 0, 12, 0);
     t.kind = UI_INTENT_PREF_TILES; t.value = UI_TILES_AFTER_INSTALL;
@@ -1126,7 +1145,7 @@ static int wave4(void)
     CHECK(prefs_data[8] == 1 && prefs_data[18] == 0, 421);                   /* automatic: older builds read the file again */
     ui_bridge_destroy(b);
     /* a newer preferences file: read-only, automatic language */
-    prefs_data[8] = 7; language_calls = 0;   /* v3 sync (item 7), v4 SteamGridDB covers (2026-10-29), v5 DLC tab (2026-10-30), v6 sounds */
+    prefs_data[8] = 8; language_calls = 0;   /* v3 sync (item 7), v4 SteamGridDB covers (2026-10-29), v5 DLC tab (2026-10-30), v6 sounds, v7 test channel */
     b = ui_bridge_create(&o);
     m = settle(b, 0, 12, 0);
     CHECK(m->prefs.state == UI_PREFS_READONLY && language_calls == 1 && !strcmp(language_seen, "(auto)"), 422);
@@ -1761,6 +1780,132 @@ static int data_clean(void)
     CHECK(ui_bridge_intent(b, &scan, clock_ms) == 1 && ui_bridge_model(b)->notice == UI_NOTICE_BUSY, 4922);
     ui_bridge_destroy(b);
     printf("{\"data_clean\":true}\n");
+    return 0;
+}
+/* 2026-12-13 Ustawienia "Runtime" / "Aktualizacja aplikacji" (system_update.c behind ops.system_*). */
+#define APP_UPDATE_E_JOURNAL_TEST (-21)   /* APP_UPDATE_E_JOURNAL (app_update.h is not linked here) */
+static UiSysUpdate sys_fake; static uint32_t sys_commands[16]; static unsigned sys_count; static int sys_rc, sys_errno;
+static void fake_sys_status(void *c, UiSysUpdate *out) { (void)c; *out = sys_fake; }
+static char sys_install_version[16], sys_install_sha[65];
+static int fake_sys_install(void *c, const char *version, const char *sha)
+{ (void)c; if (sys_rc) { errno = sys_errno; return -1; } snprintf(sys_install_version, 16, "%s", version); snprintf(sys_install_sha, 65, "%s", sha); sys_fake.busy = 1; return 0; }
+static int fake_sys_command(void *c, uint32_t value)
+{
+    (void)c; if (sys_count < 16) sys_commands[sys_count++] = value;
+    if (sys_rc) { errno = sys_errno; return -1; }
+    int command = (int)(value & 0xffu);
+    if (command == UI_SYS_CMD_STARTUP) { sys_fake.busy = 1; sys_fake.rt_state = UI_RTF_CHECKING; sys_fake.up_state = UI_UPD_CHECKING; }
+    else if (command == UI_SYS_CMD_CHECK) { sys_fake.busy = 1; sys_fake.up_state = UI_UPD_CHECKING; }
+    else if (command == UI_SYS_CMD_RUNTIME) { sys_fake.busy = 1; sys_fake.rt_state = UI_RTF_RUNNING; }
+    return 0;
+}
+static int system_jobs(void)
+{
+    targets(); installed_count = 0; catalog_count = 100; launch_ready = 1; recover_rc = 1; preflight_error = start_error = 0;
+    memset(&cloud_state, 0, sizeof(cloud_state)); cloud_ready = 1; cloud_sync_rc = 0;
+    UiBridgeOps o = ops();
+    signed_in(); memset(&sys_fake, 0, sizeof(sys_fake)); sys_count = 0; sys_rc = 0;
+    UiBridge *b = ui_bridge_create(&o);
+    CHECK(b, 5000);
+    const UiModel *m = settle(b, 0, 12, 0);
+    UiIntent check = {UI_INTENT_SYSTEM, 0, UI_SYS_CMD(UI_SYS_CMD_CHECK, 0)};
+    /* Without the ops: no feature (no rows), the intent is refused. */
+    CHECK(m->system.feature == UI_FEATURE_MISSING && ui_bridge_intent(b, &check, clock_ms) == 1 &&
+          ui_bridge_model(b)->notice == UI_NOTICE_UNAVAILABLE, 5001);
+    ui_bridge_destroy(b);
+    o.system_status = fake_sys_status; o.system_command = fake_sys_command; o.system_install = fake_sys_install;
+    sys_fake.feature = UI_FEATURE_READY;
+    b = ui_bridge_create(&o);
+    m = settle(b, 0, 12, 0);   /* ~3.2 s: the preferences are loaded, the start-up check waits UI_SYSTEM_START_MS */
+    CHECK(m->system.feature == UI_FEATURE_READY && m->prefs.state == UI_PREFS_LOADED && sys_count == 0, 5002);
+    for (int i = 0; i < 100 && !sys_count; ++i) m = frame_sync(b, 0, 12, 0, 0);
+    CHECK(sys_count == 1 && sys_commands[0] == UI_SYS_CMD(UI_SYS_CMD_STARTUP, 0) && m->system.up_state == UI_UPD_CHECKING, 5003);
+    for (int i = 0; i < 300; ++i) m = frame_sync(b, 0, 12, 0, 0);
+    CHECK(sys_count == 1, 5004);   /* once */
+    /* No network yet: retried UI_SYSTEM_RETRY_MS later (a plain check), at most three tries. */
+    sys_fake.busy = 0; sys_fake.up_state = UI_UPD_FAILED; sys_fake.up_error_class = UI_SYSERR_NETWORK; m = frame_sync(b, 0, 12, 0, 0);
+    CHECK(m->notice != UI_NOTICE_UPDATE_FAILED && sys_count == 1, 5005);   /* the start-up check fails quietly */
+    clock_ms += 60001; m = frame_sync(b, 0, 12, 0, 0);
+    CHECK(sys_count == 2 && sys_commands[1] == UI_SYS_CMD(UI_SYS_CMD_CHECK, 0), 5006);
+    /* It finds an update: one notice pointing to Ustawienia. */
+    sys_fake.busy = 0; sys_fake.up_state = UI_UPD_AVAILABLE; snprintf(sys_fake.up_version, sizeof(sys_fake.up_version), "9.9.9");
+    m = frame_sync(b, 0, 12, 0, 0);
+    CHECK(m->notice == UI_NOTICE_UPDATE_AVAILABLE && !strcmp(m->system.up_version, "9.9.9"), 5007);
+    /* A check of the player: no "available" notice, a failure says so; a busy service: "Trwa inna operacja". */
+    clock_ms += UI_NOTICE_MS + 1; m = frame_sync(b, 0, 12, 0, 0);
+    CHECK(ui_bridge_intent(b, &check, clock_ms) == 0 && sys_count == 3 && ui_bridge_model(b)->system.up_state == UI_UPD_CHECKING, 5008);
+    sys_fake.busy = 0; sys_fake.up_state = UI_UPD_AVAILABLE; m = frame_sync(b, 0, 12, 0, 0);
+    CHECK(m->notice == UI_NOTICE_NONE, 5009);
+    CHECK(ui_bridge_intent(b, &check, clock_ms) == 0, 5010);
+    sys_fake.busy = 0; sys_fake.up_state = UI_UPD_FAILED; sys_fake.up_error_class = UI_SYSERR_LIMIT; m = frame_sync(b, 0, 12, 0, 0);
+    CHECK(m->notice == UI_NOTICE_UPDATE_FAILED, 5011);
+    sys_rc = 1; sys_errno = EBUSY;
+    CHECK(ui_bridge_intent(b, &check, clock_ms) == 1 && ui_bridge_model(b)->notice == UI_NOTICE_BUSY, 5012);
+    sys_rc = 0;
+    /* The runtime download: started notice, the end shows "Runtime gotowy" once. */
+    UiIntent rt = {UI_INTENT_SYSTEM, 0, UI_SYS_CMD(UI_SYS_CMD_RUNTIME, 0)};
+    CHECK(ui_bridge_intent(b, &rt, clock_ms) == 0 && ui_bridge_model(b)->notice == UI_NOTICE_STARTED &&
+          ui_bridge_model(b)->system.rt_state == UI_RTF_RUNNING, 5013);
+    m = frame_sync(b, 0, 12, 0, 0);
+    sys_fake.busy = 0; sys_fake.rt_state = UI_RTF_OK; m = frame_sync(b, 0, 12, 0, 0);
+    CHECK(m->notice == UI_NOTICE_RUNTIME_INSTALLED, 5014);
+    CHECK(ui_bridge_intent(b, &rt, clock_ms) == 0, 5015);
+    sys_fake.busy = 0; sys_fake.rt_state = UI_RTF_FAILED; m = frame_sync(b, 0, 12, 0, 0);
+    CHECK(m->notice == UI_NOTICE_RUNTIME_FAILED, 5016);
+    /* "Kanał testowy" is saved with the other preferences (ui-prefs.bin v7) and later checks use channel 1. */
+    UiIntent test = {UI_INTENT_PREF_UPDATE_TEST, 0, 1};
+    CHECK(ui_bridge_intent(b, &test, clock_ms) == 0 && ui_bridge_model(b)->prefs.update_test == 1, 5017);
+    m = settle(b, 0, 12, 0);
+    CHECK(prefs_present && get_u32(prefs_data + 8) == 7 && (prefs_data[19] & 16u), 5018);
+    test.value = 2; CHECK(ui_bridge_intent(b, &test, clock_ms) == -1 && errno == EINVAL, 5019);
+    /* A cancel: no notice for the request, one "cancelled" from the job's result; no "failed" notice beside it. */
+    clock_ms += UI_NOTICE_MS + 1; m = frame_sync(b, 0, 12, 0, 0);
+    CHECK(ui_bridge_intent(b, &rt, clock_ms) == 0, 5020);
+    m = frame_sync(b, 0, 12, 0, 0); clock_ms += UI_NOTICE_MS + 1; m = frame_sync(b, 0, 12, 0, 0);
+    UiIntent cancel = {UI_INTENT_SYSTEM, 0, UI_SYS_CMD(UI_SYS_CMD_CANCEL, 0)};
+    CHECK(ui_bridge_intent(b, &cancel, clock_ms) == 0 && ui_bridge_model(b)->notice == UI_NOTICE_NONE, 5021);
+    sys_fake.busy = 0; sys_fake.rt_state = UI_RTF_CANCELLED; sys_fake.cancelled_seq = 1; m = frame_sync(b, 0, 12, 0, 0);
+    CHECK(m->notice == UI_NOTICE_CANCELLED, 5022);
+    /* The confirmed install goes with the question's version and SHA-256 (the install text); a change meanwhile: refused,
+     * app_shell asks again (system_stale). A malformed text is refused before the service. */
+    uint32_t stale = m->system_stale;
+    char text[96]; snprintf(text, sizeof(text), "1.3.1 %064d", 3);
+    CHECK(ui_bridge_profile_text(b, 0, UI_PTEXT_UPDATE_INSTALL, text, clock_ms) == 0 && !strcmp(sys_install_version, "1.3.1") && sys_install_sha[63] == '3', 5023);
+    sys_rc = 1; sys_errno = ESTALE;
+    CHECK(ui_bridge_profile_text(b, 0, UI_PTEXT_UPDATE_INSTALL, text, clock_ms) == 1 && ui_bridge_model(b)->notice == UI_NOTICE_UPDATE_CHANGED &&
+          ui_bridge_model(b)->system_stale == stale + 1, 5028);
+    sys_rc = 0;
+    CHECK(ui_bridge_profile_text(b, 0, UI_PTEXT_UPDATE_INSTALL, "1.3.1 abc", clock_ms) == -1 && errno == EINVAL, 5029);
+    sys_fake.busy = 0;
+    /* Game starts: refused while a job runs (busy) and while a restart is pending - in the bridge, not only in app_shell. */
+    UiIntent play = {UI_INTENT_PLAY, 10003, 0};
+    sys_fake.busy = 1; m = frame_sync(b, 0, 12, 10003, 0);
+    CHECK(ui_bridge_intent(b, &play, clock_ms) == 1 && ui_bridge_model(b)->notice == UI_NOTICE_BUSY && ui_bridge_model(b)->launch.state == UI_LAUNCH_IDLE, 5024);
+    sys_fake.busy = 0; sys_fake.restart_pending = UI_RESTART_RUNTIME; sys_fake.restart_seq = 1; m = frame_sync(b, 0, 12, 10003, 0);
+    CHECK(ui_bridge_intent(b, &play, clock_ms) == 1 && ui_bridge_model(b)->notice == UI_NOTICE_RESTART_REQUIRED && ui_bridge_model(b)->launch.state == UI_LAUNCH_IDLE, 5025);
+    sys_fake.restart_pending = UI_RESTART_RESUME; sys_fake.resume_error = APP_UPDATE_E_JOURNAL_TEST; m = frame_sync(b, 0, 12, 10003, 0);
+    CHECK(ui_bridge_intent(b, &play, clock_ms) == 1 && ui_bridge_model(b)->notice == UI_NOTICE_RESTART_REQUIRED, 5026);
+    sys_fake.restart_pending = 0; sys_fake.resume_error = 0;
+    /* A start queued behind the Cloud step is dropped when a job began meanwhile: the launch fails as busy, nothing starts. */
+    clock_ms += UI_NOTICE_MS + 1; m = frame_sync(b, 0, 12, 10003, 0);
+    CHECK(!ui_bridge_intent(b, &play, clock_ms), 5030);
+    m = launch_wait(b, UI_LAUNCH_CLOUD);
+    CHECK(m->launch.state == UI_LAUNCH_CLOUD, 5031);
+    m = frame_sync(b, 0, 12, 10003, 0);   /* the Cloud sync before the game starts */
+    sys_fake.busy = 1; cloud_state.state = UI_CLOUD_DONE;
+    m = launch_wait(b, UI_LAUNCH_FAILED);
+    CHECK(m->launch.state == UI_LAUNCH_FAILED && m->launch.error == UI_LAUNCH_E_BUSY, 5032);
+    sys_fake.busy = 0; memset(&cloud_state, 0, sizeof(cloud_state));
+    ui_bridge_destroy(b);
+    /* A start command refused three times (a job of the player each time): no start-up check in this run. */
+    memset(&sys_fake, 0, sizeof(sys_fake)); sys_fake.feature = UI_FEATURE_READY; sys_count = 0; sys_rc = 1; sys_errno = EBUSY;
+    b = ui_bridge_create(&o);
+    m = settle(b, 0, 12, 0);
+    for (int i = 0; i < 2000; ++i) m = frame_sync(b, 0, 12, 0, 0);
+    CHECK(sys_count == 3, 5027);
+    sys_rc = 0;
+    ui_bridge_destroy(b);
+    printf("{\"system\":true}\n");
     return 0;
 }
 static const UiModel *notice_wait(UiBridge *b, int code)
@@ -2893,6 +3038,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "dlc_l2")) rc = dlc_l2();
     else if (!strcmp(argv[1], "local_stage2")) rc = local_stage2();
     else if (!strcmp(argv[1], "data_clean")) rc = data_clean();
+    else if (!strcmp(argv[1], "system")) rc = system_jobs();
     MemoryStats ms;
     memory_stats(&ms);
     fprintf(stderr, "{\"managed_end\":%llu,\"managed_peak\":%llu}\n", (unsigned long long)ms.current, (unsigned long long)ms.peak);

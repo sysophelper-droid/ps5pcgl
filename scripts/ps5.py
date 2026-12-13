@@ -82,7 +82,9 @@ PAYLOAD_NETWORK_SOURCES = frozenset({
     "app_update.c",
     # Private runtime from a GitHub release (docs/NIGHT_PLAN_2026-12-13.md 1a): download/unzip (steam_transport, Mbed TLS,
     # tinfl) and the runtime install job on top of it.
-    "release_fetch.c", "runtime_fetch.c"})
+    "release_fetch.c", "runtime_fetch.c",
+    # Ustawienia "Runtime" / "Aktualizacja aplikacji" (docs/NIGHT_PLAN_2026-12-13.md row 2): the jobs of both on one worker.
+    "system_update.c"})
 # UI 2.0 preview (make preview-ui2): the screens harness of tests/test_ui_screens.py.
 PREVIEW_UI2_SOURCES = ["tests/ui_screens_harness.c", "src/ui_screens.c", "src/ui_screens_system.c", "src/ui_widgets.c", "src/ui_render.c",
                        "src/app_shell.c", "src/navigation.c", "src/draw_list.c", "src/draw_cpu.c", "src/draw_vk.c", "src/font_atlas.c",

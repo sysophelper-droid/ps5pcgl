@@ -20,7 +20,7 @@
  * dialog and the launch screen (docs/UI_2.md section 4, WP-J2); those two
  * dialogs open by themselves once per new decision/launch of the model. */
 
-#define APP_MENU_MAX 40u     /* rows of a menu or of Ustawienia (<= NAV_LIST_LIMIT; Ustawienia with every feature: 19 rows; the L2 "DLC"
+#define APP_MENU_MAX 40u     /* rows of a menu or of Ustawienia (<= NAV_LIST_LIMIT; Ustawienia with every feature: 21 rows; the L2 "DLC"
                               * menu: up to UI_DLC_MAX rows, scrolled by the screen) */
 #define APP_INTENT_MAX 4u    /* intents per frame */
 #define APP_RESTORE_FRAMES 30u /* frames to find a game again after tab/sort/search */
@@ -29,7 +29,10 @@ enum { APP_MENU_NONE, APP_MENU_LIBRARY, APP_MENU_DETAIL, APP_MENU_MANAGE,
        APP_MENU_DLC /* night 2026-11-15 L2: DLC of an installed Steam game (docs/STEAM_INSTALL_L2.md) */,
        /* night 2026-11-15 L3 "Moje presety" (docs/GAME_PRESETS.md), opened from "Profil gry" (the editor stays open): the list,
         * one preset (AppShell.preset_index), the drive of an export, the files of an import */
-       APP_MENU_PRESETS, APP_MENU_PRESET, APP_MENU_PRESET_EXPORT, APP_MENU_PRESET_IMPORT };
+       APP_MENU_PRESETS, APP_MENU_PRESET, APP_MENU_PRESET_EXPORT, APP_MENU_PRESET_IMPORT,
+       /* 2026-12-13 (docs/NIGHT_PLAN_2026-12-13.md row 2): Ustawienia "Runtime" and "Aktualizacja aplikacji" actions (no game) */
+       APP_MENU_RUNTIME, APP_MENU_UPDATE };
+#define APP_MENU_IS_SYSTEM(kind) ((kind) == APP_MENU_RUNTIME || (kind) == APP_MENU_UPDATE)
 #define APP_MENU_IS_PRESET(kind) ((kind) >= APP_MENU_PRESETS && (kind) <= APP_MENU_PRESET_IMPORT)
 enum {
     APP_ITEM_NONE, APP_ITEM_DETAILS, APP_ITEM_PLAY, APP_ITEM_INSTALL, APP_ITEM_PAUSE, APP_ITEM_RESUME, APP_ITEM_CANCEL,
@@ -82,6 +85,12 @@ enum {
     APP_ITEM_PRESET_ENTRY, APP_ITEM_PRESET_STATUS, APP_ITEM_PRESET_SAVE, APP_ITEM_PRESET_UNLINK, APP_ITEM_PRESET_EXPORT_GAME,
     APP_ITEM_PRESET_IMPORT, APP_ITEM_PRESET_APPLY, APP_ITEM_PRESET_UPDATE, APP_ITEM_PRESET_RENAME, APP_ITEM_PRESET_EXPORT,
     APP_ITEM_PRESET_DELETE, APP_ITEM_PRESET_TARGET, APP_ITEM_PRESET_FILE, APP_ITEM_PRESET_FILES_STATUS,
+    /* 2026-12-13: Ustawienia "Runtime" (APP_MENU_RUNTIME: "Pobierz runtime", "Napraw (pełne sprawdzenie)", "Przerwij pobieranie") and
+     * "Aktualizacja aplikacji" (APP_MENU_UPDATE: "Sprawdź teraz", "Zainstaluj X", "Przywróć X", "Przerwij instalację", "Kanał testowy",
+     * "Uruchom ponownie teraz"); the failed launch screen offers "Pobierz runtime" when the runtime is missing */
+    APP_ITEM_SET_RUNTIME, APP_ITEM_SET_UPDATE, APP_ITEM_RT_DOWNLOAD, APP_ITEM_RT_REPAIR, APP_ITEM_RT_CANCEL,
+    APP_ITEM_UPD_CHECK, APP_ITEM_UPD_INSTALL, APP_ITEM_UPD_ROLLBACK, APP_ITEM_UPD_CANCEL, APP_ITEM_UPD_TEST, APP_ITEM_UPD_RESTART,
+    APP_ITEM_LAUNCH_RUNTIME,
     APP_ITEM_COUNT
 };
 /* Interface sound of a frame (AppActions.sound, docs/UI_SOUNDS.md): the cursor moved to another element (any list, grid,
@@ -144,7 +153,18 @@ enum { APP_CONFIRM_NONE, APP_CONFIRM_UNINSTALL, APP_CONFIRM_CANCEL, APP_CONFIRM_
        APP_CONFIRM_SIGN_IN, APP_CONFIRM_LOCAL_DELETE /* "Usuń grę…" of a local game */, APP_CONFIRM_GOG_LOGOUT,
        APP_CONFIRM_DATA_CLEAN /* Ustawienia: "Wyczyść dane odinstalowanych gier…" (docs/GAME_DATA_CLEANUP.md) */,
        APP_CONFIRM_WINDOWS_RESET /* Zarządzaj… -> "Resetuj Windows…" (docs/WINDOWS_RESET.md) */,
-       APP_CONFIRM_PRESET_DELETE /* Moje presety -> "Usuń preset…" (AppShell.preset_index; docs/GAME_PRESETS.md) */ };
+       APP_CONFIRM_PRESET_DELETE /* Moje presety -> "Usuń preset…" (AppShell.preset_index; docs/GAME_PRESETS.md) */,
+       /* 2026-12-13: download the runtime (a game started without it, or "Pobierz runtime"), install the update found (with its
+        * notes), roll back to the backup, restart after an install / rollback (opens by itself once per AppShell.update_seen) */
+       APP_CONFIRM_RUNTIME, APP_CONFIRM_UPDATE_INSTALL, APP_CONFIRM_UPDATE_ROLLBACK, APP_CONFIRM_UPDATE_RESTART };
+#define APP_CONFIRM_IS_SYSTEM(kind) ((kind) >= APP_CONFIRM_RUNTIME && (kind) <= APP_CONFIRM_UPDATE_RESTART)
+/* A game cannot start without a runtime the app can download (UiModel.system): the start asks to download it instead. */
+int app_shell_runtime_needed(const UiModel *model);
+/* "Runtime" / "Aktualizacja aplikacji" values (app language, UI thread): state, progress or the reason of a failure. */
+void app_shell_runtime_text(const UiModel *model,char *out,size_t capacity);
+void app_shell_update_text(const UiModel *model,char *out,size_t capacity);
+/* Short reason of a failure class (UI_SYSERR_*; OTHER with the code). */
+void app_shell_system_error(int error_class,int code,char *out,size_t capacity);
 /* Buttons of the confirmation dialog: 3 for "Odinstaluj…" / "Usuń grę…" ("Nie", "Usuń grę", "Usuń grę i dane"; focus 2 =
  * UI_REMOVE_PURGE), else 2 ("Nie", yes). app_shell_list_count gives it for NAV_CONFIRM (navigation moves over them). */
 #define APP_CONFIRM_REMOVE_CHOICES 3u
@@ -214,6 +234,12 @@ typedef struct {
     /* ---- night 2026-11-15 L3 "Moje presety" ---- */
     unsigned preset_index;    /* UiPresets entry of APP_MENU_PRESET, its rename keyboard and its delete question */
     int preset_export;        /* APP_MENU_PRESET_EXPORT writes: 0 the game's settings, 1 the preset of preset_index */
+    /* ---- 2026-12-13: app update ---- */
+    uint32_t update_seen;     /* UiSysUpdate.restart_seq whose restart question was shown */
+    uint32_t stale_seen;      /* UiModel.system_stale handled (the install question asked again) */
+    char confirm_version[16]; /* APP_CONFIRM_UPDATE_INSTALL: version and SHA-256 of the update the question shows (sent as they are) */
+    char confirm_sha256[65];
+    uint8_t confirm_repair;   /* APP_CONFIRM_RUNTIME: the full repair ("Napraw") instead of the download */
 } AppShell;
 
 typedef struct {

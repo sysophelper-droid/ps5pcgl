@@ -158,6 +158,12 @@ static int read_param(const char *dir,uint32_t *version){
     rc=0;
     done:memory_free(s);return rc;
 }
+int app_update_folder_read(uint32_t *version){
+    char app[APP_PATHS_MAX];uint32_t v=0;
+    if(!version||app_dir_path(app)||read_param(app,&v))return -1;
+    *version=v;return 0;
+}
+uint32_t app_update_folder_version(void){uint32_t v=0;return app_update_folder_read(&v)?0:v;}
 uint32_t app_update_installed_version(void){
     uint32_t built=0,folder=0;char app[APP_PATHS_MAX];
     if(app_update_parse_version(PS5PCGL_VERSION,&built))built=0;
@@ -227,6 +233,8 @@ static void notes_clean(const unsigned char *in,size_t n,char *out,size_t cap,in
             if(ok&&need==4&&((c==0xf0&&in[i+1]<0x90)||(c==0xf4&&in[i+1]>=0x90)))ok=0;
             if(ok&&need==3&&c==0xe2&&((in[i+1]==0x80&&((in[i+2]>=0xaa&&in[i+2]<=0xae)||in[i+2]==0x8e||in[i+2]==0x8f))||
                                       (in[i+1]==0x81&&in[i+2]>=0xa6&&in[i+2]<=0xa9))){i+=3;continue;}
+            /* C1 controls U+0080..U+009F and U+061C ARABIC LETTER MARK (the rest of Bidi_Control is above): dropped */
+            if(ok&&need==2&&((c==0xc2&&in[i+1]<=0x9f)||(c==0xd8&&in[i+1]==0x9c))){i+=2;continue;}
             if(!ok){c='?';len=1;}else len=need;
         }
         if(o+len>=cap){*truncated=1;break;}
@@ -321,15 +329,21 @@ static int64_t rate_next(const Dirs *d,int64_t now){
     memory_free(s);
     return v>now&&v<=now+RATE_MAX_AHEAD?v:0;   /* in the past or absurd (clock change, damage): ignored */
 }
+static atomic_int detached;   /* app_update_detached: an exit left a check running - it writes nothing any more */
+void app_update_detached(void){atomic_store(&detached,1);}
 static void rate_store(const Dirs *d,int64_t next){
     char p[APP_PATHS_MAX],t[32];int k=snprintf(t,sizeof(t),"%lld\n",(long long)next);
+    if(atomic_load(&detached))return;
     if(!work_ready(d)&&!wpath(p,d,APP_UPDATE_RATE_FILE))(void)runtime_write_atomic(p,t,(size_t)k,0600);
 }
 int app_update_check(int channel,int force,AppUpdateInfo *info){
     if(info)memset(info,0,sizeof(*info));
     if(!info||(channel!=APP_UPDATE_CHANNEL_STABLE&&channel!=APP_UPDATE_CHANNEL_TEST))return APP_UPDATE_E_ARG;
     pthread_mutex_lock(&cache_lock);
-    int64_t now=now_s(),age=now-cache.at;Dirs d;int have_dirs=!dirs_get(&d);
+    int64_t now=now_s(),age=now-cache.at;Dirs d;int dirs_rc=dirs_get(&d),have_dirs=!dirs_rc;
+    /* No /data root (legacy start): no update can be installed, so no request either. */
+    if(dirs_rc==APP_UPDATE_E_ROOT){pthread_mutex_unlock(&cache_lock);app_update_format_version(app_update_installed_version(),info->current);
+        status_set(APP_UPDATE_STAGE_CHECK,APP_UPDATE_E_ROOT,0,0,0);return APP_UPDATE_E_ROOT;}
     if(cache.valid&&age>=0&&((cache.rc[0]==APP_UPDATE_E_RATE&&age<APP_UPDATE_RATE_BLOCK_SECONDS)||!force||age<APP_UPDATE_RECHECK_SECONDS)){
         int rc=cache.rc[channel];*info=cache.info[channel];pthread_mutex_unlock(&cache_lock);return rc;
     }
@@ -667,6 +681,9 @@ static int swap(const Dirs *d,int op,const List *remove,atomic_int *cancel,const
     if(cancel&&atomic_load(cancel)){rc=APP_UPDATE_E_CANCELLED;goto abort;}
     status_set(APP_UPDATE_STAGE_SWAP,0,0,0,0);
     if(r&&r->fn)r->fn(r->ctx,APP_UPDATE_STAGE_SWAP,0,stage_l.count);
+    /* Commit point: the caller's SWAP callback either saw a cancel already accepted (the flag is set: stop here) or refuses
+     * every later one (system_update.c takes one lock for both), so the flag read here decides once. */
+    if(cancel&&atomic_load(cancel)){rc=APP_UPDATE_E_CANCELLED;goto abort;}
     if(journal_write(d,op,2)){rc=APP_UPDATE_E_IO;goto abort;}
     rc=complete(d,op);
     if(rc==APP_UPDATE_RESUME_ROLLED_BACK)rc=APP_UPDATE_E_IO;
@@ -846,10 +863,31 @@ int app_update_prev_version(char out[16]){
     app_update_format_version(v,out);return 0;
 }
 
+/* <work>/resume.failed: "<result> <count>" of the starts whose resume failed in a row (the UI stops blocking games after the
+ * second one). Removed by a start without a failure. */
+static int resume_failures;
+static void failures_note(const Dirs *d,int rc){
+    char p[APP_PATHS_MAX],*s=NULL,t[32];size_t n=0;int last=0,count=0;resume_failures=0;
+    if(wpath(p,d,"resume.failed"))return;
+    if(rc>=0){(void)unlink(p);return;}
+    if(!read_small(p,32,&s,&n)&&sscanf(s,"%d %d",&last,&count)!=2)count=0;
+    memory_free(s);
+    count=last==rc&&count>0&&count<1000?count+1:1;resume_failures=count;
+    int k=snprintf(t,sizeof(t),"%d %d\n",rc,count);
+    if(work_ready(d)||runtime_write_atomic(p,t,(size_t)k,0600)<0)resume_failures=-1;   /* not counted: never block on it */
+}
+int app_update_resume_failures(void){return resume_failures;}
+static int resume_body(Dirs *d0);
 int app_update_resume_on_start(void){
-    Dirs d;int op,state,rc=dirs_get(&d);
+    Dirs d;int rc=dirs_get(&d);resume_failures=0;
     if(rc==APP_UPDATE_E_ROOT)return APP_UPDATE_RESUME_NOTHING;
     if(rc)return fail(APP_UPDATE_STAGE_RESUME,rc);
+    rc=resume_body(&d);
+    if(rc!=APP_UPDATE_E_BUSY)failures_note(&d,rc);
+    return rc;
+}
+static int resume_body(Dirs *d0){
+    Dirs d=*d0;int op,state,rc;
     if(!exists(d.work))return APP_UPDATE_RESUME_NOTHING;
     if(real_dir(d.work)||real_dir(d.app))return fail(APP_UPDATE_STAGE_RESUME,APP_UPDATE_E_IO);
     if(atomic_exchange(&busy,1))return APP_UPDATE_E_BUSY;
@@ -861,13 +899,14 @@ int app_update_resume_on_start(void){
         char a[APP_PATHS_MAX],b[APP_PATHS_MAX],c[APP_PATHS_MAX];
         if(!wpath(a,&d,"prev")&&!staged(&d,b)&&!wpath(c,&d,"prev.tmp")&&is_dir(a)&&is_dir(b)&&!exists(c)){
             op=APP_UPDATE_OP_INSTALL;rc=complete(&d,op);if(!rc)rc=APP_UPDATE_RESUME_COMPLETED;
-        }else rc=discard(&d)?APP_UPDATE_E_IO:APP_UPDATE_RESUME_ABORTED;
+        }else rc=discard(&d)?APP_UPDATE_RESUME_CLEANUP:APP_UPDATE_RESUME_ABORTED;
     }
-    else if(!j){rc=discard(&d)?APP_UPDATE_E_IO:APP_UPDATE_RESUME_NOTHING;}
-    else if(state==1){rc=discard(&d)?APP_UPDATE_E_IO:APP_UPDATE_RESUME_ABORTED;}
+    /* Leftovers only (the app folder is untouched or complete): CLEANUP, never a failure that would block games. */
+    else if(!j){rc=discard(&d)?APP_UPDATE_RESUME_CLEANUP:APP_UPDATE_RESUME_NOTHING;}
+    else if(state==1){rc=discard(&d)?APP_UPDATE_RESUME_CLEANUP:APP_UPDATE_RESUME_ABORTED;}
     else if(state==4)rc=restore_all(&d);
     else if(state==2){rc=complete(&d,op);if(!rc)rc=APP_UPDATE_RESUME_COMPLETED;}
-    else rc=finish(&d)?APP_UPDATE_E_IO:APP_UPDATE_RESUME_COMPLETED;
+    else rc=finish(&d)?APP_UPDATE_RESUME_CLEANUP:APP_UPDATE_RESUME_COMPLETED;
     atomic_store(&busy,0);
     if(rc<0)return fail(APP_UPDATE_STAGE_RESUME,rc);
     status_set(APP_UPDATE_STAGE_RESUME,rc,0,0,0);return rc;

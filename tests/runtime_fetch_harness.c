@@ -93,6 +93,7 @@ int main(int argc,char **argv)
         int fetch=!strcmp(cmd,"fetch");const char *root=argv[fetch?4:2],*pinfile=argv[fetch?5:3];
         app_paths_set_roots_for_test(root,root,NULL,NULL,NULL);
         if(load_pin(pinfile))return 3;
+        if(getenv("RUNTIME_FETCH_LEGACY_ROOT"))runtime_fetch_legacy_for_test(0);   /* the app's rule: legacy root = unavailable */
         if(fetch){
             release_fetch_test_override(argv[2],(unsigned)atoi(argv[3]));
             RuntimeFetchJob job;memset(&job,0,sizeof(job));job.flags=(unsigned)atoi(argv[6]);job.cancel=&cancel;job.progress=on_progress;job.stage=on_stage;

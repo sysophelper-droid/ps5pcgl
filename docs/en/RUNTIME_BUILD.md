@@ -66,6 +66,7 @@ python3 scripts/runtime_build.py manifest DIR --version V [--capability C]  # ma
 python3 scripts/runtime_build.py bump [--version V] [--origin T] [--capability C] [--dry-run]  # the next release in the lock (below)
 python3 scripts/runtime_build.py pin --derivation T --changed T [--dry-run]  # pins from the builds + the lock copy beside the package
 python3 scripts/runtime_build.py unpin [--dry-run]  # reopens the pins of the current, never deployed release for a rebuild (below)
+python3 scripts/runtime_build.py publish            # GitHub release from the in-title package + the app's pin (below)
 ```
 
 Every build first runs `verify`; the title and Lapy builds are **reproducible byte for byte**
@@ -609,6 +610,25 @@ byte), manifest `938048fd20a3053e40415bffd65bcf85d0397c4c7f0dafb3f1955fea444fe7b
 `a38113a2c1fc4476ca43c76a5d79753359cc83f84a691eb0deff8b81feb070c0`, manifest `cce686ce…702790`;
 `0.2.0-ps5steam.1` — 1 790 files, 433 474 421 B, zip `d8f3b696…6ed440`
 (checksums in the verification).
+
+## GitHub release of the runtime (`publish`)
+
+`python3 scripts/runtime_build.py publish [--version V] [--package DIR] [--out DIR] [--pin FILE|--no-pin]` (2026-12-13)
+turns the in-title package (`package --in-title`, default `.toolchain/runtime/package/<version>-in-title`) into the release
+folder `dist/release/runtime-<version>/` from which the app downloads the runtime ([RUNTIME_FETCH.md](RUNTIME_FETCH.md)):
+
+- `ps5pcgl-runtime-<version>.zip` — a reproducible zip (sorted entries, fixed timestamps) with `pw-<version>/` and
+  `runtime/gbe/<tag>/` **without `pw.bin`**; the manifest inside loses the `pw.bin` entry;
+- `ps5steam-runtime.json` (that manifest), `SHA256SUMS`, `SOURCES.txt` (LGPL: the fork patch series and pinned upstream
+  revisions), `release.json` (digests, counts, unpacked size) and `pw.bin` for the app zip
+  (`native_app.py release`);
+- the app's pin `src/runtime_pin_data.h` (written last, only when it changes).
+
+The folder is built in a temporary directory and checked before it is moved into place: safe names (`[A-Za-z0-9._-]`),
+regular files only, every file of the manifest and of `gbe.json` present and matching, nothing outside the manifests, the
+zip's CRC, `pw.bin` = the package manifest's entry. 5 assets go to GitHub (zip, manifest, `release.json`, `SHA256SUMS`,
+`SOURCES.txt`) under the tag `runtime-<version>`. Tests: `tests/test_runtime_fetch.py` (`test_publish_*`). `.36`: zip
+374,019,138 B, sha256 `d1939ef846086269206494a8bf5397340b79af2856f48db2d9ba0dd681977d37`, 2,487 entries.
 
 ## Manifest format (`docker/runtime/runtime_manifest.py`)
 

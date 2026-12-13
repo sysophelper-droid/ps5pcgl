@@ -84,5 +84,6 @@ int runtime_fetch_url_path(char *out,size_t capacity);
 
 #ifdef RUNTIME_FETCH_TEST
 void runtime_fetch_pin_for_test(const RuntimeFetchPin *pin);   /* NULL restores the built-in pin */
+void runtime_fetch_legacy_for_test(int allowed);               /* 0: the legacy root is unavailable, as in the app */
 #endif
 #endif

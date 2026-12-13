@@ -8,7 +8,7 @@
 
 Kolumna „Testy” to pliki `tests/test_*.py`, które wymieniają nazwę pliku `.c` (najpierw własne `test_<moduł>*`, najwyżej 4, reszta jako „+N innych”); „Zależności” to nagłówki projektu (bez `.h`) dołączane przez `#include "…"` (bez własnego nagłówka i bez `third_party/`).
 
-Moduły: 159.
+Moduły: 160.
 
 ## Platforma i rdzeń
 
@@ -21,7 +21,7 @@ Moduły: 159.
 | [`src/input_ps5.c`](../src/input_ps5.c) | Wejście DualSense przez scePad mapowane na przyciski nawigacji | `input_ps5.h` | diagnostics | `test_navigation` |
 | [`src/lan_paste.c`](../src/lan_paste.c) | Jednorazowa strona w sieci lokalnej do wklejenia kodu logowania z telefonu | `lan_paste.h` | i18n, memory_budget, net_platform | `test_lan_paste`, `test_epic_only_stack`, `test_gog_account`, `test_provider_contract` (+1 innych) |
 | [`src/lapy_client.c`](../src/lapy_client.c) | Klient podniesienia uprawnień Lapy (jednorazowy pomocnik elfldr przez lokalny TCP) | `lapy_client.h` | diagnostics, memory_budget, net_platform, runtime_prospero | `test_lapy_client`, `test_epic_only_stack`, `test_game_launch`, `test_ps5_build` (+1 innych) |
-| [`src/main.c`](../src/main.c) | Punkt wejścia payloadu: kolejność startu, magazyny, wątki i pętla klatek | — | app_paths, app_version, build_info, diagnostics, download_manager, i18n_store, input_keyboard, lapy_client, memory_budget, net_platform, psfwd_tile, runtime_launch, runtime_prospero, ui_bridge, video_ps5 | `test_main_startup`, `test_diagnostics`, `test_docs_parity`, `test_draw_vk` (+3 innych) |
+| [`src/main.c`](../src/main.c) | Punkt wejścia payloadu: kolejność startu, magazyny, wątki i pętla klatek | — | app_paths, app_update, app_version, build_info, diagnostics, download_manager, i18n_store, input_keyboard, lapy_client, memory_budget, net_platform, psfwd_tile, runtime_fetch, runtime_launch, runtime_prospero, system_update, ui_bridge, video_ps5 | `test_main_startup`, `test_diagnostics`, `test_docs_parity`, `test_draw_vk` (+3 innych) |
 | [`src/memory_budget.c`](../src/memory_budget.c) | Zarządzany budżet pamięci (64-512 MiB) dla dużych buforów mapowanych | `memory_budget.h` | diagnostics | `test_app_paths`, `test_app_update`, `test_cef_proxy`, `test_contract` (+77 innych) |
 | [`src/native_lifecycle.c`](../src/native_lifecycle.c) | Natywne zamknięcie aplikacji przez powłokę systemu (sceSystemServiceLoadExec) | — | app_paths, build_info, diagnostics, memory_budget | `test_draw_vk` |
 | [`src/net_platform.c`](../src/net_platform.c) | Natywne gniazda libSceNet, nieblokujące IO i DNS | `net_platform.h` | — | `test_contract`, `test_cover_choice`, `test_download_manager`, `test_entropy` (+29 innych) |
@@ -32,7 +32,7 @@ Moduły: 159.
 | [`src/steam_transport.c`](../src/steam_transport.c) | Transport TLS i WebSocket z przypiętymi publicznymi CA | `steam_transport.h` | memory_budget, net_platform, steam_roots | `test_steam_transport`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+15 innych) |
 | [`src/tls_platform.c`](../src/tls_platform.c) | Haki platformy Mbed TLS: czas UTC i entropia | — | net_platform | `test_contract`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+22 innych) |
 | [`src/video_layout.c`](../src/video_layout.c) | Układ kafelkowy powierzchni VideoOut (z SDL_ps5tilemap) | `video_layout.h` | — | `test_renderer` |
-| [`src/video_ps5.c`](../src/video_ps5.c) | Konfiguracja VideoOut i pętla klatek: wejście, nawigacja, powłoka, rysowanie | `video_ps5.h` | app_paths, app_shell, build_info, diagnostics, download_manager, epic_account, game_launch, game_meta, gog_account, i18n_store, input_keyboard, input_ps5, local_library, memory_budget, network_client, performance, renderer, settings_store, ui_bridge, ui_render, ui_screens, ui_sound, video_layout | `test_epic_only_stack`, `test_gog_only_stack`, `test_ps5_build`, `test_ui_render` |
+| [`src/video_ps5.c`](../src/video_ps5.c) | Konfiguracja VideoOut i pętla klatek: wejście, nawigacja, powłoka, rysowanie | `video_ps5.h` | app_paths, app_shell, build_info, diagnostics, download_manager, epic_account, game_launch, game_meta, gog_account, i18n_store, input_keyboard, input_ps5, local_library, memory_budget, network_client, performance, renderer, settings_store, system_update, ui_bridge, ui_render, ui_screens, ui_sound, video_layout | `test_epic_only_stack`, `test_gog_only_stack`, `test_ps5_build`, `test_ui_render` |
 
 ## Katalog prywatny, sesje i ustawienia
 
@@ -145,6 +145,7 @@ Moduły: 159.
 | [`src/install_store.c`](../src/install_store.c) | Magazyn instalacji: rekord gry, dziennik, weryfikacja, aktualizacje, przenoszenie | `install_store.h` | diagnostics, game_id, i18n, memory_budget | `test_install_store`, `test_download_manager`, `test_epic_only_stack`, `test_epic_overlay` (+4 innych) |
 | [`src/release_fetch.c`](../src/release_fetch.c) | Zasoby wydań GitHub: HTTPS z przekierowaniami, wznawiane pobieranie z kontrolą SHA-256, bezpieczne rozpakowanie zipa | `release_fetch.h` | app_paths, memory_budget, net_platform, runtime_prospero, steam_transport | `test_runtime_fetch` |
 | [`src/storage_targets.c`](../src/storage_targets.c) | Miejsca instalacji: /data i nośniki USB exFAT z wolnym miejscem | `storage_targets.h` | app_paths, diagnostics, i18n | `test_storage_targets`, `test_download_manager`, `test_epic_manifest`, `test_epic_only_stack` (+11 innych) |
+| [`src/system_update.c`](../src/system_update.c) | Zadania Ustawień w jednym wątku: pobieranie/naprawa runtime'u i samoaktualizacja aplikacji z wycofaniem | `system_update.h` | app_update, app_version, diagnostics, runtime_fetch | `test_system_update`, `test_ui_bridge` |
 
 ## Uruchamianie gier i runtime
 
@@ -196,7 +197,7 @@ Moduły: 159.
 | [`src/ui_bridge_net.c`](../src/ui_bridge_net.c) | Operacje konsolowe mostu UI (sieć, pobieranie, nośniki) | — | app_paths, build_info, cover_image, diagnostics, download_manager, epic_account, epic_cloud, epic_install, epic_launch, epic_library, epic_overlay, epic_playtime, game_data, game_launch, game_meta, game_preset, game_profile, gog_account, gog_cloud, gog_launch, gog_playtime, local_games, local_library, memory_budget, network_client, private_store, psfwd_tile, qr_code, runtime_launch, runtime_prospero, smp_client, steam_cloud, steam_native, steamgriddb, steamworks_layer, ui_bridge | `test_epic_only_stack`, `test_ps5_build`, `test_ui_bridge` |
 | [`src/ui_icons.c`](../src/ui_icons.c) | Ikony przycisków DualSense i logo platform rysowane kreskami | `ui_icons.h` | font_atlas, i18n, ui_theme | `test_ui_icons`, `test_draw_list`, `test_ui_screens` |
 | [`src/ui_render.c`](../src/ui_render.c) | Pętla renderowania listy rysowania na backendzie CPU lub GPU z pomiarami | `ui_render.h` | diagnostics, memory_budget, ui_theme, ui_widgets | `test_ui_render`, `test_ui_screens` |
-| [`src/ui_screens.c`](../src/ui_screens.c) | Główne ekrany UI 2.0: Start, siatka biblioteki, szczegóły, listy | `ui_screens.h` | cover_image, game_details, i18n, library_sort, playtime_display, session_reason, ui_screens_internal | `test_ui_screens` |
+| [`src/ui_screens.c`](../src/ui_screens.c) | Główne ekrany UI 2.0: Start, siatka biblioteki, szczegóły, listy | `ui_screens.h` | app_version, cover_image, game_details, i18n, library_sort, playtime_display, session_reason, ui_screens_internal | `test_ui_screens` |
 | [`src/ui_screens_system.c`](../src/ui_screens_system.c) | Ekrany systemowe UI 2.0: konto, okna dialogowe, ustawienia, pomoc, klawiatura | — | game_details, game_id, game_profile, library_search, ui_screens_internal | `test_ui_screens` |
 | [`src/ui_sound.c`](../src/ui_sound.c) | Dźwięki interfejsu: synteza i wątek sceAudioOut | `ui_sound.h` | diagnostics | `test_ui_sound` |
 | [`src/ui_widgets.c`](../src/ui_widgets.c) | Kontrolki UI 2.0: pomiar i zawijanie tekstu, przyciski, listy | `ui_widgets.h` | cover_image, i18n | `test_ui_screens` |

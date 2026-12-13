@@ -243,3 +243,69 @@ int sceSystemServiceParamGetInt(int id,int *v){const char *e=getenv("PS5PCGL_TES
 
 
 if __name__=='__main__': unittest.main()
+
+
+class ReleaseZipTests(unittest.TestCase):
+    """`native_app.py release` (docs/NIGHT_PLAN_2026-12-13.md decisions): exactly PACKAGE_FILES + PPSA99587/pw.bin of the private runtime
+    (dist/release/runtime-<PS5PCGL_PRIVATE_RUNTIME_VERSION>/pw.bin, checked against its release.json); links and a missing or other
+    pw.bin stop before any build; modes 0755 for .bin/.elf/.prx/.sprx, 0644 otherwise; the .sha256 line covers the zip."""
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.dist=Path(self.tmp.name)/'dist'
+        app=self.dist/native_app.TITLE
+        for name in native_app.PACKAGE_FILES:
+            (app/name).parent.mkdir(parents=True,exist_ok=True);(app/name).write_bytes(name.encode())
+        (app/'stray.txt').write_text('not in the package')
+        self.saved=(native_app.ps5.DIST,native_app.build);native_app.ps5.DIST=self.dist
+        self.builds=[];native_app.build=lambda **kw:self.builds.append(kw) or {'build_id':'abc'}
+        self.version=native_app.private_runtime_version();self.folder=self.dist/'release'/f'runtime-{self.version}'
+    def tearDown(self):
+        native_app.ps5.DIST,native_app.build=self.saved;self.tmp.cleanup()
+    def publish(self,data=b'HOST'*100,digest=None,version=None):
+        self.folder.mkdir(parents=True,exist_ok=True);(self.folder/'pw.bin').write_bytes(data)
+        (self.folder/'release.json').write_text(json.dumps({'version':version or self.version,'pw_bin_sha256':digest or hashlib.sha256(data).hexdigest()}))
+    def stops(self,text):
+        with self.assertRaises(SystemExit) as e:native_app.release_zip()
+        self.assertIn(text,str(e.exception));self.assertEqual(self.builds,[])
+    def test_missing_host_stops_before_the_build(self):
+        self.stops('runtime_build.py publish')
+    def test_other_host_or_runtime_version_stops(self):
+        self.publish(digest='0'*64);self.stops('release.json')
+        self.publish(version='0.2.0-ps5steam.1');self.stops('release.json')
+    def test_linked_host_stops(self):
+        other=Path(self.tmp.name)/'pw.bin';other.write_bytes(b'HOST');self.publish()
+        (self.folder/'pw.bin').unlink();(self.folder/'pw.bin').symlink_to(other);self.stops('dowiazaniami')
+    def test_linked_runtime_folder_stops(self):
+        real=Path(self.tmp.name)/'elsewhere';self.folder=real;self.publish()
+        (self.dist/'release').mkdir(parents=True,exist_ok=True)
+        (self.dist/'release'/f'runtime-{self.version}').symlink_to(real);self.stops('dowiazaniami')
+    def test_packs_the_checked_copy(self):
+        import zipfile
+        self.publish(data=b'GOOD'*10);target=native_app.release_zip()
+        with zipfile.ZipFile(target) as z:self.assertEqual(z.read(f'{native_app.TITLE}/pw.bin'),b'GOOD'*10)
+    def test_linked_package_file_stops_before_the_build(self):
+        self.publish();app=self.dist/native_app.TITLE;(app/'lapy.elf').unlink();(app/'lapy.elf').symlink_to(app/'eboot.bin')
+        self.stops('dowiazanie')   # build() never ran: nothing written through the link
+    def test_linked_package_folder_stops_before_the_build(self):
+        self.publish();app=self.dist/native_app.TITLE;real=Path(self.tmp.name)/'mod';(app/'sce_module').rename(real)
+        (app/'sce_module').symlink_to(real);self.stops('dowiazanie')
+    def test_link_made_by_the_build_stops_after_it(self):
+        self.publish();app=self.dist/native_app.TITLE
+        def linking_build(**kw):
+            self.builds.append(kw);(app/'lapy.elf').unlink();(app/'lapy.elf').symlink_to(app/'eboot.bin');return {'build_id':'abc'}
+        native_app.build=linking_build
+        with self.assertRaises(SystemExit) as e:native_app.release_zip()
+        self.assertIn('dowiazanie',str(e.exception));self.assertEqual(len(self.builds),1)
+    def test_exact_files_modes_host_and_checksum_of_the_zip(self):
+        import zipfile
+        self.publish();(self.dist/native_app.TITLE/'pw.bin').write_bytes(b'stale')   # an old copy in the folder never ships
+        target=native_app.release_zip()
+        with zipfile.ZipFile(target) as z:
+            names=sorted(z.namelist())
+            self.assertEqual(names,sorted(f'{native_app.TITLE}/{n}' for n in [*native_app.PACKAGE_FILES,'pw.bin']))
+            self.assertEqual(z.read(f'{native_app.TITLE}/pw.bin'),b'HOST'*100)
+            for n in names:
+                mode=z.getinfo(n).external_attr>>16
+                self.assertEqual(mode,0o755 if n.endswith(('.bin','.elf','.prx','.sprx')) else 0o644,n)
+        line=(target.parent/(target.name+'.sha256')).read_text()
+        self.assertEqual(line,f'{hashlib.sha256(target.read_bytes()).hexdigest()}  {target.name}\n')
+        self.assertEqual(self.builds,[{'gpu':True,'release':True}])

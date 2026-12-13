@@ -5,6 +5,54 @@
 /* Catalogue keys: compile-time indexes only - never stored on disk or sent anywhere (they change when keys are
  * added). Persistent data keeps its own codes (e.g. GAME_REASON_*) and resolves texts on the UI thread. */
 enum {
+    I18N_APP_UPDATE_CONFIRM_INSTALL_BUTTON,   /* app.update.confirm.install.button */
+    I18N_APP_UPDATE_CONFIRM_INSTALL_CURRENT,   /* app.update.confirm.install.current */
+    I18N_APP_UPDATE_CONFIRM_INSTALL_CURRENT_TEST,   /* app.update.confirm.install.current_test */
+    I18N_APP_UPDATE_CONFIRM_INSTALL_NO_NOTES,   /* app.update.confirm.install.no_notes */
+    I18N_APP_UPDATE_CONFIRM_INSTALL_TITLE,   /* app.update.confirm.install.title */
+    I18N_APP_UPDATE_CONFIRM_RESTART_BODY,   /* app.update.confirm.restart.body */
+    I18N_APP_UPDATE_CONFIRM_RESTART_BODY_RESUME,   /* app.update.confirm.restart.body_resume */
+    I18N_APP_UPDATE_CONFIRM_RESTART_BODY_ROLLBACK,   /* app.update.confirm.restart.body_rollback */
+    I18N_APP_UPDATE_CONFIRM_RESTART_BODY_RUNTIME,   /* app.update.confirm.restart.body_runtime */
+    I18N_APP_UPDATE_CONFIRM_RESTART_BUTTON,   /* app.update.confirm.restart.button */
+    I18N_APP_UPDATE_CONFIRM_RESTART_LATER,   /* app.update.confirm.restart.later */
+    I18N_APP_UPDATE_CONFIRM_RESTART_TITLE,   /* app.update.confirm.restart.title */
+    I18N_APP_UPDATE_CONFIRM_ROLLBACK_BODY,   /* app.update.confirm.rollback.body */
+    I18N_APP_UPDATE_CONFIRM_ROLLBACK_BUTTON,   /* app.update.confirm.rollback.button */
+    I18N_APP_UPDATE_CONFIRM_ROLLBACK_TITLE,   /* app.update.confirm.rollback.title */
+    I18N_APP_UPDATE_ERROR_BUSY,   /* app.update.error.busy */
+    I18N_APP_UPDATE_ERROR_CANCELLED,   /* app.update.error.cancelled */
+    I18N_APP_UPDATE_ERROR_CHECKSUM,   /* app.update.error.checksum */
+    I18N_APP_UPDATE_ERROR_LIMIT,   /* app.update.error.limit */
+    I18N_APP_UPDATE_ERROR_NETWORK,   /* app.update.error.network */
+    I18N_APP_UPDATE_ERROR_OTHER,   /* app.update.error.other */
+    I18N_APP_UPDATE_ERROR_SPACE,   /* app.update.error.space */
+    I18N_APP_UPDATE_EXTRA_STABLE,   /* app.update.extra.stable */
+    I18N_APP_UPDATE_EXTRA_TEST,   /* app.update.extra.test */
+    I18N_APP_UPDATE_HELP,   /* app.update.help */
+    I18N_APP_UPDATE_ITEM_CANCEL,   /* app.update.item.cancel */
+    I18N_APP_UPDATE_ITEM_CHECK,   /* app.update.item.check */
+    I18N_APP_UPDATE_ITEM_INSTALL,   /* app.update.item.install */
+    I18N_APP_UPDATE_ITEM_RESTART,   /* app.update.item.restart */
+    I18N_APP_UPDATE_ITEM_ROLLBACK,   /* app.update.item.rollback */
+    I18N_APP_UPDATE_ITEM_TEST,   /* app.update.item.test */
+    I18N_APP_UPDATE_NOTICE_AVAILABLE,   /* app.update.notice.available */
+    I18N_APP_UPDATE_NOTICE_CHANGED,   /* app.update.notice.changed */
+    I18N_APP_UPDATE_NOTICE_FAILED,   /* app.update.notice.failed */
+    I18N_APP_UPDATE_NOTICE_RESTART_REQUIRED,   /* app.update.notice.restart_required */
+    I18N_APP_UPDATE_ROW,   /* app.update.row */
+    I18N_APP_UPDATE_VALUE_AVAILABLE,   /* app.update.value.available */
+    I18N_APP_UPDATE_VALUE_AVAILABLE_TEST,   /* app.update.value.available_test */
+    I18N_APP_UPDATE_VALUE_CHECKING,   /* app.update.value.checking */
+    I18N_APP_UPDATE_VALUE_CURRENT,   /* app.update.value.current */
+    I18N_APP_UPDATE_VALUE_FAILED,   /* app.update.value.failed */
+    I18N_APP_UPDATE_VALUE_IDLE,   /* app.update.value.idle */
+    I18N_APP_UPDATE_VALUE_INSTALLING,   /* app.update.value.installing */
+    I18N_APP_UPDATE_VALUE_RESTART,   /* app.update.value.restart */
+    I18N_APP_UPDATE_VALUE_RESUME_FAILED,   /* app.update.value.resume_failed */
+    I18N_APP_UPDATE_VALUE_ROLLING_BACK,   /* app.update.value.rolling_back */
+    I18N_APP_UPDATE_VALUE_UNAVAILABLE,   /* app.update.value.unavailable */
+    I18N_APP_UPDATE_VALUE_WORKING,   /* app.update.value.working */
     I18N_BRIDGE_CLOUD_NAME_EPIC,   /* bridge.cloud_name.epic */
     I18N_BRIDGE_CLOUD_NAME_GOG,   /* bridge.cloud_name.gog */
     I18N_BRIDGE_CLOUD_NAME_STEAM,   /* bridge.cloud_name.steam */
@@ -1114,6 +1162,35 @@ enum {
     I18N_OVERLAY_ON,   /* overlay.on */
     I18N_OVERLAY_STATISTICS,   /* overlay.statistics */
     I18N_OVERLAY_TITLE,   /* overlay.title */
+    I18N_RUNTIME_FETCH_CONFIRM_BODY,   /* runtime.fetch.confirm.body */
+    I18N_RUNTIME_FETCH_CONFIRM_BUTTON,   /* runtime.fetch.confirm.button */
+    I18N_RUNTIME_FETCH_CONFIRM_REPAIR_BODY,   /* runtime.fetch.confirm.repair_body */
+    I18N_RUNTIME_FETCH_CONFIRM_REPAIR_BUTTON,   /* runtime.fetch.confirm.repair_button */
+    I18N_RUNTIME_FETCH_CONFIRM_REPAIR_TITLE,   /* runtime.fetch.confirm.repair_title */
+    I18N_RUNTIME_FETCH_CONFIRM_TITLE,   /* runtime.fetch.confirm.title */
+    I18N_RUNTIME_FETCH_EXTRA_OTHER,   /* runtime.fetch.extra.other */
+    I18N_RUNTIME_FETCH_EXTRA_REPAIR,   /* runtime.fetch.extra.repair */
+    I18N_RUNTIME_FETCH_HELP,   /* runtime.fetch.help */
+    I18N_RUNTIME_FETCH_ITEM_CANCEL,   /* runtime.fetch.item.cancel */
+    I18N_RUNTIME_FETCH_ITEM_DOWNLOAD,   /* runtime.fetch.item.download */
+    I18N_RUNTIME_FETCH_ITEM_REPAIR,   /* runtime.fetch.item.repair */
+    I18N_RUNTIME_FETCH_NOTICE_FAILED,   /* runtime.fetch.notice.failed */
+    I18N_RUNTIME_FETCH_NOTICE_INSTALLED,   /* runtime.fetch.notice.installed */
+    I18N_RUNTIME_FETCH_ROW,   /* runtime.fetch.row */
+    I18N_RUNTIME_FETCH_VALUE_CANCELLED,   /* runtime.fetch.value.cancelled */
+    I18N_RUNTIME_FETCH_VALUE_CHECKING,   /* runtime.fetch.value.checking */
+    I18N_RUNTIME_FETCH_VALUE_CORRUPT,   /* runtime.fetch.value.corrupt */
+    I18N_RUNTIME_FETCH_VALUE_DOWNLOAD,   /* runtime.fetch.value.download */
+    I18N_RUNTIME_FETCH_VALUE_EXTRACT,   /* runtime.fetch.value.extract */
+    I18N_RUNTIME_FETCH_VALUE_FAILED,   /* runtime.fetch.value.failed */
+    I18N_RUNTIME_FETCH_VALUE_FINISH,   /* runtime.fetch.value.finish */
+    I18N_RUNTIME_FETCH_VALUE_MISSING,   /* runtime.fetch.value.missing */
+    I18N_RUNTIME_FETCH_VALUE_OTHER,   /* runtime.fetch.value.other */
+    I18N_RUNTIME_FETCH_VALUE_READY,   /* runtime.fetch.value.ready */
+    I18N_RUNTIME_FETCH_VALUE_RESTART,   /* runtime.fetch.value.restart */
+    I18N_RUNTIME_FETCH_VALUE_SPACE,   /* runtime.fetch.value.space */
+    I18N_RUNTIME_FETCH_VALUE_UNAVAILABLE,   /* runtime.fetch.value.unavailable */
+    I18N_RUNTIME_FETCH_VALUE_VERIFY,   /* runtime.fetch.value.verify */
     I18N_SETTINGS_APP_LANGUAGE_AUTO,   /* settings.app_language.auto */
     I18N_SETTINGS_APP_LANGUAGE_EXTRA,   /* settings.app_language.extra */
     I18N_SETTINGS_APP_LANGUAGE_HELP,   /* settings.app_language.help */

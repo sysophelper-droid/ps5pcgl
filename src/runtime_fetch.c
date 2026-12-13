@@ -26,6 +26,11 @@ static const RuntimeFetchPin builtin={RUNTIME_PIN_VERSION,RUNTIME_PIN_ZIP,RUNTIM
 static const RuntimeFetchPin *active=&builtin;
 #ifdef RUNTIME_FETCH_TEST
 void runtime_fetch_pin_for_test(const RuntimeFetchPin *pin){active=pin?pin:&builtin;}
+static int legacy_root_for_test=1;   /* the host harness keeps app_paths' legacy kind with a test data root */
+void runtime_fetch_legacy_for_test(int allowed){legacy_root_for_test=allowed;}
+#define LEGACY_ALLOWED legacy_root_for_test
+#else
+#define LEGACY_ALLOWED 0
 #endif
 const RuntimeFetchPin *runtime_fetch_pin(void){return active;}
 
@@ -38,6 +43,8 @@ int runtime_fetch_url_path(char *out,size_t capacity)
 static int runtime_root(char *out,size_t capacity)
 {
     char dir[PATH];
+    /* Only on /data: the legacy root (no grant) has no runtime to download into - "unavailable", not "missing". */
+    if(app_paths_root_kind()!=APP_ROOT_DATA&&!LEGACY_ALLOWED)return -1;
     if(app_paths_build(APP_PATH_RUNTIME_PRIVATE,0,active->version,dir,sizeof(dir)))return -1;
     char *s=strrchr(dir,'/');if(!s||s==dir)return -1;*s=0;
     if(strlen(dir)>=capacity)return -1;
@@ -402,6 +409,9 @@ static int job(Run *x,const char *root,atomic_int *cancel)
         if(v==RELEASE_FETCH_E_CANCELLED){rc=v;goto failed;}
         snprintf(name,sizeof(name),".kept-pw-%s",active->version);
         if(join(keep,root,name)){rc=RUNTIME_FETCH_E_ROOT;goto failed;}
+        /* Commit point: the STAGE_COMMIT callback either saw a cancel already accepted (flag set: stop here) or refuses every
+         * later one (system_update.c, one lock), so this read decides once; nothing below honours the flag. */
+        if(atomic_load(cancel)){rc=RELEASE_FETCH_E_CANCELLED;goto failed;}
         if(pair_commit(root,&pair,staged_pw,staged_gbe,v!=0,r->before.state==RUNTIME_FETCH_STATE_OTHER?keep:NULL)){rc=RELEASE_FETCH_E_IO;goto failed;}
     }
     stage(x,RUNTIME_FETCH_STAGE_CLEANUP);

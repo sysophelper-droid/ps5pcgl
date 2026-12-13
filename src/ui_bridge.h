@@ -361,6 +361,13 @@ typedef struct {
      * stored profile). Always fills *out with the presets as stored afterwards (and the scan for SCAN) and *report.
      * 0 or -1 (report->error). Missing: no "Moje presety" row. */
     int (*preset_run)(void *context, const UiPresetJob *job, const GameProfile *profile, UiPresets *out, UiPresetReport *report);
+    /* 2026-12-13 Ustawienia "Runtime" / "Aktualizacja aplikacji" (system_update.c through ui_bridge_net.c; both or none: no rows).
+     * UI thread, non-blocking: copy the state (no IO) / run a command (UI_SYS_CMD(UI_SYS_CMD_*, channel)): 0 started, -1 errno
+     * (EBUSY a job runs, ENOENT nothing to install / no backup, EINVAL). */
+    void (*system_status)(void *context, UiSysUpdate *out);
+    int (*system_command)(void *context, uint32_t value);
+    /* UI thread: install exactly the update the question showed (version string + SHA-256); -1 ESTALE when it changed. */
+    int (*system_install)(void *context, const char *version, const char *sha256);
 } UiBridgeOps;
 
 typedef struct UiBridge UiBridge;
@@ -428,9 +435,10 @@ int ui_favorites_name(const char *steam_id, char out[40]);
 /* UI preferences file (24 bytes): "PS5UIPR1", u32 version @8, u32
  * default_target @12, u8 renderer @16, u8 tiles @17, u8 language @18 (version
  * 2; 0 in version 1), u8 @19 (0 before version 3; v3: sync_start 0/1; v4: bit 0
- * sync_start, bit 1 sgdb_covers; v5: bit 2 show_dlc_tab; v6: bit 3 sounds_off), u32 CRC-32 of bytes 0..19 @20 (little
- * endian). encode writes the lowest version holding the values (older builds
- * keep reading the file): 1, 2 with a language, 3 with sync_start, 4 with sgdb_covers, 5 with show_dlc_tab, 6 with sounds_off. decode: 0 ok, -1
+ * sync_start, bit 1 sgdb_covers; v5: bit 2 show_dlc_tab; v6: bit 3 sounds_off; v7: bit 4 update_test), u32 CRC-32 of bytes 0..19
+ * @20 (little endian). encode writes the lowest version holding the values (older builds
+ * keep reading the file): 1, 2 with a language, 3 with sync_start, 4 with sgdb_covers, 5 with show_dlc_tab, 6 with sounds_off,
+ * 7 with update_test. decode: 0 ok, -1
  * errno EINVAL (corrupt, out-of-range values) / ENOTSUP (newer version).
  * state is not stored. */
 int ui_prefs_encode(const UiPrefs *prefs, unsigned char out[UI_PREFS_FILE_SIZE]);
@@ -470,6 +478,15 @@ void ui_bridge_net_set_local(struct LocalLibrary *local);
 /* "Dane gier" worker (game_meta.h; descriptions, "Wyszukaj dane gry…"; set once before the bridge exists, NULL none). */
 struct GameMeta;
 void ui_bridge_net_set_meta(struct GameMeta *meta);
+/* Ustawienia "Runtime" / "Aktualizacja aplikacji" (system_update.c; set once before the bridge exists, NULL none: no rows).
+ * The bridge never links system_update.c itself (host tests of the glue run without it). */
+typedef struct {
+    void (*status)(UiSysUpdate *out);
+    int (*command)(uint32_t value);
+    int (*install)(const char *version, const char *sha256);
+    void (*stop)(void);       /* bridge release: cancel and join the job (bounded, system_update.h) */
+} UiSystemService;
+void ui_bridge_net_set_system(const UiSystemService *service);
 #ifdef UI_BRIDGE_NET_TEST
 /* which: 0 launch_preflight, 1 launch_start (with a fresh NetOps over the test download manager). */
 int ui_bridge_net_test_launch(int which, uint32_t appid, int *error);

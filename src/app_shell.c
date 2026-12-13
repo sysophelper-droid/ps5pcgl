@@ -227,6 +227,28 @@ static void build_items(AppShell *s,const Navigation *n,const UiModel *m)
         const UiDlcList *d=&m->dlc;
         if(d->appid==appid&&d->state==UI_DLC_READY&&d->count)for(uint32_t i=0;i<d->count&&i<UI_DLC_MAX;++i)push_at(s,APP_ITEM_DLC_ENTRY,m->manage_feature==UI_FEATURE_READY,i);
         else push(s,APP_ITEM_DLC_STATUS,0);
+    }else if(n->view==NAV_CONTEXT&&s->menu_kind==APP_MENU_RUNTIME){
+        /* "Runtime": download (when it is not ready) and the full repair (both asked first); while a job runs only its interruption
+         * (off from the commit on); "Uruchom ponownie teraz" always last while a restart is pending (asked first too). */
+        const UiSysUpdate *y=&m->system;
+        if(y->rt_state==UI_RTF_RUNNING)push(s,APP_ITEM_RT_CANCEL,y->can_cancel);
+        else{
+            if(y->rt_state!=UI_RTF_OK&&y->rt_state!=UI_RTF_UNAVAILABLE)push(s,APP_ITEM_RT_DOWNLOAD,!y->busy);
+            push(s,APP_ITEM_RT_REPAIR,!y->busy&&y->rt_state!=UI_RTF_UNAVAILABLE);
+        }
+        if(y->restart_pending||y->version_mismatch)push(s,APP_ITEM_UPD_RESTART,!y->busy);
+    }else if(n->view==NAV_CONTEXT&&s->menu_kind==APP_MENU_UPDATE){
+        /* "Aktualizacja aplikacji": restart after an install / rollback, check, install the version found, roll back to the backup,
+         * the interruption of a running install, the test channel (a preference). */
+        const UiSysUpdate *y=&m->system;int job=y->up_state==UI_UPD_INSTALLING||y->up_state==UI_UPD_ROLLING_BACK;
+        if(job)push(s,APP_ITEM_UPD_CANCEL,y->can_cancel);
+        else{
+            push(s,APP_ITEM_UPD_CHECK,!y->busy&&y->up_state!=UI_UPD_UNAVAILABLE&&!y->restart_requested);
+            if(y->up_state==UI_UPD_AVAILABLE&&y->up_version[0])push(s,APP_ITEM_UPD_INSTALL,!y->busy);
+            if(y->up_prev[0])push(s,APP_ITEM_UPD_ROLLBACK,!y->busy);
+        }
+        push(s,APP_ITEM_UPD_TEST,m->prefs.state==UI_PREFS_LOADED);
+        if(y->restart_pending||y->version_mismatch)push(s,APP_ITEM_UPD_RESTART,!y->busy);   /* last: a later check never moves it under the focus */
     }else if(n->view==NAV_CONTEXT&&s->menu_kind==APP_MENU_LIBRARY){
         if(appid){push(s,APP_ITEM_DETAILS,1);push_install_items(s,m,appid,0);push(s,APP_ITEM_FAVORITE,m->favorites_loaded);}
         /* From the Start carousel: only actions whose result Start shows (sort, tab and search change the hidden grid). */
@@ -257,6 +279,8 @@ static void build_items(AppShell *s,const Navigation *n,const UiModel *m)
         push(s,APP_ITEM_SET_APP_LANGUAGE,1);   /* the rows above keep their places (bilingual label) */
         push(s,APP_ITEM_SET_SOUNDS,m->prefs.state==UI_PREFS_LOADED);
         push(s,APP_ITEM_SET_VERSION,1);         /* information only: cross and left/right do nothing */
+        /* 2026-12-13 (system_update.c): their action menus; the build without the service shows no rows */
+        if(m->system.feature==UI_FEATURE_READY){push(s,APP_ITEM_SET_UPDATE,1);push(s,APP_ITEM_SET_RUNTIME,1);}
     }else if(n->view==NAV_ACCOUNTS){   /* "Konta": every provider signs in on its own (item 15) */
         push(s,APP_ITEM_ACCOUNT_STEAM,1);
         push(s,APP_ITEM_SET_EPIC,m->epic.feature==UI_FEATURE_READY);
@@ -289,6 +313,9 @@ static void build_items(AppShell *s,const Navigation *n,const UiModel *m)
         if(st==UI_LAUNCH_PREFLIGHT||st==UI_LAUNCH_CLOUD)push(s,APP_ITEM_LAUNCH_CANCEL,1);
         else if(st==UI_LAUNCH_FAILED){
             if(m->launch.cloud_failed)push(s,APP_ITEM_LAUNCH_SKIP_CLOUD,1);
+            /* 2026-12-13: no runtime (or a damaged one) and the app can download it */
+            if((m->launch.error==UI_LAUNCH_E_RUNTIME_MISSING||m->launch.error==UI_LAUNCH_E_RUNTIME_DAMAGED)&&m->system.feature==UI_FEATURE_READY)
+                push(s,APP_ITEM_LAUNCH_RUNTIME,!ui_system_blocks_launch(&m->system));
             push(s,APP_ITEM_LAUNCH_RETRY,m->launch_feature==UI_FEATURE_READY);push(s,APP_ITEM_LAUNCH_CLOSE,1);
         }else if(st==UI_LAUNCH_RESULT||st==UI_LAUNCH_IDLE)push(s,APP_ITEM_LAUNCH_CLOSE,1);
     }
@@ -332,13 +359,22 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
         NO_TEXT /* APP_ITEM_PRESET_ENTRY: the preset's name */,NO_TEXT /* APP_ITEM_PRESET_STATUS */,I18N_SHELL_ITEM_PRESET_SAVE,I18N_SHELL_ITEM_PRESET_UNLINK,
         I18N_SHELL_ITEM_PRESET_EXPORT_GAME,I18N_SHELL_ITEM_PRESET_IMPORT,I18N_SHELL_ITEM_PRESET_APPLY,I18N_SHELL_ITEM_PRESET_UPDATE,
         I18N_SHELL_ITEM_PRESET_RENAME,I18N_SHELL_ITEM_PRESET_EXPORT,I18N_SHELL_ITEM_PRESET_DELETE,NO_TEXT /* APP_ITEM_PRESET_TARGET: the drive */,
-        NO_TEXT /* APP_ITEM_PRESET_FILE: the file */,NO_TEXT /* APP_ITEM_PRESET_FILES_STATUS */};
+        NO_TEXT /* APP_ITEM_PRESET_FILE: the file */,NO_TEXT /* APP_ITEM_PRESET_FILES_STATUS */,
+        I18N_RUNTIME_FETCH_ROW,I18N_APP_UPDATE_ROW,I18N_RUNTIME_FETCH_ITEM_DOWNLOAD,I18N_RUNTIME_FETCH_ITEM_REPAIR,I18N_RUNTIME_FETCH_ITEM_CANCEL,
+        I18N_APP_UPDATE_ITEM_CHECK,NO_TEXT /* APP_ITEM_UPD_INSTALL: "Zainstaluj X" */,NO_TEXT /* APP_ITEM_UPD_ROLLBACK: "Przywróć X" */,
+        I18N_APP_UPDATE_ITEM_CANCEL,I18N_APP_UPDATE_ITEM_TEST,I18N_APP_UPDATE_ITEM_RESTART,I18N_RUNTIME_FETCH_ITEM_DOWNLOAD};
     _Static_assert(sizeof(labels)/sizeof(labels[0])==APP_ITEM_COUNT,"one label per item");
     const char *label=it->item<APP_ITEM_COUNT?tx(labels[it->item]):"";
     if(it->item==APP_ITEM_FAVORITE)label=i18n_text(game_favorite(m,s->game_appid)?I18N_SHELL_ITEM_FAVORITE_REMOVE:I18N_SHELL_ITEM_FAVORITE_ADD);
     if(it->item==APP_ITEM_CLOUD&&GAME_ID_PROVIDER(s->game_appid)!=PROVIDER_STEAM)label=ui_cloud_name(s->game_appid);   /* Epic / GOG Cloud of their games */
     if(it->item==APP_ITEM_CANCEL&&GAME_ID_PROVIDER(s->game_appid)==PROVIDER_LOCAL)label=i18n_text(I18N_SHELL_ITEM_CANCEL_OPERATION);   /* copy/move/removal */
     if(it->item==APP_ITEM_SET_COVERS&&m&&m->cover_bulk.state==UI_BULK_RUNNING)label=i18n_text(I18N_SHELL_ITEM_COVERS_STOP);
+    if((it->item==APP_ITEM_UPD_INSTALL||it->item==APP_ITEM_UPD_ROLLBACK)&&m){   /* UI thread only */
+        static char named[80];
+        I18N_FORMAT(named,sizeof(named),it->item==APP_ITEM_UPD_INSTALL?I18N_APP_UPDATE_ITEM_INSTALL:I18N_APP_UPDATE_ITEM_ROLLBACK,
+                    I18N_ARG_STR("version",it->item==APP_ITEM_UPD_INSTALL?m->system.up_version:m->system.up_prev));
+        label=named;
+    }
     /* L2 "DLC" menu (docs/STEAM_INSTALL_L2.md): the DLC's library name ("DLC <AppID>" when unknown) and its state, size. */
     const UiDlcEntry *dlc=it->item==APP_ITEM_DLC_ENTRY&&m&&m->dlc.appid==s->game_appid&&it->index<m->dlc.count&&it->index<UI_DLC_MAX?&m->dlc.entries[it->index]:NULL;
     if(it->item==APP_ITEM_DLC_ENTRY&&!dlc)label=i18n_text(I18N_SHELL_ITEM_DLC);   /* the list changed under the row */
@@ -443,6 +479,11 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
             put(value,capacity,m->prefs.sounds_off?I18N_SHELL_VALUE_OFF:I18N_SHELL_VALUE_ON);
         else if(it->item==APP_ITEM_SET_VERSION)
             I18N_FORMAT(value,capacity,I18N_SHELL_VALUE_VERSION,I18N_ARG_STR("version",PS5PCGL_VERSION),I18N_ARG_STR("build",PS5PCGL_BUILD_ID));
+        else if(it->item==APP_ITEM_SET_RUNTIME&&m)app_shell_runtime_text(m,value,capacity);
+        else if(it->item==APP_ITEM_SET_UPDATE&&m)app_shell_update_text(m,value,capacity);
+        else if(it->item==APP_ITEM_UPD_TEST&&m&&m->prefs.state!=UI_PREFS_LOADING)put(value,capacity,m->prefs.update_test?I18N_COMMON_YES:I18N_COMMON_NO);
+        else if((it->item==APP_ITEM_RT_DOWNLOAD||it->item==APP_ITEM_LAUNCH_RUNTIME)&&m&&m->system.rt_zip){
+            char size[32];app_shell_size_text(m->system.rt_zip,size);snprintf(value,capacity,"%s",size);}
         else if(it->item==APP_ITEM_SET_LANGUAGE&&m&&m->prefs.state!=UI_PREFS_LOADING)
             snprintf(value,capacity,"%s",m->language_label[0]?m->language_label:i18n_text(I18N_SHELL_AUTO));
         else if((it->item==APP_ITEM_TILE||it->item==APP_ITEM_TILE_REMOVE)&&m&&m->detail.game.appid==s->game_appid&&m->detail.tile)
@@ -498,6 +539,75 @@ unsigned app_shell_list_count(const AppShell *s,const Navigation *n,const UiMode
 unsigned app_shell_confirm_choices(int kind){return kind==APP_CONFIRM_UNINSTALL||kind==APP_CONFIRM_LOCAL_DELETE?APP_CONFIRM_REMOVE_CHOICES:2u;}
 /* "2,4 GB" / "512 MB" (i18n_bytes: 1024-based, rounded, decimal separator of the language; app_shell links no widgets). */
 void app_shell_size_text(uint64_t bytes,char out[32]){(void)i18n_bytes(bytes,out,32);}
+/* ---- 2026-12-13: "Runtime" / "Aktualizacja aplikacji" (UiModel.system, system_update.c) ---- */
+void app_shell_system_error(int error_class,int code,char *out,size_t capacity)
+{
+    static const unsigned short keys[UI_SYSERR_OTHER]={NO_TEXT,I18N_APP_UPDATE_ERROR_NETWORK,I18N_APP_UPDATE_ERROR_SPACE,I18N_APP_UPDATE_ERROR_CHECKSUM,
+        I18N_APP_UPDATE_ERROR_LIMIT,I18N_APP_UPDATE_ERROR_CANCELLED,I18N_APP_UPDATE_ERROR_BUSY};
+    if(!out||!capacity)return;
+    if(error_class>UI_SYSERR_NONE&&error_class<UI_SYSERR_OTHER)put(out,capacity,keys[error_class]);
+    else I18N_FORMAT(out,capacity,I18N_APP_UPDATE_ERROR_OTHER,I18N_ARG_INT("code",code));
+}
+static unsigned percent_of(uint64_t done,uint64_t total){return total?(unsigned)((done<total?done:total)*100u/total):0u;}
+void app_shell_runtime_text(const UiModel *m,char *out,size_t capacity)
+{
+    if(!out||!capacity)return;
+    out[0]=0;if(!m)return;
+    const UiSysUpdate *y=&m->system;char size[32],reason[48];
+    if(y->rt_state==UI_RTF_OK&&(y->restart_pending&UI_RESTART_RUNTIME)){put(out,capacity,I18N_RUNTIME_FETCH_VALUE_RESTART);return;}   /* used after it */
+    switch(y->rt_state){
+    case UI_RTF_OK:I18N_FORMAT(out,capacity,I18N_RUNTIME_FETCH_VALUE_READY,I18N_ARG_STR("version",y->rt_version));break;
+    case UI_RTF_MISSING:app_shell_size_text(y->rt_zip,size);I18N_FORMAT(out,capacity,I18N_RUNTIME_FETCH_VALUE_MISSING,I18N_ARG_STR("size",size));break;
+    case UI_RTF_CORRUPT:put(out,capacity,I18N_RUNTIME_FETCH_VALUE_CORRUPT);break;
+    case UI_RTF_OTHER:put(out,capacity,I18N_RUNTIME_FETCH_VALUE_OTHER);break;
+    case UI_RTF_UNAVAILABLE:put(out,capacity,I18N_RUNTIME_FETCH_VALUE_UNAVAILABLE);break;
+    case UI_RTF_CANCELLED:put(out,capacity,I18N_RUNTIME_FETCH_VALUE_CANCELLED);break;
+    case UI_RTF_FAILED:app_shell_system_error(y->rt_error_class,y->rt_error,reason,sizeof(reason));
+        I18N_FORMAT(out,capacity,I18N_RUNTIME_FETCH_VALUE_FAILED,I18N_ARG_STR("reason",reason));break;
+    case UI_RTF_RUNNING:{   /* stages of runtime_fetch_run (RUNTIME_FETCH_STAGE_*: 2 space, 3 download, 4 extract, 5 verify, 6.. commit) */
+        unsigned pct=percent_of(y->rt_done,y->rt_total);
+        if(y->rt_stage==2)put(out,capacity,I18N_RUNTIME_FETCH_VALUE_SPACE);
+        else if(y->rt_stage==3)I18N_FORMAT(out,capacity,I18N_RUNTIME_FETCH_VALUE_DOWNLOAD,I18N_ARG_UINT("percent",pct));
+        else if(y->rt_stage==4)I18N_FORMAT(out,capacity,I18N_RUNTIME_FETCH_VALUE_EXTRACT,I18N_ARG_UINT("percent",pct));
+        else if(y->rt_stage==5)I18N_FORMAT(out,capacity,I18N_RUNTIME_FETCH_VALUE_VERIFY,I18N_ARG_UINT("percent",pct));
+        else if(y->rt_stage>=6)put(out,capacity,I18N_RUNTIME_FETCH_VALUE_FINISH);
+        else put(out,capacity,I18N_RUNTIME_FETCH_VALUE_CHECKING);
+        break;}
+    default:put(out,capacity,I18N_RUNTIME_FETCH_VALUE_CHECKING);break;   /* UNKNOWN (start-up check pending), CHECKING */
+    }
+}
+void app_shell_update_text(const UiModel *m,char *out,size_t capacity)
+{
+    if(!out||!capacity)return;
+    out[0]=0;if(!m)return;
+    const UiSysUpdate *y=&m->system;char reason[48];
+    if(y->resume_error&&!y->busy){put(out,capacity,I18N_APP_UPDATE_VALUE_RESUME_FAILED);return;}   /* the swap of the last start */
+    /* the version left on the disk waits for the restart: kept over later checks (its own field) */
+    if(((y->restart_pending&UI_RESTART_APP)||y->version_mismatch)&&y->up_installed[0]&&!y->busy&&y->up_state!=UI_UPD_AVAILABLE){
+        I18N_FORMAT(out,capacity,I18N_APP_UPDATE_VALUE_RESTART,I18N_ARG_STR("version",y->up_installed));return;}
+    switch(y->up_state){
+    case UI_UPD_UNAVAILABLE:put(out,capacity,I18N_APP_UPDATE_VALUE_UNAVAILABLE);break;
+    case UI_UPD_CHECKING:put(out,capacity,I18N_APP_UPDATE_VALUE_CHECKING);break;
+    case UI_UPD_CURRENT:I18N_FORMAT(out,capacity,I18N_APP_UPDATE_VALUE_CURRENT,I18N_ARG_STR("version",y->up_current[0]?y->up_current:PS5PCGL_VERSION));break;
+    case UI_UPD_AVAILABLE:I18N_FORMAT(out,capacity,y->up_prerelease?I18N_APP_UPDATE_VALUE_AVAILABLE_TEST:I18N_APP_UPDATE_VALUE_AVAILABLE,I18N_ARG_STR("version",y->up_version));break;
+    case UI_UPD_FAILED:case UI_UPD_JOB_FAILED:app_shell_system_error(y->up_error_class,y->up_error,reason,sizeof(reason));
+        I18N_FORMAT(out,capacity,I18N_APP_UPDATE_VALUE_FAILED,I18N_ARG_STR("reason",reason));break;
+    case UI_UPD_INSTALLING:   /* APP_UPDATE_STAGE_DOWNLOAD (2) / UNPACK (3) with bytes; backup and swap without */
+        if(y->up_total&&(y->up_stage==2||y->up_stage==3))I18N_FORMAT(out,capacity,I18N_APP_UPDATE_VALUE_INSTALLING,I18N_ARG_UINT("percent",percent_of(y->up_done,y->up_total)));
+        else put(out,capacity,I18N_APP_UPDATE_VALUE_WORKING);
+        break;
+    case UI_UPD_ROLLING_BACK:put(out,capacity,I18N_APP_UPDATE_VALUE_ROLLING_BACK);break;
+    case UI_UPD_INSTALLED:case UI_UPD_ROLLED_BACK:I18N_FORMAT(out,capacity,I18N_APP_UPDATE_VALUE_RESTART,I18N_ARG_STR("version",y->up_installed));break;
+    default:put(out,capacity,I18N_APP_UPDATE_VALUE_IDLE);break;
+    }
+}
+int app_shell_runtime_needed(const UiModel *m)
+{
+    if(!m||m->system.feature!=UI_FEATURE_READY||(m->runtime!=UI_RUNTIME_MISSING&&m->runtime!=UI_RUNTIME_OUTDATED))return 0;
+    int st=m->system.rt_state;   /* OK / OTHER: the pinned runtime is there (a download would not help); UNAVAILABLE: no /data */
+    if(m->system.restart_pending&UI_RESTART_RUNTIME)return 0;   /* installed: the restart selects it */
+    return st!=UI_RTF_OK&&st!=UI_RTF_OTHER&&st!=UI_RTF_UNAVAILABLE;
+}
 uint32_t app_shell_game(const AppShell *s,const Navigation *n)
 {
     if(!s||!n||!n->ui2)return 0;
@@ -900,6 +1010,21 @@ static int next_sort(int sort)
     return sort==SORT_NAME_ASC?SORT_NAME_DESC:sort==SORT_NAME_DESC?SORT_TIME_DESC:sort==SORT_TIME_DESC?SORT_TIME_ASC:SORT_NAME_ASC;
 }
 static void open_text(AppShell *s,Navigation *n,unsigned field,const char *text,unsigned limit);
+/* The install question, bound to the update it shows: its version and SHA-256 are kept and sent as they are on "Zainstaluj". */
+static void install_question(AppShell *s,Navigation *n,const UiSysUpdate *y)
+{
+    nav_open(n,NAV_CONFIRM);
+    if(n->view!=NAV_CONFIRM)return;
+    s->confirm_kind=APP_CONFIRM_UPDATE_INSTALL;s->confirm_appid=0;
+    snprintf(s->confirm_version,sizeof(s->confirm_version),"%s",y->up_version);snprintf(s->confirm_sha256,sizeof(s->confirm_sha256),"%s",y->up_sha256);
+}
+/* A game start while a system job runs (BUSY) or before the restart it needs (the restart question instead). */
+static void system_gate(AppShell *s,Navigation *n,const UiModel *m,AppActions *a)
+{
+    const UiSysUpdate *y=&m->system;
+    if(y->restart_pending&&!y->busy&&!y->restart_requested){s->confirm_kind=APP_CONFIRM_UPDATE_RESTART;s->confirm_appid=0;nav_open(n,NAV_CONFIRM);}
+    else a->notice=y->restart_pending||y->restart_requested?UI_NOTICE_RESTART_REQUIRED:UI_NOTICE_BUSY;
+}
 static void run_item(AppShell *s,Navigation *n,const NetworkStatus *net,const UiModel *m,int item,int enabled,AppActions *a)
 {
     uint32_t appid=s->game_appid;
@@ -914,6 +1039,9 @@ static void run_item(AppShell *s,Navigation *n,const NetworkStatus *net,const Ui
         close_menu(n);
         /* A signed-out platform's game: "Zaloguj się do …" (its button opens that account's screen), nothing starts. */
         if(app_shell_sign_in_needed(net,m,appid)>=0){s->confirm_kind=APP_CONFIRM_SIGN_IN;s->confirm_appid=appid;nav_open(n,NAV_CONFIRM);}
+        /* 2026-12-13: the runtime is being downloaded / repaired (its files change): wait; no runtime: offer its download. */
+        else if(m&&ui_system_blocks_launch(&m->system))system_gate(s,n,m,a);
+        else if(app_shell_runtime_needed(m)){s->confirm_kind=APP_CONFIRM_RUNTIME;s->confirm_repair=0;s->confirm_appid=appid;nav_open(n,NAV_CONFIRM);}
         else add_intent(a,UI_INTENT_PLAY,appid,0);
         break;
     case APP_ITEM_INSTALL:
@@ -1029,9 +1157,20 @@ static void run_item(AppShell *s,Navigation *n,const NetworkStatus *net,const Ui
     case APP_ITEM_CLOUD_SKIP:add_intent(a,UI_INTENT_CLOUD_DISMISS,m?m->cloud.appid:0,0);if(n->view==NAV_CLOUD)nav_back(n);break;
     /* launch screen */
     case APP_ITEM_LAUNCH_CANCEL:add_intent(a,UI_INTENT_LAUNCH_CANCEL,m?m->launch.appid:0,0);if(n->view==NAV_LAUNCH)nav_back(n);break;
-    case APP_ITEM_LAUNCH_RETRY:add_intent(a,UI_INTENT_LAUNCH_RETRY,m?m->launch.appid:0,0);break;
-    case APP_ITEM_LAUNCH_SKIP_CLOUD:add_intent(a,UI_INTENT_LAUNCH_SKIP_CLOUD,m?m->launch.appid:0,0);break;
+    case APP_ITEM_LAUNCH_RETRY:if(m&&ui_system_blocks_launch(&m->system))system_gate(s,n,m,a);else add_intent(a,UI_INTENT_LAUNCH_RETRY,m?m->launch.appid:0,0);break;
+    case APP_ITEM_LAUNCH_SKIP_CLOUD:if(m&&ui_system_blocks_launch(&m->system))system_gate(s,n,m,a);else add_intent(a,UI_INTENT_LAUNCH_SKIP_CLOUD,m?m->launch.appid:0,0);break;
     case APP_ITEM_LAUNCH_CLOSE:add_intent(a,UI_INTENT_LAUNCH_CLOSE,m?m->launch.appid:0,0);if(n->view==NAV_LAUNCH)nav_back(n);break;
+    case APP_ITEM_LAUNCH_RUNTIME:s->confirm_kind=APP_CONFIRM_RUNTIME;s->confirm_repair=0;s->confirm_appid=m?m->launch.appid:0;nav_open(n,NAV_CONFIRM);break;
+    /* 2026-12-13: "Runtime" / "Aktualizacja aplikacji" menus (the job runs on system_update's worker; the menu stays open) */
+    case APP_ITEM_RT_DOWNLOAD:case APP_ITEM_RT_REPAIR:   /* the same question as before a game (size, then "Pobierz" / "Napraw") */
+        s->confirm_kind=APP_CONFIRM_RUNTIME;s->confirm_repair=item==APP_ITEM_RT_REPAIR;s->confirm_appid=0;nav_open(n,NAV_CONFIRM);break;
+    case APP_ITEM_RT_CANCEL:case APP_ITEM_UPD_CANCEL:add_intent(a,UI_INTENT_SYSTEM,0,UI_SYS_CMD(UI_SYS_CMD_CANCEL,0));break;
+    case APP_ITEM_UPD_CHECK:add_intent(a,UI_INTENT_SYSTEM,0,UI_SYS_CMD(UI_SYS_CMD_CHECK,m&&m->prefs.update_test?1u:0u));break;
+    case APP_ITEM_UPD_INSTALL:   /* the question is bound to the update it shows (its token goes with the command) */
+        if(m)install_question(s,n,&m->system);break;
+    case APP_ITEM_UPD_ROLLBACK:s->confirm_kind=APP_CONFIRM_UPDATE_ROLLBACK;s->confirm_appid=0;nav_open(n,NAV_CONFIRM);break;
+    case APP_ITEM_UPD_TEST:if(m)add_intent(a,UI_INTENT_PREF_UPDATE_TEST,0,m->prefs.update_test?0u:1u);break;
+    case APP_ITEM_UPD_RESTART:s->confirm_kind=APP_CONFIRM_UPDATE_RESTART;s->confirm_appid=0;nav_open(n,NAV_CONFIRM);break;   /* always asked */
     default:break;
     }
 }
@@ -1066,6 +1205,8 @@ static void settings_item(AppShell *s,Navigation *n,const UiModel *m,int item,in
     case APP_ITEM_SET_SOUNDS:add_intent(a,UI_INTENT_PREF_SOUNDS,0,m->prefs.sounds_off?1u:0u);break;   /* value 1 = on */
     case APP_ITEM_SET_COVERS:if(!dir)add_intent(a,UI_INTENT_COVERS_ALL,0,m->cover_bulk.state==UI_BULK_RUNNING?0u:1u);break;
     case APP_ITEM_SET_CACHE:if(!dir){s->confirm_kind=APP_CONFIRM_CLEAR_CACHE;s->confirm_appid=0;nav_open(n,NAV_CONFIRM);}break;
+    case APP_ITEM_SET_RUNTIME:if(!dir)open_menu(s,n,APP_MENU_RUNTIME,0);break;   /* 2026-12-13: action menus, no value to step */
+    case APP_ITEM_SET_UPDATE:if(!dir)open_menu(s,n,APP_MENU_UPDATE,0);break;
     /* The scan starts with the dialog, which shows "N gier, X GB" when it is done (docs/GAME_DATA_CLEANUP.md). */
     case APP_ITEM_SET_DATA:if(!dir){add_intent(a,UI_INTENT_DATA_SCAN,0,0);s->confirm_kind=APP_CONFIRM_DATA_CLEAN;s->confirm_appid=0;nav_open(n,NAV_CONFIRM);}break;
     case APP_ITEM_SET_APP_LANGUAGE:{   /* Systemowy, Polski, English (i18n_choice order); ui_bridge applies and saves it */
@@ -1418,7 +1559,8 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
     /* (Nor do "Wyczyść cache" and the sign-in question of a signed-out platform's game.) */
     int settings_dialog=(n->view==NAV_TEXT&&(s->text_field==UI_PTEXT_SGDB_KEY||s->text_field==UI_PTEXT_EPIC_CODE||s->text_field==UI_PTEXT_GOG_CODE))||
                         (n->view==NAV_CONFIRM&&(s->confirm_kind==APP_CONFIRM_EPIC_LOGOUT||s->confirm_kind==APP_CONFIRM_CLEAR_CACHE||s->confirm_kind==APP_CONFIRM_DATA_CLEAN||
-                                                s->confirm_kind==APP_CONFIRM_SIGN_IN||s->confirm_kind==APP_CONFIRM_GOG_LOGOUT));
+                                                s->confirm_kind==APP_CONFIRM_SIGN_IN||s->confirm_kind==APP_CONFIRM_GOG_LOGOUT||APP_CONFIRM_IS_SYSTEM(s->confirm_kind)))||
+                        (n->view==NAV_CONTEXT&&APP_MENU_IS_SYSTEM(s->menu_kind));
     if(!signed_in&&game_view(n->view)&&!settings_dialog){
         for(unsigned guard=0;guard<NAV_HISTORY_LIMIT+1&&game_view(n->view);++guard)nav_back(n);
         s->confirm_kind=APP_CONFIRM_NONE;
@@ -1520,6 +1662,11 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
                 add_intent(a,UI_INTENT_PRESET,s->confirm_appid,UI_PRESET_VALUE(UI_PRESET_CMD_DELETE,s->preset_index,0));s->menu_kind=APP_MENU_PRESETS;}
             else if(s->confirm_kind==APP_CONFIRM_LOCAL_DELETE)add_intent(a,UI_INTENT_LOCAL_DELETE,s->confirm_appid,purge);
             else if(s->confirm_kind==APP_CONFIRM_DATA_CLEAN)add_intent(a,UI_INTENT_DATA_CLEAN,0,0);
+            else if(s->confirm_kind==APP_CONFIRM_RUNTIME)add_intent(a,UI_INTENT_SYSTEM,0,UI_SYS_CMD(s->confirm_repair?UI_SYS_CMD_REPAIR:UI_SYS_CMD_RUNTIME,0));
+            else if(s->confirm_kind==APP_CONFIRM_UPDATE_INSTALL){   /* exactly what the question showed (the bridge refuses a change) */
+                a->text_field=UI_PTEXT_UPDATE_INSTALL;a->text_appid=0;snprintf(a->text,sizeof(a->text),"%s %s",s->confirm_version,s->confirm_sha256);}
+            else if(s->confirm_kind==APP_CONFIRM_UPDATE_ROLLBACK)add_intent(a,UI_INTENT_SYSTEM,0,UI_SYS_CMD(UI_SYS_CMD_ROLLBACK,0));
+            else if(s->confirm_kind==APP_CONFIRM_UPDATE_RESTART)add_intent(a,UI_INTENT_SYSTEM,0,UI_SYS_CMD(UI_SYS_CMD_RESTART,0));
             int sign_in=s->confirm_kind==APP_CONFIRM_SIGN_IN?app_shell_sign_in_needed(net,m,s->confirm_appid):-1;
             s->confirm_kind=APP_CONFIRM_NONE;nav_back(n);
             /* "Zaloguj się": the platform's own account screen (Konto Steam: QR in the Steam app; Konto Epic Games). */
@@ -1649,6 +1796,20 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
        (n->view==NAV_LAUNCH||may_interrupt(n->view))){
         nav_open(n,NAV_CLOUD);
         if(n->view==NAV_CLOUD)s->cloud_seen=m->cloud.revision;     /* shown: once per decision */
+    }
+    /* 2026-12-13: a new reason to restart (runtime installed, app installed / rolled back, a failed resume at start) opens the
+     * restart question by itself once (also over the system menus); an install refused because the update offered changed asks
+     * again with the new one. */
+    const UiSysUpdate *y=&m->system;int system_menu=n->view==NAV_CONTEXT&&APP_MENU_IS_SYSTEM(s->menu_kind);
+    if(y->restart_pending&&y->restart_seq!=s->update_seen&&!y->restart_requested&&(may_interrupt(n->view)||system_menu)){
+        nav_open(n,NAV_CONFIRM);
+        if(n->view==NAV_CONFIRM){s->confirm_kind=APP_CONFIRM_UPDATE_RESTART;s->confirm_appid=0;s->update_seen=y->restart_seq;}
+    }
+    if(m->system_stale!=s->stale_seen){
+        s->stale_seen=m->system_stale;
+        if(y->up_state==UI_UPD_AVAILABLE&&y->up_sha256[0]&&(may_interrupt(n->view)||system_menu)){
+            install_question(s,n,y);
+        }
     }
     /* The Start screen shows the library too: Steam's part is loaded once per Steam sign-in when neither the disk nor this
      * session has it (another provider's games may already be shown: item 15). */

@@ -110,7 +110,7 @@ int main(int argc,char **argv){
         int rc=app_update_install(&info,NULL,NULL,NULL);AppUpdateStatus st;app_update_last_status(&st);
         printf("{\"rc\":%d,\"stage\":%d,\"fetch\":%d,\"downloads\":%d}\n",rc,st.stage,st.fetch,downloads);return 0;
     }
-    if(!strcmp(cmd,"resume")){int rc=app_update_resume_on_start();printf("{\"rc\":%d}\n",rc);return 0;}
+    if(!strcmp(cmd,"resume")){int rc=app_update_resume_on_start();printf("{\"rc\":%d,\"failures\":%d,\"folder\":%u}\n",rc,app_update_resume_failures(),app_update_folder_version());return 0;}
     if(!strcmp(cmd,"rollback")){
         if(argc>4)app_update_crash_at_for_test((unsigned)atoi(argv[4]));
         unsigned mask=0;int rc=app_update_rollback(NULL,progress,&mask);AppUpdateStatus st;app_update_last_status(&st);

@@ -112,7 +112,8 @@ enum {
     APP_UPDATE_RESUME_NOTHING=0,     /* no journal (leftover staging cleaned) */
     APP_UPDATE_RESUME_COMPLETED=1,   /* an interrupted swap was finished: the folder holds the new version */
     APP_UPDATE_RESUME_ABORTED=2,     /* interrupted before any app file changed: backup discarded */
-    APP_UPDATE_RESUME_ROLLED_BACK=3  /* finishing failed: the folder was restored from the backup */
+    APP_UPDATE_RESUME_ROLLED_BACK=3, /* finishing failed: the folder was restored from the backup */
+    APP_UPDATE_RESUME_CLEANUP=4      /* the app folder is complete (or untouched); only leftovers could not be removed (retried) */
 };
 enum {APP_UPDATE_OP_INSTALL=1,APP_UPDATE_OP_ROLLBACK=2};
 
@@ -139,6 +140,12 @@ int app_update_parse_content_version(const char *text,uint32_t *packed);
 void app_update_format_version(uint32_t packed,char out[16]);
 /* Version the next start runs: max(build version, contentVersion of <app folder>/sce_sys/param.json); 0 when unknown. */
 uint32_t app_update_installed_version(void);
+/* contentVersion of <app folder>/sce_sys/param.json alone (the version on the disk, also when older than this build): 0 and
+ * *version (0.0.0 is a valid version), -1 unknown. app_update_folder_version: the same, 0 when unknown. */
+int app_update_folder_read(uint32_t *version);
+uint32_t app_update_folder_version(void);
+/* An exit detached a running check (system_update_stop): from now on it persists nothing (check.next). Any thread. */
+void app_update_detached(void);
 
 /* Pure: select from an API answer (no network). baseline = packed installed version. 0 found, 1 none, negative error. */
 int app_update_select(const char *json,size_t length,int channel,uint32_t baseline,AppUpdateInfo *info);
@@ -154,6 +161,9 @@ int app_update_prev_version(char out[16]);
 /* At start, after app_paths_init (single-threaded, before workers): finish or undo an interrupted swap, clean leftovers.
  * APP_UPDATE_RESUME_* or a negative error (journal kept: retried next start). Without a /data root: NOTHING. */
 int app_update_resume_on_start(void);
+/* Consecutive starts whose resume failed with the same result (kept in <work>/resume.failed; 0 after a start without a
+ * failure, -1 when the count could not be stored: the caller must not block on it). Valid after app_update_resume_on_start. */
+int app_update_resume_failures(void);
 /* Restart into the (new) app: sceSystemServiceLoadExec(APP_UPDATE_RESTART_PATH, {APP_UPDATE_RESTART_WORD}).
  * Returns only on failure (host build: -1, ENOSYS). */
 int app_update_restart(void);

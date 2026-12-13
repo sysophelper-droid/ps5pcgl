@@ -63,7 +63,7 @@ class MainStartupTests(unittest.TestCase):
 
     def test_payload_keeps_the_legacy_root_and_never_asks_lapy(self):
         r, legacy, data, _ = self.run_startup('payload', 'ok')
-        self.assertEqual(r['order'], ['diag_init', 'prepare_root', 'video'])
+        self.assertEqual(r['order'], ['diag_init', 'prepare_root', 'update_resume', 'runtime_recover', 'system_startup', 'video'])
         self.assertEqual((r['lapy_step'], r['granted'], r['root_kind']), (-1, 0, 0))
         self.assertEqual(r['root_at_video'], str(legacy))
         self.assertTrue((legacy / 'settings.bin').is_file())
@@ -89,7 +89,9 @@ class MainStartupTests(unittest.TestCase):
 
     def test_native_grant_migrates_before_any_store_and_before_the_screen(self):
         r, legacy, data, app0 = self.run_startup('native', 'ok')
-        self.assertEqual(r['order'], ['np_init', 'diag_init', 'kbd_preload', 'lapy', 'prepare_root', 'video'])   # keyboard before the grant
+        self.assertEqual(r['order'], ['np_init', 'diag_init', 'kbd_preload', 'lapy', 'prepare_root', 'update_resume', 'runtime_recover',
+                                      'system_startup', 'video'])   # keyboard before the grant
+        self.assertEqual(r['resume_step'], r['prepare_step'] + 1)   # app update journal: right after the data root, before any worker
         self.assertEqual(r['helper'], str(app0 / 'lapy.elf'))
         self.assertEqual((r['granted'], r['root_kind']), (1, 1))
         self.assertEqual(r['root_at_video'], str(data))
@@ -143,6 +145,23 @@ class MainStartupTests(unittest.TestCase):
                 self.assertEqual(r['return_step'], -1)
                 self.assertNotIn('set_return', r['order'])
 
+
+    def test_update_resume_and_runtime_recovery_reach_the_settings_and_restart_follows_the_teardown(self):
+        # 2026-12-13 review: the resume result and the runtime state (recovery before the selection) go to system_update; a
+        # requested restart calls LoadExec only after the screen returned (its teardown stopped the workers).
+        os.environ['STARTUP_RESUME'] = '-21'
+        try:
+            r, _, _, _ = self.run_startup('payload', 'ok')
+        finally:
+            del os.environ['STARTUP_RESUME']
+        self.assertEqual((r['startup_resume'], r['startup_runtime'], r['restart_calls']), (-21, 1, 0))
+        os.environ['STARTUP_RESTART'] = '1'
+        try:
+            r, _, _, _ = self.run_startup('payload', 'ok')
+        finally:
+            del os.environ['STARTUP_RESTART']
+        self.assertEqual(r['order'][-2:], ['video', 'restart'])
+        self.assertEqual(r['restart_calls'], 1)
 
 if __name__ == '__main__':
     unittest.main()

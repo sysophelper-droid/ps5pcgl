@@ -189,6 +189,12 @@ class UiBridgeTests(unittest.TestCase):
         "Wyczyść dane odinstalowanych gier": scan -> READY -> clean -> DONE with one notice, busy/empty refusals."""
         self.assertTrue(self.run_scenario("data_clean")["data_clean"])
 
+    def test_runtime_download_and_app_update_start_check_retry_notices_and_test_channel(self):
+        """2026-12-13 (system_update.c behind ops.system_*): no ops, no rows; the start-up check once after the preferences,
+        retried while the network is not up, an update found shows one notice, the player's checks only say failures, the runtime
+        download's end shows one notice, "Kanał testowy" is saved in ui-prefs.bin v7."""
+        self.assertTrue(self.run_scenario("system")["system"])
+
     def test_local_stage2_picker_never_spins_metadata_texts_and_local_jobs(self):
         """2026-10-29 (docs/LOCAL_GAMES.md section 11): the cover picker of an offline provider ends as failed and a local
         game's picker lists without an account (regression: endless "Wczytywanie okładek…"); the search query / new name

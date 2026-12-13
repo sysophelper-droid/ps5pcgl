@@ -39,6 +39,7 @@
 #if PS5PCGL_UI_DOWNLOADS
 #include "download_manager.h"
 #include "game_launch.h"
+#include "system_update.h"
 #endif
 #endif
 #include <errno.h>
@@ -362,6 +363,10 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
                                .forget_account=game_launch_forget,.epic=epic?&de:NULL,.game_language=game_launch_language_choice,
                                .local=local?&dl:NULL,.gog=gog?&dg:NULL};
             downloads=download_manager_create(&dc);
+            /* Ustawienia "Runtime" / "Aktualizacja aplikacji" (docs/NIGHT_PLAN_2026-12-13.md row 2): one worker of system_update.c. */
+            static const UiSystemService system_service={.status=system_update_status,.command=system_update_command,
+                                                         .install=system_update_install,.stop=system_update_stop};
+            ui_bridge_net_set_system(&system_service);
             bridge=ui_bridge_net_create(network,images,downloads);
 #else
             bridge=ui_bridge_net_create(network,images,NULL);
@@ -546,6 +551,10 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
             if(navigation.view!=previous.view||focus!=previous_focus||(!previous.armed&&navigation.armed))
                 diag_emit(DIAG_NAV_FOCUS,(int)navigation.view,(int)focus);
             if (navigation.exit_requested) { diag_emit(DIAG_INPUT_EXIT,0,0); break; }
+#if PS5PCGL_INTERACTIVE && PS5PCGL_UI_DOWNLOADS
+            /* "Uruchom ponownie" (system_update.c): leave like Exit, so the teardown below stops every worker; main.c restarts after. */
+            if (system_update_restart_requested()) { diag_emit(DIAG_INPUT_EXIT,1,0); break; }
+#endif
             /* Poll often even when no redraw is necessary; a static menu must
              * not sample buttons at the old 8 Hz demonstration frame rate. */
 #if PS5PCGL_INTERACTIVE

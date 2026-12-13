@@ -138,6 +138,8 @@ typedef struct {
     /* Night 2026-11-15 L2: the DLC list with the library's names, rebuilt when the download manager's list changes. */
     uint32_t dlc_revision, dlc_appid; int dlc_have;
     UiDlcList dlc;
+    /* 2026-12-13 Ustawienia "Runtime" / "Aktualizacja aplikacji" (system_update.c): the service (NULL none) */
+    const UiSystemService *system;
 } NetOps;
 _Static_assert(UI_EPIC_CMD_LOGIN == EPIC_CMD_LOGIN && UI_EPIC_CMD_CANCEL == EPIC_CMD_CANCEL && UI_EPIC_CMD_CODE == EPIC_CMD_CODE &&
                UI_EPIC_CMD_LOGOUT == EPIC_CMD_LOGOUT && UI_EPIC_CMD_SYNC == EPIC_CMD_SYNC, "Epic commands");
@@ -164,6 +166,8 @@ static LocalLibrary *local_request;
 void ui_bridge_net_set_local(LocalLibrary *local) { local_request = local; }
 static GameMeta *meta_request;
 void ui_bridge_net_set_meta(GameMeta *meta) { meta_request = meta; }
+static const UiSystemService *system_request;
+void ui_bridge_net_set_system(const UiSystemService *service) { system_request = service; }
 _Static_assert(UI_DESC_ERROR == GAME_META_DESC_ERROR && UI_DESC_FULL_BYTES == GAME_META_FULL_MAX, "full descriptions");
 _Static_assert(UI_DESC_READY == GAME_META_DESC_READY && UI_DESC_MISSING == GAME_META_DESC_MISSING && UI_DESC_LOADING == GAME_META_DESC_LOADING &&
                UI_DESC_BYTES == STEAM_STORE_DESCRIPTION_MAX && UI_META_RESULTS == STEAM_STORE_RESULTS_MAX &&
@@ -946,9 +950,11 @@ static void net_language_changed(void *context, uint32_t appid)
     if (o->downloads) (void)download_game_language_changed(o->downloads, appid);
 }
 /* Stages 1-8 (worker): everything up to the installed .profile. */
+static int system_blocks(NetOps *o);
 static int net_launch_preflight(void *context, uint32_t appid, int *error)
 {
     NetOps *o = context;
+    if (system_blocks(o)) { *error = UI_LAUNCH_E_BUSY; return -1; }
     GameLaunchOps ops;
     gl_ops(o, &ops);
     progress_reset(o);   /* o->cancel is armed by the bridge for this session (net_launch_arm) */
@@ -970,6 +976,7 @@ static int net_launch_preflight(void *context, uint32_t appid, int *error)
 static int net_launch_start(void *context, uint32_t appid, int *error)
 {
     NetOps *o = context;
+    if (system_blocks(o)) { *error = UI_LAUNCH_E_BUSY; return -1; }
     if (o->prepared_appid != appid && net_launch_preflight(context, appid, error)) return -1;
     GameLaunchOps ops;
     gl_ops(o, &ops);
@@ -1537,10 +1544,31 @@ static void net_data_status(void *context, UiDataClean *out)
     pthread_mutex_lock(&o->data_lock); *out = o->data; pthread_mutex_unlock(&o->data_lock);
 }
 
+/* ---------- 2026-12-13: runtime download and app update (system_update.c) ---------- */
+static void net_system_status(void *context, UiSysUpdate *out)
+{
+    NetOps *o = context;
+    o->system->status(out);
+}
+/* Worker (launch jobs): a runtime / update job runs, or the app must restart first (a new runtime is selected only at start,
+ * an updated program only runs after it) - the second gate behind the bridge's launch_begin, for every launch path. */
+static int system_blocks(NetOps *o)
+{
+    if (!o->system) return 0;
+    UiSysUpdate y;
+    memset(&y, 0, sizeof(y));
+    o->system->status(&y);
+    return ui_system_blocks_launch(&y);
+}
+static int net_system_command(void *context, uint32_t value) { NetOps *o = context; return o->system->command(value); }
+static int net_system_install(void *context, const char *version, const char *sha256)
+{ NetOps *o = context; if (!o->system->install) { errno = ENOSYS; return -1; } return o->system->install(version, sha256); }
+
 static void net_release(void *context)
 {
     NetOps *o = context;
     if (!o) return;
+    if (o->system && o->system->stop) o->system->stop();
     if (o->data_started) { atomic_store(&o->data_cancel, 1); pthread_join(o->data_thread, NULL); o->data_started = 0; }
     if (o->data_ready) pthread_mutex_destroy(&o->data_lock);
     if (o->progress_ready) pthread_mutex_destroy(&o->progress_lock);
@@ -1570,6 +1598,7 @@ UiBridge *ui_bridge_net_create(NetworkClient *network, NetworkClient *images, st
     o->gog = gog_request;
     o->local = local_request;
     o->meta = meta_request;
+    o->system = system_request && system_request->status && system_request->command ? system_request : NULL;
     {   /* One stat at creation (main thread), never per frame. */
         char path[APP_PATHS_MAX];
         struct stat st;
@@ -1626,6 +1655,9 @@ UiBridge *ui_bridge_net_create(NetworkClient *network, NetworkClient *images, st
         .dlc_set = downloads ? net_dlc_set : NULL, .steam_path_set = downloads ? net_steam_path_set : NULL,
         /* Night 2026-11-15 L3 (docs/GAME_PRESETS.md) */
         .preset_run = net_preset_run,
+        /* 2026-12-13 (system_update.c) */
+        .system_status = o->system ? net_system_status : NULL, .system_command = o->system ? net_system_command : NULL,
+        .system_install = o->system ? net_system_install : NULL,
     };
     UiBridge *b = ui_bridge_create(&ops);
     if (!b) {
