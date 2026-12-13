@@ -1,0 +1,28 @@
+# Changelog
+
+[Wersja polska](CHANGELOG.pl.md)
+
+## 1.3.0 (unreleased)
+
+- First public release. On first start, the app downloads Wine runtime 0.2.0-ps5steam.36 from GitHub Releases and verifies it against the SHA-256 pinned in the app build.
+- The Wine host (`pw.bin`) ships in the app ZIP. The runtime runs inside the launcher title, with its own data directory and no separate Home tile.
+- The app checks GitHub Releases for updates at startup and in Settings. It can restore the previous app version. Enable the test channel in Settings to receive prereleases.
+- Create PS5 Home tiles for installed games from any supported store or for local games. Launch games directly from their tiles; when a game closes, it returns to the launcher.
+
+## 1.2.x
+
+- Added per-game DXVK selection and compatibility settings for Wine helper processes and Windows input.
+- Added support for GOG installer actions and for extracting native D3DX libraries from DirectX installers bundled with owned games.
+- Improved download and library performance and added a release ZIP build.
+
+## 1.1.x
+
+- Introduced lightweight Wine prefixes, an in-game overlay, and last-session status.
+- Added 120 Hz and surround-sound options, game launch profiles, and a QR handoff for web sign-in requested by games.
+- Improved compatibility with Epic game launchers and older Steam games.
+
+## 1.0.x
+
+- Added interface sounds, Home artwork, and an app version display.
+- Added localized game descriptions, improved executable selection, and improved download resumption and free-space checks.
+- Added extraction of required Visual C++ and PhysX libraries from installers supplied with owned games.

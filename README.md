@@ -7,7 +7,7 @@ Homebrew for a jailbroken PlayStation 5 that runs **Windows PC games you own** n
 and install games to the console or to a USB drive, and launch them through a Wine-based runtime. Everything is
 controlled with the DualSense controller.
 
-> Not affiliated with or endorsed by Sony Interactive Entertainment, Valve, Epic Games or CD PROJEKT. No game files
+> Not affiliated with or endorsed by Sony Interactive Entertainment, Valve, Epic Games or GOG. No game files
 > are distributed: every game comes from your own account or your own copy.
 
 ## Features
@@ -20,6 +20,7 @@ controlled with the DualSense controller.
 - **Launching:** Windows games run through the fork of [prospero-win](https://github.com/mpereiraesaa/prospero-win)
   (Wine, DXVK, VKD3D-Proton, Mesa RADV), with per-game profiles for graphics, arguments, controls and DualSense
   features.
+- **Home tiles:** add installed games to the PS5 Home screen and launch them directly.
 - **Cloud saves:** Steam Cloud, Epic and GOG.
 - **Interface:** Polish and English, ready for community translations ([docs/en/I18N.md](docs/en/I18N.md)).
 
@@ -34,17 +35,26 @@ bought and contains no tools for that.
 
 - A PS5 with a homebrew-enabled jailbreak and a homebrew tile mounter that registers folders from `/data/homebrew/`
   (e.g. ShadowMount+). Tested on firmware 13.60 with Relapse.
-- An internet connection for login, the library and downloads.
-- Free space for the games (internal storage or a USB exFAT drive) and about 0.5 GB for the runtime.
+- An internet connection for the first runtime download, store features, and updates.
+- Free space for games (internal storage or a USB exFAT drive) and for the runtime on internal storage. The runtime
+  download is about 374 MB and takes about 1.1 GB unpacked. Leave additional space for the download during installation.
 
 ## Installation
 
 1. Download `PPSA99587-<version>.zip` from [Releases](../../releases).
 2. Unpack it and copy the `PPSA99587/` folder to `/data/homebrew/` on the console (FTP or a file manager).
-3. Start **PS5 PC Game Launcher** from the Home screen and log in with the account you want to use.
+3. Start **PS5 PC Game Launcher** from the Home screen. On first start, follow the prompt to download the runtime.
+   Once it is installed, sign in to a store or choose a local game.
 
-The game runtime is a separate component (about 450 MB). Downloading it from inside the app is in progress. Until
-that is released, see [docs/en/RUNTIME_BUILD.md](docs/en/RUNTIME_BUILD.md).
+The app ZIP includes the Wine host (`pw.bin`). The app downloads the remaining files from the
+[runtime release](../../releases/tag/runtime-0.2.0-ps5steam.36) and checks the download against the SHA-256 pinned
+in the app build. The runtime belongs to the launcher title and uses the launcher's Home tile.
+
+## App updates
+
+The app checks GitHub Releases at startup and from **Settings → App update**. Use that menu to install an available
+update or roll back to the previous app version after an update. Stable releases are the default. Enable **Test channel**
+in the same menu to include prereleases.
 
 ## Game compatibility
 
@@ -53,8 +63,8 @@ The first start of a Direct3D 12 game can stutter while shaders are compiled; la
 
 ## Building from source
 
-macOS with Homebrew, Python 3 and `make` (Docker for the runtime). The scripts install LLVM 18.1.8 and the open
-[ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) v0.44 locally, pinned in
+Building the app requires macOS with Homebrew, Python 3 and `make` (Docker for the runtime). The scripts install
+LLVM 18.1.8 and the open [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) v0.44 locally, pinned in
 [toolchain.lock.json](toolchain.lock.json).
 
 ```sh
@@ -71,10 +81,17 @@ which is never committed. Module map: [docs/en/MODULES.md](docs/en/MODULES.md); 
 
 ## Contributing
 
-Issues with a game should include the game, the store, the app version (Settings → App version) and the session log
-from `/data/prospero-win/logs/`. Logs contain no tokens, codes or account IDs. Before a commit, enable the leak
-check: `git config core.hooksPath .githooks`.
+Use the [issue forms](../../issues/new/choose) for game compatibility reports and launcher bugs. For a game report,
+include the store, app and runtime versions, and a redacted `session-N.log` from
+`/data/ps5pcgamelauncher/prospero/logs/` on the console. The release app sends no telemetry. Review logs before
+sharing them publicly and remove any private details.
+
+- Contributing guide ([English](CONTRIBUTING.md), [Polski](CONTRIBUTING.pl.md))
+- Changelog ([English](CHANGELOG.md), [Polski](CHANGELOG.pl.md))
 
 ## License
 
 GPL-3.0-or-later ([LICENSE](LICENSE)). Third-party components and their licenses: [THIRD_PARTY.en.md](THIRD_PARTY.en.md).
+See the [runtime release](../../releases/tag/runtime-0.2.0-ps5steam.36) for corresponding sources, patches, and build
+instructions. Epic and GOG sign-in uses public launcher identifiers, as in other community launchers. Store providers can
+change or block access.

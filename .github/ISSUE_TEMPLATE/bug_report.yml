@@ -1,0 +1,45 @@
+name: App bug report
+description: Report a bug in the launcher, such as a login, library, runtime download, or update problem.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: Reports are public. Remove credentials, account names and IDs, tokens, QR or exchange codes, and personal paths from any attachments.
+  - type: input
+    id: app-version
+    attributes:
+      label: App version
+      description: See Settings → App version.
+    validations:
+      required: true
+  - type: input
+    id: console
+    attributes:
+      label: PS5 firmware and homebrew environment
+      description: Include the jailbreak and Home tile mounter.
+    validations:
+      required: true
+  - type: input
+    id: runtime-version
+    attributes:
+      label: Runtime version
+      description: Include this if the bug involves the runtime.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the affected store or setting, if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+      description: Include the exact error text or code if available.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Logs or screenshots
+      description: Attach relevant, redacted excerpts or screenshots.

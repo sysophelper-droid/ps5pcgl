@@ -1,0 +1,721 @@
+"""Private runtime from a GitHub release (docs/NIGHT_PLAN_2026-12-13.md 1a): src/release_fetch.c (GET with GitHub's
+redirects, resumable SHA-256 checked download, confined unzip), src/runtime_fetch.c (status, pinned download, staged
+extract, verify, atomic install) and scripts/runtime_build.py publish (release folder without pw.bin, the app's pin).
+
+Everything is local: a plain-HTTP fake server on 127.0.0.1 stands in for github.com and its asset CDN (the harness is
+built with RELEASE_FETCH_TEST, which connects every host there without TLS), synthetic in-title packages and zips built
+here. Harness under ASan/UBSan; the managed memory counter must return to 0."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import zlib
+import unittest
+import zipfile
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "docker/runtime"))
+import network_deps  # noqa: E402
+import runtime_build as rb  # noqa: E402
+import runtime_manifest as rm  # noqa: E402
+
+SOURCES = ['release_fetch.c', 'runtime_fetch.c', 'runtime_prospero.c', 'app_paths.c', 'memory_budget.c', 'steam_transport.c',
+           'steam_wire.c', 'net_platform.c', 'tls_platform.c', 'steam_inflate.c']
+ENV = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0', 'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'}
+E = dict(ARG=-1, NET=-2, HTTP=-3, REDIRECT=-4, SIZE=-5, DIGEST=-6, IO=-7, SPACE=-8, ZIP=-9, PATH=-10, LIMIT=-11, CANCELLED=-12,
+         MANIFEST=-20, VERIFY=-21, PIN=-22, ROOT=-23)
+OK, MISSING, CORRUPT, OTHER = 0, 1, 2, 3
+STAGE = dict(CHECK=1, SPACE=2, DOWNLOAD=3, EXTRACT=4, VERIFY=5, COMMIT=6, CLEANUP=7, DONE=8)
+VERSION = "0.2.0-ps5steam.36"           # PS5PCGL_PRIVATE_RUNTIME_VERSION: runtime_fetch_run refuses another pin
+GBE = "release-2026_09_27"
+ASSET = f"/sysophelper-droid/ps5pcgl/releases/download/runtime-{VERSION}/ps5pcgl-runtime-{VERSION}.zip"
+CDN = "/github-production-release-asset/1/runtime.zip?sig=x"
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def blob(n: int, seed: str) -> bytes:
+    out, i = b"", 0
+    while len(out) < n:
+        out += hashlib.sha256(f"{seed}{i}".encode()).digest(); i += 1
+    return out[:n]
+
+
+class FakeGitHub:
+    """Plain HTTP/1.1 server. routes: path -> dict(kind='redirect', to=URL) | dict(kind='data', body=bytes, ...).
+    data options: chunked, ignore_range, cut (close after that many body bytes, while cuts > 0), status."""
+    def __init__(self):
+        self.routes, self.requests, self.agents, self.lock, self.stop = {}, [], [], threading.Lock(), False
+        self.sock = socket.socket(); self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(('127.0.0.1', 0)); self.sock.listen(16); self.sock.settimeout(0.1)
+        self.port = self.sock.getsockname()[1]; self.errors = []
+        self.thread = threading.Thread(target=self.accept, daemon=True); self.thread.start()
+
+    def accept(self):
+        while not self.stop:
+            try: conn, _ = self.sock.accept()
+            except socket.timeout: continue
+            except OSError: return
+            threading.Thread(target=self.serve, args=(conn,), daemon=True).start()
+
+    def serve(self, conn):
+        try:
+            with conn:
+                conn.settimeout(5); data = b''
+                while b'\r\n\r\n' not in data:
+                    part = conn.recv(4096)
+                    if not part: return
+                    data += part
+                head = data.split(b'\r\n\r\n')[0].decode()
+                line, *fields = head.split('\r\n')
+                path = line.split(' ')[1]
+                headers = {k.lower(): v.strip() for k, v in (f.split(':', 1) for f in fields)}
+                with self.lock: self.requests.append((path, headers.get('host'), headers.get('range'))); self.agents.append((headers.get('user-agent'), headers.get('accept')))
+                route = self.routes.get(path)
+                if route is None:
+                    conn.sendall(b'HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n'); return
+                if route.get('script'):                              # per-request overrides, in order
+                    route = {**route, **route['script'].pop(0)}
+                if route.get('interim'):
+                    conn.sendall(b'HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </x>\r\n\r\n')
+                if route.get('slow_head'):
+                    conn.sendall(b'HTTP/1.1 200 OK\r\n'); time.sleep(route['slow_head']); conn.sendall(b'Content-Length: 0\r\n\r\n'); return
+                if route.get('raw') is not None:
+                    conn.sendall(route['raw']); return
+                if route['kind'] == 'redirect':
+                    conn.sendall(f"HTTP/1.1 {route.get('status', 302)} Found\r\nLocation: {route['to']}\r\nContent-Length: 0\r\n\r\n".encode()); return
+                body, start = route['body'], 0
+                rng = headers.get('range')
+                if route.get('status'):
+                    conn.sendall(f"HTTP/1.1 {route['status']} X\r\nContent-Length: 0\r\n\r\n".encode()); return
+                if rng and not route.get('ignore_range'):
+                    start = int(rng.split('=')[1].rstrip('-'))
+                    if start >= len(body):
+                        conn.sendall(f"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{len(body)}\r\nContent-Length: 0\r\n\r\n".encode()); return
+                    head = f"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{len(body) - 1}/{len(body)}\r\n"
+                else:
+                    head = "HTTP/1.1 200 OK\r\n"
+                piece = body[start:]
+                if route.get('short') and rng:                       # a 206 for less than the rest (legal, rare)
+                    piece = piece[:route['short']]
+                    head = f"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{start + len(piece) - 1}/{len(body)}\r\n"
+                if route.get('chunked'):
+                    out = b''.join(b'%x\r\n' % len(piece[i:i + 7000]) + piece[i:i + 7000] + b'\r\n' for i in range(0, len(piece), 7000)) + b'0\r\n\r\n'
+                    conn.sendall((head + "Transfer-Encoding: chunked\r\n\r\n").encode() + out); return
+                conn.sendall((head + ("" if route.get('close') else f"Content-Length: {route.get('claim', len(piece))}\r\n") + "\r\n").encode())
+                if route.get('cuts', 0) > 0:
+                    self.routes[path]['cuts'] = route['cuts'] - 1; conn.sendall(piece[:route['cut']]); return
+                if route.get('trickle'):                             # a few bytes now and then
+                    for i in range(0, len(piece), 200):
+                        conn.sendall(piece[i:i + 200]); time.sleep(route['trickle'])
+                    return
+                if route.get('close'):                               # no length: the body ends with the connection
+                    conn.sendall(piece); return
+                conn.sendall(piece)
+        except OSError:
+            pass
+        except Exception as e:   # noqa: BLE001
+            self.errors.append(e)
+
+    def close(self):
+        self.stop = True; self.thread.join(3); self.sock.close()
+        assert not self.errors, self.errors
+
+
+def synthetic_package(folder: Path, *, pw_bin=b'\x7fELF host', extra=None, bad_pw_entry=False) -> Path:
+    """An in-title package as runtime_build.py package --in-title lays it out, small."""
+    host = f"pw-{VERSION}"
+    files = {"pw.bin": (pw_bin, True), "SOURCES.txt": (b"prospero-win commit 0\n", False),
+             "win/wine/lib/wine/x86_64-unix/ntdll.prx": (blob(70000, 'ntdll'), True),
+             "win/wine/lib/wine/x86_64-windows/kernel32.dll": (blob(300000, 'k32'), False),
+             "win/wine/share/wine/fonts/empty.ttf": (b"", False),
+             "Program Files (x86)/a b.txt": (b"x" * 5000, False)}
+    files.update(extra or {})
+    stage = folder / "stage"; members = []
+    for rel, (data, ex) in files.items():
+        p = stage / host / rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(data)
+        members.append((f"{host}/{rel}", p, 0o755 if ex else 0o644))
+    entries = [{"exec": ex, "path": rel, "sha256": sha(data if not (bad_pw_entry and rel == "pw.bin") else b"other"), "size": len(data)}
+               for rel, (data, ex) in sorted(files.items())]
+    doc = rm.document(VERSION, entries, capabilities=["return", "exit"], extra={
+        "kind": "prospero-win", "title_id": "PPSA99587", "layout": "in-title", "host": "pw.bin", "base": "v0.2.0",
+        "patches": [{"file": "0001-x.patch", "sha256": "0" * 64}], "template": VERSION, "gbe": GBE})
+    manifest = stage / host / "ps5steam-runtime.json"; manifest.write_text(rm.dumps(doc))
+    members.append((f"{host}/ps5steam-runtime.json", manifest, 0o644))
+    gbe_files = {"steam_api64.dll": blob(9000, 'api'), "LICENSE": b"lgpl"}
+    gbe_doc = {"format": "ps5steam-runtime/1", "version": GBE, "kind": "gbe", "files": [
+        {"exec": False, "path": k, "sha256": sha(v), "size": len(v)} for k, v in sorted(gbe_files.items())]}
+    for k, v in gbe_files.items():
+        p = stage / "runtime/gbe" / GBE / k; p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(v)
+        members.append((f"runtime/gbe/{GBE}/{k}", p, 0o644))
+    gj = stage / "runtime/gbe" / GBE / "gbe.json"; gj.write_text(json.dumps(gbe_doc, indent=2) + "\n")
+    members.append((f"runtime/gbe/{GBE}/gbe.json", gj, 0o644))
+    package = folder / "package"; package.mkdir(parents=True, exist_ok=True)
+    name = f"ps5pcgl-runtime-{VERSION}.zip"
+    digest = rm.write_zip(package / name, members)
+    (package / "package.json").write_text(json.dumps({
+        "format": "ps5steam-runtime-package/1", "version": VERSION, "zip": name, "zip_sha256": digest,
+        "zip_root": "/data/ps5pcgamelauncher-runtime", "layout": "in-title", "host_dir": host,
+        "gbe": {"tag": GBE, "dir": f"runtime/gbe/{GBE}"}}))
+    return package
+
+
+LOCK = {"repository": "https://github.com/mpereiraesaa/prospero-win", "license": "LGPL-2.1-or-later", "tag": "v0.2.0",
+        "revision": "644e32e", "release": {"url": "https://example.invalid/r.zip", "sha256": "1" * 64},
+        "wine_ps5": {"upstream_root": "/home/user/private", "wine_series": {"patches": 3, "sha256": "2" * 64},
+                     "freetype": {"version": "2.13.3", "url": "https://example.invalid/ft.tar.xz", "sha256": "3" * 64}},
+        "components": {"dxvk": {"version": "2.6", "repository": "https://example.invalid/dxvk.git", "commit": "abc", "license": "Zlib",
+                                "built_by": "/Users/user/build"}}}
+
+
+class RuntimeFetchTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory(); work = Path(cls.tmp.name)
+        source, archive = network_deps.build(host=True)
+        cls.exe = work / 'runtime_fetch_asan'
+        subprocess.run(['/usr/bin/clang', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+                        '-fno-sanitize-recover=undefined', '-DRELEASE_FETCH_TEST=1', '-DRUNTIME_FETCH_TEST=1', '-DAPP_PATHS_TEST=1',
+                        '-I', str(ROOT / 'src'), '-I', str(source / 'include'), '-DMBEDTLS_CONFIG_FILE="tls_config.h"',
+                        str(ROOT / 'tests/runtime_fetch_harness.c'), *[str(ROOT / 'src' / f) for f in SOURCES], str(archive),
+                        '-o', str(cls.exe)], check=True)
+        # One published synthetic release shared by the fetch tests.
+        cls.release = rb.publish_release(synthetic_package(work / 'pkg'), work / 'release', LOCK, work / 'pin.h')
+        cls.release_dir = work / 'release' / f"runtime-{VERSION}"
+        cls.zip_bytes = (cls.release_dir / cls.release['zip']).read_bytes()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp(dir=self.tmp.name)); self.servers = []
+
+    def tearDown(self):
+        for s in self.servers: s.close()
+
+    def server(self):
+        s = FakeGitHub(); self.servers.append(s); return s
+
+    def run_h(self, *args, env=None):
+        r = subprocess.run([str(self.exe), *map(str, args)], capture_output=True, text=True, env={**ENV, **(env or {})}, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr[-6000:])
+        lines = [json.loads(x) for x in r.stdout.splitlines()]
+        self.assertEqual(lines[-1], {'memory_current': 0})
+        return lines[0]
+
+    # ---- release_fetch_get / download ----------------------------------------------------------
+    def asset_server(self, body, **opts):
+        s = self.server()
+        s.routes[ASSET] = dict(kind='redirect', to=f"https://release-assets.githubusercontent.com{CDN}")
+        s.routes[CDN] = dict(kind='data', body=body, **opts)
+        return s
+
+    def download(self, s, body_sha, size, dest=None, host='github.com', path=ASSET, env=None):
+        dest = dest or self.work / 'asset.zip'
+        return self.run_h('download', '127.0.0.1', s.port, host, path, dest, size, body_sha, env=env), dest
+
+    def test_download_follows_github_redirects_and_verifies(self):
+        body = blob(700000, 'a'); s = self.asset_server(body)
+        r, dest = self.download(s, sha(body), len(body))
+        self.assertEqual((r['rc'], r['status']), (0, 200)); self.assertEqual(dest.read_bytes(), body)
+        self.assertFalse(Path(str(dest) + '.part').exists())
+        self.assertEqual([(p, h) for p, h, _ in s.requests], [(ASSET, 'github.com'), (CDN, 'release-assets.githubusercontent.com')])
+        self.assertEqual((r['last_done'], r['last_total']), (len(body), len(body))); self.assertGreater(r['progress_calls'], 1)
+        # Already complete: checked again, no request.
+        n = len(s.requests); r, _ = self.download(s, sha(body), len(body))
+        self.assertEqual(r['rc'], 0); self.assertEqual(len(s.requests), n)
+
+    def test_redirects_only_to_github_hosts(self):
+        body = blob(1000, 'r')
+        for target in ("https://evil.example.com/x", "http://objects.githubusercontent.com/x", "https://githubusercontent.com.evil.io/x",
+                       "https://github.com:8443/x", "//objects.githubusercontent.com/x", "ftp://github.com/x",
+                       "https://evil.githubusercontent.com/x", "https://gist.github.com/x"):
+            s = self.server(); s.routes[ASSET] = dict(kind='redirect', to=target); s.routes['/x'] = dict(kind='data', body=body)
+            r, dest = self.download(s, sha(body), len(body))
+            self.assertEqual(r['rc'], E['REDIRECT'], target); self.assertFalse(dest.exists())
+            self.assertEqual(len(s.requests), 1, target)
+        # A redirect loop stops after RELEASE_FETCH_MAX_REDIRECTS hops.
+        s = self.server(); s.routes[ASSET] = dict(kind='redirect', to=f"https://objects.githubusercontent.com{ASSET}", status=301)
+        r, _ = self.download(s, sha(body), len(body))
+        self.assertEqual(r['rc'], E['REDIRECT']); self.assertEqual(len(s.requests), 6)
+        # A relative Location stays on the host; the first host must be GitHub's.
+        s = self.server(); s.routes[ASSET] = dict(kind='redirect', to='/y?a=1'); s.routes['/y?a=1'] = dict(kind='data', body=body)
+        r, _ = self.download(s, sha(body), len(body), dest=self.work / 'rel.bin')
+        self.assertEqual(r['rc'], 0); self.assertEqual(s.requests[1][1], 'github.com')
+        r, _ = self.download(s, sha(body), len(body), host='example.com')
+        self.assertEqual(r['rc'], E['ARG'])
+
+    def test_resume_with_range_and_restart_when_range_is_ignored(self):
+        body = blob(500000, 'resume'); s = self.asset_server(body)
+        dest = self.work / 'r.zip'; Path(str(dest) + '.part').write_bytes(body[:123457])
+        r, _ = self.download(s, sha(body), len(body), dest=dest)
+        self.assertEqual(r['rc'], 0); self.assertEqual(dest.read_bytes(), body)
+        self.assertEqual(s.requests[-1][2], 'bytes=123457-')
+        # Server ignores Range (200): the part starts over.
+        s = self.asset_server(body, ignore_range=True)
+        dest = self.work / 'r2.zip'; Path(str(dest) + '.part').write_bytes(b'garbage' * 100)
+        r, _ = self.download(s, sha(body), len(body), dest=dest)
+        self.assertEqual(r['rc'], 0); self.assertEqual(dest.read_bytes(), body)
+        # A part already whole is only checked; one larger than expected starts over.
+        s = self.asset_server(body)
+        dest = self.work / 'r3.zip'; Path(str(dest) + '.part').write_bytes(body)
+        r, _ = self.download(s, sha(body), len(body), dest=dest)
+        self.assertEqual(r['rc'], 0); self.assertEqual(s.requests, [])
+        dest = self.work / 'r4.zip'; Path(str(dest) + '.part').write_bytes(body + b'tail')
+        r, _ = self.download(s, sha(body), len(body), dest=dest)
+        self.assertEqual(r['rc'], 0); self.assertEqual(dest.read_bytes(), body)
+
+    def test_truncated_transfer_is_resumed_and_a_dead_server_keeps_the_part(self):
+        body = blob(600000, 'cut'); s = self.asset_server(body, cut=200000, cuts=2)
+        r, dest = self.download(s, sha(body), len(body))
+        self.assertEqual(r['rc'], 0); self.assertEqual(dest.read_bytes(), body)
+        self.assertEqual([x[2] for x in s.requests if x[0] == CDN], [None, 'bytes=200000-', 'bytes=400000-'])
+        s = self.asset_server(body, cut=1000, cuts=100)
+        r, dest = self.download(s, sha(body), len(body), dest=self.work / 'dead.zip')
+        self.assertEqual(r['rc'], E['NET']); self.assertFalse(dest.exists())
+        self.assertEqual(Path(str(dest) + '.part').stat().st_size, 4000)
+
+    def test_wrong_digest_size_status_and_chunked(self):
+        body = blob(300000, 'd'); s = self.asset_server(body)
+        r, dest = self.download(s, sha(b'other'), len(body))
+        self.assertEqual(r['rc'], E['DIGEST']); self.assertFalse(dest.exists()); self.assertFalse(Path(str(dest) + '.part').exists())
+        r, dest = self.download(s, sha(body), len(body) + 1, dest=self.work / 's.zip')
+        self.assertEqual(r['rc'], E['SIZE']); self.assertFalse(dest.exists())
+        s = self.asset_server(body, claim=len(body) + 10)          # announced longer than sent: closed early -> resumed, then 416
+        r, dest = self.download(s, sha(body), 0, dest=self.work / 'claim.zip')
+        self.assertNotEqual(r['rc'], 0); self.assertFalse(dest.exists())
+        s = self.asset_server(body, status=403)
+        r, dest = self.download(s, sha(body), len(body), dest=self.work / 'f.zip')
+        self.assertEqual((r['rc'], r['status']), (E['HTTP'], 403))
+        s = self.asset_server(body, chunked=True)
+        r, dest = self.download(s, sha(body), 0, dest=self.work / 'c.zip')
+        self.assertEqual(r['rc'], 0); self.assertEqual(dest.read_bytes(), body)
+        r, _ = self.download(s, 'A' * 64, len(body), dest=self.work / 'u.zip')
+        self.assertEqual(r['rc'], E['ARG'])
+
+    def test_cancel_and_space(self):
+        body = blob(3 * 1024 * 1024, 'cancel'); s = self.asset_server(body)
+        r, dest = self.download(s, sha(body), len(body), env={'RF_CANCEL_AFTER': str(1024 * 1024)})
+        self.assertEqual(r['rc'], E['CANCELLED']); self.assertFalse(dest.exists())
+        kept = Path(str(dest) + '.part').stat().st_size; self.assertGreater(kept, 0); self.assertLess(kept, len(body))
+        r, _ = self.download(s, sha(body), len(body))
+        self.assertEqual(r['rc'], 0); self.assertEqual(s.requests[-1][2], f'bytes={kept}-')
+        r, _ = self.download(s, sha(body), len(body), dest=self.work / 'sp.zip', env={'RF_FREE_BYTES': '1000'})
+        self.assertEqual(r['rc'], E['SPACE'])
+        self.assertEqual(self.run_h('space', str(self.work), 1, env={'RF_FREE_BYTES': str(64 << 20)})['rc'], 0)
+
+    def test_416_restarts_from_zero_once(self):
+        body = blob(200000, 'r416'); s = self.asset_server(body)
+        dest = self.work / 'o.zip'; part = Path(str(dest) + '.part'); part.write_bytes(blob(len(body) + 5, 'longer'))
+        r, _ = self.download(s, sha(body), 0, dest=dest)                 # size unknown: the server's 416 says the part is too long
+        self.assertEqual((r['rc'], r['status']), (0, 200)); self.assertEqual(dest.read_bytes(), body); self.assertFalse(part.exists())
+        self.assertEqual([x[2] for x in s.requests if x[0] == CDN], [f'bytes={len(body) + 5}-', None])
+        # Always 416 (the restart happens once): the status reaches the caller.
+        s = self.server(); s.routes[ASSET] = dict(kind='data', body=b'', status=416)
+        dest = self.work / 'o2.zip'; Path(str(dest) + '.part').write_bytes(b'abc')
+        r, _ = self.download(s, sha(body), 0, dest=dest)
+        self.assertEqual((r['rc'], r['status']), (E['HTTP'], 416))
+
+    def test_garbage_part_is_downloaded_again_once(self):
+        body = blob(300000, 'garbage'); s = self.asset_server(body)
+        dest = self.work / 'g.zip'; part = Path(str(dest) + '.part'); part.write_bytes(blob(len(body), 'wrong'))
+        r, _ = self.download(s, sha(body), len(body), dest=dest)          # whole size, wrong bytes (power cut on UFS)
+        self.assertEqual(r['rc'], 0); self.assertEqual(dest.read_bytes(), body); self.assertFalse(part.exists())
+        self.assertEqual([x[2] for x in s.requests if x[0] == CDN], [None])
+        dest = self.work / 'g2.zip'; Path(str(dest) + '.part').write_bytes(blob(1000, 'wrong'))
+        r, _ = self.download(s, sha(body), len(body), dest=dest)          # wrong prefix, resumed: retried from zero
+        self.assertEqual(r['rc'], 0); self.assertEqual(dest.read_bytes(), body)
+        r, _ = self.download(s, sha(b'x'), len(body), dest=self.work / 'g3.zip')   # a fresh download that fails: no retry
+        self.assertEqual(r['rc'], E['DIGEST'])
+
+    def test_resume_after_a_drop_into_chunked_close_and_short_bodies(self):
+        body = blob(400000, 'mix')
+        for name, second in (('chunked', {'chunked': True}), ('close', {'close': True}), ('short', {'short': 50000})):
+            s = self.asset_server(body, script=[{'cut': 100000, 'cuts': 1}, second])
+            r, dest = self.download(s, sha(body), 0, dest=self.work / f'{name}.zip')
+            self.assertEqual(r['rc'], 0, name); self.assertEqual(dest.read_bytes(), body, name)
+            self.assertEqual([x[2] for x in s.requests if x[0] == CDN][1], 'bytes=100000-', name)
+        s = self.asset_server(body, short=1000, script=[{'cut': 100000, 'cuts': 1}])
+        r, dest = self.download(s, sha(body), len(body), dest=self.work / 'shorts.zip')
+        self.assertEqual(r['rc'], E['NET']); self.assertTrue(Path(str(dest) + '.part').exists())   # kept for a resume
+
+    def test_interim_responses_fragments_and_strict_chunk_sizes(self):
+        body = blob(5000, 'i'); s = self.server()
+        s.routes[ASSET] = dict(kind='redirect', to='https://objects.githubusercontent.com/z#frag', interim=True)
+        s.routes['/z'] = dict(kind='data', body=body, interim=True)
+        r, dest = self.download(s, sha(body), len(body))
+        self.assertEqual(r['rc'], 0); self.assertEqual(s.requests[1][0], '/z')
+        for bad in (b'0x5', b' 5', b'+5', b'5 ', b'-5', b''):
+            s = self.server()
+            s.routes['/c'] = dict(kind='data', body=b'', raw=b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n' + bad + b'\r\nhello\r\n0\r\n\r\n')
+            r = self.run_h('get', '127.0.0.1', s.port, 'api.github.com', '/c', 4096)
+            self.assertEqual(r['rc'], E['HTTP'], bad)
+        s = self.server(); s.routes['/c'] = dict(kind='data', body=b'', raw=b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;x=y\r\nhello\r\n0\r\n\r\n')
+        self.assertEqual(self.run_h('get', '127.0.0.1', s.port, 'api.github.com', '/c', 4096)['length'], 5)
+
+    def test_slow_head_and_trickle_end_with_net_and_keep_the_part(self):
+        body = blob(200000, 'slow'); timing = {'RF_TIMING': '500,600,65536'}
+        s = self.asset_server(body, slow_head=1.5)
+        r, dest = self.download(s, sha(body), len(body), env=timing)
+        self.assertEqual(r['rc'], E['NET'])
+        s = self.asset_server(body, trickle=0.1)
+        r, dest = self.download(s, sha(body), len(body), dest=self.work / 'tr.zip', env=timing)
+        self.assertEqual(r['rc'], E['NET']); part = Path(str(dest) + '.part')
+        self.assertTrue(part.exists()); self.assertGreater(part.stat().st_size, 0)
+
+    def test_hard_linked_part_is_never_written_through(self):
+        body = blob(100000, 'link'); s = self.asset_server(body)
+        other = self.work / 'precious'; other.write_bytes(b'keep me' * 10)
+        dest = self.work / 'h.zip'; os.link(other, str(dest) + '.part')
+        r, _ = self.download(s, sha(body), len(body), dest=dest)
+        self.assertEqual(r['rc'], 0); self.assertEqual(dest.read_bytes(), body); self.assertEqual(other.read_bytes(), b'keep me' * 10)
+
+    def test_small_get(self):
+        s = self.server(); doc = json.dumps({"tag_name": "v1"}).encode()
+        s.routes['/repos/sysophelper-droid/ps5pcgl/releases/latest'] = dict(kind='data', body=doc)
+        r = self.run_h('get', '127.0.0.1', s.port, 'api.github.com', '/repos/sysophelper-droid/ps5pcgl/releases/latest', 4096)
+        self.assertEqual((r['rc'], r['status'], r['length'], r['sha256']), (0, 200, len(doc), sha(doc)))
+        r = self.run_h('get', '127.0.0.1', s.port, 'api.github.com', '/repos/sysophelper-droid/ps5pcgl/releases/latest', 10)
+        self.assertEqual(r['rc'], E['SIZE'])
+        r = self.run_h('get', '127.0.0.1', s.port, 'api.github.com', '/missing', 4096)
+        self.assertEqual((r['rc'], r['status']), (E['HTTP'], 404))
+        s.routes['/rate'] = dict(kind='data', body=b'', status=403)          # rate limit: the status reaches the caller
+        r = self.run_h('get', '127.0.0.1', s.port, 'api.github.com', '/rate', 4096)
+        self.assertEqual((r['rc'], r['status']), (E['HTTP'], 403))
+        self.assertEqual(s.requests[0][1], 'api.github.com')
+        self.assertEqual(set(s.agents), {('ps5pcgl', 'application/vnd.github+json')})
+        r = self.run_h('get', '127.0.0.1', s.port, 'example.org', '/x', 4096)
+        self.assertEqual(r['rc'], E['ARG'])
+
+    # ---- release_fetch_unzip ------------------------------------------------------------------------
+    def make_zip(self, entries, name='t.zip', zip64=False):
+        """entries: (name, data, mode or None, compress)"""
+        path = self.work / name
+        with zipfile.ZipFile(path, 'w') as z:
+            for n, data, mode, comp in entries:
+                info = zipfile.ZipInfo(n, (1980, 1, 1, 0, 0, 0)); info.create_system = 3
+                info.external_attr = (mode if mode is not None else stat.S_IFREG | 0o644) << 16
+                info.compress_type = zipfile.ZIP_DEFLATED if comp else zipfile.ZIP_STORED
+                with z.open(info, 'w', force_zip64=zip64) as w: w.write(data)
+        return path
+
+    def unzip(self, path, dest=None, total=1 << 30, entries=1000, env=None):
+        dest = dest or self.work / 'out'
+        return self.run_h('unzip', path, dest, total, entries, env=env), dest
+
+    def test_unzip_stored_deflate_zip64_dirs_and_modes(self):
+        big = blob(400000, 'z')
+        for zip64 in (False, True):
+            p = self.make_zip([('a/b/c.bin', big, None, True), ('a/run.prx', b'exe', stat.S_IFREG | 0o755, False),
+                               ('empty', b'', None, True), ('d/', b'', stat.S_IFDIR | 0o755, False), ('a/z.txt', b'z' * 100000, None, False)],
+                              name=f'ok{zip64}.zip', zip64=zip64)
+            r, out = self.unzip(p, self.work / f'out{zip64}')
+            self.assertEqual((r['rc'], r['files']), (0, 4)); self.assertEqual(r['last_done'], len(big) + 3 + 100000)
+            self.assertEqual((out / 'a/b/c.bin').read_bytes(), big); self.assertEqual((out / 'empty').read_bytes(), b'')
+            self.assertTrue((out / 'd').is_dir())
+            self.assertEqual(stat.S_IMODE((out / 'a/run.prx').stat().st_mode), 0o755)
+            self.assertEqual(stat.S_IMODE((out / 'a/z.txt').stat().st_mode), 0o644)
+
+    def test_unzip_refuses_escapes_links_and_limits(self):
+        cases = [('../evil', E['PATH']), ('/abs', E['PATH']), ('a\\b', E['PATH']), ('a/../../x', E['PATH']), ('a//b', E['PATH']),
+                 ('./a', E['PATH']), ('c:x', E['PATH']), ('a/\x01', E['PATH'])]
+        for i, (name, want) in enumerate(cases):
+            p = self.make_zip([('ok.txt', b'1', None, False), (name, b'evil', None, False)], name=f'bad{i}.zip')
+            r, out = self.unzip(p, self.work / f'bad{i}')
+            self.assertEqual(r['rc'], want, name); self.assertFalse(out.exists(), name)   # checked before anything is written
+            self.assertFalse((self.work / 'evil').exists())
+        p = self.make_zip([('link', b'/etc/passwd', stat.S_IFLNK | 0o777, False)], name='link.zip')
+        self.assertEqual(self.unzip(p, self.work / 'l')[0]['rc'], E['PATH'])
+        p = self.make_zip([('fifo', b'', stat.S_IFIFO | 0o644, False)], name='fifo.zip')
+        self.assertEqual(self.unzip(p, self.work / 'f')[0]['rc'], E['PATH'])
+        p = self.make_zip([(f'f{i}', b'x', None, False) for i in range(20)], name='many.zip')
+        self.assertEqual(self.unzip(p, self.work / 'm', entries=19)[0]['rc'], E['LIMIT'])
+        self.assertEqual(self.unzip(p, self.work / 'm2', entries=20)[0]['rc'], 0)
+        self.assertEqual(self.unzip(p, self.work / 'm3', total=19)[0]['rc'], E['LIMIT'])
+        # A planted link inside the destination is not followed (O_EXCL), nor a duplicate name overwritten.
+        dest = self.work / 'planted'; dest.mkdir(); os.symlink(self.work / 'target', dest / 'x')
+        p = self.make_zip([('x', b'data', None, False)], name='planted.zip')
+        self.assertEqual(self.unzip(p, dest)[0]['rc'], E['PATH']); self.assertFalse((self.work / 'target').exists())
+        dest = self.work / 'pdir'; dest.mkdir(); os.symlink(self.work, dest / 'sub')
+        p = self.make_zip([('sub/y', b'data', None, False)], name='pdir.zip')
+        self.assertEqual(self.unzip(p, dest)[0]['rc'], E['PATH']); self.assertFalse((self.work / 'y').exists())
+        with self.assertWarns(UserWarning):
+            p = self.make_zip([('dup', b'1', None, False), ('dup', b'2', None, False)], name='dup.zip')
+        self.assertEqual(self.unzip(p, self.work / 'dup')[0]['rc'], E['PATH'])
+
+    def test_unzip_refuses_damage(self):
+        data = blob(50000, 'crc')
+        p = self.make_zip([('a', data, None, False)], name='crc.zip'); raw = bytearray(p.read_bytes())
+        raw[30 + 1 + 100] ^= 0xff; p.write_bytes(raw)
+        self.assertEqual(self.unzip(p, self.work / 'crc')[0]['rc'], E['ZIP'])
+        p = self.make_zip([('a', data, None, True)], name='def.zip'); raw = bytearray(p.read_bytes())
+        raw[30 + 1 + 50] ^= 0x55; p.write_bytes(raw)
+        self.assertEqual(self.unzip(p, self.work / 'def')[0]['rc'], E['ZIP'])
+        p = self.make_zip([('a', data, None, True)], name='trunc.zip'); p.write_bytes(p.read_bytes()[:-30])
+        self.assertEqual(self.unzip(p, self.work / 'trunc')[0]['rc'], E['ZIP'])
+        (self.work / 'junk.zip').write_bytes(b'PK' + blob(5000, 'junk'))
+        self.assertEqual(self.unzip(self.work / 'junk.zip', self.work / 'junk')[0]['rc'], E['ZIP'])
+        # Two central entries pointing at one local record (overlap): refused.
+        p = self.make_zip([('a', b'x' * 10, None, False), ('b', b'y' * 10, None, False)], name='ov.zip'); raw = bytearray(p.read_bytes())
+        cd = raw.find(b'PK\x01\x02', raw.find(b'PK\x01\x02') + 4)
+        struct.pack_into('<I', raw, cd + 42, 0); p.write_bytes(raw)
+        self.assertEqual(self.unzip(p, self.work / 'ov')[0]['rc'], E['ZIP'])
+        # Encrypted flag.
+        p = self.make_zip([('a', b'x', None, False)], name='enc.zip'); raw = bytearray(p.read_bytes())
+        cd = raw.find(b'PK\x01\x02'); struct.pack_into('<H', raw, cd + 8, 1); p.write_bytes(raw)
+        self.assertEqual(self.unzip(p, self.work / 'enc')[0]['rc'], E['ZIP'])
+
+    def raw_zip(self, name, entries):
+        """Hand-built zip: entries (name, data, method, extra_bytes_after_data, local_overrides dict)."""
+        out, central = b'', b''
+        for n, data, method, tail, over in entries:
+            comp = zlib.compress(data, 6)[2:-4] if method == 8 else data
+            comp += tail
+            crc = zlib.crc32(data); off = len(out)
+            f = dict(flags=0, method=method, crc=crc, csize=len(comp), usize=len(data)); lf = {**f, **over}
+            out += struct.pack('<IHHHHHIIIHH', 0x04034b50, 20, lf['flags'], lf['method'], 0, 0x21, lf['crc'], lf['csize'], lf['usize'], len(n), 0) + n.encode() + comp
+            central += struct.pack('<IHHHHHHIIIHHHHHII', 0x02014b50, 0x314, 20, f['flags'], method, 0, 0x21, crc, len(comp), len(data), len(n), 0, 0, 0, 0,
+                                   (stat.S_IFREG | 0o644) << 16, off) + n.encode()
+        eocd = struct.pack('<IHHHHIIH', 0x06054b50, 0, 0, len(entries), len(entries), len(central), len(out), 0)
+        path = self.work / name; path.write_bytes(out + central + eocd); return path
+
+    def test_unzip_reconciles_local_headers_and_exact_deflate(self):
+        data = blob(20000, 'local')
+        p = self.raw_zip('good.zip', [('a', data, 8, b'', {}), ('b', data, 0, b'', {})])
+        self.assertEqual(self.unzip(p, self.work / 'good')[0]['rc'], 0)
+        for i, over in enumerate(({'crc': 1}, {'csize': 5}, {'usize': 7}, {'flags': 2}, {'method': 0})):
+            p = self.raw_zip(f'l{i}.zip', [('a', data, 8, b'', over)])
+            self.assertEqual(self.unzip(p, self.work / f'l{i}')[0]['rc'], E['ZIP'], over)
+        p = self.raw_zip('tail.zip', [('a', data, 8, b'xyz', {})])          # deflate ends before the declared size
+        self.assertEqual(self.unzip(p, self.work / 'tail')[0]['rc'], E['ZIP'])
+        p = self.raw_zip('dupe.zip', [('x/a', b'1', 0, b'', {}), ('x/b', b'2', 0, b'', {}), ('x/a', b'3', 0, b'', {})])
+        r, out = self.unzip(p, self.work / 'dupe')
+        self.assertEqual(r['rc'], E['PATH']); self.assertFalse(out.exists())  # refused before anything is written
+
+    def test_unzip_cancel(self):
+        p = self.make_zip([(f'f{i}', blob(300000, str(i)), None, True) for i in range(8)], name='c.zip')
+        r, _ = self.unzip(p, env={'RF_CANCEL_AFTER': str(1 << 20)})
+        self.assertEqual(r['rc'], E['CANCELLED'])
+
+    # ---- runtime_fetch ----------------------------------------------------------------------------------
+    def pin_file(self, **override):
+        info = {**self.release, **override}
+        p = self.work / f'pin{len(list(self.work.glob("pin*")))}.txt'
+        p.write_text(''.join(f'{k}={info[k]}\n' for k in ('version', 'zip', 'zip_sha256', 'manifest_sha256', 'gbe', 'gbe_sha256',
+                                                          'zip_size', 'unpacked', 'entries', 'files')))
+        return p
+
+    def release_server(self, **opts):
+        return self.asset_server(self.zip_bytes, **opts)
+
+    def fetch(self, s, pin=None, flags=0, env=None):
+        return self.run_h('fetch', '127.0.0.1', s.port, self.data, pin or self.pin_file(), flags, env=env)
+
+    def status(self, mode=0, pin=None):
+        return self.run_h('status', self.data, pin or self.pin_file(), mode)
+
+    @property
+    def data(self):
+        return self.work / 'ps5pcgamelauncher'
+
+    @property
+    def runtime(self):
+        return self.work / 'ps5pcgamelauncher-runtime'
+
+    def test_fresh_install_then_nothing_to_do(self):
+        self.assertEqual(self.status()['state'], MISSING)
+        older = self.runtime / 'pw-0.2.0-ps5steam.35'; older.mkdir(parents=True); (older / 'keep').write_text('rollback')
+        s = self.release_server()
+        r = self.fetch(s)
+        self.assertEqual((r['rc'], r['stage'], r['downloaded']), (0, STAGE['DONE'], 1), r)
+        self.assertEqual(r['stages'], [1, 2, 3, 4, 5, 6, 7, 8]); self.assertEqual(r['before']['state'], MISSING)
+        self.assertEqual(r['url'], ASSET); self.assertEqual(r['extracted'], self.release['entries'])
+        pw = self.runtime / f'pw-{VERSION}'
+        self.assertFalse((pw / 'pw.bin').exists())
+        self.assertEqual(stat.S_IMODE((pw / 'win/wine/lib/wine/x86_64-unix/ntdll.prx').stat().st_mode), 0o755)
+        self.assertTrue((self.runtime / 'runtime/gbe' / GBE / 'gbe.json').is_file())
+        self.assertEqual(sorted(x.name for x in self.runtime.iterdir()), ['pw-0.2.0-ps5steam.35', f'pw-{VERSION}', 'runtime'])
+        self.assertEqual((older / 'keep').read_text(), 'rollback')
+        self.assertIn([0, 1008, 0], r['diag'])
+        for mode in (0, 1):
+            st = self.status(mode); self.assertEqual((st['state'], st['bad_files'], st['gbe_ok']), (OK, 0, 1), st)
+            self.assertEqual(st['files'], self.release['files'] + 2)        # + the gbe files
+        n = len(s.requests); r = self.fetch(s)
+        self.assertEqual((r['rc'], r['downloaded'], r['stages']), (0, 0, [1, 8])); self.assertEqual(len(s.requests), n)
+
+    def test_repair_corrupt_other_and_exec_bits(self):
+        s = self.release_server(); self.assertEqual(self.fetch(s)['rc'], 0)
+        pw = self.runtime / f'pw-{VERSION}'; dll = pw / 'win/wine/lib/wine/x86_64-windows/kernel32.dll'
+        raw = bytearray(dll.read_bytes()); raw[1000] ^= 1; dll.write_bytes(raw)
+        self.assertEqual(self.status(0)['state'], OK)                     # quick: sizes only
+        st = self.status(1); self.assertEqual((st['state'], st['bad_files'], st['problem']), (CORRUPT, 1, 5))   # RUNTIME_STATUS_HASH
+        self.assertEqual(self.fetch(s)['downloaded'], 0)                  # quick check passes
+        r = self.fetch(s, flags=1)                                         # RUNTIME_FETCH_REPAIR
+        self.assertEqual((r['rc'], r['downloaded'], r['before']['state']), (0, 1, CORRUPT))
+        self.assertEqual(self.status(1)['state'], OK)
+        self.assertEqual(sorted(x.name for x in self.runtime.iterdir()), [f'pw-{VERSION}', 'runtime'])
+        # Exec bit lost (a deploy over the web file manager): repaired by the check.
+        prx = pw / 'win/wine/lib/wine/x86_64-unix/ntdll.prx'; os.chmod(prx, 0o644)
+        st = self.status(0); self.assertEqual((st['state'], st['exec_fixed']), (OK, 1))
+        self.assertEqual(stat.S_IMODE(prx.stat().st_mode), 0o755)
+        # Another build of the same version (a Mac deploy with pw.bin in its manifest): replaced.
+        man = pw / 'ps5steam-runtime.json'; man.write_text(man.read_text().replace('"exit"', '"exit" '))
+        self.assertEqual(self.status(0)['state'], OTHER)
+        r = self.fetch(s); self.assertEqual((r['rc'], r['before']['state']), (0, OTHER))
+        kept = self.runtime / f'.kept-pw-{VERSION}'
+        self.assertIn('"exit" ', (kept / 'ps5steam-runtime.json').read_text())   # the other build stays beside it
+        self.assertEqual(self.status(1)['state'], OK)
+        # A job cut between the two renames: pw-<version> only as .old-pw-<version> -> renamed back by the next check.
+        pw.rename(self.runtime / f'.old-pw-{VERSION}')
+        self.assertEqual(self.status(0)['state'], OK); self.assertTrue(pw.is_dir())
+        (self.runtime / 'runtime/gbe' / GBE).rename(self.runtime / f'.old-gbe-{GBE}'); pw.rename(self.runtime / f'.old-pw-{VERSION}')
+        n = len(s.requests); r = self.fetch(s)
+        self.assertEqual((r['rc'], r['downloaded']), (0, 0)); self.assertEqual(len(s.requests), n)
+        # A missing file / missing gbe.
+        (pw / 'SOURCES.txt').unlink(); st = self.status(0); self.assertEqual((st['state'], st['problem']), (CORRUPT, 3))
+        self.assertEqual(self.fetch(s)['rc'], 0)
+        (self.runtime / 'runtime/gbe' / GBE / 'LICENSE').unlink(); st = self.status(0); self.assertEqual((st['state'], st['gbe_ok']), (CORRUPT, 0))
+        self.assertEqual(self.fetch(s)['rc'], 0); self.assertEqual(self.status(1)['state'], OK)
+
+    def test_repair_replaces_a_same_size_corrupt_gbe_file_and_extra_files(self):
+        s = self.release_server(); self.assertEqual(self.fetch(s)['rc'], 0)
+        dll = self.runtime / 'runtime/gbe' / GBE / 'steam_api64.dll'; good = dll.read_bytes()
+        raw = bytearray(good); raw[100] ^= 1; dll.write_bytes(raw)
+        self.assertEqual(self.status(0)['state'], OK); self.assertEqual(self.status(1)['state'], CORRUPT)
+        r = self.fetch(s, flags=1)
+        self.assertEqual((r['rc'], r['downloaded']), (0, 1)); self.assertEqual(dll.read_bytes(), good)
+        # A file outside the manifest: QUICK does not look, FULL refuses, repair replaces the folder.
+        extra = self.runtime / f'pw-{VERSION}' / 'win' / 'stray.dll'; extra.write_bytes(b'x')
+        self.assertEqual(self.status(0)['state'], OK)
+        st = self.status(1); self.assertEqual((st['state'], st['problem']), (CORRUPT, 2))   # RUNTIME_STATUS_MANIFEST
+        self.assertEqual(self.fetch(s, flags=1)['rc'], 0); self.assertFalse(extra.exists())
+        os.symlink('/etc', self.runtime / 'runtime/gbe' / GBE / 'link')
+        self.assertEqual(self.status(1)['state'], CORRUPT)
+        self.assertEqual(self.fetch(s, flags=1)['rc'], 0); self.assertEqual(self.status(1)['state'], OK)
+
+    def test_interrupted_commit_rolls_back_as_a_pair(self):
+        s = self.release_server(); self.assertEqual(self.fetch(s)['rc'], 0)
+        pw = self.runtime / f'pw-{VERSION}'; gbe = self.runtime / 'runtime/gbe' / GBE
+        # Cut after both renames of a commit that also replaced gbe: the old pair comes back, the new one goes.
+        pw.rename(self.runtime / f'.old-pw-{VERSION}'); gbe.rename(self.runtime / f'.old-gbe-{GBE}')
+        pw.mkdir(); (pw / 'new').write_text('half'); gbe.mkdir(); (gbe / 'new').write_text('half')
+        (self.runtime / f'.commit-{VERSION}').write_text('1 1 1\n')
+        st = self.status(1); self.assertEqual(st['state'], OK, st)
+        self.assertFalse((pw / 'new').exists()); self.assertFalse((gbe / 'new').exists())
+        self.assertEqual(sorted(x.name for x in self.runtime.iterdir()), [f'pw-{VERSION}', 'runtime'])
+        # A first install cut after its renames (nothing was there before): the half pair is removed.
+        (self.runtime / f'.commit-{VERSION}').write_text('0 0 1\n')
+        self.assertEqual(self.status(0)['state'], MISSING); self.assertFalse(gbe.exists())
+
+    def test_stale_lock_and_staging_of_a_crashed_job_are_cleared(self):
+        self.runtime.mkdir(parents=True)
+        (self.runtime / '.install-lock').write_text('0123456789abcdef')
+        stale = self.runtime / f'.staging-{VERSION}-dead0'; stale.mkdir(); outside = self.work / 'outside'; outside.mkdir()
+        (outside / 'keep').write_text('safe'); os.symlink(outside, stale / 'link')
+        r = self.fetch(self.release_server())
+        self.assertEqual(r['rc'], 0); self.assertEqual((outside / 'keep').read_text(), 'safe')
+        self.assertEqual(sorted(x.name for x in self.runtime.iterdir()), [f'pw-{VERSION}', 'runtime'])
+
+    def test_bad_digest_and_bad_manifest_pin_leave_nothing(self):
+        s = self.release_server()
+        r = self.fetch(s, pin=self.pin_file(zip_sha256='0' * 64))
+        self.assertEqual((r['rc'], r['stage']), (E['DIGEST'], STAGE['DOWNLOAD']))
+        self.assertIn([1, 1003, 6], r['diag'])
+        r = self.fetch(s, pin=self.pin_file(manifest_sha256='1' * 64))
+        self.assertEqual((r['rc'], r['stage']), (E['MANIFEST'], STAGE['VERIFY']))
+        r = self.fetch(s, pin=self.pin_file(files=self.release['files'] + 1))
+        self.assertEqual((r['rc'], r['stage']), (E['VERIFY'], STAGE['VERIFY']))
+        r = self.fetch(s, pin=self.pin_file(entries=self.release['entries'] - 1))
+        self.assertEqual((r['rc'], r['stage']), (E['LIMIT'], STAGE['EXTRACT']))
+        r = self.fetch(s, pin=self.pin_file(version='0.2.0-ps5steam.99'))
+        self.assertEqual((r['rc'], r['stage']), (E['PIN'], STAGE['CHECK']))
+        self.assertEqual([x.name for x in self.runtime.iterdir()], [])      # no staging, no zip, no pw-<version>
+
+    def test_cancel_resumes_and_no_space(self):
+        big = self.zip_bytes
+        s = self.release_server()
+        r = self.fetch(s, env={'RF_FREE_BYTES': '1000'})
+        self.assertEqual((r['rc'], r['stage']), (E['SPACE'], STAGE['SPACE']))
+        r = self.fetch(s, env={'RF_CANCEL_AFTER': '1000000004'})            # cancelled as the extract starts
+        self.assertEqual((r['rc'], r['stage']), (E['CANCELLED'], STAGE['EXTRACT']))
+        self.assertEqual(sorted(x.name for x in self.runtime.iterdir()), [f'.download-{VERSION}.zip'])
+        n = len(s.requests); r = self.fetch(s)                              # the kept zip is checked, not downloaded again
+        self.assertEqual(r['rc'], 0); self.assertEqual(len(s.requests), n)
+        # Cancel mid-download: the part stays and the next run asks for the rest only.
+        s = self.release_server(cut=len(big) // 2, cuts=1)
+        (self.runtime / f'pw-{VERSION}' / 'SOURCES.txt').unlink()
+        part = self.runtime / f'.download-{VERSION}.zip.part'
+        part.write_bytes(big[:len(big) // 3])
+        r = self.fetch(s); self.assertEqual(r['rc'], 0)
+        self.assertEqual([x[2] for x in s.requests if x[0] == CDN][0], f'bytes={len(big) // 3}-')
+        self.assertFalse(part.exists())
+
+    # ---- runtime_build.py publish -------------------------------------------------------------------------
+    def test_publish_release_folder_and_pin(self):
+        out = self.release_dir; info = self.release
+        with zipfile.ZipFile(out / info['zip']) as z:
+            names = z.namelist()
+            self.assertNotIn(f'pw-{VERSION}/pw.bin', names); self.assertEqual(names, sorted(names))
+            self.assertTrue(all(i.date_time == (1980, 1, 1, 0, 0, 0) for i in z.infolist()))
+            doc = json.loads(z.read(f'pw-{VERSION}/ps5steam-runtime.json'))
+            self.assertEqual(stat.S_IMODE(z.getinfo(f'pw-{VERSION}/win/wine/lib/wine/x86_64-unix/ntdll.prx').external_attr >> 16), 0o755)
+        self.assertNotIn('pw.bin', [f['path'] for f in doc['files']]); self.assertEqual(doc['host'], 'pw.bin')
+        self.assertEqual(len(names), info['entries']); self.assertEqual(len(doc['files']), info['files'])
+        self.assertEqual((out / 'pw.bin').read_bytes(), b'\x7fELF host'); self.assertEqual(info['pw_bin_sha256'], sha(b'\x7fELF host'))
+        self.assertEqual(sha((out / info['zip']).read_bytes()), info['zip_sha256'])
+        self.assertEqual(sha((out / 'ps5steam-runtime.json').read_bytes()), info['manifest_sha256'])
+        sums = dict(reversed(line.split('  ')) for line in (out / 'SHA256SUMS').read_text().splitlines())
+        self.assertEqual(sums[info['zip']], info['zip_sha256']); self.assertEqual(sums['ps5steam-runtime.json'], info['manifest_sha256'])
+        self.assertEqual(json.loads((out / 'release.json').read_text()), info)
+        self.assertEqual(info['url'], 'https://github.com' + ASSET)
+        sources = (out / 'SOURCES.txt').read_text()
+        self.assertIn('0001-x.patch', sources); self.assertIn('LGPL-2.1-or-later', sources); self.assertIn('freetype', sources)
+        self.assertNotIn('/home/user', sources); self.assertNotIn('/Users/user', sources)
+        pin = (Path(self.tmp.name) / 'pin.h').read_text()
+        self.assertIn(f'#define RUNTIME_PIN_ZIP_SHA256 "{info["zip_sha256"]}"', pin)
+        self.assertIn(f'#define RUNTIME_PIN_ZIP_SIZE {info["zip_size"]}ull', pin)
+        self.assertIn('Generated by scripts/runtime_build.py publish', pin)
+        # Reproducible: a second run gives the same bytes.
+        again = rb.publish_release(synthetic_package(self.work / 'pkg2'), self.work / 'rel2', LOCK, None)
+        self.assertEqual(again['zip_sha256'], info['zip_sha256']); self.assertEqual(again['manifest_sha256'], info['manifest_sha256'])
+
+    def test_publish_refuses_inconsistent_packages(self):
+        with self.assertRaisesRegex(rb.BuildError, 'pw.bin differs'):
+            rb.publish_release(synthetic_package(self.work / 'p1', bad_pw_entry=True), self.work / 'r1', LOCK, None)
+        with self.assertRaisesRegex(rb.BuildError, 'zip member'):
+            rb.publish_release(synthetic_package(self.work / 'p2', extra={'a:b': (b'x', False)}), self.work / 'r2', LOCK, None)
+        pkg = synthetic_package(self.work / 'p4'); doc = json.loads((pkg / 'package.json').read_text())
+        for key, value in (('zip', 'a"b.zip'), ('zip', '../x.zip')):
+            (pkg / 'package.json').write_text(json.dumps({**doc, key: value}))
+            with self.assertRaisesRegex(rb.BuildError, 'not a safe name'):
+                rb.publish_release(pkg, self.work / 'r4', LOCK, None)
+        self.assertFalse((self.work / 'r4').exists())                     # refused before anything is written
+        with self.assertRaisesRegex(rb.BuildError, 'pw.bin differs'):     # a failed build leaves no half folder
+            rb.publish_release(synthetic_package(self.work / 'p5', bad_pw_entry=True), self.work / 'r5', LOCK, None)
+        self.assertEqual(list((self.work / 'r5').iterdir()), [])
+        pkg = synthetic_package(self.work / 'p3'); (pkg / f'ps5pcgl-runtime-{VERSION}.zip').write_bytes(b'PK')
+        with self.assertRaisesRegex(rb.BuildError, 'is not the package'):
+            rb.publish_release(pkg, self.work / 'r3', LOCK, None)
+
+    def test_app_pin_matches_the_runtime_the_app_launches(self):
+        pin = (ROOT / 'src/runtime_pin_data.h').read_text()
+        header = (ROOT / 'src/runtime_prospero.h').read_text()
+        version = pin.split('#define RUNTIME_PIN_VERSION "')[1].split('"')[0]
+        self.assertIn(f'#define PS5PCGL_PRIVATE_RUNTIME_VERSION "{version}"', header)
+        self.assertNotIn('RUNTIME_PIN_ZIP_SIZE 0ull', pin)
+
+
+if __name__ == '__main__':
+    unittest.main()

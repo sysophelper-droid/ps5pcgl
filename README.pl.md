@@ -7,7 +7,7 @@ Logujesz się do **Steam**, **Epic Games Store** albo **GOG**, skanując telefon
 bibliotekę, pobierasz i instalujesz gry na konsolę albo na dysk USB i uruchamiasz je przez runtime oparty na Wine.
 Całość obsługuje się padem DualSense.
 
-> Projekt niezwiązany z Sony Interactive Entertainment, Valve, Epic Games ani CD PROJEKT i nieautoryzowany przez nie.
+> Projekt niezwiązany z Sony Interactive Entertainment, Valve, Epic Games ani GOG i nieautoryzowany przez nie.
 > Nie rozpowszechniamy plików gier: każda gra pochodzi z Twojego konta albo Twojej kopii.
 
 ## Funkcje
@@ -19,6 +19,7 @@ Całość obsługuje się padem DualSense.
 - **Pobieranie:** instalacja, weryfikacja, przenoszenie i odinstalowanie gier w pamięci konsoli albo na dysku USB exFAT.
 - **Uruchamianie:** gry Windows działają przez fork [prospero-win](https://github.com/mpereiraesaa/prospero-win)
   (Wine, DXVK, VKD3D-Proton, Mesa RADV), z profilami gier: grafika, parametry, sterowanie i funkcje DualSense.
+- **Kafelki gier:** dodawaj zainstalowane gry do ekranu głównego PS5 i uruchamiaj je bezpośrednio z kafelków.
 - **Zapisy w chmurze:** Steam Cloud, Epic i GOG.
 - **Interfejs:** polski i angielski, gotowy na tłumaczenia społeczności ([docs/I18N.md](docs/I18N.md)).
 
@@ -33,17 +34,26 @@ tego narzędzi.
 
 - PS5 z jailbreakiem pozwalającym na homebrew i programem rejestrującym kafelki z folderów `/data/homebrew/`
   (np. ShadowMount+). Testowane na firmware 13.60 z Relapse.
-- Połączenie z internetem do logowania, biblioteki i pobierania.
-- Wolne miejsce na gry (pamięć konsoli albo dysk USB exFAT) i około 0,5 GB na runtime.
+- Połączenie z internetem do pierwszego pobrania runtime'u, korzystania ze sklepów i aktualizacji.
+- Wolne miejsce na gry (pamięć konsoli albo dysk USB exFAT) i miejsce na runtime w pamięci konsoli. Do pobrania jest
+  około 374 MB, a po rozpakowaniu runtime zajmuje około 1,1 GB. Na czas instalacji zostaw dodatkowe miejsce na archiwum.
 
 ## Instalacja
 
 1. Pobierz `PPSA99587-<wersja>.zip` z [Releases](../../releases).
 2. Rozpakuj i skopiuj folder `PPSA99587/` do `/data/homebrew/` na konsoli (FTP albo menedżer plików).
-3. Uruchom **PS5 PC Game Launcher** z ekranu głównego i zaloguj się wybranym kontem.
+3. Uruchom **PS5 PC Game Launcher** z ekranu głównego. Przy pierwszym uruchomieniu potwierdź pobranie runtime'u.
+   Po instalacji zaloguj się do sklepu albo wybierz grę lokalną.
 
-Runtime gier to osobny składnik (około 450 MB). Pobieranie go z poziomu aplikacji jest w przygotowaniu. Do czasu
-wydania tej funkcji zobacz [docs/RUNTIME_BUILD.md](docs/RUNTIME_BUILD.md).
+Archiwum ZIP aplikacji zawiera hosta Wine (`pw.bin`). Aplikacja pobiera pozostałe pliki z
+[wydania runtime'u](../../releases/tag/runtime-0.2.0-ps5steam.36) i sprawdza pobrane archiwum względem sumy SHA-256
+przypiętej w kompilacji aplikacji. Runtime działa w obrębie tytułu launchera i korzysta z jego kafelka na ekranie głównym.
+
+## Aktualizacje aplikacji
+
+Aplikacja sprawdza wydania na GitHubie przy starcie oraz w menu **Ustawienia → Aktualizacja aplikacji**. Możesz tam
+zainstalować dostępną aktualizację lub po aktualizacji przywrócić poprzednią wersję aplikacji. Domyślnie dostępne są
+wydania stabilne. Włącz **Kanał testowy** w tym samym menu, aby otrzymywać również wydania wstępne.
 
 ## Zgodność gier
 
@@ -52,7 +62,8 @@ Pierwsze uruchomienie gry Direct3D 12 może przycinać, dopóki kompilują się 
 
 ## Budowanie ze źródeł
 
-macOS z Homebrew, Python 3 i `make` (Docker dla runtime'u). Skrypty instalują lokalnie LLVM 18.1.8 i otwarty
+Do samodzielnego budowania aplikacji użyj macOS z Homebrew, Pythona 3 i `make` (Docker dla runtime'u).
+Skrypty instalują lokalnie LLVM 18.1.8 i otwarty
 [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) v0.44, przypięte w [toolchain.lock.json](toolchain.lock.json).
 
 ```sh
@@ -69,10 +80,17 @@ ten plik nigdy nie trafia do repozytorium. Mapa modułów: [docs/MODULES.md](doc
 
 ## Współpraca
 
-Zgłoszenie problemu z grą powinno zawierać grę, sklep, wersję aplikacji (Ustawienia → Wersja aplikacji) i log sesji
-z `/data/prospero-win/logs/`. Logi nie zawierają tokenów, kodów ani identyfikatorów kont. Przed commitem włącz
-kontrolę przecieków: `git config core.hooksPath .githooks`.
+Problemy z grami i błędy aplikacji zgłaszaj przez [formularze GitHuba](../../issues/new/choose). W zgłoszeniu gry podaj
+sklep, wersje aplikacji i runtime'u oraz dołącz oczyszczony `session-N.log` z
+`/data/ps5pcgamelauncher/prospero/logs/` na konsoli. Aplikacja w wersji wydaniowej nie wysyła telemetrii.
+Przed publicznym udostępnieniem logów przejrzyj je i usuń prywatne dane.
+
+- Przewodnik współpracy ([Polski](CONTRIBUTING.pl.md), [English](CONTRIBUTING.md))
+- Historia zmian ([Polski](CHANGELOG.pl.md), [English](CHANGELOG.md))
 
 ## Licencja
 
 GPL-3.0-or-later ([LICENSE](LICENSE)). Komponenty zewnętrzne i ich licencje: [THIRD_PARTY.md](THIRD_PARTY.md).
+Źródła odpowiadające wydaniu, łatki i instrukcje budowania znajdziesz w
+[wydaniu runtime'u](../../releases/tag/runtime-0.2.0-ps5steam.36). Logowanie do Epic i GOG używa publicznych
+identyfikatorów launcherów, podobnie jak inne launchery społecznościowe. Dostawcy sklepów mogą zmienić lub zablokować dostęp.

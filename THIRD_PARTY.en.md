@@ -2,6 +2,11 @@
 
 [Polska wersja](THIRD_PARTY.md)
 
+For version 1.3.0, the app ZIP contains the launcher, Lapy helper, Home tile forwarder,
+and Wine host (`pw.bin`). Wine modules and game compatibility components are distributed in the
+[0.2.0-ps5steam.36 runtime release](../../releases/tag/runtime-0.2.0-ps5steam.36).
+That release is also the source reference for `pw.bin`.
+
 The notification ABI code in `src/main.c` is based on the `samples/hello_world/main.c` sample
 from [ps5-payload-sdk v0.44](https://github.com/ps5-payload-dev/sdk/tree/v0.44/samples/hello_world).
 Original sample: Copyright (C) 2023 John Törnblom, GPL-3.0-or-later.
@@ -138,6 +143,7 @@ with reference hashes in steam-protocol.lock.json. Their Node implementations
 remain reference/test tools, not part of the PS5 native runtime.
 
 miniz tinfl 3.1.0, Rich Geldreich and contributors, MIT: third_party/miniz/.
+Upstream source: [miniz 3.1.0](https://github.com/richgel999/miniz/tree/3.1.0).
 Unmodified upstream files are hashed in UPSTREAM.json; miniz_export.h is a
 small generated export macro header. Only inflate is compiled.
 
@@ -154,6 +160,9 @@ into the PS5 package.
 
 ### Compiled into the PS5 app
 
+- **stb_image 2.30** — [nothings/stb](https://github.com/nothings/stb/tree/013ac3beddff3dbffafd5177e7972067cd2b5083),
+  MIT or public domain (`third_party/stb/LICENSE`). `src/cover_image.c` compiles the vendored header with JPEG and
+  PNG support. The revision and file hashes are in `third_party/stb/UPSTREAM.json`.
 - **LZMA SDK 25.01** (Igor Pavlov, [ip7z/7zip](https://github.com/ip7z/7zip) revision
   `5e96a8279489832924056b1fa82f29d5837c9469`, archive SHA-256 `723adfb79067f4f6611a12228017f8528a617b23ec5e1b55273732f534015069`),
   public domain (file headers “Igor Pavlov : Public domain”; `License.txt` is the general 7-Zip notice).
@@ -177,19 +186,20 @@ into the PS5 package.
     `f410e67a0241b3e8edcdbcd2a9b285dfc4a412ed` (GPL-3.0-or-later, recipe moved into `scripts/native_app.py`)
     and PS5_VulkanTemplate `91179df7` `link-title.sh` (MIT);
   - Vulkan headers (Khronos Vulkan-Headers v1.4.354, SHA-256 `4ca3606e57728febf8aef097c9d7ba6c52385955bb4a6dc06fcf9fc3d76541de`), Apache-2.0 OR MIT.
-  The default build (without `--gpu`) contains nothing from this list. The sources of the three revisions are archived
-  locally by `radv_build.py` (GPL-3.0 source offer).
+  The release ZIP uses the GPU build and links libc++, libc++abi and libunwind from
+  [ps5-payload-sdk v0.44](https://github.com/ps5-payload-dev/sdk/tree/v0.44) under Apache-2.0 WITH LLVM-exception.
+  `radv_build.py` archives the pinned sources.
 - **Shaders and the SDF rasteriser** (`src/shaders/*.glsl`, `src/draw_cpu.c`, `src/draw_list.c`) — ported
   from PS5_VKHomebrewUI revision `2188642afbcc8d84d36149124f3d9e39dc1b1a05` (`draw_list.cpp`,
   `src/gfx/vk/shaders/batch.{vert,frag}`), GPL-3.0-or-later; distance functions after Inigo Quilez (MIT).
   No files are vendored. Shader build tool: glslang 14.0.0 (SHA-256 `80bbb916a23e94ea9cbfb1acb5d1a44a7e0c9613bcf5b5947c03f2273bdc92b0`,
   BSD-3-Clause/BSD-2-Clause/MIT/Apache-2.0/GPL-3.0-or-later WITH Bison-exception) — nothing is linked.
 - **SteamStub** (`src/steamstub.c`): 1.0 and 3.x (including start with TLS) — our own implementation based on public
-  facts about the format (`docs/research/STEAM_CLOUD_STEAMSTUB_GBE.md` §3), without Steamless code.
+  facts about the format, without Steamless code.
   **2.1 and 2.0 (x86)** — a port to C of the logic from Playden ([leolobato/playden-ps5](https://github.com/leolobato/playden-ps5),
   GPL-3.0, commit `41a52fcab0c5436c3777b189ad5d381a639b1b1c`, `src/runtime/steam_stub.cpp`: field detection from the start
-  function, XOR chains, XTEA of SteamDRMP.dll, field patterns, AES/XOR of the code, entry point and checksum zeroing), user
-  decision of 2026-11-01 (`docs/STEAMSTUB.md` §2.2). The test generators `wrap_v21`/`wrap_v20` in `tests/make_test_pe.py`
+  function, XOR chains, XTEA of SteamDRMP.dll, field patterns, AES/XOR of the code, entry point and checksum zeroing;
+  see `docs/STEAMSTUB.md` §2.2). The test generators `wrap_v21`/`wrap_v20` in `tests/make_test_pe.py`
   are modelled on Playden's `tests/steam_stub_fixture.h`. The same Playden file (`Inspect3`/`Apply`) is also the source of
   the 3.x convention “code size = SizeOfRawData” (stolen block + first size − 16 B of the section; `wrap_v3(whole_section=True)`). Playden reproduces the behaviour of Steamless (atom0s, CC BY-NC-ND 4.0);
   Steamless code was neither read nor taken over.
@@ -199,11 +209,42 @@ into the PS5 package.
   numbers from [SteamDatabase/Protobufs](https://github.com/SteamDatabase/Protobufs).
 - **psfwd tile format** — [heydemoura/ps5-forwarder-format](https://github.com/heydemoura/ps5-forwarder-format)
   `22e8762ad7dbd01e18bd8c0e95f86461fdf8aaf4`, GPL-3.0-or-later (`third_party/ps5-forwarder-format/`):
-  program template (`eboot.bin`, `sce_module/libc.prx`) copied byte for byte into the game tile, `launcher.elf`
-  (127.0.0.1:10199), SPEC v1 and JSON schema. `include/psfwd.h` + `src/psfwd.c` are compiled only by host tests;
-  tile writing in `src/psfwd_tile.c` is our own.
+  the app ships the rebuilt tile `eboot.bin` and `launcher.elf` from `src-upstream/` with patches 0001–0006,
+  plus the `sce_module/libc.prx` loader shim described above. The source and patch hashes are in
+  `third_party/ps5-forwarder-format/UPSTREAM.json`. The reference library is used in host tests.
+- **Lapy PS5 helper** — `lapy.elf` in the app ZIP uses the MIT-licensed helper listed in the historical notes below.
+  The upstream revision and the title-specific helper hash are in `third_party/prospero-win/UPSTREAM.json` under `build.lapy`.
+- **Windows helpers** — the launcher embeds its own GPL-3.0-or-later Steam2 and CEF helper DLLs.
+  Source and build details are in [pe_helpers/README.en.md](pe_helpers/README.en.md).
 
-### Game runtime (separate title `PPSA99995`, PS5Steam runtime package)
+### Game runtime 0.2.0-ps5steam.36 (in-title)
+
+The [runtime lock](third_party/prospero-win/UPSTREAM.json) records the inputs and patch hashes. See the release
+linked above for the source asset and the [runtime build instructions](docs/en/RUNTIME_BUILD.md) for the build recipes.
+`ps5steam-runtime.json` lists runtime files and their hashes. Runtime notices are under `LICENSES/`,
+`win/wine/share/wine/licenses/`, and the gbe_fork directory.
+
+| Component | Version or revision | License and source |
+| --- | --- | --- |
+| Wine host (`pw.bin`), helper (`pw_child.elf`), and PS5 integration | prospero-win v0.2.0, `644e32e400c555e340d507383398c5d21b39b0b0`, with the 0.2.0-ps5steam.36 patch series through 0106 | LGPL-2.1-or-later for [prospero-win](https://github.com/mpereiraesaa/prospero-win). The linked host is distributed under GPL-3.0 with [native app boilerplate](https://github.com/mpereiraesaa/ps5-native-app-boilerplate) `9c0b994a048521af6fb84c73ded364504fe250e9` and [PS5 payload SDK v0.42](https://github.com/ps5-payload-dev/sdk/tree/v0.42), both GPL-3.0-or-later. The PRX builder uses boilerplate `30597512539e7edfde079cbcaf4a626bc0a948c5`. |
+| Wine modules, fonts, locale data, and prefix template | Wine 11.17, `490f6d5dcbb2a5047345b8af88d114bbcaad69a8`, with upstream and fork patches | LGPL-2.1-or-later. [Wine source](https://gitlab.winehq.org/wine/wine) and the prospero-win patch series pin bundled code and data. See the bundled Wine notices below. |
+| RADV (`libvulkan.prx`) | [PS5_Mesa](https://github.com/mpereiraesaa/PS5_Mesa) `01d70579b8d410d6a482e36c6f184798ae4c83ad`, patched to `4c20a72f082a48d82351f227ae9f3a0c2a094ca1` | Mesa is primarily MIT. The resulting module is GPL-3.0, with [PS5_Vulkan](https://github.com/mpereiraesaa/PS5_Vulkan) `8aee3afb37bcfad06f0c7d263b901040f08ebbd0` and [PS5_PayloadSDK](https://github.com/mihawk-99/PS5_PayloadSDK) `95c08f27386fc698f6bbe21dde3030140a41d10b` (GPL-3.0-or-later). |
+| Mesa WGL/Zink | Mesa 26.2.0, [PS5_Mesa](https://github.com/leolobato/PS5_Mesa) `4778ff0a643eb7eb45d43c412d4d3d776444060c`, patched to `e80806494bab0843f9a3aa11a4a921bd23c8b489` | Primarily MIT. Mesa notices are in `LICENSES/mesa/`. The [llvm-mingw 20260922 UCRT toolchain](https://github.com/mstorsjo/llvm-mingw/releases/tag/20260922) provides LLVM runtime code (Apache-2.0 WITH LLVM-exception) and MinGW-w64 runtime code (component terms in `LICENSES/llvm-mingw/`). |
+| DXVK | 2.6.2-prospero3-ps5steam.2 and optional 3.1.1-ps5steam.1 | Zlib. [PS5 fork](https://github.com/mpereiraesaa/dxvk) `4228f2e06b410df7ea3f552f07c2fd7c9d368df6` plus seven patches. [DXVK 3.1.1](https://github.com/doitsujin/dxvk) `b1a1c99ab52b687cf950d62c88bc2fa316b41663` plus nineteen patches. See `components.dxvk` and `components.dxvk3` in the lock. |
+| VKD3D-Proton | 3.0.1-ps5steam.2 | LGPL-2.1-or-later, with MIT-licensed dxil-spirv and dxbc-spirv. [Source](https://github.com/HansKristian-Work/vkd3d-proton) at `3b10bd7a7ec6a7347e616cf8bea59333afec2255` plus the two patches in `components.vkd3d_proton`. |
+| OpenAL Soft | 1.25.2 for x86 and x64 | LGPL-2.1-or-later, with BSD-style PFFFT terms in `LICENSE-pffft`. [Source and binaries](https://github.com/kcat/openal-soft/releases/tag/1.25.2). |
+| FFmpeg, Wine Mono, Liberation fonts, gbe_fork | 8.1.3, 11.3.0, 2.1.5, release-2026_09_27 | FFmpeg LGPL-2.1-or-later, Wine Mono mixed licenses, Liberation OFL-1.1, gbe_fork LGPL-3.0-only. See the source links, license texts, and exact upstream revisions in the entries below. |
+| FreeType and native PS5 module support | FreeType 2.13.3 and SDK v0.42 | [FreeType](https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz) under the FreeType License. The module includes FreeType's copy of zlib (Zlib). PS5 modules use LLVM runtime pieces from the pinned SDK (Apache-2.0 WITH LLVM-exception). |
+| Runtime TLS and root certificates | GnuTLS 3.8.13, Nettle 3.10.2, Mozilla CA bundle 2026-09-25 | [GnuTLS](https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-3.8.13.tar.xz) is LGPL-2.1-or-later. Its bundled libtasn1 is LGPL-2.1-or-later, libunistring is LGPL-2.1-or-later with its Unicode tables under LGPL-3.0-or-later or GPL-2.0-or-later, and inih is BSD-3-Clause. [Nettle](https://ftp.gnu.org/gnu/nettle/nettle-3.10.2.tar.gz), including hogweed and mini-gmp, is used under LGPL-3.0-or-later. The [CA bundle](https://curl.se/ca/cacert-2026-09-25.pem) is MPL-2.0. |
+
+Wine's imported code and data use the terms in `LICENSES/wine/NOTICES.md` and `LICENSES/wine/libs/`.
+Those files cover Wine's bundled copies, including Capstone, FluidSynth, ICU, JPEG, JPEG XR, lcms2,
+OpenLDAP, mpg123, musl, libpng, SymCrypt, libtiff, Wine's internal vkd3d, libxml2, libxslt, zlib, and LLVM libraries.
+The pinned Wine tree and patches identify the source of those copies. FAudio uses the Zlib license. The rebuilt
+XAudio2 modules use FAudio 26.10 via Wine commit `c23103d8083872c75cd4f9a5d6`. Inherited modules can also carry
+the 26.09 import from the upstream Wine tree.
+
+### Historical runtime provenance (separate title `PPSA99995`)
 
 Built by `scripts/runtime_build.py` in Docker (images `ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac`);
 pins in `third_party/prospero-win/UPSTREAM.json`:
@@ -248,7 +289,7 @@ pins in `third_party/prospero-win/UPSTREAM.json`:
   (`tests/fixtures/steam_manifest/PROVENANCE.md`, `tests/fixtures/steam_chunk/PROVENANCE.json` with checksums);
   test data, not code.
 
-### Runtime `0.2.0-ps5steam.4` (built 2026-10-28, awaiting deployment; the console still has `.3`)
+### Historical runtime `0.2.0-ps5steam.4`
 
 Built by `scripts/runtime_build.py` (`title`, `wine-ps5`, `components`, `template-overlay`, `package`);
 pins in `third_party/prospero-win/UPSTREAM.json` (`fork`, `wine_ps5`, `components`), description: `docs/RUNTIME_04.md`.
@@ -341,7 +382,7 @@ pins in `third_party/prospero-win/UPSTREAM.json` (`fork`, `wine_ps5`, `component
   `tests/fixtures/libmspack/` (tests only). NVIDIA PhysX libraries are not included in the project: the app takes them from the
   installer that is in the user's game folder.
 
-## Night 2026-11-16/17: game fixes from Proton's community knowledge (PEERS C40)
+## Community game-fix data
 
 - **umu-protonfixes** ([Open-Wine-Components/umu-protonfixes](https://github.com/Open-Wine-Components/umu-protonfixes),
   `9466f1e`, **BSD-2-Clause**, Copyright (c) 2018, Chris Simons) — only the per-game fix **data** (`[debug] env` variable names

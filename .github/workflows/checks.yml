@@ -1,0 +1,21 @@
+name: Repository checks
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan tracked files for leaks
+        # The scanner's default mode only sees pending changes.
+        run: git ls-files -z | xargs -0 python3 scripts/leak_scan.py --
+      - name: Check documentation parity
+        run: python3 scripts/docs_parity.py
+      - name: Check translations
+        run: python3 scripts/i18n.py check
+      - name: Check module maps
+        run: python3 scripts/modules_map.py --check

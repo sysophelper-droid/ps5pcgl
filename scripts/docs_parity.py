@@ -25,6 +25,10 @@ ROOT = Path(__file__).resolve().parent.parent
 ALLOW = ROOT / 'scripts/docs_parity_allow.json'
 ROOT_PAIRS = ['PLAN', 'PROGRESS', 'THIRD_PARTY']
 README_PL, README_EN = 'README.pl.md', 'README.md'   # GitHub shows README.md: English first
+# Files GitHub shows by name (README, CHANGELOG, CONTRIBUTING, SECURITY): English X.md, Polish X.pl.md.
+GITHUB_NAMES = ['README', 'CHANGELOG', 'CONTRIBUTING', 'SECURITY']
+GITHUB_EN = {f'{n}.pl.md': f'{n}.md' for n in GITHUB_NAMES}   # Polish -> English
+GITHUB_PL = {en: pl for pl, en in GITHUB_EN.items()}
 FENCE = re.compile(r'^\s*(```+|~~~+)')
 HEADING = re.compile(r'^(#{1,6})\s+\S')
 SHA256 = re.compile(r'(?<![0-9a-fA-F])[0-9a-f]{64}(?![0-9a-fA-F])')
@@ -41,7 +45,7 @@ PATH_EXT = re.compile(r'\.(md|c|h|py|json|sh|txt|lang|patch|ts|js|mk|vdf|ini|con
 def pairs():
     """(pl, en) repository-relative paths; a missing side is None."""
     out = []
-    for pl, en in [(README_PL, README_EN)] + [(f'{n}.md', f'{n}.en.md') for n in ROOT_PAIRS]:
+    for pl, en in list(GITHUB_EN.items()) + [(f'{n}.md', f'{n}.en.md') for n in ROOT_PAIRS]:
         if (ROOT / pl).exists() or (ROOT / en).exists():
             out.append((pl if (ROOT / pl).exists() else None, en if (ROOT / en).exists() else None))
     docs, en_dir = ROOT / 'docs', ROOT / 'docs/en'
@@ -54,8 +58,8 @@ def pairs():
 
 def counterpart(path: str) -> str:
     """The other language's path of a canonical (Polish) or English repository-relative path."""
-    if path in (README_PL, README_EN):
-        return README_EN if path == README_PL else README_PL
+    if path in GITHUB_EN or path in GITHUB_PL:
+        return GITHUB_EN.get(path) or GITHUB_PL[path]
     if path.startswith('docs/en/'):
         return 'docs/' + path[len('docs/en/'):]
     if path.startswith('docs/'):
@@ -67,8 +71,8 @@ def counterpart(path: str) -> str:
 
 def canonical(path: str) -> str:
     """English path -> Polish path (identity for everything else)."""
-    if path == README_EN:
-        return README_PL
+    if path in GITHUB_PL:
+        return GITHUB_PL[path]
     if path.startswith('docs/en/'):
         return 'docs/' + path[len('docs/en/'):]
     if path.endswith('.en.md') and (ROOT / (path[:-len('.en.md')] + '.md')).exists():

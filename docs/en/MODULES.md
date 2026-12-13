@@ -8,7 +8,7 @@
 
 The "Tests" column lists the `tests/test_*.py` files that name the `.c` file (own `test_<module>*` first, at most 4, the rest as "+N more"); "Depends on" lists the project headers (without `.h`) pulled in with `#include "…"` (without the own header and without `third_party/`).
 
-Modules: 156.
+Modules: 159.
 
 ## Platform and core
 
@@ -21,16 +21,16 @@ Modules: 156.
 | [`src/input_ps5.c`](../../src/input_ps5.c) | DualSense input through scePad mapped to navigation buttons | `input_ps5.h` | diagnostics | `test_navigation` |
 | [`src/lan_paste.c`](../../src/lan_paste.c) | One-time LAN page for pasting a login code from a phone | `lan_paste.h` | i18n, memory_budget, net_platform | `test_lan_paste`, `test_epic_only_stack`, `test_gog_account`, `test_provider_contract` (+1 more) |
 | [`src/lapy_client.c`](../../src/lapy_client.c) | Lapy elevation client (elfldr one-shot helper over local TCP) | `lapy_client.h` | diagnostics, memory_budget, net_platform, runtime_prospero | `test_lapy_client`, `test_epic_only_stack`, `test_game_launch`, `test_ps5_build` (+1 more) |
-| [`src/main.c`](../../src/main.c) | Payload entry point: start-up order, stores, workers and the frame loop | — | app_paths, build_info, diagnostics, download_manager, i18n_store, input_keyboard, lapy_client, memory_budget, net_platform, psfwd_tile, runtime_launch, runtime_prospero, ui_bridge, video_ps5 | `test_main_startup`, `test_diagnostics`, `test_docs_parity`, `test_draw_vk` (+3 more) |
-| [`src/memory_budget.c`](../../src/memory_budget.c) | Managed memory budget (64-512 MiB) for large mapped buffers | `memory_budget.h` | diagnostics | `test_app_paths`, `test_cef_proxy`, `test_contract`, `test_cover_cache` (+75 more) |
+| [`src/main.c`](../../src/main.c) | Payload entry point: start-up order, stores, workers and the frame loop | — | app_paths, app_version, build_info, diagnostics, download_manager, i18n_store, input_keyboard, lapy_client, memory_budget, net_platform, psfwd_tile, runtime_launch, runtime_prospero, ui_bridge, video_ps5 | `test_main_startup`, `test_diagnostics`, `test_docs_parity`, `test_draw_vk` (+3 more) |
+| [`src/memory_budget.c`](../../src/memory_budget.c) | Managed memory budget (64-512 MiB) for large mapped buffers | `memory_budget.h` | diagnostics | `test_app_paths`, `test_app_update`, `test_cef_proxy`, `test_contract` (+77 more) |
 | [`src/native_lifecycle.c`](../../src/native_lifecycle.c) | Native app exit through the shell (sceSystemServiceLoadExec) | — | app_paths, build_info, diagnostics, memory_budget | `test_draw_vk` |
-| [`src/net_platform.c`](../../src/net_platform.c) | Native libSceNet sockets, nonblocking IO and DNS | `net_platform.h` | — | `test_contract`, `test_cover_choice`, `test_download_manager`, `test_entropy` (+28 more) |
+| [`src/net_platform.c`](../../src/net_platform.c) | Native libSceNet sockets, nonblocking IO and DNS | `net_platform.h` | — | `test_contract`, `test_cover_choice`, `test_download_manager`, `test_entropy` (+29 more) |
 | [`src/network_client.c`](../../src/network_client.c) | UI to backend adapter and worker threads (catalog, covers, accounts) | `network_client.h` | app_paths, contract, cover_cache, cover_choice, diagnostics, library_index, library_merge, memory_budget, net_platform, network_config, pairing_store, provider, settings_store, sgdb_match, steam_artwork, steam_backend, steam_native, steamgriddb | `test_contract`, `test_download_manager`, `test_epic_account`, `test_gog_account` (+6 more) |
 | [`src/performance.c`](../../src/performance.c) | Performance histograms and clock helpers (p95, max) | `performance.h` | — | `test_performance`, `test_contract`, `test_cover_image`, `test_download_manager` (+9 more) |
 | [`src/performance_probe.c`](../../src/performance_probe.c) | Synthetic library index performance worker (diagnostics only) | — | diagnostics, library_index, memory_budget, performance | — |
 | [`src/qr_code.c`](../../src/qr_code.c) | Local QR code generation for sign-in URIs | `qr_code.h` | — | `test_contract`, `test_download_manager`, `test_epic_account`, `test_gog_account` (+8 more) |
-| [`src/steam_transport.c`](../../src/steam_transport.c) | TLS and WebSocket transport over pinned public CAs | `steam_transport.h` | memory_budget, net_platform, steam_roots | `test_steam_transport`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+14 more) |
-| [`src/tls_platform.c`](../../src/tls_platform.c) | Mbed TLS platform hooks: UTC time and entropy | — | net_platform | `test_contract`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+21 more) |
+| [`src/steam_transport.c`](../../src/steam_transport.c) | TLS and WebSocket transport over pinned public CAs | `steam_transport.h` | memory_budget, net_platform, steam_roots | `test_steam_transport`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+15 more) |
+| [`src/tls_platform.c`](../../src/tls_platform.c) | Mbed TLS platform hooks: UTC time and entropy | — | net_platform | `test_contract`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+22 more) |
 | [`src/video_layout.c`](../../src/video_layout.c) | VideoOut tiled surface layout (from SDL_ps5tilemap) | `video_layout.h` | — | `test_renderer` |
 | [`src/video_ps5.c`](../../src/video_ps5.c) | VideoOut set-up and the frame loop: input, navigation, shell, draw | `video_ps5.h` | app_paths, app_shell, build_info, diagnostics, download_manager, epic_account, game_launch, game_meta, gog_account, i18n_store, input_keyboard, input_ps5, local_library, memory_budget, network_client, performance, renderer, settings_store, ui_bridge, ui_render, ui_screens, ui_sound, video_layout | `test_epic_only_stack`, `test_gog_only_stack`, `test_ps5_build`, `test_ui_render` |
 
@@ -38,7 +38,7 @@ Modules: 156.
 
 | Module | Purpose | Header | Depends on (project headers) | Tests |
 |---|---|---|---|---|
-| [`src/app_paths.c`](../../src/app_paths.c) | Console paths and the private root, migration to /data and the rebrand move | `app_paths.h` | diagnostics, game_id, memory_budget | `test_app_paths`, `test_contract`, `test_d3dx_native`, `test_download_manager` (+33 more) |
+| [`src/app_paths.c`](../../src/app_paths.c) | Console paths and the private root, migration to /data and the rebrand move | `app_paths.h` | diagnostics, game_id, memory_budget | `test_app_paths`, `test_app_update`, `test_contract`, `test_d3dx_native` (+35 more) |
 | [`src/pairing_store.c`](../../src/pairing_store.c) | Pairing token store and durable logout intent (legacy service) | `pairing_store.h` | app_paths, settings_store | `test_contract`, `test_download_manager`, `test_epic_account`, `test_gog_account` (+6 more) |
 | [`src/private_store.c`](../../src/private_store.c) | Atomic, read-back verified files in the private root (no links) | `private_store.h` | app_paths, settings_store | `test_cover_cache`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+22 more) |
 | [`src/session_store.c`](../../src/session_store.c) | Per-provider AES-256-GCM encrypted session store | `session_store.h` | game_id, net_platform, private_store | `test_download_manager`, `test_epic_account`, `test_epic_auth`, `test_gog_account` (+5 more) |
@@ -73,7 +73,7 @@ Modules: 156.
 | [`src/steam_session_store.c`](../../src/steam_session_store.c) | Steam refresh token on the per-provider session store | `steam_session_store.h` | game_id, session_store | `test_native_adapter`, `test_native_session_store`, `test_provider_contract`, `test_steam_session` |
 | [`src/steam_store.c`](../../src/steam_store.c) | Public Steam store client: search and short descriptions | `steam_store.h` | game_id, gog_json, html_text, i18n, memory_budget, steam_transport | `test_steam_store`, `test_epic_only_stack`, `test_local_meta`, `test_local_only_stack` |
 | [`src/steam_vdf.c`](../../src/steam_vdf.c) | Steam VDF/KeyValues parser (app names, oslist) | `steam_vdf.h` | — | `test_cover_choice`, `test_download_manager`, `test_epic_account`, `test_epic_only_stack` (+15 more) |
-| [`src/steam_wire.c`](../../src/steam_wire.c) | Minimal protobuf writer and reader | `steam_wire.h` | — | `test_steam_wire`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+36 more) |
+| [`src/steam_wire.c`](../../src/steam_wire.c) | Minimal protobuf writer and reader | `steam_wire.h` | — | `test_steam_wire`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+37 more) |
 
 ## Epic Games
 
@@ -140,8 +140,10 @@ Modules: 156.
 
 | Module | Purpose | Header | Depends on (project headers) | Tests |
 |---|---|---|---|---|
+| [`src/app_update.c`](../../src/app_update.c) | App self-update from GitHub releases: check, download, journaled swap of the app folder, rollback | `app_update.h` | app_paths, app_version, memory_budget, release_fetch, runtime_prospero | `test_app_update` |
 | [`src/download_manager.c`](../../src/download_manager.c) | Persistent download queue, download thread, chunk pipeline and Steam Cloud hooks | `download_manager.h` | diagnostics, epic_cloud, epic_install, epic_launch, epic_library, game_data, game_id, gog_cdn, gog_cloud, gog_install, gog_launch, gog_library, i18n, install_store, local_manage, memory_budget, net_platform, private_store, steam_cdn, steam_depot, steam_transport, steam_vdf, steamworks_layer | `test_download_manager`, `test_epic_install`, `test_gog_cloud`, `test_gog_install` (+1 more) |
 | [`src/install_store.c`](../../src/install_store.c) | Install store: per-game record, journal, verification, updates, moves | `install_store.h` | diagnostics, game_id, i18n, memory_budget | `test_install_store`, `test_download_manager`, `test_epic_only_stack`, `test_epic_overlay` (+4 more) |
+| [`src/release_fetch.c`](../../src/release_fetch.c) | GitHub release assets: HTTPS GET with redirects, resumable SHA-256 checked download, confined zip extraction | `release_fetch.h` | app_paths, memory_budget, net_platform, runtime_prospero, steam_transport | `test_runtime_fetch` |
 | [`src/storage_targets.c`](../../src/storage_targets.c) | Install targets: /data and USB exFAT drives with free space | `storage_targets.h` | app_paths, diagnostics, i18n | `test_storage_targets`, `test_download_manager`, `test_epic_manifest`, `test_epic_only_stack` (+11 more) |
 
 ## Game launch and runtime
@@ -167,8 +169,9 @@ Modules: 156.
 | [`src/psfwd_tile.c`](../../src/psfwd_tile.c) | PS5 Forwarder Format Home tiles per game and launcher-payload client | `psfwd_tile.h` | app_paths, diagnostics, game_id, memory_budget, runtime_prospero, tile_remover_elf | `test_psfwd_tile`, `test_psfwd_tile_removal`, `test_epic_only_stack`, `test_game_launch` (+1 more) |
 | [`src/redist_install.c`](../../src/redist_install.c) | Redistributables of install scripts installed into the prefix without their installers | `redist_install.h` | burn_bundle, memory_budget, msi_package, physx_redist, runtime_prospero, steam_vdf | `test_epic_only_stack`, `test_game_launch`, `test_msi_package` |
 | [`src/redist_pool.c`](../../src/redist_pool.c) | Shared pool of Visual C++/MFC and PhysX redistributable DLLs | `redist_pool.h` | — | `test_epic_only_stack`, `test_game_launch`, `test_runtime19_app`, `test_vc_redist` |
+| [`src/runtime_fetch.c`](../../src/runtime_fetch.c) | Private Wine runtime from a GitHub release: status, pinned download, staged extract, verify, atomic install | `runtime_fetch.h` | app_paths, diagnostics, memory_budget, net_platform, runtime_pin_data, runtime_prospero | `test_runtime_fetch` |
 | [`src/runtime_launch.c`](../../src/runtime_launch.c) | Wine host via LoadExec or legacy title, launch journal and session recovery | `runtime_launch.h` | app_paths, diagnostics, game_id, lapy_client, memory_budget, psfwd_tile, runtime_prospero | `test_runtime_launch`, `test_epic_only_stack`, `test_game_launch`, `test_gog_only_stack` (+3 more) |
-| [`src/runtime_prospero.c`](../../src/runtime_prospero.c) | prospero-win integration: profile/preset generator, manifest check, prefix copy | `runtime_prospero.h` | app_paths, diagnostics, game_id, memory_budget | `test_runtime_prospero`, `test_epic_only_stack`, `test_game_fixes`, `test_game_launch` (+15 more) |
+| [`src/runtime_prospero.c`](../../src/runtime_prospero.c) | prospero-win integration: profile/preset generator, manifest check, prefix copy | `runtime_prospero.h` | app_paths, diagnostics, game_id, memory_budget | `test_runtime_prospero`, `test_app_update`, `test_epic_only_stack`, `test_game_fixes` (+17 more) |
 | [`src/session_reason.c`](../../src/session_reason.c) | Reason of a finished game session from the prospero-win session log | `session_reason.h` | app_paths, game_id, memory_budget, runtime_launch, runtime_prospero | `test_session_reason`, `test_epic_only_stack`, `test_game_launch`, `test_runtime19_app` |
 | [`src/session_state.c`](../../src/session_state.c) | Parser of the runtime title's session state file | `session_state.h` | session_reason | `test_epic_only_stack`, `test_game_launch`, `test_runtime19_app` |
 | [`src/smp_client.c`](../../src/smp_client.c) | ShadowMountPlus local API client (Home tile registration) | `smp_client.h` | app_paths, diagnostics, memory_budget, runtime_prospero | `test_smp_client`, `test_epic_only_stack`, `test_game_launch`, `test_ps5_build` (+1 more) |
@@ -216,7 +219,7 @@ Modules: 156.
 | [`src/mspack_mszipd.c`](../../src/mspack_mszipd.c) | Translation unit for the vendored libmspack mszipd.c (MSZIP) | — | — | `test_d3dx_native`, `test_epic_only_stack`, `test_game_launch`, `test_msi_package` (+2 more) |
 | [`src/mspack_qtmd.c`](../../src/mspack_qtmd.c) | Translation unit for the vendored libmspack qtmd.c (Quantum) | — | — | `test_d3dx_native`, `test_epic_only_stack`, `test_game_launch`, `test_msi_package` (+2 more) |
 | [`src/mspack_system.c`](../../src/mspack_system.c) | Translation unit for the vendored libmspack system.c | — | — | `test_d3dx_native`, `test_epic_only_stack`, `test_game_launch`, `test_msi_package` (+2 more) |
-| [`src/steam_inflate.c`](../../src/steam_inflate.c) | miniz gunzip/inflate wrapper | `steam_inflate.h` | steam_transport, steam_wire | `test_download_manager`, `test_epic_chunk`, `test_epic_cloud`, `test_epic_manifest` (+12 more) |
+| [`src/steam_inflate.c`](../../src/steam_inflate.c) | miniz gunzip/inflate wrapper | `steam_inflate.h` | steam_transport, steam_wire | `test_download_manager`, `test_epic_chunk`, `test_epic_cloud`, `test_epic_manifest` (+13 more) |
 | [`src/steam_lzma.c`](../../src/steam_lzma.c) | Vendored LZMA decoder for Steam VZa depot chunks | `steam_lzma.h` | memory_budget | `test_download_manager`, `test_epic_overlay`, `test_gog_launch`, `test_steam_cdn` (+1 more) |
 | [`src/steam_zstd.c`](../../src/steam_zstd.c) | Vendored zstd decompressor for Steam VSZa depot chunks | `steam_zstd.h` | memory_budget | `test_download_manager`, `test_epic_overlay`, `test_gog_launch`, `test_steam_cdn` (+1 more) |
 
