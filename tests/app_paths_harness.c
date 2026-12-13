@@ -34,7 +34,7 @@ int main(int argc,char **argv)
         app_paths_set_roots_for_test(argv[2],argv[3],NULL,argv[4],NULL);
         if(app_paths_init(1,NULL)<0)return 3;
         app_paths_fail_at_for_test((unsigned)atoi(argv[5]),EIO);
-        int rc=app_paths_select_runtime(argc>6?NULL:"0.2.0-ps5steam.35"),error=errno;
+        int rc=app_paths_select_runtime(argc>6?NULL:"0.2.0-ps5steam.36"),error=errno;
         char path[APP_PATHS_MAX];int blocked=app_paths_build(APP_PATH_PW_PREFIX,220,NULL,path,sizeof(path));
         MemoryStats m;memory_stats(&m);
         printf("{\"rc\":%d,\"errno\":%d,\"blocked\":%d,\"prefix\":\"%s\",\"managed_end\":%llu}\n",
@@ -102,7 +102,7 @@ int main(int argc,char **argv)
             "games","game","runtime_app","pw_profiles","pw_profile","pw_list","pw_input","pw_prefixes","pw_prefix","pw_logs","homebrew","gbe","local","pw_base","pw_redist","pw_state","runtime_private"};
         printf("{");
         for(int i=0;i<APP_PATH_COUNT;++i) {
-            char out[APP_PATHS_MAX];const char *arg=i==APP_PATH_RUNTIME_PRIVATE?"0.2.0-ps5steam.35":i==APP_PATH_TEMPLATE?"0.2.0-ps5steam1":i==APP_PATH_GAMES||i==APP_PATH_GAME?"/mnt/usb0":NULL;
+            char out[APP_PATHS_MAX];const char *arg=i==APP_PATH_RUNTIME_PRIVATE?"0.2.0-ps5steam.36":i==APP_PATH_TEMPLATE?"0.2.0-ps5steam1":i==APP_PATH_GAMES||i==APP_PATH_GAME?"/mnt/usb0":NULL;
             int rc=app_paths_build((AppPath)i,220,arg,out,sizeof(out));
             printf("%s\"%s\":\"%s\"",i?",":"",names[i],rc?"<error>":out);
         }

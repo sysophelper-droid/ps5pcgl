@@ -61,6 +61,7 @@ int download_prepare_root(int data_granted, AppPathsReport *report)
     if (app_paths_mkdirs(app_paths_private_root(), 0700) && errno != EEXIST) return -1;
     return result;
 }
+void native_exit_home(void) { puts("native_exit_home"); exit(0); }   /* fork 0106: home=1 closes the app before the UI */
 void ui_bridge_net_set_return(int from_runtime, const char *session, int has_exit, int exit_code)
 {
     if (!from_runtime) exit(21);

@@ -1572,7 +1572,7 @@ class GameLaunchTests(unittest.TestCase):
         self.assertEqual((q['graphics'], q['ddraw'], q['overrides'] & 24), (3, 1, 24), back)
 
     def private_runtime(self):
-        version = '0.2.0-ps5steam.35'
+        version = '0.2.0-ps5steam.36'
         old = self.runtime(version=version)
         rt = self.work / 'data/ps5steam-runtime' / ('pw-' + version)
         old.rename(rt)
@@ -1594,7 +1594,7 @@ class GameLaunchTests(unittest.TestCase):
         new = self.private / 'prospero'
         for origin, target in [(0, 'return=PPSA99587'), (1, 'exit=1')]:
             r = self.run_launch('start', origin=origin)
-            self.assertEqual(r['prepare']['version'], '0.2.0-ps5steam.35', r)
+            self.assertEqual(r['prepare']['version'], '0.2.0-ps5steam.36', r)
             self.assertEqual((r['start']['method'], r['start']['error'], r['launches']), (4, E['REFUSED'], 1))
             self.assertEqual(r['argv'].split(), ['profile=steam-220', 'session=' + r['start']['session'], target,
                                                 'runtime=/data/ps5pcgamelauncher-runtime/' + rt.name])

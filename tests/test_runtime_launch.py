@@ -83,7 +83,7 @@ class RuntimeLaunchTests(unittest.TestCase):
         self.assertEqual(out,['1','1','0','0','0','0','0'])
 
     def test_loadexec_journals_before_exec_and_every_return_is_failure(self):
-        folder='/data/ps5pcgamelauncher-runtime/pw-0.2.0-ps5steam.35'
+        folder='/data/ps5pcgamelauncher-runtime/pw-0.2.0-ps5steam.36'
         for origin,word,code in [(0,'return=PPSA99587',0x80020001),(1,'exit=1',0)]:
             r=self.start((2<<28)|7,origin,'--dir='+folder,'--no-user','--exec='+str(code))
             self.assertEqual((r['rc'],r['method'],r['accepted'],r['queued'],r['before_exec']),(-1,4,0,0,1))
@@ -184,6 +184,10 @@ class RuntimeLaunchTests(unittest.TestCase):
         self.assertEqual((r['has_exit'],r['exit']),(1,-1073741819))
         r=self.h('returnargs',f'session={S}','exit=0');self.assertEqual((r['rc'],r['session'],r['has_exit']),(0,'',0))
         r=self.h('returnargs','from=prospero-win','exit=1x');self.assertEqual(r['has_exit'],0)
+        # Fork 0106: a game a Home tile started comes back with home=1 only to close the app; without from= it means nothing.
+        r=self.h('returnargs','from=prospero-win',f'session={S}','exit=unknown','reason=wine-exit','home=1')
+        self.assertEqual((r['rc'],r['session'],r['home']),(1,S,1))
+        r=self.h('returnargs','home=1');self.assertEqual((r['rc'],r['home']),(0,0))
 
     def classify(self,text,appid=220,not_before=1700000000):
         p=self.work/'log';p.write_bytes(text.encode() if isinstance(text,str) else text)

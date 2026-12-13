@@ -198,6 +198,7 @@ int runtime_launch_parse_return(int argc,char *const *argv,RuntimeReturnArgs *ou
         const char *w=argv[i];
         if(!w) continue;
         if(!strcmp(w,"from=prospero-win")) out->from_runtime=1;
+        else if(!strcmp(w,"home=1")) out->home=1;
         else if(!strncmp(w,"session=",8)&&session_valid(w+8)) memcpy(out->session,w+8,37);
         else if(!strncmp(w,"exit=",5)) {
             const char *v=w+5;char *end=NULL;
@@ -206,7 +207,7 @@ int runtime_launch_parse_return(int argc,char *const *argv,RuntimeReturnArgs *ou
             if(*v&&end&&!*end&&code>=-2147483647L&&code<=2147483647L){out->has_exit=1;out->exit_code=(int)code;}
         }
     }
-    if(!out->from_runtime) {out->session[0]=0;out->has_exit=0;}
+    if(!out->from_runtime) {out->session[0]=0;out->has_exit=0;out->home=0;}
     return out->from_runtime;
 }
 

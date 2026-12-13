@@ -81,7 +81,8 @@ typedef struct {uint32_t appid;int exit_after_game;} RuntimeAppArgs;
 /* "--launch steam:<appid> [--exit-after-game]" (psfwd tile). 1 launch asked,
  * 0 none, -1 malformed --launch. Other words are ignored. */
 int runtime_launch_parse_app_args(int argc,char *const *argv,RuntimeAppArgs *out);
-typedef struct {int from_runtime;char session[37];int has_exit;int exit_code;} RuntimeReturnArgs;
+/* home: a game a Home tile started came back only to close the app (host in PPSA99587, fork 0106). */
+typedef struct {int from_runtime;char session[37];int has_exit;int exit_code;int home;} RuntimeReturnArgs;
 /* "from=prospero-win session=<uuid> exit=<n|unknown>" (patched runtime). 1 when from=prospero-win. */
 int runtime_launch_parse_return(int argc,char *const *argv,RuntimeReturnArgs *out);
 

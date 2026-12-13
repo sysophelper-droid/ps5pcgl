@@ -58,6 +58,9 @@ int sceKernelSendNotificationRequest(int, notification_request *, size_t, int);
 #if defined(PS5PCGL_LOADEXEC_PROBE) && PS5PCGL_LOADEXEC_PROBE
 void native_loadexec_probe(int argc, char **argv);
 #endif
+#if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
+void native_exit_home(void);
+#endif
 static int prepare_data_root(int argc, char **argv)
 {
     int granted = 0;
@@ -84,8 +87,14 @@ static int prepare_data_root(int argc, char **argv)
 #endif
     RuntimeReturnArgs back;
     memset(&back, 0, sizeof(back));
-    if (runtime_launch_parse_return(argc, argv, &back) == 1)
+    if (runtime_launch_parse_return(argc, argv, &back) == 1) {
+        /* A game a Home tile started (fork 0106): close at once, as the old separate runtime title left the app closed;
+         * the journal still says LAUNCHED, so the next start reads the session's log (runtime_launch_recover). */
+#if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
+        if (back.home) {diag_emit(DIAG_RUNTIME_STAGE, 605, 0); native_exit_home();}
+#endif
         ui_bridge_net_set_return(back.from_runtime, back.session, back.has_exit, back.exit_code);
+    }
     memset(&back, 0, sizeof(back));
     RuntimeAppArgs launch;
     memset(&launch, 0, sizeof(launch));

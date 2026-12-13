@@ -1115,14 +1115,14 @@ class RuntimeProsperoTests(unittest.TestCase):
         (d/'ps5steam-runtime.json').write_text(manifest(files,version,caps))
         return d,files
     def test_private_package_requires_pinned_version_and_regular_ntdll(self):
-        d,files=self.runtime_dir(version='0.2.0-ps5steam.35')
+        d,files=self.runtime_dir(version='0.2.0-ps5steam.36')
         doc=d/'ps5steam-runtime.json'
         self.assertEqual(self.h('check',d,4)['status'],0)
         doc.write_text(manifest(files,'0.2.0-ps5steam.33'))
         self.assertEqual(self.h('check',d,4)['status'],2)
         self.assertEqual(self.h('check',d,0)['status'],0)
         dll=d/'win/wine/lib/wine/x86_64-unix/ntdll.prx'
-        doc.write_text(manifest({},'0.2.0-ps5steam.35'))
+        doc.write_text(manifest({},'0.2.0-ps5steam.36'))
         dll.unlink()
         self.assertEqual(self.h('check',d,4)['status'],3)
         dll.symlink_to(d/'eboot.bin')

@@ -311,7 +311,7 @@ int runtime_profiles_sync(const uint32_t *appids,size_t count,uint32_t caps,Runt
 
 /* ---- installed runtime ------------------------------------------------------ */
 #ifndef PS5PCGL_PRIVATE_RUNTIME_VERSION
-#define PS5PCGL_PRIVATE_RUNTIME_VERSION "0.2.0-ps5steam.35"
+#define PS5PCGL_PRIVATE_RUNTIME_VERSION "0.2.0-ps5steam.36"
 #endif
 #define RUNTIME_MANIFEST_NAME "ps5steam-runtime.json"
 #define RUNTIME_TEMPLATE_MANIFEST "template.json"

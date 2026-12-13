@@ -56,6 +56,15 @@ void native_loadexec_probe(int argc,char **argv){
 }
 #endif
 
+/* Back from a game a Home tile started (home=1): leave to the Home screen before the UI starts. */
+void native_exit_home(void)
+{
+    usleep(200000);   /* the diagnostics datagram leaves first */
+    (void)sceSystemServiceLoadExec("exit", NULL);
+    for (;;)
+        sleep(1);
+}
+
 /* Native folder apps must ask the shell to close them. Returning through the
  * platform CRT is reported as a crash in this launch context. */
 void catchReturnFromMain(int status)

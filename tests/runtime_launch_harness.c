@@ -131,7 +131,7 @@ int main(int argc,char **argv)
     }
     if(!strcmp(c,"returnargs")) {
         RuntimeReturnArgs a;int rc=runtime_launch_parse_return(argc-2,argv+2,&a);
-        printf("{\"rc\":%d,\"from\":%d,\"session\":\"%s\",\"has_exit\":%d,\"exit\":%d}\n",rc,a.from_runtime,a.session,a.has_exit,a.exit_code);return 0;
+        printf("{\"rc\":%d,\"from\":%d,\"session\":\"%s\",\"has_exit\":%d,\"exit\":%d,\"home\":%d}\n",rc,a.from_runtime,a.session,a.has_exit,a.exit_code,a.home);return 0;
     }
     if(!strcmp(c,"classify")&&argc>=5) {
         char *doc=NULL;size_t n=0;if(runtime_read_file(argv[2],1<<24,&doc,&n)) return 3;

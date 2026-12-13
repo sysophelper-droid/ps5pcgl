@@ -112,9 +112,12 @@ class MainStartupTests(unittest.TestCase):
                 self.assertLess(r['prepare_step'], r['launch_step'])
                 self.assertLess(r['launch_step'], r['video_step'])
                 self.assertEqual((r['launch_appid'], r['launch_exit'], r['launch_bad']), (220, 1, 0))
-                r, *_ = self.run_startup(flavour, 'ok', '--launch=steam:4294967295')
-                self.assertEqual((r['launch_appid'], r['launch_exit']), (4294967295, 0))
-        for args in [['--launch', 'steam:0'], ['--launch', 'steam:0220'], ['--launch', 'epic:5'], ['--launch']]:
+                # 2026-12-13: any provider's <key>:<local id>; a Steam id keeps the provider bits clear.
+                r, *_ = self.run_startup(flavour, 'ok', '--launch=steam:268435455')
+                self.assertEqual((r['launch_appid'], r['launch_exit']), (268435455, 0))
+                r, *_ = self.run_startup(flavour, 'ok', '--launch', 'epic:5', '--exit-after-game')
+                self.assertEqual((r['launch_appid'], r['launch_exit']), ((1 << 28) | 5, 1))
+        for args in [['--launch', 'steam:0'], ['--launch', 'steam:0220'], ['--launch', 'steam:4294967295'], ['--launch', 'xbox:5'], ['--launch']]:
             with self.subTest(args=args):
                 r, *_ = self.run_startup('payload', 'ok', *args)
                 self.assertEqual((r['launch_step'], r['launch_bad']), (-1, 1))

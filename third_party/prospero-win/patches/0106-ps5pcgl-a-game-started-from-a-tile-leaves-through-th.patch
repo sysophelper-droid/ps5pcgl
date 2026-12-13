@@ -1,0 +1,66 @@
+From 71cc025dde607e55e967db9ff39085f15a814a1d Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 13 Dec 2026 01:47:30 +0100
+Subject: [PATCH] ps5pcgl: a game started from a tile leaves through the
+ launcher
+
+Ending the in-title host (pw.bin of PPSA99587) to the Home screen from
+pw.bin - LoadExec("exit"), also after sceSystemServiceKillApp (0105) -
+left the title refusing every later start from a game tile with
+0x80940033 until the console restarted (FW 13.60).
+
+Return to /app0/eboot.bin instead with the usual return words plus
+home=1; the launcher closes the title the way it always has
+(LoadExec("exit") from eboot.bin) and reads the session from its
+journal at the next start. exit_to_home stays the fallback when the
+return is refused. In-title builds only.
+---
+ native/wine64_main.c | 30 ++++++++++++++++++++++++++++++
+ 1 file changed, 30 insertions(+)
+
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 4856209..71b9d4e 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1523,8 +1523,38 @@ static void leave_game(const char *reason)
+         return;
+     }
+     if (launch.exit_after) {
++#if PW_IN_TITLE
++        /* A game a Home tile started: back through the launcher, which closes the title the way it always has
++         * (LoadExec("exit") from eboot.bin). Ending the title from pw.bin (LoadExec("exit"), also after
++         * sceSystemServiceKillApp, 0105) left PPSA99587 refusing every later tile start with 0x80940033 until the
++         * console restarted (FW 13.60, 2026-12-13). The launcher sees home=1 and leaves at once; the session's
++         * outcome is read from the journal at its next start. */
++        {
++            static char storage[192];
++            static PwWineLaunch back;
++            char *words[PW_WINE_LAUNCH_RETURN_ARGS + 2];
++            back = launch;
++            snprintf(back.return_title, sizeof(back.return_title), "%s", PW_TITLE_ID);
++            size_t count = pw_wine_launch_return_argv(&back, reason, storage, sizeof(storage), words,
++                                                      PW_WINE_LAUNCH_RETURN_ARGS);
++            int rc = -1;
++            PS5LOG_LOG("PW_WINE64 leave to=home via=launcher reason=%s words=%u", reason, (unsigned)count);
++            pw_diagnostics_close(reason);
++            if (count) {
++                words[count++] = (char *)"home=1";
++                words[count] = NULL;
++                rc = sceSystemServiceLoadExec("/app0/eboot.bin", words);
++            }
++            for (unsigned waited = 0; rc == 0 && waited < PW_WINE64_RETURN_WAIT_MS; waited += PW_WINE64_RETURN_POLL_MS)
++                usleep(PW_WINE64_RETURN_POLL_MS * 1000u);
++            pw_diagnostics_resume();
++            PS5LOG_LOG("PW_WINE64 leave via=launcher refused rc=0x%08x, closing to home", (unsigned)rc);
++            pw_diagnostics_close(reason);
++        }
++#else
+         PS5LOG_LOG("PW_WINE64 leave to=home reason=%s", reason);
+         pw_diagnostics_close(reason);
++#endif
+         exit_to_home();
+         return;
+     }
+-- 
+2.55.0
+

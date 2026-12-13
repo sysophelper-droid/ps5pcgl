@@ -70,7 +70,7 @@ class AppPathsTests(unittest.TestCase):
         self.assertEqual(paths['template'],str(w/'data-runtime/runtime/template/0.2.0-ps5steam1'))
         self.assertEqual(paths['game'],'/mnt/usb0/ps5pcgamelauncher/games/steam-220')
         self.assertEqual(paths['games'],'/mnt/usb0/ps5pcgamelauncher/games')
-        self.assertEqual(paths['runtime_private'],str(w/'data-runtime/pw-0.2.0-ps5steam.35'))
+        self.assertEqual(paths['runtime_private'],str(w/'data-runtime/pw-0.2.0-ps5steam.36'))
         self.assertEqual(paths['runtime_app'],str(w/'homebrew/PPSA99995'))
         self.assertEqual(paths['pw_profile'],str(w/'pw/profiles/steam-220.profile'))
         self.assertEqual(paths['pw_list'],str(w/'pw/profiles/profiles.lst'))
