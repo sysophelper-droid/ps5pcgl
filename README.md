@@ -43,8 +43,9 @@ bought and contains no tools for that.
 
 1. Download `PPSA99587-<version>.zip` from [Releases](../../releases).
 2. Unpack it and copy the `PPSA99587/` folder to `/data/homebrew/` on the console (FTP or a file manager).
-3. Start **PS5 PC Game Launcher** from the Home screen. On first start, follow the prompt to download the runtime.
-   Once it is installed, sign in to a store or choose a local game.
+3. Start **PS5 PC Game Launcher** from the Home screen and sign in to a store or choose a local game.
+4. Download the runtime (about 374 MB) from **Settings → Runtime → Download runtime**, or confirm the prompt the first time
+   you press **Play**. After the download the app asks you to restart it once.
 
 The app ZIP includes the Wine host (`pw.bin`). The app downloads the remaining files from the
 [runtime release](../../releases/tag/runtime-0.2.0-ps5steam.36) and checks the download against the SHA-256 pinned

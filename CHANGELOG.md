@@ -2,9 +2,9 @@
 
 [Wersja polska](CHANGELOG.pl.md)
 
-## 1.3.0 (unreleased)
+## 1.3.0 (2026-12-13)
 
-- First public release. On first start, the app downloads Wine runtime 0.2.0-ps5steam.36 from GitHub Releases and verifies it against the SHA-256 pinned in the app build.
+- First public release. The app downloads Wine runtime 0.2.0-ps5steam.36 from GitHub Releases (Settings → Runtime, or when you first press Play), verifies it against the SHA-256 pinned in the app build, and asks for one restart.
 - The Wine host (`pw.bin`) ships in the app ZIP. The runtime runs inside the launcher title, with its own data directory and no separate Home tile.
 - The app checks GitHub Releases for updates at startup and in Settings. It can restore the previous app version. Enable the test channel in Settings to receive prereleases.
 - Create PS5 Home tiles for installed games from any supported store or for local games. Launch games directly from their tiles; when a game closes, it returns to the launcher.

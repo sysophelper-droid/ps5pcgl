@@ -2,9 +2,9 @@
 
 [English version](CHANGELOG.md)
 
-## 1.3.0 (jeszcze niewydana)
+## 1.3.0 (2026-12-13)
 
-- Pierwsze wydanie publiczne. Przy pierwszym uruchomieniu aplikacja pobiera runtime Wine 0.2.0-ps5steam.36 z GitHub Releases i sprawdza jego sumę SHA-256 przypiętą w kompilacji aplikacji.
+- Pierwsze wydanie publiczne. Aplikacja pobiera runtime Wine 0.2.0-ps5steam.36 z GitHub Releases (Ustawienia → Runtime albo przy pierwszym „Graj”), sprawdza jego sumę SHA-256 przypiętą w kompilacji aplikacji i prosi o jednorazowe ponowne uruchomienie.
 - Host Wine (`pw.bin`) jest w archiwum ZIP aplikacji. Runtime działa w obrębie tytułu launchera, z własnym katalogiem danych i bez osobnego kafelka na ekranie głównym.
 - Aplikacja sprawdza aktualizacje w GitHub Releases przy starcie i w Ustawieniach. Może przywrócić poprzednią wersję aplikacji. Włącz kanał testowy w Ustawieniach, aby otrzymywać wydania wstępne.
 - Na ekranie głównym PS5 można tworzyć kafelki zainstalowanych gier z każdego obsługiwanego sklepu i gier lokalnych. Gry uruchamiają się z kafelka, a po zamknięciu gry wraca launcher.
