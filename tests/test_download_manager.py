@@ -35,7 +35,7 @@ NET = ['steam_artwork.c', 'steam_vdf.c', 'steam_wire.c', 'network_client.c', 'tl
        'metadata_cache.c', 'cover_cache.c', 'private_store.c', 'library_search.c', 'library_sort.c','i18n.c', 'i18n_plural.c', 'game_details.c',
        'playtime_display.c', 'cover_image.c', 'performance.c', 'net_platform.c', 'contract.c', 'contract_json.c', 'pairing_store.c',
        'settings_platform.c', 'qr_code.c', 'app_paths.c', 'cover_choice.c','sgdb_match.c', 'provider.c', 'provider_steam.c']
-DM = ['download_manager.c', 'game_data.c', 'local_manage.c', 'install_store.c', 'storage_targets.c', 'steam_cdn.c', 'steam_crypto.c', 'steam_lzma.c',
+DM = ['download_manager.c', 'settings_store.c', 'game_data.c', 'local_manage.c', 'install_store.c', 'storage_targets.c', 'steam_cdn.c', 'steam_crypto.c', 'steam_lzma.c',
       'steam_zstd.c', 'steam_inflate.c', 'steam_transport.c', 'steam_manifest.c', 'steamworks_layer.c',
       # Epic games through the same queue (docs/EPIC_INSTALL.md): installer engine, stored manifests, facts, Epic Cloud.
       'epic_install.c', 'epic_store.c', 'epic_games.c', 'epic_cloud.c', 'epic_launch.c', 'epic_chunk.c', 'epic_manifest.c',
@@ -988,8 +988,11 @@ class DownloadManagerTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from('<I', rec, body)[0], zlib.crc32(bytes(rec[:body])))   # record layout as expected
         struct.pack_into('<I', rec, 16, epic); struct.pack_into('<I', rec, body, zlib.crc32(bytes(rec[:body])))
         (foreign / '.ps5steam/install.rec').write_bytes(bytes(rec))
-        out = self.run_dm(cfg, 'start', 'login', 'sleep:300', 'table', f'check:{epic}', f'size:{epic}', f'dlc:{epic}', f'appinfo:{epic}',
-                          f'cloud:{epic}:1', f'pendadd:{epic}', 'pending', 'check:0', 'sleep:800', 'calls', 'end')
+        # Both sessions start without a saved update-check time (1.4.2: the start-up check is throttled per provider) and wait
+        # for it; Check now then always checks again (a manual check repeats one that was running), so the counts are exact.
+        (self.work / 'state/game-updates.bin').unlink(missing_ok=True)
+        out = self.run_dm(cfg, 'start', 'login', 'sleep:300', 'waitcheck', 'table', f'check:{epic}', f'size:{epic}', f'dlc:{epic}', f'appinfo:{epic}',
+                          f'cloud:{epic}:1', f'pendadd:{epic}', 'pending', 'check:0', 'waitcheck', 'sleep:300', 'calls', 'end')
         self.assertIn(epic, [e[0] for e in self.find(out, 'table')['entries']])          # the scan sees it (shared record format)
         self.assertEqual(self.find(out, 'check')['errno'], errno.ENOTSUP)
         self.assertEqual(self.find(out, 'size')['rc'], -1)
@@ -1001,8 +1004,10 @@ class DownloadManagerTests(unittest.TestCase):
         calls = self.find(out, 'calls')
         # Baseline: the same session without the foreign folder makes exactly as many Steam PICS requests.
         shutil.rmtree(foreign)
-        base = self.find(self.run_dm(cfg, 'start', 'login', 'sleep:300', 'check:0', 'sleep:800', 'calls', 'end'), 'calls')
+        (self.work / 'state/game-updates.bin').unlink(missing_ok=True)
+        base = self.find(self.run_dm(cfg, 'start', 'login', 'sleep:300', 'waitcheck', 'check:0', 'waitcheck', 'sleep:300', 'calls', 'end'), 'calls')
         self.assertEqual((calls['appinfo'], calls['apptext']), (base['appinfo'], base['apptext']))
+        self.assertEqual(base['appinfo'], 2)                     # the start-up check and Check now: one PICS request each
         self.assertEqual(c.chunk_requests(), self.v1.chunk_count() + self.dlc401.chunk_count())   # nothing downloaded again
 
     def test_queue_operations_and_corrupt_or_newer_queue_file(self):

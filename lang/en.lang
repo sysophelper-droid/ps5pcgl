@@ -2439,3 +2439,31 @@ url.code = Code: {code}
 url.close = Circle — close (the game keeps waiting)
 
 mod.launch.reason.saves = Game saves cannot be used safely. Check the data migration.
+
+# Installed game updates and provider download servers
+updates.title = Updates
+updates.check = Check now
+updates.cancel = Cancel check
+updates.selected = Update selected
+updates.all = Update all
+updates.checking = Checking for updates…
+updates.waiting = Waiting for the current download to finish…
+updates.empty = No game updates found
+updates.offline = Sign in to a provider to check for updates.
+updates.incomplete = Some games could not be checked. Try again with Check now.
+updates.download = Download
+updates.disk = Disk change
+updates.unknown = —
+updates.grow = +{size}
+updates.shrink = -{size}
+cdn.title = Download servers
+cdn.help = Choose a download server for Steam, Epic Games or GOG, or let the launcher measure and select the fastest.
+cdn.automatic = Automatic (fastest)
+cdn.test = Test servers
+cdn.cancel = Stop test
+cdn.testing = Measuring server speeds…
+cdn.waiting = The test starts after the current download…
+cdn.offline = Sign in to this provider to test its servers.
+cdn.no_hosts = Servers appear when the provider supplies download information.
+cdn.speed = {whole}.{fraction} MB/s
+cdn.provider = Provider

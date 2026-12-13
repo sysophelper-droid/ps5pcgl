@@ -1365,6 +1365,14 @@ int network_catalog_lookup(NetworkClient *c,uint32_t appid,ContractApp *out)
     if(app)*out=*app;
     pthread_mutex_unlock(&c->lock);return app?0:1;
 }
+uint32_t network_provider_sample(NetworkClient *c,unsigned provider)
+{
+    if(!c||provider>=PROVIDER_LOCAL)return 0;
+    pthread_mutex_lock(&c->lock);uint32_t id=0;
+    for(size_t i=0;c->owned_apps&&i<c->owned_capacity&&!id;++i){const ContractApp *a=&c->owned_apps[i];
+        if(!a->app_type&&game_id_valid(a->appid)&&GAME_ID_PROVIDER(a->appid)==provider)id=a->appid;}
+    pthread_mutex_unlock(&c->lock);return id;
+}
 void network_catalog_default_filter(NetworkClient *c,int filter)
 {
     if(!c||filter< -1||filter>5)return;

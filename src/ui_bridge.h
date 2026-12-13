@@ -160,6 +160,8 @@ typedef struct {
     /* Download manager state: downloads_feature, downloads[], download_count,
      * and per-game install overlays come from here. */
     void (*downloads)(void *context, UiModel *model);
+    void (*updates)(void *context, GameUpdates *out);
+    void (*cdn)(void *context, unsigned provider, CdnView *out);
     /* Availability of install/launch/manage/cloud/tile actions (UI_FEATURE_*). */
     void (*features)(void *context, UiModel *model);
     /* Executes an intent that needs a service (install, play, pause...).

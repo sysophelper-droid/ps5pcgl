@@ -405,6 +405,14 @@ static int ui_state(const DownloadEntryStatus *e)
     default: return UI_INSTALL_UNKNOWN; /* failed/cancelled: never overrides the install record */
     }
 }
+static void net_updates(void *context, GameUpdates *out)
+{
+    NetOps *o=context;download_updates_status(o->downloads,out);
+}
+static void net_cdn(void *context, unsigned provider, CdnView *out)
+{
+    NetOps *o=context;download_cdn_status(o->downloads,provider,out);
+}
 static void net_downloads(void *context, UiModel *model)
 {
     NetOps *o = context;
@@ -477,6 +485,8 @@ static void net_downloads(void *context, UiModel *model)
             /* DOWNLOAD_NAME_MAX < UI_NAME_BYTES; the name is cut on a character boundary by the manager. */
             size_t n = strnlen(e->name, sizeof(e->name) - 1);
             memcpy(d->name, e->name, n);
+            if(!n&&e->op==DL_OP_UPDATE){ContractApp a={0};if(network_title_lookup(o->network,e->appid,&a)!=1&&a.appid==e->appid)
+                snprintf(d->name,sizeof(d->name),"%s",a.name);}
         }
 }
 static void net_features(void *context, UiModel *model)
@@ -1300,6 +1310,12 @@ static int net_action(void *context, const UiIntent *in, const char *name)
     DownloadManager *dm = o->downloads;
     if (!in) { errno = EINVAL; return -1; }
     switch (in->kind) {
+    case UI_INTENT_UPDATES_CHECK: if (!dm) break; return download_check_updates(dm,0);
+    case UI_INTENT_UPDATES_CANCEL: if (!dm) break; return download_updates_cancel(dm);
+    case UI_INTENT_UPDATES_TOGGLE: if (!dm) break; return download_updates_select(dm,in->appid);
+    case UI_INTENT_UPDATES_ENQUEUE: if (!dm) break; return download_updates_enqueue(dm,in->value!=0);
+    case UI_INTENT_CDN_SELECT: if (!dm) break; return download_cdn_select(dm,in->appid,in->value);
+    case UI_INTENT_CDN_TEST: if (!dm) break; return download_cdn_test(dm,in->appid);
     case UI_INTENT_INSTALL: if (!dm) break; return download_enqueue_install(dm, in->appid, in->value, name);
     /* The queue row keeps the game's title ("Untitled" otherwise, 2026-12-12). */
     case UI_INTENT_UPDATE: if (!dm) break; return download_enqueue_named(dm, in->appid, DL_OP_UPDATE, 0, 0, name);
@@ -1618,7 +1634,7 @@ UiBridge *ui_bridge_net_create(NetworkClient *network, NetworkClient *images, st
         .catalog_find = net_catalog_find, .catalog_lookup = net_catalog_lookup,
         .cover_request = net_cover_request, .cover_view = net_cover_view,
         .large_request = net_large_request, .large_take = net_large_take,
-        .downloads = net_downloads, .features = net_features, .action = net_action, .detail = net_detail,
+        .downloads = net_downloads, .updates = downloads ? net_updates : NULL, .cdn = downloads ? net_cdn : NULL, .features = net_features, .action = net_action, .detail = net_detail,
         .preferred_target = net_preferred_target,
         .favorites_read = net_favorites_read, .favorites_write = net_favorites_write,
         .storage_refresh = net_storage_refresh, .profile_read = net_profile_read,

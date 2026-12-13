@@ -85,6 +85,17 @@ enum {
     I18N_CANCEL_VERIFY_BODY,   /* cancel.verify.body */
     I18N_CANCEL_VERIFY_BUTTON,   /* cancel.verify.button */
     I18N_CANCEL_VERIFY_TITLE,   /* cancel.verify.title */
+    I18N_CDN_AUTOMATIC,   /* cdn.automatic */
+    I18N_CDN_CANCEL,   /* cdn.cancel */
+    I18N_CDN_HELP,   /* cdn.help */
+    I18N_CDN_NO_HOSTS,   /* cdn.no_hosts */
+    I18N_CDN_OFFLINE,   /* cdn.offline */
+    I18N_CDN_PROVIDER,   /* cdn.provider */
+    I18N_CDN_SPEED,   /* cdn.speed */
+    I18N_CDN_TEST,   /* cdn.test */
+    I18N_CDN_TESTING,   /* cdn.testing */
+    I18N_CDN_TITLE,   /* cdn.title */
+    I18N_CDN_WAITING,   /* cdn.waiting */
     I18N_COMMON_NO,   /* common.no */
     I18N_COMMON_UNAVAILABLE,   /* common.unavailable */
     I18N_COMMON_YES,   /* common.yes */
@@ -2303,6 +2314,21 @@ enum {
     I18N_UI_PHASE_PROGRESS,   /* ui.phase_progress */
     I18N_UI_TASKS,   /* ui.tasks [plural] */
     I18N_UI_UNTITLED,   /* ui.untitled */
+    I18N_UPDATES_ALL,   /* updates.all */
+    I18N_UPDATES_CANCEL,   /* updates.cancel */
+    I18N_UPDATES_CHECK,   /* updates.check */
+    I18N_UPDATES_CHECKING,   /* updates.checking */
+    I18N_UPDATES_DISK,   /* updates.disk */
+    I18N_UPDATES_DOWNLOAD,   /* updates.download */
+    I18N_UPDATES_EMPTY,   /* updates.empty */
+    I18N_UPDATES_GROW,   /* updates.grow */
+    I18N_UPDATES_INCOMPLETE,   /* updates.incomplete */
+    I18N_UPDATES_OFFLINE,   /* updates.offline */
+    I18N_UPDATES_SELECTED,   /* updates.selected */
+    I18N_UPDATES_SHRINK,   /* updates.shrink */
+    I18N_UPDATES_TITLE,   /* updates.title */
+    I18N_UPDATES_UNKNOWN,   /* updates.unknown */
+    I18N_UPDATES_WAITING,   /* updates.waiting */
     I18N_URL_CLOSE,   /* url.close */
     I18N_URL_CODE,   /* url.code */
     I18N_URL_SCAN,   /* url.scan */

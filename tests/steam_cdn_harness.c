@@ -87,6 +87,10 @@ int main(int argc,char **argv){
   if(cancel_armed){cancel_armed=0;threaded=!pthread_create(&thread,NULL,canceller,NULL);}
   char *a=strchr(op,':'),*b=a?strchr(a+1,':'):NULL;if(!a||!b){printf("{\"error\":\"op\"}\n");return 2;}*a=0;*b=0;
   if(!strcmp(op,"get"))op_get(c,0,(size_t)strtoull(a+1,NULL,10),b+1);
+  else if(!strcmp(op,"probe")){
+   uint64_t start=np_milliseconds();uint32_t rate=steam_cdn_probe(c,b+1,(unsigned)strtoul(a+1,NULL,10));
+   printf("{\"op\":\"probe\",\"rate\":%u,\"ms\":%llu}\n",rate,(unsigned long long)(np_milliseconds()-start));
+  }
   else if(!strcmp(op,"into"))op_get(c,1,(size_t)strtoull(a+1,NULL,10),b+1);
   else if(!strcmp(op,"chunk"))op_chunk(c,a+1,b+1);
   else{printf("{\"error\":\"op\"}\n");return 2;}

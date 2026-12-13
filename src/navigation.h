@@ -27,7 +27,7 @@ enum { NAV_MENU, NAV_DETAIL, NAV_EXIT, NAV_NETWORK, NAV_SETTINGS, NAV_LOGIN, NAV
        /* "Wyszukaj dane gry…" of a local game: the store search results (docs/LOCAL_GAMES.md section 11) */
        NAV_META,
        /* Ustawienia / Konta -> Konto GOG (LAN page login with two QR codes, typed code, sync, logout; docs/GOG.md) */
-       NAV_GOG, NAV_VIEW_COUNT };
+       NAV_GOG, NAV_UPDATES, NAV_CDN, NAV_VIEW_COUNT };
 _Static_assert(NAV_VIEW_COUNT <= 32, "Navigation.visited is a 32-bit mask");
 #define NAV_HISTORY_LIMIT 8
 /* Start (NAV_MENU) focus: tiles 0..NAV_START_TILES-1, carousel NAV_CAROUSEL_FOCUS+i. */

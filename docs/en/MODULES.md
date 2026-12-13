@@ -44,7 +44,7 @@ Modules: 160.
 | [`src/session_store.c`](../../src/session_store.c) | Per-provider AES-256-GCM encrypted session store | `session_store.h` | game_id, net_platform, private_store | `test_download_manager`, `test_epic_account`, `test_epic_auth`, `test_gog_account` (+5 more) |
 | [`src/settings_client.c`](../../src/settings_client.c) | Settings worker thread: asynchronous load and save | — | app_paths, diagnostics, settings_store | — |
 | [`src/settings_platform.c`](../../src/settings_platform.c) | Settings file platform checks: links, locks, free space | — | app_paths, diagnostics, settings_store | `test_contract`, `test_cover_cache`, `test_cover_choice`, `test_download_manager` (+30 more) |
-| [`src/settings_store.c`](../../src/settings_store.c) | Versioned settings file with fault hooks for host tests | `settings_store.h` | app_paths | `test_settings` |
+| [`src/settings_store.c`](../../src/settings_store.c) | Versioned settings file with fault hooks for host tests | `settings_store.h` | app_paths | `test_download_manager`, `test_settings` |
 
 ## Providers (ProviderOps)
 
@@ -141,7 +141,7 @@ Modules: 160.
 | Module | Purpose | Header | Depends on (project headers) | Tests |
 |---|---|---|---|---|
 | [`src/app_update.c`](../../src/app_update.c) | App self-update from GitHub releases: check, download, journaled swap of the app folder, rollback | `app_update.h` | app_paths, app_version, memory_budget, release_fetch, runtime_prospero | `test_app_update` |
-| [`src/download_manager.c`](../../src/download_manager.c) | Persistent download queue, download thread, chunk pipeline and Steam Cloud hooks | `download_manager.h` | diagnostics, epic_cloud, epic_install, epic_launch, epic_library, game_data, game_id, gog_cdn, gog_cloud, gog_install, gog_launch, gog_library, i18n, install_store, local_manage, memory_budget, net_platform, private_store, steam_cdn, steam_depot, steam_transport, steam_vdf, steamworks_layer | `test_download_manager`, `test_epic_install`, `test_gog_cloud`, `test_gog_install` (+1 more) |
+| [`src/download_manager.c`](../../src/download_manager.c) | Persistent download queue, download thread, chunk pipeline and Steam Cloud hooks | `download_manager.h` | diagnostics, epic_cloud, epic_install, epic_launch, epic_library, game_data, game_id, gog_cdn, gog_cloud, gog_install, gog_launch, gog_library, i18n, install_store, local_manage, memory_budget, net_platform, private_store, steam_cdn, steam_depot, steam_transport, steam_vdf, steamworks_layer | `test_download_manager`, `test_cdn_select`, `test_epic_install`, `test_game_updates` (+3 more) |
 | [`src/install_store.c`](../../src/install_store.c) | Install store: per-game record, journal, verification, updates, moves | `install_store.h` | diagnostics, game_id, i18n, memory_budget | `test_install_store`, `test_download_manager`, `test_epic_only_stack`, `test_epic_overlay` (+4 more) |
 | [`src/release_fetch.c`](../../src/release_fetch.c) | GitHub release assets: HTTPS GET with redirects, resumable SHA-256 checked download, confined zip extraction | `release_fetch.h` | app_paths, memory_budget, net_platform, runtime_prospero, steam_transport | `test_runtime_fetch` |
 | [`src/storage_targets.c`](../../src/storage_targets.c) | Install targets: /data and USB exFAT drives with free space | `storage_targets.h` | app_paths, diagnostics, i18n | `test_storage_targets`, `test_download_manager`, `test_epic_manifest`, `test_epic_only_stack` (+11 more) |

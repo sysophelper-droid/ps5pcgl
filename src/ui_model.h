@@ -2,6 +2,7 @@
 #ifndef PS5PCGL_UI_MODEL_H
 #define PS5PCGL_UI_MODEL_H
 #include <stdint.h>
+#include "game_updates.h"
 #include "library_search.h"
 #include "storage_targets.h"
 #include "game_id.h"
@@ -656,6 +657,14 @@ typedef struct {
 /* Offline start notes (game_launch report): Epic without login words, Steam licence from the saved library. */
 enum { UI_LAUNCH_NOTE_NONE, UI_LAUNCH_NOTE_EPIC_OFFLINE, UI_LAUNCH_NOTE_CACHED_LICENCE };
 
+#define UI_UPDATES_ACTIONS 3u
+#define UI_UPDATES_ROWS 7u
+#define UI_CDN_ACTIONS 3u
+static inline unsigned ui_updates_first(unsigned count,unsigned focus){
+    unsigned first=focus+2>UI_UPDATES_ROWS?focus+2-UI_UPDATES_ROWS:0;
+    unsigned last=count>UI_UPDATES_ROWS?count-UI_UPDATES_ROWS:0;
+    return first<last?first:last;
+}
 typedef struct {
     uint32_t revision;   /* changes whenever anything drawn changes */
     /* top bar */
@@ -681,6 +690,12 @@ typedef struct {
     int downloads_feature; /* UI_FEATURE_* */
     uint32_t download_count;
     UiDownload downloads[UI_DOWNLOAD_MAX];
+    int updates_feature;
+    GameUpdates updates;
+    unsigned updates_first;
+    char update_names[UI_UPDATES_ROWS][UI_NAME_BYTES];
+    unsigned cdn_provider;                    /* provider + 1, 0 when the view is closed */
+    CdnView cdn;
     /* install targets */
     int storage_ready;   /* 0 = never probed yet */
     uint32_t target_count, default_target;
@@ -799,6 +814,8 @@ enum { UI_INTENT_NONE, UI_INTENT_TAB, UI_INTENT_FAVORITE, UI_INTENT_DETAIL, UI_I
        /* 2026-12-13 (system_update.c) */
        UI_INTENT_SYSTEM,           /* value = UI_SYS_CMD(UI_SYS_CMD_*, channel): runtime download / app update jobs */
        UI_INTENT_PREF_UPDATE_TEST, /* value = 0/1: "Kanał testowy" of the app update (ui-prefs.bin v7) */
+       UI_INTENT_UPDATES_CHECK, UI_INTENT_UPDATES_CANCEL, UI_INTENT_UPDATES_TOGGLE, UI_INTENT_UPDATES_ENQUEUE,
+       UI_INTENT_CDN_SELECT, UI_INTENT_CDN_TEST,
        UI_INTENT_COUNT };
 #define UI_COVER_RESTORE 0xffffffffu
 typedef struct { int kind; uint32_t appid, value; } UiIntent;
@@ -844,6 +861,8 @@ typedef struct {
     uint32_t window_first, window_count; /* library rows wanted (clamped to UI_WINDOW_MAX) */
     uint32_t detail_appid;               /* game shown in details / install dialog, 0 none */
     int storage_wanted;                  /* install dialog open: keep targets fresh */
+    unsigned update_focus;               /* row + 1, 0 when the view is closed */
+    unsigned cdn_provider;               /* provider + 1, 0 when the view is closed */
 } UiViewRequest;
 
 /* Library tabs in screen order; visibility; the next visible tab (direction +1 R1, -1 L1, wraps). */

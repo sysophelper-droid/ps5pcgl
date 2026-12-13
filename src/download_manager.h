@@ -20,6 +20,7 @@
 #include "app_paths.h"
 #include "epic_games.h"
 #include "gog_auth.h"
+#include "game_updates.h"
 #include "install_store.h"
 #include "memory_budget.h"
 #include "network_client.h"
@@ -262,8 +263,16 @@ int download_cancel(DownloadManager *dm,uint32_t appid);
 int download_move_up(DownloadManager *dm,uint32_t appid);
 /* Drops DONE/FAILED/CANCELLED entries; returns how many. */
 int download_clear_finished(DownloadManager *dm);
-/* Re-checks Steam for updates of one installed game (appid) or of all (0). */
+/* Re-checks one installed game (appid) or all connected providers (0). */
 int download_check_updates(DownloadManager *dm,uint32_t appid);
+void download_updates_status(DownloadManager *dm,GameUpdates *out);
+int download_updates_cancel(DownloadManager *dm);
+int download_updates_select(DownloadManager *dm,uint32_t appid);
+int download_updates_enqueue(DownloadManager *dm,int all);
+void download_cdn_status(DownloadManager *dm,unsigned provider,CdnView *out);
+int download_cdn_select(DownloadManager *dm,unsigned provider,unsigned row);
+int download_cdn_test(DownloadManager *dm,unsigned provider);
+
 /* Asynchronous install size query (appinfo on the worker; selected depots of
  * this account); result in download_app_state (size_known). 0 started, 1
  * busy (one query at a time), -1 ENOTCONN signed out / ENOMEM. */

@@ -24,6 +24,42 @@ static void title(UiCanvas *c, const char *text, const char *sub)
     (void)ui_text(c, UI_FONT_POLISH, text, UI_MARGIN_X, 230, UI_COLOR_TEXT);
     if (sub && *sub) (void)ui_text_fit(c, UI_FONT_SMALL, sub, UI_MARGIN_X + 4, 280, 1680, UI_COLOR_MUTED);
 }
+void ui_scr_cdn(UiCanvas *c, const UiFrameInput *in, int overlay)
+{
+    const UiModel *m = in->model;
+    unsigned p = in->shell->cdn_provider, focus = ui_scr_focus(in,NAV_CDN);
+    const CdnView *v = m->cdn_provider == p+1 ? &m->cdn : NULL;
+    int online = v && v->connected;
+    unsigned status = v && v->waiting ? I18N_CDN_WAITING : v && v->testing ? I18N_CDN_TESTING : !online ? I18N_CDN_OFFLINE :
+                      !v || !v->count ? I18N_CDN_NO_HOSTS : I18N_KEY_COUNT;
+    ui_scr_top_bar(c,in,NULL);
+    title(c,i18n_text(I18N_CDN_TITLE),status==I18N_KEY_COUNT?"":i18n_text(status));
+    unsigned count = UI_CDN_ACTIONS + (v?v->count:0), first = ui_updates_first(count,focus);
+    for (unsigned row=first; row<count && row<first+UI_UPDATES_ROWS; ++row) {
+        DlRect r = dl_make_rect(UI_MARGIN_X,322+(float)(row-first)*83,1330,70);
+        const char *label, *value = NULL; char speed[48], fraction[3]; int enabled = 1, selected = 0;
+        if (!row) {label=i18n_text(I18N_CDN_PROVIDER);value=ui_provider_label(p);}
+        else if (row == 1) {label=i18n_text(v&&v->testing?I18N_CDN_CANCEL:I18N_CDN_TEST);enabled=online||(v&&v->testing);}
+        else if (row == 2) {label=i18n_text(I18N_CDN_AUTOMATIC);value=v?v->winner:"";selected=v&&!v->manual.host[0];}
+        else {
+            const CdnHost *h=&v->hosts[row-UI_CDN_ACTIONS];label=h->host;selected=!strcmp(v->manual.host,h->host);
+            if (h->bytes_per_second) {
+                unsigned hundredths=(h->bytes_per_second+5000ull)/10000u;
+                snprintf(fraction,sizeof(fraction),"%02u",hundredths%100u);
+                I18N_FORMAT(speed,sizeof(speed),I18N_CDN_SPEED,I18N_ARG_UINT("whole",hundredths/100u),I18N_ARG_STR("fraction",fraction));
+                value=speed;
+            } else value=i18n_text(I18N_UPDATES_UNKNOWN);
+        }
+        ui_button(c,r,label,value,!overlay&&row==focus,enabled);
+        if (selected) ui_scr_rec(c,dl_circle(c->dl,r.x+r.w+28,r.y+r.h/2,7,dl_rgb(UI_COLOR_ACCENT)));
+    }
+    if (!overlay) {
+        UiHint hints[]={{{UI_ICON_DPAD_LEFT,UI_ICON_DPAD_RIGHT},i18n_text(I18N_CDN_PROVIDER)},
+                        {{UI_ICON_CROSS,UI_ICON_NONE},i18n_text(I18N_HINT_SELECT)},
+                        {{UI_ICON_CIRCLE,UI_ICON_NONE},i18n_text(I18N_HINT_BACK)}};
+        ui_scr_finish(c,in,hints+(focus!=0),focus?2:3);
+    }
+}
 static void buttons(UiCanvas *c, const char *const *labels, const int *enabled, unsigned count, unsigned columns, float x,
                     float y, float w, float h, float gap_x, float gap_y, unsigned focus, int active)
 {
@@ -786,6 +822,7 @@ void ui_scr_settings(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int ov
         text = i18n_text(I18N_SYS_SETTINGS_HELP_TILES);
         if (m->tile_feature != UI_FEATURE_READY) extra = i18n_text(I18N_SYS_SETTINGS_TILES_UNAVAILABLE);
     } else if (item == APP_ITEM_SET_STORAGE) text = i18n_text(I18N_SYS_SETTINGS_HELP_STORAGE);
+    else if (item == APP_ITEM_SET_CDN) text = i18n_text(I18N_CDN_HELP);
     else if (item == APP_ITEM_SET_EPIC) {
         text = i18n_text(I18N_SYS_SETTINGS_HELP_EPIC);
         extra = i18n_text(m->epic.state == UI_EPIC_SIGNED_IN || m->epic.state == UI_EPIC_RECONNECTING ? I18N_SYS_SETTINGS_EPIC_SIGNED_IN
@@ -849,7 +886,7 @@ void ui_scr_settings(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int ov
         extra = i18n_text(I18N_SYS_SETTINGS_GAME_LANGUAGE_EXTRA);
     }
 #endif
-    if (m->prefs.state == UI_PREFS_READONLY && item != APP_ITEM_SET_START && item != APP_ITEM_SET_STORAGE && item != APP_ITEM_SET_APP_LANGUAGE)
+    if (m->prefs.state == UI_PREFS_READONLY && item != APP_ITEM_SET_START && item != APP_ITEM_SET_STORAGE && item != APP_ITEM_SET_APP_LANGUAGE && item != APP_ITEM_SET_CDN)
         extra = i18n_text(I18N_SYS_SETTINGS_PREFS_READONLY);
     (void)ui_text_wrap(c, UI_FONT_SMALL, text, panel.x + 32, panel.y + 60, panel.w - 64, 5, 40, UI_COLOR_TEXT);
     if (*extra) (void)ui_text_wrap(c, UI_FONT_SMALL, extra, panel.x + 32, panel.y + 300, panel.w - 64, 4, 40, UI_COLOR_ACCENT);
@@ -860,7 +897,7 @@ void ui_scr_settings(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int ov
         ui_scr_finish(c, in, key, 4);
         return;
     }
-    if (item == APP_ITEM_SET_RUNTIME || item == APP_ITEM_SET_UPDATE) {   /* 2026-12-13: an action menu, no value to step */
+    if (item == APP_ITEM_SET_RUNTIME || item == APP_ITEM_SET_UPDATE || item == APP_ITEM_SET_CDN) {   /* 2026-12-13: an action menu, no value to step */
         UiHint act[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_SELECT)}, {{UI_ICON_OPTIONS, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_MENU)},
                         {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_BACK)}};
         ui_scr_finish(c, in, act, 3);

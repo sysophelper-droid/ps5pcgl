@@ -63,7 +63,18 @@
 #define DL_RECORD_MAX (DL_RECORD_HEADER+DOWNLOAD_QUEUE_MAX*DL_RECORD_ENTRY)
 #define DL_LOCK_FILE "downloads.lock"
 #define DL_SIZE_SLOTS 8u
-#define DL_CHECK_MAX 32u
+#define DL_CHECK_MAX DOWNLOAD_INSTALLED_MAX
+_Static_assert(GAME_UPDATES_MAX>=DOWNLOAD_INSTALLED_MAX,"all installed updates fit");
+#define DL_UPDATE_FILE "game-updates.bin"
+#define DL_UPDATE_CHECKED 4274
+#define DL_UPDATE_ESTIMATE_FAILED 4275
+#define DL_UPDATE_STORE_FAILED 4276
+#define DL_CDN_TESTED 4277
+#define DL_CDN_FALLBACK 4278
+#define DL_CDN_PROBE_MS 1200u
+#define DL_CDN_TEST_MS 12000u
+#define DL_CDN_TEST_MANIFEST (8u*1024u*1024u)   /* Test servers without an installed game: manifest limit */
+#define DL_CDN_STATE_FILE "cdn-speeds.bin"
 #define DL_CLOUD_CONNECT_MS 10000u
 #define DL_CLOUD_IO_MS 30000u            /* without progress */
 #define DL_CLOUD_HEADER_MAX 16384u
@@ -165,7 +176,7 @@ typedef struct {
  uint64_t retry_at;unsigned attempts;
  uint8_t purge;   /* "Usuń grę i dane" (docs/GAME_DATA_CLEANUP.md): the game's data goes after a successful removal; memory only */
 } Entry;
-typedef struct {uint32_t appid,target_id,state,build_id;uint64_t size;uint8_t update;uint32_t eos;uint8_t steam_path;} Installed;
+typedef struct {uint32_t appid,target_id,state,build_id;uint64_t size;uint8_t update;uint32_t eos;uint8_t steam_path;GameUpdate estimate;uint8_t update_queued;} Installed;
 typedef struct {uint32_t appid;uint8_t known;uint64_t install,download;} SizeResult;
 enum {CLOUD_STAGE_CHECK=1,CLOUD_STAGE_APPLY=2};
 typedef struct {
@@ -201,10 +212,13 @@ struct DownloadManager {
  char state_dir[APP_PATHS_MAX];unsigned connections,processors;
  atomic_uint language;                /* steamworks_language_choice index, 0 = console language */
  Entry q[DOWNLOAD_QUEUE_MAX];unsigned count;uint32_t revision;
- int dirty,persist_error,persist_disabled,ready,refresh_req,account_ready,check_all,job_req;char owner[21];
+ int dirty,persist_error,persist_disabled,ready,refresh_req,account_ready,job_req;char owner[21];
  char seen_owner[21];   /* signed in (3) or a saved session offline (7): lists pending Cloud uploads, never for network work */
  uint64_t save_after;                 /* no save attempt before this (after a failure) */
- uint32_t check_list[DL_CHECK_MAX];unsigned check_count;
+ uint32_t check_list[DL_CHECK_MAX];unsigned check_count,check_request,check_considered,check_failed;
+ uint32_t check_active;int check_dirty,check_turn;uint64_t updates_save_after;uint8_t check_manual[DL_CHECK_MAX];unsigned cdn_active;uint64_t check_at[CDN_PROVIDER_COUNT];atomic_int check_cancel,cdn_cancel;
+ CdnView cdn[CDN_PROVIDER_COUNT];unsigned cdn_request;int cdn_dirty;uint64_t cdn_test_until;uint8_t cdn_test_seen[CDN_HOST_COUNT];
+
  atomic_int stopping,job_cancel;uint32_t active_appid;
  Installed installed[DOWNLOAD_INSTALLED_MAX];unsigned installed_count;
  InstallScanEntry scan_view[DOWNLOAD_INSTALLED_MAX];unsigned scan_view_count;uint32_t scan_revision;int scan_ready; /* UI install table (under lock) */
@@ -589,6 +603,7 @@ typedef struct {
  uint32_t key_depot[INSTALL_MAX_DEPOTS];unsigned char keys[INSTALL_MAX_DEPOTS][32];unsigned key_count,skipped;
  uint32_t refused[INSTALL_MAX_DEPOTS];unsigned refused_count;int refused_changed;
  SteamCdnServer servers[STEAM_CDN_SERVERS_MAX];ServerState sstate[STEAM_CDN_SERVERS_MAX];unsigned server_count,server_loads,rotation;int have_servers;
+ unsigned cdn_order[STEAM_CDN_SERVERS_MAX],cdn_preferred;size_t manifest_cap;   /* Test servers: manifest download limit (0 = none) */
  int phase;uint64_t dl_total,dl_done,write_total,write_done;uint32_t files_total,files_done;
  uint64_t ema,rate_at,rate_bytes,publish_at;int diag_step,diag_phase;
  /* Local phases (reuse, verification, commit, "Sprawdź pliki", move): bytes of the phase from the
@@ -662,6 +677,158 @@ static void store_progress(void *ctx,int phase,uint64_t done,uint64_t total){
 static void shrink_covers(Job *j){if(!j->covers_shrunk&&j->dm->images){network_cover_capacity(j->dm->images,DOWNLOAD_COVER_SLOTS);j->covers_shrunk=1;}}
 
 /* ------------------------------------------------------------------ storage */
+/* Checks and saved preferences share the queue's private atomic store. Both files are explicit little-endian records with a
+ * magic, a version and a CRC-32 over the file (its own field 0); anything else is ignored (a cache, rebuilt by the next check).
+ * game-updates.bin: header DL_UPDATE_HEAD (magic 8, version 4, count 4, crc 4, spare 4, check time per provider 3 x 8), then
+ * count x DL_UPDATE_ENTRY (appid, build, target, flags 1 + 3 spare, download 8, disk delta 8).
+ * cdn-speeds.bin: header DL_CDN_HEAD (magic 8, version 4, size 4, crc 4, spare 4), per provider DL_CDN_BLOCK (host count 4,
+ * spare 4, tested 8, winner 128) followed by count x DL_CDN_ENTRY (last seen 8, bytes per second 4, spare 4, host 128). */
+#define DL_UPDATE_HEAD 48u
+#define DL_UPDATE_ENTRY 32u
+#define DL_UPDATE_BYTES (DL_UPDATE_HEAD+DL_CHECK_MAX*DL_UPDATE_ENTRY)
+#define DL_CDN_HEAD 24u
+#define DL_CDN_BLOCK (16u+SETTINGS_CDN_HOST_BYTES)
+#define DL_CDN_ENTRY (16u+SETTINGS_CDN_HOST_BYTES)
+#define DL_CDN_BYTES (DL_CDN_HEAD+CDN_PROVIDER_COUNT*(DL_CDN_BLOCK+CDN_HOST_COUNT*DL_CDN_ENTRY))
+#define DL_STATE_FORMAT 1u
+typedef struct {uint32_t build,target;GameUpdate game;uint8_t queued;} SavedUpdate;
+typedef struct {uint64_t at[CDN_PROVIDER_COUNT];unsigned count;SavedUpdate items[DL_CHECK_MAX];} SavedUpdates;
+static uint32_t file_crc(unsigned char *p,size_t n,size_t at){uint32_t keep=get32(p+at);put32(p+at,0);uint32_t c=crc32_bytes(p,n);put32(p+at,keep);return c;}
+static size_t updates_encode(const SavedUpdates *u,unsigned char *out){
+ size_t n=DL_UPDATE_HEAD+(size_t)u->count*DL_UPDATE_ENTRY;memset(out,0,n);
+ memcpy(out,"PS5UPD1",8);put32(out+8,DL_STATE_FORMAT);put32(out+12,u->count);for(unsigned p=0;p<CDN_PROVIDER_COUNT;++p)put64(out+24+8*p,u->at[p]);
+ for(unsigned i=0;i<u->count;++i){unsigned char *e=out+DL_UPDATE_HEAD+(size_t)i*DL_UPDATE_ENTRY;const SavedUpdate *x=&u->items[i];
+  put32(e,x->game.appid);put32(e+4,x->build);put32(e+8,x->target);
+  e[12]=(uint8_t)((x->game.download_known?1:0)|(x->game.disk_known?2:0)|(x->queued?4:0));put64(e+16,x->game.download);put64(e+24,(uint64_t)x->game.disk_delta);}
+ put32(out+16,file_crc(out,n,16));return n;
+}
+static int updates_decode(unsigned char *in,size_t n,SavedUpdates *u){
+ memset(u,0,sizeof(*u));
+ if(n<DL_UPDATE_HEAD||memcmp(in,"PS5UPD1",8)||get32(in+8)!=DL_STATE_FORMAT)return -1;
+ uint32_t count=get32(in+12);
+ if(count>DL_CHECK_MAX||n!=DL_UPDATE_HEAD+(size_t)count*DL_UPDATE_ENTRY||get32(in+16)!=file_crc(in,n,16))return -1;
+ for(unsigned p=0;p<CDN_PROVIDER_COUNT;++p)u->at[p]=get64(in+24+8*p);
+ for(unsigned i=0;i<count;++i){const unsigned char *e=in+DL_UPDATE_HEAD+(size_t)i*DL_UPDATE_ENTRY;SavedUpdate *x=&u->items[i];
+  if(e[12]&~7u)return -1;
+  x->game.appid=get32(e);x->build=get32(e+4);x->target=get32(e+8);x->game.download_known=e[12]&1;x->game.disk_known=(e[12]>>1)&1;x->queued=(e[12]>>2)&1;
+  x->game.download=get64(e+16);x->game.disk_delta=(int64_t)get64(e+24);}
+ u->count=count;return 0;
+}
+static size_t cdn_encode(const CdnView *v,unsigned char *out){
+ size_t n=DL_CDN_HEAD;memset(out,0,DL_CDN_BYTES);memcpy(out,"PS5CDN1",8);put32(out+8,DL_STATE_FORMAT);
+ for(unsigned p=0;p<CDN_PROVIDER_COUNT;++p){unsigned count=v[p].count>CDN_HOST_COUNT?CDN_HOST_COUNT:v[p].count;
+  put32(out+n,count);put64(out+n+8,v[p].tested);memcpy(out+n+16,v[p].winner,SETTINGS_CDN_HOST_BYTES);out[n+16+SETTINGS_CDN_HOST_BYTES-1]=0;n+=DL_CDN_BLOCK;
+  for(unsigned i=0;i<count;++i,n+=DL_CDN_ENTRY){put64(out+n,v[p].hosts[i].seen);put32(out+n+8,v[p].hosts[i].bytes_per_second);
+   memcpy(out+n+16,v[p].hosts[i].host,SETTINGS_CDN_HOST_BYTES);out[n+16+SETTINGS_CDN_HOST_BYTES-1]=0;}}
+ put32(out+12,(uint32_t)n);put32(out+16,file_crc(out,n,16));return n;
+}
+/* Every host is checked again as a DNS name (settings_cdn_host); v[] is written only when the whole file is valid. */
+static int cdn_decode(unsigned char *in,size_t n,CdnView *v){
+ if(n<DL_CDN_HEAD||n>DL_CDN_BYTES||memcmp(in,"PS5CDN1",8)||get32(in+8)!=DL_STATE_FORMAT||get32(in+12)!=n||get32(in+16)!=file_crc(in,n,16))return -1;
+ memset(v,0,CDN_PROVIDER_COUNT*sizeof(*v));size_t at=DL_CDN_HEAD;SettingsCdnHost h;
+ for(unsigned p=0;p<CDN_PROVIDER_COUNT;++p){
+  if(n-at<DL_CDN_BLOCK)return -1;uint32_t count=get32(in+at);
+  if(count>CDN_HOST_COUNT||(n-at-DL_CDN_BLOCK)/DL_CDN_ENTRY<count||settings_cdn_host(&h,(const char *)in+at+16))return -1;
+  v[p].count=count;v[p].tested=get64(in+at+8);memcpy(v[p].winner,h.host,sizeof(h.host));at+=DL_CDN_BLOCK;
+  for(unsigned i=0;i<count;++i,at+=DL_CDN_ENTRY){
+   if(settings_cdn_host(&h,(const char *)in+at+16)||!h.host[0])return -1;
+   v[p].hosts[i].seen=get64(in+at);v[p].hosts[i].bytes_per_second=get32(in+at+8);memcpy(v[p].hosts[i].host,h.host,sizeof(h.host));}
+ }
+ return at==n?0:-1;
+}
+static void updates_load(DownloadManager *dm){
+ SavedUpdates *saved=memory_calloc(1,sizeof(*saved));CdnView *ratings=memory_calloc(CDN_PROVIDER_COUNT,sizeof(*ratings));
+ size_t cap=DL_UPDATE_BYTES>DL_CDN_BYTES?DL_UPDATE_BYTES:DL_CDN_BYTES;unsigned char *buf=memory_alloc(cap);
+ PrivateStore st;size_t bytes=0;SettingsCdnHost pref[CDN_PROVIDER_COUNT],raw[CDN_PROVIDER_COUNT];
+ if(!saved||!ratings||!buf||store_open(dm,&st)){memory_free(saved);memory_free(ratings);memory_free(buf);return;}
+ int got=private_store_read(&st,DL_UPDATE_FILE,buf,DL_UPDATE_BYTES,&bytes)==0&&!updates_decode(buf,bytes,saved);
+ int hosts=private_store_read(&st,SETTINGS_CDN_FILE,raw,sizeof(raw),&bytes)==0&&!settings_cdn_decode(pref,CDN_PROVIDER_COUNT,raw,(unsigned)bytes);
+ int rates=private_store_read(&st,DL_CDN_STATE_FILE,buf,DL_CDN_BYTES,&bytes)==0&&!cdn_decode(buf,bytes,ratings);
+ private_store_close(&st);memory_free(buf);
+ pthread_mutex_lock(&dm->lock);
+ if(rates)for(unsigned p=0;p<CDN_PROVIDER_COUNT;++p){
+  memcpy(dm->cdn[p].winner,ratings[p].winner,sizeof(ratings[p].winner));dm->cdn[p].tested=ratings[p].tested;dm->cdn[p].count=ratings[p].count;
+  memcpy(dm->cdn[p].hosts,ratings[p].hosts,sizeof(ratings[p].hosts));}
+ if(hosts)for(unsigned p=0;p<CDN_PROVIDER_COUNT;++p)if(!dm->cdn_dirty)dm->cdn[p].manual=pref[p];
+ if(got){
+  memcpy(dm->check_at,saved->at,sizeof(saved->at));
+  for(unsigned i=0;i<dm->installed_count;++i){Installed *dst=&dm->installed[i];
+   if(dst->state!=INSTALL_INSTALLED||!dst->build_id||GAME_ID_PROVIDER(dst->appid)>=CDN_PROVIDER_COUNT)continue;
+   for(unsigned k=0;k<saved->count;++k){const SavedUpdate *src=&saved->items[k];
+    if(src->game.appid!=dst->appid||src->build!=dst->build_id||src->target!=dst->target_id)continue;
+    dst->update=DL_UPDATE_AVAILABLE;dst->estimate=src->game;dst->estimate.selected=0;
+    dst->update_queued=src->queued?(find_open_locked(dm,dst->appid)?2:1):0;break;
+   }
+  }
+ }
+ pthread_mutex_unlock(&dm->lock);memory_free(saved);memory_free(ratings);
+}
+static void updates_save(DownloadManager *dm,int force){
+ pthread_mutex_lock(&dm->lock);
+ int wait=!force&&now_ms()<dm->updates_save_after;
+ int scan=!wait&&dm->check_dirty&&(force||(!dm->check_active&&!dm->check_count)),cdn=wait?0:dm->cdn_dirty;
+ pthread_mutex_unlock(&dm->lock);if(!scan&&!cdn)return;
+ SavedUpdates *saved=scan?memory_calloc(1,sizeof(*saved)):NULL;SettingsCdnHost pref[CDN_PROVIDER_COUNT];
+ CdnView *ratings=(cdn&2)?memory_calloc(CDN_PROVIDER_COUNT,sizeof(*ratings)):NULL;
+ unsigned char *buf=memory_alloc(DL_UPDATE_BYTES>DL_CDN_BYTES?DL_UPDATE_BYTES:DL_CDN_BYTES);
+ pthread_mutex_lock(&dm->lock);
+ if(!buf||(scan&&!saved)||((cdn&2)&&!ratings)){dm->updates_save_after=now_ms()+DL_SAVE_RETRY_MS;pthread_mutex_unlock(&dm->lock);
+  memory_free(saved);memory_free(ratings);memory_free(buf);return;}
+ if(saved){
+  memcpy(saved->at,dm->check_at,sizeof(saved->at));dm->check_dirty=0;
+  for(unsigned i=0;i<dm->installed_count&&saved->count<DL_CHECK_MAX;++i){const Installed *x=&dm->installed[i];if(x->state!=INSTALL_INSTALLED||x->update!=DL_UPDATE_AVAILABLE)continue;
+   SavedUpdate *row=&saved->items[saved->count++];row->build=x->build_id;row->target=x->target_id;row->game=x->estimate;row->queued=x->update_queued!=0;}
+ }
+ if(cdn){dm->cdn_dirty&=~cdn;for(unsigned p=0;p<CDN_PROVIDER_COUNT;++p)pref[p]=dm->cdn[p].manual;
+  if(ratings)for(unsigned p=0;p<CDN_PROVIDER_COUNT;++p){ratings[p]=dm->cdn[p];ratings[p].testing=0;memset(&ratings[p].manual,0,sizeof(ratings[p].manual));}}
+ pthread_mutex_unlock(&dm->lock);
+ PrivateStore st;int failed=store_open(dm,&st),wrote=0;
+ if(!failed){
+  if(saved&&private_store_write(&st,DL_UPDATE_FILE,buf,updates_encode(saved,buf)))failed|=1;
+  if((cdn&1)&&private_store_write(&st,SETTINGS_CDN_FILE,pref,sizeof(pref)))failed|=2;
+  if(ratings&&private_store_write(&st,DL_CDN_STATE_FILE,buf,cdn_encode(ratings,buf)))failed|=4;
+  private_store_close(&st);wrote=1;
+ }
+ if(failed){diag_emit(DIAG_DOWNLOAD_STATE,DL_UPDATE_STORE_FAILED,0);
+  /* What was not written stays dirty and is tried again after a pause (a lost manual server choice would come back as Automatic). */
+  pthread_mutex_lock(&dm->lock);
+  if(saved&&(!wrote||(failed&1)))dm->check_dirty=1;
+  if((cdn&1)&&(!wrote||(failed&2)))dm->cdn_dirty|=1;
+  if((cdn&2)&&(!wrote||(failed&4)))dm->cdn_dirty|=2;
+  dm->updates_save_after=now_ms()+DL_SAVE_RETRY_MS;pthread_mutex_unlock(&dm->lock);}
+ memory_free(saved);memory_free(ratings);memory_free(buf);
+}
+static void clear_admitted_update_locked(DownloadManager *dm,uint32_t appid){
+ for(unsigned k=0;k<dm->installed_count;++k)if(dm->installed[k].appid==appid&&dm->installed[k].update_queued==2){
+  dm->installed[k].update_queued=0;dm->check_dirty=1;}
+}
+static void note_update(Job *j,int update,GameUpdate data){
+ if(atomic_load(j->cancel))return;
+ DownloadManager *dm=j->dm;data.appid=j->appid;
+ pthread_mutex_lock(&dm->lock);
+ if(!atomic_load(j->cancel)){
+  if(update==DL_UPDATE_UNKNOWN)++dm->check_failed;
+  else for(unsigned i=0;i<dm->installed_count;++i){Installed *x=&dm->installed[i];
+   if(x->appid!=j->appid||x->target_id!=j->target.id||x->state!=INSTALL_INSTALLED)continue;
+   data.selected=x->estimate.selected&&update==DL_UPDATE_AVAILABLE;
+   x->estimate=data;x->update=(uint8_t)update;if(update!=DL_UPDATE_AVAILABLE)x->update_queued=0;dm->check_dirty=1;
+  }
+  changed_locked(dm);
+ }
+ pthread_mutex_unlock(&dm->lock);
+ diag_emit(DIAG_DOWNLOAD_STATE,DL_UPDATE_CHECKED,update);
+ if(update==DL_UPDATE_AVAILABLE&&!data.download_known)diag_emit(DIAG_DOWNLOAD_STATE,DL_UPDATE_ESTIMATE_FAILED,0);
+}
+static uint64_t old_manifest(const InstallRecord *r,uint32_t depot){
+ for(unsigned i=0;i<r->depot_count;++i)if(r->depots[i].depot_id==depot)return r->depots[i].manifest_gid;
+ return 0;
+}
+static void update_delta(GameUpdate *data,uint64_t before,uint64_t after){
+ if(before>INT64_MAX||after>INT64_MAX){data->disk_known=0;return;}
+ int64_t d=(int64_t)after-(int64_t)before;
+ if((d>0&&data->disk_delta>INT64_MAX-d)||(d<0&&data->disk_delta<INT64_MIN-d))data->disk_known=0;
+ else data->disk_delta+=d;
+}
 static void targets_view(DownloadManager *dm){pthread_mutex_lock(&dm->lock);dm->targets_view=dm->targets;changed_locked(dm);pthread_mutex_unlock(&dm->lock);}
 static void scan_installed(DownloadManager *dm){
  InstallScanEntry *v=memory_calloc(DOWNLOAD_INSTALLED_MAX,sizeof(*v));Installed *next=memory_calloc(DOWNLOAD_INSTALLED_MAX,sizeof(*next));unsigned n=0,k=0;
@@ -669,7 +836,7 @@ static void scan_installed(DownloadManager *dm){
  pthread_mutex_lock(&dm->lock);
  for(unsigned i=0;i<n&&k<DOWNLOAD_INSTALLED_MAX;++i){
   if(v[i].record!=0||v[i].state==INSTALL_NONE)continue;
-  Installed x={v[i].appid,v[i].target_id,v[i].state,v[i].build_id,v[i].size_on_disk,DL_UPDATE_UNKNOWN,0,0}; /* build_id from the scan's record read (O19) */
+  Installed x={.appid=v[i].appid,.target_id=v[i].target_id,.state=v[i].state,.build_id=v[i].build_id,.size=v[i].size_on_disk}; /* build_id from the scan's record read (O19) */
   const StorageTarget *t=storage_targets_find(&dm->targets,x.target_id);char game[STORAGE_PATH_MAX];
   pthread_mutex_unlock(&dm->lock); /* provider files read without the UI lock */
   if(t&&!install_game_dir(t->games,x.appid,game,sizeof(game))){
@@ -682,7 +849,8 @@ static void scan_installed(DownloadManager *dm){
    /* Steam: "Ścieżka Steam" of the L2 options (docs/STEAM_INSTALL_L2.md). */
    InstallOptions o;if(game_id_steam_appid(x.appid)&&!install_options_load(game,&o))x.steam_path=(uint8_t)o.steam_path;}
   pthread_mutex_lock(&dm->lock);
-  for(unsigned m=0;m<dm->installed_count;++m)if(dm->installed[m].appid==x.appid&&dm->installed[m].target_id==x.target_id){if(!x.build_id)x.build_id=dm->installed[m].build_id;x.update=dm->installed[m].update;}
+  for(unsigned m=0;m<dm->installed_count;++m)if(dm->installed[m].appid==x.appid&&dm->installed[m].target_id==x.target_id){if(!x.build_id)x.build_id=dm->installed[m].build_id;if(x.build_id==dm->installed[m].build_id){
+    x.update=dm->installed[m].update;x.estimate=dm->installed[m].estimate;x.update_queued=dm->installed[m].update_queued;}}
   next[k++]=x;
  }
  memcpy(dm->installed,next,k*sizeof(*next));dm->installed_count=k;
@@ -695,10 +863,10 @@ static void scan_installed(DownloadManager *dm){
 /* Records the build/update state of one installed game (download thread). */
 static void note_installed(DownloadManager *dm,uint32_t appid,uint32_t target_id,uint32_t build_id,int update){
  pthread_mutex_lock(&dm->lock);int found=0;
- for(unsigned i=0;i<dm->installed_count;++i)if(dm->installed[i].appid==appid){found=1;if(build_id)dm->installed[i].build_id=build_id;if(update>=0)dm->installed[i].update=(uint8_t)update;}
+ for(unsigned i=0;i<dm->installed_count;++i)if(dm->installed[i].appid==appid){found=1;if(build_id)dm->installed[i].build_id=build_id;if(update>=0){dm->installed[i].update=(uint8_t)update;memset(&dm->installed[i].estimate,0,sizeof(GameUpdate));dm->installed[i].update_queued=0;dm->check_dirty=1;}}
  /* A fresh install appears in the table at once (size follows with the next scan). */
  if(!found&&target_id&&dm->installed_count<DOWNLOAD_INSTALLED_MAX){
-  dm->installed[dm->installed_count++]=(Installed){appid,target_id,INSTALL_INSTALLED,build_id,0,(uint8_t)(update>=0?update:DL_UPDATE_UNKNOWN),0,0};
+  dm->installed[dm->installed_count++]=(Installed){.appid=appid,.target_id=target_id,.state=INSTALL_INSTALLED,.build_id=build_id,.update=(uint8_t)(update>=0?update:DL_UPDATE_UNKNOWN)};
   /* ... and in the UI table (the next scan brings its size). */
   unsigned at=0;while(at<dm->scan_view_count&&!(dm->scan_view[at].appid==appid&&dm->scan_view[at].target_id==target_id))++at;
   if(at<DOWNLOAD_INSTALLED_MAX){InstallScanEntry *x=&dm->scan_view[at];if(at==dm->scan_view_count){memset(x,0,sizeof(*x));++dm->scan_view_count;}
@@ -776,6 +944,89 @@ static uint64_t console_reserve(const StorageTarget *t){
 }
 
 /* ------------------------------------------------------------------ CDN servers */
+/* Slot of a host the provider offers now (seen = now). A full list replaces the host seen longest ago that is neither the
+ * manual choice nor the measured winner, so hosts of a new network or region always get a slot. CDN_HOST_COUNT = invalid name. */
+static unsigned cdn_remember_locked(DownloadManager *dm,CdnView *v,const char *name){
+ SettingsCdnHost host;if(settings_cdn_host(&host,name)||!host.host[0])return CDN_HOST_COUNT;
+ uint64_t now=now_utc();unsigned i=0;while(i<v->count&&strcmp(v->hosts[i].host,host.host))++i;
+ if(i==v->count){
+  if(v->count<CDN_HOST_COUNT)++v->count;
+  else{unsigned old=CDN_HOST_COUNT;
+   for(unsigned k=0;k<v->count;++k){const CdnHost *h=&v->hosts[k];if(!strcmp(h->host,v->manual.host)||!strcmp(h->host,v->winner))continue;
+    if(old==CDN_HOST_COUNT||h->seen<v->hosts[old].seen)old=k;}
+   if(old==CDN_HOST_COUNT)return CDN_HOST_COUNT;
+   i=old;dm->cdn_test_seen[i]=0;}
+  memset(&v->hosts[i],0,sizeof(v->hosts[i]));memcpy(v->hosts[i].host,host.host,sizeof(host.host));dm->cdn_dirty|=2;
+ }
+ if(now<v->hosts[i].seen||now-v->hosts[i].seen>=3600u){v->hosts[i].seen=now;dm->cdn_dirty|=2;}   /* hour steps: no save per job */
+ return i;
+}
+static void cdn_discover(DownloadManager *dm,unsigned p,const char *name){
+ pthread_mutex_lock(&dm->lock);CdnView *v=&dm->cdn[p];unsigned before=v->count;
+ cdn_remember_locked(dm,v,name);if(before!=v->count)changed_locked(dm);
+ pthread_mutex_unlock(&dm->lock);
+}
+static void cdn_invalidate(DownloadManager *dm,unsigned p,const char *host){
+ pthread_mutex_lock(&dm->lock);CdnView *v=&dm->cdn[p];int active=v->winner[0]&&!strcasecmp(v->winner,host);
+ if(active){v->winner[0]=0;v->tested=0;}
+ for(unsigned i=0;i<v->count;++i)if(!strcasecmp(v->hosts[i].host,host)&&v->hosts[i].bytes_per_second){
+  v->hosts[i].bytes_per_second=0;active=1;break;}
+ if(active){dm->cdn_dirty|=2;changed_locked(dm);diag_emit(DIAG_DEPOT_FAILED,DL_CDN_FALLBACK,0);}
+ pthread_mutex_unlock(&dm->lock);
+}
+typedef uint32_t (*CdnSample)(void *ctx,unsigned i,unsigned ms);
+static void cdn_rank(Job *j,unsigned p,const SettingsCdnHost *hosts,unsigned count,CdnSample probe,void *ctx,
+                     char manual[128],char automatic[128]){
+ DownloadManager *dm=j->dm;CdnView *v=&dm->cdn[p];uint64_t now=now_utc();int forced=dm->cdn_test_until!=0;
+ unsigned distinct=0;int winner_available=0;uint32_t best=0;char winner[128]="";unsigned measured=0;
+ uint64_t end=forced?dm->cdn_test_until:now_ms()+CDN_TEST_CANDIDATES*DL_CDN_PROBE_MS;
+ pthread_mutex_lock(&dm->lock);
+ for(unsigned i=0;i<count;++i){if(!hosts[i].host[0])continue;
+  cdn_remember_locked(dm,v,hosts[i].host);
+  int dup=0;for(unsigned k=0;k<i;++k)dup|=!strcmp(hosts[k].host,hosts[i].host);if(!dup)++distinct;
+  winner_available|=v->winner[0]&&!strcmp(v->winner,hosts[i].host);
+ }
+ int fresh=v->tested&&now>=v->tested&&now-v->tested<(v->winner[0]?CDN_TEST_TTL:60u);
+ int test=forced||(distinct>1&&!(fresh&&(winner_available||!v->winner[0])));
+ memcpy(manual,v->manual.host,128);if(fresh&&winner_available)memcpy(automatic,v->winner,128);else automatic[0]=0;
+ pthread_mutex_unlock(&dm->lock);
+ if(!test)return;
+ for(unsigned i=0;i<count&&!atomic_load(j->cancel);++i){
+  if(!hosts[i].host[0])continue;
+  int dup=0;for(unsigned k=0;k<i;++k)dup|=!strcmp(hosts[k].host,hosts[i].host);if(dup)continue;
+  uint64_t at=now_ms();if(at>=end||(!forced&&measured==CDN_TEST_CANDIDATES))break;
+  if(forced){
+   pthread_mutex_lock(&dm->lock);unsigned k=cdn_remember_locked(dm,v,hosts[i].host);pthread_mutex_unlock(&dm->lock);
+   if(k>=CDN_HOST_COUNT||dm->cdn_test_seen[k])continue;
+   dm->cdn_test_seen[k]=1;
+  }
+  unsigned budget=(unsigned)(end-at),ms=budget<DL_CDN_PROBE_MS?budget:DL_CDN_PROBE_MS;
+  uint32_t rate=probe(ctx,i,ms);++measured;
+  pthread_mutex_lock(&dm->lock);unsigned k=cdn_remember_locked(dm,v,hosts[i].host);
+  if(k<CDN_HOST_COUNT)v->hosts[k].bytes_per_second=rate;dm->cdn_dirty|=2;changed_locked(dm);pthread_mutex_unlock(&dm->lock);
+  if(rate>best){best=rate;memcpy(winner,hosts[i].host,sizeof(winner));}
+ }
+ if(!measured||atomic_load(j->cancel))return;
+ pthread_mutex_lock(&dm->lock);
+ /* The explicit test may visit several packages. Keep the fastest measurement of this test. */
+ uint32_t previous=0;
+ if(forced&&v->tested)for(unsigned i=0;i<v->count;++i)if(!strcmp(v->hosts[i].host,v->winner))previous=v->hosts[i].bytes_per_second;
+ if(!forced||best>=previous){memcpy(v->winner,winner,128);v->tested=now;}
+ if(best)memcpy(automatic,winner,128);
+ dm->cdn_dirty|=2;changed_locked(dm);pthread_mutex_unlock(&dm->lock);
+ diag_emit(DIAG_DEPOT_STAGE,DL_CDN_TESTED,(int)measured);
+}
+static const char *steam_server_name(const SteamCdnServer *s){return s->vhost[0]?s->vhost:s->host;}
+static void steam_cdn_order(Job *j,const char *manual,const char *automatic){
+ unsigned n=0;j->cdn_preferred=0;
+ for(unsigned pass=0;pass<2;++pass){
+  const char *name=pass?automatic:manual;if(!*name||(pass&&!strcasecmp(manual,automatic)))continue;
+  /* Only an HTTPS host goes first (the CDN client speaks HTTPS only; others stay a last resort in pick_server). */
+  for(unsigned i=0;i<j->server_count;++i)if(j->servers[i].https&&!strcasecmp(name,steam_server_name(&j->servers[i]))){j->cdn_order[n++]=i;break;}
+ }
+ j->cdn_preferred=n;
+ for(unsigned i=0;i<j->server_count;++i){int known=0;for(unsigned k=0;k<n;++k)known|=j->cdn_order[k]==i;if(!known)j->cdn_order[n++]=i;}
+}
 static int servers_load(Job *j,JobResult *res){
  if(j->have_servers&&j->server_count)return 0;
  CmRequest r;memset(&r,0,sizeof(r));r.op=CM_SERVERS;r.servers=j->servers;
@@ -783,15 +1034,23 @@ static int servers_load(Job *j,JobResult *res){
  if(!rc&&!r.count)rc=STEAM_IO_NOT_FOUND;
  if(cm_result(j->cancel,rc,r.eresult,DL_ERR_CDN,0,res))return -1;
  j->server_count=r.count>STEAM_CDN_SERVERS_MAX?STEAM_CDN_SERVERS_MAX:r.count;memset(j->sstate,0,sizeof(j->sstate));j->have_servers=1;++j->server_loads;
+ CdnView *v=&j->dm->cdn[PROVIDER_STEAM];char manual[128],automatic[128]={0};uint64_t time=now_utc();
+ pthread_mutex_lock(&j->dm->lock);memcpy(manual,v->manual.host,128);
+ if(v->tested&&time>=v->tested&&time-v->tested<CDN_TEST_TTL)memcpy(automatic,v->winner,128);
+ pthread_mutex_unlock(&j->dm->lock);
+ for(unsigned i=0;i<j->server_count;++i)if(j->servers[i].https)cdn_discover(j->dm,PROVIDER_STEAM,steam_server_name(&j->servers[i]));   /* choices: HTTPS hosts */
+ steam_cdn_order(j,manual,automatic);
  diag_emit(DIAG_DEPOT_STAGE,31,(int)j->server_count);
  return 0;
 }
 /* First usable server starting at prefer (spreads fetchers over servers). */
 static int pick_server(const Job *j,unsigned prefer){
  uint64_t now=now_ms();
+ if(j->server_count){unsigned at=prefer%j->server_count;
+  if(at<j->cdn_preferred&&j->servers[j->cdn_order[at]].https&&j->sstate[j->cdn_order[at]].down_until<=now)return (int)j->cdn_order[at];}
  /* The CDN client only speaks HTTPS: hosts that did not declare HTTPS support
   * are tried only while no HTTPS host is usable. */
- for(int pass=0;pass<2;++pass)for(unsigned k=0;k<j->server_count;++k){unsigned i=(prefer+k)%j->server_count;
+ for(int pass=0;pass<2;++pass)for(unsigned k=0;k<j->server_count;++k){unsigned i=j->cdn_order[(prefer+k)%j->server_count];
   if((j->servers[i].https!=0)==(pass==0)&&j->sstate[i].down_until<=now)return (int)i;}
  return -1;
 }
@@ -803,7 +1062,7 @@ static unsigned soonest_server_ms(const Job *j){
 /* retry_after: seconds from Retry-After (503/429) or 0. Consecutive failures
  * mark a server down for a while; requests then go to the next server. */
 static void server_failed(Job *j,unsigned i,unsigned retry_after){
- if(i>=j->server_count)return;ServerState *s=&j->sstate[i];uint64_t now=now_ms();++j->rotation;
+ if(i>=j->server_count)return;cdn_invalidate(j->dm,PROVIDER_STEAM,steam_server_name(&j->servers[i]));ServerState *s=&j->sstate[i];uint64_t now=now_ms();++j->rotation;
  if(retry_after){s->down_until=now+(uint64_t)retry_after*1000u;s->fails=0;diag_emit(DIAG_DEPOT_FAILED,4208,(int)retry_after);return;}
  if(++s->fails>=DL_SERVER_FAILS){uint64_t down=(uint64_t)retry_base_ms*12u;if(down>DL_SERVER_DOWN_MS)down=DL_SERVER_DOWN_MS;
   s->down_until=now+down;s->fails=0;diag_emit(DIAG_DEPOT_FAILED,4208,(int)(down/1000u));}
@@ -814,6 +1073,26 @@ static SteamCdn *cdn_open(const Job *j,unsigned i,atomic_int *cancel){
  if(c&&j->servers[i].cell_id){unsigned t=cdn_test_timeout?cdn_test_timeout:10000;steam_cdn_test_configure(c,j->servers[i].cell_id,t,t,t*3);}
 #endif
  return c;
+}
+static void cdn_discover_url(DownloadManager *dm,unsigned p,const char *url){
+ if(strncmp(url,"https://",8))return;
+ const char *start=url+8,*slash=strchr(start,'/');size_t n=slash?(size_t)(slash-start):strlen(start);
+ if(!n||n>=SETTINGS_CDN_HOST_BYTES)return;char host[SETTINGS_CDN_HOST_BYTES];memcpy(host,start,n);host[n]=0;
+ cdn_discover(dm,p,host);
+}
+typedef struct {Job *job;const char *path;} SteamSample;
+static uint32_t steam_sample(void *ctx,unsigned i,unsigned ms){
+ SteamSample *s=ctx;SteamCdn *c=cdn_open(s->job,i,s->job->cancel);
+ uint32_t rate=steam_cdn_probe(c,s->path,ms);steam_cdn_destroy(c);return rate;
+}
+static void steam_measure(Job *j,const SteamManifest *m,uint32_t c){
+ if(c>=m->chunk_count||!j->server_count)return;
+ char path[96],manual[128],automatic[128];
+ if(steam_cdn_chunk_path(m->depot_id,m->chunks[c].sha,path,sizeof(path)))return;
+ SettingsCdnHost hosts[STEAM_CDN_SERVERS_MAX]={0};
+ for(unsigned i=0;i<j->server_count;++i)if(j->servers[i].https)(void)settings_cdn_host(&hosts[i],steam_server_name(&j->servers[i]));
+ SteamSample sample={j,path};cdn_rank(j,PROVIDER_STEAM,hosts,j->server_count,steam_sample,&sample,manual,automatic);
+ steam_cdn_order(j,manual,automatic);if(j->cdn_preferred)j->rotation=0;
 }
 static size_t memory_headroom(void){
  MemoryStats m;memory_stats(&m);uint64_t free=APP_MEMORY_LIMIT>m.current?APP_MEMORY_LIMIT-m.current:0;
@@ -852,6 +1131,7 @@ static int fetch_manifest(Job *j,DepotWork *w,JobResult *res){
   if(i!=current){steam_cdn_destroy(cdn);cdn=cdn_open(j,(unsigned)i,j->cancel);current=cdn?i:-1;if(!cdn){set_result(res,J_RETRY,DL_ERR_MEMORY,0);break;}}
   char path[160];unsigned char *body=NULL;size_t size=0,limit=memory_headroom();int status=0;
   if(limit>STEAM_MANIFEST_MAX_BYTES)limit=STEAM_MANIFEST_MAX_BYTES;
+  if(j->manifest_cap&&limit>j->manifest_cap)limit=j->manifest_cap;
   if(limit<65536u){set_result(res,J_RETRY,DL_ERR_MEMORY,0);break;}
   if(steam_cdn_manifest_path(w->depot_id,w->gid,w->code,path,sizeof(path))){set_result(res,J_FAILED,DL_ERR_INTERNAL,0);break;}
   int rc=steam_cdn_get(cdn,path,limit,&body,&size,&status);wipe(path,sizeof(path));
@@ -1047,7 +1327,7 @@ static int session_download(Job *j,DepotWork *w,InstallSession *s,JobResult *res
    add[n_add].chunk=c;add[n_add++].ref=*ref;}
   pthread_mutex_lock(&p->lock);
   for(unsigned i=0;i<n_add;++i)p->todo[(p->todo_head+p->todo_count++)%DL_TODO]=add[i];
-  for(unsigned i=0;i<p->fetchers;++i)p->f[i].want=usable?pick_server(j,i+j->rotation):-1;
+  for(unsigned i=0;i<p->fetchers;++i)p->f[i].want=usable?pick_server(j,(j->cdn_preferred?0:i)+j->rotation):-1;
   pthread_cond_broadcast(&p->work);
   if(!p->res_count&&!failed)timed_wait(&p->done,&p->lock,200);
   unsigned n=0;while(p->res_count){batch[n++]=p->res[p->res_head];p->res_head=(p->res_head+1)%DL_RESULTS;--p->res_count;}
@@ -1117,6 +1397,10 @@ static int run_session(Job *j,DepotWork *w,JobResult *res){
   if(pr.chunks_download_left){
    shrink_covers(j);set_phase(j,DL_PHASE_DOWNLOAD);
    if(!j->have_servers&&servers_load(j,res))goto done;
+   if(!round){uint32_t cursor=0,c=0,best=UINT32_MAX;
+    for(unsigned n=0;n<16&&install_session_next(s,&cursor,&c)==1;++n)
+     if(best==UINT32_MAX||w->manifest.chunks[c].size_compressed>w->manifest.chunks[best].size_compressed)best=c;
+    if(best!=UINT32_MAX)steam_measure(j,&w->manifest,best);}
    if(session_download(j,w,s,res))goto done;
   }
   /* Verification reads only chunks not verified on download (resumed after a pause), then the commit. */
@@ -1151,7 +1435,7 @@ static const SteamManifest *layer_of(const DepotWork *w){
 }
 /* repair: reports are over the stored manifest (= target); otherwise a report
  * is over the previous manifest of an install that can no longer be trusted. */
-static int build_plans(Job *j,int repair,JobResult *res){
+static int build_plans(Job *j,int repair,int estimate,JobResult *res){
  set_phase(j,DL_PHASE_PLAN);
  InstallPlan *list[INSTALL_MAX_DEPOTS];unsigned n=0;uint64_t required=0;
  for(unsigned i=0;i<j->depot_count;++i){
@@ -1169,7 +1453,7 @@ static int build_plans(Job *j,int repair,JobResult *res){
    if(dropped<0){int e=errno;w->have_plan=1;return plan_error(j,&w->plan,e,res);}
    if(dropped&&k<i)j->keep_dropped+=dropped;}
   /* Resume: chunks an interrupted session already staged are on the disk, only the rest needs space. */
-  uint64_t written=0;if(install_plan_written(j->game,&w->plan,&written))written=0;
+  uint64_t written=0;if(!estimate&&install_plan_written(j->game,&w->plan,&written))written=0;
   w->have_plan=1;list[n++]=&w->plan;required+=w->plan.required_bytes-(written<w->plan.required_bytes?written:w->plan.required_bytes);
   j->dl_total+=w->plan.download_bytes;j->write_total+=w->plan.write_bytes;j->files_total+=w->plan.files_write;
   diag_emit(DIAG_DEPOT_STAGE,30,clampi(w->plan.chunks_download));
@@ -1178,6 +1462,7 @@ static int build_plans(Job *j,int repair,JobResult *res){
   for(unsigned i=0;i<n;++i)if(list[i]->error)return plan_error(j,list[i],errno,res);
   set_result(res,J_FAILED,DL_ERR_PLAN,0);return -1;
  }
+ if(estimate)return 0;
  uint64_t available=0;int rc=n?install_space_check(j->game,required+console_reserve(&j->target),&available):0;
  if(rc==1){diag_emit(DIAG_DEPOT_FAILED,4207,ENOSPC);set_result(res,J_FAILED,DL_ERR_SPACE,0);return -1;}
  if(rc<0){io_failure(j,errno,res);return -1;}
@@ -1378,7 +1663,7 @@ static void job_install(Job *j){
   if(install_options_save(j->game,&j->opts))diag_emit(DIAG_DEPOT_FAILED,4272,errno>0&&errno<1000?errno:0);}
  if(j->refused_changed||(nskip==0&&skip_build&&skip_build!=j->info->public_build_id))
   (void)install_skipped_save(j->game,j->info->public_build_id,j->refused,j->refused_count);   /* best effort: a lost list only asks again */
- if(depots_setup(j,&begun,res)||manifests_load(j,res)||(untrusted&&verify_previous(j,res))||build_plans(j,0,res)||run_plans(j,res))return;
+ if(depots_setup(j,&begun,res)||manifests_load(j,res)||(untrusted&&verify_previous(j,res))||build_plans(j,0,0,res)||run_plans(j,res))return;
  InstallRecord done;
  if(install_record_load(j->game,&done)||!install_record_complete(&done)){set_result(res,J_RETRY,DL_ERR_DAMAGED,0);return;}
  if(done.state!=INSTALL_INSTALLED&&install_set_state(j->game,INSTALL_INSTALLED,0)){io_failure(j,errno,res);return;}
@@ -1448,7 +1733,7 @@ static void job_verify(Job *j){
   if(depot_key(j,w,res))return;
   if(!w->have_manifest&&fetch_manifest(j,w,res))return;
  }
- if(build_plans(j,1,res)||run_plans(j,res))return;
+ if(build_plans(j,1,0,res)||run_plans(j,res))return;
  InstallRecord done;
  if(install_record_load(j->game,&done)||!install_record_complete(&done)){set_result(res,J_RETRY,DL_ERR_DAMAGED,0);return;}
  if(done.state!=INSTALL_INSTALLED&&install_set_state(j->game,INSTALL_INSTALLED,0)){io_failure(j,errno,res);return;}
@@ -1536,6 +1821,7 @@ static int epic_assets_all(Job *j,EpicPkg *p,unsigned *count,JobResult *res){
             diag_emit(DIAG_DEPOT_FAILED,4232,status);++j->skipped;epic_assets_wipe(&p[i].assets);if(p[i].have_report)epic_verify_free(&p[i].report);
             memory_free(p[i].rewrite);memset(&p[i],0,sizeof(p[i]));rc=0;continue;}
         if(rc){diag_emit(DIAG_DEPOT_FAILED,4233,status>0&&status<1000?status:-rc);break;}
+        for(unsigned b=0;b<p[i].assets.cdn.count;++b)cdn_discover_url(dm,PROVIDER_EPIC,p[i].assets.cdn.entry[b].base);
         if(k!=i){p[k]=p[i];memset(&p[i],0,sizeof(p[i]));}++k;
     }
     epic_session_wipe(s);memory_free(s);
@@ -1543,6 +1829,24 @@ static int epic_assets_all(Job *j,EpicPkg *p,unsigned *count,JobResult *res){
         if(atomic_load(j->cancel))set_result(res,J_ABORT,DL_ERR_NONE,0);else set_result(res,J_RETRY,DL_ERR_OFFLINE,0);return -1;}
     if(rc){for(unsigned i=0;i<n;++i)epic_assets_wipe(&p[i].assets);epic_result(j,rc,0,res);return -1;}
     *count=k;return 0;
+}
+typedef struct {Job *job;const EpicManifest *m;uint32_t chunk;const EpicAssets *a;const EpicChunkSource *s;} EpicSample;
+static uint32_t epic_sample(void *ctx,unsigned i,unsigned ms){
+ EpicSample *sample=ctx;char host[128],path[EPIC_CHUNK_URL_MAX];uint32_t rate=0;
+ if(!epic_install_cdn_location(sample->m,sample->chunk,sample->a,sample->s,i,host,path,sizeof(path))){
+  SteamCdn *cdn=steam_cdn_create_host(host,sample->job->cancel);rate=steam_cdn_probe(cdn,path,ms);steam_cdn_destroy(cdn);}
+ wipe(path,sizeof(path));return rate;
+}
+static void epic_measure(void *ctx,const EpicManifest *m,uint32_t c,const EpicAssets *a,const EpicChunkSource *src,
+                         char manual[128],char automatic[128]){
+ Job *j=ctx;unsigned p=GAME_ID_PROVIDER(j->appid),count=epic_install_cdn_count(m,c,a,src);
+ char host[128],path[EPIC_CHUNK_URL_MAX];SettingsCdnHost hosts[EPIC_CDN_MAX]={0};
+ if(count>EPIC_CDN_MAX)count=EPIC_CDN_MAX;
+ for(unsigned i=0;i<count;++i)if(!epic_install_cdn_location(m,c,a,src,i,host,path,sizeof(path)))(void)settings_cdn_host(&hosts[i],host);
+ wipe(path,sizeof(path));EpicSample sample={j,m,c,a,src};cdn_rank(j,p,hosts,count,epic_sample,&sample,manual,automatic);
+}
+static void epic_cdn_failed(void *ctx,const char *host){
+ Job *j=ctx;cdn_invalidate(j->dm,GAME_ID_PROVIDER(j->appid),host);
 }
 /* Install/update (op INSTALL/UPDATE) or repair after "Sprawdź pliki" (reports = damage of the stored manifests). */
 static void epic_install_flow(Job *j,EpicPkg *p,unsigned n,const InstallRecord *rec,int have,int untrusted){
@@ -1610,7 +1914,7 @@ static void epic_install_flow(Job *j,EpicPkg *p,unsigned n,const InstallRecord *
         EpicPackageSpec spec;memset(&spec,0,sizeof(spec));
         spec.game_dir=j->game;spec.package=p[i].id;spec.target=&p[i].target;spec.previous=p[i].have_previous?&p[i].previous:NULL;spec.rewrite=p[i].rewrite;
         spec.others=others;spec.other_count=no;spec.assets=&p[i].assets;spec.workers=dm->connections<EPIC_INSTALL_WORKERS?dm->connections:EPIC_INSTALL_WORKERS;
-        spec.buffer_budget=DOWNLOAD_BUFFER_BUDGET;spec.reserve=console_reserve(&j->target);spec.cancel=j->cancel;spec.progress=epic_progress;spec.ctx=j;
+        spec.buffer_budget=DOWNLOAD_BUFFER_BUDGET;spec.reserve=console_reserve(&j->target);spec.cancel=j->cancel;spec.progress=epic_progress;spec.ctx=j;spec.cdn_prepare=epic_measure;spec.cdn_failed=epic_cdn_failed;
         EpicPackageStats st;j->epic_dl_base=j->dl_done;j->epic_write_base=j->write_done;
         int rc=epic_install_package(&spec,&st);
         j->files_total+=st.files_total;
@@ -1723,19 +2027,41 @@ static void job_verify_epic(Job *j){
     if(!epic_assets_all(j,q,&m,res))epic_install_flow(j,q,m,&again,have,1);
     epic_pkgs_free(q,1u+EPIC_DLC_MAX);
 }
+/* The shared Epic/GOG installer requests distinct chunks referenced by files the manifest plan rewrites. */
+static void package_estimate(Job *j,uint32_t id,uint64_t old,const EpicManifest *m,GameUpdate *data){
+ EpicManifest previous;memset(&previous,0,sizeof(previous));EpicManifestPlan p;
+ if((old&&epic_install_manifest_load(j->game,id,&previous))||epic_manifest_plan(m,old?&previous:NULL,&p)){
+  data->download_known=data->disk_known=0;epic_manifest_free(&previous);return;
+ }
+ if(p.fold_conflicts||p.download_bytes>UINT64_MAX-data->download)data->download_known=0;
+ else data->download+=p.download_bytes;
+ for(uint32_t c=0;c<m->chunk_count;++c)if(p.chunk_needed[c]&&!m->chunks[c].file_size)data->download_known=0;
+ update_delta(data,previous.install_size,m->install_size);
+ epic_manifest_plan_free(&p);epic_manifest_free(&previous);
+}
+static size_t epic_manifest_limit(void){
+ size_t limit=memory_headroom();return limit>EPIC_MANIFEST_MAX_BYTES?EPIC_MANIFEST_MAX_BYTES:limit;
+}
 /* Update check of an installed Epic game (download thread, between jobs). */
-static void check_epic(DownloadManager *dm,uint32_t appid){
-    Job *j=memory_calloc(1,sizeof(*j));if(!j)return;
-    j->dm=dm;j->appid=appid;j->cancel=&dm->stopping;JobResult res;memset(&res,0,sizeof(res));
-    InstallRecord rec;EpicPkg *p=NULL;unsigned n=0;
-    if(!locate_installed(j,&res)&&!install_record_load(j->game,&rec)&&!epic_packages(j,&p,&n,&res)&&!epic_assets_all(j,p,&n,&res)){
-        InstallDepot depots[INSTALL_MAX_DEPOTS];memset(depots,0,sizeof(depots));
-        for(unsigned i=0;i<n;++i){EpicManifest probe;memset(&probe,0,sizeof(probe));memcpy(probe.body_sha,p[i].assets.cdn.manifest_sha1,20);
-            depots[i].depot_id=p[i].id;depots[i].target_gid=epic_install_gid(&probe);}
-        int update=rec.state==INSTALL_INSTALLED&&up_to_date(&rec,depots,n)?DL_UPDATE_NONE:DL_UPDATE_AVAILABLE;
-        note_installed(dm,appid,0,update==DL_UPDATE_NONE?rec.build_id:0,update);diag_emit(DIAG_DOWNLOAD_STATE,4218,update);
-    }
-    epic_pkgs_free(p,1u+EPIC_DLC_MAX);job_free(j);memory_free(j);
+static void check_epic(Job *j){
+ JobResult res={0};InstallRecord rec;EpicPkg *p=NULL;unsigned n=0;GameUpdate data={0};int update=DL_UPDATE_UNKNOWN;
+ if(locate_installed(j,&res)||install_record_load(j->game,&rec)||rec.state!=INSTALL_INSTALLED||
+    epic_packages(j,&p,&n,&res)||epic_assets_all(j,p,&n,&res))goto done;
+ InstallDepot depots[INSTALL_MAX_DEPOTS];memset(depots,0,sizeof(depots));
+ for(unsigned i=0;i<n;++i){EpicManifest probe={0};memcpy(probe.body_sha,p[i].assets.cdn.manifest_sha1,20);
+  depots[i].depot_id=p[i].id;depots[i].target_gid=epic_install_gid(&probe);}
+ update=up_to_date(&rec,depots,n)?DL_UPDATE_NONE:DL_UPDATE_AVAILABLE;
+ if(update==DL_UPDATE_AVAILABLE){
+  data.download_known=1;data.disk_known=n==1&&rec.depot_count==1;
+  for(unsigned i=0;i<n&&!atomic_load(j->cancel);++i){
+   uint64_t old=old_manifest(&rec,p[i].id);if(old==depots[i].target_gid)continue;
+   EpicManifest m;size_t limit=epic_manifest_limit();
+   if(!limit||epic_install_fetch_manifest(&p[i].assets,limit,j->cancel,&m)){data.download_known=data.disk_known=0;break;}
+   package_estimate(j,p[i].id,old,&m,&data);epic_manifest_free(&m);
+  }
+ }
+done:
+ note_update(j,update,data);epic_pkgs_free(p,1u+EPIC_DLC_MAX);
 }
 
 /* ------------------------------------------------------------------ GOG (docs/GOG_INSTALL.md)
@@ -1772,6 +2098,11 @@ static void gog_result(Job *j,int rc,int sys,JobResult *res){
     default:set_result(res,J_FAILED,DL_ERR_INTERNAL,0);break;
     }
 }
+static void gog_discover_links(DownloadManager *dm,const GogCdnList *list){
+ char url[GOG_CDN_URL_MAX];unsigned char sample[16]={0};
+ for(unsigned i=0;i<list->count;++i)if(gog_cdn_chunk_url(list,i,sample,url,sizeof(url))>=0)cdn_discover_url(dm,PROVIDER_GOG,url);
+ wipe(url,sizeof(url));
+}
 /* Product, session, build/meta/owned/selection, dependencies and (links 1) the secure links of every product. A refused DLC
  * link (403/404) drops that DLC (note); a refused account token (401) waits for the account like a signed-out one. */
 static int gog_prepare(Job *j,GogCtx **out,int links,JobResult *res){
@@ -1802,8 +2133,8 @@ static int gog_prepare(Job *j,GogCtx **out,int links,JobResult *res){
             if(rc&&i&&(rc==EPIC_INSTALL_E_AUTH||rc==EPIC_INSTALL_E_NOT_FOUND)){   /* a DLC GOG refuses: skipped (note); slots renumbered */
                 diag_emit(DIAG_DEPOT_FAILED,4258,status);++j->skipped;rc=gog_install_drop_product(&g->plan,prod);i=0;continue;}
             if(rc){diag_emit(DIAG_DEPOT_FAILED,4256,status>0&&status<1000?status:0);break;}
-            if(gog_source_set(g->src,i,prod,l)){rc=EPIC_INSTALL_E_MEMORY;break;}++i;}
-        if(!rc&&g->plan.dep_count){rc=gog_cdn_open_link(j->cancel,l,&status);if(!rc&&gog_source_set(g->dep_src,0,0,l))rc=EPIC_INSTALL_E_MEMORY;if(rc)diag_emit(DIAG_DEPOT_FAILED,4256,status>0&&status<1000?status:0);}
+            gog_discover_links(dm,l);if(gog_source_set(g->src,i,prod,l)){rc=EPIC_INSTALL_E_MEMORY;break;}++i;}
+        if(!rc&&g->plan.dep_count){rc=gog_cdn_open_link(j->cancel,l,&status);if(!rc)gog_discover_links(dm,l);if(!rc&&gog_source_set(g->dep_src,0,0,l))rc=EPIC_INSTALL_E_MEMORY;if(rc)diag_emit(DIAG_DEPOT_FAILED,4256,status>0&&status<1000?status:0);}
         gog_cdn_wipe(l);memory_free(l);
         if(rc){gog_token_wipe(t);memory_free(t);gog_ctx_free(g);
             if(rc==EPIC_INSTALL_E_AUTH&&status==401){if(atomic_load(j->cancel))set_result(res,J_ABORT,DL_ERR_NONE,0);else set_result(res,J_RETRY,DL_ERR_OFFLINE,0);}
@@ -1877,7 +2208,7 @@ static void gog_flow(Job *j,GogCtx *g,EpicPkg *p,unsigned n,const InstallRecord 
         EpicPackageSpec spec;memset(&spec,0,sizeof(spec));
         spec.game_dir=j->game;spec.package=p[i].id;spec.target=&p[i].target;spec.previous=p[i].have_previous?&p[i].previous:NULL;spec.rewrite=p[i].rewrite;
         spec.others=others;spec.other_count=no;spec.source=dep?&g->dep_source:&g->source;spec.workers=dm->connections<EPIC_INSTALL_WORKERS?dm->connections:EPIC_INSTALL_WORKERS;
-        spec.buffer_budget=DOWNLOAD_GOG_BUFFER_BUDGET;spec.reserve=console_reserve(&j->target);spec.cancel=j->cancel;spec.progress=epic_progress;spec.ctx=j;
+        spec.buffer_budget=DOWNLOAD_GOG_BUFFER_BUDGET;spec.reserve=console_reserve(&j->target);spec.cancel=j->cancel;spec.progress=epic_progress;spec.ctx=j;spec.cdn_prepare=epic_measure;spec.cdn_failed=epic_cdn_failed;
         EpicPackageStats st;j->epic_dl_base=j->dl_done;j->epic_write_base=j->write_done;
         int rc=epic_install_package(&spec,&st);
         j->files_total+=st.files_total;
@@ -1950,18 +2281,25 @@ static void gog_repair(Job *j,EpicPkg *p,unsigned n){
     gog_flow(j,g,q,m,&again,have,1);
     epic_pkgs_free(q,2);gog_ctx_free(g);
 }
-/* Update check of an installed GOG game (download thread, between jobs): builds + meta + selection, no manifests. */
-static void check_gog(DownloadManager *dm,uint32_t appid){
-    Job *j=memory_calloc(1,sizeof(*j));if(!j)return;
-    j->dm=dm;j->appid=appid;j->cancel=&dm->stopping;JobResult res;memset(&res,0,sizeof(res));
-    InstallRecord rec;GogCtx *g=NULL;
-    if(!locate_installed(j,&res)&&!install_record_load(j->game,&rec)&&!gog_prepare(j,&g,0,&res)){
-        InstallDepot depots[INSTALL_MAX_DEPOTS];memset(depots,0,sizeof(depots));EpicPkg tmp[2];memset(tmp,0,sizeof(tmp));
-        unsigned n=gog_packages(j,g,tmp,depots);
-        int update=rec.state==INSTALL_INSTALLED&&up_to_date(&rec,depots,n)?DL_UPDATE_NONE:DL_UPDATE_AVAILABLE;
-        note_installed(dm,appid,0,update==DL_UPDATE_NONE?rec.build_id:0,update);diag_emit(DIAG_DOWNLOAD_STATE,4218,update);
-    }
-    gog_ctx_free(g);job_free(j);memory_free(j);
+/* GOG uses the same package planner on content-system manifests. */
+static void check_gog(Job *j){
+ JobResult res={0};InstallRecord rec;GogCtx *g=NULL;GameUpdate data={0};int update=DL_UPDATE_UNKNOWN;
+ if(locate_installed(j,&res)||install_record_load(j->game,&rec)||rec.state!=INSTALL_INSTALLED||gog_prepare(j,&g,0,&res))goto done;
+ InstallDepot depots[INSTALL_MAX_DEPOTS]={0};EpicPkg tmp[2]={0};
+ unsigned n=gog_packages(j,g,tmp,depots);
+ update=up_to_date(&rec,depots,n)?DL_UPDATE_NONE:DL_UPDATE_AVAILABLE;
+ if(update==DL_UPDATE_AVAILABLE){
+  data.download_known=1;data.disk_known=n==1&&rec.depot_count==1;
+  for(unsigned i=0;i<n&&!atomic_load(j->cancel);++i){
+   uint64_t old=old_manifest(&rec,tmp[i].id);if(old==depots[i].target_gid)continue;
+   EpicManifest m;char *dirs=NULL;size_t size=0;int status=0,parse=0;
+   int rc=gog_install_fetch_package(&g->plan,i!=0,j->cancel,&m,&dirs,&size,&status,&parse);memory_free(dirs);
+   if(rc){data.download_known=data.disk_known=0;break;}
+   package_estimate(j,tmp[i].id,old,&m,&data);epic_manifest_free(&m);
+  }
+ }
+done:
+ note_update(j,update,data);gog_ctx_free(g);
 }
 
 /* ------------------------------------------------------------------ uninstall / move */
@@ -2063,29 +2401,133 @@ static void cleanup_cancelled(DownloadManager *dm,uint32_t appid,int op){
 }
 
 /* ------------------------------------------------------------------ update checks */
-static void check_one(DownloadManager *dm,uint32_t appid,const char owner[21]){
- Job j;memset(&j,0,sizeof(j));j.dm=dm;j.appid=appid;j.cancel=&dm->job_cancel;memcpy(j.owner,owner,21);
- JobResult res;memset(&res,0,sizeof(res));
- if(locate_installed(&j,&res))return;
- InstallRecord rec;if(install_record_load(j.game,&rec))return;
- if(!(j.info=memory_alloc(sizeof(*j.info))))return;
- CmRequest r;memset(&r,0,sizeof(r));r.op=CM_APP_INFO;r.appid=appid;r.info=j.info;r.dlc_owned=j.dlc_owned;r.unlicensed=j.unlicensed;
- if(cm_call(dm,owner,&r,&dm->stopping)){memory_free(j.info);return;}
- /* Depots Steam refused for this build stay out of the comparison (no endless "update available"). */
- uint32_t skipped[INSTALL_MAX_DEPOTS],skip_build=0;unsigned nskip=0;
- if(install_skipped_load(j.game,&skip_build,skipped,INSTALL_MAX_DEPOTS,&nskip)||skip_build!=j.info->public_build_id)nskip=0;
- uint32_t sel[STEAM_APPINFO_DEPOTS];InstallOptions opts;if(install_options_load(j.game,&opts))memset(&opts,0,sizeof(opts));   /* DLC turned off (L2) are no update */
- int n=select_depots(dm_game_language(dm,appid,j.info),j.info,j.dlc_owned,j.unlicensed,skipped,nskip,&opts,sel,NULL),update=DL_UPDATE_UNKNOWN;
- if(n>0){
-  InstallDepot depots[INSTALL_MAX_DEPOTS];memset(depots,0,sizeof(depots));
-  for(int i=0;i<n;++i){depots[i].depot_id=j.info->depots[sel[i]].depot_id;depots[i].target_gid=j.info->depots[sel[i]].manifest_gid;}
-  update=rec.state==INSTALL_INSTALLED&&up_to_date(&rec,depots,(unsigned)n)?DL_UPDATE_NONE:DL_UPDATE_AVAILABLE;
-  uint64_t install,download;sizes_of(j.info,sel,n,&install,&download);
-  pthread_mutex_lock(&dm->lock);SizeResult *s=&dm->sizes[dm->size_next++%DL_SIZE_SLOTS];*s=(SizeResult){appid,1,install,download};pthread_mutex_unlock(&dm->lock);
+static uint64_t steam_disk_bytes(const SteamManifest *m,GameUpdate *data){
+ uint64_t size=0;
+ for(unsigned f=0;f<m->file_count;++f){const SteamManifestFile *file=&m->files[f];
+  if(file->flags&STEAM_FILE_SYMLINK)data->disk_known=0;
+  if(file->flags&(STEAM_FILE_SYMLINK|STEAM_FILE_DIRECTORY))continue;
+  if(file->size>UINT64_MAX-size){data->disk_known=0;return 0;}size+=file->size;
  }
- note_installed(dm,appid,0,update==DL_UPDATE_NONE?j.info->public_build_id:0,update);
- diag_emit(DIAG_DOWNLOAD_STATE,4218,update);
- memory_free(j.info);
+ return size;
+}
+static void steam_estimate(Job *j,const InstallRecord *rec,const InstallDepot *sel,unsigned n,GameUpdate *data,JobResult *res){
+ InstallRecord diff={0};
+ for(unsigned i=0;i<n;++i){diff.depots[i]=sel[i];diff.depots[i].manifest_gid=old_manifest(rec,sel[i].depot_id);}
+ diff.depot_count=n;
+ for(unsigned i=0;i<rec->depot_count;++i){const InstallDepot *d=&rec->depots[i];unsigned k=0;
+  while(k<n&&sel[k].depot_id!=d->depot_id)++k;
+  if(k==n&&d->manifest_gid){if(diff.depot_count==INSTALL_MAX_DEPOTS)return;
+   diff.depots[diff.depot_count++]=(InstallDepot){.depot_id=d->depot_id,.manifest_gid=d->manifest_gid};}}
+ if(depots_setup(j,&diff,res)||manifests_load(j,res)||atomic_load(j->cancel)||build_plans(j,0,1,res))return;
+ data->download_known=1;data->disk_known=n==1&&rec->depot_count==1&&diff.depot_count==1;
+ for(unsigned i=0;i<j->depot_count;++i){DepotWork *w=&j->depots[i];if(w->skip)continue;
+  if(w->old_gid&&!w->have_previous){data->download_known=data->disk_known=0;return;}
+  if(w->plan.download_bytes>UINT64_MAX-data->download)data->download_known=0;
+  else data->download+=w->plan.download_bytes;
+  uint64_t before=steam_disk_bytes(&w->previous,data),after=steam_disk_bytes(&w->manifest,data);update_delta(data,before,after);
+ }
+}
+static void check_one(Job *j){
+ DownloadManager *dm=j->dm;uint32_t appid=j->appid;JobResult res={0};GameUpdate data={0};int update=DL_UPDATE_UNKNOWN;
+ InstallRecord rec;
+ if(locate_installed(j,&res)||install_record_load(j->game,&rec)||rec.state!=INSTALL_INSTALLED)goto done;
+ if(!(j->info=memory_alloc(sizeof(*j->info))))goto done;
+ CmRequest r;memset(&r,0,sizeof(r));r.op=CM_APP_INFO;r.appid=appid;r.info=j->info;r.dlc_owned=j->dlc_owned;r.unlicensed=j->unlicensed;
+ if(cm_call(dm,j->owner,&r,j->cancel))goto done;
+ /* Depots Steam refused for this build stay out of the comparison. */
+ uint32_t skipped[INSTALL_MAX_DEPOTS],skip_build=0;unsigned nskip=0;
+ if(install_skipped_load(j->game,&skip_build,skipped,INSTALL_MAX_DEPOTS,&nskip)||skip_build!=j->info->public_build_id)nskip=0;
+ uint32_t sel[STEAM_APPINFO_DEPOTS];InstallOptions opts;if(install_options_load(j->game,&opts))memset(&opts,0,sizeof(opts));
+ int n=select_depots(dm_game_language(dm,appid,j->info),j->info,j->dlc_owned,j->unlicensed,skipped,nskip,&opts,sel,NULL);
+ if(n>0&&n<=(int)INSTALL_MAX_DEPOTS){
+  InstallDepot depots[INSTALL_MAX_DEPOTS]={0};
+  for(int i=0;i<n;++i){depots[i].depot_id=j->info->depots[sel[i]].depot_id;depots[i].target_gid=j->info->depots[sel[i]].manifest_gid;}
+  update=up_to_date(&rec,depots,(unsigned)n)?DL_UPDATE_NONE:DL_UPDATE_AVAILABLE;
+  uint64_t install,download;sizes_of(j->info,sel,n,&install,&download);
+  pthread_mutex_lock(&dm->lock);SizeResult *s=&dm->sizes[dm->size_next++%DL_SIZE_SLOTS];*s=(SizeResult){appid,1,install,download};pthread_mutex_unlock(&dm->lock);
+  if(update==DL_UPDATE_AVAILABLE){
+   /* Keys as the update job asks them (keys_first): a refused key or manifest code of a non-base depot drops that depot and
+    * is saved for this build, so neither the estimate nor the following job asks Steam for it again; when only refused
+    * depots changed there is no update. A refused base depot without proof of ownership leaves the size unknown. */
+   int k=keys_first(j,&rec,0,depots,n,skipped,nskip,&res);
+   if(k>=0&&j->refused_changed)(void)install_skipped_save(j->game,j->info->public_build_id,j->refused,j->refused_count);
+   if(k>0&&up_to_date(&rec,depots,(unsigned)k))update=DL_UPDATE_NONE;
+   else if(k>0)steam_estimate(j,&rec,depots,(unsigned)k,&data,&res);
+  }
+ }
+done:
+ note_update(j,update,data);
+}
+static void test_steam_cdn(Job *j){
+ JobResult res={0};SteamManifest m;InstallRecord rec;
+ if(servers_load(j,&res)||!j->appid)return;
+ if(!locate_installed(j,&res)&&!install_record_load(j->game,&rec)){
+  for(unsigned i=0;i<rec.depot_count&&!atomic_load(j->cancel);++i){
+   if(install_manifest_load(j->game,rec.depots[i].depot_id,&m))continue;
+   if(m.chunk_count){j->dm->cdn_test_until=now_ms()+DL_CDN_TEST_MS;steam_measure(j,&m,0);install_manifest_release(&m);return;}
+   install_manifest_release(&m);
+  }
+ }
+ if(app_info(j,&res))return;
+ /* No installed manifest: the smallest selected depots first, manifest at most DL_CDN_TEST_MANIFEST bytes, three tries. */
+ uint32_t sel[STEAM_APPINFO_DEPOTS];int n=select_depots(dm_game_language(j->dm,j->appid,j->info),j->info,j->dlc_owned,j->unlicensed,NULL,0,NULL,sel,NULL);
+ for(int a=1;a<n;++a)for(int b=a;b>0;--b){uint64_t x=j->info->depots[sel[b-1]].size,y=j->info->depots[sel[b]].size;
+  if((x?x:UINT64_MAX)<=(y?y:UINT64_MAX))break;uint32_t t=sel[b];sel[b]=sel[b-1];sel[b-1]=t;}
+ j->manifest_cap=DL_CDN_TEST_MANIFEST;
+ for(int i=0;i<n&&i<3&&!atomic_load(j->cancel);++i){
+  const SteamDepotInfo *d=&j->info->depots[sel[i]];DepotWork w={.depot_id=d->depot_id,.gid=d->manifest_gid};
+  map_containing(j,&w);
+  if(depot_key(j,&w,&res)||fetch_manifest(j,&w,&res)){wipe(w.key,sizeof(w.key));wipe(&w.code,sizeof(w.code));if(res.outcome==J_ABORT||atomic_load(j->cancel))break;memset(&res,0,sizeof(res));continue;}
+  if(w.manifest.chunk_count){j->dm->cdn_test_until=now_ms()+DL_CDN_TEST_MS;steam_measure(j,&w.manifest,0);}
+  unsigned count=w.manifest.chunk_count;steam_manifest_free(&w.manifest);wipe(w.key,sizeof(w.key));wipe(&w.code,sizeof(w.code));if(count)return;
+ }
+}
+static void test_epic_cdn(Job *j){
+ JobResult res={0};EpicPkg *p=NULL;unsigned n=0;InstallRecord rec;
+ if(!epic_packages(j,&p,&n,&res)&&!epic_assets_all(j,p,&n,&res)){
+  EpicManifest m;size_t limit=epic_manifest_limit();if(limit>DL_CDN_TEST_MANIFEST)limit=DL_CDN_TEST_MANIFEST;
+  /* An installed, current package needs no manifest download: its stored manifest names the same chunks. */
+  EpicManifest probe={0};memcpy(probe.body_sha,p[0].assets.cdn.manifest_sha1,20);
+  int stored=!locate_installed(j,&res)&&!install_record_load(j->game,&rec)&&old_manifest(&rec,p[0].id)==epic_install_gid(&probe)&&
+             !epic_install_manifest_load(j->game,p[0].id,&m);
+  if(stored||(limit&&!epic_install_fetch_manifest(&p[0].assets,limit,j->cancel,&m))){
+   char manual[128],automatic[128];j->dm->cdn_test_until=now_ms()+DL_CDN_TEST_MS;
+   if(m.chunk_count)epic_measure(j,&m,0,&p[0].assets,NULL,manual,automatic);
+   epic_manifest_free(&m);
+  }
+ }
+ epic_pkgs_free(p,1u+EPIC_DLC_MAX);
+}
+static void test_gog_cdn(Job *j){
+ JobResult res={0};GogCtx *g=NULL;if(gog_prepare(j,&g,1,&res))return;
+ for(unsigned i=0;i<1u+(g->plan.dep_count!=0)&&!atomic_load(j->cancel);++i){
+  EpicManifest m;int status=0,parse=0;
+  if(gog_install_fetch_package(&g->plan,i!=0,j->cancel,&m,&g->dirs[i],&g->dirs_size[i],&status,&parse))break;
+  if(!j->dm->cdn_test_until)j->dm->cdn_test_until=now_ms()+DL_CDN_TEST_MS;
+  char manual[128],automatic[128];uint8_t tested[256]={0};
+  for(uint32_t c=0;c<m.chunk_count&&now_ms()<j->dm->cdn_test_until&&!atomic_load(j->cancel);++c){
+   unsigned group=m.chunks[c].group;if(tested[group])continue;tested[group]=1;
+   epic_measure(j,&m,c,NULL,i?&g->dep_source:&g->source,manual,automatic);}
+  epic_manifest_free(&m);
+ }
+ gog_ctx_free(g);
+}
+static void perform_cdn_test(DownloadManager *dm,unsigned provider,const char owner[21]){
+ memset(dm->cdn_test_seen,0,sizeof(dm->cdn_test_seen));
+ Job *j=memory_calloc(1,sizeof(*j));
+ if(j){j->dm=dm;j->cancel=&dm->cdn_cancel;memcpy(j->owner,owner,sizeof(j->owner));
+  pthread_mutex_lock(&dm->lock);
+  for(unsigned i=0;i<dm->installed_count&&!j->appid;++i)if(dm->installed[i].state==INSTALL_INSTALLED&&GAME_ID_PROVIDER(dm->installed[i].appid)==provider)j->appid=dm->installed[i].appid;
+  CdnView *v=&dm->cdn[provider];v->winner[0]=0;v->tested=0;
+  for(unsigned i=0;i<v->count;++i)v->hosts[i].bytes_per_second=0;dm->cdn_dirty|=2;
+  pthread_mutex_unlock(&dm->lock);
+  if(!j->appid)j->appid=network_provider_sample(dm->net,provider);
+  if(provider==PROVIDER_STEAM)test_steam_cdn(j);
+  else if(j->appid){if(provider==PROVIDER_EPIC)test_epic_cdn(j);else test_gog_cdn(j);}
+  job_free(j);if(j->covers_shrunk&&dm->images)network_cover_capacity(dm->images,0);memory_free(j);
+ }
+ dm->cdn_test_until=0;
+ pthread_mutex_lock(&dm->lock);dm->cdn[provider].testing=0;dm->cdn_active=0;changed_locked(dm);pthread_mutex_unlock(&dm->lock);
 }
 
 /* ------------------------------------------------------------------ job runner */
@@ -2191,6 +2633,7 @@ static Job *job_alloc(void){
  return memory_calloc(1,sizeof(Job));
 }
 static int enqueue(DownloadManager *dm,uint32_t appid,int op,uint32_t target,uint32_t dest,const char *name,unsigned flags);
+static int enqueue_locked(DownloadManager *,uint32_t,int,uint32_t,uint32_t,const char *,unsigned);
 static void run_job(DownloadManager *dm,uint32_t appid){
  Job *j=job_alloc();
  pthread_mutex_lock(&dm->lock);
@@ -2269,6 +2712,7 @@ static void run_job(DownloadManager *dm,uint32_t appid){
    e->state=res.error==DL_ERR_SPACE?DL_STATE_PAUSED:DL_STATE_FAILED;e->error=(uint8_t)res.error;e->hint=(uint8_t)hint_for(res.error);
   }
   dm->dirty=1;diag_state(e);
+  if(finished(e)&&op==DL_OP_UPDATE)clear_admitted_update_locked(dm,appid);
  }
  changed_locked(dm);
  pthread_mutex_unlock(&dm->lock);
@@ -2297,13 +2741,13 @@ static void refresh_account(DownloadManager *dm){
  pthread_mutex_lock(&dm->lock);
  if(gog!=dm->gog_ready){
   dm->gog_ready=gog;   /* GOG signed in: waiting GOG entries go now, GOG games are checked for updates */
-  if(gog){for(unsigned i=0;i<dm->count;++i)if(is_gog(dm->q[i].appid)&&dm->q[i].state==DL_STATE_WAITING&&dm->q[i].error==DL_ERR_OFFLINE)dm->q[i].retry_at=0;dm->check_all=1;}
+  if(gog){for(unsigned i=0;i<dm->count;++i)if(is_gog(dm->q[i].appid)&&dm->q[i].state==DL_STATE_WAITING&&dm->q[i].error==DL_ERR_OFFLINE)dm->q[i].retry_at=0;dm->check_considered&=~(1u<<PROVIDER_GOG);}
   changed_locked(dm);
  }
  if(epic!=dm->epic_ready){
   dm->epic_ready=epic;
   /* Epic signed in: waiting Epic entries go now, Epic games are checked for updates. */
-  if(epic){for(unsigned i=0;i<dm->count;++i)if(is_epic(dm->q[i].appid)&&dm->q[i].state==DL_STATE_WAITING&&dm->q[i].error==DL_ERR_OFFLINE)dm->q[i].retry_at=0;dm->check_all=1;}
+  if(epic){for(unsigned i=0;i<dm->count;++i)if(is_epic(dm->q[i].appid)&&dm->q[i].state==DL_STATE_WAITING&&dm->q[i].error==DL_ERR_OFFLINE)dm->q[i].retry_at=0;dm->check_considered&=~(1u<<PROVIDER_EPIC);}
   changed_locked(dm);
  }
  pthread_mutex_unlock(&dm->lock);
@@ -2319,7 +2763,7 @@ static void refresh_account(DownloadManager *dm){
  if(ready!=dm->account_ready||(ready&&strcmp(dm->owner,s.auth_steam_id))){
   if(ready){memcpy(dm->owner,s.auth_steam_id,21);
    for(unsigned i=0;i<dm->count;++i)if(dm->q[i].state==DL_STATE_WAITING&&dm->q[i].error==DL_ERR_OFFLINE)dm->q[i].retry_at=0;
-   dm->check_all=1;}
+   dm->check_considered&=~(1u<<PROVIDER_STEAM);}
   else memset(dm->owner,0,sizeof(dm->owner));
   dm->account_ready=ready;changed_locked(dm);
  }
@@ -2348,15 +2792,55 @@ static uint32_t pick_locked(DownloadManager *dm,uint64_t now,unsigned *wait_ms){
  }
  return 0;
 }
+static unsigned ready_providers_locked(const DownloadManager *dm){
+ return (dm->account_ready?1u<<PROVIDER_STEAM:0)|(dm->epic_ready?1u<<PROVIDER_EPIC:0)|(dm->gog_ready?1u<<PROVIDER_GOG:0);
+}
+/* manual: asked by the player (Check now, one game). Such a check also runs again after the same game's running check (its
+ * answer may predate the request) and gets a turn between two download jobs; automatic checks wait for an idle queue. */
+static void check_add_locked(DownloadManager *dm,uint32_t id,int manual){
+ if(!manual&&dm->check_active==id&&!atomic_load(&dm->check_cancel))return;
+ for(unsigned k=0;k<dm->check_count;++k)if(dm->check_list[k]==id){dm->check_manual[k]|=(uint8_t)(manual!=0);return;}
+ if(dm->check_count<DL_CHECK_MAX){dm->check_manual[dm->check_count]=(uint8_t)(manual!=0);dm->check_list[dm->check_count++]=id;}
+}
+static int schedule_checks_locked(DownloadManager *dm){
+ unsigned ready=ready_providers_locked(dm),manual=dm->check_request,scheduled=0;uint64_t now=now_utc();int save=0;
+ dm->check_request=0;
+ for(unsigned p=0;p<CDN_PROVIDER_COUNT;++p){unsigned mask=1u<<p;if(!(ready&mask))continue;
+  /* A check time in the future (clock was wrong when it was saved) counts as expired: checked now and overwritten. */
+  if(!(manual&mask)&&((dm->check_considered&mask)||(dm->check_at[p]&&now>=dm->check_at[p]&&now-dm->check_at[p]<GAME_UPDATE_INTERVAL)))continue;
+  dm->check_considered|=mask;
+  for(unsigned i=0;i<dm->installed_count;++i){const Installed *x=&dm->installed[i];
+   if(x->state==INSTALL_INSTALLED&&GAME_ID_PROVIDER(x->appid)==p){check_add_locked(dm,x->appid,(manual&mask)!=0);scheduled|=mask;}}
+  if((scheduled&mask)&&now){dm->check_at[p]=now;dm->check_dirty=save=1;}
+ }
+ if(manual||scheduled)changed_locked(dm);
+ return save;
+}
+static void perform_check(DownloadManager *dm,uint32_t id,const char owner[21]){
+ Job *j=memory_calloc(1,sizeof(*j));
+ int allocated=j!=NULL;
+ if(j){j->dm=dm;j->appid=id;j->cancel=&dm->check_cancel;memcpy(j->owner,owner,sizeof(j->owner));
+  if(is_epic(id))check_epic(j);else if(is_gog(id))check_gog(j);else check_one(j);
+  job_free(j);if(j->covers_shrunk&&dm->images)network_cover_capacity(dm->images,0);memory_free(j);}
+ pthread_mutex_lock(&dm->lock);dm->check_active=0;if(!allocated)++dm->check_failed;changed_locked(dm);pthread_mutex_unlock(&dm->lock);
+}
+/* Feed the normal queue as slots become available, including batches larger than DOWNLOAD_QUEUE_MAX. */
+static void admit_updates_locked(DownloadManager *dm){
+ for(unsigned i=0;i<dm->installed_count;++i){Installed *x=&dm->installed[i];if(x->update_queued!=1)continue;
+  int error=enqueue_locked(dm,x->appid,DL_OP_UPDATE,0,0,NULL,0);if(error==ENOSPC||error==EAGAIN)break;
+  x->update_queued=error?0:2;dm->check_dirty=1;
+ }
+}
 static void *dm_thread(void *arg){
  DownloadManager *dm=arg;
- queue_load(dm);pending_load(dm);storage_update(dm,1);
+ queue_load(dm);pending_load(dm);storage_update(dm,1);updates_load(dm);refresh_account(dm);
  pthread_mutex_lock(&dm->lock);dm->ready=1;changed_locked(dm);pthread_mutex_unlock(&dm->lock);
  while(!atomic_load(&dm->stopping)){
   refresh_account(dm);
   forget_games(dm);
   apply_options(dm);
-  queue_save(dm,0);
+  pthread_mutex_lock(&dm->lock);admit_updates_locked(dm);pthread_mutex_unlock(&dm->lock);
+  queue_save(dm,0);updates_save(dm,0);
   pthread_mutex_lock(&dm->lock);int refresh=dm->refresh_req;dm->refresh_req=0;
   uint32_t cleanup=0;int cleanup_op=0;for(unsigned i=0;i<dm->count&&!cleanup;++i)if(dm->q[i].cleanup&&dm->q[i].state==DL_STATE_CANCELLED){cleanup=dm->q[i].appid;cleanup_op=dm->q[i].op;}
   pthread_mutex_unlock(&dm->lock);
@@ -2364,20 +2848,26 @@ static void *dm_thread(void *arg){
   if(cleanup){cleanup_cancelled(dm,cleanup,cleanup_op);scan_installed(dm);
    pthread_mutex_lock(&dm->lock);for(unsigned i=0;i<dm->count;++i)if(dm->q[i].appid==cleanup&&dm->q[i].state==DL_STATE_CANCELLED)dm->q[i].cleanup=0;dm->dirty=1;changed_locked(dm);pthread_mutex_unlock(&dm->lock);
    continue;}
-  /* Update checks between jobs (one per loop, signed in only). */
-  pthread_mutex_lock(&dm->lock);
-  uint32_t check=0;char owner[21];memcpy(owner,dm->owner,21);
-  if(dm->account_ready||dm->epic_ready||dm->gog_ready){
-   if(dm->check_all){dm->check_all=0;dm->check_count=0;for(unsigned i=0;i<dm->installed_count&&dm->check_count<DL_CHECK_MAX;++i){
-     uint32_t id=dm->installed[i].appid;   /* Steam PICS for Steam games, the assets API for Epic games (game_id.h) */
-     if(dm->installed[i].state==INSTALL_INSTALLED&&(game_id_steam_appid(id)?dm->account_ready:is_epic(id)?dm->epic_ready&&epic_enabled(dm):is_gog(id)&&dm->gog_ready&&gog_enabled(dm))){int dup=0;for(unsigned k=0;k<dm->check_count;++k)if(dm->check_list[k]==id)dup=1;if(!dup)dm->check_list[dm->check_count++]=id;}}}
-   /* A check whose account is not signed in (any more) is dropped. */
-   while(dm->check_count&&!account_for_locked(dm,dm->check_list[0])){memmove(dm->check_list,dm->check_list+1,(dm->check_count-1)*sizeof(uint32_t));--dm->check_count;}
-   if(dm->check_count){check=dm->check_list[0];memmove(dm->check_list,dm->check_list+1,(dm->check_count-1)*sizeof(uint32_t));--dm->check_count;}
+  /* One check or server test at a time. With a runnable download, a manual check or test gets one turn between two jobs
+   * (F3: never starved by a long queue); automatic checks run only while no job is runnable. */
+  pthread_mutex_lock(&dm->lock);int save=schedule_checks_locked(dm);
+  uint32_t check=0;unsigned test=CDN_PROVIDER_COUNT;char owner[21];memcpy(owner,dm->owner,21);
+  unsigned wait=1000;uint32_t next=atomic_load(&dm->stopping)?0:pick_locked(dm,now_ms(),&wait);
+  int turn=!next||!dm->check_turn;
+  if(turn&&!atomic_load(&dm->stopping))for(unsigned p=0;p<CDN_PROVIDER_COUNT;++p)if(dm->cdn_request&(1u<<p)){
+   dm->cdn_request&=~(1u<<p);atomic_store(&dm->cdn_cancel,0);test=p;dm->cdn_active=p+1;break;}
+  while(turn&&test==CDN_PROVIDER_COUNT&&dm->check_count&&!atomic_load(&dm->stopping)){
+   unsigned k=0;if(next)while(k<dm->check_count&&!dm->check_manual[k])++k;
+   if(k==dm->check_count)break;
+   uint32_t id=dm->check_list[k];--dm->check_count;
+   memmove(dm->check_list+k,dm->check_list+k+1,(dm->check_count-k)*sizeof(uint32_t));memmove(dm->check_manual+k,dm->check_manual+k+1,dm->check_count-k);
+   if(account_for_locked(dm,id)&&!find_open_locked(dm,id)){check=id;dm->check_active=id;atomic_store(&dm->check_cancel,0);break;}
   }
-  unsigned wait=1000;uint32_t next=check||atomic_load(&dm->stopping)?0:pick_locked(dm,now_ms(),&wait);
+  if(next&&(check||test<CDN_PROVIDER_COUNT))dm->check_turn=1;else if(next)dm->check_turn=0;
   pthread_mutex_unlock(&dm->lock);
-  if(check){if(is_epic(check))check_epic(dm,check);else if(is_gog(check))check_gog(dm,check);else check_one(dm,check,owner);continue;}
+  if(save)updates_save(dm,1);
+  if(test<CDN_PROVIDER_COUNT){perform_cdn_test(dm,test,owner);continue;}
+  if(check){perform_check(dm,check,owner);continue;}
 #ifdef DOWNLOAD_MANAGER_TEST
   if(next&&atomic_load(&test_pick_delay_ms))usleep(atomic_load(&test_pick_delay_ms)*1000u);
 #endif
@@ -2387,7 +2877,7 @@ static void *dm_thread(void *arg){
   if(!atomic_load(&dm->stopping)&&wait&&!dm->refresh_req)timed_wait(&dm->cond,&dm->lock,wait);
   pthread_mutex_unlock(&dm->lock);
  }
- queue_save(dm,1);
+ queue_save(dm,1);updates_save(dm,1);
  return NULL;
 }
 
@@ -2416,7 +2906,7 @@ DownloadManager *download_manager_create(const DownloadConfig *config){
  if(config->local&&config->local->source){dm->local=*config->local;dm->local_enabled=1;dm->local.local_dir=NULL;
   if(config->local->local_dir&&strlen(config->local->local_dir)<sizeof(dm->local_dir))snprintf(dm->local_dir,sizeof(dm->local_dir),"%s",config->local->local_dir);}
  if(config->gog)dm->gog=*config->gog;
- atomic_init(&dm->stopping,0);atomic_init(&dm->job_cancel,0);atomic_init(&dm->cloud.cancel,0);atomic_init(&dm->cloud.epic_running,0);dm->cloud.dm=dm;dm->query.dm=dm;dm->dlcq.dm=dm;
+ atomic_init(&dm->cdn_cancel,0);atomic_init(&dm->check_cancel,0);atomic_init(&dm->stopping,0);atomic_init(&dm->job_cancel,0);atomic_init(&dm->cloud.cancel,0);atomic_init(&dm->cloud.epic_running,0);dm->cloud.dm=dm;dm->query.dm=dm;dm->dlcq.dm=dm;
  if(pthread_mutex_init(&dm->lock,NULL)){memory_free(dm);errno=EAGAIN;return NULL;}
  if(pthread_mutex_init(&dm->pending_io,NULL)){pthread_mutex_destroy(&dm->lock);memory_free(dm);errno=EAGAIN;return NULL;}
  if(pthread_cond_init(&dm->cond,NULL)){pthread_mutex_destroy(&dm->pending_io);pthread_mutex_destroy(&dm->lock);memory_free(dm);errno=EAGAIN;return NULL;}
@@ -2429,7 +2919,7 @@ DownloadManager *download_manager_create(const DownloadConfig *config){
 static void cloud_release(DmCloud *c){if(c->plan){steam_cloud_plan_free(c->plan);c->plan=NULL;}if(c->epic_listing){epic_cloud_listing_free(c->epic_listing);c->epic_listing=NULL;}c->gog_decision=0;}
 void download_manager_destroy(DownloadManager *dm){
  if(!dm)return;
- atomic_store(&dm->stopping,1);atomic_store(&dm->job_cancel,1);atomic_store(&dm->cloud.cancel,1);
+ atomic_store(&dm->stopping,1);atomic_store(&dm->cdn_cancel,1);atomic_store(&dm->job_cancel,1);atomic_store(&dm->check_cancel,1);atomic_store(&dm->cloud.cancel,1);
  pthread_mutex_lock(&dm->lock);pthread_cond_broadcast(&dm->cond);pthread_mutex_unlock(&dm->lock);
  if(dm->thread_started)pthread_join(dm->thread,NULL);
  if(dm->cloud.submitted)network_native_withdraw(dm->net,&dm->cloud.call);
@@ -2443,13 +2933,7 @@ void download_manager_destroy(DownloadManager *dm){
 }
 
 /* ------------------------------------------------------------------ queue API (UI thread) */
-static int enqueue(DownloadManager *dm,uint32_t appid,int op,uint32_t target,uint32_t dest,const char *name,unsigned flags){
- if(!dm||!appid){errno=EINVAL;return -1;}
- /* Steam (PICS/CM) and Epic (assets API, epic_install.c); other providers have no installer yet. */
- /* Local games (docs/LOCAL_GAMES.md) run in place: no install, verify, update, move or uninstall ever touches their folder. */
- if(GAME_ID_PROVIDER(appid)==PROVIDER_LOCAL){errno=ENOTSUP;return -1;}
- if(!game_id_steam_appid(appid)&&!(is_epic(appid)&&game_id_valid(appid)&&epic_enabled(dm))&&!(is_gog(appid)&&game_id_valid(appid)&&gog_enabled(dm))){errno=ENOTSUP;return -1;}
- pthread_mutex_lock(&dm->lock);
+static int enqueue_locked(DownloadManager *dm,uint32_t appid,int op,uint32_t target,uint32_t dest,const char *name,unsigned flags){
  int error=0;const Installed *x=installed_locked(dm,appid);
  if(!dm->ready)error=EAGAIN;
  else if(find_open_locked(dm,appid))error=EEXIST;
@@ -2465,12 +2949,23 @@ static int enqueue(DownloadManager *dm,uint32_t appid,int op,uint32_t target,uin
   unsigned i=0;while(i<dm->count&&(!finished(&dm->q[i])||dm->q[i].cleanup))++i; /* pending cleanup stays */
   if(i==dm->count)error=ENOSPC;else{memmove(&dm->q[i],&dm->q[i+1],(dm->count-i-1)*sizeof(Entry));--dm->count;}
  }
- if(error){pthread_mutex_unlock(&dm->lock);errno=error;return -1;}
+ if(error)return error;
  Entry *e=&dm->q[dm->count++];memset(e,0,sizeof(*e));
  e->appid=appid;e->op=(uint8_t)op;e->state=DL_STATE_QUEUED;e->target_id=op==DL_OP_INSTALL?target:x?x->target_id:0;e->dest_id=dest;e->added_utc=now_utc();copy_name(e->name,name);
  e->purge=(uint8_t)(op==DL_OP_UNINSTALL&&(flags&DL_ENQUEUE_PURGE));
  dm->dirty=1;changed_locked(dm);diag_state(e);
- pthread_mutex_unlock(&dm->lock);return 0;
+ return 0;
+}
+static int enqueue(DownloadManager *dm,uint32_t appid,int op,uint32_t target,uint32_t dest,const char *name,unsigned flags){
+ if(!dm||!appid){errno=EINVAL;return -1;}
+ /* Steam (PICS/CM) and Epic (assets API, epic_install.c); other providers have no installer yet. */
+ /* Local games (docs/LOCAL_GAMES.md) run in place: no install, verify, update, move or uninstall ever touches their folder. */
+ if(GAME_ID_PROVIDER(appid)==PROVIDER_LOCAL){errno=ENOTSUP;return -1;}
+ if(!game_id_steam_appid(appid)&&!(is_epic(appid)&&game_id_valid(appid)&&epic_enabled(dm))&&!(is_gog(appid)&&game_id_valid(appid)&&gog_enabled(dm))){errno=ENOTSUP;return -1;}
+ pthread_mutex_lock(&dm->lock);
+ int error=enqueue_locked(dm,appid,op,target,dest,name,flags);
+ pthread_mutex_unlock(&dm->lock);
+ if(error){errno=error;return -1;}return 0;
 }
 int download_enqueue_install(DownloadManager *dm,uint32_t appid,uint32_t target_id,const char *name){return enqueue(dm,appid,DL_OP_INSTALL,target_id,0,name,0);}
 int download_enqueue_local(DownloadManager *dm,uint32_t appid,int op,uint32_t target_id,const char *name){return download_enqueue_local_ex(dm,appid,op,target_id,name,0);}
@@ -2529,7 +3024,8 @@ int download_cancel(DownloadManager *dm,uint32_t appid){
  if(!e)for(unsigned i=dm->count;i-->0;)if(dm->q[i].appid==appid&&dm->q[i].state==DL_STATE_FAILED){e=&dm->q[i];break;}
  if(!e){pthread_mutex_unlock(&dm->lock);errno=ENOENT;return -1;}
  if(e->state==DL_STATE_RUNNING){dm->job_req=REQ_CANCEL;atomic_store(&dm->job_cancel,1);}
- else{e->state=DL_STATE_CANCELLED;e->error=0;e->hint=0;e->cleanup=e->op==DL_OP_INSTALL||e->op==DL_OP_UPDATE||e->op==DL_OP_VERIFY;dm->dirty=1;diag_state(e);}
+ else{e->state=DL_STATE_CANCELLED;e->error=0;e->hint=0;e->cleanup=e->op==DL_OP_INSTALL||e->op==DL_OP_UPDATE||e->op==DL_OP_VERIFY;
+  if(e->op==DL_OP_UPDATE)clear_admitted_update_locked(dm,appid);dm->dirty=1;diag_state(e);}
  changed_locked(dm);pthread_mutex_unlock(&dm->lock);return 0;
 }
 int download_move_up(DownloadManager *dm,uint32_t appid){
@@ -2551,12 +3047,64 @@ int download_clear_finished(DownloadManager *dm){
 int download_check_updates(DownloadManager *dm,uint32_t appid){
  if(!dm){errno=EINVAL;return -1;}
  pthread_mutex_lock(&dm->lock);int error=0;
- if(!appid)dm->check_all=1;
- else if(!game_id_steam_appid(appid)&&!(is_epic(appid)&&epic_enabled(dm))&&!(is_gog(appid)&&gog_enabled(dm)))error=ENOTSUP;   /* Steam, Epic and GOG installers only */
+ if(!appid){dm->check_request|=ready_providers_locked(dm);dm->check_failed=0;if(!dm->check_request)error=ENOTCONN;}
+ else if(!game_id_steam_appid(appid)&&!(is_epic(appid)&&epic_enabled(dm))&&!(is_gog(appid)&&gog_enabled(dm)))error=ENOTSUP;
  else if(!installed_locked(dm,appid))error=ENOENT;
- else{int dup=0;for(unsigned i=0;i<dm->check_count;++i)if(dm->check_list[i]==appid)dup=1;if(!dup){if(dm->check_count>=DL_CHECK_MAX)error=ENOSPC;else dm->check_list[dm->check_count++]=appid;}}
+ else if(!account_for_locked(dm,appid))error=ENOTCONN;
+ else check_add_locked(dm,appid,1);
  changed_locked(dm);pthread_mutex_unlock(&dm->lock);
  if(error){errno=error;return -1;}return 0;
+}
+int download_updates_cancel(DownloadManager *dm){
+ if(!dm){errno=EINVAL;return -1;}
+ pthread_mutex_lock(&dm->lock);dm->check_count=dm->check_request=0;atomic_store(&dm->check_cancel,1);changed_locked(dm);pthread_mutex_unlock(&dm->lock);
+ return 0;
+}
+static int update_visible_locked(DownloadManager *dm,const Installed *x){
+ return GAME_ID_PROVIDER(x->appid)<CDN_PROVIDER_COUNT&&x->state==INSTALL_INSTALLED&&x->update==DL_UPDATE_AVAILABLE&&x->estimate.appid&&!x->update_queued&&
+        account_for_locked(dm,x->appid)&&!find_open_locked(dm,x->appid)&&installed_locked(dm,x->appid)==x;
+}
+void download_updates_status(DownloadManager *dm,GameUpdates *out){
+ out->count=out->checking=out->ready=out->failed=out->waiting=0;if(!dm)return;
+ pthread_mutex_lock(&dm->lock);out->ready=ready_providers_locked(dm);out->failed=dm->check_failed;
+ out->checking=dm->check_active||dm->check_request||dm->check_count;out->waiting=out->checking&&!dm->check_active&&dm->active_appid;
+ for(unsigned i=0;i<dm->installed_count&&out->count<GAME_UPDATES_MAX;++i){const Installed *x=&dm->installed[i];
+  if(update_visible_locked(dm,x))out->games[out->count++]=x->estimate;}
+ pthread_mutex_unlock(&dm->lock);
+}
+int download_updates_select(DownloadManager *dm,uint32_t appid){
+ if(!dm){errno=EINVAL;return -1;}
+ pthread_mutex_lock(&dm->lock);int found=0;
+ for(unsigned i=0;i<dm->installed_count;++i){Installed *x=&dm->installed[i];
+  if(x->appid==appid&&update_visible_locked(dm,x)){x->estimate.selected=!x->estimate.selected;found=1;changed_locked(dm);break;}}
+ pthread_mutex_unlock(&dm->lock);
+ if(!found){errno=ENOENT;return -1;}return 0;
+}
+int download_updates_enqueue(DownloadManager *dm,int all){
+ if(!dm){errno=EINVAL;return -1;}
+ pthread_mutex_lock(&dm->lock);
+ for(unsigned i=0;i<dm->installed_count;++i){Installed *x=&dm->installed[i];
+  if(update_visible_locked(dm,x)&&(all||x->estimate.selected)){x->update_queued=1;x->estimate.selected=0;dm->check_dirty=1;}}
+ admit_updates_locked(dm);changed_locked(dm);pthread_mutex_unlock(&dm->lock);return 0;
+}
+void download_cdn_status(DownloadManager *dm,unsigned provider,CdnView *out){
+ if(!dm||provider>=CDN_PROVIDER_COUNT){memset(out,0,sizeof(*out));return;}
+ pthread_mutex_lock(&dm->lock);*out=dm->cdn[provider];out->connected=(ready_providers_locked(dm)&(1u<<provider))!=0;
+ out->waiting=out->testing&&dm->cdn_active!=provider+1&&dm->active_appid;pthread_mutex_unlock(&dm->lock);
+}
+int download_cdn_select(DownloadManager *dm,unsigned provider,unsigned row){
+ if(!dm||provider>=CDN_PROVIDER_COUNT){errno=EINVAL;return -1;}
+ pthread_mutex_lock(&dm->lock);CdnView *v=&dm->cdn[provider];int valid=row<=v->count;
+ if(valid){memset(&v->manual,0,sizeof(v->manual));if(row)memcpy(v->manual.host,v->hosts[row-1].host,sizeof(v->manual.host));
+  dm->cdn_dirty|=1;changed_locked(dm);}
+ pthread_mutex_unlock(&dm->lock);if(!valid){errno=ENOENT;return -1;}return 0;
+}
+int download_cdn_test(DownloadManager *dm,unsigned provider){
+ if(!dm||provider>=CDN_PROVIDER_COUNT){errno=EINVAL;return -1;}
+ pthread_mutex_lock(&dm->lock);CdnView *v=&dm->cdn[provider];unsigned mask=1u<<provider;int valid=ready_providers_locked(dm)&mask;
+ if(v->testing){valid=1;if(dm->cdn_request&mask){dm->cdn_request&=~mask;v->testing=0;}else atomic_store(&dm->cdn_cancel,1);}
+ else if(valid){v->testing=1;dm->cdn_request|=mask;}
+ changed_locked(dm);pthread_mutex_unlock(&dm->lock);if(!valid){errno=ENOTCONN;return -1;}return 0;
 }
 void download_storage_refresh(DownloadManager *dm){if(!dm)return;pthread_mutex_lock(&dm->lock);dm->refresh_req|=1;changed_locked(dm);pthread_mutex_unlock(&dm->lock);}
 
@@ -2766,7 +3314,7 @@ int download_set_language(DownloadManager *dm,const char *language){
  unsigned old=atomic_exchange(&dm->language,i);
  if(old!=i){pthread_mutex_lock(&dm->lock);
   /* Depot selection changed: install sizes and update states are recomputed. */
-  memset(dm->sizes,0,sizeof(dm->sizes));for(unsigned k=0;k<dm->installed_count;++k)dm->installed[k].update=DL_UPDATE_UNKNOWN;
+  memset(dm->sizes,0,sizeof(dm->sizes));for(unsigned k=0;k<dm->installed_count;++k){dm->installed[k].update=DL_UPDATE_UNKNOWN;dm->installed[k].estimate.selected=0;}dm->check_dirty=1;
   changed_locked(dm);pthread_mutex_unlock(&dm->lock);}
  return 0;
 }
@@ -2779,7 +3327,7 @@ int download_game_language_changed(DownloadManager *dm,uint32_t appid){
  if(!dm||!appid){errno=EINVAL;return -1;}
  pthread_mutex_lock(&dm->lock);
  for(unsigned k=0;k<DL_SIZE_SLOTS;++k)if(dm->sizes[k].appid==appid)memset(&dm->sizes[k],0,sizeof(dm->sizes[k]));
- for(unsigned k=0;k<dm->installed_count;++k)if(dm->installed[k].appid==appid)dm->installed[k].update=DL_UPDATE_UNKNOWN;
+ for(unsigned k=0;k<dm->installed_count;++k)if(dm->installed[k].appid==appid){dm->installed[k].update=DL_UPDATE_UNKNOWN;dm->installed[k].estimate.selected=0;dm->check_dirty=1;}
  changed_locked(dm);pthread_mutex_unlock(&dm->lock);return 0;
 }
 int download_app_languages(DownloadManager *dm,uint32_t appid,uint32_t *mask,atomic_int *cancel){

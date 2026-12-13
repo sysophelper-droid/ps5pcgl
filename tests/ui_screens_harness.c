@@ -1931,6 +1931,35 @@ static int i18n_switch(void)
     return !(ok && next);
 }
 
+static unsigned updates_unknown_seen, updates_actions_seen, cdn_speed_seen;
+static void capture_updates(void *context,const char *label,int cut)
+{
+    (void)context;(void)cut;
+    if(!strcmp(label,i18n_text(I18N_UPDATES_UNKNOWN)))++updates_unknown_seen;
+    if(!strcmp(label,i18n_text(I18N_UPDATES_SELECTED)))++updates_actions_seen;
+    if(strstr(label,"MB/s"))++cdn_speed_seen;
+}
+static int updates_screens(void)
+{
+    setup(3);model.updates_feature=UI_FEATURE_READY;model.updates.ready=7;model.updates.count=3;
+    for(unsigned p=0;p<3;++p){
+        model.updates.games[p]=(GameUpdate){.appid=GAME_ID(p,p+1),.selected=p==0,.download_known=p!=2,
+                                          .disk_known=p==0,.download=1039,.disk_delta=-128};
+        snprintf(model.update_names[UI_UPDATES_ACTIONS+p],UI_NAME_BYTES,"Game %u",p+1);
+    }
+    nav_open(&nav,NAV_UPDATES);nav_list(&nav,UI_UPDATES_ACTIONS+model.updates.count);nav_focus(&nav,UI_UPDATES_ACTIONS);
+    dl_text_capture(capture_updates,NULL);Frame a=frame(6000);dl_text_capture(NULL,NULL);
+    if(check(&a,"updates")||!updates_unknown_seen||!updates_actions_seen)return 1;
+    unsigned p=PROVIDER_EPIC;shell.cdn_provider=p;model.cdn_provider=p+1;model.cdn.connected=1;model.cdn.count=2;
+    snprintf(model.cdn.hosts[0].host,SETTINGS_CDN_HOST_BYTES,"fast.example");
+    snprintf(model.cdn.hosts[1].host,SETTINGS_CDN_HOST_BYTES,"slow.example");
+    model.cdn.hosts[0].bytes_per_second=8910000;
+    nav_open(&nav,NAV_CDN);nav_list(&nav,UI_CDN_ACTIONS+model.cdn.count);nav_focus(&nav,3);
+    dl_text_capture(capture_updates,NULL);Frame b=frame(7000);dl_text_capture(NULL,NULL);
+    if(check(&b,"cdn")||!cdn_speed_seen)return 2;
+    printf("{\"updates\":1,\"cdn\":1}\n");return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) return 2;
@@ -1947,6 +1976,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "flow2")) rc = flow2();
     else if (!strcmp(argv[1], "texts")) rc = texts();
     else if (!strcmp(argv[1], "hints")) rc = hints();
+    else if (!strcmp(argv[1], "updates")) rc = updates_screens();
     else if (!strcmp(argv[1], "badges")) rc = badges();
     else if (!strcmp(argv[1], "transitions")) rc = transitions_check();
     else if (!strcmp(argv[1], "capture") && argc > 2) rc = capture(argv[2]);

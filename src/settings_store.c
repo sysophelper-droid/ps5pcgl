@@ -225,3 +225,22 @@ void settings_store_close(SettingsStore *s)
     if(s->directory_fd>=0) close(s->directory_fd);
     s->lock_fd=s->directory_fd=-1;
 }
+
+int settings_cdn_host(SettingsCdnHost *out,const char *host){
+    SettingsCdnHost h={{0}};unsigned n=0,label=0;
+    if(!out||!host)return -1;
+    for(;n<sizeof(h.host)&&host[n];++n){
+        char c=host[n];if(c>='A'&&c<='Z')c+='a'-'A';
+        if(c=='.'){if(!label||h.host[n-1]=='-')return -1;label=0;}
+        else if(++label>63||!((c>='a'&&c<='z')||(c>='0'&&c<='9')||(c=='-'&&label>1)))return -1;
+        h.host[n]=c;
+    }
+    if(n==sizeof(h.host)||(n&&(!label||h.host[n-1]=='-')))return -1;
+    *out=h;return 0;
+}
+int settings_cdn_decode(SettingsCdnHost *out,unsigned count,const void *data,unsigned size){
+    if(!out||!data||count>3||size!=count*sizeof(*out))return -1;
+    SettingsCdnHost parsed[3];const unsigned char *p=data;
+    for(unsigned i=0;i<count;++i,p+=sizeof(*out))if(settings_cdn_host(&parsed[i],(const char *)p))return -1;
+    memcpy(out,parsed,size);return 0;
+}

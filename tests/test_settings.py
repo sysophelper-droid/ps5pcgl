@@ -29,6 +29,8 @@ class SettingsTests(unittest.TestCase):
                               env={**os.environ,**(env or {})},timeout=5)
         self.assertEqual(result.returncode,expected,result.stderr+result.stdout)
         return json.loads(result.stdout) if result.stdout else None
+    def test_download_server_preference_accepts_only_hostnames(self):
+        self.assertEqual(self.run_store("cdn"), {"valid": 1})
     def test_private_directory_and_restart_persistence(self):
         first=self.run_store();self.assertEqual(first['state'],0);self.assertGreater(first['free_mib'],0)
         self.assertEqual(self.data.stat().st_mode&0o777,0o700)

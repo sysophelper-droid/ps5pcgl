@@ -67,6 +67,7 @@ int download_install_table(DownloadManager *d,uint32_t *revision,InstallScanEntr
 }
 unsigned download_installed(DownloadManager *d,uint32_t *appids,unsigned capacity){(void)d;if(!installed_appid||!capacity)return 0;appids[0]=installed_appid;return 1;}
 static int dm_refuse(void){++dm_calls;errno=ENOSYS;return -1;}
+#include "download_updates_stub.h"
 int download_enqueue_install(DownloadManager *d,uint32_t appid,uint32_t target,const char *name){(void)d;(void)appid;(void)target;(void)name;return dm_refuse();}
 int download_enqueue_update(DownloadManager *d,uint32_t appid){(void)d;(void)appid;return dm_refuse();}
 int download_enqueue_verify(DownloadManager *d,uint32_t appid){(void)d;(void)appid;return dm_refuse();}

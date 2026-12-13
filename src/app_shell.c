@@ -281,6 +281,7 @@ static void build_items(AppShell *s,const Navigation *n,const UiModel *m)
         push(s,APP_ITEM_SET_VERSION,1);         /* information only: cross and left/right do nothing */
         /* 2026-12-13 (system_update.c): their action menus; the build without the service shows no rows */
         if(m->system.feature==UI_FEATURE_READY){push(s,APP_ITEM_SET_UPDATE,1);push(s,APP_ITEM_SET_RUNTIME,1);}
+        if(m->updates_feature==UI_FEATURE_READY)push(s,APP_ITEM_SET_CDN,1);
     }else if(n->view==NAV_ACCOUNTS){   /* "Konta": every provider signs in on its own (item 15) */
         push(s,APP_ITEM_ACCOUNT_STEAM,1);
         push(s,APP_ITEM_SET_EPIC,m->epic.feature==UI_FEATURE_READY);
@@ -362,7 +363,7 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
         NO_TEXT /* APP_ITEM_PRESET_FILE: the file */,NO_TEXT /* APP_ITEM_PRESET_FILES_STATUS */,
         I18N_RUNTIME_FETCH_ROW,I18N_APP_UPDATE_ROW,I18N_RUNTIME_FETCH_ITEM_DOWNLOAD,I18N_RUNTIME_FETCH_ITEM_REPAIR,I18N_RUNTIME_FETCH_ITEM_CANCEL,
         I18N_APP_UPDATE_ITEM_CHECK,NO_TEXT /* APP_ITEM_UPD_INSTALL: "Zainstaluj X" */,NO_TEXT /* APP_ITEM_UPD_ROLLBACK: "Przywróć X" */,
-        I18N_APP_UPDATE_ITEM_CANCEL,I18N_APP_UPDATE_ITEM_TEST,I18N_APP_UPDATE_ITEM_RESTART,I18N_RUNTIME_FETCH_ITEM_DOWNLOAD};
+        I18N_APP_UPDATE_ITEM_CANCEL,I18N_APP_UPDATE_ITEM_TEST,I18N_APP_UPDATE_ITEM_RESTART,I18N_RUNTIME_FETCH_ITEM_DOWNLOAD,I18N_CDN_TITLE};
     _Static_assert(sizeof(labels)/sizeof(labels[0])==APP_ITEM_COUNT,"one label per item");
     const char *label=it->item<APP_ITEM_COUNT?tx(labels[it->item]):"";
     if(it->item==APP_ITEM_FAVORITE)label=i18n_text(game_favorite(m,s->game_appid)?I18N_SHELL_ITEM_FAVORITE_REMOVE:I18N_SHELL_ITEM_FAVORITE_ADD);
@@ -516,6 +517,13 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
     }
     return label;
 }
+int app_shell_updates_enabled(const UiModel *m,unsigned row)
+{
+    if(row==0)return m->updates.checking||m->updates.ready;
+    if(row==2)return m->updates.count!=0;
+    for(unsigned i=0;i<m->updates.count;++i)if(m->updates.games[i].selected)return 1;
+    return 0;
+}
 unsigned app_shell_list_count(const AppShell *s,const Navigation *n,const UiModel *m)
 {
     if(!s||!n||!n->ui2)return 0;
@@ -531,7 +539,9 @@ unsigned app_shell_list_count(const AppShell *s,const Navigation *n,const UiMode
     if(n->view==NAV_META)return app_shell_meta_rows(s,m);
     if(n->view==NAV_MAIN_MENU)return NAV_MAIN_COUNT;
     if(n->view==NAV_INSTALL)return m?m->target_count:0;
-    if(n->view==NAV_DOWNLOADS)return m?(m->download_count<UI_DOWNLOAD_MAX?m->download_count:UI_DOWNLOAD_MAX):0;
+    if(n->view==NAV_DOWNLOADS)return m?(m->download_count<UI_DOWNLOAD_MAX?m->download_count:UI_DOWNLOAD_MAX)+(m->updates_feature==UI_FEATURE_READY):0;
+    if(n->view==NAV_UPDATES)return UI_UPDATES_ACTIONS+(m?m->updates.count:0);
+    if(n->view==NAV_CDN)return UI_CDN_ACTIONS+(m&&m->cdn_provider==s->cdn_provider+1?m->cdn.count:0);
     if(n->view==NAV_CONFIRM)return app_shell_confirm_choices(s->confirm_kind);
     if(n->view==NAV_LOGIN)return app_shell_steam_sync_row(m)?APP_LOGIN_BUTTONS:APP_LOGIN_SYNC;
     return 0;
@@ -1207,6 +1217,7 @@ static void settings_item(AppShell *s,Navigation *n,const UiModel *m,int item,in
     case APP_ITEM_SET_CACHE:if(!dir){s->confirm_kind=APP_CONFIRM_CLEAR_CACHE;s->confirm_appid=0;nav_open(n,NAV_CONFIRM);}break;
     case APP_ITEM_SET_RUNTIME:if(!dir)open_menu(s,n,APP_MENU_RUNTIME,0);break;   /* 2026-12-13: action menus, no value to step */
     case APP_ITEM_SET_UPDATE:if(!dir)open_menu(s,n,APP_MENU_UPDATE,0);break;
+    case APP_ITEM_SET_CDN:if(!dir){nav_open(n,NAV_CDN);nav_focus(n,0);}break;
     /* The scan starts with the dialog, which shows "N gier, X GB" when it is done (docs/GAME_DATA_CLEANUP.md). */
     case APP_ITEM_SET_DATA:if(!dir){add_intent(a,UI_INTENT_DATA_SCAN,0,0);s->confirm_kind=APP_CONFIRM_DATA_CLEAN;s->confirm_appid=0;nav_open(n,NAV_CONFIRM);}break;
     case APP_ITEM_SET_APP_LANGUAGE:{   /* Systemowy, Polski, English (i18n_choice order); ui_bridge applies and saves it */
@@ -1679,7 +1690,24 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
             if(b->exit_choice<app_shell_meta_rows(s,m)){add_intent(a,UI_INTENT_META_PICK,s->game_appid,b->exit_choice);nav_back(n);}
             else if(m->meta.state==UI_META_READY||m->meta.state==UI_META_FAILED)open_text(s,n,UI_PTEXT_LOCAL_QUERY,m->meta.query,UI_META_QUERY_BYTES-1u);
         }else if(b->view==NAV_DOWNLOADS&&n->view==NAV_DOWNLOADS){
-            if(b->exit_choice<m->download_count&&b->exit_choice<UI_DOWNLOAD_MAX&&signed_in)open_game(s,n,m->downloads[b->exit_choice].appid);
+            unsigned row=b->exit_choice,head=m->updates_feature==UI_FEATURE_READY;
+            if(head&&!row){nav_open(n,NAV_UPDATES);nav_focus(n,0);}
+            else if(row>=head&&row-head<m->download_count&&row-head<UI_DOWNLOAD_MAX&&signed_in)open_game(s,n,m->downloads[row-head].appid);
+        }else if(b->view==NAV_UPDATES&&n->view==NAV_UPDATES){
+            unsigned row=b->exit_choice;
+            if(row>=UI_UPDATES_ACTIONS){
+                unsigned i=row-UI_UPDATES_ACTIONS;if(i<m->updates.count&&i<GAME_UPDATES_MAX)add_intent(a,UI_INTENT_UPDATES_TOGGLE,m->updates.games[i].appid,0);
+            }else if(app_shell_updates_enabled(m,row)){
+                if(row==0)add_intent(a,m->updates.checking?UI_INTENT_UPDATES_CANCEL:UI_INTENT_UPDATES_CHECK,0,0);
+                else add_intent(a,UI_INTENT_UPDATES_ENQUEUE,0,row==2);
+            }
+        }else if(b->view==NAV_CDN&&n->view==NAV_CDN){
+            unsigned row=b->exit_choice,p=s->cdn_provider;
+            if(!row)s->cdn_provider=(p+1)%CDN_PROVIDER_COUNT;
+            else if(m->cdn_provider==p+1){
+                if(row==1){if(m->cdn.testing||m->cdn.connected)add_intent(a,UI_INTENT_CDN_TEST,p,0);}
+                else if(row-2<=m->cdn.count)add_intent(a,UI_INTENT_CDN_SELECT,p,row-2);
+            }
         }
     }
     /* ---- other buttons (DESIGN_E_G section 4 button map) ---- */
@@ -1741,8 +1769,12 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
         else if((pressed&NAV_SQUARE)&&APP_PROFILE_IS_BINDING(row)&&m->profile.state==UI_PROFILE_READY)
             add_intent(a,UI_INTENT_PROFILE_SET,m->profile.appid,
                        UI_PROFILE_VALUE(UI_PFIELD_BIND+(int)(row-APP_PROFILE_FIXED),GAME_BIND_NONE));
-    }else if(pressed&&n->view==NAV_DOWNLOADS&&n->exit_choice<m->download_count&&n->exit_choice<UI_DOWNLOAD_MAX){
-        const UiDownload *d=&m->downloads[n->exit_choice];
+    }else if(pressed&&n->view==NAV_CDN&&n->exit_choice==0&&(pressed&(NAV_LEFT|NAV_RIGHT))){
+        s->cdn_provider=(s->cdn_provider+CDN_PROVIDER_COUNT+(pressed&NAV_RIGHT?1u:CDN_PROVIDER_COUNT-1u))%CDN_PROVIDER_COUNT;
+    }else if(pressed&&n->view==NAV_DOWNLOADS&&n->exit_choice>=(unsigned)(m->updates_feature==UI_FEATURE_READY)&&
+             n->exit_choice-(unsigned)(m->updates_feature==UI_FEATURE_READY)<m->download_count&&
+             n->exit_choice-(unsigned)(m->updates_feature==UI_FEATURE_READY)<UI_DOWNLOAD_MAX){
+        const UiDownload *d=&m->downloads[n->exit_choice-(unsigned)(m->updates_feature==UI_FEATURE_READY)];
         /* Paused: resume; failed (UNKNOWN with an error): "Ponów" (download_resume requeues it). */
         if(pressed&NAV_SQUARE)add_intent(a,d->state==UI_INSTALL_PAUSED||d->state==UI_INSTALL_UNKNOWN?UI_INTENT_RESUME:UI_INTENT_PAUSE,d->appid,0);
         else if(pressed&NAV_TRIANGLE){s->confirm_kind=APP_CONFIRM_CANCEL;s->confirm_appid=d->appid;s->game_appid=d->appid;nav_open(n,NAV_CONFIRM);}

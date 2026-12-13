@@ -3195,3 +3195,31 @@ url.close = Kółko — zamknij (gra dalej czeka)
 
 @max = 95
 mod.launch.reason.saves = Nie można bezpiecznie użyć zapisów gry. Sprawdź migrację danych.
+
+# Aktualizacje zainstalowanych gier i serwery pobierania dostawców
+updates.title = Aktualizacje
+updates.check = Sprawdź teraz
+updates.cancel = Anuluj sprawdzanie
+updates.selected = Zaktualizuj zaznaczone
+updates.all = Zaktualizuj wszystkie
+updates.checking = Sprawdzanie aktualizacji…
+updates.waiting = Czekam na zakończenie bieżącego pobierania…
+updates.empty = Brak aktualizacji gier
+updates.offline = Zaloguj się do dostawcy, aby sprawdzić aktualizacje.
+updates.incomplete = Nie udało się sprawdzić części gier. Użyj opcji Sprawdź teraz.
+updates.download = Pobieranie
+updates.disk = Zmiana na dysku
+updates.unknown = —
+updates.grow = +{size}
+updates.shrink = -{size}
+cdn.title = Serwery pobierania
+cdn.help = Wybierz serwer pobierania Steam, Epic Games lub GOG albo pozwól aplikacji zmierzyć prędkość i wybrać najszybszy.
+cdn.automatic = Automatycznie (najszybszy)
+cdn.test = Testuj serwery
+cdn.cancel = Przerwij test
+cdn.testing = Pomiar prędkości serwerów…
+cdn.waiting = Test zacznie się po bieżącym pobieraniu…
+cdn.offline = Zaloguj się do tego dostawcy, aby przetestować jego serwery.
+cdn.no_hosts = Serwery pojawią się, gdy dostawca udostępni informacje o pobieraniu.
+cdn.speed = {whole},{fraction} MB/s
+cdn.provider = Dostawca

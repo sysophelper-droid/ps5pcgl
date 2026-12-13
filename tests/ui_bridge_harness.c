@@ -362,7 +362,7 @@ static void signed_in(void)
 static uint64_t clock_ms = 1000;
 static const UiModel *frame_sync(UiBridge *b, uint32_t first, uint32_t count, uint32_t detail, int storage)
 {
-    UiViewRequest r = {first, count, detail, storage};
+    UiViewRequest r = {first, count, detail, storage, 0, 0};
     clock_ms += 16;
     ui_bridge_sync(b, &net, &r, clock_ms);
     return ui_bridge_model(b);

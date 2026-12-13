@@ -31,6 +31,14 @@ int settings_file_links_valid(const char *directory,uint64_t links);
 #define SETTINGS_LOCK_WAIT_MS 3000u
 int settings_lock_wait(int fd);
 
+/* Separate preferences file, so an older version can still read settings.bin.
+ * Empty host selects automatic. Only normalized DNS hostnames reach the file. */
+#define SETTINGS_CDN_FILE "cdn-hosts-v1.bin"
+#define SETTINGS_CDN_HOST_BYTES 128u
+typedef struct { char host[SETTINGS_CDN_HOST_BYTES]; } SettingsCdnHost;
+int settings_cdn_host(SettingsCdnHost *out,const char *host);
+int settings_cdn_decode(SettingsCdnHost *out,unsigned count,const void *data,unsigned size);
+
 typedef struct SettingsClient SettingsClient;
 SettingsClient *settings_create(void);
 int settings_request(SettingsClient *client,int action,unsigned startup_tile);
