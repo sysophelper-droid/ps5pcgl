@@ -39,6 +39,17 @@ adresów piszemy `$PS5_HOST` i `$LOG_HOST`.
 | prosperostore.net | Natywny tytuł (`eboot.bin`, `sce_sys/param.json`), `.zip` z folderem `<TITLEID>/` na górze, z opublikowanego wydania GitHub w publicznym repozytorium; nowy tag i nowy plik dla każdej wersji (bez `latest`); `contentVersion` rośnie; własny Title ID (nie cudzy); ikona kwadratowa 512×512 (min. 256), do 2 MiB; licencja pozwalająca na rozpowszechnianie; zgłoszenie przez PR `apps/<TITLEID>.json` z konta właściciela repozytorium |
 | recompstore.com | Link do repozytorium GitHub, opis i obrazy; bez plików gier |
 
+**ProsperoStore** (katalog `darkxex/ps5-homebrew-catalog`), od 1.4.0:
+
+- `contentVersion` narzędzia katalogu czytają z `sce_sys/param.json` repozytorium przy tagu wydania (wolą ten obok
+  `sce_sys/icon0.png`, gdy `icon_url` to adres raw.githubusercontent.com kończący się na `/sce_sys/icon0.png`). Dlatego
+  repozytorium ma `packaging/sce_sys/param.json` z prawdziwym `contentVersion` wersji z `VERSION` i obok niego ikonę
+  `packaging/sce_sys/icon0.png` (512×512 PNG, bajty z `render_icon` w `scripts/native_app.py`); `tests.test_update` pilnuje
+  obu, a `native_app.py release` zatrzymuje się, gdy się rozjadą.
+- Bot katalogu proponuje przejście na najnowsze wydanie, **także wstępne**, szukając zasobu o nazwie z katalogu ze zmienioną
+  wersją (`PPSA99587-1.3.0.zip` → `PPSA99587-<nowa>.zip`). Wydania wstępne mają więc zasób `PPSA99587-X.Y.Z-test.zip`
+  (`native_app.py release --prerelease`), stabilne `PPSA99587-X.Y.Z.zip` ([VERSIONING.md](VERSIONING.md) §4).
+
 ## Przed pierwszym wydaniem
 
 1. ~~Build wydania bez adresów tego komputera~~ — `python3 scripts/native_app.py release`: bez `--log-host`, konfiguracja

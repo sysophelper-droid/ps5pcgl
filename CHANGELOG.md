@@ -2,6 +2,11 @@
 
 [Wersja polska](CHANGELOG.pl.md)
 
+## 1.4.0 (2026-12-13)
+
+- The repository carries the real `contentVersion` in `packaging/sce_sys/param.json` and the app icon `packaging/sce_sys/icon0.png`: homebrew catalogues (ProsperoStore) read them from the release tag.
+- Prereleases ship the asset `PPSA99587-X.Y.Z-test.zip`, so the catalogue bot never proposes a test build; stable releases keep `PPSA99587-X.Y.Z.zip`. The app on the test channel accepts both names, a stable release only the one without `-test`.
+
 ## 1.3.1 (2026-12-13, prerelease)
 
 - Test release of the self-update: same features as 1.3.0, offered only with Settings → App update → Test channel.

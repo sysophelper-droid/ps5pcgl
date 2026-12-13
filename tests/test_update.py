@@ -254,6 +254,7 @@ class ReleaseZipTests(unittest.TestCase):
         app=self.dist/native_app.TITLE
         for name in native_app.PACKAGE_FILES:
             (app/name).parent.mkdir(parents=True,exist_ok=True);(app/name).write_bytes(name.encode())
+        (app/'sce_sys/icon0.png').write_bytes(native_app.REPO_ICON.read_bytes())   # the build renders the repository's icon
         (app/'stray.txt').write_text('not in the package')
         self.saved=(native_app.ps5.DIST,native_app.build);native_app.ps5.DIST=self.dist
         self.builds=[];native_app.build=lambda **kw:self.builds.append(kw) or {'build_id':'abc'}
@@ -309,3 +310,46 @@ class ReleaseZipTests(unittest.TestCase):
         line=(target.parent/(target.name+'.sha256')).read_text()
         self.assertEqual(line,f'{hashlib.sha256(target.read_bytes()).hexdigest()}  {target.name}\n')
         self.assertEqual(self.builds,[{'gpu':True,'release':True}])
+    def test_prerelease_zip_is_named_test(self):
+        # prereleases: PPSA99587-X.Y.Z-test.zip, so the catalogue bot (stable name with the version changed) never takes them
+        self.publish();version=(ROOT/'VERSION').read_text().strip()
+        target=native_app.release_zip(prerelease=True)
+        self.assertEqual(target.name,f'{native_app.TITLE}-{version}-test.zip')
+        line=(target.parent/(target.name+'.sha256')).read_text()
+        self.assertEqual(line,f'{hashlib.sha256(target.read_bytes()).hexdigest()}  {target.name}\n')
+        self.assertFalse((target.parent/f'{native_app.TITLE}-{version}.zip').exists())
+        self.assertEqual(native_app.release_zip().name,f'{native_app.TITLE}-{version}.zip')   # default unchanged
+    def test_built_icon_other_than_the_repository_one_stops(self):
+        self.publish();app=self.dist/native_app.TITLE
+        def other_icon(**kw):
+            self.builds.append(kw);(app/'sce_sys/icon0.png').write_bytes(b'\x89PNG other');return {'build_id':'abc'}
+        native_app.build=other_icon
+        with self.assertRaises(SystemExit) as e:native_app.release_zip()
+        self.assertIn('packaging/sce_sys/icon0.png',str(e.exception))
+        self.assertFalse((self.dist/'release'/f'{native_app.TITLE}-{(ROOT/"VERSION").read_text().strip()}.zip').exists())
+
+
+class RepositoryMetadataTests(unittest.TestCase):
+    """Catalogues (ProsperoStore, docs/RELEASE.md) read contentVersion and the icon from the repository at the release tag:
+    packaging/sce_sys/param.json carries VERSION's contentVersion, packaging/sce_sys/icon0.png is render_icon's output."""
+    def test_committed_content_version_is_the_version(self):
+        version=(ROOT/'VERSION').read_text().strip()
+        param=json.loads((ROOT/'packaging/sce_sys/param.json').read_text())
+        self.assertEqual(param['contentVersion'],native_app.ps5.content_version(version),
+                         'VERSION changed: set packaging/sce_sys/param.json contentVersion (docs/VERSIONING.md)')
+        native_app.repo_metadata_check()
+    def test_build_still_writes_content_version_from_version(self):
+        with tempfile.TemporaryDirectory() as d:
+            target=Path(d)/'param.json';native_app.write_param(target,'2.7.15')
+            built=json.loads(target.read_text());repo=json.loads((ROOT/'packaging/sce_sys/param.json').read_text())
+        self.assertEqual(built['contentVersion'],'02.007.015')
+        self.assertEqual({k:v for k,v in built.items() if k!='contentVersion'},{k:v for k,v in repo.items() if k!='contentVersion'})
+    def test_committed_icon_is_a_512_png_under_2_mib(self):
+        data=native_app.REPO_ICON.read_bytes()
+        self.assertEqual(data[:8],b'\x89PNG\r\n\x1a\n');self.assertLessEqual(len(data),2*1024*1024)
+        self.assertEqual(data[12:16],b'IHDR');self.assertEqual((int.from_bytes(data[16:20],'big'),int.from_bytes(data[20:24],'big')),(512,512))
+    @unittest.skipUnless((ROOT/'.toolchain/render-python/bin/python').exists(),'render-python venv (scripts/ps5.py render_python) missing')
+    def test_committed_icon_is_what_render_icon_draws(self):
+        with tempfile.TemporaryDirectory() as d:
+            target=Path(d)/'icon0.png';native_app.render_icon(target);fresh=target.read_bytes()
+        self.assertEqual(fresh,native_app.REPO_ICON.read_bytes(),'ICON_SCRIPT changed: write its output to packaging/sce_sys/icon0.png')

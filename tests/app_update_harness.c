@@ -100,7 +100,9 @@ int main(int argc,char **argv){
     if(!strcmp(cmd,"install_info")&&argc>=6){  /* install with a hand-made info: app work assets version [sha] */
         AppUpdateInfo info;memset(&info,0,sizeof(info));stub_assets=argv[4];
         snprintf(info.version,sizeof(info.version),"%s",argv[5]);snprintf(info.tag,sizeof(info.tag),"v%s",argv[5]);
-        snprintf(info.asset,sizeof(info.asset),"PPSA99587-%s.zip",argv[5]);
+        /* APP_UPDATE_INFO_PRE: info.prerelease; APP_UPDATE_INFO_ASSET: asset name instead of PPSA99587-<version>.zip */
+        const char *pre=getenv("APP_UPDATE_INFO_PRE"),*an=getenv("APP_UPDATE_INFO_ASSET");info.prerelease=pre&&atoi(pre);
+        if(an)snprintf(info.asset,sizeof(info.asset),"%s",an);else snprintf(info.asset,sizeof(info.asset),"PPSA99587-%s.zip",argv[5]);
         snprintf(info.path,sizeof(info.path),"/%s/%s/releases/download/v%s/%s",RELEASE_FETCH_OWNER,RELEASE_FETCH_REPO,argv[5],info.asset);
         char p[1024];snprintf(p,sizeof(p),"%s/%s",argv[4],info.asset);
         char *s=NULL;size_t n=0;if(runtime_read_file(p,1u<<30,&s,&n))return 3;

@@ -40,8 +40,11 @@ drugą linię „Runtime <wersja runtime'u>”. Stały znacznik „PS5 PC Game L
 
 1. Zmień `VERSION` (np. `1.1.0`).
 2. Wpis w `PROGRESS.md` i `PROGRESS.en.md` (wersja, build, co nowego).
-3. `python3 scripts/native_app.py release` — archiwum `dist/release/PPSA99587-X.Y.Z.zip` do wydania na GitHubie (pakiet
-   `.pkg` nie startuje, [PACKAGING.md](PACKAGING.md)); dla własnej konsoli `update` jak dotąd.
+3. `packaging/sce_sys/param.json`: `contentVersion` tej wersji (`1.4.0` → `01.004.000`) — katalogi czytają go z repozytorium
+   przy tagu wydania ([RELEASE.md](RELEASE.md)); `tests.test_update` nie przejdzie, gdy różni się od `VERSION`. Build i tak
+   wpisuje `contentVersion` z `VERSION`.
+4. `python3 scripts/native_app.py release` — archiwum `dist/release/PPSA99587-X.Y.Z.zip` (wydanie wstępne: `--prerelease` →
+   `PPSA99587-X.Y.Z-test.zip`, §4) do wydania na GitHubie (pakiet `.pkg` nie startuje, [PACKAGING.md](PACKAGING.md)); dla własnej konsoli `update` jak dotąd.
 
 ## 4. Kanały wydań na GitHubie
 
@@ -56,7 +59,12 @@ wstępne; zawsze wygrywa najwyższa wersja wyższa od zainstalowanej.
 
 - Po wydaniu stabilnym `X.Y.0` kolejne wydania wstępne to `X.Y.1`, `X.Y.2` … aż do następnego stabilnego `X.(Y+1).0`.
 - Konsola z kanałem testowym dostaje też każde wydanie stabilne (jest wyższe od ostatniego wstępnego).
-- Tag `vX.Y.Z`, zasób `PPSA99587-X.Y.Z.zip`, nigdy `latest` w nazwie; każde wydanie ma nowy tag i nowy plik
-  ([RELEASE.md](RELEASE.md)).
+- Tag `vX.Y.Z`, nigdy `latest` w nazwie; każde wydanie ma nowy tag i nowy plik ([RELEASE.md](RELEASE.md)). Zasób wydania
+  stabilnego: `PPSA99587-X.Y.Z.zip` (`native_app.py release`); wydania wstępnego: `PPSA99587-X.Y.Z-test.zip`
+  (`native_app.py release --prerelease`, od 1.4.0; `v1.3.1` przemianowany). Powód: bot katalogu ProsperoStore proponuje
+  przejście na najnowsze wydanie **łącznie z wydaniami wstępnymi** i szuka zasobu o nazwie z katalogu ze zmienioną wersją
+  (`PPSA99587-1.3.0.zip` → `PPSA99587-<nowa>.zip`) — inna nazwa sprawia, że wersja testowa nigdy nie trafia do katalogu.
+  Aplikacja na kanale testowym przyjmuje oba (`-test` pierwszy), wydanie stabilne tylko bez `-test`
+  ([APP_UPDATE.md](APP_UPDATE.md) §2).
 - Publikacja wydania wstępnego: `gh release edit vX.Y.Z --draft=false --prerelease --latest=false`; stabilnego:
   `gh release edit vX.Y.0 --draft=false --latest`.

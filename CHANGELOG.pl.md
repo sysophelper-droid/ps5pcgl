@@ -2,6 +2,11 @@
 
 [English version](CHANGELOG.md)
 
+## 1.4.0 (2026-12-13)
+
+- Repozytorium zawiera prawdziwy `contentVersion` w `packaging/sce_sys/param.json` i ikonę aplikacji `packaging/sce_sys/icon0.png` — katalogi homebrew (ProsperoStore) czytają je z tagu wydania.
+- Wydania wstępne mają zasób `PPSA99587-X.Y.Z-test.zip`, aby bot katalogu nigdy nie proponował wersji testowej; wydania stabilne zostają przy `PPSA99587-X.Y.Z.zip`. Aplikacja na kanale testowym przyjmuje obie nazwy, a wydanie stabilne tylko bez `-test`.
+
 ## 1.3.1 (2026-12-13, wydanie wstępne)
 
 - Wydanie testowe samoaktualizacji: te same funkcje co 1.3.0, proponowane tylko z włączonym Ustawienia → Aktualizacja aplikacji → Kanał testowy.

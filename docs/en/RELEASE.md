@@ -39,6 +39,18 @@ documentation writes `$PS5_HOST` and `$LOG_HOST` instead of addresses.
 | prosperostore.net | A native title (`eboot.bin`, `sce_sys/param.json`), a `.zip` with the `<TITLEID>/` folder at the top, from a published GitHub release of a public repository; a new tag and a new asset for every version (no `latest`); `contentVersion` raised; an own Title ID (not someone else's); a square icon 512×512 (min. 256), up to 2 MiB; a license that allows redistribution; submitted as a PR with `apps/<TITLEID>.json` from the repository owner's account |
 | recompstore.com | A link to the GitHub repository, a description and pictures; no game files |
 
+**ProsperoStore** (catalogue `darkxex/ps5-homebrew-catalog`), since 1.4.0:
+
+- The catalogue tooling reads `contentVersion` from the repository's `sce_sys/param.json` at the release tag (preferring the
+  one next to `sce_sys/icon0.png` when `icon_url` is a raw.githubusercontent.com address ending in `/sce_sys/icon0.png`). So
+  the repository carries `packaging/sce_sys/param.json` with the real `contentVersion` of the `VERSION` version and next to
+  it the icon `packaging/sce_sys/icon0.png` (512×512 PNG, the bytes of `render_icon` in `scripts/native_app.py`);
+  `tests.test_update` guards both, and `native_app.py release` stops when they drift apart.
+- The catalogue bot proposes moving to the newest release, **prereleases included**, looking for the asset named like the
+  listed one with the version changed (`PPSA99587-1.3.0.zip` → `PPSA99587-<new>.zip`). Prereleases therefore carry the asset
+  `PPSA99587-X.Y.Z-test.zip` (`native_app.py release --prerelease`), stable releases `PPSA99587-X.Y.Z.zip`
+  ([VERSIONING.md](VERSIONING.md) §4).
+
 ## Before the first release
 
 1. ~~A release build without this computer's addresses~~ — `python3 scripts/native_app.py release`: no `--log-host`, a

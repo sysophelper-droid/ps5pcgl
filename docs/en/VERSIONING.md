@@ -40,8 +40,11 @@ the ELF file (tools and tests look for it there) and in the console payloads' no
 
 1. Change `VERSION` (e.g. `1.1.0`).
 2. An entry in `PROGRESS.md` and `PROGRESS.en.md` (version, build, what is new).
-3. `python3 scripts/native_app.py release` — the archive `dist/release/PPSA99587-X.Y.Z.zip` for the GitHub release (the
-   `.pkg` package does not start, [PACKAGING.md](PACKAGING.md)); for your own console `update` as before.
+3. `packaging/sce_sys/param.json`: this version's `contentVersion` (`1.4.0` → `01.004.000`) — catalogues read it from the
+   repository at the release tag ([RELEASE.md](RELEASE.md)); `tests.test_update` fails when it differs from `VERSION`. The
+   build still writes `contentVersion` from `VERSION`.
+4. `python3 scripts/native_app.py release` — the archive `dist/release/PPSA99587-X.Y.Z.zip` (a prerelease: `--prerelease` →
+   `PPSA99587-X.Y.Z-test.zip`, §4) for the GitHub release (the `.pkg` package does not start, [PACKAGING.md](PACKAGING.md)); for your own console `update` as before.
 
 ## 4. Release channels on GitHub
 
@@ -56,7 +59,12 @@ highest version above the installed one always wins.
 
 - After a stable release `X.Y.0` the next prereleases are `X.Y.1`, `X.Y.2` … until the next stable `X.(Y+1).0`.
 - A console on the test channel also gets every stable release (it is higher than the last prerelease).
-- Tag `vX.Y.Z`, asset `PPSA99587-X.Y.Z.zip`, never `latest` in the name; every release has a new tag and a new file
-  ([RELEASE.md](RELEASE.md)).
+- Tag `vX.Y.Z`, never `latest` in the name; every release has a new tag and a new file ([RELEASE.md](RELEASE.md)). Asset of a
+  stable release: `PPSA99587-X.Y.Z.zip` (`native_app.py release`); of a prerelease: `PPSA99587-X.Y.Z-test.zip`
+  (`native_app.py release --prerelease`, since 1.4.0; `v1.3.1` renamed). Reason: the ProsperoStore catalogue bot proposes
+  moving to the newest release **including prereleases** and looks for the asset named like the listed one with the version
+  changed (`PPSA99587-1.3.0.zip` → `PPSA99587-<new>.zip`) — a different name keeps test builds out of the catalogue.
+  The app on the test channel accepts both (`-test` first), a stable release only the name without `-test`
+  ([APP_UPDATE.md](APP_UPDATE.md) §2).
 - Publishing a prerelease: `gh release edit vX.Y.Z --draft=false --prerelease --latest=false`; a stable one:
   `gh release edit vX.Y.0 --draft=false --latest`.

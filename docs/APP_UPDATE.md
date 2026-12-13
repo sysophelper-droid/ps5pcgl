@@ -26,11 +26,14 @@ po instalacji albo przywróceniu — ponowne uruchomienie aplikacji (`sceSystemS
 | Wersje robocze | pomijane (`draft`) |
 | Prerelease | tylko na kanale testowym (`APP_UPDATE_CHANNEL_TEST`) |
 | Tag | dokładnie `vX.Y.Z` (bez zer wiodących; MAJOR ≤ 99, MINOR/PATCH ≤ 999 — [VERSIONING.md](VERSIONING.md)); musi być wyższy od zainstalowanej wersji |
-| Zasób | `PPSA99587-X.Y.Z.zip`, stan `uploaded`, rozmiar do 512 MiB |
+| Zasób | wydanie zwykłe: tylko `PPSA99587-X.Y.Z.zip`; prerelease: `PPSA99587-X.Y.Z-test.zip` (pierwszy), a gdy go nie ma — `PPSA99587-X.Y.Z.zip` (wydania sprzed 1.4.0); uszkodzony zasób `-test` nie jest zastępowany drugim; stan `uploaded`, rozmiar do 512 MiB |
 | Suma | pole `digest` = `sha256:<hex>` z API; brak albo zły format → wydanie odrzucone (`APP_UPDATE_E_DIGEST`) |
 | Ścisłość JSON | `draft`/`prerelease` muszą być wartościami logicznymi; powtórzony klucz spośród `tag_name`/`draft`/`prerelease`/`assets`/`name`/`digest`/`size`/`state` odrzuca wydanie |
 | Notatki | czysty tekst UTF-8 do 2 KiB: znaczniki, znaki sterujące i sterujące kierunkiem (bidi) usunięte |
-| Adres pobrania | budowany w kodzie (`/<owner>/<repo>/releases/download/<tag>/<zasób>` na `github.com`), nie brany z JSON |
+| Adres pobrania | budowany w kodzie (`/<owner>/<repo>/releases/download/<tag>/<zasób>` na `github.com`, zasób = jedna z dwóch stałych nazw wersji), nie brany z JSON; instalacja odrzuca nazwę `-test` bez `prerelease` |
+
+Nazwa `-test` istnieje dla katalogu ProsperoStore: jego bot proponuje najnowsze wydanie łącznie z wydaniami wstępnymi, szukając
+zasobu `PPSA99587-<nowa wersja>.zip` — wersja testowa pod inną nazwą nigdy nie trafia do katalogu ([VERSIONING.md](VERSIONING.md) §4).
 
 Zainstalowana wersja = max(wersja builda, `contentVersion` z `sce_sys/param.json` folderu aplikacji) — po instalacji, przed
 restartem, sprawdzenie już nie proponuje tej samej wersji.
@@ -110,7 +113,7 @@ zmienione (sprawdzane próbnym `rename`).
 | −5 | `APP_UPDATE_E_JSON` | odpowiedź nie jest listą wydań |
 | −6 | `APP_UPDATE_E_SIZE` | odpowiedź albo zasób ponad limit |
 | −7 | `APP_UPDATE_E_DIGEST` | nowsze wydanie bez poprawnej sumy albo zła suma pobranego pliku |
-| −8 | `APP_UPDATE_E_ASSET` | nowsze wydanie bez `PPSA99587-X.Y.Z.zip` albo ze złym rozmiarem |
+| −8 | `APP_UPDATE_E_ASSET` | nowsze wydanie bez przyjmowanego zasobu (wydanie zwykłe: `PPSA99587-X.Y.Z.zip`; prerelease: `PPSA99587-X.Y.Z-test.zip`, a zapasowo `PPSA99587-X.Y.Z.zip`) albo ze złym rozmiarem |
 | −9 | `APP_UPDATE_E_DOWNLOAD` | inny błąd pobierania |
 | −10 | `APP_UPDATE_E_ZIP` | rozpakowanie nieudane (uszkodzenie, ucieczka ścieżki, limity) |
 | −11 | `APP_UPDATE_E_PACKAGE` | zły pakiet: brak `PPSA99587/`, `eboot.bin`, `param.json`, dowiązanie, za głęboko / za dużo |
@@ -145,9 +148,12 @@ Etapy (`APP_UPDATE_STAGE_*`): 1 sprawdzenie, 2 pobieranie, 3 rozpakowanie, 4 kon
 
 1. `VERSION` → nowa wersja ([VERSIONING.md](VERSIONING.md)); `contentVersion` w `param.json` wynika z niej.
 2. `python3 scripts/native_app.py release` → `dist/release/PPSA99587-<wersja>.zip` (folder `PPSA99587/` na górze, z
-   `pw.bin` z `dist/release/runtime-<wersja runtime'u>/` — najpierw `runtime_build.py publish`) i `.sha256`.
-3. Wydanie GitHuba: tag `vX.Y.Z`, zasób `PPSA99587-X.Y.Z.zip` (GitHub sam liczy `digest`), notatki po angielsku (aplikacja
+   `pw.bin` z `dist/release/runtime-<wersja runtime'u>/` — najpierw `runtime_build.py publish`) i `.sha256`; z `--prerelease`
+   → `PPSA99587-<wersja>-test.zip`. Zatrzymuje się, gdy `contentVersion` w `packaging/sce_sys/param.json` nie odpowiada
+   `VERSION` albo zbudowana ikona różni się od `packaging/sce_sys/icon0.png`.
+3. Wydanie GitHuba: tag `vX.Y.Z`, zasób `PPSA99587-X.Y.Z.zip` (prerelease: `PPSA99587-X.Y.Z-test.zip`; GitHub sam liczy `digest`), notatki po angielsku (aplikacja
    pokaże pierwsze 2 KiB czystego tekstu). Runtime przypięty w tym buildzie musi być już opublikowany
    ([RUNTIME_FETCH.md](RUNTIME_FETCH.md) §10).
-4. **Wersja testowa:** to samo z kolejną wersją (np. `1.3.1`) oznaczoną jako **prerelease** — widzą ją tylko konsole z
-   włączonym kanałem testowym. Po próbie: usunąć prerelease albo opublikować jako zwykłe wydanie.
+4. **Wersja testowa:** to samo z kolejną wersją (np. `1.4.1`) z `--prerelease`, oznaczoną jako **prerelease** — widzą ją tylko
+   konsole z włączonym kanałem testowym. Wydanie stabilne to zawsze nowa wersja MINOR (`X.(Y+1).0`) z nazwą bez `-test`
+   (kanał stabilny nie przyjmie zasobu `-test`, [VERSIONING.md](VERSIONING.md) §4).

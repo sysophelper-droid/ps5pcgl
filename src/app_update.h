@@ -8,7 +8,8 @@
  * APP_UPDATE_RECHECK_SECONDS, a rate-limit answer blocks requests for APP_UPDATE_RATE_BLOCK_SECONDS; a network failure is
  * not cached, so a check without network yet at start-up asks again). Drafts are skipped,
  * prereleases only on the test channel; the tag must be exactly vX.Y.Z (docs/VERSIONING.md limits) and above the
- * installed version; the asset must be PPSA99587-X.Y.Z.zip with a "sha256:<hex>" digest (no digest: refused).
+ * installed version; the asset must be PPSA99587-X.Y.Z.zip (a prerelease: PPSA99587-X.Y.Z-test.zip preferred, the plain
+ * name still taken; a stable release never takes -test) with a "sha256:<hex>" digest (no digest: refused).
  *
  * Install: download into <work>/download (never into the app folder), unzip into <work>/staging/PPSA99587, validate
  * (regular files and folders only, sce_sys/param.json titleId PPSA99587, contentVersion == the tag and above the installed
@@ -84,7 +85,7 @@ enum {
     APP_UPDATE_E_JSON=-5,       /* not a release list */
     APP_UPDATE_E_SIZE=-6,       /* answer or asset over its limit */
     APP_UPDATE_E_DIGEST=-7,     /* newer release without a valid sha256 digest, or download mismatch */
-    APP_UPDATE_E_ASSET=-8,      /* newer release without PPSA99587-X.Y.Z.zip or with a bad size */
+    APP_UPDATE_E_ASSET=-8,      /* newer release without its PPSA99587-X.Y.Z[-test].zip or with a bad size */
     APP_UPDATE_E_DOWNLOAD=-9,   /* other release_fetch failure (last_status.fetch) */
     APP_UPDATE_E_ZIP=-10,       /* unzip failed (malformed, path escape, limits) */
     APP_UPDATE_E_PACKAGE=-11,   /* staged tree invalid: no PPSA99587/, eboot.bin, param.json, a link, too deep/many */
@@ -120,7 +121,7 @@ enum {APP_UPDATE_OP_INSTALL=1,APP_UPDATE_OP_ROLLBACK=2};
 typedef struct {
     char version[16];          /* "1.3.1" */
     char tag[24];              /* "v1.3.1" */
-    char asset[48];            /* "PPSA99587-1.3.1.zip" */
+    char asset[48];            /* "PPSA99587-1.4.0.zip", prerelease "PPSA99587-1.4.1-test.zip" */
     char path[192];            /* /<owner>/<repo>/releases/download/<tag>/<asset> on github.com (built, not taken from JSON) */
     uint64_t size;             /* asset bytes (API "size") */
     char sha256[65];           /* lower-case hex from "digest" */

@@ -25,11 +25,14 @@ restore — a restart of the app (`sceSystemServiceLoadExec("/app0/eboot.bin", "
 | Drafts | skipped (`draft`) |
 | Prerelease | only on the test channel (`APP_UPDATE_CHANNEL_TEST`) |
 | Tag | exactly `vX.Y.Z` (no leading zeros; MAJOR ≤ 99, MINOR/PATCH ≤ 999 — [VERSIONING.md](VERSIONING.md)); must be above the installed version |
-| Asset | `PPSA99587-X.Y.Z.zip`, state `uploaded`, size up to 512 MiB |
+| Asset | regular release: only `PPSA99587-X.Y.Z.zip`; prerelease: `PPSA99587-X.Y.Z-test.zip` (first), and when it is absent `PPSA99587-X.Y.Z.zip` (releases before 1.4.0); a broken `-test` asset is not replaced by the other one; state `uploaded`, size up to 512 MiB |
 | Digest | the API's `digest` field = `sha256:<hex>`; missing or malformed → release refused (`APP_UPDATE_E_DIGEST`) |
 | JSON strictness | `draft`/`prerelease` must be booleans; a repeated key among `tag_name`/`draft`/`prerelease`/`assets`/`name`/`digest`/`size`/`state` rejects the release |
 | Notes | plain UTF-8 text up to 2 KiB: tags, control characters and bidi controls removed |
-| Download address | built in code (`/<owner>/<repo>/releases/download/<tag>/<asset>` on `github.com`), not taken from JSON |
+| Download address | built in code (`/<owner>/<repo>/releases/download/<tag>/<asset>` on `github.com`, asset = one of the version's two fixed names), not taken from JSON; install refuses a `-test` name without `prerelease` |
+
+The `-test` name exists for the ProsperoStore catalogue: its bot proposes the newest release including prereleases, looking for
+the asset `PPSA99587-<new version>.zip` — a test build under another name never reaches the catalogue ([VERSIONING.md](VERSIONING.md) §4).
 
 Installed version = max(build version, `contentVersion` of the app folder's `sce_sys/param.json`) — after an install, before
 the restart, the check no longer offers the same version.
@@ -109,7 +112,7 @@ transaction's file sets. Work folder and app folder on different file systems �
 | −5 | `APP_UPDATE_E_JSON` | the answer is not a release list |
 | −6 | `APP_UPDATE_E_SIZE` | answer or asset over its limit |
 | −7 | `APP_UPDATE_E_DIGEST` | newer release without a valid digest, or the downloaded file mismatches |
-| −8 | `APP_UPDATE_E_ASSET` | newer release without `PPSA99587-X.Y.Z.zip` or with a bad size |
+| −8 | `APP_UPDATE_E_ASSET` | newer release without an acceptable asset (regular release: `PPSA99587-X.Y.Z.zip`; prerelease: `PPSA99587-X.Y.Z-test.zip`, as a fallback `PPSA99587-X.Y.Z.zip`) or with a bad size |
 | −9 | `APP_UPDATE_E_DOWNLOAD` | other download failure |
 | −10 | `APP_UPDATE_E_ZIP` | unpack failed (damage, path escape, limits) |
 | −11 | `APP_UPDATE_E_PACKAGE` | bad package: no `PPSA99587/`, `eboot.bin`, `param.json`, a link, too deep / too many |
@@ -144,9 +147,12 @@ Stages (`APP_UPDATE_STAGE_*`): 1 check, 2 download, 3 unpack, 4 verify, 5 backup
 
 1. `VERSION` → the new version ([VERSIONING.md](VERSIONING.md)); `contentVersion` in `param.json` follows from it.
 2. `python3 scripts/native_app.py release` → `dist/release/PPSA99587-<version>.zip` (folder `PPSA99587/` at the top, with
-   `pw.bin` from `dist/release/runtime-<runtime version>/` — run `runtime_build.py publish` first) and `.sha256`.
-3. GitHub release: tag `vX.Y.Z`, asset `PPSA99587-X.Y.Z.zip` (GitHub computes the `digest` itself), notes in English (the
+   `pw.bin` from `dist/release/runtime-<runtime version>/` — run `runtime_build.py publish` first) and `.sha256`; with
+   `--prerelease` → `PPSA99587-<version>-test.zip`. It stops when `contentVersion` in `packaging/sce_sys/param.json` does not
+   match `VERSION` or the built icon differs from `packaging/sce_sys/icon0.png`.
+3. GitHub release: tag `vX.Y.Z`, asset `PPSA99587-X.Y.Z.zip` (prerelease: `PPSA99587-X.Y.Z-test.zip`; GitHub computes the `digest` itself), notes in English (the
    app shows the first 2 KiB of plain text). The runtime pinned in this build must already be published
    ([RUNTIME_FETCH.md](RUNTIME_FETCH.md) §10).
-4. **Test version:** the same with the next version (e.g. `1.3.1`) marked as a **prerelease** — only consoles with the test
-   channel on see it. After the trial: delete the prerelease or publish it as a regular release.
+4. **Test version:** the same with the next version (e.g. `1.4.1`) with `--prerelease`, marked as a **prerelease** — only
+   consoles with the test channel on see it. A stable release is always a new MINOR version (`X.(Y+1).0`) with the name
+   without `-test` (the stable channel does not take a `-test` asset, [VERSIONING.md](VERSIONING.md) §4).

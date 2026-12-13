@@ -250,8 +250,8 @@ static int hexdigest(const char *d,char out[65]){
     out[64]='\0';return 0;
 }
 static const char *const RELEASE_KEYS[]={"tag_name","draft","prerelease","assets"},*const ASSET_KEYS[]={"name","digest","size","state"};
-/* The asset of a release: 0 found (info filled: asset, size, sha256), else APP_UPDATE_E_ASSET/E_DIGEST/E_SIZE/E_JSON. */
-static int release_asset(const char *s,size_t n,size_t obj,const char *want,AppUpdateInfo *info){
+/* The asset named want: 0 found (info filled: asset, size, sha256), 1 no asset of that name, else APP_UPDATE_E_ASSET/E_DIGEST/E_SIZE/E_JSON. */
+static int release_asset_named(const char *s,size_t n,size_t obj,const char *want,AppUpdateInfo *info){
     size_t arr,el,cur;int r;char name[64];
     if(runtime_json_find(s,n,obj,"assets",&arr)||s[arr]!='[')return APP_UPDATE_E_ASSET;
     for(cur=arr;(r=runtime_json_next(s,n,&cur,&el))==1;){
@@ -264,7 +264,18 @@ static int release_asset(const char *s,size_t n,size_t obj,const char *want,AppU
         if(get_string(s,n,el,"digest",digest,sizeof(digest))||hexdigest(digest,info->sha256))return APP_UPDATE_E_DIGEST;
         snprintf(info->asset,sizeof(info->asset),"%s",want);info->size=size;return 0;
     }
-    return APP_UPDATE_E_ASSET;
+    return 1;
+}
+/* Asset names of version v: PPSA99587-X.Y.Z.zip (stable) and PPSA99587-X.Y.Z-test.zip (prereleases: a catalogue bot that
+ * follows the stable name never picks a test build, docs/APP_UPDATE.md). */
+static void asset_name(char *out,size_t cap,const char *v,int test){snprintf(out,cap,"%s-%s%s.zip",APP_PATHS_TITLE_ID,v,test?"-test":"");}
+/* The asset of release version v: a prerelease prefers the -test name and still takes the plain one (releases before
+ * 1.4.0); a stable release only the plain one. 0 found (info filled), else APP_UPDATE_E_ASSET/E_DIGEST/E_SIZE/E_JSON. */
+static int release_asset(const char *s,size_t n,size_t obj,const char *v,int pre,AppUpdateInfo *info){
+    char want[48];int r=1;
+    if(pre){asset_name(want,sizeof(want),v,1);r=release_asset_named(s,n,obj,want,info);}
+    if(r==1){asset_name(want,sizeof(want),v,0);r=release_asset_named(s,n,obj,want,info);}
+    return r==1?APP_UPDATE_E_ASSET:r;
 }
 int app_update_select(const char *json,size_t length,int channel,uint32_t baseline,AppUpdateInfo *info){
     if(info)memset(info,0,sizeof(*info));
@@ -282,8 +293,7 @@ int app_update_select(const char *json,size_t length,int channel,uint32_t baseli
         if(draft||(pre&&channel!=APP_UPDATE_CHANNEL_TEST))continue;
         if(get_string(json,length,el,"tag_name",tag,sizeof(tag))||tag[0]!='v'||app_update_parse_version(tag+1,&v)||v<=baseline)continue;
         int q=duplicate_keys(json,length,el,RELEASE_KEYS,4)?APP_UPDATE_E_JSON:0;
-        char want[48];snprintf(want,sizeof(want),"%s-%s.zip",APP_PATHS_TITLE_ID,tag+1);
-        if(!q)q=release_asset(json,length,el,want,&tmp);
+        if(!q)q=release_asset(json,length,el,tag+1,pre,&tmp);
         if(q){if(v>problem_v){problem=q;problem_v=v;}continue;}
         if(v>best){best=v;best_at=el;}
     }
@@ -291,8 +301,7 @@ int app_update_select(const char *json,size_t length,int channel,uint32_t baseli
     if(!best)return problem?problem:APP_UPDATE_NONE;
     int pre=0;(void)get_bool(json,length,best_at,"prerelease",&pre);info->prerelease=pre;
     app_update_format_version(best,info->version);snprintf(info->tag,sizeof(info->tag),"v%s",info->version);
-    char want[48];snprintf(want,sizeof(want),"%s-%s.zip",APP_PATHS_TITLE_ID,info->version);
-    if(release_asset(json,length,best_at,want,info))return APP_UPDATE_E_ASSET;
+    if(release_asset(json,length,best_at,info->version,pre,info))return APP_UPDATE_E_ASSET;
     snprintf(info->path,sizeof(info->path),"/%s/%s/releases/download/%s/%s",RELEASE_FETCH_OWNER,RELEASE_FETCH_REPO,info->tag,info->asset);
     size_t va,raw;
     if(!runtime_json_find(json,length,best_at,"body",&va)&&!string_span(json,length,va,&raw)){
@@ -781,10 +790,12 @@ static void prune_downloads(const char *dl,const char *want){
 }
 
 int app_update_install(const AppUpdateInfo *info,atomic_int *cancel,AppUpdateProgress progress,void *ctx){
-    Dirs d;uint32_t v,baseline;char want[48],prefix[96];List app;int rc;
+    Dirs d;uint32_t v,baseline;char want[48],test[48],prefix[96];List app;int rc;
     if(!info||app_update_parse_version(info->version,&v)||!info->size||info->size>APP_UPDATE_ZIP_MAX||strnlen(info->sha256,65)!=64)return APP_UPDATE_E_ARG;
     for(int i=0;i<64;++i){char c=info->sha256[i];if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return APP_UPDATE_E_ARG;}
-    snprintf(want,sizeof(want),"%s-%s.zip",APP_PATHS_TITLE_ID,info->version);
+    /* the asset is one of the two fixed names of the version (-test only for a prerelease); the path is tag + that name */
+    asset_name(want,sizeof(want),info->version,0);asset_name(test,sizeof(test),info->version,1);
+    if(info->prerelease&&!strcmp(info->asset,test))memcpy(want,test,sizeof(want));
     snprintf(prefix,sizeof(prefix),"/%s/%s/releases/download/v%s/",RELEASE_FETCH_OWNER,RELEASE_FETCH_REPO,info->version);
     if(strcmp(info->asset,want)||strncmp(info->path,prefix,strlen(prefix))||strcmp(info->path+strlen(prefix),want))return APP_UPDATE_E_ARG;
     if((rc=begin(&d)))return rc==APP_UPDATE_E_BUSY?rc:fail(APP_UPDATE_STAGE_DOWNLOAD,rc);   /* busy: the running one's status stays */

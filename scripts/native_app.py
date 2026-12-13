@@ -264,6 +264,23 @@ def render_icon(target):
     ps5.run([ps5.render_python(), "-c", ICON_SCRIPT, ROOT / "assets/fonts/BarlowSemiCondensed-SemiBold.ttf", target])
 
 
+# The repository carries the icon and the real contentVersion for catalogues that read them from the release tag
+# (docs/RELEASE.md "ProsperoStore"): packaging/sce_sys/icon0.png = render_icon's bytes (deterministic, Pillow pinned in
+# requirements-render.txt), packaging/sce_sys/param.json contentVersion = VERSION. tests/test_update.py keeps both in step.
+REPO_ICON = ROOT / "packaging/sce_sys/icon0.png"
+
+
+def repo_metadata_check(source=None):
+    """Stop when packaging/sce_sys/param.json's contentVersion is not VERSION's or (with source: the built folder) its
+    sce_sys/icon0.png differs from packaging/sce_sys/icon0.png: a public release must match what the repository shows."""
+    version = (ROOT / "VERSION").read_text().strip()
+    committed = json.loads((ROOT / "packaging/sce_sys/param.json").read_text()).get("contentVersion")
+    if committed != ps5.content_version(version):
+        raise SystemExit(f"packaging/sce_sys/param.json: contentVersion {committed} != {ps5.content_version(version)} (VERSION {version})")
+    if source is not None and (source / "sce_sys/icon0.png").read_bytes() != REPO_ICON.read_bytes():
+        raise SystemExit("sce_sys/icon0.png pakietu rozni sie od packaging/sce_sys/icon0.png: zapisz nowa ikone w repozytorium")
+
+
 # Home screen background (docs/PACKAGING.md "Tło na ekranie głównym"): scripts/home_background.py draws 3840x2160 RGBA,
 # packaging/bc7_dds.c turns it into BC7 DDS. pic0.dds (selected tile) and pic1.dds (launch transition) share the bytes.
 def render_background(sce_sys):
@@ -396,19 +413,22 @@ def release_mode(name):
     return 0o755 if name.endswith((".bin", ".elf", ".prx", ".sprx")) else 0o644
 
 
-def release_zip():
+def release_zip(prerelease=False):
     """Public release (docs/RELEASE.md): a build without this computer's addresses, packed as PPSA99587-<version>.zip
+    (prerelease: PPSA99587-<version>-test.zip, a name the catalogue bot never matches, docs/VERSIONING.md §4)
     with the PPSA99587/ folder at the top (prosperostore.net), plus its SHA-256 line (of the zip).
     Exactly PACKAGE_FILES of the built folder (no walk: nothing else that happens to lie there) plus the private runtime's
     host PPSA99587/pw.bin (/app0/pw.bin): the runtime downloaded by the app does not have it (docs/NIGHT_PLAN_2026-12-13.md
     decisions); it comes from dist/release/runtime-<PS5PCGL_PRIVATE_RUNTIME_VERSION>/pw.bin, checked against release.json."""
     import zipfile
     host = release_host()   # before the build: a missing, linked or different pw.bin stops here (its checked bytes)
+    repo_metadata_check()   # the repository's param.json shows this VERSION's contentVersion
     source = ps5.DIST / TITLE
     release_links(source)   # before build() writes into the folder: a link there would redirect its writes
     package = build(gpu=True, release=True)   # the default GPU (RADV) variant, as on the console
     version = (ROOT / "VERSION").read_text().strip()
     release_links(source)
+    repo_metadata_check(source)   # the built icon is the repository's
     inputs = []
     for name in PACKAGE_FILES:
         path = source / name
@@ -417,7 +437,7 @@ def release_zip():
         inputs.append((name, path))
     inputs.append(("pw.bin", None))
     out = ps5.DIST / "release"; out.mkdir(exist_ok=True)
-    target = out / f"{TITLE}-{version}.zip"
+    target = out / f"{TITLE}-{version}{'-test' if prerelease else ''}.zip"
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
         for name, path in sorted(inputs):
             info = zipfile.ZipInfo(f"{TITLE}/{name}", (2026, 1, 1, 0, 0, 0))
@@ -425,7 +445,7 @@ def release_zip():
             info.compress_type = zipfile.ZIP_DEFLATED
             z.writestr(info, host if path is None else path.read_bytes())   # pw.bin: the checked bytes of the copy
     digest = ps5.sha256(target)
-    (out / f"{TITLE}-{version}.zip.sha256").write_text(f"{digest}  {target.name}\n")
+    (out / f"{target.name}.sha256").write_text(f"{digest}  {target.name}\n")
     print(f"Wydanie {version} / {package.get('build_id', '?') if isinstance(package, dict) else '?'}: {target} ({target.stat().st_size} B, sha256 {digest})")
     return target
 
@@ -890,6 +910,8 @@ def main():
     parser.add_argument("--sign", choices=["a", "b"], default="b",
                         help="pkg: a = moduly podpisane przez native_app (jak instalacja folderowa), b = eboot.bin i libc.prx "
                              "podpisane przez LibProsperoPkg z surowych ELF (docs/PACKAGING.md §6)")
+    parser.add_argument("--prerelease", action="store_true",
+                        help="release: zip PPSA99587-X.Y.Z-test.zip dla wydania testowego (prerelease; docs/VERSIONING.md §4)")
     parser.add_argument("--diagnostic", action="store_true", help="pkg: pakiet z --log-host (tylko dla konsoli autora)")
     args = parser.parse_args()
     if not 1 <= args.timeout <= 300: parser.error("Timeout musi byc w zakresie 1–300 s.")
@@ -910,7 +932,7 @@ def main():
         build(args.log_host, args.seconds, args.performance_probe, args.gpu, args.gpu_probe, loadexec_probe=args.loadexec_probe)
         return
     if args.action == "release":
-        release_zip()
+        release_zip(prerelease=args.prerelease)
         return
     if args.action == "pkg":
         # Distribution package (docs/PACKAGING.md): without a log host (no UDP diagnostics to this Mac); a --diagnostic

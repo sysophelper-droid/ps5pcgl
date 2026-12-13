@@ -210,6 +210,42 @@ class AppUpdateTests(unittest.TestCase):
         rel=[self.release('1.3.1',prerelease=True)]
         self.assertEqual(self.install(releases=rel)['check'],1)
         r=self.install(channel=1,releases=rel);self.assertEqual(r['rc'],0,r)
+    def test_prerelease_test_asset_name(self):
+        # prereleases are published as PPSA99587-X.Y.Z-test.zip (a catalogue bot follows the stable name); stable keeps the plain name
+        T='PPSA99587-1.3.1-test.zip';pp,_=self.make_zip('1.3.1')
+        tp,test_files=self.make_zip('1.3.1',app_files('1.3.1',{'pw.bin':b'host-test-build'}),name=T)   # other bytes: other digest
+        self.assertNotEqual(hashlib.sha256(tp.read_bytes()).hexdigest(),hashlib.sha256(pp.read_bytes()).hexdigest())
+        both=self.release('1.3.1',prerelease=True,asset=T,zip_path=tp)
+        both['assets'].insert(0,self.release('1.3.1',zip_path=pp)['assets'][0])
+        r=self.select([both],channel=1)
+        self.assertEqual((r['rc'],r['asset'],r['prerelease']),(0,T,1),r)   # -test preferred even when the plain one is there too
+        self.assertEqual(r['path'],f'/{OWNER_REPO}/releases/download/v1.3.1/{T}')
+        self.assertEqual(r['sha256'],hashlib.sha256(tp.read_bytes()).hexdigest())
+        old=self.select([self.release('1.3.1',prerelease=True)],channel=1)   # releases before 1.4.0: plain name still works
+        self.assertEqual((old['rc'],old['asset'],old['prerelease']),(0,'PPSA99587-1.3.1.zip',1),old)
+        stable_test=self.release('1.3.1',asset=T,zip_path=tp)                 # a stable release never takes -test
+        self.assertEqual(self.select([stable_test])['rc'],-8)
+        self.assertEqual(self.select([stable_test],channel=1)['rc'],-8)
+        r=self.select([stable_test,self.release('1.3.0')],baseline='1.2.0')   # an older stable one is still offered
+        self.assertEqual((r['rc'],r['version']),(0,'1.3.0'))
+        self.assertEqual(self.select([both])['rc'],1)                         # the stable channel never sees prereleases
+        # a broken -test asset is not replaced by the plain one
+        bad=self.release('1.3.1',prerelease=True,asset=T,zip_path=tp,digest=False);bad['assets'].insert(0,self.release('1.3.1',zip_path=pp)['assets'][0])
+        self.assertEqual(self.select([bad],channel=1)['rc'],-7)
+        # install: the -test asset of a prerelease downloads under its own name
+        self.installed('1.3.0');r=self.install(channel=1,releases=[both])
+        self.assertEqual((r['rc'],r['downloads']),(0,1),r)
+        self.assertEqual(r['path'],f'/{OWNER_REPO}/releases/download/v1.3.1/{T}')
+        self.assertEqual((self.app/'pw.bin').read_bytes(),b'host-test-build')   # the -test asset's content was installed
+    def test_install_info_test_asset_needs_prerelease(self):
+        self.installed('1.3.0');T='PPSA99587-1.3.1-test.zip';self.make_zip('1.3.1',name=T)
+        r=self.run_json('install_info',self.app,self.upd,self.assets,'1.3.1',env={'APP_UPDATE_INFO_ASSET':T})
+        self.assertEqual((r['rc'],r['downloads']),(-1,0))
+        shutil.copy(self.assets/T,self.assets/'PPSA99587-1.3.1-beta.zip')   # no other suffix, even for a prerelease
+        r=self.run_json('install_info',self.app,self.upd,self.assets,'1.3.1',env={'APP_UPDATE_INFO_ASSET':'PPSA99587-1.3.1-beta.zip','APP_UPDATE_INFO_PRE':'1'})
+        self.assertEqual((r['rc'],r['downloads']),(-1,0))
+        r=self.run_json('install_info',self.app,self.upd,self.assets,'1.3.1',env={'APP_UPDATE_INFO_ASSET':T,'APP_UPDATE_INFO_PRE':'1'})
+        self.assertEqual((r['rc'],r['downloads']),(0,1),r)
     def assert_refused(self,r,code,old):
         self.assertEqual(r['rc'],code,r)
         self.assertEqual(read_tree(self.app),old)
