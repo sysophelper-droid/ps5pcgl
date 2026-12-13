@@ -256,7 +256,7 @@ Nowe zdarzenie `DIAG_LOCAL_SCAN` („local.scan”, INFO). Tylko kody i agregaty
 | 14 | gry lokalne poza tabelą zainstalowanych (`UI_INSTALLED_MAX` = 256 wspólne z instalacjami Steam/Epic; zmiana liczby) | liczba |
 
 Start gry lokalnej: istniejące `runtime.stage/failed` (800–849) bez zmian; dodatkowy kod `DIAG_RUNTIME_STAGE` **861**
-`DIAG_LOCAL_PREPARED` „przygotowanie gry lokalnej” (`error_number` = `root_kind`; 851–860 są zajęte — sprawdzone 2026-10-29).
+`DIAG_LOCAL_PREPARED` „przygotowanie gry lokalnej” (`error_number` = `root_kind`: 0 `/data`, 1 USB, 2 pamięć rozszerzona `/mnt/ext*` — [EXTENDED_STORAGE.md](EXTENDED_STORAGE.md); 851–860 są zajęte — sprawdzone 2026-10-29).
 
 ## 7. Testy (host)
 
@@ -439,18 +439,22 @@ Przebieg (`job_local`, `local_manage.c`):
 2. Kopia/przeniesienie: cel ≠ źródło, nośnik gotowy, w celu **nie ma** folderu o tej nazwie (porównanie bez wielkości liter) →
    inaczej `DL_ERR_EXISTS` „Na nośniku docelowym jest już folder o tej nazwie” (nic nie nadpisujemy ani nie łączymy).
 3. Pomiar (≤ 200 000 wpisów, głębokość ≤ 32; dowiązanie, urządzenie, przekroczenie → `DL_ERR_PLAN`, kopia musi być pełna);
-   miejsce: `rozmiar + 64 MiB + rezerwa /data` (60 GiB `APP_PATHS_CONSOLE_RESERVE` na konsoli wewnętrznej) → inaczej
-   `DL_ERR_SPACE`.
-4. Kopia do `<cel>/.ps5pcgl-copy-<id>` (skan pomija nazwy z kropką): każdy plik zapisany, `fsync`, odczytany ponownie i
+   miejsce: `rozmiar + blok na każdy plik i folder + 64 MiB + rezerwa celu` (60 GiB `APP_PATHS_CONSOLE_RESERVE` na konsoli
+   wewnętrznej, `STORAGE_EXT_RESERVE` na pamięci rozszerzonej; od 1.4.2 każda suma sprawdzana, rozmiary z dysku nasycane)
+   → inaczej `DL_ERR_SPACE`; rezerwa sprawdzana ponownie przed `rename` kopii.
+4. Kopia do `<folder roboczy>/.ps5pcgl-copy-<id>`, gdzie folder roboczy (od 1.4.2) to prywatny `<prywatny>/local` na
+   `/data`, a na nośniku `<mount>/ps5pcgamelauncher` (ten sam system plików, nigdy wspólny `<mount>/Games`): każdy plik zapisany, `fsync`, odczytany ponownie i
    porównany z źródłem (rozmiar + SHA-256); każdy błąd albo anulowanie usuwa folder roboczy.
 5. `rename` na nazwę docelową (ponowne sprawdzenie konfliktu), potem `local_library_placed`: **przeniesienie** przepina klucz
    rejestru (`local_registry_rekey`: `usb/X` → `data/X`, ten sam numer, więc **to samo `GAME_ID`**, profil, ulubione, prefiks
    i czas gry zostają; ewentualny numer, który skan zdążył nadać nowemu kluczowi, trafia do `retired/<n>`) i wpis
    `local-meta.bin`; **kopia** dostaje nowy numer (własny profil, jak w §3) i wybory gracza (nazwa, ręczne dopasowanie).
-6. Przeniesienie: dopiero teraz źródło → `.ps5pcgl-trash-<id>` (gra znika z biblioteki), potem usunięcie bez podążania za
+6. Przeniesienie: dopiero teraz źródło → `.ps5pcgl-trash-<id>` w folderze roboczym nośnika źródła (gra znika z biblioteki), potem usunięcie bez podążania za
    dowiązaniami (dowiązanie usuwane samo, cel nigdy). Nieudane przemianowanie źródła → `DL_ERR_IO`, kopia zostaje (4233).
-7. Usunięcie: folder → `.ps5pcgl-trash-<id>` w tym samym korzeniu, ponowny skan, usuwanie (nieprzerywane — gry już nie ma);
-   resztki usuwa start wątku „Lokalne” (`<prywatny>/local`) i każde następne zadanie lokalne (korzeń celu).
+7. Usunięcie: folder → `.ps5pcgl-trash-<id>` w folderze roboczym tego nośnika, ponowny skan, usuwanie (nieprzerywane — gry
+   już nie ma); resztki usuwa start wątku „Lokalne” (`<prywatny>/local`) i każde następne zadanie lokalne (folder roboczy
+   celu) — tylko nazwy dokładnie w tej postaci (`.ps5pcgl-copy-`/`-trash-` + 8 cyfr szesnastkowych). Źródłem może być
+   `Games` nośnika, którego folder aplikacji nie przechodzi testu zapisu (`NOT_WRITABLE`): kopia na konsolę działa.
 
 **Prefiks Wine i zapisy zostają** przy „Usuń grę” (`prefixes/local-<n>`, `profiles/local-<n>.bin` nie są ruszane). Od
 2026-10-29 pytanie „Usunąć grę z nośnika?” ma trzeci przycisk **„Usuń grę i dane”**: po udanym usunięciu folderu znikają też
@@ -491,3 +495,14 @@ wyszukiwanie (liczba wyników / −kod), 5/6/7 automat (dopasowano: rodzaj / bra
 - Skan w trakcie kopii może na chwilę nadać kopii nowy numer — `rekey` go wycofuje (§11.4 p. 5).
 - Pobieranie grafik i opisów dopasowanych gier zależy od publicznych adresów Steam (bez logowania); nazwy dopasowane
   automatycznie mogą być angielskie — gracz zmienia je „Zmień nazwę…”.
+
+## 12. Instalatory offline i skrypty startowe
+
+Gry można też zainstalować z pasującego zestawu `setup_*.exe` i plików `setup_*-N.bin` w folderze `gameinstall/` na dysku exFAT.
+Szczegóły opisuje [Instalatory offline](OFFLINE_INSTALLERS.md).
+
+W profilu gry lokalnej można wybrać `.bat` lub `.cmd`. Jeżeli ranking nie znajdzie programu EXE, może użyć jedynego skryptu.
+Launcher rozpoznaje `cd`, `cd /d`, `start ""`, `start /d`, prosty start EXE z argumentami, cudzysłowy, `%~dp0` w ścieżkach,
+`@echo off`, `rem` oraz `::`. Skrypt wybrany przez gracza bez własnego katalogu roboczego startuje w swoim folderze,
+jak po dwukrotnym kliknięciu w Eksploratorze. Program i katalog roboczy muszą leżeć w folderze gry. Scalenie argumentów odbywa się w kolejności
+skrypt, profil gry. Skrypty z poleceniami spoza tej gramatyki zachowują dotychczasowe zachowanie startu, z kodem diagnostycznym.

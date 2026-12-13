@@ -109,7 +109,7 @@ unsigned download_phase_key(int p){
 }
 unsigned download_op_key(int op){
  static const unsigned short t[DL_OP_COUNT]={I18N_KEY_COUNT,I18N_MOD_DOWNLOAD_OP_INSTALL,I18N_MOD_DOWNLOAD_OP_UPDATE,I18N_MOD_DOWNLOAD_OP_VERIFY,I18N_MOD_DOWNLOAD_OP_UNINSTALL,
-  I18N_MOD_DOWNLOAD_OP_MOVE,I18N_MOD_DOWNLOAD_OP_LOCAL_COPY,I18N_MOD_DOWNLOAD_OP_LOCAL_MOVE,I18N_MOD_DOWNLOAD_OP_LOCAL_DELETE};
+  I18N_MOD_DOWNLOAD_OP_MOVE,I18N_MOD_DOWNLOAD_OP_LOCAL_COPY,I18N_MOD_DOWNLOAD_OP_LOCAL_MOVE,I18N_MOD_DOWNLOAD_OP_LOCAL_DELETE,I18N_OFFLINE_INSTALL};
  return op>=0&&op<DL_OP_COUNT?t[op]:I18N_KEY_COUNT;
 }
 unsigned download_error_key(int e){
@@ -117,7 +117,8 @@ unsigned download_error_key(int e){
   I18N_MOD_DOWNLOAD_ERROR_NOT_OWNED,I18N_MOD_DOWNLOAD_ERROR_NO_DEPOTS,I18N_MOD_DOWNLOAD_ERROR_MANIFEST,I18N_MOD_DOWNLOAD_ERROR_SPACE,
   I18N_MOD_DOWNLOAD_ERROR_STORAGE,I18N_MOD_DOWNLOAD_ERROR_IO,I18N_MOD_DOWNLOAD_ERROR_PLAN,I18N_MOD_DOWNLOAD_ERROR_MEMORY,
   I18N_MOD_DOWNLOAD_ERROR_DAMAGED,I18N_MOD_DOWNLOAD_ERROR_NOT_INSTALLED,I18N_MOD_DOWNLOAD_ERROR_BUSY,I18N_MOD_DOWNLOAD_ERROR_INTERNAL,
-  I18N_MOD_DOWNLOAD_ERROR_EXISTS};
+  I18N_MOD_DOWNLOAD_ERROR_EXISTS,I18N_OFFLINE_INVALID,I18N_OFFLINE_VERSION,I18N_OFFLINE_CHECKSUM,
+  I18N_OFFLINE_ENCRYPTED,I18N_OFFLINE_BZIP2,I18N_OFFLINE_LIMIT};
  return e>=0&&e<DL_ERR_COUNT?t[e]:I18N_MOD_DOWNLOAD_ERROR_UNKNOWN;
 }
 unsigned download_hint_key(int h){
@@ -174,6 +175,7 @@ typedef struct {
  /* runtime */
  uint8_t phase,eta_known,skipped;uint64_t bytes_done,bytes_total,write_done,write_total,phase_done,phase_total;uint32_t files_done,files_total,speed,eta;
  uint64_t retry_at;unsigned attempts;
+ OfflineSource installer;
  uint8_t purge;   /* "Usuń grę i dane" (docs/GAME_DATA_CLEANUP.md): the game's data goes after a successful removal; memory only */
 } Entry;
 typedef struct {uint32_t appid,target_id,state,build_id;uint64_t size;uint8_t update;uint32_t eos;uint8_t steam_path;GameUpdate estimate;uint8_t update_queued;} Installed;
@@ -232,6 +234,7 @@ struct DownloadManager {
  pthread_mutex_t pending_io;
  DownloadEpicOps epic;int epic_ready,epic_last;     /* Epic account (DownloadConfig.epic), signed in (under lock) */
  DownloadLocalOps local;char local_dir[APP_PATHS_MAX];int local_enabled;   /* local games (DownloadConfig.local) */
+ OfflineCatalog offline;uint32_t offline_next;int offline_scanning;
  DownloadGogOps gog;int gog_ready;                  /* GOG account (DownloadConfig.gog), signed in (under lock) */
  /* L2: the player's option changes waiting for the download thread (under lock), the DLC query and its last result. */
  OptRequest opt_req[DL_OPT_REQ_MAX];unsigned opt_req_count;
@@ -306,7 +309,7 @@ static int needs_account(int op){return op==DL_OP_INSTALL||op==DL_OP_UPDATE;}
  * @4, u8 state @5, u8 error @6, u8 hint @7, u32 target @8, u32 dest @12, u64
  * added UTC @16, u8 cleanup @24, 7 zero bytes @25, name[96] @32 (NUL padded).
  * No account data, keys or paths. */
-static int local_op(int op){return op==DL_OP_LOCAL_COPY||op==DL_OP_LOCAL_MOVE||op==DL_OP_LOCAL_DELETE;}
+static int local_op(int op){return op==DL_OP_LOCAL_COPY||op==DL_OP_LOCAL_MOVE||op==DL_OP_LOCAL_DELETE||op==DL_OP_OFFLINE_INSTALL;}
 static size_t encode_queue(const Entry *q,unsigned all,unsigned char *out){
  unsigned count=0;for(unsigned i=0;i<all;++i)count+=!local_op(q[i].op);   /* local jobs are never persisted (docs/LOCAL_GAMES.md section 11) */
  memset(out,0,DL_RECORD_HEADER+(size_t)count*DL_RECORD_ENTRY);
@@ -596,6 +599,7 @@ typedef struct {
 typedef struct {uint64_t down_until;unsigned fails;} ServerState;
 typedef struct {
  DownloadManager *dm;atomic_int *cancel;uint32_t appid,target_id,dest_id;int op;char owner[21];
+ OfflineSource installer;
  StorageTarget target;char game[STORAGE_PATH_MAX];
  SteamAppInstallInfo *info;uint8_t dlc_owned[STEAM_APPINFO_DEPOTS],unlicensed[STEAM_APPINFO_DEPOTS];
  DepotWork *depots;unsigned depot_count;
@@ -931,16 +935,13 @@ static int prepare_game(Job *j,int reason,JobResult *res){
  diag_emit(DIAG_DEPOT_FAILED,4214,reason);set_result(res,J_FAILED,DL_ERR_IO,0);return -1;
 }
 /* Space needed on the target beyond what install_store reserves: the console
- * keeps 50-60 GB of /data for itself (app_paths.h). */
+ * keeps 50-60 GB of /data for itself (app_paths.h), extended storage keeps
+ * STORAGE_EXT_RESERVE (storage_target_reserve; docs/EXTENDED_STORAGE.md). */
 static uint64_t console_reserve(const StorageTarget *t){
 #ifdef DOWNLOAD_MANAGER_TEST
- if(test_reserve)return t->kind==STORAGE_KIND_INTERNAL?test_reserve:0;
+ if(test_reserve&&t->kind==STORAGE_KIND_INTERNAL)return test_reserve;
 #endif
-#if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
- return t->kind==STORAGE_KIND_INTERNAL?APP_PATHS_CONSOLE_RESERVE:0;
-#else
- (void)t;return 0;
-#endif
+ return storage_target_reserve(t);
 }
 
 /* ------------------------------------------------------------------ CDN servers */
@@ -2552,26 +2553,68 @@ static int name_taken(const char *root,const char *folder){
  DIR *d=opendir(root);if(!d)return 0;struct dirent *e;int taken=0;
  while(!taken&&(e=readdir(d)))taken=!storage_name_compare_fold(e->d_name,folder);closedir(d);return taken;}
 static void local_rescan(DownloadManager *dm){if(dm->local.rescan)dm->local.rescan(dm->local.context);}
+/* Launcher-owned folder for the staging copy and the trash of a local job, on the file system of the games root (rename):
+ * the private local folder on /data, "<mount>/<launcher folder>" on a drive (created; a real directory on the drive, never a
+ * link) - never the shared <mount>/Games, whose other entries are not ours (1.4.2 review). 0 or -1 errno. */
+static int local_temp_root(DownloadManager *dm,const StorageTarget *t,char *out,size_t cap){
+ if(!t||t->kind==STORAGE_KIND_INTERNAL){if(!dm->local_dir[0]){errno=ENOENT;return -1;}if(snprintf(out,cap,"%s",dm->local_dir)>=(int)cap){errno=ENAMETOOLONG;return -1;}return 0;}
+ const char *slash=strrchr(t->games,'/');size_t n=slash?(size_t)(slash-t->games):0;
+ if(!n||n>=cap){errno=ENAMETOOLONG;return -1;}memcpy(out,t->games,n);out[n]=0;
+ struct stat st;if(lstat(out,&st)&&(errno!=ENOENT||(mkdir(out,0777)&&errno!=EEXIST)||lstat(out,&st)))return -1;
+ if(!S_ISDIR(st.st_mode)){errno=ENOTDIR;return -1;}
+ if(t->dev&&(uint64_t)st.st_dev!=t->dev){errno=EXDEV;return -1;}
+ return 0;
+}
+/* The temp folder for a game folder in root (a recognised local root): the drive whose <mount>/Games it is, or /data. */
+static int local_temp_for(DownloadManager *dm,const char *root,char *out,size_t cap){
+ if(dm->local_dir[0]&&!strcmp(root,dm->local_dir))return local_temp_root(dm,NULL,out,cap);
+ char games[STORAGE_PATH_MAX];
+ for(uint32_t i=0;i<dm->targets.count&&i<STORAGE_TARGET_MAX;++i){const StorageTarget *t=&dm->targets.targets[i];
+  if(storage_kind_drive(t->kind)&&!usb_games_root(t,games,sizeof(games),0)&&!strcmp(games,root))return local_temp_root(dm,t,out,cap);}
+ errno=ENOENT;return -1;
+}
+enum {DL_DIAG_OFFLINE_SCAN=4280,DL_DIAG_OFFLINE_INSTALL=4281};
+static void offline_progress(void *ctx,uint64_t done,uint64_t total){
+ Job *j=ctx;
+ if(j->phase!=DL_PHASE_MOVE)set_phase(j,DL_PHASE_MOVE);
+ j->lrate_bytes+=done-j->phase_done;j->phase_done=done;j->phase_total=total;
+ j->write_done=done;j->write_total=total;publish(j,done==total);
+}
+static void job_offline(Job *j){
+ DownloadManager *dm=j->dm;set_phase(j,DL_PHASE_PLAN);shrink_covers(j);
+ InnoResult result=offline_install_run(&dm->targets,&j->installer,j->target_id,j->cancel,offline_progress,j,NULL);
+ diag_emit(DIAG_DOWNLOAD_STATE,DL_DIAG_OFFLINE_INSTALL,result);
+ static const unsigned char errors[]={DL_ERR_NONE,DL_ERR_INNO_FORMAT,DL_ERR_INNO_VERSION,DL_ERR_INNO_CHECKSUM,
+  DL_ERR_PLAN,DL_ERR_INNO_LIMIT,DL_ERR_INNO_ENCRYPTED,DL_ERR_INNO_BZIP2,DL_ERR_IO,DL_ERR_MEMORY,
+  DL_ERR_NONE,DL_ERR_SPACE,DL_ERR_EXISTS};
+ if(!result){local_rescan(dm);set_result(&j->result,J_DONE,0,0);}
+ else if(result==INNO_CANCELLED)set_result(&j->result,J_ABORT,0,0);
+ else set_result(&j->result,J_FAILED,errors[result],0);
+}
 static void job_local(Job *j){
  JobResult *res=&j->result;DownloadManager *dm=j->dm;const DownloadLocalOps *o=&dm->local;
- char *src=memory_alloc(4*STORAGE_PATH_MAX);if(!src){set_result(res,J_RETRY,DL_ERR_MEMORY,0);return;}
- char *root=src+STORAGE_PATH_MAX,*dest=root+STORAGE_PATH_MAX,*temp=dest+STORAGE_PATH_MAX;
+ char *src=memory_alloc(5*STORAGE_PATH_MAX);if(!src){set_result(res,J_RETRY,DL_ERR_MEMORY,0);return;}
+ char *root=src+STORAGE_PATH_MAX,*dest=root+STORAGE_PATH_MAX,*temp=dest+STORAGE_PATH_MAX,*own=NULL;
  uint32_t source_target=0;int kind=0,rc=o->source(o->context,j->appid,src,STORAGE_PATH_MAX,&source_target,&kind);
  if(rc==3){set_result(res,J_RETRY,DL_ERR_STORAGE,0);goto done;}
  if(rc){set_result(res,J_FAILED,DL_ERR_NOT_INSTALLED,0);goto done;}
  {  /* The recognised roots of this moment: the private local folder and <USB>/Games of every drive present. */
-  char usb[STORAGE_TARGET_MAX][STORAGE_PATH_MAX];const char *roots[STORAGE_TARGET_MAX+1];unsigned n=0;
+  char usb[STORAGE_TARGET_MAX][STORAGE_PATH_MAX],managed[STORAGE_TARGET_MAX][STORAGE_PATH_MAX];
+  const char *roots[2*STORAGE_TARGET_MAX+1];unsigned n=0;
   if(dm->local_dir[0])roots[n++]=dm->local_dir;
   for(uint32_t i=0;i<dm->targets.count&&i<STORAGE_TARGET_MAX;++i){const StorageTarget *t=&dm->targets.targets[i];
-   if(t->kind==STORAGE_KIND_USB&&(t->status==STORAGE_STATUS_READY||t->status==STORAGE_STATUS_READ_ONLY||t->status==STORAGE_STATUS_FULL)&&
-      !usb_games_root(t,usb[n],STORAGE_PATH_MAX,0))roots[n]=usb[n],++n;}
+   if(storage_kind_drive(t->kind)&&(t->status==STORAGE_STATUS_READY||t->status==STORAGE_STATUS_READ_ONLY||t->status==STORAGE_STATUS_FULL||
+      t->status==STORAGE_STATUS_NOT_WRITABLE)&&!usb_games_root(t,usb[i],STORAGE_PATH_MAX,0))roots[n++]=usb[i];
+   int len=snprintf(managed[i],sizeof(managed[i]),"%s/" APP_PATHS_NAME "/games",t->mount);
+   if(len>0&&(size_t)len<sizeof(managed[i])&&(t->status==STORAGE_STATUS_READY||t->status==STORAGE_STATUS_READ_ONLY||
+       t->status==STORAGE_STATUS_FULL))roots[n++]=managed[i];}
   if(!local_manage_inside(src,roots,n)){diag_emit(DIAG_DOWNLOAD_STATE,4230,1);set_result(res,J_FAILED,DL_ERR_INTERNAL,0);goto done;}
  }
- const char *slash=strrchr(src,'/'),*folder=slash+1;size_t pl=(size_t)(slash-src);memcpy(root,src,pl);root[pl]=0;
+ const char *slash=strrchr(src,'/'),*folder=slash+1;size_t pl=(size_t)(slash-src);memcpy(root,src,pl);root[pl]=0;own=temp+STORAGE_PATH_MAX;
  if(source_target&&find_target(dm,source_target,&j->target))memset(&j->target,0,sizeof(j->target));
  if(j->op==DL_OP_LOCAL_DELETE){
   set_phase(j,DL_PHASE_REMOVE);
-  if(local_manage_temp(root,LOCAL_MANAGE_TRASH,j->appid,temp,STORAGE_PATH_MAX)){set_result(res,J_FAILED,DL_ERR_PLAN,0);goto done;}
+  if(local_temp_for(dm,root,own,STORAGE_PATH_MAX)||local_manage_temp(own,LOCAL_MANAGE_TRASH,j->appid,temp,STORAGE_PATH_MAX)){set_result(res,J_FAILED,DL_ERR_PLAN,0);goto done;}
   (void)local_manage_remove(temp,NULL);   /* a leftover of an interrupted removal */
   if(rename(src,temp)){int e=errno;if(j->target.id)io_failure(j,e,res);else set_result(res,J_FAILED,DL_ERR_IO,0);goto done;}
   local_rescan(dm);   /* the game leaves the library now; its files go below (not interrupted: it is gone already) */
@@ -2586,9 +2629,10 @@ static void job_local(Job *j){
   memcpy(dest,dm->local_dir,strlen(dm->local_dir)+1);struct stat st;
   if(lstat(dest,&st)&&(errno!=ENOENT||mkdir(dest,0777))){io_failure(j,errno,res);goto done;}
  }else if(usb_games_root(&j->target,dest,STORAGE_PATH_MAX,1)){io_failure(j,errno,res);goto done;}
- (void)local_manage_cleanup(dest);
  if(name_taken(dest,folder)){set_result(res,J_FAILED,DL_ERR_EXISTS,0);goto done;}   /* never overwritten, never merged */
- if(local_manage_temp(dest,LOCAL_MANAGE_STAGING,j->appid,temp,STORAGE_PATH_MAX)){set_result(res,J_FAILED,DL_ERR_PLAN,0);goto done;}
+ if(local_temp_root(dm,&j->target,own,STORAGE_PATH_MAX)){io_failure(j,errno,res);goto done;}
+ (void)local_manage_cleanup(own);   /* only our own leftovers, only in our own folder */
+ if(local_manage_temp(own,LOCAL_MANAGE_STAGING,j->appid,temp,STORAGE_PATH_MAX)){set_result(res,J_FAILED,DL_ERR_PLAN,0);goto done;}
  set_phase(j,DL_PHASE_PLAN);
  LocalTreeStats tree;
  if(local_manage_measure(src,&tree,j->cancel)){int e=errno;
@@ -2596,8 +2640,12 @@ static void job_local(Job *j){
   else if(e==ELOOP||e==E2BIG||e==ENOTSUP||e==ENAMETOOLONG)set_result(res,J_FAILED,DL_ERR_PLAN,0);
   else set_result(res,J_RETRY,DL_ERR_STORAGE,0);   /* the source drive went away */
   goto done;}
- uint64_t need=tree.bytes+console_reserve(&j->target)+64u*1024u*1024u;
- if(j->target.free_bytes<need){set_result(res,J_FAILED,DL_ERR_SPACE,0);goto done;}   /* the 60 GiB /data reserve included */
+ /* Allocation estimate with checked arithmetic (a crafted drive can report any sizes): the bytes, up to one block more per
+  * file and folder (rounding, directory entries), 64 MiB margin, the target's reserve (60 GiB /data, extended storage). */
+ uint64_t blk=j->target.block_size?j->target.block_size:4096u,entries=(uint64_t)tree.files+tree.dirs+1u,need=tree.bytes,reserve=console_reserve(&j->target);
+ int wrap=entries>UINT64_MAX/blk;if(!wrap)wrap=need>UINT64_MAX-entries*blk;if(!wrap)need+=entries*blk;
+ if(!wrap)wrap=need>UINT64_MAX-64u*1024u*1024u;if(!wrap)need+=64u*1024u*1024u;if(!wrap)wrap=need>UINT64_MAX-reserve;if(!wrap)need+=reserve;
+ if(wrap||j->target.free_bytes<need){set_result(res,J_FAILED,DL_ERR_SPACE,0);goto done;}   /* the 60 GiB /data reserve included */
  set_phase(j,DL_PHASE_MOVE);j->phase_done=0;j->phase_total=tree.bytes;publish(j,1);   /* the bar from the first frame */
  if(local_manage_copy(src,temp,&tree,local_progress,j,j->cancel)){int e=errno;
   if(e==ECANCELED&&atomic_load(j->cancel))set_result(res,J_ABORT,DL_ERR_NONE,0);
@@ -2605,6 +2653,8 @@ static void job_local(Job *j){
   else if(e==ELOOP||e==E2BIG||e==ENOTSUP)set_result(res,J_FAILED,DL_ERR_PLAN,0);
   else io_failure(j,e,res);
   goto done;}
+ /* The reserve again before the copy is published: the estimate may have been short (or others wrote meanwhile). */
+ {uint64_t left=0;if(reserve&&(storage_space(temp,&left,NULL,NULL)||left<reserve)){(void)local_manage_remove(temp,NULL);set_result(res,J_FAILED,DL_ERR_SPACE,0);goto done;}}
  if(name_taken(dest,folder)||local_manage_join(dest,folder,root,STORAGE_PATH_MAX)){(void)local_manage_remove(temp,NULL);set_result(res,J_FAILED,DL_ERR_EXISTS,0);goto done;}
  if(rename(temp,root)){int e=errno;(void)local_manage_remove(temp,NULL);io_failure(j,e,res);goto done;}
  /* root now holds the final folder. The game's number (move) or the player's choices (copy) follow it. */
@@ -2613,7 +2663,7 @@ static void job_local(Job *j){
   set_phase(j,DL_PHASE_REMOVE);
   /* Only after the verified copy: the source folder goes to its own trash name, then away. */
   const char *s2=strrchr(src,'/');size_t sl=(size_t)(s2-src);char *src_root=dest;memcpy(src_root,src,sl);src_root[sl]=0;
-  if(local_manage_temp(src_root,LOCAL_MANAGE_TRASH,j->appid,temp,STORAGE_PATH_MAX)||rename(src,temp)){
+  if(local_temp_for(dm,src_root,own,STORAGE_PATH_MAX)||local_manage_temp(own,LOCAL_MANAGE_TRASH,j->appid,temp,STORAGE_PATH_MAX)||rename(src,temp)){
    diag_emit(DIAG_DOWNLOAD_STATE,4233,errno);local_rescan(dm);set_result(res,J_FAILED,DL_ERR_IO,0);goto done;}   /* copied; the source stays */
   local_rescan(dm);
   if(local_manage_remove(temp,NULL))diag_emit(DIAG_DOWNLOAD_STATE,4231,errno);
@@ -2653,7 +2703,7 @@ static void run_job(DownloadManager *dm,uint32_t appid){
  /* download_manager_destroy sets stopping before job_cancel: a shutdown that
   * lands here is never undone by this reset. */
  atomic_store(&dm->job_cancel,0);if(atomic_load(&dm->stopping))atomic_store(&dm->job_cancel,1);
- j->dm=dm;j->cancel=&dm->job_cancel;j->appid=appid;j->op=e->op;j->target_id=e->target_id;j->dest_id=e->dest_id;
+ j->dm=dm;j->cancel=&dm->job_cancel;j->appid=appid;j->op=e->op;j->target_id=e->target_id;j->dest_id=e->dest_id;j->installer=e->installer;
  if(dm->account_ready)memcpy(j->owner,dm->owner,21);
  changed_locked(dm);diag_state(e);
  pthread_mutex_unlock(&dm->lock);
@@ -2663,6 +2713,7 @@ static void run_job(DownloadManager *dm,uint32_t appid){
   case DL_OP_UNINSTALL:job_uninstall(j);break;
   case DL_OP_MOVE:job_move(j);break;
   case DL_OP_LOCAL_COPY:case DL_OP_LOCAL_MOVE:case DL_OP_LOCAL_DELETE:job_local(j);break;
+  case DL_OP_OFFLINE_INSTALL:job_offline(j);break;
   default:set_result(&j->result,J_FAILED,DL_ERR_INTERNAL,0);break;
  }
  JobResult res=j->result;int op=j->op,phase=j->phase,fresh=j->fresh,repair_after=j->keep_dropped>0;
@@ -2831,6 +2882,20 @@ static void admit_updates_locked(DownloadManager *dm){
   x->update_queued=error?0:2;dm->check_dirty=1;
  }
 }
+static void offline_refresh_worker(DownloadManager *dm){
+ OfflineCatalog *next=memory_alloc(sizeof(*next));
+ if(next)offline_scan(&dm->targets,&dm->stopping,next);
+ pthread_mutex_lock(&dm->lock);
+ if(next){
+  for(unsigned i=0;i<next->count;++i){
+   do{dm->offline_next=(dm->offline_next+1)&GAME_ID_LOCAL_MAX;}while(!dm->offline_next);
+   next->sources[i].row.id=OFFLINE_JOB_TAG|dm->offline_next;
+  }
+  dm->offline=*next;
+ }
+ dm->offline_scanning=(dm->refresh_req&4)!=0;changed_locked(dm);pthread_mutex_unlock(&dm->lock);
+ diag_emit(DIAG_DOWNLOAD_STATE,DL_DIAG_OFFLINE_SCAN,next?(int)next->count:-1);memory_free(next);
+}
 static void *dm_thread(void *arg){
  DownloadManager *dm=arg;
  queue_load(dm);pending_load(dm);storage_update(dm,1);updates_load(dm);refresh_account(dm);
@@ -2845,6 +2910,7 @@ static void *dm_thread(void *arg){
   uint32_t cleanup=0;int cleanup_op=0;for(unsigned i=0;i<dm->count&&!cleanup;++i)if(dm->q[i].cleanup&&dm->q[i].state==DL_STATE_CANCELLED){cleanup=dm->q[i].appid;cleanup_op=dm->q[i].op;}
   pthread_mutex_unlock(&dm->lock);
   if(refresh&1||now_ms()-dm->last_refresh>=DL_IDLE_REFRESH_MS)storage_update(dm,refresh&1);
+  if(refresh&4)offline_refresh_worker(dm);
   if(cleanup){cleanup_cancelled(dm,cleanup,cleanup_op);scan_installed(dm);
    pthread_mutex_lock(&dm->lock);for(unsigned i=0;i<dm->count;++i)if(dm->q[i].appid==cleanup&&dm->q[i].state==DL_STATE_CANCELLED)dm->q[i].cleanup=0;dm->dirty=1;changed_locked(dm);pthread_mutex_unlock(&dm->lock);
    continue;}
@@ -2897,6 +2963,7 @@ DownloadManager *download_manager_create(const DownloadConfig *config){
  if(!dir||dir[0]!='/'||strlen(dir)>=APP_PATHS_MAX){errno=EINVAL;return NULL;}
  DownloadManager *dm=memory_calloc(1,sizeof(*dm));if(!dm)return NULL;
  snprintf(dm->state_dir,sizeof(dm->state_dir),"%s",dir);
+ install_store_set_private_dir(dm->state_dir);   /* move transactions: recovery trusts only these (install_store.h) */
  atomic_init(&dm->language,steamworks_language_index(config->language)); /* NULL/""/unknown: console language */
  dm->connections=config->connections&&config->connections<DOWNLOAD_CONNECTIONS?config->connections:DOWNLOAD_CONNECTIONS;
  dm->processors=config->processors&&config->processors<DOWNLOAD_PROCESSORS?config->processors:DOWNLOAD_PROCESSORS;
@@ -2971,7 +3038,7 @@ int download_enqueue_install(DownloadManager *dm,uint32_t appid,uint32_t target_
 int download_enqueue_local(DownloadManager *dm,uint32_t appid,int op,uint32_t target_id,const char *name){return download_enqueue_local_ex(dm,appid,op,target_id,name,0);}
 int download_enqueue_local_ex(DownloadManager *dm,uint32_t appid,int op,uint32_t target_id,const char *name,unsigned flags){
  if(!dm||!appid||(flags&~(unsigned)DL_ENQUEUE_PURGE)||((flags&DL_ENQUEUE_PURGE)&&op!=DL_OP_LOCAL_DELETE)){errno=EINVAL;return -1;}
- if(!dm->local_enabled||GAME_ID_PROVIDER(appid)!=PROVIDER_LOCAL||!game_id_valid(appid)||!local_op(op)){errno=ENOTSUP;return -1;}
+ if(!dm->local_enabled||GAME_ID_PROVIDER(appid)!=PROVIDER_LOCAL||!game_id_valid(appid)||!local_op(op)||op==DL_OP_OFFLINE_INSTALL){errno=ENOTSUP;return -1;}
  pthread_mutex_lock(&dm->lock);int error=0;
  if(!dm->ready)error=EAGAIN;
  else if(find_open_locked(dm,appid))error=EEXIST;
@@ -2987,6 +3054,37 @@ int download_enqueue_local_ex(DownloadManager *dm,uint32_t appid,int op,uint32_t
  e->purge=(uint8_t)((flags&DL_ENQUEUE_PURGE)!=0);
  changed_locked(dm);diag_state(e);   /* not persisted: dirty stays */
  pthread_mutex_unlock(&dm->lock);return 0;
+}
+int download_offline_refresh(DownloadManager *dm){
+ if(!dm||!dm->local_enabled){errno=ENOTSUP;return -1;}
+ pthread_mutex_lock(&dm->lock);dm->offline_scanning=1;dm->refresh_req|=5;changed_locked(dm);pthread_mutex_unlock(&dm->lock);return 0;
+}
+unsigned download_offline_rows(DownloadManager *dm,OfflineRow *rows,unsigned cap,int *scanning){
+ if(!dm||!rows)return 0;
+ pthread_mutex_lock(&dm->lock);unsigned n=dm->offline.count;if(n>cap)n=cap;
+ for(unsigned i=0;i<n;++i)rows[i]=dm->offline.sources[i].row;
+ if(scanning)*scanning=dm->offline_scanning;pthread_mutex_unlock(&dm->lock);return n;
+}
+int download_enqueue_offline(DownloadManager *dm,uint32_t source,uint32_t target){
+ if(!dm||!dm->local_enabled){errno=ENOTSUP;return -1;}
+ pthread_mutex_lock(&dm->lock);int error=0;const OfflineSource *pick=NULL;
+ for(unsigned i=0;i<dm->offline.count;++i)if(dm->offline.sources[i].row.id==source)pick=&dm->offline.sources[i];
+ if(!dm->ready)error=EAGAIN;
+ else if(!pick||pick->row.status!=INNO_OK)error=ENOENT;
+ else if(!storage_targets_find(&dm->targets_view,target))error=ENODEV;
+ else for(unsigned i=0;i<dm->count;++i){
+  const Entry *e=&dm->q[i];
+  if(!finished(e)&&e->op==DL_OP_OFFLINE_INSTALL&&e->installer.source==pick->source&&!strcmp(e->installer.relative,pick->relative)){
+   error=EEXIST;break;}
+ }
+ if(!error&&dm->count>=DOWNLOAD_QUEUE_MAX){
+  unsigned i=0;while(i<dm->count&&(!finished(&dm->q[i])||dm->q[i].cleanup))++i;
+  if(i==dm->count)error=ENOSPC;else{memmove(&dm->q[i],&dm->q[i+1],(dm->count-i-1)*sizeof(Entry));--dm->count;}
+ }
+ if(error){pthread_mutex_unlock(&dm->lock);errno=error;return -1;}
+ Entry *e=&dm->q[dm->count++];memset(e,0,sizeof(*e));e->appid=source;e->op=DL_OP_OFFLINE_INSTALL;e->target_id=target;
+ e->state=DL_STATE_QUEUED;e->added_utc=now_utc();e->installer=*pick;copy_name(e->name,pick->row.name);
+ changed_locked(dm);diag_state(e);pthread_mutex_unlock(&dm->lock);return 0;
 }
 int download_enqueue_update(DownloadManager *dm,uint32_t appid){return enqueue(dm,appid,DL_OP_UPDATE,0,0,NULL,0);}
 int download_enqueue_verify(DownloadManager *dm,uint32_t appid){return enqueue(dm,appid,DL_OP_VERIFY,0,0,NULL,0);}

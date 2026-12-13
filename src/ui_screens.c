@@ -1183,11 +1183,14 @@ static void draw_install(UiCanvas *c, const UiFrameInput *in)
     float visible = (float)(rows ? (rows < 6 ? rows : 6) : 2);
     float w = 1040, h = 236 + visible * 100.0f, x = 0.5f * (DL_VIRTUAL_WIDTH - w), y = 0.5f * (940 - h) + 40;
     ui_panel(c, dl_make_rect(x, y, w, h), UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 0.98f);
-    (void)ui_text(c, UI_FONT_POLISH, i18n_text(s->install_move ? I18N_INSTALL_TITLE_MOVE : I18N_INSTALL_TITLE), x + 48, y + 84, UI_COLOR_TEXT);
-    (void)ui_text_fit(c, UI_FONT_BODY, d->game.name[0] ? d->game.name : i18n_text(I18N_UI_UNTITLED), x + 48, y + 138, w - 96, UI_COLOR_MUTED);
+    (void)ui_text(c, UI_FONT_POLISH, i18n_text(s->offline_pick.id ? I18N_OFFLINE_INSTALL : s->install_move ? I18N_INSTALL_TITLE_MOVE : I18N_INSTALL_TITLE), x + 48, y + 84, UI_COLOR_TEXT);
+    (void)ui_text_fit(c, UI_FONT_BODY, s->offline_pick.id ? s->offline_pick.name : d->game.name[0] ? d->game.name : i18n_text(I18N_UI_UNTITLED), x + 48, y + 138, w - 96, UI_COLOR_MUTED);
     char need[96], size[32];
-    uint64_t required = s->install_move ? d->size_on_disk : d->required_bytes;
-    if (required) { ui_format_bytes(required, size); I18N_FORMAT(need, sizeof(need), I18N_INSTALL_NEED, I18N_ARG_STR("size", size)); }
+    /* Offline installer: the {app} total from the scan's header pass; unknown stays "size unknown", never zero. */
+    int sized = s->offline_pick.id && s->offline_pick.sized;
+    uint64_t required = s->offline_pick.id ? (sized ? s->offline_pick.bytes : 0) : s->install_move ? d->size_on_disk : d->required_bytes;
+    if (required || sized) { ui_format_bytes(required, size); I18N_FORMAT(need, sizeof(need), I18N_INSTALL_NEED, I18N_ARG_STR("size", size)); }
+    else if (s->offline_pick.id) snprintf(need, sizeof(need), "%s", i18n_text(I18N_INSTALL_SIZE_UNKNOWN));
     else snprintf(need, sizeof(need), "%s", i18n_text(d->size_pending ? I18N_INSTALL_SIZE_CHECKING :
                   d->size_unknown ? I18N_INSTALL_SIZE_UNKNOWN_STEAM : I18N_INSTALL_SIZE_UNKNOWN));
     (void)ui_text(c, UI_FONT_SMALL, need, x + 48, y + 186, UI_COLOR_MUTED);
@@ -1233,7 +1236,7 @@ static void draw_context(UiCanvas *c, const UiFrameInput *in)
     ui_scrim(c, 0.6f);
     DlRect panel = dl_make_rect(1180, -40, 800, DL_VIRTUAL_HEIGHT + 80);
     ui_panel(c, panel, UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 0.98f);
-    const char *title = i18n_text(s->menu_kind == APP_MENU_MANAGE ? I18N_MENU_MANAGE : s->menu_kind == APP_MENU_DLC ? I18N_MENU_DLC :
+    const char *title = i18n_text(s->menu_kind == APP_MENU_OFFLINE ? I18N_OFFLINE_TITLE : s->menu_kind == APP_MENU_MANAGE ? I18N_MENU_MANAGE : s->menu_kind == APP_MENU_DLC ? I18N_MENU_DLC :
                                   s->menu_kind == APP_MENU_PRESETS ? I18N_MENU_PRESETS : s->menu_kind == APP_MENU_PRESET ? I18N_MENU_PRESET :
                                   s->menu_kind == APP_MENU_PRESET_EXPORT ? I18N_MENU_PRESET_EXPORT : s->menu_kind == APP_MENU_PRESET_IMPORT ? I18N_MENU_PRESET_IMPORT :
                                   s->menu_kind == APP_MENU_RUNTIME ? I18N_RUNTIME_FETCH_ROW : s->menu_kind == APP_MENU_UPDATE ? I18N_APP_UPDATE_ROW :
@@ -1249,7 +1252,7 @@ static void draw_context(UiCanvas *c, const UiFrameInput *in)
         if (s->menu_kind == APP_MENU_RUNTIME) app_shell_runtime_text(m, state, sizeof(state)); else app_shell_update_text(m, state, sizeof(state));
         (void)ui_text_fit(c, UI_FONT_SMALL, state, 1240, 196, 600, UI_COLOR_MUTED);
     } else if (s->game_appid && name[0]) (void)ui_text_fit(c, UI_FONT_SMALL, name, 1240, 196, 600, UI_COLOR_MUTED);
-    else if (!s->game_appid) (void)ui_text(c, UI_FONT_SMALL, i18n_text(I18N_START_TILE_LIBRARY), 1240, 196, UI_COLOR_MUTED);
+    else if (!s->game_appid && s->menu_kind != APP_MENU_OFFLINE) (void)ui_text(c, UI_FONT_SMALL, i18n_text(I18N_START_TILE_LIBRARY), 1240, 196, UI_COLOR_MUTED);
     draw_menu_rows(c, in, 1240, 236, 620, in->nav->exit_choice, 1);
     UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_SELECT)}, {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_HINT_CLOSE)}};
     finish(c, in, hints, 2);

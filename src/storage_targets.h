@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Game storage targets: internal /data and USB exFAT drives /mnt/usb0..7.
+ * Game storage targets: internal /data, USB exFAT drives /mnt/usb0..7 and the
+ * console's extended storage /mnt/ext0 (USB drive formatted by the PS5) and
+ * /mnt/ext1 (M.2 SSD), docs/EXTENDED_STORAGE.md.
  * Detection (statfs, atomic write probe), hot-plug refresh, default target
  * choice and the exFAT/Windows-compatible naming rules used by every path
  * written below a game directory. No network, no secrets. Labels never
@@ -9,14 +11,24 @@
 #include <stddef.h>
 #include <stdint.h>
 #define STORAGE_USB_SLOTS 8u
-#define STORAGE_TARGET_MAX (1u+STORAGE_USB_SLOTS)
+#define STORAGE_EXT_SLOTS 2u          /* /mnt/ext0 extended storage (USB, PS5-formatted), /mnt/ext1 M.2 SSD */
+#define STORAGE_EXT_INDEX (1u+STORAGE_USB_SLOTS) /* list index of /mnt/ext0; /mnt/extN = STORAGE_EXT_INDEX+N */
+#define STORAGE_TARGET_MAX (1u+STORAGE_USB_SLOTS+STORAGE_EXT_SLOTS)
 #define STORAGE_PATH_MAX 1024u            /* absolute path bytes including NUL */
 #define STORAGE_COMPONENT_UTF16_MAX 255u   /* exFAT file name limit (UTF-16 units) */
 #define STORAGE_ROOT_MAX 256u              /* mount path bytes including NUL */
 /* Stable target ids for settings: 0 = none. USB ids follow the mount slot. */
 #define STORAGE_ID_INTERNAL 1u
 #define STORAGE_ID_USB(slot) (16u+(uint32_t)(slot))
-enum {STORAGE_KIND_INTERNAL=1,STORAGE_KIND_USB=2};
+#define STORAGE_ID_EXT(slot) (32u+(uint32_t)(slot)) /* 32 = /mnt/ext0 extended storage, 33 = /mnt/ext1 M.2 */
+#define STORAGE_EXT_SLOT_EXTENDED 0u
+#define STORAGE_EXT_SLOT_M2 1u
+/* Space an install leaves free on /mnt/ext*: the console keeps its own data (PS5 games, database) there and how
+ * full it lets the drive get is unknown (docs/EXTENDED_STORAGE.md section 3) - a conservative guess, native app only. */
+#define STORAGE_EXT_RESERVE (16ull*1024u*1024u*1024u)
+enum {STORAGE_KIND_INTERNAL=1,STORAGE_KIND_USB=2,STORAGE_KIND_EXT=3};
+/* A drive other than /data (USB or extended storage): its <mount>/Games holds local games (docs/LOCAL_GAMES.md). */
+static inline int storage_kind_drive(unsigned kind){return kind==STORAGE_KIND_USB||kind==STORAGE_KIND_EXT;}
 enum {STORAGE_FS_UNKNOWN=0,STORAGE_FS_EXFAT=1,STORAGE_FS_FAT=2,STORAGE_FS_POSIX=3};
 enum {
     STORAGE_STATUS_READY=0,        /* mounted, supported, write probe passed */
@@ -29,26 +41,26 @@ enum {
 };
 typedef struct {
     uint32_t id;                   /* STORAGE_ID_* */
-    uint8_t kind,slot,fs,status;   /* slot: 0 internal, 0..7 for USB */
+    uint8_t kind,slot,fs,status;   /* slot: 0 internal, 0..7 for USB, N of /mnt/extN */
     int error;                     /* errno of the failed step, 0 when ready */
     uint64_t free_bytes,total_bytes;
     uint32_t block_size;           /* allocation unit estimate (statfs f_bsize) */
     uint64_t dev;                  /* st_dev of the mount (0 unknown): another drive in the same slot */
-    char mount[STORAGE_ROOT_MAX];  /* "/data" or "/mnt/usbN" */
+    char mount[STORAGE_ROOT_MAX];  /* "/data", "/mnt/usbN" or "/mnt/extN" */
     char games[STORAGE_ROOT_MAX+32]; /* "<mount>/ps5pcgamelauncher/games" ("<mount>/ps5steam/games" while only that exists) */
     char fs_name[16];              /* statfs type name, e.g. "exfat" */
     char label[32];                /* deprecated: fixed Polish name (mod.storage.target.*); the UI uses storage_target_label */
 } StorageTarget;
 typedef struct {
-    StorageTarget targets[STORAGE_TARGET_MAX]; /* index 0 internal, 1+N usbN */
+    StorageTarget targets[STORAGE_TARGET_MAX]; /* index 0 internal, 1+N usbN, STORAGE_EXT_INDEX+N extN */
     uint32_t count;                /* always STORAGE_TARGET_MAX after refresh */
     uint32_t ready;                /* number of READY targets */
     uint32_t generation;           /* incremented when any id/status/fs changed */
 } StorageTargetList;
 
-/* Test roots: internal mount path and the parent of usb0..usb7 (NULLs restore
- * "/data" and "/mnt"). require_usb_mount=0 accepts plain directories as USB
- * slots (no separate mount needed). Not thread-safe; call before refresh. */
+/* Test roots: internal mount path and the parent of usb0..usb7 and ext0..ext1 (NULLs restore
+ * "/data" and "/mnt"). require_usb_mount=0 accepts plain directories as USB and extended
+ * storage slots (no separate mount needed). Not thread-safe; call before refresh. */
 void storage_targets_set_roots_for_test(const char *internal_mount,const char *usb_parent,int require_usb_mount);
 /* Probes every slot and updates list in place (list may start zeroed).
  * Emits storage.target for each changed slot. Returns number of READY
@@ -67,15 +79,19 @@ void storage_targets_set_rebrand(int (*hook)(const char *mount));
 int storage_target_probe(StorageTarget *target);
 const StorageTarget *storage_targets_find(const StorageTargetList *list,uint32_t id);
 /* Picks the target for a new install: preferred id when READY and large
- * enough, else internal, else the READY USB target with most free space.
+ * enough, else internal, else the READY USB or extended storage target with most free space.
  * required_bytes 0 skips the space test. Index or -1 (ENOENT none ready,
  * ENOSPC none large enough). */
 int storage_targets_default(const StorageTargetList *list,uint32_t preferred_id,uint64_t required_bytes);
-/* Free bytes an install may use: free_bytes minus the console reserve on the internal drive
- * (APP_PATHS_CONSOLE_RESERVE in the native app, 0 elsewhere; storage_targets_set_internal_reserve
- * overrides it, e.g. in tests). storage_targets_default compares required_bytes with this. */
+/* Free bytes an install may use: free_bytes minus storage_target_reserve. storage_targets_default
+ * compares required_bytes with this. */
 uint64_t storage_target_usable(const StorageTarget *target);
+/* Space kept free on a target: the console reserve on the internal drive (APP_PATHS_CONSOLE_RESERVE in
+ * the native app, 0 elsewhere), STORAGE_EXT_RESERVE on /mnt/ext* (native app, 0 elsewhere), 0 on USB.
+ * The setters override them (tests). */
+uint64_t storage_target_reserve(const StorageTarget *target);
 void storage_targets_set_internal_reserve(uint64_t bytes);
+void storage_targets_set_ext_reserve(uint64_t bytes);
 /* statfs on a path: free/total bytes and block size (any pointer may be NULL). 0 or -1+errno. */
 int storage_space(const char *path,uint64_t *free_bytes,uint64_t *total_bytes,uint32_t *block_size);
 /* UI text for STORAGE_STATUS_* (active language, UI thread only; never NULL). */
@@ -97,7 +113,8 @@ int storage_name_component_check(const char *name,size_t length);
 int storage_relative_path_check(const char *path);
 unsigned storage_name_error_key(int code);        /* catalogue key, any thread; the text: UI thread only */
 const char *storage_name_error_text(int code);
-/* Name of a target in the active language ("Pamięć wewnętrzna" / "USB 1", mod.storage.target.*; UI thread only): 0 or -1. */
+/* Name of a target in the active language ("Pamięć wewnętrzna" / "USB 1", mod.storage.target.*; "Dysk SSD M.2" /
+ * "Pamięć rozszerzona", storage.ext.*; UI thread only): 0 or -1. */
 int storage_target_label(const StorageTarget *target,char *out,size_t capacity);
 /* Case-insensitive UTF-8 comparison with exFAT-like simple case folding
  * (ASCII, Latin-1, Latin Extended-A incl. Polish letters, basic Greek and

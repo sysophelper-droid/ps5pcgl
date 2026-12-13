@@ -60,7 +60,8 @@ int gog_install_create_dirs(const char *game_dir,const char *dirs,size_t size);
 /* Pure (tests): depot manifests -> engine model. slot[i] = product slot of depot i (chunk group). digest = plan digest. */
 int gog_install_model(const GogDepotManifest *const *depots,const uint8_t *slot,unsigned count,const unsigned char digest[16],EpicManifest *out);
 /* ---- goggame-<id>.info (GOG_DESIGN §4.1) ---- */
-typedef struct {char path[GOG_INFO_PATH],working_dir[GOG_INFO_PATH],arguments[GOG_INFO_ARGS];int found,rule,args_dropped;} GogTask;
+/* root: 2 base game (gameId == rootGameId), 1 unknown (no rootGameId), 0 DLC (rootGameId differs or dependsOn set). */
+typedef struct {char path[GOG_INFO_PATH],working_dir[GOG_INFO_PATH],arguments[GOG_INFO_ARGS];int found,rule,args_dropped,root;} GogTask;
 /* Pure (tests): primary FileTask (rule 1), else the first visible FileTask of category "game" (2), else the first FileTask
  * (3); URLTask and supportTasks never. Paths '\' -> '/', checked relative; arguments kept only when printable with balanced
  * quotes (< GOG_INFO_ARGS: else args_dropped). 0 (found 0 = no task: the launch falls back to the .exe heuristic) or -1. */

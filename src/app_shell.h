@@ -31,7 +31,7 @@ enum { APP_MENU_NONE, APP_MENU_LIBRARY, APP_MENU_DETAIL, APP_MENU_MANAGE,
         * one preset (AppShell.preset_index), the drive of an export, the files of an import */
        APP_MENU_PRESETS, APP_MENU_PRESET, APP_MENU_PRESET_EXPORT, APP_MENU_PRESET_IMPORT,
        /* 2026-12-13 (docs/NIGHT_PLAN_2026-12-13.md row 2): Ustawienia "Runtime" and "Aktualizacja aplikacji" actions (no game) */
-       APP_MENU_RUNTIME, APP_MENU_UPDATE };
+       APP_MENU_RUNTIME, APP_MENU_UPDATE, APP_MENU_OFFLINE };
 #define APP_MENU_IS_SYSTEM(kind) ((kind) == APP_MENU_RUNTIME || (kind) == APP_MENU_UPDATE)
 #define APP_MENU_IS_PRESET(kind) ((kind) >= APP_MENU_PRESETS && (kind) <= APP_MENU_PRESET_IMPORT)
 enum {
@@ -92,6 +92,7 @@ enum {
     APP_ITEM_UPD_CHECK, APP_ITEM_UPD_INSTALL, APP_ITEM_UPD_ROLLBACK, APP_ITEM_UPD_CANCEL, APP_ITEM_UPD_TEST, APP_ITEM_UPD_RESTART,
     APP_ITEM_LAUNCH_RUNTIME,
     APP_ITEM_SET_CDN,
+    APP_ITEM_OFFLINE, APP_ITEM_OFFLINE_SCAN, APP_ITEM_OFFLINE_FILE, APP_ITEM_OFFLINE_STATUS,
     APP_ITEM_COUNT
 };
 /* Interface sound of a frame (AppActions.sound, docs/UI_SOUNDS.md): the cursor moved to another element (any list, grid,
@@ -196,6 +197,7 @@ typedef struct {
     unsigned item_count;      /* rows of the current NAV_GAME / NAV_CONTEXT list */
     int confirm_kind;         /* APP_CONFIRM_* */
     uint32_t confirm_appid;
+    OfflineRow offline_pick;     /* nonzero ID while choosing an offline install target */
     int install_move;         /* NAV_INSTALL chooses a move destination */
     uint32_t grid_appid;      /* game under the grid focus (kept across tab/sort/search) */
     uint32_t restore_appid;   /* focus this game again once it is found */

@@ -128,3 +128,4 @@ class AppShellTests(unittest.TestCase):
     def test_runtime_download_and_app_update_rows_menus_questions_and_game_start(self):self.check(93)
 
     def test_updates_and_provider_server_actions(self):self.check(94)
+    def test_offline_installer_target_and_cancel_without_an_account(self):self.check(95)

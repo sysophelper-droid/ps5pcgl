@@ -264,14 +264,24 @@ dokańcza.
 - `install_move(from, to, appid, cancel)`: tylko gra `INSTALLED`; miejsce = zaokrąglony rozmiar
   drzewa + 64 MiB; kopia z rekordem `STAGING|MOVING`; każdy plik (także pliki zapisane przez
   grę w katalogu instalacji i zapisane manifesty) kopiowany z SHA-1 źródła i ponownym
-  odczytem kopii; potem rekord celu `INSTALLED|MOVED`, rekord źródła `REMOVING`, usunięcie
-  źródła, wyczyszczenie `MOVED`. Awaria przed przełączeniem → `install_recover` usuwa
-  niepełną kopię (źródło nietknięte); po przełączeniu → dokańcza usunięcie źródła.
+  odczytem kopii; z `.ps5steam/` przechodzi wszystko poza rekordem instalacji i stanem sesji
+  (dzienniki, staging, `check-`/`commit-`/`epic-direct-`, `*.tmp`) — także `epic-game.bin`,
+  `gog-game.bin` i zapisane manifesty Epic/GOG (od 1.4.2; wcześniej gra Epic/GOG po
+  przeniesieniu nie startowała). Błąd `readdir` przerywa kopię; inwentarz kopii (pliki,
+  bajty) musi się zgadzać z kopiowanym; potem prywatna transakcja `move-<id>.txn`
+  (`install_store_set_private_dir`, menedżer pobierania: `state_dir` na `/data`), rekord celu
+  `INSTALLED|MOVED`, rekord źródła `REMOVING`, usunięcie źródła, wyczyszczenie `MOVED`, usunięcie
+  transakcji. Awaria przed przełączeniem → `install_recover` usuwa niepełną kopię (źródło
+  nietknięte); po przełączeniu → dokańcza usunięcie źródła. Korzeń gier i folder nad nim muszą
+  być prawdziwymi katalogami (`root_safe`, `lstat`): dowiązanie → `ELOOP` przy instalacji,
+  przenoszeniu, skanie i usuwaniu.
 - `install_scan(targets, …)`: katalogi `steam-<appid>` (kanoniczny zapis liczby, bez
   dowiązań) na celach `READY`/`READ_ONLY`, do 100 000 wpisów na katalog; brak lub
   uszkodzony rekord → stan `BROKEN` z `record` 1/−1.
 - `install_recover(targets, …)`: wznawia `REMOVING`, usuwa niepełne kopie przenoszenia,
-  kończy przełączone przeniesienia (duplikat na `moved_from`).
+  kończy przełączone przeniesienia (duplikat na `moved_from`) — tylko z prywatną transakcją,
+  która wskazuje te same nośniki, i przy zgodnym inwentarzu kopii; rekord na nośniku
+  (niezaufany: można go przygotować na PC) nigdy sam nie usuwa gry z innego nośnika.
 
 ## Diagnostyka
 

@@ -66,7 +66,7 @@ typedef enum {
     APP_PATH_LAUNCH,             /* <private>/launch               (launch journal) */
     APP_PATH_RUNTIME,            /* <private>/runtime */
     APP_PATH_TEMPLATE,           /* <private>/runtime/template/<arg=version> */
-    APP_PATH_GAMES,              /* <arg=mount>/ps5pcgamelauncher/games ("/data" or "/mnt/usbN") */
+    APP_PATH_GAMES,              /* <arg=mount>/ps5pcgamelauncher/games ("/data", "/mnt/usbN" or "/mnt/extN") */
     APP_PATH_GAME,               /* <arg=mount>/ps5pcgamelauncher/games/<stem> */
     APP_PATH_RUNTIME_APP,        /* selected package, default /data/homebrew/PPSA99995 */
     /* <pw> = /data/prospero-win or <data>/prospero, selected once before workers. */

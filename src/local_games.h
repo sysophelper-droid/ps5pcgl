@@ -20,16 +20,16 @@
 #define LOCAL_PE_PARSE_MAX 8u         /* best pre-scored candidates read by pe_parse */
 #define LOCAL_NAME_MAX CONTRACT_MAX_NAME_UTF8_BYTES
 #define LOCAL_REGISTRY_MAX 4096u      /* keys in local-ids.bin (numbers never return to the pool) */
-#define LOCAL_KEY_MAX 772u            /* "usb/" + folder name (<= 765 UTF-8 bytes) + NUL */
+#define LOCAL_KEY_MAX 788u            /* root key and folder name (<= 765 UTF-8 bytes) */
 #define LOCAL_REGISTRY_FILE "local-ids.bin"
 #define LOCAL_REGISTRY_FILE_MAX (4u*1024u*1024u)
 #define LOCAL_GAMES_DIR "Games"       /* folder on a USB drive, matched case-insensitively */
 
-enum {LOCAL_ROOT_DATA=0,LOCAL_ROOT_USB=1};
+enum {LOCAL_ROOT_DATA=0,LOCAL_ROOT_USB=1};   /* USB: <mount>/Games of a USB drive or of extended storage (/mnt/ext*), one key space */
 enum {LOCAL_PROBLEM_NONE=0,LOCAL_PROBLEM_NO_EXE=1,LOCAL_PROBLEM_UNSUPPORTED=2 /* anti-cheat / publisher launcher */};
 typedef struct {
     uint32_t id;                    /* GAME_ID(PROVIDER_LOCAL,n) */
-    uint32_t target_id;             /* STORAGE_ID_INTERNAL / STORAGE_ID_USB(slot) */
+    uint32_t target_id;             /* STORAGE_ID_INTERNAL / STORAGE_ID_USB(slot) / STORAGE_ID_EXT(slot) */
     uint8_t root_kind,arch,problem,size_complete;
     uint64_t size_bytes;
     uint64_t dev;                   /* st_dev of the game folder at the scan (0 unknown): locate refuses another drive */

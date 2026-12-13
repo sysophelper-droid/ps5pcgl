@@ -96,8 +96,9 @@ from `FULL`/`NOT_WRITABLE`) goes through
 `app_paths_rebrand_mount(/mnt/usbN)` under the write probe lock: `/mnt/usbN/ps5steam` → `/mnt/usbN/ps5pcgamelauncher`
 (rename within the exFAT volume) and rewriting of the `Z:\mnt\usbN\ps5steam` references in profiles/registries (stage 30).
 The target's games directory (`StorageTarget.games`) is the new directory, and when only the old one exists (rename failed or
-not done yet) — the old one; the games stay visible. Write probes use the names `.ps5pcgl-probe(.tmp)`, old leftovers
-`.ps5steam-probe(.tmp)` are removed, a foreign directory with the old name stays.
+not done yet) — the old one; the games stay visible. Write probes use the names `.ps5pcgl-probe-<pid>(.tmp)` (since 1.4.2), old leftovers
+`.ps5steam-probe(.tmp)` and `.ps5pcgl-probe(.tmp)` are removed, a foreign directory with the old name stays. On extended
+storage (`/mnt/ext*`) the old `ps5steam` folder is not used (`docs/EXTENDED_STORAGE.md`).
 
 ## Post-deployment review (2026-10-26, night)
 

@@ -333,6 +333,7 @@ typedef struct {
      * a new scan (LOCAL_CMD_RESCAN). 0 or -1 errno. */
     void (*local_status)(void *context, UiLocal *out);
     int (*local_rescan)(void *context);
+    unsigned (*offline_rows)(void *context,OfflineRow *rows,unsigned cap,int *scanning);
     /* Local games, stage 2 and descriptions (docs/LOCAL_GAMES.md section 11, docs/GAME_DESCRIPTIONS.md; NULL: none). UI thread,
      * non-blocking: the search/change state; the player's query and new name (copied). 0 queued or -1 errno. The pick,
      * "Usuń dopasowanie", closing the results and the copy/move/removal go through action (UI_INTENT_META_*, LOCAL_*); the

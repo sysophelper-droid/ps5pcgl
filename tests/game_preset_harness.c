@@ -262,6 +262,18 @@ static void scenario_files(const char *work){
  snprintf(c.path,sizeof(c.path),"other/dir/x.ps5pcgl");CHECK(game_preset_run(&e,&c,set,r)<0&&r->error==EINVAL);
  snprintf(c.path,sizeof(c.path),"link.ps5pcgl");CHECK(game_preset_run(&e,&c,set,r)<0);
  snprintf(c.path,sizeof(c.path),"junk.ps5pcgl");CHECK(game_preset_run(&e,&c,set,r)<0&&r->error==EINVAL);
+ /* 1.4.2 review: a drive prepared with a link as its presets folder - no export through it, nothing listed or imported */
+ {char presets[700],moved[700],elsewhere[700];snprintf(presets,sizeof(presets),"%s/ps5pcgamelauncher/presets",mounts[1]);
+  snprintf(moved,sizeof(moved),"%s/presets-real",work);snprintf(elsewhere,sizeof(elsewhere),"%s/elsewhere",work);
+  CHECK(!rename(presets,moved)&&!mkdir(elsewhere,0755));
+  char inside[760];snprintf(inside,sizeof(inside),"%s/preset-moje-ustawienia.ps5pcgl",moved);char there[760];snprintf(there,sizeof(there),"%s/preset-moje-ustawienia.ps5pcgl",elsewhere);
+  CHECK(!rename(inside,there)&&!symlink(elsewhere,presets));
+  c=cmd(GAME_PRESET_CMD_EXPORT_GAME,A,0);c.target=16;c.profile=edit;CHECK(game_preset_run(&e,&c,set,r)<0);
+  char probe[760];snprintf(probe,sizeof(probe),"%s/game-steam-220.ps5pcgl",elsewhere);struct stat ls;CHECK(lstat(probe,&ls)&&errno==ENOENT);
+  c=cmd(GAME_PRESET_CMD_SCAN,A,0);CHECK(!game_preset_run(&e,&c,set,r));
+  for(unsigned i=0;i<r->file_count;++i)CHECK(r->files[i].target!=16||!strchr(r->files[i].path,'/'));
+  c=cmd(GAME_PRESET_CMD_IMPORT,B,0);c.target=16;snprintf(c.path,sizeof(c.path),"ps5pcgamelauncher/presets/preset-moje-ustawienia.ps5pcgl");
+  CHECK(game_preset_run(&e,&c,set,r)<0);}
  memory_free(set);memory_free(r);memory_free(edit);
 }
 int main(int argc,char **argv){

@@ -1688,6 +1688,8 @@ mod.steamworks.unknown = Unknown Steamworks layer error.
 # ---------- storage ----------
 mod.storage.target.internal = Internal storage
 mod.storage.target.usb = USB {number}
+storage.ext.m2 = M.2 SSD
+storage.ext.extended = Extended storage
 mod.storage.status.ready = Ready
 mod.storage.status.absent = Storage not connected
 mod.storage.status.not_writable = Cannot write to storage
@@ -2467,3 +2469,16 @@ cdn.offline = Sign in to this provider to test its servers.
 cdn.no_hosts = Servers appear when the provider supplies download information.
 cdn.speed = {whole}.{fraction} MB/s
 cdn.provider = Provider
+# USB offline installers
+offline.title = Offline installers
+offline.install = Install offline game
+offline.scan = Scan USB again
+offline.scanning = Looking for installers…
+offline.empty = No installers in USB gameinstall folders
+offline.invalid = Invalid or truncated Inno Setup installer
+offline.version = Unsupported Inno Setup format
+offline.checksum = Installer checksum failed
+offline.encrypted = Encrypted installers are unsupported
+offline.bzip2 = Bzip2 compression is unsupported
+offline.limit = Installer exceeds extraction limits
+offline.extract = Extracting game files…

@@ -35,6 +35,7 @@
  *   effective:<appid>              download_game_language without depots (the wanted language)
  * DM_GAME_LANGUAGE=<appid>:<index>[,...] = DownloadConfig.game_language (profile "Język gry" overrides).
  *   faults:<n>:<ms>:<MiB>          next n Job allocations fail, picked entries wait ms, internal-drive reserve
+ *   extreserve:<MiB>               reserve of the extended storage targets (/mnt/ext*, storage_targets_set_ext_reserve)
  *   slowread:<us>                  install_store reads sleep us first (slow disk)
  *   hashed                         chunks finish re-read (install.stage 18), finish runs, checkpoints (19)
  * Epic games (docs/EPIC_INSTALL.md):
@@ -350,11 +351,18 @@ int main(int argc,char **argv){
   if(!strcmp(cmd,"start"))start();
   else if(!strcmp(cmd,"testcfg"))download_manager_test_config(appid,(unsigned)strtoul(b,NULL,10),(unsigned)strtoul(c,NULL,10));
   else if(!strcmp(cmd,"faults")){download_manager_test_faults(appid,(unsigned)strtoul(b,NULL,10),(uint64_t)strtoull(c,NULL,10)<<20);printf("{\"cmd\":\"faults\"}\n");}
+  else if(!strcmp(cmd,"extreserve")){storage_targets_set_ext_reserve((uint64_t)strtoull(a,NULL,10)<<20);printf("{\"cmd\":\"extreserve\"}\n");}
   else if(!strcmp(cmd,"login"))login();
   else if(!strcmp(cmd,"signin"))signin();
   else if(!strcmp(cmd,"connect")){steam_test_connect_override("127.0.0.1",appid);printf("{\"cmd\":\"connect\"}\n");}
   else if(!strcmp(cmd,"epicon")){epic_on=1;printf("{\"cmd\":\"epicon\"}\n");}
   else if(!strcmp(cmd,"localon")){local_on=1;printf("{\"cmd\":\"localon\"}\n");}
+  else if(!strcmp(cmd,"offline")){
+   OfflineRow rows[OFFLINE_INSTALL_MAX];unsigned n=0;int pending=0;rc=download_offline_refresh(dm);
+   for(unsigned wait=0;!rc&&wait<500;++wait){n=download_offline_rows(dm,rows,OFFLINE_INSTALL_MAX,&pending);if(!pending)break;usleep(10000);}
+   uint32_t id=n?rows[0].id:0;if(id)rc=download_enqueue_offline(dm,id,appid);
+   printf("{\"cmd\":\"offline\",\"count\":%u,\"id\":%u,\"rc\":%d}\n",n,id,rc);
+  }
   else if(!strcmp(cmd,"local")){rc=download_enqueue_local(dm,appid,atoi(b),c?(uint32_t)strtoul(c,NULL,10):0,"Gra lokalna");printf("{\"cmd\":\"local\",\"rc\":%d,\"errno\":%d}\n",rc,rc?errno:0);}
   else if(!strcmp(cmd,"localp")){rc=download_enqueue_local_ex(dm,appid,atoi(b),c?(uint32_t)strtoul(c,NULL,10):0,"Gra lokalna",DL_ENQUEUE_PURGE);printf("{\"cmd\":\"localp\",\"rc\":%d,\"errno\":%d}\n",rc,rc?errno:0);}
   else if(!strcmp(cmd,"uninstallp")){rc=download_enqueue_uninstall_ex(dm,appid,b?(unsigned)strtoul(b,NULL,10):DL_ENQUEUE_PURGE);printf("{\"cmd\":\"uninstallp\",\"rc\":%d,\"errno\":%d}\n",rc,rc?errno:0);}
