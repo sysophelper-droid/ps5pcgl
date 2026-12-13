@@ -2,6 +2,10 @@
 
 [Wersja polska](CHANGELOG.pl.md)
 
+## 1.3.1 (2026-12-13, prerelease)
+
+- Test release of the self-update: same features as 1.3.0, offered only with Settings → App update → Test channel.
+
 ## 1.3.0 (2026-12-13)
 
 - First public release. The app downloads Wine runtime 0.2.0-ps5steam.36 from GitHub Releases (Settings → Runtime, or when you first press Play), verifies it against the SHA-256 pinned in the app build, and asks for one restart.

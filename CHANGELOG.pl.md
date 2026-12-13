@@ -2,6 +2,10 @@
 
 [English version](CHANGELOG.md)
 
+## 1.3.1 (2026-12-13, wydanie wstępne)
+
+- Wydanie testowe samoaktualizacji: te same funkcje co 1.3.0, proponowane tylko z włączonym Ustawienia → Aktualizacja aplikacji → Kanał testowy.
+
 ## 1.3.0 (2026-12-13)
 
 - Pierwsze wydanie publiczne. Aplikacja pobiera runtime Wine 0.2.0-ps5steam.36 z GitHub Releases (Ustawienia → Runtime albo przy pierwszym „Graj”), sprawdza jego sumę SHA-256 przypiętą w kompilacji aplikacji i prosi o jednorazowe ponowne uruchomienie.
