@@ -13,7 +13,7 @@ class SteamWireTests(unittest.TestCase):
  @classmethod
  def setUpClass(cls):
   cls.tmp=tempfile.TemporaryDirectory();path=Path(cls.tmp.name)/'wire.dylib'
-  subprocess.run(['/usr/bin/clang','-std=c11','-O2','-Wall','-Wextra','-Werror','-dynamiclib','-I',str(ROOT/'src'),str(ROOT/'src/steam_wire.c'),str(ROOT/'src/steam_inflate.c'),'-o',str(path)],check=True)
+  subprocess.run(['/usr/bin/clang','-std=c11','-O2','-Wall','-Wextra','-Werror','-dynamiclib','-I',str(ROOT/'src'),str(ROOT/'src/steam_wire.c'),str(ROOT/'src/steam_inflate.c'),str(ROOT/'src/memory_budget.c'),'-o',str(path)],check=True)
   cls.lib=C.CDLL(str(path));l=cls.lib;l.sr_valid.argtypes=[Slice];l.sr_u64.argtypes=[Slice,C.c_uint,C.POINTER(C.c_uint64)];l.sr_string.argtypes=[Slice,C.c_uint,C.c_void_p,C.c_size_t]
   l.sw_init.argtypes=[C.POINTER(Writer),C.c_void_p,C.c_size_t];l.sw_var.argtypes=[C.POINTER(Writer),C.c_uint,C.c_uint64];l.sw_fixed.argtypes=l.sw_var.argtypes;l.sw_bytes.argtypes=[C.POINTER(Writer),C.c_uint,C.c_void_p,C.c_size_t]
   l.steam_gunzip.argtypes=[C.c_void_p,C.c_size_t,C.c_void_p,C.c_size_t]
