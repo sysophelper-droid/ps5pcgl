@@ -2459,29 +2459,47 @@ static void check_one(Job *j){
 done:
  note_update(j,update,data);
 }
+/* The chunk a Steam sample downloads: the largest (compressed) one of the manifest. Chunk 0 - the first file's first chunk,
+ * often a few hundred bytes - measured the round trip instead of the link: "0,00 MB/s" for every Steam server (1.4.3). */
+static uint32_t largest_chunk(const SteamManifest *m){
+ uint32_t best=0;for(uint32_t i=1;i<m->chunk_count;++i)if(m->chunks[i].size_compressed>m->chunks[best].size_compressed)best=i;return best;
+}
 static void test_steam_cdn(Job *j){
  JobResult res={0};SteamManifest m;InstallRecord rec;
  if(servers_load(j,&res)||!j->appid)return;
  if(!locate_installed(j,&res)&&!install_record_load(j->game,&rec)){
+  /* Installed: the depot holding the largest chunk (one manifest in memory at a time), then that manifest again. */
+  uint32_t depot=0,size=0;
   for(unsigned i=0;i<rec.depot_count&&!atomic_load(j->cancel);++i){
    if(install_manifest_load(j->game,rec.depots[i].depot_id,&m))continue;
-   if(m.chunk_count){j->dm->cdn_test_until=now_ms()+DL_CDN_TEST_MS;steam_measure(j,&m,0);install_manifest_release(&m);return;}
+   if(m.chunk_count){uint32_t s=m.chunks[largest_chunk(&m)].size_compressed;if(!depot||s>size){depot=rec.depots[i].depot_id;size=s;}}
    install_manifest_release(&m);
+  }
+  if(depot&&!atomic_load(j->cancel)&&!install_manifest_load(j->game,depot,&m)){
+   if(m.chunk_count){j->dm->cdn_test_until=now_ms()+DL_CDN_TEST_MS;steam_measure(j,&m,largest_chunk(&m));}
+   install_manifest_release(&m);return;
   }
  }
  if(app_info(j,&res))return;
- /* No installed manifest: the smallest selected depots first, manifest at most DL_CDN_TEST_MANIFEST bytes, three tries. */
+ /* No installed manifest: the smallest selected depots first, manifest at most DL_CDN_TEST_MANIFEST bytes, three tries; the
+  * first with a chunk of at least STEAM_CDN_PROBE_MIN bytes is measured, else the one with the largest chunk. */
  uint32_t sel[STEAM_APPINFO_DEPOTS];int n=select_depots(dm_game_language(j->dm,j->appid,j->info),j->info,j->dlc_owned,j->unlicensed,NULL,0,NULL,sel,NULL);
  for(int a=1;a<n;++a)for(int b=a;b>0;--b){uint64_t x=j->info->depots[sel[b-1]].size,y=j->info->depots[sel[b]].size;
   if((x?x:UINT64_MAX)<=(y?y:UINT64_MAX))break;uint32_t t=sel[b];sel[b]=sel[b-1];sel[b-1]=t;}
  j->manifest_cap=DL_CDN_TEST_MANIFEST;
+ SteamManifest best;memset(&best,0,sizeof(best));
  for(int i=0;i<n&&i<3&&!atomic_load(j->cancel);++i){
   const SteamDepotInfo *d=&j->info->depots[sel[i]];DepotWork w={.depot_id=d->depot_id,.gid=d->manifest_gid};
   map_containing(j,&w);
   if(depot_key(j,&w,&res)||fetch_manifest(j,&w,&res)){wipe(w.key,sizeof(w.key));wipe(&w.code,sizeof(w.code));if(res.outcome==J_ABORT||atomic_load(j->cancel))break;memset(&res,0,sizeof(res));continue;}
-  if(w.manifest.chunk_count){j->dm->cdn_test_until=now_ms()+DL_CDN_TEST_MS;steam_measure(j,&w.manifest,0);}
-  unsigned count=w.manifest.chunk_count;steam_manifest_free(&w.manifest);wipe(w.key,sizeof(w.key));wipe(&w.code,sizeof(w.code));if(count)return;
+  wipe(w.key,sizeof(w.key));wipe(&w.code,sizeof(w.code));
+  if(w.manifest.chunk_count&&(!best.chunk_count||w.manifest.chunks[largest_chunk(&w.manifest)].size_compressed>best.chunks[largest_chunk(&best)].size_compressed)){
+   steam_manifest_free(&best);best=w.manifest;memset(&w.manifest,0,sizeof(w.manifest));}
+  steam_manifest_free(&w.manifest);
+  if(best.chunk_count&&best.chunks[largest_chunk(&best)].size_compressed>=STEAM_CDN_PROBE_MIN)break;
  }
+ if(best.chunk_count&&!atomic_load(j->cancel)){j->dm->cdn_test_until=now_ms()+DL_CDN_TEST_MS;steam_measure(j,&best,largest_chunk(&best));}
+ steam_manifest_free(&best);
 }
 static void test_epic_cdn(Job *j){
  JobResult res={0};EpicPkg *p=NULL;unsigned n=0;InstallRecord rec;

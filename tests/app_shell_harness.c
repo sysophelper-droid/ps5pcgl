@@ -1043,6 +1043,39 @@ int main(int argc,char **argv)
         p->steam_mode=GAME_STEAM_CLIENT;app_shell_game_profile_row(&model,APP_GP_STEAM,v,sizeof(v));assert(!strcmp(v,"Klient Steam (steamclient)"));
         a=press2(NAV_RIGHT);assert(PSET(UI_PFIELD_STEAM,GAME_STEAM_AUTO));a=press2(NAV_LEFT);assert(PSET(UI_PFIELD_STEAM,GAME_STEAM_API));
         a=press2(NAV_SQUARE);assert(PSET(UI_PFIELD_STEAM,GAME_STEAM_AUTO));
+        /* 1.4.3: the profile is provider-neutral. Steam: every row, the Steam texts. Epic / GOG: no "Emulacja Steam", their own
+         * source of the automatic arguments. Local: no cloud row (no cloud), "Emulacja Steam" only for a Steam copy (steam_api found
+         * or a choice made). The focus (visible) always maps to the logical row it draws; no label of another provider. */
+        {const uint32_t ids[4]={501,GAME_ID(PROVIDER_EPIC,7),GAME_ID(PROVIDER_GOG,8),GAME_ID(PROVIDER_LOCAL,9)};
+         const char *none[4]={"Ze Steam (brak)","Tylko z Epic Games","Tylko z GOG","Brak"},*from[4]={"Ze Steam: -x","Z Epic Games: -x","Z GOG: -x","Wykryte: -x"};
+         p->steam_mode=GAME_STEAM_AUTO;p->steam_detected=0;p->cloud_off=0;
+         for(unsigned g=0;g<4;++g){
+          p->appid=ids[g];p->steam_api=0;p->args_auto=1;p->arguments[0]=0;tick2(0,1);
+          assert(app_shell_profile_provider(p)==g);
+          unsigned rows=app_shell_game_profile_rows(&model),expect=g==PROVIDER_STEAM?10u:g==PROVIDER_LOCAL?8u:9u;
+          assert(rows==expect&&app_shell_list_count(&shell,&n,&model)==rows);
+          assert(app_shell_game_profile_shown(&model,APP_GP_STEAM)==(g==PROVIDER_STEAM)&&app_shell_game_profile_shown(&model,APP_GP_CLOUD)==(g!=PROVIDER_LOCAL));
+          assert(app_shell_game_profile_logical(&model,rows)==APP_GP_ROWS);
+          for(unsigned vis=0;vis<rows;++vis){unsigned r=app_shell_game_profile_logical(&model,vis);char val[160];
+           assert(r<APP_GP_ROWS&&app_shell_game_profile_visible(&model,r)==vis);
+           const char *label=app_shell_game_profile_row(&model,r,val,sizeof(val));assert(label[0]);   /* every label drawn */
+           if(g!=PROVIDER_STEAM)assert(!strstr(label,"Steam")&&!strstr(val,"Steam"));}
+          app_shell_game_profile_row(&model,APP_GP_ARGUMENTS,v,sizeof(v));assert(!strcmp(v,none[g]));
+          assert(!strcmp(app_shell_game_profile_row(&model,APP_GP_ARGUMENTS,v,sizeof(v)),"Parametry uruchomienia"));
+          strcpy(p->arguments,"-x");app_shell_game_profile_row(&model,APP_GP_ARGUMENTS,v,sizeof(v));assert(!strcmp(v,from[g]));
+          p->args_auto=0;app_shell_game_profile_row(&model,APP_GP_ARGUMENTS,v,sizeof(v));assert(!strcmp(v,"-x"));   /* the player's own: as typed */
+          /* The visible row after "Opcje runtime" is cloud (Steam / Epic / GOG) or "Język gry" (local): the action follows it. */
+          nav_focus(&n,app_shell_game_profile_visible(&model,APP_GP_RUNTIME)+1u);a=press2(NAV_ACCEPT);
+          #define GSET(f,v) (a.intent_count==1&&a.intents[0].kind==UI_INTENT_PROFILE_SET&&a.intents[0].appid==ids[g]&&a.intents[0].value==UI_PROFILE_VALUE(f,v))
+          if(g==PROVIDER_LOCAL)assert(n.view==NAV_PICK&&shell.pick_kind==APP_PICK_LANGUAGE);else assert(GSET(UI_PFIELD_CLOUD,1));
+          if(n.view==NAV_PICK){press2(NAV_BACK);assert(n.view==NAV_GAME_PROFILE);}
+          if(g!=PROVIDER_STEAM){nav_focus(&n,app_shell_game_profile_visible(&model,APP_GP_LANGUAGE));a=press2(NAV_SQUARE);assert(GSET(UI_PFIELD_LANGUAGE,0));}
+          #undef GSET
+         }
+         p->steam_api=1;tick2(0,1);assert(app_shell_game_profile_rows(&model)==9u&&app_shell_game_profile_shown(&model,APP_GP_STEAM));   /* a local Steam copy */
+         p->steam_api=0;p->steam_mode=GAME_STEAM_CLIENT;assert(app_shell_game_profile_shown(&model,APP_GP_STEAM));   /* a choice stays reachable */
+         p->steam_mode=GAME_STEAM_AUTO;p->appid=GAME_ID(PROVIDER_EPIC,7);p->steam_api=1;assert(!app_shell_game_profile_shown(&model,APP_GP_STEAM));
+         p->appid=501;p->arguments[0]=0;p->args_auto=1;tick2(0,1);}
     }else if(scenario==76){
         /* Item 15: only an Epic account - no Steam account at all. Start checks the saved Steam session (no screen), the library,
          * details, install, launch, search and settings work, nothing asks for Steam; "Odśwież bibliotekę" syncs Epic. */

@@ -991,18 +991,20 @@ static void keyboard_keys(UiCanvas *c, unsigned focus, int overlay, int page, in
     }
 }
 /* Footer of both keyboards: cross types, L2/R2 caret, L1 erase, R1 space, triangle clear, L3 next page (text only),
- * square "Ze Steam" (launch arguments), Options applies, circle cancels. At most UI_HINT_LIMIT. */
-static void keyboard_hints(UiCanvas *c, const UiFrameInput *in, const char *next_page, int steam, const char *apply)
+ * square restores the detected launch arguments ("Ze Steam", "Wykryte"; square = its key, 0 none), Options applies, circle
+ * cancels. At most UI_HINT_LIMIT. */
+static void keyboard_hints(UiCanvas *c, const UiFrameInput *in, const char *next_page, unsigned square, const char *apply)
 {
     UiHint hints[UI_HINT_LIMIT];
     unsigned h = 0;
+    int steam = square != 0;
     if (!steam || !next_page) hints[h++] = (UiHint){{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(kbd_text.type)};
     hints[h++] = (UiHint){{UI_ICON_L2, UI_ICON_R2}, i18n_text(kbd_text.caret)};
     hints[h++] = (UiHint){{UI_ICON_L1, UI_ICON_NONE}, i18n_text(kbd_text.erase)};
     hints[h++] = (UiHint){{UI_ICON_R1, UI_ICON_NONE}, i18n_text(kbd_text.space)};
     hints[h++] = (UiHint){{UI_ICON_TRIANGLE, UI_ICON_NONE}, i18n_text(kbd_text.clear)};
     if (next_page) hints[h++] = (UiHint){{UI_ICON_L3, UI_ICON_NONE}, next_page};
-    if (steam) hints[h++] = (UiHint){{UI_ICON_SQUARE, UI_ICON_NONE}, i18n_text(kbd_text.steam)};
+    if (steam) hints[h++] = (UiHint){{UI_ICON_SQUARE, UI_ICON_NONE}, i18n_text(square)};
     hints[h++] = (UiHint){{UI_ICON_OPTIONS, UI_ICON_NONE}, apply};
     if (h < UI_HINT_LIMIT) hints[h++] = (UiHint){{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(kbd_text.cancel)};
     ui_scr_finish(c, in, hints, h);
@@ -1023,7 +1025,7 @@ void ui_scr_search(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int over
     if (e->limited) (void)ui_text_fit(c, UI_FONT_SMALL, i18n_text(kbd_text.limit), UI_MARGIN_X + 4, 936, 1200, UI_COLOR_WARNING);
     c->animating |= UI_ANIMATING_AMBIENT; /* caret blink */
     if (overlay) return;
-    keyboard_hints(c, in, NULL, 0, i18n_text(kbd_text.search));
+    keyboard_hints(c, in, NULL, 0u, i18n_text(kbd_text.search));
 }
 
 /* ---------- Profil sterowania ---------- */
@@ -1293,9 +1295,10 @@ static DlRect help_panel(UiCanvas *c, const char *heading, const char *help, con
     return panel;
 }
 static const char *arch_text(unsigned arch) { return arch == 64 ? "64-bit" : arch == 32 ? "32-bit" : i18n_text(I18N_SYS_PROFILE_ARCH_UNKNOWN); }
-static const char *hub_text(const UiFrameInput *in, unsigned row, char *value, size_t capacity, int *enabled, int *values)
+static const char *hub_text(const UiFrameInput *in, unsigned visible, char *value, size_t capacity, int *enabled, int *values)
 {
     const UiModel *m = in->model;
+    unsigned row = app_shell_game_profile_logical(m, visible);   /* 1.4.3: rows of other providers are left out */
     *values = row == APP_GP_GRAPHICS || row == APP_GP_DDRAW || row == APP_GP_CLOUD || row == APP_GP_STEAM || row == APP_GP_LANGUAGE;
     *enabled = !((row == APP_GP_EXECUTABLE || row == APP_GP_WORKDIR) && m->profile_files.state == UI_FILES_MISSING &&
                  m->profile_files.appid == m->profile.appid);
@@ -1304,6 +1307,7 @@ static const char *hub_text(const UiFrameInput *in, unsigned row, char *value, s
 static const char *hub_help(const UiModel *m, unsigned row, char *line, size_t capacity, const char **note)
 {
     const UiProfileEdit *p = &m->profile;
+    unsigned provider = app_shell_profile_provider(p);   /* PROVIDER_*: the texts naming where an automatic value comes from */
     *note = "";
     line[0] = 0;
     switch (row) {
@@ -1313,14 +1317,27 @@ static const char *hub_help(const UiModel *m, unsigned row, char *line, size_t c
             I18N_FORMAT(line, capacity, I18N_SYS_PROFILE_EXECUTABLE_NOW, I18N_ARG_STR("file", p->executable), I18N_ARG_STR("arch", arch_text(p->arch)));
             *note = line;
         }
-        return i18n_text(I18N_SYS_PROFILE_HELP_EXECUTABLE);
-    case APP_GP_ARGUMENTS:
-        I18N_FORMAT(line, capacity, I18N_SYS_PROFILE_ARGUMENTS_STEAM,
-                    I18N_ARG_STR("arguments", p->detected_arguments[0] ? p->detected_arguments : i18n_text(I18N_SYS_PROFILE_NO_ARGUMENTS)));
-        *note = line;
-        return i18n_text(I18N_SYS_PROFILE_HELP_ARGUMENTS);
-    case APP_GP_WORKDIR:
-        return i18n_text(I18N_SYS_PROFILE_HELP_WORKDIR);
+        {static const unsigned help[PROVIDER_COUNT] = {I18N_SYS_PROFILE_HELP_EXECUTABLE, I18N_SYS_PROFILE_HELP_EXECUTABLE_EPIC,
+             I18N_SYS_PROFILE_HELP_EXECUTABLE_GOG, I18N_SYS_PROFILE_HELP_EXECUTABLE_LOCAL};
+         return i18n_text(help[provider]);}
+    case APP_GP_ARGUMENTS: {
+        static const unsigned help[PROVIDER_COUNT] = {I18N_SYS_PROFILE_HELP_ARGUMENTS, I18N_SYS_PROFILE_HELP_ARGUMENTS_EPIC,
+            I18N_SYS_PROFILE_HELP_ARGUMENTS_GOG, I18N_SYS_PROFILE_HELP_ARGUMENTS_LOCAL};
+        static const unsigned from[PROVIDER_COUNT] = {I18N_SYS_PROFILE_ARGUMENTS_STEAM, I18N_SHELL_GP_ARGS_EPIC, I18N_SHELL_GP_ARGS_GOG,
+            I18N_SHELL_GP_ARGS_DETECTED};
+        /* Epic / GOG pass their own arguments at every launch: a note only when a check stored some to restore */
+        if (provider == PROVIDER_STEAM || p->detected_arguments[0]) {
+            I18N_FORMAT(line, capacity, from[provider],
+                        I18N_ARG_STR("arguments", p->detected_arguments[0] ? p->detected_arguments : i18n_text(I18N_SYS_PROFILE_NO_ARGUMENTS)));
+            *note = line;
+        }
+        return i18n_text(help[provider]);
+    }
+    case APP_GP_WORKDIR: {
+        static const unsigned help[PROVIDER_COUNT] = {I18N_SYS_PROFILE_HELP_WORKDIR, I18N_SYS_PROFILE_HELP_WORKDIR_EPIC, I18N_SYS_PROFILE_HELP_WORKDIR_GOG,
+            I18N_SYS_PROFILE_HELP_WORKDIR_LOCAL};
+        return i18n_text(help[provider]);
+    }
     case APP_GP_GRAPHICS: {
         static const unsigned gfx[GAME_GRAPHICS_CHOICES] = {I18N_SYS_PROFILE_HELP_GRAPHICS_AUTO, I18N_SYS_PROFILE_HELP_GRAPHICS_DXVK,
             I18N_SYS_PROFILE_HELP_GRAPHICS_OPENGL, I18N_SYS_PROFILE_HELP_GRAPHICS_GDI, I18N_SYS_PROFILE_HELP_GRAPHICS_VKD3D,
@@ -1341,9 +1358,14 @@ static const char *hub_help(const UiModel *m, unsigned row, char *line, size_t c
         return i18n_text(I18N_SYS_PROFILE_HELP_CONTROLS);
     case APP_GP_RUNTIME:
         return i18n_text(I18N_SYS_PROFILE_HELP_RUNTIME);
-    case APP_GP_CLOUD:
+    case APP_GP_CLOUD: {   /* not shown for local games */
+        static const unsigned on[PROVIDER_COUNT] = {I18N_SYS_PROFILE_HELP_CLOUD_ON, I18N_SYS_PROFILE_HELP_CLOUD_ON_EPIC, I18N_SYS_PROFILE_HELP_CLOUD_ON_GOG,
+            I18N_SYS_PROFILE_HELP_CLOUD_ON},
+            off[PROVIDER_COUNT] = {I18N_SYS_PROFILE_HELP_CLOUD_OFF, I18N_SYS_PROFILE_HELP_CLOUD_OFF_EPIC, I18N_SYS_PROFILE_HELP_CLOUD_OFF_GOG,
+            I18N_SYS_PROFILE_HELP_CLOUD_OFF};
         if (p->cloud_off) *note = i18n_text(I18N_SYS_PROFILE_CLOUD_OFF_NOTE);
-        return i18n_text(p->cloud_off ? I18N_SYS_PROFILE_HELP_CLOUD_OFF : I18N_SYS_PROFILE_HELP_CLOUD_ON);
+        return i18n_text(p->cloud_off ? off[provider] : on[provider]);
+    }
     case APP_GP_LANGUAGE: {
         /* What a launch uses, like the Steam client: the chosen language, else English, else the game's first language. */
         const char *wanted = p->language_wanted < UI_LANGUAGE_CHOICES ? m->language_names[p->language_wanted] : "",
@@ -1355,8 +1377,9 @@ static const char *hub_help(const UiModel *m, unsigned row, char *line, size_t c
         }
         else if (p->language_state == UI_GAME_LANG_READY && p->language_count >= UI_LANGUAGE_CHOICES - 1u)
             *note = i18n_text(I18N_SYS_PROFILE_LANGUAGES_UNKNOWN_NOTE);
-        if (GAME_ID_PROVIDER(p->appid) == PROVIDER_EPIC) return i18n_text(I18N_SYS_PROFILE_HELP_LANGUAGE_EPIC);
-        return i18n_text(I18N_SYS_PROFILE_HELP_LANGUAGE);
+        {static const unsigned help[PROVIDER_COUNT] = {I18N_SYS_PROFILE_HELP_LANGUAGE, I18N_SYS_PROFILE_HELP_LANGUAGE_EPIC,
+             I18N_SYS_PROFILE_HELP_LANGUAGE_GOG, I18N_SYS_PROFILE_HELP_LANGUAGE_LOCAL};
+         return i18n_text(help[provider]);}
     }
     case APP_GP_STEAM:
         if (p->steam_mode == GAME_STEAM_API && p->steam_detected) *note = i18n_text(I18N_SYS_PROFILE_STEAM_SIGNATURE_NOTE);
@@ -1371,10 +1394,10 @@ void ui_scr_game_profile(UiViewState *v, UiCanvas *c, const UiFrameInput *in, in
     const UiModel *m = in->model;
     const UiProfileEdit *p = &m->profile;
     DlRect area = dl_make_rect(UI_MARGIN_X, 306, 1060, 582);
-    unsigned focus = ui_scr_focus(in, NAV_GAME_PROFILE);
+    unsigned visible = ui_scr_focus(in, NAV_GAME_PROFILE), focus = app_shell_game_profile_logical(m, visible);   /* APP_GP_* of the focused row */
     int ready = profile_screen(c, in, i18n_text(I18N_SYS_TOPBAR_GAME_PROFILE), area);
     if (ready) {
-        value_rows(v, c, in, area, app_shell_game_profile_rows(m), focus, overlay, 1, hub_text);   /* scrolls like the runtime options */
+        value_rows(v, c, in, area, app_shell_game_profile_rows(m), visible, overlay, 1, hub_text);   /* scrolls like the runtime options */
         char line[UI_ARGS_BYTES + 32], value[8];
         const char *note = "";
         const char *help = hub_help(m, focus, line, sizeof(line), &note);
@@ -1391,7 +1414,10 @@ void ui_scr_game_profile(UiViewState *v, UiCanvas *c, const UiFrameInput *in, in
         hints[h++] = (UiHint){{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(sub ? I18N_SYS_HINT_OPEN : focus == APP_GP_ARGUMENTS ? I18N_SYS_HINT_EDIT : I18N_SYS_HINT_CHANGE)};
         if (focus == APP_GP_GRAPHICS || focus == APP_GP_DDRAW || focus == APP_GP_CLOUD || focus == APP_GP_STEAM || focus == APP_GP_LANGUAGE)
             hints[h++] = (UiHint){{UI_ICON_DPAD_HORIZONTAL, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_VALUE)};
-        if (focus == APP_GP_ARGUMENTS) hints[h++] = (UiHint){{UI_ICON_SQUARE, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_RESTORE_STEAM)};
+        /* square: Steam's launch options, other detected arguments, or nothing to restore (Epic / GOG pass theirs at launch) */
+        unsigned restore = app_shell_profile_provider(p) == PROVIDER_STEAM ? I18N_SYS_HINT_RESTORE_STEAM :
+                           p->detected_arguments[0] ? I18N_SYS_HINT_RESTORE_DETECTED : I18N_SYS_HINT_CLEAR;
+        if (focus == APP_GP_ARGUMENTS) hints[h++] = (UiHint){{UI_ICON_SQUARE, UI_ICON_NONE}, i18n_text(restore)};
         else if (focus == APP_GP_EXECUTABLE || focus == APP_GP_WORKDIR || focus == APP_GP_GRAPHICS || focus == APP_GP_STEAM || focus == APP_GP_LANGUAGE)
             hints[h++] = (UiHint){{UI_ICON_SQUARE, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_AUTOMATIC)};
     }
@@ -1485,8 +1511,12 @@ static const char *pick_text(const UiFrameInput *in, unsigned row, char *value, 
         return index < UI_LANGUAGE_CHOICES ? m->language_names[index] : "";
     }
     if (!row) {
-        const char *auto_value = exe ? (p->detected_executable[0] ? p->detected_executable : i18n_text(I18N_SYS_PICK_EXE_AUTO))
-                                     : i18n_text(I18N_SYS_PICK_DIR_AUTO);
+        static const unsigned exe_auto[PROVIDER_COUNT] = {I18N_SYS_PICK_EXE_AUTO, I18N_SYS_PICK_EXE_AUTO_EPIC, I18N_SYS_PICK_EXE_AUTO_GOG,
+            I18N_SYS_PICK_EXE_AUTO_LOCAL},
+            dir_auto[PROVIDER_COUNT] = {I18N_SYS_PICK_DIR_AUTO, I18N_SYS_PICK_DIR_AUTO_EPIC, I18N_SYS_PICK_DIR_AUTO_GOG, I18N_SYS_PICK_DIR_AUTO_LOCAL};
+        unsigned provider = app_shell_profile_provider(p);
+        const char *auto_value = exe ? (p->detected_executable[0] ? p->detected_executable : i18n_text(exe_auto[provider]))
+                                     : i18n_text(dir_auto[provider]);
         if (current) snprintf(value, capacity, "%s", auto_value);
         else I18N_FORMAT(value, capacity, I18N_SYS_PICK_VALUE_CHOSEN, I18N_ARG_STR("value", auto_value));
         return i18n_text(I18N_SYS_HINT_AUTOMATIC);
@@ -1505,8 +1535,9 @@ static const char *pick_text(const UiFrameInput *in, unsigned row, char *value, 
         return x->path;
     }
     const char *dir = f->dirs[row - 1];
+    static const unsigned from[PROVIDER_COUNT] = {I18N_SYS_PICK_FROM_STEAM, I18N_SYS_PICK_FROM_EPIC, I18N_SYS_PICK_FROM_GOG, I18N_SYS_PICK_DETECTED};
     snprintf(value, capacity, "%s", row == current ? i18n_text(I18N_SYS_PICK_CHOSEN) :
-                                    !strcmp(dir, p->detected_dir) && p->detected_executable[0] ? i18n_text(I18N_SYS_PICK_FROM_STEAM) : "");
+                                    !strcmp(dir, p->detected_dir) && p->detected_executable[0] ? i18n_text(from[app_shell_profile_provider(p)]) : "");
     return dir[0] ? dir : i18n_text(I18N_SYS_PICK_GAME_FOLDER);
 }
 void ui_scr_pick(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay)
@@ -1523,7 +1554,8 @@ void ui_scr_pick(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overla
         const UiProfileEdit *p = &m->profile;
         const char *line = i18n_text(p->language_state == UI_GAME_LANG_LOADING ? I18N_SYS_PROFILE_LANGUAGES_LOADING :
                            p->language_state == UI_GAME_LANG_FAILED || rows >= UI_LANGUAGE_CHOICES ?
-                           I18N_SYS_PICK_LANGUAGES_UNKNOWN : I18N_SYS_PICK_LANGUAGES_GAME);
+                           I18N_SYS_PICK_LANGUAGES_UNKNOWN :
+                           app_shell_profile_provider(p) == PROVIDER_STEAM ? I18N_SYS_PICK_LANGUAGES_GAME : I18N_SYS_PICK_LANGUAGES_GAME_OTHER);
         (void)ui_text_fit(c, UI_FONT_SMALL, line, UI_MARGIN_X + 4, 936, 1600, UI_COLOR_MUTED);
     } else if (ready) {
         value_rows(v, c, in, area, rows, focus, overlay, 1, pick_text);
@@ -1566,8 +1598,10 @@ void ui_scr_text(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overla
     else if (args) snprintf(heading, sizeof(heading), "%s", i18n_text(I18N_SYS_EDIT_ARGUMENTS));
     else if (wine) snprintf(heading, sizeof(heading), "%s", i18n_text(I18N_SYS_EDIT_WINE_CHANNELS));
     else I18N_FORMAT(heading, sizeof(heading), I18N_SYS_EDIT_ENV, I18N_ARG_UINT("number", slot + 1u));
+    static const unsigned args_help[PROVIDER_COUNT] = {I18N_SYS_EDIT_ARGUMENTS_HELP, I18N_SYS_EDIT_ARGUMENTS_HELP_ADDED, I18N_SYS_EDIT_ARGUMENTS_HELP_ADDED,
+        I18N_SYS_EDIT_ARGUMENTS_HELP_DETECTED};   /* 1.4.3: what square inserts, per provider (local: the detected ones, often none) */
     title(c, heading, i18n_text(gog ? I18N_SYS_EDIT_GOG_CODE_HELP : code ? I18N_SYS_EDIT_EPIC_CODE_HELP : key ? I18N_SYS_EDIT_SGDB_KEY_HELP :
-                                args ? I18N_SYS_EDIT_ARGUMENTS_HELP : wine ? I18N_SYS_EDIT_WINE_CHANNELS_HELP : I18N_SYS_EDIT_ENV_HELP));
+                                args ? args_help[app_shell_profile_provider(&in->model->profile)] : wine ? I18N_SYS_EDIT_WINE_CHANNELS_HELP : I18N_SYS_EDIT_ENV_HELP));
     }
     const char *const pages[TEXT_PAGES] = {"abc", "ABC", i18n_text(I18N_SYS_KEYBOARD_PAGE_SYMBOLS)};
     char count[64];
@@ -1587,7 +1621,12 @@ void ui_scr_text(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overla
     c->animating |= UI_ANIMATING_AMBIENT; /* caret blink */
     if (overlay) return;
     (void)key;
-    keyboard_hints(c, in, pages[(e->page + 1u) % TEXT_PAGES], args, i18n_text(kbd_text.save));
+    /* 1.4.3: square restores what the launch check found - Steam's launch options, a local game's detected arguments; Epic and
+     * GOG store none (they pass their own at launch), so no square hint there unless a check stored some */
+    unsigned provider = app_shell_profile_provider(&in->model->profile);
+    unsigned square = !args ? 0u : provider == PROVIDER_STEAM ? kbd_text.steam :
+                      in->model->profile.detected_arguments[0] ? (unsigned)I18N_SYS_KEYBOARD_DETECTED : 0u;
+    keyboard_hints(c, in, pages[(e->page + 1u) % TEXT_PAGES], square, i18n_text(kbd_text.save));
 }
 
 /* ---------- Dane gry: wyniki "Wyszukaj dane gry…" (docs/LOCAL_GAMES.md section 11) ---------- */

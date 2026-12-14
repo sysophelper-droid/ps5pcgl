@@ -836,7 +836,37 @@ unsigned app_shell_profile_logical(const UiModel *m,unsigned visible)
 }
 /* ---------- "Profil gry" rows ---------- */
 static const char *leaf_name(const char *path){const char *s=strrchr(path,'/');return s?s+1:path;}
-unsigned app_shell_game_profile_rows(const UiModel *m){return m&&m->preset_feature==UI_FEATURE_READY?APP_GP_ROWS:APP_GP_PRESETS;}
+unsigned app_shell_profile_provider(const UiProfileEdit *p)
+{
+    unsigned v=p&&game_id_valid(p->appid)?GAME_ID_PROVIDER(p->appid):PROVIDER_LOCAL;
+    if(p&&!p->appid)v=PROVIDER_STEAM;   /* the editor before the record names its game: Steam's old default */
+    return v<PROVIDER_COUNT?v:PROVIDER_LOCAL;
+}
+int app_shell_game_profile_shown(const UiModel *m,unsigned row)
+{
+    if(!m||row>=APP_GP_ROWS)return 0;
+    const UiProfileEdit *p=&m->profile;unsigned provider=app_shell_profile_provider(p);
+    switch(row){
+    case APP_GP_STEAM:return provider==PROVIDER_STEAM||(provider==PROVIDER_LOCAL&&(p->steam_api||p->steam_mode));   /* gbe: Steam copies */
+    case APP_GP_CLOUD:return provider!=PROVIDER_LOCAL;   /* local games have no cloud (the launch skips it) */
+    case APP_GP_PRESETS:return m->preset_feature==UI_FEATURE_READY;
+    default:return 1;
+    }
+}
+unsigned app_shell_game_profile_rows(const UiModel *m)
+{
+    unsigned n=0;for(unsigned r=0;r<APP_GP_ROWS;++r)n+=(unsigned)app_shell_game_profile_shown(m,r);return n;
+}
+unsigned app_shell_game_profile_logical(const UiModel *m,unsigned visible)
+{
+    for(unsigned r=0;r<APP_GP_ROWS;++r)if(app_shell_game_profile_shown(m,r)&&!visible--)return r;
+    return APP_GP_ROWS;
+}
+unsigned app_shell_game_profile_visible(const UiModel *m,unsigned row)
+{
+    if(!app_shell_game_profile_shown(m,row))return APP_GP_ROWS;
+    unsigned n=0;for(unsigned r=0;r<row;++r)n+=(unsigned)app_shell_game_profile_shown(m,r);return n;
+}
 const char *app_shell_game_profile_row(const UiModel *m,unsigned row,char *value,size_t capacity)
 {
     static const unsigned short labels[APP_GP_ROWS]={I18N_SHELL_GP_EXECUTABLE,I18N_SHELL_GP_ARGUMENTS,I18N_SHELL_GP_WORKDIR,I18N_SHELL_GP_GRAPHICS,
@@ -851,11 +881,15 @@ const char *app_shell_game_profile_row(const UiModel *m,unsigned row,char *value
         else if(p->detected_executable[0])I18N_FORMAT(value,capacity,I18N_SHELL_GP_EXE_DETECTED,I18N_ARG_STR("file",leaf_name(p->detected_executable)));
         else put(value,capacity,I18N_SHELL_AUTO);
         break;
-    case APP_GP_ARGUMENTS:
-        if(p->arguments[0]&&p->args_auto)I18N_FORMAT(value,capacity,I18N_SHELL_GP_ARGS_STEAM,I18N_ARG_STR("arguments",p->arguments));
+    case APP_GP_ARGUMENTS:{   /* automatic: the platform's own (Steam launch options; Epic / GOG add theirs at launch anyway) */
+        static const unsigned short from[PROVIDER_COUNT]={I18N_SHELL_GP_ARGS_STEAM,I18N_SHELL_GP_ARGS_EPIC,I18N_SHELL_GP_ARGS_GOG,I18N_SHELL_GP_ARGS_DETECTED},
+            none[PROVIDER_COUNT]={I18N_SHELL_GP_ARGS_STEAM_NONE,I18N_SHELL_GP_ARGS_EPIC_NONE,I18N_SHELL_GP_ARGS_GOG_NONE,I18N_SHELL_GP_NONE};
+        unsigned provider=app_shell_profile_provider(p);
+        if(p->arguments[0]&&p->args_auto)I18N_FORMAT(value,capacity,from[provider],I18N_ARG_STR("arguments",p->arguments));
         else if(p->arguments[0])snprintf(value,capacity,"%s",p->arguments);
-        else put(value,capacity,p->args_auto?I18N_SHELL_GP_ARGS_STEAM_NONE:I18N_SHELL_GP_NONE);
+        else put(value,capacity,p->args_auto?none[provider]:I18N_SHELL_GP_NONE);
         break;
+    }
     case APP_GP_WORKDIR:
         if(!p->dir_auto)snprintf(value,capacity,"%s",p->working_dir[0]?p->working_dir:i18n_text(I18N_SHELL_GP_GAME_FOLDER));
         else I18N_FORMAT(value,capacity,I18N_SHELL_AUTO_VALUE,I18N_ARG_STR("value",p->working_dir[0]?p->working_dir:p->exe_auto&&p->detected_dir[0]?p->detected_dir:
@@ -1445,7 +1479,7 @@ static void open_text(AppShell *s,Navigation *n,unsigned field,const char *text,
 static void game_profile_row(AppShell *s,Navigation *n,const UiModel *m,unsigned row,int dir,AppActions *a)
 {
     const UiProfileEdit *p=&m->profile;
-    if(p->state!=UI_PROFILE_READY||row>=app_shell_game_profile_rows(m))return;
+    if(p->state!=UI_PROFILE_READY||!app_shell_game_profile_shown(m,row))return;
     int field=0;unsigned v=0;
     switch(row){
     case APP_GP_EXECUTABLE: case APP_GP_WORKDIR:
@@ -1686,7 +1720,7 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
         }else if((b->view==NAV_PROFILE||b->view==NAV_GAME_PROFILE)&&n->view==b->view){
             if(m->profile.state==UI_PROFILE_FAILED)add_intent(a,UI_INTENT_PROFILE_RESET,m->profile.appid?m->profile.appid:s->game_appid,0);
             else if(b->view==NAV_PROFILE)profile_row(s,n,m,app_shell_profile_logical(m,b->exit_choice),0,a);
-            else game_profile_row(s,n,m,b->exit_choice,0,a);
+            else game_profile_row(s,n,m,app_shell_game_profile_logical(m,b->exit_choice),0,a);
         }else if(b->view==NAV_RUNTIME&&n->view==NAV_RUNTIME){
             runtime_row(s,n,m,app_shell_runtime_logical(m,b->exit_choice),0,a);
         }else if(b->view==NAV_PICK&&n->view==NAV_PICK){
@@ -1824,8 +1858,9 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
             if(m->sgdb_key==UI_SGDB_KEY_SAVED)settings_item(s,n,m,APP_ITEM_SET_SGDB_REMOVE,1,0,a);else a->notice=UI_NOTICE_UNAVAILABLE;
         }
     }else if(pressed&&n->view==NAV_GAME_PROFILE){
-        if(pressed&(NAV_LEFT|NAV_RIGHT))game_profile_row(s,n,m,n->exit_choice,pressed&NAV_LEFT?-1:1,a);
-        else if(pressed&NAV_SQUARE)game_profile_row(s,n,m,n->exit_choice,2,a);
+        unsigned row=app_shell_game_profile_logical(m,n->exit_choice);
+        if(pressed&(NAV_LEFT|NAV_RIGHT))game_profile_row(s,n,m,row,pressed&NAV_LEFT?-1:1,a);
+        else if(pressed&NAV_SQUARE)game_profile_row(s,n,m,row,2,a);
     }else if(pressed&&n->view==NAV_RUNTIME){
         if(pressed&(NAV_LEFT|NAV_RIGHT))runtime_row(s,n,m,app_shell_runtime_logical(m,n->exit_choice),pressed&NAV_LEFT?-1:1,a);
         else if(pressed&NAV_SQUARE)runtime_row(s,n,m,app_shell_runtime_logical(m,n->exit_choice),2,a);

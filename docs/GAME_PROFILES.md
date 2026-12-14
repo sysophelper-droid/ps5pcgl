@@ -311,9 +311,36 @@ Plik gracza musi być znormalizowaną ścieżką `.exe` (lista w edytorze pochod
 (32/64, z nagłówka PE przy listowaniu) zapisuje się razem z nim, a przygotowanie uruchomienia i tak bierze architekturę
 z analizowanego obrazu tego pliku. **Katalog roboczy bez własnego wyboru idzie za plikiem**: dla wykrytego pliku — folder
 z opcji uruchomienia Steam, dla innego pliku — jego własny folder (`""` = folder pliku w generatorze). To samo robi
-`game_profile_reset_overrides` przy każdym nowym wykryciu. Parametry „Przywróć ze Steam” = parametry opcji uruchomienia
-z wykrycia. Wykrycie (`detected`) zawsze opisuje plik ze Steam (przy innym pliku gracza jego architekturę odczytuje
+`game_profile_reset_overrides` przy każdym nowym wykryciu. Parametry „Przywróć ze Steam” (gry Steam; inne gry: niżej)
+= parametry opcji uruchomienia z wykrycia. Wykrycie (`detected`) zawsze opisuje plik ze Steam (przy innym pliku gracza jego architekturę odczytuje
 osobno przygotowanie uruchomienia).
+
+### Wiersze według dostawcy (1.4.3)
+
+Profil gry jest neutralny względem dostawcy: wiersze i teksty tylko dla Steam widzą wyłącznie gry Steam (a „Emulacja
+Steam” także lokalne kopie gier Steam), inne gry dostają teksty swojego dostawcy albo ogólne. Logika:
+`app_shell_game_profile_shown` / `_logical` / `_visible` (widoczny numer wiersza ↔ `APP_GP_*`; nowy wiersz dodany do
+wyliczenia sam przechodzi przez to mapowanie) i `app_shell_profile_provider` (indeks tablic tekstów `[PROVIDER_COUNT]`
+w `ui_screens_system.c`). Test: `tests.test_ui_screens` „profile-providers” (pełny stan konsoli dla gry Steam, Epic, GOG
+i lokalnej: każda etykieta narysowana, żadnego tekstu „Steam” poza ekranem wczytywania).
+
+| Wiersz | Dostawcy | Etykieta przed | Etykieta teraz | Teksty zależne od dostawcy |
+|---|---|---|---|---|
+| Plik uruchomieniowy | wszyscy | Plik uruchomieniowy | bez zmian | pomoc: opcje uruchomienia Steam / manifest Epic Games / zadanie GOG / plik wykryty w folderze; lista: „wybór ze Steam/z manifestu Epic Games/z zadania GOG przy uruchomieniu”, „wykrywany przy uruchomieniu” |
+| Parametry uruchomienia | wszyscy | Parametry | Parametry uruchomienia | wartość automatyczna: „Ze Steam: …” / „Z Epic Games: …” („Tylko z Epic Games”) / „Z GOG: …” („Tylko z GOG”) / „Wykryte: …”; kwadrat: „Przywróć ze Steam” / „Wyczyść” / „Przywróć wykryte”; klawiatura: „Ze Steam” / „Wykryte” / brak |
+| Katalog roboczy | wszyscy | Katalog roboczy | bez zmian | pomoc i lista: opcja Steam / folder pliku (Epic) / folder zadania GOG / folder wykryty; wiersz folderu „ze Steam/z Epic Games/z GOG/wykryty” |
+| Grafika, DirectDraw, Sterowanie, Opcje runtime, Moje presety | wszyscy | bez zmian | bez zmian | — (teksty ogólne; „Moje presety” tylko z funkcją presetów) |
+| Synchronizacja z chmurą | Steam, Epic, GOG | Synchronizacja z chmurą | bez zmian; ukryty dla gier lokalnych (brak chmury) | pomoc: Steam Cloud / chmura Epic Games / chmura GOG |
+| Emulacja Steam | Steam; lokalne z `steam_api`/Steamworks w wykryciu albo z wyborem | Emulacja Steam | bez zmian; ukryty dla Epic i GOG | — (wiersz tylko Steam) |
+| Język gry | wszyscy | Język gry | bez zmian | pomoc: Steamworks i pliki językowe / `-epiclocale` / wersja językowa GOG / ustawienia regionalne; lista: „wersje językowe Steam” tylko dla Steam |
+
+Opcje runtime i Sterowanie nie mają tekstów Steam (sprawdzone tym samym testem). **Parametry uruchomienia** to jedno pole
+rekordu dla każdej gry (`arguments`, bit `GAME_OVERRIDE_ARGUMENTS`, bez zmiany formatu ani wersji — 1.4.2 czyta i zapisuje
+te same profile, bez pliku `<stem>.x.bin`). Automatycznie: parametry z wykrycia — dla Steam opcje uruchomienia (zastępowane
+przez parametry gracza), dla Epic Games i GOG pusto, bo platforma dokłada własne przy każdym uruchomieniu (konto, język,
+parametry zadania GOG), a parametry gracza są dopisywane po nich; dla gier lokalnych parametry wykryte w folderze (np. zadanie
+GOG), zwykle brak. Test zgodności: `tests.test_game_profile`
+`test_launch_arguments_are_one_field_for_every_provider_and_stay_readable_by_1_4_2`.
 
 ### Zmienne środowiska `[debug] env`
 

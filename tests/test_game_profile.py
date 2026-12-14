@@ -839,6 +839,19 @@ class GameProfileTests(unittest.TestCase):
         self.assertEqual(r["rc"], [0, 0, 0, 0, 0, 0, 0, -1, -1, -1, -1, -1])
         self.assertEqual(r["valid"], 0)
 
+    def test_launch_arguments_are_one_field_for_every_provider_and_stay_readable_by_1_4_2(self):
+        # 1.4.3: "Parametry uruchomienia" is one generic row for Steam, Epic, GOG and local games. The player's arguments keep
+        # the 1.4.2 field and override bit (GAME_OVERRIDE_ARGUMENTS): the record is still written as version 1 (1.4.2 reads up to
+        # GAME_PROFILE_VERSION 15), no sidecar, and the arguments come back unchanged; "automatic" restores the detected ones.
+        for appid, stem in ((220, "steam-220"), ((1 << 28) | 9, "epic-9"), ((2 << 28) | 9, "gog-9"), ((3 << 28) | 9, "local-9")):
+            with self.subTest(stem=stem):
+                store = self.dir / ("args-" + stem)
+                r = self.run_harness("args_record", store, appid, "-novid +connect_lobby -lang=pl")
+                self.assertEqual((r["set"], r["encode"], r["version"], r["saved"], r["loaded"], r["again"]), (0, 0, 1, 0, 0, 0), r)
+                self.assertEqual((r["arguments"], r["overrides"]), ("-novid +connect_lobby -lang=pl", 2))
+                self.assertEqual((r["reset"], r["after_reset"], r["reset_overrides"]), (0, "", 0))
+                self.assertEqual(sorted(p.name for p in store.iterdir()), sorted([stem + ".bin", "profiles.lock"]))
+
     def test_environment_variables_follow_the_runtime_rules(self):
         OK, FORMAT, NAME, FAMILY, RESERVED, VALUE, HUD, DUP = range(8)
         r = self.run_harness("env", 0, "set:0:DXVK_LOG_LEVEL=none", "set:4:PW_NATIVE_PROFILE=1", "set:2:MESA_DEBUG=silent",

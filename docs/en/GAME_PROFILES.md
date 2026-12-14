@@ -316,9 +316,36 @@ The player's file must be a normalized `.exe` path (the list in the editor comes
 (32/64, from the PE header at listing time) is saved together with it, and launch preparation takes the architecture
 from the analysed image of that file anyway. **A working directory without its own choice follows the file**: for the detected file — the folder
 from the Steam launch option, for another file — its own folder (`""` = the file's folder in the generator). The same is done by
-`game_profile_reset_overrides` on every new detection. Parameters “Restore from Steam” = the launch option's parameters
-from the detection. The detection (`detected`) always describes the file from Steam (with another player file, its architecture is read
+`game_profile_reset_overrides` on every new detection. Parameters “Restore from Steam” (Steam games; other games: below)
+= the launch option's parameters from the detection. The detection (`detected`) always describes the file from Steam (with another player file, its architecture is read
 separately by launch preparation).
+
+### Rows per provider (1.4.3)
+
+The game profile is provider-neutral: Steam-only rows and texts are seen only by Steam games ("Steam emulation" also by
+local copies of Steam games); other games get their provider's texts or generic ones. Logic:
+`app_shell_game_profile_shown` / `_logical` / `_visible` (visible row number ↔ `APP_GP_*`; a new row added to the enum
+goes through this mapping on its own) and `app_shell_profile_provider` (index of the `[PROVIDER_COUNT]` text tables in
+`ui_screens_system.c`). Test: `tests.test_ui_screens` "profile-providers" (full console state for a Steam, Epic, GOG and
+local game: every label drawn, no "Steam" text beyond the loading screen).
+
+| Row | Providers | Label before | Label now | Provider-specific texts |
+|---|---|---|---|---|
+| Executable | all | Executable | unchanged | help: Steam launch options / Epic Games manifest / GOG task / file detected in the folder; list: "chosen from Steam/the Epic Games manifest/the GOG task at launch", "detected at launch" |
+| Launch arguments | all | Arguments | Launch arguments | automatic value: "From Steam: …" / "From Epic Games: …" ("Epic Games' own only") / "From GOG: …" ("GOG's own only") / "Detected: …"; Square: "Restore from Steam" / "Clear" / "Restore detected"; keyboard: "From Steam" / "Detected" / none |
+| Working folder | all | Working folder | unchanged | help and list: Steam option / the file's folder (Epic) / GOG task folder / detected folder; folder row "from Steam/from Epic Games/from GOG/detected" |
+| Graphics, DirectDraw, Controls, Runtime options, My presets | all | unchanged | unchanged | — (generic texts; "My presets" only with the presets feature) |
+| Cloud sync | Steam, Epic, GOG | Cloud sync | unchanged; hidden for local games (no cloud) | help: Steam Cloud / Epic Games cloud / GOG cloud |
+| Steam emulation | Steam; local with `steam_api`/Steamworks in the detection or with a choice | Steam emulation | unchanged; hidden for Epic and GOG | — (Steam-only row) |
+| Game language | all | Game language | unchanged | help: Steamworks and language files / `-epiclocale` / GOG language version / regional settings; list: "Steam language versions" only for Steam |
+
+Runtime options and Controls have no Steam texts (checked by the same test). **Launch arguments** is one record field for
+every game (`arguments`, bit `GAME_OVERRIDE_ARGUMENTS`, no format or version change — 1.4.2 reads and writes the same
+profiles, no `<stem>.x.bin` file). Automatic: the detected arguments — for Steam the launch options (replaced by the
+player's arguments), for Epic Games and GOG empty, because the platform adds its own at every launch (account, language,
+GOG task arguments) and the player's are appended after them; for local games the arguments detected in the folder (e.g. a
+GOG task), usually none. Compatibility test: `tests.test_game_profile`
+`test_launch_arguments_are_one_field_for_every_provider_and_stay_readable_by_1_4_2`.
 
 ### Environment variables `[debug] env`
 

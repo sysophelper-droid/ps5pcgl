@@ -1325,6 +1325,11 @@ enum {
     I18N_SHELL_COVER_KIND_HEADER,   /* shell.cover_kind.header */
     I18N_SHELL_COVER_KIND_SGDB,   /* shell.cover_kind.sgdb */
     I18N_SHELL_COVER_KIND_STORE,   /* shell.cover_kind.store */
+    I18N_SHELL_GP_ARGS_DETECTED,   /* shell.gp.args_detected */
+    I18N_SHELL_GP_ARGS_EPIC,   /* shell.gp.args_epic */
+    I18N_SHELL_GP_ARGS_EPIC_NONE,   /* shell.gp.args_epic_none */
+    I18N_SHELL_GP_ARGS_GOG,   /* shell.gp.args_gog */
+    I18N_SHELL_GP_ARGS_GOG_NONE,   /* shell.gp.args_gog_none */
     I18N_SHELL_GP_ARGS_STEAM,   /* shell.gp.args_steam */
     I18N_SHELL_GP_ARGS_STEAM_NONE,   /* shell.gp.args_steam_none */
     I18N_SHELL_GP_ARGUMENTS,   /* shell.gp.arguments */
@@ -1817,6 +1822,8 @@ enum {
     I18N_SYS_COVER_TITLE_NAME,   /* sys.cover.title_name */
     I18N_SYS_EDIT_ARGUMENTS,   /* sys.edit.arguments */
     I18N_SYS_EDIT_ARGUMENTS_HELP,   /* sys.edit.arguments_help */
+    I18N_SYS_EDIT_ARGUMENTS_HELP_ADDED,   /* sys.edit.arguments_help_added */
+    I18N_SYS_EDIT_ARGUMENTS_HELP_DETECTED,   /* sys.edit.arguments_help_detected */
     I18N_SYS_EDIT_COUNT,   /* sys.edit.count */
     I18N_SYS_EDIT_COVER_QUERY,   /* sys.edit.cover_query */
     I18N_SYS_EDIT_COVER_QUERY_HELP,   /* sys.edit.cover_query_help */
@@ -1975,6 +1982,7 @@ enum {
     I18N_SYS_HINT_POSITION,   /* sys.hint.position */
     I18N_SYS_HINT_RESTORE,   /* sys.hint.restore */
     I18N_SYS_HINT_RESTORE_DEFAULTS,   /* sys.hint.restore_defaults */
+    I18N_SYS_HINT_RESTORE_DETECTED,   /* sys.hint.restore_detected */
     I18N_SYS_HINT_RESTORE_STEAM,   /* sys.hint.restore_steam */
     I18N_SYS_HINT_RUN,   /* sys.hint.run */
     I18N_SYS_HINT_SAVE_BACK,   /* sys.hint.save_back */
@@ -1984,6 +1992,7 @@ enum {
     I18N_SYS_HINT_STOP,   /* sys.hint.stop */
     I18N_SYS_HINT_VALUE,   /* sys.hint.value */
     I18N_SYS_KEYBOARD_CARET,   /* sys.keyboard.caret */
+    I18N_SYS_KEYBOARD_DETECTED,   /* sys.keyboard.detected */
     I18N_SYS_KEYBOARD_FROM_STEAM,   /* sys.keyboard.from_steam */
     I18N_SYS_KEYBOARD_LIMIT,   /* sys.keyboard.limit */
     I18N_SYS_KEYBOARD_PAGE_SYMBOLS,   /* sys.keyboard.page.symbols */
@@ -2089,17 +2098,27 @@ enum {
     I18N_SYS_PICK_AS_SETTINGS,   /* sys.pick.as_settings */
     I18N_SYS_PICK_CHOSEN,   /* sys.pick.chosen */
     I18N_SYS_PICK_CONSOLE_LANGUAGE,   /* sys.pick.console_language */
+    I18N_SYS_PICK_DETECTED,   /* sys.pick.detected */
     I18N_SYS_PICK_DIR_AUTO,   /* sys.pick.dir_auto */
+    I18N_SYS_PICK_DIR_AUTO_EPIC,   /* sys.pick.dir_auto_epic */
+    I18N_SYS_PICK_DIR_AUTO_GOG,   /* sys.pick.dir_auto_gog */
+    I18N_SYS_PICK_DIR_AUTO_LOCAL,   /* sys.pick.dir_auto_local */
     I18N_SYS_PICK_EXE_AUTO,   /* sys.pick.exe_auto */
+    I18N_SYS_PICK_EXE_AUTO_EPIC,   /* sys.pick.exe_auto_epic */
+    I18N_SYS_PICK_EXE_AUTO_GOG,   /* sys.pick.exe_auto_gog */
+    I18N_SYS_PICK_EXE_AUTO_LOCAL,   /* sys.pick.exe_auto_local */
     I18N_SYS_PICK_FILE,   /* sys.pick.file */
     I18N_SYS_PICK_FILE_CHOSEN,   /* sys.pick.file_chosen */
     I18N_SYS_PICK_FILE_DETECTED,   /* sys.pick.file_detected */
     I18N_SYS_PICK_FILE_DETECTED_CHOSEN,   /* sys.pick.file_detected_chosen */
     I18N_SYS_PICK_FILES_FAILED,   /* sys.pick.files_failed */
     I18N_SYS_PICK_FILES_LOADING,   /* sys.pick.files_loading */
+    I18N_SYS_PICK_FROM_EPIC,   /* sys.pick.from_epic */
+    I18N_SYS_PICK_FROM_GOG,   /* sys.pick.from_gog */
     I18N_SYS_PICK_FROM_STEAM,   /* sys.pick.from_steam */
     I18N_SYS_PICK_GAME_FOLDER,   /* sys.pick.game_folder */
     I18N_SYS_PICK_LANGUAGES_GAME,   /* sys.pick.languages_game */
+    I18N_SYS_PICK_LANGUAGES_GAME_OTHER,   /* sys.pick.languages_game_other */
     I18N_SYS_PICK_LANGUAGES_UNKNOWN,   /* sys.pick.languages_unknown */
     I18N_SYS_PICK_NOT_INSTALLED,   /* sys.pick.not_installed */
     I18N_SYS_PICK_ROLE_ANTI_CHEAT,   /* sys.pick.role.anti_cheat */
@@ -2117,12 +2136,22 @@ enum {
     I18N_SYS_PROFILE_CLOUD_OFF_NOTE,   /* sys.profile.cloud_off_note */
     I18N_SYS_PROFILE_EXECUTABLE_NOW,   /* sys.profile.executable_now */
     I18N_SYS_PROFILE_HELP_ARGUMENTS,   /* sys.profile.help.arguments */
+    I18N_SYS_PROFILE_HELP_ARGUMENTS_EPIC,   /* sys.profile.help.arguments_epic */
+    I18N_SYS_PROFILE_HELP_ARGUMENTS_GOG,   /* sys.profile.help.arguments_gog */
+    I18N_SYS_PROFILE_HELP_ARGUMENTS_LOCAL,   /* sys.profile.help.arguments_local */
     I18N_SYS_PROFILE_HELP_CLOUD_OFF,   /* sys.profile.help.cloud_off */
+    I18N_SYS_PROFILE_HELP_CLOUD_OFF_EPIC,   /* sys.profile.help.cloud_off_epic */
+    I18N_SYS_PROFILE_HELP_CLOUD_OFF_GOG,   /* sys.profile.help.cloud_off_gog */
     I18N_SYS_PROFILE_HELP_CLOUD_ON,   /* sys.profile.help.cloud_on */
+    I18N_SYS_PROFILE_HELP_CLOUD_ON_EPIC,   /* sys.profile.help.cloud_on_epic */
+    I18N_SYS_PROFILE_HELP_CLOUD_ON_GOG,   /* sys.profile.help.cloud_on_gog */
     I18N_SYS_PROFILE_HELP_CONTROLS,   /* sys.profile.help.controls */
     I18N_SYS_PROFILE_HELP_DDRAW_GAME,   /* sys.profile.help.ddraw_game */
     I18N_SYS_PROFILE_HELP_DDRAW_WINE,   /* sys.profile.help.ddraw_wine */
     I18N_SYS_PROFILE_HELP_EXECUTABLE,   /* sys.profile.help.executable */
+    I18N_SYS_PROFILE_HELP_EXECUTABLE_EPIC,   /* sys.profile.help.executable_epic */
+    I18N_SYS_PROFILE_HELP_EXECUTABLE_GOG,   /* sys.profile.help.executable_gog */
+    I18N_SYS_PROFILE_HELP_EXECUTABLE_LOCAL,   /* sys.profile.help.executable_local */
     I18N_SYS_PROFILE_HELP_GRAPHICS_2D,   /* sys.profile.help.graphics_2d */
     I18N_SYS_PROFILE_HELP_GRAPHICS_AUTO,   /* sys.profile.help.graphics_auto */
     I18N_SYS_PROFILE_HELP_GRAPHICS_DXVK,   /* sys.profile.help.graphics_dxvk */
@@ -2133,12 +2162,17 @@ enum {
     I18N_SYS_PROFILE_HELP_GRAPHICS_WINED3D,   /* sys.profile.help.graphics_wined3d */
     I18N_SYS_PROFILE_HELP_LANGUAGE,   /* sys.profile.help.language */
     I18N_SYS_PROFILE_HELP_LANGUAGE_EPIC,   /* sys.profile.help.language_epic */
+    I18N_SYS_PROFILE_HELP_LANGUAGE_GOG,   /* sys.profile.help.language_gog */
+    I18N_SYS_PROFILE_HELP_LANGUAGE_LOCAL,   /* sys.profile.help.language_local */
     I18N_SYS_PROFILE_HELP_PRESETS,   /* sys.profile.help.presets */
     I18N_SYS_PROFILE_HELP_RUNTIME,   /* sys.profile.help.runtime */
     I18N_SYS_PROFILE_HELP_STEAM_API,   /* sys.profile.help.steam_api */
     I18N_SYS_PROFILE_HELP_STEAM_AUTO,   /* sys.profile.help.steam_auto */
     I18N_SYS_PROFILE_HELP_STEAM_CLIENT,   /* sys.profile.help.steam_client */
     I18N_SYS_PROFILE_HELP_WORKDIR,   /* sys.profile.help.workdir */
+    I18N_SYS_PROFILE_HELP_WORKDIR_EPIC,   /* sys.profile.help.workdir_epic */
+    I18N_SYS_PROFILE_HELP_WORKDIR_GOG,   /* sys.profile.help.workdir_gog */
+    I18N_SYS_PROFILE_HELP_WORKDIR_LOCAL,   /* sys.profile.help.workdir_local */
     I18N_SYS_PROFILE_LANGUAGE_UNAVAILABLE,   /* sys.profile.language_unavailable */
     I18N_SYS_PROFILE_LANGUAGES_LOADING,   /* sys.profile.languages_loading */
     I18N_SYS_PROFILE_LANGUAGES_UNKNOWN_NOTE,   /* sys.profile.languages_unknown_note */
