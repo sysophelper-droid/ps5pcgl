@@ -852,6 +852,74 @@ class GameProfileTests(unittest.TestCase):
                 self.assertEqual((r["reset"], r["after_reset"], r["reset_overrides"]), (0, "", 0))
                 self.assertEqual(sorted(p.name for p in store.iterdir()), sorted([stem + ".bin", "profiles.lock"]))
 
+    def reader_142(self):
+        """The 1.4.2 codec, built from the tagged sources (git archive v1.4.2 src): what the app reads after a rollback."""
+        cls = type(self)
+        if not hasattr(cls, "_reader_142"):
+            cls._reader_142 = None
+            old = self.work / "v142"
+            old.mkdir(exist_ok=True)
+            tar = subprocess.run(["git", "-C", str(ROOT), "archive", "v1.4.2", "src"], capture_output=True)
+            if tar.returncode == 0:
+                subprocess.run(["tar", "-x", "-C", str(old)], input=tar.stdout, check=True)
+                exe = self.work / "profile_reader_142"
+                subprocess.run(["/usr/bin/clang", "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                                "-fno-sanitize-recover=undefined", "-I", str(old / "src"), str(ROOT / "tests/fixtures/game_profile/profile_reader_142.c"),
+                                *[str(old / "src" / f) for f in ("game_profile.c", "i18n.c", "i18n_plural.c", "pe_image.c", "settings_platform.c", "private_store.c")],
+                                "-o", str(exe)], check=True)
+                cls._reader_142 = exe
+        if cls._reader_142 is None:
+            self.skipTest("tag v1.4.2 not available")
+        return cls._reader_142
+
+    def read_142(self, op, path):
+        result = subprocess.run([str(self.reader_142()), op, str(path)], capture_output=True, text=True, timeout=60,
+                                env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_local_batch_targets_keep_the_profile_readable_by_1_4_2(self):
+        # Review fix (1.4.3): a local game may start a Windows batch file (local_batch), which the 1.4.2 reader refuses (its
+        # executable paths must end in .exe): after "Przywróć" the whole profile read as damaged and the game did not start.
+        # The record now leaves the batch paths out (and the executable override off) and the sidecar keeps them; 1.4.2 reads
+        # the profile (its own default file, the player's arguments kept) and this app restores the batch target.
+        local = (3 << 28) | 9
+        for mode, exe, detected, chosen in (("chosen", "tools/run.bat", "bin/game.exe", True), ("detected", "start.bat", "start.bat", False),
+                                            ("both", "tools/run.bat", "start.bat", True)):
+            with self.subTest(mode=mode):
+                store = self.dir / ("batch-" + mode)
+                r = self.run_harness("batch_save", store, local, mode)
+                self.assertEqual((r["set"], r["saved"], r["loaded"], r["same"]), (0, 0, 0, 1), r)
+                self.assertEqual((r["executable"], r["detected"], r["arguments"], bool(r["overrides"] & 1)), (exe, detected, "-x", chosen))
+                record, side = store / "local-9.bin", store / "local-9.x.bin"
+                self.assertEqual(struct.unpack_from("<I", side.read_bytes(), 8)[0], 3)
+                old = self.read_142("read", record)
+                self.assertEqual((old["rc"], old["arguments"], old["overrides"] & 1), (0, "-x", 0), old)
+                self.assertEqual((old["executable"], old["detected"]), ("", "" if detected.endswith(".bat") else detected))
+                # 1.4.2 saves the profile after the rollback: the sidecar no longer belongs to that record, the batch target is
+                # gone (the launch check finds the file again), the rest stays
+                self.assertEqual(self.read_142("resave", record)["resaved"], 0)
+                again = self.run_harness("load", store, local)
+                self.assertEqual((again["rc"], again["profile"]["executable"], again["profile"]["arguments"]), (0, "", "-x"), again)
+        # a profile with an .exe target, from 1.4.2 or this app: unchanged and without a sidecar
+        store = self.dir / "batch-exe"
+        r = self.run_harness("args_record", store, local, "-y")
+        self.assertEqual((r["saved"], r["again"], r["arguments"]), (0, 0, "-y"))
+        self.assertEqual(self.read_142("read", store / "local-9.bin")["rc"], 0)
+        self.assertFalse((store / "local-9.x.bin").exists())
+        # a corrupt version 3 sidecar: the record alone (no batch target), never an error
+        store = self.dir / "batch-chosen"
+        self.assertEqual(self.run_harness("batch_save", store, local, "chosen")["saved"], 0)
+        side = store / "local-9.x.bin"
+        good = side.read_bytes()
+        for case, cut in (("short", good[:-1]), ("long", good + b"\0"), ("nul", good[:-2] + b"\0" + good[-1:])):
+            with self.subTest(case=case):
+                b = bytearray(cut); struct.pack_into("<I", b, 12, len(b))
+                struct.pack_into("<I", b, 20, zlib.crc32(bytes(b[24:]), zlib.crc32(bytes(b[:20]))) & 0xFFFFFFFF)
+                side.write_bytes(bytes(b))
+                r = self.run_harness("load", store, local)
+                self.assertEqual((r["rc"], r["profile"]["executable"], r["profile"]["overrides"] & 1), (0, "", 0), r)
+
     def test_environment_variables_follow_the_runtime_rules(self):
         OK, FORMAT, NAME, FAMILY, RESERVED, VALUE, HUD, DUP = range(8)
         r = self.run_harness("env", 0, "set:0:DXVK_LOG_LEVEL=none", "set:4:PW_NATIVE_PROFILE=1", "set:2:MESA_DEBUG=silent",

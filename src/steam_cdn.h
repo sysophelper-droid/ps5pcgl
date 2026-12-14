@@ -48,6 +48,9 @@ int steam_chunk_process_inplace(unsigned char *data,size_t size,const unsigned c
 int steam_cdn_get_into(SteamCdn *cdn,const char *path,unsigned char *buffer,size_t capacity,size_t *size,int *status);
 /* Retry-After (delta seconds, capped at 3600) of the last response; 0 when absent. */
 unsigned steam_cdn_retry_after(const SteamCdn *cdn);
+/* 1.4.3: absolute deadline (np_milliseconds clock) every later phase of this connection's requests ends by (connect, header,
+ * body), 0 = none (only the per-phase timeouts). steam_cdn_probe sets its own and clears it when done. */
+void steam_cdn_set_deadline(SteamCdn *cdn,uint64_t deadline_ms);
 typedef struct {uint64_t requests,connections,reconnects,body_bytes;} SteamCdnStats;
 void steam_cdn_stats(const SteamCdn *cdn,SteamCdnStats *out);
 #endif

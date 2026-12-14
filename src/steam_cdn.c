@@ -85,6 +85,7 @@ SteamCdn *steam_cdn_create_host(const char *host,atomic_int *cancelled){
 void steam_cdn_destroy(SteamCdn *c){if(!c)return;drop(c);memset(c,0,sizeof(*c));memory_free(c);}
 unsigned steam_cdn_retry_after(const SteamCdn *c){return c?c->retry_after:0;}
 void steam_cdn_stats(const SteamCdn *c,SteamCdnStats *out){if(!out)return;if(c)*out=c->stats;else memset(out,0,sizeof(*out));}
+void steam_cdn_set_deadline(SteamCdn *c,uint64_t deadline_ms){if(c)c->probe_deadline=deadline_ms;}
 #ifdef STEAM_CDN_TEST
 void steam_cdn_test_configure(SteamCdn *c,unsigned port,unsigned connect_ms,unsigned header_ms,unsigned body_ms){c->port=port;c->connect_ms=connect_ms;c->header_ms=header_ms;c->body_ms=body_ms;}
 #endif
@@ -276,8 +277,9 @@ uint32_t steam_cdn_probe(SteamCdn *c,const char *path,unsigned ms){
  mbedtls_platform_zeroize(request,sizeof(request));   /* the path may carry a CDN token */
  uint64_t end=np_milliseconds();c->probe_deadline=0;drop(c);
  /* Complete responses count; a cut-off one only with enough bytes for a rate (slow links still get a number), else the
-  * complete ones before it. */
- if(rc==STEAM_IO_TIMEOUT&&got>=STEAM_CDN_PROBE_MIN&&sent){uint64_t e=end-sent,rate=got*1000ull/(e?e:1);return rate>UINT32_MAX?UINT32_MAX:(uint32_t)rate;}
+  * complete ones before it: a repeat that stalls without STEAM_CDN_PROBE_MIN bytes of its own does not spread the earlier
+  * bytes over the whole timeout (review fix: the connection behaviour alone reversed the ranking). */
+ if(rc==STEAM_IO_TIMEOUT&&got-whole>=STEAM_CDN_PROBE_MIN&&sent){uint64_t e=end-sent,rate=got*1000ull/(e?e:1);return rate>UINT32_MAX?UINT32_MAX:(uint32_t)rate;}
  if(!whole||!sent||atomic_load(c->cancelled))return 0;
  uint64_t elapsed=whole_end-sent,rate=whole*1000ull/(elapsed?elapsed:1);return rate>UINT32_MAX?UINT32_MAX:(uint32_t)rate;
 }

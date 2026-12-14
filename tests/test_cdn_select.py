@@ -69,6 +69,24 @@ class ProbeTests(cdn.CdnTests):
         self.assertEqual(stats['body_bytes'], 9 * 4096)
         self.assertTrue(all(b'Connection: keep-alive\r\n' in request for request in server.requests))
 
+    def test_stalled_repeat_keeps_the_fast_first_measurement(self):
+        # Review fix: a fast complete 128 KiB response, then the keep-alive repeat stalls without a byte. The sample is the
+        # first response's rate - the same as when the server closes after it - not its bytes spread over the whole timeout.
+        seen = {}
+        def handle(server, tls, request, conn, index):
+            seen[conn] = seen.get(conn, 0) + 1
+            if seen[conn] == 1:                                 # index counts the server's requests, not the connection's
+                tls.sendall(cdn.response(200, b'x' * (128 * 1024), ['Connection: close'] if conn == 2 else []))
+                return conn != 2
+            time.sleep(2.5)
+            return False
+
+        server = cdn.FakeCdn(handle)
+        results, stats = self.run_ops(server, 'probe:1500:' + cdn.PATH, 'probe:1500:' + cdn.PATH)
+        stalled, closed = results[0]['rate'], results[1]['rate']
+        self.assertGreater(stalled, 1000000, results)          # bug: 128 KiB / 1,5 s = ~87 KB/s
+        self.assertGreater(closed, 1000000, results)
+
 
 def cdn_state(providers):
     """cdn-speeds.bin (download_manager.c): per provider (tested, winner, [(host, bytes per second, seen)])."""
@@ -142,6 +160,30 @@ class SteamServerChoice(steam.DownloadManagerTests):
                 self.assertEqual(view['winner'], '127.0.0.1')
                 with c.lock: probed = [p for p in c.counts if '/chunk/' in p]
                 self.assertEqual(probed, ['/depot/205/chunk/' + large])
+
+    def test_steam_test_servers_sample_discovery_has_one_deadline(self):
+        # Review fix: without an installed game the test looks through up to three manifests for a chunk of >= 64 KiB. A slow
+        # later manifest must not hold the queue: discovery shares one budget (the harness: the 2 s CDN timeout) and, when it
+        # runs out, the best chunk already found (here the small depot's largest) is measured.
+        import random
+        small = steam.Depot(self.crypt, 206, 2060, steam.KEY201, [('a/one.txt', b'one\n' * 300), ('a/two.txt', b'two\n' * 2000)])
+        big = steam.Depot(self.crypt, 207, 2070, steam.KEY201, [('data/big.pak', random.Random('prof143-deadline').randbytes(512 * 1024), 512 * 1024)])
+        c = self.cdn(small, big)
+        plain = c.handle
+        def handle(server, tls, request, conn_no, req_no):
+            if b'/depot/207/manifest/' in request: time.sleep(5)   # within the 6 s body timeout: before the fix it was waited for
+            return plain(server, tls, request, conn_no, req_no)
+        c.server.handler = handle
+        cfg = self.config('d.txt', [(20, 1, 'Game', [(small, 0, '-', ''), (big, 0, '-', '')])], [c.port])
+        started = time.monotonic()
+        rows = self.run_dm(cfg, 'start', 'login', 'cdntest:0', 'cdnwait:0', 'end')
+        took = time.monotonic() - started
+        view = self.find(rows, 'cdnview')
+        with c.lock: probed = [p for p in c.counts if '/chunk/' in p]
+        best = max(small.bodies, key=lambda sha: len(small.bodies[sha]))
+        self.assertEqual(probed, ['/depot/206/chunk/' + best], view)
+        self.assertGreater(view['hosts'].get('127.0.0.1', 0), 0, view)
+        self.assertLess(took, 4.5)
 
     def test_hosts_without_https_are_never_offered_or_preferred(self):
         # F5: a manual choice of a host that declared no HTTPS never goes first, and such hosts are not offered.

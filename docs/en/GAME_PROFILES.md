@@ -340,12 +340,21 @@ local game: every label drawn, no "Steam" text beyond the loading screen).
 | Game language | all | Game language | unchanged | help: Steamworks and language files / `-epiclocale` / GOG language version / regional settings; list: "Steam language versions" only for Steam |
 
 Runtime options and Controls have no Steam texts (checked by the same test). **Launch arguments** is one record field for
-every game (`arguments`, bit `GAME_OVERRIDE_ARGUMENTS`, no format or version change — 1.4.2 reads and writes the same
-profiles, no `<stem>.x.bin` file). Automatic: the detected arguments — for Steam the launch options (replaced by the
+every game (`arguments`, bit `GAME_OVERRIDE_ARGUMENTS`, no format or version change — 1.4.2 reads and writes this field
+the same way, no `<stem>.x.bin` file). The 1.4.2 compatibility covers the arguments field, not the whole profile: a local game
+started by a `.bat` batch file (1.4.3, `local_batch`) has a target the 1.4.2 reader does not accept (`.exe` paths only; it
+refused the whole record as damaged). So `game_profile_save` writes the record without the `.bat` paths (empty executable
+and detected executable, no `GAME_OVERRIDE_EXECUTABLE` bit) and keeps the `.bat` target in the `<stem>.x.bin` file, version
+3 (flags @29, paths after the header; described at `sidecar_encode`). After "Restore" 1.4.2 reads the profile (the player's
+arguments stay) and starts its own default file; once 1.4.2 saves the profile, the `<stem>.x.bin` file no longer matches it
+and 1.4.3 detects the target again. Epic Games and GOG arguments: the field holds 511 bytes, but the whole command line
+with the platform's arguments (account, language, GOG task) may have at most 512 bytes — a longer one stops the launch with
+the message "Launch arguments are too long…" (the row's help says so). Automatic: the detected arguments — for Steam the launch options (replaced by the
 player's arguments), for Epic Games and GOG empty, because the platform adds its own at every launch (account, language,
 GOG task arguments) and the player's are appended after them; for local games the arguments detected in the folder (e.g. a
-GOG task), usually none. Compatibility test: `tests.test_game_profile`
-`test_launch_arguments_are_one_field_for_every_provider_and_stay_readable_by_1_4_2`.
+GOG task), usually none. Compatibility tests: `tests.test_game_profile`
+`test_launch_arguments_are_one_field_for_every_provider_and_stay_readable_by_1_4_2` and
+`test_local_batch_targets_keep_the_profile_readable_by_1_4_2` (a reader built from `git archive v1.4.2 src`).
 
 ### Environment variables `[debug] env`
 

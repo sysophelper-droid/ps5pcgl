@@ -335,12 +335,21 @@ i lokalnej: każda etykieta narysowana, żadnego tekstu „Steam” poza ekranem
 | Język gry | wszyscy | Język gry | bez zmian | pomoc: Steamworks i pliki językowe / `-epiclocale` / wersja językowa GOG / ustawienia regionalne; lista: „wersje językowe Steam” tylko dla Steam |
 
 Opcje runtime i Sterowanie nie mają tekstów Steam (sprawdzone tym samym testem). **Parametry uruchomienia** to jedno pole
-rekordu dla każdej gry (`arguments`, bit `GAME_OVERRIDE_ARGUMENTS`, bez zmiany formatu ani wersji — 1.4.2 czyta i zapisuje
-te same profile, bez pliku `<stem>.x.bin`). Automatycznie: parametry z wykrycia — dla Steam opcje uruchomienia (zastępowane
+rekordu dla każdej gry (`arguments`, bit `GAME_OVERRIDE_ARGUMENTS`, bez zmiany formatu ani wersji — samo to pole 1.4.2 czyta
+i zapisuje tak samo, bez pliku `<stem>.x.bin`). Zgodność z 1.4.2 dotyczy pola parametrów, nie całego profilu: gra lokalna
+uruchamiana plikiem wsadowym `.bat` (1.4.3, `local_batch`) ma cel, którego czytnik 1.4.2 nie przyjmuje (ścieżki tylko `.exe`;
+odrzucał cały rekord jako uszkodzony). Dlatego `game_profile_save` zapisuje rekord bez ścieżek `.bat` (pusty plik
+uruchomieniowy i wykryty plik, bez bitu `GAME_OVERRIDE_EXECUTABLE`), a cel `.bat` trzyma w pliku `<stem>.x.bin` w wersji 3
+(flagi @29, ścieżki po nagłówku; opis przy `sidecar_encode`). Po „Przywróć” 1.4.2 czyta profil (parametry gracza zostają),
+uruchamia swój domyślny plik; gdy 1.4.2 zapisze profil, plik `<stem>.x.bin` przestaje do niego pasować i 1.4.3 wykrywa cel
+od nowa. Parametry Epic Games i GOG: pole mieści 511 bajtów, ale cały wiersz poleceń razem z parametrami platformy (konto,
+język, zadanie GOG) może mieć najwyżej 512 bajtów — za długi zatrzymuje uruchomienie z komunikatem „Parametry uruchomienia są za
+długie…” (pomoc wiersza o tym mówi). Automatycznie: parametry z wykrycia — dla Steam opcje uruchomienia (zastępowane
 przez parametry gracza), dla Epic Games i GOG pusto, bo platforma dokłada własne przy każdym uruchomieniu (konto, język,
 parametry zadania GOG), a parametry gracza są dopisywane po nich; dla gier lokalnych parametry wykryte w folderze (np. zadanie
-GOG), zwykle brak. Test zgodności: `tests.test_game_profile`
-`test_launch_arguments_are_one_field_for_every_provider_and_stay_readable_by_1_4_2`.
+GOG), zwykle brak. Testy zgodności: `tests.test_game_profile`
+`test_launch_arguments_are_one_field_for_every_provider_and_stay_readable_by_1_4_2` i
+`test_local_batch_targets_keep_the_profile_readable_by_1_4_2` (czytnik zbudowany z `git archive v1.4.2 src`).
 
 ### Zmienne środowiska `[debug] env`
 

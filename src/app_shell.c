@@ -842,6 +842,10 @@ unsigned app_shell_profile_provider(const UiProfileEdit *p)
     if(p&&!p->appid)v=PROVIDER_STEAM;   /* the editor before the record names its game: Steam's old default */
     return v<PROVIDER_COUNT?v:PROVIDER_LOCAL;
 }
+int app_shell_args_restorable(const UiProfileEdit *p)
+{
+    return p&&(app_shell_profile_provider(p)==PROVIDER_STEAM||p->detected_arguments[0]);
+}
 int app_shell_game_profile_shown(const UiModel *m,unsigned row)
 {
     if(!m||row>=APP_GP_ROWS)return 0;
@@ -1858,9 +1862,14 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
             if(m->sgdb_key==UI_SGDB_KEY_SAVED)settings_item(s,n,m,APP_ITEM_SET_SGDB_REMOVE,1,0,a);else a->notice=UI_NOTICE_UNAVAILABLE;
         }
     }else if(pressed&&n->view==NAV_GAME_PROFILE){
-        unsigned row=app_shell_game_profile_logical(m,n->exit_choice);
-        if(pressed&(NAV_LEFT|NAV_RIGHT))game_profile_row(s,n,m,row,pressed&NAV_LEFT?-1:1,a);
-        else if(pressed&NAV_SQUARE)game_profile_row(s,n,m,row,2,a);
+        unsigned row=app_shell_game_profile_logical(m,n->exit_choice),dir=pressed&(NAV_LEFT|NAV_RIGHT);
+        /* 1.4.3: a held left/right repeats only on the row (APP_GP_*) it started on: an edit can hide that row (Steam emulation
+         * back to automatic) and move the next one under the focus; its repeats then wait for the release. */
+        if(dir){
+            int repeat=b->held_direction==dir;
+            if(!repeat)s->gp_hold_row=row+1u;
+            if(s->gp_hold_row==row+1u)game_profile_row(s,n,m,row,pressed&NAV_LEFT?-1:1,a);else s->gp_hold_row=0;
+        }else if(pressed&NAV_SQUARE)game_profile_row(s,n,m,row,2,a);
     }else if(pressed&&n->view==NAV_RUNTIME){
         if(pressed&(NAV_LEFT|NAV_RIGHT))runtime_row(s,n,m,app_shell_runtime_logical(m,n->exit_choice),pressed&NAV_LEFT?-1:1,a);
         else if(pressed&NAV_SQUARE)runtime_row(s,n,m,app_shell_runtime_logical(m,n->exit_choice),2,a);
@@ -1873,7 +1882,7 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
         if(pressed&NAV_OPTIONS)search_apply(s,n,a,1);else search_pad(&s->search,pressed);
     }else if(pressed&&n->view==NAV_TEXT){
         if(pressed&NAV_L3)text_editor_page(&s->text);
-        else if((pressed&NAV_SQUARE)&&s->text_field==UI_PTEXT_ARGUMENTS)text_editor_set(&s->text,m->profile.detected_arguments);
+        else if((pressed&NAV_SQUARE)&&s->text_field==UI_PTEXT_ARGUMENTS){if(app_shell_args_restorable(&m->profile))text_editor_set(&s->text,m->profile.detected_arguments);}
         else if(pressed&NAV_OPTIONS)text_apply(s,n,m,a);
         else text_pad(&s->text,pressed);
     }else if(pressed&&n->view==NAV_PROFILE){

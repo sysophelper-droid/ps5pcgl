@@ -1075,6 +1075,30 @@ int main(int argc,char **argv)
          p->steam_api=1;tick2(0,1);assert(app_shell_game_profile_rows(&model)==9u&&app_shell_game_profile_shown(&model,APP_GP_STEAM));   /* a local Steam copy */
          p->steam_api=0;p->steam_mode=GAME_STEAM_CLIENT;assert(app_shell_game_profile_shown(&model,APP_GP_STEAM));   /* a choice stays reachable */
          p->steam_mode=GAME_STEAM_AUTO;p->appid=GAME_ID(PROVIDER_EPIC,7);p->steam_api=1;assert(!app_shell_game_profile_shown(&model,APP_GP_STEAM));
+         /* Review fix: holding right through "Emulacja Steam" -> Automatycznie on a local game without steam_api hides the row and
+          * moves "Język gry" under the focus; the held repeats must not change the language (only a new press does). */
+         {p->appid=GAME_ID(PROVIDER_LOCAL,9);p->steam_api=0;p->steam_mode=GAME_STEAM_CLIENT;tick2(0,1);
+          unsigned vis=app_shell_game_profile_visible(&model,APP_GP_STEAM);assert(vis<APP_GP_ROWS);nav_focus(&n,vis);
+          a=press2(NAV_RIGHT);assert(a.intent_count==1&&a.intents[0].value==UI_PROFILE_VALUE(UI_PFIELD_STEAM,GAME_STEAM_AUTO));
+          p->steam_mode=GAME_STEAM_AUTO;   /* the bridge applied it: the row is gone, "Język gry" takes its place */
+          assert(!app_shell_game_profile_shown(&model,APP_GP_STEAM)&&app_shell_game_profile_logical(&model,vis)==APP_GP_LANGUAGE);
+          unsigned held=0;for(unsigned i=0;i<150;++i){a=tick2(NAV_RIGHT,1);held+=a.intent_count;assert(n.view==NAV_GAME_PROFILE&&n.exit_choice==vis);}
+          assert(!held&&n.repeats>0);   /* repeats came, none acted */
+          a=press2(NAV_RIGHT);assert(a.intent_count==1&&a.intents[0].value==UI_PROFILE_VALUE(UI_PFIELD_LANGUAGE,0));   /* a new press does */
+          /* A held right on a row that stays keeps repeating (graphics). */
+          nav_focus(&n,app_shell_game_profile_visible(&model,APP_GP_GRAPHICS));tick2(0,1);held=0;
+          for(unsigned i=0;i<150;++i){a=tick2(NAV_RIGHT,1);held+=a.intent_count;}
+          assert(held>1);tick2(0,1);}
+         /* Review fix: square in the launch-arguments keyboard restores only where its hint shows (Steam, or arguments a check
+          * stored); for Epic/GOG with nothing stored it leaves the draft alone. */
+         for(unsigned g=PROVIDER_EPIC;g<=PROVIDER_GOG;++g){
+          p->appid=ids[g];strcpy(p->arguments,"-mine");p->args_auto=0;p->detected_arguments[0]=0;tick2(0,1);
+          assert(!app_shell_args_restorable(p));
+          nav_focus(&n,app_shell_game_profile_visible(&model,APP_GP_ARGUMENTS));press2(NAV_ACCEPT);assert(n.view==NAV_TEXT&&!strcmp(shell.text.draft,"-mine"));
+          press2(NAV_SQUARE);assert(n.view==NAV_TEXT&&!strcmp(shell.text.draft,"-mine"));
+          strcpy(p->detected_arguments,"-d");assert(app_shell_args_restorable(p));press2(NAV_SQUARE);assert(!strcmp(shell.text.draft,"-d"));
+          p->detected_arguments[0]=0;press2(NAV_BACK);assert(n.view==NAV_GAME_PROFILE);}
+         p->arguments[0]=0;
          p->appid=501;p->arguments[0]=0;p->args_auto=1;tick2(0,1);}
     }else if(scenario==76){
         /* Item 15: only an Epic account - no Steam account at all. Start checks the saved Steam session (no screen), the library,

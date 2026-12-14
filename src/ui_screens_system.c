@@ -1624,8 +1624,8 @@ void ui_scr_text(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overla
     /* 1.4.3: square restores what the launch check found - Steam's launch options, a local game's detected arguments; Epic and
      * GOG store none (they pass their own at launch), so no square hint there unless a check stored some */
     unsigned provider = app_shell_profile_provider(&in->model->profile);
-    unsigned square = !args ? 0u : provider == PROVIDER_STEAM ? kbd_text.steam :
-                      in->model->profile.detected_arguments[0] ? (unsigned)I18N_SYS_KEYBOARD_DETECTED : 0u;
+    unsigned square = !args || !app_shell_args_restorable(&in->model->profile) ? 0u : provider == PROVIDER_STEAM ? kbd_text.steam :
+                      (unsigned)I18N_SYS_KEYBOARD_DETECTED;   /* same condition as the action (app_shell) */
     keyboard_hints(c, in, pages[(e->page + 1u) % TEXT_PAGES], square, i18n_text(kbd_text.save));
 }
 
