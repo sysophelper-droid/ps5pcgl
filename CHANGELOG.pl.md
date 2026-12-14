@@ -2,6 +2,18 @@
 
 [English version](CHANGELOG.md)
 
+## 1.4.3 (niewydana)
+
+- Ekran Aktualizacje: zainstalowane gry Steam, Epic i GOG z aktualizacją, z rozmiarem pobierania („—”, gdy nieznany), Zaktualizuj zaznaczone / Zaktualizuj wszystkie i Sprawdź teraz; sprawdzanie przy starcie (z ograniczeniem częstotliwości) i na żądanie.
+- Serwer pobierania dla każdego dostawcy w Ustawieniach, z „Automatycznie (najszybszy)” mierzonym krótkimi pobraniami próbnymi i zapasowym serwerem, gdy wybrany zawiedzie.
+- Pamięć rozszerzona M.2 (`/mnt/ext1`) i rozszerzona USB (`/mnt/ext0`) jako miejsce instalacji, przenoszenia, gier lokalnych i ustawień wstępnych. Przeniesienie gry Epic lub GOG nie gubi już jej danych uruchamiania.
+- Instalatory offline: instalatory Inno Setup z folderu `gameinstall/` na USB instalują się jako gry lokalne (USB, pamięć wewnętrzna lub rozszerzona); cele uruchamiania `.bat`/`.cmd` działają dla wszystkich gier lokalnych.
+
+## 1.4.2 (2026-12-13)
+
+- Poprawka (zgłoszenie #1): gry nie zatrzymują się już na „Sprawdzanie gry i runtime'u” z komunikatem „Brak szablonu środowiska Windows dla tej wersji runtime” na konsolach, na których runtime pobrała aplikacja. Szablon prefiksu Wine jest teraz osobnym zasobem wydania runtime'u z przypiętą sumą SHA-256 (`ps5pcgl-template-0.2.0-ps5steam.36.zip`), który instaluje „Pobierz runtime”; bez niego runtime jest uznawany za niepełny.
+- Gdy runtime jest już pobrany, pobierany jest tylko szablon (ok. 131 MB), bez ponownego pobierania runtime'u i bez ponownego uruchamiania aplikacji. Ustawienia → Runtime i pytanie przy „Graj” pokazują rozmiar, który naprawdę trzeba pobrać.
+
 ## 1.4.1 (2026-12-13, wydanie wstępne)
 
 - Pierwsze codzienne wydanie wstępne na kanale testowym, opublikowane jako `PPSA99587-1.4.1-test.zip`; te same funkcje co 1.4.0.

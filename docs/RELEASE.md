@@ -77,3 +77,20 @@ adresów piszemy `$PS5_HOST` i `$LOG_HOST`.
    Stan 2026-12-13: tag, zip i notatki opublikowane (`v1.3.0` Latest, `v1.3.1` prerelease, `runtime-0.2.0-ps5steam.36`); `sce_sys/icon0.png` w zipie 1.3.0 to PNG 512×512, 12 893 B; opis repozytorium na GitHubie ustawiony
    (jedno zdanie: „Homebrew for a jailbroken PS5 that runs Windows PC games you own from Steam, Epic Games, GOG and local
    folders.”).
+
+## Wydanie runtime'u — lista kontrolna (od 1.4.2)
+
+Zgłoszenie #1: wydanie `runtime-0.2.0-ps5steam.36` nie miało szablonu prefiksu Wine, więc u użytkowników bez wgrania
+z Maca żadna gra nie startowała, a na konsoli autora (szablon wgrany przez `runtime_deploy.py`) wszystko działało. Przed
+publikacją wydania runtime'u albo aplikacji z nowym przypięciem:
+
+1. `python3 scripts/runtime_build.py publish` — folder wydania ma **6 zasobów**: zip runtime'u, zip szablonu
+   `ps5pcgl-template-<wersja>.zip`, `ps5steam-runtime.json`, `release.json`, `SHA256SUMS`, `SOURCES.txt`; `release.json`
+   i `src/runtime_pin_data.h` mają pola `template_*` ([RUNTIME_FETCH.md](RUNTIME_FETCH.md) §11).
+2. Sumy zasobów w `SHA256SUMS` = `release.json` = przypięcie aplikacji; po ponownym `publish` zip runtime'u już
+   opublikowanego wydania musi mieć tę samą sumę (aplikacje wydane wcześniej go przypinają).
+3. **Sprawdzenie od zera** (bez plików wgranych z komputera): `tests.test_runtime_fetch`
+   (`test_from_scratch_runtime_and_template_then_the_launch_finds_the_template` — pusty folder danych, pobranie runtime'u
+   i szablonu z lokalnego wydania, kontrola stanu, przygotowanie prefiksu z szablonu jak przy starcie gry) oraz na konsoli:
+   folder szablonu odsunięty (albo konsola bez wgrania z Maca) → „Graj” → pobranie → gra startuje.
+4. Po publikacji: lista zasobów wydania na GitHubie zgodna z punktem 1 (`gh release view runtime-<wersja>`).

@@ -4,7 +4,7 @@
 
 Stan: **zaimplementowane i sprawdzone na hoście 2026-12-13** (`src/release_fetch.c`, `src/runtime_fetch.c`, przypięcie
 `src/runtime_pin_data.h`, `scripts/runtime_build.py publish`; testy `tests/test_runtime_fetch.py` 28/28, ASan/UBSan, commit
-`93b17d6`). Na konsoli — niesprawdzone (RUNTIME_FETCH_VERIFICATION.md). Plan:
+`93b17d6`). Od 1.4.2 także szablon prefiksu Wine (§11; testy 35/35). Na konsoli — niesprawdzone (RUNTIME_FETCH_VERIFICATION.md). Plan:
 NIGHT_PLAN_2026-12-13.md etap 1a; tło: research/RUNTIME_PRIVATE.md,
 [RELEASE.md](RELEASE.md) („Przed pierwszym wydaniem”, poz. 3).
 
@@ -17,7 +17,9 @@ nie wgrywa runtime'u z Maca — aplikacja pobiera go sama z wydania GitHuba `run
 - bez tytułu `PPSA99995` i bez osobnego kafelka (runtime to tylko pliki na `/data`);
 - `pw.bin` **nie** jest w zipie runtime'u — jedzie w zipie aplikacji (`PPSA99587/pw.bin`, `native_app.py release`);
 - wersja i suma zipa są **przypięte w buildzie** aplikacji: aplikacja pobiera dokładnie ten jeden plik i niczego nie wybiera
-  z listy wydań.
+  z listy wydań;
+- od 1.4.2 drugim przypiętym zasobem tego samego wydania jest **szablon prefiksu Wine** (`ps5pcgl-template-<wersja>.zip`,
+  §11) — bez niego żadna gra nie startuje.
 
 W UI (opis ogólny; szczegóły integracji jeszcze się zmieniają): wiersz „Runtime” w Ustawieniach (stan, pobranie, naprawa),
 pytanie o pobranie przy „Graj”, gdy runtime'u brak, oraz ponowne uruchomienie aplikacji po instalacji runtime'u.
@@ -39,6 +41,12 @@ z `src/runtime_prospero.h`; inaczej zadanie kończy się `RUNTIME_FETCH_E_PIN`.
 | `RUNTIME_PIN_ENTRIES` | 2 487 wpisów zipa (wszystkie pliki) |
 | `RUNTIME_PIN_FILES` | 2 475 plików manifestu runtime'u |
 | `RUNTIME_PIN_UNPACKED` | 1 098 088 376 B po rozpakowaniu |
+| `RUNTIME_PIN_TEMPLATE_ZIP` | `ps5pcgl-template-0.2.0-ps5steam.36.zip` (od 1.4.2) |
+| `RUNTIME_PIN_TEMPLATE_ZIP_SIZE` | 136 936 308 B |
+| `RUNTIME_PIN_TEMPLATE_ZIP_SHA256` | `6238a36beac3b11aaefb7cf3fb316200751a090869087f6a8204fd5b15ce57c2` |
+| `RUNTIME_PIN_TEMPLATE_MANIFEST_SHA256` | `71b92061e345885a000f1d14743d02777b1cba089fd7a017fde09ddc12a2416b` (`template.json`, bajty jak w szablonie wgrywanym z Maca) |
+| `RUNTIME_PIN_TEMPLATE_ENTRIES` / `RUNTIME_PIN_TEMPLATE_FILES` | 1 933 wpisy zipa / 1 932 pliki z `template.json` |
+| `RUNTIME_PIN_TEMPLATE_UNPACKED` | 382 372 968 B po rozpakowaniu |
 
 Adres pobierania budowany w kodzie (`runtime_fetch_url_path`):
 `https://github.com/<owner>/<repo>/releases/download/runtime-<wersja>/<zip>` (`RELEASE_FETCH_OWNER` /
@@ -53,6 +61,10 @@ Korzeń runtime'u: `/data/ps5pcgamelauncher-runtime/` (rodzic `APP_PATH_RUNTIME_
 | --- | --- |
 | `pw-<wersja>/` | zainstalowany runtime (z manifestem `ps5steam-runtime.json`); inne `pw-*` zostają do wycofania |
 | `runtime/gbe/<tag>/` | gbe_fork z manifestem `gbe.json`; ponownie użyty tylko po pełnej kontroli |
+| `runtime/template/<wersja>/` | szablon prefiksu Wine z `template.json` (`APP_PATH_TEMPLATE`, stąd kopiowany prefiks każdej gry) |
+| `.download-template-<wersja>.zip(.part)` | pobieranie szablonu (jak zip runtime'u: wznawiane, usuwane po instalacji) |
+| `.old-template-<wersja>/` | poprzedni szablon podczas podmiany; usuwany po jej zakończeniu |
+| `.kept-template-<wersja>/` | szablon innej kompilacji (stan szablonu `OTHER`) zachowany przy zastąpieniu |
 | `.download-<wersja>.zip.part` | pobieranie w toku; zostaje po przerwaniu albo anulowaniu i jest wznawiane (Range) |
 | `.download-<wersja>.zip` | pobrany zip po kontroli sumy; usuwany po instalacji |
 | `.staging-<wersja>-<token><n>/` | rozpakowanie jednego zadania (nowa nazwa dla każdego zadania); zawsze usuwany, stare przy następnym zadaniu |
@@ -144,14 +156,17 @@ Flagi zadania: `RUNTIME_FETCH_REPAIR` (najpierw pełna kontrola, pobranie tylko 
 ## 7. Miejsce
 
 Potrzebne ponad rezerwę `APP_PATHS_CONSOLE_RESERVE` (60 GiB „wolnych” na `/data`) i margines 16 MiB: brakująca część zipa
-(do 374 019 138 B) + 1 098 088 376 B rozpakowania — razem ok. **1,37 GiB** (1 472 107 514 B) przy pierwszym pobraniu.
+(do 374 019 138 B) + 1 098 088 376 B rozpakowania — razem ok. 1,37 GiB (1 472 107 514 B) za sam runtime. Od 1.4.2 doliczany
+jest szablon (136 936 308 B + 382 372 968 B): pierwsze pobranie obu części to ok. **1,85 GiB** (1 991 416 790 B), sam szablon
+ok. **495 MiB** (519 309 276 B). Liczone są tylko części do pobrania.
 Podmiana to `rename` (bez dodatkowego miejsca). Przed rozpakowaniem miejsce jest sprawdzane ponownie.
 
 ## 8. Diagnostyka
 
 Zdarzenia `runtime.stage` / `runtime.failed`, kody 1000+ ([DIAGNOSTICS.md](DIAGNOSTICS.md), „Pobieranie runtime'u
 i aktualizacja aplikacji”): 1001–1008 etap, 1010–1013 stan (`error` = liczba złych plików), `runtime.failed` 1001–1008 =
-etap porażki z `error` = −kod. Bez ścieżek, nazw plików i adresów URL.
+etap porażki z `error` = −kod; od 1.4.2 także 1020–1023 = stan samego szablonu (`error` = liczba złych plików szablonu). Bez
+ścieżek, nazw plików i adresów URL.
 
 ## 9. Znane ograniczenia
 
@@ -167,13 +182,36 @@ etap porażki z `error` = −kod. Bez ścieżek, nazw plików i adresów URL.
 
 1. Pakiet in-title: `runtime_build.py package --in-title` (po zwykłym wydaniu runtime'u — skill `runtime-release`,
    [RUNTIME_BUILD.md](RUNTIME_BUILD.md)).
-2. `python3 scripts/runtime_build.py publish` → `dist/release/runtime-<wersja>/` (zip bez `pw.bin`, `ps5steam-runtime.json`,
-   `SHA256SUMS`, `SOURCES.txt`, `release.json`, `pw.bin` dla zipa aplikacji) i przypięcie `src/runtime_pin_data.h`.
-3. Wydanie GitHuba z tagiem `runtime-<wersja>` i **5 zasobami**: zip, `ps5steam-runtime.json`, `release.json`,
+2. `python3 scripts/runtime_build.py publish` → `dist/release/runtime-<wersja>/` (zip bez `pw.bin`, zip szablonu
+   `ps5pcgl-template-<wersja>.zip`, `ps5steam-runtime.json`, `SHA256SUMS`, `SOURCES.txt`, `release.json`, `pw.bin` dla zipa
+   aplikacji) i przypięcie `src/runtime_pin_data.h`. Szablon bierze z `.toolchain/runtime/template-build/` (albo
+   `--template`), sprawdzony wobec `SHA256SUMS` tego folderu i zamka.
+3. Wydanie GitHuba z tagiem `runtime-<wersja>` i **6 zasobami**: zip, zip szablonu, `ps5steam-runtime.json`, `release.json`,
    `SHA256SUMS`, `SOURCES.txt` (`pw.bin` nie jest zasobem runtime'u). Sumy zasobów muszą się zgadzać z `release.json`.
 4. Build aplikacji z nowym przypięciem (`PS5PCGL_PRIVATE_RUNTIME_VERSION` = nowa wersja) i `native_app.py release` (bierze
    `pw.bin` z `dist/release/runtime-<wersja>/`) → wydanie aplikacji ([APP_UPDATE.md](APP_UPDATE.md) §8). Aplikacja zawsze
    pobiera tylko runtime przypięty w swoim buildzie.
 
-Stan `.36` (2026-12-13): wersja robocza wydania `runtime-0.2.0-ps5steam.36` z 5 zasobami (sumy = przypięcie), do
-opublikowania razem z wydaniem aplikacji.
+Stan `.36` (2026-12-13): wydanie `runtime-0.2.0-ps5steam.36` opublikowane z 5 zasobami — **bez szablonu** (zgłoszenie #1).
+Hotfix 1.4.2: do tego samego wydania dochodzi zasób `ps5pcgl-template-0.2.0-ps5steam.36.zip` oraz nowe `SHA256SUMS`
+i `release.json`; zip runtime'u i jego suma bez zmian (przypina je też 1.4.0).
+
+## 11. Szablon prefiksu (1.4.2)
+
+Zgłoszenie #1 (1.4.0 z ProsperoStore, FW 13.60, runtime `.36`): każda gra kończyła się na „Sprawdzanie gry i runtime'u —
+błąd” z powodem „Brak szablonu środowiska Windows dla tej wersji runtime'u”, a ponowne pobranie runtime'u nie pomagało.
+Przyczyna: uruchomienie gry kopiuje prefiks z `APP_PATH_TEMPLATE` = `<runtime>/runtime/template/<wersja>/`
+(`src/game_launch.c`, etap 7), ale wydanie runtime'u zawierało tylko `pw-<wersja>/` i `runtime/gbe/<tag>/`, a
+`runtime_fetch.c` nie instalował szablonu. Na konsoli autora działało, bo szablon wgrał `runtime_deploy.py` z Maca.
+
+| Element | Zachowanie od 1.4.2 |
+| --- | --- |
+| Zasób | `ps5pcgl-template-<wersja>.zip`: wpisy `runtime/template/<wersja>/…` i `template.json` (bajty bez zmian), powtarzalny (`rm.write_zip`) |
+| Przypięcie | nazwa, rozmiar, SHA-256 zipa, SHA-256 `template.json`, liczba wpisów i plików, rozmiar po rozpakowaniu |
+| Stan | runtime jest niepełny bez szablonu: `state` = `CORRUPT`, gdy `pw` i gbe są dobre, a szablon nie (`template_state`: `MISSING` / `CORRUPT` / `OTHER`) |
+| Kontrola zainstalowanego | szybka: suma `template.json`, obecność i rozmiar plików; pełna: + SHA-256 każdego pliku (pliki spoza listy nie są błędem) |
+| Zadanie | pobiera tylko brakujące części: przy dobrym `pw-<wersja>` sam szablon (bez ponownego pobrania 357 MB i bez restartu aplikacji; powiadomienie „Runtime gotowy — możesz uruchomić grę”) |
+| Instalacja | wznawiane pobieranie, SHA-256 wobec przypięcia, rozpakowanie do tego samego staging (reguły `release_fetch_unzip`), pełny spis (nic poza listą), `rename` na miejsce; foldery `0777` jak runtime |
+| Rozmiar w UI | Ustawienia > Runtime i pytanie przy „Graj” pokazują to, co faktycznie trzeba pobrać (`runtime_fetch_needed`) |
+| Gra bez szablonu | błąd „Pliki środowiska gier są niekompletne lub uszkodzone” z pozycją „Pobierz runtime”; zadanie pobiera szablon, po nim „Spróbuj ponownie” uruchamia grę |
+

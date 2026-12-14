@@ -1199,6 +1199,7 @@ enum {
     I18N_RUNTIME_FETCH_ITEM_REPAIR,   /* runtime.fetch.item.repair */
     I18N_RUNTIME_FETCH_NOTICE_FAILED,   /* runtime.fetch.notice.failed */
     I18N_RUNTIME_FETCH_NOTICE_INSTALLED,   /* runtime.fetch.notice.installed */
+    I18N_RUNTIME_FETCH_NOTICE_READY,   /* runtime.fetch.notice.ready */
     I18N_RUNTIME_FETCH_ROW,   /* runtime.fetch.row */
     I18N_RUNTIME_FETCH_VALUE_CANCELLED,   /* runtime.fetch.value.cancelled */
     I18N_RUNTIME_FETCH_VALUE_CHECKING,   /* runtime.fetch.value.checking */

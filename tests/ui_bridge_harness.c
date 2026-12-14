@@ -1862,8 +1862,13 @@ static int system_jobs(void)
     CHECK(ui_bridge_intent(b, &rt, clock_ms) == 0 && ui_bridge_model(b)->notice == UI_NOTICE_STARTED &&
           ui_bridge_model(b)->system.rt_state == UI_RTF_RUNNING, 5013);
     m = frame_sync(b, 0, 12, 0, 0);
-    sys_fake.busy = 0; sys_fake.rt_state = UI_RTF_OK; m = frame_sync(b, 0, 12, 0, 0);
+    sys_fake.busy = 0; sys_fake.rt_state = UI_RTF_OK; sys_fake.restart_pending = UI_RESTART_RUNTIME; m = frame_sync(b, 0, 12, 0, 0);
     CHECK(m->notice == UI_NOTICE_RUNTIME_INSTALLED, 5014);
+    sys_fake.restart_pending = 0;
+    /* 1.4.2: only the template was added (no restart pending): "Runtime ready", games may start at once. */
+    CHECK(ui_bridge_intent(b, &rt, clock_ms) == 0, 50140);
+    sys_fake.busy = 0; sys_fake.rt_state = UI_RTF_OK; m = frame_sync(b, 0, 12, 0, 0);
+    CHECK(m->notice == UI_NOTICE_RUNTIME_READY, 50141);
     CHECK(ui_bridge_intent(b, &rt, clock_ms) == 0, 5015);
     sys_fake.busy = 0; sys_fake.rt_state = UI_RTF_FAILED; m = frame_sync(b, 0, 12, 0, 0);
     CHECK(m->notice == UI_NOTICE_RUNTIME_FAILED, 5016);

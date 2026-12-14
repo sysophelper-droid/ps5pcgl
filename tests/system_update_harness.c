@@ -16,7 +16,8 @@
 #define CHECK(cond, code) do { if (!(cond)) { fprintf(stderr, "check failed line %d: %s\n", __LINE__, #cond); return code; } } while (0)
 
 /* ---- fakes ---- */
-static const RuntimeFetchPin pin = {"0.2.0-ps5steam.36", "z.zip", "", "", "", "", 374019138ull, 1098088376ull, 2487u, 2475u};
+static const RuntimeFetchPin pin = {"0.2.0-ps5steam.36", "z.zip", "", "", "", "", 374019138ull, 1098088376ull, 2487u, 2475u,
+                                   "t.zip", "", "", 136936308ull, 382372968ull, 1933u, 1932u};
 const RuntimeFetchPin *runtime_fetch_pin(void) { return &pin; }
 static int status_rc = RUNTIME_FETCH_STATE_MISSING; static atomic_int status_gate;
 int runtime_fetch_status(unsigned mode, RuntimeFetchStatus *out)
@@ -25,6 +26,10 @@ int runtime_fetch_status(unsigned mode, RuntimeFetchStatus *out)
     while (atomic_load(&status_gate)) usleep(1000);   /* the recovery writes: never detached */
     return status_rc;
 }
+/* 1.4.2: what a job would fetch (the template alone when only it is missing). */
+static uint64_t need_zip = 374019138ull, need_unpacked = 1098088376ull;
+void runtime_fetch_needed(uint64_t *download, uint64_t *unpacked) { *download = need_zip; *unpacked = need_unpacked; }
+static unsigned run_parts;
 static atomic_int gate;                 /* 1: the fake job waits until released (or cancelled while it may be) */
 static int run_rc, run_http, run_calls, run_downloaded = 1, run_stage = RUNTIME_FETCH_STAGE_DOWNLOAD, run_deaf; static unsigned run_flags;
 /* Like runtime_fetch_run: cancel honoured before the commit; the STAGE_COMMIT callback, then one read of the flag (the
@@ -43,7 +48,7 @@ int runtime_fetch_run(const RuntimeFetchJob *job, RuntimeFetchReport *report)
         if (atomic_load(job->cancel)) { report->stage = RUNTIME_FETCH_STAGE_COMMIT; return RELEASE_FETCH_E_CANCELLED; }
     }
     report->stage = run_rc ? RUNTIME_FETCH_STAGE_COMMIT : RUNTIME_FETCH_STAGE_DONE; report->error = run_rc; report->http_status = run_http;
-    report->downloaded = run_downloaded;
+    report->downloaded = run_downloaded; report->parts = run_rc ? 0u : run_parts;
     return run_rc;
 }
 static int check_rc; static AppUpdateInfo check_info; static int check_calls, check_channel, check_force; static atomic_int check_gate;
@@ -146,6 +151,15 @@ int main(void)
     /* a repair that found nothing to download: no new restart reason */
     run_downloaded = 0; CHECK(system_update_command(UI_SYS_CMD_REPAIR) == 0, 25); s = wait_idle(); run_downloaded = 1;
     CHECK(s.rt_state == UI_RTF_OK && s.restart_seq == 1 && run_flags == RUNTIME_FETCH_REPAIR, 26);
+    /* 1.4.2: only the template was missing: the sizes shown are the template's, and installing it alone asks no restart */
+    need_zip = 136936308ull; need_unpacked = 382372968ull; status_rc = RUNTIME_FETCH_STATE_CORRUPT;
+    CHECK(system_update_command(UI_SYS_CMD_RUNTIME_STATUS) == 0, 260); s = wait_idle();
+    CHECK(s.rt_state == UI_RTF_CORRUPT && s.rt_zip == 136936308ull && s.rt_unpacked == 382372968ull, 261);
+    need_zip = 374019138ull + 136936308ull; need_unpacked = 1098088376ull + 382372968ull; run_parts = RUNTIME_FETCH_PART_TEMPLATE;
+    CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 262); s = wait_idle();
+    CHECK(s.rt_state == UI_RTF_OK && s.restart_seq == 1 && s.rt_zip == 374019138ull + 136936308ull, 263);
+    run_parts = RUNTIME_FETCH_PART_RUNTIME | RUNTIME_FETCH_PART_TEMPLATE; status_rc = RUNTIME_FETCH_STATE_MISSING;
+    need_zip = 374019138ull; need_unpacked = 1098088376ull;
     /* handshake 1: the commit point passed -> cancel refused (EPERM), the job finishes */
     atomic_store(&gate, 1); run_stage = RUNTIME_FETCH_STAGE_COMMIT;
     CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 27);

@@ -1873,6 +1873,13 @@ def pin_header(info: dict) -> str:
             f"#define RUNTIME_PIN_ENTRIES {info['entries']}u\n"
             f"#define RUNTIME_PIN_FILES {info['files']}u\n"
             f"#define RUNTIME_PIN_UNPACKED {info['unpacked']}ull\n"
+            f"#define RUNTIME_PIN_TEMPLATE_ZIP \"{info['template_zip']}\"\n"
+            f"#define RUNTIME_PIN_TEMPLATE_ZIP_SIZE {info['template_zip_size']}ull\n"
+            f"#define RUNTIME_PIN_TEMPLATE_ZIP_SHA256 \"{info['template_zip_sha256']}\"\n"
+            f"#define RUNTIME_PIN_TEMPLATE_MANIFEST_SHA256 \"{info['template_manifest_sha256']}\"\n"
+            f"#define RUNTIME_PIN_TEMPLATE_ENTRIES {info['template_entries']}u\n"
+            f"#define RUNTIME_PIN_TEMPLATE_FILES {info['template_files']}u\n"
+            f"#define RUNTIME_PIN_TEMPLATE_UNPACKED {info['template_unpacked']}ull\n"
             "#endif\n")
 
 
@@ -1886,10 +1893,97 @@ def safe_component(value, what: str) -> str:
     return value
 
 
-def publish_release(package_dir: Path, out_root: Path, pw: dict, pin: Path | None) -> dict:
+TEMPLATE_MANIFEST = "template.json"
+
+
+def template_asset(version: str) -> str:
+    return f"ps5pcgl-template-{version}.zip"
+
+
+def template_source(package: dict, pw: dict, folder: Path | None = None) -> Path:
+    """The prefix template zip of the package's runtime (runtime_build.py template / template-retag / template-overlay:
+    .toolchain/runtime/template-build/ps5steam-template-<template_version>.zip), checked against template-build/SHA256SUMS
+    and, when the lock names one, its pinned digest (build.template.zip_sha256)."""
+    version = package.get("template_version")
+    if not isinstance(version, str) or not rm.version_ok(version):
+        raise BuildError("package.json names no template_version")
+    folder = folder or OUT / "template-build"
+    source = folder / f"ps5steam-template-{version}.zip"
+    if not source.is_file():
+        raise BuildError(f"{source.name} not found in {folder}: build it (runtime_build.py template / template-overlay)")
+    digest = rm.sha256_file(source)
+    sums = folder / "SHA256SUMS"
+    listed = {}
+    if sums.is_file():
+        for line in sums.read_text().splitlines():
+            if len(line.split()) == 2:
+                listed[line.split()[1]] = line.split()[0]
+    if listed.get(source.name) != digest:
+        raise BuildError(f"{source.name} does not match template-build/SHA256SUMS")
+    pinned = (pw or {}).get("build", {}).get("template", {}).get("zip_sha256")
+    if pinned and (pw or {}).get("fork", {}).get("runtime_version") == package.get("version") and pinned != digest:
+        raise BuildError(f"{source.name} is not the template pinned in the lock ({pinned})")
+    return source
+
+
+def publish_template(source_zip: Path, out: Path, version: str) -> dict:
+    """The template asset of a runtime release (1.4.2, GitHub issue #1: the app could not launch games without it). Every
+    file of ps5steam/runtime/template/<version>/ (or ps5pcgamelauncher/...) moved under runtime/template/<version>/ - the
+    folder the app installs it to below its runtime root (APP_PATH_TEMPLATE) - checked against template.json, whose bytes
+    are kept (the app pins its digest: a template deployed from a Mac with the same file passes too). Reproducible
+    (rm.write_zip)."""
+    target = f"runtime/template/{version}/"
+    with tempfile.TemporaryDirectory(dir=out) as scratch, zipfile.ZipFile(source_zip) as archive:
+        infos = [i for i in archive.infolist() if not i.is_dir()]
+        bases = [f"{root}runtime/template/{version}/" for root in ("ps5steam/", "ps5pcgamelauncher/")]
+        base = next((b for b in bases if b + TEMPLATE_MANIFEST in {i.filename for i in infos}), None)
+        if base is None:
+            raise BuildError(f"{source_zip.name} holds no template of {version} (retag it first: template-retag)")
+        names = {i.filename: i for i in infos}
+        if len(names) != len(infos) or not all(n.startswith(base) for n in names):
+            raise BuildError(f"{source_zip.name}: members outside {base} or duplicated")
+        raw = archive.read(base + TEMPLATE_MANIFEST)
+        doc = json.loads(raw)
+        if doc.get("version") != version or doc.get("kind") != "wine-prefix-template" or rm.check_document(doc):
+            raise BuildError(f"{source_zip.name}: template.json is not a valid template of {version}")
+        listed = {base + f["path"]: f for f in doc["files"]}
+        if len(listed) != len(doc["files"]) or set(listed) | {base + TEMPLATE_MANIFEST} != set(names):
+            raise BuildError(f"{source_zip.name}: members and template.json differ")
+        members = []
+        for name, entry in sorted(listed.items()):
+            info = names[name]
+            if (info.external_attr >> 16) & 0o170000 not in (0, stat.S_IFREG):
+                raise BuildError(f"template member {name!r} is not a regular file")
+            rel = target + entry["path"]
+            why = rm.zip_name_problem(rel)
+            if why:
+                raise BuildError(f"template member {rel!r}: {why}")
+            path = Path(scratch) / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(info) as source, path.open("wb") as handle:
+                shutil.copyfileobj(source, handle, 1 << 20)
+            if path.stat().st_size != entry["size"] or rm.sha256_file(path) != entry["sha256"]:
+                raise BuildError(f"{name} does not match template.json")
+            members.append((rel, path, 0o755 if entry.get("exec") else 0o644))
+        manifest = Path(scratch) / target / TEMPLATE_MANIFEST
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_bytes(raw)
+        members.append((target + TEMPLATE_MANIFEST, manifest, 0o644))
+        asset = template_asset(version)
+        digest = rm.write_zip(out / asset, members)
+        return {"template_zip": asset, "template_zip_size": (out / asset).stat().st_size, "template_zip_sha256": digest,
+                "template_manifest_sha256": hashlib.sha256(raw).hexdigest(), "template_entries": len(members),
+                "template_files": len(doc["files"]), "template_unpacked": sum(p.stat().st_size for _, p, _ in members),
+                "template_url": f"https://github.com/{RELEASE_REPOSITORY}/releases/download/{release_tag(version)}/{asset}",
+                "template_source_sha256": rm.sha256_file(source_zip)}
+
+
+def publish_release(package_dir: Path, out_root: Path, pw: dict, pin: Path | None, template_zip: Path | None = None) -> dict:
     """The release folder of an in-title package (runtime_build.py package --in-title). The zip keeps the package's
     layout (pw-<version>/, runtime/gbe/<tag>/) without pw.bin; the manifest inside loses pw.bin's entry so the app's
-    check of the folder (runtime_check, runtime_fetch) passes without it. Returns release.json's content."""
+    check of the folder (runtime_check, runtime_fetch) passes without it. Since 1.4.2 the release also carries the prefix
+    template as its own asset (publish_template; template_zip None: the package's template from template-build).
+    Returns release.json's content."""
     package = json.loads((package_dir / "package.json").read_text())
     version, host = package.get("version"), package.get("host_dir")
     if package.get("layout") != "in-title" or host != f"pw-{version}" or not rm.version_ok(version):
@@ -1900,6 +1994,7 @@ def publish_release(package_dir: Path, out_root: Path, pw: dict, pin: Path | Non
     source_zip = package_dir / package["zip"]
     if rm.sha256_file(source_zip) != package["zip_sha256"]:
         raise BuildError(f"{source_zip.name} is not the package's {package['zip_sha256']}")
+    template_zip = template_zip or template_source(package, pw)
     gbe_base = package["gbe"]["dir"].strip("/")
     if gbe_base != f"runtime/gbe/{package['gbe']['tag']}":
         raise BuildError("unexpected gbe folder in package.json")
@@ -1908,7 +2003,7 @@ def publish_release(package_dir: Path, out_root: Path, pw: dict, pin: Path | Non
     final = out_root / release_tag(version)
     out = Path(tempfile.mkdtemp(prefix=f".{release_tag(version)}-", dir=out_root))
     try:
-        info = publish_build(package, package_dir, source_zip, out, pw, version, host, gbe_base)
+        info = publish_build(package, package_dir, source_zip, out, pw, version, host, gbe_base, template_zip)
         publish_check(out, info, version, host)
         if final.exists():
             old = Path(tempfile.mkdtemp(prefix=f".old-{release_tag(version)}-", dir=out_root))
@@ -1942,10 +2037,22 @@ def publish_check(out: Path, info: dict, version: str, host: str) -> None:
             raise BuildError("the written zip fails its CRC check")
     if rm.sha256_file(out / HOST_NAME) != info["pw_bin_sha256"]:
         raise BuildError("pw.bin is not the file of the package's manifest")
+    asset = out / info["template_zip"]
+    if rm.sha256_file(asset) != info["template_zip_sha256"] or asset.stat().st_size != info["template_zip_size"]:
+        raise BuildError("the written template zip is not the one described")
+    with zipfile.ZipFile(asset) as z:
+        names = z.namelist()
+        prefix = f"runtime/template/{version}/"
+        if len(names) != info["template_entries"] or len(set(names)) != len(names) or not all(n.startswith(prefix) for n in names):
+            raise BuildError("the written template zip has other entries than planned")
+        if hashlib.sha256(z.read(prefix + TEMPLATE_MANIFEST)).hexdigest() != info["template_manifest_sha256"]:
+            raise BuildError("the template zip's template.json is not the pinned one")
+        if z.testzip() is not None:
+            raise BuildError("the written template zip fails its CRC check")
 
 
 def publish_build(package: dict, package_dir: Path, source_zip: Path, out: Path, pw: dict, version: str, host: str,
-                  gbe_base: str) -> dict:
+                  gbe_base: str, template_zip: Path) -> dict:
     manifest_name, host_name = f"{host}/{RUNTIME_MANIFEST}", f"{host}/{HOST_NAME}"
     with tempfile.TemporaryDirectory(dir=out) as scratch, zipfile.ZipFile(source_zip) as archive:
         members, doc, host_digest, sources = [], None, None, ""
@@ -2025,8 +2132,10 @@ def publish_build(package: dict, package_dir: Path, source_zip: Path, out: Path,
                 "unpacked": sum(path.stat().st_size for _, path, _ in members),
                 "pw_bin_sha256": host_digest, "pw_bin": HOST_NAME, "source_package_sha256": package["zip_sha256"]}
         (out / "SOURCES.txt").write_text(sources_text(pw, doc, sources))
+    info.update(publish_template(template_zip, out, version))
     rm.write_text_atomic(out / "release.json", json.dumps(info, indent=2) + "\n")
-    sums = {zip_name: digest, RUNTIME_MANIFEST: info["manifest_sha256"], "SOURCES.txt": rm.sha256_file(out / "SOURCES.txt")}
+    sums = {zip_name: digest, RUNTIME_MANIFEST: info["manifest_sha256"], "SOURCES.txt": rm.sha256_file(out / "SOURCES.txt"),
+            info["template_zip"]: info["template_zip_sha256"]}
     (out / "SHA256SUMS").write_text("".join(f"{v}  {k}\n" for k, v in sums.items()))
     return info
 
@@ -2036,9 +2145,12 @@ def publish_cmd(args) -> int:
     pw = json.loads(lock.read_text()) if lock.is_file() else {}
     version = args.version or pw.get("fork", {}).get("runtime_version")
     package_dir = Path(args.package) if args.package else OUT / "package" / f"{version}-in-title"
-    info = publish_release(package_dir, Path(args.out), pw, None if args.no_pin else Path(args.pin))
+    info = publish_release(package_dir, Path(args.out), pw, None if args.no_pin else Path(args.pin),
+                           Path(args.template) if args.template else None)
     say(f"release {info['tag']}: {info['zip']} {info['zip_size']} B sha256 {info['zip_sha256']} "
-        f"({info['entries']} entries, manifest {info['manifest_sha256']}); pw.bin {info['pw_bin_sha256']}")
+        f"({info['entries']} entries, manifest {info['manifest_sha256']}); pw.bin {info['pw_bin_sha256']}; "
+        f"{info['template_zip']} {info['template_zip_size']} B sha256 {info['template_zip_sha256']} "
+        f"({info['template_entries']} entries, template.json {info['template_manifest_sha256']})")
     return 0
 
 
@@ -2108,6 +2220,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", default=str(RELEASE_DIR), help="release root (default dist/release)")
     p.add_argument("--pin", default=str(PIN_HEADER), help="pin header for the app (default src/runtime_pin_data.h)")
     p.add_argument("--no-pin", action="store_true", help="write no pin header")
+    p.add_argument("--template", help="prefix template zip (default .toolchain/runtime/template-build/"
+                                      "ps5steam-template-<package template_version>.zip)")
     p.add_argument("--lock", default=str(PW_LOCK), help=argparse.SUPPRESS)
     p.set_defaults(func=publish_cmd)
     p = sub.add_parser("bump", help="start the next runtime release in the lock")

@@ -39,6 +39,9 @@ VERSION = "0.2.0-ps5steam.36"           # PS5PCGL_PRIVATE_RUNTIME_VERSION: runti
 GBE = "release-2026_09_27"
 ASSET = f"/sysophelper-droid/ps5pcgl/releases/download/runtime-{VERSION}/ps5pcgl-runtime-{VERSION}.zip"
 CDN = "/github-production-release-asset/1/runtime.zip?sig=x"
+TEMPLATE_ASSET = f"/sysophelper-droid/ps5pcgl/releases/download/runtime-{VERSION}/ps5pcgl-template-{VERSION}.zip"
+TEMPLATE_CDN = "/github-production-release-asset/1/template.zip?sig=y"
+TEMPLATE = f"runtime/template/{VERSION}"     # under the runtime root: APP_PATH_TEMPLATE of the version
 
 
 def sha(data: bytes) -> str:
@@ -171,6 +174,35 @@ def synthetic_package(folder: Path, *, pw_bin=b'\x7fELF host', extra=None, bad_p
     return package
 
 
+def synthetic_template(folder: Path, *, extra_member=None, version=VERSION) -> Path:
+    """A prefix template zip as runtime_build.py template lays it out (ps5steam/runtime/template/<version>/, template.json
+    listing every file), small."""
+    base = f"ps5steam/runtime/template/{version}/"
+    files = {"dosdevices/.pw-symlinks": b"c: ../drive_c\nz: /\n", "system.reg": b"WINE REGISTRY Version 2\n" + blob(4000, 'sys'),
+             "user.reg": b"WINE REGISTRY Version 2\n", "userdef.reg": b"WINE REGISTRY Version 2\n",
+             "drive_c/windows/system32/kernel32.dll": blob(60000, 'tk32'), "drive_c/windows/win.ini": b"[windows]\n",
+             "drive_c/Program Files (x86)/Common Files/a b.dll": blob(3000, 'ab'),
+             "drive_c/users/prospero/Documents/.ps5steam-keep": b""}
+    stage = folder / "tstage"; members = []
+    for rel, data in files.items():
+        p = stage / base / rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(data)
+        members.append((base + rel, p, 0o644))
+    entries = [{"exec": False, "path": rel, "sha256": sha(data), "size": len(data)} for rel, data in sorted(files.items())]
+    doc = rm.document(version, entries, dirs=["drive_c/ProgramData", "drive_c/users/Public"],
+                      extra={"kind": "wine-prefix-template", "windows_user": "prospero", "bytes": sum(map(len, files.values()))})
+    manifest = stage / base / "template.json"; manifest.write_text(rm.dumps(doc))
+    members.append((base + "template.json", manifest, 0o644))
+    if extra_member:
+        p = stage / "extra"; p.write_bytes(b"x"); members.append((extra_member, p, 0o644))
+    out = folder / f"ps5steam-template-{version}.zip"; folder.mkdir(parents=True, exist_ok=True)
+    rm.write_zip(out, members)
+    return out
+
+
+def publish(package: Path, out: Path, pin=None, template=None) -> dict:
+    return rb.publish_release(package, out, LOCK, pin, template or synthetic_template(package.parent / "template"))
+
+
 LOCK = {"repository": "https://github.com/mpereiraesaa/prospero-win", "license": "LGPL-2.1-or-later", "tag": "v0.2.0",
         "revision": "644e32e", "release": {"url": "https://example.invalid/r.zip", "sha256": "1" * 64},
         "wine_ps5": {"upstream_root": "/home/user/private", "wine_series": {"patches": 3, "sha256": "2" * 64},
@@ -191,9 +223,10 @@ class RuntimeFetchTests(unittest.TestCase):
                         str(ROOT / 'tests/runtime_fetch_harness.c'), *[str(ROOT / 'src' / f) for f in SOURCES], str(archive),
                         '-o', str(cls.exe)], check=True)
         # One published synthetic release shared by the fetch tests.
-        cls.release = rb.publish_release(synthetic_package(work / 'pkg'), work / 'release', LOCK, work / 'pin.h')
+        cls.release = publish(synthetic_package(work / 'pkg'), work / 'release', work / 'pin.h')
         cls.release_dir = work / 'release' / f"runtime-{VERSION}"
         cls.zip_bytes = (cls.release_dir / cls.release['zip']).read_bytes()
+        cls.template_bytes = (cls.release_dir / cls.release['template_zip']).read_bytes()
 
     @classmethod
     def tearDownClass(cls):
@@ -216,10 +249,13 @@ class RuntimeFetchTests(unittest.TestCase):
         return lines[0]
 
     # ---- release_fetch_get / download ----------------------------------------------------------
-    def asset_server(self, body, **opts):
+    def asset_server(self, body, template=None, **opts):
         s = self.server()
         s.routes[ASSET] = dict(kind='redirect', to=f"https://release-assets.githubusercontent.com{CDN}")
         s.routes[CDN] = dict(kind='data', body=body, **opts)
+        if template is not None:
+            s.routes[TEMPLATE_ASSET] = dict(kind='redirect', to=f"https://release-assets.githubusercontent.com{TEMPLATE_CDN}")
+            s.routes[TEMPLATE_CDN] = dict(kind='data', body=template)
         return s
 
     def download(self, s, body_sha, size, dest=None, host='github.com', path=ASSET, env=None):
@@ -514,11 +550,13 @@ class RuntimeFetchTests(unittest.TestCase):
         info = {**self.release, **override}
         p = self.work / f'pin{len(list(self.work.glob("pin*")))}.txt'
         p.write_text(''.join(f'{k}={info[k]}\n' for k in ('version', 'zip', 'zip_sha256', 'manifest_sha256', 'gbe', 'gbe_sha256',
-                                                          'zip_size', 'unpacked', 'entries', 'files')))
+                                                          'zip_size', 'unpacked', 'entries', 'files', 'template_zip',
+                                                          'template_zip_sha256', 'template_manifest_sha256', 'template_zip_size',
+                                                          'template_unpacked', 'template_entries', 'template_files') if k in info))
         return p
 
-    def release_server(self, **opts):
-        return self.asset_server(self.zip_bytes, **opts)
+    def release_server(self, template=None, **opts):
+        return self.asset_server(self.zip_bytes, template=self.template_bytes if template is None else template, **opts)
 
     def fetch(self, s, pin=None, flags=0, env=None):
         return self.run_h('fetch', '127.0.0.1', s.port, self.data, pin or self.pin_file(), flags, env=env)
@@ -550,7 +588,7 @@ class RuntimeFetchTests(unittest.TestCase):
         r = self.fetch(s)
         self.assertEqual((r['rc'], r['stage'], r['downloaded']), (0, STAGE['DONE'], 1), r)
         self.assertEqual(r['stages'], [1, 2, 3, 4, 5, 6, 7, 8]); self.assertEqual(r['before']['state'], MISSING)
-        self.assertEqual(r['url'], ASSET); self.assertEqual(r['extracted'], self.release['entries'])
+        self.assertEqual(r['url'], ASSET); self.assertEqual(r['extracted'], self.release['entries'] + self.release['template_entries'])
         pw = self.runtime / f'pw-{VERSION}'
         self.assertFalse((pw / 'pw.bin').exists())
         self.assertEqual(stat.S_IMODE((pw / 'win/wine/lib/wine/x86_64-unix/ntdll.prx').stat().st_mode), 0o755)
@@ -659,7 +697,7 @@ class RuntimeFetchTests(unittest.TestCase):
         self.assertEqual((r['rc'], r['stage']), (E['SPACE'], STAGE['SPACE']))
         r = self.fetch(s, env={'RF_CANCEL_AFTER': '1000000004'})            # cancelled as the extract starts
         self.assertEqual((r['rc'], r['stage']), (E['CANCELLED'], STAGE['EXTRACT']))
-        self.assertEqual(sorted(x.name for x in self.runtime.iterdir()), [f'.download-{VERSION}.zip'])
+        self.assertEqual(sorted(x.name for x in self.runtime.iterdir()), [f'.download-{VERSION}.zip', f'.download-template-{VERSION}.zip'])
         n = len(s.requests); r = self.fetch(s)                              # the kept zip is checked, not downloaded again
         self.assertEqual(r['rc'], 0); self.assertEqual(len(s.requests), n)
         # Cancel mid-download: the part stays and the next run asks for the rest only.
@@ -670,6 +708,174 @@ class RuntimeFetchTests(unittest.TestCase):
         r = self.fetch(s); self.assertEqual(r['rc'], 0)
         self.assertEqual([x[2] for x in s.requests if x[0] == CDN][0], f'bytes={len(big) // 3}-')
         self.assertFalse(part.exists())
+
+    # ---- 1.4.2 (GitHub issue #1): the prefix template is part of the runtime --------------------------------------------
+    def prefix(self, pin=None):
+        return self.run_h('prefix', self.data, pin or self.pin_file(), self.work / 'prefixes' / 'steam-10')
+
+    def template_requests(self, s):
+        return [x for x in s.requests if x[0] in (TEMPLATE_ASSET, TEMPLATE_CDN)], [x for x in s.requests if x[0] in (ASSET, CDN)]
+
+    def test_from_scratch_runtime_and_template_then_the_launch_finds_the_template(self):
+        # An empty data folder, nothing deployed from a computer: what a ProsperoStore user has.
+        info = self.release
+        st = self.status()
+        self.assertEqual((st['state'], st['runtime_state'], st['template_state']), (MISSING, MISSING, MISSING), st)
+        self.assertEqual((st['need_download'], st['need_unpacked']),
+                         (info['zip_size'] + info['template_zip_size'], info['unpacked'] + info['template_unpacked']))
+        self.assertEqual(self.prefix()['found'], 0)                       # what the issue showed: no template, no game
+        s = self.release_server()
+        r = self.fetch(s)
+        self.assertEqual((r['rc'], r['parts'], r['stages']), (0, 3, [1, 2, 3, 4, 5, 6, 7, 8]), r)
+        self.assertEqual(r['template_url'], TEMPLATE_ASSET)
+        self.assertEqual(r['progress_last'][1], info['unpacked'] + info['template_unpacked'])   # one span for both parts
+        tmpl = self.runtime / TEMPLATE
+        self.assertEqual((tmpl / 'template.json').read_bytes(),
+                         zipfile.ZipFile(self.release_dir / info['template_zip']).read(f'{TEMPLATE}/template.json'))
+        self.assertTrue((tmpl / 'drive_c/Program Files (x86)/Common Files/a b.dll').is_file())
+        self.assertEqual(stat.S_IMODE(tmpl.stat().st_mode), 0o777)       # the runtime folders' mode (0777 decision)
+        self.assertEqual(stat.S_IMODE((tmpl / 'drive_c').stat().st_mode), 0o777)
+        self.assertEqual(sorted(x.name for x in self.runtime.iterdir()), [f'pw-{VERSION}', 'runtime'])
+        self.assertEqual(sorted(x.name for x in (self.runtime / 'runtime').iterdir()), ['gbe', 'template'])
+        for mode in (0, 1):
+            st = self.status(mode)
+            self.assertEqual((st['state'], st['template_state'], st['template_files'], st['template_bad']),
+                             (OK, OK, info['template_files'], 0), st)
+        self.assertIn([0, 1020, 0], st['diag'])
+        p = self.prefix()
+        self.assertEqual((p['found'], p['rc']), (1, 0), p)
+        self.assertEqual(p['template'], str(tmpl))
+        self.assertTrue((self.work / 'prefixes/steam-10/drive_c/windows/system32/kernel32.dll').is_file())
+        n = len(s.requests); r = self.fetch(s)
+        self.assertEqual((r['rc'], r['downloaded'], r['parts']), (0, 0, 0)); self.assertEqual(len(s.requests), n)
+
+    def test_a_good_runtime_without_its_template_fetches_only_the_template(self):
+        # The issue's console: runtime downloaded (357 MB), no template. Only the template asset is fetched; pw stays.
+        info = self.release
+        s = self.release_server(); self.assertEqual(self.fetch(s)['rc'], 0)
+        pw = self.runtime / f'pw-{VERSION}'; marker = os.stat(pw / 'ps5steam-runtime.json')
+        tmpl = self.runtime / TEMPLATE
+        import shutil; shutil.rmtree(tmpl)
+        st = self.status()
+        self.assertEqual((st['state'], st['runtime_state'], st['template_state'], st['problem']), (CORRUPT, OK, MISSING, 1), st)
+        self.assertEqual((st['need_download'], st['need_unpacked']), (info['template_zip_size'], info['template_unpacked']))
+        self.assertEqual(self.prefix()['found'], 0)
+        s = self.release_server(); r = self.fetch(s)
+        self.assertEqual((r['rc'], r['parts'], r['before']['runtime_state'], r['before']['template_state']), (0, 2, OK, MISSING), r)
+        self.assertEqual(r['extracted'], info['template_entries'])
+        tr, rr_ = self.template_requests(s)
+        self.assertEqual(rr_, []); self.assertEqual([x[0] for x in tr], [TEMPLATE_ASSET, TEMPLATE_CDN])
+        self.assertEqual(r['progress_last'][1], info['template_unpacked'])
+        self.assertEqual(os.stat(pw / 'ps5steam-runtime.json').st_ino, marker.st_ino)   # pw-<version> not replaced
+        self.assertEqual(self.status(1)['state'], OK)
+        self.assertEqual(self.status()['need_download'], info['zip_size'] + info['template_zip_size'])   # all good: a repair's most
+        self.assertEqual(self.prefix()['rc'], 0)
+        # Only the template folder of the version gone, its parent too: the same.
+        shutil.rmtree(self.runtime / 'runtime/template')
+        self.assertEqual(self.fetch(self.release_server())['parts'], 2); self.assertEqual(self.status(1)['state'], OK)
+
+    def test_template_deployed_from_a_computer_other_build_and_damage(self):
+        info = self.release
+        s = self.release_server(); self.assertEqual(self.fetch(s)['rc'], 0)
+        tmpl = self.runtime / TEMPLATE
+        # A template uploaded from a Mac with the same template.json (runtime_deploy.py): accepted as it is.
+        n = len(s.requests); self.assertEqual(self.fetch(s)['downloaded'], 0); self.assertEqual(len(s.requests), n)
+        # A missing file, a file of another size (QUICK), a same-size change (FULL only; a repair fetches the template only).
+        (tmpl / 'user.reg').unlink()
+        st = self.status(); self.assertEqual((st['state'], st['template_state'], st['template_bad'], st['problem']), (CORRUPT, CORRUPT, 1, 3))
+        self.assertEqual(self.fetch(self.release_server())['parts'], 2)
+        dll = tmpl / 'drive_c/windows/system32/kernel32.dll'; raw = bytearray(dll.read_bytes()); raw[10] ^= 1; dll.write_bytes(raw)
+        self.assertEqual(self.status(0)['state'], OK)
+        st = self.status(1); self.assertEqual((st['state'], st['runtime_state'], st['template_state'], st['problem']), (CORRUPT, OK, CORRUPT, 5))
+        s = self.release_server(); r = self.fetch(s, flags=1)
+        self.assertEqual((r['rc'], r['parts']), (0, 2)); self.assertEqual(self.template_requests(s)[1], [])
+        self.assertEqual(self.status(1)['state'], OK)
+        # Files the runtime may add beside the listed ones (not in template.json) are no damage of an installed template.
+        (tmpl / 'drive_c' / 'stray.txt').write_text('x'); self.assertEqual(self.status(1)['state'], OK)
+        # Another build (its template.json differs): replaced, the old one kept beside it.
+        (tmpl / 'template.json').write_text((tmpl / 'template.json').read_text() + ' ')
+        st = self.status(); self.assertEqual((st['state'], st['template_state']), (CORRUPT, OTHER))
+        r = self.fetch(self.release_server()); self.assertEqual((r['rc'], r['parts']), (0, 2))
+        kept = self.runtime / f'.kept-template-{VERSION}'
+        self.assertTrue((kept / 'drive_c/stray.txt').is_file()); self.assertEqual(self.status(1)['state'], OK)
+        self.assertFalse((tmpl / 'drive_c/stray.txt').exists())
+        # A swap cut after the first rename: only .old-template-<version> left -> renamed back by the next check.
+        tmpl.rename(self.runtime / f'.old-template-{VERSION}')
+        self.assertEqual(self.status()['state'], OK); self.assertTrue(tmpl.is_dir())
+        # Cut after both renames: the new one stays, the old copy goes.
+        import shutil; shutil.copytree(tmpl, self.runtime / f'.old-template-{VERSION}')
+        self.assertEqual(self.status()['state'], OK); self.assertFalse((self.runtime / f'.old-template-{VERSION}').exists())
+        self.assertEqual(info['template_files'] + 1, info['template_entries'])
+
+    def test_template_digest_manifest_and_inventory_pins(self):
+        s = self.release_server()
+        r = self.fetch(s, pin=self.pin_file(template_zip_sha256='0' * 64))
+        self.assertEqual((r['rc'], r['stage']), (E['DIGEST'], STAGE['DOWNLOAD']))
+        self.assertFalse((self.runtime / f'pw-{VERSION}').exists())       # nothing committed: both parts or none
+        self.assertFalse((self.runtime / TEMPLATE).exists())
+        r = self.fetch(s, pin=self.pin_file(template_manifest_sha256='1' * 64))
+        self.assertEqual((r['rc'], r['stage']), (E['MANIFEST'], STAGE['VERIFY']))
+        r = self.fetch(s, pin=self.pin_file(template_files=self.release['template_files'] + 1))
+        self.assertEqual((r['rc'], r['stage']), (E['VERIFY'], STAGE['VERIFY']))
+        r = self.fetch(s, pin=self.pin_file(template_entries=self.release['template_entries'] - 1))
+        self.assertEqual((r['rc'], r['stage']), (E['LIMIT'], STAGE['EXTRACT']))
+        r = self.fetch(s, pin=self.pin_file(template_zip_size=0))
+        self.assertEqual((r['rc'], r['stage']), (E['PIN'], STAGE['CHECK']))
+        self.assertEqual([x.name for x in self.runtime.iterdir()], [])
+        # The asset missing from the release (the issue's 1.4.0 release): HTTP error, nothing installed.
+        r = self.fetch(self.asset_server(self.zip_bytes))
+        self.assertEqual((r['rc'], r['stage'], r['http_status']), (E['HTTP'], STAGE['DOWNLOAD'], 404))
+        self.assertFalse((self.runtime / f'pw-{VERSION}').exists())
+        # A truncated template download resumes with Range.
+        s = self.release_server(); self.assertEqual(self.fetch(s)['rc'], 0)
+        import shutil; shutil.rmtree(self.runtime / TEMPLATE)
+        part = self.runtime / f'.download-template-{VERSION}.zip.part'; part.write_bytes(self.template_bytes[:5000])
+        s = self.release_server(); r = self.fetch(s); self.assertEqual((r['rc'], r['parts']), (0, 2))
+        self.assertEqual([x[2] for x in s.requests if x[0] == TEMPLATE_CDN], ['bytes=5000-']); self.assertFalse(part.exists())
+
+    def evil_template(self, name, members):
+        """A template zip that matches its own (attacker-made) pin: the unzip rules and the inventory still refuse it."""
+        path = self.work / name
+        with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
+            for member, data in members:
+                z.writestr(member, data)
+        body = path.read_bytes()
+        with zipfile.ZipFile(self.release_dir / self.release['template_zip']) as z:
+            manifest = z.read(f'{TEMPLATE}/template.json')
+        return body, self.pin_file(template_zip_sha256=sha(body), template_zip_size=len(body), template_entries=len(members),
+                                   template_unpacked=sum(len(d) for _, d in members), template_manifest_sha256=sha(manifest))
+
+    def test_template_zip_slip_links_and_extra_files_are_refused(self):
+        with zipfile.ZipFile(self.release_dir / self.release['template_zip']) as z:
+            good = [(n, z.read(n)) for n in z.namelist()]
+        outside = self.work / 'escape.txt'
+        for name, member in (('slip.zip', f'{TEMPLATE}/../../../../escape.txt'), ('abs.zip', '/tmp/escape.txt'),
+                             ('back.zip', f'{TEMPLATE}\\..\\x')):
+            body, pin = self.evil_template(name, good + [(member, b'evil')])
+            r = self.fetch(self.release_server(template=body), pin=pin)
+            self.assertEqual((r['rc'], r['stage']), (E['PATH'], STAGE['EXTRACT']), (name, r))
+            self.assertFalse(outside.exists()); self.assertFalse((self.runtime / TEMPLATE).exists())
+        # A link entry (Unix mode S_IFLNK).
+        path = self.work / 'link.zip'
+        with zipfile.ZipFile(path, 'w') as z:
+            for n, d in good: z.writestr(n, d)
+            info = zipfile.ZipInfo(f'{TEMPLATE}/drive_c/link'); info.create_system = 3; info.external_attr = (0o120777 << 16)
+            z.writestr(info, '/etc')
+        body = path.read_bytes()
+        pin = self.pin_file(template_zip_sha256=sha(body), template_zip_size=len(body), template_entries=len(good) + 1,
+                            template_unpacked=sum(len(d) for _, d in good) + 4)
+        r = self.fetch(self.release_server(template=body), pin=pin)
+        self.assertEqual((r['rc'], r['stage']), (E['PATH'], STAGE['EXTRACT']), r)
+        # A file template.json does not list: the staged inventory refuses it.
+        body, pin = self.evil_template('extra.zip', good + [(f'{TEMPLATE}/drive_c/planted.dll', b'MZ')])
+        r = self.fetch(self.release_server(template=body), pin=pin)
+        self.assertEqual((r['rc'], r['stage']), (E['VERIFY'], STAGE['VERIFY']), r)
+        # A zip of another version's folder (the right template.json elsewhere): no template of this version.
+        body, pin = self.evil_template('other.zip', [(n.replace(VERSION, '0.2.0-ps5steam.35'), d) for n, d in good])
+        r = self.fetch(self.release_server(template=body), pin=pin)
+        self.assertEqual((r['rc'], r['stage']), (E['VERIFY'], STAGE['VERIFY']), r)
+        self.assertFalse((self.runtime / TEMPLATE).exists())
+        self.assertEqual([x.name for x in self.runtime.iterdir() if x.name.startswith('.staging')], [])
 
     # ---- runtime_build.py publish -------------------------------------------------------------------------
     def test_publish_release_folder_and_pin(self):
@@ -696,27 +902,66 @@ class RuntimeFetchTests(unittest.TestCase):
         self.assertIn(f'#define RUNTIME_PIN_ZIP_SHA256 "{info["zip_sha256"]}"', pin)
         self.assertIn(f'#define RUNTIME_PIN_ZIP_SIZE {info["zip_size"]}ull', pin)
         self.assertIn('Generated by scripts/runtime_build.py publish', pin)
+        # The template asset (1.4.2): runtime/template/<version>/ with template.json kept byte for byte, its digests pinned.
+        with zipfile.ZipFile(out / info['template_zip']) as z:
+            names = z.namelist()
+            self.assertEqual(names, sorted(names)); self.assertTrue(all(n.startswith(TEMPLATE + '/') for n in names))
+            self.assertEqual(len(names), info['template_entries']); self.assertEqual(info['template_files'], info['template_entries'] - 1)
+            self.assertEqual(sha(z.read(f'{TEMPLATE}/template.json')), info['template_manifest_sha256'])
+            self.assertTrue(all(i.date_time == (1980, 1, 1, 0, 0, 0) for i in z.infolist()))
+        src = zipfile.ZipFile(synthetic_template(self.work / 'tsrc'))
+        self.assertEqual(src.read(f'ps5steam/{TEMPLATE}/template.json'), zipfile.ZipFile(out / info['template_zip']).read(f'{TEMPLATE}/template.json'))
+        self.assertEqual(info['template_zip'], f'ps5pcgl-template-{VERSION}.zip')
+        self.assertEqual(info['template_url'], 'https://github.com' + TEMPLATE_ASSET)
+        self.assertEqual(sums[info['template_zip']], info['template_zip_sha256'])
+        self.assertEqual(sha((out / info['template_zip']).read_bytes()), info['template_zip_sha256'])
+        for key, fmt in (('TEMPLATE_ZIP', '"{}"'), ('TEMPLATE_ZIP_SIZE', '{}ull'), ('TEMPLATE_ZIP_SHA256', '"{}"'),
+                         ('TEMPLATE_MANIFEST_SHA256', '"{}"'), ('TEMPLATE_ENTRIES', '{}u'), ('TEMPLATE_FILES', '{}u'),
+                         ('TEMPLATE_UNPACKED', '{}ull')):
+            self.assertIn(f'#define RUNTIME_PIN_{key} ' + fmt.format(info[key.lower().replace('template_zip', 'template_zip')]), pin)
         # Reproducible: a second run gives the same bytes.
-        again = rb.publish_release(synthetic_package(self.work / 'pkg2'), self.work / 'rel2', LOCK, None)
+        again = publish(synthetic_package(self.work / 'pkg2'), self.work / 'rel2')
         self.assertEqual(again['zip_sha256'], info['zip_sha256']); self.assertEqual(again['manifest_sha256'], info['manifest_sha256'])
+        self.assertEqual(again['template_zip_sha256'], info['template_zip_sha256'])
 
     def test_publish_refuses_inconsistent_packages(self):
         with self.assertRaisesRegex(rb.BuildError, 'pw.bin differs'):
-            rb.publish_release(synthetic_package(self.work / 'p1', bad_pw_entry=True), self.work / 'r1', LOCK, None)
+            publish(synthetic_package(self.work / 'p1', bad_pw_entry=True), self.work / 'r1')
         with self.assertRaisesRegex(rb.BuildError, 'zip member'):
-            rb.publish_release(synthetic_package(self.work / 'p2', extra={'a:b': (b'x', False)}), self.work / 'r2', LOCK, None)
+            publish(synthetic_package(self.work / 'p2', extra={'a:b': (b'x', False)}), self.work / 'r2')
         pkg = synthetic_package(self.work / 'p4'); doc = json.loads((pkg / 'package.json').read_text())
         for key, value in (('zip', 'a"b.zip'), ('zip', '../x.zip')):
             (pkg / 'package.json').write_text(json.dumps({**doc, key: value}))
             with self.assertRaisesRegex(rb.BuildError, 'not a safe name'):
-                rb.publish_release(pkg, self.work / 'r4', LOCK, None)
+                publish(pkg, self.work / 'r4')
         self.assertFalse((self.work / 'r4').exists())                     # refused before anything is written
         with self.assertRaisesRegex(rb.BuildError, 'pw.bin differs'):     # a failed build leaves no half folder
-            rb.publish_release(synthetic_package(self.work / 'p5', bad_pw_entry=True), self.work / 'r5', LOCK, None)
+            publish(synthetic_package(self.work / 'p5', bad_pw_entry=True), self.work / 'r5')
         self.assertEqual(list((self.work / 'r5').iterdir()), [])
         pkg = synthetic_package(self.work / 'p3'); (pkg / f'ps5pcgl-runtime-{VERSION}.zip').write_bytes(b'PK')
         with self.assertRaisesRegex(rb.BuildError, 'is not the package'):
-            rb.publish_release(pkg, self.work / 'r3', LOCK, None)
+            publish(pkg, self.work / 'r3')
+
+    def test_publish_refuses_bad_templates(self):
+        pkg = synthetic_package(self.work / 'pt')
+        with self.assertRaisesRegex(rb.BuildError, 'holds no template of'):
+            publish(pkg, self.work / 'rt1', template=synthetic_template(self.work / 't1', version='0.2.0-ps5steam.35'))
+        with self.assertRaisesRegex(rb.BuildError, 'members outside'):
+            publish(pkg, self.work / 'rt2', template=synthetic_template(self.work / 't2', extra_member='elsewhere/x'))
+        with self.assertRaisesRegex(rb.BuildError, 'members and template.json differ'):
+            publish(pkg, self.work / 'rt3', template=synthetic_template(self.work / 't3', extra_member=f'ps5steam/{TEMPLATE}/x'))
+        self.assertEqual(list((self.work / 'rt3').iterdir()), [])          # no half release folder
+        # The default source: template-build next to the package, checked against its SHA256SUMS and the lock's pin.
+        doc = json.loads((pkg / 'package.json').read_text()); doc['template_version'] = VERSION
+        (pkg / 'package.json').write_text(json.dumps(doc))
+        folder = self.work / 'tb'; source = synthetic_template(folder)
+        with self.assertRaisesRegex(rb.BuildError, 'SHA256SUMS'):
+            rb.template_source(doc, {}, folder)
+        (folder / 'SHA256SUMS').write_text(f"{sha(source.read_bytes())}  {source.name}\n")
+        self.assertEqual(rb.template_source(doc, {}, folder), source)
+        lock = {"fork": {"runtime_version": VERSION}, "build": {"template": {"zip_sha256": "0" * 64}}}
+        with self.assertRaisesRegex(rb.BuildError, 'not the template pinned'):
+            rb.template_source(doc, lock, folder)
 
     def test_app_pin_matches_the_runtime_the_app_launches(self):
         pin = (ROOT / 'src/runtime_pin_data.h').read_text()
@@ -724,6 +969,9 @@ class RuntimeFetchTests(unittest.TestCase):
         version = pin.split('#define RUNTIME_PIN_VERSION "')[1].split('"')[0]
         self.assertIn(f'#define PS5PCGL_PRIVATE_RUNTIME_VERSION "{version}"', header)
         self.assertNotIn('RUNTIME_PIN_ZIP_SIZE 0ull', pin)
+        # 1.4.2: the app pins the template asset of the same release (games cannot start without it).
+        self.assertIn(f'#define RUNTIME_PIN_TEMPLATE_ZIP "ps5pcgl-template-{version}.zip"', pin)
+        self.assertNotIn('RUNTIME_PIN_TEMPLATE_ZIP_SIZE 0ull', pin)
 
 
 if __name__ == '__main__':
