@@ -722,7 +722,8 @@ typedef struct {
                                * wine_d3d_config only, never over the player's graphics; a recipe whose graphics is RUNTIME_GFX_WINED3D
                                * is skipped as a whole without it (the game stays as it was on .22). */
     uint8_t view_desktop;     /* 1.2.9: "Widok: Cały pulpit Wine" while the profile says "Okno gry" (the default) */
-    const char *env;          /* 1.4.3: one env line "NAME=value" unless the profile names NAME (an older runtime ignores it), NULL: none */
+    const char *env;          /* 1.4.3: env lines "NAME=value" ('\n' between, 1.4.4), each unless the profile names NAME (an older runtime
+                               * ignores them), NULL: none */
 } GameRecipe;
 static const GameRecipe recipes[]={
     /* Grand Theft Auto IV: The Complete Edition (prospero-win-profiles gtaiv: ~55 fps in the city at 1080p; PC5 known_games):
@@ -760,10 +761,12 @@ static const GameRecipe recipes[]={
      * screen, so "Okno gry" keeps that small top-left box as the shown view and the PS5 driver stops the pointer there - the
      * cursor stays in a corner and mouse look stops at its edge (Wine 0430/0670). The whole Wine desktop is the game's 1920x1080. */
     {0,"CoJ.exe","ChromeEngine3.dll",0,0,NULL,NULL,NULL,NULL,NULL,0,NULL,1,NULL},
-    /* Death Stranding (Decima; 1.4.3, Wine 1260, docs/RUNTIME_37.md): it reserves at a fixed ~7 TiB, past what the title can
-     * map, right after asking how much address space there is - the report then ends where the title can map
-     * (PW_PS5_VIRTUAL_LIMIT=1, opt-in). Keyed by the start file the Epic build runs; a generic name (ds.exe) is not matched. */
-    {0,"DeathStranding.exe",NULL,0,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,"PW_PS5_VIRTUAL_LIMIT=1"},
+    /* Death Stranding (Decima; 1.4.3, Wine 1260, docs/RUNTIME_37.md): it reserves at a fixed ~5.6-7 TiB, past what the title
+     * can map, right after asking how much address space there is - the report then ends where the title can map
+     * (PW_PS5_VIRTUAL_LIMIT=1, opt-in). 1.4.4 (Wine 1266, runtime .38): the address is not taken from the report, so those
+     * reservations are moved by one offset below the title's limit (PW_PS5_HIGH_RESERVE_SHIFT=1, opt-in; first, so that it gets
+     * the last free env slot). Keyed by the start file the Epic build runs; a generic name (ds.exe) is not matched. */
+    {0,"DeathStranding.exe",NULL,0,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,"PW_PS5_HIGH_RESERVE_SHIFT=1\nPW_PS5_VIRTUAL_LIMIT=1"},
 };
 #define RECIPE_COUNT (sizeof(recipes)/sizeof(recipes[0]))
 /* The recipe of a game: install-relative start file (the profile's executable), its folder in game (absolute). NULL: none. */
@@ -1184,12 +1187,15 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
      * guarded ones and answers STATUS_COMMITMENT_LIMIT where V8 expects it - OMORI and NW.js; off for every other game). */
     if((nwjs||cef)&&(caps&RUNTIME_CAP_CHROMIUM_MEMORY)&&s->env_count<RUNTIME_ENV_MAX&&!env_named(s,"PW_CHROMIUM_MEMORY="))
         copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,"PW_CHROMIUM_MEMORY=1");
-    /* A recipe's env line (1.4.3: Death Stranding's PW_PS5_VIRTUAL_LIMIT=1) after the profile's: a name the profile has stays the
-     * player's (PW_PS5_VIRTUAL_LIMIT=0 there turns it off). */
-    if(recipe&&recipe->env&&s->env_count<RUNTIME_ENV_MAX) {
-        const char *eq=strchr(recipe->env,'=');char name[64];size_t k=eq?(size_t)(eq-recipe->env)+1:0;
-        if(k>1&&k<sizeof(name)){memcpy(name,recipe->env,k);name[k]=0;
-            if(!env_named(s,name)){copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,recipe->env);took|=RECIPE_ENV;}}
+    /* A recipe's env lines (1.4.3: Death Stranding's PW_PS5_VIRTUAL_LIMIT=1; 1.4.4: PW_PS5_HIGH_RESERVE_SHIFT=1 before it) after
+     * the profile's, in the recipe's order while slots are free: a name the profile has stays the player's (PW_PS5_VIRTUAL_LIMIT=0
+     * there turns that one off), each line apart. */
+    for(const char *e=recipe?recipe->env:NULL;e&&*e&&s->env_count<RUNTIME_ENV_MAX;) {
+        const char *end=strchr(e,'\n'),*eq;size_t len=end?(size_t)(end-e):strlen(e),k;char name[64],line[RUNTIME_ENV_SIZE];
+        eq=memchr(e,'=',len);k=eq?(size_t)(eq-e)+1:0;
+        if(k>1&&k<sizeof(name)&&len<sizeof(line)){memcpy(name,e,k);name[k]=0;memcpy(line,e,len);line[len]=0;
+            if(!env_named(s,name)){copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,line);took|=RECIPE_ENV;}}
+        e=end?end+1:NULL;
     }
     /* B27: wined3d's settings (WINE_D3D_CONFIG, runtime .23 wine_d3d_config): the renderer of the mode or recipe and, for a 32-bit
      * program, 2048 MiB of video memory (PC5's rule: an older game's check misreads the console's 8 GiB in 32 bits). The profile's
