@@ -481,7 +481,8 @@ class PatchesT5(unittest.TestCase):
 
     def test_death_stranding_rule(self):
         launch = (ROOT / 'src/game_launch.c').read_text()
-        self.assertIn('{0,"DeathStranding.exe",NULL,0,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,"PW_PS5_VIRTUAL_LIMIT=1"},', launch)
+        self.assertIn('{0,"DeathStranding.exe",NULL,0,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,"', launch)
+        self.assertIn('PW_PS5_VIRTUAL_LIMIT=1"},', launch)   # 1.4.4: after PW_PS5_HIGH_RESERVE_SHIFT=1 (Wine 1266)
         self.assertNotIn('"ds.exe"', launch)
 
 

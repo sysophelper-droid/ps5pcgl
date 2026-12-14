@@ -1313,18 +1313,34 @@ class GameLaunchTests(unittest.TestCase):
         user = (self.work / 'prospero/prefixes/steam-220/user.reg').read_text()
         self.assertRegex(user, r'\[Software\\\\Wine\\\\AppDefaults\\\\Conviction_game\.exe\] \d+\n"Version"="win7"\n')
         self.assertEqual(r['recipe'], [16], r)
-        # 1.4.3 (Wine 1260): Death Stranding by its start file gets PW_PS5_VIRTUAL_LIMIT=1 (RECIPE_ENV 512); a generic ds.exe
-        # does not; the profile's own line (PW_PS5_VIRTUAL_LIMIT=0) stays the player's.
+        # 1.4.3 (Wine 1260): Death Stranding by its start file gets PW_PS5_VIRTUAL_LIMIT=1 (RECIPE_ENV 512); 1.4.4 (Wine 1266):
+        # and PW_PS5_HIGH_RESERVE_SHIFT=1, each line apart; a generic ds.exe gets neither; the profile's own line (=0) stays the
+        # player's and turns off only that one; both lines =0: no recipe line at all.
         r, text = one('DS/DeathStranding.exe', self.exes[('none', APPID)])
-        self.assertIn('PW_PS5_VIRTUAL_LIMIT=1', self.env_lines(text)); self.assertEqual(r['recipe'], [512], r)
+        lines = self.env_lines(text)
+        self.assertIn('PW_PS5_VIRTUAL_LIMIT=1', lines); self.assertIn('PW_PS5_HIGH_RESERVE_SHIFT=1', lines)
+        self.assertEqual(r['recipe'], [512], r)                     # whole lines: a raw '\n' would leave no 'env = ' line
         r, text = one('DS/ds.exe', self.exes[('none', APPID)])
-        self.assertNotIn('PW_PS5_VIRTUAL_LIMIT', text); self.assertEqual(r['recipe'], [], r)
+        self.assertNotIn('PW_PS5_VIRTUAL_LIMIT', text); self.assertNotIn('PW_PS5_HIGH_RESERVE_SHIFT', text)
+        self.assertEqual(r['recipe'], [], r)
         self.fresh(); self.install(exe=False, dll=False, extra=(('DS/DeathStranding.exe', self.exes[('none', APPID)]),))
         self.assertEqual(self.h('record', self.game, 'DS/DeathStranding.exe')['rc'], 0)
         self.assertEqual(self.h('override', env_b='PW_PS5_VIRTUAL_LIMIT=0')['rc'], 0)
         r = self.run_launch(exe='DS\\DeathStranding.exe'); self.assertEqual(r['prepare']['rc'], 0, r)
         lines = self.env_lines(self.profile_text())
-        self.assertIn('PW_PS5_VIRTUAL_LIMIT=0', lines); self.assertNotIn('PW_PS5_VIRTUAL_LIMIT=1', lines); self.assertEqual(r['recipe'], [], r)
+        self.assertIn('PW_PS5_VIRTUAL_LIMIT=0', lines); self.assertNotIn('PW_PS5_VIRTUAL_LIMIT=1', lines)
+        self.assertIn('PW_PS5_HIGH_RESERVE_SHIFT=1', lines); self.assertEqual(r['recipe'], [512], r)
+        self.assertEqual(self.h('override', env_a='PW_PS5_HIGH_RESERVE_SHIFT=0', env_b='PW_PS5_VIRTUAL_LIMIT=0')['rc'], 0)
+        r = self.run_launch(exe='DS\\DeathStranding.exe'); self.assertEqual(r['prepare']['rc'], 0, r)
+        lines = self.env_lines(self.profile_text())
+        self.assertIn('PW_PS5_HIGH_RESERVE_SHIFT=0', lines); self.assertNotIn('PW_PS5_HIGH_RESERVE_SHIFT=1', lines)
+        self.assertNotIn('PW_PS5_VIRTUAL_LIMIT=1', lines); self.assertEqual(r['recipe'], [], r)
+        # Only one env slot free (four profile lines): the shift line (Wine 1266) takes it, not 1260's.
+        self.assertEqual(self.h('override', env_fill=4)['rc'], 0)
+        r = self.run_launch(exe='DS\\DeathStranding.exe'); self.assertEqual(r['prepare']['rc'], 0, r)
+        lines = self.env_lines(self.profile_text())
+        self.assertIn('PW_PS5_HIGH_RESERVE_SHIFT=1', lines); self.assertNotIn('PW_PS5_VIRTUAL_LIMIT=1', lines)
+        self.assertEqual(len(lines), 5, lines); self.assertEqual(r['recipe'], [512], r)
         r, text = one('pes/PES6.exe', self.exes[('d3d9_32', APPID)], extra=('pes/dat/e_text.afs', 'pes/dat/g_text.afs'))
         self.assertEqual(r['recipe_failed'], errno.EINVAL, r)                      # the test template's system.reg is no Wine hive
         (self.work / 'prospero/prefixes/steam-220/system.reg').write_text('WINE REGISTRY Version 2\n\n[Software\\\\Wine] 1\n"a"="b"\n')
