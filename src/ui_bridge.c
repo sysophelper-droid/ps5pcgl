@@ -1653,6 +1653,8 @@ static void edit_to_model(UiBridge *b)
     memcpy(e->wine_channels, g->wine_channels, sizeof(e->wine_channels)); e->wine_channels[sizeof(e->wine_channels) - 1] = 0;
     {GameProfile automatic_steam = *g; automatic_steam.steam_mode = GAME_STEAM_AUTO;
      e->steam_detected = (uint8_t)(g->detected_valid && game_profile_steam_client(&automatic_steam, g->detected.import_flags));}
+    e->steam_api = (uint8_t)(g->detected_valid && ((g->detected.import_flags & (PE_IMPORT_STEAM_API | PE_IMPORT_STEAM_API64)) ||
+                   g->detected.drm == GAME_DRM_STEAMWORKS || g->detected.drm == GAME_DRM_STEAMSTUB || g->detected.drm == GAME_DRM_STEAMSTUB_UNWRAPPED));
     /* "Profil gry" */
     e->input_auto = !(g->overrides & GAME_OVERRIDE_INPUT);
     GameProfile automatic = *g;

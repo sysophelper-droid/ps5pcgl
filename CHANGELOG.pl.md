@@ -12,6 +12,8 @@
 - Menu w grze (Options + Create) działa też w grach Direct3D 12, OpenGL i GDI (rysowane na kursorze).
 - Death Stranding: opcjonalna poprawka awarii przy starcie (przestrzeń adresowa zgłaszana w granicach PS5), włączana regułą gry.
 - Gry z Denuvo w postaci nienazwanych sekcji (np. Deathloop) są rozpoznawane i oznaczane jako nieobsługiwane.
+- Profil gry bez nazw Steam dla gier Epic, GOG i lokalnych: „Emulacja Steam” tylko dla gier Steam (i lokalnych kopii gier Steam), „Synchronizacja z chmurą” bez gier lokalnych, a pomoc, listy plików i folderów oraz klawiatura nazywają dostawcę gry. Wiersz „Parametry uruchomienia” dla każdej gry; zapisane parametry działają jak w 1.4.2.
+- Test serwerów pobierania Steam pokazywał 0,00 MB/s dla każdego serwera: mierzył najmniejszy fragment gry. Teraz mierzy największy, a małe odpowiedzi powtarza na tym samym połączeniu.
 - Runtime 0.2.0-ps5pcgl.37, publikowany razem z szablonem prefiksu Windows.
 
 ## 1.4.2 (2026-12-13)

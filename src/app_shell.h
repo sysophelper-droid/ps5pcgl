@@ -247,6 +247,7 @@ typedef struct {
     char confirm_version[16]; /* APP_CONFIRM_UPDATE_INSTALL: version and SHA-256 of the update the question shows (sent as they are) */
     char confirm_sha256[65];
     uint8_t confirm_repair;   /* APP_CONFIRM_RUNTIME: the full repair ("Napraw") instead of the download */
+    unsigned gp_hold_row;     /* "Profil gry": APP_GP_* + 1 of the held left/right (its repeats act on that row only), 0 none */
 } AppShell;
 
 typedef struct {
@@ -303,9 +304,22 @@ const char *app_shell_profile_row(const UiModel *model,unsigned row,char *value,
  * past the end). */
 unsigned app_shell_profile_rows(const UiModel *model);
 unsigned app_shell_profile_logical(const UiModel *model,unsigned visible);
-/* Rows of the "Profil gry" hub: APP_GP_ROWS, without "Moje presety" when the build has no presets op. */
+/* Rows of the "Profil gry" hub the game shows (app_shell_game_profile_shown), and the logical row (APP_GP_*) of a visible one
+ * (APP_GP_ROWS past the end) / the visible number of a logical row (APP_GP_ROWS when hidden). */
 unsigned app_shell_game_profile_rows(const UiModel *model);
-/* "Profil gry" hub and runtime options rows: label, value into value ("" none). Never NULL. */
+unsigned app_shell_game_profile_logical(const UiModel *model,unsigned visible);
+unsigned app_shell_game_profile_visible(const UiModel *model,unsigned row);
+/* 1.4.3 (docs/GAME_PROFILES.md "Wiersze według dostawcy"): the profile is provider-neutral. "Emulacja Steam" only for Steam
+ * games and local games whose last check found steam_api imports or Steamworks (or with a choice already made), "Synchronizacja
+ * z chmurą" not for local games (no cloud), "Moje presety" only with the build's presets op; every other row for every game. */
+int app_shell_game_profile_shown(const UiModel *model,unsigned row);
+/* Provider of the profile's game for its provider-specific texts: PROVIDER_STEAM/EPIC/GOG/LOCAL (an unknown id: LOCAL, the
+ * generic wording). */
+unsigned app_shell_profile_provider(const UiProfileEdit *profile);
+/* The launch-arguments keyboard restores the detected arguments with square (Steam's launch options, or arguments a check
+ * stored): the hint and the action share this condition (Epic/GOG store none: square does nothing there). */
+int app_shell_args_restorable(const UiProfileEdit *profile);
+/* "Profil gry" hub (logical row APP_GP_*) and runtime options rows: label, value into value ("" none). Never NULL. */
 const char *app_shell_game_profile_row(const UiModel *model,unsigned row,char *value,size_t capacity);
 const char *app_shell_runtime_row(const UiModel *model,unsigned row,char *value,size_t capacity);
 /* Runtime .37 "Limit klatek": the value of a GAME_FPS_LIMIT_* (GLOBAL names Ustawienia's default), and the next one in the cycle

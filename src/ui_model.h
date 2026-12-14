@@ -428,6 +428,8 @@ typedef struct {
     uint8_t cloud_off;       /* "Synchronizacja Steam Cloud": 0 Włączona (default), 1 Wyłączona */
     uint8_t steam_mode;      /* "Emulacja Steam": GAME_STEAM_* (0 automatic) */
     uint8_t steam_detected;  /* automatic would use the steamclient (last check: the game verifies steam_api's signature) */
+    uint8_t steam_api;       /* last check: the executable imports steam_api(64) or carries Steamworks/SteamStub (a local game
+                              * then shows "Emulacja Steam"; 1.4.3, app_shell_game_profile_shown) */
     uint8_t wine_debug;      /* "Log diagnostyczny Wine": GAME_WINE_DEBUG_* (0 off) */
     char wine_channels[UI_WINE_CHANNELS_BYTES]; /* "Własne kanały Wine" ("" none; set, it wins over wine_debug) */
     uint8_t trigger_deadzone; /* L2/R2 dead zone percent 0..50 (0 = the game's own) */

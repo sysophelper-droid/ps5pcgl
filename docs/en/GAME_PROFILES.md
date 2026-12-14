@@ -316,9 +316,45 @@ The player's file must be a normalized `.exe` path (the list in the editor comes
 (32/64, from the PE header at listing time) is saved together with it, and launch preparation takes the architecture
 from the analysed image of that file anyway. **A working directory without its own choice follows the file**: for the detected file — the folder
 from the Steam launch option, for another file — its own folder (`""` = the file's folder in the generator). The same is done by
-`game_profile_reset_overrides` on every new detection. Parameters “Restore from Steam” = the launch option's parameters
-from the detection. The detection (`detected`) always describes the file from Steam (with another player file, its architecture is read
+`game_profile_reset_overrides` on every new detection. Parameters “Restore from Steam” (Steam games; other games: below)
+= the launch option's parameters from the detection. The detection (`detected`) always describes the file from Steam (with another player file, its architecture is read
 separately by launch preparation).
+
+### Rows per provider (1.4.3)
+
+The game profile is provider-neutral: Steam-only rows and texts are seen only by Steam games ("Steam emulation" also by
+local copies of Steam games); other games get their provider's texts or generic ones. Logic:
+`app_shell_game_profile_shown` / `_logical` / `_visible` (visible row number ↔ `APP_GP_*`; a new row added to the enum
+goes through this mapping on its own) and `app_shell_profile_provider` (index of the `[PROVIDER_COUNT]` text tables in
+`ui_screens_system.c`). Test: `tests.test_ui_screens` "profile-providers" (full console state for a Steam, Epic, GOG and
+local game: every label drawn, no "Steam" text beyond the loading screen).
+
+| Row | Providers | Label before | Label now | Provider-specific texts |
+|---|---|---|---|---|
+| Executable | all | Executable | unchanged | help: Steam launch options / Epic Games manifest / GOG task / file detected in the folder; list: "chosen from Steam/the Epic Games manifest/the GOG task at launch", "detected at launch" |
+| Launch arguments | all | Arguments | Launch arguments | automatic value: "From Steam: …" / "From Epic Games: …" ("Epic Games' own only") / "From GOG: …" ("GOG's own only") / "Detected: …"; Square: "Restore from Steam" / "Clear" / "Restore detected"; keyboard: "From Steam" / "Detected" / none |
+| Working folder | all | Working folder | unchanged | help and list: Steam option / the file's folder (Epic) / GOG task folder / detected folder; folder row "from Steam/from Epic Games/from GOG/detected" |
+| Graphics, DirectDraw, Controls, Runtime options, My presets | all | unchanged | unchanged | — (generic texts; "My presets" only with the presets feature) |
+| Cloud sync | Steam, Epic, GOG | Cloud sync | unchanged; hidden for local games (no cloud) | help: Steam Cloud / Epic Games cloud / GOG cloud |
+| Steam emulation | Steam; local with `steam_api`/Steamworks in the detection or with a choice | Steam emulation | unchanged; hidden for Epic and GOG | — (Steam-only row) |
+| Game language | all | Game language | unchanged | help: Steamworks and language files / `-epiclocale` / GOG language version / regional settings; list: "Steam language versions" only for Steam |
+
+Runtime options and Controls have no Steam texts (checked by the same test). **Launch arguments** is one record field for
+every game (`arguments`, bit `GAME_OVERRIDE_ARGUMENTS`, no format or version change — 1.4.2 reads and writes this field
+the same way, no `<stem>.x.bin` file). The 1.4.2 compatibility covers the arguments field, not the whole profile: a local game
+started by a `.bat` batch file (1.4.3, `local_batch`) has a target the 1.4.2 reader does not accept (`.exe` paths only; it
+refused the whole record as damaged). So `game_profile_save` writes the record without the `.bat` paths (empty executable
+and detected executable, no `GAME_OVERRIDE_EXECUTABLE` bit) and keeps the `.bat` target in the `<stem>.x.bin` file, version
+3 (flags @29, paths after the header; described at `sidecar_encode`). After "Restore" 1.4.2 reads the profile (the player's
+arguments stay) and starts its own default file; once 1.4.2 saves the profile, the `<stem>.x.bin` file no longer matches it
+and 1.4.3 detects the target again. Epic Games and GOG arguments: the field holds 511 bytes, but the whole command line
+with the platform's arguments (account, language, GOG task) may have at most 512 bytes — a longer one stops the launch with
+the message "Launch arguments are too long…" (the row's help says so). Automatic: the detected arguments — for Steam the launch options (replaced by the
+player's arguments), for Epic Games and GOG empty, because the platform adds its own at every launch (account, language,
+GOG task arguments) and the player's are appended after them; for local games the arguments detected in the folder (e.g. a
+GOG task), usually none. Compatibility tests: `tests.test_game_profile`
+`test_launch_arguments_are_one_field_for_every_provider_and_stay_readable_by_1_4_2` and
+`test_local_batch_targets_keep_the_profile_readable_by_1_4_2` (a reader built from `git archive v1.4.2 src`).
 
 ### Environment variables `[debug] env`
 

@@ -340,6 +340,37 @@ int main(int argc,char **argv){
   sample(&p,(uint32_t)atoi(argv[3]),atoi(argv[4]));int rc=game_profile_save(&s,&p);int error=errno;private_store_close(&s);
   printf("{\"rc\":%d,\"errno\":%d",rc,rc?error:0);print_events();printf("}\n");return 0;
  }
+ if(!strcmp(argv[1],"args_record")&&argc==5){
+  /* 1.4.3 "Parametry uruchomienia" for every provider: the player's arguments in the same record field and override bit as in
+   * 1.4.2 (no new version, no sidecar): save <store> <appid> <arguments>, then load it back and print the record version. */
+  PrivateStore s;if(game_profile_store_open(&s,argv[2])){printf("{\"open\":-1}\n");return 0;}
+  game_profile_init(&p,(uint32_t)strtoul(argv[3],NULL,10));int set=game_profile_set_arguments(&p,argv[4]);
+  unsigned char rec[GAME_PROFILE_RECORD_MAX];size_t n=0;int enc=game_profile_encode(&p,rec,sizeof(rec),&n);
+  int saved=game_profile_save(&s,&p);GameProfile q;int loaded=game_profile_load(&s,p.appid,&q);
+  int reset=game_profile_set_arguments(&q,NULL);private_store_close(&s);
+  GameProfile r;int again=-1;
+  if(!game_profile_store_open(&s,argv[2])){again=game_profile_load(&s,p.appid,&r);private_store_close(&s);}
+  printf("{\"set\":%d,\"encode\":%d,\"version\":%u,\"saved\":%d,\"loaded\":%d,\"again\":%d,\"arguments\":\"%s\",\"overrides\":%u,"
+         "\"after_reset\":\"%s\",\"reset_overrides\":%u,\"reset\":%d}\n",set,enc,enc?0u:(unsigned)(rec[8]|rec[9]<<8|rec[10]<<16|(unsigned)rec[11]<<24),
+         saved,loaded,again,again==0?r.arguments:"",(unsigned)(again==0?r.overrides:0u),q.arguments,(unsigned)q.overrides,reset);
+  return 0;
+ }
+ if(!strcmp(argv[1],"batch_save")&&argc==5){
+  /* 1.4.3 review fix: a local game whose target is a Windows batch file. mode "chosen": the player picked run.bat (detected
+   * game.exe); "detected": the check found start.bat (no choice); "both": picked run.bat, detected start.bat. Saves with the
+   * arguments "-x", loads back and prints the restored targets. */
+  PrivateStore s;if(game_profile_store_open(&s,argv[2])){printf("{\"open\":-1}\n");return 0;}
+  game_profile_init(&p,(uint32_t)strtoul(argv[3],NULL,10));const char *mode=argv[4];
+  p.detected_valid=1;strcpy(p.detected.executable,!strcmp(mode,"chosen")?"bin/game.exe":"start.bat");
+  int set=game_profile_set_executable(&p,NULL,0);
+  if(strcmp(mode,"detected")&&!set)set=game_profile_set_executable(&p,"tools/run.bat",0);
+  if(!set)set=game_profile_set_arguments(&p,"-x");
+  int saved=game_profile_save(&s,&p);GameProfile q;memset(&q,0,sizeof(q));int loaded=game_profile_load(&s,p.appid,&q);private_store_close(&s);
+  printf("{\"set\":%d,\"saved\":%d,\"loaded\":%d,\"executable\":",set,saved,loaded);js(q.executable);
+  printf(",\"detected\":");js(q.detected.executable);printf(",\"arguments\":");js(q.arguments);
+  printf(",\"overrides\":%u,\"same\":%d}\n",(unsigned)q.overrides,!loaded&&!memcmp(&p,&q,sizeof(p)));
+  return 0;
+ }
  if(!strcmp(argv[1],"save_invalid")&&argc==3){
   PrivateStore s;if(game_profile_store_open(&s,argv[2]))return 3;sample(&p,5,1);p.deadzone=200;int rc=game_profile_save(&s,&p);int error=errno;private_store_close(&s);
   printf("{\"rc\":%d,\"errno\":%d}\n",rc,error);return 0;

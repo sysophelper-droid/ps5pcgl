@@ -53,6 +53,41 @@ class ProbeTests(cdn.CdnTests):
         self.assertEqual(stats['body_bytes'], 256 * 1024 + 4096)
 
 
+    def test_small_bodies_are_asked_again_on_the_same_connection(self):
+        # 1.4.3: one small chunk measures the round trip; the sample repeats it on its keep-alive connection (at most 8 requests
+        # or 256 KiB), and stops at once when the server closes the connection.
+        def handle(server, tls, request, conn, index):
+            closing = conn == 2
+            tls.sendall(cdn.response(200, b'x' * 4096, ['Connection: close'] if closing else []))
+            return not closing
+
+        server = cdn.FakeCdn(handle)
+        results, stats = self.run_ops(server, 'probe:2000:' + cdn.PATH, 'probe:2000:' + cdn.PATH)
+        self.assertTrue(all(x['rate'] > 0 for x in results), results)
+        self.assertEqual(server.connections, 2)
+        self.assertEqual(stats['requests'], 8 + 1)
+        self.assertEqual(stats['body_bytes'], 9 * 4096)
+        self.assertTrue(all(b'Connection: keep-alive\r\n' in request for request in server.requests))
+
+    def test_stalled_repeat_keeps_the_fast_first_measurement(self):
+        # Review fix: a fast complete 128 KiB response, then the keep-alive repeat stalls without a byte. The sample is the
+        # first response's rate - the same as when the server closes after it - not its bytes spread over the whole timeout.
+        seen = {}
+        def handle(server, tls, request, conn, index):
+            seen[conn] = seen.get(conn, 0) + 1
+            if seen[conn] == 1:                                 # index counts the server's requests, not the connection's
+                tls.sendall(cdn.response(200, b'x' * (128 * 1024), ['Connection: close'] if conn == 2 else []))
+                return conn != 2
+            time.sleep(2.5)
+            return False
+
+        server = cdn.FakeCdn(handle)
+        results, stats = self.run_ops(server, 'probe:1500:' + cdn.PATH, 'probe:1500:' + cdn.PATH)
+        stalled, closed = results[0]['rate'], results[1]['rate']
+        self.assertGreater(stalled, 1000000, results)          # bug: 128 KiB / 1,5 s = ~87 KB/s
+        self.assertGreater(closed, 1000000, results)
+
+
 def cdn_state(providers):
     """cdn-speeds.bin (download_manager.c): per provider (tested, winner, [(host, bytes per second, seen)])."""
     body = b''
@@ -99,6 +134,56 @@ class SteamServerChoice(steam.DownloadManagerTests):
         self.assertEqual(after['winner'], 'h0.example')
         again = self.find(self.run_dm(cfg, 'start', 'cdnview:0', 'end'), 'cdnview')
         self.assertEqual(again['hosts'], after['hosts'])      # saved in the same format
+
+    def test_steam_test_servers_measures_a_large_chunk_not_the_first_tiny_one(self):
+        # 1.4.3 console: "Test servers" showed 0,00 MB/s for every Steam server while Epic and GOG were right. The Steam test
+        # sampled chunk 0 - the first file's first chunk, here like on real depots a few dozen bytes - so one round trip of a
+        # tiny body was the "speed". The fake content server answers like Steam's: /depot/<id>/chunk/<sha1>, the whole chunk
+        # with 200 + Content-Length (Range ignored), keep-alive, and a time to first byte (cache lookup) on every request.
+        import random
+        big = random.Random('prof143-big').randbytes(512 * 1024)
+        depot = steam.Depot(self.crypt, 205, 2050, steam.KEY201, [('a/readme.txt', b'tiny readme\n'), ('data/big.pak', big, 512 * 1024)])
+        small = min(depot.bodies, key=lambda sha: len(depot.bodies[sha])); large = max(depot.bodies, key=lambda sha: len(depot.bodies[sha]))
+        self.assertLess(len(depot.bodies[small]), 256)
+        c = self.cdn(depot); c.delay = .03
+        cfg = self.config('c.txt', [(20, 1, 'Game', [(depot, 0, '-', '')])], [c.port])
+        for installed in (False, True):
+            with self.subTest(installed=installed):
+                if installed:
+                    rows = self.run_dm(cfg, 'start', 'login', 'install:20:1', 'wait:20:4:60000', 'end')
+                    self.assertEqual(self.find(rows, 'wait')['state'], steam.DONE)
+                c.reset()
+                rows = self.run_dm(cfg, 'start', 'login', 'cdntest:0', 'cdnwait:0', 'end')
+                view = self.find(rows, 'cdnview')
+                rate = view['hosts']['127.0.0.1']
+                self.assertGreater(rate, 1000000, view)          # > 1,00 MB/s on loopback (was ~0,00 with the tiny chunk)
+                self.assertEqual(view['winner'], '127.0.0.1')
+                with c.lock: probed = [p for p in c.counts if '/chunk/' in p]
+                self.assertEqual(probed, ['/depot/205/chunk/' + large])
+
+    def test_steam_test_servers_sample_discovery_has_one_deadline(self):
+        # Review fix: without an installed game the test looks through up to three manifests for a chunk of >= 64 KiB. A slow
+        # later manifest must not hold the queue: discovery shares one budget (the harness: the 2 s CDN timeout) and, when it
+        # runs out, the best chunk already found (here the small depot's largest) is measured.
+        import random
+        small = steam.Depot(self.crypt, 206, 2060, steam.KEY201, [('a/one.txt', b'one\n' * 300), ('a/two.txt', b'two\n' * 2000)])
+        big = steam.Depot(self.crypt, 207, 2070, steam.KEY201, [('data/big.pak', random.Random('prof143-deadline').randbytes(512 * 1024), 512 * 1024)])
+        c = self.cdn(small, big)
+        plain = c.handle
+        def handle(server, tls, request, conn_no, req_no):
+            if b'/depot/207/manifest/' in request: time.sleep(5)   # within the 6 s body timeout: before the fix it was waited for
+            return plain(server, tls, request, conn_no, req_no)
+        c.server.handler = handle
+        cfg = self.config('d.txt', [(20, 1, 'Game', [(small, 0, '-', ''), (big, 0, '-', '')])], [c.port])
+        started = time.monotonic()
+        rows = self.run_dm(cfg, 'start', 'login', 'cdntest:0', 'cdnwait:0', 'end')
+        took = time.monotonic() - started
+        view = self.find(rows, 'cdnview')
+        with c.lock: probed = [p for p in c.counts if '/chunk/' in p]
+        best = max(small.bodies, key=lambda sha: len(small.bodies[sha]))
+        self.assertEqual(probed, ['/depot/206/chunk/' + best], view)
+        self.assertGreater(view['hosts'].get('127.0.0.1', 0), 0, view)
+        self.assertLess(took, 4.5)
 
     def test_hosts_without_https_are_never_offered_or_preferred(self):
         # F5: a manual choice of a host that declared no HTTPS never goes first, and such hosts are not offered.

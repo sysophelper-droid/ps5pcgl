@@ -278,6 +278,16 @@ class UiScreensTests(unittest.TestCase):
         self.assertEqual(result["runtime_missing"], 0, result)
         self.assertEqual(result["updates_row"], 1, result)
 
+    def test_game_profile_is_provider_neutral(self):
+        """1.4.3 console: the game profile of Epic, GOG and local games named Steam in many places (Emulacja Steam, "Ze Steam"
+        arguments, help texts, pickers, the keyboard). Full console state per provider: every visible row's label is drawn; a
+        non-Steam game shows no Steam text beyond the loading screen's (top bar, title, name); Steam games keep theirs."""
+        result = self.run_harness("profile-providers")
+        self.assertEqual((result["steam_rows"], result["epic_rows"], result["gog_rows"], result["local_rows"]), (11, 10, 10, 9), result)
+        self.assertEqual(result["missing"], 0, result)
+        self.assertGreater(result["steam_texts"], 0, result)
+        self.assertEqual((result["epic_leaks"], result["gog_leaks"], result["local_leaks"]), (0, 0, 0), result)
+
     def test_grid_is_virtualised_for_20000_entries(self):
         result = self.run_harness("virtual")
         self.assertEqual(result["ok"], 1)

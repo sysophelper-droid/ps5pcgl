@@ -38,6 +38,9 @@
  * v15: v14 + u8 d3dx (1.2.8: GAME_D3DX_*). Written only when set; v1-v14 read it as 0 (GAME_D3DX_AUTO).
  * Runtime .37 settings (fps_limit) are not in the record: the previous app refuses a newer version and any extra byte, and an
  * app rollback ("Przywróć") must leave every game launchable. They go to the sidecar "<stem>.x.bin" (see sidecar_encode).
+ * Likewise a local game's Windows batch target (1.4.3, local_batch; 1.4.2 accepts only .exe paths and would refuse the whole
+ * record): game_profile_save writes the record with that executable / detected executable empty (and the executable override
+ * off) and keeps the batch paths in the sidecar; 1.4.2 then reads the profile and starts its own default file.
  * Note strings (compat_note, detected note), every version: "#n<code>.<variant>.<arch>" = GAME_NOTE_* (game_profile.h);
  * other text is a note of an older build (a Polish sentence: recognised as its code on read) or free text. */
 static const unsigned char MAGIC[8]={'P','S','5','G','P','R','F',0};
@@ -545,25 +548,61 @@ static int record_name(uint32_t appid,char out[32]){char stem[GAME_ID_STEM_MAX];
  * written with the record when one of its settings is set, removed when none is. An older app never opens it. A copy of the
  * profiles (new inodes) drops the binding too: the limit reads as GLOBAL then. Version 1 (32 B, CRC only, never released)
  * reads as foreign. */
-enum{SIDECAR_SIZE=56,SIDECAR_VERSION=2};
+enum{SIDECAR_SIZE=56,SIDECAR_VERSION=2,SIDECAR_BATCH=3,SIDECAR_MAX=SIDECAR_SIZE+2*(2+GAME_PROFILE_PATH)};
+/* Version 3 (1.4.3, local batch targets): version 2's 56 bytes with u32 size @12 = the whole file, u8 flags @29 (bit 0: the
+ * executable is a batch file, bit 1: the detected executable is one, at least one of the two; bit 2, only with bit 0: that
+ * executable is the player's choice, GAME_OVERRIDE_EXECUTABLE), fps_limit @28 may be GLOBAL;
+ * then per set bit, in bit order, u16 length (1..GAME_PROFILE_PATH-1) + the path bytes (no NUL). Written only with a batch
+ * target (version 2 otherwise); the CRC @20 covers bytes 0..19 and 24..size. */
+enum{SIDECAR_EXE=1u,SIDECAR_DETECTED=2u,SIDECAR_EXE_CHOSEN=4u};
 static const unsigned char SIDECAR_MAGIC[8]={'P','S','5','G','P','R','X',0};
 static int sidecar_name(uint32_t appid,char out[32]){char stem[GAME_ID_STEM_MAX];if(game_id_stem(appid,stem,sizeof(stem))<0){errno=EINVAL;return -1;}snprintf(out,32,"%s.x.bin",stem);return 0;}
-static int sidecar_wanted(const GameProfile *p){return p->fps_limit!=GAME_FPS_LIMIT_GLOBAL;}
+static int is_batch(uint32_t appid,const char *path){return GAME_ID_PROVIDER(appid)==PROVIDER_LOCAL&&path[0]&&!path_ok(path,GAME_PROFILE_PATH,1)&&local_batch_name(path);}
+static unsigned sidecar_batch(const GameProfile *p){
+ unsigned exe=is_batch(p->appid,p->executable)?SIDECAR_EXE|(p->overrides&GAME_OVERRIDE_EXECUTABLE?SIDECAR_EXE_CHOSEN:0u):0u;
+ return exe|(is_batch(p->appid,p->detected.executable)?SIDECAR_DETECTED:0u);
+}
+static int sidecar_wanted(const GameProfile *p){return p->fps_limit!=GAME_FPS_LIMIT_GLOBAL||sidecar_batch(p);}
+/* The record 1.4.2 still reads: batch paths left out (the executable override off with its path), see the record comment. */
+static void record_compat(const GameProfile *p,GameProfile *q){
+ *q=*p;unsigned b=sidecar_batch(p);
+ if(b&SIDECAR_EXE){q->executable[0]=0;q->overrides&=~(uint32_t)GAME_OVERRIDE_EXECUTABLE;}
+ if(b&SIDECAR_DETECTED)q->detected.executable[0]=0;
+}
 static void sidecar_bind(const PrivateStoreIdentity *id,unsigned char out[24]){
  store32(out,(uint32_t)id->inode);store32(out+4,(uint32_t)(id->inode>>32));store32(out+8,(uint32_t)(uint64_t)id->mtime_s);
  store32(out+12,(uint32_t)((uint64_t)id->mtime_s>>32));store32(out+16,id->mtime_ns);store32(out+20,id->size>UINT32_MAX?UINT32_MAX:(uint32_t)id->size);
 }
-static void sidecar_encode(const GameProfile *p,uint32_t record_crc_value,const PrivateStoreIdentity *id,unsigned char out[SIDECAR_SIZE]){
- memset(out,0,SIDECAR_SIZE);memcpy(out,SIDECAR_MAGIC,8);store32(out+8,SIDECAR_VERSION);store32(out+12,SIDECAR_SIZE);store32(out+16,p->appid);
- store32(out+24,record_crc_value);out[28]=p->fps_limit;sidecar_bind(id,out+32);store32(out+20,record_crc(out,SIDECAR_SIZE));
+static size_t sidecar_path(unsigned char *out,const char *path){
+ size_t n=strnlen(path,GAME_PROFILE_PATH-1);out[0]=(unsigned char)n;out[1]=(unsigned char)(n>>8);memcpy(out+2,path,n);return 2+n;
+}
+static size_t sidecar_encode(const GameProfile *p,uint32_t record_crc_value,const PrivateStoreIdentity *id,unsigned char out[SIDECAR_MAX]){
+ unsigned b=sidecar_batch(p);size_t n=SIDECAR_SIZE;
+ memset(out,0,SIDECAR_MAX);memcpy(out,SIDECAR_MAGIC,8);store32(out+8,b?SIDECAR_BATCH:SIDECAR_VERSION);store32(out+16,p->appid);
+ store32(out+24,record_crc_value);out[28]=p->fps_limit;out[29]=(unsigned char)b;sidecar_bind(id,out+32);
+ if(b&SIDECAR_EXE)n+=sidecar_path(out+n,p->executable);
+ if(b&SIDECAR_DETECTED)n+=sidecar_path(out+n,p->detected.executable);
+ store32(out+12,(uint32_t)n);store32(out+20,record_crc(out,n));return n;
+}
+static int sidecar_take(const unsigned char *d,size_t size,size_t *at,char *out){
+ if(size-*at<2)return -1;size_t n=(size_t)d[*at]|(size_t)d[*at+1]<<8;*at+=2;
+ if(!n||n>=GAME_PROFILE_PATH||size-*at<n||memchr(d+*at,0,n))return -1;
+ memcpy(out,d+*at,n);out[n]=0;*at+=n;return 0;
 }
 /* 1 applied to p, 0 not (another record's or record file's, foreign, corrupt): p is untouched then. */
 static int sidecar_apply(const unsigned char *d,size_t size,uint32_t record_crc_value,const PrivateStoreIdentity *id,GameProfile *p){
  unsigned char bound[24];sidecar_bind(id,bound);
- if(size!=SIDECAR_SIZE||memcmp(d,SIDECAR_MAGIC,8)||le32(d+8)!=SIDECAR_VERSION||le32(d+12)!=SIDECAR_SIZE||le32(d+16)!=p->appid||
-    le32(d+20)!=record_crc(d,SIDECAR_SIZE)||le32(d+24)!=record_crc_value||d[29]||d[30]||d[31]||memcmp(d+32,bound,sizeof(bound)))return 0;
- GameProfile q=*p;q.fps_limit=d[28];
- if(q.fps_limit==GAME_FPS_LIMIT_GLOBAL||game_profile_validate(&q))return 0;
+ if(size<SIDECAR_SIZE||size>SIDECAR_MAX||memcmp(d,SIDECAR_MAGIC,8))return 0;
+ uint32_t version=le32(d+8);unsigned b=version==SIDECAR_BATCH?d[29]:0u;
+ if((version!=SIDECAR_VERSION&&version!=SIDECAR_BATCH)||(version==SIDECAR_VERSION&&(size!=SIDECAR_SIZE||d[29]))||
+    (version==SIDECAR_BATCH&&(!(b&(SIDECAR_EXE|SIDECAR_DETECTED))||b&~(SIDECAR_EXE|SIDECAR_DETECTED|SIDECAR_EXE_CHOSEN)||
+                              (b&(SIDECAR_EXE|SIDECAR_EXE_CHOSEN))==SIDECAR_EXE_CHOSEN))||le32(d+12)!=size||le32(d+16)!=p->appid||
+    le32(d+20)!=record_crc(d,size)||le32(d+24)!=record_crc_value||d[30]||d[31]||memcmp(d+32,bound,sizeof(bound)))return 0;
+ GameProfile q=*p;q.fps_limit=d[28];size_t at=SIDECAR_SIZE;
+ if((b&SIDECAR_EXE)&&(sidecar_take(d,size,&at,q.executable)||p->executable[0]||(p->overrides&GAME_OVERRIDE_EXECUTABLE)))return 0;   /* the record left it out */
+ if((b&SIDECAR_DETECTED)&&(sidecar_take(d,size,&at,q.detected.executable)||p->detected.executable[0]))return 0;
+ if(b&SIDECAR_EXE_CHOSEN)q.overrides|=GAME_OVERRIDE_EXECUTABLE;
+ if(at!=size||(q.fps_limit==GAME_FPS_LIMIT_GLOBAL&&!b)||sidecar_batch(&q)!=b||game_profile_validate(&q))return 0;
  *p=q;return 1;
 }
 int game_profile_store_open(PrivateStore *s,const char *dir){
@@ -581,27 +620,29 @@ int game_profile_load(PrivateStore *s,uint32_t appid,GameProfile *p){
  if(game_profile_decode(data,size,&q)||q.appid!=appid){
   int error=errno==ENOTSUP?ENOTSUP:EINVAL;diag_emit(DIAG_PROFILE_STAGE,error==ENOTSUP?STAGE_NEWER:STAGE_CORRUPT,error);errno=error;return -1;
  }
- char extra[32];unsigned char side[SIDECAR_SIZE];size_t side_size=0;PrivateStoreIdentity id;
+ char extra[32];unsigned char side[SIDECAR_MAX];size_t side_size=0;PrivateStoreIdentity id;
  if(!sidecar_name(appid,extra)&&!private_store_read(s,extra,side,sizeof(side),&side_size)&&!private_store_identity(s,name,&id))
   (void)sidecar_apply(side,side_size,le32(data+20),&id,&q);
  *p=q;diag_emit(DIAG_PROFILE_STAGE,STAGE_LOADED,0);return 0;
 }
 int game_profile_save(PrivateStore *s,const GameProfile *p){
- char name[32];unsigned char data[GAME_PROFILE_RECORD_MAX],old[GAME_PROFILE_RECORD_MAX];size_t size=0,old_size=0;
- if(!s||!p||record_name(p->appid,name)||game_profile_encode(p,data,sizeof(data),&size)){int error=errno?errno:EINVAL;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
+ char name[32];unsigned char data[GAME_PROFILE_RECORD_MAX],old[GAME_PROFILE_RECORD_MAX];size_t size=0,old_size=0;GameProfile compat;
+ if(p&&game_profile_validate(p)){diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,EINVAL);errno=EINVAL;return -1;}
+ if(p)record_compat(p,&compat);   /* batch targets: in the sidecar, the record stays readable by 1.4.2 */
+ if(!s||!p||record_name(p->appid,name)||game_profile_encode(&compat,data,sizeof(data),&size)){int error=errno?errno:EINVAL;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
  int rc=private_store_read(s,name,old,sizeof(old),&old_size);
  if(!rc&&old_size>=12&&!memcmp(old,MAGIC,8)&&le32(old+8)>GAME_PROFILE_VERSION){diag_emit(DIAG_PROFILE_STAGE,STAGE_NEWER,ENOTSUP);errno=ENOTSUP;return -1;}
  /* An oversized record is not ours to replace (newer format or foreign); removal is explicit. */
  if(rc<0){int error=errno==EINVAL?EFBIG:errno;diag_emit(DIAG_PROFILE_STAGE,error==EFBIG?STAGE_NEWER:STAGE_SAVE_FAILED,error);errno=error;return -1;}
  if(private_store_write(s,name,data,size)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
  /* the sidecar after the record it names (a failure between: the record alone, its sidecar unused - the defaults) */
- char extra[32];unsigned char side[SIDECAR_SIZE];
+ char extra[32];unsigned char side[SIDECAR_MAX];
  if(sidecar_name(p->appid,extra)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
  /* bound to the record file just written (its identity unknown: a failure, the old sidecar no longer matches) */
  if(sidecar_wanted(p)){PrivateStoreIdentity id;
   if(private_store_identity(s,name,&id)){int error=errno?errno:EIO;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
-  sidecar_encode(p,le32(data+20),&id,side);
-  if(private_store_write(s,extra,side,sizeof(side))){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}}
+  size_t side_size=sidecar_encode(p,le32(data+20),&id,side);
+  if(private_store_write(s,extra,side,side_size)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}}
  else if(private_store_remove(s,extra)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
  diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVED,0);return 0;
 }

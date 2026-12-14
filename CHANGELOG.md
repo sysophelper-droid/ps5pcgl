@@ -12,6 +12,8 @@
 - The Options + Create in-game menu now also works in Direct3D 12, OpenGL and GDI games (drawn on the cursor).
 - Death Stranding: an opt-in fix for its start-up crash (address space reported within what the PS5 can map), turned on by a game rule.
 - Games with Denuvo in the unnamed-section form (e.g. Deathloop) are recognised and reported as unsupported.
+- Game profile without Steam names for Epic, GOG and local games: "Steam emulation" only for Steam games (and local copies of Steam games), "Cloud sync" not for local games, and the help, the file and folder lists and the keyboard name the game's provider. A "Launch arguments" row for every game; saved arguments work as in 1.4.2.
+- The Steam download server test showed 0.00 MB/s for every server: it measured the game's smallest chunk. It now measures the largest one and repeats small responses on the same connection.
 - Runtime 0.2.0-ps5pcgl.37, published together with its Windows prefix template.
 
 ## 1.4.2 (2026-12-13)

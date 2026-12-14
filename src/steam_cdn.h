@@ -19,13 +19,16 @@ SteamCdn *steam_cdn_create_host(const char *host,atomic_int *cancelled);
  * 0 with *status set (any HTTP status), or STEAM_IO_*. */
 int steam_cdn_get(SteamCdn *cdn,const char *path,size_t limit,unsigned char **body,size_t *size,int *status);
 /* Paths: "/depot/<id>/manifest/<gid>/5/<code>" and "/depot/<id>/chunk/<sha1 hex>". */
-/* Single sample (own connection, Range 0..2 MiB, body discarded). All phases share one deadline. Bytes per second of the
- * body from the request on: a complete response, or a cut-off one with at least STEAM_CDN_PROBE_MIN bytes by the deadline
- * (a slow link still gets a rate). 0 = transport error, non-2xx or too little data. A server ignoring Range is read up to
- * the limit. */
+/* Single sample (own keep-alive connection, Range 0..2 MiB, body discarded). All phases share one deadline. Bytes per second
+ * of the body from the first request on: complete responses (a small body is asked again on the same connection, up to
+ * STEAM_CDN_PROBE_ROUNDS requests or STEAM_CDN_PROBE_TARGET bytes: one small chunk measures the round trip, not the link),
+ * or a cut-off one with at least STEAM_CDN_PROBE_MIN bytes by the deadline (a slow link still gets a rate). 0 = transport
+ * error, non-2xx or too little data. A server ignoring Range is read up to the limit. */
 #define STEAM_CDN_PROBE_BYTES 2097152u
 #define STEAM_CDN_PROBE_LAST "2097151"
 #define STEAM_CDN_PROBE_MIN 65536u
+#define STEAM_CDN_PROBE_TARGET 262144u
+#define STEAM_CDN_PROBE_ROUNDS 8u
 uint32_t steam_cdn_probe(SteamCdn *c,const char *path,unsigned ms);
 int steam_cdn_manifest_path(uint32_t depot,uint64_t gid,uint64_t code,char *out,size_t capacity);
 int steam_cdn_chunk_path(uint32_t depot,const unsigned char sha[20],char *out,size_t capacity);
@@ -45,6 +48,9 @@ int steam_chunk_process_inplace(unsigned char *data,size_t size,const unsigned c
 int steam_cdn_get_into(SteamCdn *cdn,const char *path,unsigned char *buffer,size_t capacity,size_t *size,int *status);
 /* Retry-After (delta seconds, capped at 3600) of the last response; 0 when absent. */
 unsigned steam_cdn_retry_after(const SteamCdn *cdn);
+/* 1.4.3: absolute deadline (np_milliseconds clock) every later phase of this connection's requests ends by (connect, header,
+ * body), 0 = none (only the per-phase timeouts). steam_cdn_probe sets its own and clears it when done. */
+void steam_cdn_set_deadline(SteamCdn *cdn,uint64_t deadline_ms);
 typedef struct {uint64_t requests,connections,reconnects,body_bytes;} SteamCdnStats;
 void steam_cdn_stats(const SteamCdn *cdn,SteamCdnStats *out);
 #endif

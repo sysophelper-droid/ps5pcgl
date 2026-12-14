@@ -2077,6 +2077,87 @@ static int settings_labels(void)
     return missing || rt_missing ? 1 : 0;
 }
 
+/* 1.4.3 (docs/GAME_PROFILES.md "Wiersze według dostawcy"): "Profil gry" of a Steam, Epic, GOG and local game in a full console
+ * state (every runtime capability, presets, Steam + Epic + GOG signed in). Every visible row's label is drawn, and no text with
+ * "Steam" appears for a non-Steam game beyond what the screen draws while the profile loads (top bar, title, game name): not in
+ * the rows, the help panel, the footer, the pickers nor the arguments keyboard. */
+static char prov_seen[256][160];
+static unsigned prov_seen_count;
+static void prov_capture(void *context, const char *text, int cut)
+{
+    (void)context; (void)cut;
+    for (unsigned i = 0; i < prov_seen_count; ++i) if (!strncmp(prov_seen[i], text, sizeof(prov_seen[0]) - 1)) return;
+    if (prov_seen_count < 256) snprintf(prov_seen[prov_seen_count++], sizeof(prov_seen[0]), "%s", text);
+}
+static int prov_frame(uint64_t *clock, const char *name)
+{
+    prov_seen_count = 0; ui_render_invalidate(render); dl_text_capture(prov_capture, NULL);
+    Frame f = frame(*clock += 400);
+    dl_text_capture(NULL, NULL);
+    return check(&f, name);
+}
+static unsigned prov_leaks(char base[][160], unsigned base_count, unsigned g)
+{
+    unsigned leaks = 0;
+    for (unsigned i = 0; i < prov_seen_count; ++i) {
+        if (!strstr(prov_seen[i], "Steam")) continue;
+        int known = 0; for (unsigned k = 0; k < base_count && !known; ++k) known = !strcmp(base[k], prov_seen[i]);
+        if (!known) { ++leaks; if (g) fprintf(stderr, "provider %u: Steam text \"%s\"\n", g, prov_seen[i]); }
+    }
+    return leaks;
+}
+static int profile_providers(void)
+{
+    uint64_t clock = 1000;
+    const uint32_t ids[4] = {1006, GAME_ID(PROVIDER_EPIC, 7), GAME_ID(PROVIDER_GOG, 8), GAME_ID(PROVIDER_LOCAL, 9)};
+    static char base[256][160];
+    unsigned rows_of[4] = {0}, missing = 0, leaks[4] = {0}, steam_texts = 0;
+    for (unsigned g = 0; g < 4; ++g) {
+        setup(60);
+        model.account = UI_ACCOUNT_READY;
+        model.epic.feature = UI_FEATURE_READY; model.epic.state = UI_EPIC_SIGNED_IN; snprintf(model.epic.display_name, sizeof(model.epic.display_name), "EpicGracz");
+        model.gog.feature = UI_FEATURE_READY; model.gog.state = UI_EPIC_SIGNED_IN; snprintf(model.gog.display_name, sizeof(model.gog.display_name), "GogGracz");
+        model.runtime_caps_known = 1; model.runtime_caps = 0xffffffffu; model.preset_feature = UI_FEATURE_READY; memset(&model.presets, 0, sizeof(model.presets));
+        shell.game_appid = ids[g]; profile_model(ids[g]); files_model(ids[g]);
+        UiProfileEdit *p = &model.profile;
+        if (g == PROVIDER_EPIC || g == PROVIDER_GOG) { p->arguments[0] = 0; p->detected_arguments[0] = 0; }   /* they store none */
+        if (g == PROVIDER_LOCAL) p->steam_api = 0;
+        /* the screen while the profile loads: its top bar, title and game name are the baseline */
+        p->state = UI_PROFILE_LOADING; nav_open(&nav, NAV_GAME); nav_open(&nav, NAV_GAME_PROFILE);
+        if (prov_frame(&clock, "profile-providers-base")) return 2;
+        unsigned base_count = prov_seen_count; memcpy(base, prov_seen, sizeof(base));
+        p->state = UI_PROFILE_READY;
+        unsigned rows = rows_of[g] = app_shell_game_profile_rows(&model);
+        for (unsigned visible = 0; visible < rows; ++visible) {
+            nav_list(&nav, rows); nav_focus(&nav, visible);
+            if (prov_frame(&clock, "profile-providers")) return 2;
+            char value[UI_ARGS_BYTES + 32]; const char *label = app_shell_game_profile_row(&model, app_shell_game_profile_logical(&model, visible), value, sizeof(value));
+            int found = 0; for (unsigned i = 0; i < prov_seen_count && !found; ++i) found = !strcmp(prov_seen[i], label);
+            if (!found || !label[0]) { ++missing; fprintf(stderr, "provider %u: profile row %u label not drawn\n", g, visible); }
+            leaks[g] += prov_leaks(base, base_count, g);
+        }
+        /* the pickers (file, folder, language) and the arguments keyboard of the same game */
+        for (unsigned kind = 0; kind < 3; ++kind) {
+            shell.pick_kind = kind == 0 ? APP_PICK_EXECUTABLE : kind == 1 ? APP_PICK_WORKDIR : APP_PICK_LANGUAGE;
+            nav_open(&nav, NAV_PICK); nav_list(&nav, app_shell_pick_count(&model, shell.pick_kind)); nav_focus(&nav, 0);
+            if (prov_frame(&clock, "profile-providers-pick")) return 2;
+            leaks[g] += prov_leaks(base, base_count, g);
+            if (kind == 1 && nav.view == NAV_PICK) { nav_list(&nav, app_shell_pick_count(&model, shell.pick_kind)); nav_focus(&nav, 2);   /* the detected folder's row */
+                if (prov_frame(&clock, "profile-providers-pick")) return 2;
+                leaks[g] += prov_leaks(base, base_count, g); }
+            nav_back(&nav);
+        }
+        shell.text_field = UI_PTEXT_ARGUMENTS; text_editor_begin(&shell.text, p->arguments, 511); nav_open(&nav, NAV_TEXT); nav_focus(&nav, 23);
+        if (prov_frame(&clock, "profile-providers-text")) return 2;
+        leaks[g] += prov_leaks(base, base_count, g);
+        if (!g) steam_texts = leaks[0];   /* the Steam game names Steam: the check sees such texts */
+    }
+    printf("{\"steam_rows\":%u,\"epic_rows\":%u,\"gog_rows\":%u,\"local_rows\":%u,\"missing\":%u,\"steam_texts\":%u,"
+           "\"epic_leaks\":%u,\"gog_leaks\":%u,\"local_leaks\":%u}\n", rows_of[0], rows_of[1], rows_of[2], rows_of[3], missing, steam_texts,
+           leaks[1], leaks[2], leaks[3]);
+    return missing || leaks[1] || leaks[2] || leaks[3] ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) return 2;
@@ -2100,6 +2181,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "i18n-switch")) rc = i18n_switch();
     else if (!strcmp(argv[1], "offline-size")) rc = offline_size();
     else if (!strcmp(argv[1], "settings-labels")) rc = settings_labels();
+    else if (!strcmp(argv[1], "profile-providers")) rc = profile_providers();
     else rc = 2;
     ui_render_destroy(render);
     MemoryStats ms;

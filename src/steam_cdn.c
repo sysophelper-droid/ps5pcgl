@@ -85,6 +85,7 @@ SteamCdn *steam_cdn_create_host(const char *host,atomic_int *cancelled){
 void steam_cdn_destroy(SteamCdn *c){if(!c)return;drop(c);memset(c,0,sizeof(*c));memory_free(c);}
 unsigned steam_cdn_retry_after(const SteamCdn *c){return c?c->retry_after:0;}
 void steam_cdn_stats(const SteamCdn *c,SteamCdnStats *out){if(!out)return;if(c)*out=c->stats;else memset(out,0,sizeof(*out));}
+void steam_cdn_set_deadline(SteamCdn *c,uint64_t deadline_ms){if(c)c->probe_deadline=deadline_ms;}
 #ifdef STEAM_CDN_TEST
 void steam_cdn_test_configure(SteamCdn *c,unsigned port,unsigned connect_ms,unsigned header_ms,unsigned body_ms){c->port=port;c->connect_ms=connect_ms;c->header_ms=header_ms;c->body_ms=body_ms;}
 #endif
@@ -250,27 +251,37 @@ static int probe_body(SteamCdn *c,const CdnResponse *r,uint64_t deadline,uint64_
   if(!r->has_length&&!left&&(rc=chunk_end(c,deadline)))return rc;
  }
 }
+/* A sample repeats the request on its keep-alive connection while the bodies are small (a small Steam chunk alone measures
+ * the round trip, not the link: 1.4.3 console, "0,00 MB/s" for every Steam server): at most STEAM_CDN_PROBE_ROUNDS requests,
+ * until STEAM_CDN_PROBE_TARGET bytes, the server closing, or the deadline. The rate counts from the first request on. */
 uint32_t steam_cdn_probe(SteamCdn *c,const char *path,unsigned ms){
  if(!c||!ms||!valid_path(c,path)||atomic_load(c->cancelled))return 0;
- uint64_t start=np_milliseconds(),sent=0,got=0;c->probe_deadline=start+ms;drop(c);++c->stats.requests;
- int rc=open_connection(c),started=0;
- if(!rc){
-  char request[CDN_PATH_LIMIT+320];
-  int n=snprintf(request,sizeof(request),"GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: PS5PCGameLauncher/1\r\nAccept: */*\r\nAccept-Encoding: identity\r\n"
-                 "Range: bytes=0-" STEAM_CDN_PROBE_LAST "\r\nConnection: close\r\n\r\n",path,c->host);
-  if(n<0||(size_t)n>=sizeof(request))rc=STEAM_IO_LIMIT;
-  else{sent=np_milliseconds();rc=steam_tls_write(c->tls,request,(size_t)n,c->probe_deadline);}
-  mbedtls_platform_zeroize(request,sizeof(request));   /* the path may carry a CDN token */
-  CdnResponse r;
+ uint64_t start=np_milliseconds(),sent=0,got=0,whole=0,whole_end=0;c->probe_deadline=start+ms;drop(c);++c->stats.requests;
+ char request[CDN_PATH_LIMIT+320];int n=0,rc=open_connection(c);
+ if(!rc){n=snprintf(request,sizeof(request),"GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: PS5PCGameLauncher/1\r\nAccept: */*\r\nAccept-Encoding: identity\r\n"
+                    "Range: bytes=0-" STEAM_CDN_PROBE_LAST "\r\nConnection: keep-alive\r\n\r\n",path,c->host);
+  if(n<0||(size_t)n>=sizeof(request))rc=STEAM_IO_LIMIT;}
+ for(unsigned round=0;!rc;++round){
+  int started=0;CdnResponse r;
+  if(round)++c->stats.requests;
+  if(!sent)sent=np_milliseconds();
+  rc=steam_tls_write(c->tls,request,(size_t)n,c->probe_deadline);
   if(!rc&&!(rc=read_head(c,c->probe_deadline,&started))&&!(rc=parse_head(c->header,&r))){
    if((r.status!=200&&r.status!=206)||r.encoded||(!r.has_length&&!r.chunked))rc=STEAM_IO_PROTOCOL;
    else rc=probe_body(c,&r,c->probe_deadline,&got);
   }
+  if(rc)break;
+  whole=got;whole_end=np_milliseconds();   /* complete responses so far */
+  if(got>=STEAM_CDN_PROBE_TARGET||r.close||round+1>=STEAM_CDN_PROBE_ROUNDS||atomic_load(c->cancelled))break;
  }
+ mbedtls_platform_zeroize(request,sizeof(request));   /* the path may carry a CDN token */
  uint64_t end=np_milliseconds();c->probe_deadline=0;drop(c);
- /* A complete response counts; a cut-off one only with enough bytes for a rate (slow links still get a number). */
- if((rc&&!(rc==STEAM_IO_TIMEOUT&&got>=STEAM_CDN_PROBE_MIN))||!got||!sent)return 0;
- uint64_t elapsed=end-sent,rate=got*1000ull/(elapsed?elapsed:1);return rate>UINT32_MAX?UINT32_MAX:(uint32_t)rate;
+ /* Complete responses count; a cut-off one only with enough bytes for a rate (slow links still get a number), else the
+  * complete ones before it: a repeat that stalls without STEAM_CDN_PROBE_MIN bytes of its own does not spread the earlier
+  * bytes over the whole timeout (review fix: the connection behaviour alone reversed the ranking). */
+ if(rc==STEAM_IO_TIMEOUT&&got-whole>=STEAM_CDN_PROBE_MIN&&sent){uint64_t e=end-sent,rate=got*1000ull/(e?e:1);return rate>UINT32_MAX?UINT32_MAX:(uint32_t)rate;}
+ if(!whole||!sent||atomic_load(c->cancelled))return 0;
+ uint64_t elapsed=whole_end-sent,rate=whole*1000ull/(elapsed?elapsed:1);return rate>UINT32_MAX?UINT32_MAX:(uint32_t)rate;
 }
 int steam_cdn_manifest_path(uint32_t depot,uint64_t gid,uint64_t code,char *out,size_t capacity){
  if(!out||!capacity||!depot||!gid){errno=EINVAL;return -1;}
