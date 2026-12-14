@@ -20,6 +20,8 @@
 #include "provider.h"
 #include "steam_transport.h"
 #include <errno.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -111,6 +113,14 @@ int main(int argc,char **argv){
             rc=!strcmp(op,"pick")?game_meta_pick(gm,id,(unsigned)atoi(argv[i+2])):!strcmp(op,"gunmatch")?game_meta_unmatch(gm,id):game_meta_rename(gm,id,argv[i+2]);
             i+=!strcmp(op,"gunmatch")?1:2;int st=0;for(int k=0;k<15000&&!rc;++k){st=game_meta_job_state(gm,NULL,&epoch);if(epoch!=before)break;usleep(1000);}
             LocalStatus s;local_library_status(lib,&s);wait_scan(0);printf("{\"op\":\"%s\",\"rc\":%d,\"state\":%d}\n",op,rc,st);}
+        /* The UI's pick (app_shell.c): META_PICK, then nav_back leaves the results and META_CLOSE clears them in the same frame. */
+        else if(!strcmp(op,"uipick")&&i+2<argc){uint32_t id=id_of(argv[i+1]),epoch=0,before=0;game_meta_job_state(gm,NULL,&before);
+            rc=game_meta_pick(gm,id,(unsigned)atoi(argv[i+2]));if(!rc)game_meta_search_clear(gm);i+=2;int st=0;
+            for(int k=0;k<15000&&!rc;++k){st=game_meta_job_state(gm,NULL,&epoch);if(epoch!=before)break;usleep(1000);}
+            wait_scan(0);printf("{\"op\":\"uipick\",\"rc\":%d,\"state\":%d}\n",rc,st);}
+        /* Leaked-lock detector: one non-blocking flock of <dir>/<lock> by a fresh descriptor (no wait). */
+        else if(!strcmp(op,"lockfree")&&i+2<argc){char p[1200];snprintf(p,sizeof(p),"%s/%s",argv[i+1],argv[i+2]);i+=2;int fd=open(p,O_RDWR|O_CREAT,0600),ok=fd>=0&&!flock(fd,LOCK_EX|LOCK_NB);
+            int e=ok?0:errno;if(fd>=0)close(fd);printf("{\"op\":\"lockfree\",\"ok\":%d,\"errno\":%d}\n",ok,e);}
         else if(!strcmp(op,"lookups")&&i+1<argc){unsigned n=(unsigned)atoi(argv[++i]);GameMetaStats s;
             for(int k=0;k<20000;++k){game_meta_stats(gm,&s);if(s.lookups>=n)break;usleep(1000);}usleep(100000);game_meta_stats(gm,&s);
             printf("{\"op\":\"lookups\",\"lookups\":%u,\"matched\":%u}\n",s.lookups,s.matched);}

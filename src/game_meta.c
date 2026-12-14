@@ -39,7 +39,9 @@ struct GameMeta {
     FullEntry full[GAME_META_FULL_ENTRIES];unsigned full_count;size_t full_bytes,full_cap;int full_dirty;uint32_t full_revision;   /* lock */
     uint32_t want,failed_id;uint64_t failed_until;
     GameMetaSearch search;int search_pending;
-    int job_kind,job_state;uint32_t job_id,job_epoch;unsigned job_index;char job_name[LOCAL_NAME_MAX+1];
+    /* The chosen result is copied when the pick is asked for: the UI closes the results (game_meta_search_clear) in the same
+     * frame, before the worker runs the job (1.4.3: every pick failed with a stale errno, game.meta 11/35). */
+    int job_kind,job_state;uint32_t job_id,job_epoch;char job_name[LOCAL_NAME_MAX+1];SteamStoreResult job_pick;
     uint64_t next_auto_ms,last_request_ms;struct {uint32_t id;uint64_t until;} backoff[BACKOFF_SLOTS];unsigned backoff_next;
     GameMetaStats stats;
 };
@@ -233,8 +235,9 @@ static int job(GameMeta *m,int kind,uint32_t id,unsigned index,const char *name)
     if(!m||GAME_ID_PROVIDER(id)!=PROVIDER_LOCAL||!game_id_valid(id)){errno=EINVAL;return -1;}if(!m->cfg.local){errno=ENOSYS;return -1;}
     pthread_mutex_lock(&m->lock);int rc=0;
     if(m->job_state==GAME_META_JOB_RUNNING){errno=EBUSY;rc=-1;}
-    else if(kind==JOB_PICK&&(m->search.id!=id||m->search.state!=GAME_META_SEARCH_READY||index>=m->search.count)){errno=EINVAL;rc=-1;}
-    else{m->job_kind=kind;m->job_id=id;m->job_index=index;memset(m->job_name,0,sizeof(m->job_name));if(name)snprintf(m->job_name,sizeof(m->job_name),"%s",name);
+    else if(kind==JOB_PICK&&(m->search.id!=id||m->search.state!=GAME_META_SEARCH_READY||index>=m->search.count||!m->search.results[index].appid)){errno=EINVAL;rc=-1;}
+    else{m->job_kind=kind;m->job_id=id;memset(&m->job_pick,0,sizeof(m->job_pick));if(kind==JOB_PICK)m->job_pick=m->search.results[index];
+        memset(m->job_name,0,sizeof(m->job_name));if(name)snprintf(m->job_name,sizeof(m->job_name),"%s",name);
         m->job_state=GAME_META_JOB_RUNNING;pthread_cond_broadcast(&m->cond);}
     pthread_mutex_unlock(&m->lock);return rc;
 }
@@ -249,16 +252,17 @@ void game_meta_stats(GameMeta *m,GameMetaStats *out){if(!out)return;memset(out,0
 static int backed_off(GameMeta *m,uint32_t id,uint64_t now){for(unsigned i=0;i<BACKOFF_SLOTS;++i)if(m->backoff[i].id==id&&now<m->backoff[i].until)return 1;return 0;}
 static void covers_changed(GameMeta *m,uint32_t id){if(m->cfg.covers_changed)m->cfg.covers_changed(m->cfg.ctx,id);}
 static void run_job(GameMeta *m){
-    pthread_mutex_lock(&m->lock);int kind=m->job_kind;uint32_t id=m->job_id;unsigned index=m->job_index;char name[LOCAL_NAME_MAX+1];memcpy(name,m->job_name,sizeof(name));
-    SteamStoreResult pick;memset(&pick,0,sizeof(pick));if(kind==JOB_PICK&&index<m->search.count)pick=m->search.results[index];pthread_mutex_unlock(&m->lock);
-    int rc=-1;
+    pthread_mutex_lock(&m->lock);int kind=m->job_kind;uint32_t id=m->job_id;char name[LOCAL_NAME_MAX+1];memcpy(name,m->job_name,sizeof(name));
+    SteamStoreResult pick=m->job_pick;pthread_mutex_unlock(&m->lock);
+    int rc=-1;errno=EINVAL;   /* never a stale errno of the search's sockets in the diagnostic */
     if(kind==JOB_PICK&&pick.appid)rc=local_library_set_match(m->cfg.local,id,pick.appid,pick.name);
     else if(kind==JOB_UNMATCH)rc=local_library_set_match(m->cfg.local,id,0,NULL);
     else if(kind==JOB_RENAME)rc=local_library_rename(m->cfg.local,id,name);
     int e=errno;
     if(!rc&&kind!=JOB_RENAME){pthread_mutex_lock(&m->lock);cache_drop_locked(m,id);pthread_mutex_unlock(&m->lock);covers_changed(m,id);cache_save(m);}
     diag_emit(DIAG_GAME_META,rc?11:10,rc?e:kind);
-    pthread_mutex_lock(&m->lock);m->job_state=rc?GAME_META_JOB_FAILED:GAME_META_JOB_DONE;++m->job_epoch;m->job_kind=0;pthread_mutex_unlock(&m->lock);
+    memset(&pick,0,sizeof(pick));
+    pthread_mutex_lock(&m->lock);m->job_state=rc?GAME_META_JOB_FAILED:GAME_META_JOB_DONE;++m->job_epoch;m->job_kind=0;memset(&m->job_pick,0,sizeof(m->job_pick));pthread_mutex_unlock(&m->lock);
 }
 static void run_search(GameMeta *m){
     pthread_mutex_lock(&m->lock);char query[GAME_META_QUERY_MAX+1];memcpy(query,m->search.query,sizeof(query));uint32_t id=m->search.id,rev=m->search.revision;

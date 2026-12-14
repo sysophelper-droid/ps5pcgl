@@ -57,7 +57,8 @@ typedef struct {int state;uint32_t id,revision;unsigned count;SteamStoreResult r
 int game_meta_search(GameMeta *m,uint32_t id,const char *query);
 void game_meta_search_status(GameMeta *m,GameMetaSearch *out);
 void game_meta_search_clear(GameMeta *m);
-/* Changes of a local game (worker; one at a time): pick = result index of the last READY search of id; unmatch = "Usuń
+/* Changes of a local game (worker; one at a time): pick = result index of the last READY search of id (the result is taken
+ * when asked: game_meta_search_clear right after it does not cancel it); unmatch = "Usuń
  * dopasowanie"; rename = "Zmień nazwę" ("" restores). 0 queued, -1 errno (EBUSY another change runs, EINVAL, ENOSYS). */
 int game_meta_pick(GameMeta *m,uint32_t id,unsigned index);
 int game_meta_unmatch(GameMeta *m,uint32_t id);

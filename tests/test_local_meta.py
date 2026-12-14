@@ -382,5 +382,31 @@ class LocalMetaTests(unittest.TestCase):
         self.assertEqual([x['state'] for x in out if x['op'] in ('pick', 'gunmatch', 'grename')], [2, 2, 2])
 
 
+    def test_ui_pick_saves_although_the_results_close_at_once(self):
+        """1.4.3 on the console: Zarządzaj -> "Znajdź dane gry" found the game, but every pick failed (game.meta 11, error 35).
+        The UI sends META_PICK and, leaving the results, META_CLOSE in the same frame; the worker read the chosen row only
+        when it ran the job - after game_meta_search_clear - so it never called local_library_set_match and reported the
+        stale EAGAIN of the search's non-blocking sockets. A game in /data and one on USB, each picked the UI's way."""
+        self.game(self.local, 'DataGame'); self.game(self.games, 'UsbGame')
+        route = StoreRoute(searches={'Data Game': [(70, 'Half-Life'), (220, 'Half-Life 2')], 'Usb Game': [(400, 'Portal'), (620, 'Portal 2')]})
+        s = self.store(route)
+        out = self.h('gm', s.port, 'search', 'DataGame', 'Data Game', 'uipick', 'DataGame', 1, 'lockfree', self.w / 'priv', 'local-meta.lock',
+                     'search', 'UsbGame', 'Usb Game', 'uipick', 'UsbGame', 1, 'lockfree', self.w / 'priv', 'local-meta.lock', 'list', server=s)
+        self.assertEqual([(x['rc'], x['state']) for x in out if x['op'] == 'uipick'], [(0, 2), (0, 2)])   # GAME_META_JOB_DONE
+        self.assertEqual([x['ok'] for x in out if x['op'] == 'lockfree'], [1, 1])                         # no store left holding it
+        g = self.listed(out)
+        self.assertEqual((g['DataGame']['appid'], g['DataGame']['match'], g['DataGame']['name'], g['DataGame']['root']), (220, MANUAL, 'Half-Life 2', 0))
+        self.assertEqual((g['UsbGame']['appid'], g['UsbGame']['match'], g['UsbGame']['name']), (620, MANUAL, 'Portal 2'))
+        meta, scan = self.diag('DIAG_GAME_META'), self.diag('DIAG_LOCAL_SCAN')
+        self.assertNotIn(11, [d['result'] for d in self.diags if d['diag'] == meta])
+        self.assertEqual([d for d in self.diags if d['diag'] == scan and d['result'] == 16], [])
+        self.assertEqual([d['error'] for d in self.diags if d['diag'] == meta and d['result'] == 10], [1, 1])   # JOB_PICK done twice
+        g = self.listed(self.h('list'))                                                                         # local-meta.bin read back
+        self.assertEqual((g['DataGame']['appid'], g['UsbGame']['appid'], g['UsbGame']['name']), (220, 620, 'Portal 2'))
+        # A result list cleared before the pick is asked for still refuses it (EINVAL at once, no job).
+        out = self.h('gm', 0, 'uipick', 'DataGame', 0)
+        self.assertEqual(out[-1]['rc'], -1)
+
+
 if __name__ == '__main__':
     unittest.main()
