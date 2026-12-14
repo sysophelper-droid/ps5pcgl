@@ -357,7 +357,7 @@ static void build_items(AppShell *s,const Navigation *n,const UiModel *m)
             int rt=app_shell_launch_runtime(s,m);const UiSysUpdate *y=&m->system;
             if(rt==APP_RT_LINE_RUNNING)push(s,APP_ITEM_RT_CANCEL,y->can_cancel);
             else if(rt==APP_RT_LINE_READY)push(s,APP_ITEM_LAUNCH_RETRY,m->launch_feature==UI_FEATURE_READY);
-            else if(rt==APP_RT_LINE_RESTART)push(s,APP_ITEM_UPD_RESTART,!y->busy&&!y->restart_requested);
+            else if(rt==APP_RT_LINE_RESTART||rt==APP_RT_LINE_RECOVER)push(s,APP_ITEM_UPD_RESTART,!y->busy&&!y->restart_requested);
             else push(s,APP_ITEM_LAUNCH_RUNTIME,!ui_system_blocks_launch(y));   /* failed: download again */
             push(s,APP_ITEM_LAUNCH_CLOSE,1);
         }else if(st==UI_LAUNCH_FAILED){
@@ -726,10 +726,23 @@ int app_shell_runtime_line(const UiModel *m,int compact,char *out,size_t capacit
         else put(out,capacity,stage>=6?I18N_RUNTIME_FETCH_BAR_FINISH:I18N_RUNTIME_FETCH_BAR_PREPARE);
         return APP_RT_LINE_RUNNING;
     }
+    char reason[48];
     if((y->restart_pending&UI_RESTART_RUNTIME)&&!y->restart_requested){
+        /* 1.4.3 review: an install that failed after its commit also asks for the restart (its recovery) - never "to finish" */
+        if(app_shell_runtime_recover(m)){
+            if(compact)put(out,capacity,compact>=2?I18N_RUNTIME_FETCH_BAR_SHORT_FAILED:I18N_RUNTIME_FETCH_BAR_SHORT_RECOVER);   /* 2: the shortest */
+            else{app_shell_system_error(y->rt_end_class,y->rt_end_error,reason,sizeof(reason));
+                 I18N_FORMAT(out,capacity,I18N_RUNTIME_FETCH_BAR_RECOVER,I18N_ARG_STR("reason",reason));}
+            return APP_RT_LINE_RECOVER;
+        }
         put(out,capacity,compact?I18N_RUNTIME_FETCH_BAR_SHORT_RESTART:I18N_RUNTIME_FETCH_BAR_RESTART);return APP_RT_LINE_RESTART;}
     if(m->system_rt_ended==UI_RT_ENDED_READY){put(out,capacity,compact?I18N_RUNTIME_FETCH_BAR_SHORT_READY:I18N_RUNTIME_FETCH_BAR_READY);return APP_RT_LINE_READY;}
-    if(m->system_rt_ended==UI_RT_ENDED_FAILED){put(out,capacity,compact?I18N_RUNTIME_FETCH_BAR_SHORT_FAILED:I18N_RUNTIME_FETCH_BAR_FAILED);return APP_RT_LINE_FAILED;}
+    if(m->system_rt_ended==UI_RT_ENDED_FAILED){
+        if(compact)put(out,capacity,I18N_RUNTIME_FETCH_BAR_SHORT_FAILED);
+        else{app_shell_system_error(y->rt_end_class,y->rt_end_error,reason,sizeof(reason));
+             I18N_FORMAT(out,capacity,I18N_RUNTIME_FETCH_BAR_FAILED,I18N_ARG_STR("reason",reason));}
+        return APP_RT_LINE_FAILED;
+    }
     return APP_RT_LINE_NONE;
 }
 /* The Play row's value: the runtime job (any game waits for it) or the restart it needs; how it ended only for the game that asked. */
@@ -739,6 +752,11 @@ static int play_runtime(const AppShell *s,const UiModel *m,char *value,size_t ca
     if((k==APP_RT_LINE_READY||k==APP_RT_LINE_FAILED)&&s->runtime_for!=s->game_appid){value[0]=0;k=APP_RT_LINE_NONE;}
     return k!=APP_RT_LINE_NONE;
 }
+int app_shell_runtime_recover(const UiModel *m)
+{
+    const UiSysUpdate *y=&m->system;
+    return (y->restart_pending&UI_RESTART_RUNTIME)&&y->rt_end_state==UI_RTF_FAILED&&y->rt_end_recover;
+}
 int app_shell_launch_runtime(const AppShell *s,const UiModel *m)
 {
     if(!s||!m||m->system.feature!=UI_FEATURE_READY)return APP_RT_LINE_NONE;
@@ -746,9 +764,11 @@ int app_shell_launch_runtime(const AppShell *s,const UiModel *m)
     if(l->state!=UI_LAUNCH_FAILED||(l->error!=UI_LAUNCH_E_RUNTIME_MISSING&&l->error!=UI_LAUNCH_E_RUNTIME_DAMAGED))return APP_RT_LINE_NONE;
     if(y->rt_state==UI_RTF_RUNNING)return APP_RT_LINE_RUNNING;   /* whoever started it: this game waits for it */
     if(!s->runtime_for||s->runtime_for!=l->appid)return APP_RT_LINE_NONE;
-    if(y->restart_pending&UI_RESTART_RUNTIME)return APP_RT_LINE_RESTART;
-    if(y->rt_state==UI_RTF_OK)return APP_RT_LINE_READY;           /* stays until the screen closes or the game starts again */
-    if(y->rt_state==UI_RTF_FAILED)return APP_RT_LINE_FAILED;
+    if(y->restart_pending&UI_RESTART_RUNTIME)return app_shell_runtime_recover(m)?APP_RT_LINE_RECOVER:APP_RT_LINE_RESTART;
+    /* 1.4.3 review: the end of the job asked here (rt_end_*: a state check afterwards keeps it), not of an older one */
+    if(y->rt_end_seq==s->runtime_seq)return APP_RT_LINE_NONE;
+    if(y->rt_end_state==UI_RTF_OK)return APP_RT_LINE_READY;       /* stays until the screen closes or the game starts again */
+    if(y->rt_end_state==UI_RTF_FAILED)return APP_RT_LINE_FAILED;
     return APP_RT_LINE_NONE;                                      /* cancelled: the plain failure with "Pobierz runtime" again */
 }
 void app_shell_update_text(const UiModel *m,char *out,size_t capacity)
@@ -1943,6 +1963,7 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
             else if(s->confirm_kind==APP_CONFIRM_RUNTIME){
                 add_intent(a,UI_INTENT_SYSTEM,0,UI_SYS_CMD(s->confirm_repair?UI_SYS_CMD_REPAIR:UI_SYS_CMD_RUNTIME,0));
                 s->runtime_for=s->confirm_appid;   /* 1.4.3: asked by a game's start (0: from Ustawienia) - its screens follow the job */
+                s->runtime_seq=m?m->system.rt_end_seq:0;   /* ends counted before this one are not its own */
             }
             else if(s->confirm_kind==APP_CONFIRM_UPDATE_INSTALL){   /* exactly what the question showed (the bridge refuses a change) */
                 a->text_field=UI_PTEXT_UPDATE_INSTALL;a->text_appid=0;snprintf(a->text,sizeof(a->text),"%s %s",s->confirm_version,s->confirm_sha256);}

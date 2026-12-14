@@ -248,3 +248,24 @@ PS5 trials: (1) clean console, "Play" → "Download" → progress in the top bar
 Settings group and in Downloads, alongside a game download; (2) failed launch screen → "Download runtime" → progress on it,
 then "Start the game" or "Restart now"; (3) "Exit" while downloading, start again and "Download runtime" — the download goes
 on from where it stopped (log: the downloaded part is not fetched again).
+
+### After the review (1.4.3)
+
+- **The job's end apart from the state:** `UiSysUpdate.rt_end_seq`, `rt_end_state`, `rt_end_class`, `rt_end_error`,
+  `rt_end_recover` — a state check after the job (e.g. the delayed start-up check) rewrites `rt_state`, never the job's result.
+  The bridge consumes the end by its sequence number before it starts anything new, also when it never saw the job RUNNING (a
+  fast failure); an accepted start of a new job clears the previous result from the bar at once.
+- **Failure after the swap:** a job that failed after its commit point is never shown as "installed": the bar says "Runtime
+  install failed (reason) — restart the app", the launch screen "The runtime installation failed" with the reason and that the
+  restart restores the previous state, button "Restart now". A failure before the swap shows its reason ("Runtime download
+  failed: no connection").
+- **Exit:** accepting Exit cancels a job before its swap at once (`system_update_exit`, under the commit point's lock, before
+  the bridge and the other workers are torn down; diagnostics 1127). When the swap already runs, the question says the app
+  closes after the installation (`can_cancel`). The auto-resume sentence only with game downloads; the runtime continues from
+  where it stopped when the player chooses "Download runtime" again.
+- **One header width budget:** accounts, the game download, the runtime line, the controller warning and the Library's search
+  pill share one row: the runtime line takes its short forms first, the warning is cut, and the search pill moves to the tab row
+  (after R1) when the header has no room for it.
+- **The real path:** `tests.test_runtime_progress` — the real `UiBridge` with the real `system_update.c` (a fake
+  `runtime_fetch_run`), `app_shell` and the UI 2.0 screens drawn from `ui_bridge_model()` as in the console's frame loop: the
+  top-bar text of Start, Library, Settings and game details and the Play row's value while the job runs.

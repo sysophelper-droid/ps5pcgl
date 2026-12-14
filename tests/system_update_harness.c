@@ -31,7 +31,7 @@ static uint64_t need_zip = 374019138ull, need_unpacked = 1098088376ull;
 void runtime_fetch_needed(uint64_t *download, uint64_t *unpacked) { *download = need_zip; *unpacked = need_unpacked; }
 static unsigned run_parts;
 static atomic_int gate;                 /* 1: the fake job waits until released (or cancelled while it may be) */
-static int run_rc, run_http, run_calls, run_downloaded = 1, run_stage = RUNTIME_FETCH_STAGE_DOWNLOAD, run_deaf; static unsigned run_flags;
+static int run_rc, run_http, run_calls, run_downloaded = 1, run_stage = RUNTIME_FETCH_STAGE_DOWNLOAD, run_deaf, run_early; static unsigned run_flags;
 /* Like runtime_fetch_run: cancel honoured before the commit; the STAGE_COMMIT callback, then one read of the flag (the
  * handshake), then the commit ignores it. run_deaf: a download that does not look at the flag (it reaches the commit). */
 int runtime_fetch_run(const RuntimeFetchJob *job, RuntimeFetchReport *report)
@@ -42,6 +42,7 @@ int runtime_fetch_run(const RuntimeFetchJob *job, RuntimeFetchReport *report)
         if (run_stage < RUNTIME_FETCH_STAGE_COMMIT && !run_deaf && atomic_load(job->cancel)) { report->stage = run_stage; return RELEASE_FETCH_E_CANCELLED; }
         usleep(1000);
     }
+    if (run_early && run_rc) { report->stage = run_stage; report->error = run_rc; return run_rc; }   /* failed before its commit */
     if (run_stage < RUNTIME_FETCH_STAGE_COMMIT) {
         if (atomic_load(job->cancel)) { report->stage = run_stage; return RELEASE_FETCH_E_CANCELLED; }
         job->stage(job->ctx, RUNTIME_FETCH_STAGE_COMMIT);
@@ -150,6 +151,7 @@ int main(void)
     s = wait_idle();
     CHECK(s.rt_state == UI_RTF_OK && s.restart_pending == UI_RESTART_RUNTIME && s.restart_seq == 1 && !s.job && run_flags == 0 && emitted(1105) && emitted(1125), 24);
     CHECK(!s.rt_part && !s.rt_done && !s.rt_total, 240);   /* the job's end leaves no part behind */
+    CHECK(s.rt_end_seq == 1 && s.rt_end_state == UI_RTF_OK && !s.rt_end_recover && !s.rt_end_error, 241);   /* 1.4.3 review: its own end */
     /* a repair that found nothing to download: no new restart reason */
     run_downloaded = 0; CHECK(system_update_command(UI_SYS_CMD_REPAIR) == 0, 25); s = wait_idle(); run_downloaded = 1;
     CHECK(s.rt_state == UI_RTF_OK && s.restart_seq == 1 && run_flags == RUNTIME_FETCH_REPAIR, 26);
@@ -185,9 +187,15 @@ int main(void)
     CHECK(!s.busy || (system_update_command(UI_SYS_CMD_CANCEL) == -1 && (errno == EPERM || errno == ENOENT)), 320);
     s = wait_idle(); atomic_store(&gate, 0);
     CHECK(s.rt_state == UI_RTF_CANCELLED && s.rt_error_class == UI_SYSERR_CANCELLED && !s.cancelling && s.cancelled_seq == 2, 33);
+    CHECK(s.rt_end_state == UI_RTF_CANCELLED && !s.rt_end_recover, 330);
     /* failures: classes and codes; one after the commit point asks for the restart (its recovery runs at start) */
     run_rc = RELEASE_FETCH_E_NET; CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 40); s = wait_idle();
     CHECK(s.rt_state == UI_RTF_FAILED && s.rt_error == RELEASE_FETCH_E_NET && s.rt_error_class == UI_SYSERR_NETWORK && s.restart_seq == 3, 41);
+    /* 1.4.3 review: past its commit - the restart is its recovery (the UI says the install failed, never "installed") */
+    CHECK(s.rt_end_state == UI_RTF_FAILED && s.rt_end_error == RELEASE_FETCH_E_NET && s.rt_end_class == UI_SYSERR_NETWORK && s.rt_end_recover, 410);
+    uint32_t ends = s.rt_end_seq;
+    run_early = 1; CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 411); s = wait_idle(); run_early = 0;
+    CHECK(s.rt_end_seq == ends + 1 && s.rt_end_state == UI_RTF_FAILED && !s.rt_end_recover && s.restart_seq == 3, 412);   /* before it: no restart */
     run_rc = RELEASE_FETCH_E_HTTP; run_http = 429; CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 42); s = wait_idle();
     CHECK(s.rt_error_class == UI_SYSERR_LIMIT, 43);
     run_rc = RUNTIME_FETCH_E_VERIFY; run_http = 0; CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 44); s = wait_idle();
@@ -206,6 +214,7 @@ int main(void)
     CHECK(s.rt_state == UI_RTF_UNAVAILABLE, 52);
     status_rc = RUNTIME_FETCH_STATE_OTHER; CHECK(system_update_command(UI_SYS_CMD_RUNTIME_STATUS) == 0, 53); s = wait_idle();
     CHECK(s.rt_state == UI_RTF_OTHER, 54);
+    CHECK(s.rt_end_state == UI_RTF_FAILED && s.rt_end_error == RUNTIME_FETCH_E_ROOT && s.rt_end_class == UI_SYSERR_OTHER, 540);   /* a state check keeps the end */
     /* install: bound to version + SHA-256 the question showed; cancelled before the swap keeps it offered; then installed */
     char other[65]; memcpy(other, sha, 65); other[63] = '8';
     CHECK(system_update_install("1.3.1", other) == -1 && errno == ESTALE && !install_calls, 59);
@@ -297,6 +306,21 @@ int main(void)
     CHECK(!s.restart_pending, 95);
     system_update_reset_for_test();
     folder_known = 0; system_update_startup(APP_UPDATE_RESUME_COMPLETED, -1); system_update_status(&s); CHECK(!s.restart_pending && !s.version_mismatch, 96);
+    /* 1.4.3 review: Exit accepted - a runtime job before its commit is cancelled at once (the teardown only waits for it); past its
+     * commit it is not (the exit waits for the install); nothing that writes: nothing to do */
+    system_update_reset_for_test(); diag_clear();
+    CHECK(system_update_exit() == 0 && !emitted(1127), 97);
+    atomic_store(&gate, 1);
+    CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 970); wait_done(50);
+    CHECK(system_update_exit() == 1 && emitted(1127), 971);
+    system_update_status(&s); CHECK((s.cancelling && !s.can_cancel) || !s.busy, 972);
+    s = wait_idle(); atomic_store(&gate, 0);
+    CHECK(s.rt_state == UI_RTF_CANCELLED && s.rt_end_state == UI_RTF_CANCELLED && s.cancelled_seq == 1 && !s.restart_pending, 973);
+    atomic_store(&gate, 1); run_stage = RUNTIME_FETCH_STAGE_COMMIT;
+    CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 974); s = wait_done(50);
+    CHECK(s.busy && !s.can_cancel && system_update_exit() == -1, 975);
+    atomic_store(&gate, 0); s = wait_idle(); run_stage = RUNTIME_FETCH_STAGE_DOWNLOAD;
+    CHECK(s.rt_state == UI_RTF_OK && s.cancelled_seq == 1 && s.restart_pending == UI_RESTART_RUNTIME, 976);
     /* exit during a slow check (no cancel flag): bounded wait, then detached and silent from then on */
     system_update_reset_for_test(); system_update_set_stop_wait_for_test(50);
     check_rc = 1; atomic_store(&check_gate, 1);

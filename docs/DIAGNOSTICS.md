@@ -213,6 +213,7 @@ Bez ścieżek, nazw plików, adresów URL i treści notatek wydania — tylko st
 | 1122 / 1123 | `runtime.stage` | aktualizacja zainstalowana / przywrócona kopia |
 | 1125 | `runtime.stage` | potrzebne ponowne uruchomienie (`error` = bity `UI_RESTART_*`: 1 runtime, 2 aplikacja, 4 nieudane dokończenie podmiany); gry czekają |
 | 1126 | `runtime.stage` | zamknięcie aplikacji nie doczekało się wolnego sprawdzenia aktualizacji: wątek odłączony po 10 s i od tej chwili milczy (zadania zapisujące i odzyskiwanie runtime'u nigdy nie są odłączane) |
+| 1127 | `runtime.stage` | 1.4.3: przyjęte „Zakończ” w trakcie zadania zapisującego (`system_update_exit`): `error` = 1 przerwane przed instalacją, −1 instalacja już trwa (zamknięcie na nią czeka) |
 | 1134 | `runtime.stage` | start aplikacji: po podmianie zostały tylko resztki (`APP_UPDATE_RESUME_CLEANUP`); gry nie są blokowane |
 | 1136 | `runtime.stage` | start aplikacji: wersja na dysku (param.json) inna niż uruchomiony program bez podmiany przy tym starcie (np. wgranie z komputera): pokazana w wierszu, gry nie są blokowane |
 | 1135 | `runtime.stage` | start aplikacji: ten sam błąd dokończenia podmiany drugi raz z rzędu — gry już nie są blokowane (`error` = liczba startów) |

@@ -126,14 +126,18 @@ VIEWS = ["start", "start-carousel", "library", "library-scrolled", "library-lett
          # ready, restart, failed); the exit question while downloading and while installing
          "topbar-runtime-library", "topbar-runtime-start", "topbar-runtime-details", "topbar-runtime-settings", "topbar-runtime-downloads",
          "topbar-runtime-check", "topbar-runtime-ready", "topbar-runtime-restart", "topbar-runtime-failed", "launch-runtime-running",
-         "launch-runtime-ready", "launch-runtime-restart", "launch-runtime-failed", "exit-runtime", "exit-runtime-install"]
+         "launch-runtime-ready", "launch-runtime-restart", "launch-runtime-failed", "exit-runtime", "exit-runtime-install",
+         # 1.4.3 review: install failed after its commit (top bar, launch screen), exit with only the runtime downloading, the
+         # header's width budget (three accounts, a game download, the runtime, a long search, no controller)
+         "topbar-runtime-recover", "launch-runtime-recover", "exit-runtime-alone", "library-runtime-search"]
 # docs/I18N.md: the same views with the app language English (ui_screens_harness.c en_steps, named "<view>-en")
 EN_VIEWS = ["start", "start-carousel", "library", "library-query", "details", "details-installed", "details-description-open", "install",
             "context", "main-menu", "confirm", "downloads", "downloads-verify", "start-signed-out", "help", "exit", "login-qr",
             "login-signed-in", "settings", "search", "profile", "keys", "cloud-conflict", "launch-progress", "launch-failed", "launch-drm",
             "launch-result-pending", "game-profile", "game-profile-language", "pick-language", "accounts", "epic-qr", "epic-code", "gog-lan",
             "gog-code", "settings-data", "confirm-data-clean", "local-manage", "cover-pick", "accounts-full", "settings-general",
-            "settings-games", "help-cloud", "topbar-runtime-library", "topbar-runtime-start", "launch-runtime-running", "exit-runtime"]
+            "settings-games", "help-cloud", "topbar-runtime-library", "topbar-runtime-start", "launch-runtime-running", "exit-runtime",
+            "launch-runtime-recover", "library-runtime-search"]
 VIEWS = VIEWS + [f"{name}-en" for name in EN_VIEWS]
 # Golden pixels: SHA-256 of every view rendered by the CPU backend (Apple clang
 # build of this test). Regenerate deliberately with UPDATE_UI_GOLDENS=1 after a

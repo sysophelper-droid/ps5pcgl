@@ -187,8 +187,11 @@ void app_shell_update_text(const UiModel *model,char *out,size_t capacity);
  * row and the launch screen - phase, percent and bytes ("Pobieranie runtime'u 42% · 195 MB / 487 MB"); where the room is short
  * compact 1 ("Runtime 42% · 195 MB / 487 MB"), 2 ("Runtime 42%") - and its end: ready / failed for UI_RT_ENDED_MS (UiModel.system_rt_ended), the restart it needs until
  * the restart. Returns APP_RT_LINE_* (NONE: out ""); *fraction (may be NULL) = 0..1 of a stage with bytes, else -1. UI thread. */
-enum { APP_RT_LINE_NONE, APP_RT_LINE_RUNNING, APP_RT_LINE_READY, APP_RT_LINE_RESTART, APP_RT_LINE_FAILED };
+/* RECOVER (1.4.3 review): the install failed after its commit point - the reason and the restart that recovers (never "ready"). */
+enum { APP_RT_LINE_NONE, APP_RT_LINE_RUNNING, APP_RT_LINE_READY, APP_RT_LINE_RESTART, APP_RT_LINE_FAILED, APP_RT_LINE_RECOVER };
 int app_shell_runtime_line(const UiModel *model,int compact,char *out,size_t capacity,float *fraction);
+/* 1 when the restart the runtime asks for is the recovery of an install that failed after its commit (UiSysUpdate.rt_end_*). */
+int app_shell_runtime_recover(const UiModel *model);
 /* Short reason of a failure class (UI_SYSERR_*; OTHER with the code). */
 void app_shell_system_error(int error_class,int code,char *out,size_t capacity);
 /* Buttons of the confirmation dialog: 3 for "Odinstaluj…" / "Usuń grę…" ("Nie", "Usuń grę", "Usuń grę i dane"; focus 2 =
@@ -275,6 +278,7 @@ typedef struct {
     unsigned items_view;      /* view items[] were built for (a screen under a dialog draws its rows only when they are its own) */
     /* ---- 1.4.3: runtime progress on every screen ---- */
     uint32_t runtime_for;     /* the game whose Play / failed launch started the runtime download (its launch screen follows the job), 0 none */
+    uint32_t runtime_seq;     /* UiSysUpdate.rt_end_seq when runtime_for asked: only a later end is that job's (ready / failed) */
 } AppShell;
 /* 1.4.3: the launch screen of a game whose start failed for a missing / damaged runtime follows the runtime job started for it
  * (AppShell.runtime_for) or running now: APP_RT_LINE_* to show there, NONE when the screen shows its plain failure. */

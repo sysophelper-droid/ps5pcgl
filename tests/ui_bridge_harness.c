@@ -2112,6 +2112,9 @@ static int data_clean(void)
 #define APP_UPDATE_E_JOURNAL_TEST (-21)   /* APP_UPDATE_E_JOURNAL (app_update.h is not linked here) */
 static UiSysUpdate sys_fake; static uint32_t sys_commands[16]; static unsigned sys_count; static int sys_rc, sys_errno;
 static void fake_sys_status(void *c, UiSysUpdate *out) { (void)c; *out = sys_fake; }
+static int sys_fast_fail;   /* 1.4.3 review: the runtime job fails before the bridge reads its state (never seen RUNNING) */
+/* A runtime job ends (system_update.c: rt_state and its own record rt_end_*, counted by rt_end_seq). */
+static void sys_end(int state, int error_class) { sys_fake.busy = 0; sys_fake.rt_state = sys_fake.rt_end_state = (uint8_t)state; sys_fake.rt_end_class = (uint8_t)error_class; ++sys_fake.rt_end_seq; }
 static char sys_install_version[16], sys_install_sha[65];
 static int fake_sys_install(void *c, const char *version, const char *sha)
 { (void)c; if (sys_rc) { errno = sys_errno; return -1; } snprintf(sys_install_version, 16, "%s", version); snprintf(sys_install_sha, 65, "%s", sha); sys_fake.busy = 1; return 0; }
@@ -2122,7 +2125,7 @@ static int fake_sys_command(void *c, uint32_t value)
     int command = (int)(value & 0xffu);
     if (command == UI_SYS_CMD_STARTUP) { sys_fake.busy = 1; sys_fake.rt_state = UI_RTF_CHECKING; sys_fake.up_state = UI_UPD_CHECKING; }
     else if (command == UI_SYS_CMD_CHECK) { sys_fake.busy = 1; sys_fake.up_state = UI_UPD_CHECKING; }
-    else if (command == UI_SYS_CMD_RUNTIME) { sys_fake.busy = 1; sys_fake.rt_state = UI_RTF_RUNNING; }
+    else if (command == UI_SYS_CMD_RUNTIME) { sys_fake.busy = 1; sys_fake.rt_state = UI_RTF_RUNNING; if (sys_fast_fail) sys_end(UI_RTF_FAILED, UI_SYSERR_BUSY); }
     return 0;
 }
 static int system_jobs(void)
@@ -2173,22 +2176,36 @@ static int system_jobs(void)
     CHECK(ui_bridge_intent(b, &rt, clock_ms) == 0 && ui_bridge_model(b)->notice == UI_NOTICE_STARTED &&
           ui_bridge_model(b)->system.rt_state == UI_RTF_RUNNING, 5013);
     m = frame_sync(b, 0, 12, 0, 0);
-    sys_fake.busy = 0; sys_fake.rt_state = UI_RTF_OK; sys_fake.restart_pending = UI_RESTART_RUNTIME; m = frame_sync(b, 0, 12, 0, 0);
+    sys_fake.restart_pending = UI_RESTART_RUNTIME; sys_end(UI_RTF_OK, 0); m = frame_sync(b, 0, 12, 0, 0);
     CHECK(m->notice == UI_NOTICE_RUNTIME_INSTALLED, 5014);
     CHECK(m->system_rt_ended == UI_RT_ENDED_NONE, 50145);   /* 1.4.3: the restart it needs is the top bar's line (restart_pending) */
     sys_fake.restart_pending = 0;
     /* 1.4.2: only the template was added (no restart pending): "Runtime ready", games may start at once. */
     CHECK(ui_bridge_intent(b, &rt, clock_ms) == 0, 50140);
-    sys_fake.busy = 0; sys_fake.rt_state = UI_RTF_OK; m = frame_sync(b, 0, 12, 0, 0);
+    sys_end(UI_RTF_OK, 0); m = frame_sync(b, 0, 12, 0, 0);
     CHECK(m->notice == UI_NOTICE_RUNTIME_READY, 50141);
     /* 1.4.3: the top bar says "Runtime gotowy" for UI_RT_ENDED_MS, then nothing */
     CHECK(m->system_rt_ended == UI_RT_ENDED_READY, 50142);
     clock_ms += UI_RT_ENDED_MS - 100; m = frame_sync(b, 0, 12, 0, 0); CHECK(m->system_rt_ended == UI_RT_ENDED_READY, 50143);
     clock_ms += 200; m = frame_sync(b, 0, 12, 0, 0); CHECK(m->system_rt_ended == UI_RT_ENDED_NONE, 50144);
     CHECK(ui_bridge_intent(b, &rt, clock_ms) == 0, 5015);
-    sys_fake.busy = 0; sys_fake.rt_state = UI_RTF_FAILED; m = frame_sync(b, 0, 12, 0, 0);
+    sys_end(UI_RTF_FAILED, UI_SYSERR_NETWORK); m = frame_sync(b, 0, 12, 0, 0);
     CHECK(m->notice == UI_NOTICE_RUNTIME_FAILED, 5016);
     CHECK(m->system_rt_ended == UI_RT_ENDED_FAILED, 50160);
+    /* 1.4.3 review: a retry that fails before the bridge saw it RUNNING - the old end leaves at the start, the new one is consumed
+     * by its sequence number (no stale "ready" / "failed" from the last job) */
+    clock_ms += UI_NOTICE_MS + 1; sys_end(UI_RTF_OK, 0); m = frame_sync(b, 0, 12, 0, 0);
+    CHECK(m->system_rt_ended == UI_RT_ENDED_READY, 50161);
+    sys_fast_fail = 1;
+    CHECK(ui_bridge_intent(b, &rt, clock_ms) == 0 && ui_bridge_model(b)->notice == UI_NOTICE_STARTED && ui_bridge_model(b)->system_rt_ended == UI_RT_ENDED_NONE, 50162);
+    sys_fast_fail = 0; m = frame_sync(b, 0, 12, 0, 0);
+    CHECK(m->notice == UI_NOTICE_RUNTIME_FAILED && m->system_rt_ended == UI_RT_ENDED_FAILED && m->system.rt_end_class == UI_SYSERR_BUSY, 50163);
+    m = frame_sync(b, 0, 12, 0, 0); CHECK(m->system_rt_ended == UI_RT_ENDED_FAILED, 50164);   /* consumed once */
+    /* a failure after its commit: the restart (its recovery) is the top bar's line, not a "failed" banner beside it */
+    CHECK(ui_bridge_intent(b, &rt, clock_ms) == 0, 50165);
+    sys_fake.restart_pending = UI_RESTART_RUNTIME; sys_fake.rt_end_recover = 1; sys_end(UI_RTF_FAILED, UI_SYSERR_SPACE); m = frame_sync(b, 0, 12, 0, 0);
+    CHECK(m->notice == UI_NOTICE_RUNTIME_FAILED && m->system_rt_ended == UI_RT_ENDED_NONE && m->system.rt_end_recover, 50166);
+    sys_fake.restart_pending = 0; sys_fake.rt_end_recover = 0;
     /* "Kanał testowy" is saved with the other preferences (ui-prefs.bin v7) and later checks use channel 1. */
     UiIntent test = {UI_INTENT_PREF_UPDATE_TEST, 0, 1};
     CHECK(ui_bridge_intent(b, &test, clock_ms) == 0 && ui_bridge_model(b)->prefs.update_test == 1, 5017);
@@ -2201,7 +2218,7 @@ static int system_jobs(void)
     m = frame_sync(b, 0, 12, 0, 0); clock_ms += UI_NOTICE_MS + 1; m = frame_sync(b, 0, 12, 0, 0);
     UiIntent cancel = {UI_INTENT_SYSTEM, 0, UI_SYS_CMD(UI_SYS_CMD_CANCEL, 0)};
     CHECK(ui_bridge_intent(b, &cancel, clock_ms) == 0 && ui_bridge_model(b)->notice == UI_NOTICE_NONE, 5021);
-    sys_fake.busy = 0; sys_fake.rt_state = UI_RTF_CANCELLED; sys_fake.cancelled_seq = 1; m = frame_sync(b, 0, 12, 0, 0);
+    sys_fake.cancelled_seq = 1; sys_end(UI_RTF_CANCELLED, UI_SYSERR_CANCELLED); m = frame_sync(b, 0, 12, 0, 0);
     CHECK(m->notice == UI_NOTICE_CANCELLED, 5022);
     CHECK(m->system_rt_ended == UI_RT_ENDED_NONE, 50220);   /* a new job cleared the last end; a cancel adds none (its notice says it) */
     /* The confirmed install goes with the question's version and SHA-256 (the install text); a change meanwhile: refused,
@@ -2234,6 +2251,19 @@ static int system_jobs(void)
     m = launch_wait(b, UI_LAUNCH_FAILED);
     CHECK(m->launch.state == UI_LAUNCH_FAILED && m->launch.error == UI_LAUNCH_E_BUSY, 5032);
     sys_fake.busy = 0; memset(&cloud_state, 0, sizeof(cloud_state));
+    ui_bridge_destroy(b);
+    /* 1.4.3 review: a runtime job started before the delayed start-up check ends when that check is due - its end is recorded
+     * before the check starts (which rewrites rt_state): the failure banner and notice stay. */
+    memset(&sys_fake, 0, sizeof(sys_fake)); sys_fake.feature = UI_FEATURE_READY; sys_count = 0; sys_rc = 0;
+    b = ui_bridge_create(&o);
+    m = settle(b, 0, 12, 0);
+    CHECK(sys_count == 0 && ui_bridge_intent(b, &rt, clock_ms) == 0 && sys_count == 1, 5040);
+    for (int i = 0; i < 300; ++i) m = frame_sync(b, 0, 12, 0, 0);
+    CHECK(sys_count == 1, 5041);   /* the check waits for the job */
+    sys_end(UI_RTF_FAILED, UI_SYSERR_NETWORK); m = frame_sync(b, 0, 12, 0, 0);
+    CHECK(sys_count == 2 && (sys_commands[1] & 0xffu) == UI_SYS_CMD_STARTUP && m->system.rt_state == UI_RTF_CHECKING, 5042);   /* the test channel saved above */
+    CHECK(m->notice == UI_NOTICE_RUNTIME_FAILED && m->system_rt_ended == UI_RT_ENDED_FAILED && m->system.rt_end_state == UI_RTF_FAILED &&
+          m->system.rt_end_class == UI_SYSERR_NETWORK, 5043);
     ui_bridge_destroy(b);
     /* A start command refused three times (a job of the player each time): no start-up check in this run. */
     memset(&sys_fake, 0, sizeof(sys_fake)); sys_fake.feature = UI_FEATURE_READY; sys_count = 0; sys_rc = 1; sys_errno = EBUSY;

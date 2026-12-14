@@ -1292,12 +1292,14 @@ enum {
     I18N_RUNTIME_FETCH_BAR_INSTALL,   /* runtime.fetch.bar.install */
     I18N_RUNTIME_FETCH_BAR_PREPARE,   /* runtime.fetch.bar.prepare */
     I18N_RUNTIME_FETCH_BAR_READY,   /* runtime.fetch.bar.ready */
+    I18N_RUNTIME_FETCH_BAR_RECOVER,   /* runtime.fetch.bar.recover */
     I18N_RUNTIME_FETCH_BAR_RESTART,   /* runtime.fetch.bar.restart */
     I18N_RUNTIME_FETCH_BAR_SHORT,   /* runtime.fetch.bar.short */
     I18N_RUNTIME_FETCH_BAR_SHORT_BUSY,   /* runtime.fetch.bar.short_busy */
     I18N_RUNTIME_FETCH_BAR_SHORT_BYTES,   /* runtime.fetch.bar.short_bytes */
     I18N_RUNTIME_FETCH_BAR_SHORT_FAILED,   /* runtime.fetch.bar.short_failed */
     I18N_RUNTIME_FETCH_BAR_SHORT_READY,   /* runtime.fetch.bar.short_ready */
+    I18N_RUNTIME_FETCH_BAR_SHORT_RECOVER,   /* runtime.fetch.bar.short_recover */
     I18N_RUNTIME_FETCH_BAR_SHORT_RESTART,   /* runtime.fetch.bar.short_restart */
     I18N_RUNTIME_FETCH_BAR_TEMPLATE,   /* runtime.fetch.bar.template */
     I18N_RUNTIME_FETCH_BAR_VERIFY,   /* runtime.fetch.bar.verify */
@@ -1307,6 +1309,7 @@ enum {
     I18N_RUNTIME_FETCH_CONFIRM_REPAIR_BUTTON,   /* runtime.fetch.confirm.repair_button */
     I18N_RUNTIME_FETCH_CONFIRM_REPAIR_TITLE,   /* runtime.fetch.confirm.repair_title */
     I18N_RUNTIME_FETCH_CONFIRM_TITLE,   /* runtime.fetch.confirm.title */
+    I18N_RUNTIME_FETCH_EXIT_BODY,   /* runtime.fetch.exit.body */
     I18N_RUNTIME_FETCH_EXIT_FINISH,   /* runtime.fetch.exit.finish */
     I18N_RUNTIME_FETCH_EXIT_RESUME,   /* runtime.fetch.exit.resume */
     I18N_RUNTIME_FETCH_EXTRA_OTHER,   /* runtime.fetch.extra.other */
@@ -1318,6 +1321,8 @@ enum {
     I18N_RUNTIME_FETCH_ITEM_REPAIR,   /* runtime.fetch.item.repair */
     I18N_RUNTIME_FETCH_LAUNCH_FAILED,   /* runtime.fetch.launch.failed */
     I18N_RUNTIME_FETCH_LAUNCH_READY_TITLE,   /* runtime.fetch.launch.ready_title */
+    I18N_RUNTIME_FETCH_LAUNCH_RECOVER,   /* runtime.fetch.launch.recover */
+    I18N_RUNTIME_FETCH_LAUNCH_RECOVER_TITLE,   /* runtime.fetch.launch.recover_title */
     I18N_RUNTIME_FETCH_LAUNCH_RESTART,   /* runtime.fetch.launch.restart */
     I18N_RUNTIME_FETCH_LAUNCH_RESTART_TITLE,   /* runtime.fetch.launch.restart_title */
     I18N_RUNTIME_FETCH_LAUNCH_RUNNING,   /* runtime.fetch.launch.running */

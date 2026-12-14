@@ -1761,7 +1761,7 @@ runtime.fetch.bar.ready = Runtime gotowy
 @max = 127
 runtime.fetch.bar.restart = Runtime: uruchom ponownie aplikację, by dokończyć
 @max = 127
-runtime.fetch.bar.failed = Pobieranie runtime'u nie powiodło się
+runtime.fetch.bar.failed = Pobieranie runtime'u nie powiodło się: {reason}
 # Wersje krótkie (mało miejsca: obok pobierania gry, wartość wiersza Graj)
 @max = 63
 runtime.fetch.bar.short = Runtime {percent}%
@@ -1785,8 +1785,17 @@ runtime.fetch.launch.failed = Pobieranie runtime'u nie powiodło się: {reason}.
 # Przycisk ekranu uruchamiania, gdy runtime jest już gotowy
 runtime.fetch.item.play = Uruchom grę
 # Pytanie „Zakończyć aplikację?” w trakcie zadania runtime'u: przed instalacją (przerwane, wznowi się) i w jej trakcie (zamknięcie poczeka)
-runtime.fetch.exit.resume = Pobieranie runtime'u zostanie przerwane. Pobrane dane zostają: przy następnym pobraniu ruszy od miejsca, w którym skończyło.
+runtime.fetch.exit.resume = Pobieranie runtime'u zostanie przerwane. Pobrane dane zostają: pobieranie ruszy od tego miejsca, gdy znów wybierzesz "Pobierz runtime".
 runtime.fetch.exit.finish = Runtime jest właśnie instalowany — aplikacja zamknie się po zakończeniu instalacji.
+# 1.4.3 przegląd: treść pytania „Zakończyć aplikację?”, gdy trwa tylko pobieranie runtime'u (bez pobierania gier, które wznawia się samo)
+runtime.fetch.exit.body = Wrócisz do menu PS5.
+# 1.4.3 przegląd: instalacja nie powiodła się po podmianie plików — ponowne uruchomienie przywraca poprzedni stan ({reason} = app.update.error.*)
+@max = 127
+runtime.fetch.bar.recover = Runtime: instalacja nieudana ({reason}) — uruchom ponownie aplikację
+@max = 63
+runtime.fetch.bar.short_recover = Runtime: błąd — uruchom ponownie
+runtime.fetch.launch.recover_title = Instalacja runtime'u nie powiodła się
+runtime.fetch.launch.recover = Powód: {reason}. Uruchom ponownie aplikację — przy starcie przywróci poprzedni stan runtime'u. Potem pobierz runtime ponownie.
 
 # ---------- bridge: teksty, które mostek (ui_bridge*.c) wkłada do modelu ----------
 # Usługa Cloud gry (etykiety, powiadomienia)

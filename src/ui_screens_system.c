@@ -230,12 +230,16 @@ void ui_scr_exit(UiCanvas *c, const UiFrameInput *in)
 {
     /* 1.4.3: a runtime job does not hold the exit - before its install it stops (the downloaded part stays for the next download,
      * runtime_fetch's Range resume), during the install the teardown waits for it (system_update_stop). */
-    const UiSysUpdate *y = &in->model->system;
-    int rt = y->feature == UI_FEATURE_READY && y->rt_state == UI_RTF_RUNNING;
+    /* 1.4.3 review: past the commit point (no cancel any more) the exit waits for the install - the line says so as soon as it
+     * happens; the paused-and-resumed sentence of the body only with a game download (a runtime download continues when the
+     * player chooses "Pobierz runtime" again). */
+    const UiModel *m = in->model;
+    const UiSysUpdate *y = &m->system;
+    int rt = y->feature == UI_FEATURE_READY && y->rt_state == UI_RTF_RUNNING, games = m->downloads_feature == UI_FEATURE_READY && m->download_count;
     DlRect r = dialog(c, 1000, rt ? 500 : 400);
     (void)ui_text(c, UI_FONT_POLISH, i18n_text(I18N_SYS_EXIT_TITLE), r.x + 48, r.y + 92, UI_COLOR_TEXT);
-    (void)ui_text_wrap(c, UI_FONT_SMALL, i18n_text(I18N_SYS_EXIT_BODY), r.x + 48, r.y + 156, r.w - 96, 3, 38, UI_COLOR_MUTED);
-    if (rt) (void)ui_text_wrap(c, UI_FONT_SMALL, i18n_text(y->rt_stage >= 6 ? I18N_RUNTIME_FETCH_EXIT_FINISH : I18N_RUNTIME_FETCH_EXIT_RESUME),
+    (void)ui_text_wrap(c, UI_FONT_SMALL, i18n_text(rt && !games ? I18N_RUNTIME_FETCH_EXIT_BODY : I18N_SYS_EXIT_BODY), r.x + 48, r.y + 156, r.w - 96, 3, 38, UI_COLOR_MUTED);
+    if (rt) (void)ui_text_wrap(c, UI_FONT_SMALL, i18n_text(y->can_cancel || y->cancelling ? I18N_RUNTIME_FETCH_EXIT_RESUME : I18N_RUNTIME_FETCH_EXIT_FINISH),
                                r.x + 48, r.y + 270, r.w - 96, 2, 38, UI_COLOR_WARNING);
     two_choices(c, r, i18n_text(I18N_SYS_EXIT_STAY), i18n_text(I18N_SYS_EXIT_QUIT), in->nav->exit_choice);
     UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_SELECT)}, {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_CANCEL)}};
@@ -1925,10 +1929,11 @@ void ui_scr_launch(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int over
     int result = l->state == UI_LAUNCH_RESULT, failed = l->state == UI_LAUNCH_FAILED;
     /* 1.4.3: a start that failed for the runtime follows the runtime job (its progress, then "start the game" or the restart) */
     int rt = failed ? app_shell_launch_runtime(s, m) : APP_RT_LINE_NONE;
-    if (rt == APP_RT_LINE_RUNNING || rt == APP_RT_LINE_READY || rt == APP_RT_LINE_RESTART)
+    if (rt == APP_RT_LINE_RUNNING || rt == APP_RT_LINE_READY || rt == APP_RT_LINE_RESTART || rt == APP_RT_LINE_RECOVER)
         (void)ui_text(c, UI_FONT_BODY, i18n_text(rt == APP_RT_LINE_RUNNING ? I18N_RUNTIME_FETCH_LAUNCH_TITLE : rt == APP_RT_LINE_READY ?
-                                                 I18N_RUNTIME_FETCH_LAUNCH_READY_TITLE : I18N_RUNTIME_FETCH_LAUNCH_RESTART_TITLE), 600, 410,
-                      rt == APP_RT_LINE_READY ? UI_COLOR_SUCCESS : rt == APP_RT_LINE_RESTART ? UI_COLOR_WARNING : UI_COLOR_TEXT);
+                                                 I18N_RUNTIME_FETCH_LAUNCH_READY_TITLE : rt == APP_RT_LINE_RECOVER ? I18N_RUNTIME_FETCH_LAUNCH_RECOVER_TITLE :
+                                                 I18N_RUNTIME_FETCH_LAUNCH_RESTART_TITLE), 600, 410,
+                      rt == APP_RT_LINE_READY ? UI_COLOR_SUCCESS : rt == APP_RT_LINE_RESTART ? UI_COLOR_WARNING : rt == APP_RT_LINE_RECOVER ? UI_COLOR_DANGER : UI_COLOR_TEXT);
     else (void)ui_text(c, UI_FONT_BODY, i18n_text(result ? I18N_SYS_LAUNCH_SESSION_ENDED : failed ? I18N_SYS_LAUNCH_FAILED :
                                    l->state == UI_LAUNCH_IDLE ? I18N_SYS_LAUNCH_FINISHED : I18N_SYS_LAUNCH_STARTING), 600, 410,
                   failed ? UI_COLOR_DANGER : UI_COLOR_TEXT);
@@ -1985,7 +1990,7 @@ void ui_scr_launch(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int over
             ui_progress(c, dl_make_rect(652, 552, 600, 6), (float)((double)m->cloud.done / (double)m->cloud.total), UI_COLOR_ACCENT);
         const char *message = "", *second = "";
         uint32_t color = UI_COLOR_MUTED;
-        char rt_line[128], reason[64];
+        char rt_line[256], reason[64];
         if (rt == APP_RT_LINE_RUNNING) {   /* the job's line and bar, what happens next under it */
             float fraction;
             (void)app_shell_runtime_line(m, 0, rt_line, sizeof(rt_line), &fraction);
@@ -1993,9 +1998,10 @@ void ui_scr_launch(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int over
             message = rt_line; color = UI_COLOR_TEXT; second = i18n_text(I18N_RUNTIME_FETCH_LAUNCH_RUNNING);
         } else if (rt == APP_RT_LINE_READY) { message = i18n_text(I18N_RUNTIME_FETCH_NOTICE_READY); color = UI_COLOR_SUCCESS; }
         else if (rt == APP_RT_LINE_RESTART) { message = i18n_text(I18N_RUNTIME_FETCH_LAUNCH_RESTART); color = UI_COLOR_WARNING; }
-        else if (rt == APP_RT_LINE_FAILED) {
-            app_shell_system_error(m->system.rt_error_class, m->system.rt_error, reason, sizeof(reason));
-            I18N_FORMAT(rt_line, sizeof(rt_line), I18N_RUNTIME_FETCH_LAUNCH_FAILED, I18N_ARG_STR("reason", reason));
+        else if (rt == APP_RT_LINE_FAILED || rt == APP_RT_LINE_RECOVER) {   /* the job's own end (rt_end_*), a later state check keeps it */
+            app_shell_system_error(m->system.rt_end_class, m->system.rt_end_error, reason, sizeof(reason));
+            I18N_FORMAT(rt_line, sizeof(rt_line), rt == APP_RT_LINE_RECOVER ? I18N_RUNTIME_FETCH_LAUNCH_RECOVER : I18N_RUNTIME_FETCH_LAUNCH_FAILED,
+                        I18N_ARG_STR("reason", reason));
             message = rt_line; color = UI_COLOR_WARNING;
         } else if (failed) {
             message = ui_launch_error_text(l->error); color = UI_COLOR_WARNING;

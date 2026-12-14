@@ -424,7 +424,11 @@ unsigned ui_scr_focus(const UiFrameInput *in, unsigned view)
     return 0;
 }
 
-static void top_bar(UiCanvas *c, const UiFrameInput *in, const char *title)
+/* The header row: logo text and the screen's title on the left, the status on the right (accounts, downloads, the runtime job,
+ * the controller warning). 1.4.3 review: one width budget - reserve keeps that much room after the title free for the Library's
+ * search pill (the runtime line takes its short forms first, the controller warning is cut to what is left); returns the left
+ * edge of the status (a gap included), the pill ends there. */
+static float top_bar_status(UiCanvas *c, const UiFrameInput *in, const char *title, float reserve)
 {
     const UiModel *m = in->model;
     rec(c, dl_rect(c->dl, dl_make_rect(UI_MARGIN_X, UI_MARGIN_TOP, 5, 38), dl_rgb(UI_COLOR_ACCENT)));
@@ -463,9 +467,11 @@ static void top_bar(UiCanvas *c, const UiFrameInput *in, const char *title)
     /* 1.4.3 (docs/RUNTIME_FETCH.md): the runtime job on every screen, left of the games' downloads - phase, percent and bytes, the
      * short form when the full one would reach the title; then how it ended (ready / failed for a while, the restart it needs). */
     char line[128]; float fraction;
+    const char *warning = in->controller ? "" : i18n_text(I18N_UI_CONNECT_CONTROLLER);
+    float warning_w = warning[0] ? ui_text_measure(c, UI_FONT_SMALL, warning) + 28.0f : 0.0f;
     int rt = app_shell_runtime_line(m, 0, line, sizeof(line), &fraction);
     if (rt) {
-        float room = right - x - 48.0f - 34.0f;   /* a gap after the title, the ring */
+        float room = right - x - 48.0f - 34.0f - warning_w - reserve;   /* a gap after the title, the ring, the warning, the search */
         w = ui_text_measure(c, UI_FONT_SMALL, line);
         for (int compact = 1; w > room && compact <= 2; ++compact) { (void)app_shell_runtime_line(m, compact, line, sizeof(line), &fraction); w = ui_text_measure(c, UI_FONT_SMALL, line); }
         uint32_t color = rt == APP_RT_LINE_READY ? UI_COLOR_SUCCESS : rt == APP_RT_LINE_RUNNING ? UI_COLOR_TEXT : UI_COLOR_WARNING;
@@ -475,9 +481,15 @@ static void top_bar(UiCanvas *c, const UiFrameInput *in, const char *title)
         rec(c, dl_arc(c->dl, right - w - 22, 114, 12, 3, 0, sweep < 0.1f ? 0.1f : sweep, dl_rgb(rt == APP_RT_LINE_RUNNING ? UI_COLOR_ACCENT : color), 1));
         right -= w + 64;
     }
-    if (!in->controller)
-        (void)ui_text_aligned(c, UI_FONT_SMALL, i18n_text(I18N_UI_CONNECT_CONTROLLER), right, 124, UI_ALIGN_RIGHT, UI_COLOR_WARNING);
+    if (warning[0]) {   /* never under the title: cut when the room left is shorter */
+        float room = right - x - 48.0f;
+        if (room > 0.0f && warning_w - 28.0f <= room) (void)ui_text_aligned(c, UI_FONT_SMALL, warning, right, 124, UI_ALIGN_RIGHT, UI_COLOR_WARNING);
+        else if (room > 60.0f) (void)ui_text_fit(c, UI_FONT_SMALL, warning, right - room, 124, room, UI_COLOR_WARNING);
+        right -= warning_w;
+    }
+    return right;
 }
+static void top_bar(UiCanvas *c, const UiFrameInput *in, const char *title) { (void)top_bar_status(c, in, title, 0.0f); }
 static void finish(UiCanvas *c, const UiFrameInput *in, const UiHint *hints, unsigned count)
 {
     ui_hints(c, hints, count, in->build);
@@ -685,7 +697,22 @@ static void draw_library(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
     unsigned focus = 0;
     (void)grid_shown(n, &focus);
     int overlay = n->view != NAV_LICENSES;
-    top_bar(c, in, i18n_text(I18N_START_TILE_LIBRARY));
+    /* A search sits in the header next to "Biblioteka" (the tab row is full): its text and the matches, in the room the status
+     * leaves (1.4.3 review: the status takes its short forms first, then the pill is cut to what is left). */
+    char query[SEARCH_MAX_BYTES + 64], count[48] = "";
+    float qx = 0.0f, qw = 0.0f;
+    if (m->query[0]) {
+        if (m->library == UI_LIBRARY_READY || m->library == UI_LIBRARY_EMPTY) ui_format_plural(I18N_LIBRARY_RESULTS, m->total, count);
+        if (count[0]) I18N_FORMAT(query, sizeof(query), I18N_LIBRARY_SEARCH_RESULTS, I18N_ARG_STR("query", m->query), I18N_ARG_STR("results", count));
+        else I18N_FORMAT(query, sizeof(query), I18N_LIBRARY_SEARCH, I18N_ARG_STR("query", m->query));
+        qx = 145.0f + ui_text_measure(c, UI_FONT_SMALL, "PS5 PC GAME LAUNCHER") + 36.0f + ui_text_measure(c, UI_FONT_SMALL, i18n_text(I18N_START_TILE_LIBRARY)) + 48.0f;
+        qw = 1340.0f - qx;
+        if (qw > 640.0f) qw = 640.0f;
+        float tw = ui_text_measure(c, UI_FONT_SMALL, query) + 32.0f;
+        if (tw < qw) qw = tw;
+    }
+    float status = top_bar_status(c, in, i18n_text(I18N_START_TILE_LIBRARY), qw > 0.0f ? qw : 0.0f);
+    if (qw > status - (qx - 16.0f)) qw = status - (qx - 16.0f);
     /* Tabs. Item 2: every tab carries how many entries it holds ("Wszystkie 567", "Steam 49", "Epic 518": games; "DLC i inne":
      * the rest) once known - the whole library, not the search. Platform tabs (item 66) carry their logo before the label. */
     int known = m->library == UI_LIBRARY_READY || m->library == UI_LIBRARY_EMPTY;
@@ -723,19 +750,18 @@ static void draw_library(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
     }
     rec(c, ui_icon_draw(c->dl, UI_ICON_R1, x + 8, 150, 40, UI_ICON_STYLE_MONO));
     if (sort[0]) (void)ui_text_aligned(c, UI_FONT_SMALL, sort, DL_VIRTUAL_WIDTH - UI_MARGIN_X, 180, UI_ALIGN_RIGHT, UI_COLOR_MUTED);
-    /* A search sits in the header next to "Biblioteka" (the tab row is full): its text and the matches. */
-    if (m->query[0]) {
-        char query[SEARCH_MAX_BYTES + 64], count[48] = "";
-        if (known) ui_format_plural(I18N_LIBRARY_RESULTS, m->total, count);
-        if (count[0]) I18N_FORMAT(query, sizeof(query), I18N_LIBRARY_SEARCH_RESULTS, I18N_ARG_STR("query", m->query), I18N_ARG_STR("results", count));
-        else I18N_FORMAT(query, sizeof(query), I18N_LIBRARY_SEARCH, I18N_ARG_STR("query", m->query));
-        float qx = 145.0f + ui_text_measure(c, UI_FONT_SMALL, "PS5 PC GAME LAUNCHER") + 36.0f + ui_text_measure(c, UI_FONT_SMALL, i18n_text(I18N_START_TILE_LIBRARY)) + 48.0f,
-              qw = 1340.0f - qx;
-        if (qw > 640.0f) qw = 640.0f;
-        float tw = ui_text_measure(c, UI_FONT_SMALL, query) + 32.0f;
-        if (tw < qw) qw = tw;
+    if (m->query[0] && qw >= 200.0f) {
         rec(c, dl_rounded_rect(c->dl, dl_make_rect(qx - 16, 94, qw, 40), 20, dl_rgba(UI_COLOR_PANEL, 0.9f)));
         (void)ui_text_fit(c, UI_FONT_SMALL, query, qx, 124, qw - 32, UI_COLOR_TEXT);
+    } else if (m->query[0]) {   /* 1.4.3 review: the header is full (status) - the pill moves to the tab row, after R1 (before the sort) */
+        float px = x + 8.0f + 40.0f + 24.0f, end = (sort[0] ? DL_VIRTUAL_WIDTH - UI_MARGIN_X - sort_w : DL_VIRTUAL_WIDTH - UI_MARGIN_X) - 12.0f,
+              pw = ui_text_measure(c, UI_FONT_SMALL, query) + 32.0f;
+        if (pw > 640.0f) pw = 640.0f;
+        if (pw > end - px) pw = end - px;
+        if (pw >= 120.0f) {   /* narrower than a few letters: left out (the search keyboard and the results say it) */
+            rec(c, dl_rounded_rect(c->dl, dl_make_rect(px, 150, pw, 40), 20, dl_rgba(UI_COLOR_PANEL, 0.9f)));
+            (void)ui_text_fit(c, UI_FONT_SMALL, query, px + 16, 179, pw - 32, UI_COLOR_TEXT);
+        }
     }
     DlRect area = dl_make_rect(UI_MARGIN_X, UI_GRID_CLIP_TOP, DL_VIRTUAL_WIDTH - 2 * UI_MARGIN_X, UI_GRID_CLIP_BOTTOM - UI_GRID_CLIP_TOP);
     if (m->library != UI_LIBRARY_READY || !m->total) {

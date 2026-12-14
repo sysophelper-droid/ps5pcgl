@@ -211,6 +211,7 @@ No paths, file names, URLs or release-note text — only fixed codes, numbers an
 | 1122 / 1123 | `runtime.stage` | update installed / backup restored |
 | 1125 | `runtime.stage` | a restart is required (`error` = `UI_RESTART_*` bits: 1 runtime, 2 app, 4 unfinished swap); games wait |
 | 1126 | `runtime.stage` | the app exit did not wait for a slow update check: the thread was detached after 10 s and is silent from then on (writing jobs and the runtime recovery are never detached) |
+| 1127 | `runtime.stage` | 1.4.3: Exit accepted during a writing job (`system_update_exit`): `error` = 1 stopped before its install, −1 the install already runs (the exit waits for it) |
 | 1134 | `runtime.stage` | app start: only leftovers remained after a swap (`APP_UPDATE_RESUME_CLEANUP`); games are not blocked |
 | 1136 | `runtime.stage` | app start: the version on the disk (param.json) differs from the running program without a swap at this start (e.g. a deploy from a computer): shown in the row, games are not blocked |
 | 1135 | `runtime.stage` | app start: the same swap-completion error for the second start in a row — games are no longer blocked (`error` = number of starts) |

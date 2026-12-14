@@ -249,3 +249,24 @@ Próby na PS5: (1) czysta konsola, „Graj” → „Pobierz” → postęp na g
 grupie Ustawień i w Pobieraniu, równolegle z pobieraniem gry; (2) ekran nieudanego uruchomienia → „Pobierz runtime” → postęp
 na nim, potem „Uruchom grę” albo „Uruchom ponownie teraz”; (3) „Zakończ” w trakcie pobierania, ponowne uruchomienie i
 „Pobierz runtime” — pobieranie rusza od miejsca przerwania (log: brak ponownego pobrania pobranej części).
+
+### Po przeglądzie (1.4.3)
+
+- **Koniec zadania osobno od stanu:** `UiSysUpdate.rt_end_seq`, `rt_end_state`, `rt_end_class`, `rt_end_error`,
+  `rt_end_recover` — sprawdzenie stanu po zadaniu (np. opóźnione sprawdzenie przy starcie) nadpisuje `rt_state`, ale nie wynik
+  zadania. Mostek odczytuje koniec po numerze sekwencji przed uruchomieniem czegokolwiek nowego, także gdy nigdy nie widział
+  zadania w stanie RUNNING (szybki błąd); przyjęty start nowego zadania od razu zdejmuje z paska poprzedni wynik.
+- **Błąd po podmianie:** zadanie, które nie powiodło się po punkcie zatwierdzenia, nie jest pokazywane jako „zainstalowany”:
+  pasek „Runtime: instalacja nieudana (powód) — uruchom ponownie aplikację”, ekran uruchamiania „Instalacja runtime'u nie
+  powiodła się” z powodem i informacją, że restart przywróci poprzedni stan, przycisk „Uruchom ponownie teraz”. Błąd przed
+  podmianą pokazuje powód („Pobieranie runtime'u nie powiodło się: brak połączenia”).
+- **Zakończ:** przyjęcie „Zakończ” od razu przerywa zadanie przed podmianą (`system_update_exit`, pod blokadą punktu
+  zatwierdzenia, przed zamykaniem mostka i innych wątków; diagnostyka 1127). Gdy podmiana już trwa, pytanie mówi, że aplikacja
+  zamknie się po instalacji (`can_cancel`). Zdanie o samoczynnym wznowieniu tylko przy pobieraniu gier; runtime rusza od
+  miejsca przerwania, gdy gracz znów wybierze „Pobierz runtime”.
+- **Jeden budżet szerokości nagłówka:** konta, pobieranie gry, wiersz runtime'u, ostrzeżenie o kontrolerze i pigułka wyszukiwania
+  Biblioteki dzielą jeden wiersz: wiersz runtime'u najpierw przechodzi na krótkie formy, ostrzeżenie jest skracane, a pigułka
+  wyszukiwania przechodzi do wiersza kart (za R1), gdy w nagłówku nie ma dla niej miejsca.
+- **Prawdziwa ścieżka:** `tests.test_runtime_progress` — prawdziwy `UiBridge` z prawdziwym `system_update.c` (atrapa
+  `runtime_fetch_run`), `app_shell` i ekrany UI 2.0 rysowane z `ui_bridge_model()` jak w pętli klatek konsoli: tekst na górnym
+  pasku Start, Biblioteki, Ustawień i szczegółów gry oraz wartość wiersza „Graj” w trakcie zadania.

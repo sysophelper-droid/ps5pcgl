@@ -550,7 +550,14 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
             unsigned previous_focus=nav_diagnostic_focus(&previous);
             if(navigation.view!=previous.view||focus!=previous_focus||(!previous.armed&&navigation.armed))
                 diag_emit(DIAG_NAV_FOCUS,(int)navigation.view,(int)focus);
-            if (navigation.exit_requested) { diag_emit(DIAG_INPUT_EXIT,0,0); break; }
+            if (navigation.exit_requested) {
+                diag_emit(DIAG_INPUT_EXIT,0,0);
+#if PS5PCGL_INTERACTIVE && PS5PCGL_UI_DOWNLOADS
+                /* 1.4.3 review: a runtime download stops now, not after the teardown of the bridge (it could reach its install meanwhile) */
+                (void)system_update_exit();
+#endif
+                break;
+            }
 #if PS5PCGL_INTERACTIVE && PS5PCGL_UI_DOWNLOADS
             /* "Uruchom ponownie" (system_update.c): leave like Exit, so the teardown below stops every worker; main.c restarts after. */
             if (system_update_restart_requested()) { diag_emit(DIAG_INPUT_EXIT,1,0); break; }

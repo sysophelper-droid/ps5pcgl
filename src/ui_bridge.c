@@ -228,7 +228,8 @@ struct UiBridge {
     /* 2026-12-13 Ustawienia "Runtime" / "Aktualizacja aplikacji" (ops.system_*): the start-up check (once, then retried while the
      * network is not up), the last state seen (notices on job ends), a check the player asked for (no "update available" notice) */
     uint64_t system_first, system_retry_at; unsigned system_tries, system_start_fails; int system_started, system_user_check;
-    uint8_t system_rt_seen, system_up_seen; uint32_t system_cancelled_seen, system_restart_seen;
+    uint8_t system_up_seen; uint32_t system_cancelled_seen, system_restart_seen;
+    uint32_t system_rt_end_seen;                /* 1.4.3 review: UiSysUpdate.rt_end_seq already consumed */
     uint64_t system_rt_ended_at;                /* 1.4.3: b->now when model.system_rt_ended was set (top bar) */
 };
 
@@ -1450,7 +1451,32 @@ static void system_poll(UiBridge *b)
     if (!b->ops.system_status || !b->ops.system_command) { memset(&m->system, 0, sizeof(m->system)); m->system_rt_ended = 0; return; }
     b->ops.system_status(b->ops.context, &m->system);
     UiSysUpdate *y = &m->system;
-    if (!b->system_first) { b->system_first = b->now ? b->now : 1; b->system_cancelled_seen = y->cancelled_seq; b->system_restart_seen = y->restart_seq; }
+    if (!b->system_first) { b->system_first = b->now ? b->now : 1; b->system_cancelled_seen = y->cancelled_seq; b->system_restart_seen = y->restart_seq;
+                            b->system_rt_end_seen = y->rt_end_seq; }
+    /* Ends of jobs, before anything new starts below (1.4.3 review: the start-up check rewrites rt_state; a runtime job's end is
+     * its own record, rt_end_*, consumed by its sequence number - also when no poll saw it RUNNING). A cancelled job (its result,
+     * never the request) only says "cancelled"; else the runtime download (ready / failed), an install or rollback that failed,
+     * a check of the player that failed, an update found by the start-up check. */
+    int cancelled = y->cancelled_seq != b->system_cancelled_seen, rt_end = y->rt_end_seq != b->system_rt_end_seen;
+    b->system_rt_end_seen = y->rt_end_seq;
+    if (cancelled) { b->system_cancelled_seen = y->cancelled_seq; notice(b, UI_NOTICE_CANCELLED); }
+    else {
+        if (rt_end && y->rt_end_state != UI_RTF_CANCELLED)
+            notice(b, y->rt_end_state != UI_RTF_OK ? UI_NOTICE_RUNTIME_FAILED :   /* 1.4.2: the template alone needs no restart */
+                      y->restart_pending & UI_RESTART_RUNTIME ? UI_NOTICE_RUNTIME_INSTALLED : UI_NOTICE_RUNTIME_READY);
+        if ((b->system_up_seen == UI_UPD_INSTALLING || b->system_up_seen == UI_UPD_ROLLING_BACK) && y->up_state == UI_UPD_JOB_FAILED) notice(b, UI_NOTICE_UPDATE_FAILED);
+    }
+    if (rt_end) {   /* 1.4.3: the top bar says how it ended for a while (a needed restart - also one for the recovery - stays there from restart_pending) */
+        m->system_rt_ended = y->rt_end_state == UI_RTF_FAILED && !y->rt_end_recover ? UI_RT_ENDED_FAILED :
+                             y->rt_end_state == UI_RTF_OK && !(y->restart_pending & UI_RESTART_RUNTIME) ? UI_RT_ENDED_READY : UI_RT_ENDED_NONE;
+        b->system_rt_ended_at = b->now;
+    }
+    if (b->system_up_seen == UI_UPD_CHECKING && y->up_state != UI_UPD_CHECKING) {
+        if (y->up_state == UI_UPD_AVAILABLE && !b->system_user_check) notice(b, UI_NOTICE_UPDATE_AVAILABLE);
+        else if (y->up_state == UI_UPD_FAILED && b->system_user_check) notice(b, UI_NOTICE_UPDATE_FAILED);
+        b->system_user_check = 0;
+    }
+    b->system_up_seen = y->up_state;
     uint32_t channel = m->prefs.update_test ? 1u : 0u;
     /* Never while a game is being started (its launch jobs refuse to run beside a system job). */
     int idle = !y->busy && !launch_running(m) && !y->restart_requested;
@@ -1467,28 +1493,8 @@ static void system_poll(UiBridge *b)
             if (!b->ops.system_command(b->ops.context, UI_SYS_CMD(UI_SYS_CMD_CHECK, channel))) b->ops.system_status(b->ops.context, y);
         }
     }
-    /* Ends of jobs: a cancelled job (its result, never the request) only says "cancelled"; else the runtime download (ready /
-     * failed), an install or rollback that failed, a check of the player that failed, an update found by the start-up check. */
-    int cancelled = y->cancelled_seq != b->system_cancelled_seen;
-    if (cancelled) { b->system_cancelled_seen = y->cancelled_seq; notice(b, UI_NOTICE_CANCELLED); }
-    else {
-        if (b->system_rt_seen == UI_RTF_RUNNING && y->rt_state != UI_RTF_RUNNING) {
-            notice(b, y->rt_state != UI_RTF_OK ? UI_NOTICE_RUNTIME_FAILED :   /* 1.4.2: the template alone needs no restart */
-                      y->restart_pending & UI_RESTART_RUNTIME ? UI_NOTICE_RUNTIME_INSTALLED : UI_NOTICE_RUNTIME_READY);
-            /* 1.4.3: the top bar says how it ended for a while (a needed restart stays there from restart_pending) */
-            m->system_rt_ended = y->rt_state == UI_RTF_FAILED ? UI_RT_ENDED_FAILED :
-                                 y->rt_state == UI_RTF_OK && !(y->restart_pending & UI_RESTART_RUNTIME) ? UI_RT_ENDED_READY : UI_RT_ENDED_NONE;
-            b->system_rt_ended_at = b->now;
-        }
-        if ((b->system_up_seen == UI_UPD_INSTALLING || b->system_up_seen == UI_UPD_ROLLING_BACK) && y->up_state == UI_UPD_JOB_FAILED) notice(b, UI_NOTICE_UPDATE_FAILED);
-    }
-    if (b->system_up_seen == UI_UPD_CHECKING && y->up_state != UI_UPD_CHECKING) {
-        if (y->up_state == UI_UPD_AVAILABLE && !b->system_user_check) notice(b, UI_NOTICE_UPDATE_AVAILABLE);
-        else if (y->up_state == UI_UPD_FAILED && b->system_user_check) notice(b, UI_NOTICE_UPDATE_FAILED);
-        b->system_user_check = 0;
-    }
     if (m->system_rt_ended && (y->rt_state == UI_RTF_RUNNING || b->now - b->system_rt_ended_at >= UI_RT_ENDED_MS)) m->system_rt_ended = UI_RT_ENDED_NONE;
-    b->system_rt_seen = y->rt_state; b->system_up_seen = y->up_state;
+    b->system_up_seen = y->up_state;
 }
 static void covers_clear(UiBridge *b);
 /* "Pobierz wszystkie okładki" (started with the account at the next sync) and "Wyczyść cache" (the covers on screen are
@@ -2145,7 +2151,7 @@ int ui_bridge_profile_text(UiBridge *b, uint32_t appid, unsigned field, const ch
             notice(b, errno == EBUSY ? UI_NOTICE_BUSY : errno == ENOENT || errno == EINVAL ? UI_NOTICE_UNAVAILABLE : UI_NOTICE_FAILED); return 1;
         }
         b->ops.system_status(b->ops.context, &b->model.system);
-        b->system_rt_seen = b->model.system.rt_state; b->system_up_seen = b->model.system.up_state;
+        b->system_up_seen = b->model.system.up_state;
         return 0;
     }
     if (field == UI_PTEXT_SGDB_QUERY) {   /* "Szukaj inną nazwą…": the open picker of a game outside Steam lists again */
@@ -3001,8 +3007,9 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
         }
         if (command == UI_SYS_CMD_CHECK) b->system_user_check = 1;
         b->ops.system_status(b->ops.context, &m->system);   /* the row shows the job at once; its end is seen by system_poll */
-        b->system_rt_seen = m->system.rt_state; b->system_up_seen = m->system.up_state;
-        if (command == UI_SYS_CMD_RUNTIME || command == UI_SYS_CMD_REPAIR) notice(b, UI_NOTICE_STARTED);
+        b->system_up_seen = m->system.up_state;
+        /* 1.4.3 review: a new runtime job - the last one's end leaves the top bar (its own end comes by rt_end_seq, even a fast one) */
+        if (command == UI_SYS_CMD_RUNTIME || command == UI_SYS_CMD_REPAIR) { m->system_rt_ended = UI_RT_ENDED_NONE; notice(b, UI_NOTICE_STARTED); }
         return 0;
     }
     case UI_INTENT_DATA_SCAN: case UI_INTENT_DATA_CLEAN: {   /* docs/GAME_DATA_CLEANUP.md (both confirmed in app_shell) */

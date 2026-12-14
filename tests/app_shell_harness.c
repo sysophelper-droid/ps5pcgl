@@ -2051,11 +2051,20 @@ int main(int argc,char **argv)
         assert(app_shell_runtime_line(&model,0,v,sizeof(v),NULL)==APP_RT_LINE_READY&&!strcmp(v,"Runtime gotowy"));
         tick2(0,1);app_shell_item_label(&shell,&model,(unsigned)has_item(APP_ITEM_PLAY),w,sizeof(w));assert(!strcmp(w,"Runtime gotowy"));
         shell.game_appid=502;app_shell_item_label(&shell,&model,(unsigned)has_item(APP_ITEM_PLAY),w,sizeof(w));assert(!w[0]);shell.game_appid=501;
-        model.system_rt_ended=UI_RT_ENDED_FAILED;assert(app_shell_runtime_line(&model,0,v,sizeof(v),NULL)==APP_RT_LINE_FAILED&&!strcmp(v,"Pobieranie runtime'u nie powiodło się"));
+        /* 1.4.3 review: a failure says its reason (the job's own end, rt_end_*) */
+        y->rt_end_state=UI_RTF_FAILED;y->rt_end_class=UI_SYSERR_NETWORK;++y->rt_end_seq;
+        model.system_rt_ended=UI_RT_ENDED_FAILED;assert(app_shell_runtime_line(&model,0,v,sizeof(v),NULL)==APP_RT_LINE_FAILED&&!strcmp(v,"Pobieranie runtime'u nie powiodło się: brak połączenia"));
+        app_shell_runtime_line(&model,1,v,sizeof(v),NULL);assert(!strcmp(v,"Runtime: błąd"));
         model.system_rt_ended=0;assert(app_shell_runtime_line(&model,0,v,sizeof(v),NULL)==APP_RT_LINE_NONE);
         y->restart_pending=UI_RESTART_RUNTIME;y->restart_seq=1;shell.update_seen=1;
         assert(app_shell_runtime_line(&model,0,v,sizeof(v),NULL)==APP_RT_LINE_RESTART&&!strcmp(v,"Runtime: uruchom ponownie aplikację, by dokończyć"));
         app_shell_runtime_line(&model,1,v,sizeof(v),NULL);assert(!strcmp(v,"Runtime: uruchom ponownie"));
+        /* 1.4.3 review: an install that failed after its commit asks for the restart too - with the failure, never "to finish" */
+        y->rt_end_state=UI_RTF_FAILED;y->rt_end_class=UI_SYSERR_SPACE;y->rt_end_recover=1;assert(app_shell_runtime_recover(&model));
+        assert(app_shell_runtime_line(&model,0,v,sizeof(v),NULL)==APP_RT_LINE_RECOVER&&!strcmp(v,"Runtime: instalacja nieudana (za mało miejsca) — uruchom ponownie aplikację"));
+        app_shell_runtime_line(&model,1,v,sizeof(v),NULL);assert(!strcmp(v,"Runtime: błąd — uruchom ponownie"));
+        tick2(0,1);app_shell_item_label(&shell,&model,(unsigned)has_item(APP_ITEM_PLAY),w,sizeof(w));assert(!strcmp(w,"Runtime: błąd — uruchom ponownie"));
+        y->rt_end_recover=0;y->rt_end_state=UI_RTF_OK;y->rt_end_class=0;
         y->restart_requested=1;assert(app_shell_runtime_line(&model,0,v,sizeof(v),NULL)==APP_RT_LINE_NONE);   /* restarting now */
         y->restart_requested=0;y->restart_pending=0;
         /* Play starts the game: the job no longer belongs to it */
@@ -2066,12 +2075,14 @@ int main(int argc,char **argv)
         assert(n.view==NAV_LAUNCH&&app_shell_launch_runtime(&shell,&model)==APP_RT_LINE_NONE&&has_item(APP_ITEM_LAUNCH_RUNTIME)==0);
         focus_item(APP_ITEM_LAUNCH_RUNTIME);press2(NAV_ACCEPT);press2(NAV_RIGHT);a=press2(NAV_ACCEPT);
         assert(n.view==NAV_LAUNCH&&a.intent_count==1&&a.intents[0].value==UI_SYS_CMD(UI_SYS_CMD_RUNTIME,0)&&shell.runtime_for==501);
+        /* 1.4.3 review: an older end (counted before this question) is not this job's */
+        assert(shell.runtime_seq==y->rt_end_seq&&y->rt_end_state==UI_RTF_OK&&app_shell_launch_runtime(&shell,&model)==APP_RT_LINE_NONE);
         y->rt_state=UI_RTF_RUNNING;y->busy=1;y->can_cancel=1;y->rt_stage=3;y->rt_part=1;y->rt_done=204472320ull;y->rt_total=511005984ull;tick2(0,1);
         assert(app_shell_launch_runtime(&shell,&model)==APP_RT_LINE_RUNNING&&shell.item_count==2&&shell.items[0].item==APP_ITEM_RT_CANCEL&&shell.items[0].enabled&&
                shell.items[1].item==APP_ITEM_LAUNCH_CLOSE);
         nav_focus(&n,0);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].value==UI_SYS_CMD(UI_SYS_CMD_CANCEL,0)&&n.view==NAV_LAUNCH);
         /* ready without a restart (the template alone): "Uruchom grę" in its place (focus stays on the first row), the retry intent */
-        y->rt_state=UI_RTF_OK;y->busy=0;y->rt_stage=8;tick2(0,1);
+        y->rt_state=UI_RTF_OK;y->busy=0;y->rt_stage=8;y->rt_end_state=UI_RTF_OK;++y->rt_end_seq;tick2(0,1);
         assert(app_shell_launch_runtime(&shell,&model)==APP_RT_LINE_READY&&shell.items[0].item==APP_ITEM_LAUNCH_RETRY&&shell.items[0].enabled);
         assert(!strcmp(app_shell_item_label(&shell,&model,0,w,sizeof(w)),"Uruchom grę"));
         /* installed with a restart: "Uruchom ponownie teraz" asks the restart question */
@@ -2079,12 +2090,19 @@ int main(int argc,char **argv)
         assert(app_shell_launch_runtime(&shell,&model)==APP_RT_LINE_RESTART&&shell.items[0].item==APP_ITEM_UPD_RESTART&&shell.items[0].enabled);
         nav_focus(&n,0);a=press2(NAV_ACCEPT);assert(!a.intent_count&&n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_UPDATE_RESTART);
         press2(NAV_BACK);assert(n.view==NAV_LAUNCH);y->restart_pending=0;
-        /* failed: the reason, "Pobierz runtime" again; cancelled: the plain failure */
-        y->rt_state=UI_RTF_FAILED;y->rt_error_class=UI_SYSERR_NETWORK;tick2(0,1);
+        /* failed: the reason, "Pobierz runtime" again - also after a state check rewrote rt_state (1.4.3 review: rt_end_*);
+         * failed after its commit: the restart (the recovery); cancelled: the plain failure */
+        y->rt_state=UI_RTF_FAILED;y->rt_end_state=UI_RTF_FAILED;y->rt_end_class=UI_SYSERR_NETWORK;++y->rt_end_seq;tick2(0,1);
         assert(app_shell_launch_runtime(&shell,&model)==APP_RT_LINE_FAILED&&shell.items[0].item==APP_ITEM_LAUNCH_RUNTIME&&shell.items[0].enabled);
-        y->rt_state=UI_RTF_CANCELLED;tick2(0,1);assert(app_shell_launch_runtime(&shell,&model)==APP_RT_LINE_NONE&&has_item(APP_ITEM_LAUNCH_RUNTIME)==0);
+        y->rt_state=UI_RTF_MISSING;tick2(0,1);assert(app_shell_launch_runtime(&shell,&model)==APP_RT_LINE_FAILED);
+        y->restart_pending=UI_RESTART_RUNTIME;y->restart_seq=3;shell.update_seen=3;y->rt_end_recover=1;tick2(0,1);
+        assert(app_shell_launch_runtime(&shell,&model)==APP_RT_LINE_RECOVER&&shell.items[0].item==APP_ITEM_UPD_RESTART&&shell.items[0].enabled&&
+               shell.items[1].item==APP_ITEM_LAUNCH_CLOSE);
+        y->restart_pending=0;y->rt_end_recover=0;
+        y->rt_state=UI_RTF_CANCELLED;y->rt_end_state=UI_RTF_CANCELLED;++y->rt_end_seq;tick2(0,1);
+        assert(app_shell_launch_runtime(&shell,&model)==APP_RT_LINE_NONE&&has_item(APP_ITEM_LAUNCH_RUNTIME)==0);
         /* ready, then "Uruchom grę": the retry, the job no longer this screen's */
-        y->rt_state=UI_RTF_OK;tick2(0,1);nav_focus(&n,0);a=press2(NAV_ACCEPT);
+        y->rt_state=UI_RTF_OK;y->rt_end_state=UI_RTF_OK;++y->rt_end_seq;tick2(0,1);nav_focus(&n,0);a=press2(NAV_ACCEPT);
         assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_LAUNCH_RETRY&&a.intents[0].appid==501&&!shell.runtime_for);
         /* another game's failure while a job runs (started from Ustawienia): it waits for that job too; another error: nothing */
         y->rt_state=UI_RTF_RUNNING;y->busy=1;model.launch.appid=502;tick2(0,1);assert(app_shell_launch_runtime(&shell,&model)==APP_RT_LINE_RUNNING);

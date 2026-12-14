@@ -373,6 +373,14 @@ typedef struct {
     uint8_t rt_error_class;  /* UI_SYSERR_* of FAILED */
     uint8_t rt_part;         /* 1.4.3: RUNTIME_FETCH_PART_* the download / extract works on (1 runtime, 2 Windows template), 0 not known */
     int16_t rt_error;        /* RELEASE_FETCH_E_* / RUNTIME_FETCH_E_* of FAILED, 0 none */
+    /* 1.4.3 review: how the last runtime download / repair ended, kept apart from rt_state (a later state check rewrites that):
+     * the bridge consumes each end by its sequence number, also when it never saw the job RUNNING (a fast failure) */
+    uint32_t rt_end_seq;     /* grows when a runtime download / repair job ends (any result) */
+    uint8_t rt_end_state;    /* UI_RTF_OK / FAILED / CANCELLED of that job, 0 none yet */
+    uint8_t rt_end_class;    /* UI_SYSERR_* of its failure */
+    uint8_t rt_end_recover;  /* it failed after its commit point: the restart runs the recovery (UI_RESTART_RUNTIME) */
+    uint8_t rt_end_reserved;
+    int16_t rt_end_error;    /* RELEASE_FETCH_E_* / RUNTIME_FETCH_E_* of its failure, 0 none */
     uint64_t rt_done, rt_total;     /* bytes of the running stage (total 0 = unknown) */
     uint64_t rt_zip, rt_unpacked;   /* pinned download size / size after unpacking */
     char rt_version[32];     /* pinned runtime version */

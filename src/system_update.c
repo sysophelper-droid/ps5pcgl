@@ -169,6 +169,9 @@ static void runtime_job(unsigned flags)
         state.rt_state=UI_RTF_FAILED;state.rt_error=(int16_t)rc;state.rt_error_class=(uint8_t)system_update_error_class(0,rc,0,r.http_status);
         if(committing)restart_locked(UI_RESTART_RUNTIME);
     }
+    /* 1.4.3 review: the end apart from rt_state (a start-up / state check that follows rewrites rt_state, never this) */
+    state.rt_end_state=state.rt_state;state.rt_end_class=state.rt_error_class;state.rt_end_error=state.rt_error;
+    state.rt_end_recover=(uint8_t)(rc&&rc!=RELEASE_FETCH_E_CANCELLED&&committing);++state.rt_end_seq;
     state.rt_stage=(uint8_t)r.stage;state.rt_part=0;state.rt_done=state.rt_total=0;needed_locked();
     pthread_mutex_unlock(&lock);
 }
@@ -359,6 +362,17 @@ void system_update_status(UiSysUpdate *out)
     pthread_mutex_unlock(&lock);
 }
 int system_update_restart_requested(void){return atomic_load(&restart_flag)!=0;}
+int system_update_exit(void)
+{
+    /* 1.4.3 review: Exit accepted - the job learns it now, before the bridge and the other workers are torn down (that takes a
+     * while: a job left running could pass its commit meanwhile). Under the lock of the commit point, like a cancel. */
+    pthread_mutex_lock(&lock);
+    int busy=state.busy&&writes_locked(),rc=!busy?0:committing?-1:1;
+    if(rc>0&&!state.cancelling){state.cancelling=1;atomic_store(&cancel_flag,1);}
+    pthread_mutex_unlock(&lock);
+    if(rc)sdiag(DIAG_RUNTIME_STAGE,DIAG_RESULT+7,rc);
+    return rc;
+}
 void system_update_stop(void)
 {
     if(!started)return;

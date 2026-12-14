@@ -572,20 +572,26 @@ static void runtime_job(int stage, int part, uint64_t done, uint64_t total)
     y->rt_state = UI_RTF_RUNNING; y->busy = 1; y->job = UI_SYS_CMD_RUNTIME; y->can_cancel = stage < 6; y->rt_stage = (uint8_t)stage;
     y->rt_part = (uint8_t)part; y->rt_done = done; y->rt_total = total; y->rt_zip = 511005984ull;
 }
+static void runtime_end(int state, int error_class, int recover)   /* how the job ended (system_update.c rt_end_*) */
+{
+    UiSysUpdate *y = &model.system;
+    y->rt_state = y->rt_end_state = (uint8_t)state; y->rt_end_class = (uint8_t)error_class; y->rt_end_recover = (uint8_t)recover; y->rt_end_seq = 1;
+    if (recover) { y->restart_pending = UI_RESTART_RUNTIME; y->restart_seq = 1; shell.update_seen = 1; }
+}
 static void runtime_launch(void)   /* the start of the installed game 1006 failed: no runtime */
 {
     UiLaunch *l = &model.launch;
     l->appid = 1006; l->session = 11; snprintf(l->name, sizeof(l->name), "%s", names[6]);
     l->state = UI_LAUNCH_FAILED; l->steps[0] = UI_STEP_FAILED; l->error = UI_LAUNCH_E_RUNTIME_MISSING; l->stage = UI_LAUNCH_STAGE_RUNTIME;
-    model.launch_feature = UI_FEATURE_READY; model.runtime = UI_RUNTIME_MISSING; shell.runtime_for = 1006;
+    model.launch_feature = UI_FEATURE_READY; model.runtime = UI_RUNTIME_MISSING; shell.runtime_for = 1006; shell.runtime_seq = 0;
     nav_open(&nav, NAV_LAUNCH);
 }
-#define VIEW_STEPS 193   /* the Polish views; VIEW_TOTAL below adds the English pass */
+#define VIEW_STEPS 197   /* the Polish views; VIEW_TOTAL below adds the English pass */
 /* docs/I18N.md: the English pass - these steps again with the app language English, named "<view>-en" (goldens of the English
  * texts: start, library, details and Opis, search keyboard, downloads, Ustawienia, Konta, Steam/Epic/GOG sign-in, game profile,
  * Sterowanie, launch with errors, questions, Pomoc, Cloud). Step numbers = positions in VIEWS of tests/test_ui_screens.py. */
 static const int en_steps[] = {0, 1, 2, 82, 6, 7, 105, 8, 9, 10, 11, 12, 41, 13, 14, 15, 16, 17, 24, 25, 26, 28, 29, 31, 32, 36, 61, 45,
-                               90, 91, 77, 70, 71, 112, 113, 120, 121, 108, 54, 161, 23, 80, 172, 178, 179, 187, 191};
+                               90, 91, 77, 70, 71, 112, 113, 120, 121, 108, 54, 161, 23, 80, 172, 178, 179, 187, 191, 194, 196};
 #define EN_TOTAL ((int)(sizeof(en_steps) / sizeof(en_steps[0])))
 #define VIEW_TOTAL (VIEW_STEPS + EN_TOTAL)
 static uint64_t transition_mid;   /* views(): a transition step's golden frame, ms after its start (0: settled view) */
@@ -1234,13 +1240,28 @@ static int views(const char *dir)
             else if (step == 184) { model.system_rt_ended = UI_RT_ENDED_READY; shell.runtime_for = 1006; shell.game_appid = 1006; nav_open(&nav, NAV_LICENSES); nav_open(&nav, NAV_GAME); }
             else if (step == 185) { model.system.restart_pending = UI_RESTART_RUNTIME; model.system.restart_seq = 1; shell.update_seen = 1; nav_open(&nav, NAV_LICENSES);
                                     nav_grid(&nav, 60, 6); nav_focus(&nav, 7); }
-            else if (step == 186) { model.system.rt_state = UI_RTF_FAILED; model.system.rt_error_class = UI_SYSERR_NETWORK; model.system_rt_ended = UI_RT_ENDED_FAILED;
+            else if (step == 186) { runtime_end(UI_RTF_FAILED, UI_SYSERR_NETWORK, 0); model.system_rt_ended = UI_RT_ENDED_FAILED;
                                     model.download_count = 0; nav.selected = 1; }
             else if (step == 187) { runtime_job(3, 1, 204472320ull, total); runtime_launch(); }
-            else if (step == 188) { runtime_launch(); }
+            else if (step == 188) { runtime_end(UI_RTF_OK, 0, 0); runtime_launch(); }
             else if (step == 189) { model.system.restart_pending = UI_RESTART_RUNTIME; model.system.restart_seq = 1; shell.update_seen = 1; runtime_launch(); }
-            else if (step == 190) { model.system.rt_state = UI_RTF_FAILED; model.system.rt_error_class = UI_SYSERR_NETWORK; runtime_launch(); }
+            else if (step == 190) { runtime_end(UI_RTF_FAILED, UI_SYSERR_NETWORK, 0); model.system.rt_state = UI_RTF_MISSING; runtime_launch(); }   /* a state check after it */
             else { runtime_job(step == 191 ? 3 : 6, 1, step == 191 ? 204472320ull : 0, step == 191 ? total : 0); nav_open(&nav, NAV_EXIT); nav_focus(&nav, 1); }
+        }
+        /* 1.4.3 review: an install that failed after its commit (the restart recovers: top bar, launch screen); the exit question with
+         * only the runtime downloading (no auto-resume sentence); the header's one width budget - three accounts, a game download, the
+         * runtime, a long search and the controller warning (Library; English in the second pass) */
+        else if (step >= 193 && step <= 196) {
+            static const char *const rv_names[4] = {"topbar-runtime-recover", "launch-runtime-recover", "exit-runtime-alone", "library-runtime-search"};
+            name = rv_names[step - 193]; full_state(); model.launch_feature = UI_FEATURE_READY;
+            if (step == 193) { runtime_end(UI_RTF_FAILED, UI_SYSERR_SPACE, 1); nav_open(&nav, NAV_LICENSES); nav_grid(&nav, 60, 6); nav_focus(&nav, 7); }
+            else if (step == 194) { runtime_end(UI_RTF_FAILED, UI_SYSERR_SPACE, 1); runtime_launch(); }
+            else if (step == 195) { runtime_job(3, 1, 204472320ull, 511005984ull); model.download_count = 0; nav_open(&nav, NAV_EXIT); nav_focus(&nav, 1); }
+            else {
+                runtime_job(3, 2, 430000000ull, 511005984ull); controller = 0;
+                snprintf(model.query, sizeof(model.query), "%s", "the elder scrolls legendary edition goty");
+                model.total = 7; nav_open(&nav, NAV_LICENSES); nav_grid(&nav, 7, 6); nav_focus(&nav, 1);
+            }
         }
         if (view_lang) { snprintf(en_name, sizeof(en_name), "%s-en", name); name = en_name; }
         /* list views need their items: one app_shell pass builds them */

@@ -22,7 +22,7 @@
  * Start-up resume: CLEANUP (leftovers only) is logged, never blocking; a real failure blocks games behind the restart question
  * until the second start in a row with the same failure, which lets the player go on (the row still shows it).
  * Diagnostics: runtime.stage 1100+command at a job start, 1120 update found, 1121 up to date, 1122 installed,
- * 1123 rolled back, 1125 restart required (error = UI_RESTART_* bits), 1126 stop detached a check, 1134 resume left leftovers,
+ * 1123 rolled back, 1125 restart required (error = UI_RESTART_* bits), 1126 stop detached a check, 1127 exit (system_update_exit), 1134 resume left leftovers,
  * 1135 repeated resume failure no longer blocks (error = starts); runtime.failed 1140+command (error = -result), 1150 HTTP
  * status, 1151 errno of the last app update failure. runtime_fetch.c adds 1000+. */
 #include <stdint.h>
@@ -46,6 +46,10 @@ int system_update_install(const char *version,const char *sha256);
 void system_update_status(UiSysUpdate *out);
 /* 1 once UI_SYS_CMD_RESTART was accepted (the frame loop ends; main.c restarts after the teardown). */
 int system_update_restart_requested(void);
+/* 1.4.3 review: the player accepted Exit - a job that writes is cancelled at once (under the lock of the commit point) unless it
+ * passed its commit; nothing waits here (system_update_stop does, in the teardown). UI thread. 1 cancelled, -1 past its commit
+ * (the exit waits for the install), 0 no such job. Diagnostics runtime.stage 1127 (error = the result). */
+int system_update_exit(void);
 /* Asks the running job to stop and waits for it (bounded, see above). Teardown. */
 void system_update_stop(void);
 /* UI_SYSERR_* of a result: domain 0 the runtime (RELEASE_FETCH_E_* / RUNTIME_FETCH_E_*), 1 the app update (APP_UPDATE_E_*,
