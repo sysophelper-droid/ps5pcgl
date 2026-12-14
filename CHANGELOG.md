@@ -8,6 +8,11 @@
 - Download server per provider in Settings, with "Automatic (fastest)" measured by short test downloads and a fallback when the chosen server fails.
 - M.2 extended storage (`/mnt/ext1`) and USB extended storage (`/mnt/ext0`) as targets for installs, moves, local games and presets. Moving an Epic or GOG game no longer loses its launch records.
 - Offline installers: Inno Setup installers from a `gameinstall/` folder on USB install as local games (USB, internal or extended storage); `.bat`/`.cmd` launch targets work for all local games.
+- Performance overlay for every renderer (DXVK, VKD3D-Proton, Zink/OpenGL, GDI) on the VideoOut cursor: FPS, frame time, CPU, GPU, memory and temperatures ("—" when a value can't be read); corner and size in Settings. Frame limit Off / 30 / 40 (120 Hz) / 60 per game and as a default.
+- The Options + Create in-game menu now also works in Direct3D 12, OpenGL and GDI games (drawn on the cursor).
+- Death Stranding: an opt-in fix for its start-up crash (address space reported within what the PS5 can map), turned on by a game rule.
+- Games with Denuvo in the unnamed-section form (e.g. Deathloop) are recognised and reported as unsupported.
+- Runtime 0.2.0-ps5steam.37, published together with its Windows prefix template.
 
 ## 1.4.2 (2026-12-13)
 
