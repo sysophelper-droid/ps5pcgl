@@ -73,7 +73,7 @@ class AppShellTests(unittest.TestCase):
     def test_ui2_start_loads_library_once_per_sign_in(self):self.check(54)
     def test_ui2_legacy_controller_unchanged(self):self.check(55)
     # WP-J2 screens (docs/UI_2.md section 4a)
-    def test_j2_settings_list_rows_values_and_storage(self):self.check(56)
+    def test_settings_groups_accounts_servers_and_help_topics(self):self.check(56)
     def test_j2_profile_editor_rows_and_key_picker(self):self.check(57)
     def test_j2_cloud_dialog_once_per_decision_choices_dismiss(self):self.check(58)
     def test_j2_launch_screen_states_items_and_result(self):self.check(59)

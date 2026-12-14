@@ -44,7 +44,7 @@ EPIC = 1 << 28
 GAME_A, GAME_B, DLC_C = EPIC + 1, EPIC + 2, EPIC + 3
 # navigation.h / app_shell.h / ui_model.h
 NAV_MENU, NAV_SETTINGS, NAV_LOGIN, NAV_LICENSES, NAV_GAME, NAV_LAUNCH, NAV_ACCOUNTS = 0, 4, 5, 6, 9, 20, 27
-TILE_LIBRARY, TILE_SETTINGS = 0, 3
+TILE_LIBRARY, TILE_SETTINGS, TILE_ACCOUNT = 0, 3, 2  # 1.4.3: accounts live on Konta only
 UI_ACCOUNT_SIGNED_OUT, UI_ACCOUNT_READY = 0, 2
 UI_LIBRARY_READY = 4
 UI_EPIC_SIGNED_IN, UI_EPIC_RECONNECTING = 3, 7
@@ -172,10 +172,10 @@ class EpicOnlyStackTests(unittest.TestCase):
         self.assertIn('-AUTH_PASSWORD=' + EXCH, profile); self.assertIn('-epicapp=Sugar', profile)
         self.assertNotIn('eg1~', profile)                                   # the access token never reaches a file
         self.assertEqual(len(srv.find(ACCOUNT_HOST, '/account/api/oauth/exchange')), 1)
-        # 2. Next start: Ustawienia - Epic signed in, Steam signed out; "Odśwież bibliotekę" syncs Epic only.
+        # 2. Next start: Konta - Epic signed in, Steam signed out; "Odśwież bibliotekę" syncs Epic only.
         # The app comes back after the game: the session's result (Epic Cloud upload after it), "Zamknij" -> the game -> Start.
         out, diags = self.harness('boot', 'until', 'library', 10000, 'run', 1000, 'state', 'press', 'accept', 'run', 300, 'state', 'press', 'back', 'run', 300,
-                                  'tile', TILE_SETTINGS, 'press', 'accept', 'run', 300, 'state', 'home',
+                                  'tile', TILE_ACCOUNT, 'press', 'accept', 'run', 300, 'state', 'home',
                                   'tile', TILE_LIBRARY, 'press', 'accept', 'press', 'square', 'item', APP_ITEM_REFRESH, 'press', 'accept', 'run', 600,
                                   'until', 'epic', 15000, 'run', 1500, 'state', server=srv)
         result, closed_result, settings, refreshed = self.states(out)
@@ -183,7 +183,7 @@ class EpicOnlyStackTests(unittest.TestCase):
         self.assertEqual(result['launch']['steps'], [2, 2, 2])
         # "Zamknij" returns to the game's details (not the library), then back to Start; Epic Cloud after the session
         self.assertEqual((closed_result['view'], closed_result['cloud_syncs']), (NAV_GAME, 1))
-        self.assertEqual(settings['view'], NAV_SETTINGS)
+        self.assertEqual(settings['view'], NAV_ACCOUNTS)
         self.assertEqual((self.item(settings, APP_ITEM_ACCOUNT_STEAM)['value'], self.item(settings, APP_ITEM_SET_EPIC)['value']),
                          ('Nie połączono', NAME))
         self.assertEqual(self.item(settings, APP_ITEM_SET_EPIC)['enabled'], 1)
@@ -207,7 +207,7 @@ class EpicOnlyStackTests(unittest.TestCase):
         self.harness('seed', CODE, server=srv)
         self.install_epic_game()
         out, diags = self.harness('epicrecord', GAME_A, 'Bin/Game.exe', 'Content/data.pak', 'boot', 'until', 'library', 10000, 'steamlogin',
-                                  'until', 'steam', 10000, 'run', 1500, 'state', 'home', 'tile', TILE_SETTINGS, 'press', 'accept', 'run', 300, 'state', 'home',
+                                  'until', 'steam', 10000, 'run', 1500, 'state', 'home', 'tile', TILE_ACCOUNT, 'press', 'accept', 'run', 300, 'state', 'home',
                                   'tile', TILE_LIBRARY, 'press', 'accept', 'press', 'square', 'item', APP_ITEM_REFRESH, 'press', 'accept', 'run', 600,
                                   'until', 'epic', 15000, 'until', 'steam', 10000, 'run', 1500, 'state',
                                   'press', 'back', 'run', 300,   # "Synchronizuj biblioteki…" shows "Konta" (docs/STEAM_LIBRARY_SYNC.md)

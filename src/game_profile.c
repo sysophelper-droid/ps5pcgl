@@ -283,7 +283,7 @@ int game_profile_validate(const GameProfile *p){
     p->input_mode>GAME_INPUT_PLAYSTATION||p->players>GAME_PLAYERS_MAX||p->audio>GAME_AUDIO_71||p->refresh>GAME_REFRESH_120||
     p->overlay>GAME_OVERLAY_OFF||p->guard>GAME_GUARD_OFF||p->no_frame>GAME_NO_FRAME_OFF||p->preset>GAME_PRESET_ARROWS||p->mouse_stick>GAME_MOUSE_RIGHT_STICK||p->deadzone>GAME_DEADZONE_MAX||
     p->trigger_deadzone>GAME_DEADZONE_MAX||p->rumble>100||
-    p->favorite>1||p->ddraw>GAME_DDRAW_WINE||p->cloud_off>1||p->steam_mode>GAME_STEAM_CLIENT||p->wine_debug>GAME_WINE_DEBUG_VERBOSE||p->language>=GAME_LANGUAGE_CHOICES||
+    p->favorite>1||p->ddraw>GAME_DDRAW_WINE||p->cloud_off>1||p->cloud_on>1||(p->cloud_on&&p->cloud_off)||p->steam_mode>GAME_STEAM_CLIENT||p->wine_debug>GAME_WINE_DEBUG_VERBOSE||p->language>=GAME_LANGUAGE_CHOICES||
     p->trigger_rumble>GAME_TRIGGER_EFFECT_MAX||p->trigger_resistance>GAME_TRIGGER_EFFECT_MAX||p->light_bar>=GAME_LIGHT_COUNT||p->input_switch>1||
     p->switch_preset>GAME_SWITCH_PRESET_WASD||p->compat>GAME_COMPAT_UNSUPPORTED||p->reason>GAME_REASON_USER||p->drm>GAME_DRM_UNSUPPORTED||p->detected_valid>1||
     !p->mouse_speed||p->mouse_speed>20000)goto bad;
@@ -534,7 +534,8 @@ int game_profile_decode(const unsigned char *data,size_t size,GameProfile *p){
 static int record_name(uint32_t appid,char out[32]){char stem[GAME_ID_STEM_MAX];if(game_id_stem(appid,stem,sizeof(stem))<0){errno=EINVAL;return -1;}snprintf(out,32,"%s.bin",stem);return 0;}
 /* Sidecar "<stem>.x.bin" (runtime .37, docs/PERF_OVERLAY.md), the settings a record the previous app still reads cannot hold:
  * "PS5GPRX\0" @0, u32 version 2 @8, u32 size 56 @12, u32 appid @16, u32 CRC-32 of bytes 0..19 and 24..55 @20, u32 the CRC of
- * the record it goes with @24 (that record's bytes 20..23), u8 fps_limit @28 (GAME_FPS_LIMIT_*, not GLOBAL), 3 zero bytes,
+ * the record it goes with @24 (that record's bytes 20..23), u8 fps_limit @28 (GAME_FPS_LIMIT_*), u8 cloud_on @29 (1.4.3 UX: 0/1;
+ * a sidecar holds at least one of them: fps_limit not GLOBAL or cloud_on 1), 2 zero bytes,
  * then the identity of that record's file as written (private_store_identity): u64 inode @32, i64 mtime seconds @40, u32 mtime
  * nanoseconds @48, u32 size @52.
  * It counts only beside the very record file it was written with: every save replaces the record (a new file by rename: a new
@@ -548,22 +549,22 @@ static int record_name(uint32_t appid,char out[32]){char stem[GAME_ID_STEM_MAX];
 enum{SIDECAR_SIZE=56,SIDECAR_VERSION=2};
 static const unsigned char SIDECAR_MAGIC[8]={'P','S','5','G','P','R','X',0};
 static int sidecar_name(uint32_t appid,char out[32]){char stem[GAME_ID_STEM_MAX];if(game_id_stem(appid,stem,sizeof(stem))<0){errno=EINVAL;return -1;}snprintf(out,32,"%s.x.bin",stem);return 0;}
-static int sidecar_wanted(const GameProfile *p){return p->fps_limit!=GAME_FPS_LIMIT_GLOBAL;}
+static int sidecar_wanted(const GameProfile *p){return p->fps_limit!=GAME_FPS_LIMIT_GLOBAL||p->cloud_on;}
 static void sidecar_bind(const PrivateStoreIdentity *id,unsigned char out[24]){
  store32(out,(uint32_t)id->inode);store32(out+4,(uint32_t)(id->inode>>32));store32(out+8,(uint32_t)(uint64_t)id->mtime_s);
  store32(out+12,(uint32_t)((uint64_t)id->mtime_s>>32));store32(out+16,id->mtime_ns);store32(out+20,id->size>UINT32_MAX?UINT32_MAX:(uint32_t)id->size);
 }
 static void sidecar_encode(const GameProfile *p,uint32_t record_crc_value,const PrivateStoreIdentity *id,unsigned char out[SIDECAR_SIZE]){
  memset(out,0,SIDECAR_SIZE);memcpy(out,SIDECAR_MAGIC,8);store32(out+8,SIDECAR_VERSION);store32(out+12,SIDECAR_SIZE);store32(out+16,p->appid);
- store32(out+24,record_crc_value);out[28]=p->fps_limit;sidecar_bind(id,out+32);store32(out+20,record_crc(out,SIDECAR_SIZE));
+ store32(out+24,record_crc_value);out[28]=p->fps_limit;out[29]=p->cloud_on;sidecar_bind(id,out+32);store32(out+20,record_crc(out,SIDECAR_SIZE));
 }
 /* 1 applied to p, 0 not (another record's or record file's, foreign, corrupt): p is untouched then. */
 static int sidecar_apply(const unsigned char *d,size_t size,uint32_t record_crc_value,const PrivateStoreIdentity *id,GameProfile *p){
  unsigned char bound[24];sidecar_bind(id,bound);
  if(size!=SIDECAR_SIZE||memcmp(d,SIDECAR_MAGIC,8)||le32(d+8)!=SIDECAR_VERSION||le32(d+12)!=SIDECAR_SIZE||le32(d+16)!=p->appid||
-    le32(d+20)!=record_crc(d,SIDECAR_SIZE)||le32(d+24)!=record_crc_value||d[29]||d[30]||d[31]||memcmp(d+32,bound,sizeof(bound)))return 0;
- GameProfile q=*p;q.fps_limit=d[28];
- if(q.fps_limit==GAME_FPS_LIMIT_GLOBAL||game_profile_validate(&q))return 0;
+    le32(d+20)!=record_crc(d,SIDECAR_SIZE)||le32(d+24)!=record_crc_value||d[29]>1||d[30]||d[31]||memcmp(d+32,bound,sizeof(bound)))return 0;
+ GameProfile q=*p;q.fps_limit=d[28];q.cloud_on=d[29];
+ if((q.fps_limit==GAME_FPS_LIMIT_GLOBAL&&!q.cloud_on)||game_profile_validate(&q))return 0;
  *p=q;return 1;
 }
 int game_profile_store_open(PrivateStore *s,const char *dir){

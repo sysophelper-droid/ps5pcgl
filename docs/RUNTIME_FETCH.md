@@ -21,7 +21,7 @@ nie wgrywa runtime'u z Maca — aplikacja pobiera go sama z wydania GitHuba `run
 - od 1.4.2 drugim przypiętym zasobem tego samego wydania jest **szablon prefiksu Wine** (`ps5pcgl-template-<wersja>.zip`,
   §11) — bez niego żadna gra nie startuje.
 
-W UI (opis ogólny; szczegóły integracji jeszcze się zmieniają): wiersz „Runtime” w Ustawieniach (stan, pobranie, naprawa),
+W UI (opis ogólny; szczegóły integracji jeszcze się zmieniają): grupa „Runtime” w Ustawieniach (od 1.4.3: wiersz stanu z wersją, pod nim „Pobierz runtime”, „Napraw (pełne sprawdzenie)”, przerwanie i ponowne uruchomienie),
 pytanie o pobranie przy „Graj”, gdy runtime'u brak, oraz ponowne uruchomienie aplikacji po instalacji runtime'u.
 
 ## 2. Przypięcie (`src/runtime_pin_data.h`)

@@ -38,7 +38,8 @@ static void copy_controls(GameProfile *d,const GameProfile *s){
  d->rumble=s->rumble;d->mouse_speed=s->mouse_speed;memcpy(d->buttons,s->buttons,sizeof(d->buttons));memcpy(d->stick_keys,s->stick_keys,sizeof(d->stick_keys));
 }
 static void copy_rest(GameProfile *d,const GameProfile *s){
- d->ddraw=s->ddraw;d->runtime=s->runtime;d->cloud_off=s->cloud_off;d->steam_mode=s->steam_mode;d->wine_debug=s->wine_debug;
+ d->ddraw=s->ddraw;d->runtime=s->runtime;d->cloud_off=s->cloud_off;if(d->cloud_off)d->cloud_on=0;   /* cloud_on: the game's own (sidecar) */
+ d->steam_mode=s->steam_mode;d->wine_debug=s->wine_debug;
  memcpy(d->wine_channels,s->wine_channels,sizeof(d->wine_channels));d->wine_channels[sizeof(d->wine_channels)-1]=0;
  d->trigger_rumble=s->trigger_rumble;d->trigger_resistance=s->trigger_resistance;d->light_bar=s->light_bar;d->input_switch=s->input_switch;
  d->switch_preset=s->switch_preset;d->language=s->language;

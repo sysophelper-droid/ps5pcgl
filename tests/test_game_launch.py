@@ -2214,6 +2214,14 @@ class GameLaunchTests(unittest.TestCase):
         r = self.run_launch()
         self.assertEqual((r['prepare']['rc'], r['prepare']['tuning']), (0, 4), r)
         self.assertIn('switch = 1\nswitch_preset = ps5steam-arrows\n', self.profile_text())
+        # 1.4.3 UX round: Ustawienia's "Klawisze po Create + trójkąt" (GameLaunchOps.switch_preset) for a profile on "Z profilu";
+        # the profile's own choice wins.
+        r = self.run_launch(switchdefault=2)
+        self.assertEqual(r['prepare']['rc'], 0); self.assertIn('switch = 1\nswitch_preset = ps5steam-wasd\n', self.profile_text())
+        self.assertEqual(self.h('override', preset=1, input=0, input_switch=0, switch_preset=1)['rc'], 0)
+        self.run_launch(switchdefault=2)
+        self.assertIn('switch = 1\nswitch_preset = ps5steam-arrows\n', self.profile_text())
+        self.assertEqual(self.h('override', preset=1, input=0, input_switch=0, switch_preset=0)['rc'], 0)
         # The DualSense mode of the player: profile.stage 7 = 128 + 64; no switch even with the former byte on.
         self.assertEqual(self.h('override', input=1, input_switch=1)['rc'], 0)
         r = self.run_launch()

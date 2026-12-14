@@ -184,7 +184,8 @@ static void accounts_line(const UiModel *m, char *out, size_t capacity)
     int steam = m->account == UI_ACCOUNT_READY || m->account == UI_ACCOUNT_RECONNECTING;
     int epic = m->epic.feature == UI_FEATURE_READY && (m->epic.state == UI_EPIC_SIGNED_IN || m->epic.state == UI_EPIC_RECONNECTING);
     int gog = m->gog.feature == UI_FEATURE_READY && (m->gog.state == UI_EPIC_SIGNED_IN || m->gog.state == UI_EPIC_RECONNECTING);
-    if (steam || epic || gog) snprintf(out, capacity, "%s%s%s%s%s", steam ? "Steam" : "", steam && (epic || gog) ? ", " : "", epic ? "Epic Games" : "",
+    /* 1.4.3: five Start tiles - with all three accounts "Epic" (the line fits the narrower tile) */
+    if (steam || epic || gog) snprintf(out, capacity, "%s%s%s%s%s", steam ? "Steam" : "", steam && (epic || gog) ? ", " : "", epic ? (steam && gog ? "Epic" : "Epic Games") : "",
                                        epic && gog ? ", " : "", gog ? "GOG" : "");
     else snprintf(out, capacity, "%s", account_text(accounts_state(m)));
 }
@@ -556,6 +557,9 @@ static void tile_icon(UiCanvas *c, int tile, float x, float y, uint32_t color)
     } else if (tile == NAV_TILE_ACCOUNT) {
         rec(c, dl_circle(c->dl, x + 29, y + 14, 12, ink));
         rec(c, dl_rounded_rect(c->dl, dl_make_rect(x + 9, y + 30, 40, 22), 11, ink));
+    } else if (tile == NAV_TILE_HELP) {   /* 1.4.3: a question mark in a ring */
+        rec(c, dl_ring(c->dl, x + 29, y + 26, 24, 5, ink));
+        (void)ui_text_aligned(c, UI_FONT_BODY, "?", x + 29, y + 41, UI_ALIGN_CENTER, color);
     } else {
         rec(c, dl_ring(c->dl, x + 29, y + 26, 18, 7, ink));
         for (int i = 0; i < 6; ++i) {
@@ -619,8 +623,9 @@ static void draw_start(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
         }
     }
     /* Tiles */
-    static const unsigned titles[NAV_START_TILES] = {I18N_START_TILE_LIBRARY, I18N_START_TILE_DOWNLOADS, I18N_START_TILE_ACCOUNTS, I18N_START_TILE_SETTINGS};
-    float tile_w = (DL_VIRTUAL_WIDTH - 2 * UI_MARGIN_X - 3 * UI_SPACE_M) / 4.0f, ty = 778, th = 150;
+    static const unsigned titles[NAV_START_TILES] = {I18N_START_TILE_LIBRARY, I18N_START_TILE_DOWNLOADS, I18N_START_TILE_ACCOUNTS, I18N_START_TILE_SETTINGS,
+                                                     I18N_START_TILE_HELP};
+    float tile_w = (DL_VIRTUAL_WIDTH - 2 * UI_MARGIN_X - (NAV_START_TILES - 1) * UI_SPACE_M) / (float)NAV_START_TILES, ty = 778, th = 150;
     for (unsigned i = 0; i < NAV_START_TILES; ++i) {
         char sub[64] = "";
         if (i == NAV_TILE_LIBRARY) {
@@ -634,14 +639,14 @@ static void draw_start(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
             else if (!m->download_count) snprintf(sub, sizeof(sub), "%s", i18n_text(I18N_START_SUB_NO_TASKS));
             else ui_format_plural(I18N_START_SUB_QUEUED, m->download_count, sub);
         } else if (i == NAV_TILE_ACCOUNT) accounts_line(m, sub, sizeof(sub));
-        else snprintf(sub, sizeof(sub), "%s", i18n_text(I18N_START_SUB_SETTINGS));
+        else snprintf(sub, sizeof(sub), "%s", i18n_text(i == NAV_TILE_HELP ? I18N_START_SUB_HELP : I18N_START_SUB_SETTINGS));
         DlRect r = dl_make_rect(UI_MARGIN_X + (float)i * (tile_w + UI_SPACE_M), ty, tile_w, th);
         int focused = !overlay && selected == i;
         if (focused) ui_focus_ring(c, r, UI_RADIUS_LARGE);
         rec(c, dl_rounded_rect(c->dl, r, UI_RADIUS_LARGE, dl_rgb(focused ? UI_COLOR_SELECTED : UI_COLOR_PANEL)));
-        tile_icon(c, (int)i, r.x + r.w - 92, r.y + 30, focused ? UI_COLOR_ACCENT : UI_COLOR_MUTED);
-        (void)ui_text(c, UI_FONT_BODY, i18n_text(titles[i]), r.x + 32, r.y + 66, UI_COLOR_TEXT);
-        (void)ui_text_fit(c, UI_FONT_SMALL, sub, r.x + 32, r.y + 112, r.w - 64, UI_COLOR_MUTED);
+        tile_icon(c, (int)i, r.x + r.w - 72, r.y + 30, focused ? UI_COLOR_ACCENT : UI_COLOR_MUTED);
+        (void)ui_text_fit(c, UI_FONT_BODY, i18n_text(titles[i]), r.x + 28, r.y + 66, r.w - 104, UI_COLOR_TEXT);
+        (void)ui_text_fit(c, UI_FONT_SMALL, sub, r.x + 28, r.y + 112, r.w - 52, UI_COLOR_MUTED);
     }
     if (overlay) return;
     UiHint hints[5];
@@ -1493,11 +1498,12 @@ static void draw_base(UiViewState *v, UiCanvas *c, const UiFrameInput *in, unsig
     else if (view == NAV_CDN) ui_scr_cdn(c, in, overlay);
     else if (view == NAV_MENU) draw_start(v, c, in);
     else if (view == NAV_DETAIL) ui_scr_help(v, c, in, overlay);
+    else if (view == NAV_HELP_PAGE) ui_scr_help_page(v, c, in, overlay);
     else if (view == NAV_LOGIN) ui_scr_login(v, c, in, overlay);
     else if (view == NAV_CONNECTION) ui_scr_connection(v, c, in, overlay);
     else if (view == NAV_NETWORK) ui_scr_network(v, c, in, overlay);
-    else if (view == NAV_STORAGE) ui_scr_storage(v, c, in, overlay);
     else if (view == NAV_SETTINGS) ui_scr_settings(v, c, in, overlay);
+    else if (view == NAV_SETTINGS_GROUP) ui_scr_settings_group(v, c, in, overlay);
     else if (view == NAV_SEARCH) ui_scr_search(v, c, in, overlay);
     else if (view == NAV_PROFILE) ui_scr_profile(v, c, in, overlay);
     else if (view == NAV_GAME_PROFILE) ui_scr_game_profile(v, c, in, overlay);

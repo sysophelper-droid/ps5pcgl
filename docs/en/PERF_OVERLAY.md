@@ -17,7 +17,7 @@ State: 2026-12-13, app version 1.4.2 (task T4). Runtime: [RUNTIME_37.md](RUNTIME
   - A runtime without `hud` (`.36` and older): unchanged behaviour (DXVK/Mesa counter).
 - **Game's Runtime options → "Frame limit"** (only a runtime with `hud`, the row after "120 Hz output"): Default (the value from
   Settings) / No limit / 30 fps / **40 fps — only with this game's 120 Hz output on** / 60 fps.
-- **Settings**: "Frame limit (default)" (No limit / 30 / 40 / 60; 40 works only in games with 120 Hz output, others run without a
+- **Settings → Game defaults** (a group of Settings since 1.4.3): "Frame limit (default)" (No limit / 30 / 40 / 60; 40 works only in games with 120 Hz output, others run without a
   limit), "Performance overlay: corner" (top/bottom left/right), "Performance overlay: size" (Large 128 px — the default — or
   Small 64 px).
 
@@ -112,7 +112,7 @@ App 1.4.1 refuses a profile record of a version above 15 (`ENOTSUP`, the game do
 | `<stem>.bin` (record) | as before, version 1–15 | reads it as always |
 | `<stem>.x.bin` | `PS5GPRX\0` (bytes `50 53 35 47 50 52 58 00`), version 2, 56 B: appid, the CRC of the record it was written with, the `fps_limit` byte, the record file's identity (inode, modification time, size) | never opens it |
 | `ui-prefs.bin` | as before, version 1–7 | reads it as always |
-| `ui-perf.bin` | `PS5UIPF1`, version 1, 24 B: limit, corner, size | never opens it |
+| `ui-perf.bin` | `PS5UIPF1`, version 1, 24 B: limit, corner, size; version 2 (1.4.3, only with "Cloud saves" off or "Keys after Create + Triangle" set): + byte 15 `cloud_off`, byte 16 `switch_keys` | never opens it |
 
 The file beside the record counts only with the same record file (the same CRC, inode, modification time and size): once an
 older app saves the record, that game's limit is back to "Default" (the settings are those of the app that saved last). This

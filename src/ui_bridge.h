@@ -80,8 +80,9 @@
 /* Runtime .37 (docs/PERF_OVERLAY.md): Ustawienia's frame limit and performance overlay, a file of the same size beside ui-prefs.bin */
 #define UI_PREFS_PERF_FILE "ui-perf.bin"
 #define UI_PREFS_PERF_MAGIC "PS5UIPF1"
-/* ops.perf's value: UI_FPS_LIMIT_* | UI_HUD_* << 4 | hud_small << 8 */
+/* ops.perf's value: UI_FPS_LIMIT_* | UI_HUD_* << 4 | hud_small << 8 | switch_keys (GAME_SWITCH_PRESET_*) << 9 */
 #define UI_PERF_PACK(fps_limit, corner, small) ((unsigned)(fps_limit) | (unsigned)(corner) << 4 | (unsigned)(small) << 8)
+#define UI_PERF_PACK_KEYS(fps_limit, corner, small, keys) (UI_PERF_PACK(fps_limit, corner, small) | (unsigned)(keys) << 9)
 #define UI_LAUNCH_CLOSE_WAIT_MS 20000u   /* RUNTIME_LAUNCH_CLOSE_WAIT_MS: still running after this = did not start */
 #define UI_CLOUD_START_WAIT_MS 10000u    /* Cloud sync busy (another sync) for longer: the Cloud step fails */
 #define UI_AFTER_CLOUD_RETRY_MS 2000u    /* after a session: retry starting the upload (sign-in pending) */
@@ -101,7 +102,8 @@ typedef struct {
     uint32_t appid;
     uint8_t outcome;                    /* UI_OUTCOME_* */
     uint64_t started_at, ended_at;      /* UTC seconds, 0 unknown */
-    uint8_t cloud_off;                  /* filled by the bridge: the game's profile turns Steam Cloud off */
+    uint8_t cloud_off;                  /* filled by the bridge: the game's profile turns cloud sync off */
+    uint8_t cloud_on;                   /* filled by the bridge: the game's profile turns it on (over Ustawienia's default) */
 } UiLaunchReport;
 
 /* Launch preparation progress (integration, game_launch.c through ui_bridge_net.c). */
@@ -134,7 +136,8 @@ typedef struct {
     uint8_t dualsense_native;               /* game_profile_dualsense_native: the default pad is DualSense with the runtime capability */
     uint8_t input_chosen;                   /* GAME_OVERRIDE_INPUT: the player chose the controls */
     uint64_t last_played;                   /* UTC seconds, 0 never */
-    uint8_t cloud_off;                      /* GameProfile.cloud_off: Steam Cloud synchronisation off */
+    uint8_t cloud_off;                      /* GameProfile.cloud_off: cloud synchronisation off (the game's choice) */
+    uint8_t cloud_on;                       /* GameProfile.cloud_on: on (the game's choice); both 0 = Ustawienia's default */
     /* Night 2026-11-15 P1 (docs/SESSION_REASON.md): reason of the last session (game_launch_last_session), code 0 = none */
     uint8_t last_code;                      /* SESSION_REASON_* */
     uint16_t last_vc;                       /* MISSING_MFC: Visual C++ first year */

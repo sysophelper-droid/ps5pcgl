@@ -22,7 +22,7 @@ Sprawdzanie wykonuje jedno zadanie sieciowe na raz w wątku pobierania. Sprawdza
 
 ## Serwery pobierania
 
-Otwórz **Ustawienia → Serwery pobierania**, wybierz dostawcę, a następnie **Automatycznie (najszybszy)** lub konkretną nazwę hosta. Ustawienie zapisywane jest osobno dla każdego dostawcy. Domyślny wybór to tryb automatyczny.
+Otwórz ekran **Konta** i wiersz **Serwery pobierania** pod kontem dostawcy (od 1.4.3; wcześniej Ustawienia → Serwery pobierania); ekran pokazuje tego dostawcę, ← → zmienia dostawcę, a następnie **Automatycznie (najszybszy)** lub konkretną nazwę hosta. Ustawienie zapisywane jest osobno dla każdego dostawcy. Domyślny wybór to tryb automatyczny.
 
 **Testuj serwery** pobiera fragment z aktualnie dostępnych serwerów i pokazuje wyniki w MB/s. Test może wykorzystać zainstalowaną grę albo grę z biblioteki dostawcy. Aktualna zainstalowana gra Steam lub Epic Games nie wymaga pobierania manifestu. Bez niej test pobiera manifest najmniejszego depotu lub pakietu, najwyżej 8 MiB. Steam udostępnia hosty w katalogu serwerów treści. Epic Games podaje je w danych pobierania gry, a GOG w bezpiecznych odnośnikach do plików. **—** oznacza, że serwer nie dostarczył próbki w ustalonym limicie lub nie było próbki dla tego hosta.
 

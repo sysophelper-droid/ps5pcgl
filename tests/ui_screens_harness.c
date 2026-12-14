@@ -543,12 +543,33 @@ static void steam_synced(void)
     memset(&model.steam_sync, 0, sizeof(model.steam_sync));
     model.steam_sync.state = UI_STEAM_SYNC_READY; model.steam_sync.games = 523; model.steam_sync.synchronized_at = 1793232000u;
 }
-#define VIEW_STEPS 161   /* the Polish views; VIEW_TOTAL below adds the English pass */
+/* 1.4.3 UX round: the console state of the first 1.4.3 trial - Steam, Epic Games and GOG signed in, every feature of the build
+ * (offline installers, updates and download servers, data cleanup, covers, tiles), runtime .37 with every capability, the test
+ * channel on: every row of every group and of Konta is drawn. */
+static void full_state(void)
+{
+    model.account = UI_ACCOUNT_READY; snprintf(model.steam_name, sizeof(model.steam_name), "%s", "Gracz Steam");
+    model.epic.feature = UI_FEATURE_READY; model.epic.state = UI_EPIC_SIGNED_IN; model.epic.sync = UI_EPIC_SYNC_READY;
+    snprintf(model.epic.display_name, sizeof(model.epic.display_name), "%s", "Gracz Żółw");
+    model.gog.feature = UI_FEATURE_READY; model.gog.state = UI_EPIC_SIGNED_IN; model.gog.sync = UI_GOG_SYNC_READY;
+    snprintf(model.gog.display_name, sizeof(model.gog.display_name), "%s", "Gracz Łoś");
+    model.offline.feature = model.updates_feature = model.data_feature = model.covers_feature = model.cache_feature = model.tile_feature = UI_FEATURE_READY;
+    model.prefs.state = UI_PREFS_LOADED; model.prefs.update_test = 1; model.prefs.fps_limit = UI_FPS_LIMIT_60; model.prefs.hud_corner = UI_HUD_TOP_RIGHT;
+    model.prefs.default_target = 16; model.runtime_caps_known = 1; model.runtime_caps = 0xffffffffu;
+    UiSysUpdate *y = &model.system; memset(y, 0, sizeof(*y));
+    y->feature = UI_FEATURE_READY; y->rt_state = UI_RTF_OK; y->rt_zip = 374069675ull; y->rt_unpacked = 1098088376ull;
+    snprintf(y->rt_version, sizeof(y->rt_version), "%s", "0.2.0-ps5pcgl.37"); y->up_state = UI_UPD_CURRENT;
+    snprintf(y->up_current, sizeof(y->up_current), "%s", "1.4.3"); snprintf(y->up_prev, sizeof(y->up_prev), "%s", "1.4.2");
+}
+static void open_group(unsigned group) { nav_open(&nav, NAV_SETTINGS); nav_focus(&nav, group); shell.settings_group = group; nav_open(&nav, NAV_SETTINGS_GROUP); }
+static const char *const help_names[APP_HELP_COUNT] = {"help-controls", "help-accounts", "help-install", "help-local", "help-offline", "help-profiles",
+                                                       "help-perf", "help-runtime", "help-move", "help-cloud", "help-reset", "help-trouble"};
+#define VIEW_STEPS 177   /* the Polish views; VIEW_TOTAL below adds the English pass */
 /* docs/I18N.md: the English pass - these steps again with the app language English, named "<view>-en" (goldens of the English
  * texts: start, library, details and Opis, search keyboard, downloads, Ustawienia, Konta, Steam/Epic/GOG sign-in, game profile,
  * Sterowanie, launch with errors, questions, Pomoc, Cloud). Step numbers = positions in VIEWS of tests/test_ui_screens.py. */
 static const int en_steps[] = {0, 1, 2, 82, 6, 7, 105, 8, 9, 10, 11, 12, 41, 13, 14, 15, 16, 17, 24, 25, 26, 28, 29, 31, 32, 36, 61, 45,
-                               90, 91, 77, 70, 71, 112, 113, 120, 121, 108, 54};
+                               90, 91, 77, 70, 71, 112, 113, 120, 121, 108, 54, 161, 23, 80, 172};
 #define EN_TOTAL ((int)(sizeof(en_steps) / sizeof(en_steps[0])))
 #define VIEW_TOTAL (VIEW_STEPS + EN_TOTAL)
 static uint64_t transition_mid;   /* views(): a transition step's golden frame, ms after its start (0: settled view) */
@@ -606,8 +627,9 @@ static int views(const char *dir)
             name = "network-service"; net.native_backend = 0; net.pairing = PAIR_PENDING; snprintf(net.pairing_code, sizeof(net.pairing_code), "482913");
             net.phase = NET_TIMEOUT; nav_open(&nav, NAV_NETWORK); nav_focus(&nav, 5);
         }
-        else if (step == 23) { name = "storage"; nav_open(&nav, NAV_STORAGE); nav_focus(&nav, 1); }
-        else if (step == 24) { name = "settings"; model.prefs.default_target = 16; nav_open(&nav, NAV_SETTINGS); nav_focus(&nav, 2); }
+        /* 1.4.3 UX round: the group Ogólne (was: Diagnostyka zapisu, which left Ustawienia), the list of groups */
+        else if (step == 23) { name = "settings-general"; full_state(); open_group(APP_GROUP_GENERAL); focus_item = APP_ITEM_SET_RENDERER; }
+        else if (step == 24) { name = "settings"; full_state(); nav_open(&nav, NAV_SETTINGS); nav_list(&nav, APP_GROUP_COUNT); nav_focus(&nav, APP_GROUP_GAMES); }
         else if (step == 25) {
             name = "search"; nav_open(&nav, NAV_LICENSES); search_editor_begin(&shell.search, "wiedźmin ąę"); shell.search_active = 1;
             shell.search.cursor = (unsigned)strlen("wiedźmin"); shell.search.shift = 1;   /* caret inside the text, one-shot Shift on */
@@ -772,9 +794,9 @@ static int views(const char *dir)
             nav_list(&nav, app_shell_cover_rows(&model)); nav_focus(&nav, step == 54 ? 6 : step == 55 ? 5 : 0);
             if (step == 55) model.cover_pick.apply = UI_APPLY_FAILED;
         }
-        else if (step == 57) { name = "settings-sgdb"; model.sgdb_key = UI_SGDB_KEY_SAVED; nav_open(&nav, NAV_SETTINGS); nav_focus(&nav, 5); }
+        else if (step == 57) { name = "settings-sgdb"; model.sgdb_key = UI_SGDB_KEY_SAVED; open_group(APP_GROUP_LIBRARY); focus_item = APP_ITEM_SET_SGDB; }
         else if (step == 58) {
-            name = "text-sgdb-key"; nav_open(&nav, NAV_SETTINGS); shell.text_field = UI_PTEXT_SGDB_KEY;
+            name = "text-sgdb-key"; open_group(APP_GROUP_LIBRARY); shell.text_field = UI_PTEXT_SGDB_KEY;
             text_editor_begin(&shell.text, "0123456789abcdef01234", UI_SGDB_KEY_MAX_CHARS); shell.text.error = APP_TEXT_KEY_ERROR;
             nav_open(&nav, NAV_TEXT); nav_focus(&nav, 12);
         }
@@ -813,7 +835,7 @@ static int views(const char *dir)
         else if (step == 68) { name = "details-epic"; providers_model(); shell.game_appid = GAME_ID(PROVIDER_EPIC, 1004); nav_open(&nav, NAV_LICENSES); nav_open(&nav, NAV_GAME); }
         /* ---- Epic A: Konto Epic Games (Ustawienia row, QR, code fallback, signed in, code keyboard, logout question), unsupported game ---- */
         else if (step >= 69 && step <= 72) {
-            static const char *const epic_names[] = {"settings-epic", "epic-qr", "epic-code", "epic-signed-in"};
+            static const char *const epic_names[] = {"settings-library", "epic-qr", "epic-code", "epic-signed-in"};
             name = epic_names[step - 69]; model.epic.feature = UI_FEATURE_READY;
             fake_qr(&model.epic.code_qr, 49);
             if (step == 70) { model.epic.state = UI_EPIC_WAITING; fake_qr(&model.epic.qr, 33); model.epic.expires_at = 1761300000u + 412u;
@@ -824,18 +846,17 @@ static int views(const char *dir)
                 model.epic.games = 42; model.epic.dlc = 7; model.epic.unsupported = 2; model.epic.attached = 49;
                 snprintf(model.epic.display_name, sizeof(model.epic.display_name), "Gracz Żółw");
             }
-            nav_open(&nav, NAV_SETTINGS);
-            if (step == 69) nav_focus(&nav, 7);   /* after Konto Steam (item 4) */
-            else { nav_open(&nav, NAV_EPIC); nav_list(&nav, 2); nav_focus(&nav, step == 72 ? 1 : 0); }
+            if (step == 69) { full_state(); open_group(APP_GROUP_LIBRARY); focus_item = APP_ITEM_SET_TARGET; }   /* 1.4.3: Biblioteka i pobieranie */
+            else { nav_open(&nav, NAV_ACCOUNTS); nav_open(&nav, NAV_EPIC); nav_list(&nav, 2); nav_focus(&nav, step == 72 ? 1 : 0); }
         }
         else if (step == 73) {
-            name = "text-epic-code"; model.epic.feature = UI_FEATURE_READY; nav_open(&nav, NAV_SETTINGS); nav_open(&nav, NAV_EPIC);
+            name = "text-epic-code"; model.epic.feature = UI_FEATURE_READY; nav_open(&nav, NAV_ACCOUNTS); nav_open(&nav, NAV_EPIC);
             shell.text_field = UI_PTEXT_EPIC_CODE; text_editor_begin(&shell.text, "0123456789abcdef0123", UI_EPIC_CODE_CHARS + 8u);
             shell.text.error = APP_TEXT_CODE_ERROR; nav_open(&nav, NAV_TEXT); nav_focus(&nav, 12);
         }
         else if (step == 74) {
             name = "confirm-epic-logout"; model.epic.feature = UI_FEATURE_READY; model.epic.state = UI_EPIC_SIGNED_IN;
-            nav_open(&nav, NAV_SETTINGS); nav_open(&nav, NAV_EPIC); shell.confirm_kind = APP_CONFIRM_EPIC_LOGOUT; nav_open(&nav, NAV_CONFIRM);
+            nav_open(&nav, NAV_ACCOUNTS); nav_open(&nav, NAV_EPIC); shell.confirm_kind = APP_CONFIRM_EPIC_LOGOUT; nav_open(&nav, NAV_CONFIRM);
         }
         else if (step == 75) { name = "details-unsupported"; providers_model(); unsupported_view = 1; shell.game_appid = GAME_ID(PROVIDER_EPIC, 1004);
                                nav_open(&nav, NAV_LICENSES); nav_open(&nav, NAV_GAME); }
@@ -852,8 +873,10 @@ static int views(const char *dir)
                                model.account = UI_ACCOUNT_SIGNED_OUT; nav.selected = NAV_TILE_ACCOUNT; }
         /* Items 4 and 7: "Konto Steam" in Ustawienia (the list scrolls), "Synchronizuj biblioteki przy starcie" turned on. */
         else if (step == 80 || step == 81) {
-            name = step == 80 ? "settings-steam" : "settings-sync"; model.epic.feature = UI_FEATURE_READY; model.prefs.sync_start = step == 81;
-            nav_open(&nav, NAV_SETTINGS); nav_list(&nav, 10); nav_focus(&nav, step == 80 ? 6 : 8);
+            /* 1.4.3: Domyślne ustawienia gier (full console state, "Zapisy w chmurze" focused), "Synchronizuj biblioteki przy starcie" */
+            name = step == 80 ? "settings-games" : "settings-sync"; model.epic.feature = UI_FEATURE_READY; model.prefs.sync_start = step == 81;
+            if (step == 80) { full_state(); open_group(APP_GROUP_GAMES); focus_item = APP_ITEM_SET_CLOUD; }
+            else { open_group(APP_GROUP_LIBRARY); focus_item = APP_ITEM_SET_SYNC; }
         }
         /* Item 2: tab counters with a search (the matches next to the sort; the counters keep the whole library). */
         else if (step == 82) { name = "library-query"; providers_model(); snprintf(model.query, sizeof(model.query), "%s", "wied");
@@ -870,8 +893,8 @@ static int views(const char *dir)
          * tile and its removal question; an installed game of a signed-out Steam account and its sign-in question; "Język gry"
          * (hub row with the fallback note, the picker of the game's languages). */
         else if (step == 84) { name = "settings-covers"; model.cover_bulk.state = UI_BULK_RUNNING; model.cover_bulk.total = 360; model.cover_bulk.done = 117;
-                               model.cover_bulk.failed = 3; nav_open(&nav, NAV_SETTINGS); nav_list(&nav, 12); nav_focus(&nav, 9); }
-        else if (step == 85) { name = "confirm-cache"; nav_open(&nav, NAV_SETTINGS); nav_list(&nav, 12); nav_focus(&nav, 10);
+                               model.cover_bulk.failed = 3; open_group(APP_GROUP_LIBRARY); focus_item = APP_ITEM_SET_COVERS; }
+        else if (step == 85) { name = "confirm-cache"; open_group(APP_GROUP_LIBRARY); nav_list(&nav, 7); nav_focus(&nav, 6);
                                shell.confirm_kind = APP_CONFIRM_CLEAR_CACHE; nav_open(&nav, NAV_CONFIRM); nav_focus(&nav, 1); }
         else if (step == 86 || step == 87) {
             name = step == 86 ? "details-tile" : "confirm-tile"; tile_view = UI_TILE_READY; model.tile_feature = UI_FEATURE_READY;
@@ -920,7 +943,7 @@ static int views(const char *dir)
             if (step <= 98) {
                 nav_open(&nav, NAV_GAME); nav_open(&nav, NAV_GAME_PROFILE); nav_open(&nav, NAV_PROFILE); nav_list(&nav, app_shell_profile_rows(&model));
                 nav_focus(&nav, step == 97 ? APP_PROFILE_FIXED + 4u : APP_PROFILE_FIXED);
-            } else if (step == 99) nav_open(&nav, NAV_DETAIL);
+            } else if (step == 99) { nav_open(&nav, NAV_DETAIL); shell.help_topic = APP_HELP_CONTROLS; nav_open(&nav, NAV_HELP_PAGE); }   /* the legend page */
             else { p->show_fps = 2 /* GAME_FPS_EXTENDED */; p->graphics = 2 /* GAME_GRAPHICS_OPENGL */;
                    nav_open(&nav, NAV_GAME); nav_open(&nav, NAV_GAME_PROFILE); nav_open(&nav, NAV_RUNTIME); nav_list(&nav, APP_RT_ROWS); nav_focus(&nav, APP_RT_FPS); }
         }
@@ -965,7 +988,7 @@ static int views(const char *dir)
         /* GOG A (docs/GOG.md): Ustawienia row, LAN page login (two QR codes, countdown, refused posts), typed-code fallback,
          * signed in, the code keyboard with its error, the logout question, "Konta" with GOG alone, a GOG game without Windows. */
         else if (step >= 111 && step <= 114) {
-            static const char *const gog_names[] = {"settings-gog", "gog-lan", "gog-code", "gog-signed-in"};
+            static const char *const gog_names[] = {"settings-runtime", "gog-lan", "gog-code", "gog-signed-in"};
             name = gog_names[step - 111]; model.gog.feature = UI_FEATURE_READY; model.epic.feature = UI_FEATURE_READY;
             fake_qr(&model.gog.login_qr, 37);
             if (step == 112) { model.gog.state = UI_EPIC_WAITING; fake_qr(&model.gog.qr, 29); model.gog.expires_at = 1761300000u + 412u; model.gog.lan_posts = 2;
@@ -976,18 +999,17 @@ static int views(const char *dir)
                 model.gog.games = 118; model.gog.dlc = 23; model.gog.unsupported = 4; model.gog.attached = 141;
                 snprintf(model.gog.display_name, sizeof(model.gog.display_name), "Gracz Łoś");
             }
-            nav_open(&nav, NAV_SETTINGS);
-            if (step == 111) { nav_list(&nav, 13); nav_focus(&nav, 8); }   /* Konto GOG after Konto Epic Games */
-            else { nav_open(&nav, NAV_GOG); nav_list(&nav, 2); nav_focus(&nav, step == 114 ? 1 : 0); }
+            if (step == 111) { full_state(); open_group(APP_GROUP_RUNTIME); focus_item = APP_ITEM_SET_RUNTIME; }   /* 1.4.3: Runtime */
+            else { nav_open(&nav, NAV_ACCOUNTS); nav_open(&nav, NAV_GOG); nav_list(&nav, 2); nav_focus(&nav, step == 114 ? 1 : 0); }
         }
         else if (step == 115) {
-            name = "text-gog-code"; model.gog.feature = UI_FEATURE_READY; nav_open(&nav, NAV_SETTINGS); nav_open(&nav, NAV_GOG);
+            name = "text-gog-code"; model.gog.feature = UI_FEATURE_READY; nav_open(&nav, NAV_ACCOUNTS); nav_open(&nav, NAV_GOG);
             shell.text_field = UI_PTEXT_GOG_CODE; text_editor_begin(&shell.text, "https://embed.gog.com/on_login_success?origin=client&code=Kq3_", TEXT_EDITOR_BYTES);
             shell.text.error = APP_TEXT_GOG_ERROR; nav_open(&nav, NAV_TEXT); nav_focus(&nav, 12);
         }
         else if (step == 116) {
             name = "confirm-gog-logout"; model.gog.feature = UI_FEATURE_READY; model.gog.state = UI_EPIC_SIGNED_IN;
-            nav_open(&nav, NAV_SETTINGS); nav_open(&nav, NAV_GOG); shell.confirm_kind = APP_CONFIRM_GOG_LOGOUT; nav_open(&nav, NAV_CONFIRM);
+            nav_open(&nav, NAV_ACCOUNTS); nav_open(&nav, NAV_GOG); shell.confirm_kind = APP_CONFIRM_GOG_LOGOUT; nav_open(&nav, NAV_CONFIRM);
         }
         else if (step == 117) {
             name = "accounts-gog"; model.gog.feature = UI_FEATURE_READY; model.epic.feature = UI_FEATURE_READY; model.account = UI_ACCOUNT_SIGNED_OUT;
@@ -1009,7 +1031,7 @@ static int views(const char *dir)
             if (step == 120) { d->state = UI_DATA_DONE; d->games = d->done = 3; d->freed = (5ull << 30) + (1ull << 29); model.notice = UI_NOTICE_DATA_CLEANED; }
             else if (step == 121) { d->state = UI_DATA_READY; d->games = 3; d->bytes = (5ull << 30) + (1ull << 29); d->at_least = 1; }
             else d->state = UI_DATA_SCANNING;
-            nav_open(&nav, NAV_SETTINGS); nav_list(&nav, 14); nav_focus(&nav, 12);
+            open_group(APP_GROUP_LIBRARY); nav_list(&nav, 8); nav_focus(&nav, 7);
             if (step > 120) { shell.confirm_kind = APP_CONFIRM_DATA_CLEAN; nav_open(&nav, NAV_CONFIRM); nav_focus(&nav, step == 121 ? 1 : 0); }
         }
         /* 2026-10-29, SteamGridDB for games outside Steam: the picker of an Epic game (its own cover + the grids its title
@@ -1061,14 +1083,14 @@ static int views(const char *dir)
         }
         else if (step == 126) {
             name = "settings-sgdb-auto"; model.epic.feature = UI_FEATURE_READY; model.prefs.sgdb_covers = 1; model.sgdb_key = UI_SGDB_KEY_SAVED;
-            nav_open(&nav, NAV_SETTINGS); nav_list(&nav, 13); nav_focus(&nav, 9);
+            open_group(APP_GROUP_LIBRARY); focus_item = APP_ITEM_SET_SGDB_AUTO;
         }
         /* 2026-10-30: the library by default ("DLC i inne" hidden), "Pokaż zakładkę DLC i inne" in Ustawienia, "Własne kanały
          * Wine" in Opcje runtime (set; the level row says so) and its keyboard with an error */
         else if (step == 127) { name = "library-dlc-hidden"; model.prefs.show_dlc_tab = 0; nav_open(&nav, NAV_LICENSES); nav_grid(&nav, 60, 6); nav_focus(&nav, 7); }
         else if (step == 128) {
             name = "settings-dlc-tab"; model.epic.feature = UI_FEATURE_READY; model.prefs.show_dlc_tab = 0;
-            nav_open(&nav, NAV_SETTINGS); nav_list(&nav, 14); nav_focus(&nav, 10);
+            open_group(APP_GROUP_GENERAL); focus_item = APP_ITEM_SET_DLC_TAB;
         }
         else if (step == 129 || step == 130) {
             name = step == 129 ? "game-profile-wine-channels" : "text-wine-channels"; shell.game_appid = 1006; profile_model(1006);
@@ -1108,12 +1130,12 @@ static int views(const char *dir)
         else if (step == 147 || step == 148) {
             name = step == 147 ? "settings-app-language" : "settings-app-language-en";
             if (step == 148) (void)i18n_set_preference("en");
-            nav_open(&nav, NAV_SETTINGS); focus_item = APP_ITEM_SET_APP_LANGUAGE;
+            open_group(APP_GROUP_GENERAL); focus_item = APP_ITEM_SET_APP_LANGUAGE;
         }
         /* 2026-11-02: "Dźwięki interfejsu" (docs/UI_SOUNDS.md) on Włączone with its help, "Wersja aplikacji" (docs/VERSIONING.md) */
         else if (step == 149 || step == 150) {
             name = step == 149 ? "settings-sounds" : "settings-version"; model.prefs.sounds_off = 0;
-            nav_open(&nav, NAV_SETTINGS); focus_item = step == 149 ? APP_ITEM_SET_SOUNDS : APP_ITEM_SET_VERSION;
+            open_group(step == 149 ? APP_GROUP_GENERAL : APP_GROUP_APP); focus_item = step == 149 ? APP_ITEM_SET_SOUNDS : APP_ITEM_SET_VERSION;
         }
         /* Night 2026-11-15: the details with "Ostatnia sesja: brak MFC80.DLL (Visual C++ 2005)" (P1, docs/SESSION_REASON.md) and the
          * "Resetuj Windows…" question (P3, docs/WINDOWS_RESET.md) */
@@ -1137,7 +1159,7 @@ static int views(const char *dir)
          * while downloading, the "Aktualizacja aplikacji" menu, the install question with its notes, the runtime question before a
          * game, the restart question */
         else if (step >= 155 && step <= 160) {
-            static const char *const sys_names[6] = {"settings-update", "runtime-menu", "update-menu", "confirm-update-install", "confirm-runtime",
+            static const char *const sys_names[6] = {"settings-app", "settings-runtime-job", "settings-app-install", "confirm-update-install", "confirm-runtime",
                                                      "confirm-update-restart"};
             name = sys_names[step - 155];
             UiSysUpdate *y = &model.system; memset(y, 0, sizeof(*y));
@@ -1147,25 +1169,39 @@ static int views(const char *dir)
             snprintf(y->up_prev, sizeof(y->up_prev), "1.2.21");
             snprintf(y->notes, sizeof(y->notes), "Pobieranie runtime'u z aplikacji (Ustawienia > Runtime).\nSamoaktualizacja z kopią poprzedniej wersji i "
                      "przywracaniem.\n\nPoprawki: kafelki Home znikają po usunięciu gry; dłuższe oczekiwanie na usunięcie kafelka.");
-            if (step == 155) { nav_open(&nav, NAV_SETTINGS); focus_item = APP_ITEM_SET_UPDATE; }
+            if (step == 155) { full_state(); y->up_state = UI_UPD_AVAILABLE; y->up_prerelease = 1; snprintf(y->up_version, sizeof(y->up_version), "1.4.4");
+                               open_group(APP_GROUP_APP); focus_item = APP_ITEM_UPD_TEST; }   /* 1.4.3: Aplikacja, the test channel on */
             else if (step == 156) {
                 y->rt_state = UI_RTF_RUNNING; y->busy = 1; y->job = UI_SYS_CMD_RUNTIME; y->can_cancel = 1; y->rt_stage = 3; y->rt_done = 157088037ull; y->rt_total = 374019138ull;
-                nav_open(&nav, NAV_SETTINGS); shell.menu_kind = APP_MENU_RUNTIME; shell.game_appid = 0; nav_open(&nav, NAV_CONTEXT);
+                open_group(APP_GROUP_RUNTIME); focus_item = APP_ITEM_RT_CANCEL;
             } else if (step == 157 || step == 158) {
-                nav_open(&nav, NAV_SETTINGS); shell.menu_kind = APP_MENU_UPDATE; shell.game_appid = 0; nav_open(&nav, NAV_CONTEXT); focus_item = APP_ITEM_UPD_INSTALL;
+                open_group(APP_GROUP_APP); focus_item = APP_ITEM_UPD_INSTALL;
                 if (step == 158) { shell.confirm_kind = APP_CONFIRM_UPDATE_INSTALL; shell.confirm_appid = 0; nav_open(&nav, NAV_CONFIRM); nav_focus(&nav, 1); focus_item = 0; }
             } else if (step == 159) {
                 shell.game_appid = 1006; nav_open(&nav, NAV_LICENSES); nav_open(&nav, NAV_GAME);
                 shell.confirm_kind = APP_CONFIRM_RUNTIME; shell.confirm_appid = 1006; nav_open(&nav, NAV_CONFIRM); nav_focus(&nav, 1);
             } else {
-                y->up_state = UI_UPD_INSTALLED; y->restart_pending = UI_RESTART_APP; y->restart_seq = 1; snprintf(y->up_installed, sizeof(y->up_installed), "1.3.1"); shell.update_seen = 1; nav_open(&nav, NAV_SETTINGS);
+                y->up_state = UI_UPD_INSTALLED; y->restart_pending = UI_RESTART_APP; y->restart_seq = 1; snprintf(y->up_installed, sizeof(y->up_installed), "1.3.1"); shell.update_seen = 1; open_group(APP_GROUP_APP);
                 shell.confirm_kind = APP_CONFIRM_UPDATE_RESTART; nav_open(&nav, NAV_CONFIRM); nav_focus(&nav, 1);
             }
         }
+        /* 1.4.3 UX round: Konta with every account signed in and "Serwery pobierania" under each, Start with the Pomoc tile, every
+         * help topic's page (one scrolled), "Domyślne ustawienia gier" with non-default values, the hub row on Domyślnie */
+        else if (step == 161) { name = "accounts-full"; full_state(); nav_open(&nav, NAV_ACCOUNTS); nav_list(&nav, 6); nav_focus(&nav, 3); }
+        else if (step == 162) { name = "start-help"; full_state(); nav.selected = NAV_TILE_HELP; }
+        else if (step >= 163 && step < 163 + (int)APP_HELP_COUNT) {
+            unsigned topic = (unsigned)(step - 163); name = help_names[topic]; full_state();
+            nav_open(&nav, NAV_DETAIL); nav_list(&nav, APP_HELP_COUNT); nav_focus(&nav, topic); shell.help_topic = topic; nav_open(&nav, NAV_HELP_PAGE);
+            if (topic == APP_HELP_TROUBLE) { nav_list(&nav, 6); nav_focus(&nav, 2); }   /* scrolled by two paragraphs */
+        }
+        else if (step == 175) { name = "settings-games-changed"; full_state(); model.prefs.cloud_off = 1; model.prefs.switch_keys = GAME_SWITCH_PRESET_WASD;
+                                model.prefs.hud_small = 1; open_group(APP_GROUP_GAMES); focus_item = APP_ITEM_SET_SWITCH_KEYS; }
+        else if (step == 176) { name = "game-profile-cloud-default"; full_state(); model.prefs.cloud_off = 1; shell.game_appid = 1006; profile_model(1006);
+                                nav_open(&nav, NAV_GAME); nav_open(&nav, NAV_GAME_PROFILE); nav_list(&nav, APP_GP_ROWS); nav_focus(&nav, APP_GP_CLOUD); }
         if (view_lang) { snprintf(en_name, sizeof(en_name), "%s-en", name); name = en_name; }
         /* list views need their items: one app_shell pass builds them */
-        if (nav.view == NAV_GAME || nav.view == NAV_CONTEXT || nav.view == NAV_SETTINGS || nav.view == NAV_CLOUD || nav.view == NAV_LAUNCH ||
-            nav.view == NAV_EPIC || nav.view == NAV_ACCOUNTS || nav.view == NAV_GOG) {
+        if (nav.view == NAV_GAME || nav.view == NAV_CONTEXT || nav.view == NAV_SETTINGS || nav.view == NAV_SETTINGS_GROUP || nav.view == NAV_CLOUD ||
+            nav.view == NAV_LAUNCH || nav.view == NAV_EPIC || nav.view == NAV_ACCOUNTS || nav.view == NAV_GOG ) {
             shell.launch_seen = model.launch.session; shell.cloud_seen = model.cloud.revision; /* already shown */
             Navigation before = nav;
             AppActions a = app_shell_update_ui(&shell, &nav, &before, &net, &model);
@@ -1381,36 +1417,53 @@ static int flow2(void)
 {
     setup(60);
     uint64_t clock = 1000;
+    /* 1.4.3 UX round: Ustawienia -> Ogólne (start screen, renderer) -> back -> Biblioteka i pobieranie (SteamGridDB key) */
     nav.selected = NAV_TILE_SETTINGS;
     AppActions a = press(NAV_ACCEPT, &clock);
     if (nav.view != NAV_SETTINGS) return 10;
     (void)tick(0, &clock);
+    a = press(NAV_ACCEPT, &clock);                                                                          /* Ogólne */
+    if (nav.view != NAV_SETTINGS_GROUP || shell.settings_group != APP_GROUP_GENERAL) return 101;
+    (void)tick(0, &clock);
+    press(NAV_DOWN, &clock); press(NAV_DOWN, &clock);                                                       /* language, sounds, start screen */
     a = press(NAV_RIGHT, &clock);
     if (a.settings_tile != 1) return 11;
-    press(NAV_DOWN, &clock); press(NAV_DOWN, &clock);
+    press(NAV_DOWN, &clock);
     a = press(NAV_ACCEPT, &clock);
     if (a.intent_count != 1 || a.intents[0].kind != UI_INTENT_PREF_RENDERER || a.intents[0].value != UI_RENDERER_CPU) return 12;
     Frame f = frame(clock);
     if (check(&f, "settings")) return 13;
-    press(NAV_DOWN, &clock); press(NAV_DOWN, &clock); press(NAV_DOWN, &clock);                             /* tiles, language, SteamGridDB key */
+    press(NAV_BACK, &clock);
+    if (nav.view != NAV_SETTINGS || nav.exit_choice != 0) return 102;
+    press(NAV_DOWN, &clock); a = press(NAV_ACCEPT, &clock);                                                 /* Biblioteka i pobieranie */
+    if (nav.view != NAV_SETTINGS_GROUP || shell.settings_group != APP_GROUP_LIBRARY) return 103;
+    (void)tick(0, &clock);
+    while (nav.exit_choice < shell.item_count && shell.items[nav.exit_choice].item != APP_ITEM_SET_SGDB) press(NAV_DOWN, &clock);
     a = press(NAV_SQUARE, &clock);                                                                          /* no key saved: nothing to remove */
     if (a.intent_count || a.notice != UI_NOTICE_UNAVAILABLE) return 141;
     a = press(NAV_ACCEPT, &clock);                                                                          /* the key keyboard */
     if (nav.view != NAV_TEXT || shell.text_field != UI_PTEXT_SGDB_KEY || shell.text.draft[0]) return 142;
     a = press(NAV_BACK, &clock);
-    if (nav.view != NAV_SETTINGS || a.intent_count) return 143;                                             /* no profile intents */
-    /* Konto Steam, Konto Epic Games, Synchronizuj biblioteki przy starcie (when the preferences are loaded), storage */
-    unsigned storage = 0;
-    for (unsigned i = 0; i < shell.item_count; ++i) if (shell.items[i].item == APP_ITEM_SET_STORAGE) storage = i;
-    while (nav.exit_choice < storage) press(NAV_DOWN, &clock);
+    if (nav.view != NAV_SETTINGS_GROUP || a.intent_count) return 143;                                       /* no profile intents */
+    while (nav.exit_choice + 1 < shell.item_count) press(NAV_DOWN, &clock);
     f = frame(clock);
-    if (check(&f, "settings-scrolled")) return 144;                                                       /* the list scrolled */
-    press(NAV_ACCEPT, &clock);
-    if (nav.view != NAV_STORAGE) return 14;
-    f = frame(clock);
-    if (check(&f, "storage")) return 15;
+    if (check(&f, "settings-scrolled")) return 144;                                                       /* the last row */
     press(NAV_BACK, &clock); press(NAV_BACK, &clock);
     if (nav.view != NAV_MENU) return 16;
+    /* Pomoc from its tile: a topic, the next one, back to the topics */
+    nav.selected = NAV_TILE_HELP; press(NAV_ACCEPT, &clock);
+    if (nav.view != NAV_DETAIL) return 17;
+    (void)tick(0, &clock);
+    press(NAV_DOWN, &clock); press(NAV_ACCEPT, &clock);
+    if (nav.view != NAV_HELP_PAGE || shell.help_topic != APP_HELP_ACCOUNTS) return 18;
+    (void)tick(0, &clock); press(NAV_RIGHT, &clock);
+    if (shell.help_topic != APP_HELP_INSTALL) return 19;
+    f = frame(clock);
+    if (check(&f, "help-page")) return 20;
+    press(NAV_BACK, &clock);
+    if (nav.view != NAV_DETAIL || nav.exit_choice != APP_HELP_INSTALL) return 21;
+    press(NAV_BACK, &clock);
+    if (nav.view != NAV_MENU) return 22;
     /* Library -> installed game -> Profil sterowania -> key picker */
     nav.selected = NAV_TILE_LIBRARY; press(NAV_ACCEPT, &clock);
     nav_focus(&nav, 6); a = press(NAV_ACCEPT, &clock);
@@ -1516,6 +1569,7 @@ static int texts(void)
     snprintf(model.offline.rows[0].name, sizeof(model.offline.rows[0].name), "Game");
     snprintf(model.offline.rows[0].version, sizeof(model.offline.rows[0].version), "1.0");
     for (int item = 1; item < APP_ITEM_COUNT; ++item) {
+        if (item == APP_ITEM_SET_STORAGE) continue;   /* 1.4.3: left Ustawienia, no row any more */
         shell.items[0] = (AppMenuItem){(uint8_t)item, (uint8_t)(item & 1), 0};
         shell.item_count = 1;
         char value[64];
@@ -1874,7 +1928,7 @@ static int capture(const char *lang)
  * row's intent changes the preference the way ui_bridge does; i18n_generation grows with each change. */
 static uint64_t settings_language_view(uint64_t clock)
 {
-    nav_open(&nav, NAV_SETTINGS);
+    if (nav.view != NAV_SETTINGS_GROUP) open_group(APP_GROUP_GENERAL);   /* 1.4.3: Ogólne */
     Navigation before = nav; (void)app_shell_update_ui(&shell, &nav, &before, &net, &model);
     nav_list(&nav, shell.item_count); nav_focus(&nav, language_row());
     before = nav; (void)app_shell_update_ui(&shell, &nav, &before, &net, &model);
@@ -2002,51 +2056,95 @@ static int offline_size(void)
  * service) showed no label in the left column - "Instalatory offline" came first and the screen took an items[0] test for
  * "a menu of its own over it". Every row is focused in turn; each label (app_shell_item_label) must be drawn.
  * stdout {"rows":N,"first":1 when the offline row leads,"seen":K,"missing":M,"menu_rows":R}. */
-static char settings_seen[APP_MENU_MAX][96];
+static char settings_seen[96][480];
 static unsigned settings_seen_count;
 static void settings_capture(void *context, const char *text, int cut)
 {
     (void)context; (void)cut;
     for (unsigned i = 0; i < settings_seen_count; ++i) if (!strcmp(settings_seen[i], text)) return;
-    if (settings_seen_count < APP_MENU_MAX && strlen(text) < sizeof(settings_seen[0])) snprintf(settings_seen[settings_seen_count++], sizeof(settings_seen[0]), "%s", text);
+    if (settings_seen_count < 96 && strlen(text) < sizeof(settings_seen[0])) snprintf(settings_seen[settings_seen_count++], sizeof(settings_seen[0]), "%s", text);
 }
-static int settings_labels(void)
+static int seen_text(const char *text)
 {
-    uint64_t clock = 1000;
-    setup(60);
-    model.offline.feature = UI_FEATURE_READY; model.storage_ready = 1; model.account = UI_ACCOUNT_READY;
-    model.epic.feature = UI_FEATURE_READY; model.epic.state = UI_EPIC_SIGNED_IN; snprintf(model.epic.display_name, sizeof(model.epic.display_name), "EpicGracz");
-    model.gog.feature = UI_FEATURE_READY; model.gog.state = UI_EPIC_SIGNED_IN; snprintf(model.gog.display_name, sizeof(model.gog.display_name), "GogGracz");
-    model.data_feature = UI_FEATURE_READY; model.updates_feature = UI_FEATURE_READY; model.system.feature = UI_FEATURE_READY;
-    model.runtime_caps_known = 1; model.runtime_caps = UI_RUNTIME_CAP_HUD; model.prefs.update_test = 1;
-    nav_open(&nav, NAV_SETTINGS);
+    for (unsigned i = 0; i < settings_seen_count; ++i) if (!strcmp(settings_seen[i], text)) return 1;
+    return 0;
+}
+static Frame capture_frame(uint64_t *clock)
+{
+    settings_seen_count = 0; ui_render_invalidate(render); dl_text_capture(settings_capture, NULL);
+    Frame f = frame(*clock += 400);
+    dl_text_capture(NULL, NULL);
+    return f;
+}
+/* Every row of the current list (settings groups, a group, Konta): its label, and its value when it has one, is drawn. */
+static unsigned list_labels(uint64_t *clock, const char *what, unsigned *rows_out, unsigned *values_out)
+{
     Navigation before = nav; (void)app_shell_update_ui(&shell, &nav, &before, &net, &model);
-    unsigned rows = shell.item_count, missing = 0;
-    if (rows < 2) return 2;
-    int first_item = shell.items[0].item;
-    unsigned seen_total = 0;
+    unsigned rows = shell.item_count, missing = 0, values = 0;
     for (unsigned focus = 0; focus < rows; ++focus) {
         nav_list(&nav, rows); nav_focus(&nav, focus);
         before = nav; (void)app_shell_update_ui(&shell, &nav, &before, &net, &model);
-        settings_seen_count = 0; ui_render_invalidate(render); dl_text_capture(settings_capture, NULL);
-        Frame f = frame(clock += 400);
-        dl_text_capture(NULL, NULL);
-        if (check(&f, "settings-labels")) return 2;
+        Frame f = capture_frame(clock);
+        if (check(&f, what)) return 1000;
         char value[64]; const char *label = app_shell_item_label(&shell, &model, focus, value, sizeof(value));
-        int found = 0;
-        for (unsigned i = 0; i < settings_seen_count && !found; ++i) found = !strcmp(settings_seen[i], label);
-        if (!found || !label[0]) { ++missing; fprintf(stderr, "settings row %u (item %d) label not drawn\n", focus, shell.items[focus].item); }
-        seen_total += found;
+        if (!label[0] || !seen_text(label)) { ++missing; fprintf(stderr, "%s row %u (item %d) label not drawn\n", what, focus, shell.items[focus].item); }
+        if (value[0]) { ++values; if (!seen_text(value)) { ++missing; fprintf(stderr, "%s row %u (item %d) value \"%s\" not drawn\n", what, focus, shell.items[focus].item, value); } }
     }
-    /* A menu of its own over Ustawienia ("Aktualizacja aplikacji"): the settings rows are not drawn under it. */
-    shell.menu_kind = APP_MENU_UPDATE; shell.game_appid = 0; nav_open(&nav, NAV_CONTEXT);
-    before = nav; (void)app_shell_update_ui(&shell, &nav, &before, &net, &model);
-    settings_seen_count = 0; ui_render_invalidate(render); dl_text_capture(settings_capture, NULL);
-    Frame g = frame(clock += 400);
-    dl_text_capture(NULL, NULL);
+    *rows_out += rows; *values_out += values;
+    return missing;
+}
+static int settings_labels(void)
+{
+    /* 1.4.3 UX round: the full console state of the first 1.4.3 trial (Steam + Epic + GOG signed in, offline installers,
+     * updates and download servers, runtime .37 with every capability, the test channel): the list of groups, every row of
+     * every group, Konta with "Serwery pobierania" under each account, every help topic (title, every paragraph shown). */
+    uint64_t clock = 1000;
+    setup(60);
+    full_state(); model.storage_ready = 1;
+    nav_open(&nav, NAV_SETTINGS);
+    unsigned rows = 0, values = 0, missing = list_labels(&clock, "settings-groups", &rows, &values), group_rows = rows;
+    if (group_rows != APP_GROUP_COUNT) { fprintf(stderr, "groups: %u\n", group_rows); return 2; }
+    unsigned per_group[APP_GROUP_COUNT] = {0};
+    for (unsigned g = 0; g < APP_GROUP_COUNT; ++g) {
+        nav_back(&nav); nav_open(&nav, NAV_SETTINGS); nav_focus(&nav, g); shell.settings_group = g; nav_open(&nav, NAV_SETTINGS_GROUP);
+        unsigned before_rows = rows;
+        missing += list_labels(&clock, "settings-group", &rows, &values);
+        per_group[g] = rows - before_rows;
+    }
+    /* Konta: three accounts, each with its servers */
+    setup(60); full_state(); nav_open(&nav, NAV_ACCOUNTS);
+    unsigned account_rows = 0, account_values = 0;
+    missing += list_labels(&clock, "accounts", &account_rows, &account_values);
+    /* Pomoc: the topics, then every topic's page from its first paragraph on, scrolled one paragraph at a time */
+    setup(60); full_state(); nav_open(&nav, NAV_DETAIL); nav_list(&nav, APP_HELP_COUNT);
+    unsigned help_missing = 0, paragraphs = 0;
+    { Frame f = capture_frame(&clock); if (check(&f, "help-topics")) return 2; }
+    for (unsigned t = 0; t < APP_HELP_COUNT && t < 8; ++t) if (!seen_text(app_shell_help_title(t))) { ++help_missing; fprintf(stderr, "topic %u title not drawn\n", t); }
+    for (unsigned t = 0; t < APP_HELP_COUNT; ++t) {
+        setup(60); full_state(); nav_open(&nav, NAV_DETAIL); nav_focus(&nav, t); shell.help_topic = t; nav_open(&nav, NAV_HELP_PAGE);
+        const char *p[APP_HELP_PARAGRAPHS]; unsigned n = app_shell_help_paragraphs(t, p);
+        for (unsigned first = 0; first < (n ? n : 1u); ++first) {
+            nav_list(&nav, n ? n : 1u); nav_focus(&nav, first);
+            Frame f = capture_frame(&clock);
+            if (check(&f, "help-page")) return 2;
+            if (!seen_text(app_shell_help_title(t))) { ++help_missing; fprintf(stderr, "topic %u page title not drawn\n", t); }
+            if (n && !seen_text(p[first])) { ++help_missing; fprintf(stderr, "topic %u paragraph %u not drawn\n", t, first); }
+            paragraphs += n != 0;
+        }
+        if (t == APP_HELP_CONTROLS && !seen_text(i18n_text(I18N_SYS_HELP_CONTROL_MODE))) { ++help_missing; fprintf(stderr, "legend without Create + Triangle\n"); }
+    }
+    /* Start: the fifth tile, Pomoc */
+    setup(60); full_state(); nav.selected = NAV_TILE_HELP;
+    { Frame f = capture_frame(&clock); if (check(&f, "start-help")) return 2; }
+    unsigned help_tile = seen_text(i18n_text(I18N_START_TILE_HELP)) && seen_text(i18n_text(I18N_START_SUB_HELP));
+    /* A dialog over a group: the group's rows are not drawn under it (its items are the dialog's). */
+    setup(60); full_state(); nav_open(&nav, NAV_SETTINGS); shell.settings_group = APP_GROUP_LIBRARY; nav_open(&nav, NAV_SETTINGS_GROUP);
+    { Navigation before = nav; (void)app_shell_update_ui(&shell, &nav, &before, &net, &model); }
+    shell.confirm_kind = APP_CONFIRM_CLEAR_CACHE; nav_open(&nav, NAV_CONFIRM);
+    { Navigation before = nav; (void)app_shell_update_ui(&shell, &nav, &before, &net, &model); }
+    Frame g = capture_frame(&clock);
     if (check(&g, "settings-menu")) return 2;
-    unsigned menu_rows = 0;
-    for (unsigned i = 0; i < settings_seen_count; ++i) if (!strcmp(settings_seen[i], i18n_text(I18N_SHELL_ITEM_SET_START))) ++menu_rows;
+    unsigned menu_rows = seen_text(i18n_text(I18N_SHELL_ITEM_SET_TARGET));
     /* The other long lists of 1.4.3: "Opcje runtime" with every runtime .37 row (Limit klatek, ...) and Pobieranie with its
      * "Aktualizacje" row - every label drawn too. */
     setup(60);
@@ -2072,9 +2170,11 @@ static int settings_labels(void)
     if (check(&d, "downloads-labels")) return 2;
     unsigned updates_row = 0;
     for (unsigned i = 0; i < settings_seen_count; ++i) if (!strcmp(settings_seen[i], i18n_text(I18N_UPDATES_TITLE))) ++updates_row;
-    printf("{\"rows\":%u,\"first\":%d,\"seen\":%u,\"missing\":%u,\"menu_rows\":%u,\"runtime_rows\":%u,\"runtime_missing\":%u,"
-           "\"updates_row\":%u}\n", rows, first_item == APP_ITEM_OFFLINE, seen_total, missing, menu_rows, rt_rows, rt_missing, updates_row);
-    return missing || rt_missing ? 1 : 0;
+    printf("{\"groups\":%u,\"rows\":%u,\"values\":%u,\"general\":%u,\"library\":%u,\"games\":%u,\"runtime\":%u,\"app\":%u,"
+           "\"accounts\":%u,\"account_values\":%u,\"missing\":%u,\"help_missing\":%u,\"help_pages\":%u,\"help_tile\":%u,\"menu_rows\":%u,"
+           "\"runtime_rows\":%u,\"runtime_missing\":%u,\"updates_row\":%u}\n", group_rows, rows, values, per_group[0], per_group[1], per_group[2],
+           per_group[3], per_group[4], account_rows, account_values, missing, help_missing, paragraphs, help_tile, menu_rows, rt_rows, rt_missing, updates_row);
+    return missing || rt_missing || help_missing ? 1 : 0;
 }
 
 int main(int argc, char **argv)

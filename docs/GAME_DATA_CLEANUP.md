@@ -15,7 +15,7 @@ GOG) oraz porządki w Ustawieniach, które zwalniają miejsce po grach już odin
   - gra lokalna: „Usuń grę: folder gry zniknie z nośnika, zapisy i ustawienia gry zostaną na konsoli. Usuń grę i dane: znikną
     też zapisy, ustawienia gry i jej prefiks Wine z PS5.”
   Strzałki lewo/prawo (i góra/dół) przechodzą między trzema przyciskami bez zawijania.
-- **Ustawienia → „Wyczyść dane odinstalowanych gier…”** (wiersz przed „Diagnostyka zapisu”; tylko gdy działa menedżer
+- **Ustawienia → „Wyczyść dane odinstalowanych gier…”** (od 1.4.3 ostatni wiersz grupy „Biblioteka i pobieranie”; wcześniej przed „Diagnostyka zapisu”; tylko gdy działa menedżer
   pobierania). Krzyżyk uruchamia sprawdzenie i otwiera pytanie „Wyczyścić dane odinstalowanych gier?”:
   - w trakcie: „Sprawdzanie danych gier na konsoli…”, przycisk „Wyczyść” nieaktywny (krzyżyk na nim: „Trwa inna operacja”);
   - wynik: „3 gry · 5,5 GB” (albo „co najmniej 5,5 GB”, gdy pomiar doszedł do limitu; „(pozostałe przy kolejnym

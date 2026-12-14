@@ -101,7 +101,7 @@ Od fali 2 nawigacja ma dwa modele sterowania w jednej maszynie stanów (`Navigat
   Konto Steam, Ustawienia), siatka biblioteki do 20 000 pozycji, listy (Szczegóły, menu □, menu Options,
   okno instalacji, Pobieranie) i potwierdzenia.
 
-Nowe widoki (numery tylko dopisywane, diagnostyka `navigation.focus` akceptuje widok < 32 i fokus ≤ 4095):
+Nowe widoki (numery tylko dopisywane, diagnostyka `navigation.focus` akceptuje widok < 64 — od 1.4.3, wcześniej < 32 — i fokus ≤ 4095):
 12 Menu (Options), 13 Opcje (menu □), 14 Instalacja, 15 Pobieranie, 16 Potwierdzenie. Fokus Startu:
 kafelki 0–3, karuzela 16 + indeks. Options otwiera menu główne z każdego widoku poza klawiaturą i
 dialogami; ○ zamyka nakładkę i przywraca fokus widoku pod nią.
@@ -130,3 +130,39 @@ i ← → zmieniają wartość). Cały ekran zmienia się od następnej klatki, 
 i nie zmienia ustawień „Język gier”. Przetłumaczone są wszystkie ekrany UI 2.0, zapasowy renderer UI 1.0, strona LAN GOG
 i powiadomienia payloadów konsoli. Szczegóły, dowody (39 angielskich wzorców ekranów) i próby PS5:
 [I18N.md](I18N.md) sekcje 9–11.
+
+## Ustawienia, Konta i Pomoc (1.4.3)
+
+Pierwsza próba 1.4.3 na konsoli pokazała Ustawienia jako jedną listę ponad 25 wierszy (konta, serwery, runtime, aktualizacje,
+diagnostyka). Od 1.4.3 Ustawienia (`NAV_SETTINGS`) to lista grup; ✕ otwiera grupę (`NAV_SETTINGS_GROUP`, widok 32,
+`AppShell.settings_group`), ○ wraca do listy z zachowanym fokusem. Prawy panel opisuje zaznaczoną grupę albo wiersz.
+
+| Grupa | Wiersze |
+|---|---|
+| Ogólne | Język aplikacji / App language, Dźwięki interfejsu, Ekran startowy, Renderer, Pokaż zakładkę DLC i inne |
+| Biblioteka i pobieranie | Domyślny nośnik, Instalatory offline (gdy dostępne), Aktualizacje gier (otwiera ekran Aktualizacje), Kafelek gry po instalacji, Synchronizuj biblioteki przy starcie, Klucz SteamGridDB, Okładki SteamGridDB dla GOG i Epic, Pobierz wszystkie okładki, Wyczyść cache…, Wyczyść dane odinstalowanych gier… |
+| Domyślne ustawienia gier | Język gier, Limit klatek (domyślny), Nakładka wydajności: róg, …: rozmiar, Klawisze po Create + trójkąt, Zapisy w chmurze |
+| Runtime (tylko z usługą aktualizacji) | Runtime (stan i wersja, tylko informacja), Pobierz runtime / Napraw (pełne sprawdzenie) / Przerwij pobieranie, Uruchom ponownie teraz |
+| Aplikacja | Wersja aplikacji, Aktualizacja aplikacji (stan), Sprawdź teraz, Zainstaluj X, Przywróć X, Przerwij instalację, Kanał testowy, Uruchom ponownie teraz |
+
+Akcje runtime'u i aktualizacji pytają jak wcześniej (to samo okno potwierdzenia); grupa zostaje otwarta. Konta nie mają już
+wierszy w Ustawieniach, a „Diagnostyka zapisu” zniknęła z UI 2.0 (zostaje tylko w zapasowym rendererze UI 1.0).
+
+Nowe ustawienia zapisuje `ui-perf.bin` w wersji 2 (bajt 15 `cloud_off`, bajt 16 `switch_keys`, tylko gdy różnią się od
+domyślnych; inaczej wersja 1). `ui-prefs.bin` się nie zmienia, więc aplikacja 1.4.2 czyta swoje ustawienia jak dotąd.
+
+- **Zapisy w chmurze** (domyślnie Włączone): wartość dla gier z „Synchronizacja z chmurą: Domyślnie” w profilu. Wybór w profilu
+  (Włączona / Wyłączona) ma pierwszeństwo (`ui_cloud_effective_off`). Mostek (`ui_bridge.c`, `cloud_skip`) pyta o tę wartość
+  przed pobraniem zapisów przed grą, przed wysłaniem po sesji i przed wysłaniem zaległych zapisów z poprzednich sesji. Tak samo
+  dla Steam Cloud, zapisów Epic i GOG Cloud. Do wczytania ustawień te kroki czekają. Ręczna synchronizacja ze szczegółów gry
+  działa zawsze.
+- **Klawisze po Create + trójkąt**: Z profilu / Strzałki / WASD + mysz. Wartość obowiązuje gry, których „Klawisze przełączania”
+  mają „Z profilu” (`GameLaunchOps.switch_preset`). Wiersz „Sterowanie” takiej gry pokazuje wtedy „Domyślne (…)”.
+
+**Konta** (`NAV_ACCOUNTS`): pod każdym kontem (Steam, Epic Games, GOG) wiersz **Serwery pobierania**, gdy działa usługa
+aktualizacji. Otwiera ekran serwerów (`NAV_CDN`) już ustawiony na tego dostawcę. Wiersz 0 to nadal Konto Steam.
+
+**Pomoc**: piąty kafelek Startu (`NAV_TILE_HELP`) i Options → Pomoc otwierają listę 12 tematów (`NAV_DETAIL`). ✕ otwiera
+stronę tematu (`NAV_HELP_PAGE`, widok 33). ↑ ↓ przewija stronę o akapit, ← → i L1/R1 przechodzą do sąsiedniego tematu.
+Pierwszy temat to dotychczasowa legenda przycisków; teksty wszystkich tematów są w katalogu (`helpdoc.*`, pl i en).
+Maska `Navigation.visited` ma 64 bity (34 widoki).

@@ -103,7 +103,7 @@ Since wave 2 navigation has two control models in one state machine (`Navigation
   “Steam account”, “Settings”), a library grid of up to 20 000 entries, lists (Details, the □ menu, the Options menu,
   the install window, Downloads) and confirmations.
 
-New views (numbers are only appended, the `navigation.focus` diagnostics accept a view < 32 and focus ≤ 4095):
+New views (numbers are only appended, the `navigation.focus` diagnostics accept a view < 64 — since 1.4.3, earlier < 32 — and focus ≤ 4095):
 12 Menu (Options), 13 Options (□ menu), 14 Installation, 15 Downloads, 16 Confirmation. Start focus:
 tiles 0–3, carousel 16 + index. Options opens the main menu from every view except the keyboard and
 dialogs; ○ closes the overlay and restores the focus of the view beneath it.
@@ -132,3 +132,39 @@ current language can find it): **System (…)** / **Polski** / **English** (inte
 and does not change the "Game language" settings. Every UI 2.0 screen, the UI 1.0 fallback renderer, the GOG LAN page and
 the console payload notifications are translated. Details, evidence (39 English golden views) and PS5 trials:
 [I18N.md](I18N.md) sections 9–11.
+
+## Settings, Accounts and Help (1.4.3)
+
+The first 1.4.3 console trial showed Settings as one list of more than 25 rows (accounts, servers, runtime, updates,
+diagnostics). Since 1.4.3 Settings (`NAV_SETTINGS`) is a list of groups; Cross opens a group (`NAV_SETTINGS_GROUP`, view 32,
+`AppShell.settings_group`), Circle returns to the list with its focus kept. The right panel describes the focused group or row.
+
+| Group | Rows |
+|---|---|
+| General | App language / Język aplikacji, Interface sounds, Start screen, Renderer, Show "DLC & more" tab |
+| Library and downloads | Default drive, Offline installers (when available), Game updates (opens the Updates screen), Game tile after install, Sync libraries at start, SteamGridDB key, SteamGridDB covers for GOG and Epic, Download all covers, Clear cache…, Clear data of uninstalled games… |
+| Game defaults | Game language, Frame limit (default), Performance overlay: corner, …: size, Keys after Create + Triangle, Cloud saves |
+| Runtime (only with the update service) | Runtime (state and version, information only), Download runtime / Repair (full check) / Stop the download, Restart now |
+| Application | App version, App update (state), Check now, Install X, Roll back to X, Stop the install, Test channel, Restart now |
+
+The runtime and update actions ask as before (the same question); the group stays open. Accounts have no rows in Settings
+any more, and "Storage diagnostics" left UI 2.0 (it stays only in the UI 1.0 fallback renderer).
+
+The new settings are kept in `ui-perf.bin` version 2 (byte 15 `cloud_off`, byte 16 `switch_keys`, only when they differ from
+the defaults; otherwise version 1). `ui-prefs.bin` does not change, so app 1.4.2 reads its settings as before.
+
+- **Cloud saves** (On by default): the value for games with "Cloud sync: Default" in their profile. The profile's choice
+  (On / Off) wins (`ui_cloud_effective_off`). The bridge (`ui_bridge.c`, `cloud_skip`) asks for it before downloading saves
+  before a game, before uploading after the session and before uploading the pending saves of earlier sessions. It works
+  the same for Steam Cloud, Epic saves and GOG Cloud. Until the settings are loaded, these steps wait. The manual sync from
+  the game details always works.
+- **Keys after Create + Triangle**: From profile / Arrow keys / WASD + mouse. The value applies to games whose "Switch keys"
+  keep "From profile" (`GameLaunchOps.switch_preset`). The "Controls" row of such a game then shows "Default (…)".
+
+**Accounts** (`NAV_ACCOUNTS`): under each account (Steam, Epic Games, GOG) a **Download servers** row, when the update service
+runs. It opens the servers screen (`NAV_CDN`) set to that provider. Row 0 is still the Steam account.
+
+**Help**: the fifth Start tile (`NAV_TILE_HELP`) and Options → Help open a list of 12 topics (`NAV_DETAIL`). Cross opens the
+topic's page (`NAV_HELP_PAGE`, view 33). ↑ ↓ scroll the page by a paragraph, ← → and L1/R1 go to the neighbouring topic.
+The first topic is the former button legend; the texts of every topic are in the catalogue (`helpdoc.*`, pl and en).
+The `Navigation.visited` mask has 64 bits (34 views).

@@ -9,7 +9,7 @@ Instalacja, uruchamianie i Cloud Epic to krok 8 (Epic B): `docs/EPIC_INSTALL.md`
 
 ## Cel
 
-Epic Games jest drugą platformą. W **Ustawienia → Konto Epic Games** gracz loguje się kodem QR (kod urządzenia) albo,
+Epic Games jest drugą platformą. W **Konta → Konto Epic Games** (do 1.4.2 także w Ustawieniach) gracz loguje się kodem QR (kod urządzenia) albo,
 zapasowo, kodem autoryzacyjnym przepisanym z telefonu. Gry Epic dołączają do zbiorczej biblioteki (logo Epic, zakładka
 „Epic”), mają okładki, grafikę szczegółów i tło. Sesja wraca po ponownym uruchomieniu aplikacji bez nowego logowania.
 

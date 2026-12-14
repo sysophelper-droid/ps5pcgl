@@ -161,7 +161,8 @@ struct UiBridge {
     /* ---- wave 4 review fixes ---- */
     int find_stale;                             /* tab/sort changed since the last sync: ui_bridge_find waits */
     uint32_t after_appid;                       /* Cloud upload of a session result closed before it started */
-    int job_cloud_off;                          /* worker: the launched game's profile turns Steam Cloud off */
+    int job_cloud_mode;                         /* worker: GAME_CLOUD_* of the launched game's profile (the UI thread adds Ustawienia's) */
+    int cloud_default_off;                      /* Ustawienia's "Zapisy w chmurze" for the worker (under the lock): -1 not loaded, 0 on, 1 off */
     uint32_t pending[UI_PENDING_CLOUD_MAX]; unsigned pending_count;      /* uploads waiting (download manager) */
     uint32_t pending_tried[UI_PENDING_CLOUD_MAX]; unsigned pending_tried_count; /* retried in this run */
     uint64_t pending_next;
@@ -179,6 +180,9 @@ struct UiBridge {
     int sgdb_state_rc, sgdb_state_done, sgdb_save_rc, sgdb_save_done, sgdb_remove_rc, sgdb_remove_done, sgdb_busy;
     uint8_t after_step;                         /* UI_STEP_* of that upload */
     uint64_t after_since, after_next;           /* give-up base and next attempt (ms) */
+    uint8_t result_cloud_mode;                  /* 1.4.3: GAME_CLOUD_* of the session result's game (its upload checks Ustawienia when it starts) */
+    uint8_t launch_cloud_wait;                  /* 1.4.3: the preflight is done, the Cloud step waits for the preferences (rare: a start-up launch) */
+    uint8_t launch_cloud_mode;                  /* GAME_CLOUD_* of the launched game (its preflight's profile read) */
     int edit_reset_rc;                          /* worker: profile_reset result of the last reset job (under the lock) */
     int edit_resetting;                         /* UI: a reset + load is on its way (notice when it ends) */
     /* ---- night 2026-11-15 P3 "Resetuj Windows…": one job at a time (worker result under the lock) ---- */
@@ -331,6 +335,9 @@ int ui_favorites_decode(const unsigned char *d, size_t size, UiFavorite *e, uint
 }
 
 /* ---------- worker ---------- */
+/* GAME_CLOUD_* of a game's stored profile (game_profile_cloud_mode) / of a session report filled from it. */
+static unsigned summary_cloud_mode(const UiProfileSummary *p) { return p->cloud_off ? GAME_CLOUD_OFF : p->cloud_on ? GAME_CLOUD_ON : GAME_CLOUD_DEFAULT; }
+static unsigned report_cloud_mode(const UiLaunchReport *r) { return r->cloud_off ? GAME_CLOUD_OFF : r->cloud_on ? GAME_CLOUD_ON : GAME_CLOUD_DEFAULT; }
 static void *worker(void *context)
 {
     UiBridge *b = context;
@@ -492,26 +499,28 @@ static void *worker(void *context)
                 edit_rc = b->ops.profile_load ? b->ops.profile_load(b->ops.context, appid, work) : -1;
                 edit_errno = edit_rc < 0 ? (errno ? errno : ENOSYS) : 0;
             }
-            int cloud_off = 0;
+            int cloud_mode = GAME_CLOUD_DEFAULT;
             UiProfileSummary summary;
             if (!launch_live) error = UI_LAUNCH_E_CANCELLED;
             else if (extra & JOB_PREFLIGHT) {
                 rc = b->ops.launch_preflight ? b->ops.launch_preflight(b->ops.context, launch_appid, &error) : -1;
                 /* The stored profile (the editor's save went first) decides the Cloud step of this launch. */
                 memset(&summary, 0, sizeof(summary));
-                if (!rc && b->ops.profile_read && b->ops.profile_read(b->ops.context, launch_appid, &summary) >= 0) cloud_off = summary.cloud_off;
+                if (!rc && b->ops.profile_read && b->ops.profile_read(b->ops.context, launch_appid, &summary) >= 0) cloud_mode = summary_cloud_mode(&summary);
             }
             else if (extra & JOB_LAUNCH) rc = b->ops.launch_start ? b->ops.launch_start(b->ops.context, launch_appid, &error) : -1;
             int recover = 1;
             if (extra & JOB_RECOVER) {
                 recover = b->ops.launch_recover ? b->ops.launch_recover(b->ops.context, &report) : 1;
-                /* Back from a game: its saves wait for the upload (durable, retried at the next start) unless the
-                 * game's profile turns Steam Cloud off. */
+                /* Back from a game: its saves wait for the upload (durable, retried at the next start) unless cloud sync is off
+                 * for it - its profile's choice, or "Domyślnie" while Ustawienia's "Zapisy w chmurze" is off (known once the
+                 * preferences loaded; before that the entry is recorded and the upload itself is gated: cloud_skip). */
                 memset(&summary, 0, sizeof(summary));
-                if (!recover && report.appid && b->ops.profile_read && b->ops.profile_read(b->ops.context, report.appid, &summary) >= 0)
-                    report.cloud_off = summary.cloud_off;
-                if (!recover && report.appid && GAME_ID_PROVIDER(report.appid) == PROVIDER_LOCAL) report.cloud_off = 1;   /* no Cloud */
-                if (!recover && report.appid && !report.cloud_off && b->ops.cloud_pending_add)
+                if (!recover && report.appid && b->ops.profile_read && b->ops.profile_read(b->ops.context, report.appid, &summary) >= 0) {
+                    report.cloud_off = summary.cloud_off; report.cloud_on = summary.cloud_on && !summary.cloud_off; }
+                if (!recover && report.appid && GAME_ID_PROVIDER(report.appid) == PROVIDER_LOCAL) { report.cloud_off = 1; report.cloud_on = 0; }   /* no Cloud */
+                pthread_mutex_lock(&b->lock); int default_off = b->cloud_default_off; pthread_mutex_unlock(&b->lock);
+                if (!recover && report.appid && !ui_cloud_effective_off(report_cloud_mode(&report), default_off == 1) && b->ops.cloud_pending_add)
                     (void)b->ops.cloud_pending_add(b->ops.context, report.appid);
             }
             pthread_mutex_lock(&b->lock);
@@ -536,7 +545,7 @@ static void *worker(void *context)
             memset(work, 0, sizeof(*work));
             if ((extra & (JOB_PREFLIGHT | JOB_LAUNCH)) && session && session == b->job_session) {
                 b->job_done = 1; b->job_rc = rc; b->job_error = rc ? (error > 0 && error < UI_LAUNCH_E_COUNT ? error : UI_LAUNCH_E_FAILED) : 0;
-                if (extra & JOB_PREFLIGHT) b->job_cloud_off = cloud_off;
+                if (extra & JOB_PREFLIGHT) b->job_cloud_mode = cloud_mode;
             }
             if (extra & JOB_RECOVER) { b->recover_done = 1; b->recover_rc = recover; b->report = report; }
             jobs &= ~extra;
@@ -647,7 +656,7 @@ UiBridge *ui_bridge_create(const UiBridgeOps *ops)
     if (!b->view || !b->favorites || !b->local || !b->edit || !b->edit_out || !b->edit_in || !b->worker_edit || !b->preset_profile) goto fail;
     b->renderer_backend = -1;
     b->model.renderer_backend = -1;
-    b->language_applied = -1; b->perf_applied = -1;
+    b->language_applied = -1; b->perf_applied = -1; b->cloud_default_off = -1;
     /* Preferences load once (per device); the session result once per start. */
     b->prefs.state = b->ops.favorites_read ? UI_PREFS_LOADING : UI_PREFS_LOADED;
     b->jobs = (b->ops.favorites_read ? JOB_PREFS_LOAD : 0u) | (b->ops.launch_recover ? JOB_RECOVER : 0u);
@@ -748,6 +757,14 @@ static const UiProfileSummary *profile_find(const UiBridge *b, uint32_t appid)
 {
     for (uint32_t i = 0; i < b->profile_count; ++i) if (b->profiles[i].appid == appid) return &b->profiles[i];
     return NULL;
+}
+/* 1.4.3 UX round: cloud saves of a game = its profile's choice (GAME_CLOUD_*) over Ustawienia's "Zapisy w chmurze". Every sync
+ * path of every provider asks here: the download before a launch (launch_cloud), the upload after the session (RESULT /
+ * after_cloud_step), the pending uploads of earlier sessions (pending_poll); each waits until the preferences are loaded (a
+ * file that cannot be read gives the defaults: on). Before that "Domyślnie" counts as off (a value never acted on). */
+static int cloud_skip(const UiBridge *b, unsigned mode)
+{
+    return ui_cloud_effective_off(mode, b->prefs.state == UI_PREFS_LOADING || b->prefs.cloud_off);
 }
 /* Profiles of every installed game plus the game on screen, reloaded when
  * either set changes. */
@@ -1252,7 +1269,7 @@ static void model_detail(UiBridge *b, const NetworkStatus *n, const UiViewReques
     } else b->size_appid = 0;
     /* Steam Cloud: the download manager runs one sync at a time; its state
      * describes this game only when it is the game of that sync. */
-    d->cloud_off = p ? p->cloud_off : 0;
+    d->cloud_off = (uint8_t)cloud_skip(b, p ? summary_cloud_mode(p) : GAME_CLOUD_DEFAULT);
     d->cloud_pending = 0;
     for (unsigned i = 0; i < b->pending_count; ++i) d->cloud_pending |= b->pending[i] == appid;
     d->cloud = 0;
@@ -1458,23 +1475,30 @@ int ui_prefs_decode(const unsigned char *d, size_t size, UiPrefs *p)
 }
 /* ui-perf.bin (runtime .37, docs/PERF_OVERLAY.md): Ustawienia's frame limit and performance overlay, beside ui-prefs.bin and not in
  * it - the previous app refuses a ui-prefs.bin of a newer version or with unknown bits, and an app rollback must keep the settings
- * it knows. "PS5UIPF1" @0, u32 version 1 @8, u8 fps_limit (UI_FPS_LIMIT_*) @12, u8 hud_corner (UI_HUD_*) @13, u8 hud_small @14,
- * zero @15..19, u32 CRC-32 of bytes 0..19 @20. Absent, newer or corrupt: the defaults (no limit, top left, 2x), never read-only. */
+ * it knows. "PS5UIPF1" @0, u32 version @8, u8 fps_limit (UI_FPS_LIMIT_*) @12, u8 hud_corner (UI_HUD_*) @13, u8 hud_small @14,
+ * zero @15..19 (v1), u32 CRC-32 of bytes 0..19 @20. v2 (1.4.3 UX round, Domyślne ustawienia gier): u8 cloud_off @15 (0/1),
+ * u8 switch_keys @16 (GAME_SWITCH_PRESET_*), zero @17..19. Written as the lowest version that holds the values (a v1 reader - the
+ * first 1.4.3 test builds - keeps the frame limit and the overlay while both new values are at their defaults). Absent, newer or
+ * corrupt: the defaults (no limit, top left, 2x, cloud on, keys from the profile), never read-only. 1.4.2 never opens it. */
 int ui_prefs_perf_encode(const UiPrefs *p, unsigned char out[UI_PREFS_FILE_SIZE])
 {
-    if (!p || !out || p->fps_limit >= UI_FPS_LIMIT_PREF_COUNT || p->hud_corner >= UI_HUD_PREF_COUNT || p->hud_small > 1) { errno = EINVAL; return -1; }
+    if (!p || !out || p->fps_limit >= UI_FPS_LIMIT_PREF_COUNT || p->hud_corner >= UI_HUD_PREF_COUNT || p->hud_small > 1 || p->cloud_off > 1 ||
+        p->switch_keys >= UI_SWITCH_KEYS_COUNT) { errno = EINVAL; return -1; }
     memset(out, 0, UI_PREFS_FILE_SIZE);
-    memcpy(out, UI_PREFS_PERF_MAGIC, 8); put32(out + 8, 1); out[12] = p->fps_limit; out[13] = p->hud_corner; out[14] = p->hud_small;
+    memcpy(out, UI_PREFS_PERF_MAGIC, 8); put32(out + 8, p->cloud_off || p->switch_keys ? 2 : 1);
+    out[12] = p->fps_limit; out[13] = p->hud_corner; out[14] = p->hud_small; out[15] = p->cloud_off; out[16] = p->switch_keys;
     put32(out + 20, crc32(out, 20));
     return 0;
 }
 int ui_prefs_perf_decode(const unsigned char *d, size_t size, UiPrefs *p)
 {
     if (!d || !p || size != UI_PREFS_FILE_SIZE || memcmp(d, UI_PREFS_PERF_MAGIC, 8)) { errno = EINVAL; return -1; }
-    if (get32(d + 8) != 1) { errno = get32(d + 8) > 1 ? ENOTSUP : EINVAL; return -1; }
-    if (crc32(d, 20) != get32(d + 20) || d[12] >= UI_FPS_LIMIT_PREF_COUNT || d[13] >= UI_HUD_PREF_COUNT || d[14] > 1 || d[15] || d[16] || d[17] ||
-        d[18] || d[19]) { errno = EINVAL; return -1; }
-    p->fps_limit = d[12]; p->hud_corner = d[13]; p->hud_small = d[14];   /* only these: the rest is ui-prefs.bin's */
+    uint32_t version = get32(d + 8);
+    if (version != 1 && version != 2) { errno = version > 2 ? ENOTSUP : EINVAL; return -1; }
+    if (crc32(d, 20) != get32(d + 20) || d[12] >= UI_FPS_LIMIT_PREF_COUNT || d[13] >= UI_HUD_PREF_COUNT || d[14] > 1 ||
+        (version == 1 ? d[15] || d[16] : d[15] > 1 || d[16] >= UI_SWITCH_KEYS_COUNT) || d[17] || d[18] || d[19]) { errno = EINVAL; return -1; }
+    /* only these: the rest is ui-prefs.bin's */
+    p->fps_limit = d[12]; p->hud_corner = d[13]; p->hud_small = d[14]; p->cloud_off = d[15]; p->switch_keys = d[16];
     return 0;
 }
 static void prefs_poll(UiBridge *b)
@@ -1543,12 +1567,19 @@ static int prefs_change(UiBridge *b, const UiIntent *in)
     } else if (in->kind == UI_INTENT_PREF_HUD_SIZE) {
         if (in->value > 1) { errno = EINVAL; return -1; }
         next.hud_small = (uint8_t)in->value;
+    } else if (in->kind == UI_INTENT_PREF_CLOUD) {   /* 1.4.3: the next launches and uploads follow it (cloud_skip) */
+        if (in->value > 1) { errno = EINVAL; return -1; }
+        next.cloud_off = (uint8_t)!in->value;
+    } else if (in->kind == UI_INTENT_PREF_SWITCH_KEYS) {   /* the next launches (perf_poll) */
+        if (in->value >= UI_SWITCH_KEYS_COUNT) { errno = EINVAL; return -1; }
+        next.switch_keys = (uint8_t)in->value;
     } else {
         if (in->value >= UI_TILES_PREF_COUNT) { errno = EINVAL; return -1; }
         next.tiles = (uint8_t)in->value;
     }
     /* runtime .37: the frame limit and the overlay go to ui-perf.bin alone, the rest to ui-prefs.bin alone */
-    const int perf = in->kind == UI_INTENT_PREF_FPS_LIMIT || in->kind == UI_INTENT_PREF_HUD_CORNER || in->kind == UI_INTENT_PREF_HUD_SIZE;
+    const int perf = in->kind == UI_INTENT_PREF_FPS_LIMIT || in->kind == UI_INTENT_PREF_HUD_CORNER || in->kind == UI_INTENT_PREF_HUD_SIZE ||
+                     in->kind == UI_INTENT_PREF_CLOUD || in->kind == UI_INTENT_PREF_SWITCH_KEYS;
     unsigned char out[UI_PREFS_FILE_SIZE];
     if ((perf ? ui_prefs_perf_encode(&next, out) : ui_prefs_encode(&next, out)) || !b->ops.favorites_write || !b->thread_started) {
         notice(b, UI_NOTICE_SETTINGS_FAILED); return 1;
@@ -1597,9 +1628,12 @@ static void language_poll(UiBridge *b)
 static void perf_poll(UiBridge *b)
 {
     const UiPrefs *p = &b->prefs;
-    int packed = (int)UI_PERF_PACK(p->fps_limit < UI_FPS_LIMIT_PREF_COUNT ? p->fps_limit : 0, p->hud_corner < UI_HUD_PREF_COUNT ? p->hud_corner : 0,
-                                   p->hud_small ? 1 : 0);
-    if (p->state == UI_PREFS_LOADING || b->perf_applied == packed) return;
+    int packed = (int)UI_PERF_PACK_KEYS(p->fps_limit < UI_FPS_LIMIT_PREF_COUNT ? p->fps_limit : 0, p->hud_corner < UI_HUD_PREF_COUNT ? p->hud_corner : 0,
+                                        p->hud_small ? 1 : 0, p->switch_keys < UI_SWITCH_KEYS_COUNT ? p->switch_keys : 0);
+    if (p->state == UI_PREFS_LOADING) return;
+    /* 1.4.3: Ustawienia's cloud default for the worker (a session result's pending upload is not recorded while it is off) */
+    pthread_mutex_lock(&b->lock); b->cloud_default_off = p->cloud_off ? 1 : 0; pthread_mutex_unlock(&b->lock);
+    if (b->perf_applied == packed) return;
     b->perf_applied = packed;
     if (b->ops.perf) b->ops.perf(b->ops.context, (unsigned)packed);
 }
@@ -1640,7 +1674,7 @@ static void edit_to_model(UiBridge *b)
     e->detected = g->detected_valid ? 1 : 0;
     e->detected_graphics = g->detected_valid && g->detected.graphics <= GAME_GRAPHICS_D3D12 ? g->detected.graphics : 0;
     e->ddraw = g->ddraw ? GAME_DDRAW_WINE : GAME_DDRAW_GAME;
-    e->cloud_off = g->cloud_off;
+    e->cloud_off = g->cloud_off; e->cloud_on = g->cloud_on && !g->cloud_off;
     e->steam_mode = g->steam_mode;
     e->wine_debug = g->wine_debug;
     memcpy(e->wine_channels, g->wine_channels, sizeof(e->wine_channels)); e->wine_channels[sizeof(e->wine_channels) - 1] = 0;
@@ -1864,7 +1898,7 @@ static int edit_set(UiBridge *b, const UiIntent *in)
         } else { g->graphics = (uint8_t)v; g->overrides |= GAME_OVERRIDE_GRAPHICS; }
         break;
     case UI_PFIELD_DDRAW: if (v > GAME_DDRAW_WINE) goto invalid; g->ddraw = (uint8_t)v; break;
-    case UI_PFIELD_CLOUD: if (v > 1) goto invalid; g->cloud_off = (uint8_t)v; break;
+    case UI_PFIELD_CLOUD: if (v > GAME_CLOUD_ON) goto invalid; g->cloud_off = v == GAME_CLOUD_OFF; g->cloud_on = v == GAME_CLOUD_ON; break;   /* 1.4.3: + Domyślnie */
     case UI_PFIELD_STEAM: if (v > GAME_STEAM_CLIENT) goto invalid; g->steam_mode = (uint8_t)v; break;
     case UI_PFIELD_WINE_DEBUG: if (v > GAME_WINE_DEBUG_VERBOSE) goto invalid; g->wine_debug = (uint8_t)v; break;
     case UI_PFIELD_INPUT_AUTO:   /* the per-game default */
@@ -2144,6 +2178,8 @@ static void after_cloud_step(UiBridge *b, const NetworkStatus *n, uint32_t appid
 {
     UiModel *m = &b->model;
     if (*step == UI_STEP_PENDING) {
+        if (b->prefs.state == UI_PREFS_LOADING) return;   /* 1.4.3: Ustawienia's "Zapisy w chmurze" not known yet: wait */
+        if (cloud_skip(b, b->result_cloud_mode)) { *step = UI_STEP_SKIPPED; if (m->launch.appid == appid) m->launch.cloud_off = 1; return; }
         if (m->cloud_feature != UI_FEATURE_READY) *step = UI_STEP_SKIPPED; /* no download manager */
         else if (b->now - since >= UI_AFTER_CLOUD_GIVE_UP_MS) *step = UI_STEP_FAILED;
         else if (provider_online(b, n, appid) && b->now >= *next) {   /* Steam 3 (never 7: an upload needs the network), Epic signed in */
@@ -2195,14 +2231,15 @@ static void pending_poll(UiBridge *b, const NetworkStatus *n)
     if (l->state == UI_LAUNCH_RESULT) pending_mark(b, l->appid);
     if (b->after_appid) pending_mark(b, b->after_appid);
     if (!b->pending_count || !b->ops.cloud_sync || m->cloud_feature != UI_FEATURE_READY || !b->recovered || b->now < b->pending_next ||
-        b->after_appid) return;
+        b->after_appid || b->prefs.state == UI_PREFS_LOADING) return;   /* 1.4.3: each one checks "Zapisy w chmurze" (below) */
     if (l->state != UI_LAUNCH_IDLE && !(l->state == UI_LAUNCH_RESULT && l->after_cloud != UI_STEP_PENDING && l->after_cloud != UI_STEP_ACTIVE))
         return;
     if (m->cloud.state == UI_CLOUD_RUNNING || m->cloud.state == UI_CLOUD_DECISION) return;
     for (unsigned i = 0; i < b->pending_count; ++i) {
         uint32_t appid = b->pending[i];
         const UiProfileSummary *p = profile_find(b, appid);
-        if (!appid || pending_tried(b, appid) || (p && p->cloud_off) || !provider_online(b, n, appid)) continue;   /* its provider online */
+        if (!appid || pending_tried(b, appid) || cloud_skip(b, p ? summary_cloud_mode(p) : GAME_CLOUD_DEFAULT) || !provider_online(b, n, appid))
+            continue;   /* cloud sync on for it (profile / Ustawienia), its provider online */
         b->pending_next = b->now + UI_PENDING_CLOUD_DELAY_MS;
         int rc = b->ops.cloud_sync(b->ops.context, appid, UI_CLOUD_PHASE_AFTER);
         if (rc == 0) { pending_mark(b, appid); m->cloud.state = UI_CLOUD_RUNNING; m->cloud.appid = appid; }
@@ -2218,7 +2255,7 @@ static int launch_begin(UiBridge *b, uint32_t appid, const char *name)
     /* 2026-12-13: no game while a runtime / update job runs (EBUSY) or before the restart they need (EAGAIN). */
     if (ui_system_blocks_launch(&b->model.system)) { errno = b->model.system.busy && !b->model.system.restart_pending ? EBUSY : EAGAIN; return -1; }
     after_keep(b);
-    memset(l, 0, sizeof(*l));
+    memset(l, 0, sizeof(*l)); b->launch_cloud_wait = 0;
     l->state = UI_LAUNCH_PREFLIGHT; l->appid = appid;
     if (!++b->launch_counter) ++b->launch_counter;
     l->session = b->launch_counter;
@@ -2262,8 +2299,10 @@ static void launch_poll(UiBridge *b, const NetworkStatus *n)
         for (unsigned i = 0; i < UI_LAUNCH_STEPS; ++i) l->steps[i] = UI_STEP_DONE;
         if (!++b->launch_counter) ++b->launch_counter;
         l->session = b->launch_counter;
-        l->cloud_off = report.cloud_off;
-        l->after_cloud = b->ops.cloud_sync && !report.cloud_off ? UI_STEP_PENDING : UI_STEP_SKIPPED;
+        /* preferences still loading (the start-up result): the upload step waits for them (after_cloud_step decides) */
+        b->result_cloud_mode = (uint8_t)report_cloud_mode(&report);
+        l->cloud_off = (uint8_t)(b->prefs.state == UI_PREFS_LOADING ? b->result_cloud_mode == GAME_CLOUD_OFF : cloud_skip(b, b->result_cloud_mode));
+        l->after_cloud = b->ops.cloud_sync && !l->cloud_off ? UI_STEP_PENDING : UI_STEP_SKIPPED;
         b->launch_at = b->now; b->after_at = 0; b->name_at = 0;
     }
     /* Launch asked by the app's arguments (Home tile): once, after the start-up
@@ -2291,9 +2330,13 @@ static void launch_poll(UiBridge *b, const NetworkStatus *n)
             else {
                 l->steps[UI_LAUNCH_STEP_CHECK] = UI_STEP_DONE; l->stage = 0; l->stage_done = l->stage_total = 0;
                 if (b->ops.launch_progress) { UiLaunchProgress p; memset(&p, 0, sizeof(p)); b->ops.launch_progress(b->ops.context, &p); l->note = p.note; }
-                pthread_mutex_lock(&b->lock); l->cloud_off = (uint8_t)(b->job_cloud_off != 0); pthread_mutex_unlock(&b->lock);
-                launch_cloud(b);
+                pthread_mutex_lock(&b->lock); int mode = b->job_cloud_mode; pthread_mutex_unlock(&b->lock);
+                b->launch_cloud_mode = (uint8_t)mode; b->launch_cloud_wait = 1;
             }
+        }
+        /* 1.4.3: the Cloud step once Ustawienia's "Zapisy w chmurze" is known (at once, but for a launch during the start-up) */
+        if (l->state == UI_LAUNCH_PREFLIGHT && b->launch_cloud_wait && b->prefs.state != UI_PREFS_LOADING) {
+            b->launch_cloud_wait = 0; l->cloud_off = (uint8_t)cloud_skip(b, b->launch_cloud_mode); launch_cloud(b);
         }
         break;
     case UI_LAUNCH_CLOUD:
@@ -2667,7 +2710,7 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
     /* ---- WP-J2 ---- */
     case UI_INTENT_DEFAULT_TARGET: case UI_INTENT_PREF_RENDERER: case UI_INTENT_PREF_TILES: case UI_INTENT_PREF_LANGUAGE:
     case UI_INTENT_PREF_SYNC: case UI_INTENT_PREF_SGDB_COVERS: case UI_INTENT_PREF_DLC_TAB: case UI_INTENT_PREF_SOUNDS: case UI_INTENT_PREF_UPDATE_TEST:
-    case UI_INTENT_PREF_FPS_LIMIT: case UI_INTENT_PREF_HUD_CORNER: case UI_INTENT_PREF_HUD_SIZE: {
+    case UI_INTENT_PREF_FPS_LIMIT: case UI_INTENT_PREF_HUD_CORNER: case UI_INTENT_PREF_HUD_SIZE: case UI_INTENT_PREF_CLOUD: case UI_INTENT_PREF_SWITCH_KEYS: {
         int rc = prefs_change(b, in);
         if (!rc) { m->prefs = b->prefs; language_poll(b); perf_poll(b); }
         return rc;

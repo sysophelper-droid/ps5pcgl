@@ -21,7 +21,7 @@ Od 2026-11-02 aplikacja ma **numer wersji** obok identyfikatora buildu. Pierwsza
 
 ## 2. Gdzie widać wersję
 
-- **Aplikacja:** Ustawienia → ostatni wiersz „Wersja aplikacji” (EN „App version”): `1.0.0 (build a44672558143)`; tylko
+- **Aplikacja:** Ustawienia → Aplikacja → pierwszy wiersz „Wersja aplikacji” (do 1.4.2 ostatni wiersz Ustawień) (EN „App version”): `1.0.0 (build a44672558143)`; tylko
   informacja (✕ i ←/→ nic nie robią). Stopka ekranów nadal pokazuje sam build.
 - **`build_info.h`:** `PS5PCGL_VERSION` obok `PS5PCGL_BUILD_ID`; w kodzie przez `src/app_version.h` (testy hosta bez buildu:
   `0.0.0-dev`, build `host`).
@@ -49,7 +49,7 @@ drugą linię „Runtime <wersja runtime'u>”. Stały znacznik „PS5 PC Game L
 ## 4. Kanały wydań na GitHubie
 
 Decyzja użytkownika z 2026-12-13 (od 1.3.0). Aplikacja wybiera aktualizację według [APP_UPDATE.md](APP_UPDATE.md): kanał
-stabilny widzi tylko wydania zwykłe, kanał testowy (Ustawienia → Aktualizacja aplikacji → Kanał testowy) także wydania
+stabilny widzi tylko wydania zwykłe, kanał testowy (Ustawienia → Aplikacja → Kanał testowy; do 1.4.2 w menu „Aktualizacja aplikacji”) także wydania
 wstępne; zawsze wygrywa najwyższa wersja wyższa od zainstalowanej.
 
 | Kanał | Wydanie GitHub | Numer | Przykład |

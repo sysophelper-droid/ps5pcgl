@@ -26,7 +26,7 @@ VIEWS = ["start", "start-carousel", "library", "library-scrolled", "library-lett
          "details-installed", "install", "context", "main-menu", "confirm", "downloads", "start-signed-out",
          # WP-J2
          "help", "exit", "login-qr", "login-signed-in", "login-hidden", "logout", "connection", "network", "network-service",
-         "storage", "settings", "search", "profile", "profile-loading", "keys", "cloud-conflict", "cloud-account",
+         "settings-general", "settings", "search", "profile", "profile-loading", "keys", "cloud-conflict", "cloud-account",
          "launch-progress", "launch-failed", "launch-waiting", "launch-result",
          # integration (step 2): preparation stage + prefix bar, DRM refusal with the detail line
          "launch-prepare", "launch-drm",
@@ -56,11 +56,11 @@ VIEWS = ["start", "start-carousel", "library", "library-scrolled", "library-lett
          "grid-providers", "carousel-providers", "details-epic",
          # Epic A: Konto Epic Games - Ustawienia row (signed in), QR login, authorization-code fallback, signed in, the code keyboard
          # with its error, the logout question, an Epic game of a publisher's launcher
-         "settings-epic", "epic-qr", "epic-code", "epic-signed-in", "text-epic-code", "confirm-epic-logout", "details-unsupported", "details-epic-eos",
+         "settings-library", "epic-qr", "epic-code", "epic-signed-in", "text-epic-code", "confirm-epic-logout", "details-unsupported", "details-epic-eos",
          # item 15: "Konta" - the sign-in choice (nobody signed in, Epic alone) and Start with only an Epic account
          "accounts", "accounts-epic", "start-epic-only",
          # items 4 and 7: "Konto Steam" in Ustawienia (scrolling list), "Synchronizuj biblioteki przy starcie"
-         "settings-steam", "settings-sync",
+         "settings-games", "settings-sync",
          # item 2: tab counters while searching
          "library-query",
          # item 54 (K12): a binding row under the Xbox-pad mode (the pad alone: note)
@@ -83,7 +83,7 @@ VIEWS = ["start", "start-carousel", "library", "library-scrolled", "library-lett
          "local-meta-results", "local-delete-confirm",
          # GOG A (docs/GOG.md): Ustawienia row, LAN page login with two QR codes, typed-code fallback, signed in, the code keyboard
          # with its error, the logout question, "Konta" with GOG alone, a GOG game without a Windows version
-         "settings-gog", "gog-lan", "gog-code", "gog-signed-in", "text-gog-code", "confirm-gog-logout", "accounts-gog",
+         "settings-runtime", "gog-lan", "gog-code", "gog-signed-in", "text-gog-code", "confirm-gog-logout", "accounts-gog",
          "details-gog-no-windows",
          # docs/GAME_DATA_CLEANUP.md: "Usuń grę i dane", Ustawienia after a cleanup, the cleanup question (found / scanning)
          "confirm-uninstall-data", "settings-data", "confirm-data-clean", "confirm-data-scanning",
@@ -111,13 +111,20 @@ VIEWS = ["start", "start-carousel", "library", "library-scrolled", "library-lett
          # night 2026-11-15 L3 (docs/GAME_PRESETS.md): "Moje presety" row of "Profil gry" and its menu
          "game-profile-presets", "presets-menu",
          # 2026-12-13 (docs/NIGHT_PLAN_2026-12-13.md row 2): "Aktualizacja aplikacji" / "Runtime" rows, menus and questions
-         "settings-update", "runtime-menu", "update-menu", "confirm-update-install", "confirm-runtime", "confirm-update-restart"]
+         "settings-app", "settings-runtime-job", "settings-app-install", "confirm-update-install", "confirm-runtime", "confirm-update-restart",
+         # 1.4.3 UX round (full console state: Steam + Epic + GOG signed in, every feature, runtime .37, test channel): Konta with
+         # "Serwery pobierania" under each account, Start with the Pomoc tile, every help topic's page (help-trouble scrolled),
+         # "Domyślne ustawienia gier" with changed values, the game profile's cloud row on Domyślnie (global off)
+         "accounts-full", "start-help", "help-controls", "help-accounts", "help-install", "help-local", "help-offline", "help-profiles",
+         "help-perf", "help-runtime", "help-move", "help-cloud", "help-reset", "help-trouble", "settings-games-changed",
+         "game-profile-cloud-default"]
 # docs/I18N.md: the same views with the app language English (ui_screens_harness.c en_steps, named "<view>-en")
 EN_VIEWS = ["start", "start-carousel", "library", "library-query", "details", "details-installed", "details-description-open", "install",
             "context", "main-menu", "confirm", "downloads", "downloads-verify", "start-signed-out", "help", "exit", "login-qr",
             "login-signed-in", "settings", "search", "profile", "keys", "cloud-conflict", "launch-progress", "launch-failed", "launch-drm",
             "launch-result-pending", "game-profile", "game-profile-language", "pick-language", "accounts", "epic-qr", "epic-code", "gog-lan",
-            "gog-code", "settings-data", "confirm-data-clean", "local-manage", "cover-pick"]
+            "gog-code", "settings-data", "confirm-data-clean", "local-manage", "cover-pick", "accounts-full", "settings-general",
+            "settings-games", "help-cloud"]
 VIEWS = VIEWS + [f"{name}-en" for name in EN_VIEWS]
 # Golden pixels: SHA-256 of every view rendered by the CPU backend (Apple clang
 # build of this test). Regenerate deliberately with UPDATE_UI_GOLDENS=1 after a
@@ -264,15 +271,21 @@ class UiScreensTests(unittest.TestCase):
         self.assertEqual((result["version_shown"], min(result["sized"], 1), min(result["unknown"], 1)), (0, 1, 1), result)
 
     def test_settings_full_list_draws_every_label(self):
-        """1.4.3 console: Ustawienia with offline installers, Steam + Epic + GOG signed in, runtime .37 rows, updates and
-        the service had an empty left column (focus, entering and the description still worked): "Instalatory offline"
-        came first and the screen's items[0] test took the list for a menu of its own. Every row's label is drawn, and a
-        menu over Ustawienia still hides the settings rows."""
+        """1.4.3 console: with offline installers, Steam + Epic + GOG signed in, runtime .37 rows, updates and the service the
+        left column of Ustawienia was empty (an items[0] test took the list for a menu). 1.4.3 UX round: in that full console
+        state the list of groups, every row of every group (label and value), Konta with "Serwery pobierania" under each of the
+        three accounts, every help topic (title and every paragraph, scrolled one at a time) and the Pomoc tile are drawn; a dialog
+        over a group hides the group's rows."""
         result = self.run_harness("settings-labels")
-        self.assertGreaterEqual(result["rows"], 24, result)
-        self.assertEqual(result["first"], 1, result)   # APP_ITEM_OFFLINE first: the console's order: the offline row first
-        self.assertEqual((result["missing"], result["seen"]), (0, result["rows"]), result)
-        self.assertEqual(result["menu_rows"], 0, result)
+        self.assertEqual(result["groups"], 5, result)
+        # Ogólne 5, Biblioteka i pobieranie 10 (offline installers, game updates, data cleanup), Domyślne ustawienia gier 6,
+        # Runtime: state + repair, Aplikacja: version, state, check, rollback, test channel
+        self.assertEqual((result["general"], result["library"], result["games"], result["runtime"], result["app"]), (5, 10, 6, 2, 5), result)
+        self.assertEqual(result["accounts"], 6, result)
+        self.assertGreaterEqual(result["account_values"], 3, result)
+        self.assertEqual((result["missing"], result["help_missing"]), (0, 0), result)
+        self.assertGreaterEqual(result["help_pages"], 50, result)
+        self.assertEqual((result["help_tile"], result["menu_rows"]), (1, 0), result)
         # The other lists that grew in 1.4.3: every "Opcje runtime" row with all capabilities, Pobieranie's "Aktualizacje" row.
         self.assertGreaterEqual(result["runtime_rows"], 20, result)
         self.assertEqual(result["runtime_missing"], 0, result)

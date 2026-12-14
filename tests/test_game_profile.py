@@ -295,7 +295,7 @@ class GameProfileTests(unittest.TestCase):
         newer = bytearray(data)
         struct.pack_into("<I", newer, 8, 16)
         self.assertEqual(self.decode(bytes(newer)), {"rc": -1, "errno": errno.ENOTSUP})
-        self.assertEqual(self.run_harness("invalid"), [-1] * 74 + [0, 0])
+        self.assertEqual(self.run_harness("invalid"), [-1] * 76 + [0, 0])
 
     def test_version_2_record_carries_the_directdraw_choice_and_version_1_still_loads(self):
         # Default DirectDraw: still written as version 1 (older builds keep reading and saving it).
@@ -738,6 +738,32 @@ class GameProfileTests(unittest.TestCase):
         self.assertTrue(side.exists())
         self.assertEqual(self.run_harness("remove", self.store, 28)["rc"], 0)
         self.assertEqual((record.exists(), side.exists()), (False, False))
+
+    def test_cloud_on_lives_in_the_sidecar_and_the_previous_app_reads_cloud_on(self):
+        """1.4.3 UX round: "Synchronizacja z chmurą" is Domyślnie / Włączona / Wyłączona. Wyłączona stays the record's cloud_off (v4,
+        what 1.4.2 reads); Włączona over Ustawienia's "Zapisy w chmurze: Wyłączone" is cloud_on, byte 29 of the "<stem>.x.bin" sidecar
+        (with or without a frame limit): the record stays version 1 with cloud_off 0, which 1.4.2 reads as on - its only meaning.
+        Domyślnie writes no sidecar and removes one; byte 29 above 1 makes the sidecar foreign (both settings at their defaults)."""
+        self.assertEqual(self.run_harness("save", self.store, 30, 30)["rc"], 0)
+        record, side = self.store / "steam-30.bin", self.store / "steam-30.x.bin"
+        rec = record.read_bytes()
+        self.assertEqual(struct.unpack_from("<I", rec, 8)[0], 1)                      # what 1.4.2 reads (cloud_off 0: on)
+        self.assertEqual(self.decode(rec)["profile"]["cloud_off"], 0)
+        data = side.read_bytes()
+        self.assertEqual((data[28], data[29], data[30:32]), (0, 1, b"\0\0"))
+        p = self.run_harness("load", self.store, 30)["profile"]
+        self.assertEqual((p["cloud_on"], p["cloud_off"], p["fps_limit"]), (1, 0, 0))
+        self.assertEqual(self.decode(rec)["profile"]["cloud_on"], 0)                 # an encoded record (presets) does not carry it
+        self.assertEqual(self.run_harness("save", self.store, 31, 31)["rc"], 0)
+        p = self.run_harness("load", self.store, 31)["profile"]
+        self.assertEqual((p["cloud_on"], p["fps_limit"]), (1, 4))
+        b = bytearray(side.read_bytes()); b[29] = 2
+        struct.pack_into("<I", b, 20, zlib.crc32(bytes(b[24:]), zlib.crc32(bytes(b[:20]))) & 0xFFFFFFFF)
+        side.write_bytes(bytes(b))
+        r = self.run_harness("load", self.store, 30)
+        self.assertEqual((r["rc"], r["profile"]["cloud_on"]), (0, 0))
+        self.assertEqual(self.run_harness("save", self.store, 30, 1)["rc"], 0)       # Domyślnie: no sidecar
+        self.assertFalse(side.exists())
 
     def test_frame_limit_sidecar_dies_with_its_record_file_not_only_its_crc(self):
         """Follow-up to runtime .37: after "Przywróć" to 1.4.1, deleting the profile and recreating an identical one gives the

@@ -166,9 +166,78 @@ static void push_install_items(AppShell *s,const UiModel *m,uint32_t appid,int w
         break;
     }
 }
+/* "Runtime": download (when it is not ready) and the full repair (both asked first); while a job runs only its interruption
+ * (off from the commit on); "Uruchom ponownie teraz" always last while a restart is pending (asked first too). */
+static void push_runtime_items(AppShell *s,const UiModel *m)
+{
+    const UiSysUpdate *y=&m->system;
+    if(y->rt_state==UI_RTF_RUNNING)push(s,APP_ITEM_RT_CANCEL,y->can_cancel);
+    else{
+        if(y->rt_state!=UI_RTF_OK&&y->rt_state!=UI_RTF_UNAVAILABLE)push(s,APP_ITEM_RT_DOWNLOAD,!y->busy);
+        push(s,APP_ITEM_RT_REPAIR,!y->busy&&y->rt_state!=UI_RTF_UNAVAILABLE);
+    }
+    if(y->restart_pending||y->version_mismatch)push(s,APP_ITEM_UPD_RESTART,!y->busy);
+}
+/* "Aktualizacja aplikacji": check, install the version found, roll back to the backup, the interruption of a running install, the
+ * test channel (a preference), restart after an install / rollback. */
+static void push_update_items(AppShell *s,const UiModel *m)
+{
+    const UiSysUpdate *y=&m->system;int job=y->up_state==UI_UPD_INSTALLING||y->up_state==UI_UPD_ROLLING_BACK;
+    if(job)push(s,APP_ITEM_UPD_CANCEL,y->can_cancel);
+    else{
+        push(s,APP_ITEM_UPD_CHECK,!y->busy&&y->up_state!=UI_UPD_UNAVAILABLE&&!y->restart_requested);
+        if(y->up_state==UI_UPD_AVAILABLE&&y->up_version[0])push(s,APP_ITEM_UPD_INSTALL,!y->busy);
+        if(y->up_prev[0])push(s,APP_ITEM_UPD_ROLLBACK,!y->busy);
+    }
+    push(s,APP_ITEM_UPD_TEST,m->prefs.state==UI_PREFS_LOADED);
+    if(y->restart_pending||y->version_mismatch)push(s,APP_ITEM_UPD_RESTART,!y->busy);   /* last: a later check never moves it under the focus */
+}
+/* 1.4.3 UX round: the rows of one group of Ustawienia (accounts are on Konta only; "Diagnostyka zapisu" left Ustawienia). */
+static void push_group_items(AppShell *s,const UiModel *m,unsigned group)
+{
+    int prefs=m->prefs.state==UI_PREFS_LOADED;
+    switch(group){
+    case APP_GROUP_GENERAL:
+        push(s,APP_ITEM_SET_APP_LANGUAGE,1);   /* its own file (ui-lang.txt): also without ui-prefs.bin */
+        push(s,APP_ITEM_SET_SOUNDS,prefs);
+        push(s,APP_ITEM_SET_START,1);
+        push(s,APP_ITEM_SET_RENDERER,prefs);
+        push(s,APP_ITEM_SET_DLC_TAB,prefs);
+        break;
+    case APP_GROUP_LIBRARY:
+        push(s,APP_ITEM_SET_TARGET,prefs&&m->storage_ready);
+        if(m->offline.feature==UI_FEATURE_READY)push(s,APP_ITEM_OFFLINE,1);
+        if(m->updates_feature==UI_FEATURE_READY)push(s,APP_ITEM_SET_GAME_UPDATES,1);
+        push(s,APP_ITEM_SET_TILES,prefs);
+        push(s,APP_ITEM_SET_SYNC,prefs);
+        push(s,APP_ITEM_SET_SGDB,m->sgdb_key!=UI_SGDB_KEY_BUSY);   /* square on it: "Usuń klucz" */
+        push(s,APP_ITEM_SET_SGDB_AUTO,prefs);
+        push(s,APP_ITEM_SET_COVERS,m->covers_feature==UI_FEATURE_READY);   /* cross again interrupts it */
+        push(s,APP_ITEM_SET_CACHE,m->cache_feature==UI_FEATURE_READY&&m->cache_clear!=UI_CLEAR_RUNNING);
+        if(m->data_feature==UI_FEATURE_READY)push(s,APP_ITEM_SET_DATA,m->data_clean.state!=UI_DATA_CLEANING);   /* glue without the ops: no row */
+        break;
+    case APP_GROUP_GAMES:   /* defaults of every game: its profile's own choice wins */
+        push(s,APP_ITEM_SET_LANGUAGE,prefs);
+        push(s,APP_ITEM_SET_FPS_LIMIT,prefs);    /* runtime .37 (docs/PERF_OVERLAY.md); a runtime without hud ignores them */
+        push(s,APP_ITEM_SET_HUD_CORNER,prefs);
+        push(s,APP_ITEM_SET_HUD_SIZE,prefs);
+        push(s,APP_ITEM_SET_SWITCH_KEYS,prefs);
+        push(s,APP_ITEM_SET_CLOUD,prefs);
+        break;
+    case APP_GROUP_RUNTIME:   /* system_update.c; the build without the service shows the state row only */
+        push(s,APP_ITEM_SET_RUNTIME,1);
+        if(m->system.feature==UI_FEATURE_READY)push_runtime_items(s,m);
+        break;
+    case APP_GROUP_APP:
+        push(s,APP_ITEM_SET_VERSION,1);         /* information only: cross and left/right do nothing */
+        if(m->system.feature==UI_FEATURE_READY){push(s,APP_ITEM_SET_UPDATE,1);push_update_items(s,m);}
+        break;
+    default:break;
+    }
+}
 static void build_items(AppShell *s,const Navigation *n,const UiModel *m)
 {
-    s->item_count=0;memset(s->items,0,sizeof(s->items));
+    s->item_count=0;memset(s->items,0,sizeof(s->items));s->items_view=n->view;
     if(!m)return;
     uint32_t appid=s->game_appid;
     if(n->view==NAV_GAME&&appid){
@@ -228,27 +297,9 @@ static void build_items(AppShell *s,const Navigation *n,const UiModel *m)
         if(d->appid==appid&&d->state==UI_DLC_READY&&d->count)for(uint32_t i=0;i<d->count&&i<UI_DLC_MAX;++i)push_at(s,APP_ITEM_DLC_ENTRY,m->manage_feature==UI_FEATURE_READY,i);
         else push(s,APP_ITEM_DLC_STATUS,0);
     }else if(n->view==NAV_CONTEXT&&s->menu_kind==APP_MENU_RUNTIME){
-        /* "Runtime": download (when it is not ready) and the full repair (both asked first); while a job runs only its interruption
-         * (off from the commit on); "Uruchom ponownie teraz" always last while a restart is pending (asked first too). */
-        const UiSysUpdate *y=&m->system;
-        if(y->rt_state==UI_RTF_RUNNING)push(s,APP_ITEM_RT_CANCEL,y->can_cancel);
-        else{
-            if(y->rt_state!=UI_RTF_OK&&y->rt_state!=UI_RTF_UNAVAILABLE)push(s,APP_ITEM_RT_DOWNLOAD,!y->busy);
-            push(s,APP_ITEM_RT_REPAIR,!y->busy&&y->rt_state!=UI_RTF_UNAVAILABLE);
-        }
-        if(y->restart_pending||y->version_mismatch)push(s,APP_ITEM_UPD_RESTART,!y->busy);
+        push_runtime_items(s,m);
     }else if(n->view==NAV_CONTEXT&&s->menu_kind==APP_MENU_UPDATE){
-        /* "Aktualizacja aplikacji": restart after an install / rollback, check, install the version found, roll back to the backup,
-         * the interruption of a running install, the test channel (a preference). */
-        const UiSysUpdate *y=&m->system;int job=y->up_state==UI_UPD_INSTALLING||y->up_state==UI_UPD_ROLLING_BACK;
-        if(job)push(s,APP_ITEM_UPD_CANCEL,y->can_cancel);
-        else{
-            push(s,APP_ITEM_UPD_CHECK,!y->busy&&y->up_state!=UI_UPD_UNAVAILABLE&&!y->restart_requested);
-            if(y->up_state==UI_UPD_AVAILABLE&&y->up_version[0])push(s,APP_ITEM_UPD_INSTALL,!y->busy);
-            if(y->up_prev[0])push(s,APP_ITEM_UPD_ROLLBACK,!y->busy);
-        }
-        push(s,APP_ITEM_UPD_TEST,m->prefs.state==UI_PREFS_LOADED);
-        if(y->restart_pending||y->version_mismatch)push(s,APP_ITEM_UPD_RESTART,!y->busy);   /* last: a later check never moves it under the focus */
+        push_update_items(s,m);
     }else if(n->view==NAV_CONTEXT&&s->menu_kind==APP_MENU_OFFLINE){
         push(s,APP_ITEM_OFFLINE_SCAN,!m->offline.scanning);
         if(m->offline.scanning||!m->offline.count)push(s,APP_ITEM_OFFLINE_STATUS,0);
@@ -264,39 +315,17 @@ static void build_items(AppShell *s,const Navigation *n,const UiModel *m)
         if(m->query[0])push(s,APP_ITEM_CLEAR_SEARCH,1);
         push(s,APP_ITEM_REFRESH,1);
         if(m->offline.feature==UI_FEATURE_READY)push(s,APP_ITEM_OFFLINE,1);
-    }else if(n->view==NAV_SETTINGS){
-        if(m->offline.feature==UI_FEATURE_READY)push(s,APP_ITEM_OFFLINE,1);
-        push(s,APP_ITEM_SET_START,1);
-        push(s,APP_ITEM_SET_TARGET,m->prefs.state==UI_PREFS_LOADED&&m->storage_ready);
-        push(s,APP_ITEM_SET_RENDERER,m->prefs.state==UI_PREFS_LOADED);
-        push(s,APP_ITEM_SET_TILES,m->prefs.state==UI_PREFS_LOADED);
-        push(s,APP_ITEM_SET_LANGUAGE,m->prefs.state==UI_PREFS_LOADED);
-        push(s,APP_ITEM_SET_SGDB,m->sgdb_key!=UI_SGDB_KEY_BUSY);   /* square on it: "Usuń klucz" */
-        /* Every provider's account in the same form (item 4): state, then its screen (sign in with QR, sign out). */
+    }else if(n->view==NAV_SETTINGS){   /* 1.4.3 UX round: the groups; "Runtime" only in a build with the service */
+        for(unsigned g=0;g<APP_GROUP_COUNT;++g)if(g!=APP_GROUP_RUNTIME||m->system.feature==UI_FEATURE_READY)push_at(s,APP_ITEM_SET_GROUP,1,g);
+    }else if(n->view==NAV_SETTINGS_GROUP){
+        push_group_items(s,m,s->settings_group);
+    }else if(n->view==NAV_ACCOUNTS){   /* "Konta": every provider signs in on its own (item 15); its download servers under it */
+        int cdn=m->updates_feature==UI_FEATURE_READY;
         push(s,APP_ITEM_ACCOUNT_STEAM,1);
+        if(cdn)push_at(s,APP_ITEM_ACCOUNT_CDN,1,PROVIDER_STEAM);
         push(s,APP_ITEM_SET_EPIC,m->epic.feature==UI_FEATURE_READY);
-        if(m->gog.feature==UI_FEATURE_READY)push(s,APP_ITEM_SET_GOG,1);   /* a build without the GOG account shows no row */
-        push(s,APP_ITEM_SET_SYNC,m->prefs.state==UI_PREFS_LOADED);
-        push(s,APP_ITEM_SET_SGDB_AUTO,m->prefs.state==UI_PREFS_LOADED);
-        push(s,APP_ITEM_SET_DLC_TAB,m->prefs.state==UI_PREFS_LOADED);
-        push(s,APP_ITEM_SET_COVERS,m->covers_feature==UI_FEATURE_READY);   /* cross again interrupts it */
-        push(s,APP_ITEM_SET_CACHE,m->cache_feature==UI_FEATURE_READY&&m->cache_clear!=UI_CLEAR_RUNNING);
-        if(m->data_feature==UI_FEATURE_READY)push(s,APP_ITEM_SET_DATA,m->data_clean.state!=UI_DATA_CLEANING);   /* glue without the ops: no row */
-        push(s,APP_ITEM_SET_STORAGE,1);
-        push(s,APP_ITEM_SET_APP_LANGUAGE,1);   /* the rows above keep their places (bilingual label) */
-        push(s,APP_ITEM_SET_SOUNDS,m->prefs.state==UI_PREFS_LOADED);
-        /* runtime .37 (docs/PERF_OVERLAY.md): defaults of every game; a runtime without hud ignores them */
-        push(s,APP_ITEM_SET_FPS_LIMIT,m->prefs.state==UI_PREFS_LOADED);
-        push(s,APP_ITEM_SET_HUD_CORNER,m->prefs.state==UI_PREFS_LOADED);
-        push(s,APP_ITEM_SET_HUD_SIZE,m->prefs.state==UI_PREFS_LOADED);
-        push(s,APP_ITEM_SET_VERSION,1);         /* information only: cross and left/right do nothing */
-        /* 2026-12-13 (system_update.c): their action menus; the build without the service shows no rows */
-        if(m->system.feature==UI_FEATURE_READY){push(s,APP_ITEM_SET_UPDATE,1);push(s,APP_ITEM_SET_RUNTIME,1);}
-        if(m->updates_feature==UI_FEATURE_READY)push(s,APP_ITEM_SET_CDN,1);
-    }else if(n->view==NAV_ACCOUNTS){   /* "Konta": every provider signs in on its own (item 15) */
-        push(s,APP_ITEM_ACCOUNT_STEAM,1);
-        push(s,APP_ITEM_SET_EPIC,m->epic.feature==UI_FEATURE_READY);
-        if(m->gog.feature==UI_FEATURE_READY)push(s,APP_ITEM_SET_GOG,1);
+        if(cdn)push_at(s,APP_ITEM_ACCOUNT_CDN,m->epic.feature==UI_FEATURE_READY,PROVIDER_EPIC);
+        if(m->gog.feature==UI_FEATURE_READY){push(s,APP_ITEM_SET_GOG,1);if(cdn)push_at(s,APP_ITEM_ACCOUNT_CDN,1,PROVIDER_GOG);}
     }else if(n->view==NAV_GOG){
         /* Default: the LAN page (QR to the console's page + QR to the GOG login); fallback: the code typed with the keyboard. */
         const UiGog *g=&m->gog;int ready=g->feature==UI_FEATURE_READY,idle=g->phase==UI_GOG_PHASE_IDLE;
@@ -346,6 +375,34 @@ const char *app_shell_tab_label(int tab)
         I18N_SHELL_TAB_STEAM,I18N_SHELL_TAB_EPIC,I18N_SHELL_TAB_GOG,I18N_SHELL_TAB_LOCAL};
     return tab>=0&&tab<UI_TAB_COUNT?tx(tabs[tab]):"";
 }
+const char *app_shell_settings_group_label(unsigned group)
+{
+    static const unsigned short t[APP_GROUP_COUNT]={I18N_SETTINGS_GROUP_GENERAL,I18N_SETTINGS_GROUP_LIBRARY,I18N_SETTINGS_GROUP_GAMES,
+        I18N_SETTINGS_GROUP_RUNTIME,I18N_SETTINGS_GROUP_APP};
+    return group<APP_GROUP_COUNT?tx(t[group]):"";
+}
+/* Pomoc (1.4.3 UX round, docs/APP_NAVIGATION.md "Pomoc"): every topic's title and paragraphs (lang helpdoc.*). */
+static const struct { unsigned short title; unsigned char count; unsigned short p[APP_HELP_PARAGRAPHS]; } help_topics[APP_HELP_COUNT]={
+        {I18N_HELPDOC_CONTROLS_TITLE,0,{}},
+        {I18N_HELPDOC_ACCOUNTS_TITLE,6,{I18N_HELPDOC_ACCOUNTS_P1,I18N_HELPDOC_ACCOUNTS_P2,I18N_HELPDOC_ACCOUNTS_P3,I18N_HELPDOC_ACCOUNTS_P4,I18N_HELPDOC_ACCOUNTS_P5,I18N_HELPDOC_ACCOUNTS_P6}},
+        {I18N_HELPDOC_INSTALL_TITLE,5,{I18N_HELPDOC_INSTALL_P1,I18N_HELPDOC_INSTALL_P2,I18N_HELPDOC_INSTALL_P3,I18N_HELPDOC_INSTALL_P4,I18N_HELPDOC_INSTALL_P5}},
+        {I18N_HELPDOC_LOCAL_TITLE,6,{I18N_HELPDOC_LOCAL_P1,I18N_HELPDOC_LOCAL_P2,I18N_HELPDOC_LOCAL_P3,I18N_HELPDOC_LOCAL_P4,I18N_HELPDOC_LOCAL_P5,I18N_HELPDOC_LOCAL_P6}},
+        {I18N_HELPDOC_OFFLINE_TITLE,5,{I18N_HELPDOC_OFFLINE_P1,I18N_HELPDOC_OFFLINE_P2,I18N_HELPDOC_OFFLINE_P3,I18N_HELPDOC_OFFLINE_P4,I18N_HELPDOC_OFFLINE_P5}},
+        {I18N_HELPDOC_PROFILES_TITLE,5,{I18N_HELPDOC_PROFILES_P1,I18N_HELPDOC_PROFILES_P2,I18N_HELPDOC_PROFILES_P3,I18N_HELPDOC_PROFILES_P4,I18N_HELPDOC_PROFILES_P5}},
+        {I18N_HELPDOC_PERF_TITLE,5,{I18N_HELPDOC_PERF_P1,I18N_HELPDOC_PERF_P2,I18N_HELPDOC_PERF_P3,I18N_HELPDOC_PERF_P4,I18N_HELPDOC_PERF_P5}},
+        {I18N_HELPDOC_RUNTIME_TITLE,4,{I18N_HELPDOC_RUNTIME_P1,I18N_HELPDOC_RUNTIME_P2,I18N_HELPDOC_RUNTIME_P3,I18N_HELPDOC_RUNTIME_P4}},
+        {I18N_HELPDOC_MOVE_TITLE,4,{I18N_HELPDOC_MOVE_P1,I18N_HELPDOC_MOVE_P2,I18N_HELPDOC_MOVE_P3,I18N_HELPDOC_MOVE_P4}},
+        {I18N_HELPDOC_CLOUD_TITLE,5,{I18N_HELPDOC_CLOUD_P1,I18N_HELPDOC_CLOUD_P2,I18N_HELPDOC_CLOUD_P3,I18N_HELPDOC_CLOUD_P4,I18N_HELPDOC_CLOUD_P5}},
+        {I18N_HELPDOC_RESET_TITLE,5,{I18N_HELPDOC_RESET_P1,I18N_HELPDOC_RESET_P2,I18N_HELPDOC_RESET_P3,I18N_HELPDOC_RESET_P4,I18N_HELPDOC_RESET_P5}},
+        {I18N_HELPDOC_TROUBLE_TITLE,6,{I18N_HELPDOC_TROUBLE_P1,I18N_HELPDOC_TROUBLE_P2,I18N_HELPDOC_TROUBLE_P3,I18N_HELPDOC_TROUBLE_P4,I18N_HELPDOC_TROUBLE_P5,I18N_HELPDOC_TROUBLE_P6}}};
+const char *app_shell_help_title(unsigned topic){return topic<APP_HELP_COUNT?tx(help_topics[topic].title):"";}
+unsigned app_shell_help_paragraphs(unsigned topic,const char *out[APP_HELP_PARAGRAPHS])
+{
+    if(topic>=APP_HELP_COUNT||!out)return 0;
+    unsigned n=help_topics[topic].count<APP_HELP_PARAGRAPHS?help_topics[topic].count:APP_HELP_PARAGRAPHS;
+    for(unsigned i=0;i<n;++i)out[i]=tx(help_topics[topic].p[i]);
+    return n;
+}
 const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned index,char *value,size_t capacity)
 {
     if(value&&capacity)value[0]=0;
@@ -357,7 +414,7 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
         I18N_SHELL_ITEM_CLEAR_SEARCH,I18N_SHELL_ITEM_REFRESH,
         I18N_SHELL_ITEM_CLOUD_LOCAL,I18N_SHELL_ITEM_CLOUD_REMOTE,I18N_SHELL_ITEM_CLOUD_ACCOUNT,I18N_SHELL_ITEM_CLOUD_SKIP,
         I18N_SHELL_ITEM_CANCEL,I18N_SHELL_ITEM_RETRY,I18N_SHELL_ITEM_SKIP_CLOUD,I18N_SHELL_ITEM_CLOSE,
-        I18N_SHELL_ITEM_SET_START,I18N_SHELL_ITEM_SET_TARGET,I18N_SHELL_ITEM_SET_RENDERER,I18N_SHELL_ITEM_SET_TILES,I18N_SHELL_ITEM_SET_STORAGE,I18N_SHELL_ITEM_SET_LANGUAGE,
+        I18N_SHELL_ITEM_SET_START,I18N_SHELL_ITEM_SET_TARGET,I18N_SHELL_ITEM_SET_RENDERER,I18N_SHELL_ITEM_SET_TILES,NO_TEXT /* APP_ITEM_SET_STORAGE: left Ustawienia (1.4.3) */,I18N_SHELL_ITEM_SET_LANGUAGE,
         I18N_SHELL_ITEM_COVER,I18N_SHELL_ITEM_SGDB_KEY,I18N_SHELL_ITEM_SGDB_REMOVE,
         I18N_SHELL_ITEM_EPIC_ACCOUNT,I18N_SHELL_ITEM_EPIC_QR,I18N_SHELL_ITEM_EPIC_CODE,I18N_SHELL_ITEM_ENTER_CODE,I18N_SHELL_ITEM_CANCEL_SIGN_IN,I18N_SHELL_SYNC_LABEL,
         I18N_SHELL_ITEM_EPIC_LOGOUT,I18N_SHELL_ITEM_STEAM_ACCOUNT,I18N_SHELL_ITEM_SET_SYNC,
@@ -376,10 +433,12 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
         I18N_APP_UPDATE_ITEM_CHECK,NO_TEXT /* APP_ITEM_UPD_INSTALL: "Zainstaluj X" */,NO_TEXT /* APP_ITEM_UPD_ROLLBACK: "Przywróć X" */,
         I18N_APP_UPDATE_ITEM_CANCEL,I18N_APP_UPDATE_ITEM_TEST,I18N_APP_UPDATE_ITEM_RESTART,I18N_RUNTIME_FETCH_ITEM_DOWNLOAD,I18N_CDN_TITLE,
         I18N_OFFLINE_TITLE,I18N_OFFLINE_SCAN,NO_TEXT,NO_TEXT,
-        I18N_FPS_ROW_DEFAULT,I18N_PERF_ROW_CORNER,I18N_PERF_ROW_SIZE};
+        I18N_FPS_ROW_DEFAULT,I18N_PERF_ROW_CORNER,I18N_PERF_ROW_SIZE,
+        NO_TEXT /* APP_ITEM_SET_GROUP: the group's name */,I18N_SETTINGS_ROW_GAME_UPDATES,I18N_SETTINGS_ROW_SWITCH_KEYS,I18N_SETTINGS_ROW_CLOUD,I18N_CDN_TITLE};
     _Static_assert(sizeof(labels)/sizeof(labels[0])==APP_ITEM_COUNT,"one label per item");
     const char *label=it->item<APP_ITEM_COUNT?tx(labels[it->item]):"";
     if(m&&it->item==APP_ITEM_OFFLINE_STATUS)return tx(m->offline.scanning?I18N_OFFLINE_SCANNING:I18N_OFFLINE_EMPTY);
+    if(it->item==APP_ITEM_SET_GROUP)return app_shell_settings_group_label(it->index);
     if(m&&it->item==APP_ITEM_OFFLINE_FILE&&it->index<m->offline.count&&it->index<OFFLINE_INSTALL_MAX){
         const OfflineRow *r=&m->offline.rows[it->index];unsigned status=I18N_OFFLINE_INVALID;
         switch(r->status){
@@ -514,6 +573,11 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
             put(value,capacity,t[m->prefs.hud_corner<UI_HUD_PREF_COUNT?m->prefs.hud_corner:0]);
         }else if(it->item==APP_ITEM_SET_HUD_SIZE&&m&&m->prefs.state!=UI_PREFS_LOADING)
             put(value,capacity,m->prefs.hud_small?I18N_PERF_SIZE_SMALL:I18N_PERF_SIZE_LARGE);
+        else if(it->item==APP_ITEM_SET_SWITCH_KEYS&&m&&m->prefs.state!=UI_PREFS_LOADING){   /* 1.4.3 UX round (ui-perf.bin v2) */
+            static const unsigned short t[UI_SWITCH_KEYS_COUNT]={I18N_SHELL_CONTROLS_SWITCH_PROFILE,I18N_SHELL_CONTROLS_PRESET_ARROWS,I18N_SHELL_CONTROLS_PRESET_WASD};
+            put(value,capacity,t[m->prefs.switch_keys<UI_SWITCH_KEYS_COUNT?m->prefs.switch_keys:0]);
+        }else if(it->item==APP_ITEM_SET_CLOUD&&m&&m->prefs.state!=UI_PREFS_LOADING)
+            put(value,capacity,m->prefs.cloud_off?I18N_SHELL_VALUE_OFF:I18N_SHELL_VALUE_ON);
         else if(it->item==APP_ITEM_SET_VERSION)
             I18N_FORMAT(value,capacity,I18N_SHELL_VALUE_VERSION,I18N_ARG_STR("version",PS5PCGL_VERSION),I18N_ARG_STR("build",PS5PCGL_BUILD_ID));
         else if(it->item==APP_ITEM_SET_RUNTIME&&m)app_shell_runtime_text(m,value,capacity);
@@ -564,8 +628,10 @@ unsigned app_shell_list_count(const AppShell *s,const Navigation *n,const UiMode
 {
     if(!s||!n||!n->ui2)return 0;
     if(n->view==NAV_GAME&&s->desc_open)return APP_DESC_ROWS;   /* tab "Opis": a scroll wheel, not the menu */
-    if(n->view==NAV_GAME||n->view==NAV_CONTEXT||n->view==NAV_SETTINGS||n->view==NAV_CLOUD||n->view==NAV_LAUNCH||n->view==NAV_EPIC||
-       n->view==NAV_ACCOUNTS||n->view==NAV_GOG)return s->item_count;
+    if(n->view==NAV_GAME||n->view==NAV_CONTEXT||n->view==NAV_SETTINGS||n->view==NAV_SETTINGS_GROUP||n->view==NAV_CLOUD||n->view==NAV_LAUNCH||
+       n->view==NAV_EPIC||n->view==NAV_ACCOUNTS||n->view==NAV_GOG)return s->item_count;
+    if(n->view==NAV_DETAIL)return APP_HELP_COUNT;
+    if(n->view==NAV_HELP_PAGE){const char *p[APP_HELP_PARAGRAPHS];unsigned c=app_shell_help_paragraphs(s->help_topic,p);return c?c:1u;}
     int edit=m&&(m->profile.state==UI_PROFILE_READY||m->profile.state==UI_PROFILE_SAVING);
     if(n->view==NAV_PROFILE)return edit?app_shell_profile_rows(m):0;
     if(n->view==NAV_GAME_PROFILE)return edit?app_shell_game_profile_rows(m):0;
@@ -806,7 +872,10 @@ const char *app_shell_profile_row(const UiModel *m,unsigned row,char *value,size
             I18N_SHELL_CONTROLS_LIGHT_GREEN,I18N_SHELL_CONTROLS_LIGHT_ORANGE,I18N_SHELL_CONTROLS_LIGHT_PINK,I18N_SHELL_CONTROLS_LIGHT_TURQUOISE,I18N_SHELL_CONTROLS_LIGHT_OFF};
         snprintf(value,capacity,"%s",p->light_bar<GAME_LIGHT_COUNT?tx(t[p->light_bar]):"?");}
     else if(row==APP_PROFILE_SWITCH_PRESET){static const unsigned short t[]={I18N_SHELL_CONTROLS_SWITCH_PROFILE,I18N_SHELL_CONTROLS_PRESET_ARROWS,I18N_SHELL_CONTROLS_PRESET_WASD};
-        snprintf(value,capacity,"%s",p->switch_preset<3?tx(t[p->switch_preset]):"?");}
+        /* 1.4.3: "Z profilu" follows Ustawienia's "Klawisze po Create + trójkąt" when that one names keys */
+        unsigned global=m->prefs.switch_keys<UI_SWITCH_KEYS_COUNT?m->prefs.switch_keys:0u;
+        if(!p->switch_preset&&global)I18N_FORMAT(value,capacity,I18N_SETTINGS_SWITCH_KEYS_DEFAULT,I18N_ARG_STR("value",tx(t[global])));
+        else snprintf(value,capacity,"%s",p->switch_preset<3?tx(t[p->switch_preset]):"?");}
     else if(row==APP_PROFILE_PLAYERS)snprintf(value,capacity,"%u",p->players>1&&p->players<=GAME_PLAYERS_MAX?(unsigned)p->players:1u);
     else app_shell_binding_label(p->bindings[row-APP_PROFILE_FIXED],value,capacity);
     return label;
@@ -876,7 +945,10 @@ const char *app_shell_game_profile_row(const UiModel *m,unsigned row,char *value
         break;
     }
     case APP_GP_DDRAW:put(value,capacity,p->ddraw?I18N_SHELL_GP_DDRAW_WINE:I18N_SHELL_GP_DDRAW_GAME);break;
-    case APP_GP_CLOUD:put(value,capacity,p->cloud_off?I18N_SHELL_GP_CLOUD_OFF:I18N_SHELL_GP_CLOUD_ON);break;
+    case APP_GP_CLOUD:   /* 1.4.3: Domyślnie (Ustawienia's "Zapisy w chmurze") / the game's Włączona / Wyłączona */
+        if(p->cloud_off||p->cloud_on)put(value,capacity,p->cloud_off?I18N_SHELL_GP_CLOUD_OFF:I18N_SHELL_GP_CLOUD_ON);
+        else I18N_FORMAT(value,capacity,I18N_SHELL_GP_CLOUD_DEFAULT,I18N_ARG_STR("value",tx(m->prefs.cloud_off?I18N_SHELL_GP_CLOUD_OFF:I18N_SHELL_GP_CLOUD_ON)));
+        break;
     case APP_GP_STEAM:
         if(p->steam_mode)put(value,capacity,p->steam_mode==GAME_STEAM_CLIENT?I18N_SHELL_GP_STEAM_CLIENT:I18N_SHELL_GP_STEAM_API);
         else I18N_FORMAT(value,capacity,I18N_SHELL_AUTO_VALUE,I18N_ARG_STR("value",i18n_text(p->steam_detected?I18N_SHELL_GP_STEAM_CLIENT_LOWER:I18N_SHELL_GP_STEAM_API_LOWER)));
@@ -1253,6 +1325,8 @@ static void run_item(AppShell *s,Navigation *n,const NetworkStatus *net,const Ui
 }
 /* Settings row: accept (dir 0) or left/right (-1/+1) changes its value. */
 static void open_text(AppShell *s,Navigation *n,unsigned field,const char *text,unsigned limit);
+/* The focused row of the current list carries its index (APP_ITEM_SET_GROUP, APP_ITEM_ACCOUNT_CDN). */
+static int it_index_ok(const AppShell *s,const Navigation *n){return n->exit_choice<s->item_count;}
 static void settings_item(AppShell *s,Navigation *n,const UiModel *m,int item,int enabled,int dir,AppActions *a)
 {
     if(!enabled){if(!dir)a->notice=UI_NOTICE_UNAVAILABLE;return;}
@@ -1271,7 +1345,6 @@ static void settings_item(AppShell *s,Navigation *n,const UiModel *m,int item,in
     }
     case APP_ITEM_SET_RENDERER:add_intent(a,UI_INTENT_PREF_RENDERER,0,m->prefs.renderer==UI_RENDERER_CPU?UI_RENDERER_AUTO:UI_RENDERER_CPU);break;
     case APP_ITEM_SET_TILES:add_intent(a,UI_INTENT_PREF_TILES,0,m->prefs.tiles==UI_TILES_AFTER_INSTALL?UI_TILES_NEVER:UI_TILES_AFTER_INSTALL);break;
-    case APP_ITEM_SET_STORAGE:if(!dir)nav_open(n,NAV_STORAGE);break;
     case APP_ITEM_SET_SGDB:if(!dir)open_text(s,n,UI_PTEXT_SGDB_KEY,"",UI_SGDB_KEY_MAX_CHARS);break;   /* typed again, never shown back */
     case APP_ITEM_SET_SGDB_REMOVE:if(!dir)add_intent(a,UI_INTENT_SGDB_REMOVE,0,0);break;
     case APP_ITEM_SET_EPIC:if(!dir){s->epic_code_view=0;nav_open(n,NAV_EPIC);}break;
@@ -1289,9 +1362,14 @@ static void settings_item(AppShell *s,Navigation *n,const UiModel *m,int item,in
     case APP_ITEM_SET_HUD_SIZE:add_intent(a,UI_INTENT_PREF_HUD_SIZE,0,m->prefs.hud_small?0u:1u);break;
     case APP_ITEM_SET_COVERS:if(!dir)add_intent(a,UI_INTENT_COVERS_ALL,0,m->cover_bulk.state==UI_BULK_RUNNING?0u:1u);break;
     case APP_ITEM_SET_CACHE:if(!dir){s->confirm_kind=APP_CONFIRM_CLEAR_CACHE;s->confirm_appid=0;nav_open(n,NAV_CONFIRM);}break;
-    case APP_ITEM_SET_RUNTIME:if(!dir)open_menu(s,n,APP_MENU_RUNTIME,0);break;   /* 2026-12-13: action menus, no value to step */
-    case APP_ITEM_SET_UPDATE:if(!dir)open_menu(s,n,APP_MENU_UPDATE,0);break;
-    case APP_ITEM_SET_CDN:if(!dir){nav_open(n,NAV_CDN);nav_focus(n,0);}break;
+    /* 1.4.3 UX round: "Runtime" / "Aktualizacja aplikacji" are state rows of their groups, their actions the rows under them */
+    case APP_ITEM_UPD_TEST:add_intent(a,UI_INTENT_PREF_UPDATE_TEST,0,m->prefs.update_test?0u:1u);break;
+    case APP_ITEM_SET_GROUP:if(!dir&&it_index_ok(s,n)){s->settings_group=s->items[n->exit_choice].index;nav_open(n,NAV_SETTINGS_GROUP);}break;
+    case APP_ITEM_SET_GAME_UPDATES:if(!dir){nav_open(n,NAV_UPDATES);nav_focus(n,0);}break;
+    case APP_ITEM_ACCOUNT_CDN:if(!dir&&it_index_ok(s,n)){s->cdn_provider=s->items[n->exit_choice].index%CDN_PROVIDER_COUNT;nav_open(n,NAV_CDN);nav_focus(n,0);}break;
+    case APP_ITEM_SET_SWITCH_KEYS:add_intent(a,UI_INTENT_PREF_SWITCH_KEYS,0,
+        ((m->prefs.switch_keys<UI_SWITCH_KEYS_COUNT?m->prefs.switch_keys:0u)+(step<0?UI_SWITCH_KEYS_COUNT-1u:1u))%UI_SWITCH_KEYS_COUNT);break;
+    case APP_ITEM_SET_CLOUD:add_intent(a,UI_INTENT_PREF_CLOUD,0,m->prefs.cloud_off?1u:0u);break;   /* value 1 = on */
     /* The scan starts with the dialog, which shows "N gier, X GB" when it is done (docs/GAME_DATA_CLEANUP.md). */
     case APP_ITEM_SET_DATA:if(!dir){add_intent(a,UI_INTENT_DATA_SCAN,0,0);s->confirm_kind=APP_CONFIRM_DATA_CLEAN;s->confirm_appid=0;nav_open(n,NAV_CONFIRM);}break;
     case APP_ITEM_SET_APP_LANGUAGE:{   /* Systemowy, Polski, English (i18n_choice order); ui_bridge applies and saves it */
@@ -1463,7 +1541,10 @@ static void game_profile_row(AppShell *s,Navigation *n,const UiModel *m,unsigned
         if(dir==2){field=UI_PFIELD_GRAPHICS;v=0;break;}
         field=UI_PFIELD_GRAPHICS;v=((p->graphics<GAME_GRAPHICS_CHOICES?p->graphics:0u)+(dir<0?GAME_GRAPHICS_CHOICES-1u:1u))%GAME_GRAPHICS_CHOICES;break; /* 0 = automatic */
     case APP_GP_DDRAW:if(dir==2)return;field=UI_PFIELD_DDRAW;v=p->ddraw?GAME_DDRAW_GAME:GAME_DDRAW_WINE;break;
-    case APP_GP_CLOUD:if(dir==2)return;field=UI_PFIELD_CLOUD;v=!p->cloud_off;break;
+    case APP_GP_CLOUD:{   /* Domyślnie -> Włączona -> Wyłączona (left: back); square: Domyślnie */
+        static const unsigned char next[3]={GAME_CLOUD_ON,GAME_CLOUD_DEFAULT,GAME_CLOUD_OFF},prev[3]={GAME_CLOUD_OFF,GAME_CLOUD_ON,GAME_CLOUD_DEFAULT};
+        unsigned mode=p->cloud_off?GAME_CLOUD_OFF:p->cloud_on?GAME_CLOUD_ON:GAME_CLOUD_DEFAULT;
+        field=UI_PFIELD_CLOUD;v=dir==2?GAME_CLOUD_DEFAULT:dir<0?prev[mode]:next[mode];break;}
     case APP_GP_STEAM:   /* Automatycznie -> steam_api -> steamclient; square back to automatic */
         field=UI_PFIELD_STEAM;v=dir==2?GAME_STEAM_AUTO:((p->steam_mode<=GAME_STEAM_CLIENT?p->steam_mode:0u)+(dir<0?2u:1u))%3u;break;
     case APP_GP_LANGUAGE:{   /* cross: the list; left/right: previous/next of Automatycznie + the game's languages; square: automatic */
@@ -1674,8 +1755,15 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
                 AppMenuItem it=s->items[b->exit_choice];s->run_index=it.index;run_item(s,n,net,m,it.item,it.enabled,a);
                 left_dialog=n->view!=b->view;
             }
-        }else if(b->view==NAV_SETTINGS&&n->view==NAV_SETTINGS){
-            if(b->exit_choice<s->item_count){AppMenuItem it=s->items[b->exit_choice];settings_item(s,n,m,it.item,it.enabled,0,a);}
+        }else if((b->view==NAV_SETTINGS||b->view==NAV_SETTINGS_GROUP)&&n->view==b->view){
+            if(b->exit_choice<s->item_count){
+                AppMenuItem it=s->items[b->exit_choice];
+                /* "Runtime" / "Aplikacja": the actions of the former menus (asked first where they were; the group stays open) */
+                if(it.item>=APP_ITEM_RT_DOWNLOAD&&it.item<=APP_ITEM_UPD_RESTART&&it.item!=APP_ITEM_UPD_TEST){s->run_index=it.index;run_item(s,n,net,m,it.item,it.enabled,a);}
+                else settings_item(s,n,m,it.item,it.enabled,0,a);
+            }
+        }else if(b->view==NAV_DETAIL&&n->view==NAV_DETAIL){   /* Pomoc: the topic's page */
+            if(b->exit_choice<APP_HELP_COUNT){s->help_topic=b->exit_choice;nav_open(n,NAV_HELP_PAGE);if(n->view==NAV_HELP_PAGE)nav_focus(n,0);}
         }else if(b->view==NAV_EPIC&&n->view==NAV_EPIC){
             if(b->exit_choice<s->item_count){AppMenuItem it=s->items[b->exit_choice];epic_item(s,n,m,it.item,it.enabled,a);}
         }else if(b->view==NAV_GOG&&n->view==NAV_GOG){
@@ -1817,7 +1905,11 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
         if(pressed&NAV_TRIANGLE)open_text(s,n,UI_PTEXT_LOCAL_QUERY,m->meta.query,UI_META_QUERY_BYTES-1u);   /* search again */
     }else if(pressed&&n->view==NAV_INSTALL){
         if(pressed&NAV_TRIANGLE)add_intent(a,UI_INTENT_REFRESH_TARGETS,s->game_appid,0);
-    }else if(pressed&&n->view==NAV_SETTINGS){
+    }else if(pressed&&n->view==NAV_HELP_PAGE&&(pressed&(NAV_LEFT|NAV_RIGHT|NAV_L1|NAV_R1))){
+        /* the previous / next topic (no wrap at either end), from its first paragraph; Pomoc's focus follows */
+        unsigned t=s->help_topic<APP_HELP_COUNT?s->help_topic:0,to=pressed&(NAV_RIGHT|NAV_R1)?(t+1<APP_HELP_COUNT?t+1:t):(t?t-1:t);
+        if(to!=t){s->help_topic=to;nav_list(n,app_shell_list_count(s,n,m));nav_focus(n,0);nav_focus_view(n,NAV_DETAIL,to);a->sound=APP_SOUND_TAB;}
+    }else if(pressed&&n->view==NAV_SETTINGS_GROUP){
         if((pressed&(NAV_LEFT|NAV_RIGHT))&&n->exit_choice<s->item_count){
             AppMenuItem it=s->items[n->exit_choice];settings_item(s,n,m,it.item,it.enabled,pressed&NAV_LEFT?-1:1,a);
         }else if((pressed&NAV_SQUARE)&&n->exit_choice<s->item_count&&s->items[n->exit_choice].item==APP_ITEM_SET_SGDB){
@@ -1999,7 +2091,7 @@ AppActions app_shell_update_ui(AppShell *s,Navigation *n,const Navigation *befor
         else if(!library_known(net,m))nav_replace(n,account_view(n,net));
         else if(!ready)expect_catalog(s,n,net);
     }
-    if(n->view==NAV_LOGIN&&before->view!=NAV_LOGIN&&before->view!=NAV_LOGOUT&&!(n->visited&(1u<<NAV_LOGIN))){
+    if(n->view==NAV_LOGIN&&before->view!=NAV_LOGIN&&before->view!=NAV_LOGOUT&&!(n->visited&(1ull<<NAV_LOGIN))){
         s->focus_account_after_check=1;s->account_moves=n->moves;s->account_accepts=n->accepts;
     }
     if(n->view==NAV_LOGIN&&s->focus_account_after_check&&net->auth_state==3){
@@ -2080,7 +2172,7 @@ AppActions app_shell_update_ui(AppShell *s,Navigation *n,const Navigation *befor
     if(ui2)ui2_update(s,n,before,net,model,&a);
     if((net->logout_state==LOGOUT_PENDING||net->logout_state==LOGOUT_ERROR)&&a.network_mode>=4&&a.network_mode!=7)a.network_mode=-1;
     /* Interface sound (docs/UI_SOUNDS.md): nav_update counts a move only when the focus really changed (not at an edge). */
-    int tab=ui2&&before->view==NAV_GAME&&n->view==NAV_GAME&&s->desc_open!=desc_before;
+    int tab=(ui2&&before->view==NAV_GAME&&n->view==NAV_GAME&&s->desc_open!=desc_before)||a.sound==APP_SOUND_TAB;   /* + Pomoc's topic step */
     for(unsigned i=0;i<a.intent_count;++i)tab|=a.intents[i].kind==UI_INTENT_TAB;
     a.sound=tab?APP_SOUND_TAB:n->moves!=before->moves?APP_SOUND_MOVE:APP_SOUND_NONE;
     return a;

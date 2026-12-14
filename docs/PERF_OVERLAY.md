@@ -17,7 +17,7 @@ Stan: 2026-12-13, wersja aplikacji 1.4.2 (zadanie T4). Runtime: [RUNTIME_37.md](
   - Runtime bez `hud` (`.36` i starsze): zachowanie bez zmian (licznik DXVK/Mesa).
 - **Opcje runtime gry → „Limit klatek”** (tylko runtime z `hud`, wiersz za „Wyjście 120 Hz”): Domyślny (wartość z Ustawień) /
   Bez limitu / 30 kl./s / **40 kl./s — tylko przy włączonym wyjściu 120 Hz tej gry** / 60 kl./s.
-- **Ustawienia**: „Limit klatek (domyślny)” (Bez limitu / 30 / 40 / 60; 40 działa tylko w grach z wyjściem 120 Hz, w pozostałych
+- **Ustawienia → Domyślne ustawienia gier** (od 1.4.3 grupa Ustawień): „Limit klatek (domyślny)” (Bez limitu / 30 / 40 / 60; 40 działa tylko w grach z wyjściem 120 Hz, w pozostałych
   gra działa bez limitu), „Nakładka wydajności: róg” (lewy/prawy górny/dolny), „Nakładka wydajności: rozmiar” (Duży 128 px —
   domyślny — albo Mały 64 px).
 
@@ -108,7 +108,7 @@ Aplikacja 1.4.1 odrzuca rekord profilu w wersji wyższej niż 15 (`ENOTSUP`, gra
 | `<stem>.bin` (rekord) | jak dotąd, wersja 1–15 | czyta jak zawsze |
 | `<stem>.x.bin` | `PS5GPRX\0` (bajty `50 53 35 47 50 52 58 00`), wersja 2, 56 B: appid, CRC rekordu, z którym go zapisano, bajt `fps_limit`, tożsamość pliku rekordu (i-węzeł, czas modyfikacji, rozmiar) | nie otwiera |
 | `ui-prefs.bin` | jak dotąd, wersja 1–7 | czyta jak zawsze |
-| `ui-perf.bin` | `PS5UIPF1`, wersja 1, 24 B: limit, róg, rozmiar | nie otwiera |
+| `ui-perf.bin` | `PS5UIPF1`, wersja 1, 24 B: limit, róg, rozmiar; wersja 2 (1.4.3, tylko gdy „Zapisy w chmurze” są wyłączone albo „Klawisze po Create + trójkąt” ustawione): + bajt 15 `cloud_off`, bajt 16 `switch_keys` | nie otwiera |
 
 Plik obok rekordu liczy się tylko przy tym samym pliku rekordu (ten sam CRC, i-węzeł, czas modyfikacji i rozmiar): gdy starsza
 aplikacja zapisze rekord, limit tej gry wraca do „Domyślny” (ustawienia są tej aplikacji, która zapisała ostatnia). Dotyczy to

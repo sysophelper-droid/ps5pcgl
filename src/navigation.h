@@ -27,12 +27,15 @@ enum { NAV_MENU, NAV_DETAIL, NAV_EXIT, NAV_NETWORK, NAV_SETTINGS, NAV_LOGIN, NAV
        /* "Wyszukaj dane gry…" of a local game: the store search results (docs/LOCAL_GAMES.md section 11) */
        NAV_META,
        /* Ustawienia / Konta -> Konto GOG (LAN page login with two QR codes, typed code, sync, logout; docs/GOG.md) */
-       NAV_GOG, NAV_UPDATES, NAV_CDN, NAV_VIEW_COUNT };
-_Static_assert(NAV_VIEW_COUNT <= 32, "Navigation.visited is a 32-bit mask");
+       NAV_GOG, NAV_UPDATES, NAV_CDN,
+       /* 1.4.3 UX round: Ustawienia is a list of groups (NAV_SETTINGS), each group its own list (AppShell.settings_group);
+        * Pomoc (NAV_DETAIL) is a list of topics, a topic its own page (AppShell.help_topic; rows = paragraphs) */
+       NAV_SETTINGS_GROUP, NAV_HELP_PAGE, NAV_VIEW_COUNT };
+_Static_assert(NAV_VIEW_COUNT <= 64, "Navigation.visited is a 64-bit mask");
 #define NAV_HISTORY_LIMIT 8
 /* Start (NAV_MENU) focus: tiles 0..NAV_START_TILES-1, carousel NAV_CAROUSEL_FOCUS+i. */
-#define NAV_START_TILES 4u
-enum { NAV_TILE_LIBRARY, NAV_TILE_DOWNLOADS, NAV_TILE_ACCOUNT, NAV_TILE_SETTINGS };
+#define NAV_START_TILES 5u
+enum { NAV_TILE_LIBRARY, NAV_TILE_DOWNLOADS, NAV_TILE_ACCOUNT, NAV_TILE_SETTINGS, NAV_TILE_HELP };
 #define NAV_CAROUSEL_FOCUS 16u
 #define NAV_CAROUSEL_LIMIT 16u
 /* Options main menu (NAV_MAIN_MENU) entries, in display order. */
@@ -58,7 +61,8 @@ typedef struct {
     uint32_t moves, accepts, backs, disconnections, reconnections, exit_requested;
     uint32_t axis_direction, ever_connected, repeats;
     uint64_t repeat_at;
-    uint32_t focus[NAV_VIEW_COUNT],visited,depth,library_rows,network_native;
+    uint32_t focus[NAV_VIEW_COUNT],depth,library_rows,network_native;
+    uint64_t visited;        /* bit per view (1ull<<view): its focus was remembered */
     NavFrame history[NAV_HISTORY_LIMIT];
     /* UI 2.0 */
     uint32_t pressed;        /* non-direction buttons pressed in the last nav_update (L2/R2 also repeat);

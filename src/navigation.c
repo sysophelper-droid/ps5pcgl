@@ -28,7 +28,7 @@ const char *nav_title(unsigned view)
         I18N_NAV_VIEW_STORAGE,I18N_NAV_VIEW_SEARCH,I18N_NAV_VIEW_MENU,I18N_NAV_VIEW_OPTIONS,I18N_NAV_VIEW_INSTALL,I18N_NAV_VIEW_DOWNLOADS,
         I18N_NAV_VIEW_CONFIRM,I18N_NAV_VIEW_CONTROLS,I18N_NAV_VIEW_KEY_PICK,I18N_NAV_VIEW_CLOUD,I18N_NAV_VIEW_LAUNCH,I18N_NAV_VIEW_GAME_PROFILE,
         I18N_NAV_VIEW_PICK,I18N_NAV_VIEW_RUNTIME,I18N_NAV_VIEW_TEXT,I18N_NAV_VIEW_COVER,I18N_NAV_VIEW_EPIC,I18N_NAV_VIEW_ACCOUNTS,
-        I18N_NAV_VIEW_META,I18N_NAV_VIEW_GOG,I18N_UPDATES_TITLE,I18N_CDN_TITLE};
+        I18N_NAV_VIEW_META,I18N_NAV_VIEW_GOG,I18N_UPDATES_TITLE,I18N_CDN_TITLE,I18N_NAV_VIEW_SETTINGS_GROUP,I18N_NAV_VIEW_HELP_PAGE};
     _Static_assert(sizeof(names)/sizeof(names[0])==NAV_VIEW_COUNT,"one title per view");
     return i18n_text(view<NAV_VIEW_COUNT?names[view]:I18N_NAV_VIEW_START);
 }
@@ -44,12 +44,13 @@ unsigned nav_parent_view(const Navigation *s)
     unsigned view=s->history[s->depth-1].view;
     return view<NAV_VIEW_COUNT?view:NAV_MENU;
 }
-/* UI 2.0 list views (row count from nav_list); NAV_SETTINGS is a list only in UI 2.0. */
+/* UI 2.0 list views (row count from nav_list); NAV_SETTINGS and NAV_DETAIL (Pomoc: its topics) are lists only in UI 2.0. */
 static int list_view(unsigned view)
 {
     return view==NAV_MAIN_MENU||view==NAV_CONTEXT||view==NAV_INSTALL||view==NAV_GAME||view==NAV_DOWNLOADS||
            view==NAV_SETTINGS||view==NAV_PROFILE||view==NAV_CLOUD||view==NAV_LAUNCH||view==NAV_GAME_PROFILE||view==NAV_PICK||
-           view==NAV_RUNTIME||view==NAV_COVER||view==NAV_EPIC||view==NAV_ACCOUNTS||view==NAV_META||view==NAV_GOG||view==NAV_UPDATES||view==NAV_CDN;
+           view==NAV_RUNTIME||view==NAV_COVER||view==NAV_EPIC||view==NAV_ACCOUNTS||view==NAV_META||view==NAV_GOG||view==NAV_UPDATES||view==NAV_CDN||
+           view==NAV_SETTINGS_GROUP||view==NAV_DETAIL||view==NAV_HELP_PAGE;
 }
 static unsigned current_focus(const Navigation *s){return s->view==NAV_MENU?s->selected:s->exit_choice;}
 unsigned nav_current_focus(const Navigation *s){return s?current_focus(s):0;}
@@ -59,7 +60,7 @@ unsigned nav_diagnostic_focus(const Navigation *s)
     unsigned focus=current_focus(s);
     return focus>NAV_DIAGNOSTIC_FOCUS_MAX?NAV_DIAGNOSTIC_FOCUS_MAX:focus;
 }
-static void remember(Navigation *s){if(s->view<NAV_VIEW_COUNT){s->focus[s->view]=current_focus(s);s->visited|=1u<<s->view;}}
+static void remember(Navigation *s){if(s->view<NAV_VIEW_COUNT){s->focus[s->view]=current_focus(s);s->visited|=1ull<<s->view;}}
 static unsigned key_count(const Navigation *s){return s->key_count>NAV_KEY_COUNT&&s->key_count<=NAV_KEY_MAX?s->key_count:NAV_KEY_COUNT;}
 static unsigned clamp_focus(const Navigation *s,unsigned view,unsigned focus)
 {
@@ -92,7 +93,7 @@ static int fresh_focus(const Navigation *s,unsigned view)
     if(view==NAV_EXIT||view==NAV_LOGOUT)return 1;
     return s->ui2&&(view==NAV_CONFIRM||view==NAV_MAIN_MENU||view==NAV_CONTEXT||view==NAV_INSTALL||view==NAV_GAME||
                     view==NAV_PROFILE||view==NAV_KEYS||view==NAV_CLOUD||view==NAV_LAUNCH||view==NAV_GAME_PROFILE||view==NAV_PICK||
-                    view==NAV_RUNTIME||view==NAV_TEXT||view==NAV_COVER||view==NAV_META);
+                    view==NAV_RUNTIME||view==NAV_TEXT||view==NAV_COVER||view==NAV_META||view==NAV_SETTINGS_GROUP||view==NAV_HELP_PAGE);
 }
 void nav_open(Navigation *s,unsigned view)
 {
@@ -108,7 +109,7 @@ void nav_open(Navigation *s,unsigned view)
         --s->depth;
     }
     s->history[s->depth++]=(NavFrame){s->view,current_focus(s)};
-    unsigned focus=(s->visited&(1u<<view))?s->focus[view]:!s->ui2&&view==NAV_LICENSES&&s->library_rows?4:0;
+    unsigned focus=(s->visited&(1ull<<view))?s->focus[view]:!s->ui2&&view==NAV_LICENSES&&s->library_rows?4:0;
     if(fresh_focus(s,view))focus=0;
     enter(s,view,focus);
 }
@@ -117,7 +118,7 @@ void nav_replace(Navigation *s,unsigned view)
     if(!s||view>=NAV_VIEW_COUNT||view==s->view)return;
     for(unsigned i=0;i<s->depth;++i)if(s->history[i].view==view){nav_open(s,view);return;}
     remember(s);
-    unsigned focus=(s->visited&(1u<<view))?s->focus[view]:0;
+    unsigned focus=(s->visited&(1ull<<view))?s->focus[view]:0;
     if(s->ui2&&fresh_focus(s,view))focus=0;
     enter(s,view,focus);
 }
@@ -174,7 +175,7 @@ void nav_focus_view(Navigation *s,unsigned view,unsigned focus)
     if(!s||view>=NAV_VIEW_COUNT)return;
     if(view==s->view){nav_focus(s,focus);return;}
     if(view==NAV_LICENSES&&s->ui2&&s->grid_count&&focus>=s->grid_count)focus=s->grid_count-1;
-    s->focus[view]=focus;s->visited|=1u<<view;
+    s->focus[view]=focus;s->visited|=1ull<<view;
     for(unsigned i=0;i<s->depth;++i)if(s->history[i].view==view)s->history[i].focus=focus;
 }
 
@@ -245,7 +246,7 @@ static void accept_ui2(Navigation *s)
 {
     if(s->view==NAV_MENU){
         /* "Konta": the sign-in choice of every provider (item 15); Konto Steam / Konto Epic Games open from there. */
-        static const unsigned tiles[NAV_START_TILES]={NAV_LICENSES,NAV_DOWNLOADS,NAV_ACCOUNTS,NAV_SETTINGS};
+        static const unsigned tiles[NAV_START_TILES]={NAV_LICENSES,NAV_DOWNLOADS,NAV_ACCOUNTS,NAV_SETTINGS,NAV_DETAIL};   /* 1.4.3: Pomoc */
         if(s->selected<NAV_START_TILES)nav_open(s,tiles[s->selected]);
         /* Carousel entries open game details in app_shell (needs the AppID). */
     }else if(s->view==NAV_MAIN_MENU){
@@ -331,7 +332,7 @@ static int move_ui2(Navigation *s,unsigned d)
     if(s->view==NAV_LOGIN&&s->list_owner==NAV_LOGIN&&s->list_count>4)return login_move(s,d);
     if(s->view==NAV_NETWORK||s->view==NAV_SETTINGS||s->view==NAV_LOGIN||s->view==NAV_CONNECTION||s->view==NAV_STORAGE)
         return two_column_move(s,d);
-    return 0; /* help screen: nothing to focus */
+    return 0;
 }
 
 /* ---------- legacy renderer.c movement (unchanged behaviour) ---------- */

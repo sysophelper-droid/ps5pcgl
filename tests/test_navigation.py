@@ -8,11 +8,12 @@ ROOT = Path(__file__).resolve().parent.parent
 UP, DOWN, LEFT, RIGHT, ACCEPT, BACK = 1, 2, 4, 8, 16, 32
 
 
-VIEW_COUNT = 32  # NAV_VIEW_COUNT, including NAV_UPDATES and NAV_CDN. Matched against the C layout.
+VIEW_COUNT = 34  # NAV_VIEW_COUNT, including NAV_UPDATES, NAV_CDN, NAV_SETTINGS_GROUP and NAV_HELP_PAGE. Matched against the C layout.
 TRIANGLE, SQUARE, L1, R1, L2, R2, L3, R3, OPTIONS, CREATE, TOUCHPAD = 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536
 MENU, HELP, EXIT, NETWORK, SETTINGS, LOGIN, LICENSES, LOGOUT, CONNECTION, GAME, STORAGE, SEARCH, MAIN_MENU, CONTEXT, INSTALL, DOWNLOADS, CONFIRM, \
     PROFILE, KEYS, CLOUD, LAUNCH, GAME_PROFILE, PICK, RUNTIME, TEXT = range(25)
 ACCOUNTS = 27  # "Konta" (item 15): sign-in choice of every provider
+SETTINGS_GROUP, HELP_PAGE = 32, 33  # 1.4.3 UX round
 
 
 class Frame(C.Structure):
@@ -22,7 +23,7 @@ class State(C.Structure):
     _fields_ = [(name, C.c_uint32) for name in
                 'connected armed previous held_direction selected view exit_choice moves accepts backs disconnections reconnections exit_requested axis_direction ever_connected repeats'.split()] + \
                [('repeat_at', C.c_uint64),('focus',C.c_uint32*VIEW_COUNT)] + \
-               [(name, C.c_uint32) for name in 'visited depth library_rows network_native'.split()] + \
+               [(name, C.c_uint32) for name in 'depth library_rows network_native'.split()] + [('visited', C.c_uint64)] + \
                [('history',Frame*8)] + \
                [(name, C.c_uint32) for name in 'pressed actions grid_count grid_columns carousel_count carousel_focus list_count held_shoulder'.split()] + \
                [('shoulder_at', C.c_uint64),('ui2',C.c_uint32),('list_owner',C.c_uint32),('key_count',C.c_uint32)]
@@ -328,16 +329,34 @@ unsigned layout_offset(int i){
 
     def test_ui2_start_tiles_and_carousel(self):
         self.ui2();self.lib.nav_carousel(C.byref(self.s),3)
-        for button,expected in [(RIGHT,1),(RIGHT,2),(RIGHT,3),(RIGHT,3),(LEFT,2),(UP,16),(RIGHT,17),(RIGHT,18),(RIGHT,18),(DOWN,0),(UP,18)]:
+        # five tiles since 1.4.3 (Pomoc last)
+        for button,expected in [(RIGHT,1),(RIGHT,2),(RIGHT,3),(RIGHT,4),(RIGHT,4),(LEFT,3),(LEFT,2),(UP,16),(RIGHT,17),(RIGHT,18),(RIGHT,18),(DOWN,0),(UP,18)]:
             self.press(button);self.assertEqual(self.s.selected,expected,(button,expected))
         self.lib.nav_carousel(C.byref(self.s),1);self.assertEqual(self.s.selected,16)
         self.lib.nav_carousel(C.byref(self.s),0);self.assertEqual(self.s.selected,0)
         self.press(UP);self.assertEqual(self.s.selected,0)
-        for tile,view in [(0,LICENSES),(1,DOWNLOADS),(2,ACCOUNTS),(3,SETTINGS)]:
+        for tile,view in [(0,LICENSES),(1,DOWNLOADS),(2,ACCOUNTS),(3,SETTINGS),(4,HELP)]:
             self.s.selected=tile;self.press(ACCEPT);self.assertEqual(self.s.view,view);self.press(BACK)
             self.assertEqual((self.s.view,self.s.selected),(MENU,tile))
         self.lib.nav_carousel(C.byref(self.s),2);self.s.selected=17;self.press(ACCEPT)
         self.assertEqual(self.s.view,MENU)  # carousel accept is app_shell's job
+
+    def test_ui2_settings_groups_and_help_topics_are_lists(self):
+        # 1.4.3 UX round: Ustawienia -> group (fresh focus each time), Pomoc -> topic page (paragraph rows), back returns with the focus
+        self.ui2();self.s.selected=3;self.press(ACCEPT);self.assertEqual(self.s.view,SETTINGS)
+        self.lib.nav_list(C.byref(self.s),5);self.press(DOWN);self.press(DOWN);self.assertEqual(self.s.exit_choice,2)
+        self.lib.nav_open(C.byref(self.s),SETTINGS_GROUP);self.assertEqual((self.s.view,self.s.exit_choice),(SETTINGS_GROUP,0))
+        self.lib.nav_list(C.byref(self.s),6);self.press(UP);self.assertEqual(self.s.exit_choice,5)   # lists wrap
+        before=self.s.pressed;self.press(RIGHT);self.assertTrue(self.s.pressed&RIGHT)               # a value row's left/right
+        self.press(BACK);self.assertEqual((self.s.view,self.s.exit_choice),(SETTINGS,2))
+        self.lib.nav_open(C.byref(self.s),SETTINGS_GROUP);self.assertEqual(self.s.exit_choice,0)
+        self.press(BACK);self.press(BACK);self.s.selected=4;self.press(ACCEPT);self.assertEqual(self.s.view,HELP)
+        self.lib.nav_list(C.byref(self.s),12);self.press(DOWN);self.press(DOWN);self.press(DOWN);self.assertEqual(self.s.exit_choice,3)
+        self.lib.nav_open(C.byref(self.s),HELP_PAGE);self.assertEqual((self.s.view,self.s.exit_choice),(HELP_PAGE,0))
+        self.lib.nav_list(C.byref(self.s),4);self.press(DOWN);self.assertEqual(self.s.exit_choice,1)
+        self.press(LEFT);self.assertTrue(self.s.pressed&LEFT);self.assertEqual(self.s.exit_choice,1)
+        self.press(BACK);self.assertEqual((self.s.view,self.s.exit_choice),(HELP,3))
+        self.assertTrue(self.s.visited>>SETTINGS_GROUP&1 and self.s.visited>>HELP_PAGE&1)   # views 32, 33: the 64-bit mask
 
     def test_ui2_grid_moves_without_wrapping_and_clamps(self):
         self.ui2();self.lib.nav_grid(C.byref(self.s),20000,6);self.press(ACCEPT);self.assertEqual(self.s.view,LICENSES)

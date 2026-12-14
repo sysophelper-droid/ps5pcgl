@@ -60,7 +60,8 @@
 /* Runtime 0.2.0-ps5pcgl.37 (docs/PERF_OVERLAY.md): fps_limit (GAME_FPS_LIMIT_*, "Limit klatek" of the runtime options; GLOBAL = the
  * default of Ustawienia) is not in the record - the previous app refuses a newer version - but in the sidecar "<stem>.x.bin"
  * beside it (game_profile_load/save/remove), read only with the record it was written with; GLOBAL without one. An encoded record
- * (game_profile_encode, presets) does not carry it. */
+ * (game_profile_encode, presets) does not carry it. The sidecar also holds cloud_on (1.4.3: the game's "Włączona" over a global
+ * "Zapisy w chmurze: Wyłączone"; the previous app reads such a game as cloud on, its old default). */
 #define GAME_LANGUAGE_CHOICES 31u   /* == STEAMWORKS_LANGUAGE_CHOICES (asserted in game_launch.c) */
 #define GAME_PROFILE_RECORD_MAX 4096u
 #define GAME_PROFILE_PATH PE_PATH_MAX
@@ -229,7 +230,13 @@ typedef struct {
     uint8_t dxvk;                        /* record version 14: "DXVK", GAME_DXVK_* */
     uint8_t d3dx;                        /* record version 15: "Natywny D3DX", GAME_D3DX_* */
     uint8_t fps_limit;                   /* sidecar <stem>.x.bin (not in the record): "Limit klatek", GAME_FPS_LIMIT_* */
+    uint8_t cloud_on;                    /* sidecar (1.4.3 UX): 1 = "Synchronizacja z chmurą: Włączona" chosen for this game (never with
+                                            cloud_off); 0 with cloud_off 0 = "Domyślnie" (Ustawienia's "Zapisy w chmurze") */
 } GameProfile;
+/* Cloud saves of a game (1.4.3 UX, docs/GAME_PROFILES.md): GAME_CLOUD_DEFAULT follows Ustawienia -> Domyślne ustawienia gier ->
+ * "Zapisy w chmurze", OFF / ON are the game's own choice (record cloud_off / sidecar cloud_on). */
+enum {GAME_CLOUD_DEFAULT=0,GAME_CLOUD_OFF=1,GAME_CLOUD_ON=2};
+static inline unsigned game_profile_cloud_mode(const GameProfile *p){return p->cloud_off?GAME_CLOUD_OFF:p->cloud_on?GAME_CLOUD_ON:GAME_CLOUD_DEFAULT;}
 
 /* Bindings (buttons and stick keys) that need the runtime's mouse_wheel capability (record version 11). */
 static inline unsigned game_profile_mouse_wheel_bindings(const GameProfile *p){
