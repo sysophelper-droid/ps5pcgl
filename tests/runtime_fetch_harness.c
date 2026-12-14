@@ -35,6 +35,7 @@ static char *slurp(const char *path,size_t *n)
 static RuntimeFetchPin pin;static char pin_text[13][128];
 static int load_pin(const char *path)
 {
+    if(!strcmp(path,"-")){runtime_fetch_pin_for_test(NULL);pin=*runtime_fetch_pin();return 0;}   /* "-": the built-in pin (runtime_pin_data.h) */
     size_t n;char *b=slurp(path,&n);if(!b)return -1;
     unsigned k=0;
     for(char *line=strtok(b,"\n");line;line=strtok(NULL,"\n")){
@@ -78,7 +79,11 @@ int main(int argc,char **argv)
     env=getenv("RF_CANCEL_AFTER");if(env)cancel_after=strtoull(env,NULL,10);
     env=getenv("RF_TIMING");if(env){unsigned a=0,b=0,c=0;if(sscanf(env,"%u,%u,%u",&a,&b,&c)==3)release_fetch_test_timing(a,b,c);}
     const char *cmd=argv[1];
-    if(!strcmp(cmd,"get")&&argc==7){
+    if(!strcmp(cmd,"builtin")&&argc==2){
+        /* the pin compiled in (runtime_pin_data.h, or a header given with -include) */
+        const RuntimeFetchPin *b=runtime_fetch_pin();char path[512]="";(void)runtime_fetch_url_path(path,sizeof(path));
+        printf("{\"version\":\"%s\",\"manifest\":\"%s\",\"zip\":\"%s\",\"url\":\"%s\"}\n",b->version,b->manifest?b->manifest:"(null)",b->zip,path);
+    } else if(!strcmp(cmd,"get")&&argc==7){
         /* get ip port host path limit */
         release_fetch_test_override(argv[2],(unsigned)atoi(argv[3]));
         char *body=NULL;size_t n=0;int status=0;

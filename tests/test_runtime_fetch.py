@@ -1064,6 +1064,38 @@ class OldFamilyPinTests(unittest.TestCase):
         r = self.fetch(s, pin=self.pin_file(manifest=MANIFEST)); self.assertEqual(r['rc'], E['PIN'], r)
         self.assertEqual(len(s.requests), n)
 
+    def test_pin_header_without_manifest_define(self):
+        """Codex verification 2026-12-14: a pin header from before RUNTIME_PIN_MANIFEST (the shipped .36 one, a rollback
+        build) still compiles; its built-in pin has an empty manifest name and the app takes the version's family name."""
+        work = Path(self.tmp.name) / 'no_manifest'; work.mkdir(exist_ok=True)
+        old = '\n'.join(x for x in self.pin_header.splitlines() if not x.startswith('#define RUNTIME_PIN_MANIFEST ')) + '\n'
+        self.assertNotIn('RUNTIME_PIN_MANIFEST "', old); self.assertIn('RUNTIME_PIN_MANIFEST_SHA256', old)
+        (work / 'runtime_pin_data.h').write_text(old)
+        # -include: read before runtime_fetch.c's own #include "runtime_pin_data.h", whose guard then skips the tree's pin.
+        self.exe = compile_harness(work / 'runtime_fetch_old_pin', f'-DPS5PCGL_PRIVATE_RUNTIME_VERSION="{OLD}"',
+                                   '-include', str(work / 'runtime_pin_data.h'))
+        b = self.run_h('builtin')
+        self.assertEqual((b['version'], b['manifest'], b['zip']), (OLD, '', self.release['zip']))
+        # The built-in pin ("-"): fetch from scratch, then quick and full status, with ps5steam-runtime.json from the family.
+        self.assertEqual(self.status(pin='-')['state'], MISSING)
+        r = self.fetch(self.release_server(), pin='-'); self.assertEqual((r['rc'], r['stage'], r['downloaded']), (0, STAGE['DONE'], 1), r)
+        self.assertTrue((self.runtime / f'pw-{OLD}' / 'ps5steam-runtime.json').is_file())
+        for mode in (0, 1):
+            st = self.status(mode, pin='-'); self.assertEqual((st['state'], st['bad_files']), (OK, 0), st)
+        # The real header of the published .36 (git history, before the define existed) compiles as well.
+        try:
+            real = subprocess.run(['git', '-C', str(ROOT), 'show', '33fc637:src/runtime_pin_data.h'], capture_output=True,
+                                  text=True, check=True).stdout
+        except (OSError, subprocess.CalledProcessError):
+            self.skipTest('no git history with the .36 pin header here')
+        self.assertIn(f'#define RUNTIME_PIN_VERSION "{OLD}"', real); self.assertNotIn('RUNTIME_PIN_MANIFEST "', real)
+        (work / 'real36.h').write_text(real)
+        self.exe = compile_harness(work / 'runtime_fetch_real36', f'-DPS5PCGL_PRIVATE_RUNTIME_VERSION="{OLD}"',
+                                   '-include', str(work / 'real36.h'))
+        b = self.run_h('builtin')
+        self.assertEqual((b['version'], b['manifest'], b['zip']), (OLD, '', f'ps5pcgl-runtime-{OLD}.zip'))
+        self.assertTrue(b['url'].endswith(f'/runtime-{OLD}/ps5pcgl-runtime-{OLD}.zip'), b)
+
 
 if __name__ == '__main__':
     unittest.main()

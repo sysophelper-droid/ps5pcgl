@@ -2,6 +2,9 @@
 /* Module(launch): Private Wine runtime from a GitHub release: status, pinned download, staged extract, verify, atomic install | Prywatny runtime Wine z wydania GitHub: stan, przypięte pobieranie, rozpakowanie do staging, kontrola, podmiana atomowa */
 #include "runtime_fetch.h"
 #include "runtime_pin_data.h"
+#ifndef RUNTIME_PIN_MANIFEST   /* a pin header from before 2026-12-14 (.36): "" = the manifest of the version's family (pin_manifest) */
+#define RUNTIME_PIN_MANIFEST ""
+#endif
 #include "app_paths.h"
 #include "diagnostics.h"
 #include "memory_budget.h"

@@ -420,6 +420,7 @@ class Unpin(Release):
     def setUp(self):
         super().setUp()
         # unpin --version asks origin for the old name's release tag: never from a test (published_refusals mocks it).
+        self.real_tags = rb.remote_release_tags
         patcher = mock.patch.object(rb, "remote_release_tags", return_value=set()); patcher.start(); self.addCleanup(patcher.stop)
 
     def pinned(self, eboot: bytes = b"first") -> str:
@@ -583,6 +584,65 @@ class Unpin(Release):
         doc["fork"]["runtime_version"] = low
         with self.assertRaisesRegex(rr.ReleaseError, "below"):
             rr.unpin(doc, patch_dir=self.patches, capabilities=CAPS, deployed=set(), version=f"{upstream}-ps5pcgl.36")
+
+    def test_unpin_rename_needs_the_publication_check(self):
+        """Codex verification 2026-12-14: when origin cannot be asked for runtime-<old> (network, git failure) the rename
+        is refused, unless --offline-ok says the release was never published; remote_release_tags reports that as None."""
+        version = self.pinned()
+        old = self.old_family(version)
+        upstream, n = rm.version_key(old)
+        new = f"{upstream}-ps5pcgl.{n}"
+        text = self.lock.read_text()
+        with mock.patch.object(rb, "remote_release_tags", return_value=None):
+            rc, _, err = self.cli("unpin", "--version", new)
+            self.assertEqual(rc, 1); self.assertIn("--offline-ok", err); self.assertEqual(self.lock.read_text(), text)
+            rc, out, err = self.cli("unpin", "--version", new, "--offline-ok")
+            self.assertEqual(rc, 0, err); self.assertIn("--offline-ok: tag", out + err)
+            self.assertIn(f"unpinned {new} (renamed from {old})", out + err)
+        # The check itself: a failing git, a missing git and a timeout are "unknown"; an answer is a set.
+        done = lambda code, out="": mock.Mock(returncode=code, stdout=out)
+        for effect in (done(128), OSError("no git"), rb.subprocess.TimeoutExpired("git", 30)):
+            with self.subTest(effect=repr(effect)), mock.patch.object(rb.subprocess, "run", side_effect=[effect]):
+                self.assertIsNone(self.real_tags(old))
+        with mock.patch.object(rb.subprocess, "run", return_value=done(0)):
+            self.assertEqual(self.real_tags(old), set())
+        with mock.patch.object(rb.subprocess, "run", return_value=done(0, f"abc\trefs/tags/runtime-{old}\n")):
+            self.assertEqual(self.real_tags(old), {f"runtime-{old}"})
+
+    def test_unpin_counts_every_consoles_record(self):
+        """Codex verification 2026-12-14: deploy-state keeps one record per console; the same path on a second console
+        must not hide the first console's digest (the older console still runs the release)."""
+        version = self.pinned(eboot=b"shipped")
+        old = self.old_family(version)
+        upstream, n = rm.version_key(old)
+        new = f"{upstream}-ps5pcgl.{n}"
+        text = self.lock.read_text()
+        self.out.mkdir(parents=True, exist_ok=True)
+        state = self.out / "deploy-state.json"
+        package = self.out / "package" / f"{old}-in-title"; package.mkdir(parents=True)
+        (package / "package.json").write_text(json.dumps({"version": old, "eboot_sha256": sha(b"host")}))
+        for name, digest, what in (("/data/homebrew/PPSA99995/eboot.bin", sha(b"shipped"), "was deployed"),
+                                   ("/data/homebrew/PPSA99587/pw.bin", sha(b"host"), "deployed in-title")):
+            for order in ((digest, sha(b"newer")), (sha(b"newer"), digest)):   # either insertion order of the consoles
+                state.write_text(json.dumps({"version": 1, "targets": {
+                    "10.0.0.1:2121": {name: order[0]}, "10.0.0.7:2121": {name: order[1]}}}))
+                self.assertIn(digest, rb.deployed_eboots(state))
+                for args in (("unpin",), ("unpin", "--version", new)):
+                    with self.subTest(name=name, order=order, args=args):
+                        rc, _, err = self.cli(*args)
+                        self.assertEqual(rc, 1); self.assertIn(what, err); self.assertEqual(self.lock.read_text(), text)
+        # A pw-<version>/ path in the older console's record only.
+        state.write_text(json.dumps({"version": 1, "targets": {
+            "10.0.0.1:2121": {f"/data/ps5pcgamelauncher-runtime/pw-{old}/pw.bin": "0" * 64},
+            "10.0.0.7:2121": {"/data/homebrew/PPSA99587/pw.bin": sha(b"newer")}}}))
+        rc, _, err = self.cli("unpin", "--version", new)
+        self.assertEqual(rc, 1); self.assertIn("deployed in-title", err); self.assertEqual(self.lock.read_text(), text)
+        # Neither console has it: accepted.
+        state.write_text(json.dumps({"version": 1, "targets": {
+            "10.0.0.1:2121": {"/data/homebrew/PPSA99587/pw.bin": sha(b"older")},
+            "10.0.0.7:2121": {"/data/homebrew/PPSA99587/pw.bin": sha(b"newer")}}}))
+        rc, out, err = self.cli("unpin", "--version", new, "--dry-run")
+        self.assertEqual(rc, 0, err); self.assertIn(f"would unpin {new}", out + err)
 
     @unittest.skipUnless((rb.OUT / "package/0.2.0-ps5steam.36-in-title/UPSTREAM-0.2.0-ps5steam.36.json").is_file(),
                          "no lock copy of the published .36 here")

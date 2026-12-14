@@ -1629,33 +1629,38 @@ def bump_cmd(args) -> int:
     return 0
 
 
-def deployed_eboots(state: Path) -> set[str]:
-    """eboot.bin and pw.bin (in-title host) digests runtime_deploy.py recorded as on a console (deploy-state.json; none
-    when it is missing)."""
-    return {digest for name, digest in deployed_files(state).items() if name.endswith(("/eboot.bin", "/pw.bin"))}
-
-
-def deployed_files(state: Path) -> dict[str, str]:
-    """{console path: sha256} of every file runtime_deploy.py recorded (all consoles)."""
+def deploy_records(state: Path) -> list[dict[str, str]]:
+    """Every console's record runtime_deploy.py kept in deploy-state.json ({console path: sha256} per host:port; none
+    when the file is missing). Kept apart: the same path on two consoles may hold different digests."""
     try:
         targets = json.loads(Path(state).read_text()).get("targets", {})
     except FileNotFoundError:
-        return {}
-    return {name: digest for files in targets.values() for name, digest in files.items()}
+        return []
+    return [files for files in targets.values() if isinstance(files, dict)] if isinstance(targets, dict) else []
 
 
-def remote_release_tags(version: str) -> set[str]:
-    """runtime-<version> when the repository's origin has that tag (a published GitHub release has one); best effort:
-    offline or without git it says so and returns nothing (deploy-state and the version floor still apply)."""
+def deployed_eboots(state: Path) -> set[str]:
+    """eboot.bin and pw.bin (in-title host) digests runtime_deploy.py recorded on any console (deploy-state.json)."""
+    return {digest for files in deploy_records(state) for name, digest in files.items()
+            if name.endswith(("/eboot.bin", "/pw.bin"))}
+
+
+def deployed_files(state: Path) -> set[str]:
+    """Console paths of every file runtime_deploy.py recorded, on any console."""
+    return {name for files in deploy_records(state) for name in files}
+
+
+def remote_release_tags(version: str) -> set[str] | None:
+    """runtime-<version> when the repository's origin has that tag (a published GitHub release has one); None when the
+    question could not be answered (offline, no git, no origin, git failed)."""
     tag = f"runtime-{version}"
     try:
         r = subprocess.run(["git", "-C", str(ROOT), "ls-remote", "--tags", "origin", f"refs/tags/{tag}"],
                            capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
-        r = None
-    if r is None or r.returncode:
-        say(f"warning: could not ask origin for tag {tag} (offline?); relying on deploy-state and the version floor")
-        return set()
+        return None
+    if r.returncode:
+        return None
     return {tag} if r.stdout.strip() else set()
 
 
@@ -1663,7 +1668,7 @@ def unpin_cmd(args) -> int:
     lock = Path(args.lock)
     doc, text, ensure_ascii = rr.load(lock)
     current = doc["fork"]["runtime_version"]
-    files = deployed_files(Path(args.out) / "deploy-state.json")
+    state = Path(args.out) / "deploy-state.json"
     host = None
     try:   # the in-title package's host: its digest is what runtime_deploy.py --in-title records as pw.bin
         host = json.loads((Path(args.out) / "package" / f"{current}-in-title" / "package.json").read_text()).get("eboot_sha256")
@@ -1672,9 +1677,16 @@ def unpin_cmd(args) -> int:
     published = set()
     if getattr(args, "version", None) and args.version != current:   # a rename: is the old name a published release?
         published = remote_release_tags(current)
+        if published is None:
+            if not getattr(args, "offline_ok", False):
+                raise BuildError(f"could not ask origin for tag runtime-{current} (offline? git failed?): a rename needs "
+                                 f"that check; retry online, or --offline-ok when you know it was never published")
+            say(f"warning: --offline-ok: tag runtime-{current} not checked on origin; relying on deploy-state and the "
+                f"version floor")
+            published = set()
     new, summary = rr.unpin(doc, patch_dir=Path(args.patches), capabilities=rm.CAPABILITIES,
-                            deployed=deployed_eboots(Path(args.out) / "deploy-state.json"), version=getattr(args, "version", None),
-                            deployed_paths=set(files), host_sha256=host, published=published)
+                            deployed=deployed_eboots(state), version=getattr(args, "version", None),
+                            deployed_paths=deployed_files(state), host_sha256=host, published=published)
     release_write(args, lock, text, new, ensure_ascii)
     renamed = f" (renamed from {summary['renamed_from']})" if summary.get("renamed_from") else ""
     say(f"{'would unpin' if args.dry_run else 'unpinned'} {summary['version']}{renamed} (was eboot.bin {summary['eboot_sha256']}, "
@@ -2275,6 +2287,8 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=bump_cmd)
     p = sub.add_parser("unpin", help="reopen the pins of the current, never deployed release for a rebuild")
     p.add_argument("--version", help="the same release under the new name (0.2.0-ps5steam.37 -> 0.2.0-ps5pcgl.37)")
+    p.add_argument("--offline-ok", action="store_true",
+                   help="rename although origin could not be asked whether runtime-<old> is published")
     p.add_argument("--dry-run", action="store_true", help="print the lock's diff, write nothing")
     p.add_argument("--lock", default=str(PW_LOCK), help=argparse.SUPPRESS)
     p.add_argument("--patches", default=str(PATCH_DIR), help=argparse.SUPPRESS)
