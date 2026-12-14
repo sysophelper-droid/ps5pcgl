@@ -159,17 +159,17 @@ void ui_scr_help(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overla
     (void)v;
     ui_scr_top_bar(c, in, NULL);
     title(c, i18n_text(I18N_SYS_HELP_TITLE), i18n_text(I18N_HELPDOC_SUBTITLE));
-    unsigned focus = ui_scr_focus(in, NAV_DETAIL), shown = APP_HELP_COUNT > 8 ? 8 : APP_HELP_COUNT, first = 0;
-    if (focus >= APP_HELP_COUNT) focus = 0;
-    if (APP_HELP_COUNT > shown && focus + 2 > shown) first = focus + 2 - shown;
-    if (first + shown > APP_HELP_COUNT) first = APP_HELP_COUNT - shown;
+    unsigned focus = ui_scr_focus(in, NAV_DETAIL), shown = APP_HELP_ROWS > 8 ? 8 : APP_HELP_ROWS, first = 0;
+    if (focus >= APP_HELP_ROWS) focus = 0;
+    if (APP_HELP_ROWS > shown && focus + 2 > shown) first = focus + 2 - shown;
+    if (first + shown > APP_HELP_ROWS) first = APP_HELP_ROWS - shown;
     for (unsigned i = first; i < first + shown; ++i)
         ui_button(c, dl_make_rect(UI_MARGIN_X, 320 + (float)(i - first) * 76, 900, 64), app_shell_help_title(i), NULL, !overlay && i == focus, 1);
-    if (APP_HELP_COUNT > shown) {   /* scroll bar: the visible part of the list */
-        float track = (float)shown * 76 - 12, bar = track * (float)shown / (float)APP_HELP_COUNT;
+    if (APP_HELP_ROWS > shown) {   /* scroll bar: the visible part of the list */
+        float track = (float)shown * 76 - 12, bar = track * (float)shown / (float)APP_HELP_ROWS;
         DlRect t = dl_make_rect(UI_MARGIN_X + 916, 320, 6, track);
         ui_scr_rec(c, dl_rounded_rect(c->dl, t, 3, dl_rgba(UI_COLOR_OVERLAY, 0.6f)));
-        ui_scr_rec(c, dl_rounded_rect(c->dl, dl_make_rect(t.x, t.y + (track - bar) * (float)first / (float)(APP_HELP_COUNT - shown), 6, bar), 3,
+        ui_scr_rec(c, dl_rounded_rect(c->dl, dl_make_rect(t.x, t.y + (track - bar) * (float)first / (float)(APP_HELP_ROWS - shown), 6, bar), 3,
                                       dl_rgb(UI_COLOR_MUTED)));
     }
     /* The focused topic's first paragraph (the legend: what it shows). */
@@ -177,7 +177,8 @@ void ui_scr_help(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overla
     ui_panel(c, panel, UI_RADIUS_LARGE, UI_COLOR_PANEL, 0.7f);
     const char *para[APP_HELP_PARAGRAPHS];
     unsigned n = app_shell_help_paragraphs(focus, para);
-    (void)ui_text_wrap(c, UI_FONT_SMALL, n ? para[0] : i18n_text(I18N_SYS_HELP_SUBTITLE), panel.x + 32, panel.y + 60, panel.w - 64, 11, 40, UI_COLOR_TEXT);
+    (void)ui_text_wrap(c, UI_FONT_SMALL, n ? para[0] : i18n_text(focus == APP_HELP_REPORT ? I18N_REPORT_SCAN : I18N_SYS_HELP_SUBTITLE),
+                      panel.x + 32, panel.y + 60, panel.w - 64, 11, 40, UI_COLOR_TEXT);
     if (overlay) return;
     back_hints(c, in, i18n_text(I18N_SYS_HINT_SELECT));
 }
@@ -264,9 +265,9 @@ void ui_scr_logout(UiCanvas *c, const UiFrameInput *in)
 /* ---------- Konto Steam ---------- */
 /* QR modules as horizontal runs of dark rectangles on a white quiet zone of
  * 4 modules, integer pixel module size (crisp on both backends). */
-static void draw_qr(UiCanvas *c, const SteamQRCode *q, DlRect area)
+static void draw_qr_modules(UiCanvas *c, unsigned size, const uint8_t *modules, DlRect area)
 {
-    unsigned size = q->size, side = size + 8u, scale = (unsigned)area.w / side;
+    unsigned side = size + 8u, scale = (unsigned)area.w / side;
     if ((unsigned)area.h / side < scale) scale = (unsigned)area.h / side;
     if (!scale) return;
     unsigned total = side * scale;
@@ -274,13 +275,45 @@ static void draw_qr(UiCanvas *c, const SteamQRCode *q, DlRect area)
     ui_scr_rec(c, dl_rect(c->dl, dl_make_rect(left, top, (float)total, (float)total), dl_rgb(0xffffff)));
     for (unsigned y = 0; y < size; ++y)
         for (unsigned x = 0; x < size;) {
-            if (!q->modules[y * size + x]) { ++x; continue; }
+            if (!modules[y * size + x]) { ++x; continue; }
             unsigned end = x;
-            while (end < size && q->modules[y * size + end]) ++end;
+            while (end < size && modules[y * size + end]) ++end;
             ui_scr_rec(c, dl_rect(c->dl, dl_make_rect(left + (float)((x + 4u) * scale), top + (float)((y + 4u) * scale),
                                                      (float)((end - x) * scale), (float)scale), dl_rgb(0x000000)));
             x = end;
         }
+}
+static void draw_qr(UiCanvas *c, const SteamQRCode *q, DlRect area) { draw_qr_modules(c, q->size, q->modules, area); }
+
+void ui_scr_report(UiCanvas *c, const UiFrameInput *in)
+{
+    const IssueReportView *r = in->report;
+    unsigned mode = in->shell->report_mode;
+    ui_scr_top_bar(c, in, NULL);
+    title(c, i18n_text(mode == ISSUE_REPORT_WORKS ? I18N_REPORT_WORKS : mode == ISSUE_REPORT_BUG ? I18N_REPORT_BUG : I18N_REPORT_PROBLEM), NULL);
+    DlRect qr = dl_make_rect(1024, 146, 780, 780);  /* Version 25 plus quiet zone: at least 6 pixels per module at 1080p. */
+    if (r && r->qr.size >= 21u && r->qr.size <= QR_ISSUE_MAX_SIDE)
+        draw_qr_modules(c, r->qr.size, r->qr.modules, qr);
+    else {
+        char error[128];
+        I18N_FORMAT(error, sizeof(error), I18N_REPORT_UNAVAILABLE, I18N_ARG_UINT("code", r && r->failure ? r->failure : ISSUE_REPORT_STAGE_MEMORY));
+        ui_message(c, qr, error, i18n_text(I18N_REPORT_MANUAL), 0);
+    }
+    (void)ui_text_wrap(c, UI_FONT_BODY, i18n_text(I18N_REPORT_SCAN), UI_MARGIN_X, 345, 790, 3, 50, UI_COLOR_TEXT);
+    (void)ui_text_wrap(c, UI_FONT_SMALL, i18n_text(I18N_REPORT_PUBLIC), UI_MARGIN_X, 502, 790, 4, 40, UI_COLOR_MUTED);
+    if (mode != ISSUE_REPORT_BUG) {
+        int available = r && r->name_available;
+        if (available)
+            ui_button(c, dl_make_rect(UI_MARGIN_X, 686, 790, 68), i18n_text(I18N_REPORT_INCLUDE_NAME),
+                      i18n_text(r->name_included ? I18N_REPORT_NAME_ON : I18N_REPORT_NAME_OFF), 1, 1);
+        else (void)ui_text_wrap(c, UI_FONT_SMALL, i18n_text(I18N_REPORT_NAME_MANUAL), UI_MARGIN_X, 730, 790, 2, 40, UI_COLOR_MUTED);
+        if (r && r->profile_omitted)
+            (void)ui_text_wrap(c, UI_FONT_SMALL, i18n_text(I18N_REPORT_PROFILE_OMITTED), UI_MARGIN_X, 824, 790, 2, 40, UI_COLOR_MUTED);
+    }
+    UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_REPORT_TOGGLE)},
+                      {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_BACK)}};
+    int toggle = mode != ISSUE_REPORT_BUG && r && r->name_available;
+    ui_scr_finish(c, in, toggle ? hints : hints + 1, toggle ? 2 : 1);
 }
 static const char *login_state(const NetworkStatus *n, int expired)
 {

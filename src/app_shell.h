@@ -99,13 +99,15 @@ enum {
      * Aktualizacje), "Klawisze po Create + trójkąt" and "Zapisy w chmurze" (defaults of every game, ui-perf.bin v2), and on Konta
      * "Serwery pobierania" under each account (index = PROVIDER_*: NAV_CDN of that provider) */
     APP_ITEM_SET_GROUP, APP_ITEM_SET_GAME_UPDATES, APP_ITEM_SET_SWITCH_KEYS, APP_ITEM_SET_CLOUD, APP_ITEM_ACCOUNT_CDN,
-    APP_ITEM_COUNT
+    APP_ITEM_REPORT_PROBLEM, APP_ITEM_REPORT_WORKS, APP_ITEM_COUNT
 };
 /* Groups of Ustawienia (NAV_SETTINGS rows; NAV_SETTINGS_GROUP shows AppShell.settings_group). Accounts live on Konta only. */
 enum { APP_GROUP_GENERAL, APP_GROUP_LIBRARY, APP_GROUP_GAMES, APP_GROUP_RUNTIME, APP_GROUP_APP, APP_GROUP_COUNT };
 /* Pomoc (NAV_DETAIL rows; NAV_HELP_PAGE shows AppShell.help_topic, its rows = paragraphs; APP_HELP_CONTROLS is the button legend). */
 enum { APP_HELP_CONTROLS, APP_HELP_ACCOUNTS, APP_HELP_INSTALL, APP_HELP_LOCAL, APP_HELP_OFFLINE, APP_HELP_PROFILES, APP_HELP_PERF,
        APP_HELP_RUNTIME, APP_HELP_MOVE, APP_HELP_CLOUD, APP_HELP_RESET, APP_HELP_TROUBLE, APP_HELP_COUNT };
+#define APP_HELP_REPORT APP_HELP_COUNT
+#define APP_HELP_ROWS (APP_HELP_COUNT+1u)
 #define APP_HELP_PARAGRAPHS 8u   /* paragraphs of a topic at most */
 /* Name of a group / a help topic (app language, UI thread), "" when invalid. */
 const char *app_shell_settings_group_label(unsigned group);
@@ -275,6 +277,7 @@ typedef struct {
     /* ---- 1.4.3 UX round ---- */
     unsigned settings_group;  /* APP_GROUP_* shown by NAV_SETTINGS_GROUP */
     unsigned help_topic;      /* APP_HELP_* shown by NAV_HELP_PAGE */
+    uint8_t report_mode,report_include_name,report_name_available;
     unsigned items_view;      /* view items[] were built for (a screen under a dialog draws its rows only when they are its own) */
     /* ---- 1.4.3: runtime progress on every screen ---- */
     uint32_t runtime_for;     /* the game whose Play / failed launch started the runtime download (its launch screen follows the job), 0 none */

@@ -8,15 +8,15 @@ body:
   - type: input
     id: app-version
     attributes:
-      label: App version
+      label: App version and build ID
       description: See Settings → App version.
     validations:
       required: true
   - type: input
     id: console
     attributes:
-      label: PS5 firmware and homebrew environment
-      description: Include the jailbreak and Home tile mounter.
+      label: PS5 model, firmware and homebrew environment
+      description: Include the model, firmware, jailbreak and Home tile mounter if known.
     validations:
       required: true
   - type: input
@@ -43,3 +43,8 @@ body:
     attributes:
       label: Logs or screenshots
       description: Attach relevant, redacted excerpts or screenshots.
+  - type: input
+    id: codes
+    attributes:
+      label: Launcher stage and error codes
+      description: Include only the fixed codes, if available.

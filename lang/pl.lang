@@ -3470,3 +3470,18 @@ offline.encrypted = Szyfrowane instalatory nie są obsługiwane
 offline.bzip2 = Kompresja bzip2 nie jest obsługiwana
 offline.limit = Instalator przekracza limity rozpakowania
 offline.extract = Rozpakowywanie plików gry…
+
+# Zgłoszenia na GitHubie
+report.problem = Zgłoś problem
+report.works = Działa
+report.bug = Zgłoś problem z aplikacją
+report.scan = Zeskanuj kod telefonem, aby otworzyć zgłoszenie na GitHubie.
+report.public = Link zawiera wstępnie wypełnione dane. Sprawdź je przed wysłaniem publicznego zgłoszenia.
+report.include_name = Dołącz nazwę gry
+report.name_on = Włączone
+report.name_off = Wyłączone
+report.name_manual = Wpisz nazwę gry na telefonie.
+report.toggle = Przełącz nazwę
+report.profile_omitted = Profil się nie zmieścił. Dodaj ustawienia w formularzu.
+report.unavailable = Kod QR niedostępny ({code})
+report.manual = Otwórz formularze zgłoszeń w repozytorium ps5pcgl na GitHubie.

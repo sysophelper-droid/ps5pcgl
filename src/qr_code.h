@@ -17,4 +17,11 @@ int qr_generate_https(const char *uri,SteamQRCode *out);
  * characters [A-Z2-7]. 0 or -1. */
 int qr_lan_uri_valid(const char *uri);
 int qr_generate_lan(const char *uri,SteamQRCode *out);
+/* Issue reports use a separate byte-mode encoder (ECC L); the login caps and layouts stay fixed. */
+#define QR_ISSUE_BASE "https://github.com/sysophelper-droid/ps5pcgl/issues/new?template="
+#define QR_ISSUE_MAX 1200u
+#define QR_ISSUE_MAX_VERSION 25
+#define QR_ISSUE_MAX_SIDE (4u*QR_ISSUE_MAX_VERSION+17u)
+typedef struct {uint32_t size;uint8_t modules[QR_ISSUE_MAX_SIDE*QR_ISSUE_MAX_SIDE];} IssueQRCode;
+int qr_generate_issue(const char *uri,IssueQRCode *out);
 #endif

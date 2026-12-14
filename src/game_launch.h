@@ -206,8 +206,9 @@ int game_launch_prepare(const GameLaunchOps *ops,uint32_t appid,atomic_int *canc
 int game_launch_start(const GameLaunchOps *ops,uint32_t appid,int origin,const GameLaunchReport *prepared,GameLaunchReport *report);
 /* After a session (runtime_launch_recover): last played = journal start,
  * compatibility (unless the user set it): clean -> works, crash/no
- * frame/start failure -> problems with a note. 0 saved, 1 nothing to do, -1 errno. */
-int game_launch_finish(const RuntimeJournal *journal,const RuntimeSessionReport *session);
+ * frame/start failure -> problems with a note. console_model (optional) receives SESSION_STATE_MODEL_* or 0.
+ * 0 saved, 1 nothing to do, -1 errno. */
+int game_launch_finish(const RuntimeJournal *journal,const RuntimeSessionReport *session,uint8_t *console_model);
 /* Reason of the game's last session (session_reason.h; stored by game_launch_finish). 0, 1 none yet, -1 errno. */
 int game_launch_last_session(uint32_t appid,SessionReason *out);
 /* "Reset Windows" (docs/WINDOWS_RESET.md, confirmed by the player): the game's prefix becomes <prefix>.reset-old under the

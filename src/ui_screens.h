@@ -105,6 +105,7 @@ typedef struct {
     /* High-resolution covers (details, carousel, hero background); NULL: thumbnails only. Context = cover_context. */
     UiLargeCoverLookup cover_large;
     int transitions;              /* 1: animate view changes (UI_TRANSITION_*); 0: snap (CPU backend) */
+    const IssueReportView *report;
 } UiFrameInput;
 typedef struct { int missing, errors, animating; } UiFrameResult;
 

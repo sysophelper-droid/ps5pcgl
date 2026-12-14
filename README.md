@@ -82,10 +82,12 @@ which is never committed. Module map: [docs/en/MODULES.md](docs/en/MODULES.md); 
 
 ## Contributing
 
-Use the [issue forms](../../issues/new/choose) for game compatibility reports and launcher bugs. For a game report,
-include the store, app and runtime versions, and a redacted `session-N.log` from
-`/data/ps5pcgamelauncher/prospero/logs/` on the console. The release app sends no telemetry. Review logs before
-sharing them publicly and remove any private details.
+### Reporting problems
+
+In the game details, select **Report a problem** or **Works**. To report a launcher bug, select **Help → Report a problem**.
+The QR code opens a prefilled GitHub form on your phone. The launcher sends no telemetry.
+You can also open the [GitHub issue forms](../../issues/new/choose) directly. Before submitting, remove private
+details from your description and attachments. [Reporting guide](docs/en/ISSUE_REPORTING.md)
 
 - Contributing guide ([English](CONTRIBUTING.md), [Polski](CONTRIBUTING.pl.md))
 - Changelog ([English](CHANGELOG.md), [Polski](CHANGELOG.pl.md))

@@ -2979,6 +2979,7 @@ class GameLaunchTests(unittest.TestCase):
         self.logs(CRASH_LOG)
         back = self.h('recover', 'from=prospero-win', f'session={r["start"]["session"]}', 'exit=0', now=1700000500)
         self.assertEqual((back['finish'], back['reason_stage'], back['guard_stage'], back['guard_failed']), (0, 13, 11, -1))
+        self.assertEqual(back['console_model'], 1)  # SESSION_STATE_MODEL_PS5
         self.assertEqual(self.h('last')['last']['code'], 13)
         r = self.run_launch('start', now=1700001000)
         state.write_text('format=ps5pcgl-session-state/1\nsession=-\nstate=ended\nreason=no_frame\nwarning=none\nend=close-timeout\n'
@@ -2988,6 +2989,7 @@ class GameLaunchTests(unittest.TestCase):
         back = self.h('recover', 'from=prospero-win', f'session={r["start"]["session"]}', 'exit=0', now=1700001500)
         last = self.h('last')['last']
         self.assertEqual((back['reason_stage'], back['guard_stage'], last['code'], last['seconds']), (14, 4, 14, 181))
+        self.assertEqual(back['console_model'], 2)  # SESSION_STATE_MODEL_PRO
         # A title that ended without a word (state still "running"): the log decides; a damaged file: failure code only.
         r = self.run_launch('start', now=1700002000)
         state.write_text('format=ps5pcgl-session-state/1\nsession=-\nstate=running\nreason=none\nwarning=none\nend=-\nmodel=ps5\n'

@@ -8,7 +8,7 @@
 
 Kolumna „Testy” to pliki `tests/test_*.py`, które wymieniają nazwę pliku `.c` (najpierw własne `test_<moduł>*`, najwyżej 4, reszta jako „+N innych”); „Zależności” to nagłówki projektu (bez `.h`) dołączane przez `#include "…"` (bez własnego nagłówka i bez `third_party/`).
 
-Moduły: 164.
+Moduły: 165.
 
 ## Platforma i rdzeń
 
@@ -28,7 +28,7 @@ Moduły: 164.
 | [`src/network_client.c`](../src/network_client.c) | Adapter UI do backendu i wątki robocze (katalog, okładki, konta) | `network_client.h` | app_paths, contract, cover_cache, cover_choice, diagnostics, library_index, library_merge, memory_budget, net_platform, network_config, pairing_store, provider, settings_store, sgdb_match, steam_artwork, steam_backend, steam_native, steamgriddb | `test_contract`, `test_download_manager`, `test_epic_account`, `test_gog_account` (+6 innych) |
 | [`src/performance.c`](../src/performance.c) | Histogramy wydajności i pomocnicze zegary (p95, max) | `performance.h` | — | `test_performance`, `test_contract`, `test_cover_image`, `test_download_manager` (+9 innych) |
 | [`src/performance_probe.c`](../src/performance_probe.c) | Syntetyczny wątek wydajności indeksu biblioteki (tylko diagnostyka) | — | diagnostics, library_index, memory_budget, performance | — |
-| [`src/qr_code.c`](../src/qr_code.c) | Lokalne generowanie kodów QR dla adresów logowania | `qr_code.h` | — | `test_contract`, `test_download_manager`, `test_epic_account`, `test_gog_account` (+8 innych) |
+| [`src/qr_code.c`](../src/qr_code.c) | Lokalne generowanie kodów QR do logowania i zgłoszeń | `qr_code.h` | — | `test_contract`, `test_download_manager`, `test_epic_account`, `test_gog_account` (+9 innych) |
 | [`src/steam_transport.c`](../src/steam_transport.c) | Transport TLS i WebSocket z przypiętymi publicznymi CA | `steam_transport.h` | memory_budget, net_platform, steam_roots | `test_steam_transport`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+15 innych) |
 | [`src/tls_platform.c`](../src/tls_platform.c) | Haki platformy Mbed TLS: czas UTC i entropia | — | net_platform | `test_contract`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+22 innych) |
 | [`src/video_layout.c`](../src/video_layout.c) | Układ kafelkowy powierzchni VideoOut (z SDL_ps5tilemap) | `video_layout.h` | — | `test_renderer` |
@@ -195,6 +195,7 @@ Moduły: 164.
 | [`src/draw_vk.c`](../src/draw_vk.c) | Backend Vulkan (RADV) listy rysowania, domyślny renderer GPU | `draw_vk.h` | diagnostics, font_atlas, memory_budget | `test_draw_vk`, `test_runtime_progress`, `test_ui_render`, `test_ui_screens` |
 | [`src/font_atlas.c`](../src/font_atlas.c) | Atlas pokrycia glifów R8 wbudowanych czcionek | `font_atlas.h` | memory_budget | `test_draw_list`, `test_draw_vk`, `test_runtime_progress`, `test_ui_render` (+1 innych) |
 | [`src/gpu_probe.c`](../src/gpu_probe.c) | Sonda renderera GPU: animowana scena testowa przez RADV z pomiarami czasu | `gpu_probe.h` | diagnostics, draw_cpu, font_atlas, i18n, memory_budget, ui_theme, video_ps5 | `test_draw_vk` |
+| [`src/issue_report.c`](../src/issue_report.c) | Lokalne adresy formularzy GitHuba z dozwolonymi danymi | `issue_report.h` | app_version, game_id, game_profile, runtime_prospero, session_reason, session_state, storage_targets, ui_model | `test_issue_report`, `test_epic_only_stack`, `test_ui_bridge` |
 | [`src/navigation.c`](../src/navigation.c) | Maszyna stanów nawigacji: widoki, historia, fokus i mapa przycisków | `navigation.h` | i18n | `test_navigation`, `test_app_shell`, `test_contract`, `test_epic_only_stack` (+6 innych) |
 | [`src/renderer.c`](../src/renderer.c) | Dawny renderer CPU i pomocnicze funkcje tekstu UTF-8 (UI zapasowe) | `renderer.h` | i18n | `test_renderer`, `test_qr` |
 | [`src/ui_bridge.c`](../src/ui_bridge.c) | Most UI: model ekranów UI 2.0 zasilany z backendu | `ui_bridge.h` | cover_image, i18n, library_sort, memory_budget, steamworks_layer | `test_ui_bridge`, `test_epic_only_stack`, `test_network_playtime`, `test_runtime_progress` |

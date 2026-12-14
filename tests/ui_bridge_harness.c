@@ -2345,6 +2345,8 @@ static int pipeline(void)
     CHECK(m->launch.error == UI_LAUNCH_E_LIBRARY_FULL && m->launch.stage == UI_LAUNCH_STAGE_START &&
           !strcmp(m->launch.reason, "Usuń nieużywane profile."), 410);
     in.kind = UI_INTENT_LAUNCH_CLOSE; (void)ui_bridge_intent(b, &in, clock_ms);
+    CHECK(m->launch.state == UI_LAUNCH_IDLE && m->last_launch_appid == 10003 &&
+          m->last_launch_codes.stage == UI_LAUNCH_STAGE_START && m->last_launch_codes.error == UI_LAUNCH_E_LIBRARY_FULL, 4101);
     start_error = 0; cloud_state.state = UI_CLOUD_IDLE;
     pthread_mutex_lock(&fake_lock); memset(&fake_progress, 0, sizeof(fake_progress)); pthread_mutex_unlock(&fake_lock);
     /* Home tile from the details: the cover on screen goes with it; the result is a notice */

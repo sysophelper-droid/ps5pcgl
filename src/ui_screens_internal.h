@@ -26,6 +26,7 @@ unsigned ui_scr_focus(const UiFrameInput *in, unsigned view);
 /* Full-screen views (overlay = 1: drawn dimmed under a dialog, no hints). */
 void ui_scr_help(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);        /* Pomoc: the topics */
 void ui_scr_help_page(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);   /* one topic */
+void ui_scr_report(UiCanvas *c, const UiFrameInput *in);
 void ui_scr_login(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);
 void ui_scr_connection(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);
 void ui_scr_network(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);

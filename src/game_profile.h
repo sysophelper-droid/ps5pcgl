@@ -188,7 +188,7 @@ typedef struct {
     uint8_t env_count;                     /* used entries of env (packed from 0) */
     char env[GAME_PROFILE_ENV][GAME_PROFILE_ENV_ENTRY]; /* "NAME=VALUE" ([debug] env), "" unused */
 } GameRuntimeOptions;
-typedef struct {
+typedef struct GameProfileTag {
     uint32_t appid,overrides;
     char executable[GAME_PROFILE_PATH];  /* install-relative, '/' separators */
     char arguments[GAME_PROFILE_ARGUMENTS];

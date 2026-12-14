@@ -563,7 +563,7 @@ int main(int argc,char **argv)
         model.updates_feature=UI_FEATURE_MISSING;tick2(0,1);assert(shell.item_count==3&&has_item(APP_ITEM_ACCOUNT_CDN)<0);
         press2(NAV_BACK);
         /* Pomoc: the Help tile (fifth) and Options -> Pomoc open the topics; a topic's page, left/right another topic */
-        n.selected=NAV_TILE_HELP;press2(NAV_ACCEPT);tick2(0,1);assert(n.view==NAV_DETAIL&&app_shell_list_count(&shell,&n,&model)==APP_HELP_COUNT);
+        n.selected=NAV_TILE_HELP;press2(NAV_ACCEPT);tick2(0,1);assert(n.view==NAV_DETAIL&&app_shell_list_count(&shell,&n,&model)==APP_HELP_ROWS);
         for(unsigned t=0;t<APP_HELP_COUNT;++t){const char *p[APP_HELP_PARAGRAPHS];unsigned c=app_shell_help_paragraphs(t,p);
             assert(app_shell_help_title(t)[0]&&(t==APP_HELP_CONTROLS?c==0:c>=2));for(unsigned i=0;i<c;++i)assert(p[i][0]);}
         nav_focus(&n,APP_HELP_CLOUD);a=press2(NAV_ACCEPT);tick2(0,1);
@@ -2142,6 +2142,24 @@ int main(int argc,char **argv)
         nav_open(&n,NAV_DOWNLOADS);model.download_count=1;model.downloads[0].appid=row->id;tick2(0,1);
         press2(NAV_TRIANGLE);assert(n.view==NAV_CONFIRM);press2(NAV_RIGHT);a=press2(NAV_ACCEPT);
         assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_CANCEL&&a.intents[0].appid==row->id);
+    }else if(scenario==97){
+        init2();shell.game_appid=501;nav_open(&n,NAV_GAME);tick2(0,1);tick2(0,1);
+        focus_item(APP_ITEM_REPORT_PROBLEM);a=press2(NAV_ACCEPT);
+        assert(n.view==NAV_REPORT&&shell.report_mode==ISSUE_REPORT_PROBLEM&&!shell.report_include_name&&app_shell_game(&shell,&n)==501);
+        assert(!a.intent_count&&a.network_mode<0);
+        press2(NAV_ACCEPT);assert(!shell.report_include_name);   /* no public name */
+        shell.report_name_available=1;a=press2(NAV_ACCEPT);assert(shell.report_include_name&&!a.intent_count&&a.network_mode<0);
+        press2(NAV_ACCEPT);assert(!shell.report_include_name);
+        press2(NAV_ACCEPT);press2(NAV_BACK);
+        assert(n.view==NAV_GAME&&!shell.report_include_name&&n.exit_choice==(unsigned)has_item(APP_ITEM_REPORT_PROBLEM));
+        focus_item(APP_ITEM_REPORT_WORKS);press2(NAV_ACCEPT);
+        assert(n.view==NAV_REPORT&&shell.report_mode==ISSUE_REPORT_WORKS&&!shell.report_include_name);
+        press2(NAV_BACK);
+        net.auth_state=0;net.catalog=0;net.licenses_state=0;nav_open(&n,NAV_DETAIL);tick2(0,1);
+        nav_focus(&n,APP_HELP_REPORT);a=press2(NAV_ACCEPT);
+        assert(n.view==NAV_REPORT&&shell.report_mode==ISSUE_REPORT_BUG&&!app_shell_game(&shell,&n)&&!a.intent_count&&a.network_mode<0);
+        press2(NAV_ACCEPT);assert(!shell.report_include_name);
+        press2(NAV_BACK);assert(n.view==NAV_DETAIL&&n.exit_choice==APP_HELP_REPORT);
     }else abort();
     return 0;
 }

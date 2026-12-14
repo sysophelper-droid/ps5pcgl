@@ -13,12 +13,13 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from tests.qr_raster import decode_v25_l
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES = ["tests/ui_screens_harness.c", "src/ui_screens.c", "src/ui_screens_system.c", "src/ui_widgets.c", "src/ui_render.c", "src/app_shell.c",
            "src/navigation.c", "src/draw_list.c", "src/draw_cpu.c", "src/draw_vk.c", "src/font_atlas.c", "src/ui_icons.c",
            "src/memory_budget.c", "src/library_search.c", "src/library_sort.c", "src/game_details.c",
-           "src/playtime_display.c", "src/i18n.c", "src/i18n_plural.c"]
+           "src/playtime_display.c", "src/i18n.c", "src/i18n_plural.c", "src/qr_code.c"]
 REFERENCE = ["tests/draw_list_harness.c", "src/draw_list.c", "src/draw_cpu.c", "src/font_atlas.c", "src/ui_icons.c",
              "src/memory_budget.c", "src/i18n.c", "src/i18n_plural.c"]
 ENV = {"ASAN_OPTIONS": "detect_leaks=0"}
@@ -195,6 +196,15 @@ class UiScreensTests(unittest.TestCase):
         expected = json.loads(GOLDENS.read_text())
         changed = [name for name in VIEWS if expected.get(name) != digests[name]]
         self.assertEqual(changed, [], "views differ from the golden pixels (UPDATE_UI_GOLDENS=1 after review)")
+
+    def test_long_report_qr_decodes_from_first_full_hd_frame(self):
+        prefix = "https://github.com/sysophelper-droid/ps5pcgl/issues/new?template=game_report.yml&profile="
+        payload = prefix.ljust(1200, "A")
+        pic = Path(self.tmp.name) / "report.ppm"
+        result = self.run_harness("report", self.tmp.name, payload)
+        self.assertEqual(result["size"], 117)
+        # 780 px area centered at (1024,146), 125 modules including quiet zone at 6 px each.
+        self.assertEqual(decode_v25_l(pic.read_bytes(), 1039, 161, 6), payload.encode())
 
     @staticmethod
     def bright(ppm, x0, y0, x1, y1, luma=120):

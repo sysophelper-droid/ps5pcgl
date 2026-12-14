@@ -105,6 +105,7 @@ typedef struct {
     /* launch pipeline: progress written by the worker, read by the UI thread */
     pthread_mutex_t progress_lock; int progress_ready;
     UiLaunchProgress progress;
+    char report_runtime_version[32];    /* protected by progress_lock */
     atomic_int cancel;          /* launch_cancel -> game_launch_prepare */
     atomic_int runtime_state;   /* UI_RUNTIME_* from the last preparation */
     GameLaunchReport prepared; uint32_t prepared_appid; /* worker only: caps + digest for the start */
@@ -506,6 +507,11 @@ static void net_features(void *context, UiModel *model)
     model->runtime = atomic_load(&o->runtime_state);
     model->runtime_caps_known = (uint8_t)(atomic_load(&o->runtime_caps_known) != 0);
     model->runtime_caps = model->runtime_caps_known ? atomic_load(&o->runtime_caps) : 0;
+    if (o->progress_ready) {
+        pthread_mutex_lock(&o->progress_lock);
+        memcpy(model->report_runtime_version, o->report_runtime_version, sizeof(model->report_runtime_version));
+        pthread_mutex_unlock(&o->progress_lock);
+    }
     snprintf(model->data_root, sizeof(model->data_root), "%s", app_paths_private_root());
 }
 
@@ -1050,11 +1056,12 @@ static int net_launch_recover(void *context, UiLaunchReport *out)
     int rc = runtime_launch_recover(runtime_launch_native_backend(), return_set ? &return_args : NULL, &journal, &report);
     if (rc) return rc;
     /* Last played + compatibility from the outcome (unless the player set it). */
-    (void)game_launch_finish(&journal, &report);
+    uint8_t console_model = 0;
+    (void)game_launch_finish(&journal, &report, &console_model);
     static const uint8_t outcomes[RUNTIME_OUTCOME_COUNT] = {UI_OUTCOME_UNKNOWN, UI_OUTCOME_CLEAN, UI_OUTCOME_CRASH,
         UI_OUTCOME_NO_FRAME, UI_OUTCOME_CLOSE_TIMEOUT, UI_OUTCOME_START_FAILED, UI_OUTCOME_NO_LOG};
     memset(out, 0, sizeof(*out));
-    out->appid = journal.appid;
+    out->appid = journal.appid; out->console_model = console_model;
     out->outcome = journal.outcome >= 0 && journal.outcome < RUNTIME_OUTCOME_COUNT ? outcomes[journal.outcome] : UI_OUTCOME_UNKNOWN;
     if (journal.state == RUNTIME_STATE_FAILED) out->outcome = UI_OUTCOME_START_FAILED;
     out->started_at = journal.started_at; out->ended_at = journal.ended_at;
@@ -1083,6 +1090,11 @@ static int net_launch_cleanup(void *context)
     else if (status == RUNTIME_STATUS_OK) {
         atomic_store(&o->runtime_state, UI_RUNTIME_READY);
         atomic_store(&o->runtime_caps, info.capabilities); atomic_store(&o->runtime_caps_known, 1);
+        if (o->progress_ready) {
+            pthread_mutex_lock(&o->progress_lock);
+            memcpy(o->report_runtime_version, info.version, sizeof(o->report_runtime_version));
+            pthread_mutex_unlock(&o->progress_lock);
+        }
     } else if (status > 0) atomic_store(&o->runtime_state, UI_RUNTIME_OUTDATED);
     GameLaunchOps ops;
     gl_ops(o, &ops);
@@ -1378,9 +1390,12 @@ static void net_detail(void *context, uint32_t appid, UiGameDetail *d)
     else { d->full_revision = 0; d->full_description[0] = 0; }
     if (o->local && appid && GAME_ID_PROVIDER(appid) == PROVIDER_LOCAL) {
         LocalMetaInfo li;
+        d->public_local_title = 0;
         if (!local_library_meta_info(o->local, appid, &li)) {
             d->local_match = li.match; d->local_renamed = li.renamed; d->local_no_match = li.no_match; d->local_root = li.root_kind;
             d->local_steam_appid = li.steam_appid;
+            d->target_id = li.target_id;
+            d->public_local_title = li.steam_appid && !li.renamed && strcmp(li.name, li.folder) && !strcmp(li.name, d->game.name);
         }
     }
     if (!o->downloads || !appid) return;
@@ -1455,6 +1470,7 @@ static int net_profile_read(void *context, uint32_t appid, UiProfileSummary *out
             out->input_chosen = (uint8_t)((profile->overrides & GAME_OVERRIDE_INPUT) != 0);
             out->last_played = profile->last_played;
             out->cloud_off = profile->cloud_off; out->cloud_on = profile->cloud_on && !profile->cloud_off;
+            out->report_profile = issue_report_profile(profile);
             /* Night 2026-11-15 P1: reason of the last session (<private>/launch/<stem>.last; none or damaged: no line). */
             SessionReason why;
             if (!game_launch_last_session(appid, &why)) {
