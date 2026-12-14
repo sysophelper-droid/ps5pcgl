@@ -66,6 +66,38 @@ class PeImageTests(unittest.TestCase):
             pe.add(name, 0x200, M.TEXT_CHARS)
         self.assertFalse(self.parse(pe.build())["import_flags"] & DENUVO)
 
+    def test_unnamed_rwx_sections_give_the_denuvo_hint(self):
+        """Deathloop (Epic): Denuvo's sections without names, one of them ~440 MB read+write+execute (0xE0000020).
+        Fewer than three unnamed sections, a small or non-writable unnamed blob, or named packer sections are not Denuvo."""
+        DENUVO, RWX, RX, RW = 1 << 29, 0xE0000020, 0x60000020, 0xC0000020
+
+        def build(sections, extra=(".rsrc", ".reloc")):
+            pe = M.make_game(arch=64)
+            for name in ("_RDATA", ".mydata"):
+                pe.add(name, 0x200, M.DATA_CHARS)
+            for name, vsize, chars in sections:
+                pe.add(name, 0x200, chars, vsize)
+            for name in extra:
+                pe.add(name, 0x200, M.RDATA_CHARS)
+            return self.parse(pe.build())
+
+        deathloop = [("", 0x1B9BDFF6, RWX), ("", 0x1E464, 0x40000020), ("", 0x2E6C, RX), ("", 0x9, RX), ("", 0x61, RWX),
+                     ("", 0x1F10, RW)]
+        cases = [("deathloop", deathloop, True),
+                 ("three unnamed, 64 MiB RWX", [("", 64 << 20, RWX), ("", 0x200, RX), ("", 0x200, RW)], True),
+                 ("two unnamed", [("", 0x1B9BDFF6, RWX), ("", 0x200, RX)], False),
+                 ("RWX below 64 MiB", [("", (64 << 20) - 1, RWX), ("", 0x200, RX), ("", 0x200, RW)], False),
+                 ("big but not writable", [("", 0x1B9BDFF6, RX), ("", 0x200, RX), ("", 0x200, RW)], False),
+                 ("big RWX named (packer)", [("UPX1", 0x1B9BDFF6, RWX), ("", 0x200, RX), ("", 0x200, RW), ("", 0x200, RW)], False)]
+        for label, sections, found in cases:
+            with self.subTest(label):
+                info = self.parse_rc0(build(sections))
+                self.assertEqual(bool(info["import_flags"] & DENUVO), found)
+
+    def parse_rc0(self, info):
+        self.assertEqual(info["rc"], 0)
+        return info
+
     def test_pe32_plus_game_headers_sections_imports_and_checksum(self):
         pe = M.make_game(arch=64, imports=("KERNEL32.dll", "D3D11.DLL", "dxgi.dll", "steam_api64.dll", "XINPUT1_3.dll"))
         data = pe.build()
