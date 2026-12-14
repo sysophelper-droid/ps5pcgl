@@ -1,0 +1,391 @@
+From 95d7ec56032aacbaf168fd2ec8b6a7bb963b462d Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 14 Dec 2026 02:13:11 +0100
+Subject: [PATCH] ps5pcgl: on request, the address space a game is told of ends
+ where the title can map (Wine patch 1260)
+
+---
+ tests/test_pw_wine_vm.c                       |  58 ++++-
+ ...windows-ends-where-the-title-can-map.patch | 224 ++++++++++++++++++
+ wine/ps5/memory/pw_wine_vm.h                  |  52 +++-
+ 3 files changed, 331 insertions(+), 3 deletions(-)
+ create mode 100644 wine/patches/1260-ntdll-ps5-the-virtual-address-space-reported-to-windows-ends-where-the-title-can-map.patch
+
+diff --git a/tests/test_pw_wine_vm.c b/tests/test_pw_wine_vm.c
+index 90076b9..30a32b5 100644
+--- a/tests/test_pw_wine_vm.c
++++ b/tests/test_pw_wine_vm.c
+@@ -188,6 +188,61 @@ static void gpu_region(void)
+     assert(pw_wine_vm_top_fit(0x200000000ull, 0x204000000ull, 0x1000000, lo, hi) == 0x203000000ull);
+ }
+ 
++/* 1260 (PW_PS5_VIRTUAL_LIMIT=1): the address space reported to Windows ends where the title can map (Death
++ * Stranding reserved 256 MiB at 0x6f298000000, 7 TiB, inside the 128 TiB reported and beyond what the title maps). */
++static void reported_space(void)
++{
++    const uint64_t user = 0x7fffffff0000ull, ds = 0x6f298000000ull, kernel = PW_WINE_VM_KERNEL_TOP;
++    const uint64_t lo = PW_WINE_VM_GPU_BASE, hi = PW_WINE_VM_GPU_BASE + PW_WINE_VM_GPU_BYTES;
++    uint64_t top = pw_wine_vm_reported_limit(1, user, LIMIT), s, e;
++
++    /* On: the kernel's top below Wine's host limit; HighestUserAddress 0xfbffffffff, 64 KiB aligned like Windows'
++     * own; above the high area and its extension past the GPU region, below Decima's 7 TiB. */
++    assert(top == kernel && top == 0xfc00000000ull && !(top & GRAN_MASK) && top - 1 == 0xfbffffffffull);
++    assert(ds >= top && HIGH_BASE + 512 * GIB + 256 * GIB <= top && hi <= top);
++    /* A host limit below the kernel's top wins; the user limit when lower (a 32-bit program's). */
++    assert(pw_wine_vm_reported_limit(1, user, 0xe000000000ull) == 0xe000000000ull);
++    assert(pw_wine_vm_reported_limit(1, 0x7fff0000ull, LIMIT) == 0x7fff0000ull);
++    /* Opt-in: on only as exactly "1" (pw_wine_vm_env_on); unset, "0", "", "01", "true": 128 TiB as before. */
++    assert(pw_wine_vm_reported_limit(pw_wine_vm_env_on("1"), user, LIMIT) == kernel);
++    assert(pw_wine_vm_reported_limit(pw_wine_vm_env_on(NULL), user, LIMIT) == user);
++    assert(!pw_wine_vm_env_on("0") && !pw_wine_vm_env_on("") && !pw_wine_vm_env_on("01") && !pw_wine_vm_env_on("true"));
++    assert(!pw_wine_vm_env_on("11") && !pw_wine_vm_env_on("1 "));
++    /* An unknown host limit (0): the user limit. */
++    assert(pw_wine_vm_reported_limit(1, user, 0) == user && pw_wine_vm_reported_limit(0, user, LIMIT) == user);
++
++    /* VirtualQuery: the free run at the top ends at the reported top; nothing free at or above it. */
++    s = 0xd000000000ull; e = user;
++    assert(pw_wine_vm_reported_region(0xd000000000ull, &s, &e, top, lo, hi) == 0 && s == 0xd000000000ull && e == top);
++    s = 0xd000000000ull; e = 0xe000000000ull;
++    assert(pw_wine_vm_reported_region(0xd800000000ull, &s, &e, top, lo, hi) == 0 && e == 0xe000000000ull);
++    s = 0xd000000000ull; e = user;
++    assert(pw_wine_vm_reported_region(top - 0x10000, &s, &e, top, lo, hi) == 0 && e - (top - 0x10000) == 0x10000);
++    s = 0xd000000000ull; e = user;
++    assert(pw_wine_vm_reported_region(top, &s, &e, top, lo, hi) < 0);
++    assert(pw_wine_vm_reported_region(ds, &s, &e, top, lo, hi) < 0);
++    assert(pw_wine_vm_reported_region(UINT64_MAX, &s, &e, top, lo, hi) < 0);
++    /* The GPU driver's region: a free run across it ends at it, starts after it, and inside it is reserved. */
++    s = 0x3000000000ull; e = 0x9000000000ull;
++    assert(pw_wine_vm_reported_region(0x3800000000ull, &s, &e, top, lo, hi) == 0 && s == 0x3000000000ull && e == lo);
++    s = 0x3000000000ull; e = 0x9000000000ull;
++    assert(pw_wine_vm_reported_region(lo, &s, &e, top, lo, hi) == 1 && s == lo && e == hi);
++    s = 0x3000000000ull; e = 0x9000000000ull;
++    assert(pw_wine_vm_reported_region(hi - 0x1000, &s, &e, top, lo, hi) == 1 && s == lo && e == hi);
++    s = 0x3000000000ull; e = 0x9000000000ull;
++    assert(pw_wine_vm_reported_region(hi, &s, &e, top, lo, hi) == 0 && s == hi && e == 0x9000000000ull);
++    /* A view inside the region bounds the reserved run like any other view (never there under 1094, but kept). */
++    s = 0x5000000000ull; e = 0x6000000000ull;
++    assert(pw_wine_vm_reported_region(0x5800000000ull, &s, &e, top, lo, hi) == 1 && s == 0x5000000000ull &&
++           e == 0x6000000000ull);
++    /* PW_PS5_GPU_REGION=0 (0, 0): only the top is applied. */
++    s = 0x3000000000ull; e = user;
++    assert(pw_wine_vm_reported_region(lo, &s, &e, top, 0, 0) == 0 && s == 0x3000000000ull && e == top);
++    /* A 32-bit limit (the user limit lower): the 4 GiB run is cut there, the GPU region never reached. */
++    s = 0x10000; e = 0x100000000ull;
++    assert(pw_wine_vm_reported_region(0x10000, &s, &e, 0x7fff0000ull, lo, hi) == 0 && e == 0x7fff0000ull);
++}
++
+ int main(void)
+ {
+     switches();
+@@ -196,7 +251,8 @@ int main(void)
+     four_gib();
+     high_reserve();
+     gpu_region();
++    reported_space();
+     puts("pw_wine_vm: PASS switches, PW_CHROMIUM_MEMORY host pages and commit limit, 4 GiB reservation and "
+-         "WoW64 free space, high reservations elsewhere, the GPU driver's region");
++         "WoW64 free space, high reservations elsewhere, the GPU driver's region, the reported address space");
+     return 0;
+ }
+diff --git a/wine/patches/1260-ntdll-ps5-the-virtual-address-space-reported-to-windows-ends-where-the-title-can-map.patch b/wine/patches/1260-ntdll-ps5-the-virtual-address-space-reported-to-windows-ends-where-the-title-can-map.patch
+new file mode 100644
+index 0000000..51911af
+--- /dev/null
++++ b/wine/patches/1260-ntdll-ps5-the-virtual-address-space-reported-to-windows-ends-where-the-title-can-map.patch
+@@ -0,0 +1,224 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Sun, 13 Dec 2026 20:20:39 +0000
++Subject: [PATCH] ntdll: PS5: the virtual address space reported to Windows
++ ends where the title can map.
++
++Death Stranding (Decima) ends 0.4 s after it starts: right after
++GlobalMemoryStatusEx told it of 128 TiB of user address space it reserved
++256 MiB and 4 MiB at fixed addresses near 7 TiB (0x6f298000000 and on), all
++refused, and its allocator's out-of-memory path read through a null pointer.
++On the console the title maps nothing above the host limit Wine measures
++(0xffffff0000, about 1 TiB; the kernel answers EINVAL from 0xfc00000000 up,
++as patch 1093 records), and map_view refuses every fixed base above it
++(STATUS_CONFLICTING_ADDRESSES), yet Wine reports its 47-bit user limit.
++
++With PW_PS5_VIRTUAL_LIMIT=1 (exactly "1"; off by default: the launcher sets
++it for the games that need it) a program is told of a top no higher than
++the lowest of the user limit, the host limit and 0xfc00000000.
++SystemBasicInformation, SystemNativeBasicInformation and
++SystemEmulationBasicInformation give HighestUserAddress 0xfbffffffff, so
++GetSystemInfo's lpMaximumApplicationAddress and GlobalMemoryStatusEx's
++ullTotalVirtual follow (ullAvailVirtual stays Wine's estimate: the total
++less the working set), as do the zero_bits masks Wine's Unix libraries
++derive from them. VirtualQuery ends the free region at the top there,
++refuses a query of a free address above it (STATUS_INVALID_PARAMETER, as
++Windows refuses one above HighestUserAddress), and reports the GPU driver's
++region (patch 1094), where no Windows memory may lie, as reserved instead
++of free. Wine's own bounds do not change: virtual_get_system_info, which a
++remote allocation's limit uses, map_view and the free-area searches are as
++before, and a WoW64 program's 2/4 GiB lie below the top. The switch is read
++once in virtual_init, before any other thread runs.
++
++Logged to stderr: at start, when on, the reported top with the user, host
++and kernel limits; once per process, on or off, the first fixed
++reservation refused for lying beyond the host limit, with its size,
++address and final status (0 when patch 1093 placed it elsewhere), said
++after virtual_mutex is released. Addresses only, no names.
++
++The rules are pw_wine_vm_reported_limit and pw_wine_vm_reported_region in
++pw_wine_vm.h, run on the host by the fork's tests/test_pw_wine_vm.c.
++Nothing changes off the console: all of it is under __PROSPERO__. On the
++console, without the switch, only the one refusal line is new.
++---
++ dlls/ntdll/unix/system.c       |  6 +++
++ dlls/ntdll/unix/unix_private.h |  3 ++
++ dlls/ntdll/unix/virtual.c      | 78 ++++++++++++++++++++++++++++++++++
++ 3 files changed, 87 insertions(+)
++
++diff --git a/dlls/ntdll/unix/system.c b/dlls/ntdll/unix/system.c
++index c160c2c..4b383ab 100644
++--- a/dlls/ntdll/unix/system.c
+++++ b/dlls/ntdll/unix/system.c
++@@ -3472,6 +3472,9 @@ NTSTATUS WINAPI NtQuerySystemInformation( SYSTEM_INFORMATION_CLASS class,
++         SYSTEM_BASIC_INFORMATION sbi;
++ 
++         virtual_get_system_info( &sbi, FALSE );
+++#ifdef __PROSPERO__
+++        virtual_ps5_report_system_info( &sbi );  /* Wine patch 1260 */
+++#endif
++         len = sizeof(sbi);
++         if (size == len)
++         {
++@@ -3929,6 +3932,9 @@ NTSTATUS WINAPI NtQuerySystemInformation( SYSTEM_INFORMATION_CLASS class,
++         SYSTEM_BASIC_INFORMATION sbi;
++ 
++         virtual_get_system_info( &sbi, is_wow64() );
+++#ifdef __PROSPERO__
+++        virtual_ps5_report_system_info( &sbi );  /* Wine patch 1260 */
+++#endif
++         len = sizeof(sbi);
++         if (size == len)
++         {
++diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
++index 746e2be..a6a55ce 100644
++--- a/dlls/ntdll/unix/unix_private.h
+++++ b/dlls/ntdll/unix/unix_private.h
++@@ -340,6 +340,9 @@ extern void virtual_init(void);
++ extern ULONG_PTR get_system_affinity_mask(void);
++ extern UINT_PTR get_host_page_size(void);
++ extern void virtual_get_system_info( SYSTEM_BASIC_INFORMATION *info, BOOL wow64 );
+++#ifdef __PROSPERO__
+++extern void virtual_ps5_report_system_info( SYSTEM_BASIC_INFORMATION *info );
+++#endif
++ extern NTSTATUS virtual_map_builtin_module( HANDLE mapping, void **module, SIZE_T *size,
++                                             SECTION_IMAGE_INFORMATION *info, ULONG_PTR limit_low,
++                                             ULONG_PTR limit_high, WORD machine, BOOL prefer_native, off_t offset );
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++index 1230ecf..6bb9bea 100644
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -864,6 +864,14 @@ static BOOL ps5_gpu_overlaps( const void *base, size_t size )
++     return ps5_gpu_high && pw_wine_vm_overlaps( (UINT_PTR)base, size, (UINT_PTR)ps5_gpu_low, (UINT_PTR)ps5_gpu_high );
++ }
++ 
+++/* Wine patch 1260 (runtime .37): with PW_PS5_VIRTUAL_LIMIT=1, the top of the address space a
+++ * program is told of (pw_wine_vm_reported_limit: below 1 TiB, where the title can map, not the
+++ * 128 TiB user limit). Set once by virtual_init, before any other thread runs, and only read
+++ * after; NULL (off, the default) reports everything as before. Only what a program is told
+++ * changes (NtQuerySystemInformation's HighestUserAddress, VirtualQuery's free regions); Wine's
+++ * own bounds (map_view, a remote allocation's limit) stay. */
+++static char *ps5_report_top;
+++
++ /* PS5 PC Game Launcher (children, runtime .29): in a helper process, a search
++  * for a free area (map_free_area) ends at once when memory was refused, and
++  * after PW_CHILDREN_FREE_AREA_REFUSALS refused addresses (pw_children_rules.h).
++@@ -4680,6 +4688,19 @@ void virtual_init(void)
++     }
++ #endif
++ 
+++#ifdef __PROSPERO__
+++    /* Wine patch 1260: read once here, single-threaded, and said once when on */
+++    if (pw_wine_vm_env_on( getenv( "PW_PS5_VIRTUAL_LIMIT" ) ))
+++    {
+++        ps5_report_top = (char *)(UINT_PTR)pw_wine_vm_reported_limit( 1, (UINT_PTR)user_space_limit,
+++                                                                      (UINT_PTR)host_addr_space_limit );
+++        fprintf( stderr, "wine-ps5: address space reported to Windows ends at %p (PW_PS5_VIRTUAL_LIMIT=1; user limit %p, "
+++                 "host limit %p, kernel top %p)%s\n", ps5_report_top, user_space_limit, host_addr_space_limit,
+++                 (void *)(UINT_PTR)PW_WINE_VM_KERNEL_TOP,
+++                 ps5_gpu_high ? ", the GPU driver's region reported reserved" : "" );
+++    }
+++#endif
+++
++     /* make the DOS area accessible (except the low 64K) to hide bugs in broken apps like Excel 2003 */
++     size = (char *)address_space_start - (char *)0x10000;
++     if (size && mmap_is_in_reserved_area( (void*)0x10000, size ) == 1)
++@@ -4758,6 +4779,22 @@ void virtual_get_system_info( SYSTEM_BASIC_INFORMATION *info, BOOL wow64 )
++     else info->HighestUserAddress = (char *)user_space_limit - 1;
++ }
++ 
+++#ifdef __PROSPERO__
+++/***********************************************************************
+++ *           virtual_ps5_report_system_info
+++ *
+++ * Wine patch 1260: SystemBasicInformation and the like as a program is told them
+++ * (NtQuerySystemInformation; hence GetSystemInfo and GlobalMemoryStatusEx): HighestUserAddress
+++ * no higher than the reported top when PW_PS5_VIRTUAL_LIMIT=1. A WoW64 program's 2/4 GiB lie
+++ * below it. virtual_get_system_info itself, which Wine's own bounds use, is unchanged.
+++ */
+++void virtual_ps5_report_system_info( SYSTEM_BASIC_INFORMATION *info )
+++{
+++    if (ps5_report_top && (char *)info->HighestUserAddress >= ps5_report_top)
+++        info->HighestUserAddress = ps5_report_top - 1;
+++}
+++#endif
+++
++ 
++ /***********************************************************************
++  *           virtual_map_builtin_module
++@@ -6440,6 +6477,19 @@ static int ps5_high_reserve_forced(void)
++     if (setting == -2) setting = pw_wine_vm_env_force( getenv( "WINE_PS5_HIGH_RESERVE_ELSEWHERE" ) );
++     return setting;
++ }
+++
+++/* Wine patch 1260: the first fixed reservation refused for lying beyond the title's address space
+++ * (map_view, above the host limit), and the final status (0 when patch 1093 placed it elsewhere),
+++ * said once per process; called after virtual_mutex is released. Addresses only. */
+++static void ps5_say_beyond( void *asked, SIZE_T size, NTSTATUS status )
+++{
+++    static LONG said;
+++
+++    if (__atomic_exchange_n( &said, 1, __ATOMIC_RELAXED )) return;
+++    fprintf( stderr, "wine-ps5: a fixed reservation of %#lx bytes at %p lies beyond the title's address space "
+++             "(host limit %p, reported top %p): status %#x\n", (unsigned long)size, asked, host_addr_space_limit,
+++             ps5_report_top ? (void *)ps5_report_top : user_space_limit, (unsigned int)status );
+++}
++ #endif
++ 
++ /***********************************************************************
++@@ -6458,6 +6508,9 @@ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG typ
++     sigset_t sigset;
++     SIZE_T size = *size_ptr;
++     NTSTATUS status = STATUS_SUCCESS;
+++#ifdef __PROSPERO__
+++    void *ps5_beyond = NULL;  /* Wine patch 1260: recorded under virtual_mutex, said after it */
+++#endif
++ 
++     /* Round parameters to a page boundary */
++ 
++@@ -6529,6 +6582,8 @@ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG typ
++             else status = map_view( &view, base, size, type, vprot, limit_low, limit_high,
++                                     align ? align - 1 : granularity_mask );
++ #ifdef __PROSPERO__
+++            if (status == STATUS_CONFLICTING_ADDRESSES && base && is_beyond_limit( base, size, host_addr_space_limit ))
+++                ps5_beyond = base;  /* Wine patch 1260, before 1093 may place it elsewhere */
++             /* A fixed reservation above the console's address space (its app area ends near
++              * 1 TiB, a Windows program's reaches 128 TiB) can never be served there: one that
++              * commits, far above, is placed wherever there is room and that base returned,
++@@ -6589,6 +6644,9 @@ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG typ
++     if (!status) VIRTUAL_DEBUG_DUMP_VIEW( view );
++ 
++     server_leave_uninterrupted_section( &virtual_mutex, &sigset );
+++#ifdef __PROSPERO__
+++    if (ps5_beyond) ps5_say_beyond( ps5_beyond, size, status );
+++#endif
++ 
++     if (status == STATUS_SUCCESS)
++     {
++@@ -7078,6 +7136,26 @@ static unsigned int fill_basic_memory_info( const void *addr, MEMORY_BASIC_INFOR
++ 
++     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
++     view = get_memory_region_size( base, &alloc_base, &alloc_end, &fake_reserved );
+++#ifdef __PROSPERO__
+++    /* Wine patch 1260 (PW_PS5_VIRTUAL_LIMIT=1): a free region ends at the reported top and none
+++     * lies above it; the GPU driver's region, which no Windows memory may take, is reserved */
+++    if (!view && !fake_reserved && ps5_report_top)
+++    {
+++        UINT64 start = (UINT_PTR)alloc_base, end = (UINT_PTR)alloc_end;
+++        int state = pw_wine_vm_reported_region( (UINT_PTR)base, &start, &end,
+++                                                (UINT_PTR)min( ps5_report_top, (char *)user_space_limit ),
+++                                                (UINT_PTR)ps5_gpu_low, (UINT_PTR)ps5_gpu_high );
+++
+++        if (state < 0)
+++        {
+++            server_leave_uninterrupted_section( &virtual_mutex, &sigset );
+++            return STATUS_INVALID_PARAMETER;
+++        }
+++        alloc_base = (char *)(UINT_PTR)start;
+++        alloc_end = (char *)(UINT_PTR)end;
+++        fake_reserved = state;
+++    }
+++#endif
++ 
++     /* Fill the info structure */
++ 
+diff --git a/wine/ps5/memory/pw_wine_vm.h b/wine/ps5/memory/pw_wine_vm.h
+index 5d9e644..7524da3 100644
+--- a/wine/ps5/memory/pw_wine_vm.h
++++ b/wine/ps5/memory/pw_wine_vm.h
+@@ -23,9 +23,15 @@
+  *             PS5_Vulkan driver/ps5vk_private.h PS5VK_DEVICE_MEMORY_REGION,
+  *             PS5_Mesa winsys/ps5/radv_ps5_platform.c RADV_PS5_REGION_BASE)
+  *             kept out of Wine's free ranges (MihawkOS 2461).
++ *  1260       (0.2.0-ps5steam.37) with PW_PS5_VIRTUAL_LIMIT=1 (off by
++ *             default; the app sets it per game), the address space reported
++ *             to Windows ends where the title can map (below 1 TiB, not
++ *             128 TiB): SystemBasicInformation (GetSystemInfo,
++ *             GlobalMemoryStatusEx) and VirtualQuery's free regions, the GPU
++ *             driver's region reported reserved. Death Stranding (Decima).
+  *
+- * The rules were written here from those patches' descriptions (MihawkOS's
+- * own header is GPL-3.0-or-later and is not copied).
++ * The rules of 1089-1094 were written here from those patches' descriptions
++ * (MihawkOS's own header is GPL-3.0-or-later and is not copied).
+  */
+ #include <stddef.h>
+ #include <stdint.h>
+@@ -193,4 +199,46 @@ static inline uint64_t pw_wine_vm_top_fit(uint64_t base, uint64_t end, uint64_t
+     return end - size;
+ }
+ 
++/* ---- 1260: the address space reported to Windows (PW_PS5_VIRTUAL_LIMIT=1) -- */
++
++/* Where the console's kernel stops granting the title's mappings: EINVAL from
++ * here up, as MihawkOS observed (its patch 2430, its guest address-space probe),
++ * though Wine measures its host limit higher (0xffffff0000). Not measured by this
++ * project yet; reporting less than there is costs a program nothing. */
++#define PW_WINE_VM_KERNEL_TOP 0xfc00000000ull
++
++/* The top of the user address space reported (HighestUserAddress + 1) when on:
++ * the lowest of Wine's user limit (128 TiB, a Windows 8.1+ program's), its host
++ * limit, above which map_view refuses every fixed base, and
++ * PW_WINE_VM_KERNEL_TOP. user as before when off or the host limit is unknown (0). */
++static inline uint64_t pw_wine_vm_reported_limit(int on, uint64_t user, uint64_t host)
++{
++    uint64_t top = host < PW_WINE_VM_KERNEL_TOP ? host : PW_WINE_VM_KERNEL_TOP;
++
++    return on && host && top < user ? top : user;
++}
++
++/* What VirtualQuery reports, when on, for a free address base in the free run
++ * [*start, *end) between views: -1 when base lies at or above the reported limit
++ * (no room there: the query is refused, as Windows refuses one above
++ * HighestUserAddress); 1 when base lies in the GPU driver's region [lo, hi), the
++ * run narrowed to it (reserved: no Windows memory may lie there); 0 free, the run
++ * cut at the limit and at the region. hi <= lo: no region (PW_PS5_GPU_REGION=0). */
++static inline int pw_wine_vm_reported_region(uint64_t base, uint64_t *start, uint64_t *end, uint64_t limit,
++                                             uint64_t lo, uint64_t hi)
++{
++    if (base >= limit) return -1;
++    if (*end > limit) *end = limit;
++    if (hi <= lo) return 0;
++    if (base >= lo && base < hi)
++    {
++        if (*start < lo) *start = lo;
++        if (*end > hi) *end = hi;
++        return 1;
++    }
++    if (base < lo && *end > lo) *end = lo;
++    else if (base >= hi && *start < hi) *start = hi;
++    return 0;
++}
++
+ #endif
+-- 
+2.55.0
+

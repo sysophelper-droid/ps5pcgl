@@ -413,7 +413,20 @@ def release_mode(name):
     return 0o755 if name.endswith((".bin", ".elf", ".prx", ".sprx")) else 0o644
 
 
-def release_zip(prerelease=False):
+RUNTIME_ASSET_CHECK = ROOT / "scripts" / "release_check_runtime_assets.py"
+
+
+def runtime_asset_check():
+    """Release gate (docs/RELEASE.md): the runtime and prefix template assets the app pins (src/runtime_pin_data.h) must be
+    downloadable from GitHub byte for byte - scripts/release_check_runtime_assets.py, exit 0 only then. Anything else stops
+    the release before the build (an app pinning a runtime nobody can download would fail on every console)."""
+    result = subprocess.run([sys.executable, str(RUNTIME_ASSET_CHECK)])
+    if result.returncode != 0:
+        raise SystemExit(f"Zasoby runtime'u niedostepne lub inne niz przypiete (release_check_runtime_assets.py kod "
+                         f"{result.returncode}): najpierw wydanie runtime-<wersja> na GitHubie, potem wydanie aplikacji")
+
+
+def release_zip(prerelease=False, skip_runtime_asset_check=False):
     """Public release (docs/RELEASE.md): a build without this computer's addresses, packed as PPSA99587-<version>.zip
     (prerelease: PPSA99587-<version>-test.zip, a name the catalogue bot never matches, docs/VERSIONING.md §4)
     with the PPSA99587/ folder at the top (prosperostore.net), plus its SHA-256 line (of the zip).
@@ -421,6 +434,8 @@ def release_zip(prerelease=False):
     host PPSA99587/pw.bin (/app0/pw.bin): the runtime downloaded by the app does not have it (docs/NIGHT_PLAN_2026-12-13.md
     decisions); it comes from dist/release/runtime-<PS5PCGL_PRIVATE_RUNTIME_VERSION>/pw.bin, checked against release.json."""
     import zipfile
+    # the runtime assets first (docs/RELEASE.md): --skip-runtime-asset-check only for tests, never for a published release
+    if not skip_runtime_asset_check: runtime_asset_check()
     host = release_host()   # before the build: a missing, linked or different pw.bin stops here (its checked bytes)
     repo_metadata_check()   # the repository's param.json shows this VERSION's contentVersion
     source = ps5.DIST / TITLE
@@ -912,6 +927,9 @@ def main():
                              "podpisane przez LibProsperoPkg z surowych ELF (docs/PACKAGING.md §6)")
     parser.add_argument("--prerelease", action="store_true",
                         help="release: zip PPSA99587-X.Y.Z-test.zip dla wydania testowego (prerelease; docs/VERSIONING.md §4)")
+    parser.add_argument("--skip-runtime-asset-check", action="store_true",
+                        help="release: bez sprawdzenia zasobow runtime'u na GitHubie (scripts/release_check_runtime_assets.py) - "
+                             "tylko do testow, nigdy dla publikowanego wydania (docs/RELEASE.md)")
     parser.add_argument("--diagnostic", action="store_true", help="pkg: pakiet z --log-host (tylko dla konsoli autora)")
     args = parser.parse_args()
     if not 1 <= args.timeout <= 300: parser.error("Timeout musi byc w zakresie 1–300 s.")
@@ -932,7 +950,7 @@ def main():
         build(args.log_host, args.seconds, args.performance_probe, args.gpu, args.gpu_probe, loadexec_probe=args.loadexec_probe)
         return
     if args.action == "release":
-        release_zip(prerelease=args.prerelease)
+        release_zip(prerelease=args.prerelease, skip_runtime_asset_check=args.skip_runtime_asset_check)
         return
     if args.action == "pkg":
         # Distribution package (docs/PACKAGING.md): without a log host (no UDP diagnostics to this Mac); a --diagnostic

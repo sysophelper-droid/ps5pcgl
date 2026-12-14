@@ -643,8 +643,9 @@ static void runtime19_spec(uint32_t appid,uint32_t caps,const GameProfile *p,Run
         }
         for(unsigned i=0;i<RUNTIME_GUARD_TEXTS;++i) title_text(s->guard_text[i],RUNTIME_GUARD_TEXT,guard_keys[i]);
     }
-    /* M3: "Nakładka w grze" - automatic = on where the title can draw it (DXVK, Direct3D 8-11). */
-    if((caps&RUNTIME_CAP_OVERLAY)&&(p->overlay==GAME_OVERLAY_ON||(p->overlay==GAME_OVERLAY_AUTO&&s->graphics==RUNTIME_GFX_DXVK))) {
+    /* M3: "Nakładka w grze" - automatic = on where the title can draw it: DXVK (Direct3D 8-11) on every runtime with the menu;
+     * from runtime .37 (capability hud, which arrived with fork 0110's menu on VideoOut's cursor) every API. Off stays off. */
+    if((caps&RUNTIME_CAP_OVERLAY)&&(p->overlay==GAME_OVERLAY_ON||(p->overlay==GAME_OVERLAY_AUTO&&(s->graphics==RUNTIME_GFX_DXVK||(caps&RUNTIME_CAP_HUD))))) {
         s->overlay=1;r->menu=1;
         for(unsigned i=0;i<RUNTIME_OVERLAY_TEXTS;++i) title_text(s->overlay_text[i],RUNTIME_OVERLAY_TEXT,overlay_keys[i]);
     }
@@ -697,7 +698,8 @@ static int watcom_image(const PeImage *m){return m->arch==32&&(pe_section_by_nam
  * and prospero-win-profiles 2db551b (mpereiraesaa, MIT: profiles/gtaiv.profile, blackmesa.profile, gta-san-andreas.profile and
  * their recipes/<name>.yml) - data and ideas, the code is ours. A recipe matches the start file's name (any case), a file beside
  * it, or a Steam app id. RECIPE_* bits say what a launch took (diagnostic DIAG_RECIPE: bits, never names). */
-enum {RECIPE_GRAPHICS=1,RECIPE_MEMORY=2,RECIPE_DXVK=4,RECIPE_ARGUMENTS=8,RECIPE_WINDOWS=16,RECIPE_FILE=32,RECIPE_KEYS=64,RECIPE_WINED3D=128,RECIPE_VIEW=256};
+enum {RECIPE_GRAPHICS=1,RECIPE_MEMORY=2,RECIPE_DXVK=4,RECIPE_ARGUMENTS=8,RECIPE_WINDOWS=16,RECIPE_FILE=32,RECIPE_KEYS=64,RECIPE_WINED3D=128,RECIPE_VIEW=256,
+      RECIPE_ENV=512};
 enum {RECIPE_KEYS_NONE,RECIPE_KEYS_PES6};
 #define GAME_DXVK_MEMORY_MIB 4096u    /* DXGI device memory of a DXVK game (PC5 2.1.2): games sized textures to 8 GiB otherwise */
 #define GAME_DXVK_MEMORY_MIN 2048u
@@ -720,6 +722,7 @@ typedef struct {
                                * wine_d3d_config only, never over the player's graphics; a recipe whose graphics is RUNTIME_GFX_WINED3D
                                * is skipped as a whole without it (the game stays as it was on .22). */
     uint8_t view_desktop;     /* 1.2.9: "Widok: Cały pulpit Wine" while the profile says "Okno gry" (the default) */
+    const char *env;          /* 1.4.3: one env line "NAME=value" unless the profile names NAME (an older runtime ignores it), NULL: none */
 } GameRecipe;
 static const GameRecipe recipes[]={
     /* Grand Theft Auto IV: The Complete Edition (prospero-win-profiles gtaiv: ~55 fps in the city at 1080p; PC5 known_games):
@@ -727,36 +730,40 @@ static const GameRecipe recipes[]={
      * the game reads from commandline.txt in its folder (the video memory it assumes, settings unlocked, the desktop's size),
      * and DXVK's weak render target flush hint (DXVK 2.6.2-prospero2+), which played more smoothly. */
     {0,"GTAIV.exe",NULL,0,0,"d3d9.weakRenderTargetFlushHint = True",NULL,NULL,"commandline.txt",
-     "-availablevidmem 1536\n-nomemrestrict\n-norestrictions\n-width {width}\n-height {height}\n-refreshrate 60\n-fullscreen\n",0,NULL,0},
+     "-availablevidmem 1536\n-nomemrestrict\n-norestrictions\n-width {width}\n-height {height}\n-refreshrate 60\n-fullscreen\n",0,NULL,0,NULL},
     /* Grand Theft Auto: San Andreas (prospero-win-profiles gta-san-andreas): Proper Shaders' sky readback from the previous
      * frame, padded vertex shader outputs and four compiler threads took most of the hitching away. */
-    {0,"gta_sa.exe",NULL,0,0,"d3d9.asyncSmallReadback = True\nd3d9.padVsOutputs = True\ndxvk.numCompilerThreads = 4",NULL,NULL,NULL,NULL,0,NULL,0},
-    {0,"gta-sa.exe",NULL,0,0,"d3d9.asyncSmallReadback = True\nd3d9.padVsOutputs = True\ndxvk.numCompilerThreads = 4",NULL,NULL,NULL,NULL,0,NULL,0},
+    {0,"gta_sa.exe",NULL,0,0,"d3d9.asyncSmallReadback = True\nd3d9.padVsOutputs = True\ndxvk.numCompilerThreads = 4",NULL,NULL,NULL,NULL,0,NULL,0,NULL},
+    {0,"gta-sa.exe",NULL,0,0,"d3d9.asyncSmallReadback = True\nd3d9.padVsOutputs = True\ndxvk.numCompilerThreads = 4",NULL,NULL,NULL,NULL,0,NULL,0,NULL},
     /* Black Mesa (prospero-win-profiles blackmesa, Steam 362890): the 2020 menu is a Qt scene shared with the game as a
      * Direct3D texture, which DXVK cannot create without VK_KHR_external_memory_win32 - only its background shows;
      * -oldgameui is the engine's classic menu with the same entries. */
-    {362890,"bms.exe",NULL,0,0,NULL,"-oldgameui",NULL,NULL,NULL,0,NULL,0},
+    {362890,"bms.exe",NULL,0,0,NULL,"-oldgameui",NULL,NULL,NULL,0,NULL,0,NULL},
     /* Splinter Cell: Conviction (PC5 program_versions): its system check refuses Windows 10 ("Operating System not supported"). */
-    {0,"Conviction_game.exe",NULL,0,0,NULL,NULL,"win7",NULL,NULL,0,NULL,0},
+    {0,"Conviction_game.exe",NULL,0,0,NULL,NULL,"win7",NULL,NULL,0,NULL,0,NULL},
     /* Pro Evolution Soccer 6 and its settings.exe (PC5 installer_keys): "not properly installed" without its installer's keys. */
-    {0,NULL,"PES6.exe",0,0,NULL,NULL,NULL,NULL,NULL,RECIPE_KEYS_PES6,NULL,0},
+    {0,NULL,"PES6.exe",0,0,NULL,NULL,NULL,NULL,NULL,RECIPE_KEYS_PES6,NULL,0,NULL},
     /* Gears of War: E-Day (PC5 recipes #150): plays with 6 GB of video memory; 4 GB runs out. */
-    {0,"GoWEDay-Steam.exe",NULL,0,6144,NULL,NULL,NULL,NULL,NULL,0,NULL,0},
+    {0,"GoWEDay-Steam.exe",NULL,0,6144,NULL,NULL,NULL,NULL,NULL,0,NULL,0,NULL},
     /* Heroes of Might and Magic IV (PC5 recipes #255 "wine_2d"): DirectDraw and GDI on one window; only Wine's 2D path shows both -
      * GDI and, with wine_d3d_config (.23), wined3d's DirectDraw in 2D only (renderer=no3d): no flicker between the two pictures. */
-    {0,"HEROES4.EXE",NULL,RUNTIME_GFX_GDI,0,NULL,NULL,NULL,NULL,NULL,0,"no3d",0},
+    {0,"HEROES4.EXE",NULL,RUNTIME_GFX_GDI,0,NULL,NULL,NULL,NULL,NULL,0,"no3d",0,NULL},
     /* STRETCHER.MEN (PC5 recipes #131): its Direct3D 12 path does not start on the console; Direct3D 11 plays. */
-    {0,"stretchermen.exe",NULL,0,0,NULL,"-dx11",NULL,NULL,NULL,0,NULL,0},
+    {0,"stretchermen.exe",NULL,0,0,NULL,"-dx11",NULL,NULL,NULL,0,NULL,0,NULL},
     /* Night 2026-11-16/17 (PEERS 24 rest, B27; PC5 v2.3.13 recipes "wine_vulkan", issue #120/#162), with wine_d3d_config only:
      * Resident Evil 3 with the Seamless HD mod (its bio3hd.asi beside the program): Wine's own Direct3D 9 on Vulkan, not DXVK - the
      * mod's HD backgrounds and full-size menu need wined3d (layout fix: our Wine 1005); Baldur's Gate II (original release,
      * BGMain.exe; DirectDraw): wined3d draws with Vulkan instead of OpenGL through Zink. 32-bit: VideoMemorySize=2048 as well. */
-    {0,NULL,"bio3hd.asi",RUNTIME_GFX_WINED3D,0,NULL,NULL,NULL,NULL,NULL,0,"vulkan",0},
-    {0,"BGMain.exe",NULL,0,0,NULL,NULL,NULL,NULL,NULL,0,"vulkan",0},
+    {0,NULL,"bio3hd.asi",RUNTIME_GFX_WINED3D,0,NULL,NULL,NULL,NULL,NULL,0,"vulkan",0,NULL},
+    {0,"BGMain.exe",NULL,0,0,NULL,NULL,NULL,NULL,NULL,0,"vulkan",0,NULL},
     /* Call of Juarez (2006; Chrome Engine 3, GOG 1.2.9 trial): its Java front window is the last GDI frame before DXVK takes the
      * screen, so "Okno gry" keeps that small top-left box as the shown view and the PS5 driver stops the pointer there - the
      * cursor stays in a corner and mouse look stops at its edge (Wine 0430/0670). The whole Wine desktop is the game's 1920x1080. */
-    {0,"CoJ.exe","ChromeEngine3.dll",0,0,NULL,NULL,NULL,NULL,NULL,0,NULL,1},
+    {0,"CoJ.exe","ChromeEngine3.dll",0,0,NULL,NULL,NULL,NULL,NULL,0,NULL,1,NULL},
+    /* Death Stranding (Decima; 1.4.3, Wine 1260, docs/RUNTIME_37.md): it reserves at a fixed ~7 TiB, past what the title can
+     * map, right after asking how much address space there is - the report then ends where the title can map
+     * (PW_PS5_VIRTUAL_LIMIT=1, opt-in). Keyed by the start file the Epic build runs; a generic name (ds.exe) is not matched. */
+    {0,"DeathStranding.exe",NULL,0,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,"PW_PS5_VIRTUAL_LIMIT=1"},
 };
 #define RECIPE_COUNT (sizeof(recipes)/sizeof(recipes[0]))
 /* The recipe of a game: install-relative start file (the profile's executable), its folder in game (absolute). NULL: none. */
@@ -1177,6 +1184,13 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
      * guarded ones and answers STATUS_COMMITMENT_LIMIT where V8 expects it - OMORI and NW.js; off for every other game). */
     if((nwjs||cef)&&(caps&RUNTIME_CAP_CHROMIUM_MEMORY)&&s->env_count<RUNTIME_ENV_MAX&&!env_named(s,"PW_CHROMIUM_MEMORY="))
         copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,"PW_CHROMIUM_MEMORY=1");
+    /* A recipe's env line (1.4.3: Death Stranding's PW_PS5_VIRTUAL_LIMIT=1) after the profile's: a name the profile has stays the
+     * player's (PW_PS5_VIRTUAL_LIMIT=0 there turns it off). */
+    if(recipe&&recipe->env&&s->env_count<RUNTIME_ENV_MAX) {
+        const char *eq=strchr(recipe->env,'=');char name[64];size_t k=eq?(size_t)(eq-recipe->env)+1:0;
+        if(k>1&&k<sizeof(name)){memcpy(name,recipe->env,k);name[k]=0;
+            if(!env_named(s,name)){copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,recipe->env);took|=RECIPE_ENV;}}
+    }
     /* B27: wined3d's settings (WINE_D3D_CONFIG, runtime .23 wine_d3d_config): the renderer of the mode or recipe and, for a 32-bit
      * program, 2048 MiB of video memory (PC5's rule: an older game's check misreads the console's 8 GiB in 32 bits). The profile's
      * own WINE_D3D_CONFIG wins. One line; VKD3D's line never comes with wined3d. */

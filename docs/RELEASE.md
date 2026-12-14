@@ -94,3 +94,10 @@ publikacją wydania runtime'u albo aplikacji z nowym przypięciem:
    i szablonu z lokalnego wydania, kontrola stanu, przygotowanie prefiksu z szablonu jak przy starcie gry) oraz na konsoli:
    folder szablonu odsunięty (albo konsola bez wgrania z Maca) → „Graj” → pobranie → gra startuje.
 4. Po publikacji: lista zasobów wydania na GitHubie zgodna z punktem 1 (`gh release view runtime-<wersja>`).
+5. **Obowiązkowo przed publikacją wydania aplikacji** (od 1.4.3, przegląd runtime'u `.37`): oba przypięte zasoby pobrane
+   z ich adresów na GitHubie i porównane z `src/runtime_pin_data.h` — `python3 scripts/release_check_runtime_assets.py`
+   (HTTPS, bez tokenu; rozmiar i SHA-256 zipu runtime'u i zipu szablonu). Kod wyjścia 1 = wydanie runtime'u niewysłane albo
+   inne niż przypięcie: aplikacji nie publikować (pakiet aplikacji i testy hosta tego nie wykryją — biorą pliki lokalne).
+   **Automatycznie** (przegląd 2 `.37`): `scripts/native_app.py release` (stabilne i `--prerelease`) uruchamia ten skrypt
+   przed budowaniem i bez kodu 0 nie tworzy zipu wydania. `--skip-runtime-asset-check` pomija to sprawdzenie — tylko do
+   testów, nigdy dla publikowanego wydania.

@@ -3,7 +3,7 @@
 [English version](en/PERF_OVERLAY.md)
 
 Stan: 2026-12-13, wersja aplikacji 1.4.2 (zadanie T4). Runtime: [RUNTIME_37.md](RUNTIME_37.md) (kontrakt §0), odbiór:
-[PERF_OVERLAY_VERIFICATION.md](PERF_OVERLAY_VERIFICATION.md). Rozpoznanie: `docs/research/INGAME_OVERLAY.md` §1.2–1.3, §2.1, §4.4
+`PERF_OVERLAY_VERIFICATION.md` (niepublikowane). Rozpoznanie: `docs/research/INGAME_OVERLAY.md` §1.2–1.3, §2.1, §4.4
 (wariant A — kursor 1 VideoOut, jak HUD PC5).
 
 ## 1. Co widzi gracz
@@ -38,7 +38,7 @@ Obraz 64×64 ARGB (siedem wierszy po dziesięć znaków czcionki 5×7, wielkie l
 
 Czego **nie ma** na PS5 jako liczby: zegarów CPU/GPU i obciążenia GPU gry GDI — nie pokazujemy ich wcale albo jako „—”.
 Temperatury pochodzą z tych samych wywołań, których używa PC5 (`title/pc5_game_ps5.c`); na FW 13.60 wymagają próby na konsoli
-(lista prób w [PERF_OVERLAY_VERIFICATION.md](PERF_OVERLAY_VERIFICATION.md)).
+(lista prób w `PERF_OVERLAY_VERIFICATION.md` (niepublikowane)).
 
 ## 3. Jak to działa (runtime)
 

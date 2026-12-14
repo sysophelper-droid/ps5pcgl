@@ -39,8 +39,8 @@ frame's fence and its submit, so the drain waits for that as well.
 Written for PS5 PC Game Launcher as RADV patch 0016 (MIT, as Mesa).
 ---
  src/vulkan/wsi/wsi_common_videoout.c       |  73 +++++++++-
- src/vulkan/wsi/wsi_common_videoout_limit.h | 150 +++++++++++++++++++++
- 2 files changed, 220 insertions(+), 3 deletions(-)
+ src/vulkan/wsi/wsi_common_videoout_limit.h | 160 +++++++++++++++++++++
+ 2 files changed, 230 insertions(+), 3 deletions(-)
  create mode 100644 src/vulkan/wsi/wsi_common_videoout_limit.h
 
 diff --git a/src/vulkan/wsi/wsi_common_videoout.c b/src/vulkan/wsi/wsi_common_videoout.c
@@ -166,10 +166,10 @@ index b239715..fbfec10 100644
  {
 diff --git a/src/vulkan/wsi/wsi_common_videoout_limit.h b/src/vulkan/wsi/wsi_common_videoout_limit.h
 new file mode 100644
-index 0000000..f54f31b
+index 0000000..608fe6d
 --- /dev/null
 +++ b/src/vulkan/wsi/wsi_common_videoout_limit.h
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,160 @@
 +/*
 + * Copyright © 2026 sysophelper
 + *
@@ -194,6 +194,14 @@ index 0000000..f54f31b
 + * whose frame came after its vblank goes at once; it shows on the vblank
 + * after the last one waited for plus whole periods, and the next flip is due
 + * N periods after that one, so the interval holds on start and after a stall.
++ * A vblank wait returns a little after its vblank (the wake-up delay), so
++ * that phase is taken an eighth of a period before the wait returned: a late
++ * flip submitted right after a real vblank, before the time a wait would
++ * have returned, still counts from that vblank (it counted from the one
++ * before, and the next flip came a vblank early). The wake-up delay must stay
++ * under an eighth of a period (1 ms at 119.88 Hz); a late flip in the last
++ * eighth before a vblank counts from that vblank, so its next one is at worst
++ * a vblank later, never earlier.
 + * Any other rate (40 at 59.94 Hz) is paced by the clock alone: one flip each
 + * 1/fps seconds. A rate of the refresh or more limits nothing (FIFO already
 + * flips once a vblank), nor does 0, an unset variable or a malformed one.
@@ -302,7 +310,7 @@ index 0000000..f54f31b
 +   }
 +   /* Submitted right after vblank V: it shows at V + 1 period, the next is due at V + 1 + N periods, so it waits for
 +    * vblank V + N, from half a period before it. Submitted at once, V is the last vblank before now by the phase of
-+    * the last one waited for; with none yet (a failed wait), the phase is not known: N - 1 periods from now lie
++    * the last one waited for (less the wake-up delay); with none yet (a failed wait), the phase is not known: N - 1 periods from now lie
 +    * between vblanks V + N - 1 and V + N whatever it is. */
 +   uint64_t base = 0;
 +   if (vblank_ns) {
@@ -312,8 +320,10 @@ index 0000000..f54f31b
 +   } else {
 +      if (limit->next_ns)
 +         limit->late++;
-+      if (limit->vblank_ns && now_ns >= limit->vblank_ns)
-+         base = limit->vblank_ns + (now_ns - limit->vblank_ns) / limit->period_ns * limit->period_ns;
++      /* the phase of the vblank itself: an eighth of a period before its wait returned (the wake-up delay) */
++      const uint64_t phase = limit->vblank_ns > limit->period_ns / 8 ? limit->vblank_ns - limit->period_ns / 8 : 0;
++      if (phase && now_ns >= phase)
++         base = phase + (now_ns - phase) / limit->period_ns * limit->period_ns;
 +   }
 +   limit->next_ns = base ? base + limit->vblanks * limit->period_ns - limit->period_ns / 2
 +                         : now_ns + (limit->vblanks - 1) * limit->period_ns;

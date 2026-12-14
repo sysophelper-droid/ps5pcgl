@@ -1,0 +1,754 @@
+From 218102cfc339afbc62f5dfb80031c619e660f3f7 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 14 Dec 2026 02:24:52 +0100
+Subject: [PATCH] ps5pcgl: the in-game menu on VideoOut's cursor where DXVK's
+ HUD does not draw it
+
+---
+ native/pw_overlay.c      | 137 ++++++++++++++++++++++++++++++++++++--
+ native/pw_overlay.h      |  30 +++++++++
+ native/pw_perf_hud.c     |  34 +++++++++-
+ native/pw_perf_hud.h     |   5 ++
+ native/wine64_main.c     | 126 ++++++++++++++++++++++++++++++-----
+ tests/test_pw_overlay.c  | 139 +++++++++++++++++++++++++++++++++++++++
+ tests/test_pw_perf_hud.c |  21 ++++++
+ 7 files changed, 469 insertions(+), 23 deletions(-)
+
+diff --git a/native/pw_overlay.c b/native/pw_overlay.c
+index c2ef140..e118e3b 100644
+--- a/native/pw_overlay.c
++++ b/native/pw_overlay.c
+@@ -180,6 +180,16 @@ static void go_main(PwOverlay *o, int entry)
+     o->cursor = (uint8_t)entry;
+ }
+ 
++/* What a confirming press acts on: the page, its entry, the keyboard's key and Shift. */
++static uint32_t selection(const PwOverlay *o)
++{
++    const uint32_t keys = o->page == PW_OVERLAY_PAGE_KEYBOARD ?
++                          (uint32_t)o->row << 12 | (uint32_t)o->column << 4 | (o->shift & 0xfu) : 0u;
++    return (uint32_t)o->page << 28 | (uint32_t)o->cursor << 20 | keys;
++}
++enum { CONFIRMS = PW_OVERLAY_CROSS | PW_OVERLAY_SQUARE | PW_OVERLAY_TRIANGLE | PW_OVERLAY_R1,
++       MOVES = PW_OVERLAY_UP | PW_OVERLAY_DOWN | PW_OVERLAY_LEFT | PW_OVERLAY_RIGHT };
++
+ static int step(int value, int delta, int count)
+ {
+     return count <= 0 ? 0 : ((value + delta) % count + count) % count;
+@@ -292,19 +302,27 @@ int pw_overlay_tick(PwOverlay *o, uint32_t held, uint32_t pressed, uint32_t rele
+             if (o->open) o->open = 0, view->action = PW_OVERLAY_ACTION_CLOSED;
+             else if (drawable) {
+                 o->open = 1, o->opens++;
+-                go_main(o, PW_OVERLAY_ENTRY_EXIT);
++                /* on the cursor: shown only once drawn, so never Exit under a first press (.37 review) */
++                go_main(o, o->cursor_path ? PW_OVERLAY_ENTRY_CLOSE : PW_OVERLAY_ENTRY_EXIT);
++                o->unseen = o->cursor_path, o->draw_failures = 0;
+                 view->action = PW_OVERLAY_ACTION_OPENED;
+             } else o->unavailable++, view->action = PW_OVERLAY_ACTION_UNAVAILABLE;
+         }
+         o->combo_down = o->combo_spent = 0;
+         o->combo_ticks = 0;
+     }
+-    if (o->open && !toggled && !combo) navigate(o, pressed & ~PW_OVERLAY_COMBO, view);
+-    /* What the game sees: hidden while the menu is open, the combination
+-     * while both are down, and whatever was hidden until it is let go. */
++    if (o->open && !toggled && !combo && !o->unseen) {
++        uint32_t acts = pressed & ~PW_OVERLAY_COMBO;
++        if (o->cursor_path && (acts & CONFIRMS) && ((acts & MOVES) || selection(o) != o->shown))
++            acts &= ~CONFIRMS, o->refused++;   /* a selection the picture does not show is not acted on */
++        navigate(o, acts, view);
++    }
++    /* What the game sees: hidden while the menu is open (on the cursor: once
++     * drawn), the combination while both are down, and whatever was hidden
++     * until it is let go. */
+     o->withheld &= held;
+     if (combo) o->withheld |= held & PW_OVERLAY_COMBO;
+-    if (o->open || toggled || view->action) o->withheld |= held;
++    if ((o->open && !o->unseen) || toggled || view->action) o->withheld |= held;
+     visible = held & ~o->withheld;
+     /* a press and its release within one read, of a button not hidden */
+     taps = pressed & released & ~held & ~o->withheld & ~o->game_held;
+@@ -312,11 +330,35 @@ int pw_overlay_tick(PwOverlay *o, uint32_t held, uint32_t pressed, uint32_t rele
+     view->held = visible;
+     view->pressed = (visible & ~o->game_held) | taps;
+     view->released = (o->game_held & ~visible) | taps;
+-    view->neutral = o->open;
++    view->neutral = o->open && !o->unseen;
+     o->game_held = visible;
+     return o->open;
+ }
+ 
++void pw_overlay_cursor_path(PwOverlay *o, int on)
++{
++    if (!o) return;
++    /* review 2: a menu open on DXVK's HUD that moves to the cursor is unseen again until its first cursor draw */
++    if (on && !o->cursor_path && o->open) o->unseen = 1, o->draw_failures = 0;
++    o->cursor_path = on != 0;
++    if (!on) o->unseen = 0, o->draw_failures = 0;   /* DXVK's HUD draws it */
++}
++
++void pw_overlay_cursor_drawn(PwOverlay *o)
++{
++    if (!o || !o->open) return;
++    o->unseen = 0, o->draw_failures = 0, o->shown = selection(o);
++}
++
++int pw_overlay_cursor_failed(PwOverlay *o, unsigned limit)
++{
++    if (!o || !o->open) return 0;
++    if (o->draw_failures < UINT8_MAX) o->draw_failures++;
++    if (o->draw_failures < limit) return 0;
++    o->open = 0, o->unseen = 0, o->draw_failures = 0, o->draw_closes++;
++    return 1;
++}
++
+ /* --- the snapshot ------------------------------------------------------------ */
+ static void line(struct pw_title_menu *m, const char *text)
+ {
+@@ -432,3 +474,86 @@ void pw_overlay_snapshot(const PwOverlay *o, struct pw_title_menu *m)
+     }
+     }
+ }
++
++/* --- the cursor's lines (0.2.0-ps5steam.37) ----------------------------------- */
++static void cursor_line(PwOverlayCursor *c, unsigned at, const char *text)
++{
++    if (at < PW_OVERLAY_CURSOR_LINES) snprintf(c->line[at], sizeof(c->line[at]), "%s", text);
++}
++
++static void cursor_mib(char *out, size_t size, const char *label, uint32_t mib)
++{
++    if (mib == PW_OVERLAY_UNKNOWN) snprintf(out, size, "%-5s-", label);
++    else if (mib >= 10240u) snprintf(out, size, "%-5s%uG", label, (unsigned)(mib / 1024u));
++    else snprintf(out, size, "%-5s%u.%uG", label, (unsigned)(mib / 1024u), (unsigned)(mib % 1024u * 10u / 1024u));
++}
++
++void pw_overlay_cursor(const PwOverlay *o, PwOverlayCursor *c)
++{
++    static const char *const modes[PW_OVERLAY_MODES] = { "XINPUT", "MIXED", "KEYS", "DS5", "DS4" };
++    char text[PW_OVERLAY_CURSOR_COLUMNS * 4];
++    if (!c) return;
++    memset(c, 0, sizeof(*c));
++    c->mark_line = -1;
++    if (!o || !o->open) return;
++    c->mark_column = 0, c->mark_width = PW_OVERLAY_CURSOR_COLUMNS;
++    switch (o->page) {
++    case PW_OVERLAY_PAGE_MAIN:
++        cursor_line(c, 0, "MENU");
++        cursor_line(c, 1, "EXIT GAME");
++        cursor_line(c, 2, "STATS");
++        snprintf(text, sizeof(text), "PAD:%s", modes[o->mode < PW_OVERLAY_MODES ? o->mode : 0]);
++        cursor_line(c, 3, text);
++        cursor_line(c, 4, o->mouse ? "MOUSE:ON" : "MOUSE:OFF");
++        cursor_line(c, 5, "KEYBOARD");
++        cursor_line(c, 6, "CLOSE");
++        c->mark_line = (int8_t)(1 + (o->cursor < PW_OVERLAY_ENTRIES ? o->cursor : 0));
++        return;
++    case PW_OVERLAY_PAGE_STATS: {
++        const PwOverlayStats *s = &o->stats;
++        cursor_line(c, 0, "STATS");
++        if (s->fps_x10 == PW_OVERLAY_UNKNOWN) snprintf(text, sizeof(text), "FPS  -");
++        else snprintf(text, sizeof(text), "FPS  %u.%u", (unsigned)(s->fps_x10 / 10 % 100000u), (unsigned)(s->fps_x10 % 10));
++        cursor_line(c, 1, text);
++        if (s->frame_us == PW_OVERLAY_UNKNOWN) snprintf(text, sizeof(text), "MS   -");
++        else snprintf(text, sizeof(text), "MS   %u.%u", (unsigned)(s->frame_us / 1000 % 10000u), (unsigned)(s->frame_us % 1000 / 100));
++        cursor_line(c, 2, text);
++        if (s->gpu_percent == PW_OVERLAY_UNKNOWN) snprintf(text, sizeof(text), "GPU  -");
++        else snprintf(text, sizeof(text), "GPU  %u%%", (unsigned)(s->gpu_percent > 100 ? 100 : s->gpu_percent));
++        cursor_line(c, 3, text);
++        cursor_mib(text, sizeof(text), "MEM", s->memory_mib);
++        cursor_line(c, 4, text);
++        cursor_mib(text, sizeof(text), "FREE", s->free_mib);
++        cursor_line(c, 5, text);
++        cursor_line(c, 6, "BACK");
++        c->mark_line = 6;
++        return;
++    }
++    case PW_OVERLAY_PAGE_CONTROLLER: {
++        uint8_t list[4];
++        unsigned n = controller_lines(o, list), at = 1;
++        cursor_line(c, 0, "PAD");
++        for (unsigned i = 0; i < n && at < PW_OVERLAY_CURSOR_LINES - 1; i++, at++) {
++            snprintf(text, sizeof(text), "%c%s", list[i] == o->mode ? '*' : ' ', modes[list[i]]);
++            cursor_line(c, at, text);
++        }
++        if (!n) cursor_line(c, at++, "LOCKED");
++        cursor_line(c, at, "BACK");
++        c->mark_line = (int8_t)(n ? 1 + (o->cursor <= n ? o->cursor : n) : at);
++        return;
++    }
++    default: {   /* the keyboard: what was typed (its end), the four rows of keys, then Shift Space Backspace Enter */
++        static const uint8_t special_at[SPECIALS][2] = { { 0, 1 }, { 2, 2 }, { 5, 2 }, { 8, 2 } };
++        const size_t n = strlen(o->typed), keep = PW_OVERLAY_CURSOR_COLUMNS - 1;
++        /* the text cursor: '^' while Shift waits for the next letter, else '_' */
++        snprintf(text, sizeof(text), "%s%c", o->typed + (n > keep ? n - keep : 0), o->shift ? '^' : '_');
++        cursor_line(c, 0, text);
++        for (unsigned r = 0; r < PW_OVERLAY_KEY_ROWS - 1; r++) cursor_line(c, 1 + r, key_rows[r]);
++        cursor_line(c, PW_OVERLAY_KEY_ROWS, "^ SP BK EN");
++        c->mark_line = (int8_t)(1 + o->row);
++        if (o->row < PW_OVERLAY_KEY_ROWS - 1) c->mark_column = o->column, c->mark_width = 1;
++        else c->mark_column = special_at[o->column % SPECIALS][0], c->mark_width = special_at[o->column % SPECIALS][1];
++        return;
++    }
++    }
++}
+diff --git a/native/pw_overlay.h b/native/pw_overlay.h
+index f5c94d6..64fdb8e 100644
+--- a/native/pw_overlay.h
++++ b/native/pw_overlay.h
+@@ -70,6 +70,11 @@ typedef struct PwOverlay {
+     char typed[PW_OVERLAY_TYPED];   /* the end of what the keyboard typed, ASCII, shown */
+     PwOverlayStats stats;
+     uint32_t opens, unavailable, keys, exits, modes, mouse_changes;   /* counts, for the session log */
++    /* the menu on the cursor only (.37 review, pw_overlay_cursor_path): unseen - open, not drawn yet, the game keeps
++     * the pad; shown - the selection the last drawn picture shows, the only one Cross (Square, Triangle, R1) acts on */
++    uint8_t cursor_path, unseen, draw_failures;
++    uint32_t shown;
++    uint32_t refused, draw_closes;      /* counts: presses not acted on (not drawn), menus closed undrawn */
+ } PwOverlay;
+ 
+ typedef struct PwOverlayView {
+@@ -93,6 +98,31 @@ int pw_overlay_tick(PwOverlay *overlay, uint32_t held, uint32_t pressed, uint32_
+                     PwOverlayView *view);
+ /* The menu as DXVK's HUD draws it; closed when the menu is. */
+ void pw_overlay_snapshot(const PwOverlay *overlay, struct pw_title_menu *menu);
++/* The menu on VideoOut's cursor (0.2.0-ps5steam.37): for a game DXVK's HUD
++ * does not draw (Direct3D 12 through VKD3D-Proton, OpenGL through Zink, GDI)
++ * the title shows the open menu as a 64x64 picture on the cursor plane, as
++ * the performance overlay (native/pw_perf_hud.h draws it): seven lines of
++ * ten 5x7 glyphs, so the words are short English ones (the profile's words
++ * are DXVK's), capitals only. mark_*: the highlighted cells (the line's
++ * entry, or the key under the keyboard's cursor). */
++enum { PW_OVERLAY_CURSOR_LINES = 7, PW_OVERLAY_CURSOR_COLUMNS = 10 };
++typedef struct PwOverlayCursor {
++    char line[PW_OVERLAY_CURSOR_LINES][PW_OVERLAY_CURSOR_COLUMNS + 1];
++    int8_t mark_line;                   /* -1: none */
++    uint8_t mark_column, mark_width;
++} PwOverlayCursor;
++/* The open menu's lines for the cursor; all empty (mark_line -1) when it is closed. */
++void pw_overlay_cursor(const PwOverlay *overlay, PwOverlayCursor *out);
++/* The menu shows only as the cursor's picture this tick (no DXVK HUD reads it): a menu it opens starts on Close, not
++ * Exit, and takes the pad only once pw_overlay_cursor_drawn said its picture is up; a confirming press acts only on the
++ * selection that picture shows (and never together with a move); a menu already open on DXVK's HUD that moves here is
++ * unseen again until that first draw (review 2). Off: DXVK's HUD draws it, as before. */
++void pw_overlay_cursor_path(PwOverlay *overlay, int on);
++/* The picture of the current lines is on the screen (a successful draw). */
++void pw_overlay_cursor_drawn(PwOverlay *overlay);
++/* A draw failed: after limit failures in a row the open menu closes (its pad goes back to the game); limit 0 closes it
++ * at once (nothing can show it). 1 when it closed. */
++int pw_overlay_cursor_failed(PwOverlay *overlay, unsigned limit);
+ /* A KEY action's key presses: (virtual key, down) pairs in order, Shift
+  * around a capital letter. The count, 0 for no key. */
+ size_t pw_overlay_key_events(uint32_t value, uint16_t vk[4], uint8_t down[4]);
+diff --git a/native/pw_perf_hud.c b/native/pw_perf_hud.c
+index 5558357..bf763cc 100644
+--- a/native/pw_perf_hud.c
++++ b/native/pw_perf_hud.c
+@@ -31,7 +31,10 @@ static const uint8_t letters[26][7] = {
+ static const uint8_t space[7], percent[7] = { 0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03 },
+     dot[7] = { 0, 0, 0, 0, 0, 0x0c, 0x0c }, colon[7] = { 0, 0x0c, 0x0c, 0, 0x0c, 0x0c, 0 },
+     slash[7] = { 0, 0x01, 0x02, 0x04, 0x08, 0x10, 0 }, minus[7] = { 0, 0, 0, 0x0e, 0, 0, 0 },
+-    dash[7] = { 0, 0, 0, 0x1f, 0, 0, 0 };
++    dash[7] = { 0, 0, 0, 0x1f, 0, 0, 0 },
++    /* the menu on the cursor (.37): the keyboard's , and its marks */
++    comma[7] = { 0, 0, 0, 0, 0x0c, 0x04, 0x08 }, underscore[7] = { 0, 0, 0, 0, 0, 0, 0x1f },
++    star[7] = { 0, 0x04, 0x15, 0x0e, 0x15, 0x04, 0 }, caret[7] = { 0x04, 0x0a, 0x11, 0, 0, 0, 0 };
+ 
+ const uint8_t *pw_perf_hud_glyph(char c)
+ {
+@@ -45,6 +48,10 @@ const uint8_t *pw_perf_hud_glyph(char c)
+     case '/': return slash;
+     case '-': return minus;
+     case PW_PERF_HUD_DASH: return dash;
++    case ',': return comma;
++    case '_': return underscore;
++    case '*': return star;
++    case '^': return caret;
+     default: return NULL;
+     }
+ }
+@@ -152,6 +159,31 @@ void pw_perf_hud_draw(const PwPerfStats *stats, uint32_t argb[PW_PERF_HUD_PIXELS
+         }
+ }
+ 
++void pw_perf_hud_text(const char lines[][PW_PERF_HUD_COLUMNS + 1], int count, int mark_line, unsigned mark_column,
++                      unsigned mark_width, uint32_t argb[PW_PERF_HUD_PIXELS])
++{
++    enum { MARK = 0xff2f5fb0u };
++    if (count > PW_PERF_HUD_LINES) count = PW_PERF_HUD_LINES;
++    for (size_t i = 0; i < PW_PERF_HUD_PIXELS; i++) argb[i] = BACKGROUND;
++    if (mark_line >= 0 && mark_line < count && mark_column < PW_PERF_HUD_COLUMNS) {
++        const unsigned end = mark_column + mark_width > PW_PERF_HUD_COLUMNS ? PW_PERF_HUD_COLUMNS : mark_column + mark_width;
++        for (int y = -1; y < PW_PERF_HUD_GLYPH_H + 1; y++)
++            for (unsigned x = LEFT + mark_column * PW_PERF_HUD_ADVANCE - 1; x < LEFT + end * PW_PERF_HUD_ADVANCE; x++)
++                argb[(TOP + mark_line * PW_PERF_HUD_LINE + y) * PW_PERF_HUD_SIDE + x] = MARK;
++    }
++    for (int l = 0; l < count; l++)
++        for (int c = 0; c < PW_PERF_HUD_COLUMNS && lines[l][c]; c++) {
++            const char ch = lines[l][c] >= 'a' && lines[l][c] <= 'z' ? (char)(lines[l][c] - 'a' + 'A') : lines[l][c];
++            const uint8_t *g = pw_perf_hud_glyph(ch);
++            if (!g) continue;
++            for (int y = 0; y < PW_PERF_HUD_GLYPH_H; y++)
++                for (int x = 0; x < PW_PERF_HUD_GLYPH_W; x++)
++                    if (g[y] & (0x10u >> x))
++                        argb[(TOP + l * PW_PERF_HUD_LINE + y) * PW_PERF_HUD_SIDE + LEFT + c * PW_PERF_HUD_ADVANCE + x] =
++                            l ? VALUE : LABEL;
++        }
++}
++
+ uint32_t pw_perf_hud_place(unsigned corner)
+ {
+     return corner == PW_PERF_HUD_TOP_RIGHT ? PW_VIDEOOUT_PLACE_TOP_RIGHT :
+diff --git a/native/pw_perf_hud.h b/native/pw_perf_hud.h
+index b829839..daf463b 100644
+--- a/native/pw_perf_hud.h
++++ b/native/pw_perf_hud.h
+@@ -80,6 +80,11 @@ void pw_perf_hud_lines(const PwPerfStats *stats, char lines[PW_PERF_HUD_LINES][P
+ void pw_perf_hud_draw(const PwPerfStats *stats, uint32_t argb[PW_PERF_HUD_PIXELS]);
+ /* A glyph's seven rows (bit 4 the leftmost of five), or NULL for a character outside the font. */
+ const uint8_t *pw_perf_hud_glyph(char c);
++/* The in-game menu on the cursor (0.2.0-ps5steam.37, native/pw_overlay.h pw_overlay_cursor): up to seven lines of
++ * ten characters (small letters drawn as capitals, a character outside the font as a blank), the first line in the
++ * label colour, the cells mark_column..+mark_width of line mark_line (-1: none) on a highlighted band. */
++void pw_perf_hud_text(const char lines[][PW_PERF_HUD_COLUMNS + 1], int count, int mark_line, unsigned mark_column,
++                      unsigned mark_width, uint32_t argb[PW_PERF_HUD_PIXELS]);
+ /* libvulkan.prx's place for a corner (TOP_LEFT for anything else). */
+ uint32_t pw_perf_hud_place(unsigned corner);
+ /* Where the image goes on a frame_w x frame_h picture (the title's own output: 1920x1080), side 64 or
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index e8b9cde..80f0974 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1080,7 +1080,7 @@ enum { PW_WINE64_URL_RETRY_MS = 1000, PW_WINE64_URL_IDLE_MS = 1000, PW_WINE64_UR
+ static PwUrlOverlay url_overlay;
+ static PwUrlTexts url_texts;
+ static int url_on;
+-static unsigned url_lines, url_screens;
++static unsigned url_lines, url_screens, url_hide_failed;
+ static int (*take_url)(char *, uint32_t);
+ static void (*url_stats)(uint32_t *, uint32_t *);
+ static int (*url_cursor)(const uint32_t *, uint32_t, int);   /* vulkan_frames.overlay, for the end */
+@@ -1093,6 +1093,16 @@ enum { PW_WINE64_HUD_RETRY_MS = 250, PW_WINE64_HUD_LOGGED = 6, PW_WINE64_HUD_END
+ static int hud_on, hud_magnify, hud_where;     /* hud_where: 0 not shown, 1 the title's output, 2 libvulkan.prx's */
+ static unsigned hud_corner, hud_draws, hud_failed, hud_lines, hud_cpus, hud_hide_failed;
+ static uint64_t hud_hide_at;   /* the next try of a hide that failed while an address shows */
++/* the in-game menu on VideoOut's cursor (.37) where DXVK's HUD does not draw it (VKD3D-Proton, Zink, GDI):
++ * menu_where 0 not shown, 1 the title's output, 2 libvulkan.prx's (the HUD's cursor: the HUD waits meanwhile) */
++static int menu_where;
++_Static_assert(PW_OVERLAY_CURSOR_LINES == PW_PERF_HUD_LINES && PW_OVERLAY_CURSOR_COLUMNS == PW_PERF_HUD_COLUMNS,
++               "the menu's lines are the cursor picture's");
++static unsigned menu_shows, menu_failed;
++/* .37 review: a menu whose picture fails this many draws in a row closes (the pad back with the game); a hide for a web
++ * address that fails is tried again at menu_hide_at, menu_where kept until it works or the QR code takes the cursor */
++enum { PW_WINE64_MENU_DRAW_TRIES = 4 };
++static uint64_t menu_hide_at;
+ static int (*hud_cursor)(const uint32_t *, uint32_t, int);   /* vulkan_frames.overlay, for the end */
+ static int (*hud_cpu_temperature)(int *);
+ static int (*hud_soc_temperature)(int, int *);
+@@ -1196,24 +1206,28 @@ static void session_end(void)
+     if (switch_on) PS5LOG_LOG("PW_WINE64 input switch count=%u", (unsigned)input_switch.count);
+     if (overlay_on) {   /* counts only: nothing typed is logged */
+         if (set_menu) set_menu(NULL);
++        /* the menu's picture leaves libvulkan.prx's cursor (with the HUD on, its own hide below does it) */
++        const int menu_hidden = menu_where == 2 && !hud_on && hud_cursor ? hud_cursor(NULL, 0, 0) : 0;
+         PS5LOG_LOG("PW_WINE64 overlay summary opens=%u unavailable=%u exits=%u modes=%u mouse_changes=%u keys=%u "
+-                   "readers=%u", overlay.opens, overlay.unavailable, overlay.exits, overlay.modes,
+-                   overlay.mouse_changes, overlay.keys, menu_queries ? (unsigned)menu_queries() : 0u);
++                   "readers=%u cursor_shows=%u cursor_failed=%u cursor_hide=%d cursor_refused=%u cursor_closes=%u", overlay.opens,
++                   overlay.unavailable, overlay.exits, overlay.modes, overlay.mouse_changes, overlay.keys,
++                   menu_queries ? (unsigned)menu_queries() : 0u, menu_shows, menu_failed, menu_hidden, overlay.refused,
++                   overlay.draw_closes);
+     }
+     if (url_on) {   /* url_open: counts only, no address */
+         uint32_t taken = 0, refused = 0;
+         if (url_cursor) (void)url_cursor(NULL, 0, 0);
+         if (url_stats) url_stats(&taken, &refused);
+         PS5LOG_LOG("PW_WINE64 url summary taken=%u refused=%u shows=%u replaced=%u qr_failed=%u closed_circle=%u "
+-                   "closed_combo=%u expired=%u screens=%u", (unsigned)taken, (unsigned)refused, url_overlay.shows,
++                   "closed_combo=%u expired=%u screens=%u hide_failed=%u", (unsigned)taken, (unsigned)refused, url_overlay.shows,
+                    url_overlay.replaced, url_overlay.qr_failed, url_overlay.closed_circle, url_overlay.closed_combo,
+-                   url_overlay.expired, url_screens);
++                   url_overlay.expired, url_screens, url_hide_failed);
+     }
+     if (hud_on || gdi_limit.interval_ns) {   /* hud: counts only */
+         /* Wine has ended the game's threads: one may have died holding a lock, so neither wait is unbounded -
+          * libvulkan.prx's cursor lock (pw_videoout_overlay gives up after CURSOR_TRY_MS, -4) and gdi_limit_lock
+          * (tried PW_WINE64_HUD_END_TRIES times a millisecond apart; the counts are -1 without it). */
+-        const int hidden = hud_where == 2 && hud_cursor ? hud_cursor(NULL, 0, 0) : 0;
++        const int hidden = (hud_where == 2 || menu_where == 2) && hud_cursor ? hud_cursor(NULL, 0, 0) : 0;
+         long long waited = -1, late = -1;
+         for (int i = 0; i < PW_WINE64_HUD_END_TRIES; i++) {
+             if (pthread_mutex_trylock(&gdi_limit_lock) == 0) {
+@@ -2817,7 +2831,7 @@ int main(int argc, char **argv)
+          * while it shows (Circle, a short Options + Create close it, hidden from the game and the menu). */
+         static PwPadPs5 url_pad;
+         if (url_on) {
+-            static uint64_t cursor_retry, last_busy, screen_at;
++            static uint64_t cursor_retry, hide_retry, last_busy, screen_at;
+             static int cursor_shown, screen_shown;
+             static uint32_t *url_pixels;
+             char url[PW_URL_BYTES];
+@@ -2825,6 +2839,11 @@ int main(int argc, char **argv)
+                 const int shown = pw_url_overlay_show(&url_overlay, url, now) == 0;
+                 /* hud: the address has the cursor while it shows - the performance overlay leaves it first, also where
+                  * the QR code then can't go on the cursor (the full-frame picture) and on the title's own (GDI) output */
++                /* the menu on the cursor closes for it (its pad goes to the address); its picture leaves the cursor -
++                 * menu_where stays until a hide works or the QR code replaced it, the full picture waits meanwhile */
++                if (shown && overlay_on && overlay.open && overlay.cursor_path && pw_overlay_cursor_failed(&overlay, 0) &&
++                    url_lines++ < PW_WINE64_URL_LOGGED) PS5LOG_LOG("PW_WINE64 overlay closed by=url");
++                if (shown && menu_where) menu_hide_at = 0;
+                 if (shown && hud_where) {
+                     const int hid = hud_where == 2 ? (hud_cursor ? hud_cursor(NULL, 0, 0) : -9) :
+                                     video_status == PW_OK ? pw_videoout_ps5_overlay(&video, NULL, 0, 0, 0) : -8;
+@@ -2837,9 +2856,16 @@ int main(int argc, char **argv)
+                     PS5LOG_LOG("PW_WINE64 url show host=%s code=%d qr=%d shown=%d at_ms=%llu", shown ? url_overlay.host : "-",
+                                url_overlay.code[0] != 0, url_overlay.qr_size, shown,
+                                (unsigned long long)((now - started) / 1000000u));
+-                cursor_shown = screen_shown = 0, cursor_retry = 0;
++                cursor_shown = screen_shown = 0, cursor_retry = hide_retry = 0;
+             }
+             memset(url, 0, sizeof(url));
++            if (url_overlay.visible && menu_where && now >= menu_hide_at) {
++                const int hid = menu_where == 2 ? (vulkan_frames.overlay ? vulkan_frames.overlay(NULL, 0, 0) : -9) :
++                                video_status == PW_OK ? pw_videoout_ps5_overlay(&video, NULL, 0, 0, 0) : 0;
++                if (url_lines++ < PW_WINE64_URL_LOGGED) PS5LOG_LOG("PW_WINE64 overlay cursor hide for=url rc=%d", hid);
++                if (hid == 0) menu_where = 0;
++                else menu_failed++, menu_hide_at = now + PW_WINE64_HUD_RETRY_MS * 1000000ull;
++            }
+             if (pad_read) {
+                 PwUrlView uv;
+                 const int action = pw_url_overlay_tick(&url_overlay, now, pad.core.previous_buttons, pad.core.pressed_edges,
+@@ -2852,6 +2878,13 @@ int main(int argc, char **argv)
+                 url_pad.core.previous_buttons = uv.held;
+                 url_pad.core.pressed_edges = uv.pressed;
+                 url_pad.core.released_edges = uv.released;
++                /* the closed menu's picture still shows during the handoff: no press reaches the game behind it. Only
++                 * while the address shows (review 2): otherwise the live menu below reads the real pad */
++                if (url_overlay.visible && menu_where) {
++                    url_pad.core.previous_buttons = url_pad.core.pressed_edges = 0;
++                    url_pad.left_stick = url_pad.right_stick = (PwPadPs5Stick){ 0x80, 0x80 };
++                    url_pad.l2 = url_pad.r2 = 0;
++                }
+                 seen = &url_pad;
+             }
+             {
+@@ -2861,19 +2894,29 @@ int main(int argc, char **argv)
+                 if (url_overlay.visible && url_cursor && !cursor_shown && now >= cursor_retry) {
+                     static uint32_t image[PW_URL_CURSOR_SIDE * PW_URL_CURSOR_SIDE];
+                     const int scale = pw_url_overlay_cursor(&url_overlay, image);
+-                    const int rc = scale ? url_cursor(image, 0, 1) : -3;
+-                    cursor_shown = rc == 0 || rc == -3;
++                    /* -10: too large for the cursor (the full picture shows it); libvulkan.prx's -3 is a refused picture
++                     * (review 2): the old one is still up, tried again */
++                    const int rc = scale ? url_cursor(image, 0, 1) : -10;
++                    cursor_shown = rc == 0 || rc == -10;
+                     if (rc == 0 && hud_where == 2) hud_where = 0;   /* the QR code took the overlay's cursor (the same one) */
++                    if (rc == 0 && menu_where == 2) menu_where = 0;   /* and the menu's picture's */
+                     cursor_retry = now + PW_WINE64_URL_RETRY_MS * 1000000ull;
+                     if (url_lines++ < PW_WINE64_URL_LOGGED) PS5LOG_LOG("PW_WINE64 url cursor rc=%d scale=%d", rc, scale);
+-                } else if (!url_overlay.visible && cursor_shown && url_cursor) {
+-                    (void)url_cursor(NULL, 0, 0);
+-                    cursor_shown = 0;
++                } else if (!url_overlay.visible && cursor_shown) {
++                    /* review 2: a refused hide keeps the QR code's cursor and is tried again, until it works, the HUD's
++                     * or the menu's picture replaced it or the output closed (its cursor with it) */
++                    if (!url_cursor || hud_where == 2 || menu_where == 2) cursor_shown = 0;
++                    else if (now >= hide_retry) {
++                        const int hid = url_cursor(NULL, 0, 0);
++                        if (hid == 0) cursor_shown = 0;
++                        else url_hide_failed++, hide_retry = now + PW_WINE64_HUD_RETRY_MS * 1000000ull;
++                        if (hid && url_lines++ < PW_WINE64_URL_LOGGED) PS5LOG_LOG("PW_WINE64 url cursor hide rc=%d", hid);
++                    }
+                 }
+                 /* the full picture while no swapchain has presented for a second */
+                 if (vk && vulkan_frames.idle && !vulkan_frames.idle()) last_busy = now;
+                 /* (never under the performance overlay: while its hide has not succeeded, hud_where 2, the picture waits) */
+-                if (url_overlay.visible && vk && hud_where != 2 && vulkan_frames.tiled && vulkan_frames.idle &&
++                if (url_overlay.visible && vk && hud_where != 2 && menu_where != 2 && vulkan_frames.tiled && vulkan_frames.idle &&
+                     now - last_busy >= PW_WINE64_URL_IDLE_MS * 1000000ull && now >= screen_at && vulkan_frames.idle()) {
+                     if (!url_pixels) {
+                         void *pixels = mmap(NULL, (size_t)PW_SPINNER_WIDTH * PW_SPINNER_HEIGHT * 4, PROT_READ | PROT_WRITE,
+@@ -2920,6 +2963,8 @@ int main(int argc, char **argv)
+                     else hud_hide_failed++, hud_hide_at = now + PW_WINE64_HUD_RETRY_MS * 1000000ull;
+                     if (hud_lines++ < PW_WINE64_HUD_LOGGED) PS5LOG_LOG("PW_WINE64 hud hide for=url again rc=%d", hid);
+                 }
++            } else if (menu_where) {
++                hud_where = 0;   /* the menu's picture has the cursor: the HUD's turn comes after it closes */
+             } else if (now - hud_at >= (hud_where ? PW_PERF_HUD_PERIOD_MS : PW_WINE64_HUD_RETRY_MS) * 1000000ull) {
+                 PwPerfReading r;
+                 PwPerfStats st;
+@@ -2952,7 +2997,8 @@ int main(int argc, char **argv)
+                 if (vk) {
+                     hud_cursor = vulkan_frames.overlay;
+                     rc = hud_cursor ? hud_cursor(hud_image, pw_perf_hud_place(hud_corner), hud_magnify) : -9;
+-                    hud_where = rc == 0 ? 2 : 0;
++                    /* -3 (review 2): the new picture was refused, the old one (if any) is still up and still ours to hide */
++                    hud_where = rc == 0 || (rc == -3 && hud_where == 2) ? 2 : 0;
+                 } else if (video_status == PW_OK) {
+                     uint32_t x, y;
+                     pw_perf_hud_position(hud_corner, hud_magnify ? 2u * PW_PERF_HUD_SIDE : PW_PERF_HUD_SIDE,
+@@ -2977,6 +3023,17 @@ int main(int argc, char **argv)
+             if (queries != queries_seen) queries_seen = queries, drawn_at = now;
+             const int drawable = set_menu && drawn_at && now - drawn_at < PW_WINE64_OVERLAY_DRAWN_MS * 1000000ull &&
+                                  !close_requested;
++            /* .37: where DXVK's HUD does not draw it, the menu goes on VideoOut's cursor - libvulkan.prx's while a
++             * swapchain has the display (VKD3D-Proton, Zink), the title's own output for a GDI game */
++            const int menu_vk = __atomic_load_n(&display_closed, __ATOMIC_ACQUIRE);
++            if (menu_vk && !vulkan_frames.resolved && !drawable) vulkan_frames_resolve(&vulkan_frames, start.descriptor);
++            const int on_cursor = !drawable && !close_requested &&
++                                  (menu_vk ? vulkan_frames.overlay != NULL : video_status == PW_OK);
++            /* .37 review: shown only by its picture, the menu takes the pad once drawn and acts on what it shows; with
++             * no way left to show it, it closes */
++            pw_overlay_cursor_path(&overlay, !drawable);
++            if (overlay.open && !drawable && !on_cursor && pw_overlay_cursor_failed(&overlay, 0) &&
++                overlay_lines++ < PW_WINE64_OVERLAY_LOGGED) PS5LOG_LOG("PW_WINE64 overlay closed by=hidden");
+             /* the statistics, every half second while the menu is on: frames from RADV's flips (a GDI game's
+              * from the frames it put), the GPU's time from RADV 0002, memory from the guard's newest sample */
+             if (now - stats_at >= PW_WINE64_OVERLAY_STATS_MS * 1000000ull) {
+@@ -3007,7 +3064,7 @@ int main(int argc, char **argv)
+                 stats_at = now, stats_count = count, stats_busy = busy_ok ? busy : 0;
+             }
+             pw_overlay_tick(&overlay, seen->core.previous_buttons, seen->core.pressed_edges, seen->core.released_edges,
+-                            drawable, &ov);
++                            drawable || on_cursor, &ov);
+             overlay_pad = *seen;
+             overlay_pad.core.previous_buttons = ov.held;
+             overlay_pad.core.pressed_edges = ov.pressed;
+@@ -3057,6 +3114,43 @@ int main(int argc, char **argv)
+                 pw_overlay_snapshot(&overlay, &menu);
+                 set_menu(&menu);
+             }
++            /* the menu's picture on the cursor: drawn when its lines change, hidden when it closes (or DXVK's HUD
++             * draws it); a failed show or hide is tried again a little later (the cursor lock is bounded) */
++            {
++                static PwOverlayCursor shown_lines;
++                static uint32_t menu_image[PW_PERF_HUD_PIXELS];
++                static uint64_t menu_retry;
++                const int want = overlay.open && on_cursor;
++                PwOverlayCursor lines;
++                pw_overlay_cursor(&overlay, &lines);
++                const int current = menu_where == (menu_vk ? 2 : 1) && !memcmp(&lines, &shown_lines, sizeof(lines));
++                if (want && current) pw_overlay_cursor_drawn(&overlay);   /* these lines are up */
++                if (want && now >= menu_retry && !current) {
++                    int rc;
++                    pw_perf_hud_text((const char (*)[PW_PERF_HUD_COLUMNS + 1])lines.line, PW_OVERLAY_CURSOR_LINES,
++                                     lines.mark_line, lines.mark_column, lines.mark_width, menu_image);
++                    if (menu_vk) rc = vulkan_frames.overlay(menu_image, PW_VIDEOOUT_PLACE_CENTRE, 1);
++                    else rc = pw_videoout_ps5_overlay(&video, menu_image, (PW_VIDEOOUT_PS5_WIDTH - 2u * PW_PERF_HUD_SIDE) / 2u,
++                                                      (PW_VIDEOOUT_PS5_HEIGHT - 2u * PW_PERF_HUD_SIDE) / 2u, 1);
++                    if (rc == 0) {
++                        if (!menu_where) menu_shows++;
++                        menu_where = menu_vk ? 2 : 1, shown_lines = lines, hud_where = 0;
++                        if (menu_vk) hud_cursor = vulkan_frames.overlay;   /* for the hide at the end */
++                        pw_overlay_cursor_drawn(&overlay);
++                    } else {
++                        menu_failed++, menu_retry = now + PW_WINE64_HUD_RETRY_MS * 1000000ull;
++                        if (overlay_lines++ < PW_WINE64_OVERLAY_LOGGED) PS5LOG_LOG("PW_WINE64 overlay cursor rc=%d", rc);
++                        /* not shown for a while: closed, the pad back with the game (an older picture is hidden below) */
++                        if (pw_overlay_cursor_failed(&overlay, PW_WINE64_MENU_DRAW_TRIES) &&
++                            overlay_lines++ < PW_WINE64_OVERLAY_LOGGED) PS5LOG_LOG("PW_WINE64 overlay closed by=draw");
++                    }
++                } else if (!want && menu_where && now >= menu_retry) {
++                    const int rc = menu_where == 2 ? (vulkan_frames.overlay ? vulkan_frames.overlay(NULL, 0, 0) : -9) :
++                                   video_status == PW_OK ? pw_videoout_ps5_overlay(&video, NULL, 0, 0, 0) : 0;
++                    if (rc == 0 || (menu_where == 2 && !menu_vk) || (menu_where == 1 && menu_vk)) menu_where = 0;
++                    else menu_failed++, menu_retry = now + PW_WINE64_HUD_RETRY_MS * 1000000ull;
++                }
++            }
+         }
+         if (switch_on) {
+             keys = &switch_input;
+diff --git a/tests/test_pw_overlay.c b/tests/test_pw_overlay.c
+index 4b88514..9ef0150 100644
+--- a/tests/test_pw_overlay.c
++++ b/tests/test_pw_overlay.c
+@@ -299,6 +299,143 @@ static void test_keyboard(void)
+     assert(o.page == PW_OVERLAY_PAGE_MAIN && o.cursor == PW_OVERLAY_ENTRY_KEYBOARD && o.open);
+ }
+ 
++/* 0.2.0-ps5steam.37: the menu on VideoOut's cursor for renderers DXVK's HUD is not in (the same state). */
++static void test_cursor_lines(void)
++{
++    PwOverlayCursor c;
++    reset(0x7u, PW_OVERLAY_MODE_MIXED);
++    pw_overlay_cursor(&o, &c);
++    assert(c.mark_line == -1 && !c.line[0][0]);   /* closed: nothing */
++    assert(combo_tap(1) == PW_OVERLAY_ACTION_OPENED);
++    pw_overlay_cursor(&o, &c);
++    assert(!strcmp(c.line[0], "MENU") && !strcmp(c.line[1], "EXIT GAME") && !strcmp(c.line[3], "PAD:MIXED") &&
++           !strcmp(c.line[4], "MOUSE:ON") && !strcmp(c.line[6], "CLOSE"));
++    assert(c.mark_line == 1 && c.mark_column == 0 && c.mark_width == PW_OVERLAY_CURSOR_COLUMNS);
++    for (int i = 0; i < PW_OVERLAY_CURSOR_LINES; i++) assert(strlen(c.line[i]) <= PW_OVERLAY_CURSOR_COLUMNS);
++    tap(PW_OVERLAY_DOWN); pw_overlay_cursor(&o, &c); assert(c.mark_line == 2);
++    {
++        const PwOverlayStats unknown = { PW_OVERLAY_UNKNOWN, PW_OVERLAY_UNKNOWN, PW_OVERLAY_UNKNOWN, PW_OVERLAY_UNKNOWN,
++                                         PW_OVERLAY_UNKNOWN };
++        pw_overlay_set_stats(&o, &unknown);
++    }
++    tap(PW_OVERLAY_CROSS); pw_overlay_cursor(&o, &c);   /* statistics: unknown numbers are dashes */
++    assert(!strcmp(c.line[0], "STATS") && !strcmp(c.line[1], "FPS  -") && c.mark_line == 6 && !strcmp(c.line[6], "BACK"));
++    {
++        PwOverlayStats st = { 599, 16700, 81, 5324, 20480 };
++        pw_overlay_set_stats(&o, &st); pw_overlay_cursor(&o, &c);
++        assert(!strcmp(c.line[1], "FPS  59.9") && !strcmp(c.line[2], "MS   16.7") && !strcmp(c.line[3], "GPU  81%") &&
++               !strcmp(c.line[4], "MEM  5.1G") && !strcmp(c.line[5], "FREE 20G"));
++        st.fps_x10 = 4000000000u; st.frame_us = 4000000000u; st.memory_mib = 4000000000u;   /* still ten columns */
++        pw_overlay_set_stats(&o, &st); pw_overlay_cursor(&o, &c);
++        for (int i = 0; i < PW_OVERLAY_CURSOR_LINES; i++) assert(strlen(c.line[i]) <= PW_OVERLAY_CURSOR_COLUMNS);
++    }
++    tap(PW_OVERLAY_CIRCLE); tap(PW_OVERLAY_DOWN); tap(PW_OVERLAY_CROSS); pw_overlay_cursor(&o, &c);   /* controller */
++    assert(!strcmp(c.line[0], "PAD") && !strcmp(c.line[1], " XINPUT") && !strcmp(c.line[2], "*MIXED") &&
++           !strcmp(c.line[3], " KEYS") && !strcmp(c.line[4], "BACK") && c.mark_line == 2);
++    tap(PW_OVERLAY_CIRCLE); tap(PW_OVERLAY_DOWN); tap(PW_OVERLAY_DOWN); tap(PW_OVERLAY_CROSS); pw_overlay_cursor(&o, &c);
++    assert(!strcmp(c.line[0], "_") && !strcmp(c.line[2], "QWERTYUIOP") && !strcmp(c.line[5], "^ SP BK EN"));
++    assert(c.mark_line == 2 && c.mark_column == 0 && c.mark_width == 1);   /* the keyboard opens on Q */
++    tap(PW_OVERLAY_RIGHT); tap(PW_OVERLAY_CROSS); pw_overlay_cursor(&o, &c);
++    assert(!strcmp(c.line[0], "w_") && c.mark_column == 1);
++    tap(PW_OVERLAY_L1); pw_overlay_cursor(&o, &c); assert(!strcmp(c.line[0], "w^"));   /* Shift waits */
++    for (int i = 0; i < 12; i++) tap(PW_OVERLAY_TRIANGLE);   /* spaces: the end of the text, nine and the cursor */
++    pw_overlay_cursor(&o, &c); assert(strlen(c.line[0]) == PW_OVERLAY_CURSOR_COLUMNS);
++    for (int i = 0; i < 3; i++) tap(PW_OVERLAY_DOWN);   /* the specials' row: Space under the column of W */
++    pw_overlay_cursor(&o, &c);
++    assert(c.mark_line == 5 && c.mark_column == 2 && c.mark_width == 2);
++    tap(PW_OVERLAY_RIGHT); tap(PW_OVERLAY_RIGHT); tap(PW_OVERLAY_RIGHT); pw_overlay_cursor(&o, &c);   /* wraps to Shift */
++    assert(c.mark_column == 0 && c.mark_width == 1);
++    reset(0, PW_OVERLAY_MODE_XINPUT); combo_tap(1); tap(PW_OVERLAY_DOWN); tap(PW_OVERLAY_DOWN); tap(PW_OVERLAY_CROSS);
++    pw_overlay_cursor(&o, &c);   /* no switch: the locked line, Back marked */
++    assert(!strcmp(c.line[1], "LOCKED") && !strcmp(c.line[2], "BACK") && c.mark_line == 2);
++}
++
++/* .37 review: on the cursor only, the menu takes the pad once drawn and acts only on the drawn selection. */
++static void test_cursor_path(void)
++{
++    reset(0x7u, PW_OVERLAY_MODE_XINPUT);
++    pw_overlay_cursor_path(&o, 1);
++    assert(combo_tap(1) == PW_OVERLAY_ACTION_OPENED && o.open && o.unseen);
++    assert(o.page == PW_OVERLAY_PAGE_MAIN && o.cursor == PW_OVERLAY_ENTRY_CLOSE);   /* never Exit under a first press */
++    /* not drawn yet: the game keeps the pad, nothing is acted on */
++    tick(PW_OVERLAY_CROSS, 0, 1);
++    assert(o.open && v.action == PW_OVERLAY_ACTION_NONE && v.held == PW_OVERLAY_CROSS && v.pressed == PW_OVERLAY_CROSS &&
++           !v.neutral);
++    tick(0, PW_OVERLAY_CROSS, 1);
++    tick(PW_OVERLAY_UP, 0, 1); tick(0, PW_OVERLAY_UP, 1);
++    assert(o.cursor == PW_OVERLAY_ENTRY_CLOSE);
++    /* drawn: the pad is the menu's */
++    pw_overlay_cursor_drawn(&o);
++    assert(!o.unseen);
++    tick(PW_OVERLAY_UP, 0, 1);
++    assert(v.held == 0 && v.neutral && o.cursor == PW_OVERLAY_ENTRY_KEYBOARD);
++    tick(0, PW_OVERLAY_UP, 1);
++    /* moved but not drawn again (a failed draw): Cross does nothing */
++    tap(PW_OVERLAY_CROSS);
++    assert(o.page == PW_OVERLAY_PAGE_MAIN && o.refused == 1);
++    /* a move and Cross in one read: not acted on either */
++    pw_overlay_cursor_drawn(&o);
++    tick(PW_OVERLAY_UP | PW_OVERLAY_CROSS, 0, 1);
++    assert(o.page == PW_OVERLAY_PAGE_MAIN && o.cursor == PW_OVERLAY_ENTRY_MOUSE && o.refused == 2);
++    tick(0, PW_OVERLAY_UP | PW_OVERLAY_CROSS, 1);
++    /* up to Exit, drawn, then Cross exits */
++    tap(PW_OVERLAY_UP); tap(PW_OVERLAY_UP); tap(PW_OVERLAY_UP);
++    assert(o.cursor == PW_OVERLAY_ENTRY_EXIT);
++    tap(PW_OVERLAY_CROSS); assert(o.open && o.exits == 0);
++    pw_overlay_cursor_drawn(&o);
++    tick(PW_OVERLAY_CROSS, 0, 1);
++    assert(v.action == PW_OVERLAY_ACTION_EXIT && !o.open && o.exits == 1);
++    tick(0, PW_OVERLAY_CROSS, 1);
++    /* Circle always closes */
++    assert(combo_tap(1) == PW_OVERLAY_ACTION_OPENED);
++    pw_overlay_cursor_drawn(&o);
++    tap(PW_OVERLAY_DOWN); tap(PW_OVERLAY_CIRCLE); assert(!o.open);
++    /* draws that keep failing: closed after the limit, the pad back with the game */
++    assert(combo_tap(1) == PW_OVERLAY_ACTION_OPENED);
++    assert(!pw_overlay_cursor_failed(&o, 3) && !pw_overlay_cursor_failed(&o, 3) && pw_overlay_cursor_failed(&o, 3));
++    assert(!o.open && o.draw_closes == 1);
++    tick(PW_OVERLAY_CROSS, 0, 1); assert(v.held == PW_OVERLAY_CROSS && !v.neutral); tick(0, PW_OVERLAY_CROSS, 1);
++    /* a success in between starts the count again; limit 0 closes at once */
++    assert(combo_tap(1) == PW_OVERLAY_ACTION_OPENED);
++    assert(!pw_overlay_cursor_failed(&o, 2)); pw_overlay_cursor_drawn(&o); assert(!pw_overlay_cursor_failed(&o, 2));
++    assert(pw_overlay_cursor_failed(&o, 0) && !o.open && o.draw_closes == 2);
++    assert(!pw_overlay_cursor_failed(&o, 0));   /* closed: nothing more */
++    /* the keyboard: a key acts only as drawn, Shift is part of the selection */
++    assert(combo_tap(1) == PW_OVERLAY_ACTION_OPENED);
++    pw_overlay_cursor_drawn(&o);
++    tap(PW_OVERLAY_UP); pw_overlay_cursor_drawn(&o); tap(PW_OVERLAY_CROSS);
++    assert(o.page == PW_OVERLAY_PAGE_KEYBOARD);
++    pw_overlay_cursor_drawn(&o);
++    tap(PW_OVERLAY_L1);   /* Shift on, not drawn: Cross waits */
++    tap(PW_OVERLAY_CROSS); assert(v.action == PW_OVERLAY_ACTION_NONE && o.keys == 0);
++    pw_overlay_cursor_drawn(&o);
++    tick(PW_OVERLAY_CROSS, 0, 1); assert(v.action == PW_OVERLAY_ACTION_KEY && o.keys == 1); tick(0, PW_OVERLAY_CROSS, 1);
++    /* DXVK's HUD draws it: as before (Exit first, the pad the menu's at once) */
++    tap(PW_OVERLAY_CIRCLE); tap(PW_OVERLAY_CIRCLE);
++    pw_overlay_cursor_path(&o, 0);
++    assert(combo_tap(1) == PW_OVERLAY_ACTION_OPENED && !o.unseen && o.cursor == PW_OVERLAY_ENTRY_EXIT);
++    tap(PW_OVERLAY_DOWN); tap(PW_OVERLAY_CROSS); assert(o.page == PW_OVERLAY_PAGE_STATS);
++    /* review 2: open on DXVK's HUD, then it stops drawing: unseen again, no Cross before the first cursor draw */
++    tap(PW_OVERLAY_CIRCLE); assert(o.page == PW_OVERLAY_PAGE_MAIN && o.open);
++    pw_overlay_cursor_path(&o, 1);
++    assert(o.open && o.unseen);
++    pw_overlay_cursor_path(&o, 1);   /* staying on the cursor changes nothing */
++    assert(o.unseen);
++    {
++        const uint8_t page = o.page, cursor = o.cursor;
++        tick(PW_OVERLAY_CROSS, 0, 1);
++        assert(o.open && o.page == page && o.cursor == cursor && v.action == PW_OVERLAY_ACTION_NONE && !v.neutral &&
++               v.held == PW_OVERLAY_CROSS);
++        tick(0, PW_OVERLAY_CROSS, 1);
++    }
++    pw_overlay_cursor_drawn(&o);
++    assert(!o.unseen);
++    tick(PW_OVERLAY_DOWN, 0, 1); assert(v.neutral && v.held == 0); tick(0, PW_OVERLAY_DOWN, 1);
++    /* back on DXVK's HUD and to the cursor again while closed: nothing to gate */
++    tap(PW_OVERLAY_CIRCLE); tap(PW_OVERLAY_CIRCLE); assert(!o.open);
++    pw_overlay_cursor_path(&o, 0); pw_overlay_cursor_path(&o, 1); assert(!o.unseen);
++}
++
+ int main(void)
+ {
+     test_ascii();
+@@ -308,6 +445,8 @@ int main(void)
+     test_entries();
+     test_controller_locked();
+     test_keyboard();
++    test_cursor_lines();
++    test_cursor_path();
+     puts("test_pw_overlay: ok");
+     return 0;
+ }
+diff --git a/tests/test_pw_perf_hud.c b/tests/test_pw_perf_hud.c
+index 91ea476..2a64c71 100644
+--- a/tests/test_pw_perf_hud.c
++++ b/tests/test_pw_perf_hud.c
+@@ -154,8 +154,29 @@ static void test_frame_limit(void)
+     assert(l.interval_ns == 25000000u);
+ }
+ 
++/* 0.2.0-ps5steam.37: the in-game menu's lines on the cursor. */
++static void test_text(void)
++{
++    static uint32_t argb[PW_PERF_HUD_PIXELS];
++    const char lines[3][PW_PERF_HUD_COLUMNS + 1] = { "menu", "EXIT GAME", "1,_*^@" };
++    assert(pw_perf_hud_glyph(',') && pw_perf_hud_glyph('_') && pw_perf_hud_glyph('*') && pw_perf_hud_glyph('^'));
++    assert(!pw_perf_hud_glyph('@') && !pw_perf_hud_glyph('m'));
++    pw_perf_hud_text(lines, 3, 1, 0, PW_PERF_HUD_COLUMNS, argb);
++    unsigned mark = 0, label = 0, value = 0;
++    for (size_t i = 0; i < PW_PERF_HUD_PIXELS; i++) {
++        mark += argb[i] == 0xff2f5fb0u; label += argb[i] == 0xffb8c0c8u; value += argb[i] == 0xffffffffu;
++    }
++    assert(mark > 300 && label > 20 && value > 40);   /* small letters drawn as capitals, the band under line 1 */
++    assert(argb[(1 + 9 + 3) * PW_PERF_HUD_SIDE + 1] == 0xff2f5fb0u && argb[(1 + 18 + 3) * PW_PERF_HUD_SIDE + 1] != 0xff2f5fb0u);
++    pw_perf_hud_text(lines, 3, 2, 9, 5, argb);   /* a band past the tenth column stops at it, never outside the picture */
++    pw_perf_hud_text(lines, 3, -1, 0, 0, argb);
++    pw_perf_hud_text(lines, 3, 7, 0, 1, argb);   /* a mark below the lines: none */
++    for (size_t i = 0; i < PW_PERF_HUD_PIXELS; i++) assert(argb[i] != 0xff2f5fb0u);
++}
++
+ int main(void)
+ {
++    test_text();
+     test_lines();
+     test_sample();
+     test_draw();
+-- 
+2.55.0
+

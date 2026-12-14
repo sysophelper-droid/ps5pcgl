@@ -1,0 +1,273 @@
+From 9fc92d4c7fe94fd50b8dacec9b0c75233f01c671 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 14 Dec 2026 02:16:26 +0100
+Subject: [PATCH] ps5pcgl: a failed overlay hide is tried again while a web
+ address shows, never under its full picture
+
+---
+ native/wine64_main.c                   |  28 ++++--
+ tests/test_pw_videoout_overlay_hide.py | 115 +++++++++++++++++++++++++
+ wine/ps5/pw_vulkan_radv.c              |  24 ++++--
+ 3 files changed, 152 insertions(+), 15 deletions(-)
+ create mode 100644 tests/test_pw_videoout_overlay_hide.py
+
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 234f498..e8b9cde 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1091,7 +1091,8 @@ static int (*url_cursor)(const uint32_t *, uint32_t, int);   /* vulkan_frames.ov
+  * (url_open) has the cursor while it shows. Numbers the title can't read show as a dash. Counts only in the log. */
+ enum { PW_WINE64_HUD_RETRY_MS = 250, PW_WINE64_HUD_LOGGED = 6, PW_WINE64_HUD_END_TRIES = 50 };
+ static int hud_on, hud_magnify, hud_where;     /* hud_where: 0 not shown, 1 the title's output, 2 libvulkan.prx's */
+-static unsigned hud_corner, hud_draws, hud_failed, hud_lines, hud_cpus;
++static unsigned hud_corner, hud_draws, hud_failed, hud_lines, hud_cpus, hud_hide_failed;
++static uint64_t hud_hide_at;   /* the next try of a hide that failed while an address shows */
+ static int (*hud_cursor)(const uint32_t *, uint32_t, int);   /* vulkan_frames.overlay, for the end */
+ static int (*hud_cpu_temperature)(int *);
+ static int (*hud_soc_temperature)(int, int *);
+@@ -1223,8 +1224,9 @@ static void session_end(void)
+             usleep(1000);
+         }
+         PS5LOG_LOG("PW_WINE64 hud summary show=%d draws=%u failed=%u cpus=%u cpu_temp=%d soc_temp=%d hide=%d gdi_limit=%u "
+-                   "gdi_paced=%d gdi_waited=%lld gdi_late=%lld", hud_on, hud_draws, hud_failed, hud_cpus,
+-                   hud_cpu_temperature != NULL, hud_soc_temperature != NULL, hidden, gdi_limit.fps, gdi_paced, waited, late);
++                   "gdi_paced=%d gdi_waited=%lld gdi_late=%lld hide_failed=%u", hud_on, hud_draws, hud_failed, hud_cpus,
++                   hud_cpu_temperature != NULL, hud_soc_temperature != NULL, hidden, gdi_limit.fps, gdi_paced, waited, late,
++                   hud_hide_failed);
+     }
+     if (players_limit) {   /* players4: counts only, no user ids */
+         unsigned open = 0;
+@@ -2827,7 +2829,9 @@ int main(int argc, char **argv)
+                     const int hid = hud_where == 2 ? (hud_cursor ? hud_cursor(NULL, 0, 0) : -9) :
+                                     video_status == PW_OK ? pw_videoout_ps5_overlay(&video, NULL, 0, 0, 0) : -8;
+                     if (hud_lines++ < PW_WINE64_HUD_LOGGED) PS5LOG_LOG("PW_WINE64 hud hide for=url rc=%d", hid);
+-                    hud_where = 0;
++                    /* a failed hide keeps hud_where: the overlay is still up - retried below, the full picture waits */
++                    if (hid == 0) hud_where = 0;
++                    else hud_hide_failed++, hud_hide_at = now + PW_WINE64_HUD_RETRY_MS * 1000000ull;
+                 }
+                 if (url_lines++ < PW_WINE64_URL_LOGGED)
+                     PS5LOG_LOG("PW_WINE64 url show host=%s code=%d qr=%d shown=%d at_ms=%llu", shown ? url_overlay.host : "-",
+@@ -2859,6 +2863,7 @@ int main(int argc, char **argv)
+                     const int scale = pw_url_overlay_cursor(&url_overlay, image);
+                     const int rc = scale ? url_cursor(image, 0, 1) : -3;
+                     cursor_shown = rc == 0 || rc == -3;
++                    if (rc == 0 && hud_where == 2) hud_where = 0;   /* the QR code took the overlay's cursor (the same one) */
+                     cursor_retry = now + PW_WINE64_URL_RETRY_MS * 1000000ull;
+                     if (url_lines++ < PW_WINE64_URL_LOGGED) PS5LOG_LOG("PW_WINE64 url cursor rc=%d scale=%d", rc, scale);
+                 } else if (!url_overlay.visible && cursor_shown && url_cursor) {
+@@ -2867,7 +2872,8 @@ int main(int argc, char **argv)
+                 }
+                 /* the full picture while no swapchain has presented for a second */
+                 if (vk && vulkan_frames.idle && !vulkan_frames.idle()) last_busy = now;
+-                if (url_overlay.visible && vk && vulkan_frames.tiled && vulkan_frames.idle &&
++                /* (never under the performance overlay: while its hide has not succeeded, hud_where 2, the picture waits) */
++                if (url_overlay.visible && vk && hud_where != 2 && vulkan_frames.tiled && vulkan_frames.idle &&
+                     now - last_busy >= PW_WINE64_URL_IDLE_MS * 1000000ull && now >= screen_at && vulkan_frames.idle()) {
+                     if (!url_pixels) {
+                         void *pixels = mmap(NULL, (size_t)PW_SPINNER_WIDTH * PW_SPINNER_HEIGHT * 4, PROT_READ | PROT_WRITE,
+@@ -2905,8 +2911,16 @@ int main(int argc, char **argv)
+             static uint32_t hud_image[PW_PERF_HUD_PIXELS];
+             const int vk = __atomic_load_n(&display_closed, __ATOMIC_ACQUIRE);
+             if (hud_where == 1 && vk) hud_where = 0;   /* the title's output closed, its cursor with it */
+-            if (url_overlay.visible) hud_where = 0;
+-            else if (now - hud_at >= (hud_where ? PW_PERF_HUD_PERIOD_MS : PW_WINE64_HUD_RETRY_MS) * 1000000ull) {
++            if (url_overlay.visible) {
++                /* the address shows: a hide that failed is tried again (bounded cursor lock), hud_where stays until it works */
++                if (hud_where && now >= hud_hide_at) {
++                    const int hid = hud_where == 2 ? (hud_cursor ? hud_cursor(NULL, 0, 0) : -9) :
++                                    video_status == PW_OK ? pw_videoout_ps5_overlay(&video, NULL, 0, 0, 0) : -8;
++                    if (hid == 0) hud_where = 0;
++                    else hud_hide_failed++, hud_hide_at = now + PW_WINE64_HUD_RETRY_MS * 1000000ull;
++                    if (hud_lines++ < PW_WINE64_HUD_LOGGED) PS5LOG_LOG("PW_WINE64 hud hide for=url again rc=%d", hid);
++                }
++            } else if (now - hud_at >= (hud_where ? PW_PERF_HUD_PERIOD_MS : PW_WINE64_HUD_RETRY_MS) * 1000000ull) {
+                 PwPerfReading r;
+                 PwPerfStats st;
+                 struct rusage usage;
+diff --git a/tests/test_pw_videoout_overlay_hide.py b/tests/test_pw_videoout_overlay_hide.py
+new file mode 100644
+index 0000000..7415a86
+--- /dev/null
++++ b/tests/test_pw_videoout_overlay_hide.py
+@@ -0,0 +1,115 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: LGPL-2.1-or-later
++"""A hide of VideoOut's second cursor that VideoOut refuses is reported, never taken for done.
++
++PS5 PC Game Launcher (0.2.0-ps5steam.37 review): pw_videoout_overlay (wine/ps5/pw_vulkan_radv.c, libvulkan.prx) is what
++native/wine64_main.c retries every 250 ms while a web address shows and the performance overlay or the in-game menu still
++holds the cursor. The function is cut out of the file as it is and built on the host with VideoOut stubbed: a refused
++sceVideoOutCursorDisable gives <0 and keeps the cursor enabled, the retry disables it, a newer output drops the old state;
++a refused new picture gives -3 even when the old one's position is set (review 2), and is written again next time.
++"""
++
++from __future__ import annotations
++
++import re
++import shutil
++import subprocess
++import tempfile
++import unittest
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++SOURCE = ROOT / "wine/ps5/pw_vulkan_radv.c"
++
++HARNESS = r"""
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <stdlib.h>
++typedef struct { struct { int32_t x, y; } offset; struct { uint32_t width, height; } extent; } VkRect2D;
++typedef struct { uint32_t width, height; } VkExtent2D;
++enum { CURSOR_SIDE = 64, CURSOR_PIXELS = CURSOR_SIDE * CURSOR_SIDE };
++static int videoout_handle = -1;
++static struct { uint32_t *images; } cursor;
++static int locked, disable_rc, disables, enables, image_rc, images_set, positions;
++static int cursor_trylock(void) { if (locked) abort(); locked = 1; return 1; }
++static void cursor_unlock(void) { if (!locked) abort(); locked = 0; }
++static uint32_t images[4 * CURSOR_PIXELS];
++static int cursor_setup(void) { cursor.images = images; return 0; }
++static int wsi_videoout_present_rect(VkRect2D *r, VkExtent2D *f) { (void)r; (void)f; return 0; }
++static int sceVideoOutCursorDisable(int h, int i) { (void)h; if (i != 1) abort(); disables++; return disable_rc; }
++static int sceVideoOutCursorEnable(int h, int i, const void *a) { (void)h; (void)a; if (i != 1) abort(); enables++; return image_rc; }
++static int sceVideoOutCursorSetImageAddress(int h, int i, const void *a) { (void)h; (void)i; (void)a; images_set++; return image_rc; }
++static int sceVideoOutCursorSet2xMagnify(int h, int i, int m) { (void)h; (void)i; (void)m; return 0; }
++static int sceVideoOutCursorSetPosition(int h, int i, uint32_t x, uint32_t y) { (void)h; (void)i; (void)x; (void)y; positions++; return 0; }
++@CODE@
++#define CHECK(c) do { if (!(c)) { fprintf(stderr, "line %d: %s\n", __LINE__, #c); return 1; } } while (0)
++int main(void)
++{
++    static uint32_t image[CURSOR_PIXELS];
++    image[0] = 0xff00ff00u;
++    CHECK(pw_videoout_overlay(image, 0, 0) == 1);            /* no output yet */
++    videoout_handle = 3;
++    CHECK(pw_videoout_overlay(NULL, 0, 0) == 0 && disables == 0);   /* nothing shown: nothing to disable */
++    CHECK(pw_videoout_overlay(image, 1, 1) == 0 && enables == 1 && overlay.enabled);
++    disable_rc = -2147352574;                                 /* VideoOut refuses the disable */
++    CHECK(pw_videoout_overlay(NULL, 0, 0) < 0 && overlay.enabled && disables == 1);
++    CHECK(pw_videoout_overlay(NULL, 0, 0) < 0 && overlay.enabled && disables == 2);
++    disable_rc = 0;                                           /* the retry */
++    CHECK(pw_videoout_overlay(NULL, 0, 0) == 0 && !overlay.enabled && disables == 3);
++    CHECK(pw_videoout_overlay(NULL, 0, 0) == 0 && disables == 3);
++    CHECK(pw_videoout_overlay(image, 1, 0) == 0 && enables == 2);
++    disable_rc = -1;
++    videoout_handle = 4;                                      /* a newer output: the old one closed with its cursor */
++    CHECK(pw_videoout_overlay(NULL, 0, 0) == 0 && !overlay.enabled && disables == 3);
++    CHECK(pw_videoout_overlay(image, 1, 0) == 0 && enables == 3 && overlay.handle == 4);
++    /* review 2: a new picture VideoOut refuses is reported even though the position of the old one is set */
++    static uint32_t other[CURSOR_PIXELS];
++    other[1] = 0xffff0000u;
++    image_rc = -2147352574;
++    int before = positions;
++    CHECK(pw_videoout_overlay(other, 1, 0) == -3 && images_set == 1 && positions == before + 1 && overlay.enabled);
++    CHECK(!memcmp(overlay.shown, image, sizeof(image)));     /* still the picture really up */
++    CHECK(pw_videoout_overlay(other, 1, 0) == -3 && images_set == 2);   /* written again, not taken as shown */
++    image_rc = 0;
++    CHECK(pw_videoout_overlay(other, 1, 0) == 0 && images_set == 3 && !memcmp(overlay.shown, other, sizeof(other)));
++    CHECK(pw_videoout_overlay(other, 1, 0) == 0 && images_set == 3);    /* unchanged: only the position */
++    /* a refused first Enable: nothing shown, -3, no position for a cursor that is not up */
++    disable_rc = 0;
++    CHECK(pw_videoout_overlay(NULL, 0, 0) == 0 && !overlay.enabled);
++    image_rc = -1; before = positions;
++    CHECK(pw_videoout_overlay(image, 1, 0) == -3 && !overlay.enabled && positions == before);
++    image_rc = 0;
++    CHECK(pw_videoout_overlay(image, 1, 0) == 0 && overlay.enabled);
++    CHECK(!locked);
++    puts("pw_videoout_overlay hide: ok");
++    return 0;
++}
++"""
++
++
++def extract() -> str:
++    text = SOURCE.read_text()
++    start = text.index("enum { PW_VIDEOOUT_OVERLAY_TOP_RIGHT")
++    match = re.search(r"^int pw_videoout_overlay\(.*?^\}\n", text[start:], re.S | re.M)
++    assert match, "pw_videoout_overlay not found"
++    return text[start:start + match.end()]
++
++
++class OverlayHide(unittest.TestCase):
++    def test_refused_disable_is_retried(self) -> None:
++        cc = shutil.which("clang") or shutil.which("cc")
++        if not cc:
++            self.skipTest("no C compiler")
++        with tempfile.TemporaryDirectory() as tmp:
++            source = Path(tmp) / "overlay_hide.c"
++            source.write_text(HARNESS.replace("@CODE@", extract()))
++            binary = Path(tmp) / "overlay_hide"
++            subprocess.run([cc, "-std=c11", "-Wall", "-Werror", "-Wno-unused-function", "-g",
++                            "-fsanitize=address,undefined", "-o", str(binary), str(source)], check=True)
++            result = subprocess.run([str(binary)], capture_output=True, text=True)
++            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/wine/ps5/pw_vulkan_radv.c b/wine/ps5/pw_vulkan_radv.c
+index 25fbe0c..732b1b7 100644
+--- a/wine/ps5/pw_vulkan_radv.c
++++ b/wine/ps5/pw_vulkan_radv.c
+@@ -255,19 +255,27 @@ int pw_videoout_cursor(const uint32_t *argb, uint32_t width, uint32_t height, in
+  * within CURSOR_TRY_MS or -4, nothing changed (cursor_trylock). */
+ enum { PW_VIDEOOUT_OVERLAY_TOP_RIGHT = 0, PW_VIDEOOUT_OVERLAY_CENTRE = 1, PW_VIDEOOUT_OVERLAY_TOP_LEFT = 2,
+        PW_VIDEOOUT_OVERLAY_BOTTOM_LEFT = 3, PW_VIDEOOUT_OVERLAY_BOTTOM_RIGHT = 4 };
+-static struct { int enabled, current, magnify; uint32_t shown[CURSOR_PIXELS]; } overlay;
++/* handle: the output it was enabled on; a newer output means that one closed, its cursor with it. A disable VideoOut
++ * refuses keeps enabled (0.2.0-ps5steam.37 review): the caller gets -2 and tries again, never a cursor left up as hidden. */
++/* A new picture VideoOut refuses (Enable/SetImageAddress) gives -3 even when the position is set after it (0.2.0-ps5steam.37
++ * review 2): the old picture (or none) still shows, so the caller never takes it for the new one; shown is kept as the
++ * picture really up, so the same picture next time is written again. */
++static struct { int enabled, current, magnify, handle; uint32_t shown[CURSOR_PIXELS]; } overlay;
+ 
+ int pw_videoout_overlay(const uint32_t *argb, uint32_t place, int magnify)
+ {
+-    int handle = __atomic_load_n(&videoout_handle, __ATOMIC_ACQUIRE), rc = 0;
++    int handle = __atomic_load_n(&videoout_handle, __ATOMIC_ACQUIRE), rc = 0, image_rc = 0;
+ 
+     if (handle < 0) return 1;
+     if (!cursor_trylock()) return -4;
++    if (overlay.enabled && overlay.handle != handle) overlay.enabled = 0;
+     if (!argb) {
+-        if (overlay.enabled) sceVideoOutCursorDisable(handle, 1);
+-        overlay.enabled = 0;
++        if (overlay.enabled) {
++            rc = sceVideoOutCursorDisable(handle, 1);
++            if (rc == 0) overlay.enabled = 0;
++        }
+         cursor_unlock();
+-        return 0;
++        return rc == 0 ? 0 : -2;
+     }
+     if (cursor_setup()) {
+         cursor_unlock();
+@@ -278,13 +286,13 @@ int pw_videoout_overlay(const uint32_t *argb, uint32_t place, int magnify)
+         uint32_t *next = cursor.images + slot * CURSOR_PIXELS;
+ 
+         memcpy(next, argb, sizeof(overlay.shown));
+-        memcpy(overlay.shown, argb, sizeof(overlay.shown));
+ #if defined(__PROSPERO__)
+         for (size_t at = 0; at < sizeof(overlay.shown); at += 64) _mm_clflush((const uint8_t *)next + at);
+         _mm_mfence();
+ #endif
+         rc = overlay.enabled ? sceVideoOutCursorSetImageAddress(handle, 1, next) : sceVideoOutCursorEnable(handle, 1, next);
+-        if (rc == 0) overlay.current = slot, overlay.enabled = 1;
++        if (rc == 0) overlay.current = slot, overlay.enabled = 1, overlay.handle = handle, memcpy(overlay.shown, argb, sizeof(overlay.shown));
++        else image_rc = -3;
+     }
+     if (overlay.enabled && overlay.magnify != (magnify ? 1 : 0)) {
+         if (sceVideoOutCursorSet2xMagnify(handle, 1, magnify ? 1 : 0) == 0) overlay.magnify = magnify ? 1 : 0;
+@@ -310,7 +318,7 @@ int pw_videoout_overlay(const uint32_t *argb, uint32_t place, int magnify)
+         rc = sceVideoOutCursorSetPosition(handle, 1, (uint32_t)(x > 0 ? x : 0), (uint32_t)(y > 0 ? y : 0));
+     }
+     cursor_unlock();
+-    return rc == 0 ? 0 : -2;
++    return image_rc ? image_rc : rc == 0 ? 0 : -2;
+ }
+ 
+ /* Shows a B8G8R8A8 frame already in VideoOut's tiling while no swapchain
+-- 
+2.55.0
+

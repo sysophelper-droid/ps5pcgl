@@ -256,11 +256,12 @@ class ReleaseZipTests(unittest.TestCase):
             (app/name).parent.mkdir(parents=True,exist_ok=True);(app/name).write_bytes(name.encode())
         (app/'sce_sys/icon0.png').write_bytes(native_app.REPO_ICON.read_bytes())   # the build renders the repository's icon
         (app/'stray.txt').write_text('not in the package')
-        self.saved=(native_app.ps5.DIST,native_app.build);native_app.ps5.DIST=self.dist
+        self.saved=(native_app.ps5.DIST,native_app.build,native_app.runtime_asset_check);native_app.ps5.DIST=self.dist
         self.builds=[];native_app.build=lambda **kw:self.builds.append(kw) or {'build_id':'abc'}
+        self.asset_checks=[];native_app.runtime_asset_check=lambda:self.asset_checks.append(1)   # no network in tests
         self.version=native_app.private_runtime_version();self.folder=self.dist/'release'/f'runtime-{self.version}'
     def tearDown(self):
-        native_app.ps5.DIST,native_app.build=self.saved;self.tmp.cleanup()
+        native_app.ps5.DIST,native_app.build,native_app.runtime_asset_check=self.saved;self.tmp.cleanup()
     def publish(self,data=b'HOST'*100,digest=None,version=None):
         self.folder.mkdir(parents=True,exist_ok=True);(self.folder/'pw.bin').write_bytes(data)
         (self.folder/'release.json').write_text(json.dumps({'version':version or self.version,'pw_bin_sha256':digest or hashlib.sha256(data).hexdigest()}))
@@ -319,6 +320,39 @@ class ReleaseZipTests(unittest.TestCase):
         self.assertEqual(line,f'{hashlib.sha256(target.read_bytes()).hexdigest()}  {target.name}\n')
         self.assertFalse((target.parent/f'{native_app.TITLE}-{version}.zip').exists())
         self.assertEqual(native_app.release_zip().name,f'{native_app.TITLE}-{version}.zip')   # default unchanged
+    def test_runtime_asset_check_runs_for_stable_and_prerelease(self):
+        # review 2 (runtime .37): the release always checks the pinned runtime assets on GitHub first
+        self.publish();native_app.release_zip();native_app.release_zip(prerelease=True)
+        self.assertEqual(len(self.asset_checks),2);self.assertEqual(len(self.builds),2)
+    def test_failed_runtime_asset_check_stops_before_the_build(self):
+        self.publish()
+        def refused():raise SystemExit('Zasoby runtime\'u niedostepne')
+        native_app.runtime_asset_check=refused
+        for pre in (False,True):
+            with self.assertRaises(SystemExit) as e:native_app.release_zip(prerelease=pre)
+            self.assertIn('Zasoby',str(e.exception))
+        self.assertEqual(self.builds,[]);self.assertEqual(list((self.dist/'release').glob('*.zip')),[])
+    def test_skip_runtime_asset_check_only_when_asked(self):
+        self.publish();native_app.release_zip(skip_runtime_asset_check=True)
+        self.assertEqual(self.asset_checks,[]);self.assertEqual(len(self.builds),1)
+    def test_runtime_asset_check_runs_the_checker_and_needs_exit_0(self):
+        from unittest import mock
+        check=self.saved[2]
+        for code in (1,2):
+            with mock.patch.object(native_app.subprocess,'run',return_value=subprocess.CompletedProcess([],code)) as run:
+                with self.assertRaises(SystemExit) as e:check()
+            self.assertIn(f'kod {code}',str(e.exception))
+            self.assertEqual(run.call_args.args[0],[sys.executable,str(ROOT/'scripts/release_check_runtime_assets.py')])
+        with mock.patch.object(native_app.subprocess,'run',return_value=subprocess.CompletedProcess([],0)):
+            self.assertIsNone(check())
+    def test_cli_flag_reaches_release_zip(self):
+        from unittest import mock
+        for argv,skip,pre in ((['release'],False,False),(['release','--prerelease'],False,True),
+                              (['release','--skip-runtime-asset-check'],True,False),
+                              (['release','--prerelease','--skip-runtime-asset-check'],True,True)):
+            with mock.patch.object(native_app,'release_zip') as rz,mock.patch.object(sys,'argv',['native_app.py',*argv]):
+                native_app.main()
+            rz.assert_called_once_with(prerelease=pre,skip_runtime_asset_check=skip)
     def test_built_icon_other_than_the_repository_one_stops(self):
         self.publish();app=self.dist/native_app.TITLE
         def other_icon(**kw):

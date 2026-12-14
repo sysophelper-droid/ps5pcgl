@@ -13,6 +13,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -221,7 +222,8 @@ class RadvPatch0016(unittest.TestCase):
         59.94 Hz, nothing at or above the refresh; a simulated display (vblanks every period, the flip shows at the vblank after
         its submit) shows a flip every N vblanks with frames on time from the first two frames on, whatever the phase the game
         starts at (Codex review: 30 fps at 59.94 Hz began one vblank apart), never faster for a slow game, N vblanks again right
-        after a stall; the clock mode keeps 25 ms."""
+        after a stall, also for a late flip submitted right after a vblank, before a vblank wait would have returned (the wake-up
+        delay, Codex verify of T4); the clock mode keeps 25 ms."""
         harness = r'''
 #include <assert.h>
 #include <stdio.h>
@@ -229,13 +231,17 @@ class RadvPatch0016(unittest.TestCase):
 /* A simulated display: vblanks every period P from 0; a flip submitted at t shows at the first vblank after t; a vblank
  * wait returns 30 us after the vblank, the submit 10 us later. The game renders each frame in render_ns (stall_ns for
  * frame stall_at). gaps[f]: between the shows of frames f-1 and f, from the second frame on. */
+/* land_ns (when not ~0): the stalled frame is submitted land_ns after a real vblank, a few periods on (Codex verify of T4:
+ * 10 us after it, before a 30 us vblank wait would have returned, gave a one-vblank gap at 30 fps). */
+static uint64_t land_ns = ~UINT64_C(0);
 static unsigned run(uint32_t fps, uint32_t mhz, uint64_t t0, uint64_t render_ns, unsigned stall_at, uint64_t stall_ns,
                     unsigned frames, uint64_t *gaps, struct wsi_videoout_limit *out)
 {
    struct wsi_videoout_limit l; wsi_videoout_limit_init(&l, fps, mhz);
    uint64_t P = l.period_ns ? l.period_ns : UINT64_C(1000000000000) / mhz, t = t0, last = 0; unsigned shows = 0;
    for (unsigned f = 0; f < frames; f++) {
-      t += f == stall_at ? stall_ns : render_ns;
+      if (f == stall_at && land_ns != ~UINT64_C(0)) t = (t / P + 6) * P + land_ns - 10000;
+      else t += f == stall_at ? stall_ns : render_ns;
       t += wsi_videoout_limit_sleep_ns(&l, t);
       uint64_t vblank = 0;
       if (wsi_videoout_limit_wait_vblank(&l, t)) { t = (t / P + 1) * P + 30000; vblank = t; }
@@ -291,6 +297,25 @@ int main(void)
          assert(l.late == 1);
       }
    }
+   /* a stalled frame submitted at any point of a period (10 us after a real vblank, before the 30 us wait would have
+    * returned, among them): never a shorter gap; the frame after it N vblanks after it, or one more when it came in the
+    * last eighth before a vblank (counted from that vblank) */
+   for (unsigned i = 0; i < 4; i++) {
+      const uint64_t P = UINT64_C(1000000000000) / cases[i].mhz, N = cases[i].n;
+      static const uint64_t lands[] = {10000, 20000, 29000, 31000, 100000};
+      for (unsigned k = 0; k < 5 + 64; k++) {
+         land_ns = k < 5 ? lands[k] : 10000 + (k - 5) * (P / 64);
+         const unsigned frames = run(cases[i].fps, cases[i].mhz, 1000 + k * 977, 2000000, 50, 0, 120, gaps, &l);
+         const int last_eighth = land_ns + P / 8 > P - 20000;
+         for (unsigned f = 1; f < frames; f++) {
+            assert(gaps[f] >= N * P);
+            if (f == 51) assert(gaps[f] == N * P || (last_eighth && gaps[f] == (N + 1) * P));
+            else if (f != 50) assert(gaps[f] == N * P);
+         }
+         assert(l.late == 1);
+      }
+      land_ns = ~UINT64_C(0);
+   }
    /* a failed vblank wait (no phase yet): N - 1 periods from now still lands between the right vblanks */
    wsi_videoout_limit_init(&l, 30, 59940);
    const uint64_t P60 = l.period_ns;
@@ -329,20 +354,252 @@ class Runtime37Docs(unittest.TestCase):
             text = (ROOT / path).read_text()
             for needle in ('UPSTREAM-0.2.0-ps5steam.36.json', PREVIOUS_EBOOT[0], PREVIOUS_RADV['archive_sha256'], 'wsi_common_videoout_limit.h'):
                 self.assertIn(needle, text, (path, needle))
+        # only tracked documents: the *_VERIFICATION.md notes are private (.gitignore), absent from a clean checkout
+        for path in ('docs/RUNTIME_37.md', 'docs/en/RUNTIME_37.md'):
+            text = (ROOT / path).read_text()
+            for needle in ('1260', 'PW_PS5_VIRTUAL_LIMIT', 'DeathStranding.exe'):
+                self.assertIn(needle, text, (path, needle))
+            self.assertNotIn('_VERIFICATION.md](', text, path)   # no links to the private notes
+        for path in ('docs/RUNTIME_37.md', 'docs/en/RUNTIME_37.md'):   # T5: 0108-0110, the pins and the release's assets
+            text = (ROOT / path).read_text()
+            for needle in ('0108', '0109', '0110', TITLE_EBOOT, TITLE_BUILD_ID, PW_BIN, TEMPLATE_ZIP, PACKAGE_ZIP,
+                           f'ps5pcgl-template-{VERSION}.zip', 'MemoryRegionInformation', 'A.2'):
+                self.assertIn(needle, text, (path, needle))
         self.assertIn('jeden przebieg (bez porównania powtarzalności)', (ROOT / 'docs/RUNTIME_37.md').read_text())
         self.assertIn('single run (no reproducibility comparison)', (ROOT / 'docs/en/RUNTIME_37.md').read_text())
 
 
-PACKAGE = OUT / f'package/{VERSION}'
+PACKAGE = OUT / f'package/{VERSION}-in-title'      # the in-title release form (as .36: package --in-title, then publish)
+RELEASE = ROOT / f'dist/release/runtime-{VERSION}'
+# The pins of T5's single run (2026-12-14, after review round 2): title eboot.bin + build id, in-title host pw.bin, template, in-title package zip.
+TITLE_EBOOT, TITLE_BUILD_ID = '54c606a8defa111ac006259ecef12dfeae6af5bca3a8e9df8b234f004c81c818', '218102cfc339afbc62f5dfb80031c619e660f3f7'
+PW_BIN = '2c256dbee1a4eae17932082f0c06842a3f4017755ac73b61bff1a9da7018571f'
+TEMPLATE_ZIP = 'bb84afe716cae6507e1840e67b8962c5b393954b1cf5848123b7f83c78ed5307'
+PACKAGE_ZIP = 'd0454d5faf171f4ea42132f829d205439574461a0f544c82fb4178b14956e7e2'
+T5_PATCHES = {'0108-ps5pcgl-on-request-the-address-space-a-game-is-told-.patch':
+              ['tests/test_pw_wine_vm.c', 'wine/patches/1260-ntdll-ps5-the-virtual-address-space-reported-to-windows-ends-where-the-'
+               'title-can-map.patch', 'wine/ps5/memory/pw_wine_vm.h'],
+              '0109-ps5pcgl-a-failed-overlay-hide-is-tried-again-while-a.patch':
+              ['native/wine64_main.c', 'tests/test_pw_videoout_overlay_hide.py', 'wine/ps5/pw_vulkan_radv.c'],
+              '0110-ps5pcgl-the-in-game-menu-on-VideoOut-s-cursor-where-.patch':
+              ['native/pw_overlay.c', 'native/pw_overlay.h', 'native/pw_perf_hud.c', 'native/pw_perf_hud.h', 'native/wine64_main.c',
+               'tests/test_pw_overlay.c', 'tests/test_pw_perf_hud.c']}
 
 
-@unittest.skipUnless((PACKAGE / 'package.json').is_file(), 'package 0.2.0-ps5steam.37 not built')
+class PatchesT5(unittest.TestCase):
+    """Task T5 (2026-12-14): 0108 - Wine 1260 (opt-in PW_PS5_VIRTUAL_LIMIT=1: the address space reported to Windows ends where
+    the title can map; Death Stranding's game rule in the app); 0109 - a failed HUD hide for a web address is retried and the
+    full-frame QR picture waits for it; 0110 - the in-game menu on VideoOut's cursor for VKD3D-Proton, Zink and GDI games."""
+    def test_pinned_author_and_files(self):
+        fork = lock()['fork']
+        for name, files in T5_PATCHES.items():
+            text = (PATCHES / name).read_text()
+            entry = next(p for p in fork['patches'] if p['file'] == name)
+            self.assertEqual((entry['sha256'], entry['capabilities']), (sha256(PATCHES / name), []), name)
+            self.assertIn('From: sysophelper <sysophelper@gmail.com>', text)
+            self.assertEqual(sorted(parts(text)), files, name)
+
+    def test_wine_1260_opt_in(self):
+        text = (PATCHES / '0108-ps5pcgl-on-request-the-address-space-a-game-is-told-.patch').read_text()
+        wine = '\n'.join(added(text, T5_PATCHES['0108-ps5pcgl-on-request-the-address-space-a-game-is-told-.patch'][1]))
+        for needle in ('PW_PS5_VIRTUAL_LIMIT', 'virtual_ps5_report_system_info', 'pw_wine_vm_reported_region',
+                       'address space reported to Windows ends at', 'lies beyond the title', 'From: sysophelper'):
+            self.assertIn(needle, wine, needle)
+        vm = '\n'.join(added(text, 'wine/ps5/memory/pw_wine_vm.h'))
+        self.assertIn('PW_WINE_VM_KERNEL_TOP', vm)
+        self.assertIn('reported_space', '\n'.join(added(text, 'tests/test_pw_wine_vm.c')))
+
+    def test_hud_hide_retried(self):
+        main = '\n'.join(added((PATCHES / '0109-ps5pcgl-a-failed-overlay-hide-is-tried-again-while-a.patch').read_text(),
+                               'native/wine64_main.c'))
+        for needle in ('if (hid == 0) hud_where = 0;', '"PW_WINE64 hud hide for=url again rc=%d"',
+                       'if (url_overlay.visible && vk && hud_where != 2 && vulkan_frames.tiled',
+                       'if (rc == 0 && hud_where == 2) hud_where = 0;', 'hide_failed=%u'):
+            self.assertIn(needle, main, needle)
+        self.assertNotIn('if (url_overlay.visible) hud_where = 0;', main)
+        # review: libvulkan.prx's overlay hide reports a disable VideoOut refuses (the retry above depends on it)
+        text = (PATCHES / '0109-ps5pcgl-a-failed-overlay-hide-is-tried-again-while-a.patch').read_text()
+        radv = '\n'.join(added(text, 'wine/ps5/pw_vulkan_radv.c'))
+        for needle in ('rc = sceVideoOutCursorDisable(handle, 1);', 'if (rc == 0) overlay.enabled = 0;',
+                       'return rc == 0 ? 0 : -2;', 'if (overlay.enabled && overlay.handle != handle) overlay.enabled = 0;'):
+            self.assertIn(needle, radv, needle)
+        self.assertIn('def test_refused_disable_is_retried', '\n'.join(added(text, 'tests/test_pw_videoout_overlay_hide.py')))
+
+    def test_menu_on_the_cursor(self):
+        text = (PATCHES / '0110-ps5pcgl-the-in-game-menu-on-VideoOut-s-cursor-where-.patch').read_text()
+        main = '\n'.join(added(text, 'native/wine64_main.c'))
+        for needle in ('drawable || on_cursor, &ov);', 'vulkan_frames.overlay(menu_image, PW_VIDEOOUT_PLACE_CENTRE, 1)',
+                       'pw_videoout_ps5_overlay(&video, menu_image,', 'pw_overlay_cursor(&overlay, &lines);',
+                       '} else if (menu_where) {', 'cursor_shows=%u cursor_failed=%u'):
+            self.assertIn(needle, main, needle)
+        self.assertIn('void pw_overlay_cursor(const PwOverlay *o, PwOverlayCursor *c)', '\n'.join(added(text, 'native/pw_overlay.c')))
+        self.assertIn('void pw_perf_hud_text(', '\n'.join(added(text, 'native/pw_perf_hud.c')))
+        self.assertIn('static void test_cursor_lines(void)', '\n'.join(added(text, 'tests/test_pw_overlay.c')))
+        # review: the pad is the menu's only once its picture is up, Cross acts on the drawn selection, repeated failed draws
+        # close it; a web address closes it and its picture leaves the cursor before the full-frame QR (both outputs)
+        for needle in ('pw_overlay_cursor_path(&overlay, !drawable);', 'pw_overlay_cursor_drawn(&overlay);',
+                       'pw_overlay_cursor_failed(&overlay, PW_WINE64_MENU_DRAW_TRIES)', '"PW_WINE64 overlay closed by=url"',
+                       '"PW_WINE64 overlay cursor hide for=url rc=%d"', 'if (rc == 0 && menu_where == 2) menu_where = 0;',
+                       'hud_where != 2 && menu_where != 2 && vulkan_frames.tiled', 'cursor_refused=%u cursor_closes=%u'):
+            self.assertIn(needle, main, needle)
+        self.assertNotIn('if (shown && menu_where == 2) menu_where = 0;', main)
+        overlay = '\n'.join(added(text, 'native/pw_overlay.c'))
+        for needle in ('go_main(o, o->cursor_path ? PW_OVERLAY_ENTRY_CLOSE : PW_OVERLAY_ENTRY_EXIT);',
+                       'if ((o->open && !o->unseen) || toggled || view->action) o->withheld |= held;',
+                       'int pw_overlay_cursor_failed(PwOverlay *o, unsigned limit)'):
+            self.assertIn(needle, overlay, needle)
+        self.assertIn('static void test_cursor_path(void)', '\n'.join(added(text, 'tests/test_pw_overlay.c')))
+
+    def test_review_2(self):
+        # review 2 (2026-12-14): (1) the neutral pad only while an address shows over the closed menu's picture; (2) a
+        # refused QR hide is retried; (3) libvulkan.prx reports a refused new picture (-3) even after a position update;
+        # (4) a menu open on DXVK's HUD that moves to the cursor is unseen until its first cursor draw
+        t110 = (PATCHES / '0110-ps5pcgl-the-in-game-menu-on-VideoOut-s-cursor-where-.patch').read_text()
+        t109 = (PATCHES / '0109-ps5pcgl-a-failed-overlay-hide-is-tried-again-while-a.patch').read_text()
+        main = '\n'.join(added(t110, 'native/wine64_main.c'))
+        for needle in ('if (url_overlay.visible && menu_where) {', 'const int hid = url_cursor(NULL, 0, 0);',
+                       'if (!url_cursor || hud_where == 2 || menu_where == 2) cursor_shown = 0;',
+                       '"PW_WINE64 url cursor hide rc=%d"', 'cursor_shown = rc == 0 || rc == -10;', 'hud_where = rc == 0 || (rc == -3 && hud_where == 2) ? 2 : 0;', 'hide_failed=%u", (unsigned)taken'):
+            self.assertIn(needle, main, needle)
+        self.assertNotIn('cursor_shown = rc == 0 || rc == -3;', main)
+        self.assertNotIn('                if (menu_where) {   /* the closed menu', main)
+        radv = '\n'.join(added(t109, 'wine/ps5/pw_vulkan_radv.c'))
+        for needle in ('else image_rc = -3;', 'return image_rc ? image_rc : rc == 0 ? 0 : -2;',
+                       'overlay.handle = handle, memcpy(overlay.shown, argb, sizeof(overlay.shown));'):
+            self.assertIn(needle, radv, needle)
+        self.assertIn('pw_videoout_overlay(other, 1, 0) == -3', '\n'.join(added(t109, 'tests/test_pw_videoout_overlay_hide.py')))
+        self.assertIn('if (on && !o->cursor_path && o->open) o->unseen = 1, o->draw_failures = 0;',
+                      '\n'.join(added(t110, 'native/pw_overlay.c')))
+        self.assertIn("open on DXVK's HUD, then it stops drawing", '\n'.join(added(t110, 'tests/test_pw_overlay.c')))
+
+    def test_automatic_menu_on_runtimes_with_the_cursor(self):
+        launch = (ROOT / 'src/game_launch.c').read_text()
+        self.assertIn('p->overlay==GAME_OVERLAY_AUTO&&(s->graphics==RUNTIME_GFX_DXVK||(caps&RUNTIME_CAP_HUD))', launch)
+
+    def test_death_stranding_rule(self):
+        launch = (ROOT / 'src/game_launch.c').read_text()
+        self.assertIn('{0,"DeathStranding.exe",NULL,0,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,"PW_PS5_VIRTUAL_LIMIT=1"},', launch)
+        self.assertNotIn('"ds.exe"', launch)
+
+
+class Runtime37Pins(unittest.TestCase):
+    """Source only (a clean checkout): the app pins .37 with the template asset."""
+    def test_app_pins_the_release(self):
+        pin = (ROOT / 'src/runtime_pin_data.h').read_text()
+        self.assertIn(f'#define RUNTIME_PIN_VERSION "{VERSION}"', pin)
+        self.assertIn(f'#define RUNTIME_PIN_TEMPLATE_ZIP "ps5pcgl-template-{VERSION}.zip"', pin)
+        self.assertRegex(pin, r'#define RUNTIME_PIN_TEMPLATE_ZIP_SHA256 "[0-9a-f]{64}"')
+        self.assertRegex(pin, r'#define RUNTIME_PIN_ZIP_SHA256 "[0-9a-f]{64}"')
+        self.assertIn(f'#define PS5PCGL_PRIVATE_RUNTIME_VERSION "{VERSION}"', (ROOT / 'src/runtime_prospero.h').read_text())
+
+
+PACKAGED = (PACKAGE / 'package.json').is_file()
+RELEASED = (RELEASE / 'release.json').is_file()
+
+
 class Runtime37Package(unittest.TestCase):
+    """The in-title package (runtime_build.py package --in-title) and its GitHub release (publish): the runtime zip without
+    pw.bin, and since 1.4.2 the prefix template as its own asset, both in SHA256SUMS, release.json and the app's pin. Each
+    check runs once its artifacts are there (.toolchain, dist/ are not in a checkout)."""
+    @unittest.skipUnless(PACKAGED, f'package {VERSION} (in-title) not built')
     def test_lock_copy(self):
-        copy = json.loads((PACKAGE / f'UPSTREAM-{VERSION}.json').read_text())
+        copy = json.loads((PACKAGE / f'UPSTREAM-{VERSION}.json').read_text())   # the rollback handle, as .36's
         self.assertEqual(copy['fork']['runtime_version'], VERSION)
         self.assertIn('hud', copy['fork']['capabilities'])
         self.assertIn(RADV_PATCH, [p['file'] for p in copy['wine_ps5']['radv']['patches']])
+        fork = copy['fork']
+        self.assertEqual((fork['eboot_sha256'], fork['eboot_build_id'], fork['child_loader_sha256']),
+                         (TITLE_EBOOT, TITLE_BUILD_ID, PREVIOUS_CHILD))
+        self.assertEqual(copy['build']['template']['zip_sha256'], TEMPLATE_ZIP)
+
+    @unittest.skipUnless(PACKAGED, f'package {VERSION} (in-title) not built')
+    def test_in_title_package(self):
+        package = json.loads((PACKAGE / 'package.json').read_text())
+        self.assertEqual((package['version'], package['layout'], package['host_dir']), (VERSION, 'in-title', f'pw-{VERSION}'))
+        self.assertEqual(sha256(PACKAGE / package['zip']), package['zip_sha256'])
+        self.assertEqual((package['eboot_sha256'], package['zip_sha256']), (PW_BIN, PACKAGE_ZIP))   # pw.bin, in-title host
+        self.assertEqual(package['template_version'], VERSION)
+
+    @unittest.skipUnless(RELEASED and (OUT / f'template-build/ps5steam-template-{VERSION}.zip').is_file(),
+                         f'release {VERSION} not published locally (runtime_build.py publish)')
+    def test_release_with_the_template_asset(self):
+        info = json.loads((RELEASE / 'release.json').read_text())
+        self.assertEqual((info['version'], info['tag']), (VERSION, f'runtime-{VERSION}'))
+        self.assertEqual((info['pw_bin_sha256'], sha256(RELEASE / 'pw.bin')), (PW_BIN, PW_BIN))
+        self.assertEqual(info['template_zip_sha256'] and sha256(OUT / f'template-build/ps5steam-template-{VERSION}.zip'), TEMPLATE_ZIP)
+        self.assertEqual((info['zip'], info['template_zip']), (f'ps5pcgl-runtime-{VERSION}.zip', f'ps5pcgl-template-{VERSION}.zip'))
+        sums = dict(reversed(line.split('  ', 1)) for line in (RELEASE / 'SHA256SUMS').read_text().splitlines() if line)
+        for name, key in ((info['zip'], 'zip_sha256'), (info['template_zip'], 'template_zip_sha256')):
+            self.assertEqual(sha256(RELEASE / name), info[key], name)
+            self.assertEqual(sums[name], info[key], name)
+        self.assertEqual((RELEASE / info['template_zip']).stat().st_size, info['template_zip_size'])
+        self.assertEqual(info['template_entries'], info['template_files'] + 1)   # template.json too
+        self.assertEqual(info['template_zip_sha256'] != '', True)
+        pin = (ROOT / 'src/runtime_pin_data.h').read_text()
+        for line in (f'#define RUNTIME_PIN_VERSION "{VERSION}"', f'#define RUNTIME_PIN_ZIP_SHA256 "{info["zip_sha256"]}"',
+                     f'#define RUNTIME_PIN_TEMPLATE_ZIP "{info["template_zip"]}"',
+                     f'#define RUNTIME_PIN_TEMPLATE_ZIP_SIZE {info["template_zip_size"]}ull',
+                     f'#define RUNTIME_PIN_TEMPLATE_ZIP_SHA256 "{info["template_zip_sha256"]}"',
+                     f'#define RUNTIME_PIN_TEMPLATE_MANIFEST_SHA256 "{info["template_manifest_sha256"]}"',
+                     f'#define RUNTIME_PIN_TEMPLATE_ENTRIES {info["template_entries"]}u',
+                     f'#define RUNTIME_PIN_TEMPLATE_FILES {info["template_files"]}u'):
+            self.assertIn(line, pin)
+        self.assertIn(f'#define PS5PCGL_PRIVATE_RUNTIME_VERSION "{VERSION}"', (ROOT / 'src/runtime_prospero.h').read_text())
+        with zipfile.ZipFile(RELEASE / info['template_zip']) as z:
+            self.assertTrue(all(n.startswith(f'runtime/template/{VERSION}/') for n in z.namelist()))
+
+    @unittest.skipUnless(RELEASED, f'release {VERSION} not published locally (runtime_build.py publish)')
+    def test_from_scratch_on_the_host(self):
+        """Issue #1 (hotfix 1.4.2) for .37: an empty data folder -> the app's runtime_fetch downloads this release's runtime
+        AND template assets (a local fake GitHub serving the real zips) -> the runtime check passes (full digests) -> a
+        game's prefix is prepared from the installed template (game_launch stage 7)."""
+        import tests.test_runtime_fetch as t
+        info = json.loads((RELEASE / 'release.json').read_text())
+        base = f'/sysophelper-droid/ps5pcgl/releases/download/runtime-{VERSION}/'
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            source, archive = t.network_deps.build(host=True)
+            exe = work / 'h'
+            subprocess.run(['/usr/bin/clang', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *SAN,
+                            '-DRELEASE_FETCH_TEST=1', '-DRUNTIME_FETCH_TEST=1', '-DAPP_PATHS_TEST=1',
+                            f'-DPS5PCGL_PRIVATE_RUNTIME_VERSION="{VERSION}"', '-I', str(ROOT / 'src'), '-I', str(source / 'include'),
+                            '-DMBEDTLS_CONFIG_FILE="tls_config.h"', str(ROOT / 'tests/runtime_fetch_harness.c'),
+                            *[str(ROOT / 'src' / f) for f in t.SOURCES], str(archive), '-o', str(exe)], check=True, timeout=600)
+            pin = work / 'pin.txt'
+            pin.write_text(''.join(f'{k}={info[k]}\n' for k in (
+                'version', 'zip', 'zip_sha256', 'manifest_sha256', 'gbe', 'gbe_sha256', 'zip_size', 'unpacked', 'entries', 'files',
+                'template_zip', 'template_zip_sha256', 'template_manifest_sha256', 'template_zip_size', 'template_unpacked',
+                'template_entries', 'template_files')))
+            s = t.FakeGitHub()
+            try:
+                s.routes[base + info['zip']] = dict(kind='redirect', to=f'https://release-assets.githubusercontent.com{t.CDN}')
+                s.routes[t.CDN] = dict(kind='data', body=(RELEASE / info['zip']).read_bytes())
+                s.routes[base + info['template_zip']] = dict(kind='redirect',
+                                                             to=f'https://release-assets.githubusercontent.com{t.TEMPLATE_CDN}')
+                s.routes[t.TEMPLATE_CDN] = dict(kind='data', body=(RELEASE / info['template_zip']).read_bytes())
+                data = work / 'ps5pcgamelauncher'
+
+                def h(*a):
+                    r = subprocess.run([str(exe), *map(str, a)], capture_output=True, text=True, env=t.ENV, timeout=3600)
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr[-4000:])
+                    lines = [json.loads(x) for x in r.stdout.splitlines()]
+                    self.assertEqual(lines[-1], {'memory_current': 0})
+                    return lines[0]
+                st = h('status', data, pin, 0)
+                self.assertEqual((st['state'], st['runtime_state'], st['template_state']), (1, 1, 1), st)   # missing
+                r = h('fetch', '127.0.0.1', s.port, data, pin, 0)
+                self.assertEqual((r['rc'], r['stage'], r['parts']), (0, 8, 3), r)     # DONE, runtime + template
+                self.assertEqual(r['extracted'], info['entries'] + info['template_entries'], r)
+                st = h('status', data, pin, 1)                                         # FULL: every file's digest
+                self.assertEqual((st['state'], st['template_bad'], st['gbe_ok']), (0, 0, 1), st)
+                self.assertEqual(st['template_files'], info['template_files'], st)
+                p = h('prefix', data, pin, work / 'prefixes/steam-1')
+                self.assertEqual((p['found'], p['rc'], p['files']), (1, 0, info['template_files']), p)
+                self.assertTrue(p['template'].endswith(f'/runtime/template/{VERSION}'), p)
+                self.assertEqual(sorted({q[0] for q in s.requests if q[0].startswith(base)}),
+                                 sorted([base + info['zip'], base + info['template_zip']]))
+            finally:
+                s.close()
 
 
 if __name__ == '__main__':

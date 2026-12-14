@@ -35,7 +35,7 @@ E = dict(ARG=-1, NET=-2, HTTP=-3, REDIRECT=-4, SIZE=-5, DIGEST=-6, IO=-7, SPACE=
          MANIFEST=-20, VERIFY=-21, PIN=-22, ROOT=-23)
 OK, MISSING, CORRUPT, OTHER = 0, 1, 2, 3
 STAGE = dict(CHECK=1, SPACE=2, DOWNLOAD=3, EXTRACT=4, VERIFY=5, COMMIT=6, CLEANUP=7, DONE=8)
-VERSION = "0.2.0-ps5steam.36"           # PS5PCGL_PRIVATE_RUNTIME_VERSION: runtime_fetch_run refuses another pin
+VERSION = "0.2.0-ps5steam.37"           # PS5PCGL_PRIVATE_RUNTIME_VERSION: runtime_fetch_run refuses another pin
 GBE = "release-2026_09_27"
 ASSET = f"/sysophelper-droid/ps5pcgl/releases/download/runtime-{VERSION}/ps5pcgl-runtime-{VERSION}.zip"
 CDN = "/github-production-release-asset/1/runtime.zip?sig=x"

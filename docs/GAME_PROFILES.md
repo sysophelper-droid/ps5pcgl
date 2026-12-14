@@ -177,6 +177,7 @@ Wejście: `SteamAppInstallInfo.launch[]` (WP-B) i lista plików instalacji (`PeI
    | Resident Evil 3 z Seamless HD (od 1.2.0) | `bio3hd.asi` obok | tylko z `wine_d3d_config`: Direct3D z Wine (WineD3D) na Vulkanie zamiast DXVK — `WINE_D3D_CONFIG=renderer=vulkan,VideoMemorySize=2048` |
    | Baldur's Gate II (od 1.2.0) | `BGMain.exe` | tylko z `wine_d3d_config`: `WINE_D3D_CONFIG=renderer=vulkan,VideoMemorySize=2048` (grafika z wykrycia) |
    | Call of Juarez (od 1.2.9) | `CoJ.exe` obok `ChromeEngine3.dll` | „Widok: Cały pulpit Wine”, gdy profil ma „Okno gry” (bit `RECIPE_VIEW` 256): okno Javy przed DXVK zostawiało mały obszar widoku i sterownik PS5 zatrzymywał na nim kursor i obrót kamery |
+   | Death Stranding (od 1.4.3) | `DeathStranding.exe` (wersja Epic; nie ogólne `ds.exe`) | wiersz env `PW_PS5_VIRTUAL_LIMIT=1` (bit `RECIPE_ENV` 512), chyba że profil sam ma `PW_PS5_VIRTUAL_LIMIT`: przestrzeń adresowa podawana grze kończy się tam, gdzie tytuł może mapować (Wine 1260 w runtime `.37`, [RUNTIME_37.md](RUNTIME_37.md) §6); starszy runtime ignoruje zmienną |
 
    Pamięć DXVK z przepisu (2048–6144 MiB) zastępuje 4096 MiB w `DXVK_CONFIG=dxgi.maxDeviceMemory=…`; linie `dxvk.conf` przepisu
    trafiają razem z budżetem do `<prefiks>/drive_c/.ps5pcgl-dxvk.conf` (`DXVK_CONFIG_FILE=C:/.ps5pcgl-dxvk.conf` — wartość wiersza env

@@ -1308,6 +1308,18 @@ class GameLaunchTests(unittest.TestCase):
         user = (self.work / 'prospero/prefixes/steam-220/user.reg').read_text()
         self.assertRegex(user, r'\[Software\\\\Wine\\\\AppDefaults\\\\Conviction_game\.exe\] \d+\n"Version"="win7"\n')
         self.assertEqual(r['recipe'], [16], r)
+        # 1.4.3 (Wine 1260): Death Stranding by its start file gets PW_PS5_VIRTUAL_LIMIT=1 (RECIPE_ENV 512); a generic ds.exe
+        # does not; the profile's own line (PW_PS5_VIRTUAL_LIMIT=0) stays the player's.
+        r, text = one('DS/DeathStranding.exe', self.exes[('none', APPID)])
+        self.assertIn('PW_PS5_VIRTUAL_LIMIT=1', self.env_lines(text)); self.assertEqual(r['recipe'], [512], r)
+        r, text = one('DS/ds.exe', self.exes[('none', APPID)])
+        self.assertNotIn('PW_PS5_VIRTUAL_LIMIT', text); self.assertEqual(r['recipe'], [], r)
+        self.fresh(); self.install(exe=False, dll=False, extra=(('DS/DeathStranding.exe', self.exes[('none', APPID)]),))
+        self.assertEqual(self.h('record', self.game, 'DS/DeathStranding.exe')['rc'], 0)
+        self.assertEqual(self.h('override', env_b='PW_PS5_VIRTUAL_LIMIT=0')['rc'], 0)
+        r = self.run_launch(exe='DS\\DeathStranding.exe'); self.assertEqual(r['prepare']['rc'], 0, r)
+        lines = self.env_lines(self.profile_text())
+        self.assertIn('PW_PS5_VIRTUAL_LIMIT=0', lines); self.assertNotIn('PW_PS5_VIRTUAL_LIMIT=1', lines); self.assertEqual(r['recipe'], [], r)
         r, text = one('pes/PES6.exe', self.exes[('d3d9_32', APPID)], extra=('pes/dat/e_text.afs', 'pes/dat/g_text.afs'))
         self.assertEqual(r['recipe_failed'], errno.EINVAL, r)                      # the test template's system.reg is no Wine hive
         (self.work / 'prospero/prefixes/steam-220/system.reg').write_text('WINE REGISTRY Version 2\n\n[Software\\\\Wine] 1\n"a"="b"\n')
@@ -1667,7 +1679,7 @@ class GameLaunchTests(unittest.TestCase):
         self.assertEqual((q['graphics'], q['ddraw'], q['overrides'] & 24), (3, 1, 24), back)
 
     def private_runtime(self):
-        version = '0.2.0-ps5steam.36'
+        version = '0.2.0-ps5steam.37'
         old = self.runtime(version=version)
         rt = self.work / 'data/ps5steam-runtime' / ('pw-' + version)
         old.rename(rt)
@@ -1689,7 +1701,7 @@ class GameLaunchTests(unittest.TestCase):
         new = self.private / 'prospero'
         for origin, target in [(0, 'return=PPSA99587'), (1, 'return=PPSA99587')]:   # tile games return to the app (1.2.18)
             r = self.run_launch('start', origin=origin)
-            self.assertEqual(r['prepare']['version'], '0.2.0-ps5steam.36', r)
+            self.assertEqual(r['prepare']['version'], '0.2.0-ps5steam.37', r)
             self.assertEqual((r['start']['method'], r['start']['error'], r['launches']), (4, E['REFUSED'], 1))
             self.assertEqual(r['argv'].split(), ['profile=steam-220', 'session=' + r['start']['session'], target,
                                                 'runtime=/data/ps5pcgamelauncher-runtime/' + rt.name])
@@ -2342,6 +2354,31 @@ class GameLaunchTests(unittest.TestCase):
         text = self.profile_text()
         self.assertEqual((r['prepare']['overlay'], r['prepare']['fps_limit'], r['prepare']['fps_limit_dropped']), (1, 0, 1), r)
         self.assertIn('show_fps = true\n', text); self.assertNotIn('[hud]', text); self.assertNotIn('fps_limit', text)
+
+    def test_runtime_37_automatic_menu_for_every_api(self):
+        """Runtime .37 (capability hud, fork 0110: the in-game menu on VideoOut's cursor where DXVK's HUD does not draw it):
+        "Nakładka w grze: Automatycznie" writes [overlay] menu = on for OpenGL (Zink), GDI and Direct3D 12 too; "Wyłączona" stays
+        off. A runtime with the menu but without hud keeps the old rule (DXVK only)."""
+        caps = ('return', 'exit', 'stick_keys', 'library128', 'deadzone', 'overlay', 'hud')
+        self.runtime(caps=caps, version='0.2.0-ps5steam.37')
+        self.install()
+        for graphics in (1, 2, 3):   # DXVK, OpenGL (Zink), GDI
+            with self.subTest(graphics=graphics):
+                self.assertEqual(self.h('override', overlay=0, graphics=graphics)['rc'], 0)
+                r = self.run_launch()
+                self.assertEqual(r['prepare']['rc'], 0, r)
+                self.assertIn('[overlay]\nmenu = on\n', self.profile_text())
+                self.assertEqual(self.contract('profile', self.work / 'prospero/profiles/steam-220.profile',
+                                               self.work / 'prospero/input', fork=True)['status'], PW_OK)
+                self.assertEqual(self.h('override', overlay=2, graphics=graphics)['rc'], 0)   # Off
+                self.run_launch()
+                self.assertNotIn('[overlay]', self.profile_text())
+        self.runtime(caps=('return', 'exit', 'stick_keys', 'library128', 'deadzone', 'overlay'), version='0.2.0-ps5steam.36')
+        for graphics, menu in ((1, True), (2, False), (3, False)):
+            with self.subTest(old=graphics):
+                self.assertEqual(self.h('override', overlay=0, graphics=graphics)['rc'], 0)
+                self.run_launch()
+                self.assertEqual('[overlay]\nmenu = on\n' in self.profile_text(), menu)
 
     def test_performance_overlay_extended_is_dxvk_hud_for_dxvk_games(self):
         """"Nakładka wydajności: Rozszerzona" (show_fps byte 2): DXVK's HUD through [debug] env with show_fps = false for

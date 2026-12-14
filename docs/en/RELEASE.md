@@ -95,3 +95,10 @@ a runtime release or an app with a new pin:
    downloaded from a local release, status check, prefix prepared from the template as at a game start) and on the console:
    the template folder moved aside (or a console without a Mac deploy) → "Play" → download → the game starts.
 4. After publishing: the GitHub release's asset list matches item 1 (`gh release view runtime-<version>`).
+5. **Mandatory before publishing an app release** (since 1.4.3, runtime `.37` review): both pinned assets downloaded from
+   their GitHub URLs and compared with `src/runtime_pin_data.h` — `python3 scripts/release_check_runtime_assets.py` (HTTPS,
+   no token; size and SHA-256 of the runtime zip and the template zip). Exit code 1 = the runtime release is not uploaded or
+   differs from the pin: do not publish the app (the app package and the host tests cannot see it — they use local files).
+   **Automatic** (`.37` review 2): `scripts/native_app.py release` (stable and `--prerelease`) runs this script before the
+   build and produces no release zip unless it exits 0. `--skip-runtime-asset-check` skips the check — for tests only,
+   never for a published release.
