@@ -6,6 +6,7 @@
  *   set <index> <status> <free_bytes> | default <preferred_id> <required>
  *   reserve <bytes> | ext-reserve <bytes> | usable <index> | label <index> <pl|en>
  *   space <path> | texts | find <id> | probe-race <index> <rounds> | hook <on|off|fail|->
+ *   fault <openat_errno> <opendir_errno> (storage_targets_set_open_fault_for_test; 0 0 off)
  */
 #include "storage_targets.h"
 #include "diagnostics.h"
@@ -18,7 +19,7 @@
 
 static unsigned events,last_result;static int last_error;static char event_log[4096];static size_t log_used;
 void diag_emit(diag_event event,int result,int error){
- if(event!=DIAG_STORAGE_TARGET||result<0||result>1000000){fprintf(stderr,"bad diag %d %d\n",(int)event,result);abort();}
+ if(event!=DIAG_STORAGE_TARGET||result<0||(result>1100&&result!=9900)){fprintf(stderr,"bad diag %d %d\n",(int)event,result);abort();}
  ++events;last_result=(unsigned)result;last_error=error;
  int n=snprintf(event_log+log_used,sizeof(event_log)-log_used,"%s[%d,%d]",log_used?",":"",result,error);
  if(n>0&&(size_t)n<sizeof(event_log)-log_used)log_used+=(size_t)n;
@@ -61,6 +62,8 @@ int main(void){
    free(x);free(y);
   }else if(!strcmp(cmd,"roots")){
    storage_targets_set_roots_for_test(strcmp(a,"-")?a:NULL,strcmp(b,"-")?b:NULL,atoi(c));printf("{\"rc\":0}\n");
+  }else if(!strcmp(cmd,"fault")){
+   storage_targets_set_open_fault_for_test(atoi(a),atoi(b));printf("{\"rc\":0}\n");
   }else if(!strcmp(cmd,"hook")){
    /* hook <on|off|fail>: storage_targets_set_rebrand; prints the mounts seen so far, then clears them */
    if(!strcmp(a,"off"))storage_targets_set_rebrand(NULL);else if(a[0]){hook_fail=!strcmp(a,"fail");storage_targets_set_rebrand(test_rebrand);}
@@ -69,8 +72,8 @@ int main(void){
    unsigned before=events;log_used=0;event_log[0]=0;int rc=!strcmp(cmd,"refresh")?storage_targets_refresh(&list):storage_targets_presence(&list);
    printf("{\"rc\":%d,\"ready\":%u,\"generation\":%u,\"count\":%u,\"events\":%u,\"log\":[%s],\"targets\":[",rc,list.ready,list.generation,list.count,events-before,event_log);
    for(unsigned i=0;i<list.count;++i){const StorageTarget *t=&list.targets[i];
-    printf("%s{\"id\":%u,\"kind\":%u,\"slot\":%u,\"fs\":%u,\"status\":%u,\"error\":%d,\"free\":%llu,\"total\":%llu,\"block\":%u,\"mount\":",
-     i?",":"",t->id,t->kind,t->slot,t->fs,t->status,t->error,(unsigned long long)t->free_bytes,(unsigned long long)t->total_bytes,t->block_size);
+    printf("%s{\"id\":%u,\"kind\":%u,\"slot\":%u,\"fs\":%u,\"status\":%u,\"readable\":%u,\"listable\":%d,\"error\":%d,\"free\":%llu,\"total\":%llu,\"block\":%u,\"mount\":",
+     i?",":"",t->id,t->kind,t->slot,t->fs,t->status,t->readable,storage_target_listable(t),t->error,(unsigned long long)t->free_bytes,(unsigned long long)t->total_bytes,t->block_size);
     json_string(t->mount);printf(",\"games\":");json_string(t->games);printf(",\"fs_name\":");json_string(t->fs_name);
     printf(",\"label\":");json_string(t->label);printf(",\"status_text\":");json_string(storage_status_text(t->status));printf("}");}
    printf("]}\n");

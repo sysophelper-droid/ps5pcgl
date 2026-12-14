@@ -20,7 +20,7 @@
  * dialog and the launch screen (docs/UI_2.md section 4, WP-J2); those two
  * dialogs open by themselves once per new decision/launch of the model. */
 
-#define APP_MENU_MAX 40u     /* rows of a menu or of Ustawienia (<= NAV_LIST_LIMIT; Ustawienia with every feature: 21 rows; the L2 "DLC"
+#define APP_MENU_MAX 40u     /* rows of a menu or of Ustawienia (<= NAV_LIST_LIMIT; Ustawienia with every feature: 26 rows; the L2 "DLC"
                               * menu: up to UI_DLC_MAX rows, scrolled by the screen) */
 #define APP_INTENT_MAX 4u    /* intents per frame */
 #define APP_RESTORE_FRAMES 30u /* frames to find a game again after tab/sort/search */

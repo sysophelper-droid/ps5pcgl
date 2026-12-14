@@ -2603,11 +2603,9 @@ static void job_local(Job *j){
   const char *roots[2*STORAGE_TARGET_MAX+1];unsigned n=0;
   if(dm->local_dir[0])roots[n++]=dm->local_dir;
   for(uint32_t i=0;i<dm->targets.count&&i<STORAGE_TARGET_MAX;++i){const StorageTarget *t=&dm->targets.targets[i];
-   if(storage_kind_drive(t->kind)&&(t->status==STORAGE_STATUS_READY||t->status==STORAGE_STATUS_READ_ONLY||t->status==STORAGE_STATUS_FULL||
-      t->status==STORAGE_STATUS_NOT_WRITABLE)&&!usb_games_root(t,usb[i],STORAGE_PATH_MAX,0))roots[n++]=usb[i];
+   if(storage_kind_drive(t->kind)&&(storage_target_listable(t)||t->status==STORAGE_STATUS_NOT_WRITABLE)&&!usb_games_root(t,usb[i],STORAGE_PATH_MAX,0))roots[n++]=usb[i];
    int len=snprintf(managed[i],sizeof(managed[i]),"%s/" APP_PATHS_NAME "/games",t->mount);
-   if(len>0&&(size_t)len<sizeof(managed[i])&&(t->status==STORAGE_STATUS_READY||t->status==STORAGE_STATUS_READ_ONLY||
-       t->status==STORAGE_STATUS_FULL))roots[n++]=managed[i];}
+   if(len>0&&(size_t)len<sizeof(managed[i])&&storage_target_listable(t))roots[n++]=managed[i];}
   if(!local_manage_inside(src,roots,n)){diag_emit(DIAG_DOWNLOAD_STATE,4230,1);set_result(res,J_FAILED,DL_ERR_INTERNAL,0);goto done;}
  }
  const char *slash=strrchr(src,'/'),*folder=slash+1;size_t pl=(size_t)(slash-src);memcpy(root,src,pl);root[pl]=0;own=temp+STORAGE_PATH_MAX;
@@ -2782,7 +2780,7 @@ static void forget_games(DownloadManager *dm){
  unsigned done=0;
  for(unsigned i=0;i<n;++i){
   const StorageTarget *t=storage_targets_find(&dm->targets,list[i].target_id);char game[STORAGE_PATH_MAX];
-  if(!t||(t->status!=STORAGE_STATUS_READY&&t->status!=STORAGE_STATUS_READ_ONLY&&t->status!=STORAGE_STATUS_FULL)||install_game_dir(t->games,list[i].appid,game,sizeof(game)))continue;
+  if(!storage_target_listable(t)||install_game_dir(t->games,list[i].appid,game,sizeof(game)))continue;
   dm->forget(dm->prepare_ctx,list[i].appid,game);++done;
  }
  memory_free(list);diag_emit(DIAG_DOWNLOAD_STATE,4220,(int)done);
@@ -3001,9 +2999,15 @@ void download_manager_destroy(DownloadManager *dm){
 
 /* ------------------------------------------------------------------ queue API (UI thread) */
 static int enqueue_locked(DownloadManager *dm,uint32_t appid,int op,uint32_t target,uint32_t dest,const char *name,unsigned flags){
- int error=0;const Installed *x=installed_locked(dm,appid);
+ int error=0;const Installed *x=installed_locked(dm,appid);Entry *w=NULL;
  if(!dm->ready)error=EAGAIN;
- else if(find_open_locked(dm,appid))error=EEXIST;
+ else if((w=find_open_locked(dm,appid))){
+  /* The same request again while it waits for its drive (DL_ERR_STORAGE: absent or failing probe) is a "try now", not
+   * "another operation is running" (1.4.3 console: a failed probe left installs waiting with no way to retry them). */
+  if(w->op==op&&w->state==DL_STATE_WAITING&&w->error==DL_ERR_STORAGE&&(op!=DL_OP_INSTALL||w->target_id==target)){
+   w->retry_at=0;changed_locked(dm);return 0;}
+  error=EEXIST;
+ }
  else if(op==DL_OP_INSTALL){
   if(!storage_targets_find(&dm->targets_view,target))error=ENODEV;
   else if(x&&x->state==INSTALL_INSTALLED)error=EEXIST;

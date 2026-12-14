@@ -143,3 +143,12 @@ wrogiego zapisu na zamontowanym dysku są poza modelem.
 Ograniczenie platformy: `libkernel` tytułu eksportuje tylko `_openat` (bez `mkdirat`, `renameat`, `unlinkat`), więc
 `mkdir`, zmiana nazwy i usunięcie pliku próbnego idą po ścieżce, a ich skutek jest sprawdzany przez deskryptory. Pozostałości
 po nazwach `.ps5pcgl-copy-*`/`-trash-*` w `<mount>/Games` z wersji przed 1.4.2 nie są już usuwane automatycznie.
+
+Na konsoli (1.4.3, FW 13.60) `_openat` z deskryptorem katalogu zwraca `EINVAL` dla każdego zestawu flag — test nośnika
+oznaczał wtedy `/data` i każdy dysk USB jako `NOT_WRITABLE` (`storage.target` 23/121, błąd 22), a zainstalowane gry znikały.
+Od poprawki 1.4.3 odmowa `openat` (`EINVAL`, `ENOSYS`, `EOPNOTSUPP`) przełącza moduł na ścieżki jak w 1.4.2: nazwa
+otwierana po ścieżce z `O_NOFOLLOW` (ostatni człon nigdy nie jest dowiązaniem) po sprawdzeniu, że folder jest katalogiem
+na tym samym `st_dev` co jego deskryptor; odmowa `O_DIRECTORY` przy otwieraniu gniazda — `lstat` (dowiązanie = `ELOOP`)
+i zwykłe `open` z porównaniem `st_dev`/`st_ino`. Jednorazowe zdarzenie `storage.target` 9900 (błąd = errno `openat`)
+oznacza tryb ścieżek. Widoczność zainstalowanych gier nie zależy od testu zapisu: `storage_target_listable` — `READY`,
+`READ_ONLY`, `FULL` albo `NOT_WRITABLE`, którego foldery przeszły kontrole bez zapisu (`StorageTarget.readable`).

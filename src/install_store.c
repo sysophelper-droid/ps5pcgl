@@ -1855,7 +1855,7 @@ int install_scan(const StorageTarget *targets,unsigned target_count,InstallScanE
  *count=0;int truncated=0;
  for(unsigned t=0;t<target_count;++t){
   const StorageTarget *g=&targets[t];
-  if(g->status!=STORAGE_STATUS_READY&&g->status!=STORAGE_STATUS_READ_ONLY&&g->status!=STORAGE_STATUS_FULL)continue;
+  if(!storage_target_listable(g))continue;   /* never only READY: a failed write probe must not hide installed games */
   if(root_safe(g->games))continue;   /* a link as the games folder of a drive: nothing listed through it */
   DIR *d=opendir(g->games);if(!d)continue;
   struct dirent *e;unsigned seen=0;

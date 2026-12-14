@@ -766,7 +766,7 @@ static int gl_locate(void *context, uint32_t appid, char *dir, size_t capacity)
     StorageTargetList list;
     download_storage_targets(o->downloads, &list);
     const StorageTarget *t = storage_targets_find(&list, st.target_id);
-    if (!t || (t->status != STORAGE_STATUS_READY && t->status != STORAGE_STATUS_READ_ONLY && t->status != STORAGE_STATUS_FULL)) return 3;
+    if (!storage_target_listable(t)) return 3;
     return install_game_dir(t->games, appid, dir, capacity) ? 1 : 0;
 }
 static int gl_owns(void *context, uint32_t appid) { NetOps *o = context; return network_owns_app_live(o->network, appid); }

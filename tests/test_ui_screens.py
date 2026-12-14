@@ -263,6 +263,21 @@ class UiScreensTests(unittest.TestCase):
         result = self.run_harness("offline-size")
         self.assertEqual((result["version_shown"], min(result["sized"], 1), min(result["unknown"], 1)), (0, 1, 1), result)
 
+    def test_settings_full_list_draws_every_label(self):
+        """1.4.3 console: Ustawienia with offline installers, Steam + Epic + GOG signed in, runtime .37 rows, updates and
+        the service had an empty left column (focus, entering and the description still worked): "Instalatory offline"
+        came first and the screen's items[0] test took the list for a menu of its own. Every row's label is drawn, and a
+        menu over Ustawienia still hides the settings rows."""
+        result = self.run_harness("settings-labels")
+        self.assertGreaterEqual(result["rows"], 24, result)
+        self.assertEqual(result["first"], 1, result)   # APP_ITEM_OFFLINE first: the console's order: the offline row first
+        self.assertEqual((result["missing"], result["seen"]), (0, result["rows"]), result)
+        self.assertEqual(result["menu_rows"], 0, result)
+        # The other lists that grew in 1.4.3: every "Opcje runtime" row with all capabilities, Pobieranie's "Aktualizacje" row.
+        self.assertGreaterEqual(result["runtime_rows"], 20, result)
+        self.assertEqual(result["runtime_missing"], 0, result)
+        self.assertEqual(result["updates_row"], 1, result)
+
     def test_grid_is_virtualised_for_20000_entries(self):
         result = self.run_harness("virtual")
         self.assertEqual(result["ok"], 1)

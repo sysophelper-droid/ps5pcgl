@@ -21,7 +21,7 @@ static atomic_uint sequence;
 
 static int stop(atomic_int *cancel){return cancel&&atomic_load(cancel);}
 static int available(const StorageTarget *t){
-    return t->status==STORAGE_STATUS_READY||t->status==STORAGE_STATUS_FULL||t->status==STORAGE_STATUS_READ_ONLY;
+    return storage_target_listable(t);
 }
 static int source_fs(const StorageTarget *t){
 #ifdef DOWNLOAD_MANAGER_TEST

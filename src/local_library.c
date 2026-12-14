@@ -58,7 +58,7 @@ static void scan(LocalLibrary *l,int reason){
     pthread_mutex_lock(&l->lock);l->status.scanning=1;pthread_mutex_unlock(&l->lock);
     LocalGameTable t;int rc=local_games_scan(&l->targets,l->local_dir[0]?l->local_dir:NULL,&l->registry,&l->cancelled,&t),e=errno;
     uint32_t usb=0;for(uint32_t i=0;i<l->targets.count&&i<STORAGE_TARGET_MAX;++i){const StorageTarget *x=&l->targets.targets[i];
-        usb+=storage_kind_drive(x->kind)&&(x->status==STORAGE_STATUS_READY||x->status==STORAGE_STATUS_READ_ONLY||x->status==STORAGE_STATUS_FULL);}
+        usb+=storage_kind_drive(x->kind)&&storage_target_listable(x);}
     if(!rc){pthread_mutex_lock(&l->meta_lock);apply_table(l,&t);pthread_mutex_unlock(&l->meta_lock);}
     pthread_mutex_lock(&l->lock);l->status.scanning=0;
     if(!rc){LocalGameTable old=l->table;t.generation=l->targets.generation;l->table=t;

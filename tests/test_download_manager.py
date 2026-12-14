@@ -743,6 +743,42 @@ class DownloadManagerTests(unittest.TestCase):
         # 2026-12-12: the queued uninstall carries the game's title (Pobieranie showed "Untitled").
         self.assertIn('Named game', [e['name'] for e in self.find(out, 'status')['entries'] if e['op'] == UNINSTALL])
 
+    def test_console_openat_einval_keeps_installs_listed_and_downloads_working(self):
+        """1.4.3 console: _openat returned EINVAL, every target turned NOT_WRITABLE (storage.target 23/121 error 22), the
+        installed games vanished and downloads failed. With openat (and the O_DIRECTORY open of a mount) refused the path
+        fallback keeps /data and USB READY: install, list after a restart, move between drives."""
+        fault = {'DM_TEST_OPENAT_ERRNO': str(errno.EINVAL)}
+        c = self.cdn(self.v1, self.dlc401)
+        cfg = self.config('c.txt', self.game20(), [c.port])
+        out = self.run_dm(cfg, 'start', 'login', 'targets', 'install:20:1', 'wait:20:4:60000', 'app:20', 'end', env=fault)
+        listed = self.find(out, 'targets')['list']
+        self.assertIn({'id': INTERNAL, 'status': 0}, listed); self.assertIn({'id': USB0, 'status': 0}, listed)
+        self.assertEqual(self.find(out, 'install')['rc'], 0)
+        self.assertEqual(self.find(out, 'wait')['state'], DONE)
+        self.assert_v1_files()
+        both = {**fault, 'DM_TEST_OPENDIR_ERRNO': str(errno.EINVAL)}
+        out = self.run_dm(cfg, 'start', 'app:20', f'move:20:{USB0}', 'wait:20:4:60000', 'app:20', 'end', env=both)
+        self.assertEqual((self.find(out, 'app')['install_state'], self.find(out, 'app')['target']), (INSTALLED_STATE, INTERNAL))
+        self.assertEqual((self.find(out, 'app', 1)['install_state'], self.find(out, 'app', 1)['target']), (INSTALLED_STATE, USB0))
+        self.assertEqual((self.game_dir('mnt/usb0') / 'game.exe').read_bytes(), self.exe_v1)
+
+    def test_install_waiting_for_its_drive_is_retried_when_requested_again(self):
+        """1.4.3 console: an install waiting for a drive the probe refused (DL_ERR_STORAGE) answered a new request with
+        "another operation is running". The same request again is a retry now; another target or operation stays EEXIST."""
+        c = self.cdn(self.v1, self.dlc401)
+        cfg = self.config('c.txt', self.game20(), [c.port])
+        usb = self.work / 'mnt' / 'usb0'
+        usb.chmod(0o555)
+        try:
+            out = self.run_dm(cfg, 'start', 'login', 'install:20:16', 'wait:20:3:30000', 'install:20:16', 'install:20:1', 'end')
+            w = self.find(out, 'wait'); self.assertEqual((w['state'], w['error']), (WAITING, ERR['STORAGE']))
+            self.assertEqual(self.find(out, 'install', 1)['rc'], 0)
+            self.assertEqual(self.find(out, 'install', 2)['errno'], errno.EEXIST)
+        finally:
+            usb.chmod(0o755)
+        out = self.run_dm(cfg, 'start', 'login', 'wait:20:4:60000', 'app:20', 'end')
+        self.assertEqual((self.find(out, 'app')['install_state'], self.find(out, 'app')['target']), (INSTALLED_STATE, USB0))
+
     def test_extended_storage_install_move_uninstall_and_reserve(self):
         """docs/EXTENDED_STORAGE.md: /mnt/ext1 (M.2, id 33) and /mnt/ext0 (id 32) are ordinary install targets - install,
         move to USB and back, uninstall - and their reserve (STORAGE_EXT_RESERVE on the console) counts in the space check."""

@@ -781,8 +781,12 @@ void ui_scr_settings(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int ov
     /* Up to eight rows end above the hint bar; a longer list (Konto Steam, Konto Epic Games, synchronizacja przy starcie)
      * scrolls with the focus, which stays one row above the last visible one while rows follow. */
     unsigned count = s->item_count < APP_MENU_MAX ? s->item_count : APP_MENU_MAX, shown, first = 0;
-    /* Under a menu of its own (2026-12-13: "Runtime" / "Aktualizacja aplikacji") the items are the menu's: no rows drawn. */
-    if (count && s->items[0].item != APP_ITEM_SET_START) count = 0;
+    /* Under a menu of its own (2026-12-13: "Runtime" / "Aktualizacja aplikacji") the items are the menu's: no rows drawn. The
+     * Ustawienia list is the one holding "Ekran startowy" anywhere - 1.4.3 console: "Instalatory offline" came first and
+     * an items[0] test blanked every label while the focus still moved through the rows. */
+    int own = 0;
+    for (unsigned i = 0; i < count && !own; ++i) own = s->items[i].item == APP_ITEM_SET_START;
+    if (!own) count = 0;
     shown = count > 8 ? 8 : count;
     if (count > shown && focus + 2 > shown) first = focus + 2 - shown;
     if (first + shown > count) first = count - shown;

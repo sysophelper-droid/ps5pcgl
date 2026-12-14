@@ -141,3 +141,12 @@ writer on the mounted drive are outside the model.
 Platform limit: the title's `libkernel` exports only `_openat` (no `mkdirat`, `renameat`, `unlinkat`), so the `mkdir`, the
 rename and the removal of the probe file go by path and their effect is checked through the descriptors. Leftovers named
 `.ps5pcgl-copy-*`/`-trash-*` in `<mount>/Games` from versions before 1.4.2 are no longer removed automatically.
+
+On the console (1.4.3, FW 13.60) `_openat` with a directory descriptor returns `EINVAL` for every flag set — the drive probe
+then marked `/data` and every USB drive `NOT_WRITABLE` (`storage.target` 23/121, error 22) and the installed games vanished.
+Since the 1.4.3 fix a refused `openat` (`EINVAL`, `ENOSYS`, `EOPNOTSUPP`) switches the module to paths as in 1.4.2: the
+name is opened by path with `O_NOFOLLOW` (the last component is never a link) after checking that the folder is a
+directory on the same `st_dev` as its descriptor; a refused `O_DIRECTORY` when opening the slot — `lstat` (a link =
+`ELOOP`) and a plain `open` compared by `st_dev`/`st_ino`. A one-time `storage.target` event 9900 (error = the `openat`
+errno) marks path mode. Installed-game visibility does not depend on the write probe: `storage_target_listable` — `READY`,
+`READ_ONLY`, `FULL`, or `NOT_WRITABLE` whose folders passed the checks without writing (`StorageTarget.readable`).

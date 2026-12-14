@@ -42,6 +42,8 @@ enum {
 typedef struct {
     uint32_t id;                   /* STORAGE_ID_* */
     uint8_t kind,slot,fs,status;   /* slot: 0 internal, 0..7 for USB, N of /mnt/extN */
+    uint8_t readable;              /* mounted, supported and its launcher folders are real directories (checked without
+                                    * writing): installed games stay listed even when the write probe failed */
     int error;                     /* errno of the failed step, 0 when ready */
     uint64_t free_bytes,total_bytes;
     uint32_t block_size;           /* allocation unit estimate (statfs f_bsize) */
@@ -51,6 +53,12 @@ typedef struct {
     char fs_name[16];              /* statfs type name, e.g. "exfat" */
     char label[32];                /* deprecated: fixed Polish name (mod.storage.target.*); the UI uses storage_target_label */
 } StorageTarget;
+/* Installed games of a target are listed (scans, launch paths, local games): READY, READ_ONLY, FULL, or NOT_WRITABLE whose
+ * folders passed the read-only checks - listing never depends on the write probe (1.4.3: a failed probe hid every game). */
+static inline int storage_target_listable(const StorageTarget *t){
+    return t&&(t->status==STORAGE_STATUS_READY||t->status==STORAGE_STATUS_READ_ONLY||t->status==STORAGE_STATUS_FULL||
+               (t->status==STORAGE_STATUS_NOT_WRITABLE&&t->readable));
+}
 typedef struct {
     StorageTarget targets[STORAGE_TARGET_MAX]; /* index 0 internal, 1+N usbN, STORAGE_EXT_INDEX+N extN */
     uint32_t count;                /* always STORAGE_TARGET_MAX after refresh */
@@ -62,6 +70,9 @@ typedef struct {
  * "/data" and "/mnt"). require_usb_mount=0 accepts plain directories as USB and extended
  * storage slots (no separate mount needed). Not thread-safe; call before refresh. */
 void storage_targets_set_roots_for_test(const char *internal_mount,const char *usb_parent,int require_usb_mount);
+/* Test only: every openat (a name below a directory descriptor) and/or the O_DIRECTORY open of a mount fails with
+ * the given errno (0: off) - EINVAL is what the console's libkernel returns for _openat; resets the path fallback. */
+void storage_targets_set_open_fault_for_test(int openat_errno,int opendir_errno);
 /* Probes every slot and updates list in place (list may start zeroed).
  * Emits storage.target for each changed slot. Returns number of READY
  * targets, -1 on invalid argument. Blocking (file IO): call off the UI thread. */

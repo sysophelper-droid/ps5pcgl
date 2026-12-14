@@ -1998,6 +1998,85 @@ static int offline_size(void)
     return !(need && unknown && !version);
 }
 
+/* 1.4.3 console: Ustawienia with every feature (offline installers, three accounts signed in, runtime .37 rows, updates,
+ * service) showed no label in the left column - "Instalatory offline" came first and the screen took an items[0] test for
+ * "a menu of its own over it". Every row is focused in turn; each label (app_shell_item_label) must be drawn.
+ * stdout {"rows":N,"first":1 when the offline row leads,"seen":K,"missing":M,"menu_rows":R}. */
+static char settings_seen[APP_MENU_MAX][96];
+static unsigned settings_seen_count;
+static void settings_capture(void *context, const char *text, int cut)
+{
+    (void)context; (void)cut;
+    for (unsigned i = 0; i < settings_seen_count; ++i) if (!strcmp(settings_seen[i], text)) return;
+    if (settings_seen_count < APP_MENU_MAX && strlen(text) < sizeof(settings_seen[0])) snprintf(settings_seen[settings_seen_count++], sizeof(settings_seen[0]), "%s", text);
+}
+static int settings_labels(void)
+{
+    uint64_t clock = 1000;
+    setup(60);
+    model.offline.feature = UI_FEATURE_READY; model.storage_ready = 1; model.account = UI_ACCOUNT_READY;
+    model.epic.feature = UI_FEATURE_READY; model.epic.state = UI_EPIC_SIGNED_IN; snprintf(model.epic.display_name, sizeof(model.epic.display_name), "EpicGracz");
+    model.gog.feature = UI_FEATURE_READY; model.gog.state = UI_EPIC_SIGNED_IN; snprintf(model.gog.display_name, sizeof(model.gog.display_name), "GogGracz");
+    model.data_feature = UI_FEATURE_READY; model.updates_feature = UI_FEATURE_READY; model.system.feature = UI_FEATURE_READY;
+    model.runtime_caps_known = 1; model.runtime_caps = UI_RUNTIME_CAP_HUD; model.prefs.update_test = 1;
+    nav_open(&nav, NAV_SETTINGS);
+    Navigation before = nav; (void)app_shell_update_ui(&shell, &nav, &before, &net, &model);
+    unsigned rows = shell.item_count, missing = 0;
+    if (rows < 2) return 2;
+    int first_item = shell.items[0].item;
+    unsigned seen_total = 0;
+    for (unsigned focus = 0; focus < rows; ++focus) {
+        nav_list(&nav, rows); nav_focus(&nav, focus);
+        before = nav; (void)app_shell_update_ui(&shell, &nav, &before, &net, &model);
+        settings_seen_count = 0; ui_render_invalidate(render); dl_text_capture(settings_capture, NULL);
+        Frame f = frame(clock += 400);
+        dl_text_capture(NULL, NULL);
+        if (check(&f, "settings-labels")) return 2;
+        char value[64]; const char *label = app_shell_item_label(&shell, &model, focus, value, sizeof(value));
+        int found = 0;
+        for (unsigned i = 0; i < settings_seen_count && !found; ++i) found = !strcmp(settings_seen[i], label);
+        if (!found || !label[0]) { ++missing; fprintf(stderr, "settings row %u (item %d) label not drawn\n", focus, shell.items[focus].item); }
+        seen_total += found;
+    }
+    /* A menu of its own over Ustawienia ("Aktualizacja aplikacji"): the settings rows are not drawn under it. */
+    shell.menu_kind = APP_MENU_UPDATE; shell.game_appid = 0; nav_open(&nav, NAV_CONTEXT);
+    before = nav; (void)app_shell_update_ui(&shell, &nav, &before, &net, &model);
+    settings_seen_count = 0; ui_render_invalidate(render); dl_text_capture(settings_capture, NULL);
+    Frame g = frame(clock += 400);
+    dl_text_capture(NULL, NULL);
+    if (check(&g, "settings-menu")) return 2;
+    unsigned menu_rows = 0;
+    for (unsigned i = 0; i < settings_seen_count; ++i) if (!strcmp(settings_seen[i], i18n_text(I18N_SHELL_ITEM_SET_START))) ++menu_rows;
+    /* The other long lists of 1.4.3: "Opcje runtime" with every runtime .37 row (Limit klatek, ...) and Pobieranie with its
+     * "Aktualizacje" row - every label drawn too. */
+    setup(60);
+    shell.game_appid = 1006; profile_model(1006); model.runtime_caps_known = 1; model.runtime_caps = 0xffffffffu;
+    nav_open(&nav, NAV_GAME); nav_open(&nav, NAV_GAME_PROFILE); nav_open(&nav, NAV_RUNTIME);
+    unsigned rt_rows = app_shell_runtime_rows(&model), rt_missing = 0;
+    for (unsigned visible = 0; visible < rt_rows; ++visible) {
+        nav_list(&nav, rt_rows); nav_focus(&nav, visible);
+        settings_seen_count = 0; ui_render_invalidate(render); dl_text_capture(settings_capture, NULL);
+        Frame f = frame(clock += 400);
+        dl_text_capture(NULL, NULL);
+        if (check(&f, "runtime-labels")) return 2;
+        char value[64]; const char *label = app_shell_runtime_row(&model, app_shell_runtime_logical(&model, visible), value, sizeof(value));
+        int found = 0;
+        for (unsigned i = 0; i < settings_seen_count && !found; ++i) found = !strcmp(settings_seen[i], label);
+        if (!found || !label[0]) { ++rt_missing; fprintf(stderr, "runtime row %u label not drawn\n", visible); }
+    }
+    setup(60);
+    model.updates_feature = UI_FEATURE_READY; nav_open(&nav, NAV_DOWNLOADS);
+    settings_seen_count = 0; ui_render_invalidate(render); dl_text_capture(settings_capture, NULL);
+    Frame d = frame(clock += 400);
+    dl_text_capture(NULL, NULL);
+    if (check(&d, "downloads-labels")) return 2;
+    unsigned updates_row = 0;
+    for (unsigned i = 0; i < settings_seen_count; ++i) if (!strcmp(settings_seen[i], i18n_text(I18N_UPDATES_TITLE))) ++updates_row;
+    printf("{\"rows\":%u,\"first\":%d,\"seen\":%u,\"missing\":%u,\"menu_rows\":%u,\"runtime_rows\":%u,\"runtime_missing\":%u,"
+           "\"updates_row\":%u}\n", rows, first_item == APP_ITEM_OFFLINE, seen_total, missing, menu_rows, rt_rows, rt_missing, updates_row);
+    return missing || rt_missing ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) return 2;
@@ -2020,6 +2099,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "capture") && argc > 2) rc = capture(argv[2]);
     else if (!strcmp(argv[1], "i18n-switch")) rc = i18n_switch();
     else if (!strcmp(argv[1], "offline-size")) rc = offline_size();
+    else if (!strcmp(argv[1], "settings-labels")) rc = settings_labels();
     else rc = 2;
     ui_render_destroy(render);
     MemoryStats ms;

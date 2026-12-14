@@ -381,6 +381,71 @@ class StorageTargetsTests(unittest.TestCase):
         p = self.h("presence")["targets"]
         self.assertEqual((p[1]["status"], p[2]["status"], p[10]["status"]), (READY, READY, READY))
 
+    def test_openat_refused_falls_back_to_path_probe(self):
+        """1.4.3 console: the title's _openat failed with EINVAL (storage.target 23/121, error 22) - /data and the exFAT USB
+        drive turned NOT_WRITABLE and every installed Steam/Epic/GOG game vanished. A refused openat (and a refused
+        O_DIRECTORY open of the mount) falls back to the 1.4.2 path probe: targets READY, one diag event 9900, the link
+        checks below a drive still hold, nothing is left behind, and /data never gets the drive-only checks."""
+        internal, mnt = self.root / "data", self.root / "mnt"
+        (internal / "ps5pcgamelauncher" / "games").mkdir(parents=True)
+        os.symlink(self.root, internal / "ps5pcgamelauncher" / "presets")   # /data: no drive-only folder checks
+        (mnt / "usb0" / "ps5pcgamelauncher" / "games" / "steam-20").mkdir(parents=True)
+        (mnt / "usb0" / "ps5pcgamelauncher" / ".ps5pcgl-probe").write_text("stale")   # crash leftover: removed
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        (mnt / "usb1" / "ps5pcgamelauncher").mkdir(parents=True)
+        os.symlink(elsewhere, mnt / "usb1" / "ps5pcgamelauncher" / "games")
+        (mnt / "usb2").mkdir()
+        os.symlink(elsewhere, mnt / "usb2" / "ps5pcgamelauncher")
+        os.symlink(elsewhere, mnt / "usb3")                                  # the slot itself is a link
+        (mnt / "ext1").mkdir()
+        link = (errno.ELOOP, errno.ENOTDIR, errno.EMLINK)
+        for openat_errno, opendir_errno in ((errno.EINVAL, 0), (errno.ENOSYS, 0), (errno.EINVAL, errno.EINVAL)):
+            with self.subTest(openat=openat_errno, opendir=opendir_errno):
+                self.h("fault", openat_errno, opendir_errno)
+                self.h("roots", internal, mnt, 0)
+                out = self.h("refresh")
+                t = out["targets"]
+                self.assertEqual([t[i]["status"] for i in (0, 1, 10)], [READY, READY, READY], t[:2])
+                self.assertEqual([t[i]["listable"] for i in (0, 1, 10)], [1, 1, 1])
+                self.assertIn([9900, openat_errno], out["log"])
+                self.assertEqual(sum(1 for x in out["log"] if x[0] == 9900), 1)
+                for i in (2, 3):   # a link below the drive: never written through, never listed through
+                    self.assertEqual((t[i]["status"], t[i]["listable"]), (NOT_WRITABLE, 0), t[i])
+                    self.assertIn(t[i]["error"], link, t[i])
+                self.assertEqual(t[4]["status"], ABSENT, t[4])
+                self.assertIn(t[4]["error"], link, t[4])
+                self.assertEqual(list(elsewhere.iterdir()), [])
+                self.assertEqual(sorted(p.name for p in (mnt / "usb0" / "ps5pcgamelauncher").iterdir()), ["games"])
+                self.assertEqual(sorted(p.name for p in (internal / "ps5pcgamelauncher").iterdir()), ["games", "presets"])
+                self.assertEqual(sorted(p.name for p in (mnt / "ext1" / "ps5pcgamelauncher").iterdir()), [])
+                self.assertEqual(out["ready"], 3)
+                p = self.h("presence")["targets"]
+                self.assertEqual((p[0]["status"], p[1]["status"]), (READY, READY))
+                (mnt / "usb0" / "ps5pcgamelauncher" / ".ps5pcgl-probe").write_text("stale")
+                self.h("roots", self.root / "none", mnt, 0)   # reset the list: the next round's refresh reports again
+                self.h("refresh")
+        self.h("fault", 0, 0)
+        self.h("roots", internal, mnt, 0)
+        out = self.h("refresh")
+        self.assertEqual([out["targets"][i]["status"] for i in (0, 1)], [READY, READY])
+        self.assertFalse(any(x[0] == 9900 for x in out["log"]))   # openat works: no fallback
+
+    def test_not_writable_drive_keeps_its_games_listed(self):
+        """Installed-game visibility never depends on the write probe: a drive the probe cannot write (EACCES) stays
+        listable when its folders pass the read-only checks; a link below it does not."""
+        internal, mnt = self.root / "data", self.root / "mnt"
+        internal.mkdir()
+        (mnt / "usb0" / "ps5pcgamelauncher" / "games" / "steam-20").mkdir(parents=True)
+        (mnt / "usb0" / "ps5pcgamelauncher").chmod(0o555)
+        try:
+            t = self.refresh(internal, mnt)["targets"]
+            self.assertEqual((t[1]["status"], t[1]["error"], t[1]["readable"], t[1]["listable"]), (NOT_WRITABLE, 13, 1, 1))
+            self.assertEqual(t[0]["listable"], 1)
+            self.assertEqual(t[2]["listable"], 0)   # absent
+        finally:
+            (mnt / "usb0" / "ps5pcgamelauncher").chmod(0o755)
+
     def test_extended_storage_never_uses_the_legacy_folder(self):
         """1.4.2 review: only USB drives had a ps5steam folder before item 67. On extended storage a ps5steam folder is not
         ours: the games root and the probe use ps5pcgamelauncher (created), the other folder stays untouched."""
