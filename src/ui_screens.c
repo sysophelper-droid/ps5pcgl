@@ -38,7 +38,8 @@ const char *ui_notice_text(int notice)
         I18N_NOTICE_PRESET_DELETED, I18N_NOTICE_PRESET_UNLINKED, I18N_NOTICE_PRESET_EXPORTED, I18N_NOTICE_PRESET_IMPORTED,
         I18N_NOTICE_PRESET_IMPORTED_GAME, I18N_NOTICE_PRESET_EXISTS, I18N_NOTICE_PRESET_FULL, I18N_NOTICE_PRESET_FAILED, I18N_NOTICE_PRESET_DAMAGED,
         I18N_APP_UPDATE_NOTICE_AVAILABLE, I18N_RUNTIME_FETCH_NOTICE_INSTALLED, I18N_RUNTIME_FETCH_NOTICE_FAILED, I18N_APP_UPDATE_NOTICE_FAILED,
-        I18N_APP_UPDATE_NOTICE_RESTART_REQUIRED, I18N_APP_UPDATE_NOTICE_CHANGED, I18N_RUNTIME_FETCH_NOTICE_READY};
+        I18N_APP_UPDATE_NOTICE_RESTART_REQUIRED, I18N_APP_UPDATE_NOTICE_CHANGED, I18N_RUNTIME_FETCH_NOTICE_READY,
+        I18N_NOTICE_CLOUD_PREFS_UNREADABLE};
     _Static_assert(sizeof(texts) / sizeof(texts[0]) == UI_NOTICE_COUNT, "one text per notice");
     return notice > 0 && notice < UI_NOTICE_COUNT ? i18n_text(texts[notice]) : "";
 }
@@ -1413,7 +1414,8 @@ static void draw_confirm(UiCanvas *c, const UiFrameInput *in)
     if (s->confirm_kind == APP_CONFIRM_UNINSTALL || s->confirm_kind == APP_CONFIRM_LOCAL_DELETE) { draw_remove_confirm(c, in); return; }
     if (s->confirm_kind == APP_CONFIRM_DATA_CLEAN) { draw_data_confirm(c, in); return; }
     if (APP_CONFIRM_IS_SYSTEM(s->confirm_kind)) { draw_system_confirm(c, in); return; }
-    float w = 980, h = 400, x = 0.5f * (DL_VIRTUAL_WIDTH - w), y = 260;
+    /* 1.4.3 review: "Resetuj Windows" names exactly what it keeps (four lines of body) */
+    float w = 980, h = s->confirm_kind == APP_CONFIRM_WINDOWS_RESET ? 480 : 400, x = 0.5f * (DL_VIRTUAL_WIDTH - w), y = 260;
     ui_panel(c, dl_make_rect(x, y, w, h), UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 0.98f);
     int uninstall = s->confirm_kind == APP_CONFIRM_UNINSTALL, epic = s->confirm_kind == APP_CONFIRM_EPIC_LOGOUT;
     /* Cancel: the texts follow the queued operation (uninstall, move, verify, update, download). */
@@ -1451,7 +1453,7 @@ static void draw_confirm(UiCanvas *c, const UiFrameInput *in)
             if (title[0]) (void)ui_text_fit(c, UI_FONT_BODY, title, x + 48, y + 150, w - 96, UI_COLOR_MUTED);
         }
         (void)ui_text(c, UI_FONT_POLISH, heading, x + 48, y + 92, UI_COLOR_TEXT);
-        (void)ui_text_wrap(c, UI_FONT_SMALL, body, x + 48, y + 206, w - 96, 2, 38, UI_COLOR_MUTED);
+        (void)ui_text_wrap(c, UI_FONT_SMALL, body, x + 48, y + 206, w - 96, kind == APP_CONFIRM_WINDOWS_RESET ? 4 : 2, 38, UI_COLOR_MUTED);
         float bw = 420;
         ui_button(c, dl_make_rect(x + w - 2 * bw - 72, y + h - 100, bw, 64), i18n_text(I18N_UI_NO), NULL, in->nav->exit_choice == 0, 1);
         ui_button(c, dl_make_rect(x + w - bw - 48, y + h - 100, bw, 64), yes, NULL, in->nav->exit_choice == 1, 1);

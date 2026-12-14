@@ -22,7 +22,7 @@ Preset zawiera część profilu niezależną od konkretnej gry (`game_preset_cap
 | Sterowanie | `input_mode`, `preset`, `mouse_stick`, `mouse_speed`, `deadzone`, `trigger_deadzone`, `rumble`, `buttons[17]`, `stick_keys[8]` (z bitem `GAME_OVERRIDE_INPUT`; bez bitu = domyślne sterowanie gry, np. klawiatura dla starych gier DirectDraw) |
 | Dodatki pada | `trigger_rumble`, `trigger_resistance`, `light_bar`, `input_switch`, `switch_preset` |
 | Opcje runtime | cały blok `runtime` (pulpit, skalowanie, widok, nakładka FPS, CPU, harmonogram, wspólne wejście, szybki zegar, zmienne `[debug] env`), `wine_debug`, `wine_channels` |
-| Pozostałe | `cloud_off` (synchronizacja z chmurą), `steam_mode` (emulacja Steam), `language` („Język gry”; gra bez tego języka dostaje zapas jak dotąd) |
+| Pozostałe | `cloud_off` (synchronizacja z chmurą; „Włączona” — `cloud_on` z pliku obok rekordu — zostaje własnym wyborem gry: zapis i aktualizacja presetu z edytora zachowują ją i limit klatek tej gry, także niezapisane; preset Wyłączona ją wyłącza), `steam_mode` (emulacja Steam), `language` („Język gry”; gra bez tego języka dostaje zapas jak dotąd) |
 | Runtime `.19` (rekord v12) | `players`, `audio`, `refresh`, `overlay`, `guard`, `no_frame`; tryb `GAME_INPUT_PLAYSTATION` w sterowaniu ([RUNTIME_INTEGRATION_19.md](RUNTIME_INTEGRATION_19.md) §2) |
 
 Preset **nigdy** nie zawiera: pliku startowego, parametrów, katalogu roboczego, kopii bez SteamStub, wykrycia, ulubionych,

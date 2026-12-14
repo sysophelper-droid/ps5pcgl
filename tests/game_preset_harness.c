@@ -212,6 +212,22 @@ static void scenario_flow(const char *work){
  c=cmd(GAME_PRESET_CMD_SAVE,A,0);snprintf(c.name,sizeof(c.name),"Inny");
  CHECK(game_preset_run(&e,&c,set,r)<0&&r->error==EINVAL);
  c=cmd(GAME_PRESET_CMD_SAVE,0,0);CHECK(game_preset_run(&e,&c,set,r)<0);
+ /* 1.4.3 review: "Zapisz jako mój preset" / "Zaktualizuj z ustawień tej gry" keep this game's full cloud mode - also an unsaved
+  * Włączona of the editor (the sidecar's cloud_on, which no preset record carries) - and its frame limit; another game keeps its
+  * own Włączona under a preset that is not Off, an Off preset turns it off */
+ {char dir2[512];snprintf(dir2,sizeof(dir2),"%s/presets2",work);e.store_dir=dir2;
+  *edit=store[slot(A)];edit->cloud_off=0;edit->cloud_on=1;edit->fps_limit=GAME_FPS_LIMIT_60;   /* unsaved */
+  CHECK(!store[slot(A)].cloud_on&&store[slot(A)].fps_limit!=GAME_FPS_LIMIT_60);
+  c=cmd(GAME_PRESET_CMD_SAVE,A,0);snprintf(c.name,sizeof(c.name),"Chmura");c.profile=edit;
+  CHECK(!game_preset_run(&e,&c,set,r)&&store[slot(A)].cloud_on==1&&!store[slot(A)].cloud_off&&store[slot(A)].fps_limit==GAME_FPS_LIMIT_60);
+  uint32_t cid=r->preset;
+  store[slot(B)].cloud_off=0;store[slot(B)].cloud_on=1;
+  c=cmd(GAME_PRESET_CMD_APPLY,B,cid);CHECK(!game_preset_run(&e,&c,set,r)&&store[slot(B)].cloud_on==1&&!store[slot(B)].cloud_off);
+  edit->cloud_on=0;edit->cloud_off=1;c=cmd(GAME_PRESET_CMD_UPDATE,A,cid);c.profile=edit;
+  CHECK(!game_preset_run(&e,&c,set,r)&&store[slot(A)].cloud_off&&!store[slot(A)].cloud_on&&store[slot(B)].cloud_off&&!store[slot(B)].cloud_on);
+  edit->cloud_off=0;edit->cloud_on=1;c=cmd(GAME_PRESET_CMD_UPDATE,A,cid);c.profile=edit;
+  CHECK(!game_preset_run(&e,&c,set,r)&&store[slot(A)].cloud_on&&!store[slot(A)].cloud_off&&!store[slot(B)].cloud_on&&!store[slot(B)].cloud_off);
+  e.store_dir=dir;}
  memory_free(set);memory_free(r);memory_free(edit);
 }
 static void scenario_files(const char *work){

@@ -155,7 +155,17 @@ domyślnych; inaczej wersja 1). `ui-prefs.bin` się nie zmienia, więc aplikacja
   (Włączona / Wyłączona) ma pierwszeństwo (`ui_cloud_effective_off`). Mostek (`ui_bridge.c`, `cloud_skip`) pyta o tę wartość
   przed pobraniem zapisów przed grą, przed wysłaniem po sesji i przed wysłaniem zaległych zapisów z poprzednich sesji. Tak samo
   dla Steam Cloud, zapisów Epic i GOG Cloud. Do wczytania ustawień te kroki czekają. Ręczna synchronizacja ze szczegółów gry
-  działa zawsze.
+  działa zawsze. Po przeglądzie 1.4.3:
+  - brak `ui-perf.bin` albo poprawna wersja 1 = wartość domyślna (Włączone); plik istniejący, ale nieczytelny, uszkodzony albo
+    nowszej wersji = **wstrzymane** dla gier na „Domyślnie” (`UiPrefs.cloud_unknown`, wiersz „Wstrzymane (błąd odczytu)”,
+    dymek, ponowny odczyt co 30 s; wybór w wierszu zapisuje plik od nowa, zmiana limitu klatek zapisuje wartość wstrzymaną:
+    Wyłączone);
+  - wynik sesji odzyskany przy starcie trafia do trwałej kolejki wysyłania (którą odtwarza też 1.4.2 po wycofaniu) tylko przy
+    synchronizacji znanej jako włączona — wartość z `ui-perf.bin` odczytanego w tym samym zadaniu; nieznana albo nieczytelny
+    profil = nic w kolejce, decyduje krok wysyłania ekranu wyniku (tylko w pamięci);
+  - wysyłanie odroczone (wynik sesji, wysyłanie po zamknięciu ekranu, zaległe z poprzednich sesji) czyta tryb gry z zapisanego
+    profilu na nowo (`cloud_mode_fresh`, zadanie `JOB_CLOUD_MODE`) i czeka na niezapisaną albo zapisywaną zmianę edytora,
+    reset i polecenie presetu; nieczytelny profil = bez automatycznej synchronizacji.
 - **Klawisze po Create + trójkąt**: Z profilu / Strzałki / WASD + mysz. Wartość obowiązuje gry, których „Klawisze przełączania”
   mają „Z profilu” (`GameLaunchOps.switch_preset`). Wiersz „Sterowanie” takiej gry pokazuje wtedy „Domyślne (…)”.
 

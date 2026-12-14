@@ -127,6 +127,8 @@ enum { UI_NOTICE_NONE, UI_NOTICE_UNAVAILABLE, UI_NOTICE_FAVORITE_ADDED, UI_NOTIC
        UI_NOTICE_RESTART_REQUIRED, UI_NOTICE_UPDATE_CHANGED,
        /* 1.4.2: the runtime job finished without needing a restart (only the prefix template was installed) */
        UI_NOTICE_RUNTIME_READY,
+       /* 1.4.3 review: ui-perf.bin unreadable - automatic cloud sync of games on Domyślnie paused */
+       UI_NOTICE_CLOUD_PREFS_UNREADABLE,
        UI_NOTICE_COUNT };
 /* Cloud service of a game's provider for labels ("Steam Cloud", Epic / GOG Cloud; catalogue text: UI thread only). */
 static inline const char *ui_cloud_name(uint32_t appid){unsigned p=GAME_ID_PROVIDER(appid);
@@ -317,6 +319,8 @@ typedef struct {
     /* ui-perf.bin v2 (1.4.3 UX round; docs/APP_NAVIGATION.md "Ustawienia"): Domyślne ustawienia gier */
     uint8_t cloud_off;       /* 1: "Zapisy w chmurze" off for every game on its default (default 0 = on; game_profile cloud_off/cloud_on win) */
     uint8_t switch_keys;     /* "Klawisze po Create + trójkąt": GAME_SWITCH_PRESET_* for games on their default (default 0 = from the profile) */
+    uint8_t cloud_unknown;   /* 1.4.3 review (not in a file): ui-perf.bin exists but could not be read or decoded - cloud_off is 1 then
+                              * (automatic sync paused for games on Domyślnie, "Wstrzymane"), re-read in the background, a choice resolves it */
 } UiPrefs;
 #define UI_SWITCH_KEYS_COUNT 3u   /* GAME_SWITCH_PRESET_PROFILE, ARROWS, WASD */
 /* Cloud saves of a game: its mode (GAME_CLOUD_DEFAULT / OFF / ON, game_profile.h) over Ustawienia's default; 1 = no download before

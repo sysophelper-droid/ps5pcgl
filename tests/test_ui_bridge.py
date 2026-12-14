@@ -115,7 +115,7 @@ class UiBridgeTests(unittest.TestCase):
         subprocess.run(["/usr/bin/clang", "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-pthread",
                         "-fsanitize=thread", "-I", str(ROOT / "src"), *[str(ROOT / s) for s in SOURCES], "-o", str(program)],
                        check=True)
-        for name in ["favorites", "installed", "prefs", "profile", "profile_race", "launch", "result", "pipeline", "wave4", "review_launch", "review_result", "review_reset", "profile_launch", "profile_game", "disk_covers"]:
+        for name in ["favorites", "installed", "prefs", "profile", "profile_race", "launch", "result", "pipeline", "wave4", "review_launch", "review_result", "review_reset", "profile_launch", "profile_game", "disk_covers", "cloud_policy"]:
             result = subprocess.run([str(program), name], capture_output=True, text=True, timeout=300,
                                     env={"TSAN_OPTIONS": "halt_on_error=1 exitcode=66"})
             self.assertEqual(result.returncode, 0, name + ": " + result.stderr[-4000:])
@@ -148,6 +148,14 @@ class UiBridgeTests(unittest.TestCase):
         after the session and an earlier session's pending upload all follow the effective value; turning the default on again
         uploads the pending saves of a game on Domyślnie and writes ui-perf.bin back as version 1."""
         self.assertTrue(self.run_scenario("cloud_default")["cloud_default"])
+
+    def test_cloud_policy_unreadable_settings_and_fresh_game_mode(self):
+        """1.4.3 review: an existing ui-perf.bin that is corrupt, unreadable or newer pauses automatic cloud sync of games on
+        "Domyślnie" (notice, "Wstrzymane", read again, a choice writes it anew; a frame-limit change keeps the paused value) and the
+        start-up session result of such a game never reaches the durable queue 1.4.2 would replay; a missing file is the plain
+        default. Deferred uploads read the game's mode as stored now: an unsaved editor change and its save go first, a saved
+        "Domyślnie" stops an upload that the earlier summary ("Włączona") would have allowed."""
+        self.assertTrue(self.run_scenario("cloud_policy")["cloud_policy"])
 
     def test_files_of_the_1_4_3_settings_stay_readable_by_1_4_2(self):
         """1.4.3 UX round, rollback to 1.4.2 ("Przywróć"): the new settings ("Zapisy w chmurze", "Klawisze po Create + trójkąt")

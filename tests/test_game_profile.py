@@ -765,6 +765,54 @@ class GameProfileTests(unittest.TestCase):
         self.assertEqual(self.run_harness("save", self.store, 30, 1)["rc"], 0)       # Domyślnie: no sidecar
         self.assertFalse(side.exists())
 
+    def test_profiles_written_now_load_in_the_v1_4_2_reader(self):
+        """1.4.3 review, rollback ("Przywróć" to 1.4.2): the actual v1.4.2 reader (game_profile.c and its dependencies from the git
+        tag, built here) loads the records this branch writes for every new setting - "Synchronizacja z chmurą: Włączona" alone and
+        with a frame limit (sidecar, record version 1), the frame limit alone and beside a version 15 record, Wyłączona (record
+        version 4) - as valid profiles with the meaning it knows: cloud_off 0 (on, its only default) unless the game chose Off."""
+        tag = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "-q", "--verify", "v1.4.2^{commit}"], capture_output=True, text=True)
+        if tag.returncode:
+            self.skipTest("tag v1.4.2 not in this clone")
+        old = self.dir / "v1.4.2"
+        old.mkdir()
+        archive = subprocess.run(["git", "-C", str(ROOT), "archive", "v1.4.2", "src"], capture_output=True, check=True).stdout
+        subprocess.run(["tar", "-x", "-C", str(old)], input=archive, check=True)
+        reader = self.dir / "reader.c"
+        reader.write_text(r"""
+#include "diagnostics.h"
+#include "game_profile.h"
+#include "private_store.h"
+#include <stdio.h>
+#include <stdlib.h>
+void diag_emit(diag_event event, int result, int error) { (void)event; (void)result; (void)error; }
+int main(int argc, char **argv)
+{
+    PrivateStore s; GameProfile *p = calloc(1, sizeof(*p));
+    if (argc != 3 || !p || game_profile_store_open(&s, argv[1])) return 2;
+    int rc = game_profile_load(&s, (uint32_t)strtoul(argv[2], NULL, 10), p);
+    printf("{\"rc\":%d,\"cloud_off\":%u,\"favorite\":%u,\"mouse_speed\":%u,\"d3dx\":%u}\n", rc, p->cloud_off, p->favorite, p->mouse_speed, p->d3dx);
+    private_store_close(&s); free(p);
+    return 0;
+}
+""")
+        src = old / "src"
+        program = self.dir / "reader-1.4.2"
+        subprocess.run(["/usr/bin/clang", "-std=c11", "-O1", "-g", "-w", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
+                        "-I", str(src), str(reader), *[str(src / n) for n in ("game_profile.c", "i18n.c", "i18n_plural.c", "pe_image.c",
+                                                                               "settings_platform.c", "private_store.c")],
+                        "-o", str(program)], check=True)
+        for variant, cloud_off in ((1, 0), (6, 1), (28, 0), (29, 0), (30, 0), (31, 0)):
+            appid = 500 + variant
+            with self.subTest(variant=variant):
+                self.assertEqual(self.run_harness("save", self.store, appid, variant)["rc"], 0)
+                new = self.run_harness("load", self.store, appid)["profile"]
+                result = subprocess.run([str(program), str(self.store), str(appid)], capture_output=True, text=True, timeout=60,
+                                        env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                got = json.loads(result.stdout)
+                self.assertEqual((got["rc"], got["cloud_off"]), (0, cloud_off))
+                self.assertEqual((got["favorite"], got["mouse_speed"], got["d3dx"]), (new["favorite"], new["mouse_speed"], new["d3dx"]))
+
     def test_frame_limit_sidecar_dies_with_its_record_file_not_only_its_crc(self):
         """Follow-up to runtime .37: after "Przywróć" to 1.4.1, deleting the profile and recreating an identical one gives the
         same bytes and CRC; the sidecar the old app never removes must not revive its limit. It is bound to the record file

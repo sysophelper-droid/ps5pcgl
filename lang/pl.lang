@@ -62,6 +62,9 @@ settings.defaults_extra = Dotyczy gier, których profil zostawia wartość domy�
 settings.cloud_help_on = Włączone: przed uruchomieniem gry zapisy są pobierane z chmury (Steam Cloud, Epic, GOG Cloud), a po sesji wysyłane z powrotem.
 settings.cloud_help_off = Wyłączone: zapisy nie są pobierane z chmury przed grą ani wysyłane po sesji (Steam Cloud, Epic, GOG Cloud) — zostają tylko na konsoli. Chroni zapisy w chmurze przed błędami.
 settings.cloud_extra = Gry z “Domyślnie” w profilu stosują to ustawienie; Włączona lub Wyłączona w profilu gry ma pierwszeństwo. Ręczna synchronizacja nadal działa.
+# 1.4.3 (przegląd): ui-perf.bin istnieje, ale nie da się go odczytać — wartość wiersza i opis; synchronizacja gier na „Domyślnie” wstrzymana
+settings.cloud_paused = Wstrzymane (błąd odczytu)
+settings.cloud_help_unknown = Nie udało się odczytać tego ustawienia. Automatyczna synchronizacja gier z “Domyślnie” w profilu jest wstrzymana, a aplikacja próbuje odczytać je ponownie. Wybierz wartość, żeby zapisać ją od nowa.
 
 # === renderer + lan + console ===
 # UI 1.0 (src/renderer.c): zapasowe ekrany, gdy UI 2.0 nie wystartuje; tylko wbudowane pl/en (język zewnętrzny > en)
@@ -618,6 +621,8 @@ notice.data_empty = Nie znaleziono danych odinstalowanych gier
 notice.windows_reset = Windows gry zostanie odtworzony przy następnym uruchomieniu
 notice.windows_reset_none = Ta gra nie ma jeszcze prefiksu Windows — nie ma czego resetować
 notice.windows_reset_failed = Nie udało się zresetować Windows gry
+# 1.4.3 (przegląd): ui-perf.bin uszkodzony lub nieczytelny
+notice.cloud_prefs_unreadable = Nie udało się odczytać ustawienia “Zapisy w chmurze” — synchronizacja gier na “Domyślnie” wstrzymana
 # L2 (docs/STEAM_INSTALL_L2.md): włączenie/wyłączenie DLC czeka w kolejce jako aktualizacja; zmiana „Ścieżka Steam”
 notice.dlc_queued = Zmiana DLC czeka w kolejce pobierania
 notice.steam_path = Ścieżka gry zmieni się przy następnym uruchomieniu
@@ -1079,7 +1084,7 @@ confirm.tile.button = Usuń kafelek
 confirm.tile.body = Kafelek zniknie z ekranu głównego PS5 i nie zostanie utworzony ponownie automatycznie. Gra zostaje w bibliotece.
 confirm.windows_reset.title = Zresetować Windows gry?
 confirm.windows_reset.button = Resetuj Windows
-confirm.windows_reset.body = Nowy prefiks Wine przy następnym uruchomieniu. Zostają zapisy (AppData, Dokumenty, Zapisane gry), Program Files, pliki gry i ustawienia.
+confirm.windows_reset.body = Nowy prefiks Wine przy następnym uruchomieniu. Zostają: AppData, Dokumenty i Zapisane gry (każdy użytkownik), Program Files i ProgramData (scalone), pliki gry i ustawienia. Rejestr i reszta prefiksu znikają — zapisy trzymane gdzie indziej skopiuj przed resetem.
 confirm.preset_delete.title = Usunąć preset?
 confirm.preset_delete.button = Usuń preset
 confirm.preset_delete.body = Gry, które go używają, zachowają obecne ustawienia, ale przestaną się z nim zmieniać.
@@ -2467,16 +2472,16 @@ helpdoc.move.p4 = Przeniesiona gra zachowuje profil, ulubione, czas gry i zapisy
 helpdoc.cloud.title = Zapisy w chmurze
 helpdoc.cloud.p1 = Aplikacja synchronizuje zapisy ze Steam Cloud, chmurą Epic i chmurą GOG: przed uruchomieniem gry pobiera nowsze zapisy, a po sesji wysyła zmienione. Potrzebne jest zalogowane konto danej platformy. Gry lokalne nie mają chmury.
 helpdoc.cloud.p2 = Dla wszystkich gier: “Ustawienia > Domyślne ustawienia gier > Zapisy w chmurze” (włączone lub wyłączone). Dla jednej gry: “Profil gry > Synchronizacja z chmurą”: “Domyślnie” (jak w Ustawieniach), “Włączona” albo “Wyłączona”. Wybór “Włączona” lub “Wyłączona” w profilu gry wygrywa z ustawieniem globalnym.
-helpdoc.cloud.p3 = Gdy synchronizacja jest wyłączona, start gry nie pobiera zapisów, a po sesji nic nie jest wysyłane — zapisy zostają tylko na konsoli. Ręczna synchronizacja ze szczegółów gry działa dalej: wiersz “Steam Cloud”, “Chmura Epic” lub “Chmura GOG” (widoczny przy zainstalowanej grze).
+helpdoc.cloud.p3 = Gdy synchronizacja jest wyłączona, start gry nie pobiera zapisów, a po sesji nic nie jest wysyłane — zapisy zostają tylko na konsoli. Ręczna synchronizacja ze szczegółów gry działa dalej: wiersz “Steam Cloud”, “Chmura Epic” lub “Chmura GOG” (widoczny przy zainstalowanej grze). Gdy ustawienia “Zapisy w chmurze” nie da się odczytać, synchronizacja gier na “Domyślnie” jest wstrzymana (“Wstrzymane” w Ustawieniach), aż wybierzesz wartość.
 helpdoc.cloud.p4 = Gdy zapisy zmieniły się i na konsoli, i w chmurze, aplikacja pyta, które zachować: “Zachowaj zapisy z PS5” (wysyła je do chmury) albo “Pobierz zapisy z chmury”. “Nie synchronizuj teraz” odkłada decyzję. Zastępowane pliki trafiają najpierw do kopii zapasowej na konsoli.
 helpdoc.cloud.p5 = Brak sieci nie blokuje startu gry: synchronizacja jest pomijana, a wysłanie po sesji czeka i ponawia się później (szczegóły gry pokazują “Zapis oczekuje”). Gdy synchronizacja przed startem się nie uda, ekran uruchamiania ma “Uruchom bez synchronizacji”.
 # ---------- reset ----------
 helpdoc.reset.title = Resetuj Windows
-helpdoc.reset.p1 = Każda gra ma własny prefiks Wine, czyli własne środowisko Windows. Z czasem może się zepsuć: zła biblioteka DLL, uszkodzony rejestr, resztki instalatorów. “Resetuj Windows…” tworzy nowy prefiks i zachowuje to, co należy do gracza.
+helpdoc.reset.p1 = Każda gra ma własny prefiks Wine, czyli własne środowisko Windows. Z czasem może się zepsuć: zła biblioteka DLL, uszkodzony rejestr, resztki instalatorów. “Resetuj Windows…” tworzy nowy prefiks i przenosi do niego tylko wymienione niżej foldery.
 helpdoc.reset.p2 = W szczegółach gry wybierz “Zarządzaj… > Resetuj Windows…”, potem “Resetuj Windows”. Działa dla gier Steam, Epic Games, GOG i lokalnych. Nowy prefiks powstaje przy następnym uruchomieniu gry. Gra jeszcze nieuruchamiana nie ma prefiksu, więc nie ma czego resetować.
-helpdoc.reset.p3 = Zostają: zapisy i ustawienia gier z folderów AppData, Dokumenty i Zapisane gry, zawartość Program Files i ProgramData (przeniesiona do nowego prefiksu), pliki gry, profil gry, ustawienia aplikacji i stan synchronizacji z chmurą.
-helpdoc.reset.p4 = Znikają: rejestr Windows, folder windows prefiksu i pozostałe foldery użytkownika (np. Pulpit, Pobrane). Programy z instalatorów gry wracają jako pliki, ale bez swoich wpisów w rejestrze. Przy pierwszym starcie po resecie na pamięci wewnętrznej potrzebne jest miejsce na stary i nowy prefiks.
-helpdoc.reset.p5 = Gdy przeniesienie zapisów się nie uda, gra nie startuje z pustym prefiksem, a dane czekają na następną próbę. W przeciwieństwie do “Usuń grę i dane” reset nie usuwa zapisów.
+helpdoc.reset.p3 = Zostają w całości: foldery AppData, Dokumenty i Zapisane gry każdego użytkownika prefiksu — tam większość gier trzyma zapisy i ustawienia. Program Files, Program Files (x86) i ProgramData są scalane: przechodzi to, czego nowy prefiks nie ma, a pliki Wine z nowego prefiksu wygrywają. Poza prefiksem nic się nie zmienia: pliki gry, profil gry, ustawienia aplikacji i stan synchronizacji z chmurą.
+helpdoc.reset.p4 = Znikają: rejestr Windows (razem z postępami i ustawieniami, które niektóre gry w nim trzymają), folder windows prefiksu i wszystkie pozostałe foldery prefiksu, np. Pulpit, Pobrane albo inne foldery w drive_c. Programy z instalatorów gry wracają jako pliki, ale bez wpisów w rejestrze. Przy pierwszym starcie po resecie na pamięci wewnętrznej potrzebne jest miejsce na stary i nowy prefiks.
+helpdoc.reset.p5 = Gra, która trzyma zapisy w rejestrze albo w innym folderze prefiksu, straci je przy resecie — przed resetem zrób ich kopię (np. przez FTP z prefiksu gry w /data/prospero-win/prefixes). Gdy przeniesienie zachowanych folderów się nie uda, gra nie startuje z pustym prefiksem, a dane czekają na następną próbę.
 # ---------- trouble ----------
 helpdoc.trouble.title = Gdy gra nie działa
 helpdoc.trouble.p1 = Gdy gra się nie uruchomi, ekran uruchamiania pokazuje etap i przyczynę, np. “Pliki gry są niekompletne. Użyj opcji Sprawdź pliki.” albo “Nośnik z grą jest niedostępny.”. Do wyboru są “Spróbuj ponownie” i “Zamknij”, a zależnie od błędu także “Uruchom bez synchronizacji” lub “Pobierz runtime”.

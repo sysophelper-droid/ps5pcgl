@@ -564,7 +564,7 @@ static void full_state(void)
 static void open_group(unsigned group) { nav_open(&nav, NAV_SETTINGS); nav_focus(&nav, group); shell.settings_group = group; nav_open(&nav, NAV_SETTINGS_GROUP); }
 static const char *const help_names[APP_HELP_COUNT] = {"help-controls", "help-accounts", "help-install", "help-local", "help-offline", "help-profiles",
                                                        "help-perf", "help-runtime", "help-move", "help-cloud", "help-reset", "help-trouble"};
-#define VIEW_STEPS 177   /* the Polish views; VIEW_TOTAL below adds the English pass */
+#define VIEW_STEPS 178   /* the Polish views; VIEW_TOTAL below adds the English pass */
 /* docs/I18N.md: the English pass - these steps again with the app language English, named "<view>-en" (goldens of the English
  * texts: start, library, details and Opis, search keyboard, downloads, Ustawienia, Konta, Steam/Epic/GOG sign-in, game profile,
  * Sterowanie, launch with errors, questions, Pomoc, Cloud). Step numbers = positions in VIEWS of tests/test_ui_screens.py. */
@@ -1198,6 +1198,9 @@ static int views(const char *dir)
                                 model.prefs.hud_small = 1; open_group(APP_GROUP_GAMES); focus_item = APP_ITEM_SET_SWITCH_KEYS; }
         else if (step == 176) { name = "game-profile-cloud-default"; full_state(); model.prefs.cloud_off = 1; shell.game_appid = 1006; profile_model(1006);
                                 nav_open(&nav, NAV_GAME); nav_open(&nav, NAV_GAME_PROFILE); nav_list(&nav, APP_GP_ROWS); nav_focus(&nav, APP_GP_CLOUD); }
+        /* 1.4.3 review: ui-perf.bin unreadable - "Zapisy w chmurze" paused (row value and help) */
+        else if (step == 177) { name = "settings-games-paused"; full_state(); model.prefs.cloud_off = 1; model.prefs.cloud_unknown = 1;
+                                open_group(APP_GROUP_GAMES); focus_item = APP_ITEM_SET_CLOUD; }
         if (view_lang) { snprintf(en_name, sizeof(en_name), "%s-en", name); name = en_name; }
         /* list views need their items: one app_shell pass builds them */
         if (nav.view == NAV_GAME || nav.view == NAV_CONTEXT || nav.view == NAV_SETTINGS || nav.view == NAV_SETTINGS_GROUP || nav.view == NAV_CLOUD ||

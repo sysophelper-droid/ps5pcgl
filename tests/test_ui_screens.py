@@ -117,7 +117,9 @@ VIEWS = ["start", "start-carousel", "library", "library-scrolled", "library-lett
          # "Domyślne ustawienia gier" with changed values, the game profile's cloud row on Domyślnie (global off)
          "accounts-full", "start-help", "help-controls", "help-accounts", "help-install", "help-local", "help-offline", "help-profiles",
          "help-perf", "help-runtime", "help-move", "help-cloud", "help-reset", "help-trouble", "settings-games-changed",
-         "game-profile-cloud-default"]
+         "game-profile-cloud-default",
+         # 1.4.3 review: "Zapisy w chmurze" paused (ui-perf.bin unreadable)
+         "settings-games-paused"]
 # docs/I18N.md: the same views with the app language English (ui_screens_harness.c en_steps, named "<view>-en")
 EN_VIEWS = ["start", "start-carousel", "library", "library-query", "details", "details-installed", "details-description-open", "install",
             "context", "main-menu", "confirm", "downloads", "downloads-verify", "start-signed-out", "help", "exit", "login-qr",

@@ -48,6 +48,8 @@ settings.defaults_extra = Applies to games whose profile keeps the default; used
 settings.cloud_help_on = On: saves are downloaded from the cloud (Steam Cloud, Epic, GOG Cloud) before a game starts and uploaded back after the session.
 settings.cloud_help_off = Off: saves are neither downloaded before a game nor uploaded after the session (Steam Cloud, Epic, GOG Cloud) — they stay on the console only. Protects your cloud saves from bugs.
 settings.cloud_extra = Games with "Default" in their profile use this; On or Off in the game profile wins. Manual sync still works.
+settings.cloud_paused = Paused (read error)
+settings.cloud_help_unknown = This setting could not be read. Automatic sync of games with "Default" in their profile is paused, and the app keeps trying to read it. Choose a value to save it anew.
 
 # === renderer + lan + console ===
 fallback.common.controller_off = Controller disconnected.
@@ -533,6 +535,7 @@ notice.data_empty = No data from uninstalled games found
 notice.windows_reset = The game's Windows will be rebuilt at the next launch
 notice.windows_reset_none = This game has no Windows prefix yet — nothing to reset
 notice.windows_reset_failed = Could not reset the game's Windows
+notice.cloud_prefs_unreadable = Could not read the "Cloud saves" setting — sync of games on "Default" is paused
 # L2 (docs/en/STEAM_INSTALL_L2.md): a DLC turned on/off waits in the queue as an update; "Steam path" changed
 notice.dlc_queued = The DLC change is waiting in the download queue
 notice.steam_path = The game's path changes at its next start
@@ -847,7 +850,7 @@ confirm.tile.button = Remove tile
 confirm.tile.body = The tile is removed from the PS5 Home screen and will not be created again automatically. The game stays in the library.
 confirm.windows_reset.title = Reset the game's Windows?
 confirm.windows_reset.button = Reset Windows
-confirm.windows_reset.body = A new Wine prefix at the next launch. Kept: saves (AppData, Documents, Saved Games), Program Files, game files and settings.
+confirm.windows_reset.body = A new Wine prefix at the next launch. Kept: AppData, Documents and Saved Games (every user), Program Files and ProgramData (merged), game files and settings. The registry and the rest of the prefix are removed — back up saves kept elsewhere first.
 confirm.preset_delete.title = Delete the preset?
 confirm.preset_delete.button = Delete preset
 confirm.preset_delete.body = Games that use it keep their current settings but no longer change with it.
@@ -1895,16 +1898,16 @@ helpdoc.move.p4 = A moved game keeps its profile, favourites, play time and save
 helpdoc.cloud.title = Cloud saves
 helpdoc.cloud.p1 = The app syncs saves with Steam Cloud, Epic Cloud and GOG Cloud: before a game starts it downloads newer saves, and after the session it uploads changed ones. You need to be signed in to that platform. Local games have no cloud.
 helpdoc.cloud.p2 = For all games: "Settings > Game defaults > Cloud saves" (on or off). For one game: "Game profile > Cloud sync": "Default" (as in Settings), "On" or "Off". Choosing "On" or "Off" in the game profile wins over the global setting.
-helpdoc.cloud.p3 = When sync is off, starting the game downloads no saves and nothing is uploaded after the session — the saves stay only on the console. Manual sync from the game details still works: the "Steam Cloud", "Epic Cloud" or "GOG Cloud" row (shown for an installed game).
+helpdoc.cloud.p3 = When sync is off, starting the game downloads no saves and nothing is uploaded after the session — the saves stay only on the console. Manual sync from the game details still works: the "Steam Cloud", "Epic Cloud" or "GOG Cloud" row (shown for an installed game). If the "Cloud saves" setting cannot be read, sync of games on "Default" is paused ("Paused" in Settings) until you choose a value.
 helpdoc.cloud.p4 = When saves changed both on the console and in the cloud, the app asks which to keep: "Keep PS5 saves" (uploads them to the cloud) or "Download cloud saves". "Don't sync now" postpones the decision. Files being replaced go to a backup on the console first.
 helpdoc.cloud.p5 = No network does not block a game: the sync is skipped, and the upload after the session waits and is retried later (the game details show "Upload pending"). If the sync before launch fails, the launch screen offers "Launch without sync".
 # ---------- reset ----------
 helpdoc.reset.title = Reset Windows
-helpdoc.reset.p1 = Every game has its own Wine prefix — its own Windows environment. Over time it can break: a wrong DLL, a damaged registry, installer leftovers. "Reset Windows…" creates a new prefix and keeps what belongs to the player.
+helpdoc.reset.p1 = Every game has its own Wine prefix — its own Windows environment. Over time it can break: a wrong DLL, a damaged registry, installer leftovers. "Reset Windows…" creates a new prefix and carries over only the folders listed below.
 helpdoc.reset.p2 = In the game details select "Manage… > Reset Windows…", then "Reset Windows". It works for Steam, Epic Games, GOG and local games. The new prefix is created the next time the game starts. A game that has never been started has no prefix, so there is nothing to reset.
-helpdoc.reset.p3 = Kept: game saves and settings from the AppData, Documents and Saved Games folders, the contents of Program Files and ProgramData (carried into the new prefix), the game files, the game profile, the app settings and the cloud sync state.
-helpdoc.reset.p4 = Removed: the Windows registry, the prefix's windows folder and the other user folders (e.g. Desktop, Downloads). Programs from the game's installers come back as files, but without their registry entries. The first start after a reset needs room on internal storage for both the old and the new prefix.
-helpdoc.reset.p5 = If moving the saves fails, the game does not start with an empty prefix, and the data waits for the next attempt. Unlike "Delete all", a reset never deletes saves.
+helpdoc.reset.p3 = Kept whole: the AppData, Documents and Saved Games folders of every user in the prefix — where most games keep their saves and settings. Program Files, Program Files (x86) and ProgramData are merged: whatever the new prefix lacks comes over, and Wine's own files from the new prefix win. Nothing outside the prefix changes: the game files, the game profile, the app settings and the cloud sync state.
+helpdoc.reset.p4 = Removed: the Windows registry (with the progress and settings some games keep there), the prefix's windows folder and every other folder of the prefix, e.g. Desktop, Downloads or other folders in drive_c. Programs from the game's installers come back as files, but without their registry entries. The first start after a reset needs room on internal storage for both the old and the new prefix.
+helpdoc.reset.p5 = A game that keeps its saves in the registry or in another prefix folder loses them in a reset — back them up first (e.g. over FTP from the game's prefix in /data/prospero-win/prefixes). If moving the kept folders fails, the game does not start with an empty prefix, and the data waits for the next attempt.
 # ---------- trouble ----------
 helpdoc.trouble.title = When a game does not work
 helpdoc.trouble.p1 = When a game fails to start, the launch screen shows the stage and the reason, e.g. that the game files are incomplete (use "Verify files") or that the game's storage is unavailable. You can choose "Try again" or "Close", and depending on the error also "Launch without sync" or "Download runtime".

@@ -113,12 +113,13 @@ static int prefs_present, prefs_read_errno, prefs_write_fail, prefs_writes;
 /* ui-perf.bin (runtime .37): a third one */
 static unsigned char perf_data[64];
 static size_t perf_size;
-static int perf_present, perf_writes, perf_reads;
+static int perf_present, perf_writes, perf_reads, perf_read_errno;
 static int fake_read(void *c, const char *name, unsigned char *buffer, size_t capacity, size_t *size)
 {
     (void)c;
     if (!strcmp(name, UI_PREFS_PERF_FILE)) {
         ++perf_reads;
+        if (perf_read_errno) { errno = perf_read_errno; return -1; }
         if (!perf_present) return 1;
         if (perf_size > capacity) { errno = EFBIG; return -1; }
         memcpy(buffer, perf_data, perf_size); *size = perf_size;
@@ -263,6 +264,10 @@ static int fake_profile_save(void *c, const GameProfile *p)
     if (profile_save_delay_ms) usleep((useconds_t)profile_save_delay_ms * 1000u);
     if (profile_save_fail) { errno = EIO; return -1; }
     stored_profile = *p; profile_exists = 1;
+    /* 1.4.3 review: the summary (fake_profile) follows a saved cloud mode of the game (worker thread, atomics) */
+    uint32_t off = atomic_load(&profile_cloud_off_appid), on = atomic_load(&profile_cloud_on_appid);
+    if (p->cloud_off) atomic_store(&profile_cloud_off_appid, p->appid); else if (off == p->appid) atomic_store(&profile_cloud_off_appid, 0u);
+    if (p->cloud_on) atomic_store(&profile_cloud_on_appid, p->appid); else if (on == p->appid) atomic_store(&profile_cloud_on_appid, 0u);
     return 0;
 }
 static int preflight_error, start_error, preflight_calls, start_calls, launch_delay_ms, recover_rc = 1;
@@ -933,7 +938,7 @@ static int app_language(void)
 }
 static int prefs(void)
 {
-    UiPrefs in = {STORAGE_ID_USB(1), UI_RENDERER_CPU, UI_TILES_AFTER_INSTALL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, out;
+    UiPrefs in = {STORAGE_ID_USB(1), UI_RENDERER_CPU, UI_TILES_AFTER_INSTALL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, out;
     perf_present = 0;
     unsigned char data[UI_PREFS_FILE_SIZE];
     CHECK(!ui_prefs_encode(&in, data) && !memcmp(data, UI_PREFS_MAGIC, 8), 200);
@@ -1667,7 +1672,8 @@ static int cloud_off_pending(void)
     m = frame_sync(b, 0, 12, 10007, 0);
     CHECK(cloud_sync_calls == 1, 3106);                       /* the running sync is not interrupted */
     cloud_state.state = UI_CLOUD_FAILED;                      /* failed: stays pending (download manager), not again in this run */
-    clock_ms += UI_PENDING_CLOUD_DELAY_MS; m = frame_sync(b, 0, 12, 10007, 0);
+    clock_ms += UI_PENDING_CLOUD_DELAY_MS;   /* 1.4.3 review: its cloud mode is read afresh first (a worker round trip) */
+    for (int i = 0; i < 200 && cloud_sync_calls < 2; ++i) { m = frame_sync(b, 0, 12, 10007, 0); usleep(1000); }
     CHECK(cloud_sync_calls == 2 && cloud_appid == 10008, 3107);
     cloud_state.state = UI_CLOUD_DONE; pending_fake_count = 1;  /* 10008 uploaded: the manager drops it */
     for (int i = 0; i < 5; ++i) { clock_ms += UI_PENDING_CLOUD_DELAY_MS; m = frame_sync(b, 0, 12, 10007, 0); }
@@ -1734,13 +1740,16 @@ static int cloud_default(void)
             if (synced) CHECK(m->launch.state == UI_LAUNCH_RESULT && !m->launch.cloud_off && cloud_sync_calls >= 1 && cloud_phase == UI_CLOUD_PHASE_AFTER &&
                               cloud_appid == id && atomic_load(&pending_add_calls) == 1, code + 5);
             else CHECK(m->launch.state == UI_LAUNCH_RESULT && m->launch.cloud_off && m->launch.after_cloud == UI_STEP_SKIPPED && !cloud_sync_calls, code + 6);
-            if (cases[k].mode == GAME_CLOUD_OFF) CHECK(!atomic_load(&pending_add_calls), code + 7);   /* the game's Off: never recorded */
+            /* the game's Off, or Domyślnie under Ustawienia's Off (1.4.3 review: the value this start read, not "not loaded yet"):
+             * nothing in the durable queue 1.4.2 would replay after a rollback */
+            if (!synced) CHECK(!atomic_load(&pending_add_calls), code + 7);
             ui_bridge_destroy(b); recover_rc = 1;
             /* 3. an upload left pending by an earlier session */
             pending_fake[0] = id; pending_fake_count = 1; memset(&cloud_state, 0, sizeof(cloud_state)); cloud_sync_calls = 0;
             b = cloud_bridge(&o);
             m = settle(b, 0, 12, id);
             for (int i = 0; i < 3; ++i) { clock_ms += UI_PENDING_CLOUD_DELAY_MS; m = frame_sync(b, 0, 12, id, 0); }
+            for (int i = 0; i < 100 && !cloud_sync_calls; ++i) { m = frame_sync(b, 0, 12, id, 0); usleep(1000); }   /* mode read afresh */
             if (synced) CHECK(cloud_sync_calls == 1 && cloud_appid == id && cloud_phase == UI_CLOUD_PHASE_AFTER && !m->detail.cloud_off, code + 8);
             else CHECK(!cloud_sync_calls && m->detail.cloud_off == 1, code + 9);
             /* Ustawienia's default turned on again while the app runs: a game on Domyślnie uploads its pending saves now */
@@ -1757,6 +1766,114 @@ static int cloud_default(void)
         }
     atomic_store(&profile_cloud_off_appid, 0u); atomic_store(&profile_cloud_on_appid, 0u); perf_present = 0;
     printf("{\"cloud_default\":true}\n");
+    return 0;
+}
+static void perf_reseal(void)
+{
+    uint32_t c = 0xffffffffu;
+    for (int i = 0; i < 20; ++i) { c ^= perf_data[i]; for (int t = 0; t < 8; ++t) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u))); }
+    c = ~c; perf_data[20] = (unsigned char)c; perf_data[21] = (unsigned char)(c >> 8); perf_data[22] = (unsigned char)(c >> 16); perf_data[23] = (unsigned char)(c >> 24);
+}
+/* 1.4.3 review: (1) an existing ui-perf.bin that cannot be read, is corrupt or of a newer version never turns automatic cloud sync
+ * on - games on Domyślnie are paused (notice, "Wstrzymane"), nothing goes to the durable queue 1.4.2 would replay, the file is read
+ * again and a choice in Ustawienia writes it anew (a frame-limit change keeps the paused value); (2) a deferred upload decides on
+ * the game's mode as stored now: it waits for the editor's unsaved change and its save, and a saved Domyślnie stops an upload the
+ * summaries loaded earlier as Włączona would have allowed. */
+static int cloud_policy(void)
+{
+    targets(); installed_count = 0; cloud_ready = 1; launch_ready = 1; preflight_error = start_error = 0;
+    UiBridgeOps o = ops();
+    o.cloud_pending = fake_cloud_pending; o.cloud_pending_add = fake_cloud_pending_add;
+    atomic_store(&profile_cloud_off_appid, 0u); atomic_store(&profile_cloud_on_appid, 0u); profile_exists = 0;
+    for (int k = 0; k < 3; ++k) {   /* corrupt (CRC), unreadable (EIO), newer version (valid CRC) */
+        int code = 3900 + k * 10;
+        perf_cloud(0);
+        if (k == 0) perf_data[20] ^= 1; else if (k == 1) perf_read_errno = EIO; else { perf_data[8] = 3; perf_reseal(); }
+        recover_rc = 0; memset(&recover_report, 0, sizeof(recover_report)); recover_report.appid = 10003; recover_report.outcome = UI_OUTCOME_CLEAN;
+        atomic_store(&pending_add_calls, 0); memset(&cloud_state, 0, sizeof(cloud_state)); cloud_sync_calls = 0; pending_fake_count = 0;
+        UiBridge *b = ui_bridge_create(&o);
+        signed_in();
+        const UiModel *m = NULL; int told = 0;
+        for (int i = 0; i < 300; ++i) { m = frame_sync(b, 0, 12, 10003, 0); told |= m->notice == UI_NOTICE_CLOUD_PREFS_UNREADABLE; if (m->launch.state == UI_LAUNCH_RESULT && told) break; usleep(1000); }
+        CHECK(m->launch.state == UI_LAUNCH_RESULT && told, code + 1);
+        for (int i = 0; i < 40; ++i) { m = frame_sync(b, 0, 12, 10003, 0); usleep(1000); }
+        CHECK(m->prefs.cloud_unknown == 1 && m->prefs.cloud_off == 1 && m->launch.cloud_off && m->launch.after_cloud == UI_STEP_SKIPPED &&
+              !cloud_sync_calls && !atomic_load(&pending_add_calls), code + 2);
+        /* read again later: the file is fine now (Zapisy w chmurze: on) */
+        perf_read_errno = 0; perf_cloud(0);
+        clock_ms += 30000;
+        for (int i = 0; i < 200 && m->prefs.cloud_unknown; ++i) { m = frame_sync(b, 0, 12, 10003, 0); usleep(1000); }
+        CHECK(!m->prefs.cloud_unknown && !m->prefs.cloud_off, code + 3);
+        ui_bridge_destroy(b); recover_rc = 1;
+    }
+    {   /* a frame-limit change while unknown writes the paused value; an explicit "Zapisy w chmurze" choice resolves it */
+        perf_cloud(0); perf_data[20] ^= 1;
+        UiBridge *b = ui_bridge_create(&o);
+        signed_in();
+        const UiModel *m = settle(b, 0, 12, 10003);
+        CHECK(m->prefs.cloud_unknown && m->prefs.cloud_off, 3941);
+        UiIntent fps = {UI_INTENT_PREF_FPS_LIMIT, 0, UI_FPS_LIMIT_30};
+        CHECK(!ui_bridge_intent(b, &fps, clock_ms) && !ui_bridge_model(b)->prefs.cloud_unknown && ui_bridge_model(b)->prefs.cloud_off, 3942);
+        UiPrefs back;   /* the file is read once the save's notice shows (the worker wrote it before: no race with the harness) */
+        for (int i = 0; i < 200 && m->notice != UI_NOTICE_SETTINGS_SAVED; ++i) { m = frame_sync(b, 0, 12, 10003, 0); usleep(1000); }
+        memset(&back, 0, sizeof(back));
+        CHECK(!ui_prefs_perf_decode(perf_data, perf_size, &back) && back.cloud_off == 1 && back.fps_limit == UI_FPS_LIMIT_30, 3943);
+        clock_ms += UI_NOTICE_MS; m = frame_sync(b, 0, 12, 10003, 0);   /* the first notice gone */
+        UiIntent on = {UI_INTENT_PREF_CLOUD, 0, 1};
+        CHECK(m->notice != UI_NOTICE_SETTINGS_SAVED && !ui_bridge_intent(b, &on, clock_ms) && !ui_bridge_model(b)->prefs.cloud_off, 3944);
+        for (int i = 0; i < 200 && m->notice != UI_NOTICE_SETTINGS_SAVED; ++i) { m = frame_sync(b, 0, 12, 10003, 0); usleep(1000); }
+        memset(&back, 0, sizeof(back));
+        CHECK(!ui_prefs_perf_decode(perf_data, perf_size, &back) && !back.cloud_off && back.fps_limit == UI_FPS_LIMIT_30, 3945);
+        ui_bridge_destroy(b);
+    }
+    {   /* missing file: the defaults, the session result is queued and uploaded */
+        perf_present = 0; recover_rc = 0; memset(&recover_report, 0, sizeof(recover_report)); recover_report.appid = 10003;
+        recover_report.outcome = UI_OUTCOME_CLEAN; atomic_store(&pending_add_calls, 0); memset(&cloud_state, 0, sizeof(cloud_state)); cloud_sync_calls = 0;
+        UiBridge *b = ui_bridge_create(&o);
+        signed_in();
+        const UiModel *m = launch_wait(b, UI_LAUNCH_RESULT);
+        for (int i = 0; i < 200 && !cloud_sync_calls; ++i) { m = frame_sync(b, 0, 12, 10003, 0); usleep(1000); }
+        CHECK(!m->prefs.cloud_unknown && !m->prefs.cloud_off && atomic_load(&pending_add_calls) == 1 && cloud_sync_calls == 1, 3951);
+        ui_bridge_destroy(b); recover_rc = 1;
+    }
+    {   /* (2) Ustawienia off; a pending upload of a game on Domyślnie waits while the editor holds Włączona unsaved, uploads once saved */
+        perf_cloud(1); pending_fake[0] = 10007; pending_fake_count = 1; memset(&cloud_state, 0, sizeof(cloud_state)); cloud_sync_calls = 0;
+        cloud_ready = 0;   /* no uploads until the editor is open */
+        UiBridge *b = ui_bridge_create(&o);
+        signed_in();
+        const UiModel *m = settle(b, 0, 12, 10007);
+        UiIntent in = {UI_INTENT_PROFILE, 10007, 0};
+        CHECK(!ui_bridge_intent(b, &in, clock_ms), 3961);
+        for (int i = 0; i < 200 && m->profile.state != UI_PROFILE_READY; ++i) { m = frame_sync(b, 0, 12, 10007, 0); usleep(1000); }
+        in = (UiIntent){UI_INTENT_PROFILE_SET, 10007, UI_PROFILE_VALUE(UI_PFIELD_CLOUD, GAME_CLOUD_ON)};
+        CHECK(m->profile.state == UI_PROFILE_READY && !ui_bridge_intent(b, &in, clock_ms) && ui_bridge_model(b)->profile.dirty, 3962);
+        cloud_ready = 1;
+        for (int i = 0; i < 60; ++i) { clock_ms += UI_PENDING_CLOUD_DELAY_MS; m = frame_sync(b, 0, 12, 10007, 0); usleep(1000); }
+        CHECK(!cloud_sync_calls, 3963);   /* the unsaved change goes first */
+        in = (UiIntent){UI_INTENT_PROFILE_CLOSE, 10007, 0}; (void)ui_bridge_intent(b, &in, clock_ms);
+        for (int i = 0; i < 300 && !cloud_sync_calls; ++i) { clock_ms += 100; m = frame_sync(b, 0, 12, 10007, 0); usleep(1000); }
+        CHECK(cloud_sync_calls == 1 && cloud_appid == 10007 && cloud_phase == UI_CLOUD_PHASE_AFTER, 3964);
+        ui_bridge_destroy(b);
+        /* the other way: summaries loaded with Włączona, the game saved back to Domyślnie before the upload could start */
+        memset(&cloud_state, 0, sizeof(cloud_state)); cloud_sync_calls = 0; cloud_ready = 0;
+        b = ui_bridge_create(&o);
+        signed_in();
+        m = settle(b, 0, 12, 10007);
+        CHECK(atomic_load(&profile_cloud_on_appid) == 10007u && !m->detail.cloud_off, 3965);
+        in = (UiIntent){UI_INTENT_PROFILE, 10007, 0}; (void)ui_bridge_intent(b, &in, clock_ms);
+        for (int i = 0; i < 200 && m->profile.state != UI_PROFILE_READY; ++i) { m = frame_sync(b, 0, 12, 10007, 0); usleep(1000); }
+        in = (UiIntent){UI_INTENT_PROFILE_SET, 10007, UI_PROFILE_VALUE(UI_PFIELD_CLOUD, GAME_CLOUD_DEFAULT)};
+        CHECK(m->profile.state == UI_PROFILE_READY && !ui_bridge_intent(b, &in, clock_ms), 3966);
+        in = (UiIntent){UI_INTENT_PROFILE_CLOSE, 10007, 0}; (void)ui_bridge_intent(b, &in, clock_ms);
+        for (int i = 0; i < 200 && atomic_load(&profile_cloud_on_appid); ++i) { m = frame_sync(b, 0, 12, 10007, 0); usleep(1000); }
+        cloud_ready = 1;
+        for (int i = 0; i < 100; ++i) { clock_ms += UI_PENDING_CLOUD_DELAY_MS; m = frame_sync(b, 0, 12, 10007, 0); usleep(1000); }
+        CHECK(!atomic_load(&profile_cloud_on_appid) && !cloud_sync_calls && m->detail.cloud_off == 1, 3967);
+        ui_bridge_destroy(b);
+    }
+    pending_fake_count = 0; profile_exists = 0; perf_present = 0; perf_read_errno = 0;
+    atomic_store(&profile_cloud_off_appid, 0u); atomic_store(&profile_cloud_on_appid, 0u);
+    printf("{\"cloud_policy\":true}\n");
     return 0;
 }
 static int providers(void)
@@ -2250,7 +2367,7 @@ static int pipeline(void)
     b = ui_bridge_create(&o);
     m = launch_wait(b, UI_LAUNCH_RESULT);
     CHECK(m->launch.state == UI_LAUNCH_RESULT && m->launch.appid == 10005 && auto_appid == 10003, 425);
-    m = frame_sync(b, 0, 12, 10003, 0);
+    for (int i = 0; i < 200 && m->launch.after_cloud != UI_STEP_ACTIVE; ++i) { m = frame_sync(b, 0, 12, 10003, 0); usleep(1000); }   /* mode read afresh */
     CHECK(m->launch.state == UI_LAUNCH_RESULT && m->launch.after_cloud == UI_STEP_ACTIVE && auto_appid == 10003, 426);
     cloud_state.state = UI_CLOUD_DONE;
     m = frame_sync(b, 0, 12, 10003, 0);
@@ -2454,7 +2571,7 @@ static int review_result(void)
     in = (UiIntent){UI_INTENT_LAUNCH_CLOSE, 10005, 0};
     CHECK(!ui_bridge_intent(b, &in, clock_ms) && ui_bridge_model(b)->launch.state == UI_LAUNCH_IDLE, 412);
     signed_in();
-    m = frame_sync(b, 0, 12, 0, 0);
+    for (int i = 0; i < 200 && !cloud_sync_calls; ++i) { m = frame_sync(b, 0, 12, 0, 0); usleep(1000); }   /* 1.4.3 review: mode read afresh */
     CHECK(cloud_sync_calls == 1 && cloud_phase == UI_CLOUD_PHASE_AFTER && cloud_appid == 10005, 413);
     cloud_sync_rc = 0; clock_ms += UI_AFTER_CLOUD_RETRY_MS;
     m = frame_sync(b, 0, 12, 0, 0);
@@ -3228,6 +3345,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "result")) rc = result();
     else if (!strcmp(argv[1], "cloud_off_pending")) rc = cloud_off_pending();
     else if (!strcmp(argv[1], "cloud_default")) rc = cloud_default();
+    else if (!strcmp(argv[1], "cloud_policy")) rc = cloud_policy();
     else if (!strcmp(argv[1], "pipeline")) rc = pipeline();
     else if (!strcmp(argv[1], "wave4")) rc = wave4();
     else if (!strcmp(argv[1], "review_launch")) rc = review_launch();

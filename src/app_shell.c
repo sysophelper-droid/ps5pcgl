@@ -577,7 +577,7 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
             static const unsigned short t[UI_SWITCH_KEYS_COUNT]={I18N_SHELL_CONTROLS_SWITCH_PROFILE,I18N_SHELL_CONTROLS_PRESET_ARROWS,I18N_SHELL_CONTROLS_PRESET_WASD};
             put(value,capacity,t[m->prefs.switch_keys<UI_SWITCH_KEYS_COUNT?m->prefs.switch_keys:0]);
         }else if(it->item==APP_ITEM_SET_CLOUD&&m&&m->prefs.state!=UI_PREFS_LOADING)
-            put(value,capacity,m->prefs.cloud_off?I18N_SHELL_VALUE_OFF:I18N_SHELL_VALUE_ON);
+            put(value,capacity,m->prefs.cloud_unknown?I18N_SETTINGS_CLOUD_PAUSED:m->prefs.cloud_off?I18N_SHELL_VALUE_OFF:I18N_SHELL_VALUE_ON);   /* paused: unreadable */
         else if(it->item==APP_ITEM_SET_VERSION)
             I18N_FORMAT(value,capacity,I18N_SHELL_VALUE_VERSION,I18N_ARG_STR("version",PS5PCGL_VERSION),I18N_ARG_STR("build",PS5PCGL_BUILD_ID));
         else if(it->item==APP_ITEM_SET_RUNTIME&&m)app_shell_runtime_text(m,value,capacity);

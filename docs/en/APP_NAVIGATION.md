@@ -157,7 +157,16 @@ the defaults; otherwise version 1). `ui-prefs.bin` does not change, so app 1.4.2
   (On / Off) wins (`ui_cloud_effective_off`). The bridge (`ui_bridge.c`, `cloud_skip`) asks for it before downloading saves
   before a game, before uploading after the session and before uploading the pending saves of earlier sessions. It works
   the same for Steam Cloud, Epic saves and GOG Cloud. Until the settings are loaded, these steps wait. The manual sync from
-  the game details always works.
+  the game details always works. After the 1.4.3 review:
+  - no `ui-perf.bin` or a valid version 1 = the default (On); a file that exists but cannot be read, is corrupt or of a newer
+    version = **paused** for games on "Default" (`UiPrefs.cloud_unknown`, row "Paused (read error)", a notice, read again every
+    30 s; a choice in the row writes the file anew, a frame-limit change writes the paused value: Off);
+  - a session result recovered at start-up goes to the durable upload queue (which 1.4.2 also replays after a rollback) only
+    when sync is known to be on - the value of the `ui-perf.bin` read in the same job; unknown or an unreadable profile =
+    nothing queued, the result screen's upload step decides (in memory only);
+  - deferred uploads (session result, upload after the screen closed, pending ones of earlier sessions) read the game's mode
+    from its stored profile afresh (`cloud_mode_fresh`, job `JOB_CLOUD_MODE`) and wait for an unsaved or saving editor change,
+    a reset and a preset command; an unreadable profile = no automatic sync.
 - **Keys after Create + Triangle**: From profile / Arrow keys / WASD + mouse. The value applies to games whose "Switch keys"
   keep "From profile" (`GameLaunchOps.switch_preset`). The "Controls" row of such a game then shows "Default (…)".
 

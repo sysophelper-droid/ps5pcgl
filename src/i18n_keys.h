@@ -1151,6 +1151,7 @@ enum {
     I18N_NOTICE_CANCELLED,   /* notice.cancelled */
     I18N_NOTICE_CLOUD_DONE,   /* notice.cloud_done */
     I18N_NOTICE_CLOUD_FAILED,   /* notice.cloud_failed */
+    I18N_NOTICE_CLOUD_PREFS_UNREADABLE,   /* notice.cloud_prefs_unreadable */
     I18N_NOTICE_CLOUD_STARTED,   /* notice.cloud_started */
     I18N_NOTICE_COVER_FAILED,   /* notice.cover_failed */
     I18N_NOTICE_COVER_RESTORED,   /* notice.cover_restored */
@@ -1320,6 +1321,8 @@ enum {
     I18N_SETTINGS_CLOUD_EXTRA,   /* settings.cloud_extra */
     I18N_SETTINGS_CLOUD_HELP_OFF,   /* settings.cloud_help_off */
     I18N_SETTINGS_CLOUD_HELP_ON,   /* settings.cloud_help_on */
+    I18N_SETTINGS_CLOUD_HELP_UNKNOWN,   /* settings.cloud_help_unknown */
+    I18N_SETTINGS_CLOUD_PAUSED,   /* settings.cloud_paused */
     I18N_SETTINGS_DEFAULTS_EXTRA,   /* settings.defaults_extra */
     I18N_SETTINGS_GAME_UPDATES_HELP,   /* settings.game_updates_help */
     I18N_SETTINGS_GROUP_APP,   /* settings.group.app */

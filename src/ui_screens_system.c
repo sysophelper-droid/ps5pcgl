@@ -859,7 +859,7 @@ static void settings_list(UiCanvas *c, const UiFrameInput *in, int overlay, unsi
         text = i18n_text(I18N_SETTINGS_SWITCH_KEYS_HELP);
         extra = i18n_text(I18N_SETTINGS_DEFAULTS_EXTRA);
     } else if (item == APP_ITEM_SET_CLOUD) {
-        text = i18n_text(m->prefs.cloud_off ? I18N_SETTINGS_CLOUD_HELP_OFF : I18N_SETTINGS_CLOUD_HELP_ON);
+        text = i18n_text(m->prefs.cloud_unknown ? I18N_SETTINGS_CLOUD_HELP_UNKNOWN : m->prefs.cloud_off ? I18N_SETTINGS_CLOUD_HELP_OFF : I18N_SETTINGS_CLOUD_HELP_ON);
         extra = i18n_text(I18N_SETTINGS_CLOUD_EXTRA);
     } else if (item == APP_ITEM_SET_START) {
         text = i18n_text(I18N_SYS_SETTINGS_HELP_START);
@@ -1095,7 +1095,9 @@ const char *ui_profile_runtime_note(const UiModel *m, unsigned row)
     /* Keyboard / mixed modes: the profile's own key lines win over switch_preset (patch 0020), so build_spec leaves it out. */
     if (row == APP_PROFILE_SWITCH_PRESET && (m->profile.mode == GAME_INPUT_KEYBOARD_MOUSE || m->profile.mode == GAME_INPUT_MIXED))
         return i18n_text(I18N_SYS_CONTROLS_NOTE_SWITCH_KEYS);
+    /* "Z profilu" with Ustawienia's "Klawisze po Create + trójkąt" naming keys: that layout (the row's value says which), no fallback */
     if (row == APP_PROFILE_SWITCH_PRESET && m->profile.switch_preset == GAME_SWITCH_PRESET_PROFILE &&
+        !(m->prefs.switch_keys && m->prefs.switch_keys < UI_SWITCH_KEYS_COUNT) &&
         (m->profile.preset == GAME_PRESET_XINPUT || (m->profile.preset == GAME_PRESET_CUSTOM &&
          (m->profile.mode == GAME_INPUT_XINPUT || dualsense))))   /* own keys: only a pad mode drops them */
         return i18n_text(I18N_SYS_CONTROLS_NOTE_SWITCH_ARROWS);
