@@ -2,8 +2,8 @@
  * Module(ui): UI 2.0 system screens: account, dialogs, settings, help, keyboard | Ekrany systemowe UI 2.0: konto, okna dialogowe, ustawienia, pomoc, klawiatura
  * UI 2.0 screens of WP-J2 (docs/UI_2.md section 3a): Konto Steam (QR code
  * recorded as rectangles on the draw list), Wylogowanie and Zakończenie
- * dialogs, Połączenie, Diagnostyka sieci, Diagnostyka zapisu, Ustawienia,
- * Pomoc (button legend with pad icons), the search keyboard, the control
+ * dialogs, Połączenie, Diagnostyka sieci, Ustawienia (groups, then a group),
+ * Pomoc (topics, then a topic: the button legend with pad icons or its text), the search keyboard, the control
  * profile editor with its key picker, the Steam Cloud decision dialog and the
  * launch screen. The texts and the focus meaning of the account,
  * connection, diagnostics and keyboard screens are the ones of renderer.c
@@ -123,10 +123,10 @@ static void two_choices(UiCanvas *c, DlRect r, const char *no, const char *yes, 
     ui_button(c, dl_make_rect(r.x + 48 + bw + 24, r.y + r.h - 108, bw, 68), yes, NULL, focus == 1, 1);
 }
 
-/* ---------- Pomoc ---------- */
-void ui_scr_help(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay)
+/* ---------- Pomoc (1.4.3 UX round: a list of topics, each its own page) ---------- */
+/* Button legend (topic APP_HELP_CONTROLS) inside the page panel. */
+static void help_controls(UiCanvas *c, const UiModel *m, DlRect panel)
 {
-    (void)v;
     static const struct { UiIcon a, b; unsigned action, text; } rows[] = {
         {UI_ICON_CROSS, UI_ICON_NONE, I18N_SYS_HELP_SELECT, I18N_SYS_HELP_SELECT_TEXT},
         {UI_ICON_CIRCLE, UI_ICON_NONE, I18N_SYS_HELP_BACK, I18N_SYS_HELP_BACK_TEXT},
@@ -142,24 +142,87 @@ void ui_scr_help(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overla
         {UI_ICON_OPTIONS, UI_ICON_CREATE, I18N_SYS_HELP_IN_GAME, I18N_SYS_HELP_IN_GAME_TEXT},
         /* runtime .5 (input_switch): the in-game switch of the control mode (every game, not DualSense), shown when the installed runtime has it */
         {UI_ICON_CREATE, UI_ICON_TRIANGLE, I18N_SYS_HELP_CONTROL_MODE, I18N_SYS_HELP_CONTROL_MODE_TEXT}};
-    const UiModel *m = in->model;
     unsigned count = sizeof(rows) / sizeof(rows[0]);
     if (!m || !m->runtime_caps_known || !(m->runtime_caps & UI_RUNTIME_CAP_INPUT_SWITCH)) --count;
     float pitch = count > 11 ? 50.0f : count > 10 ? 54.0f : 60.0f;   /* 12 rows still inside the 618 px panel */
-    ui_scr_top_bar(c, in, NULL);
-    title(c, i18n_text(I18N_SYS_HELP_TITLE), i18n_text(I18N_SYS_HELP_SUBTITLE));
-    ui_panel(c, dl_make_rect(UI_MARGIN_X, 312, DL_VIRTUAL_WIDTH - 2 * UI_MARGIN_X, 618), UI_RADIUS_LARGE, UI_COLOR_PANEL, 0.6f);
     for (unsigned i = 0; i < count; ++i) {
-        float y = 326.0f + (float)i * pitch;
-        float x = 160.0f;
+        float y = panel.y + 14.0f + (float)i * pitch, x = panel.x + 40.0f;
         ui_scr_rec(c, ui_icon_draw(c->dl, rows[i].a, x, y + 6, 44, UI_ICON_STYLE_COLOR));
         if (rows[i].b != UI_ICON_NONE)
             ui_scr_rec(c, ui_icon_draw(c->dl, rows[i].b, x + ui_icon_width(rows[i].a, 44) + 10, y + 6, 44, UI_ICON_STYLE_COLOR));
-        (void)ui_text(c, UI_FONT_BODY, i18n_text(rows[i].action), 400, y + 44, UI_COLOR_TEXT);
-        (void)ui_text_fit(c, UI_FONT_SMALL, i18n_text(rows[i].text), 640, y + 42, 1140, UI_COLOR_MUTED);
+        (void)ui_text(c, UI_FONT_BODY, i18n_text(rows[i].action), panel.x + 280, y + 44, UI_COLOR_TEXT);
+        (void)ui_text_fit(c, UI_FONT_SMALL, i18n_text(rows[i].text), panel.x + 520, y + 42, panel.w - 560, UI_COLOR_MUTED);
+    }
+}
+void ui_scr_help(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay)
+{
+    (void)v;
+    ui_scr_top_bar(c, in, NULL);
+    title(c, i18n_text(I18N_SYS_HELP_TITLE), i18n_text(I18N_HELPDOC_SUBTITLE));
+    unsigned focus = ui_scr_focus(in, NAV_DETAIL), shown = APP_HELP_COUNT > 8 ? 8 : APP_HELP_COUNT, first = 0;
+    if (focus >= APP_HELP_COUNT) focus = 0;
+    if (APP_HELP_COUNT > shown && focus + 2 > shown) first = focus + 2 - shown;
+    if (first + shown > APP_HELP_COUNT) first = APP_HELP_COUNT - shown;
+    for (unsigned i = first; i < first + shown; ++i)
+        ui_button(c, dl_make_rect(UI_MARGIN_X, 320 + (float)(i - first) * 76, 900, 64), app_shell_help_title(i), NULL, !overlay && i == focus, 1);
+    if (APP_HELP_COUNT > shown) {   /* scroll bar: the visible part of the list */
+        float track = (float)shown * 76 - 12, bar = track * (float)shown / (float)APP_HELP_COUNT;
+        DlRect t = dl_make_rect(UI_MARGIN_X + 916, 320, 6, track);
+        ui_scr_rec(c, dl_rounded_rect(c->dl, t, 3, dl_rgba(UI_COLOR_OVERLAY, 0.6f)));
+        ui_scr_rec(c, dl_rounded_rect(c->dl, dl_make_rect(t.x, t.y + (track - bar) * (float)first / (float)(APP_HELP_COUNT - shown), 6, bar), 3,
+                                      dl_rgb(UI_COLOR_MUTED)));
+    }
+    /* The focused topic's first paragraph (the legend: what it shows). */
+    DlRect panel = dl_make_rect(1070, 320, DL_VIRTUAL_WIDTH - 1070 - UI_MARGIN_X, 540);
+    ui_panel(c, panel, UI_RADIUS_LARGE, UI_COLOR_PANEL, 0.7f);
+    const char *para[APP_HELP_PARAGRAPHS];
+    unsigned n = app_shell_help_paragraphs(focus, para);
+    (void)ui_text_wrap(c, UI_FONT_SMALL, n ? para[0] : i18n_text(I18N_SYS_HELP_SUBTITLE), panel.x + 32, panel.y + 60, panel.w - 64, 11, 40, UI_COLOR_TEXT);
+    if (overlay) return;
+    back_hints(c, in, i18n_text(I18N_SYS_HINT_SELECT));
+}
+void ui_scr_help_page(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay)
+{
+    (void)v;
+    const AppShell *s = in->shell;
+    unsigned topic = s && s->help_topic < APP_HELP_COUNT ? s->help_topic : 0;
+    char sub[96];
+    I18N_FORMAT(sub, sizeof(sub), I18N_HELPDOC_PAGE, I18N_ARG_UINT("page", topic + 1), I18N_ARG_UINT("total", APP_HELP_COUNT));
+    ui_scr_top_bar(c, in, NULL);
+    title(c, app_shell_help_title(topic), sub);
+    DlRect panel = dl_make_rect(UI_MARGIN_X, 312, DL_VIRTUAL_WIDTH - 2 * UI_MARGIN_X, 618);
+    ui_panel(c, panel, UI_RADIUS_LARGE, UI_COLOR_PANEL, 0.6f);
+    const char *para[APP_HELP_PARAGRAPHS];
+    unsigned n = app_shell_help_paragraphs(topic, para), first = ui_scr_focus(in, NAV_HELP_PAGE);
+    if (topic == APP_HELP_CONTROLS || !n) help_controls(c, in->model, panel);
+    else {
+        /* Paragraphs from the focused one down, each whole while it fits (up/down scroll by a paragraph). */
+        if (first >= n) first = n - 1;
+        float y = panel.y + 56, bottom = panel.y + panel.h - 24, width = panel.w - 120;
+        unsigned last = first;
+        for (unsigned i = first; i < n; ++i) {
+            uint16_t starts[17];
+            unsigned lines = ui_text_layout(c, UI_FONT_SMALL, para[i], width, starts, 16);
+            if (i > first && y + (float)(lines ? lines - 1 : 0) * 40 > bottom) break;
+            unsigned drawn = 0;
+            for (unsigned l = 0; l < lines && y <= bottom; ++l, y += 40, ++drawn)
+                ui_text_line(c, UI_FONT_SMALL, para[i], starts, l, panel.x + 48, y, width, UI_COLOR_TEXT);
+            dl_text_capture_emit(para[i], drawn < lines);   /* a catalogue text, whole (the text capture of the tests and i18n.py) */
+            y += 22; last = i;
+        }
+        if (n > 1) {   /* scroll bar: the paragraphs shown */
+            float track = panel.h - 64, bar = track * (float)(last - first + 1) / (float)n;
+            DlRect t = dl_make_rect(panel.x + panel.w - 30, panel.y + 32, 6, track);
+            ui_scr_rec(c, dl_rounded_rect(c->dl, t, 3, dl_rgba(UI_COLOR_OVERLAY, 0.6f)));
+            ui_scr_rec(c, dl_rounded_rect(c->dl, dl_make_rect(t.x, t.y + track * (float)first / (float)n, 6, bar), 3, dl_rgb(UI_COLOR_MUTED)));
+        }
     }
     if (overlay) return;
-    back_hints(c, in, NULL);
+    UiHint hints[] = {{{UI_ICON_DPAD_HORIZONTAL, UI_ICON_NONE}, i18n_text(I18N_HELPDOC_HINT_TOPIC)}, {{UI_ICON_DPAD_VERTICAL, UI_ICON_NONE}, i18n_text(I18N_HELPDOC_HINT_SCROLL)},
+                      {{UI_ICON_OPTIONS, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_MENU)}, {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_BACK)}};
+    int scroll = topic != APP_HELP_CONTROLS && n > 1;
+    if (scroll) ui_scr_finish(c, in, hints, 4);
+    else { UiHint h3[] = {hints[0], hints[2], hints[3]}; ui_scr_finish(c, in, h3, 3); }
 }
 
 /* ---------- Zakończenie / Wylogowanie ---------- */
@@ -598,29 +661,38 @@ void ui_scr_gog(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay
     select_hints(c, in);
 }
 
-/* ---------- Konta (item 15: no provider is required) ---------- */
+/* ---------- Konta (item 15: no provider is required; 1.4.3: each account with its download servers under it) ---------- */
 void ui_scr_accounts(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay)
 {
     (void)v;
     const AppShell *s = in->shell;
     ui_scr_top_bar(c, in, NULL);
     title(c, i18n_text(I18N_SYS_ACCOUNTS_TITLE), i18n_text(in->model->gog.feature == UI_FEATURE_READY ? I18N_SYS_ACCOUNTS_SUB_GOG : I18N_SYS_ACCOUNTS_SUB));
-    unsigned focus = ui_scr_focus(in, NAV_ACCOUNTS);
-    for (unsigned i = 0; i < s->item_count && i < 3; ++i) {
+    unsigned focus = ui_scr_focus(in, NAV_ACCOUNTS), count = s->items_view == NAV_ACCOUNTS ? s->item_count : 0, block = 0;
+    int servers = 0;
+    for (unsigned i = 0; i < count; ++i) servers |= s->items[i].item == APP_ITEM_ACCOUNT_CDN;
+    /* A provider block: its logo, the account row, then (with the update service) "Serwery pobierania" right under it. */
+    float pitch = servers ? 196.0f : 150.0f, y = 330.0f;
+    for (unsigned i = 0; i < count; ++i) {
         int item = s->items[i].item;
-        unsigned provider = item == APP_ITEM_SET_GOG ? PROVIDER_GOG : item == APP_ITEM_SET_EPIC ? PROVIDER_EPIC : PROVIDER_STEAM;
         char value[64];
         const char *label = app_shell_item_label(s, in->model, i, value, sizeof(value));
-        float y = 340.0f + (float)i * 150.0f;
+        if (item == APP_ITEM_ACCOUNT_CDN) {
+            ui_button(c, dl_make_rect(UI_MARGIN_X + 190, y - pitch + 112, 900, 64), label, value, !overlay && i == focus, s->items[i].enabled);
+            continue;
+        }
+        if (block == 3) break;
+        unsigned provider = item == APP_ITEM_SET_GOG ? PROVIDER_GOG : item == APP_ITEM_SET_EPIC ? PROVIDER_EPIC : PROVIDER_STEAM;
         ui_panel(c, dl_make_rect(UI_MARGIN_X, y, 120, 120), UI_RADIUS_LARGE, UI_COLOR_PANEL, 0.92f);
         ui_scr_rec(c, ui_provider_logo(c->dl, provider, UI_MARGIN_X + 20, y + 20, 80, UI_ICON_STYLE_MONO));
-        ui_button(c, dl_make_rect(UI_MARGIN_X + 150, y + 15, 940, 90), label, value, !overlay && i == focus, s->items[i].enabled);
+        ui_button(c, dl_make_rect(UI_MARGIN_X + 150, y + (servers ? 6 : 15), 940, servers ? 92 : 90), label, value, !overlay && i == focus, s->items[i].enabled);
+        y += pitch; ++block;
     }
-    DlRect info = dl_make_rect(1300, 340, DL_VIRTUAL_WIDTH - 1300 - UI_MARGIN_X, 270);
+    DlRect info = dl_make_rect(1300, 340, DL_VIRTUAL_WIDTH - 1300 - UI_MARGIN_X, servers ? 400 : 270);
     ui_panel(c, info, UI_RADIUS_LARGE, UI_COLOR_PANEL, 0.6f);
-    static const unsigned lines[] = {I18N_SYS_ACCOUNTS_INFO1, I18N_SYS_ACCOUNTS_INFO2, I18N_SYS_ACCOUNTS_INFO3};
-    for (unsigned i = 0; i < 3; ++i) (void)ui_text_wrap(c, UI_FONT_SMALL, i18n_text(lines[i]), info.x + 32, info.y + 62 + (float)i * 76, info.w - 64, 2, 34,
-                                                        i ? UI_COLOR_MUTED : UI_COLOR_TEXT);
+    static const unsigned lines[] = {I18N_SYS_ACCOUNTS_INFO1, I18N_SYS_ACCOUNTS_INFO2, I18N_SYS_ACCOUNTS_INFO3, I18N_ACCOUNTS_CDN_INFO};
+    for (unsigned i = 0; i < (servers ? 4u : 3u); ++i)
+        (void)ui_text_wrap(c, UI_FONT_SMALL, i18n_text(lines[i]), info.x + 32, info.y + 62 + (float)i * 84, info.w - 64, 2, 34, i ? UI_COLOR_MUTED : UI_COLOR_TEXT);
     if (overlay) return;
     back_hints(c, in, i18n_text(I18N_SYS_HINT_SELECT));
 }
@@ -725,68 +797,32 @@ void ui_scr_network(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int ove
     if (!overlay) back_hints(c, in, i18n_text(I18N_SYS_HINT_RUN));
 }
 
-/* ---------- Diagnostyka zapisu ---------- */
-void ui_scr_storage(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay)
-{
-    (void)v;
-    static const unsigned tiles[5] = {I18N_SYS_TOPBAR_LIBRARY, I18N_SYS_HELP_TITLE, I18N_SYS_STEAM_TITLE, I18N_SYS_STORAGE_TILE_CONNECTION, I18N_SYS_TOPBAR_SETTINGS};
-    static const unsigned states[] = {I18N_SYS_STORAGE_STATE_DEFAULT, I18N_SYS_STORAGE_STATE_LOADED,
-        I18N_SYS_STORAGE_STATE_RECOVERED, I18N_SYS_STORAGE_STATE_SAVED,
-        I18N_SYS_STORAGE_STATE_INTERRUPTED, I18N_SYS_STORAGE_STATE_ERROR,
-        I18N_SYS_STORAGE_STATE_LOADING};
-    const SettingsStatus *st = in->settings;
-    ui_scr_top_bar(c, in, NULL);
-    char sub[128];
-    I18N_FORMAT(sub, sizeof(sub), I18N_SYS_STORAGE_DATA_ROOT, I18N_ARG_STR("path", in->model->data_root[0] ? in->model->data_root : i18n_text(I18N_SYS_STORAGE_UNKNOWN)));
-    title(c, i18n_text(I18N_SYS_STORAGE_TITLE), sub);
-    char line[200], saved[64];
-    const char *state = i18n_text(I18N_SYS_COMMON_NO_DATA);
-    line[0] = 0;
-    if (st) {
-        state = i18n_text(st->busy ? I18N_SYS_STORAGE_BUSY : st->state >= SETTINGS_DEFAULT && st->state <= SETTINGS_LOADING ? states[st->state] :
-                          I18N_SYS_COMMON_NO_DATA);
-        char dir_mode[8], file_mode[8];
-        snprintf(dir_mode, sizeof(dir_mode), "%04o", (unsigned)st->directory_mode);
-        snprintf(file_mode, sizeof(file_mode), "%04o", (unsigned)st->file_mode);
-        I18N_FORMAT(line, sizeof(line), I18N_SYS_STORAGE_DETAILS, I18N_ARG_UINT("free", st->free_mib), I18N_ARG_STR("dir_mode", dir_mode),
-                    I18N_ARG_STR("file_mode", file_mode), I18N_ARG_UINT("version", st->generation), I18N_ARG_INT("code", st->error),
-                    I18N_ARG_UINT("stage", st->stage), I18N_ARG_STR("start", st->startup_tile <= 4 ? i18n_text(tiles[st->startup_tile]) : "?"));
-    }
-    status_panel(c, dl_make_rect(UI_MARGIN_X, 320, 1680, 210), state, UI_COLOR_ACCENT, line, st && st->busy);
-    I18N_FORMAT(saved, sizeof(saved), I18N_SYS_STORAGE_START, I18N_ARG_STR("screen", i18n_text(tiles[in->settings_draft <= 4 ? in->settings_draft : 0])));
-    const char *labels[4] = {saved, i18n_text(I18N_SYS_STORAGE_BUTTON_SAVE), i18n_text(I18N_SYS_STORAGE_BUTTON_INTERRUPT), i18n_text(I18N_SYS_STORAGE_BUTTON_LOAD)};
-    buttons(c, labels, NULL, 4, 2, UI_MARGIN_X, 600, 828, 96, 24, 24, ui_scr_focus(in, NAV_STORAGE), !overlay);
-    (void)ui_text_fit(c, UI_FONT_SMALL, i18n_text(I18N_SYS_STORAGE_FOOTER), UI_MARGIN_X + 4,
-                      870, 1680, UI_COLOR_MUTED);
-    if (!overlay) back_hints(c, in, i18n_text(I18N_SYS_HINT_SELECT));
-}
-
 /* ---------- Ustawienia ---------- */
 static const char *renderer_text(int backend)
 {
     return i18n_text(backend == 0 ? I18N_SYS_SETTINGS_RENDERER_CPU : backend == 1 ? I18N_SYS_SETTINGS_RENDERER_GPU : backend == 2 ? I18N_SYS_SETTINGS_RENDERER_CPU_VULKAN :
            I18N_SYS_COMMON_NO_DATA);
 }
-void ui_scr_settings(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay)
+/* Ustawienia (NAV_SETTINGS: the groups) and one group (NAV_SETTINGS_GROUP, 1.4.3 UX round): the same list with the description
+ * of the focused row on the right. */
+static void settings_list(UiCanvas *c, const UiFrameInput *in, int overlay, unsigned view)
 {
-    (void)v;
     static const unsigned states[] = {I18N_SYS_SETTINGS_STATE_DEFAULT, I18N_SYS_SETTINGS_STATE_LOADED,
         I18N_SYS_SETTINGS_STATE_RECOVERED, I18N_SYS_SETTINGS_STATE_SAVED, I18N_SYS_SETTINGS_STATE_KEPT,
         I18N_SYS_SETTINGS_STATE_ERROR, I18N_SYS_SETTINGS_STATE_LOADING};
     const AppShell *s = in->shell;
     const UiModel *m = in->model;
     ui_scr_top_bar(c, in, NULL);
-    title(c, i18n_text(I18N_SYS_TOPBAR_SETTINGS), i18n_text(I18N_SYS_SETTINGS_SUBTITLE));
-    unsigned focus = ui_scr_focus(in, NAV_SETTINGS);
-    /* Up to eight rows end above the hint bar; a longer list (Konto Steam, Konto Epic Games, synchronizacja przy starcie)
-     * scrolls with the focus, which stays one row above the last visible one while rows follow. */
+    int group = view == NAV_SETTINGS_GROUP;
+    if (group) title(c, app_shell_settings_group_label(s->settings_group), i18n_text(I18N_SYS_SETTINGS_SUBTITLE));
+    else title(c, i18n_text(I18N_SYS_TOPBAR_SETTINGS), i18n_text(I18N_SETTINGS_GROUPS_SUBTITLE));
+    unsigned focus = ui_scr_focus(in, view);
+    /* Up to eight rows end above the hint bar; a longer list scrolls with the focus, which stays one row above the last visible
+     * one while rows follow. */
     unsigned count = s->item_count < APP_MENU_MAX ? s->item_count : APP_MENU_MAX, shown, first = 0;
-    /* Under a menu of its own (2026-12-13: "Runtime" / "Aktualizacja aplikacji") the items are the menu's: no rows drawn. The
-     * Ustawienia list is the one holding "Ekran startowy" anywhere - 1.4.3 console: "Instalatory offline" came first and
-     * an items[0] test blanked every label while the focus still moved through the rows. */
-    int own = 0;
-    for (unsigned i = 0; i < count && !own; ++i) own = s->items[i].item == APP_ITEM_SET_START;
-    if (!own) count = 0;
+    /* Under a dialog or a menu of its own the items are the dialog's: no rows drawn (items_view names the list they belong to;
+     * 1.4.3 console: a test on items[0] blanked every label while the focus still moved through the rows). */
+    if (s->items_view != view) count = 0;
     shown = count > 8 ? 8 : count;
     if (count > shown && focus + 2 > shown) first = focus + 2 - shown;
     if (first + shown > count) first = count - shown;
@@ -811,7 +847,21 @@ void ui_scr_settings(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int ov
     int item = focus < s->item_count ? s->items[focus].item : APP_ITEM_NONE;
     const char *text = "", *extra = "";
     char line[160] = "", help[400] = "";
-    if (item == APP_ITEM_SET_START) {
+    if (item == APP_ITEM_SET_GROUP) {   /* 1.4.3: what the group holds */
+        static const unsigned groups[APP_GROUP_COUNT] = {I18N_SETTINGS_GROUP_GENERAL_HELP, I18N_SETTINGS_GROUP_LIBRARY_HELP, I18N_SETTINGS_GROUP_GAMES_HELP,
+            I18N_SETTINGS_GROUP_RUNTIME_HELP, I18N_SETTINGS_GROUP_APP_HELP};
+        unsigned g = focus < s->item_count ? s->items[focus].index : 0;
+        text = i18n_text(groups[g < APP_GROUP_COUNT ? g : 0]);
+        if (g == APP_GROUP_GAMES) extra = i18n_text(I18N_SETTINGS_GROUP_GAMES_EXTRA);
+    } else if (item == APP_ITEM_SET_GAME_UPDATES) text = i18n_text(I18N_SETTINGS_GAME_UPDATES_HELP);
+    else if (item == APP_ITEM_OFFLINE) text = i18n_text(I18N_SETTINGS_OFFLINE_HELP);
+    else if (item == APP_ITEM_SET_SWITCH_KEYS) {
+        text = i18n_text(I18N_SETTINGS_SWITCH_KEYS_HELP);
+        extra = i18n_text(I18N_SETTINGS_DEFAULTS_EXTRA);
+    } else if (item == APP_ITEM_SET_CLOUD) {
+        text = i18n_text(m->prefs.cloud_unknown ? I18N_SETTINGS_CLOUD_HELP_UNKNOWN : m->prefs.cloud_off ? I18N_SETTINGS_CLOUD_HELP_OFF : I18N_SETTINGS_CLOUD_HELP_ON);
+        extra = i18n_text(I18N_SETTINGS_CLOUD_EXTRA);
+    } else if (item == APP_ITEM_SET_START) {
         text = i18n_text(I18N_SYS_SETTINGS_HELP_START);
         const SettingsStatus *st = in->settings;
         extra = !st ? "" : st->busy ? i18n_text(I18N_SYS_COMMON_SAVING) : st->state >= SETTINGS_DEFAULT && st->state <= SETTINGS_LOADING ? i18n_text(states[st->state]) : "";
@@ -825,20 +875,6 @@ void ui_scr_settings(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int ov
     } else if (item == APP_ITEM_SET_TILES) {
         text = i18n_text(I18N_SYS_SETTINGS_HELP_TILES);
         if (m->tile_feature != UI_FEATURE_READY) extra = i18n_text(I18N_SYS_SETTINGS_TILES_UNAVAILABLE);
-    } else if (item == APP_ITEM_SET_STORAGE) text = i18n_text(I18N_SYS_SETTINGS_HELP_STORAGE);
-    else if (item == APP_ITEM_SET_CDN) text = i18n_text(I18N_CDN_HELP);
-    else if (item == APP_ITEM_SET_EPIC) {
-        text = i18n_text(I18N_SYS_SETTINGS_HELP_EPIC);
-        extra = i18n_text(m->epic.state == UI_EPIC_SIGNED_IN || m->epic.state == UI_EPIC_RECONNECTING ? I18N_SYS_SETTINGS_EPIC_SIGNED_IN
-                                                                                                    : I18N_SYS_SETTINGS_EPIC_SIGNED_OUT);
-    } else if (item == APP_ITEM_SET_GOG) {
-        text = i18n_text(I18N_SYS_SETTINGS_HELP_GOG);
-        extra = i18n_text(m->gog.state == UI_EPIC_SIGNED_IN || m->gog.state == UI_EPIC_RECONNECTING ? I18N_SYS_SETTINGS_GOG_SIGNED_IN
-                                                                                                  : I18N_SYS_SETTINGS_GOG_SIGNED_OUT);
-    } else if (item == APP_ITEM_ACCOUNT_STEAM) {
-        text = i18n_text(I18N_SYS_SETTINGS_HELP_STEAM);
-        extra = i18n_text(m->account == UI_ACCOUNT_READY || m->account == UI_ACCOUNT_RECONNECTING ? I18N_SYS_SETTINGS_STEAM_SIGNED_IN
-                                                                                                : I18N_SYS_SETTINGS_STEAM_SIGNED_OUT);
     } else if (item == APP_ITEM_SET_SYNC) {
         text = i18n_text(m->gog.feature == UI_FEATURE_READY ? I18N_SYS_SETTINGS_HELP_SYNC_GOG : I18N_SYS_SETTINGS_HELP_SYNC);
         extra = i18n_text(I18N_SYS_SETTINGS_SYNC_EXTRA);
@@ -880,13 +916,14 @@ void ui_scr_settings(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int ov
         text = i18n_text(I18N_SYS_SETTINGS_HELP_SOUNDS);
     } else if (item == APP_ITEM_SET_VERSION) {
         text = i18n_text(I18N_SYS_SETTINGS_HELP_VERSION);
-    } else if (item == APP_ITEM_SET_RUNTIME) {   /* 2026-12-13 (system_update.c) */
+    } else if (item == APP_ITEM_SET_RUNTIME || item == APP_ITEM_RT_DOWNLOAD || item == APP_ITEM_RT_REPAIR || item == APP_ITEM_RT_CANCEL ||
+               (item == APP_ITEM_UPD_RESTART && s->settings_group == APP_GROUP_RUNTIME)) {   /* 2026-12-13 (system_update.c) */
         char size[32], unpacked[32];
         app_shell_size_text(m->system.rt_zip, size); app_shell_size_text(m->system.rt_unpacked, unpacked);
         I18N_FORMAT(help, sizeof(help), I18N_RUNTIME_FETCH_HELP, I18N_ARG_STR("size", size), I18N_ARG_STR("unpacked", unpacked));
         text = help;
         extra = i18n_text(m->system.rt_state == UI_RTF_OTHER ? I18N_RUNTIME_FETCH_EXTRA_OTHER : I18N_RUNTIME_FETCH_EXTRA_REPAIR);
-    } else if (item == APP_ITEM_SET_UPDATE) {
+    } else if (item == APP_ITEM_SET_UPDATE || (item >= APP_ITEM_UPD_CHECK && item <= APP_ITEM_UPD_RESTART)) {
         text = i18n_text(I18N_APP_UPDATE_HELP);
         extra = i18n_text(m->prefs.update_test ? I18N_APP_UPDATE_EXTRA_TEST : I18N_APP_UPDATE_EXTRA_STABLE);
     }
@@ -896,7 +933,7 @@ void ui_scr_settings(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int ov
         extra = i18n_text(I18N_SYS_SETTINGS_GAME_LANGUAGE_EXTRA);
     }
 #endif
-    if (m->prefs.state == UI_PREFS_READONLY && item != APP_ITEM_SET_START && item != APP_ITEM_SET_STORAGE && item != APP_ITEM_SET_APP_LANGUAGE && item != APP_ITEM_SET_CDN)
+    if (m->prefs.state == UI_PREFS_READONLY && group && item != APP_ITEM_SET_START && item != APP_ITEM_SET_APP_LANGUAGE)
         extra = i18n_text(I18N_SYS_SETTINGS_PREFS_READONLY);
     (void)ui_text_wrap(c, UI_FONT_SMALL, text, panel.x + 32, panel.y + 60, panel.w - 64, 5, 40, UI_COLOR_TEXT);
     if (*extra) (void)ui_text_wrap(c, UI_FONT_SMALL, extra, panel.x + 32, panel.y + 300, panel.w - 64, 4, 40, UI_COLOR_ACCENT);
@@ -907,7 +944,8 @@ void ui_scr_settings(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int ov
         ui_scr_finish(c, in, key, 4);
         return;
     }
-    if (item == APP_ITEM_SET_RUNTIME || item == APP_ITEM_SET_UPDATE || item == APP_ITEM_SET_CDN) {   /* 2026-12-13: an action menu, no value to step */
+    if (item == APP_ITEM_SET_GROUP || item == APP_ITEM_SET_GAME_UPDATES || item == APP_ITEM_OFFLINE ||
+        (item >= APP_ITEM_RT_DOWNLOAD && item <= APP_ITEM_UPD_RESTART && item != APP_ITEM_UPD_TEST)) {   /* opens a screen / runs an action */
         UiHint act[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_SELECT)}, {{UI_ICON_OPTIONS, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_MENU)},
                         {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_BACK)}};
         ui_scr_finish(c, in, act, 3);
@@ -919,7 +957,7 @@ void ui_scr_settings(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int ov
         ui_scr_finish(c, in, act, 3);
         return;
     }
-    if (item == APP_ITEM_SET_VERSION) {   /* information only (docs/VERSIONING.md) */
+    if (item == APP_ITEM_SET_VERSION || item == APP_ITEM_SET_RUNTIME || item == APP_ITEM_SET_UPDATE) {   /* information only (docs/VERSIONING.md) */
         UiHint info[] = {{{UI_ICON_OPTIONS, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_MENU)}, {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_BACK)}};
         ui_scr_finish(c, in, info, 2);
         return;
@@ -928,6 +966,9 @@ void ui_scr_settings(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int ov
                       {{UI_ICON_OPTIONS, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_MENU)}, {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_BACK)}};
     ui_scr_finish(c, in, hints, 4);
 }
+
+void ui_scr_settings(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay) { (void)v; settings_list(c, in, overlay, NAV_SETTINGS); }
+void ui_scr_settings_group(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay) { (void)v; settings_list(c, in, overlay, NAV_SETTINGS_GROUP); }
 
 /* ---------- Klawiatura wyszukiwania ---------- */
 /* Texts of both keyboards (docs/TEXT_INPUT.md), kept together for the later translation catalogue. */
@@ -1056,7 +1097,9 @@ const char *ui_profile_runtime_note(const UiModel *m, unsigned row)
     /* Keyboard / mixed modes: the profile's own key lines win over switch_preset (patch 0020), so build_spec leaves it out. */
     if (row == APP_PROFILE_SWITCH_PRESET && (m->profile.mode == GAME_INPUT_KEYBOARD_MOUSE || m->profile.mode == GAME_INPUT_MIXED))
         return i18n_text(I18N_SYS_CONTROLS_NOTE_SWITCH_KEYS);
+    /* "Z profilu" with Ustawienia's "Klawisze po Create + trójkąt" naming keys: that layout (the row's value says which), no fallback */
     if (row == APP_PROFILE_SWITCH_PRESET && m->profile.switch_preset == GAME_SWITCH_PRESET_PROFILE &&
+        !(m->prefs.switch_keys && m->prefs.switch_keys < UI_SWITCH_KEYS_COUNT) &&
         (m->profile.preset == GAME_PRESET_XINPUT || (m->profile.preset == GAME_PRESET_CUSTOM &&
          (m->profile.mode == GAME_INPUT_XINPUT || dualsense))))   /* own keys: only a pad mode drops them */
         return i18n_text(I18N_SYS_CONTROLS_NOTE_SWITCH_ARROWS);
@@ -1358,13 +1401,15 @@ static const char *hub_help(const UiModel *m, unsigned row, char *line, size_t c
         return i18n_text(I18N_SYS_PROFILE_HELP_CONTROLS);
     case APP_GP_RUNTIME:
         return i18n_text(I18N_SYS_PROFILE_HELP_RUNTIME);
-    case APP_GP_CLOUD: {   /* not shown for local games */
+    case APP_GP_CLOUD: {   /* not shown for local games; 1.4.3: Domyślnie follows Ustawienia's "Zapisy w chmurze" */
         static const unsigned on[PROVIDER_COUNT] = {I18N_SYS_PROFILE_HELP_CLOUD_ON, I18N_SYS_PROFILE_HELP_CLOUD_ON_EPIC, I18N_SYS_PROFILE_HELP_CLOUD_ON_GOG,
             I18N_SYS_PROFILE_HELP_CLOUD_ON},
-            off[PROVIDER_COUNT] = {I18N_SYS_PROFILE_HELP_CLOUD_OFF, I18N_SYS_PROFILE_HELP_CLOUD_OFF_EPIC, I18N_SYS_PROFILE_HELP_CLOUD_OFF_GOG,
+            offk[PROVIDER_COUNT] = {I18N_SYS_PROFILE_HELP_CLOUD_OFF, I18N_SYS_PROFILE_HELP_CLOUD_OFF_EPIC, I18N_SYS_PROFILE_HELP_CLOUD_OFF_GOG,
             I18N_SYS_PROFILE_HELP_CLOUD_OFF};
-        if (p->cloud_off) *note = i18n_text(I18N_SYS_PROFILE_CLOUD_OFF_NOTE);
-        return i18n_text(p->cloud_off ? off[provider] : on[provider]);
+        int off = ui_cloud_effective_off(p->cloud_off ? 1u : p->cloud_on ? 2u : 0u, m->prefs.cloud_off);
+        if (off) *note = i18n_text(I18N_SYS_PROFILE_CLOUD_OFF_NOTE);
+        else if (!p->cloud_off && !p->cloud_on) *note = i18n_text(I18N_SHELL_GP_CLOUD_DEFAULT_NOTE);
+        return i18n_text(off ? offk[provider] : on[provider]);
     }
     case APP_GP_LANGUAGE: {
         /* What a launch uses, like the Steam client: the chosen language, else English, else the game's first language. */

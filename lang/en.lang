@@ -25,6 +25,31 @@ settings.row.app_language = App language / Język aplikacji
 settings.app_language.auto = System ({language})
 settings.app_language.help = Language of the app's menus and messages. System: the PS5 console language — Polish or English (other system languages: English).
 settings.app_language.extra = The change applies at once. It does not change the language of games — that is set by the “Game language” row.
+settings.groups_subtitle = Choose a group of settings. Accounts are set up on the Accounts screen.
+settings.group.general = General
+settings.group.library = Library and downloads
+settings.group.games = Game defaults
+settings.group.runtime = Runtime
+settings.group.app = Application
+settings.group.general_help = App language, interface sounds and look: start screen, renderer, DLC tab.
+settings.group.library_help = Default install drive, offline installers, game updates, tiles, library sync, covers and data cleanup.
+settings.group.games_help = Settings of every game whose profile leaves them at the default: game language, frame limit, performance overlay, keys after Create + Triangle, cloud saves.
+settings.group.games_extra = A choice in the game profile ("Game profile") wins over these settings.
+settings.group.runtime_help = Version and state of the Windows runtime (prospero-win), its download and full repair.
+settings.group.app_help = App version, update check and install, rollback to the previous version and the test channel.
+settings.row.game_updates = Game updates
+settings.row.switch_keys = Keys after Create + Triangle
+settings.row.cloud = Cloud saves
+settings.switch_keys_default = Default ({value})
+settings.game_updates_help = Opens the Updates list: Steam, Epic Games and GOG games with an update available, checking and updating the selected ones.
+settings.offline_help = GOG offline installers from the gameinstall folder on a USB drive: the files found and an install to the drive you choose.
+settings.switch_keys_help = Create + Triangle (about 1 s) switches the control mode in a game: Xbox pad, mixed, keyboard. This row picks the keys after switching from the Xbox pad: From profile (the profile's preset, without one Arrow keys), Arrow keys or WASD + mouse.
+settings.defaults_extra = Applies to games whose profile keeps the default; used from the next game start.
+settings.cloud_help_on = On: saves are downloaded from the cloud (Steam Cloud, Epic, GOG Cloud) before a game starts and uploaded back after the session.
+settings.cloud_help_off = Off: saves are neither downloaded before a game nor uploaded after the session (Steam Cloud, Epic, GOG Cloud) — they stay on the console only. Protects your cloud saves from bugs.
+settings.cloud_extra = Games with "Default" in their profile use this; On or Off in the game profile wins. Manual sync still works.
+settings.cloud_paused = Paused (read error)
+settings.cloud_help_unknown = This setting could not be read. Automatic sync of games with "Default" in their profile is paused, and the app keeps trying to read it. Choose a value to save it anew.
 
 # === renderer + lan + console ===
 fallback.common.controller_off = Controller disconnected.
@@ -405,6 +430,8 @@ nav.view.epic = Epic Games account
 nav.view.accounts = Accounts
 nav.view.meta = Game data
 nav.view.gog = GOG account
+nav.view.settings_group = Settings group
+nav.view.help_page = Help topic
 
 # ---------- icon ----------
 icon.cross = Cross
@@ -508,6 +535,7 @@ notice.data_empty = No data from uninstalled games found
 notice.windows_reset = The game's Windows will be rebuilt at the next launch
 notice.windows_reset_none = This game has no Windows prefix yet — nothing to reset
 notice.windows_reset_failed = Could not reset the game's Windows
+notice.cloud_prefs_unreadable = Could not read the "Cloud saves" setting — sync of games on "Default" is paused
 # L2 (docs/en/STEAM_INSTALL_L2.md): a DLC turned on/off waits in the queue as an update; "Steam path" changed
 notice.dlc_queued = The DLC change is waiting in the download queue
 notice.steam_path = The game's path changes at its next start
@@ -630,6 +658,7 @@ start.tile.library = Library
 start.tile.downloads = Downloads
 start.tile.accounts = Accounts
 start.tile.settings = Settings
+start.tile.help = Help
 start.carousel.recent = Recently played
 start.carousel.installed = Installed
 start.carousel.favorites = Favorites
@@ -650,7 +679,8 @@ start.sub.unavailable = Unavailable
 start.sub.no_tasks = No tasks
 start.sub.queued[one] = {number} task queued
 start.sub.queued[other] = {number} tasks queued
-start.sub.settings = Start screen, storage
+start.sub.settings = General, games, runtime
+start.sub.help = Topics, shortcuts
 
 # ---------- library ----------
 library.search = Search: {query}
@@ -820,7 +850,7 @@ confirm.tile.button = Remove tile
 confirm.tile.body = The tile is removed from the PS5 Home screen and will not be created again automatically. The game stays in the library.
 confirm.windows_reset.title = Reset the game's Windows?
 confirm.windows_reset.button = Reset Windows
-confirm.windows_reset.body = A new Wine prefix at the next launch. Kept: saves (AppData, Documents, Saved Games), Program Files, game files and settings.
+confirm.windows_reset.body = A new Wine prefix at the next launch. Kept: AppData, Documents and Saved Games (every user), Program Files and ProgramData (merged), game files and settings. The registry and the rest of the prefix are removed — back up saves kept elsewhere first.
 confirm.preset_delete.title = Delete the preset?
 confirm.preset_delete.button = Delete preset
 confirm.preset_delete.body = Games that use it keep their current settings but no longer change with it.
@@ -940,7 +970,6 @@ shell.item.set_start = Start screen
 shell.item.set_target = Default storage
 shell.item.set_renderer = Renderer
 shell.item.set_tiles = Game tile after install
-shell.item.set_storage = Storage diagnostics
 shell.item.set_language = Game language
 shell.item.cover = Cover…
 shell.item.sgdb_key = SteamGridDB key
@@ -1169,6 +1198,8 @@ shell.gp.graphics_2d = 2D only (DirectDraw)
 shell.gp.ddraw_game = From the game
 shell.gp.cloud_off = Off
 shell.gp.cloud_on = On
+shell.gp.cloud_default = Default ({value})
+shell.gp.cloud_default_note = Default: this game uses "Settings > Game defaults > Cloud saves".
 shell.gp.steam_client = Steam client (steamclient)
 shell.gp.steam_api = steam_api library
 shell.gp.steam_client_lower = Steam client
@@ -1807,6 +1838,90 @@ sys.help.in_game = In game
 sys.help.in_game_text = Short press: in-game menu (DXVK games, runtime .19). Hold about 1 s: closes the game.
 sys.help.control_mode = Controls
 sys.help.control_mode_text = Hold both for about 1 s: Xbox controller, mixed, keyboard (not in DualSense mode).
+helpdoc.subtitle = Choose a topic. In a topic: left and right open another topic.
+helpdoc.page = Topic {page} of {total}
+helpdoc.hint_topic = Topic
+helpdoc.hint_scroll = Scroll
+helpdoc.controls.title = Controller
+# In-app Help (Help tile, Help in the Options menu): helpdoc.<topic>.title and paragraphs .p1…pN.
+# ---------- accounts ----------
+helpdoc.accounts.title = Accounts and sign-in
+helpdoc.accounts.p1 = The app works with any single account (Steam, Epic Games or GOG), with several at once, or with no account at all — then with local games. Accounts are set up only on the "Accounts" screen (a tile on the Home screen). Each platform signs in on its own, and its games join the library with the platform's logo.
+helpdoc.accounts.p2 = Steam: "Accounts > Steam account > Start sign-in". Open Steam Guard in the official Steam app on your phone, scan the code on the TV, check that the name is PS5 PC Game Launcher and approve. The code is valid for the time shown on screen; when it expires, start a new attempt.
+helpdoc.accounts.p3 = Epic Games: "Accounts > Epic Games account > Sign in with QR code". Scan the code or open epicgames.com/activate, check that the page shows the TV code and approve (the Fortnite note is normal). Fallback: "Sign in with authorization code…" — copy the 32 characters of authorizationCode and type them in "Enter code…".
+helpdoc.accounts.p4 = GOG: "Accounts > GOG account > Sign in with phone". The screen shows two codes: "Console page" and "GOG sign-in". Scan "Console page", select "Sign in to GOG", sign in, copy the address from the address bar, paste it on the console page and select "Send to console". The page works for a few minutes, only on your home network.
+helpdoc.accounts.p5 = On a public network use "Sign in with code…": scan the code, sign in to GOG, copy the value after "code=" from the address bar (or the whole address) and type it in "Enter code…". The code is about 128 characters and works only for a few minutes. Epic and GOG sessions are encrypted for this console only.
+helpdoc.accounts.p6 = Under each account there is a "Download servers" row: "Automatic (fastest)" measures speed and picks a server by itself, or you can choose a specific one. "Test servers" shows each server's speed in MB/s (you must be signed in to that platform). Signing out of an account removes its session and data from the PS5.
+# ---------- install ----------
+helpdoc.install.title = Installing games and updates
+helpdoc.install.p1 = In the game details select "Install…". The "Install game" window lists drives with their free space and the space required (game size + 64 MB reserve); the default drive is marked "default". A USB drive must use the exFAT file system. The game goes to the ps5pcgamelauncher/games folder on the chosen drive.
+helpdoc.install.p2 = Set the drive offered for installs in "Settings > Library and downloads > Default storage". On internal storage the app always leaves 60 GiB free, because with less room the console refuses to write.
+helpdoc.install.p3 = Progress is on the "Downloads" screen (a tile on the Home screen): the stage, amount of data, speed and time left. While a game downloads, its details offer "Pause download", "Resume download" and "Cancel download". Resuming fetches only the missing pieces.
+helpdoc.install.p4 = Updates: "Downloads > Updates" or "Settings > Library and downloads > Game updates". The list shows installed Steam, Epic Games and GOG games with an update, the data to download and the change in size on disk ("—" = no estimate). Mark games with Cross and select "Update selected", or select "Update all".
+helpdoc.install.p5 = The app checks for updates in the background after an account connects, at most once every six hours. "Check now" checks at once, "Cancel check" stops it. You can also update one game from its details: "Manage… > Update". Slow downloads? Change the server in "Accounts > Download servers".
+# ---------- local ----------
+helpdoc.local.title = Local games
+helpdoc.local.p1 = Windows games you copy yourself appear in the library's "Local" tab — no account, download or cloud needed. On an exFAT USB drive create a Games folder in the root and put each game in its own subfolder, e.g. Games/My game. Upper or lower case in the name Games does not matter.
+helpdoc.local.p2 = On internal storage local games live in /data/ps5pcgamelauncher/local/My game (e.g. copied over FTP). The Games folder is also searched on extended storage and the M.2 drive. A game on USB runs in place, without copying. The list refreshes when the app starts and when a drive is connected or removed.
+helpdoc.local.p3 = The game's name is the folder name. The app picks the .exe file by itself (up to six levels deep): it skips tools and protection programs, avoids launchers, and prefers *-Shipping.exe, names like the folder, larger and 64-bit files. If nothing fits, the details ask you to choose the file in the game profile.
+helpdoc.local.p4 = You can also choose the file yourself: "Game profile > Executable". A .bat or .cmd script can be chosen there too, and when the folder has no EXE program the app uses its only script. Simple commands are understood: cd, start, running an EXE with arguments, @echo off, rem and ::. The program must be inside the game folder.
+helpdoc.local.p5 = Cover: a cover.jpg, cover.jpeg or cover.png file (up to 2 MiB) in the game folder. A steam_appid.txt file with an AppID number brings the name and artwork from the Steam store; without it the app tries to match the game by folder name. "Manage…" of a local game has "Find game data…", "Rename…" and "Remove match".
+helpdoc.local.p6 = "Manage… > Delete game…" removes the game folder from the drive. "Delete game" keeps saves and settings on the console, "Delete all" also removes the saves, the game's settings and its Wine prefix.
+# ---------- offline ----------
+helpdoc.offline.title = Offline installers
+helpdoc.offline.p1 = The app installs games from GOG offline installers (Inno Setup) without a PC. On an exFAT USB drive create a gameinstall folder in the root and copy the setup_*.exe file there together with all its setup_*-N.bin parts. A set can also sit in a subfolder gameinstall/My game; the parts must be next to the EXE file.
+helpdoc.offline.p2 = Open "Offline installers" from the library's Options menu or from "Settings > Library and downloads > Offline installers". The list shows the game's name and version; "Scan USB again" searches anew. Choose an installer and the target drive — the app checks that the data will fit.
+helpdoc.offline.p3 = Progress is on the "Downloads" screen; the job can be paused or cancelled, but resuming starts the unpacking from the beginning. The finished game appears in the "Local" tab, its files in a folder named after the installer in ps5pcgamelauncher/games on the chosen drive. If that folder already exists, the install reports a conflict.
+helpdoc.offline.p4 = Supported: Inno Setup 5.2–5.6 and 6.0–6.7 (Unicode too), uncompressed data, zlib, LZMA1 and LZMA2, multi-part installers. Not supported: encrypted installers, bzip2 compression and packages with RAR parts — those need an install on a PC. Not every GOG release has been tried on the console.
+helpdoc.offline.p5 = The app only unpacks the game files: it does not run the installer's code, its scripts or add-on installers (e.g. redistributable libraries). When the game has a goggame-*.info file, launching uses the settings stored in it: the file, working folder and arguments.
+# ---------- profiles ----------
+helpdoc.profiles.title = Game profile and runtime options
+helpdoc.profiles.p1 = Every game has its own profile: game details > "Game profile". Rows include "Executable", "Launch arguments", "Working folder", "Graphics", "Controls", "Runtime options", "Cloud sync" (not for local games), "Steam emulation" (Steam games and local Steamworks games), "Game language" and "My presets". Changes are saved when you leave the profile.
+helpdoc.profiles.p2 = "Graphics": Automatic matches the mode to the game's libraries. If the picture is wrong, try another: DXVK (Direct3D 8–11), VKD3D (Direct3D 12), OpenGL, GDI, "WineD3D on Vulkan" or "2D only (DirectDraw)". "Controls" sets the mode (Xbox pad, DualSense, keyboard and mouse, mixed), ready layouts and button assignments.
+helpdoc.profiles.p3 = "Runtime options": "Desktop resolution", "Scaling", "View", "Performance overlay", "Frame limit", "120 Hz output", "CPU for 32-bit games", the DXVK version, "Memory guard", "Wine diagnostic log" and environment variables for advanced users. Some options need a newer runtime.
+helpdoc.profiles.p4 = "Game language": Automatic uses "Game language" from "Settings > Game defaults", and without a choice the console language; if the game lacks it — English. "Steam emulation" chooses the Steam client or replacing the steam_api library. "Cloud sync" is covered in the "Cloud saves" topic.
+helpdoc.profiles.p5 = "My presets": "Save as my preset…" stores the game's settings under a name, "Use for this game" loads them. A game with a preset changes along with it, and changing a setting yourself detaches it. "Export game settings…" and "Import from file…" use .ps5pcgl files. A preset never holds the start file, arguments or folder.
+# ---------- perf ----------
+helpdoc.perf.title = Performance overlay and frame limit
+helpdoc.perf.p1 = The overlay shows FPS, frame time, CPU and GPU load, game memory and temperatures. Turn it on per game: "Game profile > Runtime options > Performance overlay": "Off", "On (every API)" or "Extended". A value the PS5 does not report shows a dash "—".
+helpdoc.perf.p2 = "On" works with every API (DXVK, VKD3D, OpenGL, GDI) and costs the game nothing, because the display lays it over the picture. "Extended" is the DXVK counter for Direct3D 8–11 games; games using another API get the regular overlay instead.
+helpdoc.perf.p3 = "Frame limit" in the same Runtime options: Default, No limit, 30, 40 or 60 fps. Fewer frames mean less heat and a steadier picture. 40 fps works only with "120 Hz output" turned on for that game — without it the game runs with no limit.
+helpdoc.perf.p4 = Default takes the limit from "Settings > Game defaults > Frame limit (default)". There you also find "Performance overlay: corner" (one of the four corners of the picture) and "Performance overlay: size" (Large 128 px, readable on a TV, or Small 64 px).
+helpdoc.perf.p5 = The overlay and the frame limit need runtime 0.2.0-ps5pcgl.37 or newer; an older runtime does not use these settings. Check the runtime version in "Settings > Runtime".
+# ---------- runtime ----------
+helpdoc.runtime.title = Runtime: download and repair
+helpdoc.runtime.p1 = The runtime is the Wine environment the games run in. The app downloads it by itself from the GitHub release and checks it with a SHA-256 checksum. The download window shows the download size and the space used on the console's storage.
+helpdoc.runtime.p2 = "Settings > Runtime" shows its state and version. "Download runtime" is available when the runtime is missing or damaged. "Repair (full check)" checks every file's checksum (a few minutes) and downloads the runtime again only when something differs. While a job runs, "Stop downloading" is offered.
+helpdoc.runtime.p3 = When you select "Play" and the runtime is missing, the app asks "Download the runtime?". When a launch failed because the runtime is missing or damaged, the launch screen has a "Download runtime" row. An interrupted download can be resumed.
+helpdoc.runtime.p4 = After the install, restart the app: "Restart now" in "Settings > Runtime". Only then do games use the new runtime. The state "Another build" means a different build of this version is on the console — a repair replaces it with the release version.
+# ---------- move ----------
+helpdoc.move.title = Moving games between drives
+helpdoc.move.p1 = Move a Steam, Epic Games or GOG game from its details: "Manage… > Move…". The "Move game" window lists drives with free space and the "Current location". Progress is on the "Downloads" screen. The row is available when there is more than one drive.
+helpdoc.move.p2 = Drives: internal storage, exFAT USB drives (not FAT32, which limits files to 4 GB), extended storage formatted by the console and the M.2 SSD. The app leaves a 60 GiB reserve on internal storage and 16 GiB on extended storage and M.2. Formatting stays with the console.
+helpdoc.move.p3 = Local games: "Manage… > Copy to console" copies the game from a drive to internal storage, and "Move…" moves it to the console or another drive (the Games folder is created as needed). Every file is checked after writing. If the target already has a folder of that name, the app overwrites nothing.
+helpdoc.move.p4 = A moved game keeps its profile, favourites, play time and saves — saves and the Wine prefix are always on internal storage, whatever drive holds the game. A copy of a local game is a separate game in the library with its own profile. Pausing or cancelling a local game copy starts it over.
+# ---------- cloud ----------
+helpdoc.cloud.title = Cloud saves
+helpdoc.cloud.p1 = The app syncs saves with Steam Cloud, Epic Cloud and GOG Cloud: before a game starts it downloads newer saves, and after the session it uploads changed ones. You need to be signed in to that platform. Local games have no cloud.
+helpdoc.cloud.p2 = For all games: "Settings > Game defaults > Cloud saves" (on or off). For one game: "Game profile > Cloud sync": "Default" (as in Settings), "On" or "Off". Choosing "On" or "Off" in the game profile wins over the global setting.
+helpdoc.cloud.p3 = When sync is off, starting the game downloads no saves and nothing is uploaded after the session — the saves stay only on the console. Manual sync from the game details still works: the "Steam Cloud", "Epic Cloud" or "GOG Cloud" row (shown for an installed game). If the "Cloud saves" setting cannot be read, sync of games on "Default" is paused ("Paused" in Settings) until you choose a value.
+helpdoc.cloud.p4 = When saves changed both on the console and in the cloud, the app asks which to keep: "Keep PS5 saves" (uploads them to the cloud) or "Download cloud saves". "Don't sync now" postpones the decision. Files being replaced go to a backup on the console first.
+helpdoc.cloud.p5 = No network does not block a game: the sync is skipped, and the upload after the session waits and is retried later (the game details show "Upload pending"). If the sync before launch fails, the launch screen offers "Launch without sync".
+# ---------- reset ----------
+helpdoc.reset.title = Reset Windows
+helpdoc.reset.p1 = Every game has its own Wine prefix — its own Windows environment. Over time it can break: a wrong DLL, a damaged registry, installer leftovers. "Reset Windows…" creates a new prefix and carries over only the folders listed below.
+helpdoc.reset.p2 = In the game details select "Manage… > Reset Windows…", then "Reset Windows". It works for Steam, Epic Games, GOG and local games. The new prefix is created the next time the game starts. A game that has never been started has no prefix, so there is nothing to reset.
+helpdoc.reset.p3 = Kept whole: the AppData, Documents and Saved Games folders of every user in the prefix — where most games keep their saves and settings. Program Files, Program Files (x86) and ProgramData are merged: whatever the new prefix lacks comes over, and Wine's own files from the new prefix win. Nothing outside the prefix changes: the game files, the game profile, the app settings and the cloud sync state.
+helpdoc.reset.p4 = Removed: the Windows registry (with the progress and settings some games keep there), the prefix's windows folder and every other folder of the prefix, e.g. Desktop, Downloads or other folders in drive_c. Programs from the game's installers come back as files, but without their registry entries. The first start after a reset needs room on internal storage for both the old and the new prefix.
+helpdoc.reset.p5 = A game that keeps its saves in the registry or in another prefix folder loses them in a reset — back them up first (e.g. over FTP from the game's prefix in /data/prospero-win/prefixes). If moving the kept folders fails, the game does not start with an empty prefix, and the data waits for the next attempt.
+# ---------- trouble ----------
+helpdoc.trouble.title = When a game does not work
+helpdoc.trouble.p1 = When a game fails to start, the launch screen shows the stage and the reason, e.g. that the game files are incomplete (use "Verify files") or that the game's storage is unavailable. You can choose "Try again" or "Close", and depending on the error also "Launch without sync" or "Download runtime".
+helpdoc.trouble.p2 = After you return from a game, its details show a "Last session: …" line under "Last played" with the likely cause, e.g. a missing DLL, a crash in a module, an end without a picture or a close by the memory guard. A session without problems removes the line.
+helpdoc.trouble.p3 = What to try: "Manage… > Verify files" (Steam, Epic Games and GOG games), another "Graphics" in the "Game profile" (e.g. OpenGL or "WineD3D on Vulkan" instead of DXVK), another DXVK version or "CPU for 32-bit games": Translator in "Runtime options". Then "Manage… > Reset Windows…".
+helpdoc.trouble.p4 = When no game starts, use "Settings > Runtime > Repair (full check)". Keep in mind that not every PC game runs on the PS5 — "My presets" make it easy to copy settings from another game that works.
+helpdoc.trouble.p5 = Logs: "Game profile > Runtime options > Wine diagnostic log" (Basic or Detailed) records more information. Runtime logs are on the console in /data/prospero-win/logs/session-N.log (the last few sessions); read them with a file manager or over FTP.
+helpdoc.trouble.p6 = When reporting a problem, give the app version and build ID from "Settings > Application > App version", the runtime version from "Settings > Runtime" and the text of the "Last session" line.
 
 sys.exit.title = Exit the app?
 sys.exit.body = You will return to the PS5 Home screen. A running download will be paused and will resume when you start the app again.
@@ -2013,6 +2128,7 @@ sys.accounts.sub = Sign in to Steam, Epic Games or both. Without an account: gam
 sys.accounts.info1 = Each platform signs in separately.
 sys.accounts.info2 = The library combines the games of signed-in accounts.
 sys.accounts.info3 = Signing out of one account does not remove the other's data.
+accounts.cdn_info = Under each account: that platform's download servers.
 
 sys.common.no_data = No data
 
@@ -2081,24 +2197,6 @@ sys.network.button.pair = Pair with Mac
 sys.network.button.unpair = Revoke pairing
 sys.network.button.no_rights = No-permission test
 
-sys.storage.title = Storage diagnostics
-sys.storage.data_root = Data folder: {path}
-sys.storage.unknown = unknown
-sys.storage.tile.connection = Connection
-sys.storage.state.default = No saved settings. Using defaults.
-sys.storage.state.loaded = Settings loaded from disk.
-sys.storage.state.recovered = Previous valid version recovered.
-sys.storage.state.saved = Settings saved and verified.
-sys.storage.state.interrupted = Interrupted before commit. Previous save kept.
-sys.storage.state.error = Data error. Check the code below.
-sys.storage.state.loading = Reading the data folder…
-sys.storage.busy = Disk operation in progress…
-sys.storage.details = Free: {free} MiB · folder {dir_mode} · file {file_mode} · version {version} · code {code} · stage {stage} · saved start: {start}
-sys.storage.start = Start: {screen}
-sys.storage.button.save = Save settings
-sys.storage.button.interrupt = Interrupt save (test)
-sys.storage.button.load = Load settings
-sys.storage.footer = Cross changes the start screen or runs the action. A start screen change must be saved.
 
 sys.settings.subtitle = Changes are saved at once.
 sys.settings.state.default = No saved choice — using the default settings.
@@ -2119,16 +2217,6 @@ sys.settings.help.target = Storage suggested when installing a game. Automatic: 
 sys.settings.help.renderer = Automatic: Vulkan (GPU) when it works, otherwise the processor. The change applies after a restart.
 sys.settings.help.tiles = After a game is installed, creates its tile on the PS5 Home screen (ShadowMountPlus).
 sys.settings.tiles_unavailable = Tiles are unavailable: they need access to /data and the tile template in the app package.
-sys.settings.help.storage = Data folder status, permissions and a safe-write test.
-sys.settings.help.epic = A second game platform: sign-in with a QR code (epicgames.com/activate) or an authorization code. Epic games appear in the library with the platform logo.
-sys.settings.epic.signed_in = The Epic session is encrypted and stays only on this console. Signing out removes it and the Epic library data.
-sys.settings.epic.signed_out = The Epic session is encrypted, stays only on this console and never goes to logs.
-sys.settings.help.gog = Another game platform: sign-in by phone through the console's page on the home network or with a code typed on the keyboard. GOG games appear in the library with the platform logo.
-sys.settings.gog.signed_in = The GOG session is encrypted and stays only on this console. Signing out removes it and the GOG library data.
-sys.settings.gog.signed_out = The GOG session is encrypted, stays only on this console and never goes to logs.
-sys.settings.help.steam = Steam account: session status, QR code sign-in in the Steam app and sign-out. Steam games appear in the library with the platform logo.
-sys.settings.steam.signed_in = The Steam session is encrypted and stays only on this console. Signing out removes it and the Steam library data; other platforms' accounts stay.
-sys.settings.steam.signed_out = The Steam session is encrypted, stays only on this console and never goes to logs.
 sys.settings.help.sync_gog = When the app starts, downloads the current libraries of signed-in accounts (Steam, Epic Games, GOG). Off: the saved library opens at once, even offline; sync from the library's Options menu.
 sys.settings.help.sync = When the app starts, downloads the current libraries of signed-in accounts (Steam and Epic Games). Off: the saved library opens at once, even offline; sync from the library's Options menu.
 sys.settings.sync_extra = A large library can take several minutes to sync. The change takes effect on the next start.
@@ -2522,7 +2610,6 @@ updates.unknown = —
 updates.grow = +{size}
 updates.shrink = -{size}
 cdn.title = Download servers
-cdn.help = Choose a download server for Steam, Epic Games or GOG, or let the launcher measure and select the fastest.
 cdn.automatic = Automatic (fastest)
 cdn.test = Test servers
 cdn.cancel = Stop test

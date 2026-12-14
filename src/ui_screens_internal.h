@@ -24,13 +24,14 @@ int ui_scr_cover(const UiFrameInput *in, uint32_t appid, uint32_t *texture);
 unsigned ui_scr_focus(const UiFrameInput *in, unsigned view);
 
 /* Full-screen views (overlay = 1: drawn dimmed under a dialog, no hints). */
-void ui_scr_help(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);
+void ui_scr_help(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);        /* Pomoc: the topics */
+void ui_scr_help_page(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);   /* one topic */
 void ui_scr_login(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);
 void ui_scr_connection(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);
 void ui_scr_network(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);
-void ui_scr_storage(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);
 void ui_scr_cdn(UiCanvas *c, const UiFrameInput *in, int overlay);
-void ui_scr_settings(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);
+void ui_scr_settings(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);        /* the groups */
+void ui_scr_settings_group(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);  /* one group */
 void ui_scr_search(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);
 void ui_scr_profile(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);
 void ui_scr_launch(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);

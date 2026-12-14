@@ -25,7 +25,7 @@ from tests.test_epic_only_stack import SOURCES as STACK_SOURCES  # noqa: E402
 
 ENV = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0', 'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'}
 NAV_MENU, NAV_SETTINGS, NAV_LICENSES, NAV_GAME, NAV_CONFIRM, NAV_ACCOUNTS, NAV_GOG = 0, 4, 6, 9, 16, 27, 29  # NAV_META (28) precedes NAV_GOG
-TILE_LIBRARY, TILE_ACCOUNT, TILE_SETTINGS = 0, 2, 3
+TILE_LIBRARY, TILE_ACCOUNT, TILE_SETTINGS = 0, 2, 3  # 1.4.3: accounts live on Konta only (TILE_ACCOUNT)
 UI_ACCOUNT_SIGNED_OUT = 0
 UI_LIBRARY_SIGNED_OUT, UI_LIBRARY_READY = 0, 4
 SIGNED_OUT, WAITING, SIGNED_IN, RECONNECTING = 0, 1, 3, 7
@@ -33,6 +33,7 @@ COVER_READY = 2
 UI_UNKNOWN = 0xffffffff
 APP_ITEM_INSTALL, APP_ITEM_REFRESH, APP_ITEM_ACCOUNT_STEAM = 3, 20, 45
 APP_ITEM_SET_GOG = 56  # after the six local-game items (app_shell.h)
+APP_ITEM_ACCOUNT_CDN = 112  # 1.4.3: "Serwery pobierania" under each account on Konta
 APP_ITEM_GOG_LAN, APP_ITEM_GOG_LOGOUT = 57, 62
 
 
@@ -110,7 +111,8 @@ class GogOnlyStackTests(unittest.TestCase):
         start, accounts, waiting, library, mac, game, refused = self.states(out)
         self.assertEqual((start['view'], start['account'], start['auth'], start['epic_feature']), (NAV_MENU, UI_ACCOUNT_SIGNED_OUT, 0, 0))
         self.assertEqual(accounts['view'], NAV_ACCOUNTS)
-        self.assertEqual([x['item'] for x in accounts['items']][-1], APP_ITEM_SET_GOG)
+        items = [x['item'] for x in accounts['items']]   # 1.4.3: Konto GOG, then its download servers, last
+        self.assertEqual(items[-2:], [APP_ITEM_SET_GOG, APP_ITEM_ACCOUNT_CDN])
         self.assertEqual((waiting['view'], waiting['gog']['state']), (NAV_GOG, WAITING)); self.assertGreaterEqual(waiting['gog']['qr'], 21)
         self.assertEqual(self.ops(out, 'phone')[0]['rc'], 1)                      # the page answered "Gotowe"
         self.assertNotIn(8, library['modes']); self.assertEqual((library['steam_qr'], library['steam_catalog_requests']), (0, 0))
@@ -122,10 +124,10 @@ class GogOnlyStackTests(unittest.TestCase):
         self.assertNotEqual(inst['value'], 'wkrótce')                                       # part B installs GOG games
         self.assertEqual((refused['install_intents'], refused['dm_calls'], refused['launches']), (0, 0, 0))
         self.assertIn(('gog.lan', 6, 0), diags)
-        # 2. Next start: Ustawienia - GOG signed in, Steam signed out; "Odśwież bibliotekę" syncs GOG only.
+        # 2. Next start: Konta - GOG signed in, Steam signed out; "Odśwież bibliotekę" syncs GOG only.
         pages = len(srv.find(EMBED, '/account/getFilteredProducts'))
         srv.checksum = 'sum-new'   # a purchase: the refresh really asks GOG again
-        out, diags = self.harness('boot', 'until', 'library', 10000, 'until', 'gog', 15000, 'run', 500, 'tile', TILE_SETTINGS, 'press', 'accept', 'run', 300, 'state', 'home',
+        out, diags = self.harness('boot', 'until', 'library', 10000, 'until', 'gog', 15000, 'run', 500, 'tile', TILE_ACCOUNT, 'press', 'accept', 'run', 300, 'state', 'home',
                                   'tile', TILE_LIBRARY, 'press', 'accept', 'press', 'square', 'item', APP_ITEM_REFRESH, 'press', 'accept', 'run', 600,
                                   'until', 'gog', 15000, 'run', 1000, 'state', server=srv)
         settings, refreshed = self.states(out)
@@ -141,7 +143,7 @@ class GogOnlyStackTests(unittest.TestCase):
         self.assert_gog_library(offline)
         self.assertTrue(all(r['cover'] == COVER_READY for r in offline['rows']), offline['rows'])
         # 4. Logout through Konto GOG and its question: the library asks to sign in, the session file is gone.
-        out, diags = self.harness('boot', 'until', 'library', 10000, 'tile', TILE_SETTINGS, 'press', 'accept', 'item', APP_ITEM_SET_GOG, 'press', 'accept',
+        out, diags = self.harness('boot', 'until', 'library', 10000, 'tile', TILE_ACCOUNT, 'press', 'accept', 'item', APP_ITEM_SET_GOG, 'press', 'accept',
                                   'run', 300, 'item', APP_ITEM_GOG_LOGOUT, 'press', 'accept', 'run', 200, 'state', 'press', 'right', 'press', 'accept',
                                   'until', 'signedout', 10000, 'run', 500, 'state', server=srv)
         srv.close()

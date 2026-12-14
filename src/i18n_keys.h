@@ -5,6 +5,7 @@
 /* Catalogue keys: compile-time indexes only - never stored on disk or sent anywhere (they change when keys are
  * added). Persistent data keeps its own codes (e.g. GAME_REASON_*) and resolves texts on the UI thread. */
 enum {
+    I18N_ACCOUNTS_CDN_INFO,   /* accounts.cdn_info */
     I18N_APP_UPDATE_CONFIRM_INSTALL_BUTTON,   /* app.update.confirm.install.button */
     I18N_APP_UPDATE_CONFIRM_INSTALL_CURRENT,   /* app.update.confirm.install.current */
     I18N_APP_UPDATE_CONFIRM_INSTALL_CURRENT_TEST,   /* app.update.confirm.install.current_test */
@@ -87,7 +88,6 @@ enum {
     I18N_CANCEL_VERIFY_TITLE,   /* cancel.verify.title */
     I18N_CDN_AUTOMATIC,   /* cdn.automatic */
     I18N_CDN_CANCEL,   /* cdn.cancel */
-    I18N_CDN_HELP,   /* cdn.help */
     I18N_CDN_NO_HOSTS,   /* cdn.no_hosts */
     I18N_CDN_OFFLINE,   /* cdn.offline */
     I18N_CDN_PROVIDER,   /* cdn.provider */
@@ -550,6 +550,78 @@ enum {
     I18N_GUARD_CLOSE,   /* guard.close */
     I18N_GUARD_STALL,   /* guard.stall */
     I18N_GUARD_WARN,   /* guard.warn */
+    I18N_HELPDOC_ACCOUNTS_P1,   /* helpdoc.accounts.p1 */
+    I18N_HELPDOC_ACCOUNTS_P2,   /* helpdoc.accounts.p2 */
+    I18N_HELPDOC_ACCOUNTS_P3,   /* helpdoc.accounts.p3 */
+    I18N_HELPDOC_ACCOUNTS_P4,   /* helpdoc.accounts.p4 */
+    I18N_HELPDOC_ACCOUNTS_P5,   /* helpdoc.accounts.p5 */
+    I18N_HELPDOC_ACCOUNTS_P6,   /* helpdoc.accounts.p6 */
+    I18N_HELPDOC_ACCOUNTS_TITLE,   /* helpdoc.accounts.title */
+    I18N_HELPDOC_CLOUD_P1,   /* helpdoc.cloud.p1 */
+    I18N_HELPDOC_CLOUD_P2,   /* helpdoc.cloud.p2 */
+    I18N_HELPDOC_CLOUD_P3,   /* helpdoc.cloud.p3 */
+    I18N_HELPDOC_CLOUD_P4,   /* helpdoc.cloud.p4 */
+    I18N_HELPDOC_CLOUD_P5,   /* helpdoc.cloud.p5 */
+    I18N_HELPDOC_CLOUD_TITLE,   /* helpdoc.cloud.title */
+    I18N_HELPDOC_CONTROLS_TITLE,   /* helpdoc.controls.title */
+    I18N_HELPDOC_HINT_SCROLL,   /* helpdoc.hint_scroll */
+    I18N_HELPDOC_HINT_TOPIC,   /* helpdoc.hint_topic */
+    I18N_HELPDOC_INSTALL_P1,   /* helpdoc.install.p1 */
+    I18N_HELPDOC_INSTALL_P2,   /* helpdoc.install.p2 */
+    I18N_HELPDOC_INSTALL_P3,   /* helpdoc.install.p3 */
+    I18N_HELPDOC_INSTALL_P4,   /* helpdoc.install.p4 */
+    I18N_HELPDOC_INSTALL_P5,   /* helpdoc.install.p5 */
+    I18N_HELPDOC_INSTALL_TITLE,   /* helpdoc.install.title */
+    I18N_HELPDOC_LOCAL_P1,   /* helpdoc.local.p1 */
+    I18N_HELPDOC_LOCAL_P2,   /* helpdoc.local.p2 */
+    I18N_HELPDOC_LOCAL_P3,   /* helpdoc.local.p3 */
+    I18N_HELPDOC_LOCAL_P4,   /* helpdoc.local.p4 */
+    I18N_HELPDOC_LOCAL_P5,   /* helpdoc.local.p5 */
+    I18N_HELPDOC_LOCAL_P6,   /* helpdoc.local.p6 */
+    I18N_HELPDOC_LOCAL_TITLE,   /* helpdoc.local.title */
+    I18N_HELPDOC_MOVE_P1,   /* helpdoc.move.p1 */
+    I18N_HELPDOC_MOVE_P2,   /* helpdoc.move.p2 */
+    I18N_HELPDOC_MOVE_P3,   /* helpdoc.move.p3 */
+    I18N_HELPDOC_MOVE_P4,   /* helpdoc.move.p4 */
+    I18N_HELPDOC_MOVE_TITLE,   /* helpdoc.move.title */
+    I18N_HELPDOC_OFFLINE_P1,   /* helpdoc.offline.p1 */
+    I18N_HELPDOC_OFFLINE_P2,   /* helpdoc.offline.p2 */
+    I18N_HELPDOC_OFFLINE_P3,   /* helpdoc.offline.p3 */
+    I18N_HELPDOC_OFFLINE_P4,   /* helpdoc.offline.p4 */
+    I18N_HELPDOC_OFFLINE_P5,   /* helpdoc.offline.p5 */
+    I18N_HELPDOC_OFFLINE_TITLE,   /* helpdoc.offline.title */
+    I18N_HELPDOC_PAGE,   /* helpdoc.page */
+    I18N_HELPDOC_PERF_P1,   /* helpdoc.perf.p1 */
+    I18N_HELPDOC_PERF_P2,   /* helpdoc.perf.p2 */
+    I18N_HELPDOC_PERF_P3,   /* helpdoc.perf.p3 */
+    I18N_HELPDOC_PERF_P4,   /* helpdoc.perf.p4 */
+    I18N_HELPDOC_PERF_P5,   /* helpdoc.perf.p5 */
+    I18N_HELPDOC_PERF_TITLE,   /* helpdoc.perf.title */
+    I18N_HELPDOC_PROFILES_P1,   /* helpdoc.profiles.p1 */
+    I18N_HELPDOC_PROFILES_P2,   /* helpdoc.profiles.p2 */
+    I18N_HELPDOC_PROFILES_P3,   /* helpdoc.profiles.p3 */
+    I18N_HELPDOC_PROFILES_P4,   /* helpdoc.profiles.p4 */
+    I18N_HELPDOC_PROFILES_P5,   /* helpdoc.profiles.p5 */
+    I18N_HELPDOC_PROFILES_TITLE,   /* helpdoc.profiles.title */
+    I18N_HELPDOC_RESET_P1,   /* helpdoc.reset.p1 */
+    I18N_HELPDOC_RESET_P2,   /* helpdoc.reset.p2 */
+    I18N_HELPDOC_RESET_P3,   /* helpdoc.reset.p3 */
+    I18N_HELPDOC_RESET_P4,   /* helpdoc.reset.p4 */
+    I18N_HELPDOC_RESET_P5,   /* helpdoc.reset.p5 */
+    I18N_HELPDOC_RESET_TITLE,   /* helpdoc.reset.title */
+    I18N_HELPDOC_RUNTIME_P1,   /* helpdoc.runtime.p1 */
+    I18N_HELPDOC_RUNTIME_P2,   /* helpdoc.runtime.p2 */
+    I18N_HELPDOC_RUNTIME_P3,   /* helpdoc.runtime.p3 */
+    I18N_HELPDOC_RUNTIME_P4,   /* helpdoc.runtime.p4 */
+    I18N_HELPDOC_RUNTIME_TITLE,   /* helpdoc.runtime.title */
+    I18N_HELPDOC_SUBTITLE,   /* helpdoc.subtitle */
+    I18N_HELPDOC_TROUBLE_P1,   /* helpdoc.trouble.p1 */
+    I18N_HELPDOC_TROUBLE_P2,   /* helpdoc.trouble.p2 */
+    I18N_HELPDOC_TROUBLE_P3,   /* helpdoc.trouble.p3 */
+    I18N_HELPDOC_TROUBLE_P4,   /* helpdoc.trouble.p4 */
+    I18N_HELPDOC_TROUBLE_P5,   /* helpdoc.trouble.p5 */
+    I18N_HELPDOC_TROUBLE_P6,   /* helpdoc.trouble.p6 */
+    I18N_HELPDOC_TROUBLE_TITLE,   /* helpdoc.trouble.title */
     I18N_HINT_BACK,   /* hint.back */
     I18N_HINT_CANCEL,   /* hint.cancel */
     I18N_HINT_CLOSE,   /* hint.close */
@@ -1054,6 +1126,7 @@ enum {
     I18N_NAV_VIEW_GAME_PROFILE,   /* nav.view.game_profile */
     I18N_NAV_VIEW_GOG,   /* nav.view.gog */
     I18N_NAV_VIEW_HELP,   /* nav.view.help */
+    I18N_NAV_VIEW_HELP_PAGE,   /* nav.view.help_page */
     I18N_NAV_VIEW_INSTALL,   /* nav.view.install */
     I18N_NAV_VIEW_KEY_PICK,   /* nav.view.key_pick */
     I18N_NAV_VIEW_LAUNCH,   /* nav.view.launch */
@@ -1067,6 +1140,7 @@ enum {
     I18N_NAV_VIEW_RUNTIME,   /* nav.view.runtime */
     I18N_NAV_VIEW_SEARCH,   /* nav.view.search */
     I18N_NAV_VIEW_SETTINGS,   /* nav.view.settings */
+    I18N_NAV_VIEW_SETTINGS_GROUP,   /* nav.view.settings_group */
     I18N_NAV_VIEW_START,   /* nav.view.start */
     I18N_NAV_VIEW_STEAM,   /* nav.view.steam */
     I18N_NAV_VIEW_STORAGE,   /* nav.view.storage */
@@ -1077,6 +1151,7 @@ enum {
     I18N_NOTICE_CANCELLED,   /* notice.cancelled */
     I18N_NOTICE_CLOUD_DONE,   /* notice.cloud_done */
     I18N_NOTICE_CLOUD_FAILED,   /* notice.cloud_failed */
+    I18N_NOTICE_CLOUD_PREFS_UNREADABLE,   /* notice.cloud_prefs_unreadable */
     I18N_NOTICE_CLOUD_STARTED,   /* notice.cloud_started */
     I18N_NOTICE_COVER_FAILED,   /* notice.cover_failed */
     I18N_NOTICE_COVER_RESTORED,   /* notice.cover_restored */
@@ -1243,7 +1318,32 @@ enum {
     I18N_SETTINGS_APP_LANGUAGE_AUTO,   /* settings.app_language.auto */
     I18N_SETTINGS_APP_LANGUAGE_EXTRA,   /* settings.app_language.extra */
     I18N_SETTINGS_APP_LANGUAGE_HELP,   /* settings.app_language.help */
+    I18N_SETTINGS_CLOUD_EXTRA,   /* settings.cloud_extra */
+    I18N_SETTINGS_CLOUD_HELP_OFF,   /* settings.cloud_help_off */
+    I18N_SETTINGS_CLOUD_HELP_ON,   /* settings.cloud_help_on */
+    I18N_SETTINGS_CLOUD_HELP_UNKNOWN,   /* settings.cloud_help_unknown */
+    I18N_SETTINGS_CLOUD_PAUSED,   /* settings.cloud_paused */
+    I18N_SETTINGS_DEFAULTS_EXTRA,   /* settings.defaults_extra */
+    I18N_SETTINGS_GAME_UPDATES_HELP,   /* settings.game_updates_help */
+    I18N_SETTINGS_GROUP_APP,   /* settings.group.app */
+    I18N_SETTINGS_GROUP_APP_HELP,   /* settings.group.app_help */
+    I18N_SETTINGS_GROUP_GAMES,   /* settings.group.games */
+    I18N_SETTINGS_GROUP_GAMES_EXTRA,   /* settings.group.games_extra */
+    I18N_SETTINGS_GROUP_GAMES_HELP,   /* settings.group.games_help */
+    I18N_SETTINGS_GROUP_GENERAL,   /* settings.group.general */
+    I18N_SETTINGS_GROUP_GENERAL_HELP,   /* settings.group.general_help */
+    I18N_SETTINGS_GROUP_LIBRARY,   /* settings.group.library */
+    I18N_SETTINGS_GROUP_LIBRARY_HELP,   /* settings.group.library_help */
+    I18N_SETTINGS_GROUP_RUNTIME,   /* settings.group.runtime */
+    I18N_SETTINGS_GROUP_RUNTIME_HELP,   /* settings.group.runtime_help */
+    I18N_SETTINGS_GROUPS_SUBTITLE,   /* settings.groups_subtitle */
+    I18N_SETTINGS_OFFLINE_HELP,   /* settings.offline_help */
     I18N_SETTINGS_ROW_APP_LANGUAGE,   /* settings.row.app_language */
+    I18N_SETTINGS_ROW_CLOUD,   /* settings.row.cloud */
+    I18N_SETTINGS_ROW_GAME_UPDATES,   /* settings.row.game_updates */
+    I18N_SETTINGS_ROW_SWITCH_KEYS,   /* settings.row.switch_keys */
+    I18N_SETTINGS_SWITCH_KEYS_DEFAULT,   /* settings.switch_keys_default */
+    I18N_SETTINGS_SWITCH_KEYS_HELP,   /* settings.switch_keys_help */
     I18N_SHELL_AUTO,   /* shell.auto */
     I18N_SHELL_AUTO_VALUE,   /* shell.auto_value */
     I18N_SHELL_BINDING_MOUSE_LEFT,   /* shell.binding.mouse_left */
@@ -1334,6 +1434,8 @@ enum {
     I18N_SHELL_GP_ARGS_STEAM_NONE,   /* shell.gp.args_steam_none */
     I18N_SHELL_GP_ARGUMENTS,   /* shell.gp.arguments */
     I18N_SHELL_GP_CLOUD,   /* shell.gp.cloud */
+    I18N_SHELL_GP_CLOUD_DEFAULT,   /* shell.gp.cloud_default */
+    I18N_SHELL_GP_CLOUD_DEFAULT_NOTE,   /* shell.gp.cloud_default_note */
     I18N_SHELL_GP_CLOUD_OFF,   /* shell.gp.cloud_off */
     I18N_SHELL_GP_CLOUD_ON,   /* shell.gp.cloud_on */
     I18N_SHELL_GP_CONTROLS,   /* shell.gp.controls */
@@ -1444,7 +1546,6 @@ enum {
     I18N_SHELL_ITEM_SET_SGDB_AUTO,   /* shell.item.set_sgdb_auto */
     I18N_SHELL_ITEM_SET_SOUNDS,   /* shell.item.set_sounds */
     I18N_SHELL_ITEM_SET_START,   /* shell.item.set_start */
-    I18N_SHELL_ITEM_SET_STORAGE,   /* shell.item.set_storage */
     I18N_SHELL_ITEM_SET_SYNC,   /* shell.item.set_sync */
     I18N_SHELL_ITEM_SET_TARGET,   /* shell.item.set_target */
     I18N_SHELL_ITEM_SET_TILES,   /* shell.item.set_tiles */
@@ -1624,6 +1725,7 @@ enum {
     I18N_START_SIGNED_OUT_BODY,   /* start.signed_out_body */
     I18N_START_SUB_FAILED,   /* start.sub.failed */
     I18N_START_SUB_GAMES,   /* start.sub.games [plural] */
+    I18N_START_SUB_HELP,   /* start.sub.help */
     I18N_START_SUB_LOADING,   /* start.sub.loading */
     I18N_START_SUB_NO_GAMES,   /* start.sub.no_games */
     I18N_START_SUB_NO_TASKS,   /* start.sub.no_tasks */
@@ -1633,6 +1735,7 @@ enum {
     I18N_START_SUB_UNAVAILABLE,   /* start.sub.unavailable */
     I18N_START_TILE_ACCOUNTS,   /* start.tile.accounts */
     I18N_START_TILE_DOWNLOADS,   /* start.tile.downloads */
+    I18N_START_TILE_HELP,   /* start.tile.help */
     I18N_START_TILE_LIBRARY,   /* start.tile.library */
     I18N_START_TILE_SETTINGS,   /* start.tile.settings */
     I18N_STATE_ACCOUNT_CONNECTING,   /* state.account.connecting */
@@ -2231,25 +2334,17 @@ enum {
     I18N_SYS_SETTINGS_COVERS_STOPPED_SKIPPED,   /* sys.settings.covers.stopped_skipped */
     I18N_SYS_SETTINGS_DATA_EXTRA,   /* sys.settings.data_extra */
     I18N_SYS_SETTINGS_DLC_TAB_EXTRA,   /* sys.settings.dlc_tab_extra */
-    I18N_SYS_SETTINGS_EPIC_SIGNED_IN,   /* sys.settings.epic.signed_in */
-    I18N_SYS_SETTINGS_EPIC_SIGNED_OUT,   /* sys.settings.epic.signed_out */
     I18N_SYS_SETTINGS_GAME_LANGUAGE_EXTRA,   /* sys.settings.game_language_extra */
-    I18N_SYS_SETTINGS_GOG_SIGNED_IN,   /* sys.settings.gog.signed_in */
-    I18N_SYS_SETTINGS_GOG_SIGNED_OUT,   /* sys.settings.gog.signed_out */
     I18N_SYS_SETTINGS_HELP_CACHE,   /* sys.settings.help.cache */
     I18N_SYS_SETTINGS_HELP_COVERS,   /* sys.settings.help.covers */
     I18N_SYS_SETTINGS_HELP_DATA,   /* sys.settings.help.data */
     I18N_SYS_SETTINGS_HELP_DLC_TAB,   /* sys.settings.help.dlc_tab */
-    I18N_SYS_SETTINGS_HELP_EPIC,   /* sys.settings.help.epic */
     I18N_SYS_SETTINGS_HELP_GAME_LANGUAGE,   /* sys.settings.help.game_language */
-    I18N_SYS_SETTINGS_HELP_GOG,   /* sys.settings.help.gog */
     I18N_SYS_SETTINGS_HELP_RENDERER,   /* sys.settings.help.renderer */
     I18N_SYS_SETTINGS_HELP_SGDB,   /* sys.settings.help.sgdb */
     I18N_SYS_SETTINGS_HELP_SGDB_AUTO,   /* sys.settings.help.sgdb_auto */
     I18N_SYS_SETTINGS_HELP_SOUNDS,   /* sys.settings.help.sounds */
     I18N_SYS_SETTINGS_HELP_START,   /* sys.settings.help.start */
-    I18N_SYS_SETTINGS_HELP_STEAM,   /* sys.settings.help.steam */
-    I18N_SYS_SETTINGS_HELP_STORAGE,   /* sys.settings.help.storage */
     I18N_SYS_SETTINGS_HELP_SYNC,   /* sys.settings.help.sync */
     I18N_SYS_SETTINGS_HELP_SYNC_GOG,   /* sys.settings.help.sync_gog */
     I18N_SYS_SETTINGS_HELP_TARGET,   /* sys.settings.help.target */
@@ -2272,8 +2367,6 @@ enum {
     I18N_SYS_SETTINGS_STATE_LOADING,   /* sys.settings.state.loading */
     I18N_SYS_SETTINGS_STATE_RECOVERED,   /* sys.settings.state.recovered */
     I18N_SYS_SETTINGS_STATE_SAVED,   /* sys.settings.state.saved */
-    I18N_SYS_SETTINGS_STEAM_SIGNED_IN,   /* sys.settings.steam.signed_in */
-    I18N_SYS_SETTINGS_STEAM_SIGNED_OUT,   /* sys.settings.steam.signed_out */
     I18N_SYS_SETTINGS_SUBTITLE,   /* sys.settings.subtitle */
     I18N_SYS_SETTINGS_SYNC_EXTRA,   /* sys.settings.sync_extra */
     I18N_SYS_SETTINGS_TILES_UNAVAILABLE,   /* sys.settings.tiles_unavailable */
@@ -2358,24 +2451,6 @@ enum {
     I18N_SYS_STEAM_SYNC_STEP_PLAYTIME,   /* sys.steam.sync.step.playtime */
     I18N_SYS_STEAM_SYNC_STEP_SAVE,   /* sys.steam.sync.step.save */
     I18N_SYS_STEAM_TITLE,   /* sys.steam.title */
-    I18N_SYS_STORAGE_BUSY,   /* sys.storage.busy */
-    I18N_SYS_STORAGE_BUTTON_INTERRUPT,   /* sys.storage.button.interrupt */
-    I18N_SYS_STORAGE_BUTTON_LOAD,   /* sys.storage.button.load */
-    I18N_SYS_STORAGE_BUTTON_SAVE,   /* sys.storage.button.save */
-    I18N_SYS_STORAGE_DATA_ROOT,   /* sys.storage.data_root */
-    I18N_SYS_STORAGE_DETAILS,   /* sys.storage.details */
-    I18N_SYS_STORAGE_FOOTER,   /* sys.storage.footer */
-    I18N_SYS_STORAGE_START,   /* sys.storage.start */
-    I18N_SYS_STORAGE_STATE_DEFAULT,   /* sys.storage.state.default */
-    I18N_SYS_STORAGE_STATE_ERROR,   /* sys.storage.state.error */
-    I18N_SYS_STORAGE_STATE_INTERRUPTED,   /* sys.storage.state.interrupted */
-    I18N_SYS_STORAGE_STATE_LOADED,   /* sys.storage.state.loaded */
-    I18N_SYS_STORAGE_STATE_LOADING,   /* sys.storage.state.loading */
-    I18N_SYS_STORAGE_STATE_RECOVERED,   /* sys.storage.state.recovered */
-    I18N_SYS_STORAGE_STATE_SAVED,   /* sys.storage.state.saved */
-    I18N_SYS_STORAGE_TILE_CONNECTION,   /* sys.storage.tile.connection */
-    I18N_SYS_STORAGE_TITLE,   /* sys.storage.title */
-    I18N_SYS_STORAGE_UNKNOWN,   /* sys.storage.unknown */
     I18N_SYS_SYNC_FAILED_CACHED,   /* sys.sync.failed_cached */
     I18N_SYS_TOPBAR_GAME_DETAILS,   /* sys.topbar.game_details */
     I18N_SYS_TOPBAR_GAME_PROFILE,   /* sys.topbar.game_profile */

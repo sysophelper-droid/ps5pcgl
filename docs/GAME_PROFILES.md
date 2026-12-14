@@ -283,7 +283,7 @@ Zwraca `0` (wybrano), `1` (nic do uruchomienia), `-1` (`EINVAL`, np. `prefer_arc
 | Biblioteka | `favorite`, `last_played` (UTC, 0 = nigdy) |
 | Procesy pomocnicze | `children` (rekord v13): 0/1 — `PW_CHILDREN=1` przy możliwości `child_processes` (2g) |
 | DXVK | `dxvk` (rekord v14): 0 domyślny 2.6.2, 3 DXVK 3.1.1 w prefiksie przy możliwości `dxvk3` (2g) |
-| Steam Cloud | `cloud_off` (rekord v4): 0 = „Synchronizacja Steam Cloud: Włączona” (domyślnie), 1 = „Wyłączona” — uruchomienie bez pobrania zapisów przed startem i bez wysyłania po sesji ([STEAM_CLOUD.md](STEAM_CLOUD.md)) |
+| Chmura (Steam Cloud, Epic, GOG Cloud) | `cloud_off` (rekord v4) i `cloud_on` (plik obok `<stem>.x.bin`, flaga 8 bajtu 29; 1.4.3): „Synchronizacja z chmurą” = Domyślnie (oba 0: wartość z Ustawienia → Domyślne ustawienia gier → „Zapisy w chmurze”, domyślnie włączone) / Włączona (`cloud_on` 1) / Wyłączona (`cloud_off` 1). Wyłączona: bez pobrania zapisów przed startem i bez wysyłania po sesji ([STEAM_CLOUD.md](STEAM_CLOUD.md)). Aplikacja 1.4.2 czyta grę z `cloud_on` jako włączoną (rekord ma `cloud_off` 0), a plik obok pomija. Ręczna synchronizacja ze szczegółów gry działa zawsze. |
 | Emulacja Steam | `steam_mode` (rekord v5): 0 = „Automatycznie” (klient Steam, gdy gra sprawdza podpis `steam_api.dll` — `PE_IMPORT_SIGNATURE_CHECK` + import `steam_api`), 1 = „Biblioteka steam_api” (podmiana na gbe), 2 = „Klient Steam (steamclient)” ([STEAMWORKS_LAYER.md](STEAMWORKS_LAYER.md) „Tryb steamclient”) |
 | Język gry | `language` (rekord v8): indeks listy „Język gier” z Ustawień (`steamworks_language_choice`), 0 = „Domyślny” (ustawienie globalne); język faktycznie użyty wybiera zapas (niżej „Język gry”) |
 | Status | `compat` (Nieznany/Działa/Problemy/Niewspierane) + `reason` + `compat_note` (PL), `drm` |
@@ -339,7 +339,7 @@ rekordu dla każdej gry (`arguments`, bit `GAME_OVERRIDE_ARGUMENTS`, bez zmiany 
 i zapisuje tak samo, bez pliku `<stem>.x.bin`). Zgodność z 1.4.2 dotyczy pola parametrów, nie całego profilu: gra lokalna
 uruchamiana plikiem wsadowym `.bat` (1.4.3, `local_batch`) ma cel, którego czytnik 1.4.2 nie przyjmuje (ścieżki tylko `.exe`;
 odrzucał cały rekord jako uszkodzony). Dlatego `game_profile_save` zapisuje rekord bez ścieżek `.bat` (pusty plik
-uruchomieniowy i wykryty plik, bez bitu `GAME_OVERRIDE_EXECUTABLE`), a cel `.bat` trzyma w pliku `<stem>.x.bin` w wersji 3
+uruchomieniowy i wykryty plik, bez bitu `GAME_OVERRIDE_EXECUTABLE`), a cel `.bat` trzyma w pliku `<stem>.x.bin` w wersji 4
 (flagi @29, ścieżki po nagłówku; opis przy `sidecar_encode`). Po „Przywróć” 1.4.2 czyta profil (parametry gracza zostają),
 uruchamia swój domyślny plik; gdy 1.4.2 zapisze profil, plik `<stem>.x.bin` przestaje do niego pasować i 1.4.3 wykrywa cel
 od nowa. Parametry Epic Games i GOG: pole mieści 511 bajtów, ale cały wiersz poleceń razem z parametrami platformy (konto,

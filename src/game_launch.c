@@ -1307,7 +1307,8 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
     s->input_switch=!hid;
     if(s->input_switch) {
         int keys=s->input_mode==RUNTIME_INPUT_KEYBOARD_MOUSE||s->input_mode==RUNTIME_INPUT_MIXED;
-        int sp=keys?-1:p->switch_preset==GAME_SWITCH_PRESET_ARROWS?RUNTIME_PRESET_ARROWS:p->switch_preset==GAME_SWITCH_PRESET_WASD?RUNTIME_PRESET_WASD:
+        unsigned swp=p->switch_preset!=GAME_SWITCH_PRESET_PROFILE?p->switch_preset:o->switch_preset;   /* the profile's, else Ustawienia's */
+        int sp=keys?-1:swp==GAME_SWITCH_PRESET_ARROWS?RUNTIME_PRESET_ARROWS:swp==GAME_SWITCH_PRESET_WASD?RUNTIME_PRESET_WASD:
                preset>=0&&preset!=RUNTIME_PRESET_XINPUT&&runtime_preset_dropped(s->input_mode,preset)?preset:RUNTIME_PRESET_ARROWS;
         if(sp==RUNTIME_PRESET_WASD&&!(caps&RUNTIME_CAP_STICK_KEYS)) sp=RUNTIME_PRESET_MOUSE;
         if(sp>=0) copy_utf8(s->switch_preset,sizeof(s->switch_preset),runtime_preset_name(sp));
@@ -3360,7 +3361,7 @@ static void merge_edit(GameProfile *p,const void *ctx)
     /* Graphics: the editor's choice, or "automatic" = the stored detection (session compatibility untouched). */
     if(edit->overrides&GAME_OVERRIDE_GRAPHICS){p->graphics=edit->graphics;p->overrides|=GAME_OVERRIDE_GRAPHICS;}
     else{p->overrides&=~(uint32_t)GAME_OVERRIDE_GRAPHICS;p->graphics=p->detected_valid?p->detected.graphics:GAME_GRAPHICS_AUTO;}
-    p->ddraw=edit->ddraw;p->cloud_off=edit->cloud_off;p->steam_mode=edit->steam_mode;p->wine_debug=edit->wine_debug;
+    p->ddraw=edit->ddraw;p->cloud_off=edit->cloud_off;p->cloud_on=edit->cloud_on;p->steam_mode=edit->steam_mode;p->wine_debug=edit->wine_debug;
     memcpy(p->wine_channels,edit->wine_channels,sizeof(p->wine_channels));
     /* Runtime .5 pad extras (record version 9): not control choices, the editor's values always. */
     p->trigger_rumble=edit->trigger_rumble;p->trigger_resistance=edit->trigger_resistance;p->light_bar=edit->light_bar;

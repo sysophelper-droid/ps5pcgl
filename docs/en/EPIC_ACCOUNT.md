@@ -9,7 +9,7 @@ Epic installation, launching and Cloud are step 8 (Epic B): `docs/EPIC_INSTALL.m
 
 ## Goal
 
-Epic Games is the second platform. In **Settings → “Epic Games account”** („Konto Epic Games”) the player signs in with a QR code (device code) or,
+Epic Games is the second platform. In **Accounts → “Epic Games account”** („Konto Epic Games”; up to 1.4.2 also in Settings) the player signs in with a QR code (device code) or,
 as a fallback, with an authorization code copied from the phone. Epic games join the unified library (Epic logo, the “Epic”
 tab), and have covers, details artwork and a background. The session comes back after the application is restarted without a new sign-in.
 

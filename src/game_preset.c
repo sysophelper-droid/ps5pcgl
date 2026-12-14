@@ -38,7 +38,8 @@ static void copy_controls(GameProfile *d,const GameProfile *s){
  d->rumble=s->rumble;d->mouse_speed=s->mouse_speed;memcpy(d->buttons,s->buttons,sizeof(d->buttons));memcpy(d->stick_keys,s->stick_keys,sizeof(d->stick_keys));
 }
 static void copy_rest(GameProfile *d,const GameProfile *s){
- d->ddraw=s->ddraw;d->runtime=s->runtime;d->cloud_off=s->cloud_off;d->steam_mode=s->steam_mode;d->wine_debug=s->wine_debug;
+ d->ddraw=s->ddraw;d->runtime=s->runtime;d->cloud_off=s->cloud_off;if(d->cloud_off)d->cloud_on=0;   /* cloud_on: the game's own (sidecar; write_game keeps the editor's) */
+ d->steam_mode=s->steam_mode;d->wine_debug=s->wine_debug;
  memcpy(d->wine_channels,s->wine_channels,sizeof(d->wine_channels));d->wine_channels[sizeof(d->wine_channels)-1]=0;
  d->trigger_rumble=s->trigger_rumble;d->trigger_resistance=s->trigger_resistance;d->light_bar=s->light_bar;d->input_switch=s->input_switch;
  d->switch_preset=s->switch_preset;d->language=s->language;
@@ -426,8 +427,11 @@ static const char *mount_of(const GamePresetEnv *env,uint32_t target){
  return NULL;
 }
 /* settings of preset into the stored profile of game (load -> apply -> the editor's merge). absent_skip: no stored profile
- * = 1 (nothing written). 0 written, 1 skipped, -1 errno. */
-static int write_game(const GamePresetEnv *env,uint32_t game,const GameProfile *settings,int absent_skip,const GamePresetExchange *game_file){
+ * = 1 (nothing written). own: the game's settings now (the editor's copy) when game is the command's own game - its sidecar
+ * values no record carries (1.4.3 review: "Synchronizacja z chmurą: Włączona", the frame limit) stay its own, saved or not.
+ * 0 written, 1 skipped, -1 errno. */
+static int write_game(const GamePresetEnv *env,uint32_t game,const GameProfile *settings,int absent_skip,const GamePresetExchange *game_file,
+                      const GameProfile *own){
  GameProfile *p=memory_alloc(sizeof(*p));
  if(!p){errno=ENOMEM;return -1;}
  int rc=env->profile_load(env->context,game,p),error=errno;
@@ -435,6 +439,7 @@ static int write_game(const GamePresetEnv *env,uint32_t game,const GameProfile *
  if(rc>=0){
   game_preset_apply(p,settings);
   if(game_file&&game_file->game==game)game_preset_apply_game(p,&game_file->settings);
+  if(own&&own->appid==game){p->cloud_on=own->cloud_on&&!p->cloud_off;p->fps_limit=own->fps_limit;}
   rc=env->profile_save(env->context,p);error=errno;
  }
  memset(p,0,sizeof(*p));memory_free(p);
@@ -464,13 +469,13 @@ int game_preset_run(const GamePresetEnv *env,const GamePresetCommand *cmd,GamePr
   if(current_profile(env,cmd,work)||game_preset_add(set,cmd->name,work,&id)||game_preset_link(set,cmd->game,id)){rc=-1;error=errno;break;}
   r->preset=id;dirty=1;
   /* the stored profile gets the settings now (a never-saved editor copy would leave the game without a record) */
-  int w=write_game(env,cmd->game,&set->presets[game_preset_index(set,id)].settings,0,NULL);
+  int w=write_game(env,cmd->game,&set->presets[game_preset_index(set,id)].settings,0,NULL,work);
   if(w<0)++r->followers_failed;else{++r->followers;r->game_changed=1;}
   break;
  }
  case GAME_PRESET_CMD_APPLY:{
   if(at<0){rc=-1;error=ENOENT;break;}
-  if(write_game(env,cmd->game,&set->presets[at].settings,0,NULL)){rc=-1;error=errno;break;}
+  if(write_game(env,cmd->game,&set->presets[at].settings,0,NULL,NULL)){rc=-1;error=errno;break;}
   r->game_changed=1;r->followers=1;
   if(game_preset_link(set,cmd->game,cmd->preset)){rc=-1;error=errno;break;}
   dirty=1;break;
@@ -486,7 +491,7 @@ int game_preset_run(const GamePresetEnv *env,const GamePresetCommand *cmd,GamePr
   if(!games){rc=-1;error=ENOMEM;break;}
   total=game_preset_followers(set,cmd->preset,games,total);
   for(unsigned i=0;i<total;++i){
-   int w=write_game(env,games[i],&set->presets[at].settings,games[i]!=cmd->game,NULL);
+   int w=write_game(env,games[i],&set->presets[at].settings,games[i]!=cmd->game,NULL,work);
    if(w==1){(void)game_preset_link(set,games[i],0);dirty=1;continue;}   /* the game's profile is gone (removed with its data) */
    if(w<0)++r->followers_failed;else{++r->followers;if(games[i]==cmd->game)r->game_changed=1;}
   }
@@ -526,7 +531,7 @@ int game_preset_run(const GamePresetEnv *env,const GamePresetCommand *cmd,GamePr
    r->preset=id;dirty=1;
   }else{   /* a game's settings: into this game (launch choices only from the same game); its preset link goes */
    r->import_other=x->game!=cmd->game;
-   if(write_game(env,cmd->game,&x->settings,0,x)){rc=-1;error=errno;break;}
+   if(write_game(env,cmd->game,&x->settings,0,x,NULL)){rc=-1;error=errno;break;}
    r->game_changed=1;
    if(game_preset_linked(set,cmd->game)){(void)game_preset_link(set,cmd->game,0);dirty=1;}
   }

@@ -286,7 +286,7 @@ int game_profile_validate(const GameProfile *p){
     p->input_mode>GAME_INPUT_PLAYSTATION||p->players>GAME_PLAYERS_MAX||p->audio>GAME_AUDIO_71||p->refresh>GAME_REFRESH_120||
     p->overlay>GAME_OVERLAY_OFF||p->guard>GAME_GUARD_OFF||p->no_frame>GAME_NO_FRAME_OFF||p->preset>GAME_PRESET_ARROWS||p->mouse_stick>GAME_MOUSE_RIGHT_STICK||p->deadzone>GAME_DEADZONE_MAX||
     p->trigger_deadzone>GAME_DEADZONE_MAX||p->rumble>100||
-    p->favorite>1||p->ddraw>GAME_DDRAW_WINE||p->cloud_off>1||p->steam_mode>GAME_STEAM_CLIENT||p->wine_debug>GAME_WINE_DEBUG_VERBOSE||p->language>=GAME_LANGUAGE_CHOICES||
+    p->favorite>1||p->ddraw>GAME_DDRAW_WINE||p->cloud_off>1||p->cloud_on>1||(p->cloud_on&&p->cloud_off)||p->steam_mode>GAME_STEAM_CLIENT||p->wine_debug>GAME_WINE_DEBUG_VERBOSE||p->language>=GAME_LANGUAGE_CHOICES||
     p->trigger_rumble>GAME_TRIGGER_EFFECT_MAX||p->trigger_resistance>GAME_TRIGGER_EFFECT_MAX||p->light_bar>=GAME_LIGHT_COUNT||p->input_switch>1||
     p->switch_preset>GAME_SWITCH_PRESET_WASD||p->compat>GAME_COMPAT_UNSUPPORTED||p->reason>GAME_REASON_USER||p->drm>GAME_DRM_UNSUPPORTED||p->detected_valid>1||
     !p->mouse_speed||p->mouse_speed>20000)goto bad;
@@ -535,26 +535,28 @@ int game_profile_decode(const unsigned char *data,size_t size,GameProfile *p){
 }
 
 static int record_name(uint32_t appid,char out[32]){char stem[GAME_ID_STEM_MAX];if(game_id_stem(appid,stem,sizeof(stem))<0){errno=EINVAL;return -1;}snprintf(out,32,"%s.bin",stem);return 0;}
-/* Sidecar "<stem>.x.bin" (runtime .37, docs/PERF_OVERLAY.md), the settings a record the previous app still reads cannot hold:
- * "PS5GPRX\0" @0, u32 version 2 @8, u32 size 56 @12, u32 appid @16, u32 CRC-32 of bytes 0..19 and 24..55 @20, u32 the CRC of
- * the record it goes with @24 (that record's bytes 20..23), u8 fps_limit @28 (GAME_FPS_LIMIT_*, not GLOBAL), 3 zero bytes,
- * then the identity of that record's file as written (private_store_identity): u64 inode @32, i64 mtime seconds @40, u32 mtime
- * nanoseconds @48, u32 size @52.
+/* Sidecar "<stem>.x.bin" (runtime .37, docs/PERF_OVERLAY.md, docs/GAME_PROFILES.md), the settings a record the previous app
+ * still reads cannot hold. Version 4 (1.4.3, the only version written):
+ * "PS5GPRX\0" @0, u32 version 4 @8, u32 size of the whole file @12 (56 + the paths), u32 appid @16, u32 CRC-32 of bytes 0..19
+ * and 24..size @20, u32 the CRC of the record it goes with @24 (that record's bytes 20..23), u8 fps_limit @28
+ * (GAME_FPS_LIMIT_*, GLOBAL allowed), u8 flags @29: bit 0 SIDECAR_EXE (a local game's executable is a Windows batch file),
+ * bit 1 SIDECAR_DETECTED (the detected executable is one), bit 2 SIDECAR_EXE_CHOSEN (only with bit 0: that executable is the
+ * player's choice, GAME_OVERRIDE_EXECUTABLE), bit 3 SIDECAR_CLOUD_ON (cloud saves "Włączona" for this game, never with the
+ * record's cloud_off), other bits 0; 2 zero bytes; then the identity of that record's file as written (private_store_identity):
+ * u64 inode @32, i64 mtime seconds @40, u32 mtime nanoseconds @48, u32 size @52; then per set path bit, in bit order (EXE,
+ * DETECTED), u16 length (1..GAME_PROFILE_PATH-1) + the path bytes (no NUL). A sidecar holds at least one setting: fps_limit not
+ * GLOBAL or a flag. Older 1.4.3 test builds wrote, and this reads too: version 2 (56 B, flags byte 0, or 0/1 = cloud_on in the
+ * first UX build) and version 3 (the batch build: flags = batch bits 0..2 only, at least one path). Version 1 (32 B, CRC only,
+ * never released) and anything newer read as foreign.
  * It counts only beside the very record file it was written with: every save replaces the record (a new file by rename: a new
  * inode while the old one still exists, a later time), so a record an older app saved since - also after deleting the
  * profile and recreating an identical one, same bytes and CRC - leaves it unused (the settings are those of the app that saved
  * last). An older app can only write after a rollback (an app restart), so its time is later even at 1 s granularity, and an
  * inode reused by then still differs in time. Absent, foreign, newer or corrupt reads as the defaults, never as an error;
  * written with the record when one of its settings is set, removed when none is. An older app never opens it. A copy of the
- * profiles (new inodes) drops the binding too: the limit reads as GLOBAL then. Version 1 (32 B, CRC only, never released)
- * reads as foreign. */
-enum{SIDECAR_SIZE=56,SIDECAR_VERSION=2,SIDECAR_BATCH=3,SIDECAR_MAX=SIDECAR_SIZE+2*(2+GAME_PROFILE_PATH)};
-/* Version 3 (1.4.3, local batch targets): version 2's 56 bytes with u32 size @12 = the whole file, u8 flags @29 (bit 0: the
- * executable is a batch file, bit 1: the detected executable is one, at least one of the two; bit 2, only with bit 0: that
- * executable is the player's choice, GAME_OVERRIDE_EXECUTABLE), fps_limit @28 may be GLOBAL;
- * then per set bit, in bit order, u16 length (1..GAME_PROFILE_PATH-1) + the path bytes (no NUL). Written only with a batch
- * target (version 2 otherwise); the CRC @20 covers bytes 0..19 and 24..size. */
-enum{SIDECAR_EXE=1u,SIDECAR_DETECTED=2u,SIDECAR_EXE_CHOSEN=4u};
+ * profiles (new inodes) drops the binding too: the settings read as their defaults then. */
+enum{SIDECAR_SIZE=56,SIDECAR_V2=2,SIDECAR_V3=3,SIDECAR_VERSION=4,SIDECAR_MAX=SIDECAR_SIZE+2*(2+GAME_PROFILE_PATH)};
+enum{SIDECAR_EXE=1u,SIDECAR_DETECTED=2u,SIDECAR_EXE_CHOSEN=4u,SIDECAR_CLOUD_ON=8u,SIDECAR_BATCH_BITS=7u,SIDECAR_FLAGS=15u};
 static const unsigned char SIDECAR_MAGIC[8]={'P','S','5','G','P','R','X',0};
 static int sidecar_name(uint32_t appid,char out[32]){char stem[GAME_ID_STEM_MAX];if(game_id_stem(appid,stem,sizeof(stem))<0){errno=EINVAL;return -1;}snprintf(out,32,"%s.x.bin",stem);return 0;}
 static int is_batch(uint32_t appid,const char *path){return GAME_ID_PROVIDER(appid)==PROVIDER_LOCAL&&path[0]&&!path_ok(path,GAME_PROFILE_PATH,1)&&local_batch_name(path);}
@@ -562,7 +564,8 @@ static unsigned sidecar_batch(const GameProfile *p){
  unsigned exe=is_batch(p->appid,p->executable)?SIDECAR_EXE|(p->overrides&GAME_OVERRIDE_EXECUTABLE?SIDECAR_EXE_CHOSEN:0u):0u;
  return exe|(is_batch(p->appid,p->detected.executable)?SIDECAR_DETECTED:0u);
 }
-static int sidecar_wanted(const GameProfile *p){return p->fps_limit!=GAME_FPS_LIMIT_GLOBAL||sidecar_batch(p);}
+static unsigned sidecar_flags(const GameProfile *p){return sidecar_batch(p)|(p->cloud_on?SIDECAR_CLOUD_ON:0u);}
+static int sidecar_wanted(const GameProfile *p){return p->fps_limit!=GAME_FPS_LIMIT_GLOBAL||sidecar_flags(p);}
 /* The record 1.4.2 still reads: batch paths left out (the executable override off with its path), see the record comment. */
 static void record_compat(const GameProfile *p,GameProfile *q){
  *q=*p;unsigned b=sidecar_batch(p);
@@ -577,11 +580,11 @@ static size_t sidecar_path(unsigned char *out,const char *path){
  size_t n=strnlen(path,GAME_PROFILE_PATH-1);out[0]=(unsigned char)n;out[1]=(unsigned char)(n>>8);memcpy(out+2,path,n);return 2+n;
 }
 static size_t sidecar_encode(const GameProfile *p,uint32_t record_crc_value,const PrivateStoreIdentity *id,unsigned char out[SIDECAR_MAX]){
- unsigned b=sidecar_batch(p);size_t n=SIDECAR_SIZE;
- memset(out,0,SIDECAR_MAX);memcpy(out,SIDECAR_MAGIC,8);store32(out+8,b?SIDECAR_BATCH:SIDECAR_VERSION);store32(out+16,p->appid);
- store32(out+24,record_crc_value);out[28]=p->fps_limit;out[29]=(unsigned char)b;sidecar_bind(id,out+32);
- if(b&SIDECAR_EXE)n+=sidecar_path(out+n,p->executable);
- if(b&SIDECAR_DETECTED)n+=sidecar_path(out+n,p->detected.executable);
+ unsigned f=sidecar_flags(p);size_t n=SIDECAR_SIZE;
+ memset(out,0,SIDECAR_MAX);memcpy(out,SIDECAR_MAGIC,8);store32(out+8,SIDECAR_VERSION);store32(out+16,p->appid);
+ store32(out+24,record_crc_value);out[28]=p->fps_limit;out[29]=(unsigned char)f;sidecar_bind(id,out+32);
+ if(f&SIDECAR_EXE)n+=sidecar_path(out+n,p->executable);
+ if(f&SIDECAR_DETECTED)n+=sidecar_path(out+n,p->detected.executable);
  store32(out+12,(uint32_t)n);store32(out+20,record_crc(out,n));return n;
 }
 static int sidecar_take(const unsigned char *d,size_t size,size_t *at,char *out){
@@ -589,20 +592,25 @@ static int sidecar_take(const unsigned char *d,size_t size,size_t *at,char *out)
  if(!n||n>=GAME_PROFILE_PATH||size-*at<n||memchr(d+*at,0,n))return -1;
  memcpy(out,d+*at,n);out[n]=0;*at+=n;return 0;
 }
+/* The flags byte of a sidecar of the given version, or -1 when that version cannot hold it. */
+static int sidecar_version_flags(uint32_t version,size_t size,unsigned f){
+ if(version==SIDECAR_V2)return size==SIDECAR_SIZE&&f<=1u?(int)(f?SIDECAR_CLOUD_ON:0u):-1;   /* 1 = the first UX build's cloud_on */
+ if(version==SIDECAR_V3)return f&(SIDECAR_EXE|SIDECAR_DETECTED)&&!(f&~SIDECAR_BATCH_BITS)?(int)f:-1;
+ if(version==SIDECAR_VERSION)return f&~SIDECAR_FLAGS?-1:(int)f;
+ return -1;
+}
 /* 1 applied to p, 0 not (another record's or record file's, foreign, corrupt): p is untouched then. */
 static int sidecar_apply(const unsigned char *d,size_t size,uint32_t record_crc_value,const PrivateStoreIdentity *id,GameProfile *p){
  unsigned char bound[24];sidecar_bind(id,bound);
  if(size<SIDECAR_SIZE||size>SIDECAR_MAX||memcmp(d,SIDECAR_MAGIC,8))return 0;
- uint32_t version=le32(d+8);unsigned b=version==SIDECAR_BATCH?d[29]:0u;
- if((version!=SIDECAR_VERSION&&version!=SIDECAR_BATCH)||(version==SIDECAR_VERSION&&(size!=SIDECAR_SIZE||d[29]))||
-    (version==SIDECAR_BATCH&&(!(b&(SIDECAR_EXE|SIDECAR_DETECTED))||b&~(SIDECAR_EXE|SIDECAR_DETECTED|SIDECAR_EXE_CHOSEN)||
-                              (b&(SIDECAR_EXE|SIDECAR_EXE_CHOSEN))==SIDECAR_EXE_CHOSEN))||le32(d+12)!=size||le32(d+16)!=p->appid||
+ int fv=sidecar_version_flags(le32(d+8),size,d[29]);if(fv<0)return 0;unsigned f=(unsigned)fv;
+ if((f&(SIDECAR_EXE|SIDECAR_EXE_CHOSEN))==SIDECAR_EXE_CHOSEN||le32(d+12)!=size||le32(d+16)!=p->appid||
     le32(d+20)!=record_crc(d,size)||le32(d+24)!=record_crc_value||d[30]||d[31]||memcmp(d+32,bound,sizeof(bound)))return 0;
- GameProfile q=*p;q.fps_limit=d[28];size_t at=SIDECAR_SIZE;
- if((b&SIDECAR_EXE)&&(sidecar_take(d,size,&at,q.executable)||p->executable[0]||(p->overrides&GAME_OVERRIDE_EXECUTABLE)))return 0;   /* the record left it out */
- if((b&SIDECAR_DETECTED)&&(sidecar_take(d,size,&at,q.detected.executable)||p->detected.executable[0]))return 0;
- if(b&SIDECAR_EXE_CHOSEN)q.overrides|=GAME_OVERRIDE_EXECUTABLE;
- if(at!=size||(q.fps_limit==GAME_FPS_LIMIT_GLOBAL&&!b)||sidecar_batch(&q)!=b||game_profile_validate(&q))return 0;
+ GameProfile q=*p;q.fps_limit=d[28];q.cloud_on=f&SIDECAR_CLOUD_ON?1:0;size_t at=SIDECAR_SIZE;
+ if((f&SIDECAR_EXE)&&(sidecar_take(d,size,&at,q.executable)||p->executable[0]||(p->overrides&GAME_OVERRIDE_EXECUTABLE)))return 0;   /* the record left it out */
+ if((f&SIDECAR_DETECTED)&&(sidecar_take(d,size,&at,q.detected.executable)||p->detected.executable[0]))return 0;
+ if(f&SIDECAR_EXE_CHOSEN)q.overrides|=GAME_OVERRIDE_EXECUTABLE;
+ if(at!=size||(q.fps_limit==GAME_FPS_LIMIT_GLOBAL&&!f)||sidecar_flags(&q)!=f||game_profile_validate(&q))return 0;
  *p=q;return 1;
 }
 int game_profile_store_open(PrivateStore *s,const char *dir){

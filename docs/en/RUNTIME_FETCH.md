@@ -21,8 +21,8 @@ user does not upload the runtime from a Mac — the app downloads it from the Gi
 - since 1.4.2 the second pinned asset of the same release is the **Wine prefix template** (`ps5pcgl-template-<version>.zip`,
   §11) — no game starts without it.
 
-In the UI (generic description; the integration details are still changing): a "Runtime" row in Settings (status, download,
-repair), a download prompt on "Play" when the runtime is missing, and a restart of the app after a runtime install.
+In the UI (generic description; the integration details are still changing): the "Runtime" group of Settings (since 1.4.3: a status row with the version, below it "Download runtime", "Repair (full check)",
+the interruption and the restart), a download prompt on "Play" when the runtime is missing, and a restart of the app after a runtime install.
 
 ## 2. Pin (`src/runtime_pin_data.h`)
 

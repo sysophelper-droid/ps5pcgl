@@ -5,16 +5,20 @@
 ## 1.4.3 (unreleased)
 
 - Updates screen: installed Steam, Epic and GOG games with an update, with the download size ("—" when unknown), Update selected / Update all and Check now; checks run at startup (throttled) and on demand.
-- Download server per provider in Settings, with "Automatic (fastest)" measured by short test downloads and a fallback when the chosen server fails.
+- Download server per provider on the Accounts screen (a "Download servers" row under each account), with "Automatic (fastest)" measured by short test downloads and a fallback when the chosen server fails.
 - M.2 extended storage (`/mnt/ext1`) and USB extended storage (`/mnt/ext0`) as targets for installs, moves, local games and presets. Moving an Epic or GOG game no longer loses its launch records.
 - Offline installers: Inno Setup installers from a `gameinstall/` folder on USB install as local games (USB, internal or extended storage); `.bat`/`.cmd` launch targets work for all local games.
-- Performance overlay for every renderer (DXVK, VKD3D-Proton, Zink/OpenGL, GDI) on the VideoOut cursor: FPS, frame time, CPU, GPU, memory and temperatures ("—" when a value can't be read); corner and size in Settings. Frame limit Off / 30 / 40 (120 Hz) / 60 per game and as a default.
+- Performance overlay for every renderer (DXVK, VKD3D-Proton, Zink/OpenGL, GDI) on the VideoOut cursor: FPS, frame time, CPU, GPU, memory and temperatures ("—" when a value can't be read); corner and size in Settings → Game defaults. Frame limit Off / 30 / 40 (120 Hz) / 60 per game and as a default.
 - The Options + Create in-game menu now also works in Direct3D 12, OpenGL and GDI games (drawn on the cursor).
 - Death Stranding: an opt-in fix for its start-up crash (address space reported within what the PS5 can map), turned on by a game rule.
 - Games with Denuvo in the unnamed-section form (e.g. Deathloop) are recognised and reported as unsupported.
 - Game profile without Steam names for Epic, GOG and local games: "Steam emulation" only for Steam games (and local copies of Steam games), "Cloud sync" not for local games, and the help, the file and folder lists and the keyboard name the game's provider. A "Launch arguments" row for every game; saved arguments work as in 1.4.2.
 - The Steam download server test showed 0.00 MB/s for every server: it measured the game's smallest chunk. It now measures the largest one and repeats small responses on the same connection.
 - Runtime 0.2.0-ps5pcgl.37, published together with its Windows prefix template.
+- Settings in five groups: General, Library and downloads, Game defaults, Runtime, Application (the test channel is in Application; the runtime and update actions are rows of their groups). Accounts are set up only on the Accounts screen; "Storage diagnostics" left Settings.
+- Default for cloud saves: Settings → Game defaults → "Cloud saves" (On / Off) for Steam Cloud, Epic saves and GOG Cloud; the game profile's "Cloud sync" now offers Default / On / Off. With sync off, saves are neither downloaded before a game nor uploaded after the session.
+- Settings → Game defaults → "Keys after Create + Triangle": the keys after switching from the Xbox pad for games whose profile keeps "From profile".
+- Help tile on the Start screen; Help is a list of topics (controls, accounts, installing and updates, local games, offline installers, game profile, overlay and frame limit, runtime, moving games, cloud saves, Reset Windows, troubleshooting).
 
 ## 1.4.2 (2026-12-13)
 

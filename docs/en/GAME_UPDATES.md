@@ -22,7 +22,7 @@ The download worker performs one network check at a time. Automatic checks wait 
 
 ## Download servers
 
-Open **Settings → Download servers**, choose a provider, then select **Automatic (fastest)** or a specific hostname. The launcher saves the choice individually for each provider. Automatic is the default.
+Open the **Accounts** screen and the **Download servers** row under the provider's account (since 1.4.3; earlier Settings → Download servers); the screen shows that provider, ← → switches the provider, then select **Automatic (fastest)** or a specific hostname. The launcher saves the choice individually for each provider. Automatic is the default.
 
 **Test servers** downloads a sample from the available servers and shows speeds in MB/s. The test can use an installed game or a game from the provider's library. A current installed Steam or Epic Games game needs no manifest download. Without one, the test downloads the manifest of the smallest depot or package, at most 8 MiB. Steam supplies hosts through its content server directory. Epic Games supplies hosts in the game's download information, and GOG supplies them through secure links. **—** means the server did not deliver a sample within the limits or no sample was available for that hostname.
 

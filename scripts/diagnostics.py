@@ -108,7 +108,7 @@ def decode_packet(data):
     event = value["event"]
     if not isinstance(event, str) or event not in EVENTS or EVENTS[event] != (value["level"], value["simulated"]):
         raise ValueError("invalid event/level")
-    if event=="navigation.focus" and not (0<=value["result"]<32 and 0<=value["error"]<=4095):
+    if event=="navigation.focus" and not (0<=value["result"]<64 and 0<=value["error"]<=4095):
         raise ValueError("invalid navigation focus")
     if event=="library.failed" and not (1<=value["result"]<=13 and 0<=value["error"]<=599):
         raise ValueError("invalid library failure")

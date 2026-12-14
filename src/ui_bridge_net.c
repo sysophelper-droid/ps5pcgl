@@ -895,6 +895,7 @@ static void gl_ops(NetOps *o, GameLaunchOps *ops)
     ops->fps_limit = limits[(perf & 15u) < UI_FPS_LIMIT_PREF_COUNT ? perf & 15u : 0u];
     ops->hud_corner = (uint8_t)((perf >> 4 & 15u) < UI_HUD_PREF_COUNT ? perf >> 4 & 15u : 0u);
     ops->hud_small = (uint8_t)(perf >> 8 & 1u);
+    ops->switch_preset = (uint8_t)((perf >> 9 & 3u) < UI_SWITCH_KEYS_COUNT ? perf >> 9 & 3u : 0u);   /* 1.4.3: "Klawisze po Create + trójkąt" */
 }
 static void publish_failure(NetOps *o, const GameLaunchReport *r)
 {
@@ -1453,7 +1454,7 @@ static int net_profile_read(void *context, uint32_t appid, UiProfileSummary *out
             out->dualsense_native = (uint8_t)game_profile_dualsense_native(profile);
             out->input_chosen = (uint8_t)((profile->overrides & GAME_OVERRIDE_INPUT) != 0);
             out->last_played = profile->last_played;
-            out->cloud_off = profile->cloud_off;
+            out->cloud_off = profile->cloud_off; out->cloud_on = profile->cloud_on && !profile->cloud_off;
             /* Night 2026-11-15 P1: reason of the last session (<private>/launch/<stem>.last; none or damaged: no line). */
             SessionReason why;
             if (!game_launch_last_session(appid, &why)) {
@@ -1633,8 +1634,9 @@ UiBridge *ui_bridge_net_create(NetworkClient *network, NetworkClient *images, st
         if (downloads && language) (void)download_set_language(downloads, steamworks_language_choice(language));
         /* runtime .37: a launch before the UI applies the preferences (a game started from its tile) uses them too;
          * ui-perf.bin counts even without a valid ui-prefs.bin (prefs_load overlays it on the defaults) */
-        atomic_init(&o->perf, UI_PERF_PACK(prefs.fps_limit < UI_FPS_LIMIT_PREF_COUNT ? prefs.fps_limit : 0,
-                                                    prefs.hud_corner < UI_HUD_PREF_COUNT ? prefs.hud_corner : 0, prefs.hud_small ? 1 : 0));
+        atomic_init(&o->perf, UI_PERF_PACK_KEYS(prefs.fps_limit < UI_FPS_LIMIT_PREF_COUNT ? prefs.fps_limit : 0,
+                                                prefs.hud_corner < UI_HUD_PREF_COUNT ? prefs.hud_corner : 0, prefs.hud_small ? 1 : 0,
+                                                prefs.switch_keys < UI_SWITCH_KEYS_COUNT ? prefs.switch_keys : 0));
     }
     o->auto_appid = launch_request_appid; o->auto_exit = launch_request_exit; o->auto_pending = launch_request_appid != 0;
     o->epic = epic_request;

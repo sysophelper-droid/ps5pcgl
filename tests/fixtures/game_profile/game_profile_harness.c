@@ -34,7 +34,7 @@ static void print_profile(const GameProfile *p){
   printf(",\"compat_code\":[%u,%u,%u],\"compat_note_en\":",p->compat_code.code,p->compat_code.variant,p->compat_code.arch);js(en);}
  printf(",\"wine_channels\":");js(p->wine_channels);
  printf(",\"players\":%u,\"audio\":%u,\"refresh\":%u,\"overlay\":%u,\"guard\":%u,\"no_frame\":%u",p->players,p->audio,p->refresh,p->overlay,p->guard,p->no_frame);
- printf(",\"children\":%u,\"dxvk\":%u,\"d3dx\":%u,\"fps_limit\":%u",p->children,p->dxvk,p->d3dx,p->fps_limit);
+ printf(",\"children\":%u,\"dxvk\":%u,\"d3dx\":%u,\"fps_limit\":%u,\"cloud_on\":%u",p->children,p->dxvk,p->d3dx,p->fps_limit,p->cloud_on);
  printf(",\"buttons\":{");
  for(int i=0;i<GAME_PROFILE_BUTTONS;++i){if(game_binding_token(p->buttons[i],t,sizeof(t)))strcpy(t,"?");printf("%s\"%s\":",i?",":"",game_button_token(i));js(t);}
  printf("},\"sticks\":{");
@@ -87,6 +87,8 @@ static void sample(GameProfile *p,uint32_t appid,int variant){
  if(variant==27){p->d3dx=GAME_D3DX_ON;p->dxvk=GAME_DXVK_3;}           /* record version 15 with the version 14 byte */
  if(variant==28)p->fps_limit=GAME_FPS_LIMIT_30;                       /* "Limit klatek" alone (runtime .37): the sidecar, record v1 */
  if(variant==29){p->fps_limit=GAME_FPS_LIMIT_OFF;p->d3dx=GAME_D3DX_ON;}  /* the sidecar beside a version 15 record */
+ if(variant==30)p->cloud_on=1;                                        /* 1.4.3: "Synchronizacja z chmurą: Włączona" alone: the sidecar, record v1 */
+ if(variant==31){p->cloud_on=1;p->fps_limit=GAME_FPS_LIMIT_60;}        /* both sidecar settings */
  if(variant==4||variant==5||variant==7){   /* record version 3: runtime options */
   GameRuntimeOptions *o=&p->runtime;o->desktop_width=1280;o->desktop_height=720;o->scaling=GAME_SCALING_INTEGER;o->view=GAME_VIEW_DESKTOP;
   o->show_fps=1;o->cpu=GAME_CPU_TRANSLATOR;o->thread_scheduling=1;o->shared_input=1;o->fast_clock=1;
@@ -181,8 +183,8 @@ int main(int argc,char **argv){
  }
  if(!strcmp(argv[1],"invalid")){
   /* Each case breaks one field of a valid sample; all must be rejected. */
-  int results[76];int n=0;
-  for(int c=0;c<74;++c){
+  int results[78];int n=0;
+  for(int c=0;c<76;++c){
    sample(&p,77,c>=30?4:1);
    switch(c){
     case 0:p.appid=0;break;case 1:p.overrides=64;break;case 2:p.arch=16;break;case 3:p.graphics=7;break;case 4:p.input_mode=5;break;
@@ -219,6 +221,7 @@ int main(int argc,char **argv){
     case 69:p.dxvk=1;break;case 70:p.dxvk=4;break;   /* version 14: GAME_DXVK_DEFAULT or GAME_DXVK_3 only */
     case 71:p.d3dx=3;break;   /* version 15: GAME_D3DX_* only */
     case 72:p.fps_limit=GAME_FPS_LIMIT_COUNT;break;case 73:p.fps_limit=0xff;break;   /* the sidecar's: GAME_FPS_LIMIT_* only */
+    case 74:p.cloud_on=2;break;case 75:p.cloud_on=1;p.cloud_off=1;break;   /* 1.4.3: 0/1, never with cloud_off */
    }
    results[n++]=game_profile_validate(&p);
   }
@@ -358,17 +361,19 @@ int main(int argc,char **argv){
  if(!strcmp(argv[1],"batch_save")&&argc==5){
   /* 1.4.3 review fix: a local game whose target is a Windows batch file. mode "chosen": the player picked run.bat (detected
    * game.exe); "detected": the check found start.bat (no choice); "both": picked run.bat, detected start.bat. Saves with the
-   * arguments "-x", loads back and prints the restored targets. */
+   * arguments "-x", loads back and prints the restored targets. Integration (int143): "all" = "both" + "Limit klatek" 40 +
+   * "Synchronizacja z chmurą: Włączona", every sidecar setting in one version 4 file. */
   PrivateStore s;if(game_profile_store_open(&s,argv[2])){printf("{\"open\":-1}\n");return 0;}
-  game_profile_init(&p,(uint32_t)strtoul(argv[3],NULL,10));const char *mode=argv[4];
+  game_profile_init(&p,(uint32_t)strtoul(argv[3],NULL,10));int all=!strcmp(argv[4],"all");const char *mode=all?"both":argv[4];
   p.detected_valid=1;strcpy(p.detected.executable,!strcmp(mode,"chosen")?"bin/game.exe":"start.bat");
   int set=game_profile_set_executable(&p,NULL,0);
   if(strcmp(mode,"detected")&&!set)set=game_profile_set_executable(&p,"tools/run.bat",0);
   if(!set)set=game_profile_set_arguments(&p,"-x");
+  if(all){p.fps_limit=GAME_FPS_LIMIT_40;p.cloud_on=1;}
   int saved=game_profile_save(&s,&p);GameProfile q;memset(&q,0,sizeof(q));int loaded=game_profile_load(&s,p.appid,&q);private_store_close(&s);
   printf("{\"set\":%d,\"saved\":%d,\"loaded\":%d,\"executable\":",set,saved,loaded);js(q.executable);
   printf(",\"detected\":");js(q.detected.executable);printf(",\"arguments\":");js(q.arguments);
-  printf(",\"overrides\":%u,\"same\":%d}\n",(unsigned)q.overrides,!loaded&&!memcmp(&p,&q,sizeof(p)));
+  printf(",\"overrides\":%u,\"fps_limit\":%u,\"cloud_on\":%u,\"same\":%d}\n",(unsigned)q.overrides,q.fps_limit,q.cloud_on,!loaded&&!memcmp(&p,&q,sizeof(p)));
   return 0;
  }
  if(!strcmp(argv[1],"save_invalid")&&argc==3){

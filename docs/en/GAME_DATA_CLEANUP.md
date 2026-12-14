@@ -18,7 +18,7 @@ GOG) and a cleanup in Settings that frees space left behind by games already uni
   - local game: ““Delete game”: the game folder is removed from storage; saves and game settings stay on the console. “Delete
     all”: saves, game settings and the game's Wine prefix are also removed from the PS5.”
   The left/right (and up/down) arrows move between the three buttons without wrapping.
-- **Settings → “Clear data of uninstalled games…”** („Wyczyść dane odinstalowanych gier…”; the row before “Storage diagnostics”; only when the download
+- **Settings → “Clear data of uninstalled games…”** („Wyczyść dane odinstalowanych gier…”; since 1.4.3 the last row of the “Library and downloads” group; earlier before “Storage diagnostics”; only when the download
   manager is running). Cross starts the check and opens the question “Clear data of uninstalled games?”:
   - in progress: “Checking game data on the console…”, the “Clear” button inactive (cross on it: “Another operation is running — try again shortly”);
   - result: “3 games · 5.5 GB” (or “at least 5.5 GB” when the measurement hit the limit; “(the rest in the next cleanup)” when there

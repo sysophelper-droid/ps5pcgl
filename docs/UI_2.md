@@ -154,7 +154,7 @@ Zasady:
 Nawigacja: `nav_grid(count ≤ 20 000, kolumny 1–16)` — bez zawijania, ↓ z krótszego ostatniego rzędu
 prowadzi do ostatniej pozycji; listy zawijają; `nav_focus_view` ustawia fokus widoku pod nakładką;
 `list_owner` pilnuje, by liczba wierszy jednej listy nie obcinała fokusu innej. Diagnostyka
-`navigation.focus` ogranicza fokus do 4095 (walidator: widok < 32, fokus ≤ 4095), klawiatura → 0.
+`navigation.focus` ogranicza fokus do 4095 (walidator: widok < 64 od 1.4.3, fokus ≤ 4095), klawiatura → 0.
 
 ## 5. Most danych (`ui_bridge`)
 

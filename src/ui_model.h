@@ -127,6 +127,8 @@ enum { UI_NOTICE_NONE, UI_NOTICE_UNAVAILABLE, UI_NOTICE_FAVORITE_ADDED, UI_NOTIC
        UI_NOTICE_RESTART_REQUIRED, UI_NOTICE_UPDATE_CHANGED,
        /* 1.4.2: the runtime job finished without needing a restart (only the prefix template was installed) */
        UI_NOTICE_RUNTIME_READY,
+       /* 1.4.3 review: ui-perf.bin unreadable - automatic cloud sync of games on Domyślnie paused */
+       UI_NOTICE_CLOUD_PREFS_UNREADABLE,
        UI_NOTICE_COUNT };
 /* Cloud service of a game's provider for labels ("Steam Cloud", Epic / GOG Cloud; catalogue text: UI thread only). */
 static inline const char *ui_cloud_name(uint32_t appid){unsigned p=GAME_ID_PROVIDER(appid);
@@ -190,7 +192,7 @@ typedef struct {
     uint8_t size_unknown;/* 1: no size after UI_SIZE_TIMEOUT_MS ("Rozmiar nieznany") */
     uint64_t last_played;    /* UTC, 0 = never/unknown */
     uint8_t cloud_pending;   /* 1: an upload after a session still waits ("Zapis do chmury oczekuje") */
-    uint8_t cloud_off;       /* 1: "Synchronizacja Steam Cloud: Wyłączona" in the game profile */
+    uint8_t cloud_off;       /* 1: no cloud sync for this game (its profile's choice, or "Domyślnie" with Ustawienia's default off) */
     uint8_t unsupported;     /* 1 Epic game managed by its publisher's launcher: "Nieobsługiwane: wymaga launchera wydawcy";
                               * 2 GOG game without a Windows version: "Nieobsługiwane: brak wersji dla Windows" */
     uint8_t eos;             /* installed Epic game: 1 needs Epic Online Services (network), 2 EOS Easy Anti-Cheat, 0 none/unknown */
@@ -314,7 +316,16 @@ typedef struct {
     uint8_t fps_limit;       /* "Limit klatek (domyślny)": UI_FPS_LIMIT_* (default off) */
     uint8_t hud_corner;      /* "Nakładka wydajności: róg": UI_HUD_* (default top left) */
     uint8_t hud_small;       /* 1: "Nakładka wydajności: rozmiar" 1x (default 0 = 2x) */
+    /* ui-perf.bin v2 (1.4.3 UX round; docs/APP_NAVIGATION.md "Ustawienia"): Domyślne ustawienia gier */
+    uint8_t cloud_off;       /* 1: "Zapisy w chmurze" off for every game on its default (default 0 = on; game_profile cloud_off/cloud_on win) */
+    uint8_t switch_keys;     /* "Klawisze po Create + trójkąt": GAME_SWITCH_PRESET_* for games on their default (default 0 = from the profile) */
+    uint8_t cloud_unknown;   /* 1.4.3 review (not in a file): ui-perf.bin exists but could not be read or decoded - cloud_off is 1 then
+                              * (automatic sync paused for games on Domyślnie, "Wstrzymane"), re-read in the background, a choice resolves it */
 } UiPrefs;
+#define UI_SWITCH_KEYS_COUNT 3u   /* GAME_SWITCH_PRESET_PROFILE, ARROWS, WASD */
+/* Cloud saves of a game: its mode (GAME_CLOUD_DEFAULT / OFF / ON, game_profile.h) over Ustawienia's default; 1 = no download before
+ * the launch and no upload after the session (Steam Cloud, Epic, GOG alike; the manual sync of the details stays). */
+static inline int ui_cloud_effective_off(unsigned mode, int default_off) { return mode == 1u ? 1 : mode == 2u ? 0 : default_off != 0; }
 enum { UI_FPS_LIMIT_OFF, UI_FPS_LIMIT_30, UI_FPS_LIMIT_40, UI_FPS_LIMIT_60, UI_FPS_LIMIT_PREF_COUNT };
 enum { UI_HUD_TOP_LEFT, UI_HUD_TOP_RIGHT, UI_HUD_BOTTOM_LEFT, UI_HUD_BOTTOM_RIGHT, UI_HUD_PREF_COUNT };
 
@@ -425,7 +436,8 @@ typedef struct {
     uint16_t desktop_width, desktop_height; /* 0x0 = automatic (1920x1080) */
     uint8_t scaling, view, show_fps, cpu, thread_scheduling, shared_input, fast_clock, env_count;
     char env[UI_ENV_MAX][UI_ENV_BYTES];   /* "NAME=VALUE" */
-    uint8_t cloud_off;       /* "Synchronizacja Steam Cloud": 0 Włączona (default), 1 Wyłączona */
+    uint8_t cloud_off;       /* "Synchronizacja z chmurą": 1 Wyłączona (the game's choice) */
+    uint8_t cloud_on;        /* 1 Włączona (the game's choice); both 0 = Domyślnie (UiPrefs.cloud_off) */
     uint8_t steam_mode;      /* "Emulacja Steam": GAME_STEAM_* (0 automatic) */
     uint8_t steam_detected;  /* automatic would use the steamclient (last check: the game verifies steam_api's signature) */
     uint8_t steam_api;       /* last check: the executable imports steam_api(64) or carries Steamworks/SteamStub (a local game
@@ -663,7 +675,7 @@ typedef struct {
     uint8_t stage;           /* UI_LAUNCH_STAGE_*, 0 none */
     uint64_t stage_done, stage_total; /* bytes of the stage (prefix copy), total 0 = no bar */
     char reason[UI_LAUNCH_REASON];    /* deprecated: FAILED detail in built-in Polish ("niewspierane: SteamStub 2.1 (x86)"), "" none */
-    uint8_t cloud_off;       /* the game's profile turns Steam Cloud off: no download before, no upload after */
+    uint8_t cloud_off;       /* cloud sync off for this game (profile or Ustawienia's default): no download before, no upload after */
     uint8_t cloud_offline;   /* the Cloud step was skipped: no connection (saves not synchronized, upload pending) */
     uint8_t note;            /* UI_LAUNCH_NOTE_*: offline start notes */
     I18nCode reason_code;    /* FAILED: the detail as key + parameters (GameLaunchReport.reason_code), id 0 = none;
@@ -837,6 +849,9 @@ enum { UI_INTENT_NONE, UI_INTENT_TAB, UI_INTENT_FAVORITE, UI_INTENT_DETAIL, UI_I
        UI_INTENT_PREF_FPS_LIMIT,   /* value = UI_FPS_LIMIT_*: "Limit klatek (domyślny)" */
        UI_INTENT_PREF_HUD_CORNER,  /* value = UI_HUD_*: "Nakładka wydajności: róg" */
        UI_INTENT_PREF_HUD_SIZE,    /* value = 1 small (1x) / 0 large (2x) */
+       /* 1.4.3 UX round (ui-perf.bin v2) */
+       UI_INTENT_PREF_CLOUD,       /* value = 1 on / 0 off: "Zapisy w chmurze" (the default of every game) */
+       UI_INTENT_PREF_SWITCH_KEYS, /* value = GAME_SWITCH_PRESET_*: "Klawisze po Create + trójkąt" */
        UI_INTENT_COUNT };
 #define UI_COVER_RESTORE 0xffffffffu
 typedef struct { int kind; uint32_t appid, value; } UiIntent;
@@ -850,7 +865,7 @@ enum { UI_PFIELD_MODE = 1, UI_PFIELD_PRESET, UI_PFIELD_MOUSE, UI_PFIELD_SPEED, U
        UI_PFIELD_INPUT_AUTO, UI_PFIELD_EXECUTABLE, UI_PFIELD_WORKDIR, UI_PFIELD_ARGS_RESET, UI_PFIELD_DESKTOP, UI_PFIELD_SCALING,
        UI_PFIELD_VIEW, UI_PFIELD_BIND = 16,
        UI_PFIELD_FPS = 48, UI_PFIELD_CPU, UI_PFIELD_THREADS, UI_PFIELD_SHARED_INPUT, UI_PFIELD_FAST_CLOCK, UI_PFIELD_ENV_CLEAR,
-       UI_PFIELD_CLOUD /* 0 on, 1 off */, UI_PFIELD_STEAM /* GAME_STEAM_* */, UI_PFIELD_WINE_DEBUG /* GAME_WINE_DEBUG_* */,
+       UI_PFIELD_CLOUD /* GAME_CLOUD_*: 0 default, 1 off, 2 on */, UI_PFIELD_STEAM /* GAME_STEAM_* */, UI_PFIELD_WINE_DEBUG /* GAME_WINE_DEBUG_* */,
        UI_PFIELD_TRIGGER_DEADZONE /* 0..50 */, UI_PFIELD_RUMBLE /* 0..100 */,
        UI_PFIELD_LANGUAGE /* "Język gry": 0 Automatycznie, else a settings index of UiProfileEdit.language_choices */,
        /* runtime .5 (record version 9): percent 0..100, GAME_LIGHT_*, 0/1, GAME_SWITCH_PRESET_* (FPS takes GAME_FPS_* 0..2) */

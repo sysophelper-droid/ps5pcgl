@@ -66,7 +66,9 @@ class DiagnosticsTests(unittest.TestCase):
     def test_navigation_event_contains_only_bounded_view_and_focus(self):
         value=self.invoke()[0];value.update(event='navigation.focus',result=9,error=11)
         self.assertEqual(decode_packet(json.dumps(value).encode())['error'],11)
-        for view,focus in [(32,0),(0,4096),(-1,0),(0,-1)]:
+        value.update(result=33,error=2)   # 1.4.3: NAV_SETTINGS_GROUP (32), NAV_HELP_PAGE (33)
+        self.assertEqual(decode_packet(json.dumps(value).encode())['result'],33)
+        for view,focus in [(64,0),(0,4096),(-1,0),(0,-1)]:
             value.update(result=view,error=focus)
             with self.assertRaises(ValueError):decode_packet(json.dumps(value).encode())
 

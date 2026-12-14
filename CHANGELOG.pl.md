@@ -5,16 +5,20 @@
 ## 1.4.3 (niewydana)
 
 - Ekran Aktualizacje: zainstalowane gry Steam, Epic i GOG z aktualizacją, z rozmiarem pobierania („—”, gdy nieznany), Zaktualizuj zaznaczone / Zaktualizuj wszystkie i Sprawdź teraz; sprawdzanie przy starcie (z ograniczeniem częstotliwości) i na żądanie.
-- Serwer pobierania dla każdego dostawcy w Ustawieniach, z „Automatycznie (najszybszy)” mierzonym krótkimi pobraniami próbnymi i zapasowym serwerem, gdy wybrany zawiedzie.
+- Serwer pobierania dla każdego dostawcy na ekranie Konta (wiersz „Serwery pobierania” pod każdym kontem), z „Automatycznie (najszybszy)” mierzonym krótkimi pobraniami próbnymi i zapasowym serwerem, gdy wybrany zawiedzie.
 - Pamięć rozszerzona M.2 (`/mnt/ext1`) i rozszerzona USB (`/mnt/ext0`) jako miejsce instalacji, przenoszenia, gier lokalnych i ustawień wstępnych. Przeniesienie gry Epic lub GOG nie gubi już jej danych uruchamiania.
 - Instalatory offline: instalatory Inno Setup z folderu `gameinstall/` na USB instalują się jako gry lokalne (USB, pamięć wewnętrzna lub rozszerzona); cele uruchamiania `.bat`/`.cmd` działają dla wszystkich gier lokalnych.
-- Nakładka wydajności dla każdego renderera (DXVK, VKD3D-Proton, Zink/OpenGL, GDI) na kursorze VideoOut: FPS, czas klatki, CPU, GPU, pamięć i temperatury („—”, gdy wartości nie da się odczytać); róg i rozmiar w Ustawieniach. Limit klatek Wyłączony / 30 / 40 (120 Hz) / 60 dla gry i jako domyślny.
+- Nakładka wydajności dla każdego renderera (DXVK, VKD3D-Proton, Zink/OpenGL, GDI) na kursorze VideoOut: FPS, czas klatki, CPU, GPU, pamięć i temperatury („—”, gdy wartości nie da się odczytać); róg i rozmiar w Ustawienia → Domyślne ustawienia gier. Limit klatek Wyłączony / 30 / 40 (120 Hz) / 60 dla gry i jako domyślny.
 - Menu w grze (Options + Create) działa też w grach Direct3D 12, OpenGL i GDI (rysowane na kursorze).
 - Death Stranding: opcjonalna poprawka awarii przy starcie (przestrzeń adresowa zgłaszana w granicach PS5), włączana regułą gry.
 - Gry z Denuvo w postaci nienazwanych sekcji (np. Deathloop) są rozpoznawane i oznaczane jako nieobsługiwane.
 - Profil gry bez nazw Steam dla gier Epic, GOG i lokalnych: „Emulacja Steam” tylko dla gier Steam (i lokalnych kopii gier Steam), „Synchronizacja z chmurą” bez gier lokalnych, a pomoc, listy plików i folderów oraz klawiatura nazywają dostawcę gry. Wiersz „Parametry uruchomienia” dla każdej gry; zapisane parametry działają jak w 1.4.2.
 - Test serwerów pobierania Steam pokazywał 0,00 MB/s dla każdego serwera: mierzył najmniejszy fragment gry. Teraz mierzy największy, a małe odpowiedzi powtarza na tym samym połączeniu.
 - Runtime 0.2.0-ps5pcgl.37, publikowany razem z szablonem prefiksu Windows.
+- Ustawienia w pięciu grupach: Ogólne, Biblioteka i pobieranie, Domyślne ustawienia gier, Runtime, Aplikacja (kanał testowy jest w grupie Aplikacja; akcje runtime'u i aktualizacji to wiersze ich grup). Konta ustawia się tylko na ekranie Konta; „Diagnostyka zapisu” zniknęła z Ustawień.
+- Domyślne zapisy w chmurze: Ustawienia → Domyślne ustawienia gier → „Zapisy w chmurze” (Włączone / Wyłączone) dla Steam Cloud, zapisów Epic i GOG Cloud; w profilu gry „Synchronizacja z chmurą” ma teraz Domyślnie / Włączona / Wyłączona. Gdy synchronizacja jest wyłączona, zapisy nie są pobierane przed grą ani wysyłane po sesji.
+- Ustawienia → Domyślne ustawienia gier → „Klawisze po Create + trójkąt”: klawisze po przełączeniu z pada Xbox dla gier, których profil zostawia „Z profilu”.
+- Kafelek Pomoc na ekranie startowym; Pomoc to lista tematów (sterowanie, konta, instalacja i aktualizacje, gry lokalne, instalatory offline, profil gry, nakładka i limit klatek, runtime, przenoszenie gier, zapisy w chmurze, Reset Windows, problemy z grami).
 
 ## 1.4.2 (2026-12-13)
 

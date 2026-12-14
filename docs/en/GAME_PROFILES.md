@@ -288,7 +288,7 @@ Returns `0` (chosen), `1` (nothing to launch), `-1` (`EINVAL`, e.g. `prefer_arch
 | Library | `favorite`, `last_played` (UTC, 0 = never) |
 | Helper processes | `children` (record v13): 0/1 — `PW_CHILDREN=1` with the capability `child_processes` (2g) |
 | DXVK | `dxvk` (record v14): 0 the default 2.6.2, 3 DXVK 3.1.1 in the prefix with the capability `dxvk3` (2g) |
-| Steam Cloud | `cloud_off` (record v4): 0 = “Cloud sync: On” (default), 1 = “Off” — launch without downloading saves before start and without uploading after the session ([STEAM_CLOUD.md](STEAM_CLOUD.md)) |
+| Cloud (Steam Cloud, Epic, GOG Cloud) | `cloud_off` (record v4) and `cloud_on` (the `<stem>.x.bin` sidecar, flag 8 of byte 29; 1.4.3): “Cloud sync” = Default (both 0: the value of Settings → Game defaults → “Cloud saves”, on by default) / On (`cloud_on` 1) / Off (`cloud_off` 1). Off: launch without downloading saves before start and without uploading after the session ([STEAM_CLOUD.md](STEAM_CLOUD.md)). App 1.4.2 reads a game with `cloud_on` as on (its record has `cloud_off` 0) and skips the sidecar. The manual sync from the game details always works. |
 | Steam emulation | `steam_mode` (record v5): 0 = “Automatic” (Steam client when the game checks the `steam_api.dll` signature — `PE_IMPORT_SIGNATURE_CHECK` + `steam_api` import), 1 = “steam_api library” (replaced by gbe), 2 = “Steam client (steamclient)” ([STEAMWORKS_LAYER.md](STEAMWORKS_LAYER.md) “steamclient mode”) |
 | Game language | `language` (record v8): index into the “Game language” list from Settings (`steamworks_language_choice`), 0 = “Default” (the global setting); the language actually used is chosen by the fallback (see “Game language” below) |
 | Status | `compat` (Unknown/Works/Issues/Unsupported) + `reason` + `compat_note` (Polish), `drm` |
@@ -345,7 +345,7 @@ the same way, no `<stem>.x.bin` file). The 1.4.2 compatibility covers the argume
 started by a `.bat` batch file (1.4.3, `local_batch`) has a target the 1.4.2 reader does not accept (`.exe` paths only; it
 refused the whole record as damaged). So `game_profile_save` writes the record without the `.bat` paths (empty executable
 and detected executable, no `GAME_OVERRIDE_EXECUTABLE` bit) and keeps the `.bat` target in the `<stem>.x.bin` file, version
-3 (flags @29, paths after the header; described at `sidecar_encode`). After "Restore" 1.4.2 reads the profile (the player's
+4 (flags @29, paths after the header; described at `sidecar_encode`). After "Restore" 1.4.2 reads the profile (the player's
 arguments stay) and starts its own default file; once 1.4.2 saves the profile, the `<stem>.x.bin` file no longer matches it
 and 1.4.3 detects the target again. Epic Games and GOG arguments: the field holds 511 bytes, but the whole command line
 with the platform's arguments (account, language, GOG task) may have at most 512 bytes — a longer one stops the launch with

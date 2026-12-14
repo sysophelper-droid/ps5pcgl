@@ -21,7 +21,7 @@ Since 2026-11-02 the app has a **version number** next to the build ID. The firs
 
 ## 2. Where the version shows
 
-- **App:** Settings → the last row “App version” („Wersja aplikacji”): `1.0.0 (build a44672558143)`; information only
+- **App:** Settings → Application → the first row “App version” (up to 1.4.2 the last row of Settings) („Wersja aplikacji”): `1.0.0 (build a44672558143)`; information only
   (✕ and ←/→ do nothing). The footer of the screens still shows the build alone.
 - **`build_info.h`:** `PS5PCGL_VERSION` next to `PS5PCGL_BUILD_ID`; in code through `src/app_version.h` (host tests without a
   build: `0.0.0-dev`, build `host`).
@@ -49,7 +49,7 @@ the ELF file (tools and tests look for it there) and in the console payloads' no
 ## 4. Release channels on GitHub
 
 User decision of 2026-12-13 (since 1.3.0). The app picks an update as described in [APP_UPDATE.md](APP_UPDATE.md): the
-stable channel sees only regular releases, the test channel (Settings → App update → Test channel) also prereleases; the
+stable channel sees only regular releases, the test channel (Settings → Application → Test channel; up to 1.4.2 in the “App update” menu) also prereleases; the
 highest version above the installed one always wins.
 
 | Channel | GitHub release | Number | Example |

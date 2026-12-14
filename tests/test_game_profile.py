@@ -295,7 +295,7 @@ class GameProfileTests(unittest.TestCase):
         newer = bytearray(data)
         struct.pack_into("<I", newer, 8, 16)
         self.assertEqual(self.decode(bytes(newer)), {"rc": -1, "errno": errno.ENOTSUP})
-        self.assertEqual(self.run_harness("invalid"), [-1] * 74 + [0, 0])
+        self.assertEqual(self.run_harness("invalid"), [-1] * 76 + [0, 0])
 
     def test_version_2_record_carries_the_directdraw_choice_and_version_1_still_loads(self):
         # Default DirectDraw: still written as version 1 (older builds keep reading and saving it).
@@ -693,7 +693,7 @@ class GameProfileTests(unittest.TestCase):
         record, side = self.store / "steam-28.bin", self.store / "steam-28.x.bin"
         self.assertEqual(struct.unpack_from("<I", record.read_bytes(), 8)[0], 1)   # what 1.4.1 reads
         data = side.read_bytes()
-        self.assertEqual((len(data), data[:8], struct.unpack_from("<III", data, 8)), (56, b"PS5GPRX\0", (2, 56, 28)))
+        self.assertEqual((len(data), data[:8], struct.unpack_from("<III", data, 8)), (56, b"PS5GPRX\0", (4, 56, 28)))   # 1.4.3: version 4, the only one written
         self.assertEqual(struct.unpack_from("<I", data, 24)[0], struct.unpack_from("<I", record.read_bytes(), 20)[0])
         self.assertEqual((data[28], data[29:32]), (2, b"\0\0\0"))
         st = record.stat()
@@ -738,6 +738,80 @@ class GameProfileTests(unittest.TestCase):
         self.assertTrue(side.exists())
         self.assertEqual(self.run_harness("remove", self.store, 28)["rc"], 0)
         self.assertEqual((record.exists(), side.exists()), (False, False))
+
+    def test_cloud_on_lives_in_the_sidecar_and_the_previous_app_reads_cloud_on(self):
+        """1.4.3 UX round: "Synchronizacja z chmurą" is Domyślnie / Włączona / Wyłączona. Wyłączona stays the record's cloud_off (v4,
+        what 1.4.2 reads); Włączona over Ustawienia's "Zapisy w chmurze: Wyłączone" is cloud_on, byte 29 of the "<stem>.x.bin" sidecar
+        (with or without a frame limit): the record stays version 1 with cloud_off 0, which 1.4.2 reads as on - its only meaning.
+        Domyślnie writes no sidecar and removes one; byte 29 above 1 makes the sidecar foreign (both settings at their defaults)."""
+        self.assertEqual(self.run_harness("save", self.store, 30, 30)["rc"], 0)
+        record, side = self.store / "steam-30.bin", self.store / "steam-30.x.bin"
+        rec = record.read_bytes()
+        self.assertEqual(struct.unpack_from("<I", rec, 8)[0], 1)                      # what 1.4.2 reads (cloud_off 0: on)
+        self.assertEqual(self.decode(rec)["profile"]["cloud_off"], 0)
+        data = side.read_bytes()
+        self.assertEqual((data[28], data[29], data[30:32]), (0, 8, b"\0\0"))         # version 4 flag SIDECAR_CLOUD_ON
+        p = self.run_harness("load", self.store, 30)["profile"]
+        self.assertEqual((p["cloud_on"], p["cloud_off"], p["fps_limit"]), (1, 0, 0))
+        self.assertEqual(self.decode(rec)["profile"]["cloud_on"], 0)                 # an encoded record (presets) does not carry it
+        self.assertEqual(self.run_harness("save", self.store, 31, 31)["rc"], 0)
+        p = self.run_harness("load", self.store, 31)["profile"]
+        self.assertEqual((p["cloud_on"], p["fps_limit"]), (1, 4))
+        b = bytearray(side.read_bytes()); b[29] = 0x18                              # an unknown flag: foreign
+        struct.pack_into("<I", b, 20, zlib.crc32(bytes(b[24:]), zlib.crc32(bytes(b[:20]))) & 0xFFFFFFFF)
+        side.write_bytes(bytes(b))
+        r = self.run_harness("load", self.store, 30)
+        self.assertEqual((r["rc"], r["profile"]["cloud_on"]), (0, 0))
+        self.assertEqual(self.run_harness("save", self.store, 30, 1)["rc"], 0)       # Domyślnie: no sidecar
+        self.assertFalse(side.exists())
+
+    def test_profiles_written_now_load_in_the_v1_4_2_reader(self):
+        """1.4.3 review, rollback ("Przywróć" to 1.4.2): the actual v1.4.2 reader (game_profile.c and its dependencies from the git
+        tag, built here) loads the records this branch writes for every new setting - "Synchronizacja z chmurą: Włączona" alone and
+        with a frame limit (sidecar, record version 1), the frame limit alone and beside a version 15 record, Wyłączona (record
+        version 4) - as valid profiles with the meaning it knows: cloud_off 0 (on, its only default) unless the game chose Off."""
+        tag = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "-q", "--verify", "v1.4.2^{commit}"], capture_output=True, text=True)
+        if tag.returncode:
+            self.skipTest("tag v1.4.2 not in this clone")
+        old = self.dir / "v1.4.2"
+        old.mkdir()
+        archive = subprocess.run(["git", "-C", str(ROOT), "archive", "v1.4.2", "src"], capture_output=True, check=True).stdout
+        subprocess.run(["tar", "-x", "-C", str(old)], input=archive, check=True)
+        reader = self.dir / "reader.c"
+        reader.write_text(r"""
+#include "diagnostics.h"
+#include "game_profile.h"
+#include "private_store.h"
+#include <stdio.h>
+#include <stdlib.h>
+void diag_emit(diag_event event, int result, int error) { (void)event; (void)result; (void)error; }
+int main(int argc, char **argv)
+{
+    PrivateStore s; GameProfile *p = calloc(1, sizeof(*p));
+    if (argc != 3 || !p || game_profile_store_open(&s, argv[1])) return 2;
+    int rc = game_profile_load(&s, (uint32_t)strtoul(argv[2], NULL, 10), p);
+    printf("{\"rc\":%d,\"cloud_off\":%u,\"favorite\":%u,\"mouse_speed\":%u,\"d3dx\":%u}\n", rc, p->cloud_off, p->favorite, p->mouse_speed, p->d3dx);
+    private_store_close(&s); free(p);
+    return 0;
+}
+""")
+        src = old / "src"
+        program = self.dir / "reader-1.4.2"
+        subprocess.run(["/usr/bin/clang", "-std=c11", "-O1", "-g", "-w", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
+                        "-I", str(src), str(reader), *[str(src / n) for n in ("game_profile.c", "i18n.c", "i18n_plural.c", "pe_image.c",
+                                                                               "settings_platform.c", "private_store.c")],
+                        "-o", str(program)], check=True)
+        for variant, cloud_off in ((1, 0), (6, 1), (28, 0), (29, 0), (30, 0), (31, 0)):
+            appid = 500 + variant
+            with self.subTest(variant=variant):
+                self.assertEqual(self.run_harness("save", self.store, appid, variant)["rc"], 0)
+                new = self.run_harness("load", self.store, appid)["profile"]
+                result = subprocess.run([str(program), str(self.store), str(appid)], capture_output=True, text=True, timeout=60,
+                                        env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                got = json.loads(result.stdout)
+                self.assertEqual((got["rc"], got["cloud_off"]), (0, cloud_off))
+                self.assertEqual((got["favorite"], got["mouse_speed"], got["d3dx"]), (new["favorite"], new["mouse_speed"], new["d3dx"]))
 
     def test_frame_limit_sidecar_dies_with_its_record_file_not_only_its_crc(self):
         """Follow-up to runtime .37: after "Przywróć" to 1.4.1, deleting the profile and recreating an identical one gives the
@@ -892,7 +966,7 @@ class GameProfileTests(unittest.TestCase):
                 self.assertEqual((r["set"], r["saved"], r["loaded"], r["same"]), (0, 0, 0, 1), r)
                 self.assertEqual((r["executable"], r["detected"], r["arguments"], bool(r["overrides"] & 1)), (exe, detected, "-x", chosen))
                 record, side = store / "local-9.bin", store / "local-9.x.bin"
-                self.assertEqual(struct.unpack_from("<I", side.read_bytes(), 8)[0], 3)
+                self.assertEqual(struct.unpack_from("<I", side.read_bytes(), 8)[0], 4)
                 old = self.read_142("read", record)
                 self.assertEqual((old["rc"], old["arguments"], old["overrides"] & 1), (0, "-x", 0), old)
                 self.assertEqual((old["executable"], old["detected"]), ("", "" if detected.endswith(".bat") else detected))
@@ -919,6 +993,74 @@ class GameProfileTests(unittest.TestCase):
                 side.write_bytes(bytes(b))
                 r = self.run_harness("load", store, local)
                 self.assertEqual((r["rc"], r["profile"]["executable"], r["profile"]["overrides"] & 1), (0, "", 0), r)
+
+    @staticmethod
+    def resealed_sidecar(data, version, flags):
+        b = bytearray(data); struct.pack_into("<I", b, 8, version); b[29] = flags
+        struct.pack_into("<I", b, 20, zlib.crc32(bytes(b[24:]), zlib.crc32(bytes(b[:20]))) & 0xFFFFFFFF)
+        return bytes(b)
+
+    def test_one_sidecar_format_holds_every_setting_and_reads_every_earlier_1_4_3_sidecar(self):
+        """Integration of the 1.4.3 branches (int143): one sidecar version 4 with every setting - "Limit klatek", cloud "Włączona"
+        (flag 8) and a local game's .bat targets (flags 1/2/4 + paths) - beside a record the tagged v1.4.2 reader still loads.
+        Every sidecar an earlier 1.4.3 build wrote is read: version 2 (frame limit, flags byte 0), version 2 of the first UX build
+        (byte 29 = 1: cloud_on), version 3 of the batch build (batch flags only). Impossible combinations are foreign."""
+        local = (3 << 28) | 9
+        store = self.dir / "combined"
+        r = self.run_harness("batch_save", store, local, "all")
+        self.assertEqual((r["set"], r["saved"], r["loaded"], r["same"]), (0, 0, 0, 1), r)
+        self.assertEqual((r["executable"], r["detected"], r["fps_limit"], r["cloud_on"], r["overrides"] & 1), ("tools/run.bat", "start.bat", 3, 1, 1))
+        record, side = store / "local-9.bin", store / "local-9.x.bin"
+        data = side.read_bytes()
+        paths = struct.pack("<H", 13) + b"tools/run.bat" + struct.pack("<H", 9) + b"start.bat"
+        self.assertEqual((struct.unpack_from("<II", data, 8), data[28], data[29], data[56:]), ((4, len(data)), 3, 1 | 2 | 4 | 8, paths))
+        old = self.read_142("read", record)   # 1.4.2: the record, its own default file, cloud on (its only meaning)
+        self.assertEqual((old["rc"], old["arguments"], old["executable"], old["detected"], old["overrides"] & 1), (0, "-x", "", "", 0), old)
+
+        def load():
+            p = self.run_harness("load", store, local)["profile"]
+            return (p["fps_limit"], p["cloud_on"], p["executable"])
+        full = load()
+        self.assertEqual(full[:3], (3, 1, "tools/run.bat"))
+        # version 3 (the batch build): batch flags and paths, no cloud flag; cloud flag in a version 3 file is foreign
+        side.write_bytes(self.resealed_sidecar(data, 3, 7))
+        self.assertEqual(load()[:3], (3, 0, "tools/run.bat"))
+        side.write_bytes(self.resealed_sidecar(data, 3, 15))
+        self.assertEqual(load()[:3], (0, 0, ""))
+        # version 4 flags without their paths, or a chosen bit without the executable: foreign
+        side.write_bytes(self.resealed_sidecar(data, 4, 8))
+        self.assertEqual(load()[:3], (0, 0, ""))
+        side.write_bytes(self.resealed_sidecar(data, 4, 4 | 2 | 8))
+        self.assertEqual(load()[:3], (0, 0, ""))
+        # version 2: 56 B, byte 29 0 (the frame limit build) or 1 (the first UX build's cloud_on); paths or other bits: foreign
+        self.assertEqual(self.run_harness("save", self.store, 31, 31)["rc"], 0)       # Steam: frame limit 60 + Włączona
+        s31 = self.store / "steam-31.x.bin"
+        v4 = s31.read_bytes()
+        self.assertEqual((len(v4), v4[29]), (56, 8))
+        for version, flags, want in ((2, 1, (4, 1)), (2, 0, (4, 0)), (2, 8, (0, 0)), (2, 2, (0, 0)), (4, 8, (4, 1)), (4, 0, (4, 0)),
+                                     (4, 0x10, (0, 0)), (3, 0, (0, 0)), (5, 8, (0, 0))):
+            with self.subTest(version=version, flags=flags):
+                s31.write_bytes(self.resealed_sidecar(v4, version, flags))
+                p = self.run_harness("load", self.store, 31)["profile"]
+                self.assertEqual((p["fps_limit"], p["cloud_on"]), want)
+        # cloud_on in a sidecar beside a record whose game chose Wyłączona (cloud_off): never both - foreign
+        self.assertEqual(self.run_harness("save", self.store, 32, 6)["rc"], 0)
+        rec = (self.store / "steam-32.bin")
+        b = bytearray(v4); struct.pack_into("<I", b, 16, 32); struct.pack_into("<I", b, 24, struct.unpack_from("<I", rec.read_bytes(), 20)[0])
+        st = rec.stat(); struct.pack_into("<QqII", b, 32, st.st_ino, st.st_mtime_ns // 10**9, st.st_mtime_ns % 10**9, st.st_size)
+        side32 = self.store / "steam-32.x.bin"
+        os.close(os.open(side32, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))   # the store reads only its own 0600 files
+        side32.write_bytes(self.resealed_sidecar(bytes(b), 4, 8))
+        p = self.run_harness("load", self.store, 32)["profile"]
+        self.assertEqual((p["cloud_off"], p["cloud_on"], p["fps_limit"]), (1, 0, 0))
+        b[28] = 2
+        side32.write_bytes(self.resealed_sidecar(bytes(b), 4, 0))
+        p = self.run_harness("load", self.store, 32)["profile"]
+        self.assertEqual((p["cloud_off"], p["cloud_on"], p["fps_limit"]), (1, 0, 2))   # the same binding is valid: the check is real
+        # 1.4.2 resaves the combined profile after a rollback: the sidecar no longer belongs to it, every sidecar setting at its default
+        self.assertEqual(self.read_142("resave", record)["resaved"], 0)
+        side.write_bytes(data)
+        self.assertEqual(load()[:3], (0, 0, ""))
 
     def test_environment_variables_follow_the_runtime_rules(self):
         OK, FORMAT, NAME, FAMILY, RESERVED, VALUE, HUD, DUP = range(8)

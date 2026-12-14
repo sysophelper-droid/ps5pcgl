@@ -52,9 +52,9 @@ przypiętej w kompilacji aplikacji. Runtime działa w obrębie tytułu launchera
 
 ## Aktualizacje aplikacji
 
-Aplikacja sprawdza wydania na GitHubie przy starcie oraz w menu **Ustawienia → Aktualizacja aplikacji**. Możesz tam
+Aplikacja sprawdza wydania na GitHubie przy starcie oraz w grupie **Ustawienia → Aplikacja**. Możesz tam
 zainstalować dostępną aktualizację lub po aktualizacji przywrócić poprzednią wersję aplikacji. Domyślnie dostępne są
-wydania stabilne. Włącz **Kanał testowy** w tym samym menu, aby otrzymywać również wydania wstępne.
+wydania stabilne. Włącz **Kanał testowy** w tej samej grupie, aby otrzymywać również wydania wstępne.
 
 ## Zgodność gier
 

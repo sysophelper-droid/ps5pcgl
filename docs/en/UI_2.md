@@ -154,7 +154,7 @@ Rules:
 Navigation: `nav_grid(count ≤ 20 000, columns 1–16)` — no wrap-around, ↓ from a shorter last row
 leads to the last item; lists wrap; `nav_focus_view` sets the focus of the view under an overlay;
 `list_owner` makes sure the row count of one list does not clip the focus of another. The
-`navigation.focus` diagnostic clamps focus to 4095 (validator: view < 32, focus ≤ 4095), keyboard → 0.
+`navigation.focus` diagnostic clamps focus to 4095 (validator: view < 64 since 1.4.3, focus ≤ 4095), keyboard → 0.
 
 ## 5. Data bridge (`ui_bridge`)
 

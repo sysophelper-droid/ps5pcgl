@@ -37,6 +37,34 @@ settings.app_language.auto = Systemowy ({language})
 settings.app_language.help = Język menu i komunikatów aplikacji. Systemowy: język konsoli PS5 — polski albo angielski (inne języki systemu: angielski).
 # Druga linia opisu (kolor akcentu)
 settings.app_language.extra = Zmiana działa od razu. Nie zmienia języka gier — ten ustawia wiersz Język gier.
+# 1.4.3: Ustawienia → grupy (lista grup, potem ekran grupy; docs/APP_NAVIGATION.md „Ustawienia”)
+settings.groups_subtitle = Wybierz grupę ustawień. Konta ustawiasz na ekranie Konta.
+settings.group.general = Ogólne
+settings.group.library = Biblioteka i pobieranie
+settings.group.games = Domyślne ustawienia gier
+settings.group.runtime = Runtime
+settings.group.app = Aplikacja
+settings.group.general_help = Język aplikacji, dźwięki interfejsu i wygląd: ekran startowy, renderer, zakładka DLC.
+settings.group.library_help = Domyślny nośnik instalacji, instalatory offline, aktualizacje gier, kafelki, synchronizacja bibliotek, okładki i czyszczenie danych.
+settings.group.games_help = Ustawienia każdej gry, której profil zostawia je na wartości domyślnej: język gier, limit klatek, nakładka wydajności, klawisze po Create + trójkąt, zapisy w chmurze.
+settings.group.games_extra = Wybór w profilu gry (“Profil gry”) ma pierwszeństwo przed tymi ustawieniami.
+settings.group.runtime_help = Wersja i stan runtime’u Windows (prospero-win), jego pobranie i pełna naprawa.
+settings.group.app_help = Wersja aplikacji, sprawdzanie i instalacja aktualizacji, przywrócenie poprzedniej wersji i kanał testowy.
+settings.row.game_updates = Aktualizacje gier
+settings.row.switch_keys = Klawisze po Create + trójkąt
+settings.row.cloud = Zapisy w chmurze
+# {value} = klawisze z Ustawień (wartość wiersza „Klawisze przełączania” profilu, gdy gra zostawia „Z profilu”)
+settings.switch_keys_default = Domyślne ({value})
+settings.game_updates_help = Otwiera listę Aktualizacje: gry Steam, Epic Games i GOG z dostępną aktualizacją, sprawdzanie i aktualizacja zaznaczonych.
+settings.offline_help = Instalatory offline GOG z folderu gameinstall na dysku USB: lista znalezionych plików i instalacja na wybrany nośnik.
+settings.switch_keys_help = Create + trójkąt (ok. 1 s) przełącza w grze tryb sterowania: pad Xbox, mieszane, klawiatura. Ten wiersz wybiera klawisze po przełączeniu z pada Xbox: Z profilu (preset profilu, bez presetu Strzałki), Strzałki albo WASD + mysz.
+settings.defaults_extra = Dotyczy gier, których profil zostawia wartość domyślną; obowiązuje od następnego uruchomienia gry.
+settings.cloud_help_on = Włączone: przed uruchomieniem gry zapisy są pobierane z chmury (Steam Cloud, Epic, GOG Cloud), a po sesji wysyłane z powrotem.
+settings.cloud_help_off = Wyłączone: zapisy nie są pobierane z chmury przed grą ani wysyłane po sesji (Steam Cloud, Epic, GOG Cloud) — zostają tylko na konsoli. Chroni zapisy w chmurze przed błędami.
+settings.cloud_extra = Gry z “Domyślnie” w profilu stosują to ustawienie; Włączona lub Wyłączona w profilu gry ma pierwszeństwo. Ręczna synchronizacja nadal działa.
+# 1.4.3 (przegląd): ui-perf.bin istnieje, ale nie da się go odczytać — wartość wiersza i opis; synchronizacja gier na „Domyślnie” wstrzymana
+settings.cloud_paused = Wstrzymane (błąd odczytu)
+settings.cloud_help_unknown = Nie udało się odczytać tego ustawienia. Automatyczna synchronizacja gier z “Domyślnie” w profilu jest wstrzymana, a aplikacja próbuje odczytać je ponownie. Wybierz wartość, żeby zapisać ją od nowa.
 
 # === renderer + lan + console ===
 # UI 1.0 (src/renderer.c): zapasowe ekrany, gdy UI 2.0 nie wystartuje; tylko wbudowane pl/en (język zewnętrzny > en)
@@ -480,6 +508,8 @@ nav.view.epic = Konto Epic Games
 nav.view.accounts = Konta
 nav.view.meta = Dane gry
 nav.view.gog = Konto GOG
+nav.view.settings_group = Grupa ustawień
+nav.view.help_page = Temat pomocy
 
 # ---------- icon: nazwy przycisków DualSense (jak na PS5) i platform ----------
 icon.cross = Krzyżyk
@@ -591,6 +621,8 @@ notice.data_empty = Nie znaleziono danych odinstalowanych gier
 notice.windows_reset = Windows gry zostanie odtworzony przy następnym uruchomieniu
 notice.windows_reset_none = Ta gra nie ma jeszcze prefiksu Windows — nie ma czego resetować
 notice.windows_reset_failed = Nie udało się zresetować Windows gry
+# 1.4.3 (przegląd): ui-perf.bin uszkodzony lub nieczytelny
+notice.cloud_prefs_unreadable = Nie udało się odczytać ustawienia “Zapisy w chmurze” — synchronizacja gier na “Domyślnie” wstrzymana
 # L2 (docs/STEAM_INSTALL_L2.md): włączenie/wyłączenie DLC czeka w kolejce jako aktualizacja; zmiana „Ścieżka Steam”
 notice.dlc_queued = Zmiana DLC czeka w kolejce pobierania
 notice.steam_path = Ścieżka gry zmieni się przy następnym uruchomieniu
@@ -758,6 +790,7 @@ start.tile.library = Biblioteka
 start.tile.downloads = Pobieranie
 start.tile.accounts = Konta
 start.tile.settings = Ustawienia
+start.tile.help = Pomoc
 # Nagłówek karuzeli
 start.carousel.recent = Ostatnio grane
 start.carousel.installed = Zainstalowane
@@ -797,7 +830,8 @@ start.sub.queued[few] = {number} zadania w kolejce
 @max = 63
 start.sub.queued[many] = {number} zadań w kolejce
 @max = 63
-start.sub.settings = Ekran startowy, zapis
+start.sub.settings = Ogólne, gry, runtime
+start.sub.help = Tematy i skróty
 
 # ---------- library: biblioteka (siatka okładek) ----------
 # Nagłówek biblioteki podczas wyszukiwania; {query} = wpisany tekst
@@ -1050,7 +1084,7 @@ confirm.tile.button = Usuń kafelek
 confirm.tile.body = Kafelek zniknie z ekranu głównego PS5 i nie zostanie utworzony ponownie automatycznie. Gra zostaje w bibliotece.
 confirm.windows_reset.title = Zresetować Windows gry?
 confirm.windows_reset.button = Resetuj Windows
-confirm.windows_reset.body = Nowy prefiks Wine przy następnym uruchomieniu. Zostają zapisy (AppData, Dokumenty, Zapisane gry), Program Files, pliki gry i ustawienia.
+confirm.windows_reset.body = Nowy prefiks Wine przy następnym uruchomieniu. Zostają: AppData, Dokumenty i Zapisane gry (każdy użytkownik), Program Files i ProgramData (scalone), pliki gry i ustawienia. Rejestr i reszta prefiksu znikają — zapisy trzymane gdzie indziej skopiuj przed resetem.
 confirm.preset_delete.title = Usunąć preset?
 confirm.preset_delete.button = Usuń preset
 confirm.preset_delete.body = Gry, które go używają, zachowają obecne ustawienia, ale przestaną się z nim zmieniać.
@@ -1181,7 +1215,6 @@ shell.item.set_start = Ekran startowy
 shell.item.set_target = Domyślny nośnik
 shell.item.set_renderer = Renderer
 shell.item.set_tiles = Kafelek gry po instalacji
-shell.item.set_storage = Diagnostyka zapisu
 shell.item.set_language = Język gier
 shell.item.cover = Okładka…
 shell.item.sgdb_key = Klucz SteamGridDB
@@ -1440,6 +1473,9 @@ shell.gp.graphics_2d = Tylko 2D (DirectDraw)
 shell.gp.ddraw_game = Z gry
 shell.gp.cloud_off = Wyłączona
 shell.gp.cloud_on = Włączona
+# {value} = Włączona / Wyłączona z Ustawień („Zapisy w chmurze”)
+shell.gp.cloud_default = Domyślnie ({value})
+shell.gp.cloud_default_note = Domyślnie: ta gra stosuje wartość z “Ustawienia > Domyślne ustawienia gier > Zapisy w chmurze”.
 shell.gp.steam_client = Klient Steam (steamclient)
 shell.gp.steam_api = Biblioteka steam_api
 shell.gp.steam_client_lower = klient Steam
@@ -2375,6 +2411,94 @@ sys.help.in_game_text = Krótko: menu w grze (gry DXVK, runtime .19). Przytrzyma
 sys.help.control_mode = Sterowanie
 sys.help.control_mode_text = Przytrzymaj razem ok. 1 s: pad Xbox, mieszane, klawiatura (nie w trybie DualSense).
 
+# ---------- helpdoc: Pomoc — tematy (1.4.3; src/app_shell.c help_topics) ----------
+# 1.4.3: Pomoc → lista tematów, potem strona tematu (akapity przewijane w górę/w dół, w lewo/w prawo inny temat)
+helpdoc.subtitle = Wybierz temat. W temacie: w lewo i w prawo — inny temat.
+# {page} / {total} = numer tematu i liczba tematów
+helpdoc.page = Temat {page} z {total}
+helpdoc.hint_topic = Temat
+helpdoc.hint_scroll = Przewiń
+helpdoc.controls.title = Sterowanie padem
+# Pomoc w aplikacji (kafelek Pomoc, Pomoc w menu Opcje): helpdoc.<temat>.title i akapity .p1…pN.
+# ---------- accounts ----------
+helpdoc.accounts.title = Konta i logowanie
+helpdoc.accounts.p1 = Aplikacja działa z jednym dowolnym kontem (Steam, Epic Games albo GOG), z kilkoma naraz albo bez konta — wtedy z grami lokalnymi. Konta ustawiasz tylko na ekranie “Konta” (kafelek na ekranie głównym). Każda platforma loguje się osobno, a jej gry dołączają do biblioteki z logo platformy.
+helpdoc.accounts.p2 = Steam: “Konta > Konto Steam > Rozpocznij logowanie”. Otwórz Steam Guard w oficjalnej aplikacji Steam na telefonie, zeskanuj kod z telewizora, sprawdź nazwę PS5 PC Game Launcher i zatwierdź. Kod jest ważny przez czas widoczny na ekranie; po wygaśnięciu rozpocznij nową próbę.
+helpdoc.accounts.p3 = Epic Games: “Konta > Konto Epic Games > Zaloguj kodem QR”. Zeskanuj kod albo otwórz epicgames.com/activate, sprawdź, czy strona pokazuje kod z telewizora, i zatwierdź (napis o Fortnite jest normalny). Zapasowo: “Zaloguj kodem autoryzacyjnym…” — skopiuj 32 znaki z pola authorizationCode i przepisz je w “Wpisz kod…”.
+helpdoc.accounts.p4 = GOG: “Konta > Konto GOG > Zaloguj przez telefon”. Ekran pokazuje dwa kody: “Strona konsoli” i “Logowanie GOG”. Zeskanuj “Strona konsoli”, wybierz “Zaloguj w GOG”, zaloguj się, skopiuj adres z paska przeglądarki, wklej go na stronie konsoli i wybierz “Wyślij do konsoli”. Strona działa kilka minut, tylko w sieci domowej.
+helpdoc.accounts.p5 = W sieci publicznej użyj “Zaloguj kodem…”: zeskanuj kod, zaloguj się w GOG, skopiuj z paska adresu wartość po “code=” (albo cały adres) i przepisz ją w “Wpisz kod…”. Kod ma ok. 128 znaków i działa tylko kilka minut. Sesje Epic i GOG są zaszyfrowane tylko na tej konsoli.
+helpdoc.accounts.p6 = Pod każdym kontem jest wiersz “Serwery pobierania”: “Automatycznie (najszybszy)” mierzy prędkość i sam wybiera serwer, możesz też wskazać konkretny. “Testuj serwery” pokazuje prędkość każdego w MB/s (wymaga zalogowania do tej platformy). Wylogowanie z konta usuwa jego sesję i dane z PS5.
+# ---------- install ----------
+helpdoc.install.title = Instalowanie gier i aktualizacje
+helpdoc.install.p1 = W szczegółach gry wybierz “Zainstaluj…”. Okno “Zainstaluj grę” pokazuje nośniki z wolnym miejscem oraz wymagane miejsce (rozmiar gry + 64 MB zapasu); nośnik domyślny ma dopisek “domyślny”. Dysk USB musi mieć system plików exFAT. Gra trafia do folderu ps5pcgamelauncher/games na wybranym nośniku.
+helpdoc.install.p2 = Nośnik proponowany przy instalacji ustawisz w “Ustawienia > Biblioteka i pobieranie > Domyślny nośnik”. Na pamięci wewnętrznej aplikacja zawsze zostawia 60 GiB wolnego miejsca, bo przy mniejszym zapasie konsola odmawia zapisu.
+helpdoc.install.p3 = Postęp widać na ekranie “Pobieranie” (kafelek na ekranie głównym): etap, ilość danych, prędkość i pozostały czas. W szczegółach gry w trakcie pobierania są “Wstrzymaj pobieranie”, “Wznów pobieranie” i “Anuluj pobieranie”. Wznowienie pobiera tylko brakujące fragmenty.
+helpdoc.install.p4 = Aktualizacje: “Pobieranie > Aktualizacje” albo “Ustawienia > Biblioteka i pobieranie > Aktualizacje gier”. Lista pokazuje gry Steam, Epic Games i GOG z aktualizacją, dane do pobrania i zmianę rozmiaru na dysku (“—” = brak oszacowania). Zaznacz gry Krzyżykiem i wybierz “Zaktualizuj zaznaczone” albo “Zaktualizuj wszystkie”.
+helpdoc.install.p5 = Aplikacja sprawdza aktualizacje w tle po połączeniu konta, najwyżej raz na sześć godzin. “Sprawdź teraz” sprawdza od razu, “Anuluj sprawdzanie” przerywa. Jedną grę zaktualizujesz też w jej szczegółach: “Zarządzaj… > Aktualizuj”. Wolne pobieranie? Zmień serwer w “Konta > Serwery pobierania”.
+# ---------- local ----------
+helpdoc.local.title = Gry lokalne
+helpdoc.local.p1 = Gry Windows skopiowane samodzielnie pojawiają się w zakładce “Lokalne” biblioteki — bez konta, pobierania i chmury. Na dysku USB exFAT utwórz w katalogu głównym folder Games i umieść każdą grę w osobnym podfolderze, np. Games/Moja gra. Wielkość liter w nazwie Games nie ma znaczenia.
+helpdoc.local.p2 = Na pamięci wewnętrznej gry lokalne leżą w /data/ps5pcgamelauncher/local/Moja gra (np. skopiowane przez FTP). Folder Games jest też szukany na pamięci rozszerzonej i dysku M.2. Gra z USB działa w miejscu, bez kopiowania. Lista odświeża się przy starcie aplikacji oraz po podłączeniu lub odłączeniu dysku.
+helpdoc.local.p3 = Nazwa gry to nazwa folderu. Plik .exe aplikacja wybiera sama (do sześciu poziomów w głąb): pomija narzędzia i programy zabezpieczeń, unika launcherów, woli pliki *-Shipping.exe, nazwy podobne do folderu, większe i 64-bitowe. Gdy nic nie pasuje, szczegóły pokazują “Nie znaleziono programu gry — wybierz plik w profilu gry.”.
+helpdoc.local.p4 = Plik wskażesz też sam: “Profil gry > Plik uruchomieniowy”. Można tam wybrać skrypt .bat lub .cmd, a gdy w folderze nie ma programu EXE, aplikacja użyje jedynego skryptu. Rozpoznawane są proste polecenia: cd, start, uruchomienie EXE z argumentami, @echo off, rem i ::. Program musi leżeć w folderze gry.
+helpdoc.local.p5 = Okładka: plik cover.jpg, cover.jpeg lub cover.png (do 2 MiB) w folderze gry. Plik steam_appid.txt z numerem AppID daje nazwę i grafiki ze sklepu Steam; bez niego aplikacja próbuje dopasować grę po nazwie folderu. “Zarządzaj…” gry lokalnej ma “Wyszukaj dane gry…”, “Zmień nazwę…” i “Usuń dopasowanie”.
+helpdoc.local.p6 = “Zarządzaj… > Usuń grę…” usuwa folder gry z nośnika. “Usuń grę” zostawia zapisy i ustawienia na konsoli, “Usuń grę i dane” usuwa też zapisy, ustawienia gry i jej prefiks Wine.
+# ---------- offline ----------
+helpdoc.offline.title = Instalatory offline
+helpdoc.offline.p1 = Aplikacja instaluje gry z instalatorów offline GOG (Inno Setup) bez komputera. Na dysku USB exFAT utwórz w katalogu głównym folder gameinstall i skopiuj do niego plik setup_*.exe razem ze wszystkimi częściami setup_*-N.bin. Zestaw może też leżeć w podfolderze gameinstall/Moja gra; części muszą leżeć obok pliku EXE.
+helpdoc.offline.p2 = Otwórz “Instalatory offline” z menu Opcje biblioteki albo z “Ustawienia > Biblioteka i pobieranie > Instalatory offline”. Lista pokazuje nazwę i wersję gry; “Skanuj USB ponownie” szuka od nowa. Wybierz instalator i nośnik docelowy — aplikacja sprawdzi, czy dane się zmieszczą.
+helpdoc.offline.p3 = Postęp jest na ekranie “Pobieranie”; zadanie można wstrzymać lub anulować, ale wznowienie zaczyna rozpakowywanie od początku. Gotowa gra trafia do zakładki “Lokalne”, a jej pliki do folderu o nazwie instalatora w ps5pcgamelauncher/games na wybranym nośniku. Gdy taki folder już istnieje, instalacja zgłosi konflikt.
+helpdoc.offline.p4 = Obsługiwane: Inno Setup 5.2–5.6 i 6.0–6.7 (także Unicode), dane bez kompresji, zlib, LZMA1 i LZMA2, instalatory wieloczęściowe. Nieobsługiwane: instalatory szyfrowane, kompresja bzip2 i pakiety z częściami RAR — te wymagają instalacji na PC. Nie każde wydanie GOG sprawdzono na konsoli.
+helpdoc.offline.p5 = Aplikacja tylko rozpakowuje pliki gry: nie uruchamia kodu instalatora, jego skryptów ani instalatorów dodatków (np. bibliotek redystrybucyjnych). Gdy gra ma plik goggame-*.info, start używa zapisanych w nim ustawień: pliku, katalogu roboczego i argumentów.
+# ---------- profiles ----------
+helpdoc.profiles.title = Profil gry i opcje runtime
+helpdoc.profiles.p1 = Każda gra ma własny profil: szczegóły gry > “Profil gry”. Wiersze to m.in. “Plik uruchomieniowy”, “Parametry uruchomienia”, “Katalog roboczy”, “Grafika”, “Sterowanie”, “Opcje runtime”, “Synchronizacja z chmurą” (bez gier lokalnych), “Emulacja Steam” (gry Steam i lokalne gry Steamworks), “Język gry” i “Moje presety”. Zmiany zapisują się po wyjściu z profilu.
+helpdoc.profiles.p2 = “Grafika”: Automatycznie dobiera tryb do bibliotek gry. Gdy obraz jest zły, spróbuj innego: DXVK (Direct3D 8–11), VKD3D (Direct3D 12), OpenGL, GDI, “WineD3D na Vulkanie” albo “Tylko 2D (DirectDraw)”. “Sterowanie” ustawia tryb (pad Xbox, DualSense, klawiatura i mysz, mieszany), gotowe układy i przypisania przycisków.
+helpdoc.profiles.p3 = “Opcje runtime”: “Rozdzielczość pulpitu”, “Skalowanie”, “Widok”, “Nakładka wydajności”, “Limit klatek”, “Wyjście 120 Hz”, “Procesor gier 32-bitowych”, wersja DXVK, “Ochrona pamięci”, “Log diagnostyczny Wine” i zmienne środowiska dla zaawansowanych. Część opcji wymaga nowszego runtime'u.
+helpdoc.profiles.p4 = “Język gry”: Automatycznie bierze “Język gier” z “Ustawienia > Domyślne ustawienia gier”, a bez wyboru język konsoli; gdy gra go nie ma — angielski. “Emulacja Steam” wybiera klienta Steam albo podmianę biblioteki steam_api. “Synchronizacja z chmurą” opisuje temat “Zapisy w chmurze”.
+helpdoc.profiles.p5 = “Moje presety”: “Zapisz jako mój preset…” zapisuje ustawienia gry pod nazwą, “Użyj dla tej gry” je wczytuje. Gra z presetem zmienia się razem z nim, a własna zmiana ustawienia ją odłącza. “Eksportuj ustawienia gry…” i “Importuj z pliku…” używają plików .ps5pcgl. Preset nie obejmuje pliku startowego, parametrów ani katalogu.
+# ---------- perf ----------
+helpdoc.perf.title = Nakładka wydajności i limit klatek
+helpdoc.perf.p1 = Nakładka pokazuje FPS, czas klatki, obciążenie CPU i GPU, pamięć gry i temperatury. Włączasz ją dla gry: “Profil gry > Opcje runtime > Nakładka wydajności”: “Wyłączona”, “Włączona (każde API)” albo “Rozszerzona”. Wartość, której PS5 nie podaje, ma kreskę “—”.
+helpdoc.perf.p2 = “Włączona” działa z każdym API (DXVK, VKD3D, OpenGL, GDI) i nie obciąża gry, bo wyświetlacz nakłada ją na obraz. “Rozszerzona” to licznik DXVK dla gier Direct3D 8–11; gry z innym API dostają wtedy zwykłą nakładkę.
+helpdoc.perf.p3 = “Limit klatek” w tych samych Opcjach runtime: Domyślny, Bez limitu, 30, 40 albo 60 kl./s. Mniej klatek to mniej grzania i równiejszy obraz. 40 kl./s działa tylko przy włączonym “Wyjście 120 Hz” tej gry — bez niego gra działa bez limitu.
+helpdoc.perf.p4 = Wartość Domyślny bierze limit z “Ustawienia > Domyślne ustawienia gier > Limit klatek (domyślny)”. Tam są też “Nakładka wydajności: róg” (jeden z czterech rogów obrazu) i “Nakładka wydajności: rozmiar” (Duży 128 px, czytelny na telewizorze, albo Mały 64 px).
+helpdoc.perf.p5 = Nakładka i limit klatek wymagają runtime'u 0.2.0-ps5pcgl.37 lub nowszego; starszy runtime nie używa tych ustawień. Wersję runtime'u sprawdzisz w “Ustawienia > Runtime”.
+# ---------- runtime ----------
+helpdoc.runtime.title = Runtime: pobieranie i naprawa
+helpdoc.runtime.p1 = Runtime to środowisko Wine, w którym działają gry. Aplikacja pobiera go sama z wydania na GitHubie i sprawdza sumą SHA-256. Okno pobierania podaje rozmiar do pobrania i miejsce zajęte na dysku konsoli.
+helpdoc.runtime.p2 = “Ustawienia > Runtime” pokazuje stan i wersję. “Pobierz runtime” jest dostępne, gdy runtime'u brak albo jest uszkodzony. “Napraw (pełne sprawdzenie)” sprawdza sumę każdego pliku (kilka minut) i pobiera runtime ponownie tylko wtedy, gdy coś się nie zgadza. W trakcie pracy jest “Przerwij pobieranie”.
+helpdoc.runtime.p3 = Gdy wybierzesz “Graj”, a runtime'u brakuje, aplikacja zapyta “Pobrać runtime?”. Gdy start gry nie powiódł się przez brakujący lub uszkodzony runtime, ekran uruchamiania ma wiersz “Pobierz runtime”. Przerwane pobieranie można wznowić.
+helpdoc.runtime.p4 = Po instalacji uruchom aplikację ponownie: “Uruchom ponownie teraz” w “Ustawienia > Runtime”. Dopiero wtedy gry używają nowego runtime'u. Stan “Inna kompilacja” oznacza inną kompilację tej wersji na konsoli — naprawa zastąpi ją wersją z wydania.
+# ---------- move ----------
+helpdoc.move.title = Przenoszenie gier między nośnikami
+helpdoc.move.p1 = Grę Steam, Epic Games lub GOG przeniesiesz w jej szczegółach: “Zarządzaj… > Przenieś…”. Okno “Przenieś grę” pokazuje nośniki z wolnym miejscem i “Obecne miejsce gry”. Postęp jest na ekranie “Pobieranie”. Wiersz jest dostępny, gdy jest więcej niż jeden nośnik.
+helpdoc.move.p2 = Nośniki: pamięć wewnętrzna, dyski USB exFAT (FAT32 nie, bo ma limit 4 GB na plik), pamięć rozszerzona sformatowana przez konsolę i dysk SSD M.2. Na pamięci wewnętrznej aplikacja zostawia 60 GiB zapasu, na pamięci rozszerzonej i M.2 16 GiB. Formatowanie zostaje po stronie konsoli.
+helpdoc.move.p3 = Gry lokalne: “Zarządzaj… > Kopiuj na konsolę” kopiuje grę z dysku do pamięci wewnętrznej, a “Przenieś…” przenosi ją na konsolę albo inny dysk (folder Games powstanie sam). Każdy plik jest sprawdzany po zapisie. Gdy na celu jest już folder o tej nazwie, aplikacja niczego nie nadpisuje.
+helpdoc.move.p4 = Przeniesiona gra zachowuje profil, ulubione, czas gry i zapisy — zapisy i prefiks Wine leżą zawsze na pamięci wewnętrznej, niezależnie od nośnika gry. Kopia gry lokalnej jest w bibliotece osobną grą z własnym profilem. Wstrzymanie lub anulowanie kopiowania gry lokalnej zaczyna je od nowa.
+# ---------- cloud ----------
+helpdoc.cloud.title = Zapisy w chmurze
+helpdoc.cloud.p1 = Aplikacja synchronizuje zapisy ze Steam Cloud, chmurą Epic i chmurą GOG: przed uruchomieniem gry pobiera nowsze zapisy, a po sesji wysyła zmienione. Potrzebne jest zalogowane konto danej platformy. Gry lokalne nie mają chmury.
+helpdoc.cloud.p2 = Dla wszystkich gier: “Ustawienia > Domyślne ustawienia gier > Zapisy w chmurze” (włączone lub wyłączone). Dla jednej gry: “Profil gry > Synchronizacja z chmurą”: “Domyślnie” (jak w Ustawieniach), “Włączona” albo “Wyłączona”. Wybór “Włączona” lub “Wyłączona” w profilu gry wygrywa z ustawieniem globalnym.
+helpdoc.cloud.p3 = Gdy synchronizacja jest wyłączona, start gry nie pobiera zapisów, a po sesji nic nie jest wysyłane — zapisy zostają tylko na konsoli. Ręczna synchronizacja ze szczegółów gry działa dalej: wiersz “Steam Cloud”, “Chmura Epic” lub “Chmura GOG” (widoczny przy zainstalowanej grze). Gdy ustawienia “Zapisy w chmurze” nie da się odczytać, synchronizacja gier na “Domyślnie” jest wstrzymana (“Wstrzymane” w Ustawieniach), aż wybierzesz wartość.
+helpdoc.cloud.p4 = Gdy zapisy zmieniły się i na konsoli, i w chmurze, aplikacja pyta, które zachować: “Zachowaj zapisy z PS5” (wysyła je do chmury) albo “Pobierz zapisy z chmury”. “Nie synchronizuj teraz” odkłada decyzję. Zastępowane pliki trafiają najpierw do kopii zapasowej na konsoli.
+helpdoc.cloud.p5 = Brak sieci nie blokuje startu gry: synchronizacja jest pomijana, a wysłanie po sesji czeka i ponawia się później (szczegóły gry pokazują “Zapis oczekuje”). Gdy synchronizacja przed startem się nie uda, ekran uruchamiania ma “Uruchom bez synchronizacji”.
+# ---------- reset ----------
+helpdoc.reset.title = Resetuj Windows
+helpdoc.reset.p1 = Każda gra ma własny prefiks Wine, czyli własne środowisko Windows. Z czasem może się zepsuć: zła biblioteka DLL, uszkodzony rejestr, resztki instalatorów. “Resetuj Windows…” tworzy nowy prefiks i przenosi do niego tylko wymienione niżej foldery.
+helpdoc.reset.p2 = W szczegółach gry wybierz “Zarządzaj… > Resetuj Windows…”, potem “Resetuj Windows”. Działa dla gier Steam, Epic Games, GOG i lokalnych. Nowy prefiks powstaje przy następnym uruchomieniu gry. Gra jeszcze nieuruchamiana nie ma prefiksu, więc nie ma czego resetować.
+helpdoc.reset.p3 = Zostają w całości: foldery AppData, Dokumenty i Zapisane gry każdego użytkownika prefiksu — tam większość gier trzyma zapisy i ustawienia. Program Files, Program Files (x86) i ProgramData są scalane: przechodzi to, czego nowy prefiks nie ma, a pliki Wine z nowego prefiksu wygrywają. Poza prefiksem nic się nie zmienia: pliki gry, profil gry, ustawienia aplikacji i stan synchronizacji z chmurą.
+helpdoc.reset.p4 = Znikają: rejestr Windows (razem z postępami i ustawieniami, które niektóre gry w nim trzymają), folder windows prefiksu i wszystkie pozostałe foldery prefiksu, np. Pulpit, Pobrane albo inne foldery w drive_c. Programy z instalatorów gry wracają jako pliki, ale bez wpisów w rejestrze. Przy pierwszym starcie po resecie na pamięci wewnętrznej potrzebne jest miejsce na stary i nowy prefiks.
+helpdoc.reset.p5 = Gra, która trzyma zapisy w rejestrze albo w innym folderze prefiksu, straci je przy resecie — przed resetem zrób ich kopię (np. przez FTP z prefiksu gry w /data/prospero-win/prefixes). Gdy przeniesienie zachowanych folderów się nie uda, gra nie startuje z pustym prefiksem, a dane czekają na następną próbę.
+# ---------- trouble ----------
+helpdoc.trouble.title = Gdy gra nie działa
+helpdoc.trouble.p1 = Gdy gra się nie uruchomi, ekran uruchamiania pokazuje etap i przyczynę, np. “Pliki gry są niekompletne. Użyj opcji Sprawdź pliki.” albo “Nośnik z grą jest niedostępny.”. Do wyboru są “Spróbuj ponownie” i “Zamknij”, a zależnie od błędu także “Uruchom bez synchronizacji” lub “Pobierz runtime”.
+helpdoc.trouble.p2 = Po powrocie z gry szczegóły pokazują pod “Ostatnio grane” wiersz “Ostatnia sesja: …” z prawdopodobną przyczyną, np. brak biblioteki DLL, awaria w module, koniec bez obrazu albo zamknięcie przez ochronę pamięci. Sesja bez problemów usuwa ten wiersz.
+helpdoc.trouble.p3 = Co sprawdzić: “Zarządzaj… > Sprawdź pliki” (gry Steam, Epic Games i GOG), w “Profil gry” inną “Grafikę” (np. OpenGL albo “WineD3D na Vulkanie” zamiast DXVK), w “Opcjach runtime” inną wersję DXVK albo “Procesor gier 32-bitowych”: Translator. Potem “Zarządzaj… > Resetuj Windows…”.
+helpdoc.trouble.p4 = Gdy żadna gra nie startuje, użyj “Ustawienia > Runtime > Napraw (pełne sprawdzenie)”. Pamiętaj, że nie każda gra PC działa na PS5 — kopiowanie ustawień z innej, działającej gry ułatwiają “Moje presety”.
+helpdoc.trouble.p5 = Logi: “Profil gry > Opcje runtime > Log diagnostyczny Wine” (Podstawowy albo Szczegółowy) zapisuje więcej informacji. Logi runtime'u leżą na konsoli w /data/prospero-win/logs/session-N.log (kilka ostatnich sesji); odczytasz je menedżerem plików albo przez FTP.
+helpdoc.trouble.p6 = Zgłaszając problem, podaj wersję aplikacji i identyfikator buildu z “Ustawienia > Aplikacja > Wersja aplikacji”, wersję runtime'u z “Ustawienia > Runtime” oraz treść wiersza “Ostatnia sesja”.
+
 # ---------- exit / logout: okna Zakończenie i Wylogowanie ----------
 sys.exit.title = Zakończyć aplikację?
 sys.exit.body = Wrócisz do menu PS5. Trwające pobieranie zostanie wstrzymane i wznowi się po ponownym uruchomieniu aplikacji.
@@ -2638,6 +2762,7 @@ sys.accounts.sub = Zaloguj się do Steam, Epic Games albo obu. Bez konta: gry z 
 sys.accounts.info1 = Każda platforma loguje się osobno.
 sys.accounts.info2 = Biblioteka łączy gry zalogowanych kont.
 sys.accounts.info3 = Wylogowanie jednego konta nie usuwa danych drugiego.
+accounts.cdn_info = Pod każdym kontem: serwery pobierania tej platformy.
 
 # ---------- common (ten plik): brak danych ----------
 sys.common.no_data = Brak danych
@@ -2723,32 +2848,6 @@ sys.network.button.pair = Paruj z Maciem
 sys.network.button.unpair = Cofnij parowanie
 sys.network.button.no_rights = Test bez uprawnień
 
-# ---------- storage: ekran Diagnostyka zapisu ----------
-sys.storage.title = Diagnostyka zapisu
-# {path} = katalog danych (bufor 128 B)
-@max = 60
-sys.storage.data_root = Katalog danych: {path}
-sys.storage.unknown = nieznany
-sys.storage.tile.connection = Połączenie
-sys.storage.state.default = Brak zapisanych ustawień. Używam domyślnych.
-sys.storage.state.loaded = Wczytano ustawienia z dysku.
-sys.storage.state.recovered = Odzyskano poprzednią poprawną wersję.
-sys.storage.state.saved = Ustawienia zapisane i sprawdzone.
-sys.storage.state.interrupted = Przerwano przed zatwierdzeniem. Poprzedni zapis zachowany.
-sys.storage.state.error = Błąd danych. Sprawdź kod poniżej.
-sys.storage.state.loading = Odczytywanie katalogu danych…
-sys.storage.busy = Trwa operacja na dysku…
-# {free} MiB, {dir_mode}/{file_mode} = uprawnienia ósemkowo, {version}, {code}, {stage}, {start} = ekran startowy (bufor 200 B)
-@max = 150
-sys.storage.details = Wolne: {free} MiB · katalog {dir_mode} · plik {file_mode} · wersja {version} · kod {code} · etap {stage} · zapisany start: {start}
-# {screen} = ekran startowy (przycisk; bufor 64 B)
-@max = 40
-sys.storage.start = Start: {screen}
-sys.storage.button.save = Zapisz ustawienia
-sys.storage.button.interrupt = Przerwij zapis (test)
-sys.storage.button.load = Wczytaj ustawienia
-sys.storage.footer = Krzyżyk zmienia start albo wykonuje akcję. Zmiana startu wymaga zapisania.
-
 # ---------- settings: Ustawienia (opisy wierszy w panelu po prawej, do 5 linii; drugi opis do 4 linii) ----------
 sys.settings.subtitle = Zmiany zapisują się od razu.
 sys.settings.state.default = Brak zapisanego wyboru — używam ustawień domyślnych.
@@ -2772,16 +2871,6 @@ sys.settings.help.target = Nośnik proponowany przy instalacji gry. Automatyczni
 sys.settings.help.renderer = Automatycznie: Vulkan (GPU), gdy działa, w przeciwnym razie procesor. Zmiana działa po ponownym uruchomieniu.
 sys.settings.help.tiles = Po zainstalowaniu gry tworzy jej kafelek na ekranie głównym PS5 (ShadowMountPlus).
 sys.settings.tiles_unavailable = Kafelki są niedostępne: wymagają dostępu do /data i szablonu kafelka w pakiecie aplikacji.
-sys.settings.help.storage = Stan katalogu danych, uprawnienia i próba bezpiecznego zapisu.
-sys.settings.help.epic = Druga platforma gier: logowanie kodem QR (epicgames.com/activate) albo kodem autoryzacyjnym. Gry Epic dołączają do biblioteki z logo platformy.
-sys.settings.epic.signed_in = Sesja Epic zostaje zaszyfrowana tylko na tej konsoli. Wylogowanie usuwa ją i dane biblioteki Epic.
-sys.settings.epic.signed_out = Sesja Epic zostaje zaszyfrowana tylko na tej konsoli i nie trafia do logów.
-sys.settings.help.gog = Kolejna platforma gier: logowanie telefonem przez stronę konsoli w sieci domowej albo kodem wpisanym klawiaturą. Gry GOG dołączają do biblioteki z logo platformy.
-sys.settings.gog.signed_in = Sesja GOG zostaje zaszyfrowana tylko na tej konsoli. Wylogowanie usuwa ją i dane biblioteki GOG.
-sys.settings.gog.signed_out = Sesja GOG zostaje zaszyfrowana tylko na tej konsoli i nie trafia do logów.
-sys.settings.help.steam = Konto Steam: stan sesji, logowanie kodem QR w aplikacji Steam i wylogowanie. Gry Steam dołączają do biblioteki z logo platformy.
-sys.settings.steam.signed_in = Sesja Steam zostaje zaszyfrowana tylko na tej konsoli. Wylogowanie usuwa ją i dane biblioteki Steam; konta innych platform zostają.
-sys.settings.steam.signed_out = Sesja Steam zostaje zaszyfrowana tylko na tej konsoli i nie trafia do logów.
 sys.settings.help.sync_gog = Po uruchomieniu aplikacji pobiera aktualne biblioteki zalogowanych kont (Steam, Epic Games, GOG). Wyłączone: biblioteka z dysku otwiera się od razu, także bez sieci; synchronizacja z menu opcji biblioteki.
 sys.settings.help.sync = Po uruchomieniu aplikacji pobiera aktualne biblioteki zalogowanych kont (Steam i Epic Games). Wyłączone: biblioteka z dysku otwiera się od razu, także bez sieci; synchronizacja z menu opcji biblioteki.
 sys.settings.sync_extra = Duża biblioteka synchronizuje się nawet kilka minut. Zmiana działa od następnego uruchomienia.
@@ -3303,7 +3392,6 @@ updates.unknown = —
 updates.grow = +{size}
 updates.shrink = -{size}
 cdn.title = Serwery pobierania
-cdn.help = Wybierz serwer pobierania Steam, Epic Games lub GOG albo pozwól aplikacji zmierzyć prędkość i wybrać najszybszy.
 cdn.automatic = Automatycznie (najszybszy)
 cdn.test = Testuj serwery
 cdn.cancel = Przerwij test

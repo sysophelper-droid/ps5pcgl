@@ -101,6 +101,8 @@ typedef struct {
     /* Runtime .37 (docs/PERF_OVERLAY.md), Ustawienia's defaults: fps_limit GAME_FPS_LIMIT_* for a profile's GLOBAL (0 = none, as
      * OFF), hud_corner RUNTIME_HUD_* and hud_small (1: 1x, else 2x) of the performance overlay. */
     uint8_t fps_limit,hud_corner,hud_small;
+    /* 1.4.3 UX round: Ustawienia's "Klawisze po Create + trójkąt" (GAME_SWITCH_PRESET_*) for a profile on GAME_SWITCH_PRESET_PROFILE */
+    uint8_t switch_preset;
     const LocalNetOps *net;              /* tiles/SMP, NULL = local_net_default() */
     const char *tile_template;           /* psfwd template, NULL = <app0>/psfwd */
     /* Epic games (docs/EPIC_LAUNCH.md; NULL: Epic games are not launched). epic_session: copy of the signed-in Epic

@@ -78,6 +78,14 @@ static void init2(void)
 }
 static int has_item(int item){for(unsigned i=0;i<shell.item_count;++i)if(shell.items[i].item==item)return (int)i;return -1;}
 static void focus_item(int item){int at=has_item(item);assert(at>=0);nav_focus(&n,(unsigned)at);}
+/* 1.4.3 UX round: from Ustawienia (or Start) into one of its groups. */
+static void open_group(unsigned group)
+{
+    if(n.view==NAV_MENU){n.selected=NAV_TILE_SETTINGS;press2(NAV_ACCEPT);}
+    tick2(0,1);tick2(0,1);assert(n.view==NAV_SETTINGS);   /* the row count reaches navigation one frame later */
+    int at=-1;for(unsigned i=0;i<shell.item_count;++i)if(shell.items[i].item==APP_ITEM_SET_GROUP&&shell.items[i].index==group)at=(int)i;
+    assert(at>=0);nav_focus(&n,(unsigned)at);press2(NAV_ACCEPT);assert(n.view==NAV_SETTINGS_GROUP&&shell.settings_group==group);tick2(0,1);
+}
 int main(int argc,char **argv)
 {
     assert(argc==2);int scenario=atoi(argv[1]);AppActions a;
@@ -402,55 +410,67 @@ int main(int argc,char **argv)
         a=app_shell_update_ui(&shell,&n,&n,&net,NULL);assert(!a.intent_count&&app_shell_list_count(&shell,&n,&model)==0);
         assert(app_shell_game(&shell,&n)==0&&!app_shell_item_label(&shell,&model,0,NULL,0)[0]);
     }else if(scenario==56){
-        /* WP-J2 settings list: start tile, default drive, renderer, tile option, storage diagnostics. */
+        /* 1.4.3 UX round: Ustawienia = five groups (Runtime only with the system service), each its own list; accounts only on
+         * Konta (with "Serwery pobierania" under each); "Diagnostyka zapisu" left Ustawienia. Values and steps of every row. */
         init2();n.selected=NAV_TILE_SETTINGS;press2(NAV_ACCEPT);assert(n.view==NAV_SETTINGS);tick2(0,1);
-        /* Items 4 and 7: "Konto Steam" (row 6), "Konto Epic Games" (row 7), "Synchronizuj biblioteki przy starcie" (row 8) before
-         * the storage diagnostics. */
-        /* 2026-10-28: "Pobierz wszystkie okładki" and "Wyczyść cache…" (rows 10, 11; disabled without their ops).
-         * 2026-10-29: "Okładki SteamGridDB dla GOG i Epic" (row 9, after the sync row). */
-        /* 2026-10-30: "Pokaż zakładkę DLC i inne" (row 10, after the SteamGridDB covers row). */
-        /* docs/I18N.md: "Język aplikacji / App language" is row 14, always enabled (own file ui-lang.txt); then (2026-11-02,
-         * docs/UI_SOUNDS.md, docs/VERSIONING.md) "Dźwięki interfejsu" (ui-prefs: disabled while loading) and "Wersja aplikacji". */
-        /* Runtime .37 (docs/PERF_OVERLAY.md): "Limit klatek (domyślny)", "Nakładka wydajności: róg" and "…: rozmiar" after "Dźwięki
-         * interfejsu" (ui-prefs: disabled while loading). */
-        assert(shell.item_count==20&&shell.items[15].item==APP_ITEM_SET_SOUNDS&&!shell.items[15].enabled&&
-               shell.items[16].item==APP_ITEM_SET_FPS_LIMIT&&!shell.items[16].enabled&&shell.items[17].item==APP_ITEM_SET_HUD_CORNER&&
-               shell.items[18].item==APP_ITEM_SET_HUD_SIZE&&!shell.items[18].enabled&&
-               shell.items[19].item==APP_ITEM_SET_VERSION&&shell.items[19].enabled&&
-               shell.items[14].item==APP_ITEM_SET_APP_LANGUAGE&&shell.items[14].enabled&&shell.items[0].item==APP_ITEM_SET_START&&shell.items[1].item==APP_ITEM_SET_TARGET&&
-               !shell.items[1].enabled&&!shell.items[2].enabled&&shell.items[4].item==APP_ITEM_SET_LANGUAGE&&shell.items[5].item==APP_ITEM_SET_SGDB&&
-               shell.items[6].item==APP_ITEM_ACCOUNT_STEAM&&shell.items[6].enabled&&shell.items[7].item==APP_ITEM_SET_EPIC&&
-               shell.items[8].item==APP_ITEM_SET_SYNC&&!shell.items[8].enabled&&shell.items[9].item==APP_ITEM_SET_SGDB_AUTO&&!shell.items[9].enabled&&
-               shell.items[10].item==APP_ITEM_SET_DLC_TAB&&!shell.items[10].enabled&&shell.items[11].item==APP_ITEM_SET_COVERS&&!shell.items[11].enabled&&
-               shell.items[12].item==APP_ITEM_SET_CACHE&&!shell.items[12].enabled&&shell.items[13].item==APP_ITEM_SET_STORAGE);
-        /* PS5 2026-11-02: with every feature (GOG account and data cleanup rows too) Ustawienia has 17 rows; the old limit of 16
-         * dropped "Język aplikacji", the last one. */
-        {UiModel keep=model;model.gog.feature=UI_FEATURE_READY;model.data_feature=UI_FEATURE_READY;tick2(0,1);
-         assert(shell.item_count==22&&shell.items[16].item==APP_ITEM_SET_APP_LANGUAGE&&shell.items[16].enabled&&
-                shell.items[21].item==APP_ITEM_SET_VERSION&&shell.item_count<=APP_MENU_MAX);
-         model=keep;tick2(0,1);assert(shell.item_count==20);}
-        /* Runtime .37: the three rows step through their values (cross/right next, left previous) and show them. */
-        {UiModel keep=model;model.prefs.state=UI_PREFS_LOADED;tick2(0,1);char value[64];
-         focus_item(APP_ITEM_SET_FPS_LIMIT);a=press2(NAV_ACCEPT);
-         assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_FPS_LIMIT&&a.intents[0].value==UI_FPS_LIMIT_30);
-         a=press2(NAV_LEFT);assert(a.intents[0].kind==UI_INTENT_PREF_FPS_LIMIT&&a.intents[0].value==UI_FPS_LIMIT_60);
-         app_shell_item_label(&shell,&model,(unsigned)has_item(APP_ITEM_SET_FPS_LIMIT),value,sizeof(value));assert(!strcmp(value,"Bez limitu"));
-         model.prefs.fps_limit=UI_FPS_LIMIT_40;
-         assert(!strcmp(app_shell_item_label(&shell,&model,(unsigned)has_item(APP_ITEM_SET_FPS_LIMIT),value,sizeof(value)),"Limit klatek (domyślny)")&&
-                !strcmp(value,"40 kl./s"));
-         focus_item(APP_ITEM_SET_HUD_CORNER);a=press2(NAV_LEFT);
-         assert(a.intents[0].kind==UI_INTENT_PREF_HUD_CORNER&&a.intents[0].value==UI_HUD_BOTTOM_RIGHT);
-         model.prefs.hud_corner=UI_HUD_BOTTOM_RIGHT;a=press2(NAV_ACCEPT);assert(a.intents[0].value==UI_HUD_TOP_LEFT);
-         app_shell_item_label(&shell,&model,(unsigned)has_item(APP_ITEM_SET_HUD_CORNER),value,sizeof(value));assert(!strcmp(value,"Prawy dolny"));
-         focus_item(APP_ITEM_SET_HUD_SIZE);a=press2(NAV_ACCEPT);assert(a.intents[0].kind==UI_INTENT_PREF_HUD_SIZE&&a.intents[0].value==1);
-         app_shell_item_label(&shell,&model,(unsigned)has_item(APP_ITEM_SET_HUD_SIZE),value,sizeof(value));assert(!strcmp(value,"Duży (128 px)"));
-         model=keep;tick2(0,1);nav_focus(&n,0);}
-        a=press2(NAV_ACCEPT);assert(a.settings_tile==1&&n.view==NAV_SETTINGS);
-        a=press2(NAV_RIGHT);assert(a.settings_tile==1&&n.exit_choice==0);
+        char value[64];
+        assert(shell.item_count==4&&shell.items[0].item==APP_ITEM_SET_GROUP&&shell.items[0].index==APP_GROUP_GENERAL&&
+               shell.items[1].index==APP_GROUP_LIBRARY&&shell.items[2].index==APP_GROUP_GAMES&&shell.items[3].index==APP_GROUP_APP&&
+               has_item(APP_ITEM_ACCOUNT_STEAM)<0&&has_item(APP_ITEM_SET_STORAGE)<0);
+        assert(!strcmp(app_shell_item_label(&shell,&model,2,value,sizeof(value)),"Domyślne ustawienia gier")&&!value[0]);
+        model.system.feature=UI_FEATURE_READY;tick2(0,1);assert(shell.item_count==APP_GROUP_COUNT&&shell.items[3].index==APP_GROUP_RUNTIME);
+        a=press2(NAV_RIGHT);assert(!a.intent_count&&n.view==NAV_SETTINGS);                 /* a group: no value to step */
+        /* Ogólne: language (own file: enabled while ui-prefs loads), sounds, start screen, renderer, DLC tab */
+        open_group(APP_GROUP_GENERAL);assert(n.view==NAV_SETTINGS_GROUP&&n.exit_choice==0&&shell.settings_group==APP_GROUP_GENERAL);
+        assert(shell.item_count==5&&shell.items[0].item==APP_ITEM_SET_APP_LANGUAGE&&shell.items[0].enabled&&shell.items[1].item==APP_ITEM_SET_SOUNDS&&
+               !shell.items[1].enabled&&shell.items[2].item==APP_ITEM_SET_START&&shell.items[3].item==APP_ITEM_SET_RENDERER&&!shell.items[3].enabled&&
+               shell.items[4].item==APP_ITEM_SET_DLC_TAB);
+        focus_item(APP_ITEM_SET_START);a=press2(NAV_ACCEPT);assert(a.settings_tile==1&&n.view==NAV_SETTINGS_GROUP);
         a=press2(NAV_LEFT);assert(a.settings_tile==-1);
-        press2(NAV_DOWN);a=press2(NAV_ACCEPT);assert(a.notice==UI_NOTICE_UNAVAILABLE&&!a.intent_count);  /* prefs still loading */
-        model.prefs.state=UI_PREFS_LOADED;tick2(0,1);assert(shell.items[1].enabled);
-        char value[64];assert(!strcmp(app_shell_item_label(&shell,&model,1,value,sizeof(value)),"Domyślny nośnik")&&!strcmp(value,"Automatycznie"));
+        focus_item(APP_ITEM_SET_RENDERER);a=press2(NAV_ACCEPT);assert(a.notice==UI_NOTICE_UNAVAILABLE&&!a.intent_count);   /* prefs still loading */
+        model.prefs.state=UI_PREFS_LOADED;tick2(0,1);
+        a=press2(NAV_ACCEPT);assert(a.intents[0].kind==UI_INTENT_PREF_RENDERER&&a.intents[0].value==UI_RENDERER_CPU);
+        model.prefs.renderer=UI_RENDERER_CPU;a=press2(NAV_RIGHT);assert(a.intents[0].value==UI_RENDERER_AUTO);
+        app_shell_item_label(&shell,&model,(unsigned)has_item(APP_ITEM_SET_RENDERER),value,sizeof(value));assert(!strcmp(value,"Procesor (CPU)"));
+        focus_item(APP_ITEM_SET_DLC_TAB);
+        assert(!strcmp(app_shell_item_label(&shell,&model,4,value,sizeof(value)),"Pokaż zakładkę DLC i inne")&&!strcmp(value,"Nie"));
+        a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_DLC_TAB&&a.intents[0].value==1);
+        focus_item(APP_ITEM_SET_SOUNDS);a=press2(NAV_ACCEPT);assert(a.intents[0].kind==UI_INTENT_PREF_SOUNDS&&a.intents[0].value==0&&a.sound==APP_SOUND_NONE);
+        assert(!strcmp(app_shell_item_label(&shell,&model,1,value,sizeof(value)),"Dźwięki interfejsu")&&!strcmp(value,"Włączone"));
+        /* Język aplikacji: Systemowy / Polski / English; texts from the catalogue follow at once (no restart, docs/I18N.md) */
+        i18n_reset_for_test();i18n_set_system(1 /* English console */);(void)i18n_set_preference("pl");
+        a=press2(NAV_DOWN);assert(n.exit_choice==2&&a.sound==APP_SOUND_MOVE);nav_focus(&n,0);
+        assert(!strcmp(app_shell_item_label(&shell,&model,0,value,sizeof(value)),"Język aplikacji / App language")&&!strcmp(value,"Polski"));
+        a=press2(NAV_RIGHT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_APP_LANGUAGE&&a.intents[0].value==2);
+        a=press2(NAV_LEFT);assert(a.intent_count==1&&a.intents[0].value==0);
+        a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].value==2);
+        (void)i18n_set_preference(i18n_choice(a.intents[0].value));   /* what ui_bridge does */
+        assert(!strcmp(app_shell_item_label(&shell,&model,0,value,sizeof(value)),"App language / Język aplikacji")&&!strcmp(value,"English"));
+        assert(!strcmp(app_shell_item_label(&shell,&model,4,value,sizeof(value)),"Show “DLC & more” tab")&&!strcmp(value,"No"));
+        assert(!strcmp(app_shell_settings_group_label(APP_GROUP_GAMES),"Game defaults")&&!strcmp(app_shell_help_title(APP_HELP_CLOUD),"Cloud saves"));
+        assert(!strcmp(app_shell_tab_label(UI_TAB_INSTALLED),"Installed")&&!strcmp(app_shell_tile_text(UI_TILE_REMOVED),"removed by you"));
+        {char size[32];app_shell_size_text(2621440u,size);assert(!strcmp(size,"2.5 MB"));char key[48];app_shell_binding_label(GAME_BIND_MOUSE_X1,key,sizeof(key));assert(!strcmp(key,"Mouse: X1 (back)"));
+         assert(!strcmp(app_shell_key_label((unsigned)app_shell_key_index(0x20)),"Space")&&!strcmp(app_shell_cover_kind_label(0),"Cover 2x"));
+         assert(!strcmp(app_shell_runtime_row(&model,APP_RT_ENV+1,key,sizeof(key)),"Environment variable 2"));}
+        (void)i18n_set_preference("en");a=press2(NAV_RIGHT);assert(a.intents[0].value==0);(void)i18n_set_preference(i18n_choice(0));
+        app_shell_item_label(&shell,&model,0,value,sizeof(value));assert(!strcmp(value,"System (English)"));   /* English console */
+        i18n_set_system(16);(void)i18n_set_preference("auto");
+        app_shell_item_label(&shell,&model,0,value,sizeof(value));assert(!strcmp(value,"Systemowy (Polski)"));
+        (void)i18n_set_preference("pl");
+        a=press2(NAV_BACK);assert(n.view==NAV_SETTINGS&&n.exit_choice==0);
+        /* Biblioteka i pobieranie: drive, (offline, updates with their features), tile, sync, SteamGridDB key + covers, covers, cache */
+        open_group(APP_GROUP_LIBRARY);
+        assert(shell.item_count==7&&shell.items[0].item==APP_ITEM_SET_TARGET&&shell.items[1].item==APP_ITEM_SET_TILES&&shell.items[2].item==APP_ITEM_SET_SYNC&&
+               shell.items[3].item==APP_ITEM_SET_SGDB&&shell.items[4].item==APP_ITEM_SET_SGDB_AUTO&&shell.items[5].item==APP_ITEM_SET_COVERS&&
+               !shell.items[5].enabled&&shell.items[6].item==APP_ITEM_SET_CACHE&&!shell.items[6].enabled&&has_item(APP_ITEM_SET_DATA)<0);
+        {UiModel keep=model;model.offline.feature=model.updates_feature=model.data_feature=UI_FEATURE_READY;tick2(0,1);
+         assert(shell.item_count==10&&shell.items[1].item==APP_ITEM_OFFLINE&&shell.items[2].item==APP_ITEM_SET_GAME_UPDATES&&shell.items[9].item==APP_ITEM_SET_DATA);
+         assert(!strcmp(app_shell_item_label(&shell,&model,2,value,sizeof(value)),"Aktualizacje gier"));
+         nav_focus(&n,2);a=press2(NAV_RIGHT);assert(!a.intent_count&&n.view==NAV_SETTINGS_GROUP);
+         a=press2(NAV_ACCEPT);assert(n.view==NAV_UPDATES);press2(NAV_BACK);assert(n.view==NAV_SETTINGS_GROUP&&n.exit_choice==2);
+         model=keep;tick2(0,1);}
+        focus_item(APP_ITEM_SET_TARGET);
+        assert(!strcmp(app_shell_item_label(&shell,&model,0,value,sizeof(value)),"Domyślny nośnik")&&!strcmp(value,"Automatycznie"));
         a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_DEFAULT_TARGET&&a.intents[0].value==STORAGE_ID_INTERNAL);
         model.prefs.default_target=STORAGE_ID_INTERNAL;
         a=press2(NAV_RIGHT);assert(a.intents[0].value==STORAGE_ID_USB(0));
@@ -458,91 +478,105 @@ int main(int argc,char **argv)
         model.prefs.default_target=0;a=press2(NAV_LEFT);assert(a.intents[0].value==STORAGE_ID_USB(0)); /* wraps to the last drive */
         model.targets[1].status=3;a=press2(NAV_LEFT);assert(a.intents[0].value==STORAGE_ID_INTERNAL);  /* read-only drive skipped */
         model.targets[1].status=0;
-        press2(NAV_DOWN);a=press2(NAV_ACCEPT);assert(a.intents[0].kind==UI_INTENT_PREF_RENDERER&&a.intents[0].value==UI_RENDERER_CPU);
-        model.prefs.renderer=UI_RENDERER_CPU;a=press2(NAV_RIGHT);assert(a.intents[0].value==UI_RENDERER_AUTO);
-        app_shell_item_label(&shell,&model,2,value,sizeof(value));assert(!strcmp(value,"Procesor (CPU)"));
-        press2(NAV_DOWN);a=press2(NAV_ACCEPT);assert(a.intents[0].kind==UI_INTENT_PREF_TILES&&a.intents[0].value==UI_TILES_AFTER_INSTALL);
-        press2(NAV_DOWN);a=press2(NAV_RIGHT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_LANGUAGE&&a.intents[0].value==1);
+        focus_item(APP_ITEM_SET_TILES);a=press2(NAV_ACCEPT);assert(a.intents[0].kind==UI_INTENT_PREF_TILES&&a.intents[0].value==UI_TILES_AFTER_INSTALL);
+        focus_item(APP_ITEM_SET_SYNC);
+        assert(!strcmp(app_shell_item_label(&shell,&model,2,value,sizeof(value)),"Synchronizuj biblioteki przy starcie")&&!strcmp(value,"Nie"));
+        a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_SYNC&&a.intents[0].value==1);
         /* SteamGridDB key: typed on the keyboard (never shown back), checked before it leaves the shell, square removes it. */
-        press2(NAV_DOWN);a=press2(NAV_SQUARE);assert(!a.intent_count&&a.notice==UI_NOTICE_UNAVAILABLE);   /* nothing saved yet */
-        a=press2(NAV_RIGHT);assert(n.view==NAV_SETTINGS&&!a.intent_count);
-        assert(!strcmp(app_shell_item_label(&shell,&model,5,value,sizeof(value)),"Klucz SteamGridDB")&&!strcmp(value,"Nieznany"));
+        focus_item(APP_ITEM_SET_SGDB);a=press2(NAV_SQUARE);assert(!a.intent_count&&a.notice==UI_NOTICE_UNAVAILABLE);   /* nothing saved yet */
+        a=press2(NAV_RIGHT);assert(n.view==NAV_SETTINGS_GROUP&&!a.intent_count);
+        assert(!strcmp(app_shell_item_label(&shell,&model,3,value,sizeof(value)),"Klucz SteamGridDB")&&!strcmp(value,"Nieznany"));
         a=press2(NAV_ACCEPT);assert(n.view==NAV_TEXT&&shell.text_field==UI_PTEXT_SGDB_KEY&&!shell.text.draft[0]&&shell.text.limit==64);
         text_editor_set(&shell.text,"abc-def");nav_focus(&n,SEARCH_APPLY);a=press2(NAV_ACCEPT);
         assert(n.view==NAV_TEXT&&!a.text_field&&shell.text.error==APP_TEXT_KEY_ERROR&&*app_shell_text_error(&shell));
         text_editor_set(&shell.text,"0123456789abcdef0123456789ABCDEF");nav_focus(&n,SEARCH_APPLY);a=press2(NAV_ACCEPT);
-        assert(n.view==NAV_SETTINGS&&a.text_field==UI_PTEXT_SGDB_KEY&&!a.text_appid&&!strcmp(a.text,"0123456789abcdef0123456789ABCDEF"));
+        assert(n.view==NAV_SETTINGS_GROUP&&a.text_field==UI_PTEXT_SGDB_KEY&&!a.text_appid&&!strcmp(a.text,"0123456789abcdef0123456789ABCDEF"));
         for(unsigned i=0;i<a.intent_count;++i)assert(a.intents[i].kind!=UI_INTENT_PROFILE_CLOSE);           /* not a profile edit */
-        assert(!shell.text.draft[0]&&!shell.text_field);
-        model.sgdb_key=UI_SGDB_KEY_SAVED;tick2(0,1);app_shell_item_label(&shell,&model,5,value,sizeof(value));assert(!strcmp(value,"Zapisany"));
+        model.sgdb_key=UI_SGDB_KEY_SAVED;tick2(0,1);app_shell_item_label(&shell,&model,3,value,sizeof(value));assert(!strcmp(value,"Zapisany"));
         a=press2(NAV_SQUARE);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_SGDB_REMOVE);
-        model.sgdb_key=UI_SGDB_KEY_BUSY;tick2(0,1);assert(!shell.items[5].enabled);model.sgdb_key=UI_SGDB_KEY_NONE;tick2(0,1);
-        /* Konto Steam: its state, then Steam's account screen (QR sign-in, sign-out) - like Konto Epic Games. */
-        press2(NAV_DOWN);assert(n.exit_choice==6);
-        assert(!strcmp(app_shell_item_label(&shell,&model,6,value,sizeof(value)),"Konto Steam")&&!strcmp(value,"Połączono"));
-        a=press2(NAV_RIGHT);assert(n.view==NAV_SETTINGS&&!a.intent_count);
-        a=press2(NAV_ACCEPT);assert(n.view==NAV_LOGIN&&!a.intent_count);press2(NAV_BACK);assert(n.view==NAV_SETTINGS&&n.exit_choice==6);
-        tick2(0,1);
-        /* Synchronizuj biblioteki przy starcie: Nie / Tak (ui-prefs v3) */
-        press2(NAV_DOWN);press2(NAV_DOWN);assert(n.exit_choice==8&&shell.items[8].enabled);
-        assert(!strcmp(app_shell_item_label(&shell,&model,8,value,sizeof(value)),"Synchronizuj biblioteki przy starcie")&&!strcmp(value,"Nie"));
-        a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_SYNC&&a.intents[0].value==1);
-        model.prefs.sync_start=1;tick2(0,1);app_shell_item_label(&shell,&model,8,value,sizeof(value));assert(!strcmp(value,"Tak"));
-        a=press2(NAV_RIGHT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_SYNC&&a.intents[0].value==0);
-        model.prefs.sync_start=0;
-        /* Okładki SteamGridDB dla GOG i Epic: Nie / Tak, "Tak — brak klucza" without a key (ui-prefs v4) */
-        press2(NAV_DOWN);assert(n.exit_choice==9&&shell.items[9].enabled);
-        assert(!strcmp(app_shell_item_label(&shell,&model,9,value,sizeof(value)),"Okładki SteamGridDB dla GOG i Epic")&&!strcmp(value,"Nie"));
-        a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_SGDB_COVERS&&a.intents[0].value==1);
-        model.prefs.sgdb_covers=1;tick2(0,1);app_shell_item_label(&shell,&model,9,value,sizeof(value));assert(!strcmp(value,"Tak — brak klucza"));
-        model.sgdb_key=UI_SGDB_KEY_SAVED;app_shell_item_label(&shell,&model,9,value,sizeof(value));assert(!strcmp(value,"Tak"));
-        a=press2(NAV_LEFT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_SGDB_COVERS&&a.intents[0].value==0);
-        model.prefs.sgdb_covers=0;model.sgdb_key=UI_SGDB_KEY_NONE;
-        /* Pokaż zakładkę DLC i inne: Nie (default) / Tak (ui-prefs v5) */
-        press2(NAV_DOWN);assert(n.exit_choice==10&&shell.items[10].enabled);
-        assert(!strcmp(app_shell_item_label(&shell,&model,10,value,sizeof(value)),"Pokaż zakładkę DLC i inne")&&!strcmp(value,"Nie"));
-        a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_DLC_TAB&&a.intents[0].value==1);
-        model.prefs.show_dlc_tab=1;tick2(0,1);app_shell_item_label(&shell,&model,10,value,sizeof(value));assert(!strcmp(value,"Tak"));
-        a=press2(NAV_LEFT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_DLC_TAB&&a.intents[0].value==0);
-        model.prefs.show_dlc_tab=0;
-        press2(NAV_DOWN);press2(NAV_DOWN);press2(NAV_DOWN);a=press2(NAV_RIGHT);assert(n.view==NAV_SETTINGS&&!a.intent_count);   /* storage row: accept only */
-        press2(NAV_ACCEPT);assert(n.view==NAV_STORAGE);press2(NAV_BACK);assert(n.view==NAV_SETTINGS&&n.exit_choice==13);
-        /* Język aplikacji: Systemowy (the language it gives) / Polski / English; texts from the catalogue (pl, then en) */
-        i18n_reset_for_test();i18n_set_system(1 /* English console */);(void)i18n_set_preference("pl");
-        press2(NAV_DOWN);assert(n.exit_choice==14);
-        assert(!strcmp(app_shell_item_label(&shell,&model,14,value,sizeof(value)),"Język aplikacji / App language")&&!strcmp(value,"Polski"));
-        a=press2(NAV_RIGHT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_APP_LANGUAGE&&a.intents[0].value==2);
-        a=press2(NAV_LEFT);assert(a.intent_count==1&&a.intents[0].value==0);
-        a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].value==2);
-        (void)i18n_set_preference(i18n_choice(a.intents[0].value));   /* what ui_bridge does */
-        assert(!strcmp(app_shell_item_label(&shell,&model,14,value,sizeof(value)),"App language / Język aplikacji")&&!strcmp(value,"English"));
-        /* The other rows, values, tabs, sizes and editor rows follow at once (no restart, docs/I18N.md) */
-        assert(!strcmp(app_shell_item_label(&shell,&model,10,value,sizeof(value)),"Show “DLC & more” tab")&&!strcmp(value,"No"));
-        assert(!strcmp(app_shell_tab_label(UI_TAB_INSTALLED),"Installed")&&!strcmp(app_shell_tile_text(UI_TILE_REMOVED),"removed by you"));
-        {char size[32];app_shell_size_text(2621440u,size);assert(!strcmp(size,"2.5 MB"));char key[48];app_shell_binding_label(GAME_BIND_MOUSE_X1,key,sizeof(key));assert(!strcmp(key,"Mouse: X1 (back)"));
-         assert(!strcmp(app_shell_key_label((unsigned)app_shell_key_index(0x20)),"Space")&&!strcmp(app_shell_cover_kind_label(0),"Cover 2x"));
-         assert(!strcmp(app_shell_runtime_row(&model,APP_RT_ENV+1,key,sizeof(key)),"Environment variable 2"));}
-        (void)i18n_set_preference("pl");
-        {char size[32];app_shell_size_text(2621440u,size);assert(!strcmp(size,"2,5 MB"));assert(!strcmp(app_shell_key_label((unsigned)app_shell_key_index(0x20)),"Spacja"));}
-        /* Dźwięki interfejsu (ui-prefs v6, docs/UI_SOUNDS.md): Włączone (default) / Wyłączone; the move there has its sound,
-         * changing the value has none. Wersja aplikacji: version and build, nothing to change. */
-        a=press2(NAV_DOWN);assert(n.exit_choice==15&&shell.items[15].enabled&&a.sound==APP_SOUND_MOVE);
-        assert(!strcmp(app_shell_item_label(&shell,&model,15,value,sizeof(value)),"Dźwięki interfejsu")&&!strcmp(value,"Włączone"));
-        a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_SOUNDS&&a.intents[0].value==0&&a.sound==APP_SOUND_NONE);
-        model.prefs.sounds_off=1;tick2(0,1);app_shell_item_label(&shell,&model,15,value,sizeof(value));assert(!strcmp(value,"Wyłączone"));
-        a=press2(NAV_RIGHT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_SOUNDS&&a.intents[0].value==1&&a.sound==APP_SOUND_NONE);
-        model.prefs.sounds_off=0;
-        a=press2(NAV_DOWN);assert(n.exit_choice==16&&a.sound==APP_SOUND_MOVE);   /* runtime .37: the frame limit and overlay rows */
-        press2(NAV_DOWN);press2(NAV_DOWN);press2(NAV_DOWN);assert(n.exit_choice==19);
-        assert(!strcmp(app_shell_item_label(&shell,&model,19,value,sizeof(value)),"Wersja aplikacji")&&!strcmp(value,"0.0.0-dev (build host)"));
-        a=press2(NAV_ACCEPT);assert(!a.intent_count&&n.view==NAV_SETTINGS);a=press2(NAV_RIGHT);assert(!a.intent_count);
-        a=press2(NAV_DOWN);assert(n.exit_choice==0&&a.sound==APP_SOUND_MOVE);   /* the list wraps: a move, with its sound */
-        for(int k=0;k<6;++k)press2(NAV_UP);assert(n.exit_choice==14);
-        (void)i18n_set_preference("en");
-        a=press2(NAV_RIGHT);assert(a.intents[0].value==0);(void)i18n_set_preference(i18n_choice(0));
-        app_shell_item_label(&shell,&model,14,value,sizeof(value));assert(!strcmp(value,"System (English)"));   /* English console */
-        i18n_set_system(16);(void)i18n_set_preference("auto");
-        app_shell_item_label(&shell,&model,14,value,sizeof(value));assert(!strcmp(value,"Systemowy (Polski)"));
+        model.sgdb_key=UI_SGDB_KEY_BUSY;tick2(0,1);assert(!shell.items[3].enabled);model.sgdb_key=UI_SGDB_KEY_NONE;tick2(0,1);
+        focus_item(APP_ITEM_SET_SGDB_AUTO);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_SGDB_COVERS&&a.intents[0].value==1);
+        model.prefs.sgdb_covers=1;app_shell_item_label(&shell,&model,4,value,sizeof(value));assert(!strcmp(value,"Tak — brak klucza"));model.prefs.sgdb_covers=0;
+        press2(NAV_BACK);assert(n.view==NAV_SETTINGS&&n.exit_choice==1);
+        /* Domyślne ustawienia gier: language, frame limit, overlay corner/size, keys after Create + Triangle, cloud saves */
+        open_group(APP_GROUP_GAMES);
+        assert(shell.item_count==6&&shell.items[0].item==APP_ITEM_SET_LANGUAGE&&shell.items[1].item==APP_ITEM_SET_FPS_LIMIT&&
+               shell.items[2].item==APP_ITEM_SET_HUD_CORNER&&shell.items[3].item==APP_ITEM_SET_HUD_SIZE&&shell.items[4].item==APP_ITEM_SET_SWITCH_KEYS&&
+               shell.items[5].item==APP_ITEM_SET_CLOUD&&shell.items[5].enabled);
+        a=press2(NAV_RIGHT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_LANGUAGE&&a.intents[0].value==1);
+        focus_item(APP_ITEM_SET_FPS_LIMIT);a=press2(NAV_ACCEPT);
+        assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_FPS_LIMIT&&a.intents[0].value==UI_FPS_LIMIT_30);
+        a=press2(NAV_LEFT);assert(a.intents[0].kind==UI_INTENT_PREF_FPS_LIMIT&&a.intents[0].value==UI_FPS_LIMIT_60);
+        app_shell_item_label(&shell,&model,1,value,sizeof(value));assert(!strcmp(value,"Bez limitu"));
+        model.prefs.fps_limit=UI_FPS_LIMIT_40;
+        assert(!strcmp(app_shell_item_label(&shell,&model,1,value,sizeof(value)),"Limit klatek (domyślny)")&&!strcmp(value,"40 kl./s"));
+        focus_item(APP_ITEM_SET_HUD_CORNER);a=press2(NAV_LEFT);assert(a.intents[0].kind==UI_INTENT_PREF_HUD_CORNER&&a.intents[0].value==UI_HUD_BOTTOM_RIGHT);
+        model.prefs.hud_corner=UI_HUD_BOTTOM_RIGHT;a=press2(NAV_ACCEPT);assert(a.intents[0].value==UI_HUD_TOP_LEFT);
+        app_shell_item_label(&shell,&model,2,value,sizeof(value));assert(!strcmp(value,"Prawy dolny"));
+        focus_item(APP_ITEM_SET_HUD_SIZE);a=press2(NAV_ACCEPT);assert(a.intents[0].kind==UI_INTENT_PREF_HUD_SIZE&&a.intents[0].value==1);
+        app_shell_item_label(&shell,&model,3,value,sizeof(value));assert(!strcmp(value,"Duży (128 px)"));
+        focus_item(APP_ITEM_SET_SWITCH_KEYS);
+        assert(!strcmp(app_shell_item_label(&shell,&model,4,value,sizeof(value)),"Klawisze po Create + trójkąt")&&!strcmp(value,"Z profilu"));
+        a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_SWITCH_KEYS&&a.intents[0].value==GAME_SWITCH_PRESET_ARROWS);
+        a=press2(NAV_LEFT);assert(a.intents[0].value==GAME_SWITCH_PRESET_WASD);
+        model.prefs.switch_keys=GAME_SWITCH_PRESET_WASD;app_shell_item_label(&shell,&model,4,value,sizeof(value));assert(!strcmp(value,"WASD + mysz"));
+        a=press2(NAV_RIGHT);assert(a.intents[0].value==GAME_SWITCH_PRESET_PROFILE);
+        /* the controls row of a game on "Z profilu" names Ustawienia's keys */
+        model.profile.state=UI_PROFILE_READY;model.profile.switch_preset=0;
+        app_shell_profile_row(&model,APP_PROFILE_SWITCH_PRESET,value,sizeof(value));assert(!strcmp(value,"Domyślne (WASD + mysz)"));
+        model.profile.switch_preset=GAME_SWITCH_PRESET_ARROWS;app_shell_profile_row(&model,APP_PROFILE_SWITCH_PRESET,value,sizeof(value));assert(!strcmp(value,"Strzałki"));
+        model.prefs.switch_keys=0;model.profile.switch_preset=0;app_shell_profile_row(&model,APP_PROFILE_SWITCH_PRESET,value,sizeof(value));assert(!strcmp(value,"Z profilu"));
+        memset(&model.profile,0,sizeof(model.profile));
+        focus_item(APP_ITEM_SET_CLOUD);
+        assert(!strcmp(app_shell_item_label(&shell,&model,5,value,sizeof(value)),"Zapisy w chmurze")&&!strcmp(value,"Włączone"));
+        a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_CLOUD&&a.intents[0].value==0);
+        model.prefs.cloud_off=1;tick2(0,1);app_shell_item_label(&shell,&model,5,value,sizeof(value));assert(!strcmp(value,"Wyłączone"));
+        a=press2(NAV_LEFT);assert(a.intents[0].kind==UI_INTENT_PREF_CLOUD&&a.intents[0].value==1);model.prefs.cloud_off=0;
+        press2(NAV_BACK);
+        /* Runtime: state row (information), then the former menu's actions in place (asked first, the group stays open) */
+        open_group(APP_GROUP_RUNTIME);model.system.rt_state=UI_RTF_MISSING;tick2(0,1);
+        assert(shell.items[0].item==APP_ITEM_SET_RUNTIME&&shell.items[1].item==APP_ITEM_RT_DOWNLOAD&&shell.items[2].item==APP_ITEM_RT_REPAIR&&shell.item_count==3);
+        a=press2(NAV_ACCEPT);assert(!a.intent_count&&n.view==NAV_SETTINGS_GROUP);a=press2(NAV_RIGHT);assert(!a.intent_count);
+        nav_focus(&n,1);a=press2(NAV_ACCEPT);assert(n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_RUNTIME&&!shell.confirm_repair);
+        press2(NAV_BACK);assert(n.view==NAV_SETTINGS_GROUP&&n.exit_choice==1);
+        press2(NAV_BACK);
+        /* Aplikacja: version, update state, then check / test channel (a value row: cross and left/right toggle it) */
+        open_group(APP_GROUP_APP);
+        assert(shell.items[0].item==APP_ITEM_SET_VERSION&&shell.items[1].item==APP_ITEM_SET_UPDATE&&has_item(APP_ITEM_UPD_CHECK)==2&&has_item(APP_ITEM_UPD_TEST)>2);
+        assert(!strcmp(app_shell_item_label(&shell,&model,0,value,sizeof(value)),"Wersja aplikacji")&&!strcmp(value,"0.0.0-dev (build host)"));
+        a=press2(NAV_ACCEPT);assert(!a.intent_count&&n.view==NAV_SETTINGS_GROUP);
+        focus_item(APP_ITEM_UPD_TEST);a=press2(NAV_RIGHT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_UPDATE_TEST&&a.intents[0].value==1);
+        a=press2(NAV_ACCEPT);assert(a.intents[0].kind==UI_INTENT_PREF_UPDATE_TEST);
+        focus_item(APP_ITEM_UPD_CHECK);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_SYSTEM&&n.view==NAV_SETTINGS_GROUP);
+        press2(NAV_BACK);press2(NAV_BACK);assert(n.view==NAV_MENU);
+        /* Konta: each account with its download servers under it (with the update service); the servers open NAV_CDN of that provider */
+        model.updates_feature=UI_FEATURE_READY;model.epic.feature=model.gog.feature=UI_FEATURE_READY;
+        n.selected=NAV_TILE_ACCOUNT;press2(NAV_ACCEPT);tick2(0,1);assert(n.view==NAV_ACCOUNTS);
+        assert(shell.item_count==6&&shell.items[0].item==APP_ITEM_ACCOUNT_STEAM&&shell.items[1].item==APP_ITEM_ACCOUNT_CDN&&shell.items[1].index==PROVIDER_STEAM&&
+               shell.items[2].item==APP_ITEM_SET_EPIC&&shell.items[3].item==APP_ITEM_ACCOUNT_CDN&&shell.items[3].index==PROVIDER_EPIC&&
+               shell.items[4].item==APP_ITEM_SET_GOG&&shell.items[5].item==APP_ITEM_ACCOUNT_CDN&&shell.items[5].index==PROVIDER_GOG);
+        assert(!strcmp(app_shell_item_label(&shell,&model,3,value,sizeof(value)),"Serwery pobierania"));
+        nav_focus(&n,5);a=press2(NAV_ACCEPT);assert(n.view==NAV_CDN&&shell.cdn_provider==PROVIDER_GOG&&n.exit_choice==0);press2(NAV_BACK);
+        nav_focus(&n,1);a=press2(NAV_ACCEPT);assert(n.view==NAV_CDN&&shell.cdn_provider==PROVIDER_STEAM);press2(NAV_BACK);
+        assert(n.view==NAV_ACCOUNTS&&n.exit_choice==1);
+        nav_focus(&n,0);a=press2(NAV_ACCEPT);assert(n.view==NAV_LOGIN);press2(NAV_BACK);   /* row 0 is still Konto Steam */
+        model.updates_feature=UI_FEATURE_MISSING;tick2(0,1);assert(shell.item_count==3&&has_item(APP_ITEM_ACCOUNT_CDN)<0);
+        press2(NAV_BACK);
+        /* Pomoc: the Help tile (fifth) and Options -> Pomoc open the topics; a topic's page, left/right another topic */
+        n.selected=NAV_TILE_HELP;press2(NAV_ACCEPT);tick2(0,1);assert(n.view==NAV_DETAIL&&app_shell_list_count(&shell,&n,&model)==APP_HELP_COUNT);
+        for(unsigned t=0;t<APP_HELP_COUNT;++t){const char *p[APP_HELP_PARAGRAPHS];unsigned c=app_shell_help_paragraphs(t,p);
+            assert(app_shell_help_title(t)[0]&&(t==APP_HELP_CONTROLS?c==0:c>=2));for(unsigned i=0;i<c;++i)assert(p[i][0]);}
+        nav_focus(&n,APP_HELP_CLOUD);a=press2(NAV_ACCEPT);tick2(0,1);
+        assert(n.view==NAV_HELP_PAGE&&shell.help_topic==APP_HELP_CLOUD&&n.exit_choice==0&&app_shell_list_count(&shell,&n,&model)>=2);
+        press2(NAV_DOWN);assert(n.exit_choice==1);
+        a=press2(NAV_RIGHT);assert(shell.help_topic==APP_HELP_RESET&&n.exit_choice==0&&a.sound==APP_SOUND_TAB);
+        a=press2(NAV_L1);assert(shell.help_topic==APP_HELP_CLOUD);
+        nav_focus(&n,0);for(int k=0;k<APP_HELP_COUNT;++k)press2(NAV_R1);assert(shell.help_topic==APP_HELP_TROUBLE);   /* no wrap */
+        press2(NAV_BACK);assert(n.view==NAV_DETAIL&&n.exit_choice==APP_HELP_TROUBLE);
+        nav_focus(&n,APP_HELP_CONTROLS);press2(NAV_ACCEPT);tick2(0,1);assert(n.view==NAV_HELP_PAGE&&app_shell_list_count(&shell,&n,&model)==1);
+        a=press2(NAV_LEFT);assert(shell.help_topic==APP_HELP_CONTROLS&&a.sound!=APP_SOUND_TAB);   /* first topic: stays */
+        press2(NAV_BACK);press2(NAV_BACK);assert(n.view==NAV_MENU);
+        press2(NAV_OPTIONS);nav_focus(&n,NAV_MAIN_HELP);press2(NAV_ACCEPT);assert(n.view==NAV_DETAIL);
         i18n_reset_for_test();
     }else if(scenario==57){
         /* WP-J2 control profile editor and key picker. */
@@ -733,7 +767,7 @@ int main(int argc,char **argv)
         a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PROFILE_RESET&&a.intents[0].appid==501&&n.view==NAV_GAME_PROFILE);
     }else if(scenario==66){
         /* Review: the game language row exists and cycles through Steam languages. */
-        init2();model.prefs.state=UI_PREFS_LOADED;n.selected=NAV_TILE_SETTINGS;press2(NAV_ACCEPT);tick2(0,1);
+        init2();model.prefs.state=UI_PREFS_LOADED;open_group(APP_GROUP_GAMES);   /* 1.4.3: Domyślne ustawienia gier */
         int row=has_item(APP_ITEM_SET_LANGUAGE);assert(row>=0&&shell.items[row].enabled);
         snprintf(model.language_label,sizeof(model.language_label),"Automatycznie (polski)");
         char value[64];assert(!strcmp(app_shell_item_label(&shell,&model,(unsigned)row,value,sizeof(value)),"Język gier")&&!strcmp(value,"Automatycznie (polski)"));
@@ -924,10 +958,10 @@ int main(int argc,char **argv)
         /* Konto Epic Games (Epic A): Ustawienia row -> NAV_EPIC; QR login and cancel, the authorization-code fallback (keyboard,
          * checked before it leaves the shell, never a profile edit, open without a Steam session), busy rows, sync,
          * confirmed logout; an Epic game of a publisher's launcher is never installable. */
-        init2();model.prefs.state=UI_PREFS_LOADED;n.selected=NAV_TILE_SETTINGS;press2(NAV_ACCEPT);tick2(0,1);
-        int row=has_item(APP_ITEM_SET_EPIC);assert(row==7&&!shell.items[row].enabled);   /* no Epic account in this build */
+        init2();model.prefs.state=UI_PREFS_LOADED;n.selected=NAV_TILE_ACCOUNT;press2(NAV_ACCEPT);tick2(0,1);   /* 1.4.3: Konta only */
+        int row=has_item(APP_ITEM_SET_EPIC);assert(row==1&&!shell.items[row].enabled);   /* no Epic account in this build */
         char value[64];app_shell_item_label(&shell,&model,(unsigned)row,value,sizeof(value));assert(!strcmp(value,"niedostępne"));
-        nav_focus(&n,(unsigned)row);a=press2(NAV_ACCEPT);assert(n.view==NAV_SETTINGS&&a.notice==UI_NOTICE_UNAVAILABLE&&!a.intent_count);
+        nav_focus(&n,(unsigned)row);a=press2(NAV_ACCEPT);assert(n.view==NAV_ACCOUNTS&&a.notice==UI_NOTICE_UNAVAILABLE&&!a.intent_count);
         model.epic.feature=UI_FEATURE_READY;tick2(0,1);assert(shell.items[row].enabled);
         assert(!strcmp(app_shell_item_label(&shell,&model,(unsigned)row,value,sizeof(value)),"Konto Epic Games")&&!strcmp(value,"Nie połączono"));
         a=press2(NAV_ACCEPT);assert(n.view==NAV_EPIC&&!a.intent_count&&!strcmp(nav_title(NAV_EPIC),"Konto Epic Games"));tick2(0,1);
@@ -968,7 +1002,7 @@ int main(int argc,char **argv)
         a=press2(NAV_ACCEPT);assert(n.view==NAV_EPIC&&!a.intent_count&&shell.confirm_kind==APP_CONFIRM_NONE);   /* "Nie" */
         a=press2(NAV_ACCEPT);assert(n.view==NAV_CONFIRM);press2(NAV_RIGHT);a=press2(NAV_ACCEPT);
         assert(n.view==NAV_EPIC&&a.intent_count==1&&a.intents[0].kind==UI_INTENT_EPIC&&a.intents[0].value==UI_EPIC_CMD_LOGOUT);
-        press2(NAV_BACK);assert(n.view==NAV_SETTINGS);tick2(0,1);
+        press2(NAV_BACK);assert(n.view==NAV_ACCOUNTS);tick2(0,1);
         assert(!strcmp(app_shell_item_label(&shell,&model,(unsigned)row,value,sizeof(value)),"Konto Epic Games")&&!strcmp(value,"Gracz Epic"));
         model.epic.phase=UI_EPIC_PHASE_LOGOUT;tick2(0,1);app_shell_item_label(&shell,&model,(unsigned)row,value,sizeof(value));
         assert(!strcmp(value,"Wylogowywanie…"));
@@ -1027,14 +1061,20 @@ int main(int argc,char **argv)
          snprintf(k->query,sizeof(k->query),"Gra Inna");nav_focus(&n,2);a=press2(NAV_ACCEPT);assert(n.view==NAV_TEXT&&!strcmp(shell.text.draft,"Gra Inna"));
          a=press2(NAV_BACK);assert(n.view==NAV_COVER);for(unsigned i=0;i<a.intent_count;++i)assert(a.intents[i].kind!=UI_INTENT_COVER_CLOSE);
          k->appid=501;shell.game_appid=501;tick2(0,1);assert(app_shell_cover_search_row(&model)<0&&app_shell_cover_rows(&model)==2);}
-        /* "Profil gry" -> Synchronizacja Steam Cloud: Włączona / Wyłączona */
+        /* "Profil gry" -> Synchronizacja z chmurą (1.4.3): Domyślnie (Ustawienia's "Zapisy w chmurze") -> Włączona -> Wyłączona,
+         * left back, square Domyślnie */
         init2();model.profile_feature=UI_FEATURE_READY;press2(NAV_ACCEPT);press2(NAV_RIGHT);press2(NAV_ACCEPT);tick2(0,1);
         focus_item(APP_ITEM_PROFILE);press2(NAV_ACCEPT);assert(n.view==NAV_GAME_PROFILE);
         UiProfileEdit *p=&model.profile;p->appid=501;p->state=UI_PROFILE_READY;tick2(0,1);
-        char v[64];assert(!strcmp(app_shell_game_profile_row(&model,APP_GP_CLOUD,v,sizeof(v)),"Synchronizacja z chmurą")&&!strcmp(v,"Włączona"));
-        nav_focus(&n,APP_GP_CLOUD);a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_CLOUD,1));
-        p->cloud_off=1;app_shell_game_profile_row(&model,APP_GP_CLOUD,v,sizeof(v));assert(!strcmp(v,"Wyłączona"));
-        a=press2(NAV_RIGHT);assert(PSET(UI_PFIELD_CLOUD,0));a=press2(NAV_SQUARE);assert(!a.intent_count);
+        char v[64];assert(!strcmp(app_shell_game_profile_row(&model,APP_GP_CLOUD,v,sizeof(v)),"Synchronizacja z chmurą")&&!strcmp(v,"Domyślnie (Włączona)"));
+        model.prefs.cloud_off=1;app_shell_game_profile_row(&model,APP_GP_CLOUD,v,sizeof(v));assert(!strcmp(v,"Domyślnie (Wyłączona)"));
+        nav_focus(&n,APP_GP_CLOUD);a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_CLOUD,GAME_CLOUD_ON));
+        a=press2(NAV_LEFT);assert(PSET(UI_PFIELD_CLOUD,GAME_CLOUD_OFF));
+        p->cloud_on=1;app_shell_game_profile_row(&model,APP_GP_CLOUD,v,sizeof(v));assert(!strcmp(v,"Włączona"));   /* over the global off */
+        a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_CLOUD,GAME_CLOUD_OFF));a=press2(NAV_LEFT);assert(PSET(UI_PFIELD_CLOUD,GAME_CLOUD_DEFAULT));
+        p->cloud_on=0;p->cloud_off=1;app_shell_game_profile_row(&model,APP_GP_CLOUD,v,sizeof(v));assert(!strcmp(v,"Wyłączona"));
+        a=press2(NAV_RIGHT);assert(PSET(UI_PFIELD_CLOUD,GAME_CLOUD_DEFAULT));a=press2(NAV_SQUARE);assert(PSET(UI_PFIELD_CLOUD,GAME_CLOUD_DEFAULT));
+        p->cloud_off=0;model.prefs.cloud_off=0;
         /* "Emulacja Steam": Automatycznie -> Biblioteka steam_api -> Klient Steam, left back, square automatic */
         assert(!strcmp(app_shell_game_profile_row(&model,APP_GP_STEAM,v,sizeof(v)),"Emulacja Steam")&&!strcmp(v,"Automatycznie (biblioteka steam_api)"));
         p->steam_detected=1;app_shell_game_profile_row(&model,APP_GP_STEAM,v,sizeof(v));assert(!strcmp(v,"Automatycznie (klient Steam)"));
@@ -1067,7 +1107,10 @@ int main(int argc,char **argv)
           /* The visible row after "Opcje runtime" is cloud (Steam / Epic / GOG) or "Język gry" (local): the action follows it. */
           nav_focus(&n,app_shell_game_profile_visible(&model,APP_GP_RUNTIME)+1u);a=press2(NAV_ACCEPT);
           #define GSET(f,v) (a.intent_count==1&&a.intents[0].kind==UI_INTENT_PROFILE_SET&&a.intents[0].appid==ids[g]&&a.intents[0].value==UI_PROFILE_VALUE(f,v))
-          if(g==PROVIDER_LOCAL)assert(n.view==NAV_PICK&&shell.pick_kind==APP_PICK_LANGUAGE);else assert(GSET(UI_PFIELD_CLOUD,1));
+          /* int143: the cloud row is ux143's Domyślnie -> Włączona -> Wyłączona cycle on the provider-neutral mapping */
+          {static const unsigned char next_mode[3]={GAME_CLOUD_ON,GAME_CLOUD_DEFAULT,GAME_CLOUD_OFF};
+           unsigned mode=p->cloud_off?GAME_CLOUD_OFF:p->cloud_on?GAME_CLOUD_ON:GAME_CLOUD_DEFAULT;
+           if(g==PROVIDER_LOCAL)assert(n.view==NAV_PICK&&shell.pick_kind==APP_PICK_LANGUAGE);else assert(GSET(UI_PFIELD_CLOUD,next_mode[mode]));}
           if(n.view==NAV_PICK){press2(NAV_BACK);assert(n.view==NAV_GAME_PROFILE);}
           if(g!=PROVIDER_STEAM){nav_focus(&n,app_shell_game_profile_visible(&model,APP_GP_LANGUAGE));a=press2(NAV_SQUARE);assert(GSET(UI_PFIELD_LANGUAGE,0));}
           #undef GSET
@@ -1213,27 +1256,27 @@ int main(int argc,char **argv)
         /* 2026-10-28, Ustawienia: "Pobierz wszystkie okładki" (cross again interrupts, progress value) and "Wyczyść cache…" (its
          * question; it stays open when the accounts go). */
         init2();model.covers_feature=model.cache_feature=UI_FEATURE_READY;model.prefs.state=UI_PREFS_LOADED;
-        n.selected=NAV_TILE_SETTINGS;press2(NAV_ACCEPT);assert(n.view==NAV_SETTINGS);tick2(0,1);
-        assert(has_item(APP_ITEM_SET_COVERS)==11&&has_item(APP_ITEM_SET_CACHE)==12&&shell.items[11].enabled&&shell.items[12].enabled);
+        open_group(APP_GROUP_LIBRARY);   /* 1.4.3: Biblioteka i pobieranie */
+        assert(has_item(APP_ITEM_SET_COVERS)==5&&has_item(APP_ITEM_SET_CACHE)==6&&shell.items[5].enabled&&shell.items[6].enabled);
         focus_item(APP_ITEM_SET_COVERS);a=press2(NAV_ACCEPT);
         assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_COVERS_ALL&&a.intents[0].value==1);
         a=press2(NAV_RIGHT);assert(!a.intent_count);   /* an action: left/right change nothing */
         model.cover_bulk.state=UI_BULK_RUNNING;model.cover_bulk.total=10;model.cover_bulk.done=3;model.cover_bulk.failed=1;tick2(0,1);
-        {char v[64];assert(!strcmp(app_shell_item_label(&shell,&model,11,v,sizeof(v)),"Przerwij pobieranie okładek")&&!strcmp(v,"40% (4/10)"));}
+        {char v[64];assert(!strcmp(app_shell_item_label(&shell,&model,5,v,sizeof(v)),"Przerwij pobieranie okładek")&&!strcmp(v,"40% (4/10)"));}
         a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_COVERS_ALL&&a.intents[0].value==0);
         model.cover_bulk.state=UI_BULK_DONE;model.cover_bulk.done=9;tick2(0,1);
-        {char v[64];assert(!strcmp(app_shell_item_label(&shell,&model,11,v,sizeof(v)),"Pobierz wszystkie okładki")&&!strcmp(v,"Gotowe · nieudane: 1"));}
+        {char v[64];assert(!strcmp(app_shell_item_label(&shell,&model,5,v,sizeof(v)),"Pobierz wszystkie okładki")&&!strcmp(v,"Gotowe · nieudane: 1"));}
         focus_item(APP_ITEM_SET_CACHE);a=press2(NAV_ACCEPT);
         assert(n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_CLEAR_CACHE&&!a.intent_count&&n.exit_choice==0);
-        a=press2(NAV_ACCEPT);assert(n.view==NAV_SETTINGS&&!a.intent_count);   /* "Nie" */
+        a=press2(NAV_ACCEPT);assert(n.view==NAV_SETTINGS_GROUP&&!a.intent_count);   /* "Nie" */
         press2(NAV_ACCEPT);assert(n.view==NAV_CONFIRM);
         net.auth_state=0;net.catalog=0;net.licenses_state=0;tick2(0,1);assert(n.view==NAV_CONFIRM);   /* not a game view */
         net.auth_state=3;net.catalog=1;net.licenses_state=2;
         press2(NAV_RIGHT);a=press2(NAV_ACCEPT);
-        assert(n.view==NAV_SETTINGS&&a.intent_count==1&&a.intents[0].kind==UI_INTENT_CACHE_CLEAR&&shell.confirm_kind==APP_CONFIRM_NONE);
+        assert(n.view==NAV_SETTINGS_GROUP&&a.intent_count==1&&a.intents[0].kind==UI_INTENT_CACHE_CLEAR&&shell.confirm_kind==APP_CONFIRM_NONE);
         model.cache_clear=UI_CLEAR_RUNNING;tick2(0,1);
-        {char v[64];(void)app_shell_item_label(&shell,&model,12,v,sizeof(v));assert(!shell.items[12].enabled&&!strcmp(v,"Czyszczenie…"));}
-        a=press2(NAV_ACCEPT);assert(a.notice==UI_NOTICE_UNAVAILABLE&&n.view==NAV_SETTINGS);
+        {char v[64];(void)app_shell_item_label(&shell,&model,6,v,sizeof(v));assert(!shell.items[6].enabled&&!strcmp(v,"Czyszczenie…"));}
+        a=press2(NAV_ACCEPT);assert(a.notice==UI_NOTICE_UNAVAILABLE&&n.view==NAV_SETTINGS_GROUP);
         /* Szczegóły gry: one tile row - "Usuń kafelek…" (with its question) while the game has a tile, else "Utwórz kafelek". */
         init2();model.tile_feature=model.launch_feature=UI_FEATURE_READY;
         press2(NAV_ACCEPT);press2(NAV_RIGHT);press2(NAV_ACCEPT);tick2(0,1);assert(n.view==NAV_GAME&&shell.game_appid==501);
@@ -1504,9 +1547,9 @@ int main(int argc,char **argv)
         /* two-button questions stay two-button */
         assert(app_shell_confirm_choices(APP_CONFIRM_CLEAR_CACHE)==2&&app_shell_confirm_choices(APP_CONFIRM_DATA_CLEAN)==2&&app_shell_confirm_choices(APP_CONFIRM_CANCEL)==2);
         /* Ustawienia: no row without the glue's ops */
-        init2();model.prefs.state=UI_PREFS_LOADED;n.selected=NAV_TILE_SETTINGS;press2(NAV_ACCEPT);tick2(0,1);assert(has_item(APP_ITEM_SET_DATA)<0);
-        model.data_feature=UI_FEATURE_READY;tick2(0,1);
-        int row=has_item(APP_ITEM_SET_DATA);assert(row>=0&&shell.items[row].enabled&&has_item(APP_ITEM_SET_STORAGE)==row+1);
+        init2();model.prefs.state=UI_PREFS_LOADED;open_group(APP_GROUP_LIBRARY);assert(has_item(APP_ITEM_SET_DATA)<0);
+        model.data_feature=UI_FEATURE_READY;tick2(0,1);tick2(0,1);
+        int row=has_item(APP_ITEM_SET_DATA);assert(row>=0&&shell.items[row].enabled&&(unsigned)row+1==shell.item_count);
         char v[64];assert(!strcmp(app_shell_item_label(&shell,&model,(unsigned)row,v,sizeof(v)),"Wyczyść dane odinstalowanych gier…")&&!v[0]);
         focus_item(APP_ITEM_SET_DATA);a=press2(NAV_ACCEPT);
         assert(n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_DATA_CLEAN&&a.intent_count==1&&a.intents[0].kind==UI_INTENT_DATA_SCAN&&n.exit_choice==0);
@@ -1515,7 +1558,7 @@ int main(int argc,char **argv)
         net.auth_state=0;net.catalog=0;net.licenses_state=0;tick2(0,1);assert(n.view==NAV_CONFIRM);   /* a settings dialog: stays signed out */
         net.auth_state=3;net.catalog=1;net.licenses_state=2;
         model.data_clean.state=UI_DATA_READY;model.data_clean.games=3;model.data_clean.bytes=5ull<<30;tick2(0,1);
-        a=press2(NAV_ACCEPT);assert(n.view==NAV_SETTINGS&&a.intent_count==1&&a.intents[0].kind==UI_INTENT_DATA_CLEAN&&shell.confirm_kind==APP_CONFIRM_NONE);
+        a=press2(NAV_ACCEPT);assert(n.view==NAV_SETTINGS_GROUP&&a.intent_count==1&&a.intents[0].kind==UI_INTENT_DATA_CLEAN&&shell.confirm_kind==APP_CONFIRM_NONE);
         model.data_clean.state=UI_DATA_CLEANING;model.data_clean.done=1;model.data_clean.freed=1ull<<30;tick2(0,1);
         (void)app_shell_item_label(&shell,&model,(unsigned)row,v,sizeof(v));assert(!shell.items[row].enabled&&!strcmp(v,"Usuwanie… 1/3"));
         model.data_clean.state=UI_DATA_DONE;model.data_clean.done=3;model.data_clean.freed=(5ull<<30)+(1ull<<29);tick2(0,1);
@@ -1524,8 +1567,8 @@ int main(int argc,char **argv)
         /* nothing found: "Wyczyść" closes the question without an intent; "Nie" too */
         focus_item(APP_ITEM_SET_DATA);a=press2(NAV_ACCEPT);assert(n.view==NAV_CONFIRM&&a.intents[0].kind==UI_INTENT_DATA_SCAN);
         model.data_clean=(UiDataClean){0};model.data_clean.state=UI_DATA_READY;tick2(0,1);
-        press2(NAV_RIGHT);a=press2(NAV_ACCEPT);assert(n.view==NAV_SETTINGS&&!a.intent_count);
-        focus_item(APP_ITEM_SET_DATA);press2(NAV_ACCEPT);a=press2(NAV_ACCEPT);assert(n.view==NAV_SETTINGS&&!a.intent_count);
+        press2(NAV_RIGHT);a=press2(NAV_ACCEPT);assert(n.view==NAV_SETTINGS_GROUP&&!a.intent_count);
+        focus_item(APP_ITEM_SET_DATA);press2(NAV_ACCEPT);a=press2(NAV_ACCEPT);assert(n.view==NAV_SETTINGS_GROUP&&!a.intent_count);
         {char t[32];app_shell_size_text(0,t);assert(!strcmp(t,"0 B"));app_shell_size_text(512ull<<20,t);assert(!strcmp(t,"512 MB"));
          app_shell_size_text((1ull<<40)*3,t);assert(!strcmp(t,"3,0 TB"));}
     }else if(scenario==87){
@@ -1852,56 +1895,56 @@ int main(int argc,char **argv)
         /* 2026-12-13 (docs/NIGHT_PLAN_2026-12-13.md row 2): Ustawienia "Aktualizacja aplikacji" and "Runtime" after "Wersja aplikacji"
          * (only with the service), their action menus, the questions, the restart question once per install, a game start without
          * the runtime asks to download it, a failed launch for a missing runtime offers it too. */
-        init2();n.selected=NAV_TILE_SETTINGS;press2(NAV_ACCEPT);assert(n.view==NAV_SETTINGS);
-        assert(has_item(APP_ITEM_SET_RUNTIME)<0&&has_item(APP_ITEM_SET_UPDATE)<0);
+        /* 1.4.3 UX round: "Runtime" and "Aplikacja" are groups of Ustawienia - a state row, then the former menus' actions */
+        init2();n.selected=NAV_TILE_SETTINGS;press2(NAV_ACCEPT);assert(n.view==NAV_SETTINGS);tick2(0,1);
+        assert(shell.item_count==APP_GROUP_COUNT-1);   /* no Runtime group without the service */
+        open_group(APP_GROUP_APP);assert(shell.item_count==1&&has_item(APP_ITEM_SET_UPDATE)<0);press2(NAV_BACK);
         UiSysUpdate *y=&model.system;y->feature=UI_FEATURE_READY;y->rt_state=UI_RTF_MISSING;y->rt_zip=374019138ull;y->rt_unpacked=1098088376ull;
         snprintf(y->rt_version,sizeof(y->rt_version),"0.2.0-ps5steam.36");y->up_state=UI_UPD_CURRENT;snprintf(y->up_current,sizeof(y->up_current),"1.3.0");
         model.prefs.state=UI_PREFS_LOADED;tick2(0,1);tick2(0,1);   /* the list length reaches navigation one frame later */
-        int up=has_item(APP_ITEM_SET_UPDATE),rt=has_item(APP_ITEM_SET_RUNTIME),ver=has_item(APP_ITEM_SET_VERSION);
-        assert(ver>=0&&up==ver+1&&rt==ver+2&&shell.item_count==(unsigned)rt+1);
         char v[96];
-        assert(!strcmp(app_shell_item_label(&shell,&model,(unsigned)up,v,sizeof(v)),"Aktualizacja aplikacji")&&!strcmp(v,"Aktualna (1.3.0)"));
-        assert(!strcmp(app_shell_item_label(&shell,&model,(unsigned)rt,v,sizeof(v)),"Runtime")&&!strcmp(v,"Brak — pobierz (357 MB)"));
-        /* Runtime menu: download + repair; each asks first (the Play question), then one intent and the menu stays */
-        focus_item(APP_ITEM_SET_RUNTIME);a=press2(NAV_RIGHT);assert(!a.intent_count&&n.view==NAV_SETTINGS);
-        a=press2(NAV_ACCEPT);tick2(0,1);
-        assert(n.view==NAV_CONTEXT&&shell.menu_kind==APP_MENU_RUNTIME&&shell.item_count==2&&shell.items[0].item==APP_ITEM_RT_DOWNLOAD&&shell.items[1].item==APP_ITEM_RT_REPAIR);
-        assert(!strcmp(app_shell_item_label(&shell,&model,0,v,sizeof(v)),"Pobierz runtime")&&!strcmp(v,"357 MB"));
-        a=press2(NAV_ACCEPT);assert(!a.intent_count&&n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_RUNTIME&&!shell.confirm_repair&&!shell.confirm_appid);
+        open_group(APP_GROUP_RUNTIME);tick2(0,1);
+        assert(shell.item_count==3&&shell.items[0].item==APP_ITEM_SET_RUNTIME&&shell.items[1].item==APP_ITEM_RT_DOWNLOAD&&shell.items[2].item==APP_ITEM_RT_REPAIR);
+        assert(!strcmp(app_shell_item_label(&shell,&model,0,v,sizeof(v)),"Runtime")&&!strcmp(v,"Brak — pobierz (357 MB)"));
+        /* the state row: information only; download + repair each ask first (the Play question), then one intent and the group stays */
+        a=press2(NAV_RIGHT);assert(!a.intent_count&&n.view==NAV_SETTINGS_GROUP);a=press2(NAV_ACCEPT);assert(!a.intent_count&&n.view==NAV_SETTINGS_GROUP);
+        assert(!strcmp(app_shell_item_label(&shell,&model,1,v,sizeof(v)),"Pobierz runtime")&&!strcmp(v,"357 MB"));
+        nav_focus(&n,1);a=press2(NAV_ACCEPT);assert(!a.intent_count&&n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_RUNTIME&&!shell.confirm_repair&&!shell.confirm_appid);
         press2(NAV_RIGHT);a=press2(NAV_ACCEPT);
-        assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_SYSTEM&&a.intents[0].value==UI_SYS_CMD(UI_SYS_CMD_RUNTIME,0)&&n.view==NAV_CONTEXT);
+        assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_SYSTEM&&a.intents[0].value==UI_SYS_CMD(UI_SYS_CMD_RUNTIME,0)&&n.view==NAV_SETTINGS_GROUP);
         y->rt_state=UI_RTF_RUNNING;y->busy=1;y->job=UI_SYS_CMD_RUNTIME;y->can_cancel=1;y->rt_stage=3;y->rt_done=187009569ull;y->rt_total=374019138ull;tick2(0,1);
-        assert(shell.item_count==1&&shell.items[0].item==APP_ITEM_RT_CANCEL&&shell.items[0].enabled);
+        assert(shell.item_count==2&&shell.items[1].item==APP_ITEM_RT_CANCEL&&shell.items[1].enabled);
         app_shell_runtime_text(&model,v,sizeof(v));assert(!strcmp(v,"Pobieranie 50%"));
-        a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].value==UI_SYS_CMD(UI_SYS_CMD_CANCEL,0));
-        y->can_cancel=0;y->rt_stage=6;tick2(0,1);assert(shell.items[0].item==APP_ITEM_RT_CANCEL&&!shell.items[0].enabled);   /* commit: too late */
+        nav_focus(&n,1);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].value==UI_SYS_CMD(UI_SYS_CMD_CANCEL,0));
+        y->can_cancel=0;y->rt_stage=6;tick2(0,1);assert(shell.items[1].item==APP_ITEM_RT_CANCEL&&!shell.items[1].enabled);   /* commit: too late */
         a=press2(NAV_ACCEPT);assert(!a.intent_count&&a.notice==UI_NOTICE_UNAVAILABLE);
         y->rt_state=UI_RTF_FAILED;y->busy=0;y->rt_error_class=UI_SYSERR_SPACE;app_shell_runtime_text(&model,v,sizeof(v));assert(!strcmp(v,"Błąd: za mało miejsca"));
         y->rt_error_class=UI_SYSERR_OTHER;y->rt_error=-22;app_shell_runtime_text(&model,v,sizeof(v));assert(!strcmp(v,"Błąd: kod -22"));
-        y->rt_state=UI_RTF_OK;y->job=0;tick2(0,1);assert(shell.item_count==1&&shell.items[0].item==APP_ITEM_RT_REPAIR);
-        a=press2(NAV_ACCEPT);assert(!a.intent_count&&n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_RUNTIME&&shell.confirm_repair);
+        y->rt_state=UI_RTF_OK;y->job=0;tick2(0,1);assert(shell.item_count==2&&shell.items[1].item==APP_ITEM_RT_REPAIR);
+        nav_focus(&n,1);a=press2(NAV_ACCEPT);assert(!a.intent_count&&n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_RUNTIME&&shell.confirm_repair);
         press2(NAV_RIGHT);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].value==UI_SYS_CMD(UI_SYS_CMD_REPAIR,0));
         app_shell_runtime_text(&model,v,sizeof(v));assert(!strcmp(v,"0.2.0-ps5steam.36 · gotowy"));
         press2(NAV_BACK);assert(n.view==NAV_SETTINGS);
-        /* App update menu: check, install the version found (question with its notes), roll back, test channel */
+        /* Aplikacja: version, update state, check, install the version found (question with its notes), roll back, test channel */
         y->up_state=UI_UPD_AVAILABLE;snprintf(y->up_sha256,sizeof(y->up_sha256),"%064d",1);snprintf(y->up_version,sizeof(y->up_version),"1.3.1");snprintf(y->up_prev,sizeof(y->up_prev),"1.2.21");
         snprintf(y->notes,sizeof(y->notes),"Line one\nLine two");
-        tick2(0,1);focus_item(APP_ITEM_SET_UPDATE);a=press2(NAV_ACCEPT);tick2(0,1);
-        assert(n.view==NAV_CONTEXT&&shell.menu_kind==APP_MENU_UPDATE&&has_item(APP_ITEM_UPD_CHECK)==0&&has_item(APP_ITEM_UPD_INSTALL)==1&&
-               has_item(APP_ITEM_UPD_ROLLBACK)==2&&has_item(APP_ITEM_UPD_TEST)==3&&shell.item_count==4);
-        assert(!strcmp(app_shell_item_label(&shell,&model,1,v,sizeof(v)),"Zainstaluj 1.3.1")&&!strcmp(app_shell_item_label(&shell,&model,2,v,sizeof(v)),"Przywróć 1.2.21"));
-        assert(!strcmp(app_shell_item_label(&shell,&model,3,v,sizeof(v)),"Kanał testowy")&&!strcmp(v,"Nie"));
-        a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].value==UI_SYS_CMD(UI_SYS_CMD_CHECK,0));
+        open_group(APP_GROUP_APP);tick2(0,1);
+        assert(has_item(APP_ITEM_SET_VERSION)==0&&has_item(APP_ITEM_SET_UPDATE)==1&&has_item(APP_ITEM_UPD_CHECK)==2&&has_item(APP_ITEM_UPD_INSTALL)==3&&
+               has_item(APP_ITEM_UPD_ROLLBACK)==4&&has_item(APP_ITEM_UPD_TEST)==5&&shell.item_count==6);
+        assert(!strcmp(app_shell_item_label(&shell,&model,1,v,sizeof(v)),"Aktualizacja aplikacji")&&!strcmp(v,"Dostępna 1.3.1"));
+        assert(!strcmp(app_shell_item_label(&shell,&model,3,v,sizeof(v)),"Zainstaluj 1.3.1")&&!strcmp(app_shell_item_label(&shell,&model,4,v,sizeof(v)),"Przywróć 1.2.21"));
+        assert(!strcmp(app_shell_item_label(&shell,&model,5,v,sizeof(v)),"Kanał testowy")&&!strcmp(v,"Nie"));
+        focus_item(APP_ITEM_UPD_CHECK);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].value==UI_SYS_CMD(UI_SYS_CMD_CHECK,0));
         model.prefs.update_test=1;a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].value==UI_SYS_CMD(UI_SYS_CMD_CHECK,1));
         focus_item(APP_ITEM_UPD_TEST);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_UPDATE_TEST&&a.intents[0].value==0);
         model.prefs.update_test=0;
         focus_item(APP_ITEM_UPD_INSTALL);a=press2(NAV_ACCEPT);
         assert(n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_UPDATE_INSTALL&&!a.intent_count&&app_shell_list_count(&shell,&n,&model)==2);
-        a=press2(NAV_ACCEPT);assert(n.view==NAV_CONTEXT&&!a.intent_count);   /* "Nie" */
+        a=press2(NAV_ACCEPT);assert(n.view==NAV_SETTINGS_GROUP&&!a.intent_count);   /* "Nie" */
         focus_item(APP_ITEM_UPD_INSTALL);press2(NAV_ACCEPT);press2(NAV_RIGHT);a=press2(NAV_ACCEPT);
         /* exactly the version and SHA-256 the question showed, as the install text (a change meanwhile does not leak in) */
         char want[96];snprintf(want,sizeof(want),"1.3.1 %064d",1);
-        assert(!a.intent_count&&a.text_field==UI_PTEXT_UPDATE_INSTALL&&!strcmp(a.text,want)&&n.view==NAV_CONTEXT);
+        assert(!a.intent_count&&a.text_field==UI_PTEXT_UPDATE_INSTALL&&!strcmp(a.text,want)&&n.view==NAV_SETTINGS_GROUP);
         /* the bridge refused it (the update offered changed): the question opens again with the new one */
         snprintf(y->up_version,sizeof(y->up_version),"1.3.2");snprintf(y->up_sha256,sizeof(y->up_sha256),"%064d",2);model.system_stale=1;tick2(0,1);
         assert(n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_UPDATE_INSTALL&&!strcmp(shell.confirm_version,"1.3.2"));
@@ -1909,15 +1952,14 @@ int main(int argc,char **argv)
         press2(NAV_RIGHT);a=press2(NAV_ACCEPT);snprintf(want,sizeof(want),"1.3.2 %064d",2);assert(a.text_field==UI_PTEXT_UPDATE_INSTALL&&!strcmp(a.text,want));
         snprintf(y->up_version,sizeof(y->up_version),"1.3.1");
         y->up_state=UI_UPD_INSTALLING;y->busy=1;y->job=UI_SYS_CMD_INSTALL;y->can_cancel=1;y->up_stage=2;y->up_done=1;y->up_total=4;tick2(0,1);
-        assert(has_item(APP_ITEM_UPD_CANCEL)==0&&has_item(APP_ITEM_UPD_CHECK)<0&&has_item(APP_ITEM_UPD_INSTALL)<0);
+        assert(has_item(APP_ITEM_UPD_CANCEL)==2&&has_item(APP_ITEM_UPD_CHECK)<0&&has_item(APP_ITEM_UPD_INSTALL)<0);
         app_shell_update_text(&model,v,sizeof(v));assert(!strcmp(v,"Instalowanie 25%"));
-        /* installed: the restart question opens by itself once (over the menu); "Później" keeps the app running */
+        /* installed: the restart question opens by itself once (over the group); "Później" keeps the app running */
         y->up_state=UI_UPD_INSTALLED;y->busy=0;y->job=0;y->restart_pending=UI_RESTART_APP;y->restart_seq=1;y->up_version[0]=0;
         snprintf(y->up_installed,sizeof(y->up_installed),"1.3.1");a=tick2(0,1);
         assert(n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_UPDATE_RESTART&&!a.intent_count);
-        a=press2(NAV_ACCEPT);assert(n.view!=NAV_CONFIRM&&!a.intent_count);
+        a=press2(NAV_ACCEPT);assert(n.view==NAV_SETTINGS_GROUP&&!a.intent_count);
         for(int i=0;i<5;++i)tick2(0,1);assert(n.view!=NAV_CONFIRM);
-        if(n.view!=NAV_CONTEXT){nav_open(&n,NAV_CONTEXT);shell.menu_kind=APP_MENU_UPDATE;}
         tick2(0,1);assert(has_item(APP_ITEM_UPD_RESTART)==(int)shell.item_count-1);   /* last row, under the test channel */
         app_shell_update_text(&model,v,sizeof(v));assert(!strcmp(v,"1.3.1: uruchom ponownie"));
         /* a later check keeps the restart row (restart_pending is its own flag) and its place */
@@ -1990,14 +2032,15 @@ int main(int argc,char **argv)
         model.updates.games[0].selected=1;a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_UPDATES_ENQUEUE&&!a.intents[0].value);
         nav_focus(&n,2);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_UPDATES_ENQUEUE&&a.intents[0].value==1);
         press2(NAV_BACK);assert(n.view==NAV_DOWNLOADS);
-        nav_open(&n,NAV_SETTINGS);tick2(0,1);tick2(0,1);focus_item(APP_ITEM_SET_CDN);press2(NAV_ACCEPT);assert(n.view==NAV_CDN);
+        nav_open(&n,NAV_ACCOUNTS);tick2(0,1);tick2(0,1);focus_item(APP_ITEM_ACCOUNT_CDN);press2(NAV_ACCEPT);   /* 1.4.3: under Konto Steam */
+        assert(n.view==NAV_CDN&&shell.cdn_provider==PROVIDER_STEAM);
         press2(NAV_LEFT);assert(shell.cdn_provider==PROVIDER_GOG);
         model.cdn_provider=PROVIDER_GOG+1;model.cdn.connected=1;model.cdn.count=1;tick2(0,1);
         nav_focus(&n,1);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_CDN_TEST&&a.intents[0].appid==PROVIDER_GOG);
         nav_focus(&n,3);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_CDN_SELECT&&a.intents[0].value==1);
     }else if(scenario==95){
         init2();net.auth_state=0;net.catalog=0;net.licenses_state=0;model.offline.feature=UI_FEATURE_READY;
-        nav_open(&n,NAV_SETTINGS);tick2(0,1);focus_item(APP_ITEM_OFFLINE);a=press2(NAV_ACCEPT);
+        nav_open(&n,NAV_SETTINGS);open_group(APP_GROUP_LIBRARY);focus_item(APP_ITEM_OFFLINE);a=press2(NAV_ACCEPT);
         assert(n.view==NAV_CONTEXT&&shell.menu_kind==APP_MENU_OFFLINE&&a.intent_count==1&&a.intents[0].kind==UI_INTENT_OFFLINE_SCAN);
         model.offline.count=1;OfflineRow *row=&model.offline.rows[0];row->id=OFFLINE_JOB_TAG|1u;row->status=INNO_OK;
         snprintf(row->name,sizeof(row->name),"Synthetic game");

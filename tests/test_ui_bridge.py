@@ -115,7 +115,7 @@ class UiBridgeTests(unittest.TestCase):
         subprocess.run(["/usr/bin/clang", "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-pthread",
                         "-fsanitize=thread", "-I", str(ROOT / "src"), *[str(ROOT / s) for s in SOURCES], "-o", str(program)],
                        check=True)
-        for name in ["favorites", "installed", "prefs", "profile", "profile_race", "launch", "result", "pipeline", "wave4", "review_launch", "review_result", "review_reset", "profile_launch", "profile_game", "disk_covers"]:
+        for name in ["favorites", "installed", "prefs", "profile", "profile_race", "launch", "result", "pipeline", "wave4", "review_launch", "review_result", "review_reset", "profile_launch", "profile_game", "disk_covers", "cloud_policy"]:
             result = subprocess.run([str(program), name], capture_output=True, text=True, timeout=300,
                                     env={"TSAN_OPTIONS": "halt_on_error=1 exitcode=66"})
             self.assertEqual(result.returncode, 0, name + ": " + result.stderr[-4000:])
@@ -141,6 +141,37 @@ class UiBridgeTests(unittest.TestCase):
         session (the screens say why); with Cloud on, a session's upload is recorded as pending on the worker and
         uploads left from earlier runs are retried after the next start, one game at a time, once per run."""
         self.assertTrue(self.run_scenario("cloud_off_pending")["cloud_off_pending"])
+
+    def test_cloud_default_and_game_override_for_every_provider(self):
+        """1.4.3 UX round: Ustawienia's "Zapisy w chmurze" (ui-perf.bin v2) under each game's "Synchronizacja z chmurą"
+        (Domyślnie / Włączona / Wyłączona): a Steam, an Epic Games and a GOG game - the download before the launch, the upload
+        after the session and an earlier session's pending upload all follow the effective value; turning the default on again
+        uploads the pending saves of a game on Domyślnie and writes ui-perf.bin back as version 1."""
+        self.assertTrue(self.run_scenario("cloud_default")["cloud_default"])
+
+    def test_cloud_policy_unreadable_settings_and_fresh_game_mode(self):
+        """1.4.3 review: an existing ui-perf.bin that is corrupt, unreadable or newer pauses automatic cloud sync of games on
+        "Domyślnie" (notice, "Wstrzymane", read again, a choice writes it anew; a frame-limit change keeps the paused value) and the
+        start-up session result of such a game never reaches the durable queue 1.4.2 would replay; a missing file is the plain
+        default. Deferred uploads read the game's mode as stored now: an unsaved editor change and its save go first, a saved
+        "Domyślnie" stops an upload that the earlier summary ("Włączona") would have allowed."""
+        self.assertTrue(self.run_scenario("cloud_policy")["cloud_policy"])
+
+    def test_files_of_the_1_4_3_settings_stay_readable_by_1_4_2(self):
+        """1.4.3 UX round, rollback to 1.4.2 ("Przywróć"): the new settings ("Zapisy w chmurze", "Klawisze po Create + trójkąt")
+        live in ui-perf.bin, which 1.4.2 never opens; ui-prefs.bin keeps versions 1-7 (the prefs scenario: version 1 with both
+        set) and the game's "Włączona" lives in the profile's sidecar (record still cloud_off 0). The readers 1.4.2 uses for
+        ui-prefs.bin and the profile record are byte for byte the ones of v1.4.2 (git tag), so it reads every file as before."""
+        import subprocess
+        tag = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "-q", "--verify", "v1.4.2^{commit}"], capture_output=True, text=True)
+        if tag.returncode:
+            self.skipTest("tag v1.4.2 not in this clone")
+        for path, name in (("src/ui_bridge.c", "int ui_prefs_decode("), ("src/game_profile.c", "int game_profile_decode(")):
+            old = subprocess.run(["git", "-C", str(ROOT), "show", "v1.4.2:" + path], capture_output=True, text=True, check=True).stdout
+            new = (ROOT / path).read_text()
+            body = lambda src: src[src.index(name):src.index("\n}\n", src.index(name))]
+            self.assertEqual(body(old), body(new), path)
+        self.assertTrue(self.run_scenario("prefs")["prefs"])
 
     def test_wave4_install_table_language_size_timeout_and_startup_upkeep(self):
         """Installs come from the download manager's table (no drive scan), damaged records show as broken,

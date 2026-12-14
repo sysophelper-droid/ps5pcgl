@@ -22,7 +22,7 @@ A preset holds the game-independent part of the profile (`game_preset_capture`):
 | Controls | `input_mode`, `preset`, `mouse_stick`, `mouse_speed`, `deadzone`, `trigger_deadzone`, `rumble`, `buttons[17]`, `stick_keys[8]` (with the `GAME_OVERRIDE_INPUT` bit; no bit = the game's default controls, e.g. keyboard for old DirectDraw games) |
 | Pad extras | `trigger_rumble`, `trigger_resistance`, `light_bar`, `input_switch`, `switch_preset` |
 | Runtime options | the whole `runtime` block (desktop, scaling, view, FPS overlay, CPU, scheduling, shared input, fast clock, `[debug] env` variables), `wine_debug`, `wine_channels` |
-| Other | `cloud_off` (cloud sync), `steam_mode` (Steam emulation), `language` ("Game language"; a game without it gets the fallback as before) |
+| Other | `cloud_off` (cloud sync; "On" - `cloud_on` from the file beside the record - stays the game's own choice: saving and updating a preset from the editor keep it and the game's frame limit, unsaved too; an Off preset turns it off), `steam_mode` (Steam emulation), `language` ("Game language"; a game without it gets the fallback as before) |
 | Runtime `.19` (record v12) | `players`, `audio`, `refresh`, `overlay`, `guard`, `no_frame`; the `GAME_INPUT_PLAYSTATION` mode in the controls ([RUNTIME_INTEGRATION_19.md](RUNTIME_INTEGRATION_19.md) section 2) |
 
 A preset **never** holds the executable, arguments, working directory, SteamStub-free copy, detection, favourite, play
