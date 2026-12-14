@@ -26,7 +26,7 @@ body:
   - type: input
     id: app-version
     attributes:
-      label: App version
+      label: App version and build ID
       description: See Settings → App version.
     validations:
       required: true
@@ -34,20 +34,51 @@ body:
     id: runtime-version
     attributes:
       label: Runtime version
-      placeholder: 0.2.0-ps5pcgl.37
+      placeholder: 0.2.0-ps5pcgl.38
     validations:
       required: true
+  - type: input
+    id: console
+    attributes:
+      label: PS5 model and firmware
+      description: Add the model and firmware if known.
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options:
+        - Works
+        - Works with problems
+        - Does not work
+    validations:
+      required: true
+  - type: dropdown
+    id: location
+    attributes:
+      label: Game storage
+      options:
+        - USB
+        - Internal storage
+        - M.2
+  - type: textarea
+    id: profile
+    attributes:
+      label: Game profile
+      description: Include relevant settings. Avoid file paths, launch arguments and private values of environment variables.
+  - type: input
+    id: codes
+    attributes:
+      label: Launcher stage and error codes
+      description: Include only the fixed codes, if available.
   - type: textarea
     id: behavior
     attributes:
       label: What happens?
-      description: Describe the steps, what you expected, and what you saw. Include any error, profile changes, and whether the game is on USB or internal storage.
+      description: Describe the steps you tried and the result. For a working game, mention what you tested.
     validations:
       required: true
   - type: textarea
     id: session-log
     attributes:
       label: Console session log
-      description: Attach or paste the relevant, redacted session-N.log from /data/ps5pcgamelauncher/prospero/logs/ on the PS5. If there is no log for the attempt, say so.
-    validations:
-      required: true
+      description: For a problem, attach or paste the relevant, redacted session-N.log from /data/ps5pcgamelauncher/prospero/logs/ on the PS5 if available.

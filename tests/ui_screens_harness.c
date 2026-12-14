@@ -50,6 +50,7 @@ static SettingsStatus fake_settings;
 static unsigned settings_draft;
 static int controller = 1;
 static int transitions;   /* item 60: UiFrameInput.transitions of frame() (the Vulkan backend animates view changes) */
+static const IssueReportView *report;
 static const char *const names[] = {"Hollow Knight", "Celeste", "Wiedźmin 3: Dziki Gon — Edycja Kompletna Gry Roku",
     "Stardew Valley", "Hades", "Dead Cells", "Ori and the Will of the Wisps", "Terraria", "Żółw Ninja", "Factorio",
     "RimWorld", "Slay the Spire", "Into the Breach", "FTL: Faster Than Light", "Undertale", "Cuphead", "Disco Elysium",
@@ -291,7 +292,7 @@ static Frame frame(uint64_t now)
     UiFrameInput in = {.dl = dl, .atlas = ui_render_atlas(render), .nav = &nav, .shell = &shell, .model = &model,
                        .cover = cover_lookup, .cover_context = NULL, .cover_large = large_lookup, .build = "abcdef123456", .now = now,
                        .controller = controller, .network = &net, .settings = &fake_settings,
-                       .settings_draft = settings_draft, .wall_seconds = 1761300000u, .transitions = transitions};
+                       .settings_draft = settings_draft, .wall_seconds = 1761300000u, .transitions = transitions, .report = report};
     UiFrameResult res;
     if (ui_screen_draw(&view, &in, &res)) { fprintf(stderr, "draw failed %d\n", errno); exit(3); }
     uint64_t t1 = now_us();
@@ -2323,6 +2324,20 @@ static int profile_providers(void)
     return missing || leaks[1] || leaks[2] || leaks[3] ? 1 : 0;
 }
 
+static int report_screen(const char *dir, const char *url)
+{
+    static IssueReportView snapshot;
+    if (qr_generate_issue(url, &snapshot.qr)) return 2;
+    setup(0); transitions = 1; shell.report_mode = ISSUE_REPORT_PROBLEM;
+    snapshot.name_available = 1; snapshot.profile_omitted = 1; report = &snapshot;
+    (void)frame(20); nav_open(&nav, NAV_REPORT);
+    Frame f = frame(40);   /* even the first frame must draw the whole code at integral scale */
+    if (check(&f, "report")) return 2;
+    write_ppm(dir, "report");
+    printf("{\"size\":%u,\"animating\":%d}\n", snapshot.qr.size, f.animating);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) return 2;
@@ -2347,6 +2362,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "offline-size")) rc = offline_size();
     else if (!strcmp(argv[1], "settings-labels")) rc = settings_labels();
     else if (!strcmp(argv[1], "profile-providers")) rc = profile_providers();
+    else if (!strcmp(argv[1], "report") && argc == 4) rc = report_screen(argv[2], argv[3]);
     else rc = 2;
     ui_render_destroy(render);
     MemoryStats ms;

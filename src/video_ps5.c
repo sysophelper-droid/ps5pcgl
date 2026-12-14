@@ -245,6 +245,10 @@ static int ui_large_lookup(const void *context,uint32_t appid,int kind,uint32_t 
 }
 #endif
 
+#if PS5PCGL_INTERACTIVE
+/* The report URL/QR hold no secrets, only the consented public title: cleared anyway, without the Steam internals. */
+static void report_wipe(void *data,size_t size){volatile uint8_t *p=data;while(size--)*p++=0;}
+#endif
 int video_show_screen(unsigned seconds, const char *build, int interactive)
 {
     int result = -1;
@@ -277,6 +281,7 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
     DownloadManager *downloads=NULL;
 #endif
     UiViewState uiview;ui_view_init(&uiview);
+    IssueReportView *report=NULL;char report_url[QR_ISSUE_MAX+1u]="";
     int ui2=0,vk_display=0,ui_animating=0,splash_hidden=0;
     uint32_t model_revision=0;UiCoverStats cover_seen;memset(&cover_seen,0,sizeof(cover_seen));
     static const UiModel empty_model;
@@ -482,6 +487,41 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
             if(actions.logout)(void)network_logout(network);
             if(actions.network_mode>=0)(void)network_start(network,actions.network_mode);
             if(ui2){
+                if(navigation.view==NAV_REPORT){
+                    if(!report&&previous.view!=NAV_REPORT)report=memory_calloc(1,sizeof(*report));   /* one retry per entry */
+                    if(report){
+                        const UiGameDetail *d=&model->detail;uint32_t id=app_shell_game(&shell,&navigation);
+                        IssueReport data={.mode=shell.report_mode,.private_runtime=app_paths_private_runtime()!=NULL,
+                            .runtime_version=model->report_runtime_version,.console_model=model->report_console_model};
+                        if(id){
+                            data.provider=GAME_ID_PROVIDER(id);
+                            if(model->last_launch_appid==id)data.codes=model->last_launch_codes;
+                            if(d->game.appid==id){
+                                data.target=d->target_id;data.profile=d->report_profile;data.codes.session_reason=d->last_code;
+                                if(data.provider!=PROVIDER_LOCAL||d->public_local_title)data.name=d->game.name;
+                            }
+                        }else data.codes=model->last_launch_codes;
+                        shell.report_name_available=(uint8_t)issue_report_name_valid(data.name);
+                        dirty|=report->name_available!=shell.report_name_available;report->name_available=shell.report_name_available;
+                        if(!report->name_available)shell.report_include_name=0;
+                        data.include_name=shell.report_include_name;
+                        char url[QR_ISSUE_MAX+1u];int flags=issue_report_url(&data,url,sizeof(url));
+                        if(strcmp(url,report_url)){
+                            report_wipe(report_url,sizeof(report_url));memcpy(report_url,url,strlen(url)+1u);
+                            report_wipe(&report->qr,sizeof(report->qr));
+                            report->failure=flags<0?ISSUE_REPORT_STAGE_URL:
+                                qr_generate_issue(url,&report->qr)?ISSUE_REPORT_STAGE_QR:0;
+                            dirty=1;
+                        }
+                        if(flags<0)report->failure=ISSUE_REPORT_STAGE_URL;
+                        report->name_included=flags>=0&&(flags&ISSUE_REPORT_NAME_INCLUDED)!=0;
+                        report->profile_omitted=flags>=0&&(flags&ISSUE_REPORT_PROFILE_OMITTED)!=0;
+                        report_wipe(url,sizeof(url));
+                    }
+                }else if(report){
+                    report_wipe(report_url,sizeof(report_url));report_wipe(report,sizeof(*report));
+                    memory_free(report);report=NULL;
+                }
                 for(unsigned i=0;i<actions.intent_count&&i<APP_INTENT_MAX;++i)(void)ui_bridge_intent(bridge,&actions.intents[i],(uint64_t)now);
                 if(actions.text_field){(void)ui_bridge_profile_text(bridge,actions.text_appid,actions.text_field,actions.text,(uint64_t)now);
                     volatile char *t=actions.text;for(size_t i=0;i<sizeof(actions.text);++i)t[i]=0;}   /* may hold the SteamGridDB key */
@@ -592,7 +632,7 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
                                .model = ui_bridge_model(bridge), .cover = ui_cover_lookup, .cover_context = bridge, .cover_large = ui_large_lookup,
                                .build = build, .now = (uint64_t)now, .controller = (int)navigation.connected,
                                .network = &network_state, .settings = &settings_state, .settings_draft = settings_draft,
-                               .wall_seconds = (uint64_t)time(NULL),
+                               .wall_seconds = (uint64_t)time(NULL), .report = report,
                                .transitions = vk_display && ui_render_backend(ui) == UI_BACKEND_VULKAN}; /* item 60: GPU only */
             UiFrameResult res;
             record_us = perf_clock_us();
@@ -683,6 +723,7 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
 
 cleanup:
 #if PS5PCGL_INTERACTIVE
+    report_wipe(report_url,sizeof(report_url));if(report){report_wipe(report,sizeof(*report));memory_free(report);}
     performance_probe_finish(probe);
     if(interactive)performance_report(&poll_perf,&frame_perf,&input_perf,images,video.total);
     /* Bridge worker first (it reads covers and files), then the download

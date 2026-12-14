@@ -13,11 +13,47 @@ import tempfile
 import unittest
 import urllib.request
 import urllib.error
+from tests.qr_raster import decode_v25_l
 ROOT=Path(__file__).resolve().parent.parent
 sys.path.insert(0,str(ROOT/'scripts'))
 import network_deps
 
 class QRTests(unittest.TestCase):
+    def test_issue_qr_decodes_at_1200_bytes_without_expanding_login_limits(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)
+            program = path / 'qr.dylib'
+            subprocess.run(['/usr/bin/clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-dynamiclib',
+                            ROOT / 'src/qr_code.c', '-o', program], check=True)
+            lib = ctypes.CDLL(str(program))
+            for fn in (lib.qr_generate_issue, lib.qr_generate_https):
+                fn.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
+            data = ctypes.create_string_buffer(4 + 117 * 117 + 3)
+            base = b'https://github.com/sysophelper-droid/ps5pcgl/issues/new?template=game_report.yml&profile='
+            row = b'graphics%3DDXVK%0A'
+            payload = (base + row * ((1200 - len(base)) // len(row))).ljust(1200, b'A')
+            self.assertEqual(lib.qr_generate_https(payload, data), -1)
+            login = b'https://example.invalid/'.ljust(200, b'a')
+            self.assertEqual(lib.qr_generate_https(login, data), 0)
+            self.assertEqual(lib.qr_generate_https(login + b'a', data), -1)
+            self.assertEqual(lib.qr_generate_issue(payload, data), 0)
+            size = ctypes.c_uint32.from_buffer(data).value
+            self.assertEqual(size, 117)
+            # The report renderer has this module size at 1080p and a 4-module quiet zone.
+            scale = 6
+            width = (size + 8) * scale
+            white = b'\xff' * (3 * width)
+            padding = b'\xff' * (3 * 4 * scale)
+            rows = [padding + b''.join((b'\x00' if cell else b'\xff') * (3 * scale)
+                                       for cell in data.raw[4 + y * size:4 + (y + 1) * size]) + padding for y in range(size)]
+            ppm = path / 'report.ppm'
+            ppm.write_bytes(f'P6\n{width} {width}\n255\n'.encode() + white * (4 * scale)
+                            + b''.join(row * scale for row in rows) + white * (4 * scale))
+            self.assertEqual(decode_v25_l(ppm.read_bytes(), 0, 0, scale), payload)
+            for bad in (payload + b'x', base + b'has space', base + b'#fragment', b'https://evil.invalid/?template=game_report.yml'):
+                self.assertEqual(lib.qr_generate_issue(bad, data), -1)
+                self.assertEqual(ctypes.c_uint32.from_buffer(data).value, 0)
+
     def test_local_generator_accepts_only_steam_challenges_and_preserves_output_on_failure(self):
         with tempfile.TemporaryDirectory() as d:
             program=Path(d)/'qr.dylib'

@@ -7,6 +7,7 @@
 #include "storage_targets.h"
 #include "game_id.h"
 #include "qr_code.h"
+#include "issue_report.h"
 #include "i18n.h"
 #include "i18n_code.h"
 #include "offline_install.h"
@@ -223,6 +224,8 @@ typedef struct {
     /* Night 2026-11-15 L2 (docs/STEAM_INSTALL_L2.md): installed Steam game's "Ścieżka Steam" (INSTALL_STEAM_PATH_*: 1 on,
      * 0/2 off) from its options.bin. */
     uint8_t steam_path;
+    uint8_t public_local_title;  /* current name comes from a public match, not a local alias or folder */
+    IssueReportProfile report_profile;
 } UiGameDetail;
 /* L2: DLC of an installed Steam game (DownloadDlcStatus + names from the library; "" = not in the library). */
 #define UI_DLC_MAX 38u   /* rows of the "DLC" menu (APP_MENU_MAX - 2) */
@@ -749,11 +752,15 @@ typedef struct {
     char language_label[64]; /* game language row: "Automatycznie (polski)" / "niemiecki" (app language, made at every sync) */
     uint32_t runtime_caps;   /* UI_RUNTIME_CAP_* of the installed runtime (valid when runtime_caps_known) */
     uint8_t runtime_caps_known, reserved_caps[3];
+    char report_runtime_version[32];
+    uint8_t report_console_model;  /* SESSION_STATE_MODEL_* when a session supplied the hardware model */
     UiPrefs prefs;
     UiProfileEdit profile;
     UiProfileFiles profile_files;
     UiCloud cloud;
     UiLaunch launch;
+    IssueReportCodes last_launch_codes;
+    uint32_t last_launch_appid;  /* internal match only, never included in an issue */
     /* custom covers (NAV_COVER) and the SteamGridDB key (Ustawienia) */
     int cover_feature;       /* UI_FEATURE_*: the cover picker works */
     uint8_t sgdb_key;        /* UI_SGDB_KEY_*: whether a key is saved (never the key itself) */

@@ -8,7 +8,7 @@
 
 The "Tests" column lists the `tests/test_*.py` files that name the `.c` file (own `test_<module>*` first, at most 4, the rest as "+N more"); "Depends on" lists the project headers (without `.h`) pulled in with `#include "…"` (without the own header and without `third_party/`).
 
-Modules: 164.
+Modules: 165.
 
 ## Platform and core
 
@@ -28,7 +28,7 @@ Modules: 164.
 | [`src/network_client.c`](../../src/network_client.c) | UI to backend adapter and worker threads (catalog, covers, accounts) | `network_client.h` | app_paths, contract, cover_cache, cover_choice, diagnostics, library_index, library_merge, memory_budget, net_platform, network_config, pairing_store, provider, settings_store, sgdb_match, steam_artwork, steam_backend, steam_native, steamgriddb | `test_contract`, `test_download_manager`, `test_epic_account`, `test_gog_account` (+6 more) |
 | [`src/performance.c`](../../src/performance.c) | Performance histograms and clock helpers (p95, max) | `performance.h` | — | `test_performance`, `test_contract`, `test_cover_image`, `test_download_manager` (+9 more) |
 | [`src/performance_probe.c`](../../src/performance_probe.c) | Synthetic library index performance worker (diagnostics only) | — | diagnostics, library_index, memory_budget, performance | — |
-| [`src/qr_code.c`](../../src/qr_code.c) | Local QR code generation for sign-in URIs | `qr_code.h` | — | `test_contract`, `test_download_manager`, `test_epic_account`, `test_gog_account` (+8 more) |
+| [`src/qr_code.c`](../../src/qr_code.c) | Local QR code generation for sign-in and reporting | `qr_code.h` | — | `test_contract`, `test_download_manager`, `test_epic_account`, `test_gog_account` (+9 more) |
 | [`src/steam_transport.c`](../../src/steam_transport.c) | TLS and WebSocket transport over pinned public CAs | `steam_transport.h` | memory_budget, net_platform, steam_roots | `test_steam_transport`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+15 more) |
 | [`src/tls_platform.c`](../../src/tls_platform.c) | Mbed TLS platform hooks: UTC time and entropy | — | net_platform | `test_contract`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+22 more) |
 | [`src/video_layout.c`](../../src/video_layout.c) | VideoOut tiled surface layout (from SDL_ps5tilemap) | `video_layout.h` | — | `test_renderer` |
@@ -195,6 +195,7 @@ Modules: 164.
 | [`src/draw_vk.c`](../../src/draw_vk.c) | Vulkan (RADV) backend of the draw list, the default GPU renderer | `draw_vk.h` | diagnostics, font_atlas, memory_budget | `test_draw_vk`, `test_runtime_progress`, `test_ui_render`, `test_ui_screens` |
 | [`src/font_atlas.c`](../../src/font_atlas.c) | R8 glyph coverage atlas of the baked fonts | `font_atlas.h` | memory_budget | `test_draw_list`, `test_draw_vk`, `test_runtime_progress`, `test_ui_render` (+1 more) |
 | [`src/gpu_probe.c`](../../src/gpu_probe.c) | GPU renderer probe: animated test scene through RADV with timings | `gpu_probe.h` | diagnostics, draw_cpu, font_atlas, i18n, memory_budget, ui_theme, video_ps5 | `test_draw_vk` |
+| [`src/issue_report.c`](../../src/issue_report.c) | Local, allowlisted GitHub issue form URLs | `issue_report.h` | app_version, game_id, game_profile, runtime_prospero, session_reason, session_state, storage_targets, ui_model | `test_issue_report`, `test_epic_only_stack`, `test_ui_bridge` |
 | [`src/navigation.c`](../../src/navigation.c) | Navigation state machine: views, history, focus and the button map | `navigation.h` | i18n | `test_navigation`, `test_app_shell`, `test_contract`, `test_epic_only_stack` (+6 more) |
 | [`src/renderer.c`](../../src/renderer.c) | Legacy CPU renderer and UTF-8 text helpers (fallback UI) | `renderer.h` | i18n | `test_renderer`, `test_qr` |
 | [`src/ui_bridge.c`](../../src/ui_bridge.c) | UI bridge: model of the UI 2.0 screens fed from the backend | `ui_bridge.h` | cover_image, i18n, library_sort, memory_budget, steamworks_layer | `test_ui_bridge`, `test_epic_only_stack`, `test_network_playtime`, `test_runtime_progress` |

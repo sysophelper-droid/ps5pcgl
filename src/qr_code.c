@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Module(platform): Local QR code generation for sign-in URIs | Lokalne generowanie kodów QR dla adresów logowania */
+/* Module(platform): Local QR code generation for sign-in and reporting | Lokalne generowanie kodów QR do logowania i zgłoszeń */
 #include "qr_code.h"
 #include <string.h>
 #if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
@@ -60,4 +60,23 @@ static int generate(const char *uri,SteamQRCode *out)
     for(unsigned y=0;y<next.size;++y) for(unsigned x=0;x<next.size;++x)
         next.modules[y*next.size+x]=(uint8_t)qrcodegen_getModule(encoded,(int)x,(int)y);
     *out=next;memset(temporary,0,sizeof(temporary));memset(encoded,0,sizeof(encoded));return 0;
+}
+
+int qr_generate_issue(const char *uri,IssueQRCode *out)
+{
+    const size_t base=sizeof(QR_ISSUE_BASE)-1;
+    if(!out) return -1;
+    out->size=0;
+    if(!uri||strncmp(uri,QR_ISSUE_BASE,base)) return -1;
+    size_t n=base;
+    for(;n<=QR_ISSUE_MAX&&uri[n];++n) if((unsigned char)uri[n]<33||(unsigned char)uri[n]>126||uri[n]=='#') return -1;
+    if(n==base||n>QR_ISSUE_MAX) return -1;
+    uint8_t scratch[2][qrcodegen_BUFFER_LEN_FOR_VERSION(QR_ISSUE_MAX_VERSION)];
+    uint8_t *temp=scratch[0],*encoded=scratch[1];memcpy(temp,uri,n);
+    int ok=qrcodegen_encodeBinary(temp,n,encoded,qrcodegen_Ecc_LOW,1,QR_ISSUE_MAX_VERSION,qrcodegen_Mask_AUTO,false);
+    unsigned size=ok?(unsigned)qrcodegen_getSize(encoded):0;
+    for(unsigned y=0;y<size;++y) for(unsigned x=0;x<size;++x)
+        out->modules[y*size+x]=(uint8_t)qrcodegen_getModule(encoded,(int)x,(int)y);
+    for(size_t i=0;i<sizeof(scratch);++i)((volatile uint8_t *)(void *)scratch)[i]=0;
+    out->size=size;return ok?0:-1;
 }

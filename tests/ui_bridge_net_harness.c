@@ -408,7 +408,8 @@ int game_launch_start(const GameLaunchOps *o, uint32_t appid, int origin, const 
     if (start_error_code) { r->error = start_error_code; snprintf(r->reason, sizeof(r->reason), "lista pełna"); return -1; }
     return 0;
 }
-int game_launch_finish(const RuntimeJournal *j, const RuntimeSessionReport *s) { (void)s; ++finish_calls; finish_appid = j->appid; return 0; }
+int game_launch_finish(const RuntimeJournal *j, const RuntimeSessionReport *s, uint8_t *model)
+{ (void)s; if (model) *model = 0; ++finish_calls; finish_appid = j->appid; return 0; }
 int game_launch_presence_native(void *c, uint32_t appid) { (void)c; (void)appid; return 0; }
 void game_launch_presence_stop(void) {}
 int game_launch_profiles_cleanup(const GameLaunchOps *o, unsigned *dropped)

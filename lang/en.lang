@@ -2662,3 +2662,18 @@ offline.encrypted = Encrypted installers are unsupported
 offline.bzip2 = Bzip2 compression is unsupported
 offline.limit = Installer exceeds extraction limits
 offline.extract = Extracting game files…
+
+# GitHub issue reports
+report.problem = Report a problem
+report.works = Works
+report.bug = Report a launcher problem
+report.scan = Scan with your phone to open the report on GitHub.
+report.public = The link contains the prefilled details. Review them before submitting a public issue.
+report.include_name = Include the game name
+report.name_on = On
+report.name_off = Off
+report.name_manual = Enter the game name on your phone.
+report.toggle = Toggle name
+report.profile_omitted = The profile did not fit. Add the settings in the form.
+report.unavailable = QR code unavailable ({code})
+report.manual = Open the issue forms in the ps5pcgl GitHub repository.

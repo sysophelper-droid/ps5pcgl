@@ -1285,6 +1285,19 @@ enum {
     I18N_PERF_SIZE_LARGE,   /* perf.size.large */
     I18N_PERF_SIZE_SMALL,   /* perf.size.small */
     I18N_PERF_VALUE_ON,   /* perf.value.on */
+    I18N_REPORT_BUG,   /* report.bug */
+    I18N_REPORT_INCLUDE_NAME,   /* report.include_name */
+    I18N_REPORT_MANUAL,   /* report.manual */
+    I18N_REPORT_NAME_MANUAL,   /* report.name_manual */
+    I18N_REPORT_NAME_OFF,   /* report.name_off */
+    I18N_REPORT_NAME_ON,   /* report.name_on */
+    I18N_REPORT_PROBLEM,   /* report.problem */
+    I18N_REPORT_PROFILE_OMITTED,   /* report.profile_omitted */
+    I18N_REPORT_PUBLIC,   /* report.public */
+    I18N_REPORT_SCAN,   /* report.scan */
+    I18N_REPORT_TOGGLE,   /* report.toggle */
+    I18N_REPORT_UNAVAILABLE,   /* report.unavailable */
+    I18N_REPORT_WORKS,   /* report.works */
     I18N_RUNTIME_FETCH_BAR_CHECK,   /* runtime.fetch.bar.check */
     I18N_RUNTIME_FETCH_BAR_DOWNLOAD,   /* runtime.fetch.bar.download */
     I18N_RUNTIME_FETCH_BAR_FAILED,   /* runtime.fetch.bar.failed */

@@ -766,8 +766,10 @@ int main(int argc, char **argv)
         int from = argc > 3 ? runtime_launch_parse_return(argc - 3, argv + 3, &back) : 0;
         RuntimeJournal j; RuntimeSessionReport s; memset(&j, 0, sizeof(j)); memset(&s, 0, sizeof(s));
         int rc = runtime_launch_recover(&fake_backend, from == 1 ? &back : NULL, &j, &s), fr = -2;
-        if (!rc) fr = game_launch_finish(&j, &s);
-        printf("\"rc\":%d,\"finish\":%d,\"appid\":%u,\"outcome\":%d,\"state\":%d,", rc, fr, j.appid, j.outcome, j.state);
+        uint8_t console_model = 0;
+        if (!rc) fr = game_launch_finish(&j, &s, &console_model);
+        printf("\"rc\":%d,\"finish\":%d,\"appid\":%u,\"outcome\":%d,\"state\":%d,\"console_model\":%u,",
+               rc, fr, j.appid, j.outcome, j.state, (unsigned)console_model);
         print_profile(j.appid ? j.appid : fake.appid);
     } else if (!strcmp(cmd, "release") && argc >= 4) {
         int rc = game_launch_release(&ops, fake.appid, fake.game, atoi(argv[3]));

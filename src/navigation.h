@@ -30,7 +30,7 @@ enum { NAV_MENU, NAV_DETAIL, NAV_EXIT, NAV_NETWORK, NAV_SETTINGS, NAV_LOGIN, NAV
        NAV_GOG, NAV_UPDATES, NAV_CDN,
        /* 1.4.3 UX round: Ustawienia is a list of groups (NAV_SETTINGS), each group its own list (AppShell.settings_group);
         * Pomoc (NAV_DETAIL) is a list of topics, a topic its own page (AppShell.help_topic; rows = paragraphs) */
-       NAV_SETTINGS_GROUP, NAV_HELP_PAGE, NAV_VIEW_COUNT };
+       NAV_SETTINGS_GROUP, NAV_HELP_PAGE, NAV_REPORT, NAV_VIEW_COUNT };
 _Static_assert(NAV_VIEW_COUNT <= 64, "Navigation.visited is a 64-bit mask");
 #define NAV_HISTORY_LIMIT 8
 /* Start (NAV_MENU) focus: tiles 0..NAV_START_TILES-1, carousel NAV_CAROUSEL_FOCUS+i. */

@@ -29,7 +29,7 @@ from tests.test_epic_account import FakeEpic, make_certs, diag_names, CODE, EXCH
 from tests.test_epic_account import SOURCES as EPIC_SOURCES  # noqa: E402
 from tests.test_game_launch import pe_stub, manifest, VERSION  # noqa: E402
 
-UI = ['navigation.c', 'app_shell.c', 'ui_bridge.c', 'ui_bridge_net.c', 'game_preset.c', 'i18n.c', 'i18n_plural.c',
+UI = ['navigation.c', 'app_shell.c', 'ui_bridge.c', 'ui_bridge_net.c', 'issue_report.c', 'game_preset.c', 'i18n.c', 'i18n_plural.c',
       # the GOG account the bridge links (not created by this stack: no GOG account)
       'gog_account.c', 'provider_gog.c', 'gog_auth.c', 'gog_library.c', 'html_text.c', 'gog_json.c', 'lan_paste.c']
 LAUNCH = ['game_launch.c', 'local_batch.c', 'gog_task.c', 'cef_proxy.c', 'game_data.c', 'install_store.c', 'storage_targets.c', 'pe_image.c', 'steamstub.c', 'game_profile.c', 'steamworks_layer.c',

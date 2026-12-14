@@ -89,7 +89,7 @@ PAYLOAD_NETWORK_SOURCES = frozenset({
 PREVIEW_UI2_SOURCES = ["tests/ui_screens_harness.c", "src/ui_screens.c", "src/ui_screens_system.c", "src/ui_widgets.c", "src/ui_render.c",
                        "src/app_shell.c", "src/navigation.c", "src/draw_list.c", "src/draw_cpu.c", "src/draw_vk.c", "src/font_atlas.c",
                        "src/ui_icons.c", "src/memory_budget.c", "src/library_search.c", "src/library_sort.c", "src/game_details.c",
-                       "src/playtime_display.c", "src/i18n.c", "src/i18n_plural.c"]
+                       "src/playtime_display.c", "src/i18n.c", "src/i18n_plural.c", "src/qr_code.c"]
 
 
 VERSION_PATTERN = re.compile(r"(0|[1-9][0-9]?)\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})")

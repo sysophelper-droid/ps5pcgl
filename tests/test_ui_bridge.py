@@ -18,6 +18,7 @@ SOURCES = ["tests/ui_bridge_harness.c", "src/ui_bridge.c", "src/storage_targets.
 SOURCES += ["src/steam_input.c", "src/steam_vdf.c", "src/steam_wire.c"] if (ROOT / "src/steam_input.c").exists() else []   # PEERS 33: linked by steamworks_layer.c
 # The console glue harness stubs the profile store and game_profile_* itself.
 NET_SOURCES = [s for s in SOURCES[1:] if s not in ("src/game_profile.c", "src/private_store.c", "src/settings_platform.c")]
+NET_SOURCES += ["src/issue_report.c"]
 ENV = {"ASAN_OPTIONS": "detect_leaks=0"}
 
 

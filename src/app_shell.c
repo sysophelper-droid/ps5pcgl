@@ -90,7 +90,7 @@ static int local_text(unsigned field){return field==UI_PTEXT_LOCAL_NAME||field==
 static int may_interrupt(unsigned view)
 {
     return view!=NAV_SEARCH&&!profile_view(view)&&view!=NAV_CONFIRM&&view!=NAV_INSTALL&&view!=NAV_EXIT&&
-           view!=NAV_LOGOUT&&view!=NAV_CLOUD&&view!=NAV_CONTEXT&&view!=NAV_MAIN_MENU;
+           view!=NAV_LOGOUT&&view!=NAV_CLOUD&&view!=NAV_CONTEXT&&view!=NAV_MAIN_MENU&&view!=NAV_REPORT;
 }
 static void add_intent(AppActions *a,int kind,uint32_t appid,uint32_t value)
 {
@@ -252,6 +252,7 @@ static void build_items(AppShell *s,const Navigation *n,const UiModel *m)
         int tile=m->detail.game.appid==appid?m->detail.tile:UI_TILE_UNKNOWN,busy=m->detail.game.appid==appid&&m->detail.tile_busy;
         if(ui_tile_present(tile))push(s,APP_ITEM_TILE_REMOVE,m->tile_feature==UI_FEATURE_READY&&!busy);
         else push(s,APP_ITEM_TILE,m->tile_feature==UI_FEATURE_READY&&installed&&!busy);
+        push(s,APP_ITEM_REPORT_PROBLEM,1);push(s,APP_ITEM_REPORT_WORKS,1);
     }else if(n->view==NAV_CONTEXT&&s->menu_kind==APP_MENU_MANAGE&&appid&&GAME_ID_PROVIDER(appid)==PROVIDER_LOCAL){
         /* Local game (docs/LOCAL_GAMES.md section 11): its data first, then the files (only on the player's action). */
         const UiGameDetail *d=&m->detail;int here=d->game.appid==appid,meta=m->meta_feature==UI_FEATURE_READY,files=m->manage_feature==UI_FEATURE_READY;
@@ -403,7 +404,7 @@ static const struct { unsigned short title; unsigned char count; unsigned short 
         {I18N_HELPDOC_CLOUD_TITLE,5,{I18N_HELPDOC_CLOUD_P1,I18N_HELPDOC_CLOUD_P2,I18N_HELPDOC_CLOUD_P3,I18N_HELPDOC_CLOUD_P4,I18N_HELPDOC_CLOUD_P5}},
         {I18N_HELPDOC_RESET_TITLE,5,{I18N_HELPDOC_RESET_P1,I18N_HELPDOC_RESET_P2,I18N_HELPDOC_RESET_P3,I18N_HELPDOC_RESET_P4,I18N_HELPDOC_RESET_P5}},
         {I18N_HELPDOC_TROUBLE_TITLE,6,{I18N_HELPDOC_TROUBLE_P1,I18N_HELPDOC_TROUBLE_P2,I18N_HELPDOC_TROUBLE_P3,I18N_HELPDOC_TROUBLE_P4,I18N_HELPDOC_TROUBLE_P5,I18N_HELPDOC_TROUBLE_P6}}};
-const char *app_shell_help_title(unsigned topic){return topic<APP_HELP_COUNT?tx(help_topics[topic].title):"";}
+const char *app_shell_help_title(unsigned topic){return topic==APP_HELP_REPORT?tx(I18N_REPORT_PROBLEM):topic<APP_HELP_COUNT?tx(help_topics[topic].title):"";}
 unsigned app_shell_help_paragraphs(unsigned topic,const char *out[APP_HELP_PARAGRAPHS])
 {
     if(topic>=APP_HELP_COUNT||!out)return 0;
@@ -443,7 +444,8 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
         I18N_APP_UPDATE_ITEM_CANCEL,I18N_APP_UPDATE_ITEM_TEST,I18N_APP_UPDATE_ITEM_RESTART,I18N_RUNTIME_FETCH_ITEM_DOWNLOAD,I18N_CDN_TITLE,
         I18N_OFFLINE_TITLE,I18N_OFFLINE_SCAN,NO_TEXT,NO_TEXT,
         I18N_FPS_ROW_DEFAULT,I18N_PERF_ROW_CORNER,I18N_PERF_ROW_SIZE,
-        NO_TEXT /* APP_ITEM_SET_GROUP: the group's name */,I18N_SETTINGS_ROW_GAME_UPDATES,I18N_SETTINGS_ROW_SWITCH_KEYS,I18N_SETTINGS_ROW_CLOUD,I18N_CDN_TITLE};
+        NO_TEXT /* APP_ITEM_SET_GROUP: the group's name */,I18N_SETTINGS_ROW_GAME_UPDATES,I18N_SETTINGS_ROW_SWITCH_KEYS,I18N_SETTINGS_ROW_CLOUD,I18N_CDN_TITLE,
+        I18N_REPORT_PROBLEM,I18N_REPORT_WORKS};
     _Static_assert(sizeof(labels)/sizeof(labels[0])==APP_ITEM_COUNT,"one label per item");
     const char *label=it->item<APP_ITEM_COUNT?tx(labels[it->item]):"";
     if(m&&it->item==APP_ITEM_LAUNCH_RETRY&&app_shell_launch_runtime(s,m)==APP_RT_LINE_READY)label=tx(I18N_RUNTIME_FETCH_ITEM_PLAY);
@@ -641,7 +643,7 @@ unsigned app_shell_list_count(const AppShell *s,const Navigation *n,const UiMode
     if(n->view==NAV_GAME&&s->desc_open)return APP_DESC_ROWS;   /* tab "Opis": a scroll wheel, not the menu */
     if(n->view==NAV_GAME||n->view==NAV_CONTEXT||n->view==NAV_SETTINGS||n->view==NAV_SETTINGS_GROUP||n->view==NAV_CLOUD||n->view==NAV_LAUNCH||
        n->view==NAV_EPIC||n->view==NAV_ACCOUNTS||n->view==NAV_GOG)return s->item_count;
-    if(n->view==NAV_DETAIL)return APP_HELP_COUNT;
+    if(n->view==NAV_DETAIL)return APP_HELP_ROWS;
     if(n->view==NAV_HELP_PAGE){const char *p[APP_HELP_PARAGRAPHS];unsigned c=app_shell_help_paragraphs(s->help_topic,p);return c?c:1u;}
     int edit=m&&(m->profile.state==UI_PROFILE_READY||m->profile.state==UI_PROFILE_SAVING);
     if(n->view==NAV_PROFILE)return edit?app_shell_profile_rows(m):0;
@@ -807,6 +809,7 @@ uint32_t app_shell_game(const AppShell *s,const Navigation *n)
 {
     if(!s||!n||!n->ui2)return 0;
     if(n->view==NAV_GAME||n->view==NAV_INSTALL)return s->offline_pick.id&&n->view==NAV_INSTALL?0:s->game_appid;
+    if(n->view==NAV_REPORT)return s->report_mode==ISSUE_REPORT_BUG?0:s->game_appid;
     if(n->view==NAV_CONFIRM&&(s->confirm_kind==APP_CONFIRM_UNINSTALL||s->confirm_kind==APP_CONFIRM_TILE_REMOVE||s->confirm_kind==APP_CONFIRM_SIGN_IN||
                               s->confirm_kind==APP_CONFIRM_WINDOWS_RESET))
         return s->confirm_appid?s->confirm_appid:s->game_appid;
@@ -1333,6 +1336,9 @@ static void run_item(AppShell *s,Navigation *n,const NetworkStatus *net,const Ui
     case APP_ITEM_VERIFY:add_intent(a,UI_INTENT_VERIFY,appid,0);close_menu(n);break;
     case APP_ITEM_UPDATE:add_intent(a,UI_INTENT_UPDATE,appid,0);close_menu(n);break;
     case APP_ITEM_FAVORITE:add_intent(a,UI_INTENT_FAVORITE,appid,0);break;
+    case APP_ITEM_REPORT_PROBLEM:case APP_ITEM_REPORT_WORKS:
+        s->report_mode=item==APP_ITEM_REPORT_WORKS?ISSUE_REPORT_WORKS:ISSUE_REPORT_PROBLEM;
+        s->report_include_name=s->report_name_available=0;nav_open(n,NAV_REPORT);break;
     case APP_ITEM_PROFILE:add_intent(a,UI_INTENT_PROFILE,appid,0);s->game_appid=appid;nav_open(n,NAV_GAME_PROFILE);break;
     case APP_ITEM_COVER:add_intent(a,UI_INTENT_COVER_OPEN,appid,0);s->game_appid=appid;nav_open(n,NAV_COVER);break;
     case APP_ITEM_CLOUD:add_intent(a,UI_INTENT_CLOUD,appid,0);break;
@@ -1851,7 +1857,8 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
                                                 s->confirm_kind==APP_CONFIRM_SIGN_IN||s->confirm_kind==APP_CONFIRM_GOG_LOGOUT||APP_CONFIRM_IS_SYSTEM(s->confirm_kind)))||
                         (n->view==NAV_CONTEXT&&(APP_MENU_IS_SYSTEM(s->menu_kind)||s->menu_kind==APP_MENU_OFFLINE))||
                         (n->view==NAV_INSTALL&&s->offline_pick.id)||(n->view==NAV_CONFIRM&&s->confirm_kind==APP_CONFIRM_CANCEL&&OFFLINE_JOB_ID(s->confirm_appid));
-    if(!signed_in&&game_view(n->view)&&!settings_dialog){
+    if(!signed_in&&(game_view(n->view)||(n->view==NAV_REPORT&&s->report_mode!=ISSUE_REPORT_BUG))&&!settings_dialog){
+        if(n->view==NAV_REPORT)nav_back(n);
         for(unsigned guard=0;guard<NAV_HISTORY_LIMIT+1&&game_view(n->view);++guard)nav_back(n);
         s->confirm_kind=APP_CONFIRM_NONE;
         if(n->view==NAV_LICENSES)nav_replace(n,account_view(n,net));
@@ -1885,7 +1892,11 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
                 else settings_item(s,n,m,it.item,it.enabled,0,a);
             }
         }else if(b->view==NAV_DETAIL&&n->view==NAV_DETAIL){   /* Pomoc: the topic's page */
-            if(b->exit_choice<APP_HELP_COUNT){s->help_topic=b->exit_choice;nav_open(n,NAV_HELP_PAGE);if(n->view==NAV_HELP_PAGE)nav_focus(n,0);}
+            if(b->exit_choice==APP_HELP_REPORT){
+                s->report_mode=ISSUE_REPORT_BUG;s->report_include_name=s->report_name_available=0;nav_open(n,NAV_REPORT);
+            }else if(b->exit_choice<APP_HELP_COUNT){s->help_topic=b->exit_choice;nav_open(n,NAV_HELP_PAGE);if(n->view==NAV_HELP_PAGE)nav_focus(n,0);}
+        }else if(b->view==NAV_REPORT&&n->view==NAV_REPORT){
+            if(s->report_mode!=ISSUE_REPORT_BUG&&s->report_name_available)s->report_include_name^=1;
         }else if(b->view==NAV_EPIC&&n->view==NAV_EPIC){
             if(b->exit_choice<s->item_count){AppMenuItem it=s->items[b->exit_choice];epic_item(s,n,m,it.item,it.enabled,a);}
         }else if(b->view==NAV_GOG&&n->view==NAV_GOG){
@@ -2106,6 +2117,7 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
         if(b->exit_choice==1)s->desc_moves+=n->exit_choice==2?APP_DESC_STEP:-APP_DESC_STEP;
         nav_focus(n,1);}
     if(n->view!=NAV_GAME&&s->desc_open){s->desc_open=0;nav_focus_view(n,NAV_GAME,s->desc_menu_focus);}
+    if(b->view==NAV_REPORT&&n->view!=NAV_REPORT){s->report_mode=ISSUE_REPORT_NONE;s->report_include_name=s->report_name_available=0;}
     if(b->view==NAV_TEXT&&n->view!=NAV_TEXT){memset(&s->text,0,sizeof(s->text));s->text_field=0;}
     if(b->view==NAV_CLOUD&&n->view!=NAV_CLOUD&&!left_dialog&&m->cloud.state==UI_CLOUD_DECISION)
         add_intent(a,UI_INTENT_CLOUD_DISMISS,m->cloud.appid,0);     /* circle: "Nie synchronizuj teraz" */

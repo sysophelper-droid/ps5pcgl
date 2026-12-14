@@ -3097,7 +3097,7 @@ void game_launch_presence_stop(void)
 }
 /* P1 (docs/SESSION_REASON.md): what probably went wrong in this session, kept for the library ("Ostatnia sesja: ...") as
  * <private>/launch/<stem>.last; a clean session stores NONE (the previous reason goes). Diagnostics: the code only. */
-static void session_reason_note(const RuntimeJournal *j,const RuntimeSessionReport *s,int outcome)
+static void session_reason_note(const RuntimeJournal *j,const RuntimeSessionReport *s,int outcome,uint8_t *console_model)
 {
     SessionReason why;
     if(s&&s->found&&outcome!=RUNTIME_OUTCOME_CLEAN) (void)session_reason_read_log(NULL,s->index,outcome,s->content,&why);
@@ -3110,6 +3110,7 @@ static void session_reason_note(const RuntimeJournal *j,const RuntimeSessionRepo
            snprintf(path,sizeof(path),"%s/%s.state",dir,stem)<(int)sizeof(path)) {
             int rc=session_state_read(path,&st);
             if(rc==0){uint32_t seconds=0;int kind=session_state_guard(&st,&seconds);
+                if(console_model) *console_model=st.model;
                 if(kind)session_reason_guard(&why,kind,seconds);diag_emit(DIAG_RUNTIME_STAGE,DIAG_GUARD,session_state_diag(&st));}
             else if(rc<0) diag_emit(DIAG_RUNTIME_FAILED,DIAG_GUARD,errno);
         }
@@ -3132,12 +3133,13 @@ int game_launch_reset_windows(uint32_t appid)
     else diag_emit(DIAG_RUNTIME_STAGE,DIAG_WINDOWS_RESET,rc==0?1:4);
     errno=error;return rc;
 }
-int game_launch_finish(const RuntimeJournal *j,const RuntimeSessionReport *session)
+int game_launch_finish(const RuntimeJournal *j,const RuntimeSessionReport *session,uint8_t *console_model)
 {
+    if(console_model)*console_model=0;
     if(!j||!j->appid){errno=EINVAL;return -1;}
     Finished f={j,j->state==RUNTIME_STATE_FAILED?RUNTIME_OUTCOME_START_FAILED:j->outcome};
     pthread_mutex_lock(&game_lock);
-    if(game_id_valid(j->appid)) session_reason_note(j,session,f.outcome);   /* P1: before the Epic scrub rewrites the session log */
+    if(game_id_valid(j->appid)) session_reason_note(j,session,f.outcome,console_model);   /* P1: before the Epic scrub rewrites the session log */
     /* Epic: the session is over, the one-time words leave the .profile (and the ownership token file goes). */
     /* Playtime first: the scrub below rewrites the session log, and its last write is the session's end. */
     if(GAME_ID_PROVIDER(j->appid)==PROVIDER_EPIC&&game_id_valid(j->appid)) epic_playtime_close(j,session);

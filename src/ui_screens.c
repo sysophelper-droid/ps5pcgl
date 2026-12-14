@@ -854,18 +854,25 @@ static void info_block(UiCanvas *c, float x, float y, const char *label, const c
     int role = ui_text_measure(c, UI_FONT_BODY, value) > 300.0f ? UI_FONT_SMALL : UI_FONT_BODY;
     (void)ui_text_fit(c, role, value, x, y + 46, 300, color);
 }
-static void draw_menu_rows(UiCanvas *c, const UiFrameInput *in, float x, float y, float w, unsigned focus, int active)
+static void draw_menu_rows(UiCanvas *c, const UiFrameInput *in, float x, float y, float w, float bottom, float pitch, unsigned focus, int active)
 {
     const AppShell *s = in->shell;
     /* Rows that fit on the screen; a longer menu (L2 "DLC", up to APP_MENU_MAX rows) scrolls with the focus. Menus that fit
      * draw exactly as before. */
-    unsigned count = s->item_count < APP_MENU_MAX ? s->item_count : APP_MENU_MAX, fit = y < 1000.0f ? (unsigned)((1080.0f - y) / 74.0f) : 1u, first = 0;
+    unsigned count = s->item_count < APP_MENU_MAX ? s->item_count : APP_MENU_MAX;
+    unsigned fit = y < bottom ? (unsigned)((bottom - y) / pitch) : 1u, first = 0;
     if (!fit) fit = 1;
     if (count > fit && focus < count) { first = focus > fit / 2 ? focus - fit / 2 : 0; if (first + fit > count) first = count - fit; }
     for (unsigned i = first; i < count && i < first + fit; ++i) {
         char value[64];
         const char *label = app_shell_item_label(s, in->model, i, value, sizeof(value));
-        ui_button(c, dl_make_rect(x, y + (float)(i - first) * 74.0f, w, 62), label, value, active && i == focus, s->items[i].enabled);
+        ui_button(c, dl_make_rect(x, y + (float)(i - first) * pitch, w, 62), label, value, active && i == focus, s->items[i].enabled);
+    }
+    if (bottom == UI_HINT_BAR_Y && count > fit) {
+        float track = (float)(fit - 1) * pitch + 62, thumb = track * (float)fit / (float)count;
+        rec(c, dl_rounded_rect(c->dl, dl_make_rect(x + w + 12, y, 6, track), 3, dl_rgb(UI_COLOR_PANEL)));
+        rec(c, dl_rounded_rect(c->dl, dl_make_rect(x + w + 12, y + (track - thumb) * (float)first / (float)(count - fit), 6, thumb), 3,
+                              dl_rgb(UI_COLOR_MUTED)));
     }
 }
 /* Texts of the details tabs (docs/GAME_DESCRIPTIONS.md section 5), in one place for the later translation catalogue. */
@@ -1035,7 +1042,7 @@ static void draw_game(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
     int full = in->shell->desc_open && !overlay, scrollable = 0;
     desc_tabs(c, full);
     if (full) scrollable = desc_panel(v, c, in, appid);
-    else draw_menu_rows(c, in, 1250, 380, 550, n->view == NAV_GAME ? n->exit_choice : 0, !overlay);
+    else draw_menu_rows(c, in, 1250, 380, 550, UI_HINT_BAR_Y, 66, n->view == NAV_GAME ? n->exit_choice : 0, !overlay);
     if (overlay) return;
     int installed = d->game.install == UI_INSTALL_INSTALLED || d->game.install == UI_INSTALL_UPDATE;
     UiHint hints[6];
@@ -1300,7 +1307,7 @@ static void draw_context(UiCanvas *c, const UiFrameInput *in)
         (void)ui_text_fit(c, UI_FONT_SMALL, state, 1240, 196, 600, UI_COLOR_MUTED);
     } else if (s->game_appid && name[0]) (void)ui_text_fit(c, UI_FONT_SMALL, name, 1240, 196, 600, UI_COLOR_MUTED);
     else if (!s->game_appid && s->menu_kind != APP_MENU_OFFLINE) (void)ui_text(c, UI_FONT_SMALL, i18n_text(I18N_START_TILE_LIBRARY), 1240, 196, UI_COLOR_MUTED);
-    draw_menu_rows(c, in, 1240, 236, 620, in->nav->exit_choice, 1);
+    draw_menu_rows(c, in, 1240, 236, 620, 1080, 74, in->nav->exit_choice, 1);
     UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_SELECT)}, {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_HINT_CLOSE)}};
     finish(c, in, hints, 2);
 }
@@ -1542,6 +1549,7 @@ static void draw_base(UiViewState *v, UiCanvas *c, const UiFrameInput *in, unsig
     else if (view == NAV_MENU) draw_start(v, c, in);
     else if (view == NAV_DETAIL) ui_scr_help(v, c, in, overlay);
     else if (view == NAV_HELP_PAGE) ui_scr_help_page(v, c, in, overlay);
+    else if (view == NAV_REPORT) ui_scr_report(c, in);
     else if (view == NAV_LOGIN) ui_scr_login(v, c, in, overlay);
     else if (view == NAV_CONNECTION) ui_scr_connection(v, c, in, overlay);
     else if (view == NAV_NETWORK) ui_scr_network(v, c, in, overlay);
@@ -1573,7 +1581,7 @@ static int transition_step(UiViewState *v, const UiFrameInput *in, UiCanvas *c, 
     }
     v->shown_view = view; v->shown_parent = parent; v->shown_valid = 1;
     *opacity = 1.0f; *dy = 0.0f;
-    if (!in->transitions || !v->transition) return UI_TRANSITION_NONE;
+    if (!in->transitions || !v->transition || view == NAV_REPORT) return UI_TRANSITION_NONE;
     int overlay = v->transition == UI_TRANSITION_OVERLAY;
     uint64_t length = overlay ? UI_TRANSITION_OVERLAY_MS : UI_TRANSITION_SCREEN_MS;
     uint64_t elapsed = in->now >= v->transition_at ? in->now - v->transition_at : 0;

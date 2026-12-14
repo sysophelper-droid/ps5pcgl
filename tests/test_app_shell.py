@@ -131,3 +131,4 @@ class AppShellTests(unittest.TestCase):
     def test_offline_installer_target_and_cancel_without_an_account(self):self.check(95)
     # 1.4.3 (docs/RUNTIME_FETCH.md): the runtime job on every screen - its line per stage and part, the Play row, the launch screen
     def test_runtime_job_line_play_row_and_launch_screen_follow_the_job(self):self.check(96)
+    def test_game_and_help_reports_are_local_and_name_consent_resets(self):self.check(97)

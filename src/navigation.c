@@ -240,7 +240,7 @@ static int options_allowed(unsigned view)
 {
     return view!=NAV_SEARCH&&view!=NAV_EXIT&&view!=NAV_LOGOUT&&view!=NAV_CONFIRM&&view!=NAV_CONTEXT&&view!=NAV_INSTALL&&
            view!=NAV_PROFILE&&view!=NAV_KEYS&&view!=NAV_CLOUD&&view!=NAV_LAUNCH&&view!=NAV_GAME_PROFILE&&view!=NAV_PICK&&
-           view!=NAV_RUNTIME&&view!=NAV_TEXT&&view!=NAV_COVER&&view!=NAV_META;
+           view!=NAV_RUNTIME&&view!=NAV_TEXT&&view!=NAV_COVER&&view!=NAV_META&&view!=NAV_REPORT;
 }
 static void accept_ui2(Navigation *s)
 {

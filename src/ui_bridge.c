@@ -1344,6 +1344,8 @@ static void model_detail(UiBridge *b, const NetworkStatus *n, const UiViewReques
     /* No player's choice: the per-game default (DualSense only for games with native support on a DualSense runtime). */
     d->input_mode = p ? (p->input_default && p->dualsense_native && runtime_dualsense(b) ? GAME_INPUT_DUALSENSE : p->input_mode) : 0;
     d->input_auto = !p || !p->input_chosen;
+    d->report_profile = p ? p->report_profile : (IssueReportProfile){0};
+    d->report_profile.input = d->input_mode; d->report_profile.input_auto = d->input_auto;
     d->last_played = p ? p->last_played : 0;
     /* Night 2026-11-15 P1: "Ostatnia sesja: ..." (codes + the name; the screen makes the text). */
     d->last_code = p ? p->last_code : 0; d->last_vc = p ? p->last_vc : 0; d->last_seconds = p ? p->last_seconds : 0;
@@ -2261,6 +2263,8 @@ static void launch_fail(UiBridge *b, int error)
     for (unsigned i = 0; i < UI_LAUNCH_STEPS; ++i) if (l->steps[i] == UI_STEP_ACTIVE) l->steps[i] = UI_STEP_FAILED;
     l->state = UI_LAUNCH_FAILED; l->error = (uint8_t)(error > 0 && error < UI_LAUNCH_E_COUNT ? error : UI_LAUNCH_E_FAILED);
     l->cloud_failed = error == UI_LAUNCH_E_CLOUD; l->wait_seconds = 0;
+    b->model.last_launch_appid = l->appid;
+    b->model.last_launch_codes = (IssueReportCodes){.stage=l->stage,.error=l->error};
     memset(l->reason, 0, sizeof(l->reason)); i18n_code_clear(&l->reason_code);
     pthread_mutex_lock(&b->lock); b->job_session = 0; pthread_mutex_unlock(&b->lock); /* drop late results */
 }
@@ -2274,6 +2278,7 @@ static void launch_fail_job(UiBridge *b, int error)
     memset(&p, 0, sizeof(p));
     b->ops.launch_progress(b->ops.context, &p);
     if (p.stage < UI_LAUNCH_STAGE_COUNT) l->stage = p.stage;
+    b->model.last_launch_codes.stage = l->stage;
     l->stage_done = l->stage_total = 0;
     p.reason[sizeof(p.reason) - 1] = 0;
     memcpy(l->reason, p.reason, sizeof(l->reason));
@@ -2439,6 +2444,9 @@ static void launch_poll(UiBridge *b, const NetworkStatus *n)
         memset(l, 0, sizeof(*l));
         l->state = UI_LAUNCH_RESULT; l->appid = report.appid;
         l->outcome = (uint8_t)(report.outcome < UI_OUTCOME_COUNT ? report.outcome : UI_OUTCOME_UNKNOWN);
+        m->last_launch_appid = l->appid;
+        m->last_launch_codes = (IssueReportCodes){.outcome=l->outcome};
+        m->report_console_model = report.console_model;
         l->started_at = report.started_at; l->ended_at = report.ended_at;
         for (unsigned i = 0; i < UI_LAUNCH_STEPS; ++i) l->steps[i] = UI_STEP_DONE;
         if (!++b->launch_counter) ++b->launch_counter;

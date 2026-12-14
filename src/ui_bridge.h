@@ -104,6 +104,7 @@ typedef struct {
     uint64_t started_at, ended_at;      /* UTC seconds, 0 unknown */
     uint8_t cloud_off;                  /* filled by the bridge: the game's profile turns cloud sync off */
     uint8_t cloud_on;                   /* filled by the bridge: the game's profile turns it on (over Ustawienia's default) */
+    uint8_t console_model;              /* SESSION_STATE_MODEL_* if known */
 } UiLaunchReport;
 
 /* Launch preparation progress (integration, game_launch.c through ui_bridge_net.c). */
@@ -144,6 +145,7 @@ typedef struct {
     uint32_t last_seconds;                  /* GUARD_NO_FRAME: the limit */
     uint64_t last_offset;                   /* CRASH_AT: offset in the module */
     char last_name[SESSION_REASON_NAME];    /* DLL / program / module base name (log text: untrusted, never logged) */
+    IssueReportProfile report_profile;
 } UiProfileSummary;
 
 typedef struct {

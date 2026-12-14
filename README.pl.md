@@ -81,10 +81,12 @@ ten plik nigdy nie trafia do repozytorium. Mapa modułów: [docs/MODULES.md](doc
 
 ## Współpraca
 
-Problemy z grami i błędy aplikacji zgłaszaj przez [formularze GitHuba](../../issues/new/choose). W zgłoszeniu gry podaj
-sklep, wersje aplikacji i runtime'u oraz dołącz oczyszczony `session-N.log` z
-`/data/ps5pcgamelauncher/prospero/logs/` na konsoli. Aplikacja w wersji wydaniowej nie wysyła telemetrii.
-Przed publicznym udostępnieniem logów przejrzyj je i usuń prywatne dane.
+### Zgłaszanie problemów
+
+W szczegółach gry wybierz **Zgłoś problem** lub **Działa**. Błąd aplikacji zgłosisz przez **Pomoc → Zgłoś problem**.
+Kod QR otwiera wstępnie wypełniony formularz GitHuba na telefonie. Aplikacja nie wysyła telemetrii.
+Możesz też otworzyć [formularze GitHuba](../../issues/new/choose) bezpośrednio. Przed wysłaniem zgłoszenia usuń prywatne
+dane z opisu i załączników. [Instrukcja zgłaszania](docs/ISSUE_REPORTING.md)
 
 - Przewodnik współpracy ([Polski](CONTRIBUTING.pl.md), [English](CONTRIBUTING.md))
 - Historia zmian ([Polski](CHANGELOG.pl.md), [English](CHANGELOG.md))
