@@ -110,12 +110,24 @@ RADV `previous["0.2.0-ps5steam.36"]`: revision `4c20a72f082a48d82351f227ae9f3a0c
 
 ## 5. Console trial and rollback
 
-Trials: the verification notes (not published), §2. Rollback (the `.36` package must be present locally):
+Trials: the verification notes (not published), §2. Rolling back to `.36` means the app **1.4.2 / `afcae2269c66`** with its host,
+not the runtime alone: 1.4.3 pins `.37` (`PS5PCGL_PRIVATE_RUNTIME_VERSION`, `RUNTIME_PIN_*`) and launches the `.37`
+`/app0/pw.bin` (`2c256dbe…`); the `.36` host (`pw.bin` `9a62f403c701…`) comes with the app 1.4.2.
+
+1. Restore 1.4.2 from the copy `dist/known-good/afcae2269c66/` (make it before deploying 1.4.3; skill `app-change`, "Rollback"):
+   the files of `package/` to `/data/homebrew/PPSA99587/` (with the `.36` `pw.bin`), then the copy to `.toolchain/deployed/PPSA99587/`.
+2. The `.36` runtime stays on the console (`pw-0.2.0-ps5steam.36`, `runtime/template/0.2.0-ps5steam.36`; fetching `.37` does not
+   touch them). Only when its files must be uploaded again - always with `--in-title` (package `package/0.2.0-ps5steam.36-in-title`;
+   the script also copies its `pw.bin` to `/data/homebrew/PPSA99587/pw.bin`, the same host as 1.4.2, so never with the app
+   1.4.3):
 
 ```sh
-/usr/bin/python3 scripts/runtime_deploy.py --host $PS5_HOST --dry-run --lock .toolchain/runtime/package/0.2.0-ps5steam.36-in-title/UPSTREAM-0.2.0-ps5steam.36.json
-/usr/bin/python3 scripts/runtime_deploy.py --host $PS5_HOST --lock .toolchain/runtime/package/0.2.0-ps5steam.36-in-title/UPSTREAM-0.2.0-ps5steam.36.json
+/usr/bin/python3 scripts/runtime_deploy.py --host $PS5_HOST --dry-run --in-title --lock .toolchain/runtime/package/0.2.0-ps5steam.36-in-title/UPSTREAM-0.2.0-ps5steam.36.json
+/usr/bin/python3 scripts/runtime_deploy.py --host $PS5_HOST --in-title --lock .toolchain/runtime/package/0.2.0-ps5steam.36-in-title/UPSTREAM-0.2.0-ps5steam.36.json
 ```
+
+3. Check: Settings show the runtime `0.2.0-ps5steam.36` as ready; launch one game (start, play, back to the launcher) and read
+   `session-N.log`.
 
 ## 6. Wine 1260 on request and the Death Stranding rule (T5, fork 0108)
 
@@ -270,5 +282,14 @@ they replace the values of §10.1):
 
 The app reads both manifests (`RUNTIME_MANIFEST_NAME` `ps5pcgl-runtime.json`, then `RUNTIME_MANIFEST_OLD_NAME`
 `ps5steam-runtime.json`: PPSA99995 with `.33`, copies `.kept-pw-0.2.0-ps5steam.36`) and touches only the folders of the pinned
-version; `runtime_deploy.py` recognises the roots `ps5steam/`, `ps5pcgamelauncher/` and `ps5pcgl/`. Rollback to `.36` (§5)
-unchanged. The old copies `dist/release/runtime-0.2.0-ps5steam.37` were removed (never uploaded).
+version; `runtime_deploy.py` recognises the roots `ps5steam/`, `ps5pcgamelauncher/` and `ps5pcgl/`. Rollback to `.36`: §5 (the app
+1.4.2 with the `.36` host, not the runtime alone). The old copies `dist/release/runtime-0.2.0-ps5steam.37` were removed (never uploaded).
+
+Fixes after the review (2026-12-14): `runtime_check` counts a manifest only under the name of its version's family (private:
+only the pinned one); with two (PPSA99995 after a standalone `.37` → `.33`) the one whose files are there with their sizes wins,
+the newer first. After a verified upload of a standalone runtime `runtime_deploy.py` overwrites the other family's manifest in
+PPSA99995 with a short retirement note (nothing deleted or renamed). The app's pin carries the manifest name
+(`RUNTIME_PIN_MANIFEST`): a build pinned to `.36` fetches, checks and repairs with `ps5steam-runtime.json`. `unpin --version`
+renames only an unpublished `0.2.0-ps5steam.N` with N ≥ 37 and refuses on any shipment evidence (`eboot.bin`, in-title `pw.bin`,
+files of `pw-<version>/` in `deploy-state`, the release tag on `origin`). Pin, artefacts and §9 sums unchanged apart from the new
+`RUNTIME_PIN_MANIFEST` line in `src/runtime_pin_data.h`.

@@ -181,7 +181,9 @@ Run with **`/usr/bin/python3`** (the default `PYTHON_SYSTEM` in the Makefile): H
 - Execute bits: `SITE CHMOD 755` for `exec` files from the manifest/zip (24: `eboot.bin`, `sce_module/libc.prx`,
   `*.prx`, …). A server without `SITE CHMOD`: a warning; the application fixes them itself (`runtime_check` with `REPAIR_EXEC`).
 - Manifests are uploaded last; nothing on the console is removed or renamed (old files of other versions
-  remain). The FTP password only through `--password-env NAME` (anonymous by default), never in the log.
+  remain). One write outside the zip: after a verified upload of a standalone runtime (PPSA99995) the other family's
+  manifest from an earlier upload (`ps5steam-runtime.json` after `.37`, `ps5pcgl-runtime.json` after going back to `.33`) is
+  overwritten with a short `{"retired": …}` note the app does not take for a manifest (`retire_manifests`). The FTP password only through `--password-env NAME` (anonymous by default), never in the log.
 - ShadowMountPlus: after uploading the runtime the script queries `POST /api/v1/games` on `PS5_HOST:10101`; no entry →
   `manual/add {"path":"/data/homebrew/PPSA99995"}` + `scan` (a single request, no retries, an entry with a different
   path is not touched). The SMP API is documented as `127.0.0.1:10101` — whether it also listens on the LAN address

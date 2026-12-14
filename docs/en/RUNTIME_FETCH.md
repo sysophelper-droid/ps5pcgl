@@ -63,7 +63,7 @@ Runtime root: `/data/ps5pcgamelauncher-runtime/` (the parent of `APP_PATH_RUNTIM
 
 | Path (under the root) | Role |
 | --- | --- |
-| `pw-<version>/` | installed runtime (manifest `ps5pcgl-runtime.json` from `.37`, `ps5steam-runtime.json` up to `.36` — `runtime_check` reads both); other `pw-*` (e.g. `pw-0.2.0-ps5steam.36`) and their `.kept-pw-*` stay for rollback, a job touches only the folders of the pinned version |
+| `pw-<version>/` | installed runtime (manifest `ps5pcgl-runtime.json` from `.37`, `ps5steam-runtime.json` up to `.36` — `runtime_check` reads both, a job takes the name from the pin's `RUNTIME_PIN_MANIFEST`); other `pw-*` (e.g. `pw-0.2.0-ps5steam.36`) and their `.kept-pw-*` stay for rollback, a job touches only the folders of the pinned version |
 | `runtime/gbe/<tag>/` | gbe_fork with its `gbe.json` manifest; reused only after a full check |
 | `runtime/template/<version>/` | the Wine prefix template with `template.json` (`APP_PATH_TEMPLATE`, every game's prefix is copied from it) |
 | `.download-template-<version>.zip(.part)` | the template download (like the runtime zip: resumed, removed after the install) |

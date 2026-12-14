@@ -32,7 +32,7 @@ static char *slurp(const char *path,size_t *n)
     char *b=malloc(1<<20);*n=fread(b,1,(1<<20)-1,f);b[*n]=0;fclose(f);return b;
 }
 /* Pin from a key=value file written by the test. */
-static RuntimeFetchPin pin;static char pin_text[12][128];
+static RuntimeFetchPin pin;static char pin_text[13][128];
 static int load_pin(const char *path)
 {
     size_t n;char *b=slurp(path,&n);if(!b)return -1;
@@ -47,12 +47,12 @@ static int load_pin(const char *path)
         else if(!strcmp(line,"template_unpacked"))pin.template_unpacked=strtoull(v,NULL,10);
         else if(!strcmp(line,"template_entries"))pin.template_entries=(unsigned)strtoul(v,NULL,10);
         else if(!strcmp(line,"template_files"))pin.template_files=(unsigned)strtoul(v,NULL,10);
-        else if(k<12){
+        else if(k<13){
             snprintf(pin_text[k],sizeof(pin_text[k]),"%s",v);const char *s=pin_text[k++];
             if(!strcmp(line,"version"))pin.version=s;else if(!strcmp(line,"zip"))pin.zip=s;else if(!strcmp(line,"zip_sha256"))pin.zip_sha256=s;
             else if(!strcmp(line,"manifest_sha256"))pin.manifest_sha256=s;else if(!strcmp(line,"gbe"))pin.gbe=s;else if(!strcmp(line,"gbe_sha256"))pin.gbe_sha256=s;
             else if(!strcmp(line,"template_zip"))pin.template_zip=s;else if(!strcmp(line,"template_zip_sha256"))pin.template_sha256=s;
-            else if(!strcmp(line,"template_manifest_sha256"))pin.template_manifest_sha256=s;
+            else if(!strcmp(line,"template_manifest_sha256"))pin.template_manifest_sha256=s;else if(!strcmp(line,"manifest"))pin.manifest=s;
         }
     }
     free(b);runtime_fetch_pin_for_test(&pin);return 0;

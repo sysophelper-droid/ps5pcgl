@@ -547,7 +547,8 @@ numbering (`runtime_manifest.version_key`: `.37` ps5pcgl after `.36` ps5steam); 
 from the version: `rm.manifest_name` (`ps5pcgl-runtime.json` / `ps5steam-runtime.json`), `rm.template_zip_name` and
 `rm.zip_root` of the build's template, the console folders. A never released release is renamed by
 `unpin --version 0.2.0-ps5pcgl.N` (the same number, the new family: version, `derivation_`/`files_`,
-`wine_ps5.checks.runtime_`; `previous` unchanged), then `template-overlay`, `pin`, `package --in-title`, `publish` — that is how
+`wine_ps5.checks.runtime_`; `previous` unchanged; only `0.2.0-ps5steam.N` with N ≥ 37, refused on shipment evidence:
+`eboot.bin`/`pw.bin` or files of `pw-<version>/` in `deploy-state`, the release tag on `origin`), then `template-overlay`, `pin`, `package --in-title`, `publish` — that is how
 `0.2.0-ps5steam.37` became `0.2.0-ps5pcgl.37` ([RUNTIME_37.md](RUNTIME_37.md) §11).
 
 1. Fork patches in `third_party/prospero-win/patches/` (numbered on after the lock's last one).

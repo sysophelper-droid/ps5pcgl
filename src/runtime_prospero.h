@@ -324,7 +324,9 @@ int runtime_profiles_sync(const uint32_t *appids,size_t count,uint32_t caps,Runt
 #define PS5PCGL_PRIVATE_RUNTIME_VERSION "0.2.0-ps5pcgl.37"
 #endif
 /* Runtime names follow the version (docs/REBRAND.md): ps5pcgl-runtime.json from 0.2.0-ps5pcgl.37, ps5steam-runtime.json up
- * to 0.2.0-ps5steam.36 and in PPSA99995; runtime_check reads the new name, then the old one. */
+ * to 0.2.0-ps5steam.36 and in PPSA99995. runtime_check reads both: a manifest counts only under the name of its own version's
+ * family (and, private, only with the pinned version); with two such (PPSA99995 after a standalone .37 -> .33 rollback that
+ * left the other one behind) the one whose files are all there with their sizes wins, the newer file first. */
 #define RUNTIME_MANIFEST_NAME "ps5pcgl-runtime.json"
 #define RUNTIME_MANIFEST_OLD_NAME "ps5steam-runtime.json"
 #define RUNTIME_TEMPLATE_MANIFEST "template.json"
@@ -347,6 +349,9 @@ typedef struct {
  * manifest {"version", "files":[{"path","sha256","exec","size"?}],
  * "capabilities"?:[...]}. Returns status (>=0), -1 only for bad arguments. */
 int runtime_check(const char *runtime_dir,unsigned flags,RuntimeInfo *info);
+/* The manifest name of a runtime version: RUNTIME_MANIFEST_NAME for <upstream>-ps5pcgl.<n>, else RUNTIME_MANIFEST_OLD_NAME
+ * (docker/runtime/runtime_manifest.py manifest_name). */
+const char *runtime_manifest_name(const char *version);
 /* Parse a manifest document (exposed for tests); 0 or -1. */
 int runtime_manifest_parse(const char *s,size_t n,RuntimeInfo *info);
 

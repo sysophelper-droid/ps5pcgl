@@ -1509,22 +1509,62 @@ static int file_digest(const char *path,unsigned char *buffer,unsigned char dige
     for(;;){ssize_t r=read_full(fd,buffer,HASH_BUFFER);if(r<0){rc=-1;break;}if(!r)break;runtime_sha256_update(&c,buffer,(size_t)r);total+=(uint64_t)r;}
     int error=errno;close(fd);runtime_sha256_final(&c,digest);if(size)*size=total;errno=error;return rc;
 }
+const char *runtime_manifest_name(const char *version)
+{
+    const char *dot=version?strrchr(version,'.'):NULL;size_t head=dot?(size_t)(dot-version):0;
+    int number=dot&&dot[1]>='1'&&dot[1]<='9';for(const char *c=dot?dot+1:"";number&&*c;++c)number=*c>='0'&&*c<='9';
+    return number&&head>8&&!memcmp(version+head-8,"-ps5pcgl",8)?RUNTIME_MANIFEST_NAME:RUNTIME_MANIFEST_OLD_NAME;
+}
+/* Every file of the manifest present with its size (no hashing, no chmod): picks between two manifests. 1 = all there. */
+static int files_present(const char *root,const char *doc,size_t n)
+{
+    size_t v,cursor,item;Entry e;int k;char path[PATH];struct stat st;
+    if(runtime_json_find(doc,n,0,"files",&v)) return 0;
+    cursor=v;
+    while((k=runtime_json_next(doc,n,&cursor,&item))==1) {
+        if(entry_parse(doc,n,item,&e)) return 0;
+        if(!strcmp(e.path,RUNTIME_MANIFEST_NAME)||!strcmp(e.path,RUNTIME_MANIFEST_OLD_NAME)) continue;
+        if(snprintf(path,sizeof(path),"%s/%s",root,e.path)>=(int)sizeof(path)||lstat(path,&st)||!S_ISREG(st.st_mode)||
+           (e.has_size&&(uint64_t)st.st_size!=e.size)) return 0;
+    }
+    return k==0;
+}
 int runtime_check(const char *runtime_dir,unsigned flags,RuntimeInfo *info)
 {
     RuntimeInfo local;RuntimeInfo *r=info?info:&local;memset(r,0,sizeof(*r));
-    char root[PATH],path[PATH];char *doc=NULL;size_t n=0;unsigned char *buffer=NULL;
+    char root[PATH],path[PATH];char *doc=NULL,*docs[2]={NULL,NULL};size_t n=0,ns[2]={0,0};unsigned char *buffer=NULL;
     if(runtime_dir){if(strlen(runtime_dir)>=sizeof(root)||runtime_dir[0]!='/'){errno=EINVAL;return -1;}strcpy(root,runtime_dir);}
     else if(app_paths_build(APP_PATH_RUNTIME_APP,0,NULL,root,sizeof(root))) return -1;
     struct stat st;
     if(lstat(root,&st)||!S_ISDIR(st.st_mode)){r->status=RUNTIME_STATUS_MISSING;goto report;}
-    if(snprintf(path,sizeof(path),"%s/" RUNTIME_MANIFEST_NAME,root)>=(int)sizeof(path)){r->status=RUNTIME_STATUS_IO;goto report;}
-    int read=runtime_read_file(path,RUNTIME_MANIFEST_LIMIT,&doc,&n);
-    /* A runtime up to 0.2.0-ps5steam.36 (PPSA99995, a kept or rolled-back package) names its manifest the old way. */
-    if(read==1&&snprintf(path,sizeof(path),"%s/" RUNTIME_MANIFEST_OLD_NAME,root)<(int)sizeof(path))read=runtime_read_file(path,RUNTIME_MANIFEST_LIMIT,&doc,&n);
-    if(read){r->status=read==1?RUNTIME_STATUS_MANIFEST:RUNTIME_STATUS_IO;goto report;}
-    if(runtime_manifest_parse(doc,n,r)){r->status=RUNTIME_STATUS_MANIFEST;goto report;}
-    if((flags&RUNTIME_CHECK_PRIVATE)||app_paths_private_runtime()){
-        if(strcmp(r->version,PS5PCGL_PRIVATE_RUNTIME_VERSION)){r->status=RUNTIME_STATUS_MANIFEST;goto report;}
+    {
+        /* Both names (docs/REBRAND.md): a manifest counts only under its own family's name and, private, with the pinned
+         * version - files are never checked against another runtime's manifest. Two that count (a standalone deploy of the
+         * other family left its manifest in PPSA99995): the newer file first, the one whose files are all there wins. */
+        static const char *const names[2]={RUNTIME_MANIFEST_NAME,RUNTIME_MANIFEST_OLD_NAME};
+        const char *expected=(flags&RUNTIME_CHECK_PRIVATE)||app_paths_private_runtime()?PS5PCGL_PRIVATE_RUNTIME_VERSION:NULL;
+        RuntimeInfo cand[2];int ok[2]={0,0},parsed[2]={0,0},io=0;time_t mt[2]={0,0};
+        for(int i=0;i<2;++i) {
+            if(snprintf(path,sizeof(path),"%s/%s",root,names[i])>=(int)sizeof(path)){io=1;continue;}
+            int read=runtime_read_file(path,RUNTIME_MANIFEST_LIMIT,&docs[i],&ns[i]);
+            if(read<0){io=1;continue;}
+            if(read) continue;
+            if(!lstat(path,&st))mt[i]=st.st_mtime;
+            parsed[i]=!runtime_manifest_parse(docs[i],ns[i],&cand[i]);
+            ok[i]=parsed[i]&&!strcmp(runtime_manifest_name(cand[i].version),names[i])&&(!expected||!strcmp(cand[i].version,expected));
+        }
+        if(!ok[0]&&!ok[1]) {   /* the version found (another runtime) stays visible */
+            if(parsed[0]||parsed[1])*r=cand[parsed[0]?0:1];
+            r->status=io?RUNTIME_STATUS_IO:RUNTIME_STATUS_MANIFEST;goto report;
+        }
+        int pick=ok[0]?0:1;
+        if(ok[0]&&ok[1]) {
+            if(mt[1]>mt[0]) pick=1;   /* same second: the new name */
+            if(!files_present(root,docs[pick],ns[pick])&&files_present(root,docs[!pick],ns[!pick])) pick=!pick;
+        }
+        *r=cand[pick];doc=docs[pick];n=ns[pick];
+    }
+    if((flags&RUNTIME_CHECK_PRIVATE)||app_paths_private_runtime()) {
         if(snprintf(path,sizeof(path),"%s/win/wine/lib/wine/x86_64-unix/ntdll.prx",root)>=(int)sizeof(path)||
            lstat(path,&st)||!S_ISREG(st.st_mode)){r->status=RUNTIME_STATUS_FILE_MISSING;goto report;}
     }
@@ -1554,7 +1594,7 @@ int runtime_check(const char *runtime_dir,unsigned flags,RuntimeInfo *info)
         }
     }
     report:
-    memory_free(doc);memory_free(buffer);
+    memory_free(docs[0]);memory_free(docs[1]);memory_free(buffer);
     if(r->status) diag_emit(DIAG_RUNTIME_FAILED,300+r->status,(int)r->bad_files);
     else diag_emit(DIAG_RUNTIME_STAGE,300,(int)r->files);
     return r->status;

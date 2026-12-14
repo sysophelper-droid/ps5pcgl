@@ -631,11 +631,12 @@ class Template19(unittest.TestCase):
     def test_built_template(self):
         """The template-overlay of this runtime, when built here: fonts, records, the thin descriptor."""
         lock = json.loads(LOCK.read_text())
-        zip_path = ROOT / f".toolchain/runtime/template-build/ps5steam-template-{lock['fork']['runtime_version']}.zip"
+        version = lock['fork']['runtime_version']
+        zip_path = ROOT / ".toolchain/runtime/template-build" / self.rb.rm.template_zip_name(version)   # names of its family
         if not zip_path.is_file() or self.rb.rm.sha256_file(zip_path) != lock['build']['template'].get('zip_sha256'):
             self.skipTest('no template of the locked digest here')
         import zipfile
-        base = f"ps5steam/runtime/template/{lock['fork']['runtime_version']}/"
+        base = self.rb.template_base(version)
         with zipfile.ZipFile(zip_path) as archive:
             names = set(archive.namelist())
             doc = json.loads(archive.read(base + 'template.json'))

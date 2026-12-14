@@ -138,8 +138,9 @@ class FakeGitHub:
         assert not self.errors, self.errors
 
 
-def synthetic_package(folder: Path, *, pw_bin=b'\x7fELF host', extra=None, bad_pw_entry=False) -> Path:
-    """An in-title package as runtime_build.py package --in-title lays it out, small."""
+def synthetic_package(folder: Path, *, pw_bin=b'\x7fELF host', extra=None, bad_pw_entry=False, version=VERSION) -> Path:
+    """An in-title package as runtime_build.py package --in-title lays it out, small (names of the version's family)."""
+    VERSION, MANIFEST = version, rm.manifest_name(version)  # noqa: N806 - the module's names, per version
     host = f"pw-{VERSION}"
     files = {"pw.bin": (pw_bin, True), "SOURCES.txt": (b"prospero-win commit 0\n", False),
              "win/wine/lib/wine/x86_64-unix/ntdll.prx": (blob(70000, 'ntdll'), True),
@@ -167,7 +168,7 @@ def synthetic_package(folder: Path, *, pw_bin=b'\x7fELF host', extra=None, bad_p
     gj = stage / "runtime/gbe" / GBE / "gbe.json"; gj.write_text(json.dumps(gbe_doc, indent=2) + "\n")
     members.append((f"runtime/gbe/{GBE}/gbe.json", gj, 0o644))
     package = folder / "package"; package.mkdir(parents=True, exist_ok=True)
-    name = f"ps5pcgl-runtime-{VERSION}.zip"
+    name = f"ps5pcgl-runtime-{VERSION}.zip"   # the repository's asset prefix, also of the published .36
     digest = rm.write_zip(package / name, members)
     (package / "package.json").write_text(json.dumps({
         "format": "ps5steam-runtime-package/1", "version": VERSION, "zip": name, "zip_sha256": digest,
@@ -205,6 +206,16 @@ def publish(package: Path, out: Path, pin=None, template=None) -> dict:
     return rb.publish_release(package, out, LOCK, pin, template or synthetic_template(package.parent / "template"))
 
 
+def compile_harness(exe: Path, *defines: str) -> Path:
+    source, archive = network_deps.build(host=True)
+    subprocess.run(['/usr/bin/clang', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+                    '-fno-sanitize-recover=undefined', '-DRELEASE_FETCH_TEST=1', '-DRUNTIME_FETCH_TEST=1', '-DAPP_PATHS_TEST=1',
+                    *defines, '-I', str(ROOT / 'src'), '-I', str(source / 'include'), '-DMBEDTLS_CONFIG_FILE="tls_config.h"',
+                    str(ROOT / 'tests/runtime_fetch_harness.c'), *[str(ROOT / 'src' / f) for f in SOURCES], str(archive),
+                    '-o', str(exe)], check=True)
+    return exe
+
+
 LOCK = {"repository": "https://github.com/mpereiraesaa/prospero-win", "license": "LGPL-2.1-or-later", "tag": "v0.2.0",
         "revision": "644e32e", "release": {"url": "https://example.invalid/r.zip", "sha256": "1" * 64},
         "wine_ps5": {"upstream_root": "/home/user/private", "wine_series": {"patches": 3, "sha256": "2" * 64},
@@ -217,13 +228,7 @@ class RuntimeFetchTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory(); work = Path(cls.tmp.name)
-        source, archive = network_deps.build(host=True)
-        cls.exe = work / 'runtime_fetch_asan'
-        subprocess.run(['/usr/bin/clang', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
-                        '-fno-sanitize-recover=undefined', '-DRELEASE_FETCH_TEST=1', '-DRUNTIME_FETCH_TEST=1', '-DAPP_PATHS_TEST=1',
-                        '-I', str(ROOT / 'src'), '-I', str(source / 'include'), '-DMBEDTLS_CONFIG_FILE="tls_config.h"',
-                        str(ROOT / 'tests/runtime_fetch_harness.c'), *[str(ROOT / 'src' / f) for f in SOURCES], str(archive),
-                        '-o', str(cls.exe)], check=True)
+        cls.exe = compile_harness(work / 'runtime_fetch_asan')
         # One published synthetic release shared by the fetch tests.
         cls.release = publish(synthetic_package(work / 'pkg'), work / 'release', work / 'pin.h')
         cls.release_dir = work / 'release' / f"runtime-{VERSION}"
@@ -551,7 +556,7 @@ class RuntimeFetchTests(unittest.TestCase):
     def pin_file(self, **override):
         info = {**self.release, **override}
         p = self.work / f'pin{len(list(self.work.glob("pin*")))}.txt'
-        p.write_text(''.join(f'{k}={info[k]}\n' for k in ('version', 'zip', 'zip_sha256', 'manifest_sha256', 'gbe', 'gbe_sha256',
+        p.write_text(''.join(f'{k}={info[k]}\n' for k in ('version', 'zip', 'zip_sha256', 'manifest', 'manifest_sha256', 'gbe', 'gbe_sha256',
                                                           'zip_size', 'unpacked', 'entries', 'files', 'template_zip',
                                                           'template_zip_sha256', 'template_manifest_sha256', 'template_zip_size',
                                                           'template_unpacked', 'template_entries', 'template_files') if k in info))
@@ -999,6 +1004,65 @@ class RuntimeFetchTests(unittest.TestCase):
         # 1.4.2: the app pins the template asset of the same release (games cannot start without it).
         self.assertIn(f'#define RUNTIME_PIN_TEMPLATE_ZIP "ps5pcgl-template-{version}.zip"', pin)
         self.assertNotIn('RUNTIME_PIN_TEMPLATE_ZIP_SIZE 0ull', pin)
+
+
+class OldFamilyPinTests(unittest.TestCase):
+    """Codex review 2026-12-14: an app rebuilt with the published 0.2.0-ps5steam.36 pin (rollback). Its archive has only
+    ps5steam-runtime.json: the pin header names it (RUNTIME_PIN_MANIFEST, runtime_build.py pin_header), and the installed
+    status, a fresh fetch's staged verification and a repair all use that name; a pin whose manifest name is not its
+    version's family is refused before any request."""
+    setUp, tearDown, server, run_h, data, runtime = (RuntimeFetchTests.setUp, RuntimeFetchTests.tearDown, RuntimeFetchTests.server,
+                                                     RuntimeFetchTests.run_h, RuntimeFetchTests.data, RuntimeFetchTests.runtime)
+    pin_file, status = RuntimeFetchTests.pin_file, RuntimeFetchTests.status
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory(); work = Path(cls.tmp.name)
+        cls.exe = compile_harness(work / 'runtime_fetch_old', f'-DPS5PCGL_PRIVATE_RUNTIME_VERSION="{OLD}"')
+        pkg = synthetic_package(work / 'pkg', version=OLD)
+        cls.release = rb.publish_release(pkg, work / 'release', LOCK, work / 'pin.h', synthetic_template(work / 'tpl', version=OLD))
+        cls.release_dir = work / 'release' / f"runtime-{OLD}"
+        cls.pin_header = (work / 'pin.h').read_text()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def release_server(self):
+        s = self.server(); base = f"/sysophelper-droid/ps5pcgl/releases/download/runtime-{OLD}/"
+        for key, cdn in (('zip', CDN), ('template_zip', TEMPLATE_CDN)):
+            s.routes[base + self.release[key]] = dict(kind='redirect', to=f"https://release-assets.githubusercontent.com{cdn}")
+            s.routes[cdn] = dict(kind='data', body=(self.release_dir / self.release[key]).read_bytes())
+        return s
+
+    def fetch(self, s, pin=None, flags=0):
+        return self.run_h('fetch', '127.0.0.1', s.port, self.data, pin or self.pin_file(), flags)
+
+    def test_old_family_pin_fetches_checks_and_repairs(self):
+        self.assertEqual(self.release['manifest'], 'ps5steam-runtime.json')
+        self.assertIn('#define RUNTIME_PIN_MANIFEST "ps5steam-runtime.json"', self.pin_header)
+        # As the published runtime-0.2.0-ps5steam.36: assets ps5pcgl-*-<version>.zip, the manifest inside of the old name.
+        self.assertEqual(self.release['zip'], f'ps5pcgl-runtime-{OLD}.zip')
+        self.assertEqual(self.release['template_zip'], f'ps5pcgl-template-{OLD}.zip')
+        self.assertEqual(self.status()['state'], MISSING)
+        s = self.release_server()
+        r = self.fetch(s); self.assertEqual((r['rc'], r['stage'], r['downloaded']), (0, STAGE['DONE'], 1), r)
+        pw = self.runtime / f'pw-{OLD}'
+        self.assertTrue((pw / 'ps5steam-runtime.json').is_file()); self.assertFalse((pw / MANIFEST).exists())
+        for mode in (0, 1):
+            st = self.status(mode); self.assertEqual((st['state'], st['bad_files'], st['gbe_ok']), (OK, 0, 1), st)
+        # Without the manifest key in the pin (an older pin file): the name follows the version.
+        self.assertEqual(self.status(1, pin=self.pin_file(manifest=''))['state'], OK)
+        # Repair: one file damaged (same size) -> full status CORRUPT -> RUNTIME_FETCH_REPAIR downloads again.
+        dll = pw / 'win/wine/lib/wine/x86_64-windows/kernel32.dll'; raw = bytearray(dll.read_bytes()); raw[10] ^= 1; dll.write_bytes(raw)
+        st = self.status(1); self.assertEqual((st['state'], st['problem']), (CORRUPT, 5))
+        r = self.fetch(s, flags=1); self.assertEqual((r['rc'], r['downloaded'], r['before']['state']), (0, 1, CORRUPT), r)
+        self.assertEqual(self.status(1)['state'], OK)
+        self.assertEqual(sorted(x.name for x in self.runtime.iterdir()), [f'pw-{OLD}', 'runtime'])
+        # A pin naming the other family's manifest for this version: refused before any request.
+        n = len(s.requests)
+        r = self.fetch(s, pin=self.pin_file(manifest=MANIFEST)); self.assertEqual(r['rc'], E['PIN'], r)
+        self.assertEqual(len(s.requests), n)
 
 
 if __name__ == '__main__':

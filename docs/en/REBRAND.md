@@ -31,8 +31,10 @@ version = migration). Design: `docs/research/DESIGN_H.md` §4 and decisions §0a
 2. **`/download0/ps5steam`** (the old private directory from before the `/data` grant) — the source of the old migration.
 3. **Runtime package up to and including `.36`**: the published versions `0.2.0-ps5steam.N` (`.36`, the `.33` fallback in
    `PPSA99995`) with their `ps5steam-runtime.json`, zip root `ps5steam/runtime/...` and asset names — published artifacts are
-   never changed. **From `0.2.0-ps5pcgl.37`** the public names say `ps5pcgl` (table above); `RUNTIME_MANIFEST_NAME` reads
-   `ps5pcgl-runtime.json` first, then `ps5steam-runtime.json`, and `runtime_fetch` touches only the folders of the pinned version
+   never changed. **From `0.2.0-ps5pcgl.37`** the public names say `ps5pcgl` (table above); `runtime_check` reads both
+   manifests (`ps5pcgl-runtime.json`, `ps5steam-runtime.json`) and counts only the one under its version's family name (private:
+   only the pinned one; with two the one whose files are there, the newer first), the app's pin carries the manifest name
+   (`RUNTIME_PIN_MANIFEST`), `runtime_deploy.py` retires the other family's manifest in PPSA99995 after a standalone upload, and `runtime_fetch` touches only the folders of the pinned version
    (the old `pw-0.2.0-ps5steam.36`, `.kept-pw-…` stay); `runtime_build.py`/`runtime_release.py` treat both families as one
    numbering (`.37` ps5pcgl after `.36` ps5steam, a new version is always ps5pcgl), `runtime_deploy.py` maps the roots `ps5steam/`,
    `ps5pcgamelauncher/` and `ps5pcgl/` (`console_name`). Also staying: the Docker image and volume names (`ps5steam-runtime-*`,

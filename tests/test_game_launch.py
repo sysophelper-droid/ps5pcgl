@@ -236,7 +236,12 @@ class GameLaunchTests(unittest.TestCase):
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_bytes(d)
             os.chmod(f, 0o755 if e else 0o644)
-        (rt / 'ps5steam-runtime.json').write_text(manifest(files, version, list(caps)))
+        # The manifest under its version family's name (docs/REBRAND.md; runtime_check counts no other).
+        name = 'ps5pcgl-runtime.json' if '-ps5pcgl.' in version else 'ps5steam-runtime.json'
+        (rt / name).write_text(manifest(files, version, list(caps)))
+        other = rt / ({'ps5pcgl-runtime.json', 'ps5steam-runtime.json'} - {name}).pop()
+        if other.exists():
+            other.unlink()   # another family's runtime before: retired by runtime_deploy.py
         if damage:
             (rt / damage).write_bytes(b'short')
         if template:
@@ -1683,7 +1688,7 @@ class GameLaunchTests(unittest.TestCase):
         old = self.runtime(version=version)
         rt = self.work / 'data/ps5steam-runtime' / ('pw-' + version)
         old.rename(rt)
-        (rt / 'ps5steam-runtime.json').rename(rt / 'ps5pcgl-runtime.json')   # the manifest's name from .37
+        self.assertTrue((rt / 'ps5pcgl-runtime.json').is_file())          # the manifest's name from .37
         dll = rt / 'win/wine/lib/wine/x86_64-unix/ntdll.prx'
         dll.parent.mkdir(parents=True)
         dll.write_bytes(b'ntdll')

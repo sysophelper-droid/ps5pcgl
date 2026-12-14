@@ -8,9 +8,11 @@ bump  moves fork.runtime_version to the next release: the old version joins prev
       the new release's pins are left empty ("") until pin; patches/ files not in the lock are appended to fork.patches
       (sha256, origin, capabilities).
 unpin reopens the current release's pins (title, pw_child.elf, template zip) for a rebuild of that same version before it
-      ships: refused when its pinned eboot.bin was deployed (runtime_deploy.py's deploy-state) or nothing is pinned.
+      ships: refused when it was deployed (runtime_deploy.py's deploy-state: its pinned eboot.bin, its in-title pw.bin
+      or any file of its pw-<version>/), when its release tag is published, or when nothing is pinned.
       --version renames that never shipped release (same number, the new family: 0.2.0-ps5steam.37 -> 0.2.0-ps5pcgl.37,
-      docs/REBRAND.md) with its derivation_/files_ and wine_ps5.checks.runtime_ entries.
+      docs/REBRAND.md) with its derivation_/files_ and wine_ps5.checks.runtime_ entries - only an old-family
+      0.2.0-ps5steam.N with N >= 37 (RENAME_FLOOR: .36 and older are published and keep their names).
 pin   after title, template-overlay and package: the title's eboot.bin digest and build id, the template zip digest
       with derivation_<v>/files_<v>, wine_ps5.checks.runtime_<v>, and the lock copied into package/<v>/UPSTREAM-<v>.json.
 
@@ -301,13 +303,34 @@ def bump(doc: dict, *, patch_dir: Path, capabilities: tuple[str, ...], version: 
     return out, {"from": old, "to": new, "patches": [p.name for p in extra], "capabilities": added_caps}
 
 
+RENAME_FLOOR = 37   # unpin --version: 0.2.0-ps5steam.36 and older were published under their names - never renamed
+
+
 def unpin(doc: dict, *, patch_dir: Path, capabilities: tuple[str, ...], deployed: set[str],
-          version: str | None = None) -> tuple[dict, dict]:
+          version: str | None = None, deployed_paths: set[str] = frozenset(), host_sha256: str | None = None,
+          published: set[str] = frozenset()) -> tuple[dict, dict]:
     """The lock with the current release's title, loader and template pins reset to pending (a new document) and a
     summary, so pin can take the builds of a changed patch series for the same, never deployed, version. version: the
     same release under the new family's name (0.2.0-ps5steam.37 -> 0.2.0-ps5pcgl.37, never published): the version,
     build.template derivation_<v>/files_<v> and wine_ps5.checks.runtime_<v> move to it, the old name in their texts too;
-    previous releases keep their names."""
+    previous releases keep their names. Shipment evidence refuses both: deployed (eboot.bin/pw.bin digests in deployed,
+    host_sha256 = the in-title package's pw.bin, any deployed path in pw-<version>/) or published (release tags)."""
+    old = doc["fork"]["runtime_version"]
+    if version is not None and version != old:
+        base, n = version_number(old)
+        nbase, nn = version_number(version)
+        if (nbase, nn) != (base, n) or family(version) != rm.FAMILY or family(old) == rm.FAMILY:
+            raise ReleaseError(f"--version {version}: only the same release under the new name "
+                               f"({base}{n}) renames {old}")
+        if n < RENAME_FLOOR:
+            raise ReleaseError(f"--version {version}: {old} is below {base}{RENAME_FLOOR} - published releases keep their "
+                               f"names (docs/REBRAND.md)")
+    if f"runtime-{old}" in published:
+        raise ReleaseError(f"runtime-{old} is published: a shipped release does not move (runtime_build.py bump for a new one)")
+    shipped = sorted(p for p in deployed_paths if f"/pw-{old}/" in p)
+    if shipped or (host_sha256 and host_sha256 in deployed):
+        raise ReleaseError(f"pw.bin of {old} was deployed in-title ({shipped[0] if shipped else host_sha256}): a shipped "
+                           f"release does not move (runtime_build.py bump for a new one)")
     found = problems(doc, patch_dir, capabilities, pinned=True)
     if found:
         raise ReleaseError("the lock is not a pinned release: " + "; ".join(found))
@@ -322,13 +345,7 @@ def unpin(doc: dict, *, patch_dir: Path, capabilities: tuple[str, ...], deployed
     of["eboot_sha256"] = of["eboot_build_id"] = ot["zip_sha256"] = PENDING
     if "child_loader_sha256" in of:
         of["child_loader_sha256"] = PENDING
-    old = f["runtime_version"]
     if version is not None and version != old:
-        base, n = version_number(old)
-        nbase, nn = version_number(version)
-        if (nbase, nn) != (base, n) or family(version) != rm.FAMILY or family(old) == rm.FAMILY:
-            raise ReleaseError(f"--version {version}: only the same release under the new name "
-                               f"({base}{n}) renames {old}")
         if version in f["previous_runtime_versions"] or version in f.get("previous", {}) or \
                 version in ot.get("previous_zip_sha256", {}):
             raise ReleaseError(f"{version} is already a previous release")

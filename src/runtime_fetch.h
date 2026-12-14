@@ -29,6 +29,9 @@ typedef struct {
     const char *template_zip,*template_sha256,*template_manifest_sha256;
     uint64_t template_size,template_unpacked;
     unsigned template_entries,template_files;   /* zip entries (template.json included); files listed by template.json */
+    /* The runtime manifest's file name in pw-<version>/ (RUNTIME_PIN_MANIFEST): ps5pcgl-runtime.json from 0.2.0-ps5pcgl.37,
+     * ps5steam-runtime.json for an older pin (docs/REBRAND.md); NULL or "" = runtime_manifest_name(version). */
+    const char *manifest;
 } RuntimeFetchPin;
 const RuntimeFetchPin *runtime_fetch_pin(void);
 

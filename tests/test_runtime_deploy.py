@@ -258,6 +258,41 @@ class Fixture:
         self.state = self.folder / "state.json"
 
 
+def round_trip(test, deploy):
+    """Codex review 2026-12-14: standalone .33 -> .37 -> .33 into the same PPSA99995. After each verified deploy the other
+    family's manifest is retired (overwritten with runtime_deploy.retirement, never deleted or renamed); the deployed
+    one is byte for byte the package's; nothing is retired on a dry run or when there is nothing to retire."""
+    tmp = Path(test.tmp.name)
+    old, new = Fixture(tmp / "f33", "0.2.0-ps5steam.33"), Fixture(tmp / "f37", "0.2.0-ps5pcgl.37")
+    title = test.console / "data/homebrew/PPSA99995"
+    def run(fixture, **kwargs):
+        return deploy(runtime=fixture.runtime, lock=fixture.lock, state_path=tmp / "state.json", **kwargs)
+    def manifests():
+        return {name: (title / name).read_bytes() for name in rd.RUNTIME_MANIFESTS if (title / name).exists()}
+    report = run(old)
+    test.assertNotIn("retired", report)
+    test.assertEqual(manifests(), {"ps5steam-runtime.json": old.members["homebrew/PPSA99995/ps5steam-runtime.json"][0]})
+    report = run(new, dry_run=True)
+    test.assertEqual((report.get("retire"), report.get("retired")), (1, None))
+    test.assertEqual(set(manifests()), {"ps5steam-runtime.json"})
+    report = run(new)
+    test.assertEqual(report["retired"], 1)
+    test.assertEqual(manifests(), {"ps5pcgl-runtime.json": new.members["homebrew/PPSA99995/ps5pcgl-runtime.json"][0],
+                                   "ps5steam-runtime.json": rd.retirement("ps5pcgl-runtime.json")})
+    test.assertNotIn("version", json.loads(manifests()["ps5steam-runtime.json"]))
+    test.assertNotIn("retired", run(new))                              # nothing left to retire
+    report = run(old)                                                  # rollback
+    test.assertEqual(report["retired"], 1)
+    test.assertEqual(manifests(), {"ps5steam-runtime.json": old.members["homebrew/PPSA99995/ps5steam-runtime.json"][0],
+                                   "ps5pcgl-runtime.json": rd.retirement("ps5steam-runtime.json")})
+    for name, (data, _) in old.members.items():
+        if name.startswith("homebrew/"):
+            test.assertEqual((test.console / "data" / name).read_bytes(), data, name)
+    # In-title runtimes have a pw-<version>/ of their own: retire_manifests leaves them alone.
+    test.assertEqual(rd.retire_manifests(None, [({"name": "runtime", "in_title": True, "version": "0.2.0-ps5pcgl.37"}, [], [])],
+                                         {}, {}, {}, print), [])
+
+
 class FakeFileManager:
     """The console web file manager (port 8888) as main.js and .toolchain/reference/web-file-manager use it:
     /api/list, /api/mkdir, /api/upload/prepare + /api/upload-file + /api/upload/finish, /api/cancel, /api/chmod
@@ -517,6 +552,10 @@ class RuntimeDeployTests(unittest.TestCase):
         self.assertEqual(self.ftp.passwords, ["anonymous@"])  # ftplib's anonymous default
         self.assertEqual(report["transport"], "ftp")  # auto: FTP answers, no HTTP fallback
 
+    def test_standalone_round_trip_retires_the_other_manifest(self):
+        round_trip(self, self.deploy)
+        self.assertFalse({"DELE", "RNFR", "RNTO", "RMD"} & set(self.ftp.verbs()))
+
     def test_runtime_folder_follows_the_app(self):
         """Item 67: before the app's first start after the update only /data/ps5steam-runtime exists:
         the files go there (the app renames it with the rest); afterwards the new folder is used."""
@@ -726,6 +765,10 @@ class HttpTransportTests(unittest.TestCase):
         later = [route for _, route in self.wfm.requests[before:]]
         self.assertEqual(report["kept"], len(self.fixture.members))
         self.assertFalse({"/api/upload/prepare", "/api/mkdir", "/api/chmod", "/fs"} & set(later))
+
+    def test_standalone_round_trip_retires_the_other_manifest(self):
+        round_trip(self, self.deploy)
+        self.assertFalse({"/api/rename", "/api/delete", "/api/move"} & set(self.wfm.routes()))
 
     def test_auto_uses_the_file_manager_when_ftp_refuses(self):
         report = self.deploy(port=1, transport="auto")

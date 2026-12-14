@@ -546,7 +546,8 @@ wcześniej robione ręcznie (tak powstało `.22` — [RUNTIME_22.md](RUNTIME_22.
 starą rodziną odrzucane), a `problems` odrzuca wersję `ps5steam` po `ps5pcgl`. Z wersji wynikają nazwy:
 `rm.manifest_name` (`ps5pcgl-runtime.json` / `ps5steam-runtime.json`), `rm.template_zip_name` i `rm.zip_root` szablonu z
 budowy, katalogi na konsoli. Nigdy nie wydane wydanie zmienia nazwę przez `unpin --version 0.2.0-ps5pcgl.N` (ten sam numer,
-nowa rodzina: wersja, `derivation_`/`files_`, `wine_ps5.checks.runtime_`; `previous` bez zmian), potem `template-overlay`,
+nowa rodzina: wersja, `derivation_`/`files_`, `wine_ps5.checks.runtime_`; `previous` bez zmian; tylko `0.2.0-ps5steam.N` z
+N ≥ 37, odmowa przy śladach wysyłki: `eboot.bin`/`pw.bin` lub pliki `pw-<wersja>/` w `deploy-state`, tag wydania w `origin`), potem `template-overlay`,
 `pin`, `package --in-title`, `publish` — tak `0.2.0-ps5steam.37` stało się `0.2.0-ps5pcgl.37` ([RUNTIME_37.md](RUNTIME_37.md)
 §11).
 

@@ -180,7 +180,9 @@ macOS „Sieć lokalna” (`Errno 65`); skrypt ostrzega przy innym interpreterze
 - Bity wykonywania: `SITE CHMOD 755` dla plików `exec` z manifestu/zipa (24: `eboot.bin`, `sce_module/libc.prx`,
   `*.prx`, …). Serwer bez `SITE CHMOD`: ostrzeżenie; aplikacja naprawia je sama (`runtime_check` z `REPAIR_EXEC`).
 - Manifesty są wysyłane na końcu; nic na konsoli nie jest usuwane ani przemianowywane (stare pliki innych wersji
-  zostają). Hasło FTP tylko przez `--password-env NAZWA` (domyślnie anonimowo), nigdy w logu.
+  zostają). Jeden wyjątek zapisu poza zipem: po zweryfikowanym wgraniu samodzielnego runtime'u (PPSA99995) manifest drugiej
+  rodziny z wcześniejszego wgrania (`ps5steam-runtime.json` po `.37`, `ps5pcgl-runtime.json` po powrocie na `.33`) jest
+  nadpisywany krótką notatką `{"retired": …}`, której aplikacja nie bierze za manifest (`retire_manifests`). Hasło FTP tylko przez `--password-env NAZWA` (domyślnie anonimowo), nigdy w logu.
 - ShadowMountPlus: po wysyłce runtime skrypt pyta `POST /api/v1/games` na `PS5_HOST:10101`; brak wpisu →
   `manual/add {"path":"/data/homebrew/PPSA99995"}` + `scan` (jedno zgłoszenie, bez ponawiania, wpis z inną
   ścieżką nie jest ruszany). API SMP jest udokumentowane jako `127.0.0.1:10101` — czy słucha też na adresie LAN,

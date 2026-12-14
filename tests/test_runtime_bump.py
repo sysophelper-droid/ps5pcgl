@@ -407,7 +407,7 @@ class Pin(Release):
     def test_pin_of_the_locked_release_is_a_no_op(self):
         """The builds of the current release give exactly the pins already in the lock (the release pinned by hand)."""
         version = self.doc["fork"]["runtime_version"]
-        template = rb.OUT / "template-build" / f"ps5steam-template-{version}.zip"
+        template = rb.OUT / "template-build" / rm.template_zip_name(version)
         if not template.is_file():
             self.skipTest("no template build of the locked release here")
         doc, _ = rr.pin(self.doc, patch_dir=self.patches, capabilities=CAPS, title_dir=rb.OUT / "title-build/title",
@@ -417,6 +417,11 @@ class Pin(Release):
 
 class Unpin(Release):
     """unpin: the same, never deployed version is rebuilt from a longer series (the fold of 2026-11-17 into .23)."""
+    def setUp(self):
+        super().setUp()
+        # unpin --version asks origin for the old name's release tag: never from a test (published_refusals mocks it).
+        patcher = mock.patch.object(rb, "remote_release_tags", return_value=set()); patcher.start(); self.addCleanup(patcher.stop)
+
     def pinned(self, eboot: bytes = b"first") -> str:
         """A pinned release on the copy: the next one (bump, pin) when the tree's lock is pinned, else the tree's
         current release pinned with fake builds (the tree's lock between unpin and pin)."""
@@ -544,6 +549,59 @@ class Unpin(Release):
         self.assertEqual(self.cli("unpin")[0], 0)
         rc, _, err = self.cli("unpin")                                              # nothing pinned any more
         self.assertEqual(rc, 1); self.assertIn("not pinned yet", err)
+
+    def test_unpin_rename_refuses_shipped_releases(self):
+        """Codex review 2026-12-14: the rename is only for an unpublished 0.2.0-ps5steam.N, N >= 37, with no shipment
+        evidence - in-title deploys (pw.bin, pw-<version>/) and a published release tag refuse it like a deployed eboot."""
+        version = self.pinned()
+        old = self.old_family(version)
+        upstream, n = rm.version_key(old)
+        new = f"{upstream}-ps5pcgl.{n}"
+        text = self.lock.read_text()
+        self.out.mkdir(parents=True, exist_ok=True)
+        state = self.out / "deploy-state.json"
+        def refused(what, files):
+            state.write_text(json.dumps({"version": 1, "targets": {"10.0.0.1:2121": files}}))
+            rc, _, err = self.cli("unpin", "--version", new)
+            self.assertEqual(rc, 1, what); self.assertIn(what, err); self.assertEqual(self.lock.read_text(), text)
+        refused("deployed in-title", {f"/data/ps5pcgamelauncher-runtime/pw-{old}/pw.bin": sha(b"host")})
+        refused("deployed in-title", {f"/data/ps5steam-runtime/pw-{old}/win/wine/lib/wine/x86_64-unix/ntdll.prx": "0" * 64})
+        package = self.out / "package" / f"{old}-in-title"; package.mkdir(parents=True)
+        (package / "package.json").write_text(json.dumps({"version": old, "eboot_sha256": sha(b"host")}))
+        refused("deployed in-title", {"/data/homebrew/PPSA99587/pw.bin": sha(b"host")})
+        shutil.rmtree(package)
+        state.write_text(json.dumps({"version": 1, "targets": {"10.0.0.1:2121": {"/data/homebrew/PPSA99587/pw.bin": sha(b"host")}}}))
+        with mock.patch.object(rb, "remote_release_tags", return_value={f"runtime-{old}"}) as tags:
+            rc, _, err = self.cli("unpin", "--version", new)
+        self.assertEqual(rc, 1); self.assertIn("is published", err); self.assertEqual(self.lock.read_text(), text)
+        tags.assert_called_once_with(old)
+        rc, out, err = self.cli("unpin", "--version", new, "--dry-run")              # no evidence: accepted
+        self.assertEqual(rc, 0, err); self.assertIn(f"would unpin {new} (renamed from {old})", out + err)
+        # The floor: an old-family release below .37 is never renamed, whatever the evidence says.
+        doc = rr.load(self.lock)[0]
+        low = f"{upstream}-ps5steam.36"
+        doc["fork"]["runtime_version"] = low
+        with self.assertRaisesRegex(rr.ReleaseError, "below"):
+            rr.unpin(doc, patch_dir=self.patches, capabilities=CAPS, deployed=set(), version=f"{upstream}-ps5pcgl.36")
+
+    @unittest.skipUnless((rb.OUT / "package/0.2.0-ps5steam.36-in-title/UPSTREAM-0.2.0-ps5steam.36.json").is_file(),
+                         "no lock copy of the published .36 here")
+    def test_unpin_refuses_the_published_36_lock(self):
+        """The real lock of the published 0.2.0-ps5steam.36 (its rollback copy): a rename is refused by the floor, and a
+        plain unpin by its in-title deploy (pw-0.2.0-ps5steam.36/pw.bin in deploy-state) or its published tag."""
+        lock = rb.OUT / "package/0.2.0-ps5steam.36-in-title/UPSTREAM-0.2.0-ps5steam.36.json"
+        doc = rr.load(lock)[0]
+        self.assertEqual(doc["fork"]["runtime_version"], "0.2.0-ps5steam.36")
+        for version in ("0.2.0-ps5pcgl.36", "0.2.0-ps5steam.36x"):
+            with self.subTest(version), self.assertRaises(rr.ReleaseError):
+                rr.unpin(doc, patch_dir=self.patches, capabilities=CAPS, deployed=set(), version=version)
+        with self.assertRaisesRegex(rr.ReleaseError, "below"):
+            rr.unpin(doc, patch_dir=self.patches, capabilities=CAPS, deployed=set(), version="0.2.0-ps5pcgl.36")
+        with self.assertRaisesRegex(rr.ReleaseError, "deployed in-title"):
+            rr.unpin(doc, patch_dir=self.patches, capabilities=CAPS, deployed=set(),
+                     deployed_paths={"/data/ps5pcgamelauncher-runtime/pw-0.2.0-ps5steam.36/pw.bin"})
+        with self.assertRaisesRegex(rr.ReleaseError, "is published"):
+            rr.unpin(doc, patch_dir=self.patches, capabilities=CAPS, deployed=set(), published={"runtime-0.2.0-ps5steam.36"})
 
 
 if __name__ == "__main__":

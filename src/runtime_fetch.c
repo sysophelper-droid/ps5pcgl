@@ -24,7 +24,8 @@
 static const RuntimeFetchPin builtin={RUNTIME_PIN_VERSION,RUNTIME_PIN_ZIP,RUNTIME_PIN_ZIP_SHA256,RUNTIME_PIN_MANIFEST_SHA256,
                                      RUNTIME_PIN_GBE,RUNTIME_PIN_GBE_SHA256,RUNTIME_PIN_ZIP_SIZE,RUNTIME_PIN_UNPACKED,RUNTIME_PIN_ENTRIES,RUNTIME_PIN_FILES,
                                      RUNTIME_PIN_TEMPLATE_ZIP,RUNTIME_PIN_TEMPLATE_ZIP_SHA256,RUNTIME_PIN_TEMPLATE_MANIFEST_SHA256,
-                                     RUNTIME_PIN_TEMPLATE_ZIP_SIZE,RUNTIME_PIN_TEMPLATE_UNPACKED,RUNTIME_PIN_TEMPLATE_ENTRIES,RUNTIME_PIN_TEMPLATE_FILES};
+                                     RUNTIME_PIN_TEMPLATE_ZIP_SIZE,RUNTIME_PIN_TEMPLATE_UNPACKED,RUNTIME_PIN_TEMPLATE_ENTRIES,RUNTIME_PIN_TEMPLATE_FILES,
+                                     RUNTIME_PIN_MANIFEST};
 static const RuntimeFetchPin *active=&builtin;
 #ifdef RUNTIME_FETCH_TEST
 void runtime_fetch_pin_for_test(const RuntimeFetchPin *pin){active=pin?pin:&builtin;}
@@ -35,6 +36,8 @@ void runtime_fetch_legacy_for_test(int allowed){legacy_root_for_test=allowed;}
 #define LEGACY_ALLOWED 0
 #endif
 const RuntimeFetchPin *runtime_fetch_pin(void){return active;}
+/* The pinned runtime's manifest name: the pin's, else the one of its version's family (a .36 pin: ps5steam-runtime.json). */
+static const char *pin_manifest(void){return active->manifest&&active->manifest[0]?active->manifest:runtime_manifest_name(active->version);}
 static int has_template(void){return active->template_zip&&active->template_zip[0]&&active->template_sha256&&active->template_manifest_sha256;}
 
 int runtime_fetch_url_path(char *out,size_t capacity)
@@ -174,7 +177,7 @@ static int status_at(const char *root,unsigned mode,RuntimeFetchStatus *s,atomic
     unsigned char *buffer=NULL;
     if(mode==RUNTIME_FETCH_FULL&&!(buffer=memory_alloc(HASH_BUFFER)))return RELEASE_FETCH_E_MEMORY;
     uint64_t total=active->unpacked+(has_template()?active->template_unpacked:0);
-    int rc=verify_tree(pw,RUNTIME_MANIFEST_NAME,active->manifest_sha256,mode==RUNTIME_FETCH_FULL,1,buffer,s,cancel,progress,ctx,total,&done);
+    int rc=verify_tree(pw,pin_manifest(),active->manifest_sha256,mode==RUNTIME_FETCH_FULL,1,buffer,s,cancel,progress,ctx,total,&done);
     if(rc<0){memory_free(buffer);return rc;}
     s->state=rc==0?RUNTIME_FETCH_STATE_OK:rc==1?RUNTIME_FETCH_STATE_MISSING:rc==2?RUNTIME_FETCH_STATE_OTHER:RUNTIME_FETCH_STATE_CORRUPT;
     if(rc!=1){
@@ -411,7 +414,7 @@ int runtime_fetch_run(const RuntimeFetchJob *job_in,RuntimeFetchReport *report)
     Run x={j,r};atomic_int never;atomic_init(&never,0);atomic_int *cancel=j->cancel?j->cancel:&never;
     char root[PATH],lock[PATH];struct stat st;
     stage(&x,RUNTIME_FETCH_STAGE_CHECK);
-    if(strcmp(active->version,PS5PCGL_PRIVATE_RUNTIME_VERSION)||!active->zip_size||!active->entries||!active->unpacked||
+    if(strcmp(active->version,PS5PCGL_PRIVATE_RUNTIME_VERSION)||strcmp(pin_manifest(),runtime_manifest_name(active->version))||!active->zip_size||!active->entries||!active->unpacked||
        (has_template()&&(!active->template_size||!active->template_entries||!active->template_unpacked||!active->template_files)))return fail(&x,RUNTIME_FETCH_E_PIN);
     if(runtime_root(root,sizeof(root)))return fail(&x,RUNTIME_FETCH_E_ROOT);
     if(app_paths_mkdirs(root,0777)||lstat(root,&st)||!S_ISDIR(st.st_mode))return fail(&x,RUNTIME_FETCH_E_ROOT);
@@ -510,7 +513,7 @@ static int job(Run *x,const char *root,atomic_int *cancel)
         if(!(buffer=memory_alloc(HASH_BUFFER))){rc=RELEASE_FETCH_E_MEMORY;goto failed;}
         int v=0;
         if(want_rt){
-            v=verify_tree(staged_pw,RUNTIME_MANIFEST_NAME,active->manifest_sha256,1,1,buffer,&s,cancel,j->progress,j->ctx,unpacked,&done);
+            v=verify_tree(staged_pw,pin_manifest(),active->manifest_sha256,1,1,buffer,&s,cancel,j->progress,j->ctx,unpacked,&done);
             if(!v&&s.files!=active->files)v=3;
             if(!v)v=verify_tree(staged_gbe,GBE_MANIFEST,active->gbe_sha256,1,1,buffer,&s,cancel,j->progress,j->ctx,unpacked,&done);
         }

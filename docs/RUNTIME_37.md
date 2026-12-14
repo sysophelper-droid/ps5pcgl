@@ -110,12 +110,24 @@ RADV `previous["0.2.0-ps5steam.36"]`: rewizja `4c20a72f082a48d82351f227ae9f3a0c2
 
 ## 5. Próba na konsoli i wycofanie
 
-Próby: notatki weryfikacji (niepublikowane), §2. Wycofanie (pakiet `.36` musi być lokalnie):
+Próby: notatki weryfikacji (niepublikowane), §2. Wycofanie na `.36` to aplikacja **1.4.2 / `afcae2269c66`** z jej hostem, nie sam
+runtime: 1.4.3 przypina `.37` (`PS5PCGL_PRIVATE_RUNTIME_VERSION`, `RUNTIME_PIN_*`) i uruchamia `/app0/pw.bin` `.37`
+(`2c256dbe…`); host `.36` (`pw.bin` `9a62f403c701…`) przychodzi z aplikacją 1.4.2.
+
+1. Przywrócić 1.4.2 z kopii `dist/known-good/afcae2269c66/` (zrobić ją przed wgraniem 1.4.3; skill `app-change`, „Rollback”):
+   pliki `package/` do `/data/homebrew/PPSA99587/` (razem z `pw.bin` `.36`), potem kopia do `.toolchain/deployed/PPSA99587/`.
+2. Runtime `.36` zostaje na konsoli (`pw-0.2.0-ps5steam.36`, `runtime/template/0.2.0-ps5steam.36`; pobieranie `.37` ich nie
+   dotyka). Tylko gdy jego pliki trzeba wgrać ponownie — zawsze z `--in-title` (pakiet `package/0.2.0-ps5steam.36-in-title`;
+   skrypt kopiuje też jego `pw.bin` do `/data/homebrew/PPSA99587/pw.bin`, ten sam host co 1.4.2, więc nigdy przy aplikacji
+   1.4.3):
 
 ```sh
-/usr/bin/python3 scripts/runtime_deploy.py --host $PS5_HOST --dry-run --lock .toolchain/runtime/package/0.2.0-ps5steam.36-in-title/UPSTREAM-0.2.0-ps5steam.36.json
-/usr/bin/python3 scripts/runtime_deploy.py --host $PS5_HOST --lock .toolchain/runtime/package/0.2.0-ps5steam.36-in-title/UPSTREAM-0.2.0-ps5steam.36.json
+/usr/bin/python3 scripts/runtime_deploy.py --host $PS5_HOST --dry-run --in-title --lock .toolchain/runtime/package/0.2.0-ps5steam.36-in-title/UPSTREAM-0.2.0-ps5steam.36.json
+/usr/bin/python3 scripts/runtime_deploy.py --host $PS5_HOST --in-title --lock .toolchain/runtime/package/0.2.0-ps5steam.36-in-title/UPSTREAM-0.2.0-ps5steam.36.json
 ```
+
+3. Sprawdzić: Ustawienia pokazują runtime `0.2.0-ps5steam.36` jako gotowy; uruchomić jedną grę (start, gra, powrót do
+   launchera) i przejrzeć `session-N.log`.
 
 ## 6. Wine 1260 na żądanie i reguła Death Stranding (T5, fork 0108)
 
@@ -268,5 +280,14 @@ Tytuł i Wine nie zawierają wersji ani nazwy manifestu (tytuł bierze katalog z
 
 Aplikacja czyta oba manifesty (`RUNTIME_MANIFEST_NAME` `ps5pcgl-runtime.json`, potem `RUNTIME_MANIFEST_OLD_NAME`
 `ps5steam-runtime.json`: PPSA99995 z `.33`, kopie `.kept-pw-0.2.0-ps5steam.36`) i dotyka tylko katalogów przypiętej wersji;
-`runtime_deploy.py` rozpoznaje korzenie `ps5steam/`, `ps5pcgamelauncher/` i `ps5pcgl/`. Wycofanie na `.36` (§5) bez zmian. Stare
-kopie `dist/release/runtime-0.2.0-ps5steam.37` usunięte (nigdy nie wysłane).
+`runtime_deploy.py` rozpoznaje korzenie `ps5steam/`, `ps5pcgamelauncher/` i `ps5pcgl/`. Wycofanie na `.36`: §5 (aplikacja 1.4.2 z
+hostem `.36`, nie sam runtime). Stare kopie `dist/release/runtime-0.2.0-ps5steam.37` usunięte (nigdy nie wysłane).
+
+Poprawki po przeglądzie (2026-12-14): `runtime_check` liczy manifest tylko pod nazwą rodziny jego wersji (prywatnie: tylko
+przypiętej); przy dwóch (PPSA99995 po samodzielnym `.37` → `.33`) wygrywa ten, którego pliki są na miejscu z rozmiarami,
+najpierw nowszy. `runtime_deploy.py` po zweryfikowanym wgraniu samodzielnego runtime'u nadpisuje manifest drugiej rodziny w
+PPSA99995 krótką notatką o wycofaniu (bez usuwania i zmiany nazw). Pin aplikacji niesie nazwę manifestu
+(`RUNTIME_PIN_MANIFEST`): budowa przypięta do `.36` pobiera, sprawdza i naprawia z `ps5steam-runtime.json`. `unpin --version`
+zmienia nazwę tylko nieopublikowanego `0.2.0-ps5steam.N` z N ≥ 37 i odmawia przy śladach wysyłki (`eboot.bin`, `pw.bin`
+in-title, pliki `pw-<wersja>/` w `deploy-state`, tag wydania w `origin`). Pin, artefakty i sumy §9 bez zmian poza nową linią
+`RUNTIME_PIN_MANIFEST` w `src/runtime_pin_data.h`.

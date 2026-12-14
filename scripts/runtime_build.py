@@ -1630,19 +1630,51 @@ def bump_cmd(args) -> int:
 
 
 def deployed_eboots(state: Path) -> set[str]:
-    """eboot.bin digests runtime_deploy.py recorded as on a console (deploy-state.json; none when it is missing)."""
+    """eboot.bin and pw.bin (in-title host) digests runtime_deploy.py recorded as on a console (deploy-state.json; none
+    when it is missing)."""
+    return {digest for name, digest in deployed_files(state).items() if name.endswith(("/eboot.bin", "/pw.bin"))}
+
+
+def deployed_files(state: Path) -> dict[str, str]:
+    """{console path: sha256} of every file runtime_deploy.py recorded (all consoles)."""
     try:
         targets = json.loads(Path(state).read_text()).get("targets", {})
     except FileNotFoundError:
+        return {}
+    return {name: digest for files in targets.values() for name, digest in files.items()}
+
+
+def remote_release_tags(version: str) -> set[str]:
+    """runtime-<version> when the repository's origin has that tag (a published GitHub release has one); best effort:
+    offline or without git it says so and returns nothing (deploy-state and the version floor still apply)."""
+    tag = f"runtime-{version}"
+    try:
+        r = subprocess.run(["git", "-C", str(ROOT), "ls-remote", "--tags", "origin", f"refs/tags/{tag}"],
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        r = None
+    if r is None or r.returncode:
+        say(f"warning: could not ask origin for tag {tag} (offline?); relying on deploy-state and the version floor")
         return set()
-    return {digest for files in targets.values() for name, digest in files.items() if name.endswith("/eboot.bin")}
+    return {tag} if r.stdout.strip() else set()
 
 
 def unpin_cmd(args) -> int:
     lock = Path(args.lock)
     doc, text, ensure_ascii = rr.load(lock)
+    current = doc["fork"]["runtime_version"]
+    files = deployed_files(Path(args.out) / "deploy-state.json")
+    host = None
+    try:   # the in-title package's host: its digest is what runtime_deploy.py --in-title records as pw.bin
+        host = json.loads((Path(args.out) / "package" / f"{current}-in-title" / "package.json").read_text()).get("eboot_sha256")
+    except (FileNotFoundError, ValueError):
+        pass
+    published = set()
+    if getattr(args, "version", None) and args.version != current:   # a rename: is the old name a published release?
+        published = remote_release_tags(current)
     new, summary = rr.unpin(doc, patch_dir=Path(args.patches), capabilities=rm.CAPABILITIES,
-                            deployed=deployed_eboots(Path(args.out) / "deploy-state.json"), version=getattr(args, "version", None))
+                            deployed=deployed_eboots(Path(args.out) / "deploy-state.json"), version=getattr(args, "version", None),
+                            deployed_paths=set(files), host_sha256=host, published=published)
     release_write(args, lock, text, new, ensure_ascii)
     renamed = f" (renamed from {summary['renamed_from']})" if summary.get("renamed_from") else ""
     say(f"{'would unpin' if args.dry_run else 'unpinned'} {summary['version']}{renamed} (was eboot.bin {summary['eboot_sha256']}, "
@@ -1874,6 +1906,7 @@ def pin_header(info: dict) -> str:
             f"#define RUNTIME_PIN_ZIP_SIZE {info['zip_size']}ull\n"
             f"#define RUNTIME_PIN_ZIP_SHA256 \"{info['zip_sha256']}\"\n"
             f"#define RUNTIME_PIN_MANIFEST_SHA256 \"{info['manifest_sha256']}\"\n"
+            f"#define RUNTIME_PIN_MANIFEST \"{info.get('manifest') or rm.manifest_name(info['version'])}\"\n"
             f"#define RUNTIME_PIN_GBE \"{info['gbe']}\"\n"
             f"#define RUNTIME_PIN_GBE_SHA256 \"{info['gbe_sha256']}\"\n"
             f"#define RUNTIME_PIN_ENTRIES {info['entries']}u\n"

@@ -20,7 +20,10 @@ renames it at its next start, docs/REBRAND.md).
 - Verification after every upload: remote size (SIZE/listing) and, by default,
   the SHA-256 of a re-download. Exec files get SITE CHMOD 755.
 - Manifests (ps5pcgl-runtime.json / ps5steam-runtime.json, template.json, gbe.json) are uploaded last.
-- Nothing on the console is deleted or renamed; only paths inside the zips are written.
+- Nothing on the console is deleted or renamed; only paths inside the zips are written, plus one exception: after a
+  standalone runtime (PPSA99995) is uploaded and its manifest verified, the other family's manifest left there by an
+  earlier deploy (ps5steam-runtime.json after .37, ps5pcgl-runtime.json after a rollback to .33) is overwritten with a
+  short retirement note the app does not accept as a manifest (retire_manifests; the app also picks the matching one).
 - ShadowMountPlus: PPSA99995 is registered through its HTTP API when it answers on
   the console's LAN address; otherwise the manual steps are printed.
 - --dry-run: no writes (with --host: read-only listing of what would be sent).
@@ -35,6 +38,7 @@ import argparse
 import ftplib
 import hashlib
 import http.client
+import io
 import json
 import os
 import platform
@@ -733,6 +737,57 @@ def set_exec(remote, item, entry, report, log):
             log(f"  {remote.chmod_name} nieobslugiwany: bity wykonywania naprawi aplikacja (runtime_check REPAIR_EXEC).")
 
 
+def retirement(manifest):
+    """The few bytes that replace a superseded runtime manifest: valid JSON, no "version"/"files" (runtime_check skips it)."""
+    return (json.dumps({"retired": manifest, "by": "scripts/runtime_deploy.py"}) + "\n").encode()
+
+
+def retire_manifests(remote, plans, options, verified, report, log):
+    """Standalone runtime only (PPSA99995 is shared by every standalone version): once every file and the new manifest are
+    on the console and the manifest's SHA-256 matches, the other family's manifest there - a leftover of an earlier
+    deploy, which would make the app check the new files against the old list - is overwritten with retirement() and
+    verified. In-title runtimes live in pw-<version>/ of their own: nothing to retire. Returns the paths retired."""
+    retired = []
+    for source, items, _ in plans:
+        if source["name"] != "runtime" or source.get("in_title"):
+            continue
+        own = runtime_manifest(source["version"])
+        item = next(i for i in items if i["member"] == f"homebrew/{TITLE}/{own}")
+        folder = posixpath.dirname(item["remote"])
+        for other in RUNTIME_MANIFESTS:
+            if other == own:
+                continue
+            path = f"{folder}/{other}"
+            remote.invalidate(folder)
+            entry = remote.listing(folder).get(other)
+            if entry is None or entry["type"] != "file":
+                continue
+            data = retirement(own)
+            if entry["size"] == len(data):
+                continue   # already retired
+            if options["dry_run"]:
+                log(f"  {other}: zostalby wycofany (nieaktualny manifest innej rodziny w {folder})")
+                report["retire"] = report.get("retire", 0) + 1
+                continue
+            with zipfile.ZipFile(source["zip"]) as archive:
+                local = local_digest(archive, item)
+            if remote.size(item["remote"]) != item["size"] or remote.digest(item["remote"]) != local:
+                raise DeployError(f"{item['remote']}: manifest nie zgadza sie po wysylce; {other} nie zostal wycofany.")
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w") as note:
+                note.writestr(other, data)
+            with zipfile.ZipFile(buffer) as note:
+                remote.upload(note, other, path, 0)
+            if remote.size(path) != len(data) or remote.digest(path) != hashlib.sha256(data).hexdigest():
+                raise DeployError(f"Weryfikacja wycofania {path} nie powiodla sie.")
+            remote.remember(path, "file", len(data))
+            verified.pop(path, None)
+            log(f"  {other}: wycofany (nieaktualny manifest innej rodziny; aplikacja go pomija)")
+            report["retired"] = report.get("retired", 0) + 1
+            retired.append(path)
+    return retired
+
+
 def deploy(host=None, port=FTP_PORT, parts=("runtime", "template"), *, dry_run=False, verify="sha", recheck=False,
            user="anonymous", password="", timeout=30, retries=3, smp=True, smp_port=SMP_PORT, runtime=RUNTIME,
            lock=PW_LOCK, state_path=STATE, factory=ftplib.FTP, opener=urllib.request.urlopen, log=print,
@@ -800,11 +855,12 @@ def deploy(host=None, port=FTP_PORT, parts=("runtime", "template"), *, dry_run=F
                         log(f"  {done}/{report['files']} plikow, wyslano {mb(report.get('bytes', 0))}")
                         if not dry_run:
                             save_state(state_path, state)
+        retire_manifests(remote, plans, options, verified, report, log)
     finally:
         if not dry_run:
             save_state(state_path, state)
         remote.close()
-    summary = ", ".join(f"{key} {report[key]}" for key in ("upload", "resume", "kept", "check", "reuploaded",
+    summary = ", ".join(f"{key} {report[key]}" for key in ("upload", "resume", "kept", "check", "reuploaded", "retire", "retired",
                                                            "rest_refused", "exec_ok", "exec_failed", "reconnects")
                         if report.get(key))
     log(f"{'Proba' if dry_run else 'Gotowe'}: {summary or 'brak zmian'}; wyslano {mb(report.get('bytes', 0))}.")

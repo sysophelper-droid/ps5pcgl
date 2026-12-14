@@ -1145,7 +1145,10 @@ class RuntimeProsperoTests(unittest.TestCase):
         self.assertEqual(self.h('check',d,4)['status'],0)
         doc.write_text(manifest(files,'0.2.0-ps5steam.33'))
         self.assertEqual(self.h('check',d,4)['status'],2)
-        self.assertEqual(self.h('check',d,0)['status'],0)
+        r=self.h('check',d,0);self.assertEqual((r['status'],r['version']),(2,'0.2.0-ps5steam.33'))   # not under its family's name
+        (d/'ps5steam-runtime.json').write_text(manifest(files,'0.2.0-ps5steam.33'))
+        self.assertEqual(self.h('check',d,0)['status'],0);self.assertEqual(self.h('check',d,4)['status'],2)
+        (d/'ps5steam-runtime.json').unlink()
         doc.write_text(manifest(files,'0.2.0-ps5steam.37'))          # the never published old name of .37: not the pin
         self.assertEqual(self.h('check',d,4)['status'],2)
         dll=d/'win/wine/lib/wine/x86_64-unix/ntdll.prx'
@@ -1166,13 +1169,47 @@ class RuntimeProsperoTests(unittest.TestCase):
         r=self.h('check',d,1);self.assertEqual((r['status'],r['version'],r['files']),(0,'0.2.0-ps5pcgl.37',6))
         self.assertEqual(r['caps']&(CAP_RETURN|CAP_EXIT),CAP_RETURN|CAP_EXIT)
         self.assertEqual(self.h('check',d,5)['status'],0)
-        (d/'ps5pcgl-runtime.json').write_text('{')                            # a bad new manifest is not passed over
-        self.assertEqual(self.h('check',d,0)['status'],2)
+        (d/'ps5pcgl-runtime.json').write_text('{')       # a bad (or retired, runtime_deploy.py) new manifest: the old one counts
+        r=self.h('check',d,0);self.assertEqual((r['status'],r['version']),(0,'0.2.0-ps5steam.36'))
+        self.assertEqual(self.h('check',d,4)['status'],2)                   # private: still not the pin
+        (d/'ps5steam-runtime.json').write_text('{')
+        self.assertEqual(self.h('check',d,0)['status'],2)                   # neither counts
+        (d/'ps5steam-runtime.json').write_text(manifest(files,'0.2.0-ps5steam.36',['return']))
         both=dict(files);both['ps5steam-runtime.json']=(b'x',False);both['ps5pcgl-runtime.json']=(b'y',False)
         (d/'ps5pcgl-runtime.json').write_text(manifest(both,'0.2.0-ps5pcgl.37'))   # listed manifests are skipped
         r=self.h('check',d,1);self.assertEqual((r['status'],r['bad']),(0,0))
         (d/'ps5steam-runtime.json').unlink();(d/'ps5pcgl-runtime.json').unlink()
         self.assertEqual(self.h('check',d,0)['status'],2)                   # RUNTIME_STATUS_MANIFEST: none
+
+    def test_standalone_round_trip_33_37_33_with_a_stale_manifest(self):
+        """Codex review 2026-12-14: PPSA99995 gets .33, then a standalone .37 (ps5pcgl-runtime.json beside the old manifest),
+        then .33 again - an old deploy leaves the .37 manifest behind (runtime_deploy.py now retires it). runtime_check must
+        check the files against the manifest of the runtime that is there: never .33 files against the .37 list."""
+        d,a=self.runtime_dir(['return'],version='0.2.0-ps5steam.33')
+        b=dict(a);b['win/wine/lib/wine/x86_64-unix/ntdll.prx']=(os.urandom(71000),True);b['eboot.bin']=(os.urandom(5100),True)
+        def put(files,version,name,when):
+            for rel,(data,ex) in files.items():(d/rel).write_bytes(data);(d/rel).chmod(0o755 if ex else 0o644)
+            (d/name).write_text(manifest(files,version,['return','exit']));os.utime(d/name,(when,when))
+        r=self.h('check',d,1);self.assertEqual((r['status'],r['version']),(0,'0.2.0-ps5steam.33'))
+        put(b,'0.2.0-ps5pcgl.37','ps5pcgl-runtime.json',2000000000)           # .37 deployed, the .33 manifest stays
+        for flags in (0,1):
+            r=self.h('check',d,flags);self.assertEqual((r['status'],r['version'],r['bad']),(0,'0.2.0-ps5pcgl.37',0))
+        put(a,'0.2.0-ps5steam.33','ps5steam-runtime.json',2000000100)          # rolled back, the .37 manifest stale
+        for flags in (0,1):
+            r=self.h('check',d,flags);self.assertEqual((r['status'],r['version'],r['bad']),(0,'0.2.0-ps5steam.33',0))
+        os.utime(d/'ps5pcgl-runtime.json',(2000000200,2000000200))            # the stale one even newer: its files are not there
+        r=self.h('check',d,1);self.assertEqual((r['status'],r['version'],r['bad']),(0,'0.2.0-ps5steam.33',0))
+        os.utime(d/'ps5steam-runtime.json',(2000000200,2000000200))           # same second: the new name first, then the files
+        r=self.h('check',d,0);self.assertEqual((r['status'],r['version']),(0,'0.2.0-ps5steam.33'))
+        (d/'ps5pcgl-runtime.json').write_text('{"retired":"ps5steam-runtime.json"}\n')   # runtime_deploy.py's retirement
+        r=self.h('check',d,1);self.assertEqual((r['status'],r['version'],r['bad']),(0,'0.2.0-ps5steam.33',0))
+        put(b,'0.2.0-ps5pcgl.37','ps5pcgl-runtime.json',2000000300)           # .37 again: its manifest, its files
+        r=self.h('check',d,5);self.assertEqual((r['status'],r['version'],r['bad']),(0,'0.2.0-ps5pcgl.37',0))
+        for rel in ('win/wine/lib/wine/x86_64-unix/ntdll.prx','eboot.bin'):(d/rel).write_bytes(a[rel][0])   # .33 files, newer .37 list
+        r=self.h('check',d,0);self.assertEqual((r['status'],r['version']),(0,'0.2.0-ps5steam.33'))   # the one that fits
+        self.assertEqual(self.h('check',d,4)['status'],4)                    # private: only .37, its ntdll.prx has another size
+        (d/'eboot.bin').write_bytes(os.urandom(10))
+        r=self.h('check',d,0);self.assertEqual((r['status'],r['version']),(4,'0.2.0-ps5pcgl.37'))   # neither fits: the newer
 
     def test_runtime_check_levels_and_damage(self):
         d,files=self.runtime_dir(['return','exit','stick_keys','future-thing'])
