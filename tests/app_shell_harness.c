@@ -2020,6 +2020,77 @@ int main(int argc,char **argv)
         model.launch.cloud_failed=1;tick2(0,1);tick2(0,1);focus_item(APP_ITEM_LAUNCH_SKIP_CLOUD);a=press2(NAV_ACCEPT);assert(!a.intent_count&&a.notice==UI_NOTICE_BUSY);
         model.system.busy=0;model.system.restart_pending=UI_RESTART_APP;shell.update_seen=model.system.restart_seq;
         focus_item(APP_ITEM_LAUNCH_SKIP_CLOUD);a=press2(NAV_ACCEPT);assert(!a.intent_count&&n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_UPDATE_RESTART);
+    }else if(scenario==96){
+        /* 1.4.3 (docs/RUNTIME_FETCH.md "Postęp na każdym ekranie"): the runtime job's line (top bar, Play row, launch screen) at each
+         * stage and part, its end, the game whose Play started it, and the launch screen that follows the job. */
+        init2();model.launch_feature=UI_FEATURE_READY;model.runtime=UI_RUNTIME_MISSING;
+        UiSysUpdate *y=&model.system;y->feature=UI_FEATURE_READY;y->rt_state=UI_RTF_MISSING;y->rt_zip=511005984ull;
+        snprintf(y->rt_version,sizeof(y->rt_version),"0.2.0-ps5pcgl.37");y->up_state=UI_UPD_CURRENT;
+        char v[128],w[128];float f;
+        assert(app_shell_runtime_line(&model,0,v,sizeof(v),&f)==APP_RT_LINE_NONE&&!v[0]&&f<0);
+        press2(NAV_ACCEPT);press2(NAV_RIGHT);press2(NAV_ACCEPT);tick2(0,1);assert(n.view==NAV_GAME&&shell.game_appid==501);
+        focus_item(APP_ITEM_PLAY);press2(NAV_ACCEPT);assert(n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_RUNTIME);
+        press2(NAV_RIGHT);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].value==UI_SYS_CMD(UI_SYS_CMD_RUNTIME,0)&&shell.runtime_for==501);
+        /* stages: check / space (no bytes), the runtime's and the template's download (one span of both), install, verify, finish */
+        y->rt_state=UI_RTF_RUNNING;y->busy=1;y->job=UI_SYS_CMD_RUNTIME;y->can_cancel=1;y->rt_stage=2;
+        assert(app_shell_runtime_line(&model,0,v,sizeof(v),&f)==APP_RT_LINE_RUNNING&&!strcmp(v,"Runtime: przygotowanie…")&&f<0);
+        app_shell_runtime_line(&model,1,v,sizeof(v),NULL);assert(!strcmp(v,"Runtime…"));
+        y->rt_stage=3;y->rt_part=1;y->rt_done=204472320ull;y->rt_total=511005984ull;
+        app_shell_runtime_line(&model,0,v,sizeof(v),&f);assert(!strcmp(v,"Pobieranie runtime'u 40% · 195 MB / 487 MB")&&f>0.39f&&f<0.41f);
+        app_shell_runtime_line(&model,1,v,sizeof(v),NULL);assert(!strcmp(v,"Runtime 40% · 195 MB / 487 MB"));
+        app_shell_runtime_line(&model,2,v,sizeof(v),NULL);assert(!strcmp(v,"Runtime 40%"));
+        tick2(0,1);assert(!strcmp(app_shell_item_label(&shell,&model,(unsigned)has_item(APP_ITEM_PLAY),w,sizeof(w)),"Graj")&&!strcmp(w,"Runtime 40% · 195 MB / 487 MB"));
+        y->rt_part=2;y->rt_done=430000000ull;app_shell_runtime_line(&model,0,v,sizeof(v),NULL);assert(!strcmp(v,"Pobieranie szablonu Windows 84% · 410 MB / 487 MB"));
+        y->rt_done=600000000ull;app_shell_runtime_line(&model,0,v,sizeof(v),NULL);assert(!strcmp(v,"Pobieranie szablonu Windows 100% · 487 MB / 487 MB"));   /* never past the total */
+        y->rt_stage=4;y->rt_part=1;y->rt_done=300000000ull;y->rt_total=1235024685ull;app_shell_runtime_line(&model,0,v,sizeof(v),NULL);assert(!strcmp(v,"Instalowanie runtime'u 24%"));
+        y->rt_stage=5;y->rt_part=0;y->rt_done=600000000ull;app_shell_runtime_line(&model,0,v,sizeof(v),NULL);assert(!strcmp(v,"Sprawdzanie runtime'u 48%"));
+        y->rt_stage=1;app_shell_runtime_line(&model,0,v,sizeof(v),NULL);assert(!strcmp(v,"Runtime: sprawdzanie 48%"));   /* a repair's full check */
+        y->rt_stage=6;y->rt_done=y->rt_total=0;y->can_cancel=0;assert(app_shell_runtime_line(&model,0,v,sizeof(v),&f)==APP_RT_LINE_RUNNING&&!strcmp(v,"Instalowanie runtime'u…")&&f<0);
+        /* the end: ready for a while (the bridge clears system_rt_ended), only the game that asked says so on its Play row */
+        y->rt_state=UI_RTF_OK;y->busy=0;y->job=0;y->rt_stage=8;model.system_rt_ended=UI_RT_ENDED_READY;model.runtime=UI_RUNTIME_READY;
+        assert(app_shell_runtime_line(&model,0,v,sizeof(v),NULL)==APP_RT_LINE_READY&&!strcmp(v,"Runtime gotowy"));
+        tick2(0,1);app_shell_item_label(&shell,&model,(unsigned)has_item(APP_ITEM_PLAY),w,sizeof(w));assert(!strcmp(w,"Runtime gotowy"));
+        shell.game_appid=502;app_shell_item_label(&shell,&model,(unsigned)has_item(APP_ITEM_PLAY),w,sizeof(w));assert(!w[0]);shell.game_appid=501;
+        model.system_rt_ended=UI_RT_ENDED_FAILED;assert(app_shell_runtime_line(&model,0,v,sizeof(v),NULL)==APP_RT_LINE_FAILED&&!strcmp(v,"Pobieranie runtime'u nie powiodło się"));
+        model.system_rt_ended=0;assert(app_shell_runtime_line(&model,0,v,sizeof(v),NULL)==APP_RT_LINE_NONE);
+        y->restart_pending=UI_RESTART_RUNTIME;y->restart_seq=1;shell.update_seen=1;
+        assert(app_shell_runtime_line(&model,0,v,sizeof(v),NULL)==APP_RT_LINE_RESTART&&!strcmp(v,"Runtime: uruchom ponownie aplikację, by dokończyć"));
+        app_shell_runtime_line(&model,1,v,sizeof(v),NULL);assert(!strcmp(v,"Runtime: uruchom ponownie"));
+        y->restart_requested=1;assert(app_shell_runtime_line(&model,0,v,sizeof(v),NULL)==APP_RT_LINE_NONE);   /* restarting now */
+        y->restart_requested=0;y->restart_pending=0;
+        /* Play starts the game: the job no longer belongs to it */
+        focus_item(APP_ITEM_PLAY);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PLAY&&!shell.runtime_for);
+        /* the launch screen of a start that failed for the runtime: "Pobierz runtime", then the job's progress and "Przerwij" */
+        model.runtime=UI_RUNTIME_MISSING;y->rt_state=UI_RTF_MISSING;
+        model.launch.state=UI_LAUNCH_FAILED;model.launch.session=9;model.launch.appid=501;model.launch.error=UI_LAUNCH_E_RUNTIME_MISSING;tick2(0,1);tick2(0,1);
+        assert(n.view==NAV_LAUNCH&&app_shell_launch_runtime(&shell,&model)==APP_RT_LINE_NONE&&has_item(APP_ITEM_LAUNCH_RUNTIME)==0);
+        focus_item(APP_ITEM_LAUNCH_RUNTIME);press2(NAV_ACCEPT);press2(NAV_RIGHT);a=press2(NAV_ACCEPT);
+        assert(n.view==NAV_LAUNCH&&a.intent_count==1&&a.intents[0].value==UI_SYS_CMD(UI_SYS_CMD_RUNTIME,0)&&shell.runtime_for==501);
+        y->rt_state=UI_RTF_RUNNING;y->busy=1;y->can_cancel=1;y->rt_stage=3;y->rt_part=1;y->rt_done=204472320ull;y->rt_total=511005984ull;tick2(0,1);
+        assert(app_shell_launch_runtime(&shell,&model)==APP_RT_LINE_RUNNING&&shell.item_count==2&&shell.items[0].item==APP_ITEM_RT_CANCEL&&shell.items[0].enabled&&
+               shell.items[1].item==APP_ITEM_LAUNCH_CLOSE);
+        nav_focus(&n,0);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].value==UI_SYS_CMD(UI_SYS_CMD_CANCEL,0)&&n.view==NAV_LAUNCH);
+        /* ready without a restart (the template alone): "Uruchom grę" in its place (focus stays on the first row), the retry intent */
+        y->rt_state=UI_RTF_OK;y->busy=0;y->rt_stage=8;tick2(0,1);
+        assert(app_shell_launch_runtime(&shell,&model)==APP_RT_LINE_READY&&shell.items[0].item==APP_ITEM_LAUNCH_RETRY&&shell.items[0].enabled);
+        assert(!strcmp(app_shell_item_label(&shell,&model,0,w,sizeof(w)),"Uruchom grę"));
+        /* installed with a restart: "Uruchom ponownie teraz" asks the restart question */
+        y->restart_pending=UI_RESTART_RUNTIME;y->restart_seq=2;shell.update_seen=2;tick2(0,1);
+        assert(app_shell_launch_runtime(&shell,&model)==APP_RT_LINE_RESTART&&shell.items[0].item==APP_ITEM_UPD_RESTART&&shell.items[0].enabled);
+        nav_focus(&n,0);a=press2(NAV_ACCEPT);assert(!a.intent_count&&n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_UPDATE_RESTART);
+        press2(NAV_BACK);assert(n.view==NAV_LAUNCH);y->restart_pending=0;
+        /* failed: the reason, "Pobierz runtime" again; cancelled: the plain failure */
+        y->rt_state=UI_RTF_FAILED;y->rt_error_class=UI_SYSERR_NETWORK;tick2(0,1);
+        assert(app_shell_launch_runtime(&shell,&model)==APP_RT_LINE_FAILED&&shell.items[0].item==APP_ITEM_LAUNCH_RUNTIME&&shell.items[0].enabled);
+        y->rt_state=UI_RTF_CANCELLED;tick2(0,1);assert(app_shell_launch_runtime(&shell,&model)==APP_RT_LINE_NONE&&has_item(APP_ITEM_LAUNCH_RUNTIME)==0);
+        /* ready, then "Uruchom grę": the retry, the job no longer this screen's */
+        y->rt_state=UI_RTF_OK;tick2(0,1);nav_focus(&n,0);a=press2(NAV_ACCEPT);
+        assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_LAUNCH_RETRY&&a.intents[0].appid==501&&!shell.runtime_for);
+        /* another game's failure while a job runs (started from Ustawienia): it waits for that job too; another error: nothing */
+        y->rt_state=UI_RTF_RUNNING;y->busy=1;model.launch.appid=502;tick2(0,1);assert(app_shell_launch_runtime(&shell,&model)==APP_RT_LINE_RUNNING);
+        model.launch.error=UI_LAUNCH_E_LICENSE;assert(app_shell_launch_runtime(&shell,&model)==APP_RT_LINE_NONE);
+        y->feature=UI_FEATURE_MISSING;model.launch.error=UI_LAUNCH_E_RUNTIME_MISSING;assert(app_shell_launch_runtime(&shell,&model)==APP_RT_LINE_NONE);
+        assert(app_shell_runtime_line(&model,0,v,sizeof(v),NULL)==APP_RT_LINE_NONE&&!v[0]);
     }else if(scenario==94){
         init2();model.updates_feature=UI_FEATURE_READY;model.updates.ready=1u<<PROVIDER_GOG;
         model.updates.count=1;model.updates.games[0].appid=GAME_ID(PROVIDER_GOG,5);

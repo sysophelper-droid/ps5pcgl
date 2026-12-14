@@ -564,12 +564,28 @@ static void full_state(void)
 static void open_group(unsigned group) { nav_open(&nav, NAV_SETTINGS); nav_focus(&nav, group); shell.settings_group = group; nav_open(&nav, NAV_SETTINGS_GROUP); }
 static const char *const help_names[APP_HELP_COUNT] = {"help-controls", "help-accounts", "help-install", "help-local", "help-offline", "help-profiles",
                                                        "help-perf", "help-runtime", "help-move", "help-cloud", "help-reset", "help-trouble"};
-#define VIEW_STEPS 178   /* the Polish views; VIEW_TOTAL below adds the English pass */
+/* 1.4.3 (docs/RUNTIME_FETCH.md "Postęp na każdym ekranie"): the runtime job of the clean-console trial - 487 MB of runtime and
+ * Windows template - at a stage (RUNTIME_FETCH_STAGE_*), part 1 runtime / 2 template, done of total bytes. */
+static void runtime_job(int stage, int part, uint64_t done, uint64_t total)
+{
+    UiSysUpdate *y = &model.system;
+    y->rt_state = UI_RTF_RUNNING; y->busy = 1; y->job = UI_SYS_CMD_RUNTIME; y->can_cancel = stage < 6; y->rt_stage = (uint8_t)stage;
+    y->rt_part = (uint8_t)part; y->rt_done = done; y->rt_total = total; y->rt_zip = 511005984ull;
+}
+static void runtime_launch(void)   /* the start of the installed game 1006 failed: no runtime */
+{
+    UiLaunch *l = &model.launch;
+    l->appid = 1006; l->session = 11; snprintf(l->name, sizeof(l->name), "%s", names[6]);
+    l->state = UI_LAUNCH_FAILED; l->steps[0] = UI_STEP_FAILED; l->error = UI_LAUNCH_E_RUNTIME_MISSING; l->stage = UI_LAUNCH_STAGE_RUNTIME;
+    model.launch_feature = UI_FEATURE_READY; model.runtime = UI_RUNTIME_MISSING; shell.runtime_for = 1006;
+    nav_open(&nav, NAV_LAUNCH);
+}
+#define VIEW_STEPS 193   /* the Polish views; VIEW_TOTAL below adds the English pass */
 /* docs/I18N.md: the English pass - these steps again with the app language English, named "<view>-en" (goldens of the English
  * texts: start, library, details and Opis, search keyboard, downloads, Ustawienia, Konta, Steam/Epic/GOG sign-in, game profile,
  * Sterowanie, launch with errors, questions, Pomoc, Cloud). Step numbers = positions in VIEWS of tests/test_ui_screens.py. */
 static const int en_steps[] = {0, 1, 2, 82, 6, 7, 105, 8, 9, 10, 11, 12, 41, 13, 14, 15, 16, 17, 24, 25, 26, 28, 29, 31, 32, 36, 61, 45,
-                               90, 91, 77, 70, 71, 112, 113, 120, 121, 108, 54, 161, 23, 80, 172};
+                               90, 91, 77, 70, 71, 112, 113, 120, 121, 108, 54, 161, 23, 80, 172, 178, 179, 187, 191};
 #define EN_TOTAL ((int)(sizeof(en_steps) / sizeof(en_steps[0])))
 #define VIEW_TOTAL (VIEW_STEPS + EN_TOTAL)
 static uint64_t transition_mid;   /* views(): a transition step's golden frame, ms after its start (0: settled view) */
@@ -1201,6 +1217,31 @@ static int views(const char *dir)
         /* 1.4.3 review: ui-perf.bin unreadable - "Zapisy w chmurze" paused (row value and help) */
         else if (step == 177) { name = "settings-games-paused"; full_state(); model.prefs.cloud_off = 1; model.prefs.cloud_unknown = 1;
                                 open_group(APP_GROUP_GAMES); focus_item = APP_ITEM_SET_CLOUD; }
+        /* 1.4.3: the runtime job in the top bar of every screen (full console state; with and without a game download), the Play
+         * row, the launch screen of a game that waits for it, the exit question */
+        else if (step >= 178 && step <= 192) {
+            static const char *const rt_names[15] = {"topbar-runtime-library", "topbar-runtime-start", "topbar-runtime-details", "topbar-runtime-settings",
+                "topbar-runtime-downloads", "topbar-runtime-check", "topbar-runtime-ready", "topbar-runtime-restart", "topbar-runtime-failed",
+                "launch-runtime-running", "launch-runtime-ready", "launch-runtime-restart", "launch-runtime-failed", "exit-runtime", "exit-runtime-install"};
+            name = rt_names[step - 178]; full_state(); model.launch_feature = UI_FEATURE_READY;
+            const uint64_t total = 511005984ull;
+            if (step == 178) { runtime_job(3, 1, 204472320ull, total); nav_open(&nav, NAV_LICENSES); nav_grid(&nav, 60, 6); nav_focus(&nav, 7); }
+            else if (step == 179) { runtime_job(3, 2, 430000000ull, total); model.download_count = 0; nav.selected = 1; }
+            else if (step == 180) { runtime_job(5, 0, 600000000ull, 1235024685ull); shell.game_appid = 1006; nav_open(&nav, NAV_LICENSES); nav_open(&nav, NAV_GAME); }
+            else if (step == 181) { runtime_job(4, 1, 300000000ull, 1235024685ull); model.download_count = 0; open_group(APP_GROUP_LIBRARY); }
+            else if (step == 182) { runtime_job(6, 0, 0, 0); nav_open(&nav, NAV_DOWNLOADS); nav_list(&nav, 3); nav_focus(&nav, 1); }
+            else if (step == 183) { runtime_job(1, 0, 0, 0); model.download_count = 0; shell.game_appid = 1006; nav_open(&nav, NAV_LICENSES); nav_open(&nav, NAV_GAME); }
+            else if (step == 184) { model.system_rt_ended = UI_RT_ENDED_READY; shell.runtime_for = 1006; shell.game_appid = 1006; nav_open(&nav, NAV_LICENSES); nav_open(&nav, NAV_GAME); }
+            else if (step == 185) { model.system.restart_pending = UI_RESTART_RUNTIME; model.system.restart_seq = 1; shell.update_seen = 1; nav_open(&nav, NAV_LICENSES);
+                                    nav_grid(&nav, 60, 6); nav_focus(&nav, 7); }
+            else if (step == 186) { model.system.rt_state = UI_RTF_FAILED; model.system.rt_error_class = UI_SYSERR_NETWORK; model.system_rt_ended = UI_RT_ENDED_FAILED;
+                                    model.download_count = 0; nav.selected = 1; }
+            else if (step == 187) { runtime_job(3, 1, 204472320ull, total); runtime_launch(); }
+            else if (step == 188) { runtime_launch(); }
+            else if (step == 189) { model.system.restart_pending = UI_RESTART_RUNTIME; model.system.restart_seq = 1; shell.update_seen = 1; runtime_launch(); }
+            else if (step == 190) { model.system.rt_state = UI_RTF_FAILED; model.system.rt_error_class = UI_SYSERR_NETWORK; runtime_launch(); }
+            else { runtime_job(step == 191 ? 3 : 6, 1, step == 191 ? 204472320ull : 0, step == 191 ? total : 0); nav_open(&nav, NAV_EXIT); nav_focus(&nav, 1); }
+        }
         if (view_lang) { snprintf(en_name, sizeof(en_name), "%s-en", name); name = en_name; }
         /* list views need their items: one app_shell pass builds them */
         if (nav.view == NAV_GAME || nav.view == NAV_CONTEXT || nav.view == NAV_SETTINGS || nav.view == NAV_SETTINGS_GROUP || nav.view == NAV_CLOUD ||

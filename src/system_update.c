@@ -144,7 +144,11 @@ static void rt_stage(void *ctx,int stage)
 {
     (void)ctx;
     if(stage==RUNTIME_FETCH_STAGE_COMMIT)commit_point();
-    pthread_mutex_lock(&lock);state.rt_stage=(uint8_t)stage;state.rt_done=state.rt_total=0;pthread_mutex_unlock(&lock);
+    pthread_mutex_lock(&lock);state.rt_stage=(uint8_t)stage;state.rt_part=0;state.rt_done=state.rt_total=0;pthread_mutex_unlock(&lock);
+}
+static void rt_part(void *ctx,int part)
+{
+    (void)ctx;pthread_mutex_lock(&lock);state.rt_part=(uint8_t)part;pthread_mutex_unlock(&lock);
 }
 static void rt_progress(void *ctx,uint64_t done,uint64_t total)
 {
@@ -152,7 +156,7 @@ static void rt_progress(void *ctx,uint64_t done,uint64_t total)
 }
 static void runtime_job(unsigned flags)
 {
-    RuntimeFetchJob j={.flags=flags,.cancel=&cancel_flag,.progress=rt_progress,.stage=rt_stage,.ctx=NULL};
+    RuntimeFetchJob j={.flags=flags,.cancel=&cancel_flag,.progress=rt_progress,.stage=rt_stage,.ctx=NULL,.part=rt_part};
     RuntimeFetchReport r;memset(&r,0,sizeof(r));
     int rc=runtime_fetch_run(&j,&r);
     pthread_mutex_lock(&lock);
@@ -165,7 +169,7 @@ static void runtime_job(unsigned flags)
         state.rt_state=UI_RTF_FAILED;state.rt_error=(int16_t)rc;state.rt_error_class=(uint8_t)system_update_error_class(0,rc,0,r.http_status);
         if(committing)restart_locked(UI_RESTART_RUNTIME);
     }
-    state.rt_stage=(uint8_t)r.stage;state.rt_done=state.rt_total=0;needed_locked();
+    state.rt_stage=(uint8_t)r.stage;state.rt_part=0;state.rt_done=state.rt_total=0;needed_locked();
     pthread_mutex_unlock(&lock);
 }
 static void prev_read(void)
@@ -291,7 +295,7 @@ static int start(uint32_t value,int command)
     case UI_SYS_CMD_STARTUP:state.rt_state=UI_RTF_CHECKING;state.up_state=UI_UPD_CHECKING;break;
     case UI_SYS_CMD_CHECK:state.up_state=UI_UPD_CHECKING;break;
     case UI_SYS_CMD_RUNTIME_STATUS:state.rt_state=UI_RTF_CHECKING;break;
-    case UI_SYS_CMD_RUNTIME:case UI_SYS_CMD_REPAIR:state.rt_state=UI_RTF_RUNNING;state.rt_stage=RUNTIME_FETCH_STAGE_CHECK;state.rt_done=state.rt_total=0;
+    case UI_SYS_CMD_RUNTIME:case UI_SYS_CMD_REPAIR:state.rt_state=UI_RTF_RUNNING;state.rt_stage=RUNTIME_FETCH_STAGE_CHECK;state.rt_part=0;state.rt_done=state.rt_total=0;
         state.rt_error=0;state.rt_error_class=0;break;
     case UI_SYS_CMD_INSTALL:state.up_state=UI_UPD_INSTALLING;state.up_stage=APP_UPDATE_STAGE_DOWNLOAD;state.up_done=state.up_total=0;break;
     case UI_SYS_CMD_ROLLBACK:state.up_state=UI_UPD_ROLLING_BACK;state.up_stage=APP_UPDATE_STAGE_ROLLBACK;state.up_done=state.up_total=0;break;

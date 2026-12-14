@@ -758,6 +758,7 @@ class RuntimeFetchTests(unittest.TestCase):
         s = self.release_server()
         r = self.fetch(s)
         self.assertEqual((r['rc'], r['parts'], r['stages']), (0, 3, [1, 2, 3, 4, 5, 6, 7, 8]), r)
+        self.assertEqual(r['part_log'], [1, 2, 1, 2])   # 1.4.3: runtime then template, while downloading and while extracting
         self.assertEqual(r['template_url'], TEMPLATE_ASSET)
         self.assertEqual(r['progress_last'][1], info['unpacked'] + info['template_unpacked'])   # one span for both parts
         tmpl = self.runtime / TEMPLATE
@@ -794,6 +795,7 @@ class RuntimeFetchTests(unittest.TestCase):
         s = self.release_server(); r = self.fetch(s)
         self.assertEqual((r['rc'], r['parts'], r['before']['runtime_state'], r['before']['template_state']), (0, 2, OK, MISSING), r)
         self.assertEqual(r['extracted'], info['template_entries'])
+        self.assertEqual(r['part_log'], [2, 2])         # 1.4.3: the top bar says "Windows template" from the start
         tr, rr_ = self.template_requests(s)
         self.assertEqual(rr_, []); self.assertEqual([x[0] for x in tr], [TEMPLATE_ASSET, TEMPLATE_CDN])
         self.assertEqual(r['progress_last'][1], info['template_unpacked'])

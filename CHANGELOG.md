@@ -19,6 +19,7 @@
 - Default for cloud saves: Settings → Game defaults → "Cloud saves" (On / Off) for Steam Cloud, Epic saves and GOG Cloud; the game profile's "Cloud sync" now offers Default / On / Off. With sync off, saves are neither downloaded before a game nor uploaded after the session.
 - Settings → Game defaults → "Keys after Create + Triangle": the keys after switching from the Xbox pad for games whose profile keeps "From profile".
 - Help tile on the Start screen; Help is a list of topics (controls, accounts, installing and updates, local games, offline installers, game profile, overlay and frame limit, runtime, moving games, cloud saves, Reset Windows, troubleshooting).
+- The runtime and Windows template download shows in the top bar of every screen (phase, percent, size), next to game downloads, then "Runtime ready" or "restart the app"; a game's failed-launch screen follows it ("Start the game" when done), and exiting during it says the download resumes next time.
 
 ## 1.4.2 (2026-12-13)
 

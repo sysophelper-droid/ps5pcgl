@@ -219,3 +219,33 @@ Przyczyna: uruchomienie gry kopiuje prefiks z `APP_PATH_TEMPLATE` = `<runtime>/r
 | Rozmiar w UI | Ustawienia > Runtime i pytanie przy „Graj” pokazują to, co faktycznie trzeba pobrać (`runtime_fetch_needed`) |
 | Gra bez szablonu | błąd „Pliki środowiska gier są niekompletne lub uszkodzone” z pozycją „Pobierz runtime”; zadanie pobiera szablon, po nim „Spróbuj ponownie” uruchamia grę |
 
+
+## 12. Postęp na każdym ekranie (1.4.3)
+
+Próba na czystej konsoli (1.4.3 test): pobieranie runtime'u i szablonu (≈487 MB) było widać tylko w Ustawienia > Runtime, a
+pobieranie gier — u góry każdego ekranu. Nowy użytkownik, który nie zajrzy do Ustawień, uzna, że aplikacja stoi, i może ją
+zamknąć albo odinstalować w trakcie. Od 1.4.3 zadanie runtime'u jest na górnym pasku każdego ekranu, obok pobierania gier.
+
+| Miejsce | Zachowanie |
+| --- | --- |
+| Górny pasek (`top_bar`, `src/ui_screens.c`) | pierścień z postępem i wiersz `app_shell_runtime_line`: „Pobieranie runtime'u 40% · 195 MB / 487 MB”, „Pobieranie szablonu Windows …”, „Instalowanie runtime'u 24%”, „Sprawdzanie runtime'u 48%”, „Runtime: sprawdzanie 48%” (pełna kontrola naprawy), „Instalowanie runtime'u…” (podmiana), „Runtime: przygotowanie…”; po lewej od pobierania gier, przy braku miejsca krótsza forma („Runtime 40% · 195 MB / 487 MB”, potem „Runtime 40%”) |
+| Koniec zadania | „Runtime gotowy” (zielony) albo „Pobieranie runtime'u nie powiodło się” przez `UI_RT_ENDED_MS` (10 s, `UiModel.system_rt_ended` z mostka); potrzebny restart: „Runtime: uruchom ponownie aplikację, by dokończyć” aż do restartu |
+| Część zadania | `RuntimeFetchJob.part` (nowe wywołanie zwrotne) podaje, czy bajty etapów DOWNLOAD/EXTRACT należą do runtime'u (1), czy do szablonu (2); `UiSysUpdate.rt_part` |
+| Wiersz „Graj” (szczegóły gry) | wartość: postęp zadania (każda gra na nie czeka) albo potrzebny restart; „Runtime gotowy” tylko dla gry, której „Graj” zadanie uruchomiło (`AppShell.runtime_for`) |
+| Ekran uruchamiania po błędzie runtime'u | w trakcie: nagłówek „Gra czeka na runtime”, wiersz postępu z paskiem, „Przerwij pobieranie”; po nim: „Uruchom grę” (ponowna próba) albo „Uruchom ponownie teraz” (pytanie o restart); po błędzie: powód i „Pobierz runtime”; po anulowaniu: zwykły błąd |
+| Pytanie „Zakończyć aplikację?” | w trakcie zadania dodatkowa linia: przed podmianą „Pobieranie runtime'u zostanie przerwane. Pobrane dane zostają…” (zamknięcie anuluje zadanie, `.download-*.zip.part` zostaje i następne pobranie wznawia je nagłówkiem `Range`; po pobraniu cały zip zostaje i jest sprawdzany ponownie); w podmianie: „aplikacja zamknie się po zakończeniu instalacji” (`system_update_stop` czeka). Wyjścia nie blokuje |
+| Pytanie „Pobrać runtime?” | „Postęp: na górnym pasku.” zamiast „Postęp: Ustawienia > Runtime.” |
+
+Teksty tylko z katalogu (`runtime.fetch.bar.*`, `runtime.fetch.launch.*`, `runtime.fetch.exit.*`, `runtime.fetch.item.play`);
+wątek roboczy podaje tylko etap, część i bajty. Przycisk PS (zawieszenie aplikacji) jest poza kontrolą aplikacji — zadanie
+działa dalej w tle tak jak pobieranie gier.
+
+Testy hosta: `tests.test_app_shell` (scenariusz 96: wiersz na każdym etapie i części, krótkie formy, koniec, wiersz Graj,
+ekran uruchamiania), `tests.test_ui_bridge` (`system_rt_ended` przez 10 s), `tests.test_system_update` (`rt_part`),
+`tests.test_runtime_fetch` (kolejność części: runtime, szablon), `tests.test_ui_screens` (widoki `topbar-runtime-*`,
+`launch-runtime-*`, `exit-runtime*` z pełnym stanem konsoli: Steam, Epic i GOG, z pobieraniem gry i bez).
+
+Próby na PS5: (1) czysta konsola, „Graj” → „Pobierz” → postęp na górnym pasku na Start, w Bibliotece, w szczegółach, w
+grupie Ustawień i w Pobieraniu, równolegle z pobieraniem gry; (2) ekran nieudanego uruchomienia → „Pobierz runtime” → postęp
+na nim, potem „Uruchom grę” albo „Uruchom ponownie teraz”; (3) „Zakończ” w trakcie pobierania, ponowne uruchomienie i
+„Pobierz runtime” — pobieranie rusza od miejsca przerwania (log: brak ponownego pobrania pobranej części).

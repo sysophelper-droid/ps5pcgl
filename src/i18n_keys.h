@@ -1285,18 +1285,43 @@ enum {
     I18N_PERF_SIZE_LARGE,   /* perf.size.large */
     I18N_PERF_SIZE_SMALL,   /* perf.size.small */
     I18N_PERF_VALUE_ON,   /* perf.value.on */
+    I18N_RUNTIME_FETCH_BAR_CHECK,   /* runtime.fetch.bar.check */
+    I18N_RUNTIME_FETCH_BAR_DOWNLOAD,   /* runtime.fetch.bar.download */
+    I18N_RUNTIME_FETCH_BAR_FAILED,   /* runtime.fetch.bar.failed */
+    I18N_RUNTIME_FETCH_BAR_FINISH,   /* runtime.fetch.bar.finish */
+    I18N_RUNTIME_FETCH_BAR_INSTALL,   /* runtime.fetch.bar.install */
+    I18N_RUNTIME_FETCH_BAR_PREPARE,   /* runtime.fetch.bar.prepare */
+    I18N_RUNTIME_FETCH_BAR_READY,   /* runtime.fetch.bar.ready */
+    I18N_RUNTIME_FETCH_BAR_RESTART,   /* runtime.fetch.bar.restart */
+    I18N_RUNTIME_FETCH_BAR_SHORT,   /* runtime.fetch.bar.short */
+    I18N_RUNTIME_FETCH_BAR_SHORT_BUSY,   /* runtime.fetch.bar.short_busy */
+    I18N_RUNTIME_FETCH_BAR_SHORT_BYTES,   /* runtime.fetch.bar.short_bytes */
+    I18N_RUNTIME_FETCH_BAR_SHORT_FAILED,   /* runtime.fetch.bar.short_failed */
+    I18N_RUNTIME_FETCH_BAR_SHORT_READY,   /* runtime.fetch.bar.short_ready */
+    I18N_RUNTIME_FETCH_BAR_SHORT_RESTART,   /* runtime.fetch.bar.short_restart */
+    I18N_RUNTIME_FETCH_BAR_TEMPLATE,   /* runtime.fetch.bar.template */
+    I18N_RUNTIME_FETCH_BAR_VERIFY,   /* runtime.fetch.bar.verify */
     I18N_RUNTIME_FETCH_CONFIRM_BODY,   /* runtime.fetch.confirm.body */
     I18N_RUNTIME_FETCH_CONFIRM_BUTTON,   /* runtime.fetch.confirm.button */
     I18N_RUNTIME_FETCH_CONFIRM_REPAIR_BODY,   /* runtime.fetch.confirm.repair_body */
     I18N_RUNTIME_FETCH_CONFIRM_REPAIR_BUTTON,   /* runtime.fetch.confirm.repair_button */
     I18N_RUNTIME_FETCH_CONFIRM_REPAIR_TITLE,   /* runtime.fetch.confirm.repair_title */
     I18N_RUNTIME_FETCH_CONFIRM_TITLE,   /* runtime.fetch.confirm.title */
+    I18N_RUNTIME_FETCH_EXIT_FINISH,   /* runtime.fetch.exit.finish */
+    I18N_RUNTIME_FETCH_EXIT_RESUME,   /* runtime.fetch.exit.resume */
     I18N_RUNTIME_FETCH_EXTRA_OTHER,   /* runtime.fetch.extra.other */
     I18N_RUNTIME_FETCH_EXTRA_REPAIR,   /* runtime.fetch.extra.repair */
     I18N_RUNTIME_FETCH_HELP,   /* runtime.fetch.help */
     I18N_RUNTIME_FETCH_ITEM_CANCEL,   /* runtime.fetch.item.cancel */
     I18N_RUNTIME_FETCH_ITEM_DOWNLOAD,   /* runtime.fetch.item.download */
+    I18N_RUNTIME_FETCH_ITEM_PLAY,   /* runtime.fetch.item.play */
     I18N_RUNTIME_FETCH_ITEM_REPAIR,   /* runtime.fetch.item.repair */
+    I18N_RUNTIME_FETCH_LAUNCH_FAILED,   /* runtime.fetch.launch.failed */
+    I18N_RUNTIME_FETCH_LAUNCH_READY_TITLE,   /* runtime.fetch.launch.ready_title */
+    I18N_RUNTIME_FETCH_LAUNCH_RESTART,   /* runtime.fetch.launch.restart */
+    I18N_RUNTIME_FETCH_LAUNCH_RESTART_TITLE,   /* runtime.fetch.launch.restart_title */
+    I18N_RUNTIME_FETCH_LAUNCH_RUNNING,   /* runtime.fetch.launch.running */
+    I18N_RUNTIME_FETCH_LAUNCH_TITLE,   /* runtime.fetch.launch.title */
     I18N_RUNTIME_FETCH_NOTICE_FAILED,   /* runtime.fetch.notice.failed */
     I18N_RUNTIME_FETCH_NOTICE_INSTALLED,   /* runtime.fetch.notice.installed */
     I18N_RUNTIME_FETCH_NOTICE_READY,   /* runtime.fetch.notice.ready */

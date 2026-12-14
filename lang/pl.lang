@@ -1729,7 +1729,7 @@ runtime.fetch.extra.other = Na konsoli jest inna kompilacja tej wersji. Napraw z
 runtime.fetch.extra.repair = Napraw sprawdza sumę każdego pliku (kilka minut) i pobiera runtime ponownie tylko wtedy, gdy coś się nie zgadza.
 # Pytanie przy starcie gry bez runtime'u; {version}, {size}, {unpacked} jak wyżej
 runtime.fetch.confirm.title = Pobrać runtime?
-runtime.fetch.confirm.body = Do uruchamiania gier potrzebny jest runtime {version}: {size} do pobrania, {unpacked} na dysku konsoli. Postęp: Ustawienia > Runtime.
+runtime.fetch.confirm.body = Do uruchamiania gier potrzebny jest runtime {version}: {size} do pobrania, {unpacked} na dysku konsoli. Postęp: na górnym pasku.
 runtime.fetch.confirm.button = Pobierz
 # To samo pytanie przed „Napraw (pełne sprawdzenie)”
 runtime.fetch.confirm.repair_title = Naprawić runtime?
@@ -1740,6 +1740,53 @@ runtime.fetch.notice.installed = Runtime zainstalowany — uruchom aplikację po
 runtime.fetch.notice.failed = Pobieranie runtime'u nie powiodło się — szczegóły w Ustawieniach > Runtime
 # 1.4.2: zadanie skończone bez potrzeby ponownego uruchomienia (doinstalowany sam szablon prefiksu)
 runtime.fetch.notice.ready = Runtime gotowy — możesz uruchomić grę
+# 1.4.3: postęp zadania runtime'u na górnym pasku każdego ekranu, w wierszu Graj i na ekranie uruchamiania gry (app_shell_runtime_line).
+# {percent} = 0–100, {done} / {total} = pobrane / całość (np. 195 MB / 487 MB)
+@max = 127
+runtime.fetch.bar.check = Runtime: sprawdzanie {percent}%
+@max = 127
+runtime.fetch.bar.prepare = Runtime: przygotowanie…
+@max = 127
+runtime.fetch.bar.download = Pobieranie runtime'u {percent}% · {done} / {total}
+@max = 127
+runtime.fetch.bar.template = Pobieranie szablonu Windows {percent}% · {done} / {total}
+@max = 127
+runtime.fetch.bar.verify = Sprawdzanie runtime'u {percent}%
+@max = 127
+runtime.fetch.bar.install = Instalowanie runtime'u {percent}%
+@max = 127
+runtime.fetch.bar.finish = Instalowanie runtime'u…
+@max = 127
+runtime.fetch.bar.ready = Runtime gotowy
+@max = 127
+runtime.fetch.bar.restart = Runtime: uruchom ponownie aplikację, by dokończyć
+@max = 127
+runtime.fetch.bar.failed = Pobieranie runtime'u nie powiodło się
+# Wersje krótkie (mało miejsca: obok pobierania gry, wartość wiersza Graj)
+@max = 63
+runtime.fetch.bar.short = Runtime {percent}%
+@max = 63
+runtime.fetch.bar.short_bytes = Runtime {percent}% · {done} / {total}
+@max = 63
+runtime.fetch.bar.short_busy = Runtime…
+@max = 63
+runtime.fetch.bar.short_ready = Runtime gotowy
+@max = 63
+runtime.fetch.bar.short_restart = Runtime: uruchom ponownie
+@max = 63
+runtime.fetch.bar.short_failed = Runtime: błąd
+# Ekran uruchamiania gry, której brakowało runtime'u: nagłówek i opis w trakcie pobierania, po nim, przy błędzie ({reason} = app.update.error.*)
+runtime.fetch.launch.title = Gra czeka na runtime
+runtime.fetch.launch.running = Po pobraniu uruchomisz grę stąd. W tym czasie możesz korzystać z aplikacji.
+runtime.fetch.launch.ready_title = Runtime gotowy
+runtime.fetch.launch.restart_title = Potrzebne ponowne uruchomienie
+runtime.fetch.launch.restart = Runtime zainstalowany. Uruchom ponownie aplikację, a potem grę.
+runtime.fetch.launch.failed = Pobieranie runtime'u nie powiodło się: {reason}. Pobierz go ponownie.
+# Przycisk ekranu uruchamiania, gdy runtime jest już gotowy
+runtime.fetch.item.play = Uruchom grę
+# Pytanie „Zakończyć aplikację?” w trakcie zadania runtime'u: przed instalacją (przerwane, wznowi się) i w jej trakcie (zamknięcie poczeka)
+runtime.fetch.exit.resume = Pobieranie runtime'u zostanie przerwane. Pobrane dane zostają: przy następnym pobraniu ruszy od miejsca, w którym skończyło.
+runtime.fetch.exit.finish = Runtime jest właśnie instalowany — aplikacja zamknie się po zakończeniu instalacji.
 
 # ---------- bridge: teksty, które mostek (ui_bridge*.c) wkłada do modelu ----------
 # Usługa Cloud gry (etykiety, powiadomienia)

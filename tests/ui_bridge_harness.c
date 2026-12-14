@@ -2175,14 +2175,20 @@ static int system_jobs(void)
     m = frame_sync(b, 0, 12, 0, 0);
     sys_fake.busy = 0; sys_fake.rt_state = UI_RTF_OK; sys_fake.restart_pending = UI_RESTART_RUNTIME; m = frame_sync(b, 0, 12, 0, 0);
     CHECK(m->notice == UI_NOTICE_RUNTIME_INSTALLED, 5014);
+    CHECK(m->system_rt_ended == UI_RT_ENDED_NONE, 50145);   /* 1.4.3: the restart it needs is the top bar's line (restart_pending) */
     sys_fake.restart_pending = 0;
     /* 1.4.2: only the template was added (no restart pending): "Runtime ready", games may start at once. */
     CHECK(ui_bridge_intent(b, &rt, clock_ms) == 0, 50140);
     sys_fake.busy = 0; sys_fake.rt_state = UI_RTF_OK; m = frame_sync(b, 0, 12, 0, 0);
     CHECK(m->notice == UI_NOTICE_RUNTIME_READY, 50141);
+    /* 1.4.3: the top bar says "Runtime gotowy" for UI_RT_ENDED_MS, then nothing */
+    CHECK(m->system_rt_ended == UI_RT_ENDED_READY, 50142);
+    clock_ms += UI_RT_ENDED_MS - 100; m = frame_sync(b, 0, 12, 0, 0); CHECK(m->system_rt_ended == UI_RT_ENDED_READY, 50143);
+    clock_ms += 200; m = frame_sync(b, 0, 12, 0, 0); CHECK(m->system_rt_ended == UI_RT_ENDED_NONE, 50144);
     CHECK(ui_bridge_intent(b, &rt, clock_ms) == 0, 5015);
     sys_fake.busy = 0; sys_fake.rt_state = UI_RTF_FAILED; m = frame_sync(b, 0, 12, 0, 0);
     CHECK(m->notice == UI_NOTICE_RUNTIME_FAILED, 5016);
+    CHECK(m->system_rt_ended == UI_RT_ENDED_FAILED, 50160);
     /* "Kanał testowy" is saved with the other preferences (ui-prefs.bin v7) and later checks use channel 1. */
     UiIntent test = {UI_INTENT_PREF_UPDATE_TEST, 0, 1};
     CHECK(ui_bridge_intent(b, &test, clock_ms) == 0 && ui_bridge_model(b)->prefs.update_test == 1, 5017);
@@ -2197,6 +2203,7 @@ static int system_jobs(void)
     CHECK(ui_bridge_intent(b, &cancel, clock_ms) == 0 && ui_bridge_model(b)->notice == UI_NOTICE_NONE, 5021);
     sys_fake.busy = 0; sys_fake.rt_state = UI_RTF_CANCELLED; sys_fake.cancelled_seq = 1; m = frame_sync(b, 0, 12, 0, 0);
     CHECK(m->notice == UI_NOTICE_CANCELLED, 5022);
+    CHECK(m->system_rt_ended == UI_RT_ENDED_NONE, 50220);   /* a new job cleared the last end; a cancel adds none (its notice says it) */
     /* The confirmed install goes with the question's version and SHA-256 (the install text); a change meanwhile: refused,
      * app_shell asks again (system_stale). A malformed text is refused before the service. */
     uint32_t stale = m->system_stale;

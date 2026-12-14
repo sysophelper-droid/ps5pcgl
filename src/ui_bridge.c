@@ -229,6 +229,7 @@ struct UiBridge {
      * network is not up), the last state seen (notices on job ends), a check the player asked for (no "update available" notice) */
     uint64_t system_first, system_retry_at; unsigned system_tries, system_start_fails; int system_started, system_user_check;
     uint8_t system_rt_seen, system_up_seen; uint32_t system_cancelled_seen, system_restart_seen;
+    uint64_t system_rt_ended_at;                /* 1.4.3: b->now when model.system_rt_ended was set (top bar) */
 };
 
 /* ---------- small helpers ---------- */
@@ -1446,7 +1447,7 @@ static int system_gate_notice(const UiSysUpdate *y) { return y->restart_pending 
 static void system_poll(UiBridge *b)
 {
     UiModel *m = &b->model;
-    if (!b->ops.system_status || !b->ops.system_command) { memset(&m->system, 0, sizeof(m->system)); return; }
+    if (!b->ops.system_status || !b->ops.system_command) { memset(&m->system, 0, sizeof(m->system)); m->system_rt_ended = 0; return; }
     b->ops.system_status(b->ops.context, &m->system);
     UiSysUpdate *y = &m->system;
     if (!b->system_first) { b->system_first = b->now ? b->now : 1; b->system_cancelled_seen = y->cancelled_seq; b->system_restart_seen = y->restart_seq; }
@@ -1471,9 +1472,14 @@ static void system_poll(UiBridge *b)
     int cancelled = y->cancelled_seq != b->system_cancelled_seen;
     if (cancelled) { b->system_cancelled_seen = y->cancelled_seq; notice(b, UI_NOTICE_CANCELLED); }
     else {
-        if (b->system_rt_seen == UI_RTF_RUNNING && y->rt_state != UI_RTF_RUNNING)
+        if (b->system_rt_seen == UI_RTF_RUNNING && y->rt_state != UI_RTF_RUNNING) {
             notice(b, y->rt_state != UI_RTF_OK ? UI_NOTICE_RUNTIME_FAILED :   /* 1.4.2: the template alone needs no restart */
                       y->restart_pending & UI_RESTART_RUNTIME ? UI_NOTICE_RUNTIME_INSTALLED : UI_NOTICE_RUNTIME_READY);
+            /* 1.4.3: the top bar says how it ended for a while (a needed restart stays there from restart_pending) */
+            m->system_rt_ended = y->rt_state == UI_RTF_FAILED ? UI_RT_ENDED_FAILED :
+                                 y->rt_state == UI_RTF_OK && !(y->restart_pending & UI_RESTART_RUNTIME) ? UI_RT_ENDED_READY : UI_RT_ENDED_NONE;
+            b->system_rt_ended_at = b->now;
+        }
         if ((b->system_up_seen == UI_UPD_INSTALLING || b->system_up_seen == UI_UPD_ROLLING_BACK) && y->up_state == UI_UPD_JOB_FAILED) notice(b, UI_NOTICE_UPDATE_FAILED);
     }
     if (b->system_up_seen == UI_UPD_CHECKING && y->up_state != UI_UPD_CHECKING) {
@@ -1481,6 +1487,7 @@ static void system_poll(UiBridge *b)
         else if (y->up_state == UI_UPD_FAILED && b->system_user_check) notice(b, UI_NOTICE_UPDATE_FAILED);
         b->system_user_check = 0;
     }
+    if (m->system_rt_ended && (y->rt_state == UI_RTF_RUNNING || b->now - b->system_rt_ended_at >= UI_RT_ENDED_MS)) m->system_rt_ended = UI_RT_ENDED_NONE;
     b->system_rt_seen = y->rt_state; b->system_up_seen = y->up_state;
 }
 static void covers_clear(UiBridge *b);

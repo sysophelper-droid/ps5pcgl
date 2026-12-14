@@ -405,6 +405,7 @@ int runtime_fetch_status(unsigned mode,RuntimeFetchStatus *out)
 /* ---- job ------------------------------------------------------------------------------------------ */
 typedef struct {const RuntimeFetchJob *job;RuntimeFetchReport *r;} Run;
 static void stage(Run *x,int s){x->r->stage=s;diag_emit(DIAG_RUNTIME_STAGE,DIAG_BASE+s,0);if(x->job->stage)x->job->stage(x->job->ctx,s);}
+static void part_of(const RuntimeFetchJob *j,unsigned part){if(j->part)j->part(j->ctx,(int)part);}
 static int fail(Run *x,int error){x->r->error=error;diag_emit(DIAG_RUNTIME_FAILED,DIAG_BASE+x->r->stage,-error);return error;}
 /* Bytes a regular file holds now (0 for anything else). */
 static uint64_t regular_size(const char *path){struct stat st;return !lstat(path,&st)&&S_ISREG(st.st_mode)?(uint64_t)st.st_size:0;}
@@ -477,12 +478,14 @@ static int job(Run *x,const char *root,atomic_int *cancel)
     {
         Span span={j,0,(want_rt?active->zip_size:0)+(want_tp?active->template_size:0)};
         if(want_rt){
+            part_of(j,RUNTIME_FETCH_PART_RUNTIME);
             if(runtime_fetch_url_path(path,sizeof(path)))return fail(x,RELEASE_FETCH_E_ARG);
             rc=release_fetch_download(RELEASE_FETCH_HOST,path,zip,active->zip_size,active->zip_sha256,cancel,span_progress,&span,&r->http_status);
             if(rc)return fail(x,rc);
             span.base=active->zip_size;
         }
         if(want_tp){
+            part_of(j,RUNTIME_FETCH_PART_TEMPLATE);
             if(runtime_fetch_template_url_path(path,sizeof(path)))return fail(x,RELEASE_FETCH_E_ARG);
             rc=release_fetch_download(RELEASE_FETCH_HOST,path,tzip,active->template_size,active->template_sha256,cancel,span_progress,&span,&r->http_status);
             if(rc)return fail(x,rc);
@@ -494,12 +497,13 @@ static int job(Run *x,const char *root,atomic_int *cancel)
     {
         Span span={j,0,unpacked};unsigned n=0;
         if(want_rt){
+            part_of(j,RUNTIME_FETCH_PART_RUNTIME);
             rc=release_fetch_unzip(zip,staging,active->unpacked,active->entries,cancel,span_progress,&span,&n);files+=n;
             if(rc){r->files=files;goto failed;}
             span.base=active->unpacked;
         }
         /* Into the same staging (its entries live under runtime/template/<version>/ only; a clash is refused). */
-        if(want_tp){n=0;rc=release_fetch_unzip(tzip,staging,active->template_unpacked,active->template_entries,cancel,span_progress,&span,&n);files+=n;}
+        if(want_tp){part_of(j,RUNTIME_FETCH_PART_TEMPLATE);n=0;rc=release_fetch_unzip(tzip,staging,active->template_unpacked,active->template_entries,cancel,span_progress,&span,&n);files+=n;}
     }
     r->files=files;
     if(rc)goto failed;

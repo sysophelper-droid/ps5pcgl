@@ -119,14 +119,21 @@ VIEWS = ["start", "start-carousel", "library", "library-scrolled", "library-lett
          "help-perf", "help-runtime", "help-move", "help-cloud", "help-reset", "help-trouble", "settings-games-changed",
          "game-profile-cloud-default",
          # 1.4.3 review: "Zapisy w chmurze" paused (ui-perf.bin unreadable)
-         "settings-games-paused"]
+         "settings-games-paused",
+         # 1.4.3 (docs/RUNTIME_FETCH.md): the runtime job in the top bar of every screen with the full console state - library with a game
+         # download (short form), Start downloading the Windows template, details verifying (Play row), a settings group installing,
+         # Pobieranie finishing, the check; how it ended (ready, restart, failed); the launch screen of a game waiting for it (running,
+         # ready, restart, failed); the exit question while downloading and while installing
+         "topbar-runtime-library", "topbar-runtime-start", "topbar-runtime-details", "topbar-runtime-settings", "topbar-runtime-downloads",
+         "topbar-runtime-check", "topbar-runtime-ready", "topbar-runtime-restart", "topbar-runtime-failed", "launch-runtime-running",
+         "launch-runtime-ready", "launch-runtime-restart", "launch-runtime-failed", "exit-runtime", "exit-runtime-install"]
 # docs/I18N.md: the same views with the app language English (ui_screens_harness.c en_steps, named "<view>-en")
 EN_VIEWS = ["start", "start-carousel", "library", "library-query", "details", "details-installed", "details-description-open", "install",
             "context", "main-menu", "confirm", "downloads", "downloads-verify", "start-signed-out", "help", "exit", "login-qr",
             "login-signed-in", "settings", "search", "profile", "keys", "cloud-conflict", "launch-progress", "launch-failed", "launch-drm",
             "launch-result-pending", "game-profile", "game-profile-language", "pick-language", "accounts", "epic-qr", "epic-code", "gog-lan",
             "gog-code", "settings-data", "confirm-data-clean", "local-manage", "cover-pick", "accounts-full", "settings-general",
-            "settings-games", "help-cloud"]
+            "settings-games", "help-cloud", "topbar-runtime-library", "topbar-runtime-start", "launch-runtime-running", "exit-runtime"]
 VIEWS = VIEWS + [f"{name}-en" for name in EN_VIEWS]
 # Golden pixels: SHA-256 of every view rendered by the CPU backend (Apple clang
 # build of this test). Regenerate deliberately with UPDATE_UI_GOLDENS=1 after a

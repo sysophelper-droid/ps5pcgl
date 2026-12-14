@@ -17,7 +17,7 @@
 
 /* ---- fakes ---- */
 static const RuntimeFetchPin pin = {"0.2.0-ps5steam.36", "z.zip", "", "", "", "", 374019138ull, 1098088376ull, 2487u, 2475u,
-                                   "t.zip", "", "", 136936308ull, 382372968ull, 1933u, 1932u};
+                                   "t.zip", "", "", 136936308ull, 382372968ull, 1933u, 1932u, NULL};
 const RuntimeFetchPin *runtime_fetch_pin(void) { return &pin; }
 static int status_rc = RUNTIME_FETCH_STATE_MISSING; static atomic_int status_gate;
 int runtime_fetch_status(unsigned mode, RuntimeFetchStatus *out)
@@ -37,7 +37,7 @@ static int run_rc, run_http, run_calls, run_downloaded = 1, run_stage = RUNTIME_
 int runtime_fetch_run(const RuntimeFetchJob *job, RuntimeFetchReport *report)
 {
     ++run_calls; run_flags = job->flags; memset(report, 0, sizeof(*report));
-    job->stage(job->ctx, run_stage); job->progress(job->ctx, 50, 200);
+    job->stage(job->ctx, run_stage); if (job->part) job->part(job->ctx, RUNTIME_FETCH_PART_TEMPLATE); job->progress(job->ctx, 50, 200);   /* 1.4.3: the part */
     while (atomic_load(&gate)) {
         if (run_stage < RUNTIME_FETCH_STAGE_COMMIT && !run_deaf && atomic_load(job->cancel)) { report->stage = run_stage; return RELEASE_FETCH_E_CANCELLED; }
         usleep(1000);
@@ -143,11 +143,13 @@ int main(void)
     CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 20);
     s = wait_done(50);
     CHECK(s.busy && s.job == UI_SYS_CMD_RUNTIME && s.rt_state == UI_RTF_RUNNING && s.rt_stage == RUNTIME_FETCH_STAGE_DOWNLOAD && s.rt_total == 200 && s.can_cancel, 21);
+    CHECK(s.rt_part == RUNTIME_FETCH_PART_TEMPLATE, 210);   /* 1.4.3: the part the bytes belong to (top bar: "Windows template") */
     CHECK(system_update_command(UI_SYS_CMD_CHECK) == -1 && errno == EBUSY, 22);
     CHECK(system_update_command(UI_SYS_CMD_RESTART) == -1 && errno == EBUSY && !system_update_restart_requested(), 23);
     atomic_store(&gate, 0);
     s = wait_idle();
     CHECK(s.rt_state == UI_RTF_OK && s.restart_pending == UI_RESTART_RUNTIME && s.restart_seq == 1 && !s.job && run_flags == 0 && emitted(1105) && emitted(1125), 24);
+    CHECK(!s.rt_part && !s.rt_done && !s.rt_total, 240);   /* the job's end leaves no part behind */
     /* a repair that found nothing to download: no new restart reason */
     run_downloaded = 0; CHECK(system_update_command(UI_SYS_CMD_REPAIR) == 0, 25); s = wait_idle(); run_downloaded = 1;
     CHECK(s.rt_state == UI_RTF_OK && s.restart_seq == 1 && run_flags == RUNTIME_FETCH_REPAIR, 26);

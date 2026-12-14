@@ -352,7 +352,15 @@ static void build_items(AppShell *s,const Navigation *n,const UiModel *m)
     }else if(n->view==NAV_LAUNCH){
         int st=m->launch.state;
         if(st==UI_LAUNCH_PREFLIGHT||st==UI_LAUNCH_CLOUD)push(s,APP_ITEM_LAUNCH_CANCEL,1);
-        else if(st==UI_LAUNCH_FAILED){
+        else if(st==UI_LAUNCH_FAILED&&app_shell_launch_runtime(s,m)){
+            /* 1.4.3: the runtime job for this game - stop it while it runs, then start the game or restart the app */
+            int rt=app_shell_launch_runtime(s,m);const UiSysUpdate *y=&m->system;
+            if(rt==APP_RT_LINE_RUNNING)push(s,APP_ITEM_RT_CANCEL,y->can_cancel);
+            else if(rt==APP_RT_LINE_READY)push(s,APP_ITEM_LAUNCH_RETRY,m->launch_feature==UI_FEATURE_READY);
+            else if(rt==APP_RT_LINE_RESTART)push(s,APP_ITEM_UPD_RESTART,!y->busy&&!y->restart_requested);
+            else push(s,APP_ITEM_LAUNCH_RUNTIME,!ui_system_blocks_launch(y));   /* failed: download again */
+            push(s,APP_ITEM_LAUNCH_CLOSE,1);
+        }else if(st==UI_LAUNCH_FAILED){
             if(m->launch.cloud_failed)push(s,APP_ITEM_LAUNCH_SKIP_CLOUD,1);
             /* 2026-12-13: no runtime (or a damaged one) and the app can download it */
             if((m->launch.error==UI_LAUNCH_E_RUNTIME_MISSING||m->launch.error==UI_LAUNCH_E_RUNTIME_DAMAGED)&&m->system.feature==UI_FEATURE_READY)
@@ -403,6 +411,7 @@ unsigned app_shell_help_paragraphs(unsigned topic,const char *out[APP_HELP_PARAG
     for(unsigned i=0;i<n;++i)out[i]=tx(help_topics[topic].p[i]);
     return n;
 }
+static int play_runtime(const AppShell *s,const UiModel *m,char *value,size_t capacity);
 const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned index,char *value,size_t capacity)
 {
     if(value&&capacity)value[0]=0;
@@ -437,6 +446,7 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
         NO_TEXT /* APP_ITEM_SET_GROUP: the group's name */,I18N_SETTINGS_ROW_GAME_UPDATES,I18N_SETTINGS_ROW_SWITCH_KEYS,I18N_SETTINGS_ROW_CLOUD,I18N_CDN_TITLE};
     _Static_assert(sizeof(labels)/sizeof(labels[0])==APP_ITEM_COUNT,"one label per item");
     const char *label=it->item<APP_ITEM_COUNT?tx(labels[it->item]):"";
+    if(m&&it->item==APP_ITEM_LAUNCH_RETRY&&app_shell_launch_runtime(s,m)==APP_RT_LINE_READY)label=tx(I18N_RUNTIME_FETCH_ITEM_PLAY);
     if(m&&it->item==APP_ITEM_OFFLINE_STATUS)return tx(m->offline.scanning?I18N_OFFLINE_SCANNING:I18N_OFFLINE_EMPTY);
     if(it->item==APP_ITEM_SET_GROUP)return app_shell_settings_group_label(it->index);
     if(m&&it->item==APP_ITEM_OFFLINE_FILE&&it->index<m->offline.count&&it->index<OFFLINE_INSTALL_MAX){
@@ -581,6 +591,7 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
         else if(it->item==APP_ITEM_SET_VERSION)
             I18N_FORMAT(value,capacity,I18N_SHELL_VALUE_VERSION,I18N_ARG_STR("version",PS5PCGL_VERSION),I18N_ARG_STR("build",PS5PCGL_BUILD_ID));
         else if(it->item==APP_ITEM_SET_RUNTIME&&m)app_shell_runtime_text(m,value,capacity);
+        else if(it->item==APP_ITEM_PLAY&&m&&play_runtime(s,m,value,capacity)){}   /* 1.4.3: the runtime job a start waits for */
         else if(it->item==APP_ITEM_SET_UPDATE&&m)app_shell_update_text(m,value,capacity);
         else if(it->item==APP_ITEM_UPD_TEST&&m&&m->prefs.state!=UI_PREFS_LOADING)put(value,capacity,m->prefs.update_test?I18N_COMMON_YES:I18N_COMMON_NO);
         else if((it->item==APP_ITEM_RT_DOWNLOAD||it->item==APP_ITEM_LAUNCH_RUNTIME)&&m&&m->system.rt_zip){
@@ -687,6 +698,58 @@ void app_shell_runtime_text(const UiModel *m,char *out,size_t capacity)
         break;}
     default:put(out,capacity,I18N_RUNTIME_FETCH_VALUE_CHECKING);break;   /* UNKNOWN (start-up check pending), CHECKING */
     }
+}
+/* 1.4.3: the runtime job on every screen (top bar, Play row, launch screen). Stages of runtime_fetch_run (RUNTIME_FETCH_STAGE_*:
+ * 1 check, 2 space, 3 download, 4 extract, 5 verify, 6.. commit and cleanup); rt_part 2 = the Windows template's bytes. */
+int app_shell_runtime_line(const UiModel *m,int compact,char *out,size_t capacity,float *fraction)
+{
+    if(fraction)*fraction=-1.0f;
+    if(!out||!capacity)return APP_RT_LINE_NONE;
+    out[0]=0;
+    if(!m||m->system.feature!=UI_FEATURE_READY)return APP_RT_LINE_NONE;
+    const UiSysUpdate *y=&m->system;
+    if(y->rt_state==UI_RTF_RUNNING){
+        int stage=y->rt_stage,bytes=y->rt_total&&(stage==1||stage==3||stage==4||stage==5);
+        unsigned pct=percent_of(y->rt_done,y->rt_total);
+        if(bytes&&fraction)*fraction=(float)pct/100.0f;
+        char done[32],total[32];
+        if(stage==3&&y->rt_total&&compact<2){app_shell_size_text(y->rt_done<y->rt_total?y->rt_done:y->rt_total,done);app_shell_size_text(y->rt_total,total);}
+        if(compact){
+            if(stage==3&&y->rt_total&&compact<2)I18N_FORMAT(out,capacity,I18N_RUNTIME_FETCH_BAR_SHORT_BYTES,I18N_ARG_UINT("percent",pct),I18N_ARG_STR("done",done),I18N_ARG_STR("total",total));
+            else if(bytes)I18N_FORMAT(out,capacity,I18N_RUNTIME_FETCH_BAR_SHORT,I18N_ARG_UINT("percent",pct));
+            else put(out,capacity,I18N_RUNTIME_FETCH_BAR_SHORT_BUSY);
+        }else if(stage==3&&y->rt_total)
+            I18N_FORMAT(out,capacity,y->rt_part==2?I18N_RUNTIME_FETCH_BAR_TEMPLATE:I18N_RUNTIME_FETCH_BAR_DOWNLOAD,I18N_ARG_UINT("percent",pct),
+                        I18N_ARG_STR("done",done),I18N_ARG_STR("total",total));
+        else if(bytes)I18N_FORMAT(out,capacity,stage==1?I18N_RUNTIME_FETCH_BAR_CHECK:stage==4?I18N_RUNTIME_FETCH_BAR_INSTALL:I18N_RUNTIME_FETCH_BAR_VERIFY,
+                                   I18N_ARG_UINT("percent",pct));
+        else put(out,capacity,stage>=6?I18N_RUNTIME_FETCH_BAR_FINISH:I18N_RUNTIME_FETCH_BAR_PREPARE);
+        return APP_RT_LINE_RUNNING;
+    }
+    if((y->restart_pending&UI_RESTART_RUNTIME)&&!y->restart_requested){
+        put(out,capacity,compact?I18N_RUNTIME_FETCH_BAR_SHORT_RESTART:I18N_RUNTIME_FETCH_BAR_RESTART);return APP_RT_LINE_RESTART;}
+    if(m->system_rt_ended==UI_RT_ENDED_READY){put(out,capacity,compact?I18N_RUNTIME_FETCH_BAR_SHORT_READY:I18N_RUNTIME_FETCH_BAR_READY);return APP_RT_LINE_READY;}
+    if(m->system_rt_ended==UI_RT_ENDED_FAILED){put(out,capacity,compact?I18N_RUNTIME_FETCH_BAR_SHORT_FAILED:I18N_RUNTIME_FETCH_BAR_FAILED);return APP_RT_LINE_FAILED;}
+    return APP_RT_LINE_NONE;
+}
+/* The Play row's value: the runtime job (any game waits for it) or the restart it needs; how it ended only for the game that asked. */
+static int play_runtime(const AppShell *s,const UiModel *m,char *value,size_t capacity)
+{
+    int k=app_shell_runtime_line(m,1,value,capacity,NULL);
+    if((k==APP_RT_LINE_READY||k==APP_RT_LINE_FAILED)&&s->runtime_for!=s->game_appid){value[0]=0;k=APP_RT_LINE_NONE;}
+    return k!=APP_RT_LINE_NONE;
+}
+int app_shell_launch_runtime(const AppShell *s,const UiModel *m)
+{
+    if(!s||!m||m->system.feature!=UI_FEATURE_READY)return APP_RT_LINE_NONE;
+    const UiLaunch *l=&m->launch;const UiSysUpdate *y=&m->system;
+    if(l->state!=UI_LAUNCH_FAILED||(l->error!=UI_LAUNCH_E_RUNTIME_MISSING&&l->error!=UI_LAUNCH_E_RUNTIME_DAMAGED))return APP_RT_LINE_NONE;
+    if(y->rt_state==UI_RTF_RUNNING)return APP_RT_LINE_RUNNING;   /* whoever started it: this game waits for it */
+    if(!s->runtime_for||s->runtime_for!=l->appid)return APP_RT_LINE_NONE;
+    if(y->restart_pending&UI_RESTART_RUNTIME)return APP_RT_LINE_RESTART;
+    if(y->rt_state==UI_RTF_OK)return APP_RT_LINE_READY;           /* stays until the screen closes or the game starts again */
+    if(y->rt_state==UI_RTF_FAILED)return APP_RT_LINE_FAILED;
+    return APP_RT_LINE_NONE;                                      /* cancelled: the plain failure with "Pobierz runtime" again */
 }
 void app_shell_update_text(const UiModel *m,char *out,size_t capacity)
 {
@@ -1220,7 +1283,7 @@ static void run_item(AppShell *s,Navigation *n,const NetworkStatus *net,const Ui
         /* 2026-12-13: the runtime is being downloaded / repaired (its files change): wait; no runtime: offer its download. */
         else if(m&&ui_system_blocks_launch(&m->system))system_gate(s,n,m,a);
         else if(app_shell_runtime_needed(m)){s->confirm_kind=APP_CONFIRM_RUNTIME;s->confirm_repair=0;s->confirm_appid=appid;nav_open(n,NAV_CONFIRM);}
-        else add_intent(a,UI_INTENT_PLAY,appid,0);
+        else{add_intent(a,UI_INTENT_PLAY,appid,0);s->runtime_for=0;}
         break;
     case APP_ITEM_OFFLINE:open_offline(s,n,a);break;
     case APP_ITEM_OFFLINE_SCAN:add_intent(a,UI_INTENT_OFFLINE_SCAN,0,0);break;
@@ -1344,9 +1407,10 @@ static void run_item(AppShell *s,Navigation *n,const NetworkStatus *net,const Ui
     case APP_ITEM_CLOUD_SKIP:add_intent(a,UI_INTENT_CLOUD_DISMISS,m?m->cloud.appid:0,0);if(n->view==NAV_CLOUD)nav_back(n);break;
     /* launch screen */
     case APP_ITEM_LAUNCH_CANCEL:add_intent(a,UI_INTENT_LAUNCH_CANCEL,m?m->launch.appid:0,0);if(n->view==NAV_LAUNCH)nav_back(n);break;
-    case APP_ITEM_LAUNCH_RETRY:if(m&&ui_system_blocks_launch(&m->system))system_gate(s,n,m,a);else add_intent(a,UI_INTENT_LAUNCH_RETRY,m?m->launch.appid:0,0);break;
+    case APP_ITEM_LAUNCH_RETRY:if(m&&ui_system_blocks_launch(&m->system))system_gate(s,n,m,a);else{add_intent(a,UI_INTENT_LAUNCH_RETRY,m?m->launch.appid:0,0);s->runtime_for=0;}break;
     case APP_ITEM_LAUNCH_SKIP_CLOUD:if(m&&ui_system_blocks_launch(&m->system))system_gate(s,n,m,a);else add_intent(a,UI_INTENT_LAUNCH_SKIP_CLOUD,m?m->launch.appid:0,0);break;
-    case APP_ITEM_LAUNCH_CLOSE:add_intent(a,UI_INTENT_LAUNCH_CLOSE,m?m->launch.appid:0,0);if(n->view==NAV_LAUNCH)nav_back(n);break;
+    case APP_ITEM_LAUNCH_CLOSE:add_intent(a,UI_INTENT_LAUNCH_CLOSE,m?m->launch.appid:0,0);if(n->view==NAV_LAUNCH)nav_back(n);
+        if(m&&m->system.rt_state!=UI_RTF_RUNNING)s->runtime_for=0;break;   /* a running job keeps its game (the Play row) */
     case APP_ITEM_LAUNCH_RUNTIME:s->confirm_kind=APP_CONFIRM_RUNTIME;s->confirm_repair=0;s->confirm_appid=m?m->launch.appid:0;nav_open(n,NAV_CONFIRM);break;
     /* 2026-12-13: "Runtime" / "Aktualizacja aplikacji" menus (the job runs on system_update's worker; the menu stays open) */
     case APP_ITEM_RT_DOWNLOAD:case APP_ITEM_RT_REPAIR:   /* the same question as before a game (size, then "Pobierz" / "Napraw") */
@@ -1876,7 +1940,10 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
                 add_intent(a,UI_INTENT_PRESET,s->confirm_appid,UI_PRESET_VALUE(UI_PRESET_CMD_DELETE,s->preset_index,0));s->menu_kind=APP_MENU_PRESETS;}
             else if(s->confirm_kind==APP_CONFIRM_LOCAL_DELETE)add_intent(a,UI_INTENT_LOCAL_DELETE,s->confirm_appid,purge);
             else if(s->confirm_kind==APP_CONFIRM_DATA_CLEAN)add_intent(a,UI_INTENT_DATA_CLEAN,0,0);
-            else if(s->confirm_kind==APP_CONFIRM_RUNTIME)add_intent(a,UI_INTENT_SYSTEM,0,UI_SYS_CMD(s->confirm_repair?UI_SYS_CMD_REPAIR:UI_SYS_CMD_RUNTIME,0));
+            else if(s->confirm_kind==APP_CONFIRM_RUNTIME){
+                add_intent(a,UI_INTENT_SYSTEM,0,UI_SYS_CMD(s->confirm_repair?UI_SYS_CMD_REPAIR:UI_SYS_CMD_RUNTIME,0));
+                s->runtime_for=s->confirm_appid;   /* 1.4.3: asked by a game's start (0: from Ustawienia) - its screens follow the job */
+            }
             else if(s->confirm_kind==APP_CONFIRM_UPDATE_INSTALL){   /* exactly what the question showed (the bridge refuses a change) */
                 a->text_field=UI_PTEXT_UPDATE_INSTALL;a->text_appid=0;snprintf(a->text,sizeof(a->text),"%s %s",s->confirm_version,s->confirm_sha256);}
             else if(s->confirm_kind==APP_CONFIRM_UPDATE_ROLLBACK)add_intent(a,UI_INTENT_SYSTEM,0,UI_SYS_CMD(UI_SYS_CMD_ROLLBACK,0));

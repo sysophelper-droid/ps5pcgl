@@ -87,6 +87,9 @@ typedef struct {
     ReleaseFetchProgress progress;  /* bytes of the current stage (download, extract, verify); may be NULL */
     RuntimeFetchStageFn stage;      /* each stage as it starts; may be NULL */
     void *ctx;
+    /* 1.4.3: the part (RUNTIME_FETCH_PART_*) the download / extract stage starts on (after its stage callback), so the UI can say
+     * "runtime" or "Windows template" while the bytes of both run as one span; may be NULL. */
+    RuntimeFetchStageFn part;
 } RuntimeFetchJob;
 typedef struct {
     int stage;                      /* the stage reached (DONE on success; the failing one otherwise) */

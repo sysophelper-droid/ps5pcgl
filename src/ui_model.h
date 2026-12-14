@@ -371,6 +371,7 @@ typedef struct {
     uint8_t rt_state;        /* UI_RTF_* */
     uint8_t rt_stage;        /* RUNTIME_FETCH_STAGE_* while RUNNING / of a failure */
     uint8_t rt_error_class;  /* UI_SYSERR_* of FAILED */
+    uint8_t rt_part;         /* 1.4.3: RUNTIME_FETCH_PART_* the download / extract works on (1 runtime, 2 Windows template), 0 not known */
     int16_t rt_error;        /* RELEASE_FETCH_E_* / RUNTIME_FETCH_E_* of FAILED, 0 none */
     uint64_t rt_done, rt_total;     /* bytes of the running stage (total 0 = unknown) */
     uint64_t rt_zip, rt_unpacked;   /* pinned download size / size after unpacking */
@@ -785,7 +786,13 @@ typedef struct {
     UiPresets presets;           /* L3: the presets as the last command left them */
     UiSysUpdate system;          /* 2026-12-13: Ustawienia "Runtime" / "Aktualizacja aplikacji" (ops.system_*) */
     uint32_t system_stale;       /* grows when an install was refused because the update offered changed (app_shell asks again) */
+    uint8_t system_rt_ended;     /* 1.4.3: UI_RT_ENDED_* of a runtime job that ended less than UI_RT_ENDED_MS ago (top bar), 0 none */
+    uint8_t reserved_rt_ended[3];
 } UiModel;
+/* 1.4.3 (docs/RUNTIME_FETCH.md "Postęp na każdym ekranie"): the end of a runtime job, shown for a while in the top bar (a restart it
+ * needs stays there from UiSysUpdate.restart_pending until the restart). */
+enum { UI_RT_ENDED_NONE, UI_RT_ENDED_READY, UI_RT_ENDED_FAILED };
+#define UI_RT_ENDED_MS 10000u
 
 /* Intents produced by app_shell, executed by ui_bridge. */
 enum { UI_INTENT_NONE, UI_INTENT_TAB, UI_INTENT_FAVORITE, UI_INTENT_DETAIL, UI_INTENT_INSTALL, UI_INTENT_PLAY,

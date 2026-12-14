@@ -431,7 +431,7 @@ static void top_bar(UiCanvas *c, const UiFrameInput *in, const char *title)
     float x = 145.0f + ui_text(c, UI_FONT_SMALL, "PS5 PC GAME LAUNCHER", 145, 124, UI_COLOR_TEXT);
     if (title && *title) {
         (void)ui_text(c, UI_FONT_SMALL, "·", x + 14, 124, UI_COLOR_MUTED);
-        (void)ui_text(c, UI_FONT_SMALL, title, x + 36, 124, UI_COLOR_MUTED);
+        x += 36.0f + ui_text(c, UI_FONT_SMALL, title, x + 36, 124, UI_COLOR_MUTED);
     }
     /* Right side, from the right edge: accounts (B2: GOG, Epic, then Steam - Steam reads first), downloads, controller. */
     float right = DL_VIRTUAL_WIDTH - UI_MARGIN_X, w;
@@ -458,6 +458,21 @@ static void top_bar(UiCanvas *c, const UiFrameInput *in, const char *title)
         float sweep = d->progress <= 100 ? 6.2831853f * (float)d->progress / 100.0f : 1.5f;
         rec(c, dl_ring(c->dl, right - w - 22, 114, 12, 3, dl_rgba(UI_COLOR_TEXT, 0.15f)));
         rec(c, dl_arc(c->dl, right - w - 22, 114, 12, 3, 0, sweep < 0.1f ? 0.1f : sweep, dl_rgb(UI_COLOR_ACCENT), 1));
+        right -= w + 64;
+    }
+    /* 1.4.3 (docs/RUNTIME_FETCH.md): the runtime job on every screen, left of the games' downloads - phase, percent and bytes, the
+     * short form when the full one would reach the title; then how it ended (ready / failed for a while, the restart it needs). */
+    char line[128]; float fraction;
+    int rt = app_shell_runtime_line(m, 0, line, sizeof(line), &fraction);
+    if (rt) {
+        float room = right - x - 48.0f - 34.0f;   /* a gap after the title, the ring */
+        w = ui_text_measure(c, UI_FONT_SMALL, line);
+        for (int compact = 1; w > room && compact <= 2; ++compact) { (void)app_shell_runtime_line(m, compact, line, sizeof(line), &fraction); w = ui_text_measure(c, UI_FONT_SMALL, line); }
+        uint32_t color = rt == APP_RT_LINE_READY ? UI_COLOR_SUCCESS : rt == APP_RT_LINE_RUNNING ? UI_COLOR_TEXT : UI_COLOR_WARNING;
+        w = ui_text_aligned(c, UI_FONT_SMALL, line, right, 124, UI_ALIGN_RIGHT, color);
+        float sweep = rt != APP_RT_LINE_RUNNING ? 6.2831853f : fraction >= 0.0f ? 6.2831853f * fraction : 1.5f;
+        rec(c, dl_ring(c->dl, right - w - 22, 114, 12, 3, dl_rgba(UI_COLOR_TEXT, 0.15f)));
+        rec(c, dl_arc(c->dl, right - w - 22, 114, 12, 3, 0, sweep < 0.1f ? 0.1f : sweep, dl_rgb(rt == APP_RT_LINE_RUNNING ? UI_COLOR_ACCENT : color), 1));
         right -= w + 64;
     }
     if (!in->controller)

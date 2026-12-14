@@ -24,6 +24,8 @@ static void on_progress(void *ctx,uint64_t done,uint64_t total)
     (void)ctx;progress_calls++;last_done=done;last_total=total;
     if(cancel_after&&done>=cancel_after)atomic_store(&cancel,1);
 }
+static int part_log[16];static unsigned part_count;   /* 1.4.3: RuntimeFetchJob.part calls, in order */
+static void on_part(void *ctx,int p){(void)ctx;if(part_count<16)part_log[part_count++]=p;}
 static void on_stage(void *ctx,int s){(void)ctx;if(stage_count<32)stages[stage_count++]=s;if(cancel_after==1000000000ull+(unsigned)s)atomic_store(&cancel,1);}
 static unsigned long long managed(void){MemoryStats m;memory_stats(&m);return (unsigned long long)m.current;}
 static char *slurp(const char *path,size_t *n)
@@ -123,12 +125,13 @@ int main(int argc,char **argv)
         if(getenv("RUNTIME_FETCH_LEGACY_ROOT"))runtime_fetch_legacy_for_test(0);   /* the app's rule: legacy root = unavailable */
         if(fetch){
             release_fetch_test_override(argv[2],(unsigned)atoi(argv[3]));
-            RuntimeFetchJob job;memset(&job,0,sizeof(job));job.flags=(unsigned)atoi(argv[6]);job.cancel=&cancel;job.progress=on_progress;job.stage=on_stage;
+            RuntimeFetchJob job;memset(&job,0,sizeof(job));job.flags=(unsigned)atoi(argv[6]);job.cancel=&cancel;job.progress=on_progress;job.stage=on_stage;job.part=on_part;
             RuntimeFetchReport r;int rc=runtime_fetch_run(&job,&r);
             char path[512]="",tpath[512]="";(void)runtime_fetch_url_path(path,sizeof(path));(void)runtime_fetch_template_url_path(tpath,sizeof(tpath));
             printf("{\"rc\":%d,\"stage\":%d,\"error\":%d,\"http_status\":%d,\"downloaded\":%d,\"parts\":%u,\"extracted\":%u,\"url\":\"%s\",\"template_url\":\"%s\",\"progress_last\":[%llu,%llu],\"stages\":[",
                    rc,r.stage,r.error,r.http_status,r.downloaded,r.parts,r.files,path,tpath,last_done,last_total);
             for(unsigned i=0;i<stage_count;++i)printf("%s%d",i?",":"",stages[i]);
+            printf("],\"part_log\":[");for(unsigned i=0;i<part_count;++i)printf("%s%d",i?",":"",part_log[i]);
             printf("],\"before\":{");print_status(&r.before);printf("}");print_needed();print_diag();printf("}\n");
         } else {
             RuntimeFetchStatus s;int rc=runtime_fetch_status((unsigned)atoi(argv[4]),&s);

@@ -218,3 +218,33 @@ template. It worked on the author's console because `runtime_deploy.py` had uplo
 | Size in the UI | Settings > Runtime and the prompt on "Play" show what really has to be fetched (`runtime_fetch_needed`) |
 | Game without the template | error "The game runtime files are incomplete or damaged" with the item "Download runtime"; the job fetches the template, then "Try again" starts the game |
 
+
+## 12. Progress on every screen (1.4.3)
+
+Clean-console trial (1.4.3 test): the runtime and template download (≈487 MB) was visible only in Settings > Runtime, while
+game downloads show at the top of every screen. A new user who does not open Settings thinks the app froze and may close or
+uninstall it mid-download. Since 1.4.3 the runtime job is in the top bar of every screen, next to the game downloads.
+
+| Place | Behaviour |
+| --- | --- |
+| Top bar (`top_bar`, `src/ui_screens.c`) | a progress ring and the line of `app_shell_runtime_line`: "Downloading runtime 40% · 195 MB / 487 MB", "Downloading Windows template …", "Installing runtime 24%", "Verifying runtime 48%", "Runtime: checking 48%" (a repair's full check), "Installing runtime…" (the swap), "Runtime: preparing…"; left of the game downloads, a shorter form when the room is short ("Runtime 40% · 195 MB / 487 MB", then "Runtime 40%") |
+| End of the job | "Runtime ready" (green) or "Runtime download failed" for `UI_RT_ENDED_MS` (10 s, `UiModel.system_rt_ended` from the bridge); a restart needed: "Runtime: restart the app to finish" until the restart |
+| Part of the job | `RuntimeFetchJob.part` (a new callback) tells whether the bytes of the DOWNLOAD/EXTRACT stages belong to the runtime (1) or to the template (2); `UiSysUpdate.rt_part` |
+| "Play" row (game details) | value: the job's progress (every game waits for it) or the restart it needs; "Runtime ready" only for the game whose "Play" started the job (`AppShell.runtime_for`) |
+| Launch screen after a runtime failure | while running: heading "The game is waiting for the runtime", the progress line with a bar, "Stop downloading"; then: "Start the game" (the retry) or "Restart now" (the restart question); after a failure: the reason and "Download runtime"; after a cancel: the plain failure |
+| "Exit the app?" question | while the job runs an extra line: before the swap "The runtime download will stop. What is downloaded stays…" (exiting cancels the job, `.download-*.zip.part` stays and the next download resumes it with a `Range` header; after the download the whole zip stays and is checked again); during the swap: "the app closes once the installation is done" (`system_update_stop` waits). Exit is never blocked |
+| "Download the runtime?" question | "Progress: in the top bar." instead of "Progress: Settings > Runtime." |
+
+Texts only from the catalogue (`runtime.fetch.bar.*`, `runtime.fetch.launch.*`, `runtime.fetch.exit.*`, `runtime.fetch.item.play`);
+the worker thread passes only the stage, part and bytes. The PS button (suspending the app) is outside the app's control — the
+job goes on in the background like game downloads.
+
+Host tests: `tests.test_app_shell` (scenario 96: the line at every stage and part, short forms, the end, the Play row, the
+launch screen), `tests.test_ui_bridge` (`system_rt_ended` for 10 s), `tests.test_system_update` (`rt_part`),
+`tests.test_runtime_fetch` (order of the parts: runtime, template), `tests.test_ui_screens` (views `topbar-runtime-*`,
+`launch-runtime-*`, `exit-runtime*` with the full console state: Steam, Epic and GOG, with and without a game download).
+
+PS5 trials: (1) clean console, "Play" → "Download" → progress in the top bar on Start, in the Library, in the details, in a
+Settings group and in Downloads, alongside a game download; (2) failed launch screen → "Download runtime" → progress on it,
+then "Start the game" or "Restart now"; (3) "Exit" while downloading, start again and "Download runtime" — the download goes
+on from where it stopped (log: the downloaded part is not fetched again).

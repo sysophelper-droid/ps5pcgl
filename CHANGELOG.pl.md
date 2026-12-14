@@ -19,6 +19,7 @@
 - Domyślne zapisy w chmurze: Ustawienia → Domyślne ustawienia gier → „Zapisy w chmurze” (Włączone / Wyłączone) dla Steam Cloud, zapisów Epic i GOG Cloud; w profilu gry „Synchronizacja z chmurą” ma teraz Domyślnie / Włączona / Wyłączona. Gdy synchronizacja jest wyłączona, zapisy nie są pobierane przed grą ani wysyłane po sesji.
 - Ustawienia → Domyślne ustawienia gier → „Klawisze po Create + trójkąt”: klawisze po przełączeniu z pada Xbox dla gier, których profil zostawia „Z profilu”.
 - Kafelek Pomoc na ekranie startowym; Pomoc to lista tematów (sterowanie, konta, instalacja i aktualizacje, gry lokalne, instalatory offline, profil gry, nakładka i limit klatek, runtime, przenoszenie gier, zapisy w chmurze, Reset Windows, problemy z grami).
+- Pobieranie runtime'u i szablonu Windows widać na górnym pasku każdego ekranu (etap, procent, rozmiar), obok pobierania gier, potem „Runtime gotowy” albo „uruchom ponownie aplikację”; ekran nieudanego uruchomienia gry pokazuje jego postęp („Uruchom grę” po zakończeniu), a wyjście w trakcie informuje, że pobieranie wznowi się następnym razem.
 
 ## 1.4.2 (2026-12-13)
 

@@ -183,6 +183,12 @@ int app_shell_runtime_needed(const UiModel *model);
 /* "Runtime" / "Aktualizacja aplikacji" values (app language, UI thread): state, progress or the reason of a failure. */
 void app_shell_runtime_text(const UiModel *model,char *out,size_t capacity);
 void app_shell_update_text(const UiModel *model,char *out,size_t capacity);
+/* 1.4.3 (docs/RUNTIME_FETCH.md "Postęp na każdym ekranie"): the runtime job as one line for the top bar of every screen, the Play
+ * row and the launch screen - phase, percent and bytes ("Pobieranie runtime'u 42% · 195 MB / 487 MB"); where the room is short
+ * compact 1 ("Runtime 42% · 195 MB / 487 MB"), 2 ("Runtime 42%") - and its end: ready / failed for UI_RT_ENDED_MS (UiModel.system_rt_ended), the restart it needs until
+ * the restart. Returns APP_RT_LINE_* (NONE: out ""); *fraction (may be NULL) = 0..1 of a stage with bytes, else -1. UI thread. */
+enum { APP_RT_LINE_NONE, APP_RT_LINE_RUNNING, APP_RT_LINE_READY, APP_RT_LINE_RESTART, APP_RT_LINE_FAILED };
+int app_shell_runtime_line(const UiModel *model,int compact,char *out,size_t capacity,float *fraction);
 /* Short reason of a failure class (UI_SYSERR_*; OTHER with the code). */
 void app_shell_system_error(int error_class,int code,char *out,size_t capacity);
 /* Buttons of the confirmation dialog: 3 for "Odinstaluj…" / "Usuń grę…" ("Nie", "Usuń grę", "Usuń grę i dane"; focus 2 =
@@ -267,7 +273,12 @@ typedef struct {
     unsigned settings_group;  /* APP_GROUP_* shown by NAV_SETTINGS_GROUP */
     unsigned help_topic;      /* APP_HELP_* shown by NAV_HELP_PAGE */
     unsigned items_view;      /* view items[] were built for (a screen under a dialog draws its rows only when they are its own) */
+    /* ---- 1.4.3: runtime progress on every screen ---- */
+    uint32_t runtime_for;     /* the game whose Play / failed launch started the runtime download (its launch screen follows the job), 0 none */
 } AppShell;
+/* 1.4.3: the launch screen of a game whose start failed for a missing / damaged runtime follows the runtime job started for it
+ * (AppShell.runtime_for) or running now: APP_RT_LINE_* to show there, NONE when the screen shows its plain failure. */
+int app_shell_launch_runtime(const AppShell *shell,const UiModel *model);
 
 typedef struct {
     int sort_mode;uint32_t sort_appid;
