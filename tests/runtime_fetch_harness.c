@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 static int diag_events[64][3];static unsigned diag_count;
 void diag_emit(diag_event event,int result,int error)
@@ -31,7 +32,7 @@ static char *slurp(const char *path,size_t *n)
     char *b=malloc(1<<20);*n=fread(b,1,(1<<20)-1,f);b[*n]=0;fclose(f);return b;
 }
 /* Pin from a key=value file written by the test. */
-static RuntimeFetchPin pin;static char pin_text[8][128];
+static RuntimeFetchPin pin;static char pin_text[12][128];
 static int load_pin(const char *path)
 {
     size_t n;char *b=slurp(path,&n);if(!b)return -1;
@@ -42,16 +43,26 @@ static int load_pin(const char *path)
         else if(!strcmp(line,"unpacked"))pin.unpacked=strtoull(v,NULL,10);
         else if(!strcmp(line,"entries"))pin.entries=(unsigned)strtoul(v,NULL,10);
         else if(!strcmp(line,"files"))pin.files=(unsigned)strtoul(v,NULL,10);
-        else if(k<8){
+        else if(!strcmp(line,"template_zip_size"))pin.template_size=strtoull(v,NULL,10);
+        else if(!strcmp(line,"template_unpacked"))pin.template_unpacked=strtoull(v,NULL,10);
+        else if(!strcmp(line,"template_entries"))pin.template_entries=(unsigned)strtoul(v,NULL,10);
+        else if(!strcmp(line,"template_files"))pin.template_files=(unsigned)strtoul(v,NULL,10);
+        else if(k<12){
             snprintf(pin_text[k],sizeof(pin_text[k]),"%s",v);const char *s=pin_text[k++];
             if(!strcmp(line,"version"))pin.version=s;else if(!strcmp(line,"zip"))pin.zip=s;else if(!strcmp(line,"zip_sha256"))pin.zip_sha256=s;
             else if(!strcmp(line,"manifest_sha256"))pin.manifest_sha256=s;else if(!strcmp(line,"gbe"))pin.gbe=s;else if(!strcmp(line,"gbe_sha256"))pin.gbe_sha256=s;
+            else if(!strcmp(line,"template_zip"))pin.template_zip=s;else if(!strcmp(line,"template_zip_sha256"))pin.template_sha256=s;
+            else if(!strcmp(line,"template_manifest_sha256"))pin.template_manifest_sha256=s;
         }
     }
     free(b);runtime_fetch_pin_for_test(&pin);return 0;
 }
 static void print_status(const RuntimeFetchStatus *s)
-{printf("\"state\":%d,\"problem\":%d,\"files\":%u,\"bad_files\":%u,\"exec_fixed\":%u,\"bytes\":%llu,\"gbe_ok\":%d",s->state,s->problem,s->files,s->bad_files,s->exec_fixed,(unsigned long long)s->bytes,s->gbe_ok);}
+{
+    printf("\"state\":%d,\"problem\":%d,\"files\":%u,\"bad_files\":%u,\"exec_fixed\":%u,\"bytes\":%llu,\"gbe_ok\":%d",s->state,s->problem,s->files,s->bad_files,s->exec_fixed,(unsigned long long)s->bytes,s->gbe_ok);
+    printf(",\"runtime_state\":%d,\"template_state\":%d,\"template_files\":%u,\"template_bad\":%u",s->runtime_state,s->template_state,s->template_files,s->template_bad);
+}
+static void print_needed(void){uint64_t d=0,u=0;runtime_fetch_needed(&d,&u);printf(",\"need_download\":%llu,\"need_unpacked\":%llu",(unsigned long long)d,(unsigned long long)u);}
 static void print_diag(void)
 {
     printf(",\"diag\":[");
@@ -88,6 +99,17 @@ int main(int argc,char **argv)
         printf("{\"rc\":%d,\"files\":%u,\"last_done\":%llu,\"last_total\":%llu}\n",rc,files,last_done,last_total);
     } else if(!strcmp(cmd,"space")&&argc==4){
         printf("{\"rc\":%d}\n",release_fetch_space(argv[2],strtoull(argv[3],NULL,10)));
+    } else if(!strcmp(cmd,"prefix")&&argc==5){
+        /* prefix data_root pin prefix_dir: what game_launch.c stage 7 does with the installed template (its path from
+         * app_paths, a folder, then runtime_prefix_prepare) - the launch preparation after a download from scratch. */
+        app_paths_set_roots_for_test(argv[2],argv[2],NULL,NULL,NULL);
+        if(load_pin(argv[3]))return 3;
+        char tmpl[1024];struct stat st;RuntimePrefixProgress pp;memset(&pp,0,sizeof(pp));
+        int built=app_paths_build(APP_PATH_TEMPLATE,0,pin.version,tmpl,sizeof(tmpl));
+        int found=!built&&!stat(tmpl,&st)&&S_ISDIR(st.st_mode);
+        int rc=found?runtime_prefix_prepare(tmpl,argv[4],pin.version,NULL,NULL,&pp):-2;
+        printf("{\"found\":%d,\"rc\":%d,\"files\":%u,\"template\":\"%s\"}\n",found,rc,pp.files_total,built?"":tmpl);
+        runtime_fetch_pin_for_test(NULL);
     } else if((!strcmp(cmd,"fetch")&&argc==7)||(!strcmp(cmd,"status")&&argc==5)){
         /* fetch ip port data_root pin flags | status data_root pin mode */
         int fetch=!strcmp(cmd,"fetch");const char *root=argv[fetch?4:2],*pinfile=argv[fetch?5:3];
@@ -98,13 +120,14 @@ int main(int argc,char **argv)
             release_fetch_test_override(argv[2],(unsigned)atoi(argv[3]));
             RuntimeFetchJob job;memset(&job,0,sizeof(job));job.flags=(unsigned)atoi(argv[6]);job.cancel=&cancel;job.progress=on_progress;job.stage=on_stage;
             RuntimeFetchReport r;int rc=runtime_fetch_run(&job,&r);
-            char path[512]="";(void)runtime_fetch_url_path(path,sizeof(path));
-            printf("{\"rc\":%d,\"stage\":%d,\"error\":%d,\"http_status\":%d,\"downloaded\":%d,\"extracted\":%u,\"url\":\"%s\",\"stages\":[",rc,r.stage,r.error,r.http_status,r.downloaded,r.files,path);
+            char path[512]="",tpath[512]="";(void)runtime_fetch_url_path(path,sizeof(path));(void)runtime_fetch_template_url_path(tpath,sizeof(tpath));
+            printf("{\"rc\":%d,\"stage\":%d,\"error\":%d,\"http_status\":%d,\"downloaded\":%d,\"parts\":%u,\"extracted\":%u,\"url\":\"%s\",\"template_url\":\"%s\",\"progress_last\":[%llu,%llu],\"stages\":[",
+                   rc,r.stage,r.error,r.http_status,r.downloaded,r.parts,r.files,path,tpath,last_done,last_total);
             for(unsigned i=0;i<stage_count;++i)printf("%s%d",i?",":"",stages[i]);
-            printf("],\"before\":{");print_status(&r.before);printf("}");print_diag();printf("}\n");
+            printf("],\"before\":{");print_status(&r.before);printf("}");print_needed();print_diag();printf("}\n");
         } else {
             RuntimeFetchStatus s;int rc=runtime_fetch_status((unsigned)atoi(argv[4]),&s);
-            printf("{\"rc\":%d,",rc);print_status(&s);print_diag();printf("}\n");
+            printf("{\"rc\":%d,",rc);print_status(&s);print_needed();print_diag();printf("}\n");
         }
         runtime_fetch_pin_for_test(NULL);
     } else return 2;

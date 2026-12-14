@@ -10,7 +10,13 @@
  * cut during the commit (journal <root>/.commit-<version>) is rolled back as a pair at the next status or job. Known
  * limit: folders are 0777 and files 0644/0755, as the tested deploy from a Mac made them; the runtime runs inside this
  * same title, and other homebrew on the PS5 has the same privileges anyway. The host itself
- * (/app0/pw.bin) ships in the app, not here. Codes only in diagnostics (runtime.stage / runtime.failed 1000+). */
+ * (/app0/pw.bin) ships in the app, not here. Codes only in diagnostics (runtime.stage / runtime.failed 1000+).
+ * 1.4.2 (GitHub issue #1): the Wine prefix template of the version (APP_PATH_TEMPLATE, <shared>/runtime/template/<version>,
+ * the folder every game launch copies its prefix from) is a second pinned asset of the same release
+ * (ps5pcgl-template-<version>.zip, entries runtime/template/<version>/..., template.json inside). The runtime counts as
+ * incomplete without it; a job fetches only the parts that are missing (an installed, good pw-<version> is kept), stages the
+ * template beside the runtime, checks every file against the pinned template.json and renames it in (the replaced one goes
+ * to <runtime root>/.old-template-<version> during the swap, .kept-template-<version> when it was another build). */
 #include "release_fetch.h"
 #include <stdatomic.h>
 #include <stdint.h>
@@ -19,6 +25,10 @@ typedef struct {
     const char *version,*zip,*zip_sha256,*manifest_sha256,*gbe,*gbe_sha256;
     uint64_t zip_size,unpacked;      /* bytes of the zip; bytes of all its entries */
     unsigned entries,files;          /* zip entries (all files); files of the runtime manifest */
+    /* The prefix template asset; template_zip NULL or "" = this pin has no template part (host tests of older pins). */
+    const char *template_zip,*template_sha256,*template_manifest_sha256;
+    uint64_t template_size,template_unpacked;
+    unsigned template_entries,template_files;   /* zip entries (template.json included); files listed by template.json */
 } RuntimeFetchPin;
 const RuntimeFetchPin *runtime_fetch_pin(void);
 
@@ -32,15 +42,21 @@ enum {
     RUNTIME_FETCH_STATE_OTHER=3     /* a pw-<version> whose manifest is not the pinned one (another build, e.g. a Mac deploy) */
 };
 typedef struct {
-    int state;                      /* RUNTIME_FETCH_STATE_* */
+    int state;                      /* RUNTIME_FETCH_STATE_* of the whole: the runtime's, else CORRUPT when only the template is not OK */
     int problem;                    /* RUNTIME_STATUS_* (runtime_prospero.h) of the first bad file, 0 none */
     uint32_t files,bad_files,exec_fixed;
     uint64_t bytes;
     int gbe_ok;
+    int runtime_state;              /* RUNTIME_FETCH_STATE_* of pw-<version> + gbe alone */
+    int template_state;             /* RUNTIME_FETCH_STATE_* of the template alone (OK when the pin has no template part) */
+    uint32_t template_files,template_bad;
 } RuntimeFetchStatus;
 /* Checks the pinned version under the runtime root; exec bits of manifest "exec" files are repaired (chmod 0755)
  * like runtime_check. Returns the state (>= 0) or -1 (bad argument, no runtime root). Blocking: worker threads. */
 int runtime_fetch_status(unsigned mode,RuntimeFetchStatus *out);
+/* Bytes a download job would fetch / unpack after the last status or job of this process: only the parts that are not OK;
+ * both parts (the most a repair fetches) when everything is OK or nothing was checked yet. Any thread. */
+void runtime_fetch_needed(uint64_t *download,uint64_t *unpacked);
 
 /* ---- download / repair job ------------------------------------------------------------------ */
 enum {
@@ -60,6 +76,7 @@ enum {
     RUNTIME_FETCH_REPAIR=1,         /* FULL check first; download only when it fails (default: QUICK check) */
     RUNTIME_FETCH_FORCE=2           /* download and replace even when the check passes */
 };
+enum {RUNTIME_FETCH_PART_RUNTIME=1u,RUNTIME_FETCH_PART_TEMPLATE=2u};   /* the template alone needs no app restart */
 typedef void (*RuntimeFetchStageFn)(void *ctx,int stage);
 typedef struct {
     unsigned flags;                 /* RUNTIME_FETCH_REPAIR | RUNTIME_FETCH_FORCE */
@@ -73,6 +90,7 @@ typedef struct {
     int error;                      /* 0 or RELEASE_FETCH_E_* / RUNTIME_FETCH_E_* */
     int http_status;                /* last HTTP status of the download, 0 none */
     int downloaded;                 /* 1 when the network was used */
+    unsigned parts;                 /* RUNTIME_FETCH_PART_* installed by this job (0: nothing to do) */
     uint32_t files;                 /* files extracted */
     RuntimeFetchStatus before;      /* the check that decided */
 } RuntimeFetchReport;
@@ -81,6 +99,8 @@ typedef struct {
 int runtime_fetch_run(const RuntimeFetchJob *job,RuntimeFetchReport *report);
 /* https://github.com<path> of the pinned zip. 0 or -1 (too small). */
 int runtime_fetch_url_path(char *out,size_t capacity);
+/* The same for the pinned template asset. 0, or -1 (too small, or the pin has no template part). */
+int runtime_fetch_template_url_path(char *out,size_t capacity);
 
 #ifdef RUNTIME_FETCH_TEST
 void runtime_fetch_pin_for_test(const RuntimeFetchPin *pin);   /* NULL restores the built-in pin */

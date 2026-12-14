@@ -2,6 +2,18 @@
 
 [Wersja polska](CHANGELOG.pl.md)
 
+## 1.4.3 (unreleased)
+
+- Updates screen: installed Steam, Epic and GOG games with an update, with the download size ("—" when unknown), Update selected / Update all and Check now; checks run at startup (throttled) and on demand.
+- Download server per provider in Settings, with "Automatic (fastest)" measured by short test downloads and a fallback when the chosen server fails.
+- M.2 extended storage (`/mnt/ext1`) and USB extended storage (`/mnt/ext0`) as targets for installs, moves, local games and presets. Moving an Epic or GOG game no longer loses its launch records.
+- Offline installers: Inno Setup installers from a `gameinstall/` folder on USB install as local games (USB, internal or extended storage); `.bat`/`.cmd` launch targets work for all local games.
+
+## 1.4.2 (2026-12-13)
+
+- Fix (issue #1): games no longer stop at "Checking the game and runtime" with "No Windows environment template for this runtime version" on consoles where the runtime was downloaded by the app. The Wine prefix template is now a separate, SHA-256 pinned asset of the runtime release (`ps5pcgl-template-0.2.0-ps5steam.36.zip`) that "Download runtime" installs; the runtime counts as incomplete without it.
+- If the runtime is already downloaded, only the template (about 131 MB) is fetched, without a second runtime download and without an app restart. Settings → Runtime and the prompt on "Play" show the size that actually has to be downloaded.
+
 ## 1.4.1 (2026-12-13, prerelease)
 
 - First daily prerelease on the test channel, published as `PPSA99587-1.4.1-test.zip`; same features as 1.4.0.

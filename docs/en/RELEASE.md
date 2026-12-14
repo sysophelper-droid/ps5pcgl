@@ -78,3 +78,20 @@ documentation writes `$PS5_HOST` and `$LOG_HOST` instead of addresses.
    State 2026-12-13: tag, zip and notes published (`v1.3.0` Latest, `v1.3.1` prerelease, `runtime-0.2.0-ps5steam.36`); `sce_sys/icon0.png` in the 1.3.0 zip is a 512×512 PNG, 12 893 B; the repository description on GitHub is
    set (one sentence: "Homebrew for a jailbroken PS5 that runs Windows PC games you own from Steam, Epic Games, GOG and local
    folders.").
+
+## Runtime release — checklist (since 1.4.2)
+
+Issue #1: the release `runtime-0.2.0-ps5steam.36` had no Wine prefix template, so for users without a deploy from a Mac no
+game started, while everything worked on the author's console (template uploaded by `runtime_deploy.py`). Before publishing
+a runtime release or an app with a new pin:
+
+1. `python3 scripts/runtime_build.py publish` — the release folder has **6 assets**: the runtime zip, the template zip
+   `ps5pcgl-template-<version>.zip`, `ps5steam-runtime.json`, `release.json`, `SHA256SUMS`, `SOURCES.txt`; `release.json`
+   and `src/runtime_pin_data.h` carry the `template_*` fields ([RUNTIME_FETCH.md](RUNTIME_FETCH.md) §11).
+2. Asset digests in `SHA256SUMS` = `release.json` = the app's pin; after a repeated `publish` the runtime zip of an already
+   published release must keep its digest (apps released earlier pin it).
+3. **From-scratch check** (no files uploaded from a computer): `tests.test_runtime_fetch`
+   (`test_from_scratch_runtime_and_template_then_the_launch_finds_the_template` — empty data folder, runtime and template
+   downloaded from a local release, status check, prefix prepared from the template as at a game start) and on the console:
+   the template folder moved aside (or a console without a Mac deploy) → "Play" → download → the game starts.
+4. After publishing: the GitHub release's asset list matches item 1 (`gh release view runtime-<version>`).

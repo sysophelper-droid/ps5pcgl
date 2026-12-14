@@ -4,7 +4,7 @@
 
 Status: **implemented and verified on the host 2026-12-13** (`src/release_fetch.c`, `src/runtime_fetch.c`, pin
 `src/runtime_pin_data.h`, `scripts/runtime_build.py publish`; tests `tests/test_runtime_fetch.py` 28/28, ASan/UBSan, commit
-`93b17d6`). On the console — not verified yet (RUNTIME_FETCH_VERIFICATION.md). Plan:
+`93b17d6`). Since 1.4.2 also the Wine prefix template (§11; tests 35/35). On the console — not verified yet (RUNTIME_FETCH_VERIFICATION.md). Plan:
 NIGHT_PLAN_2026-12-13.md stage 1a; background: research/RUNTIME_PRIVATE.md,
 [RELEASE.md](RELEASE.md) ("Before the first release", item 3).
 
@@ -17,7 +17,9 @@ user does not upload the runtime from a Mac — the app downloads it from the Gi
 - no `PPSA99995` title and no separate tile (the runtime is just files on `/data`);
 - `pw.bin` is **not** in the runtime zip — it ships in the app zip (`PPSA99587/pw.bin`, `native_app.py release`);
 - the version and zip digest are **pinned in the app build**: the app downloads exactly that one file and picks nothing from
-  the release list.
+  the release list;
+- since 1.4.2 the second pinned asset of the same release is the **Wine prefix template** (`ps5pcgl-template-<version>.zip`,
+  §11) — no game starts without it.
 
 In the UI (generic description; the integration details are still changing): a "Runtime" row in Settings (status, download,
 repair), a download prompt on "Play" when the runtime is missing, and a restart of the app after a runtime install.
@@ -39,6 +41,12 @@ from `src/runtime_prospero.h`; otherwise the job ends with `RUNTIME_FETCH_E_PIN`
 | `RUNTIME_PIN_ENTRIES` | 2,487 zip entries (all files) |
 | `RUNTIME_PIN_FILES` | 2,475 files of the runtime manifest |
 | `RUNTIME_PIN_UNPACKED` | 1,098,088,376 B unpacked |
+| `RUNTIME_PIN_TEMPLATE_ZIP` | `ps5pcgl-template-0.2.0-ps5steam.36.zip` (since 1.4.2) |
+| `RUNTIME_PIN_TEMPLATE_ZIP_SIZE` | 136,936,308 B |
+| `RUNTIME_PIN_TEMPLATE_ZIP_SHA256` | `6238a36beac3b11aaefb7cf3fb316200751a090869087f6a8204fd5b15ce57c2` |
+| `RUNTIME_PIN_TEMPLATE_MANIFEST_SHA256` | `71b92061e345885a000f1d14743d02777b1cba089fd7a017fde09ddc12a2416b` (`template.json`, the bytes of the template deployed from a Mac) |
+| `RUNTIME_PIN_TEMPLATE_ENTRIES` / `RUNTIME_PIN_TEMPLATE_FILES` | 1,933 zip entries / 1,932 files of `template.json` |
+| `RUNTIME_PIN_TEMPLATE_UNPACKED` | 382,372,968 B unpacked |
 
 The download address is built in code (`runtime_fetch_url_path`):
 `https://github.com/<owner>/<repo>/releases/download/runtime-<version>/<zip>` (`RELEASE_FETCH_OWNER` /
@@ -53,6 +61,10 @@ Runtime root: `/data/ps5pcgamelauncher-runtime/` (the parent of `APP_PATH_RUNTIM
 | --- | --- |
 | `pw-<version>/` | installed runtime (with the `ps5steam-runtime.json` manifest); other `pw-*` stay for rollback |
 | `runtime/gbe/<tag>/` | gbe_fork with its `gbe.json` manifest; reused only after a full check |
+| `runtime/template/<version>/` | the Wine prefix template with `template.json` (`APP_PATH_TEMPLATE`, every game's prefix is copied from it) |
+| `.download-template-<version>.zip(.part)` | the template download (like the runtime zip: resumed, removed after the install) |
+| `.old-template-<version>/` | the previous template during the swap; removed once it finishes |
+| `.kept-template-<version>/` | a template of another build (template state `OTHER`) kept when replaced |
 | `.download-<version>.zip.part` | download in progress; kept after an interruption or cancel and resumed (Range) |
 | `.download-<version>.zip` | downloaded zip after the digest check; removed after the install |
 | `.staging-<version>-<token><n>/` | extraction of one job (a new name per job); always removed, old ones at the next job |
@@ -144,14 +156,16 @@ replace even when the check passes).
 ## 7. Space
 
 Needed beyond the `APP_PATHS_CONSOLE_RESERVE` reserve (60 GiB "free" on `/data`) and a 16 MiB margin: the missing part of
-the zip (up to 374,019,138 B) + 1,098,088,376 B unpacked — about **1.37 GiB** in total (1,472,107,514 B) for a first
-download. The swap is a `rename` (no extra space). Space is checked again before extraction.
+the zip (up to 374,019,138 B) + 1,098,088,376 B unpacked — about 1.37 GiB (1,472,107,514 B) for the runtime alone. Since
+1.4.2 the template is added (136,936,308 B + 382,372,968 B): a first download of both parts is about **1.85 GiB**
+(1,991,416,790 B), the template alone about **495 MiB** (519,309,276 B). Only the parts to fetch count. The swap is a `rename` (no extra space). Space is checked again before extraction.
 
 ## 8. Diagnostics
 
 Events `runtime.stage` / `runtime.failed`, codes 1000+ ([DIAGNOSTICS.md](DIAGNOSTICS.md), "Runtime download and app
 update"): 1001–1008 stage, 1010–1013 state (`error` = number of bad files), `runtime.failed` 1001–1008 = the failing stage
-with `error` = −code. No paths, file names or URLs.
+with `error` = −code; since 1.4.2 also 1020–1023 = the state of the template alone (`error` = number of bad template files).
+No paths, file names or URLs.
 
 ## 9. Known limits
 
@@ -167,14 +181,36 @@ with `error` = −code. No paths, file names or URLs.
 
 1. In-title package: `runtime_build.py package --in-title` (after a regular runtime release — skill `runtime-release`,
    [RUNTIME_BUILD.md](RUNTIME_BUILD.md)).
-2. `python3 scripts/runtime_build.py publish` → `dist/release/runtime-<version>/` (zip without `pw.bin`,
-   `ps5steam-runtime.json`, `SHA256SUMS`, `SOURCES.txt`, `release.json`, `pw.bin` for the app zip) and the pin
-   `src/runtime_pin_data.h`.
-3. A GitHub release tagged `runtime-<version>` with **5 assets**: zip, `ps5steam-runtime.json`, `release.json`,
+2. `python3 scripts/runtime_build.py publish` → `dist/release/runtime-<version>/` (zip without `pw.bin`, the template zip
+   `ps5pcgl-template-<version>.zip`, `ps5steam-runtime.json`, `SHA256SUMS`, `SOURCES.txt`, `release.json`, `pw.bin` for the
+   app zip) and the pin `src/runtime_pin_data.h`. The template comes from `.toolchain/runtime/template-build/` (or
+   `--template`), checked against that folder's `SHA256SUMS` and the lock.
+3. A GitHub release tagged `runtime-<version>` with **6 assets**: zip, template zip, `ps5steam-runtime.json`, `release.json`,
    `SHA256SUMS`, `SOURCES.txt` (`pw.bin` is not a runtime asset). Asset digests must match `release.json`.
 4. App build with the new pin (`PS5PCGL_PRIVATE_RUNTIME_VERSION` = the new version) and `native_app.py release` (takes
    `pw.bin` from `dist/release/runtime-<version>/`) → app release ([APP_UPDATE.md](APP_UPDATE.md) §8). The app only ever
    downloads the runtime pinned in its build.
 
-State of `.36` (2026-12-13): draft release `runtime-0.2.0-ps5steam.36` with 5 assets (digests = pin), to be published
-together with the app release.
+State of `.36` (2026-12-13): release `runtime-0.2.0-ps5steam.36` published with 5 assets — **without the template** (issue
+#1). Hotfix 1.4.2: the same release gets the asset `ps5pcgl-template-0.2.0-ps5steam.36.zip` plus new `SHA256SUMS` and
+`release.json`; the runtime zip and its digest are unchanged (1.4.0 pins them too).
+
+## 11. Prefix template (1.4.2)
+
+Issue #1 (1.4.0 from ProsperoStore, FW 13.60, runtime `.36`): every game ended at "Checking the game and runtime — error"
+with the reason "No Windows environment template for this runtime version", and downloading the runtime again did not help.
+Cause: a game launch copies its prefix from `APP_PATH_TEMPLATE` = `<runtime>/runtime/template/<version>/` (`src/game_launch.c`,
+stage 7), but the runtime release held only `pw-<version>/` and `runtime/gbe/<tag>/`, and `runtime_fetch.c` installed no
+template. It worked on the author's console because `runtime_deploy.py` had uploaded the template from a Mac.
+
+| Element | Behaviour since 1.4.2 |
+| --- | --- |
+| Asset | `ps5pcgl-template-<version>.zip`: entries `runtime/template/<version>/…` and `template.json` (bytes unchanged), reproducible (`rm.write_zip`) |
+| Pin | name, size, SHA-256 of the zip, SHA-256 of `template.json`, entry and file counts, unpacked size |
+| State | the runtime is incomplete without its template: `state` = `CORRUPT` when `pw` and gbe are good but the template is not (`template_state`: `MISSING` / `CORRUPT` / `OTHER`) |
+| Check of the installed one | quick: `template.json` digest, presence and size of the files; full: + SHA-256 of every file (files outside the list are no error) |
+| Job | fetches only the missing parts: with a good `pw-<version>` the template alone (no second 357 MB download, no app restart; notice "Runtime ready — you can start the game") |
+| Install | resumed download, SHA-256 against the pin, extraction into the same staging (`release_fetch_unzip` rules), full inventory (nothing besides the list), `rename` into place; folders `0777` like the runtime |
+| Size in the UI | Settings > Runtime and the prompt on "Play" show what really has to be fetched (`runtime_fetch_needed`) |
+| Game without the template | error "The game runtime files are incomplete or damaged" with the item "Download runtime"; the job fetches the template, then "Try again" starts the game |
+

@@ -125,6 +125,8 @@ enum { UI_NOTICE_NONE, UI_NOTICE_UNAVAILABLE, UI_NOTICE_FAVORITE_ADDED, UI_NOTIC
        UI_NOTICE_UPDATE_AVAILABLE, UI_NOTICE_RUNTIME_INSTALLED, UI_NOTICE_RUNTIME_FAILED, UI_NOTICE_UPDATE_FAILED,
        /* games wait for the restart; the update offered changed under its question (asked again) */
        UI_NOTICE_RESTART_REQUIRED, UI_NOTICE_UPDATE_CHANGED,
+       /* 1.4.2: the runtime job finished without needing a restart (only the prefix template was installed) */
+       UI_NOTICE_RUNTIME_READY,
        UI_NOTICE_COUNT };
 /* Cloud service of a game's provider for labels ("Steam Cloud", Epic / GOG Cloud; catalogue text: UI thread only). */
 static inline const char *ui_cloud_name(uint32_t appid){unsigned p=GAME_ID_PROVIDER(appid);

@@ -1695,6 +1695,8 @@ runtime.fetch.confirm.repair_button = Napraw
 # Powiadomienia
 runtime.fetch.notice.installed = Runtime zainstalowany — uruchom aplikację ponownie
 runtime.fetch.notice.failed = Pobieranie runtime'u nie powiodło się — szczegóły w Ustawieniach > Runtime
+# 1.4.2: zadanie skończone bez potrzeby ponownego uruchomienia (doinstalowany sam szablon prefiksu)
+runtime.fetch.notice.ready = Runtime gotowy — możesz uruchomić grę
 
 # ---------- bridge: teksty, które mostek (ui_bridge*.c) wkłada do modelu ----------
 # Usługa Cloud gry (etykiety, powiadomienia)
