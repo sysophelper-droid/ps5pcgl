@@ -223,6 +223,11 @@ int pe_parse(const PeReader *r,PeImage *o){
  o->is_dotnet=o->directory_count>PE_DIR_CLR&&o->directories[PE_DIR_CLR].rva&&o->directories[PE_DIR_CLR].size;
  o->imports_valid=1;walk_imports(r,o,0);walk_imports(r,o,1);read_tls(r,o);
  if(pe_section_by_name(o,".xtext")&&pe_section_by_name(o,".xcode")&&pe_section_by_name(o,".srdata"))o->import_flags|=PE_HINT_DENUVO;
+ {unsigned unnamed=0;int big_rwx=0;   /* Deathloop: Denuvo's own sections left without names, one of them a huge RWX blob */
+  for(uint32_t i=0;i<o->section_count;++i){const PeSection *x=&o->sections[i];if(x->name[0])continue;++unnamed;
+   uint32_t extent=x->virtual_size>x->raw_size?x->virtual_size:x->raw_size;
+   if((x->characteristics&PE_DENUVO_RWX)==PE_DENUVO_RWX&&extent>=PE_DENUVO_RWX_MIN)big_rwx=1;}
+  if(unnamed>=PE_DENUVO_UNNAMED_MIN&&big_rwx)o->import_flags|=PE_HINT_DENUVO;}
  errno=0;return 0;
 }
 

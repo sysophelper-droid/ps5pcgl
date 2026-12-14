@@ -64,12 +64,18 @@ enum {
     PE_HINT_QD_INPUT=1u<<27,PE_HINT_QD_GAMEPAD=1u<<28,
     /* Denuvo Anti-Tamper: the sections .xtext, .xcode and .srdata together (Planet Coaster, Marvel's Midnight Suns). It
      * activates the game online with a ticket of the real Steam client: "Steam is currently in Offline Mode" or a crash
-     * of the runtime at the start (CE-108255-1). The game is marked unsupported (game_profile_apply_detection). */
+     * of the runtime at the start (CE-108255-1). The game is marked unsupported (game_profile_apply_detection).
+     * Second pattern (Deathloop, Epic): at least PE_DENUVO_UNNAMED_MIN sections with empty names, one of them
+     * read+write+execute and at least PE_DENUVO_RWX_MIN bytes (there ~440 MB, 0xE0000020). Ordinary packers (UPX,
+     * Themida, VMProtect) name their sections, and a linker never emits empty names, so false positives stay rare. */
     PE_HINT_DENUVO=1u<<29,
     /* AMD GPU Services imported (static or delay): the exe does not load without amd_ags_x64.dll, so the launcher never
      * turns Wine's builtin off for it (game_launch, RuntimeLaunchSpec.ags_builtin 2). */
     PE_IMPORT_AMD_AGS=1u<<30
 };
+#define PE_DENUVO_UNNAMED_MIN 3u               /* unnamed sections for the second Denuvo pattern */
+#define PE_DENUVO_RWX_MIN (64u*1024u*1024u)      /* size of the unnamed RWX section (virtual or raw, the larger) */
+#define PE_DENUVO_RWX 0xE0000000u                /* IMAGE_SCN_MEM_EXECUTE|READ|WRITE */
 #define PE_MAX_IMPORT_FUNCTIONS 8192u /* names read per signature DLL (wintrust, imagehlp) */
 /* Graphics API values; equal to GAME_GRAPHICS_* in game_profile.h. */
 enum {PE_GRAPHICS_AUTO=0,PE_GRAPHICS_DXVK=1,PE_GRAPHICS_OPENGL=2,PE_GRAPHICS_GDI=3,PE_GRAPHICS_D3D12=4};
