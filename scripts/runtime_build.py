@@ -57,8 +57,9 @@ Commands (everything lands under .toolchain/runtime/, never in src/):
              rebuilt Wine modules of wine_ps5.ship (PRX and PE; those in
              wine_ps5.added are new to the release), the components' files
              (Wine Mono, licences, the registry fragments the app merges into
-             older prefixes), plus ps5steam-runtime.json) and
-             ps5steam/runtime/gbe/<tag> -> package/<version>/
+             older prefixes), plus its manifest <family>-runtime.json) and
+             <family>/runtime/gbe/<tag> -> package/<version>/ (family ps5pcgl
+             from 0.2.0-ps5pcgl.37, ps5steam before: docs/REBRAND.md)
   upload-dir a folder mirroring the console's /data with what changed
              since an earlier package (manual FTP upload)
   manifest   write a manifest for any directory (--version, --capability)
@@ -119,7 +120,8 @@ WINE_UNIX_DIR = WINE_LIB_DIR + "/x86_64-unix"     # the PRX modules
 WINE_PE_ARCHS = ("i386-windows", "x86_64-windows")  # the PE modules
 TITLE_VOLUME, WINE_VOLUME = "ps5steam-runtime-title-work", "ps5steam-runtime-work"
 TEMPLATE_CONTAINER, CROSS_CONTAINER = "ps5steam-runtime-template", "ps5steam-runtime-winecross"
-RUNTIME_MANIFEST = "ps5steam-runtime.json"     # src/runtime_prospero.h RUNTIME_MANIFEST_NAME
+# src/runtime_prospero.h RUNTIME_MANIFEST_NAME / RUNTIME_MANIFEST_OLD_NAME: rm.manifest_name(version) of each release
+RUNTIME_MANIFEST = rm.MANIFEST_NAMES[0]
 COMPONENTS = OUT / "components"
 REGISTRY_DIR = DOCKER_DIR                       # prefix-media.reg, prefix-dotnet.reg (UPSTREAM.json components)
 WINE_LICENSE_DIR = "win/wine/share/wine/licenses"  # beside fonts/ (codecs stage, already on the console)
@@ -768,7 +770,7 @@ def template_cmd(args) -> int:
            "sh", "/scripts/build-template.sh", check=True)
     version = pw["fork"]["runtime_version"]
     if not args.stop_after_wine:
-        zip_path = out / f"ps5steam-template-{version}.zip"
+        zip_path = out / rm.template_zip_name(version)
         if not zip_path.is_file():
             raise BuildError(f"the template build finished without {zip_path.name}")
         say(f"template {zip_path.name} {rm.sha256_file(zip_path)}")
@@ -805,9 +807,9 @@ def status_report() -> dict:
                        "wine_ps5_ntdll": OUT / "wine-ps5/patched/prx/ntdll.prx",
                        "lapy": OUT / "lapy" / pw["build"]["lapy"]["target_title"] / "lapy.elf",
                        "gbe": OUT / "gbe" / gbe["tag"] / "gbe.json",
-                       "template_zip": out / f"ps5steam-template-{version}.zip",
+                       "template_zip": out / rm.template_zip_name(version),
                        "components": COMPONENTS / "vkd3d-proton/x64/d3d12.dll",
-                       "package_zip": OUT / "package" / version / f"ps5steam-runtime-{version}.zip"}.items():
+                       "package_zip": OUT / "package" / version / f"{rm.runtime_family(version)}-runtime-{version}.zip"}.items():
         report["artifacts"][name] = rm.sha256_file(path) if path.is_file() else None
     return report
 
@@ -1270,6 +1272,7 @@ def build_package(*, release_zip: Path, eboot: Path | None, gbe_dir: Path, out_d
     added = set(pw.get("wine_ps5", {}).get("added", []))
     version = pw["fork"]["runtime_version"] if fork else pw["fork"]["upstream_runtime_version"]
     capabilities = sorted(pw["fork"]["capabilities"], key=rm.CAPABILITIES.index) if fork else []
+    manifest = rm.manifest_name(version)          # ps5pcgl-runtime.json from 0.2.0-ps5pcgl.37 (docs/REBRAND.md)
     out_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out_dir) as scratch:
         title = Path(scratch) / (f"pw-{version}" if in_title else f"homebrew/{TITLE_ID}")
@@ -1284,8 +1287,8 @@ def build_package(*, release_zip: Path, eboot: Path | None, gbe_dir: Path, out_d
                 with archive.open(info) as source, target.open("wb") as handle:
                     shutil.copyfileobj(source, handle, 1 << 20)
                 modes[rel] = 0o755 if (info.external_attr >> 16) & 0o111 else 0o644
-        if RUNTIME_MANIFEST in modes:
-            raise BuildError(f"the release already has {RUNTIME_MANIFEST}")
+        if any(name in modes for name in rm.MANIFEST_NAMES):
+            raise BuildError(f"the release already has a {' or '.join(rm.MANIFEST_NAMES)}")
         patches, wine_patches, wine_files = [], [], []
         for name, source in sorted(wine_modules.items()):
             rel = f"{WINE_UNIX_DIR}/{name}" if "/" not in name else f"{WINE_LIB_DIR}/{name}"
@@ -1337,7 +1340,7 @@ def build_package(*, release_zip: Path, eboot: Path | None, gbe_dir: Path, out_d
         # Component files are new paths, but for the ones a component replaces (Zink: win/mesa-zink).
         replaced = {f"{z['to']}/{rel}" for z in [pw.get("components", {}).get("zink")] if z for rel in z["dlls"]}
         for rel, source in sorted(extras.items()):
-            if rm.path_problem(rel) or (rel in modes and rel not in replaced) or rel == RUNTIME_MANIFEST:
+            if rm.path_problem(rel) or (rel in modes and rel not in replaced) or rel in rm.MANIFEST_NAMES:
                 raise BuildError(f"component file {rel} is not a new path of the title folder")
             (title / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, title / rel)
@@ -1354,11 +1357,11 @@ def build_package(*, release_zip: Path, eboot: Path | None, gbe_dir: Path, out_d
         problems = rm.check_document(doc)
         if problems:
             raise BuildError("runtime manifest: " + "; ".join(problems[:10]))
-        rm.write_text_atomic(title / RUNTIME_MANIFEST, rm.dumps(doc))
-        modes[RUNTIME_MANIFEST] = 0o644
+        rm.write_text_atomic(title / manifest, rm.dumps(doc))
+        modes[manifest] = 0o644
         root = f"pw-{version}" if in_title else f"homebrew/{TITLE_ID}"
         members = [(f"{root}/{rel}", title / rel, mode) for rel, mode in modes.items()]
-        gbe_base = f"runtime/gbe/{gbe['tag']}/" if in_title else f"ps5steam/runtime/gbe/{gbe['tag']}/"
+        gbe_base = f"runtime/gbe/{gbe['tag']}/" if in_title else f"{rm.zip_root(version)}runtime/gbe/{gbe['tag']}/"
         gbe_doc = json.loads((gbe_dir / "gbe.json").read_text())
         for entry in gbe_doc["files"]:
             source = gbe_dir / entry["path"]
@@ -1366,14 +1369,14 @@ def build_package(*, release_zip: Path, eboot: Path | None, gbe_dir: Path, out_d
                 raise BuildError(f"gbe {entry['path']} changed since gbe.json")
             members.append((gbe_base + entry["path"], source, 0o644))
         members.append((gbe_base + "gbe.json", gbe_dir / "gbe.json", 0o644))
-        name = f"ps5pcgl-runtime-{version}.zip" if in_title else f"ps5steam-runtime-{version}.zip"
+        name = f"ps5pcgl-runtime-{version}.zip" if in_title else f"{rm.runtime_family(version)}-runtime-{version}.zip"
         digest = rm.write_zip(out_dir / name, members)
-        shutil.copyfile(title / RUNTIME_MANIFEST, out_dir / RUNTIME_MANIFEST)
+        shutil.copyfile(title / manifest, out_dir / manifest)
     package = {"format": "ps5steam-runtime-package/1", "version": version, "zip": name, "zip_sha256": digest,
                "zip_root": "/data/ps5pcgamelauncher-runtime" if in_title else "/data", "capabilities": capabilities,
                "eboot": doc["eboot"], **({"layout": "in-title", "host_dir": f"pw-{version}"} if in_title else {}),
                "eboot_sha256": next(f["sha256"] for f in files if f["path"] == ("pw.bin" if in_title else "eboot.bin")),
-               "runtime_manifest_sha256": rm.sha256_file(out_dir / RUNTIME_MANIFEST),
+               "runtime_manifest": manifest, "runtime_manifest_sha256": rm.sha256_file(out_dir / manifest),
                "files": len(files), "bytes": sum(f["size"] for f in files),
                "gbe": {"tag": gbe["tag"], "dir": gbe_base.rstrip("/")},
                "template_version": doc["template"]}
@@ -1383,7 +1386,7 @@ def build_package(*, release_zip: Path, eboot: Path | None, gbe_dir: Path, out_d
     if extras:
         package["component_files"] = len(extras)
     (out_dir / "package.json").write_text(json.dumps(package, indent=2) + "\n")
-    (out_dir / "SHA256SUMS").write_text(f"{digest}  {name}\n{package['runtime_manifest_sha256']}  {RUNTIME_MANIFEST}\n")
+    (out_dir / "SHA256SUMS").write_text(f"{digest}  {name}\n{package['runtime_manifest_sha256']}  {manifest}\n")
     return package
 
 
@@ -1423,7 +1426,7 @@ def package_cmd(args) -> int:
 # ---- template under a new runtime version ---------------------------------------------
 
 def template_base(version: str) -> str:
-    return f"ps5steam/runtime/template/{version}/"
+    return f"{rm.zip_root(version)}runtime/template/{version}/"     # ps5pcgl/ from 0.2.0-ps5pcgl.37
 
 
 def retag_template(source_zip: Path, from_version: str, to_version: str, out_dir: Path, reason: str) -> dict:
@@ -1463,7 +1466,7 @@ def retag_template(source_zip: Path, from_version: str, to_version: str, out_dir
         manifest = Path(scratch) / "template.json"
         rm.write_text_atomic(manifest, rm.dumps(new_doc))
         members.append((new_base + "template.json", manifest, 0o666))
-        name = f"ps5steam-template-{to_version}.zip"
+        name = rm.template_zip_name(to_version)
         digest = rm.write_zip(out_dir / name, members)
         shutil.copyfile(manifest, out_dir / f"template-{to_version}.json")
     sums = out_dir / "SHA256SUMS"
@@ -1483,13 +1486,13 @@ def template_retag_cmd(_args) -> int:
     if not source or source == version:
         raise BuildError("build.template.content_version names no other template version; build the template")
     out = OUT / "template-build"
-    source_zip = out / f"ps5steam-template-{source}.zip"
+    source_zip = out / rm.template_zip_name(source)
     if not source_zip.is_file():
         raise BuildError(f"no {source_zip.relative_to(OUT)}: runtime_build.py template (of {source}) first")
     if spec.get("content_zip_sha256") and rm.sha256_file(source_zip) != spec["content_zip_sha256"]:
         raise BuildError(f"{source_zip.name} is not the locked template {spec['content_zip_sha256']}")
     retag_template(source_zip, source, version, out, spec.get("retag_reason", "same files"))
-    name = f"ps5steam-template-{version}.zip"
+    name = rm.template_zip_name(version)
     digest = rm.sha256_file(out / name)
     if spec.get("zip_sha256") and digest != spec["zip_sha256"]:
         raise BuildError(f"{name} {digest} is not the locked {spec['zip_sha256']}")
@@ -1561,7 +1564,7 @@ def overlay_template(source_zip: Path, from_version: str, to_version: str, out_d
         rm.write_text_atomic(manifest, rm.dumps(new_doc))
         members = [(new_base + f["path"], prefix / f["path"], 0o666) for f in files]
         members.append((new_base + "template.json", manifest, 0o666))
-        name = f"ps5steam-template-{to_version}.zip"
+        name = rm.template_zip_name(to_version)
         digest = rm.write_zip(out_dir / name, members)
         shutil.copyfile(manifest, out_dir / f"template-{to_version}.json")
     sums = out_dir / "SHA256SUMS"
@@ -1579,7 +1582,7 @@ def template_overlay_cmd(_args) -> int:
     if not source or source == version or "components" not in pw:
         raise BuildError("build.template.content_version names no other template version, or no components")
     out = OUT / "template-build"
-    source_zip = out / f"ps5steam-template-{source}.zip"
+    source_zip = out / rm.template_zip_name(source)
     if not source_zip.is_file():
         raise BuildError(f"no {source_zip.relative_to(OUT)}: runtime_build.py template (of {source}) first")
     if spec.get("content_zip_sha256") and rm.sha256_file(source_zip) != spec["content_zip_sha256"]:
@@ -1593,7 +1596,7 @@ def template_overlay_cmd(_args) -> int:
         note["liberation_fonts"] = comps["liberation_fonts"]["version"]
     doc = overlay_template(source_zip, source, version, out, template_overlay_files(pw), template_registries(pw), note,
                            template_user_registries(pw), THIN_LAYOUT if "liberation_fonts" in comps else None)
-    name = f"ps5steam-template-{version}.zip"
+    name = rm.template_zip_name(version)
     digest = rm.sha256_file(out / name)
     say(f"template {name} {digest} ({len(doc['files'])} files: those of {source} + {doc['overlay']['files']} "
         f"from the components, {len(doc['overlay']['replaced'])} replaced; registries "
@@ -1639,9 +1642,10 @@ def unpin_cmd(args) -> int:
     lock = Path(args.lock)
     doc, text, ensure_ascii = rr.load(lock)
     new, summary = rr.unpin(doc, patch_dir=Path(args.patches), capabilities=rm.CAPABILITIES,
-                            deployed=deployed_eboots(Path(args.out) / "deploy-state.json"))
+                            deployed=deployed_eboots(Path(args.out) / "deploy-state.json"), version=getattr(args, "version", None))
     release_write(args, lock, text, new, ensure_ascii)
-    say(f"{'would unpin' if args.dry_run else 'unpinned'} {summary['version']} (was eboot.bin {summary['eboot_sha256']}, "
+    renamed = f" (renamed from {summary['renamed_from']})" if summary.get("renamed_from") else ""
+    say(f"{'would unpin' if args.dry_run else 'unpinned'} {summary['version']}{renamed} (was eboot.bin {summary['eboot_sha256']}, "
         f"template {summary['template_zip_sha256']}). Next: title, wine-ps5 (if Wine changed), template-overlay, package, "
         f"then pin")
     return 0
@@ -1653,7 +1657,7 @@ def pin_cmd(args) -> int:
     version = doc["fork"]["runtime_version"]
     new, summary = rr.pin(doc, patch_dir=Path(args.patches), capabilities=rm.CAPABILITIES,
                           title_dir=out / "title-build/title",
-                          template_zip=out / "template-build" / f"ps5steam-template-{version}.zip",
+                          template_zip=out / "template-build" / rm.template_zip_name(version),
                           derivation=args.derivation, changed=args.changed, date=args.date)
     new_text = release_write(args, lock, text, new, ensure_ascii)
     package_dir = out / "package" / version
@@ -1716,7 +1720,7 @@ def write_upload_dir(out: Path, sources: list[tuple[Path, list[str]]], name_map)
     return written
 
 
-MANIFEST_NAMES = ("ps5steam-runtime.json", "template.json", "gbe.json")
+MANIFEST_NAMES = (*rm.MANIFEST_NAMES, "template.json", "gbe.json")
 
 
 def upload_dir_cmd(args) -> int:
@@ -1732,10 +1736,11 @@ def upload_dir_cmd(args) -> int:
     for path, package in ((zip_new, package_new), (zip_old, package_old)):
         if rm.sha256_file(path) != package["zip_sha256"]:
             raise BuildError(f"{path.name} does not match its package.json")
-    runtime = upload_plan(zip_contents(zip_old), zip_contents(zip_new))
+    # From a ps5steam package to a ps5pcgl one the gbe files move from ps5steam/ to ps5pcgl/ in the zip, not on the console.
+    runtime = upload_plan(zip_contents(zip_old), zip_contents(zip_new), old_base=rm.zip_root(since), new_base=rm.zip_root(version))
     t_new, t_old = package_new["template_version"], package_old["template_version"]
     tmpl_dir = OUT / "template-build"
-    tzip_new, tzip_old = tmpl_dir / f"ps5steam-template-{t_new}.zip", tmpl_dir / f"ps5steam-template-{t_old}.zip"
+    tzip_new, tzip_old = tmpl_dir / rm.template_zip_name(t_new), tmpl_dir / rm.template_zip_name(t_old)
     sums = {}
     for line in (tmpl_dir / "SHA256SUMS").read_text().splitlines():
         if len(line.split()) == 2:
@@ -1782,7 +1787,7 @@ def upload_dir_cmd(args) -> int:
     executables = ", ".join(f["remote"].rsplit("/", 1)[1] for f in files if f["exec"]) or "brak"
     steps += ["", f"Pliki wykonywalne: {executables} — prawa 755 (SITE CHMOD; bez tego aplikacja naprawia je sama).",
               f"Pozostałe pliki pakietu ({len(runtime['same'])}, w tym gbe_fork) są bez zmian.",
-              "Spis z pełnymi sumami: upload.json. Aplikacja sprawdza pliki względem ps5steam-runtime.json",
+              f"Spis z pełnymi sumami: upload.json. Aplikacja sprawdza pliki względem {rm.manifest_name(version)}",
               "i template.json przed uruchomieniem gry."]
     (out / "UPLOAD.txt").write_text("\n".join(steps) + "\n")
     say(f"upload folder {out}: {len(files)} files" + (f", rename {old_dir} -> {new_dir}" if rename else ""))
@@ -1790,6 +1795,7 @@ def upload_dir_cmd(args) -> int:
 
 
 def manifest_cmd(args) -> int:
+    args.name = args.name or rm.manifest_name(args.version)
     files, dirs = rm.scan(Path(args.directory), exclude={args.name})
     doc = rm.document(args.version, files, dirs=dirs if args.dirs else None,
                       capabilities=args.capability if args.capability else None)
@@ -1902,13 +1908,13 @@ def template_asset(version: str) -> str:
 
 def template_source(package: dict, pw: dict, folder: Path | None = None) -> Path:
     """The prefix template zip of the package's runtime (runtime_build.py template / template-retag / template-overlay:
-    .toolchain/runtime/template-build/ps5steam-template-<template_version>.zip), checked against template-build/SHA256SUMS
+    .toolchain/runtime/template-build/<family>-template-<template_version>.zip), checked against template-build/SHA256SUMS
     and, when the lock names one, its pinned digest (build.template.zip_sha256)."""
     version = package.get("template_version")
     if not isinstance(version, str) or not rm.version_ok(version):
         raise BuildError("package.json names no template_version")
     folder = folder or OUT / "template-build"
-    source = folder / f"ps5steam-template-{version}.zip"
+    source = folder / rm.template_zip_name(version)
     if not source.is_file():
         raise BuildError(f"{source.name} not found in {folder}: build it (runtime_build.py template / template-overlay)")
     digest = rm.sha256_file(source)
@@ -1928,14 +1934,14 @@ def template_source(package: dict, pw: dict, folder: Path | None = None) -> Path
 
 def publish_template(source_zip: Path, out: Path, version: str) -> dict:
     """The template asset of a runtime release (1.4.2, GitHub issue #1: the app could not launch games without it). Every
-    file of ps5steam/runtime/template/<version>/ (or ps5pcgamelauncher/...) moved under runtime/template/<version>/ - the
+    file of <family>/runtime/template/<version>/ (ps5steam/, ps5pcgamelauncher/ or ps5pcgl/) moved under runtime/template/<version>/ - the
     folder the app installs it to below its runtime root (APP_PATH_TEMPLATE) - checked against template.json, whose bytes
     are kept (the app pins its digest: a template deployed from a Mac with the same file passes too). Reproducible
     (rm.write_zip)."""
     target = f"runtime/template/{version}/"
     with tempfile.TemporaryDirectory(dir=out) as scratch, zipfile.ZipFile(source_zip) as archive:
         infos = [i for i in archive.infolist() if not i.is_dir()]
-        bases = [f"{root}runtime/template/{version}/" for root in ("ps5steam/", "ps5pcgamelauncher/")]
+        bases = [f"{root}runtime/template/{version}/" for root in rm.ZIP_ROOTS]
         base = next((b for b in bases if b + TEMPLATE_MANIFEST in {i.filename for i in infos}), None)
         if base is None:
             raise BuildError(f"{source_zip.name} holds no template of {version} (retag it first: template-retag)")
@@ -2031,7 +2037,8 @@ def publish_check(out: Path, info: dict, version: str, host: str) -> None:
         names = z.namelist()
         if len(names) != info["entries"] or len(set(names)) != len(names) or f"{host}/{HOST_NAME}" in names:
             raise BuildError("the written zip has other entries than planned")
-        if z.read(f"{host}/{RUNTIME_MANIFEST}") != (out / RUNTIME_MANIFEST).read_bytes():
+        manifest = rm.manifest_name(version)
+        if z.read(f"{host}/{manifest}") != (out / manifest).read_bytes():
             raise BuildError("the zip's manifest is not the published one")
         if z.testzip() is not None:
             raise BuildError("the written zip fails its CRC check")
@@ -2053,7 +2060,8 @@ def publish_check(out: Path, info: dict, version: str, host: str) -> None:
 
 def publish_build(package: dict, package_dir: Path, source_zip: Path, out: Path, pw: dict, version: str, host: str,
                   gbe_base: str, template_zip: Path) -> dict:
-    manifest_name, host_name = f"{host}/{RUNTIME_MANIFEST}", f"{host}/{HOST_NAME}"
+    asset_manifest = rm.manifest_name(version)    # ps5pcgl-runtime.json from 0.2.0-ps5pcgl.37 (src/runtime_prospero.h)
+    manifest_name, host_name = f"{host}/{asset_manifest}", f"{host}/{HOST_NAME}"
     with tempfile.TemporaryDirectory(dir=out) as scratch, zipfile.ZipFile(source_zip) as archive:
         members, doc, host_digest, sources = [], None, None, ""
         for info in archive.infolist():
@@ -2122,19 +2130,19 @@ def publish_build(package: dict, package_dir: Path, source_zip: Path, out: Path,
         members.append((manifest_name, manifest_path, 0o644))
         zip_name = package["zip"]
         digest = rm.write_zip(out / zip_name, members)
-        shutil.copyfile(manifest_path, out / RUNTIME_MANIFEST)
+        shutil.copyfile(manifest_path, out / asset_manifest)
         info = {"format": "ps5pcgl-runtime-release/1", "version": version, "tag": release_tag(version),
                 "url": f"https://github.com/{RELEASE_REPOSITORY}/releases/download/{release_tag(version)}/{zip_name}",
                 "zip": zip_name, "zip_size": (out / zip_name).stat().st_size, "zip_sha256": digest,
-                "manifest_sha256": rm.sha256_file(out / RUNTIME_MANIFEST), "gbe": package["gbe"]["tag"],
+                "manifest": asset_manifest, "manifest_sha256": rm.sha256_file(out / asset_manifest), "gbe": package["gbe"]["tag"],
                 "gbe_sha256": rm.sha256_file(gbe_json), "entries": len(members),
-                "files": sum(1 for f in doc["files"] if f["path"] != RUNTIME_MANIFEST),
+                "files": sum(1 for f in doc["files"] if f["path"] not in rm.MANIFEST_NAMES),
                 "unpacked": sum(path.stat().st_size for _, path, _ in members),
                 "pw_bin_sha256": host_digest, "pw_bin": HOST_NAME, "source_package_sha256": package["zip_sha256"]}
         (out / "SOURCES.txt").write_text(sources_text(pw, doc, sources))
     info.update(publish_template(template_zip, out, version))
     rm.write_text_atomic(out / "release.json", json.dumps(info, indent=2) + "\n")
-    sums = {zip_name: digest, RUNTIME_MANIFEST: info["manifest_sha256"], "SOURCES.txt": rm.sha256_file(out / "SOURCES.txt"),
+    sums = {zip_name: digest, asset_manifest: info["manifest_sha256"], "SOURCES.txt": rm.sha256_file(out / "SOURCES.txt"),
             info["template_zip"]: info["template_zip_sha256"]}
     (out / "SHA256SUMS").write_text("".join(f"{v}  {k}\n" for k, v in sums.items()))
     return info
@@ -2210,7 +2218,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("directory")
     p.add_argument("--version", required=True)
     p.add_argument("--capability", action="append", choices=rm.CAPABILITIES)
-    p.add_argument("--name", default=RUNTIME_MANIFEST)
+    p.add_argument("--name", help="manifest file name (default the version's <family>-runtime.json)")
     p.add_argument("--dirs", action="store_true")
     p.add_argument("--force", action="store_true", help="write even when the console would refuse it")
     p.set_defaults(func=manifest_cmd)
@@ -2221,7 +2229,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--pin", default=str(PIN_HEADER), help="pin header for the app (default src/runtime_pin_data.h)")
     p.add_argument("--no-pin", action="store_true", help="write no pin header")
     p.add_argument("--template", help="prefix template zip (default .toolchain/runtime/template-build/"
-                                      "ps5steam-template-<package template_version>.zip)")
+                                      "<family>-template-<package template_version>.zip)")
     p.add_argument("--lock", default=str(PW_LOCK), help=argparse.SUPPRESS)
     p.set_defaults(func=publish_cmd)
     p = sub.add_parser("bump", help="start the next runtime release in the lock")
@@ -2233,6 +2241,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--patches", default=str(PATCH_DIR), help=argparse.SUPPRESS)
     p.set_defaults(func=bump_cmd)
     p = sub.add_parser("unpin", help="reopen the pins of the current, never deployed release for a rebuild")
+    p.add_argument("--version", help="the same release under the new name (0.2.0-ps5steam.37 -> 0.2.0-ps5pcgl.37)")
     p.add_argument("--dry-run", action="store_true", help="print the lock's diff, write nothing")
     p.add_argument("--lock", default=str(PW_LOCK), help=argparse.SUPPRESS)
     p.add_argument("--patches", default=str(PATCH_DIR), help=argparse.SUPPRESS)

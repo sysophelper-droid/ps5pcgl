@@ -221,7 +221,7 @@ do pakietu PS5.
 
 [Plik przypięć runtime'u](third_party/prospero-win/UPSTREAM.json) wskazuje źródła i sumy łatek. Archiwum źródeł
 jest powiązane z wydaniem wskazanym powyżej, a procedury opisuje [instrukcja budowania runtime'u](docs/RUNTIME_BUILD.md).
-`ps5steam-runtime.json` podaje listę plików i ich sumy. Noty licencyjne są w `LICENSES/`,
+`ps5pcgl-runtime.json` (do runtime'u `0.2.0-ps5steam.36` `ps5steam-runtime.json`) podaje listę plików i ich sumy. Noty licencyjne są w `LICENSES/`,
 `win/wine/share/wine/licenses/` i w katalogu gbe_fork.
 
 | Komponent | Wersja lub rewizja | Licencja i źródło |

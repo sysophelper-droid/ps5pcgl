@@ -53,13 +53,17 @@ The download address is built in code (`runtime_fetch_url_path`):
 `RELEASE_FETCH_REPO` from `src/release_fetch.h`). `pw.bin` of release `.36`: sha256
 `9a62f403c701cf61b17e5470a85fd105ed1590546767f6c0ff159d7e8550d639` (from `release.json`).
 
+App 1.4.3 pins `0.2.0-ps5pcgl.37` — the first release with the public `ps5pcgl` names (tag `runtime-0.2.0-ps5pcgl.37`, assets
+`ps5pcgl-runtime-0.2.0-ps5pcgl.37.zip`, `ps5pcgl-template-0.2.0-ps5pcgl.37.zip`, manifest `ps5pcgl-runtime.json`); values:
+[RUNTIME_37.md](RUNTIME_37.md) §9, names: [REBRAND.md](REBRAND.md).
+
 ## 3. Folder layout on the console
 
 Runtime root: `/data/ps5pcgamelauncher-runtime/` (the parent of `APP_PATH_RUNTIME_PRIVATE`).
 
 | Path (under the root) | Role |
 | --- | --- |
-| `pw-<version>/` | installed runtime (with the `ps5steam-runtime.json` manifest); other `pw-*` stay for rollback |
+| `pw-<version>/` | installed runtime (manifest `ps5pcgl-runtime.json` from `.37`, `ps5steam-runtime.json` up to `.36` — `runtime_check` reads both); other `pw-*` (e.g. `pw-0.2.0-ps5steam.36`) and their `.kept-pw-*` stay for rollback, a job touches only the folders of the pinned version |
 | `runtime/gbe/<tag>/` | gbe_fork with its `gbe.json` manifest; reused only after a full check |
 | `runtime/template/<version>/` | the Wine prefix template with `template.json` (`APP_PATH_TEMPLATE`, every game's prefix is copied from it) |
 | `.download-template-<version>.zip(.part)` | the template download (like the runtime zip: resumed, removed after the install) |
@@ -182,10 +186,10 @@ No paths, file names or URLs.
 1. In-title package: `runtime_build.py package --in-title` (after a regular runtime release — skill `runtime-release`,
    [RUNTIME_BUILD.md](RUNTIME_BUILD.md)).
 2. `python3 scripts/runtime_build.py publish` → `dist/release/runtime-<version>/` (zip without `pw.bin`, the template zip
-   `ps5pcgl-template-<version>.zip`, `ps5steam-runtime.json`, `SHA256SUMS`, `SOURCES.txt`, `release.json`, `pw.bin` for the
+   `ps5pcgl-template-<version>.zip`, the manifest `ps5pcgl-runtime.json` (up to `.36` `ps5steam-runtime.json`), `SHA256SUMS`, `SOURCES.txt`, `release.json`, `pw.bin` for the
    app zip) and the pin `src/runtime_pin_data.h`. The template comes from `.toolchain/runtime/template-build/` (or
    `--template`), checked against that folder's `SHA256SUMS` and the lock.
-3. A GitHub release tagged `runtime-<version>` with **6 assets**: zip, template zip, `ps5steam-runtime.json`, `release.json`,
+3. A GitHub release tagged `runtime-<version>` with **6 assets**: zip, template zip, `ps5pcgl-runtime.json`, `release.json`,
    `SHA256SUMS`, `SOURCES.txt` (`pw.bin` is not a runtime asset). Asset digests must match `release.json`.
 4. App build with the new pin (`PS5PCGL_PRIVATE_RUNTIME_VERSION` = the new version) and `native_app.py release` (takes
    `pw.bin` from `dist/release/runtime-<version>/`) → app release ([APP_UPDATE.md](APP_UPDATE.md) §8). The app only ever

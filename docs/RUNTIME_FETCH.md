@@ -53,13 +53,17 @@ Adres pobierania budowany w kodzie (`runtime_fetch_url_path`):
 `RELEASE_FETCH_REPO` z `src/release_fetch.h`). `pw.bin` wydania `.36`: sha256
 `9a62f403c701cf61b17e5470a85fd105ed1590546767f6c0ff159d7e8550d639` (z `release.json`).
 
+Aplikacja 1.4.3 przypina `0.2.0-ps5pcgl.37` — pierwsze wydanie z publicznymi nazwami `ps5pcgl` (tag
+`runtime-0.2.0-ps5pcgl.37`, zasoby `ps5pcgl-runtime-0.2.0-ps5pcgl.37.zip`, `ps5pcgl-template-0.2.0-ps5pcgl.37.zip`, manifest
+`ps5pcgl-runtime.json`); wartości: [RUNTIME_37.md](RUNTIME_37.md) §9, nazwy: [REBRAND.md](REBRAND.md).
+
 ## 3. Układ folderów na konsoli
 
 Korzeń runtime'u: `/data/ps5pcgamelauncher-runtime/` (rodzic `APP_PATH_RUNTIME_PRIVATE`).
 
 | Ścieżka (pod korzeniem) | Rola |
 | --- | --- |
-| `pw-<wersja>/` | zainstalowany runtime (z manifestem `ps5steam-runtime.json`); inne `pw-*` zostają do wycofania |
+| `pw-<wersja>/` | zainstalowany runtime (manifest `ps5pcgl-runtime.json` od `.37`, `ps5steam-runtime.json` do `.36` — `runtime_check` czyta oba); inne `pw-*` (np. `pw-0.2.0-ps5steam.36`) i ich `.kept-pw-*` zostają do wycofania, zadanie dotyka tylko katalogów przypiętej wersji |
 | `runtime/gbe/<tag>/` | gbe_fork z manifestem `gbe.json`; ponownie użyty tylko po pełnej kontroli |
 | `runtime/template/<wersja>/` | szablon prefiksu Wine z `template.json` (`APP_PATH_TEMPLATE`, stąd kopiowany prefiks każdej gry) |
 | `.download-template-<wersja>.zip(.part)` | pobieranie szablonu (jak zip runtime'u: wznawiane, usuwane po instalacji) |
@@ -183,10 +187,10 @@ etap porażki z `error` = −kod; od 1.4.2 także 1020–1023 = stan samego szab
 1. Pakiet in-title: `runtime_build.py package --in-title` (po zwykłym wydaniu runtime'u — skill `runtime-release`,
    [RUNTIME_BUILD.md](RUNTIME_BUILD.md)).
 2. `python3 scripts/runtime_build.py publish` → `dist/release/runtime-<wersja>/` (zip bez `pw.bin`, zip szablonu
-   `ps5pcgl-template-<wersja>.zip`, `ps5steam-runtime.json`, `SHA256SUMS`, `SOURCES.txt`, `release.json`, `pw.bin` dla zipa
+   `ps5pcgl-template-<wersja>.zip`, manifest `ps5pcgl-runtime.json` (do `.36` `ps5steam-runtime.json`), `SHA256SUMS`, `SOURCES.txt`, `release.json`, `pw.bin` dla zipa
    aplikacji) i przypięcie `src/runtime_pin_data.h`. Szablon bierze z `.toolchain/runtime/template-build/` (albo
    `--template`), sprawdzony wobec `SHA256SUMS` tego folderu i zamka.
-3. Wydanie GitHuba z tagiem `runtime-<wersja>` i **6 zasobami**: zip, zip szablonu, `ps5steam-runtime.json`, `release.json`,
+3. Wydanie GitHuba z tagiem `runtime-<wersja>` i **6 zasobami**: zip, zip szablonu, `ps5pcgl-runtime.json`, `release.json`,
    `SHA256SUMS`, `SOURCES.txt` (`pw.bin` nie jest zasobem runtime'u). Sumy zasobów muszą się zgadzać z `release.json`.
 4. Build aplikacji z nowym przypięciem (`PS5PCGL_PRIVATE_RUNTIME_VERSION` = nowa wersja) i `native_app.py release` (bierze
    `pw.bin` z `dist/release/runtime-<wersja>/`) → wydanie aplikacji ([APP_UPDATE.md](APP_UPDATE.md) §8). Aplikacja zawsze

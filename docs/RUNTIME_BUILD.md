@@ -191,7 +191,8 @@ Kontrolnie zbudowany wariant `PPSA99995` ma inną sumę niż wydanie (`5d809952�
    z plikiem `.ps5steam-keep` (konsola kopiuje pliki), brak stempla `drive_c/.ps5steam-template`
    (pisze go `runtime_prefix_prepare` po pełnej kopii — inaczej przerwana kopia wyglądałaby na gotową).
 4. `make_template.py export`: `template.json` (format niżej, `exec: false`, `dirs`),
-   `ps5steam-template-<wersja>.zip` z korzeniem `/data` (`ps5steam/runtime/template/<wersja>/…`),
+   `<rodzina>-template-<wersja>.zip` z korzeniem `/data` (`<rodzina>/runtime/template/<wersja>/…`; rodzina `ps5pcgl` od
+   `0.2.0-ps5pcgl.37`, `ps5steam` wcześniej — `runtime_manifest.template_zip_name`/`zip_root`),
    `files.txt`, `SHA256SUMS`, `path-report.json`, `PROVENANCE.txt` (wersje pakietów).
 
 Wersja szablonu = wersja runtime (`0.2.0-ps5steam.1`), bo `runtime_prefix_prepare` porównuje
@@ -537,8 +538,17 @@ Pełny opis, kontrakt z aplikacją, sumy i wycofanie do `.22`: [RUNTIME_23.md](R
 
 ## Wydanie runtime: bump i pin
 
-Wydanie `0.2.0-ps5steam.N+1` w locku robią dwa polecenia (`scripts/runtime_release.py`, testy `tests/test_runtime_bump.py`);
+Wydanie `0.2.0-ps5pcgl.N+1` w locku robią dwa polecenia (`scripts/runtime_release.py`, testy `tests/test_runtime_bump.py`);
 wcześniej robione ręcznie (tak powstało `.22` — [RUNTIME_22.md](RUNTIME_22.md)).
+
+**Nazwy (od `.37`, [REBRAND.md](REBRAND.md)):** wersje `<upstream>-ps5pcgl.N` i dawne `<upstream>-ps5steam.N` to jedna numeracja
+(`runtime_manifest.version_key`: `.37` ps5pcgl po `.36` ps5steam); `bump` daje zawsze rodzinę `ps5pcgl` (`--version` ze
+starą rodziną odrzucane), a `problems` odrzuca wersję `ps5steam` po `ps5pcgl`. Z wersji wynikają nazwy:
+`rm.manifest_name` (`ps5pcgl-runtime.json` / `ps5steam-runtime.json`), `rm.template_zip_name` i `rm.zip_root` szablonu z
+budowy, katalogi na konsoli. Nigdy nie wydane wydanie zmienia nazwę przez `unpin --version 0.2.0-ps5pcgl.N` (ten sam numer,
+nowa rodzina: wersja, `derivation_`/`files_`, `wine_ps5.checks.runtime_`; `previous` bez zmian), potem `template-overlay`,
+`pin`, `package --in-title`, `publish` — tak `0.2.0-ps5steam.37` stało się `0.2.0-ps5pcgl.37` ([RUNTIME_37.md](RUNTIME_37.md)
+§11).
 
 1. Łatki forka w `third_party/prospero-win/patches/` (kolejne numery po ostatniej z locka).
 2. `runtime_build.py bump` (`--dry-run` pokazuje różnicę locka i nic nie zapisuje):
@@ -618,7 +628,7 @@ robi z pakietu in-title (`package --in-title`, domyślnie `.toolchain/runtime/pa
 
 - `ps5pcgl-runtime-<wersja>.zip` — powtarzalny zip (sortowane wpisy, stałe daty) z `pw-<wersja>/` i `runtime/gbe/<tag>/`
   **bez `pw.bin`**; manifest w środku traci wpis `pw.bin`;
-- `ps5steam-runtime.json` (ten manifest), `SHA256SUMS`, `SOURCES.txt` (LGPL: seria łatek forka i przypięte rewizje
+- `ps5pcgl-runtime.json` (ten manifest; do `.36` `ps5steam-runtime.json`), `SHA256SUMS`, `SOURCES.txt` (LGPL: seria łatek forka i przypięte rewizje
   upstreamu), `release.json` (sumy, liczby, rozmiar po rozpakowaniu) oraz `pw.bin` dla zipa aplikacji
   (`native_app.py release`);
 - przypięcie aplikacji `src/runtime_pin_data.h` (zapisywane na końcu, tylko gdy się zmienia).

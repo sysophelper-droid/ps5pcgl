@@ -18,6 +18,7 @@ wersji = migracja). Projekt: `docs/research/DESIGN_H.md` §4 i decyzje §0a. Kod
 | Makra C / zmienne środowiskowe testów | `PS5STEAM_*` | **`PS5PCGL_*`** (np. `PS5PCGL_BACKEND_NATIVE`, `PS5PCGL_UPDATE_GOLDEN`) |
 | Prefiksy payloadów pldmgr, nazwy ELF w `dist/` | `ps5steam{diag,install,update,…}`, `ps5steam-*.elf` | `ps5pcgl{…}`, `ps5pcgl-*.elf`; stare wpisy `ps5steam…` nadal liczą się do limitu dwóch wersji i są sprzątane |
 | Dziennik startu gier | `ps5steam-launch/1` | zapis `ps5pcgl-launch/1`, odczyt obu |
+| Runtime (od `.37`, decyzja 2026-12-14, [RUNTIME_37.md](RUNTIME_37.md) §11): wersja, tag i zasoby wydania, manifest, korzeń zipa szablonu z budowy | `0.2.0-ps5steam.N`, `runtime-0.2.0-ps5steam.N`, `ps5steam-runtime.json`, `ps5steam-template-<v>.zip` z korzeniem `ps5steam/` | `0.2.0-ps5pcgl.N` (pierwsza `0.2.0-ps5pcgl.37`), `runtime-0.2.0-ps5pcgl.N`, `ps5pcgl-runtime.json`, `ps5pcgl-template-<v>.zip` z korzeniem `ps5pcgl/`; katalogi na konsoli (`pw-<v>`, `runtime/template/<v>`, `.kept-pw-<v>`, `.old-template-<v>`) idą za wersją; aplikacja i skrypty czytają obie rodziny |
 | User-Agent (Steam CDN, transport, SteamGridDB) | `PS5Steam/1` | `PS5PCGameLauncher/1` |
 | Title ID / contentId | `PPSA99587`, `UP9000-PPSA99587_00-PS5STEAM00000001` | Title ID **bez zmian** (nowy Title ID = nowa aplikacja, nowe przyznanie `/data`); contentId od 1.2.13 `XX0000-PPSA99587_00-PS5PCGL000000001` (bez prefiksu Sony, [RELEASE.md](RELEASE.md)) |
 
@@ -28,10 +29,16 @@ wersji = migracja). Projekt: `docs/research/DESIGN_H.md` §4 i decyzje §0a. Kod
    `ps5steam-client.txt`, sufiksy `.ps5steam-tmp` / `.ps5steam-part` (Steam Cloud i `runtime_write_atomic` je
    rozpoznają przy sprzątaniu; zmiana zostawiłaby nierozpoznane resztki), znacznik `drive_c/.ps5steam-template`.
 2. **`/download0/ps5steam`** (stary prywatny katalog sprzed przyznania `/data`) — źródło starej migracji.
-3. **Pakiet runtime**: wersje `0.2.0-ps5steam.N`, `ps5steam-runtime.json` w `PPSA99995`, korzeń zipów
-   `ps5steam/runtime/...`, nazwy obrazów i wolumenów Dockera (`ps5steam-runtime-*`, `ps5steam-radv-*`), łatki
-   prospero-win. Zmiana wymagałaby przebudowy runtime; `runtime_deploy.py` mapuje korzeń zipa na katalog
-   na konsoli (`console_name`), więc istniejące artefakty działają.
+3. **Pakiet runtime do `.36` włącznie**: opublikowane wersje `0.2.0-ps5steam.N` (`.36`, zapas `.33` w `PPSA99995`) z ich
+   `ps5steam-runtime.json`, korzeniem zipów `ps5steam/runtime/...` i nazwami zasobów — opublikowanych artefaktów się nie
+   zmienia. **Od `0.2.0-ps5pcgl.37`** publiczne nazwy mówią `ps5pcgl` (tabela wyżej); `RUNTIME_MANIFEST_NAME` czyta najpierw
+   `ps5pcgl-runtime.json`, potem `ps5steam-runtime.json`, a `runtime_fetch` dotyka tylko katalogów przypiętej wersji (stare
+   `pw-0.2.0-ps5steam.36`, `.kept-pw-…` zostają); `runtime_build.py`/`runtime_release.py` traktują obie rodziny jako jedną
+   numerację (`.37` ps5pcgl po `.36` ps5steam, nowa wersja zawsze ps5pcgl), `runtime_deploy.py` mapuje korzenie `ps5steam/`,
+   `ps5pcgamelauncher/` i `ps5pcgl/` (`console_name`). Zostają też: nazwy obrazów i wolumenów Dockera (`ps5steam-runtime-*`,
+   `ps5steam-radv-*`), katalogi drzewa budowy, łatki prospero-win (prefiks tematu `ps5steam:` starszych), folder źródeł LGPL
+   `ps5steam-source/` w pakiecie (ścieżki `files_in_repo` komponentów w locku), identyfikatory formatów
+   (`ps5steam-runtime/1` w manifestach, `ps5steam-runtime-package/1`), wersje komponentów (`3.1.1-ps5steam.1` DXVK itd.).
 4. **Presety wejścia `ps5steam-xinput/-wasd/-mouse/-arrows`** — zapisane w profilach gier użytkownika (`profiles/*.bin`)
    i w plikach `/data/prospero-win/input`; zmiana wymagałaby migracji profili. Komentarze w generowanych plikach
    mówią już „PS5 PC Game Launcher”.

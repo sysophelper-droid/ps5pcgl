@@ -17,7 +17,7 @@ dla `README`, `PLAN`, `PROGRESS`, `THIRD_PARTY`). Wersja polska jest źródłem 
 | `tables` | ta sama liczba tabel i wierszy w każdej tabeli (np. wiersze `PROGRESS.md`) |
 | `fences` | ta sama liczba bloków kodu i identyczna treść — po zdjęciu komentarzy (`# …`, `// …`, `/* … */`, notka `(…)` na końcu linii), ujednoliceniu nazw `<…>` i odstępów |
 | `sha256`, `build_ids` | te same skróty SHA-256 (64 hex) i identyfikatory buildów (12 hex) |
-| `versions` | te same wersje `0.2.0-ps5steam.N` i `1.N.N` |
+| `versions` | te same wersje `0.2.0-ps5pcgl.N` (i dawne `0.2.0-ps5steam.N`) oraz `1.N.N` |
 | `paths` | te same ścieżki plików w `` ` `` (nazwy zastępcze `<wersja>`/`<version>` traktowane jako równe; `docs/en/X.md` = `docs/X.md`) |
 | `links` | te same cele odnośników, z dokładnością do prefiksu `en/` i `X.en.md` = `X.md`; kotwice `#…` pominięte |
 

@@ -1519,6 +1519,8 @@ int runtime_check(const char *runtime_dir,unsigned flags,RuntimeInfo *info)
     if(lstat(root,&st)||!S_ISDIR(st.st_mode)){r->status=RUNTIME_STATUS_MISSING;goto report;}
     if(snprintf(path,sizeof(path),"%s/" RUNTIME_MANIFEST_NAME,root)>=(int)sizeof(path)){r->status=RUNTIME_STATUS_IO;goto report;}
     int read=runtime_read_file(path,RUNTIME_MANIFEST_LIMIT,&doc,&n);
+    /* A runtime up to 0.2.0-ps5steam.36 (PPSA99995, a kept or rolled-back package) names its manifest the old way. */
+    if(read==1&&snprintf(path,sizeof(path),"%s/" RUNTIME_MANIFEST_OLD_NAME,root)<(int)sizeof(path))read=runtime_read_file(path,RUNTIME_MANIFEST_LIMIT,&doc,&n);
     if(read){r->status=read==1?RUNTIME_STATUS_MANIFEST:RUNTIME_STATUS_IO;goto report;}
     if(runtime_manifest_parse(doc,n,r)){r->status=RUNTIME_STATUS_MANIFEST;goto report;}
     if((flags&RUNTIME_CHECK_PRIVATE)||app_paths_private_runtime()){
@@ -1533,7 +1535,7 @@ int runtime_check(const char *runtime_dir,unsigned flags,RuntimeInfo *info)
         while((k=runtime_json_next(doc,n,&cursor,&item))==1) {
             int status=RUNTIME_STATUS_OK;
             (void)entry_parse(doc,n,item,&e);
-            if(!strcmp(e.path,RUNTIME_MANIFEST_NAME)) continue;
+            if(!strcmp(e.path,RUNTIME_MANIFEST_NAME)||!strcmp(e.path,RUNTIME_MANIFEST_OLD_NAME)) continue;
             if(snprintf(path,sizeof(path),"%s/%s",root,e.path)>=(int)sizeof(path)) status=RUNTIME_STATUS_IO;
             else if(lstat(path,&st)||!S_ISREG(st.st_mode)) status=RUNTIME_STATUS_FILE_MISSING;
             else if(e.has_size&&(uint64_t)st.st_size!=e.size) status=RUNTIME_STATUS_SIZE;

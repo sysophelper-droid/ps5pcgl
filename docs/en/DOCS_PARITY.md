@@ -17,7 +17,7 @@ content. The tool `scripts/docs_parity.py` checks what **must not** differ betwe
 | `tables` | the same number of tables and rows in each table (e.g. the `PROGRESS.md` rows) |
 | `fences` | the same number of code blocks with identical content — after removing comments (`# …`, `// …`, `/* … */`, a trailing `(…)` note) and folding `<…>` names and blanks |
 | `sha256`, `build_ids` | the same SHA-256 digests (64 hex) and build ids (12 hex) |
-| `versions` | the same versions `0.2.0-ps5steam.N` and `1.N.N` |
+| `versions` | the same versions `0.2.0-ps5pcgl.N` (and the former `0.2.0-ps5steam.N`) and `1.N.N` |
 | `paths` | the same file paths in `` ` `` (placeholder names `<wersja>`/`<version>` count as equal; `docs/en/X.md` = `docs/X.md`) |
 | `links` | the same link targets, modulo the `en/` prefix and `X.en.md` = `X.md`; `#…` anchors ignored |
 

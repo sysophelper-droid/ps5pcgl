@@ -1130,28 +1130,49 @@ class RuntimeProsperoTests(unittest.TestCase):
         r=self.h('sync',pw,0,1);self.assertEqual((r['rc'],r['errno']),(-1,errno.EFBIG))
 
     # ---- runtime folder ------------------------------------------------------------------
-    def runtime_dir(self,caps=None,version='0.2.0-ps5steam1'):
+    def runtime_dir(self,caps=None,version='0.2.0-ps5steam1',name='ps5steam-runtime.json'):
         d=self.work/'PPSA99995';d.mkdir()
         files={'eboot.bin':(os.urandom(5000),True),'sce_module/libc.prx':(os.urandom(3000),True),
                'win/wine/lib/wine/x86_64-unix/ntdll.prx':(os.urandom(70000),True),'win/wine/share/wine/nls/c_1252.nls':(os.urandom(100),False),
                'lapy.elf':(b'\x7fELF'+os.urandom(64),False),'sce_sys/param.json':(b'{}',False)}
         for p,(data,ex) in files.items():
             (d/p).parent.mkdir(parents=True,exist_ok=True);(d/p).write_bytes(data);(d/p).chmod(0o755 if ex else 0o644)
-        (d/'ps5steam-runtime.json').write_text(manifest(files,version,caps))
+        (d/name).write_text(manifest(files,version,caps))
         return d,files
     def test_private_package_requires_pinned_version_and_regular_ntdll(self):
-        d,files=self.runtime_dir(version='0.2.0-ps5steam.37')
-        doc=d/'ps5steam-runtime.json'
+        d,files=self.runtime_dir(version='0.2.0-ps5pcgl.37',name='ps5pcgl-runtime.json')
+        doc=d/'ps5pcgl-runtime.json'
         self.assertEqual(self.h('check',d,4)['status'],0)
         doc.write_text(manifest(files,'0.2.0-ps5steam.33'))
         self.assertEqual(self.h('check',d,4)['status'],2)
         self.assertEqual(self.h('check',d,0)['status'],0)
+        doc.write_text(manifest(files,'0.2.0-ps5steam.37'))          # the never published old name of .37: not the pin
+        self.assertEqual(self.h('check',d,4)['status'],2)
         dll=d/'win/wine/lib/wine/x86_64-unix/ntdll.prx'
-        doc.write_text(manifest({},'0.2.0-ps5steam.37'))
+        doc.write_text(manifest({},'0.2.0-ps5pcgl.37'))
         dll.unlink()
         self.assertEqual(self.h('check',d,4)['status'],3)
         dll.symlink_to(d/'eboot.bin')
         self.assertEqual(self.h('check',d,4)['status'],3)
+
+    def test_runtime_check_reads_both_manifest_names(self):
+        """docs/REBRAND.md: ps5pcgl-runtime.json from 0.2.0-ps5pcgl.37; a runtime up to 0.2.0-ps5steam.36 (PPSA99995's .33,
+        a kept or rolled-back pw-0.2.0-ps5steam.36) has ps5steam-runtime.json - read when the new one is absent; the new name
+        wins when both are there; neither manifest is a file of the runtime."""
+        d,files=self.runtime_dir(['return'],version='0.2.0-ps5steam.36')
+        r=self.h('check',d,1);self.assertEqual((r['status'],r['version'],r['files'],r['bad']),(0,'0.2.0-ps5steam.36',6,0))
+        self.assertEqual(self.h('check',d,4)['status'],2)                   # private: .36 is not the pinned .37
+        (d/'ps5pcgl-runtime.json').write_text(manifest(files,'0.2.0-ps5pcgl.37',['return','exit']))
+        r=self.h('check',d,1);self.assertEqual((r['status'],r['version'],r['files']),(0,'0.2.0-ps5pcgl.37',6))
+        self.assertEqual(r['caps']&(CAP_RETURN|CAP_EXIT),CAP_RETURN|CAP_EXIT)
+        self.assertEqual(self.h('check',d,5)['status'],0)
+        (d/'ps5pcgl-runtime.json').write_text('{')                            # a bad new manifest is not passed over
+        self.assertEqual(self.h('check',d,0)['status'],2)
+        both=dict(files);both['ps5steam-runtime.json']=(b'x',False);both['ps5pcgl-runtime.json']=(b'y',False)
+        (d/'ps5pcgl-runtime.json').write_text(manifest(both,'0.2.0-ps5pcgl.37'))   # listed manifests are skipped
+        r=self.h('check',d,1);self.assertEqual((r['status'],r['bad']),(0,0))
+        (d/'ps5steam-runtime.json').unlink();(d/'ps5pcgl-runtime.json').unlink()
+        self.assertEqual(self.h('check',d,0)['status'],2)                   # RUNTIME_STATUS_MANIFEST: none
 
     def test_runtime_check_levels_and_damage(self):
         d,files=self.runtime_dir(['return','exit','stick_keys','future-thing'])

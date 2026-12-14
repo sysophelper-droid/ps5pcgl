@@ -1,4 +1,4 @@
-# Nakładka wydajności i limit klatek (runtime `0.2.0-ps5steam.37`)
+# Nakładka wydajności i limit klatek (runtime `0.2.0-ps5pcgl.37`)
 
 [English version](en/PERF_OVERLAY.md)
 

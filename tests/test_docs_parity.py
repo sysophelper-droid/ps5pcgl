@@ -91,6 +91,12 @@ class DocsParityChecker(unittest.TestCase):
         self.assertIn(('links', 'only PL: docs/RUNTIME_21.md'), found)
         self.assertNotIn('<>', ''.join(d for c, d in found if c == 'paths'))  # placeholder names are folded
 
+    def test_both_runtime_families_are_versions(self):
+        """docs/REBRAND.md: 0.2.0-ps5pcgl.N from .37, the former 0.2.0-ps5steam.N; a version in one language only is reported."""
+        found = self.pair('`0.2.0-ps5pcgl.37` po `0.2.0-ps5steam.36`', '`0.2.0-ps5steam.37` after `0.2.0-ps5steam.36`')
+        self.assertEqual(['versions'], sorted({c for c, _ in found}))
+        self.assertEqual([], self.pair('`0.2.0-ps5pcgl.37` po `0.2.0-ps5steam.36`', '`0.2.0-ps5pcgl.37` after `0.2.0-ps5steam.36`'))
+
     def test_english_links_count_as_the_polish_target(self):
         self.write('README.pl.md', '# R\n\n[English version](README.md)\n')
         self.write('README.md', '# R\n\n[Polska wersja](README.pl.md)\n')

@@ -4,7 +4,7 @@
 For every docs/X.md with docs/en/X.md and the root pairs X.md / X.en.md (PLAN, PROGRESS, THIRD_PARTY;
 README is English on GitHub: README.pl.md / README.md) compares
 what must not differ between the languages: heading levels in order, tables and their row counts, fenced code blocks
-(identical content), SHA-256 hashes and 12-hex build ids, version strings (0.2.0-ps5steam.N, 1.N.N), file paths in
+(identical content), SHA-256 hashes and 12-hex build ids, version strings (0.2.0-ps5pcgl.N and the old 0.2.0-ps5steam.N, 1.N.N), file paths in
 backticks, link targets (modulo the en/ prefix) and the link to the counterpart. Missing counterparts are reported too.
 
   python3 scripts/docs_parity.py            # report every mismatch not in the allowlist (exit 1 if any)
@@ -33,7 +33,7 @@ FENCE = re.compile(r'^\s*(```+|~~~+)')
 HEADING = re.compile(r'^(#{1,6})\s+\S')
 SHA256 = re.compile(r'(?<![0-9a-fA-F])[0-9a-f]{64}(?![0-9a-fA-F])')
 BUILD_ID = re.compile(r'(?<![0-9a-zA-Z_])[0-9a-f]{12}(?![0-9a-zA-Z_])')
-RUNTIME_VER = re.compile(r'0\.2\.0-ps5steam\.\d+')
+RUNTIME_VER = re.compile(r'0\.2\.0-ps5(?:steam|pcgl)\.\d+')   # both runtime families (docs/REBRAND.md)
 APP_VER = re.compile(r'(?<![\w.])1\.\d{1,2}\.\d{1,3}(?![\w]|\.\d)')
 CODE_SPAN = re.compile(r'(`+)((?:[^`\n]|\n(?![ \t]*\n))+?)\1')  # a span may wrap a line, never a paragraph
 LINK = re.compile(r'\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)')

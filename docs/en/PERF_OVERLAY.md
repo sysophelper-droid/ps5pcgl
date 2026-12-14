@@ -1,4 +1,4 @@
-# Performance overlay and frame limit (runtime `0.2.0-ps5steam.37`)
+# Performance overlay and frame limit (runtime `0.2.0-ps5pcgl.37`)
 
 [Polska wersja](../PERF_OVERLAY.md)
 

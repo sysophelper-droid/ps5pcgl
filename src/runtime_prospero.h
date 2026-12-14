@@ -321,9 +321,12 @@ int runtime_profiles_sync(const uint32_t *appids,size_t count,uint32_t caps,Runt
 
 /* ---- installed runtime ------------------------------------------------------ */
 #ifndef PS5PCGL_PRIVATE_RUNTIME_VERSION
-#define PS5PCGL_PRIVATE_RUNTIME_VERSION "0.2.0-ps5steam.37"
+#define PS5PCGL_PRIVATE_RUNTIME_VERSION "0.2.0-ps5pcgl.37"
 #endif
-#define RUNTIME_MANIFEST_NAME "ps5steam-runtime.json"
+/* Runtime names follow the version (docs/REBRAND.md): ps5pcgl-runtime.json from 0.2.0-ps5pcgl.37, ps5steam-runtime.json up
+ * to 0.2.0-ps5steam.36 and in PPSA99995; runtime_check reads the new name, then the old one. */
+#define RUNTIME_MANIFEST_NAME "ps5pcgl-runtime.json"
+#define RUNTIME_MANIFEST_OLD_NAME "ps5steam-runtime.json"
 #define RUNTIME_TEMPLATE_MANIFEST "template.json"
 #define RUNTIME_MANIFEST_LIMIT (8u*1024u*1024u)
 #define RUNTIME_MANIFEST_FILES 65536u

@@ -1621,7 +1621,7 @@ perf.size.large = Duży (128 px)
 perf.value.on = Włączona (każde API)
 perf.help.corner = Róg obrazu, w którym gra pokazuje nakładkę wydajności (Opcje runtime gry > Nakładka wydajności: Włączona).
 perf.help.size = Duży: obraz nakładki powiększony dwukrotnie przez wyświetlacz (128 px), czytelny na telewizorze. Mały: 64 px.
-perf.help.settings_extra = Nakładka pokazuje FPS, czas klatki, CPU, GPU, pamięć i temperatury; wartość, której PS5 nie podaje, to "—". Działa z runtime'em 0.2.0-ps5steam.37 lub nowszym.
+perf.help.settings_extra = Nakładka pokazuje FPS, czas klatki, CPU, GPU, pamięć i temperatury; wartość, której PS5 nie podaje, to "—". Działa z runtime'em 0.2.0-ps5pcgl.37 lub nowszym.
 perf.help.row = Włączona: FPS, czas klatki, obciążenie CPU i GPU, pamięć gry i temperatury na płaszczyźnie kursora — z każdym API (DXVK, VKD3D, OpenGL, GDI), bez kosztu dla gry. Brak danych = "—". Rozszerzona: HUD DXVK (Direct3D 8–11). Róg i rozmiar: Ustawienia.
 perf.note.extended = Ta gra nie rysuje przez DXVK: Rozszerzona pokaże nakładkę z płaszczyzny kursora.
 @max = 63
@@ -1641,7 +1641,7 @@ fps.value.60 = 60 kl./s
 fps.value.global = Domyślny ({value})
 fps.help.row = Najwyżej tyle klatek na sekundę — dla każdego API: klatki Vulkan co któryś vblank (30 przy 60 Hz: co drugi), gry GDI w tytule. Mniej grzania i równiejszy obraz. 40 kl./s tylko przy wyjściu 120 Hz. Domyślny: wartość z Ustawień.
 fps.help.default = Limit klatek dla gier, których profil ma "Domyślny". Gra może ustawić własny w Opcjach runtime.
-fps.help.default_extra = 40 kl./s działa tylko w grach z wyjściem 120 Hz; w pozostałych gra działa bez limitu. Wymaga runtime'u 0.2.0-ps5steam.37 lub nowszego.
+fps.help.default_extra = 40 kl./s działa tylko w grach z wyjściem 120 Hz; w pozostałych gra działa bez limitu. Wymaga runtime'u 0.2.0-ps5pcgl.37 lub nowszego.
 fps.note.needs_120 = 40 kl./s wymaga wyjścia 120 Hz tej gry — bez niego gra działa bez limitu.
 
 # ---------- runtime.fetch: Ustawienia > „Runtime” i pobieranie runtime'u przed grą (src/system_update.c, runtime_fetch.c) ----------

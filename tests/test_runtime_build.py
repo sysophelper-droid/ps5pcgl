@@ -281,7 +281,7 @@ class Package(unittest.TestCase):
             info = z.getinfo("homebrew/PPSA99995/pw_child.elf")
             self.assertEqual(z.read(info), FAKE_LOADER)
             self.assertEqual((info.external_attr >> 16) & 0o777, 0o644)
-        manifest = json.loads((self.tmp / "c1/ps5steam-runtime.json").read_text())
+        manifest = json.loads((self.tmp / "c1" / package["runtime_manifest"]).read_text())
         entry = next(f for f in manifest["files"] if f["path"] == "pw_child.elf")
         self.assertEqual((entry["sha256"], entry["exec"]), (sha(FAKE_LOADER), False))
         pw["fork"]["capabilities"].remove("child_processes")                    # not declared: not shipped, even when built
@@ -313,7 +313,8 @@ class Package(unittest.TestCase):
         self.assertEqual(rm.sha256_file(zip_path), package["zip_sha256"])
         with zipfile.ZipFile(zip_path) as z:
             names = z.namelist()
-            self.assertTrue(all(n.startswith(("homebrew/PPSA99995/", "ps5steam/runtime/gbe/")) for n in names))
+            root = rm.zip_root(version)                                         # ps5pcgl/ from 0.2.0-ps5pcgl.37
+            self.assertTrue(all(n.startswith(("homebrew/PPSA99995/", root + "runtime/gbe/")) for n in names))
             self.assertEqual(z.read("homebrew/PPSA99995/eboot.bin"), b"fork-eboot")
             modes = {n: (z.getinfo(n).external_attr >> 16) & 0o777 for n in names}
             self.assertEqual(modes["homebrew/PPSA99995/eboot.bin"], 0o755)
@@ -322,14 +323,15 @@ class Package(unittest.TestCase):
             for patch in self.pw["fork"]["patches"]:
                 data = z.read("homebrew/PPSA99995/ps5steam-source/" + patch["file"])
                 self.assertEqual(sha(data), patch["sha256"])
-            manifest = json.loads(z.read("homebrew/PPSA99995/ps5steam-runtime.json"))
-            gbe_names = [n for n in names if n.startswith("ps5steam/runtime/gbe/")]
+            manifest = json.loads(z.read("homebrew/PPSA99995/" + rm.manifest_name(version)))
+            self.assertEqual(package["runtime_manifest"], rm.manifest_name(version))
+            gbe_names = [n for n in names if n.startswith(root + "runtime/gbe/")]
             self.assertEqual(sorted(n.rsplit("/", 1)[1] for n in gbe_names),
                              ["LICENSE", "gbe.json", "steam_api.dll", "steam_api64.dll"])
             self.assertTrue(all(f"/gbe/{self.gbe['tag']}/" in n for n in gbe_names))
         self.assertEqual(rm.check_document(manifest), [])
         by_path = {f["path"]: f for f in manifest["files"]}
-        self.assertNotIn("ps5steam-runtime.json", by_path)
+        self.assertFalse(set(rm.MANIFEST_NAMES) & set(by_path))
         self.assertEqual(by_path["eboot.bin"], {"path": "eboot.bin", "sha256": sha(b"fork-eboot"), "exec": True,
                                                 "size": len(b"fork-eboot")})
         self.assertTrue(by_path["sce_module/libc.prx"]["exec"])
@@ -354,7 +356,8 @@ class Package(unittest.TestCase):
 
     def test_bad_inputs(self):
         for extra in ({"PPSA99995/../escape": (b"x", 0o644)}, {"OTHER/file": (b"x", 0o644)},
-                      {"PPSA99995/ps5steam-runtime.json": (b"{}", 0o644)}, {"PPSA99995/a|b": (b"x", 0o644)}):
+                      {"PPSA99995/ps5steam-runtime.json": (b"{}", 0o644)}, {"PPSA99995/ps5pcgl-runtime.json": (b"{}", 0o644)},
+                      {"PPSA99995/a|b": (b"x", 0o644)}):
             release = self.tmp / f"bad{len(list(self.tmp.iterdir()))}.zip"
             fake_release(release, extra)
             with self.assertRaises(rb.BuildError, msg=str(extra)):
@@ -599,7 +602,7 @@ class TemplateCommand(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0, stdout=self.wait_code + "\n", stderr="")
         if args[0] == "run" and "/scripts/build-template.sh" in args:
             version = rb.locks()[0]["fork"]["runtime_version"]
-            (self.out / "template-build" / f"ps5steam-template-{version}.zip").write_bytes(b"zip")
+            (self.out / "template-build" / rm.template_zip_name(version)).write_bytes(b"zip")
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
     def args(self, **kw):
@@ -660,7 +663,7 @@ class TemplateCommand(unittest.TestCase):
                 return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
             return self.fake_docker(*args, **kwargs)
         with mock.patch.object(rb, "docker", no_zip):
-            with self.assertRaisesRegex(rb.BuildError, "without ps5steam-template-"):
+            with self.assertRaisesRegex(rb.BuildError, "without ps5(steam|pcgl)-template-"):
                 rb.template_cmd(self.args())
 
     def test_detach_starts_one_runner(self):
@@ -767,6 +770,11 @@ class LocksAndDownloads(unittest.TestCase):
         (tree / "bad?name").write_bytes(b"x")
         self.assertEqual(rb.main(["manifest", str(tree), "--version", "1.0"]), 1)
         self.assertEqual(rb.main(["manifest", str(tree), "--version", "bad version", "--force"]), 0)
+        # docs/REBRAND.md: the default name follows the version's family.
+        self.assertEqual(rb.main(["manifest", str(tree), "--version", "0.2.0-ps5pcgl.37"]), 1)   # bad?name still there
+        (tree / "bad?name").unlink()
+        self.assertEqual(rb.main(["manifest", str(tree), "--version", "0.2.0-ps5pcgl.37"]), 0)
+        self.assertEqual(json.loads((tree / "ps5pcgl-runtime.json").read_text())["version"], "0.2.0-ps5pcgl.37")
 
 
 class WinePs5Pins(unittest.TestCase):
@@ -788,11 +796,13 @@ class WinePs5Pins(unittest.TestCase):
         # one number apart, the title of each with its own digest and build id (rollback through the lock).
         fork = self.pw["fork"]
         current = int(fork["runtime_version"].rsplit(".", 1)[1])
-        self.assertEqual(fork["runtime_version"], f"0.2.0-ps5steam.{current}")
+        # docs/REBRAND.md: one numbering, the old family up to .36 (published), ps5pcgl from .37.
+        name = lambda n: f"0.2.0-{'ps5pcgl' if n >= 37 else 'ps5steam'}.{n}"
+        self.assertEqual(fork["runtime_version"], name(current))
         self.assertGreaterEqual(current, 22)                                        # .22: fork 0073, 2026-11-16
-        self.assertEqual(fork["previous_runtime_versions"], [f"0.2.0-ps5steam.{n}" for n in range(1, current)])
+        self.assertEqual(fork["previous_runtime_versions"], [name(n) for n in range(1, current)])
         self.assertEqual(sorted(fork["previous"], key=lambda v: int(v.rsplit(".", 1)[1])),
-                         [f"0.2.0-ps5steam.{n}" for n in range(2, current)])
+                         [name(n) for n in range(2, current)])
         self.assertEqual(fork["previous"]["0.2.0-ps5steam.21"]["eboot_build_id"], "6f84ec071d154933159a6034d5c5bac88ff7c69a")
         self.assertEqual(fork["eboot_sha256"] if current == 22 else fork["previous"]["0.2.0-ps5steam.22"]["eboot_sha256"],
                          "1ef231826749855823c04e62ed75f20ce0d7c37ea0977a5f62c09edfc8861839")
@@ -1131,7 +1141,7 @@ class WinePs5Pins(unittest.TestCase):
         self.assertEqual(package["version"], version)
         self.assertEqual(package["template_version"], version)
         self.assertEqual(package["wine_modules"], {f"{rb.WINE_UNIX_DIR}/ntdll.prx": sha(b"ntdll with 0603")})
-        manifest = json.loads((self.tmp / "p/ps5steam-runtime.json").read_text())
+        manifest = json.loads((self.tmp / "p" / package["runtime_manifest"]).read_text())
         self.assertEqual(rm.check_document(manifest), [])
         self.assertEqual((manifest["wine"], manifest["template"], manifest["gbe"]),
                          ("rebuilt", version, self.gbe["tag"]))
@@ -1147,7 +1157,7 @@ class WinePs5Pins(unittest.TestCase):
             source = z.read("homebrew/PPSA99995/ps5steam-source/SOURCE.txt")
             self.assertIn(b"tools/build_wine_ps5.sh", source)
             self.assertIn(b"the upstream commits in upstream/ and then the patches in this folder", source)
-        plain_files = {f["path"] for f in json.loads((self.tmp / "plain/ps5steam-runtime.json").read_text())["files"]}
+        plain_files = {f["path"] for f in json.loads((self.tmp / "plain" / plain["runtime_manifest"]).read_text())["files"]}
         self.assertEqual(set(by_path) - plain_files,
                          {f"ps5steam-source/upstream/{p['file']}" for p in self.wine["upstream_patches"]})
         self.assertNotIn("wine_modules", plain)
@@ -1184,7 +1194,7 @@ class WinePeModules(unittest.TestCase):
                                    gbe_dir=fake_gbe(tmp / "gbe", gbe["tag"]), out_dir=tmp / "pkg", pw=pw, gbe=gbe,
                                    wine_modules=modules)
         self.assertEqual(set(package["wine_modules"]), {f"win/wine/lib/wine/{n}" for n in modules})
-        manifest = json.loads((tmp / "pkg/ps5steam-runtime.json").read_text())
+        manifest = json.loads((tmp / "pkg" / package["runtime_manifest"]).read_text())
         by_path = {f["path"]: f for f in manifest["files"]}
         self.assertEqual((by_path["win/wine/lib/wine/x86_64-windows/xinput1_3.dll"]["sha256"],
                           by_path["win/wine/lib/wine/x86_64-windows/xinput1_3.dll"]["exec"]), (sha(b"MZnew64"), False))
@@ -1346,19 +1356,22 @@ class UploadDir(unittest.TestCase):
         remotes = [f["remote"] for f in plan["upload"]]
         self.assertEqual(set(remotes), {
             title + f"{rb.WINE_UNIX_DIR}/ntdll.prx", title + "ps5steam-source/SOURCE.txt",
-            title + "ps5steam-runtime.json",
+            title + rm.manifest_name(self.v),
             f"/data/ps5pcgamelauncher-runtime/runtime/template/{self.v}/template.json"} | patches)
-        self.assertEqual([r.rsplit("/", 1)[1] for r in remotes[-2:]], ["ps5steam-runtime.json", "template.json"])
+        self.assertEqual([r.rsplit("/", 1)[1] for r in remotes[-2:]], [rm.manifest_name(self.v), "template.json"])
         self.assertEqual(plan["rename"], [{"from": "/data/ps5pcgamelauncher-runtime/runtime/template/0.2.0-ps5steam.1",
                                            "to": f"/data/ps5pcgamelauncher-runtime/runtime/template/{self.v}"}])
-        self.assertEqual(plan["remove"], [])
+        # From a ps5steam package to a ps5pcgl one (docs/REBRAND.md) the gbe files stay (ps5steam/ and ps5pcgl/ roots are the
+        # same console folder) and only the old manifest goes.
+        old_manifest = [] if rm.manifest_name(self.v) == "ps5steam-runtime.json" else [title + "ps5steam-runtime.json"]
+        self.assertEqual(plan["remove"], old_manifest)
         module = target / ("data/homebrew/PPSA99995/" + rb.WINE_UNIX_DIR + "/ntdll.prx")
         self.assertEqual(module.read_bytes(), b"ntdll with 0603")
         self.assertTrue(module.stat().st_mode & 0o111)
         self.assertFalse(list((target / "data/ps5pcgamelauncher-runtime/runtime").glob("gbe/*/*")))
         text = (target / "UPLOAD.txt").read_text()
         self.assertIn("0.2.0-ps5steam.1", text)
-        self.assertLess(text.index("ntdll.prx"), text.index("ps5steam-runtime.json"))
+        self.assertLess(text.index("ntdll.prx"), text.index(rm.manifest_name(self.v)))
 
     def test_console_not_migrated_yet_gets_the_old_runtime_folder(self):
         """Item 67: before the app's first start after the update only /data/ps5steam-runtime exists."""
@@ -1452,7 +1465,7 @@ class ConsoleParserContract(unittest.TestCase):
         (work / "pw_child.elf").write_bytes(FAKE_LOADER)   # child_processes (C39) ships it
         package = rb.build_package(release_zip=work / "release.zip", eboot=work / "eboot.bin",
                                    gbe_dir=fake_gbe(work / "gbe", gbe["tag"]), out_dir=work / "pkg", pw=pw, gbe=gbe)
-        parsed = self.run_harness("manifest", work / "pkg/ps5steam-runtime.json")
+        parsed = self.run_harness("manifest", work / "pkg" / package["runtime_manifest"])
         # return, exit, stick_keys, dualsense (RUNTIME_CAP_DUALSENSE 1 << 3), library128; wine_debug (1 << 9) implied by the
         # version 0.2.0-*: [debug] winedebug is the title's own key since v0.2.0; since 0.2.0-ps5steam.4 vkd3d (1 << 6),
         # deadzone (1 << 8), media (1 << 10), dotnet (1 << 11); since .5 ds_extras (1 << 12), ds_summary (1 << 13),
@@ -1479,7 +1492,7 @@ class ConsoleParserContract(unittest.TestCase):
         package = rb.build_package(release_zip=work / "release.zip", eboot=work / "eboot.bin",
                                    gbe_dir=fake_gbe(work / "gbe", gbe["tag"]), out_dir=work / "pkg", pw=pw, gbe=gbe,
                                    wine_modules={"ntdll.prx": work / "ntdll.prx"})
-        parsed = self.run_harness("manifest", work / "pkg/ps5steam-runtime.json")
+        parsed = self.run_harness("manifest", work / "pkg" / package["runtime_manifest"])
         self.assertEqual((parsed["rc"], parsed["version"], parsed["caps"]),
                          (0, pw["fork"]["runtime_version"], caps_of(package["capabilities"])))
         with zipfile.ZipFile(work / "pkg" / package["zip"]) as z:
@@ -1497,7 +1510,7 @@ class ConsoleParserContract(unittest.TestCase):
                                          pw_commit="p" * 40, dxvk_version="9.9", out=str(out)))
             rb.retag_template(out / "ps5steam-template-0.2.0-ps5steam.1.zip", "0.2.0-ps5steam.1",
                               package["template_version"], out, "why")
-            with zipfile.ZipFile(out / f"ps5steam-template-{package['template_version']}.zip") as z:
+            with zipfile.ZipFile(out / rm.template_zip_name(package['template_version'])) as z:
                 z.extractall(case.tmp / "data")
             template = case.tmp / "data" / rb.template_base(package["template_version"])
             target = case.tmp / "game-prefix"
@@ -1740,7 +1753,7 @@ class Runtime04(unittest.TestCase):
                                    out_dir=self.tmp / "pkg", pw=self.pw, gbe=self.gbe,
                                    wine_modules={"x86_64-unix/winedmo.prx": module}, extras=extras,
                                    source_notes=["FFmpeg 8.1.3 (note)"])
-        manifest = json.loads((self.tmp / "pkg/ps5steam-runtime.json").read_text())
+        manifest = json.loads((self.tmp / "pkg" / package["runtime_manifest"]).read_text())
         self.assertEqual(rm.check_document(manifest), [])
         by_path = {f["path"]: f for f in manifest["files"]}
         entry = by_path["win/wine/lib/wine/x86_64-unix/winedmo.prx"]
@@ -1752,7 +1765,7 @@ class Runtime04(unittest.TestCase):
         self.assertEqual(package["component_files"], 2)
         with zipfile.ZipFile(self.tmp / "pkg" / package["zip"]) as z:
             self.assertIn(b"FFmpeg 8.1.3 (note)", z.read("homebrew/PPSA99995/ps5steam-source/SOURCE.txt"))
-        for bad in ({"lapy.elf": dll}, {"../x": dll}, {rb.RUNTIME_MANIFEST: dll}):
+        for bad in ({"lapy.elf": dll}, {"../x": dll}, *({name: dll} for name in rm.MANIFEST_NAMES)):
             with self.assertRaises(rb.BuildError, msg=bad):
                 rb.build_package(release_zip=release, eboot=self.tmp / "eboot.bin", gbe_dir=gbe_dir,
                                  out_dir=self.tmp / "bad", pw=self.pw, gbe=self.gbe, extras=bad)
@@ -1820,8 +1833,8 @@ class Runtime04Artifacts(unittest.TestCase):
         # a prefix of the deployed .4 template refreshed to the current one.
         cls.previous = "0.2.0-ps5steam.3"
         cls.deployed = pw["fork"]["previous_runtime_versions"][-1]
-        needed = [cls.templates / f"ps5steam-template-{cls.deployed}.zip", cls.package_dir / "package.json", cls.templates / f"ps5steam-template-{cls.version}.zip",
-                  cls.templates / f"ps5steam-template-{cls.previous}.zip"]
+        needed = [cls.templates / rm.template_zip_name(cls.deployed), cls.package_dir / "package.json", cls.templates / rm.template_zip_name(cls.version),
+                  cls.templates / rm.template_zip_name(cls.previous)]
         if not all(path.is_file() for path in needed):
             raise unittest.SkipTest("no built package/template of " + cls.version)
         ConsoleParserContract.setUpClass.__func__(cls)
@@ -1834,7 +1847,7 @@ class Runtime04Artifacts(unittest.TestCase):
 
     def test_package_and_template_on_the_console_code(self):
         package = json.loads((self.package_dir / "package.json").read_text())
-        parsed = self.run_harness("manifest", self.package_dir / rb.RUNTIME_MANIFEST)
+        parsed = self.run_harness("manifest", self.package_dir / rm.manifest_name(self.version))
         self.assertEqual((parsed["rc"], parsed["version"], parsed["caps"]),
                          (0, self.version, caps_of(package["capabilities"])))
         data = self.tmp / "data"
@@ -1850,7 +1863,7 @@ class Runtime04Artifacts(unittest.TestCase):
                      "win/wine/share/wine/mono/wine-mono-11.3.0/bin/libmono-2.0-x86_64.dll"):
             self.assertTrue((title / name).is_file(), name)
         for version in (self.previous, self.version):
-            with zipfile.ZipFile(self.templates / f"ps5steam-template-{version}.zip") as z:
+            with zipfile.ZipFile(self.templates / rm.template_zip_name(version)) as z:
                 z.extractall(data / version)
         new_template = data / self.version / rb.template_base(self.version)
         old_template = data / self.previous / rb.template_base(self.previous)

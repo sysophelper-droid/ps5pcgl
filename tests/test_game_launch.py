@@ -1679,10 +1679,11 @@ class GameLaunchTests(unittest.TestCase):
         self.assertEqual((q['graphics'], q['ddraw'], q['overrides'] & 24), (3, 1, 24), back)
 
     def private_runtime(self):
-        version = '0.2.0-ps5steam.37'
+        version = '0.2.0-ps5pcgl.37'                     # PS5PCGL_PRIVATE_RUNTIME_VERSION (docs/REBRAND.md)
         old = self.runtime(version=version)
         rt = self.work / 'data/ps5steam-runtime' / ('pw-' + version)
         old.rename(rt)
+        (rt / 'ps5steam-runtime.json').rename(rt / 'ps5pcgl-runtime.json')   # the manifest's name from .37
         dll = rt / 'win/wine/lib/wine/x86_64-unix/ntdll.prx'
         dll.parent.mkdir(parents=True)
         dll.write_bytes(b'ntdll')
@@ -1701,7 +1702,7 @@ class GameLaunchTests(unittest.TestCase):
         new = self.private / 'prospero'
         for origin, target in [(0, 'return=PPSA99587'), (1, 'return=PPSA99587')]:   # tile games return to the app (1.2.18)
             r = self.run_launch('start', origin=origin)
-            self.assertEqual(r['prepare']['version'], '0.2.0-ps5steam.37', r)
+            self.assertEqual(r['prepare']['version'], '0.2.0-ps5pcgl.37', r)
             self.assertEqual((r['start']['method'], r['start']['error'], r['launches']), (4, E['REFUSED'], 1))
             self.assertEqual(r['argv'].split(), ['profile=steam-220', 'session=' + r['start']['session'], target,
                                                 'runtime=/data/ps5pcgamelauncher-runtime/' + rt.name])
@@ -1719,7 +1720,7 @@ class GameLaunchTests(unittest.TestCase):
         self.install()
         rt, dll = self.private_runtime()
         self.runtime()
-        host, doc = self.work / 'app0/pw.bin', rt / 'ps5steam-runtime.json'
+        host, doc = self.work / 'app0/pw.bin', rt / 'ps5pcgl-runtime.json'
         for f, replacement in [(host, None), (dll, None), (doc, None), (doc, b'{'), (doc, manifest({}, VERSION).encode())]:
             content = f.read_bytes()
             if replacement is None:
@@ -2309,7 +2310,7 @@ class GameLaunchTests(unittest.TestCase):
         Ustawienia's for "Domyślny"; 40 only with 120 Hz output; the fork's parser takes the profile. A runtime without hud gets
         none of it (the counter and no limit, as before)."""
         caps = ('return', 'exit', 'stick_keys', 'library128', 'deadzone', 'refresh_120', 'hud')
-        self.runtime(caps=caps, version='0.2.0-ps5steam.37')
+        self.runtime(caps=caps, version='0.2.0-ps5pcgl.37')
         self.install()
         fork_ok = lambda: self.assertEqual(self.contract('profile', self.work / 'prospero/profiles/steam-220.profile',
                                                          self.work / 'prospero/input', fork=True)['status'], PW_OK)
@@ -2360,7 +2361,7 @@ class GameLaunchTests(unittest.TestCase):
         "Nakładka w grze: Automatycznie" writes [overlay] menu = on for OpenGL (Zink), GDI and Direct3D 12 too; "Wyłączona" stays
         off. A runtime with the menu but without hud keeps the old rule (DXVK only)."""
         caps = ('return', 'exit', 'stick_keys', 'library128', 'deadzone', 'overlay', 'hud')
-        self.runtime(caps=caps, version='0.2.0-ps5steam.37')
+        self.runtime(caps=caps, version='0.2.0-ps5pcgl.37')
         self.install()
         for graphics in (1, 2, 3):   # DXVK, OpenGL (Zink), GDI
             with self.subTest(graphics=graphics):

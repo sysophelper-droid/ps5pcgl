@@ -35,8 +35,9 @@ patch series as the runtime (prospero-win tools/build_host_wine.sh).
         - empty folders get a .ps5steam-keep file (the console copies files).
   make_template.py export --prefix DIR --version V ... --out OUT
       template.json (docker/runtime/runtime_manifest.py format) beside the
-      tree, ps5steam-template-<V>.zip whose root is the /data partition
-      (ps5steam/runtime/template/<V>/...), files.txt, SHA256SUMS,
+      tree, <family>-template-<V>.zip whose root is the /data partition
+      (<family>/runtime/template/<V>/...: ps5pcgl from 0.2.0-ps5pcgl.37, ps5steam
+      before; runtime_manifest.zip_root), files.txt, SHA256SUMS,
       path-report.json (problems the console parser would refuse - any one
       stops the export - and the characters beyond [A-Za-z0-9/._+ -]).
 
@@ -344,10 +345,10 @@ def export(args: argparse.Namespace) -> None:
     rm.write_text_atomic(prefix / "template.json", text)
     rm.write_text_atomic(out / "template.json", text)
     (out / "files.txt").write_text("".join(f"{f['sha256']}  {f['size']:>10}  {f['path']}\n" for f in files))
-    base = f"ps5steam/runtime/template/{args.version}/"
+    base = f"{rm.zip_root(args.version)}runtime/template/{args.version}/"   # ps5pcgl/ from 0.2.0-ps5pcgl.37
     members = [(base + f["path"], prefix / f["path"], 0o666) for f in files]
     members.append((base + "template.json", prefix / "template.json", 0o666))
-    name = f"ps5steam-template-{args.version}.zip"
+    name = rm.template_zip_name(args.version)
     digest = rm.write_zip(out / name, members)
     (out / "SHA256SUMS").write_text(f"{digest}  {name}\n{rm.sha256_file(out / 'template.json')}  template.json\n")
     log(f"exported {len(files)} files, {doc['bytes']} bytes; {name} {digest}")

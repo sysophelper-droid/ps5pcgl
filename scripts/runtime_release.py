@@ -9,6 +9,8 @@ bump  moves fork.runtime_version to the next release: the old version joins prev
       (sha256, origin, capabilities).
 unpin reopens the current release's pins (title, pw_child.elf, template zip) for a rebuild of that same version before it
       ships: refused when its pinned eboot.bin was deployed (runtime_deploy.py's deploy-state) or nothing is pinned.
+      --version renames that never shipped release (same number, the new family: 0.2.0-ps5steam.37 -> 0.2.0-ps5pcgl.37,
+      docs/REBRAND.md) with its derivation_/files_ and wine_ps5.checks.runtime_ entries.
 pin   after title, template-overlay and package: the title's eboot.bin digest and build id, the template zip digest
       with derivation_<v>/files_<v>, wine_ps5.checks.runtime_<v>, and the lock copied into package/<v>/UPSTREAM-<v>.json.
 
@@ -23,11 +25,16 @@ import hashlib
 import json
 import os
 import re
+import sys
 import zipfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "docker/runtime"))
+import runtime_manifest as rm  # noqa: E402
+
 HEX64, HEX40 = re.compile(r"^[0-9a-f]{64}$"), re.compile(r"^[0-9a-f]{40}$")
-VERSION_RE = re.compile(r"^(?P<base>.+-ps5steam\.)(?P<n>[1-9][0-9]*)$")
+# <upstream>-ps5pcgl.<n> from 0.2.0-ps5pcgl.37, <upstream>-ps5steam.<n> before (docs/REBRAND.md); one numbering.
+VERSION_RE = rm.FAMILY_RE
 PATCH_RE = re.compile(r"^(?P<n>[0-9]{4})-.+\.patch$")
 OWN_AUTHOR = "sysophelper <sysophelper@gmail.com>"
 OWN_ORIGIN = "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: "
@@ -75,13 +82,21 @@ def diff(old: str, new: str, name: str) -> str:
 
 # ---- versions and patches ------------------------------------------------------------------------------------------------
 def version_number(version: str) -> tuple[str, int]:
-    m = VERSION_RE.match(version)
-    if not m:
-        raise ReleaseError(f"runtime version {version!r} is not <upstream>-ps5steam.<n>")
-    return m["base"], int(m["n"])
+    """(base, n): base "<upstream>-ps5pcgl." for both families, so 0.2.0-ps5steam.36 and 0.2.0-ps5pcgl.37 are one series
+    ordered by n; family() tells them apart."""
+    try:
+        upstream, n = rm.version_key(version)
+    except ValueError:
+        raise ReleaseError(f"runtime version {version!r} is not <upstream>-ps5pcgl.<n> (or the old <upstream>-ps5steam.<n>)") from None
+    return f"{upstream}-{rm.FAMILY}.", n
+
+
+def family(version: str) -> str:
+    return rm.runtime_family(version)
 
 
 def next_version(version: str) -> str:
+    """The next release, always of the new family (0.2.0-ps5steam.36 -> 0.2.0-ps5pcgl.37)."""
     base, n = version_number(version)
     return f"{base}{n + 1}"
 
@@ -119,7 +134,7 @@ def problems(doc: dict, patch_dir: Path, capabilities: tuple[str, ...], *, pinne
         return [f"lock lacks {error}"]
     except ReleaseError as error:
         return [str(error)]
-    numbers = []
+    numbers, families = [], []
     for v in previous:
         try:
             b, k = version_number(v)
@@ -128,8 +143,13 @@ def problems(doc: dict, patch_dir: Path, capabilities: tuple[str, ...], *, pinne
         if b != base:
             out.append(f"previous_runtime_versions: {v} is not a {base}<n> version")
         numbers.append(k)
+        families.append(family(v))
     if numbers != sorted(set(numbers)) or (numbers and numbers[-1] >= n):
         out.append(f"previous_runtime_versions is not in ascending order below {version}")
+    # The old family only before the new one: no ps5steam release after a ps5pcgl one (docs/REBRAND.md).
+    families.append(family(version))
+    if rm.FAMILY in families and rm.OLD_FAMILY in families[families.index(rm.FAMILY):]:
+        out.append(f"a {rm.OLD_FAMILY} version follows a {rm.FAMILY} one in previous_runtime_versions / {version}")
     if version in previous:
         out.append(f"{version} is both current and previous")
     for key in fork.get("previous", {}):
@@ -255,8 +275,8 @@ def bump(doc: dict, *, patch_dir: Path, capabilities: tuple[str, ...], version: 
     new = version or next_version(old)
     base, n = version_number(old)
     nbase, nn = version_number(new)
-    if nbase != base or nn <= n:
-        raise ReleaseError(f"--version {new} does not follow {old}")
+    if nbase != base or nn <= n or family(new) != rm.FAMILY:
+        raise ReleaseError(f"--version {new} does not follow {old} (a new release is <upstream>-{rm.FAMILY}.<n>)")
     if new in fork["previous_runtime_versions"] or new in fork.get("previous", {}):
         raise ReleaseError(f"{new} is already a previous release")
     extra = new_patches(doc, patch_dir)
@@ -281,9 +301,13 @@ def bump(doc: dict, *, patch_dir: Path, capabilities: tuple[str, ...], version: 
     return out, {"from": old, "to": new, "patches": [p.name for p in extra], "capabilities": added_caps}
 
 
-def unpin(doc: dict, *, patch_dir: Path, capabilities: tuple[str, ...], deployed: set[str]) -> tuple[dict, dict]:
+def unpin(doc: dict, *, patch_dir: Path, capabilities: tuple[str, ...], deployed: set[str],
+          version: str | None = None) -> tuple[dict, dict]:
     """The lock with the current release's title, loader and template pins reset to pending (a new document) and a
-    summary, so pin can take the builds of a changed patch series for the same, never deployed, version."""
+    summary, so pin can take the builds of a changed patch series for the same, never deployed, version. version: the
+    same release under the new family's name (0.2.0-ps5steam.37 -> 0.2.0-ps5pcgl.37, never published): the version,
+    build.template derivation_<v>/files_<v> and wine_ps5.checks.runtime_<v> move to it, the old name in their texts too;
+    previous releases keep their names."""
     found = problems(doc, patch_dir, capabilities, pinned=True)
     if found:
         raise ReleaseError("the lock is not a pinned release: " + "; ".join(found))
@@ -298,6 +322,32 @@ def unpin(doc: dict, *, patch_dir: Path, capabilities: tuple[str, ...], deployed
     of["eboot_sha256"] = of["eboot_build_id"] = ot["zip_sha256"] = PENDING
     if "child_loader_sha256" in of:
         of["child_loader_sha256"] = PENDING
+    old = f["runtime_version"]
+    if version is not None and version != old:
+        base, n = version_number(old)
+        nbase, nn = version_number(version)
+        if (nbase, nn) != (base, n) or family(version) != rm.FAMILY or family(old) == rm.FAMILY:
+            raise ReleaseError(f"--version {version}: only the same release under the new name "
+                               f"({base}{n}) renames {old}")
+        if version in f["previous_runtime_versions"] or version in f.get("previous", {}) or \
+                version in ot.get("previous_zip_sha256", {}):
+            raise ReleaseError(f"{version} is already a previous release")
+        of["runtime_version"] = version
+        rename = lambda text: text.replace(old, version) if isinstance(text, str) else text
+        ot_items = list(ot.items())
+        ot.clear()
+        for key, value in ot_items:
+            ot[{f"derivation_{old}": f"derivation_{version}", f"files_{old}": f"files_{version}"}.get(key, key)] = \
+                rename(value) if key == f"derivation_{old}" else value
+        checks = (out.get("wine_ps5") or {}).get("checks")
+        if isinstance(checks, dict) and f"runtime_{old}" in checks:
+            items = list(checks.items())
+            checks.clear()
+            for key, value in items:
+                if key == f"runtime_{old}":
+                    key, value = f"runtime_{version}", {k: rename(v) for k, v in value.items()}
+                checks[key] = value
+        summary["renamed_from"], summary["version"] = old, version
     return out, summary
 
 
@@ -322,7 +372,7 @@ def template_pins(template_zip: Path, version: str) -> tuple[str, int]:
     """(zip sha256, file count) of the template zip of version, its template.json checked."""
     if not Path(template_zip).is_file():
         raise ReleaseError(f"no {template_zip}: runtime_build.py template-overlay (or template-retag) first")
-    name = f"ps5steam/runtime/template/{version}/template.json"
+    name = f"{rm.zip_root(version)}runtime/template/{version}/template.json"   # ps5pcgl/ from 0.2.0-ps5pcgl.37
     with zipfile.ZipFile(template_zip) as archive:
         try:
             meta = json.loads(archive.read(name))

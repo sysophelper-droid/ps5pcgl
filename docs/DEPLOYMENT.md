@@ -151,9 +151,10 @@ a gdy FTP odrzuca połączenie — przez menedżer plików 8888 (niżej, „Bez 
 | Źródło (host) | Cel (PS5) |
 | --- | --- |
 | `.toolchain/runtime/package/<wersja>/ps5steam-runtime-<wersja>.zip` | `/data/homebrew/PPSA99995/` (prospero-win, eboot naszego forka) i `/data/ps5pcgamelauncher-runtime/runtime/gbe/<tag>/` |
-| `.toolchain/runtime/template-build/ps5steam-template-<wersja>.zip` | `/data/ps5pcgamelauncher-runtime/runtime/template/<wersja>/` (szablon prefiksu) |
+| `.toolchain/runtime/template-build/<rodzina>-template-<wersja>.zip` (`ps5pcgl` od `.37`, `ps5steam` wcześniej) | `/data/ps5pcgamelauncher-runtime/runtime/template/<wersja>/` (szablon prefiksu) |
 
-Korzeń zipów zostaje `ps5steam/runtime/...` (artefakty sprzed pozycji 67); `console_name` mapuje go na katalog runtime
+Korzeń zipów to `ps5steam/runtime/...` (artefakty sprzed pozycji 67 i do `.36`) albo `ps5pcgl/runtime/...` (od `0.2.0-ps5pcgl.37`,
+[REBRAND.md](REBRAND.md)); `console_name` mapuje każdy na katalog runtime
 konsoli: `/data/ps5pcgamelauncher-runtime`, a dopóki istnieje tylko `/data/ps5steam-runtime` (aplikacja jeszcze nie
 przeniosła danych) — na stary (`report["runtime_dir"]`, komunikat w logu).
 

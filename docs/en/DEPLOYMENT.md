@@ -152,9 +152,10 @@ and when FTP refuses the connection — through the file manager on 8888 (below,
 | Source (host) | Target (PS5) |
 | --- | --- |
 | `.toolchain/runtime/package/<version>/ps5steam-runtime-<version>.zip` | `/data/homebrew/PPSA99995/` (prospero-win, the eboot of our fork) and `/data/ps5pcgamelauncher-runtime/runtime/gbe/<tag>/` |
-| `.toolchain/runtime/template-build/ps5steam-template-<version>.zip` | `/data/ps5pcgamelauncher-runtime/runtime/template/<version>/` (prefix template) |
+| `.toolchain/runtime/template-build/<family>-template-<version>.zip` (`ps5pcgl` from `.37`, `ps5steam` before) | `/data/ps5pcgamelauncher-runtime/runtime/template/<version>/` (prefix template) |
 
-The root of the zips stays `ps5steam/runtime/...` (artifacts from before item 67); `console_name` maps it to the console's runtime
+The root of the zips is `ps5steam/runtime/...` (artifacts from before item 67 and up to `.36`) or `ps5pcgl/runtime/...` (from
+`0.2.0-ps5pcgl.37`, [REBRAND.md](REBRAND.md)); `console_name` maps each to the console's runtime
 folder: `/data/ps5pcgamelauncher-runtime`, and as long as only `/data/ps5steam-runtime` exists (the application has not yet
 moved the data) — to the old one (`report["runtime_dir"]`, a message in the log).
 

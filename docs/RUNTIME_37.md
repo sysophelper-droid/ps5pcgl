@@ -1,4 +1,4 @@
-# Runtime `0.2.0-ps5steam.37` — nakładka wydajności dla każdego API i limit klatek
+# Runtime `0.2.0-ps5pcgl.37` — nakładka wydajności dla każdego API i limit klatek
 
 [English version](en/RUNTIME_37.md)
 
@@ -8,7 +8,9 @@ flipów przy wyjściu w `wine/ps5/pw_vulkan_radv.c`) i `ntdll.prx` (nowy eksport
 przed blokadą ujścia, `wine/ps5/pw_wine_sink.c`; łatka Wine **1260** na żądanie, §6); `pw_child.elf`, DXVK, VKD3D-Proton i
 zawartość prefiksu bez zmian (szablon `.36` pod nową wersją). Nowa możliwość **`hud`** (bit 7). Funkcja dla gracza:
 [PERF_OVERLAY.md](PERF_OVERLAY.md). T5 dopisał menu w grze na kursorze (§7), poprawki po weryfikacji T4 (§8), pakiet in-title,
-wydanie z szablonem jako osobnym zasobem i przypięcie (§9), a po przeglądzie poprawki §10. Odbiór i próby na konsoli: prywatne
+wydanie z szablonem jako osobnym zasobem i przypięcie (§9), a po przeglądzie poprawki §10. Pierwsze wydanie z publicznymi
+nazwami `ps5pcgl`: do 2026-12-14 (nieopublikowane) nazywało się `0.2.0-ps5steam.37`; te same pliki pod nową nazwą — §11,
+[REBRAND.md](REBRAND.md). Starsze wpisy tabel §4 i §10 opisują przebiegi pod starą nazwą. Odbiór i próby na konsoli: prywatne
 notatki weryfikacji (niepublikowane).
 
 | Łatka | Co |
@@ -166,22 +168,23 @@ czeka), nakładka wydajności ustępuje na czas menu i wraca po zamknięciu. Log
 
 ## 9. Wydanie GitHub z szablonem i przypięcie w aplikacji (T5)
 
-`runtime_build.py publish` → `dist/release/runtime-0.2.0-ps5steam.37/` (nie wysłane; wysyła integrator). Od poprawki 1.4.2
-(zgłoszenie #1) szablon prefiksu jest osobnym zasobem wydania.
+`runtime_build.py publish` → `dist/release/runtime-0.2.0-ps5pcgl.37/` (nie wysłane; wysyła integrator). Od poprawki 1.4.2
+(zgłoszenie #1) szablon prefiksu jest osobnym zasobem wydania. Wartości po zmianie nazwy (§11):
 
 | Plik | Rozmiar | SHA-256 |
 | --- | --- | --- |
-| `ps5pcgl-runtime-0.2.0-ps5steam.37.zip` (bez `pw.bin`; 2491 wpisów, 2479 plików) | 374 069 675 B | `da53d293cb492dd09b891cdf814764e53be2b7dcd81034f1576d43209aadeb7c` |
-| `ps5pcgl-template-0.2.0-ps5steam.37.zip` (1933 wpisy, 1932 pliki + `template.json`) | 136 936 309 B | `eb5108878727a377a1eff91f7f3686ff519f5f3db4eb2fa8baa4ff066865a17b` |
-| `ps5steam-runtime.json` (manifest) | — | `e8b0f97bf6ca6a7e6f7e243ceac8f9e7196231e1f34b41a8d7f538cb2c7d7d39` |
-| `template.json` szablonu | — | `eedd460bad1dfd71cb7abc76006ff242ac5973d556adf1306793bd59d52205b7` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.37.zip` (bez `pw.bin`; 2491 wpisów, 2479 plików) | 374 064 715 B | `bf88a39f0f2602fb521b897473a2200904f93b1bb81e2d31ae38f33ec4f04ccd` |
+| `ps5pcgl-template-0.2.0-ps5pcgl.37.zip` (1933 wpisy, 1932 pliki + `template.json`) | 136 932 447 B | `1f0c53d37a5ab0ed37bdc20ba88a58565c3ee4a0c34b2b6e758eb1444a061bbd` |
+| `ps5pcgl-runtime.json` (manifest) | — | `6700ac59a97dccd6c00de74dce4abb880a135f7e668bc4e51d15dfdf29a26ba2` |
+| `template.json` szablonu | — | `45e74d2e9b1eef8d203493be9831685a00dd48095c9588a2493b86ee1dac3962` |
 | `pw.bin` (do zipu aplikacji) | — | `2c256dbee1a4eae17932082f0c06842a3f4017755ac73b61bff1a9da7018571f` |
-| `release.json` | — | `1842ba2581496f2806d3c4505cd71b9c4bc29540af83e2236c8f884d0182a470` |
+| `SOURCES.txt` | — | `e19557004b885f8a4af93184ba67bd7d4d35d06ab814fac35a15bdd3e7cf1054` |
+| `release.json` | — | `03537c973dfabd6b989e5c060a0e59dac8afa6a03b83aca428f9edc2e1b6df56` |
 
 Aplikacja 1.4.3: `src/runtime_pin_data.h` (wygenerowany przez `publish`: zip, manifest, gbe, liczby wpisów, szablon — nazwa,
 rozmiar, SHA-256, SHA-256 `template.json`, wpisy, pliki, rozmiar po rozpakowaniu) i `PS5PCGL_PRIVATE_RUNTIME_VERSION` w
-`src/runtime_prospero.h` = `0.2.0-ps5steam.37`. **Przed wydaniem aplikacji 1.4.3 musi być opublikowane wydanie GitHub
-`runtime-0.2.0-ps5steam.37` z oboma zasobami** (inaczej „Pobierz runtime” dostanie 404). Test od zera
+`src/runtime_prospero.h` = `0.2.0-ps5pcgl.37`. **Przed wydaniem aplikacji 1.4.3 musi być opublikowane wydanie GitHub
+`runtime-0.2.0-ps5pcgl.37` z oboma zasobami** (inaczej „Pobierz runtime” dostanie 404). Test od zera
 (`tests.test_runtime37.Runtime37Package.test_from_scratch_on_the_host`): pusty katalog danych → `runtime_fetch` pobiera z lokalnego
 fałszywego GitHuba prawdziwy zip runtime'u i szablonu → kontrola FULL OK → prefiks gry przygotowany z zainstalowanego szablonu.
 
@@ -236,3 +239,34 @@ Przebudowy drugiej rundy (jeden przebieg, każdy krok raz; zastępują wartości
 
 Łatki po drugiej rundzie: 0109 `6a8f111ca0182376a07388fb8c7d2f315c3f6a1eb90735e3464f593ca7ded3eb`, 0110
 `ff37eec34641047720634d5d5ac7c14e85e5185e4fedbfede4866288f76b3ec9` (0108 bez zmian). Nic nie zostało wysłane.
+
+## 11. Publiczne nazwy `ps5pcgl` (2026-12-14)
+
+Decyzja użytkownika 2026-12-14: od `.37` publiczne nazwy runtime'u mówią `ps5pcgl` ([REBRAND.md](REBRAND.md)). `.37` nie było
+opublikowane, więc zmienia nazwę samo; `0.2.0-ps5steam.36` i starsze zostają, jak zostały opublikowane.
+
+| Co | Było | Jest |
+| --- | --- | --- |
+| wersja | `0.2.0-ps5steam.37` | `0.2.0-ps5pcgl.37` |
+| tag wydania | `runtime-0.2.0-ps5steam.37` | `runtime-0.2.0-ps5pcgl.37` |
+| zasoby | `ps5pcgl-runtime-0.2.0-ps5steam.37.zip`, `ps5pcgl-template-0.2.0-ps5steam.37.zip`, `ps5steam-runtime.json` | `ps5pcgl-runtime-0.2.0-ps5pcgl.37.zip`, `ps5pcgl-template-0.2.0-ps5pcgl.37.zip`, `ps5pcgl-runtime.json` |
+| manifest w `pw-<wersja>/` | `ps5steam-runtime.json` | `ps5pcgl-runtime.json` |
+| zip szablonu z budowy (`template-build`) | `ps5steam-template-0.2.0-ps5steam.37.zip`, korzeń `ps5steam/` | `ps5pcgl-template-0.2.0-ps5pcgl.37.zip`, korzeń `ps5pcgl/` |
+| katalogi na konsoli | `pw-0.2.0-ps5steam.37`, `runtime/template/0.2.0-ps5steam.37` | `pw-0.2.0-ps5pcgl.37`, `runtime/template/0.2.0-ps5pcgl.37` (też `.kept-pw-…`, `.old-template-…`) |
+
+Tytuł i Wine nie zawierają wersji ani nazwy manifestu (tytuł bierze katalog z `runtime=` LoadExec): `eboot.bin`, `pw.bin`,
+`pw_child.elf` i moduły Wine bez przebudowy, fork bez zmian. Przebiegi (jeden przebieg, każdy krok raz; zastępują wartości §10.1):
+
+| Krok | Wynik |
+| --- | --- |
+| `unpin --version 0.2.0-ps5pcgl.37` | wersja w locku, `derivation_`/`files_` i `wine_ps5.checks.runtime_` pod nową nazwą; `previous` (`.36` i starsze) bez zmian |
+| `title`, `title --in-title` | nie powtarzane: `eboot.bin` `54c606a8defa111ac006259ecef12dfeae6af5bca3a8e9df8b234f004c81c818`, build id `218102cfc339afbc62f5dfb80031c619e660f3f7`, `pw.bin` `2c256dbee1a4eae17932082f0c06842a3f4017755ac73b61bff1a9da7018571f` |
+| `template-overlay` | `ps5pcgl-template-0.2.0-ps5pcgl.37.zip` `c819845ac1fcc016c90bb394e7c694072bb5facf84ab5e7d0dcab01303a23386` (1932 pliki, te same co w `bb84afe7…`; zmienia się tylko `version` w `template.json`) |
+| `pin` | `.37` przypięty pod nową nazwą (ten sam tytuł, nowy szablon) |
+| `package --in-title` | `ps5pcgl-runtime-0.2.0-ps5pcgl.37.zip` `d87860eb39f5528cf4e9af22ee047eacc0ed048f390f210b0fe01ef68a904108` (te same 2480 plików, manifest `ps5pcgl-runtime.json`); kopia locka `.toolchain/runtime/package/0.2.0-ps5pcgl.37-in-title/UPSTREAM-0.2.0-ps5pcgl.37.json` |
+| `publish` | tabela §9; `src/runtime_pin_data.h` wygenerowany na nowo |
+
+Aplikacja czyta oba manifesty (`RUNTIME_MANIFEST_NAME` `ps5pcgl-runtime.json`, potem `RUNTIME_MANIFEST_OLD_NAME`
+`ps5steam-runtime.json`: PPSA99995 z `.33`, kopie `.kept-pw-0.2.0-ps5steam.36`) i dotyka tylko katalogów przypiętej wersji;
+`runtime_deploy.py` rozpoznaje korzenie `ps5steam/`, `ps5pcgamelauncher/` i `ps5pcgl/`. Wycofanie na `.36` (§5) bez zmian. Stare
+kopie `dist/release/runtime-0.2.0-ps5steam.37` usunięte (nigdy nie wysłane).

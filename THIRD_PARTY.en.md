@@ -221,7 +221,7 @@ into the PS5 package.
 
 The [runtime lock](third_party/prospero-win/UPSTREAM.json) records the inputs and patch hashes. See the release
 linked above for the source asset and the [runtime build instructions](docs/en/RUNTIME_BUILD.md) for the build recipes.
-`ps5steam-runtime.json` lists runtime files and their hashes. Runtime notices are under `LICENSES/`,
+`ps5pcgl-runtime.json` (up to runtime `0.2.0-ps5steam.36` `ps5steam-runtime.json`) lists runtime files and their hashes. Runtime notices are under `LICENSES/`,
 `win/wine/share/wine/licenses/`, and the gbe_fork directory.
 
 | Component | Version or revision | License and source |

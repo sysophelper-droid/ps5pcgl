@@ -57,7 +57,7 @@
 /* Version 15 = version 14 + one byte (1.2.8, docs/D3DX_NATIVE.md): d3dx (GAME_D3DX_*, "Natywny D3DX" of the runtime options).
  * Written only when set; versions 1-14 read it as GAME_D3DX_AUTO. */
 #define GAME_PROFILE_VERSION 15u
-/* Runtime 0.2.0-ps5steam.37 (docs/PERF_OVERLAY.md): fps_limit (GAME_FPS_LIMIT_*, "Limit klatek" of the runtime options; GLOBAL = the
+/* Runtime 0.2.0-ps5pcgl.37 (docs/PERF_OVERLAY.md): fps_limit (GAME_FPS_LIMIT_*, "Limit klatek" of the runtime options; GLOBAL = the
  * default of Ustawienia) is not in the record - the previous app refuses a newer version - but in the sidecar "<stem>.x.bin"
  * beside it (game_profile_load/save/remove), read only with the record it was written with; GLOBAL without one. An encoded record
  * (game_profile_encode, presets) does not carry it. */

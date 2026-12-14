@@ -284,7 +284,7 @@ log "$variant: checks"
     # 0.2.0-ps5steam.23 (RADV 0013-0015): the ways back of the transfer splits, the never-shown swapchain and the movie's takeover.
     echo "libvulkan.prx strings (RADV 0013-0015):"
     strings -a "$out/prx/libvulkan.prx" 2>/dev/null | grep -xE 'RADV_PS5_(SPLIT_TRANSFERS|HIDDEN_SWAPCHAIN|MOVIE_TAKEOVER)' | sort -u || echo "  (none)"
-    # 0.2.0-ps5steam.37 (hud, fork 0107; RADV 0016): the GDI frame limit's call outside the sink's lock, the swapchain's.
+    # 0.2.0-ps5pcgl.37 (hud, fork 0107; RADV 0016): the GDI frame limit's call outside the sink's lock, the swapchain's.
     echo "ntdll.prx descriptor names (hud, fork 0107):"
     strings -a "$out/prx/ntdll.prx" | grep -xE 'pw_wine_set_present_pace' | sort -u || echo "  (none)"
     echo "libvulkan.prx strings (RADV 0016):"

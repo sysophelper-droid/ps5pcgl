@@ -12,7 +12,7 @@
 - The Options + Create in-game menu now also works in Direct3D 12, OpenGL and GDI games (drawn on the cursor).
 - Death Stranding: an opt-in fix for its start-up crash (address space reported within what the PS5 can map), turned on by a game rule.
 - Games with Denuvo in the unnamed-section form (e.g. Deathloop) are recognised and reported as unsupported.
-- Runtime 0.2.0-ps5steam.37, published together with its Windows prefix template.
+- Runtime 0.2.0-ps5pcgl.37, published together with its Windows prefix template.
 
 ## 1.4.2 (2026-12-13)
 

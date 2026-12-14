@@ -85,7 +85,7 @@ z Maca żadna gra nie startowała, a na konsoli autora (szablon wgrany przez `ru
 publikacją wydania runtime'u albo aplikacji z nowym przypięciem:
 
 1. `python3 scripts/runtime_build.py publish` — folder wydania ma **6 zasobów**: zip runtime'u, zip szablonu
-   `ps5pcgl-template-<wersja>.zip`, `ps5steam-runtime.json`, `release.json`, `SHA256SUMS`, `SOURCES.txt`; `release.json`
+   `ps5pcgl-template-<wersja>.zip`, `ps5pcgl-runtime.json` (do `.36` `ps5steam-runtime.json`), `release.json`, `SHA256SUMS`, `SOURCES.txt`; `release.json`
    i `src/runtime_pin_data.h` mają pola `template_*` ([RUNTIME_FETCH.md](RUNTIME_FETCH.md) §11).
 2. Sumy zasobów w `SHA256SUMS` = `release.json` = przypięcie aplikacji; po ponownym `publish` zip runtime'u już
    opublikowanego wydania musi mieć tę samą sumę (aplikacje wydane wcześniej go przypinają).
@@ -101,3 +101,7 @@ publikacją wydania runtime'u albo aplikacji z nowym przypięciem:
    **Automatycznie** (przegląd 2 `.37`): `scripts/native_app.py release` (stabilne i `--prerelease`) uruchamia ten skrypt
    przed budowaniem i bez kodu 0 nie tworzy zipu wydania. `--skip-runtime-asset-check` pomija to sprawdzenie — tylko do
    testów, nigdy dla publikowanego wydania.
+6. **Nazwy** (od `.37`, decyzja 2026-12-14): wersja `0.2.0-ps5pcgl.N`, tag `runtime-0.2.0-ps5pcgl.N`, zasoby
+   `ps5pcgl-runtime-<wersja>.zip`, `ps5pcgl-template-<wersja>.zip`, `ps5pcgl-runtime.json`. Opublikowane wydania
+   `runtime-0.2.0-ps5steam.N` (do `.36`) zostają bez zmian — nie zmieniać nazw ani zasobów już opublikowanych
+   ([REBRAND.md](REBRAND.md), [RUNTIME_37.md](RUNTIME_37.md) §11).

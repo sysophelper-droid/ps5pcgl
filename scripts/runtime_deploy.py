@@ -3,10 +3,11 @@
 """Deploy the PS5 PC Game Launcher runtime to the console over FTP or the web file manager (docs/DEPLOYMENT.md).
 
 Uploads our prospero-win package (.toolchain/runtime/package/<version>:
-homebrew/PPSA99995 and ps5steam/runtime/gbe/<tag>) and the Wine prefix template
-(.toolchain/runtime/template-build: ps5steam/runtime/template/<version>) into the
+homebrew/PPSA99995 and <family>/runtime/gbe/<tag>) and the Wine prefix template
+(.toolchain/runtime/template-build: <family>/runtime/template/<version>) into the
 console's /data, exactly the zip layouts the app checks against their manifests.
-The zips keep their "ps5steam/" root; on the console it becomes the runtime folder
+The family is ps5pcgl from 0.2.0-ps5pcgl.37 and ps5steam before (docs/REBRAND.md); both
+are read. The zips keep their "<family>/" root; on the console it becomes the runtime folder
 the app uses: /data/ps5pcgamelauncher-runtime, or /data/ps5steam-runtime while only
 that one exists (app not started since item 67, or its rename failed: the app
 renames it at its next start, docs/REBRAND.md).
@@ -18,7 +19,7 @@ renames it at its next start, docs/REBRAND.md).
   digest already verified for this console in .toolchain/runtime/deploy-state.json).
 - Verification after every upload: remote size (SIZE/listing) and, by default,
   the SHA-256 of a re-download. Exec files get SITE CHMOD 755.
-- Manifests (ps5steam-runtime.json, template.json, gbe.json) are uploaded last.
+- Manifests (ps5pcgl-runtime.json / ps5steam-runtime.json, template.json, gbe.json) are uploaded last.
 - Nothing on the console is deleted or renamed; only paths inside the zips are written.
 - ShadowMountPlus: PPSA99995 is registered through its HTTP API when it answers on
   the console's LAN address; otherwise the manual steps are printed.
@@ -63,10 +64,31 @@ CHUNK = 1 << 16
 HTTP_CHUNK = 1 << 20
 HTTP_JSON_MAX = 16 << 20
 TASK_FINAL = ("done", "failed", "canceled", "cancelled")
-MANIFESTS = ("ps5steam-runtime.json", "template.json", "gbe.json")
+RUNTIME_MANIFESTS = ("ps5pcgl-runtime.json", "ps5steam-runtime.json")   # docker/runtime/runtime_manifest.py MANIFEST_NAMES
+MANIFESTS = (*RUNTIME_MANIFESTS, "template.json", "gbe.json")
 RUNTIME_DIR = "ps5pcgamelauncher-runtime"   # src/app_paths.h APP_PATHS_DATA_ROOT + APP_PATHS_SHARED_SUFFIX
 OLD_RUNTIME_DIR = "ps5steam-runtime"        # before item 67
-ZIP_ROOTS = ("ps5steam/", "ps5pcgamelauncher/")  # runtime/template zip roots (built before / after item 67)
+# runtime/template zip roots: built before / after item 67, and ps5pcgl/ from 0.2.0-ps5pcgl.37 (runtime_manifest.ZIP_ROOTS)
+ZIP_ROOTS = ("ps5steam/", "ps5pcgamelauncher/", "ps5pcgl/")
+
+
+def runtime_family(version):
+    """ps5pcgl for <upstream>-ps5pcgl.<n> (from 0.2.0-ps5pcgl.37), ps5steam for every other version
+    (runtime_manifest.runtime_family)."""
+    head, _, number = str(version).rpartition(".")
+    return "ps5pcgl" if head.endswith("-ps5pcgl") and number.isdigit() and number[0] != "0" else "ps5steam"
+
+
+def runtime_manifest(version):
+    return f"{runtime_family(version)}-runtime.json"
+
+
+def template_zip(version):
+    return f"{runtime_family(version)}-template-{version}.zip"
+
+
+def template_base(version):
+    return f"{runtime_family(version)}/runtime/template/{version}/"   # runtime_build.py template_base
 SYSTEM_PYTHON = ("/Applications/Xcode.app/", "/Library/Developer/CommandLineTools/", "/System/Library/", "/usr/bin/")
 
 
@@ -123,7 +145,7 @@ def sources(parts=("runtime", "template"), runtime=RUNTIME, lock=PW_LOCK, in_tit
                 raise DeployError("Nieoczekiwany katalog gbe w package.json.")
             template_version = package["template_version"]
             found.append({"name": "runtime", "zip": archive, "sha256": digest, "version": version, "in_title": True,
-                          "roots": [host, gbe], "manifests": {host + "ps5steam-runtime.json": host, gbe + "gbe.json": gbe},
+                          "roots": [host, gbe], "manifests": {host + runtime_manifest(version): host, gbe + "gbe.json": gbe},
                           "copies": {host + "pw.bin": f"{HOMEBREW}/{APP_TITLE}/pw.bin"}})
         elif "runtime" in parts:
             folder = Path(runtime) / "package" / version
@@ -143,15 +165,15 @@ def sources(parts=("runtime", "template"), runtime=RUNTIME, lock=PW_LOCK, in_tit
             template_version = package["template_version"]
             found.append({"name": "runtime", "zip": archive, "sha256": digest, "version": version,
                           "roots": [f"homebrew/{TITLE}/", gbe], "manifests": {
-                              f"homebrew/{TITLE}/ps5steam-runtime.json": f"homebrew/{TITLE}/", gbe + "gbe.json": gbe}})
+                              f"homebrew/{TITLE}/{runtime_manifest(version)}": f"homebrew/{TITLE}/", gbe + "gbe.json": gbe}})
         if "template" in parts:
             folder = Path(runtime) / "template-build"
-            name = f"ps5steam-template-{template_version}.zip"
+            name = template_zip(template_version)
             archive = folder / name
             digest = sha256_file(archive)
             if read_sums(folder / "SHA256SUMS").get(name) != digest:
                 raise DeployError(f"{name}: suma nie zgadza sie z SHA256SUMS.")
-            base = f"ps5steam/runtime/template/{template_version}/"   # runtime_build.py template_base
+            base = template_base(template_version)
             found.append({"name": "template", "zip": archive, "sha256": digest, "version": template_version,
                           "roots": [base], "manifests": {base + "template.json": base},
                           # the reference build, or its files re-versioned (runtime_build.py template-retag)

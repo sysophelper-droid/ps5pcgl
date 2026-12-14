@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Runtime 0.2.0-ps5steam.37 (docs/RUNTIME_37.md, docs/PERF_OVERLAY.md): fork 0107 - the performance overlay on VideoOut's second
+"""Runtime 0.2.0-ps5pcgl.37 (until 2026-12-14 0.2.0-ps5steam.37, never published; docs/RUNTIME_37.md, docs/REBRAND.md, docs/PERF_OVERLAY.md): fork 0107 - the performance overlay on VideoOut's second
 cursor for every renderer ([hud] show, corner, size; capability hud, bit 7) and a frame limit ([display] fps_limit: PW_FPS_LIMIT
 for RADV, a GDI game's frames in the title's present sink); RADV patch 0016 - RADV's flip thread holds a swapchain to
 PW_FPS_LIMIT flips a second, every Nth vblank where the rate divides the refresh. libvulkan.prx changes (RADV + the overlay's
@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parent.parent
 LOCK = ROOT / 'third_party/prospero-win/UPSTREAM.json'
 PATCHES = ROOT / 'third_party/prospero-win/patches'
 OUT = ROOT / '.toolchain/runtime'
-VERSION, PREVIOUS = '0.2.0-ps5steam.37', '0.2.0-ps5steam.36'
+# The first release of the new public names (docs/REBRAND.md): 0.2.0-ps5pcgl.37 follows the published 0.2.0-ps5steam.36.
+VERSION, PREVIOUS = '0.2.0-ps5pcgl.37', '0.2.0-ps5steam.36'
 PATCH = '0107-ps5pcgl-a-performance-overlay-for-every-renderer-and.patch'
 RADV_PATCH = 'radv/0016-wsi-videoout-A-game-s-frames-held-to-PW_FPS_LIMIT-a-.patch'
 # .36's pins (the way back), as the lock keeps them under previous.
@@ -107,7 +108,7 @@ class Runtime37Lock(unittest.TestCase):
         entry = next(p for p in radv['patches'] if p['file'] == RADV_PATCH)
         self.assertEqual(entry['sha256'], sha256(PATCHES / RADV_PATCH))
         self.assertEqual(radv['previous'][PREVIOUS], PREVIOUS_RADV)
-        self.assertIn('0.2.0-ps5steam.37: 0016 of PS5 PC Game Launcher', radv['origin'])
+        self.assertIn('0.2.0-ps5pcgl.37: 0016 of PS5 PC Game Launcher', radv['origin'])
 
 
 class Patch0107(unittest.TestCase):
@@ -371,11 +372,13 @@ class Runtime37Docs(unittest.TestCase):
 
 PACKAGE = OUT / f'package/{VERSION}-in-title'      # the in-title release form (as .36: package --in-title, then publish)
 RELEASE = ROOT / f'dist/release/runtime-{VERSION}'
-# The pins of T5's single run (2026-12-14, after review round 2): title eboot.bin + build id, in-title host pw.bin, template, in-title package zip.
+# The pins of T5's single run (2026-12-14, after review round 2): title eboot.bin + build id, in-title host pw.bin; template and in-title
+# package zip of the rename's single run (2026-12-14, the same files under 0.2.0-ps5pcgl.37: template-overlay, package --in-title).
 TITLE_EBOOT, TITLE_BUILD_ID = '54c606a8defa111ac006259ecef12dfeae6af5bca3a8e9df8b234f004c81c818', '218102cfc339afbc62f5dfb80031c619e660f3f7'
 PW_BIN = '2c256dbee1a4eae17932082f0c06842a3f4017755ac73b61bff1a9da7018571f'
-TEMPLATE_ZIP = 'bb84afe716cae6507e1840e67b8962c5b393954b1cf5848123b7f83c78ed5307'
-PACKAGE_ZIP = 'd0454d5faf171f4ea42132f829d205439574461a0f544c82fb4178b14956e7e2'
+TEMPLATE_ZIP = 'c819845ac1fcc016c90bb394e7c694072bb5facf84ab5e7d0dcab01303a23386'
+PACKAGE_ZIP = 'd87860eb39f5528cf4e9af22ee047eacc0ed048f390f210b0fe01ef68a904108'
+TEMPLATE_BUILD = OUT / f'template-build/ps5pcgl-template-{VERSION}.zip'   # runtime_manifest.template_zip_name (ps5pcgl/ root)
 T5_PATCHES = {'0108-ps5pcgl-on-request-the-address-space-a-game-is-told-.patch':
               ['tests/test_pw_wine_vm.c', 'wine/patches/1260-ntdll-ps5-the-virtual-address-space-reported-to-windows-ends-where-the-'
                'title-can-map.patch', 'wine/ps5/memory/pw_wine_vm.h'],
@@ -520,14 +523,25 @@ class Runtime37Package(unittest.TestCase):
         self.assertEqual((package['eboot_sha256'], package['zip_sha256']), (PW_BIN, PACKAGE_ZIP))   # pw.bin, in-title host
         self.assertEqual(package['template_version'], VERSION)
 
-    @unittest.skipUnless(RELEASED and (OUT / f'template-build/ps5steam-template-{VERSION}.zip').is_file(),
+    @unittest.skipUnless(RELEASED and TEMPLATE_BUILD.is_file(),
                          f'release {VERSION} not published locally (runtime_build.py publish)')
     def test_release_with_the_template_asset(self):
         info = json.loads((RELEASE / 'release.json').read_text())
         self.assertEqual((info['version'], info['tag']), (VERSION, f'runtime-{VERSION}'))
         self.assertEqual((info['pw_bin_sha256'], sha256(RELEASE / 'pw.bin')), (PW_BIN, PW_BIN))
-        self.assertEqual(info['template_zip_sha256'] and sha256(OUT / f'template-build/ps5steam-template-{VERSION}.zip'), TEMPLATE_ZIP)
+        self.assertEqual(info['template_zip_sha256'] and sha256(TEMPLATE_BUILD), TEMPLATE_ZIP)
+        with zipfile.ZipFile(TEMPLATE_BUILD) as z:                             # the build's zip under the new root
+            self.assertTrue(all(n.startswith(f'ps5pcgl/runtime/template/{VERSION}/') for n in z.namelist()))
         self.assertEqual((info['zip'], info['template_zip']), (f'ps5pcgl-runtime-{VERSION}.zip', f'ps5pcgl-template-{VERSION}.zip'))
+        # docs/REBRAND.md: the manifest asset and the one in the zip are ps5pcgl-runtime.json; no old name anywhere.
+        self.assertEqual(info['manifest'], 'ps5pcgl-runtime.json')
+        self.assertEqual(sha256(RELEASE / 'ps5pcgl-runtime.json'), info['manifest_sha256'])
+        self.assertFalse((RELEASE / 'ps5steam-runtime.json').exists())
+        self.assertEqual(json.loads((RELEASE / 'ps5pcgl-runtime.json').read_text())['version'], VERSION)
+        with zipfile.ZipFile(RELEASE / info['zip']) as z:
+            names = z.namelist()
+            self.assertIn(f'pw-{VERSION}/ps5pcgl-runtime.json', names)
+            self.assertFalse([n for n in names if 'ps5steam-runtime.json' in n or '0.2.0-ps5steam.37' in n])
         sums = dict(reversed(line.split('  ', 1)) for line in (RELEASE / 'SHA256SUMS').read_text().splitlines() if line)
         for name, key in ((info['zip'], 'zip_sha256'), (info['template_zip'], 'template_zip_sha256')):
             self.assertEqual(sha256(RELEASE / name), info[key], name)

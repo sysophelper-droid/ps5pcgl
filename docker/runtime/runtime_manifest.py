@@ -9,7 +9,8 @@ One format for every tree the console checks before it uses it:
                 "size": <bytes>}, ...],
      "dirs": ["<relative>", ...], ...}
 
-- the prospero-win folder: /data/homebrew/PPSA99995/ps5steam-runtime.json
+- the prospero-win folder: pw-<version>/ps5pcgl-runtime.json (from 0.2.0-ps5pcgl.37;
+  /data/homebrew/PPSA99995/ps5steam-runtime.json and pw-0.2.0-ps5steam.N before: manifest_name)
   (src/runtime_prospero.h RUNTIME_MANIFEST_NAME, runtime_check);
 - the Wine prefix template: <template dir>/template.json
   (RUNTIME_TEMPLATE_MANIFEST, runtime_prefix_prepare);
@@ -137,6 +138,44 @@ def zip_name_problem(name: str) -> str | None:
 
 def version_ok(version: str) -> bool:
     return isinstance(version, str) and 0 < len(version) <= VERSION_LIMIT and bool(VERSION_CHARS.match(version))
+
+
+# ---- runtime names (docs/REBRAND.md): the public names follow the version's family -----------------------------------
+# Published releases up to 0.2.0-ps5steam.36 keep the old family; from 0.2.0-ps5pcgl.37 on the version, its manifest
+# (<family>-runtime.json), the template build's zip (<family>-template-<v>.zip) and that zip's root (<family>/) say
+# ps5pcgl. Any other version (the upstream release "0.2.0") keeps the old names. Both families are read everywhere.
+OLD_FAMILY, FAMILY = "ps5steam", "ps5pcgl"
+FAMILY_RE = re.compile(r"^(?P<upstream>.+)-(?P<family>ps5steam|ps5pcgl)\.(?P<n>[1-9][0-9]*)$")
+MANIFEST_NAMES = (f"{FAMILY}-runtime.json", f"{OLD_FAMILY}-runtime.json")   # src/runtime_prospero.h, new name first
+ZIP_ROOTS = (f"{OLD_FAMILY}/", "ps5pcgamelauncher/", f"{FAMILY}/")          # template/gbe zip roots of every build
+
+
+def runtime_family(version: str) -> str:
+    m = FAMILY_RE.match(version) if isinstance(version, str) else None
+    return m["family"] if m else OLD_FAMILY
+
+
+def manifest_name(version: str) -> str:
+    """The runtime manifest of version: ps5pcgl-runtime.json from 0.2.0-ps5pcgl.37, ps5steam-runtime.json before."""
+    return f"{runtime_family(version)}-runtime.json"
+
+
+def zip_root(version: str) -> str:
+    return f"{runtime_family(version)}/"
+
+
+def template_zip_name(version: str) -> str:
+    """The template build's zip of version (.toolchain/runtime/template-build), rooted at zip_root(version)."""
+    return f"{runtime_family(version)}-template-{version}.zip"
+
+
+def version_key(version: str) -> tuple[str, int]:
+    """(upstream, n) of <upstream>-ps5steam.<n> / <upstream>-ps5pcgl.<n>: the order of releases across both families
+    (0.2.0-ps5pcgl.37 follows 0.2.0-ps5steam.36). ValueError for another version."""
+    m = FAMILY_RE.match(version) if isinstance(version, str) else None
+    if not m:
+        raise ValueError(f"runtime version {version!r} is not <upstream>-ps5pcgl.<n> (or the old -ps5steam.<n>)")
+    return m["upstream"], int(m["n"])
 
 
 def check_document(doc: dict, *, require_format: bool = True) -> list[str]:

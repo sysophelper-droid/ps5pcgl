@@ -14,7 +14,7 @@
     "title_id": "PPSA99995"
   },
   "fork": {
-    "runtime_version": "0.2.0-ps5steam.37",
+    "runtime_version": "0.2.0-ps5pcgl.37",
     "upstream_runtime_version": "0.2.0",
     "capabilities": [
       "return",
@@ -1032,7 +1032,7 @@
       "note": "wineboot writes timestamps into the registry; every build has another zip digest. The reference digest is the 2026-10-25 build tested with src/runtime_prospero.c.",
       "content_version": "0.2.0-ps5steam.1",
       "content_zip_sha256": "3a0e7209c7fdf789cf592c052b69038f01c434a435fabfa0424c1f1e90a34468",
-      "zip_sha256": "bb84afe716cae6507e1840e67b8962c5b393954b1cf5848123b7f83c78ed5307",
+      "zip_sha256": "c819845ac1fcc016c90bb394e7c694072bb5facf84ab5e7d0dcab01303a23386",
       "previous_zip_sha256": {
         "0.2.0-ps5steam.2": "3c71fccd6dd25b2a64baf1b06a215ab196a717641aa69c0d295a92f7354d2b89",
         "0.2.0-ps5steam.3": "0779e0531c95f81cdaf2b69a39754bb5b0644c31c4583323ae34892053217eae",
@@ -1138,8 +1138,8 @@
       "files_0.2.0-ps5steam.35": 1932,
       "derivation_0.2.0-ps5steam.36": "the template of 0.2.0-ps5steam.35 overlaid under the new version (runtime_build.py template-overlay), unchanged content",
       "files_0.2.0-ps5steam.36": 1932,
-      "derivation_0.2.0-ps5steam.37": "the template of 0.2.0-ps5steam.36 overlaid under the new version (runtime_build.py template-overlay), unchanged content; single run (no reproducibility comparison)",
-      "files_0.2.0-ps5steam.37": 1932
+      "derivation_0.2.0-ps5pcgl.37": "the template of 0.2.0-ps5steam.36 overlaid under the new version (runtime_build.py template-overlay), unchanged content; 2026-12-14: rebuilt under the public name 0.2.0-ps5pcgl.37 (was 0.2.0-ps5steam.37, never published; zip root ps5pcgl/, docs/REBRAND.md), single run (no reproducibility comparison)",
+      "files_0.2.0-ps5pcgl.37": 1932
     }
   },
   "files_sha256": {
@@ -2094,9 +2094,9 @@
         "changed_vs_0.2.0-ps5steam.35": "fork 0106: a game started from a Home tile returns to /app0/eboot.bin with the return words plus home=1 instead of ending the in-title host (PW_IN_TITLE builds only)",
         "wine_series": "277 patches, fac272379087e2aa483e7ef12be7e57aeb04d8c75854365bfc5a23caf63eedae"
       },
-      "runtime_0.2.0-ps5steam.37": {
+      "runtime_0.2.0-ps5pcgl.37": {
         "date": "2026-12-14",
-        "changed_vs_0.2.0-ps5steam.36": "0.2.0-ps5steam.37 changes the title and pw.bin (fork 0107-0110: the performance overlay and frame limit, Wine 1260 on request, the HUD hide retried and libvulkan.prx overlay hide reporting a refused disable, the in-game menu on the cursor shown before it takes the pad), libvulkan.prx (RADV 0016, the overlay hide, a refused overlay picture reported), ntdll.prx and ntdll.prx.elf (pw_wine_set_present_pace, Wine 1260); pw_child.elf, DXVK, VKD3D-Proton and the prefix content unchanged",
+        "changed_vs_0.2.0-ps5steam.36": "0.2.0-ps5pcgl.37 changes the title and pw.bin (fork 0107-0110: the performance overlay and frame limit, Wine 1260 on request, the HUD hide retried and libvulkan.prx overlay hide reporting a refused disable, the in-game menu on the cursor shown before it takes the pad), libvulkan.prx (RADV 0016, the overlay hide, a refused overlay picture reported), ntdll.prx and ntdll.prx.elf (pw_wine_set_present_pace, Wine 1260); pw_child.elf, DXVK, VKD3D-Proton and the prefix content unchanged; public names ps5pcgl from this release (version, manifest ps5pcgl-runtime.json; was 0.2.0-ps5steam.37 until 2026-12-14, never published)",
         "wine_series": "278 patches, cf39b5a3ad611b36c917abdb02fccd1df934c054acff900c60bb178f6678d285"
       }
     },
@@ -3110,7 +3110,7 @@
           "sha256": "0c52001113de8c242ba1e36369c1ba5497942190f17188a12057202dbf76b80c"
         }
       ],
-      "origin": "bornaradusin/PC5 v2.2.2 patches/radv 0001-0008, byte for byte (MIT), and 0009 of PS5 PC Game Launcher (wsi_videoout_stats for the title's stall watch); 0.2.0-ps5steam.21: 0011 = leolobato/PS5_Mesa 15f78ec35243 (pixel shaders in wave32 unless RADV_PS5_PS_WAVE64 is true; Stray's GPU hangs, Leonardo Lobato) and 0012 = PC5 fb458e5 patches/radv/0011 (PCI ID 1002:73DF, after MihawkOS 2408; bornaradusin), both MIT, authors kept; applied as one commit of fixed names and dates (docker/radv-title/build-radv-title.sh); 0.2.0-ps5steam.23 (PEERS B25/B26): 0013 = PC5 3a2decc patches/radv/0009 (copies, clears, resets and barriers split a long stream too; RADV_PS5_SPLIT_TRANSFERS=0 is the way back), 0014 = PC5 patches/radv/0010 (a newer, smaller window gets a swapchain that is never shown, its presents paced at the refresh; RADV_PS5_HIDDEN_SWAPCHAIN=0), 0015 = PC5 patches/radv/0012 (a movie's window takes the display while the owner stopped presenting for 0.5 s, the owner takes it back; RADV_PS5_MOVIE_TAKEOVER=0), all bornaradusin, MIT, authors kept, switches and pacing ours; 0.2.0-ps5steam.37: 0016 of PS5 PC Game Launcher (PW_FPS_LIMIT: a game's flips held to that many a second, every N-th vblank where the rate divides the refresh, MIT as Mesa)",
+      "origin": "bornaradusin/PC5 v2.2.2 patches/radv 0001-0008, byte for byte (MIT), and 0009 of PS5 PC Game Launcher (wsi_videoout_stats for the title's stall watch); 0.2.0-ps5steam.21: 0011 = leolobato/PS5_Mesa 15f78ec35243 (pixel shaders in wave32 unless RADV_PS5_PS_WAVE64 is true; Stray's GPU hangs, Leonardo Lobato) and 0012 = PC5 fb458e5 patches/radv/0011 (PCI ID 1002:73DF, after MihawkOS 2408; bornaradusin), both MIT, authors kept; applied as one commit of fixed names and dates (docker/radv-title/build-radv-title.sh); 0.2.0-ps5steam.23 (PEERS B25/B26): 0013 = PC5 3a2decc patches/radv/0009 (copies, clears, resets and barriers split a long stream too; RADV_PS5_SPLIT_TRANSFERS=0 is the way back), 0014 = PC5 patches/radv/0010 (a newer, smaller window gets a swapchain that is never shown, its presents paced at the refresh; RADV_PS5_HIDDEN_SWAPCHAIN=0), 0015 = PC5 patches/radv/0012 (a movie's window takes the display while the owner stopped presenting for 0.5 s, the owner takes it back; RADV_PS5_MOVIE_TAKEOVER=0), all bornaradusin, MIT, authors kept, switches and pacing ours; 0.2.0-ps5pcgl.37: 0016 of PS5 PC Game Launcher (PW_FPS_LIMIT: a game's flips held to that many a second, every N-th vblank where the rate divides the refresh, MIT as Mesa)",
       "archive_sha256": "93decb3216ef97a6a9be36f51fcd2ef5a487b70754bd1286279a21e18449486b",
       "volume": "ps5steam-pc5-radv",
       "built_by": "scripts/runtime_build.py radv: the ps5steam-radv image (docker/radv/Dockerfile), PS5_Vulkan's tools/setup-native-dependencies.sh and tools/build-radv.sh release",

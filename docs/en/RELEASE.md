@@ -86,7 +86,7 @@ game started, while everything worked on the author's console (template uploaded
 a runtime release or an app with a new pin:
 
 1. `python3 scripts/runtime_build.py publish` — the release folder has **6 assets**: the runtime zip, the template zip
-   `ps5pcgl-template-<version>.zip`, `ps5steam-runtime.json`, `release.json`, `SHA256SUMS`, `SOURCES.txt`; `release.json`
+   `ps5pcgl-template-<version>.zip`, `ps5pcgl-runtime.json` (up to `.36` `ps5steam-runtime.json`), `release.json`, `SHA256SUMS`, `SOURCES.txt`; `release.json`
    and `src/runtime_pin_data.h` carry the `template_*` fields ([RUNTIME_FETCH.md](RUNTIME_FETCH.md) §11).
 2. Asset digests in `SHA256SUMS` = `release.json` = the app's pin; after a repeated `publish` the runtime zip of an already
    published release must keep its digest (apps released earlier pin it).
@@ -102,3 +102,7 @@ a runtime release or an app with a new pin:
    **Automatic** (`.37` review 2): `scripts/native_app.py release` (stable and `--prerelease`) runs this script before the
    build and produces no release zip unless it exits 0. `--skip-runtime-asset-check` skips the check — for tests only,
    never for a published release.
+6. **Names** (from `.37`, decision of 2026-12-14): version `0.2.0-ps5pcgl.N`, tag `runtime-0.2.0-ps5pcgl.N`, assets
+   `ps5pcgl-runtime-<version>.zip`, `ps5pcgl-template-<version>.zip`, `ps5pcgl-runtime.json`. The published releases
+   `runtime-0.2.0-ps5steam.N` (up to `.36`) stay unchanged — never rename a published release or its assets
+   ([REBRAND.md](REBRAND.md), [RUNTIME_37.md](RUNTIME_37.md) §11).

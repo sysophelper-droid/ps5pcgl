@@ -18,6 +18,7 @@ version = migration). Design: `docs/research/DESIGN_H.md` §4 and decisions §0a
 | C macros / test environment variables | `PS5STEAM_*` | **`PS5PCGL_*`** (e.g. `PS5PCGL_BACKEND_NATIVE`, `PS5PCGL_UPDATE_GOLDEN`) |
 | pldmgr payload prefixes, ELF names in `dist/` | `ps5steam{diag,install,update,…}`, `ps5steam-*.elf` | `ps5pcgl{…}`, `ps5pcgl-*.elf`; old `ps5steam…` entries still count towards the two-version limit and are cleaned up |
 | Game launch journal | `ps5steam-launch/1` | writes `ps5pcgl-launch/1`, reads both |
+| Runtime (from `.37`, decision of 2026-12-14, [RUNTIME_37.md](RUNTIME_37.md) §11): version, release tag and assets, manifest, root of the build's template zip | `0.2.0-ps5steam.N`, `runtime-0.2.0-ps5steam.N`, `ps5steam-runtime.json`, `ps5steam-template-<v>.zip` rooted at `ps5steam/` | `0.2.0-ps5pcgl.N` (first `0.2.0-ps5pcgl.37`), `runtime-0.2.0-ps5pcgl.N`, `ps5pcgl-runtime.json`, `ps5pcgl-template-<v>.zip` rooted at `ps5pcgl/`; the console folders (`pw-<v>`, `runtime/template/<v>`, `.kept-pw-<v>`, `.old-template-<v>`) follow the version; the app and the scripts read both families |
 | User-Agent (Steam CDN, transport, SteamGridDB) | `PS5Steam/1` | `PS5PCGameLauncher/1` |
 | Title ID / contentId | `PPSA99587`, `UP9000-PPSA99587_00-PS5STEAM00000001` | Title ID **unchanged** (a new Title ID = a new application, a new `/data` grant); contentId since 1.2.13 `XX0000-PPSA99587_00-PS5PCGL000000001` (no Sony prefix, [RELEASE.md](RELEASE.md)) |
 
@@ -28,10 +29,16 @@ version = migration). Design: `docs/research/DESIGN_H.md` §4 and decisions §0a
    `ps5steam-client.txt`, the suffixes `.ps5steam-tmp` / `.ps5steam-part` (Steam Cloud and `runtime_write_atomic`
    recognize them during cleanup; a change would leave unrecognized leftovers), the marker `drive_c/.ps5steam-template`.
 2. **`/download0/ps5steam`** (the old private directory from before the `/data` grant) — the source of the old migration.
-3. **Runtime package**: versions `0.2.0-ps5steam.N`, `ps5steam-runtime.json` in `PPSA99995`, the zip root
-   `ps5steam/runtime/...`, Docker image and volume names (`ps5steam-runtime-*`, `ps5steam-radv-*`), the
-   prospero-win patches. A change would require rebuilding the runtime; `runtime_deploy.py` maps the zip root to the directory
-   on the console (`console_name`), so existing artifacts work.
+3. **Runtime package up to and including `.36`**: the published versions `0.2.0-ps5steam.N` (`.36`, the `.33` fallback in
+   `PPSA99995`) with their `ps5steam-runtime.json`, zip root `ps5steam/runtime/...` and asset names — published artifacts are
+   never changed. **From `0.2.0-ps5pcgl.37`** the public names say `ps5pcgl` (table above); `RUNTIME_MANIFEST_NAME` reads
+   `ps5pcgl-runtime.json` first, then `ps5steam-runtime.json`, and `runtime_fetch` touches only the folders of the pinned version
+   (the old `pw-0.2.0-ps5steam.36`, `.kept-pw-…` stay); `runtime_build.py`/`runtime_release.py` treat both families as one
+   numbering (`.37` ps5pcgl after `.36` ps5steam, a new version is always ps5pcgl), `runtime_deploy.py` maps the roots `ps5steam/`,
+   `ps5pcgamelauncher/` and `ps5pcgl/` (`console_name`). Also staying: the Docker image and volume names (`ps5steam-runtime-*`,
+   `ps5steam-radv-*`), the build-tree folders, the prospero-win patches (the `ps5steam:` subject prefix of older ones), the LGPL
+   source folder `ps5steam-source/` in the package (the components' `files_in_repo` paths in the lock), the format identifiers
+   (`ps5steam-runtime/1` in manifests, `ps5steam-runtime-package/1`), component versions (`3.1.1-ps5steam.1` DXVK etc.).
 4. **Input presets `ps5steam-xinput/-wasd/-mouse/-arrows`** — stored in the user's game profiles (`profiles/*.bin`)
    and in the files in `/data/prospero-win/input`; a change would require a profile migration. The comments in the generated files
    already say “PS5 PC Game Launcher”.

@@ -101,7 +101,7 @@ class Release(unittest.TestCase):
         (title / "patches.txt").write_text("".join([f"{build_id} head\n"] + ["cd" * 20 + " older\n"] * (count - 1)))
         tb = self.out / "template-build"
         tb.mkdir(parents=True, exist_ok=True)
-        base = f"ps5steam/runtime/template/{version}/"
+        base = f"{rm.zip_root(version)}runtime/template/{version}/"            # ps5pcgl/ from 0.2.0-ps5pcgl.37
         meta = {"version": template_version or version, "files": [{"path": "a.txt", "sha256": sha(b"a"), "size": 1, "exec": False},
                                                                  {"path": "b/c.dll", "sha256": sha(b"c"), "size": 1, "exec": False}]}
         def member(name: str) -> zipfile.ZipInfo:
@@ -110,11 +110,11 @@ class Release(unittest.TestCase):
             info = zipfile.ZipInfo(base + name, date_time=(2026, 11, 17, 0, 0, 0))
             info.external_attr = 0o600 << 16
             return info
-        with zipfile.ZipFile(tb / f"ps5steam-template-{version}.zip", "w") as z:
+        with zipfile.ZipFile(tb / rm.template_zip_name(version), "w") as z:
             z.writestr(member("a.txt"), b"a")
             z.writestr(member("b/c.dll"), b"c")
             z.writestr(member("template.json"), json.dumps(meta))
-        return tb / f"ps5steam-template-{version}.zip"
+        return tb / rm.template_zip_name(version)
 
 
 class Format(Release):
@@ -152,10 +152,41 @@ class Format(Release):
             self.assertEqual(rr.problems(self.doc, self.patches, CAPS, pinned=False), [])
 
     def test_versions(self):
-        self.assertEqual(rr.next_version("0.2.0-ps5steam.9"), "0.2.0-ps5steam.10")
-        for bad in ("0.2.0", "0.2.0-ps5steam.", "0.2.0-ps5steam.0", "0.2.0-ps5steam.x"):
+        # docs/REBRAND.md: a new release is always of the new family; both families are one numbered series.
+        self.assertEqual(rr.next_version("0.2.0-ps5steam.9"), "0.2.0-ps5pcgl.10")
+        self.assertEqual(rr.next_version("0.2.0-ps5steam.36"), "0.2.0-ps5pcgl.37")
+        self.assertEqual(rr.next_version("0.2.0-ps5pcgl.37"), "0.2.0-ps5pcgl.38")
+        self.assertEqual(rr.version_number("0.2.0-ps5steam.36")[0], rr.version_number("0.2.0-ps5pcgl.37")[0])
+        self.assertLess(rr.version_number("0.2.0-ps5steam.36"), rr.version_number("0.2.0-ps5pcgl.37"))
+        self.assertLess(rm.version_key("0.2.0-ps5pcgl.37"), rm.version_key("0.2.0-ps5pcgl.100"))
+        self.assertEqual(sorted(["0.2.0-ps5pcgl.38", "0.2.0-ps5steam.36", "0.2.0-ps5pcgl.37", "0.2.0-ps5steam.4"],
+                                key=rm.version_key), ["0.2.0-ps5steam.4", "0.2.0-ps5steam.36", "0.2.0-ps5pcgl.37", "0.2.0-ps5pcgl.38"])
+        for bad in ("0.2.0", "0.2.0-ps5steam.", "0.2.0-ps5steam.0", "0.2.0-ps5steam.x", "0.2.0-ps5pcgl.", "0.2.0-ps5pcgl.0",
+                    "0.2.0-ps5pcglx.3", "0.2.0-pcgl.3"):
             with self.assertRaises(rr.ReleaseError):
                 rr.next_version(bad)
+
+    def test_family_names(self):
+        self.assertEqual([rm.runtime_family(v) for v in ("0.2.0-ps5steam.36", "0.2.0-ps5pcgl.37", "0.2.0", "x-ps5pcgl.0")],
+                         ["ps5steam", "ps5pcgl", "ps5steam", "ps5steam"])
+        self.assertEqual(rm.manifest_name("0.2.0-ps5pcgl.37"), "ps5pcgl-runtime.json")
+        self.assertEqual(rm.manifest_name("0.2.0-ps5steam.36"), "ps5steam-runtime.json")
+        self.assertEqual(rm.manifest_name("0.2.0"), "ps5steam-runtime.json")                  # PPSA99995's upstream package
+        self.assertEqual(rm.template_zip_name("0.2.0-ps5pcgl.37"), "ps5pcgl-template-0.2.0-ps5pcgl.37.zip")
+        self.assertEqual(rm.template_zip_name("0.2.0-ps5steam.1"), "ps5steam-template-0.2.0-ps5steam.1.zip")
+        self.assertEqual(rb.template_base("0.2.0-ps5pcgl.37"), "ps5pcgl/runtime/template/0.2.0-ps5pcgl.37/")
+        self.assertEqual(rb.template_base("0.2.0-ps5steam.36"), "ps5steam/runtime/template/0.2.0-ps5steam.36/")
+        self.assertEqual(rm.MANIFEST_NAMES, ("ps5pcgl-runtime.json", "ps5steam-runtime.json"))
+        self.assertIn("ps5pcgl/", rm.ZIP_ROOTS); self.assertIn("ps5steam/", rm.ZIP_ROOTS)
+
+    def test_no_old_family_after_the_new(self):
+        doc = copy.deepcopy(self.doc)
+        f = doc["fork"]
+        f["previous_runtime_versions"] = ["0.2.0-ps5steam.35", "0.2.0-ps5pcgl.36"]
+        f["runtime_version"] = "0.2.0-ps5steam.37"
+        f["previous"] = {}
+        doc["build"]["template"]["previous_zip_sha256"] = {}
+        self.assertIn("follows a ps5pcgl one", "; ".join(rr.problems(doc, self.patches, CAPS, pinned=False)))
 
 
 class Bump(Release):
@@ -229,8 +260,9 @@ class Bump(Release):
         base, number = rr.version_number(self.old)
         self.refused("--version", self.old, contains="does not follow")
         self.refused("--version", f"{base}{number - 1}", contains="does not follow")
-        self.refused("--version", f"0.3.0-ps5steam.{number + 1}", contains="does not follow")
-        self.refused("--version", "0.2.0", contains="is not <upstream>-ps5steam.<n>")
+        self.refused("--version", f"0.3.0-ps5pcgl.{number + 1}", contains="does not follow")
+        self.refused("--version", f"0.2.0-ps5steam.{number + 1}", contains="does not follow")   # never the old family again
+        self.refused("--version", "0.2.0", contains="is not <upstream>-ps5pcgl.<n>")
         peer = self.add_patch(self.n + 1, "a peer patch", author="Someone Else <someone@example.org>")
         self.refused(contains="give its origin")
         self.refused("--origin", "x", "--capability", "no_such_cap", contains="unknown capability")
@@ -363,9 +395,9 @@ class Pin(Release):
     def test_template_files_must_match_its_list(self):
         version = self.bumped()
         self.builds(version)
-        zip_path = self.out / f"template-build/ps5steam-template-{version}.zip"
+        zip_path = self.out / "template-build" / rm.template_zip_name(version)
         with zipfile.ZipFile(zip_path, "a") as z:
-            z.writestr(f"ps5steam/runtime/template/{version}/extra.dll", b"x")
+            z.writestr(f"{rm.zip_root(version)}runtime/template/{version}/extra.dll", b"x")
         rc, _, err = self.cli("pin", "--derivation", "d", "--changed", "c")
         self.assertEqual(rc, 1); self.assertIn("not those its template.json lists", err)
 
@@ -432,6 +464,68 @@ class Unpin(Release):
         doc = rr.load(self.lock)[0]
         self.assertEqual((doc["fork"]["eboot_sha256"], doc["fork"]["eboot_build_id"]), (sha(b"second"), "ef" * 20))
         self.assertEqual(rr.problems(doc, self.patches, CAPS, pinned=True), [])
+
+    def old_family(self, version: str) -> str:
+        """The copy's lock with its current release under the old family's name (as 0.2.0-ps5steam.37 was before
+        2026-12-14): the version, derivation_/files_ and the Wine check move to that name."""
+        upstream, n = rm.version_key(version)
+        old = f"{upstream}-ps5steam.{n}"
+        if old == version:
+            return old
+        doc = rr.load(self.lock)[0]
+        doc["fork"]["runtime_version"] = old
+        t = doc["build"]["template"]
+        # Earlier releases of the new family (a later tree's lock) go back to the old one as well: the rename is of the first.
+        back = lambda v: v.replace("-ps5pcgl.", "-ps5steam.")
+        f = doc["fork"]
+        f["previous_runtime_versions"] = [back(v) for v in f["previous_runtime_versions"]]
+        f["previous"] = {back(k): v for k, v in f.get("previous", {}).items()}
+        t["previous_zip_sha256"] = {back(k): v for k, v in t.get("previous_zip_sha256", {}).items()}
+        for key in ("derivation", "files"):
+            if f"{key}_{version}" in t:
+                t[f"{key}_{old}"] = t.pop(f"{key}_{version}")
+        checks = doc.get("wine_ps5", {}).get("checks", {})
+        if f"runtime_{version}" in checks:
+            checks[f"runtime_{old}"] = {back(k): v for k, v in checks.pop(f"runtime_{version}").items()}
+        self.lock.write_text(rr.dumps(doc, self.ascii))
+        return old
+
+    def test_unpin_renames_a_never_shipped_release_to_the_new_family(self):
+        """docs/REBRAND.md: 0.2.0-ps5steam.37 (never published) became 0.2.0-ps5pcgl.37; previous releases keep their names."""
+        version = self.pinned()
+        old = self.old_family(version)
+        upstream, n = rm.version_key(old)
+        new = f"{upstream}-ps5pcgl.{n}"
+        before = rr.load(self.lock)[0]
+        self.assertEqual(rr.problems(before, self.patches, CAPS, pinned=True), [])
+        for bad in (f"{upstream}-ps5pcgl.{n + 1}", f"{upstream}-ps5steam.{n}x", "0.3.0-ps5pcgl.%d" % n):
+            rc, _, err = self.cli("unpin", "--version", bad)
+            self.assertEqual(rc, 1, bad); self.assertEqual(rr.load(self.lock)[0], before)
+        rc, out, err = self.cli("unpin", "--version", new)
+        self.assertEqual(rc, 0, err)
+        self.assertIn(f"unpinned {new} (renamed from {old})", out + err)
+        doc = rr.load(self.lock)[0]
+        f, t = doc["fork"], doc["build"]["template"]
+        self.assertEqual((f["runtime_version"], f["eboot_sha256"], t["zip_sha256"]), (new, "", ""))
+        self.assertEqual(f["previous_runtime_versions"], before["fork"]["previous_runtime_versions"])
+        self.assertEqual(f["previous"], before["fork"]["previous"])
+        self.assertNotIn(f"derivation_{old}", t); self.assertEqual(t[f"derivation_{new}"], before["build"]["template"][f"derivation_{old}"])
+        self.assertNotIn(f"files_{old}", t)
+        checks = doc["wine_ps5"]["checks"]
+        self.assertNotIn(f"runtime_{old}", checks); self.assertIn(f"runtime_{new}", checks)
+        self.assertEqual(list(checks)[-1], f"runtime_{new}")                       # the entry keeps its place
+        self.assertNotIn(old, json.dumps(checks[f"runtime_{new}"]))
+        # pin takes the builds under the new name (template zip ps5pcgl-template-<v>.zip rooted at ps5pcgl/).
+        self.builds(new, eboot=b"renamed")
+        rc, _, err = self.cli("pin")
+        self.assertEqual(rc, 0, err)
+        doc = rr.load(self.lock)[0]
+        self.assertEqual(rr.problems(doc, self.patches, CAPS, pinned=True), [])
+        self.assertEqual(doc["build"]["template"][f"files_{new}"], 2)
+        # The new name is not renamed again, and a bump goes on from it.
+        rc, _, err = self.cli("unpin", "--version", f"{upstream}-ps5steam.{n}")
+        self.assertEqual(rc, 1); self.assertIn("renames", err)
+        self.assertEqual(rr.next_version(new), f"{upstream}-ps5pcgl.{n + 1}")
 
     def test_unpin_refusals(self):
         text = self.lock.read_text()

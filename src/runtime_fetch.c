@@ -95,7 +95,7 @@ static int verify_files(const char *dir,const char *doc,size_t n,int full,unsign
            runtime_json_find(doc,n,item,"sha256",&at)||runtime_json_string(doc,n,at,hex,sizeof(hex))||hex_of(hex,want))return -1;
         has_size=!runtime_json_find(doc,n,item,"size",&at);if(has_size&&runtime_json_u64(doc,n,at,&size))return -1;
         if(!runtime_json_find(doc,n,item,"exec",&at)&&runtime_json_bool(doc,n,at,&exec))return -1;
-        if(!strcmp(rel,RUNTIME_MANIFEST_NAME))continue;
+        if(!strcmp(rel,RUNTIME_MANIFEST_NAME)||!strcmp(rel,RUNTIME_MANIFEST_OLD_NAME))continue;
         s->files++;
         /* Names were checked when the manifest was parsed (runtime_manifest_parse: relative, no "..", no backslash). */
         if(join(path,dir,rel))status=RUNTIME_STATUS_IO;

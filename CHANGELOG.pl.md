@@ -12,7 +12,7 @@
 - Menu w grze (Options + Create) działa też w grach Direct3D 12, OpenGL i GDI (rysowane na kursorze).
 - Death Stranding: opcjonalna poprawka awarii przy starcie (przestrzeń adresowa zgłaszana w granicach PS5), włączana regułą gry.
 - Gry z Denuvo w postaci nienazwanych sekcji (np. Deathloop) są rozpoznawane i oznaczane jako nieobsługiwane.
-- Runtime 0.2.0-ps5steam.37, publikowany razem z szablonem prefiksu Windows.
+- Runtime 0.2.0-ps5pcgl.37, publikowany razem z szablonem prefiksu Windows.
 
 ## 1.4.2 (2026-12-13)
 

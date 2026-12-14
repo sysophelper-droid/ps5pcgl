@@ -216,41 +216,43 @@ def manifest(files, dirs=None):
 class Fixture:
     """A miniature .toolchain/runtime: package/<version> and template-build/."""
 
-    def __init__(self, folder):
+    def __init__(self, folder, version=VERSION):
+        """version 0.2.0-ps5pcgl.N: the new family's names (ps5pcgl-runtime.json, ps5pcgl/ roots, docs/REBRAND.md)."""
         self.folder = Path(folder)
         runtime = self.runtime = self.folder / "runtime"
+        family = rd.runtime_family(version)
         title = {"eboot.bin": (FORK_EBOOT, 0o755), "sce_module/libc.prx": (b"shim" * 100, 0o755),
                  "win/wine/lib/wine/x86_64-unix/ntdll.prx": (os.urandom(300000), 0o755),
                  "win/Program Files/readme.txt": (b"text with spaces in its folder", 0o644),
                  "LICENSE": (b"license", 0o644)}
         gbe = {"steam_api64.dll": (b"gbe dll" * 30, 0o644)}
         members = {f"homebrew/PPSA99995/{name}": value for name, value in title.items()}
-        members["homebrew/PPSA99995/ps5steam-runtime.json"] = (manifest(title), 0o644)
-        members.update({f"ps5steam/runtime/gbe/release-1/{name}": value for name, value in gbe.items()})
-        members["ps5steam/runtime/gbe/release-1/gbe.json"] = (manifest(gbe), 0o644)
+        members[f"homebrew/PPSA99995/{family}-runtime.json"] = (manifest(title), 0o644)
+        members.update({f"{family}/runtime/gbe/release-1/{name}": value for name, value in gbe.items()})
+        members[f"{family}/runtime/gbe/release-1/gbe.json"] = (manifest(gbe), 0o644)
         self.members = dict(members)
-        package = runtime / "package" / VERSION
+        package = runtime / "package" / version
         package.mkdir(parents=True)
-        name = f"ps5steam-runtime-{VERSION}.zip"
+        name = f"{family}-runtime-{version}.zip"
         digest = write_zip(package / name, members)
         (package / "package.json").write_text(json.dumps({
-            "format": "ps5steam-runtime-package/1", "version": VERSION, "zip": name, "zip_sha256": digest,
+            "format": "ps5steam-runtime-package/1", "version": version, "zip": name, "zip_sha256": digest,
             "zip_root": "/data", "eboot": "fork", "eboot_sha256": hashlib.sha256(FORK_EBOOT).hexdigest(),
-            "gbe": {"tag": "release-1", "dir": "ps5steam/runtime/gbe/release-1"}, "template_version": VERSION}))
+            "gbe": {"tag": "release-1", "dir": f"{family}/runtime/gbe/release-1"}, "template_version": version}))
         (package / "SHA256SUMS").write_text(f"{digest}  {name}\n")
         prefix = {"drive_c/windows/system32/kernel32.dll": (os.urandom(5000), 0o644), "system.reg": (b"REGEDIT4", 0o644)}
-        base = f"ps5steam/runtime/template/{VERSION}/"
+        base = f"{family}/runtime/template/{version}/"
         template = {base + name: value for name, value in prefix.items()}
         template[base + "template.json"] = (manifest(prefix, dirs=["drive_c", "drive_c/users/Public", "drive_c/windows",
                                                                     "drive_c/windows/system32"]), 0o644)
         self.members.update(template)
         build = runtime / "template-build"
         build.mkdir()
-        name = f"ps5steam-template-{VERSION}.zip"
+        name = f"{family}-template-{version}.zip"
         digest = write_zip(build / name, template)
         (build / "SHA256SUMS").write_text(f"{digest}  {name}\n")
         self.lock = self.folder / "UPSTREAM.json"
-        self.lock.write_text(json.dumps({"fork": {"runtime_version": VERSION,
+        self.lock.write_text(json.dumps({"fork": {"runtime_version": version,
                                                   "eboot_sha256": hashlib.sha256(FORK_EBOOT).hexdigest()},
                                          "build": {"template": {"reference_zip_sha256": digest}}}))
         self.state = self.folder / "state.json"
@@ -880,6 +882,48 @@ class SourceTests(unittest.TestCase):
     def test_missing_artifacts_point_to_the_build(self):
         shutil.rmtree(self.fixture.runtime / "template-build")
         self.check("runtime_build.py")
+
+
+class FamilyTests(unittest.TestCase):
+    """docs/REBRAND.md: from 0.2.0-ps5pcgl.37 the manifest is ps5pcgl-runtime.json and the zips' root ps5pcgl/; the old
+    family (0.2.0-ps5steam.N, rollback to .36, PPSA99995's .33) is still deployed with its own names."""
+
+    def test_names_follow_the_version(self):
+        self.assertEqual([rd.runtime_family(v) for v in ("0.2.0-ps5steam.36", "0.2.0-ps5pcgl.37", "0.2.0", "0.2.0-ps5pcgl.0",
+                                                          "0.2.0-ps5pcgl.x")],
+                         ["ps5steam", "ps5pcgl", "ps5steam", "ps5steam", "ps5steam"])
+        self.assertEqual(rd.runtime_manifest("0.2.0-ps5pcgl.37"), "ps5pcgl-runtime.json")
+        self.assertEqual(rd.runtime_manifest("0.2.0-ps5steam.36"), "ps5steam-runtime.json")
+        self.assertEqual(rd.template_zip("0.2.0-ps5pcgl.37"), "ps5pcgl-template-0.2.0-ps5pcgl.37.zip")
+        self.assertEqual(rd.template_base("0.2.0-ps5steam.36"), "ps5steam/runtime/template/0.2.0-ps5steam.36/")
+        for root in ("ps5steam", "ps5pcgamelauncher", "ps5pcgl"):
+            self.assertEqual(rd.console_name(f"{root}/runtime/template/v/template.json"),
+                             "ps5pcgamelauncher-runtime/runtime/template/v/template.json")
+        self.assertEqual(rd.console_name("ps5pcglx/runtime/x"), "ps5pcglx/runtime/x")      # no root of ours: unchanged
+        self.assertEqual(rd.RUNTIME_MANIFESTS, ("ps5pcgl-runtime.json", "ps5steam-runtime.json"))
+        # The same names as the build (docker/runtime/runtime_manifest.py).
+        sys.path.insert(0, str(ROOT / "docker/runtime"))
+        import runtime_manifest as rm
+        for v in ("0.2.0-ps5steam.36", "0.2.0-ps5pcgl.37", "0.2.0"):
+            self.assertEqual((rd.runtime_family(v), rd.runtime_manifest(v), rd.template_zip(v)),
+                             (rm.runtime_family(v), rm.manifest_name(v), rm.template_zip_name(v)))
+        self.assertEqual(set(rd.ZIP_ROOTS), set(rm.ZIP_ROOTS))
+        self.assertEqual(rd.RUNTIME_MANIFESTS, rm.MANIFEST_NAMES)
+
+    def test_both_families_are_planned(self):
+        for version in ("0.2.0-ps5steam.36", "0.2.0-ps5pcgl.37"):
+            with self.subTest(version), tempfile.TemporaryDirectory() as tmp:
+                fixture = Fixture(tmp, version)
+                found = rd.sources(runtime=fixture.runtime, lock=fixture.lock)
+                self.assertEqual([s["name"] for s in found], ["runtime", "template"])
+                family = rd.runtime_family(version)
+                self.assertIn(f"homebrew/PPSA99995/{family}-runtime.json", found[0]["manifests"])
+                self.assertEqual(found[1]["roots"], [f"{family}/runtime/template/{version}/"])
+                remotes = [i["remote"] for source in found for i in rd.plan(source)[0]]
+                self.assertIn(f"/data/homebrew/PPSA99995/{family}-runtime.json", remotes)
+                self.assertIn(f"/data/ps5pcgamelauncher-runtime/runtime/template/{version}/template.json", remotes)
+                self.assertTrue(all(r.startswith(("/data/homebrew/PPSA99995/", "/data/ps5pcgamelauncher-runtime/runtime/"))
+                                    for r in remotes), remotes)
 
 
 class SmpTests(unittest.TestCase):

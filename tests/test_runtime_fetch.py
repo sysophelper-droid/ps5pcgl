@@ -35,7 +35,9 @@ E = dict(ARG=-1, NET=-2, HTTP=-3, REDIRECT=-4, SIZE=-5, DIGEST=-6, IO=-7, SPACE=
          MANIFEST=-20, VERIFY=-21, PIN=-22, ROOT=-23)
 OK, MISSING, CORRUPT, OTHER = 0, 1, 2, 3
 STAGE = dict(CHECK=1, SPACE=2, DOWNLOAD=3, EXTRACT=4, VERIFY=5, COMMIT=6, CLEANUP=7, DONE=8)
-VERSION = "0.2.0-ps5steam.37"           # PS5PCGL_PRIVATE_RUNTIME_VERSION: runtime_fetch_run refuses another pin
+VERSION = "0.2.0-ps5pcgl.37"            # PS5PCGL_PRIVATE_RUNTIME_VERSION: runtime_fetch_run refuses another pin
+MANIFEST = "ps5pcgl-runtime.json"        # RUNTIME_MANIFEST_NAME of the new family (docs/REBRAND.md)
+OLD = "0.2.0-ps5steam.36"                # the published release before it, old names (rollback, .kept-pw-)
 GBE = "release-2026_09_27"
 ASSET = f"/sysophelper-droid/ps5pcgl/releases/download/runtime-{VERSION}/ps5pcgl-runtime-{VERSION}.zip"
 CDN = "/github-production-release-asset/1/runtime.zip?sig=x"
@@ -154,8 +156,8 @@ def synthetic_package(folder: Path, *, pw_bin=b'\x7fELF host', extra=None, bad_p
     doc = rm.document(VERSION, entries, capabilities=["return", "exit"], extra={
         "kind": "prospero-win", "title_id": "PPSA99587", "layout": "in-title", "host": "pw.bin", "base": "v0.2.0",
         "patches": [{"file": "0001-x.patch", "sha256": "0" * 64}], "template": VERSION, "gbe": GBE})
-    manifest = stage / host / "ps5steam-runtime.json"; manifest.write_text(rm.dumps(doc))
-    members.append((f"{host}/ps5steam-runtime.json", manifest, 0o644))
+    manifest = stage / host / MANIFEST; manifest.write_text(rm.dumps(doc))
+    members.append((f"{host}/{MANIFEST}", manifest, 0o644))
     gbe_files = {"steam_api64.dll": blob(9000, 'api'), "LICENSE": b"lgpl"}
     gbe_doc = {"format": "ps5steam-runtime/1", "version": GBE, "kind": "gbe", "files": [
         {"exec": False, "path": k, "sha256": sha(v), "size": len(v)} for k, v in sorted(gbe_files.items())]}
@@ -175,9 +177,9 @@ def synthetic_package(folder: Path, *, pw_bin=b'\x7fELF host', extra=None, bad_p
 
 
 def synthetic_template(folder: Path, *, extra_member=None, version=VERSION) -> Path:
-    """A prefix template zip as runtime_build.py template lays it out (ps5steam/runtime/template/<version>/, template.json
+    """A prefix template zip as runtime_build.py template lays it out (<family>/runtime/template/<version>/, template.json
     listing every file), small."""
-    base = f"ps5steam/runtime/template/{version}/"
+    base = f"{rm.zip_root(version)}runtime/template/{version}/"
     files = {"dosdevices/.pw-symlinks": b"c: ../drive_c\nz: /\n", "system.reg": b"WINE REGISTRY Version 2\n" + blob(4000, 'sys'),
              "user.reg": b"WINE REGISTRY Version 2\n", "userdef.reg": b"WINE REGISTRY Version 2\n",
              "drive_c/windows/system32/kernel32.dll": blob(60000, 'tk32'), "drive_c/windows/win.ini": b"[windows]\n",
@@ -194,7 +196,7 @@ def synthetic_template(folder: Path, *, extra_member=None, version=VERSION) -> P
     members.append((base + "template.json", manifest, 0o644))
     if extra_member:
         p = stage / "extra"; p.write_bytes(b"x"); members.append((extra_member, p, 0o644))
-    out = folder / f"ps5steam-template-{version}.zip"; folder.mkdir(parents=True, exist_ok=True)
+    out = folder / rm.template_zip_name(version); folder.mkdir(parents=True, exist_ok=True)
     rm.write_zip(out, members)
     return out
 
@@ -593,7 +595,7 @@ class RuntimeFetchTests(unittest.TestCase):
         self.assertFalse((pw / 'pw.bin').exists())
         self.assertEqual(stat.S_IMODE((pw / 'win/wine/lib/wine/x86_64-unix/ntdll.prx').stat().st_mode), 0o755)
         self.assertTrue((self.runtime / 'runtime/gbe' / GBE / 'gbe.json').is_file())
-        self.assertEqual(sorted(x.name for x in self.runtime.iterdir()), ['pw-0.2.0-ps5steam.35', f'pw-{VERSION}', 'runtime'])
+        self.assertEqual(sorted(x.name for x in self.runtime.iterdir()), sorted(['pw-0.2.0-ps5steam.35', f'pw-{VERSION}', 'runtime']))
         self.assertEqual((older / 'keep').read_text(), 'rollback')
         self.assertIn([0, 1008, 0], r['diag'])
         for mode in (0, 1):
@@ -601,6 +603,30 @@ class RuntimeFetchTests(unittest.TestCase):
             self.assertEqual(st['files'], self.release['files'] + 2)        # + the gbe files
         n = len(s.requests); r = self.fetch(s)
         self.assertEqual((r['rc'], r['downloaded'], r['stages']), (0, 0, [1, 8])); self.assertEqual(len(s.requests), n)
+
+    def test_the_old_family_is_left_alone(self):
+        """docs/REBRAND.md: 0.2.0-ps5pcgl.37 beside the published 0.2.0-ps5steam.36 (its pw-, .kept-pw-, .old-pw-, template,
+        .old-/.kept-template- folders and manifest ps5steam-runtime.json): a fetch, a repair and a status touch none of them,
+        and none of them counts as the pinned runtime."""
+        old = {f'pw-{OLD}': 'ps5steam-runtime.json', f'.kept-pw-{OLD}': 'ps5steam-runtime.json',
+               f'.old-pw-{OLD}': 'ps5steam-runtime.json', f'runtime/template/{OLD}': 'template.json',
+               f'.old-template-{OLD}': 'template.json', f'.kept-template-{OLD}': 'template.json', '.kept-pw-0.2.0-ps5steam.37': 'x'}
+        for folder, name in old.items():
+            (self.runtime / folder).mkdir(parents=True, exist_ok=True); (self.runtime / folder / name).write_text(f'{{"version":"{OLD}"}}')
+        before = {p: p.read_bytes() for p in self.runtime.rglob('*') if p.is_file()}
+        self.assertEqual(self.status()['state'], MISSING)                  # the old family is not the pinned runtime
+        s = self.release_server()
+        for flags in (0, 1):
+            r = self.fetch(s, flags=flags); self.assertEqual(r['rc'], 0, r)
+        self.assertEqual(self.status(1)['state'], OK)
+        for path, data in before.items():
+            self.assertEqual(path.read_bytes(), data, path)
+        self.assertEqual(sorted(x.name for x in self.runtime.iterdir()),
+                         sorted([f'.kept-pw-{OLD}', '.kept-pw-0.2.0-ps5steam.37', f'.kept-template-{OLD}', f'.old-pw-{OLD}',
+                                 f'.old-template-{OLD}', f'pw-{OLD}', f'pw-{VERSION}', 'runtime']))
+        self.assertEqual(sorted(x.name for x in (self.runtime / 'runtime/template').iterdir()), sorted([OLD, VERSION]))
+        self.assertTrue((self.runtime / f'pw-{VERSION}' / MANIFEST).is_file())
+        self.assertFalse((self.runtime / f'pw-{VERSION}' / 'ps5steam-runtime.json').exists())
 
     def test_repair_corrupt_other_and_exec_bits(self):
         s = self.release_server(); self.assertEqual(self.fetch(s)['rc'], 0)
@@ -618,11 +644,11 @@ class RuntimeFetchTests(unittest.TestCase):
         st = self.status(0); self.assertEqual((st['state'], st['exec_fixed']), (OK, 1))
         self.assertEqual(stat.S_IMODE(prx.stat().st_mode), 0o755)
         # Another build of the same version (a Mac deploy with pw.bin in its manifest): replaced.
-        man = pw / 'ps5steam-runtime.json'; man.write_text(man.read_text().replace('"exit"', '"exit" '))
+        man = pw / MANIFEST; man.write_text(man.read_text().replace('"exit"', '"exit" '))
         self.assertEqual(self.status(0)['state'], OTHER)
         r = self.fetch(s); self.assertEqual((r['rc'], r['before']['state']), (0, OTHER))
         kept = self.runtime / f'.kept-pw-{VERSION}'
-        self.assertIn('"exit" ', (kept / 'ps5steam-runtime.json').read_text())   # the other build stays beside it
+        self.assertIn('"exit" ', (kept / MANIFEST).read_text())   # the other build stays beside it
         self.assertEqual(self.status(1)['state'], OK)
         # A job cut between the two renames: pw-<version> only as .old-pw-<version> -> renamed back by the next check.
         pw.rename(self.runtime / f'.old-pw-{VERSION}')
@@ -753,7 +779,7 @@ class RuntimeFetchTests(unittest.TestCase):
         # The issue's console: runtime downloaded (357 MB), no template. Only the template asset is fetched; pw stays.
         info = self.release
         s = self.release_server(); self.assertEqual(self.fetch(s)['rc'], 0)
-        pw = self.runtime / f'pw-{VERSION}'; marker = os.stat(pw / 'ps5steam-runtime.json')
+        pw = self.runtime / f'pw-{VERSION}'; marker = os.stat(pw / MANIFEST)
         tmpl = self.runtime / TEMPLATE
         import shutil; shutil.rmtree(tmpl)
         st = self.status()
@@ -766,7 +792,7 @@ class RuntimeFetchTests(unittest.TestCase):
         tr, rr_ = self.template_requests(s)
         self.assertEqual(rr_, []); self.assertEqual([x[0] for x in tr], [TEMPLATE_ASSET, TEMPLATE_CDN])
         self.assertEqual(r['progress_last'][1], info['template_unpacked'])
-        self.assertEqual(os.stat(pw / 'ps5steam-runtime.json').st_ino, marker.st_ino)   # pw-<version> not replaced
+        self.assertEqual(os.stat(pw / MANIFEST).st_ino, marker.st_ino)   # pw-<version> not replaced
         self.assertEqual(self.status(1)['state'], OK)
         self.assertEqual(self.status()['need_download'], info['zip_size'] + info['template_zip_size'])   # all good: a repair's most
         self.assertEqual(self.prefix()['rc'], 0)
@@ -884,15 +910,16 @@ class RuntimeFetchTests(unittest.TestCase):
             names = z.namelist()
             self.assertNotIn(f'pw-{VERSION}/pw.bin', names); self.assertEqual(names, sorted(names))
             self.assertTrue(all(i.date_time == (1980, 1, 1, 0, 0, 0) for i in z.infolist()))
-            doc = json.loads(z.read(f'pw-{VERSION}/ps5steam-runtime.json'))
+            doc = json.loads(z.read(f'pw-{VERSION}/{MANIFEST}'))
+            self.assertFalse([n for n in names if 'ps5steam-runtime.json' in n])
             self.assertEqual(stat.S_IMODE(z.getinfo(f'pw-{VERSION}/win/wine/lib/wine/x86_64-unix/ntdll.prx').external_attr >> 16), 0o755)
         self.assertNotIn('pw.bin', [f['path'] for f in doc['files']]); self.assertEqual(doc['host'], 'pw.bin')
         self.assertEqual(len(names), info['entries']); self.assertEqual(len(doc['files']), info['files'])
         self.assertEqual((out / 'pw.bin').read_bytes(), b'\x7fELF host'); self.assertEqual(info['pw_bin_sha256'], sha(b'\x7fELF host'))
         self.assertEqual(sha((out / info['zip']).read_bytes()), info['zip_sha256'])
-        self.assertEqual(sha((out / 'ps5steam-runtime.json').read_bytes()), info['manifest_sha256'])
+        self.assertEqual(sha((out / MANIFEST).read_bytes()), info['manifest_sha256']); self.assertEqual(info['manifest'], MANIFEST)
         sums = dict(reversed(line.split('  ')) for line in (out / 'SHA256SUMS').read_text().splitlines())
-        self.assertEqual(sums[info['zip']], info['zip_sha256']); self.assertEqual(sums['ps5steam-runtime.json'], info['manifest_sha256'])
+        self.assertEqual(sums[info['zip']], info['zip_sha256']); self.assertEqual(sums[MANIFEST], info['manifest_sha256'])
         self.assertEqual(json.loads((out / 'release.json').read_text()), info)
         self.assertEqual(info['url'], 'https://github.com' + ASSET)
         sources = (out / 'SOURCES.txt').read_text()
@@ -910,7 +937,7 @@ class RuntimeFetchTests(unittest.TestCase):
             self.assertEqual(sha(z.read(f'{TEMPLATE}/template.json')), info['template_manifest_sha256'])
             self.assertTrue(all(i.date_time == (1980, 1, 1, 0, 0, 0) for i in z.infolist()))
         src = zipfile.ZipFile(synthetic_template(self.work / 'tsrc'))
-        self.assertEqual(src.read(f'ps5steam/{TEMPLATE}/template.json'), zipfile.ZipFile(out / info['template_zip']).read(f'{TEMPLATE}/template.json'))
+        self.assertEqual(src.read(f'ps5pcgl/{TEMPLATE}/template.json'), zipfile.ZipFile(out / info['template_zip']).read(f'{TEMPLATE}/template.json'))
         self.assertEqual(info['template_zip'], f'ps5pcgl-template-{VERSION}.zip')
         self.assertEqual(info['template_url'], 'https://github.com' + TEMPLATE_ASSET)
         self.assertEqual(sums[info['template_zip']], info['template_zip_sha256'])
@@ -949,7 +976,7 @@ class RuntimeFetchTests(unittest.TestCase):
         with self.assertRaisesRegex(rb.BuildError, 'members outside'):
             publish(pkg, self.work / 'rt2', template=synthetic_template(self.work / 't2', extra_member='elsewhere/x'))
         with self.assertRaisesRegex(rb.BuildError, 'members and template.json differ'):
-            publish(pkg, self.work / 'rt3', template=synthetic_template(self.work / 't3', extra_member=f'ps5steam/{TEMPLATE}/x'))
+            publish(pkg, self.work / 'rt3', template=synthetic_template(self.work / 't3', extra_member=f'ps5pcgl/{TEMPLATE}/x'))
         self.assertEqual(list((self.work / 'rt3').iterdir()), [])          # no half release folder
         # The default source: template-build next to the package, checked against its SHA256SUMS and the lock's pin.
         doc = json.loads((pkg / 'package.json').read_text()); doc['template_version'] = VERSION

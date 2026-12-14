@@ -684,7 +684,7 @@ class GameProfileTests(unittest.TestCase):
         self.assertEqual(self.run_harness("load", self.store, 26)["profile"]["d3dx"], 2)
 
     def test_frame_limit_lives_in_a_sidecar_the_previous_app_never_reads(self):
-        """Runtime 0.2.0-ps5steam.37 (docs/PERF_OVERLAY.md): fps_limit ("Limit klatek": 0 the default of Ustawienia, 1 off, 2 30, 3 40,
+        """Runtime 0.2.0-ps5pcgl.37 (docs/PERF_OVERLAY.md): fps_limit ("Limit klatek": 0 the default of Ustawienia, 1 off, 2 30, 3 40,
         4 60) is not in the record - 1.4.1 refuses version 16 and any extra byte, and after "Przywróć" every game must stay
         launchable - but in "<stem>.x.bin" beside it, tied to the record's CRC and file identity. The record keeps the lowest version that holds
         the rest (1 alone, 15 with "Natywny D3DX"); 0 writes no sidecar and removes one; a sidecar of another record (an older
