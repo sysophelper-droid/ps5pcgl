@@ -47,7 +47,7 @@ tego narzędzi.
    naciśnięciu **Graj**. Po pobraniu aplikacja poprosi o jednorazowe ponowne uruchomienie.
 
 Archiwum ZIP aplikacji zawiera hosta Wine (`pw.bin`). Aplikacja pobiera pozostałe pliki z
-[wydania runtime'u](../../releases/tag/runtime-0.2.0-ps5steam.36) i sprawdza pobrane archiwum względem sumy SHA-256
+wydania runtime'u zgodnego z wersją aplikacji (1.4.3 i nowsze: [runtime-0.2.0-ps5pcgl.37](../../releases/tag/runtime-0.2.0-ps5pcgl.37); 1.4.2: [runtime-0.2.0-ps5steam.36](../../releases/tag/runtime-0.2.0-ps5steam.36)) i sprawdza pobrane archiwum względem sumy SHA-256
 przypiętej w kompilacji aplikacji. Runtime działa w obrębie tytułu launchera i korzysta z jego kafelka na ekranie głównym.
 
 ## Aktualizacje aplikacji
@@ -93,5 +93,5 @@ Przed publicznym udostępnieniem logów przejrzyj je i usuń prywatne dane.
 
 GPL-3.0-or-later ([LICENSE](LICENSE)). Komponenty zewnętrzne i ich licencje: [THIRD_PARTY.md](THIRD_PARTY.md).
 Źródła odpowiadające wydaniu, łatki i instrukcje budowania znajdziesz w
-[wydaniu runtime'u](../../releases/tag/runtime-0.2.0-ps5steam.36). Logowanie do Epic i GOG używa publicznych
+wydaniach runtime'u ([0.2.0-ps5pcgl.37](../../releases/tag/runtime-0.2.0-ps5pcgl.37), [0.2.0-ps5steam.36](../../releases/tag/runtime-0.2.0-ps5steam.36)). Logowanie do Epic i GOG używa publicznych
 identyfikatorów launcherów, podobnie jak inne launchery społecznościowe. Dostawcy sklepów mogą zmienić lub zablokować dostęp.
