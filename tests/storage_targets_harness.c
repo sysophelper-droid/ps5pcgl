@@ -7,6 +7,7 @@
  *   reserve <bytes> | ext-reserve <bytes> | usable <index> | label <index> <pl|en>
  *   space <path> | texts | find <id> | probe-race <index> <rounds> | hook <on|off|fail|->
  *   fault <openat_errno> <opendir_errno> (storage_targets_set_open_fault_for_test; 0 0 off)
+ *   swap <link|dir|-> <folder> (storage_targets_set_probe_hook_for_test: folder replaced before the probe file)
  */
 #include "storage_targets.h"
 #include "diagnostics.h"
@@ -16,6 +17,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static unsigned events,last_result;static int last_error;static char event_log[4096];static size_t log_used;
 void diag_emit(diag_event event,int result,int error){
@@ -44,6 +47,13 @@ static int test_rebrand(const char *mount){
 /* Two threads probing the same target concurrently (hot-plug refresh vs. download manager). */
 typedef struct {StorageTarget target;unsigned rounds,failures;} RaceArg;
 static void *race(void *p){RaceArg *a=p;for(unsigned i=0;i<a->rounds;++i){StorageTarget t=a->target;if(storage_target_probe(&t))++a->failures;}return NULL;}
+static int swap_mode;static char swap_target[8300],swap_folder[8200];
+static void swap_hook(const char *dir){
+ if(strcmp(dir,swap_folder))return;
+ char old[8300];snprintf(old,sizeof(old),"%s.old",dir);int mode=swap_mode;swap_mode=0;storage_targets_set_probe_hook_for_test(NULL);
+ if(!mode||rename(dir,old))return;
+ if(mode==1)(void)symlink(swap_target,dir);else (void)mkdir(dir,0755);
+}
 int main(void){
  static StorageTargetList list;char line[16384];
  while(fgets(line,sizeof(line),stdin)){
@@ -62,6 +72,12 @@ int main(void){
    free(x);free(y);
   }else if(!strcmp(cmd,"roots")){
    storage_targets_set_roots_for_test(strcmp(a,"-")?a:NULL,strcmp(b,"-")?b:NULL,atoi(c));printf("{\"rc\":0}\n");
+  }else if(!strcmp(cmd,"swap")){
+   /* swap <link|dir|-> <folder>: the next write probe in <folder> finds it replaced (renamed to <folder>.old, then a link
+    * to the existing directory <folder>.out or a new empty directory in its place) between the folder checks and the
+    * creation of its file; one shot. */
+   swap_mode=!strcmp(a,"link")?1:!strcmp(a,"dir")?2:0;snprintf(swap_folder,sizeof(swap_folder),"%s",b);snprintf(swap_target,sizeof(swap_target),"%s.out",b);
+   storage_targets_set_probe_hook_for_test(swap_mode?swap_hook:NULL);printf("{\"rc\":0}\n");
   }else if(!strcmp(cmd,"fault")){
    storage_targets_set_open_fault_for_test(atoi(a),atoi(b));printf("{\"rc\":0}\n");
   }else if(!strcmp(cmd,"hook")){

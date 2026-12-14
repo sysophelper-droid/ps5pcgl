@@ -1179,6 +1179,15 @@ static int wave4(void)
     installed_count = 3; ++table_rev;
     m = frame_sync(b, 0, 12, 0, 0);
     CHECK(m->total == 3 && table_copies == 2 && m->tab_counts[UI_TAB_INSTALLED] == 3, 410);
+    /* 1.4.3 review: a game with a damaged record on one drive and a valid install on another shows the valid install - the
+     * download manager's rule (installed_locked: details, launch), not simply the first record of the table */
+    installed[3].appid = 10005; installed[3].target_id = STORAGE_ID_INTERNAL; installed[3].state = INSTALL_INSTALLED;
+    installed_count = 4; ++table_rev;
+    m = frame_sync(b, 0, 12, 0, 0);
+    { int seen = 0; for (unsigned i = 0; i < m->window_count; ++i) if (m->window[i].appid == 10005) seen = m->window[i].install == UI_INSTALL_INSTALLED ? 1 : -1;
+      CHECK(seen == 1, 4100); }
+    memset(&installed[3], 0, sizeof(installed[3])); installed_count = 3; ++table_rev;
+    m = frame_sync(b, 0, 12, 0, 0);
     tab.value = UI_TAB_ALL; (void)ui_bridge_intent(b, &tab, clock_ms);
     /* install size that never arrives */
     m = frame_sync(b, 0, 12, 10003, 0);

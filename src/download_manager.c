@@ -282,9 +282,11 @@ static Entry *find_open_locked(DownloadManager *dm,uint32_t appid){
  for(unsigned i=0;i<dm->count;++i)if(dm->q[i].appid==appid&&!finished(&dm->q[i]))return &dm->q[i];
  return NULL;
 }
+/* The install of a game: the first INSTALLED one in scan order (internal drive first; install_scan already dropped copies on
+ * unverified drives that duplicate a verified one), else the first record - the same rule as the UI (ui_bridge installed_find). */
 static const Installed *installed_locked(const DownloadManager *dm,uint32_t appid){
  const Installed *best=NULL;
- for(unsigned i=0;i<dm->installed_count;++i)if(dm->installed[i].appid==appid&&(!best||dm->installed[i].state==INSTALL_INSTALLED))best=&dm->installed[i];
+ for(unsigned i=0;i<dm->installed_count;++i)if(dm->installed[i].appid==appid){if(dm->installed[i].state==INSTALL_INSTALLED)return &dm->installed[i];if(!best)best=&dm->installed[i];}
  return best;
 }
 static void changed_locked(DownloadManager *dm){++dm->revision;pthread_cond_broadcast(&dm->cond);}
@@ -3003,8 +3005,11 @@ static int enqueue_locked(DownloadManager *dm,uint32_t appid,int op,uint32_t tar
  if(!dm->ready)error=EAGAIN;
  else if((w=find_open_locked(dm,appid))){
   /* The same request again while it waits for its drive (DL_ERR_STORAGE: absent or failing probe) is a "try now", not
-   * "another operation is running" (1.4.3 console: a failed probe left installs waiting with no way to retry them). */
-  if(w->op==op&&w->state==DL_STATE_WAITING&&w->error==DL_ERR_STORAGE&&(op!=DL_OP_INSTALL||w->target_id==target)){
+   * "another operation is running" (1.4.3 console: a failed probe left installs waiting with no way to retry them). Only an
+   * IDENTICAL request: every argument the entry keeps (target, move destination, purge choice) as enqueue would set it -
+   * a move elsewhere or an uninstall that keeps the data must never wake the older entry (EEXIST). */
+  uint32_t want_target=op==DL_OP_INSTALL?target:x?x->target_id:0;uint8_t want_purge=(uint8_t)(op==DL_OP_UNINSTALL&&(flags&DL_ENQUEUE_PURGE));
+  if(w->op==op&&w->state==DL_STATE_WAITING&&w->error==DL_ERR_STORAGE&&w->target_id==want_target&&w->dest_id==dest&&w->purge==want_purge){
    w->retry_at=0;changed_locked(dm);return 0;}
   error=EEXIST;
  }

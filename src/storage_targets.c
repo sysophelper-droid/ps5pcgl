@@ -38,8 +38,11 @@ int _openat(int fd,const char *path,int flags,...);
 #define sys_openat openat
 #endif
 /* Test faults (storage_targets_set_open_fault_for_test; DM_TEST_OPENAT_ERRNO / DM_TEST_OPENDIR_ERRNO in the download
- * manager build): every openat / the O_DIRECTORY open of a mount fails with that errno, as on the console. */
+ * manager build): every openat / every O_DIRECTORY open by path (the mount, the path fallback) fails with that errno. */
 static int fault_openat,fault_opendir;
+/* Test hook (storage_targets_set_probe_hook_for_test): runs between the folder checks and the creation of the probe file. */
+static void (*probe_hook)(const char *dir);
+void storage_targets_set_probe_hook_for_test(void (*hook)(const char *dir)){probe_hook=hook;}
 #ifdef DOWNLOAD_MANAGER_TEST
 static void env_faults(void){const char *a=getenv("DM_TEST_OPENAT_ERRNO"),*b=getenv("DM_TEST_OPENDIR_ERRNO");if(a&&*a)fault_openat=atoi(a);if(b&&*b)fault_opendir=atoi(b);}
 #else
@@ -53,8 +56,11 @@ void storage_targets_set_open_fault_for_test(int openat_errno,int opendir_errno)
 static int refused(int e){return e==EINVAL||e==ENOSYS||e==EOPNOTSUPP||e==ENOTSUP;}
 /* name below the directory dfd whose path is dir. openat when the platform takes it; else the path (O_NOFOLLOW kept: the
  * last component is never a link) after checking that dir is still a directory on the descriptor's file system (a mount
- * swapped in between is refused with EXDEV). A path open that refuses O_DIRECTORY retries without it: callers check
- * S_ISDIR through fstat. */
+ * swapped in between is refused with EXDEV). An existing entry is looked at (lstat) before it is opened: a FIFO, device
+ * or socket where a folder or a probe file is expected would block the open while the probe lock is held, so it is
+ * refused before any open (ENOTDIR when a directory is asked for, else ENXIO; a link is ELOOP), and the open is
+ * O_NONBLOCK against one swapped in meanwhile. A path open that refuses O_DIRECTORY retries without it: callers check
+ * S_ISDIR / S_ISREG through fstat. The path mode cannot anchor a creation to dfd: write_probe verifies it afterwards. */
 static int at_open(int dfd,const char *dir,const char *name,int flags,int mode){
  if(!atomic_load(&openat_refused)){
   int fd;env_faults();
@@ -62,12 +68,19 @@ static int at_open(int dfd,const char *dir,const char *name,int flags,int mode){
   if(fd>=0||!refused(errno))return fd;
   if(!atomic_exchange(&openat_refused,1))diag_emit(DIAG_STORAGE_TARGET,9900,errno);   /* 9900: openat refused, path fallback */
  }
- char p[STORAGE_ROOT_MAX+128];struct stat a,b;
+ char p[STORAGE_ROOT_MAX+128];struct stat a,b,l;
  if(snprintf(p,sizeof(p),"%s/%s",dir,name)>=(int)sizeof(p)){errno=ENAMETOOLONG;return -1;}
  if(fstat(dfd,&a)||stat(dir,&b))return -1;
  if(!S_ISDIR(b.st_mode)||a.st_dev!=b.st_dev){errno=EXDEV;return -1;}
- int fd=open(p,flags,mode);
- if(fd<0&&errno==EINVAL&&(flags&O_DIRECTORY))fd=open(p,flags&~O_DIRECTORY,mode);
+ if(!(flags&O_CREAT)){
+  if(lstat(p,&l))return -1;
+  if(S_ISLNK(l.st_mode)){errno=ELOOP;return -1;}
+  if((flags&O_DIRECTORY)&&!S_ISDIR(l.st_mode)){errno=ENOTDIR;return -1;}
+  if(!S_ISDIR(l.st_mode)&&!S_ISREG(l.st_mode)){errno=ENXIO;return -1;}
+  flags|=O_NONBLOCK;
+ }
+ int fd;if(fault_opendir&&(flags&O_DIRECTORY)){fd=-1;errno=fault_opendir;}else fd=open(p,flags,mode);
+ if(fd<0&&refused(errno)&&(flags&O_DIRECTORY))fd=open(p,flags&~O_DIRECTORY,mode);
  return fd;
 }
 /* The mount of a target as a directory descriptor (drive: never through a link). The O_DIRECTORY open; when the platform
@@ -269,14 +282,41 @@ static int own_dirs_safe(int app,const char *path,uint64_t dev){
  for(unsigned i=0;i<2;++i){int fd=sub_dir(app,path,names[i],dev);if(fd>=0)close(fd);else if(errno!=ENOENT)return -1;}
  return 0;
 }
+static int same_node(const struct stat *x,const struct stat *y){return x->st_dev==y->st_dev&&x->st_ino==y->st_ino;}
+/* Removes path only while it still names the file st (dev+ino; never a file swapped in under that name). */
+static int unlink_ours(const char *path,const struct stat *st){
+ struct stat now;if(lstat(path,&now))return errno==ENOENT?0:-1;
+ if(!same_node(st,&now)){errno=EEXIST;return -1;}
+ return unlink(path)&&errno!=ENOENT?-1:0;
+}
 /* Leftover probe file name in dir (dirfd + its path): removed when it is a regular file, kept (EEXIST) when it is anything else. */
 static int clear_probe(int dir,const char *path,const char *name){
  char p[STORAGE_ROOT_MAX+96];if(snprintf(p,sizeof(p),"%s/%s",path,name)>=(int)sizeof(p)){errno=ENAMETOOLONG;return -1;}
  int fd=at_open(dir,path,name,O_RDONLY|O_NOFOLLOW|O_NONBLOCK,0);
- if(fd<0){if(errno==ENOENT)return 0;if(errno==ELOOP||errno==EMLINK)errno=EEXIST;return -1;}
+ if(fd<0){if(errno==ENOENT)return 0;if(errno==ELOOP||errno==EMLINK||errno==ENXIO)errno=EEXIST;return -1;}
  struct stat st;int reg=!fstat(fd,&st)&&S_ISREG(st.st_mode);close(fd);
  if(!reg){errno=EEXIST;return -1;}
- return unlink(p)&&errno!=ENOENT?-1:0;
+ return unlink_ours(p,&st);
+}
+/* The folder below the mount checked component by component without following a link (the console has no usable openat to
+ * anchor the probe, docs/EXTENDED_STORAGE.md): every part a real directory on the mount's device. The mount itself as
+ * mount_open took it (a drive slot never a link; /data may be reached through one). v: the folder as verified. 0 or -1
+ * errno (ELOOP a link, ENOTDIR, EXDEV another file system). */
+static int node_at(const char *path,int follow,struct stat *s){return follow?stat(path,s):lstat(path,s);}
+static int folder_chain(const char *mount,const char *dir,uint64_t dev,int drive,struct stat *v){
+ size_t m=strlen(mount),n=strlen(dir);char p[STORAGE_ROOT_MAX+32];
+ if(n>=sizeof(p)||strncmp(dir,mount,m)||(dir[m]&&dir[m]!='/')){errno=EXDEV;return -1;}
+ memcpy(p,dir,n+1);
+ for(size_t end=m;;){
+  char c=p[end];p[end]=0;int e=node_at(p,end==m&&!drive,v)?errno:S_ISLNK(v->st_mode)?ELOOP:!S_ISDIR(v->st_mode)?ENOTDIR:(uint64_t)v->st_dev!=dev?EXDEV:0;
+  p[end]=c;if(e){errno=e;return -1;}
+  if(end==n)return 0;
+  for(++end;end<n&&p[end]!='/';)++end;
+ }
+}
+/* The folder path still names the verified folder v (dev+ino, same lookup as folder_chain). */
+static int folder_same(const char *mount,const char *dir,int drive,const struct stat *v){
+ struct stat now;return !node_at(dir,!drive&&!strcmp(dir,mount),&now)&&S_ISDIR(now.st_mode)&&same_node(v,&now);
 }
 /* The launcher folder of a drive, opened below the verified mount descriptor mfd (docs/EXTENDED_STORAGE.md section 9):
  * "ps5pcgamelauncher", on USB "ps5steam" while only that one exists (item 67); extended storage uses only the canonical
@@ -303,13 +343,15 @@ static int write_probe(const StorageTarget *t,int mfd,uint64_t dev,int write_tes
  /* Test only: a drive reported full (ENOSPC) by the write probe. */
  if(write_test){const char *full=getenv("DM_TEST_FULL_MOUNT");if(full&&*full&&!strcmp(full,t->mount)){errno=ENOSPC;return -1;}}
 #endif
- char dir[STORAGE_ROOT_MAX+32],tmp[STORAGE_ROOT_MAX+96],final[STORAGE_ROOT_MAX+96],tn[48],fn[48];
+ char dir[STORAGE_ROOT_MAX+32],tmp[STORAGE_ROOT_MAX+96],final[STORAGE_ROOT_MAX+96],tn[48],fn[48];struct stat v,f,g;
  int drive=storage_kind_drive(t->kind),dfd=app_dir(t,mfd,dev,write_test,dir,sizeof(dir));
  /* A drive's folder that is a link or another file system: NOT_WRITABLE (never through it); /data keeps its old root fallback. */
  if(dfd<0&&drive&&(errno!=ENOENT||t->kind==STORAGE_KIND_EXT)){if(errno==ENOENT&&!write_test)return 0;if(errno==ELOOP||errno==EXDEV)errno=ENOTDIR;return -1;}
  if(dfd>=0&&drive&&own_dirs_safe(dfd,dir,dev)){int e=errno;close(dfd);errno=e;return -1;}
+ if(dfd>=0&&folder_chain(t->mount,dir,dev,drive,&v)){int e=errno;close(dfd);errno=e==ELOOP||e==EXDEV?ENOTDIR:e;return -1;}
  if(!write_test){if(dfd>=0)close(dfd);return 0;}
- if(dfd<0){if((dfd=dup(mfd))<0)return -1;snprintf(dir,sizeof(dir),"%s",t->mount);}
+ if(dfd<0){if((dfd=dup(mfd))<0)return -1;snprintf(dir,sizeof(dir),"%s",t->mount);
+  if(folder_chain(t->mount,dir,dev,drive,&v)){int e=errno;close(dfd);errno=e==ELOOP||e==EXDEV?ENOTDIR:e;return -1;}}
  /* Leftovers of the fixed probe names before 1.4.2 (only after a crash mid-probe). */
  (void)clear_probe(dfd,dir,".ps5steam-probe.tmp");(void)clear_probe(dfd,dir,".ps5steam-probe");
  (void)clear_probe(dfd,dir,".ps5pcgl-probe.tmp");(void)clear_probe(dfd,dir,".ps5pcgl-probe");
@@ -319,15 +361,31 @@ static int write_probe(const StorageTarget *t,int mfd,uint64_t dev,int write_tes
  static unsigned serial;unsigned char data[512],back[512];
  uint64_t mark=((uint64_t)(unsigned long)getpid()<<32)^((uint64_t)++serial<<16)^(uint64_t)time(NULL);
  for(unsigned i=0;i<sizeof(data);++i)data[i]=(unsigned char)(i*31u+7u+(unsigned)(mark>>((i&7)*8)));
+ if(probe_hook)probe_hook(dir);
  int fd=at_open(dfd,dir,tn,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0644),rc=-1;
  if(fd<0){int e=errno;close(dfd);errno=e;return -1;}
- if(transfer(fd,data,sizeof(data),1)||fsync(fd)){int e=errno;close(fd);unlink(tmp);close(dfd);errno=e;return -1;}
- if(close(fd)){int e=errno;unlink(tmp);close(dfd);errno=e;return -1;}
- if(rename(tmp,final)){int e=errno;unlink(tmp);close(dfd);errno=e;return -1;}
- fd=at_open(dfd,dir,fn,O_RDONLY|O_NOFOLLOW,0);
- if(fd>=0){if(!transfer(fd,back,sizeof(back),0)){if(!memcmp(back,data,sizeof(data)))rc=0;else errno=EIO;}int e=errno;close(fd);errno=e;}
- {int e=errno;if(unlink(final)&&!rc){rc=-1;e=errno;}close(dfd);errno=e;}
- return rc;
+ /* Anchoring (docs/EXTENDED_STORAGE.md section 9): the console's path fallback cannot create relative to dfd, so before a
+  * byte is written the new file must be a regular file on the drive, still at its path, in the folder verified above. If
+  * anything moved, the empty file is removed by path only while that path still names it, and the drive's writability
+  * stays unverified (ESTALE: NOT_WRITABLE - listed when its folders pass the read checks, never an install target). */
+ int have=!fstat(fd,&f);
+ {struct stat at;if(!have||!S_ISREG(f.st_mode)||(uint64_t)f.st_dev!=dev||!folder_same(t->mount,dir,drive,&v)||lstat(tmp,&at)||!same_node(&f,&at)){
+   close(fd);if(have)(void)unlink_ours(tmp,&f);close(dfd);errno=ESTALE;return -1;}}
+ if(transfer(fd,data,sizeof(data),1)||fsync(fd)){int e=errno;close(fd);(void)unlink_ours(tmp,&f);close(dfd);errno=e;return -1;}
+ if(close(fd)){int e=errno;(void)unlink_ours(tmp,&f);close(dfd);errno=e;return -1;}
+ if(rename(tmp,final)){int e=errno;(void)unlink_ours(tmp,&f);close(dfd);errno=e;return -1;}
+ /* Read back (exFAT inode numbers change on rename: the content unique to this probe says it is ours), then the same
+  * checks again: the file at the path, the folder unchanged; removed only while the path names the file read. */
+ fd=at_open(dfd,dir,fn,O_RDONLY|O_NOFOLLOW|O_NONBLOCK,0);
+ if(fd<0){int e=errno;close(dfd);errno=e;return -1;}
+ int ours=0,e=0;
+ if(fstat(fd,&g))e=errno;else if(!S_ISREG(g.st_mode)||(uint64_t)g.st_dev!=dev)e=ESTALE;
+ else if(!transfer(fd,back,sizeof(back),0)){ours=!memcmp(back,data,sizeof(data));if(!ours)e=EIO;}else e=errno;
+ close(fd);
+ {struct stat at;if(!e&&(!folder_same(t->mount,dir,drive,&v)||lstat(final,&at)||!same_node(&g,&at)))e=ESTALE;}
+ if(ours&&unlink_ours(final,&g)&&!e)e=errno;
+ if(!e)rc=0;
+ close(dfd);errno=e;return rc;
 }
 /* One probe name per process and directory: concurrent probes (hot-plug refresh on one thread, download manager on another)
  * would delete each other's file and report a writable drive as NOT_WRITABLE, so probes are serialized. */

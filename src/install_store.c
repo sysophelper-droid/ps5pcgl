@@ -1850,6 +1850,7 @@ static int parse_appid(const char *name,uint32_t *appid){
  uint32_t id=0;size_t n=game_id_parse_stem(name,&id);if(!n||name[n])return 0;
  *appid=id;return 1;
 }
+static int unverified(const StorageTarget *t){return t->kind!=STORAGE_KIND_INTERNAL&&t->status==STORAGE_STATUS_NOT_WRITABLE;}
 int install_scan(const StorageTarget *targets,unsigned target_count,InstallScanEntry *out,unsigned capacity,unsigned *count){
  if((!targets&&target_count)||(!out&&capacity)||!count){errno=EINVAL;return -1;}
  *count=0;int truncated=0;
@@ -1872,6 +1873,21 @@ int install_scan(const StorageTarget *targets,unsigned target_count,InstallScanE
   }
   closedir(d);
  }
+ /* A drive listed only through the read checks (NOT_WRITABLE: its writability unverified) never shadows the same game on a
+  * verified target (READY, READ_ONLY, FULL) or on the internal drive: its duplicate is dropped here, so the UI table and the
+  * download manager's selection (details, launch) both keep the verified copy; a USB copy is used only while it is the
+  * only one. */
+ unsigned k=0;
+ for(unsigned i=0;i<*count;++i){
+  int drop=0;const StorageTarget *g=NULL;
+  for(unsigned t=0;t<target_count&&!g;++t)if(targets[t].id==out[i].target_id)g=&targets[t];
+  if(g&&unverified(g))for(unsigned j=0;j<*count&&!drop;++j){
+   if(j==i||out[j].appid!=out[i].appid)continue;
+   for(unsigned t=0;t<target_count;++t)if(targets[t].id==out[j].target_id){drop=!unverified(&targets[t]);break;}
+  }
+  if(!drop)out[k++]=out[i];
+ }
+ *count=k;
  stage(ST_SCAN,*count);
  return truncated;
 }

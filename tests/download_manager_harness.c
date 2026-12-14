@@ -16,6 +16,7 @@
  * Environment: DM_CONNECTIONS / DM_PROCESSORS size the chunk pipeline.
  *   bytes:<appid>:<n>:<ms>         wait until bytes_done >= n while running
  *   app:<appid>  status  targets  calls  refresh
+ *   chmod:<octal>:<path below the work dir>  (a drive turns writable again in the same process)
  *   fault:<op>:<countdown>:<errno> install_store fault injection
  *   config:<path>                  switch the fake CM configuration
  *   cloud:<appid>:<phase>  cloudwait:<state>:<ms>  resolve:<res>:<confirm>  dismiss
@@ -405,6 +406,7 @@ int main(int argc,char **argv){
   else if(!strcmp(cmd,"cdntest")){rc=download_cdn_test(dm,appid);printf("{\"cmd\":\"cdntest\",\"rc\":%d}\n",rc);}
   else if(!strcmp(cmd,"cdnwait")){CdnView v;for(unsigned i=0;i<20000;++i){download_cdn_status(dm,appid,&v);if(!v.testing)break;usleep(1000);}cdn_view(appid);}
   else if(!strcmp(cmd,"cdnview"))cdn_view(appid);
+  else if(!strcmp(cmd,"chmod")){char p[1200];snprintf(p,sizeof(p),"%s/%s",work,b?b:"");rc=chmod(p,(mode_t)strtoul(a,NULL,8));printf("{\"cmd\":\"chmod\",\"rc\":%d}\n",rc);}   /* a drive turns writable again */
   else if(!strcmp(cmd,"statemode")){rc=chmod(state_dir,(mode_t)strtoul(a,NULL,8));printf("{\"cmd\":\"statemode\",\"rc\":%d}\n",rc);}   /* F6: failing state writes */
   else if(!strcmp(cmd,"cdnpick")){rc=download_cdn_select(dm,appid,(unsigned)strtoul(b,NULL,10));printf("{\"cmd\":\"cdnpick\",\"rc\":%d}\n",rc);}
   else if(!strcmp(cmd,"size")){rc=download_query_size(dm,appid);printf("{\"cmd\":\"size\",\"rc\":%d}\n",rc);}

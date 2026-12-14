@@ -5,8 +5,10 @@ import errno
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import tempfile
+import threading
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -430,6 +432,64 @@ class StorageTargetsTests(unittest.TestCase):
         out = self.h("refresh")
         self.assertEqual([out["targets"][i]["status"] for i in (0, 1)], [READY, READY])
         self.assertFalse(any(x[0] == 9900 for x in out["log"]))   # openat works: no fallback
+
+    def test_path_fallback_never_opens_a_fifo(self):
+        """Codex review of 1.4.3: when the path fallback has to drop O_DIRECTORY (console: O_DIRECTORY refused), a FIFO where
+        the launcher folder (or its games folder) is expected would block the open while the probe lock is held. The entry
+        is looked at first: anything not a directory is refused before any open, a FIFO under a probe file name is kept."""
+        internal, mnt = self.root / "data", self.root / "mnt"
+        (internal / "ps5pcgamelauncher" / "games").mkdir(parents=True)
+        (mnt / "usb0").mkdir(parents=True)
+        os.mkfifo(mnt / "usb0" / "ps5pcgamelauncher")
+        (mnt / "usb1" / "ps5pcgamelauncher").mkdir(parents=True)
+        os.mkfifo(mnt / "usb1" / "ps5pcgamelauncher" / "games")
+        (mnt / "usb2" / "ps5pcgamelauncher" / "games").mkdir(parents=True)
+        os.mkfifo(mnt / "usb2" / "ps5pcgamelauncher" / ".ps5pcgl-probe")   # old fixed probe name: kept, never opened blocking
+        watchdog = threading.Timer(30, self.h.p.kill)   # a blocking open would hang the harness: fail instead
+        watchdog.start()
+        try:
+            for openat_errno, opendir_errno in ((errno.EINVAL, errno.EINVAL), (errno.EINVAL, 0), (0, 0)):
+                with self.subTest(openat=openat_errno, opendir=opendir_errno):
+                    self.h("fault", openat_errno, opendir_errno)
+                    t = self.refresh(internal, mnt)["targets"]
+                    self.assertEqual(t[0]["status"], READY, t[0])
+                    for i in (1, 2):
+                        self.assertEqual((t[i]["status"], t[i]["error"], t[i]["listable"]), (NOT_WRITABLE, errno.ENOTDIR, 0), t[i])
+                    self.assertEqual(t[3]["status"], READY, t[3])
+                    self.assertTrue(stat.S_ISFIFO(os.lstat(mnt / "usb2" / "ps5pcgamelauncher" / ".ps5pcgl-probe").st_mode))
+        finally:
+            watchdog.cancel()
+            self.h("fault", 0, 0)
+
+    def test_folder_replaced_during_the_probe_writes_nothing_outside(self):
+        """Codex review of 1.4.3 (TOCTOU): the console's path fallback cannot anchor the probe file to the verified folder
+        descriptor. A folder replaced between the checks and the creation (a same-device link, or another directory) must
+        not get the probe's data, nothing may stay outside, and the drive's writability stays unverified: NOT_WRITABLE
+        (ESTALE), listable only while its folders still pass the read checks, never READY."""
+        for mode in ("link", "dir"):
+            for openat_errno in (0, errno.EINVAL):
+                with self.subTest(mode=mode, openat=openat_errno):
+                    base = self.root / f"{mode}-{openat_errno}"
+                    internal, mnt = base / "data", base / "mnt"
+                    internal.mkdir(parents=True)
+                    folder = mnt / "usb0" / "ps5pcgamelauncher"
+                    (folder / "games" / "steam-20").mkdir(parents=True)
+                    outside = Path(str(folder) + ".out")
+                    outside.mkdir()
+                    self.h("fault", openat_errno, 0)
+                    self.h("swap", mode, folder)
+                    t = self.refresh(internal, mnt)["targets"]
+                    self.assertEqual(t[0]["status"], READY, t[0])
+                    self.assertEqual((t[1]["status"], t[1]["error"]), (NOT_WRITABLE, errno.ESTALE), t[1])
+                    self.assertEqual(t[1]["listable"], 0 if mode == "link" else 1, t[1])
+                    self.assertEqual(list(outside.iterdir()), [])
+                    if mode == "dir":
+                        self.assertEqual(list(folder.iterdir()), [])
+                    # nothing written anywhere: at most an empty file left in the original folder (now <folder>.old)
+                    probes = [p for p in base.rglob(".ps5pcgl-probe*")]
+                    self.assertTrue(all(p.stat().st_size == 0 and p.parent.name == "ps5pcgamelauncher.old" for p in probes), probes)
+                    self.h("swap", "-", folder)
+        self.h("fault", 0, 0)
 
     def test_not_writable_drive_keeps_its_games_listed(self):
         """Installed-game visibility never depends on the write probe: a drive the probe cannot write (EACCES) stays

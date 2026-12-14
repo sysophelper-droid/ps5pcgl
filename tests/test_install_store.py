@@ -889,6 +889,25 @@ class InstallStoreTests(unittest.TestCase):
         self.assertEqual(got, [(10, 1, INSTALLED, 0), (20, 16, INSTALLED, 0), (30, 1, BROKEN, 1), (40, 1, BROKEN, -1)])
         self.assertEqual(self.run_h("scan", internal, usb, 2)["rc"], 1)  # truncated
 
+    def test_not_writable_drive_never_shadows_a_verified_install(self):
+        """Codex review of 1.4.3: a USB drive whose write probe failed (NOT_WRITABLE, listed through the read checks) must not
+        replace an install of the same game on a verified target. Its duplicate is dropped; its own games stay listed."""
+        internal, usb = self.targets()
+        d = Depot().add("a.bin", b"x")
+        m = d.write(self.base / "m.txt", self.store)
+        self.install(m, appid=20)
+        usb_games = usb / "usb0/ps5pcgamelauncher/games"
+        self.install(m, appid=20, root=usb_games)
+        self.install(m, appid=30, root=usb_games)
+        both = sorted((e["appid"], e["target"]) for e in self.run_h("scan", internal, usb)["entries"])
+        self.assertEqual(both, [(20, 1), (20, 16), (30, 16)])   # both verified: both copies listed (scan order)
+        (usb / "usb0/ps5pcgamelauncher").chmod(0o555)
+        try:
+            got = sorted((e["appid"], e["target"], e["state"]) for e in self.run_h("scan", internal, usb)["entries"])
+        finally:
+            (usb / "usb0/ps5pcgamelauncher").chmod(0o755)
+        self.assertEqual(got, [(20, 1, INSTALLED), (30, 16, INSTALLED)])
+
     # ---- space ----
     def test_space_check(self):
         out = self.run_h("space", self.base, 1)

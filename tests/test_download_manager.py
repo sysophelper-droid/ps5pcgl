@@ -764,20 +764,92 @@ class DownloadManagerTests(unittest.TestCase):
 
     def test_install_waiting_for_its_drive_is_retried_when_requested_again(self):
         """1.4.3 console: an install waiting for a drive the probe refused (DL_ERR_STORAGE) answered a new request with
-        "another operation is running". The same request again is a retry now; another target or operation stays EEXIST."""
+        "another operation is running". The same request again is a retry now; another target or operation stays EEXIST.
+        The retry delay is long (60 s) and the drive turns writable in the same process: the install has to finish well
+        before the original retry deadline and before the idle hot-plug refresh (10 s) would wake it."""
         c = self.cdn(self.v1, self.dlc401)
         cfg = self.config('c.txt', self.game20(), [c.port])
         usb = self.work / 'mnt' / 'usb0'
         usb.chmod(0o555)
         try:
-            out = self.run_dm(cfg, 'start', 'login', 'install:20:16', 'wait:20:3:30000', 'install:20:16', 'install:20:1', 'end')
-            w = self.find(out, 'wait'); self.assertEqual((w['state'], w['error']), (WAITING, ERR['STORAGE']))
-            self.assertEqual(self.find(out, 'install', 1)['rc'], 0)
-            self.assertEqual(self.find(out, 'install', 2)['errno'], errno.EEXIST)
+            out = self.run_dm(cfg, 'start', 'login', 'install:20:16', 'wait:20:3:30000', 'chmod:755:mnt/usb0', 'install:20:16',
+                              'install:20:1', 'wait:20:4:6000', 'app:20', 'end', retry=60000)
         finally:
             usb.chmod(0o755)
-        out = self.run_dm(cfg, 'start', 'login', 'wait:20:4:60000', 'app:20', 'end')
+        w = self.find(out, 'wait'); self.assertEqual((w['state'], w['error']), (WAITING, ERR['STORAGE']))
+        self.assertGreaterEqual(w['retry'], 30)   # the original deadline is far away
+        self.assertEqual(self.find(out, 'install', 1)['rc'], 0)
+        self.assertEqual(self.find(out, 'install', 2)['errno'], errno.EEXIST)
+        self.assertEqual([x for x in out if x['cmd'] == 'wait'][-1]['state'], DONE)
         self.assertEqual((self.find(out, 'app')['install_state'], self.find(out, 'app')['target']), (INSTALLED_STATE, USB0))
+
+    def test_install_on_a_not_writable_drive_never_replaces_the_verified_one(self):
+        """Codex review of 1.4.3: the same game on /data (READY) and on a USB drive whose write probe fails (NOT_WRITABLE,
+        listed through the read checks): details and launch (download_app_state) keep the /data copy, the USB duplicate is
+        not in the install table; with only the USB copy the game stays listed there."""
+        c = self.cdn(self.v1, self.dlc401)
+        cfg = self.config('c.txt', self.game20(), [c.port])
+        out = self.run_dm(cfg, 'start', 'login', 'install:20:16', 'wait:20:4:60000', 'end')
+        self.assertEqual(self.find(out, 'wait')['state'], DONE)
+        app = self.work / 'mnt' / 'usb0' / 'ps5pcgamelauncher'
+        app.chmod(0o555)
+        try:
+            out = self.run_dm(cfg, 'start', 'targets', 'app:20', 'table', 'end')
+            self.assertIn({'id': USB0, 'status': 2}, self.find(out, 'targets')['list'])
+            self.assertEqual((self.find(out, 'app')['install_state'], self.find(out, 'app')['target']), (INSTALLED_STATE, USB0))
+            shutil.copytree(self.game_dir('mnt/usb0'), self.game_dir('data'), symlinks=True)
+            out = self.run_dm(cfg, 'start', 'app:20', 'table', 'end')
+            self.assertEqual((self.find(out, 'app')['install_state'], self.find(out, 'app')['target']), (INSTALLED_STATE, INTERNAL))
+            self.assertEqual([(e[0], e[1]) for e in self.find(out, 'table')['entries'] if e[0] == 20], [(20, INTERNAL)])
+        finally:
+            app.chmod(0o755)
+
+    def test_waiting_move_is_retried_only_for_the_same_destination(self):
+        """Codex review of 1.4.3: a move waiting for its destination must not be woken by a move to another drive (the worker
+        keeps the queued dest_id): EEXIST, the entry keeps waiting; the identical move is the retry."""
+        c = self.cdn(self.v1, self.dlc401)
+        cfg = self.config('c.txt', self.game20(), [c.port])
+        (self.work / 'mnt' / 'usb1').mkdir()
+        usb = self.work / 'mnt' / 'usb0'
+        usb.chmod(0o555)
+        try:
+            out = self.run_dm(cfg, 'start', 'login', 'install:20:1', 'wait:20:4:60000', 'move:20:16', 'wait:20:3:30000',
+                              'move:20:17', 'status', 'chmod:755:mnt/usb0', 'move:20:16', 'wait:20:4:6000', 'app:20', 'end', retry=60000)
+        finally:
+            usb.chmod(0o755)
+        self.assertEqual(self.find(out, 'wait', 1)['error'], ERR['STORAGE'])
+        moves = [(x['rc'], x['errno']) for x in out if x['cmd'] == 'move']
+        self.assertEqual(moves, [(0, 0), (-1, errno.EEXIST), (0, 0)])
+        mv = [e for e in self.find(out, 'status')['entries'] if e['op'] == MOVE]
+        self.assertEqual([(e['state'], e['error']) for e in mv], [(WAITING, ERR['STORAGE'])])
+        self.assertEqual([x for x in out if x['cmd'] == 'wait'][-1]['state'], DONE)
+        self.assertEqual((self.find(out, 'app')['install_state'], self.find(out, 'app')['target']), (INSTALLED_STATE, USB0))
+        self.assertFalse(self.game_dir('mnt/usb1').exists())
+
+    def test_waiting_uninstall_is_retried_only_with_the_same_data_choice(self):
+        """Codex review of 1.4.3: an uninstall "Usuń grę i dane" (purge) waiting for its drive must not be woken by a plain
+        uninstall that keeps the saves (and the other way round): EEXIST; the identical request is the retry."""
+        c = self.cdn(self.v1, self.dlc401)
+        cfg = self.config('c.txt', self.game20(), [c.port])
+        app = self.work / 'mnt' / 'usb0' / 'ps5pcgamelauncher'
+        for first, second, purged in (('uninstallp:20', 'uninstall:20', 1), ('uninstall:20', 'uninstallp:20', 0)):
+            with self.subTest(first=first):
+                out = self.run_dm(cfg, 'start', 'login', 'install:20:16', 'wait:20:4:60000', 'end')
+                self.assertEqual(self.find(out, 'wait')['state'], DONE)
+                app.chmod(0o555)
+                try:
+                    out = self.run_dm(cfg, 'start', 'login', first, 'wait:20:3:30000', second, 'chmod:755:mnt/usb0/ps5pcgamelauncher',
+                                      first, f'wait:20:{DONE}:6000', 'purgecalls', 'app:20', 'end', retry=60000)
+                finally:
+                    app.chmod(0o755)
+                w = self.find(out, 'wait'); self.assertEqual((w['state'], w['error']), (WAITING, ERR['STORAGE']))
+                name = first.split(':')[0]; other = second.split(':')[0]
+                self.assertEqual(self.find(out, other)['errno'], errno.EEXIST)
+                self.assertEqual(self.find(out, name, 1)['rc'], 0)
+                self.assertEqual([x for x in out if x['cmd'] == 'wait'][-1]['state'], DONE)
+                self.assertEqual(self.find(out, 'purgecalls')['calls'], purged)
+                self.assertEqual(self.find(out, 'app')['install_state'], 0)
+                self.assertFalse(self.game_dir('mnt/usb0').exists())
 
     def test_extended_storage_install_move_uninstall_and_reserve(self):
         """docs/EXTENDED_STORAGE.md: /mnt/ext1 (M.2, id 33) and /mnt/ext0 (id 32) are ordinary install targets - install,

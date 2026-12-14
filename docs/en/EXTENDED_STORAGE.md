@@ -150,3 +150,23 @@ directory on the same `st_dev` as its descriptor; a refused `O_DIRECTORY` when o
 `ELOOP`) and a plain `open` compared by `st_dev`/`st_ino`. A one-time `storage.target` event 9900 (error = the `openat`
 errno) marks path mode. Installed-game visibility does not depend on the write probe: `storage_target_listable` — `READY`,
 `READ_ONLY`, `FULL`, or `NOT_WRITABLE` whose folders passed the checks without writing (`StorageTarget.readable`).
+
+Fixes after the 1.4.3 review. **No blocking:** in path mode an existing entry is looked at with `lstat` first — a FIFO,
+device or socket where a folder or the probe file is expected is refused before any `open` (`ENOTDIR` for a folder, else
+`ENXIO`; a link = `ELOOP`), and the `open` itself has `O_NONBLOCK`. **Anchoring the write:** without `openat` a creation
+cannot be pinned to the descriptor, so before the probe file is created every component of the folder path below the mount
+point passes `lstat` (a directory, not a link, the same `st_dev`), the file is created with `O_CREAT|O_EXCL|O_NOFOLLOW`,
+and before a single byte is written: `fstat` (a regular file, the drive's `st_dev`), the folder `lstat`-ed again (the same
+`st_dev`+`st_ino` as verified) and the file path `lstat`-ed (it is the same file). After the rename, the read-back (content
+unique to the probe) and the same checks; the file is removed by path only while the path still names that file. When
+anything changed, the drive's writability stays unverified: `NOT_WRITABLE` with error `ESTALE` — its games are listed when
+the folders pass the read checks, but the drive is never an install target. **Residual risk:** a folder swapped and swapped
+back exactly between two checks stays undetected, and in `openat` mode an empty file can be left in the swapped-out
+(renamed) folder. Threat model: other homebrew is not a trust boundary (same privileges); removable drives are untrusted,
+but exFAT has no symbolic links, and a swap during the probe needs a program running on the console. **Duplicates:** an
+install on a `NOT_WRITABLE` drive (listed only through the read checks) never replaces the same game on a verified target
+(`READY`, `READ_ONLY`, `FULL`) or on the internal drive — `install_scan` drops that duplicate, and the UI
+(`installed_find`) and the download manager (`installed_locked`: details, launch) pick the same way: the first valid
+`INSTALLED` record in scan order, else the first record. **Queue:** the "try now" retry of an entry waiting for its drive
+(`DL_ERR_STORAGE`) applies only to an identical request — the same operation, target, move destination and "Remove game
+and data" choice; otherwise `EEXIST`.

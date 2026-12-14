@@ -152,3 +152,23 @@ na tym samym `st_dev` co jego deskryptor; odmowa `O_DIRECTORY` przy otwieraniu g
 i zwykłe `open` z porównaniem `st_dev`/`st_ino`. Jednorazowe zdarzenie `storage.target` 9900 (błąd = errno `openat`)
 oznacza tryb ścieżek. Widoczność zainstalowanych gier nie zależy od testu zapisu: `storage_target_listable` — `READY`,
 `READ_ONLY`, `FULL` albo `NOT_WRITABLE`, którego foldery przeszły kontrole bez zapisu (`StorageTarget.readable`).
+
+Poprawki po przeglądzie 1.4.3. **Bez blokowania:** w trybie ścieżek istniejący wpis jest najpierw sprawdzany `lstat` —
+FIFO, urządzenie albo gniazdo w miejscu folderu lub pliku próbnego jest odrzucane przed jakimkolwiek `open` (`ENOTDIR`
+dla folderu, poza tym `ENXIO`; dowiązanie = `ELOOP`), a samo `open` ma `O_NONBLOCK`. **Zakotwiczenie zapisu:** bez
+`openat` utworzenia nie da się przypiąć do deskryptora, więc przed utworzeniem pliku próbnego każdy człon ścieżki folderu
+poniżej punktu montowania przechodzi `lstat` (katalog, nie dowiązanie, ten sam `st_dev`), plik powstaje z
+`O_CREAT|O_EXCL|O_NOFOLLOW`, a zanim zostanie zapisany choć bajt: `fstat` (zwykły plik, `st_dev` nośnika), ponowny `lstat`
+folderu (ten sam `st_dev`+`st_ino` co sprawdzony) i `lstat` ścieżki pliku (to ten sam plik). Po zmianie nazwy odczyt
+zwrotny (treść unikalna dla próby) i te same kontrole; plik jest usuwany po ścieżce tylko, gdy ścieżka nadal wskazuje ten
+plik. Gdy cokolwiek się zmieniło, zapisywalność nośnika pozostaje niepotwierdzona: `NOT_WRITABLE` z błędem `ESTALE` —
+gry są widoczne, jeśli foldery przechodzą kontrole odczytu, ale nośnik nigdy nie jest miejscem instalacji. **Ryzyko
+rezydualne:** podmiana i przywrócenie folderu dokładnie między dwiema kontrolami pozostaje niewykrywalne, a w trybie
+`openat` pusty plik może zostać w podmienionym (przeniesionym) folderze. Model zagrożeń: inne homebrew nie są granicą
+zaufania (mają te same uprawnienia); nośniki wymienne są niezaufane, ale exFAT nie ma dowiązań symbolicznych, a podmiana
+w trakcie próby wymaga programu działającego na konsoli. **Duplikaty:** instalacja na nośniku `NOT_WRITABLE` (widocznym
+tylko dzięki kontrolom odczytu) nigdy nie zastępuje tej samej gry na zweryfikowanym miejscu (`READY`, `READ_ONLY`, `FULL`)
+ani na dysku wewnętrznym — `install_scan` pomija taki duplikat, a interfejs (`installed_find`) i menedżer pobierania
+(`installed_locked`: szczegóły, uruchomienie) wybierają tak samo: pierwszy poprawny rekord `INSTALLED` w kolejności skanu,
+inaczej pierwszy rekord. **Kolejka:** ponowienie „spróbuj teraz” wpisu czekającego na nośnik (`DL_ERR_STORAGE`) dotyczy
+tylko identycznego żądania — ta sama operacja, cel, cel przeniesienia i wybór „Usuń grę i dane”; inaczej `EEXIST`.

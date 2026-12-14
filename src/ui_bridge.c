@@ -708,10 +708,17 @@ static const UiFavorite *favorite_find(const UiBridge *b, uint32_t appid)
     while (lo < hi) { uint32_t mid = lo + (hi - lo) / 2; if (b->favorites[mid].appid < appid) lo = mid + 1; else hi = mid; }
     return lo < b->favorite_count && b->favorites[lo].appid == appid ? &b->favorites[lo] : NULL;
 }
+/* The same rule as the download manager (installed_locked, which details and launch use): the first valid INSTALLED record in
+ * scan order, else the first record (install_scan drops copies on unverified drives that duplicate a verified one). */
 static const InstallScanEntry *installed_find(const UiBridge *b, uint32_t appid)
 {
-    for (unsigned i = 0; i < b->installed_count; ++i) if (b->installed[i].appid == appid) return &b->installed[i];
-    return NULL;
+    const InstallScanEntry *first = NULL;
+    for (unsigned i = 0; i < b->installed_count; ++i)
+        if (b->installed[i].appid == appid) {
+            if (!b->installed[i].record && b->installed[i].state == INSTALL_INSTALLED) return &b->installed[i];
+            if (!first) first = &b->installed[i];
+        }
+    return first;
 }
 static int install_state(const InstallScanEntry *e)
 {

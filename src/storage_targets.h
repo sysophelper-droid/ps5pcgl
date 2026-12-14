@@ -70,9 +70,12 @@ typedef struct {
  * "/data" and "/mnt"). require_usb_mount=0 accepts plain directories as USB and extended
  * storage slots (no separate mount needed). Not thread-safe; call before refresh. */
 void storage_targets_set_roots_for_test(const char *internal_mount,const char *usb_parent,int require_usb_mount);
-/* Test only: every openat (a name below a directory descriptor) and/or the O_DIRECTORY open of a mount fails with
- * the given errno (0: off) - EINVAL is what the console's libkernel returns for _openat; resets the path fallback. */
+/* Test only: every openat (a name below a directory descriptor) and/or every O_DIRECTORY open by path (the mount, the
+ * path fallback) fails with the given errno (0: off) - EINVAL is what the console's libkernel returns for _openat; resets the path fallback. */
 void storage_targets_set_open_fault_for_test(int openat_errno,int opendir_errno);
+/* Test only: hook called with the folder path between the folder checks of the write probe and the creation of its file
+ * (a folder replaced in that window: the probe must write nothing outside and leave the target not writable). NULL off. */
+void storage_targets_set_probe_hook_for_test(void (*hook)(const char *dir));
 /* Probes every slot and updates list in place (list may start zeroed).
  * Emits storage.target for each changed slot. Returns number of READY
  * targets, -1 on invalid argument. Blocking (file IO): call off the UI thread. */
