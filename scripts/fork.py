@@ -41,6 +41,11 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+if __package__:
+    from .patch_mail import patch_subject
+else:
+    from patch_mail import patch_subject
+
 ROOT = Path(__file__).resolve().parent.parent
 LOCK = ROOT / "third_party/prospero-win/UPSTREAM.json"
 PATCH_DIR = ROOT / "third_party/prospero-win/patches"
@@ -107,7 +112,7 @@ class Envelope:
 
 def envelope(text: str) -> Envelope:
     m = re.match(r"From ([0-9a-f]{40}) ", text)
-    s = re.search(r"^Subject: \[([^\]]*)\]", text, re.M)
+    s = re.match(r"\[([^\]]*)\]", patch_subject(text.splitlines()))
     t = SIGNATURE.search(text)
     return Envelope(m.group(1) if m else ZERO, s.group(1) if s else "PATCH", t.group(1) if t else None)
 

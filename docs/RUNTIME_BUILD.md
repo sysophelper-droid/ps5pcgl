@@ -561,7 +561,7 @@ N ≥ 37, odmowa przy śladach wysyłki: `eboot.bin`/`pw.bin` lub pliki `pw-<wer
    - nowe łatki trafiają na koniec `fork.patches` z sumą, pochodzeniem i możliwościami: pochodzenie z `Subject:` łatki
      autorstwa sysophelpera (`PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: …`), łatka innego autora wymaga
      `--origin` (`tekst` przy jednej nowej łatce, `NNNN=tekst` przy kilku); możliwości `--capability cap` / `NNNN:cap`
-     (nowe dopisywane do `fork.capabilities`).
+     (nowe dopisywane do `fork.capabilities`). Przed zapisem pochodzenia `bump` scala wiersze `Subject:` i dekoduje RFC 2047.
 3. Budowy jak zwykle: `title`, `wine-ps5` (gdy zmienia się Wine — moduły i `previous_modules_sha256` nadal ręcznie),
    `template-overlay` (albo `template-retag`), `package`.
 4. `runtime_build.py pin --derivation '…' --changed '…'` zapisuje: sumę i build id `eboot.bin` z `title-build/title/`

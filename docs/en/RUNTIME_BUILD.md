@@ -561,7 +561,7 @@ from the version: `rm.manifest_name` (`ps5pcgl-runtime.json` / `ps5steam-runtime
    - new patches are appended to `fork.patches` with their digest, origin and capabilities: the origin from the `Subject:`
      of a patch sysophelper wrote (`PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: …`), another author's patch
      needs `--origin` (`text` with one new patch, `NNNN=text` with several); capabilities `--capability cap` / `NNNN:cap`
-     (new ones appended to `fork.capabilities`).
+     (new ones appended to `fork.capabilities`). `bump` unfolds `Subject:` and decodes RFC 2047 before writing the origin.
 3. The builds as usual: `title`, `wine-ps5` (when Wine changes — the modules and `previous_modules_sha256` still by hand),
    `template-overlay` (or `template-retag`), `package`.
 4. `runtime_build.py pin --derivation '…' --changed '…'` writes: the digest and build id of `eboot.bin` from

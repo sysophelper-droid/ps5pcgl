@@ -110,6 +110,18 @@ class ForkToolTest(unittest.TestCase):
         self.assertEqual(len(written), 3)
         self.assertEqual(self.files(), before)
 
+    def test_export_preserves_mime_encoded_subject_prefix(self):
+        patch = self.pdir / "0002-PC5-hand-named.patch"
+        data = patch.read_bytes()
+        start = data.index(b"\nSubject: ")
+        end = data.index(b"\n\n", start)
+        patch.write_bytes(data[:start] + b"\nSubject: =?UTF-8?q?[PATCH_7/8]_=C4=84?=\n\t=?UTF-8?B?xJg=?=" + data[end:])
+        self.checkout()
+
+        self.assertEqual(fork.mailinfo(self.tree, patch.read_bytes())[3], "ĄĘ")
+        fork.export(self.tree, self.pdir, "fork-0001", rewrite=True, say=self.say.append)
+        self.assertEqual(fork.envelope(patch.read_text(encoding="utf-8")).prefix, "PATCH 7/8")
+
     def test_new_and_changed_commits_export(self):
         self.checkout()
         commit(self.tree, {"c.txt": "new\n"}, "ps5steam: a new patch", "1790000300 +0100")
