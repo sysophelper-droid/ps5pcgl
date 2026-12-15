@@ -1,11 +1,13 @@
 """DXVK 3.1.1 for one game (src/dxvk_select.c, C37, capability dxvk3): the runtime's dxvk3/{x64,x86} DLLs into a thick or a thin
 prefix and back, idempotent, never over a foreign DLL, a missing source writes nothing, and the way back under a runtime without
-dxvk3 (rollback) through the marker. ASan/UBSan build."""
+dxvk3 (rollback) through the marker. ASan/UBSan build. O10 (partly): a start that changes nothing writes nothing (the marker is
+not rewritten with the same bytes); a stamp line of a 1.4.4 test build is ignored and dropped at a real rewrite."""
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -152,6 +154,55 @@ class DxvkSelectTests(unittest.TestCase):
                 r = self.apply(p, 1, 3); self.assertEqual((r['rc'], r['foreign']), (0, 0))   # the runtime's files are still known
                 self.assertEqual(len((p / MARKER).read_text().splitlines()), 11)
         r = self.apply(p, 1, 0); self.assertEqual((r['rc'], r['removed']), (0, 10)); self.has(p, None)
+
+    def marker_state(self, prefix):
+        st = (prefix / MARKER).stat(); return st.st_ino, st.st_mtime_ns, (prefix / MARKER).read_bytes()
+
+    def test_an_unchanged_prefix_writes_nothing(self):
+        for thin in (0, 1):
+            with self.subTest(thin=thin):
+                self.setUp(); p = self.prefix(thin); self.assertEqual(self.apply(p, thin, 3)['copied'], 10)
+                before = self.marker_state(p); files = {f: f.stat().st_mtime_ns for f in p.rglob('*.dll')}
+                time.sleep(0.02)
+                for _ in range(2):
+                    self.assertEqual(self.apply(p, thin, 3), {**ZERO, 'kept': 10})
+                    self.assertEqual(self.marker_state(p), before)              # same inode and mtime: not rewritten
+                    self.assertEqual({f: f.stat().st_mtime_ns for f in p.rglob('*.dll')}, files)
+                    self.assertFalse(list(p.rglob('*.new')))
+
+    def test_one_missing_copy_keeps_the_marker(self):
+        p = self.prefix(1); self.assertEqual(self.apply(p, 1, 3)['copied'], 10); before = self.marker_state(p)
+        (p / 'drive_c/windows/system32/d3d9.dll').unlink(); time.sleep(0.02)
+        self.assertEqual(self.apply(p, 1, 3)['copied'], 1); self.has(p, 'three'); self.assertEqual(self.marker_state(p), before)
+
+    def test_an_older_digest_is_still_dropped_when_everything_is_current(self):
+        # a start that stopped after its copies leaves the older build's digest: the next start drops it (as before)
+        p = self.prefix(1); self.assertEqual(self.apply(p, 1, 3)['copied'], 10); clean = (p / MARKER).read_text()
+        with open(p / MARKER, 'a') as h: h.write('x64/d3d11.dll 1234 00000000deadbeef\n')
+        self.assertEqual(self.apply(p, 1, 3), {**ZERO, 'kept': 10}); self.assertEqual((p / MARKER).read_text(), clean)
+
+    def test_a_stamp_line_of_a_test_build_is_ignored_and_dropped(self):
+        p = self.prefix(1); self.assertEqual(self.apply(p, 1, 3)['copied'], 10); clean = (p / MARKER).read_text()
+        (p / MARKER).write_text(clean + 'stamp 0123456789abcdef\n')
+        self.assertEqual(self.apply(p, 1, 3), {**ZERO, 'kept': 10}); self.assertEqual((p / MARKER).read_text(), clean)
+        before = self.marker_state(p); time.sleep(0.02); self.apply(p, 1, 3); self.assertEqual(self.marker_state(p), before)
+        r = self.apply(p, 1, 0); self.assertEqual((r['rc'], r['removed']), (0, 10)); self.has(p, None)
+
+    def test_a_failed_marker_rewrite_keeps_nothing(self):
+        # as before: every file current, the marker must change (an older digest) but cannot be written -> -1 and kept 0
+        p = self.prefix(1); self.assertEqual(self.apply(p, 1, 3)['copied'], 10)
+        with open(p / MARKER, 'a') as h: h.write('x64/d3d11.dll 1234 00000000deadbeef\n')
+        win = p / 'drive_c/windows'; win.chmod(0o555)
+        try:
+            r = self.apply(p, 1, 3); self.assertEqual((r['rc'], r['errno'], r['kept'], r['copied']), (-1, 13, 0, 0))
+        finally:
+            win.chmod(0o755)
+
+    def test_an_identical_marker_still_removes_a_stranded_temporary_file(self):
+        p = self.prefix(1); self.assertEqual(self.apply(p, 1, 3)['copied'], 10); before = self.marker_state(p)
+        stranded = p / (MARKER + '.new'); stranded.write_text('half')
+        self.assertEqual(self.apply(p, 1, 3), {**ZERO, 'kept': 10})
+        self.assertFalse(stranded.exists()); self.assertEqual(self.marker_state(p), before)
 
     def test_bad_arguments(self):
         self.assertEqual(self.apply(self.prefix(0), 0, 2)['errno'], 22)

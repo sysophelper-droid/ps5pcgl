@@ -219,6 +219,10 @@ Wejście: `SteamAppInstallInfo.launch[]` (WP-B) i lista plików instalacji (`PeI
      `d3d9.dll` gry), blokuje zmianę (jedna wersja DXVK na architekturę). Gra bez wyboru nie jest czytana. Profil tytułu się nie
      zmienia. Błąd nie zatrzymuje startu. `runtime.stage 901`: 1 skopiowano 3.1.1, 2 przywrócono 2.6.2, 3 jak trzeba, 4 obcy plik,
      5 runtime bez `dxvk3`, 6 gra nie rysuje przez DXVK; +10 gdy 3.1.1 wybrane i użyte; `runtime.failed 901` = errno.
+     Od 1.4.4 (O10, częściowo): znacznik nie jest zapisywany ponownie, gdy jego treść by się nie zmieniła — start, który niczego
+     nie zmienia, nic nie zapisuje (bez `fsync`); przy każdym starcie pliki są nadal czytane i porównywane. Odłożone (zaległości):
+     szybka ścieżka z metadanych plików (`/data` to nullfs nad bfs; brak dowodów z konsoli) i kolejność trwałości (`fsync`
+     folderów przed usunięciem starego skrótu albo znacznika).
    - Pozostałe przełączniki `.23` — wyłącznie przez „Zmienna środowiska” (albo dane `game_fixes`, poz. 40): `PW_REAL_NETTABLES=1`
      (B34: prawdziwe tablice sieciowe — Blur, gry RE Engine, Slay the Spire; `=0` wyłącza poprawkę 1143 włączoną domyślnie),
      `PW_THREAD_PRIORITY_CEILING=1` albo `701`–`767` (B31), `PW_SAFE_SUSPEND=0` (powrót z poprawki powrotu z syscalla), `PW_XINPUT_HID=1`
