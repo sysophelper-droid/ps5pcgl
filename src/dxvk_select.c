@@ -87,11 +87,16 @@ static int state(const char *dst,const char *three,const char *tmpl,const Mark m
  * longer carries. No marker: this module never wrote into the prefix, and the way back has nothing to do. */
 static int marker_path(const char *prefix,char out[PATH])
 {int n=snprintf(out,PATH,"%s/drive_c/windows/" DXVK_SELECT_MARKER,prefix);return n<0||n>=PATH?(errno=ENAMETOOLONG,-1):0;}
-static int marker_read(const char *prefix,Mark mark[2][5][SLOTS])
+/* O10 (docs/research/PEERS_2026-12-12.md), partly: the marker's text as read, so that a start whose marker would be written with
+ * the very same bytes writes nothing (no rename, no fsync). n -1: no marker, or one that is never equal (cut short at MARKER_MAX,
+ * a NUL inside). Lines the parser does not know (a "stamp" line of a 1.4.4 test build) are ignored and go at a real rewrite. */
+typedef struct {char text[MARKER_MAX];int n;} Marker;
+static int marker_read(const char *prefix,Mark mark[2][5][SLOTS],Marker *m)
 {
-    char p[PATH],text[MARKER_MAX];memset(mark,0,sizeof(Mark)*10*SLOTS);if(marker_path(prefix,p))return -1;
+    char p[PATH],*text=m->text;m->n=-1;memset(mark,0,sizeof(Mark)*10*SLOTS);if(marker_path(prefix,p))return -1;
     int fd=open(p,O_RDONLY|O_NOFOLLOW);if(fd<0)return errno==ENOENT?0:-1;
-    ssize_t n=read_full(fd,(unsigned char *)text,sizeof(text)-1);{int e=errno;close(fd);errno=e;}if(n<0)return -1;text[n]=0;
+    ssize_t n=read_full(fd,(unsigned char *)text,MARKER_MAX-1);{int e=errno;close(fd);errno=e;}if(n<0)return -1;text[n]=0;
+    if(n<MARKER_MAX-1&&strlen(text)==(size_t)n)m->n=(int)n;
     if(strncmp(text,"ps5pcgl-dxvk3/1\n",16))return 1;   /* present but unreadable: still ours to clean up, by content only */
     for(char *l=strchr(text,'\n');l&&*++l;l=strchr(l,'\n'))for(int a=0;a<2;++a)for(int i=0;i<5;++i){
         char name[64];int k=snprintf(name,sizeof(name),"%s/%s ",arches[a][0],dlls[i]);
@@ -102,16 +107,20 @@ static int marker_read(const char *prefix,Mark mark[2][5][SLOTS])
     }
     return 1;
 }
-static int marker_write(const char *prefix,const Mark mark[2][5][SLOTS])
+static int marker_write(const char *prefix,const Mark mark[2][5][SLOTS],Marker *m)
 {
     char p[PATH],tmp[PATH+16],text[MARKER_MAX];int n=snprintf(text,sizeof(text),"ps5pcgl-dxvk3/1\n");
     for(int a=0;a<2;++a)for(int i=0;i<5;++i)for(int j=0;j<SLOTS;++j)if(mark[a][i][j].size>0&&n>0&&n<(int)sizeof(text))
         n+=snprintf(text+n,sizeof(text)-(size_t)n,"%s/%s %lld %016" PRIx64 "\n",arches[a][0],dlls[i],mark[a][i][j].size,mark[a][i][j].digest);
     if(n<0||n>=(int)sizeof(text)){errno=EOVERFLOW;return -1;}
     if(marker_path(prefix,p)||snprintf(tmp,sizeof(tmp),"%s.new",p)>=(int)sizeof(tmp))return -1;
-    unlink(tmp);int fd=open(tmp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0666),rc=-1;if(fd<0)return -1;
+    unlink(tmp);   /* also a temporary file left by a start that stopped mid-write */
+    if(m->n==n&&!memcmp(m->text,text,(size_t)n))return 0;   /* already so on disk */
+    int fd=open(tmp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0666),rc=-1;if(fd<0)return -1;
     if(write(fd,text,(size_t)n)==n&&!fchmod(fd,0666)&&!fsync(fd)){rc=close(fd);fd=-1;if(!rc)rc=rename(tmp,p);}
-    {int e=errno;if(fd>=0)close(fd);if(rc)unlink(tmp);errno=e;}return rc;
+    {int e=errno;if(fd>=0)close(fd);if(rc)unlink(tmp);errno=e;}
+    if(!rc){memcpy(m->text,text,(size_t)n);m->text[n]=0;m->n=n;}else m->n=-1;
+    return rc;
 }
 int dxvk_select_apply(const char *runtime_dir,const char *template_dir,const char *prefix,int thin,int want,DxvkSelectReport *r)
 {
@@ -119,7 +128,7 @@ int dxvk_select_apply(const char *runtime_dir,const char *template_dir,const cha
     if(!runtime_dir||!template_dir||!prefix||runtime_dir[0]!='/'||template_dir[0]!='/'||prefix[0]!='/'||
        (want!=DXVK_SELECT_DEFAULT&&want!=DXVK_SELECT_3)){errno=EINVAL;return -1;}
     char three[PATH],tmpl[PATH],dst[PATH];unsigned char st[2][5];unsigned foreign=0;Mark mark[2][5][SLOTS],now[2][5];
-    int marked=marker_read(prefix,mark);if(marked<0)return -1;
+    Marker mk;int marked=marker_read(prefix,mark,&mk);if(marked<0)return -1;
     /* The default with no marker: this module never wrote into the prefix - nothing is read or changed (every game that never
      * asked for DXVK 3 keeps its prefix exactly as the runtime made it). */
     if(want==DXVK_SELECT_DEFAULT&&!marked)return 0;
@@ -139,12 +148,13 @@ int dxvk_select_apply(const char *runtime_dir,const char *template_dir,const cha
     }
     if(r)r->foreign=foreign;
     if(foreign)return 1;
-    /* pass 2. DXVK 3: the marker first (each new file, and an older copy of ours it replaces), then the copies. */
+    /* pass 2. DXVK 3: the marker first (each new file, and an older copy of ours it replaces), then the copies. A marker already
+     * with these bytes is not written again (O10), here and at the end. */
     if(want==DXVK_SELECT_3){
         for(int a=0;a<2;++a)for(int i=0;i<5;++i){Mark old={0,0};
             if(st[a][i]==ST_OURS){Mark d;if(paths(runtime_dir,template_dir,prefix,a,i,three,tmpl,dst)||file_digest(dst,&d))return -1;old=d;}
             mark[a][i][0]=now[a][i];mark[a][i][1]=old;}
-        if(marker_write(prefix,mark))return -1;
+        if(marker_write(prefix,mark,&mk))return -1;
     }
     for(int a=0;a<2;++a)for(int i=0;i<5;++i){
         int s=st[a][i];if(paths(runtime_dir,template_dir,prefix,a,i,three,tmpl,dst))return -1;
@@ -158,7 +168,7 @@ int dxvk_select_apply(const char *runtime_dir,const char *template_dir,const cha
         }
     }
     if(want==DXVK_SELECT_3){Mark zero={0,0};for(int a=0;a<2;++a)for(int i=0;i<5;++i){mark[a][i][0]=now[a][i];mark[a][i][1]=zero;}
-        return marker_write(prefix,mark);}
+        return marker_write(prefix,mark,&mk);}
     char p[PATH];if(marker_path(prefix,p)||(unlink(p)&&errno!=ENOENT))return -1;
     return 0;
 }

@@ -223,6 +223,10 @@ paths from the manifest, separator `/`). Rules:
      choice is not read. The title's profile does not change. A failure never stops the start. `runtime.stage 901`: 1 3.1.1
      copied, 2 2.6.2 put back, 3 as asked, 4 foreign file, 5 runtime without `dxvk3`, 6 the game does not draw through DXVK; +10 when
      3.1.1 was chosen and used; `runtime.failed 901` = errno.
+     From 1.4.4 (O10, partly): the marker is not written again when its text would not change — a start that changes nothing
+     writes nothing (no `fsync`); every start still reads and compares the files. Deferred (backlog): a quick path from file
+     metadata (`/data` is nullfs over bfs; no console evidence yet) and durable ordering (folder `fsync` before an older digest
+     or the marker goes away).
    - The other `.23` switches — only through "Environment variable" (or the `game_fixes` data, item 40): `PW_REAL_NETTABLES=1`
      (B34: real network tables — Blur, RE Engine games, Slay the Spire; `=0` turns off the default-on fix 1143),
      `PW_THREAD_PRIORITY_CEILING=1` or `701`–`767` (B31), `PW_SAFE_SUSPEND=0` (way back from the system call return fix),

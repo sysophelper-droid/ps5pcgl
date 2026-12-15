@@ -18,7 +18,8 @@
  * prefix's own copies would otherwise keep winning over the base layer, or stop every later change as foreign. Without a
  * marker DXVK_SELECT_DEFAULT returns 0 at once and reads nothing: a game that never asked for DXVK 3 is left exactly as the
  * runtime made its prefix. Call it at every start of a DXVK game, whatever the runtime (want DXVK_SELECT_3 only with the
- * capability and the profile asking for it). */
+ * capability and the profile asking for it). O10 (partly): every file is still read and compared at every start, but a marker
+ * whose bytes would not change is not written again - a start that changes nothing writes nothing. */
 #define DXVK_SELECT_FILE_MAX (64u<<20)
 #define DXVK_SELECT_DIR "dxvk3"           /* below the runtime folder */
 #define DXVK_SELECT_MARKER ".ps5pcgl-dxvk3" /* in the prefix's drive_c/windows: the 3.1.1 files written (names, sizes) */
