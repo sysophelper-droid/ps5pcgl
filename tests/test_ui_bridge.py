@@ -253,6 +253,11 @@ class UiBridgeTests(unittest.TestCase):
         screen); another game's or a second answer is refused; closing the screen while it saves keeps the answer."""
         self.assertTrue(self.run_scenario("memory_fix")["memory_fix"])
 
+    def test_lan_web_row_state_and_switch(self):
+        """1.4.5 (docs/LAN_ACCESS.md): no ops = no feature (the switch says unavailable); the server state, address and code are
+        copied every frame and cleared when it stops; on/off reach the op; a failed start shows as FAILED; bad values refused."""
+        self.assertTrue(self.run_scenario("lan_web")["lan_web"])
+
     def test_l2_dlc_list_choices_and_steam_path_intents(self):
         """Night 2026-11-15 L2 (docs/STEAM_INSTALL_L2.md): no ops = no feature; the DLC list is copied every frame; DLC on/off and
         "Ścieżka Steam" reach their ops with one notice each (queued / next start / busy / offline / not installed)."""

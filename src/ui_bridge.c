@@ -2926,6 +2926,8 @@ void ui_bridge_sync(UiBridge *b, const NetworkStatus *n, const UiViewRequest *r,
         m->offline.feature = UI_FEATURE_READY;
         m->offline.count = b->ops.offline_rows(b->ops.context,m->offline.rows,OFFLINE_INSTALL_MAX,&m->offline.scanning);
     }
+    memset(&m->lan_web, 0, sizeof(m->lan_web));
+    if (b->ops.lan_web_status && b->ops.lan_web_set) { b->ops.lan_web_status(b->ops.context, &m->lan_web); m->lan_web.feature = UI_FEATURE_READY; }
     /* "Dane gier": the search of NAV_META and the last change of a local game's data (one notice per finished change). */
     {
         uint32_t epoch = m->meta.job_epoch;
@@ -3141,6 +3143,11 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
         return 0;
     case UI_INTENT_COVER_OPEN: case UI_INTENT_COVER_SET: case UI_INTENT_COVER_CLOSE: case UI_INTENT_SGDB_REMOVE:
         return cover_intent(b, in);
+    case UI_INTENT_LAN_WEB:   /* 1.4.5: a failed start shows in the row's state (UI_LAN_WEB_FAILED), no notice */
+        if (in->value > 1u) { errno = EINVAL; return -1; }
+        if (!b->ops.lan_web_set) { notice(b, UI_NOTICE_UNAVAILABLE); return 1; }
+        (void)b->ops.lan_web_set(b->ops.context, (int)in->value);
+        return 0;
     case UI_INTENT_LOCAL_RESCAN:
         if (!b->ops.local_rescan || b->ops.local_rescan(b->ops.context)) { notice(b, UI_NOTICE_UNAVAILABLE); return 1; }
         return 0;

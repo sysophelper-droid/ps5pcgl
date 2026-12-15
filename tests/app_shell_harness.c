@@ -505,6 +505,19 @@ int main(int argc,char **argv)
         focus_item(APP_ITEM_SET_SGDB_AUTO);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_SGDB_COVERS&&a.intents[0].value==1);
         model.prefs.sgdb_covers=1;app_shell_item_label(&shell,&model,4,value,sizeof(value));assert(!strcmp(value,"Tak — brak klucza"));model.prefs.sgdb_covers=0;
         press2(NAV_BACK);assert(n.view==NAV_SETTINGS&&n.exit_choice==1);
+        /* 1.4.5 "Dostęp przez sieć" (docs/LAN_ACCESS.md): a row only with the feature, Wyłączone / Włączone, every direction toggles
+         * (value 1 = start, also after a failed start) */
+        open_group(APP_GROUP_LIBRARY);for(unsigned i=0;i<shell.item_count;++i)assert(shell.items[i].item!=APP_ITEM_SET_LAN_WEB);press2(NAV_BACK);
+        model.lan_web.feature=UI_FEATURE_READY;open_group(APP_GROUP_LIBRARY);
+        { unsigned at=shell.item_count;for(unsigned i=0;i<shell.item_count;++i)if(shell.items[i].item==APP_ITEM_SET_LAN_WEB)at=i;
+          assert(at<shell.item_count&&shell.items[at].enabled);focus_item(APP_ITEM_SET_LAN_WEB);
+          assert(!strcmp(app_shell_item_label(&shell,&model,at,value,sizeof(value)),"Dostęp przez sieć")&&!strcmp(value,"Wyłączone"));
+          a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_LAN_WEB&&a.intents[0].value==1);
+          model.lan_web.state=UI_LAN_WEB_FAILED;a=press2(NAV_RIGHT);assert(a.intent_count==1&&a.intents[0].value==1);
+          model.lan_web.state=UI_LAN_WEB_ON;tick2(0,1);app_shell_item_label(&shell,&model,at,value,sizeof(value));assert(!strcmp(value,"Włączone"));
+          a=press2(NAV_LEFT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_LAN_WEB&&a.intents[0].value==0);
+          a=press2(NAV_ACCEPT);assert(a.intents[0].value==0); }
+        model.lan_web.feature=0;model.lan_web.state=UI_LAN_WEB_OFF;press2(NAV_BACK);
         /* Domyślne ustawienia gier: language, 120 Hz output (1.4.4), frame limit, overlay corner/size, keys after Create + Triangle,
          * cloud saves */
         open_group(APP_GROUP_GAMES);

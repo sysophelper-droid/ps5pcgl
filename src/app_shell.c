@@ -209,6 +209,7 @@ static void push_group_items(AppShell *s,const UiModel *m,unsigned group)
         push(s,APP_ITEM_SET_TARGET,prefs&&m->storage_ready);
         if(m->offline.feature==UI_FEATURE_READY)push(s,APP_ITEM_OFFLINE,1);
         if(m->updates_feature==UI_FEATURE_READY)push(s,APP_ITEM_SET_GAME_UPDATES,1);
+        if(m->lan_web.feature==UI_FEATURE_READY)push(s,APP_ITEM_SET_LAN_WEB,1);   /* 1.4.5 (docs/LAN_ACCESS.md) */
         push(s,APP_ITEM_SET_TILES,prefs);
         push(s,APP_ITEM_SET_SYNC,prefs);
         push(s,APP_ITEM_SET_SGDB,m->sgdb_key!=UI_SGDB_KEY_BUSY);   /* square on it: "Usuń klucz" */
@@ -451,7 +452,7 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
         I18N_OFFLINE_TITLE,I18N_OFFLINE_SCAN,NO_TEXT,NO_TEXT,
         I18N_FPS_ROW_DEFAULT,I18N_PERF_ROW_CORNER,I18N_PERF_ROW_SIZE,
         NO_TEXT /* APP_ITEM_SET_GROUP: the group's name */,I18N_SETTINGS_ROW_GAME_UPDATES,I18N_SETTINGS_ROW_SWITCH_KEYS,I18N_SETTINGS_ROW_CLOUD,I18N_CDN_TITLE,
-        I18N_REPORT_PROBLEM,I18N_REPORT_WORKS,I18N_SHELL_RT_REFRESH,I18N_CRASH_MEMORY_FIX_YES,I18N_CRASH_MEMORY_FIX_NO,I18N_SETTINGS_LIGHTBAR};
+        I18N_REPORT_PROBLEM,I18N_REPORT_WORKS,I18N_SHELL_RT_REFRESH,I18N_CRASH_MEMORY_FIX_YES,I18N_CRASH_MEMORY_FIX_NO,I18N_SETTINGS_LIGHTBAR,I18N_SETTINGS_ROW_LANWEB};
     _Static_assert(sizeof(labels)/sizeof(labels[0])==APP_ITEM_COUNT,"one label per item");
     const char *label=it->item<APP_ITEM_COUNT?tx(labels[it->item]):"";
     if(m&&it->item==APP_ITEM_LAUNCH_RETRY&&app_shell_launch_runtime(s,m)==APP_RT_LINE_READY)label=tx(I18N_RUNTIME_FETCH_ITEM_PLAY);
@@ -598,6 +599,8 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
             put(value,capacity,m->prefs.refresh_120?I18N_SHELL_VALUE_ON:I18N_SHELL_VALUE_OFF);
         else if(it->item==APP_ITEM_SET_LIGHTBAR&&m&&m->prefs.state!=UI_PREFS_LOADING)   /* 1.4.5 (ui-ext.bin) */
             put(value,capacity,m->prefs.ext_flags&UI_EXT_LIGHTBAR_OFF?I18N_SHELL_VALUE_OFF:I18N_SHELL_VALUE_ON);
+        else if(it->item==APP_ITEM_SET_LAN_WEB&&m)   /* 1.4.5: the server of this run */
+            put(value,capacity,m->lan_web.state==UI_LAN_WEB_ON?I18N_SHELL_VALUE_ON:I18N_SHELL_VALUE_OFF);
         else if(it->item==APP_ITEM_SET_CLOUD&&m&&m->prefs.state!=UI_PREFS_LOADING)
             put(value,capacity,m->prefs.cloud_unknown?I18N_SETTINGS_CLOUD_PAUSED:m->prefs.cloud_off?I18N_SHELL_VALUE_OFF:I18N_SHELL_VALUE_ON);   /* paused: unreadable */
         else if(it->item==APP_ITEM_SET_VERSION)
@@ -1528,6 +1531,7 @@ static void settings_item(AppShell *s,Navigation *n,const UiModel *m,int item,in
     case APP_ITEM_SET_CLOUD:add_intent(a,UI_INTENT_PREF_CLOUD,0,m->prefs.cloud_off?1u:0u);break;   /* value 1 = on */
     case APP_ITEM_SET_HZ:add_intent(a,UI_INTENT_PREF_HZ,0,m->prefs.refresh_120?0u:1u);break;   /* 1.4.4: value 1 = on */
     case APP_ITEM_SET_LIGHTBAR:add_intent(a,UI_INTENT_PREF_LIGHTBAR,0,m->prefs.ext_flags&UI_EXT_LIGHTBAR_OFF?1u:0u);break;   /* 1.4.5: value 1 = on */
+    case APP_ITEM_SET_LAN_WEB:add_intent(a,UI_INTENT_LAN_WEB,0,m->lan_web.state==UI_LAN_WEB_ON?0u:1u);break;   /* 1.4.5: 1 = start (also after a failure) */
     /* The scan starts with the dialog, which shows "N gier, X GB" when it is done (docs/GAME_DATA_CLEANUP.md). */
     case APP_ITEM_SET_DATA:if(!dir){add_intent(a,UI_INTENT_DATA_SCAN,0,0);s->confirm_kind=APP_CONFIRM_DATA_CLEAN;s->confirm_appid=0;nav_open(n,NAV_CONFIRM);}break;
     case APP_ITEM_SET_APP_LANGUAGE:{   /* Systemowy, Polski, English (i18n_choice order); ui_bridge applies and saves it */

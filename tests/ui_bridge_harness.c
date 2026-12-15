@@ -3659,6 +3659,45 @@ static void fake_dlc_status(void *c, UiDlcList *out)
 }
 static int fake_dlc_set(void *c, uint32_t appid, uint32_t dlc, int on) { (void)c; (void)appid; if (dlc_rc_fake) { errno = dlc_errno_fake; return -1; } ++dlc_sets_fake; dlc_seen_fake = dlc; dlc_on_fake = on; return 0; }
 static int fake_steam_path(void *c, uint32_t appid, int on) { (void)c; (void)appid; if (dlc_rc_fake) { errno = dlc_errno_fake; return -1; } ++steam_paths_fake; steam_on_fake = on; return 0; }
+/* 1.4.5 "Dostęp przez sieć" (docs/LAN_ACCESS.md): no ops = no feature; the state is copied every frame; on/off reach the op. */
+static int fake_lan_on, fake_lan_calls, fake_lan_rc;
+static void fake_lan_status(void *c, UiLanWeb *out)
+{
+    (void)c; out->state = fake_lan_on ? UI_LAN_WEB_ON : fake_lan_rc ? UI_LAN_WEB_FAILED : UI_LAN_WEB_OFF;
+    if (fake_lan_on) { snprintf(out->url, sizeof(out->url), "http://198.51.100.20:9040/"); snprintf(out->code, sizeof(out->code), "123456"); out->files = 3; }
+}
+static int fake_lan_set(void *c, int on) { (void)c; ++fake_lan_calls; if (fake_lan_rc && on) { errno = EADDRNOTAVAIL; return -1; } fake_lan_on = on; return 0; }
+static int lan_web(void)
+{
+    targets();
+    UiBridgeOps o = ops();
+    UiBridge *b = ui_bridge_create(&o);
+    CHECK(b, 6400);
+    signed_in();
+    const UiModel *m = settle(b, 0, 12, 0);
+    UiIntent on = {UI_INTENT_LAN_WEB, 0, 1}, off = {UI_INTENT_LAN_WEB, 0, 0}, bad = {UI_INTENT_LAN_WEB, 0, 2};
+    CHECK(m->lan_web.feature == UI_FEATURE_MISSING && ui_bridge_intent(b, &on, clock_ms) == 1 && m->notice == UI_NOTICE_UNAVAILABLE, 6401);
+    ui_bridge_destroy(b);
+    o.lan_web_status = fake_lan_status; o.lan_web_set = fake_lan_set;
+    b = ui_bridge_create(&o);
+    CHECK(b, 6402);
+    m = settle(b, 0, 12, 0);
+    CHECK(m->lan_web.feature == UI_FEATURE_READY && m->lan_web.state == UI_LAN_WEB_OFF && !m->lan_web.url[0], 6403);
+    CHECK(!ui_bridge_intent(b, &on, clock_ms) && fake_lan_calls == 1, 6404);
+    m = settle(b, 0, 12, 0);
+    CHECK(m->lan_web.state == UI_LAN_WEB_ON && !strcmp(m->lan_web.url, "http://198.51.100.20:9040/") && !strcmp(m->lan_web.code, "123456") && m->lan_web.files == 3, 6405);
+    CHECK(!ui_bridge_intent(b, &off, clock_ms) && fake_lan_calls == 2, 6406);
+    m = settle(b, 0, 12, 0);
+    CHECK(m->lan_web.state == UI_LAN_WEB_OFF && !m->lan_web.code[0] && !m->lan_web.url[0], 6407);   /* nothing stays in the model */
+    fake_lan_rc = -1;
+    CHECK(!ui_bridge_intent(b, &on, clock_ms) && fake_lan_calls == 3, 6408);
+    m = settle(b, 0, 12, 0);
+    CHECK(m->lan_web.state == UI_LAN_WEB_FAILED, 6409);
+    CHECK(ui_bridge_intent(b, &bad, clock_ms) == -1 && fake_lan_calls == 3, 6410);
+    ui_bridge_destroy(b);
+    printf("{\"lan_web\":true}\n");
+    return 0;
+}
 static int dlc_l2(void)
 {
     targets();
@@ -4250,6 +4289,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "memory_fix")) rc = memory_fix();
     else if (!strcmp(argv[1], "presets_l3")) rc = presets_l3();
     else if (!strcmp(argv[1], "dlc_l2")) rc = dlc_l2();
+    else if (!strcmp(argv[1], "lan_web")) rc = lan_web();
     else if (!strcmp(argv[1], "local_stage2")) rc = local_stage2();
     else if (!strcmp(argv[1], "data_clean")) rc = data_clean();
     else if (!strcmp(argv[1], "system")) rc = system_jobs();

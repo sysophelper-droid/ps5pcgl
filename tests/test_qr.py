@@ -64,6 +64,19 @@ class QRTests(unittest.TestCase):
             for bad in [b'https://evil.invalid/q/1/1',b'http://s.team/q/1/1',b'https://s.team@evil.invalid/q/1/1',b'https://s.team/q/1/0',b'https://s.team/q/1/1?x=1',b'https://s.team/q/1/'+b'1'*21]:
                 self.assertEqual(lib.steam_qr_generate(bad,data),-1);self.assertEqual(data.raw,before)
 
+    def test_lan_web_generator_accepts_only_the_network_access_address(self):
+        """1.4.5 "Dostęp przez sieć" (docs/LAN_ACCESS.md): http://<IPv4>:<port>/ only; output kept on failure."""
+        with tempfile.TemporaryDirectory() as d:
+            program=Path(d)/'qr.dylib'
+            subprocess.run(['/usr/bin/clang','-std=c11','-O2','-Wall','-Wextra','-Werror','-dynamiclib',str(ROOT/'src/qr_code.c'),'-o',str(program)],check=True)
+            lib=ctypes.CDLL(str(program));lib.qr_generate_lan_web.argtypes=[ctypes.c_char_p,ctypes.c_void_p];lib.qr_lan_web_uri_valid.argtypes=[ctypes.c_char_p]
+            data=ctypes.create_string_buffer((4+57*57+3)//4*4);self.assertEqual(lib.qr_generate_lan_web(b'http://198.51.100.20:9040/',data),0)
+            self.assertIn(ctypes.c_uint32.from_buffer(data).value,range(21,58,4));before=data.raw
+            for good in [b'http://203.0.113.1:1/',b'http://255.255.255.255:65535/']:self.assertEqual(lib.qr_lan_web_uri_valid(good),1,good)
+            for bad in [b'http://198.51.100.20:9040',b'http://198.51.100.20:9040/x',b'https://198.51.100.20:9040/',b'http://198.51.100.256:9040/',
+                        b'http://198.51.100:9040/',b'http://198.51.100.20:0/',b'http://198.51.100.20:65536/',b'http://host:9040/',b'http://198.51.100.20:9040/g/'+b'A'*26]:
+                self.assertEqual(lib.qr_generate_lan_web(bad,data),-1,bad);self.assertEqual(data.raw,before)
+
     def test_c_https_login_qr_frame_decodes_in_vision_expired_frame_hides_it_and_tokens_stay_private(self):
         self.run_client(False)
 

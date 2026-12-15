@@ -1,0 +1,433 @@
+"""Network access (src/lan_web.c, docs/LAN_ACCESS.md): real sockets on loopback, the test is the browser, temporary folders
+are the drives. HTTP parser fuzz-ish cases and limits, Host check, pairing code + lockout, cookie (HttpOnly, SameSite=Strict)
+and CSRF token, path validation, streamed uploads (short / oversized body, free-space refusal, .pcgl-part), "Dodaj jako grę
+lokalną" (rename into the local games root + rescan), the server stop (port free, upload dropped). ASan/UBSan; the managed
+memory counter returns to 0 and the module prints nothing."""
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import tempfile
+import time
+import unittest
+from urllib.parse import quote
+
+ROOT = Path(__file__).resolve().parent.parent
+SOURCES = ['lan_web.c', 'lan_paste.c', 'net_platform.c', 'memory_budget.c', 'i18n.c', 'i18n_plural.c', 'i18n_parse.c', 'storage_targets.c']
+ENV = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0', 'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'}
+RUNNING, FAILED, STOPPED = 1, 2, 3
+
+
+def free_port_block(n=10):
+    for base in range(43000, 61000, 41):
+        socks = []
+        try:
+            for i in range(n):
+                s = socket.socket(); socks.append(s); s.bind(('127.0.0.1', base + i))
+            return base
+        except OSError: pass
+        finally:
+            for s in socks: s.close()
+    raise RuntimeError('no ports')
+
+
+class Server:
+    def __init__(self, exe):
+        self.p = subprocess.Popen([str(exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=ENV)
+
+    def cmd(self, *args):
+        self.p.stdin.write(' '.join(map(str, args)) + '\n'); self.p.stdin.flush()
+        return json.loads(self.p.stdout.readline())
+
+    def close(self):
+        self.p.stdin.write('quit\n'); self.p.stdin.flush(); return self.p.communicate(timeout=30)
+
+
+def raw(port, data, timeout=5, chunks=None, pause=0):
+    s = socket.create_connection(('127.0.0.1', port), timeout=timeout)
+    try:
+        if data: s.sendall(data)
+        for c in chunks or []:
+            time.sleep(pause); s.sendall(c)
+        out = b''
+        while True:
+            try: part = s.recv(65536)
+            except (socket.timeout, ConnectionResetError): break
+            if not part: break
+            out += part
+        return out
+    finally: s.close()
+
+
+def parse(data):
+    head, _, body = data.partition(b'\r\n\r\n')
+    lines = head.decode('latin-1').split('\r\n'); status = int(lines[0].split(' ')[1]) if lines and lines[0] else 0
+    headers = {}
+    for l in lines[1:]:
+        k, _, v = l.partition(':'); headers.setdefault(k.strip().lower(), v.strip())
+    return status, headers, body
+
+
+class LanWebTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory(); work = Path(cls.tmp.name); cls.exe = work / 'lan_web_asan'
+        subprocess.run(['/usr/bin/clang', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+                        '-fno-sanitize-recover=undefined', '-pthread', '-DLAN_WEB_TEST=1', '-I', str(ROOT / 'src'),
+                        str(ROOT / 'tests/lan_web_harness.c'), *[str(ROOT / 'src' / f) for f in SOURCES], '-o', str(cls.exe)], check=True)
+
+    @classmethod
+    def tearDownClass(cls): cls.tmp.cleanup()
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory(); d = Path(self.dir.name).resolve()
+        self.data = d / 'data'; self.mnt = d / 'mnt'; self.private = self.data / 'ps5pcgamelauncher'; self.local = self.private / 'local'
+        for p in (self.local, self.mnt / 'usb0'): p.mkdir(parents=True)
+        self.usb = self.mnt / 'usb0'
+
+    def tearDown(self): self.dir.cleanup()
+
+    def start(self, read=0, idle=0, lock=0, slack=0, anchor='-', lang='pl', games=0, reserve=0, paths=True):
+        self.port0 = free_port_block(); srv = Server(self.exe)
+        srv.cmd('config', '127.0.0.1', anchor, read, idle, lock, self.port0, slack)
+        srv.cmd('roots', self.data, self.mnt)
+        srv.cmd('paths', self.private if paths else '-', self.local if paths else '-')
+        srv.cmd('reserve', reserve); srv.cmd('games', games)
+        r = srv.cmd('start', lang); self.assertEqual(r['rc'], 0, r)
+        m = re.fullmatch(r'http://127\.0\.0\.1:(\d+)/', r['url']); self.assertTrue(m, r['url'])
+        self.port = int(m.group(1)); self.host = '127.0.0.1:%d' % self.port; self.code = r['code']
+        self.assertRegex(self.code, r'^\d{6}$')
+        self.cookie = None; self.token = None
+        return srv
+
+    def finish(self, srv):
+        out, err = srv.close()
+        self.assertEqual(err, '')
+        self.assertEqual(json.loads(out.splitlines()[-1]), {'memory_current': 0})
+
+    def req(self, method, path, body=b'', headers=None, host=None, auth=True, csrf=True, timeout=10):
+        h = {'Host': host or self.host}
+        if auth and self.cookie: h['Cookie'] = 'other=1; pcgl=' + self.cookie
+        if csrf and self.token: h['X-PCGL-Token'] = self.token
+        if method in ('POST', 'PUT') or body: h['Content-Length'] = str(len(body))
+        h.update(headers or {})
+        data = ('%s %s HTTP/1.1\r\n' % (method, path) + ''.join('%s: %s\r\n' % kv for kv in h.items()) + '\r\n').encode() + body
+        return parse(raw(self.port, data, timeout=timeout))
+
+    def login(self, code=None):
+        st, h, body = self.req('POST', '/api/login', ('code=%s' % (code or self.code)).encode(),
+                               {'Content-Type': 'application/x-www-form-urlencoded'}, auth=False, csrf=False)
+        if st == 200:
+            m = re.fullmatch(r'pcgl=([0-9a-f]{32}); Path=/; HttpOnly; SameSite=Strict', h['set-cookie']); self.assertTrue(m, h)
+            self.cookie = m.group(1); self.token = json.loads(body)['token']; self.assertRegex(self.token, r'^[0-9a-f]{32}$')
+        return st, h, body
+
+    def state(self):
+        st, _, body = self.req('GET', '/api/state'); self.assertEqual(st, 200, body); return json.loads(body)
+
+    def drive(self, state, drive_id): return next(d for d in state['drives'] if d['id'] == drive_id)
+
+    def test_page_script_headers_and_language(self):
+        srv = self.start()
+        st, h, body = self.req('GET', '/', auth=False)
+        self.assertEqual(st, 200); self.assertEqual(int(h['content-length']), len(body)); text = body.decode()
+        self.assertIn('lang="pl"', text); self.assertIn('Dodaj jako grę lokalną', text); self.assertIn('HTTP bez szyfrowania', text)
+        self.assertNotIn(self.code, text)
+        self.assertIn('<script src="/app.js"></script>', text); self.assertEqual(text.lower().count('<script'), 1)
+        csp = h['content-security-policy']
+        self.assertIn("script-src 'self'", csp); self.assertIn("default-src 'none'", csp); self.assertNotIn('unsafe-inline\'; connect', csp.replace("style-src 'unsafe-inline'", ''))
+        self.assertEqual((h['x-frame-options'], h['cache-control'], h['referrer-policy'], h['connection'], h['x-content-type-options']),
+                         ('DENY', 'no-store', 'no-referrer', 'close', 'nosniff'))
+        st, h2, body = self.req('GET', '/', headers={'Accept-Language': 'en-US,en;q=0.9,pl;q=0.8'})
+        self.assertIn('lang="en"', body.decode()); self.assertIn('Add as a local game', body.decode())
+        st, _, body = self.req('GET', '/', headers={'Accept-Language': 'de-DE, pl;q=0.5'}); self.assertIn('lang="pl"', body.decode())
+        st, _, body = self.req('GET', '/', headers={'Accept-Language': 'fr'}); self.assertIn('lang="pl"', body.decode())   # the app's language
+        st, h, js = self.req('GET', '/app.js')
+        self.assertEqual(st, 200); self.assertTrue(h['content-type'].startswith('text/javascript'))
+        self.assertNotIn(b'innerHTML', js); self.assertNotIn(b'eval(', js); self.assertIn(b'X-PCGL-Token', js)
+        for p in ['/index.html', '/api', '/api/', '/../etc/passwd', '/favicon.ico']:
+            st, _, _ = self.req('GET', p); self.assertIn(st, (401, 404), p)
+        self.assertEqual(self.req('POST', '/')[0], 405)
+        self.assertEqual(self.req('DELETE', '/app.js')[0], 405)
+        srv.cmd('stop'); self.finish(srv)
+
+    def test_parser_fuzzish_and_limits(self):
+        srv = self.start(read=800)
+        H = self.host.encode()
+        cases = [
+            (b'GARBAGE\r\n\r\n', 400), (b'GET / HTTP/1.1\r\n\r\n', 400),                       # no Host
+            (b'GET / HTTP/2.0\r\nHost: ' + H + b'\r\n\r\n', 400), (b'get / HTTP/1.1\r\nHost: ' + H + b'\r\n\r\n', 400),
+            (b'GET  / HTTP/1.1\r\nHost: ' + H + b'\r\n\r\n', 400), (b'GET * HTTP/1.1\r\nHost: ' + H + b'\r\n\r\n', 400),
+            (b'GET /\x01 HTTP/1.1\r\nHost: ' + H + b'\r\n\r\n', 400), (b'GET / HTTP/1.1\nHost: ' + H + b'\r\n\r\n', 400),
+            (b'GET / HTTP/1.1\r\nHost: ' + H + b'\r\n folded\r\n\r\n', 400), (b'GET / HTTP/1.1\r\nHost: ' + H + b'\r\nNoColon\r\n\r\n', 400),
+            (b'GET / HTTP/1.1\r\nHost: ' + H + b'\r\nBad Name: x\r\n\r\n', 400), (b'GET / HTTP/1.1\r\nHost: ' + H + b'\r\nX: a\x00b\r\n\r\n', 400),
+            (b'GET / HTTP/1.1\r\nHost: ' + H + b'\r\nHost: ' + H + b'\r\n\r\n', 400),
+            (b'GET / HTTP/1.1\r\nHost: evil.example:80\r\n\r\n', 421), (b'GET / HTTP/1.1\r\nHost: ' + H + b'x\r\n\r\n', 421),
+            (b'GET /' + b'a' * 2100 + b' HTTP/1.1\r\nHost: ' + H + b'\r\n\r\n', 414),
+            (b'GET / HTTP/1.1\r\nHost: ' + H + b'\r\n' + b'X-A: b\r\n' * 60 + b'\r\n', 431),
+            (b'GET / HTTP/1.1\r\nHost: ' + H + b'\r\nX-Big: ' + b'a' * 9000 + b'\r\n\r\n', 431),
+            (b'POST /api/login HTTP/1.1\r\nHost: ' + H + b'\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n', 501),
+            (b'POST /api/login HTTP/1.1\r\nHost: ' + H + b'\r\nExpect: 100-continue\r\nContent-Length: 4\r\n\r\n', 417),
+            (b'POST /api/login HTTP/1.1\r\nHost: ' + H + b'\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx', 400),
+            (b'POST /api/login HTTP/1.1\r\nHost: ' + H + b'\r\nContent-Length: -1\r\n\r\n', 400),
+            (b'POST /api/login HTTP/1.1\r\nHost: ' + H + b'\r\nContent-Length: 99999999999999999999\r\n\r\n', 413),
+            (b'POST /api/login HTTP/1.1\r\nHost: ' + H + b'\r\nContent-Length: 1x\r\n\r\n', 400),
+            (b'POST /api/login HTTP/1.1\r\nHost: ' + H + b'\r\nContent-Length: 5000\r\n\r\n', 413),
+            (b'POST /api/login HTTP/1.1\r\nHost: ' + H + b'\r\n\r\n', 411),
+            (b'GET / HTTP/1.1\r\nHost: ' + H + b'\r\n', 408),                                    # never ends
+            (b'', 408),
+        ]
+        for data, want in cases:
+            st, _, body = parse(raw(self.port, data))
+            self.assertEqual(st, want, data[:80])
+        st, _, _ = self.req('GET', '/'); self.assertEqual(st, 200)   # still serving
+        s = srv.cmd('stats'); self.assertGreaterEqual(s['bad_requests'], 20); self.assertEqual(s['pairings'], 0)
+        # a short login body: 408, not counted as a wrong code
+        st, _, _ = parse(raw(self.port, b'POST /api/login HTTP/1.1\r\nHost: ' + H + b'\r\nContent-Length: 11\r\n\r\ncode='))
+        self.assertEqual(st, 408); self.assertEqual(srv.cmd('stats')['bad_codes'], 0)
+        srv.cmd('stop'); self.finish(srv)
+
+    def test_pairing_lockout_cookie_and_csrf(self):
+        srv = self.start(lock=1500)
+        self.assertEqual(self.req('GET', '/api/state')[0], 401)
+        self.assertEqual(self.req('GET', '/api/session')[0], 401)
+        wrong = '%06d' % ((int(self.code) + 1) % 1000000)
+        for bad in [wrong, '12345', '1234567', 'abcdef', self.code + '&code=' + self.code]:
+            st, h, body = self.login(bad)
+            self.assertEqual(st, 403 if bad != self.code + '&code=' + self.code else 429, bad); self.assertNotIn('set-cookie', h)
+        s = srv.cmd('stats'); self.assertEqual((s['bad_codes'], s['lockouts'], s['locked']), (5, 1, 1))
+        st, h, body = self.login(); self.assertEqual(st, 429); self.assertEqual(json.loads(body)['error'], 'locked'); self.assertIn('retry-after', h)
+        time.sleep(1.7)
+        self.assertEqual(srv.cmd('stats')['locked'], 0)
+        st, h, body = self.login(); self.assertEqual(st, 200, body)
+        st, _, body = self.req('GET', '/api/session'); self.assertEqual((st, json.loads(body)['token']), (200, self.token))
+        self.assertEqual(self.req('GET', '/api/state')[0], 200)
+        # a wrong / missing cookie, a wrong / missing CSRF token, another origin
+        good_cookie, good_token = self.cookie, self.token
+        self.cookie = good_cookie[:-1] + ('0' if good_cookie[-1] != '0' else '1'); self.assertEqual(self.req('GET', '/api/state')[0], 401)
+        self.cookie = good_cookie + '0'; self.assertEqual(self.req('GET', '/api/state')[0], 401)
+        self.cookie = good_cookie
+        path = '/api/folder?d=16&f=Game'
+        self.token = None; self.assertEqual(self.req('POST', path)[0], 403)
+        self.token = good_token[:-1] + ('0' if good_token[-1] != '0' else '1'); self.assertEqual(self.req('POST', path)[0], 403)
+        self.token = good_token
+        self.assertEqual(self.req('POST', path, headers={'Origin': 'http://evil.example'})[0], 403)
+        self.assertEqual(self.req('POST', path, headers={'Origin': 'http://' + self.host})[0], 201)
+        self.assertFalse((self.usb / 'ps5pcgl-import' / 'Game').is_symlink()); self.assertTrue((self.usb / 'ps5pcgl-import' / 'Game').is_dir())
+        # a second browser pairs too; both sessions work
+        first = (self.cookie, self.token); self.login(); second = (self.cookie, self.token); self.assertNotEqual(first, second)
+        self.cookie, self.token = first; self.assertEqual(self.req('GET', '/api/state')[0], 200)
+        s = srv.cmd('stats'); self.assertEqual(s['pairings'], 2); self.assertGreaterEqual(s['unauthorized'], 6)
+        srv.cmd('stop'); self.finish(srv)
+
+    def test_names_and_paths(self):
+        srv = self.start()
+        good = ['Game', 'My Game (2004) [GOTY]', "Tom's & Jerry's+1 {x}", 'a.b-c_d,e!#@=~', 'A' * 120]
+        bad = ['', '.hidden', ' lead', 'trail ', 'trail.', '..', '.', 'a/b', 'a\\b', 'a:b', 'a*b', 'a?b', 'a"b', 'a<b', 'a|b', 'CON', 'nul.txt',
+               'A' * 121, 'zażółć', 'x.pcgl-part', 'tab\tx', 'a%b', 'a;b']
+        for n in good: self.assertEqual(srv.cmd('name', n)['ok'], 1, n)
+        for n in bad: self.assertEqual(srv.cmd('name', n)['ok'], 0, n)
+        for p in ['a', 'a/b/c.dat', '/'.join(['d'] * 16)]: self.assertEqual(srv.cmd('path', p)['ok'], 1, p)
+        for p in ['/a', 'a/', 'a//b', '../a', 'a/../b', 'a/./b', '/'.join(['d'] * 17), ('a' * 100 + '/') * 5 + 'b' * 20]:
+            self.assertEqual(srv.cmd('path', p)['ok'], 0, p)
+        r = srv.cmd('json', '<a href="x">\'&\\\x01'); self.assertEqual(r['out'], '\\u003ca href=\\u0022x\\u0022\\u003e\\u0027\\u0026\\u005c\\u0001')
+        srv.cmd('stop'); self.finish(srv)
+
+    def upload(self, drive, folder, rel, data, extra=None):
+        return self.req('PUT', '/api/file?d=%d&f=%s&p=%s' % (drive, quote(folder, safe=''), quote(rel, safe='')), data, extra)
+
+    def test_upload_add_and_state(self):
+        srv = self.start(games=3)
+        self.login()
+        st = self.state()
+        ids = sorted(d['id'] for d in st['drives']); self.assertEqual(ids, [1, 16])
+        self.assertEqual([d['label'] for d in sorted(st['drives'], key=lambda d: d['id'])], ['Pamięć wewnętrzna', 'USB 1'])
+        self.assertEqual(len(st['games']), 3); self.assertEqual(st['games'][0]['name'], '<b>"Gra" & \'Ś\'</b>\\')
+        _, _, body = self.req('GET', '/api/state'); self.assertNotIn(b'<b>', body)                     # escaped in JSON
+        # a new folder; the same name again is refused; a name not allowed
+        self.assertEqual(self.req('POST', '/api/folder?d=16&f=' + quote('Cool Game (2001)', safe=''))[0], 201)
+        st2, _, body = self.req('POST', '/api/folder?d=16&f=' + quote('Cool Game (2001)', safe='')); self.assertEqual((st2, json.loads(body)['error']), (409, 'exists'))
+        for name in ['..', '.x', 'a/b', 'Games', 'ps5pcgamelauncher', 'x%00y']:
+            self.assertEqual(self.req('POST', '/api/folder?d=16&f=' + quote(name, safe='') if '%' not in name else '/api/folder?d=16&f=' + name)[0], 400, name)
+        self.assertEqual(self.req('POST', '/api/folder?d=17&f=X')[0], 404)    # no usb1
+        self.assertEqual(self.req('POST', '/api/folder?d=16')[0], 400)
+        self.assertEqual(self.req('POST', '/api/folder?d=16&f=A&f=B')[0], 400)
+        # files: streamed, folders made, .pcgl-part renamed at the end
+        payload = os.urandom(700 * 1024)
+        self.assertEqual(self.upload(16, 'Cool Game (2001)', 'bin/x64/game.exe', payload)[0], 201)
+        self.assertEqual(self.upload(16, 'Cool Game (2001)', 'readme.txt', b'')[0], 201)
+        root = self.usb / 'ps5pcgl-import' / 'Cool Game (2001)'
+        self.assertEqual((root / 'bin/x64/game.exe').read_bytes(), payload); self.assertEqual((root / 'readme.txt').read_bytes(), b'')
+        self.assertEqual(list(root.rglob('*.pcgl-part')), [])
+        self.assertEqual(self.upload(16, 'Cool Game (2001)', 'readme.txt', b'x')[0], 409)              # no overwrite
+        for rel in ['../evil', 'a/../../evil', '/abs', 'a//b', 'x.pcgl-part', 'a\\b', 'CON/x']:
+            self.assertEqual(self.upload(16, 'Cool Game (2001)', rel, b'x')[0], 400, rel)
+        self.assertEqual(self.upload(16, 'Other', 'a.txt', b'x')[0], 403)                              # not made in this run
+        (self.usb / 'ps5pcgl-import' / 'Old').mkdir(); self.assertEqual(self.upload(16, 'Old', 'a.txt', b'x')[0], 403)
+        # a link inside the import folder is never followed
+        outside = Path(self.dir.name) / 'outside'; outside.mkdir()
+        os.symlink(outside, root / 'link')
+        self.assertEqual(self.upload(16, 'Cool Game (2001)', 'link/a.txt', b'x')[0], 409); self.assertEqual(list(outside.iterdir()), [])
+        os.unlink(root / 'link')
+        self.assertFalse(any(p.name == 'evil' for p in Path(self.dir.name).rglob('evil')))
+        # import folders are listed (only real folders with allowed names)
+        (self.usb / 'ps5pcgl-import' / 'file.txt').write_bytes(b'x'); os.symlink(outside, self.usb / 'ps5pcgl-import' / 'Linked')
+        imports = self.drive(self.state(), 16)['imports']; self.assertEqual(sorted(imports), ['Cool Game (2001)', 'Old'])
+        # add as a local game: <drive>/Games/<name>, an existing Games folder in any case, then a rescan
+        (self.usb / 'games').mkdir()
+        st3, _, body = self.req('POST', '/api/add?d=16&f=' + quote('Cool Game (2001)', safe='')); self.assertEqual(st3, 200, body)
+        self.assertTrue((self.usb / 'games' / 'Cool Game (2001)' / 'bin/x64/game.exe').is_file()); self.assertFalse(root.exists())
+        self.assertEqual(srv.cmd('rescans')['rescans'], 1)
+        (self.usb / 'ps5pcgl-import' / 'Old2').mkdir(); (self.usb / 'games' / 'Old2').mkdir()
+        st4, _, body = self.req('POST', '/api/add?d=16&f=Old2'); self.assertEqual((st4, json.loads(body)['error']), (409, 'add_exists'))
+        self.assertEqual(self.req('POST', '/api/add?d=16&f=Missing')[0], 404)
+        self.assertEqual(self.req('POST', '/api/add?d=16&f=Linked')[0], 404)
+        # internal: <private>/ps5pcgl-import -> APP_PATH_LOCAL
+        self.assertEqual(self.req('POST', '/api/folder?d=1&f=Inner')[0], 201)
+        self.assertEqual(self.upload(1, 'Inner', 'a.exe', b'MZ')[0], 201)
+        self.assertEqual(self.req('POST', '/api/add?d=1&f=Inner')[0], 200)
+        self.assertEqual((self.local / 'Inner' / 'a.exe').read_bytes(), b'MZ')
+        s = srv.cmd('stats'); self.assertEqual((s['folders'], s['files'], s['adds'], s['bytes']), (2, 3, 2, len(payload) + 2))
+        srv.cmd('stop'); self.finish(srv)
+
+    def test_upload_short_oversized_space_and_stop(self):
+        srv = self.start(idle=600, slack=0)
+        self.login()
+        self.assertEqual(self.req('POST', '/api/folder?d=16&f=G')[0], 201)
+        root = self.usb / 'ps5pcgl-import' / 'G'
+        usable = self.drive(self.state(), 16)['usable']; self.assertGreater(usable, 0)
+        # more than the usable space: refused before any byte is written
+        h = 'PUT /api/file?d=16&f=G&p=big.bin HTTP/1.1\r\nHost: %s\r\nCookie: pcgl=%s\r\nX-PCGL-Token: %s\r\nContent-Length: %d\r\n\r\n' % (
+            self.host, self.cookie, self.token, usable + (1 << 30))   # the host's free space moves a little
+        st, _, body = parse(raw(self.port, h.encode())); self.assertEqual((st, json.loads(body)['error']), (507, 'space'))
+        self.assertEqual(list(root.iterdir()), [])
+        # the reserve of the internal drive counts
+        srv2_reserve = self.drive(self.state(), 1)['usable']
+        # a short body: the client stops sending, the .pcgl-part goes, nothing is renamed
+        h = 'PUT /api/file?d=16&f=G&p=short.bin HTTP/1.1\r\nHost: %s\r\nCookie: pcgl=%s\r\nX-PCGL-Token: %s\r\nContent-Length: 100000\r\n\r\n' % (
+            self.host, self.cookie, self.token)
+        raw(self.port, h.encode() + b'x' * 1000, timeout=3)
+        time.sleep(0.3); self.assertEqual(list(root.iterdir()), [])
+        # a body longer than Content-Length: only Content-Length bytes are stored
+        st, _, _ = self.req('PUT', '/api/file?d=16&f=G&p=exact.bin', b'abcdef', {'Content-Length': '3'}); self.assertEqual(st, 201)
+        self.assertEqual((root / 'exact.bin').read_bytes(), b'abc')
+        # without Content-Length
+        h = 'PUT /api/file?d=16&f=G&p=nolen.bin HTTP/1.1\r\nHost: %s\r\nCookie: pcgl=%s\r\nX-PCGL-Token: %s\r\n\r\n' % (self.host, self.cookie, self.token)
+        self.assertEqual(parse(raw(self.port, h.encode()))[0], 411)
+        # slow but steady upload in chunks works (idle timer restarts with every byte)
+        h = 'PUT /api/file?d=16&f=G&p=slow.bin HTTP/1.1\r\nHost: %s\r\nCookie: pcgl=%s\r\nX-PCGL-Token: %s\r\nContent-Length: 4\r\n\r\n' % (
+            self.host, self.cookie, self.token)
+        st, _, _ = parse(raw(self.port, h.encode(), chunks=[b'a', b'b', b'c', b'd'], pause=0.3)); self.assertEqual(st, 201)
+        # stop while an upload waits: the part file goes, the port is free
+        s = socket.create_connection(('127.0.0.1', self.port), timeout=5)
+        h = 'PUT /api/file?d=16&f=G&p=cut.bin HTTP/1.1\r\nHost: %s\r\nCookie: pcgl=%s\r\nX-PCGL-Token: %s\r\nContent-Length: 1000\r\n\r\n' % (
+            self.host, self.cookie, self.token)
+        s.sendall(h.encode() + b'y' * 10)
+        for _ in range(50):
+            if srv.cmd('stats')['uploading']: break
+            time.sleep(0.02)
+        self.assertEqual(srv.cmd('stats')['uploading'], 1)
+        r = srv.cmd('stop'); self.assertEqual(r['state'], STOPPED); s.close()
+        self.assertFalse((root / 'cut.bin').exists()); self.assertFalse((root / 'cut.bin.pcgl-part').exists())
+        with self.assertRaises(OSError): socket.create_connection(('127.0.0.1', self.port), timeout=1).close()
+        self.assertGreaterEqual(srv2_reserve, 0)
+        self.finish(srv)
+
+    def test_internal_reserve_and_no_internal_paths(self):
+        srv = self.start(reserve=1 << 62)
+        self.login()
+        st = self.state(); self.assertEqual(self.drive(st, 1)['usable'], 0)
+        self.assertEqual(self.req('POST', '/api/folder?d=1&f=G')[0], 201)
+        self.assertEqual(self.upload(1, 'G', 'a', b'x')[0], 507)
+        srv.cmd('stop'); self.finish(srv)
+        srv = self.start(paths=False)
+        self.login()
+        self.assertEqual([d['id'] for d in self.state()['drives']], [16])     # no internal import root: internal not offered
+        self.assertEqual(self.req('POST', '/api/folder?d=1&f=G')[0], 404)
+        srv.cmd('stop'); self.finish(srv)
+
+    def test_idle_connection_frees_the_slot_after_the_first_byte_deadline(self):
+        """Review fix 1: a connection that sends nothing is dropped after LAN_WEB_FIRST_MS (2 s), not the 10 s head deadline;
+        a slow but started head still gets the full 10 s."""
+        srv = self.start()
+        idle = socket.create_connection(('127.0.0.1', self.port), timeout=15)
+        t0 = time.monotonic()
+        st, _, _ = self.req('GET', '/', auth=False)
+        waited = time.monotonic() - t0
+        self.assertEqual(st, 200); self.assertLess(waited, 4.5); self.assertGreater(waited, 1.5)
+        self.assertEqual(parse(idle.recv(4096))[0], 408); idle.close()
+        # a head started at once but finished after 3 s is still read (only the first byte has the short deadline)
+        st, _, _ = parse(raw(self.port, b'GET / HTTP/1.1\r\n', chunks=[('Host: %s\r\n\r\n' % self.host).encode()], pause=3, timeout=15))
+        self.assertEqual(st, 200)
+        srv.cmd('stop'); self.finish(srv)
+
+    def test_add_uses_the_games_folder_of_the_scan(self):
+        """Review fix 2: of several case variants the smallest by byte order (the scan's choice) gets the game; a matching entry
+        that is not a real folder is refused instead of creating a second Games; Games is created only when nothing matches."""
+        srv = self.start(); self.login()
+        for name in ['A', 'B', 'C']:
+            self.assertEqual(self.req('POST', '/api/folder?d=16&f=' + name)[0], 201)
+        (self.usb / 'games').mkdir()
+        try: (self.usb / 'GAMES').mkdir(); sensitive = True               # 'GAMES' < 'games' (case-sensitive file systems only)
+        except FileExistsError: sensitive = False                          # macOS default: one entry, its own spelling kept
+        self.assertEqual(self.req('POST', '/api/add?d=16&f=A')[0], 200)
+        chosen = 'GAMES' if sensitive else 'games'
+        self.assertIn(chosen, [p.name for p in self.usb.iterdir()]); self.assertTrue((self.usb / chosen / 'A').is_dir())
+        if sensitive: self.assertFalse((self.usb / 'games' / 'A').exists())
+        os.rmdir(self.usb / chosen / 'A'); os.rmdir(self.usb / chosen)
+        if sensitive: os.rmdir(self.usb / 'games')
+        outside = Path(self.dir.name) / 'outside'; outside.mkdir()
+        os.symlink(outside, self.usb / 'Games')                           # the only match is a link: refused, nothing created
+        self.assertEqual(self.req('POST', '/api/add?d=16&f=B')[0], 500)
+        self.assertEqual(sorted(p.name for p in self.usb.iterdir()), ['Games', 'ps5pcgl-import']); self.assertEqual(list(outside.iterdir()), [])
+        os.unlink(self.usb / 'Games')
+        self.assertEqual(self.req('POST', '/api/add?d=16&f=B')[0], 200)  # nothing matches: Games is created
+        self.assertTrue((self.usb / 'Games' / 'B').is_dir())
+        srv.cmd('stop'); self.finish(srv)
+
+    def test_leftover_parts_cleaned_at_start_and_block_add(self):
+        """Review fix 3: .pcgl-part files below the import roots go when the server starts (links never followed, other files
+        stay); "Dodaj jako grę lokalną" is refused with 409 while the folder holds one."""
+        imp = self.usb / 'ps5pcgl-import' / 'Old' / 'sub'; imp.mkdir(parents=True)
+        (imp / 'a.bin.pcgl-part').write_bytes(b'x'); (imp / 'keep.bin').write_bytes(b'y')
+        (self.private / 'ps5pcgl-import' / 'In').mkdir(parents=True); (self.private / 'ps5pcgl-import' / 'In' / 'b.pcgl-part').write_bytes(b'z')
+        outside = Path(self.dir.name) / 'outside'; outside.mkdir(); (outside / 'c.pcgl-part').write_bytes(b'o')
+        os.symlink(outside, self.usb / 'ps5pcgl-import' / 'Old' / 'link')
+        srv = self.start()
+        for _ in range(100):
+            if srv.cmd('stats')['parts_removed']: break
+            time.sleep(0.02)
+        self.assertEqual(srv.cmd('stats')['parts_removed'], 2)
+        self.assertFalse((imp / 'a.bin.pcgl-part').exists()); self.assertTrue((imp / 'keep.bin').exists())
+        self.assertTrue((outside / 'c.pcgl-part').exists())
+        os.unlink(self.usb / 'ps5pcgl-import' / 'Old' / 'link')
+        self.login()
+        (imp / 'late.pcgl-part').write_bytes(b'x')                        # appeared after the start (e.g. FTP)
+        st, _, body = self.req('POST', '/api/add?d=16&f=Old'); self.assertEqual((st, json.loads(body)['error']), (409, 'partial'))
+        self.assertTrue((self.usb / 'ps5pcgl-import' / 'Old').is_dir())
+        os.unlink(imp / 'late.pcgl-part')
+        self.assertEqual(self.req('POST', '/api/add?d=16&f=Old')[0], 200)
+        self.assertTrue((self.usb / 'Games' / 'Old' / 'sub' / 'keep.bin').exists())
+        srv.cmd('stop'); self.finish(srv)
+
+    def test_peer_outside_anchor_gets_nothing(self):
+        srv = self.start(anchor='198.51.100.3')
+        self.assertEqual(raw(self.port, ('GET / HTTP/1.1\r\nHost: %s\r\n\r\n' % self.host).encode()), b'')
+        s = srv.cmd('stats'); self.assertEqual((s['connections'], s['refused']), (1, 1))
+        srv.cmd('stop'); self.finish(srv)
+
+    def test_new_code_each_start_and_stop_frees_port(self):
+        srv = self.start(); first, port = self.code, self.port
+        srv.cmd('stop')
+        with self.assertRaises(OSError): socket.create_connection(('127.0.0.1', port), timeout=1).close()
+        codes = {first}
+        for _ in range(3):
+            r = srv.cmd('start', 'pl'); self.assertEqual(r['rc'], 0); codes.add(r['code']); srv.cmd('stop')
+        self.assertGreaterEqual(len(codes), 3)   # random: equal codes in a row are possible but rare
+        self.finish(srv)
+
+
+if __name__ == '__main__':
+    unittest.main()

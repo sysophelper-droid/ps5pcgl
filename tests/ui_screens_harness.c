@@ -587,12 +587,12 @@ static void runtime_launch(void)   /* the start of the installed game 1006 faile
     model.launch_feature = UI_FEATURE_READY; model.runtime = UI_RUNTIME_MISSING; shell.runtime_for = 1006; shell.runtime_seq = 0;
     nav_open(&nav, NAV_LAUNCH);
 }
-#define VIEW_STEPS 200   /* the Polish views; VIEW_TOTAL below adds the English pass */
+#define VIEW_STEPS 201   /* the Polish views; VIEW_TOTAL below adds the English pass */
 /* docs/I18N.md: the English pass - these steps again with the app language English, named "<view>-en" (goldens of the English
  * texts: start, library, details and Opis, search keyboard, downloads, Ustawienia, Konta, Steam/Epic/GOG sign-in, game profile,
  * Sterowanie, launch with errors, questions, Pomoc, Cloud). Step numbers = positions in VIEWS of tests/test_ui_screens.py. */
 static const int en_steps[] = {0, 1, 2, 82, 6, 7, 105, 8, 9, 10, 11, 12, 41, 13, 14, 15, 16, 17, 24, 25, 26, 28, 29, 31, 32, 36, 61, 45,
-                               90, 91, 77, 70, 71, 112, 113, 120, 121, 108, 54, 161, 23, 80, 172, 178, 179, 187, 191, 194, 196, 198, 199};
+                               90, 91, 77, 70, 71, 112, 113, 120, 121, 108, 54, 161, 23, 80, 172, 178, 179, 187, 191, 194, 196, 198, 199, 200};
 #define EN_TOTAL ((int)(sizeof(en_steps) / sizeof(en_steps[0])))
 #define VIEW_TOTAL (VIEW_STEPS + EN_TOTAL)
 static uint64_t transition_mid;   /* views(): a transition step's golden frame, ms after its start (0: settled view) */
@@ -1267,6 +1267,12 @@ static int views(const char *dir)
         /* 1.4.4: "Wyjście 120 Hz" - the row of Domyślne ustawienia gier on (help), a game's runtime options on Domyślne (value with
          * Ustawienia's choice, the note) */
         else if (step == 197) { name = "settings-games-hz"; full_state(); model.prefs.refresh_120 = 1; open_group(APP_GROUP_GAMES); focus_item = APP_ITEM_SET_HZ; }
+        /* 1.4.5 "Dostęp przez sieć" (docs/LAN_ACCESS.md): on, with its address, pairing code and QR */
+        else if (step == 200) {
+            name = "settings-library-lanweb"; full_state(); model.lan_web.feature = UI_FEATURE_READY; model.lan_web.state = UI_LAN_WEB_ON;
+            snprintf(model.lan_web.url, sizeof(model.lan_web.url), "%s", "http://198.51.100.20:9040/"); snprintf(model.lan_web.code, sizeof(model.lan_web.code), "%s", "482917");
+            (void)qr_generate_lan_web(model.lan_web.url, &model.lan_web.qr); open_group(APP_GROUP_LIBRARY); focus_item = APP_ITEM_SET_LAN_WEB;
+        }
         else if (step == 198) {
             name = "runtime-hz-default"; shell.game_appid = 1006; profile_model(1006); model.prefs.refresh_120 = 1;
             model.runtime_caps_known = 1; model.runtime_caps = 0x27u | UI_RUNTIME_CAP_AUDIO_SURROUND | UI_RUNTIME_CAP_REFRESH_120 | UI_RUNTIME_CAP_HUD;

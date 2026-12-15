@@ -705,6 +705,44 @@ enum {
     I18N_LAN_PAGE_STEP1,   /* lan.page.step1 */
     I18N_LAN_PAGE_STEP2,   /* lan.page.step2 */
     I18N_LAN_PAGE_TITLE,   /* lan.page.title */
+    I18N_LAN_WEB_ADD,   /* lan.web.add */
+    I18N_LAN_WEB_ADD_EXISTS,   /* lan.web.add_exists */
+    I18N_LAN_WEB_ADD_PARTIAL,   /* lan.web.add_partial */
+    I18N_LAN_WEB_ADDED,   /* lan.web.added */
+    I18N_LAN_WEB_CODE_LOCKED,   /* lan.web.code_locked */
+    I18N_LAN_WEB_CODE_PROMPT,   /* lan.web.code_prompt */
+    I18N_LAN_WEB_CODE_SEND,   /* lan.web.code_send */
+    I18N_LAN_WEB_CODE_WRONG,   /* lan.web.code_wrong */
+    I18N_LAN_WEB_DRIVE_EXTENDED,   /* lan.web.drive.extended */
+    I18N_LAN_WEB_DRIVE_INTERNAL,   /* lan.web.drive.internal */
+    I18N_LAN_WEB_DRIVE_M2,   /* lan.web.drive.m2 */
+    I18N_LAN_WEB_DRIVE_USB,   /* lan.web.drive.usb */
+    I18N_LAN_WEB_DRIVE_FREE,   /* lan.web.drive_free */
+    I18N_LAN_WEB_DRIVES,   /* lan.web.drives */
+    I18N_LAN_WEB_ERR_BUSY,   /* lan.web.err_busy */
+    I18N_LAN_WEB_ERR_DRIVE,   /* lan.web.err_drive */
+    I18N_LAN_WEB_ERR_EMPTY,   /* lan.web.err_empty */
+    I18N_LAN_WEB_ERR_EXISTS,   /* lan.web.err_exists */
+    I18N_LAN_WEB_ERR_FAILED,   /* lan.web.err_failed */
+    I18N_LAN_WEB_ERR_NAME,   /* lan.web.err_name */
+    I18N_LAN_WEB_ERR_SPACE,   /* lan.web.err_space */
+    I18N_LAN_WEB_GAMES,   /* lan.web.games */
+    I18N_LAN_WEB_GAMES_NONE,   /* lan.web.games_none */
+    I18N_LAN_WEB_IMPORTS,   /* lan.web.imports */
+    I18N_LAN_WEB_IMPORTS_NONE,   /* lan.web.imports_none */
+    I18N_LAN_WEB_NOTE,   /* lan.web.note */
+    I18N_LAN_WEB_REFRESH,   /* lan.web.refresh */
+    I18N_LAN_WEB_SESSION_GONE,   /* lan.web.session_gone */
+    I18N_LAN_WEB_TITLE,   /* lan.web.title */
+    I18N_LAN_WEB_UPLOAD,   /* lan.web.upload */
+    I18N_LAN_WEB_UPLOAD_DONE,   /* lan.web.upload_done */
+    I18N_LAN_WEB_UPLOAD_DRIVE,   /* lan.web.upload_drive */
+    I18N_LAN_WEB_UPLOAD_FILES,   /* lan.web.upload_files */
+    I18N_LAN_WEB_UPLOAD_FOLDER,   /* lan.web.upload_folder */
+    I18N_LAN_WEB_UPLOAD_NAME,   /* lan.web.upload_name */
+    I18N_LAN_WEB_UPLOAD_PROGRESS,   /* lan.web.upload_progress */
+    I18N_LAN_WEB_UPLOAD_SEND,   /* lan.web.upload_send */
+    I18N_LAN_WEB_UPLOAD_SKIPPED,   /* lan.web.upload_skipped */
     I18N_LANG_NAME_EN,   /* lang.name.en */
     I18N_LANG_NAME_PL,   /* lang.name.pl */
     I18N_LAUNCH_ERROR_BUSY,   /* launch.error.busy */
@@ -1393,6 +1431,14 @@ enum {
     I18N_SETTINGS_GROUP_RUNTIME,   /* settings.group.runtime */
     I18N_SETTINGS_GROUP_RUNTIME_HELP,   /* settings.group.runtime_help */
     I18N_SETTINGS_GROUPS_SUBTITLE,   /* settings.groups_subtitle */
+    I18N_SETTINGS_LANWEB_ADDRESS,   /* settings.lanweb.address */
+    I18N_SETTINGS_LANWEB_CODE,   /* settings.lanweb.code */
+    I18N_SETTINGS_LANWEB_FAILED,   /* settings.lanweb.failed */
+    I18N_SETTINGS_LANWEB_HELP_OFF,   /* settings.lanweb.help_off */
+    I18N_SETTINGS_LANWEB_HELP_ON,   /* settings.lanweb.help_on */
+    I18N_SETTINGS_LANWEB_HTTP,   /* settings.lanweb.http */
+    I18N_SETTINGS_LANWEB_LOCKED,   /* settings.lanweb.locked */
+    I18N_SETTINGS_LANWEB_UPLOADING,   /* settings.lanweb.uploading */
     I18N_SETTINGS_LIGHTBAR,   /* settings.lightbar */
     I18N_SETTINGS_LIGHTBAR_EXTRA,   /* settings.lightbar_extra */
     I18N_SETTINGS_LIGHTBAR_HELP_OFF,   /* settings.lightbar_help_off */
@@ -1401,6 +1447,7 @@ enum {
     I18N_SETTINGS_ROW_APP_LANGUAGE,   /* settings.row.app_language */
     I18N_SETTINGS_ROW_CLOUD,   /* settings.row.cloud */
     I18N_SETTINGS_ROW_GAME_UPDATES,   /* settings.row.game_updates */
+    I18N_SETTINGS_ROW_LANWEB,   /* settings.row.lanweb */
     I18N_SETTINGS_ROW_SWITCH_KEYS,   /* settings.row.switch_keys */
     I18N_SETTINGS_SWITCH_KEYS_DEFAULT,   /* settings.switch_keys_default */
     I18N_SETTINGS_SWITCH_KEYS_HELP,   /* settings.switch_keys_help */

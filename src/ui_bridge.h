@@ -364,6 +364,10 @@ typedef struct {
     void (*local_status)(void *context, UiLocal *out);
     int (*local_rescan)(void *context);
     unsigned (*offline_rows)(void *context,OfflineRow *rows,unsigned cap,int *scanning);
+    /* 1.4.5 "Dostęp przez sieć" (lan_web.c through ui_bridge_net.c; both or none: no row): state for the model, start (on 1) /
+     * stop (on 0) of the server. 0 or -1 errno (the model then shows UI_LAN_WEB_FAILED). */
+    void (*lan_web_status)(void *context, UiLanWeb *out);
+    int (*lan_web_set)(void *context, int on);
     /* Local games, stage 2 and descriptions (docs/LOCAL_GAMES.md section 11, docs/GAME_DESCRIPTIONS.md; NULL: none). UI thread,
      * non-blocking: the search/change state; the player's query and new name (copied). 0 queued or -1 errno. The pick,
      * "Usuń dopasowanie", closing the results and the copy/move/removal go through action (UI_INTENT_META_*, LOCAL_*); the
@@ -541,6 +545,7 @@ void ui_bridge_net_set_system(const UiSystemService *service);
 #ifdef UI_BRIDGE_NET_TEST
 /* which: 0 launch_preflight, 1 launch_start (with a fresh NetOps over the test download manager). */
 int ui_bridge_net_test_launch(int which, uint32_t appid, int *error);
+int ui_bridge_net_test_lan_web_launch(struct LocalLibrary *local, uint32_t appid);
 /* launch_auto (Home tile) of appid with a fresh NetOps over local (may be NULL), first asked at now: the id or 0 (waits). */
 uint32_t ui_bridge_net_test_auto(struct LocalLibrary *local, uint32_t appid, const NetworkStatus *n, uint64_t now);
 #endif

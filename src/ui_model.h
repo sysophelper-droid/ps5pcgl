@@ -629,6 +629,20 @@ typedef struct {
     uint32_t overflow;       /* present games left out of the install table (UI_INSTALLED_MAX): no "Graj" for them */
 } UiLocal;
 
+/* "Dostęp przez sieć" (docs/LAN_ACCESS.md, lan_web.c through ui_bridge_net.c): the switch of this run (never saved), the
+ * address + QR and the pairing code while the server runs. The code is shown, never logged. */
+enum { UI_LAN_WEB_OFF, UI_LAN_WEB_ON, UI_LAN_WEB_FAILED };
+typedef struct {
+    uint8_t feature;         /* UI_FEATURE_* */
+    uint8_t state;           /* UI_LAN_WEB_* */
+    uint8_t uploading;       /* a file is being received */
+    uint8_t locked;          /* too many wrong codes: entry locked for a minute */
+    char url[40];            /* "http://<ip>:<port>/" while ON */
+    char code[8];            /* 6 digits while ON */
+    uint32_t files, adds;    /* files stored / folders added as local games in this run */
+    SteamQRCode qr;          /* of url (size 0: none) */
+} UiLanWeb;
+
 /* "Wyszukaj dane gry…" (NAV_META) and the changes of a local game's metadata (game_meta.c through ui_bridge_net.c). */
 enum { UI_META_NONE, UI_META_SEARCHING, UI_META_READY, UI_META_FAILED };   /* = GAME_META_SEARCH_* */
 typedef struct { uint32_t appid; char name[UI_NAME_BYTES]; } UiMetaResult;
@@ -784,6 +798,7 @@ typedef struct {
     /* Local games ("Lokalne"): always known for launching (no account) */
     UiLocal local;
     struct {OfflineRow rows[OFFLINE_INSTALL_MAX];unsigned count;int feature,scanning;} offline;
+    UiLanWeb lan_web;        /* Ustawienia "Dostęp przez sieć" */
     int meta_feature;        /* UI_FEATURE_*: "Wyszukaj dane gry…", "Zmień nazwę…", descriptions (game_meta.c) */
     UiMetaSearch meta;
     /* Ustawienia: "Pobierz wszystkie okładki", "Wyczyść cache" (UI_FEATURE_* when the ops exist) */
@@ -885,6 +900,7 @@ enum { UI_INTENT_NONE, UI_INTENT_TAB, UI_INTENT_FAVORITE, UI_INTENT_DETAIL, UI_I
        UI_INTENT_PREF_HZ,          /* 1.4.4 (ui-hz.bin): value = 1 on / 0 off: "Wyjście 120 Hz" (the default of every game) */
        UI_INTENT_MEMORY_FIX,       /* 1.4.5: the result screen's memory fix answer for appid, value = 1 Yes / 0 No */
        UI_INTENT_PREF_LIGHTBAR,    /* 1.4.5 (ui-ext.bin): value = 1 on / 0 off: "Podświetlenie pada" (docs/LIGHT_BAR.md) */
+       UI_INTENT_LAN_WEB,          /* 1.4.5 (docs/LAN_ACCESS.md): value = 1 start / 0 stop the "Dostęp przez sieć" server */
        UI_INTENT_COUNT };
 #define UI_COVER_RESTORE 0xffffffffu
 typedef struct { int kind; uint32_t appid, value; } UiIntent;

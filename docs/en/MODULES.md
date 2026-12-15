@@ -8,7 +8,7 @@
 
 The "Tests" column lists the `tests/test_*.py` files that name the `.c` file (own `test_<module>*` first, at most 4, the rest as "+N more"); "Depends on" lists the project headers (without `.h`) pulled in with `#include "…"` (without the own header and without `third_party/`).
 
-Modules: 167.
+Modules: 168.
 
 ## Platform and core
 
@@ -19,12 +19,13 @@ Modules: 167.
 | [`src/diagnostics.c`](../../src/diagnostics.c) | Fixed-code JSON diagnostics over UDP (no secrets, codes and aggregates only) | `diagnostics.h` | net_platform | `test_diagnostics`, `test_epic_account`, `test_gog_account`, `test_installer` (+3 more) |
 | [`src/input_keyboard.c`](../../src/input_keyboard.c) | USB keyboard input in the application's text fields | `input_keyboard.h` | diagnostics | `test_input_keyboard` |
 | [`src/input_ps5.c`](../../src/input_ps5.c) | DualSense input through scePad mapped to navigation buttons | `input_ps5.h` | diagnostics | `test_navigation` |
-| [`src/lan_paste.c`](../../src/lan_paste.c) | One-time LAN page for pasting a login code from a phone | `lan_paste.h` | i18n, memory_budget, net_platform | `test_lan_paste`, `test_epic_only_stack`, `test_gog_account`, `test_provider_contract` (+1 more) |
+| [`src/lan_paste.c`](../../src/lan_paste.c) | One-time LAN page for pasting a login code from a phone | `lan_paste.h` | i18n, memory_budget, net_platform | `test_lan_paste`, `test_epic_only_stack`, `test_gog_account`, `test_lan_web` (+2 more) |
+| [`src/lan_web.c`](../../src/lan_web.c) | LAN web page for importing games while the app is open | `lan_web.h` | i18n, lan_paste, memory_budget, net_platform, storage_targets | `test_lan_web`, `test_epic_only_stack`, `test_ps5_build` |
 | [`src/lapy_client.c`](../../src/lapy_client.c) | Lapy elevation client (elfldr one-shot helper over local TCP) | `lapy_client.h` | diagnostics, memory_budget, net_platform, runtime_prospero | `test_lapy_client`, `test_epic_only_stack`, `test_game_launch`, `test_ps5_build` (+1 more) |
 | [`src/main.c`](../../src/main.c) | Payload entry point: start-up order, stores, workers and the frame loop | — | app_paths, app_update, app_version, build_info, diagnostics, download_manager, i18n_store, input_keyboard, lapy_client, memory_budget, net_platform, psfwd_tile, runtime_fetch, runtime_launch, runtime_prospero, system_update, ui_bridge, video_ps5 | `test_main_startup`, `test_diagnostics`, `test_docs_parity`, `test_draw_vk` (+3 more) |
-| [`src/memory_budget.c`](../../src/memory_budget.c) | Managed memory budget (64-512 MiB) for large mapped buffers | `memory_budget.h` | diagnostics | `test_app_paths`, `test_app_update`, `test_cef_proxy`, `test_contract` (+84 more) |
+| [`src/memory_budget.c`](../../src/memory_budget.c) | Managed memory budget (64-512 MiB) for large mapped buffers | `memory_budget.h` | diagnostics | `test_app_paths`, `test_app_update`, `test_cef_proxy`, `test_contract` (+85 more) |
 | [`src/native_lifecycle.c`](../../src/native_lifecycle.c) | Native app exit through the shell (sceSystemServiceLoadExec) | — | app_paths, build_info, diagnostics, memory_budget | `test_draw_vk` |
-| [`src/net_platform.c`](../../src/net_platform.c) | Native libSceNet sockets, nonblocking IO and DNS | `net_platform.h` | — | `test_contract`, `test_cover_choice`, `test_download_manager`, `test_entropy` (+29 more) |
+| [`src/net_platform.c`](../../src/net_platform.c) | Native libSceNet sockets, nonblocking IO and DNS | `net_platform.h` | — | `test_contract`, `test_cover_choice`, `test_download_manager`, `test_entropy` (+30 more) |
 | [`src/network_client.c`](../../src/network_client.c) | UI to backend adapter and worker threads (catalog, covers, accounts) | `network_client.h` | app_paths, contract, cover_cache, cover_choice, diagnostics, library_index, library_merge, memory_budget, net_platform, network_config, pairing_store, provider, settings_store, sgdb_match, steam_artwork, steam_backend, steam_native, steam_transport, steamgriddb | `test_contract`, `test_download_manager`, `test_epic_account`, `test_gog_account` (+6 more) |
 | [`src/pad_lightbar.c`](../../src/pad_lightbar.c) | DualSense light bar in the colour of the focused game's cover (colour, cache, rate limit) | `pad_lightbar.h` | — | `test_pad_lightbar` |
 | [`src/performance.c`](../../src/performance.c) | Performance histograms and clock helpers (p95, max) | `performance.h` | — | `test_performance`, `test_contract`, `test_cover_image`, `test_download_manager` (+9 more) |
@@ -149,7 +150,7 @@ Modules: 167.
 | [`src/install_store.c`](../../src/install_store.c) | Install store: per-game record, journal, verification, updates, moves | `install_store.h` | diagnostics, game_id, i18n, memory_budget | `test_install_store`, `test_download_manager`, `test_epic_only_stack`, `test_epic_overlay` (+6 more) |
 | [`src/offline_install.c`](../../src/offline_install.c) | Discover and stage USB offline installers | `offline_install.h` | app_paths | `test_offline_install`, `test_download_manager` |
 | [`src/release_fetch.c`](../../src/release_fetch.c) | GitHub release assets: HTTPS GET with redirects, resumable SHA-256 checked download, confined zip extraction | `release_fetch.h` | app_paths, memory_budget, net_platform, runtime_prospero, steam_transport | `test_runtime_fetch` |
-| [`src/storage_targets.c`](../../src/storage_targets.c) | Install targets: /data, USB exFAT drives and PS5 extended storage (M.2, /mnt/ext*) with free space | `storage_targets.h` | app_paths, diagnostics, i18n | `test_storage_targets`, `test_download_manager`, `test_epic_manifest`, `test_epic_only_stack` (+15 more) |
+| [`src/storage_targets.c`](../../src/storage_targets.c) | Install targets: /data, USB exFAT drives and PS5 extended storage (M.2, /mnt/ext*) with free space | `storage_targets.h` | app_paths, diagnostics, i18n | `test_storage_targets`, `test_download_manager`, `test_epic_manifest`, `test_epic_only_stack` (+16 more) |
 | [`src/system_update.c`](../../src/system_update.c) | Settings jobs on one worker: runtime download/repair and the app self-update with rollback | `system_update.h` | app_update, app_version, diagnostics, runtime_fetch, runtime_prospero | `test_system_update`, `test_runtime_progress`, `test_ui_bridge` |
 
 ## Game launch and runtime
@@ -200,7 +201,7 @@ Modules: 167.
 | [`src/navigation.c`](../../src/navigation.c) | Navigation state machine: views, history, focus and the button map | `navigation.h` | i18n | `test_navigation`, `test_app_shell`, `test_contract`, `test_epic_only_stack` (+7 more) |
 | [`src/renderer.c`](../../src/renderer.c) | Legacy CPU renderer and UTF-8 text helpers (fallback UI) | `renderer.h` | i18n | `test_renderer`, `test_qr` |
 | [`src/ui_bridge.c`](../../src/ui_bridge.c) | UI bridge: model of the UI 2.0 screens fed from the backend | `ui_bridge.h` | cover_image, i18n, library_sort, memory_budget, steamworks_layer | `test_ui_bridge`, `test_epic_only_stack`, `test_network_playtime`, `test_runtime_progress` |
-| [`src/ui_bridge_net.c`](../../src/ui_bridge_net.c) | Console operations of the UI bridge (network, downloads, storage) | — | app_paths, build_info, cover_image, diagnostics, download_manager, epic_account, epic_cloud, epic_install, epic_launch, epic_library, epic_overlay, epic_playtime, game_data, game_launch, game_meta, game_preset, game_profile, gog_account, gog_cloud, gog_launch, gog_playtime, local_games, local_library, memory_budget, network_client, private_store, psfwd_tile, qr_code, runtime_launch, runtime_prospero, smp_client, steam_cloud, steam_native, steamgriddb, steamworks_layer, ui_bridge | `test_epic_only_stack`, `test_ps5_build`, `test_ui_bridge` |
+| [`src/ui_bridge_net.c`](../../src/ui_bridge_net.c) | Console operations of the UI bridge (network, downloads, storage) | — | app_paths, build_info, cover_image, diagnostics, download_manager, epic_account, epic_cloud, epic_install, epic_launch, epic_library, epic_overlay, epic_playtime, game_data, game_launch, game_meta, game_preset, game_profile, gog_account, gog_cloud, gog_launch, gog_playtime, lan_web, local_games, local_library, memory_budget, network_client, private_store, psfwd_tile, qr_code, runtime_launch, runtime_prospero, smp_client, steam_cloud, steam_native, steamgriddb, steamworks_layer, ui_bridge | `test_epic_only_stack`, `test_ps5_build`, `test_ui_bridge` |
 | [`src/ui_icons.c`](../../src/ui_icons.c) | DualSense button and platform logo icons drawn as strokes | `ui_icons.h` | font_atlas, i18n, ui_theme | `test_ui_icons`, `test_draw_list`, `test_runtime_progress`, `test_ui_screens` |
 | [`src/ui_poll.c`](../../src/ui_poll.c) | Order of one UI 2.0 poll: pad, sync gate, keyboard, navigation, draw resync, present | `ui_poll.h` | — | `test_ui_poll` |
 | [`src/ui_render.c`](../../src/ui_render.c) | Render loop of the draw list on the CPU or GPU backend with timings | `ui_render.h` | diagnostics, memory_budget, ui_theme, ui_widgets | `test_ui_render`, `test_runtime_progress`, `test_ui_screens` |
@@ -213,9 +214,9 @@ Modules: 167.
 
 | Module | Purpose | Header | Depends on (project headers) | Tests |
 |---|---|---|---|---|
-| [`src/i18n.c`](../../src/i18n.c) | Interface texts: built-in tables, active language, named parameters, plurals | `i18n.h` | i18n_builtin | `test_i18n`, `test_app_shell`, `test_contract`, `test_download_manager` (+48 more) |
-| [`src/i18n_parse.c`](../../src/i18n_parse.c) | Parser of external .lang translation files (untrusted input) | `i18n_parse.h` | memory_budget | `test_i18n`, `test_lan_paste` |
-| [`src/i18n_plural.c`](../../src/i18n_plural.c) | CLDR plural rules for whole numbers | — | i18n | `test_app_shell`, `test_contract`, `test_download_manager`, `test_draw_list` (+48 more) |
+| [`src/i18n.c`](../../src/i18n.c) | Interface texts: built-in tables, active language, named parameters, plurals | `i18n.h` | i18n_builtin | `test_i18n`, `test_app_shell`, `test_contract`, `test_download_manager` (+49 more) |
+| [`src/i18n_parse.c`](../../src/i18n_parse.c) | Parser of external .lang translation files (untrusted input) | `i18n_parse.h` | memory_budget | `test_i18n`, `test_lan_paste`, `test_lan_web` |
+| [`src/i18n_plural.c`](../../src/i18n_plural.c) | CLDR plural rules for whole numbers | — | i18n | `test_app_shell`, `test_contract`, `test_download_manager`, `test_draw_list` (+49 more) |
 | [`src/i18n_store.c`](../../src/i18n_store.c) | Interface language choice on disk (ui-lang.txt) and its migration | `i18n_store.h` | app_paths, private_store | `test_i18n`, `test_main_startup` |
 
 ## Vendored decoders (third_party)

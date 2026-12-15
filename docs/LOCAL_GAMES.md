@@ -254,6 +254,7 @@ Nowe zdarzenie `DIAG_LOCAL_SCAN` („local.scan”, INFO). Tylko kody i agregaty
 | 12 | `network_catalog_attach` nieudane | errno |
 | 13 | skan anulowany | 0 |
 | 14 | gry lokalne poza tabelą zainstalowanych (`UI_INSTALLED_MAX` = 256 wspólne z instalacjami Steam/Epic; zmiana liczby) | liczba |
+| 40–44 | „Dostęp przez sieć” (1.4.5): start nieudany / uruchomiony / błąd gniazda / zatrzymany / zatrzymany przez start gry — [LAN_ACCESS.md](LAN_ACCESS.md) §4 | errno albo liczba plików |
 
 Start gry lokalnej: istniejące `runtime.stage/failed` (800–849) bez zmian; dodatkowy kod `DIAG_RUNTIME_STAGE` **861**
 `DIAG_LOCAL_PREPARED` „przygotowanie gry lokalnej” (`error_number` = `root_kind`: 0 `/data`, 1 USB, 2 pamięć rozszerzona `/mnt/ext*` — [EXTENDED_STORAGE.md](EXTENDED_STORAGE.md); 851–860 są zajęte — sprawdzone 2026-10-29).

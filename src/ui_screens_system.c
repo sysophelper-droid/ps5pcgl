@@ -890,6 +890,7 @@ static void settings_list(UiCanvas *c, const UiFrameInput *in, int overlay, unsi
     int item = focus < s->item_count ? s->items[focus].item : APP_ITEM_NONE;
     const char *text = "", *extra = "";
     char line[160] = "", help[400] = "";
+    int lan_on = 0;
     if (item == APP_ITEM_SET_GROUP) {   /* 1.4.3: what the group holds */
         static const unsigned groups[APP_GROUP_COUNT] = {I18N_SETTINGS_GROUP_GENERAL_HELP, I18N_SETTINGS_GROUP_LIBRARY_HELP, I18N_SETTINGS_GROUP_GAMES_HELP,
             I18N_SETTINGS_GROUP_RUNTIME_HELP, I18N_SETTINGS_GROUP_APP_HELP};
@@ -904,6 +905,10 @@ static void settings_list(UiCanvas *c, const UiFrameInput *in, int overlay, unsi
     } else if (item == APP_ITEM_SET_HZ) {   /* 1.4.4 (docs/GAME_PROFILES.md "Wyjście 120 Hz") */
         text = i18n_text(m->prefs.refresh_120 ? I18N_HZ_SETTINGS_HELP_ON : I18N_HZ_SETTINGS_HELP_OFF);
         extra = i18n_text(I18N_HZ_SETTINGS_EXTRA);
+    } else if (item == APP_ITEM_SET_LAN_WEB) {   /* 1.4.5 (docs/LAN_ACCESS.md): on = address, code, QR (drawn below) */
+        lan_on = m->lan_web.state == UI_LAN_WEB_ON;
+        text = lan_on ? "" : i18n_text(I18N_SETTINGS_LANWEB_HELP_OFF);
+        extra = lan_on ? "" : i18n_text(m->lan_web.state == UI_LAN_WEB_FAILED ? I18N_SETTINGS_LANWEB_FAILED : I18N_SETTINGS_LANWEB_HTTP);
     } else if (item == APP_ITEM_SET_CLOUD) {
         text = i18n_text(m->prefs.cloud_unknown ? I18N_SETTINGS_CLOUD_HELP_UNKNOWN : m->prefs.cloud_off ? I18N_SETTINGS_CLOUD_HELP_OFF : I18N_SETTINGS_CLOUD_HELP_ON);
         extra = i18n_text(I18N_SETTINGS_CLOUD_EXTRA);
@@ -986,6 +991,17 @@ static void settings_list(UiCanvas *c, const UiFrameInput *in, int overlay, unsi
         extra = i18n_text(I18N_SYS_SETTINGS_PREFS_READONLY);
     (void)ui_text_wrap(c, UI_FONT_SMALL, text, panel.x + 32, panel.y + 60, panel.w - 64, 5, 40, UI_COLOR_TEXT);
     if (*extra) (void)ui_text_wrap(c, UI_FONT_SMALL, extra, panel.x + 32, panel.y + 300, panel.w - 64, 4, 40, UI_COLOR_ACCENT);
+    if (lan_on) {   /* "Dostęp przez sieć" running: address, pairing code, QR of the address with the steps beside it, the state */
+        const UiLanWeb *w = &m->lan_web;
+        I18N_FORMAT(line, sizeof(line), I18N_SETTINGS_LANWEB_ADDRESS, I18N_ARG_STR("address", w->url));
+        (void)ui_text_fit(c, UI_FONT_SMALL, line, panel.x + 32, panel.y + 60, panel.w - 64, UI_COLOR_TEXT);
+        I18N_FORMAT(help, sizeof(help), I18N_SETTINGS_LANWEB_CODE, I18N_ARG_STR("code", w->code));
+        (void)ui_text_fit(c, UI_FONT_BODY, help, panel.x + 32, panel.y + 120, panel.w - 64, UI_COLOR_ACCENT);
+        if (w->qr.size >= 21u && w->qr.size <= STEAM_QR_MAX_SIDE) draw_qr(c, &w->qr, dl_make_rect(panel.x + 32, panel.y + 150, 230, 230));
+        (void)ui_text_wrap(c, UI_FONT_SMALL, i18n_text(I18N_SETTINGS_LANWEB_HELP_ON), panel.x + 286, panel.y + 180, panel.w - 318, 6, 38, UI_COLOR_TEXT);
+        (void)ui_text_wrap(c, UI_FONT_SMALL, i18n_text(w->locked ? I18N_SETTINGS_LANWEB_LOCKED : w->uploading ? I18N_SETTINGS_LANWEB_UPLOADING : I18N_SETTINGS_LANWEB_HTTP),
+                           panel.x + 32, panel.y + 425, panel.w - 64, 3, 40, UI_COLOR_ACCENT);
+    }
     if (overlay) return;
     if (item == APP_ITEM_SET_SGDB && m->sgdb_key == UI_SGDB_KEY_SAVED) {
         UiHint key[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_NEW_KEY)}, {{UI_ICON_SQUARE, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_DELETE_KEY)},

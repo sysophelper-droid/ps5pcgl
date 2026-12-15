@@ -68,6 +68,7 @@
 #include "gog_launch.h"
 #include "gog_playtime.h"
 #include "local_library.h"
+#include "lan_web.h"
 #include "game_meta.h"
 #include "diagnostics.h"
 #include "epic_install.h"
@@ -127,6 +128,8 @@ typedef struct {
     char gog_qr_text[GOG_URL_BYTES]; SteamQRCode gog_qr, gog_login_qr; int gog_login_qr_ready;
     /* Local games (docs/LOCAL_GAMES.md): the "Lokalne" worker; the install table = the download manager's copy + local entries */
     LocalLibrary *local;
+    /* 1.4.5 "Dostęp przez sieć" (docs/LAN_ACCESS.md): the server of this run (UI thread starts/stops it; net_release stops it) */
+    LanWeb *lan_web; int lan_web_failed; char lan_web_url[LAN_WEB_URL_MAX], lan_web_code[LAN_WEB_CODE_DIGITS + 1]; SteamQRCode lan_web_qr;
     GameMeta *meta;             /* descriptions, store search, local games' metadata (docs/GAME_DESCRIPTIONS.md) */
     uint32_t dm_revision; unsigned dm_count; int dm_valid;
     uint32_t local_overflow;    /* present local games left out of the install table (UI thread) */
@@ -1008,10 +1011,14 @@ static int net_launch_preflight(void *context, uint32_t appid, int *error)
 }
 /* Stage 9 (worker): profiles.lst + runtime_launch_start. Origin TILE when
  * the app was started by this game's tile with --exit-after-game. */
+static void net_lan_web_off(NetOps *o);
 static int net_launch_start(void *context, uint32_t appid, int *error)
 {
     NetOps *o = context;
     if (system_blocks(o)) { *error = UI_LAUNCH_E_BUSY; return -1; }
+    /* 1.4.5: a game start stops "Dostęp przez sieć" (CPU/IO for the game, no writes into the drives while it runs); the row shows
+     * Wyłączone afterwards and the player switches it on again (docs/LAN_ACCESS.md section 1) */
+    if (o->lan_web) { diag_emit(DIAG_LOCAL_SCAN, 44, 0); net_lan_web_off(o); o->lan_web_failed = 0; }   /* 44: stopped for a game start */
     if (o->prepared_appid != appid && net_launch_preflight(context, appid, error)) return -1;
     GameLaunchOps ops;
     gl_ops(o, &ops);
@@ -1174,6 +1181,54 @@ static unsigned net_offline_rows(void *context,OfflineRow *rows,unsigned cap,int
     NetOps *o=context;return download_offline_rows(o->downloads,rows,cap,scanning);
 }
 static int net_local_rescan(void *context) { NetOps *o = context; return local_library_command(o->local, LOCAL_CMD_RESCAN); }
+/* ---------- "Dostęp przez sieć" (1.4.5, lan_web.c) ---------- */
+/* Server thread: names of the present local games (snapshot copies under the library's lock), cut at a UTF-8 boundary. */
+static unsigned net_lan_web_games(void *context, LanWebGame *out, unsigned capacity)
+{
+    NetOps *o = context; static uint32_t ids[LAN_WEB_GAMES_MAX];   /* the server thread is the only caller */
+    unsigned n = local_library_ids(o->local, ids, capacity < LAN_WEB_GAMES_MAX ? capacity : LAN_WEB_GAMES_MAX), k = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        LocalMetaInfo info;
+        if (local_library_meta_info(o->local, ids[i], &info)) continue;
+        size_t len = strnlen(info.name, sizeof(info.name)); if (len >= sizeof(out[k].name)) len = sizeof(out[k].name) - 1;
+        while (len && ((unsigned char)info.name[len] & 0xc0u) == 0x80u) --len;   /* never half a character */
+        memcpy(out[k].name, info.name, len); out[k].name[len] = 0; out[k].root = info.root_kind == LOCAL_ROOT_DATA ? 0 : 1; ++k;
+    }
+    return k;
+}
+static int net_lan_web_rescan(void *context) { NetOps *o = context; return local_library_command(o->local, LOCAL_CMD_RESCAN); }
+static void net_lan_web_off(NetOps *o)
+{
+    if (o->lan_web) { LanWebStats st; lan_web_stats(o->lan_web, &st); diag_emit(DIAG_LOCAL_SCAN, 43, (int)(st.files > 1000000u ? 1000000u : st.files)); }   /* 43: stopped, files stored */
+    lan_web_stop(o->lan_web); o->lan_web = NULL;
+    net_wipe(o->lan_web_code, sizeof(o->lan_web_code)); memset(o->lan_web_url, 0, sizeof(o->lan_web_url)); memset(&o->lan_web_qr, 0, sizeof(o->lan_web_qr));
+}
+static int net_lan_web_set(void *context, int on)
+{
+    NetOps *o = context;
+    if (!on) { net_lan_web_off(o); o->lan_web_failed = 0; return 0; }
+    if (o->lan_web) return 0;
+    /* internal drive: only with the private local folder on /data (local_library got it); its import root is a sibling */
+    const char *local_dir = local_library_local_dir(o->local), *parent = local_dir && *local_dir ? app_paths_private_root() : NULL;
+    LanWebConfig c = {parent, local_dir, i18n_builtin_language() == I18N_LANG_PL ? I18N_LANG_PL : I18N_LANG_EN,
+                      net_lan_web_games, net_lan_web_rescan, o};
+    o->lan_web = lan_web_start(&c, o->lan_web_url, sizeof(o->lan_web_url), o->lan_web_code, sizeof(o->lan_web_code));
+    if (!o->lan_web) { int e = errno; o->lan_web_failed = 1; diag_emit(DIAG_LOCAL_SCAN, 40, e); errno = e; return -1; }   /* 40: lan_web start failed */
+    o->lan_web_failed = 0;
+    if (qr_generate_lan_web(o->lan_web_url, &o->lan_web_qr)) memset(&o->lan_web_qr, 0, sizeof(o->lan_web_qr));
+    diag_emit(DIAG_LOCAL_SCAN, 41, 0);   /* 41: lan_web started (no address, no code) */
+    return 0;
+}
+static void net_lan_web_status(void *context, UiLanWeb *out)
+{
+    NetOps *o = context; LanWebStats st; lan_web_stats(o->lan_web, &st);
+    if (o->lan_web && lan_web_state(o->lan_web) == LAN_WEB_FAILED) { diag_emit(DIAG_LOCAL_SCAN, 42, st.error); net_lan_web_off(o); o->lan_web_failed = 1; }
+    out->state = o->lan_web ? UI_LAN_WEB_ON : o->lan_web_failed ? UI_LAN_WEB_FAILED : UI_LAN_WEB_OFF;
+    if (!o->lan_web) return;
+    memcpy(out->url, o->lan_web_url, sizeof(out->url) < sizeof(o->lan_web_url) ? sizeof(out->url) : sizeof(o->lan_web_url)); out->url[sizeof(out->url) - 1] = 0;
+    memcpy(out->code, o->lan_web_code, sizeof(o->lan_web_code)); out->qr = o->lan_web_qr;
+    out->uploading = (uint8_t)(st.uploading != 0); out->locked = (uint8_t)(st.locked != 0); out->files = st.files; out->adds = st.adds;
+}
 /* ---------- Home tiles ---------- */
 static int net_tile_create(void *context, uint32_t appid, const char *name, const uint32_t *cover, int user)
 {
@@ -1226,6 +1281,20 @@ static uint32_t net_tile_wanted(void *context)
 /* Host test hook: 0 = launch preflight, 1 = runtime start, with the download manager stub. */
 static struct DownloadManager *test_downloads;
 static NetworkClient *test_network;
+/* 1.4.5: "Dostęp przez sieć" on, then a game start (failing or not): state before * 10 + state after (UI_LAN_WEB_*). */
+int ui_bridge_net_test_lan_web_launch(struct LocalLibrary *local, uint32_t appid)
+{
+    NetOps o; memset(&o, 0, sizeof(o));
+    o.downloads = test_downloads; o.network = test_network; o.local = local;
+    o.progress_ready = !pthread_mutex_init(&o.progress_lock, NULL);
+    UiLanWeb w; memset(&w, 0, sizeof(w));
+    (void)net_lan_web_set(&o, 1); net_lan_web_status(&o, &w); int before = w.state;
+    int error = 0; (void)net_launch_start(&o, appid, &error);
+    memset(&w, 0, sizeof(w)); net_lan_web_status(&o, &w);
+    net_lan_web_off(&o);
+    if (o.progress_ready) pthread_mutex_destroy(&o.progress_lock);
+    return before * 10 + w.state;
+}
 int ui_bridge_net_test_launch(int which, uint32_t appid, int *error)
 {
     NetOps o;
@@ -1642,6 +1711,7 @@ static void net_release(void *context)
     NetOps *o = context;
     if (!o) return;
     if (o->system && o->system->stop) o->system->stop();
+    net_lan_web_off(o);   /* leaving the app stops "Dostęp przez sieć" (the port is free, an upload in flight is dropped) */
     if (o->data_started) { atomic_store(&o->data_cancel, 1); pthread_join(o->data_thread, NULL); o->data_started = 0; }
     if (o->data_ready) pthread_mutex_destroy(&o->data_lock);
     if (o->progress_ready) pthread_mutex_destroy(&o->progress_lock);
@@ -1718,6 +1788,7 @@ UiBridge *ui_bridge_net_create(NetworkClient *network, NetworkClient *images, st
         .gog_status = gog_request ? net_gog_status : NULL, .gog_command = gog_request ? net_gog_command : NULL,
         .offline_rows = local_request ? net_offline_rows : NULL,
         .local_status = local_request ? net_local_status : NULL, .local_rescan = local_request ? net_local_rescan : NULL,
+        .lan_web_status = local_request ? net_lan_web_status : NULL, .lan_web_set = local_request ? net_lan_web_set : NULL,
         .meta_status = meta_request ? net_meta_status : NULL, .meta_search = meta_request ? net_meta_search : NULL,
         .meta_rename = meta_request ? net_meta_rename : NULL,
         /* 2026-10-28 */

@@ -37,6 +37,7 @@ void diag_emit(int event, int result, int error) { (void)event; (void)result; (v
 /* "Lokalne" worker (docs/LOCAL_GAMES.md): a fake one (local_object) set only for the review block at the end; the
  * full stack is covered by test_local_only_stack. local_games present games, local_ready its first scan finished. */
 #include "local_library.h"
+#include "lan_web.h"
 static char local_object; static int local_ready; static uint32_t local_games, local_revision = 1;
 int local_library_locate(LocalLibrary *l, uint32_t id, char *dir, size_t capacity) { (void)l; (void)id; (void)dir; (void)capacity; return 1; }
 int local_library_info(LocalLibrary *l, uint32_t id, LocalGame *out) { (void)l; (void)id; (void)out; errno = ENOENT; return -1; }
@@ -538,6 +539,19 @@ int qr_generate_https(const char *uri, SteamQRCode *out)
 { ++epic_qr_calls; memset(out, 0, sizeof(*out)); out->size = 21; out->modules[0] = (uint8_t)strlen(uri); return 0; }
 /* GOG account (gog_account.h): not created by these tests (the bridge only links it). */
 int qr_generate_lan(const char *uri, SteamQRCode *out) { (void)uri; memset(out, 0, sizeof(*out)); return -1; }
+int qr_generate_lan_web(const char *uri, SteamQRCode *out) { (void)uri; memset(out, 0, sizeof(*out)); return -1; }
+/* 1.4.5 "Dostęp przez sieć": no server in this harness (lan_web.c has its own test) */
+const char *local_library_local_dir(LocalLibrary *l) { (void)l; return ""; }
+static int lan_fake_on, lan_fake_stops; static char lan_fake_object;   /* lan_fake_on: the stub starts a fake server */
+LanWeb *lan_web_start(const LanWebConfig *config, char *url, size_t url_capacity, char *code, size_t code_capacity)
+{
+    (void)config;
+    if (!lan_fake_on) { errno = EADDRNOTAVAIL; return NULL; }
+    snprintf(url, url_capacity, "http://198.51.100.20:9040/"); snprintf(code, code_capacity, "123456"); return (LanWeb *)(void *)&lan_fake_object;
+}
+int lan_web_state(LanWeb *l) { return l ? LAN_WEB_RUNNING : LAN_WEB_STOPPED; }
+void lan_web_stats(LanWeb *l, LanWebStats *out) { (void)l; memset(out, 0, sizeof(*out)); }
+void lan_web_stop(LanWeb *l) { if (l) ++lan_fake_stops; }
 void gog_account_status(GogAccount *a, GogAccountStatus *out) { (void)a; memset(out, 0, sizeof(*out)); }
 int gog_account_command(GogAccount *a, int command, const char *text) { (void)a; (void)command; (void)text; return -1; }
 int gog_account_session(GogAccount *a, GogToken *out) { (void)a; memset(out, 0, sizeof(*out)); return -1; }
@@ -818,6 +832,10 @@ int main(void)
         CHECK(ui_bridge_net_test_launch(0, GAME, &error) == -1 && error == expect[e]);
     }
     prepare_error = 0;
+    /* 1.4.5: a game start (even one that fails) stops "Dostęp przez sieć": ON before, OFF after, the server stopped once */
+    lan_fake_on = 1;
+    CHECK(ui_bridge_net_test_lan_web_launch((LocalLibrary *)(void *)&lan_fake_object, GAME) == UI_LAN_WEB_ON * 10 + UI_LAN_WEB_OFF && lan_fake_stops == 1);
+    lan_fake_on = 0;
     /* start: prepares first when the preparation is not for this game, then the start keeps its caps/digest */
     { int error = 0; CHECK(ui_bridge_net_test_launch(1, GAME, &error) == -1 && error == UI_LAUNCH_E_UNAVAILABLE); }
     backend_on = 1;

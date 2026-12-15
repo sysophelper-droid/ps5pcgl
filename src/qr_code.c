@@ -48,6 +48,22 @@ int qr_lan_uri_valid(const char *uri)
     return 1;
 }
 static int generate(const char *uri,SteamQRCode *out);
+/* "http://" + IPv4 + ":" + port, then rest ("" or the end of a URI): the end of the host part, NULL when not one. */
+static const char *lan_host(const char *uri)
+{
+    if(!uri || strncmp(uri,"http://",7)) return NULL;
+    const char *p=uri+7;
+    for(int part=0;part<4;++part){
+        unsigned v=0,digits=0;while(*p>='0'&&*p<='9'&&digits<4){v=v*10u+(unsigned)(*p-'0');++p;++digits;}
+        if(!digits||digits>3||v>255) return NULL;
+        if(part<3){if(*p!='.') return NULL;++p;}
+    }
+    if(*p++!=':') return NULL;
+    unsigned port=0,digits=0;while(*p>='0'&&*p<='9'&&digits<6){port=port*10u+(unsigned)(*p-'0');++p;++digits;}
+    return !digits||digits>5||!port||port>65535?NULL:p;
+}
+int qr_lan_web_uri_valid(const char *uri){const char *p=lan_host(uri);return p&&!strcmp(p,"/");}
+int qr_generate_lan_web(const char *uri,SteamQRCode *out){return out&&qr_lan_web_uri_valid(uri)?generate(uri,out):-1;}
 int qr_generate_lan(const char *uri,SteamQRCode *out){return out&&qr_lan_uri_valid(uri)?generate(uri,out):-1;}
 int steam_qr_generate(const char *uri,SteamQRCode *out){return out&&steam_qr_uri_valid(uri)?generate(uri,out):-1;}
 int qr_generate_https(const char *uri,SteamQRCode *out){return out&&qr_https_uri_valid(uri)?generate(uri,out):-1;}

@@ -34,7 +34,7 @@ class PayloadSourcesTests(unittest.TestCase):
         for name in ['download_manager.c', 'steamstub.c', 'game_profile.c', 'lapy_client.c', 'smp_client.c', 'psfwd_tile.c',
                      'game_launch.c', 'epic_auth.c', 'epic_library.c', 'epic_cloud.c', 'epic_manifest.c', 'epic_chunk.c',
                      'epic_account.c', 'provider_epic.c', 'gog_auth.c', 'gog_library.c', 'gog_manifest.c', 'gog_json.c',
-                     'gog_account.c', 'provider_gog.c', 'lan_paste.c', 'gog_cdn.c', 'gog_install.c', 'gog_cloud.c']:
+                     'gog_account.c', 'provider_gog.c', 'lan_paste.c', 'lan_web.c', 'gog_cdn.c', 'gog_install.c', 'gog_cloud.c']:
             self.assertIn(name, ps5.PAYLOAD_NETWORK_SOURCES)
         # Modules without network code stay in the payload (WP reports).
         for name in ['main.c', 'video_ps5.c', 'app_paths.c', 'pe_image.c', 'storage_targets.c', 'install_store.c', 'draw_list.c',

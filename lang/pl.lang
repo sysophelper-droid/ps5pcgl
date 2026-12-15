@@ -70,6 +70,16 @@ settings.lightbar = Podświetlenie pada
 settings.lightbar_help_on = Włączone: pasek świetlny DualSense przyjmuje kolor okładki gry wybranej w menu aplikacji. Gra bez okładki albo z szarą okładką: kolor systemu.
 settings.lightbar_help_off = Wyłączone: pasek świetlny DualSense ma kolor systemu.
 settings.lightbar_extra = Kolor systemu wraca przed uruchomieniem gry, przy wyjściu z aplikacji i gdy aplikacja przechodzi w tło.
+# Ustawienia > Biblioteka i pobieranie > „Dostęp przez sieć” (src/lan_web.c, docs/LAN_ACCESS.md). {address} = http://IP:port/, {code} = 6 cyfr.
+settings.row.lanweb = Dostęp przez sieć
+settings.lanweb.help_off = Wyłączony. Po włączeniu przeglądarka na komputerze albo telefonie w tej samej sieci domowej może wysyłać gry do folderu importu i dodawać je jako gry lokalne.
+settings.lanweb.help_on = Otwórz adres w przeglądarce na komputerze albo telefonie (lub zeskanuj kod QR) i wpisz kod parowania.
+settings.lanweb.address = Adres: {address}
+settings.lanweb.code = Kod parowania: {code}
+settings.lanweb.http = Działa tylko, gdy aplikacja jest otwarta. Bez szyfrowania (HTTP) — tylko w zaufanej sieci domowej.
+settings.lanweb.failed = Nie udało się uruchomić serwera: brak połączenia z siecią lokalną albo zajęte porty.
+settings.lanweb.uploading = Trwa odbieranie pliku z przeglądarki.
+settings.lanweb.locked = Za dużo błędnych kodów — wpisywanie zablokowane na minutę.
 
 # === renderer + lan + console ===
 # UI 1.0 (src/renderer.c): zapasowe ekrany, gdy UI 2.0 nie wystartuje; tylko wbudowane pl/en (język zewnętrzny > en)
@@ -441,6 +451,46 @@ lan.page.later = Nie udało się sprawdzić kodu na czas. Sprawdź ekran konsoli
 lan.page.locked = Za dużo prób. Rozpocznij logowanie na konsoli od nowa.
 lan.page.rejected = Kod odrzucony — zaloguj się jeszcze raz i wklej nowy adres.
 lan.page.input = To nie jest adres z logowania GOG. Skopiuj cały adres z paska przeglądarki.
+# Strona „Dostęp przez sieć” (src/lan_web.c; przeglądarka w sieci domowej). Chronione jak lan.page.*. {free}/{usable} = rozmiary
+# „12.3 GB”, {done}/{total}/{count} = liczby, {n} = numer gniazda USB — wstawia je kod strony.
+lan.web.title = PS5 PC Game Launcher — dostęp przez sieć
+lan.web.note = Połączenie HTTP bez szyfrowania — używaj tylko w zaufanej sieci domowej. Strona działa tylko, gdy aplikacja jest otwarta, a Dostęp przez sieć włączony.
+lan.web.code_prompt = Wpisz 6-cyfrowy kod parowania z ekranu konsoli (Ustawienia > Biblioteka i pobieranie > Dostęp przez sieć).
+lan.web.code_send = Połącz
+lan.web.code_wrong = Nieprawidłowy kod.
+lan.web.code_locked = Za dużo błędnych kodów. Spróbuj ponownie za minutę.
+lan.web.session_gone = Brak połączenia z konsolą albo sesja wygasła. Sprawdź, czy Dostęp przez sieć jest włączony, i wpisz kod ponownie.
+lan.web.drives = Nośniki
+lan.web.drive_free = Wolne: {free} · na gry: {usable}
+lan.web.drive.internal = Pamięć wewnętrzna
+lan.web.drive.usb = USB {n}
+lan.web.drive.extended = Pamięć rozszerzona
+lan.web.drive.m2 = Dysk SSD M.2
+lan.web.upload = Nowa gra do folderu importu
+lan.web.upload_drive = Nośnik
+lan.web.upload_name = Nazwa nowego folderu
+lan.web.upload_folder = Folder gry
+lan.web.upload_files = Albo pojedyncze pliki
+lan.web.upload_send = Wyślij na konsolę
+lan.web.upload_progress = Wysyłanie: plik {done} z {total}
+lan.web.upload_done = Wysłano pliki: {total}. Teraz wybierz »Dodaj jako grę lokalną« przy folderze poniżej.
+lan.web.upload_skipped = Pominięte pliki z niedozwolonymi nazwami: {count}
+lan.web.err_name = Niedozwolona nazwa. Dozwolone: litery bez ogonków, cyfry, spacja i znaki . _ - ( ) [ ] \{ } + , ' & ! # @ = ~ (bez kropki ani spacji na początku i końcu).
+lan.web.err_exists = Folder albo plik o tej nazwie już istnieje.
+lan.web.err_space = Za mało miejsca na tym nośniku (aplikacja zostawia zapas dla konsoli).
+lan.web.err_busy = Za dużo nowych folderów w tej sesji. Wyłącz i włącz Dostęp przez sieć na konsoli.
+lan.web.err_failed = Nie udało się zapisać na konsoli. Sprawdź nośnik i spróbuj ponownie.
+lan.web.err_drive = Nośnik albo folder jest niedostępny.
+lan.web.err_empty = Nie wybrano plików.
+lan.web.imports = Foldery importu
+lan.web.imports_none = Brak folderów importu.
+lan.web.add = Dodaj jako grę lokalną
+lan.web.added = Dodano. Gra pojawi się w zakładce Lokalne na konsoli.
+lan.web.add_exists = Gra lokalna o tej nazwie już istnieje na tym nośniku.
+lan.web.add_partial = W folderze jest niedokończony plik (.pcgl-part). Wyślij go ponownie albo usuń, potem dodaj grę.
+lan.web.games = Gry lokalne
+lan.web.games_none = Brak gier lokalnych.
+lan.web.refresh = Odśwież
 # Powiadomienia payloadów konsoli (console/*.c: instalator, aktualizator, naprawa, kafelek). Bez katalogu: wbudowane pl/en
 # wg ui-lang.txt albo języka PS5. Tylko ASCII (bez ogonków), jak dotąd. Pierwsza linia „PS5 PC Game Launcher: ELF dziala! Build …”
 # jest stałym znacznikiem dla narzędzi i nie jest tłumaczona; poniższe teksty to druga linia.

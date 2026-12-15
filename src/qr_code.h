@@ -17,6 +17,9 @@ int qr_generate_https(const char *uri,SteamQRCode *out);
  * characters [A-Z2-7]. 0 or -1. */
 int qr_lan_uri_valid(const char *uri);
 int qr_generate_lan(const char *uri,SteamQRCode *out);
+/* The "Dostęp przez sieć" page (lan_web.h): exactly "http://" + dotted IPv4 + ":" + port 1..65535 + "/". 0 or -1. */
+int qr_lan_web_uri_valid(const char *uri);
+int qr_generate_lan_web(const char *uri,SteamQRCode *out);
 /* Issue reports use a separate byte-mode encoder (ECC L); the login caps and layouts stay fixed. */
 #define QR_ISSUE_BASE "https://github.com/sysophelper-droid/ps5pcgl/issues/new?template="
 #define QR_ISSUE_MAX 1200u
