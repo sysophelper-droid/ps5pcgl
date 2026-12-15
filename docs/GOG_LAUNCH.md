@@ -47,6 +47,10 @@ przy starcie, zamknięcie z czasami dziennika sesji w `game_launch_finish` (docs
 `gameID`, `gameName`, `lang_code`, `language`, `launchCommand`, `path`, `productID`, `ver`, `workingDir` (ścieżki
 `Z:\…`, escape Wine). `runtime_prefix_registry(prefix, plik, "gog<n>")` scala go raz z `system.reg` (SHA-256 w
 `.ps5steam-reg-gog<n>`; zmiana buildu = nowa treść = ponowne scalenie). Tylko ASCII; inaczej pomijamy (start trwa dalej).
+Znacznik czasu kluczy (`[…] <czas>`) to ostatnia zmiana zapisu instalacji (`updated_utc`: instalacja, aktualizacja,
+weryfikacja, przeniesienie), nigdy zegar startu; klucze skryptu mają stały znacznik. Ta sama instalacja daje więc ten sam
+fragment i ten sam skrót — kolejny start go nie scala (855 = 9); scala tylko prawdziwa zmiana: język, exe, ścieżka, DLC,
+skrypt albo nowa wersja instalacji (O9, `research/PEERS_2026-12-12.md`).
 Diagnostyka: `runtime.stage 855` = 8 + (0 scalono / 1 już było / 2 błąd), błąd z errno w `runtime.failed 855`.
 **UNVERIFIED**: nazwy wartości (próba G5 na grze z ISI). Krok 2 („Przygotuj grę” z ISI) — poza zakresem.
 
@@ -83,6 +87,8 @@ jako zabezpieczenie dla gier spoza GOG.
 - `tests/test_game_launch.py` `test_gog_launch_task_working_dir_arguments_registry_and_no_account`: pełne przygotowanie i
   start bez żadnych hooków konta, exe zależności, katalog roboczy, argumenty z `\` i cudzysłowami, fragment w `system.reg`,
   stempel, oznaczenie Galaxy, limit słów, brak `gog-game.bin`.
+- `tests/test_game_launch.py` `test_gog_registry_merge_skipped_when_only_the_clock_changes` (O9): pierwszy start scala (8),
+  starty o innym czasie pomijają (9, `system.reg` i fragment bez zmian), zmiana języka, exe albo `updated_utc` scala ponownie.
 - `tests/test_game_launch.py` `test_gog_install_script_keys_folders_and_user_values`: klucze HKLM w obu widokach, folder
   `supportData`, wartość HKCU i kod 870 bez flagi `scriptInterpreter`; `test_fixes_table_keyed_by_gog_product_and_epic_app_name`:
   słowa tabeli w linii GOG.

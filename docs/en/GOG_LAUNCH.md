@@ -47,6 +47,10 @@ at launch and closed with the session log times in `game_launch_finish` (docs/GO
 `gameID`, `gameName`, `lang_code`, `language`, `launchCommand`, `path`, `productID`, `ver`, `workingDir` (paths
 `Z:\…`, Wine escaping). `runtime_prefix_registry(prefix, plik, "gog<n>")` merges it once into `system.reg` (SHA-256 in
 `.ps5steam-reg-gog<n>`; a build change = new content = merged again). ASCII only; otherwise we skip it (the launch continues).
+The keys' time stamp (`[…] <time>`) is the install record's last change (`updated_utc`: install, update, verification,
+move), never the launch clock; the script's keys carry a constant stamp. The same install thus gives the same fragment and
+the same hash — a later launch does not merge it (855 = 9); only a real change merges: language, exe, path, DLC, script or
+a new version of the install (O9, `research/PEERS_2026-12-12.md`).
 Diagnostics: `runtime.stage 855` = 8 + (0 merged / 1 already present / 2 error), error with errno in `runtime.failed 855`.
 **UNVERIFIED**: value names (trial G5 on a game with ISI). Step 2 (“Prepare game” with ISI) — out of scope.
 
@@ -83,6 +87,8 @@ safety net for games outside GOG.
 - `tests/test_game_launch.py` `test_gog_launch_task_working_dir_arguments_registry_and_no_account`: full preparation and
   launch without any account hooks, dependency exe, working directory, arguments with `\` and quotes, fragment in `system.reg`,
   stamp, Galaxy flag, word limit, missing `gog-game.bin`.
+- `tests/test_game_launch.py` `test_gog_registry_merge_skipped_when_only_the_clock_changes` (O9): the first launch merges (8),
+  launches at another time skip (9, `system.reg` and the fragment unchanged), a change of language, exe or `updated_utc` merges again.
 - `tests/test_game_launch.py` `test_gog_install_script_keys_folders_and_user_values`: HKLM keys in both views, the
   `supportData` folder, an HKCU value and code 870 without the `scriptInterpreter` flag; `test_fixes_table_keyed_by_gog_product_and_epic_app_name`:
   the table's words on the GOG line.

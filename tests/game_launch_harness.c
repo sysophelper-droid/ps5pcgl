@@ -457,7 +457,7 @@ static int record(const char *game, uint32_t appid, int count, char **names)
 static long long num(int argc, char **argv, const char *key, long long fallback);
 static const char *opt(int argc, char **argv, const char *key, const char *fallback);
 /* GOG game (docs/GOG_LAUNCH.md): stored GOG package model (format 3), gog-game.bin (options gog_exe, gog_workdir, gog_args,
- * gog_flags, product) and the install record. */
+ * gog_flags, product, gog_lang) and the install record (gog_updated = its updated_utc). */
 static int gog_record(const char *game, uint32_t appid, int count, char **names, int argc, char **argv)
 {
     EpicManifest m; memset(&m, 0, sizeof(m));
@@ -486,7 +486,7 @@ static int gog_record(const char *game, uint32_t appid, int count, char **names,
     if (!info) return -1;
     info->id = appid; info->flags = (uint32_t)num(argc, argv, "gog_flags", 3); info->product = (uint64_t)num(argc, argv, "product", 1207658930);
     snprintf(info->build_id, sizeof(info->build_id), "5001"); snprintf(info->version_name, sizeof(info->version_name), "1.0");
-    snprintf(info->client_id, sizeof(info->client_id), "51153410217180642"); snprintf(info->language, sizeof(info->language), "pl-PL");
+    snprintf(info->client_id, sizeof(info->client_id), "51153410217180642"); snprintf(info->language, sizeof(info->language), "%s", opt(argc, argv, "gog_lang", "pl-PL"));
     snprintf(info->install_dir, sizeof(info->install_dir), "Sugar Game");
     snprintf(info->launch_exe, sizeof(info->launch_exe), "%s", opt(argc, argv, "gog_exe", "bin/Game.exe"));
     snprintf(info->working_dir, sizeof(info->working_dir), "%s", opt(argc, argv, "gog_workdir", ""));
@@ -497,6 +497,7 @@ static int gog_record(const char *game, uint32_t appid, int count, char **names,
     InstallRecord r; memset(&r, 0, sizeof(r));
     r.appid = appid; r.state = INSTALL_INSTALLED; r.target_id = 1; r.depot_count = 1; r.build_id = 7;
     r.depots[0].depot_id = appid; r.depots[0].manifest_gid = r.depots[0].target_gid = 0x4747;
+    r.updated_utc = (uint64_t)num(argc, argv, "gog_updated", 0);   /* O9: the GOG keys' time stamp (the install's last change) */
     return install_record_save(game, &r);
 }
 static int epic_record(const char *game, uint32_t appid, int count, char **names, int argc, char **argv)
