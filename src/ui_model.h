@@ -324,6 +324,8 @@ typedef struct {
     uint8_t switch_keys;     /* "Klawisze po Create + trójkąt": GAME_SWITCH_PRESET_* for games on their default (default 0 = from the profile) */
     uint8_t cloud_unknown;   /* 1.4.3 review (not in a file): ui-perf.bin exists but could not be read or decoded - cloud_off is 1 then
                               * (automatic sync paused for games on Domyślnie, "Wstrzymane"), re-read in the background, a choice resolves it */
+    uint8_t refresh_120;     /* ui-hz.bin (1.4.4): 1 = "Wyjście 120 Hz" on for every game on its default (default 0 = 60 Hz;
+                              * game_profile refresh 120 / OFF wins, game_refresh_effective_120) */
 } UiPrefs;
 #define UI_SWITCH_KEYS_COUNT 3u   /* GAME_SWITCH_PRESET_PROFILE, ARROWS, WASD */
 /* Cloud saves of a game: its mode (GAME_CLOUD_DEFAULT / OFF / ON, game_profile.h) over Ustawienia's default; 1 = no download before
@@ -874,6 +876,7 @@ enum { UI_INTENT_NONE, UI_INTENT_TAB, UI_INTENT_FAVORITE, UI_INTENT_DETAIL, UI_I
        /* 1.4.3 UX round (ui-perf.bin v2) */
        UI_INTENT_PREF_CLOUD,       /* value = 1 on / 0 off: "Zapisy w chmurze" (the default of every game) */
        UI_INTENT_PREF_SWITCH_KEYS, /* value = GAME_SWITCH_PRESET_*: "Klawisze po Create + trójkąt" */
+       UI_INTENT_PREF_HZ,          /* 1.4.4 (ui-hz.bin): value = 1 on / 0 off: "Wyjście 120 Hz" (the default of every game) */
        UI_INTENT_COUNT };
 #define UI_COVER_RESTORE 0xffffffffu
 typedef struct { int kind; uint32_t appid, value; } UiIntent;

@@ -116,7 +116,7 @@ typedef struct {
     uint32_t tile_wanted[UI_NET_TILE_WANTED]; unsigned tile_wanted_count;
     int tile_template;          /* <app0>/psfwd/eboot.bin exists (checked once at creation) */
     atomic_uint language;       /* steamworks_language_choice index, 0 = console language */
-    atomic_uint perf;           /* UI_PERF_PACK of Ustawienia (runtime .37): frame limit, overlay corner and size */
+    atomic_uint perf;           /* UI_PERF_PACK_PREFS of Ustawienia (runtime .37): frame limit, overlay corner and size, keys, 120 Hz */
     atomic_uint runtime_caps; atomic_int runtime_caps_known; /* RUNTIME_CAP_* from the last runtime check */
     /* Epic Games account (UI thread): the worker's status and the QR modules made from its payloads (secrets: wiped) */
     EpicAccount *epic; EpicAccountStatus epic_status;
@@ -902,6 +902,7 @@ static void gl_ops(NetOps *o, GameLaunchOps *ops)
     ops->hud_corner = (uint8_t)((perf >> 4 & 15u) < UI_HUD_PREF_COUNT ? perf >> 4 & 15u : 0u);
     ops->hud_small = (uint8_t)(perf >> 8 & 1u);
     ops->switch_preset = (uint8_t)((perf >> 9 & 3u) < UI_SWITCH_KEYS_COUNT ? perf >> 9 & 3u : 0u);   /* 1.4.3: "Klawisze po Create + trójkąt" */
+    ops->refresh_120 = (uint8_t)(perf >> 11 & 1u);   /* 1.4.4: "Wyjście 120 Hz" of games on Domyślne */
 }
 static void publish_failure(NetOps *o, const GameLaunchReport *r)
 {
@@ -1335,6 +1336,9 @@ int ui_bridge_net_prefs_load(UiPrefs *out)
     unsigned char perf[UI_PREFS_FILE_SIZE];
     size_t perf_size = 0;
     if (!net_favorites_read(NULL, UI_PREFS_PERF_FILE, perf, sizeof(perf), &perf_size)) (void)ui_prefs_perf_decode(perf, perf_size, out);
+    /* 1.4.4: ui-hz.bin ("Wyjście 120 Hz"); absent or corrupt: off */
+    perf_size = 0;
+    if (!net_favorites_read(NULL, UI_PREFS_HZ_FILE, perf, sizeof(perf), &perf_size)) (void)ui_prefs_hz_decode(perf, perf_size, out);
     return rc;
 }
 static int net_action(void *context, const UiIntent *in, const char *name)
@@ -1650,9 +1654,7 @@ UiBridge *ui_bridge_net_create(NetworkClient *network, NetworkClient *images, st
         if (downloads && language) (void)download_set_language(downloads, steamworks_language_choice(language));
         /* runtime .37: a launch before the UI applies the preferences (a game started from its tile) uses them too;
          * ui-perf.bin counts even without a valid ui-prefs.bin (prefs_load overlays it on the defaults) */
-        atomic_init(&o->perf, UI_PERF_PACK_KEYS(prefs.fps_limit < UI_FPS_LIMIT_PREF_COUNT ? prefs.fps_limit : 0,
-                                                prefs.hud_corner < UI_HUD_PREF_COUNT ? prefs.hud_corner : 0, prefs.hud_small ? 1 : 0,
-                                                prefs.switch_keys < UI_SWITCH_KEYS_COUNT ? prefs.switch_keys : 0));
+        atomic_init(&o->perf, UI_PERF_PACK_PREFS(&prefs));
     }
     o->auto_appid = launch_request_appid; o->auto_exit = launch_request_exit; o->auto_pending = launch_request_appid != 0;
     o->epic = epic_request;

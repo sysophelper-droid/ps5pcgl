@@ -82,6 +82,14 @@ static void scenario_settings(void){
  CHECK(b->children==GAME_CHILDREN_ON);b->children=0;CHECK(!game_preset_same(s,b));game_preset_apply(b,s);
  CHECK(b->dxvk==GAME_DXVK_3);b->dxvk=0;CHECK(!game_preset_same(s,b));game_preset_apply(b,s);
  CHECK(!game_profile_validate(b));
+ /* 1.4.4 "Wyjście 120 Hz": a preset carries Włączone (the record's 1); the game's own Wyłączone (sidecar, never in a record) is
+  * captured as Domyślne, compares equal to it and survives a preset without 120 Hz; a preset with 120 Hz replaces it */
+ {GameProfile *o=calloc(1,sizeof(*o)),*q=calloc(1,sizeof(*q));*o=*b;o->refresh=GAME_REFRESH_OFF;CHECK(!game_profile_validate(o));
+  game_preset_capture(q,o);CHECK(q->refresh==GAME_REFRESH_DEFAULT&&game_preset_same(q,o)&&!game_profile_validate(q));
+  game_preset_apply(o,q);CHECK(o->refresh==GAME_REFRESH_OFF);
+  o->refresh=GAME_REFRESH_120;CHECK(!game_preset_same(q,o));game_preset_apply(o,q);CHECK(o->refresh==GAME_REFRESH_DEFAULT);
+  o->refresh=GAME_REFRESH_OFF;CHECK(s->refresh==GAME_REFRESH_120&&!game_preset_same(s,o));game_preset_apply(o,s);CHECK(o->refresh==GAME_REFRESH_120);
+  free(o);free(q);}
  /* settings without the player's controls/graphics: the game's own defaults come back (DirectDraw game: keyboard) */
  GameProfile *plain=calloc(1,sizeof(*plain));game_profile_init(plain,GAME_PRESET_RECORD_ID);
  game_preset_apply(b,plain);
@@ -227,6 +235,11 @@ static void scenario_flow(const char *work){
   CHECK(!game_preset_run(&e,&c,set,r)&&store[slot(A)].cloud_off&&!store[slot(A)].cloud_on&&store[slot(B)].cloud_off&&!store[slot(B)].cloud_on);
   edit->cloud_off=0;edit->cloud_on=1;c=cmd(GAME_PRESET_CMD_UPDATE,A,cid);c.profile=edit;
   CHECK(!game_preset_run(&e,&c,set,r)&&store[slot(A)].cloud_on&&!store[slot(A)].cloud_off&&!store[slot(B)].cloud_on&&!store[slot(B)].cloud_off);
+  /* 1.4.4: the editor's unsaved "Wyjście 120 Hz: Wyłączone" (a sidecar value too) stays this game's; B keeps its Domyślne */
+  edit->refresh=GAME_REFRESH_OFF;c=cmd(GAME_PRESET_CMD_UPDATE,A,cid);c.profile=edit;
+  CHECK(!game_preset_run(&e,&c,set,r)&&store[slot(A)].refresh==GAME_REFRESH_OFF&&store[slot(B)].refresh!=GAME_REFRESH_OFF);
+  edit->refresh=GAME_REFRESH_DEFAULT;c=cmd(GAME_PRESET_CMD_UPDATE,A,cid);c.profile=edit;
+  CHECK(!game_preset_run(&e,&c,set,r)&&store[slot(A)].refresh==GAME_REFRESH_DEFAULT);
   e.store_dir=dir;}
  memory_free(set);memory_free(r);memory_free(edit);
 }

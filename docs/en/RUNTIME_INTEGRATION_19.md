@@ -61,8 +61,9 @@ UI (`src/app_shell.c`, `src/ui_screens_system.c`, `src/ui_bridge.c`):
 - Every text comes from the i18n catalogue (`lang/pl.lang`, `lang/en.lang`): `shell.rt.*`, `shell.controls.players`,
   `shell.controls.mode_playstation`, `mod.game.input.playstation`, `sys.runtime.help.*`, `sys.controls.help.*`.
 
-**Not done:** a global "120 Hz for every game" (per game today; contract §0.3: "global" = the same line in every profile) —
-in the BACKLOG. The memory guard marks (MiB) have no UI rows: the generator can write them (`guard_marks`), the app keeps the
+**Done in 1.4.4:** a global "120 Hz for every game" — Settings → Game defaults → "120 Hz output", the game's row Default/On/Off,
+with the effective On the same line `[display] refresh = 120` in the profile (contract §0.3 unchanged;
+[GAME_PROFILES.md](GAME_PROFILES.md) "120 Hz output"). **Not done:** the memory guard marks (MiB) have no UI rows: the generator can write them (`guard_marks`), the app keeps the
 title's defaults (MihawkOS α5) until console trial G1.
 
 ## 3. M2 — memory guard and the session state file
@@ -98,7 +99,8 @@ title's defaults (MihawkOS α5) until console trial G1.
 ## 5. P2 — 5.1/7.1 sound and 120 Hz
 
 `[audio] speakers = 5.1|7.1` with `audio_surround`, `[display] refresh = 120` with `refresh_120` (the `[display]` section
-existed, the key is in the pinned parser). Off by default; per game.
+existed, the key is in the pinned parser). Off by default; per game, from 1.4.4 also as the default of games (Settings → Game
+defaults → "120 Hz output"; a game on Default uses it, the game's On/Off wins).
 
 ## 6. L1 — players and the PlayStation controller
 

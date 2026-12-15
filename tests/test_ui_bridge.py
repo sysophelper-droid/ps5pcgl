@@ -171,7 +171,9 @@ class UiBridgeTests(unittest.TestCase):
             old = subprocess.run(["git", "-C", str(ROOT), "show", "v1.4.2:" + path], capture_output=True, text=True, check=True).stdout
             new = (ROOT / path).read_text()
             body = lambda src: src[src.index(name):src.index("\n}\n", src.index(name))]
-            self.assertEqual(body(old), body(new), path)
+            # 1.4.4: the one stricter line (refresh 0/1 on the wire, GAME_REFRESH_OFF only in memory) is the only difference
+            strict = "\n  if(q.refresh>GAME_REFRESH_120)r.bad=1;}   /* 1.4.4: the wire value stays 0/1 (OFF = 2 lives in memory and in \"<stem>.y.bin\" only) */"
+            self.assertEqual(body(old), body(new).replace(strict, "}"), path)
         self.assertTrue(self.run_scenario("prefs")["prefs"])
 
     def test_wave4_install_table_language_size_timeout_and_startup_upkeep(self):

@@ -141,7 +141,7 @@ diagnostyka). Od 1.4.3 Ustawienia (`NAV_SETTINGS`) to lista grup; ✕ otwiera gr
 |---|---|
 | Ogólne | Język aplikacji / App language, Dźwięki interfejsu, Ekran startowy, Renderer, Pokaż zakładkę DLC i inne |
 | Biblioteka i pobieranie | Domyślny nośnik, Instalatory offline (gdy dostępne), Aktualizacje gier (otwiera ekran Aktualizacje), Kafelek gry po instalacji, Synchronizuj biblioteki przy starcie, Klucz SteamGridDB, Okładki SteamGridDB dla GOG i Epic, Pobierz wszystkie okładki, Wyczyść cache…, Wyczyść dane odinstalowanych gier… |
-| Domyślne ustawienia gier | Język gier, Limit klatek (domyślny), Nakładka wydajności: róg, …: rozmiar, Klawisze po Create + trójkąt, Zapisy w chmurze |
+| Domyślne ustawienia gier | Język gier, Wyjście 120 Hz (1.4.4), Limit klatek (domyślny), Nakładka wydajności: róg, …: rozmiar, Klawisze po Create + trójkąt, Zapisy w chmurze |
 | Runtime (tylko z usługą aktualizacji) | Runtime (stan i wersja, tylko informacja), Pobierz runtime / Napraw (pełne sprawdzenie) / Przerwij pobieranie, Uruchom ponownie teraz |
 | Aplikacja | Wersja aplikacji, Aktualizacja aplikacji (stan), Sprawdź teraz, Zainstaluj X, Przywróć X, Przerwij instalację, Kanał testowy, Uruchom ponownie teraz |
 

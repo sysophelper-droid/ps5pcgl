@@ -16,7 +16,8 @@ Stan: 2026-12-13, wersja aplikacji 1.4.2 (zadanie T4). Runtime: [RUNTIME_37.md](
     dostają nakładkę z kursora (runtime z `hud`) albo licznik runtime'u (starszy runtime).
   - Runtime bez `hud` (`.36` i starsze): zachowanie bez zmian (licznik DXVK/Mesa).
 - **Opcje runtime gry → „Limit klatek”** (tylko runtime z `hud`, wiersz za „Wyjście 120 Hz”): Domyślny (wartość z Ustawień) /
-  Bez limitu / 30 kl./s / **40 kl./s — tylko przy włączonym wyjściu 120 Hz tej gry** / 60 kl./s.
+  Bez limitu / 30 kl./s / **40 kl./s — tylko przy włączonym wyjściu 120 Hz tej gry** (od 1.4.4 wartość efektywna: wybór gry albo
+  Domyślne z Ustawień, [GAME_PROFILES.md](GAME_PROFILES.md) „Wyjście 120 Hz”) / 60 kl./s.
 - **Ustawienia → Domyślne ustawienia gier** (od 1.4.3 grupa Ustawień): „Limit klatek (domyślny)” (Bez limitu / 30 / 40 / 60; 40 działa tylko w grach z wyjściem 120 Hz, w pozostałych
   gra działa bez limitu), „Nakładka wydajności: róg” (lewy/prawy górny/dolny), „Nakładka wydajności: rozmiar” (Duży 128 px —
   domyślny — albo Mały 64 px).

@@ -619,7 +619,7 @@ static void title_text(char *out,size_t capacity,unsigned key)
     out[0]=0;if(t&&runtime_profile_text_ok(t,capacity)) copy_utf8(out,capacity,t);
 }
 /* M2/M3 sections of the runtime .19 profile (capabilities memory_guard, overlay, audio_surround, refresh_120, players4). */
-static void runtime19_spec(uint32_t appid,uint32_t caps,const GameProfile *p,RuntimeLaunchSpec *s,GameLaunchReport *r)
+static void runtime19_spec(uint32_t appid,uint32_t caps,const GameProfile *p,int refresh_120,RuntimeLaunchSpec *s,GameLaunchReport *r)
 {
     static const unsigned short overlay_keys[RUNTIME_OVERLAY_TEXTS]={I18N_OVERLAY_TITLE,I18N_OVERLAY_EXIT,I18N_OVERLAY_STATISTICS,I18N_OVERLAY_CONTROLLER,
         I18N_OVERLAY_MOUSE,I18N_OVERLAY_KEYBOARD,I18N_OVERLAY_CLOSE,I18N_OVERLAY_ON,I18N_OVERLAY_OFF,I18N_OVERLAY_FPS,I18N_OVERLAY_FRAME_TIME,
@@ -629,7 +629,8 @@ static void runtime19_spec(uint32_t appid,uint32_t caps,const GameProfile *p,Run
     static const unsigned short guard_keys[RUNTIME_GUARD_TEXTS]={I18N_GUARD_WARN,I18N_GUARD_CLOSE,I18N_GUARD_STALL};
     s->players=p->players>1&&p->players<=RUNTIME_PLAYERS_MAX?p->players:0;
     s->speakers=p->audio==GAME_AUDIO_51?6:p->audio==GAME_AUDIO_71?8:0;
-    s->refresh=p->refresh==GAME_REFRESH_120?120:0;
+    /* 1.4.4: Domyślne follows Ustawienia; off or a runtime without refresh_120: no line (60 Hz) - and so no 40 fps either */
+    s->refresh=(caps&RUNTIME_CAP_REFRESH_120)&&game_refresh_effective_120(p->refresh,refresh_120)?120:0;
     /* M2: the guard is on in every game of a runtime that has it (its defaults: MihawkOS marks, 180 s without a frame); the
      * profile turns the memory marks off or changes the frame time; the state file tells the app why the title closed it. */
     if(caps&RUNTIME_CAP_MEMORY_GUARD) {
@@ -1321,7 +1322,7 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
         if(caps&RUNTIME_CAP_INPUT_SWITCH) r->tuning|=4;
     }
     diag_emit(DIAG_PROFILE_STAGE,PROFILE_STAGE_PAD,(int)(game_profile_pad_signals(p)|(hid?PAD_DIAG_DUALSENSE:0)|PAD_DIAG_MARK));
-    runtime19_spec(appid,caps,p,s,r);
+    runtime19_spec(appid,caps,p,o->refresh_120,s,r);
     /* Runtime .37 (hud): "Limit klatek" - the profile's, or Ustawienia's for GLOBAL. 40 only with 120 Hz output (every third vblank
      * at 119.88 Hz); a runtime without hud has no key for it (an older parser refuses the profile): none, and the report says so. */
     {

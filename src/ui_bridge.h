@@ -80,9 +80,16 @@
 /* Runtime .37 (docs/PERF_OVERLAY.md): Ustawienia's frame limit and performance overlay, a file of the same size beside ui-prefs.bin */
 #define UI_PREFS_PERF_FILE "ui-perf.bin"
 #define UI_PREFS_PERF_MAGIC "PS5UIPF1"
-/* ops.perf's value: UI_FPS_LIMIT_* | UI_HUD_* << 4 | hud_small << 8 | switch_keys (GAME_SWITCH_PRESET_*) << 9 */
+/* 1.4.4 (docs/GAME_PROFILES.md "Wyjście 120 Hz"): Ustawienia's "Wyjście 120 Hz", a third file of that size (1.4.3 never opens it) */
+#define UI_PREFS_HZ_FILE "ui-hz.bin"
+#define UI_PREFS_HZ_MAGIC "PS5UIHZ1"
+/* ops.perf's value: UI_FPS_LIMIT_* | UI_HUD_* << 4 | hud_small << 8 | switch_keys (GAME_SWITCH_PRESET_*) << 9 | refresh_120 << 11 (1.4.4) */
 #define UI_PERF_PACK(fps_limit, corner, small) ((unsigned)(fps_limit) | (unsigned)(corner) << 4 | (unsigned)(small) << 8)
 #define UI_PERF_PACK_KEYS(fps_limit, corner, small, keys) (UI_PERF_PACK(fps_limit, corner, small) | (unsigned)(keys) << 9)
+#define UI_PERF_PACK_ALL(fps_limit, corner, small, keys, hz) (UI_PERF_PACK_KEYS(fps_limit, corner, small, keys) | (unsigned)((hz) ? 1u : 0u) << 11)
+/* Ustawienia's UiPrefs packed for ops.perf (out-of-range values as their defaults) */
+#define UI_PERF_PACK_PREFS(p) UI_PERF_PACK_ALL((p)->fps_limit < UI_FPS_LIMIT_PREF_COUNT ? (p)->fps_limit : 0, (p)->hud_corner < UI_HUD_PREF_COUNT ? (p)->hud_corner : 0, \
+                                               (p)->hud_small ? 1 : 0, (p)->switch_keys < UI_SWITCH_KEYS_COUNT ? (p)->switch_keys : 0, (p)->refresh_120)
 #define UI_LAUNCH_CLOSE_WAIT_MS 20000u   /* RUNTIME_LAUNCH_CLOSE_WAIT_MS: still running after this = did not start */
 #define UI_CLOUD_START_WAIT_MS 10000u    /* Cloud sync busy (another sync) for longer: the Cloud step fails */
 #define UI_AFTER_CLOUD_RETRY_MS 2000u    /* after a session: retry starting the upload (sign-in pending) */
@@ -462,6 +469,9 @@ int ui_prefs_decode(const unsigned char *data, size_t size, UiPrefs *prefs);
 /* ui-perf.bin (runtime .37): fps_limit, hud_corner, hud_small only; decode sets only those (0, or -1 with errno and prefs unchanged). */
 int ui_prefs_perf_encode(const UiPrefs *prefs, unsigned char out[UI_PREFS_FILE_SIZE]);
 int ui_prefs_perf_decode(const unsigned char *data, size_t size, UiPrefs *prefs);
+/* ui-hz.bin: sets only refresh_120; -1 EINVAL corrupt / ENOTSUP newer (the caller keeps off). */
+int ui_prefs_hz_encode(const UiPrefs *prefs, unsigned char out[UI_PREFS_FILE_SIZE]);
+int ui_prefs_hz_decode(const unsigned char *data, size_t size, UiPrefs *prefs);
 
 /* Console operations (ui_bridge_net.c, interactive builds). images and
  * downloads may be NULL (covers unavailable / install actions disabled).

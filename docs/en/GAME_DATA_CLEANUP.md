@@ -38,7 +38,7 @@ GOG) and a cleanup in Settings that frees space left behind by games already uni
 | --- | --- | --- |
 | Wine prefix (saves, settings, registry) | `/data/prospero-win/prefixes/<stem>` | whole directory, recursively |
 | prospero-win profile | `/data/prospero-win/profiles/<stem>.profile` + its `profiles.lst` line | the line is removed by `list_drop` |
-| Our game profile | `<private root>/profiles/<stem>.bin` (+ `.bin.tmp`) | controls, “Game profile”, last session |
+| Our game profile | `<private root>/profiles/<stem>.bin` (+ `.bin.tmp`, beside it `<stem>.x.bin`, `<stem>.y.bin` and their `.tmp`) | controls, “Game profile”, last session |
 | Cloud state | `<private root>/cloud/<appid>` (Steam), `cloud/<stem>` (Epic, GOG) | baseline, save backups; **must** disappear together with the saves — otherwise the next sync would treat the missing files as a deletion and delete them in the cloud |
 | Pending save upload | the game's entry in `cloud-pending.bin` | only with the platform's “Delete all” |
 

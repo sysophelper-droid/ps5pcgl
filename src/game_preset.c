@@ -44,7 +44,9 @@ static void copy_rest(GameProfile *d,const GameProfile *s){
  d->trigger_rumble=s->trigger_rumble;d->trigger_resistance=s->trigger_resistance;d->light_bar=s->light_bar;d->input_switch=s->input_switch;
  d->switch_preset=s->switch_preset;d->language=s->language;
  /* runtime .19 settings (record version 12): not tied to one game, so a preset carries them */
- d->players=s->players;d->audio=s->audio;d->refresh=s->refresh;d->overlay=s->overlay;d->guard=s->guard;d->no_frame=s->no_frame;
+ d->players=s->players;d->audio=s->audio;d->overlay=s->overlay;d->guard=s->guard;d->no_frame=s->no_frame;
+ /* 1.4.4 "Wyjście 120 Hz": a preset carries 120 (the record's 1); its 0 is Domyślne or the game's own Wyłączone (sidecar), which stays */
+ d->refresh=s->refresh==GAME_REFRESH_120?GAME_REFRESH_120:d->refresh==GAME_REFRESH_OFF?GAME_REFRESH_OFF:GAME_REFRESH_DEFAULT;
  d->children=s->children;d->dxvk=s->dxvk;d->d3dx=s->d3dx;   /* runtime .23 (record versions 13, 14), 1.2.8 (15) */
  /* runtime .37 fps_limit is not in a record (game_profile.h: the sidecar beside a game's own): a preset leaves it alone */
 }
@@ -80,7 +82,7 @@ int game_preset_same(const GameProfile *s,const GameProfile *p){
  return s->ddraw==p->ddraw&&runtime_same(&s->runtime,&p->runtime)&&s->cloud_off==p->cloud_off&&s->steam_mode==p->steam_mode&&s->wine_debug==p->wine_debug&&
   !strncmp(s->wine_channels,p->wine_channels,sizeof(s->wine_channels))&&s->trigger_rumble==p->trigger_rumble&&s->trigger_resistance==p->trigger_resistance&&
   s->light_bar==p->light_bar&&s->input_switch==p->input_switch&&s->switch_preset==p->switch_preset&&s->language==p->language&&
-  s->players==p->players&&s->audio==p->audio&&s->refresh==p->refresh&&s->overlay==p->overlay&&s->guard==p->guard&&s->no_frame==p->no_frame&&
+  s->players==p->players&&s->audio==p->audio&&(s->refresh==GAME_REFRESH_120)==(p->refresh==GAME_REFRESH_120)&&s->overlay==p->overlay&&s->guard==p->guard&&s->no_frame==p->no_frame&&
   s->children==p->children&&s->dxvk==p->dxvk&&s->d3dx==p->d3dx;
 }
 static int utf8_ok(const char *s,size_t n){
@@ -439,7 +441,8 @@ static int write_game(const GamePresetEnv *env,uint32_t game,const GameProfile *
  if(rc>=0){
   game_preset_apply(p,settings);
   if(game_file&&game_file->game==game)game_preset_apply_game(p,&game_file->settings);
-  if(own&&own->appid==game){p->cloud_on=own->cloud_on&&!p->cloud_off;p->fps_limit=own->fps_limit;}
+  if(own&&own->appid==game){p->cloud_on=own->cloud_on&&!p->cloud_off;p->fps_limit=own->fps_limit;
+   if(p->refresh!=GAME_REFRESH_120)p->refresh=own->refresh==GAME_REFRESH_OFF?GAME_REFRESH_OFF:GAME_REFRESH_DEFAULT;}   /* 1.4.4: sidecar too */
   rc=env->profile_save(env->context,p);error=errno;
  }
  memset(p,0,sizeof(*p));memory_free(p);

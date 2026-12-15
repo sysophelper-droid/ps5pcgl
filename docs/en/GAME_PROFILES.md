@@ -289,6 +289,7 @@ Returns `0` (chosen), `1` (nothing to launch), `-1` (`EINVAL`, e.g. `prefer_arch
 | Helper processes | `children` (record v13): 0/1 — `PW_CHILDREN=1` with the capability `child_processes` (2g) |
 | DXVK | `dxvk` (record v14): 0 the default 2.6.2, 3 DXVK 3.1.1 in the prefix with the capability `dxvk3` (2g) |
 | Cloud (Steam Cloud, Epic, GOG Cloud) | `cloud_off` (record v4) and `cloud_on` (the `<stem>.x.bin` sidecar, flag 8 of byte 29; 1.4.3): “Cloud sync” = Default (both 0: the value of Settings → Game defaults → “Cloud saves”, on by default) / On (`cloud_on` 1) / Off (`cloud_off` 1). Off: launch without downloading saves before start and without uploading after the session ([STEAM_CLOUD.md](STEAM_CLOUD.md)). App 1.4.2 reads a game with `cloud_on` as on (its record has `cloud_off` 0) and skips the sidecar. The manual sync from the game details always works. |
+| 120 Hz output | `refresh` (record v12, only 0/1 on disk) and the `<stem>.y.bin` file (1.4.4): “120 Hz output” in Runtime options = Default (`refresh` 0: the value of Settings → Game defaults → “120 Hz output”, off by default) / On (`refresh` 1, the record's byte as before) / Off (`GAME_REFRESH_OFF` 2 in memory only: record 0 + `<stem>.y.bin`). Details below (“120 Hz output”). |
 | Steam emulation | `steam_mode` (record v5): 0 = “Automatic” (Steam client when the game checks the `steam_api.dll` signature — `PE_IMPORT_SIGNATURE_CHECK` + `steam_api` import), 1 = “steam_api library” (replaced by gbe), 2 = “Steam client (steamclient)” ([STEAMWORKS_LAYER.md](STEAMWORKS_LAYER.md) “steamclient mode”) |
 | Game language | `language` (record v8): index into the “Game language” list from Settings (`steamworks_language_choice`), 0 = “Default” (the global setting); the language actually used is chosen by the fallback (see “Game language” below) |
 | Status | `compat` (Unknown/Works/Issues/Unsupported) + `reason` + `compat_note` (Polish), `drm` |
@@ -539,6 +540,52 @@ Reason: DiRT Rally crashed after the logo with `language=polish` (the game has n
   state of this game recomputed — another language may add a depot). `game_launch_language_choice` = the
   `DownloadConfig.game_language` hook.
 
+### 120 Hz output (default for games and the game's choice, 1.4.4)
+
+Up to 1.4.3 “120 Hz output” was per game only (Yes/No: `refresh` 1/0). From 1.4.4 Settings → **Game defaults** has a
+**“120 Hz output”** row (Off — the default / On; `UiPrefs.refresh_120`), and the game's row has three values:
+
+| Value in Runtime options | `GameProfile.refresh` | Stored | Effect |
+|---|---|---|---|
+| Default (On/Off) | `GAME_REFRESH_DEFAULT` 0 | record 0 | the value of Settings (the brackets show which one applies) |
+| On | `GAME_REFRESH_120` 1 | record 1 (v12, as before) | 120 Hz |
+| Off | `GAME_REFRESH_OFF` 2 (in memory only) | record 0 + `<stem>.y.bin` | 60 Hz, also with the global On |
+
+**A rollback to 1.4.3 loses nothing 1.4.3 knows.** The new data lives only in files 1.4.3 and older never open; the formats 1.4.3
+reads are byte for byte those of 1.4.3:
+
+- The global “120 Hz output”: a separate file **`ui-hz.bin`** (24 B: `"PS5UIHZ1"`, u32 version 1, u8 `refresh_120` @12, zeros up to
+  @19, CRC-32 @20) beside `ui-perf.bin`; `ui-perf.bin` stays version 1/2. Absent, corrupt or newer `ui-hz.bin` = Off.
+  Each settings file is written on its own: a failure of `ui-prefs.bin`/`ui-perf.bin` does not skip `ui-hz.bin` (nor the other way
+  round), and a file whose write failed stays pending and goes out with the next settings save.
+- A game's Off: the file **`<stem>.y.bin`** (56 B: `"PS5GPRY\0"`, u32 version 1, size, appid, CRC, the record's CRC @24, u8 2 @28,
+  the record file's identity @32 — bound like the `<stem>.x.bin` sidecar, which stays version 4). It counts only beside that very
+  record file with `refresh` 0; foreign, unbound (an older app saved the record, even byte for byte) or beside `refresh` 1 =
+  Default. The record holds only 0/1 on disk (the encoder writes Off as 0, the decoder refuses 2). Save order: the record, right
+  after it `<stem>.y.bin` bound to the new record file (or its removal), then the sidecar. A crash or a failed write in that one
+  window between the record and `<stem>.y.bin` leaves the game on Default (known, accepted on purpose — the next save of Off
+  writes the file again); a failed `<stem>.y.bin` write does not block the sidecar (limit, cloud), the save reports the error.
+  A failed removal of `<stem>.y.bin` does not abort the save (`profile.stage` 9; the leftover is bound to the replaced record
+  file, so unused). "Clear data of uninstalled games" also removes `<stem>.x.bin`, `<stem>.y.bin` and their `.tmp` copies.
+
+After “Restore” 1.4.3 reads the whole profile (a local game's `.bat` target, the frame limit, “Cloud sync: On”, 120 Hz On) and every
+setting of Settings; a game on Off runs at 60 Hz (the same output), and with the global On the games on Default run at 60 Hz as in
+1.4.3. When 1.4.3 saves the profile, 1.4.4 reads back everything it saved; only Off, which 1.4.3 does not know, then returns to
+Default (the settings of the app that saved last — as with the sidecar).
+Migration: profiles from before 1.4.4 without 120 Hz have `refresh` 0, i.e. Default; with the global Off (the default) — 60 Hz as
+before. A profile with 120 Hz stays On. Presets (a record without the files beside it) carry only On; a game's Off stays under a
+preset without 120 Hz (like the cloud's “On”), a preset with 120 Hz replaces it.
+
+Launch (`game_launch.c`, `runtime19_spec`): the value of Settings arrives through `ops.perf` (bit 11 of `UI_PERF_PACK_ALL`), also
+for a game started from its tile before the UI. `[display] refresh = 120` only when the runtime declares `refresh_120` **and** the
+effective value (`game_refresh_effective_120`) is On; otherwise no line — the runtime contract is unchanged. The 40 fps “Frame
+limit” only with that output: the game's row skips 40 without `refresh_120` or with the effective Off (`app_shell_profile_120`), the
+note “40 fps needs 120 Hz output” uses the same, and a launch without it drops the limit (`fps_limit_dropped`) — also Settings' 40
+for a game on Default. Tests: `tests.test_game_profile` (`<stem>.y.bin`, the v1.4.3 tag reader: full read and round trip),
+`tests.test_game_preset`, `tests.test_game_launch` (`test_120hz_default_follows_the_global_setting_and_the_game_choice`),
+`tests.test_ui_bridge` (`ui-hz.bin`; `ui-perf.bin` unchanged), `tests.test_app_shell`, `tests.test_ui_screens` (`settings-games-hz`,
+`runtime-hz-default`).
+
 ### Binary record v1–v11 (`<profiles directory>/steam-<appid>.bin`)
 
 Little endian. Header: `"PS5GPRF\0"` @0, u32 version (1, 2 or 3) @8, u32 total size @12, u32 app id @16,
@@ -625,6 +672,7 @@ v1 and v2 records load unchanged (`ddraw = GAME` in v1, default runtime options)
 | 7 | detection applied | `compat × 16 + reason` (≤ 54) |
 | 7 | (from `game_launch`, every start) pad signals | ≥ 128: mask [GAME_PAD.md](GAME_PAD.md) §4 + 64 (`dualsense` mode) + 128 |
 | 8 | removed | 0 |
+| 9 | (1.4.4) `<stem>.y.bin` could not be removed — the profile save succeeded, the file is unused | `errno` |
 | 21–31 | a "My presets" command (20 + `GAME_PRESET_CMD_*`, [GAME_PRESETS.md](GAME_PRESETS.md) §7) | `errno` or 0 |
 | 33 | a preset update wrote games | number of games |
 | 34 | a game unlinked from its preset after its own change | 0 |

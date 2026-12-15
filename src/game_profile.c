@@ -283,7 +283,7 @@ static int detected_ok(uint32_t appid,const GameProfileDetected *d){
 int game_profile_validate(const GameProfile *p){
  if(!p||!p->appid||(p->overrides&~GAME_OVERRIDE_ALL)||(p->arch!=0&&p->arch!=32&&p->arch!=64)||p->graphics>GAME_GRAPHICS_2D||p->children>GAME_CHILDREN_ON||
     (p->dxvk!=GAME_DXVK_DEFAULT&&p->dxvk!=GAME_DXVK_3)||p->d3dx>GAME_D3DX_OFF||p->fps_limit>=GAME_FPS_LIMIT_COUNT||
-    p->input_mode>GAME_INPUT_PLAYSTATION||p->players>GAME_PLAYERS_MAX||p->audio>GAME_AUDIO_71||p->refresh>GAME_REFRESH_120||
+    p->input_mode>GAME_INPUT_PLAYSTATION||p->players>GAME_PLAYERS_MAX||p->audio>GAME_AUDIO_71||p->refresh>GAME_REFRESH_OFF||
     p->overlay>GAME_OVERLAY_OFF||p->guard>GAME_GUARD_OFF||p->no_frame>GAME_NO_FRAME_OFF||p->preset>GAME_PRESET_ARROWS||p->mouse_stick>GAME_MOUSE_RIGHT_STICK||p->deadzone>GAME_DEADZONE_MAX||
     p->trigger_deadzone>GAME_DEADZONE_MAX||p->rumble>100||
     p->favorite>1||p->ddraw>GAME_DDRAW_WINE||p->cloud_off>1||p->cloud_on>1||(p->cloud_on&&p->cloud_off)||p->steam_mode>GAME_STEAM_CLIENT||p->wine_debug>GAME_WINE_DEBUG_VERBOSE||p->language>=GAME_LANGUAGE_CHOICES||
@@ -442,7 +442,7 @@ int game_profile_encode(const GameProfile *p,unsigned char *out,size_t capacity,
  /* Lowest version that holds the profile: older builds keep reading records without a DirectDraw choice. switch_preset
   * needs v9 since the in-game switch is always on (2026-10-30). */
  int v9=p->trigger_rumble||p->trigger_resistance||p->light_bar||p->input_switch||p->switch_preset||p->runtime.show_fps==GAME_FPS_EXTENDED;
- int v12=p->players>1||p->audio||p->refresh||p->overlay||p->guard||p->no_frame||p->input_mode==GAME_INPUT_PLAYSTATION;
+ int v12=p->players>1||p->audio||p->refresh==GAME_REFRESH_120||p->overlay||p->guard||p->no_frame||p->input_mode==GAME_INPUT_PLAYSTATION;
  int v13=p->graphics>GAME_GRAPHICS_D3D12||p->children;
  uint32_t version=p->d3dx?15u:p->dxvk?14u:v13?13u:v12?12u:game_profile_mouse_wheel_bindings(p)?11u:p->wine_channels[0]?10u:v9?9u:p->language?8u:p->deadzone||p->trigger_deadzone||p->rumble!=GAME_RUMBLE_DEFAULT?7u:p->wine_debug?6u:p->steam_mode?5u:p->cloud_off?4u:!game_profile_runtime_default(&p->runtime)?3u:p->ddraw?2u:1u;
  put(&w,MAGIC,8);put32(&w,version);put32(&w,0);put32(&w,p->appid);put32(&w,0);
@@ -473,7 +473,8 @@ int game_profile_encode(const GameProfile *p,unsigned char *out,size_t capacity,
  if(version>=8)put8(&w,p->language);
  if(version>=9){unsigned char ds[5]={p->trigger_rumble,p->trigger_resistance,p->light_bar,p->input_switch,p->switch_preset};put(&w,ds,sizeof(ds));}
  if(version>=10)putstr(&w,p->wine_channels,sizeof(p->wine_channels));
- if(version>=12){unsigned char x12[6]={p->players,p->audio,p->refresh,p->overlay,p->guard,p->no_frame};put(&w,x12,sizeof(x12));}
+ if(version>=12){unsigned char x12[6]={p->players,p->audio,p->refresh==GAME_REFRESH_120?GAME_REFRESH_120:GAME_REFRESH_DEFAULT,p->overlay,p->guard,p->no_frame};   /* OFF: the sidecar */
+  put(&w,x12,sizeof(x12));}
  if(version>=13)put8(&w,p->children);
  if(version>=14)put8(&w,p->dxvk);
  if(version>=15)put8(&w,p->d3dx);
@@ -524,7 +525,8 @@ int game_profile_decode(const unsigned char *data,size_t size,GameProfile *p){
  else if(q.runtime.show_fps>GAME_FPS_ON)r.bad=1;   /* the extended overlay exists from v9 */
  if(version>=10){getstr(&r,q.wine_channels,sizeof(q.wine_channels));if(version==10&&!q.wine_channels[0])r.bad=1;}   /* v10: written only when set */
  if(version<11&&game_profile_mouse_wheel_bindings(&q))r.bad=1;   /* the runtime .6 mouse bindings exist from v11 */
- if(version>=12){unsigned char x12[6]={0};get(&r,x12,sizeof(x12));q.players=x12[0];q.audio=x12[1];q.refresh=x12[2];q.overlay=x12[3];q.guard=x12[4];q.no_frame=x12[5];}
+ if(version>=12){unsigned char x12[6]={0};get(&r,x12,sizeof(x12));q.players=x12[0];q.audio=x12[1];q.refresh=x12[2];q.overlay=x12[3];q.guard=x12[4];q.no_frame=x12[5];
+  if(q.refresh>GAME_REFRESH_120)r.bad=1;}   /* 1.4.4: the wire value stays 0/1 (OFF = 2 lives in memory and in "<stem>.y.bin" only) */
  else if(q.input_mode==GAME_INPUT_PLAYSTATION)r.bad=1;           /* the PlayStation mode exists from v12 */
  if(version>=13){unsigned char c=0;get(&r,&c,1);q.children=c;}
  else if(q.graphics>GAME_GRAPHICS_D3D12)r.bad=1;                 /* WineD3D on Vulkan and 2D only exist from v13 */
@@ -613,6 +615,28 @@ static int sidecar_apply(const unsigned char *d,size_t size,uint32_t record_crc_
  if(at!=size||(q.fps_limit==GAME_FPS_LIMIT_GLOBAL&&!f)||sidecar_flags(&q)!=f||game_profile_validate(&q))return 0;
  *p=q;return 1;
 }
+/* "<stem>.y.bin" (1.4.4, docs/GAME_PROFILES.md "Wyjście 120 Hz"): the game's own "Wyjście 120 Hz: Wyłączone" (GAME_REFRESH_OFF), which
+ * neither the record (0/1 on the wire, older apps refuse more) nor the version 4 sidecar (1.4.3 refuses unknown flags) can hold
+ * without an older app losing data; 1.4.3 and older never open this file, so a rollback keeps every setting they know and plays
+ * the game at 60 Hz. 56 B, little endian: "PS5GPRY\0" @0, u32 version 1 @8, u32 size 56 @12, u32 appid @16, u32 CRC-32 of bytes
+ * 0..19 and 24..55 @20, u32 the CRC of the record it goes with @24, u8 GAME_REFRESH_OFF @28, zero @29..31, the identity of that
+ * record's file @32..55 (as the sidecar). Counts only beside that very record file holding refresh 0; anything else (absent,
+ * foreign, another record - an older app saved since, even byte for byte) reads as Domyślne. Written right after the record
+ * (bound to the record file just published, before the sidecar), removed otherwise (a failed removal does not fail the save); a crash in the moment between the record's publication
+ * and this file's, or a failed write of it, leaves the game on Domyślne (documented; the next save of Wyłączone writes it again). */
+enum{REFRESH_FILE_SIZE=56,STAGE_REFRESH_KEPT=9};   /* profile.stage 9: a stale "<stem>.y.bin" could not be removed (it stays unused) */
+static const unsigned char REFRESH_MAGIC[8]={'P','S','5','G','P','R','Y',0};
+static int refresh_name(uint32_t appid,char out[32]){char stem[GAME_ID_STEM_MAX];if(game_id_stem(appid,stem,sizeof(stem))<0){errno=EINVAL;return -1;}snprintf(out,32,"%s.y.bin",stem);return 0;}
+static void refresh_encode(uint32_t appid,uint32_t record_crc_value,const PrivateStoreIdentity *id,unsigned char out[REFRESH_FILE_SIZE]){
+ memset(out,0,REFRESH_FILE_SIZE);memcpy(out,REFRESH_MAGIC,8);store32(out+8,1);store32(out+12,REFRESH_FILE_SIZE);store32(out+16,appid);
+ store32(out+24,record_crc_value);out[28]=GAME_REFRESH_OFF;sidecar_bind(id,out+32);store32(out+20,record_crc(out,REFRESH_FILE_SIZE));
+}
+static int refresh_apply(const unsigned char *d,size_t size,uint32_t record_crc_value,const PrivateStoreIdentity *id,GameProfile *p){
+ unsigned char bound[24];sidecar_bind(id,bound);
+ if(size!=REFRESH_FILE_SIZE||memcmp(d,REFRESH_MAGIC,8)||le32(d+8)!=1||le32(d+12)!=size||le32(d+16)!=p->appid||le32(d+20)!=record_crc(d,size)||
+    le32(d+24)!=record_crc_value||d[28]!=GAME_REFRESH_OFF||d[29]||d[30]||d[31]||memcmp(d+32,bound,sizeof(bound))||p->refresh!=GAME_REFRESH_DEFAULT)return 0;
+ p->refresh=GAME_REFRESH_OFF;return 1;
+}
 int game_profile_store_open(PrivateStore *s,const char *dir){
  if(!s||!dir||dir[0]!='/'){errno=EINVAL;return -1;}
  if(mkdir(dir,0700)&&errno!=EEXIST)return -1;
@@ -631,6 +655,8 @@ int game_profile_load(PrivateStore *s,uint32_t appid,GameProfile *p){
  char extra[32];unsigned char side[SIDECAR_MAX];size_t side_size=0;PrivateStoreIdentity id;
  if(!sidecar_name(appid,extra)&&!private_store_read(s,extra,side,sizeof(side),&side_size)&&!private_store_identity(s,name,&id))
   (void)sidecar_apply(side,side_size,le32(data+20),&id,&q);
+ if(!refresh_name(appid,extra)&&!private_store_read(s,extra,side,sizeof(side),&side_size)&&!private_store_identity(s,name,&id))
+  (void)refresh_apply(side,side_size,le32(data+20),&id,&q);   /* 1.4.4: "Wyjście 120 Hz: Wyłączone" */
  *p=q;diag_emit(DIAG_PROFILE_STAGE,STAGE_LOADED,0);return 0;
 }
 int game_profile_save(PrivateStore *s,const GameProfile *p){
@@ -643,6 +669,13 @@ int game_profile_save(PrivateStore *s,const GameProfile *p){
  /* An oversized record is not ours to replace (newer format or foreign); removal is explicit. */
  if(rc<0){int error=errno==EINVAL?EFBIG:errno;diag_emit(DIAG_PROFILE_STAGE,error==EFBIG?STAGE_NEWER:STAGE_SAVE_FAILED,error);errno=error;return -1;}
  if(private_store_write(s,name,data,size)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
+ /* 1.4.4: the game's "Wyjście 120 Hz: Wyłączone" right after the record (before the sidecar: the shortest window), bound to the record file just written */
+ char hz[32];unsigned char yfile[REFRESH_FILE_SIZE];int hz_error=0;   /* a failed write of it: the sidecar still follows, then the error */
+ if(refresh_name(p->appid,hz)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
+ if(p->refresh==GAME_REFRESH_OFF){PrivateStoreIdentity id;
+  if(private_store_identity(s,name,&id))hz_error=errno?errno:EIO;
+  else{refresh_encode(p->appid,le32(data+20),&id,yfile);if(private_store_write(s,hz,yfile,REFRESH_FILE_SIZE))hz_error=errno?errno:EIO;}}
+ else if(private_store_remove(s,hz))diag_emit(DIAG_PROFILE_STAGE,STAGE_REFRESH_KEPT,errno);   /* bound to the replaced record file: unused; the save stands */
  /* the sidecar after the record it names (a failure between: the record alone, its sidecar unused - the defaults) */
  char extra[32];unsigned char side[SIDECAR_MAX];
  if(sidecar_name(p->appid,extra)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
@@ -652,10 +685,11 @@ int game_profile_save(PrivateStore *s,const GameProfile *p){
   size_t side_size=sidecar_encode(p,le32(data+20),&id,side);
   if(private_store_write(s,extra,side,side_size)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}}
  else if(private_store_remove(s,extra)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
+ if(hz_error){diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,hz_error);errno=hz_error;return -1;}
  diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVED,0);return 0;
 }
 int game_profile_remove(PrivateStore *s,uint32_t appid){
- char name[32],extra[32];if(!s||record_name(appid,name)||sidecar_name(appid,extra))return -1;
- if(private_store_remove(s,name)||private_store_remove(s,extra))return -1;
+ char name[32],extra[32],hz[32];if(!s||record_name(appid,name)||sidecar_name(appid,extra)||refresh_name(appid,hz))return -1;
+ if(private_store_remove(s,name)||private_store_remove(s,extra)||private_store_remove(s,hz))return -1;
  diag_emit(DIAG_PROFILE_STAGE,STAGE_REMOVED,0);return 0;
 }

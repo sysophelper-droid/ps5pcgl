@@ -284,6 +284,7 @@ Zwraca `0` (wybrano), `1` (nic do uruchomienia), `-1` (`EINVAL`, np. `prefer_arc
 | Procesy pomocnicze | `children` (rekord v13): 0/1 — `PW_CHILDREN=1` przy możliwości `child_processes` (2g) |
 | DXVK | `dxvk` (rekord v14): 0 domyślny 2.6.2, 3 DXVK 3.1.1 w prefiksie przy możliwości `dxvk3` (2g) |
 | Chmura (Steam Cloud, Epic, GOG Cloud) | `cloud_off` (rekord v4) i `cloud_on` (plik obok `<stem>.x.bin`, flaga 8 bajtu 29; 1.4.3): „Synchronizacja z chmurą” = Domyślnie (oba 0: wartość z Ustawienia → Domyślne ustawienia gier → „Zapisy w chmurze”, domyślnie włączone) / Włączona (`cloud_on` 1) / Wyłączona (`cloud_off` 1). Wyłączona: bez pobrania zapisów przed startem i bez wysyłania po sesji ([STEAM_CLOUD.md](STEAM_CLOUD.md)). Aplikacja 1.4.2 czyta grę z `cloud_on` jako włączoną (rekord ma `cloud_off` 0), a plik obok pomija. Ręczna synchronizacja ze szczegółów gry działa zawsze. |
+| Wyjście 120 Hz | `refresh` (rekord v12, na dysku tylko 0/1) i plik `<stem>.y.bin` (1.4.4): „Wyjście 120 Hz” w Opcjach runtime = Domyślne (`refresh` 0: wartość z Ustawienia → Domyślne ustawienia gier → „Wyjście 120 Hz”, domyślnie wyłączone) / Włączone (`refresh` 1, bajt rekordu jak dotąd) / Wyłączone (`GAME_REFRESH_OFF` 2 tylko w pamięci: rekord 0 + `<stem>.y.bin`). Opis niżej („Wyjście 120 Hz”). |
 | Emulacja Steam | `steam_mode` (rekord v5): 0 = „Automatycznie” (klient Steam, gdy gra sprawdza podpis `steam_api.dll` — `PE_IMPORT_SIGNATURE_CHECK` + import `steam_api`), 1 = „Biblioteka steam_api” (podmiana na gbe), 2 = „Klient Steam (steamclient)” ([STEAMWORKS_LAYER.md](STEAMWORKS_LAYER.md) „Tryb steamclient”) |
 | Język gry | `language` (rekord v8): indeks listy „Język gier” z Ustawień (`steamworks_language_choice`), 0 = „Domyślny” (ustawienie globalne); język faktycznie użyty wybiera zapas (niżej „Język gry”) |
 | Status | `compat` (Nieznany/Działa/Problemy/Niewspierane) + `reason` + `compat_note` (PL), `drm` |
@@ -534,6 +535,52 @@ Powód: DiRT Rally padał po logo z `language=polish` (gra nie ma plików `pol`)
   aktualizacji tej gry liczone od nowa — inny język może dodać depot). `game_launch_language_choice` = hak
   `DownloadConfig.game_language`.
 
+### Wyjście 120 Hz (domyślne dla gier i wybór gry, 1.4.4)
+
+Do 1.4.3 „Wyjście 120 Hz” było tylko per gra (Tak/Nie: `refresh` 1/0). Od 1.4.4 Ustawienia → **Domyślne ustawienia gier** mają
+wiersz **„Wyjście 120 Hz”** (Wyłączone — domyślnie / Włączone; `UiPrefs.refresh_120`), a wiersz gry ma trzy wartości:
+
+| Wartość w Opcjach runtime | `GameProfile.refresh` | Zapis | Działanie |
+|---|---|---|---|
+| Domyślne (Włączone/Wyłączone) | `GAME_REFRESH_DEFAULT` 0 | rekord 0 | wartość z Ustawień (w nawiasie widać, jaka obowiązuje) |
+| Włączone | `GAME_REFRESH_120` 1 | rekord 1 (v12, jak dotąd) | 120 Hz |
+| Wyłączone | `GAME_REFRESH_OFF` 2 (tylko w pamięci) | rekord 0 + `<stem>.y.bin` | 60 Hz, także przy globalnym Włączone |
+
+**Wycofanie do 1.4.3 nie traci niczego, co 1.4.3 zna.** Nowe dane leżą tylko w plikach, których 1.4.3 i starsze nie otwierają;
+formaty, które 1.4.3 czyta, są bajt w bajt takie jak w 1.4.3:
+
+- Globalne „Wyjście 120 Hz”: osobny plik **`ui-hz.bin`** (24 B: `"PS5UIHZ1"`, u32 wersja 1, u8 `refresh_120` @12, zera do @19,
+  CRC-32 @20) obok `ui-perf.bin`; `ui-perf.bin` zostaje w wersji 1/2. Brak, uszkodzony albo nowszy `ui-hz.bin` = Wyłączone.
+  Każdy plik ustawień zapisuje się niezależnie: błąd `ui-prefs.bin`/`ui-perf.bin` nie pomija `ui-hz.bin` (i odwrotnie), a plik,
+  którego zapis się nie udał, czeka i idzie z następnym zapisem ustawień.
+- Wyłączone gry: plik **`<stem>.y.bin`** (56 B: `"PS5GPRY\0"`, u32 wersja 1, rozmiar, appid, CRC, CRC rekordu @24, u8 2 @28,
+  tożsamość pliku rekordu @32 — powiązanie jak w pliku obok `<stem>.x.bin`, który zostaje w wersji 4). Liczy się tylko obok tego
+  samego pliku rekordu z `refresh` 0; obcy, niepowiązany (starsza aplikacja zapisała rekord, nawet bajt w bajt) albo obok
+  `refresh` 1 = Domyślne. Rekord ma na dysku tylko 0/1 (koder zapisuje Wyłączone jako 0, dekoder odrzuca 2). Kolejność zapisu:
+  rekord, zaraz potem `<stem>.y.bin` powiązany z nowym plikiem rekordu (albo jego usunięcie), potem plik obok. Awaria albo błąd
+  zapisu w tym jednym oknie między rekordem a `<stem>.y.bin` zostawia grę na Domyślne (znane, świadomie przyjęte — następny zapis
+  Wyłączone tworzy plik od nowa); nieudany zapis `<stem>.y.bin` nie blokuje pliku obok (limit, chmura), zapis zgłasza błąd.
+  Nieudane usunięcie `<stem>.y.bin` nie przerywa zapisu (`profile.stage` 9; pozostawiony plik jest powiązany z zastąpionym plikiem
+  rekordu, więc nieużywany). „Wyczyść dane odinstalowanych gier” usuwa też `<stem>.x.bin`, `<stem>.y.bin` i ich kopie `.tmp`.
+
+Po „Przywróć” 1.4.3 czyta cały profil (cel `.bat` gry lokalnej, limit klatek, „Synchronizacja z chmurą: Włączona”, 120 Hz
+Włączone) i wszystkie ustawienia Ustawień; gra z Wyłączone działa w 60 Hz (to samo wyjście), a przy globalnym Włączone gry na
+Domyślne działają w 60 Hz jak w 1.4.3. Gdy 1.4.3 zapisze profil, 1.4.4 czyta z powrotem wszystko, co zapisała; samo Wyłączone,
+którego 1.4.3 nie zna, wraca wtedy do Domyślne (ustawienia aplikacji, która zapisała ostatnia — jak w pliku obok).
+Migracja: profile sprzed 1.4.4 bez 120 Hz mają `refresh` 0, czyli Domyślne; przy globalnym Wyłączone (domyślnie) — 60 Hz jak dotąd.
+Profil z 120 Hz zostaje Włączone. Presety (rekord bez plików obok) przenoszą tylko Włączone; Wyłączone gry zostaje przy presecie
+bez 120 Hz (jak „Włączona” chmury), preset z 120 Hz je zastępuje.
+
+Uruchomienie (`game_launch.c`, `runtime19_spec`): wartość z Ustawień dociera przez `ops.perf` (bit 11 `UI_PERF_PACK_ALL`), także
+dla gry startowanej z kafelka przed UI. `[display] refresh = 120` tylko gdy runtime deklaruje `refresh_120` **i** wartość
+efektywna (`game_refresh_effective_120`) jest Włączone; inaczej żadnej linii — kontrakt runtime'u bez zmian. „Limit klatek”
+40 kl./s tylko z takim wyjściem: wiersz gry pomija 40 bez `refresh_120` albo przy efektywnym Wyłączone
+(`app_shell_profile_120`), uwaga „40 kl./s wymaga wyjścia 120 Hz” liczy to samo, a uruchomienie bez niego pomija limit
+(`fps_limit_dropped`) — także 40 z Ustawień dla gry na Domyślny. Testy: `tests.test_game_profile` (`<stem>.y.bin`, czytnik z tagu
+v1.4.3: pełny odczyt i powrót), `tests.test_game_preset`, `tests.test_game_launch`
+(`test_120hz_default_follows_the_global_setting_and_the_game_choice`), `tests.test_ui_bridge` (`ui-hz.bin`; `ui-perf.bin` bez
+zmian), `tests.test_app_shell`, `tests.test_ui_screens` (`settings-games-hz`, `runtime-hz-default`).
+
 ### Rekord binarny v1–v11 (`<katalog profili>/steam-<appid>.bin`)
 
 Little endian. Nagłówek: `"PS5GPRF\0"` @0, u32 wersja (1–11) @8, u32 rozmiar całkowity @12, u32 app id @16,
@@ -620,6 +667,7 @@ albo 4+ to błąd `EINVAL`); v1–v13 czytane jako 0. Aplikacja 1.1.x czyta reko
 | 7 | wykrycie zastosowane | `compat × 16 + reason` (≤ 54) |
 | 7 | (z `game_launch`, każdy start) sygnały pada | ≥ 128: maska [GAME_PAD.md](GAME_PAD.md) §4 + 64 (tryb `dualsense`) + 128 |
 | 8 | usunięto | 0 |
+| 9 | (1.4.4) nie udało się usunąć `<stem>.y.bin` — zapis profilu się udał, plik nieużywany | `errno` |
 | 21–31 | polecenie „Moje presety” (20 + `GAME_PRESET_CMD_*`, [GAME_PRESETS.md](GAME_PRESETS.md) §7) | `errno` albo 0 |
 | 33 | aktualizacja presetu zapisała gry | liczba gier |
 | 34 | gra odłączona od presetu po własnej zmianie | 0 |

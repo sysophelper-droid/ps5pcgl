@@ -23,7 +23,7 @@ class GameProfileTests(unittest.TestCase):
         common = ["/usr/bin/clang", "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
                   "-fno-sanitize-recover=undefined", "-I", str(ROOT / "src")]
         store = work / "private_store.o"
-        subprocess.run(common + ["-Drename=gp_test_rename", "-c", str(ROOT / "src/private_store.c"), "-o", str(store)], check=True)
+        subprocess.run(common + ["-Drename=gp_test_rename", "-Dunlink=gp_test_unlink", "-c", str(ROOT / "src/private_store.c"), "-o", str(store)], check=True)
         cls.harness = work / "game_profile_harness"
         subprocess.run(common + [str(ROOT / "tests/fixtures/game_profile/game_profile_harness.c"), str(ROOT / "src/game_profile.c"), str(ROOT / "src/i18n.c"), str(ROOT / "src/i18n_plural.c"),
                                  str(ROOT / "src/pe_image.c"), str(ROOT / "src/settings_platform.c"), str(store),
@@ -764,6 +764,181 @@ class GameProfileTests(unittest.TestCase):
         self.assertEqual((r["rc"], r["profile"]["cloud_on"]), (0, 0))
         self.assertEqual(self.run_harness("save", self.store, 30, 1)["rc"], 0)       # Domyślnie: no sidecar
         self.assertFalse(side.exists())
+
+    def test_refresh_off_lives_in_its_own_file_and_the_sidecar_stays_version_4(self):
+        """1.4.4: "Wyjście 120 Hz" is Domyślne (0, Ustawienia's default - every profile written before 1.4.4 that had no 120 Hz) /
+        Włączone (1, the record's byte as before) / Wyłączone (2). The record holds 0/1 only (2 there is corrupt) and the sidecar stays
+        version 4 byte for byte: Wyłączone is the record's 0 plus "<stem>.y.bin" (56 B, bound to the record file like the sidecar),
+        which 1.4.3 and older never open. Foreign, unbound or beside a record with refresh 1: Domyślne."""
+        self.assertEqual(self.run_harness("save", self.store, 34, 34)["rc"], 0)
+        record, side, hz = self.store / "steam-34.bin", self.store / "steam-34.x.bin", self.store / "steam-34.y.bin"
+        rec = record.read_bytes()
+        self.assertEqual(struct.unpack_from("<I", rec, 8)[0], 1)                      # the record alone: version 1, refresh 0
+        self.assertEqual(self.decode(rec)["profile"]["refresh"], 0)                   # an encoded record (presets): Domyślne
+        d = side.read_bytes()
+        self.assertEqual((len(d), struct.unpack_from("<I", d, 8)[0], d[28], d[29]), (56, 4, 2, 8))   # the 1.4.3 sidecar, unchanged
+        y = hz.read_bytes()
+        self.assertEqual((len(y), y[:8], struct.unpack_from("<III", y, 8), y[28], y[29:32]), (56, b"PS5GPRY\0", (1, 56, 34), 2, b"\0\0\0"))
+        self.assertEqual(struct.unpack_from("<I", y, 24)[0], struct.unpack_from("<I", rec, 20)[0])
+        self.assertEqual(y[32:], d[32:])                                            # the same record file identity
+        self.assertEqual(struct.unpack_from("<I", y, 20)[0], zlib.crc32(y[24:], zlib.crc32(y[:20])) & 0xFFFFFFFF)
+        p = self.run_harness("load", self.store, 34)["profile"]
+        self.assertEqual((p["refresh"], p["fps_limit"], p["cloud_on"]), (2, 2, 1))
+        # alone (no other sidecar setting): no .x.bin, only .y.bin
+        self.assertEqual(self.run_harness("save", self.store, 33, 33)["rc"], 0)
+        self.assertEqual(((self.store / "steam-33.x.bin").exists(), (self.store / "steam-33.y.bin").exists()), (False, True))
+        self.assertEqual(self.run_harness("load", self.store, 33)["profile"]["refresh"], 2)
+        # Włączone: the record's byte, no .y.bin; Domyślne removes it
+        self.assertEqual(self.run_harness("save", self.store, 34, 19)["rc"], 0)
+        self.assertEqual((struct.unpack_from("<I", record.read_bytes(), 8)[0], hz.exists()), (12, False))
+        self.assertEqual(self.run_harness("load", self.store, 34)["profile"]["refresh"], 1)
+        self.assertEqual(self.run_harness("save", self.store, 34, 34)["rc"], 0)
+        good = hz.read_bytes()
+        self.assertEqual(self.run_harness("save", self.store, 34, 1)["rc"], 0)
+        self.assertEqual((hz.exists(), side.exists()), (False, False))
+        self.assertEqual(self.run_harness("load", self.store, 34)["profile"]["refresh"], 0)
+        # foreign or unbound: Domyślne, the rest of the profile untouched
+        self.assertEqual(self.run_harness("save", self.store, 34, 34)["rc"], 0)
+        good = hz.read_bytes()
+
+        def sealed(b):
+            b = bytearray(b); struct.pack_into("<I", b, 20, zlib.crc32(bytes(b[24:]), zlib.crc32(bytes(b[:20]))) & 0xFFFFFFFF); return bytes(b)
+        for case, bad in {"short": good[:55], "long": good + b"\0", "flags": sealed(good[:29] + bytes([1]) + good[30:]), "magic": b"PS5GPRX\0" + good[8:], "crc": good[:20] + bytes([good[20] ^ 1]) + good[21:],
+                          "version": sealed(good[:8] + bytes([2]) + good[9:]), "value1": sealed(good[:28] + bytes([1]) + good[29:]),
+                          "pad": sealed(good[:30] + bytes([1]) + good[31:]), "appid": sealed(good[:16] + bytes([35]) + good[17:]),
+                          "record": sealed(good[:24] + bytes([good[24] ^ 1]) + good[25:]), "inode": sealed(good[:32] + bytes([good[32] ^ 1]) + good[33:])}.items():
+            with self.subTest(case=case):
+                hz.write_bytes(bad)
+                p = self.run_harness("load", self.store, 34)["profile"]
+                self.assertEqual((p["refresh"], p["fps_limit"], p["cloud_on"]), (0, 2, 1))
+        hz.write_bytes(good)
+        self.assertEqual(self.run_harness("load", self.store, 34)["profile"]["refresh"], 2)
+        # an older app saved the record since (another CRC): unused
+        r = bytearray(record.read_bytes()); r[34] ^= 1; record.write_bytes(self.reseal(bytes(r)))
+        self.assertEqual(self.run_harness("load", self.store, 34)["profile"]["refresh"], 0)
+        # beside a record holding refresh 1 with the right binding: never both - Włączone wins
+        self.assertEqual(self.run_harness("save", self.store, 35, 19)["rc"], 0)
+        rec35 = self.store / "steam-35.bin"
+        b = bytearray(good); struct.pack_into("<I", b, 16, 35); struct.pack_into("<I", b, 24, struct.unpack_from("<I", rec35.read_bytes(), 20)[0])
+        st = rec35.stat(); struct.pack_into("<QqII", b, 32, st.st_ino, st.st_mtime_ns // 10**9, st.st_mtime_ns % 10**9, st.st_size)
+        hz35 = self.store / "steam-35.y.bin"
+        os.close(os.open(hz35, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        hz35.write_bytes(sealed(bytes(b)))
+        self.assertEqual(self.run_harness("load", self.store, 35)["profile"]["refresh"], 1)
+        # removing the profile removes all three files
+        self.assertEqual(self.run_harness("save", self.store, 34, 34)["rc"], 0)
+        self.assertEqual(self.run_harness("remove", self.store, 34)["rc"], 0)
+        self.assertEqual((record.exists(), side.exists(), hz.exists()), (False, False, False))
+        # the record holds 0/1 only: 2 (and 3) on the wire is corrupt
+        full = self.record(variant=19)
+        for v in (2, 3):
+            self.assertEqual(self.decode(self.reseal(full[:-6] + bytes([3, 2, v, 2, 1, 2]))), {"rc": -1, "errno": errno.EINVAL})
+
+    def test_refresh_off_save_order_failures_and_a_removal_that_fails(self):
+        """Review N5 (final): a save publishes the record, then "<stem>.y.bin" bound to that record file (Wyłączone) or its removal,
+        then the sidecar. A crash or failure at the record keeps the old state (Wyłączone); in the one window between the record and
+        "<stem>.y.bin" (crash, or that write failing) the game falls back to Domyślne - documented, the next save writes it again - and
+        a failed "<stem>.y.bin" write still publishes the sidecar (limit, cloud) before reporting the error. A failed removal of
+        "<stem>.y.bin" (choice other than Wyłączone) does not fail the save: profile.stage 9, the leftover is bound to the replaced
+        record file (also when the new record has the same bytes) and stays unused."""
+        def save_with(env, variant):
+            return subprocess.run([str(self.harness), "save", str(self.store), "36", str(variant)], capture_output=True, text=True, timeout=60,
+                                  env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", **env})
+        hz, side = self.store / "steam-36.y.bin", self.store / "steam-36.x.bin"
+        # Wyłączone -> Wyłączone with another record (variant 36: players 2, frame limit 30): renames 1 record, 2 .y.bin, 3 sidecar
+        for kind in ("GP_RENAME_CRASH_AT", "GP_RENAME_FAIL_AT"):
+            for step, want in ((1, 2), (2, 0), (3, 2)):
+                with self.subTest(kind=kind, step=step):
+                    self.assertEqual(self.run_harness("save", self.store, 36, 33)["rc"], 0)     # Wyłączone, players 1, no sidecar
+                    r = save_with({kind: str(step)}, 36)
+                    if kind == "GP_RENAME_CRASH_AT": self.assertEqual(r.returncode, 3, r.stderr)
+                    else: self.assertEqual((r.returncode, json.loads(r.stdout)["rc"]), (0, -1), r.stderr)
+                    p = self.run_harness("load", self.store, 36)["profile"]
+                    self.assertEqual(p["refresh"], want, (kind, step))
+                    self.assertEqual(p["players"], 0 if step == 1 else 2)
+                    if kind == "GP_RENAME_FAIL_AT" and step == 2: self.assertEqual(p["fps_limit"], 2)   # the sidecar still written
+        # a removal that fails: Wyłączone -> Domyślne with the same record bytes (variant 33 -> 1) and -> Włączone (19)
+        for variant, want in ((1, 0), (19, 1)):
+            with self.subTest(removal=variant):
+                self.assertEqual(self.run_harness("save", self.store, 36, 33)["rc"], 0)
+                r = self.run_harness("save", self.store, 36, variant, env={"GP_UNLINK_FAIL": ".y.bin"})
+                self.assertEqual(r["rc"], 0, r)
+                self.assertTrue(hz.exists())                                                       # left behind
+                self.assertEqual(self.run_harness("load", self.store, 36)["profile"]["refresh"], want)
+        self.assertEqual(self.run_harness("save", self.store, 36, 1)["rc"], 0)
+        self.assertFalse(hz.exists())
+
+    def test_a_1_4_4_profile_loads_fully_in_the_v1_4_3_reader_and_round_trips_back(self):
+        """1.4.4 rollback ("Przywróć" to 1.4.3, test-build users do roll back): the tagged v1.4.3 reader loads every profile this branch
+        writes with every setting 1.4.3 knows - a local game's chosen and detected .bat targets, "Limit klatek", cloud "Włączona",
+        120 Hz "Włączone" - also when the game chose "Wyjście 120 Hz: Wyłączone" (it never opens "<stem>.y.bin": the game plays at
+        60 Hz, the same output). After 1.4.3 loads and saves the profile, 1.4.4 reads all of it back; only Wyłączone, which 1.4.3 cannot
+        hold, returns to Domyślne (the settings of the app that saved last - the sidecar rule)."""
+        tag = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "-q", "--verify", "v1.4.3^{commit}"], capture_output=True, text=True)
+        if tag.returncode:
+            self.skipTest("tag v1.4.3 not in this clone")
+        old = self.dir / "v1.4.3"
+        old.mkdir()
+        archive = subprocess.run(["git", "-C", str(ROOT), "archive", "v1.4.3", "src"], capture_output=True, check=True).stdout
+        subprocess.run(["tar", "-x", "-C", str(old)], input=archive, check=True)
+        reader = self.dir / "reader143.c"
+        reader.write_text(r"""
+#include "diagnostics.h"
+#include "game_profile.h"
+#include "private_store.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+void diag_emit(diag_event event, int result, int error) { (void)event; (void)result; (void)error; }
+static void js(const char *k, const char *v) { printf(",\"%s\":\"", k); for (; *v; ++v) { if (*v == '"' || *v == '\\') putchar('\\'); if ((unsigned char)*v >= 32) putchar(*v); } putchar('"'); }
+int main(int argc, char **argv)
+{
+    PrivateStore s; GameProfile *p = calloc(1, sizeof(*p));
+    if (argc != 4 || !p || game_profile_store_open(&s, argv[2])) return 2;
+    int rc = game_profile_load(&s, (uint32_t)strtoul(argv[3], NULL, 10), p), saved = 0;
+    if (!rc && !strcmp(argv[1], "resave")) saved = game_profile_save(&s, p);
+    printf("{\"rc\":%d,\"saved\":%d,\"refresh\":%u,\"fps_limit\":%u,\"cloud_on\":%u,\"cloud_off\":%u,\"overrides\":%u",
+           rc, saved, p->refresh, p->fps_limit, p->cloud_on, p->cloud_off, (unsigned)p->overrides);
+    js("executable", p->executable); js("detected", p->detected.executable); js("arguments", p->arguments); printf("}\n");
+    private_store_close(&s); free(p);
+    return 0;
+}
+""")
+        src = old / "src"
+        program = self.dir / "reader-1.4.3"
+        subprocess.run(["/usr/bin/clang", "-std=c11", "-O1", "-g", "-w", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
+                        "-I", str(src), str(reader), *[str(src / n) for n in ("game_profile.c", "i18n.c", "i18n_plural.c", "pe_image.c",
+                                                                               "settings_platform.c", "private_store.c")],
+                        "-o", str(program)], check=True)
+
+        def old_app(op, store, appid):
+            result = subprocess.run([str(program), op, str(store), str(appid)], capture_output=True, text=True, timeout=60,
+                                    env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+        # Steam games: (refresh, fps_limit, cloud_on) 1.4.3 sees for each 1.4.4 variant
+        for variant, want in ((1, (0, 0, 0)), (19, (1, 0, 0)), (31, (0, 4, 1)), (33, (0, 0, 0)), (34, (0, 2, 1))):
+            appid = 600 + variant
+            with self.subTest(variant=variant):
+                self.assertEqual(self.run_harness("save", self.store, appid, variant)["rc"], 0)
+                got = old_app("read", self.store, appid)
+                self.assertEqual((got["rc"], got["refresh"], got["fps_limit"], got["cloud_on"]), (0, *want))
+                after = self.run_harness("load", self.store, appid)["profile"]   # reading in 1.4.3 changes nothing
+                self.assertEqual((after["refresh"], after["fps_limit"], after["cloud_on"]), ((2 if variant in (33, 34) else want[0]), *want[1:]))
+        # a local game with .bat targets, frame limit 40, cloud Włączona and 120 Hz Wyłączone
+        local = (3 << 28) | 9
+        store = self.dir / "combined143"
+        r = self.run_harness("batch_save", store, local, "allhz")
+        self.assertEqual((r["saved"], r["loaded"], r["same"], r["refresh"], r["fps_limit"], r["cloud_on"]), (0, 0, 1, 2, 3, 1), r)
+        self.assertEqual(struct.unpack_from("<I", (store / "local-9.x.bin").read_bytes(), 8)[0], 4)
+        got = old_app("read", store, local)
+        self.assertEqual((got["rc"], got["executable"], got["detected"], got["arguments"], got["overrides"] & 1, got["fps_limit"], got["cloud_on"],
+                          got["refresh"]), (0, "tools/run.bat", "start.bat", "-x", 1, 3, 1, 0), got)
+        # 1.4.3 saves it (a launch does): 1.4.4 reads every setting back; Wyłączone (not 1.4.3's) is Domyślne again
+        self.assertEqual(old_app("resave", store, local)["saved"], 0)
+        back = self.run_harness("load", store, local)["profile"]
+        self.assertEqual((back["executable"], back["arguments"], back["fps_limit"], back["cloud_on"], back["refresh"]),
+                         ("tools/run.bat", "-x", 3, 1, 0), back)
 
     def test_profiles_written_now_load_in_the_v1_4_2_reader(self):
         """1.4.3 review, rollback ("Przywróć" to 1.4.2): the actual v1.4.2 reader (game_profile.c and its dependencies from the git

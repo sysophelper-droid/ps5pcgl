@@ -112,7 +112,7 @@ static int profile_text(const IssueReportProfile *p,char *out,size_t cap)
         CHOICE(p->graphics,"Auto","DXVK","OpenGL","GDI","D3D12","WineD3D Vulkan","2D"),
         CHOICE(p->fps_limit,"Global","Off","30","40","60"),CHOICE(p->overlay,"Auto","On","Off"),
         p->input_auto?"Auto":CHOICE(p->input,"XInput","DualSense","Keyboard and mouse","Mixed","PlayStation"),
-        display,CHOICE(p->refresh,"Default","120 Hz"),CHOICE(p->scaling,"Fit","Integer","Stretch"),CHOICE(p->view,"Window","Desktop"),
+        display,CHOICE(p->refresh,"Default","120 Hz","60 Hz"),CHOICE(p->scaling,"Fit","Integer","Stretch"),CHOICE(p->view,"Window","Desktop"),
         CHOICE(p->show_fps,"Off","On","Extended"),CHOICE(p->cpu,"Auto","Native","Translator"),
         CHOICE(p->scheduling,"Off","On"),CHOICE(p->shared_input,"Off","On"),CHOICE(p->fast_clock,"Off","On"),
         p->env_count<=GAME_PROFILE_ENV?(unsigned)p->env_count:0u,

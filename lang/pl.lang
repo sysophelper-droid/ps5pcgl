@@ -46,7 +46,7 @@ settings.group.runtime = Runtime
 settings.group.app = Aplikacja
 settings.group.general_help = Język aplikacji, dźwięki interfejsu i wygląd: ekran startowy, renderer, zakładka DLC.
 settings.group.library_help = Domyślny nośnik instalacji, instalatory offline, aktualizacje gier, kafelki, synchronizacja bibliotek, okładki i czyszczenie danych.
-settings.group.games_help = Ustawienia każdej gry, której profil zostawia je na wartości domyślnej: język gier, limit klatek, nakładka wydajności, klawisze po Create + trójkąt, zapisy w chmurze.
+settings.group.games_help = Ustawienia każdej gry, której profil zostawia je na wartości domyślnej: język gier, wyjście 120 Hz, limit klatek, nakładka wydajności, klawisze po Create + trójkąt, zapisy w chmurze.
 settings.group.games_extra = Wybór w profilu gry (“Profil gry”) ma pierwszeństwo przed tymi ustawieniami.
 settings.group.runtime_help = Wersja i stan runtime’u Windows (prospero-win), jego pobranie i pełna naprawa.
 settings.group.app_help = Wersja aplikacji, sprawdzanie i instalacja aktualizacji, przywrócenie poprzedniej wersji i kanał testowy.
@@ -1687,6 +1687,17 @@ fps.help.default = Limit klatek dla gier, których profil ma "Domyślny". Gra mo
 fps.help.default_extra = 40 kl./s działa tylko w grach z wyjściem 120 Hz; w pozostałych gra działa bez limitu. Wymaga runtime'u 0.2.0-ps5pcgl.37 lub nowszego.
 fps.note.needs_120 = 40 kl./s wymaga wyjścia 120 Hz tej gry — bez niego gra działa bez limitu.
 
+# ---------- hz: wyjście 120 Hz — domyślne dla gier i wybór w profilu gry, 1.4.4 (docs/GAME_PROFILES.md; src/app_shell.c, ui_screens_system.c) ----------
+# Opcje runtime > "Wyjście 120 Hz", gra na wartości domyślnej; {value} = shell.value.on / shell.value.off z Ustawień
+@max = 63
+hz.value.default = Domyślne ({value})
+# Ustawienia > Domyślne ustawienia gier > "Wyjście 120 Hz": opis wiersza (panel po prawej) dla wartości Włączone / Wyłączone i druga linia
+hz.settings.help_on = Włączone: gry z “Domyślne” w “Wyjście 120 Hz” (Opcje runtime gry) proszą telewizor o 120 Hz i widzą tryby 120 Hz. Pozwala na limit 40 kl./s.
+hz.settings.help_off = Wyłączone: gry z “Domyślne” w “Wyjście 120 Hz” (Opcje runtime gry) działają z wyjściem 60 Hz. Gra może włączyć 120 Hz w swoich Opcjach runtime.
+hz.settings.extra = Włączone lub Wyłączone w Opcjach runtime gry ma pierwszeństwo; obowiązuje od następnego uruchomienia gry. Wymaga telewizora 120 Hz.
+# Opcje runtime > "Wyjście 120 Hz" na "Domyślne": notatka pod opisem
+hz.note.default = Domyślne: ta gra stosuje wartość z “Ustawienia > Domyślne ustawienia gier > Wyjście 120 Hz”.
+
 # ---------- runtime.fetch: Ustawienia > „Runtime” i pobieranie runtime'u przed grą (src/system_update.c, runtime_fetch.c) ----------
 # Etykieta wiersza Ustawień i tytuł jego menu
 runtime.fetch.row = Runtime
@@ -2517,7 +2528,7 @@ helpdoc.profiles.p5 = “Moje presety”: “Zapisz jako mój preset…” zapis
 helpdoc.perf.title = Nakładka wydajności i limit klatek
 helpdoc.perf.p1 = Nakładka pokazuje FPS, czas klatki, obciążenie CPU i GPU, pamięć gry i temperatury. Włączasz ją dla gry: “Profil gry > Opcje runtime > Nakładka wydajności”: “Wyłączona”, “Włączona (każde API)” albo “Rozszerzona”. Wartość, której PS5 nie podaje, ma kreskę “—”.
 helpdoc.perf.p2 = “Włączona” działa z każdym API (DXVK, VKD3D, OpenGL, GDI) i nie obciąża gry, bo wyświetlacz nakłada ją na obraz. “Rozszerzona” to licznik DXVK dla gier Direct3D 8–11; gry z innym API dostają wtedy zwykłą nakładkę.
-helpdoc.perf.p3 = “Limit klatek” w tych samych Opcjach runtime: Domyślny, Bez limitu, 30, 40 albo 60 kl./s. Mniej klatek to mniej grzania i równiejszy obraz. 40 kl./s działa tylko przy włączonym “Wyjście 120 Hz” tej gry — bez niego gra działa bez limitu.
+helpdoc.perf.p3 = “Limit klatek” w tych samych Opcjach runtime: Domyślny, Bez limitu, 30, 40 albo 60 kl./s. Mniej klatek to mniej grzania i równiejszy obraz. 40 kl./s działa tylko przy wyjściu 120 Hz tej gry (“Wyjście 120 Hz”: Włączone albo Domyślne przy włączonym “Ustawienia > Domyślne ustawienia gier > Wyjście 120 Hz”) — bez niego gra działa bez limitu.
 helpdoc.perf.p4 = Wartość Domyślny bierze limit z “Ustawienia > Domyślne ustawienia gier > Limit klatek (domyślny)”. Tam są też “Nakładka wydajności: róg” (jeden z czterech rogów obrazu) i “Nakładka wydajności: rozmiar” (Duży 128 px, czytelny na telewizorze, albo Mały 64 px).
 helpdoc.perf.p5 = Nakładka i limit klatek wymagają runtime'u 0.2.0-ps5pcgl.37 lub nowszego; starszy runtime nie używa tych ustawień. Wersję runtime'u sprawdzisz w “Ustawienia > Runtime”.
 # ---------- runtime ----------

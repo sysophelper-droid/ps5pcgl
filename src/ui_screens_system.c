@@ -901,6 +901,9 @@ static void settings_list(UiCanvas *c, const UiFrameInput *in, int overlay, unsi
     else if (item == APP_ITEM_SET_SWITCH_KEYS) {
         text = i18n_text(I18N_SETTINGS_SWITCH_KEYS_HELP);
         extra = i18n_text(I18N_SETTINGS_DEFAULTS_EXTRA);
+    } else if (item == APP_ITEM_SET_HZ) {   /* 1.4.4 (docs/GAME_PROFILES.md "Wyjście 120 Hz") */
+        text = i18n_text(m->prefs.refresh_120 ? I18N_HZ_SETTINGS_HELP_ON : I18N_HZ_SETTINGS_HELP_OFF);
+        extra = i18n_text(I18N_HZ_SETTINGS_EXTRA);
     } else if (item == APP_ITEM_SET_CLOUD) {
         text = i18n_text(m->prefs.cloud_unknown ? I18N_SETTINGS_CLOUD_HELP_UNKNOWN : m->prefs.cloud_off ? I18N_SETTINGS_CLOUD_HELP_OFF : I18N_SETTINGS_CLOUD_HELP_ON);
         extra = i18n_text(I18N_SETTINGS_CLOUD_EXTRA);
@@ -1549,7 +1552,7 @@ void ui_scr_runtime(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int ove
         unsigned key = focus == APP_RT_CPU && p->arch == 64 ? I18N_SYS_RUNTIME_NOTE_64BIT :
                        focus == APP_RT_FPS && p->show_fps == GAME_FPS_EXTENDED && graphics && graphics != GAME_GRAPHICS_DXVK ?
                            (m->runtime_caps_known && (m->runtime_caps & UI_RUNTIME_CAP_HUD) ? I18N_PERF_NOTE_EXTENDED : I18N_SYS_RUNTIME_NOTE_NO_DXVK) :
-                       focus == APP_RT_FPS_LIMIT && p->refresh != GAME_REFRESH_120 &&
+                       focus == APP_RT_FPS_LIMIT && !app_shell_profile_120(m) &&
                            (p->fps_limit == GAME_FPS_LIMIT_40 || (p->fps_limit == GAME_FPS_LIMIT_GLOBAL && m->prefs.fps_limit == UI_FPS_LIMIT_40)) ?
                            I18N_FPS_NOTE_NEEDS_120 :
                        (focus == APP_RT_WINE_DEBUG || focus == APP_RT_WINE_CHANNELS) && no_wine_debug ?
@@ -1559,6 +1562,7 @@ void ui_scr_runtime(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int ove
                            I18N_SYS_RUNTIME_NOTE_LOG_SLOW :
                        focus == APP_RT_OVERLAY && p->overlay != GAME_OVERLAY_OFF && graphics && graphics != GAME_GRAPHICS_DXVK ?
                            I18N_SYS_RUNTIME_NOTE_NO_OVERLAY :
+                       focus == APP_RT_REFRESH && p->refresh == GAME_REFRESH_DEFAULT ? I18N_HZ_NOTE_DEFAULT :   /* 1.4.4 */
                        focus >= APP_RT_ENV && focus < APP_RT_ROWS ? I18N_SYS_RUNTIME_NOTE_ENV : I18N_KEY_COUNT;
         const char *note = key < I18N_KEY_COUNT ? i18n_text(key) : "";
         DlRect panel = help_panel(c, app_shell_runtime_row(m, focus, value, 0), runtime_help(m, focus), note);

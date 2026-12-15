@@ -645,6 +645,11 @@ enum {
     I18N_HINT_SELECT,   /* hint.select */
     I18N_HINT_TABS,   /* hint.tabs */
     I18N_HINT_TRY_AGAIN,   /* hint.try_again */
+    I18N_HZ_NOTE_DEFAULT,   /* hz.note.default */
+    I18N_HZ_SETTINGS_EXTRA,   /* hz.settings.extra */
+    I18N_HZ_SETTINGS_HELP_OFF,   /* hz.settings.help_off */
+    I18N_HZ_SETTINGS_HELP_ON,   /* hz.settings.help_on */
+    I18N_HZ_VALUE_DEFAULT,   /* hz.value.default */
     I18N_ICON_CIRCLE,   /* icon.circle */
     I18N_ICON_CROSS,   /* icon.cross */
     I18N_ICON_DPAD,   /* icon.dpad */
