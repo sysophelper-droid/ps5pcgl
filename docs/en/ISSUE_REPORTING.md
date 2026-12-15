@@ -16,14 +16,14 @@ Prefill on your phone requires the issue templates to be on the GitHub repositor
 | Field | What the launcher fills in |
 |---|---|
 | App and runtime | The launcher version and build ID and the selected runtime version, when known. |
-| Console | The model, if the last recovered session supplied it. You can add the firmware version and other details. |
+| Console | The model, if the last recovered session supplied it, and the system software version the launcher reads (since 1.4.5, e.g. "PS5 Pro, 13.60"). A part that cannot be read is left out — never guessed. You can add other details. |
 | Game | Store, storage type (USB, internal storage or M.2) and result. The code in Help opens the launcher form without game fields. |
 | Profile | Graphics, display, input and runtime settings. The code includes the number of environment overrides, selected known flags such as disabled game fixes, and whether custom Wine channels are present. |
 | Codes | Available fixed stage, error and outcome codes from the last attempt. Log text stays out of the report. |
 
 **Include the game name** is off each time you open the screen. You can include the public catalog title, and the QR code updates immediately. Enter unmatched local game names and custom aliases by hand. With the toggle off, the issue title is generic and the game field is blank.
 
-When the URL exceeds the QR limit, the launcher first uses a generic issue title. If the URL is still too long, it replaces the profile with a note asking you to add the settings by hand. As a last step, it omits the console model. The form keeps the available storage type and fixed codes, along with the game name in its own field if you chose to include it.
+When the URL exceeds the QR limit, the launcher first uses a generic issue title. If the URL is still too long, it replaces the profile with a note asking you to add the settings by hand. As a last step, it omits the console model together with the system software version. The form keeps the available storage type and fixed codes, along with the game name in its own field if you chose to include it.
 
 Before you submit, remove account information, tokens, sign-in codes, IP addresses and private paths from descriptions, logs and screenshots.
 

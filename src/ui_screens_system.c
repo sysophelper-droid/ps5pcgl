@@ -2011,6 +2011,16 @@ void ui_scr_launch(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int over
         }
         if (l->after_cloud == UI_STEP_ACTIVE && m->cloud.total)
             ui_progress(c, dl_make_rect(652, 622, 600, 8), (float)((double)m->cloud.done / (double)m->cloud.total), UI_COLOR_ACCENT);
+        /* 1.4.5: the memory fix question (Yes / No under it), then how the answer went (docs/GAME_PROFILES.md) */
+        if (l->memory_fix == UI_MEMFIX_ASK) {
+            (void)ui_text_fit(c, UI_FONT_BODY, i18n_text(I18N_CRASH_MEMORY_FIX_QUESTION), 600, 714, 1200, UI_COLOR_WARNING);
+            (void)ui_text_fit(c, UI_FONT_SMALL, i18n_text(I18N_CRASH_MEMORY_FIX_DETAIL), 600, 752, 1200, UI_COLOR_MUTED);
+        } else if (l->memory_fix != UI_MEMFIX_NONE) {
+            unsigned key = l->memory_fix == UI_MEMFIX_SAVING ? I18N_CRASH_MEMORY_FIX_SAVING : l->memory_fix == UI_MEMFIX_ENABLED ?
+                           I18N_CRASH_MEMORY_FIX_ENABLED : l->memory_fix == UI_MEMFIX_DECLINED ? I18N_CRASH_MEMORY_FIX_DECLINED : I18N_CRASH_MEMORY_FIX_FAILED;
+            (void)ui_text_fit(c, UI_FONT_BODY, i18n_text(key), 600, 714, 1200, l->memory_fix == UI_MEMFIX_ENABLED ? UI_COLOR_SUCCESS :
+                              l->memory_fix == UI_MEMFIX_FAILED ? UI_COLOR_DANGER : UI_COLOR_MUTED);
+        }
     } else {
         const char *labels[UI_LAUNCH_STEPS] = {i18n_text(I18N_SYS_LAUNCH_STEP_CHECK), i18n_text(GAME_ID_PROVIDER(l->appid) == PROVIDER_EPIC ?
                                                I18N_SYS_LAUNCH_STEP_CLOUD_EPIC : GAME_ID_PROVIDER(l->appid) == PROVIDER_GOG ? I18N_SYS_LAUNCH_STEP_CLOUD_GOG :

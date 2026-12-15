@@ -247,6 +247,12 @@ class UiBridgeTests(unittest.TestCase):
         and each result gives one notice (prepared / nothing to reset / failed)."""
         self.assertTrue(self.run_scenario("windows_reset")["windows_reset"])
 
+    def test_memory_fix_question_on_the_session_result(self):
+        """1.4.5 (docs/GAME_PROFILES.md "Poprawka pamięci po awarii"): the result asks about the memory fix only when the session
+        report offers it and the op exists; one answer per result runs on the worker (Yes / No / a failed write shown on the
+        screen); another game's or a second answer is refused; closing the screen while it saves keeps the answer."""
+        self.assertTrue(self.run_scenario("memory_fix")["memory_fix"])
+
     def test_l2_dlc_list_choices_and_steam_path_intents(self):
         """Night 2026-11-15 L2 (docs/STEAM_INSTALL_L2.md): no ops = no feature; the DLC list is copied every frame; DLC on/off and
         "Ścieżka Steam" reach their ops with one notice each (queued / next start / busy / offline / not installed)."""

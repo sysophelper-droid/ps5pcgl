@@ -421,6 +421,11 @@ int game_launch_start(const GameLaunchOps *o, uint32_t appid, int origin, const 
 }
 int game_launch_finish(const RuntimeJournal *j, const RuntimeSessionReport *s, uint8_t *model)
 { (void)s; if (model) *model = 0; ++finish_calls; finish_appid = j->appid; return 0; }
+/* 1.4.5 memory fix: asked before the finish (the offer reaches the result screen), the answer goes to the launch module */
+static int memfix_offer_calls, memfix_offer_before_finish, memfix_fix_calls, memfix_fix_accept = -1; static uint32_t memfix_fix_appid;
+int game_launch_memory_offer(const GameLaunchOps *o, const RuntimeJournal *j, const RuntimeSessionReport *s)
+{ (void)o; (void)s; ++memfix_offer_calls; memfix_offer_before_finish = !finish_calls; return j && j->appid == 777 && j->state == RUNTIME_STATE_ENDED; }
+int game_launch_memory_fix(uint32_t appid, int accept) { ++memfix_fix_calls; memfix_fix_appid = appid; memfix_fix_accept = accept; return 0; }
 int game_launch_presence_native(void *c, uint32_t appid) { (void)c; (void)appid; return 0; }
 void game_launch_presence_stop(void) {}
 int game_launch_profiles_cleanup(const GameLaunchOps *o, unsigned *dropped)
@@ -970,6 +975,11 @@ int main(void)
     CHECK(m->launch.state == UI_LAUNCH_RESULT && m->launch.appid == 777 && m->launch.outcome == UI_OUTCOME_NO_FRAME &&
           m->launch.ended_at == 160 && recover_args_seen && m->launch_feature == UI_FEATURE_MISSING);
     CHECK(finish_calls == 1 && finish_appid == 777);                      /* profile updated after the session */
+    CHECK(memfix_offer_calls == 1 && memfix_offer_before_finish && m->launch.memory_fix == UI_MEMFIX_ASK);   /* 1.4.5 */
+    { UiIntent fix = {UI_INTENT_MEMORY_FIX, 777u, 1};
+      CHECK(!ui_bridge_intent(b, &fix, 3500));
+      for (int i = 0; i < 200 && m->launch.memory_fix != UI_MEMFIX_ENABLED; ++i) { usleep(2000); ui_bridge_sync(b, &status, &r, 3600 + (uint64_t)i); }
+      CHECK(m->launch.memory_fix == UI_MEMFIX_ENABLED && memfix_fix_calls == 1 && memfix_fix_appid == 777 && memfix_fix_accept == 1); }
     CHECK(playtime_steam_calls == 1 && playtime_steam_appid == 777 && playtime_steam_started == 100 && !playtime_epic_calls);   /* B3 */
     ui_bridge_destroy(b);
     ui_bridge_net_set_return(1, "too-long-session-id-0123456789-0123456789", 0, 0);

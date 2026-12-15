@@ -3374,6 +3374,75 @@ static int windows_reset(void)
     printf("{\"windows_reset\":true}\n");
     return 0;
 }
+/* 1.4.5 memory fix question: the session result asks (only with the op), the answer runs on the worker once and its state stays
+ * on the result screen; a wrong game, a second answer or a closed screen change nothing. */
+static atomic_int memfix_calls, memfix_accept_seen, memfix_rc_fake; static _Atomic uint32_t memfix_seen;
+static int fake_memory_fix(void *c, uint32_t appid, int accept)
+{ (void)c; atomic_fetch_add(&memfix_calls, 1); atomic_store(&memfix_seen, appid); atomic_store(&memfix_accept_seen, accept); usleep(20000);
+  return atomic_load(&memfix_rc_fake); }
+static const UiModel *memfix_wait(UiBridge *b, int state)
+{
+    const UiModel *m = NULL;
+    for (int i = 0; i < 300; ++i) { m = frame_sync(b, 0, 12, 10003, 0); if (m->launch.memory_fix == state) break; usleep(2000); }
+    return m;
+}
+static int memory_fix(void)
+{
+    targets(); installed_count = 0; memset(&cloud_state, 0, sizeof(cloud_state)); cloud_ready = 1; launch_ready = 1;
+    recover_rc = 0; memset(&recover_report, 0, sizeof(recover_report)); recover_report.appid = 10005; recover_report.outcome = UI_OUTCOME_CRASH;
+    recover_report.started_at = 1761300000; recover_report.ended_at = 1761300060; recover_report.memory_offer = 1;
+    UiBridgeOps o = ops();
+    UiBridge *b = ui_bridge_create(&o);   /* no op: never asked */
+    const UiModel *m = launch_wait(b, UI_LAUNCH_RESULT);
+    CHECK(m->launch.state == UI_LAUNCH_RESULT && m->launch.memory_fix == UI_MEMFIX_NONE, 6300);
+    UiIntent yes = {UI_INTENT_MEMORY_FIX, 10005u, 1}, no = {UI_INTENT_MEMORY_FIX, 10005u, 0}, other = {UI_INTENT_MEMORY_FIX, 10004u, 1};
+    CHECK(ui_bridge_intent(b, &yes, clock_ms) == 1, 6301);
+    ui_bridge_destroy(b);
+    o.memory_fix = fake_memory_fix;
+    b = ui_bridge_create(&o);
+    m = launch_wait(b, UI_LAUNCH_RESULT);
+    CHECK(m->launch.appid == 10005 && m->launch.memory_fix == UI_MEMFIX_ASK, 6302);
+    CHECK(ui_bridge_intent(b, &other, clock_ms) == 1 && m->launch.memory_fix == UI_MEMFIX_ASK, 6303);   /* another game */
+    CHECK(!ui_bridge_intent(b, &yes, clock_ms) && m->launch.memory_fix == UI_MEMFIX_SAVING, 6304);
+    CHECK(ui_bridge_intent(b, &no, clock_ms) == 1, 6305);                                                  /* answered */
+    m = memfix_wait(b, UI_MEMFIX_ENABLED);
+    CHECK(m->launch.memory_fix == UI_MEMFIX_ENABLED && atomic_load(&memfix_calls) == 1 && atomic_load(&memfix_seen) == 10005u &&
+          atomic_load(&memfix_accept_seen) == 1 && m->launch.state == UI_LAUNCH_RESULT, 6306);
+    ui_bridge_destroy(b);
+    /* No; a failed write; no offer in the report */
+    b = ui_bridge_create(&o);
+    m = launch_wait(b, UI_LAUNCH_RESULT);
+    CHECK(!ui_bridge_intent(b, &no, clock_ms), 6307);
+    m = memfix_wait(b, UI_MEMFIX_DECLINED);
+    CHECK(m->launch.memory_fix == UI_MEMFIX_DECLINED && atomic_load(&memfix_accept_seen) == 0 && atomic_load(&memfix_calls) == 2, 6308);
+    ui_bridge_destroy(b);
+    atomic_store(&memfix_rc_fake, -1);
+    b = ui_bridge_create(&o);
+    m = launch_wait(b, UI_LAUNCH_RESULT);
+    CHECK(!ui_bridge_intent(b, &yes, clock_ms), 6309);
+    m = memfix_wait(b, UI_MEMFIX_FAILED);
+    CHECK(m->launch.memory_fix == UI_MEMFIX_FAILED && atomic_load(&memfix_calls) == 3, 6310);
+    /* closed while saving: the screen is gone, the answer still runs */
+    ui_bridge_destroy(b);
+    atomic_store(&memfix_rc_fake, 0);
+    b = ui_bridge_create(&o);
+    m = launch_wait(b, UI_LAUNCH_RESULT);
+    CHECK(!ui_bridge_intent(b, &yes, clock_ms), 6311);
+    UiIntent close = {UI_INTENT_LAUNCH_CLOSE, 10005u, 0};
+    (void)ui_bridge_intent(b, &close, clock_ms);
+    for (int i = 0; i < 300 && atomic_load(&memfix_calls) < 4; ++i) { m = frame_sync(b, 0, 12, 10003, 0); usleep(2000); }
+    m = frame_sync(b, 0, 12, 10003, 0);
+    CHECK(atomic_load(&memfix_calls) == 4 && m->launch.state == UI_LAUNCH_IDLE && m->launch.memory_fix == UI_MEMFIX_NONE, 6312);
+    ui_bridge_destroy(b);
+    recover_report.memory_offer = 0;
+    b = ui_bridge_create(&o);
+    m = launch_wait(b, UI_LAUNCH_RESULT);
+    CHECK(m->launch.memory_fix == UI_MEMFIX_NONE && ui_bridge_intent(b, &yes, clock_ms) == 1, 6313);
+    ui_bridge_destroy(b);
+    recover_rc = 1;
+    printf("{\"memory_fix\":true}\n");
+    return 0;
+}
 /* Night 2026-11-15 L3 (docs/GAME_PRESETS.md): "Moje presety" commands run on the worker one at a time; SAVE/UPDATE take the
  * editor's copy (unsaved changes count), APPLY saves the editor first and reloads it afterwards, names go through the text
  * call, every result gives one notice, a build without the op has no feature. */
@@ -3583,6 +3652,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "playtime_refresh")) rc = playtime_refresh();
     else if (!strcmp(argv[1], "steam_sync")) rc = steam_sync();
     else if (!strcmp(argv[1], "windows_reset")) rc = windows_reset();
+    else if (!strcmp(argv[1], "memory_fix")) rc = memory_fix();
     else if (!strcmp(argv[1], "presets_l3")) rc = presets_l3();
     else if (!strcmp(argv[1], "dlc_l2")) rc = dlc_l2();
     else if (!strcmp(argv[1], "local_stage2")) rc = local_stage2();

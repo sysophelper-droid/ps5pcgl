@@ -164,7 +164,8 @@ paths from the manifest, separator `/`). Rules:
    - **UDK**: the `EULAAccepted` key ([GAME_LAUNCH.md](GAME_LAUNCH.md) §2, step 7).
 2f. Game recipes (since 1.1.8; item 24 — data from PC5 v2.3.13 `recipes[]`, `known_games[]`, `program_versions[]`,
    `installer_keys[]` (LGPL-2.1+) and prospero-win-profiles `2db551b` (MIT); the `recipes[]` table in `src/game_launch.c`): a recipe
-   matches the profile's start file name (any case), a file beside it, or a Steam appid; at every start, the player's choices win.
+   matches the profile's start file name (any case; since 1.4.5 a generic name only together with the file's traits: architecture,
+   size, version resource), a file beside it, or a Steam appid; at every start, the player's choices win.
    | Game | File / condition | Recipe |
    | --- | --- | --- |
    | GTA IV: Complete Edition | `GTAIV.exe` | `commandline.txt` beside it when missing (`-availablevidmem 1536 -nomemrestrict -norestrictions -width/-height` of the desktop `-refreshrate 60 -fullscreen`, one per line); `d3d9.weakRenderTargetFlushHint = True` |
@@ -179,6 +180,7 @@ paths from the manifest, separator `/`). Rules:
    | Baldur's Gate II (since 1.2.0) | `BGMain.exe` | only with `wine_d3d_config`: `WINE_D3D_CONFIG=renderer=vulkan,VideoMemorySize=2048` (graphics from the detection) |
    | Call of Juarez (since 1.2.9) | `CoJ.exe` beside `ChromeEngine3.dll` | “View: whole Wine desktop” while the profile says “Game window” (bit `RECIPE_VIEW` 256): the Java window before DXVK left a small shown view and the PS5 driver stopped the pointer and mouse look there |
    | Death Stranding (since 1.4.3) | `DeathStranding.exe` (Epic build; not the generic `ds.exe`) | env line `PW_PS5_VIRTUAL_LIMIT=1` (bit `RECIPE_ENV` 512) unless the profile names `PW_PS5_VIRTUAL_LIMIT` itself: the address space the game is told of ends where the title can map (Wine 1260 in runtime `.37`, [RUNTIME_37.md](RUNTIME_37.md) §6); since 1.4.4 also the line `PW_PS5_HIGH_RESERVE_SHIFT=1` (each line on its own: a profile with `PW_PS5_HIGH_RESERVE_SHIFT=0` turns off only that one): fixed reservations beyond the title's address space are moved by one offset below its limit (Wine 1266 in runtime `.38`, [RUNTIME_38.md](RUNTIME_38.md)); an older runtime ignores both variables |
+   | Death Stranding from Steam and Director's Cut (since 1.4.5) | Steam 1190460 and 1850570 (any start file); outside Steam (Epic: Director's Cut) `ds.exe` only with the file's traits: 64-bit PE, 8–2048 MiB, its version resource's `ProductName` or `FileDescription` holds "DEATH STRANDING" (any case; `pe_version_string`) | the same two env lines as above (bit `RECIPE_ENV` 512, each yields to the profile); other `ds.exe` files (no version resource, another product name, smaller, 32-bit) do not match. The traits of the non-Epic builds are assumed from the engine (Decima) — not checked on a Steam/DC copy (host tests on synthetic PEs) |
 
    A recipe's DXVK memory (2048–6144 MiB) replaces the 4096 MiB of `DXVK_CONFIG=dxgi.maxDeviceMemory=…`; a recipe's `dxvk.conf`
    lines go with the budget into `<prefix>/drive_c/.ps5pcgl-dxvk.conf` (`DXVK_CONFIG_FILE=C:/.ps5pcgl-dxvk.conf` — an env line's
@@ -589,6 +591,32 @@ for a game on Default. Tests: `tests.test_game_profile` (`<stem>.y.bin`, the v1.
 `tests.test_game_preset`, `tests.test_game_launch` (`test_120hz_default_follows_the_global_setting_and_the_game_choice`),
 `tests.test_ui_bridge` (`ui-hz.bin`; `ui-perf.bin` unchanged), `tests.test_app_shell`, `tests.test_ui_screens` (`settings-games-hz`,
 `runtime-hz-default`).
+
+### Memory fix after a crash (1.4.5)
+
+A semi-automatic step for games that, like Death Stranding, make fixed reservations beyond the title's address space (Wine
+1260/1266, [RUNTIME_38.md](RUNTIME_38.md)). Back from a session (`game_launch_memory_offer`, before `game_launch_finish`), the
+session result screen asks "This game needs a memory fix. Turn it on for this game?" (keys `crash.memory_fix.*`) when all of these
+hold:
+
+| Condition | Detail |
+| --- | --- |
+| short session | the game's session as the Epic/GOG playtime takes it: start = the time in the head of `session-N.log` (without it: the hand-off to the runtime), end = the log's last write (mtime); the end < 180 s after the start (`SESSION_MEMFIX_WINDOW_S`), any session outcome; a late return to the app does not lose the question |
+| Wine 1260's refusal in the log | one whole line `wine-ps5: a fixed reservation of … lies beyond the title's address space …): status 0xc0000018` in the last 1 MiB of `session-N.log` (`SESSION_MEMFIX_TAIL`; a line cut by the tail's start and lines > 1024 B are skipped); status 0 (the reservation placed elsewhere) is not enough |
+| runtime with Wine 1266 | `0.2.0-ps5pcgl.N` with N ≥ 38 or a version of another shape (private runtime); `ps5steam.N` and `ps5pcgl` < 38 — no question; an unreadable runtime — no question |
+| variable not named yet | neither the game profile's env nor the session's `.profile` (a recipe's line, e.g. Death Stranding) holds `PW_PS5_HIGH_RESERVE_SHIFT=` (the player's `=0` too) |
+| no answer yet | no `<private>/launch/<stem>.memfix` (a damaged file counts as an answer) |
+
+"Yes, turn the fix on" adds `PW_PS5_HIGH_RESERVE_SHIFT=1`, then `PW_PS5_VIRTUAL_LIMIT=1` to the profile's env (a name the profile
+already has stays as it is; the next launch has both variables, Runtime options show them and they can be removed or set to
+`=0`); "No, do not ask again" changes nothing. The answer (`ps5pcgl-memfix/1`, `answer=yes|no`, 0600) is written by the bridge's
+worker (`JOB_MEMORY_FIX`); the game is not asked again until its profile is reset (`game_launch_profile_reset` removes the file).
+When there is no free line for the shift variable (5 env lines), nothing is written (ENOSPC), the screen says a line has to be
+freed, and the next such session asks again. "Close" without an answer writes nothing either. Clearing the game's data (the profile
+with the fix goes) removes the answer too. Diagnostics `runtime.stage 906`:
+1 asked, 2 answered before, 3 runtime without Wine 1266, 4 variable named, 5 runtime unreadable, 6 the refusal is in the log but
+the session was not short (or its times are unknown), 10 Yes, 11 No; failure = errno —
+never a game's name or the line's addresses. Turning it on by default for every game only after more games without regressions.
 
 ### Binary record v1–v11 (`<profiles directory>/steam-<appid>.bin`)
 

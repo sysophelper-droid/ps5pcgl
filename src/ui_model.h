@@ -694,7 +694,10 @@ typedef struct {
     uint8_t note;            /* UI_LAUNCH_NOTE_*: offline start notes */
     I18nCode reason_code;    /* FAILED: the detail as key + parameters (GameLaunchReport.reason_code), id 0 = none;
                                 drawn with i18n_code_text (active language) */
+    uint8_t memory_fix;      /* 1.4.5 RESULT: UI_MEMFIX_* - the memory fix question for this game (game_launch_memory_offer) */
 } UiLaunch;
+/* 1.4.5 memory fix question on the result screen (docs/GAME_PROFILES.md "Poprawka pamięci po awarii"). */
+enum { UI_MEMFIX_NONE, UI_MEMFIX_ASK, UI_MEMFIX_SAVING, UI_MEMFIX_ENABLED, UI_MEMFIX_DECLINED, UI_MEMFIX_FAILED };
 /* Offline start notes (game_launch report): Epic without login words, Steam licence from the saved library. */
 enum { UI_LAUNCH_NOTE_NONE, UI_LAUNCH_NOTE_EPIC_OFFLINE, UI_LAUNCH_NOTE_CACHED_LICENCE };
 
@@ -877,6 +880,7 @@ enum { UI_INTENT_NONE, UI_INTENT_TAB, UI_INTENT_FAVORITE, UI_INTENT_DETAIL, UI_I
        UI_INTENT_PREF_CLOUD,       /* value = 1 on / 0 off: "Zapisy w chmurze" (the default of every game) */
        UI_INTENT_PREF_SWITCH_KEYS, /* value = GAME_SWITCH_PRESET_*: "Klawisze po Create + trójkąt" */
        UI_INTENT_PREF_HZ,          /* 1.4.4 (ui-hz.bin): value = 1 on / 0 off: "Wyjście 120 Hz" (the default of every game) */
+       UI_INTENT_MEMORY_FIX,       /* 1.4.5: the result screen's memory fix answer for appid, value = 1 Yes / 0 No */
        UI_INTENT_COUNT };
 #define UI_COVER_RESTORE 0xffffffffu
 typedef struct { int kind; uint32_t appid, value; } UiIntent;

@@ -296,3 +296,91 @@ int session_reason_load(uint32_t appid,SessionReason *out)
     int error=errno;memory_free(text);errno=error;
     return rc;
 }
+
+/* ---- 1.4.5 memory fix offer ---- */
+static int has(const char *s,size_t n,const char *w){return find(s,n,w)!=NULL;}
+int session_reason_memfix_line(const char *text,size_t size)
+{
+    for(size_t at=0;text&&at<size;){
+        const char *nl=memchr(text+at,'\n',size-at);size_t end=nl?(size_t)(nl-text):size,n=end-at;
+        const char *l=text+at;at=end+1;
+        if(n>SESSION_MEMFIX_LINE) continue;
+        if(has(l,n,"wine-ps5: a fixed reservation of ")&&has(l,n," lies beyond the title's address space ")&&
+           has(l,n,"): status 0xc0000018")) return 1;
+    }
+    return 0;
+}
+int session_reason_memfix_log(const char *logs_dir,unsigned index)
+{
+    char dir[PATH],path[PATH];
+    if(logs_dir){if(strlen(logs_dir)>=sizeof(dir)){errno=ENAMETOOLONG;return -1;}strcpy(dir,logs_dir);}
+    else if(app_paths_build(APP_PATH_PW_LOGS,0,NULL,dir,sizeof(dir))) return -1;
+    if(snprintf(path,sizeof(path),"%s/session-%u.log",dir,index)>=(int)sizeof(path)){errno=ENAMETOOLONG;return -1;}
+    int fd=open(path,O_RDONLY|O_NOFOLLOW);
+    if(fd<0) return -1;
+    struct stat st;
+    if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_size<0){close(fd);errno=EINVAL;return -1;}
+    uint64_t size=(uint64_t)st.st_size,from=size>SESSION_MEMFIX_TAIL?size-SESSION_MEMFIX_TAIL:0;
+    size_t want=(size_t)(size-from),got=0;
+    char *text=want?memory_alloc(want):NULL;
+    if(want&&!text){close(fd);errno=ENOMEM;return -1;}
+    while(got<want){ssize_t r=pread(fd,text+got,want-got,(off_t)(from+got));if(r<0&&errno==EINTR)continue;if(r<=0)break;got+=(size_t)r;}
+    close(fd);
+    size_t skip=0;
+    if(from&&got){const char *nl=memchr(text,'\n',got);skip=nl?(size_t)(nl-text)+1:got;}   /* the line the tail cut */
+    int found=session_reason_memfix_line(text+skip,got-skip);
+    memory_free(text);
+    return found;
+}
+int session_reason_memfix_window(uint64_t started,uint64_t ended){return started&&ended>=started&&ended-started<SESSION_MEMFIX_WINDOW_S;}
+int session_reason_memfix_runtime(const char *version)
+{
+    if(!version||!version[0]) return 0;
+    const char *n=NULL;int pcgl=0;
+    if(!strncmp(version,"0.2.0-ps5pcgl.",14)){n=version+14;pcgl=1;}
+    else if(!strncmp(version,"0.2.0-ps5steam.",15)) n=version+15;
+    if(!n) return 1;
+    uint64_t v=0;size_t k=0;while(n[k]>='0'&&n[k]<='9'&&k<6){v=v*10u+(uint64_t)(n[k]-'0');++k;}
+    if(!k||n[k]) return 1;   /* another shape: a private build */
+    return pcgl&&v>=SESSION_MEMFIX_RUNTIME;
+}
+static int memfix_path(uint32_t appid,char path[PATH],int make)
+{
+    char dir[PATH],stem[32];
+    if(game_id_stem(appid,stem,sizeof(stem))<0){errno=EINVAL;return -1;}
+    if(app_paths_build(APP_PATH_LAUNCH,0,NULL,dir,sizeof(dir))) return -1;
+    if(make&&app_paths_mkdirs(dir,0700)) return -1;
+    if(snprintf(path,PATH,"%s/%s.memfix",dir,stem)>=PATH){errno=ENAMETOOLONG;return -1;}
+    return 0;
+}
+#define MEMFIX_MAGIC "ps5pcgl-memfix/1\n"
+int session_reason_memfix_load(uint32_t appid,int *answer)
+{
+    char path[PATH],*text=NULL;size_t size=0;
+    if(!answer){errno=EINVAL;return -1;}
+    *answer=SESSION_MEMFIX_NONE;
+    if(memfix_path(appid,path,0)) return -1;
+    int rc=runtime_read_file(path,64,&text,&size);
+    if(rc) return rc;
+    static const char yes[]=MEMFIX_MAGIC "answer=yes\n",no[]=MEMFIX_MAGIC "answer=no\n";
+    if(size==sizeof(yes)-1&&!memcmp(text,yes,size)) *answer=SESSION_MEMFIX_YES;
+    else if(size==sizeof(no)-1&&!memcmp(text,no,size)) *answer=SESSION_MEMFIX_NO;
+    memory_free(text);
+    if(!*answer){errno=EINVAL;return -1;}
+    return 0;
+}
+int session_reason_memfix_store(uint32_t appid,int answer)
+{
+    char path[PATH];
+    if(answer!=SESSION_MEMFIX_YES&&answer!=SESSION_MEMFIX_NO){errno=EINVAL;return -1;}
+    const char *text=answer==SESSION_MEMFIX_YES?MEMFIX_MAGIC "answer=yes\n":MEMFIX_MAGIC "answer=no\n";
+    if(memfix_path(appid,path,1)) return -1;
+    return runtime_write_atomic(path,text,strlen(text),0600)<0?-1:0;
+}
+int session_reason_memfix_forget(uint32_t appid)
+{
+    char path[PATH];
+    if(memfix_path(appid,path,0)) return -1;
+    if(unlink(path)&&errno!=ENOENT) return -1;
+    return 0;
+}

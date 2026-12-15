@@ -24,7 +24,9 @@ enum { JOB_SAVE = 1, JOB_LOAD = 2, JOB_STORAGE = 4, JOB_PROFILES = 8,
        /* night 2026-11-15 L3: "Moje presety" (docs/GAME_PRESETS.md) */
        JOB_PRESET = 8388608,
        /* 1.4.3 review: the cloud mode of one game read afresh for a deferred upload; ui-perf.bin read again after a failed read */
-       JOB_CLOUD_MODE = 16777216, JOB_PERF_READ = 33554432 };
+       JOB_CLOUD_MODE = 16777216, JOB_PERF_READ = 33554432,
+       /* 1.4.5: the result screen's memory fix answer (docs/GAME_PROFILES.md "Poprawka pamięci po awarii") */
+       JOB_MEMORY_FIX = 536870912 };
 /* Jobs that write game profiles (a cloud mode read before they land is stale: cloud_mode_fresh). */
 #define JOB_PROFILE_WRITES (JOB_EDIT_SAVE | JOB_EDIT_RESET | JOB_PRESET)
 #define PERF_RETRY_MS 30000u   /* ui-perf.bin unreadable: the next read (prefs_poll) */
@@ -205,6 +207,8 @@ struct UiBridge {
     int edit_resetting;                         /* UI: a reset + load is on its way (notice when it ends) */
     /* ---- night 2026-11-15 P3 "Resetuj Windows…": one job at a time (worker result under the lock) ---- */
     uint32_t winreset_appid; int winreset_done, winreset_rc, winreset_busy;
+    /* ---- 1.4.5 memory fix answer: one at a time (worker result under the lock) ---- */
+    uint32_t memfix_appid; int memfix_accept, memfix_done, memfix_rc, memfix_busy;
     /* ---- night 2026-11-15 L3 "Moje presety": one command at a time; job/profile written by the UI only while no command
      * runs, preset_work is the worker's own, preset_out/preset_report its result (under the lock) ---- */
     UiPresetJob preset_job; GameProfile *preset_profile; int preset_has_profile, preset_done, preset_command;
@@ -402,6 +406,16 @@ static void *worker(void *context)
             pthread_mutex_lock(&b->lock);
             b->winreset_done = 1; b->winreset_rc = rc;
             jobs &= ~JOB_WINDOWS_RESET;
+            if (!jobs) continue;
+        }
+        if (jobs & JOB_MEMORY_FIX) {
+            uint32_t appid = b->memfix_appid; int accept = b->memfix_accept;
+            pthread_mutex_unlock(&b->lock);
+            errno = 0;
+            int rc = b->ops.memory_fix ? b->ops.memory_fix(b->ops.context, appid, accept) : (errno = ENOSYS, -1);
+            pthread_mutex_lock(&b->lock);
+            b->memfix_done = 1; b->memfix_rc = rc;
+            jobs &= ~(unsigned)JOB_MEMORY_FIX;
             if (!jobs) continue;
         }
         if (jobs & (JOB_TILE_STATUS | JOB_TITLES | JOB_LANGUAGES)) {
@@ -2490,6 +2504,7 @@ static void launch_poll(UiBridge *b, const NetworkStatus *n)
         m->last_launch_appid = l->appid;
         m->last_launch_codes = (IssueReportCodes){.outcome=l->outcome};
         m->report_console_model = report.console_model;
+        l->memory_fix = report.memory_offer && b->ops.memory_fix ? UI_MEMFIX_ASK : UI_MEMFIX_NONE;   /* 1.4.5 */
         l->started_at = report.started_at; l->ended_at = report.ended_at;
         for (unsigned i = 0; i < UI_LAUNCH_STEPS; ++i) l->steps[i] = UI_STEP_DONE;
         if (!++b->launch_counter) ++b->launch_counter;
@@ -2617,6 +2632,33 @@ static int launch_intent(UiBridge *b, const UiIntent *in)
         if (l->state == UI_LAUNCH_FAILED || l->state == UI_LAUNCH_RESULT) { after_keep(b); memset(l, 0, sizeof(*l)); }
         return 0;
     }
+}
+
+/* ---------- 1.4.5 memory fix answer (result screen; docs/GAME_PROFILES.md "Poprawka pamięci po awarii") ---------- */
+static int memfix_intent(UiBridge *b, const UiIntent *in)
+{
+    UiLaunch *l = &b->model.launch;
+    if (l->state != UI_LAUNCH_RESULT || l->memory_fix != UI_MEMFIX_ASK || !in->appid || in->appid != l->appid) return 1;
+    if (!b->ops.memory_fix || !b->thread_started || b->memfix_busy) { notice(b, b->memfix_busy ? UI_NOTICE_BUSY : UI_NOTICE_UNAVAILABLE); return 1; }
+    pthread_mutex_lock(&b->lock);
+    b->memfix_appid = in->appid; b->memfix_accept = in->value ? 1 : 0; b->memfix_done = 0; b->jobs |= JOB_MEMORY_FIX;
+    pthread_cond_signal(&b->condition);
+    pthread_mutex_unlock(&b->lock);
+    b->memfix_busy = 1; l->memory_fix = UI_MEMFIX_SAVING;
+    return 0;
+}
+static void memfix_poll(UiBridge *b)
+{
+    if (!b->memfix_busy) return;
+    int done = 0, rc = 0, accept = 0; uint32_t appid = 0;
+    pthread_mutex_lock(&b->lock);
+    if (b->memfix_done) { done = 1; rc = b->memfix_rc; accept = b->memfix_accept; appid = b->memfix_appid; b->memfix_done = 0; }
+    pthread_mutex_unlock(&b->lock);
+    if (!done) return;
+    b->memfix_busy = 0;
+    UiLaunch *l = &b->model.launch;   /* the screen may have closed meanwhile: the answer is stored all the same */
+    if (l->state == UI_LAUNCH_RESULT && l->appid == appid && l->memory_fix == UI_MEMFIX_SAVING)
+        l->memory_fix = rc ? UI_MEMFIX_FAILED : accept ? UI_MEMFIX_ENABLED : UI_MEMFIX_DECLINED;
 }
 
 /* ---------- "Resetuj Windows…" (night 2026-11-15 P3, docs/WINDOWS_RESET.md) ---------- */
@@ -2860,6 +2902,7 @@ void ui_bridge_sync(UiBridge *b, const NetworkStatus *n, const UiViewRequest *r,
     sgdb_poll(b);
     tile_poll(b);
     winreset_poll(b);
+    memfix_poll(b);
     preset_poll(b);
     tile_status_poll(b);
     cache_poll(b, n);
@@ -2984,6 +3027,8 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
     }
     case UI_INTENT_LAUNCH_CANCEL: case UI_INTENT_LAUNCH_RETRY: case UI_INTENT_LAUNCH_SKIP_CLOUD: case UI_INTENT_LAUNCH_CLOSE:
         return launch_intent(b, in);
+    case UI_INTENT_MEMORY_FIX:
+        return memfix_intent(b, in);
     case UI_INTENT_TILE:
         if (!b->ops.tile_create) break; /* older glue: the action op answers */
         if (!in->appid) { errno = EINVAL; return -1; }

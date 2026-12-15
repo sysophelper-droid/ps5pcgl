@@ -258,6 +258,83 @@ class SessionReasonTests(unittest.TestCase):
         r = self.h('load', private, 220)
         self.assertEqual((r['rc'], r['code'], r['vc'], r['name']), (0, CODE['missing_mfc'], 2008, 'mfc90u.dll'))
 
+    MEMFIX = ("wine-ps5: a fixed reservation of 0x10000000000 bytes at 0x58000000000 lies beyond the title's address space "
+              "(host limit 0x7f0000000000, reported top 0x7ffffffeffff): status 0xc0000018")
+
+    def memfix_line(self, text):
+        path = self.work / 'm.log'
+        path.write_bytes(text.encode('latin-1') if isinstance(text, str) else text)
+        r = self.h('memfix_line', path)
+        self.assertEqual(r['managed_end'], 0)
+        return r['rc']
+
+    def test_memfix_line_needs_the_whole_wine_1260_refusal(self):
+        """1.4.5: the detector takes only one whole line with Wine 1260's refusal and its status 0xc0000018."""
+        self.assertEqual(self.memfix_line(head() + wine(1, self.MEMFIX)), 1)
+        self.assertEqual(self.memfix_line(head() + rec(1, 'PW_WINE64 start') + 'WINE ' + self.MEMFIX), 1)       # last line, no newline
+        for name, text in (('placed elsewhere (status 0)', self.MEMFIX.replace('0xc0000018', '0')),
+                           ('another status', self.MEMFIX.replace('0xc0000018', '0xc0000017')),
+                           ('the 1266 move line', "wine-ps5: 3 fixed reservations beyond the title's address space moved so far "
+                                                  "(PW_PS5_HIGH_RESERVE_SHIFT=1)"),
+                           ('cut before the status', self.MEMFIX[:-20]),
+                           ('parts on two lines', self.MEMFIX.replace(' lies beyond', '\n lies beyond')),
+                           ('too long a line', self.MEMFIX + ' ' + 'x' * 1100),
+                           ('empty', '')):
+            with self.subTest(name=name):
+                self.assertEqual(self.memfix_line(head() + wine(1, text) if text else ''), 0)
+        self.assertEqual(self.memfix_line(b'\0\xff' * 5000 + b'\n' + ('WINE ' + self.MEMFIX + '\n').encode()), 1)   # binary before it
+
+    def test_memfix_log_reads_only_the_tail(self):
+        logs = self.work / 'logs'
+        logs.mkdir()
+        tail = 1024 * 1024
+        (logs / 'session-1.log').write_text(head() + wine(1, self.MEMFIX) + rec(2, 'PW_WINE64 session_end reason=wine-exit'))
+        self.assertEqual(self.h('memfix_log', logs, 1), {'rc': 1, 'errno': 0, 'managed_end': 0})
+        filler = rec(9, 'WINE 0024:fixme:x ' + 'y' * 100)
+        big = head() + filler * (2 * tail // len(filler))
+        (logs / 'session-2.log').write_text(big + wine(1, self.MEMFIX))                    # huge log, the line in the tail
+        self.assertEqual(self.h('memfix_log', logs, 2)['rc'], 1)
+        (logs / 'session-3.log').write_text(head() + wine(1, self.MEMFIX) + big)          # only before the tail: not read
+        self.assertEqual(self.h('memfix_log', logs, 3)['rc'], 0)
+        line = wine(1, self.MEMFIX)
+        (logs / 'session-4.log').write_text(head() + 'p' * 100 + '\n' + line + 'z' * (tail - len(line) // 2))   # the tail cuts it
+        self.assertEqual(self.h('memfix_log', logs, 4)['rc'], 0)
+        (logs / 'session-5.log').write_text('')
+        self.assertEqual(self.h('memfix_log', logs, 5)['rc'], 0)
+        self.assertEqual(self.h('memfix_log', logs, 6), {'rc': -1, 'errno': 2, 'managed_end': 0})
+        (logs / 'session-7.log').symlink_to(logs / 'session-1.log')
+        self.assertEqual(self.h('memfix_log', logs, 7)['rc'], -1)                         # never follows a link
+
+    def test_memfix_window_and_runtime(self):
+        out = lambda *a: subprocess.run([str(self.bin), *map(str, a)], capture_output=True, text=True, check=True, env=ENV).stdout.strip()
+        self.assertEqual([out('memfix_window', a, b) for a, b in ((1000, 1000), (1000, 1179), (1000, 1180), (0, 100), (1000, 999), (5, 0))],
+                         ['1', '1', '0', '0', '0', '0'])
+        self.assertEqual(json.loads(out('memfix_runtime', '0.2.0-ps5pcgl.38', '0.2.0-ps5pcgl.39', '0.2.0-ps5pcgl.37', '0.2.0-ps5steam.36',
+                                        '0.2.0-ps5pcgl.', '0.2.0-ps5pcgl.38x', 'private-build', '-', '')),
+                         [1, 1, 0, 0, 1, 1, 1, 0, 0])
+
+    def test_memfix_answer_is_kept_per_game(self):
+        private = self.work / 'private'
+        private.mkdir(mode=0o700)
+        self.assertEqual(self.h('memfix_load', private, 220), {'rc': 1, 'errno': 0, 'answer': 0})
+        self.assertEqual(self.h('memfix_store', private, 220, 2)['rc'], 0)
+        path = private / 'launch' / 'steam-220.memfix'
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(path.read_text(), 'ps5pcgl-memfix/1\nanswer=no\n')
+        self.assertEqual(self.h('memfix_load', private, 220), {'rc': 0, 'errno': 0, 'answer': 2})
+        self.assertEqual(self.h('memfix_store', private, 0x10000007, 1)['rc'], 0)
+        self.assertEqual(self.h('memfix_load', private, 0x10000007)['answer'], 1)
+        self.assertTrue((private / 'launch' / 'epic-7.memfix').is_file())
+        self.assertEqual(self.h('memfix_load', private, 221)['rc'], 1)
+        for bad in (0, 3):
+            self.assertEqual(self.h('memfix_store', private, 220, bad), {'rc': -1, 'errno': 22})
+        for bad in ('', 'ps5pcgl-memfix/1\nanswer=maybe\n', 'ps5pcgl-memfix/2\nanswer=no\n', 'x' * 100):
+            path.write_text(bad)
+            self.assertEqual(self.h('memfix_load', private, 220)['rc'], -1, bad)
+        self.assertEqual(self.h('memfix_forget', private, 220)['rc'], 0)
+        self.assertFalse(path.exists())
+        self.assertEqual(self.h('memfix_forget', private, 220)['rc'], 0)
+
     def test_tokens_are_stable(self):
         out = subprocess.run([str(self.bin), 'tokens'], capture_output=True, text=True, check=True)
         self.assertEqual(json.loads(out.stdout), ['none', 'missing-dll', 'missing-mfc', 'wrong-arch', 'installer', 'opengl', 'crash-at', 'crash',

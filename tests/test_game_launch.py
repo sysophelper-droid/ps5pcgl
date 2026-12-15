@@ -1341,6 +1341,31 @@ class GameLaunchTests(unittest.TestCase):
         lines = self.env_lines(self.profile_text())
         self.assertIn('PW_PS5_HIGH_RESERVE_SHIFT=1', lines); self.assertNotIn('PW_PS5_VIRTUAL_LIMIT=1', lines)
         self.assertEqual(len(lines), 5, lines); self.assertEqual(r['recipe'], [512], r)
+        # 1.4.5: Death Stranding from Steam (1190460) and the Director's Cut (1850570) by the app id, whatever the start file;
+        # the Director's Cut elsewhere by ds.exe's traits: 64-bit, >= 8 MiB, "DEATH STRANDING" in ProductName/FileDescription.
+        for steam in (1190460, 1850570):
+            with self.subTest(steam=steam):
+                self.fresh(); (self.game / 'DS').mkdir(parents=True); (self.game / 'DS/ds.exe').write_bytes(self.exes[('none', APPID)])
+                self.assertEqual(self.h('record', self.game, 'DS/ds.exe', appid=steam)['rc'], 0)
+                r = self.run_launch(exe='DS\\ds.exe', appid=steam); self.assertEqual(r['prepare']['rc'], 0, r)
+                lines = self.env_lines(self.profile_text(steam))
+                self.assertIn('PW_PS5_HIGH_RESERVE_SHIFT=1', lines); self.assertIn('PW_PS5_VIRTUAL_LIMIT=1', lines)
+                self.assertEqual(r['recipe'], [512], r)
+        pad = b'\0' * (8 << 20)
+        def ds(product='DEATH STRANDING DIRECTOR\'S CUT', key='ProductName', arch=64, padding=pad):
+            pe = make_test_pe.make_game(arch=arch, imports=('kernel32.dll', 'd3d11.dll'))
+            make_test_pe.add_version_resource(pe, {'CompanyName': 'Synthetic', key: product})
+            return pe.build() + padding
+        r, text = one('DS/ds.exe', ds())
+        self.assertIn('PW_PS5_HIGH_RESERVE_SHIFT=1', self.env_lines(text)); self.assertEqual(r['recipe'], [512], r)
+        r, text = one('DSDC/DS.EXE', ds('death stranding', key='FileDescription'))     # any case, FileDescription too
+        self.assertIn('PW_PS5_VIRTUAL_LIMIT=1', self.env_lines(text)); self.assertEqual(r['recipe'], [512], r)
+        for name, data in (('another product', ds('Dark Souls')), ('small', ds(padding=b'')), ('32-bit', ds(arch=32)),
+                           ('no resource', self.exes[('none', APPID)] + pad), ('other file', None)):
+            with self.subTest(negative=name):
+                r, text = one('DS/ds.exe' if data else 'DS/dsx.exe', data or ds())
+                self.assertNotIn('PW_PS5_HIGH_RESERVE_SHIFT', text); self.assertNotIn('PW_PS5_VIRTUAL_LIMIT', text)
+                self.assertEqual(r['recipe'], [], r)
         r, text = one('pes/PES6.exe', self.exes[('d3d9_32', APPID)], extra=('pes/dat/e_text.afs', 'pes/dat/g_text.afs'))
         self.assertEqual(r['recipe_failed'], errno.EINVAL, r)                      # the test template's system.reg is no Wine hive
         (self.work / 'prospero/prefixes/steam-220/system.reg').write_text('WINE REGISTRY Version 2\n\n[Software\\\\Wine] 1\n"a"="b"\n')
@@ -2968,6 +2993,72 @@ class GameLaunchTests(unittest.TestCase):
         shutil.rmtree(self.work / 'prospero/logs')
         back = self.h('recover', 'from=prospero-win', f'session={r["start"]["session"]}', now=1700002500)
         self.assertEqual((back['outcome'], back['reason_stage']), (6, 11))
+
+    MEMFIX = rec(2, "WINE wine-ps5: a fixed reservation of 0x10000000000 bytes at 0x58000000000 lies beyond the title's address "
+                    "space (host limit 0x7f0000000000, reported top 0x7ffffffeffff): status 0xc0000018")
+
+    def test_memory_fix_is_offered_once_after_a_short_session_with_wine_1260s_refusal(self):
+        """1.4.5 (docs/GAME_PROFILES.md "Poprawka pamięci po awarii"): a session that ended within 3 minutes with Wine 1260's
+        refusal in its log tail offers PW_PS5_HIGH_RESERVE_SHIFT=1 + PW_PS5_VIRTUAL_LIMIT=1 for the game (runtime .38+); Yes writes
+        both into the profile's env, No changes nothing; either answer is kept and the game is not asked again until its profile is
+        reset. Runtime 906: 1 offered, 2 answered, 3 runtime too old, 4 named already, 10 Yes, 11 No."""
+        self.runtime(version='0.2.0-ps5pcgl.38')
+        self.install()
+        def session(log, last=60, end=1700009000):
+            # the window: the log's head time (1700000010) to its last write (mtime), not the app's late recovery (end)
+            r = self.run_launch('start', now=1700000000)
+            self.logs(log)
+            os.utime(self.work / 'prospero/logs/session-0.log', (1700000010 + last, 1700000010 + last))
+            return self.h('recover', 'from=prospero-win', f'session={r["start"]["session"]}', 'exit=0', now=end)
+        back = session(CRASH_LOG + self.MEMFIX)
+        self.assertEqual((back['finish'], back['memfix'], back['memfix_stage']), (0, 1, 1))
+        back = session(CRASH_LOG + self.MEMFIX, last=500)                                    # not soon after the start
+        self.assertEqual((back['memfix'], back['memfix_stage']), (0, 6))
+        back = session(CRASH_LOG + self.MEMFIX, last=-20)                                    # written before its head time
+        self.assertEqual((back['memfix'], back['memfix_stage']), (0, 6))
+        self.assertEqual(session(CRASH_LOG)['memfix'], 0)                                    # no refusal in the log
+        self.assertEqual(session(CLEAN_LOG + self.MEMFIX)['memfix'], 1)                      # any outcome
+        # No: nothing written, kept, not asked again
+        r = self.h('memfix', 0)
+        self.assertEqual((r['rc'], r['profile']['env'], r['memfix_stage']), (0, 0, 11))
+        self.assertEqual((self.private / 'launch' / f'steam-{APPID}.memfix').read_text(), 'ps5pcgl-memfix/1\nanswer=no\n')
+        back = session(CRASH_LOG + self.MEMFIX)
+        self.assertEqual((back['memfix'], back['memfix_stage']), (0, 2))
+        # the profile reset forgets the answer; Yes writes both lines, the next start has them, the game is not asked again
+        self.assertEqual(self.h('memfix_reset')['rc'], 0)
+        self.assertFalse((self.private / 'launch' / f'steam-{APPID}.memfix').exists())
+        self.assertEqual(session(CRASH_LOG + self.MEMFIX)['memfix'], 1)
+        r = self.h('memfix', 1)
+        self.assertEqual((r['rc'], r['profile']['env'], r['memfix_stage']), (0, 2, 10))
+        r = self.run_launch(); self.assertEqual(r['prepare']['rc'], 0, r)
+        lines = self.env_lines(self.profile_text())
+        self.assertIn('PW_PS5_HIGH_RESERVE_SHIFT=1', lines); self.assertIn('PW_PS5_VIRTUAL_LIMIT=1', lines)
+        back = session(CRASH_LOG + self.MEMFIX)
+        self.assertEqual((back['memfix'], back['memfix_stage']), (0, 2))
+        # the profile names the shift itself (=0: the player's choice): never asked; Yes then keeps the player's line
+        self.assertEqual(self.h('memfix_reset')['rc'], 0)
+        self.assertEqual(self.h('override', env_a='PW_PS5_HIGH_RESERVE_SHIFT=0')['rc'], 0)
+        back = session(CRASH_LOG + self.MEMFIX)
+        self.assertEqual((back['memfix'], back['memfix_stage']), (0, 4))
+        r = self.h('memfix', 1)
+        self.assertEqual((r['rc'], r['profile']['env']), (0, 2))
+        # no free env line for the shift: ENOSPC, nothing kept (asked again after the next such session)
+        self.assertEqual(self.h('memfix_reset')['rc'], 0)
+        self.assertEqual(self.h('override', env_fill=5)['rc'], 0)
+        r = self.h('memfix', 1)
+        self.assertEqual((r['rc'], r['errno'], r['memfix_failed'], r['profile']['env']), (-1, 28, 28, 5))
+        self.assertFalse((self.private / 'launch' / f'steam-{APPID}.memfix').exists())
+        # a runtime before Wine 1266: no offer
+        self.assertEqual(self.h('memfix_reset')['rc'], 0)
+        self.runtime(version='0.2.0-ps5pcgl.37')
+        back = session(CRASH_LOG + self.MEMFIX)
+        self.assertEqual((back['memfix'], back['memfix_stage']), (0, 3))
+        # purging the game's data (its profile with the fix) forgets the answer too (review fix)
+        self.runtime(version='0.2.0-ps5pcgl.38')
+        self.assertEqual(self.h('memfix', 0)['rc'], 0)
+        self.assertTrue((self.private / 'launch' / f'steam-{APPID}.memfix').exists())
+        self.assertEqual(self.h('purge')['rc'], 0)
+        self.assertFalse((self.private / 'launch' / f'steam-{APPID}.memfix').exists())
 
     CAPS19 = ('return', 'exit', 'vkd3d', 'memory_guard', 'audio_surround', 'refresh_120', 'players4', 'pad_playstation', 'overlay', 'base_layers')
 

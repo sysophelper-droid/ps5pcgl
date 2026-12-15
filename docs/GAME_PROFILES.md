@@ -163,7 +163,8 @@ Wejście: `SteamAppInstallInfo.launch[]` (WP-B) i lista plików instalacji (`PeI
    - **UDK**: klucz `EULAAccepted` ([GAME_LAUNCH.md](GAME_LAUNCH.md) §2, krok 7).
 2f. Przepisy gier (od 1.1.8; poz. 24 — dane z PC5 v2.3.13 `recipes[]`, `known_games[]`, `program_versions[]`, `installer_keys[]`
    (LGPL-2.1+) i prospero-win-profiles `2db551b` (MIT); tabela `recipes[]` w `src/game_launch.c`): przepis pasuje do nazwy pliku
-   startowego z profilu (dowolna wielkość liter), pliku obok niego albo appid Steam; przy każdym starcie, wybory gracza wygrywają.
+   startowego z profilu (dowolna wielkość liter; od 1.4.5 ogólna nazwa tylko razem z cechami pliku: architektura, rozmiar, zasób
+   wersji), pliku obok niego albo appid Steam; przy każdym starcie, wybory gracza wygrywają.
    | Gra | Plik / warunek | Przepis |
    | --- | --- | --- |
    | GTA IV: Complete Edition | `GTAIV.exe` | `commandline.txt` obok, gdy go nie ma (`-availablevidmem 1536 -nomemrestrict -norestrictions -width/-height` pulpitu `-refreshrate 60 -fullscreen`, po linii); `d3d9.weakRenderTargetFlushHint = True` |
@@ -178,6 +179,7 @@ Wejście: `SteamAppInstallInfo.launch[]` (WP-B) i lista plików instalacji (`PeI
    | Baldur's Gate II (od 1.2.0) | `BGMain.exe` | tylko z `wine_d3d_config`: `WINE_D3D_CONFIG=renderer=vulkan,VideoMemorySize=2048` (grafika z wykrycia) |
    | Call of Juarez (od 1.2.9) | `CoJ.exe` obok `ChromeEngine3.dll` | „Widok: Cały pulpit Wine”, gdy profil ma „Okno gry” (bit `RECIPE_VIEW` 256): okno Javy przed DXVK zostawiało mały obszar widoku i sterownik PS5 zatrzymywał na nim kursor i obrót kamery |
    | Death Stranding (od 1.4.3) | `DeathStranding.exe` (wersja Epic; nie ogólne `ds.exe`) | wiersz env `PW_PS5_VIRTUAL_LIMIT=1` (bit `RECIPE_ENV` 512), chyba że profil sam ma `PW_PS5_VIRTUAL_LIMIT`: przestrzeń adresowa podawana grze kończy się tam, gdzie tytuł może mapować (Wine 1260 w runtime `.37`, [RUNTIME_37.md](RUNTIME_37.md) §6); od 1.4.4 także wiersz `PW_PS5_HIGH_RESERVE_SHIFT=1` (każdy wiersz osobno: profil z `PW_PS5_HIGH_RESERVE_SHIFT=0` wyłącza tylko ten): stałe rezerwacje poza przestrzenią tytułu przesuwane o jedno przesunięcie poniżej jego limitu (Wine 1266 w runtime `.38`, [RUNTIME_38.md](RUNTIME_38.md)); starszy runtime ignoruje obie zmienne |
+   | Death Stranding ze Steama i Director's Cut (od 1.4.5) | Steam 1190460 i 1850570 (dowolny plik startowy); poza Steamem (Epic: Director's Cut) `ds.exe` tylko z cechami pliku: PE 64-bit, 8–2048 MiB, w zasobie wersji `ProductName` albo `FileDescription` zawiera „DEATH STRANDING” (dowolna wielkość liter; `pe_version_string`) | te same dwa wiersze env co wyżej (bit `RECIPE_ENV` 512, każdy ustępuje profilowi); inne `ds.exe` (bez zasobu wersji, inna nazwa produktu, mniejsze, 32-bit) nie pasują. Cechy wersji spoza Epic przyjęte z silnika (Decima) — niesprawdzone na kopii Steam/DC (testy hosta na syntetycznych PE) |
 
    Pamięć DXVK z przepisu (2048–6144 MiB) zastępuje 4096 MiB w `DXVK_CONFIG=dxgi.maxDeviceMemory=…`; linie `dxvk.conf` przepisu
    trafiają razem z budżetem do `<prefiks>/drive_c/.ps5pcgl-dxvk.conf` (`DXVK_CONFIG_FILE=C:/.ps5pcgl-dxvk.conf` — wartość wiersza env
@@ -584,6 +586,32 @@ efektywna (`game_refresh_effective_120`) jest Włączone; inaczej żadnej linii 
 v1.4.3: pełny odczyt i powrót), `tests.test_game_preset`, `tests.test_game_launch`
 (`test_120hz_default_follows_the_global_setting_and_the_game_choice`), `tests.test_ui_bridge` (`ui-hz.bin`; `ui-perf.bin` bez
 zmian), `tests.test_app_shell`, `tests.test_ui_screens` (`settings-games-hz`, `runtime-hz-default`).
+
+### Poprawka pamięci po awarii (1.4.5)
+
+Półautomat dla gier, które jak Death Stranding robią stałe rezerwacje poza przestrzenią adresową tytułu (Wine 1260/1266,
+[RUNTIME_38.md](RUNTIME_38.md)). Po powrocie z sesji (`game_launch_memory_offer`, przed `game_launch_finish`) aplikacja pyta na
+ekranie wyniku sesji: „Ta gra potrzebuje poprawki pamięci. Włączyć ją dla tej gry?” (klucze `crash.memory_fix.*`), gdy wszystkie
+warunki są spełnione:
+
+| Warunek | Szczegół |
+| --- | --- |
+| krótka sesja | sesja gry jak przy czasie gry Epic/GOG: start = czas z nagłówka `session-N.log` (bez niego: przekazanie do runtime'u), koniec = ostatni zapis logu (mtime); koniec < 180 s po starcie (`SESSION_MEMFIX_WINDOW_S`), dowolny wynik sesji; późny powrót do aplikacji nie gubi pytania |
+| odmowa Wine 1260 w logu | jeden cały wiersz `wine-ps5: a fixed reservation of … lies beyond the title's address space …): status 0xc0000018` w ostatnim 1 MiB `session-N.log` (`SESSION_MEMFIX_TAIL`; wiersz przecięty początkiem ogona i wiersze > 1024 B pomijane); status 0 (rezerwacja umieszczona gdzie indziej) nie wystarcza |
+| runtime z Wine 1266 | `0.2.0-ps5pcgl.N` z N ≥ 38 albo wersja innego kształtu (runtime prywatny); `ps5steam.N` i `ps5pcgl` < 38 — bez pytania; runtime nieczytelny — bez pytania |
+| zmienna jeszcze nienazwana | ani env profilu gry, ani `.profile` sesji (wiersz przepisu, np. Death Stranding) nie zawiera `PW_PS5_HIGH_RESERVE_SHIFT=` (także `=0` gracza) |
+| jeszcze bez odpowiedzi | brak `<prywatne>/launch/<stem>.memfix` (uszkodzony plik liczy się jak odpowiedź) |
+
+„Tak, włącz poprawkę” dopisuje do env profilu `PW_PS5_HIGH_RESERVE_SHIFT=1`, potem `PW_PS5_VIRTUAL_LIMIT=1` (nazwa, którą profil już
+ma, zostaje bez zmian; następne uruchomienie ma obie zmienne, w Opcjach runtime widać je i można je usunąć albo ustawić `=0`);
+„Nie, nie pytaj ponownie” niczego nie zmienia. Odpowiedź (`ps5pcgl-memfix/1`, `answer=yes|no`, 0600) zapisuje wątek roboczy mostu
+(`JOB_MEMORY_FIX`); gra nie jest pytana ponownie, dopóki profil nie zostanie zresetowany (`game_launch_profile_reset` usuwa plik).
+Gdy dla zmiennej przesunięcia nie ma wolnego wiersza (5 linii env), nic nie jest zapisane (ENOSPC), ekran mówi, że trzeba zwolnić
+wiersz, a następna taka sesja zapyta ponownie. „Zamknij” bez odpowiedzi też nic nie zapisuje. Wyczyszczenie danych gry (profil
+z poprawką znika) usuwa też odpowiedź. Diagnostyka `runtime.stage 906`:
+1 zapytano, 2 odpowiedź już jest, 3 runtime bez Wine 1266, 4 zmienna nazwana, 5 runtime nieczytelny, 6 odmowa w logu, ale sesja
+nie była krótka (albo jej czasy nieznane), 10 Tak, 11 Nie; błąd = errno —
+nigdy nazwa gry ani adresy z wiersza. Domyślne włączenie dla wszystkich gier dopiero po kolejnych grach bez regresji.
 
 ### Rekord binarny v1–v11 (`<katalog profili>/steam-<appid>.bin`)
 

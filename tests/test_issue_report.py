@@ -1,5 +1,6 @@
 """Host coverage of the GitHub issue URL and the settings it may disclose."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -19,9 +20,14 @@ class IssueReportTests(unittest.TestCase):
                         "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-I", ROOT / "src",
                         ROOT / "tests/issue_report_harness.c", ROOT / "src/issue_report.c", "-o", cls.program], check=True)
 
-    def report(self, mode=1, consent=0, cap=1201, store=0, target=1, name="Synthetic game"):
+    def report(self, mode=1, consent=0, cap=1201, store=0, target=1, name="Synthetic game", firmware=None, model=None):
+        env = {k: v for k, v in os.environ.items() if k not in ("ISSUE_FW", "ISSUE_MODEL")}
+        if firmware is not None:
+            env["ISSUE_FW"] = "%x" % firmware
+        if model is not None:
+            env["ISSUE_MODEL"] = str(model)
         result = subprocess.run([self.program, *map(str, (mode, consent, cap, store, target)), name],
-                                capture_output=True, text=True, check=True, timeout=15)
+                                capture_output=True, text=True, check=True, timeout=15, env=env)
         flag, url = result.stdout.splitlines()
         self.assertLess(len(url), cap)
         if int(flag) == -1:
@@ -133,3 +139,22 @@ class IssueReportTests(unittest.TestCase):
             self.assertIn("runtime-version", form)
             self.assertIn("console", form)
             self.assertIn("codes", form)
+
+    def test_firmware_follows_the_model_and_is_never_guessed(self):
+        # 1.4.5: "PS5 model and firmware" = model + system software (two BCD bytes), unknown parts left out.
+        self.assertEqual(self.report(firmware=0x13600000)[2]["console"], "PS5 Pro, 13.60")
+        self.assertEqual(self.report(firmware=0x13600001, model=1)[2]["console"], "PS5, 13.60")
+        self.assertEqual(self.report(firmware=0)[2]["console"], "PS5 Pro")
+        self.assertEqual(self.report(firmware=0x1a000000)[2]["console"], "PS5 Pro")      # not BCD: unknown
+        self.assertEqual(self.report(firmware=0x10010000, model=255)[2]["console"], "10.01")
+        self.assertNotIn("console", self.report(firmware=0x00600000, model=255)[2])     # major 0: unknown
+        result = subprocess.run([self.program, "10", "0", "1201", "0", "1", "x"], capture_output=True, text=True, check=True, timeout=15)
+        self.assertEqual(result.stdout.split(), ["13.60", "13.60", "1.00", "9.05", "10.01", "-", "-", "-", "-", "-"])
+
+    def test_firmware_is_whole_or_left_out_in_short_urls(self):
+        seen = set()
+        for cap in range(360, 480, 3):
+            flags, _, fields = self.report(cap=cap, firmware=0x13600000)
+            if flags >= 0:
+                seen.add(fields.get("console"))
+        self.assertEqual(seen, {None, "PS5 Pro, 13.60"})

@@ -368,7 +368,11 @@ static void build_items(AppShell *s,const Navigation *n,const UiModel *m)
             if((m->launch.error==UI_LAUNCH_E_RUNTIME_MISSING||m->launch.error==UI_LAUNCH_E_RUNTIME_DAMAGED)&&m->system.feature==UI_FEATURE_READY)
                 push(s,APP_ITEM_LAUNCH_RUNTIME,!ui_system_blocks_launch(&m->system));
             push(s,APP_ITEM_LAUNCH_RETRY,m->launch_feature==UI_FEATURE_READY);push(s,APP_ITEM_LAUNCH_CLOSE,1);
-        }else if(st==UI_LAUNCH_RESULT||st==UI_LAUNCH_IDLE)push(s,APP_ITEM_LAUNCH_CLOSE,1);
+        }else if(st==UI_LAUNCH_RESULT||st==UI_LAUNCH_IDLE){
+            /* 1.4.5: the memory fix question first (Yes, No: not asked again), then Close (no answer: asked after the next such session) */
+            if(st==UI_LAUNCH_RESULT&&m->launch.memory_fix==UI_MEMFIX_ASK){push(s,APP_ITEM_MEMFIX_YES,1);push(s,APP_ITEM_MEMFIX_NO,1);}
+            push(s,APP_ITEM_LAUNCH_CLOSE,1);
+        }
     }
 }
 /* Value of "Język aplikacji": "Systemowy (English)" for "auto" (the language it resolves to), else the endonym. */
@@ -446,7 +450,7 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
         I18N_OFFLINE_TITLE,I18N_OFFLINE_SCAN,NO_TEXT,NO_TEXT,
         I18N_FPS_ROW_DEFAULT,I18N_PERF_ROW_CORNER,I18N_PERF_ROW_SIZE,
         NO_TEXT /* APP_ITEM_SET_GROUP: the group's name */,I18N_SETTINGS_ROW_GAME_UPDATES,I18N_SETTINGS_ROW_SWITCH_KEYS,I18N_SETTINGS_ROW_CLOUD,I18N_CDN_TITLE,
-        I18N_REPORT_PROBLEM,I18N_REPORT_WORKS,I18N_SHELL_RT_REFRESH};
+        I18N_REPORT_PROBLEM,I18N_REPORT_WORKS,I18N_SHELL_RT_REFRESH,I18N_CRASH_MEMORY_FIX_YES,I18N_CRASH_MEMORY_FIX_NO};
     _Static_assert(sizeof(labels)/sizeof(labels[0])==APP_ITEM_COUNT,"one label per item");
     const char *label=it->item<APP_ITEM_COUNT?tx(labels[it->item]):"";
     if(m&&it->item==APP_ITEM_LAUNCH_RETRY&&app_shell_launch_runtime(s,m)==APP_RT_LINE_READY)label=tx(I18N_RUNTIME_FETCH_ITEM_PLAY);
@@ -1445,6 +1449,7 @@ static void run_item(AppShell *s,Navigation *n,const NetworkStatus *net,const Ui
     case APP_ITEM_LAUNCH_CANCEL:add_intent(a,UI_INTENT_LAUNCH_CANCEL,m?m->launch.appid:0,0);if(n->view==NAV_LAUNCH)nav_back(n);break;
     case APP_ITEM_LAUNCH_RETRY:if(m&&ui_system_blocks_launch(&m->system))system_gate(s,n,m,a);else{add_intent(a,UI_INTENT_LAUNCH_RETRY,m?m->launch.appid:0,0);s->runtime_for=0;}break;
     case APP_ITEM_LAUNCH_SKIP_CLOUD:if(m&&ui_system_blocks_launch(&m->system))system_gate(s,n,m,a);else add_intent(a,UI_INTENT_LAUNCH_SKIP_CLOUD,m?m->launch.appid:0,0);break;
+    case APP_ITEM_MEMFIX_YES:case APP_ITEM_MEMFIX_NO:add_intent(a,UI_INTENT_MEMORY_FIX,m?m->launch.appid:0,item==APP_ITEM_MEMFIX_YES);break;
     case APP_ITEM_LAUNCH_CLOSE:add_intent(a,UI_INTENT_LAUNCH_CLOSE,m?m->launch.appid:0,0);if(n->view==NAV_LAUNCH)nav_back(n);
         if(m&&m->system.rt_state!=UI_RTF_RUNNING)s->runtime_for=0;break;   /* a running job keeps its game (the Play row) */
     case APP_ITEM_LAUNCH_RUNTIME:s->confirm_kind=APP_CONFIRM_RUNTIME;s->confirm_repair=0;s->confirm_appid=m?m->launch.appid:0;nav_open(n,NAV_CONFIRM);break;

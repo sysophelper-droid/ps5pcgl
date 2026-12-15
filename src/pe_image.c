@@ -165,6 +165,60 @@ int pe_export_name(const PeReader *r,const PeImage *o,char *out,size_t capacity)
  uint32_t name=le32(e+12);if(!name)return 1;
  return read_string(r,o,name,out,capacity)?-1:0;
 }
+/* Version resource (1.4.5). One directory level: the entry of id (UINT32_MAX: the first one), its offset relative to the
+ * resource directory; sub = 1 for a subdirectory. 0, 1 none, -1 errno. */
+static int res_entry(const PeReader *r,const PeImage *o,uint32_t base,uint32_t size,uint32_t at,uint32_t id,uint32_t *next,int *sub){
+ unsigned char d[16],e[8];if(at>size||size-at<16||pe_read_rva(r,o,base+at,d,16))return fail(EINVAL);
+ uint32_t named=le16(d+12),ids=le16(d+14),total=named+ids;
+ if(total>(size-at-16)/8)return fail(EINVAL);
+ for(uint32_t i=id==UINT32_MAX?0:named;i<total;++i){
+  if(pe_read_rva(r,o,base+at+16+8*i,e,8))return -1;
+  uint32_t name=le32(e),off=le32(e+4);
+  if(id!=UINT32_MAX&&((name&0x80000000u)||name!=id))continue;
+  *sub=(off&0x80000000u)!=0;*next=off&0x7fffffffu;return 0;
+ }
+ return 1;
+}
+/* One VS_VERSIONINFO block level of [at,end) in v: String blocks (depth 3, under StringFileInfo) named key. */
+static int ver_walk(const unsigned char *v,size_t at,size_t end,unsigned depth,const char *key,char *out,size_t capacity,int cut){
+ while(at+6<=end){
+  size_t len=le16(v+at),stop=at+len;if(len<6||(stop>end&&!cut))return -1;
+  if(stop>end)stop=end;   /* a resource read in part: the blocks it cuts end with it */
+  size_t k=at+6,n=0;char name[32];int fits=1;
+  while(k+1<stop&&(v[k]|v[k+1])){if(n+1<sizeof(name)&&!v[k+1])name[n++]=(char)v[k];else fits=0;k+=2;}
+  name[n]=0;if(k+1>=stop&&depth<3)return -1;
+  size_t value=(k+2+3)&~(size_t)3;
+  if(depth==3){
+   if(fits&&!strcmp(name,key)){size_t w=0;
+    for(size_t c=value;c+1<stop&&(v[c]|v[c+1])&&w+1<capacity;c+=2){unsigned ch=le16(v+c);out[w++]=ch>=0x20&&ch<0x7f?(char)ch:'?';}
+    out[w]=0;return 1;}
+  }else if(depth<PE_VERSION_DEPTH-1u&&(depth!=1||(fits&&!strcmp(name,"StringFileInfo")))){
+   size_t child=depth==0?((value+le16(v+at+2)+3)&~(size_t)3):value;   /* the root's value: VS_FIXEDFILEINFO (bytes) */
+   if(child<stop){int rc=ver_walk(v,child,stop,depth+1,key,out,capacity,cut);if(rc)return rc;}
+  }
+  at=(stop+3)&~(size_t)3;
+ }
+ return 0;
+}
+int pe_version_string(const PeReader *r,const PeImage *o,const char *key,char *out,size_t capacity){
+ if(out&&capacity)out[0]=0;
+ if(!r||!o||!key||!key[0]||strlen(key)>=32||!out||!capacity)return fail(EINVAL);
+ if(o->directory_count<=PE_DIR_RESOURCE||!o->directories[PE_DIR_RESOURCE].rva||o->directories[PE_DIR_RESOURCE].size<16)return 1;
+ uint32_t base=o->directories[PE_DIR_RESOURCE].rva,size=o->directories[PE_DIR_RESOURCE].size,at=0;int sub=0,rc;
+ static const uint32_t path[3]={16u /* RT_VERSION */,UINT32_MAX,UINT32_MAX};
+ for(unsigned level=0;level<3;++level){
+  if((rc=res_entry(r,o,base,size,at,path[level],&at,&sub)))return rc;
+  if(sub!=(level<2))return fail(EINVAL);
+ }
+ unsigned char entry[16];if(at>size||size-at<16||pe_read_rva(r,o,base+at,entry,16))return fail(EINVAL);
+ uint32_t data=le32(entry),length=le32(entry+4);
+ if(length<6)return fail(EINVAL);
+ int cut=length>PE_VERSION_MAX;if(cut)length=PE_VERSION_MAX;
+ unsigned char v[PE_VERSION_MAX];if(pe_read_rva(r,o,data,v,length))return -1;
+ rc=ver_walk(v,0,length,0,key,out,capacity,cut);
+ if(rc<0){out[0]=0;return fail(EINVAL);}
+ return rc?0:1;
+}
 static void read_tls(const PeReader *r,PeImage *o){
  if(o->directory_count<=PE_DIR_TLS||!o->directories[PE_DIR_TLS].rva||!o->directories[PE_DIR_TLS].size)return;
  o->has_tls=1;int wide=o->optional_magic==0x20b;unsigned char t[40],p[8];

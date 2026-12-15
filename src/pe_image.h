@@ -30,7 +30,7 @@ enum {PE_SUBSYSTEM_GUI=2,PE_SUBSYSTEM_CONSOLE=3};
 #define PE_SCN_EXECUTE 0x20000000u
 #define PE_SCN_READ 0x40000000u
 #define PE_SCN_WRITE 0x80000000u
-enum {PE_DIR_EXPORT=0,PE_DIR_IMPORT=1,PE_DIR_BASERELOC=5,PE_DIR_TLS=9,PE_DIR_DELAY_IMPORT=13,PE_DIR_CLR=14};
+enum {PE_DIR_EXPORT=0,PE_DIR_IMPORT=1,PE_DIR_RESOURCE=2,PE_DIR_BASERELOC=5,PE_DIR_TLS=9,PE_DIR_DELAY_IMPORT=13,PE_DIR_CLR=14};
 /* Import flags (regular or delay-load imports, matched case-insensitively). */
 enum {
     PE_IMPORT_D3D8=1u<<0,PE_IMPORT_D3D9=1u<<1,PE_IMPORT_D3D10=1u<<2,PE_IMPORT_D3D11=1u<<3,PE_IMPORT_D3D12=1u<<4,
@@ -124,6 +124,13 @@ int pe_import_flags_for_name(const char *dll_name);
 int pe_import_names(const PeReader *reader,const PeImage *image,int (*fn)(void *ctx,const char *dll,int delay),void *ctx);
 /* The export directory's own module name ("MFC80.DLL"). 0 ok, 1 no export directory, -1 errno. */
 int pe_export_name(const PeReader *reader,const PeImage *image,char *out,size_t capacity);
+/* 1.4.5: a text of the version resource (RT_VERSION, its first name and language; StringFileInfo, every string table), e.g.
+ * "ProductName", "CompanyName", "FileDescription" (key: ASCII, exact case as Windows writes it). The value as ASCII ('?' for
+ * any other character), at most capacity-1 characters. The resource read is bounded (PE_VERSION_MAX bytes, three directory
+ * levels, PE_VERSION_DEPTH block levels). 0 found, 1 none (no resource, no such key), -1 errno (EINVAL damaged, EIO). */
+#define PE_VERSION_MAX (8u*1024u)        /* a version resource is ~1-2 KiB; a longer one is read in part */
+#define PE_VERSION_DEPTH 4u
+int pe_version_string(const PeReader *reader,const PeImage *image,const char *key,char *out,size_t capacity);
 /* Bounded content scan: bit i of the result is set when needles[i] (printable ASCII, 1..PE_MARKER_MAX bytes) occurs
  * in the first limit bytes, as ASCII (case-insensitive) or UTF-16LE. count <= 32. 0.. mask, -1 errno (EINVAL, EIO). */
 #define PE_MARKER_MAX 64u

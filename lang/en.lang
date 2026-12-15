@@ -2684,3 +2684,13 @@ report.toggle = Toggle name
 report.profile_omitted = The profile did not fit. Add the settings in the form.
 report.unavailable = QR code unavailable ({code})
 report.manual = Open the issue forms in the ps5pcgl GitHub repository.
+
+# 1.4.5: session result screen — memory fix offer when a game failed soon after start with Wine 1260's refusal (docs/en/GAME_PROFILES.md "Memory fix after a crash")
+crash.memory_fix.question = This game needs a memory fix. Turn it on for this game?
+crash.memory_fix.detail = The game profile gets PW_PS5_HIGH_RESERVE_SHIFT=1 and PW_PS5_VIRTUAL_LIMIT=1.
+crash.memory_fix.yes = Yes, turn the fix on
+crash.memory_fix.no = No, do not ask again
+crash.memory_fix.saving = Saving the answer…
+crash.memory_fix.enabled = Memory fix turned on. Start the game again.
+crash.memory_fix.declined = Nothing changed. The app will not ask about this game again.
+crash.memory_fix.failed = Could not save the fix. Free a variable slot in the game's Runtime options.

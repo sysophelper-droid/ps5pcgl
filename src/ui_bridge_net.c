@@ -1050,6 +1050,8 @@ static uint32_t net_launch_auto(void *context, const NetworkStatus *n, uint64_t 
     o->auto_pending = 0;
     return o->auto_appid;
 }
+/* 1.4.5, worker: the result screen's memory fix answer (docs/GAME_PROFILES.md "Poprawka pamięci po awarii"). */
+static int net_memory_fix(void *context, uint32_t appid, int accept) { (void)context; return game_launch_memory_fix(appid, accept); }
 static int net_launch_recover(void *context, UiLaunchReport *out)
 {
     NetOps *o = context;
@@ -1061,13 +1063,15 @@ static int net_launch_recover(void *context, UiLaunchReport *out)
     game_launch_presence_stop();
     int rc = runtime_launch_recover(runtime_launch_native_backend(), return_set ? &return_args : NULL, &journal, &report);
     if (rc) return rc;
+    /* 1.4.5: the memory fix question (Wine 1260's refusal soon after the start), before the finish rewrites the log */
+    int memory_offer = game_launch_memory_offer(NULL, &journal, &report) == 1;   /* NULL: the app's runtime folder (gl_ops sets none) */
     /* Last played + compatibility from the outcome (unless the player set it). */
     uint8_t console_model = 0;
     (void)game_launch_finish(&journal, &report, &console_model);
     static const uint8_t outcomes[RUNTIME_OUTCOME_COUNT] = {UI_OUTCOME_UNKNOWN, UI_OUTCOME_CLEAN, UI_OUTCOME_CRASH,
         UI_OUTCOME_NO_FRAME, UI_OUTCOME_CLOSE_TIMEOUT, UI_OUTCOME_START_FAILED, UI_OUTCOME_NO_LOG};
     memset(out, 0, sizeof(*out));
-    out->appid = journal.appid; out->console_model = console_model;
+    out->appid = journal.appid; out->console_model = console_model; out->memory_offer = (uint8_t)memory_offer;
     out->outcome = journal.outcome >= 0 && journal.outcome < RUNTIME_OUTCOME_COUNT ? outcomes[journal.outcome] : UI_OUTCOME_UNKNOWN;
     if (journal.state == RUNTIME_STATE_FAILED) out->outcome = UI_OUTCOME_START_FAILED;
     out->started_at = journal.started_at; out->ended_at = journal.ended_at;
@@ -1727,6 +1731,7 @@ UiBridge *ui_bridge_net_create(NetworkClient *network, NetworkClient *images, st
         /* 2026-12-13 (system_update.c) */
         .system_status = o->system ? net_system_status : NULL, .system_command = o->system ? net_system_command : NULL,
         .system_install = o->system ? net_system_install : NULL,
+        .memory_fix = net_memory_fix,   /* 1.4.5 */
     };
     UiBridge *b = ui_bridge_create(&ops);
     if (!b) {

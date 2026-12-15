@@ -3496,3 +3496,13 @@ report.toggle = Przełącz nazwę
 report.profile_omitted = Profil się nie zmieścił. Dodaj ustawienia w formularzu.
 report.unavailable = Kod QR niedostępny ({code})
 report.manual = Otwórz formularze zgłoszeń w repozytorium ps5pcgl na GitHubie.
+
+# 1.4.5: ekran wyniku sesji — propozycja poprawki pamięci, gdy gra padła wkrótce po starcie z odmową Wine 1260 (docs/GAME_PROFILES.md „Poprawka pamięci po awarii”)
+crash.memory_fix.question = Ta gra potrzebuje poprawki pamięci. Włączyć ją dla tej gry?
+crash.memory_fix.detail = Do profilu gry trafią PW_PS5_HIGH_RESERVE_SHIFT=1 i PW_PS5_VIRTUAL_LIMIT=1.
+crash.memory_fix.yes = Tak, włącz poprawkę
+crash.memory_fix.no = Nie, nie pytaj ponownie
+crash.memory_fix.saving = Zapisywanie odpowiedzi…
+crash.memory_fix.enabled = Poprawka pamięci włączona. Uruchom grę ponownie.
+crash.memory_fix.declined = Bez zmian. Aplikacja nie zapyta ponownie o tę grę.
+crash.memory_fix.failed = Nie udało się zapisać poprawki. Zwolnij miejsce na zmienną w Opcjach runtime gry.

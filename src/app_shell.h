@@ -101,6 +101,7 @@ enum {
     APP_ITEM_SET_GROUP, APP_ITEM_SET_GAME_UPDATES, APP_ITEM_SET_SWITCH_KEYS, APP_ITEM_SET_CLOUD, APP_ITEM_ACCOUNT_CDN,
     APP_ITEM_REPORT_PROBLEM, APP_ITEM_REPORT_WORKS,
     APP_ITEM_SET_HZ,   /* 1.4.4: "Wyjście 120 Hz" of Domyślne ustawienia gier (ui-hz.bin) */
+    APP_ITEM_MEMFIX_YES, APP_ITEM_MEMFIX_NO,   /* 1.4.5: the result screen's memory fix question (UiLaunch.memory_fix ASK) */
     APP_ITEM_COUNT
 };
 /* Groups of Ustawienia (NAV_SETTINGS rows; NAV_SETTINGS_GROUP shows AppShell.settings_group). Accounts live on Konta only. */

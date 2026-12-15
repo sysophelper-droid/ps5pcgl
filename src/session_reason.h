@@ -67,6 +67,33 @@ int session_reason_format(const SessionReason *r,char *out,size_t capacity);
 int session_reason_parse(const char *text,size_t size,SessionReason *out);
 /* Stable token of a code ("missing-dll", ...), "" invalid. */
 const char *session_reason_token(int code);
+/* 1.4.5 memory fix offer (docs/GAME_PROFILES.md "Poprawka pamięci po awarii"): a game that ended soon after its start
+ * (SESSION_MEMFIX_WINDOW_S) with Wine 1260's line "wine-ps5: a fixed reservation of ... lies beyond the title's address
+ * space ...: status 0xc0000018" in the tail of its session log is offered PW_PS5_HIGH_RESERVE_SHIFT=1 + PW_PS5_VIRTUAL_LIMIT=1
+ * (Wine 1266, runtime 0.2.0-ps5pcgl.38+) once; the answer is kept per game. Addresses of that line are never kept or logged. */
+#define SESSION_MEMFIX_WINDOW_S 180u                 /* the session ended within 3 minutes of its start */
+#define SESSION_MEMFIX_TAIL (1024u*1024u)            /* bytes read from the end of session-N.log (the line comes early: a short session) */
+#define SESSION_MEMFIX_LINE 1024u                    /* longer lines are skipped */
+#define SESSION_MEMFIX_RUNTIME 38u                   /* first runtime 0.2.0-ps5pcgl.N with Wine 1266 */
+#define SESSION_MEMFIX_SHIFT "PW_PS5_HIGH_RESERVE_SHIFT=1"
+#define SESSION_MEMFIX_LIMIT "PW_PS5_VIRTUAL_LIMIT=1"
+enum {SESSION_MEMFIX_NONE=0,SESSION_MEMFIX_YES=1,SESSION_MEMFIX_NO=2};   /* stored answer */
+/* 1: text holds one whole line with all three parts of Wine 1260's refusal (status 0xc0000018). 0 none (size 0, NULL: 0). */
+int session_reason_memfix_line(const char *text,size_t size);
+/* The last SESSION_MEMFIX_TAIL bytes of <logs_dir>/session-<index>.log (logs_dir NULL = APP_PATH_PW_LOGS; a line the tail
+ * starts inside is skipped). 1 found, 0 not, -1 errno (ENOENT no log). */
+int session_reason_memfix_log(const char *logs_dir,unsigned index);
+/* 1: started and ended known (UTC seconds) and ended - started < SESSION_MEMFIX_WINDOW_S (game_launch: the log's head time and
+ * its last write, as the Epic/GOG playtime). */
+int session_reason_memfix_window(uint64_t started,uint64_t ended);
+/* 1: the runtime may have Wine 1266 - 0.2.0-ps5pcgl.N with N >= SESSION_MEMFIX_RUNTIME, or a version of another shape (a private
+ * runtime); 0: 0.2.0-ps5steam.N / 0.2.0-ps5pcgl.N below it, NULL or "". */
+int session_reason_memfix_runtime(const char *version);
+/* <private>/launch/<stem>.memfix ("ps5pcgl-memfix/1\nanswer=yes|no\n", 0600): load 0 read (*answer SESSION_MEMFIX_YES/NO),
+ * 1 none (*answer NONE), -1 errno (EINVAL damaged); store 0 or -1. Removed with the game's data (session_reason_memfix_forget). */
+int session_reason_memfix_load(uint32_t appid,int *answer);
+int session_reason_memfix_store(uint32_t appid,int answer);
+int session_reason_memfix_forget(uint32_t appid);
 /* Visual C++ release of an MFC DLL name ("mfc80u.dll", "MFC140.DLL", "mfcm90u.dll", "mfc140enu.dll"): first year, 0 not MFC. */
 uint16_t session_reason_mfc_year(const char *name);
 /* Language-neutral Visual C++ release label of a first year: "6.0", ".NET 2002", "2005", "2015-2022" (en dash in UTF-8). */

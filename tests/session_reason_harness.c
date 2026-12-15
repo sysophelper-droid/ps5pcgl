@@ -52,6 +52,36 @@ int main(int argc,char **argv)
         int rc=session_reason_load((uint32_t)strtoul(argv[3],NULL,0),&r),error=errno;
         json(rc,error,&r);return 0;
     }
+    /* 1.4.5 memory fix offer */
+    if(!strcmp(c,"memfix_line")&&argc>=3) {
+        char *doc=NULL;size_t n=0;if(runtime_read_file(argv[2],1<<24,&doc,&n)) return 3;
+        int rc=session_reason_memfix_line(doc,n);memory_free(doc);printf("{\"rc\":%d,\"managed_end\":%llu}\n",rc,managed());return 0;
+    }
+    if(!strcmp(c,"memfix_log")&&argc>=4) {
+        errno=0;int rc=session_reason_memfix_log(argv[2],(unsigned)strtoul(argv[3],NULL,10)),error=errno;
+        printf("{\"rc\":%d,\"errno\":%d,\"managed_end\":%llu}\n",rc,rc<0?error:0,managed());return 0;
+    }
+    if(!strcmp(c,"memfix_window")&&argc>=4) {
+        printf("%d\n",session_reason_memfix_window(strtoull(argv[2],NULL,10),strtoull(argv[3],NULL,10)));return 0;
+    }
+    if(!strcmp(c,"memfix_runtime")) {
+        printf("[");for(int i=2;i<argc;++i) printf("%s%d",i>2?",":"",session_reason_memfix_runtime(argv[i][0]=='-'?NULL:argv[i]));printf("]\n");return 0;
+    }
+    if(!strcmp(c,"memfix_store")&&argc>=5) {
+        app_paths_set_roots_for_test(argv[2],NULL,NULL,NULL,NULL);
+        int rc=session_reason_memfix_store((uint32_t)strtoul(argv[3],NULL,0),atoi(argv[4])),error=errno;
+        printf("{\"rc\":%d,\"errno\":%d}\n",rc,rc?error:0);return 0;
+    }
+    if(!strcmp(c,"memfix_load")&&argc>=4) {
+        app_paths_set_roots_for_test(argv[2],NULL,NULL,NULL,NULL);
+        int answer=77,rc=session_reason_memfix_load((uint32_t)strtoul(argv[3],NULL,0),&answer),error=errno;
+        printf("{\"rc\":%d,\"errno\":%d,\"answer\":%d}\n",rc,rc<0?error:0,answer);return 0;
+    }
+    if(!strcmp(c,"memfix_forget")&&argc>=4) {
+        app_paths_set_roots_for_test(argv[2],NULL,NULL,NULL,NULL);
+        int rc=session_reason_memfix_forget((uint32_t)strtoul(argv[3],NULL,0)),error=errno;
+        printf("{\"rc\":%d,\"errno\":%d}\n",rc,rc?error:0);return 0;
+    }
     if(!strcmp(c,"parse")&&argc>=3) {
         char *doc=NULL;size_t n=0;if(runtime_read_file(argv[2],1<<20,&doc,&n)) return 3;
         int rc=session_reason_parse(doc,n,&r),error=errno;memory_free(doc);

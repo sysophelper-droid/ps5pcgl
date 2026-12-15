@@ -67,26 +67,28 @@ static int select_cmd(const char *spec,int prefer){
 }
 static uint64_t rng_state;
 static uint32_t rnd(void){rng_state=rng_state*6364136223846793005ull+1442695040888963407ull;return (uint32_t)(rng_state>>33);}
-static int fuzz(const char *path,unsigned iterations,unsigned seed){
+static int fuzz(const char *path,unsigned iterations,unsigned seed,size_t from){   /* from: flips land at/after it (kind 2) */
  size_t size;unsigned char *base=load(path,&size);if(!base)return 2;
  unsigned char *work=malloc(size+64);if(!work){free(base);return 2;}
- rng_state=seed;unsigned parsed=0;
+ rng_state=seed;unsigned parsed=0,version_found=0,version_errors=0;if(from>=size)from=0;
  for(unsigned it=0;it<iterations;++it){
   size_t n=size;memcpy(work,base,size);
   unsigned kind=rnd()%4;
   if(kind==0)n=rnd()%(size+1);
-  else{unsigned flips=1+rnd()%16;for(unsigned k=0;k<flips;++k){size_t at=rnd()%(kind==1?(size<1024?size:1024):size);work[at]=(unsigned char)rnd();}}
+  else{unsigned flips=1+rnd()%16;for(unsigned k=0;k<flips;++k){size_t at=kind==1?rnd()%(size<1024?size:1024):from+rnd()%(size-from);work[at]=(unsigned char)rnd();}}
   if(kind==3){/* target header fields with extreme values */size_t at=0x80+(rnd()%240);if(at+4<=n){uint32_t v=rnd()%2?0xffffffffu:rnd();memcpy(work+at,&v,4);}}
   unsigned char *copy=malloc(n?n:1);if(!copy)break;memcpy(copy,work,n);
   PeReader r;pe_reader_memory(&r,copy,n);PeImage img;
   if(!pe_parse(&r,&img)){
    ++parsed;unsigned char tmp[64];uint64_t at;
    for(uint32_t i=0;i<img.section_count;++i){(void)pe_read_rva(&r,&img,img.sections[i].virtual_address,tmp,sizeof(tmp));(void)pe_section_by_rva(&img,img.sections[i].virtual_address);}
+   char text[64];int v=pe_version_string(&r,&img,"ProductName",text,1+rnd()%sizeof(text));   /* 1.4.5 */
+   if(v==0)++version_found;else if(v<0)++version_errors;
    (void)pe_rva_to_offset(&img,img.entry_rva,16,&at);uint32_t sum;(void)pe_compute_checksum(&r,img.checksum_offset,&sum);(void)pe_recommend_graphics(&img);
   }
   free(copy);
  }
- printf("{\"iterations\":%u,\"parsed\":%u}\n",iterations,parsed);free(work);free(base);return 0;
+ printf("{\"iterations\":%u,\"parsed\":%u,\"version_found\":%u,\"version_errors\":%u}\n",iterations,parsed,version_found,version_errors);free(work);free(base);return 0;
 }
 int main(int argc,char **argv){
  if(argc<2)return 2;
@@ -101,6 +103,14 @@ int main(int argc,char **argv){
  }
  if(!strcmp(argv[1],"select")&&argc==4)return select_cmd(argv[2],atoi(argv[3]));
  if(!strcmp(argv[1],"classify")){printf("[");for(int i=2;i<argc;++i)printf("%s%d",i>2?",":"",pe_classify_path(argv[i]));printf("]\n");return 0;}
+ if(!strcmp(argv[1],"version")&&argc>=4){   /* version <file> <capacity> <key>...: pe_version_string of each key */
+  PeReader r;PeImage o;size_t cap=(size_t)strtoul(argv[3],NULL,10);if(cap>256)return 2;
+  if(pe_reader_file(&r,argv[2])||pe_parse(&r,&o)){printf("{\"rc\":-2}\n");return 0;}
+  printf("{");for(int i=4;i<argc;++i){char out[256];memset(out,'#',sizeof(out));int rc=pe_version_string(&r,&o,argv[i],out,cap);
+   if(rc==1&&out[0])return 3;if(rc==-1&&cap&&out[0])return 4;
+   printf("%s\"%s\":[%d,",i>4?",":"",argv[i],rc);json_string(rc==0?out:"");printf("]");}
+  printf("}\n");pe_reader_close(&r);return 0;
+ }
  if(!strcmp(argv[1],"markers")&&argc>=4){   /* markers <file> <limit> <needle>...: pe_scan_markers mask, then the same on a memory reader */
   PeReader r;if(pe_reader_file(&r,argv[2])){printf("{\"rc\":-1,\"errno\":%d}\n",errno);return 0;}
   int64_t a=pe_scan_markers(&r,strtoull(argv[3],NULL,10),(const char *const *)argv+4,(unsigned)(argc-4));int ea=errno;
@@ -116,7 +126,7 @@ int main(int argc,char **argv){
   printf("]\n");return 0;
  }
  if(!strcmp(argv[1],"normalize_small")&&argc==3){char out[8];int rc=pe_normalize_path(argv[2],out,sizeof(out));printf("{\"rc\":%d,\"errno\":%d}\n",rc,rc?errno:0);return 0;}
- if(!strcmp(argv[1],"fuzz")&&argc==5)return fuzz(argv[2],(unsigned)atoi(argv[3]),(unsigned)atoi(argv[4]));
+ if(!strcmp(argv[1],"fuzz")&&(argc==5||argc==6))return fuzz(argv[2],(unsigned)atoi(argv[3]),(unsigned)atoi(argv[4]),argc==6?(size_t)strtoul(argv[5],NULL,10):0);
  if(!strcmp(argv[1],"nulls")){
   PeImage img;PeReader r;pe_reader_memory(&r,NULL,0);
   int a=pe_parse(NULL,&img),b=pe_parse(&r,NULL),c=pe_reader_file(&r,""),d=pe_select_launch(NULL,NULL,0,0,NULL);

@@ -246,6 +246,42 @@ def make_game(arch=64, imports=("kernel32.dll", "d3d11.dll", "steam_api64.dll"),
     return pe
 
 
+def version_block(key, value=b"", text=False, children=(), value_length=None):
+    """One VS_VERSIONINFO block (wLength, wValueLength, wType, szKey, padding, Value, padding, Children), 4-aligned."""
+    body = bytearray(6) + (key + "\0").encode("utf-16-le")
+    body += bytes(-len(body) % 4) + value
+    for child in children:
+        body += bytes(-len(body) % 4) + child
+    if value_length is None:
+        value_length = len(value) // 2 if text else len(value)
+    struct.pack_into("<HHH", body, 0, len(body), value_length, 1 if text else 0)
+    return bytes(body)
+
+
+def version_info(strings, table="040904b0", fixed=True):
+    """VS_VERSION_INFO with one StringFileInfo table of strings ({"ProductName": "..."}) and a VarFileInfo."""
+    items = [version_block(k, (v + "\0").encode("utf-16-le"), text=True) for k, v in strings.items()]
+    sfi = version_block("StringFileInfo", text=True, children=[version_block(table, text=True, children=items)])
+    var = version_block("VarFileInfo", text=True, children=[version_block("Translation", struct.pack("<HH", 0x409, 1200))])
+    value = struct.pack("<13I", 0xFEEF04BD, 0x10000, 1, 0, 1, 0, 0x3F, 0, 4, 1, 0, 0, 0) if fixed else b""
+    return version_block("VS_VERSION_INFO", value, children=[var, sfi])
+
+
+def add_version_resource(pe, strings=None, blob=None, type_id=16):
+    """A .rsrc section: directory type (RT_VERSION 16) -> name 1 -> language 0x409 -> data entry -> VS_VERSION_INFO."""
+    blob = version_info(strings or {}) if blob is None else blob
+    size = align(0x60 + len(blob), 0x200)
+    section = pe.add(".rsrc", size, RDATA_CHARS)
+    data = section.data
+    struct.pack_into("<IIHHHHII", data, 0x00, 0, 0, 0, 0, 0, 1, type_id, 0x80000018)
+    struct.pack_into("<IIHHHHII", data, 0x18, 0, 0, 0, 0, 0, 1, 1, 0x80000030)
+    struct.pack_into("<IIHHHHII", data, 0x30, 0, 0, 0, 0, 0, 1, 0x409, 0x48)
+    struct.pack_into("<IIII", data, 0x48, section.rva + 0x60, len(blob), 0, 0)
+    data[0x60:0x60 + len(blob)] = blob
+    pe.dirs[2] = (section.rva, 0x60 + len(blob))
+    return section
+
+
 def wrap_v3(pe, variant="3.1", header_size=None, appid=480, flags=0, via_tls=False, oep_as_va=False, key=None, iv=None,
             seed=7, corrupt_key=False, whole_section=False):
     """3.x wrapper model; returns metadata. Encrypts .text unless flags & 4.

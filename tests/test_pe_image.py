@@ -180,6 +180,37 @@ class PeImageTests(unittest.TestCase):
                 self.assertEqual(scan(b"abc", sdl, bad), {"rc": -1, "errno": errno.EINVAL, "memory": -1})
         self.assertEqual(scan(b"abc", *["n%d" % i for i in range(33)])["errno"], errno.EINVAL)
 
+    def test_version_resource_strings(self):
+        """pe_version_string (1.4.5, Death Stranding rule by exe traits): StringFileInfo texts by key, bounded and safe."""
+        def version(pe, *keys, cap=64):
+            return self.run_harness("version", self.write("v.exe", pe.build()), cap, *keys)
+        pe = M.make_game()
+        M.add_version_resource(pe, {"CompanyName": "Synthetic Studio", "ProductName": "DEATH STRANDING DIRECTOR'S CUT",
+                                               "FileDescription": "Gra \u017c\u00f3\u0142w"})
+        r = version(pe, "ProductName", "CompanyName", "FileDescription", "productname", "InternalName")
+        self.assertEqual(r, {"ProductName": [0, "DEATH STRANDING DIRECTOR'S CUT"], "CompanyName": [0, "Synthetic Studio"],
+                             "FileDescription": [0, "Gra ???w"], "productname": [1, ""], "InternalName": [1, ""]})
+        self.assertEqual(version(pe, "ProductName", cap=6)["ProductName"], [0, "DEATH"])          # cut to the capacity
+        self.assertEqual(version(M.make_game(), "ProductName")["ProductName"], [1, ""])  # no resources
+        other = M.make_game()
+        M.add_version_resource(other, {"ProductName": "X"}, type_id=3)                   # icons only
+        self.assertEqual(version(other, "ProductName")["ProductName"], [1, ""])
+        # damaged blocks: a length past the resource, a zero length, a key without its end
+        for blob in (struct.pack("<HHH", 0x7000, 0, 0) + b"V\0S\0\0\0", struct.pack("<HHH", 0, 0, 0) * 4,
+                     struct.pack("<HHH", 14, 0, 0) + b"V\0S\0_\0V\0"):
+            with self.subTest(blob=blob):
+                bad = M.make_game()
+                M.add_version_resource(bad, blob=blob)
+                self.assertEqual(version(bad, "ProductName")["ProductName"][0], -1)
+        # a resource larger than PE_VERSION_MAX is read in part: a string in the first 8 KiB is still found
+        big = M.make_game()
+        strings = {"ProductName": "DEATH STRANDING"}
+        strings.update({"Pad%d" % i: "x" * 200 for i in range(60)})
+        M.add_version_resource(big, strings)
+        self.assertEqual(version(big, "ProductName", "Pad59")["ProductName"], [0, "DEATH STRANDING"])
+        self.assertIn(version(big, "Pad59")["Pad59"][0], (1, -1))                                 # past the 8 KiB read
+        self.assertEqual(version(big, "", cap=8), {"": [-1, ""]})
+
     def test_import_name_table_is_case_insensitive_with_prefixes(self):
         names = ["D3D9.dll", "d3dx11_43.dll", "VULKAN-1.DLL", "uplay_r1_loader64.dll", "upc_r2_loader64.dll",
                  "EOSSDK-Win64-Shipping.dll", "Galaxy64.dll", "EasyAntiCheat_x64.dll", "BEClient_x64.dll", "dinput8.dll",
@@ -289,6 +320,20 @@ class PeImageTests(unittest.TestCase):
                 result = self.run_harness("fuzz", path, 4000, 1000 + arch)
                 self.assertEqual(result["iterations"], 4000)
                 self.assertGreater(result["parsed"], 100)
+
+    def test_fuzzed_version_resource_never_crashes_under_sanitizers(self):
+        """1.4.5 review: pe_version_string on mutated resource directories and VS_VERSIONINFO blobs (flips aimed at .rsrc)."""
+        pe = M.make_game()
+        rsrc = M.add_version_resource(pe, {"CompanyName": "Synthetic", "ProductName": "DEATH STRANDING", "FileDescription": "x" * 40})
+        data = pe.build()
+        path = self.write("fuzz_rsrc.exe", data)
+        for seed in (7, 8):
+            with self.subTest(seed=seed):
+                result = self.run_harness("fuzz", path, 6000, seed, rsrc.raw_offset)
+                self.assertEqual(result["iterations"], 6000)
+                self.assertGreater(result["parsed"], 1000)
+                self.assertGreater(result["version_found"], 100)      # the parser is reached and still finds the text
+                self.assertGreater(result["version_errors"], 10)      # and damaged blobs are refused
 
     def test_role_classification_by_name_and_directory(self):
         cases = {

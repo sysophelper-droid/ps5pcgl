@@ -16,14 +16,14 @@ Wstępne wypełnianie formularza na telefonie wymaga obecności szablonów zgło
 | Pole | Co uzupełnia aplikacja |
 |---|---|
 | Aplikacja i runtime | Wersję i identyfikator kompilacji aplikacji oraz wersję używanego runtime'u, jeśli jest znana. |
-| Konsola | Model, jeśli zwróciła go ostatnia odzyskana sesja. Wersję firmware'u i pozostałe informacje możesz dopisać. |
+| Konsola | Model, jeśli zwróciła go ostatnia odzyskana sesja, i wersję oprogramowania systemowego odczytaną przez aplikację (od 1.4.5, np. „PS5 Pro, 13.60”). Część, której nie da się odczytać, jest pomijana — nigdy zgadywana. Pozostałe informacje możesz dopisać. |
 | Gra | Sklep, typ pamięci (USB, wewnętrzna lub M.2) i wynik. Kod z Pomocy otwiera formularz aplikacji bez pól gry. |
 | Profil | Ustawienia grafiki, obrazu, wejścia i opcje runtime'u. Kod zawiera liczbę zmiennych, wybrane rozpoznane flagi (np. wyłączenie poprawek gry) i informację o użyciu własnych kanałów Wine. |
 | Kody | Dostępne stałe kody etapu, błędu i wyniku ostatniej próby. Bez treści logu. |
 
 Przełącznik **Dołącz nazwę gry** jest domyślnie wyłączony przy każdym otwarciu. Publiczną nazwę z katalogu możesz dołączyć, a kod od razu się zmieni. Nazwę gry lokalnej bez publicznego dopasowania oraz własny alias wpisz ręcznie. Przy wyłączonym przełączniku tytuł zgłoszenia jest ogólny, a pole gry puste.
 
-Gdy adres przekracza limit kodu QR, aplikacja najpierw używa ogólnego tytułu zgłoszenia. Jeśli adres nadal jest za długi, zastępuje profil informacją z prośbą o ręczne dopisanie ustawień. W ostatniej kolejności pomija model konsoli. Dostępny typ pamięci i stałe kody pozostają w formularzu, a dołączona za zgodą nazwa gry pozostaje w osobnym polu.
+Gdy adres przekracza limit kodu QR, aplikacja najpierw używa ogólnego tytułu zgłoszenia. Jeśli adres nadal jest za długi, zastępuje profil informacją z prośbą o ręczne dopisanie ustawień. W ostatniej kolejności pomija model konsoli razem z wersją oprogramowania systemowego. Dostępny typ pamięci i stałe kody pozostają w formularzu, a dołączona za zgodą nazwa gry pozostaje w osobnym polu.
 
 Przed wysłaniem usuń z opisu, logów i zrzutów ekranu dane kont, tokeny, kody logowania, adresy IP oraz prywatne ścieżki.
 

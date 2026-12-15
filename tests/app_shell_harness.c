@@ -714,6 +714,21 @@ int main(int argc,char **argv)
         model.launch.appid=500;model.launch.session=9;model.launch.state=UI_LAUNCH_RESULT;tick2(0,1);tick2(0,1);
         assert(n.view==NAV_LAUNCH&&shell.game_appid==500);
         a=press2(NAV_BACK);assert(n.view==NAV_GAME&&shell.game_appid==500&&a.intent_count==1&&a.intents[0].kind==UI_INTENT_LAUNCH_CLOSE);
+        /* 1.4.5: the memory fix question - Yes / No above Close; an answer stays on the screen (its line follows the state),
+         * Close without an answer sends no memory fix intent */
+        model.launch.session=10;model.launch.state=UI_LAUNCH_RESULT;model.launch.memory_fix=UI_MEMFIX_ASK;tick2(0,1);tick2(0,1);
+        assert(n.view==NAV_LAUNCH&&shell.item_count==3&&shell.items[0].item==APP_ITEM_MEMFIX_YES&&shell.items[1].item==APP_ITEM_MEMFIX_NO&&
+               shell.items[2].item==APP_ITEM_LAUNCH_CLOSE);
+        a=press2(NAV_ACCEPT);
+        assert(n.view==NAV_LAUNCH&&a.intent_count==1&&a.intents[0].kind==UI_INTENT_MEMORY_FIX&&a.intents[0].appid==500&&a.intents[0].value==1);
+        model.launch.memory_fix=UI_MEMFIX_SAVING;tick2(0,1);assert(shell.item_count==1&&shell.items[0].item==APP_ITEM_LAUNCH_CLOSE);
+        model.launch.session=11;model.launch.memory_fix=UI_MEMFIX_ASK;tick2(0,1);tick2(0,1);
+        press2(NAV_DOWN);a=press2(NAV_ACCEPT);
+        assert(n.view==NAV_LAUNCH&&a.intent_count==1&&a.intents[0].kind==UI_INTENT_MEMORY_FIX&&a.intents[0].value==0);
+        model.launch.memory_fix=UI_MEMFIX_DECLINED;tick2(0,1);assert(shell.item_count==1);
+        a=press2(NAV_ACCEPT);assert(n.view==NAV_GAME&&a.intent_count==1&&a.intents[0].kind==UI_INTENT_LAUNCH_CLOSE);
+        model.launch.session=12;model.launch.state=UI_LAUNCH_RESULT;model.launch.memory_fix=UI_MEMFIX_ASK;tick2(0,1);tick2(0,1);
+        a=press2(NAV_BACK);assert(n.view==NAV_GAME&&a.intent_count==1&&a.intents[0].kind==UI_INTENT_LAUNCH_CLOSE);
     }else if(scenario==60){
         /* WP-J2: session loss closes the editor (pending edits saved) and the key picker. */
         init2();model.profile_feature=UI_FEATURE_READY;

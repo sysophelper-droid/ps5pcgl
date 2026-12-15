@@ -50,6 +50,16 @@ int main(int argc,char **argv)
         .provider=(unsigned)strtoul(argv[4],NULL,10),.target=(uint32_t)strtoul(argv[5],NULL,10),
         .runtime_version="0.2.0-ps5pcgl.38",.console_model=SESSION_STATE_MODEL_PRO,
         .profile=issue_report_profile(&p),.codes={UI_LAUNCH_STAGE_PROFILE,UI_LAUNCH_E_PREFIX,UI_OUTCOME_NO_FRAME,SESSION_REASON_NO_FRAME}};
+    const char *fw=getenv("ISSUE_FW");if(fw)r.firmware=(uint32_t)strtoul(fw,NULL,16);
+    const char *model=getenv("ISSUE_MODEL");if(model)r.console_model=(unsigned)strtoul(model,NULL,10);
+    if(r.mode==10){   /* firmware words: the text or "-" for unknown */
+        static const uint32_t words[]={0x13600000u,0x13600001u,0x01000000u,0x09050000u,0x10010000u,0,0x00600000u,0x1a000000u,0x13a00000u,0xffffffffu};
+        for(unsigned i=0;i<sizeof(words)/sizeof(words[0]);++i){char text[8]="x";int rc=issue_report_firmware_text(words[i],text);
+            assert(rc==0||!text[0]);printf("%s\n",rc?"-":text);}
+        assert(issue_report_firmware_text(0x13600000u,NULL)==-1);
+        assert(issue_report_system_firmware()==0);   /* off the console */
+        return 0;
+    }
     if(r.mode==9) {
         r.mode=ISSUE_REPORT_PROBLEM;fuzz_private_fields(&p,url,cap,&r);
     }else if(r.mode==8){

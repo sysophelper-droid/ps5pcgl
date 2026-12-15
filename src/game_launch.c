@@ -132,7 +132,14 @@ enum {DIAG_STAGE=800,DIAG_PREPARED=820,DIAG_STARTED=821,DIAG_DLC_LIST=822,DIAG_F
                       * copied into the prefix, 2 the template's DXVK back, 3 already as asked, 4 a file not ours in system32/syswow64
                       * (nothing changed), 5 the profile asks for 3.1.1 but the runtime lacks dxvk3, 6 asked but the game does not
                       * draw through DXVK; + 10 when 3.1.1 was wanted (asked, capability, DXVK graphics); only when 3.1.1 is asked
-                      * or something changed; failed = errno (the prefix keeps its DXVK, the start goes on) */};
+                      * or something changed; failed = errno (the prefix keeps its DXVK, the start goes on) */,
+      DIAG_MEMORY_FIX=906 /* 1.4.5 memory fix offer after a short session with Wine 1260's refusal (session_reason.h SESSION_MEMFIX_*):
+                           * stage MEMFIX_DIAG_* (1 offered, 2 answered before, 3 the runtime lacks Wine 1266, 4 the profile or a rule
+                           * names PW_PS5_HIGH_RESERVE_SHIFT, 5 the runtime cannot be read, 6 the refusal is there but the session was
+                           * not short or its times are unknown, 10 Yes written, 11 No kept); failed = errno
+                           * (Yes: ENOSPC no free env line); never a game's name or an address */};
+enum {MEMFIX_DIAG_OFFERED=1,MEMFIX_DIAG_ANSWERED=2,MEMFIX_DIAG_OLD_RUNTIME=3,MEMFIX_DIAG_NAMED=4,MEMFIX_DIAG_NO_RUNTIME=5,MEMFIX_DIAG_WINDOW=6,
+      MEMFIX_DIAG_YES=10,MEMFIX_DIAG_NO=11};
 /* profile.stage 7 of the launch: GAME_PAD_SIGNAL_* mask + 64 (DualSense mode written) + 128 (marks this event apart from the
  * detection's profile.stage 7 = compat * 16 + reason, at most 54). */
 enum {PROFILE_STAGE_PAD=7,PAD_DIAG_DUALSENSE=64,PAD_DIAG_MARK=128};
@@ -708,6 +715,9 @@ enum {RECIPE_KEYS_NONE,RECIPE_KEYS_PES6};
 #define DXVK_CONF_FILE "drive_c/.ps5pcgl-dxvk.conf"   /* in the prefix (C:): the recipe's DXVK options + the game's own dxvk.conf */
 #define DXVK_CONF_ENV "DXVK_CONFIG_FILE=C:/.ps5pcgl-dxvk.conf"   /* the same file as DXVK opens it (Windows path, any prefix) */
 #define DXVK_CONF_LIMIT (64u*1024u)
+/* 1.4.5: traits of a start file whose name alone is too generic (Death Stranding's ds.exe): PE arch (0 any), file size in MiB
+ * (min..max), and a text its version resource's ProductName or FileDescription holds (any case). */
+typedef struct {uint8_t arch;uint16_t min_mib,max_mib;const char *product;} RecipeExe;
 typedef struct {
     uint32_t steam_appid;     /* 0: none; else a Steam game of this app id matches too */
     const char *program;      /* start file name (any case), NULL: any */
@@ -725,52 +735,79 @@ typedef struct {
     uint8_t view_desktop;     /* 1.2.9: "Widok: Cały pulpit Wine" while the profile says "Okno gry" (the default) */
     const char *env;          /* 1.4.3: env lines "NAME=value" ('\n' between, 1.4.4), each unless the profile names NAME (an older runtime
                                * ignores them), NULL: none */
+    const RecipeExe *exe;     /* 1.4.5: the start file's own traits as well (with program), NULL: its name is enough */
 } GameRecipe;
+#define DS_ENV "PW_PS5_HIGH_RESERVE_SHIFT=1\nPW_PS5_VIRTUAL_LIMIT=1"
+/* Death Stranding and its Director's Cut (Decima, a large 64-bit start file): ds.exe named "DEATH STRANDING" in its version
+ * resource (an assumption from the Epic build's traits, not checked on a Steam/DC copy - docs/GAME_PROFILES.md). */
+static const RecipeExe ds_exe={64,8,2048,"DEATH STRANDING"};
 static const GameRecipe recipes[]={
     /* Grand Theft Auto IV: The Complete Edition (prospero-win-profiles gtaiv: ~55 fps in the city at 1080p; PC5 known_games):
      * GTAIV.exe (PlayGTAIV.exe only hands over to the Rockstar Games Launcher: pe_select_launch takes GTAIV.exe), the options
      * the game reads from commandline.txt in its folder (the video memory it assumes, settings unlocked, the desktop's size),
      * and DXVK's weak render target flush hint (DXVK 2.6.2-prospero2+), which played more smoothly. */
     {0,"GTAIV.exe",NULL,0,0,"d3d9.weakRenderTargetFlushHint = True",NULL,NULL,"commandline.txt",
-     "-availablevidmem 1536\n-nomemrestrict\n-norestrictions\n-width {width}\n-height {height}\n-refreshrate 60\n-fullscreen\n",0,NULL,0,NULL},
+     "-availablevidmem 1536\n-nomemrestrict\n-norestrictions\n-width {width}\n-height {height}\n-refreshrate 60\n-fullscreen\n",0,NULL,0,NULL,NULL},
     /* Grand Theft Auto: San Andreas (prospero-win-profiles gta-san-andreas): Proper Shaders' sky readback from the previous
      * frame, padded vertex shader outputs and four compiler threads took most of the hitching away. */
-    {0,"gta_sa.exe",NULL,0,0,"d3d9.asyncSmallReadback = True\nd3d9.padVsOutputs = True\ndxvk.numCompilerThreads = 4",NULL,NULL,NULL,NULL,0,NULL,0,NULL},
-    {0,"gta-sa.exe",NULL,0,0,"d3d9.asyncSmallReadback = True\nd3d9.padVsOutputs = True\ndxvk.numCompilerThreads = 4",NULL,NULL,NULL,NULL,0,NULL,0,NULL},
+    {0,"gta_sa.exe",NULL,0,0,"d3d9.asyncSmallReadback = True\nd3d9.padVsOutputs = True\ndxvk.numCompilerThreads = 4",NULL,NULL,NULL,NULL,0,NULL,0,NULL,NULL},
+    {0,"gta-sa.exe",NULL,0,0,"d3d9.asyncSmallReadback = True\nd3d9.padVsOutputs = True\ndxvk.numCompilerThreads = 4",NULL,NULL,NULL,NULL,0,NULL,0,NULL,NULL},
     /* Black Mesa (prospero-win-profiles blackmesa, Steam 362890): the 2020 menu is a Qt scene shared with the game as a
      * Direct3D texture, which DXVK cannot create without VK_KHR_external_memory_win32 - only its background shows;
      * -oldgameui is the engine's classic menu with the same entries. */
-    {362890,"bms.exe",NULL,0,0,NULL,"-oldgameui",NULL,NULL,NULL,0,NULL,0,NULL},
+    {362890,"bms.exe",NULL,0,0,NULL,"-oldgameui",NULL,NULL,NULL,0,NULL,0,NULL,NULL},
     /* Splinter Cell: Conviction (PC5 program_versions): its system check refuses Windows 10 ("Operating System not supported"). */
-    {0,"Conviction_game.exe",NULL,0,0,NULL,NULL,"win7",NULL,NULL,0,NULL,0,NULL},
+    {0,"Conviction_game.exe",NULL,0,0,NULL,NULL,"win7",NULL,NULL,0,NULL,0,NULL,NULL},
     /* Pro Evolution Soccer 6 and its settings.exe (PC5 installer_keys): "not properly installed" without its installer's keys. */
-    {0,NULL,"PES6.exe",0,0,NULL,NULL,NULL,NULL,NULL,RECIPE_KEYS_PES6,NULL,0,NULL},
+    {0,NULL,"PES6.exe",0,0,NULL,NULL,NULL,NULL,NULL,RECIPE_KEYS_PES6,NULL,0,NULL,NULL},
     /* Gears of War: E-Day (PC5 recipes #150): plays with 6 GB of video memory; 4 GB runs out. */
-    {0,"GoWEDay-Steam.exe",NULL,0,6144,NULL,NULL,NULL,NULL,NULL,0,NULL,0,NULL},
+    {0,"GoWEDay-Steam.exe",NULL,0,6144,NULL,NULL,NULL,NULL,NULL,0,NULL,0,NULL,NULL},
     /* Heroes of Might and Magic IV (PC5 recipes #255 "wine_2d"): DirectDraw and GDI on one window; only Wine's 2D path shows both -
      * GDI and, with wine_d3d_config (.23), wined3d's DirectDraw in 2D only (renderer=no3d): no flicker between the two pictures. */
-    {0,"HEROES4.EXE",NULL,RUNTIME_GFX_GDI,0,NULL,NULL,NULL,NULL,NULL,0,"no3d",0,NULL},
+    {0,"HEROES4.EXE",NULL,RUNTIME_GFX_GDI,0,NULL,NULL,NULL,NULL,NULL,0,"no3d",0,NULL,NULL},
     /* STRETCHER.MEN (PC5 recipes #131): its Direct3D 12 path does not start on the console; Direct3D 11 plays. */
-    {0,"stretchermen.exe",NULL,0,0,NULL,"-dx11",NULL,NULL,NULL,0,NULL,0,NULL},
+    {0,"stretchermen.exe",NULL,0,0,NULL,"-dx11",NULL,NULL,NULL,0,NULL,0,NULL,NULL},
     /* Night 2026-11-16/17 (PEERS 24 rest, B27; PC5 v2.3.13 recipes "wine_vulkan", issue #120/#162), with wine_d3d_config only:
      * Resident Evil 3 with the Seamless HD mod (its bio3hd.asi beside the program): Wine's own Direct3D 9 on Vulkan, not DXVK - the
      * mod's HD backgrounds and full-size menu need wined3d (layout fix: our Wine 1005); Baldur's Gate II (original release,
      * BGMain.exe; DirectDraw): wined3d draws with Vulkan instead of OpenGL through Zink. 32-bit: VideoMemorySize=2048 as well. */
-    {0,NULL,"bio3hd.asi",RUNTIME_GFX_WINED3D,0,NULL,NULL,NULL,NULL,NULL,0,"vulkan",0,NULL},
-    {0,"BGMain.exe",NULL,0,0,NULL,NULL,NULL,NULL,NULL,0,"vulkan",0,NULL},
+    {0,NULL,"bio3hd.asi",RUNTIME_GFX_WINED3D,0,NULL,NULL,NULL,NULL,NULL,0,"vulkan",0,NULL,NULL},
+    {0,"BGMain.exe",NULL,0,0,NULL,NULL,NULL,NULL,NULL,0,"vulkan",0,NULL,NULL},
     /* Call of Juarez (2006; Chrome Engine 3, GOG 1.2.9 trial): its Java front window is the last GDI frame before DXVK takes the
      * screen, so "Okno gry" keeps that small top-left box as the shown view and the PS5 driver stops the pointer there - the
      * cursor stays in a corner and mouse look stops at its edge (Wine 0430/0670). The whole Wine desktop is the game's 1920x1080. */
-    {0,"CoJ.exe","ChromeEngine3.dll",0,0,NULL,NULL,NULL,NULL,NULL,0,NULL,1,NULL},
+    {0,"CoJ.exe","ChromeEngine3.dll",0,0,NULL,NULL,NULL,NULL,NULL,0,NULL,1,NULL,NULL},
     /* Death Stranding (Decima; 1.4.3, Wine 1260, docs/RUNTIME_37.md): it reserves at a fixed ~5.6-7 TiB, past what the title
      * can map, right after asking how much address space there is - the report then ends where the title can map
      * (PW_PS5_VIRTUAL_LIMIT=1, opt-in). 1.4.4 (Wine 1266, runtime .38): the address is not taken from the report, so those
      * reservations are moved by one offset below the title's limit (PW_PS5_HIGH_RESERVE_SHIFT=1, opt-in; first, so that it gets
      * the last free env slot). Keyed by the start file the Epic build runs; a generic name (ds.exe) is not matched. */
-    {0,"DeathStranding.exe",NULL,0,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,"PW_PS5_HIGH_RESERVE_SHIFT=1\nPW_PS5_VIRTUAL_LIMIT=1"},
+    {0,"DeathStranding.exe",NULL,0,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,DS_ENV,NULL},
+    /* 1.4.5: the same engine and env from Steam (Death Stranding 1190460, Director's Cut 1850570: by the app id) and the
+     * Director's Cut elsewhere (Epic and any other store: ds.exe, only with the traits of ds_exe - a generic ds.exe is not matched). */
+    {1190460,NULL,NULL,0,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,DS_ENV,NULL},
+    {1850570,NULL,NULL,0,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,DS_ENV,NULL},
+    {0,"ds.exe",NULL,0,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,DS_ENV,&ds_exe},
 };
 #define RECIPE_COUNT (sizeof(recipes)/sizeof(recipes[0]))
 /* The recipe of a game: install-relative start file (the profile's executable), its folder in game (absolute). NULL: none. */
+/* 1.4.5: a start file of a generic name matches only with its own traits (RecipeExe): arch, size, version resource text. */
+static int ci_contains(const char *text,const char *part)
+{
+    size_t n=strlen(part);
+    for(;*text;++text) if(!strncasecmp(text,part,n)) return 1;
+    return !n;
+}
+static int recipe_exe_match(const char *dir,const char *name,const RecipeExe *t)
+{
+    char path[PATH],text[128];PeReader reader;PeImage image;int ok=0;
+    if(join(path,sizeof(path),dir,name)||pe_reader_file(&reader,path)) return 0;
+    uint64_t mib=reader.size>>20;
+    if(mib>=t->min_mib&&mib<=t->max_mib&&!pe_parse(&reader,&image)&&(!t->arch||image.arch==t->arch))
+        ok=(!pe_version_string(&reader,&image,"ProductName",text,sizeof(text))&&ci_contains(text,t->product))||
+           (!pe_version_string(&reader,&image,"FileDescription",text,sizeof(text))&&ci_contains(text,t->product));
+    pe_reader_close(&reader);return ok;
+}
 static const GameRecipe *recipe_for(uint32_t appid,const char *game,const char *exe)
 {
     if(!exe||!exe[0]) return NULL;
@@ -782,6 +819,7 @@ static const GameRecipe *recipe_for(uint32_t appid,const char *game,const char *
         if(!r->program&&!r->beside) continue;
         if(r->program&&!ieq(leaf(exe),r->program)) continue;
         if(r->beside&&!(have_dir&&dir_has_ci(dir,r->beside))) continue;
+        if(r->exe&&!(have_dir&&recipe_exe_match(dir,leaf(exe),r->exe))) continue;
         return r;
     }
     return NULL;
@@ -3169,6 +3207,74 @@ int game_launch_finish(const RuntimeJournal *j,const RuntimeSessionReport *sessi
     errno=error;return rc;
 }
 
+/* 1.4.5 memory fix offer (docs/GAME_PROFILES.md "Poprawka pamięci po awarii"): after a session that ended within
+ * SESSION_MEMFIX_WINDOW_S of its start with Wine 1260's refusal in its log tail, the result screen asks once whether the game's
+ * profile should get PW_PS5_HIGH_RESERVE_SHIFT=1 + PW_PS5_VIRTUAL_LIMIT=1 (Wine 1266). Not when the player answered before,
+ * the runtime is older than SESSION_MEMFIX_RUNTIME, or the shift was already named (the profile's env, a built-in rule). */
+static int memfix_named(uint32_t appid)
+{
+    static const char shift[]="PW_PS5_HIGH_RESERVE_SHIFT=";
+    GameProfile *p=memory_calloc(1,sizeof(*p));int named=0;
+    if(p&&profile_load(appid,p)>=0) for(unsigned i=0;i<p->runtime.env_count&&i<GAME_PROFILE_ENV;++i) named|=!strncmp(p->runtime.env[i],shift,sizeof(shift)-1);
+    if(p){memset(p,0,sizeof(*p));memory_free(p);}
+    /* What the session ran with: a rule's line in the runtime's .profile (Epic: its words are wiped with the buffer). */
+    char path[PATH],*text=NULL;size_t size=0;
+    if(!named&&!app_paths_build(APP_PATH_PW_PROFILE,appid,NULL,path,sizeof(path))&&!runtime_read_file(path,LIST_LIMIT,&text,&size)){
+        for(size_t at=0;at+sizeof(shift)-1<=size&&!named;++at) named=!memcmp(text+at,shift,sizeof(shift)-1);
+        memset(text,0,size);memory_free(text);
+    }
+    return named;
+}
+int game_launch_memory_offer(const GameLaunchOps *o,const RuntimeJournal *j,const RuntimeSessionReport *s)
+{
+    if(!j||!s||!s->found||!game_id_valid(j->appid)||j->state==RUNTIME_STATE_FAILED) return 0;
+    pthread_mutex_lock(&game_lock);
+    errno=0;int found=session_reason_memfix_log(NULL,s->index),error=errno,offer=0,why=0;
+    /* The game's own session as the playtime code takes it (epic_playtime_close): the log's head time (else the hand-off) to the
+     * log's last write - not the app's hand-off to its late recovery. */
+    uint64_t start=s->report_time?s->report_time:j->started_at,end=0;
+    {char logs[PATH],file[PATH],name[32];struct stat st;
+     if(found==1&&!app_paths_build(APP_PATH_PW_LOGS,0,NULL,logs,sizeof(logs))&&snprintf(name,sizeof(name),"session-%u.log",s->index)<(int)sizeof(name)&&
+        !join(file,sizeof(file),logs,name)&&!stat(file,&st)&&S_ISREG(st.st_mode)&&st.st_mtime>0) end=(uint64_t)st.st_mtime;}
+    if(found==1&&!session_reason_memfix_window(start,end)){why=MEMFIX_DIAG_WINDOW;diag_emit(DIAG_RUNTIME_STAGE,DIAG_MEMORY_FIX,why);}
+    else if(found==1){
+        int answer=0;RuntimeInfo info;memset(&info,0,sizeof(info));char buffer[PATH];const char *rt=runtime_dir(o,buffer,sizeof(buffer));
+        if(session_reason_memfix_load(j->appid,&answer)!=1) why=MEMFIX_DIAG_ANSWERED;   /* answered, or a damaged record: never asked again */
+        else if(!rt||runtime_check(rt,RUNTIME_CHECK_QUICK,&info)!=RUNTIME_STATUS_OK) why=MEMFIX_DIAG_NO_RUNTIME;
+        else if(!session_reason_memfix_runtime(info.version)) why=MEMFIX_DIAG_OLD_RUNTIME;
+        else if(memfix_named(j->appid)) why=MEMFIX_DIAG_NAMED;
+        else{offer=1;why=MEMFIX_DIAG_OFFERED;}
+        diag_emit(DIAG_RUNTIME_STAGE,DIAG_MEMORY_FIX,why);
+    }else if(found<0&&error!=ENOENT) diag_emit(DIAG_RUNTIME_FAILED,DIAG_MEMORY_FIX,error);
+    pthread_mutex_unlock(&game_lock);
+    return offer;
+}
+typedef struct {int rc,error;} MemfixMerge;
+static void merge_memfix(GameProfile *q,const void *ctx)
+{
+    MemfixMerge *m=(MemfixMerge *)ctx;
+    static const char *const lines[2]={SESSION_MEMFIX_SHIFT,SESSION_MEMFIX_LIMIT};   /* the shift first: it is the fix */
+    for(unsigned k=0;k<2;++k){
+        size_t n=(size_t)(strchr(lines[k],'=')-lines[k])+1;int named=0,code=0;
+        for(unsigned i=0;i<q->runtime.env_count&&i<GAME_PROFILE_ENV;++i) named|=!strncmp(q->runtime.env[i],lines[k],n);
+        if(named) continue;
+        if(q->runtime.env_count>=GAME_PROFILE_ENV||game_profile_set_env(q,q->runtime.env_count,lines[k],&code)){if(!k){m->rc=-1;m->error=ENOSPC;}}
+    }
+}
+int game_launch_memory_fix(uint32_t appid,int accept)
+{
+    if(!game_id_valid(appid)){errno=EINVAL;return -1;}
+    pthread_mutex_lock(&game_lock);
+    MemfixMerge m={0,0};int rc=0,error=0;
+    if(accept){rc=profile_update(appid,merge_memfix,&m,NULL);error=errno;if(!rc&&m.rc){rc=-1;error=m.error;}}
+    /* Yes that could not be written (no free env line) keeps no answer: the result screen says why, the next such session asks again. */
+    if(!rc&&session_reason_memfix_store(appid,accept?SESSION_MEMFIX_YES:SESSION_MEMFIX_NO)){rc=-1;error=errno;}
+    if(rc) diag_emit(DIAG_RUNTIME_FAILED,DIAG_MEMORY_FIX,error);
+    else diag_emit(DIAG_RUNTIME_STAGE,DIAG_MEMORY_FIX,accept?MEMFIX_DIAG_YES:MEMFIX_DIAG_NO);
+    pthread_mutex_unlock(&game_lock);
+    errno=error;return rc;
+}
+
 /* ---------- profiles.lst upkeep ---------- */
 /* Our steam-<appid>.profile lines of profiles.lst, in order (foreign lines are
  * the merge's business). 0 read (*n, *more = lines beyond capacity), 1 no
@@ -3329,6 +3435,7 @@ static int purge(const GameLaunchOps *o,uint32_t appid,GameDataResult *r)
     if(!game_id_valid(appid)){errno=EINVAL;if(r)memset(r,0,sizeof(*r));return -1;}
     pthread_mutex_lock(&game_lock);   /* never while this game's launch is being prepared */
     int rc=game_data_purge(appid,r),error=errno;
+    (void)session_reason_memfix_forget(appid);   /* 1.4.5: the profile with the memory fix is gone - its answer goes too */
     {char prefix[PATH];if(!app_paths_build(APP_PATH_PW_PREFIX,appid,NULL,prefix,sizeof(prefix))&&prefix_reset_discard(prefix))
         diag_emit(DIAG_RUNTIME_FAILED,DIAG_WINDOWS_RESET,errno);}   /* a "Reset Windows" that never finished */
     if(app_paths_root_kind()==APP_ROOT_DATA)list_drop(o,appid);   /* its profiles.lst line (the .profile is gone) */
@@ -3558,6 +3665,7 @@ int game_launch_profile_reset(uint32_t appid)
     pthread_mutex_lock(&game_lock);
     int rc=profile_store(&s),error=errno;
     if(!rc){rc=game_profile_remove(&s,appid);error=errno;private_store_close(&s);}
+    if(!rc) (void)session_reason_memfix_forget(appid);   /* 1.4.5: the default profile may be asked about the memory fix again */
     pthread_mutex_unlock(&game_lock);
     errno=error;return rc?-1:0;
 }

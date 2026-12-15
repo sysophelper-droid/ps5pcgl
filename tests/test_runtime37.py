@@ -481,9 +481,10 @@ class PatchesT5(unittest.TestCase):
 
     def test_death_stranding_rule(self):
         launch = (ROOT / 'src/game_launch.c').read_text()
-        self.assertIn('{0,"DeathStranding.exe",NULL,0,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,"', launch)
-        self.assertIn('PW_PS5_VIRTUAL_LIMIT=1"},', launch)   # 1.4.4: after PW_PS5_HIGH_RESERVE_SHIFT=1 (Wine 1266)
-        self.assertNotIn('"ds.exe"', launch)
+        self.assertIn('{0,"DeathStranding.exe",NULL,0,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,DS_ENV,NULL},', launch)
+        self.assertIn('#define DS_ENV "PW_PS5_HIGH_RESERVE_SHIFT=1\\nPW_PS5_VIRTUAL_LIMIT=1"', launch)   # 1.4.4: shift first (Wine 1266)
+        # 1.4.5: the generic ds.exe only together with its traits (version resource, size, arch); behaviour in tests.test_game_launch
+        self.assertIn('{0,"ds.exe",NULL,0,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,DS_ENV,&ds_exe},', launch)
 
 
 def app_pins_this() -> bool:

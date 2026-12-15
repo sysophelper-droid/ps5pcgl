@@ -19,6 +19,7 @@ typedef struct {uint8_t stage,error,outcome,session_reason;} IssueReportCodes;
 typedef struct {
     unsigned mode,include_name,provider,private_runtime,console_model;
     uint32_t target;
+    uint32_t firmware;            /* 1.4.5: system software as the SDK reads it (0xMMmm.... BCD, 13.60 = 0x1360xxxx), 0 unknown */
     /* A public catalog title, or NULL. Never a user-entered name or a filesystem fallback. */
     const char *name;
     const char *runtime_version;  /* optional manifest version, restricted to published PS5 runtime version syntax */
@@ -38,6 +39,11 @@ struct GameProfileTag;
 IssueReportProfile issue_report_profile(const struct GameProfileTag *profile);
 /* Returns the flags above, or -1 with an empty output. A caller may pass a smaller capacity than QR_ISSUE_MAX + 1. */
 int issue_report_url(const IssueReport *report,char *url,size_t capacity);
+/* 1.4.5: "13.60" of a firmware word (two BCD bytes: major, minor; the rest ignored) into out; 0 written, -1 unknown/invalid
+ * (out ""): never a guessed version. */
+int issue_report_firmware_text(uint32_t firmware,char out[8]);
+/* The console's system software (kernel_get_fw_version of the payload SDK: no secrets, cached), 0 off the console or unknown. */
+uint32_t issue_report_system_firmware(void);
 /* Checks the shape/length of a public catalog title without including it in a report. */
 int issue_report_name_valid(const char *name);
 

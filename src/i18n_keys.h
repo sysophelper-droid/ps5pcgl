@@ -148,6 +148,14 @@ enum {
     I18N_CONSOLE_REREGISTER_META,   /* console.reregister.meta */
     I18N_CONSOLE_REREGISTER_RESTORE,   /* console.reregister.restore */
     I18N_CONSOLE_UPDATE_DONE,   /* console.update.done */
+    I18N_CRASH_MEMORY_FIX_DECLINED,   /* crash.memory_fix.declined */
+    I18N_CRASH_MEMORY_FIX_DETAIL,   /* crash.memory_fix.detail */
+    I18N_CRASH_MEMORY_FIX_ENABLED,   /* crash.memory_fix.enabled */
+    I18N_CRASH_MEMORY_FIX_FAILED,   /* crash.memory_fix.failed */
+    I18N_CRASH_MEMORY_FIX_NO,   /* crash.memory_fix.no */
+    I18N_CRASH_MEMORY_FIX_QUESTION,   /* crash.memory_fix.question */
+    I18N_CRASH_MEMORY_FIX_SAVING,   /* crash.memory_fix.saving */
+    I18N_CRASH_MEMORY_FIX_YES,   /* crash.memory_fix.yes */
     I18N_DETAILS_DESC_ERROR,   /* details.desc.error */
     I18N_DETAILS_DESC_ERROR_BODY,   /* details.desc.error_body */
     I18N_DETAILS_DESC_LOADING,   /* details.desc.loading */

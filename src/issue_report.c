@@ -176,6 +176,25 @@ static void code_field(Query *q,const IssueReportCodes *codes)
     if(reason) used+=(size_t)snprintf(value+used,sizeof(value)-used,"session=%u ",reason);
     value[used-1]=0;field(q,"codes",value);
 }
+static int bcd(unsigned v){return (v>>4)<10u&&(v&15u)<10u?(int)((v>>4)*10u+(v&15u)):-1;}
+int issue_report_firmware_text(uint32_t firmware,char out[8])
+{
+    if(!out) return -1;
+    out[0]=0;int major=bcd(firmware>>24),minor=bcd((firmware>>16)&0xffu);
+    if(major<1||minor<0) return -1;
+    snprintf(out,8,"%d.%02d",major,minor);return 0;
+}
+#if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
+uint32_t kernel_get_fw_version(void);   /* ps5-payload-sdk crt (ps5/kernel.h) */
+uint32_t issue_report_system_firmware(void)
+{
+    static uint32_t firmware;static int asked;
+    if(!asked){asked=1;char text[8];uint32_t v=kernel_get_fw_version();firmware=issue_report_firmware_text(v,text)?0u:v;}
+    return firmware;
+}
+#else
+uint32_t issue_report_system_firmware(void){return 0;}
+#endif
 int issue_report_url(const IssueReport *report,char *url,size_t capacity)
 {
     if(!url||!capacity) return -1;
@@ -186,7 +205,12 @@ int issue_report_url(const IssueReport *report,char *url,size_t capacity)
     const char *game=!bug&&report->include_name&&issue_report_name_valid(report->name)?report->name:NULL;
     const char *title=bug?"[Bug] Launcher problem":works?"[Game] Works":"[Game] Game problem";
     const char *source=bug?NULL:store(report->provider),*place=bug?NULL:location(report->target);
-    const char *console=report->console_model==SESSION_STATE_MODEL_PS5?"PS5":report->console_model==SESSION_STATE_MODEL_PRO?"PS5 Pro":NULL;
+    const char *model=report->console_model==SESSION_STATE_MODEL_PS5?"PS5":report->console_model==SESSION_STATE_MODEL_PRO?"PS5 Pro":NULL;
+    /* 1.4.5: "PS5 Pro, 13.60"; an unknown firmware leaves the model alone, an unknown model the firmware alone (never guessed). */
+    char firmware[8],both[32];const char *console=model;
+    if(!issue_report_firmware_text(report->firmware,firmware)){
+        if(model){snprintf(both,sizeof(both),"%s, %s",model,firmware);console=both;}else{memcpy(both,firmware,sizeof(firmware));console=both;}
+    }
     int has_profile=!bug&&report->profile.known;
     char profile[768];int profile_ok=has_profile&&profile_text(&report->profile,profile,sizeof(profile));
     /* Use the generic title first, then replace the profile with a marker, and finally omit the console model.

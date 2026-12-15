@@ -112,6 +112,7 @@ typedef struct {
     uint8_t cloud_off;                  /* filled by the bridge: the game's profile turns cloud sync off */
     uint8_t cloud_on;                   /* filled by the bridge: the game's profile turns it on (over Ustawienia's default) */
     uint8_t console_model;              /* SESSION_STATE_MODEL_* if known */
+    uint8_t memory_offer;               /* 1.4.5: 1 = ask about the memory fix (game_launch_memory_offer) */
 } UiLaunchReport;
 
 /* Launch preparation progress (integration, game_launch.c through ui_bridge_net.c). */
@@ -394,6 +395,8 @@ typedef struct {
     int (*system_command)(void *context, uint32_t value);
     /* UI thread: install exactly the update the question showed (version string + SHA-256); -1 ESTALE when it changed. */
     int (*system_install)(void *context, const char *version, const char *sha256);
+    /* 1.4.5, worker (optional): the result screen's memory fix answer (game_launch_memory_fix): accept 1 Yes, 0 No. 0 or -1 errno. */
+    int (*memory_fix)(void *context, uint32_t appid, int accept);
 } UiBridgeOps;
 
 typedef struct UiBridge UiBridge;
