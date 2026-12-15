@@ -415,6 +415,8 @@ static char language_seen[32];
 static void fake_language(void *c, const char *language) { (void)c; ++language_calls; snprintf(language_seen, sizeof(language_seen), "%s", language ? language : "(auto)"); }
 static int perf_calls; static unsigned perf_seen = 0xffffu;   /* runtime .37: ops.perf */
 static void fake_perf(void *c, unsigned packed) { (void)c; ++perf_calls; perf_seen = packed; }
+static int light_calls; static uint32_t light_appid_seen, light_rgb_seen;   /* 1.4.5: ops.cover_light */
+static void fake_cover_light(void *c, uint32_t appid, uint32_t rgb) { (void)c; ++light_calls; light_appid_seen = appid; light_rgb_seen = rgb; }
 static atomic_int cleanup_calls, cleanup_not_ready;
 static int fake_cleanup(void *c)
 {
@@ -1314,6 +1316,7 @@ static int wave4(void)
     memset(installed, 0, sizeof(installed)); installed_count = 0;
     UiBridgeOps o = ops();
     o.install_table = fake_table; o.language = fake_language; o.launch_cleanup = fake_cleanup; o.perf = fake_perf; perf_calls = 0;
+    o.cover_light = fake_cover_light; light_calls = 0;
     table_ready = 0; table_calls = table_copies = 0; atomic_store(&scan_calls, 0); language_calls = 0;
     atomic_store(&cleanup_calls, 0); atomic_store(&cleanup_not_ready, 2);
     UiBridge *b = ui_bridge_create(&o);
@@ -1472,6 +1475,17 @@ static int wave4(void)
         CHECK(m->prefs.ext_flags == 0 && m->prefs.state == UI_PREFS_LOADED, 4373);
         pthread_mutex_lock(&io_lock); ext_present = 0; pthread_mutex_unlock(&io_lock);
     }
+    /* 1.4.5: the focused cover's light bar colour reaches ops.cover_light on a change only; no colour without its game, nothing
+     * out of 24 bits; a bridge without the op ignores it */
+    light_calls = 0;
+    ui_bridge_cover_light(b, 0, GAME_COVER_LIGHT_NONE); CHECK(light_calls == 0, 4374);   /* the starting state: nothing new */
+    ui_bridge_cover_light(b, 220, 0x3366CC); ui_bridge_cover_light(b, 220, 0x3366CC);
+    CHECK(light_calls == 1 && light_appid_seen == 220 && light_rgb_seen == 0x3366CC, 4375);
+    ui_bridge_cover_light(b, 221, 0x3366CC); CHECK(light_calls == 2 && light_appid_seen == 221, 4376);
+    ui_bridge_cover_light(b, 221, 0x1000000u); CHECK(light_calls == 3 && light_appid_seen == 0 && light_rgb_seen == GAME_COVER_LIGHT_NONE, 4377);
+    ui_bridge_cover_light(b, 0, 0x112233); CHECK(light_calls == 3, 4378);   /* the same "none" */
+    ui_bridge_cover_light(b, 221, 0); CHECK(light_calls == 4 && light_rgb_seen == 0, 4379);   /* black is a colour */
+    ui_bridge_cover_light(NULL, 1, 1); CHECK(light_calls == 4, 4380);
     /* review N5: each preference file is written on its own - in one coalesced job (the worker held inside a ui-perf.bin write while
      * the next two intents queue), ui-prefs.bin failing still writes ui-hz.bin; a failed file stays pending and goes out with the next
      * preference save. Waits count finished writes (io_wait), no sleeping. */

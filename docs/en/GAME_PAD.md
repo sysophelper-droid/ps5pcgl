@@ -70,7 +70,7 @@ so it shows “Automatic: Xbox controller” right away (no new launch needed).
 | `profile.stage 7` (≥ 128) | pad signal mask + 64 + 128 | `build_spec` of every launch (§7): 1 SDL PS5, 2 libScePad, 4 Unity DualSense, 8 Rewired DualSense, 16 known DualSense game (AppID or `.exe` file), 32 the "always Xbox" list, 64 = the `dualsense` mode went into the `.profile`; 128 = the marker of this event (the detection has its own `profile.stage 7` = `compat × 16 + reason` ≤ 54) |
 | `runtime.stage 859` / `runtime.failed 859` | mask / count | the line `PW_WINE64 dualsense summary …` of `session-N.log` (runtime `.5`, §7): 1 the game read the report, 2 wrote an output report, 4 motors, 8 light bar, 16 trigger effects, 32 touch, 64 motion; `failed` = `unknown` (> 0) |
 | `runtime.stage 860` | count | `PW_WINE64 input switch count=<u>`: mode switches in the session (runtime `.5`) |
-| `runtime.stage 856` | 1 | dead zone / rumble strength lines written (unchanged; triggers, light bar and the switch show in `GameLaunchReport.tuning` bits 2 and 4) |
+| `runtime.stage 856` | 1 / 16 | 1: dead zone / rumble strength lines written (unchanged; triggers, light bar and the switch show in `GameLaunchReport.tuning` bits 2 and 4); 16 (1.4.5, §9): the game's light bar in the cover's colour (`tuning` bit 16), never the colour itself |
 | `runtime.stage 863` / `runtime.failed 863` | count | runtime `.6` mouse bindings (§8): `stage` = written to the `.profile` (`tuning` bit 8), `failed` = left out because the runtime lacks `mouse_wheel` (`GameLaunchReport.mouse_dropped`) |
 
 Runtime log (`/data/prospero-win/logs/session-N.log`, FTP 2121): the profile line with the input mode (`xinput`/`dualsense`/
@@ -164,8 +164,7 @@ says so in a note. In the keyboard and mixed modes the runtime lays the profile'
 (patch 0020), so `build_spec` does not write it there — the switch uses the profile's keys, and the editor shows next to
 “Switch keys” the note “In keyboard and mixed modes switching uses this profile's keys…”. Since 2026-10-30 `switch_preset` alone raises the record to
 version 9 (the switch is always on, so the choice of keys must survive); the former `input_switch` byte stays in the record
-and is read without an error, but a launch does not read it. The cover colour as the light bar — not in this version (fixed
-palette).
+and is read without an error, but a launch does not read it. The cover colour as the light bar — since 1.4.5 (§9).
 
 Editor notes in the DualSense mode: at “Control mode” — “Game haptics (audio) are not supported: the game gets regular
 motor rumble.” (only with `ds_extras`), at the triggers — the game's effect wins, at the light bar — the game sets the colour, at “Switch
@@ -268,3 +267,51 @@ PS5 trials (after runtime `.6` and this app are deployed; no physical mouse need
 6. The runtime rolled back to `.5`, the same game: does it start, do the wheel buttons do nothing, and is there
    `runtime.failed 863` in the logs (with the number 3 after item 3)?
 7. On runtime `.5`: does the key picker have no seventh row, and does the R1 row show the note “Works from runtime 0.2.0-ps5steam.6…”?
+
+## 9. 1.4.5: the light bar in the cover's colour, the triggers in the in-game menu and after the pad comes back (runtime `0.2.0-ps5pcgl.39`, fork 0117)
+
+Backlog item "Light bar from the cover or picture colour, adaptive trigger emulation in Xbox mode" (PC5,
+research/PEERS_2026-12-12.md §2.2). Trigger emulation in Xbox mode exists since runtime `.5` (§7:
+"Triggers: vibration" and "Triggers: resistance", 10–100 % in steps of 10 — more than the proposed 25/50/75/100 %, so the
+record and the rows stay). 1.4.5 adds what was missing:
+
+**The light bar in the cover's colour (app).** A game on "Light bar: Match console" gets the line `light_bar = RRGGBB` in its
+`.profile` with the colour the pad's light bar had in the app menu for the cover of **this** game ([LIGHT_BAR.md](LIGHT_BAR.md),
+`lightbar_cover_color`) — only when Settings → General "Controller light bar" is on (the default) and the runtime has
+`ds_extras`. The profile's own colour (Blue … Off) wins. Without a colour (a grey cover, a cover still loading, a game started
+from its Home tile, the setting off): no line, as before. Flow: the frame loop (`video_ps5.c`) →
+`ui_bridge_cover_light(appid, colour)` (on a change only) → `UiBridgeOps.cover_light` → `NetOps.cover_light` (atomic,
+`appid << 32 | RRGGBB`) → `GameLaunchOps.cover_light_appid/cover_light` → `build_spec` (only for the matching AppID). No new
+file or profile field — a rollback to 1.4.4 loses nothing. The app sends the colour in
+every mode; the runtime decides whether it shows (below, "The light bar's owner"). App diagnostics: `runtime.stage 856` = 16
+and `GameLaunchReport.tuning` bit 16, without the colour; the runtime's session log is colour-free too since `.39`:
+`PW_WINE64 light_bar=set status=…` (up to `.38`: `light_bar=RRGGBB`).
+
+**The light bar's owner (runtime, fork 0117; user decision 2026-12-15).** A game in DualSense or PlayStation (DualShock 4)
+mode that sets the light bar itself (an output report with a colour) uses its own colours natively and changes them freely
+throughout the session: each of its reports reaches the pad as before, and from its first such report the setting's colour
+(the cover or the profile's colour) is **never** sent again — not when the pad comes back (the runtime then sends the game's
+last colour, which the reconnected pad lost), not after the in-game menu closes, not after a mode switch or a re-created
+device. Until the game sets a colour, and in every other case (Xbox and keyboard modes, a HID-mode game that never sets the
+light bar), the light bar has the setting's colour from the pad's opening. The setting's colour is visible before the game's
+first report with a colour — accepted by the user (no waiting, no recognising the game). Logic: `PwLightOwner`
+(`native/pw_wine_display.h`), host test `test_light_owner` (among others five successive game colours with nothing of ours in
+between). Log: at the end `game_light=<n>` (the game's colours) in the `PW_WINE64 pad extras …` line.
+
+**The triggers in the in-game menu and a pad that comes back (runtime, fork 0117).** The profile's effect ("resistance" or
+"vibration") is taken off when the in-game menu opens (Options + Create) and comes back as it is at that moment when the
+menu closes (the game's rumble is followed meanwhile, but not sent). A pad that comes back (reconnected, or handed back by
+the system's menu) gets the trigger effect and the owner's light bar again (the game's colour when it set its own, else the
+setting's colour if it was already sent) — so far they were set only when the pad opened; the input switch's colour, while
+it shows, stays. Trigger effects the game set are never touched. Log: `PW_WINE64 trigger extras=menu|resume|again`
+(the first send or a failure), `PW_WINE64 light_bar again status=…` on a failure, at the end `PW_WINE64 pad extras
+backs=<n> menu_pauses=<n> game_light=<n>` (numbers only). The `[input]` contract is unchanged — the new behaviour applies to profiles that
+already have these keys.
+
+**Row descriptions.** "Triggers: vibration" / "Triggers: resistance" say "not in the in-game menu", "Light bar" —
+"Match console: the cover color when "Controller light bar" is on in Settings" (keys
+`profile.trigger.help_*`, `profile.lightbar.help`; the former `sys.controls.help.trigger_rumble/trigger_resistance/light_bar`
+removed).
+
+**Tests (host).** Fork: `test_pw_wine_display` (`test_trigger_extras_menu_and_back`: the menu, the pad coming back; `test_light_owner`: the light bar's owner; Mac ASan/UBSan and the Linux image). App: `test_game_launch.test_cover_light_bar_for_a_console_light_bar_profile`,
+`test_ui_bridge` (scenario `wave4`, 4347–4353). PS5 trials: [PAD_EXTRAS_145_VERIFICATION.md](PAD_EXTRAS_145_VERIFICATION.md).

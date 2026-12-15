@@ -684,6 +684,15 @@ jako nowszy (`ENOTSUP`, profil tylko do odczytu) — przed wycofaniem aplikacji 
 **v14** (od 1.2.0, runtime `.23`): układ v13 + bajt `dxvk` (0 albo 3, „DXVK”). Zapisywany tylko, gdy `dxvk` = 3 (v14 z zerem, 1, 2
 albo 4+ to błąd `EINVAL`); v1–v13 czytane jako 0. Aplikacja 1.1.x czyta rekord v14 jako nowszy — przed wycofaniem wybrać „Domyślny”.
 
+### Triggery i light bar w grze (1.4.5, runtime `.39`)
+
+Bez zmiany rekordu i plików profilu (wycofanie do 1.4.4 niczego nie traci). „Triggery: wibracja” i „Triggery: opór”
+(rekord v9, 10–100 % co 10) to emulacja triggerów adaptacyjnych w trybie Xbox od runtime `.5`; od runtime `.39` (fork 0117)
+efekt znika na czas menu w grze i wraca po nim, a pad, który wraca (ponowne połączenie, menu systemu), dostaje go ponownie
+razem z kolorem light bara. „Light bar: Jak konsola” przy włączonym „Podświetlenie pada” (Ustawienia → Ogólne) oznacza kolor
+okładki gry z menu aplikacji (linia `light_bar` w `.profile`, tylko z `ds_extras`); własny kolor profilu ma pierwszeństwo.
+Szczegóły, przepływ i diagnostyka: [GAME_PAD.md](GAME_PAD.md) §9.
+
 ### Magazyn
 
 - `game_profile_store_open(store, katalog)` tworzy katalog (0700) i otwiera go przez `PrivateStore`

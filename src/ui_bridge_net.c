@@ -118,6 +118,7 @@ typedef struct {
     int tile_template;          /* <app0>/psfwd/eboot.bin exists (checked once at creation) */
     atomic_uint language;       /* steamworks_language_choice index, 0 = console language */
     atomic_uint perf;           /* UI_PERF_PACK_PREFS of Ustawienia (runtime .37): frame limit, overlay corner and size, keys, 120 Hz */
+    atomic_ullong cover_light;  /* 1.4.5: appid << 32 | 0x00RRGGBB of the menu's light bar, or GAME_COVER_LIGHT_NONE (no game) */
     atomic_uint runtime_caps; atomic_int runtime_caps_known; /* RUNTIME_CAP_* from the last runtime check */
     /* Epic Games account (UI thread): the worker's status and the QR modules made from its payloads (secrets: wiped) */
     EpicAccount *epic; EpicAccountStatus epic_status;
@@ -916,6 +917,9 @@ static void gl_ops(NetOps *o, GameLaunchOps *ops)
     ops->hud_small = (uint8_t)(perf >> 8 & 1u);
     ops->switch_preset = (uint8_t)((perf >> 9 & 3u) < UI_SWITCH_KEYS_COUNT ? perf >> 9 & 3u : 0u);   /* 1.4.3: "Klawisze po Create + trójkąt" */
     ops->refresh_120 = (uint8_t)(perf >> 11 & 1u);   /* 1.4.4: "Wyjście 120 Hz" of games on Domyślne */
+    unsigned long long light = atomic_load(&o->cover_light);   /* 1.4.5: the cover's colour for "Light bar: Jak konsola" */
+    ops->cover_light_appid = (uint32_t)(light >> 32); ops->cover_light = (uint32_t)light;
+    if (ops->cover_light > 0xFFFFFFu) ops->cover_light_appid = 0, ops->cover_light = GAME_COVER_LIGHT_NONE;
 }
 static void publish_failure(NetOps *o, const GameLaunchReport *r)
 {
@@ -1128,6 +1132,12 @@ static void net_perf(void *context, unsigned packed)
 {
     NetOps *o = context;
     atomic_store(&o->perf, packed);
+}
+/* 1.4.5: the menu's light bar colour of a game's cover for its next launch (docs/GAME_PAD.md "Light bar w kolorze okładki") */
+static void net_cover_light(void *context, uint32_t appid, uint32_t rgb)
+{
+    NetOps *o = context;
+    atomic_store(&o->cover_light, appid && rgb <= 0xFFFFFFu ? (unsigned long long)appid << 32 | rgb : (unsigned long long)GAME_COVER_LIGHT_NONE);
 }
 /* ---------- game language ---------- */
 static void net_language(void *context, const char *language)
@@ -1740,6 +1750,7 @@ UiBridge *ui_bridge_net_create(NetworkClient *network, NetworkClient *images, st
          * ui-perf.bin counts even without a valid ui-prefs.bin (prefs_load overlays it on the defaults) */
         atomic_init(&o->perf, UI_PERF_PACK_PREFS(&prefs));
     }
+    atomic_init(&o->cover_light, (unsigned long long)GAME_COVER_LIGHT_NONE);   /* a game started from its tile: no colour */
     o->auto_appid = launch_request_appid; o->auto_exit = launch_request_exit; o->auto_pending = launch_request_appid != 0;
     o->epic = epic_request;
     o->gog = gog_request;
@@ -1770,7 +1781,7 @@ UiBridge *ui_bridge_net_create(NetworkClient *network, NetworkClient *images, st
         .preferred_target = net_preferred_target,
         .favorites_read = net_favorites_read, .favorites_write = net_favorites_write,
         .storage_refresh = net_storage_refresh, .profile_read = net_profile_read,
-        .install_table = net_install_table, .language = net_language, .perf = net_perf, .launch_cleanup = net_launch_cleanup,
+        .install_table = net_install_table, .language = net_language, .perf = net_perf, .cover_light = net_cover_light, .launch_cleanup = net_launch_cleanup,
         .release = net_release,
         .cloud = net_cloud, .cloud_sync = net_cloud_sync, .provider_ready = net_provider_ready, .cloud_resolve = net_cloud_resolve, .cloud_dismiss = net_cloud_dismiss,
         .cloud_pending = net_cloud_pending, .cloud_pending_add = net_cloud_pending_add,

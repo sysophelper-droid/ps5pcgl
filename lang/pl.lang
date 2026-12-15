@@ -1753,6 +1753,12 @@ hz.settings.extra = Włączone lub Wyłączone w Opcjach runtime gry ma pierwsze
 # Opcje runtime > "Wyjście 120 Hz" na "Domyślne": notatka pod opisem
 hz.note.default = Domyślne: ta gra stosuje wartość z “Ustawienia > Domyślne ustawienia gier > Wyjście 120 Hz”.
 
+# ---------- profile.trigger / profile.lightbar: triggery i light bar w grze, 1.4.5 (docs/GAME_PAD.md; src/ui_screens_system.c) ----------
+# Sterowanie gry > „Triggery: wibracja” / „Triggery: opór” / „Light bar”: opis wiersza (panel po prawej); “Podświetlenie pada” = settings.lightbar
+profile.trigger.help_rumble = L2 i R2 drgają z wibracją gry w trybach pada Xbox i mieszanym, z wybraną siłą, poza menu w grze. Wyłączone: tylko silniki. W lewo i w prawo: o 10%.
+profile.trigger.help_resistance = Stały opór L2 i R2 (jak naciąg spustu) w trybach pada Xbox, mieszanym i klawiatury, poza menu w grze. Wyłączony: bez oporu. W lewo i w prawo: o 10%.
+profile.lightbar.help = Kolor light bara w grze. Jak konsola: kolor okładki, gdy w Ustawieniach włączone jest “Podświetlenie pada”. Po wyjściu z gry wraca kolor konsoli.
+
 # ---------- runtime.fetch: Ustawienia > „Runtime” i pobieranie runtime'u przed grą (src/system_update.c, runtime_fetch.c) ----------
 # Etykieta wiersza Ustawień i tytuł jego menu
 runtime.fetch.row = Runtime
@@ -3072,9 +3078,6 @@ sys.controls.help.speed = Szybkość kursora przy pełnym wychyleniu gałki. W l
 sys.controls.help.deadzone = Wychylenie gałki przy środku, które jest ignorowane, do 50%. Przy 0% (Jak w grze) działa strefa gry. W lewo i w prawo zmienia o 5%.
 sys.controls.help.trigger = Wciśnięcie L2/R2, które jest ignorowane, do 50%. Przy 0% (Jak w grze) działa strefa gry. W lewo i w prawo zmienia o 5%.
 sys.controls.help.rumble = Siła obu silników wibracji pada, od 0% (wyłączone) do 100% (jak w grze). Light bar i triggery zostają. W lewo i w prawo zmienia o 10%.
-sys.controls.help.trigger_rumble = L2 i R2 drgają razem z wibracją gry w trybach pada Xbox i mieszanym, z wybraną siłą. Wyłączone: tylko silniki. W lewo i w prawo zmienia o 10%.
-sys.controls.help.trigger_resistance = Stały opór L2 i R2 (jak naciąg spustu) w trybach pada Xbox, mieszanym i klawiatury. Wyłączony: triggery bez oporu. W lewo i w prawo zmienia o 10%.
-sys.controls.help.light_bar = Kolor light bara w trybach pada Xbox i klawiatury. Jak konsola: bez zmian. Po wyjściu z gry wraca kolor konsoli.
 sys.controls.help.switch_preset = Create + trójkąt (ok. 1 s) w każdej grze: pad Xbox, mieszane, klawiatura. Klawisze po przełączeniu z pada Xbox: preset profilu (bez presetu Strzałki), Strzałki albo WASD + mysz.
 sys.controls.help.players = Ilu graczy dostaje gra: ten pad oraz pady innych zalogowanych użytkowników PS5 lub gości (kontrolery Xbox 2–4). Jeden: jak dotąd.
 sys.controls.help.mode_playstation = Gra widzi przewodowy pad DualShock 4 i pokazuje przyciski PlayStation. XInput nie widzi wtedy żadnego pada: wybieraj dla gier z własną obsługą padów PlayStation.

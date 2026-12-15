@@ -105,6 +105,10 @@ typedef struct {
     uint8_t switch_preset;
     /* 1.4.4: Ustawienia's "Wyjście 120 Hz" (1 on) for a profile on GAME_REFRESH_DEFAULT (game_refresh_effective_120) */
     uint8_t refresh_120;
+    /* 1.4.5 (docs/GAME_PAD.md "Light bar w kolorze okładki"): the colour (0x00RRGGBB) the menu's light bar showed for the cover
+     * of game cover_light_appid (pad_lightbar.c; Ustawienia's "Podświetlenie pada" on), GAME_COVER_LIGHT_NONE none. A game on
+     * "Light bar: Jak konsola" whose appid it is gets it as [input] light_bar (ds_extras); 0 / any other appid: none. */
+    uint32_t cover_light_appid,cover_light;
     const LocalNetOps *net;              /* tiles/SMP, NULL = local_net_default() */
     const char *tile_template;           /* psfwd template, NULL = <app0>/psfwd */
     /* Epic games (docs/EPIC_LAUNCH.md; NULL: Epic games are not launched). epic_session: copy of the signed-in Epic
@@ -161,7 +165,8 @@ typedef struct {
     uint8_t graphics_fallback;           /* Direct3D 12 detected, the runtime lacks VKD3D, the game imports an older D3D: DXVK */
     uint8_t tuning;                      /* pad keys written: 1 dead zone / rumble (RUNTIME_CAP_DEADZONE), 2 trigger effects / light
                                             bar (RUNTIME_CAP_DS_EXTRAS), 4 in-game switch (RUNTIME_CAP_INPUT_SWITCH), 8 mouse side
-                                            buttons / wheel bindings (RUNTIME_CAP_MOUSE_WHEEL) */
+                                            buttons / wheel bindings (RUNTIME_CAP_MOUSE_WHEEL), 16 (1.4.5) the light bar is the
+                                            cover's colour (with 2) */
     uint8_t mouse_dropped;               /* bindings to the mouse side buttons / wheel left out: the runtime lacks mouse_wheel */
     uint8_t overlay;                     /* "Nakładka wydajności": 0 off, 1 the runtime's FPS counter, 2 DXVK's HUD ([debug] env), 3 the cursor-plane
                                             overlay of runtime .37 ([hud] show = on, every renderer) */

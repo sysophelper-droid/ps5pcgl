@@ -1178,7 +1178,11 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
     r->tuning=(caps&RUNTIME_CAP_DEADZONE)&&(s->deadzone||s->trigger_deadzone||s->rumble!=RUNTIME_RUMBLE_DEFAULT);
     /* Runtime .5 (docs/RUNTIME_05.md section 0): trigger effects and the light bar (ds_extras), the in-game switch (input_switch). */
     s->trigger_rumble=p->trigger_rumble<=100?p->trigger_rumble:100;s->trigger_resistance=p->trigger_resistance<=100?p->trigger_resistance:100;
-    {int32_t rgb=game_light_bar_rgb(p->light_bar);if(rgb>=0){s->light_bar=(uint32_t)rgb;s->light_bar_set=1;}}
+    {int32_t rgb=game_light_bar_rgb(p->light_bar);if(rgb>=0){s->light_bar=(uint32_t)rgb;s->light_bar_set=1;}
+     /* 1.4.5: "Jak konsola" + Ustawienia's "Podświetlenie pada": the cover's colour the menu showed for this very game (the
+      * runtime sets it when the pad opens and when it comes back; a dualsense game's own colour wins) */
+     else if(p->light_bar==GAME_LIGHT_CONSOLE&&o->cover_light_appid==appid&&appid&&o->cover_light<=0xFFFFFFu&&(caps&RUNTIME_CAP_DS_EXTRAS)){
+      s->light_bar=o->cover_light;s->light_bar_set=1;r->tuning|=16;}}
     if((caps&RUNTIME_CAP_DS_EXTRAS)&&(s->trigger_rumble||s->trigger_resistance||s->light_bar_set)) r->tuning|=2;
     static const uint8_t gfx[GAME_GRAPHICS_CHOICES]={RUNTIME_GFX_AUTO,RUNTIME_GFX_DXVK,RUNTIME_GFX_OPENGL,RUNTIME_GFX_GDI,RUNTIME_GFX_D3D12,
                                                      RUNTIME_GFX_WINED3D,RUNTIME_GFX_GDI};
@@ -1234,6 +1238,7 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
         s->graphics=RUNTIME_GFX_DXVK;r->graphics_fallback=1;diag_emit(DIAG_RUNTIME_STAGE,DIAG_GRAPHICS_FALLBACK,1);
     }
     if(r->tuning&1) diag_emit(DIAG_RUNTIME_STAGE,DIAG_TUNING,1);
+    if(r->tuning&16) diag_emit(DIAG_RUNTIME_STAGE,DIAG_TUNING,16);   /* 1.4.5: the cover's colour (never the colour itself) */
     /* Horizon Zero Dawn (Steam 1151640) on VKD3D-Proton: black (.15: swapchain busy; .16: ~58 flips/s of black frames):
      * VKD3D-Proton without VK_KHR_present_wait and VK_EXT_descriptor_buffer (RUNTIME_CAP_VKD3D_ENV; the generator writes it
      * only then, and not over the profile's own VKD3D_DISABLE_EXTENSIONS). */

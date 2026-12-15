@@ -650,6 +650,8 @@ int main(int argc, char **argv)
     ops.switch_preset = (uint8_t)num(argc, argv, "switchdefault", 0);   /* 1.4.3: Ustawienia's keys after Create + Triangle */
     ops.hud_small = (uint8_t)num(argc, argv, "hudsmall", 0);
     ops.refresh_120 = (uint8_t)num(argc, argv, "hzdefault", 0);   /* 1.4.4: Ustawienia's "Wyjście 120 Hz" */
+    /* 1.4.5: the menu's light bar colour of a cover (coverappid=<appid> coverrgb=<0x00RRGGBB as a decimal>) */
+    ops.cover_light_appid = (uint32_t)num(argc, argv, "coverappid", 0); ops.cover_light = (uint32_t)num(argc, argv, "coverrgb", (long long)GAME_COVER_LIGHT_NONE);
     if (num(argc, argv, "noinstalled", 0)) ops.installed = NULL;
     if (fake.applangs) { if (!strcmp(fake.applangs, "none")) fake.applangs = ""; ops.app_languages = f_app_languages; }
     presence_mode = (int)num(argc, argv, "presence", 0);

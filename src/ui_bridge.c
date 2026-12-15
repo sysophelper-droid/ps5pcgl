@@ -172,6 +172,7 @@ struct UiBridge {
     int cleanup_done, cleanup_rc;               /* worker result (under the lock) */
     int language_applied;                       /* prefs.language passed to ops.language, -1 none yet */
     int perf_applied;                           /* UI_PERF_PACK passed to ops.perf, -1 none yet (runtime .37) */
+    uint32_t light_appid, light_rgb;            /* 1.4.5: last ops.cover_light (0 / GAME_COVER_LIGHT_NONE: none) */
     /* ---- wave 4 review fixes ---- */
     int find_stale;                             /* tab/sort changed since the last sync: ui_bridge_find waits */
     uint32_t after_appid;                       /* Cloud upload of a session result closed before it started */
@@ -764,7 +765,7 @@ UiBridge *ui_bridge_create(const UiBridgeOps *ops)
     if (!b->view || !b->favorites || !b->local || !b->edit || !b->edit_out || !b->edit_in || !b->worker_edit || !b->preset_profile) goto fail;
     b->renderer_backend = -1;
     b->model.renderer_backend = -1;
-    b->language_applied = -1; b->perf_applied = -1; b->cloud_default_off = b->ops.favorites_read ? -1 : 0;   /* no preferences file: the defaults */
+    b->language_applied = -1; b->perf_applied = -1; b->light_rgb = GAME_COVER_LIGHT_NONE; b->cloud_default_off = b->ops.favorites_read ? -1 : 0;   /* no preferences file: the defaults */
     /* Preferences load once (per device); the session result once per start. */
     b->prefs.state = b->ops.favorites_read ? UI_PREFS_LOADING : UI_PREFS_LOADED;
     atomic_init(&b->jobs, (b->ops.favorites_read ? JOB_PREFS_LOAD : 0u) | (b->ops.launch_recover ? JOB_RECOVER : 0u));
@@ -1865,6 +1866,14 @@ static void perf_poll(UiBridge *b)
     if (b->perf_applied == packed) return;
     b->perf_applied = packed;
     if (b->ops.perf) b->ops.perf(b->ops.context, (unsigned)packed);
+}
+void ui_bridge_cover_light(UiBridge *b, uint32_t appid, uint32_t rgb)
+{
+    if (!b) return;
+    if (!appid || rgb > 0xFFFFFFu) appid = 0, rgb = GAME_COVER_LIGHT_NONE;   /* never a colour without its game */
+    if (appid == b->light_appid && rgb == b->light_rgb) return;
+    b->light_appid = appid; b->light_rgb = rgb;
+    if (b->ops.cover_light) b->ops.cover_light(b->ops.context, appid, rgb);
 }
 /* One-time start-up upkeep on the worker (runtime check, profiles.lst). */
 static void cleanup_poll(UiBridge *b)

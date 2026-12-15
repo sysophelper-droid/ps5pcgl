@@ -174,6 +174,9 @@ enum {GAME_FPS_OFF=0,GAME_FPS_ON=1,GAME_FPS_EXTENDED=2};
 /* Light bar in the Xbox pad / keyboard modes ([input] light_bar = RRGGBB, capability ds_extras): CONSOLE = no line. */
 enum {GAME_LIGHT_CONSOLE=0,GAME_LIGHT_BLUE,GAME_LIGHT_RED,GAME_LIGHT_GREEN,GAME_LIGHT_ORANGE,GAME_LIGHT_PINK,GAME_LIGHT_CYAN,GAME_LIGHT_OFF,
       GAME_LIGHT_COUNT};
+/* 1.4.5: no colour of the game's cover (GameLaunchOps.cover_light, ui_bridge_cover_light; == LIGHTBAR_NONE of pad_lightbar.h).
+ * CONSOLE with Ustawienia's "Podświetlenie pada" on gives the game the cover's colour (docs/GAME_PAD.md). */
+#define GAME_COVER_LIGHT_NONE 0xffffffffu
 /* Keyboard preset of the in-game switch ([input] switch_preset, capability input_switch): PROFILE = no line (the profile's
  * own preset; a keyboard preset the pad mode leaves out is written here instead), ARROWS / WASD = that runtime preset. */
 enum {GAME_SWITCH_PRESET_PROFILE=0,GAME_SWITCH_PRESET_ARROWS=1,GAME_SWITCH_PRESET_WASD=2};

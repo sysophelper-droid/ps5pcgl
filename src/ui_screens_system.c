@@ -1202,9 +1202,10 @@ static const char *profile_help(const UiProfileEdit *p, unsigned row)
     if (row == APP_PROFILE_DEADZONE) return i18n_text(I18N_SYS_CONTROLS_HELP_DEADZONE);
     if (row == APP_PROFILE_TRIGGER) return i18n_text(I18N_SYS_CONTROLS_HELP_TRIGGER);
     if (row == APP_PROFILE_RUMBLE) return i18n_text(I18N_SYS_CONTROLS_HELP_RUMBLE);
-    if (row == APP_PROFILE_TRIGGER_RUMBLE) return i18n_text(I18N_SYS_CONTROLS_HELP_TRIGGER_RUMBLE);
-    if (row == APP_PROFILE_TRIGGER_RESISTANCE) return i18n_text(I18N_SYS_CONTROLS_HELP_TRIGGER_RESISTANCE);
-    if (row == APP_PROFILE_LIGHT_BAR) return i18n_text(I18N_SYS_CONTROLS_HELP_LIGHT_BAR);
+    /* 1.4.5: the in-game menu takes the triggers' effect off (fork 0117); "Jak konsola" = the cover's colour (docs/GAME_PAD.md) */
+    if (row == APP_PROFILE_TRIGGER_RUMBLE) return i18n_text(I18N_PROFILE_TRIGGER_HELP_RUMBLE);
+    if (row == APP_PROFILE_TRIGGER_RESISTANCE) return i18n_text(I18N_PROFILE_TRIGGER_HELP_RESISTANCE);
+    if (row == APP_PROFILE_LIGHT_BAR) return i18n_text(I18N_PROFILE_LIGHTBAR_HELP);
     if (row == APP_PROFILE_SWITCH_PRESET) return i18n_text(I18N_SYS_CONTROLS_HELP_SWITCH_PRESET);
     if (row >= APP_PROFILE_FIXED && row < APP_PROFILE_ROWS && game_binding_mouse_wheel(p->bindings[row - APP_PROFILE_FIXED]))
         return i18n_text(row >= APP_PROFILE_FIXED + UI_BIND_BUTTONS ? I18N_SYS_CONTROLS_HELP_WHEEL_STICK : I18N_SYS_CONTROLS_HELP_WHEEL_BUTTON);

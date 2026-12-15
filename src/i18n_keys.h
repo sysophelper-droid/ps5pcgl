@@ -1336,6 +1336,9 @@ enum {
     I18N_PERF_SIZE_LARGE,   /* perf.size.large */
     I18N_PERF_SIZE_SMALL,   /* perf.size.small */
     I18N_PERF_VALUE_ON,   /* perf.value.on */
+    I18N_PROFILE_LIGHTBAR_HELP,   /* profile.lightbar.help */
+    I18N_PROFILE_TRIGGER_HELP_RESISTANCE,   /* profile.trigger.help_resistance */
+    I18N_PROFILE_TRIGGER_HELP_RUMBLE,   /* profile.trigger.help_rumble */
     I18N_REPORT_BUG,   /* report.bug */
     I18N_REPORT_INCLUDE_NAME,   /* report.include_name */
     I18N_REPORT_MANUAL,   /* report.manual */
@@ -1970,7 +1973,6 @@ enum {
     I18N_SYS_CONNECTION_TITLE_MAC,   /* sys.connection.title_mac */
     I18N_SYS_CONTROLS_HELP_BUTTON_KEY,   /* sys.controls.help.button_key */
     I18N_SYS_CONTROLS_HELP_DEADZONE,   /* sys.controls.help.deadzone */
-    I18N_SYS_CONTROLS_HELP_LIGHT_BAR,   /* sys.controls.help.light_bar */
     I18N_SYS_CONTROLS_HELP_MODE_AUTO,   /* sys.controls.help.mode_auto */
     I18N_SYS_CONTROLS_HELP_MODE_DUALSENSE,   /* sys.controls.help.mode_dualsense */
     I18N_SYS_CONTROLS_HELP_MODE_KEYBOARD,   /* sys.controls.help.mode_keyboard */
@@ -1985,8 +1987,6 @@ enum {
     I18N_SYS_CONTROLS_HELP_STICK_KEY,   /* sys.controls.help.stick_key */
     I18N_SYS_CONTROLS_HELP_SWITCH_PRESET,   /* sys.controls.help.switch_preset */
     I18N_SYS_CONTROLS_HELP_TRIGGER,   /* sys.controls.help.trigger */
-    I18N_SYS_CONTROLS_HELP_TRIGGER_RESISTANCE,   /* sys.controls.help.trigger_resistance */
-    I18N_SYS_CONTROLS_HELP_TRIGGER_RUMBLE,   /* sys.controls.help.trigger_rumble */
     I18N_SYS_CONTROLS_HELP_WHEEL_BUTTON,   /* sys.controls.help.wheel_button */
     I18N_SYS_CONTROLS_HELP_WHEEL_STICK,   /* sys.controls.help.wheel_stick */
     I18N_SYS_CONTROLS_KEY_CURRENT,   /* sys.controls.key_current */

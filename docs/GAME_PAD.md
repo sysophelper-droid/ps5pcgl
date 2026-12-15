@@ -68,7 +68,7 @@ od razu pokazuje „Automatycznie: pad Xbox” (bez ponownego uruchomienia).
 | `profile.stage 7` (≥ 128) | maska sygnałów pada + 64 + 128 | `build_spec` każdego startu (§7): 1 SDL PS5, 2 libScePad, 4 Unity DualSense, 8 Rewired DualSense, 16 znana gra DualSense (AppID albo plik `.exe`), 32 lista „zawsze Xbox”, 64 = do `.profile` trafił tryb `dualsense`; 128 = znacznik tego zdarzenia (wykrycie ma własne `profile.stage 7` = `compat × 16 + reason` ≤ 54) |
 | `runtime.stage 859` / `runtime.failed 859` | maska / liczba | linia `PW_WINE64 dualsense summary …` z `session-N.log` (runtime `.5`, §7): 1 gra czytała raport, 2 pisała raport wyjściowy, 4 silniki, 8 light bar, 16 efekty triggerów, 32 dotyk, 64 ruch; `failed` = `unknown` (> 0) |
 | `runtime.stage 860` | liczba | `PW_WINE64 input switch count=<u>`: przełączenia trybu w sesji (runtime `.5`) |
-| `runtime.stage 856` | 1 | zapisane linie martwych stref / siły wibracji (bez zmian; triggery, light bar i przełączanie widać w `GameLaunchReport.tuning` bity 2 i 4) |
+| `runtime.stage 856` | 1 / 16 | 1: zapisane linie martwych stref / siły wibracji (bez zmian; triggery, light bar i przełączanie widać w `GameLaunchReport.tuning` bity 2 i 4); 16 (1.4.5, §9): light bar gry w kolorze okładki (`tuning` bit 16), nigdy sam kolor |
 | `runtime.stage 863` / `runtime.failed 863` | liczba | przypisania myszy runtime `.6` (§8): `stage` = zapisane do `.profile` (`tuning` bit 8), `failed` = pominięte, bo runtime nie ma `mouse_wheel` (`GameLaunchReport.mouse_dropped`) |
 
 Log runtime (`/data/prospero-win/logs/session-N.log`, FTP 2121): linia profilu z trybem wejścia (`xinput`/`dualsense`/
@@ -159,7 +159,7 @@ jako `switch_preset`, żeby przełączanie miało klawisze. Bez żadnego presetu
 `[input]` profilu na `switch_preset` (łatka 0020), więc `build_spec` go tam nie pisze — przełączanie używa klawiszy profilu,
 a edytor pokazuje przy „Klawisze przełączania” notkę „W trybach klawiatury i mieszanym przełączanie używa klawiszy tego profilu…”.
 Od 2026-10-30 sam `switch_preset` podnosi rekord do wersji 9 (przełączanie jest zawsze, więc wybór klawiszy musi przetrwać);
-dawny bajt `input_switch` zostaje w rekordzie i jest odczytywany bez błędu, ale start gry go nie czyta. Kolor okładki jako light bar — nie w tej wersji (stała paleta).
+dawny bajt `input_switch` zostaje w rekordzie i jest odczytywany bez błędu, ale start gry go nie czyta. Kolor okładki jako light bar — od 1.4.5 (§9).
 
 Notki edytora w trybie DualSense: przy „Tryb sterowania” — „Haptyka gry (audio) nie jest obsługiwana: gra dostaje zwykłe
 wibracje silników.” (tylko z `ds_extras`), przy triggerach — efekt gry ma pierwszeństwo, przy light barze — kolor ustawia
@@ -258,3 +258,50 @@ Próby PS5 (po wdrożeniu runtime `.6` i tej aplikacji; fizyczna mysz niepotrzeb
 6. Runtime wycofany do `.5`, ta sama gra: czy startuje, przyciski z kółkiem nic nie robią, a w logach jest `runtime.failed 863`
    (z liczbą 3 po p. 3)?
 7. Na runtime `.5`: czy wybór klawisza nie ma siódmego rzędu, a wiersz R1 pokazuje notkę „Działa od runtime 0.2.0-ps5steam.6…”?
+
+## 9. 1.4.5: light bar w kolorze okładki, triggery w menu w grze i po powrocie pada (runtime `0.2.0-ps5pcgl.39`, fork 0117)
+
+Pozycja backlogu „Light bar z koloru okładki lub obrazu, emulacja triggerów adaptacyjnych w trybie Xbox” (PC5,
+research/PEERS_2026-12-12.md §2.2). Emulacja triggerów w trybie Xbox istnieje od runtime `.5` (§7:
+„Triggery: wibracja” i „Triggery: opór”, 10–100 % co 10 — więcej niż proponowane 25/50/75/100 %, więc bez zmiany rekordu i
+wierszy). 1.4.5 dokłada to, czego brakowało:
+
+**Light bar w kolorze okładki (aplikacja).** Gra z „Light bar: Jak konsola” dostaje w `.profile` linię
+`light_bar = RRGGBB` z kolorem, który pasek pada miał w menu aplikacji dla okładki **tej** gry ([LIGHT_BAR.md](LIGHT_BAR.md),
+`lightbar_cover_color`) — tylko gdy w Ustawieniach → Ogólne „Podświetlenie pada” jest włączone (domyślnie tak) i runtime ma
+`ds_extras`. Własny kolor profilu (Niebieski … Wyłączony) ma pierwszeństwo. Bez koloru (szara okładka, okładka jeszcze się
+wczytuje, gra uruchomiona z kafelka Home, ustawienie wyłączone): brak linii, jak dotąd. Przepływ: pętla klatek
+(`video_ps5.c`) → `ui_bridge_cover_light(appid, kolor)` (tylko przy zmianie) → `UiBridgeOps.cover_light` →
+`NetOps.cover_light` (atomowo, `appid << 32 | RRGGBB`) → `GameLaunchOps.cover_light_appid/cover_light` → `build_spec`
+(tylko przy zgodnym AppID). Bez nowego pliku i pola profilu — wycofanie do 1.4.4 niczego nie traci. Aplikacja wysyła kolor
+w każdym trybie; o tym, czy się pokaże, decyduje runtime (niżej, „Właściciel light bara”). Diagnostyka aplikacji:
+`runtime.stage 856` = 16 i `GameLaunchReport.tuning` bit 16, bez koloru; log sesji runtime'u od `.39` też bez koloru:
+`PW_WINE64 light_bar=set status=…` (do `.38`: `light_bar=RRGGBB`).
+
+**Właściciel light bara (runtime, fork 0117; decyzja użytkownika 2026-12-15).** Gra w trybie DualSense albo PlayStation
+(DualShock 4), która sama ustawia light bar (raport wyjściowy z kolorem), używa natywnie własnych kolorów i zmienia je
+dowolnie przez całą sesję: każdy jej raport trafia do pada jak dotąd, a od pierwszego takiego raportu kolor ustawienia
+(okładka albo kolor profilu) **nigdy** nie jest już wysyłany — ani po powrocie pada (wtedy runtime wysyła ostatni kolor gry,
+bo pad po ponownym połączeniu go stracił), ani po zamknięciu menu w grze, ani po przełączeniu trybu czy odtworzeniu
+urządzenia. Dopóki gra nie ustawi koloru, i we wszystkich innych przypadkach (tryby Xbox i klawiatury, gra w trybie HID,
+która nigdy nie ustawia light bara), light bar ma kolor ustawienia od otwarcia pada. Kolor ustawienia przed pierwszym
+raportem gry z kolorem jest widoczny — zaakceptowane przez użytkownika (bez czekania i bez rozpoznawania gry). Logika:
+`PwLightOwner` (`native/pw_wine_display.h`), test hosta `test_light_owner` (m.in. pięć kolejnych kolorów gry bez żadnego
+naszego pomiędzy). Log: przy końcu `game_light=<n>` (liczba kolorów gry) w linii `PW_WINE64 pad extras …`.
+
+**Triggery w menu w grze i pad, który wraca (runtime, fork 0117).** Efekt profilu („opór” albo „wibracja”) jest zdejmowany,
+gdy otwiera się menu w grze (Options + Create), i wraca po jego zamknięciu w stanie z tej chwili (wibracja gry jest w tym
+czasie śledzona, ale nie wysyłana). Pad, który wraca (ponowne połączenie albo powrót z menu systemu), dostaje ponownie efekt
+triggerów i light bar właściciela (kolor gry, gdy ustawiła własny, inaczej kolor ustawienia, jeśli już był wysłany) — dotąd
+ustawiane tylko przy otwarciu pada; kolor przełącznika trybu, gdy akurat świeci, zostaje. Efektów triggerów ustawionych
+przez grę runtime nie dotyka. Log: `PW_WINE64 trigger extras=menu|resume|again` (pierwsze wysłanie albo błąd),
+`PW_WINE64 light_bar again status=…` przy błędzie, przy końcu `PW_WINE64 pad extras backs=<n> menu_pauses=<n> game_light=<n>` (tylko
+liczby). Kontrakt `[input]` bez zmian — nowe zachowanie dotyczy profili, które już mają te klucze.
+
+**Opis wierszy.** „Triggery: wibracja” / „Triggery: opór” mówią „poza menu w grze”, „Light bar” — „Jak konsola: kolor
+okładki, gdy w Ustawieniach włączone jest „Podświetlenie pada”” (klucze `profile.trigger.help_*`,
+`profile.lightbar.help`; dawne `sys.controls.help.trigger_rumble/trigger_resistance/light_bar` usunięte).
+
+**Testy (host).** Fork: `test_pw_wine_display` (`test_trigger_extras_menu_and_back`: menu, powrót pada; `test_light_owner`: właściciel light bara;
+Mac ASan/UBSan i obraz Linux). Aplikacja: `test_game_launch.test_cover_light_bar_for_a_console_light_bar_profile`,
+`test_ui_bridge` (scenariusz `wave4`, 4347–4353). Próby PS5: [PAD_EXTRAS_145_VERIFICATION.md](PAD_EXTRAS_145_VERIFICATION.md).

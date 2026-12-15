@@ -689,6 +689,15 @@ v1 and v2 records load unchanged (`ddraw = GAME` in v1, default runtime options)
 **v14** (since 1.2.0, runtime `.23`): the v13 layout + a `dxvk` byte (0 or 3, "DXVK"). Written only when `dxvk` = 3 (v14 with a zero,
 1, 2 or 4+ is an error, `EINVAL`); v1–v13 read as 0. App 1.1.x reads a v14 record as newer — before rolling back choose "Default".
 
+### Triggers and the light bar in the game (1.4.5, runtime `.39`)
+
+No change to the record or the profile files (a rollback to 1.4.4 loses nothing). "Triggers: vibration" and "Triggers:
+resistance" (record v9, 10–100 % in steps of 10) are the adaptive trigger emulation in Xbox mode since runtime `.5`; since
+runtime `.39` (fork 0117) the effect is off while the in-game menu is open and comes back after it, and a pad that comes back
+(reconnected, the system's menu) gets it again together with the light bar colour. "Light bar: Match console" with
+"Controller light bar" on (Settings → General) means the game's cover colour from the app menu (the `light_bar` line in the
+`.profile`, only with `ds_extras`); the profile's own colour wins. Details, flow and diagnostics: [GAME_PAD.md](GAME_PAD.md) §9.
+
 ### Store
 
 - `game_profile_store_open(store, directory)` creates the directory (0700) and opens it via `PrivateStore`

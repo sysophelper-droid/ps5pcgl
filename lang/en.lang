@@ -1411,6 +1411,11 @@ hz.settings.help_off = Off: games with "Default" in "120 Hz output" (the game's 
 hz.settings.extra = On or Off in the game's Runtime options wins; applies from the next game start. Needs a 120 Hz TV.
 hz.note.default = Default: this game uses the value of "Settings > Game defaults > 120 Hz output".
 
+# ---------- profile.trigger / profile.lightbar ----------
+profile.trigger.help_rumble = L2 and R2 vibrate with the game's rumble in Xbox controller and mixed modes at the chosen strength, not in the in-game menu. Off: motors only. Left and right: 10% steps.
+profile.trigger.help_resistance = Constant L2 and R2 resistance (like a trigger pull) in Xbox controller, mixed and keyboard modes, not in the in-game menu. Off: none. Left and right: 10% steps.
+profile.lightbar.help = Light bar color in the game. “Match console”: the cover color when “Controller light bar” is on in Settings. The console color returns after the game.
+
 # ---------- runtime.fetch: Settings > "Runtime" and the runtime download before a game (src/system_update.c, runtime_fetch.c) ----------
 runtime.fetch.row = Runtime
 runtime.fetch.value.ready = {version} · ready
@@ -2375,9 +2380,6 @@ sys.controls.help.speed = Cursor speed at full stick tilt. Left and right change
 sys.controls.help.deadzone = Stick tilt around the center that is ignored, up to 50%. At 0% (“Game default”) the game's own dead zone applies. Left and right change it by 5%.
 sys.controls.help.trigger = L2/R2 press that is ignored, up to 50%. At 0% (“Game default”) the game's own dead zone applies. Left and right change it by 5%.
 sys.controls.help.rumble = Strength of both controller rumble motors, from 0% (off) to 100% (as in the game). Light bar and triggers stay. Left and right change it by 10%.
-sys.controls.help.trigger_rumble = L2 and R2 vibrate with the game's rumble in Xbox controller and mixed modes, at the chosen strength. Off: motors only. Left and right change it by 10%.
-sys.controls.help.trigger_resistance = Constant L2 and R2 resistance (like a trigger pull) in Xbox controller, mixed and keyboard modes. Off: triggers without resistance. Left and right change it by 10%.
-sys.controls.help.light_bar = Light bar color in Xbox controller and keyboard modes. “Match console”: no change. After leaving the game the console color returns.
 sys.controls.help.switch_preset = Create + Triangle (about 1 s) in any game: Xbox controller, mixed, keyboard. Keys after switching from the Xbox controller: the profile preset (“Arrow keys” if none), “Arrow keys” or “WASD + mouse”.
 sys.controls.help.players = How many players the game gets: this controller and the controllers of other signed-in PS5 users or guests (Xbox controllers 2–4). One: as before.
 sys.controls.help.mode_playstation = The game sees a wired DualShock 4 and shows PlayStation buttons. XInput then sees no controller: pick it for games with their own PlayStation controller support.

@@ -658,7 +658,11 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
                         if(cs==COVER_READY){DlTexture t;
                             if(!ui_bridge_texture(bridge,tex,&t)&&t.format==DL_TEXTURE_XRGB32)(void)lightbar_lookup(&lightbar,id,tex,t.pixels,t.width,t.height,t.stride,&want);}
                         else if(cs==COVER_LOADING&&lightbar.custom)want=lightbar.shown;   /* scrolling: the last colour until the cover is decoded */
+                        /* 1.4.5 (docs/GAME_PAD.md "Light bar w kolorze okładki"): this game's own colour (or none) for its launch on
+                         * "Light bar: Jak konsola"; a cover still loading publishes nothing (the last colour is another game's) */
+                        if(cs!=COVER_LOADING)ui_bridge_cover_light(bridge,id,cs==COVER_READY?want:LIGHTBAR_NONE);
                     }
+                    else if(!lstate.enabled&&lstate.prefs_known)ui_bridge_cover_light(bridge,0,LIGHTBAR_NONE);   /* off: no colour in games either */
                     int had=lightbar.custom;
                     if(lightbar_step(&lightbar,want,pad.handle,(uint64_t)now,&lightbar_ops,lstate.launching)&&had&&!lightbar.custom&&(lstate.launching||lstate.background))
                         diag_emit(DIAG_UI_LIGHTBAR,LIGHTBAR_D_RESTORED,lstate.launching?1:2);

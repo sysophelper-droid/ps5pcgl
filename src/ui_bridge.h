@@ -407,6 +407,10 @@ typedef struct {
     int (*system_install)(void *context, const char *version, const char *sha256);
     /* 1.4.5, worker (optional): the result screen's memory fix answer (game_launch_memory_fix): accept 1 Yes, 0 No. 0 or -1 errno. */
     int (*memory_fix)(void *context, uint32_t appid, int accept);
+    /* 1.4.5 (docs/GAME_PAD.md "Light bar w kolorze okładki", optional): UI thread, non-blocking - the colour (0x00RRGGBB, or
+     * GAME_COVER_LIGHT_NONE) the menu's light bar computed for the cover of appid (0: none), for the next launches; called by
+     * ui_bridge_cover_light on a change only. */
+    void (*cover_light)(void *context, uint32_t appid, uint32_t rgb);
 } UiBridgeOps;
 
 typedef struct UiBridge UiBridge;
@@ -454,6 +458,10 @@ void ui_bridge_covers(UiBridge *bridge, const NetworkStatus *network, const uint
                       uint64_t now_ms);
 /* COVER_NONE/LOADING/READY/UNAVAILABLE for appid; *texture set when READY. */
 int ui_bridge_cover(const UiBridge *bridge, uint32_t appid, uint32_t *texture);
+/* 1.4.5, UI thread: the focused game's cover colour as the menu's light bar shows it (pad_lightbar.c), or appid 0 / rgb
+ * GAME_COVER_LIGHT_NONE (Ustawienia's "Podświetlenie pada" off, a grey cover); a game started next gets it as its light bar
+ * when its profile says "Jak konsola" (game_launch). Forwarded to ops.cover_light only when it changed. */
+void ui_bridge_cover_light(UiBridge *bridge, uint32_t appid, uint32_t rgb);
 /* DrawCpuTextureLookup over the cover slots (context = bridge). */
 int ui_bridge_texture(void *bridge, uint32_t texture, DlTexture *out);
 /* Caps the cover slots (e.g. while downloads need memory); 0..UI_COVER_SLOTS. */

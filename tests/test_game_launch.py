@@ -2322,6 +2322,37 @@ class GameLaunchTests(unittest.TestCase):
         self.assertEqual((r['prepare']['rc'], r['prepare']['tuning']), (0, 0))
         self.assertNotIn('deadzone', self.profile_text()); self.assertNotIn('rumble', self.profile_text())
 
+    def test_cover_light_bar_for_a_console_light_bar_profile(self):
+        """1.4.5 (docs/GAME_PAD.md "Light bar w kolorze okładki"): the colour the menu's light bar showed for this game's cover
+        becomes [input] light_bar for a profile on "Jak konsola" (ds_extras only), tuning 2 | 16 and runtime.stage 856 (16);
+        a colour of the profile wins, another game's colour, none and a runtime without ds_extras give no line."""
+        four = ('return', 'exit', 'stick_keys', 'dualsense', 'library128', 'deadzone')
+        self.runtime(caps=four + ('ds_extras', 'ds_summary', 'input_switch'), version='0.2.0-ps5steam.5')
+        self.install()
+        r = self.run_launch(coverappid=APPID, coverrgb=0x3366CC)
+        self.assertEqual((r['prepare']['rc'], r['prepare']['tuning'] & (2 | 16), r['tuning_events']), (0, 2 | 16, 1), r)
+        self.assertIn('light_bar = 3366CC\n', self.profile_text())
+        self.assertNotIn('3366', json.dumps(r))   # never the colour in the report or diagnostics
+        r = self.run_launch(coverappid=APPID, coverrgb=0)          # a black colour is a colour
+        self.assertIn('light_bar = 000000\n', self.profile_text())
+        for opts in (dict(coverappid=APPID + 1, coverrgb=0x3366CC), dict(coverappid=APPID), dict(coverappid=0, coverrgb=0x3366CC),
+                     dict(coverappid=APPID, coverrgb=0x1000000), dict()):
+            r = self.run_launch(**opts)
+            self.assertEqual((r['prepare']['rc'], r['prepare']['tuning'] & 16, r['tuning_events']), (0, 0, 0), (opts, r))
+            self.assertNotIn('light_bar', self.profile_text(), opts)
+        # The profile's own colour wins over the cover's.
+        self.assertEqual(self.h('override', light_bar=4)['rc'], 0)
+        r = self.run_launch(coverappid=APPID, coverrgb=0x3366CC)
+        self.assertEqual((r['prepare']['tuning'] & (2 | 16), r['tuning_events']), (2, 0), r)
+        self.assertIn('light_bar = FF6000\n', self.profile_text())
+        # A runtime without ds_extras: no light bar line at all (its parser refuses unknown keys).
+        self.assertEqual(self.h('override', light_bar=0)['rc'], 0)
+        shutil.rmtree(self.work / 'homebrew/PPSA99995')
+        self.runtime(caps=four, version='0.2.0-ps5steam.4')
+        r = self.run_launch(coverappid=APPID, coverrgb=0x3366CC)
+        self.assertEqual((r['prepare']['rc'], r['prepare']['tuning'], r['tuning_events']), (0, 0, 0), r)
+        self.assertNotIn('light_bar', self.profile_text())
+
     def test_runtime_05_trigger_effects_light_bar_and_switch_follow_the_capabilities(self):
         """Record version 9 -> [input] trigger_rumble / trigger_resistance / light_bar (ds_extras) and switch / switch_preset
         (input_switch), docs/RUNTIME_05.md section 0. A runtime .4 gets none of them (its parser refuses the whole profile);
