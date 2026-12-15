@@ -61,7 +61,8 @@
  * default of Ustawienia) is not in the record - the previous app refuses a newer version - but in the sidecar "<stem>.x.bin"
  * beside it (game_profile_load/save/remove), read only with the record it was written with; GLOBAL without one. An encoded record
  * (game_profile_encode, presets) does not carry it. The sidecar also holds cloud_on (1.4.3: the game's "Włączona" over a global
- * "Zapisy w chmurze: Wyłączone"; the previous app reads such a game as cloud on, its old default). */
+ * "Zapisy w chmurze: Wyłączone"; the previous app reads such a game as cloud on, its old default). 1.4.4's refresh
+ * GAME_REFRESH_OFF lives in its own file "<stem>.y.bin" (the sidecar stays version 4, byte for byte what 1.4.3 reads). */
 #define GAME_LANGUAGE_CHOICES 31u   /* == STEAMWORKS_LANGUAGE_CHOICES (asserted in game_launch.c) */
 #define GAME_PROFILE_RECORD_MAX 4096u
 #define GAME_PROFILE_PATH PE_PATH_MAX
@@ -82,7 +83,13 @@ enum {GAME_INPUT_XINPUT=0,GAME_INPUT_DUALSENSE=1,GAME_INPUT_KEYBOARD_MOUSE=2,GAM
  * "Nakładka w grze" (overlay: AUTO = on for Direct3D 8-11 through DXVK, where the title can draw it), "Ochrona pamięci" and
  * "Zamknij po braku klatek" (memory_guard), "Gracze" (players4: GAME_PLAYERS_MAX controllers). */
 enum {GAME_AUDIO_STEREO=0,GAME_AUDIO_51=1,GAME_AUDIO_71=2};
-enum {GAME_REFRESH_DEFAULT=0,GAME_REFRESH_120=1};
+/* "Wyjście 120 Hz" (1.4.4, docs/GAME_PROFILES.md): DEFAULT follows Ustawienia -> Domyślne ustawienia gier -> "Wyjście 120 Hz" (off by
+ * default, so every profile written before 1.4.4 keeps its 60 Hz), 120 and OFF are the game's own choice. The record holds 0/1 only
+ * (an older app refuses other values; 2 in a record is corrupt): OFF is written as 0 plus the file "<stem>.y.bin" beside it, which
+ * 1.4.3 and older never open (game_profile.c). */
+enum {GAME_REFRESH_DEFAULT=0,GAME_REFRESH_120=1,GAME_REFRESH_OFF=2};
+/* 1 when a game with this GAME_REFRESH_* outputs 120 Hz, given Ustawienia's default (global_120 non-zero = on). */
+static inline int game_refresh_effective_120(unsigned refresh,int global_120){return refresh==GAME_REFRESH_120||(refresh==GAME_REFRESH_DEFAULT&&global_120);}
 enum {GAME_OVERLAY_AUTO=0,GAME_OVERLAY_ON=1,GAME_OVERLAY_OFF=2};
 enum {GAME_GUARD_ON=0,GAME_GUARD_OFF=1};
 enum {GAME_NO_FRAME_DEFAULT=0,GAME_NO_FRAME_60=1,GAME_NO_FRAME_600=2,GAME_NO_FRAME_OFF=3};
@@ -222,7 +229,7 @@ typedef struct GameProfileTag {
     /* record version 12 (runtime .19) */
     uint8_t players;                     /* "Gracze": 0/1 = one controller, 2..GAME_PLAYERS_MAX */
     uint8_t audio;                       /* "Wyjście dźwięku": GAME_AUDIO_* */
-    uint8_t refresh;                     /* "Wyjście 120 Hz": GAME_REFRESH_* */
+    uint8_t refresh;                     /* "Wyjście 120 Hz": GAME_REFRESH_* (OFF: record 0 + "<stem>.y.bin", 1.4.4) */
     uint8_t overlay;                     /* "Nakładka w grze": GAME_OVERLAY_* */
     uint8_t guard;                       /* "Ochrona pamięci": GAME_GUARD_* */
     uint8_t no_frame;                    /* "Zamknij po braku klatek": GAME_NO_FRAME_* */

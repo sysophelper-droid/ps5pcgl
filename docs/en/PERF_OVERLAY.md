@@ -16,7 +16,8 @@ State: 2026-12-13, app version 1.4.2 (task T4). Runtime: [RUNTIME_37.md](RUNTIME
     the cursor overlay (runtime with `hud`) or the runtime's counter (older runtime).
   - A runtime without `hud` (`.36` and older): unchanged behaviour (DXVK/Mesa counter).
 - **Game's Runtime options → "Frame limit"** (only a runtime with `hud`, the row after "120 Hz output"): Default (the value from
-  Settings) / No limit / 30 fps / **40 fps — only with this game's 120 Hz output on** / 60 fps.
+  Settings) / No limit / 30 fps / **40 fps — only with this game's 120 Hz output on** (from 1.4.4 the effective
+  value: the game's choice or Default from Settings, [GAME_PROFILES.md](GAME_PROFILES.md) "120 Hz output") / 60 fps.
 - **Settings → Game defaults** (a group of Settings since 1.4.3): "Frame limit (default)" (No limit / 30 / 40 / 60; 40 works only in games with 120 Hz output, others run without a
   limit), "Performance overlay: corner" (top/bottom left/right), "Performance overlay: size" (Large 128 px — the default — or
   Small 64 px).

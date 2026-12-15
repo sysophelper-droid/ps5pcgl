@@ -35,7 +35,7 @@ GOG) oraz porządki w Ustawieniach, które zwalniają miejsce po grach już odin
 | --- | --- | --- |
 | Prefiks Wine (zapisy, ustawienia, rejestr) | `/data/prospero-win/prefixes/<stem>` | cały katalog, rekurencyjnie |
 | Profil prospero-win | `/data/prospero-win/profiles/<stem>.profile` + jego wiersz `profiles.lst` | wiersz usuwa `list_drop` |
-| Nasz profil gry | `<prywatny korzeń>/profiles/<stem>.bin` (+ `.bin.tmp`) | sterowanie, „Profil gry”, ostatnia sesja |
+| Nasz profil gry | `<prywatny korzeń>/profiles/<stem>.bin` (+ `.bin.tmp`, obok `<stem>.x.bin`, `<stem>.y.bin` i ich `.tmp`) | sterowanie, „Profil gry”, ostatnia sesja |
 | Stan chmury | `<prywatny korzeń>/cloud/<appid>` (Steam), `cloud/<stem>` (Epic, GOG) | baseline, kopie zapasowe zapisów; **musi** zniknąć razem z zapisami — inaczej następna synchronizacja uznałaby brak plików za usunięcie i skasowała je w chmurze |
 | Oczekujące wysłanie zapisów | wpis gry w `cloud-pending.bin` | tylko przy „Usuń grę i dane” platformy |
 

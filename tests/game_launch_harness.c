@@ -621,6 +621,7 @@ int main(int argc, char **argv)
     ops.fps_limit = (uint8_t)num(argc, argv, "fpsdefault", 0); ops.hud_corner = (uint8_t)num(argc, argv, "hudcorner", 0);
     ops.switch_preset = (uint8_t)num(argc, argv, "switchdefault", 0);   /* 1.4.3: Ustawienia's keys after Create + Triangle */
     ops.hud_small = (uint8_t)num(argc, argv, "hudsmall", 0);
+    ops.refresh_120 = (uint8_t)num(argc, argv, "hzdefault", 0);   /* 1.4.4: Ustawienia's "Wyjście 120 Hz" */
     if (num(argc, argv, "noinstalled", 0)) ops.installed = NULL;
     if (fake.applangs) { if (!strcmp(fake.applangs, "none")) fake.applangs = ""; ops.app_languages = f_app_languages; }
     presence_mode = (int)num(argc, argv, "presence", 0);

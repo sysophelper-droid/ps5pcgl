@@ -33,7 +33,7 @@ settings.group.runtime = Runtime
 settings.group.app = Application
 settings.group.general_help = App language, interface sounds and look: start screen, renderer, DLC tab.
 settings.group.library_help = Default install drive, offline installers, game updates, tiles, library sync, covers and data cleanup.
-settings.group.games_help = Settings of every game whose profile leaves them at the default: game language, frame limit, performance overlay, keys after Create + Triangle, cloud saves.
+settings.group.games_help = Settings of every game whose profile leaves them at the default: game language, 120 Hz output, frame limit, performance overlay, keys after Create + Triangle, cloud saves.
 settings.group.games_extra = A choice in the game profile ("Game profile") wins over these settings.
 settings.group.runtime_help = Version and state of the Windows runtime (prospero-win), its download and full repair.
 settings.group.app_help = App version, update check and install, rollback to the previous version and the test channel.
@@ -1350,6 +1350,13 @@ fps.help.default = The frame limit of games whose profile says "Default". A game
 fps.help.default_extra = 40 fps works only in games with 120 Hz output; others run without a limit. Needs runtime 0.2.0-ps5pcgl.37 or newer.
 fps.note.needs_120 = 40 fps needs this game's 120 Hz output — without it the game runs without a limit.
 
+# ---------- hz ----------
+hz.value.default = Default ({value})
+hz.settings.help_on = On: games with "Default" in "120 Hz output" (the game's Runtime options) ask the TV for 120 Hz and see 120 Hz modes. Allows the 40 fps limit.
+hz.settings.help_off = Off: games with "Default" in "120 Hz output" (the game's Runtime options) run with 60 Hz output. A game can turn 120 Hz on in its Runtime options.
+hz.settings.extra = On or Off in the game's Runtime options wins; applies from the next game start. Needs a 120 Hz TV.
+hz.note.default = Default: this game uses the value of "Settings > Game defaults > 120 Hz output".
+
 # ---------- runtime.fetch: Settings > "Runtime" and the runtime download before a game (src/system_update.c, runtime_fetch.c) ----------
 runtime.fetch.row = Runtime
 runtime.fetch.value.ready = {version} · ready
@@ -1915,7 +1922,7 @@ helpdoc.profiles.p5 = "My presets": "Save as my preset…" stores the game's set
 helpdoc.perf.title = Performance overlay and frame limit
 helpdoc.perf.p1 = The overlay shows FPS, frame time, CPU and GPU load, game memory and temperatures. Turn it on per game: "Game profile > Runtime options > Performance overlay": "Off", "On (every API)" or "Extended". A value the PS5 does not report shows a dash "—".
 helpdoc.perf.p2 = "On" works with every API (DXVK, VKD3D, OpenGL, GDI) and costs the game nothing, because the display lays it over the picture. "Extended" is the DXVK counter for Direct3D 8–11 games; games using another API get the regular overlay instead.
-helpdoc.perf.p3 = "Frame limit" in the same Runtime options: Default, No limit, 30, 40 or 60 fps. Fewer frames mean less heat and a steadier picture. 40 fps works only with "120 Hz output" turned on for that game — without it the game runs with no limit.
+helpdoc.perf.p3 = "Frame limit" in the same Runtime options: Default, No limit, 30, 40 or 60 fps. Fewer frames mean less heat and a steadier picture. 40 fps works only with that game's 120 Hz output ("120 Hz output": On, or Default with "Settings > Game defaults > 120 Hz output" on) — without it the game runs with no limit.
 helpdoc.perf.p4 = Default takes the limit from "Settings > Game defaults > Frame limit (default)". There you also find "Performance overlay: corner" (one of the four corners of the picture) and "Performance overlay: size" (Large 128 px, readable on a TV, or Small 64 px).
 helpdoc.perf.p5 = The overlay and the frame limit need runtime 0.2.0-ps5pcgl.37 or newer; an older runtime does not use these settings. Check the runtime version in "Settings > Runtime".
 # ---------- runtime ----------

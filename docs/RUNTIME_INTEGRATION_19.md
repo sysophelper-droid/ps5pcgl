@@ -61,8 +61,9 @@ UI (`src/app_shell.c`, `src/ui_screens_system.c`, `src/ui_bridge.c`):
 - Wszystkie teksty z katalogu i18n (`lang/pl.lang`, `lang/en.lang`): `shell.rt.*`, `shell.controls.players`,
   `shell.controls.mode_playstation`, `mod.game.input.playstation`, `sys.runtime.help.*`, `sys.controls.help.*`.
 
-**Nie zrobione:** globalne „120 Hz dla wszystkich gier” (dziś per gra; kontrakt §0.3: „globalne” = ten sam wiersz w każdym
-profilu) — w BACKLOG. Progi ochrony pamięci (MiB) nie mają wierszy w UI: generator umie je zapisać (`guard_marks`), aplikacja
+**Zrobione w 1.4.4:** globalne „120 Hz dla wszystkich gier” — Ustawienia → Domyślne ustawienia gier → „Wyjście 120 Hz”, wiersz
+gry Domyślne/Włączone/Wyłączone, przy efektywnym Włączone ten sam wiersz `[display] refresh = 120` w profilu (kontrakt §0.3 bez
+zmian; [GAME_PROFILES.md](GAME_PROFILES.md) „Wyjście 120 Hz”). **Nie zrobione:** progi ochrony pamięci (MiB) nie mają wierszy w UI: generator umie je zapisać (`guard_marks`), aplikacja
 zostawia domyślne tytułu (MihawkOS α5) do czasu prób G1 na konsoli.
 
 ## 3. M2 — ochrona pamięci i plik stanu sesji
@@ -98,7 +99,8 @@ zostawia domyślne tytułu (MihawkOS α5) do czasu prób G1 na konsoli.
 ## 5. P2 — dźwięk 5.1/7.1 i 120 Hz
 
 `[audio] speakers = 5.1|7.1` przy `audio_surround`, `[display] refresh = 120` przy `refresh_120` (sekcja `[display]` istniała,
-klucz jest w przypiętym parserze). Domyślnie wyłączone; per gra.
+klucz jest w przypiętym parserze). Domyślnie wyłączone; per gra, od 1.4.4 także jako domyślne dla gier (Ustawienia → Domyślne
+ustawienia gier → „Wyjście 120 Hz”; gra na Domyślne je stosuje, Włączone/Wyłączone gry ma pierwszeństwo).
 
 ## 6. L1 — gracze i pad PlayStation
 

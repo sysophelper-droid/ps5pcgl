@@ -2385,6 +2385,38 @@ class GameLaunchTests(unittest.TestCase):
         self.assertEqual((r['prepare']['overlay'], r['prepare']['fps_limit'], r['prepare']['fps_limit_dropped']), (1, 0, 1), r)
         self.assertIn('show_fps = true\n', text); self.assertNotIn('[hud]', text); self.assertNotIn('fps_limit', text)
 
+    def test_120hz_default_follows_the_global_setting_and_the_game_choice(self):
+        """1.4.4 (docs/GAME_PROFILES.md "Wyjście 120 Hz"): the profile's refresh 0 Domyślne follows Ustawienia's "Wyjście 120 Hz"
+        (GameLaunchOps.refresh_120), 1 Włączone and 2 Wyłączone are the game's own; [display] refresh = 120 only when the effective
+        value is on (off: no line, 60 Hz as before - the runtime contract is unchanged). "Limit klatek" 40 follows the effective
+        value: written with it, dropped (fps_limit_dropped) without it, also for a profile on the default frame limit."""
+        caps = ('return', 'exit', 'stick_keys', 'library128', 'deadzone', 'refresh_120', 'hud')
+        self.runtime(caps=caps, version='0.2.0-ps5pcgl.37')
+        self.install()
+        for refresh, hz, on in ((0, 0, 0), (0, 1, 1), (1, 0, 1), (1, 1, 1), (2, 0, 0), (2, 1, 0)):
+            for profile_fps, default_fps in ((3, 0), (0, 3)):   # 40 of the game / 40 of Ustawienia on "Domyślny"
+                with self.subTest(refresh=refresh, hz=hz, profile_fps=profile_fps):
+                    self.assertEqual(self.h('override', refresh=refresh, fps_limit=profile_fps)['rc'], 0)
+                    r = self.run_launch(hzdefault=hz, fpsdefault=default_fps)
+                    text = self.profile_text()
+                    self.assertEqual((r['prepare']['rc'], r['prepare']['fps_limit'], r['prepare']['fps_limit_dropped']),
+                                     (0, 40 if on else 0, 0 if on else 1), r)
+                    (self.assertIn if on else self.assertNotIn)('refresh = 120\n', text)
+                    self.assertNotIn('refresh = 60', text)
+                    (self.assertIn if on else self.assertNotIn)('fps_limit = 40\n', text)
+                    self.assertEqual(self.contract('profile', self.work / 'prospero/profiles/steam-220.profile',
+                                                   self.work / 'prospero/input', fork=True)['status'], PW_OK)
+        # a runtime with hud but without refresh_120: no refresh line, so no 40 fps either - the game's own 120 Hz or Ustawienia's,
+        # the game's 40 or Ustawienia's (review N5: 40 only with refresh_120 declared and the effective value on)
+        self.runtime(caps=('return', 'exit', 'stick_keys', 'library128', 'deadzone', 'hud'), version='0.2.0-ps5pcgl.37')
+        for refresh, hz, profile_fps, default_fps in ((0, 1, 3, 0), (0, 1, 0, 3), (1, 0, 3, 0), (1, 1, 0, 3)):
+            with self.subTest(caps='no refresh_120', refresh=refresh, hz=hz, profile_fps=profile_fps):
+                self.assertEqual(self.h('override', refresh=refresh, fps_limit=profile_fps)['rc'], 0)
+                r = self.run_launch(hzdefault=hz, fpsdefault=default_fps)
+                text = self.profile_text()
+                self.assertEqual((r['prepare']['rc'], r['prepare']['fps_limit'], r['prepare']['fps_limit_dropped']), (0, 0, 1), r)
+                self.assertNotIn('refresh =', text); self.assertNotIn('fps_limit', text)
+
     def test_runtime_37_automatic_menu_for_every_api(self):
         """Runtime .37 (capability hud, fork 0110: the in-game menu on VideoOut's cursor where DXVK's HUD does not draw it):
         "Nakładka w grze: Automatycznie" writes [overlay] menu = on for OpenGL (Zink), GDI and Direct3D 12 too; "Wyłączona" stays

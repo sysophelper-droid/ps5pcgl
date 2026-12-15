@@ -71,19 +71,23 @@ class GameDataTests(unittest.TestCase):
         (p / 'deep' / 'a' / 'b' / 'c').mkdir(parents=True); size += self.write(p / 'deep' / 'a' / 'b' / 'c' / 'x.bin', 64)
         size += self.write(self.pw / 'profiles' / 'steam-220.profile', 300)
         size += self.write(self.private / 'profiles' / 'steam-220.bin', 200) + self.write(self.private / 'profiles' / 'steam-220.bin.tmp', 10)
+        # the files beside the record (frame limit / cloud / .bat targets; 1.4.4 "Wyjście 120 Hz: Wyłączone") and their staging copies
+        beside = [self.private / 'profiles' / f'steam-220{s}' for s in ('.x.bin', '.x.bin.tmp', '.y.bin', '.y.bin.tmp')]
+        for f in beside: size += self.write(f, 56)
         size += self.write(self.private / 'cloud' / '220' / 'baseline.txt', 50) + self.write(self.private / 'cloud' / '220' / 'backup' / 's.sav', 40)
         # neighbours with similar names stay
         self.prefix('steam-2200'); self.write(self.pw / 'profiles' / 'steam-2200.profile', 10); self.write(self.pw / 'profiles' / 'profiles.lst', 30)
-        self.write(self.private / 'profiles' / 'steam-22.bin', 10); self.write(self.private / 'cloud' / '2200' / 'baseline.txt', 5)
+        self.write(self.private / 'profiles' / 'steam-22.bin', 10); self.write(self.private / 'profiles' / 'steam-22.y.bin', 10); self.write(self.private / 'cloud' / '2200' / 'baseline.txt', 5)
         self.write(self.private / 'cloud' / 'epic-220' / 'epic-baseline.bin', 5)
         r = self.run_cmd('purge', 220)
         self.assertEqual((r['rc'], r['parts'], r['failed'], r['bytes']), (0, PREFIX | PW_PROFILE | PROFILE | CLOUD, 0, size))
         self.assertFalse(p.exists()); self.assertFalse((self.private / 'cloud' / '220').exists())
         self.assertFalse((self.pw / 'profiles' / 'steam-220.profile').exists())
         self.assertFalse((self.private / 'profiles' / 'steam-220.bin').exists()); self.assertFalse((self.private / 'profiles' / 'steam-220.bin.tmp').exists())
+        for f in beside: self.assertFalse(f.exists(), f)
         self.assertEqual((keep / 'precious.txt').read_bytes(), b'x' * 1000)   # link targets untouched
         for kept in [self.pw / 'prefixes' / 'steam-2200' / 'user.reg', self.pw / 'profiles' / 'steam-2200.profile', self.pw / 'profiles' / 'profiles.lst',
-                     self.private / 'profiles' / 'steam-22.bin', self.private / 'cloud' / '2200' / 'baseline.txt',
+                     self.private / 'profiles' / 'steam-22.bin', self.private / 'profiles' / 'steam-22.y.bin', self.private / 'cloud' / '2200' / 'baseline.txt',
                      self.private / 'cloud' / 'epic-220' / 'epic-baseline.bin']:
             self.assertTrue(kept.exists(), kept)
         self.assertEqual(r['codes'][D_PURGED], 1)

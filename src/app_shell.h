@@ -99,7 +99,9 @@ enum {
      * Aktualizacje), "Klawisze po Create + trójkąt" and "Zapisy w chmurze" (defaults of every game, ui-perf.bin v2), and on Konta
      * "Serwery pobierania" under each account (index = PROVIDER_*: NAV_CDN of that provider) */
     APP_ITEM_SET_GROUP, APP_ITEM_SET_GAME_UPDATES, APP_ITEM_SET_SWITCH_KEYS, APP_ITEM_SET_CLOUD, APP_ITEM_ACCOUNT_CDN,
-    APP_ITEM_REPORT_PROBLEM, APP_ITEM_REPORT_WORKS, APP_ITEM_COUNT
+    APP_ITEM_REPORT_PROBLEM, APP_ITEM_REPORT_WORKS,
+    APP_ITEM_SET_HZ,   /* 1.4.4: "Wyjście 120 Hz" of Domyślne ustawienia gier (ui-hz.bin) */
+    APP_ITEM_COUNT
 };
 /* Groups of Ustawienia (NAV_SETTINGS rows; NAV_SETTINGS_GROUP shows AppShell.settings_group). Accounts live on Konta only. */
 enum { APP_GROUP_GENERAL, APP_GROUP_LIBRARY, APP_GROUP_GAMES, APP_GROUP_RUNTIME, APP_GROUP_APP, APP_GROUP_COUNT };
@@ -363,6 +365,9 @@ const char *app_shell_runtime_row(const UiModel *model,unsigned row,char *value,
  * (GLOBAL, off, 30, 40 only with 120 Hz output, 60; backwards with step). */
 void app_shell_fps_limit_text(const UiModel *model,unsigned limit,char *value,size_t capacity);
 unsigned app_shell_fps_limit_next(unsigned limit,int refresh_120,unsigned step);
+/* 1.4.4: 1 when a launch of the game in the editor outputs 120 Hz - the installed runtime declares refresh_120 and the row's
+ * effective value (the game's choice, or Ustawienia's for Domyślne) is on; 40 fps is offered and kept only then. */
+int app_shell_profile_120(const UiModel *m);
 /* Row enabled (CPU only for 32-bit or unknown executables, pickers need the installed files). */
 int app_shell_runtime_row_enabled(const UiModel *model,unsigned row);
 /* Visible "Opcje runtime" rows for the installed runtime, and the logical row (APP_RT_*) of a visible one (APP_RT_ALL_ROWS past

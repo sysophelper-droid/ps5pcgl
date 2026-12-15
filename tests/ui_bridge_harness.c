@@ -114,9 +114,19 @@ static int prefs_present, prefs_read_errno, prefs_write_fail, prefs_writes;
 static unsigned char perf_data[64];
 static size_t perf_size;
 static int perf_present, perf_writes, perf_reads, perf_read_errno;
+/* ui-hz.bin (1.4.4): a fourth one */
+static unsigned char hz_data[64];
+static size_t hz_size;
+static int hz_present, hz_writes, hz_write_fail;
 static int fake_read(void *c, const char *name, unsigned char *buffer, size_t capacity, size_t *size)
 {
     (void)c;
+    if (!strcmp(name, UI_PREFS_HZ_FILE)) {
+        if (!hz_present) return 1;
+        if (hz_size > capacity) { errno = EFBIG; return -1; }
+        memcpy(buffer, hz_data, hz_size); *size = hz_size;
+        return 0;
+    }
     if (!strcmp(name, UI_PREFS_PERF_FILE)) {
         ++perf_reads;
         if (perf_read_errno) { errno = perf_read_errno; return -1; }
@@ -142,13 +152,22 @@ static int fake_read(void *c, const char *name, unsigned char *buffer, size_t ca
 /* ui-lang.txt (docs/I18N.md): written through the same op */
 static char lang_file[32];
 static int lang_writes, lang_write_fail;
-static int fake_write(void *c, const char *name, const unsigned char *buffer, size_t size)
+/* review N5 (final): the three preference files are written under io_lock; io_done counts finished attempts (signalled on io_cond)
+ * so a test waits for an exact number of writes instead of sleeping, and io_gate holds the worker inside a ui-perf.bin write so
+ * the next intents land in one coalesced job (deterministic, also under ThreadSanitizer) */
+static pthread_mutex_t io_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t io_cond = PTHREAD_COND_INITIALIZER;
+static int io_done, io_gate, io_gate_entered;
+static int pref_file_write(const char *name, const unsigned char *buffer, size_t size)
 {
-    (void)c;
-    if (!strcmp(name, I18N_PREF_FILE)) {
-        ++lang_writes;
-        if (lang_write_fail || size >= sizeof(lang_file)) { errno = EIO; return -1; }
-        memcpy(lang_file, buffer, size); lang_file[size] = 0;
+    if (!strcmp(name, UI_PREFS_PERF_FILE) && io_gate) {
+        io_gate_entered = 1; pthread_cond_broadcast(&io_cond);
+        while (io_gate) pthread_cond_wait(&io_cond, &io_lock);
+    }
+    if (!strcmp(name, UI_PREFS_HZ_FILE)) {
+        ++hz_writes;
+        if (hz_write_fail || size > sizeof(hz_data)) { errno = EIO; return -1; }
+        memcpy(hz_data, buffer, size); hz_size = size; hz_present = 1;
         return 0;
     }
     if (!strcmp(name, UI_PREFS_PERF_FILE)) {
@@ -157,10 +176,32 @@ static int fake_write(void *c, const char *name, const unsigned char *buffer, si
         memcpy(perf_data, buffer, size); perf_size = size; perf_present = 1;
         return 0;
     }
-    if (!strcmp(name, UI_PREFS_FILE)) {
-        ++prefs_writes;
-        if (prefs_write_fail || size > sizeof(prefs_data)) { errno = EIO; return -1; }
-        memcpy(prefs_data, buffer, size); prefs_size = size; prefs_present = 1;
+    ++prefs_writes;
+    if (prefs_write_fail || size > sizeof(prefs_data)) { errno = EIO; return -1; }
+    memcpy(prefs_data, buffer, size); prefs_size = size; prefs_present = 1;
+    return 0;
+}
+/* waits (bounded, 10 s) until io_done reaches want; 0 reached, -1 not; called with io_lock held */
+static int io_wait(int want)
+{
+    struct timespec until; clock_gettime(CLOCK_REALTIME, &until); until.tv_sec += 10;
+    while (io_done < want) if (pthread_cond_timedwait(&io_cond, &io_lock, &until)) return io_done < want ? -1 : 0;
+    return 0;
+}
+static int fake_write(void *c, const char *name, const unsigned char *buffer, size_t size)
+{
+    (void)c;
+    if (!strcmp(name, UI_PREFS_HZ_FILE) || !strcmp(name, UI_PREFS_PERF_FILE) || !strcmp(name, UI_PREFS_FILE)) {
+        pthread_mutex_lock(&io_lock);
+        int rc = pref_file_write(name, buffer, size), error = errno;
+        ++io_done; pthread_cond_broadcast(&io_cond);
+        pthread_mutex_unlock(&io_lock);
+        errno = error; return rc;
+    }
+    if (!strcmp(name, I18N_PREF_FILE)) {
+        ++lang_writes;
+        if (lang_write_fail || size >= sizeof(lang_file)) { errno = EIO; return -1; }
+        memcpy(lang_file, buffer, size); lang_file[size] = 0;
         return 0;
     }
     ++writes;
@@ -990,7 +1031,7 @@ static int app_language(void)
 }
 static int prefs(void)
 {
-    UiPrefs in = {STORAGE_ID_USB(1), UI_RENDERER_CPU, UI_TILES_AFTER_INSTALL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, out;
+    UiPrefs in = {STORAGE_ID_USB(1), UI_RENDERER_CPU, UI_TILES_AFTER_INSTALL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, out;
     perf_present = 0;
     unsigned char data[UI_PREFS_FILE_SIZE];
     CHECK(!ui_prefs_encode(&in, data) && !memcmp(data, UI_PREFS_MAGIC, 8), 200);
@@ -1132,6 +1173,29 @@ static int prefs(void)
         }
         perf.cloud_off = 2; CHECK(ui_prefs_perf_encode(&perf, data) && errno == EINVAL, 2886);
         perf.cloud_off = 0; perf.switch_keys = UI_SWITCH_KEYS_COUNT; CHECK(ui_prefs_perf_encode(&perf, data) && errno == EINVAL, 2887);
+        /* 1.4.4: "Wyjście 120 Hz" never touches ui-perf.bin (1.4.3 reads every file 1.4.4 writes: still version 1/2, byte 17 zero);
+         * ui-hz.bin holds it alone - decoding sets only refresh_120; corrupt, newer, short or foreign: refused, nothing set */
+        perf.switch_keys = 0; perf.cloud_off = 1; perf.refresh_120 = 1;
+        CHECK(!ui_prefs_perf_encode(&perf, data) && get_u32(data + 8) == 2 && !data[17], 2888);
+        UiPrefs v3 = in; CHECK(!ui_prefs_perf_decode(data, sizeof(data), &v3) && !v3.refresh_120, 2889);
+        CHECK(!ui_prefs_hz_encode(&perf, data) && !memcmp(data, UI_PREFS_HZ_MAGIC, 8) && get_u32(data + 8) == 1 && data[12] == 1 && !data[13] && !data[19], 2890);
+        v3 = in; v3.fps_limit = UI_FPS_LIMIT_30;
+        CHECK(!ui_prefs_hz_decode(data, sizeof(data), &v3) && v3.refresh_120 == 1 && v3.fps_limit == UI_FPS_LIMIT_30 && v3.renderer == UI_RENDERER_CPU && !v3.cloud_off, 2891);
+        CHECK(ui_prefs_perf_decode(data, sizeof(data), &v3) && errno == EINVAL, 2892);   /* not a ui-perf.bin */
+        perf.refresh_120 = 0; CHECK(!ui_prefs_hz_encode(&perf, data) && data[12] == 0, 2893);
+        for (int k = 0; k < 6; ++k) {
+            perf.refresh_120 = 1; (void)ui_prefs_hz_encode(&perf, data);
+            size_t n = sizeof(data);
+            if (k == 0) data[12] = 2; else if (k == 1) data[13] = 1; else if (k == 2) data[8] = 2; else if (k == 3) data[8] = 0; else if (k == 4) n = 23; else data[0] = 'X';
+            if (k <= 3) {
+                uint32_t c = 0xffffffffu;
+                for (int i = 0; i < 20; ++i) { c ^= data[i]; for (int t = 0; t < 8; ++t) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u))); }
+                c = ~c; data[20] = (unsigned char)c; data[21] = (unsigned char)(c >> 8); data[22] = (unsigned char)(c >> 16); data[23] = (unsigned char)(c >> 24);
+            }
+            UiPrefs keep3 = in; CHECK(ui_prefs_hz_decode(data, n, &keep3) && errno == (k == 2 ? ENOTSUP : EINVAL) && !keep3.refresh_120, 2894);
+        }
+        perf.refresh_120 = 1; (void)ui_prefs_hz_encode(&perf, data); data[20] ^= 1;
+        { UiPrefs keep4 = in; CHECK(ui_prefs_hz_decode(data, sizeof(data), &keep4) && errno == EINVAL && !keep4.refresh_120, 2896); }
     }
     {   /* item 7: version 3 only with "Synchronizuj biblioteki przy starcie" on (byte 19); v1/v2 files load with it off */
         UiPrefs sync = in; sync.sync_start = 1;
@@ -1309,6 +1373,66 @@ static int wave4(void)
     CHECK(perf_writes >= 1 && prefs_writes == before && !memcmp(kept, prefs_data, sizeof(kept)) &&
           !ui_prefs_perf_decode(perf_data, perf_size, &back) && back.fps_limit == UI_FPS_LIMIT_30 && back.hud_corner == UI_HUD_TOP_RIGHT &&
           back.hud_small == 1, 433);
+    /* 1.4.4: "Wyjście 120 Hz" of Domyślne ustawienia gier - bit 11 of ops.perf, saved in ui-hz.bin alone (ui-prefs.bin and ui-perf.bin
+     * byte for byte as before: what 1.4.3 reads); the next start reads it back */
+    UiIntent hz = {UI_INTENT_PREF_HZ, 0, 1};
+    unsigned char perf_kept[UI_PREFS_FILE_SIZE]; memcpy(perf_kept, perf_data, sizeof(perf_kept)); int perf_writes_before = perf_writes;
+    hz_present = 0; hz_writes = 0;
+    CHECK(!ui_bridge_intent(b, &hz, clock_ms) && perf_calls == 5 && ui_bridge_model(b)->prefs.refresh_120 == 1 &&
+          perf_seen == UI_PERF_PACK_ALL(UI_FPS_LIMIT_30, UI_HUD_TOP_RIGHT, 1, 0, 1) && (perf_seen >> 11 & 1u), 4340);
+    m = settle(b, 0, 12, 0);
+    memset(&back, 0, sizeof(back));
+    CHECK(prefs_writes == before && !memcmp(kept, prefs_data, sizeof(kept)) && perf_writes == perf_writes_before && !memcmp(perf_kept, perf_data, sizeof(perf_kept)) &&
+          hz_writes == 1 && hz_present && !ui_prefs_hz_decode(hz_data, hz_size, &back) && back.refresh_120 == 1, 4341);
+    hz.value = 2; CHECK(ui_bridge_intent(b, &hz, clock_ms) == -1 && errno == EINVAL && perf_calls == 5, 4342);
+    ui_bridge_destroy(b);
+    perf_calls = 0; b = ui_bridge_create(&o); m = settle(b, 0, 12, 0);
+    CHECK(m->prefs.refresh_120 == 1 && m->prefs.fps_limit == UI_FPS_LIMIT_30 && (perf_seen >> 11 & 1u) && perf_calls == 1, 4345);
+    hz.value = 0; CHECK(!ui_bridge_intent(b, &hz, clock_ms) && perf_calls == 2 && perf_seen == UI_PERF_PACK(UI_FPS_LIMIT_30, UI_HUD_TOP_RIGHT, 1), 4343);
+    m = settle(b, 0, 12, 0);
+    memset(&back, 0x55, sizeof(back)); back.refresh_120 = 1;
+    CHECK(hz_writes == 2 && !ui_prefs_hz_decode(hz_data, hz_size, &back) && !back.refresh_120, 4344);
+    hz_data[20] ^= 1; ui_bridge_destroy(b);   /* a corrupt ui-hz.bin: off, the settings still writable */
+    perf_calls = 0; b = ui_bridge_create(&o); m = settle(b, 0, 12, 0);
+    CHECK(!m->prefs.refresh_120 && m->prefs.state == UI_PREFS_LOADED && !m->prefs.cloud_unknown && m->prefs.fps_limit == UI_FPS_LIMIT_30, 4346);
+    /* review N5: each preference file is written on its own - in one coalesced job (the worker held inside a ui-perf.bin write while
+     * the next two intents queue), ui-prefs.bin failing still writes ui-hz.bin; a failed file stays pending and goes out with the next
+     * preference save. Waits count finished writes (io_wait), no sleeping. */
+    {
+        UiIntent tiles = {UI_INTENT_PREF_TILES, 0, UI_TILES_AFTER_INSTALL}, on = {UI_INTENT_PREF_HZ, 0, 1}, fps2 = {UI_INTENT_PREF_FPS_LIMIT, 0, UI_FPS_LIMIT_60},
+                 back30 = {UI_INTENT_PREF_FPS_LIMIT, 0, UI_FPS_LIMIT_30};
+        UiPrefs got; int base, ok;
+        pthread_mutex_lock(&io_lock); io_gate = 1; io_gate_entered = 0; pthread_mutex_unlock(&io_lock);
+        CHECK(!ui_bridge_intent(b, &fps2, clock_ms), 4347);   /* job 1: ui-perf.bin, held at the gate */
+        pthread_mutex_lock(&io_lock);
+        { struct timespec until; clock_gettime(CLOCK_REALTIME, &until); until.tv_sec += 10;
+          while (!io_gate_entered && !pthread_cond_timedwait(&io_cond, &io_lock, &until)) {} ok = io_gate_entered; }
+        prefs_write_fail = 1; base = io_done; int hz_before = hz_writes, prefs_before = prefs_writes;
+        pthread_mutex_unlock(&io_lock);
+        CHECK(ok && !ui_bridge_intent(b, &tiles, clock_ms) && !ui_bridge_intent(b, &on, clock_ms), 4348);   /* job 2: ui-prefs.bin + ui-hz.bin */
+        pthread_mutex_lock(&io_lock); io_gate = 0; pthread_cond_broadcast(&io_cond);
+        ok = !io_wait(base + 3); memset(&got, 0, sizeof(got));
+        ok = ok && hz_writes == hz_before + 1 && prefs_writes == prefs_before + 1 && !ui_prefs_hz_decode(hz_data, hz_size, &got) && got.refresh_120 == 1;
+        prefs_write_fail = 0; hz_write_fail = 1; base = io_done; hz_before = hz_writes;
+        pthread_mutex_unlock(&io_lock);
+        CHECK(ok, 4349);
+        on.value = 0; CHECK(!ui_bridge_intent(b, &on, clock_ms), 4350);   /* job 3: the pending ui-prefs.bin + ui-hz.bin (fails) */
+        pthread_mutex_lock(&io_lock);
+        ok = !io_wait(base + 2) && hz_writes == hz_before + 1 && !ui_prefs_decode(prefs_data, prefs_size, &got) && got.tiles == UI_TILES_AFTER_INSTALL;
+        memset(&got, 0, sizeof(got)); ok = ok && !ui_prefs_hz_decode(hz_data, hz_size, &got) && got.refresh_120 == 1;   /* still the old value */
+        hz_write_fail = 0; base = io_done;
+        pthread_mutex_unlock(&io_lock);
+        CHECK(ok, 4351);
+        CHECK(!ui_bridge_intent(b, &back30, clock_ms), 4352);   /* job 4: ui-perf.bin + the pending ui-hz.bin */
+        pthread_mutex_lock(&io_lock);
+        memset(&got, 0x55, sizeof(got)); got.refresh_120 = 1;
+        ok = !io_wait(base + 2) && !ui_prefs_hz_decode(hz_data, hz_size, &got) && !got.refresh_120 && !ui_prefs_perf_decode(perf_data, perf_size, &got) &&
+             got.fps_limit == UI_FPS_LIMIT_30;
+        pthread_mutex_unlock(&io_lock);
+        CHECK(ok, 4353);
+        m = settle(b, 0, 12, 0);
+    }
+    hz_present = 0; perf_calls = 4;
     fps.value = UI_FPS_LIMIT_PREF_COUNT; corner.value = UI_HUD_PREF_COUNT; size.value = 2;
     CHECK(ui_bridge_intent(b, &fps, clock_ms) == -1 && errno == EINVAL && ui_bridge_intent(b, &corner, clock_ms) == -1 &&
           ui_bridge_intent(b, &size, clock_ms) == -1 && perf_calls == 4, 434);

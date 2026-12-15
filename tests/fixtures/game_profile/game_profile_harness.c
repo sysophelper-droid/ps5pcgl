@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 #include <string.h>
 
 static int events[64][2];static unsigned event_count;
@@ -15,8 +16,18 @@ void diag_emit(diag_event event,int result,int error){
  if(event_count<64){events[event_count][0]=result;events[event_count][1]=error;}++event_count;
 }
 int gp_test_rename(const char *from,const char *to){
+ static int count;++count;
  if(getenv("GP_FAIL_RENAME")){errno=EIO;return -1;}
+ /* 1.4.4 (review N5): the Nth publication of this process fails (EIO) or the process dies right before it (a crash) */
+ const char *at=getenv("GP_RENAME_FAIL_AT");if(at&&atoi(at)==count){errno=EIO;return -1;}
+ at=getenv("GP_RENAME_CRASH_AT");if(at&&atoi(at)==count){fflush(stdout);_exit(3);}
  return rename(from,to);
+}
+/* private_store.c is also built with -Dunlink=gp_test_unlink: GP_UNLINK_FAIL=<suffix> fails the removal of files ending so (EIO) */
+int gp_test_unlink(const char *path){
+ const char *f=getenv("GP_UNLINK_FAIL");size_t n=f?strlen(f):0,l=strlen(path);
+ if(n&&l>=n&&!strcmp(path+l-n,f)){errno=EIO;return -1;}
+ return unlink(path);
 }
 static void js(const char *s){
  putchar('"');for(;*s;++s){unsigned char c=(unsigned char)*s;if(c=='"'||c=='\\')printf("\\%c",c);else if(c<0x20)printf("\\u%04x",c);else putchar(c);}putchar('"');
@@ -89,6 +100,9 @@ static void sample(GameProfile *p,uint32_t appid,int variant){
  if(variant==29){p->fps_limit=GAME_FPS_LIMIT_OFF;p->d3dx=GAME_D3DX_ON;}  /* the sidecar beside a version 15 record */
  if(variant==30)p->cloud_on=1;                                        /* 1.4.3: "Synchronizacja z chmurą: Włączona" alone: the sidecar, record v1 */
  if(variant==31){p->cloud_on=1;p->fps_limit=GAME_FPS_LIMIT_60;}        /* both sidecar settings */
+ if(variant==33)p->refresh=GAME_REFRESH_OFF;                          /* 1.4.4: "Wyjście 120 Hz: Wyłączone" alone: sidecar v5, record v1 */
+ if(variant==34){p->refresh=GAME_REFRESH_OFF;p->cloud_on=1;p->fps_limit=GAME_FPS_LIMIT_30;}   /* every sidecar setting */
+ if(variant==36){p->refresh=GAME_REFRESH_OFF;p->players=2;p->fps_limit=GAME_FPS_LIMIT_30;}   /* Wyłączone + another record (v12) */
  if(variant==4||variant==5||variant==7){   /* record version 3: runtime options */
   GameRuntimeOptions *o=&p->runtime;o->desktop_width=1280;o->desktop_height=720;o->scaling=GAME_SCALING_INTEGER;o->view=GAME_VIEW_DESKTOP;
   o->show_fps=1;o->cpu=GAME_CPU_TRANSLATOR;o->thread_scheduling=1;o->shared_input=1;o->fast_clock=1;
@@ -215,7 +229,7 @@ int main(int argc,char **argv){
      for(unsigned i=2;i<GAME_PROFILE_ENV;++i)snprintf(o->env[i],sizeof(o->env[i]),"PW_X%u=1",i);break;}
     case 58:strcpy(p.wine_channels,"+Reg");break;case 59:strcpy(p.wine_channels,"+reg seh");break;   /* version 10 */
     case 60:memset(p.wine_channels,'a',sizeof(p.wine_channels));break;
-    case 61:p.players=5;break;case 62:p.audio=3;break;case 63:p.refresh=2;break;case 64:p.overlay=3;break;   /* version 12 */
+    case 61:p.players=5;break;case 62:p.audio=3;break;case 63:p.refresh=3;break;case 64:p.overlay=3;break;   /* version 12 */
     case 65:p.guard=2;break;case 66:p.no_frame=4;break;
     case 67:p.children=2;break;case 68:p.detected.graphics=GAME_GRAPHICS_WINED3D;break;   /* version 13: never detected */
     case 69:p.dxvk=1;break;case 70:p.dxvk=4;break;   /* version 14: GAME_DXVK_DEFAULT or GAME_DXVK_3 only */
@@ -364,16 +378,19 @@ int main(int argc,char **argv){
    * arguments "-x", loads back and prints the restored targets. Integration (int143): "all" = "both" + "Limit klatek" 40 +
    * "Synchronizacja z chmurą: Włączona", every sidecar setting in one version 4 file. */
   PrivateStore s;if(game_profile_store_open(&s,argv[2])){printf("{\"open\":-1}\n");return 0;}
-  game_profile_init(&p,(uint32_t)strtoul(argv[3],NULL,10));int all=!strcmp(argv[4],"all");const char *mode=all?"both":argv[4];
+  /* 1.4.4: "allhz" = "all" + "Wyjście 120 Hz: Wyłączone" ("<stem>.y.bin" beside the version 4 sidecar) */
+  int hz=!strcmp(argv[4],"allhz");game_profile_init(&p,(uint32_t)strtoul(argv[3],NULL,10));int all=hz||!strcmp(argv[4],"all");const char *mode=all?"both":argv[4];
   p.detected_valid=1;strcpy(p.detected.executable,!strcmp(mode,"chosen")?"bin/game.exe":"start.bat");
   int set=game_profile_set_executable(&p,NULL,0);
   if(strcmp(mode,"detected")&&!set)set=game_profile_set_executable(&p,"tools/run.bat",0);
   if(!set)set=game_profile_set_arguments(&p,"-x");
   if(all){p.fps_limit=GAME_FPS_LIMIT_40;p.cloud_on=1;}
+  if(hz)p.refresh=GAME_REFRESH_OFF;
   int saved=game_profile_save(&s,&p);GameProfile q;memset(&q,0,sizeof(q));int loaded=game_profile_load(&s,p.appid,&q);private_store_close(&s);
   printf("{\"set\":%d,\"saved\":%d,\"loaded\":%d,\"executable\":",set,saved,loaded);js(q.executable);
   printf(",\"detected\":");js(q.detected.executable);printf(",\"arguments\":");js(q.arguments);
-  printf(",\"overrides\":%u,\"fps_limit\":%u,\"cloud_on\":%u,\"same\":%d}\n",(unsigned)q.overrides,q.fps_limit,q.cloud_on,!loaded&&!memcmp(&p,&q,sizeof(p)));
+  printf(",\"overrides\":%u,\"fps_limit\":%u,\"cloud_on\":%u,\"refresh\":%u,\"same\":%d}\n",(unsigned)q.overrides,q.fps_limit,q.cloud_on,q.refresh,
+         !loaded&&!memcmp(&p,&q,sizeof(p)));
   return 0;
  }
  if(!strcmp(argv[1],"save_invalid")&&argc==3){

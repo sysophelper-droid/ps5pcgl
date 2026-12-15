@@ -143,7 +143,7 @@ diagnostics). Since 1.4.3 Settings (`NAV_SETTINGS`) is a list of groups; Cross o
 |---|---|
 | General | App language / Język aplikacji, Interface sounds, Start screen, Renderer, Show "DLC & more" tab |
 | Library and downloads | Default drive, Offline installers (when available), Game updates (opens the Updates screen), Game tile after install, Sync libraries at start, SteamGridDB key, SteamGridDB covers for GOG and Epic, Download all covers, Clear cache…, Clear data of uninstalled games… |
-| Game defaults | Game language, Frame limit (default), Performance overlay: corner, …: size, Keys after Create + Triangle, Cloud saves |
+| Game defaults | Game language, 120 Hz output (1.4.4), Frame limit (default), Performance overlay: corner, …: size, Keys after Create + Triangle, Cloud saves |
 | Runtime (only with the update service) | Runtime (state and version, information only), Download runtime / Repair (full check) / Stop the download, Restart now |
 | Application | App version, App update (state), Check now, Install X, Roll back to X, Stop the install, Test channel, Restart now |
 

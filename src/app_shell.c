@@ -218,6 +218,7 @@ static void push_group_items(AppShell *s,const UiModel *m,unsigned group)
         break;
     case APP_GROUP_GAMES:   /* defaults of every game: its profile's own choice wins */
         push(s,APP_ITEM_SET_LANGUAGE,prefs);
+        push(s,APP_ITEM_SET_HZ,prefs);          /* 1.4.4: before the frame limit whose 40 needs it; a runtime without refresh_120 ignores it */
         push(s,APP_ITEM_SET_FPS_LIMIT,prefs);    /* runtime .37 (docs/PERF_OVERLAY.md); a runtime without hud ignores them */
         push(s,APP_ITEM_SET_HUD_CORNER,prefs);
         push(s,APP_ITEM_SET_HUD_SIZE,prefs);
@@ -445,7 +446,7 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
         I18N_OFFLINE_TITLE,I18N_OFFLINE_SCAN,NO_TEXT,NO_TEXT,
         I18N_FPS_ROW_DEFAULT,I18N_PERF_ROW_CORNER,I18N_PERF_ROW_SIZE,
         NO_TEXT /* APP_ITEM_SET_GROUP: the group's name */,I18N_SETTINGS_ROW_GAME_UPDATES,I18N_SETTINGS_ROW_SWITCH_KEYS,I18N_SETTINGS_ROW_CLOUD,I18N_CDN_TITLE,
-        I18N_REPORT_PROBLEM,I18N_REPORT_WORKS};
+        I18N_REPORT_PROBLEM,I18N_REPORT_WORKS,I18N_SHELL_RT_REFRESH};
     _Static_assert(sizeof(labels)/sizeof(labels[0])==APP_ITEM_COUNT,"one label per item");
     const char *label=it->item<APP_ITEM_COUNT?tx(labels[it->item]):"";
     if(m&&it->item==APP_ITEM_LAUNCH_RETRY&&app_shell_launch_runtime(s,m)==APP_RT_LINE_READY)label=tx(I18N_RUNTIME_FETCH_ITEM_PLAY);
@@ -588,7 +589,9 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
         else if(it->item==APP_ITEM_SET_SWITCH_KEYS&&m&&m->prefs.state!=UI_PREFS_LOADING){   /* 1.4.3 UX round (ui-perf.bin v2) */
             static const unsigned short t[UI_SWITCH_KEYS_COUNT]={I18N_SHELL_CONTROLS_SWITCH_PROFILE,I18N_SHELL_CONTROLS_PRESET_ARROWS,I18N_SHELL_CONTROLS_PRESET_WASD};
             put(value,capacity,t[m->prefs.switch_keys<UI_SWITCH_KEYS_COUNT?m->prefs.switch_keys:0]);
-        }else if(it->item==APP_ITEM_SET_CLOUD&&m&&m->prefs.state!=UI_PREFS_LOADING)
+        }else if(it->item==APP_ITEM_SET_HZ&&m&&m->prefs.state!=UI_PREFS_LOADING)   /* 1.4.4 (ui-hz.bin) */
+            put(value,capacity,m->prefs.refresh_120?I18N_SHELL_VALUE_ON:I18N_SHELL_VALUE_OFF);
+        else if(it->item==APP_ITEM_SET_CLOUD&&m&&m->prefs.state!=UI_PREFS_LOADING)
             put(value,capacity,m->prefs.cloud_unknown?I18N_SETTINGS_CLOUD_PAUSED:m->prefs.cloud_off?I18N_SHELL_VALUE_OFF:I18N_SHELL_VALUE_ON);   /* paused: unreadable */
         else if(it->item==APP_ITEM_SET_VERSION)
             I18N_FORMAT(value,capacity,I18N_SHELL_VALUE_VERSION,I18N_ARG_STR("version",PS5PCGL_VERSION),I18N_ARG_STR("build",PS5PCGL_BUILD_ID));
@@ -1124,6 +1127,10 @@ void app_shell_fps_limit_text(const UiModel *m,unsigned limit,char *value,size_t
     unsigned g=m&&m->prefs.fps_limit<UI_FPS_LIMIT_PREF_COUNT?m->prefs.fps_limit:0u;
     I18N_FORMAT(value,capacity,I18N_FPS_VALUE_GLOBAL,I18N_ARG_STR("value",i18n_text(global[g])));
 }
+int app_shell_profile_120(const UiModel *m)
+{
+    return m&&m->runtime_caps_known&&(m->runtime_caps&UI_RUNTIME_CAP_REFRESH_120)&&game_refresh_effective_120(m->profile.refresh,m->prefs.refresh_120);
+}
 unsigned app_shell_fps_limit_next(unsigned limit,int refresh_120,unsigned step)
 {
     unsigned v=limit<GAME_FPS_LIMIT_COUNT?limit:GAME_FPS_LIMIT_GLOBAL;
@@ -1203,7 +1210,10 @@ const char *app_shell_runtime_row(const UiModel *m,unsigned row,char *value,size
     case APP_RT_WINE_CHANNELS:snprintf(value,capacity,"%s",p->wine_channels[0]?p->wine_channels:i18n_text(I18N_SHELL_RT_ADD));break;
     case APP_RT_AUDIO:{static const unsigned short t[]={I18N_SHELL_RT_AUDIO_STEREO,I18N_SHELL_RT_AUDIO_51,I18N_SHELL_RT_AUDIO_71};
         snprintf(value,capacity,"%s",p->audio<3?tx(t[p->audio]):"?");break;}
-    case APP_RT_REFRESH:put(value,capacity,p->refresh?I18N_COMMON_YES:I18N_COMMON_NO);break;
+    case APP_RT_REFRESH:   /* 1.4.4: Domyślne (Ustawienia's "Wyjście 120 Hz") / the game's Włączone / Wyłączone */
+        if(p->refresh==GAME_REFRESH_DEFAULT)I18N_FORMAT(value,capacity,I18N_HZ_VALUE_DEFAULT,I18N_ARG_STR("value",tx(m->prefs.refresh_120?I18N_SHELL_VALUE_ON:I18N_SHELL_VALUE_OFF)));
+        else put(value,capacity,p->refresh==GAME_REFRESH_120?I18N_SHELL_VALUE_ON:I18N_SHELL_VALUE_OFF);
+        break;
     case APP_RT_OVERLAY:{static const unsigned short t[]={I18N_SHELL_RT_OVERLAY_AUTO,I18N_SHELL_RT_OVERLAY_ON,I18N_SHELL_RT_OVERLAY_OFF};
         snprintf(value,capacity,"%s",p->overlay<3?tx(t[p->overlay]):"?");break;}
     case APP_RT_GUARD:put(value,capacity,p->guard?I18N_SHELL_RT_GUARD_OFF:I18N_SHELL_RT_GUARD_ON);break;
@@ -1498,6 +1508,7 @@ static void settings_item(AppShell *s,Navigation *n,const UiModel *m,int item,in
     case APP_ITEM_SET_SWITCH_KEYS:add_intent(a,UI_INTENT_PREF_SWITCH_KEYS,0,
         ((m->prefs.switch_keys<UI_SWITCH_KEYS_COUNT?m->prefs.switch_keys:0u)+(step<0?UI_SWITCH_KEYS_COUNT-1u:1u))%UI_SWITCH_KEYS_COUNT);break;
     case APP_ITEM_SET_CLOUD:add_intent(a,UI_INTENT_PREF_CLOUD,0,m->prefs.cloud_off?1u:0u);break;   /* value 1 = on */
+    case APP_ITEM_SET_HZ:add_intent(a,UI_INTENT_PREF_HZ,0,m->prefs.refresh_120?0u:1u);break;   /* 1.4.4: value 1 = on */
     /* The scan starts with the dialog, which shows "N gier, X GB" when it is done (docs/GAME_DATA_CLEANUP.md). */
     case APP_ITEM_SET_DATA:if(!dir){add_intent(a,UI_INTENT_DATA_SCAN,0,0);s->confirm_kind=APP_CONFIRM_DATA_CLEAN;s->confirm_appid=0;nav_open(n,NAV_CONFIRM);}break;
     case APP_ITEM_SET_APP_LANGUAGE:{   /* Systemowy, Polski, English (i18n_choice order); ui_bridge applies and saves it */
@@ -1714,14 +1725,14 @@ static void runtime_row(AppShell *s,Navigation *n,const UiModel *m,unsigned row,
     case APP_RT_WINE_DEBUG:if(dir==2)return;field=UI_PFIELD_WINE_DEBUG;v=((p->wine_debug<3?p->wine_debug:0u)+(step?2u:1u))%3u;break;
     /* runtime .19 (record version 12) */
     case APP_RT_AUDIO:if(dir==2)return;field=UI_PFIELD_AUDIO;v=((p->audio<3?p->audio:0u)+(step?2u:1u))%3u;break;
-    case APP_RT_REFRESH:if(dir==2)return;field=UI_PFIELD_REFRESH;v=!p->refresh;break;
+    case APP_RT_REFRESH:if(dir==2)return;field=UI_PFIELD_REFRESH;v=((p->refresh<3?p->refresh:0u)+(step?2u:1u))%3u;break;   /* Domyślne, Włączone, Wyłączone */
     case APP_RT_OVERLAY:if(dir==2)return;field=UI_PFIELD_OVERLAY;v=((p->overlay<3?p->overlay:0u)+(step?2u:1u))%3u;break;
     case APP_RT_GUARD:if(dir==2)return;field=UI_PFIELD_GUARD;v=!p->guard;break;
     case APP_RT_NO_FRAME:if(dir==2)return;field=UI_PFIELD_NO_FRAME;v=((p->no_frame<4?p->no_frame:0u)+(step?3u:1u))%4u;break;
     case APP_RT_CHILDREN:if(dir==2)return;field=UI_PFIELD_CHILDREN;v=!p->children;break;   /* runtime .23 (record version 13) */
     case APP_RT_DXVK:if(dir==2)return;field=UI_PFIELD_DXVK;v=p->dxvk==GAME_DXVK_3?GAME_DXVK_DEFAULT:GAME_DXVK_3;break;   /* runtime .23 (record version 14) */
     case APP_RT_D3DX:if(dir==2)return;field=UI_PFIELD_D3DX;v=((p->d3dx<3?p->d3dx:0u)+(step?2u:1u))%3u;break;   /* 1.2.8 (record version 15) */
-    case APP_RT_FPS_LIMIT:if(dir==2)return;field=UI_PFIELD_FPS_LIMIT;v=app_shell_fps_limit_next(p->fps_limit,p->refresh==GAME_REFRESH_120,step);break;
+    case APP_RT_FPS_LIMIT:if(dir==2)return;field=UI_PFIELD_FPS_LIMIT;v=app_shell_fps_limit_next(p->fps_limit,app_shell_profile_120(m),step);break;
     case APP_RT_WINE_CHANNELS:
         if(dir==2){if(p->wine_channels[0]){a->text_field=UI_PTEXT_WINE_CHANNELS;a->text_appid=p->appid;memset(a->text,0,sizeof(a->text));}return;}
         if(!dir)open_text(s,n,UI_PTEXT_WINE_CHANNELS,p->wine_channels,UI_WINE_CHANNELS_BYTES-1u);

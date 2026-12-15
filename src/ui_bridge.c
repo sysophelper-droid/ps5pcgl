@@ -29,7 +29,7 @@ enum { JOB_SAVE = 1, JOB_LOAD = 2, JOB_STORAGE = 4, JOB_PROFILES = 8,
 #define JOB_PROFILE_WRITES (JOB_EDIT_SAVE | JOB_EDIT_RESET | JOB_PRESET)
 #define PERF_RETRY_MS 30000u   /* ui-perf.bin unreadable: the next read (prefs_poll) */
 /* The preferences files a JOB_PREFS_SAVE writes: ui-prefs.bin, ui-perf.bin (runtime .37). */
-enum { PREFS_FILE_MAIN = 1, PREFS_FILE_PERF = 2 };
+enum { PREFS_FILE_MAIN = 1, PREFS_FILE_PERF = 2, PREFS_FILE_HZ = 4 };
 /* Tile jobs (one at a time): "tile after install", "Utwórz kafelek", "Usuń kafelek". */
 enum { TILE_AUTO, TILE_USER, TILE_REMOVE };
 _Static_assert(sizeof(((UiGameDetail *)0)->last_name) == sizeof(((UiProfileSummary *)0)->last_name), "session reason name");
@@ -125,6 +125,9 @@ struct UiBridge {
     unsigned char perf_out[UI_PREFS_FILE_SIZE], perf_in[UI_PREFS_FILE_SIZE];
     size_t perf_in_size;
     int perf_load_rc; unsigned prefs_save_files;
+    /* ui-hz.bin (1.4.4): the same again for "Wyjście 120 Hz" */
+    unsigned char hz_out[UI_PREFS_FILE_SIZE], hz_in[UI_PREFS_FILE_SIZE];
+    size_t hz_in_size; int hz_load_rc;
     int prefs_load_rc, prefs_load_errno, prefs_load_done, prefs_save_rc, prefs_save_done, prefs_notice;
     /* interface language (ui-lang.txt, docs/I18N.md): the line to write (under the lock) and its result */
     char ui_lang_out[I18N_CODE_BYTES + 1];
@@ -483,8 +486,8 @@ static void *worker(void *context)
             /* WP-J2 jobs, one kind at a time (each publishes under the lock). */
             unsigned extra = jobs & (JOB_PREFS_LOAD | JOB_PREFS_SAVE | JOB_EDIT_LOAD | JOB_EDIT_SAVE | JOB_EDIT_RESET | JOB_PREFLIGHT | JOB_LAUNCH |
                                      JOB_RECOVER);
-            unsigned char prefs[UI_PREFS_FILE_SIZE], perf[UI_PREFS_FILE_SIZE];
-            memcpy(prefs, b->prefs_out, sizeof(prefs)); memcpy(perf, b->perf_out, sizeof(perf));
+            unsigned char prefs[UI_PREFS_FILE_SIZE], perf[UI_PREFS_FILE_SIZE], hz[UI_PREFS_FILE_SIZE];
+            memcpy(prefs, b->prefs_out, sizeof(prefs)); memcpy(perf, b->perf_out, sizeof(perf)); memcpy(hz, b->hz_out, sizeof(hz));
             const unsigned prefs_files = extra & JOB_PREFS_SAVE ? b->prefs_save_files : 0u;
             if (extra & JOB_PREFS_SAVE) b->prefs_save_files = 0;
             uint32_t appid = b->edit_job_appid, launch_appid = b->job_appid, session = b->job_session;
@@ -503,20 +506,27 @@ static void *worker(void *context)
             if (writes) b->profile_writing = 1;
             pthread_mutex_unlock(&b->lock);
             int prefs_rc = 0, prefs_errno = 0, save_rc = 0, edit_rc = 0, edit_errno = 0, edit_save = 0, rc = -1, error = UI_LAUNCH_E_UNAVAILABLE;
-            unsigned char in[UI_PREFS_FILE_SIZE] = {0}, perf_in[UI_PREFS_FILE_SIZE] = {0};
-            size_t in_size = 0, perf_size = 0;
-            int perf_rc = 1;
+            unsigned char in[UI_PREFS_FILE_SIZE] = {0}, perf_in[UI_PREFS_FILE_SIZE] = {0}, hz_in[UI_PREFS_FILE_SIZE] = {0};
+            size_t in_size = 0, perf_size = 0, hz_size = 0;
+            int perf_rc = 1, hz_rc = 1;
             UiLaunchReport report;
             memset(&report, 0, sizeof(report));
-            if (prefs_files & PREFS_FILE_MAIN)
-                save_rc = b->ops.favorites_write ? b->ops.favorites_write(b->ops.context, UI_PREFS_FILE, prefs, sizeof(prefs)) : -1;
-            if ((prefs_files & PREFS_FILE_PERF) && !save_rc)
-                save_rc = b->ops.favorites_write ? b->ops.favorites_write(b->ops.context, UI_PREFS_PERF_FILE, perf, sizeof(perf)) : -1;
+            /* each file on its own (review N5): a failed one does not skip the others and stays pending - written again with the next
+             * preference save (its buffer then holds the newest value) */
+            unsigned prefs_failed = 0;
+            if ((prefs_files & PREFS_FILE_MAIN) && (b->ops.favorites_write ? b->ops.favorites_write(b->ops.context, UI_PREFS_FILE, prefs, sizeof(prefs)) : -1))
+                prefs_failed |= PREFS_FILE_MAIN;
+            if ((prefs_files & PREFS_FILE_PERF) && (b->ops.favorites_write ? b->ops.favorites_write(b->ops.context, UI_PREFS_PERF_FILE, perf, sizeof(perf)) : -1))
+                prefs_failed |= PREFS_FILE_PERF;
+            if ((prefs_files & PREFS_FILE_HZ) && (b->ops.favorites_write ? b->ops.favorites_write(b->ops.context, UI_PREFS_HZ_FILE, hz, sizeof(hz)) : -1))
+                prefs_failed |= PREFS_FILE_HZ;
+            save_rc = prefs_failed ? -1 : 0;
             if (extra & JOB_PREFS_LOAD) {
                 errno = 0;
                 prefs_rc = b->ops.favorites_read ? b->ops.favorites_read(b->ops.context, UI_PREFS_FILE, in, sizeof(in), &in_size) : 1;
                 prefs_errno = errno;
                 perf_rc = b->ops.favorites_read ? b->ops.favorites_read(b->ops.context, UI_PREFS_PERF_FILE, perf_in, sizeof(perf_in), &perf_size) : 1;
+                hz_rc = b->ops.favorites_read ? b->ops.favorites_read(b->ops.context, UI_PREFS_HZ_FILE, hz_in, sizeof(hz_in), &hz_size) : 1;
             }
             if (extra & JOB_EDIT_SAVE) { edit_save = b->ops.profile_save ? b->ops.profile_save(b->ops.context, work) : -1; }
             int reset_rc = 0;
@@ -561,13 +571,15 @@ static void *worker(void *context)
             }
             pthread_mutex_lock(&b->lock);
             if (writes) { b->profile_writing = 0; ++b->profile_writes; }
-            if (extra & JOB_PREFS_SAVE) { b->prefs_save_done = 1; b->prefs_save_rc = save_rc; }
+            if (extra & JOB_PREFS_SAVE) { b->prefs_save_done = 1; b->prefs_save_rc = save_rc; b->prefs_save_files |= prefs_failed; }
             if (extra & JOB_PREFS_LOAD) {
                 b->prefs_load_done = 1; b->prefs_load_rc = prefs_rc; b->prefs_load_errno = prefs_errno;
                 b->prefs_in_size = prefs_rc == 0 && in_size <= sizeof(in) ? in_size : 0;
                 memcpy(b->prefs_in, in, sizeof(in));
                 b->perf_load_rc = perf_rc; b->perf_in_size = perf_rc == 0 && perf_size <= sizeof(perf_in) ? perf_size : 0;
                 memcpy(b->perf_in, perf_in, sizeof(perf_in));
+                b->hz_load_rc = hz_rc; b->hz_in_size = hz_rc == 0 && hz_size <= sizeof(hz_in) ? hz_size : 0;
+                memcpy(b->hz_in, hz_in, sizeof(hz_in));
             }
             if (extra & JOB_EDIT_SAVE) {
                 b->edit_save_done = 1; b->edit_save_rc = edit_save; b->edit_saved_appid = saved_appid; b->edit_saved_mode = saved_mode;
@@ -1585,7 +1597,8 @@ int ui_prefs_decode(const unsigned char *d, size_t size, UiPrefs *p)
  * zero @15..19 (v1), u32 CRC-32 of bytes 0..19 @20. v2 (1.4.3 UX round, Domyślne ustawienia gier): u8 cloud_off @15 (0/1),
  * u8 switch_keys @16 (GAME_SWITCH_PRESET_*), zero @17..19. Written as the lowest version that holds the values (a v1 reader - the
  * first 1.4.3 test builds - keeps the frame limit and the overlay while both new values are at their defaults). Absent, newer or
- * corrupt: the defaults (no limit, top left, 2x, cloud on, keys from the profile), never read-only. 1.4.2 never opens it. */
+ * corrupt: the defaults (no limit, top left, 2x, cloud on, keys from the profile), never read-only. 1.4.2 never opens it. 1.4.4 keeps
+ * this format as it is (its "Wyjście 120 Hz" is in ui-hz.bin): 1.4.3 reads every ui-perf.bin 1.4.4 writes. */
 int ui_prefs_perf_encode(const UiPrefs *p, unsigned char out[UI_PREFS_FILE_SIZE])
 {
     if (!p || !out || p->fps_limit >= UI_FPS_LIMIT_PREF_COUNT || p->hud_corner >= UI_HUD_PREF_COUNT || p->hud_small > 1 || p->cloud_off > 1 ||
@@ -1607,6 +1620,28 @@ int ui_prefs_perf_decode(const unsigned char *d, size_t size, UiPrefs *p)
     p->fps_limit = d[12]; p->hud_corner = d[13]; p->hud_small = d[14]; p->cloud_off = d[15]; p->switch_keys = d[16];
     return 0;
 }
+/* ui-hz.bin (1.4.4, docs/GAME_PROFILES.md "Wyjście 120 Hz"): Ustawienia's "Wyjście 120 Hz" of every game on Domyślne, in a file of
+ * its own beside ui-perf.bin so that 1.4.3 (which refuses a newer ui-perf.bin) and older never see it and a rollback keeps every
+ * setting they know. "PS5UIHZ1" @0, u32 version 1 @8, u8 refresh_120 @12 (0/1), zero @13..19, u32 CRC-32 of bytes 0..19 @20.
+ * Absent, newer or corrupt: off (60 Hz, the output of every earlier app), never read-only - the next choice writes it anew. */
+int ui_prefs_hz_encode(const UiPrefs *p, unsigned char out[UI_PREFS_FILE_SIZE])
+{
+    if (!p || !out || p->refresh_120 > 1) { errno = EINVAL; return -1; }
+    memset(out, 0, UI_PREFS_FILE_SIZE);
+    memcpy(out, UI_PREFS_HZ_MAGIC, 8); put32(out + 8, 1); out[12] = p->refresh_120;
+    put32(out + 20, crc32(out, 20));
+    return 0;
+}
+int ui_prefs_hz_decode(const unsigned char *d, size_t size, UiPrefs *p)
+{
+    if (!d || !p || size != UI_PREFS_FILE_SIZE || memcmp(d, UI_PREFS_HZ_MAGIC, 8)) { errno = EINVAL; return -1; }
+    uint32_t version = get32(d + 8);
+    if (version != 1) { errno = version > 1 ? ENOTSUP : EINVAL; return -1; }
+    if (crc32(d, 20) != get32(d + 20) || d[12] > 1) { errno = EINVAL; return -1; }
+    for (int i = 13; i < 20; ++i) if (d[i]) { errno = EINVAL; return -1; }
+    p->refresh_120 = d[12];   /* only this */
+    return 0;
+}
 static void prefs_poll(UiBridge *b)
 {
     if (!b->thread_started) return;
@@ -1624,6 +1659,8 @@ static void prefs_poll(UiBridge *b)
          * limit and overlay keep their defaults, "Zapisy w chmurze" is paused for games on Domyślnie (never on by a guess), said
          * once, and the file is read again every PERF_RETRY_MS until it reads or a choice in Ustawienia writes it anew */
         perf_apply(&b->prefs, b->perf_load_rc, b->perf_in, b->perf_in_size);
+        /* 1.4.4: ui-hz.bin on top; absent, unreadable or corrupt: off (60 Hz) */
+        b->prefs.refresh_120 = 0; if (b->hz_load_rc == 0) (void)ui_prefs_hz_decode(b->hz_in, b->hz_in_size, &b->prefs);
         if (b->prefs.cloud_unknown) { notice(b, UI_NOTICE_CLOUD_PREFS_UNREADABLE); b->perf_retry_at = b->now + PERF_RETRY_MS; }
     }
     if (b->perf_retry_done) {
@@ -1694,6 +1731,9 @@ static int prefs_change(UiBridge *b, const UiIntent *in)
     } else if (in->kind == UI_INTENT_PREF_SWITCH_KEYS) {   /* the next launches (perf_poll) */
         if (in->value >= UI_SWITCH_KEYS_COUNT) { errno = EINVAL; return -1; }
         next.switch_keys = (uint8_t)in->value;
+    } else if (in->kind == UI_INTENT_PREF_HZ) {   /* 1.4.4: the next launches of games on Domyślne (perf_poll) */
+        if (in->value > 1) { errno = EINVAL; return -1; }
+        next.refresh_120 = (uint8_t)in->value;
     } else {
         if (in->value >= UI_TILES_PREF_COUNT) { errno = EINVAL; return -1; }
         next.tiles = (uint8_t)in->value;
@@ -1701,16 +1741,18 @@ static int prefs_change(UiBridge *b, const UiIntent *in)
     /* runtime .37: the frame limit and the overlay go to ui-perf.bin alone, the rest to ui-prefs.bin alone */
     const int perf = in->kind == UI_INTENT_PREF_FPS_LIMIT || in->kind == UI_INTENT_PREF_HUD_CORNER || in->kind == UI_INTENT_PREF_HUD_SIZE ||
                      in->kind == UI_INTENT_PREF_CLOUD || in->kind == UI_INTENT_PREF_SWITCH_KEYS;
+    const int hz = in->kind == UI_INTENT_PREF_HZ;   /* 1.4.4: ui-hz.bin alone (ui-perf.bin stays what 1.4.3 reads) */
     /* 1.4.3 review: a ui-perf.bin written while "Zapisy w chmurze" was unknown holds the paused value (off) unless chosen now */
     if (perf) next.cloud_unknown = 0;
     unsigned char out[UI_PREFS_FILE_SIZE];
-    if ((perf ? ui_prefs_perf_encode(&next, out) : ui_prefs_encode(&next, out)) || !b->ops.favorites_write || !b->thread_started) {
+    if ((hz ? ui_prefs_hz_encode(&next, out) : perf ? ui_prefs_perf_encode(&next, out) : ui_prefs_encode(&next, out)) || !b->ops.favorites_write ||
+        !b->thread_started) {
         notice(b, UI_NOTICE_SETTINGS_FAILED); return 1;
     }
     b->prefs = next;
     pthread_mutex_lock(&b->lock);
-    memcpy(perf ? b->perf_out : b->prefs_out, out, sizeof(out)); b->prefs_notice = code;
-    b->prefs_save_files |= perf ? PREFS_FILE_PERF : PREFS_FILE_MAIN;
+    memcpy(hz ? b->hz_out : perf ? b->perf_out : b->prefs_out, out, sizeof(out)); b->prefs_notice = code;
+    b->prefs_save_files |= hz ? PREFS_FILE_HZ : perf ? PREFS_FILE_PERF : PREFS_FILE_MAIN;
     b->jobs |= JOB_PREFS_SAVE; pthread_cond_signal(&b->condition);
     pthread_mutex_unlock(&b->lock);
     return 0;
@@ -1751,8 +1793,7 @@ static void language_poll(UiBridge *b)
 static void perf_poll(UiBridge *b)
 {
     const UiPrefs *p = &b->prefs;
-    int packed = (int)UI_PERF_PACK_KEYS(p->fps_limit < UI_FPS_LIMIT_PREF_COUNT ? p->fps_limit : 0, p->hud_corner < UI_HUD_PREF_COUNT ? p->hud_corner : 0,
-                                        p->hud_small ? 1 : 0, p->switch_keys < UI_SWITCH_KEYS_COUNT ? p->switch_keys : 0);
+    int packed = (int)UI_PERF_PACK_PREFS(p);
     if (p->state == UI_PREFS_LOADING) return;
     /* 1.4.3: Ustawienia's cloud default for the worker (a session result's pending upload is not recorded while it is off) */
     pthread_mutex_lock(&b->lock); b->cloud_default_off = p->cloud_off ? 1 : 0; pthread_mutex_unlock(&b->lock);
@@ -2083,7 +2124,7 @@ static int edit_set(UiBridge *b, const UiIntent *in)
     /* Runtime .19 (record version 12): game settings, not control choices (the default pad mode stays automatic). */
     case UI_PFIELD_PLAYERS: if (v < 1u || v > GAME_PLAYERS_MAX) goto invalid; g->players = (uint8_t)(v > 1u ? v : 0u); break;
     case UI_PFIELD_AUDIO: if (v > GAME_AUDIO_71) goto invalid; g->audio = (uint8_t)v; break;
-    case UI_PFIELD_REFRESH: if (v > GAME_REFRESH_120) goto invalid; g->refresh = (uint8_t)v; break;
+    case UI_PFIELD_REFRESH: if (v > GAME_REFRESH_OFF) goto invalid; g->refresh = (uint8_t)v; break;   /* 1.4.4: + Wyłączone (DEFAULT follows Ustawienia) */
     case UI_PFIELD_OVERLAY: if (v > GAME_OVERLAY_OFF) goto invalid; g->overlay = (uint8_t)v; break;
     case UI_PFIELD_GUARD: if (v > GAME_GUARD_OFF) goto invalid; g->guard = (uint8_t)v; break;
     case UI_PFIELD_NO_FRAME: if (v > GAME_NO_FRAME_OFF) goto invalid; g->no_frame = (uint8_t)v; break;
@@ -2864,7 +2905,8 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
     /* ---- WP-J2 ---- */
     case UI_INTENT_DEFAULT_TARGET: case UI_INTENT_PREF_RENDERER: case UI_INTENT_PREF_TILES: case UI_INTENT_PREF_LANGUAGE:
     case UI_INTENT_PREF_SYNC: case UI_INTENT_PREF_SGDB_COVERS: case UI_INTENT_PREF_DLC_TAB: case UI_INTENT_PREF_SOUNDS: case UI_INTENT_PREF_UPDATE_TEST:
-    case UI_INTENT_PREF_FPS_LIMIT: case UI_INTENT_PREF_HUD_CORNER: case UI_INTENT_PREF_HUD_SIZE: case UI_INTENT_PREF_CLOUD: case UI_INTENT_PREF_SWITCH_KEYS: {
+    case UI_INTENT_PREF_FPS_LIMIT: case UI_INTENT_PREF_HUD_CORNER: case UI_INTENT_PREF_HUD_SIZE: case UI_INTENT_PREF_CLOUD: case UI_INTENT_PREF_SWITCH_KEYS:
+    case UI_INTENT_PREF_HZ: {
         int rc = prefs_change(b, in);
         if (!rc) { m->prefs = b->prefs; language_poll(b); perf_poll(b); }
         return rc;

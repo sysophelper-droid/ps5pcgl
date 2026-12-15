@@ -498,28 +498,36 @@ int main(int argc,char **argv)
         focus_item(APP_ITEM_SET_SGDB_AUTO);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_SGDB_COVERS&&a.intents[0].value==1);
         model.prefs.sgdb_covers=1;app_shell_item_label(&shell,&model,4,value,sizeof(value));assert(!strcmp(value,"Tak — brak klucza"));model.prefs.sgdb_covers=0;
         press2(NAV_BACK);assert(n.view==NAV_SETTINGS&&n.exit_choice==1);
-        /* Domyślne ustawienia gier: language, frame limit, overlay corner/size, keys after Create + Triangle, cloud saves */
+        /* Domyślne ustawienia gier: language, 120 Hz output (1.4.4), frame limit, overlay corner/size, keys after Create + Triangle,
+         * cloud saves */
         open_group(APP_GROUP_GAMES);
-        assert(shell.item_count==6&&shell.items[0].item==APP_ITEM_SET_LANGUAGE&&shell.items[1].item==APP_ITEM_SET_FPS_LIMIT&&
-               shell.items[2].item==APP_ITEM_SET_HUD_CORNER&&shell.items[3].item==APP_ITEM_SET_HUD_SIZE&&shell.items[4].item==APP_ITEM_SET_SWITCH_KEYS&&
-               shell.items[5].item==APP_ITEM_SET_CLOUD&&shell.items[5].enabled);
+        assert(shell.item_count==7&&shell.items[0].item==APP_ITEM_SET_LANGUAGE&&shell.items[1].item==APP_ITEM_SET_HZ&&shell.items[2].item==APP_ITEM_SET_FPS_LIMIT&&
+               shell.items[3].item==APP_ITEM_SET_HUD_CORNER&&shell.items[4].item==APP_ITEM_SET_HUD_SIZE&&shell.items[5].item==APP_ITEM_SET_SWITCH_KEYS&&
+               shell.items[6].item==APP_ITEM_SET_CLOUD&&shell.items[6].enabled&&shell.items[1].enabled);
         a=press2(NAV_RIGHT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_LANGUAGE&&a.intents[0].value==1);
+        /* 1.4.4: "Wyjście 120 Hz" Wyłączone (default) / Włączone, value 1 = on, every direction toggles */
+        focus_item(APP_ITEM_SET_HZ);
+        assert(!strcmp(app_shell_item_label(&shell,&model,1,value,sizeof(value)),"Wyjście 120 Hz")&&!strcmp(value,"Wyłączone"));
+        a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_HZ&&a.intents[0].value==1);
+        model.prefs.refresh_120=1;tick2(0,1);app_shell_item_label(&shell,&model,1,value,sizeof(value));assert(!strcmp(value,"Włączone"));
+        a=press2(NAV_LEFT);assert(a.intents[0].kind==UI_INTENT_PREF_HZ&&a.intents[0].value==0);
+        a=press2(NAV_RIGHT);assert(a.intents[0].kind==UI_INTENT_PREF_HZ&&a.intents[0].value==0);model.prefs.refresh_120=0;
         focus_item(APP_ITEM_SET_FPS_LIMIT);a=press2(NAV_ACCEPT);
         assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_FPS_LIMIT&&a.intents[0].value==UI_FPS_LIMIT_30);
         a=press2(NAV_LEFT);assert(a.intents[0].kind==UI_INTENT_PREF_FPS_LIMIT&&a.intents[0].value==UI_FPS_LIMIT_60);
-        app_shell_item_label(&shell,&model,1,value,sizeof(value));assert(!strcmp(value,"Bez limitu"));
+        app_shell_item_label(&shell,&model,2,value,sizeof(value));assert(!strcmp(value,"Bez limitu"));
         model.prefs.fps_limit=UI_FPS_LIMIT_40;
-        assert(!strcmp(app_shell_item_label(&shell,&model,1,value,sizeof(value)),"Limit klatek (domyślny)")&&!strcmp(value,"40 kl./s"));
+        assert(!strcmp(app_shell_item_label(&shell,&model,2,value,sizeof(value)),"Limit klatek (domyślny)")&&!strcmp(value,"40 kl./s"));
         focus_item(APP_ITEM_SET_HUD_CORNER);a=press2(NAV_LEFT);assert(a.intents[0].kind==UI_INTENT_PREF_HUD_CORNER&&a.intents[0].value==UI_HUD_BOTTOM_RIGHT);
         model.prefs.hud_corner=UI_HUD_BOTTOM_RIGHT;a=press2(NAV_ACCEPT);assert(a.intents[0].value==UI_HUD_TOP_LEFT);
-        app_shell_item_label(&shell,&model,2,value,sizeof(value));assert(!strcmp(value,"Prawy dolny"));
+        app_shell_item_label(&shell,&model,3,value,sizeof(value));assert(!strcmp(value,"Prawy dolny"));
         focus_item(APP_ITEM_SET_HUD_SIZE);a=press2(NAV_ACCEPT);assert(a.intents[0].kind==UI_INTENT_PREF_HUD_SIZE&&a.intents[0].value==1);
-        app_shell_item_label(&shell,&model,3,value,sizeof(value));assert(!strcmp(value,"Duży (128 px)"));
+        app_shell_item_label(&shell,&model,4,value,sizeof(value));assert(!strcmp(value,"Duży (128 px)"));
         focus_item(APP_ITEM_SET_SWITCH_KEYS);
-        assert(!strcmp(app_shell_item_label(&shell,&model,4,value,sizeof(value)),"Klawisze po Create + trójkąt")&&!strcmp(value,"Z profilu"));
+        assert(!strcmp(app_shell_item_label(&shell,&model,5,value,sizeof(value)),"Klawisze po Create + trójkąt")&&!strcmp(value,"Z profilu"));
         a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_SWITCH_KEYS&&a.intents[0].value==GAME_SWITCH_PRESET_ARROWS);
         a=press2(NAV_LEFT);assert(a.intents[0].value==GAME_SWITCH_PRESET_WASD);
-        model.prefs.switch_keys=GAME_SWITCH_PRESET_WASD;app_shell_item_label(&shell,&model,4,value,sizeof(value));assert(!strcmp(value,"WASD + mysz"));
+        model.prefs.switch_keys=GAME_SWITCH_PRESET_WASD;app_shell_item_label(&shell,&model,5,value,sizeof(value));assert(!strcmp(value,"WASD + mysz"));
         a=press2(NAV_RIGHT);assert(a.intents[0].value==GAME_SWITCH_PRESET_PROFILE);
         /* the controls row of a game on "Z profilu" names Ustawienia's keys */
         model.profile.state=UI_PROFILE_READY;model.profile.switch_preset=0;
@@ -528,9 +536,9 @@ int main(int argc,char **argv)
         model.prefs.switch_keys=0;model.profile.switch_preset=0;app_shell_profile_row(&model,APP_PROFILE_SWITCH_PRESET,value,sizeof(value));assert(!strcmp(value,"Z profilu"));
         memset(&model.profile,0,sizeof(model.profile));
         focus_item(APP_ITEM_SET_CLOUD);
-        assert(!strcmp(app_shell_item_label(&shell,&model,5,value,sizeof(value)),"Zapisy w chmurze")&&!strcmp(value,"Włączone"));
+        assert(!strcmp(app_shell_item_label(&shell,&model,6,value,sizeof(value)),"Zapisy w chmurze")&&!strcmp(value,"Włączone"));
         a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_CLOUD&&a.intents[0].value==0);
-        model.prefs.cloud_off=1;tick2(0,1);app_shell_item_label(&shell,&model,5,value,sizeof(value));assert(!strcmp(value,"Wyłączone"));
+        model.prefs.cloud_off=1;tick2(0,1);app_shell_item_label(&shell,&model,6,value,sizeof(value));assert(!strcmp(value,"Wyłączone"));
         a=press2(NAV_LEFT);assert(a.intents[0].kind==UI_INTENT_PREF_CLOUD&&a.intents[0].value==1);model.prefs.cloud_off=0;
         press2(NAV_BACK);
         /* Runtime: state row (information), then the former menu's actions in place (asked first, the group stays open) */
@@ -1747,6 +1755,15 @@ int main(int argc,char **argv)
         nav_focus(&n,at);a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_AUDIO,1));a=press2(NAV_LEFT);assert(PSET(UI_PFIELD_AUDIO,2));
         a=press2(NAV_SQUARE);assert(!a.intent_count);
         nav_focus(&n,at+1);a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_REFRESH,1));
+        /* 1.4.4: Domyślne (Ustawienia's value shown) -> Włączone -> Wyłączone -> Domyślne; square does nothing */
+        assert(!strcmp(app_shell_runtime_row(&model,APP_RT_REFRESH,v,sizeof(v)),"Wyjście 120 Hz")&&!strcmp(v,"Domyślne (Wyłączone)"));
+        model.prefs.refresh_120=1;app_shell_runtime_row(&model,APP_RT_REFRESH,v,sizeof(v));assert(!strcmp(v,"Domyślne (Włączone)"));
+        a=press2(NAV_LEFT);assert(PSET(UI_PFIELD_REFRESH,GAME_REFRESH_OFF));a=press2(NAV_SQUARE);assert(!a.intent_count);
+        p->refresh=GAME_REFRESH_120;app_shell_runtime_row(&model,APP_RT_REFRESH,v,sizeof(v));assert(!strcmp(v,"Włączone"));
+        a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_REFRESH,GAME_REFRESH_OFF));a=press2(NAV_LEFT);assert(PSET(UI_PFIELD_REFRESH,GAME_REFRESH_DEFAULT));
+        p->refresh=GAME_REFRESH_OFF;app_shell_runtime_row(&model,APP_RT_REFRESH,v,sizeof(v));assert(!strcmp(v,"Wyłączone"));
+        a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_REFRESH,GAME_REFRESH_DEFAULT));a=press2(NAV_LEFT);assert(PSET(UI_PFIELD_REFRESH,GAME_REFRESH_120));
+        p->refresh=GAME_REFRESH_DEFAULT;model.prefs.refresh_120=0;
         nav_focus(&n,at+2);a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_OVERLAY,1));a=press2(NAV_LEFT);assert(PSET(UI_PFIELD_OVERLAY,2));
         nav_focus(&n,at+3);a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_GUARD,1));
         p->guard=1;app_shell_runtime_row(&model,APP_RT_GUARD,v,sizeof(v));assert(!strcmp(v,"Wyłączona"));
@@ -1785,6 +1802,19 @@ int main(int argc,char **argv)
         p->fps_limit=GAME_FPS_LIMIT_30;a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_FPS_LIMIT,GAME_FPS_LIMIT_60));   /* 40 skipped at 60 Hz */
         a=press2(NAV_SQUARE);assert(!a.intent_count);
         p->refresh=GAME_REFRESH_120;a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_FPS_LIMIT,GAME_FPS_LIMIT_40));
+        /* 1.4.4: 40 follows the effective 120 Hz output - Domyślne with Ustawienia's on offers it, the game's Wyłączone does not */
+        p->refresh=GAME_REFRESH_DEFAULT;model.prefs.refresh_120=1;a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_FPS_LIMIT,GAME_FPS_LIMIT_40));
+        p->refresh=GAME_REFRESH_OFF;a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_FPS_LIMIT,GAME_FPS_LIMIT_60));
+        /* review N5: without refresh_120 declared by the runtime 40 is never offered, whatever the row says */
+        model.runtime_caps&=~UI_RUNTIME_CAP_REFRESH_120;p->refresh=GAME_REFRESH_120;p->fps_limit=GAME_FPS_LIMIT_30;
+        assert(!app_shell_profile_120(&model));model.prefs.refresh_120=1;p->refresh=GAME_REFRESH_DEFAULT;assert(!app_shell_profile_120(&model));
+        model.runtime_caps|=UI_RUNTIME_CAP_REFRESH_120;assert(app_shell_profile_120(&model));
+        model.runtime_caps&=~UI_RUNTIME_CAP_REFRESH_120;tick2(0,1);
+        {unsigned row=0;while(row<APP_RT_ALL_ROWS&&app_shell_runtime_logical(&model,row)!=APP_RT_FPS_LIMIT)++row;   /* no 120 Hz row now */
+         assert(app_shell_runtime_logical(&model,at+1)==APP_RT_FPS_LIMIT&&row==at+1);
+         nav_focus(&n,row);a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_FPS_LIMIT,GAME_FPS_LIMIT_60));}
+        model.runtime_caps|=UI_RUNTIME_CAP_REFRESH_120;tick2(0,1);nav_focus(&n,at+2);
+        model.prefs.refresh_120=0;p->refresh=GAME_REFRESH_120;
         p->fps_limit=GAME_FPS_LIMIT_GLOBAL;a=press2(NAV_LEFT);assert(PSET(UI_PFIELD_FPS_LIMIT,GAME_FPS_LIMIT_60));
         p->fps_limit=GAME_FPS_LIMIT_40;app_shell_runtime_row(&model,APP_RT_FPS_LIMIT,v,sizeof(v));assert(!strcmp(v,"40 kl./s"));
         assert(app_shell_fps_limit_next(GAME_FPS_LIMIT_60,0,0)==GAME_FPS_LIMIT_GLOBAL&&app_shell_fps_limit_next(GAME_FPS_LIMIT_60,0,1)==GAME_FPS_LIMIT_30&&

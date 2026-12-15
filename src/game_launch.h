@@ -103,6 +103,8 @@ typedef struct {
     uint8_t fps_limit,hud_corner,hud_small;
     /* 1.4.3 UX round: Ustawienia's "Klawisze po Create + trójkąt" (GAME_SWITCH_PRESET_*) for a profile on GAME_SWITCH_PRESET_PROFILE */
     uint8_t switch_preset;
+    /* 1.4.4: Ustawienia's "Wyjście 120 Hz" (1 on) for a profile on GAME_REFRESH_DEFAULT (game_refresh_effective_120) */
+    uint8_t refresh_120;
     const LocalNetOps *net;              /* tiles/SMP, NULL = local_net_default() */
     const char *tile_template;           /* psfwd template, NULL = <app0>/psfwd */
     /* Epic games (docs/EPIC_LAUNCH.md; NULL: Epic games are not launched). epic_session: copy of the signed-in Epic

@@ -122,6 +122,12 @@ int game_data_purge(uint32_t appid,GameDataResult *r){
             if(!rc){rc=remove_file(p,&x.bytes);had=rc>0;if(rc>0)rc=0;}
             /* private_store's staging copy of our profile ("<stem>.bin.tmp") */
             if(!rc&&part==GAME_DATA_PROFILE&&snprintf(tmp,PATH,"%s.tmp",p)<PATH){int t=remove_file(tmp,&x.bytes);if(t<0)rc=-1;else had|=t;}
+            /* the files beside it (game_profile.c): "<stem>.x.bin" (runtime .37 / 1.4.3) and "<stem>.y.bin" (1.4.4), with their staging copies */
+            size_t pl=strlen(p);
+            if(!rc&&part==GAME_DATA_PROFILE&&pl>4&&!strcmp(p+pl-4,".bin")){
+                static const char *const beside[4]={".x.bin",".x.bin.tmp",".y.bin",".y.bin.tmp"};
+                for(unsigned i=0;i<4&&!rc;++i)if(snprintf(tmp,PATH,"%.*s%s",(int)(pl-4),p,beside[i])<PATH){int t=remove_file(tmp,&x.bytes);if(t<0)rc=-1;else had|=t;}
+            }
         }
         if(rc){++x.failed;if(!x.error)x.error=errno?errno:EIO;}
         else if(had)x.parts|=part;
