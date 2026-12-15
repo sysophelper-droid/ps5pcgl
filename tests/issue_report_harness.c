@@ -49,12 +49,17 @@ int main(int argc,char **argv)
     IssueReport r={.mode=(unsigned)strtoul(argv[1],NULL,10),.include_name=(unsigned)strtoul(argv[2],NULL,10),.name=argv[6],
         .provider=(unsigned)strtoul(argv[4],NULL,10),.target=(uint32_t)strtoul(argv[5],NULL,10),
         .runtime_version="0.2.0-ps5pcgl.38",.console_model=SESSION_STATE_MODEL_PRO,
-        .profile=issue_report_profile(&p),.codes={UI_LAUNCH_STAGE_PROFILE,UI_LAUNCH_E_PREFIX,0,SESSION_REASON_NO_FRAME}};
+        .profile=issue_report_profile(&p),.codes={UI_LAUNCH_STAGE_PROFILE,UI_LAUNCH_E_PREFIX,UI_OUTCOME_NO_FRAME,SESSION_REASON_NO_FRAME}};
     if(r.mode==9) {
         r.mode=ISSUE_REPORT_PROBLEM;fuzz_private_fields(&p,url,cap,&r);
     }else if(r.mode==8){
         r.mode=ISSUE_REPORT_PROBLEM;r.runtime_version="0.2.0-ps5steam.1234";r.console_model=255;
         r.codes=(IssueReportCodes){255,254,253,252};
+    }else if(r.mode==7){
+        r.mode=ISSUE_REPORT_PROBLEM;p.runtime.env_count=GAME_PROFILE_ENV;
+        memcpy(p.runtime.env[3],"PW_PS5_VIRTUAL_LIMIT=1",sizeof("PW_PS5_VIRTUAL_LIMIT=1"));
+        memcpy(p.runtime.env[4],"WINE_D3D_CONFIG=renderer=vulkan",sizeof("WINE_D3D_CONFIG=renderer=vulkan"));
+        r.profile=issue_report_profile(&p);
     }
     int flags=issue_report_url(&r,url,cap);
     printf("%d\n%s\n",flags,url);return 0;
