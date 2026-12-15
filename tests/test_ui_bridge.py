@@ -264,6 +264,51 @@ class UiBridgeTests(unittest.TestCase):
         notice per result (saved, renamed, partial update, applied, exported, imported, name taken, full, no drive)."""
         self.assertTrue(self.run_scenario("presets_l3")["presets_l3"])
 
+    # ---- PEERS O7 (docs/GPU_RENDERER.md "Pętla UI przy bezczynności") ----
+    def test_o7_idle_loop_syncs_on_demand_and_every_producer_still_reaches_the_model(self):
+        """The frame loop calls ui_bridge_sync only when ui_bridge_sync_due says so: an idle second (250 iterations of 4 ms) has
+        about 1000 / UI_BRIDGE_IDLE_SYNC_MS syncs and no new revision; an intent, notice, view change, NetworkStatus revision,
+        another window or language is due at once; download progress, the runtime progress bar, Cloud sync and account state
+        (no revision of their own) reach the model within UI_BRIDGE_IDLE_SYNC_MS + one iteration; a notice still expires."""
+        result = self.run_scenario("sync_gate")
+        self.assertTrue(result["sync_gate"])
+        self.assertLessEqual(result["idle_syncs_per_s"], 63)
+        self.assertGreaterEqual(result["idle_syncs_per_s"], 50)
+
+    def test_o7_input_admission_and_busy_frame_timing(self):
+        """A forced input sync sees Epic logout and Play rechecks it. A known busy job retains its frame timing."""
+        result = self.run_scenario("sync_review")
+        self.assertTrue(result["sync_review"])
+        self.assertEqual(result["job_frames"], result["job_frames_same_as_old_loop"])
+        self.assertLessEqual(result["idle_late_max_us"], 20000)
+        self.assertLessEqual(result["job_syncs_o7"], result["job_syncs_old"])
+        self.assertLess(result["idle_syncs_o7"], result["idle_syncs_old"] // 3)
+
+    def test_o7_active_services_and_leaving_updates_and_cdn_views(self):
+        """Visible jobs stay due at the poll cadence, and return to idle when finished or out of view."""
+        self.assertTrue(self.run_scenario("sync_services")["sync_services"])
+
+    def test_o7_storage_deadline_and_worker_completion_wake_idle_poll(self):
+        self.assertTrue(self.run_scenario("sync_worker")["sync_worker"])
+
+    def test_o7_worker_batch_ending_in_a_job_section_releases_the_idle_gate(self):
+        """Race fix: a batch leaving through a job section's continue still clears worker_running (else the idle poll stays busy)."""
+        self.assertTrue(self.run_scenario("sync_worker_continue")["sync_worker_continue"])
+
+    def test_o7_cloud_retry_and_launch_preserve_each_unpresented_manual_result(self):
+        self.assertTrue(self.run_scenario("sync_cloud")["sync_cloud"])
+
+    def test_o7_cloud_gate_opens_after_the_notice_time_without_a_presented_frame(self):
+        """Review fix: a renderer that never reports a shown frame cannot wedge the Cloud gate, later notices or Cloud starts."""
+        self.assertTrue(self.run_scenario("sync_cloud_unpresented")["sync_cloud_unpresented"])
+
+    def test_o7_idle_cost_benchmark_keeps_the_revision(self):
+        """Host benchmark of an idle sync on a 20 000-entry catalog (numbers in NOTES; ASan build, so no timing asserted)."""
+        result = self.run_scenario("idle_cost")
+        self.assertTrue(result["idle_cost"])
+        self.assertEqual(result["syncs_per_idle_s_before"], 250)
+        self.assertLessEqual(result["syncs_per_idle_s_after"], 63)
+
     def test_missing_services_and_out_of_memory_sweep(self):
         result = self.run_scenario("robust")
         self.assertTrue(result["robust"])

@@ -83,6 +83,8 @@ void nav_init(Navigation *state);
 /* Switches the controller model (0 legacy, 1 UI 2.0); returns to Start. */
 void nav_set_ui2(Navigation *state,int enabled);
 int nav_update(Navigation *state, const InputSample *sample, uint64_t now_ms);
+/* Detect buttons and stick input (including repeats) without consuming the sample. */
+int nav_sample_active(const Navigation *state, const InputSample *sample);
 void nav_open(Navigation *state,unsigned view);
 void nav_replace(Navigation *state,unsigned view);
 void nav_back(Navigation *state);

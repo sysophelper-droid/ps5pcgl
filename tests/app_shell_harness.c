@@ -2212,6 +2212,35 @@ int main(int argc,char **argv)
         assert(n.view==NAV_REPORT&&shell.report_mode==ISSUE_REPORT_BUG&&!app_shell_game(&shell,&n)&&!a.intent_count&&a.network_mode<0);
         press2(NAV_ACCEPT);assert(!shell.report_include_name);
         press2(NAV_BACK);assert(n.view==NAV_DETAIL&&n.exit_choice==APP_HELP_REPORT);
+    }else if(scenario==98){
+        init2();shell.game_appid=500;nav_open(&n,NAV_GAME);detail_follow();
+        app_shell_refresh_ui(&shell,&n,&model);focus_item(APP_ITEM_FAVORITE);
+        unsigned old=n.exit_choice;
+        InputSample accept={NAV_ACCEPT,128,128,1};
+        assert(nav_sample_active(&n,&accept)&&n.exit_choice==old);
+        /* Installation finished in a skipped poll. Keep the same action focused when Play/Manage change the row count. */
+        model.launch_feature=UI_FEATURE_READY;model.window[0].install=UI_INSTALL_INSTALLED;detail_follow();
+        app_shell_refresh_ui(&shell,&n,&model);
+        assert(n.exit_choice!=old&&shell.items[n.exit_choice].item==APP_ITEM_FAVORITE);
+        Navigation before=n;nav_update(&n,&accept,clock_ms+=4);
+        a=app_shell_update_ui(&shell,&n,&before,&net,&model);
+        assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_FAVORITE&&a.intents[0].appid==500);
+        (void)tick2(0,1);
+        /* Rebuilding rows after the action makes the new enabled state available to the first draw. */
+        model.launch_feature=UI_FEATURE_MISSING;
+        app_shell_refresh_ui(&shell,&n,&model);
+        assert(has_item(APP_ITEM_PLAY)>=0&&!shell.items[has_item(APP_ITEM_PLAY)].enabled&&n.list_count==shell.item_count);
+        /* No d-pad bits: the stick both triggers the early sync and sends left/right, including a hysteresis repeat. */
+        nav_open(&n,NAV_SETTINGS_GROUP);shell.settings_group=APP_GROUP_GAMES;model.prefs.state=UI_PREFS_LOADED;
+        app_shell_refresh_ui(&shell,&n,&model);focus_item(APP_ITEM_SET_FPS_LIMIT);
+        InputSample stick={0,220,128,1};
+        assert(nav_sample_active(&n,&stick));
+        before=n;nav_update(&n,&stick,clock_ms+=4);a=app_shell_update_ui(&shell,&n,&before,&net,&model);
+        assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_FPS_LIMIT);
+        stick.x=175;assert(nav_sample_active(&n,&stick));
+        before=n;nav_update(&n,&stick,clock_ms=n.repeat_at);a=app_shell_update_ui(&shell,&n,&before,&net,&model);
+        assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_FPS_LIMIT);
+        stick.x=128;assert(!nav_sample_active(&n,&stick));
     }else abort();
     return 0;
 }

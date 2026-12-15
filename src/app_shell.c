@@ -671,6 +671,16 @@ unsigned app_shell_list_count(const AppShell *s,const Navigation *n,const UiMode
     if(n->view==NAV_LOGIN)return app_shell_steam_sync_row(m)?APP_LOGIN_BUTTONS:APP_LOGIN_SYNC;
     return 0;
 }
+void app_shell_refresh_ui(AppShell *s,Navigation *n,const UiModel *m)
+{
+    unsigned focus=n->exit_choice;
+    AppMenuItem old={0};
+    if(s->items_view==n->view&&focus<s->item_count)old=s->items[focus];
+    build_items(s,n,m);
+    nav_list(n,app_shell_list_count(s,n,m));
+    if(old.item&&!(n->view==NAV_GAME&&s->desc_open))
+        for(unsigned i=0;i<s->item_count;++i)if(s->items[i].item==old.item&&s->items[i].index==old.index){nav_focus(n,i);break;}
+}
 unsigned app_shell_confirm_choices(int kind){return kind==APP_CONFIRM_UNINSTALL||kind==APP_CONFIRM_LOCAL_DELETE?APP_CONFIRM_REMOVE_CHOICES:2u;}
 /* "2,4 GB" / "512 MB" (i18n_bytes: 1024-based, rounded, decimal separator of the language; app_shell links no widgets). */
 void app_shell_size_text(uint64_t bytes,char out[32]){(void)i18n_bytes(bytes,out,32);}

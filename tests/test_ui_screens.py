@@ -342,6 +342,9 @@ class UiScreensTests(unittest.TestCase):
     def test_grid_geometry(self):
         self.assertEqual(self.run_harness("geometry")["ok"], 1)
 
+    def test_o7_visible_login_countdowns_wake_the_frame_loop(self):
+        self.assertTrue(self.run_harness("login-clock")["login_clock"])
+
     def test_controller_flow_over_screens(self):
         self.assertTrue(self.run_harness("flow")["flow"])
 

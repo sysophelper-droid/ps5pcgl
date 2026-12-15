@@ -215,7 +215,7 @@ struct DownloadManager {
  char state_dir[APP_PATHS_MAX];unsigned connections,processors;
  atomic_uint language;                /* steamworks_language_choice index, 0 = console language */
  Entry q[DOWNLOAD_QUEUE_MAX];unsigned count;uint32_t revision;
- int dirty,persist_error,persist_disabled,ready,refresh_req,account_ready,job_req;char owner[21];
+ int dirty,persist_error,persist_disabled,ready,refresh_req,refreshing_storage,account_ready,job_req;char owner[21];
  char seen_owner[21];   /* signed in (3) or a saved session offline (7): lists pending Cloud uploads, never for network work */
  uint64_t save_after;                 /* no save attempt before this (after a failure) */
  uint32_t check_list[DL_CHECK_MAX];unsigned check_count,check_request,check_considered,check_failed;
@@ -889,6 +889,7 @@ static void note_installed(DownloadManager *dm,uint32_t appid,uint32_t target_id
 /* Hot-plug refresh; recovery + scan on start and whenever the targets changed
  * (install_recover must not run while a session is open: only between jobs). */
 static void storage_update(DownloadManager *dm,int force){
+ pthread_mutex_lock(&dm->lock);dm->refreshing_storage=1;pthread_mutex_unlock(&dm->lock);
  uint32_t generation=dm->targets.generation;int first=!dm->targets.count;
  (void)storage_targets_refresh(&dm->targets);dm->last_refresh=now_ms();
  if(force||first||generation!=dm->targets.generation){
@@ -901,6 +902,7 @@ static void storage_update(DownloadManager *dm,int force){
   pthread_mutex_unlock(&dm->lock);
  }
  targets_view(dm);
+ pthread_mutex_lock(&dm->lock);dm->refreshing_storage=0;pthread_mutex_unlock(&dm->lock);
 }
 static int find_target(DownloadManager *dm,uint32_t id,StorageTarget *out){
  const StorageTarget *t=storage_targets_find(&dm->targets,id);if(!t){errno=ENODEV;return -1;}*out=*t;return 0;
@@ -3407,8 +3409,12 @@ void download_status(DownloadManager *dm,DownloadStatus *out){
  pthread_mutex_lock(&dm->lock);query_collect_locked(dm);
  uint64_t now=now_ms();
  out->revision=dm->revision;out->count=dm->count;out->ready=dm->ready;out->persist_error=dm->persist_error;out->account_ready=dm->account_ready;
+ out->busy=!dm->ready||dm->active_appid||dm->refresh_req||dm->refreshing_storage||dm->offline_scanning||
+           dm->check_active||dm->check_request||dm->check_count||dm->cdn_active||dm->cdn_request||
+           dm->query.busy||dm->dlcq.busy||dm->opt_req_count;
  for(unsigned i=0;i<dm->count;++i){
   const Entry *e=&dm->q[i];DownloadEntryStatus *s=&out->entries[i];
+  if(e->cleanup)out->busy=1;
   s->appid=e->appid;s->op=e->op;s->state=e->state;s->phase=e->phase;s->error=e->error;s->hint=e->hint;s->eta_known=e->eta_known;
   s->target_id=e->target_id;s->dest_id=e->dest_id;s->bytes_done=e->bytes_done;s->bytes_total=e->bytes_total;s->write_done=e->write_done;s->write_total=e->write_total;
   s->files_done=e->files_done;s->files_total=e->files_total;s->speed=e->speed;s->eta_seconds=e->eta;

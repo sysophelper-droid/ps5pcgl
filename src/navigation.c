@@ -179,7 +179,7 @@ void nav_focus_view(Navigation *s,unsigned view,unsigned focus)
     for(unsigned i=0;i<s->depth;++i)if(s->history[i].view==view)s->history[i].focus=focus;
 }
 
-static unsigned direction(Navigation *state, const InputSample *sample)
+static unsigned direction(uint32_t *axis, const InputSample *sample)
 {
     unsigned d = sample->buttons & NAV_DIRECTION_MASK;
     if ((d & (NAV_UP|NAV_DOWN)) == (NAV_UP|NAV_DOWN)) d &= ~(unsigned)(NAV_UP|NAV_DOWN);
@@ -188,10 +188,16 @@ static unsigned direction(Navigation *state, const InputSample *sample)
     /* The stick uses a dominant axis and hysteresis: enter at 64/128,
      * release at 40/128. Noise near the threshold cannot generate presses. */
     int x = (int)sample->x - 128, y = (int)sample->y - 128;
-    if (abs(x) <= 40 && abs(y) <= 40) state->axis_direction = 0;
+    if (abs(x) <= 40 && abs(y) <= 40) *axis = 0;
     else if (abs(x) >= 64 || abs(y) >= 64)
-        state->axis_direction = abs(x) > abs(y) ? (x < 0 ? NAV_LEFT : NAV_RIGHT) : (y < 0 ? NAV_UP : NAV_DOWN);
-    return state->axis_direction;
+        *axis = abs(x) > abs(y) ? (x < 0 ? NAV_LEFT : NAV_RIGHT) : (y < 0 ? NAV_UP : NAV_DOWN);
+    return *axis;
+}
+
+int nav_sample_active(const Navigation *s, const InputSample *sample)
+{
+    uint32_t axis = s->axis_direction;
+    return sample->connected && ((sample->buttons & NAV_BUTTON_MASK) || direction(&axis, sample));
 }
 
 /* ---------- UI 2.0 movement ---------- */
@@ -410,7 +416,7 @@ int nav_update(Navigation *s, const InputSample *sample, uint64_t now)
     }
     /* The legacy controller knows only cross and circle. */
     unsigned mask = s->ui2 ? NAV_BUTTON_MASK : (unsigned)(NAV_ACCEPT|NAV_BACK);
-    unsigned d = direction(s, sample), buttons = sample->buttons & mask;
+    unsigned d = direction(&s->axis_direction, sample), buttons = sample->buttons & mask;
     if (!s->armed) {
         /* Ignore a button held while connecting or switching the active user. */
         if (!buttons && !d) s->armed = 1;

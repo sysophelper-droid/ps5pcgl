@@ -118,6 +118,7 @@ typedef struct {
     uint32_t count;
     int active;                           /* index of the RUNNING entry or -1 */
     int ready;                            /* 1 after the queue and the install scan were loaded */
+    int busy;                             /* live snapshot of pending/active background work, including off-screen jobs */
     int persist_error;                    /* errno of the last failed queue save (0 ok); ENOTSUP = newer file kept */
     int account_ready;                    /* signed in (downloads may run) */
     DownloadEntryStatus entries[DOWNLOAD_QUEUE_MAX];

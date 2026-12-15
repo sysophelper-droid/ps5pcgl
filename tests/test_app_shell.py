@@ -132,3 +132,4 @@ class AppShellTests(unittest.TestCase):
     # 1.4.3 (docs/RUNTIME_FETCH.md): the runtime job on every screen - its line per stage and part, the Play row, the launch screen
     def test_runtime_job_line_play_row_and_launch_screen_follow_the_job(self):self.check(96)
     def test_game_and_help_reports_are_local_and_name_consent_resets(self):self.check(97)
+    def test_o7_refreshes_menu_focus_before_input_and_rows_before_drawing(self):self.check(98)

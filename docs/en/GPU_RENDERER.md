@@ -261,6 +261,50 @@ Until now the `video_ps5.c` loop drew at most every 32 ms (ceiling ~31 frames/s)
 - The pad is polled before every frame; the loop sleeps at most 4 ms (`UI_RENDER_POLL_US`), less when a
   frame is due sooner.
 
+### UI loop while idle and ~31 fps in windows (PEERS O7, 1.4.5)
+
+The pad and keyboard are polled every iteration (about every 4 ms while idle). When the pad reports a button or stick
+movement, or the keyboard reports an event, `video_ps5.c` syncs the model before processing input. Navigation gets the
+row count and current menu rows from that snapshot. Focus follows a menu item if it still exists at a different index.
+If the library shrinks and the clamped focus falls outside the fetched window, the loop fetches its new window in the same poll.
+Before drawing, the loop derives the view request again. `UI_SYNC_DRAW` reuses the iteration’s sync if it matches the
+current request, network state, language and bridge changes. The loop refreshes rows and focus from the same model
+used to draw that frame. The order of the steps (pad, gate, keyboard, navigation, draw-time sync, frame acknowledgement) lives
+in `src/ui_poll.c` and is host-tested (`tests/test_ui_poll.py`).
+
+| State source | When the loop refreshes the model or frame |
+| --- | --- |
+| UI-thread changes | First sync, a new `UiViewRequest` (library window, details, storage, game updates, CDN), i18n generation, intents, editor text, notices, view or renderer changes. |
+| Network and accounts | A new Steam revision or retry count. Every poll during sign-in, sign-out and library sync. Waiting for the Epic code or GOG LAN page also counts in the `IDLE` phase. Play rechecks the published Epic session at admission. |
+| Downloads and installs | Running or stopping queue item, retry countdown, install and storage scans, offline installers, DLC options and listing, Steam size query. The manager snapshot also covers game update checks and CDN tests away from those screens. |
+| Cloud, game launch, runtime and app | Cloud sync, post-session upload, retries for pending uploads, game preparation and launch, runtime check, download or repair, and app update check, install or rollback. |
+| Game data and artwork | Local library scan, metadata search and matching, short and full descriptions, game-data and cache cleanup, bulk cover downloads, cover picker listings and previews, saving and restoring covers. Regular and large covers, settings state and the issue-report QR are checked separately every iteration. |
+| Bridge worker | A queued or running job, or a result since the last sync. Covers favourites and preferences, language settings, storage, titles and profile summaries, profile editing, game files and languages, presets, Home tiles, SteamGridDB key, Reset Windows, and launch preparation, result recovery and cleanup. |
+| Deadlines and clock | Toast and runtime result banner expiry, periodic storage refresh in the install dialog, system startup check and retry deadlines, and the name on the session result. Wall-clock seconds refresh visible Steam, Epic and GOG QR countdowns. |
+| Animations and other asynchronous changes | Motion and ambient animations schedule frames through the renderer. Changes without a revision or a sampled busy state reach the model through the 16 ms fallback, checked at each poll. |
+
+A manual Cloud result is saved as a toast before a retry or game launch can reuse the Cloud status slot. If the operation
+was still running when sampled, the next attempt can use the slot once the bridge has read the result. A retry can
+start as soon as the result is captured. Its outcome gets a separate toast, including consecutive failures. The loop
+acknowledges each result after any shown frame, including one with draw-list errors. If the renderer reports none, the
+bridge releases the gate itself after `UI_NOTICE_MS`, so later toasts and Cloud cannot wedge.
+
+| Host measurement (20,000-entry catalog, 64-row window) | Before | After |
+| --- | --- | --- |
+| Syncs in a simulated idle second (250 iterations) | 250 | 62 |
+| Syncs with ambient animation every 32 ms | 250 | 62 |
+| Syncs in the active runtime download test (1.5 s) | 375 | 375 |
+
+`idle_cost` measures about 6 µs per unchanged model sync and 1.5 µs per gated iteration (host, `-O2`).
+`sync_review` records 41 identical runtime download progress frames (time and value, first at 20 ms).
+In the no-activity case, a fallback-sampled change was drawn up to 12 ms later. `ui.renderer` code 27 records the model
+sync count about every 5 s. Code 28 records UI-thread CPU microseconds when the system provides that measurement.
+[PS5 trials and host results](GPU_RENDERER_VERIFICATION.md).
+
+Ambient animation in a Cloud or install window uses a 32 ms interval (`UI_RENDER_CPU_FRAME_MS`). Code 18 measures
+continuous drawing intervals (p50 about 32.1 ms), and code 24 also includes frames triggered by byte progress.
+That produced 31.7–41.5 fps in the observed window. Vulkan motion continues on the display period.
+
 ### Screen transitions
 
 `ui_screen_draw` remembers the view drawn last (`UiViewState.shown_view/shown_parent`); a view change starts
@@ -350,4 +394,4 @@ Ticking 60 in `PROGRESS.md`: P1–P7 passed with evidence (build, date, values o
 
 ## Item 60 acceptance (2026-11-01)
 
-PS5 trials G1–G5 passed on build `9e2b6b94551e` (59.9 fps while navigating, p95 16.9 ms, 59.94 Hz / 3 images). From this day `scripts/native_app.py build|update|install` builds the GPU variant by default; `--cpu` is the fallback without Vulkan. Open observation: ~31 fps windows during background work (Cloud, installation). Details: `PROGRESS.md` item 60.
+PS5 trials G1–G5 passed on build `9e2b6b94551e` (59.9 fps while navigating, p95 16.9 ms, 59.94 Hz / 3 images). From this day `scripts/native_app.py build|update|install` builds the GPU variant by default; `--cpu` is the fallback without Vulkan. Open observation: ~31 fps windows during background work (Cloud, installation). Details: `PROGRESS.md` item 60. Explained 2026-12-15 (1.4.4): it is the 32 ms pacing of ambient animation — section "UI loop while idle and ~31 fps in windows".

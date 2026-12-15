@@ -99,7 +99,12 @@ static int fake_action(void *c, const UiIntent *in, const char *name)
     return 0;
 }
 static uint64_t detail_size;
-static void fake_detail(void *c, uint32_t appid, UiGameDetail *d) { (void)c; (void)appid; d->required_bytes = detail_size; d->size_pending = !detail_size; }
+static uint8_t detail_desc, detail_full;
+static void fake_detail(void *c, uint32_t appid, UiGameDetail *d)
+{
+    (void)c; (void)appid; d->required_bytes = detail_size; d->size_pending = !detail_size;
+    d->desc_state = detail_desc; d->full_state = detail_full;
+}
 static uint32_t fake_preferred(void *c) { (void)c; return STORAGE_ID_USB(0); }
 /* favourites "file" */
 static unsigned char file_data[UI_FAVORITES_FILE_MAX];
@@ -265,15 +270,20 @@ static void fake_release(void *c) { (void)c; ++released; }
 
 /* ---------- WP-J2 fakes: Cloud, profile editor, launch ---------- */
 static UiCloud cloud_state;
+static unsigned cloud_fail_on_read;
 static int cloud_sync_rc, cloud_sync_errno, cloud_sync_calls, cloud_phase, cloud_resolve_calls, cloud_resolution, cloud_confirm,
            cloud_dismiss_calls;
 static uint32_t cloud_appid;
-static void fake_cloud(void *c, UiCloud *out) { (void)c; *out = cloud_state; }
+static void fake_cloud(void *c, UiCloud *out)
+{
+    (void)c; *out = cloud_state;
+    if (cloud_fail_on_read && !--cloud_fail_on_read) { cloud_state.state = UI_CLOUD_FAILED; ++cloud_state.revision; }
+}
 static int fake_cloud_sync(void *c, uint32_t appid, int phase)
 {
     (void)c; ++cloud_sync_calls; cloud_appid = appid; cloud_phase = phase;
     if (cloud_sync_rc < 0) { errno = cloud_sync_errno; return -1; }
-    if (cloud_sync_rc == 0) { cloud_state.state = UI_CLOUD_RUNNING; cloud_state.appid = appid; ++cloud_state.revision; }
+    if (cloud_sync_rc == 0) { cloud_state.state = UI_CLOUD_RUNNING; cloud_state.appid = appid; cloud_state.phase = (uint8_t)phase; ++cloud_state.revision; }
     return cloud_sync_rc;
 }
 static int fake_cloud_resolve(void *c, int resolution, int confirm)
@@ -1733,6 +1743,7 @@ static int cloud(void)
     cloud_state.state = UI_CLOUD_DONE; snprintf(cloud_state.message, sizeof(cloud_state.message), "Zapisy są aktualne.");
     m = frame_sync(b, 0, 12, 10003, 0);
     CHECK(m->notice == UI_NOTICE_CLOUD_DONE && m->detail.cloud == 1 && !strcmp(m->cloud.message, "Zapisy są aktualne."), 263);
+    ui_bridge_frame_presented(b);
     cloud_state.state = UI_CLOUD_DECISION; cloud_state.choice = UI_CLOUD_CHOICE_CONFLICT;
     m = frame_sync(b, 0, 12, 10003, 0);
     CHECK(m->detail.cloud == 2 && m->notice == UI_NOTICE_CLOUD_DONE, 264);     /* no notice for a later state */
@@ -1745,6 +1756,7 @@ static int cloud(void)
     (void)ui_bridge_intent(b, &in, clock_ms); cloud_state.state = UI_CLOUD_FAILED;
     m = frame_sync(b, 0, 12, 10003, 0);
     CHECK(m->notice == UI_NOTICE_CLOUD_FAILED && m->detail.cloud == 5, 268);
+    ui_bridge_frame_presented(b);
     cloud_sync_rc = 1; CHECK(ui_bridge_intent(b, &in, clock_ms) == 1 && ui_bridge_model(b)->notice == UI_NOTICE_BUSY, 269);
     cloud_sync_rc = -1; cloud_sync_errno = ENOENT;
     CHECK(ui_bridge_intent(b, &in, clock_ms) == 1 && ui_bridge_model(b)->notice == UI_NOTICE_NOT_INSTALLED, 270);
@@ -2190,11 +2202,13 @@ static int providers(void)
 /* 2026-10-29, local games stage 2 (docs/LOCAL_GAMES.md section 11): the cover picker never spins for ever (root cause: a local
  * game's provider was never "online", so the picker was dropped and the screen waited for a listing that never started),
  * the metadata worker's search/rename/notices and the local copy/move/removal intents. */
-static uint32_t pick_seen; static int pick_calls;
+static uint32_t pick_seen; static int pick_calls, pick_listing, pick_preview;
 static void fake_pick(void *c, const NetworkStatus *n, uint32_t appid) { (void)c; (void)n; pick_seen = appid; ++pick_calls; }
 static void fake_pick_status(void *c, NetworkPickStatus *out)
 {
     (void)c; memset(out, 0, sizeof(*out)); out->appid = pick_seen; out->state = pick_seen ? NET_PICK_READY : NET_PICK_NONE;
+    if (pick_seen && pick_listing) out->state = NET_PICK_LISTING;
+    if (pick_seen && pick_preview) { out->count = 1; out->items[0].state = COVER_LOADING; }
     if (pick_seen && !GAME_ID_IS_STEAM(pick_seen)) { out->sgdb = NET_SGDB_RATE; out->sgdb_search = 1; snprintf(out->sgdb_title, sizeof(out->sgdb_title), "Ori and the Blind Forest"); }
 }
 /* 2026-10-29: "Szukaj inną nazwą…" and "Okładki SteamGridDB dla GOG i Epic" reach the images client. */
@@ -2202,7 +2216,9 @@ static char query_seen[128]; static uint32_t query_appid; static int query_calls
 static int fake_pick_query(void *c, uint32_t appid, const char *q) { (void)c; query_appid = appid; snprintf(query_seen, sizeof(query_seen), "%s", q); ++query_calls; return 0; }
 static void fake_sgdb_auto(void *c, int on) { (void)c; auto_on = on; ++auto_calls; }
 static int fake_pick_apply(void *c, const NetworkStatus *n, uint32_t appid, uint32_t index) { (void)c; (void)n; (void)appid; (void)index; return 0; }
-static int fake_apply_state(void *c, uint32_t *appid, uint32_t *epoch, uint32_t *changed) { (void)c; *appid = 0; *epoch = 0; *changed = 0; return NET_APPLY_NONE; }
+static int apply_fake_state; static uint32_t apply_fake_appid;
+static int fake_apply_state(void *c, uint32_t *appid, uint32_t *epoch, uint32_t *changed)
+{ (void)c; *appid = apply_fake_appid; *epoch = 0; *changed = 0; return apply_fake_state; }
 static UiMetaSearch meta_fake; static char meta_query[200], meta_name[300]; static uint32_t meta_appid;
 static void fake_meta_status(void *c, UiMetaSearch *out) { (void)c; *out = meta_fake; }
 static int fake_meta_search(void *c, uint32_t appid, const char *q) { (void)c; meta_appid = appid; snprintf(meta_query, sizeof(meta_query), "%s", q); return 0; }
@@ -3633,11 +3649,12 @@ static int presets_l3(void)
 }
 /* Night 2026-11-15 L2 (docs/STEAM_INSTALL_L2.md): the DLC list is copied every frame, the three intents reach their ops with one
  * notice per result, and a build without the ops has no feature. */
-static int dlc_queries_fake, dlc_sets_fake, steam_paths_fake, dlc_rc_fake, dlc_errno_fake; static uint32_t dlc_seen_fake; static int dlc_on_fake, steam_on_fake;
+static int dlc_queries_fake, dlc_sets_fake, steam_paths_fake, dlc_rc_fake, dlc_errno_fake;
+static uint32_t dlc_seen_fake; static int dlc_on_fake, steam_on_fake; static uint8_t dlc_state_fake = UI_DLC_READY;
 static int fake_dlc_query(void *c, uint32_t appid) { (void)c; (void)appid; ++dlc_queries_fake; if (dlc_rc_fake) errno = dlc_errno_fake; return dlc_rc_fake; }
 static void fake_dlc_status(void *c, UiDlcList *out)
 {
-    (void)c; memset(out, 0, sizeof(*out)); out->appid = 10002; out->state = UI_DLC_READY; out->count = 1; out->pending = (uint8_t)(dlc_sets_fake > 0);
+    (void)c; memset(out, 0, sizeof(*out)); out->appid = 10002; out->state = dlc_state_fake; out->count = 1; out->pending = (uint8_t)(dlc_sets_fake > 0);
     out->entries[0].appid = 401; out->entries[0].enabled = (uint8_t)!dlc_sets_fake; out->entries[0].size = 4096; snprintf(out->entries[0].name, sizeof(out->entries[0].name), "Pakiet");
 }
 static int fake_dlc_set(void *c, uint32_t appid, uint32_t dlc, int on) { (void)c; (void)appid; if (dlc_rc_fake) { errno = dlc_errno_fake; return -1; } ++dlc_sets_fake; dlc_seen_fake = dlc; dlc_on_fake = on; return 0; }
@@ -3679,6 +3696,517 @@ static int dlc_l2(void)
     dlc_rc_fake = 0;
     ui_bridge_destroy(b);
     printf("{\"dlc_l2\":true}\n");
+    return 0;
+}
+/* PEERS O7: the frame loop (video_ps5.c, one iteration per UI_RENDER_POLL_US = 4 ms when idle) calls ui_bridge_sync only when
+ * ui_bridge_sync_due says so. Idle: about one sync per UI_BRIDGE_IDLE_SYNC_MS and no new revision. Every producer still reaches
+ * the model: bridge API changes (intent, notice, view change) and a new NetworkStatus.revision / UiViewRequest / language at the
+ * next iteration; producers without a revision (downloads progress, runtime progress bar, Cloud sync, account state) within
+ * UI_BRIDGE_IDLE_SYNC_MS + one iteration. */
+static unsigned gate_syncs;
+static const UiModel *gate_step(UiBridge *b, const UiViewRequest *r)
+{
+    clock_ms += 4;
+    if (ui_bridge_sync_due(b, &net, r, clock_ms, UI_SYNC_IDLE)) { ui_bridge_sync(b, &net, r, clock_ms); ++gate_syncs; }
+    return ui_bridge_model(b);
+}
+/* Iterations of the loop until the model revision moves (at most 40 = 160 ms), 0 never. */
+static unsigned gate_until_revision(UiBridge *b, const UiViewRequest *r)
+{
+    uint32_t revision = ui_bridge_model(b)->revision;
+    for (unsigned i = 1; i <= 40; ++i) if (gate_step(b, r)->revision != revision) return i;
+    return 0;
+}
+#define GATE_STEPS_MAX (UI_BRIDGE_IDLE_SYNC_MS / 4u + 1u)
+static int sync_gate(void)
+{
+    targets(); installed_count = 0; catalog_count = 20000; queue_count = 0; memset(queue, 0, sizeof(queue));
+    memset(&cloud_state, 0, sizeof(cloud_state)); cloud_ready = 1;
+    UiBridgeOps o = ops();
+    o.system_status = fake_sys_status; o.system_command = fake_sys_command; o.system_install = fake_sys_install;
+    memset(&sys_fake, 0, sizeof(sys_fake)); sys_fake.feature = UI_FEATURE_READY; sys_count = 0; sys_rc = 0;
+    signed_in();
+    UiBridge *b = ui_bridge_create(&o);
+    CHECK(b, 7100);
+    UiViewRequest r = {600, UI_WINDOW_MAX, 0, 0, 0, 0};
+    CHECK(ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_IDLE) == 1 && ui_bridge_sync_due(NULL, &net, &r, clock_ms, UI_SYNC_IDLE) == 1 &&
+          ui_bridge_sync_due(b, NULL, &r, clock_ms, UI_SYNC_IDLE) == 1, 7101);   /* first sync; bad arguments never skip one */
+    const UiModel *m = settle(b, 600, UI_WINDOW_MAX, 0);
+    for (int i = 0; i < 2000 && sys_count == 0; ++i) m = frame_sync(b, 600, UI_WINDOW_MAX, 0, 0);   /* start-up check done */
+    sys_fake.busy = 0; sys_fake.up_state = UI_UPD_CURRENT; sys_fake.rt_state = UI_RTF_OK; m = settle(b, 600, UI_WINDOW_MAX, 0);
+    /* Idle second: 250 iterations, at most one sync per UI_BRIDGE_IDLE_SYNC_MS, the revision stays. */
+    uint32_t revision = m->revision; gate_syncs = 0;
+    for (int i = 0; i < 250; ++i) m = gate_step(b, &r);
+    CHECK(m->revision == revision && gate_syncs >= 1000u / (UI_BRIDGE_IDLE_SYNC_MS + 4u) && gate_syncs <= 1000u / UI_BRIDGE_IDLE_SYNC_MS + 1u, 7102);
+    unsigned idle_syncs = gate_syncs;
+    /* A sync just ran: the same inputs are not due before UI_BRIDGE_IDLE_SYNC_MS; a clock going back is due. */
+    ui_bridge_sync(b, &net, &r, clock_ms);
+    CHECK(!ui_bridge_sync_due(b, &net, &r, clock_ms + UI_BRIDGE_IDLE_SYNC_MS - 1u, UI_SYNC_IDLE) && ui_bridge_sync_due(b, &net, &r, clock_ms + UI_BRIDGE_IDLE_SYNC_MS, UI_SYNC_IDLE) &&
+          ui_bridge_sync_due(b, &net, &r, clock_ms - 1u, UI_SYNC_IDLE) && ui_bridge_sync_due(b, &net, NULL, clock_ms, UI_SYNC_IDLE), 7103);
+    /* Immediate (next iteration): another window, a NetworkStatus revision, an intent, a notice, a view change, the language. */
+    UiViewRequest moved = r; moved.window_first += 8u;
+    CHECK(ui_bridge_sync_due(b, &net, &moved, clock_ms, UI_SYNC_IDLE), 7104);
+    ++net.revision; CHECK(ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_IDLE), 7105); ui_bridge_sync(b, &net, &r, clock_ms);
+    UiIntent fav = {UI_INTENT_FAVORITE, 10601u, 0};
+    CHECK(!ui_bridge_intent(b, &fav, clock_ms) && ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_IDLE), 7106);
+    CHECK(gate_until_revision(b, &r) == 1, 7107);
+    ui_bridge_notice(b, UI_NOTICE_BUSY, clock_ms);
+    CHECK(ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_IDLE) && gate_until_revision(b, &r) == 1 && ui_bridge_model(b)->notice == UI_NOTICE_BUSY, 7108);
+    ui_bridge_view_changed(b); CHECK(ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_IDLE), 7109); ui_bridge_sync(b, &net, &r, clock_ms);
+    CHECK(!i18n_set_language("en") && ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_IDLE), 7110);
+    CHECK(!i18n_set_language("pl"), 7111); ui_bridge_sync(b, &net, &r, clock_ms);
+    /* Account state with a new revision: next iteration. */
+    net.auth_state = 1; ++net.revision; unsigned steps = gate_until_revision(b, &r);
+    CHECK(steps == 1 && ui_bridge_model(b)->library != UI_LIBRARY_READY, 7112);
+    signed_in(); net.revision = 77; CHECK(gate_until_revision(b, &r) == 1, 7113); m = settle(b, 600, UI_WINDOW_MAX, 0);
+    /* Producers without a revision: within UI_BRIDGE_IDLE_SYNC_MS + one iteration. */
+    for (int i = 0; i < 8; ++i) (void)gate_step(b, &r);
+    queue_count = 1; queue[0].appid = 10002; queue[0].state = UI_INSTALL_DOWNLOADING; queue[0].progress = 10;   /* download progress */
+    steps = gate_until_revision(b, &r); CHECK(steps >= 1 && steps <= GATE_STEPS_MAX && ui_bridge_model(b)->downloads[0].progress == 10, 7114);
+    queue[0].progress = 11; steps = gate_until_revision(b, &r); CHECK(steps >= 1 && steps <= GATE_STEPS_MAX && ui_bridge_model(b)->downloads[0].progress == 11, 7115);
+    sys_fake.busy = 1; sys_fake.rt_state = UI_RTF_RUNNING; sys_fake.rt_done = 1; sys_fake.rt_total = 100;   /* runtime progress bar */
+    steps = gate_until_revision(b, &r); CHECK(steps >= 1 && steps <= GATE_STEPS_MAX && ui_bridge_model(b)->system.rt_done == 1, 7116);
+    sys_fake.rt_done = 2; steps = gate_until_revision(b, &r); CHECK(steps >= 1 && steps <= GATE_STEPS_MAX && ui_bridge_model(b)->system.rt_done == 2, 7117);
+    cloud_state.state = UI_CLOUD_RUNNING; cloud_state.appid = 10002; cloud_state.done = 1; cloud_state.total = 4;   /* Cloud sync */
+    steps = gate_until_revision(b, &r); CHECK(steps >= 1 && steps <= GATE_STEPS_MAX && ui_bridge_model(b)->cloud.done == 1, 7118);
+    cloud_state.done = 2; steps = gate_until_revision(b, &r); CHECK(steps >= 1 && steps <= GATE_STEPS_MAX && ui_bridge_model(b)->cloud.done == 2, 7119);
+    net.auth_state = 1;   /* account state without a revision (never happens in network_client, still shown) */
+    steps = gate_until_revision(b, &r); CHECK(steps >= 1 && steps <= GATE_STEPS_MAX, 7120);
+    signed_in(); (void)gate_until_revision(b, &r);
+    queue_count = 0; memset(&cloud_state, 0, sizeof(cloud_state)); sys_fake.busy = 0; sys_fake.rt_state = UI_RTF_OK;
+    m = settle(b, 600, UI_WINDOW_MAX, 0);
+    /* A toast's deadline wakes the loop even just 1 ms after a sync. */
+    ui_bridge_notice(b, UI_NOTICE_BUSY, clock_ms);
+    clock_ms += UI_NOTICE_MS - 1; ui_bridge_sync(b, &net, &r, clock_ms);
+    CHECK(m->notice == UI_NOTICE_BUSY && !ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_IDLE), 7121);
+    CHECK(ui_bridge_sync_due(b, &net, &r, ++clock_ms, UI_SYNC_IDLE), 7122);
+    ui_bridge_sync(b, &net, &r, clock_ms);
+    CHECK(!m->notice, 7123);
+    /* A later render refreshes actual changes and the new request in an input iteration. */
+    CHECK(!ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_DRAW), 7124);
+    CHECK(ui_bridge_sync_due(b, &net, &moved, clock_ms, UI_SYNC_DRAW), 7125);
+    ui_bridge_notice(b, UI_NOTICE_BUSY, clock_ms);
+    CHECK(ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_DRAW), 7126);
+    ui_bridge_sync(b, &net, &moved, clock_ms);
+    CHECK(!ui_bridge_sync_due(b, &net, &moved, clock_ms, UI_SYNC_DRAW) && m->window_first == moved.window_first, 7127);
+    ui_bridge_destroy(b);
+    printf("{\"sync_gate\":true,\"idle_syncs_per_s\":%u,\"iterations_per_s\":250}\n", idle_syncs);
+    return 0;
+}
+/* PEERS O7 review (codex, 2026-12-15): (1) input acts on a fresh model - a skipped iteration with a pad press syncs first, and
+ * the Epic session is read again at Play admission; (2) a Cloud result is never replaced unread by the next manual sync; (3) a
+ * frame shows the producers' state of its iteration (render timing modelled: 4 ms iterations, 59.94 Hz draws). */
+static int sync_review(void)
+{
+    targets(); installed_count = 0; catalog_count = 100; launch_ready = 1; cloud_ready = 1; cloud_sync_rc = 0; preflight_error = start_error = 0;
+    memset(&cloud_state, 0, sizeof(cloud_state)); queue_count = 0;
+    UiBridgeOps o = ops();
+    o.epic_status = fake_epic_status; o.epic_command = fake_epic_command;
+    o.system_status = fake_sys_status; o.system_command = fake_sys_command; o.system_install = fake_sys_install;
+    memset(&sys_fake, 0, sizeof(sys_fake)); sys_fake.feature = UI_FEATURE_READY; sys_count = 0; sys_rc = 0;
+    memset(&epic_fake, 0, sizeof(epic_fake)); epic_fake.state = UI_EPIC_SIGNED_IN;
+    signed_in(); net.library_providers |= 1u << PROVIDER_EPIC;
+    UiBridge *b = ui_bridge_create(&o);
+    CHECK(b, 7200);
+    UiViewRequest r = {0, 12, 0, 0, 0, 0};
+    const UiModel *m = settle(b, 0, 12, 0);
+    for (int i = 0; i < 2000 && sys_count == 0; ++i) m = frame_sync(b, 0, 12, 0, 0);
+    sys_fake.busy = 0; sys_fake.up_state = UI_UPD_CURRENT; sys_fake.rt_state = UI_RTF_OK; m = settle(b, 0, 12, 0);
+    const uint32_t epic = GAME_ID(PROVIDER_EPIC, 7);
+    CHECK(m->accounts_known >> PROVIDER_EPIC & 1u, 7201);
+    /* (1) The Epic session ends right after a sync; the next iteration is skipped (model still says signed in). */
+    ui_bridge_sync(b, &net, &r, clock_ms); epic_fake.state = UI_EPIC_EXPIRED;
+    clock_ms += 4; CHECK(!ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_IDLE) && (m->accounts_known >> PROVIDER_EPIC & 1u), 7202);
+    /* a pad press in that iteration: the loop syncs before acting (UI_SYNC_ACT), Play then asks to sign in */
+    CHECK(ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_ACT), 7203);
+    ui_bridge_sync(b, &net, &r, clock_ms);
+    CHECK(!(m->accounts_known >> PROVIDER_EPIC & 1u) && !ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_ACT), 7204);   /* once per iteration */
+    UiIntent play = {UI_INTENT_PLAY, epic, 0};
+    CHECK(ui_bridge_intent(b, &play, clock_ms) == 1 && m->notice == UI_NOTICE_SIGN_IN_EPIC && m->launch.state == UI_LAUNCH_IDLE, 7205);
+    /* Admission recheck without any sync between (the bridge reads the Epic session itself). */
+    epic_fake.state = UI_EPIC_SIGNED_IN; m = settle(b, 0, 12, 0); CHECK(m->accounts_known >> PROVIDER_EPIC & 1u, 7206);
+    epic_fake.state = UI_EPIC_SIGNED_OUT;
+    CHECK(ui_bridge_intent(b, &play, clock_ms) == 1 && m->notice == UI_NOTICE_SIGN_IN_EPIC && m->launch.state == UI_LAUNCH_IDLE &&
+          !(m->accounts_known >> PROVIDER_EPIC & 1u), 7207);
+    epic_fake.state = UI_EPIC_SIGNED_IN; m = settle(b, 0, 12, 0);
+    /* (2) Cloud: a manual sync running is background work and syncs each poll. */
+    UiIntent cloud = {UI_INTENT_CLOUD, 10003u, 0};
+    CHECK(!ui_bridge_intent(b, &cloud, clock_ms), 7208);
+    clock_ms += 4; CHECK(ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_IDLE), 7209); ui_bridge_sync(b, &net, &r, clock_ms);
+    CHECK(m->cloud.state == UI_CLOUD_RUNNING, 7210);
+    for (int i = 0; i < 5; ++i) { clock_ms += 4; CHECK(ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_IDLE), 7211); ui_bridge_sync(b, &net, &r, clock_ms); }
+    cloud_state.state = UI_CLOUD_FAILED; clock_ms += 4;
+    CHECK(ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_IDLE), 7212); ui_bridge_sync(b, &net, &r, clock_ms);
+    CHECK(m->notice == UI_NOTICE_CLOUD_FAILED, 7213);
+    ui_bridge_frame_presented(b);
+    memset(&cloud_state, 0, sizeof(cloud_state)); m = settle(b, 0, 12, 0);
+    /* (3) Render timing with draws scheduled from `dirty` (VULKAN: a changed model is drawn at the next display slot, last draw
+     * + 16 683 us; 4 ms iterations). Old loop = a sync every iteration; O7 = ui_bridge_sync_due + UI_SYNC_DRAW before a draw.
+     * With a job running (runtime download: progress at 17 ms after a sync, then every 37 ms) the frames are the same (time and
+     * value); without a job (a producer with no visible progress) a change is drawn at most UI_BRIDGE_IDLE_SYNC_MS later. */
+    enum { TIMING_FRAMES = 128 };
+    static uint64_t when[2][TIMING_FRAMES]; static uint64_t shown[2][TIMING_FRAMES]; unsigned count[2][2] = {{0, 0}, {0, 0}};
+    unsigned same_job = 0, late_max_us = 0, syncs[2][2] = {{0, 0}, {0, 0}};
+    for (int job = 1; job >= 0; --job)
+        for (int mode = 0; mode < 2; ++mode) {
+            sys_fake.busy = (uint8_t)job; sys_fake.rt_state = job ? UI_RTF_RUNNING : UI_RTF_OK; sys_fake.rt_total = 1000000; sys_fake.rt_done = 0;
+            clock_ms = (clock_ms / 1000u + 10u) * 1000u; ui_bridge_sync(b, &net, &r, clock_ms);
+            uint64_t t0 = clock_ms * 1000u, t = t0, last_draw = t0, next_change = t0 + 17000u, end = t0 + 1500000u;
+            uint32_t seen = ui_bridge_model(b)->revision; int dirty = 0; unsigned n = 0;
+            while (t < end) {
+                t += 4000u; clock_ms = t / 1000u;
+                while (next_change <= t) { ++sys_fake.rt_done; next_change += 37000u; }
+                if (!mode || ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_IDLE)) { ui_bridge_sync(b, &net, &r, clock_ms); ++syncs[job][mode]; }
+                if (ui_bridge_model(b)->revision != seen) { seen = ui_bridge_model(b)->revision; dirty = 1; }
+                if (dirty && t >= last_draw + 16683u) {
+                    if (mode && ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_DRAW)) { ui_bridge_sync(b, &net, &r, clock_ms); ++syncs[job][mode]; seen = ui_bridge_model(b)->revision; }
+                    if (n < TIMING_FRAMES) { when[mode][n] = t - t0; shown[mode][n] = ui_bridge_model(b)->system.rt_done; }
+                    ++n; dirty = 0; last_draw = t;
+                }
+            }
+            count[job][mode] = n;
+        }
+    /* job = 0 ran last: compare it; job = 1 compared from its own pass below */
+    for (unsigned i = 0; i < count[0][0] && i < count[0][1] && i < TIMING_FRAMES; ++i) {
+        CHECK(shown[0][i] == shown[1][i] || shown[1][i] + 1u == shown[0][i], 7220);
+        if (when[1][i] > when[0][i] && when[1][i] - when[0][i] > late_max_us) late_max_us = (unsigned)(when[1][i] - when[0][i]);
+    }
+    /* the last change of the window may be drawn after its end by the gated loop: one frame fewer at most */
+    CHECK((count[0][0] == count[0][1] || count[0][0] == count[0][1] + 1u) && late_max_us <= UI_BRIDGE_IDLE_SYNC_MS * 1000u + 4000u, 7221);
+    /* the job pass again (its arrays were overwritten), now compared frame by frame */
+    for (int mode = 0; mode < 2; ++mode) {
+        sys_fake.busy = 1; sys_fake.rt_state = UI_RTF_RUNNING; sys_fake.rt_done = 0;
+        clock_ms = (clock_ms / 1000u + 10u) * 1000u; ui_bridge_sync(b, &net, &r, clock_ms);
+        uint64_t t0 = clock_ms * 1000u, t = t0, last_draw = t0, next_change = t0 + 17000u, end = t0 + 1500000u;
+        uint32_t seen = ui_bridge_model(b)->revision; int dirty = 0; unsigned n = 0;
+        while (t < end) {
+            t += 4000u; clock_ms = t / 1000u;
+            while (next_change <= t) { ++sys_fake.rt_done; next_change += 37000u; }
+            if (!mode || ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_IDLE)) ui_bridge_sync(b, &net, &r, clock_ms);
+            if (ui_bridge_model(b)->revision != seen) { seen = ui_bridge_model(b)->revision; dirty = 1; }
+            if (dirty && t >= last_draw + 16683u) {
+                if (mode && ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_DRAW)) { ui_bridge_sync(b, &net, &r, clock_ms); seen = ui_bridge_model(b)->revision; }
+                if (n < TIMING_FRAMES) { when[mode][n] = t - t0; shown[mode][n] = ui_bridge_model(b)->system.rt_done; }
+                ++n; dirty = 0; last_draw = t;
+            }
+        }
+        count[1][mode] = n;
+    }
+    CHECK(count[1][0] == count[1][1] && count[1][0] >= 30, 7222);
+    for (unsigned i = 0; i < count[1][0] && i < TIMING_FRAMES; ++i) same_job += when[0][i] == when[1][i] && shown[0][i] == shown[1][i];
+    CHECK(same_job == (count[1][0] < TIMING_FRAMES ? count[1][0] : TIMING_FRAMES) && when[0][0] == 20000u, 7223);   /* first draw at 20 ms */
+    /* During a job every iteration syncs once (as before O7), also two iterations in the same millisecond; never a second sync
+     * in one iteration (input and a frame after the top sync). */
+    clock_ms += 4;
+    CHECK(ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_IDLE), 7224); ui_bridge_sync(b, &net, &r, clock_ms);
+    CHECK(!ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_ACT) && !ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_DRAW), 7225);
+    CHECK(ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_IDLE), 7226); ui_bridge_sync(b, &net, &r, clock_ms);   /* same ms, next iteration */
+    CHECK(!ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_ACT), 7227);
+    sys_fake.busy = 0; sys_fake.rt_state = UI_RTF_OK; ui_bridge_sync(b, &net, &r, clock_ms);
+    ui_bridge_destroy(b);
+    printf("{\"sync_review\":true,\"job_frames\":%u,\"job_frames_same_as_old_loop\":%u,\"idle_frames\":%u,\"idle_late_max_us\":%u,"
+           "\"job_syncs_old\":%u,\"job_syncs_o7\":%u,\"idle_syncs_old\":%u,\"idle_syncs_o7\":%u}\n", count[1][0], same_job, count[0][1], late_max_us,
+           syncs[1][0], syncs[1][1], syncs[0][0], syncs[0][1]);
+    return 0;
+}
+/* Publish each status through the same ops as the frame loop, then test on both sides
+ * of the completion. Polls are 1 ms apart so the idle fallback cannot mask a missing gate. */
+static UiGog gate_gog;
+static UiLocal gate_local;
+static GameUpdates gate_updates;
+static CdnView gate_cdn;
+static int gate_offline;
+static void gate_gog_status(void *c, UiGog *out) { (void)c; *out = gate_gog; }
+static void gate_local_status(void *c, UiLocal *out) { (void)c; *out = gate_local; }
+static int gate_local_rescan(void *c) { (void)c; return 0; }
+static unsigned gate_offline_rows(void *c, OfflineRow *rows, unsigned cap, int *scanning)
+{ (void)c; (void)rows; (void)cap; *scanning = gate_offline; return 0; }
+static void gate_updates_status(void *c, GameUpdates *out) { (void)c; *out = gate_updates; }
+static void gate_cdn_status(void *c, unsigned provider, CdnView *out) { (void)c; (void)provider; *out = gate_cdn; }
+
+static int sync_services(void)
+{
+    signed_in(); targets(); detail_size = 4096;
+    UiBridgeOps o = {.catalog_window = fake_window, .catalog_lookup = fake_lookup, .cover_request = fake_cover_request, .cover_view = fake_cover_view,
+        .downloads = fake_downloads, .features = fake_features, .install_table = fake_table, .detail = fake_detail,
+        .local_status = gate_local_status, .local_rescan = gate_local_rescan, .offline_rows = gate_offline_rows,
+        .epic_status = fake_epic_status, .epic_command = fake_epic_command, .gog_status = gate_gog_status, .gog_command = fake_epic_command,
+        .meta_status = fake_meta_status, .meta_search = fake_meta_search, .meta_rename = fake_meta_rename,
+        .data_scan = fake_data_scan, .data_clean = fake_data_clean, .data_status = fake_data_status,
+        .cover_fetch_all = fake_fetch_all, .cover_fetch_cancel = fake_fetch_cancel, .cover_fetch_status = fake_fetch_status,
+        .cache_clear = fake_cache_clear, .cache_clear_state = fake_cache_state,
+        .cover_pick = fake_pick, .cover_pick_status = fake_pick_status, .cover_apply = fake_pick_apply, .cover_apply_state = fake_apply_state,
+        .cdn = gate_cdn_status, .updates = gate_updates_status,
+        .dlc_query = fake_dlc_query, .dlc_status = fake_dlc_status, .dlc_set = fake_dlc_set, .steam_path_set = fake_steam_path};
+    UiBridge *b = ui_bridge_create(&o);
+    CHECK(b, 7300);
+    UiViewRequest r = {0, 12, 10002, 0, 1, 1};
+    (void)settle(b, 0, 12, 10002);
+    CHECK(ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_IDLE), 7301);   /* table not ready and the request changed */
+    ui_bridge_sync(b, &net, &r, clock_ms);
+    CHECK(ui_bridge_sync_due(b, &net, &r, clock_ms + 1, UI_SYNC_IDLE), 7302);
+    table_ready = 1;
+    ui_bridge_sync(b, &net, &r, ++clock_ms);
+    CHECK(!ui_bridge_sync_due(b, &net, &r, clock_ms + 1, UI_SYNC_IDLE), 7303);
+#define SOURCE(field, active, finished, code) do { \
+    (field) = (active); ui_bridge_sync(b, &net, &r, ++clock_ms); \
+    CHECK(ui_bridge_sync_due(b, &net, &r, clock_ms + 1, UI_SYNC_IDLE), code); \
+    (field) = (finished); ui_bridge_sync(b, &net, &r, ++clock_ms); \
+    CHECK(!ui_bridge_sync_due(b, &net, &r, clock_ms + 1, UI_SYNC_IDLE), (code) + 1); \
+} while (0)
+    queue_count = 1; queue[0].appid = 10002; queue[0].state = UI_INSTALL_QUEUED;
+    SOURCE(queue[0].active, 1, 0, 7304);
+    SOURCE(queue[0].retry_seconds, 2, 0, 7306);
+    SOURCE(queue[0].state, UI_INSTALL_VERIFYING, UI_INSTALL_INSTALLED, 7308);
+    SOURCE(dlc_state_fake, UI_DLC_LOADING, UI_DLC_READY, 7310);
+    SOURCE(gate_offline, 1, 0, 7312);
+    SOURCE(gate_local.scanning, 1, 0, 7314);
+    SOURCE(meta_fake.state, UI_META_SEARCHING, UI_META_READY, 7316);
+    SOURCE(meta_fake.busy, 1, 0, 7318);
+    SOURCE(detail_size, 0, 4096, 7320);
+    SOURCE(detail_desc, UI_DESC_LOADING, UI_DESC_READY, 7322);
+    SOURCE(detail_full, UI_DESC_LOADING, UI_DESC_READY, 7324);
+    SOURCE(data_fake.state, UI_DATA_CLEANING, UI_DATA_DONE, 7326);
+    SOURCE(bulk_fake.state, UI_BULK_RUNNING, UI_BULK_DONE, 7328);
+    net.auth_present = 1; net.auth_state = 1;
+    ui_bridge_sync(b, &net, &r, ++clock_ms);
+    CHECK(ui_bridge_sync_due(b, &net, &r, clock_ms + 1, UI_SYNC_IDLE), 7330);
+    net.auth_state = 3;   /* returning account schedules the favourites load */
+    (void)settle(b, 0, 12, 10002);
+    ui_bridge_sync(b, &net, &r, clock_ms);
+    CHECK(!ui_bridge_sync_due(b, &net, &r, clock_ms + 1, UI_SYNC_IDLE), 7331);
+    SOURCE(net.refresh_state, REFRESH_LOADING, 0, 7332);
+    SOURCE(epic_fake.state, UI_EPIC_WAITING, UI_EPIC_SIGNED_IN, 7334);
+    SOURCE(gate_gog.state, UI_EPIC_CONNECTING, UI_EPIC_SIGNED_IN, 7336);
+    UiIntent picker = {UI_INTENT_COVER_OPEN, 10002, 0};
+    CHECK(!ui_bridge_intent(b, &picker, clock_ms), 7338);
+    SOURCE(pick_listing, 1, 0, 7340);
+    SOURCE(pick_preview, 1, 0, 7342);
+    UiIntent apply = {UI_INTENT_COVER_SET, 10002, UI_COVER_RESTORE};
+    CHECK(!ui_bridge_intent(b, &apply, clock_ms), 7344);
+    apply_fake_appid = 10002;
+    SOURCE(apply_fake_state, NET_APPLY_RUNNING, NET_APPLY_DONE, 7345);
+    UiIntent clear = {UI_INTENT_CACHE_CLEAR, 0, 0};
+    CHECK(!ui_bridge_intent(b, &clear, clock_ms), 7347);
+    SOURCE(clear_fake, UI_CLEAR_RUNNING, UI_CLEAR_DONE, 7348);
+    SOURCE(gate_updates.checking, 1, 0, 7350);
+    SOURCE(gate_cdn.testing, 1, 0, 7352);
+#undef SOURCE
+    gate_updates.waiting = gate_cdn.waiting = 1;
+    ui_bridge_sync(b, &net, &r, ++clock_ms);
+    CHECK(ui_bridge_sync_due(b, &net, &r, clock_ms + 1, UI_SYNC_IDLE), 7354);
+    r.update_focus = r.cdn_provider = 0;
+    ui_bridge_sync(b, &net, &r, ++clock_ms);
+    CHECK(!ui_bridge_sync_due(b, &net, &r, clock_ms + 1, UI_SYNC_IDLE), 7355);
+    r.update_focus = r.cdn_provider = 1;
+    CHECK(ui_bridge_sync_due(b, &net, &r, clock_ms + 1, UI_SYNC_IDLE), 7356);
+    ui_bridge_destroy(b);
+    printf("{\"sync_services\":true}\n");
+    return 0;
+}
+
+static atomic_int gate_storage_release;
+static int gate_storage_refresh(void *c, StorageTargetList *out)
+{
+    (void)c;
+    while (!atomic_load(&gate_storage_release)) usleep(1000);
+    *out = fake_targets;
+    return 0;
+}
+static int sync_worker(void)
+{
+    targets(); signed_in();
+    UiBridgeOps o = {.catalog_window = fake_window, .cover_request = fake_cover_request, .cover_view = fake_cover_view,
+        .storage_refresh = gate_storage_refresh};
+    UiBridge *b = ui_bridge_create(&o);
+    CHECK(b, 7360);
+    UiViewRequest r = {.storage_wanted = 1};
+    uint64_t storage_at = clock_ms;
+    ui_bridge_sync(b, &net, &r, clock_ms);
+    int busy = ui_bridge_sync_due(b, &net, &r, ++clock_ms, UI_SYNC_IDLE);
+    atomic_store(&gate_storage_release, 1);
+    CHECK(busy, 7361);
+    const UiModel *m = ui_bridge_model(b);
+    for (unsigned i = 0; i < 250 && !m->storage_ready; ++i) {
+        usleep(1000);
+        if (ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_IDLE)) ui_bridge_sync(b, &net, &r, clock_ms);
+    }
+    CHECK(m->storage_ready && m->target_count, 7362);
+    clock_ms = storage_at + UI_STORAGE_REFRESH_MS - 1;
+    ui_bridge_sync(b, &net, &r, clock_ms);
+    CHECK(!ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_IDLE), 7363);
+    CHECK(ui_bridge_sync_due(b, &net, &r, clock_ms + 1, UI_SYNC_IDLE), 7364);
+    ui_bridge_destroy(b);
+    printf("{\"sync_worker\":true}\n");
+    return 0;
+}
+
+/* Race fix: a worker batch that leaves through a job section's `continue` (here the start-up upkeep alone) must still end the
+ * batch for the gate (worker_gen++, worker_running 0). Before the fix worker_running stayed 1 and the idle poll stayed busy. */
+static int sync_worker_continue(void)
+{
+    targets(); signed_in();
+    UiBridgeOps o = {.catalog_window = fake_window, .cover_request = fake_cover_request, .cover_view = fake_cover_view,
+        .launch_cleanup = fake_cleanup};
+    atomic_store(&cleanup_calls, 0); atomic_store(&cleanup_not_ready, 0);
+    UiBridge *b = ui_bridge_create(&o);
+    CHECK(b, 7385);
+    UiViewRequest r = {0};
+    ui_bridge_sync(b, &net, &r, clock_ms);   /* queues JOB_CLEANUP only */
+    for (unsigned i = 0; i < 2000 && atomic_load(&cleanup_calls) == 0; ++i) usleep(1000);
+    CHECK(atomic_load(&cleanup_calls) == 1, 7386);
+    int idle = 0;
+    for (unsigned i = 0; i < 2000 && !idle; ++i) {
+        usleep(1000);
+        if (ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_IDLE)) ui_bridge_sync(b, &net, &r, clock_ms); else idle = 1;
+    }
+    CHECK(idle && !ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_IDLE), 7387);
+    ui_bridge_destroy(b);
+    printf("{\"sync_worker_continue\":true}\n");
+    return 0;
+}
+
+static int sync_cloud(void)
+{
+    targets(); signed_in(); installed_count = 0; cloud_ready = launch_ready = 1;
+    UiBridgeOps o = ops();
+    UiBridge *b = ui_bridge_create(&o);
+    CHECK(b, 7370);
+    const UiModel *m = settle(b, 0, 12, 10003);
+    UiViewRequest r = {0, 12, 10003, 0, 0, 0};
+    UiIntent manual = {UI_INTENT_CLOUD, 10003, 0};
+    CHECK(!ui_bridge_intent(b, &manual, clock_ms), 7371);
+    ui_bridge_sync(b, &net, &r, ++clock_ms);
+    int starts = cloud_sync_calls;
+    cloud_fail_on_read = 1;    /* completion just after the retry reads RUNNING */
+    CHECK(ui_bridge_intent(b, &manual, clock_ms) == 1 && cloud_sync_calls == starts, 7372);
+    ui_bridge_sync(b, &net, &r, ++clock_ms);
+    CHECK(m->notice == UI_NOTICE_CLOUD_FAILED, 7373);
+    uint64_t first = m->notice_at;
+    /* A retry from the input sync can start immediately. Its STARTED/BUSY message cannot replace the failure.
+     * The retry fails before any poll sees its RUNNING state. */
+    CHECK(!ui_bridge_intent(b, &manual, clock_ms) && cloud_sync_calls == starts + 1 && m->notice == UI_NOTICE_CLOUD_FAILED, 7374);
+    cloud_state.state = UI_CLOUD_FAILED; ++cloud_state.revision;
+    CHECK(ui_bridge_sync_due(b, &net, &r, ++clock_ms, UI_SYNC_DRAW), 7375);
+    ui_bridge_sync(b, &net, &r, clock_ms);
+    CHECK(m->notice == UI_NOTICE_CLOUD_FAILED && m->notice_at == first, 7376);
+    ui_bridge_frame_presented(b);
+    CHECK(ui_bridge_sync_due(b, &net, &r, ++clock_ms, UI_SYNC_IDLE), 7377);
+    ui_bridge_sync(b, &net, &r, clock_ms);
+    CHECK(m->notice == UI_NOTICE_CLOUD_FAILED && m->notice_at == clock_ms && m->notice_at > first, 7378);
+    manual.appid = 10004;
+    CHECK(!ui_bridge_intent(b, &manual, clock_ms) && cloud_appid == manual.appid && m->notice_at == clock_ms, 7379);
+    ui_bridge_frame_presented(b);
+    /* Pre-launch Cloud waits when the manual sync completes after its guard read. */
+    UiIntent play = {UI_INTENT_PLAY, 10003, 0};
+    CHECK(!ui_bridge_intent(b, &play, clock_ms), 7380);
+    m = launch_wait(b, UI_LAUNCH_CLOUD);
+    CHECK(m->launch.state == UI_LAUNCH_CLOUD, 7381);
+    starts = cloud_sync_calls;
+    cloud_fail_on_read = 2;    /* main poll, then the pre-launch start's guard */
+    ui_bridge_sync(b, &net, &r, ++clock_ms);
+    CHECK(cloud_sync_calls == starts && m->cloud.state == UI_CLOUD_RUNNING, 7382);
+    ui_bridge_sync(b, &net, &r, ++clock_ms);
+    CHECK(cloud_sync_calls == starts + 1 && cloud_phase == UI_CLOUD_PHASE_BEFORE && cloud_appid == play.appid &&
+          m->notice == UI_NOTICE_CLOUD_FAILED && m->notice_at == clock_ms && !m->cloud.done, 7383);
+    ui_bridge_frame_presented(b);
+    ui_bridge_destroy(b);
+    printf("{\"sync_cloud\":true}\n");
+    return 0;
+}
+
+/* Review fix: a renderer that never reports a shown frame (draw list overflowing on every frame) must not wedge the
+ * Cloud gate. After UI_NOTICE_MS the toast expires, the queued notice shows, the next manual result is read and
+ * Cloud starts again. */
+static int sync_cloud_unpresented(void)
+{
+    targets(); signed_in(); installed_count = 0; memset(&cloud_state, 0, sizeof(cloud_state));
+    cloud_ready = launch_ready = 1; cloud_sync_rc = 0; cloud_fail_on_read = 0;
+    UiBridgeOps o = ops();
+    UiBridge *b = ui_bridge_create(&o);
+    CHECK(b, 7390);
+    const UiModel *m = settle(b, 0, 12, 10003);
+    UiViewRequest r = {0, 12, 10003, 0, 0, 0};
+    UiIntent manual = {UI_INTENT_CLOUD, 10003, 0};
+    CHECK(!ui_bridge_intent(b, &manual, clock_ms), 7391);
+    ui_bridge_sync(b, &net, &r, ++clock_ms);
+    cloud_state.state = UI_CLOUD_FAILED; ++cloud_state.revision;
+    ui_bridge_sync(b, &net, &r, ++clock_ms);
+    CHECK(m->notice == UI_NOTICE_CLOUD_FAILED, 7392);
+    uint64_t first = m->notice_at;
+    /* A second manual job starts and finishes; its result waits in the service slot behind the gate. */
+    int starts = cloud_sync_calls;
+    CHECK(!ui_bridge_intent(b, &manual, clock_ms) && cloud_sync_calls == starts + 1, 7393);
+    cloud_state.state = UI_CLOUD_DONE; ++cloud_state.revision;
+    ui_bridge_sync(b, &net, &r, ++clock_ms);
+    CHECK(m->notice == UI_NOTICE_CLOUD_FAILED && m->notice_at == first, 7394);
+    /* While the gate holds, another Cloud start is refused (busy) and the slot is kept. */
+    starts = cloud_sync_calls;
+    CHECK(ui_bridge_intent(b, &manual, clock_ms) == 1 && cloud_sync_calls == starts, 7395);
+    /* No ui_bridge_frame_presented at all. Just before UI_NOTICE_MS the toast stays. */
+    clock_ms = first + UI_NOTICE_MS - 1;
+    ui_bridge_sync(b, &net, &r, clock_ms);
+    CHECK(m->notice == UI_NOTICE_CLOUD_FAILED && m->notice_at == first, 7396);
+    /* At UI_NOTICE_MS the idle gate wakes the poll and the bridge opens the Cloud gate itself. */
+    clock_ms = first + UI_NOTICE_MS;
+    CHECK(ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_IDLE), 7397);
+    ui_bridge_sync(b, &net, &r, clock_ms);
+    CHECK(m->notice_at == clock_ms || m->notice == UI_NOTICE_CLOUD_DONE, 7398);
+    /* The waiting manual result reaches the model within the next polls (busy cadence), with no presented frame. */
+    for (unsigned i = 0; i < 4 && m->notice != UI_NOTICE_CLOUD_DONE; ++i) ui_bridge_sync(b, &net, &r, ++clock_ms);
+    CHECK(m->notice == UI_NOTICE_CLOUD_DONE, 7399);
+    uint64_t second = m->notice_at;
+    /* That toast also expires on the bridge clock, and Cloud can start again (no permanent busy). */
+    clock_ms = second + UI_NOTICE_MS;
+    CHECK(ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_IDLE), 7400);
+    ui_bridge_sync(b, &net, &r, clock_ms);
+    CHECK(m->notice != UI_NOTICE_CLOUD_DONE, 7401);
+    cloud_state.state = UI_CLOUD_IDLE; ++cloud_state.revision;
+    ui_bridge_sync(b, &net, &r, ++clock_ms);
+    starts = cloud_sync_calls;
+    CHECK(!ui_bridge_intent(b, &manual, clock_ms) && cloud_sync_calls == starts + 1, 7402);
+    ui_bridge_destroy(b);
+    printf("{\"sync_cloud_unpresented\":true}\n");
+    return 0;
+}
+
+/* N7 / PEERS O7 (docs/GPU_RENDERER.md "Pętla UI przy bezczynności"): cost of one idle ui_bridge_sync (nothing changed) on a
+ * 20 000-entry catalog with a full window; the revision must stay put. Numbers for NOTES (-O2 build without sanitizers). */
+static uint64_t mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+static int idle_cost(void)
+{
+    catalog_count = 20000;
+    UiBridgeOps o = ops();
+    UiBridge *b = ui_bridge_create(&o);
+    CHECK(b, 7000);
+    signed_in();
+    const UiModel *m = settle(b, 600, UI_WINDOW_MAX, 0);
+    uint32_t revision = m->revision, calls = window_calls;
+    enum { RUNS = 4000 };
+    uint64_t t0 = mono_ns();
+    for (int i = 0; i < RUNS; ++i) m = frame_sync(b, 600, UI_WINDOW_MAX, 0, 0);
+    uint64_t sync_ns = (mono_ns() - t0) / RUNS;
+    CHECK(m->revision == revision && window_calls == calls, 7001);   /* idle: no new revision, no catalog fetch */
+    /* One idle second of the frame loop (250 iterations of 4 ms): before O7 every iteration synced, now ui_bridge_sync_due decides. */
+    UiViewRequest r = {600, UI_WINDOW_MAX, 0, 0, 0, 0};
+    gate_syncs = 0; t0 = mono_ns();
+    for (int i = 0; i < RUNS; ++i) m = gate_step(b, &r);
+    uint64_t gated_ns = (mono_ns() - t0) / RUNS;
+    unsigned gated_syncs = gate_syncs;
+    CHECK(m->revision == revision, 7003);
+    /* Ambient animation (spinner / indeterminate bar): a frame every 32 ms = every 8th iteration syncs first. */
+    gate_syncs = 0;
+    for (int i = 0; i < RUNS; ++i) { m = gate_step(b, &r); if (i % 8 == 7 && ui_bridge_sync_due(b, &net, &r, clock_ms, UI_SYNC_DRAW)) { ui_bridge_sync(b, &net, &r, clock_ms); ++gate_syncs; } }
+    unsigned ambient_syncs = gate_syncs;
+    static UiModel copy; volatile int diff = 0;
+    t0 = mono_ns();
+    for (int i = 0; i < RUNS; ++i) { copy = *m; diff += memcmp(&copy, m, sizeof(copy)) != 0; }
+    uint64_t copy_ns = (mono_ns() - t0) / RUNS;
+    CHECK(!diff, 7002);
+    ui_bridge_destroy(b);
+    printf("{\"idle_cost\":true,\"model_bytes\":%zu,\"sync_ns\":%llu,\"copy_compare_ns\":%llu,\"gated_iteration_ns\":%llu,"
+           "\"syncs_per_idle_s_before\":250,\"syncs_per_idle_s_after\":%u,\"syncs_per_ambient_s_after\":%u}\n", sizeof(UiModel), (unsigned long long)sync_ns,
+           (unsigned long long)copy_ns, (unsigned long long)gated_ns, gated_syncs * 250u / RUNS, ambient_syncs * 250u / RUNS);
     return 0;
 }
 int main(int argc, char **argv)
@@ -3725,6 +4253,14 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "local_stage2")) rc = local_stage2();
     else if (!strcmp(argv[1], "data_clean")) rc = data_clean();
     else if (!strcmp(argv[1], "system")) rc = system_jobs();
+    else if (!strcmp(argv[1], "idle_cost")) rc = idle_cost();
+    else if (!strcmp(argv[1], "sync_gate")) rc = sync_gate();
+    else if (!strcmp(argv[1], "sync_review")) rc = sync_review();
+    else if (!strcmp(argv[1], "sync_services")) rc = sync_services();
+    else if (!strcmp(argv[1], "sync_worker")) rc = sync_worker();
+    else if (!strcmp(argv[1], "sync_worker_continue")) rc = sync_worker_continue();
+    else if (!strcmp(argv[1], "sync_cloud")) rc = sync_cloud();
+    else if (!strcmp(argv[1], "sync_cloud_unpresented")) rc = sync_cloud_unpresented();
     MemoryStats ms;
     memory_stats(&ms);
     fprintf(stderr, "{\"managed_end\":%llu,\"managed_peak\":%llu}\n", (unsigned long long)ms.current, (unsigned long long)ms.peak);

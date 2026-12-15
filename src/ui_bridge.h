@@ -70,6 +70,7 @@
 #define UI_FAVORITES_FILE_MAX (UI_FAVORITES_HEADER+UI_FAVORITES_MAX*(6u+(UI_NAME_BYTES-1u)))
 #define UI_STORAGE_REFRESH_MS 5000u   /* while the install dialog is open */
 #define UI_NOTICE_MS 3000u
+#define UI_BRIDGE_IDLE_SYNC_MS 16u   /* PEERS O7: idle fallback deadline, checked at each poll */
 #define UI_PROFILE_MAX (UI_INSTALLED_MAX + 1u) /* installed games + the game on screen */
 /* catalog_filter value for the "DLC i inne" tab: every type except games. */
 #define UI_FILTER_NOT_GAMES (-2)
@@ -186,6 +187,8 @@ typedef struct {
     void (*downloads)(void *context, UiModel *model);
     void (*updates)(void *context, GameUpdates *out);
     void (*cdn)(void *context, unsigned provider, CdnView *out);
+    /* UI-thread activity from the latest service snapshot, including work outside the current view. */
+    int (*background_busy)(void *context);
     /* Availability of install/launch/manage/cloud/tile actions (UI_FEATURE_*). */
     void (*features)(void *context, UiModel *model);
     /* Executes an intent that needs a service (install, play, pause...).
@@ -412,6 +415,13 @@ void ui_bridge_destroy(UiBridge *bridge);
 /* Once per frame: account/library state, worker results, current window,
  * details, downloads, notices. now_ms: monotonic clock. */
 void ui_bridge_sync(UiBridge *bridge, const NetworkStatus *network, const UiViewRequest *request, uint64_t now_ms);
+/* PEERS O7: UI_SYNC_IDLE begins each poll and checks for dirty inputs, activity and deadlines.
+ * UI_SYNC_ACT ensures a sync before input. UI_SYNC_DRAW ensures a sync before drawing, repeating
+ * it only if the request, network/i18n state or bridge inputs changed since the iteration's sync. */
+enum { UI_SYNC_IDLE = 0, UI_SYNC_ACT = 1, UI_SYNC_DRAW = 2 };
+int ui_bridge_sync_due(UiBridge *bridge, const NetworkStatus *network, const UiViewRequest *request, uint64_t now_ms, int act);
+/* A UI 2.0 frame containing the current notice reached the display. */
+void ui_bridge_frame_presented(UiBridge *bridge);
 const UiModel *ui_bridge_model(const UiBridge *bridge);
 /* Executes an intent: 0 done/accepted, 1 refused (notice set), -1 EINVAL. */
 int ui_bridge_intent(UiBridge *bridge, const UiIntent *intent, uint64_t now_ms);

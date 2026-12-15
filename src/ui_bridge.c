@@ -8,6 +8,7 @@
 #include "steamworks_layer.h"
 #include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -99,7 +100,7 @@ struct UiBridge {
     pthread_mutex_t lock;
     pthread_cond_t condition;
     int thread_started, stop;
-    unsigned jobs;
+    atomic_uint jobs;           /* written under lock, also sampled by the UI sync gate */
     unsigned char *save_buffer; size_t save_size; char save_file[40];
     char load_file[40]; unsigned char *load_buffer; size_t load_size; int load_rc, load_errno, load_done;
     int save_done, save_rc;
@@ -147,8 +148,8 @@ struct UiBridge {
     uint8_t edit_saved_mode, edit_saved_default, edit_saved_chosen, edit_saved_native, edit_saved_cloud;
     int edit_load_rc, edit_load_errno, edit_load_done, edit_save_rc, edit_save_done, edit_close_after_save;
     /* Cloud */
-    int cloud_prev_state;
     uint32_t cloud_manual;      /* appid of a sync started from the details screen (notice when it ends) */
+    int cloud_notice_pending, notice_next;   /* protect the manual result through presentation */
     /* launch flow */
     uint32_t launch_counter;    /* UiLaunch.session source */
     uint32_t job_session, job_appid; unsigned job_kind; int job_rc, job_error, job_done;
@@ -241,6 +242,10 @@ struct UiBridge {
     uint8_t system_up_seen; uint32_t system_cancelled_seen, system_restart_seen;
     uint32_t system_rt_end_seen;                /* 1.4.3 review: UiSysUpdate.rt_end_seq already consumed */
     uint64_t system_rt_ended_at;                /* 1.4.3: b->now when model.system_rt_ended was set (top bar) */
+    /* PEERS O7 (ui_bridge_sync_due): inputs of the last full sync; sync_forced = a model change outside the sync since then */
+    UiViewRequest sync_request; uint64_t sync_at; uint32_t sync_net_revision, sync_steam_retry; unsigned sync_i18n; int sync_known, sync_forced;
+    int sync_iteration_done;                    /* a sync ran since the last UI_SYNC_IDLE call (= in this loop iteration) */
+    atomic_uint worker_gen; atomic_int worker_running; unsigned sync_worker_gen;   /* bridge worker: batches finished / one runs */
 };
 
 /* ---------- small helpers ---------- */
@@ -313,7 +318,11 @@ static void copy_name(char *dst, const char *src)
     memcpy(dst, src ? src : "", n);
     memset(dst + n, 0, UI_NAME_BYTES - n);
 }
-static void notice(UiBridge *b, int code) { b->model.notice = code; b->model.notice_at = b->now; }
+static void notice(UiBridge *b, int code)
+{
+    if (b->cloud_notice_pending) { b->notice_next = code; return; }
+    b->notice_next = 0; b->model.notice = code; b->model.notice_at = b->now;
+}
 
 /* ---------- favourites codec ---------- */
 int ui_favorites_name(const char *steam_id, char out[40])
@@ -379,11 +388,14 @@ static void *worker(void *context)
     UiBridge *b = context;
     pthread_mutex_lock(&b->lock);
     for (;;) {
+        /* PEERS O7: a batch ends here too. Each job section leaves with `continue` once its bits are done, which skips the
+         * end of the loop body; without this the gate saw worker_running stuck at 1 (busy) until a later batch ran to the end. */
+        if (atomic_load(&b->worker_running)) { atomic_fetch_add(&b->worker_gen, 1u); atomic_store(&b->worker_running, 0); }
         while (!b->stop && !b->jobs) pthread_cond_wait(&b->condition, &b->lock);
         unsigned jobs = b->jobs;
         if (b->stop) jobs &= JOB_WRITES; /* pending saves still reach the disk */
         if (!jobs) break;
-        b->jobs &= ~jobs;
+        atomic_store(&b->worker_running, 1); b->jobs &= ~jobs;
         if (jobs & JOB_TILE) {
             /* The cover copy belongs to the job until tile_done (tile_busy keeps the UI off it). */
             uint32_t appid = b->tile_appid;
@@ -722,6 +734,7 @@ static void *worker(void *context)
         }
         memory_free(read);
         memory_free(scan);
+        atomic_fetch_add(&b->worker_gen, 1u); atomic_store(&b->worker_running, 0);   /* PEERS O7: results ready for the next sync */
     }
     pthread_mutex_unlock(&b->lock);
     return NULL;
@@ -754,7 +767,8 @@ UiBridge *ui_bridge_create(const UiBridgeOps *ops)
     b->language_applied = -1; b->perf_applied = -1; b->cloud_default_off = b->ops.favorites_read ? -1 : 0;   /* no preferences file: the defaults */
     /* Preferences load once (per device); the session result once per start. */
     b->prefs.state = b->ops.favorites_read ? UI_PREFS_LOADING : UI_PREFS_LOADED;
-    b->jobs = (b->ops.favorites_read ? JOB_PREFS_LOAD : 0u) | (b->ops.launch_recover ? JOB_RECOVER : 0u);
+    atomic_init(&b->jobs, (b->ops.favorites_read ? JOB_PREFS_LOAD : 0u) | (b->ops.launch_recover ? JOB_RECOVER : 0u));
+    atomic_init(&b->worker_running, 0); atomic_init(&b->worker_gen, 0u);
     b->recovered = !b->ops.launch_recover;
     if (b->ops.sgdb_key_state) { b->jobs |= JOB_SGDB_STATE; b->sgdb_busy = 1; }
     b->slot_limit = ui_bridge_cover_slots();
@@ -1868,7 +1882,7 @@ static void cleanup_poll(UiBridge *b)
 void ui_bridge_set_renderer(UiBridge *b, int backend, int gpu_build)
 {
     if (!b) return;
-    b->renderer_backend = backend; b->gpu_build = gpu_build ? 1 : 0;
+    b->renderer_backend = backend; b->gpu_build = gpu_build ? 1 : 0; b->sync_forced = 1;
 }
 
 /* ---------- control profile editor ---------- */
@@ -2233,7 +2247,7 @@ static int sgdb_key_text(UiBridge *b, const char *text)
 int ui_bridge_profile_text(UiBridge *b, uint32_t appid, unsigned field, const char *text, uint64_t now)
 {
     if (!b || !text) { errno = EINVAL; return -1; }
-    b->now = now;
+    b->now = now; b->sync_forced = 1;
     if (field == UI_PTEXT_SGDB_KEY) return sgdb_key_text(b, text);
     if (field == UI_PTEXT_UPDATE_INSTALL) {   /* 2026-12-13: the confirmed install, "<version> <sha256>" of the question */
         char version[16], sha[65]; const char *space = strchr(text, ' ');
@@ -2309,16 +2323,35 @@ int ui_bridge_profile_text(UiBridge *b, uint32_t appid, unsigned field, const ch
 static void cloud_poll(UiBridge *b)
 {
     UiModel *m = &b->model;
-    int previous = b->cloud_prev_state;
     memset(&m->cloud, 0, sizeof(m->cloud));
     if (b->ops.cloud) b->ops.cloud(b->ops.context, &m->cloud);
     m->cloud.message[sizeof(m->cloud.message) - 1] = 0;
-    if (b->cloud_manual && m->cloud.appid == b->cloud_manual && previous != m->cloud.state) {
-        if (m->cloud.state == UI_CLOUD_DONE) { notice(b, ui_cloud_notice(b->cloud_manual, UI_NOTICE_CLOUD_DONE)); b->cloud_manual = 0; }
-        else if (m->cloud.state == UI_CLOUD_FAILED) { notice(b, ui_cloud_notice(b->cloud_manual, UI_NOTICE_CLOUD_FAILED)); b->cloud_manual = 0; }
-        else if (m->cloud.state == UI_CLOUD_IDLE && previous != UI_CLOUD_IDLE) b->cloud_manual = 0;
+    if (!b->cloud_manual) return;
+    if (m->cloud.state == UI_CLOUD_IDLE) b->cloud_manual = 0;
+    else if (!b->cloud_notice_pending && m->cloud.appid == b->cloud_manual &&
+             (m->cloud.state == UI_CLOUD_DONE || m->cloud.state == UI_CLOUD_FAILED)) {
+        int code = m->cloud.state == UI_CLOUD_DONE ? UI_NOTICE_CLOUD_DONE : UI_NOTICE_CLOUD_FAILED;
+        m->notice = ui_cloud_notice(b->cloud_manual, code); m->notice_at = b->now;
+        b->cloud_manual = 0; b->cloud_notice_pending = 1;
     }
-    b->cloud_prev_state = m->cloud.state;
+}
+/* The UI owns slot reuse. While a manual operation is outstanding, keep the slot if it was still
+ * running at the read: the worker could complete it before cloud_sync acquires the manager lock. */
+static int cloud_start(UiBridge *b, uint32_t appid, int phase)
+{
+    if (b->cloud_manual) {
+        cloud_poll(b);
+        if (b->cloud_manual) return 1;
+    }
+    int rc = b->ops.cloud_sync(b->ops.context, appid, phase);
+    if (rc == 0) b->model.cloud = (UiCloud){.appid = appid, .state = UI_CLOUD_RUNNING, .phase = (uint8_t)phase};
+    return rc;
+}
+void ui_bridge_frame_presented(UiBridge *b)
+{
+    if (!b || !b->cloud_notice_pending) return;
+    b->cloud_notice_pending = 0;
+    if (b->cloud_manual) b->sync_forced = 1;   /* another result may be waiting in the service slot */
 }
 static int cloud_notice(int error)
 {
@@ -2411,8 +2444,8 @@ static void after_cloud_step(UiBridge *b, const NetworkStatus *n, uint32_t appid
         if (m->cloud_feature != UI_FEATURE_READY) *step = UI_STEP_SKIPPED; /* no download manager */
         else if (b->now - since >= UI_AFTER_CLOUD_GIVE_UP_MS) *step = UI_STEP_FAILED;
         else if (provider_online(b, n, appid) && b->now >= *next) {   /* Steam 3 (never 7: an upload needs the network), Epic signed in */
-            int started = b->ops.cloud_sync(b->ops.context, appid, UI_CLOUD_PHASE_AFTER);
-            if (started == 0) { *step = UI_STEP_ACTIVE; m->cloud.state = UI_CLOUD_RUNNING; m->cloud.appid = appid; }
+            int started = cloud_start(b, appid, UI_CLOUD_PHASE_AFTER);
+            if (started == 0) *step = UI_STEP_ACTIVE;
             else if (started < 0 && errno == ENOENT) *step = UI_STEP_SKIPPED;
             else if (started < 0 && errno != ENOTCONN) *step = UI_STEP_FAILED;
             else *next = b->now + UI_AFTER_CLOUD_RETRY_MS;
@@ -2484,8 +2517,8 @@ static void pending_poll(UiBridge *b, const NetworkStatus *n)
             continue;
         }
         b->pending_next = b->now + UI_PENDING_CLOUD_DELAY_MS;
-        int rc = b->ops.cloud_sync(b->ops.context, appid, UI_CLOUD_PHASE_AFTER);
-        if (rc == 0) { pending_mark(b, appid); m->cloud.state = UI_CLOUD_RUNNING; m->cloud.appid = appid; }
+        int rc = cloud_start(b, appid, UI_CLOUD_PHASE_AFTER);
+        if (rc == 0) pending_mark(b, appid);
         else if (rc < 0 && errno != ENOTCONN) pending_mark(b, appid);   /* not installed etc.: not again in this run */
         return;
     }
@@ -2588,8 +2621,8 @@ static void launch_poll(UiBridge *b, const NetworkStatus *n)
         break;
     case UI_LAUNCH_CLOUD:
         if (!b->cloud_started) {
-            int started = b->ops.cloud_sync(b->ops.context, l->appid, UI_CLOUD_PHASE_BEFORE);
-            if (started == 0) { b->cloud_started = 1; m->cloud.state = UI_CLOUD_RUNNING; m->cloud.appid = l->appid; }
+            int started = cloud_start(b, l->appid, UI_CLOUD_PHASE_BEFORE);
+            if (started == 0) b->cloud_started = 1;
             /* No connection / not signed in: the game starts without the sync (the upload waits as pending after it). */
             else if (started < 0 && errno == ENOTCONN) { l->steps[UI_LAUNCH_STEP_CLOUD] = UI_STEP_SKIPPED; l->cloud_offline = 1; launch_runtime(b); }
             else if (started < 0 || b->now - b->launch_at >= UI_CLOUD_START_WAIT_MS) {
@@ -2874,7 +2907,7 @@ static int cover_intent(UiBridge *b, const UiIntent *in);
 void ui_bridge_sync(UiBridge *b, const NetworkStatus *n, const UiViewRequest *r, uint64_t now)
 {
     if (!b || !n) return;
-    b->now = now;
+    b->now = now; b->sync_worker_gen = atomic_load(&b->worker_gen);   /* a batch finishing during this sync makes the next one due */
     UiModel *m = &b->model;
     favorites_owner(b, n);
     favorites_poll(b);
@@ -2952,9 +2985,75 @@ void ui_bridge_sync(UiBridge *b, const NetworkStatus *n, const UiViewRequest *r,
     model_updates(b,r);
     model_detail(b, n, r);
     model_targets(b);
-    if (m->notice && now - m->notice_at >= UI_NOTICE_MS) m->notice = UI_NOTICE_NONE;
+    /* The Cloud result normally leaves the gate on its first shown frame (ui_bridge_frame_presented). If the renderer
+     * never reports one, the gate still opens after UI_NOTICE_MS, so later notices and Cloud jobs cannot wedge. */
+    if (m->notice && now >= m->notice_at && now - m->notice_at >= UI_NOTICE_MS) {
+        b->cloud_notice_pending = 0; notice(b, b->notice_next);
+    }
     m->revision = b->previous.revision;
     if (memcmp(m, &b->previous, sizeof(*m))) { m->revision = b->previous.revision + 1; b->previous = *m; }
+    if (r) b->sync_request = *r; else memset(&b->sync_request, 0, sizeof(b->sync_request));
+    b->sync_at = now; b->sync_net_revision = n->revision; b->sync_steam_retry = n->licenses_retry_seconds;
+    b->sync_i18n = i18n_generation(); b->sync_known = 1; b->sync_forced = 0;
+    b->sync_iteration_done = 1;
+}
+/* Visible progress uses the pre-O7 polling cadence. Keep the 16 ms fallback for services that can start
+ * independently between snapshots. See the producer list in docs/GPU_RENDERER.md. */
+static int bridge_busy(const UiBridge *b, const NetworkStatus *n)
+{
+    const UiModel *m = &b->model;
+    for (uint32_t i = 0; i < m->download_count && i < UI_DOWNLOAD_MAX; ++i)
+        if (m->downloads[i].active || m->downloads[i].stopping || m->downloads[i].retry_seconds ||
+            m->downloads[i].state == UI_INSTALL_DOWNLOADING || m->downloads[i].state == UI_INSTALL_VERIFYING ||
+            m->downloads[i].state == UI_INSTALL_REMOVING) return 1;
+    for (unsigned i = 0; i < m->cover_pick.count && i < UI_PICK_COVERS; ++i)
+        if (m->cover_pick.items[i].state == COVER_LOADING) return 1;
+    return n->busy || n->auth_cancel_pending || n->logout_state == LOGOUT_PENDING ||
+           (n->auth_present && (n->auth_state == 1 || n->auth_state == 2 || n->auth_state == 9)) ||
+           n->licenses_state == 1 || n->refresh_state == REFRESH_LOADING ||
+           (b->ops.background_busy && b->ops.background_busy(b->ops.context)) ||
+           m->epic.phase != UI_EPIC_PHASE_IDLE || m->epic.state == UI_EPIC_WAITING || m->epic.state == UI_EPIC_CONNECTING ||
+           m->epic.sync == UI_EPIC_SYNC_LOADING ||
+           m->gog.phase != UI_GOG_PHASE_IDLE || m->gog.state == UI_EPIC_WAITING || m->gog.state == UI_EPIC_CONNECTING ||
+           m->gog.sync == UI_GOG_SYNC_LOADING ||
+           m->local.scanning || m->offline.scanning || (b->ops.install_table && !b->table_valid) || m->dlc.state == UI_DLC_LOADING ||
+           m->detail.size_pending || m->detail.desc_state == UI_DESC_LOADING || m->detail.full_state == UI_DESC_LOADING ||
+           m->meta.busy || m->meta.state == UI_META_SEARCHING || m->data_clean.state == UI_DATA_SCANNING || m->data_clean.state == UI_DATA_CLEANING ||
+           m->cover_bulk.state == UI_BULK_RUNNING || b->bulk_request || m->cover_pick.state == UI_PICK_LISTING ||
+           b->pick_query_pending || b->apply_waiting || b->clear_waiting ||
+           (m->cdn_provider && (m->cdn.testing || m->cdn.waiting)) ||
+           (b->sync_request.update_focus && (m->updates.checking || m->updates.waiting)) ||
+           m->system.busy || m->system.rt_state == UI_RTF_RUNNING || m->cloud.state == UI_CLOUD_RUNNING ||
+           (b->cloud_manual && m->cloud.state != UI_CLOUD_DECISION) || b->after_appid ||
+           (m->launch.state == UI_LAUNCH_RESULT && (m->launch.after_cloud == UI_STEP_PENDING || m->launch.after_cloud == UI_STEP_ACTIVE)) ||
+           launch_running(m) || atomic_load(&b->jobs) || atomic_load(&b->worker_running) || atomic_load(&b->worker_gen) != b->sync_worker_gen;
+}
+static int bridge_timer_due(const UiBridge *b, const UiViewRequest *r, uint64_t now)
+{
+    const UiModel *m = &b->model;
+    /* A deadline already checked by the last sync can wait for the next poll (the service may still be offline or busy). */
+    return (m->notice && now >= m->notice_at && now - m->notice_at >= UI_NOTICE_MS) ||
+           (m->system_rt_ended && now >= b->system_rt_ended_at && now - b->system_rt_ended_at >= UI_RT_ENDED_MS) ||
+           (r && r->storage_wanted && !b->storage_pending && now >= b->storage_at && now - b->storage_at >= UI_STORAGE_REFRESH_MS) ||
+           (b->ops.system_command && !b->system_started && now >= b->system_first + UI_SYSTEM_START_MS &&
+            b->sync_at < b->system_first + UI_SYSTEM_START_MS) ||
+           (b->sync_at < b->system_retry_at && now >= b->system_retry_at) ||
+           (b->sync_at < b->perf_retry_at && now >= b->perf_retry_at) ||
+           (b->sync_at < b->cleanup_at && now >= b->cleanup_at) ||
+           (b->pending_count && b->sync_at < b->pending_next && now >= b->pending_next) ||
+           (m->launch.state == UI_LAUNCH_RESULT && !m->launch.name[0] && now >= b->name_at && now - b->name_at >= 1000u);
+}
+int ui_bridge_sync_due(UiBridge *b, const NetworkStatus *n, const UiViewRequest *r, uint64_t now, int act)
+{
+    if (!b || !n) return 1;
+    if (act == UI_SYNC_ACT) return !b->sync_iteration_done;
+    if (act == UI_SYNC_IDLE) b->sync_iteration_done = 0;
+    if (!b->sync_known || b->sync_forced || n->revision != b->sync_net_revision || n->licenses_retry_seconds != b->sync_steam_retry ||
+        i18n_generation() != b->sync_i18n) return 1;
+    const UiViewRequest none = {0};
+    if (memcmp(r ? r : &none, &b->sync_request, sizeof(none))) return 1;
+    if (act == UI_SYNC_DRAW) return !b->sync_iteration_done;
+    return now < b->sync_at || now - b->sync_at >= UI_BRIDGE_IDLE_SYNC_MS || bridge_busy(b, n) || bridge_timer_due(b, r, now);
 }
 
 /* Display name of a game the screens show (details, window, carousel, downloads), "" unknown. */
@@ -2971,7 +3070,7 @@ static const char *intent_name(const UiBridge *b, uint32_t appid)
 int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
 {
     if (!b || !in || in->kind <= UI_INTENT_NONE || in->kind >= UI_INTENT_COUNT) { errno = EINVAL; return -1; }
-    b->now = now;
+    b->now = now; b->sync_forced = 1;
     UiModel *m = &b->model;
     switch (in->kind) {
     case UI_INTENT_TAB:
@@ -3025,8 +3124,12 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
         return 0;
     case UI_INTENT_CLOUD: {
         if (!b->ops.cloud_sync || m->cloud_feature != UI_FEATURE_READY || GAME_ID_PROVIDER(in->appid) == PROVIDER_LOCAL) { notice(b, UI_NOTICE_UNAVAILABLE); return 1; }
-        int rc = b->ops.cloud_sync(b->ops.context, in->appid, UI_CLOUD_PHASE_AFTER);
-        if (rc == 0) { b->cloud_manual = in->appid; notice(b, ui_cloud_notice(in->appid, UI_NOTICE_CLOUD_STARTED)); return 0; }
+        int rc = cloud_start(b, in->appid, UI_CLOUD_PHASE_AFTER);
+        if (rc == 0) {
+            b->cloud_manual = in->appid;
+            if (!b->cloud_notice_pending) notice(b, ui_cloud_notice(in->appid, UI_NOTICE_CLOUD_STARTED));
+            return 0;
+        }
         { int n = rc > 0 ? UI_NOTICE_BUSY : cloud_notice(errno); notice(b, n == UI_NOTICE_CLOUD_FAILED ? ui_cloud_notice(in->appid, n) : n); }
         return 1;
     }
@@ -3050,12 +3153,21 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
         if (!b->ops.gog_command || b->ops.gog_command(b->ops.context, (int)in->value, NULL)) { notice(b, UI_NOTICE_UNAVAILABLE); return 1; }
         return 0;
     case UI_INTENT_CLOUD_DISMISS:
+        if (b->cloud_manual) {
+            cloud_poll(b);
+            if (b->cloud_manual && m->cloud.state != UI_CLOUD_DECISION) return 1;
+        }
         if (b->ops.cloud_dismiss) b->ops.cloud_dismiss(b->ops.context);
         return 0;
     case UI_INTENT_PLAY: {
         if (m->launch_feature != UI_FEATURE_READY) { notice(b, UI_NOTICE_UNAVAILABLE); return 1; }
         /* An installed game of a signed-out platform: "Zaloguj się do Steam / Epic Games", nothing starts. */
         { int provider = sign_in_needed(m, in->appid); if (provider >= 0) { notice(b, sign_in_notice(provider)); return 1; } }
+        /* PEERS O7 review: the Epic session is read again at admission (it may end between two model syncs). */
+        if (GAME_ID_PROVIDER(in->appid) == PROVIDER_EPIC && b->ops.epic_status && b->ops.epic_command) {
+            UiEpic e; memset(&e, 0, sizeof(e)); b->ops.epic_status(b->ops.context, &e); e.feature = UI_FEATURE_READY;
+            if (!ui_epic_known(&e)) { m->epic = e; m->accounts_known &= ~(1u << PROVIDER_EPIC); notice(b, sign_in_notice(PROVIDER_EPIC)); return 1; }
+        }
         const char *name = m->detail.game.appid == in->appid ? m->detail.game.name : "";
         for (uint32_t i = 0; !name[0] && i < m->carousel_count && i < UI_CAROUSEL_MAX; ++i) if (m->carousel[i].appid == in->appid) name = m->carousel[i].name;
         for (uint32_t i = 0; !name[0] && i < m->window_count && i < UI_WINDOW_MAX; ++i) if (m->window[i].appid == in->appid) name = m->window[i].name;
@@ -3214,11 +3326,11 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
 void ui_bridge_notice(UiBridge *b, int code, uint64_t now)
 {
     if (!b || code <= UI_NOTICE_NONE || code >= UI_NOTICE_COUNT) return;
-    b->now = now;
+    b->now = now; b->sync_forced = 1;
     notice(b, code);
 }
 
-void ui_bridge_view_changed(UiBridge *b) { if (b) b->find_stale = 1; }
+void ui_bridge_view_changed(UiBridge *b) { if (b) { b->find_stale = 1; b->sync_forced = 1; } }
 int ui_bridge_find(UiBridge *b, uint32_t appid)
 {
     /* Right after a tab or sort change the lists still hold the old view. */

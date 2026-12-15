@@ -323,6 +323,8 @@ AppActions app_shell_update_ui(AppShell *shell,Navigation *nav,const Navigation 
  * APP_LOGIN_BUTTONS with "Synchronizuj bibliotekę" (APP_LOGIN_SYNC) while signed in, else 4. */
 int app_shell_updates_enabled(const UiModel *model,unsigned row);
 unsigned app_shell_list_count(const AppShell *shell,const Navigation *nav,const UiModel *model);
+/* Refresh rows and focus from a new model before input or drawing, without dispatching actions. */
+void app_shell_refresh_ui(AppShell *shell,Navigation *nav,const UiModel *model);
 /* Konto Steam (docs/STEAM_LIBRARY_SYNC.md): buttons 0..3 (2x2: sign in, check, library/cancel, sign out), then the full-width
  * "Synchronizuj bibliotekę" row while the account is signed in (app_shell_steam_sync_row). */
 #define APP_LOGIN_SYNC 4u

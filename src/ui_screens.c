@@ -240,6 +240,13 @@ static int start_shown(const Navigation *n)
 void ui_view_init(UiViewState *v) { memset(v, 0, sizeof(*v)); }
 void ui_view_letter(UiViewState *v, uint64_t now) { if (v) v->letter_at = now ? now : 1; }
 
+int ui_view_login_clock(const Navigation *n, const UiModel *m)
+{
+    unsigned view = nav_view_is_overlay(n->view) ? nav_parent_view(n) : n->view;
+    return view == NAV_LOGIN || (view == NAV_EPIC && m->epic.state == UI_EPIC_WAITING) ||
+           (view == NAV_GOG && (m->gog.state == UI_EPIC_WAITING || m->gog.state == UI_EPIC_CONNECTING));
+}
+
 void ui_view_request(UiViewState *v, const Navigation *n, const AppShell *shell, const UiModel *m, uint64_t now,
                      UiViewRequest *out)
 {

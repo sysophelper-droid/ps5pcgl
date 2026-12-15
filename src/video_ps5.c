@@ -28,6 +28,7 @@
 #include "ui_sound.h"
 #include "ui_render.h"
 #include "ui_screens.h"
+#include "ui_poll.h"
 #include "epic_account.h"
 #include "gog_account.h"
 #include "local_library.h"
@@ -245,6 +246,87 @@ static int ui_large_lookup(const void *context,uint32_t appid,int kind,uint32_t 
 {
     return ui_bridge_large_cover((const UiBridge *)context,appid,kind,texture);
 }
+static int64_t ui_thread_cpu_us(void)
+{
+    struct timespec value;
+    if(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&value))return -1;
+    return (int64_t)value.tv_sec*1000000+value.tv_nsec/1000;
+}
+static void ui_refresh_controls(AppShell *shell,Navigation *nav,const UiModel *model)
+{
+    nav_grid(nav,model->total,UI_GRID_COLUMNS);
+    nav_carousel(nav,model->carousel_count);
+    app_shell_refresh_ui(shell,nav,model);
+}
+static unsigned ui_sync_controls(UiBridge *bridge,const NetworkStatus *network,UiViewState *view,
+                                 AppShell *shell,Navigation *nav,UiViewRequest *request,uint64_t now)
+{
+    const UiModel *model=ui_bridge_model(bridge);
+    ui_bridge_sync(bridge,network,request,now);
+    ui_refresh_controls(shell,nav,model);
+    /* A catalog shrink can clamp focus outside the requested window. Fetch its new window
+     * in this poll, so Cross can still act on the focused game. */
+    unsigned focus=nav->exit_choice;
+    if(nav->view==NAV_LICENSES&&model->total&&(focus<model->window_first||focus-model->window_first>=model->window_count)){
+        UiViewRequest clamped;
+        ui_view_request(view,nav,shell,model,now,&clamped);
+        if(clamped.window_first!=request->window_first||clamped.window_count!=request->window_count){
+            *request=clamped;
+            ui_bridge_sync(bridge,network,request,now);
+            ui_refresh_controls(shell,nav,model);
+            return 2;
+        }
+    }
+    return 1;
+}
+/* One poll's state for ui_poll (src/ui_poll.h): the loop's order lives there and is host-tested. */
+_Static_assert(UI_SYNC_IDLE==0&&UI_SYNC_ACT==1&&UI_SYNC_DRAW==2,"ui_poll.c mirrors UI_SYNC_*");
+typedef struct UiPollContext {
+    UiBridge *bridge;NetworkClient *network;NetworkStatus *status;UiViewState *view;AppShell *shell;Navigation *nav;
+    UiViewRequest *request;PadContext *pad;InputSample *sample;KbdContext *keyboard;const UiModel *model;
+    PerfHistogram *poll_perf;uint64_t *last_poll_us,poll_us,now;uint32_t *model_revision;
+    int ui2,active;unsigned typed_count;KbdEvent typed[KBD_EVENTS];
+} UiPollContext;
+static void ui_poll_pad(void *c)
+{
+    UiPollContext *p=c;
+    pad_poll(p->pad,p->sample,p->now);
+    network_status(p->network,p->status);
+    if(!p->ui2)nav_library_rows(p->nav,p->status->catalog&&p->status->licenses_state==2?p->status->licenses_count:0);
+    p->active=p->status->auth_state==3&&(p->nav->view==NAV_LICENSES||p->nav->view==NAV_GAME||p->nav->view==NAV_SEARCH);
+    if(p->active&&*p->last_poll_us)perf_observe(p->poll_perf,p->poll_us-*p->last_poll_us);
+    *p->last_poll_us=p->active?p->poll_us:0;
+}
+static void ui_poll_request(void *c,int store)
+{
+    UiPollContext *p=c;
+    ui_view_request(p->view,p->nav,p->shell,ui_bridge_model(p->bridge),p->now,store?p->request:NULL);
+}
+static int ui_poll_due(void *c,int act){UiPollContext *p=c;return ui_bridge_sync_due(p->bridge,p->status,p->request,p->now,act);}
+static int ui_poll_active(void *c){UiPollContext *p=c;return nav_sample_active(p->nav,p->sample);}
+static unsigned ui_poll_sync(void *c)
+{
+    UiPollContext *p=c;
+    return ui_sync_controls(p->bridge,p->status,p->view,p->shell,p->nav,p->request,p->now);
+}
+static void ui_poll_refresh(void *c){UiPollContext *p=c;ui_refresh_controls(p->shell,p->nav,ui_bridge_model(p->bridge));}
+static unsigned ui_poll_keys(void *c)
+{   /* USB keyboard: closed while a game is being started (its title opens the keyboard itself, item 55a) */
+    UiPollContext *p=c;
+    int st=p->model->launch.state,starting=st==UI_LAUNCH_PREFLIGHT||st==UI_LAUNCH_CLOUD||st==UI_LAUNCH_STARTING||st==UI_LAUNCH_WAITING;
+    p->typed_count=kbd_poll(p->keyboard,p->pad->user,!starting,p->now,p->typed,KBD_EVENTS);
+    return p->typed_count;
+}
+static void ui_poll_type(void *c){UiPollContext *p=c;app_shell_keys(p->shell,p->typed,p->typed_count);kbd_wipe(p->typed,p->typed_count);p->typed_count=0;}
+static int ui_poll_nav(void *c){UiPollContext *p=c;return nav_update(p->nav,p->sample,p->now);}
+static void ui_poll_shown(void *c,int recorded)
+{
+    UiPollContext *p=c;
+    if(recorded)*p->model_revision=ui_bridge_model(p->bridge)->revision;
+    ui_bridge_frame_presented(p->bridge);
+}
+static const UiPollOps ui_poll_ops={.pad=ui_poll_pad,.request=ui_poll_request,.due=ui_poll_due,.active=ui_poll_active,
+    .sync=ui_poll_sync,.refresh=ui_poll_refresh,.keys=ui_poll_keys,.type=ui_poll_type,.nav=ui_poll_nav,.shown=ui_poll_shown};
 #endif
 
 #if PS5PCGL_INTERACTIVE
@@ -279,11 +361,12 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
     SettingsStatus settings_state={.state=SETTINGS_LOADING,.busy=1};
     unsigned settings_draft=0;
     int startup_applied=0;
-    uint64_t last_login_second=0;
+    time_t last_login_second=(time_t)-1;
     AppShell shell;app_shell_init(&shell);
     KbdContext keyboard;kbd_init(&keyboard);   /* USB keyboard in text fields (docs/TEXT_INPUT.md) */
     PerfHistogram poll_perf={0},frame_perf={0},input_perf={0};
     uint64_t last_poll_us=0,pending_input_us=0,last_report_us=0;
+    uint64_t ui_report_at=0;int64_t ui_cpu_at=-1;unsigned ui_syncs=0;
     PerformanceProbe *probe=NULL;int probe_started=0;
     UiRender *ui=NULL;UiBridge *bridge=NULL;UiSound *sound=NULL;
     EpicAccount *epic=NULL;GogAccount *gog=NULL;LocalLibrary *local=NULL;GameMeta *meta=NULL;
@@ -298,6 +381,7 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
     int ui2=0,vk_display=0,ui_animating=0,splash_hidden=0;
     uint32_t model_revision=0;UiCoverStats cover_seen;memset(&cover_seen,0,sizeof(cover_seen));
     static const UiModel empty_model;
+    NetworkStatus frame_network={0},current={0};UiViewRequest request={0};
 #endif
 
 #if PS5PCGL_INTERACTIVE
@@ -406,6 +490,12 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
         if(ui2)network_catalog_default_filter(network,0);
 #endif
     }
+#if PS5PCGL_INTERACTIVE
+    UiPollContext poll_ctx={.bridge=bridge,.network=network,.status=&frame_network,.view=&uiview,.shell=&shell,.nav=&navigation,
+        .request=&request,.pad=&pad,.keyboard=&keyboard,.model=&empty_model,.poll_perf=&poll_perf,.last_poll_us=&last_poll_us,
+        .model_revision=&model_revision};
+    UiPollOps ui_poll_ops_bound=ui_poll_ops;ui_poll_ops_bound.context=&poll_ctx;
+#endif
     for (;;) {
         int64_t now = milliseconds();
         if (now < start) {
@@ -417,33 +507,21 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
         if (interactive) {
             InputSample sample;
 #if PS5PCGL_INTERACTIVE
-            NetworkStatus frame_network;
-            network_status(network,&frame_network);
-            const UiModel *model=&empty_model;
-            if(ui2){
-                UiViewRequest request;
-                ui_view_request(&uiview,&navigation,&shell,ui_bridge_model(bridge),(uint64_t)now,&request);
-                ui_bridge_sync(bridge,&frame_network,&request,(uint64_t)now);
-                model=ui_bridge_model(bridge);
-                nav_grid(&navigation,model->total,UI_GRID_COLUMNS);
-                nav_carousel(&navigation,model->carousel_count);
-                nav_list(&navigation,app_shell_list_count(&shell,&navigation,model));
-            }else nav_library_rows(&navigation,frame_network.catalog&&frame_network.licenses_state==2?frame_network.licenses_count:0);
             uint64_t poll_us=perf_clock_us();
-            int active=frame_network.auth_state==3&&(navigation.view==NAV_LICENSES||navigation.view==NAV_GAME||navigation.view==NAV_SEARCH);
-            if(active&&last_poll_us)perf_observe(&poll_perf,poll_us-last_poll_us);
-            last_poll_us=active?poll_us:0;
-#endif
+            /* pad -> sync gate (idle or active input) -> keyboard -> navigation; order host-tested in ui_poll.c */
+            poll_ctx.network=network;poll_ctx.status=&frame_network;poll_ctx.sample=&sample;poll_ctx.ui2=ui2;
+            poll_ctx.model=ui2?ui_bridge_model(bridge):&empty_model;poll_ctx.poll_us=poll_us;poll_ctx.now=(uint64_t)now;
             Navigation previous = navigation;
+            /* previous is taken before the poll's sync: a focus clamped by a shrunk catalog also redraws. */
+            UiPollResult polled=ui_poll_input(&ui_poll_ops_bound,ui2);
+            ui_syncs+=polled.syncs;dirty|=polled.dirty;
+            const UiModel *model=poll_ctx.model;int active=poll_ctx.active;
+#else
             pad_poll(&pad,&sample,(uint64_t)now);
+            Navigation previous = navigation;
             dirty |= nav_update(&navigation,&sample,(uint64_t)now);
+#endif
 #if PS5PCGL_INTERACTIVE
-            {   /* USB keyboard: closed while a game is being started (its title opens the keyboard itself, item 55a) */
-                int st=model->launch.state,starting=st==UI_LAUNCH_PREFLIGHT||st==UI_LAUNCH_CLOUD||st==UI_LAUNCH_STARTING||st==UI_LAUNCH_WAITING;
-                KbdEvent typed[KBD_EVENTS];
-                unsigned typed_count=kbd_poll(&keyboard,pad.user,!starting,(uint64_t)now,typed,KBD_EVENTS);
-                if(typed_count){app_shell_keys(&shell,typed,typed_count);dirty=1;kbd_wipe(typed,typed_count);}
-            }
             SettingsStatus stored;
             settings_status(settings,&stored);
             if(stored.revision!=settings_state.revision) {
@@ -550,7 +628,6 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
                 }
             }
             dirty|=navigation.view!=previous.view||navigation.exit_choice!=previous.exit_choice||navigation.selected!=previous.selected;
-            NetworkStatus current;
             network_status(network,&current);
             network_login_tick(network);
             if(ui2){
@@ -596,7 +673,10 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
                 if(!images&&cover->appid!=selected_cover){cover->appid=selected_cover;cover->state=COVER_UNAVAILABLE;++cover->revision;}
                 if(cover_revision!=cover->revision)dirty=1;
             }
-            if(navigation.view==NAV_LOGIN && last_login_second!=(uint64_t)now/1000) {last_login_second=(uint64_t)now/1000;dirty=1;}
+            if(ui2?ui_view_login_clock(&navigation,model):navigation.view==NAV_LOGIN){
+                time_t wall=time(NULL);
+                if(wall!=(time_t)-1&&wall!=last_login_second){last_login_second=wall;dirty=1;}
+            }else last_login_second=(time_t)-1;
             if(current.revision!=network_state.revision||current.licenses_retry_seconds!=network_state.licenses_retry_seconds) {
                 dirty=1;
                 if(current.phase!=network_state.phase && (current.mode!=11 || current.phase==NET_CERT_REJECTED || current.phase==NET_TIMEOUT || current.phase==NET_ERROR || current.phase==NET_BAD_RESPONSE)) {
@@ -615,6 +695,15 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
                 probe_started=1;probe=performance_probe_start();if(!probe)diag_emit(DIAG_PERF_PROBE_FAILED,1,0);
             }
             if(poll_us-last_report_us>=5000000){performance_report(&poll_perf,&frame_perf,&input_perf,images,video.total);last_report_us=poll_us;}
+            if(ui2&&(!ui_report_at||poll_us-ui_report_at>=UI_RENDER_REPORT_US)){
+                int64_t cpu=ui_thread_cpu_us();
+                if(ui_report_at){
+                    diag_emit(DIAG_UI_RENDERER,UI_RENDER_MODEL_SYNCS,(int)ui_syncs);
+                    if(ui_cpu_at>=0&&cpu>=ui_cpu_at&&cpu-ui_cpu_at<=INT32_MAX)
+                        diag_emit(DIAG_UI_RENDERER,UI_RENDER_THREAD_CPU,(int)(cpu-ui_cpu_at));
+                }
+                ui_syncs=0;ui_cpu_at=cpu;ui_report_at=poll_us;
+            }
 #endif
             if (previous.connected != navigation.connected)
                 diag_emit(navigation.connected ? DIAG_INPUT_CONNECTED : DIAG_INPUT_DISCONNECTED,
@@ -661,20 +750,26 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
 #endif
         int missing = 0, shown = 0;
 #if PS5PCGL_INTERACTIVE
-        int ui2_frame = 0, retry = 0;
+        int ui2_frame = 0, retry = 0, recorded = 0, drawn = 0;
         uint64_t record_us = 0;
         if (interactive && ui2 && nav_view_is_v2(navigation.view)) {
             ui2_frame = 1;
+            /* An action may have changed the view/request or the model after input's sync. Derive rows
+             * and clamp focus from the same model the draw uses, without dispatching the input again. */
+            const UiModel *model=ui_bridge_model(bridge);
+            poll_ctx.status=&current;poll_ctx.now=(uint64_t)now;
+            ui_syncs+=ui_poll_draw(&ui_poll_ops_bound);
             DrawList *dl = ui_render_begin(ui);
             UiFrameInput in = {.dl = dl, .atlas = ui_render_atlas(ui), .nav = &navigation, .shell = &shell,
-                               .model = ui_bridge_model(bridge), .cover = ui_cover_lookup, .cover_context = bridge, .cover_large = ui_large_lookup,
+                               .model = model, .cover = ui_cover_lookup, .cover_context = bridge, .cover_large = ui_large_lookup,
                                .build = build, .now = (uint64_t)now, .controller = (int)navigation.connected,
-                               .network = &network_state, .settings = &settings_state, .settings_draft = settings_draft,
+                               .network = &current, .settings = &settings_state, .settings_draft = settings_draft,
                                .wall_seconds = (uint64_t)time(NULL), .report = report,
                                .transitions = vk_display && ui_render_backend(ui) == UI_BACKEND_VULKAN}; /* item 60: GPU only */
             UiFrameResult res;
             record_us = perf_clock_us();
-            (void)ui_screen_draw(&uiview, &in, &res);
+            drawn = ui_screen_draw(&uiview, &in, &res) == 0;
+            recorded = drawn && !res.errors;   /* draw-list errors still show a frame (and its notice) */
             record_us = perf_clock_us() - record_us;
             ui_animating = res.animating;
             DrawCpuSources sources = {ui_render_atlas(ui), ui_bridge_texture, bridge};
@@ -687,7 +782,7 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
             }
             if (!shown) {
                 int rc = ui_render_cpu(ui, linear, UI_WIDTH, UI_HEIGHT, &sources);
-                if (rc < 0) diag_emit(DIAG_UI_RENDERER, UI_RENDER_INVALID, -errno);
+                if (rc < 0) { drawn=recorded=0;diag_emit(DIAG_UI_RENDERER, UI_RENDER_INVALID, -errno); }
                 if (vk_display) {
                     int presented = ui_render_present(ui, linear, NULL);
                     if (presented < 0) goto cleanup;
@@ -737,6 +832,7 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
             if (!videoout || videoout_flip(&video, linear, frames)) goto cleanup;
         }
 #if PS5PCGL_INTERACTIVE
+        if(ui2_frame)ui_poll_frame_done(&ui_poll_ops_bound,drawn,recorded,retry);
         if (vk_display && !splash_hidden) { (void)sceSystemServiceHideSplashScreen(); splash_hidden = 1; }
         uint64_t presented_us=perf_clock_us();
         if(interactive&&(navigation.view==NAV_LICENSES||navigation.view==NAV_GAME||navigation.view==NAV_SEARCH||navigation.view==NAV_MENU))perf_observe(&frame_perf,presented_us-draw_us);

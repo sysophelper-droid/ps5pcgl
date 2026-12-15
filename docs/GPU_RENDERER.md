@@ -251,6 +251,50 @@ Dotąd pętla `video_ps5.c` rysowała najwyżej co 32 ms (sufit ~31 kl./s), a od
   wyłączone. Test wydajności `test_ui_screens` (20 000 pozycji) bez zmian (stosunek do sceny WP-H 1,03).
 - Pad jest odpytywany przed każdą klatką; pętla śpi najwyżej 4 ms (`UI_RENDER_POLL_US`), krócej, gdy klatka wypada wcześniej.
 
+### Pętla UI przy bezczynności i ~31 kl./s w oknach (PEERS O7, 1.4.5)
+
+Pad i klawiatura są odpytywane w każdej iteracji (w bezczynności co około 4 ms). Gdy pad zgłasza przycisk lub wychylenie
+drążka, albo klawiatura zgłasza zdarzenie, `video_ps5.c` synchronizuje model przed obsługą wejścia. Nawigacja dostaje z tej
+migawki liczbę pozycji i aktualne wiersze menu. Jeżeli pozycja nadal istnieje pod innym indeksem, fokus zostaje na niej.
+Jeżeli skrócenie biblioteki przytnie fokus poza pobranym oknem, pętla pobiera nowe okno w tym samym odpytywaniu.
+Przed rysowaniem pętla ponownie wyznacza żądanie widoku. `UI_SYNC_DRAW` używa synchronizacji z danej iteracji, jeżeli pasuje
+ona do aktualnego żądania, stanu sieci, języka i zmian wykonanych przez most. Po synchronizacji pętla odświeża wiersze i
+fokus z modelu używanego do tej samej klatki. Kolejność kroków (pad, bramka, klawiatura, nawigacja, synchronizacja przed
+rysowaniem, potwierdzenie klatki) jest w `src/ui_poll.c` i ma test na hoście (`tests/test_ui_poll.py`).
+
+| Źródło stanu | Kiedy pętla odświeża model lub klatkę |
+| --- | --- |
+| Zmiany w wątku UI | Pierwsza synchronizacja, nowe `UiViewRequest` (okno biblioteki, szczegóły, nośniki, aktualizacje gier, CDN), generacja i18n, intencje, tekst edytora, komunikaty, zmiana widoku lub renderera. |
+| Sieć i konta | Zmiana rewizji lub licznika ponowień Steam. Każda iteracja podczas logowania, wylogowania i synchronizacji biblioteki. Oczekiwanie na kod Epic i stronę LAN GOG liczy się również w fazie `IDLE`. „Graj” sprawdza jeszcze raz opublikowaną sesję Epic przy przyjęciu. |
+| Pobieranie i instalacja | Aktywny lub zatrzymywany wpis kolejki, odliczanie ponowienia, skan instalacji i nośników, instalatory offline, opcje i lista DLC, zapytanie o rozmiar Steam. Migawka menedżera obejmuje sprawdzanie aktualizacji i testy CDN również poza ich ekranami. |
+| Cloud, start gry, runtime i aplikacja | Synchronizacja Cloud, wysyłka po sesji, późniejsze ponowienia oczekujących wysyłek, przygotowanie i start gry, sprawdzenie, pobranie lub naprawa runtime’u oraz sprawdzenie, instalacja lub wycofanie aktualizacji aplikacji. |
+| Dane gier i okładki | Skan biblioteki lokalnej, wyszukiwanie i dopasowanie metadanych, opisy krótkie i pełne, czyszczenie danych i cache, pobieranie zbiorcze okładek, lista i podglądy w selektorze, zapis i przywrócenie okładki. Zwykłe i duże okładki, stan ustawień oraz kod QR zgłoszenia są sprawdzane osobno w każdej iteracji. |
+| Wątek mostu | Zlecone lub trwające zadanie oraz wynik od ostatniej synchronizacji. Obejmuje ulubione i preferencje, ustawienia języka, nośniki, nazwy i profile gier, edytor profilu, pliki i języki gry, presety, kafelki Home, klucz SteamGridDB, „Resetuj Windows” oraz przygotowanie, odzyskanie wyniku i prace porządkowe startu gry. |
+| Terminy i zegar | Wygaśnięcie powiadomienia i paska końca zadania runtime’u, okresowy odczyt nośników w oknie instalacji, terminy pierwszego sprawdzenia systemu i ponowień, nazwa w wyniku sesji. Zmiana sekundy zegara ściennego odświeża widoczne odliczania QR Steam, Epic i GOG. |
+| Animacje i pozostałe zmiany asynchroniczne | Animacje ruchu i tła budzą klatki zgodnie z harmonogramem renderera. Zmiany bez rewizji lub jeszcze niewidoczne w migawce trafiają do modelu przy odczycie rezerwowym po 16 ms, sprawdzanym przy każdym odpytywaniu. |
+
+Wynik ręcznego Cloud trafia do powiadomienia przed ponownym użyciem miejsca na stan Cloud przez ponowienie lub start gry.
+Jeżeli operacja nadal trwała przy odczycie, następna próba może użyć miejsca dopiero po odczytaniu wyniku. Ponowienie po
+odczycie wyniku może ruszyć od razu. Jego zakończenie ma własne powiadomienie, nawet gdy oba odczytane wyniki to błąd.
+Pętla potwierdza pokazanie wyniku po każdej pokazanej klatce, także z błędem listy rysowania. Gdy renderer nie zgłosi
+żadnej, most sam zwalnia blokadę po `UI_NOTICE_MS`, więc kolejne powiadomienia i Cloud nie mogą utknąć.
+
+| Pomiar na hoście (katalog 20 000 pozycji, okno 64) | Przed | Po |
+| --- | --- | --- |
+| Synchronizacje w symulowanej sekundzie bezczynności (250 iteracji) | 250 | 62 |
+| Synchronizacje z animacją w tle co 32 ms | 250 | 62 |
+| Synchronizacje w teście trwającego pobierania runtime’u (1,5 s) | 375 | 375 |
+
+`idle_cost` mierzy średnio około 6 µs na synchronizację modelu bez zmian i 1,5 µs na iterację z bramką (host,
+`-O2`). `sync_review` daje 41 identycznych klatek postępu pobierania runtime’u (czas i wartość, pierwsza po 20 ms).
+W wariancie bez sygnału aktywności zmiana próbkowana rezerwowo była narysowana do 12 ms później. Kod `ui.renderer` 27
+zapisuje liczbę synchronizacji co około 5 s. Kod 28 zapisuje czas CPU wątku UI w µs, gdy system udostępnia ten pomiar.
+[Próby PS5 i wyniki hosta](GPU_RENDERER_VERIFICATION.md).
+
+Animacja w tle w oknie Cloud lub instalacji używa odstępu 32 ms (`UI_RENDER_CPU_FRAME_MS`). Kod 18 mierzy odstępy
+ciągłego rysowania (p50 około 32,1 ms), a kod 24 uwzględnia także klatki wywołane zmianą postępu bajtów. W obserwowanym
+oknie dawało to 31,7–41,5 kl./s. Ruch na Vulkanie nadal używa okresu wyświetlacza.
+
 ### Przejścia ekranów
 
 `ui_screen_draw` zapamiętuje ostatnio narysowany widok (`UiViewState.shown_view/shown_parent`); zmiana widoku rozpoczyna przejście
@@ -336,4 +380,4 @@ Odznaczenie 60 w `PROGRESS.md`: P1–P7 zaliczone z dowodem (build, data, warto�
 
 ## Odbiór pozycji 60 (2026-11-01)
 
-Próby PS5 G1–G5 zaliczone na buildzie `9e2b6b94551e` (59,9 kl./s przy nawigacji, p95 16,9 ms, 59,94 Hz / 3 obrazy). Od tego dnia `scripts/native_app.py build|update|install` buduje domyślnie wariant GPU; `--cpu` — wariant zapasowy bez Vulkan. Obserwacja do zbadania: przy pracy w tle (Cloud, instalacja) okna ~31 kl./s. Szczegóły: `PROGRESS.md` pozycja 60.
+Próby PS5 G1–G5 zaliczone na buildzie `9e2b6b94551e` (59,9 kl./s przy nawigacji, p95 16,9 ms, 59,94 Hz / 3 obrazy). Od tego dnia `scripts/native_app.py build|update|install` buduje domyślnie wariant GPU; `--cpu` — wariant zapasowy bez Vulkan. Obserwacja do zbadania: przy pracy w tle (Cloud, instalacja) okna ~31 kl./s. Szczegóły: `PROGRESS.md` pozycja 60. Wyjaśnione 2026-12-15 (1.4.4): to taktowanie animacji „w tle” co 32 ms — sekcja „Pętla UI przy bezczynności i ~31 kl./s w oknach”.

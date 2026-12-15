@@ -8,7 +8,7 @@
 
 Kolumna „Testy” to pliki `tests/test_*.py`, które wymieniają nazwę pliku `.c` (najpierw własne `test_<moduł>*`, najwyżej 4, reszta jako „+N innych”); „Zależności” to nagłówki projektu (bez `.h`) dołączane przez `#include "…"` (bez własnego nagłówka i bez `third_party/`).
 
-Moduły: 166.
+Moduły: 167.
 
 ## Platforma i rdzeń
 
@@ -22,7 +22,7 @@ Moduły: 166.
 | [`src/lan_paste.c`](../src/lan_paste.c) | Jednorazowa strona w sieci lokalnej do wklejenia kodu logowania z telefonu | `lan_paste.h` | i18n, memory_budget, net_platform | `test_lan_paste`, `test_epic_only_stack`, `test_gog_account`, `test_provider_contract` (+1 innych) |
 | [`src/lapy_client.c`](../src/lapy_client.c) | Klient podniesienia uprawnień Lapy (jednorazowy pomocnik elfldr przez lokalny TCP) | `lapy_client.h` | diagnostics, memory_budget, net_platform, runtime_prospero | `test_lapy_client`, `test_epic_only_stack`, `test_game_launch`, `test_ps5_build` (+1 innych) |
 | [`src/main.c`](../src/main.c) | Punkt wejścia payloadu: kolejność startu, magazyny, wątki i pętla klatek | — | app_paths, app_update, app_version, build_info, diagnostics, download_manager, i18n_store, input_keyboard, lapy_client, memory_budget, net_platform, psfwd_tile, runtime_fetch, runtime_launch, runtime_prospero, system_update, ui_bridge, video_ps5 | `test_main_startup`, `test_diagnostics`, `test_docs_parity`, `test_draw_vk` (+3 innych) |
-| [`src/memory_budget.c`](../src/memory_budget.c) | Zarządzany budżet pamięci (64-512 MiB) dla dużych buforów mapowanych | `memory_budget.h` | diagnostics | `test_app_paths`, `test_app_update`, `test_cef_proxy`, `test_contract` (+83 innych) |
+| [`src/memory_budget.c`](../src/memory_budget.c) | Zarządzany budżet pamięci (64-512 MiB) dla dużych buforów mapowanych | `memory_budget.h` | diagnostics | `test_app_paths`, `test_app_update`, `test_cef_proxy`, `test_contract` (+84 innych) |
 | [`src/native_lifecycle.c`](../src/native_lifecycle.c) | Natywne zamknięcie aplikacji przez powłokę systemu (sceSystemServiceLoadExec) | — | app_paths, build_info, diagnostics, memory_budget | `test_draw_vk` |
 | [`src/net_platform.c`](../src/net_platform.c) | Natywne gniazda libSceNet, nieblokujące IO i DNS | `net_platform.h` | — | `test_contract`, `test_cover_choice`, `test_download_manager`, `test_entropy` (+29 innych) |
 | [`src/network_client.c`](../src/network_client.c) | Adapter UI do backendu i wątki robocze (katalog, okładki, konta) | `network_client.h` | app_paths, contract, cover_cache, cover_choice, diagnostics, library_index, library_merge, memory_budget, net_platform, network_config, pairing_store, provider, settings_store, sgdb_match, steam_artwork, steam_backend, steam_native, steam_transport, steamgriddb | `test_contract`, `test_download_manager`, `test_epic_account`, `test_gog_account` (+6 innych) |
@@ -30,10 +30,10 @@ Moduły: 166.
 | [`src/performance.c`](../src/performance.c) | Histogramy wydajności i pomocnicze zegary (p95, max) | `performance.h` | — | `test_performance`, `test_contract`, `test_cover_image`, `test_download_manager` (+9 innych) |
 | [`src/performance_probe.c`](../src/performance_probe.c) | Syntetyczny wątek wydajności indeksu biblioteki (tylko diagnostyka) | — | diagnostics, library_index, memory_budget, performance | — |
 | [`src/qr_code.c`](../src/qr_code.c) | Lokalne generowanie kodów QR do logowania i zgłoszeń | `qr_code.h` | — | `test_contract`, `test_download_manager`, `test_epic_account`, `test_gog_account` (+9 innych) |
-| [`src/steam_transport.c`](../src/steam_transport.c) | Transport TLS i WebSocket z przypiętymi publicznymi CA | `steam_transport.h` | memory_budget, net_platform, steam_roots | `test_steam_transport`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+16 innych) |
+| [`src/steam_transport.c`](../src/steam_transport.c) | Transport TLS i WebSocket z przypiętymi publicznymi CA | `steam_transport.h` | memory_budget, net_platform, steam_roots | `test_steam_transport`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+18 innych) |
 | [`src/tls_platform.c`](../src/tls_platform.c) | Haki platformy Mbed TLS: czas UTC i entropia | — | net_platform | `test_contract`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+23 innych) |
 | [`src/video_layout.c`](../src/video_layout.c) | Układ kafelkowy powierzchni VideoOut (z SDL_ps5tilemap) | `video_layout.h` | — | `test_renderer` |
-| [`src/video_ps5.c`](../src/video_ps5.c) | Konfiguracja VideoOut i pętla klatek: wejście, nawigacja, powłoka, rysowanie | `video_ps5.h` | app_paths, app_shell, build_info, diagnostics, download_manager, epic_account, game_launch, game_meta, gog_account, i18n_store, input_keyboard, input_ps5, local_library, memory_budget, network_client, pad_lightbar, performance, renderer, settings_store, system_update, ui_bridge, ui_render, ui_screens, ui_sound, video_layout | `test_epic_only_stack`, `test_gog_only_stack`, `test_pad_lightbar`, `test_ps5_build` (+2 innych) |
+| [`src/video_ps5.c`](../src/video_ps5.c) | Konfiguracja VideoOut i pętla klatek: wejście, nawigacja, powłoka, rysowanie | `video_ps5.h` | app_paths, app_shell, build_info, diagnostics, download_manager, epic_account, game_launch, game_meta, gog_account, i18n_store, input_keyboard, input_ps5, local_library, memory_budget, network_client, pad_lightbar, performance, renderer, settings_store, system_update, ui_bridge, ui_poll, ui_render, ui_screens, ui_sound, video_layout | `test_epic_only_stack`, `test_gog_only_stack`, `test_pad_lightbar`, `test_ps5_build` (+3 innych) |
 
 ## Katalog prywatny, sesje i ustawienia
 
@@ -197,11 +197,12 @@ Moduły: 166.
 | [`src/font_atlas.c`](../src/font_atlas.c) | Atlas pokrycia glifów R8 wbudowanych czcionek | `font_atlas.h` | memory_budget | `test_draw_list`, `test_draw_vk`, `test_runtime_progress`, `test_ui_render` (+1 innych) |
 | [`src/gpu_probe.c`](../src/gpu_probe.c) | Sonda renderera GPU: animowana scena testowa przez RADV z pomiarami czasu | `gpu_probe.h` | diagnostics, draw_cpu, font_atlas, i18n, memory_budget, ui_theme, video_ps5 | `test_draw_vk` |
 | [`src/issue_report.c`](../src/issue_report.c) | Lokalne adresy formularzy GitHuba z dozwolonymi danymi | `issue_report.h` | app_version, game_id, game_profile, runtime_prospero, session_reason, session_state, storage_targets, ui_model | `test_issue_report`, `test_epic_only_stack`, `test_ui_bridge` |
-| [`src/navigation.c`](../src/navigation.c) | Maszyna stanów nawigacji: widoki, historia, fokus i mapa przycisków | `navigation.h` | i18n | `test_navigation`, `test_app_shell`, `test_contract`, `test_epic_only_stack` (+6 innych) |
+| [`src/navigation.c`](../src/navigation.c) | Maszyna stanów nawigacji: widoki, historia, fokus i mapa przycisków | `navigation.h` | i18n | `test_navigation`, `test_app_shell`, `test_contract`, `test_epic_only_stack` (+7 innych) |
 | [`src/renderer.c`](../src/renderer.c) | Dawny renderer CPU i pomocnicze funkcje tekstu UTF-8 (UI zapasowe) | `renderer.h` | i18n | `test_renderer`, `test_qr` |
 | [`src/ui_bridge.c`](../src/ui_bridge.c) | Most UI: model ekranów UI 2.0 zasilany z backendu | `ui_bridge.h` | cover_image, i18n, library_sort, memory_budget, steamworks_layer | `test_ui_bridge`, `test_epic_only_stack`, `test_network_playtime`, `test_runtime_progress` |
 | [`src/ui_bridge_net.c`](../src/ui_bridge_net.c) | Operacje konsolowe mostu UI (sieć, pobieranie, nośniki) | — | app_paths, build_info, cover_image, diagnostics, download_manager, epic_account, epic_cloud, epic_install, epic_launch, epic_library, epic_overlay, epic_playtime, game_data, game_launch, game_meta, game_preset, game_profile, gog_account, gog_cloud, gog_launch, gog_playtime, local_games, local_library, memory_budget, network_client, private_store, psfwd_tile, qr_code, runtime_launch, runtime_prospero, smp_client, steam_cloud, steam_native, steamgriddb, steamworks_layer, ui_bridge | `test_epic_only_stack`, `test_ps5_build`, `test_ui_bridge` |
 | [`src/ui_icons.c`](../src/ui_icons.c) | Ikony przycisków DualSense i logo platform rysowane kreskami | `ui_icons.h` | font_atlas, i18n, ui_theme | `test_ui_icons`, `test_draw_list`, `test_runtime_progress`, `test_ui_screens` |
+| [`src/ui_poll.c`](../src/ui_poll.c) | Kolejność jednego obiegu UI 2.0: pad, bramka synchronizacji, klawiatura, nawigacja, synchronizacja przed rysowaniem, prezentacja | `ui_poll.h` | — | `test_ui_poll` |
 | [`src/ui_render.c`](../src/ui_render.c) | Pętla renderowania listy rysowania na backendzie CPU lub GPU z pomiarami | `ui_render.h` | diagnostics, memory_budget, ui_theme, ui_widgets | `test_ui_render`, `test_runtime_progress`, `test_ui_screens` |
 | [`src/ui_screens.c`](../src/ui_screens.c) | Główne ekrany UI 2.0: Start, siatka biblioteki, szczegóły, listy | `ui_screens.h` | app_version, cover_image, game_details, i18n, library_sort, playtime_display, session_reason, ui_screens_internal | `test_ui_screens`, `test_runtime_progress` |
 | [`src/ui_screens_system.c`](../src/ui_screens_system.c) | Ekrany systemowe UI 2.0: konto, okna dialogowe, ustawienia, pomoc, klawiatura | — | game_details, game_id, game_profile, library_search, ui_screens_internal | `test_runtime_progress`, `test_ui_screens` |
@@ -212,9 +213,9 @@ Moduły: 166.
 
 | Moduł | Opis | Nagłówek | Zależności (nagłówki projektu) | Testy |
 |---|---|---|---|---|
-| [`src/i18n.c`](../src/i18n.c) | Teksty interfejsu: tabele wbudowane, aktywny język, parametry nazwane, liczba mnoga | `i18n.h` | i18n_builtin | `test_i18n`, `test_app_shell`, `test_contract`, `test_download_manager` (+47 innych) |
+| [`src/i18n.c`](../src/i18n.c) | Teksty interfejsu: tabele wbudowane, aktywny język, parametry nazwane, liczba mnoga | `i18n.h` | i18n_builtin | `test_i18n`, `test_app_shell`, `test_contract`, `test_download_manager` (+48 innych) |
 | [`src/i18n_parse.c`](../src/i18n_parse.c) | Parser zewnętrznych plików tłumaczeń .lang (niezaufane wejście) | `i18n_parse.h` | memory_budget | `test_i18n`, `test_lan_paste` |
-| [`src/i18n_plural.c`](../src/i18n_plural.c) | Reguły liczby mnogiej CLDR dla liczb całkowitych | — | i18n | `test_app_shell`, `test_contract`, `test_download_manager`, `test_draw_list` (+47 innych) |
+| [`src/i18n_plural.c`](../src/i18n_plural.c) | Reguły liczby mnogiej CLDR dla liczb całkowitych | — | i18n | `test_app_shell`, `test_contract`, `test_download_manager`, `test_draw_list` (+48 innych) |
 | [`src/i18n_store.c`](../src/i18n_store.c) | Zapis wyboru języka interfejsu (ui-lang.txt) i jego migracja | `i18n_store.h` | app_paths, private_store | `test_i18n`, `test_main_startup` |
 
 ## Dołączone dekodery (third_party)

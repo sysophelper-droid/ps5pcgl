@@ -2373,6 +2373,21 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "offline-size")) rc = offline_size();
     else if (!strcmp(argv[1], "settings-labels")) rc = settings_labels();
     else if (!strcmp(argv[1], "profile-providers")) rc = profile_providers();
+    else if (!strcmp(argv[1], "login-clock")) {
+        setup(0); nav_open(&nav, NAV_LOGIN);
+        rc = ui_view_login_clock(&nav, &model) ? 0 : 1;
+        nav_open(&nav, NAV_EPIC); model.epic.state = UI_EPIC_WAITING;
+        if (!ui_view_login_clock(&nav, &model)) rc = 1;
+        nav_open(&nav, NAV_EXIT);
+        if (!ui_view_login_clock(&nav, &model)) rc = 1;
+        model.epic.state = UI_EPIC_SIGNED_IN;
+        if (ui_view_login_clock(&nav, &model)) rc = 1;
+        nav_open(&nav, NAV_GOG); model.gog.state = UI_EPIC_CONNECTING;
+        if (!ui_view_login_clock(&nav, &model)) rc = 1;
+        model.gog.state = UI_EPIC_EXPIRED;
+        if (ui_view_login_clock(&nav, &model)) rc = 1;
+        printf("{\"login_clock\":%s}\n", rc ? "false" : "true");
+    }
     else if (!strcmp(argv[1], "report") && argc == 4) rc = report_screen(argv[2], argv[3]);
     else rc = 2;
     ui_render_destroy(render);

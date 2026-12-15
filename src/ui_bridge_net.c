@@ -420,6 +420,11 @@ static void net_cdn(void *context, unsigned provider, CdnView *out)
 {
     NetOps *o=context;download_cdn_status(o->downloads,provider,out);
 }
+static int net_background_busy(void *context)
+{
+    const NetOps *o = context;
+    return (o->downloads && o->queue.busy) || o->auto_pending;
+}
 static void net_downloads(void *context, UiModel *model)
 {
     NetOps *o = context;
@@ -1690,7 +1695,8 @@ UiBridge *ui_bridge_net_create(NetworkClient *network, NetworkClient *images, st
         .catalog_find = net_catalog_find, .catalog_lookup = net_catalog_lookup,
         .cover_request = net_cover_request, .cover_view = net_cover_view,
         .large_request = net_large_request, .large_take = net_large_take,
-        .downloads = net_downloads, .updates = downloads ? net_updates : NULL, .cdn = downloads ? net_cdn : NULL, .features = net_features, .action = net_action, .detail = net_detail,
+        .downloads = net_downloads, .updates = downloads ? net_updates : NULL, .cdn = downloads ? net_cdn : NULL, .background_busy = net_background_busy,
+        .features = net_features, .action = net_action, .detail = net_detail,
         .preferred_target = net_preferred_target,
         .favorites_read = net_favorites_read, .favorites_write = net_favorites_write,
         .storage_refresh = net_storage_refresh, .profile_read = net_profile_read,

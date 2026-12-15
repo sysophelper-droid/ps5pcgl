@@ -61,13 +61,15 @@
  *      BBBTTTDDD: B texture budget in force, T bytes held by cached textures, D all device memory
  *      of draw_vk (MiB, each <= 999); sent when the value changed since the last report
  *   26 display of the VULKAN backend (ui_render_attach, once), error = decimal HHHHHII: H refresh rate of
- *      the chosen display mode in 0.01 Hz (5994 = 59.94 Hz; 0 unknown), I swapchain images (<= 99) */
+ *      the chosen display mode in 0.01 Hz (5994 = 59.94 Hz; 0 unknown), I swapchain images (<= 99)
+ *   27 model syncs since the last 5 s loop report; 28 UI thread CPU microseconds in the same interval (when available). */
 
 enum { UI_BACKEND_CPU = 0, UI_BACKEND_VULKAN = 1, UI_BACKEND_VULKAN_CPU = 2 };
 enum { UI_RENDER_FALLBACK = 0, UI_RENDER_GPU = 1, UI_RENDER_GPU_PIXELS = 2, UI_RENDER_CPU = 3, UI_RENDER_LEGACY = 4,
        UI_RENDER_DROPPED = 10, UI_RENDER_INVALID = 12, UI_RENDER_TEXTURES = 13, UI_RENDER_RASTER_US = 14,
        UI_RENDER_GLYPHS = 15, UI_RENDER_FRAMES = 16, UI_RENDER_VK_ERRORS = 17, UI_RENDER_PACE = 18,
-       UI_RENDER_WORK = 19, UI_RENDER_RATE = 24, UI_RENDER_GPU_MEMORY = 25, UI_RENDER_DISPLAY = 26 };
+       UI_RENDER_WORK = 19, UI_RENDER_RATE = 24, UI_RENDER_GPU_MEMORY = 25, UI_RENDER_DISPLAY = 26,
+       UI_RENDER_MODEL_SYNCS = 27, UI_RENDER_THREAD_CPU = 28 };
 #define UI_RENDER_REPORT_US 5000000u
 #define UI_RENDER_VK_ERROR_LIMIT 8u /* consecutive present failures before the display counts as lost */
 /* Frame pacing (GPU_RENDERER_60_PLAN step 2, item 60), decided by ui_render_frame_due for

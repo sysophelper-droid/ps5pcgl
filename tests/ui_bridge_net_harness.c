@@ -1199,9 +1199,19 @@ int main(void)
         UiViewRequest none = {0, 0, 0, 0, 0, 0};
         ui_bridge_sync(b, &status, &none, 8000);
         CHECK(m->data_feature == UI_FEATURE_READY && m->data_clean.state == UI_DATA_IDLE);
+        for (unsigned i = 0; i < 250 && ui_bridge_sync_due(b, &status, &none, 8001, UI_SYNC_IDLE); ++i) {
+            usleep(1000); ui_bridge_sync(b, &status, &none, 8000);
+        }
+        CHECK(!ui_bridge_sync_due(b, &status, &none, 8001, UI_SYNC_IDLE));
+        queue.busy = 1;   /* update/CDN/storage activity, with no projected menu or active queue row */
+        ui_bridge_sync(b, &status, &none, 8001);
+        CHECK(ui_bridge_sync_due(b, &status, &none, 8002, UI_SYNC_IDLE));
+        queue.busy = 0;
+        ui_bridge_sync(b, &status, &none, 8002);
+        CHECK(!ui_bridge_sync_due(b, &status, &none, 8003, UI_SYNC_IDLE));
         UiIntent scan = {UI_INTENT_DATA_SCAN, 0, 0}, clean = {UI_INTENT_DATA_CLEAN, 0, 0};
-        CHECK(!ui_bridge_intent(b, &scan, 8001));
-        for (int i = 0; i < 500 && m->data_clean.state != UI_DATA_READY; ++i) { usleep(2000); ui_bridge_sync(b, &status, &none, 8002 + (uint64_t)i); }
+        CHECK(!ui_bridge_intent(b, &scan, 8003));
+        for (int i = 0; i < 500 && m->data_clean.state != UI_DATA_READY; ++i) { usleep(2000); ui_bridge_sync(b, &status, &none, 8004 + (uint64_t)i); }
         CHECK(m->data_clean.state == UI_DATA_READY && m->data_clean.games == 2 && m->data_clean.bytes == 7000 && m->data_clean.at_least && scan_measure == 1);
         int k220 = 0, k440 = 0, k550 = 0, klocal = 0;
         for (unsigned i = 0; i < scan_keep_count; ++i) { k220 |= scan_keep[i] == 220; k440 |= scan_keep[i] == 440; k550 |= scan_keep[i] == 550; klocal |= scan_keep[i] == GAME_ID(PROVIDER_LOCAL, 7); }

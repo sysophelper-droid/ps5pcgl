@@ -110,7 +110,7 @@ typedef struct {
 typedef struct { int missing, errors, animating; } UiFrameResult;
 
 void ui_view_init(UiViewState *view);
-/* Once per frame before the bridge sync: follows the focus (scroll and zoom
+/* Before a bridge sync: follows the focus (scroll and zoom
  * targets) and fills the bridge request (library window, game, storage). */
 void ui_view_request(UiViewState *view, const Navigation *nav, const AppShell *shell, const UiModel *model,
                      uint64_t now, UiViewRequest *out);
@@ -125,6 +125,8 @@ unsigned ui_view_large_covers(const UiViewState *view, const Navigation *nav, co
                               UiLargeWant *wants, unsigned capacity);
 /* L2/R2 jump happened: show the letter overlay. */
 void ui_view_letter(UiViewState *view, uint64_t now);
+/* A visible login screen (including under an overlay) needs wall-clock redraws. */
+int ui_view_login_clock(const Navigation *nav, const UiModel *model);
 /* Visible grid rows [first, last] for a scroll position and entry count. */
 void ui_grid_rows(float scroll, uint32_t total, uint32_t *first, uint32_t *last);
 /* Scroll target (rows) keeping `focus` visible: the focused row on top,
