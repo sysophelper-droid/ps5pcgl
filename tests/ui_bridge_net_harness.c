@@ -110,6 +110,17 @@ int network_catalog_set_providers(NetworkClient *c, unsigned providers)
     ++provider_calls; provider_seen = providers; status.catalog_providers = providers;
     return 0;
 }
+/* O14: the bridge sends both in one call (network_catalog_set_view); the two above stay for other callers. */
+static uint32_t view_calls;
+int network_catalog_set_view(NetworkClient *c, int filter, unsigned providers)
+{
+    CHECK(c == &network_object);
+    if (filter < NETWORK_FILTER_NOT_GAMES || filter > 5 || !(providers & LIBRARY_PROVIDERS_ALL) || (providers & ~LIBRARY_PROVIDERS_ALL)) { errno = EINVAL; return -1; }
+    if (catalog_down) return -1;
+    ++view_calls; ++provider_calls; provider_seen = providers; status.catalog_providers = providers;
+    if (status.catalog_filter != filter) { status.catalog_filter = filter; ++filter_changes; catalog_publish(); }
+    return 0;
+}
 int network_catalog_window(NetworkClient *c, uint32_t first, uint32_t count, ContractApp *out, uint32_t *total)
 {
     CHECK(c == &network_object && out && total);
@@ -630,6 +641,7 @@ int main(void)
     CHECK(status.catalog_filter == NETWORK_FILTER_NOT_GAMES && filter_changes == 1 && m->total == 120 &&
           m->window_count == 64 && m->window[0].appid == 20000u + 700000u && m->window[63].appid == 20000u + 700000u + 63u);
     CHECK(provider_calls > 0 && provider_seen == LIBRARY_PROVIDERS_ALL && m->providers == 0);   /* one platform: no platform tabs */
+    CHECK(view_calls == provider_calls);   /* O14: the console glue uses the one-call path only */
     tab.value = UI_TAB_ALL; (void)ui_bridge_intent(b, &tab, 1020);
     ui_bridge_sync(b, &status, &r, 1032);
     ui_bridge_sync(b, &status, &r, 1033);

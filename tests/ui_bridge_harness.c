@@ -564,6 +564,58 @@ static int window(void)
     return 0;
 }
 
+/* O14: the one-call catalog_select (one recompute of the selection) against filter + providers in two calls: the same
+ * tab sequence (type filter and provider mask changing together, alone, not at all, catalog not ready) gives the same
+ * filter, mask, window and totals; with catalog_select the two old ops are never called (and may be NULL). */
+static uint32_t select_calls;
+static int fake_select(void *c, int filter, unsigned providers) { (void)c; ++select_calls; filter_value = filter; providers_value = providers; return catalog_ok ? 0 : -1; }
+enum { SELECT_STEPS = 14 };
+typedef struct { int tab, filter, library; unsigned providers, model_providers; uint32_t total, count, first_id, last_id; } SelectTrace;
+static int select_run(int one_call, SelectTrace *trace)
+{
+    catalog_count = 20000;
+    UiBridgeOps o = ops();
+    if (one_call) { o.catalog_select = fake_select; o.catalog_filter = NULL; o.catalog_providers = NULL; }
+    UiBridge *b = ui_bridge_create(&o);
+    if (!b) return 1;
+    signed_in();
+    net.library_providers = 1u << PROVIDER_STEAM | 1u << PROVIDER_EPIC; net.provider_games[PROVIDER_STEAM] = 17000; net.provider_games[PROVIDER_EPIC] = 1000;
+    const UiModel *m = settle(b, 0, 10, 0);
+    UiIntent dlc = {UI_INTENT_PREF_DLC_TAB, 0, 1};
+    if (ui_bridge_intent(b, &dlc, clock_ms)) { ui_bridge_destroy(b); return 2; }
+    static const int tabs[SELECT_STEPS] = {UI_TAB_ALL, UI_TAB_OTHER, UI_TAB_STEAM, UI_TAB_OTHER, UI_TAB_EPIC, UI_TAB_EPIC, UI_TAB_ALL, UI_TAB_EPIC,
+                                           UI_TAB_OTHER, UI_TAB_STEAM, UI_TAB_EPIC, UI_TAB_OTHER, UI_TAB_ALL, UI_TAB_STEAM};
+    for (unsigned i = 0; i < SELECT_STEPS; ++i) {
+        UiIntent tab = {UI_INTENT_TAB, 0, tabs[i]};
+        catalog_ok = i != 9;                                  /* one step with the catalog not ready */
+        if (i == 9) net.licenses_total = 19999;    /* new catalog key: the window is fetched again */
+        if (ui_bridge_intent(b, &tab, clock_ms)) { ui_bridge_destroy(b); catalog_ok = 1; return 3; }
+        m = frame_sync(b, i * 37u, 64, 0, 0);
+        trace[i] = (SelectTrace){m->tab, filter_value, (int)m->library, providers_value, m->providers, m->total, m->window_count,
+                                 m->window_count ? m->window[0].appid : 0, m->window_count ? m->window[m->window_count - 1].appid : 0};
+        if (i == 9) { trace[i].filter = trace[i].providers = 0; net.licenses_total = 20000; catalog_ok = 1; }   /* refused: what was asked is not state */
+    }
+    catalog_ok = 1; ui_bridge_destroy(b); catalog_count = 100;
+    return 0;
+}
+static int select_view(void)
+{
+    SelectTrace two[SELECT_STEPS], one[SELECT_STEPS];
+    memset(two, 0, sizeof(two)); memset(one, 0, sizeof(one));
+    CHECK(!select_run(0, two), 3700);
+    uint32_t filters = filter_calls;
+    select_calls = 0;
+    CHECK(!select_run(1, one), 3701);
+    CHECK(filter_calls == filters && select_calls >= SELECT_STEPS, 3702);   /* only the one-call op was used */
+    for (unsigned i = 0; i < SELECT_STEPS; ++i) CHECK(!memcmp(&two[i], &one[i], sizeof(two[i])), 3710 + (int)i);
+    /* the sequence really moved both: "DLC i inne" = not games over every platform, Epic = games of Epic */
+    CHECK(one[1].filter == UI_FILTER_NOT_GAMES && one[1].providers == LIBRARY_PROVIDERS_ALL && one[1].tab == UI_TAB_OTHER, 3730);
+    CHECK(one[4].filter == 0 && one[4].providers == 1u << PROVIDER_EPIC && one[4].tab == UI_TAB_EPIC && one[4].model_providers == 3u, 3731);
+    CHECK(one[9].total == 0 && one[9].count == 0 && one[10].count == 64, 3732);   /* not ready: no rows, then back */
+    printf("{\"select_view\":true,\"steps\":%u,\"select_calls\":%u}\n", SELECT_STEPS, select_calls);
+    return 0;
+}
+
 static int installed_tabs(void)
 {
     targets();
@@ -3376,6 +3428,7 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "codec")) rc = codec();
     else if (!strcmp(argv[1], "favorites")) rc = favorites();
     else if (!strcmp(argv[1], "window")) rc = window();
+    else if (!strcmp(argv[1], "select_view")) rc = select_view();
     else if (!strcmp(argv[1], "installed")) rc = installed_tabs();
     else if (!strcmp(argv[1], "intents")) rc = intents();
     else if (!strcmp(argv[1], "covers")) rc = covers();

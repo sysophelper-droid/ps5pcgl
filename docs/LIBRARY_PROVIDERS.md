@@ -51,6 +51,10 @@ Dla użytkownika samego Steam zmienia się tylko jedno: na okładkach i w szczeg
   `steam_catalog.c` i tak pomija takie AppID.
 - `network_catalog_set_providers(c, mask)` wybiera platformy w widoku katalogu (zakładki platform). Nowa
   biblioteka przywraca `LIBRARY_PROVIDERS_ALL`.
+- `network_catalog_set_view(c, filter, mask)` (O14, 1.4.4) ustawia filtr typu i maskę platform jednym wywołaniem.
+  Gdy zmiana zakładki zmienia oba (np. Steam → „DLC i inne”), wybór jest liczony raz, a nie dwa razy. Wynik jest
+  taki sam jak `set_filter`, a potem `set_providers`: ta sama kolejność, strona wraca do 0 tylko przy zmianie.
+  Pomiar na 20 000 pozycjach jest w `tests/test_network_catalog.py`.
 - `NetworkStatus` dostał pola `library_providers`, `catalog_providers`, `provider_games[]` i `library_dropped`.
 - `LibraryIndex`: funkcja `library_index_select_providers(…, mask, …)` przyjmuje maskę dostawców. Maska
   „wszyscy” nie filtruje niczego, także identyfikatorów spoza znanych dostawców, więc dawne zachowanie zostaje.
@@ -69,7 +73,8 @@ Dla użytkownika samego Steam zmienia się tylko jedno: na okładkach i w szczeg
 - Zakładka platformy pokazuje **gry** tej platformy (`app_type 0`, jak „Wszystkie”). DLC i inne pozycje wszystkich
   platform są w „DLC i inne”. Licznik zakładki to `provider_games[p]`.
 - Mostek ustawia platformy operacją `UiBridgeOps.catalog_providers` (opcjonalną) razem z filtrem typu. Bez tej
-  operacji zakładki platform się nie pojawiają (`m->providers = 0`).
+  operacji zakładki platform się nie pojawiają (`m->providers = 0`). Opcjonalna `catalog_select` (O14) robi oba kroki
+  naraz i wtedy zastępuje obie operacje; mostek konsoli (`ui_bridge_net.c`) jej używa.
 - Zakładka platformy ma przed etykietą logo platformy (30 px, styl odwrócony; na zakładce wybranej styl
   podstawowy). Pusta zakładka platformy pokazuje komunikat „Brak gier tej platformy”.
 

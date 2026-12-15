@@ -412,9 +412,16 @@ static int response(const char *buf,size_t length,int json,const char **body,siz
 
 /* Sort orders are prepared by the worker before publication. Changing a page
  * reads only its eight records; query/filter work is cached by LibraryIndex. */
+#ifdef NETWORK_CLIENT_TEST
+static _Atomic unsigned long view_computes;   /* host tests: full selections computed (O14) */
+unsigned long network_test_view_computes(void){return atomic_load(&view_computes);}
+#endif
 static void catalog_view_locked(NetworkClient *c)
 {
     NetworkStatus *s=&c->status;
+#ifdef NETWORK_CLIENT_TEST
+    atomic_fetch_add(&view_computes,1);
+#endif
     (void)library_index_select_providers(c->catalog_index,s->catalog_query,s->catalog_filter,s->catalog_providers?s->catalog_providers:LIBRARY_PROVIDERS_ALL,s->catalog_sort);
     uint32_t matches=library_index_count(c->catalog_index);
     s->catalog_matches=matches;s->licenses_pages=matches?(matches+7)/8:1;
@@ -1278,6 +1285,17 @@ int network_catalog_set_providers(NetworkClient *c,unsigned providers)
     pthread_mutex_lock(&c->lock);
     if(!catalog_ready_locked(c)){pthread_mutex_unlock(&c->lock);return -1;}
     if(c->status.catalog_providers!=providers){c->status.catalog_providers=providers;c->status.licenses_page=0;catalog_view_locked(c);++c->status.revision;}
+    pthread_mutex_unlock(&c->lock);return 0;
+}
+/* O14: type filter and provider mask in one step (a tab change usually moves both): one selection pass instead of
+ * two, same result as set_filter then set_providers (page reset when either changes, nothing when neither does). */
+int network_catalog_set_view(NetworkClient *c,int filter,unsigned providers)
+{
+    if(!c||filter<NETWORK_FILTER_NOT_GAMES||filter>5||!(providers&LIBRARY_PROVIDERS_ALL)||(providers&~LIBRARY_PROVIDERS_ALL)){errno=EINVAL;return -1;}
+    pthread_mutex_lock(&c->lock);
+    if(!catalog_ready_locked(c)){pthread_mutex_unlock(&c->lock);return -1;}
+    if(c->status.catalog_filter!=filter||c->status.catalog_providers!=providers){c->status.catalog_filter=filter;c->status.catalog_providers=providers;
+        c->status.licenses_page=0;catalog_view_locked(c);++c->status.revision;}
     pthread_mutex_unlock(&c->lock);return 0;
 }
 static _Atomic(NetworkPlaytimeHook) playtime_hook;
