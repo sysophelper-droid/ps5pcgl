@@ -113,6 +113,19 @@ rekordu i kontrole co miniatury (klucz pamięci, skrót pikseli, LRU, brak dowi�
 blokadą `cover-cache.lock`). Od 2026-10-28 wylogowanie **nie** czyści okładek (sekcja „Okładki na dysku”); usuwa je tylko
 „Wyczyść cache” (`cover_cache_clear_all`, wszystkie trzy pamięci każdego dostawcy razem z plikami `*.tmp`).
 
+**Duplikaty w indeksie** (O6, `docs/research/PEERS_2026-12-12.md`): każdy odczyt indeksu sprawdza, czy żaden identyfikator
+nie powtarza się w dwóch slotach. Wcześniejsze wersje porównywały każdą parę (523 776 porównań przy 1024 slotach),
+1.4.3 miała tablicę mieszającą z próbkowaniem liniowym (szybka, ale ułożone złośliwie identyfikatory, wspólne 11 niskich
+bitów, tworzą jeden łańcuch próbek: 430 µs; do tego własna alokacja, która przy braku pamięci dawała -1). Od 1.4.4
+identyfikatory zajętych slotów trafiają do lokalnej tablicy 4 KiB (wątki okładek mają stos ≥ 512 KiB), są sortowane
+własnym sortowaniem przez kopcowanie (bez alokacji i bez libc, O(n log n) dla dowolnej zawartości, najwyżej 1024 wpisy)
+i porównywane parami sąsiednimi. Indeks przyjmowany i odrzucany jest dokładnie tak samo jak wcześniej (test różnicowy
+`tests/cover_index_diff_harness.c`, także przez `load_index`: odrzucony plik zostawia pusty indeks z kluczem publicznym).
+Ponieważ odczyt nie alokuje już nic poza buforem pliku, przy braku pamięci zwraca 0/-2 tam, gdzie tablica mieszająca
+z 1.4.3 mogła zwrócić -1 (zamierzone). Zapis rezerwuje bufor indeksu przed podmianą pliku obrazu, więc brak pamięci
+nie zostawia starego indeksu wskazującego nowy obraz. Pomiar na Macu (`-O2`, pełny indeks 1024 slotów): samo sprawdzenie duplikatów
+64 µs → 15 µs (najgorszy kształt danych 17 µs), cały odczyt indeksu 335 µs → 173 µs (resztę zajmuje SHA-256 pliku).
+
 Adresy okładek Epic zapisuje każda synchronizacja w prywatnym pliku `epic-art.bin` (związany z kontem skrótem, bez
 identyfikatora konta, z sumą kontrolną); po starcie z biblioteką z cache adresy są wczytywane z niego, więc brakujące
 okładki pobierają się bez ręcznej synchronizacji. Wylogowanie z Epic i „Wyczyść cache” usuwają plik. Opis: [LIBRARY_PROVIDERS.md](LIBRARY_PROVIDERS.md).
@@ -316,7 +329,8 @@ okładki”, „Ustawienia: Wyczyść cache”. Zaimplementowane na hoście; pr�
 ### Testy (host)
 
 `tests/test_cover_cache.py` (odczyt dowolnego konta i bez konta, brak wygasania, indeks z kluczem konta z wcześniejszej
-wersji, `cover_cache_clear_all`, `cover_cache_list`), `tests/test_native_adapter.py` (okładki po wylogowaniu Steam i Epic
+wersji, `cover_cache_clear_all`, `cover_cache_list`, test różnicowy sprawdzania duplikatów indeksu na 9000 losowych
+i uszkodzonych indeksach z ASan/UBSan), `tests/test_native_adapter.py` (okładki po wylogowaniu Steam i Epic
 z dysku bez żądania; 32 okładki na 4 wątkach, w locie naraz 2–5, czas < ⅔ szeregowego; porażka bez natychmiastowego
 ponowienia; „Pobierz wszystkie”: 360 gier, zapisane bez żądania, drugi przebieg bez żądań, przerwanie; „Wyczyść cache”
 z zachowaniem wyborów; licznik pamięci 0), `tests/test_epic_account.py` (okładki Epic po wylogowaniu,
