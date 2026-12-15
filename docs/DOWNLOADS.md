@@ -265,7 +265,8 @@ pobierania blokował przydział następnych fragmentów. Teraz:
 | EResult 10, 16, 20, 48, 84 (CM) lub błąd transportu | `WAITING`, `DL_ERR_NETWORK` |
 | odmowa klucza / appinfo (EResult ≠ 1, inne), kod manifestu 0 | `FAILED`, `DL_ERR_NOT_OWNED`, „Sprawdź, czy gra jest na Twoim koncie Steam.” |
 | CDN: 3 kolejne błędy serwera | serwer wyłączony na min(12 × baza, 60 s); następny serwer |
-| CDN: 429/503 z `Retry-After` | serwer wyłączony na podany czas (≤ 3600 s, WP-C), bez ponowienia na nim |
+| Steam CDN: 429/503 z `Retry-After` | serwer wyłączony na podany czas (≤ 3600 s, WP-C), bez ponowienia na nim |
+| Epic/GOG CDN: 429/503 (O17) | od razu kolejne lustro; `Retry-After` (1–120 s) odczekiwane tylko przed ponowieniem na tym samym serwerze |
 | wszystkie serwery wyłączone | jednorazowe odświeżenie listy (CM), potem czekanie ≤ 30 s albo `WAITING` |
 | manifest: 401/403/404/410 | jedno odświeżenie kodu żądania, potem kolejne serwery; 3× 404/410 → `FAILED` `DL_ERR_MANIFEST` |
 | kod żądania manifestu starszy niż 5 min | pobierany ponownie przed żądaniem |
@@ -280,6 +281,18 @@ Odstęp ponowień: `baza × 2^(n−1)` (baza 5 s, maks. 5 min, lub dłużej, gdy
 błędy sieci, konta i nośnika ponawiane są bez limitu (warunki zewnętrzne). Ponowione zadanie
 zaczyna od appinfo, ale dziennik sprawia, że pobrane fragmenty nie są pobierane drugi raz.
 
+Epic i GOG odczytują `Retry-After` jako liczbę sekund albo datę HTTP w UTC. Wartość zero i data
+z przeszłości oznaczają 1 s. Brak lub błąd nagłówka uruchamia odczekanie 1, 2, 4, 8 lub 16 s
+z losowym dodatkiem 0–255 ms przed kolejną próbą w tej samej serii. Anulowanie i wstrzymanie
+przerywają czekanie. Po ostatniej próbie wskazówka z CDN wydłuża odstęp kolejki, jeśli jej
+dotychczasowe opóźnienie jest krótsze. Obowiązują dotychczasowe limity prób.
+
+Wskazówka opisuje serwer, który ją wysłał, a nie kolejne lustro. Odmowa 429/503 przełącza więc
+od razu na inne lustro (manifest Epic, bazy fragmentów Epic/GOG, hosty manifestów zależności
+i depotów GOG). Czekanie dotyczy tylko kolejnej próby na serwerze, który odmówił (jedna baza,
+powrót rotacji do tej bazy). Gdy odmówiły już wszystkie lustra w rundzie, próba czeka do końca
+najkrótszej wskazówki. Kolejny depot GOG zaczyna od hosta, który ostatnio odpowiedział.
+
 Nieudana świeża instalacja (np. odmowa licencji) przed pobraniem danych usuwa pusty folder gry
 tylko wtedy, gdy ten folder powstał w tym przebiegu. Instalacja wznowiona z dziennika po
 restarcie, która skończy się `FAILED`, zostawia pobrane dane: „Ponów” je wykorzystuje,
@@ -287,6 +300,25 @@ restarcie, która skończy się `FAILED`, zostawia pobrane dane: „Ponów” je
 
 Nie zaimplementowano tokenu CDN (`GetCDNAuthToken`) dla odpowiedzi 403 — `steam_depot.h` go
 nie udostępnia; 403 traktowane jest jak błąd serwera (rotacja), a dla manifestu — jak odmowa kodu.
+
+### Ponowne użycie HTTPS (O4)
+
+Wątki katalogu i biblioteki Epic oraz wątki okładek Epic/GOG mogą wysyłać kolejne żądania GET
+przez to samo połączenie TLS. Wątek przechowuje do czterech połączeń, po jednym dla każdej
+pary host–port. Zamyka je po 15 s bezczynności lub po zakończeniu pracy. Gdy zabraknie miejsca,
+zamyka najdawniej używane połączenie. Weryfikacja łańcucha certyfikatu i nazwy hosta odbywa się
+przy każdym nowym połączeniu.
+
+Transport odczytuje całe ciało według `Content-Length` albo do końca kodowania chunked wraz
+z trailerami. Limity obejmują 8 KiB nagłówka, 64 pola, 32 pola trailera i podany przez wywołującego
+rozmiar ciała. Niejednoznaczne obramowanie, nadmiarowe bajty i krótki odczyt kończą połączenie.
+Bajty po poprawnie obramowanej odpowiedzi (np. dodatkowy CRLF) zamykają tylko gniazdo razem z nimi;
+żądanie zwraca odczytane ciało.
+Po `Connection: close` i po ciele ograniczonym zamknięciem gniazda kolejne żądanie otwiera
+nowe połączenie. Jeżeli używane ponownie gniazdo zamknie się przed pierwszym bajtem odpowiedzi,
+transport może powtórzyć GET raz na nowym połączeniu.
+
+Wewnętrzne próby odbioru opisuje `DOWNLOADS_VERIFICATION.md`.
 
 ## 6. Wstrzymanie, anulowanie, restart
 
@@ -432,6 +464,7 @@ Nigdy: appid, nazwy, ścieżki, hosty, klucze, kody, tokeny.
 | `depot.stage` | 30 plan depotu | fragmenty do pobrania |
 | `depot.stage` | 31 lista serwerów CDN | liczba serwerów |
 | `depot.stage` | 32 depot zatwierdzony | zapisane pliki |
+| `depot.stage` | 70 pierwsza odpowiedź 429 lub 503 dla fragmentu Epic/GOG (raz na status w pakiecie) | status HTTP |
 | `depot.stage` | 4277 test serwerów pobierania zakończony (od 1.4.2) | liczba pomiarów |
 | `depot.failed` | 4201 transport CDN fragmentu | `STEAM_IO_*` |
 | `depot.failed` | 4203 status HTTP ≠ 2xx | status |

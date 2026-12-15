@@ -280,7 +280,7 @@ static int fetch(const char *url,const char *query,size_t limit,atomic_int *canc
     if(!slash||hn>=sizeof(name))return STEAM_IO_PROTOCOL;memcpy(name,host,hn);name[hn]=0;
     int n=snprintf(path,sizeof(path),"%s%s%s",slash,strchr(slash,'?')?"&":"?",query);if(n<0||(size_t)n>=sizeof(path))return STEAM_IO_PROTOCOL;
     atomic_int local;atomic_init(&local,0);unsigned char *data=NULL;size_t used=0;int status=0;
-    int rc=steam_http_get_headers(name,path,"image/jpeg, image/png",NULL,limit,cancel?cancel:&local,&data,&used,&status);
+    int rc=steam_http_get_persistent(name,path,"image/jpeg, image/png",NULL,limit,cancel?cancel:&local,&data,&used,&status);
     if(!rc){if(status==404||status==410)rc=STEAM_IO_NOT_FOUND;else if(status!=200)rc=status==429||status>=500?STEAM_IO_ERROR:STEAM_IO_PROTOCOL;
         else if(!still_image(data,used))rc=STEAM_IO_PROTOCOL;else{*body=data;*size=used;data=NULL;}}
     memory_free(data);return rc;
@@ -311,7 +311,7 @@ static int asset(uint32_t id,const char *ref,size_t limit,atomic_int *cancelled,
 static int library_http(const char *host,const char *path,const char *extra,size_t limit,atomic_int *cancel,unsigned char **body,size_t *size,int *status){
     char headers[sizeof(EPIC_USER_AGENT)+EPIC_LIBRARY_TOKEN_MAX+64];
     int n=snprintf(headers,sizeof(headers),"%s%s",EPIC_USER_AGENT,extra?extra:"");
-    int rc=n<0||(size_t)n>=sizeof(headers)?STEAM_IO_LIMIT:steam_http_get_headers(host,path,"application/json",headers,limit,cancel,body,size,status);
+    int rc=n<0||(size_t)n>=sizeof(headers)?STEAM_IO_LIMIT:steam_http_get_persistent(host,path,"application/json",headers,limit,cancel,body,size,status);
     wipe(headers,sizeof(headers));return rc;
 }
 static int app_cmp(const void *a,const void *b){uint32_t x=((const ContractApp *)a)->appid,y=((const ContractApp *)b)->appid;return x<y?-1:x>y;}

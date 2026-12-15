@@ -99,7 +99,7 @@ int epic_catalog_cache_description(const char *directory,const char *namespace_i
                                    char *out,size_t capacity,char *full,size_t full_capacity);
 /* Transport hook (integration may route through epic_http): same contract as steam_http_get_headers with
  * accept "application/json"; extra_headers carries the Authorization line and is wiped by the caller. NULL restores
- * the default (steam_http_get_headers). */
+ * the default (steam_http_get_persistent). */
 typedef int (*EpicLibraryHttp)(const char *host,const char *path,const char *extra_headers,size_t limit,atomic_int *cancel,unsigned char **body,size_t *size,int *status);
 void epic_library_set_http(EpicLibraryHttp);       /* process-wide; set before worker threads start */
 /* ---- containers (managed memory) ---- */

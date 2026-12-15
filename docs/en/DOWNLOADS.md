@@ -269,7 +269,8 @@ thread blocked the allocation of further chunks. Now:
 | EResult 10, 16, 20, 48, 84 (CM) or transport error | `WAITING`, `DL_ERR_NETWORK` |
 | key / appinfo refusal (EResult ≠ 1, others), manifest code 0 | `FAILED`, `DL_ERR_NOT_OWNED`, “Check that the game is on your Steam account.” |
 | CDN: 3 consecutive server errors | server disabled for min(12 × base, 60 s); next server |
-| CDN: 429/503 with `Retry-After` | server disabled for the given time (≤ 3600 s, WP-C), no retry on it |
+| Steam CDN: 429/503 with `Retry-After` | server disabled for the given time (≤ 3600 s, WP-C), no retry on it |
+| Epic/GOG CDN: 429/503 (O17) | the next mirror at once; `Retry-After` (1–120 s) is waited for only before a retry on the same server |
 | all servers disabled | one-time list refresh (CM), then wait ≤ 30 s or `WAITING` |
 | manifest: 401/403/404/410 | one request code refresh, then further servers; 3× 404/410 → `FAILED` `DL_ERR_MANIFEST` |
 | manifest request code older than 5 min | fetched again before the request |
@@ -284,6 +285,18 @@ Retry interval: `base × 2^(n−1)` (base 5 s, max. 5 min, or longer when the se
 network, account and storage errors are retried without limit (external conditions). A retried job
 starts from appinfo, but the journal ensures that downloaded chunks are not downloaded a second time.
 
+Epic and GOG read `Retry-After` as a number of seconds or a UTC HTTP date. Zero and dates
+in the past mean 1 s. A missing or invalid header triggers a 1, 2, 4, 8, or 16 s delay plus
+0–255 ms of jitter before the next attempt in the same series. Cancel and pause interrupt
+the wait. After the final attempt, a CDN hint extends the queue delay if its current delay
+is shorter. The existing attempt limits still apply.
+
+The hint describes the server that sent it, not the next mirror. A 429/503 therefore switches
+to another mirror at once (Epic manifest, Epic/GOG chunk bases, GOG dependency and depot
+manifest hosts). The wait applies only to the next attempt on the server that refused (a single
+base, or the rotation returning to that base). Once every mirror in the round has refused, the
+attempt waits until the shortest hint ends. The next GOG depot starts at the host that last answered.
+
 A failed fresh installation (e.g. license refusal) before any data was downloaded removes the empty game folder
 only if that folder was created in this run. An installation resumed from the journal after a
 restart that ends as `FAILED` keeps the downloaded data: “Retry” reuses it,
@@ -291,6 +304,23 @@ restart that ends as `FAILED` keeps the downloaded data: “Retry” reuses it,
 
 The CDN token (`GetCDNAuthToken`) for 403 responses is not implemented — `steam_depot.h` does not
 expose it; 403 is treated as a server error (rotation), and for a manifest — as a code refusal.
+
+### HTTPS connection reuse (O4)
+
+Epic catalog and library workers and Epic/GOG cover workers can send successive GET requests
+on the same TLS connection. Each worker keeps up to four connections, one per host and port.
+It closes them after 15 s idle or at worker exit. When all slots are in use, it closes
+the least recently used connection. Each new connection verifies the certificate chain and hostname.
+
+The transport reads the entire body according to `Content-Length` or to the end of chunked
+encoding, including trailers. Limits cover 8 KiB of response headers, 64 header fields, 32 trailer
+fields, and the caller's body size limit. Ambiguous framing, unsolicited bytes, and short reads
+close the connection. Bytes after a correctly framed response (e.g. a stray CRLF) only close the
+socket together with them; the request returns the body it read. After `Connection: close` or a body delimited by socket closure, the next
+request opens a new connection. If a reused socket closes before the first byte of a response,
+the transport can replay the GET once on a fresh connection.
+
+The internal `DOWNLOADS_VERIFICATION.md` describes the acceptance trials.
 
 ## 6. Pause, cancel, restart
 
@@ -436,6 +466,7 @@ Never: appid, names, paths, hosts, keys, codes, tokens.
 | `depot.stage` | 30 depot plan | chunks to download |
 | `depot.stage` | 31 CDN server list | number of servers |
 | `depot.stage` | 32 depot committed | files written |
+| `depot.stage` | 70 first 429 or 503 response for an Epic/GOG chunk (once per status per package) | HTTP status |
 | `depot.stage` | 4277 download server test completed (from 1.4.2) | number of samples |
 | `depot.failed` | 4201 CDN transport of a chunk | `STEAM_IO_*` |
 | `depot.failed` | 4203 HTTP status ≠ 2xx | status |

@@ -36,7 +36,7 @@ int epic_overlay_ensure(const char *dir,const char *token,atomic_int *cancel){
     if(!assets||!target||!previous)goto done;
     if((rc=epic_install_assets(token,EPIC_OVERLAY_NAMESPACE,EPIC_OVERLAY_CATALOG,EPIC_OVERLAY_APP,cancel,assets,NULL)))goto done;
     if(installed&&assets->build_version[0]&&!strcmp(assets->build_version,build)){mark_checked(dir);rc=0;goto done;}
-    if((rc=epic_install_fetch_manifest(assets,EPIC_MANIFEST_MAX_BYTES,cancel,target)))goto done;
+    if((rc=epic_install_fetch_manifest(assets,EPIC_MANIFEST_MAX_BYTES,cancel,target,NULL)))goto done;
     have_previous=!epic_install_manifest_load(dir,PACKAGE,previous);
     EpicPackageSpec spec;memset(&spec,0,sizeof(spec));EpicPackageStats st;memset(&st,0,sizeof(st));
     spec.game_dir=dir;spec.package=PACKAGE;spec.target=target;spec.previous=have_previous?previous:NULL;spec.assets=assets;spec.workers=4;

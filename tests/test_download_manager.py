@@ -203,7 +203,7 @@ class DownloadManagerTests(unittest.TestCase):
                         str(ROOT / 'tests/native_adapter_fake.c'), str(ROOT / 'tests/sgdb_fake.c'), *[str(ROOT / 'src' / f) for f in NET + DM], str(archive), '-o', str(cls.exe)], check=True)
         cls.calls_exe = build / 'calls_asan'
         subprocess.run([*flags, str(ROOT / 'tests/native_adapter_calls_harness.c'), str(ROOT / 'tests/native_adapter_fake.c'), str(ROOT / 'tests/sgdb_fake.c'),
-                        *[str(ROOT / 'src' / f) for f in NET], str(archive), '-o', str(cls.calls_exe)], check=True)
+                        *[str(ROOT / 'src' / f) for f in NET + ['steam_transport.c']], str(archive), '-o', str(cls.calls_exe)], check=True)
         crypt_dir = work / 'crypt'; crypt_dir.mkdir()
         cls.crypt = ChunkHarness(crypt_dir, sanitize=False)
         # Game 20 v1: base depot 201 (3 files, a directory, an empty file) + owned DLC depot 401;

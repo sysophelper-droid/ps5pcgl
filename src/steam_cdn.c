@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
 
 #define CDN_HEADER_LIMIT 8192u
 #define CDN_HEADER_LINES 64u
@@ -84,6 +85,43 @@ SteamCdn *steam_cdn_create_host(const char *host,atomic_int *cancelled){
 }
 void steam_cdn_destroy(SteamCdn *c){if(!c)return;drop(c);memset(c,0,sizeof(*c));memory_free(c);}
 unsigned steam_cdn_retry_after(const SteamCdn *c){return c?c->retry_after:0;}
+static int wait_ms(unsigned ms,atomic_int *cancel){
+ uint64_t start=np_milliseconds();
+ for(;;){
+  if(cancel&&atomic_load(cancel))return STEAM_IO_CANCELLED;
+  uint64_t elapsed=np_milliseconds()-start;if(elapsed>=ms)return 0;
+  unsigned left=ms-(unsigned)elapsed;usleep((left<25u?left:25u)*1000u);
+ }
+}
+static unsigned install_delay_ms(unsigned retry_after,unsigned attempt){
+ if(retry_after>STEAM_CDN_INSTALL_RETRY_MAX)retry_after=STEAM_CDN_INSTALL_RETRY_MAX;
+ unsigned ms=retry_after*1000u;
+ if(!ms){unsigned char jitter=0;(void)np_random(&jitter,1);ms=(1000u<<(attempt>4?4:attempt))+jitter;}
+ return ms;
+}
+int steam_cdn_install_wait(int status,unsigned retry_after,unsigned attempt,atomic_int *cancel){
+ if(status!=429&&status!=503)return 0;
+ return wait_ms(install_delay_ms(retry_after,attempt),cancel);
+}
+void steam_cdn_throttle_note(SteamCdnThrottle *t,const char *host,int status,unsigned retry_after,unsigned attempt){
+ if(!t||!host||!*host||(status!=429&&status!=503))return;
+ uint64_t until=np_milliseconds()+install_delay_ms(retry_after,attempt);unsigned k=t->count;
+ for(unsigned i=0;i<t->count&&i<STEAM_CDN_THROTTLE_HOSTS;++i)if(!strcasecmp(t->e[i].host,host)){k=i;break;}
+ if(k>=STEAM_CDN_THROTTLE_HOSTS){k=0;for(unsigned i=1;i<STEAM_CDN_THROTTLE_HOSTS;++i)if(t->e[i].until<t->e[k].until)k=i;}   /* full: the soonest free */
+ else if(k==t->count)++t->count;
+ snprintf(t->e[k].host,sizeof(t->e[k].host),"%s",host);t->e[k].until=until;
+}
+int steam_cdn_throttle_wait(const SteamCdnThrottle *t,const char *host,unsigned mirrors,atomic_int *cancel){
+ if(!t||!host)return 0;
+ uint64_t now=np_milliseconds(),own=0,least=UINT64_MAX;unsigned throttled=0;
+ for(unsigned i=0;i<t->count&&i<STEAM_CDN_THROTTLE_HOSTS;++i){
+  if(t->e[i].until<=now)continue;++throttled;if(t->e[i].until<least)least=t->e[i].until;
+  if(!strcasecmp(t->e[i].host,host))own=t->e[i].until;
+ }
+ if(!own)return 0;   /* another mirror, or its hint has passed: at once */
+ uint64_t until=mirrors&&throttled>=mirrors?least:own;   /* every mirror throttled: the smallest hint */
+ return wait_ms((unsigned)(until-now),cancel);
+}
 void steam_cdn_stats(const SteamCdn *c,SteamCdnStats *out){if(!out)return;if(c)*out=c->stats;else memset(out,0,sizeof(*out));}
 void steam_cdn_set_deadline(SteamCdn *c,uint64_t deadline_ms){if(c)c->probe_deadline=deadline_ms;}
 #ifdef STEAM_CDN_TEST
@@ -102,11 +140,11 @@ static int read_head(SteamCdn *c,uint64_t deadline,int *started){
  }
 }
 static int name_is(const char *name,size_t n,const char *key){return strlen(key)==n&&!strncasecmp(name,key,n);}
-static int parse_head(char *h,CdnResponse *r){
+static int parse_head(char *h,CdnResponse *r,unsigned retry_cap){
  memset(r,0,sizeof(*r));
  if(strncmp(h,"HTTP/1.",7)||(h[7]!='0'&&h[7]!='1')||h[8]!=' '||!digit(h[9])||!digit(h[10])||!digit(h[11])||(h[12]!=' '&&h[12]!='\r'))return STEAM_IO_PROTOCOL;
  r->minor=h[7]-'0';r->status=(h[9]-'0')*100+(h[10]-'0')*10+(h[11]-'0');if(r->status<100)return STEAM_IO_PROTOCOL;
- char *line=strstr(h,"\r\n")+2;int closing=0;unsigned count=0;
+ char *line=strstr(h,"\r\n")+2;int closing=0,has_retry=0;unsigned count=0;
  while(strncmp(line,"\r\n",2)){
   char *end=strstr(line,"\r\n");if(!end)return STEAM_IO_PROTOCOL;
   if(++count>CDN_HEADER_LINES)return STEAM_IO_LIMIT;
@@ -126,8 +164,7 @@ static int parse_head(char *h,CdnResponse *r){
    for(char *p=v;*p;){while(*p==' '||*p==','||*p=='\t')++p;char *q=p;while(*q&&*q!=','&&*q!=' '&&*q!='\t')++q;
     if(name_is(p,(size_t)(q-p),"close"))closing=1;else if(name_is(p,(size_t)(q-p),"keep-alive"))r->keep=1;p=q;}
   }else if(name_is(line,k,"retry-after")){
-   unsigned value=0;int ok=*v!=0;for(char *p=v;*p&&ok;++p){if(!digit(*p))ok=0;else if(value<CDN_RETRY_AFTER_MAX)value=value*10+(unsigned)(*p-'0');}
-   if(ok)r->retry_after=value>CDN_RETRY_AFTER_MAX?CDN_RETRY_AFTER_MAX:value;
+   r->retry_after=has_retry?0:steam_http_retry_after(v,retry_cap);has_retry=1;
   }
   line=end+2;
  }
@@ -193,7 +230,7 @@ static int exchange(SteamCdn *c,const char *path,const CdnTarget *t,int *started
  /* The path may carry a manifest request code or a CDN auth token (?token): wipe the copy. */
  int rc=steam_tls_write(c->tls,request,(size_t)n,deadline);mbedtls_platform_zeroize(request,sizeof(request));if(rc)return rc;
  if((rc=read_head(c,deadline,started)))return rc;
- CdnResponse r;if((rc=parse_head(c->header,&r)))return rc;
+ CdnResponse r;if((rc=parse_head(c->header,&r,c->any_path?STEAM_CDN_INSTALL_RETRY_MAX:CDN_RETRY_AFTER_MAX)))return rc;
  c->retry_after=r.retry_after;
  if(r.status<200)return STEAM_IO_PROTOCOL; /* no Expect sent; interim/upgrade responses are not valid here */
  *t->status=r.status;*keep=!r.close;
@@ -266,7 +303,7 @@ uint32_t steam_cdn_probe(SteamCdn *c,const char *path,unsigned ms){
   if(round)++c->stats.requests;
   if(!sent)sent=np_milliseconds();
   rc=steam_tls_write(c->tls,request,(size_t)n,c->probe_deadline);
-  if(!rc&&!(rc=read_head(c,c->probe_deadline,&started))&&!(rc=parse_head(c->header,&r))){
+  if(!rc&&!(rc=read_head(c,c->probe_deadline,&started))&&!(rc=parse_head(c->header,&r,0))){
    if((r.status!=200&&r.status!=206)||r.encoded||(!r.has_length&&!r.chunked))rc=STEAM_IO_PROTOCOL;
    else rc=probe_body(c,&r,c->probe_deadline,&got);
   }

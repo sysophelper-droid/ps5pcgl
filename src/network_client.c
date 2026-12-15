@@ -16,6 +16,7 @@
 #include "provider.h"
 #include "steam_native.h"
 #include "steam_artwork.h"
+#include "steam_transport.h"
 #include "cover_cache.h"
 #include "steamgriddb.h"
 #include "sgdb_match.h"
@@ -855,6 +856,12 @@ done:
 #if PS5PCGL_BACKEND_NATIVE
 static void large_fail_locked(NetworkClient *c,uint32_t appid,int kind);
 #include "steam_backend.h"
+static void call_deadline(struct timespec *at,unsigned ms);
+static void cover_worker_wait(pthread_cond_t *cond,pthread_mutex_t *lock){
+    unsigned ms=steam_http_worker_idle_ms();
+    if(ms){struct timespec at;call_deadline(&at,ms);pthread_cond_timedwait(cond,lock,&at);}
+    else pthread_cond_wait(cond,lock);
+}
 /* ---- Cover fetchers (docs/GAME_COVERS.md "Równoległe pobieranie", "Pobierz wszystkie okładki", "Wyczyść cache") ----
  * NETWORK_COVER_FETCHERS threads beside the images worker: the prefetch list first (the rows the UI is about to show,
  * visible first), then the bulk download, each thumbnail through thumb_fetch (disk, else network + disk). The images
@@ -946,10 +953,11 @@ static void fetch_clear(NetworkClient *c)
 static void *cover_fetcher(void *context)
 {
     CoverFetcher *f=context;NetworkClient *c=f->client;
+    steam_http_worker_begin();
     pthread_mutex_lock(&c->lock);
     while(!atomic_load(&c->stopping)){
         int work=fetch_pick_locked(c,f);
-        if(work==FETCH_NONE){pthread_cond_wait(&c->fetch_condition,&c->lock);continue;}
+        if(work==FETCH_NONE){cover_worker_wait(&c->fetch_condition,&c->lock);continue;}
         pthread_mutex_unlock(&c->lock);
         if(work==FETCH_CLEAR){fetch_clear(c);pthread_mutex_lock(&c->lock);continue;}
         if(work==FETCH_LIST){fetch_list(c,f);pthread_mutex_lock(&c->lock);continue;}
@@ -969,7 +977,7 @@ static void *cover_fetcher(void *context)
         f->appid=0;f->bulk=0;memset(f->owner,0,sizeof(f->owner));bulk_finish_locked(c);
         pthread_mutex_unlock(&c->lock);memory_free(image);pthread_mutex_lock(&c->lock);
     }
-    pthread_mutex_unlock(&c->lock);return NULL;
+    pthread_mutex_unlock(&c->lock);steam_http_worker_end();return NULL;
 }
 /* Starts the fetchers once (caller holds the lock). 0, or -1 when none could be started. */
 static int fetchers_start_locked(NetworkClient *c)
@@ -995,9 +1003,18 @@ static void fetchers_cancel_locked(NetworkClient *c)
 static void *worker(void *context)
 {
     NetworkClient *c=context;
+#if PS5PCGL_BACKEND_NATIVE
+    steam_http_worker_begin();
+#endif
     pthread_mutex_lock(&c->lock);
     while(!atomic_load(&c->stopping)) {
-        while(!c->requested && !c->calls && !atomic_load(&c->stopping)) pthread_cond_wait(&c->condition,&c->lock);
+        while(!c->requested && !c->calls && !atomic_load(&c->stopping)){
+#if PS5PCGL_BACKEND_NATIVE
+            cover_worker_wait(&c->condition,&c->lock);
+#else
+            pthread_cond_wait(&c->condition,&c->lock);
+#endif
+        }
         if(atomic_load(&c->stopping)) break;
 #if PS5PCGL_BACKEND_NATIVE
         if(c->calls&&(!c->requested||!c->last_was_call)){
@@ -1024,7 +1041,11 @@ static void *worker(void *context)
     /* Stopping: queued calls complete as cancelled so no waiter hangs. */
     while(c->calls){NetworkNativeCall *call=c->calls;c->calls=call->next;call->next=NULL;call->result=STEAM_IO_CANCELLED_CALL;call->state=NETWORK_CALL_DONE;}
     c->call_count=0;pthread_cond_broadcast(&c->call_condition);
-    pthread_mutex_unlock(&c->lock);return NULL;
+    pthread_mutex_unlock(&c->lock);
+#if PS5PCGL_BACKEND_NATIVE
+    steam_http_worker_end();
+#endif
+    return NULL;
 }
 
 /* Stores live in the active private root (app_paths_init ran in main). */

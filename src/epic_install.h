@@ -76,8 +76,8 @@ void epic_assets_wipe(EpicAssets *assets);
 int epic_install_deployment_id(const char *token,const char *ns,const char *catalog,const char *app,atomic_int *cancel,
                                char out[EPIC_DEPLOYMENT_MAX+1]);
 /* Manifest over the CDN entries in order (first good one): SHA-1 = assets hash, parsed with the assets keys. limit: largest
- * body accepted (<= EPIC_MANIFEST_MAX_BYTES). EPIC_INSTALL_* code. */
-int epic_install_fetch_manifest(const EpicAssets *assets,size_t limit,atomic_int *cancel,EpicManifest *out);
+ * body accepted (<= EPIC_MANIFEST_MAX_BYTES). retry_after (optional) is seconds for a final 429/503. EPIC_INSTALL_* code. */
+int epic_install_fetch_manifest(const EpicAssets *assets,size_t limit,atomic_int *cancel,EpicManifest *out,unsigned *retry_after);
 /* Record gid of a manifest: the first 8 bytes of its body SHA-1 (little endian), never 0. */
 uint64_t epic_install_gid(const EpicManifest *manifest);
 /* CRC-32 of the build version (record build_id, 0 = unknown). */
@@ -99,6 +99,7 @@ typedef struct {
     uint64_t phase_done,phase_total;           /* EPIC_PROGRESS_VALIDATE/COMMIT/CHECK bytes */
     uint32_t files_total,files_done,chunks_total,chunks_done,chunks_resumed,removed,rounds;
     int phase,http_status,sys_errno,chunk_error; /* last chunk failure: HTTP status / EPIC_CHUNK_E_* */
+    unsigned retry_after;                      /* seconds to pass to the queue after the final 429/503 */
     uint32_t renewals;                         /* chunk source renewals of this run (GOG secure link) */
 } EpicPackageStats;
 typedef void (*EpicInstallProgressFn)(void *ctx,const EpicPackageStats *stats);

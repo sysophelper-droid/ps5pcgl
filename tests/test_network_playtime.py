@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
 import network_deps  # noqa: E402
 
-FILES = ['steam_artwork.c', 'steam_vdf.c', 'steam_wire.c', 'network_client.c', 'tls_platform.c', 'library_index.c', 'library_merge.c',
+FILES = ['steam_artwork.c', 'steam_vdf.c', 'steam_wire.c', 'network_client.c', 'steam_transport.c', 'tls_platform.c', 'library_index.c', 'library_merge.c',
          'memory_budget.c', 'metadata_cache.c', 'cover_cache.c', 'private_store.c', 'library_search.c', 'library_sort.c','i18n.c', 'i18n_plural.c', 'game_details.c',
          'playtime_display.c', 'cover_image.c', 'performance.c', 'net_platform.c', 'contract.c', 'contract_json.c', 'pairing_store.c',
          'settings_platform.c', 'app_paths.c', 'qr_code.c', 'cover_choice.c','sgdb_match.c', 'provider.c', 'provider_steam.c']

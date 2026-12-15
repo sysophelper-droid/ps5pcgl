@@ -14,7 +14,7 @@ class NativeAdapterTests(unittest.TestCase):
    work=Path(d);store=work/'store';store.mkdir(mode=0o700);source,archive=network_deps.build(host=True)
    config={'BACKEND_NATIVE':1,'SERVICE_HOST':'127.0.0.1','TLS_NAME':'127.0.0.1','DNS_PROBE':'localhost','SERVICE_CA':'unused','SERVICE_PORT':1,'UNTRUSTED_PORT':1,'SLOW_PORT':1,'CONNECT_TIMEOUT_MS':500,'REQUEST_TIMEOUT_MS':1000,'COVER_DELAY_MS':0}
    (work/'network_config.h').write_text('\n'.join('#define PS5PCGL_'+k+' '+json.dumps(v) for k,v in config.items())+'\n')
-   files=['steam_artwork.c','steam_vdf.c','steam_wire.c','network_client.c','tls_platform.c','library_index.c','library_merge.c','memory_budget.c','metadata_cache.c','cover_cache.c','private_store.c','library_search.c','library_sort.c','i18n.c', 'i18n_plural.c','game_details.c','playtime_display.c','cover_image.c','performance.c','net_platform.c','contract.c','contract_json.c','pairing_store.c','settings_platform.c','app_paths.c','qr_code.c','cover_choice.c','sgdb_match.c','provider.c','provider_steam.c']
+   files=['steam_artwork.c','steam_vdf.c','steam_wire.c','network_client.c','steam_transport.c','tls_platform.c','library_index.c','library_merge.c','memory_budget.c','metadata_cache.c','cover_cache.c','private_store.c','library_search.c','library_sort.c','i18n.c', 'i18n_plural.c','game_details.c','playtime_display.c','cover_image.c','performance.c','net_platform.c','contract.c','contract_json.c','pairing_store.c','settings_platform.c','app_paths.c','qr_code.c','cover_choice.c','sgdb_match.c','provider.c','provider_steam.c']
    if persistent:files+=['steam_native.c','steam_session_store.c','session_store.c']
    fake='native_persistence_transport_fake.c' if persistent else 'native_adapter_fake.c'
    program=work/'client'

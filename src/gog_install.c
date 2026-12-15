@@ -44,10 +44,12 @@ static int get(const char *host,const char *path,const char *token,size_t limit,
 }
 /* Public CDN body (meta, depot manifests, dependency repository; up to GOG_DEPOT_MANIFEST_COMPRESSED_MAX, above the 8 MiB
  * of steam_http_get_headers): steam_cdn with a host connection, no credentials. Codes as get(). */
-static int cdn_get(const char *host,const char *path,size_t limit,atomic_int *cancel,unsigned char **body,size_t *size,int *status){
+static int cdn_get(const char *host,const char *path,size_t limit,atomic_int *cancel,unsigned char **body,size_t *size,int *status,unsigned *retry){
     *body=NULL;*size=0;if(status)*status=0;atomic_int local;atomic_init(&local,0);
+    if(retry)*retry=0;
     SteamCdn *c=steam_cdn_create_host(host,cancel?cancel:&local);if(!c)return EPIC_INSTALL_E_MEMORY;
-    int st=0,rc=steam_cdn_get(c,path,limit,body,size,&st);steam_cdn_destroy(c);if(status)*status=st;
+    int st=0,rc=steam_cdn_get(c,path,limit,body,size,&st);
+    if(retry&&(st==429||st==503))*retry=steam_cdn_retry_after(c);steam_cdn_destroy(c);if(status)*status=st;
     if(rc){if(*body){wipe(*body,*size);memory_free(*body);*body=NULL;}*size=0;}
     if(rc==STEAM_IO_CANCELLED)return EPIC_INSTALL_E_CANCELLED;if(rc==STEAM_IO_LIMIT)return limit<headroom()?EPIC_INSTALL_E_RESPONSE:EPIC_INSTALL_E_MEMORY;
     if(rc==STEAM_IO_PROTOCOL)return EPIC_INSTALL_E_RESPONSE;if(rc)return EPIC_INSTALL_E_NETWORK;
@@ -85,8 +87,8 @@ static int select_depots(GogPlan *p){
         md5_update(&md,d->manifest,32);}
     md5_final(&md,p->digest);return 0;
 }
-int gog_install_resolve(const char *token,uint64_t product,const char *language,atomic_int *cancel,GogPlan *p,int *status,int *stage){
-    if(status)*status=0;if(stage)*stage=0;if(!p)return EPIC_INSTALL_E_ARGUMENT;memset(p,0,sizeof(*p));
+int gog_install_resolve(const char *token,uint64_t product,const char *language,atomic_int *cancel,GogPlan *p,int *status,int *stage,unsigned *retry_after){
+    if(status)*status=0;if(stage)*stage=0;if(retry_after)*retry_after=0;if(!p)return EPIC_INSTALL_E_ARGUMENT;memset(p,0,sizeof(*p));
     if(!token_ok(token)||!product||product>GOG_PRODUCT_ID_MAX)return EPIC_INSTALL_E_ARGUMENT;
     p->product=product;snprintf(p->language,sizeof(p->language),"%s",language&&*language?language:"en-US");
     char path[192],host[128],*mpath=memory_alloc(GOG_LINK_MAX);unsigned char *body=NULL;size_t size=0;int rc;
@@ -100,7 +102,7 @@ int gog_install_resolve(const char *token,uint64_t product,const char *language,
     /* 2. meta (public CDN, gzip/zlib or JSON) */
     if(!rc){if(stage)*stage=2;
         if(split(p->build.link,host,mpath,GOG_LINK_MAX))rc=EPIC_INSTALL_E_RESPONSE;
-        else rc=cdn_get(host,mpath,GOG_META_COMPRESSED_MAX,cancel,&body,&size,status);
+        else rc=cdn_get(host,mpath,GOG_META_COMPRESSED_MAX,cancel,&body,&size,status,retry_after);
         if(!rc){int m=gog_parse_meta(body,size,&p->meta);drop(body,size);body=NULL;rc=m==GOG_MANIFEST_E_ALLOC?EPIC_INSTALL_E_MEMORY:m?EPIC_INSTALL_E_MANIFEST:0;
             if(!rc&&p->meta.base_product!=product)rc=EPIC_INSTALL_E_MANIFEST;}}
     /* 3. owned products (DLC) */
@@ -116,8 +118,8 @@ int gog_install_drop_product(GogPlan *p,uint64_t product){
     unsigned k=0;for(unsigned i=0;i<p->owned_count;++i)if(p->owned[i]!=product)p->owned[k++]=p->owned[i];p->owned_count=k;
     return select_depots(p);
 }
-int gog_install_dependencies(GogPlan *p,atomic_int *cancel,int *status){
-    if(status)*status=0;if(!p)return EPIC_INSTALL_E_ARGUMENT;p->dep_count=p->redist_skipped=0;memset(p->dep_digest,0,16);
+int gog_install_dependencies(GogPlan *p,atomic_int *cancel,int *status,unsigned *retry_after){
+    if(status)*status=0;if(retry_after)*retry_after=0;if(!p)return EPIC_INSTALL_E_ARGUMENT;p->dep_count=p->redist_skipped=0;memset(p->dep_digest,0,16);
     if(!p->meta.dependency_count)return 0;
     unsigned char *body=NULL,*text=NULL;size_t size=0,tn=0;char host[128],*path=memory_alloc(GOG_LINK_MAX);if(!path)return EPIC_INSTALL_E_MEMORY;
     int rc=get(GOG_CONTENT_HOST,"/dependencies/repository?generation=2",NULL,64u*1024u,cancel,&body,&size,status);cJSON *root=NULL;int oom=0;
@@ -125,7 +127,7 @@ int gog_install_dependencies(GogPlan *p,atomic_int *cancel,int *status){
         const cJSON *l=cJSON_IsObject(root)?cJSON_GetObjectItemCaseSensitive(root,"repository_manifest"):NULL;
         if(!cJSON_IsString(l)||split(l->valuestring,host,path,GOG_LINK_MAX)||(strlen(host)<9||(strcmp(host+strlen(host)-8,".gog.com")&&strcmp(host+strlen(host)-8,".gcdn.co"))))rc=oom?EPIC_INSTALL_E_MEMORY:EPIC_INSTALL_E_RESPONSE;
         cJSON_Delete(root);root=NULL;}
-    if(!rc)rc=cdn_get(host,path,GOG_DEP_REPO_MAX,cancel,&body,&size,status);
+    if(!rc)rc=cdn_get(host,path,GOG_DEP_REPO_MAX,cancel,&body,&size,status,retry_after);
     memory_free(path);
     if(!rc){int g=gog_inflate_json(body,size,GOG_DEP_REPO_MAX,&text,&tn);drop(body,size);body=NULL;if(g)return g==GOG_MANIFEST_E_ALLOC?EPIC_INSTALL_E_MEMORY:EPIC_INSTALL_E_RESPONSE;
         root=gog_json_parse((const char *)text,tn,&oom);drop(text,tn);}
@@ -201,7 +203,8 @@ int gog_install_model(const GogDepotManifest *const *dm,const uint8_t *slot,unsi
 done:
     memory_free(e);memory_free(c);memory_free(pc);if(rc)epic_manifest_free(out);return rc;
 }
-int gog_install_fetch_package(const GogPlan *p,int deps,atomic_int *cancel,EpicManifest *out,char **dirs,size_t *dirs_size,int *status,int *parse){
+int gog_install_fetch_package(const GogPlan *p,int deps,atomic_int *cancel,EpicManifest *out,char **dirs,size_t *dirs_size,int *status,int *parse,unsigned *retry_after){
+    if(retry_after)*retry_after=0;
     if(status)*status=0;if(parse)*parse=0;if(dirs)*dirs=NULL;if(dirs_size)*dirs_size=0;
     if(!p||!out)return EPIC_INSTALL_E_ARGUMENT;memset(out,0,sizeof(*out));
     unsigned n=0;for(unsigned i=0;!deps&&i<p->meta.depot_count;++i)n+=p->meta.depots[i].selected;if(deps)n=p->dep_count;
@@ -209,6 +212,8 @@ int gog_install_fetch_package(const GogPlan *p,int deps,atomic_int *cancel,EpicM
     char *path=memory_alloc(256);int rc=0;unsigned k=0;
     if(!dm||!ptr||!slot||!path){rc=EPIC_INSTALL_E_MEMORY;goto done;}
     static const char *const hosts[]=GOG_META_HOSTS;
+    const unsigned hn=sizeof(hosts)/sizeof(hosts[0]);unsigned first=0;   /* the next depot starts at the host that answered */
+    SteamCdnThrottle throttle;memset(&throttle,0,sizeof(throttle));
     for(unsigned i=0;!rc&&k<n;++i){
         const char *man;uint8_t s=0;
         if(deps)man=p->deps[k].manifest;else{if(i>=p->meta.depot_count)break;const GogDepot *d=&p->meta.depots[i];if(!d->selected)continue;man=d->manifest;
@@ -217,11 +222,15 @@ int gog_install_fetch_package(const GogPlan *p,int deps,atomic_int *cancel,EpicM
         snprintf(path,256,"/content-system/v2/%smeta/%s",deps?"dependencies/":"",g);
         size_t limit=headroom();if(limit>GOG_DEPOT_MANIFEST_COMPRESSED_MAX)limit=GOG_DEPOT_MANIFEST_COMPRESSED_MAX;if(limit<65536)limit=65536;
         rc=EPIC_INSTALL_E_MANIFEST;
-        for(unsigned h=0;h<sizeof(hosts)/sizeof(hosts[0]);++h){
-            unsigned char *body=NULL;size_t size=0;int r=cdn_get(hosts[h],path,limit,cancel,&body,&size,status);
+        for(unsigned j=0;j<hn;++j){   /* a 429/503 fails over to the next host at once */
+            unsigned h=(first+j)%hn;unsigned char *body=NULL;size_t size=0;int st=0;unsigned retry=0;
+            if(steam_cdn_throttle_wait(&throttle,hosts[h],hn,cancel)){rc=EPIC_INSTALL_E_CANCELLED;break;}
+            int r=cdn_get(hosts[h],path,limit,cancel,&body,&size,&st,&retry);if(status)*status=st;
             if(r==EPIC_INSTALL_E_CANCELLED||r==EPIC_INSTALL_E_MEMORY){rc=r;break;}
-            if(r){rc=r==EPIC_INSTALL_E_NETWORK?r:EPIC_INSTALL_E_MANIFEST;continue;}
-            int pr=gog_parse_depot_manifest(body,size,&dm[k]);drop(body,size);if(parse)*parse=pr;
+            if(r){rc=r==EPIC_INSTALL_E_NETWORK?r:EPIC_INSTALL_E_MANIFEST;steam_cdn_throttle_note(&throttle,hosts[h],st,retry,j);
+                if(j+1==hn&&retry_after)*retry_after=retry;
+                continue;}
+            int pr=gog_parse_depot_manifest(body,size,&dm[k]);drop(body,size);if(parse)*parse=pr;first=h;
             rc=pr==GOG_MANIFEST_E_ALLOC?EPIC_INSTALL_E_MEMORY:pr?EPIC_INSTALL_E_MANIFEST:0;break;   /* the same body everywhere */
         }
         if(!rc){ptr[k]=&dm[k];slot[k]=s;++k;}

@@ -45,16 +45,17 @@ void gog_plan_free(GogPlan *plan);
 /* First 8 bytes of a digest, little endian, never 0 (InstallDepot gid). */
 uint64_t gog_install_gid(const unsigned char digest[16]);
 /* builds -> generation check -> meta -> owned -> selection (language from plan->language, "" = en-US). On 0 the plan is
- * ready for secure links and manifests. *status: last HTTP status; *stage: 1 builds, 2 meta, 3 owned (for depot.failed). */
-int gog_install_resolve(const char *token,uint64_t product,const char *language,atomic_int *cancel,GogPlan *plan,int *status,int *stage);
+ * ready for secure links and manifests. *status: last HTTP status; *stage: 1 builds, 2 meta, 3 owned (for depot.failed).
+ * Optional retry_after for CDN 429/503 is in seconds (0 if unavailable or already waited before another mirror). */
+int gog_install_resolve(const char *token,uint64_t product,const char *language,atomic_int *cancel,GogPlan *plan,int *status,int *stage,unsigned *retry_after);
 /* Drops an owned product (a DLC whose secure link was refused) and selects again. 0 or EPIC_INSTALL_E_*. */
 int gog_install_drop_product(GogPlan *plan,uint64_t product);
 /* Dependency repository (public): the meta's dependencies outside __redist (dep_count, dep_digest); 0 or EPIC_INSTALL_E_*. */
-int gog_install_dependencies(GogPlan *plan,atomic_int *cancel,int *status);
+int gog_install_dependencies(GogPlan *plan,atomic_int *cancel,int *status,unsigned *retry_after);
 /* Manifests of the game package (dependencies 0) or of the dependency package (1), merged; dirs (may be NULL) gets the
  * DepotDirectory names ("a\0b\0", managed: memory_free) for gog_install_create_dirs. EPIC_INSTALL_* (E_MANIFEST,
  * E_MEMORY, E_NETWORK, E_CANCELLED); *status = last HTTP status, *parse = last GOG_MANIFEST_E_* (0 none). */
-int gog_install_fetch_package(const GogPlan *plan,int dependencies,atomic_int *cancel,EpicManifest *out,char **dirs,size_t *dirs_size,int *status,int *parse);
+int gog_install_fetch_package(const GogPlan *plan,int dependencies,atomic_int *cancel,EpicManifest *out,char **dirs,size_t *dirs_size,int *status,int *parse,unsigned *retry_after);
 /* Empty folders of the package (DepotDirectory) inside game_dir; 0 or -1 errno. */
 int gog_install_create_dirs(const char *game_dir,const char *dirs,size_t size);
 /* Pure (tests): depot manifests -> engine model. slot[i] = product slot of depot i (chunk group). digest = plan digest. */

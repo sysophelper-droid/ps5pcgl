@@ -574,6 +574,10 @@ static void sizes_of(const SteamAppInstallInfo *info,const uint32_t *sel,int n,u
 enum {J_DONE=0,J_FAILED=1,J_RETRY=2,J_ABORT=3};
 typedef struct {int outcome,error;unsigned retry_ms;} JobResult;
 static void set_result(JobResult *r,int outcome,int error,unsigned retry_ms){r->outcome=outcome;r->error=error;r->retry_ms=retry_ms;}
+static void cdn_retry_hint(JobResult *r,unsigned seconds){
+ if(seconds>STEAM_CDN_INSTALL_RETRY_MAX)seconds=STEAM_CDN_INSTALL_RETRY_MAX;
+ if(r->outcome==J_RETRY&&seconds*1000u>r->retry_ms)r->retry_ms=seconds*1000u;
+}
 /* EResults worth retrying (Busy, Timeout, ServiceUnavailable, TryAnotherCM, RateLimitExceeded). */
 static int retryable_eresult(int e){return e==10||e==16||e==20||e==48||e==84;}
 /* Maps a CM call result; 0 when rc==0, else -1 with *res set. */
@@ -1885,8 +1889,8 @@ static void epic_install_flow(Job *j,EpicPkg *p,unsigned n,const InstallRecord *
             if(lr<0&&errno!=EBADMSG){io_failure(j,errno,res);return;}p[i].have_previous=lr==0;}
         if(!p[i].work&&p[i].have_previous)continue;   /* unchanged: its stored manifest protects its files */
         p[i].work=1;
-        int rc=epic_install_fetch_manifest(&p[i].assets,limit<65536u?65536u:limit,j->cancel,&p[i].target);
-        if(rc){epic_result(j,rc,0,res);return;}
+        unsigned retry=0;int rc=epic_install_fetch_manifest(&p[i].assets,limit<65536u?65536u:limit,j->cancel,&p[i].target,&retry);
+        if(rc){epic_result(j,rc,0,res);cdn_retry_hint(res,retry);return;}
         p[i].have_target=1;
     }
     /* Packages that left (a DLC no longer owned): their files go (unless another package lists them). */
@@ -1929,7 +1933,7 @@ static void epic_install_flow(Job *j,EpicPkg *p,unsigned n,const InstallRecord *
         EpicPackageStats st;j->epic_dl_base=j->dl_done;j->epic_write_base=j->write_done;
         int rc=epic_install_package(&spec,&st);
         j->files_total+=st.files_total;
-        if(rc){if(st.chunk_error||st.http_status)diag_emit(DIAG_DEPOT_FAILED,4234,st.http_status?st.http_status:st.chunk_error);epic_result(j,rc,st.sys_errno,res);return;}
+        if(rc){if(st.chunk_error||st.http_status)diag_emit(DIAG_DEPOT_FAILED,4234,st.http_status?st.http_status:st.chunk_error);epic_result(j,rc,st.sys_errno,res);cdn_retry_hint(res,st.retry_after);return;}
         j->files_done+=st.files_done;j->dl_done=j->epic_dl_base+st.download_done;j->write_done=j->epic_write_base+st.write_done;
         diag_emit(DIAG_DEPOT_STAGE,32,clampi(st.files_done));
         /* The record names the committed manifest, then the marker goes. */
@@ -2067,7 +2071,7 @@ static void check_epic(Job *j){
   for(unsigned i=0;i<n&&!atomic_load(j->cancel);++i){
    uint64_t old=old_manifest(&rec,p[i].id);if(old==depots[i].target_gid)continue;
    EpicManifest m;size_t limit=epic_manifest_limit();
-   if(!limit||epic_install_fetch_manifest(&p[i].assets,limit,j->cancel,&m)){data.download_known=data.disk_known=0;break;}
+   if(!limit||epic_install_fetch_manifest(&p[i].assets,limit,j->cancel,&m,NULL)){data.download_known=data.disk_known=0;break;}
    package_estimate(j,p[i].id,old,&m,&data);epic_manifest_free(&m);
   }
  }
@@ -2126,13 +2130,14 @@ static int gog_prepare(Job *j,GogCtx **out,int links,JobResult *res){
     memset(t,0,sizeof(*t));
     if(dm->gog.session(dm->gog.context,t)||!t->access_token[0]){gog_token_wipe(t);memory_free(t);memory_free(g);set_result(res,J_RETRY,DL_ERR_OFFLINE,0);return -1;}
     const char *lang=gog_language_code(download_game_language(dm,j->appid,NULL));
-    int status=0,stage=0,rc=gog_install_resolve(t->access_token,product,lang,j->cancel,&g->plan,&status,&stage);
+    int status=0,stage=0;unsigned retry=0;
+    int rc=gog_install_resolve(t->access_token,product,lang,j->cancel,&g->plan,&status,&stage,&retry);
     if(rc){gog_token_wipe(t);memory_free(t);memory_free(g);
         diag_emit(DIAG_DEPOT_FAILED,stage==2?4254:4253,status>0&&status<1000?status:0);
         if(rc==EPIC_INSTALL_E_AUTH&&status==401){if(atomic_load(j->cancel))set_result(res,J_ABORT,DL_ERR_NONE,0);else set_result(res,J_RETRY,DL_ERR_OFFLINE,0);return -1;}
-        gog_result(j,rc,0,res);return -1;}
+        gog_result(j,rc,0,res);cdn_retry_hint(res,retry);return -1;}
     g->have_plan=1;
-    if((rc=gog_install_dependencies(&g->plan,j->cancel,&status))){gog_token_wipe(t);memory_free(t);diag_emit(DIAG_DEPOT_FAILED,4255,status>0&&status<1000?status:0);gog_ctx_free(g);gog_result(j,rc,0,res);return -1;}
+    if((rc=gog_install_dependencies(&g->plan,j->cancel,&status,&retry))){gog_token_wipe(t);memory_free(t);diag_emit(DIAG_DEPOT_FAILED,4255,status>0&&status<1000?status:0);gog_ctx_free(g);gog_result(j,rc,0,res);cdn_retry_hint(res,retry);return -1;}
     unsigned depots=0;for(unsigned i=0;i<g->plan.meta.depot_count;++i)depots+=g->plan.meta.depots[i].selected;
     diag_emit(DIAG_DEPOT_STAGE,4260,(int)depots);diag_emit(DIAG_DEPOT_STAGE,4262,(int)g->plan.redist_skipped);diag_emit(DIAG_DEPOT_STAGE,4263,(int)g->plan.dep_count);
     if(links){
@@ -2180,9 +2185,9 @@ static void gog_flow(Job *j,GogCtx *g,EpicPkg *p,unsigned n,const InstallRecord 
         if(old||p[i].have_report){int lr=epic_install_manifest_load(j->game,p[i].id,&p[i].previous);
             if(lr<0&&errno!=EBADMSG){io_failure(j,errno,res);return;}p[i].have_previous=lr==0;}
         if(!p[i].work&&p[i].have_previous)continue;
-        p[i].work=1;int dep=p[i].id==GOG_DEPENDENCY_PACKAGE,status=0,parse=0;
-        int rc=gog_install_fetch_package(&g->plan,dep,j->cancel,&p[i].target,&g->dirs[dep],&g->dirs_size[dep],&status,&parse);
-        if(rc){diag_emit(DIAG_DEPOT_FAILED,4255,parse?-parse:status>0&&status<1000?status:0);gog_result(j,rc,0,res);return;}
+        p[i].work=1;int dep=p[i].id==GOG_DEPENDENCY_PACKAGE,status=0,parse=0;unsigned retry=0;
+        int rc=gog_install_fetch_package(&g->plan,dep,j->cancel,&p[i].target,&g->dirs[dep],&g->dirs_size[dep],&status,&parse,&retry);
+        if(rc){diag_emit(DIAG_DEPOT_FAILED,4255,parse?-parse:status>0&&status<1000?status:0);gog_result(j,rc,0,res);cdn_retry_hint(res,retry);return;}
         p[i].have_target=1;
     }
     /* Packages that left (the dependencies of an older build): their files go unless another package lists them. */
@@ -2224,7 +2229,7 @@ static void gog_flow(Job *j,GogCtx *g,EpicPkg *p,unsigned n,const InstallRecord 
         int rc=epic_install_package(&spec,&st);
         j->files_total+=st.files_total;
         if(st.renewals)diag_emit(DIAG_DEPOT_STAGE,4264,(int)st.renewals);
-        if(rc){if(st.chunk_error||st.http_status)diag_emit(DIAG_DEPOT_FAILED,4257,st.http_status?st.http_status:-st.chunk_error);gog_result(j,rc,st.sys_errno,res);return;}
+        if(rc){if(st.chunk_error||st.http_status)diag_emit(DIAG_DEPOT_FAILED,4257,st.http_status?st.http_status:-st.chunk_error);gog_result(j,rc,st.sys_errno,res);cdn_retry_hint(res,st.retry_after);return;}
         j->files_done+=st.files_done;j->dl_done=j->epic_dl_base+st.download_done;j->write_done=j->epic_write_base+st.write_done;
         diag_emit(DIAG_DEPOT_STAGE,32,clampi(st.files_done));
         if(gog_install_create_dirs(j->game,g->dirs[dep],g->dirs_size[dep])){io_failure(j,errno,res);return;}
@@ -2304,7 +2309,7 @@ static void check_gog(Job *j){
   for(unsigned i=0;i<n&&!atomic_load(j->cancel);++i){
    uint64_t old=old_manifest(&rec,tmp[i].id);if(old==depots[i].target_gid)continue;
    EpicManifest m;char *dirs=NULL;size_t size=0;int status=0,parse=0;
-   int rc=gog_install_fetch_package(&g->plan,i!=0,j->cancel,&m,&dirs,&size,&status,&parse);memory_free(dirs);
+   int rc=gog_install_fetch_package(&g->plan,i!=0,j->cancel,&m,&dirs,&size,&status,&parse,NULL);memory_free(dirs);
    if(rc){data.download_known=data.disk_known=0;break;}
    package_estimate(j,tmp[i].id,old,&m,&data);epic_manifest_free(&m);
   }
@@ -2521,7 +2526,7 @@ static void test_epic_cdn(Job *j){
   EpicManifest probe={0};memcpy(probe.body_sha,p[0].assets.cdn.manifest_sha1,20);
   int stored=!locate_installed(j,&res)&&!install_record_load(j->game,&rec)&&old_manifest(&rec,p[0].id)==epic_install_gid(&probe)&&
              !epic_install_manifest_load(j->game,p[0].id,&m);
-  if(stored||(limit&&!epic_install_fetch_manifest(&p[0].assets,limit,j->cancel,&m))){
+  if(stored||(limit&&!epic_install_fetch_manifest(&p[0].assets,limit,j->cancel,&m,NULL))){
    char manual[128],automatic[128];j->dm->cdn_test_until=now_ms()+DL_CDN_TEST_MS;
    if(m.chunk_count)epic_measure(j,&m,0,&p[0].assets,NULL,manual,automatic);
    epic_manifest_free(&m);
@@ -2533,7 +2538,7 @@ static void test_gog_cdn(Job *j){
  JobResult res={0};GogCtx *g=NULL;if(gog_prepare(j,&g,1,&res))return;
  for(unsigned i=0;i<1u+(g->plan.dep_count!=0)&&!atomic_load(j->cancel);++i){
   EpicManifest m;int status=0,parse=0;
-  if(gog_install_fetch_package(&g->plan,i!=0,j->cancel,&m,&g->dirs[i],&g->dirs_size[i],&status,&parse))break;
+  if(gog_install_fetch_package(&g->plan,i!=0,j->cancel,&m,&g->dirs[i],&g->dirs_size[i],&status,&parse,NULL))break;
   if(!j->dm->cdn_test_until)j->dm->cdn_test_until=now_ms()+DL_CDN_TEST_MS;
   char manual[128],automatic[128];uint8_t tested[256]={0};
   for(uint32_t c=0;c<m.chunk_count&&now_ms()<j->dm->cdn_test_until&&!atomic_load(j->cancel);++c){

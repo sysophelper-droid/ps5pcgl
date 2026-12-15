@@ -187,7 +187,7 @@ int epic_parse_entitlements(const char *json,size_t size,EpicEntitlements *e,uns
 static atomic_uint progress_step,progress_done,progress_total;
 static void progress(unsigned step,unsigned done,unsigned total){atomic_store(&progress_total,total);atomic_store(&progress_done,done);atomic_store(&progress_step,step);}
 void epic_library_progress(unsigned *step,unsigned *done,unsigned *total){if(step)*step=atomic_load(&progress_step);if(done)*done=atomic_load(&progress_done);if(total)*total=atomic_load(&progress_total);}
-static int default_http(const char *host,const char *path,const char *extra,size_t limit,atomic_int *cancel,unsigned char **body,size_t *size,int *status){return steam_http_get_headers(host,path,"application/json",extra,limit,cancel,body,size,status);}
+static int default_http(const char *host,const char *path,const char *extra,size_t limit,atomic_int *cancel,unsigned char **body,size_t *size,int *status){return steam_http_get_persistent(host,path,"application/json",extra,limit,cancel,body,size,status);}
 static EpicLibraryHttp http_hook;static unsigned backoff_unit=1000;
 void epic_library_set_http(EpicLibraryHttp h){http_hook=h;}
 #ifdef EPIC_LIBRARY_TEST
@@ -220,6 +220,7 @@ static void release(unsigned char *b,size_t n){if(b){wipe(b,n);memory_free(b);}}
 static void url_encode(char *out,const char *s){static const char hex[]="0123456789ABCDEF";size_t o=0;for(;*s;++s){unsigned char c=(unsigned char)*s;if(name_char((char)c)||c=='~')out[o++]=(char)c;else{out[o++]='%';out[o++]=hex[c>>4];out[o++]=hex[c&15];}}out[o]=0;}
 int epic_library_items(const EpicLibraryRequest *r,EpicLibrary *l){
  if(!request_ok(r)||!library_ok(l))return EPIC_E_ARGUMENT;char cursor[EPIC_CURSOR_MAX]="",next[EPIC_CURSOR_MAX],encoded[EPIC_CURSOR_MAX*3],path[1024];int rc=0;
+ steam_http_worker_begin();
  for(unsigned page=0;;++page){
   if(page>=EPIC_LIBRARY_PAGES_MAX){rc=EPIC_E_PAGING;break;}
   url_encode(encoded,cursor);snprintf(path,sizeof(path),"/library/api/public/items?includeMetadata=true%s%s",*cursor?"&cursor=":"",encoded);
@@ -227,6 +228,7 @@ int epic_library_items(const EpicLibraryRequest *r,EpicLibrary *l){
   rc=status==200?epic_parse_library_page((const char *)b,n,l,next,NULL):status_error(status);release(b,n);progress(EPIC_PROGRESS_ITEMS,l->count,0);
   if(rc)break;if(!*next)break;if(l->count>=l->capacity){l->truncated=1;rc=EPIC_LIBRARY_TRUNCATED;break;}if(!strcmp(next,cursor)){rc=EPIC_E_PAGING;break;}memcpy(cursor,next,sizeof(cursor));
  }
+ steam_http_worker_end();
  wipe(cursor,sizeof(cursor));wipe(next,sizeof(next));wipe(encoded,sizeof(encoded));wipe(path,sizeof(path));return rc;
 }
 int epic_library_assets(const EpicLibraryRequest *r,EpicLibrary *l){
@@ -247,8 +249,7 @@ static int catalog_request(const EpicLibraryRequest *r,const char *ns,char (*ids
 }
 static size_t catalog_base(const EpicLibraryRequest *r,const char *ns){int n=snprintf(NULL,0,"/catalog/api/shared/namespace/%s/bulk/items?id=&includeDLCDetails=true&includeMainGameDetails=true&country=%s&locale=%s",ns,r->country?r->country:"US",r->locale?r->locale:"en-US");return n>0?(size_t)n:EPIC_CATALOG_PATH_MAX;}
 static int pending(EpicLibrary *l,const char *ns,const char *id){for(unsigned i=0;i<l->count;++i){EpicGame *g=l->games+i;if(!(g->flags&EPIC_GAME_METADATA)&&!strcmp(g->namespace_id,ns)&&!strcmp(g->catalog_item_id,id))return 1;}return 0;}
-/* Catalog lookups run on parallel connections: one request per namespace (in practice per game), each a fresh
- * TLS session, made a library of a few hundred free games take many minutes on the console (2026-10-26). */
+/* Parallel catalog lookups reuse the worker's TLS session across the namespace batches and single-item fallbacks. */
 #if defined(EPIC_LIBRARY_TEST)||defined(STEAM_TRANSPORT_TEST)
 static unsigned catalog_workers=1;        /* fake servers answer in order */
 #else
@@ -259,6 +260,7 @@ typedef struct {char ns[EPIC_NAME_MAX];char ids[CATALOG_BATCH][EPIC_NAME_MAX];un
 typedef struct {const EpicLibraryRequest *r;EpicLibrary *l;Batch *b;unsigned n,next;int rc;pthread_mutex_t lock;} Pool;
 static void *catalog_worker(void *arg){
  Pool *p=arg;
+ if(p->n)steam_http_worker_begin();
  for(;;){
   pthread_mutex_lock(&p->lock);unsigned i=p->next++;int stop=p->rc<0||i>=p->n;pthread_mutex_unlock(&p->lock);if(stop)break;
   Batch *b=&p->b[i];int rc=catalog_request(p->r,b->ns,b->ids,b->count,p->l,&p->lock);atomic_fetch_add(&progress_done,1);
@@ -266,7 +268,7 @@ static void *catalog_worker(void *arg){
    if(left&&(rc=catalog_request(p->r,b->ns,b->ids+k,1,p->l,&p->lock))<0)break;}
   if(rc<0){pthread_mutex_lock(&p->lock);if(p->rc>=0)p->rc=rc;pthread_mutex_unlock(&p->lock);}
  }
- return NULL;
+ if(p->n)steam_http_worker_end();return NULL;
 }
 int epic_library_catalog(const EpicLibraryRequest *r,EpicLibrary *l){
  if(!request_ok(r)||!library_ok(l))return EPIC_E_ARGUMENT;

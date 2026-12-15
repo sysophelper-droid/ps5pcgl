@@ -250,7 +250,7 @@ static int fetch(const char *url,const char *suffix,size_t limit,atomic_int *can
     const char *host=full+8,*slash=strchr(host,'/');char name[64];size_t hn=slash?(size_t)(slash-host):0;
     if(!slash||hn>=sizeof(name))return STEAM_IO_PROTOCOL;memcpy(name,host,hn);name[hn]=0;
     atomic_int local;atomic_init(&local,0);unsigned char *data=NULL;size_t used=0;int status=0;
-    int rc=steam_http_get_headers(name,slash,"image/jpeg, image/png",NULL,limit,cancel?cancel:&local,&data,&used,&status);
+    int rc=steam_http_get_persistent(name,slash,"image/jpeg, image/png",NULL,limit,cancel?cancel:&local,&data,&used,&status);
     if(!rc){if(status==404||status==410)rc=STEAM_IO_NOT_FOUND;else if(status!=200)rc=status==429||status>=500?STEAM_IO_ERROR:STEAM_IO_PROTOCOL;
         else if(!still_image(data,used))rc=STEAM_IO_PROTOCOL;else{*body=data;*size=used;data=NULL;}}
     memory_free(data);return rc;

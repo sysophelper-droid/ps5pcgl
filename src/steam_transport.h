@@ -18,10 +18,18 @@ void steam_tls_destroy(SteamTLS *);
 int steam_tls_pending(SteamTLS *);
 int steam_http_get(const char *host,const char *path,size_t limit,atomic_int *cancelled,unsigned char **body,size_t *length,int *status);
 /* steam_http_get with an explicit Accept value and optional extra request headers: complete
- * "Name: value\r\n" lines (printable ASCII, <= 1024 bytes, NULL = none). The request buffer is wiped
- * after sending (credentials). Returns any HTTP status in *status; *body (memory_free) on 0. */
+ * "Name: value\r\n" lines (printable ASCII, <= 9216 bytes, NULL = none). The request buffer is wiped
+ * before returning (credentials). Returns the final HTTP status in *status; *body (memory_free) on 0. */
 int steam_http_get_headers(const char *host,const char *path,const char *accept,const char *extra_headers,size_t limit,atomic_int *cancelled,unsigned char **body,size_t *length,int *status);
-/* steam_http_get_headers that also returns Retry-After (delta-seconds, <= 3600; 0 absent or an HTTP date) in *retry_after. */
+/* Opt-in keep-alive for a worker's sequential GETs. Begin/end on that thread; without a pool, uses one-shot HTTPS.
+ * idle_ms expires stale sockets and returns milliseconds until the next expiry (0 if no socket is kept). */
+void steam_http_worker_begin(void);
+void steam_http_worker_end(void);
+unsigned steam_http_worker_idle_ms(void);
+int steam_http_get_persistent(const char *host,const char *path,const char *accept,const char *extra_headers,size_t limit,atomic_int *cancelled,unsigned char **body,size_t *length,int *status);
+/* Trimmed Retry-After value: delta-seconds or HTTP-date, clamped to 1..cap; 0 when invalid or absent. */
+unsigned steam_http_retry_after(const char *value,unsigned cap);
+/* steam_http_get_headers that also returns Retry-After (1..3600 seconds, or 0) in *retry_after. */
 int steam_http_get_retry(const char *host,const char *path,const char *accept,const char *extra_headers,size_t limit,atomic_int *cancelled,unsigned char **body,size_t *length,int *status,unsigned *retry_after);
 #ifdef STEAM_TRANSPORT_TEST
 int steam_test_http_get(const char *host,unsigned port,const char *path,size_t limit,atomic_int *cancelled,unsigned char **body,size_t *length,int *status);
