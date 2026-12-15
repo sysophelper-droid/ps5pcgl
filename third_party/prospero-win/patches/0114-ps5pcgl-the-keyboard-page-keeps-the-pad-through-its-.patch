@@ -1,0 +1,814 @@
+From 89d1d1c88272be3ad3dbd1f71e7d596023b241db Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 15 Dec 2026 00:28:36 +0100
+Subject: [PATCH] ps5pcgl: the keyboard page keeps the pad through its moves to
+ and from the cursor, a character is one input record
+
+Fixes after the cross-review of runtime 0.2.0-ps5pcgl.38 (fork 0111-0112).
+
+- The keyboard page moving between DXVK's HUD and VideoOut's cursor keeps the pad the menu's: on its way to the cursor
+  (handoff) DXVK's HUD keeps showing the main page and nothing is acted on until the cursor picture is drawn; draws that
+  keep failing bring it back to that page instead of closing; on its way back (handback) DXVK shows nothing and nothing
+  is acted on until the picture's hide succeeded (pw_overlay_cursor_move, _hidden). Before, the game got the pad while
+  the keyboard was undrawn, and Circle published DXVK's main page while the keyboard could still be on the cursor.
+- A cursor show whose image went in but whose position was refused (libvulkan.prx -2; the title's output: its cursor
+  enabled) counts as a picture to hide: the QR code's state (pw_url_cursor_result) and the menu's (pw_overlay_cursor_installed,
+  menu_where); the performance overlay's too.
+- The full-frame QR picture of an older address is erased when a newer one closes before its own picture went up
+  (screen_shown is no longer cleared by a new address).
+- A trigger held from the menu (L2 toggles the layer) stays hidden as analog too until let go, also on the closing tick;
+  the touchpad and motion are still while the menu has the pad (PwOverlayView zero_l2, zero_r2, still).
+- A character of the Polish layer is one record of ntdll's sink: PW_WINE_INPUT_CHAR carries the scalar value and Wine
+  patch 1262 sends all its UTF-16 units, each down then up, from the thread that took it (wine/ps5/input/pw_wine_char.h,
+  staged for win32u): a full queue drops it whole, a key-up is never lost, a pair is never split.
+
+After its verification: a handback ends when the menu is back on the cursor or drawn there (DXVK stopping its reads never freezes the menu); nothing able to show the keyboard (a web address) closes the menu during a handoff like every other path; the fallback of failed draws is unseen until it is back on DXVK's HUD.
+
+Host tests: test_pw_overlay (test_handoff), test_pw_url (-2 shows), test_pw_wine_sink (one record, pw_wine_char_events).
+---
+ native/pw_overlay.c                           |  66 ++++++++---
+ native/pw_overlay.h                           |  26 ++++-
+ native/pw_url_overlay.c                       |   7 +-
+ native/pw_url_overlay.h                       |   3 +-
+ native/wine64_main.c                          |  49 +++++---
+ tests/test_build_wine_ps5.py                  |   1 +
+ tests/test_pw_overlay.c                       | 105 ++++++++++++++++++
+ tests/test_pw_url.c                           |  14 +++
+ tests/test_pw_wine_sink.c                     |  26 +++--
+ tools/build_host_wine.sh                      |   3 +-
+ tools/build_wine_ps5.sh                       |   4 +
+ ...-screen-keyboard-is-one-input-record.patch |  73 ++++++++++++
+ wine/ps5/input/pw_wine_char.h                 |  35 ++++++
+ wine/ps5/pw_wine_sink.c                       |   3 +-
+ wine/ps5/pw_wine_sink.h                       |   7 +-
+ 15 files changed, 374 insertions(+), 48 deletions(-)
+ create mode 100644 wine/patches/1262-win32u-ps5-a-character-from-the-on-screen-keyboard-is-one-input-record.patch
+ create mode 100644 wine/ps5/input/pw_wine_char.h
+
+diff --git a/native/pw_overlay.c b/native/pw_overlay.c
+index 50b5833..c9cb8e0 100644
+--- a/native/pw_overlay.c
++++ b/native/pw_overlay.c
+@@ -3,6 +3,7 @@
+  * game sees it while the menu has it, and the snapshot DXVK's HUD draws
+  * (native/pw_overlay.h). No platform calls: tests/test_pw_overlay.c runs it. */
+ #include "pw_overlay.h"
++#include "../wine/ps5/input/pw_wine_char.h"
+ #include <stdio.h>
+ #include <string.h>
+ 
+@@ -101,11 +102,7 @@ uint32_t pw_overlay_code_point(unsigned char b)
+ 
+ size_t pw_overlay_char_units(uint32_t cp, uint16_t unit[2])
+ {
+-    if (!unit || !cp || (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) return 0;
+-    if (cp < 0x10000) { unit[0] = (uint16_t)cp; return 1; }
+-    cp -= 0x10000;
+-    unit[0] = (uint16_t)(0xd800 + (cp >> 10)), unit[1] = (uint16_t)(0xdc00 + (cp & 0x3ff));
+-    return 2;
++    return pw_wine_char_units(cp, unit);   /* the sink's and the driver's rule (wine/ps5/input/pw_wine_char.h) */
+ }
+ 
+ /* A byte of typed for DXVK's HUD (ASCII): a Polish letter as its plain one */
+@@ -365,7 +362,7 @@ int pw_overlay_tick(PwOverlay *o, uint32_t held, uint32_t pressed, uint32_t rele
+         o->combo_down = o->combo_spent = 0;
+         o->combo_ticks = 0;
+     }
+-    if (o->open && !toggled && !combo && !o->unseen) {
++    if (o->open && !toggled && !combo && !o->unseen && !o->handoff && !o->handback) {
+         uint32_t acts = pressed & ~PW_OVERLAY_COMBO;
+         if (o->cursor_path && (acts & CONFIRMS) && ((acts & MOVES) || selection(o) != o->shown))
+             acts &= ~CONFIRMS, o->refused++;   /* a selection the picture does not show is not acted on */
+@@ -385,23 +382,51 @@ int pw_overlay_tick(PwOverlay *o, uint32_t held, uint32_t pressed, uint32_t rele
+     view->pressed = (visible & ~o->game_held) | taps;
+     view->released = (o->game_held & ~visible) | taps;
+     view->neutral = o->open && !o->unseen;
++    /* .38 review: a trigger still held from the menu (L2 toggles the layer) stays hidden as analog too until let go */
++    view->zero_l2 = view->neutral || ((held & PW_OVERLAY_L2) && !(visible & PW_OVERLAY_L2));
++    view->zero_r2 = view->neutral || ((held & PW_OVERLAY_R2) && !(visible & PW_OVERLAY_R2));
++    view->still = view->neutral;
+     o->game_held = visible;
++    if (!o->open) o->handoff = o->handback = 0;
+     return o->open;
+ }
+ 
+-void pw_overlay_cursor_path(PwOverlay *o, int on)
++void pw_overlay_cursor_move(PwOverlay *o, int on, int elsewhere)
+ {
+     if (!o) return;
+-    /* review 2: a menu open on DXVK's HUD that moves to the cursor is unseen again until its first cursor draw */
+-    if (on && !o->cursor_path && o->open) o->unseen = 1, o->draw_failures = 0;
++    /* review 2: a menu open on DXVK's HUD that moves to the cursor is unseen again until its first cursor draw; .38
++     * review: unless DXVK's HUD still shows it (the keyboard page) - then the pad stays the menu's, nothing acted on */
++    if (on && !o->cursor_path && o->open) {
++        o->handback = 0;   /* verification: back on the cursor, the picture there is the menu's again */
++        if (elsewhere) o->handoff = 1;
++        else o->unseen = 1;
++        o->draw_failures = 0;
++    }
++    /* back to DXVK's HUD with a picture still on the cursor: nothing acted on until it is hidden */
++    if (!on && o->cursor_path && o->open && o->pictured && elsewhere) o->handback = 1;
+     o->cursor_path = on != 0;
+-    if (!on) o->unseen = 0, o->draw_failures = 0;   /* DXVK's HUD draws it */
++    if (!on) o->unseen = 0, o->draw_failures = 0, o->handoff = 0;   /* DXVK's HUD draws it */
++}
++
++void pw_overlay_cursor_path(PwOverlay *o, int on)
++{
++    pw_overlay_cursor_move(o, on, 0);
++}
++
++void pw_overlay_cursor_hidden(PwOverlay *o)
++{
++    if (o) o->pictured = 0, o->handback = 0;
++}
++
++int pw_overlay_cursor_installed(int vk, int rc, int title_enabled)
++{
++    return rc == 0 || (vk ? rc == -2 : title_enabled != 0);
+ }
+ 
+ void pw_overlay_cursor_drawn(PwOverlay *o)
+ {
+     if (!o || !o->open) return;
+-    o->unseen = 0, o->draw_failures = 0, o->shown = selection(o);
++    o->unseen = 0, o->handoff = 0, o->handback = 0, o->draw_failures = 0, o->shown = selection(o), o->pictured = 1;
+ }
+ 
+ int pw_overlay_cursor_failed(PwOverlay *o, unsigned limit)
+@@ -409,7 +434,15 @@ int pw_overlay_cursor_failed(PwOverlay *o, unsigned limit)
+     if (!o || !o->open) return 0;
+     if (o->draw_failures < UINT8_MAX) o->draw_failures++;
+     if (o->draw_failures < limit) return 0;
+-    o->open = 0, o->unseen = 0, o->draw_failures = 0, o->draw_closes++;
++    /* .38 review: the keyboard page could not move to the cursor: back to DXVK's main page - not when nothing can show
++     * it (limit 0: a web address, no output), which closes as every other path; unseen until the title moves it back to
++     * DXVK's HUD (pw_overlay_cursor_move clears it), so nothing is acted on blind meanwhile */
++    if (o->handoff && limit) {
++        go_main(o, PW_OVERLAY_ENTRY_KEYBOARD);
++        o->handoff = 0, o->draw_failures = 0, o->handoffs_failed++, o->unseen = o->cursor_path;
++        return 0;
++    }
++    o->open = 0, o->unseen = 0, o->handoff = 0, o->handback = 0, o->draw_failures = 0, o->draw_closes++;
+     return 1;
+ }
+ 
+@@ -446,7 +479,14 @@ void pw_overlay_snapshot(const PwOverlay *o, struct pw_title_menu *m)
+     if (!m) return;
+     memset(m, 0, sizeof(*m));
+     m->version = PW_TITLE_MENU_VERSION;
+-    if (!o || !o->open || o->cursor_path) return;   /* .38: on the cursor it shows there only, never twice */
++    if (!o || !o->open) return;
++    if (o->handoff) {   /* .38 review: still the main page DXVK's HUD showed, until the keyboard is drawn on the cursor */
++        PwOverlay main = *o;
++        main.page = PW_OVERLAY_PAGE_MAIN, main.cursor = PW_OVERLAY_ENTRY_KEYBOARD, main.cursor_path = 0, main.handoff = 0;
++        pw_overlay_snapshot(&main, m);
++        return;
++    }
++    if (o->cursor_path || o->handback) return;   /* .38: on the cursor it shows there only, never twice */
+     m->open = 1;
+     switch (o->page) {
+     case PW_OVERLAY_PAGE_MAIN: {
+diff --git a/native/pw_overlay.h b/native/pw_overlay.h
+index 26fefe1..e7fb600 100644
+--- a/native/pw_overlay.h
++++ b/native/pw_overlay.h
+@@ -45,7 +45,7 @@
+ enum {
+     PW_OVERLAY_CREATE = 0x1u, PW_OVERLAY_OPTIONS = 0x8u, PW_OVERLAY_COMBO = 0x9u,
+     PW_OVERLAY_UP = 0x10u, PW_OVERLAY_RIGHT = 0x20u, PW_OVERLAY_DOWN = 0x40u, PW_OVERLAY_LEFT = 0x80u,
+-    PW_OVERLAY_L2 = 0x100u, PW_OVERLAY_L1 = 0x400u, PW_OVERLAY_R1 = 0x800u, PW_OVERLAY_TRIANGLE = 0x1000u, PW_OVERLAY_CIRCLE = 0x2000u,
++    PW_OVERLAY_L2 = 0x100u, PW_OVERLAY_R2 = 0x200u, PW_OVERLAY_L1 = 0x400u, PW_OVERLAY_R1 = 0x800u, PW_OVERLAY_TRIANGLE = 0x1000u, PW_OVERLAY_CIRCLE = 0x2000u,
+     PW_OVERLAY_CROSS = 0x4000u, PW_OVERLAY_SQUARE = 0x8000u,
+ };
+ enum { PW_OVERLAY_PAGE_MAIN = 0, PW_OVERLAY_PAGE_STATS, PW_OVERLAY_PAGE_CONTROLLER, PW_OVERLAY_PAGE_KEYBOARD };
+@@ -90,11 +90,20 @@ typedef struct PwOverlay {
+     uint8_t cursor_path, unseen, draw_failures;
+     uint32_t shown;
+     uint32_t refused, draw_closes;      /* counts: presses not acted on (not drawn), menus closed undrawn */
++    /* .38 review: the keyboard page moving between DXVK's HUD and the cursor keeps the pad the menu's. handoff - on its
++     * way to the cursor, not drawn there yet (DXVK's HUD keeps showing the main page, nothing acted on); handback - on
++     * its way back, its picture still on the cursor (DXVK shows nothing, nothing acted on) until pw_overlay_cursor_hidden;
++     * pictured - a picture of the menu may be on the cursor (drawn, or a show that installed its image) */
++    uint8_t handoff, handback, pictured;
++    uint32_t handoffs_failed;           /* count: keyboard pages that went back to DXVK's HUD undrawn */
+ } PwOverlay;
+ 
+ typedef struct PwOverlayView {
+     uint32_t held, pressed, released;   /* the buttons as the game sees them this tick */
+     int neutral;                        /* 1: sticks centred and triggers released */
++    /* .38 review: zero_l2/zero_r2 - the analog trigger is hidden too (the menu has the pad, or its button is still
++     * withheld after the menu closed); still - no touchpad fingers and no motion for the game */
++    int zero_l2, zero_r2, still;
+     int action;                         /* PW_OVERLAY_ACTION_*, this tick only */
+     uint32_t value;
+ } PwOverlayView;
+@@ -111,7 +120,8 @@ void pw_overlay_set_stats(PwOverlay *overlay, const PwOverlayStats *stats);
+ /* One pad read: the held buttons and the edges since the last read. */
+ int pw_overlay_tick(PwOverlay *overlay, uint32_t held, uint32_t pressed, uint32_t released, int drawable,
+                     PwOverlayView *view);
+-/* The menu as DXVK's HUD draws it; closed when the menu is, and (.38) while it shows on the cursor. */
++/* The menu as DXVK's HUD draws it; closed when the menu is, and (.38) while it shows on the cursor; during a keyboard
++ * handoff to the cursor the main page it came from (Keyboard selected), during the way back nothing. */
+ void pw_overlay_snapshot(const PwOverlay *overlay, struct pw_title_menu *menu);
+ /* The menu on VideoOut's cursor (0.2.0-ps5steam.37): for a game DXVK's HUD
+  * does not draw (Direct3D 12 through VKD3D-Proton, OpenGL through Zink, GDI)
+@@ -134,10 +144,20 @@ void pw_overlay_cursor(const PwOverlay *overlay, PwOverlayCursor *out);
+  * selection that picture shows (and never together with a move); a menu already open on DXVK's HUD that moves here is
+  * unseen again until that first draw (review 2). Off: DXVK's HUD draws it, as before. */
+ void pw_overlay_cursor_path(PwOverlay *overlay, int on);
++/* .38 review: as pw_overlay_cursor_path; elsewhere - DXVK's HUD still shows the menu (the keyboard page moving to or from
++ * the cursor): to the cursor it is a handoff (the pad stays the menu's, nothing acted on until drawn), back from it with
++ * its picture up a handback (the same until pw_overlay_cursor_hidden). */
++void pw_overlay_cursor_move(PwOverlay *overlay, int on, int elsewhere);
+ /* The picture of the current lines is on the screen (a successful draw). */
+ void pw_overlay_cursor_drawn(PwOverlay *overlay);
++/* The menu's picture left the cursor (a hide that succeeded, or another picture replaced it). */
++void pw_overlay_cursor_hidden(PwOverlay *overlay);
++/* A show's result: 1 when its image may be on the cursor (to hide later) - rc 0, libvulkan.prx's -2 (the image went in,
++ * its position was refused), or on the title's output (vk 0) any result while its cursor is enabled. */
++int pw_overlay_cursor_installed(int vk, int rc, int title_enabled);
+ /* A draw failed: after limit failures in a row the open menu closes (its pad goes back to the game); limit 0 closes it
+- * at once (nothing can show it). 1 when it closed. */
++ * at once (nothing can show it). 1 when it closed. A keyboard handoff (.38 review) does not close: it goes back to DXVK's
++ * main page (Keyboard selected) instead, 0. */
+ int pw_overlay_cursor_failed(PwOverlay *overlay, unsigned limit);
+ /* A CHAR action's code point as UTF-16 units (1, or 2 for a surrogate pair); 0 for none (0, a surrogate, above
+  * U+10FFFF). The title sends each unit down and up. */
+diff --git a/native/pw_url_overlay.c b/native/pw_url_overlay.c
+index c0288c0..8002439 100644
+--- a/native/pw_url_overlay.c
++++ b/native/pw_url_overlay.c
+@@ -265,7 +265,12 @@ void pw_url_cursor_result(PwUrlCursorState *s, int step, int rc, uint64_t now, u
+     if (!s) return;
+     if (step == PW_URL_CURSOR_SHOW) {
+         if (rc == 0) s->up = 1, s->done = 1;
+-        else s->show_at = now + retry_ns;   /* refused (-3: the older picture is still up): up unchanged */
++        else {
++            /* refused (-3: the older picture is still up): up unchanged. .38 review: -2 - the image went in, its
++             * position was refused: up (it is hidden on close), shown again later */
++            if (rc == -2) s->up = 1;
++            s->show_at = now + retry_ns;
++        }
+     } else if (step == PW_URL_CURSOR_HIDE) {
+         if (rc == 0) s->up = 0;
+         else s->hide_at = now + retry_ns;
+diff --git a/native/pw_url_overlay.h b/native/pw_url_overlay.h
+index 3f18f0c..aaf21ef 100644
+--- a/native/pw_url_overlay.h
++++ b/native/pw_url_overlay.h
+@@ -102,7 +102,8 @@ void pw_url_cursor_new(PwUrlCursorState *state);
+  * without it the cursor and the picture on it are gone); fits - this address's QR code fits the cursor (else the full
+  * picture shows it and an older picture on the cursor is hidden). PW_URL_CURSOR_*. */
+ int pw_url_cursor_step(PwUrlCursorState *state, int visible, int have, int fits, uint64_t now_ns);
+-/* The result of a SHOW or HIDE step: rc 0 done, anything else refused (tried again at now_ns + retry_ns). */
++/* The result of a SHOW or HIDE step: rc 0 done, anything else refused (tried again at now_ns + retry_ns); a SHOW's -2
++ * (libvulkan.prx: the image went in, its position was refused) counts as up, so a close hides it. */
+ void pw_url_cursor_result(PwUrlCursorState *state, int step, int rc, uint64_t now_ns, uint64_t retry_ns);
+ /* Another picture (the performance overlay's, the menu's) took the cursor: nothing of ours is on it any more. */
+ void pw_url_cursor_lost(PwUrlCursorState *state);
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 8f941a1..ecc8043 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -2832,7 +2832,7 @@ int main(int argc, char **argv)
+         static PwPadPs5 url_pad;
+         if (url_on) {
+             static uint64_t last_busy, screen_at;
+-            static int screen_shown;
++            static int screen_shown, screen_counted;
+             /* .38: the QR code's picture on the cursor (pw_url_cursor_*): an older address's picture stays to be hidden
+              * until the newer one replaced it, also when the newer one is closed before its picture made it */
+             static PwUrlCursorState qr_cursor;
+@@ -2859,7 +2859,7 @@ int main(int argc, char **argv)
+                     PS5LOG_LOG("PW_WINE64 url show host=%s code=%d qr=%d shown=%d at_ms=%llu", shown ? url_overlay.host : "-",
+                                url_overlay.code[0] != 0, url_overlay.qr_size, shown,
+                                (unsigned long long)((now - started) / 1000000u));
+-                screen_shown = 0;
++                screen_counted = 0;   /* .38 review: screen_shown stays - an older address's picture may still be up */
+                 pw_url_cursor_new(&qr_cursor);
+             }
+             memset(url, 0, sizeof(url));
+@@ -2867,7 +2867,7 @@ int main(int argc, char **argv)
+                 const int hid = menu_where == 2 ? (vulkan_frames.overlay ? vulkan_frames.overlay(NULL, 0, 0) : -9) :
+                                 video_status == PW_OK ? pw_videoout_ps5_overlay(&video, NULL, 0, 0, 0) : 0;
+                 if (url_lines++ < PW_WINE64_URL_LOGGED) PS5LOG_LOG("PW_WINE64 overlay cursor hide for=url rc=%d", hid);
+-                if (hid == 0) menu_where = 0;
++                if (hid == 0) menu_where = 0, pw_overlay_cursor_hidden(&overlay);
+                 else menu_failed++, menu_hide_at = now + PW_WINE64_HUD_RETRY_MS * 1000000ull;
+             }
+             if (pad_read) {
+@@ -2908,7 +2908,7 @@ int main(int argc, char **argv)
+                         const int rc = url_cursor(image, 0, 1);
+                         pw_url_cursor_result(&qr_cursor, step, rc, now, PW_WINE64_URL_RETRY_MS * 1000000ull);
+                         if (rc == 0 && hud_where == 2) hud_where = 0;   /* the QR code took the overlay's cursor (the same one) */
+-                        if (rc == 0 && menu_where == 2) menu_where = 0;   /* and the menu's picture's */
++                        if (rc == 0 && menu_where == 2) menu_where = 0, pw_overlay_cursor_hidden(&overlay);   /* and the menu's picture's */
+                         if (url_lines++ < PW_WINE64_URL_LOGGED) PS5LOG_LOG("PW_WINE64 url cursor rc=%d scale=%d", rc, scale);
+                     } else if (step == PW_URL_CURSOR_HIDE) {
+                         const int hid = url_cursor(NULL, 0, 0);
+@@ -2933,7 +2933,7 @@ int main(int argc, char **argv)
+                                                        PW_SPINNER_WIDTH * 4, PW_PRESENT_BGRX8 };
+                         pw_url_overlay_draw(&url_overlay, &url_texts, url_pixels, PW_SPINNER_WIDTH, PW_SPINNER_HEIGHT,
+                                             PW_SPINNER_WIDTH);
+-                        if (vulkan_frames_flip(&vulkan_frames, &image, PW_PRESENT_SCALE_FIT) && !screen_shown++) url_screens++;
++                        if (vulkan_frames_flip(&vulkan_frames, &image, PW_PRESENT_SCALE_FIT) && !screen_counted++) url_screens++, screen_shown = 1;
+                     }
+                     screen_at = now + PW_WINE64_URL_REDRAW_MS * 1000000ull;
+                 } else if (!url_overlay.visible && screen_shown && url_pixels && vk && vulkan_frames.tiled) {
+@@ -3003,7 +3003,7 @@ int main(int argc, char **argv)
+                     hud_cursor = vulkan_frames.overlay;
+                     rc = hud_cursor ? hud_cursor(hud_image, pw_perf_hud_place(hud_corner), hud_magnify) : -9;
+                     /* -3 (review 2): the new picture was refused, the old one (if any) is still up and still ours to hide */
+-                    hud_where = rc == 0 || (rc == -3 && hud_where == 2) ? 2 : 0;
++                    hud_where = rc == 0 || rc == -2 || (rc == -3 && hud_where == 2) ? 2 : 0;   /* -2: image in, position refused */
+                 } else if (video_status == PW_OK) {
+                     uint32_t x, y;
+                     pw_perf_hud_position(hud_corner, hud_magnify ? 2u * PW_PERF_HUD_SIDE : PW_PERF_HUD_SIDE,
+@@ -3040,7 +3040,7 @@ int main(int argc, char **argv)
+             int on_cursor = (!drawable || keyboard) && can_cursor;
+             /* .37 review: shown only by its picture, the menu takes the pad once drawn and acts on what it shows; with
+              * no way left to show it, it closes */
+-            pw_overlay_cursor_path(&overlay, !drawable || keyboard);
++            pw_overlay_cursor_move(&overlay, !drawable || keyboard, drawable);
+             if (overlay.open && !drawable && !on_cursor && pw_overlay_cursor_failed(&overlay, 0) &&
+                 overlay_lines++ < PW_WINE64_OVERLAY_LOGGED) PS5LOG_LOG("PW_WINE64 overlay closed by=hidden");
+             /* the statistics, every half second while the menu is on: frames from RADV's flips (a GDI game's
+@@ -3078,9 +3078,15 @@ int main(int argc, char **argv)
+             overlay_pad.core.previous_buttons = ov.held;
+             overlay_pad.core.pressed_edges = ov.pressed;
+             overlay_pad.core.released_edges = ov.released;
+-            if (ov.neutral) {
+-                overlay_pad.left_stick = overlay_pad.right_stick = (PwPadPs5Stick){ 0x80, 0x80 };
+-                overlay_pad.l2 = overlay_pad.r2 = 0;
++            /* .38 review: the triggers also while their buttons stay hidden after the menu (L2 held through the close);
++             * the touchpad and motion while it has the pad */
++            if (ov.neutral) overlay_pad.left_stick = overlay_pad.right_stick = (PwPadPs5Stick){ 0x80, 0x80 };
++            if (ov.zero_l2) overlay_pad.l2 = 0;
++            if (ov.zero_r2) overlay_pad.r2 = 0;
++            if (ov.still) {
++                memset(&overlay_pad.touch, 0, sizeof(overlay_pad.touch));
++                memset(overlay_pad.angular_velocity, 0, sizeof(overlay_pad.angular_velocity));
++                overlay_pad.acceleration[0] = overlay_pad.acceleration[2] = 0.0f, overlay_pad.acceleration[1] = 1.0f;
+             }
+             seen = &overlay_pad;
+             switch (ov.action) {
+@@ -3116,12 +3122,12 @@ int main(int argc, char **argv)
+                 break;
+             }
+             case PW_OVERLAY_ACTION_CHAR: {
+-                /* .38: a character of the Polish layer - each UTF-16 unit down and up (Wine 1261: KEYEVENTF_UNICODE,
+-                 * WM_CHAR); an older ntdll.prx refuses the type (counted, logged once) */
++                /* .38: a character of the Polish layer as one record - the code point; the driver sends its UTF-16 units
++                 * down and up together (Wine 1261/1262: KEYEVENTF_UNICODE, WM_CHAR), so a full queue drops it whole and
++                 * a key-up is never lost; an older ntdll.prx refuses the type (counted, logged) */
+                 uint16_t unit[2];
+-                const size_t n = pw_overlay_char_units(ov.value, unit);
+-                for (size_t i = 0; i < 2 * n; i++) {
+-                    const PwWineInput ch = { PW_WINE_INPUT_CHAR, unit[i / 2], 0, 0, i % 2 == 0 };
++                if (pw_overlay_char_units(ov.value, unit)) {
++                    const PwWineInput ch = { PW_WINE_INPUT_CHAR, ov.value, 0, 0, 0 };
+                     if (post_input(&ch) == 0) posted++;
+                     else if (refused++, overlay_lines++ < PW_WINE64_OVERLAY_LOGGED) PS5LOG_LOG("PW_WINE64 overlay char refused");
+                 }
+@@ -3134,7 +3140,7 @@ int main(int argc, char **argv)
+             if ((overlay.open && overlay.page == PW_OVERLAY_PAGE_KEYBOARD && can_cursor) != keyboard) {
+                 keyboard = !keyboard;
+                 on_cursor = (!drawable || keyboard) && can_cursor;
+-                pw_overlay_cursor_path(&overlay, !drawable || keyboard);
++                pw_overlay_cursor_move(&overlay, !drawable || keyboard, drawable);
+             }
+             if (set_menu) {
+                 struct pw_title_menu menu;
+@@ -3166,6 +3172,14 @@ int main(int argc, char **argv)
+                         pw_overlay_cursor_drawn(&overlay);
+                     } else {
+                         menu_failed++, menu_retry = now + PW_WINE64_HUD_RETRY_MS * 1000000ull;
++                        /* .38 review: the image may be up although the show failed (its position refused): the picture
++                         * is ours to hide, but not the one drawn - shown_lines can match no lines */
++                        if (pw_overlay_cursor_installed(menu_vk, rc, video.cursor_enabled)) {
++                            if (!menu_where) menu_shows++;
++                            menu_where = menu_vk ? 2 : 1, hud_where = 0, overlay.pictured = 1;
++                            memset(&shown_lines, 0xff, sizeof(shown_lines));
++                            if (menu_vk) hud_cursor = vulkan_frames.overlay;
++                        }
+                         if (overlay_lines++ < PW_WINE64_OVERLAY_LOGGED) PS5LOG_LOG("PW_WINE64 overlay cursor rc=%d", rc);
+                         /* not shown for a while: closed, the pad back with the game (an older picture is hidden below) */
+                         if (pw_overlay_cursor_failed(&overlay, PW_WINE64_MENU_DRAW_TRIES) &&
+@@ -3174,7 +3188,8 @@ int main(int argc, char **argv)
+                 } else if (!want && menu_where && now >= menu_retry) {
+                     const int rc = menu_where == 2 ? (vulkan_frames.overlay ? vulkan_frames.overlay(NULL, 0, 0) : -9) :
+                                    video_status == PW_OK ? pw_videoout_ps5_overlay(&video, NULL, 0, 0, 0) : 0;
+-                    if (rc == 0 || (menu_where == 2 && !menu_vk) || (menu_where == 1 && menu_vk)) menu_where = 0;
++                    if (rc == 0 || (menu_where == 2 && !menu_vk) || (menu_where == 1 && menu_vk))
++                        menu_where = 0, pw_overlay_cursor_hidden(&overlay);   /* .38 review: a handback may go on */
+                     else menu_failed++, menu_retry = now + PW_WINE64_HUD_RETRY_MS * 1000000ull;
+                 }
+             }
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index d281b85..4487dac 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -160,6 +160,7 @@ def check_vk_runtime_staging() -> None:
+                                      ('net', 'iphlpapi', 'pw_netctl.h'),
+                                      ('net', 'nsi', 'pw_nettables.h'),
+                                      ('win32u', 'win32u', 'pw_screen_layout.h'),
++                                     ('input', 'win32u', 'pw_wine_char.h'),
+                                      ('media', 'qasf', 'pw_media_ge.h'),
+                                      ('media', 'winegstreamer', 'pw_media_ge.h'),
+                                      ('media', 'mfreadwrite', 'pw_media_ge.h'),
+diff --git a/tests/test_pw_overlay.c b/tests/test_pw_overlay.c
+index fa1c5d9..e8b44ab 100644
+--- a/tests/test_pw_overlay.c
++++ b/tests/test_pw_overlay.c
+@@ -391,6 +391,110 @@ static void test_polish(void)
+     assert(strlen(c.line[0]) == PW_OVERLAY_CURSOR_COLUMNS && c.line[0][9] == '_');
+ }
+ 
++/* .38 review: the keyboard page between DXVK's HUD and the cursor keeps the pad the menu's both ways; a trigger held
++ * from the menu stays hidden as analog too; a show that installed its image counts as a picture to hide. */
++static void test_handoff(void)
++{
++    struct pw_title_menu m;
++    reset(0, PW_OVERLAY_MODE_XINPUT);
++    pw_overlay_cursor_move(&o, 0, 1);
++    assert(combo_tap(1) == PW_OVERLAY_ACTION_OPENED && !o.unseen);
++    for (int i = 0; i < PW_OVERLAY_ENTRY_KEYBOARD; i++) tap(PW_OVERLAY_DOWN);
++    tap(PW_OVERLAY_CROSS);
++    assert(o.page == PW_OVERLAY_PAGE_KEYBOARD);
++    /* the title moves it to the cursor while DXVK's HUD still shows the main page */
++    pw_overlay_cursor_move(&o, 1, 1);
++    assert(o.handoff && !o.unseen);
++    pw_overlay_snapshot(&o, &m);
++    assert(m.open && m.selected == PW_OVERLAY_ENTRY_KEYBOARD && m.lines == PW_OVERLAY_ENTRIES);   /* the main page */
++    /* not drawn: the pad stays the menu's (nothing reaches the game), nothing is acted on */
++    tick(PW_OVERLAY_CROSS, 0, 1);
++    assert(v.neutral && !v.held && !v.pressed && v.zero_l2 && v.still && v.action == PW_OVERLAY_ACTION_NONE && !o.keys);
++    tick(0, PW_OVERLAY_CROSS, 1);
++    tick(PW_OVERLAY_RIGHT, 0, 1); tick(0, PW_OVERLAY_RIGHT, 1);
++    assert(o.column == 0 && o.open);
++    /* drawn: the keyboard acts, DXVK's snapshot closes */
++    pw_overlay_cursor_drawn(&o);
++    assert(!o.handoff && o.pictured);
++    pw_overlay_snapshot(&o, &m); assert(!m.open);
++    tick(PW_OVERLAY_CROSS, 0, 1); assert(v.action == PW_OVERLAY_ACTION_KEY && v.value == 'Q'); tick(0, PW_OVERLAY_CROSS, 1);
++    /* back: Circle, the title moves it off the cursor with its picture up - nothing acted on, DXVK shows nothing */
++    tap(PW_OVERLAY_CIRCLE);
++    assert(o.page == PW_OVERLAY_PAGE_MAIN);
++    pw_overlay_cursor_move(&o, 0, 1);
++    assert(o.handback && !o.cursor_path);
++    pw_overlay_snapshot(&o, &m); assert(!m.open);
++    tick(PW_OVERLAY_UP, 0, 1); assert(v.neutral && !v.held && o.cursor == PW_OVERLAY_ENTRY_KEYBOARD); tick(0, PW_OVERLAY_UP, 1);
++    tap(PW_OVERLAY_CROSS); assert(o.page == PW_OVERLAY_PAGE_MAIN);
++    pw_overlay_cursor_hidden(&o);   /* the hide worked */
++    assert(!o.handback && !o.pictured);
++    pw_overlay_snapshot(&o, &m); assert(m.open && m.selected == PW_OVERLAY_ENTRY_KEYBOARD);
++    tap(PW_OVERLAY_UP); assert(o.cursor == PW_OVERLAY_ENTRY_MOUSE);
++    /* a handoff whose draws keep failing goes back to DXVK's main page, the menu stays open and the pad the menu's */
++    tap(PW_OVERLAY_DOWN); tap(PW_OVERLAY_CROSS); assert(o.page == PW_OVERLAY_PAGE_KEYBOARD);
++    pw_overlay_cursor_move(&o, 1, 1);
++    assert(!pw_overlay_cursor_failed(&o, 2) && o.handoff && !pw_overlay_cursor_failed(&o, 2));
++    assert(o.open && !o.handoff && o.page == PW_OVERLAY_PAGE_MAIN && o.cursor == PW_OVERLAY_ENTRY_KEYBOARD &&
++           o.handoffs_failed == 1);
++    pw_overlay_cursor_move(&o, 0, 1);   /* no picture went up: no handback */
++    assert(!o.handback);
++    tick(PW_OVERLAY_DOWN, 0, 1); assert(v.neutral && o.cursor == PW_OVERLAY_ENTRY_CLOSE); tick(0, PW_OVERLAY_DOWN, 1);
++    /* closing ends a handoff or handback (the picture is still the title's to hide) */
++    tap(PW_OVERLAY_UP); tap(PW_OVERLAY_CROSS); pw_overlay_cursor_move(&o, 1, 1); pw_overlay_cursor_drawn(&o);
++    tap(PW_OVERLAY_CIRCLE); pw_overlay_cursor_move(&o, 0, 1); assert(o.handback);
++    /* L2 held through the close: the analog trigger stays hidden until let go, the digital bit too */
++    tick(PW_OVERLAY_L2, 0, 1); assert(v.zero_l2 && !(v.held & PW_OVERLAY_L2));
++    assert(combo_tap(1) == PW_OVERLAY_ACTION_CLOSED && !o.open && !o.handback && o.pictured);
++    tick(0, 0, 1); assert(!v.neutral && v.zero_l2 && !v.zero_r2 && !v.still && !(v.held & PW_OVERLAY_L2));
++    tick(0, PW_OVERLAY_L2, 1); assert(!v.zero_l2);
++    tick(PW_OVERLAY_L2 | PW_OVERLAY_R2, 0, 1); assert(!v.zero_l2 && !v.zero_r2 && (v.held & PW_OVERLAY_L2));   /* the game's */
++    tick(0, PW_OVERLAY_L2 | PW_OVERLAY_R2, 1);
++    /* a cursor show's image counts as up: 0; libvulkan.prx's -2 (image in, position refused); the title's output while enabled */
++    assert(pw_overlay_cursor_installed(1, 0, 0) && pw_overlay_cursor_installed(1, -2, 0) && !pw_overlay_cursor_installed(1, -3, 1));
++    assert(!pw_overlay_cursor_installed(1, -4, 0) && !pw_overlay_cursor_installed(1, 1, 0) && !pw_overlay_cursor_installed(1, -9, 0));
++    assert(pw_overlay_cursor_installed(0, -1, 1) && !pw_overlay_cursor_installed(0, -1, 0) && pw_overlay_cursor_installed(0, 0, 0));
++    /* verification N1: DXVK stops reading during a handback - back on the cursor the handback ends, the menu acts */
++    reset(0, PW_OVERLAY_MODE_XINPUT);
++    pw_overlay_cursor_move(&o, 0, 1);
++    combo_tap(1);
++    for (int i = 0; i < PW_OVERLAY_ENTRY_KEYBOARD; i++) tap(PW_OVERLAY_DOWN);
++    tap(PW_OVERLAY_CROSS); pw_overlay_cursor_move(&o, 1, 1); pw_overlay_cursor_drawn(&o);
++    tap(PW_OVERLAY_CIRCLE); pw_overlay_cursor_move(&o, 0, 1); assert(o.handback);
++    pw_overlay_cursor_move(&o, 1, 0);
++    assert(!o.handback && o.unseen);
++    pw_overlay_cursor_drawn(&o); assert(!o.handback && !o.unseen);
++    tap(PW_OVERLAY_DOWN); assert(o.cursor == PW_OVERLAY_ENTRY_CLOSE);
++    /* a handback ended by a draw (the same picture drawn again) */
++    tap(PW_OVERLAY_UP); pw_overlay_cursor_drawn(&o); tap(PW_OVERLAY_CROSS); pw_overlay_cursor_drawn(&o);
++    assert(o.page == PW_OVERLAY_PAGE_KEYBOARD);
++    o.handback = 1; pw_overlay_cursor_drawn(&o); assert(!o.handback);
++    /* N2: nothing can show it (limit 0, a web address) during a handoff: closed, not counted as a failed handoff */
++    tap(PW_OVERLAY_CIRCLE); pw_overlay_cursor_move(&o, 0, 1); pw_overlay_cursor_hidden(&o);
++    assert(o.page == PW_OVERLAY_PAGE_MAIN && o.cursor == PW_OVERLAY_ENTRY_KEYBOARD && !o.cursor_path);
++    tap(PW_OVERLAY_CROSS); assert(o.page == PW_OVERLAY_PAGE_KEYBOARD);
++    pw_overlay_cursor_move(&o, 1, 1); assert(o.handoff);
++    assert(pw_overlay_cursor_failed(&o, 0) && !o.open && !o.handoff && o.handoffs_failed == 0 && o.draw_closes == 1);
++    /* N3: the fallback of failed draws is unseen until it is back on DXVK's HUD - no move or press acted on blind */
++    pw_overlay_cursor_move(&o, 0, 1);   /* DXVK's HUD draws it again */
++    assert(combo_tap(1) == PW_OVERLAY_ACTION_OPENED && o.cursor == PW_OVERLAY_ENTRY_EXIT);
++    for (int i = 0; i < PW_OVERLAY_ENTRY_KEYBOARD; i++) tap(PW_OVERLAY_DOWN);
++    tap(PW_OVERLAY_CROSS); assert(o.page == PW_OVERLAY_PAGE_KEYBOARD);
++    pw_overlay_cursor_move(&o, 1, 1);
++    assert(!pw_overlay_cursor_failed(&o, 2) && !pw_overlay_cursor_failed(&o, 2) && o.open && o.handoffs_failed == 1);
++    assert(o.unseen && o.page == PW_OVERLAY_PAGE_MAIN);
++    tick(PW_OVERLAY_DOWN, 0, 1); tick(0, PW_OVERLAY_DOWN, 1);
++    tap(PW_OVERLAY_CROSS);
++    assert(o.cursor == PW_OVERLAY_ENTRY_KEYBOARD && o.page == PW_OVERLAY_PAGE_MAIN);
++    pw_overlay_cursor_move(&o, 0, 1);
++    assert(!o.unseen && !o.handback);
++    tap(PW_OVERLAY_DOWN); assert(o.cursor == PW_OVERLAY_ENTRY_CLOSE);
++    /* the plain path (no DXVK reading it) is unchanged: unseen, the game keeps the pad */
++    reset(0, PW_OVERLAY_MODE_XINPUT);
++    assert(combo_tap(1) == PW_OVERLAY_ACTION_OPENED);
++    pw_overlay_cursor_move(&o, 1, 0);
++    assert(o.unseen && !o.handoff);
++}
++
+ /* 0.2.0-ps5steam.37: the menu on VideoOut's cursor for renderers DXVK's HUD is not in (the same state). */
+ static void test_cursor_lines(void)
+ {
+@@ -538,6 +642,7 @@ int main(void)
+     test_controller_locked();
+     test_keyboard();
+     test_polish();
++    test_handoff();
+     test_cursor_lines();
+     test_cursor_path();
+     puts("test_pw_overlay: ok");
+diff --git a/tests/test_pw_url.c b/tests/test_pw_url.c
+index 75838b7..9b3c27f 100644
+--- a/tests/test_pw_url.c
++++ b/tests/test_pw_url.c
+@@ -267,6 +267,20 @@ static void test_cursor_state(void)
+     pw_url_cursor_new(&c);
+     pw_url_cursor_result(&c, pw_url_cursor_step(&c, 1, 1, 1, t + 7 * R), 0, t + 7 * R, R);
+     assert(c.up && pw_url_cursor_step(&c, 0, 0, 1, t + 8 * R) == PW_URL_CURSOR_WAIT && !c.up);
++    /* .38 review: a show whose image went in but whose position was refused (-2), then closed before the retry: hidden */
++    pw_url_cursor_lost(&c);
++    pw_url_cursor_new(&c);
++    assert(!c.up && pw_url_cursor_step(&c, 1, 1, 1, t + 9 * R) == PW_URL_CURSOR_SHOW);
++    pw_url_cursor_result(&c, PW_URL_CURSOR_SHOW, -2, t + 9 * R, R);
++    assert(c.up && !c.done && pw_url_cursor_step(&c, 1, 1, 1, t + 10 * R) == PW_URL_CURSOR_SHOW);   /* shown again */
++    assert(pw_url_cursor_step(&c, 0, 1, 1, t + 10 * R) == PW_URL_CURSOR_HIDE);                    /* closed: hidden */
++    pw_url_cursor_result(&c, PW_URL_CURSOR_HIDE, 0, t + 10 * R, R);
++    assert(!c.up);
++    /* other refusals (-4 cursor busy, -1, 1 no output) never count as up */
++    pw_url_cursor_new(&c);
++    pw_url_cursor_result(&c, PW_URL_CURSOR_SHOW, -4, t + 11 * R, R);
++    pw_url_cursor_result(&c, PW_URL_CURSOR_SHOW, -1, t + 12 * R, R);
++    assert(!c.up && pw_url_cursor_step(&c, 0, 1, 1, t + 13 * R) == PW_URL_CURSOR_WAIT);
+     /* fits: only a visible address with a QR code within the cursor */
+     {
+         PwUrlOverlay ov;
+diff --git a/tests/test_pw_wine_sink.c b/tests/test_pw_wine_sink.c
+index 1509218..b13c4cf 100644
+--- a/tests/test_pw_wine_sink.c
++++ b/tests/test_pw_wine_sink.c
+@@ -1,6 +1,7 @@
+ /* SPDX-License-Identifier: LGPL-2.1-or-later */
+ #define _DEFAULT_SOURCE  /* usleep, CLOCK_THREAD_CPUTIME_ID */
+ #include "../wine/ps5/pw_wine_sink.h"
++#include "../wine/ps5/input/pw_wine_char.h"
+ #include <assert.h>
+ #include <pthread.h>
+ #include <sched.h>
+@@ -494,20 +495,29 @@ int main(void)
+     /* A dialog key is a key the driver sends only to a dialog box: validated as one (from PC5's 0911). */
+     e=(PwWineInput){PW_WINE_INPUT_DIALOG_KEY,0x0d,0,0,1};assert(!pw_wine_post_input(&e));
+     assert(pw_wine_next_input(&out) && out.type==PW_WINE_INPUT_DIALOG_KEY && out.code==0x0d && out.down==1);
+-    /* .38: a character - one UTF-16 unit, down and up (Wine 1261: KEYEVENTF_UNICODE) */
++    /* .38 (review): a character is one record - a scalar value, whole; the driver sends its units down and up */
+     assert(PW_WINE_INPUT_CHAR==6);
+-    e=(PwWineInput){PW_WINE_INPUT_CHAR,0x105,0,0,1};assert(!pw_wine_post_input(&e));
++    e=(PwWineInput){PW_WINE_INPUT_CHAR,0x105,0,0,0};assert(!pw_wine_post_input(&e));
+     e=(PwWineInput){PW_WINE_INPUT_CHAR,0xffff,0,0,0};assert(!pw_wine_post_input(&e));
+-    e=(PwWineInput){PW_WINE_INPUT_CHAR,0xd83d,0,0,1};assert(!pw_wine_post_input(&e));
+-    assert(pw_wine_next_input(&out) && out.type==PW_WINE_INPUT_CHAR && out.code==0x105 && out.down==1);
+-    assert(pw_wine_next_input(&out) && out.type==PW_WINE_INPUT_CHAR && out.code==0xffff && !out.down);
+-    assert(pw_wine_next_input(&out) && out.type==PW_WINE_INPUT_CHAR && out.code==0xd83d);
++    e=(PwWineInput){PW_WINE_INPUT_CHAR,0x1f600,0,0,0};assert(!pw_wine_post_input(&e));
++    assert(pw_wine_next_input(&out) && out.type==PW_WINE_INPUT_CHAR && out.code==0x105);
++    assert(pw_wine_next_input(&out) && out.type==PW_WINE_INPUT_CHAR && out.code==0xffff);
++    assert(pw_wine_next_input(&out) && out.type==PW_WINE_INPUT_CHAR && out.code==0x1f600);
++    {
++        uint16_t unit[4];uint8_t up[4];
++        assert(pw_wine_char_events(0x105,unit,up)==2 && unit[0]==0x105 && !up[0] && unit[1]==0x105 && up[1]==1);
++        assert(pw_wine_char_events(0x1f600,unit,up)==4 && unit[0]==0xd83d && !up[0] && unit[1]==0xd83d && up[1] &&
++               unit[2]==0xde00 && !up[2] && unit[3]==0xde00 && up[3]);
++        assert(!pw_wine_char_events(0,unit,up) && !pw_wine_char_events(0xd800,unit,up) && !pw_wine_char_events(0xdfff,unit,up) &&
++               !pw_wine_char_events(0x110000,unit,up) && !pw_wine_char_events(0x41,NULL,up));
++        assert(pw_wine_char_events(0x10ffff,unit,up)==4 && unit[0]==0xdbff && unit[2]==0xdfff);
++    }
+     PwWineInput bad[]={{PW_WINE_INPUT_DIALOG_KEY,0,0,0,1},{PW_WINE_INPUT_DIALOG_KEY,300,0,0,1},{0,1,0,0,1},{PW_WINE_INPUT_KEY,0,0,0,1},{PW_WINE_INPUT_KEY,256,0,0,1},
+                        {PW_WINE_INPUT_KEY,65,0,0,2},{PW_WINE_INPUT_MOUSE_BUTTON,5,0,0,1},{99,0,0,0,0},
+                        {PW_WINE_INPUT_MOUSE_WHEEL,2,120,0,0},{PW_WINE_INPUT_MOUSE_WHEEL,0,0,0,0},
+                        {PW_WINE_INPUT_MOUSE_WHEEL,0,PW_WINE_INPUT_WHEEL_MAX+1,0,0},
+-                       {PW_WINE_INPUT_CHAR,0,0,0,1},{PW_WINE_INPUT_CHAR,0x10000,0,0,1},{PW_WINE_INPUT_CHAR,0x1f600,0,0,1},
+-                       {PW_WINE_INPUT_CHAR,0x41,0,0,2},{7,0x41,0,0,1}};
++                       {PW_WINE_INPUT_CHAR,0,0,0,0},{PW_WINE_INPUT_CHAR,0xd83d,0,0,0},{PW_WINE_INPUT_CHAR,0xdc00,0,0,0},
++                       {PW_WINE_INPUT_CHAR,0x110000,0,0,0},{PW_WINE_INPUT_CHAR,0x41,0,0,2},{7,0x41,0,0,1}};
+     for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++)assert(pw_wine_post_input(&bad[i])==-1);
+     assert(pw_wine_post_input(NULL)==-1);
+     e=(PwWineInput){PW_WINE_INPUT_MOUSE_MOVE,0,1,2,0};
+diff --git a/tools/build_host_wine.sh b/tools/build_host_wine.sh
+index 0399e19..ed9276d 100755
+--- a/tools/build_host_wine.sh
++++ b/tools/build_host_wine.sh
+@@ -69,7 +69,8 @@ staged="time/pw_qpc_clock.h:dlls/ntdll input/pw_key_shared.h:dlls/win32u input/p
+  menu/pw_title_menu.h:dlls/ntdll files/pw_base_dirs.h:dlls/ntdll/unix net/pw_ip_cmsg.h:dlls/ntdll/unix
+  net/pw_sock_buffer.h:server net/pw_netctl.h:dlls/nsi net/pw_netctl.h:dlls/iphlpapi memory/pw_wine_vm.h:dlls/ntdll/unix
+  memory/pw_small_sections.h:server files/pw_disk_space.h:dlls/ntdll/unix ntdll/pw_ntdll_query.h:dlls/ntdll
+- win32u/pw_desktop_send.h:dlls/win32u win32u/pw_screen_layout.h:dlls/win32u console/pw_console_nowin.h:dlls/kernelbase
++ win32u/pw_desktop_send.h:dlls/win32u win32u/pw_screen_layout.h:dlls/win32u input/pw_wine_char.h:dlls/win32u
++ console/pw_console_nowin.h:dlls/kernelbase
+  d3dx9/pw_fx_function.h:dlls/d3dx9_36 context/pw_debug_regs.h:dlls/ntdll/unix media/pw_media_rules.h:dlls/winegstreamer
+  files/pw_fd_loans.h:server files/pw_fd_loans.h:dlls/ntdll/unix threads/pw_suspend_guard.h:dlls/ntdll/unix
+  threads/pw_thread_priority.h:server input/pw_mapvk.h:dlls/win32u input/pw_xinput_hid.h:dlls/xinput1_3
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 4327127..755464f 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -377,6 +377,9 @@ cp "$root/wine/ps5/win32u/pw_desktop_send.h" "$tree/dlls/win32u/pw_desktop_send.
+ # includes under WINE_PS5_USER_DRIVER (the host Wine has no PS5 driver and stages nothing).
+ cp "$root/wine/ps5/win32u/pw_screen_layout.h" "$tree/dlls/win32u/pw_screen_layout.h" ||
+     fail "cannot stage the PS5 driver's screen layout"
++# PS5 PC Game Launcher 0.2.0-ps5pcgl.38 (Wine patch 1262): a character of the title's on-screen keyboard as key events.
++cp "$root/wine/ps5/input/pw_wine_char.h" "$tree/dlls/win32u/pw_wine_char.h" ||
++    fail "cannot stage the on-screen keyboard's character rule"
+ # PS5 PC Game Launcher (Wine patch 1103): a console program without a console window.
+ cp "$root/wine/ps5/console/pw_console_nowin.h" "$tree/dlls/kernelbase/pw_console_nowin.h" ||
+     fail "cannot stage the windowless console's rules"
+@@ -456,6 +459,7 @@ stamp=$(
+           "$root/wine/ps5/memory/pw_small_sections.h" \
+           "$root/wine/ps5/ntdll/pw_ntdll_query.h" "$root/wine/ps5/win32u/pw_desktop_send.h" \
+           "$root/wine/ps5/win32u/pw_screen_layout.h" \
++          "$root/wine/ps5/input/pw_wine_char.h" \
+           "$root/wine/ps5/console/pw_console_nowin.h" \
+           "$root/wine/ps5/d3dx9/pw_fx_function.h" \
+           "$root/wine/ps5/context/pw_debug_regs.h" \
+diff --git a/wine/patches/1262-win32u-ps5-a-character-from-the-on-screen-keyboard-is-one-input-record.patch b/wine/patches/1262-win32u-ps5-a-character-from-the-on-screen-keyboard-is-one-input-record.patch
+new file mode 100644
+index 0000000..d87629d
+--- /dev/null
++++ b/wine/patches/1262-win32u-ps5-a-character-from-the-on-screen-keyboard-is-one-input-record.patch
+@@ -0,0 +1,73 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Tue, 15 Dec 2026 00:28:09 +0100
++Subject: [PATCH] win32u: PS5: a character from the title's on-screen keyboard
++ is one input record.
++
++Wine patch 1261 took one UTF-16 unit, down or up, per input record of ntdll's sink. A review found that a
++character could then be split: with one queue slot left its key-down was taken and its key-up dropped, and a
++character beyond the BMP could arrive as a lone high surrogate; several GUI threads dequeue, so the halves of one
++character could also be sent by different threads. The record (type 6, PW_WINE_INPUT_CHAR) now carries the whole
++character, a Unicode scalar value, and ps5_ProcessEvents sends all its key events itself: each UTF-16 unit down
++then up, in order (wine/ps5/input/pw_wine_char.h, staged as dlls/win32u/pw_wine_char.h, host-tested in the fork).
++A value that is no character (0, a surrogate, above U+10FFFF) sends nothing.
++
++Nothing is logged. Nothing changes off the console.
++---
++ dlls/win32u/ps5drv.c | 27 +++++++++++++++++++--------
++ 1 file changed, 19 insertions(+), 8 deletions(-)
++
++diff --git a/dlls/win32u/ps5drv.c b/dlls/win32u/ps5drv.c
++index 008a98a..39a23cb 100644
++--- a/dlls/win32u/ps5drv.c
+++++ b/dlls/win32u/ps5drv.c
++@@ -64,6 +64,8 @@
++ 
++ /* the pointer's, the cursor's and the windows' places (wine/ps5/win32u/pw_screen_layout.h) */
++ #include "pw_screen_layout.h"
+++/* a character of the title's on-screen keyboard as key events (wine/ps5/input/pw_wine_char.h) */
+++#include "pw_wine_char.h"
++ 
++ WINE_DEFAULT_DEBUG_CHANNEL(ps5drv);
++ 
++@@ -73,7 +75,7 @@ struct ps5_input
++     UINT type;              /* 1 key, 2 mouse move, 3 mouse button, 4 mouse wheel, 5 dialog key,
++                              * 6 character (PS5 PC Game Launcher 0.2.0-ps5pcgl.38) */
++     UINT code;              /* virtual key, or button 0 left 1 right 2 middle 3 X1 4 X2,
++-                             * or wheel 0 vertical 1 horizontal, or a UTF-16 unit */
+++                             * or wheel 0 vertical 1 horizontal, or a Unicode scalar value */
++     INT  x, y;              /* mouse move: relative motion in desktop pixels;
++                              * wheel: x, the motion in WHEEL_DELTA units (+ away / right) */
++     UINT down;
++@@ -913,15 +915,24 @@ static BOOL ps5_ProcessEvents( DWORD mask )
++             NtUserSendHardwareInput( hwnd, 0, &input, 0 );
++             break;
++         case 6:
++-            /* a character the title's on-screen keyboard typed (a Polish letter):
++-             * as SendInput's KEYEVENTF_UNICODE - the server makes VK_PACKET of it
+++        {
+++            /* a character the title's on-screen keyboard typed (a Polish letter),
+++             * one record: as SendInput's KEYEVENTF_UNICODE, each UTF-16 unit down
+++             * then up, all from this thread - the server makes VK_PACKET of each
++              * and TranslateMessage a WM_CHAR of the unit */
++-            if (!event.code || event.code > 0xffff) break;
++-            input.ki.wVk = 0;
++-            input.ki.wScan = event.code;
++-            input.ki.dwFlags = KEYEVENTF_UNICODE | (event.down ? 0 : KEYEVENTF_KEYUP);
++-            NtUserSendHardwareInput( hwnd, 0, &input, 0 );
+++            UINT16 unit[4];
+++            UINT8 up[4];
+++            unsigned int i, count = pw_wine_char_events( event.code, unit, up );
+++
+++            for (i = 0; i < count; i++)
+++            {
+++                input.ki.wVk = 0;
+++                input.ki.wScan = unit[i];
+++                input.ki.dwFlags = KEYEVENTF_UNICODE | (up[i] ? KEYEVENTF_KEYUP : 0);
+++                NtUserSendHardwareInput( hwnd, 0, &input, 0 );
+++            }
++             break;
+++        }
++         case 2:
++             move_cursor( hwnd, event.x, event.y );
++             break;
+diff --git a/wine/ps5/input/pw_wine_char.h b/wine/ps5/input/pw_wine_char.h
+new file mode 100644
+index 0000000..9ed794c
+--- /dev/null
++++ b/wine/ps5/input/pw_wine_char.h
+@@ -0,0 +1,35 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_WINE_CHAR_H
++#define PW_WINE_CHAR_H
++/*
++ * PS5 PC Game Launcher (0.2.0-ps5pcgl.38, Wine patches 1261-1262): a character the title's on-screen keyboard
++ * types, as one record of ntdll's input sink (PW_WINE_INPUT_CHAR: code = a Unicode scalar value) and as the key
++ * events the PS5 driver (dlls/win32u/ps5drv.c) sends for it: each UTF-16 unit down then up, the units in order,
++ * all from the one consumer that took the record, so a full queue drops the character whole and its key-up is never
++ * lost. Header only: the sink (wine/ps5/pw_wine_sink.c), the driver (staged as dlls/win32u/pw_wine_char.h by
++ * tools/build_wine_ps5.sh) and the title (native/pw_overlay.c) use it; tests/test_pw_wine_sink.c checks it.
++ */
++#include <stdint.h>
++
++/* A scalar value as UTF-16 units: 1, or 2 for a surrogate pair; 0 for none (0, a surrogate, above U+10FFFF). */
++static inline unsigned pw_wine_char_units(uint32_t cp, uint16_t unit[2])
++{
++    if (!unit || !cp || (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) return 0;
++    if (cp < 0x10000) { unit[0] = (uint16_t)cp; return 1; }
++    cp -= 0x10000;
++    unit[0] = (uint16_t)(0xd800 + (cp >> 10)), unit[1] = (uint16_t)(0xdc00 + (cp & 0x3ff));
++    return 2;
++}
++
++/* The key events of one character: unit[i] with up[i] (0 down, 1 up) - each unit down then up. Their count (2 or 4),
++ * 0 for a value that is no character. */
++static inline unsigned pw_wine_char_events(uint32_t cp, uint16_t unit[4], uint8_t up[4])
++{
++    uint16_t units[2];
++    const unsigned n = pw_wine_char_units(cp, units);
++    if (!unit || !up) return 0;
++    for (unsigned i = 0; i < 2 * n; i++) unit[i] = units[i / 2], up[i] = (uint8_t)(i % 2);
++    return 2 * n;
++}
++
++#endif
+diff --git a/wine/ps5/pw_wine_sink.c b/wine/ps5/pw_wine_sink.c
+index a6477f7..40f62de 100644
+--- a/wine/ps5/pw_wine_sink.c
++++ b/wine/ps5/pw_wine_sink.c
+@@ -1,5 +1,6 @@
+ /* SPDX-License-Identifier: LGPL-2.1-or-later */
+ #include "pw_wine_sink.h"
++#include "input/pw_wine_char.h"
+ #include <fcntl.h>
+ #include <pthread.h>
+ #include <stddef.h>
+@@ -128,7 +129,7 @@ static int valid(const PwWineInput *e)
+     switch(e->type) {
+     case PW_WINE_INPUT_KEY:
+     case PW_WINE_INPUT_DIALOG_KEY:return e->code>0 && e->code<256 && e->down<=1;
+-    case PW_WINE_INPUT_CHAR:return e->code>0 && e->code<=0xffff && e->down<=1;
++    case PW_WINE_INPUT_CHAR:{uint16_t unit[2];return pw_wine_char_units(e->code,unit) && e->down<=1;}   /* a scalar value, whole */
+     case PW_WINE_INPUT_MOUSE_MOVE:return 1;
+     case PW_WINE_INPUT_MOUSE_BUTTON:return e->code<=4 && e->down<=1;
+     case PW_WINE_INPUT_MOUSE_WHEEL:return e->code<=1 && e->x!=0 && e->x>=-PW_WINE_INPUT_WHEEL_MAX &&
+diff --git a/wine/ps5/pw_wine_sink.h b/wine/ps5/pw_wine_sink.h
+index 3e198e1..7d97cc2 100644
+--- a/wine/ps5/pw_wine_sink.h
++++ b/wine/ps5/pw_wine_sink.h
+@@ -38,9 +38,10 @@ enum { PW_WINE_INPUT_KEY=1,PW_WINE_INPUT_MOUSE_MOVE,PW_WINE_INPUT_MOUSE_BUTTON,
+ typedef struct PwWineInput {
+     uint32_t type;
+     uint32_t code;      /* KEY, DIALOG_KEY: Windows virtual key; MOUSE_BUTTON: 0 left, 1 right, 2 middle,
+-                         * 3 X1, 4 X2 (0921); MOUSE_WHEEL: 0 vertical, 1 horizontal; CHAR: one UTF-16 unit
+-                         * (1..0xFFFF, a surrogate pair as two events), which the driver sends as SendInput's
+-                         * KEYEVENTF_UNICODE (VK_PACKET, WM_CHAR of the unit), down then up */
++                         * 3 X1, 4 X2 (0921); MOUSE_WHEEL: 0 vertical, 1 horizontal; CHAR: a Unicode scalar
++                         * value (1..0x10FFFF, no surrogate; .38 review: one record a character), whose UTF-16
++                         * units the driver sends as SendInput's KEYEVENTF_UNICODE (VK_PACKET, WM_CHAR of each),
++                         * each down then up (wine/ps5/input/pw_wine_char.h); down is not used */
+     int32_t x,y;        /* MOUSE_MOVE: relative motion in desktop pixels; MOUSE_WHEEL: x, the
+                          * motion in WHEEL_DELTA (120) units, + away from the user / right */
+     uint32_t down;      /* KEY, MOUSE_BUTTON: 1 pressed, 0 released */
+-- 
+2.55.0
+

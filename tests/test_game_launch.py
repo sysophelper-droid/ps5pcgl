@@ -1684,7 +1684,7 @@ class GameLaunchTests(unittest.TestCase):
         self.assertEqual((q['graphics'], q['ddraw'], q['overrides'] & 24), (3, 1, 24), back)
 
     def private_runtime(self):
-        version = '0.2.0-ps5pcgl.37'                     # PS5PCGL_PRIVATE_RUNTIME_VERSION (docs/REBRAND.md)
+        version = '0.2.0-ps5pcgl.38'                     # PS5PCGL_PRIVATE_RUNTIME_VERSION (docs/REBRAND.md)
         old = self.runtime(version=version)
         rt = self.work / 'data/ps5steam-runtime' / ('pw-' + version)
         old.rename(rt)
@@ -1707,7 +1707,7 @@ class GameLaunchTests(unittest.TestCase):
         new = self.private / 'prospero'
         for origin, target in [(0, 'return=PPSA99587'), (1, 'return=PPSA99587')]:   # tile games return to the app (1.2.18)
             r = self.run_launch('start', origin=origin)
-            self.assertEqual(r['prepare']['version'], '0.2.0-ps5pcgl.37', r)
+            self.assertEqual(r['prepare']['version'], '0.2.0-ps5pcgl.38', r)
             self.assertEqual((r['start']['method'], r['start']['error'], r['launches']), (4, E['REFUSED'], 1))
             self.assertEqual(r['argv'].split(), ['profile=steam-220', 'session=' + r['start']['session'], target,
                                                 'runtime=/data/ps5pcgamelauncher-runtime/' + rt.name])

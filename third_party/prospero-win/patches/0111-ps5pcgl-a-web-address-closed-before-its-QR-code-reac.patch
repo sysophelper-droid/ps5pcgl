@@ -1,0 +1,275 @@
+From d40335b629852e3859cacb6bdf4a5e248a9b4ae4 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 14 Dec 2026 23:33:45 +0100
+Subject: [PATCH] ps5pcgl: a web address closed before its QR code reached the
+ cursor no longer leaves the older one up
+
+The .37 verification found that a second address whose cursor picture was refused (-3) and that was closed before the retry left the first address's QR code on VideoOut's cursor: the new address cleared the flag that asked for the hide. native/pw_url_overlay.[ch] now keeps the cursor's state apart (pw_url_cursor_*: up - a picture of ours is on the cursor, whichever address it shows; done - this address's is handled): a newer address clears done only, so the older picture is hidden once the address closes, and also when the newer QR code is too large for the cursor (it would show over the full picture). Host test test_pw_url (test_cursor_state). Logs: url cursor hide rc= for=closed|large.
+---
+ native/pw_url_overlay.c | 43 +++++++++++++++++++++++++++
+ native/pw_url_overlay.h | 23 ++++++++++++++
+ native/wine64_main.c    | 51 +++++++++++++++++--------------
+ tests/test_pw_url.c     | 66 +++++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 160 insertions(+), 23 deletions(-)
+
+diff --git a/native/pw_url_overlay.c b/native/pw_url_overlay.c
+index fa16ba8..c0288c0 100644
+--- a/native/pw_url_overlay.c
++++ b/native/pw_url_overlay.c
+@@ -93,6 +93,11 @@ int pw_url_overlay_tick(PwUrlOverlay *overlay, uint64_t now_ns, uint32_t held, u
+     return view->action;
+ }
+ 
++int pw_url_overlay_cursor_fits(const PwUrlOverlay *overlay)
++{
++    return overlay && overlay->visible && overlay->qr_size > 0 && overlay->qr_size + 2 <= PW_URL_CURSOR_SIDE;
++}
++
+ int pw_url_overlay_cursor(const PwUrlOverlay *overlay, uint32_t argb[PW_URL_CURSOR_SIDE * PW_URL_CURSOR_SIDE])
+ {
+     int n, scale, side, origin;
+@@ -233,3 +238,41 @@ void pw_url_overlay_snapshot(const PwUrlOverlay *overlay, const PwUrlTexts *text
+     pw_overlay_ascii(line, menu->line[n++], PW_TITLE_MENU_COLUMNS);
+     menu->lines = n;
+ }
++
++/* --- the QR code's picture on the cursor (0.2.0-ps5pcgl.38) ------------------------------------------------------- */
++void pw_url_cursor_new(PwUrlCursorState *s)
++{
++    if (!s) return;
++    s->done = 0;   /* up stays: an older picture is still there until replaced or hidden */
++    s->show_at = s->hide_at = 0;
++}
++
++int pw_url_cursor_step(PwUrlCursorState *s, int visible, int have, int fits, uint64_t now)
++{
++    if (!s) return PW_URL_CURSOR_WAIT;
++    if (!have) { s->up = 0; return PW_URL_CURSOR_WAIT; }   /* no cursor: nothing is on it */
++    if (visible && !s->done) {
++        if (fits) return now >= s->show_at ? PW_URL_CURSOR_SHOW : PW_URL_CURSOR_WAIT;
++        if (!s->up) { s->done = 1; return PW_URL_CURSOR_WAIT; }   /* the full picture shows it, the cursor is clear */
++        return now >= s->hide_at ? PW_URL_CURSOR_HIDE : PW_URL_CURSOR_WAIT;   /* an older picture would show over it */
++    }
++    if (!visible && s->up) return now >= s->hide_at ? PW_URL_CURSOR_HIDE : PW_URL_CURSOR_WAIT;
++    return PW_URL_CURSOR_WAIT;
++}
++
++void pw_url_cursor_result(PwUrlCursorState *s, int step, int rc, uint64_t now, uint64_t retry_ns)
++{
++    if (!s) return;
++    if (step == PW_URL_CURSOR_SHOW) {
++        if (rc == 0) s->up = 1, s->done = 1;
++        else s->show_at = now + retry_ns;   /* refused (-3: the older picture is still up): up unchanged */
++    } else if (step == PW_URL_CURSOR_HIDE) {
++        if (rc == 0) s->up = 0;
++        else s->hide_at = now + retry_ns;
++    }
++}
++
++void pw_url_cursor_lost(PwUrlCursorState *s)
++{
++    if (s) s->up = 0;
++}
+diff --git a/native/pw_url_overlay.h b/native/pw_url_overlay.h
+index 1b8b5df..3f18f0c 100644
+--- a/native/pw_url_overlay.h
++++ b/native/pw_url_overlay.h
+@@ -73,6 +73,8 @@ int pw_url_overlay_tick(PwUrlOverlay *overlay, uint64_t now_ns, uint32_t held, u
+ /* The cursor image: the QR code black on white with a one-module quiet zone, centred in 64x64 ARGB
+  * (0xAARRGGBB; around it transparent). The pixels a module (1 or 2), 0 without a QR code (all clear). */
+ int pw_url_overlay_cursor(const PwUrlOverlay *overlay, uint32_t argb[PW_URL_CURSOR_SIDE * PW_URL_CURSOR_SIDE]);
++/* 1 when pw_url_overlay_cursor would draw a QR code (visible, one that fits the cursor). */
++int pw_url_overlay_cursor_fits(const PwUrlOverlay *overlay);
+ /* Word id with "{code}" replaced by the code (copied, never through printf), into out: UTF-8, cut at a
+  * character's start. Its length; 0 for CODE when there is no code. */
+ size_t pw_url_overlay_text(const PwUrlOverlay *overlay, const PwUrlTexts *texts, int id, char *out, size_t size);
+@@ -84,4 +86,25 @@ void pw_url_overlay_draw(const PwUrlOverlay *overlay, const PwUrlTexts *texts, u
+  * address, the code line, an empty line and the close line. Closed (all zero) while not visible. */
+ void pw_url_overlay_snapshot(const PwUrlOverlay *overlay, const PwUrlTexts *texts, struct pw_title_menu *menu);
+ 
++/* The QR code's picture on VideoOut's cursor (0.2.0-ps5pcgl.38, after the .37 review): up - a picture of ours is on
++ * the cursor (this address's or an older one's) and still has to be hidden; done - this address's is handled (shown,
++ * or too large for the cursor). A newer address clears done only: the older picture stays "up" until the new one
++ * replaces it or a hide works, so closing the new address before its picture made it (a refused update, -3) still hides
++ * the old one. A refused show or hide is tried again retry_ns later. */
++typedef struct PwUrlCursorState {
++    uint8_t up, done;
++    uint64_t show_at, hide_at;
++} PwUrlCursorState;
++enum { PW_URL_CURSOR_WAIT = 0, PW_URL_CURSOR_SHOW, PW_URL_CURSOR_HIDE };
++/* A newer address was shown (pw_url_overlay_show): its picture is to be put up. */
++void pw_url_cursor_new(PwUrlCursorState *state);
++/* What to do now: visible - the address shows; have - the cursor exists (libvulkan.prx's, a swapchain has the display;
++ * without it the cursor and the picture on it are gone); fits - this address's QR code fits the cursor (else the full
++ * picture shows it and an older picture on the cursor is hidden). PW_URL_CURSOR_*. */
++int pw_url_cursor_step(PwUrlCursorState *state, int visible, int have, int fits, uint64_t now_ns);
++/* The result of a SHOW or HIDE step: rc 0 done, anything else refused (tried again at now_ns + retry_ns). */
++void pw_url_cursor_result(PwUrlCursorState *state, int step, int rc, uint64_t now_ns, uint64_t retry_ns);
++/* Another picture (the performance overlay's, the menu's) took the cursor: nothing of ours is on it any more. */
++void pw_url_cursor_lost(PwUrlCursorState *state);
++
+ #endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 80f0974..0b7ea7e 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -2831,8 +2831,11 @@ int main(int argc, char **argv)
+          * while it shows (Circle, a short Options + Create close it, hidden from the game and the menu). */
+         static PwPadPs5 url_pad;
+         if (url_on) {
+-            static uint64_t cursor_retry, hide_retry, last_busy, screen_at;
+-            static int cursor_shown, screen_shown;
++            static uint64_t last_busy, screen_at;
++            static int screen_shown;
++            /* .38: the QR code's picture on the cursor (pw_url_cursor_*): an older address's picture stays to be hidden
++             * until the newer one replaced it, also when the newer one is closed before its picture made it */
++            static PwUrlCursorState qr_cursor;
+             static uint32_t *url_pixels;
+             char url[PW_URL_BYTES];
+             if (take_url(url, sizeof(url))) {
+@@ -2856,7 +2859,8 @@ int main(int argc, char **argv)
+                     PS5LOG_LOG("PW_WINE64 url show host=%s code=%d qr=%d shown=%d at_ms=%llu", shown ? url_overlay.host : "-",
+                                url_overlay.code[0] != 0, url_overlay.qr_size, shown,
+                                (unsigned long long)((now - started) / 1000000u));
+-                cursor_shown = screen_shown = 0, cursor_retry = hide_retry = 0;
++                screen_shown = 0;
++                pw_url_cursor_new(&qr_cursor);
+             }
+             memset(url, 0, sizeof(url));
+             if (url_overlay.visible && menu_where && now >= menu_hide_at) {
+@@ -2890,27 +2894,28 @@ int main(int argc, char **argv)
+             {
+                 const int vk = __atomic_load_n(&display_closed, __ATOMIC_ACQUIRE) && vulkan_frames.resolved;
+                 url_cursor = vk ? vulkan_frames.overlay : NULL;
+-                /* the QR code on the second cursor: once a show, again until the output takes it */
+-                if (url_overlay.visible && url_cursor && !cursor_shown && now >= cursor_retry) {
+-                    static uint32_t image[PW_URL_CURSOR_SIDE * PW_URL_CURSOR_SIDE];
+-                    const int scale = pw_url_overlay_cursor(&url_overlay, image);
+-                    /* -10: too large for the cursor (the full picture shows it); libvulkan.prx's -3 is a refused picture
+-                     * (review 2): the old one is still up, tried again */
+-                    const int rc = scale ? url_cursor(image, 0, 1) : -10;
+-                    cursor_shown = rc == 0 || rc == -10;
+-                    if (rc == 0 && hud_where == 2) hud_where = 0;   /* the QR code took the overlay's cursor (the same one) */
+-                    if (rc == 0 && menu_where == 2) menu_where = 0;   /* and the menu's picture's */
+-                    cursor_retry = now + PW_WINE64_URL_RETRY_MS * 1000000ull;
+-                    if (url_lines++ < PW_WINE64_URL_LOGGED) PS5LOG_LOG("PW_WINE64 url cursor rc=%d scale=%d", rc, scale);
+-                } else if (!url_overlay.visible && cursor_shown) {
+-                    /* review 2: a refused hide keeps the QR code's cursor and is tried again, until it works, the HUD's
+-                     * or the menu's picture replaced it or the output closed (its cursor with it) */
+-                    if (!url_cursor || hud_where == 2 || menu_where == 2) cursor_shown = 0;
+-                    else if (now >= hide_retry) {
++                /* the QR code on the second cursor: once a show, again until the output takes it. libvulkan.prx's -3 is a
++                 * refused picture (review 2): the old one is still up, tried again. Closed, a refused hide is tried
++                 * again until it works, the HUD's or the menu's picture replaced it or the output closed (its cursor
++                 * with it); an older address's picture counts as ours until replaced (.38) */
++                if (!url_overlay.visible && (hud_where == 2 || menu_where == 2)) pw_url_cursor_lost(&qr_cursor);
++                {
++                    const int fits = pw_url_overlay_cursor_fits(&url_overlay);
++                    const int step = pw_url_cursor_step(&qr_cursor, url_overlay.visible, url_cursor != NULL, fits, now);
++                    if (step == PW_URL_CURSOR_SHOW) {
++                        static uint32_t image[PW_URL_CURSOR_SIDE * PW_URL_CURSOR_SIDE];
++                        const int scale = pw_url_overlay_cursor(&url_overlay, image);
++                        const int rc = url_cursor(image, 0, 1);
++                        pw_url_cursor_result(&qr_cursor, step, rc, now, PW_WINE64_URL_RETRY_MS * 1000000ull);
++                        if (rc == 0 && hud_where == 2) hud_where = 0;   /* the QR code took the overlay's cursor (the same one) */
++                        if (rc == 0 && menu_where == 2) menu_where = 0;   /* and the menu's picture's */
++                        if (url_lines++ < PW_WINE64_URL_LOGGED) PS5LOG_LOG("PW_WINE64 url cursor rc=%d scale=%d", rc, scale);
++                    } else if (step == PW_URL_CURSOR_HIDE) {
+                         const int hid = url_cursor(NULL, 0, 0);
+-                        if (hid == 0) cursor_shown = 0;
+-                        else url_hide_failed++, hide_retry = now + PW_WINE64_HUD_RETRY_MS * 1000000ull;
+-                        if (hid && url_lines++ < PW_WINE64_URL_LOGGED) PS5LOG_LOG("PW_WINE64 url cursor hide rc=%d", hid);
++                        pw_url_cursor_result(&qr_cursor, step, hid, now, PW_WINE64_HUD_RETRY_MS * 1000000ull);
++                        if (hid) url_hide_failed++;
++                        if ((hid || url_overlay.visible) && url_lines++ < PW_WINE64_URL_LOGGED)
++                            PS5LOG_LOG("PW_WINE64 url cursor hide rc=%d for=%s", hid, url_overlay.visible ? "large" : "closed");
+                     }
+                 }
+                 /* the full picture while no swapchain has presented for a second */
+diff --git a/tests/test_pw_url.c b/tests/test_pw_url.c
+index 108df7d..75838b7 100644
+--- a/tests/test_pw_url.c
++++ b/tests/test_pw_url.c
+@@ -215,6 +215,71 @@ static void test_pad(void)
+     assert(pw_url_overlay_tick(NULL, 0, 3, 1, 2, &view) == PW_URL_ACTION_NONE && view.held == 3 && view.released == 2);
+ }
+ 
++/* .38: the QR code's picture on the cursor - the .37 verification's edge case: a second address whose update is refused
++ * (-3) and that is closed at once must not leave the first address's picture up */
++static void test_cursor_state(void)
++{
++    PwUrlCursorState c;
++    const uint64_t R = 250 * MS;
++    uint64_t t = 1000 * MS;
++    memset(&c, 0, sizeof(c));
++    assert(pw_url_cursor_step(&c, 0, 1, 1, t) == PW_URL_CURSOR_WAIT);
++    /* the first address: shown */
++    pw_url_cursor_new(&c);
++    assert(pw_url_cursor_step(&c, 1, 1, 1, t) == PW_URL_CURSOR_SHOW);
++    pw_url_cursor_result(&c, PW_URL_CURSOR_SHOW, 0, t, R);
++    assert(c.up && c.done && pw_url_cursor_step(&c, 1, 1, 1, t) == PW_URL_CURSOR_WAIT);
++    /* the second: its picture refused (-3, the first one still up), then closed before the retry */
++    pw_url_cursor_new(&c);
++    assert(c.up && !c.done && pw_url_cursor_step(&c, 1, 1, 1, t) == PW_URL_CURSOR_SHOW);
++    pw_url_cursor_result(&c, PW_URL_CURSOR_SHOW, -3, t, R);
++    assert(c.up && pw_url_cursor_step(&c, 1, 1, 1, t + MS) == PW_URL_CURSOR_WAIT);
++    assert(pw_url_cursor_step(&c, 0, 1, 1, t + MS) == PW_URL_CURSOR_HIDE);   /* the first picture goes */
++    pw_url_cursor_result(&c, PW_URL_CURSOR_HIDE, -2, t + MS, R);            /* refused: again later */
++    assert(c.up && pw_url_cursor_step(&c, 0, 1, 1, t + 2 * MS) == PW_URL_CURSOR_WAIT);
++    assert(pw_url_cursor_step(&c, 0, 1, 1, t + MS + R) == PW_URL_CURSOR_HIDE);
++    pw_url_cursor_result(&c, PW_URL_CURSOR_HIDE, 0, t + MS + R, R);
++    assert(!c.up && pw_url_cursor_step(&c, 0, 1, 1, t + 10 * R) == PW_URL_CURSOR_WAIT);
++    /* the retry of a refused picture while it still shows */
++    t += 100 * R;
++    pw_url_cursor_new(&c);
++    assert(pw_url_cursor_step(&c, 1, 1, 1, t) == PW_URL_CURSOR_SHOW);
++    pw_url_cursor_result(&c, PW_URL_CURSOR_SHOW, -3, t, R);
++    assert(!c.up && pw_url_cursor_step(&c, 1, 1, 1, t + R - 1) == PW_URL_CURSOR_WAIT);
++    assert(pw_url_cursor_step(&c, 1, 1, 1, t + R) == PW_URL_CURSOR_SHOW);
++    pw_url_cursor_result(&c, PW_URL_CURSOR_SHOW, 0, t + R, R);
++    assert(c.up && c.done);
++    /* a newer address too large for the cursor: the older picture is hidden (it would show over the full picture) */
++    pw_url_cursor_new(&c);
++    assert(pw_url_cursor_step(&c, 1, 1, 0, t + 2 * R) == PW_URL_CURSOR_HIDE);
++    pw_url_cursor_result(&c, PW_URL_CURSOR_HIDE, 0, t + 2 * R, R);
++    assert(!c.up && pw_url_cursor_step(&c, 1, 1, 0, t + 2 * R) == PW_URL_CURSOR_WAIT && c.done);
++    assert(pw_url_cursor_step(&c, 0, 1, 0, t + 3 * R) == PW_URL_CURSOR_WAIT);
++    /* too large with nothing up: nothing to do */
++    pw_url_cursor_new(&c);
++    assert(pw_url_cursor_step(&c, 1, 1, 0, t + 4 * R) == PW_URL_CURSOR_WAIT && c.done && !c.up);
++    /* another picture took the cursor; the output closed (no cursor): nothing left to hide */
++    pw_url_cursor_new(&c);
++    assert(pw_url_cursor_step(&c, 1, 1, 1, t + 5 * R) == PW_URL_CURSOR_SHOW);
++    pw_url_cursor_result(&c, PW_URL_CURSOR_SHOW, 0, t + 5 * R, R);
++    pw_url_cursor_lost(&c);
++    assert(pw_url_cursor_step(&c, 0, 1, 1, t + 6 * R) == PW_URL_CURSOR_WAIT);
++    pw_url_cursor_new(&c);
++    pw_url_cursor_result(&c, pw_url_cursor_step(&c, 1, 1, 1, t + 7 * R), 0, t + 7 * R, R);
++    assert(c.up && pw_url_cursor_step(&c, 0, 0, 1, t + 8 * R) == PW_URL_CURSOR_WAIT && !c.up);
++    /* fits: only a visible address with a QR code within the cursor */
++    {
++        PwUrlOverlay ov;
++        pw_url_overlay_init(&ov, HOLD);
++        assert(!pw_url_overlay_cursor_fits(&ov) && !pw_url_overlay_cursor_fits(NULL));
++        assert(pw_url_overlay_show(&ov, EPIC, t) == 0 && pw_url_overlay_cursor_fits(&ov));
++        ov.qr_size = PW_URL_CURSOR_SIDE - 1;
++        assert(!pw_url_overlay_cursor_fits(&ov));
++    }
++    pw_url_cursor_new(NULL); pw_url_cursor_lost(NULL); pw_url_cursor_result(NULL, 1, 0, 0, 0);
++    assert(pw_url_cursor_step(NULL, 1, 1, 1, 0) == PW_URL_CURSOR_WAIT);
++}
++
+ int main(void)
+ {
+     test_rule();
+@@ -224,6 +289,7 @@ int main(void)
+     test_words();
+     test_draw();
+     test_pad();
++    test_cursor_state();
+     puts("test_pw_url: ok");
+     return 0;
+ }
+-- 
+2.55.0
+

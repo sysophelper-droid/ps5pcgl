@@ -309,6 +309,9 @@ log "$variant: checks"
     strings -a "$out/prx/wineserver.prx" | grep -E '^pw_wineserver_section_callbacks$|^PW_CHILDREN$|^wine-ps5: a small section in direct memory refused to another process' | sort -u | sed 's/^/server: /' || echo "  (none)"
     echo "win32u.prx strings (Wine 1148):"
     strings -a "$out/prx/win32u.prx" | grep -E '^PW_WINDOW_ORDER$|^wine-ps5: PW_WINDOW_ORDER=0' | sort -u | sed 's/^/win32u: /' || echo "  (none)"
+    # 0.2.0-ps5pcgl.38 (fork 0113, Wine 1266): fixed reservations beyond the title's space moved by one offset, opt-in.
+    echo "ntdll.prx strings (Wine 1266):"
+    strings -a "$out/prx/ntdll.prx" | grep -E '^PW_PS5_HIGH_RESERVE_SHIFT$' || fail "ntdll.prx lacks Wine 1266's switch"
     echo "wowprospero.prx strings (fork 0076, 0079):"
     strings -a "$out/prx/wowprospero.prx" | grep -oE '^PW_WOW_RETIRED_FLUSH$|retired_flushes=' | sort -u | sed 's/^/wow: /' || echo "  (none)"
     # PS5 PC Game Launcher 0.2.0-ps5steam.23 (children, PEERS C39, Wine 1155-1162): programs a game starts as processes

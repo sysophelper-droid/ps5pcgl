@@ -1,0 +1,469 @@
+From fb990cb0ef4f90c80ea649150d5928d8de1f9873 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 15 Dec 2026 00:36:06 +0100
+Subject: [PATCH] ps5pcgl: on request, fixed reservations beyond the title's
+ address space are moved by one offset (Wine patch 1266)
+
+Death Stranding (Decima) asks at start for four fixed MEM_RESERVE reservations side by side (256 MiB, 4 MiB, 256 MiB, 4 MiB) at a random base of about 5.6-7 TiB, beyond what the console maps; map_view refuses them, Wine 1093 in its default mode moves only committing requests, and the game then calls a method of a NULL object. With PW_PS5_HIGH_RESERVE_SHIFT=1 (exactly "1", off by default: byte for byte as before) Wine patch 1266 moves such a request (refused beyond the host limit, no address limits of its own, not a placeholder) by one offset: the first sets a 64 GiB window of asked addresses and a free 64 GiB span aligned to 4 GiB found top-down below the limit, and every later one in the window goes to the same offset, so neighbours stay neighbours and alignment up to 4 GiB is kept; the moved base is returned. The span is found by Wine's own top-down search of the reserved areas without mapping anything (v3, after two reviews); a request whose moved place was taken meanwhile is refused, never placed elsewhere, and after a failed search every later one is refused. Pure logic in wine/ps5/memory/pw_wine_vm.h (pw_wine_vm_shift_*), host test test_pw_wine_vm high_shift(). Logs: addresses, sizes, status and counts only. Made by task N4 of the night 2026-12-14/15 (.local/night/144/ds/NOTES.md); the app's Death Stranding rule sets the variable.
+---
+ tests/test_pw_wine_vm.c                       |  58 +++-
+ ...ddress-space-are-moved-by-one-offset.patch | 286 ++++++++++++++++++
+ wine/ps5/memory/pw_wine_vm.h                  |  62 ++++
+ 3 files changed, 404 insertions(+), 2 deletions(-)
+ create mode 100644 wine/patches/1266-ntdll-ps5-on-request-fixed-reservations-beyond-the-title-s-address-space-are-moved-by-one-offset.patch
+
+diff --git a/tests/test_pw_wine_vm.c b/tests/test_pw_wine_vm.c
+index 30a32b5..73e0f1b 100644
+--- a/tests/test_pw_wine_vm.c
++++ b/tests/test_pw_wine_vm.c
+@@ -1,6 +1,6 @@
+ /* SPDX-License-Identifier: LGPL-2.1-or-later */
+ /* PS5 PC Game Launcher (memory): the virtual-memory decisions of Wine patches
+- * 1089-1094 (wine/ps5/memory/pw_wine_vm.h, the code ntdll's virtual.c runs). */
++ * 1089-1094, 1260 and 1266 (wine/ps5/memory/pw_wine_vm.h, the code ntdll's virtual.c runs). */
+ #include "../wine/ps5/memory/pw_wine_vm.h"
+ #include <assert.h>
+ #include <errno.h>
+@@ -243,6 +243,59 @@ static void reported_space(void)
+     assert(pw_wine_vm_reported_region(0x10000, &s, &e, 0x7fff0000ull, lo, hi) == 0 && e == 0x7fff0000ull);
+ }
+ 
++static void high_shift(void)
++{
++    const uint64_t ds = 0x6f298000000ull, ds2 = 0x59c88c00000ull, to = 0xc000000000ull;
++    const uint64_t span = PW_WINE_VM_SHIFT_SPAN, mib = 1ull << 20;
++    uint64_t from = pw_wine_vm_shift_from(ds, LIMIT), out = 0;
++
++    /* The window: the 4 GiB block of the first request less 8 GiB, aligned; never below the title's limit. */
++    assert(from == (ds & ~(4 * GIB - 1)) - 8 * GIB && !(from & (4 * GIB - 1)) && from >= LIMIT);
++    assert(pw_wine_vm_shift_from(ds2, LIMIT) == (ds2 & ~(4 * GIB - 1)) - 8 * GIB);
++    assert(pw_wine_vm_shift_from(LIMIT + 0x10000, LIMIT) == 0x10000000000ull);
++    assert(pw_wine_vm_shift_from(0x10000000000ull + 4 * GIB, LIMIT) == 0x10000000000ull);
++    assert(pw_wine_vm_shift_from(0x10000000000ull + 12 * GIB, LIMIT) == 0x10000000000ull + 4 * GIB);
++    assert(pw_wine_vm_shift_from(0x1000, UINT64_MAX - 1) == UINT64_MAX);
++
++    /* Death Stranding's pairs (256 MiB, 4 MiB, 256 MiB, 4 MiB side by side) stay side by side, alignment kept. */
++    assert(pw_wine_vm_shift_place(from, to, ds, 256 * mib, &out) && out == to + (ds - from));
++    assert(out % (128 * mib) == ds % (128 * mib) && out < LIMIT);
++    assert(pw_wine_vm_shift_place(from, to, ds + 256 * mib, 4 * mib, &out) && out == to + (ds - from) + 256 * mib);
++    assert(pw_wine_vm_shift_place(from, to, ds + 260 * mib, 256 * mib, &out) && out == to + (ds - from) + 260 * mib);
++    /* A little lower than the first (within the lead) is moved too. */
++    assert(pw_wine_vm_shift_place(from, to, from, 64 * 1024, &out) && out == to);
++    /* Outside the window, past its end, straddling its end, empty, or no window: not moved. */
++    out = 7;
++    assert(!pw_wine_vm_shift_place(from, to, from - 0x10000, 0x10000, &out) && out == 7);
++    assert(!pw_wine_vm_shift_place(from, to, from + span, 0x10000, &out));
++    assert(!pw_wine_vm_shift_place(from, to, from + span - 0x10000, 0x20000, &out));
++    assert(pw_wine_vm_shift_place(from, to, from + span - 0x10000, 0x10000, &out) && out == to + span - 0x10000);
++    assert(!pw_wine_vm_shift_place(from, to, ds, 0, &out) && !pw_wine_vm_shift_place(from, 0, ds, 0x10000, &out));
++    assert(!pw_wine_vm_shift_place(from, to, ds, span + 0x10000, &out));
++    assert(!pw_wine_vm_shift_place(from, to, UINT64_MAX - 0xffff, 0x10000, &out));
++    /* Wrapping windows: a source or destination within a span of the top is refused, whatever the base. */
++    out = 7;
++    assert(!pw_wine_vm_shift_place(from, UINT64_MAX - 0xffff, ds, 0x10000, &out) && out == 7);
++    assert(!pw_wine_vm_shift_place(from, UINT64_MAX - span + 1, from, 0x10000, &out) && out == 7);
++    assert(pw_wine_vm_shift_place(from, UINT64_MAX - span, from + span - 0x10000, 0x10000, &out) &&
++           out == UINT64_MAX - 0x10000);
++    assert(!pw_wine_vm_shift_place(UINT64_MAX - 0xffff, to, UINT64_MAX - 0xffff, 0x10000, &out));
++    assert(!pw_wine_vm_shift_place(UINT64_MAX - span + 1, to, UINT64_MAX - span + 1, 0x10000, &out));
++    /* The held span's own test (from == to). */
++    assert(pw_wine_vm_shift_place(to, to, to + span - 0x10000, 0x10000, &out) && out == to + span - 0x10000);
++    assert(!pw_wine_vm_shift_place(to, to, to + span, 0x10000, &out) && !pw_wine_vm_shift_place(to, to, to - 1, 2, &out));
++    /* Only with the switch, only a refusal, only a start at or above the limit (a request starting on the title's own
++     * memory below it and running past it keeps its refusal), no limits of its own, no placeholder. */
++    assert(pw_wine_vm_shift_wanted(1, 1, ds, LIMIT, 0, 0) && pw_wine_vm_shift_wanted(1, 1, LIMIT, LIMIT, 0, 0));
++    assert(!pw_wine_vm_shift_wanted(1, 1, LIMIT - 0x10000, LIMIT, 0, 0) && !pw_wine_vm_shift_wanted(1, 1, ds, 0, 0, 0));
++    assert(!pw_wine_vm_shift_wanted(0, 1, ds, LIMIT, 0, 0) && !pw_wine_vm_shift_wanted(1, 0, ds, LIMIT, 0, 0));
++    assert(!pw_wine_vm_shift_wanted(1, 1, ds, LIMIT, 1, 0) && !pw_wine_vm_shift_wanted(1, 1, ds, LIMIT, 0, 1));
++    assert(pw_wine_vm_env_on("1") && !pw_wine_vm_env_on("0") && !pw_wine_vm_env_on(NULL));
++    /* The count is said at 2, 4, 8 ... 1024 only. */
++    assert(!pw_wine_vm_shift_say(0) && !pw_wine_vm_shift_say(1) && pw_wine_vm_shift_say(2) && !pw_wine_vm_shift_say(3));
++    assert(pw_wine_vm_shift_say(4) && pw_wine_vm_shift_say(1024) && !pw_wine_vm_shift_say(2048) && !pw_wine_vm_shift_say(1000));
++}
++
+ int main(void)
+ {
+     switches();
+@@ -252,7 +305,8 @@ int main(void)
+     high_reserve();
+     gpu_region();
+     reported_space();
++    high_shift();
+     puts("pw_wine_vm: PASS switches, PW_CHROMIUM_MEMORY host pages and commit limit, 4 GiB reservation and "
+-         "WoW64 free space, high reservations elsewhere, the GPU driver's region, the reported address space");
++         "WoW64 free space, high reservations elsewhere, the GPU driver's region, the reported address space, high reservations moved by one offset");
+     return 0;
+ }
+diff --git a/wine/patches/1266-ntdll-ps5-on-request-fixed-reservations-beyond-the-title-s-address-space-are-moved-by-one-offset.patch b/wine/patches/1266-ntdll-ps5-on-request-fixed-reservations-beyond-the-title-s-address-space-are-moved-by-one-offset.patch
+new file mode 100644
+index 0000000..1135e5e
+--- /dev/null
++++ b/wine/patches/1266-ntdll-ps5-on-request-fixed-reservations-beyond-the-title-s-address-space-are-moved-by-one-offset.patch
+@@ -0,0 +1,286 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Tue, 15 Dec 2026 00:30:20 +0100
++Subject: [PATCH] ntdll: PS5: On request, fixed reservations beyond the title's
++ address space are moved by one offset.
++
++Death Stranding (Decima, Epic build) dies 0.4 s after start: right after
++GlobalMemoryStatusEx it asks for four fixed MEM_RESERVE PAGE_READWRITE
++reservations side by side (256 MiB, 4 MiB, 256 MiB, 4 MiB) at about
++5.6-7 TiB (0x6f298000000 in one run, 0x59c88c00000 in another, so not
++derived from the reported address space: patch 1260 did not move it),
++all refused (STATUS_CONFLICTING_ADDRESSES, above the console's host
++limit 0xffffff0000), and then calls through a null object pointer at
++DeathStranding.exe+0x1862ef5. Patch 1093 leaves reserve-only requests
++refused by default, and moving each request on its own would scatter
++reservations a program asked for side by side.
++
++With PW_PS5_HIGH_RESERVE_SHIFT=1 (exactly "1"; off by default, the
++launcher sets it per game), a fixed reservation whose start itself lies
++at or above the host limit, refused there, with no address limits, no
++placeholder and no write watch, is moved by one offset. The first one
++sets a 64 GiB window of asked addresses (its 4 GiB block less 8 GiB,
++never below the limit) and finds a free 64 GiB span, 4 GiB aligned,
++top-down in the reserved areas: map_reserved_area's search without its
++mapping, so nothing is mapped, held or given a view. Every request
++inside the window is then mapped at the same offset in the span, so
++neighbours stay neighbours and alignment is kept up to 4 GiB. A request
++whose moved place cannot be had (another mapping took it since) is
++refused with map_view's status, never placed elsewhere; when no span is
++found, that request and every later one is refused. One outside the
++window, or too big for it, is left as it was, refused, for 1093 to
++decide as without 1266; 1093 leaves every other request 1266 took
++alone. The base
++returned is the moved one, as 1093 does: a program that uses what it
++got runs, one that uses what it asked for still fails. The decision is
++pw_wine_vm_shift_from/_place/_wanted (wine/ps5/memory/pw_wine_vm.h,
++tests/test_pw_wine_vm.c).
++
++Logged after virtual_mutex is released, from a note taken under it
++(addresses, sizes and status only): the switch at startup; the window,
++the span and the first request; the count of moved requests at 2, 4 ...
++1024; once each, a moved place that could not be had (with the window,
++the span and the status), no span, and an unmapped commit inside the
++window as asked.
++
++Without the switch nothing changes; nothing changes off the console.
++---
++ dlls/ntdll/unix/virtual.c | 178 +++++++++++++++++++++++++++++++++++++-
++ 1 file changed, 176 insertions(+), 2 deletions(-)
++
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++index 6bb9bea..e3a4e92 100644
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -872,6 +872,18 @@ static BOOL ps5_gpu_overlaps( const void *base, size_t size )
++  * own bounds (map_view, a remote allocation's limit) stay. */
++ static char *ps5_report_top;
++ 
+++/* Wine patch 1266 (runtime .38): with PW_PS5_HIGH_RESERVE_SHIFT=1 (read once by virtual_init), a
+++ * fixed reservation refused for starting beyond the title's address space is moved by one offset:
+++ * the window [ps5_shift_from, + PW_WINE_VM_SHIFT_SPAN) of asked addresses, set by the first one,
+++ * maps to a span at ps5_shift_to that was free below the limit when it was found (nothing is
+++ * mapped or held for it), so that reservations asked side by side stay side by side (Death
+++ * Stranding: 256 MiB + 4 MiB pairs at ~5.6-7 TiB). A moved place taken since is refused, never
+++ * placed elsewhere; after a failed search every request is refused (ps5_shift_failed). Written and
+++ * read under virtual_mutex. */
+++static BOOL ps5_shift_on, ps5_shift_failed;
+++static UINT_PTR ps5_shift_from, ps5_shift_to;
+++static unsigned int ps5_shift_count;
+++
++ /* PS5 PC Game Launcher (children, runtime .29): in a helper process, a search
++  * for a free area (map_free_area) ends at once when memory was refused, and
++  * after PW_CHILDREN_FREE_AREA_REFUSALS refused addresses (pw_children_rules.h).
++@@ -4699,6 +4711,11 @@ void virtual_init(void)
++                  (void *)(UINT_PTR)PW_WINE_VM_KERNEL_TOP,
++                  ps5_gpu_high ? ", the GPU driver's region reported reserved" : "" );
++     }
+++    /* Wine patch 1266: read once here, single-threaded, and said once when on */
+++    if ((ps5_shift_on = pw_wine_vm_env_on( getenv( "PW_PS5_HIGH_RESERVE_SHIFT" ) )))
+++        fprintf( stderr, "wine-ps5: fixed reservations beyond %p are moved by one offset (PW_PS5_HIGH_RESERVE_SHIFT=1; "
+++                 "span %#llx, alignment kept up to %#llx)\n", host_addr_space_limit,
+++                 (unsigned long long)PW_WINE_VM_SHIFT_SPAN, (unsigned long long)PW_WINE_VM_SHIFT_ALIGN );
++ #endif
++ 
++     /* make the DOS area accessible (except the low 64K) to hide bugs in broken apps like Excel 2003 */
++@@ -6492,6 +6509,139 @@ static void ps5_say_beyond( void *asked, SIZE_T size, NTSTATUS status )
++ }
++ #endif
++ 
+++#ifdef __PROSPERO__
+++/* Wine patch 1266: what ps5_shift_reserve decided, with the window as it was then, said by
+++ * ps5_say_shift after virtual_mutex is released. Addresses and sizes only. */
+++struct ps5_shift_note
+++{
+++    int kind;  /* 0 nothing (also: outside the window, left to 1093), 1 window set (and the first moved),
+++                  2 moved (counted), 3 its moved place could not be had (refused with map_view's status),
+++                  5 no span (refused, now and from then on), 6 an unmapped commit inside the window as asked */
+++    void *asked, *placed;
+++    SIZE_T size;
+++    UINT_PTR from, to;
+++    unsigned int count;
+++};
+++
+++/* Wine patch 1266: a free span of PW_WINE_VM_SHIFT_SPAN bytes, aligned to PW_WINE_VM_SHIFT_ALIGN, as
+++ * high as possible in the reserved areas within [limit_low, limit_high): map_reserved_area's top-down
+++ * search without its mapping (nothing is mapped, no view, no protection bytes). virtual_mutex held. */
+++static void *ps5_shift_find_span( void *limit_low, void *limit_high )
+++{
+++    struct reserved_area *area;
+++    void *ptr = NULL;
+++
+++    LIST_FOR_EACH_ENTRY_REV( area, &reserved_areas, struct reserved_area, entry )
+++    {
+++        void *start = area->base;
+++        void *end = (char *)start + area->size;
+++
+++        if (start >= limit_high) continue;
+++        if (end <= limit_low) return NULL;
+++        if (start < limit_low) start = (void *)ROUND_SIZE( 0, limit_low, host_page_mask );
+++        if (end > limit_high) end = ROUND_ADDR( limit_high, host_page_mask );
+++        if ((ptr = find_reserved_free_area_outside_preloader( start, end, PW_WINE_VM_SHIFT_SPAN, 1,
+++                                                              PW_WINE_VM_SHIFT_ALIGN - 1 ))) break;
+++    }
+++    if (ptr && ps5_gpu_overlaps( ptr, PW_WINE_VM_SHIFT_SPAN )) ptr = NULL;
+++    return ptr;
+++}
+++
+++/* Moves a fixed request that starts beyond the title's limit (Wine patch 1266). The first one sets
+++ * the window and finds the span (searched once; a failure refuses this and every later request).
+++ * Every request inside the window is mapped at the same offset in the span; one whose moved place
+++ * cannot be had (taken since by another mapping) is refused with map_view's status, never placed
+++ * elsewhere: neighbours stay neighbours or fail loudly. One outside the window (or too big for it) is
+++ * left as it was: refused, note kind 0, so that 1093 decides as without 1266. virtual_mutex held. */
+++static NTSTATUS ps5_shift_reserve( struct file_view **view_ret, void *base, size_t size, unsigned int vprot,
+++                                   size_t align_mask, struct ps5_shift_note *note )
+++{
+++    UINT64 to;
+++    NTSTATUS status;
+++
+++    note->asked = base;
+++    note->size = size;
+++    if (!ps5_shift_to && !ps5_shift_failed)
+++    {
+++        UINT64 from = pw_wine_vm_shift_from( (UINT_PTR)base, (UINT_PTR)host_addr_space_limit );
+++
+++        if (pw_wine_vm_shift_place( from, from, (UINT_PTR)base, size, &to ))
+++        {
+++            void *span = ps5_shift_find_span( max( address_space_start, (void *)PS5_HIGH_BASE ),
+++                                              min( user_space_limit, host_addr_space_limit ) );
+++            if (span)
+++            {
+++                ps5_shift_from = from;
+++                ps5_shift_to = (UINT_PTR)span;
+++                note->kind = 1;
+++            }
+++            else ps5_shift_failed = TRUE;
+++        }
+++    }
+++    note->from = ps5_shift_from;
+++    note->to = ps5_shift_to;
+++    if (ps5_shift_failed)
+++    {
+++        note->kind = 5;
+++        return STATUS_CONFLICTING_ADDRESSES;
+++    }
+++    if (!pw_wine_vm_shift_place( ps5_shift_from, ps5_shift_to, (UINT_PTR)base, size, &to ))
+++    {
+++        note->kind = 0;
+++        return STATUS_CONFLICTING_ADDRESSES;
+++    }
+++    if ((status = map_view( view_ret, (void *)(UINT_PTR)to, size, 0, vprot, 0, 0, align_mask )))
+++    {
+++        note->kind = 3;
+++        note->placed = (void *)(UINT_PTR)to;
+++        return status;
+++    }
+++    note->placed = (*view_ret)->base;
+++    note->count = ++ps5_shift_count;
+++    if (note->kind != 1) note->kind = 2;
+++    return STATUS_SUCCESS;
+++}
+++
+++/* Says a decision of Wine patch 1266, each kind once per process (the count at 2, 4 ... 1024);
+++ * called after virtual_mutex is released, from the note only. */
+++static void ps5_say_shift( const struct ps5_shift_note *note, NTSTATUS status )
+++{
+++    static LONG said[7];
+++    void *from = (void *)note->from, *from_end = note->to ? (char *)from + PW_WINE_VM_SHIFT_SPAN : from;
+++
+++    if (note->kind == 2 && pw_wine_vm_shift_say( note->count ))
+++        fprintf( stderr, "wine-ps5: %u fixed reservations beyond the title's address space moved so far "
+++                 "(PW_PS5_HIGH_RESERVE_SHIFT=1)\n", note->count );
+++    if (note->kind <= 0 || note->kind > 6 || note->kind == 2 || note->kind == 4 || __atomic_exchange_n( &said[note->kind], 1, __ATOMIC_RELAXED ))
+++        return;
+++    switch (note->kind)
+++    {
+++    case 1:
+++        fprintf( stderr, "wine-ps5: fixed reservations asked from %p to %p are moved to %p (PW_PS5_HIGH_RESERVE_SHIFT=1); "
+++                 "the first, %#lx bytes at %p, placed at %p: status %#x\n", from, from_end, (void *)note->to,
+++                 (unsigned long)note->size, note->asked, note->placed, (unsigned int)status );
+++        break;
+++    case 3:
+++        fprintf( stderr, "wine-ps5: the moved place %p of a fixed reservation of %#lx bytes asked at %p %s: refused, "
+++                 "status %#x (window %p-%p moved to %p, span %#llx; PW_PS5_HIGH_RESERVE_SHIFT=1; only the first is said)\n",
+++                 note->placed, (unsigned long)note->size, note->asked,
+++                 status == STATUS_CONFLICTING_ADDRESSES ? "is taken" : "could not be placed", (unsigned int)status,
+++                 from, from_end, (void *)note->to, (unsigned long long)PW_WINE_VM_SHIFT_SPAN );
+++        break;
+++    case 5:
+++        fprintf( stderr, "wine-ps5: no free span of %#llx bytes below the title's limit for fixed reservations asked beyond "
+++                 "it: %#lx bytes asked at %p refused, status %#x, and every later one (PW_PS5_HIGH_RESERVE_SHIFT=1)\n",
+++                 (unsigned long long)PW_WINE_VM_SHIFT_SPAN, (unsigned long)note->size, note->asked, (unsigned int)status );
+++        break;
+++    case 6:
+++        fprintf( stderr, "wine-ps5: an unmapped commit of %#lx bytes at %p falls inside the moved window %p-%p as asked: "
+++                 "status %#x; the program may use an address it asked for, not one it got (PW_PS5_HIGH_RESERVE_SHIFT=1; "
+++                 "only the first is said)\n", (unsigned long)note->size, note->asked, from, from_end, (unsigned int)status );
+++        break;
+++    }
+++}
+++#endif
+++
++ /***********************************************************************
++  *             allocate_virtual_memory
++  *
++@@ -6510,6 +6660,7 @@ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG typ
++     NTSTATUS status = STATUS_SUCCESS;
++ #ifdef __PROSPERO__
++     void *ps5_beyond = NULL;  /* Wine patch 1260: recorded under virtual_mutex, said after it */
+++    struct ps5_shift_note ps5_shift = { 0 };  /* Wine patch 1266: likewise */
++ #endif
++ 
++     /* Round parameters to a page boundary */
++@@ -6584,12 +6735,18 @@ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG typ
++ #ifdef __PROSPERO__
++             if (status == STATUS_CONFLICTING_ADDRESSES && base && is_beyond_limit( base, size, host_addr_space_limit ))
++                 ps5_beyond = base;  /* Wine patch 1260, before 1093 may place it elsewhere */
+++            /* Wine patch 1266: with PW_PS5_HIGH_RESERVE_SHIFT=1, a request starting beyond the limit is
+++             * moved by one offset below it, before 1093 (which then leaves it alone, refused or not) */
+++            if (pw_wine_vm_shift_wanted( ps5_shift_on, status == STATUS_CONFLICTING_ADDRESSES, (UINT_PTR)base,
+++                                         (UINT_PTR)host_addr_space_limit, limit_low || limit_high,
+++                                         !!(type & (MEM_REPLACE_PLACEHOLDER | MEM_RESERVE_PLACEHOLDER | MEM_WRITE_WATCH)) ))
+++                status = ps5_shift_reserve( &view, base, size, vprot, align ? align - 1 : granularity_mask, &ps5_shift );
++             /* A fixed reservation above the console's address space (its app area ends near
++              * 1 TiB, a Windows program's reaches 128 TiB) can never be served there: one that
++              * commits, far above, is placed wherever there is room and that base returned,
++              * which a program that uses what it got runs on (Spelunky 2 asked for 32 MiB at
++              * 7 TiB and on, and looped on 47,275 refusals). pw_wine_vm_high_elsewhere decides. */
++-            if (status == STATUS_CONFLICTING_ADDRESSES && base && !(type & MEM_REPLACE_PLACEHOLDER) &&
+++            if (status == STATUS_CONFLICTING_ADDRESSES && base && !ps5_shift.kind && !(type & MEM_REPLACE_PLACEHOLDER) &&
++                 !limit_low && !limit_high && is_beyond_limit( base, size, host_addr_space_limit ) &&
++                 pw_wine_vm_high_elsewhere( ps5_high_reserve_forced(), type, (UINT_PTR)base,
++                                            (UINT_PTR)host_addr_space_limit ))
++@@ -6619,7 +6776,23 @@ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG typ
++     }
++     else  /* commit the pages */
++     {
++-        if (!(view = find_view( base, size ))) status = STATUS_NOT_MAPPED_VIEW;
+++        if (!(view = find_view( base, size )))
+++        {
+++            status = STATUS_NOT_MAPPED_VIEW;
+++#ifdef __PROSPERO__
+++            {
+++                UINT64 to;  /* Wine patch 1266: an unmapped commit inside the moved window as asked */
+++                if (pw_wine_vm_shift_place( ps5_shift_from, ps5_shift_to, (UINT_PTR)base, size, &to ))
+++                {
+++                    ps5_shift.kind = 6;
+++                    ps5_shift.asked = base;
+++                    ps5_shift.size = size;
+++                    ps5_shift.from = ps5_shift_from;
+++                    ps5_shift.to = ps5_shift_to;
+++                }
+++            }
+++#endif
+++        }
++         else if (view->protect & SEC_FILE) status = STATUS_ALREADY_COMMITTED;
++         else if (view->protect & VPROT_FREE_PLACEHOLDER) status = STATUS_CONFLICTING_ADDRESSES;
++         else if (!(status = commit_pages( view, base, size, protect )) && (view->protect & SEC_RESERVE))
++@@ -6646,6 +6819,7 @@ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG typ
++     server_leave_uninterrupted_section( &virtual_mutex, &sigset );
++ #ifdef __PROSPERO__
++     if (ps5_beyond) ps5_say_beyond( ps5_beyond, size, status );
+++    if (ps5_shift.kind) ps5_say_shift( &ps5_shift, status );
++ #endif
++ 
++     if (status == STATUS_SUCCESS)
+diff --git a/wine/ps5/memory/pw_wine_vm.h b/wine/ps5/memory/pw_wine_vm.h
+index 7524da3..72e7bf8 100644
+--- a/wine/ps5/memory/pw_wine_vm.h
++++ b/wine/ps5/memory/pw_wine_vm.h
+@@ -29,6 +29,13 @@
+  *             128 TiB): SystemBasicInformation (GetSystemInfo,
+  *             GlobalMemoryStatusEx) and VirtualQuery's free regions, the GPU
+  *             driver's region reported reserved. Death Stranding (Decima).
++ *  1266       (0.2.0-ps5pcgl.38) with PW_PS5_HIGH_RESERVE_SHIFT=1 (off by
++ *             default; the app sets it per game), fixed reservations beyond
++ *             the title's address space are moved by one offset into a
++ *             64 GiB span found free below it, so that reservations asked
++ *             side by side stay side by side and keep their alignment up to
++ *             4 GiB; a moved place taken since is refused, never elsewhere.
++ *             Death Stranding (Decima: 256 MiB + 4 MiB pairs at ~5.6-7 TiB).
+  *
+  * The rules of 1089-1094 were written here from those patches' descriptions
+  * (MihawkOS's own header is GPL-3.0-or-later and is not copied).
+@@ -241,4 +248,59 @@ static inline int pw_wine_vm_reported_region(uint64_t base, uint64_t *start, uin
+     return 0;
+ }
+ 
++/* ---- 1266: fixed high reservations moved by one offset (PW_PS5_HIGH_RESERVE_SHIFT=1) */
++
++/* The span searched for below the title's limit once, at the first such request,
++ * and the part of the window kept below that request's 4 GiB block (room for a
++ * program that later asks a little lower). Both multiples of the alignment. */
++#define PW_WINE_VM_SHIFT_SPAN (64ull << 30)
++#define PW_WINE_VM_SHIFT_LEAD (8ull << 30)
++#define PW_WINE_VM_SHIFT_ALIGN (4ull << 30)
++
++/* The start of the window [from, from + SPAN) of asked addresses that the first
++ * request beyond limit (asked) sets: its 4 GiB block less the lead, never below
++ * limit rounded up to the alignment, so that an address the title can map is
++ * never moved. */
++static inline uint64_t pw_wine_vm_shift_from(uint64_t asked, uint64_t limit)
++{
++    uint64_t floor = (limit + PW_WINE_VM_SHIFT_ALIGN - 1) & ~(PW_WINE_VM_SHIFT_ALIGN - 1);
++    uint64_t block = asked & ~(PW_WINE_VM_SHIFT_ALIGN - 1);
++
++    if (limit > UINT64_MAX - PW_WINE_VM_SHIFT_ALIGN) return UINT64_MAX;
++    if (block < floor || block - floor < PW_WINE_VM_SHIFT_LEAD) return floor;
++    return block - PW_WINE_VM_SHIFT_LEAD;
++}
++
++/* Where [base, base + size) goes when the window [from, from + SPAN) was moved to
++ * to: 1 and *out = to + (base - from) when it lies wholly in the window; 0 when it
++ * does not, or no window was set (to 0), or size is 0, or either window would wrap
++ * past the top of the address space. With from == to: whether the range lies in
++ * the span itself (the held span's own test). */
++static inline int pw_wine_vm_shift_place(uint64_t from, uint64_t to, uint64_t base, uint64_t size, uint64_t *out)
++{
++    if (!to || !size || to > UINT64_MAX - PW_WINE_VM_SHIFT_SPAN || from > UINT64_MAX - PW_WINE_VM_SHIFT_SPAN)
++        return 0;
++    if (base < from || size > PW_WINE_VM_SHIFT_SPAN || base - from > PW_WINE_VM_SHIFT_SPAN - size) return 0;
++    *out = to + (base - from);
++    return 1;
++}
++
++/* Whether a fixed request that map_view refused is one to move: only with the
++ * switch, only a refusal (refused: STATUS_CONFLICTING_ADDRESSES) of a request
++ * whose rounded start itself lies at or above the title's limit (a request
++ * starting below it, on memory the title has, keeps its refusal), with no address
++ * limits of its own and no placeholder (a placeholder must be split and replaced
++ * where it was asked). */
++static inline int pw_wine_vm_shift_wanted(int on, int refused, uint64_t base, uint64_t limit, int limits,
++                                          int placeholder)
++{
++    return on && refused && limit && base >= limit && !limits && !placeholder;
++}
++
++/* Whether the n-th moved request is counted in the log: 2, 4, 8 ... 1024. */
++static inline int pw_wine_vm_shift_say(unsigned int n)
++{
++    return n >= 2 && n <= 1024 && !(n & (n - 1));
++}
++
+ #endif
+-- 
+2.55.0
+

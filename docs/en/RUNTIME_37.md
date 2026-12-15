@@ -165,7 +165,8 @@ the performance overlay steps aside while the menu is open and comes back after 
 DXVK's HUD.
 
 **Not done (A.2):** a Polish layout and Unicode characters on the on-screen keyboard — needs a new input type in the sink
-(`PW_WINE_INPUT_CHAR`), a Wine patch in the `win32u` driver (`KEYEVENTF_UNICODE`) and glyphs (DXVK's HUD has ASCII only); moved on.
+(`PW_WINE_INPUT_CHAR`), a Wine patch in the `win32u` driver (`KEYEVENTF_UNICODE`) and glyphs (DXVK's HUD has ASCII only); moved on —
+done in `.38` ([RUNTIME_38.md](RUNTIME_38.md) §1).
 
 ## 8. Fixes after the T4 verification (fork 0109, RADV 0016)
 

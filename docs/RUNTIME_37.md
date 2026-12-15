@@ -164,7 +164,8 @@ czeka), nakładka wydajności ustępuje na czas menu i wraca po zamknięciu. Log
 `overlay summary … cursor_shows= cursor_failed= cursor_hide=`. Słowa z profilu (`text_*`) zostają dla HUD DXVK.
 
 **Niezrobione (A.2):** polski układ i znaki Unicode w klawiaturze ekranowej — wymaga nowego typu wejścia w ujściu
-(`PW_WINE_INPUT_CHAR`), łatki Wine w sterowniku `win32u` (`KEYEVENTF_UNICODE`) i glifów (HUD DXVK ma tylko ASCII); przesunięte.
+(`PW_WINE_INPUT_CHAR`), łatki Wine w sterowniku `win32u` (`KEYEVENTF_UNICODE`) i glifów (HUD DXVK ma tylko ASCII); przesunięte —
+zrobione w `.38` ([RUNTIME_38.md](RUNTIME_38.md) §1).
 
 ## 8. Poprawki po weryfikacji T4 (fork 0109, RADV 0016)
 
