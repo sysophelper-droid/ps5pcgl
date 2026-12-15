@@ -3339,6 +3339,54 @@ class GameLaunchTests(unittest.TestCase):
         self.assertEqual((r['prepare']['rc'], r['prepare']['error']), (-1, E['NOT_INSTALLED']), r)
         self.assertIn('GOG', r['prepare']['reason'])
 
+    def test_gog_registry_merge_skipped_when_only_the_clock_changes(self):
+        """O9 (research/PEERS_2026-12-12.md): the GOG keys' time stamp is the install record's last change, never the clock -
+        the first launch merges (855 = 8), a later launch at another time writes the same fragment and skips (9, hive kept);
+        a real change (language, launch exe, an update of the install) merges again; diagnostics only constant codes."""
+        self.runtime()
+        gog_id = (2 << 28) | 5
+        game = self.private / 'games' / 'gog-5'
+        (game / 'bin').mkdir(parents=True, exist_ok=True)
+        for exe in ('Game.exe', 'Other.exe'):
+            (game / 'bin' / exe).write_bytes(make_test_pe.make_game(arch=64, imports=('kernel32.dll',), tls=True).build())
+        rec = lambda **o: self.assertEqual(self.h('gogrecord', game, 'bin/Game.exe', 'bin/Other.exe', appid=gog_id, gog_flags=3,
+                                                  **{'gog_exe': 'bin/Game.exe', 'gog_updated': 1700000123, **o})['rc'], 0)
+        rec()
+        self.assertEqual(self.h('prepare', appid=gog_id, game=game, now=1700000000)['prepare']['rc'], 0)
+        hive_file = next(self.work.rglob('prefixes/gog-5/system.reg'))
+        hive_file.write_text('WINE REGISTRY Version 2\n;; All keys relative to \\\\Machine\n\n[Software\\\\Wine] 1\n"a"="b"\n')
+        (hive_file.parent / '.ps5steam-reg-gog5').unlink(missing_ok=True)   # the fake template's hive: merge into a real one
+
+        def launch(now):
+            r = self.h('prepare', appid=gog_id, game=game, now=now)
+            self.assertEqual((r['prepare']['rc'], r['registry_error']), (0, -1), r)
+            self.assertTrue(all(isinstance(c, int) and 0 <= c < 16 for c in r['registry']), r)
+            return r['registry'][-1], hive_file.read_text(), (game / '.ps5steam/gog-registry.reg').read_bytes()
+
+        code, hive, frag = launch(1700000000)
+        self.assertEqual(code, 8)   # first launch: merged
+        self.assertIn('[Software\\\\GOG.com\\\\Games\\\\1207658930] 1700000123\n', hive)
+        self.assertIn('"lang_code"="pl-PL"', hive)
+        self.assertNotIn(b'1700000000', frag)   # the launch clock is nowhere in the fragment
+        for now in (1700000000, 1800000000, 1900000000):   # same install, other times: skipped, hive and fragment unchanged
+            code2, hive2, frag2 = launch(now)
+            self.assertEqual((code2, hive2, frag2), (9, hive, frag))
+        rec(gog_lang='de-DE')   # the player switched the game's language: merged again
+        code, hive, frag = launch(1900000000)
+        self.assertEqual(code, 8)
+        self.assertIn('"lang_code"="de-DE"', hive)
+        self.assertNotIn('"lang_code"="pl-PL"', hive)
+        self.assertEqual(launch(1900000001)[0], 9)
+        rec(gog_lang='de-DE', gog_exe='bin/Other.exe')   # another launch exe
+        code, hive, _ = launch(1900000002)
+        self.assertEqual(code, 8)
+        self.assertIn('Other.exe', hive)
+        rec(gog_lang='de-DE', gog_exe='bin/Other.exe', gog_updated=1700000999)   # the install was updated/verified: new stamp
+        code, hive, _ = launch(1900000003)
+        self.assertEqual(code, 8)
+        self.assertIn('[Software\\\\GOG.com\\\\Games\\\\1207658930] 1700000999\n', hive)
+        self.assertEqual(launch(2000000000)[0], 9)
+
     def test_gog_install_script_keys_folders_and_user_values(self):
         """1.2.8 (docs/GOG_LAUNCH.md "Skrypt instalacyjny"): the actions of goggame-<product>.script at every start, also for a
         game without the scriptInterpreter flag - HKLM keys in both views (Call of Juarez's WriteDir/DestinationDir), the
