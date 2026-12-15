@@ -182,6 +182,13 @@ Zdarzenie `ui.sound` (INFO): `result` = kod 1–5 (1 port otwarty, 2 `sceAudioOu
 3 otwarcie portu nie powiodło się, 4 `sceAudioOutOutput` nie powiodło się, 5 brak wątku), `error` = 0 albo ujemny kod SCE.
 Szczegóły: [UI_SOUNDS.md](UI_SOUNDS.md) §4.
 
+## Podświetlenie pada
+
+Zdarzenie `ui.lightbar` (INFO, 1.4.5): `result` = kod 1–5 (1 wywołanie paska świetlnego nie powiodło się — `error` = ujemny kod SCE,
+pierwszy z serii; 2 wrócił kolor systemu — `error` 1 start gry, 2 aplikacja w tle, 3 wyjście; 3 zmiana stanu tła — `error` 0/1;
+4 `sceSystemServiceGetStatus` nie działa — `error` = kod SCE, raz, bez wykrywania tła; 5 przy wyjściu liczba zapisów koloru,
+najwyżej 1 000 000). Nigdy kolory ani AppID. Szczegóły: [LIGHT_BAR.md](LIGHT_BAR.md) §4.
+
 ## Liczba gier Steam
 
 Zdarzenie `catalog.breakdown` (INFO): seria wpisów po każdym udanym zbudowaniu katalogu Steam. `result` = stały kod

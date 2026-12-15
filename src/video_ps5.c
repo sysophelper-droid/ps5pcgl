@@ -17,6 +17,7 @@
 #include "renderer.h"
 #include "diagnostics.h"
 #include "input_ps5.h"
+#include "pad_lightbar.h"
 #include "build_info.h"
 #if PS5PCGL_INTERACTIVE
 #include "network_client.h"
@@ -64,6 +65,7 @@ typedef struct { void *data; uint64_t reserved[3]; } VideoBuffer;
 typedef struct { unsigned char reserved[80]; } VideoAttribute;
 
 int sceSystemServiceHideSplashScreen(void);
+int sceSystemServiceGetStatus(void *);   /* SceSystemServiceStatus: byte 5 isInBackgroundExecution (docs/LIGHT_BAR.md) */
 int sceVideoOutOpen(int, int, int, const void *);
 void sceVideoOutClose(int);
 int sceKernelAllocateMainDirectMemory(size_t, size_t, int, intptr_t *);
@@ -246,6 +248,14 @@ static int ui_large_lookup(const void *context,uint32_t appid,int kind,uint32_t 
 #endif
 
 #if PS5PCGL_INTERACTIVE
+/* docs/LIGHT_BAR.md: pad_lightbar.c decides, these write */
+static int lightbar_set_op(void *pad,uint32_t rgb){return pad_light_set((PadContext *)pad,rgb);}
+static int lightbar_reset_op(void *pad){return pad_light_reset((PadContext *)pad);}
+/* 1 the app is in the background, 0 not, -1 unknown (status call failed: its SCE result in *rc) */
+static int app_background(int *rc){
+    _Alignas(8) unsigned char status[256];memset(status,0,sizeof(status));   /* larger than SceSystemServiceStatus (eventNum + flags + reserved) */
+    *rc=sceSystemServiceGetStatus(status);return *rc?-1:status[5]!=0;
+}
 /* The report URL/QR hold no secrets, only the consented public title: cleared anyway, without the Steam internals. */
 static void report_wipe(void *data,size_t size){volatile uint8_t *p=data;while(size--)*p++=0;}
 #endif
@@ -281,6 +291,9 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
     DownloadManager *downloads=NULL;
 #endif
     UiViewState uiview;ui_view_init(&uiview);
+    /* docs/LIGHT_BAR.md: the focused game's cover colour on the DualSense light bar while the menu shows */
+    LightBar lightbar;lightbar_init(&lightbar);const LightBarOps lightbar_ops={lightbar_set_op,lightbar_reset_op,&pad};
+    uint64_t lightbar_status_at=0;int lightbar_background=0,lightbar_status_failed=0,lightbar_error=0,lightbar_front_seen=0,lightbar_status_seen=0;
     IssueReportView *report=NULL;char report_url[QR_ISSUE_MAX+1u]="";
     int ui2=0,vk_display=0,ui_animating=0,splash_hidden=0;
     uint32_t model_revision=0;UiCoverStats cover_seen;memset(&cover_seen,0,sizeof(cover_seen));
@@ -551,6 +564,30 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
                 if(cs.fetched!=cover_seen.fetched||cs.unavailable!=cover_seen.unavailable||cs.evictions!=cover_seen.evictions||cs.slots_used!=cover_seen.slots_used||
                    cs.large_fetched!=cover_seen.large_fetched||cs.large_unavailable!=cover_seen.large_unavailable||cs.large_used!=cover_seen.large_used){cover_seen=cs;dirty=1;}
                 if(ui_bridge_model(bridge)->revision!=model_revision){model_revision=ui_bridge_model(bridge)->revision;dirty=1;}
+                {   /* docs/LIGHT_BAR.md: the light bar follows the focused game's cover; the system colour before a game, in the background */
+                    const UiModel *lm=ui_bridge_model(bridge);
+                    if((uint64_t)now>=lightbar_status_at&&!lightbar_status_failed){
+                        int rc=0,bg=app_background(&rc);lightbar_status_at=(uint64_t)now+500u;
+                        if(bg<0){lightbar_status_failed=1;diag_emit(DIAG_UI_LIGHTBAR,LIGHTBAR_D_STATUS,rc<0?rc:-1);}
+                        else{if(!bg)lightbar_front_seen=1;
+                            if(!lightbar_status_seen){lightbar_status_seen=1;diag_emit(DIAG_UI_LIGHTBAR,LIGHTBAR_D_BACKGROUND,bg);}   /* the first reading, always */
+                            /* the flag counts only after a foreground reading (unproven field: a flag stuck at 1 never turns the feature off) */
+                            if(lightbar_front_seen&&bg!=lightbar_background){lightbar_background=bg;diag_emit(DIAG_UI_LIGHTBAR,LIGHTBAR_D_BACKGROUND,bg);}}
+                    }
+                    LightBarState lstate=lightbar_state(lm,nav_view_is_v2(navigation.view),lightbar_background);
+                    uint32_t want=LIGHTBAR_NONE;
+                    if(lightbar_active(&lstate)){
+                        uint32_t id=ui_view_focus_game(&navigation,&shell,lm),tex=0;int cs=id?ui_bridge_cover(bridge,id,&tex):COVER_NONE;
+                        if(cs==COVER_READY){DlTexture t;
+                            if(!ui_bridge_texture(bridge,tex,&t)&&t.format==DL_TEXTURE_XRGB32)(void)lightbar_lookup(&lightbar,id,tex,t.pixels,t.width,t.height,t.stride,&want);}
+                        else if(cs==COVER_LOADING&&lightbar.custom)want=lightbar.shown;   /* scrolling: the last colour until the cover is decoded */
+                    }
+                    int had=lightbar.custom;
+                    if(lightbar_step(&lightbar,want,pad.handle,(uint64_t)now,&lightbar_ops,lstate.launching)&&had&&!lightbar.custom&&(lstate.launching||lstate.background))
+                        diag_emit(DIAG_UI_LIGHTBAR,LIGHTBAR_D_RESTORED,lstate.launching?1:2);
+                    if(lightbar.last_error&&lightbar.last_error!=lightbar_error)diag_emit(DIAG_UI_LIGHTBAR,LIGHTBAR_D_FAILED,lightbar.last_error<0?lightbar.last_error:-1);
+                    lightbar_error=lightbar.last_error;
+                }
                 /* animation: pace.animating (ui_render_frame_due) */
             }else{
                 uint32_t selected_cover=app_shell_cover_appid(&shell,&navigation,&current);
@@ -724,6 +761,10 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
 
 cleanup:
 #if PS5PCGL_INTERACTIVE
+    /* docs/LIGHT_BAR.md: the system colour back first (exit, restart, a failure), while the pad handle is still open */
+    if(lightbar.custom){lightbar_restore(&lightbar,&lightbar_ops);
+        if(!lightbar.custom)diag_emit(DIAG_UI_LIGHTBAR,LIGHTBAR_D_RESTORED,3);else diag_emit(DIAG_UI_LIGHTBAR,LIGHTBAR_D_FAILED,lightbar.last_error<0?lightbar.last_error:-1);}
+    if(lightbar.writes)diag_emit(DIAG_UI_LIGHTBAR,LIGHTBAR_D_WRITES,(int)(lightbar.writes>1000000u?1000000u:lightbar.writes));
     report_wipe(report_url,sizeof(report_url));if(report){report_wipe(report,sizeof(*report));memory_free(report);}
     performance_probe_finish(probe);
     if(interactive)performance_report(&poll_perf,&frame_perf,&input_perf,images,video.total);

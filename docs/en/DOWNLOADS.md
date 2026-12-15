@@ -72,6 +72,15 @@ thread or store is created; the language `NULL` means the console system languag
   `app_paths_private_root()` (WP-F report, item 3) — then all stores land in the
   active root. `network_create_with_store(app_paths_private_root())` already works today.
 - The manager must be destroyed **before** the network clients (it uses them in `destroy`).
+- 1.4.5 (O5, `docs/research/PEERS_2026-12-12.md` §1): after the Lapy helper `lapy_grant_data` no longer waits a
+  fixed second — every 50 ms it checks that `/data` is visible, granted and opens as a directory, and ends after 3 good checks in
+  a row (150 ms typically), at most 1 s as before (after which it goes on, as 1.4.4 did). Time waited for `/data`:
+  `runtime.stage 201` (`error` = ms), settle time: `runtime.stage 203` (`error` = ms). The grant stays **on the main thread before
+  the first screen**: until it is granted the system splash screen shows. Moving it to the background behind a "Loading…" screen
+  is not done — before the first frame `/data` is used by: the private root selection (`download_prepare_root`), the interface
+  language (`ui-lang.txt`, no flash of another language), the renderer from `ui-prefs.bin` (Vulkan has to be attached before
+  anything opens VideoOut), the app update resume, the runtime state, `runtime_launch_init`, Home tiles, and `lapy_exchange` needs
+  a single-threaded process (`seteuid`).
 
 ## 3. API (summary; full contract in `download_manager.h`)
 

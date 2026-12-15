@@ -54,7 +54,10 @@ with a name that is not a stem.
    strictly: `<steam|epic|gog|local>-<digits without a leading zero>` or a decimal AppID 1..2^28−1). Anything else → `EPERM`
    (diagnostics `game.data 4`).
 2. The root (`prefixes`, `cloud`) must be a real directory (`lstat`); a root that is a symlink → nothing under it is touched
-   (`ENOTDIR`). A file named after a stem in `prefixes` → `ENOTDIR`, it stays.
+   (`ENOTDIR`). A file named after a stem in `prefixes` → `ENOTDIR`, it stays. 1.4.5: the same for the roots of files (`profiles` of
+   the private root, `profiles` of prospero-win): a root that is a symlink → `ENOTDIR`, and the game's files (the record, its `.tmp`
+   copy, `<stem>.x.bin`, `<stem>.y.bin` and their `.tmp`) are checked and removed relative to the opened root descriptor
+   (`fstatat`/`unlinkat`). The scan also finds a game that left only files beside a record (counted in the size).
 3. Each directory is opened after `lstat`, and the descriptor is compared (`st_dev`/`st_ino`) — a swap for a symlink in the meantime →
    `ELOOP`. Symlinks inside are deleted themselves, their target **never**; a prefix that is a symlink: only the symlink itself is deleted.
 4. Limits: deletion ≤ 2,000,000 entries per game, depth ≤ 32, ≤ 8 directory listing passes; scan ≤ 8192 names per root,

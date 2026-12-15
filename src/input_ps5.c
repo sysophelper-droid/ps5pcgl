@@ -27,6 +27,9 @@ int scePadOpen(int,int,int,void *);
 int scePadGetHandle(int,int,int);
 int scePadReadState(int,PadData *);
 int scePadClose(int);
+typedef struct { uint8_t r,g,b,reserved; } PadLightBar;   /* ScePadLightBarParam (fork patch 0005 uses the same) */
+int scePadSetLightBar(int,const PadLightBar *);
+int scePadResetLightBar(int);
 int sceUserServiceInitialize(void *);
 int sceUserServiceGetForegroundUser(int *);
 int sceUserServiceTerminate(void);
@@ -150,4 +153,17 @@ void pad_close(PadContext *p)
     drop_handle(p);
     if (p->service_owned) (void)sceUserServiceTerminate();
     p->initialized = p->service_owned = 0;
+}
+
+/* docs/LIGHT_BAR.md: the light bar of the pad this app reads (pad_lightbar.c decides when); 0 or the SCE result, -1 no pad */
+int pad_light_set(PadContext *p, uint32_t rgb)
+{
+    if (!p || p->handle < 0) return -1;
+    const PadLightBar light = {(uint8_t)(rgb >> 16), (uint8_t)(rgb >> 8), (uint8_t)rgb, 0};
+    return scePadSetLightBar(p->handle,&light);
+}
+int pad_light_reset(PadContext *p)
+{
+    if (!p || p->handle < 0) return -1;
+    return scePadResetLightBar(p->handle);
 }

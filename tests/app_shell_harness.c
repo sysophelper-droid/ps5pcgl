@@ -422,9 +422,9 @@ int main(int argc,char **argv)
         a=press2(NAV_RIGHT);assert(!a.intent_count&&n.view==NAV_SETTINGS);                 /* a group: no value to step */
         /* Ogólne: language (own file: enabled while ui-prefs loads), sounds, start screen, renderer, DLC tab */
         open_group(APP_GROUP_GENERAL);assert(n.view==NAV_SETTINGS_GROUP&&n.exit_choice==0&&shell.settings_group==APP_GROUP_GENERAL);
-        assert(shell.item_count==5&&shell.items[0].item==APP_ITEM_SET_APP_LANGUAGE&&shell.items[0].enabled&&shell.items[1].item==APP_ITEM_SET_SOUNDS&&
+        assert(shell.item_count==6&&shell.items[0].item==APP_ITEM_SET_APP_LANGUAGE&&shell.items[0].enabled&&shell.items[1].item==APP_ITEM_SET_SOUNDS&&
                !shell.items[1].enabled&&shell.items[2].item==APP_ITEM_SET_START&&shell.items[3].item==APP_ITEM_SET_RENDERER&&!shell.items[3].enabled&&
-               shell.items[4].item==APP_ITEM_SET_DLC_TAB);
+               shell.items[4].item==APP_ITEM_SET_DLC_TAB&&shell.items[5].item==APP_ITEM_SET_LIGHTBAR&&!shell.items[5].enabled);
         focus_item(APP_ITEM_SET_START);a=press2(NAV_ACCEPT);assert(a.settings_tile==1&&n.view==NAV_SETTINGS_GROUP);
         a=press2(NAV_LEFT);assert(a.settings_tile==-1);
         focus_item(APP_ITEM_SET_RENDERER);a=press2(NAV_ACCEPT);assert(a.notice==UI_NOTICE_UNAVAILABLE&&!a.intent_count);   /* prefs still loading */
@@ -437,6 +437,13 @@ int main(int argc,char **argv)
         a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_DLC_TAB&&a.intents[0].value==1);
         focus_item(APP_ITEM_SET_SOUNDS);a=press2(NAV_ACCEPT);assert(a.intents[0].kind==UI_INTENT_PREF_SOUNDS&&a.intents[0].value==0&&a.sound==APP_SOUND_NONE);
         assert(!strcmp(app_shell_item_label(&shell,&model,1,value,sizeof(value)),"Dźwięki interfejsu")&&!strcmp(value,"Włączone"));
+        /* 1.4.5 "Podświetlenie pada" (docs/LIGHT_BAR.md): Włączone by default (ui-ext.bin flag off), value 1 = on, every direction toggles */
+        focus_item(APP_ITEM_SET_LIGHTBAR);
+        assert(!strcmp(app_shell_item_label(&shell,&model,5,value,sizeof(value)),"Podświetlenie pada")&&!strcmp(value,"Włączone"));
+        a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_LIGHTBAR&&a.intents[0].value==0);
+        model.prefs.ext_flags=UI_EXT_LIGHTBAR_OFF|0x80u;tick2(0,1);app_shell_item_label(&shell,&model,5,value,sizeof(value));assert(!strcmp(value,"Wyłączone"));
+        a=press2(NAV_LEFT);assert(a.intents[0].kind==UI_INTENT_PREF_LIGHTBAR&&a.intents[0].value==1);
+        a=press2(NAV_RIGHT);assert(a.intents[0].kind==UI_INTENT_PREF_LIGHTBAR&&a.intents[0].value==1);model.prefs.ext_flags=0;focus_item(APP_ITEM_SET_SOUNDS);
         /* Język aplikacji: Systemowy / Polski / English; texts from the catalogue follow at once (no restart, docs/I18N.md) */
         i18n_reset_for_test();i18n_set_system(1 /* English console */);(void)i18n_set_preference("pl");
         a=press2(NAV_DOWN);assert(n.exit_choice==2&&a.sound==APP_SOUND_MOVE);nav_focus(&n,0);

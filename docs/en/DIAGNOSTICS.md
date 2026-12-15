@@ -181,6 +181,13 @@ Table: `docs/LOCAL_GAMES.md` §6.
 Event `ui.sound` (INFO): `result` = code 1–5 (1 port opened, 2 `sceAudioOutInit` failed — information only, 3 the port open
 failed, 4 `sceAudioOutOutput` failed, 5 no thread), `error` = 0 or a negative SCE code. Details: [UI_SOUNDS.md](UI_SOUNDS.md) §4.
 
+## Controller light bar
+
+Event `ui.lightbar` (INFO, 1.4.5): `result` = code 1–5 (1 a light bar call failed — `error` = the negative SCE code, the first of a
+series; 2 the system colour came back — `error` 1 a game starts, 2 the app in the background, 3 exit; 3 the background state
+changed — `error` 0/1; 4 `sceSystemServiceGetStatus` does not work — `error` = the SCE code, once, no background detection; 5 at
+exit the number of colour writes, at most 1,000,000). Never colours or AppIDs. Details: [LIGHT_BAR.md](LIGHT_BAR.md) §4.
+
 ## Steam game count
 
 Event `catalog.breakdown` (INFO): a series of entries after each successful build of the Steam catalog. `result` = fixed field

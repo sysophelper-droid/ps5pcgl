@@ -960,6 +960,9 @@ static void settings_list(UiCanvas *c, const UiFrameInput *in, int overlay, unsi
         extra = i18n_text(I18N_SETTINGS_APP_LANGUAGE_EXTRA);
     } else if (item == APP_ITEM_SET_SOUNDS) {   /* docs/UI_SOUNDS.md */
         text = i18n_text(I18N_SYS_SETTINGS_HELP_SOUNDS);
+    } else if (item == APP_ITEM_SET_LIGHTBAR) {   /* 1.4.5 (docs/LIGHT_BAR.md) */
+        text = i18n_text(m->prefs.ext_flags & UI_EXT_LIGHTBAR_OFF ? I18N_SETTINGS_LIGHTBAR_HELP_OFF : I18N_SETTINGS_LIGHTBAR_HELP_ON);
+        extra = i18n_text(I18N_SETTINGS_LIGHTBAR_EXTRA);
     } else if (item == APP_ITEM_SET_VERSION) {
         text = i18n_text(I18N_SYS_SETTINGS_HELP_VERSION);
     } else if (item == APP_ITEM_SET_RUNTIME || item == APP_ITEM_RT_DOWNLOAD || item == APP_ITEM_RT_REPAIR || item == APP_ITEM_RT_CANCEL ||

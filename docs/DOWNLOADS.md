@@ -68,6 +68,15 @@ network_destroy(images); network_destroy(network); settings_destroy(settings);
   `app_paths_private_root()` (raport WP-F, punkt 3) — wtedy wszystkie magazyny trafiają do
   aktywnego korzenia. `network_create_with_store(app_paths_private_root())` działa już dziś.
 - Menedżer musi zostać zniszczony **przed** klientami sieci (używa ich w `destroy`).
+- 1.4.5 (O5, `docs/research/PEERS_2026-12-12.md` §1): po helperze Lapy `lapy_grant_data` nie czeka już stałej
+  sekundy — sprawdza co 50 ms, czy `/data` jest widoczne, przyznane i otwiera się jako katalog, i kończy po 3 udanych sprawdzeniach
+  z rzędu (typowo 150 ms), najdłużej 1 s jak dotąd (po niej idzie dalej, jak 1.4.4). Czas oczekiwania na `/data`:
+  `runtime.stage 201` (`error` = ms), czas ustalania: `runtime.stage 203` (`error` = ms). Przyznanie zostaje **na wątku głównym
+  przed pierwszym ekranem**: do czasu przyznania widać ekran powitalny systemu. Przeniesienie go w tło z ekranem „Wczytywanie…”
+  nie jest zrobione — przed pierwszą klatką z `/data` korzystają: wybór prywatnego korzenia (`download_prepare_root`), język
+  interfejsu (`ui-lang.txt`, bez mignięcia innym językiem), renderer z `ui-prefs.bin` (Vulkan trzeba podłączyć, zanim cokolwiek
+  otworzy VideoOut), wznowienie aktualizacji aplikacji, stan runtime'u, `runtime_launch_init`, kafelki Home, a `lapy_exchange`
+  wymaga procesu jednowątkowego (`seteuid`).
 
 ## 3. API (skrót; pełny kontrakt w `download_manager.h`)
 

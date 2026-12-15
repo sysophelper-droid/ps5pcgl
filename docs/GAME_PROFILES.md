@@ -562,12 +562,22 @@ formaty, które 1.4.3 czyta, są bajt w bajt takie jak w 1.4.3:
 - Wyłączone gry: plik **`<stem>.y.bin`** (56 B: `"PS5GPRY\0"`, u32 wersja 1, rozmiar, appid, CRC, CRC rekordu @24, u8 2 @28,
   tożsamość pliku rekordu @32 — powiązanie jak w pliku obok `<stem>.x.bin`, który zostaje w wersji 4). Liczy się tylko obok tego
   samego pliku rekordu z `refresh` 0; obcy, niepowiązany (starsza aplikacja zapisała rekord, nawet bajt w bajt) albo obok
-  `refresh` 1 = Domyślne. Rekord ma na dysku tylko 0/1 (koder zapisuje Wyłączone jako 0, dekoder odrzuca 2). Kolejność zapisu:
-  rekord, zaraz potem `<stem>.y.bin` powiązany z nowym plikiem rekordu (albo jego usunięcie), potem plik obok. Awaria albo błąd
-  zapisu w tym jednym oknie między rekordem a `<stem>.y.bin` zostawia grę na Domyślne (znane, świadomie przyjęte — następny zapis
-  Wyłączone tworzy plik od nowa); nieudany zapis `<stem>.y.bin` nie blokuje pliku obok (limit, chmura), zapis zgłasza błąd.
-  Nieudane usunięcie `<stem>.y.bin` nie przerywa zapisu (`profile.stage` 9; pozostawiony plik jest powiązany z zastąpionym plikiem
-  rekordu, więc nieużywany). „Wyczyść dane odinstalowanych gier” usuwa też `<stem>.x.bin`, `<stem>.y.bin` i ich kopie `.tmp`.
+  `refresh` 1 = Domyślne. Rekord ma na dysku tylko 0/1 (koder zapisuje Wyłączone jako 0, dekoder odrzuca 2).
+  **Kolejność zapisu Wyłączone (1.4.5 — bez okna awarii z 1.4.4):** najpierw **oczekujący** `<stem>.y.bin` w wersji 2 (64 B: CRC
+  rekordu, który zaraz zostanie zapisany, @24; bajt @29 bit 0 = zastępowany rekord był Wyłączone; tożsamość zastępowanego pliku
+  rekordu @32 i jego CRC @56, zera @60..63), potem rekord, potem końcowy `<stem>.y.bin` w wersji 1 powiązany z nowym plikiem
+  rekordu, na końcu plik obok. Wersja 2 liczy się (a) obok tego samego, niezastąpionego pliku rekordu — jego stan sprzed zapisu
+  (bit 0), albo (b) obok rekordu z nowym CRC, którego plik powstał najwyżej 10 s po pliku oczekującym (zapis przerwany po rekordzie)
+  — Wyłączone. Starsza aplikacja zapisująca rekord później (nawet bajt w bajt) jest poza tym oknem: Domyślne. 1.4.4 czyta wersję 2
+  jako obcą (Domyślne). Awaria albo błąd na dowolnym kroku zostawia stary albo nowy stan, nigdy Domyślne pomiędzy: nieudany zapis
+  pliku oczekującego kończy zapis błędem przed rekordem (nic się nie zmienia), nieudany zapis końcowego zostawia plik oczekujący
+  (nadal Wyłączone, `profile.stage` 10, zapis się udaje). Inny wybór niż Wyłączone: rekord, potem usunięcie `<stem>.y.bin`;
+  nieudane usunięcie nie przerywa zapisu (`profile.stage` 9; pozostawiony plik jest powiązany z zastąpionym plikiem rekordu, więc
+  nieużywany). **„Przywróć domyślne” (reset profilu):** rekord, plik obok, potem `<stem>.y.bin` — gdy zawiedzie tylko to ostatnie
+  usunięcie, reset się udaje (`profile.stage` 9; plik jest powiązany z plikiem, którego już nie ma).
+  „Wyczyść dane odinstalowanych gier” usuwa też `<stem>.x.bin`, `<stem>.y.bin` i ich kopie `.tmp`; katalog `profiles`, który jest
+  dowiązaniem, jest odrzucany (nic nie jest usuwane przez dowiązanie, pliki usuwane względem otwartego katalogu), a gra, po której
+  zostały same pliki obok rekordu, jest znajdowana i usuwana (1.4.5).
 
 Po „Przywróć” 1.4.3 czyta cały profil (cel `.bat` gry lokalnej, limit klatek, „Synchronizacja z chmurą: Włączona”, 120 Hz
 Włączone) i wszystkie ustawienia Ustawień; gra z Wyłączone działa w 60 Hz (to samo wyjście), a przy globalnym Włączone gry na
@@ -699,7 +709,8 @@ albo 4+ to błąd `EINVAL`); v1–v13 czytane jako 0. Aplikacja 1.1.x czyta reko
 | 7 | wykrycie zastosowane | `compat × 16 + reason` (≤ 54) |
 | 7 | (z `game_launch`, każdy start) sygnały pada | ≥ 128: maska [GAME_PAD.md](GAME_PAD.md) §4 + 64 (tryb `dualsense`) + 128 |
 | 8 | usunięto | 0 |
-| 9 | (1.4.4) nie udało się usunąć `<stem>.y.bin` — zapis profilu się udał, plik nieużywany | `errno` |
+| 9 | (1.4.4) nie udało się usunąć `<stem>.y.bin` — zapis albo reset profilu się udał, plik nieużywany | `errno` |
+| 10 | (1.4.5) nie udało się zapisać końcowego `<stem>.y.bin` — zostaje plik oczekujący (gra nadal Wyłączone), zapis się udał | `errno` |
 | 21–31 | polecenie „Moje presety” (20 + `GAME_PRESET_CMD_*`, [GAME_PRESETS.md](GAME_PRESETS.md) §7) | `errno` albo 0 |
 | 33 | aktualizacja presetu zapisała gry | liczba gier |
 | 34 | gra odłączona od presetu po własnej zmianie | 0 |

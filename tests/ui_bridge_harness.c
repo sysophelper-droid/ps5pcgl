@@ -118,9 +118,19 @@ static int perf_present, perf_writes, perf_reads, perf_read_errno;
 static unsigned char hz_data[64];
 static size_t hz_size;
 static int hz_present, hz_writes, hz_write_fail;
+/* ui-ext.bin (1.4.5, docs/LIGHT_BAR.md): a fifth one */
+static unsigned char ext_data[64];
+static size_t ext_size;
+static int ext_present, ext_writes;
 static int fake_read(void *c, const char *name, unsigned char *buffer, size_t capacity, size_t *size)
 {
     (void)c;
+    if (!strcmp(name, UI_PREFS_EXT_FILE)) {
+        if (!ext_present) return 1;
+        if (ext_size > capacity) { errno = EFBIG; return -1; }
+        memcpy(buffer, ext_data, ext_size); *size = ext_size;
+        return 0;
+    }
     if (!strcmp(name, UI_PREFS_HZ_FILE)) {
         if (!hz_present) return 1;
         if (hz_size > capacity) { errno = EFBIG; return -1; }
@@ -164,6 +174,12 @@ static int pref_file_write(const char *name, const unsigned char *buffer, size_t
         io_gate_entered = 1; pthread_cond_broadcast(&io_cond);
         while (io_gate) pthread_cond_wait(&io_cond, &io_lock);
     }
+    if (!strcmp(name, UI_PREFS_EXT_FILE)) {
+        ++ext_writes;
+        if (size > sizeof(ext_data)) { errno = EIO; return -1; }
+        memcpy(ext_data, buffer, size); ext_size = size; ext_present = 1;
+        return 0;
+    }
     if (!strcmp(name, UI_PREFS_HZ_FILE)) {
         ++hz_writes;
         if (hz_write_fail || size > sizeof(hz_data)) { errno = EIO; return -1; }
@@ -188,10 +204,17 @@ static int io_wait(int want)
     while (io_done < want) if (pthread_cond_timedwait(&io_cond, &io_lock, &until)) return io_done < want ? -1 : 0;
     return 0;
 }
+/* the same for one file's own counter (hz_writes): a completion signal for the assertions on it, never settle() */
+static int io_wait_count(const int *count, int want)
+{
+    struct timespec until; clock_gettime(CLOCK_REALTIME, &until); until.tv_sec += 10;
+    while (*count < want) if (pthread_cond_timedwait(&io_cond, &io_lock, &until)) return *count < want ? -1 : 0;
+    return 0;
+}
 static int fake_write(void *c, const char *name, const unsigned char *buffer, size_t size)
 {
     (void)c;
-    if (!strcmp(name, UI_PREFS_HZ_FILE) || !strcmp(name, UI_PREFS_PERF_FILE) || !strcmp(name, UI_PREFS_FILE)) {
+    if (!strcmp(name, UI_PREFS_HZ_FILE) || !strcmp(name, UI_PREFS_PERF_FILE) || !strcmp(name, UI_PREFS_FILE) || !strcmp(name, UI_PREFS_EXT_FILE)) {
         pthread_mutex_lock(&io_lock);
         int rc = pref_file_write(name, buffer, size), error = errno;
         ++io_done; pthread_cond_broadcast(&io_cond);
@@ -1031,7 +1054,7 @@ static int app_language(void)
 }
 static int prefs(void)
 {
-    UiPrefs in = {STORAGE_ID_USB(1), UI_RENDERER_CPU, UI_TILES_AFTER_INSTALL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, out;
+    UiPrefs in = {STORAGE_ID_USB(1), UI_RENDERER_CPU, UI_TILES_AFTER_INSTALL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, out;
     perf_present = 0;
     unsigned char data[UI_PREFS_FILE_SIZE];
     CHECK(!ui_prefs_encode(&in, data) && !memcmp(data, UI_PREFS_MAGIC, 8), 200);
@@ -1377,13 +1400,18 @@ static int wave4(void)
      * byte for byte as before: what 1.4.3 reads); the next start reads it back */
     UiIntent hz = {UI_INTENT_PREF_HZ, 0, 1};
     unsigned char perf_kept[UI_PREFS_FILE_SIZE]; memcpy(perf_kept, perf_data, sizeof(perf_kept)); int perf_writes_before = perf_writes;
-    hz_present = 0; hz_writes = 0;
+    pthread_mutex_lock(&io_lock); hz_present = 0; hz_writes = 0; pthread_mutex_unlock(&io_lock);
     CHECK(!ui_bridge_intent(b, &hz, clock_ms) && perf_calls == 5 && ui_bridge_model(b)->prefs.refresh_120 == 1 &&
           perf_seen == UI_PERF_PACK_ALL(UI_FPS_LIMIT_30, UI_HUD_TOP_RIGHT, 1, 0, 1) && (perf_seen >> 11 & 1u), 4340);
     m = settle(b, 0, 12, 0);
     memset(&back, 0, sizeof(back));
-    CHECK(prefs_writes == before && !memcmp(kept, prefs_data, sizeof(kept)) && perf_writes == perf_writes_before && !memcmp(perf_kept, perf_data, sizeof(perf_kept)) &&
-          hz_writes == 1 && hz_present && !ui_prefs_hz_decode(hz_data, hz_size, &back) && back.refresh_120 == 1, 4341);
+    {   /* 120 Hz leftovers (1.4.5): the shared fake files are read under io_lock after the write's own completion signal */
+        pthread_mutex_lock(&io_lock);
+        int ok = !io_wait_count(&hz_writes, 1) && prefs_writes == before && !memcmp(kept, prefs_data, sizeof(kept)) && perf_writes == perf_writes_before &&
+                 !memcmp(perf_kept, perf_data, sizeof(perf_kept)) && hz_writes == 1 && hz_present && !ui_prefs_hz_decode(hz_data, hz_size, &back) && back.refresh_120 == 1;
+        pthread_mutex_unlock(&io_lock);
+        CHECK(ok, 4341);
+    }
     hz.value = 2; CHECK(ui_bridge_intent(b, &hz, clock_ms) == -1 && errno == EINVAL && perf_calls == 5, 4342);
     ui_bridge_destroy(b);
     perf_calls = 0; b = ui_bridge_create(&o); m = settle(b, 0, 12, 0);
@@ -1391,10 +1419,49 @@ static int wave4(void)
     hz.value = 0; CHECK(!ui_bridge_intent(b, &hz, clock_ms) && perf_calls == 2 && perf_seen == UI_PERF_PACK(UI_FPS_LIMIT_30, UI_HUD_TOP_RIGHT, 1), 4343);
     m = settle(b, 0, 12, 0);
     memset(&back, 0x55, sizeof(back)); back.refresh_120 = 1;
-    CHECK(hz_writes == 2 && !ui_prefs_hz_decode(hz_data, hz_size, &back) && !back.refresh_120, 4344);
-    hz_data[20] ^= 1; ui_bridge_destroy(b);   /* a corrupt ui-hz.bin: off, the settings still writable */
+    {
+        pthread_mutex_lock(&io_lock);
+        int ok = !io_wait_count(&hz_writes, 2) && hz_writes == 2 && !ui_prefs_hz_decode(hz_data, hz_size, &back) && !back.refresh_120;
+        pthread_mutex_unlock(&io_lock);
+        CHECK(ok, 4344);
+    }
+    ui_bridge_destroy(b); hz_data[20] ^= 1;   /* a corrupt ui-hz.bin: off, the settings still writable (the worker joined first) */
     perf_calls = 0; b = ui_bridge_create(&o); m = settle(b, 0, 12, 0);
     CHECK(!m->prefs.refresh_120 && m->prefs.state == UI_PREFS_LOADED && !m->prefs.cloud_unknown && m->prefs.fps_limit == UI_FPS_LIMIT_30, 4346);
+    /* 1.4.5 "Podświetlenie pada" (docs/LIGHT_BAR.md): on by default (no ui-ext.bin), saved in ui-ext.bin alone (the other files
+     * byte for byte: what 1.4.4 reads), bits of a later app kept, the next start reads it back; corrupt or newer: the default */
+    {
+        CHECK(!(m->prefs.ext_flags & UI_EXT_LIGHTBAR_OFF), 4360);
+        UiPrefs e; memset(&e, 0, sizeof(e)); unsigned char ext[UI_PREFS_FILE_SIZE];
+        e.ext_flags = UI_EXT_LIGHTBAR_OFF | 0x40u;
+        CHECK(!ui_prefs_ext_encode(&e, ext) && !memcmp(ext, UI_PREFS_EXT_MAGIC, 8) && ext[8] == 1 && ext[12] == 0x41, 4361);
+        memset(&e, 0, sizeof(e)); CHECK(!ui_prefs_ext_decode(ext, sizeof(ext), &e) && e.ext_flags == (UI_EXT_LIGHTBAR_OFF | 0x40u), 4362);
+        ext[16] = 1; CHECK(ui_prefs_ext_decode(ext, sizeof(ext), &e) && errno == EINVAL, 4363); ext[16] = 0;
+        ext[21] ^= 1; CHECK(ui_prefs_ext_decode(ext, sizeof(ext), &e) && errno == EINVAL, 4364); ext[21] ^= 1;
+        CHECK(ui_prefs_ext_decode(ext, sizeof(ext) - 1, &e) && errno == EINVAL, 4365);
+        ext[8] = 2; CHECK(ui_prefs_ext_decode(ext, sizeof(ext), &e) && errno == ENOTSUP, 4366);
+        pthread_mutex_lock(&io_lock); ext_present = 0; ext_writes = 0;
+        int prefs_before = prefs_writes, perf_before = perf_writes, hz_before = hz_writes; pthread_mutex_unlock(&io_lock);
+        UiIntent light = {UI_INTENT_PREF_LIGHTBAR, 0, 0};
+        CHECK(!ui_bridge_intent(b, &light, clock_ms) && (ui_bridge_model(b)->prefs.ext_flags & UI_EXT_LIGHTBAR_OFF), 4367);
+        pthread_mutex_lock(&io_lock); memset(&e, 0, sizeof(e));
+        int ok = !io_wait_count(&ext_writes, 1) && ext_writes == 1 && prefs_writes == prefs_before && perf_writes == perf_before && hz_writes == hz_before &&
+                 !ui_prefs_ext_decode(ext_data, ext_size, &e) && e.ext_flags == UI_EXT_LIGHTBAR_OFF;
+        { UiPrefs t; memset(&t, 0, sizeof(t)); t.ext_flags = UI_EXT_LIGHTBAR_OFF | 0x80u; (void)ui_prefs_ext_encode(&t, ext_data); ext_size = UI_PREFS_FILE_SIZE; }   /* a later app's bit: kept */
+        pthread_mutex_unlock(&io_lock);
+        CHECK(ok, 4368);
+        light.value = 2; CHECK(ui_bridge_intent(b, &light, clock_ms) == -1 && errno == EINVAL, 4369);
+        ui_bridge_destroy(b); b = ui_bridge_create(&o); m = settle(b, 0, 12, 0);
+        CHECK(m->prefs.ext_flags == (UI_EXT_LIGHTBAR_OFF | 0x80u), 4370);
+        light.value = 1; CHECK(!ui_bridge_intent(b, &light, clock_ms) && ui_bridge_model(b)->prefs.ext_flags == 0x80u, 4371);
+        pthread_mutex_lock(&io_lock); memset(&e, 0, sizeof(e));
+        ok = !io_wait_count(&ext_writes, 2) && !ui_prefs_ext_decode(ext_data, ext_size, &e) && e.ext_flags == 0x80u;
+        ext_data[20] ^= 1; pthread_mutex_unlock(&io_lock);
+        CHECK(ok, 4372);
+        ui_bridge_destroy(b); b = ui_bridge_create(&o); m = settle(b, 0, 12, 0);   /* corrupt: the default (on), still writable */
+        CHECK(m->prefs.ext_flags == 0 && m->prefs.state == UI_PREFS_LOADED, 4373);
+        pthread_mutex_lock(&io_lock); ext_present = 0; pthread_mutex_unlock(&io_lock);
+    }
     /* review N5: each preference file is written on its own - in one coalesced job (the worker held inside a ui-perf.bin write while
      * the next two intents queue), ui-prefs.bin failing still writes ui-hz.bin; a failed file stays pending and goes out with the next
      * preference save. Waits count finished writes (io_wait), no sleeping. */

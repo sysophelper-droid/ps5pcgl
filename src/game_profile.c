@@ -618,24 +618,52 @@ static int sidecar_apply(const unsigned char *d,size_t size,uint32_t record_crc_
 /* "<stem>.y.bin" (1.4.4, docs/GAME_PROFILES.md "Wyjście 120 Hz"): the game's own "Wyjście 120 Hz: Wyłączone" (GAME_REFRESH_OFF), which
  * neither the record (0/1 on the wire, older apps refuse more) nor the version 4 sidecar (1.4.3 refuses unknown flags) can hold
  * without an older app losing data; 1.4.3 and older never open this file, so a rollback keeps every setting they know and plays
- * the game at 60 Hz. 56 B, little endian: "PS5GPRY\0" @0, u32 version 1 @8, u32 size 56 @12, u32 appid @16, u32 CRC-32 of bytes
- * 0..19 and 24..55 @20, u32 the CRC of the record it goes with @24, u8 GAME_REFRESH_OFF @28, zero @29..31, the identity of that
- * record's file @32..55 (as the sidecar). Counts only beside that very record file holding refresh 0; anything else (absent,
- * foreign, another record - an older app saved since, even byte for byte) reads as Domyślne. Written right after the record
- * (bound to the record file just published, before the sidecar), removed otherwise (a failed removal does not fail the save); a crash in the moment between the record's publication
- * and this file's, or a failed write of it, leaves the game on Domyślne (documented; the next save of Wyłączone writes it again). */
-enum{REFRESH_FILE_SIZE=56,STAGE_REFRESH_KEPT=9};   /* profile.stage 9: a stale "<stem>.y.bin" could not be removed (it stays unused) */
+ * the game at 60 Hz. Little endian, "PS5GPRY\0" @0, u32 version @8, u32 size @12, u32 appid @16, u32 CRC-32 of bytes 0..19 and
+ * 24..end @20, u32 the CRC of the record it goes with @24, u8 GAME_REFRESH_OFF @28, then:
+ * - version 1 (56 B, final): zero @29..31, the identity of that record's file @32..55 (as the sidecar). Counts only beside that very
+ *   record file holding refresh 0; anything else (absent, foreign, another record - an older app saved since, even byte for byte)
+ *   reads as Domyślne.
+ * - version 2 (64 B, pending, 1.4.5 - closes the crash window of 1.4.4): written BEFORE the record it names. @24 = the CRC of the
+ *   record about to be written; @29 bit 0 = the record being replaced was Wyłączone; zero @30..31; @32..55 the identity of the record
+ *   file being replaced (zero: none), @56 its CRC, zero @60..63. Counts (a) beside that very replaced file (the record was never
+ *   published): its old state, bit 0; (b) beside a record file with the new CRC whose time is within REFRESH_PENDING_S after this
+ *   file's own (published right after it, then the save stopped before the final file): Wyłączone. An older app saving the
+ *   record later (even byte for byte) is outside that window: Domyślne. 1.4.4 reads version 2 as foreign: Domyślne.
+ * A save of Wyłączone: pending, record, final (version 1), sidecar - a crash or failure at any step leaves the old or the new state;
+ * a failed pending write fails the save before the record (nothing changed), a failed final write keeps the pending file (still
+ * Wyłączone, profile.stage 10). Another choice: the record, then the file's removal (a failed removal does not fail the save). */
+enum{REFRESH_FILE_SIZE=56,REFRESH_PENDING_SIZE=64,REFRESH_FILE_MAX=64,REFRESH_PENDING_S=10,STAGE_REFRESH_KEPT=9,STAGE_REFRESH_PENDING=10};
+/* profile.stage 9: a stale "<stem>.y.bin" could not be removed (it stays unused); 10: its final write failed, the pending file stays (Wyłączone) */
 static const unsigned char REFRESH_MAGIC[8]={'P','S','5','G','P','R','Y',0};
 static int refresh_name(uint32_t appid,char out[32]){char stem[GAME_ID_STEM_MAX];if(game_id_stem(appid,stem,sizeof(stem))<0){errno=EINVAL;return -1;}snprintf(out,32,"%s.y.bin",stem);return 0;}
 static void refresh_encode(uint32_t appid,uint32_t record_crc_value,const PrivateStoreIdentity *id,unsigned char out[REFRESH_FILE_SIZE]){
  memset(out,0,REFRESH_FILE_SIZE);memcpy(out,REFRESH_MAGIC,8);store32(out+8,1);store32(out+12,REFRESH_FILE_SIZE);store32(out+16,appid);
  store32(out+24,record_crc_value);out[28]=GAME_REFRESH_OFF;sidecar_bind(id,out+32);store32(out+20,record_crc(out,REFRESH_FILE_SIZE));
 }
-static int refresh_apply(const unsigned char *d,size_t size,uint32_t record_crc_value,const PrivateStoreIdentity *id,GameProfile *p){
+/* old: the record file being replaced (NULL: none), its CRC and whether it was Wyłączone */
+static void refresh_encode_pending(uint32_t appid,uint32_t new_crc,const PrivateStoreIdentity *old,uint32_t old_crc,int old_off,unsigned char out[REFRESH_PENDING_SIZE]){
+ memset(out,0,REFRESH_PENDING_SIZE);memcpy(out,REFRESH_MAGIC,8);store32(out+8,2);store32(out+12,REFRESH_PENDING_SIZE);store32(out+16,appid);
+ store32(out+24,new_crc);out[28]=GAME_REFRESH_OFF;out[29]=old&&old_off?1:0;if(old){sidecar_bind(old,out+32);store32(out+56,old_crc);}
+ store32(out+20,record_crc(out,REFRESH_PENDING_SIZE));
+}
+static int64_t identity_ns(const PrivateStoreIdentity *id){return id->mtime_s*1000000000+(int64_t)id->mtime_ns;}
+/* 1 when "<stem>.y.bin" (d, size; its own file identity self) makes the record (CRC, file identity id, refresh) Wyłączone, 0 not */
+static int refresh_off(const unsigned char *d,size_t size,const PrivateStoreIdentity *self,uint32_t appid,uint32_t record_crc_value,const PrivateStoreIdentity *id,unsigned refresh){
  unsigned char bound[24];sidecar_bind(id,bound);
- if(size!=REFRESH_FILE_SIZE||memcmp(d,REFRESH_MAGIC,8)||le32(d+8)!=1||le32(d+12)!=size||le32(d+16)!=p->appid||le32(d+20)!=record_crc(d,size)||
-    le32(d+24)!=record_crc_value||d[28]!=GAME_REFRESH_OFF||d[29]||d[30]||d[31]||memcmp(d+32,bound,sizeof(bound))||p->refresh!=GAME_REFRESH_DEFAULT)return 0;
- p->refresh=GAME_REFRESH_OFF;return 1;
+ if(refresh!=GAME_REFRESH_DEFAULT||size<REFRESH_FILE_SIZE||memcmp(d,REFRESH_MAGIC,8)||le32(d+12)!=size||le32(d+16)!=appid||le32(d+20)!=record_crc(d,size)||
+    d[28]!=GAME_REFRESH_OFF||d[30]||d[31])return 0;
+ if(le32(d+8)==1)return size==REFRESH_FILE_SIZE&&!d[29]&&le32(d+24)==record_crc_value&&!memcmp(d+32,bound,sizeof(bound));
+ if(le32(d+8)!=2||size!=REFRESH_PENDING_SIZE||d[29]>1||le32(d+60))return 0;
+ if(!memcmp(d+32,bound,sizeof(bound)))return le32(d+56)==record_crc_value&&d[29];   /* (a) the record was never replaced */
+ if(le32(d+24)!=record_crc_value||!self)return 0;
+ int64_t t=identity_ns(id)-identity_ns(self);   /* (b) published right after this file */
+ return t>=-1000000000&&t<=(int64_t)REFRESH_PENDING_S*1000000000;
+}
+/* The game's current Wyłączone beside the record file `name` (data, size: its bytes): 1 yes, 0 no */
+static int refresh_current(PrivateStore *s,const char *name,const char *hz,const unsigned char *data,size_t size,uint32_t appid){
+ unsigned char y[REFRESH_FILE_MAX];size_t ys=0;PrivateStoreIdentity id,self;GameProfile q;
+ if(size<24||game_profile_decode(data,size,&q)||q.appid!=appid||private_store_read(s,hz,y,sizeof(y),&ys)||private_store_identity(s,name,&id)||private_store_identity(s,hz,&self))return 0;
+ return refresh_off(y,ys,&self,appid,le32(data+20),&id,q.refresh);
 }
 int game_profile_store_open(PrivateStore *s,const char *dir){
  if(!s||!dir||dir[0]!='/'){errno=EINVAL;return -1;}
@@ -656,7 +684,7 @@ int game_profile_load(PrivateStore *s,uint32_t appid,GameProfile *p){
  if(!sidecar_name(appid,extra)&&!private_store_read(s,extra,side,sizeof(side),&side_size)&&!private_store_identity(s,name,&id))
   (void)sidecar_apply(side,side_size,le32(data+20),&id,&q);
  if(!refresh_name(appid,extra)&&!private_store_read(s,extra,side,sizeof(side),&side_size)&&!private_store_identity(s,name,&id))
-  (void)refresh_apply(side,side_size,le32(data+20),&id,&q);   /* 1.4.4: "Wyjście 120 Hz: Wyłączone" */
+  {PrivateStoreIdentity self;if(!private_store_identity(s,extra,&self)&&refresh_off(side,side_size,&self,appid,le32(data+20),&id,q.refresh))q.refresh=GAME_REFRESH_OFF;}   /* 1.4.4: "Wyjście 120 Hz: Wyłączone" */
  *p=q;diag_emit(DIAG_PROFILE_STAGE,STAGE_LOADED,0);return 0;
 }
 int game_profile_save(PrivateStore *s,const GameProfile *p){
@@ -668,13 +696,17 @@ int game_profile_save(PrivateStore *s,const GameProfile *p){
  if(!rc&&old_size>=12&&!memcmp(old,MAGIC,8)&&le32(old+8)>GAME_PROFILE_VERSION){diag_emit(DIAG_PROFILE_STAGE,STAGE_NEWER,ENOTSUP);errno=ENOTSUP;return -1;}
  /* An oversized record is not ours to replace (newer format or foreign); removal is explicit. */
  if(rc<0){int error=errno==EINVAL?EFBIG:errno;diag_emit(DIAG_PROFILE_STAGE,error==EFBIG?STAGE_NEWER:STAGE_SAVE_FAILED,error);errno=error;return -1;}
- if(private_store_write(s,name,data,size)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
- /* 1.4.4: the game's "Wyjście 120 Hz: Wyłączone" right after the record (before the sidecar: the shortest window), bound to the record file just written */
- char hz[32];unsigned char yfile[REFRESH_FILE_SIZE];int hz_error=0;   /* a failed write of it: the sidecar still follows, then the error */
+ char hz[32];unsigned char yfile[REFRESH_FILE_MAX];
  if(refresh_name(p->appid,hz)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
- if(p->refresh==GAME_REFRESH_OFF){PrivateStoreIdentity id;
-  if(private_store_identity(s,name,&id))hz_error=errno?errno:EIO;
-  else{refresh_encode(p->appid,le32(data+20),&id,yfile);if(private_store_write(s,hz,yfile,REFRESH_FILE_SIZE))hz_error=errno?errno:EIO;}}
+ /* 1.4.5: Wyłączone goes first as a pending "<stem>.y.bin" naming the record being replaced and the one about to be written: no
+  * crash or failure from here on leaves anything but the old or the new state (its failed write: nothing changed) */
+ if(p->refresh==GAME_REFRESH_OFF){PrivateStoreIdentity old_id;int have=!rc&&!private_store_identity(s,name,&old_id);
+  refresh_encode_pending(p->appid,le32(data+20),have?&old_id:NULL,have&&old_size>=24?le32(old+20):0,have&&refresh_current(s,name,hz,old,old_size,p->appid),yfile);
+  if(private_store_write(s,hz,yfile,REFRESH_PENDING_SIZE)){int error=errno?errno:EIO;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}}
+ if(private_store_write(s,name,data,size)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
+ if(p->refresh==GAME_REFRESH_OFF){PrivateStoreIdentity id;   /* final: bound to the record file just written (a failure: the pending file still holds Wyłączone) */
+  if(private_store_identity(s,name,&id))diag_emit(DIAG_PROFILE_STAGE,STAGE_REFRESH_PENDING,errno?errno:EIO);
+  else{refresh_encode(p->appid,le32(data+20),&id,yfile);if(private_store_write(s,hz,yfile,REFRESH_FILE_SIZE))diag_emit(DIAG_PROFILE_STAGE,STAGE_REFRESH_PENDING,errno?errno:EIO);}}
  else if(private_store_remove(s,hz))diag_emit(DIAG_PROFILE_STAGE,STAGE_REFRESH_KEPT,errno);   /* bound to the replaced record file: unused; the save stands */
  /* the sidecar after the record it names (a failure between: the record alone, its sidecar unused - the defaults) */
  char extra[32];unsigned char side[SIDECAR_MAX];
@@ -685,11 +717,12 @@ int game_profile_save(PrivateStore *s,const GameProfile *p){
   size_t side_size=sidecar_encode(p,le32(data+20),&id,side);
   if(private_store_write(s,extra,side,side_size)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}}
  else if(private_store_remove(s,extra)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
- if(hz_error){diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,hz_error);errno=hz_error;return -1;}
  diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVED,0);return 0;
 }
 int game_profile_remove(PrivateStore *s,uint32_t appid){
  char name[32],extra[32],hz[32];if(!s||record_name(appid,name)||sidecar_name(appid,extra)||refresh_name(appid,hz))return -1;
- if(private_store_remove(s,name)||private_store_remove(s,extra)||private_store_remove(s,hz))return -1;
+ if(private_store_remove(s,name)||private_store_remove(s,extra))return -1;
+ /* 1.4.5: the record is gone, so a "<stem>.y.bin" left behind is bound to a file that no longer exists (unused): the reset stands */
+ if(private_store_remove(s,hz))diag_emit(DIAG_PROFILE_STAGE,STAGE_REFRESH_KEPT,errno);
  diag_emit(DIAG_PROFILE_STAGE,STAGE_REMOVED,0);return 0;
 }

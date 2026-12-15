@@ -326,7 +326,10 @@ typedef struct {
                               * (automatic sync paused for games on Domyślnie, "Wstrzymane"), re-read in the background, a choice resolves it */
     uint8_t refresh_120;     /* ui-hz.bin (1.4.4): 1 = "Wyjście 120 Hz" on for every game on its default (default 0 = 60 Hz;
                               * game_profile refresh 120 / OFF wins, game_refresh_effective_120) */
+    uint32_t ext_flags;      /* ui-ext.bin (1.4.5): UI_EXT_* bits (default 0); bits this app does not know are kept as read */
 } UiPrefs;
+#define UI_EXT_LIGHTBAR_OFF 1u   /* "Podświetlenie pada" off (docs/LIGHT_BAR.md; default on) */
+#define UI_EXT_KNOWN UI_EXT_LIGHTBAR_OFF
 #define UI_SWITCH_KEYS_COUNT 3u   /* GAME_SWITCH_PRESET_PROFILE, ARROWS, WASD */
 /* Cloud saves of a game: its mode (GAME_CLOUD_DEFAULT / OFF / ON, game_profile.h) over Ustawienia's default; 1 = no download before
  * the launch and no upload after the session (Steam Cloud, Epic, GOG alike; the manual sync of the details stays). */
@@ -881,6 +884,7 @@ enum { UI_INTENT_NONE, UI_INTENT_TAB, UI_INTENT_FAVORITE, UI_INTENT_DETAIL, UI_I
        UI_INTENT_PREF_SWITCH_KEYS, /* value = GAME_SWITCH_PRESET_*: "Klawisze po Create + trójkąt" */
        UI_INTENT_PREF_HZ,          /* 1.4.4 (ui-hz.bin): value = 1 on / 0 off: "Wyjście 120 Hz" (the default of every game) */
        UI_INTENT_MEMORY_FIX,       /* 1.4.5: the result screen's memory fix answer for appid, value = 1 Yes / 0 No */
+       UI_INTENT_PREF_LIGHTBAR,    /* 1.4.5 (ui-ext.bin): value = 1 on / 0 off: "Podświetlenie pada" (docs/LIGHT_BAR.md) */
        UI_INTENT_COUNT };
 #define UI_COVER_RESTORE 0xffffffffu
 typedef struct { int kind; uint32_t appid, value; } UiIntent;

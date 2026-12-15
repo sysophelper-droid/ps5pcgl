@@ -176,6 +176,7 @@ static const struct {
     {"game.data", "INFO", 0},
     {"catalog.breakdown", "INFO", 0},
     {"ui.sound", "INFO", 0},
+    {"ui.lightbar", "INFO", 0},
 };
 
 static int64_t monotonic_ms(void)

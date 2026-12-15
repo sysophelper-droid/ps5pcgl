@@ -359,6 +359,19 @@ unsigned ui_view_covers(const UiViewState *v, const Navigation *n, const AppShel
     return count;
 }
 
+/* docs/LIGHT_BAR.md: the one game in focus - its screen (details, profile, a dialog over it), the focused grid tile or the focused
+ * card of the start carousel; 0 when no game is in focus (Ustawienia, Konta, an empty grid). */
+uint32_t ui_view_focus_game(const Navigation *n, const AppShell *shell, const UiModel *m)
+{
+    if (!n || !m || !n->ui2) return 0;
+    uint32_t game = app_shell_game(shell, n);
+    unsigned focus = 0;
+    if (game) return game;
+    if (grid_shown(n, &focus)) { const UiGame *g = window_game(m, focus); return g ? g->appid : 0; }
+    if (start_shown(n)) { unsigned card = n->carousel_focus; return card < m->carousel_count && card < UI_CAROUSEL_MAX ? m->carousel[card].appid : 0; }
+    return 0;
+}
+
 static unsigned add_large(UiLargeWant *list, unsigned count, unsigned capacity, uint32_t appid, int kind)
 {
     if (!appid || count >= capacity) return count;

@@ -10,6 +10,7 @@
 #include "net_platform.h"
 #include "runtime_prospero.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -186,7 +187,8 @@ static int native_visible(void *c){(void)c;struct stat st;return !stat("/data",&
 static int native_elevated(void *c){(void)c;struct stat st;return !lstat("/data",&st)||errno!=EPERM;}
 static int native_prepare(void *c){(void)c;return seteuid(geteuid());}
 static int32_t native_pid(void *c){(void)c;return (int32_t)getpid();}
-static const LapyHostOps native_host={NULL,native_visible,native_elevated,native_prepare,native_pid};
+static int native_usable(void *c){(void)c;int fd=open("/data",O_RDONLY|O_DIRECTORY);if(fd<0)return 0;close(fd);return 1;}
+static const LapyHostOps native_host={NULL,native_visible,native_elevated,native_prepare,native_pid,native_usable};
 const LapyHostOps *lapy_native_host(void){return &native_host;}
 #else
 const LapyHostOps *lapy_native_host(void){return NULL;}
@@ -218,9 +220,15 @@ int lapy_grant_data(const LocalNetOps *net,const LapyHostOps *host,const char *h
         int visible=host->data_visible(host->context),elevated=!host->elevated||host->elevated(host->context);
         if(visible&&elevated) {
             r->data_after=r->elevated_after=1;
-            /* The helper may still be changing the process: let it settle. */
-            net->sleep_ms(net->context,LAPY_DATA_SETTLE_MS);r->settled_ms=LAPY_DATA_SETTLE_MS;
-            diag_emit(DIAG_RUNTIME_STAGE,201,(int)r->waited_ms);return 0;
+            /* The helper may still be changing the process: let it settle. 1.4.5 (O5, docs/research/PEERS_2026-12-12.md): until the
+             * grant was usable LAPY_DATA_STABLE_POLLS polls in a row, at most LAPY_DATA_SETTLE_MS (the fixed wait of 1.4.4 and older;
+             * reaching it without a stable run still goes on, as that version did). */
+            for(unsigned stable=0;r->settled_ms<LAPY_DATA_SETTLE_MS;) {
+                net->sleep_ms(net->context,LAPY_DATA_STABLE_MS);r->settled_ms+=LAPY_DATA_STABLE_MS;
+                int ok=host->data_visible(host->context)&&(!host->elevated||host->elevated(host->context))&&(!host->usable||host->usable(host->context));
+                if(!ok)stable=0;else if(++stable>=LAPY_DATA_STABLE_POLLS)break;
+            }
+            diag_emit(DIAG_RUNTIME_STAGE,201,(int)r->waited_ms);diag_emit(DIAG_RUNTIME_STAGE,203,(int)r->settled_ms);return 0;
         }
         if(r->waited_ms>=max_wait_ms) break;
         net->sleep_ms(net->context,LAPY_DATA_POLL_MS);r->waited_ms+=LAPY_DATA_POLL_MS;

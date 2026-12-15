@@ -119,6 +119,9 @@ typedef enum {
     DIAG_CATALOG_BREAKDOWN,
     /* Interface sounds (docs/UI_SOUNDS.md): UI_SOUND_D_* code with 0 or the negative SCE result, never data. */
     DIAG_UI_SOUND,
+    /* DualSense light bar (docs/LIGHT_BAR.md): LIGHTBAR_D_* code with a reason, a count or the negative SCE result, never colours
+     * or AppIDs. */
+    DIAG_UI_LIGHTBAR,
 } diag_event;
 
 void diag_init(const char *build, const char *sdk, const char *host, int port);

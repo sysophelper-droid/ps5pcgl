@@ -83,6 +83,9 @@
 /* 1.4.4 (docs/GAME_PROFILES.md "Wyjście 120 Hz"): Ustawienia's "Wyjście 120 Hz", a third file of that size (1.4.3 never opens it) */
 #define UI_PREFS_HZ_FILE "ui-hz.bin"
 #define UI_PREFS_HZ_MAGIC "PS5UIHZ1"
+/* 1.4.5 (docs/LIGHT_BAR.md): app settings newer than 1.4.4 (UiPrefs.ext_flags), a fourth file of that size (1.4.4 never opens it) */
+#define UI_PREFS_EXT_FILE "ui-ext.bin"
+#define UI_PREFS_EXT_MAGIC "PS5UIEX1"
 /* ops.perf's value: UI_FPS_LIMIT_* | UI_HUD_* << 4 | hud_small << 8 | switch_keys (GAME_SWITCH_PRESET_*) << 9 | refresh_120 << 11 (1.4.4) */
 #define UI_PERF_PACK(fps_limit, corner, small) ((unsigned)(fps_limit) | (unsigned)(corner) << 4 | (unsigned)(small) << 8)
 #define UI_PERF_PACK_KEYS(fps_limit, corner, small, keys) (UI_PERF_PACK(fps_limit, corner, small) | (unsigned)(keys) << 9)
@@ -478,6 +481,9 @@ int ui_prefs_perf_decode(const unsigned char *data, size_t size, UiPrefs *prefs)
 /* ui-hz.bin: sets only refresh_120; -1 EINVAL corrupt / ENOTSUP newer (the caller keeps off). */
 int ui_prefs_hz_encode(const UiPrefs *prefs, unsigned char out[UI_PREFS_FILE_SIZE]);
 int ui_prefs_hz_decode(const unsigned char *data, size_t size, UiPrefs *prefs);
+/* ui-ext.bin: sets only ext_flags (every bit as read); -1 EINVAL corrupt / ENOTSUP newer (the caller keeps the defaults). */
+int ui_prefs_ext_encode(const UiPrefs *prefs, unsigned char out[UI_PREFS_FILE_SIZE]);
+int ui_prefs_ext_decode(const unsigned char *data, size_t size, UiPrefs *prefs);
 
 /* Console operations (ui_bridge_net.c, interactive builds). images and
  * downloads may be NULL (covers unavailable / install actions disabled).

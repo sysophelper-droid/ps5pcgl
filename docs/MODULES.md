@@ -8,7 +8,7 @@
 
 Kolumna „Testy” to pliki `tests/test_*.py`, które wymieniają nazwę pliku `.c` (najpierw własne `test_<moduł>*`, najwyżej 4, reszta jako „+N innych”); „Zależności” to nagłówki projektu (bez `.h`) dołączane przez `#include "…"` (bez własnego nagłówka i bez `third_party/`).
 
-Moduły: 165.
+Moduły: 166.
 
 ## Platforma i rdzeń
 
@@ -26,13 +26,14 @@ Moduły: 165.
 | [`src/native_lifecycle.c`](../src/native_lifecycle.c) | Natywne zamknięcie aplikacji przez powłokę systemu (sceSystemServiceLoadExec) | — | app_paths, build_info, diagnostics, memory_budget | `test_draw_vk` |
 | [`src/net_platform.c`](../src/net_platform.c) | Natywne gniazda libSceNet, nieblokujące IO i DNS | `net_platform.h` | — | `test_contract`, `test_cover_choice`, `test_download_manager`, `test_entropy` (+29 innych) |
 | [`src/network_client.c`](../src/network_client.c) | Adapter UI do backendu i wątki robocze (katalog, okładki, konta) | `network_client.h` | app_paths, contract, cover_cache, cover_choice, diagnostics, library_index, library_merge, memory_budget, net_platform, network_config, pairing_store, provider, settings_store, sgdb_match, steam_artwork, steam_backend, steam_native, steamgriddb | `test_contract`, `test_download_manager`, `test_epic_account`, `test_gog_account` (+6 innych) |
+| [`src/pad_lightbar.c`](../src/pad_lightbar.c) | Pasek świetlny DualSense w kolorze okładki wybranej gry (kolor, pamięć, limit zapisów) | `pad_lightbar.h` | — | `test_pad_lightbar` |
 | [`src/performance.c`](../src/performance.c) | Histogramy wydajności i pomocnicze zegary (p95, max) | `performance.h` | — | `test_performance`, `test_contract`, `test_cover_image`, `test_download_manager` (+9 innych) |
 | [`src/performance_probe.c`](../src/performance_probe.c) | Syntetyczny wątek wydajności indeksu biblioteki (tylko diagnostyka) | — | diagnostics, library_index, memory_budget, performance | — |
 | [`src/qr_code.c`](../src/qr_code.c) | Lokalne generowanie kodów QR do logowania i zgłoszeń | `qr_code.h` | — | `test_contract`, `test_download_manager`, `test_epic_account`, `test_gog_account` (+9 innych) |
 | [`src/steam_transport.c`](../src/steam_transport.c) | Transport TLS i WebSocket z przypiętymi publicznymi CA | `steam_transport.h` | memory_budget, net_platform, steam_roots | `test_steam_transport`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+15 innych) |
 | [`src/tls_platform.c`](../src/tls_platform.c) | Haki platformy Mbed TLS: czas UTC i entropia | — | net_platform | `test_contract`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+22 innych) |
 | [`src/video_layout.c`](../src/video_layout.c) | Układ kafelkowy powierzchni VideoOut (z SDL_ps5tilemap) | `video_layout.h` | — | `test_renderer` |
-| [`src/video_ps5.c`](../src/video_ps5.c) | Konfiguracja VideoOut i pętla klatek: wejście, nawigacja, powłoka, rysowanie | `video_ps5.h` | app_paths, app_shell, build_info, diagnostics, download_manager, epic_account, game_launch, game_meta, gog_account, i18n_store, input_keyboard, input_ps5, local_library, memory_budget, network_client, performance, renderer, settings_store, system_update, ui_bridge, ui_render, ui_screens, ui_sound, video_layout | `test_epic_only_stack`, `test_gog_only_stack`, `test_ps5_build`, `test_runtime_progress` (+1 innych) |
+| [`src/video_ps5.c`](../src/video_ps5.c) | Konfiguracja VideoOut i pętla klatek: wejście, nawigacja, powłoka, rysowanie | `video_ps5.h` | app_paths, app_shell, build_info, diagnostics, download_manager, epic_account, game_launch, game_meta, gog_account, i18n_store, input_keyboard, input_ps5, local_library, memory_budget, network_client, pad_lightbar, performance, renderer, settings_store, system_update, ui_bridge, ui_render, ui_screens, ui_sound, video_layout | `test_epic_only_stack`, `test_gog_only_stack`, `test_pad_lightbar`, `test_ps5_build` (+2 innych) |
 
 ## Katalog prywatny, sesje i ustawienia
 

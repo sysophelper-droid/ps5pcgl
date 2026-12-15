@@ -31,7 +31,7 @@ settings.group.library = Library and downloads
 settings.group.games = Game defaults
 settings.group.runtime = Runtime
 settings.group.app = Application
-settings.group.general_help = App language, interface sounds and look: start screen, renderer, DLC tab.
+settings.group.general_help = App language, interface sounds and look: start screen, renderer, DLC tab, controller light bar.
 settings.group.library_help = Default install drive, offline installers, game updates, tiles, library sync, covers and data cleanup.
 settings.group.games_help = Settings of every game whose profile leaves them at the default: game language, 120 Hz output, frame limit, performance overlay, keys after Create + Triangle, cloud saves.
 settings.group.games_extra = A choice in the game profile ("Game profile") wins over these settings.
@@ -50,6 +50,10 @@ settings.cloud_help_off = Off: saves are neither downloaded before a game nor up
 settings.cloud_extra = Games with "Default" in their profile use this; On or Off in the game profile wins. Manual sync still works.
 settings.cloud_paused = Paused (read error)
 settings.cloud_help_unknown = This setting could not be read. Automatic sync of games with "Default" in their profile is paused, and the app keeps trying to read it. Choose a value to save it anew.
+settings.lightbar = Controller light bar
+settings.lightbar_help_on = On: the DualSense light bar takes the colour of the cover of the game selected in the app menu. A game without a cover or with a grey cover: the system colour.
+settings.lightbar_help_off = Off: the DualSense light bar keeps the system colour.
+settings.lightbar_extra = The system colour comes back before a game starts, when you leave the app and when the app goes to the background.
 
 # === renderer + lan + console ===
 fallback.common.controller_off = Controller disconnected.

@@ -1393,6 +1393,10 @@ enum {
     I18N_SETTINGS_GROUP_RUNTIME,   /* settings.group.runtime */
     I18N_SETTINGS_GROUP_RUNTIME_HELP,   /* settings.group.runtime_help */
     I18N_SETTINGS_GROUPS_SUBTITLE,   /* settings.groups_subtitle */
+    I18N_SETTINGS_LIGHTBAR,   /* settings.lightbar */
+    I18N_SETTINGS_LIGHTBAR_EXTRA,   /* settings.lightbar_extra */
+    I18N_SETTINGS_LIGHTBAR_HELP_OFF,   /* settings.lightbar_help_off */
+    I18N_SETTINGS_LIGHTBAR_HELP_ON,   /* settings.lightbar_help_on */
     I18N_SETTINGS_OFFLINE_HELP,   /* settings.offline_help */
     I18N_SETTINGS_ROW_APP_LANGUAGE,   /* settings.row.app_language */
     I18N_SETTINGS_ROW_CLOUD,   /* settings.row.cloud */

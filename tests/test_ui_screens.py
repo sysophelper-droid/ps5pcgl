@@ -132,7 +132,9 @@ VIEWS = ["start", "start-carousel", "library", "library-scrolled", "library-lett
          # header's width budget (three accounts, a game download, the runtime, a long search, no controller)
          "topbar-runtime-recover", "launch-runtime-recover", "exit-runtime-alone", "library-runtime-search",
          # 1.4.4: "Wyjście 120 Hz" in Domyślne ustawienia gier (on, help) and a game's runtime options on Domyślne (value, note)
-         "settings-games-hz", "runtime-hz-default"]
+         "settings-games-hz", "runtime-hz-default",
+         # 1.4.5: Ogólne > "Podświetlenie pada" (docs/LIGHT_BAR.md)
+         "settings-lightbar"]
 # docs/I18N.md: the same views with the app language English (ui_screens_harness.c en_steps, named "<view>-en")
 EN_VIEWS = ["start", "start-carousel", "library", "library-query", "details", "details-installed", "details-description-open", "install",
             "context", "main-menu", "confirm", "downloads", "downloads-verify", "start-signed-out", "help", "exit", "login-qr",
@@ -140,7 +142,7 @@ EN_VIEWS = ["start", "start-carousel", "library", "library-query", "details", "d
             "launch-result-pending", "game-profile", "game-profile-language", "pick-language", "accounts", "epic-qr", "epic-code", "gog-lan",
             "gog-code", "settings-data", "confirm-data-clean", "local-manage", "cover-pick", "accounts-full", "settings-general",
             "settings-games", "help-cloud", "topbar-runtime-library", "topbar-runtime-start", "launch-runtime-running", "exit-runtime",
-            "launch-runtime-recover", "library-runtime-search", "runtime-hz-default"]
+            "launch-runtime-recover", "library-runtime-search", "runtime-hz-default", "settings-lightbar"]
 VIEWS = VIEWS + [f"{name}-en" for name in EN_VIEWS]
 # Golden pixels: SHA-256 of every view rendered by the CPU backend (Apple clang
 # build of this test). Regenerate deliberately with UPDATE_UI_GOLDENS=1 after a
@@ -303,9 +305,9 @@ class UiScreensTests(unittest.TestCase):
         over a group hides the group's rows."""
         result = self.run_harness("settings-labels")
         self.assertEqual(result["groups"], 5, result)
-        # Ogólne 5, Biblioteka i pobieranie 10 (offline installers, game updates, data cleanup), Domyślne ustawienia gier 7 (1.4.4:
-        # + Wyjście 120 Hz), Runtime: state + repair, Aplikacja: version, state, check, rollback, test channel
-        self.assertEqual((result["general"], result["library"], result["games"], result["runtime"], result["app"]), (5, 10, 7, 2, 5), result)
+        # Ogólne 6 (1.4.5: + Podświetlenie pada), Biblioteka i pobieranie 10 (offline installers, game updates, data cleanup), Domyślne
+        # ustawienia gier 7 (1.4.4: + Wyjście 120 Hz), Runtime: state + repair, Aplikacja: version, state, check, rollback, test channel
+        self.assertEqual((result["general"], result["library"], result["games"], result["runtime"], result["app"]), (6, 10, 7, 2, 5), result)
         self.assertEqual(result["accounts"], 6, result)
         self.assertGreaterEqual(result["account_values"], 3, result)
         self.assertEqual((result["missing"], result["help_missing"]), (0, 0), result)

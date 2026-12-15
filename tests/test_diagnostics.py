@@ -121,6 +121,15 @@ class DiagnosticsTests(unittest.TestCase):
             value.update(event='ui.sound',level='INFO',result=result,error=error)
             with self.assertRaises(ValueError):decode_packet(json.dumps(value).encode())
 
+    def test_ui_lightbar_accepts_only_codes_with_reasons_counts_or_sce_results(self):
+        value=self.invoke()[0]
+        for result,error in [(1,-2145255422),(2,1),(2,3),(3,0),(3,1),(4,-1),(5,0),(5,1000000)]:
+            value.update(event='ui.lightbar',level='INFO',result=result,error=error)
+            self.assertEqual(decode_packet(json.dumps(value).encode())['result'],result)
+        for result,error in [(0,0),(6,0),(1,0),(1,5),(2,0),(2,4),(3,2),(4,1),(5,-1),(5,1000001),(5,0xFF8800)]:   # unknown codes, a colour-sized value
+            value.update(event='ui.lightbar',level='INFO',result=result,error=error)
+            with self.assertRaises(ValueError):decode_packet(json.dumps(value).encode())
+
     def test_performance_aggregates_are_bounded_and_C_events_match_receiver(self):
         value=self.invoke()[0]
         valid=[('memory',67108864,67108864),('memory',300000000,536870912),('released',0,536870912),('covers',2332800,12),('covers',64*180*270*4,64),('decoder',25165824,250000),('probe_size',20000,6980224),('probe_done',1000,0)]

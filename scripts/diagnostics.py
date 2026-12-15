@@ -65,6 +65,7 @@ EVENTS = {
     "local.scan": ("INFO", False),   # local games (docs/LOCAL_GAMES.md section 6): codes 1-13, counts or errno
     "gog.state": ("INFO", False), "gog.auth": ("INFO", False), "gog.library": ("INFO", False), "gog.lan": ("INFO", False),
     "catalog.breakdown": ("INFO", False),
+    "ui.lightbar": ("INFO", False),   # DualSense light bar (docs/LIGHT_BAR.md): codes 1-5, a reason 0-3, a count or a negative SCE result
     "ui.sound": ("INFO", False),   # interface sounds (docs/UI_SOUNDS.md): codes 1-5, 0 or a negative SCE result   # Steam game count (docs/research/STEAM_GAME_COUNT.md sections 6-7): field code + count
     "input.init_failed": ("ERROR", False), "input.read_failed": ("WARN", False),
     **{f"input.{name}": ("INFO", False) for name in
@@ -146,6 +147,11 @@ def decode_packet(data):
     if event=="gog.library" and not (1<=value["result"]<=53 and -100<=value["error"]<=20000):raise ValueError("invalid GOG library stage")
     if event=="gog.lan" and not (1<=value["result"]<=10 and -100<=value["error"]<=1000):raise ValueError("invalid GOG LAN event")
     if event=="ui.sound" and not (1<=value["result"]<=5 and -2147483648<=value["error"]<=0):raise ValueError("invalid UI sound event")
+    # light bar: 1 write failed / 4 system status failed (negative SCE result), 2 system colour back (reason 1 game, 2 background,
+    # 3 exit), 3 background (0/1), 5 colour writes of the run (count)
+    if event=="ui.lightbar" and not ((value["result"] in (1,4) and -2147483648<=value["error"]<0) or (value["result"]==2 and 1<=value["error"]<=3) or
+                                     (value["result"]==3 and value["error"] in (0,1)) or (value["result"]==5 and 0<=value["error"]<=1000000)):
+        raise ValueError("invalid light bar event")
     if event=="catalog.breakdown" and not (value["result"] in CATALOG_BREAKDOWN_CODES and 0<=value["error"]<=20000):raise ValueError("invalid catalog breakdown")
     if event in E_G_EVENTS and not (0<=value["result"]<=1000000 and -2147483648<=value["error"]<=2147483647):
         raise ValueError("invalid section E-G stage")

@@ -30,8 +30,8 @@ class LapyClientTests(unittest.TestCase):
         self.work=Path(tempfile.mkdtemp(dir=self.tmp.name))
         self.helper=self.work/'lapy.elf';self.elf=b'\x7fELF'+os.urandom(150_000);self.helper.write_bytes(self.elf)
     def tearDown(self):shutil.rmtree(self.work,ignore_errors=True)
-    def run_bin(self,*args,port=None):
-        env=dict(ENV)
+    def run_bin(self,*args,port=None,extra=None):
+        env={**ENV,**(extra or {})}
         if port:env['WPF_PORT_9021']=str(port)
         out=subprocess.run([str(self.bin),*map(str,args)],capture_output=True,env=env,timeout=60)
         self.assertEqual(out.returncode,0,out.stderr.decode(errors='replace'))
@@ -42,9 +42,9 @@ class LapyClientTests(unittest.TestCase):
             seen.append(recv_exact(conn,len(self.elf)))
             script(conn,seen)
         return Server(handler),seen
-    def grant(self,script,host=('0','0','300','0','2000')):
+    def grant(self,script,host=('0','0','300','0','2000'),extra=None):
         srv,seen=self.elfldr(script)
-        r=self.run_bin('grant',self.helper,*host,port=srv.port);srv.close()
+        r=self.run_bin('grant',self.helper,*host,port=srv.port,extra=extra);srv.close()
         self.assertEqual(srv.errors,[])
         return r,seen
 
@@ -59,7 +59,8 @@ class LapyClientTests(unittest.TestCase):
         self.assertEqual(seen[1],(MAGIC,1,24,REQUEST,1,PID,0))
         self.assertEqual(seen[2],(MAGIC,1,24,PREPARED,1,PID,0))
         self.assertEqual((r['rc'],r['helper_completed'],r['prepared'],r['data_after'],r['elevated_after'],r['status']),(0,1,1,1,1,OK))
-        self.assertEqual((r['waited'],r['settled']),(300,1000))
+        self.assertEqual((r['waited'],r['settled']),(300,150))   # 1.4.5 (O5): 3 usable polls 50 ms apart, not a fixed second
+        self.assertEqual(r['slept'],450)
 
     def test_protocol_failures_map_to_errno(self):
         def respond(reply,after_prepare=None):
@@ -84,6 +85,23 @@ class LapyClientTests(unittest.TestCase):
                 self.assertEqual((r['rc'],r['helper_errno'],r['errno'],r['status'],r['prepared'],r['data_after']),(-1,error,error,status,prepared,0))
         def short(conn,seen):recv_exact(conn,24);conn.sendall(msg(PREPARE)[:10])
         r,_=self.grant(short);self.assertEqual(r['errno'],errno.ECONNRESET)
+
+    def test_settle_is_a_bounded_poll_ready_early_late_unstable_or_failing(self):
+        """1.4.5 (O5, docs/research/PEERS_2026-12-12.md): after the helper the grant settles when /data was usable 3 polls in a row
+        (50 ms apart) instead of a fixed 1 s; a grant that flaps restarts the run; the settle never takes longer than the old
+        second (and still goes on then, as 1.4.4 did); /data that never appears keeps today's failure."""
+        def ok(conn,seen):
+            recv_exact(conn,24);conn.sendall(msg(PREPARE));recv_exact(conn,24);conn.sendall(msg(RESPONSE))
+        r,_=self.grant(ok,('0','0','0','0','2000'))            # ready at once after the helper
+        self.assertEqual((r['rc'],r['waited'],r['settled'],r['slept']),(0,0,150,150))
+        r,_=self.grant(ok,('0','0','1200','0','2000'))         # ready late (1.2 s after the helper)
+        self.assertEqual((r['rc'],r['waited'],r['settled'],r['slept']),(0,1200,150,1350))
+        r,_=self.grant(ok,('0','0','0','0','2000'),{'LAPY_FLAP':'2'})   # not usable twice: the run starts again
+        self.assertEqual((r['rc'],r['settled']),(0,250))
+        r,_=self.grant(ok,('0','0','0','0','2000'),{'LAPY_FLAP':'1000'})   # never stable: bounded by the old fixed second
+        self.assertEqual((r['rc'],r['data_after'],r['settled']),(0,1,1000))
+        r,_=self.grant(ok,('0','0','-1','0','500'))            # fails: /data never appears (today's error path)
+        self.assertEqual((r['rc'],r['errno'],r['data_after'],r['settled']),(-1,errno.ETIMEDOUT,0,0))
 
     def test_prepare_failure_is_reported_to_the_helper(self):
         def script(conn,seen):

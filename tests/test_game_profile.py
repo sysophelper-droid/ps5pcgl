@@ -835,38 +835,83 @@ class GameProfileTests(unittest.TestCase):
             self.assertEqual(self.decode(self.reseal(full[:-6] + bytes([3, 2, v, 2, 1, 2]))), {"rc": -1, "errno": errno.EINVAL})
 
     def test_refresh_off_save_order_failures_and_a_removal_that_fails(self):
-        """Review N5 (final): a save publishes the record, then "<stem>.y.bin" bound to that record file (Wyłączone) or its removal,
-        then the sidecar. A crash or failure at the record keeps the old state (Wyłączone); in the one window between the record and
-        "<stem>.y.bin" (crash, or that write failing) the game falls back to Domyślne - documented, the next save writes it again - and
-        a failed "<stem>.y.bin" write still publishes the sidecar (limit, cloud) before reporting the error. A failed removal of
-        "<stem>.y.bin" (choice other than Wyłączone) does not fail the save: profile.stage 9, the leftover is bound to the replaced
-        record file (also when the new record has the same bytes) and stays unused."""
+        """Review N5 + 1.4.5 (the crash window closed): a save of Wyłączone publishes a pending "<stem>.y.bin" (version 2, 64 B: the
+        CRC of the record about to be written, the identity and CRC of the record file being replaced and whether it was Wyłączone),
+        then the record, then the final "<stem>.y.bin" (version 1, bound to the new record file), then the sidecar. A crash or a
+        failure at ANY step leaves the old or the new state - never Domyślne in between: a failed pending write fails the save before
+        the record (nothing changed), a failed final write keeps the pending file (Wyłączone, profile.stage 10, the save stands). A
+        failed removal of "<stem>.y.bin" (choice other than Wyłączone) does not fail the save: profile.stage 9, the leftover stays
+        unused (also when the new record has the same bytes)."""
         def save_with(env, variant):
             return subprocess.run([str(self.harness), "save", str(self.store), "36", str(variant)], capture_output=True, text=True, timeout=60,
                                   env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", **env})
         hz, side = self.store / "steam-36.y.bin", self.store / "steam-36.x.bin"
-        # Wyłączone -> Wyłączone with another record (variant 36: players 2, frame limit 30): renames 1 record, 2 .y.bin, 3 sidecar
+        # Wyłączone -> Wyłączone with another record (variant 36: players 2, frame limit 30):
+        # renames 1 pending .y.bin, 2 record, 3 final .y.bin, 4 sidecar; (refresh, players, fps_limit, rc of a failure)
+        want = {1: (2, 0, 0, -1), 2: (2, 0, 0, -1), 3: (2, 2, 2, 0), 4: (2, 2, 0, -1)}   # fps_limit 2 = the sidecar written
         for kind in ("GP_RENAME_CRASH_AT", "GP_RENAME_FAIL_AT"):
-            for step, want in ((1, 2), (2, 0), (3, 2)):
+            for step, (refresh, players, fps, rc) in want.items():
                 with self.subTest(kind=kind, step=step):
                     self.assertEqual(self.run_harness("save", self.store, 36, 33)["rc"], 0)     # Wyłączone, players 1, no sidecar
                     r = save_with({kind: str(step)}, 36)
                     if kind == "GP_RENAME_CRASH_AT": self.assertEqual(r.returncode, 3, r.stderr)
-                    else: self.assertEqual((r.returncode, json.loads(r.stdout)["rc"]), (0, -1), r.stderr)
+                    else: self.assertEqual((r.returncode, json.loads(r.stdout)["rc"]), (0, rc), r.stderr)
                     p = self.run_harness("load", self.store, 36)["profile"]
-                    self.assertEqual(p["refresh"], want, (kind, step))
-                    self.assertEqual(p["players"], 0 if step == 1 else 2)
-                    if kind == "GP_RENAME_FAIL_AT" and step == 2: self.assertEqual(p["fps_limit"], 2)   # the sidecar still written
+                    self.assertEqual(p["refresh"], refresh, (kind, step))
+                    self.assertEqual(p["players"], players, (kind, step))
+                    self.assertEqual(p["fps_limit"], fps if kind == "GP_RENAME_FAIL_AT" else 0, (kind, step))
+                    if kind == "GP_RENAME_FAIL_AT" and step == 3: self.assertEqual(len(hz.read_bytes()), 64)   # the pending file stays
+        # Domyślne -> Wyłączone (the same record bytes: variant 1 -> 33): a crash before the record keeps Domyślne, after it Wyłączone
+        for step, refresh in ((1, 0), (2, 0), (3, 2)):
+            with self.subTest(default_to_off=step):
+                self.assertEqual(self.run_harness("save", self.store, 36, 1)["rc"], 0)
+                self.assertEqual(save_with({"GP_RENAME_CRASH_AT": str(step)}, 33).returncode, 3)
+                self.assertEqual(self.run_harness("load", self.store, 36)["profile"]["refresh"], refresh, step)
+        # the pending file left by step 3: an older app saving the record later (byte for byte, a new file) is outside the window
+        self.assertEqual(len(hz.read_bytes()), 64)
+        record = self.store / "steam-36.bin"
+        data = record.read_bytes(); record.unlink(); record.write_bytes(data); os.chmod(record, 0o600)
+        later = hz.stat().st_mtime_ns + 60 * 10**9; os.utime(record, ns=(later, later))
+        self.assertEqual(self.run_harness("load", self.store, 36)["profile"]["refresh"], 0)
+        # a corrupt pending file (bit 0 beyond 1, nonzero tail, other CRC): Domyślne
+        self.assertEqual(self.run_harness("save", self.store, 36, 1)["rc"], 0)
+        self.assertEqual(save_with({"GP_RENAME_CRASH_AT": "3"}, 33).returncode, 3)
+        good = hz.read_bytes()
+        def sealed(b):
+            b = bytearray(b); struct.pack_into("<I", b, 20, zlib.crc32(bytes(b[24:]), zlib.crc32(bytes(b[:20]))) & 0xFFFFFFFF); return bytes(b)
+        for case, bad in {"flag": sealed(good[:29] + bytes([2]) + good[30:]), "tail": sealed(good[:63] + b"\1"),
+                          "new_crc": sealed(good[:24] + bytes([good[24] ^ 1]) + good[25:]), "crc": good[:20] + bytes([good[20] ^ 1]) + good[21:]}.items():
+            with self.subTest(pending=case):
+                hz.write_bytes(bad)
+                self.assertEqual(self.run_harness("load", self.store, 36)["profile"]["refresh"], 0)
+        hz.write_bytes(good)
+        self.assertEqual(self.run_harness("load", self.store, 36)["profile"]["refresh"], 2)
         # a removal that fails: Wyłączone -> Domyślne with the same record bytes (variant 33 -> 1) and -> Włączone (19)
-        for variant, want in ((1, 0), (19, 1)):
+        for variant, want_refresh in ((1, 0), (19, 1)):
             with self.subTest(removal=variant):
                 self.assertEqual(self.run_harness("save", self.store, 36, 33)["rc"], 0)
                 r = self.run_harness("save", self.store, 36, variant, env={"GP_UNLINK_FAIL": ".y.bin"})
                 self.assertEqual(r["rc"], 0, r)
                 self.assertTrue(hz.exists())                                                       # left behind
-                self.assertEqual(self.run_harness("load", self.store, 36)["profile"]["refresh"], want)
+                self.assertEqual(self.run_harness("load", self.store, 36)["profile"]["refresh"], want_refresh)
         self.assertEqual(self.run_harness("save", self.store, 36, 1)["rc"], 0)
         self.assertFalse(hz.exists())
+
+    def test_reset_stands_when_the_refresh_file_cannot_be_removed(self):
+        """Review N5 leftover: "Przywróć domyślne" (game_profile_remove) removes the record and "<stem>.x.bin" and then
+        "<stem>.y.bin"; when only that last removal fails the reset still succeeds (profile.stage 9, not an error): the leftover is
+        bound to a record file that no longer exists, so a new profile of the game reads Domyślne."""
+        self.assertEqual(self.run_harness("save", self.store, 34, 34)["rc"], 0)
+        record, side, hz = self.store / "steam-34.bin", self.store / "steam-34.x.bin", self.store / "steam-34.y.bin"
+        r = self.run_harness("remove", self.store, 34, env={"GP_UNLINK_FAIL": ".y.bin"})
+        self.assertEqual(r["rc"], 0, r)
+        self.assertEqual((record.exists(), side.exists(), hz.exists()), (False, False, True))
+        self.assertEqual(self.run_harness("load", self.store, 34)["profile"]["refresh"], 0)
+        self.assertEqual(self.run_harness("save", self.store, 34, 1)["rc"], 0)                    # a new profile: Domyślne
+        self.assertEqual(self.run_harness("load", self.store, 34)["profile"]["refresh"], 0)
+        # the record's own removal failing is still an error
+        self.assertEqual(self.run_harness("save", self.store, 34, 34)["rc"], 0)
+        self.assertEqual(self.run_harness("remove", self.store, 34, env={"GP_UNLINK_FAIL": "steam-34.bin"})["rc"], -1)
 
     def test_a_1_4_4_profile_loads_fully_in_the_v1_4_3_reader_and_round_trips_back(self):
         """1.4.4 rollback ("Przywróć" to 1.4.3, test-build users do roll back): the tagged v1.4.3 reader loads every profile this branch

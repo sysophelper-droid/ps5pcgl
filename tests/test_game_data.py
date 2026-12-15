@@ -136,6 +136,35 @@ class GameDataTests(unittest.TestCase):
         self.assertEqual((r['rc'], r['errno']), (-1, errno.ENOTDIR)); self.assertTrue((real / 'steam-224' / 'f').exists())
         self.assertGreaterEqual(r['codes'][D_REFUSED], 1)
 
+    def test_purge_never_follows_a_profiles_root_that_is_a_link_and_scan_finds_orphan_beside_files(self):
+        """Review N5 (120 Hz leftovers): the "profiles" roots are directories of files; one that is a link (to another place) is
+        refused - none of the game's record, staging copy or files beside it is removed through it - and the other parts still go.
+        A game with only files beside a record ("<stem>.x.bin"/"<stem>.y.bin" left after a failed removal) is found by the
+        cleanup scan, measured and purged."""
+        elsewhere = self.work / 'elsewhere'
+        victims = [elsewhere / f'steam-220{s}' for s in ('.bin', '.bin.tmp', '.x.bin', '.x.bin.tmp', '.y.bin', '.y.bin.tmp')]
+        for f in victims: self.write(f, 20)
+        shutil.rmtree(self.private / 'profiles'); (self.private / 'profiles').symlink_to(elsewhere)
+        pw_else = self.work / 'pw-elsewhere'; self.write(pw_else / 'steam-220.profile', 20)
+        shutil.rmtree(self.pw / 'profiles'); (self.pw / 'profiles').symlink_to(pw_else)
+        self.prefix('steam-220')
+        r = self.run_cmd('purge', 220)
+        self.assertEqual((r['rc'], r['errno'], r['failed']), (-1, errno.ENOTDIR, 2))
+        self.assertEqual(r['parts'] & PREFIX, PREFIX)                         # the prefix still went
+        for f in victims + [pw_else / 'steam-220.profile']: self.assertTrue(f.exists(), f)
+        self.assertGreaterEqual(r['codes'][D_REFUSED], 2)
+        # a real directory again: a game with only orphan files beside a record
+        (self.private / 'profiles').unlink(); (self.private / 'profiles').mkdir(); (self.pw / 'profiles').unlink(); (self.pw / 'profiles').mkdir()
+        size = sum(self.write(self.private / 'profiles' / f'steam-330{s}', n) for s, n in (('.x.bin', 56), ('.y.bin', 56), ('.y.bin.tmp', 7)))
+        self.write(self.private / 'profiles' / 'steam-331.z.bin', 5)            # not ours: skipped
+        r = self.run_cmd('scan', 0, 1)
+        items = {i['appid']: i for i in r['items']}
+        self.assertEqual((items[330]['parts'], items[330]['bytes']), (PROFILE, size))
+        self.assertNotIn(331, items)
+        r = self.run_cmd('purge', 330)
+        self.assertEqual((r['rc'], r['parts'], r['bytes']), (0, PROFILE, size))
+        self.assertEqual(sorted(p.name for p in (self.private / 'profiles').iterdir()), ['steam-331.z.bin'])
+
     def scan_tree(self):
         sizes = {}
         sizes[220] = self.prefix('steam-220')                              # installed: kept

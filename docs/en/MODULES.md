@@ -8,7 +8,7 @@
 
 The "Tests" column lists the `tests/test_*.py` files that name the `.c` file (own `test_<module>*` first, at most 4, the rest as "+N more"); "Depends on" lists the project headers (without `.h`) pulled in with `#include "…"` (without the own header and without `third_party/`).
 
-Modules: 165.
+Modules: 166.
 
 ## Platform and core
 
@@ -26,13 +26,14 @@ Modules: 165.
 | [`src/native_lifecycle.c`](../../src/native_lifecycle.c) | Native app exit through the shell (sceSystemServiceLoadExec) | — | app_paths, build_info, diagnostics, memory_budget | `test_draw_vk` |
 | [`src/net_platform.c`](../../src/net_platform.c) | Native libSceNet sockets, nonblocking IO and DNS | `net_platform.h` | — | `test_contract`, `test_cover_choice`, `test_download_manager`, `test_entropy` (+29 more) |
 | [`src/network_client.c`](../../src/network_client.c) | UI to backend adapter and worker threads (catalog, covers, accounts) | `network_client.h` | app_paths, contract, cover_cache, cover_choice, diagnostics, library_index, library_merge, memory_budget, net_platform, network_config, pairing_store, provider, settings_store, sgdb_match, steam_artwork, steam_backend, steam_native, steamgriddb | `test_contract`, `test_download_manager`, `test_epic_account`, `test_gog_account` (+6 more) |
+| [`src/pad_lightbar.c`](../../src/pad_lightbar.c) | DualSense light bar in the colour of the focused game's cover (colour, cache, rate limit) | `pad_lightbar.h` | — | `test_pad_lightbar` |
 | [`src/performance.c`](../../src/performance.c) | Performance histograms and clock helpers (p95, max) | `performance.h` | — | `test_performance`, `test_contract`, `test_cover_image`, `test_download_manager` (+9 more) |
 | [`src/performance_probe.c`](../../src/performance_probe.c) | Synthetic library index performance worker (diagnostics only) | — | diagnostics, library_index, memory_budget, performance | — |
 | [`src/qr_code.c`](../../src/qr_code.c) | Local QR code generation for sign-in and reporting | `qr_code.h` | — | `test_contract`, `test_download_manager`, `test_epic_account`, `test_gog_account` (+9 more) |
 | [`src/steam_transport.c`](../../src/steam_transport.c) | TLS and WebSocket transport over pinned public CAs | `steam_transport.h` | memory_budget, net_platform, steam_roots | `test_steam_transport`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+15 more) |
 | [`src/tls_platform.c`](../../src/tls_platform.c) | Mbed TLS platform hooks: UTC time and entropy | — | net_platform | `test_contract`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+22 more) |
 | [`src/video_layout.c`](../../src/video_layout.c) | VideoOut tiled surface layout (from SDL_ps5tilemap) | `video_layout.h` | — | `test_renderer` |
-| [`src/video_ps5.c`](../../src/video_ps5.c) | VideoOut set-up and the frame loop: input, navigation, shell, draw | `video_ps5.h` | app_paths, app_shell, build_info, diagnostics, download_manager, epic_account, game_launch, game_meta, gog_account, i18n_store, input_keyboard, input_ps5, local_library, memory_budget, network_client, performance, renderer, settings_store, system_update, ui_bridge, ui_render, ui_screens, ui_sound, video_layout | `test_epic_only_stack`, `test_gog_only_stack`, `test_ps5_build`, `test_runtime_progress` (+1 more) |
+| [`src/video_ps5.c`](../../src/video_ps5.c) | VideoOut set-up and the frame loop: input, navigation, shell, draw | `video_ps5.h` | app_paths, app_shell, build_info, diagnostics, download_manager, epic_account, game_launch, game_meta, gog_account, i18n_store, input_keyboard, input_ps5, local_library, memory_budget, network_client, pad_lightbar, performance, renderer, settings_store, system_update, ui_bridge, ui_render, ui_screens, ui_sound, video_layout | `test_epic_only_stack`, `test_gog_only_stack`, `test_pad_lightbar`, `test_ps5_build` (+2 more) |
 
 ## Private root, sessions and settings
 

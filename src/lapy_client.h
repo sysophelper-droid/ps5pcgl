@@ -25,7 +25,9 @@ int local_net_recv_all(const LocalNetOps *net,int fd,void *data,size_t size,unsi
 #define LAPY_TIMEOUT_MS 5000u
 #define LAPY_DATA_WAIT_MS 5000u
 #define LAPY_DATA_POLL_MS 100u
-#define LAPY_DATA_SETTLE_MS 1000u
+#define LAPY_DATA_SETTLE_MS 1000u   /* the most the settle takes (1.4.4 and older: always this long) */
+#define LAPY_DATA_STABLE_MS 50u     /* 1.4.5 (O5): the settle polls this often ... */
+#define LAPY_DATA_STABLE_POLLS 3u   /* ... until the grant was seen usable this many times in a row */
 /* Send a payload to elfldr, close our sending side and read until elfldr
  * closes (psfwd launcher start, SPEC §8). 0 or -1 errno. */
 int elfldr_send_payload(const LocalNetOps *net,const unsigned char *elf,size_t size,unsigned timeout_ms);
@@ -54,16 +56,19 @@ typedef struct {
     int (*elevated)(void *context);       /* lstat works (EPERM = only shown, not granted); NULL = visible means granted */
     int (*prepare)(void *context);        /* seteuid(geteuid()) */
     int32_t (*pid)(void *context);
+    int (*usable)(void *context);         /* 1.4.5: /data opens as a directory (the settle's signal); NULL = visible and elevated */
 } LapyHostOps;
 const LapyHostOps *lapy_native_host(void);   /* NULL outside the console app */
 typedef struct {
     int data_before,elevated_before,helper_completed,helper_errno,data_after,elevated_after;
-    unsigned waited_ms,settled_ms;
+    unsigned waited_ms,settled_ms;        /* settled_ms: LAPY_DATA_STABLE_POLLS x LAPY_DATA_STABLE_MS when it settled at once, at most LAPY_DATA_SETTLE_MS */
     uint32_t status;                      /* last Lapy status (LAPY_*) or 0xffffffff none */
 } LapyResult;
 /* Whole /data grant like prospero-win pw_data_mount: reuse an existing
  * elevation, else send the helper (helper_path, e.g. <app0>/lapy.elf),
- * wait for /data and settle. Must run before any other thread starts.
+ * wait for /data and settle (1.4.5, O5: a bounded poll - the grant usable
+ * LAPY_DATA_STABLE_POLLS times in a row - instead of a fixed second; never
+ * longer than LAPY_DATA_SETTLE_MS, the old fixed wait). Must run before any other thread starts.
  * 0 /data usable (data_after), -1 not granted. */
 int lapy_grant_data(const LocalNetOps *net,const LapyHostOps *host,const char *helper_path,unsigned max_wait_ms,LapyResult *out);
 #endif

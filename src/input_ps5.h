@@ -26,6 +26,9 @@ typedef struct {
 int pad_init(PadContext *pad);
 void pad_poll(PadContext *pad, InputSample *sample, uint64_t now_ms);
 void pad_close(PadContext *pad);
+/* Light bar of the pad's current handle (docs/LIGHT_BAR.md): 0x00RRGGBB / the system colour back. 0, the SCE result, -1 no handle. */
+int pad_light_set(PadContext *pad, uint32_t rgb);
+int pad_light_reset(PadContext *pad);
 /* Pure mapping used by pad_poll: raw scePad mask -> NAV_* bits. triggers
  * keeps the analog L2/R2 hysteresis (bit 1 L2, bit 2 R2) between calls. */
 uint32_t pad_map_buttons(uint32_t raw, unsigned l2, unsigned r2, uint32_t *triggers);

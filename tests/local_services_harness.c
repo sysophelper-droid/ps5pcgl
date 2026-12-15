@@ -37,6 +37,8 @@ static int f_visible(void *c){(void)c;return visible0||(prepared&&grant_after>=0
 static int f_elevated(void *c){(void)c;return elevated0||(prepared&&grant_after>=0&&slept>=(unsigned)grant_after);}
 static int f_prepare(void *c){(void)c;prepared=1;return prepare_fail?-1:0;}
 static int32_t f_pid(void *c){(void)c;return 4242;}
+static int flap;   /* 1.4.5 (O5): the first <flap> usable checks fail (LAPY_FLAP) */
+static int f_usable(void *c){(void)c;if(flap>0){--flap;return 0;}return 1;}
 
 static void print_hex(const unsigned char *p,size_t n){for(size_t i=0;i<n;++i)printf("%02x",p[i]);}
 static void reply_json(int rc,int error,const PsfwdReply *r)
@@ -69,7 +71,8 @@ int main(int argc,char **argv)
         /* grant <helper> [visible elevated grant_after_ms prepare_fail max_wait] */
         if(argc>=8){visible0=atoi(argv[3]);elevated0=atoi(argv[4]);grant_after=atoi(argv[5]);prepare_fail=atoi(argv[6]);}
         unsigned wait=argc>=8?(unsigned)atoi(argv[7]):LAPY_DATA_WAIT_MS;
-        LapyHostOps host={NULL,f_visible,f_elevated,f_prepare,f_pid};
+        LapyHostOps host={NULL,f_visible,f_elevated,f_prepare,f_pid,f_usable};
+        if(getenv("LAPY_FLAP"))flap=atoi(getenv("LAPY_FLAP"));
         LapyResult r;errno=0;int rc=lapy_grant_data(&net,&host,argv[2],wait,&r);int error=rc?errno:0;
         printf("{\"rc\":%d,\"errno\":%d,\"data_before\":%d,\"elevated_before\":%d,\"helper_completed\":%d,\"helper_errno\":%d,"
                "\"data_after\":%d,\"elevated_after\":%d,\"waited\":%u,\"settled\":%u,\"status\":%u,\"prepared\":%d,\"slept\":%u,\"managed_end\":%llu}\n",

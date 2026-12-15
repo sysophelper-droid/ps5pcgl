@@ -117,6 +117,8 @@ void ui_view_request(UiViewState *view, const Navigation *nav, const AppShell *s
 /* Covers wanted this frame, focused first: returns the count (<= capacity). */
 unsigned ui_view_covers(const UiViewState *view, const Navigation *nav, const AppShell *shell, const UiModel *model,
                         uint32_t *appids, unsigned capacity);
+/* The game in focus (its screen, the focused grid tile or carousel card), 0 none: the light bar's colour (docs/LIGHT_BAR.md). */
+uint32_t ui_view_focus_game(const Navigation *nav, const AppShell *shell, const UiModel *model);
 /* High-resolution covers wanted this frame, priority first (details cover, its hero background, the focused
  * carousel card, the visible cards): returns the count (<= capacity). */
 unsigned ui_view_large_covers(const UiViewState *view, const Navigation *nav, const AppShell *shell, const UiModel *model,

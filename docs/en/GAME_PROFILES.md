@@ -567,12 +567,22 @@ reads are byte for byte those of 1.4.3:
 - A game's Off: the file **`<stem>.y.bin`** (56 B: `"PS5GPRY\0"`, u32 version 1, size, appid, CRC, the record's CRC @24, u8 2 @28,
   the record file's identity @32 — bound like the `<stem>.x.bin` sidecar, which stays version 4). It counts only beside that very
   record file with `refresh` 0; foreign, unbound (an older app saved the record, even byte for byte) or beside `refresh` 1 =
-  Default. The record holds only 0/1 on disk (the encoder writes Off as 0, the decoder refuses 2). Save order: the record, right
-  after it `<stem>.y.bin` bound to the new record file (or its removal), then the sidecar. A crash or a failed write in that one
-  window between the record and `<stem>.y.bin` leaves the game on Default (known, accepted on purpose — the next save of Off
-  writes the file again); a failed `<stem>.y.bin` write does not block the sidecar (limit, cloud), the save reports the error.
-  A failed removal of `<stem>.y.bin` does not abort the save (`profile.stage` 9; the leftover is bound to the replaced record
-  file, so unused). "Clear data of uninstalled games" also removes `<stem>.x.bin`, `<stem>.y.bin` and their `.tmp` copies.
+  Default. The record holds only 0/1 on disk (the encoder writes Off as 0, the decoder refuses 2).
+  **Save order of Off (1.4.5 — without the crash window of 1.4.4):** first a **pending** `<stem>.y.bin` version 2 (64 B: the CRC of
+  the record about to be written @24; byte @29 bit 0 = the replaced record was Off; the replaced record file's identity @32 and its
+  CRC @56, zeros @60..63), then the record, then the final `<stem>.y.bin` version 1 bound to the new record file, last the sidecar.
+  Version 2 counts (a) beside that same, never replaced record file — its state before the save (bit 0), or (b) beside a record
+  with the new CRC whose file was made at most 10 s after the pending file (the save stopped after the record) — Off. An older app
+  saving the record later (even byte for byte) is outside that window: Default. 1.4.4 reads version 2 as foreign (Default). A crash
+  or a failure at any step leaves the old or the new state, never Default in between: a failed pending write fails the save before
+  the record (nothing changes), a failed final write keeps the pending file (still Off, `profile.stage` 10, the save succeeds). A
+  choice other than Off: the record, then the removal of `<stem>.y.bin`; a failed removal does not abort the save (`profile.stage`
+  9; the leftover is bound to the replaced record file, so unused). **"Restore defaults" (profile reset):** the record, the
+  sidecar, then `<stem>.y.bin` — when only that last removal fails, the reset succeeds (`profile.stage` 9; the file is bound to a
+  file that no longer exists).
+  "Clear data of uninstalled games" also removes `<stem>.x.bin`, `<stem>.y.bin` and their `.tmp` copies; a `profiles` directory
+  that is a link is refused (nothing is removed through the link, files are removed relative to the opened directory), and a game
+  that left only files beside a record is found and removed (1.4.5).
 
 After “Restore” 1.4.3 reads the whole profile (a local game's `.bat` target, the frame limit, “Cloud sync: On”, 120 Hz On) and every
 setting of Settings; a game on Off runs at 60 Hz (the same output), and with the global On the games on Default run at 60 Hz as in
@@ -704,7 +714,8 @@ v1 and v2 records load unchanged (`ddraw = GAME` in v1, default runtime options)
 | 7 | detection applied | `compat × 16 + reason` (≤ 54) |
 | 7 | (from `game_launch`, every start) pad signals | ≥ 128: mask [GAME_PAD.md](GAME_PAD.md) §4 + 64 (`dualsense` mode) + 128 |
 | 8 | removed | 0 |
-| 9 | (1.4.4) `<stem>.y.bin` could not be removed — the profile save succeeded, the file is unused | `errno` |
+| 9 | (1.4.4) `<stem>.y.bin` could not be removed — the profile save or reset succeeded, the file is unused | `errno` |
+| 10 | (1.4.5) the final `<stem>.y.bin` could not be written — the pending file stays (the game still Off), the save succeeded | `errno` |
 | 21–31 | a "My presets" command (20 + `GAME_PRESET_CMD_*`, [GAME_PRESETS.md](GAME_PRESETS.md) §7) | `errno` or 0 |
 | 33 | a preset update wrote games | number of games |
 | 34 | a game unlinked from its preset after its own change | 0 |

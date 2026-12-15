@@ -61,6 +61,8 @@ int scePadOpen(int u,int t,int i,void*p){(void)u;(void)t;(void)i;(void)p;++opens
 int scePadGetHandle(int u,int t,int i){(void)u;(void)t;(void)i;return 42;}
 int scePadReadState(int h,void*p){(void)h;memcpy(p,data,sizeof(data));return fake_read;}
 int scePadClose(int h){(void)h;++closes;return 0;}
+int scePadSetLightBar(int h,const void*p){(void)h;(void)p;return 0;}
+int scePadResetLightBar(int h){(void)h;return 0;}
 int diag_events[64][3]; int diag_count=0;
 int diag_limits=0,diag_masks=0;
 void diag_emit(int a,int b,int c){if(b==5)++diag_limits;if(b==1)++diag_masks;if(diag_count<64){diag_events[diag_count][0]=a;diag_events[diag_count][1]=b;diag_events[diag_count][2]=c;}++diag_count;}

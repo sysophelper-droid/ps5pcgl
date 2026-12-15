@@ -51,7 +51,10 @@ o nazwie, która nie jest stemem.
    ściśle: `<steam|epic|gog|local>-<cyfry bez zera wiodącego>` albo dziesiętne AppID 1..2^28−1). Wszystko inne → `EPERM`
    (diagnostyka `game.data 4`).
 2. Korzeń (`prefixes`, `cloud`) musi być prawdziwym katalogiem (`lstat`); korzeń-dowiązanie → nic pod nim nie jest ruszane
-   (`ENOTDIR`). Plik o nazwie stemu w `prefixes` → `ENOTDIR`, zostaje.
+   (`ENOTDIR`). Plik o nazwie stemu w `prefixes` → `ENOTDIR`, zostaje. 1.4.5: to samo dla korzeni plików (`profiles` prywatnego
+   korzenia, `profiles` prospero-win): korzeń-dowiązanie → `ENOTDIR`, a pliki gry (rekord, kopia `.tmp`, `<stem>.x.bin`,
+   `<stem>.y.bin` i ich `.tmp`) są sprawdzane i usuwane względem otwartego deskryptora korzenia (`fstatat`/`unlinkat`). Skan
+   znajduje też grę, po której zostały same pliki obok rekordu (liczone w rozmiarze).
 3. Każdy katalog otwierany jest po `lstat`, a deskryptor porównywany (`st_dev`/`st_ino`) — podmiana na dowiązanie w trakcie →
    `ELOOP`. Dowiązania wewnątrz usuwane są same, cel **nigdy**; prefiks będący dowiązaniem: usuwane samo dowiązanie.
 4. Limity: usuwanie ≤ 2 000 000 wpisów na grę, głębokość ≤ 32, ≤ 8 przebiegów listowania katalogu; skan ≤ 8192 nazw na korzeń,

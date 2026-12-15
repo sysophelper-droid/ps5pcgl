@@ -7,6 +7,7 @@
 #include "game_id.h"
 #include "memory_budget.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -93,13 +94,28 @@ int game_data_remove_dir(const char *path,uint64_t *bytes){
     int rc=walk(w,len,&st,0);if(!rc&&rmdir(path)&&errno!=ENOENT)rc=-1;
     int er=errno;if(bytes)*bytes+=w->bytes;memory_free(w);errno=er;return rc;
 }
-/* A file part: never a directory; a link is unlinked itself. 1 removed, 0 absent, -1 errno. */
-static int remove_file(const char *path,uint64_t *bytes){
-    struct stat st;if(lstat(path,&st))return errno==ENOENT?0:-1;
-    if(S_ISDIR(st.st_mode))return refuse(EISDIR);
-    if(unlink(path))return errno==ENOENT?0:-1;
-    if(S_ISREG(st.st_mode))*bytes+=(uint64_t)st.st_size;
-    return 1;
+/* The files of one game in a root of files ("<root>/<base>"): the root must be a real directory (a link: refused, nothing below its
+ * target touched), each name is looked up and unlinked relative to the opened root (a link itself, never a directory). For the
+ * profile record "<stem>.bin" also its staging copy and the files beside it (game_profile.c): "<stem>.x.bin" (runtime .37 / 1.4.3)
+ * and "<stem>.y.bin" (1.4.4) with their staging copies. 1 something removed, 0 nothing there, -1 errno. */
+static const char *const BESIDE[5]={".bin.tmp",".x.bin",".x.bin.tmp",".y.bin",".y.bin.tmp"};
+static int remove_files(int root,const char *file,int beside,uint64_t *bytes){
+    char dir[PATH],name[PATH];if(root_path(root,dir))return -1;size_t dl=strlen(dir),bl;
+    if(strncmp(file,dir,dl)||file[dl]!='/'||!file[dl+1]||strchr(file+dl+1,'/'))return refuse(EPERM);
+    const char *base=file+dl+1;bl=strlen(base);if(beside&&(bl<=4||strcmp(base+bl-4,".bin")))return refuse(EPERM);
+    struct stat rs;if(lstat(dir,&rs))return errno==ENOENT?0:-1;
+    if(!S_ISDIR(rs.st_mode))return refuse(ENOTDIR);   /* "profiles" a link: the files it leads to are not ours to remove */
+    AppDir *d=open_dir(dir,&rs);if(!d)return -1;int fd=app_dir_fd(d),rc=0;
+    for(unsigned i=0;i<=(beside?5u:0u)&&rc>=0;++i){
+        if(i&&snprintf(name,PATH,"%.*s%s",(int)(bl-4),base,BESIDE[i-1])>=PATH){rc=-1;errno=ENAMETOOLONG;break;}
+        const char *n=i?name:base;struct stat st;
+        if(fstatat(fd,n,&st,AT_SYMLINK_NOFOLLOW)){if(errno!=ENOENT)rc=-1;continue;}
+        if(S_ISDIR(st.st_mode)){diag_emit(DIAG_GAME_DATA,GAME_DATA_D_REFUSED,EISDIR);errno=EISDIR;rc=-1;break;}
+        if(unlinkat(fd,n,0)){if(errno!=ENOENT)rc=-1;continue;}
+        if(S_ISREG(st.st_mode))*bytes+=(uint64_t)st.st_size;
+        rc=1;
+    }
+    int er=errno;app_dir_close(d);errno=er;return rc;
 }
 static int cloud_path(uint32_t appid,char *out){
     char root[PATH],stem[GAME_ID_STEM_MAX];if(root_path(ROOT_CLOUD,root)||game_id_stem(appid,stem,sizeof(stem))<0)return -1;
@@ -110,8 +126,7 @@ static int exists(const char *path){struct stat st;return !lstat(path,&st);}
 int game_data_purge(uint32_t appid,GameDataResult *r){
     GameDataResult x;memset(&x,0,sizeof(x));
     if(!game_id_valid(appid)){errno=EINVAL;if(r)*r=x;return -1;}
-    char *p=memory_alloc(2*PATH);if(!p){errno=ENOMEM;if(r)*r=x;return -1;}
-    char *tmp=p+PATH;
+    char *p=memory_alloc(PATH);if(!p){errno=ENOMEM;if(r)*r=x;return -1;}
     for(unsigned part=GAME_DATA_PREFIX;part<=GAME_DATA_CLOUD;part<<=1){
         int rc=0,had=0;
         if(part==GAME_DATA_PREFIX||part==GAME_DATA_CLOUD){
@@ -119,15 +134,7 @@ int game_data_purge(uint32_t appid,GameDataResult *r){
             if(!rc){had=exists(p);rc=game_data_remove_dir(p,&x.bytes);}
         }else{
             rc=app_paths_build(part==GAME_DATA_PROFILE?APP_PATH_GAME_PROFILE:APP_PATH_PW_PROFILE,appid,NULL,p,PATH);
-            if(!rc){rc=remove_file(p,&x.bytes);had=rc>0;if(rc>0)rc=0;}
-            /* private_store's staging copy of our profile ("<stem>.bin.tmp") */
-            if(!rc&&part==GAME_DATA_PROFILE&&snprintf(tmp,PATH,"%s.tmp",p)<PATH){int t=remove_file(tmp,&x.bytes);if(t<0)rc=-1;else had|=t;}
-            /* the files beside it (game_profile.c): "<stem>.x.bin" (runtime .37 / 1.4.3) and "<stem>.y.bin" (1.4.4), with their staging copies */
-            size_t pl=strlen(p);
-            if(!rc&&part==GAME_DATA_PROFILE&&pl>4&&!strcmp(p+pl-4,".bin")){
-                static const char *const beside[4]={".x.bin",".x.bin.tmp",".y.bin",".y.bin.tmp"};
-                for(unsigned i=0;i<4&&!rc;++i)if(snprintf(tmp,PATH,"%.*s%s",(int)(pl-4),p,beside[i])<PATH){int t=remove_file(tmp,&x.bytes);if(t<0)rc=-1;else had|=t;}
-            }
+            if(!rc){rc=remove_files(part==GAME_DATA_PROFILE?ROOT_PROFILES:ROOT_PW_PROFILES,p,part==GAME_DATA_PROFILE,&x.bytes);had=rc>0;if(rc>0)rc=0;}
         }
         if(rc){++x.failed;if(!x.error)x.error=errno?errno:EIO;}
         else if(had)x.parts|=part;
@@ -159,7 +166,7 @@ static int list_root(int root,Found *f,unsigned *n,GameDataScan *out,atomic_int 
         if(dots(e))continue;
         if(++seen>GAME_DATA_DIR_ENTRIES){out->more=1;break;}
         uint32_t id=name_id(e,suffix[root],root==ROOT_CLOUD);
-        if(!id&&root==ROOT_PROFILES)id=name_id(e,".bin.tmp",0);
+        for(unsigned i=0;!id&&root==ROOT_PROFILES&&i<5;++i)id=name_id(e,BESIDE[i],0);   /* also a game with only files beside a record */
         if(root==ROOT_CLOUD&&GAME_ID_IS_STEAM(id)&&(e[0]<'0'||e[0]>'9'))id=0;   /* Steam keeps its state under the bare AppID */
         if(id&&game_id_valid(id))found_add(f,n,id,part[root],out);else ++out->skipped;
     }
@@ -171,7 +178,11 @@ static void measure(GameDataItem *it,Walk *w){
         if(!(it->parts&part))continue;
         int rc=part==GAME_DATA_PREFIX?app_paths_build(APP_PATH_PW_PREFIX,it->appid,NULL,path,PATH):part==GAME_DATA_CLOUD?cloud_path(it->appid,path):
                app_paths_build(part==GAME_DATA_PROFILE?APP_PATH_GAME_PROFILE:APP_PATH_PW_PROFILE,it->appid,NULL,path,PATH);
-        if(rc||lstat(path,&st))continue;
+        if(rc)continue;
+        size_t pl=strlen(path);
+        if(part==GAME_DATA_PROFILE&&pl>4&&pl+16<PATH)   /* the files beside the record count too (a game may have only those) */
+            for(unsigned i=0;i<5;++i){memcpy(w->path,path,pl-4);strcpy(w->path+pl-4,BESIDE[i]);if(!lstat(w->path,&st)&&S_ISREG(st.st_mode))it->bytes+=(uint64_t)st.st_size;}
+        if(lstat(path,&st))continue;
         if(S_ISREG(st.st_mode)){it->bytes+=(uint64_t)st.st_size;continue;}
         if(!S_ISDIR(st.st_mode)||(part!=GAME_DATA_PREFIX&&part!=GAME_DATA_CLOUD))continue;
         size_t len=strlen(path);memcpy(w->path,path,len+1);w->bytes=0;
