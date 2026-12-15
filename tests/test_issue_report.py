@@ -49,24 +49,41 @@ class IssueReportTests(unittest.TestCase):
         self.assertEqual(fields["result"], "Works with problems")
         self.assertEqual(self.report(mode=2)[2]["result"], "Works")
 
-    def test_too_long_profile_has_a_marker_and_the_game_title_field_survives(self):
-        title = "界" * 85 + "!"
-        flags, url, fields = self.report(mode=2, consent=1, name=title)
-        self.assertEqual(flags, 3)
-        self.assertLessEqual(len(url), 1200)
-        self.assertEqual(fields["profile"], "profile omitted — add it by hand")
-        self.assertEqual(fields["game"], title)
-        self.assertEqual(fields["title"], "[Game] Works")
-        self.assertEqual(fields["result"], "Works")
-        self.assertEqual(fields["store"], "Steam")
-        self.assertNotIn("codes", fields)
+    def test_generic_title_is_tried_before_profile_is_omitted(self):
+        _, url, full = self.report(consent=1)
+        flags, _, fields = self.report(consent=1, cap=len(url))
+        self.assertEqual(flags, 2)
+        self.assertEqual(fields, {**full, "title": "[Game] Game problem"})
+
+    def test_maximum_encoded_game_name_preserves_location_and_codes(self):
+        title = "界" * 85 + "!"  # 256 UTF-8 bytes, each of which requires percent encoding.
+        for consent in (0, 1):
+            with self.subTest(consent=consent):
+                flags, url, fields = self.report(mode=7, consent=consent, store=1, name=title)
+                self.assertEqual(flags, 3 if consent else 0)
+                self.assertLessEqual(len(url), 1200)
+                self.assertEqual(fields["game"], title if consent else "")
+                self.assertEqual(fields["title"], "[Game] Game problem")
+                self.assertEqual(fields["store"], "Epic Games Store")
+                self.assertEqual(fields["location"], "Internal storage")
+                self.assertEqual(fields["codes"], "stage=8 error=10 outcome=4 session=8")
+                self.assertEqual(fields["console"], "PS5 Pro")
+                if consent:
+                    self.assertEqual(fields["profile"], "profile omitted — add it by hand")
+                else:
+                    self.assertIn("WineD3D env renderer: Vulkan", fields["profile"])
+                    self.assertNotIn(quote(title, safe=""), url)
 
     def test_bounded_profile_fallback_with_no_name_and_impossible_capacity(self):
-        flags, _, fields = self.report(cap=400)
+        flags, url, fields = self.report(cap=400)
         self.assertEqual(flags, 1)
         self.assertEqual(fields["profile"], "profile omitted — add it by hand")
         self.assertEqual(fields["game"], "")
-        self.assertEqual(self.report(cap=24), (-1, "", {}))
+        self.assertEqual(fields.pop("console"), "PS5 Pro")
+        flags, shorter, without_console = self.report(cap=len(url))
+        self.assertEqual(flags, 1)
+        self.assertEqual(without_console, fields)
+        self.assertEqual(self.report(cap=len(shorter)), (-1, "", {}))
 
     def test_actual_profile_projection_survives_fuzzed_private_strings(self):
         _, _, fields = self.report(mode=9, store=2, target=33)
@@ -76,7 +93,7 @@ class IssueReportTests(unittest.TestCase):
         self.assertTrue(expected.issubset(fields["profile"].splitlines()))
         self.assertEqual(fields["location"], "M.2")
         self.assertEqual(fields["console"], "PS5 Pro")
-        self.assertRegex(fields["codes"], r"^stage=\d+ error=\d+ session=\d+$")
+        self.assertRegex(fields["codes"], r"^stage=\d+ error=\d+ outcome=\d+ session=\d+$")
         shared = "\n".join(fields.values())
         for forbidden in ("SyntheticCredential", "SecretFolder", "192.0.2.123", "private-user", "76561198012345678",
                           "game-name-from-a-path.exe", "+reg", "DXVK_SECRET", "VK_LAYER_PATH"):

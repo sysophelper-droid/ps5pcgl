@@ -189,25 +189,25 @@ int issue_report_url(const IssueReport *report,char *url,size_t capacity)
     const char *console=report->console_model==SESSION_STATE_MODEL_PS5?"PS5":report->console_model==SESSION_STATE_MODEL_PRO?"PS5 Pro":NULL;
     int has_profile=!bug&&report->profile.known;
     char profile[768];int profile_ok=has_profile&&profile_text(&report->profile,profile,sizeof(profile));
-    /* Try all fields, then replace the complete profile, then shed optional codes/location, then use a generic title.
-     * The independently bounded game field still fits at the QR limit, even with 3 encoded bytes per input byte. */
-    for(unsigned attempt=0;attempt<4;++attempt){
-        Query q={url,capacity,0};int omitted=has_profile&&(!profile_ok||attempt!=0);
+    /* Use the generic title first, then replace the profile with a marker, and finally omit the console model.
+     * The bounded game field, location and codes stay in every attempt. */
+    for(unsigned attempt=game?0u:1u;attempt<4;++attempt){
+        Query q={url,capacity,0};int omitted=has_profile&&(!profile_ok||attempt>=2);
         add(&q,QR_ISSUE_BASE,0);add(&q,bug?"bug_report.yml":"game_report.yml",0);
         field(&q,"title",title);
-        if(game&&attempt<3){add(&q," - ",1);add(&q,game,1);}
+        if(attempt==0){add(&q," - ",1);add(&q,game,1);}
         field(&q,"app-version",PS5PCGL_VERSION " (" PS5PCGL_BUILD_ID ")");
         field(&q,"runtime-version",runtime_version(report));
-        if(console&&attempt<2) field(&q,"console",console);
+        if(console&&attempt<3) field(&q,"console",console);
         if(!bug){
             field(&q,"game",game?game:"");
             field(&q,"result",works?"Works":"Works with problems");
             if(source) field(&q,"store",source);
-            if(place&&attempt<2) field(&q,"location",place);
+            if(place) field(&q,"location",place);
             if(omitted) field(&q,"profile","profile omitted \xe2\x80\x94 add it by hand");
             else if(profile_ok) field(&q,"profile",profile);
         }
-        if(attempt<2) code_field(&q,&report->codes);
+        code_field(&q,&report->codes);
         if(!q.full) return (omitted?ISSUE_REPORT_PROFILE_OMITTED:0)|(game?ISSUE_REPORT_NAME_INCLUDED:0);
     }
     url[0]=0;return -1;
