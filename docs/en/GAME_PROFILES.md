@@ -224,7 +224,7 @@ paths from the manifest, separator `/`). Rules:
      copied, 2 2.6.2 put back, 3 as asked, 4 foreign file, 5 runtime without `dxvk3`, 6 the game does not draw through DXVK; +10 when
      3.1.1 was chosen and used; `runtime.failed 901` = errno.
      From 1.4.4 (O10, partly): the marker is not written again when its text would not change — a start that changes nothing
-     writes nothing (no `fsync`); every start still reads and compares the files. Deferred (backlog): a quick path from file
+     does not rewrite the marker (no write and no `fsync`; a `.new` file left by an interrupted start is still removed); every start still reads and compares the files. Deferred (backlog): a quick path from file
      metadata (`/data` is nullfs over bfs; no console evidence yet) and durable ordering (folder `fsync` before an older digest
      or the marker goes away).
    - The other `.23` switches — only through "Environment variable" (or the `game_fixes` data, item 40): `PW_REAL_NETTABLES=1`

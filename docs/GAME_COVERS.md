@@ -123,8 +123,10 @@ i porównywane parami sąsiednimi. Indeks przyjmowany i odrzucany jest dokładni
 `tests/cover_index_diff_harness.c`, także przez `load_index`: odrzucony plik zostawia pusty indeks z kluczem publicznym).
 Ponieważ odczyt nie alokuje już nic poza buforem pliku, przy braku pamięci zwraca 0/-2 tam, gdzie tablica mieszająca
 z 1.4.3 mogła zwrócić -1 (zamierzone). Zapis rezerwuje bufor indeksu przed podmianą pliku obrazu, więc brak pamięci
-nie zostawia starego indeksu wskazującego nowy obraz. Pomiar na Macu (`-O2`, pełny indeks 1024 slotów): samo sprawdzenie duplikatów
-64 µs → 15 µs (najgorszy kształt danych 17 µs), cały odczyt indeksu 335 µs → 173 µs (resztę zajmuje SHA-256 pliku).
+nie zostawia starego indeksu wskazującego nowy obraz. Pomiar na Macu (`-O2`, pełny indeks 1024 slotów): wobec porównywania par samo sprawdzenie
+duplikatów 64 µs → 15 µs (najgorszy kształt danych 17 µs), cały odczyt indeksu 335 µs → 173 µs (resztę zajmuje SHA-256 pliku);
+wobec tablicy mieszającej 1.4.3 zysk jest tylko w łańcuchu próbek (pomiar najgorszego przypadku: 432 µs → 15 µs) — przy
+zwykłych identyfikatorach sprawdzenie trwa dłużej (0,8 µs → 15 µs), a cały odczyt 158 µs → 173 µs (cena gwarantowanej granicy).
 
 Adresy okładek Epic zapisuje każda synchronizacja w prywatnym pliku `epic-art.bin` (związany z kontem skrótem, bez
 identyfikatora konta, z sumą kontrolną); po starcie z biblioteką z cache adresy są wczytywane z niego, więc brakujące

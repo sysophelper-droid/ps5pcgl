@@ -117,14 +117,14 @@ A single run (no reproducibility comparison), each step once, after all code cha
 | in-title host | `python3 scripts/runtime_build.py title --in-title` | `pw.bin` `b45e44b99854b8ae5d83b3f5734f6b3ebd74e4d140b67c2264ae6f3e7e5abe79` |
 | title | `python3 scripts/runtime_build.py title` | `eboot.bin` `a0c88f9c43b473391dcab1b3f4559459a413d21ba7cb6ead1e33b27f1d30ddec`, build id `fcc041be66f707cba6abbbc4875e1eceb068789e` (113 patches); `pw_child.elf` unchanged (`d9f18517…`); the title's host tests (`test_pw_overlay`, `test_pw_url`, `test_pw_perf_hud` and the rest) OK |
 | template | `python3 scripts/runtime_build.py template-overlay` | `ps5pcgl-template-0.2.0-ps5pcgl.38.zip` `00d148e19228797b4bc39efb6eb0bc9bf4b174d6879673ddb01a2a9711cfb28a` (1932 files, the same as in `.37`; only `version` in `template.json` changes) |
-| pin | `python3 scripts/runtime_build.py pin --derivation … --changed …` (before and after the package) | `eboot.bin`, build id, `pw_child.elf`, szablon, `checks.runtime_0.2.0-ps5pcgl.38`; the lock copy `.toolchain/runtime/package/0.2.0-ps5pcgl.38-in-title/UPSTREAM-0.2.0-ps5pcgl.38.json` (by hand, as for `.37`) |
+| pin | `python3 scripts/runtime_build.py pin --derivation … --changed …` (before and after the package) | `eboot.bin`, build id, `pw_child.elf`, template, `checks.runtime_0.2.0-ps5pcgl.38`; the lock copy `.toolchain/runtime/package/0.2.0-ps5pcgl.38-in-title/UPSTREAM-0.2.0-ps5pcgl.38.json` (by hand, as for `.37`) |
 | in-title package | `python3 scripts/runtime_build.py package --in-title` | `ps5pcgl-runtime-0.2.0-ps5pcgl.38.zip` `9bd5bdda616f4222be5766bcb05c5a4344051924489117d844ad1c0487ddd04e` (2484 files) |
 | release (local) | `python3 scripts/runtime_build.py publish` | `dist/release/runtime-0.2.0-ps5pcgl.38/` (not uploaded), table below; `src/runtime_pin_data.h` regenerated |
 | check | `python3 scripts/runtime_build.py verify --locks-only` | OK |
 
 | File | Size | SHA-256 |
 | --- | --- | --- |
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.38.zip` (no `pw.bin`; 2495 entries, 2483 files) | 374 110 593 B | `786761af7006461e3b4ca444a2e2c39e4dd429db2b38d5d97d2526cbbe0c6194` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.38.zip` (no `pw.bin`; 2495 zip members: 2483 files listed in the runtime manifest + the manifest itself + 11 `runtime/gbe/` files) | 374 110 593 B | `786761af7006461e3b4ca444a2e2c39e4dd429db2b38d5d97d2526cbbe0c6194` |
 | `ps5pcgl-template-0.2.0-ps5pcgl.38.zip` (1933 entries, 1932 files + `template.json`) | 136 932 446 B | `4271552a2157cf071f3bd05b5bd0a9405040c2cf8fd398b4b894d105952b39eb` |
 | `ps5pcgl-runtime.json` (manifest) | 497 669 B | `d4456f3ef39e8740b76b95bf9a0ef00f2626f09456ae23eb9c518627a36f878a` |
 | the template's `template.json` | — | `53c48a3266f9e092ad56e96c7a05108617384dcd08d4f11becd330ad962e4bbc` |
@@ -132,8 +132,9 @@ A single run (no reproducibility comparison), each step once, after all code cha
 | `SOURCES.txt` | — | `a2c0625b6fa90db2e51ab513bc5e7d238b86ed1c35c9e9f22603537092132a32` |
 | `release.json` | — | `26d6584763766a999d518d1a2af03602deccbdc9addd5621aeb844106e4c7d16` |
 
-**Before app 1.4.4 is released, the GitHub release `runtime-0.2.0-ps5pcgl.38` must be published with both assets** (the folder
-above; `native_app.py release` refuses without `scripts/release_check_runtime_assets.py`). Patches: 0111
+**Before app 1.4.4 is released, the GitHub release `runtime-0.2.0-ps5pcgl.38` must be published with its 6 assets** (the folder
+above without `pw.bin`, which goes into the app zip: both zips, `ps5pcgl-runtime.json`, `release.json`, `SHA256SUMS`, `SOURCES.txt`;
+the app pins and downloads two of them — the runtime zip and the template zip; `native_app.py release` refuses without `scripts/release_check_runtime_assets.py`). Patches: 0111
 `fe7470517c0617af59e40145f18ec2486acef0e73d02e43935872e462c451edb`, 0112 `2ee662cbbe31dca9198ee77469ab2a676066006dbb2a6e7cbcdc8306a41e53ba`, 0113 `94045dc26941d03edc558c9fc64bd4086939a31205d6190c2c9c866c9f1c5a48`; 0114 `8df0aa618953afc452de0b17706a961cfc6a80c64bebea85499cab0df83aff89`; Wine 1262 `3100cf1fb86d04a8a1137200de4bf83b508ac82b8919c10e62fb21231e619928`, 1261 `333126f0b0db57e254b7da593bfe54bc458789929f42b8ea3f38da2063ec88eb`, 1266
 `476a3b51351dd1f386e620cff5d72c426776185b57b885ede95b12c6a7c17546`.
 
@@ -150,7 +151,9 @@ closed at once does not leave the first).
 
 The rollback to `.37` is app **1.4.3** with its host, not the runtime alone: 1.4.4 pins `.38` and runs `.38`'s `/app0/pw.bin`.
 
-1. Restore 1.4.3 from the copy `dist/known-good/<build 1.4.3>/` (skill `app-change`, "Rollback").
+1. Restore 1.4.3 / `235d2eafa1fd` from the **complete** zip `dist/known-good/235d2eafa1fd/PPSA99587-1.4.3-test.zip` (the
+   `PPSA99587/` folder with the `.37` host `pw.bin` `2c256dbe…`; `package/` alone does not have it), then `package/` and
+   `manifest.json` to `.toolchain/deployed/PPSA99587/` (skill `app-change`, "Rollback").
 2. Runtime `.37` stays on the console (`pw-0.2.0-ps5pcgl.37`, `runtime/template/0.2.0-ps5pcgl.37`; downloading `.38` does not
    touch them). Only when its files must be uploaded again — always with `--in-title`:
 

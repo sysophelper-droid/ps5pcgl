@@ -48,7 +48,7 @@ bought and contains no tools for that.
    you press **Play**. After the download the app asks you to restart it once.
 
 The app ZIP includes the Wine host (`pw.bin`). The app downloads the remaining files from the
-runtime release that matches the app version (1.4.3 and newer: [runtime-0.2.0-ps5pcgl.37](../../releases/tag/runtime-0.2.0-ps5pcgl.37); 1.4.2: [runtime-0.2.0-ps5steam.36](../../releases/tag/runtime-0.2.0-ps5steam.36)) and checks the download against the SHA-256 pinned
+runtime release that matches the app version (1.4.4: `runtime-0.2.0-ps5pcgl.38` — a local build, not published yet; 1.4.3: [runtime-0.2.0-ps5pcgl.37](../../releases/tag/runtime-0.2.0-ps5pcgl.37); 1.4.2: [runtime-0.2.0-ps5steam.36](../../releases/tag/runtime-0.2.0-ps5steam.36)) and checks the download against the SHA-256 pinned
 in the app build. The runtime belongs to the launcher title and uses the launcher's Home tile.
 
 ## App updates

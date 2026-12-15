@@ -220,7 +220,7 @@ Wejście: `SteamAppInstallInfo.launch[]` (WP-B) i lista plików instalacji (`PeI
      zmienia. Błąd nie zatrzymuje startu. `runtime.stage 901`: 1 skopiowano 3.1.1, 2 przywrócono 2.6.2, 3 jak trzeba, 4 obcy plik,
      5 runtime bez `dxvk3`, 6 gra nie rysuje przez DXVK; +10 gdy 3.1.1 wybrane i użyte; `runtime.failed 901` = errno.
      Od 1.4.4 (O10, częściowo): znacznik nie jest zapisywany ponownie, gdy jego treść by się nie zmieniła — start, który niczego
-     nie zmienia, nic nie zapisuje (bez `fsync`); przy każdym starcie pliki są nadal czytane i porównywane. Odłożone (zaległości):
+     nie zmienia, nie przepisuje znacznika (bez zapisu i `fsync`; pozostały plik `.new` po przerwanym starcie jest nadal usuwany); przy każdym starcie pliki są nadal czytane i porównywane. Odłożone (zaległości):
      szybka ścieżka z metadanych plików (`/data` to nullfs nad bfs; brak dowodów z konsoli) i kolejność trwałości (`fsync`
      folderów przed usunięciem starego skrótu albo znacznika).
    - Pozostałe przełączniki `.23` — wyłącznie przez „Zmienna środowiska” (albo dane `game_fixes`, poz. 40): `PW_REAL_NETTABLES=1`

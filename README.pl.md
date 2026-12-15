@@ -47,7 +47,7 @@ tego narzędzi.
    naciśnięciu **Graj**. Po pobraniu aplikacja poprosi o jednorazowe ponowne uruchomienie.
 
 Archiwum ZIP aplikacji zawiera hosta Wine (`pw.bin`). Aplikacja pobiera pozostałe pliki z
-wydania runtime'u zgodnego z wersją aplikacji (1.4.3 i nowsze: [runtime-0.2.0-ps5pcgl.37](../../releases/tag/runtime-0.2.0-ps5pcgl.37); 1.4.2: [runtime-0.2.0-ps5steam.36](../../releases/tag/runtime-0.2.0-ps5steam.36)) i sprawdza pobrane archiwum względem sumy SHA-256
+wydania runtime'u zgodnego z wersją aplikacji (1.4.4: `runtime-0.2.0-ps5pcgl.38` — kompilacja lokalna, jeszcze nieopublikowana; 1.4.3: [runtime-0.2.0-ps5pcgl.37](../../releases/tag/runtime-0.2.0-ps5pcgl.37); 1.4.2: [runtime-0.2.0-ps5steam.36](../../releases/tag/runtime-0.2.0-ps5steam.36)) i sprawdza pobrane archiwum względem sumy SHA-256
 przypiętej w kompilacji aplikacji. Runtime działa w obrębie tytułu launchera i korzysta z jego kafelka na ekranie głównym.
 
 ## Aktualizacje aplikacji

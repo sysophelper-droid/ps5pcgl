@@ -122,8 +122,10 @@ entries) and adjacent pairs are compared. The index is accepted and rejected exa
 `tests/cover_index_diff_harness.c`, also through `load_index`: a rejected file leaves an empty index with the public key).
 As a read now allocates nothing but the file buffer, under memory pressure it returns 0/-2 where the 1.4.3 hash set
 could return -1 (intended). A save reserves the index buffer before replacing the image file, so a lack of
-memory never leaves the old index naming a new image. Measured on a Mac (`-O2`, full 1024-slot index): the duplicate check alone
-64 µs → 15 µs (worst data shape 17 µs), the whole index read 335 µs → 173 µs (the rest is the file's SHA-256).
+memory never leaves the old index naming a new image. Measured on a Mac (`-O2`, full 1024-slot index): against the pairwise comparison the duplicate check
+alone 64 µs → 15 µs (worst data shape 17 µs), the whole index read 335 µs → 173 µs (the rest is the file's SHA-256);
+against 1.4.3's hash set the gain is only in the probe chain (the worst-case benchmark: 432 µs → 15 µs) — with ordinary
+ids the check takes longer (0.8 µs → 15 µs) and the whole read 158 µs → 173 µs (the price of a guaranteed bound).
 
 Epic cover URLs are saved by every sync into the private file `epic-art.bin` (bound to the account by a digest, without
 the account identifier, with a checksum); after a start with the library from cache, the URLs are loaded from it, so missing

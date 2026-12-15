@@ -125,7 +125,7 @@ Każdy krok raz, po wszystkich zmianach kodu — jeden przebieg (bez porównania
 
 | Plik | Rozmiar | SHA-256 |
 | --- | --- | --- |
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.38.zip` (bez `pw.bin`; 2495 wpisów, 2483 pliki) | 374 110 593 B | `786761af7006461e3b4ca444a2e2c39e4dd429db2b38d5d97d2526cbbe0c6194` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.38.zip` (bez `pw.bin`; 2495 wpisów zipu: 2483 pliki opisane w manifeście runtime'u + sam manifest + 11 plików `runtime/gbe/`) | 374 110 593 B | `786761af7006461e3b4ca444a2e2c39e4dd429db2b38d5d97d2526cbbe0c6194` |
 | `ps5pcgl-template-0.2.0-ps5pcgl.38.zip` (1933 wpisy, 1932 pliki + `template.json`) | 136 932 446 B | `4271552a2157cf071f3bd05b5bd0a9405040c2cf8fd398b4b894d105952b39eb` |
 | `ps5pcgl-runtime.json` (manifest) | 497 669 B | `d4456f3ef39e8740b76b95bf9a0ef00f2626f09456ae23eb9c518627a36f878a` |
 | `template.json` szablonu | — | `53c48a3266f9e092ad56e96c7a05108617384dcd08d4f11becd330ad962e4bbc` |
@@ -133,8 +133,9 @@ Każdy krok raz, po wszystkich zmianach kodu — jeden przebieg (bez porównania
 | `SOURCES.txt` | — | `a2c0625b6fa90db2e51ab513bc5e7d238b86ed1c35c9e9f22603537092132a32` |
 | `release.json` | — | `26d6584763766a999d518d1a2af03602deccbdc9addd5621aeb844106e4c7d16` |
 
-**Przed wydaniem aplikacji 1.4.4 musi być opublikowane wydanie GitHub `runtime-0.2.0-ps5pcgl.38` z oboma zasobami** (folder
-wyżej; `native_app.py release` odmawia bez `scripts/release_check_runtime_assets.py`). Łatki: 0111
+**Przed wydaniem aplikacji 1.4.4 musi być opublikowane wydanie GitHub `runtime-0.2.0-ps5pcgl.38` z 6 zasobami** (folder
+wyżej bez `pw.bin`, który idzie do zipu aplikacji: oba zipy, `ps5pcgl-runtime.json`, `release.json`, `SHA256SUMS`, `SOURCES.txt`;
+aplikacja przypina i pobiera dwa z nich — zip runtime'u i zip szablonu; `native_app.py release` odmawia bez `scripts/release_check_runtime_assets.py`). Łatki: 0111
 `fe7470517c0617af59e40145f18ec2486acef0e73d02e43935872e462c451edb`, 0112 `2ee662cbbe31dca9198ee77469ab2a676066006dbb2a6e7cbcdc8306a41e53ba`, 0113 `94045dc26941d03edc558c9fc64bd4086939a31205d6190c2c9c866c9f1c5a48`; 0114 `8df0aa618953afc452de0b17706a961cfc6a80c64bebea85499cab0df83aff89`; Wine 1262 `3100cf1fb86d04a8a1137200de4bf83b508ac82b8919c10e62fb21231e619928`, 1261 `333126f0b0db57e254b7da593bfe54bc458789929f42b8ea3f38da2063ec88eb`, 1266
 `476a3b51351dd1f386e620cff5d72c426776185b57b885ede95b12c6a7c17546`.
 
@@ -150,7 +151,9 @@ kursorze nad HUD-em DXVK) i Direct3D 12 (VKD3D-Proton), Death Stranding z reguł
 
 Wycofanie na `.37` to aplikacja **1.4.3** z jej hostem, nie sam runtime: 1.4.4 przypina `.38` i uruchamia `/app0/pw.bin` `.38`.
 
-1. Przywrócić 1.4.3 z kopii `dist/known-good/<build 1.4.3>/` (skill `app-change`, „Rollback”).
+1. Przywrócić 1.4.3 / `235d2eafa1fd` z **całego** zipu `dist/known-good/235d2eafa1fd/PPSA99587-1.4.3-test.zip` (folder
+   `PPSA99587/` z hostem `.37` `pw.bin` `2c256dbe…`; sam `package/` go nie ma), potem `package/` i `manifest.json` do
+   `.toolchain/deployed/PPSA99587/` (skill `app-change`, „Rollback”).
 2. Runtime `.37` zostaje na konsoli (`pw-0.2.0-ps5pcgl.37`, `runtime/template/0.2.0-ps5pcgl.37`; pobieranie `.38` ich nie
    dotyka). Tylko gdy jego pliki trzeba wgrać ponownie — zawsze z `--in-title`:
 
