@@ -31,6 +31,11 @@ import sys
 import zipfile
 from pathlib import Path
 
+if __package__:
+    from .patch_mail import patch_subject
+else:
+    from patch_mail import patch_subject
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "docker/runtime"))
 import runtime_manifest as rm  # noqa: E402
 
@@ -105,19 +110,16 @@ def next_version(version: str) -> str:
 
 def patch_header(path: Path) -> tuple[str, str]:
     """(author, subject) from a git format-patch file; the subject without [PATCH] and the ps5steam: prefix."""
-    author, subject, lines = "", "", Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
-    for i, line in enumerate(lines):
-        if line.startswith("From: ") and not author:
-            author = line[6:].strip()
-        elif line.startswith("Subject: ") and not subject:
-            subject = line[9:]
-            for cont in lines[i + 1:]:
-                if not cont.startswith((" ", "\t")):
-                    break
-                subject += " " + cont.strip()
-        elif not line and author and subject:
+    lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+    author = ""
+    for line in lines:
+        if not line:
             break
-    subject = re.sub(r"^\[PATCH[^\]]*\]\s*", "", subject.strip())
+        if line.startswith("From: "):
+            author = line[6:].strip()
+            if author:
+                break
+    subject = re.sub(r"^\[PATCH[^\]]*\]\s*", "", patch_subject(lines))
     subject = re.sub(r"^ps5steam:\s*", "", subject)
     if not author or not subject:
         raise ReleaseError(f"{Path(path).name}: no From:/Subject: header (git format-patch)")

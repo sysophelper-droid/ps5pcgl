@@ -234,6 +234,18 @@ class Bump(Release):
         self.assertIn(f'-    "runtime_version": "{self.old}",', out)
         self.assertIn(f'+    "runtime_version": "{self.new}",', out)
 
+    def test_folded_mime_subject_becomes_unicode_in_the_lock(self):
+        patch = self.patches / f"{self.n + 1:04d}-polish-subject.patch"
+        subject = ("[PATCH 12/12] =?UTF-8?q?ps5steam:_=C4=84?=\n"
+                   "\t=?UTF-8?B?xJg=?=\n"
+                   " =?ISO-8859-2?B?IHphv/Oz5g==?=")
+        patch.write_text(patch_text("placeholder").replace("[PATCH] ps5steam: placeholder", subject), encoding="ascii")
+
+        rc, _, err = self.cli("bump")
+        self.assertEqual(rc, 0, err)
+        entry = rr.load(self.lock)[0]["fork"]["patches"][-1]
+        self.assertEqual(entry["origin"], "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ĄĘ zażółć continued")
+
     def test_explicit_version_and_capabilities(self):
         self.add_patch(self.n + 1, "one")
         self.add_patch(self.n + 2, "two", author="Someone Else <someone@example.org>")
