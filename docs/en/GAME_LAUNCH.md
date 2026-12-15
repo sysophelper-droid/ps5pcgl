@@ -347,6 +347,7 @@ response ≤ 1 MiB, timeout 5 s; worker thread only.
 | `runtime.stage` / `runtime.failed` | 890 engine rule ([GAME_PROFILES.md](GAME_PROFILES.md) 2e): 1 NW.js, 2 FNA without FNA3D, 3 MonoGame DesktopGL, 4 SIL, 5 XNA, 10 Watcom, 11 OpenGL-only program; 891 processor keys; 892 `SteamGameId`/`SteamAppId`; 893 UDK `EULAAccepted`; 894 game recipe (`RECIPE_*` bits: 1 graphics, 2 memory, 4 `dxvk.conf`, 8 arguments, 16 Windows version, 32 file, 64 installer keys, 128 WineD3D, 256 view, 512 env line (1.4.3) — never a name); 895 `LC_ALL` (1–4) | as described; failed = errno |
 | `runtime.stage` / `runtime.failed` | since 1.2.0 ([GAME_PROFILES.md](GAME_PROFILES.md) 2e–2h): 896 `WINE_D3D_CONFIG` (1 vulkan, 2 no3d, +10 with `VideoMemorySize`, 3 runtime without `wine_d3d_config`, 4 no free line, 5 the profile names the variable itself); 897 `.23` switches (bits: 1 `PW_SMALL_SECTIONS`, 2 `PW_SAFE_SUSPEND`, 4 `PW_CHILDREN`, 8 option without `child_processes`, 16 no line for `PW_CHILDREN`, 32 one-process words left out, 64 a switch left out); 898 `libcef.dll` proxy (`CEF_PROXY_*` code +10 off +100 Chromium 138+); 899 MSI packages ([MSI_PACKAGE.md](MSI_PACKAGE.md)); 900 game fixes table (`GAME_FIXES_*` bits); 901 "DXVK" 3.1.1 (1–6, +10) | as described; failed = errno |
 | `runtime.stage` / `runtime.failed` | 906 (1.4.5) memory fix after a crash ([GAME_PROFILES.md](GAME_PROFILES.md) "Memory fix after a crash"): 1 question on the result screen, 2 answered before, 3 runtime without Wine 1266, 4 variable named, 5 runtime unreadable, 6 refusal in the log outside the 180 s window, 10 Yes written, 11 No written | failed = errno (ENOSPC: no free env line) |
+| `runtime.stage` / `runtime.failed` | since 1.4.5 (§9): 885 = 7 base layer ready after waiting for the background job; 407 background job (1 started, 2 installed, 3 ready already, 4 skipped, 5 cancelled; failed = errno), 408 its time in ms, 409 how long a game start waited, in ms; 920 file-system types at the DXVK 3 check (10 × `/data` class + game class); 921 start file list (1 from the kept one, 2 built and kept, 3 built, not kept, 4 built, keeping failed; failed = errno of reading it), 922 its time in ms | as described |
 
 ## 8. UI texts (for WP-J; English, Polish original in parentheses)
 
@@ -363,6 +364,76 @@ response ≤ 1 MiB, timeout 5 s; worker thread only.
 | prospero-win library full | “The Prospero Win library is full (32 entries). Remove unused profiles.” („Biblioteka Prospero Win jest pełna (32 pozycje). Usuń nieużywane profile.”) |
 | Result: crash / no image / forced close | “The game ended with an error.” / “The game ended before displaying anything.” / “The game did not close and was terminated.” („Gra zakończyła się błędem.” / „Gra zakończyła się przed wyświetleniem obrazu.” / „Gra nie zamknęła się i została zakończona.”) |
 | Tile | “Home screen tile created.” / “The tile appears after ShadowMountPlus refreshes.” / “Could not create the tile.” („Utworzono kafelek na ekranie głównym.” / „Kafelek pojawi się po odświeżeniu ShadowMountPlus.” / „Nie udało się utworzyć kafelka.”) |
+
+## 9. Faster game start (1.4.5: O11, O8, O10)
+
+Console trials: GAME_LAUNCH_VERIFICATION.md. Source: research/PEERS_2026-12-12.md §1.
+
+### Wine base prepared ahead (O11)
+
+The first game after a runtime change waited in stage 7 for the base layer `<pw>/base/<version>/` (`runtime_base_install`, a copy
+of the template's `drive_c/windows` files with SHA-256 checks). Now a background thread prepares the layer
+(`runtime_base_background_start`, `src/runtime_prospero.c`):
+
+- start: in `main.c` right after the runtime selection (`system_update_base_start`, before the first "Play"; a new runtime is
+  selected only by restarting the app), again after the check of the Settings start-up job and after every runtime or
+  template-only download/repair that ended well — always only when `runtime_fetch` has just checked the template against the
+  pinned `template.json` (`template_state` OK); the job never blocks games (the Settings "busy" state is unchanged), and a
+  download job stops it first (`runtime_base_background_wait`) so it never reads a template being replaced;
+- the thread checks the conditions itself: the `/data` root, `runtime_check` QUICK of the active package, the `base_layers`
+  capability, active version = pinned version, the template folder — otherwise it ends without writing (407 = 4); it copies only
+  from a `template.json` of the pinned SHA-256 (another: `EBADMSG`, nothing written);
+- the `.ps5pcgl-base` marker holds the digest of the `template.json` its files were checked against; "ready" = that digest equals
+  the current template's (a repaired or replaced template of the same version installs the layer again — files of the right digest
+  stay; a 1.4.4 marker without a digest too). Before the marker every folder of the layer (and `windows/` and the root) is fsynced:
+  after a power cut the marker never survives without its files;
+- one layer install at a time in the process (the only writer of `<pw>/base`): the background job and a game start's stage 7 share
+  one "slot" (`runtime_base_shared`). A game start meanwhile waits (every 50 ms; the stage 7 bar shows the background job's bytes;
+  cancelling the start ends only the wait, never the job), then calls `runtime_base_install`, which returns at once once the marker
+  is written (885 = 7) — no double copy and no race on the same folder;
+- a stop (app Exit: `system_update_exit`, teardown: `system_update_stop` — after it no job starts any more; the Settings start-up
+  job is not detached until it has decided on the queue) is checked after every file; files are copied through
+  `.ps5steam-part` + `rename`, so a stopped job leaves only good files and no marker — the next job or a game start resumes them
+  (files of the right size and SHA-256 are kept). A failed job = today's path in the game start.
+
+Expected gain: the first game after a runtime update does not wait for the layer copy (on the console so far tens of seconds in
+stage 7 — to be measured: 408 vs the old stage 7 time); a game started before the job ends waits only for the rest.
+
+### Start file list (O8)
+
+Every "Play" loaded all stored manifests of the install (Steam/Epic/GOG) to collect the `.exe` programs, Unity files,
+`steam_api`, PE hints from names and libraries read for content (`collect_files`). The result is a pure function of the manifests
+and of this app version's code, so it is kept in `<game>/.ps5steam/startfiles.bin` and used again while its key matches.
+
+- Only on the console's own storage (record `target_id` = internal storage, file system not exFAT/FAT, a real `.ps5steam` folder,
+  not a link): removable storage gives no reliable snapshot of the manifests — there the list is built as before (921 = 3).
+- Key (SHA-256): the app build id (any other build rebuilds the list — the collecting logic may have changed), the list limits,
+  the game id, every depot of the install record (id, installed and target manifest, bytes) and the `stat` of every stored
+  manifest file (device, inode, size, `mtime` and `ctime` in ns). A manifest is written atomically (new file + `rename`), so an
+  update, a repair or moving the game changes the key.
+- Why it is safe: the list reads no game files, only the manifests; a manifest does not change without its `stat` changing. Any
+  doubt = no key and a build as before: local games (their list is a walk of the folder — a file added in a subfolder does not
+  change a cheap key), a record without manifests, a manifest that cannot be checked.
+- The key is computed a second time after the list is read; another one (a manifest replaced meanwhile) = rebuilt. Every kept
+  name must pass the install plan's name rules (`storage_relative_path_check`: no `..`, no absolute path) and be a regular file
+  inside the game folder reached without links — the file's digest only guards against damage, not against a change by someone who
+  can write the game folder. Read without blocking (`O_NONBLOCK`, a FIFO refused), written through a fresh temporary file (`O_EXCL`).
+- The file: magic, key, counts, entries (size, offset), names, marker files, SHA-256 of everything at the end; limit
+  `8+32+20+1024×12+128 KiB+8×263+32` B (about 143 KiB). Any size, bound, string or digest error = rebuilt and written again.
+  A failed write (921 = 4) does not stop the start.
+
+Expected gain: the second and later "Play" without loading the manifests (big Steam games: tens of thousands of entries, a few
+MB on `/data` or USB); the time is in 922 (built vs kept).
+
+### File-system type (O10, diagnostics only)
+
+The DXVK 3 quick path (no re-hashing of the DLLs) depends on whether the file system of the prefix and of the game changes the
+modification time reliably (on the console `/data` is `nullfs` over `bfs`, USB is exFAT). At the DXVK 3 check (only when 3.1.1 is
+wanted) the app writes one event `runtime.stage 920` = 10 × class(`/data`: the private data root) + class(game folder) — before
+the check itself, so also when it fails. Classes from a fixed
+list (`app_paths_fs_class`, `f_fstypename` of `statfs`): 1 `bfs`, 2 `nullfs`, 3 exFAT (`exfat`, `exfatfs`), 4 `ufs`,
+5 `msdosfs`, 6 `tmpfs`, 7 `pfs`, 8 `unionfs`, 9 any other name, 0 unknown (statfs failed). No names or paths. Example:
+`920 = 23` — `/data` on `nullfs`, game on exFAT.
 
 ## Night 2026-11-15: L2 at start
 

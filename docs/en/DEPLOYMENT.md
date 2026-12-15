@@ -120,6 +120,23 @@ error the rollback removes added files and created folders, and restores the cop
 (indexes 0–7; since version 1.0.0 the package has 10 files — `sce_sys/pic0.dds` and `pic1.dds`, the Home background, were added
 — so indexes 0–9). Success: `install.update_ready 8`, since 1.0.0 `install.update_ready 10`.
 
+### Unchanged files (O18, since 1.4.5)
+
+A file of the previous package whose bytes are the new one's (the same size and SHA-256 of the copy on this computer, and the
+installed package's manifest — `files_sha256` of `.toolchain/deployed/PPSA99587/manifest.json` — names the same digest) is not
+embedded: its row in `update_data.h` has `data = NULL` (`write_update_data`, listed in `kept_files` of `update-build-info.json`).
+The updater checks such a file on the console like any other (size + SHA-256 before anything changes and again at the end) and
+keeps it only when it is what a rewrite would make it: a regular file, mode 0755, one link — no staged copy, no `rename`, no
+`.ps5steam-old-…` backup, so a rollback never touches it. Another mode, a second link or other content rejects the whole update
+without changes (then `native_app.py update --full` writes every file). A change after the first check shows at the last one and
+rolls the published files back. Skipping works only with the `deployed` manifest (not the `known-good` stand-in of a first
+update), with well-formed digests and without `--full` (`installed_digests`); otherwise everything is written as before. Success:
+`install.update_ready 10` with `error` = the number of files kept (e.g. 9 when only `eboot.bin` changed).
+
+Measured (2026-12-15, `2ca39e81fe12` → `7996b31a076d`, both 1.4.4): embedded 42 743 457 B → 32 740 563 B (−10.0 MB); written on the
+console 52.3 MB → 32.7 MB; 9 of 10 files kept (everything but `eboot.bin`). The release path (`native_app.py release`, a zip with
+the full package) and the in-app self-update (`app_update.c`) are unchanged.
+
 ## The `.pkg` package (since version 1.0.0)
 
 For distribution to other people: `python3 scripts/native_app.py pkg` builds the app without a log host and packs it into

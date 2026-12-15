@@ -17,12 +17,12 @@
 
 /* ---- fakes ---- */
 static const RuntimeFetchPin pin = {"0.2.0-ps5steam.36", "z.zip", "", "", "", "", 374019138ull, 1098088376ull, 2487u, 2475u,
-                                   "t.zip", "", "", 136936308ull, 382372968ull, 1933u, 1932u, NULL};
+                                   "t.zip", "", "1f0c53d3aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 136936308ull, 382372968ull, 1933u, 1932u, NULL};
 const RuntimeFetchPin *runtime_fetch_pin(void) { return &pin; }
-static int status_rc = RUNTIME_FETCH_STATE_MISSING; static atomic_int status_gate;
+static int status_rc = RUNTIME_FETCH_STATE_MISSING, status_template = RUNTIME_FETCH_STATE_OK; static atomic_int status_gate;
 int runtime_fetch_status(unsigned mode, RuntimeFetchStatus *out)
 {
-    (void)mode; memset(out, 0, sizeof(*out)); if (status_rc >= 0) out->state = status_rc;
+    (void)mode; memset(out, 0, sizeof(*out)); if (status_rc >= 0) out->state = status_rc; out->template_state = status_template;
     while (atomic_load(&status_gate)) usleep(1000);   /* the recovery writes: never detached */
     return status_rc;
 }
@@ -83,6 +83,18 @@ void app_update_detached(void) { ++detached_calls; }
 int app_update_resume_failures(void) { return resume_failures; }
 int app_update_parse_version(const char *text, uint32_t *packed) { (void)text; *packed = 1003000u; return 0; }   /* this program: 1.3.0 */
 void app_update_format_version(uint32_t packed, char out[16]) { snprintf(out, 16, "%u.%u.%u", packed / 1000000u, packed / 1000u % 1000u, packed % 1000u); }
+/* O11: the background base layer job (runtime_prospero.c) - counted, never run here. */
+static atomic_int base_starts, base_cancels, base_stops, base_waits, base_seq, base_start_at, base_stop_at, base_gate, base_entered, base_bad_args;
+int runtime_base_background_start(const char *runtime_dir, const char *version, const char *sha)
+{
+    if (runtime_dir || !version || strcmp(version, pin.version) || !sha || strcmp(sha, pin.template_manifest_sha256)) atomic_fetch_add(&base_bad_args, 1);
+    atomic_store(&base_entered, 1);
+    while (atomic_load(&base_gate)) usleep(1000);   /* the exact hand-off of the start-up job (review finding 5) */
+    atomic_fetch_add(&base_starts, 1); atomic_store(&base_start_at, atomic_fetch_add(&base_seq, 1) + 1); return 0;
+}
+void runtime_base_background_cancel(void) { atomic_fetch_add(&base_cancels, 1); }
+void runtime_base_background_wait(void) { atomic_fetch_add(&base_waits, 1); }
+void runtime_base_background_stop(void) { atomic_fetch_add(&base_stops, 1); atomic_store(&base_stop_at, atomic_fetch_add(&base_seq, 1) + 1); }
 static AppUpdateStatus last;
 void app_update_last_status(AppUpdateStatus *out) { *out = last; }
 static int diag_codes[256]; static unsigned diag_count; static pthread_mutex_t diag_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -139,6 +151,7 @@ int main(void)
           !strcmp(s.up_current, "1.3.0") && s.up_prerelease == 1 && s.up_found_seq == 1 && !s.up_prev[0] && check_channel == 1 && check_force == 0, 12);
     CHECK(strlen(s.notes) == UI_UPD_NOTES_BYTES - 2 && s.notes[UI_UPD_NOTES_BYTES - 3] == 'a', 13);   /* the 2-byte letter did not fit */
     CHECK(emitted(1101) && emitted(1120), 14);
+    CHECK(atomic_load(&base_starts) == 1, 15);   /* O11: the start-up check starts the base layer job */
     /* the runtime download: progress, one job at a time, cancellable before its commit; installed: a restart is needed */
     atomic_store(&gate, 1);
     CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 20);
@@ -151,6 +164,7 @@ int main(void)
     s = wait_idle();
     CHECK(s.rt_state == UI_RTF_OK && s.restart_pending == UI_RESTART_RUNTIME && s.restart_seq == 1 && !s.job && run_flags == 0 && emitted(1105) && emitted(1125), 24);
     CHECK(!s.rt_part && !s.rt_done && !s.rt_total, 240);   /* the job's end leaves no part behind */
+    CHECK(atomic_load(&base_starts) == 2 && atomic_load(&base_waits) == 1, 242);   /* O11: a job that ended well starts it again; it waited first */
     CHECK(s.rt_end_seq == 1 && s.rt_end_state == UI_RTF_OK && !s.rt_end_recover && !s.rt_end_error, 241);   /* 1.4.3 review: its own end */
     /* a repair that found nothing to download: no new restart reason */
     run_downloaded = 0; CHECK(system_update_command(UI_SYS_CMD_REPAIR) == 0, 25); s = wait_idle(); run_downloaded = 1;
@@ -178,6 +192,7 @@ int main(void)
     CHECK(system_update_command(UI_SYS_CMD_CANCEL) == 0, 291);
     atomic_store(&gate, 0); s = wait_idle(); run_deaf = 0;
     CHECK(s.rt_state == UI_RTF_CANCELLED && s.cancelled_seq == 1 && s.restart_seq == 2, 292);
+    int starts = atomic_load(&base_starts);
     /* cancel while downloading: the job's result says so (cancelled_seq), asked once */
     atomic_store(&gate, 1);
     CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 30);
@@ -198,6 +213,7 @@ int main(void)
     CHECK(s.rt_end_seq == ends + 1 && s.rt_end_state == UI_RTF_FAILED && !s.rt_end_recover && s.restart_seq == 3, 412);   /* before it: no restart */
     run_rc = RELEASE_FETCH_E_HTTP; run_http = 429; CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 42); s = wait_idle();
     CHECK(s.rt_error_class == UI_SYSERR_LIMIT, 43);
+    CHECK(atomic_load(&base_starts) == starts, 44);   /* O11: cancelled or failed jobs start nothing (the launch path stays) */
     run_rc = RUNTIME_FETCH_E_VERIFY; run_http = 0; CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 44); s = wait_idle();
     CHECK(s.rt_error_class == UI_SYSERR_CHECKSUM, 45);
     run_rc = RELEASE_FETCH_E_SPACE; CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 46); s = wait_idle();
@@ -306,13 +322,26 @@ int main(void)
     CHECK(!s.restart_pending, 95);
     system_update_reset_for_test();
     folder_known = 0; system_update_startup(APP_UPDATE_RESUME_COMPLETED, -1); system_update_status(&s); CHECK(!s.restart_pending && !s.version_mismatch, 96);
+    system_update_reset_for_test(); check_rc = 1; run_rc = 0; run_http = 0; atomic_store(&base_starts, 2);
+    /* 1.4.5 review (finding 1): a start-up check whose template failed queues nothing; a repair that ends well does */
+    status_template = RUNTIME_FETCH_STATE_CORRUPT;
+    CHECK(system_update_command(UI_SYS_CMD(UI_SYS_CMD_STARTUP, 0)) == 0, 243); s = wait_idle();
+    CHECK(atomic_load(&base_starts) == 2, 244);
+    status_template = RUNTIME_FETCH_STATE_OK;
+    CHECK(system_update_command(UI_SYS_CMD_REPAIR) == 0, 245); s = wait_idle();
+    CHECK(atomic_load(&base_starts) == 3 && !atomic_load(&base_bad_args), 246);
+    system_update_base_start(-1, RUNTIME_FETCH_STATE_OK); system_update_base_start(0, RUNTIME_FETCH_STATE_CORRUPT);
+    CHECK(atomic_load(&base_starts) == 3, 247);                        /* main.c: only with a checked template */
+    system_update_base_start(0, RUNTIME_FETCH_STATE_OK); CHECK(atomic_load(&base_starts) == 4, 248);
     /* 1.4.3 review: Exit accepted - a runtime job before its commit is cancelled at once (the teardown only waits for it); past its
      * commit it is not (the exit waits for the install); nothing that writes: nothing to do */
     system_update_reset_for_test(); diag_clear();
     CHECK(system_update_exit() == 0 && !emitted(1127), 97);
     atomic_store(&gate, 1);
     CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 970); wait_done(50);
+    int cancels = atomic_load(&base_cancels);
     CHECK(system_update_exit() == 1 && emitted(1127), 971);
+    CHECK(atomic_load(&base_cancels) == cancels + 1, 9710);   /* O11: Exit also stops the base layer job */
     system_update_status(&s); CHECK((s.cancelling && !s.can_cancel) || !s.busy, 972);
     s = wait_idle(); atomic_store(&gate, 0);
     CHECK(s.rt_state == UI_RTF_CANCELLED && s.rt_end_state == UI_RTF_CANCELLED && s.cancelled_seq == 1 && !s.restart_pending, 973);
@@ -328,6 +357,7 @@ int main(void)
     usleep(20000); diag_clear();
     system_update_stop();
     CHECK(emitted(1126) && detached_calls == 1, 101);
+    CHECK(atomic_load(&base_stops) >= 1, 1010);   /* O11: a detached check still stops the base layer job */
     diag_clear(); atomic_store(&check_gate, 0); s = wait_idle();
     CHECK(!s.busy && !emitted(1121), 102);   /* the detached worker no longer logs */
     /* exit during the runtime recovery of the start-up job: waited for (it writes), never detached */
@@ -339,6 +369,18 @@ int main(void)
     system_update_stop(); pthread_join(helper, NULL);
     system_update_status(&s);
     CHECK(!emitted(1126) && !s.busy && detached_calls == 1, 106);
+    /* review finding 5: a stop while the start-up job is between its check and the base queue waits for it (no detach), and
+     * the base job is stopped only after it was queued */
+    system_update_reset_for_test(); system_update_set_stop_wait_for_test(50); check_rc = 1;
+    atomic_store(&base_entered, 0); atomic_store(&base_gate, 1);
+    CHECK(system_update_command(UI_SYS_CMD(UI_SYS_CMD_STARTUP, 0)) == 0, 1060);
+    for (int i = 0; i < 2000 && !atomic_load(&base_entered); ++i) usleep(1000);
+    CHECK(atomic_load(&base_entered), 1061);
+    diag_clear(); pthread_create(&helper, NULL, release_later, &base_gate);
+    system_update_stop(); pthread_join(helper, NULL);
+    CHECK(!emitted(1126) && atomic_load(&base_start_at) < atomic_load(&base_stop_at), 1062);
+    int stops = atomic_load(&base_stops);
+    system_update_stop(); CHECK(atomic_load(&base_stops) == stops + 1, 107);   /* O11: no worker left: the base job is still joined */
     /* exit during the swap of an install: waited for to the end (no detach) */
     system_update_reset_for_test(); check_rc = 0;
     s = start_check_found(); CHECK(s.up_state == UI_UPD_AVAILABLE, 110);

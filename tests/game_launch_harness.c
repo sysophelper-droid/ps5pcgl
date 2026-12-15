@@ -48,6 +48,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <dirent.h>
+#include <fcntl.h>
 
 /* ---- diagnostics recorder: codes in range, never more than a bounded count ---- */
 static int diag_bad, diag_count, stage_trace[64], stage_count, failed_code = -1, failed_error = -1;
@@ -67,6 +69,8 @@ static int gog_script_stage = -1, gog_script_failed = -1;   /* 1.2.8: 870 GOG in
  * WINE_D3D_CONFIG, 897 runtime .23 switches, 898 libcef.dll proxy (C39 P0), 899 MSI packages (C38), 900 per-game fixes table (C40),
  * 901 DXVK 3.1.1 of the profile (C37) - stages in order, last failure */
 static int peer_stage[12][8], peer_count[12], peer_failed[12] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+/* 1.4.5 task P: 920 file systems at the DXVK 3 check (O10), 921/922 the start file list (O8): stage, failed errno, time seen. */
+static int fs_stage[4], fs_count, start_files[4], start_files_count, start_files_failed = -1, start_files_ms;
 /* PEERS 33: 5106 local copy verdict*10+source, 5108 its licence gate, 5110+status Steam Input map (value: sets / lost / errno). */
 static int steam_local = -1, steam_gate = -1, steam_input = -1, steam_input_value = -1;
 void diag_emit(diag_event event, int result, int error)
@@ -104,6 +108,10 @@ void diag_emit(diag_event event, int result, int error)
     if (event == DIAG_RUNTIME_FAILED && result == 888) steam2_failed = error;
     if (event == DIAG_RUNTIME_STAGE && result == 889) sibling_stage = error;
     if (event == DIAG_RUNTIME_FAILED && result == 887) deploy_failed = error;
+    if (event == DIAG_RUNTIME_STAGE && result == 920 && fs_count < 4) fs_stage[fs_count++] = error;
+    if (event == DIAG_RUNTIME_STAGE && result == 921 && start_files_count < 4) start_files[start_files_count++] = error;
+    if (event == DIAG_RUNTIME_FAILED && result == 921) start_files_failed = error;
+    if (event == DIAG_RUNTIME_STAGE && result == 922 && error >= 0) ++start_files_ms;
     if (result >= 890 && result <= 901) {
         int k = result - 890;
         if (event == DIAG_RUNTIME_STAGE && peer_count[k] < 8) peer_stage[k][peer_count[k]++] = error;
@@ -425,6 +433,22 @@ static void print_profile(uint32_t appid)
     printf("}");
     memory_free(p);
 }
+/* O8 review test: the stored manifest replaced (same bytes, a new file and times) between the list's key and its use. */
+static void swap_manifests(const char *game)
+{
+    char meta[2048]; snprintf(meta, sizeof(meta), "%s/" INSTALL_META, game);
+    DIR *d = opendir(meta); struct dirent *e;
+    while (d && (e = readdir(d))) {
+        if (strncmp(e->d_name, "manifest-", 9)) continue;
+        char from[2300], to[2300]; snprintf(from, sizeof(from), "%s/%s", meta, e->d_name); snprintf(to, sizeof(to), "%s.swap", from);
+        FILE *in = fopen(from, "rb"), *out = fopen(to, "wb"); char buf[4096]; size_t n;
+        while (in && out && (n = fread(buf, 1, sizeof(buf), in)) > 0) fwrite(buf, 1, n, out);
+        if (in) fclose(in); if (out) fclose(out);
+        struct timespec t[2] = {{2000000000, 0}, {2000000000, 0}}; (void)utimensat(AT_FDCWD, to, t, 0); (void)rename(to, from);
+    }
+    if (d) closedir(d);
+}
+static uint32_t record_target = 1;
 /* Install record + stored manifest of a game folder (files already on disk). */
 static int record(const char *game, uint32_t appid, int count, char **names)
 {
@@ -451,7 +475,7 @@ static int record(const char *game, uint32_t appid, int count, char **names)
     memory_free(m.files); memory_free(m.strings);
     if (rc) return -1;
     InstallRecord r; memset(&r, 0, sizeof(r));
-    r.appid = appid; r.state = INSTALL_INSTALLED; r.target_id = 1; r.depot_count = 1; r.build_id = 7;
+    r.appid = appid; r.state = INSTALL_INSTALLED; r.target_id = record_target; r.depot_count = 1; r.build_id = 7;
     r.depots[0].depot_id = appid + 1; r.depots[0].manifest_gid = r.depots[0].target_gid = 77; r.depots[0].size = m.total_original;
     return install_record_save(game, &r);
 }
@@ -560,6 +584,8 @@ int main(int argc, char **argv)
     AppPathsReport paths;
     if (app_paths_init(num(argc, argv, "nodata", 0) ? 0 : 1, &paths) < 0) { fprintf(stderr, "app_paths_init %d\n", errno); return 3; }
     (void)runtime_launch_init();
+    if (opt(argc, argv, "fs", NULL)) app_paths_fs_name_for_test(opt(argc, argv, "fs", NULL));   /* O10: every statfs answers this */
+    if (num(argc, argv, "swap_manifest", 0)) game_launch_start_files_hook_for_test(swap_manifests);
     const char *cmd = argv[2];
     fake.appid = (uint32_t)num(argc, argv, "appid", 220);
     /* fixes=1: a fixes table of our own for Steam 220 in place of the generated one (PEERS C40, src/game_fixes.c). */
@@ -652,6 +678,7 @@ int main(int argc, char **argv)
     } else if (!strcmp(cmd, "record") && argc >= 4) {
         int n = 0; char *names[64];
         for (int i = 4; i < argc && n < 64; ++i) if (!strchr(argv[i], '=')) names[n++] = argv[i];
+        record_target = (uint32_t)num(argc, argv, "target", 1);
         printf("\"rc\":%d", record(argv[3], fake.appid, n, names));
     } else if (!strcmp(cmd, "override")) {
         /* Player choices stored in the profile before a launch. */
@@ -749,6 +776,11 @@ int main(int argc, char **argv)
         printf(",\"cloud_calls\":%d,\"cloud_steamid\":%llu,\"cloud_prefix\":\"%s\"", fake.cloud_calls, (unsigned long long)fake.cloud_steamid, fake.cloud_prefix);
         printf(",\"listdlc_calls\":%d,\"landed\":%d,\"exchange_calls\":%d,\"ownership_calls\":%d,\"overlay_calls\":%d,\"deployment_calls\":%d,\"deploy_stage\":%d,\"deploy_failed\":%d", fake.listdlc_calls, fake.landed, exchange_calls, ownership_calls, overlay_calls, deployment_calls, deploy_stage, deploy_failed);
         printf(",\"steam2_stage\":%d,\"steam2_failed\":%d,\"sibling_stage\":%d", steam2_stage, steam2_failed, sibling_stage);
+        printf(",\"fs\":[");
+        for (int i = 0; i < fs_count; ++i) printf("%s%d", i ? "," : "", fs_stage[i]);
+        printf("],\"start_files\":[");
+        for (int i = 0; i < start_files_count; ++i) printf("%s%d", i ? "," : "", start_files[i]);
+        printf("],\"start_files_failed\":%d,\"start_files_ms\":%d", start_files_failed, start_files_ms);
         printf(",\"gog_script\":[%d,%d]", gog_script_stage, gog_script_failed);
         static const char *const peer_names[12] = {"engine_rule", "processors", "steam_env", "udk", "recipe", "locale", "wined3d", "switches",
                                                    "cef_proxy", "redist_msi", "game_fixes", "dxvk3"};

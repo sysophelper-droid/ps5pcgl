@@ -344,6 +344,7 @@ odpowiedź ≤ 1 MiB, limit czasu 5 s; tylko wątek roboczy.
 | `runtime.stage` / `runtime.failed` | 890 reguła silnika ([GAME_PROFILES.md](GAME_PROFILES.md) 2e): 1 NW.js, 2 FNA bez FNA3D, 3 MonoGame DesktopGL, 4 SIL, 5 XNA, 10 Watcom, 11 program tylko z OpenGL; 891 klucze procesora; 892 `SteamGameId`/`SteamAppId`; 893 UDK `EULAAccepted`; 894 przepis gry (bity `RECIPE_*`: 1 grafika, 2 pamięć, 4 `dxvk.conf`, 8 argumenty, 16 wersja Windows, 32 plik, 64 klucze instalatora, 128 WineD3D, 256 widok, 512 wiersz env (1.4.3) — nigdy nazwa); 895 `LC_ALL` (1–4) | jak opisano; failed = errno |
 | `runtime.stage` / `runtime.failed` | od 1.2.0 ([GAME_PROFILES.md](GAME_PROFILES.md) 2e–2h): 896 `WINE_D3D_CONFIG` (1 vulkan, 2 no3d, +10 z `VideoMemorySize`, 3 runtime bez `wine_d3d_config`, 4 brak wolnego wiersza, 5 profil sam nazywa zmienną); 897 przełączniki `.23` (bity: 1 `PW_SMALL_SECTIONS`, 2 `PW_SAFE_SUSPEND`, 4 `PW_CHILDREN`, 8 opcja bez `child_processes`, 16 brak wiersza dla `PW_CHILDREN`, 32 słowa jednego procesu pominięte, 64 przełącznik pominięty); 898 pośrednik `libcef.dll` (kod `CEF_PROXY_*` +10 wyłączony +100 Chromium 138+); 899 pakiety MSI ([MSI_PACKAGE.md](MSI_PACKAGE.md)); 900 tabela poprawek gier (bity `GAME_FIXES_*`); 901 „DXVK” 3.1.1 (1–6, +10) | jak opisano; failed = errno |
 | `runtime.stage` / `runtime.failed` | 906 (1.4.5) poprawka pamięci po awarii ([GAME_PROFILES.md](GAME_PROFILES.md) „Poprawka pamięci po awarii”): 1 pytanie na ekranie wyniku, 2 odpowiedź już jest, 3 runtime bez Wine 1266, 4 zmienna nazwana, 5 runtime nieczytelny, 6 odmowa w logu poza oknem 180 s, 10 Tak zapisane, 11 Nie zapisane | failed = errno (ENOSPC: brak wolnego wiersza env) |
+| `runtime.stage` / `runtime.failed` | od 1.4.5 (§9): 885 = 7 warstwa bazowa gotowa po czekaniu na zadanie w tle; 407 zadanie w tle (1 start, 2 zainstalowana, 3 już gotowa, 4 pominięte, 5 przerwane; failed = errno), 408 jego czas w ms, 409 czas czekania startu gry w ms; 920 typy systemów plików przy sprawdzeniu DXVK 3 (10 × klasa `/data` + klasa gry); 921 wykaz plików startowych (1 z zachowanego, 2 zbudowany i zachowany, 3 zbudowany bez zachowania, 4 zbudowany, zapis nieudany; failed = errno odczytu), 922 jego czas w ms | jak opisano |
 
 ## 8. Teksty UI (po polsku, dla WP-J)
 
@@ -359,6 +360,76 @@ odpowiedź ≤ 1 MiB, limit czasu 5 s; tylko wątek roboczy.
 | Pełna biblioteka prospero-win | „Biblioteka Prospero Win jest pełna (32 pozycje). Usuń nieużywane profile.” |
 | Wynik: awaria / brak obrazu / wymuszone zamknięcie | „Gra zakończyła się błędem.” / „Gra zakończyła się przed wyświetleniem obrazu.” / „Gra nie zamknęła się i została zakończona.” |
 | Kafelek | „Utworzono kafelek na ekranie głównym.” / „Kafelek pojawi się po odświeżeniu ShadowMountPlus.” / „Nie udało się utworzyć kafelka.” |
+
+## 9. Szybszy start gry (1.4.5: O11, O8, O10)
+
+Próby na konsoli: GAME_LAUNCH_VERIFICATION.md. Źródło: research/PEERS_2026-12-12.md §1.
+
+### Baza Wine przygotowana z wyprzedzeniem (O11)
+
+Pierwsza gra po zmianie runtime'u czekała w etapie 7 na warstwę bazową `<pw>/base/<wersja>/` (`runtime_base_install`, kopia
+plików `drive_c/windows` szablonu z kontrolą SHA-256). Teraz warstwę przygotowuje wątek w tle (`runtime_base_background_start`,
+`src/runtime_prospero.c`):
+
+- start: w `main.c` zaraz po wyborze runtime'u (`system_update_base_start`, przed pierwszym „Graj”; nowy runtime wybiera dopiero
+  ponowne uruchomienie aplikacji), ponownie po sprawdzeniu w zadaniu startowym Ustawień i po każdym udanym pobraniu/naprawie
+  runtime'u albo samego szablonu — zawsze tylko gdy `runtime_fetch` właśnie sprawdził szablon względem przypiętego `template.json`
+  (`template_state` OK); zadanie nie blokuje gier („zajęty” w Ustawieniach zostaje bez zmian), a zadanie pobierania najpierw je
+  zatrzymuje (`runtime_base_background_wait`), by nie czytało podmienianego szablonu;
+- wątek sam sprawdza warunki: katalog `/data`, `runtime_check` QUICK aktywnego pakietu, zdolność `base_layers`, wersja aktywna =
+  przypięta, folder szablonu — inaczej kończy się bez zapisu (407 = 4); kopiuje tylko z `template.json` o przypiętej sumie SHA-256
+  (inna: `EBADMSG`, nic nie zapisane);
+- znacznik `.ps5pcgl-base` zawiera sumę `template.json`, z którym sprawdzono pliki; „gotowa” = ta suma równa sumie obecnego szablonu
+  (naprawiony albo podmieniony szablon tej samej wersji instaluje warstwę ponownie — pliki o dobrej sumie zostają; znacznik 1.4.4 bez
+  sumy też). Przed znacznikiem `fsync` każdego folderu warstwy (oraz `windows/` i korzenia): po utracie zasilania znacznik nie
+  przetrwa bez plików;
+- jedna instalacja warstwy naraz w procesie (jedyny zapisujący `<pw>/base`): zadanie w tle i etap 7 startu gry dzielą jedno
+  „miejsce” (`runtime_base_shared`). Start gry w tym czasie czeka (co 50 ms; pasek etapu 7 pokazuje bajty zadania w tle; anulowanie
+  startu kończy tylko czekanie, nie zadanie), potem wywołuje `runtime_base_install`, które przy zapisanym znaczniku kończy się od
+  razu (885 = 7) — bez podwójnej kopii i bez wyścigu na tym samym katalogu;
+- przerwanie (Wyjście z aplikacji: `system_update_exit`, koniec pracy: `system_update_stop` — po nim żadne zadanie już nie startuje;
+  zadanie startowe Ustawień nie jest odłączane, dopóki nie zdecyduje o kolejce) sprawdzane po każdym pliku; pliki
+  kopiowane są przez `.ps5steam-part` + `rename`, więc przerwane zadanie zostawia tylko dobre pliki bez znacznika — następne
+  zadanie albo start gry je wznawia (pliki o dobrym rozmiarze i SHA-256 zostają). Błąd zadania = dzisiejsza ścieżka w starcie gry.
+
+Oczekiwany zysk: pierwsza gra po aktualizacji runtime'u nie czeka na kopię warstwy (na konsoli dotąd kilkadziesiąt sekund
+w etapie 7 — do zmierzenia: 408 vs dawny czas etapu 7); jeśli gra startuje, zanim zadanie skończy, czeka tylko na resztę.
+
+### Wykaz plików startowych (O8)
+
+Każde „Graj” wczytywało wszystkie zapisane manifesty instalacji (Steam/Epic/GOG), by zebrać programy `.exe`, pliki Unity,
+`steam_api`, wskazówki PE z nazw i biblioteki do odczytu treści (`collect_files`). Wynik jest czystą funkcją manifestów i kodu
+tej wersji aplikacji, więc jest zapisywany w `<gra>/.ps5steam/startfiles.bin` i używany ponownie, gdy zgadza się klucz.
+
+- Tylko na pamięci konsoli (rekord `target_id` = pamięć wewnętrzna, system plików nie exFAT/FAT, prawdziwy folder `.ps5steam`, nie
+  dowiązanie): na nośniku wymiennym nie ma pewnej migawki manifestów — tam wykaz budowany jak dotąd (921 = 3).
+- Klucz (SHA-256): identyfikator buildu aplikacji (każdy inny build buduje wykaz od nowa — logika zbierania mogła się zmienić),
+  limity wykazu, identyfikator gry, każdy depot rekordu instalacji (id, zainstalowany i docelowy manifest, bajty) oraz `stat`
+  każdego zapisanego pliku manifestu (urządzenie, i-węzeł, rozmiar, `mtime` i `ctime` w ns). Manifest jest zapisywany
+  atomowo (nowy plik + `rename`), więc aktualizacja, naprawa albo przeniesienie gry zmienia klucz.
+- Dlaczego to bezpieczne: wykaz nie czyta plików gry, tylko manifesty; manifest nie zmienia się bez zmiany swojego `stat`.
+  Każda wątpliwość = brak klucza i budowa jak dotąd: gry lokalne (wykaz to przejście po folderze — dodany plik w podfolderze
+  nie zmienia taniego klucza), rekord bez manifestów, manifest, którego nie da się sprawdzić.
+- Klucz liczony jest drugi raz po odczytaniu wykazu; inny (manifest podmieniony w międzyczasie) = budowa od nowa. Każda zachowana
+  nazwa musi przejść reguły nazw planu instalacji (`storage_relative_path_check`: bez `..`, bez ścieżki bezwzględnej) i być zwykłym
+  plikiem w folderze gry, osiągniętym bez dowiązań — suma pliku chroni tylko przed uszkodzeniem, nie przed zmianą przez kogoś, kto
+  może pisać w folderze gry. Odczyt bez blokowania (`O_NONBLOCK`, FIFO odrzucony), zapis przez świeży plik tymczasowy (`O_EXCL`).
+- Plik: magia, klucz, liczniki, wpisy (rozmiar, przesunięcie), nazwy, pliki znaczników, na końcu SHA-256 całości; limit
+  `8+32+20+1024×12+128 KiB+8×263+32` B (ok. 143 KiB). Każdy błąd rozmiaru, granicy, napisu albo sumy = budowa od nowa i zapis.
+  Zapis nieudany (921 = 4) nie przerywa startu.
+
+Oczekiwany zysk: drugie i kolejne „Graj” bez wczytywania manifestów (duże gry Steam: dziesiątki tysięcy wpisów, kilka MB
+na `/data` albo USB); czas widać w 922 (zbudowany vs zachowany).
+
+### Typ systemu plików (O10, tylko diagnostyka)
+
+Szybka ścieżka DXVK 3 (bez ponownego haszowania DLL) zależy od tego, czy system plików prefiksu i gry wiarygodnie zmienia czas
+modyfikacji (na konsoli `/data` to `nullfs` nad `bfs`, USB to exFAT). Przy sprawdzeniu DXVK 3 (tylko gdy 3.1.1 jest chciany)
+aplikacja zapisuje jedno zdarzenie `runtime.stage 920` = 10 × klasa(`/data`: prywatny katalog danych) + klasa(folder gry) — przed
+samym sprawdzeniem, więc także gdy ono się nie uda. Klasy ze stałej
+listy (`app_paths_fs_class`, `f_fstypename` z `statfs`): 1 `bfs`, 2 `nullfs`, 3 exFAT (`exfat`, `exfatfs`), 4 `ufs`,
+5 `msdosfs`, 6 `tmpfs`, 7 `pfs`, 8 `unionfs`, 9 inna nazwa, 0 nieznany (statfs nieudany). Bez nazw i ścieżek. Przykład:
+`920 = 23` — `/data` na `nullfs`, gra na exFAT.
 
 ## Noc 2026-11-15: L2 przy starcie
 

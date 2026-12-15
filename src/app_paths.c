@@ -194,6 +194,74 @@ int app_paths_free_bytes_fd(int fd,uint64_t *bytes)
     if(!unit||unit>(1u<<30)||(uint64_t)available>UINT64_MAX/unit){errno=EOVERFLOW;return -1;}
     *bytes=(uint64_t)available*unit;return 0;
 }
+#ifdef APP_PATHS_TEST
+static const char *fs_name_override;
+void app_paths_fs_name_for_test(const char *name){fs_name_override=name;}
+#endif
+#ifdef APP_PATHS_TEST
+/* "name" for every path, or "PATH=name|PATH=name..." (the longest PATH that prefixes the path; none: the real statfs). */
+static int fs_name_test(const char *path,char *out,size_t capacity)
+{
+    if(!fs_name_override) return 1;
+    if(!strchr(fs_name_override,'=')){if(!fs_name_override[0]){errno=EIO;return -1;}snprintf(out,capacity,"%s",fs_name_override);return 0;}
+    size_t best=0;const char *name=NULL,*q=fs_name_override;size_t name_len=0;
+    while(*q){
+        const char *eq=strchr(q,'='),*bar=strchr(q,'|');if(!eq) break;if(!bar) bar=q+strlen(q);
+        size_t k=(size_t)(eq-q);
+        if(k>best&&!strncmp(path,q,k)&&(path[k]==0||path[k]=='/')){best=k;name=eq+1;name_len=(size_t)(bar-eq-1);}
+        q=*bar?bar+1:bar;
+    }
+    if(!name) return 1;
+    if(!name_len){errno=EIO;return -1;}
+    if(name_len>=capacity) name_len=capacity-1;
+    memcpy(out,name,name_len);out[name_len]=0;return 0;
+}
+#endif
+static int fs_name_fd(int fd,char *out,size_t capacity)
+{
+    union {struct statfs st;uint64_t room[512];} answer;memset(&answer,0,sizeof(answer));
+#if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
+    FsQuery query=resolve_fstatfs();
+    if(!query){errno=ENOSYS;return -1;}
+    if(query(fd,&answer.st)) return -1;
+#else
+    if(fstatfs(fd,&answer.st)) return -1;
+#endif
+    size_t n=0;while(n<sizeof(answer.st.f_fstypename)&&answer.st.f_fstypename[n]) ++n;   /* never past the field */
+    if(n>=capacity) n=capacity-1;
+    memcpy(out,answer.st.f_fstypename,n);out[n]=0;return 0;
+}
+int app_paths_fs_name(const char *path,char *out,size_t capacity)
+{
+    char probe[APP_PATHS_MAX];
+    if(!out||!capacity){errno=EINVAL;return -1;}
+    out[0]=0;
+    if(copy_text(probe,sizeof(probe),path)) return -1;
+#ifdef APP_PATHS_TEST
+    {int t=fs_name_test(path,out,capacity);if(t<=0) return t;}
+#endif
+    for(;;) {
+        int fd=open(probe,O_RDONLY|O_DIRECTORY);
+        if(fd>=0) {int rc=fs_name_fd(fd,out,capacity),error=errno;close(fd);errno=error;return rc;}
+        if(errno!=ENOENT) return -1;
+        char *slash=strrchr(probe,'/');
+        if(!slash||slash==probe) return -1;
+        *slash=0;
+    }
+}
+int app_paths_fs_class(const char *name)
+{
+    static const struct {const char *name;int fs;} known[]={{"bfs",APP_FS_BFS},{"nullfs",APP_FS_NULLFS},{"exfat",APP_FS_EXFAT},
+        {"exfatfs",APP_FS_EXFAT},{"ufs",APP_FS_UFS},{"msdosfs",APP_FS_MSDOSFS},{"tmpfs",APP_FS_TMPFS},{"pfs",APP_FS_PFS},{"unionfs",APP_FS_UNIONFS}};
+    if(!name||!name[0]) return APP_FS_UNKNOWN;
+    for(size_t i=0;i<sizeof(known)/sizeof(known[0]);++i) if(!strcmp(name,known[i].name)) return known[i].fs;
+    return APP_FS_OTHER;
+}
+int app_paths_fs_class_of(const char *path)
+{
+    char name[32];
+    return path&&!app_paths_fs_name(path,name,sizeof(name))?app_paths_fs_class(name):APP_FS_UNKNOWN;
+}
 int app_paths_free_bytes(const char *path,uint64_t *bytes)
 {
     char probe[APP_PATHS_MAX];

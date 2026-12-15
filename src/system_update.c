@@ -5,6 +5,7 @@
 #include "app_version.h"
 #include "diagnostics.h"
 #include "runtime_fetch.h"
+#include "runtime_prospero.h"
 #include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -124,11 +125,25 @@ void system_update_startup(int resume_result,int runtime_state)
     pthread_mutex_unlock(&lock);
 }
 
+/* O11 (1.4.5 review): the Wine base layer job only for the pinned template that runtime_fetch has just checked, with that
+ * pin's version and template.json digest (runtime_base_background_start refuses another active version or template). */
+static void base_queue(int template_ok)
+{
+    const RuntimeFetchPin *p=runtime_fetch_pin();
+    if(template_ok&&p&&p->version&&p->template_manifest_sha256&&p->template_manifest_sha256[0])
+        (void)runtime_base_background_start(NULL,p->version,p->template_manifest_sha256);
+}
+void system_update_base_start(int runtime_state,int template_state)
+{
+    base_queue(runtime_state>=0&&template_state==RUNTIME_FETCH_STATE_OK);
+}
 /* ---- worker parts ---- */
-static void runtime_status(void)
+static void runtime_status(int queue)
 {
     RuntimeFetchStatus s;memset(&s,0,sizeof(s));   /* in_recovery was set when the job was created */
     int rc=runtime_fetch_status(RUNTIME_FETCH_QUICK,&s);
+    /* 1.4.5 review: still in_recovery (never detached) until the base job is queued, so a stop can never miss it */
+    if(queue) base_queue(rc>=0&&s.template_state==RUNTIME_FETCH_STATE_OK);
     pthread_mutex_lock(&lock);
     in_recovery=0;state.rt_state=rc<0?UI_RTF_UNAVAILABLE:rc<4?runtime_map[rc]:UI_RTF_CORRUPT;needed_locked();
     pthread_mutex_unlock(&lock);
@@ -158,6 +173,7 @@ static void runtime_job(unsigned flags)
 {
     RuntimeFetchJob j={.flags=flags,.cancel=&cancel_flag,.progress=rt_progress,.stage=rt_stage,.ctx=NULL,.part=rt_part};
     RuntimeFetchReport r;memset(&r,0,sizeof(r));
+    runtime_base_background_wait();   /* O11: never reads a template this job may replace (it resumes below, from the new one) */
     int rc=runtime_fetch_run(&j,&r);
     pthread_mutex_lock(&lock);
     /* Installed or repaired: used from the next start only (the runtime is selected once, before any worker exists). A check
@@ -174,6 +190,9 @@ static void runtime_job(unsigned flags)
     state.rt_end_recover=(uint8_t)(rc&&rc!=RELEASE_FETCH_E_CANCELLED&&committing);++state.rt_end_seq;
     state.rt_stage=(uint8_t)r.stage;state.rt_part=0;state.rt_done=state.rt_total=0;needed_locked();
     pthread_mutex_unlock(&lock);
+    /* O11: a checked template (or a repaired runtime of the version in use) is ready for the base layer now; a new runtime
+     * version waits for the restart (main.c starts the job right after the runtime selection). */
+    base_queue(!rc);
 }
 static void prev_read(void)
 {
@@ -270,9 +289,11 @@ static void *worker(void *arg)
     int command=(int)(job&0xffu),channel=(int)(job>>8&0xffu);
     sdiag(DIAG_RUNTIME_STAGE,DIAG_JOB+command,channel);
     switch(command){
-    case UI_SYS_CMD_STARTUP:runtime_status();prev_read();app_check(command,channel,0);break;
+    /* O11: the Wine base layer of the active runtime is prepared in the background after the start-up check (a new runtime is
+     * selected only by a restart) and after every runtime/template job that ended well; it never holds this job (no "busy"). */
+    case UI_SYS_CMD_STARTUP:runtime_status(1);prev_read();app_check(command,channel,0);break;
     case UI_SYS_CMD_CHECK:prev_read();app_check(command,channel,1);break;
-    case UI_SYS_CMD_RUNTIME_STATUS:runtime_status();break;
+    case UI_SYS_CMD_RUNTIME_STATUS:runtime_status(0);break;
     case UI_SYS_CMD_RUNTIME:runtime_job(0);break;
     case UI_SYS_CMD_REPAIR:runtime_job(RUNTIME_FETCH_REPAIR);break;
     case UI_SYS_CMD_INSTALL:app_install();break;
@@ -371,11 +392,12 @@ int system_update_exit(void)
     if(rc>0&&!state.cancelling){state.cancelling=1;atomic_store(&cancel_flag,1);}
     pthread_mutex_unlock(&lock);
     if(rc)sdiag(DIAG_RUNTIME_STAGE,DIAG_RESULT+7,rc);
+    runtime_base_background_cancel();   /* O11: the base layer resumes at the next start */
     return rc;
 }
 void system_update_stop(void)
 {
-    if(!started)return;
+    if(!started){runtime_base_background_stop();return;}
     /* A job before its commit is cancelled (under the lock of the commit point, so it cannot commit afterwards). */
     pthread_mutex_lock(&lock);if(!committing){state.cancelling=1;atomic_store(&cancel_flag,1);}pthread_mutex_unlock(&lock);
     /* Waited for: every job that writes (it stops at once before its commit, finishes after it) and the runtime recovery; only a
@@ -388,12 +410,13 @@ void system_update_stop(void)
             if(detach){
                 app_update_detached();   /* the check persists nothing any more (check.next) */
                 pthread_mutex_lock(&diag_lock);diag_emit(DIAG_RUNTIME_STAGE,DIAG_RESULT+6,0);atomic_store(&quiet,1);pthread_mutex_unlock(&diag_lock);
-                pthread_detach(thread);started=0;return;
+                pthread_detach(thread);started=0;runtime_base_background_stop();return;   /* the check is past its base start */
             }
         }
         struct timespec t={0,10*1000*1000};nanosleep(&t,NULL);
     }
     pthread_join(thread,NULL);started=0;
+    runtime_base_background_stop();   /* O11: after the worker (it may start the job): cancelled after its current file, joined */
 }
 #ifdef SYSTEM_UPDATE_TEST
 void system_update_reset_for_test(void)

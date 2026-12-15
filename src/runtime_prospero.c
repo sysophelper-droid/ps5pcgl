@@ -11,7 +11,10 @@
 #include "memory_budget.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <pthread.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -686,7 +689,10 @@ int runtime_write_atomic(const char *path,const void *data,size_t size,unsigned 
         if(!S_ISREG(st.st_mode)){errno=S_ISLNK(st.st_mode)?ELOOP:EISDIR;return -1;}
         if(same_file_content(path,data,size)){if((st.st_mode&0777)!=(mode&0777))(void)chmod(path,(mode_t)mode);return 1;}
     } else if(errno!=ENOENT) return -1;
-    int fd=open(temporary,O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW,(mode_t)mode),rc=-1;
+    /* 1.4.5 review: a fresh temporary file - an entry left at its name (a hard link to another file) is unlinked, never
+     * truncated through */
+    if(unlink(temporary)&&errno!=ENOENT) return -1;
+    int fd=open(temporary,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,(mode_t)mode),rc=-1;
     if(fd<0) return -1;
     if(fchmod(fd,(mode_t)mode)||checkpoint()||write_all(fd,data,size)||checkpoint()||fsync(fd)) goto done;
     if(close(fd)){fd=-1;goto done;}
@@ -700,7 +706,7 @@ int runtime_read_file(const char *path,size_t limit,char **data,size_t *size)
 {
     if(!path||!data||!size){errno=EINVAL;return -1;}
     *data=NULL;*size=0;
-    int fd=open(path,O_RDONLY|O_NOFOLLOW);
+    int fd=open(path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);   /* a FIFO never blocks the open: refused below (not regular) */
     if(fd<0) return errno==ENOENT?1:-1;
     struct stat st;char *buffer=NULL;int rc=-1;
     if(fstat(fd,&st)) goto done;
@@ -1662,8 +1668,7 @@ static int copy_entry_to(const char *template_dir,const char *root,const Entry *
     }
     unsigned char d[32];runtime_sha256_final(&c,d);
     if(memcmp(d,e->sha,32)){errno=EIO;goto done;}
-    if(fsync(out)||close(out)){out=-1;goto done;}
-    out=-1;
+    {int bad=fsync(out),error=errno;if(close(out)&&!bad){bad=1;error=errno;}out=-1;if(bad){errno=error;goto done;}}
     if(checkpoint()||rename(part,to)) goto done;
     *copied=total;rc=0;
     done:{int error=errno;if(in>=0)close(in);if(out>=0)close(out);if(rc)(void)unlink(part);errno=error;}
@@ -1825,17 +1830,40 @@ int runtime_base_ready(const char *base_root,const char *version)
     int ok=len>0&&(size_t)len<sizeof(want)&&n>(size_t)len&&!memchr(doc,0,n)&&!memcmp(doc,want,(size_t)len);
     memory_free(doc);return ok;
 }
-int runtime_base_install(const char *template_dir,const char *base_root,const char *version,
-                         RuntimeProgress progress,void *context,RuntimePrefixProgress *out)
+/* 1.4.5 review: the marker names the SHA-256 of the template.json its files were checked against; "ready" for an install = that
+ * digest equals the template's now (a repaired or replaced template of the same version installs the layer again: files of the
+ * right digest stay). 1 matches, 0 not. */
+static int base_marker_matches(const char *root,const char *version,const char hex[65])
+{
+    char path[PATH],*doc=NULL,want[160];size_t n=0;
+    if(snprintf(path,sizeof(path),"%s/" RUNTIME_BASE_MARKER,root)>=(int)sizeof(path)||runtime_read_file(path,256,&doc,&n)) return 0;
+    int head=snprintf(want,sizeof(want),RUNTIME_BASE_FORMAT " %s ",version),tail=snprintf(want+80,80," %s\n",hex);
+    int ok=head>0&&tail>0&&n>(size_t)head+(size_t)tail&&!memchr(doc,0,n)&&!memcmp(doc,want,(size_t)head)&&!memcmp(doc+n-(size_t)tail,want+80,(size_t)tail);
+    memory_free(doc);return ok;
+}
+/* Folders of the layer's files (and the layer's root and windows/) fsynced before the marker: a marker never survives a power
+ * cut without the renames of its files. EINVAL/ENOTSUP/EOPNOTSUPP (a file system without folder fsync) count as done. */
+static int base_sync_dir(const char *dir)
+{
+    int fd=open(dir,O_RDONLY|O_DIRECTORY);if(fd<0) return -1;
+    int rc=fsync(fd),error=errno;close(fd);
+    if(rc&&(error==EINVAL||error==ENOTSUP||error==EOPNOTSUPP)) rc=0;
+    errno=error;return rc;
+}
+static int base_install(const char *template_dir,const char *base_root,const char *version,const char *want_sha256,
+                        RuntimeProgress progress,void *context,RuntimePrefixProgress *out)
 {
     RuntimePrefixProgress local;RuntimePrefixProgress *p=out?out:&local;memset(p,0,sizeof(*p));
-    char path[PATH],root[PATH];char *doc=NULL;size_t n=0;unsigned char *buffer=NULL;int rc=-1;
+    char path[PATH],root[PATH],hex[65];char *doc=NULL;size_t n=0;unsigned char *buffer=NULL;int rc=-1;
     if(!template_dir||template_dir[0]!='/'||!base_root||base_root[0]!='/'||!version||!version_ok(version)){errno=EINVAL;return -1;}
-    if(runtime_base_ready(base_root,version)==1){p->already=1;return 0;}
     if(snprintf(root,sizeof(root),"%s/%s",base_root,version)>=(int)sizeof(root)||
        snprintf(path,sizeof(path),"%s/" RUNTIME_TEMPLATE_MANIFEST,template_dir)>=(int)sizeof(path)){errno=ENAMETOOLONG;return -1;}
     int read=runtime_read_file(path,RUNTIME_MANIFEST_LIMIT,&doc,&n);
     if(read){if(read==1)errno=ENOENT;return -1;}
+    {unsigned char d[32];runtime_sha256(doc,n,d);runtime_sha256_hex(d,hex);}
+    /* the background job takes only the pinned template.json (runtime_fetch checked the template's files against it) */
+    if(want_sha256&&strcmp(want_sha256,hex)){memory_free(doc);errno=EBADMSG;return -1;}
+    if(base_marker_matches(root,version,hex)){memory_free(doc);p->already=1;return 0;}
     RuntimeInfo info;
     if(runtime_manifest_parse(doc,n,&info)||strcmp(info.version,version)){errno=EPROTO;goto done;}
     if(!thin_layout(doc,n)){errno=ENOTSUP;goto done;}
@@ -1868,8 +1896,24 @@ int runtime_base_install(const char *template_dir,const char *base_root,const ch
         if(k<0){errno=EPROTO;goto done;}
         if(!pass&&space_ok(base_root,need)) goto done;
     }
+    {   /* every folder holding a file of the layer, then windows/ and the root (consecutive entries share their folder) */
+        char last[PATH]="";
+        cursor=v;
+        while((k=runtime_json_next(doc,n,&cursor,&item))==1) {
+            if(entry_parse(doc,n,item,&e)){errno=EPROTO;goto done;}
+            if(!runtime_thin_base_file(e.path)) continue;
+            char dir[PATH];
+            if(snprintf(dir,sizeof(dir),"%s/windows/%s",root,e.path+sizeof(THIN_BASE_ROOT)-1)>=(int)sizeof(dir)){errno=ENAMETOOLONG;goto done;}
+            char *slash=strrchr(dir,'/');*slash=0;
+            if(!strcmp(dir,last)) continue;
+            if(base_sync_dir(dir)) goto done;
+            memcpy(last,dir,strlen(dir)+1);
+        }
+        if(k<0){errno=EPROTO;goto done;}
+        if(snprintf(path,sizeof(path),"%s/windows",root)>=(int)sizeof(path)||(!lstat(path,&st)&&base_sync_dir(path))||base_sync_dir(root)||checkpoint()) goto done;
+    }
     {
-        char text[128];int len=snprintf(text,sizeof(text),RUNTIME_BASE_FORMAT " %s %u %llu\n",version,(unsigned)p->files_total,(unsigned long long)p->bytes_total);
+        char text[160];int len=snprintf(text,sizeof(text),RUNTIME_BASE_FORMAT " %s %u %llu %s\n",version,(unsigned)p->files_total,(unsigned long long)p->bytes_total,hex);
         if(len<0||(size_t)len>=sizeof(text)||snprintf(path,sizeof(path),"%s/" RUNTIME_BASE_MARKER,root)>=(int)sizeof(path)||
            runtime_write_atomic(path,text,(size_t)len,0666)<0||checkpoint()) goto done;
     }
@@ -1881,4 +1925,156 @@ int runtime_base_install(const char *template_dir,const char *base_root,const ch
         errno=error;
     }
     return rc;
+}
+int runtime_base_install(const char *template_dir,const char *base_root,const char *version,
+                         RuntimeProgress progress,void *context,RuntimePrefixProgress *out)
+{
+    return base_install(template_dir,base_root,version,NULL,progress,context,out);
+}
+
+/* ---- O11: one base install at a time; the background job after a runtime/template install ----------------------------
+ * runtime.stage 407: background job 1 started, 2 layer installed, 3 ready already, 4 skipped (no data root, runtime not OK,
+ * no base_layers, no template folder), 5 cancelled; runtime.failed 407 = errno of its install; runtime.stage 408 = its time in
+ * ms; runtime.stage 409 = ms a launch's stage 7 waited for it. Codes only. */
+enum {BASE_DIAG_JOB=407,BASE_DIAG_TIME=408,BASE_DIAG_WAIT=409,BASE_THREAD_STACK=512u*1024u};
+static pthread_mutex_t base_lock=PTHREAD_MUTEX_INITIALIZER;
+static int base_busy;                       /* under base_lock: the slot is held */
+static RuntimeBaseJob base_job;             /* under base_lock */
+static atomic_int base_cancel,base_running;
+static pthread_t base_thread;static int base_joinable;   /* under base_lock */
+static char base_args[4][PATH];             /* template|runtime dir, base root, version, template.json SHA-256 (set before the thread) */
+static int base_args_paths,base_closed;     /* base_closed under base_lock: runtime_base_background_stop ran - no job starts again */
+#ifdef RUNTIME_PROSPERO_TEST
+static unsigned base_delay_ms;
+void runtime_base_delay_for_test(unsigned ms){base_delay_ms=ms;}
+#endif
+static uint64_t base_now_ms(void){struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return 0;return (uint64_t)t.tv_sec*1000u+(uint64_t)t.tv_nsec/1000000u;}
+static int base_ms(uint64_t from){uint64_t d=base_now_ms()-from;return d>INT_MAX?INT_MAX:(int)d;}
+static void base_sleep(unsigned ms){struct timespec t={(time_t)(ms/1000u),(long)(ms%1000u)*1000000L};while(nanosleep(&t,&t)&&errno==EINTR){}}
+typedef struct {RuntimeProgress fn;void *ctx;int background;} BaseRelay;
+static int base_relay(void *context,const RuntimePrefixProgress *p)
+{
+    BaseRelay *r=context;
+    pthread_mutex_lock(&base_lock);base_job.done=p->bytes_done;base_job.total=p->bytes_total;pthread_mutex_unlock(&base_lock);
+    if(r->background){
+#ifdef RUNTIME_PROSPERO_TEST
+        if(base_delay_ms) base_sleep(base_delay_ms);
+#endif
+        return atomic_load(&base_cancel)!=0;
+    }
+    return r->fn?r->fn(r->ctx,p):0;
+}
+/* Takes the slot; while it is held, progress gets the holder's bytes (a non-zero return: -1 ECANCELED, slot not taken). */
+static int base_enter(RuntimeProgress progress,void *context,int background,int *waited)
+{
+    uint64_t start=0;int w=0;
+    pthread_mutex_lock(&base_lock);
+    while(base_busy) {
+        if(!w){w=1;start=base_now_ms();}
+        RuntimePrefixProgress p;memset(&p,0,sizeof(p));p.bytes_done=base_job.done;p.bytes_total=base_job.total;
+        pthread_mutex_unlock(&base_lock);
+        if((background&&atomic_load(&base_cancel))||(progress&&progress(context,&p))){if(waited)*waited=w;errno=ECANCELED;return -1;}
+        base_sleep(RUNTIME_BASE_WAIT_MS);
+        pthread_mutex_lock(&base_lock);
+    }
+    base_busy=1;base_job.done=base_job.total=0;
+    pthread_mutex_unlock(&base_lock);
+    if(waited)*waited=w;
+    if(w&&!background) diag_emit(DIAG_RUNTIME_STAGE,BASE_DIAG_WAIT,base_ms(start));
+    return 0;
+}
+static void base_leave(void){pthread_mutex_lock(&base_lock);base_busy=0;pthread_mutex_unlock(&base_lock);}
+int runtime_base_shared(const char *template_dir,const char *base_root,const char *version,
+                        RuntimeProgress progress,void *context,RuntimePrefixProgress *out,int *waited)
+{
+    if(waited)*waited=0;
+    if(out) memset(out,0,sizeof(*out));
+    if(base_enter(progress,context,0,waited)) return -1;
+    BaseRelay relay={progress,context,0};
+    int rc=runtime_base_install(template_dir,base_root,version,base_relay,&relay,out),error=errno;
+    base_leave();errno=error;return rc;
+}
+static void base_finish(int state,int error)
+{
+    pthread_mutex_lock(&base_lock);base_job.state=state;base_job.error=error;pthread_mutex_unlock(&base_lock);
+}
+static void *base_worker(void *arg)
+{
+    (void)arg;char tmpl[PATH],base[PATH],version[32],dir[PATH],sha[65];
+    snprintf(version,sizeof(version),"%s",base_args[2]);snprintf(sha,sizeof(sha),"%s",base_args[3]);
+    if(base_args_paths){memcpy(tmpl,base_args[0],PATH);memcpy(base,base_args[1],PATH);}
+    else {
+        /* the active (or named) runtime: its version, base_layers and template decide, nothing is written before */
+        RuntimeInfo info;memset(&info,0,sizeof(info));struct stat st;
+        int ok=app_paths_root_kind()==APP_ROOT_DATA;
+        if(ok) ok=base_args[0][0]?snprintf(dir,sizeof(dir),"%s",base_args[0])<(int)sizeof(dir):!app_paths_build(APP_PATH_RUNTIME_APP,0,NULL,dir,sizeof(dir));
+        /* the active runtime must be the pinned version whose template runtime_fetch has just checked */
+        if(ok) ok=runtime_check(dir,RUNTIME_CHECK_QUICK,&info)==RUNTIME_STATUS_OK&&(info.capabilities&RUNTIME_CAP_BASE_LAYERS)&&version_ok(info.version)&&
+                  !strcmp(info.version,version);
+        if(ok) ok=!app_paths_build(APP_PATH_TEMPLATE,0,info.version,tmpl,sizeof(tmpl))&&!stat(tmpl,&st)&&S_ISDIR(st.st_mode)&&
+                  !app_paths_build(APP_PATH_PW_BASE,0,NULL,base,sizeof(base));
+        if(!ok){base_finish(RUNTIME_BASE_JOB_SKIPPED,0);diag_emit(DIAG_RUNTIME_STAGE,BASE_DIAG_JOB,4);atomic_store(&base_running,0);return NULL;}
+    }
+    pthread_mutex_lock(&base_lock);snprintf(base_job.version,sizeof(base_job.version),"%s",version);pthread_mutex_unlock(&base_lock);
+    int state=RUNTIME_BASE_JOB_CANCELLED,error=ECANCELED;uint64_t start=base_now_ms();
+    if(!base_enter(NULL,NULL,1,NULL)) {
+        diag_emit(DIAG_RUNTIME_STAGE,BASE_DIAG_JOB,1);
+        RuntimePrefixProgress p;BaseRelay relay={NULL,NULL,1};
+        int rc=base_install(tmpl,base,version,sha[0]?sha:NULL,base_relay,&relay,&p);error=rc?errno:0;
+        state=!rc?RUNTIME_BASE_JOB_READY:error==ECANCELED?RUNTIME_BASE_JOB_CANCELLED:RUNTIME_BASE_JOB_FAILED;
+        base_finish(state,error);base_leave();
+        if(!rc){diag_emit(DIAG_RUNTIME_STAGE,BASE_DIAG_JOB,p.already?3:2);if(!p.already)diag_emit(DIAG_RUNTIME_STAGE,BASE_DIAG_TIME,base_ms(start));}
+    } else base_finish(state,error);
+    if(state==RUNTIME_BASE_JOB_CANCELLED) diag_emit(DIAG_RUNTIME_STAGE,BASE_DIAG_JOB,5);
+    else if(state==RUNTIME_BASE_JOB_FAILED) diag_emit(DIAG_RUNTIME_FAILED,BASE_DIAG_JOB,error);
+    atomic_store(&base_running,0);
+    return NULL;
+}
+static int base_start(const char *a,const char *b,const char *c,const char *d,int paths)
+{
+    pthread_mutex_lock(&base_lock);
+    if(base_closed){pthread_mutex_unlock(&base_lock);errno=ECANCELED;return -1;}   /* after the teardown's stop: never again */
+    if(atomic_load(&base_running)){pthread_mutex_unlock(&base_lock);return 1;}
+    if(base_joinable){pthread_join(base_thread,NULL);base_joinable=0;}   /* finished: its thread is collected here */
+    memset(base_args,0,sizeof(base_args));base_args_paths=paths;
+    if((a&&snprintf(base_args[0],PATH,"%s",a)>=PATH)||(b&&snprintf(base_args[1],PATH,"%s",b)>=PATH)||(c&&snprintf(base_args[2],PATH,"%s",c)>=PATH)||
+       (d&&snprintf(base_args[3],PATH,"%s",d)>=PATH)){
+        pthread_mutex_unlock(&base_lock);errno=ENAMETOOLONG;return -1;}
+    atomic_store(&base_cancel,0);atomic_store(&base_running,1);
+    base_job.state=RUNTIME_BASE_JOB_RUNNING;base_job.error=0;base_job.version[0]=0;
+    pthread_attr_t attr;int rc=pthread_attr_init(&attr);
+    if(!rc){rc=pthread_attr_setstacksize(&attr,BASE_THREAD_STACK);if(!rc)rc=pthread_create(&base_thread,&attr,base_worker,NULL);pthread_attr_destroy(&attr);}
+    if(rc){atomic_store(&base_running,0);base_job.state=RUNTIME_BASE_JOB_FAILED;base_job.error=EAGAIN;pthread_mutex_unlock(&base_lock);errno=EAGAIN;return -1;}
+    base_joinable=1;
+    pthread_mutex_unlock(&base_lock);
+    return 0;
+}
+static int hex64(const char *s){if(!s||strlen(s)!=64)return 0;for(unsigned i=0;i<64;++i)if(!((s[i]>='0'&&s[i]<='9')||(s[i]>='a'&&s[i]<='f')))return 0;return 1;}
+int runtime_base_background_start(const char *runtime_dir,const char *version,const char *template_sha256)
+{
+    if(!version||!version_ok(version)||!hex64(template_sha256)){errno=EINVAL;return -1;}
+    return base_start(runtime_dir&&runtime_dir[0]?runtime_dir:NULL,NULL,version,template_sha256,0);
+}
+int runtime_base_background_start_paths(const char *template_dir,const char *base_root,const char *version,const char *template_sha256)
+{
+    if(!template_dir||template_dir[0]!='/'||!base_root||base_root[0]!='/'||!version||!version_ok(version)||(template_sha256&&!hex64(template_sha256))){errno=EINVAL;return -1;}
+    return base_start(template_dir,base_root,version,template_sha256,1);
+}
+void runtime_base_background_cancel(void){atomic_store(&base_cancel,1);}
+void runtime_base_background_wait(void)
+{
+    atomic_store(&base_cancel,1);
+    pthread_mutex_lock(&base_lock);int join=base_joinable;base_joinable=0;pthread_t t=base_thread;pthread_mutex_unlock(&base_lock);
+    if(join) pthread_join(t,NULL);
+}
+void runtime_base_background_stop(void)
+{
+    atomic_store(&base_cancel,1);
+    pthread_mutex_lock(&base_lock);base_closed=1;int join=base_joinable;base_joinable=0;pthread_t t=base_thread;pthread_mutex_unlock(&base_lock);
+    if(join) pthread_join(t,NULL);
+}
+void runtime_base_background_status(RuntimeBaseJob *out)
+{
+    if(!out) return;
+    pthread_mutex_lock(&base_lock);*out=base_job;out->busy=base_busy;pthread_mutex_unlock(&base_lock);
 }

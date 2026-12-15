@@ -312,4 +312,7 @@ int game_launch_tile(const GameLaunchOps *ops,uint32_t appid,const char *name,co
  * only; never NULL). */
 unsigned game_launch_error_key(int error);
 const char *game_launch_error_text(int error);
+#ifdef GAME_LAUNCH_TEST
+void game_launch_start_files_hook_for_test(void (*fn)(const char *game));   /* O8: called between the key and reading the list */
+#endif
 #endif

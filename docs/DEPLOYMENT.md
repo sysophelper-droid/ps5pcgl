@@ -120,6 +120,23 @@ podmiany wycofanie usuwa dodane pliki i utworzone katalogi, przywraca kopie `.ps
 (indeksy 0–7; od wersji 1.0.0 pakiet ma 10 plików — doszły `sce_sys/pic0.dds` i `pic1.dds`, tło na Home — więc indeksy 0–9).
 Sukces: `install.update_ready 8`, od 1.0.0 `install.update_ready 10`.
 
+### Pliki bez zmian (O18, od 1.4.5)
+
+Plik poprzedniego pakietu, którego bajty są takie same jak nowego (ten sam rozmiar i SHA-256 kopii z tego komputera, a manifest
+zainstalowanego pakietu — `files_sha256` z `.toolchain/deployed/PPSA99587/manifest.json` — podaje tę samą sumę), nie jest
+osadzany: jego wiersz w `update_data.h` ma `data = NULL` (`write_update_data`, lista w `kept_files` w `update-build-info.json`).
+Aktualizator sprawdza taki plik na konsoli jak każdy inny (rozmiar + SHA-256 przed zmianą czegokolwiek i ponownie na końcu)
+i zostawia go tylko wtedy, gdy jest taki, jakim uczyniłby go zapis: zwykły plik, tryb 0755, jedno dowiązanie — bez kopii roboczej,
+bez `rename`, bez kopii `.ps5steam-old-…`, więc wycofanie go nie dotyka. Inny tryb, drugie dowiązanie albo inna treść odrzucają całą
+aktualizację bez zmian (wtedy `native_app.py update --full` zapisuje wszystkie pliki). Zmiana po pierwszym sprawdzeniu wychodzi przy
+ostatnim i wycofuje opublikowane pliki. Pomijanie działa tylko z manifestem `deployed` (nie z zastępczym `known-good` pierwszej
+aktualizacji), z poprawnymi sumami i bez `--full` (`installed_digests`); inaczej zapis wszystkiego jak dotąd. Sukces:
+`install.update_ready 10` z `error` = liczba plików zostawionych (np. 9 przy zmianie samego `eboot.bin`).
+
+Pomiar (2026-12-15, `2ca39e81fe12` → `7996b31a076d`, oba 1.4.4): osadzone 42 743 457 B → 32 740 563 B (−10,0 MB); na konsoli
+zapisywane 52,3 MB → 32,7 MB; zostawione 9 z 10 plików (wszystko poza `eboot.bin`). Ścieżka wydania (`native_app.py release`, zip
+z pełnym pakietem) i samoaktualizacja w aplikacji (`app_update.c`) bez zmian.
+
 ## Pakiet `.pkg` (od wersji 1.0.0)
 
 Do dystrybucji dla innych osób: `python3 scripts/native_app.py pkg` buduje aplikację bez hosta logów i pakuje ją do

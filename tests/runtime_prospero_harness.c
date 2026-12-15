@@ -5,13 +5,31 @@
 #include "memory_budget.h"
 #include "runtime_prospero.h"
 #include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* The last profile.stage events (install-profile prints them: codes only, never names or paths). */
 static int diag_profile[8][2];static unsigned diag_profile_count;
-void diag_emit(diag_event event,int result,int error){if(event==DIAG_PROFILE_STAGE&&diag_profile_count<8){diag_profile[diag_profile_count][0]=result;diag_profile[diag_profile_count++][1]=error;}}
+/* O11: runtime.stage/failed 406-409 of the base layer (both threads; codes and values only). */
+static pthread_mutex_t diag_base_lock=PTHREAD_MUTEX_INITIALIZER;static int diag_base[64][3];static unsigned diag_base_count;
+void diag_emit(diag_event event,int result,int error)
+{
+    if(event==DIAG_PROFILE_STAGE&&diag_profile_count<8){diag_profile[diag_profile_count][0]=result;diag_profile[diag_profile_count++][1]=error;}
+    if((event==DIAG_RUNTIME_STAGE||event==DIAG_RUNTIME_FAILED)&&result>=406&&result<=409){
+        pthread_mutex_lock(&diag_base_lock);
+        if(diag_base_count<64){diag_base[diag_base_count][0]=event==DIAG_RUNTIME_FAILED;diag_base[diag_base_count][1]=result;diag_base[diag_base_count++][2]=error;}
+        pthread_mutex_unlock(&diag_base_lock);
+    }
+}
+static void print_base_diag(void)
+{
+    pthread_mutex_lock(&diag_base_lock);printf("[");
+    for(unsigned i=0;i<diag_base_count;++i)printf("%s[%d,%d,%d]",i?",":"",diag_base[i][0],diag_base[i][1],diag_base[i][1]==408||diag_base[i][1]==409?0:diag_base[i][2]);
+    printf("]");pthread_mutex_unlock(&diag_base_lock);
+}
 static unsigned long long managed(void){MemoryStats m;memory_stats(&m);return (unsigned long long)m.current;}
 static void unescape(char *s)
 {
@@ -101,6 +119,11 @@ static int write_out(const char *path,const char *data,size_t n)
 {FILE *f=fopen(path,"wb");if(!f)return -1;fwrite(data,1,n,f);fclose(f);return 0;}
 static int progress_calls,cancel_after;
 static int progress(void *context,const RuntimePrefixProgress *p){(void)context;(void)p;++progress_calls;return cancel_after&&progress_calls>=cancel_after;}
+/* O11 helpers: the background job's state once it left RUNNING (bounded wait), the slot once it is held. */
+static RuntimeBaseJob bg_wait_end(void){RuntimeBaseJob j;for(int i=0;i<20000;++i){runtime_base_background_status(&j);if(j.state!=RUNTIME_BASE_JOB_RUNNING)break;usleep(1000);}return j;}
+static int bg_wait_busy(void){RuntimeBaseJob j;for(int i=0;i<20000;++i){runtime_base_background_status(&j);if(j.busy)return 1;if(j.state!=RUNTIME_BASE_JOB_RUNNING)return 0;usleep(1000);}return 0;}
+static uint64_t wait_seen_total;
+static int wait_progress(void *context,const RuntimePrefixProgress *p){(void)context;++progress_calls;if(p->bytes_total)wait_seen_total=p->bytes_total;return cancel_after&&progress_calls>=cancel_after;}
 static void roots(const char *pw)
 {
     app_paths_set_roots_for_test(NULL,NULL,NULL,pw,NULL);
@@ -220,6 +243,39 @@ int main(int argc,char **argv)
         int rc=runtime_base_install(argv[2],argv[3],argv[4],progress,NULL,&p);int error=errno;
         printf("{\"rc\":%d,\"errno\":%d,\"total\":%u,\"done\":%u,\"reused\":%u,\"already\":%d,\"ready\":%d,\"managed_end\":%llu}\n",
                rc,rc?error:0,p.files_total,p.files_done,p.reused,p.already,runtime_base_ready(argv[3],argv[4]),managed());
+        return 0;
+    }
+    if(!strcmp(c,"base-bg")&&argc>=6) {
+        /* base-bg <template> <base_root> <version> <scenario> [delay_ms] [fail_at errno] [sha|-]: O11 background job + a launch's
+         * runtime_base_shared. Scenarios: concurrent (the launch waits for a running job), cancel-wait (the launch gives up
+         * waiting, the job goes on), fail (the job fails, the launch resumes), stop (teardown cancels the job, the launch
+         * resumes), twice (a second start while one runs), alone (the job only), skip (a runtime folder that is not one). */
+        const char *t=argv[2],*b=argv[3],*v=argv[4],*sc=argv[5];
+        if(argc>=7) runtime_base_delay_for_test((unsigned)atoi(argv[6]));
+        if(argc>=9&&strcmp(argv[7],"0")) runtime_fail_at_for_test((unsigned)strtoul(argv[7],NULL,10),atoi(argv[8]));
+        const char *sha=argc>=10&&strcmp(argv[9],"-")?argv[9]:NULL;
+        int start=-2,start2=-2,rc=-2,error=0,waited=-1,busy=0;RuntimePrefixProgress p;memset(&p,0,sizeof(p));RuntimeBaseJob j;memset(&j,0,sizeof(j));
+        if(!strcmp(sc,"skip")){start=runtime_base_background_start(t,v,"0000000000000000000000000000000000000000000000000000000000000000");j=bg_wait_end();}
+        else if(!strcmp(sc,"closed")){runtime_base_background_stop();start=runtime_base_background_start_paths(t,b,v,sha);error=errno;runtime_base_background_status(&j);}
+        else {
+            start=runtime_base_background_start_paths(t,b,v,sha);
+            if(!strcmp(sc,"twice")){start2=runtime_base_background_start_paths(t,b,v,sha);j=bg_wait_end();}
+            else if(!strcmp(sc,"alone")||!strcmp(sc,"fail")){j=bg_wait_end();}
+            else if(!strcmp(sc,"stop")){busy=bg_wait_busy();usleep(30000);runtime_base_background_stop();runtime_base_background_status(&j);}
+            else {
+                busy=bg_wait_busy();
+                if(!strcmp(sc,"cancel-wait")) cancel_after=2;
+                errno=0;rc=runtime_base_shared(t,b,v,wait_progress,NULL,&p,&waited);error=rc?errno:0;
+                j=bg_wait_end();
+            }
+            if(!strcmp(sc,"fail")||!strcmp(sc,"stop")){cancel_after=0;errno=0;rc=runtime_base_shared(t,b,v,wait_progress,NULL,&p,&waited);error=rc?errno:0;}
+        }
+        runtime_base_background_stop();
+        printf("{\"start\":%d,\"start2\":%d,\"busy\":%d,\"rc\":%d,\"errno\":%d,\"waited\":%d,\"already\":%d,\"done\":%u,\"reused\":%u,"
+               "\"state\":%d,\"job_errno\":%d,\"job_busy\":%d,\"version\":\"%s\",\"ready\":%d,\"wait_calls\":%d,\"wait_total\":%llu,\"diag\":",
+               start,start2,busy,rc,error,waited,p.already,p.files_done,p.reused,j.state,j.error,j.busy,j.version,runtime_base_ready(b,v),
+               progress_calls,(unsigned long long)wait_seen_total);
+        print_base_diag();printf(",\"managed_end\":%llu}\n",managed());
         return 0;
     }
     if(!strcmp(c,"pathok")&&argc>=3) {   /* pathok <limit> <path>...: runtime_profile_path_ok */

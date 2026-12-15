@@ -63,7 +63,7 @@ class MainStartupTests(unittest.TestCase):
 
     def test_payload_keeps_the_legacy_root_and_never_asks_lapy(self):
         r, legacy, data, _ = self.run_startup('payload', 'ok')
-        self.assertEqual(r['order'], ['diag_init', 'prepare_root', 'update_resume', 'runtime_recover', 'system_startup', 'video'])
+        self.assertEqual(r['order'], ['diag_init', 'prepare_root', 'update_resume', 'runtime_recover', 'system_startup', 'base_start', 'video'])
         self.assertEqual((r['lapy_step'], r['granted'], r['root_kind']), (-1, 0, 0))
         self.assertEqual(r['root_at_video'], str(legacy))
         self.assertTrue((legacy / 'settings.bin').is_file())
@@ -80,6 +80,16 @@ class MainStartupTests(unittest.TestCase):
         self.assertIn('"\\nRuntime " PS5PCGL_PRIVATE_RUNTIME_VERSION', source)
         self.assertIn('static volatile const char marker[] = "PS5 PC Game Launcher: ELF dziala! Build "', source)
 
+    def test_base_job_gets_the_template_state_of_the_start_up_check(self):
+        import os as _os
+        _os.environ['STARTUP_TEMPLATE_BAD'] = '1'
+        try:
+            r, *_ = self.run_startup('native', 'ok')
+        finally:
+            del _os.environ['STARTUP_TEMPLATE_BAD']
+        self.assertEqual((r['base_runtime'], r['base_template']), (1, 2))
+        self.assertLess(r['order'].index('system_startup'), r['order'].index('base_start'))
+
     def test_payload_first_start_creates_the_legacy_root_0700(self):
         r, legacy, _, _ = self.run_startup('payload', 'ok', legacy_store=False)
         self.assertEqual(r['root_at_video'], str(legacy))
@@ -90,7 +100,9 @@ class MainStartupTests(unittest.TestCase):
     def test_native_grant_migrates_before_any_store_and_before_the_screen(self):
         r, legacy, data, app0 = self.run_startup('native', 'ok')
         self.assertEqual(r['order'], ['np_init', 'diag_init', 'kbd_preload', 'lapy', 'prepare_root', 'update_resume', 'runtime_recover',
-                                      'system_startup', 'video'])   # keyboard before the grant
+                                      'system_startup', 'base_start', 'video'])   # keyboard before the grant
+        # O11 (1.4.5): the Wine base job right after the runtime selection, with the start-up check's states (it decides)
+        self.assertEqual((r['base_runtime'], r['base_template']), (1, 0))
         self.assertEqual(r['resume_step'], r['prepare_step'] + 1)   # app update journal: right after the data root, before any worker
         self.assertEqual(r['helper'], str(app0 / 'lapy.elf'))
         self.assertEqual((r['granted'], r['root_kind']), (1, 1))

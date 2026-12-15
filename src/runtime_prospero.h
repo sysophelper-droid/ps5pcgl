@@ -392,8 +392,9 @@ int runtime_thin_base_file(const char *relative);
 int runtime_prefix_thin(const char *prefix_dir,char version[32]);
 /* Base layer of a runtime version: <base_root>/<version>/windows/ = the template's base files (runtime_thin_base_file,
  * path below drive_c/windows/), SHA-256 checked against template.json, files 0666, folders 0777, then the marker
- * <base_root>/<version>/.ps5pcgl-base = "ps5pcgl-base/1 <version> <files> <bytes>" written last. A file already there with
- * the right size and digest is kept (resume). Free space (missing bytes + RUNTIME_PREFIX_SPARE, console reserve) checked.
+ * <base_root>/<version>/.ps5pcgl-base = "ps5pcgl-base/1 <version> <files> <bytes> <template.json SHA-256>" written last, after
+ * every folder of the layer was fsynced. Ready ("already") = a marker naming the digest of the template.json read now (1.4.5
+ * review; an older marker without it installs again). A file already there with the right size and digest is kept (resume). Free space (missing bytes + RUNTIME_PREFIX_SPARE, console reserve) checked.
  * 0 ready (out->already when the marker matched), -1 errno (ENOTSUP: the template has no thin layout). */
 #define RUNTIME_BASE_MARKER ".ps5pcgl-base"
 #define RUNTIME_BASE_FORMAT "ps5pcgl-base/1"
@@ -401,6 +402,45 @@ int runtime_base_install(const char *template_dir,const char *base_root,const ch
                          RuntimeProgress progress,void *context,RuntimePrefixProgress *out);
 /* 1 the marker of <base_root>/<version> names this version, 0 not ready, -1 errno (bad arguments). */
 int runtime_base_ready(const char *base_root,const char *version);
+/* O11 (docs/GAME_LAUNCH.md "Baza Wine przygotowana z wyprzedzeniem"): the base layer of the active runtime is prepared by a
+ * background thread once the runtime and its checked template are in place (main.c right after the runtime selection - a new
+ * runtime is selected only by a restart -, the start-up check and every runtime/template job that ended well), so the first game after a
+ * runtime change does not wait for it. One base install at a time in this process (the only writer of <pw>/base): the
+ * background job and a launch's stage 7 share one slot. runtime_base_shared = runtime_base_install inside that slot: while
+ * another install holds it, the caller waits (polling every RUNTIME_BASE_WAIT_MS; its progress gets the other install's bytes,
+ * and a non-zero return cancels the wait with ECANCELED, never the other install), then runs runtime_base_install itself - the
+ * marker written meanwhile makes that "already" at once (no double copy); after a failed or cancelled background job it
+ * resumes the files that are there (the fallback of today's path). *waited = 1 when it waited. */
+#define RUNTIME_BASE_WAIT_MS 50u
+int runtime_base_shared(const char *template_dir,const char *base_root,const char *version,
+                        RuntimeProgress progress,void *context,RuntimePrefixProgress *out,int *waited);
+/* Starts the background job for the runtime package runtime_dir (NULL: APP_PATH_RUNTIME_APP, the active one). 1.4.5 review:
+ * only after runtime_fetch checked the pinned template (callers: main.c and system_update.c with template_state OK), with that
+ * pin's version and template.json SHA-256 (64 lowercase hex): the thread checks the data root, runtime_check QUICK OK, the
+ * capability base_layers, the active version == version, the template folder, and installs only from a template.json of that
+ * digest (EBADMSG otherwise); the marker then names the digest, so a later repair or replacement of the same version's template
+ * makes the layer install again. 0 started, 1 a job is still running (nothing started), -1 errno (EINVAL; ECANCELED after
+ * runtime_base_background_stop: no job starts after the teardown; EAGAIN no thread). It only copies its arguments. */
+int runtime_base_background_start(const char *runtime_dir,const char *version,const char *template_sha256);
+/* The same with the paths given (tests); template_sha256 NULL = any template.json. */
+int runtime_base_background_start_paths(const char *template_dir,const char *base_root,const char *version,const char *template_sha256);
+/* Cancels and joins a running background job; later starts stay possible (a runtime/template job before it may replace the
+ * template the job reads). */
+void runtime_base_background_wait(void);
+/* Asks the background job to stop (checked after every file) without waiting. */
+void runtime_base_background_cancel(void);
+/* Cancels and joins the background job and closes the starts for good (teardown, system_update_stop). */
+void runtime_base_background_stop(void);
+enum {RUNTIME_BASE_JOB_NONE=0,RUNTIME_BASE_JOB_RUNNING=1,RUNTIME_BASE_JOB_READY=2,RUNTIME_BASE_JOB_FAILED=3,RUNTIME_BASE_JOB_CANCELLED=4,
+      RUNTIME_BASE_JOB_SKIPPED=5};
+typedef struct {
+    int state;                      /* RUNTIME_BASE_JOB_* of the last background job */
+    int error;                      /* errno of a failed one */
+    int busy;                       /* the slot is held (background job or a launch) */
+    uint64_t done,total;            /* bytes of the install holding the slot (or the last one) */
+    char version[32];
+} RuntimeBaseJob;
+void runtime_base_background_status(RuntimeBaseJob *out);
 /* 0 stamp read, 1 absent, -1 errno. */
 int runtime_prefix_stamp(const char *prefix_dir,char version[32]);
 /* Steam client for Valve's steam_api in the prefix (gbe steamclient mode): the key
@@ -471,5 +511,6 @@ void runtime_cpu_describe(RuntimeCpu *cpu);
 int runtime_prefix_processors(const char *prefix_dir,const RuntimeCpu *cpu,unsigned count);
 #ifdef RUNTIME_PROSPERO_TEST
 void runtime_fail_at_for_test(unsigned checkpoint,int error);
+void runtime_base_delay_for_test(unsigned ms);   /* O11: the background job sleeps this long after every file */
 #endif
 #endif

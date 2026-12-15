@@ -43,7 +43,8 @@ class UpdateTests(unittest.TestCase):
 #include <stdlib.h>
 #include <errno.h>
 int test_rename(const char *from,const char *to) {
- static int count=0;++count;const char *fail=getenv("PS5PCGL_TEST_FAIL_RENAME");
+ static int count=0;++count;const char *fail=getenv("PS5PCGL_TEST_FAIL_RENAME"),*tamper=getenv("PS5PCGL_TEST_TAMPER_AT");
+ if(tamper && count==atoi(tamper)){FILE *f=fopen(getenv("PS5PCGL_TEST_TAMPER_PATH"),"wb");if(f){fputs("odd",f);fclose(f);}}
  if(fail && count==atoi(fail)){errno=EIO;return -1;} return rename(from,to);
 }
 int sceKernelSendNotificationRequest(int a,void*b,size_t c,int d){(void)a;(void)c;(void)d;fprintf(stderr,"NOTIFY %s\\n",(char*)b+45);return 0;}
@@ -63,9 +64,10 @@ int sceSystemServiceParamGetInt(int id,int *v){const char *e=getenv("PS5PCGL_TES
 
     def tearDown(self): self.tmp.cleanup()
 
-    def run_update(self,fail=None):
+    def run_update(self,fail=None,tamper=None):
         env=os.environ.copy()
         if fail: env['PS5PCGL_TEST_FAIL_RENAME']=str(fail)
+        if tamper: env['PS5PCGL_TEST_TAMPER_AT'],env['PS5PCGL_TEST_TAMPER_PATH']=str(tamper[0]),str(tamper[1])
         return subprocess.run([self.work/'update'],capture_output=True,text=True,env=env)
 
     def test_update_retains_previous_files_and_unrelated_data(self):
@@ -241,8 +243,174 @@ int sceSystemServiceParamGetInt(int id,int *v){const char *e=getenv("PS5PCGL_TES
                 run=self.run_update();self.assertEqual(run.returncode,0,run.stdout)
                 self.assertEqual((self.app/'eboot.bin').read_bytes(),b'new')
 
+    # O18: a row with data NULL is a file this package did not change - checked against its digest and kept.
+    KEPT_HEADER=('static const unsigned char new_data[]={110,101,119};\n'+STRUCT+
+                 '{{"eboot.bin",'+OLD+',3,new_data,3},{"lapy.elf",'+OLD+',3,NULL,3},{"sce_sys/param.json",'+OLD+',3,new_data,3}};\n')
+
+    def kept_lapy(self,data=b'old',mode=0o755):
+        (self.app/'lapy.elf').write_bytes(data);os.chmod(self.app/'lapy.elf',mode)
+
+    def test_unchanged_file_is_kept_without_backup_or_rewrite(self):
+        self.kept_lapy();before=os.stat(self.app/'lapy.elf')
+        self.compile(self.KEPT_HEADER)
+        run=self.run_update();self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+        self.assertEqual((self.app/'eboot.bin').read_bytes(),b'new');self.assertEqual((self.app/'sce_sys/param.json').read_bytes(),b'new')
+        after=os.stat(self.app/'lapy.elf')
+        self.assertEqual((self.app/'lapy.elf').read_bytes(),b'old')
+        self.assertEqual((before.st_ino,before.st_mtime_ns,before.st_mode),(after.st_ino,after.st_mtime_ns,after.st_mode))
+        self.assertEqual({p.name for p in self.app.glob('.ps5steam-*')},{'.ps5steam-old-0123456789ab-0','.ps5steam-old-0123456789ab-2'})
+        ready=[json.loads(l) for l in run.stdout.splitlines() if '"install.update_ready"' in l]
+        self.assertEqual([(e['result'],e['error']) for e in ready],[(3,1)])   # all files counted; one kept
+
+    def test_changed_kept_file_refuses_the_whole_update(self):
+        self.kept_lapy(b'odd')
+        self.compile(self.KEPT_HEADER)
+        self.assertEqual(self.run_update().returncode,1)
+        for name,data in (('eboot.bin',b'old'),('lapy.elf',b'odd'),('sce_sys/param.json',b'old')):self.assertEqual((self.app/name).read_bytes(),data)
+        self.assertFalse(list(self.app.glob('.ps5steam-*')))
+
+    def test_kept_file_missing_refuses_the_whole_update(self):
+        self.compile(self.KEPT_HEADER)
+        self.assertEqual(self.run_update().returncode,1)
+        self.assertFalse((self.app/'lapy.elf').exists());self.assertEqual((self.app/'eboot.bin').read_bytes(),b'old')
+        self.assertFalse(list(self.app.glob('.ps5steam-*')))
+
+    def test_failure_with_kept_file_rolls_back_and_leaves_it(self):
+        self.kept_lapy();before=os.stat(self.app/'lapy.elf')
+        self.compile(self.KEPT_HEADER)
+        # Renames: eboot->backup, temp->eboot, param->backup, temp->param (4th fails); lapy.elf is never renamed.
+        run=self.run_update(fail=4);self.assertEqual(run.returncode,1)
+        self.assertNotIn('install.rollback_failed',run.stdout)
+        for name in ('eboot.bin','lapy.elf','sce_sys/param.json'):self.assertEqual((self.app/name).read_bytes(),b'old')
+        after=os.stat(self.app/'lapy.elf');self.assertEqual((before.st_ino,before.st_mtime_ns),(after.st_ino,after.st_mtime_ns))
+        self.assertFalse(list(self.app.glob('.ps5steam-*')))
+
+    def test_kept_row_without_digest_or_with_other_size_is_refused(self):
+        for row in ('{"lapy.elf",NULL,0,NULL,3}','{"lapy.elf",'+OLD+',4,NULL,3}'):
+            with self.subTest(row=row):
+                self.kept_lapy()
+                self.compile('static const unsigned char new_data[]={110,101,119};\n'+STRUCT+'{{"eboot.bin",'+OLD+',3,new_data,3},'+row+'};\n')
+                run=self.run_update();self.assertEqual(run.returncode,1)
+                self.assertEqual((self.app/'eboot.bin').read_bytes(),b'old');self.assertFalse(list(self.app.glob('.ps5steam-*')))
+
+    def test_kept_file_with_another_mode_or_a_second_link_refuses_the_whole_update(self):
+        """1.4.5 review (finding 7): a kept file must be what a rewrite makes it - mode 0755, one link; otherwise nothing changes."""
+        for case in ('mode','link'):
+            with self.subTest(case=case):
+                for left in self.app.glob('.ps5steam-*'):left.unlink()
+                self.kept_lapy(mode=0o644 if case=='mode' else 0o755)
+                alias=self.work/'alias'
+                if alias.exists():alias.unlink()
+                if case=='link':os.link(self.app/'lapy.elf',alias)
+                self.compile(self.KEPT_HEADER)
+                run=self.run_update();self.assertEqual(run.returncode,1,run.stdout)
+                for name in ('eboot.bin','lapy.elf','sce_sys/param.json'):self.assertEqual((self.app/name).read_bytes(),b'old')
+                self.assertFalse(list(self.app.glob('.ps5steam-*')))
+                if case=='link':alias.unlink()
+
+    def test_kept_file_changed_after_the_check_rolls_back_every_published_row(self):
+        """1.4.5 review (finding 7): the kept file changes after the first check (here at the last rename): the final check
+        catches it and every published file goes back; the kept file is left as found (not ours to restore)."""
+        self.kept_lapy();self.compile(self.KEPT_HEADER)
+        run=self.run_update(tamper=(4,self.app/'lapy.elf'));self.assertEqual(run.returncode,1,run.stdout)
+        self.assertNotIn('install.rollback_failed',run.stdout)
+        self.assertEqual((self.app/'eboot.bin').read_bytes(),b'old');self.assertEqual((self.app/'sce_sys/param.json').read_bytes(),b'old')
+        self.assertEqual((self.app/'lapy.elf').read_bytes(),b'odd');self.assertFalse(list(self.app.glob('.ps5steam-*')))
+
+    def test_generator_keeps_only_files_the_installed_manifest_names_unchanged(self):
+        old,new=self.work/'old',self.work/'new'
+        contents={'eboot.bin':(b'eboot-1',b'eboot-2'),'sce_sys/param.json':(b'param',b'param'),'lapy.elf':(b'lapy',b'lapy')}
+        for name,(a,b) in contents.items():
+            for folder,data in ((old,a),(new,b)):(folder/name).parent.mkdir(parents=True,exist_ok=True);(folder/name).write_bytes(data)
+            (self.app/name).write_bytes(a);os.chmod(self.app/name,0o755)
+        plan=[('eboot.bin',True),('lapy.elf',True),('sce_sys/param.json',True)]
+        digests={n:hashlib.sha256(a).hexdigest() for n,(a,_) in contents.items()}
+        # Installed manifest names both unchanged files: only eboot.bin is embedded.
+        embedded=native_app.write_update_data(self.work/'update_data.h',old,new,plan,digests)
+        header=(self.work/'update_data.h').read_text()
+        self.assertEqual(embedded,len(b'eboot-2'));self.assertEqual(header.count('static const unsigned char blob_'),1)
+        self.assertIn('{"lapy.elf","'+digests['lapy.elf']+'",4,NULL,4}',header)
+        self.assertEqual(native_app.kept_files(old,new,plan,digests),['lapy.elf','sce_sys/param.json'])
+        self.compile()
+        before=os.stat(self.app/'lapy.elf')
+        run=self.run_update();self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+        for name,(_,b) in contents.items():self.assertEqual((self.app/name).read_bytes(),b,name)
+        self.assertEqual(os.stat(self.app/'lapy.elf').st_ino,before.st_ino)
+        # No manifest (None), a manifest without the file, or naming another digest: everything embedded as before.
+        for installed in (None,{},{'lapy.elf':'0'*64,'sce_sys/param.json':'0'*64},'not a dict'):
+            with self.subTest(installed=installed):
+                embedded=native_app.write_update_data(self.work/'update_data.h',old,new,plan,installed)
+                self.assertEqual(embedded,len(b'eboot-2')+len(b'param')+len(b'lapy'))
+                self.assertNotIn(',NULL,',(self.work/'update_data.h').read_text())
+                self.assertEqual(native_app.kept_files(old,new,plan,installed),[])
+
 
 if __name__=='__main__': unittest.main()
+
+
+class BuildUpdateTests(unittest.TestCase):
+    """O18 through `build_update()` (1.4.5 review, finding 8): the trusted baseline (the deployed copy and its manifest, or the
+    known-good stand-in of a first update) is what the console is checked against; files are kept only with the deployed
+    manifest's well-formed digests and without --full - a stand-in, a malformed digest list or --full embed every file."""
+    def setUp(self):
+        from unittest import mock
+        self.tmp=tempfile.TemporaryDirectory();r=Path(self.tmp.name)
+        for name in ['scripts/native_app.py','scripts/ps5.py','scripts/diagnostics.py','console/update_screen.c','src/diagnostics.c',
+                     'src/diagnostics.h',*native_app.CONSOLE_LANG_INPUTS]:
+            (r/name).parent.mkdir(parents=True,exist_ok=True);(r/name).write_text('x')
+        self.old={n:(b'old '+n.encode()) for n in native_app.PACKAGE_FILES};self.new=dict(self.old);self.new['eboot.bin']=b'new eboot'
+        self.app=r/'dist'/native_app.TITLE;self.deployed=r/'.toolchain/deployed'/native_app.TITLE
+        for folder,files in ((self.app,self.new),(self.deployed/'package',self.old)):
+            for n,d in files.items():(folder/n).parent.mkdir(parents=True,exist_ok=True);(folder/n).write_bytes(d)
+        digest=lambda files:{n:hashlib.sha256(d).hexdigest() for n,d in files.items()}
+        self.old_manifest={'build_id':'0ld000000000','files_sha256':digest(self.old)}
+        (r/'dist/native-build-info.json').write_text(json.dumps({'build_id':'new000000000','files_sha256':digest(self.new)}))
+        def run(args,**kw):
+            out=Path(str(args[args.index('-o')+1]));out.write_bytes(b'ELF');return subprocess.CompletedProcess(args,0)
+        self.patches=[mock.patch.object(native_app,'ROOT',r),mock.patch.object(native_app,'APP',self.app),
+                      mock.patch.object(native_app,'WORK',r/'build/native'),mock.patch.object(native_app.ps5,'DIST',r/'dist'),
+                      mock.patch.object(native_app.ps5,'TOOLS',r/'.toolchain'),mock.patch.object(native_app.ps5,'environment',lambda:(None,{})),
+                      mock.patch.object(native_app.ps5,'run',run),mock.patch.object(native_app.ps5,'verify',lambda p:None)]
+        for p in self.patches:p.start()
+        self.root=r
+    def tearDown(self):
+        for p in self.patches:p.stop()
+        self.tmp.cleanup()
+    def build(self,**kw):
+        info=json.loads(native_app.build_update('',**kw).read_text())
+        return info,(self.root/'build/native/update/update_data.h').read_text()
+    def test_deployed_manifest_keeps_the_unchanged_files(self):
+        (self.deployed/'manifest.json').write_text(json.dumps(self.old_manifest))
+        info,header=self.build()
+        self.assertEqual(info['kept_files'],[n for n in native_app.PACKAGE_FILES if n!='eboot.bin'])
+        self.assertEqual(info['embedded_bytes'],len(b'new eboot'));self.assertEqual(header.count(',NULL,'),9)
+    def test_full_or_malformed_digests_embed_everything(self):
+        bad=dict(self.old_manifest);bad['files_sha256']={**bad['files_sha256'],'lapy.elf':'XYZ'}
+        for manifest,kw in ((self.old_manifest,{'full':True}),(bad,{})):
+            with self.subTest(full=kw):
+                (self.deployed/'manifest.json').write_text(json.dumps(manifest))
+                if manifest is bad:   # the baseline check of the copy uses the same digests: keep them true for the copy itself
+                    from unittest import mock
+                    with mock.patch.object(native_app,'expected_package',lambda:(self.deployed,bad)):
+                        info,header=self.build(**kw)
+                else:info,header=self.build(**kw)
+                self.assertEqual(info['kept_files'],[]);self.assertNotIn(',NULL,',header)
+                self.assertEqual(info['embedded_bytes'],sum(len(d) for d in set(self.new.values())))
+    def test_known_good_stand_in_embeds_everything(self):
+        known=self.root/'dist/known-good/75985242846c';(known/native_app.TITLE).mkdir(parents=True)
+        for n,d in self.old.items():(known/native_app.TITLE/n).parent.mkdir(parents=True,exist_ok=True);(known/native_app.TITLE/n).write_bytes(d)
+        (known/'verification.json').write_text(json.dumps({'full_screen':True}))
+        (known/'native-build-info.json').write_text(json.dumps(self.old_manifest))
+        info,header=self.build()
+        self.assertTrue((self.deployed/'manifest.json').is_file())   # the stand-in was put in place, as before
+        self.assertEqual(info['kept_files'],[]);self.assertNotIn(',NULL,',header)
+    def test_cli_flag_reaches_build_update(self):
+        from unittest import mock
+        with mock.patch.object(native_app,'build_update',side_effect=RuntimeError('stop')) as bu,\
+             mock.patch.object(sys,'argv',['native_app.py','update','--full','--host','127.0.0.1']),\
+             mock.patch.object(native_app,'build',lambda *a,**k:None):
+            with self.assertRaises(RuntimeError):native_app.main()
+        self.assertEqual(bu.call_args.kwargs,{'full':True})
 
 
 class ReleaseZipTests(unittest.TestCase):

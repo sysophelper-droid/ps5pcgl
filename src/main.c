@@ -98,6 +98,7 @@ static int prepare_data_root(int argc, char **argv)
     int runtime_state = runtime_fetch_status(RUNTIME_FETCH_QUICK, &fetched);
     system_update_startup(resumed, runtime_state);   /* a failed resume blocks games; an older program asks for a restart */
     (void)runtime_launch_init();   /* R2: select package and migrate Wine data before any worker */
+    system_update_base_start(runtime_state, fetched.template_state);   /* O11: the checked template's Wine base, before any Play */
     if (granted) (void)psfwd_tile_refresh(NULL, NULL);   /* existing Home tiles get the current forwarder program */
     int conflict = report.rebrand.state == APP_REBRAND_CONFLICT;
 #if defined(PS5PCGL_LOADEXEC_PROBE) && PS5PCGL_LOADEXEC_PROBE

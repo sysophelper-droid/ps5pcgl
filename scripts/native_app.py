@@ -122,23 +122,51 @@ def update_plan(old, new):
     return [(name, name in previous) for name in PACKAGE_FILES]
 
 
-def write_update_data(path, old_folder, new_folder, plan):
+def unchanged(old_sha256, name, digest):
+    """O18: the installed manifest (files_sha256 of the previous package) names this digest for the file."""
+    return isinstance(old_sha256, dict) and isinstance(digest, str) and old_sha256.get(name) == digest
+
+
+def write_update_data(path, old_folder, new_folder, plan, old_sha256=None):
     """update_data.h for console/update_screen.c; returns the embedded bytes.
     The previous package is identified by size + SHA-256 only (no old bytes), so
-    the updater stays about one package big (pldmgr, docs/DEPLOYMENT.md)."""
+    the updater stays about one package big (pldmgr, docs/DEPLOYMENT.md).
+    O18 (docs/DEPLOYMENT.md "Pliki bez zmian"): a file of the previous package whose bytes are the new
+    file's (same size and SHA-256 of the copy kept on this computer, and - when old_sha256, the
+    installed manifest's digests, names that same digest) is not embedded: its row has data NULL and
+    the updater only checks the installed file against the digest and keeps it. No manifest
+    (old_sha256 None, not a dict) or no digest for the file = written as before."""
     blobs = {}
     with path.open("w") as out:
         rows = []
         for name, present in plan:
             old = (old_folder / name).read_bytes() if present else None
-            previous = f'"{hashlib.sha256(old).hexdigest()}",{len(old)}' if old is not None else "NULL,0"
-            rows.append((name, previous, _blob(out, blobs, (new_folder / name).read_bytes())))
+            digest = hashlib.sha256(old).hexdigest() if old is not None else None
+            previous = f'"{digest}",{len(old)}' if old is not None else "NULL,0"
+            data = (new_folder / name).read_bytes()
+            if old is not None and old == data and unchanged(old_sha256, name, digest):
+                rows.append((name, previous, None, len(data)))   # unchanged: kept on the console, nothing embedded
+                continue
+            rows.append((name, previous, _blob(out, blobs, data), None))
         out.write("static const struct {const char *path;const char *old_sha256;size_t old_size;"
                   "const unsigned char *data;size_t size;} update_files[] = {\n")
-        for name, previous, new in rows:
-            out.write(f'{{"{name}",{previous},{new},sizeof({new})}},\n')
+        for name, previous, new, kept in rows:
+            out.write(f'{{"{name}",{previous},NULL,{kept}}},\n' if new is None else f'{{"{name}",{previous},{new},sizeof({new})}},\n')
         out.write("};\n")
     return sum(size for _, size in blobs.values())
+
+
+def kept_files(old_folder, new_folder, plan, old_sha256=None):
+    """Names write_update_data leaves out (unchanged), for update-build-info.json."""
+    kept = []
+    for name, present in plan:
+        if not present:
+            continue
+        old, new = (old_folder / name).read_bytes(), (new_folder / name).read_bytes()
+        digest = hashlib.sha256(old).hexdigest()
+        if old == new and unchanged(old_sha256, name, digest):
+            kept.append(name)
+    return kept
 
 
 # --- GPU flavour (RADV linked statically; docs/GPU_RENDERER.md) -------------
@@ -775,7 +803,21 @@ def expected_package():
     return deployed, package
 
 
-def build_update(log_host):
+def installed_digests(old, from_deployed, full=False):
+    """O18 skip metadata, apart from the trusted baseline (expected_package: the old package's bytes the console must hold):
+    the digests of the installed manifest only when it is the deployed one (never the known-good stand-in of a first
+    update), well-formed (every name 64 lowercase hex) and --full was not asked; otherwise None = every file embedded."""
+    digests = old.get("files_sha256") if isinstance(old, dict) else None
+    if full or not from_deployed or not isinstance(digests, dict) or not digests:
+        return None
+    if not all(isinstance(k, str) and isinstance(v, str) and len(v) == 64 and all(c in "0123456789abcdef" for c in v)
+               for k, v in digests.items()):
+        return None
+    return digests
+
+
+def build_update(log_host, full=False):
+    from_deployed = (ps5.TOOLS / "deployed" / TITLE / "manifest.json").is_file()   # before expected_package may stand one in
     deployed, old = expected_package()
     new = json.loads((ps5.DIST / "native-build-info.json").read_text())
     plan = update_plan(old, new)
@@ -795,7 +837,10 @@ def build_update(log_host):
         f'#define PS5PCGL_BUILD_ID "{build_id}"\n'
         f'#define PS5PCGL_SDK_VERSION "{ps5.LOCK["sdk_version"]}"\n'
         f'#define PS5PCGL_LOG_HOST "{log_host}"\n#define PS5PCGL_LOG_PORT 9022\n')
-    embedded = write_update_data(work / "update_data.h", deployed / "package", APP, plan)
+    # O18: files whose bytes did not change are kept on the console (digest check only), not embedded and rewritten.
+    installed = installed_digests(old, from_deployed, full)
+    embedded = write_update_data(work / "update_data.h", deployed / "package", APP, plan, installed)
+    kept = kept_files(deployed / "package", APP, plan, installed)
     _, env = ps5.environment()
     artifact = ps5.DIST / "ps5pcgl-update-screen.elf"
     ps5.run([ps5.SDK / "bin/prospero-clang", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
@@ -805,7 +850,7 @@ def build_update(log_host):
     ps5.verify(artifact)
     manifest = {"build_id": build_id, "sha256": ps5.sha256(artifact), "source_sha256": sources,
                 "kind": "verified-package-update", "previous_package": old, "package": new,
-                "added_files": [name for name, present in plan if not present],
+                "added_files": [name for name, present in plan if not present], "kept_files": kept,
                 "embedded_bytes": embedded, "bytes": artifact.stat().st_size}
     path = ps5.DIST / "update-build-info.json"
     path.write_text(json.dumps(manifest, indent=2) + "\n")
@@ -931,6 +976,9 @@ def main():
                         help="release: bez sprawdzenia zasobow runtime'u na GitHubie (scripts/release_check_runtime_assets.py) - "
                              "tylko do testow, nigdy dla publikowanego wydania (docs/RELEASE.md)")
     parser.add_argument("--diagnostic", action="store_true", help="pkg: pakiet z --log-host (tylko dla konsoli autora)")
+    parser.add_argument("--full", action="store_true",
+                        help="update: osadza i zapisuje wszystkie pliki, takze niezmienione (O18; np. gdy plik na konsoli ma inny tryb "
+                             "albo drugie dowiazanie twarde i aktualizator go odrzuca)")
     args = parser.parse_args()
     if not 1 <= args.timeout <= 300: parser.error("Timeout musi byc w zakresie 1–300 s.")
     if args.cpu and (args.gpu or args.gpu_probe): parser.error("--cpu wyklucza --gpu i --gpu-probe.")
@@ -978,7 +1026,7 @@ def main():
         manifest = json.loads(manifest_path.read_text())
     elif args.action == "update":
         build(local, args.seconds, gpu=args.gpu, gpu_probe=args.gpu_probe, loadexec_probe=args.loadexec_probe)
-        manifest_path = build_update(local)
+        manifest_path = build_update(local, full=args.full)
         manifest = json.loads(manifest_path.read_text())
     elif args.action == "reregister":
         manifest_path = build_reregister(local, args.mode)

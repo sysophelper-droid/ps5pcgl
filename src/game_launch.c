@@ -5,6 +5,8 @@
 #include "local_batch.h"
 #include "gog_install.h"
 #include "app_paths.h"
+#include "app_version.h"
+#include "storage_targets.h"
 #include "epic_overlay.h"
 #include "diagnostics.h"
 #include "game_data.h"
@@ -99,7 +101,8 @@ enum {DIAG_STAGE=800,DIAG_PREPARED=820,DIAG_STARTED=821,DIAG_DLC_LIST=822,DIAG_F
                       * session_state_diag (guard reason 0-4 + 10 x warnings (max 9) + 100 when the title ended without a word);
                       * failed = errno of reading the file (none: no failure event) */,
       DIAG_BASE_LAYER=885 /* M1 base layer and thin prefix: stage 1 layer installed, 2 layer ready already, 3 new prefix made thin,
-                           * 4 thin prefix kept, 5 thin prefix made thick (no layer), 6 DLLs added to the redist pool (+ count x 10);
+                           * 4 thin prefix kept, 5 thin prefix made thick (no layer), 6 DLLs added to the redist pool (+ count x 10),
+                           * 7 layer ready after waiting for the background job (O11, runtime_base_shared; the wait: runtime.stage 409);
                            * failed = errno of the layer install (the prefix then stays/becomes thick) */,
       DIAG_EPIC_DEPLOYMENT=887 /* R2 Epic start (docs/EPIC_LAUNCH.md section 7): stage 0 -epicdeploymentid passed, 1 none named,
                                 * 2 left out (the line too long), + 10 with -epicovt; failed = the fetch's EPIC_INSTALL_* code */,
@@ -147,6 +150,10 @@ enum {MARKER_SDL=1,MARKER_UNITY=2,MARKER_REWIRED=3};
 enum {PLAYTIME_BEGIN=1,PLAYTIME_END=2,PLAYTIME_NO_END=3};
 /* DownloadOp values of download_manager.h (asserted in ui_bridge_net.c). */
 enum {RELEASE_UNINSTALL=4,DIAG_LOCAL_BATCH=902};
+/* 1.4.5 task P (docs/GAME_LAUNCH.md section 7): 920 O10 file systems at the DXVK 3 check (10 x prefix class + game class,
+ * app_paths_fs_class), 921 O8 start file list (stage 1 from the kept list, 2 built and kept, 3 built, not kept (local game
+ * or no key), 4 built, keeping failed; failed = errno of the list file other than a miss), 922 its time in ms. */
+enum {DIAG_FS_TYPE=920,DIAG_START_FILES=921,DIAG_START_FILES_MS=922};
 #define LIST_LIMIT (64u*1024u)
 #define PATH APP_PATHS_MAX
 
@@ -569,11 +576,138 @@ static void collect_one(void *ctx,const char *name,uint64_t size,int directory)
     if((!ends_ci(name,".exe")&&!unity)||k>=PE_PATH_MAX||c->n>=GAME_LAUNCH_EXE_MAX||c->used+k+1>sizeof(w->arena)) return;
     memcpy(w->arena+c->used,name,k+1);w->files[c->n].path=w->arena+c->used;w->files[c->n].size=size;c->used+=k+1;++c->n;
 }
+/* O8 (docs/GAME_LAUNCH.md "Wykaz plików startowych"): what collect_one keeps (programs + Unity markers with sizes, steam_api,
+ * the PE_* hints by name, the content-hint libraries) is a pure function of the stored manifests and of this build's code, so
+ * it is kept in <game>/.ps5steam/startfiles.bin and used again while its key matches. Key (SHA-256): this build's id (any other
+ * build rebuilds: collect_one may have changed), the list limits, the game id, every depot of the install record (id, installed
+ * and target manifest, bytes) and the stat of every stored manifest file (device, inode, size, mtime and ctime in ns): a new or
+ * repaired manifest is written by an atomic replace (new inode, times), so a stale list cannot match. Any doubt -> no key: local
+ * games (their folder itself is walked; a file added anywhere would not show in a cheap key), a record without manifests, a
+ * manifest that cannot be stat'ed. The file: magic, key, counts, entries, names, markers, SHA-256 of all before it; any size,
+ * bound, string or digest error is a miss (rebuilt and written again). Bounded by START_FILES_MAX. */
+#define START_FILES_MAGIC "PS5SFL1"
+#define START_FILES_MAX (8u+32u+20u+GAME_LAUNCH_EXE_MAX*12u+GAME_LAUNCH_EXE_ARENA+GAME_LAUNCH_MARKER_FILES*(3u+PE_PATH_MAX)+32u)
+static uint64_t mono_ms(void){struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return 0;return (uint64_t)t.tv_sec*1000u+(uint64_t)t.tv_nsec/1000000u;}
+static int start_files_path(const char *game,char *out,size_t cap){int n=snprintf(out,cap,"%s/" INSTALL_META "/startfiles.bin",game);return n<0||(size_t)n>=cap?-1:0;}
+static void key_stat(RuntimeSha256 *c,const struct stat *st)
+{
+    int64_t v[7]={(int64_t)st->st_dev,(int64_t)st->st_ino,(int64_t)st->st_size,
+#if defined(__APPLE__)
+        (int64_t)st->st_mtimespec.tv_sec,(int64_t)st->st_mtimespec.tv_nsec,(int64_t)st->st_ctimespec.tv_sec,(int64_t)st->st_ctimespec.tv_nsec};
+#else
+        (int64_t)st->st_mtim.tv_sec,(int64_t)st->st_mtim.tv_nsec,(int64_t)st->st_ctim.tv_sec,(int64_t)st->st_ctim.tv_nsec};
+#endif
+    runtime_sha256_update(c,v,sizeof(v));
+}
+/* 0 key made, -1 no key (no caching for this launch). 1.4.5 review: only on the console's own storage (record target internal,
+ * not an exFAT/FAT file system): removable storage gives no reliable snapshot of the manifests; and only with a real
+ * <game>/.ps5steam folder (never a link). */
+static int start_files_key(const Work *w,unsigned char key[32])
+{
+    uint32_t appid=w->record.appid,provider=GAME_ID_PROVIDER(appid),n=w->record.depot_count;
+    if(provider==PROVIDER_LOCAL||!n||n>INSTALL_MAX_DEPOTS||w->record.target_id!=STORAGE_ID_INTERNAL) return -1;
+    int fs=app_paths_fs_class_of(w->game);
+    if(fs==APP_FS_EXFAT||fs==APP_FS_MSDOSFS||fs==APP_FS_UNKNOWN) return -1;
+    {char meta[PATH];struct stat st;if(join(meta,sizeof(meta),w->game,INSTALL_META)||lstat(meta,&st)||!S_ISDIR(st.st_mode)) return -1;}
+    RuntimeSha256 c;runtime_sha256_init(&c);
+    static const char tag[]="ps5pcgl-start-files/1 " PS5PCGL_BUILD_ID;runtime_sha256_update(&c,tag,sizeof(tag));
+    uint32_t head[7]={GAME_LAUNCH_EXE_MAX,GAME_LAUNCH_EXE_ARENA,GAME_LAUNCH_MARKER_FILES,PE_PATH_MAX,appid,provider,n};runtime_sha256_update(&c,head,sizeof(head));
+    unsigned manifests=0;
+    for(uint32_t d=0;d<n;++d) {
+        const InstallDepot *x=&w->record.depots[d];
+        uint64_t v[4]={x->depot_id,x->manifest_gid,x->target_gid,x->size};runtime_sha256_update(&c,v,sizeof(v));
+        if(!x->manifest_gid) continue;
+        char path[PATH];struct stat st;int k=provider==PROVIDER_EPIC||provider==PROVIDER_GOG?
+            snprintf(path,sizeof(path),"%s/" INSTALL_META "/%s-manifest-%u.bin",w->game,GAME_ID_PROVIDER(x->depot_id)==PROVIDER_GOG?"gog":"epic",(unsigned)x->depot_id):
+            snprintf(path,sizeof(path),"%s/" INSTALL_META "/manifest-%u.bin",w->game,(unsigned)x->depot_id);
+        if(k<0||(size_t)k>=sizeof(path)||lstat(path,&st)||!S_ISREG(st.st_mode)) return -1;   /* not where the loaders read it: no key */
+        key_stat(&c,&st);++manifests;
+    }
+    if(!manifests) return -1;
+    runtime_sha256_final(&c,key);return 0;
+}
+static void put_bytes(unsigned char *b,size_t *at,const void *v,size_t n){memcpy(b+*at,v,n);*at+=n;}
+static int start_files_save(const Work *w,const unsigned char key[32],unsigned count,size_t used,int steam_api)
+{
+    char path[PATH];if(start_files_path(w->game,path,sizeof(path))){errno=ENAMETOOLONG;return -1;}
+    unsigned char *b=memory_alloc(START_FILES_MAX);if(!b) return -1;
+    size_t at=0;uint32_t head[5]={count,(uint32_t)used,w->shipped,steam_api?1u:0u,w->marker_count};
+    put_bytes(b,&at,START_FILES_MAGIC,8);put_bytes(b,&at,key,32);put_bytes(b,&at,head,sizeof(head));
+    for(unsigned i=0;i<count;++i){uint64_t size=w->files[i].size;uint32_t off=(uint32_t)(w->files[i].path-w->arena);put_bytes(b,&at,&size,8);put_bytes(b,&at,&off,4);}
+    put_bytes(b,&at,w->arena,used);
+    for(unsigned i=0;i<w->marker_count&&i<GAME_LAUNCH_MARKER_FILES;++i){
+        uint16_t k=(uint16_t)strnlen(w->marker_path[i],PE_PATH_MAX-1);put_bytes(b,&at,&w->marker_kind[i],1);put_bytes(b,&at,&k,2);put_bytes(b,&at,w->marker_path[i],k);}
+    unsigned char d[32];runtime_sha256(b,at,d);put_bytes(b,&at,d,32);
+    int rc=runtime_write_atomic(path,b,at,0600)<0?-1:0,error=errno;memory_free(b);errno=error;return rc;
+}
+/* 1.4.5 review: a kept name is used only when it passes the install plan's name rules (storage_relative_path_check: no "..",
+ * no absolute path, valid components) and is a regular file inside the game folder reached without any link. */
+static int start_file_present(const char *game,const char *rel)
+{
+    if(storage_relative_path_check(rel)!=STORAGE_NAME_OK) return 0;
+    char path[PATH];size_t base=strlen(game);struct stat st;
+    if(join(path,sizeof(path),game,rel)) return 0;
+    for(size_t i=base+1;path[i];++i) if(path[i]=='/'){path[i]=0;int ok=!lstat(path,&st)&&S_ISDIR(st.st_mode);path[i]='/';if(!ok) return 0;}
+    return !lstat(path,&st)&&S_ISREG(st.st_mode);
+}
+#ifdef GAME_LAUNCH_TEST
+static void (*start_files_between)(const char *game);
+void game_launch_start_files_hook_for_test(void (*fn)(const char *game)){start_files_between=fn;}
+#endif
+/* 0 the kept list is in w (files, arena, hints, markers), 1 miss (absent, another key, damaged: rebuilt), -1 errno (read). */
+static int start_files_load(Work *w,const unsigned char key[32],unsigned *count,int *steam_api)
+{
+    char path[PATH],*text=NULL;size_t n=0;if(start_files_path(w->game,path,sizeof(path))) return 1;
+    int rc=runtime_read_file(path,START_FILES_MAX,&text,&n);
+    if(rc) return rc==1||errno==EFBIG?1:-1;
+    const unsigned char *b=(const unsigned char *)text;uint32_t head[5];size_t at=60;unsigned char d[32];int ok=n>=60+32;
+    if(ok){runtime_sha256(b,n-32,d);ok=!memcmp(b,START_FILES_MAGIC,8)&&!memcmp(b+8,key,32)&&!memcmp(d,b+n-32,32);}
+    if(ok){memcpy(head,b+40,sizeof(head));ok=head[0]<=GAME_LAUNCH_EXE_MAX&&head[1]<=sizeof(w->arena)&&head[3]<=1&&head[4]<=GAME_LAUNCH_MARKER_FILES&&
+                                             (uint64_t)head[0]*12u+head[1]<=n-32-at;}
+    if(ok){
+        const unsigned char *names=b+at+(size_t)head[0]*12u;
+        memcpy(w->arena,names,head[1]);
+        if(head[1]&&w->arena[head[1]-1]) ok=0;   /* every name ends inside the arena */
+        for(uint32_t i=0;ok&&i<head[0];++i){
+            uint64_t size;uint32_t off;memcpy(&size,b+at+12u*i,8);memcpy(&off,b+at+12u*i+8,4);
+            if(off>=head[1]||strnlen(w->arena+off,head[1]-off)>=PE_PATH_MAX){ok=0;break;}
+            w->files[i].path=w->arena+off;w->files[i].size=size;
+        }
+        at+=(size_t)head[0]*12u+head[1];
+        for(uint32_t i=0;ok&&i<head[4];++i){
+            uint16_t k;if(at+3>n-32){ok=0;break;}
+            uint8_t kind=b[at];memcpy(&k,b+at+1,2);at+=3;
+            if(kind<MARKER_SDL||kind>MARKER_REWIRED||!k||k>=PE_PATH_MAX||at+k>n-32||memchr(b+at,0,k)){ok=0;break;}
+            w->marker_kind[i]=kind;memcpy(w->marker_path[i],b+at,k);w->marker_path[i][k]=0;at+=k;
+        }
+        ok=ok&&at==n-32;
+        for(uint32_t i=0;ok&&i<head[0];++i) ok=start_file_present(w->game,w->files[i].path);
+        for(uint32_t i=0;ok&&i<head[4];++i) ok=start_file_present(w->game,w->marker_path[i]);
+    }
+    if(ok){*count=head[0];w->shipped=head[2];*steam_api=(int)head[3];w->marker_count=head[4];}
+    else{w->marker_count=0;w->shipped=0;}
+    memory_free(text);return ok?0:1;
+}
 static int collect_files(Work *w,unsigned *count,int *steam_api)
 {
+    uint64_t t0=mono_ms();unsigned char key[32];int keyed=start_files_key(w,key)==0,kept=1;
+    if(keyed){
+#ifdef GAME_LAUNCH_TEST
+        if(start_files_between) start_files_between(w->game);
+#endif
+        int lr=start_files_load(w,key,count,steam_api);
+        /* 1.4.5 review: the manifests must still be the ones of the key once the list is read (a replacement meanwhile: miss) */
+        unsigned char again[32];
+        if(!lr&&(start_files_key(w,again)||memcmp(again,key,32))){lr=1;keyed=start_files_key(w,key)==0;}
+        if(!lr){diag_emit(DIAG_RUNTIME_STAGE,DIAG_START_FILES,1);diag_emit(DIAG_RUNTIME_STAGE,DIAG_START_FILES_MS,(int)(mono_ms()-t0));return 0;}
+        if(lr<0) diag_emit(DIAG_RUNTIME_FAILED,DIAG_START_FILES,errno);
+    }
     Collect c={w,0,0,0};*steam_api=0;w->shipped=0;w->marker_count=0;
     int rc=each_file(w,collect_one,&c);
-    *steam_api=c.steam_api;*count=c.n;return rc;
+    *steam_api=c.steam_api;*count=c.n;
+    if(!rc&&keyed) kept=!start_files_save(w,key,c.n,c.used,c.steam_api);
+    if(!rc){diag_emit(DIAG_RUNTIME_STAGE,DIAG_START_FILES,!keyed?3:kept?2:4);diag_emit(DIAG_RUNTIME_STAGE,DIAG_START_FILES_MS,(int)(mono_ms()-t0));}
+    return rc;
 }
 typedef struct {const GameLaunchOps *o;atomic_int *cancel;} PrefixContext;
 static int prefix_progress(void *context,const RuntimePrefixProgress *p)
@@ -592,9 +726,11 @@ static int prefix_stage(const GameLaunchOps *o,Work *w,GameLaunchReport *r,atomi
     if((r->caps&RUNTIME_CAP_BASE_LAYERS)&&!app_paths_build(APP_PATH_PW_BASE,0,NULL,base,sizeof(base))) {
         int fresh=lstat(w->prefix,&st)!=0||prefix_reset_pending(w->prefix)==1,thin=runtime_prefix_thin(w->prefix,thin_version)==1;
         if(fresh||thin) {
-            RuntimePrefixProgress lp;
-            if(runtime_base_install(w->tmpl,base,r->runtime_version,prefix_progress,&pc,&lp)==0){
-                flags=RUNTIME_PREFIX_THIN_OK|(fresh?RUNTIME_PREFIX_THIN_NEW:0u);diag_emit(DIAG_RUNTIME_STAGE,DIAG_BASE_LAYER,lp.already?2:1);}
+            /* O11: the background job (runtime_base_background_start) may hold the layer's slot: waited for (its bytes shown),
+             * then the marker makes this "already"; after a failed/cancelled job this install resumes it. */
+            RuntimePrefixProgress lp;int waited=0;
+            if(runtime_base_shared(w->tmpl,base,r->runtime_version,prefix_progress,&pc,&lp,&waited)==0){
+                flags=RUNTIME_PREFIX_THIN_OK|(fresh?RUNTIME_PREFIX_THIN_NEW:0u);diag_emit(DIAG_RUNTIME_STAGE,DIAG_BASE_LAYER,lp.already?(waited?7:2):1);}
             else{int error=errno;if(error==ECANCELED)return -1;diag_emit(DIAG_RUNTIME_FAILED,DIAG_BASE_LAYER,error);}
         }
     }
@@ -1434,6 +1570,11 @@ static void dxvk_choice(const GameLaunchOps *o,Work *w,const GameLaunchReport *r
     int asked=w->profile.dxvk==GAME_DXVK_3,has=(r->caps&RUNTIME_CAP_DXVK3)!=0;
     int want=asked&&has&&w->spec.graphics==RUNTIME_GFX_DXVK?DXVK_SELECT_3:DXVK_SELECT_DEFAULT;
     DxvkSelectReport rep;memset(&rep,0,sizeof(rep));
+    /* O10 (diagnostics only, before any quick path): the file systems of /data (the private data root) and of the game, once
+     * per check with 3.1.1 wanted, also when the check fails - runtime.stage 920 = 10 x class(/data) + class(game), APP_FS_* of a
+     * fixed list, never a name or path. */
+    if(want){char data[PATH];int d=app_paths_build(APP_PATH_PRIVATE_ROOT,0,NULL,data,sizeof(data))?APP_FS_UNKNOWN:app_paths_fs_class_of(data);
+             diag_emit(DIAG_RUNTIME_STAGE,DIAG_FS_TYPE,10*d+app_paths_fs_class_of(w->game));}
     int rc=dxvk_select_apply(rt,w->tmpl,w->prefix,r->prefix.thin,want,&rep);
     if(rc<0){diag_emit(DIAG_RUNTIME_FAILED,DIAG_DXVK3,errno);return;}
     int changed=rep.copied||rep.removed;   /* the way back copies the template's file (thick) or removes ours (thin) */

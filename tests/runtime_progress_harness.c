@@ -29,6 +29,11 @@ static const RuntimeFetchPin pin = {"0.2.0-ps5pcgl.37", "z.zip", "", "", "", "",
 const RuntimeFetchPin *runtime_fetch_pin(void) { return &pin; }
 int runtime_fetch_status(unsigned mode, RuntimeFetchStatus *out) { (void)mode; memset(out, 0, sizeof(*out)); out->state = RUNTIME_FETCH_STATE_MISSING; return RUNTIME_FETCH_STATE_MISSING; }
 void runtime_fetch_needed(uint64_t *download, uint64_t *unpacked) { *download = 511005984ull; *unpacked = 1480461344ull; }
+/* O11: the base layer job of runtime_prospero.c is not part of this harness (started/stopped by the service only). */
+int runtime_base_background_start(const char *runtime_dir, const char *version, const char *sha) { (void)runtime_dir; (void)version; (void)sha; return 0; }
+void runtime_base_background_wait(void) {}
+void runtime_base_background_cancel(void) {}
+void runtime_base_background_stop(void) {}
 static atomic_int gate;
 int runtime_fetch_run(const RuntimeFetchJob *job, RuntimeFetchReport *report)
 {

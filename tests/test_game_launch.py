@@ -108,7 +108,7 @@ class GameLaunchTests(unittest.TestCase):
         build = Path(cls.tmp.name)
         cls.bin = build / 'game_launch'
         subprocess.run(['/usr/bin/clang', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
-                        '-fno-sanitize-recover=undefined', '-pthread', '-DAPP_PATHS_TEST', '-DGAME_FIXES_TEST', '-I', str(ROOT / 'src'),
+                        '-fno-sanitize-recover=undefined', '-pthread', '-DAPP_PATHS_TEST', '-DGAME_FIXES_TEST', '-DGAME_LAUNCH_TEST', '-I', str(ROOT / 'src'),
                         '-I', str(ROOT / '.toolchain/mbedtls-3.6.7/include'), '-DMBEDTLS_CONFIG_FILE="tls_config.h"',
                         '-idirafter', str(ROOT / 'third_party/libmspack/mspack'),
                         str(ROOT / 'tests/game_launch_harness.c'), *[str(ROOT / 'src' / s) for s in SOURCES],
@@ -1160,6 +1160,123 @@ class GameLaunchTests(unittest.TestCase):
         self.fresh(); self.install(stub='opengl', dll=False, extra=('bin/love.dll',))
         r = self.run_launch(); self.assertEqual(r['prepare']['rc'], 0, r)
         self.assertIn('graphics = opengl\n', self.profile_text()); self.assertNotIn(11, r['engine_rule'], r)
+
+    def test_start_file_list_is_kept_per_game_and_rebuilt_on_any_doubt(self):
+        """O8 (docs/GAME_LAUNCH.md "Wykaz plików startowych"): the list of programs, Unity markers and hints built from the stored
+        manifests is kept in .ps5steam/startfiles.bin (921 = 2) and used by the next Play while its key matches (921 = 1), with the
+        same choice; a rewritten manifest (new inode/times), a damaged, cut, foreign or oversized list file, another game id, all
+        rebuild it (2); a local game is never kept (3); a list that cannot be written still starts the game (4)."""
+        self.runtime(); self.install(extra=('bin/UnityPlayer.dll', 'bin/SDL2.dll'))
+        cache = self.game / '.ps5steam/startfiles.bin'
+        r = self.run_launch(); self.assertEqual(r['prepare']['rc'], 0, r)
+        self.assertEqual((r['start_files'], r['start_files_failed'], r['start_files_ms']), ([2], -1, 1), r)
+        self.assertTrue(cache.is_file()); first = self.profile_text(); data = cache.read_bytes()
+        self.assertLessEqual(len(data), 8 + 32 + 20 + 1024 * 12 + 128 * 1024 + 8 * (3 + 260) + 32)
+        self.assertNotIn(b'Gra Testowa', data)
+        r = self.run_launch(); self.assertEqual(r['prepare']['rc'], 0, r)
+        self.assertEqual((r['start_files'], r['start_files_ms']), ([1], 1), r)
+        self.assertEqual(self.profile_text(), first); self.assertEqual(cache.read_bytes(), data)   # used, not written again
+        # damaged in many ways: rebuilt and written again (the same bytes: the key and the list did not change)
+        for broken in (data[:-1] + bytes([data[-1] ^ 1]), data[:100], b'', b'PS5SFL1\0' + data[8:40] + b'\xff' * (len(data) - 40),
+                       data[:60] + b'\x00' * (len(data) - 92) + data[-32:], b'X' * (2 * 1024 * 1024)):
+            with self.subTest(size=len(broken)):
+                cache.write_bytes(broken)
+                r = self.run_launch(); self.assertEqual((r['prepare']['rc'], r['start_files']), (0, [2]), r)
+                self.assertEqual(cache.read_bytes(), data); self.assertEqual(self.profile_text(), first)
+        # a manifest rewritten (an update or a repair writes it again): another key, rebuilt
+        self.install(extra=('bin/UnityPlayer.dll', 'bin/SDL2.dll', 'bin/Tool.exe'))
+        r = self.run_launch(); self.assertEqual((r['prepare']['rc'], r['start_files']), (0, [2]), r)
+        self.assertNotEqual(cache.read_bytes(), data)
+        r = self.run_launch(); self.assertEqual((r['prepare']['rc'], r['start_files']), (0, [1]), r)
+        # the same record, the manifest file alone replaced (another inode and times): rebuilt
+        manifest = next((self.game / '.ps5steam').glob('manifest-*.bin')); copy = manifest.with_suffix('.new')
+        copy.write_bytes(manifest.read_bytes()); os.utime(copy, ns=(10**18, 10**18)); copy.replace(manifest)
+        r = self.run_launch(); self.assertEqual((r['prepare']['rc'], r['start_files']), (0, [2]), r)
+        # the list cannot be written (a folder in its place): the game still starts, nothing kept
+        cache.unlink(); cache.mkdir()
+        r = self.run_launch(); self.assertEqual((r['prepare']['rc'], r['start_files']), (0, [4]), r)
+        cache.rmdir()
+        # a manifest that is gone: no key, built from the record as before (which fails like before: not installed)
+        for m in (self.game / '.ps5steam').glob('manifest-*.bin'): m.unlink()
+        r = self.run_launch(); self.assertEqual(r['prepare']['rc'], -1, r); self.assertEqual(r['start_files'], [], r)
+
+    def test_start_file_list_review_rules(self):
+        """1.4.5 review (findings 2-4): a list with a valid digest but a name the install plan refuses ("..", absolute), a program
+        that is not a regular file inside the game, or a link on its way, is rebuilt; a manifest replaced between the key and the
+        list's use is a miss; a FIFO at the list's name never blocks (refused, rebuilt, the start goes on); removable storage
+        (record target USB, or an exFAT/FAT file system) and a linked .ps5steam keep nothing."""
+        import hashlib as _h
+        self.runtime(); self.install(extra=('bin/UnityPlayer.dll', 'bin/SDL2.dll'))
+        cache = self.game / '.ps5steam/startfiles.bin'
+        r = self.run_launch(); self.assertEqual(r['start_files'], [2], r); data = cache.read_bytes()
+        def forged(old, new):   # the same length, a recomputed digest: only the rules can refuse it
+            body = data[:-32].replace(old, new); self.assertNotEqual(body, data[:-32]); return body + _h.sha256(body).digest()
+        for old, new in ((b'bin/Game.exe', b'../x/Game.ex'), (b'bin/Game.exe', b'/bin/Game.ex'), (b'bin/SDL2.dll', b'bin/../x.dll')):
+            with self.subTest(name=new):
+                cache.write_bytes(forged(old, new))
+                r = self.run_launch(); self.assertEqual((r['prepare']['rc'], r['start_files']), (0, [2]), r)
+                self.assertEqual(cache.read_bytes(), data)
+        # a kept program that is gone or a folder now: rebuilt (from the manifests, which still list it)
+        (self.game / 'bin/Game.exe').rename(self.game / 'bin/Game.keep'); (self.game / 'bin/Game.exe').mkdir()
+        r = self.run_launch(); self.assertEqual(r['start_files'], [2], r)
+        (self.game / 'bin/Game.exe').rmdir(); (self.game / 'bin/Game.keep').rename(self.game / 'bin/Game.exe')
+        r = self.run_launch(); self.assertEqual(r['start_files'], [1], r)   # the list written then is right again
+        # a link on the way to a kept program: rebuilt
+        (self.game / 'bin').rename(self.game / 'bin.real'); (self.game / 'bin').symlink_to(self.game / 'bin.real')
+        r = self.run_launch(); self.assertIn(2, r['start_files'], r)
+        (self.game / 'bin').unlink(); (self.game / 'bin.real').rename(self.game / 'bin')
+        r = self.run_launch(); self.assertEqual(r['start_files'], [1], r)
+        # the manifest replaced between the key and the list's use: a miss, built again with the new key
+        r = self.run_launch(swap_manifest=1); self.assertEqual((r['prepare']['rc'], r['start_files']), (0, [2]), r)
+        r = self.run_launch(); self.assertEqual(r['start_files'], [1], r)
+        # a FIFO at the list's name: refused at once (no blocking read), the start goes on, nothing kept
+        cache.unlink(); os.mkfifo(cache)
+        r = self.run_launch(); self.assertEqual((r['prepare']['rc'], r['start_files'], r['start_files_failed']), (0, [4], errno.EINVAL), r)
+        cache.unlink()
+        # removable storage: nothing kept
+        for opts in ({'fs': 'exfat'}, {'fs': 'msdosfs'}, {'fs': ''}):
+            with self.subTest(**opts):
+                r = self.run_launch(**opts); self.assertEqual(r['start_files'], [3], r); self.assertFalse(cache.exists())
+        self.assertEqual(self.h('record', self.game, 'bin/Game.exe', 'bin/steam_api64.dll', 'data/level.pak', target=17)['rc'], 0)
+        r = self.run_launch(); self.assertEqual((r['prepare']['rc'], r['start_files']), (0, [3]), r)
+
+    def test_start_file_list_of_epic_games_and_never_of_local_games(self):
+        self.runtime(); game = self.epic_game()
+        r = self.epic_launch('prepare'); self.assertEqual(r['prepare']['rc'], 0, r); self.assertEqual(r['start_files'], [2], r)
+        self.assertTrue((game / '.ps5steam/startfiles.bin').is_file())
+        r = self.epic_launch('prepare'); self.assertEqual(r['prepare']['rc'], 0, r); self.assertEqual(r['start_files'], [1], r)
+        self.local_dir = self.local_game()
+        r = self.local_launch('prepare'); self.assertEqual(r['prepare']['rc'], 0, r); self.assertEqual(r['start_files'], [3], r)
+        self.assertFalse((self.local_dir / '.ps5steam/startfiles.bin').exists())
+
+    def test_dxvk_3_check_logs_the_file_systems_of_the_prefix_and_the_game(self):
+        """O10 diagnostics (no quick path yet): with 3.1.1 wanted, one runtime.stage 920 = 10 x class(prefix) + class(game) from a
+        fixed list (1 bfs, 2 nullfs, 3 exfat, 4 ufs, 5 msdosfs, 6 tmpfs, 7 pfs, 8 unionfs, 9 other, 0 unknown); never without it."""
+        names = ('d3d8.dll', 'd3d9.dll', 'd3d10core.dll', 'd3d11.dll', 'dxgi.dll')
+        old = {f'drive_c/windows/{d}/{n}': b'dxvk2' * 50 for d in ('system32', 'syswow64') for n in names}
+        self.runtime(caps=('return', 'exit', 'dxvk3'), template_extra=old)
+        rt = self.work / 'homebrew/PPSA99995'
+        for arch in ('x64', 'x86'):
+            (rt / 'dxvk3' / arch).mkdir(parents=True, exist_ok=True)
+            for n in names: (rt / 'dxvk3' / arch / n).write_bytes(b'dxvk3' * 70)
+        self.install()
+        r = self.run_launch(); self.assertEqual((r['prepare']['rc'], r['fs']), (0, []), r)            # not asked: nothing
+        self.assertEqual(self.h('override', dxvk=3)['rc'], 0)
+        for name, value in (('nullfs', 22), ('exfat', 33), ('exfatfs', 33), ('bfs', 11), ('ufs', 44), ('msdosfs', 55), ('tmpfs', 66),
+                            ('pfs', 77), ('unionfs', 88), ('zfs', 99), ('', 0)):
+            with self.subTest(fs=name):
+                r = self.run_launch(fs=name); self.assertEqual((r['prepare']['rc'], r['fs']), (0, [value]), r)
+        r = self.run_launch(); self.assertEqual(len(r['fs']), 1, r); self.assertTrue(0 <= r['fs'][0] <= 99, r)   # the host's own
+        # 1.4.5 review: /data (the private data root) and the game measured apart: mixed classes
+        r = self.run_launch(fs=f'{self.private}=nullfs|{self.game}=exfat'); self.assertEqual((r['prepare']['rc'], r['fs']), (0, [23]), r)
+        r = self.run_launch(fs=f'{self.private}=bfs|{self.game}=msdosfs'); self.assertEqual(r['fs'], [15], r)
+        # the marker cannot be read (a folder in its place): the DXVK check fails, the sample is still there
+        prefix = self.work / 'prospero/prefixes/steam-220'
+        marker = prefix / 'drive_c/windows/.ps5pcgl-dxvk3'
+        if marker.exists(): marker.unlink()
+        marker.mkdir()
+        r = self.run_launch(fs='nullfs'); self.assertEqual(r['prepare']['rc'], 0, r)
+        self.assertEqual((r['fs'], r['dxvk3_failed'] > 0), ([22], True), r)
 
     def test_dxvk_3_of_the_profile_reaches_the_prefix_and_goes_back(self):
         """C37 (runtime .23, capability dxvk3, docs/GAME_PROFILES.md 2g): "DXVK" = 3.1.1 copies the runtime's dxvk3/{x64,x86} DLLs

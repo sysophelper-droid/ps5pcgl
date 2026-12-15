@@ -162,6 +162,16 @@ int app_paths_app0(char *out,size_t capacity);
  * 0, or -1 with errno. */
 int app_paths_free_bytes(const char *path,uint64_t *bytes);
 int app_paths_free_bytes_fd(int fd,uint64_t *bytes);
+/* O10 diagnostics (docs/GAME_LAUNCH.md "Typ systemu plików"): statfs f_fstypename of the file system holding path (nearest
+ * existing ancestor), NUL-terminated, cut to capacity. 0, or -1 with errno. Only for the fixed class below: never logged. */
+int app_paths_fs_name(const char *path,char *out,size_t capacity);
+/* Fixed allow-list of file-system names as one digit for diagnostics: 1 bfs, 2 nullfs, 3 exfat (exfat, exfatfs), 4 ufs,
+ * 5 msdosfs, 6 tmpfs, 7 pfs, 8 unionfs, 9 any other name ("other"); 0 unknown (NULL or empty: statfs failed). Pure. */
+enum {APP_FS_UNKNOWN=0,APP_FS_BFS=1,APP_FS_NULLFS=2,APP_FS_EXFAT=3,APP_FS_UFS=4,APP_FS_MSDOSFS=5,APP_FS_TMPFS=6,APP_FS_PFS=7,
+      APP_FS_UNIONFS=8,APP_FS_OTHER=9};
+int app_paths_fs_class(const char *name);
+/* app_paths_fs_class of path's file system (APP_FS_UNKNOWN when statfs fails). */
+int app_paths_fs_class_of(const char *path);
 /* Directory listing usable in the console app: the native libc shim has no
  * opendir/readdir, so natively getdents (libkernel) is parsed with a 64 KiB
  * buffer (/data uses 64 KiB blocks; smaller buffers get EINVAL, prospero-win
@@ -186,6 +196,8 @@ void app_paths_set_old_root_for_test(const char *old_data);
 /* Fault injection: fail the n-th checkpoint (1-based) with errno=error; 0 off. */
 void app_paths_fail_at_for_test(unsigned checkpoint,int error);
 void app_paths_free_bytes_for_test(int enabled,uint64_t bytes);
+/* O10: statfs answers this name for every path ("" = fails, NULL = real), or "PATH=name|PATH=name" (longest prefix; "" fails). */
+void app_paths_fs_name_for_test(const char *name);
 /* The native getdents record parser on a synthetic buffer: names found, or -1. */
 int app_paths_dirents_for_test(const unsigned char *buffer,size_t used,char names[][256],unsigned capacity);
 #endif

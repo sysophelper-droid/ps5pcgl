@@ -7,6 +7,12 @@
  * A file new in this package (old_sha256 NULL: lapy.elf, psfwd/...) must be
  * absent or already byte-identical to the new one (a manual FTP copy); its
  * missing parent folders are created here and removed again on rollback.
+ * O18: a row with data NULL is a file whose bytes this package did not change
+ * (native_app.py write_update_data): the installed file must match old_sha256
+ * and old_size (== size) like any other, and is then kept - never staged,
+ * renamed or backed up, so a rollback never touches it either. It is kept only
+ * as the rewrite would have left it: a regular file with mode 0755 and one link
+ * (else the whole update is refused: `native_app.py update --full` rewrites all).
  */
 #include <errno.h>
 #include <dirent.h>
@@ -100,6 +106,15 @@ static int match(const char *path,const unsigned char *data,const char *sha256,s
     return 0;
 }
 
+/* A kept (unchanged) file: regular, exactly 0755, one link - what a rewrite would have made it. */
+static int keepable(const char *path)
+{
+    struct stat st;
+    if(lstat(path,&st)) return -1;
+    if(!S_ISREG(st.st_mode)||st.st_nlink!=1||(st.st_mode&07777)!=0755){errno=EPERM;return -1;}
+    return 0;
+}
+
 static int directory(const char *path)
 {
     struct stat st;
@@ -167,6 +182,7 @@ int main(void)
     unsigned count=sizeof(update_files)/sizeof(update_files[0]),made_count=0;
     char paths[MAX_FILES][256],temp[MAX_FILES][256],backup[MAX_FILES][256],made[MAX_DIRS][256];
     int staged[MAX_FILES]={0},saved[MAX_FILES]={0},published[MAX_FILES]={0},present[MAX_FILES]={0},locked=0,step=0;
+    unsigned kept=0;
     diag_init(PS5PCGL_BUILD_ID,PS5PCGL_SDK_VERSION,PS5PCGL_LOG_HOST,PS5PCGL_LOG_PORT);
     if(count>MAX_FILES) {errno=EINVAL;goto failed;}
     if(directory(APP_PATH) || directory(APP_PATH "/sce_sys") || directory(APP_PATH "/sce_module")) goto failed;
@@ -180,8 +196,11 @@ int main(void)
         snprintf(temp[i],sizeof(temp[i]),APP_PATH "/.ps5steam-new-" PS5PCGL_BUILD_ID "-%u",i);
         snprintf(backup[i],sizeof(backup[i]),APP_PATH "/.ps5steam-old-" PS5PCGL_BUILD_ID "-%u",i);
         if(absent(temp[i]) || absent(backup[i])) goto failed;
+        /* Kept (unchanged) rows need the previous digest and the same size. */
+        if(!update_files[i].data && (!update_files[i].old_sha256 || update_files[i].old_size!=update_files[i].size)) {errno=EINVAL;goto failed;}
         if(update_files[i].old_sha256) {
             if(match(paths[i],NULL,update_files[i].old_sha256,update_files[i].old_size)) goto failed;
+            if(!update_files[i].data && keepable(paths[i])) goto failed;
             present[i]=1;
         } else if(absent(paths[i])) {
             /* New in this package: only an identical copy may already be there. */
@@ -196,6 +215,7 @@ int main(void)
     }
     for(unsigned i=0;i<count;++i) {
         step=(int)i+1;
+        if(!update_files[i].data) {++kept;continue;}
         int fd=open(temp[i],O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0755);
         if(fd<0) goto failed;
         staged[i]=1;
@@ -213,6 +233,7 @@ int main(void)
     /* Metadata is last in the fixed file table. No title is auto-launched. */
     for(unsigned i=0;i<count;++i) {
         step=(int)i+1;
+        if(!update_files[i].data) continue;
         if(present[i]) {
             if(rename(paths[i],backup[i])) goto failed;
             saved[i]=1;
@@ -220,13 +241,16 @@ int main(void)
         if(rename(temp[i],paths[i])) goto failed;
         staged[i]=0;published[i]=1;
     }
-    for(unsigned i=0;i<count;++i)
-        if(match(paths[i],update_files[i].data,NULL,update_files[i].size)) goto failed;
+    for(unsigned i=0;i<count;++i) {
+        step=(int)i+1;
+        if(match(paths[i],update_files[i].data,update_files[i].data ? NULL : update_files[i].old_sha256,update_files[i].size) ||
+           (!update_files[i].data && keepable(paths[i]))) goto failed;
+    }
     /* The new package is published and verified: failing to remove older
      * backups is housekeeping, not a reason to roll the update back. */
     if(prune_backups())diag_emit(DIAG_INSTALL_PRUNE_FAILED,20,errno);
     rmdir(APP_PATH "/.ps5steam-update-lock");locked=0;
-    diag_emit(DIAG_INSTALL_UPDATE_READY,(int)count,0);
+    diag_emit(DIAG_INSTALL_UPDATE_READY,(int)count,(int)kept);   /* error field: files kept unchanged (O18) */
     notification_request request={0};
     console_notice(request.message,sizeof(request.message),PS5PCGL_BUILD_ID,I18N_CONSOLE_UPDATE_DONE,NULL,0);
     int rc=sceKernelSendNotificationRequest(0,&request,sizeof(request),0);

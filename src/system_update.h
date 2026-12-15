@@ -35,6 +35,11 @@
  * (runtime_fetch_status QUICK: its state, or -1 unavailable). A failed resume blocks game starts (see above); a version on the
  * disk (param.json) other than this program's asks for a restart. */
 void system_update_startup(int resume_result,int runtime_state);
+/* main.c, right after runtime_launch_init (1.4.5, O11): the Wine base layer job of the newly selected runtime starts before any
+ * Play can take its slot - only when the start-up runtime_fetch_status (QUICK: template.json against the pin) said the template
+ * is OK (runtime_state >= 0, template_state RUNTIME_FETCH_STATE_OK). The start-up job and every good runtime job queue it again
+ * (a no-op while it runs or once the layer matches). */
+void system_update_base_start(int runtime_state,int template_state);
 /* UI thread, non-blocking. UI_SYS_CMD_* with UI_SYS_CMD(command, channel), INSTALL excluded (system_update_install).
  * 0 started (CANCEL: asked; RESTART: requested), -1 errno: EBUSY a job runs / a restart was requested, ENOENT no backup /
  * nothing to cancel, EPERM cancel too late (commit point), EINVAL bad command, EAGAIN no thread. */

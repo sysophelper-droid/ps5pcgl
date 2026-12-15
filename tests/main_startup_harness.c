@@ -71,8 +71,16 @@ int download_prepare_root(int data_granted, AppPathsReport *report)
 static int resume_step = -1, resume_result = 0, startup_resume = 99, startup_runtime = 99, restart_wanted = 0, restart_calls = 0;
 int app_update_resume_on_start(void) { resume_step = step++; add("update_resume"); return resume_result; }
 /* runtime_fetch.c: the runtime swap's recovery and state, before the runtime selection; system_update.c gets both results. */
-int runtime_fetch_status(unsigned mode, RuntimeFetchStatus *out) { if (mode != RUNTIME_FETCH_QUICK || !out) exit(23); add("runtime_recover"); return RUNTIME_FETCH_STATE_MISSING; }
+int runtime_fetch_status(unsigned mode, RuntimeFetchStatus *out)
+{
+    if (mode != RUNTIME_FETCH_QUICK || !out) exit(23);
+    add("runtime_recover"); out->template_state = getenv("STARTUP_TEMPLATE_BAD") ? RUNTIME_FETCH_STATE_CORRUPT : RUNTIME_FETCH_STATE_OK;
+    return RUNTIME_FETCH_STATE_MISSING;
+}
 void system_update_startup(int resume, int runtime) { add("system_startup"); startup_resume = resume; startup_runtime = runtime; }
+/* O11 (1.4.5): the base layer job right after the runtime selection, with the start-up check's states. */
+static int base_runtime = 99, base_template = 99;
+void system_update_base_start(int runtime, int template_state) { add("base_start"); base_runtime = runtime; base_template = template_state; }
 /* "Uruchom ponownie": LoadExec only after the screen (its teardown) returned. */
 int system_update_restart_requested(void) { return restart_wanted; }
 int app_update_restart(void) { add("restart"); ++restart_calls; return -1; }
@@ -112,8 +120,8 @@ int main(int argc, char **argv)
     int rc = ps5steam_main(app_argc, app_argv);
     printf("{\"rc\":%d,\"order\":[%s],\"lapy_step\":%d,\"prepare_step\":%d,\"return_step\":%d,\"video_step\":%d,"
            "\"granted\":%d,\"helper\":\"%s\",\"root_at_video\":\"%s\",\"root_kind\":%d,\"session\":\"%s\",\"has_exit\":%d,\"exit\":%d,"
-           "\"root_failed\":%d,\"resume_step\":%d,\"startup_resume\":%d,\"startup_runtime\":%d,\"restart_calls\":%d,\"launch_step\":%d,\"launch_appid\":%u,\"launch_exit\":%d,\"launch_bad\":%d,\"notification\":\"%s\"}\n",
+           "\"root_failed\":%d,\"resume_step\":%d,\"startup_resume\":%d,\"startup_runtime\":%d,\"restart_calls\":%d,\"launch_step\":%d,\"launch_appid\":%u,\"launch_exit\":%d,\"launch_bad\":%d,\"notification\":\"%s\",\"base_runtime\":%d,\"base_template\":%d}\n",
            rc, trace, lapy_step, prepare_step, return_step, video_step, prepare_granted, helper_seen, root_at_video,
-           app_paths_root_kind(), session_seen, return_has_exit, return_exit, root_failed, resume_step, startup_resume, startup_runtime, restart_calls, launch_step, launch_appid, launch_exit, launch_bad, notified);
+           app_paths_root_kind(), session_seen, return_has_exit, return_exit, root_failed, resume_step, startup_resume, startup_runtime, restart_calls, launch_step, launch_appid, launch_exit, launch_bad, notified, base_runtime, base_template);
     return 0;
 }

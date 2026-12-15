@@ -883,7 +883,8 @@ class RuntimeProsperoTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE((base/v/'windows/Fonts/arial.ttf').stat().st_mode),0o666)
         self.assertEqual(stat.S_IMODE((base/v/'windows/system32').stat().st_mode),0o777)
         self.assertFalse((base/v/'windows/win.ini').exists());self.assertFalse((base/v/'windows/Fonts/.ps5steam-keep').exists())
-        self.assertEqual((base/v/'.ps5pcgl-base').read_text(),'ps5pcgl-base/1 %s 3 3600\n'%v)
+        digest=hashlib.sha256((t/'template.json').read_bytes()).hexdigest()
+        self.assertEqual((base/v/'.ps5pcgl-base').read_text(),'ps5pcgl-base/1 %s 3 3600 %s\n'%(v,digest))   # 1.4.5: bound to template.json
         r=self.h('base',t,base,v);self.assertEqual((r['rc'],r['already']),(0,1))
         # interrupted: no marker, the next run reuses the good files and repairs a damaged one
         v2='0.2.0-ps5steam.20';t2=self.thin_template(v2,self.THIN)
@@ -896,6 +897,109 @@ class RuntimeProsperoTests(unittest.TestCase):
         r=self.h('base',t,self.work/'base2',v,0,0,'1');self.assertEqual((r['rc'],r['errno']),(-1,errno.ENOSPC))
         damaged=t/'drive_c/windows/syswow64/d3d9.dll';damaged.write_bytes(b'Q'*500)
         r=self.h('base',t,self.work/'base3',v);self.assertEqual((r['rc'],r['errno'],r['ready']),(-1,errno.EIO,0))
+
+    def test_base_layer_background_job_shared_with_the_launch(self):
+        """O11: the background job prepares the base layer once; a launch meanwhile waits (the job's bytes as its progress) and
+        finds it ready (one copy, no race); giving up the wait never stops the job; a failed or stopped job leaves the launch
+        today's path (it resumes the good files); one job at a time; a folder that is no runtime is skipped (nothing written)."""
+        v='0.2.0-ps5pcgl.39';t=self.thin_template(v,self.THIN)
+        def run(scenario,*extra,base=None):
+            base=base or self.work/f'base-{scenario}';return base,self.h('base-bg',t,base,v,scenario,*extra)
+        base,r=run('concurrent','40')
+        self.assertEqual((r['start'],r['busy'],r['rc'],r['waited'],r['already'],r['state'],r['ready'],r['managed_end']),(0,1,0,1,1,2,1,0))
+        self.assertGreater(r['wait_calls'],0);self.assertEqual(r['wait_total'],3600)   # the job's bytes shown while waiting
+        copies=[d for d in r['diag'] if d[:2]==[0,406]]
+        self.assertEqual(copies,[[0,406,3]])                                         # copied once, by the job
+        self.assertIn([0,407,1],r['diag']);self.assertIn([0,407,2],r['diag']);self.assertIn([0,408,0],r['diag']);self.assertIn([0,409,0],r['diag'])
+        self.assertEqual((base/v/'windows/system32/kernel32.dll').read_bytes(),self.THIN['drive_c/windows/system32/kernel32.dll'])
+        # the launch gives up waiting (its cancel): ECANCELED for it, the job still finishes
+        base,r=run('cancel-wait','60')
+        self.assertEqual((r['busy'],r['rc'],r['errno'],r['waited'],r['state'],r['ready'],r['managed_end']),(1,-1,errno.ECANCELED,1,2,1,0))
+        # the job fails (I/O at its 2nd checkpoint): no marker from it, the launch installs (resumes) and succeeds
+        base,r=run('fail','0','2',str(errno.EIO))
+        self.assertEqual((r['state'],r['job_errno'],r['rc'],r['already'],r['ready'],r['managed_end']),(3,errno.EIO,0,0,1,0))
+        self.assertIn([1,407,errno.EIO],r['diag'])
+        # teardown stops the job after its current file: cancelled, no marker; the launch resumes the files already there
+        base,r=run('stop','50')
+        self.assertEqual((r['busy'],r['state'],r['job_errno'],r['rc'],r['already'],r['ready'],r['managed_end']),(1,4,errno.ECANCELED,0,0,1,0))
+        self.assertGreaterEqual(r['reused'],1);self.assertIn([0,407,5],r['diag'])
+        # one job at a time: a second start while the first runs starts nothing
+        base,r=run('twice','20')
+        self.assertEqual((r['start'],r['start2'],r['state'],r['ready']),(0,1,2,1))
+        self.assertEqual([d for d in r['diag'] if d[:2]==[0,406]],[[0,406,3]])
+        # ready already: nothing copied, state READY (stage 3)
+        base,r=run('alone',base=base)
+        self.assertEqual((r['start'],r['state'],r['ready']),(0,2,1));self.assertEqual(r['diag'],[[0,407,1],[0,407,3]])   # nothing copied
+        # not a runtime (or no /data root): skipped before anything is written
+        base,r=run('skip',base=self.work/'base-skip')
+        self.assertEqual((r['start'],r['state'],r['ready']),(0,5,0));self.assertEqual(r['diag'],[[0,407,4]])
+        self.assertFalse((self.work/'base-skip').exists())
+        # bad arguments: refused before a thread
+        r=self.h('base-bg',t,'relative',v,'alone');self.assertEqual(r['start'],-1)
+
+    def test_base_layer_marker_is_bound_to_the_template_and_written_after_everything(self):
+        """1.4.5 review (findings 1, 6): the marker names the template.json digest; a same-version template repaired or replaced
+        (another digest) installs the layer again (good files kept, the changed one replaced); a marker of 1.4.4 (no digest) too; the
+        background job takes only the pinned digest (EBADMSG, nothing written); a failure at any step before the marker (the folder
+        fsyncs included) leaves no marker and the next run completes; after the teardown's stop no job starts."""
+        v='0.2.0-ps5pcgl.39';t=self.thin_template(v,self.THIN);base=self.work/'base-bind'
+        self.assertEqual(self.h('base',t,base,v)['rc'],0)
+        good=hashlib.sha256((t/'template.json').read_bytes()).hexdigest()
+        r=self.h('base',t,base,v);self.assertEqual((r['rc'],r['already']),(0,1))
+        # a repaired template of the same version with another kernel32.dll: installed again
+        files=dict(self.THIN);files['drive_c/windows/system32/kernel32.dll']=b'N'*3000
+        t2=self.thin_template(v,files);r=self.h('base',t2,base,v)
+        self.assertEqual((r['rc'],r['already'],r['reused']),(0,0,2))
+        self.assertEqual((base/v/'windows/system32/kernel32.dll').read_bytes(),b'N'*3000)
+        self.assertTrue((base/v/'.ps5pcgl-base').read_text().endswith(hashlib.sha256((t2/'template.json').read_bytes()).hexdigest()+'\n'))
+        # an older marker without the digest: not ready for an install (ready for the launch's [prefix] base line as before)
+        (base/v/'.ps5pcgl-base').write_text('ps5pcgl-base/1 %s 3 3600\n'%v)
+        r=self.h('base',t2,base,v);self.assertEqual((r['rc'],r['already'],r['reused'],r['ready']),(0,0,3,1))
+        # the background job with another digest than the pinned one: refused before any copy
+        r=self.h('base-bg',t,self.work/'base-pin',v,'alone','0','0','0',good)
+        self.assertEqual((r['state'],r['ready']),(2,1))
+        r=self.h('base-bg',t,self.work/'base-pin2',v,'alone','0','0','0','0'*64)
+        self.assertEqual((r['state'],r['job_errno'],r['ready']),(3,errno.EBADMSG,0));self.assertIn([1,407,errno.EBADMSG],r['diag'])
+        self.assertFalse((self.work/'base-pin2'/v/'windows').exists())
+        # a failure at every checkpoint before the marker: no marker, then the next run completes
+        marker=[]
+        for at in range(1,40):
+            b=self.work/f'base-fault-{at}';r=self.h('base',t,b,v,at,errno.EIO)
+            if r['rc']==0:break
+            marker.append((b/v/'.ps5pcgl-base').exists())
+            r=self.h('base',t,b,v);self.assertEqual((r['rc'],r['ready']),(0,1),at)
+        self.assertGreater(len(marker),4)
+        self.assertEqual(marker[:-1],[False]*(len(marker)-1))   # only the check after the marker's own write can leave it
+        # the teardown's stop closes the starts
+        r=self.h('base-bg',t,self.work/'base-closed',v,'closed');self.assertEqual((r['start'],r['errno']),(-1,errno.ECANCELED))
+        self.assertFalse((self.work/'base-closed').exists())
+
+    def test_atomic_write_and_read_never_follow_a_planted_entry(self):
+        """1.4.5 review (finding 4): a hard link planted at the temporary name is replaced, never truncated through; a FIFO is
+        refused at once (no blocking open), a link too."""
+        target=self.work/'cache.bin';other=self.work/'other.txt';other.write_text('keep me')
+        os.link(other,self.work/'cache.bin.ps5steam-tmp')
+        r=self.h('atomic',target,'fresh','600');self.assertEqual(r['rc'],0)
+        self.assertEqual((target.read_text(),other.read_text()),('fresh','keep me'))
+        self.assertFalse((self.work/'cache.bin.ps5steam-tmp').exists())
+        fifo=self.work/'fifo.bin';os.mkfifo(fifo)
+        r=self.h('read',fifo,1024);self.assertEqual((r['rc'],r['errno']),(-1,errno.EINVAL))
+        link=self.work/'link.bin';link.symlink_to(other)
+        self.assertEqual(self.h('read',link,1024)['rc'],-1)
+
+    def test_base_layer_background_job_is_race_free_under_thread_sanitizer(self):
+        """O11: the job's thread and the launch's thread share the slot and its progress - TSan over the waiting scenarios."""
+        program=self.work/'runtime-tsan'
+        subprocess.run(['/usr/bin/clang','-std=c11','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=thread','-DAPP_PATHS_TEST','-DRUNTIME_PROSPERO_TEST',
+                        '-I',str(ROOT/'src'),str(ROOT/'tests/runtime_prospero_harness.c'),str(ROOT/'src/runtime_prospero.c'),
+                        str(ROOT/'src/app_paths.c'),str(ROOT/'src/memory_budget.c'),'-o',str(program)],check=True)
+        v='0.2.0-ps5pcgl.39';t=self.thin_template(v,self.THIN)
+        for scenario,delay in (('concurrent','40'),('cancel-wait','60'),('stop','50'),('twice','20')):
+            with self.subTest(scenario=scenario):
+                out=subprocess.run([str(program),'base-bg',str(t),str(self.work/f'tsan-{scenario}'),v,scenario,delay],capture_output=True,
+                                   env={**os.environ,'TSAN_OPTIONS':'halt_on_error=1'},timeout=120)
+                self.assertEqual(out.returncode,0,out.stderr.decode(errors='replace')[-3000:])
+                self.assertEqual(json.loads(out.stdout)['ready'],1)
 
     def test_wave4_dead_zone_is_written_only_when_the_runtime_declares_it(self):
         # Our pinned fork (third_party/prospero-win/UPSTREAM.json) declares these capabilities; each must be known
