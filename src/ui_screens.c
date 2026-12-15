@@ -863,10 +863,15 @@ static void draw_menu_rows(UiCanvas *c, const UiFrameInput *in, float x, float y
     unsigned fit = y < bottom ? (unsigned)((bottom - y) / pitch) : 1u, first = 0;
     if (!fit) fit = 1;
     if (count > fit && focus < count) { first = focus > fit / 2 ? focus - fit / 2 : 0; if (first + fit > count) first = count - fit; }
-    for (unsigned i = first; i < count && i < first + fit; ++i) {
+    /* The focused row is drawn last: its focus ring reaches past the row, and the next row drawn over it would hide the
+     * ring's bottom edge. */
+    unsigned last = count < first + fit ? count : first + fit, hot = active && focus >= first && focus < last ? focus : last;
+    for (unsigned n = first; n <= last; ++n) {
+        unsigned i = n < last ? n : hot;
+        if (i >= last || (n < last && i == hot)) continue;
         char value[64];
         const char *label = app_shell_item_label(s, in->model, i, value, sizeof(value));
-        ui_button(c, dl_make_rect(x, y + (float)(i - first) * pitch, w, 62), label, value, active && i == focus, s->items[i].enabled);
+        ui_button(c, dl_make_rect(x, y + (float)(i - first) * pitch, w, 62), label, value, i == hot, s->items[i].enabled);
     }
     if (bottom == UI_HINT_BAR_Y && count > fit) {
         float track = (float)(fit - 1) * pitch + 62, thumb = track * (float)fit / (float)count;
