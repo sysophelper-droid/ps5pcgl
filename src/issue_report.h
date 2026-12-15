@@ -42,7 +42,7 @@ int issue_report_url(const IssueReport *report,char *url,size_t capacity);
 /* 1.4.5: "13.60" of a firmware word (two BCD bytes: major, minor; the rest ignored) into out; 0 written, -1 unknown/invalid
  * (out ""): never a guessed version. */
 int issue_report_firmware_text(uint32_t firmware,char out[8]);
-/* The console's system software (kernel_get_fw_version of the payload SDK: no secrets, cached), 0 off the console or unknown. */
+/* The console's system software (libkernel "kern.sdk_version", the word of the payload SDK's kernel_get_fw_version: no secrets, cached), 0 off the console or unknown. */
 uint32_t issue_report_system_firmware(void);
 /* Checks the shape/length of a public catalog title without including it in a report. */
 int issue_report_name_valid(const char *name);

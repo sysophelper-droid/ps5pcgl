@@ -185,11 +185,15 @@ int issue_report_firmware_text(uint32_t firmware,char out[8])
     snprintf(out,8,"%d.%02d",major,minor);return 0;
 }
 #if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
-uint32_t kernel_get_fw_version(void);   /* ps5-payload-sdk crt (ps5/kernel.h) */
+#include <sys/types.h>
+#include <sys/sysctl.h>
+/* The word ps5-payload-sdk's kernel_get_fw_version() returns (its crt is not linked into the app): libkernel's
+ * "kern.sdk_version" (13.60 on FW 13.60, docs/research/PROSPERO_WIN_INTEGRATION.md); refused or odd size -> 0 (unknown). */
+static uint32_t system_sdk_version(void){uint32_t v=0;size_t n=sizeof(v);return sysctlbyname("kern.sdk_version",&v,&n,NULL,0)||n!=sizeof(v)?0u:v;}
 uint32_t issue_report_system_firmware(void)
 {
     static uint32_t firmware;static int asked;
-    if(!asked){asked=1;char text[8];uint32_t v=kernel_get_fw_version();firmware=issue_report_firmware_text(v,text)?0u:v;}
+    if(!asked){asked=1;char text[8];uint32_t v=system_sdk_version();firmware=issue_report_firmware_text(v,text)?0u:v;}
     return firmware;
 }
 #else
