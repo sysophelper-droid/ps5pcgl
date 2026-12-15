@@ -51,6 +51,10 @@ For a Steam-only user only one thing changes: the Steam logo is visible on the c
   `steam_catalog.c` skips such AppIDs anyway.
 - `network_catalog_set_providers(c, mask)` selects the platforms in the catalogue view (platform tabs). A new
   library restores `LIBRARY_PROVIDERS_ALL`.
+- `network_catalog_set_view(c, filter, mask)` (O14, 1.4.4) sets the type filter and the platform mask in one call.
+  When a tab change moves both (e.g. Steam → “DLC & more”), the selection is computed once, not twice. The result
+  equals `set_filter` followed by `set_providers`: same order, the page goes back to 0 only on a change.
+  The 20 000-entry measurement is in `tests/test_network_catalog.py`.
 - `NetworkStatus` gained the fields `library_providers`, `catalog_providers`, `provider_games[]` and `library_dropped`.
 - `LibraryIndex`: the function `library_index_select_providers(…, mask, …)` takes a provider mask. The
   “all” mask filters nothing, including identifiers outside the known providers, so the old behaviour remains.
@@ -69,7 +73,8 @@ For a Steam-only user only one thing changes: the Steam logo is visible on the c
 - A platform tab shows that platform's **games** (`app_type 0`, like “All”). DLC and other entries of all
   platforms are in “DLC & more”. The tab counter is `provider_games[p]`.
 - The bridge sets the platforms with the operation `UiBridgeOps.catalog_providers` (optional) together with the type filter. Without this
-  operation the platform tabs do not appear (`m->providers = 0`).
+  operation the platform tabs do not appear (`m->providers = 0`). The optional `catalog_select` (O14) does both steps
+  at once and then replaces both operations; the console bridge (`ui_bridge_net.c`) uses it.
 - A platform tab has the platform logo before its label (30 px, inverted style; on the selected tab the primary
   style). An empty platform tab shows the message “No games for this platform”.
 

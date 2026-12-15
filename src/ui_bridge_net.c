@@ -220,6 +220,11 @@ static int net_catalog_providers(void *context, unsigned providers)
     NetOps *o = context;
     return network_catalog_set_providers(o->network, providers);
 }
+static int net_catalog_select(void *context, int filter, unsigned providers)
+{
+    NetOps *o = context;
+    return network_catalog_set_view(o->network, filter, providers);
+}
 static int net_catalog_window(void *context, uint32_t first, uint32_t count, ContractApp *out, uint32_t *total)
 {
     NetOps *o = context;
@@ -1675,7 +1680,7 @@ UiBridge *ui_bridge_net_create(NetworkClient *network, NetworkClient *images, st
 #endif
     UiBridgeOps ops = {
         .context = o,
-        .catalog_filter = net_catalog_filter, .catalog_providers = net_catalog_providers, .catalog_window = net_catalog_window,
+        .catalog_filter = net_catalog_filter, .catalog_providers = net_catalog_providers, .catalog_select = net_catalog_select, .catalog_window = net_catalog_window,
         .catalog_find = net_catalog_find, .catalog_lookup = net_catalog_lookup,
         .cover_request = net_cover_request, .cover_view = net_cover_view,
         .large_request = net_large_request, .large_take = net_large_take,

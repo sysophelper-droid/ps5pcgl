@@ -155,8 +155,11 @@ typedef struct {
      * UI_FILTER_NOT_GAMES). 0 ok, -1 catalog not ready. */
     int (*catalog_filter)(void *context, int filter);
     /* Optional (item 66): provider selection of the catalog (bit = PROVIDER_*, LIBRARY_PROVIDERS_ALL every
-     * platform), set with the filter. 0 ok, -1 not ready. NULL: no platform tabs. */
+     * platform), set with the filter. 0 ok, -1 not ready. NULL together with catalog_select: no platform tabs. */
     int (*catalog_providers)(void *context, unsigned providers);
+    /* Optional (O14): filter and provider selection in one call, one recompute of the selection when both change (a
+     * tab change); used instead of the two above when set. 0 ok, -1 not ready. */
+    int (*catalog_select)(void *context, int filter, unsigned providers);
     /* Rows [first, first+count) of the current selection (query, filter,
      * sort): number of rows copied, *total = matches; -1 when not ready. */
     int (*catalog_window)(void *context, uint32_t first, uint32_t count, ContractApp *out, uint32_t *total);

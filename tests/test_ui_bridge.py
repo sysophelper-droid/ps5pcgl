@@ -62,6 +62,12 @@ class UiBridgeTests(unittest.TestCase):
         # The window is fetched only when it moves (not every frame).
         self.assertLess(result["fetches"], 60)
 
+    def test_o14_one_call_filter_and_providers_selection_matches_the_two_call_path(self):
+        """O14: catalog_select (one recompute when the tab moves filter and mask together) gives the same model."""
+        result = self.run_scenario("select_view")
+        self.assertTrue(result["select_view"])
+        self.assertGreaterEqual(result["select_calls"], result["steps"])
+
     def test_installed_tab_recent_carousel_profiles_and_download_overlay(self):
         self.assertTrue(self.run_scenario("installed")["installed"])
 

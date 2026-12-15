@@ -1220,9 +1220,11 @@ static void model_window(UiBridge *b, const NetworkStatus *n, const UiViewReques
     } else {
         /* "Wszystkie" and the platform tabs show games, "DLC i inne" everything else (every platform). */
         int filter = m->tab == UI_TAB_OTHER ? UI_FILTER_NOT_GAMES : 0;
-        if (b->ops.catalog_filter && b->ops.catalog_filter(b->ops.context, filter)) { m->total = 0; m->window_count = 0; return; }
         unsigned providers = UI_TAB_PLATFORM(m->tab) ? 1u << (m->tab - UI_TAB_STEAM) : LIBRARY_PROVIDERS_ALL;
-        if (b->ops.catalog_providers && b->ops.catalog_providers(b->ops.context, providers)) { m->total = 0; m->window_count = 0; return; }
+        /* O14: one call (one recompute) when the catalog offers it; else filter, then providers */
+        if (b->ops.catalog_select ? b->ops.catalog_select(b->ops.context, filter, providers) != 0 :
+            (b->ops.catalog_filter && b->ops.catalog_filter(b->ops.context, filter)) ||
+            (b->ops.catalog_providers && b->ops.catalog_providers(b->ops.context, providers))) { m->total = 0; m->window_count = 0; return; }
         uint64_t key = b->catalog_key;
         uint32_t range[] = {first, count, (uint32_t)m->tab};
         key = fnv(key, range, sizeof(range));
@@ -2783,7 +2785,7 @@ void ui_bridge_sync(UiBridge *b, const NetworkStatus *n, const UiViewRequest *r,
         }
     }
     m->accounts_known = accounts_known(m, n);
-    model_account(m, n, b->ops.catalog_providers != NULL);
+    model_account(m, n, b->ops.catalog_providers != NULL || b->ops.catalog_select != NULL);
     if (m->tab != tab) { b->window_key = 0; b->local_key = 0; b->jump_key = 0; b->find_stale = 1; }
     m->downloads_feature = UI_FEATURE_MISSING; m->download_count = 0;
     if (b->ops.downloads) b->ops.downloads(b->ops.context, m);

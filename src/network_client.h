@@ -108,6 +108,9 @@ int network_catalog_set_filter(NetworkClient *client,int filter);
 /* Provider selection of the catalog view (item 66 platform tabs): mask of PROVIDER_* bits, LIBRARY_PROVIDERS_ALL for
  * every platform. Resets the page when it changes. 0, or -1 (EINVAL: no known bit; catalog not ready). */
 int network_catalog_set_providers(NetworkClient *client,unsigned providers);
+/* O14: both of the above under one lock with one selection pass (the UI tab change): same values, same page reset;
+ * 0 (unchanged too), or -1 (EINVAL: filter or mask invalid, nothing changed; catalog not ready). */
+int network_catalog_set_view(NetworkClient *client,int filter,unsigned providers);
 /* Commits the library part of another provider (Epic, GOG, local; Steam's part comes from the account worker) into
  * the committed catalog of the signed-in account: apps (managed, ascending, ids tagged with provider; ownership moves to
  * the client on 0 and on failure) replace that provider's previous part; apps == NULL / count 0 removes it. The
