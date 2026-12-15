@@ -69,6 +69,30 @@ class CoverCacheTests(unittest.TestCase):
   self.assertEqual(self.load(1024),0);file=self.directory/'cover-index.bin';data=bytearray(file.read_bytes())
   first=data[96:100];data[96+1023*52:96+1023*52+4]=first;data[56:88]=hashlib.sha256(bytes(data[96:])).digest();file.write_bytes(data)
   self.assertEqual(self.load(1),1);self.assertEqual(self.save(7),0);self.assertEqual(self.load(7),0)
+ def test_index_duplicate_check_matches_the_pairwise_scan_on_fuzzed_indexes(self):
+  # O6: the sorted duplicate check accepts and rejects exactly what the pairwise scan of earlier builds and the 1.4.3 hash
+  # set did - generated/damaged indexes of every kind and slot count (legacy, wrong, truncated), dense, random and
+  # probe-chain ids, copied entries near and far, bad fields, bad checksums; every 8th also through load_index (a rejected
+  # file leaves an empty Index with the public key). The in-file heapsort equals qsort on adversarial shapes of every
+  # length up to 1024. ASan/UBSan. Plus a benchmark smoke run.
+  import json;source,archive=network_deps.build(host=True);program=Path(self.build.name)/'cover_index_diff'
+  subprocess.run(['/usr/bin/clang','-std=c11','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=undefined','-I',str(ROOT/'src'),'-I',str(source/'include'),'-DMBEDTLS_CONFIG_FILE="tls_config.h"',str(ROOT/'tests/cover_index_diff_harness.c'),*[str(ROOT/'src'/f) for f in ('private_store.c','settings_platform.c','memory_budget.c')],str(archive),'-o',str(program)],check=True)
+  env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'}
+  for seed in (1,0x5eed,20261215):
+   with self.subTest(seed=seed):
+    store=Path(self.tmp.name)/f'diff-{seed}';store.mkdir(mode=0o700)
+    r=subprocess.run([str(program),'diff',str(seed),'3000',str(store)],capture_output=True,text=True,timeout=300,env=env);self.assertEqual(r.returncode,0,r.stderr);self.assertNotIn('runtime error',r.stderr)
+    stats=json.loads(r.stdout);self.assertEqual(stats['iterations'],3000)
+    for key in ('accepted','accepted_full','rejected_duplicate','rejected_other'):self.assertGreater(stats[key],100,stats)   # every outcome exercised
+    self.assertEqual(stats['loads'],375);self.assertGreater(stats['load_rejects'],100,stats);self.assertLess(stats['load_rejects'],375,stats)
+  r=subprocess.run([str(program),'sort','7'],capture_output=True,text=True,timeout=300,env=env);self.assertEqual(r.returncode,0,r.stderr);self.assertEqual(json.loads(r.stdout),{'sorted_inputs':900})
+  # A save that runs out of memory at any of its allocations fails with -1 and leaves the old image and index readable
+  # (the index buffer is reserved before the image file is replaced).
+  store=Path(self.tmp.name)/'savefail';store.mkdir(mode=0o700)
+  r=subprocess.run([str(program),'savefail',str(store)],capture_output=True,text=True,timeout=300,env=env);self.assertEqual(r.returncode,0,r.stderr+r.stdout)
+  self.assertGreaterEqual(json.loads(r.stdout)['failed_saves'],3)
+  r=subprocess.run([str(program),'bench','3'],capture_output=True,text=True,timeout=300,env=env);self.assertEqual(r.returncode,0,r.stderr)
+  self.assertEqual(json.loads(r.stdout)['quadratic_comparisons'],1024*1023//2)   # the 523 776 comparisons O6 removes
  def test_1024_slot_quota_and_LRU_keep_recently_viewed_thumbnail(self):
   # Item 3: 1024 thumbnails per provider (was 256: an Epic library of 518 games lost its covers past the 256th).
   for id in range(1,1025):self.assertEqual(self.save(id),0,id)

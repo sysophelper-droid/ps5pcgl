@@ -113,6 +113,18 @@ and checks as thumbnails (store key, pixel digest, LRU, no links, re-authorizati
 the `cover-cache.lock` lock). Since 2026-10-28 logout does **not** clear covers (section "Covers on disk"); they are removed only by
 “Clear cache…” („Wyczyść cache…”) (`cover_cache_clear_all`, all three stores of every provider together with `*.tmp` files).
 
+**Duplicates in the index** (O6, `docs/research/PEERS_2026-12-12.md`): every index read checks that no id appears in two
+slots. Earlier builds compared every pair (523 776 comparisons at 1024 slots), 1.4.3 had a linear-probing hash set (fast,
+but maliciously arranged ids sharing the 11 low bits form one probe chain: 430 µs; plus an allocation of its own that
+returned -1 under memory pressure). Since 1.4.4 the ids of used slots go to a 4 KiB local array (cover threads have
+stacks ≥ 512 KiB), are sorted by an in-file heapsort (no allocation, no libc, O(n log n) for any content, at most 1024
+entries) and adjacent pairs are compared. The index is accepted and rejected exactly as before (differential test
+`tests/cover_index_diff_harness.c`, also through `load_index`: a rejected file leaves an empty index with the public key).
+As a read now allocates nothing but the file buffer, under memory pressure it returns 0/-2 where the 1.4.3 hash set
+could return -1 (intended). A save reserves the index buffer before replacing the image file, so a lack of
+memory never leaves the old index naming a new image. Measured on a Mac (`-O2`, full 1024-slot index): the duplicate check alone
+64 µs → 15 µs (worst data shape 17 µs), the whole index read 335 µs → 173 µs (the rest is the file's SHA-256).
+
 Epic cover URLs are saved by every sync into the private file `epic-art.bin` (bound to the account by a digest, without
 the account identifier, with a checksum); after a start with the library from cache, the URLs are loaded from it, so missing
 covers download without a manual sync. Logging out of Epic and “Clear cache…” remove the file. Description: [LIBRARY_PROVIDERS.md](LIBRARY_PROVIDERS.md).
@@ -316,7 +328,8 @@ covers”, “Settings: Clear cache”. Implemented on the host; PS5 trials — 
 ### Tests (host)
 
 `tests/test_cover_cache.py` (reading with any account and with no account, no expiry, an index with an account key from an earlier
-version, `cover_cache_clear_all`, `cover_cache_list`), `tests/test_native_adapter.py` (covers after Steam and Epic logout
+version, `cover_cache_clear_all`, `cover_cache_list`, a differential test of the index duplicate check on 9000 random
+and damaged indexes with ASan/UBSan), `tests/test_native_adapter.py` (covers after Steam and Epic logout
 from disk without a request; 32 covers on 4 threads, 2–5 in flight at once, time < ⅔ of serial; failure without immediate
 retry; “Download all covers”: 360 games, saved without a request, second pass without requests, interruption; “Clear cache…”
 preserving choices; memory counter 0), `tests/test_epic_account.py` (Epic covers after logout,
