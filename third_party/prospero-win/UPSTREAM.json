@@ -14,7 +14,7 @@
     "title_id": "PPSA99995"
   },
   "fork": {
-    "runtime_version": "0.2.0-ps5pcgl.37",
+    "runtime_version": "0.2.0-ps5pcgl.38",
     "upstream_runtime_version": "0.2.0",
     "capabilities": [
       "return",
@@ -48,8 +48,8 @@
       "child_processes",
       "hud"
     ],
-    "eboot_sha256": "54c606a8defa111ac006259ecef12dfeae6af5bca3a8e9df8b234f004c81c818",
-    "eboot_build_id": "218102cfc339afbc62f5dfb80031c619e660f3f7",
+    "eboot_sha256": "a0c88f9c43b473391dcab1b3f4559459a413d21ba7cb6ead1e33b27f1d30ddec",
+    "eboot_build_id": "fcc041be66f707cba6abbbc4875e1eceb068789e",
     "child_loader_sha256": "d9f18517206b0f2f171b02e47f34304c7dd79cd102379346d26476b08b7648a5",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
@@ -766,6 +766,30 @@
         "sha256": "ff37eec34641047720634d5d5ac7c14e85e5185e4fedbfede4866288f76b3ec9",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: the in-game menu on VideoOut's cursor where DXVK's HUD does not draw it",
         "capabilities": []
+      },
+      {
+        "file": "0111-ps5pcgl-a-web-address-closed-before-its-QR-code-reac.patch",
+        "sha256": "fe7470517c0617af59e40145f18ec2486acef0e73d02e43935872e462c451edb",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: a web address closed before its QR code reached the cursor no longer leaves the older one up",
+        "capabilities": []
+      },
+      {
+        "file": "0112-ps5pcgl-the-on-screen-keyboard-s-Polish-layer-types-.patch",
+        "sha256": "2ee662cbbe31dca9198ee77469ab2a676066006dbb2a6e7cbcdc8306a41e53ba",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: the on-screen keyboard's Polish layer types ą ć ę ł ń ó ś ź ż into the game as characters",
+        "capabilities": []
+      },
+      {
+        "file": "0113-ps5pcgl-on-request-fixed-reservations-beyond-the-tit.patch",
+        "sha256": "94045dc26941d03edc558c9fc64bd4086939a31205d6190c2c9c866c9f1c5a48",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: on request, fixed reservations beyond the title's address space are moved by one offset (Wine patch 1266)",
+        "capabilities": []
+      },
+      {
+        "file": "0114-ps5pcgl-the-keyboard-page-keeps-the-pad-through-its-.patch",
+        "sha256": "8df0aa618953afc452de0b17706a961cfc6a80c64bebea85499cab0df83aff89",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: the keyboard page keeps the pad through its moves to and from the cursor, a character is one input record",
+        "capabilities": []
       }
     ],
     "not_carried": {
@@ -819,7 +843,8 @@
       "0.2.0-ps5steam.33",
       "0.2.0-ps5steam.34",
       "0.2.0-ps5steam.35",
-      "0.2.0-ps5steam.36"
+      "0.2.0-ps5steam.36",
+      "0.2.0-ps5pcgl.37"
     ],
     "previous": {
       "0.2.0-ps5steam.2": {
@@ -975,6 +1000,11 @@
         "eboot_sha256": "feea025702ec7f5e26d851fa09b0c1d96935dbb556b771778ba6aaa4080b1b0e",
         "eboot_build_id": "71cc025dde607e55e967db9ff39085f15a814a1d",
         "child_loader_sha256": "d9f18517206b0f2f171b02e47f34304c7dd79cd102379346d26476b08b7648a5"
+      },
+      "0.2.0-ps5pcgl.37": {
+        "eboot_sha256": "54c606a8defa111ac006259ecef12dfeae6af5bca3a8e9df8b234f004c81c818",
+        "eboot_build_id": "218102cfc339afbc62f5dfb80031c619e660f3f7",
+        "child_loader_sha256": "d9f18517206b0f2f171b02e47f34304c7dd79cd102379346d26476b08b7648a5"
       }
     }
   },
@@ -1032,7 +1062,7 @@
       "note": "wineboot writes timestamps into the registry; every build has another zip digest. The reference digest is the 2026-10-25 build tested with src/runtime_prospero.c.",
       "content_version": "0.2.0-ps5steam.1",
       "content_zip_sha256": "3a0e7209c7fdf789cf592c052b69038f01c434a435fabfa0424c1f1e90a34468",
-      "zip_sha256": "c819845ac1fcc016c90bb394e7c694072bb5facf84ab5e7d0dcab01303a23386",
+      "zip_sha256": "00d148e19228797b4bc39efb6eb0bc9bf4b174d6879673ddb01a2a9711cfb28a",
       "previous_zip_sha256": {
         "0.2.0-ps5steam.2": "3c71fccd6dd25b2a64baf1b06a215ab196a717641aa69c0d295a92f7354d2b89",
         "0.2.0-ps5steam.3": "0779e0531c95f81cdaf2b69a39754bb5b0644c31c4583323ae34892053217eae",
@@ -1068,7 +1098,8 @@
         "0.2.0-ps5steam.33": "289e8120ed9a42f9e4f724f458334b5d95897f446368f92ee1950dcb16247a9d",
         "0.2.0-ps5steam.34": "42909c31606f7870116eb5f40cb2e4d57d47b1f0f7f6899d28936ffa23800b6e",
         "0.2.0-ps5steam.35": "9a37feb82385b4a970f884f2f8768eafb6e705f9c4e1b37e54a9baedfcdf4bd8",
-        "0.2.0-ps5steam.36": "39dd25883f0dea23ba67aa53ae5a2f147e58fbff0cb25f63a6aefe39afe0161f"
+        "0.2.0-ps5steam.36": "39dd25883f0dea23ba67aa53ae5a2f147e58fbff0cb25f63a6aefe39afe0161f",
+        "0.2.0-ps5pcgl.37": "c819845ac1fcc016c90bb394e7c694072bb5facf84ab5e7d0dcab01303a23386"
       },
       "previous_retag_reason": "0.2.0-ps5steam.3 changes the title, ntdll.prx, xinput1_3.prx and the PE modules ntdll, xinput1_3 (i386, x86_64) and wow64win (x86_64): everything a host Wine with the new Wine patches 0474-0476 would write differently into the prefix is a builtin PE placeholder (system32/syswow64 ntdll.dll, xinput1_3.dll, wow64win.dll), which Wine's loader replaces with the runtime's own module from win/wine/lib/wine (unix/loader.c load_builtin); wineboot runs none of the changed code (PW_DUALSENSE unset, xinput has no registration, no hardware input from 32-bit code), so the registry and every other file stay; the template files of 0.2.0-ps5steam.1 are kept byte for byte under the new version (D13)",
       "registries": [
@@ -1139,7 +1170,9 @@
       "derivation_0.2.0-ps5steam.36": "the template of 0.2.0-ps5steam.35 overlaid under the new version (runtime_build.py template-overlay), unchanged content",
       "files_0.2.0-ps5steam.36": 1932,
       "derivation_0.2.0-ps5pcgl.37": "the template of 0.2.0-ps5steam.36 overlaid under the new version (runtime_build.py template-overlay), unchanged content; 2026-12-14: rebuilt under the public name 0.2.0-ps5pcgl.37 (was 0.2.0-ps5steam.37, never published; zip root ps5pcgl/, docs/REBRAND.md), single run (no reproducibility comparison)",
-      "files_0.2.0-ps5pcgl.37": 1932
+      "files_0.2.0-ps5pcgl.37": 1932,
+      "derivation_0.2.0-ps5pcgl.38": "template-overlay of 0.2.0-ps5pcgl.37's content under 0.2.0-ps5pcgl.38: the same 1932 files, only template.json's version differs (no prefix content change)",
+      "files_0.2.0-ps5pcgl.38": 1932
     }
   },
   "files_sha256": {
@@ -1200,8 +1233,8 @@
       }
     ],
     "wine_series": {
-      "patches": 278,
-      "sha256": "cf39b5a3ad611b36c917abdb02fccd1df934c054acff900c60bb178f6678d285",
+      "patches": 281,
+      "sha256": "401d003b9f38d498385f5253b294de108837205aae3967d4dffa308bd59c999e",
       "added": [
         "0603 (upstream #688)",
         "0474, 0475, 0476 (PC5 0004)",
@@ -1242,7 +1275,8 @@
         "1232 (the fork's 0101: the server's census of started programs version 2 - section descriptors and views, failed descriptor sends, duplicated and inherited handles, a per-process table with the last request - and its lines for programs of another native pid; in a helper process (WINE_PS5_SERVER_FD) ntdll counts anonymous sections, section maps and descriptors that never came, and says what native WoW64 readiness was made of; the title counts nothing; Antstream Arcade on .30). The same fork patch gives __wine_ps5_fallback_stats ten figures",
         "1233 (the fork's 0102: in a helper process (WINE_PS5_SERVER_FD) ntdll takes the child loader's syscall instruction (__wine_ps5_set_helper_syscall) for the kernel's own sigaction when patch 0883's libkernel search found nothing, after 0883's proof (getpid/getppid through it, a raw SIGSEGV query), so native WoW64 can start there; PW_CHILD_NATIVE_WOW64=0 keeps the translator; one 'helper native caps' line; the title unchanged; Antstream Arcade on .31)",
         "1234 (the fork's 0103: win32u ps5drv.c - the top-level window a Vulkan surface is made for is remembered and the shown view, which keeps the pointer, follows that window while it is shown instead of the last GDI frame; Call of Juarez's Java front window left a small top-left view under DXVK)",
-        "1260 (the fork's 0108: with PW_PS5_VIRTUAL_LIMIT=1 the address space NtQuerySystemInformation and VirtualQuery report ends where the title can map, 0xfc00000000, and the GPU driver's region shows reserved; off by default; Death Stranding)"
+        "1260 (the fork's 0108: with PW_PS5_VIRTUAL_LIMIT=1 the address space NtQuerySystemInformation and VirtualQuery report ends where the title can map, 0xfc00000000, and the GPU driver's region shows reserved; off by default; Death Stranding)",
+        "1261, 1262, 1266 (the fork's 0112/0114: win32u ps5drv.c sends the sink's character record (PW_WINE_INPUT_CHAR, a Unicode scalar value) as SendInput's KEYEVENTF_UNICODE, each UTF-16 unit down then up from one thread, the on-screen keyboard's Polish letters; the fork's 0113: with PW_PS5_HIGH_RESERVE_SHIFT=1 fixed reservations beyond the title's address space are moved by one offset, a taken place refused, off by default; Death Stranding)"
       ],
       "previous": {
         "0.2.0-ps5steam.2": {
@@ -1369,6 +1403,10 @@
         "0.2.0-ps5steam.36": {
           "patches": 277,
           "sha256": "fac272379087e2aa483e7ef12be7e57aeb04d8c75854365bfc5a23caf63eedae"
+        },
+        "0.2.0-ps5pcgl.37": {
+          "patches": 278,
+          "sha256": "cf39b5a3ad611b36c917abdb02fccd1df934c054acff900c60bb178f6678d285"
         }
       },
       "control_patches": 88,
@@ -1548,7 +1586,7 @@
       "x86_64-unix/ntdll.prx.elf"
     ],
     "modules_sha256": {
-      "x86_64-unix/ntdll.prx": "e93c3eed7c61199c5848ffa528860dc83e68d4c1ab6c663929bde04c42f66e29",
+      "x86_64-unix/ntdll.prx": "17c0ba00f85d82b18dbbd4f741effcbdd4265c7228ca1f358366984d491423b6",
       "x86_64-unix/xinput1_3.prx": "b135a53c8b605547556ce68c8923f2ae32f92ede5a2ead261cf21a99953b223b",
       "x86_64-windows/ntdll.dll": "9ab8e223f592239e9d73f645ae262c026c251c9c9175b83007e61d9678905534",
       "x86_64-windows/xinput1_3.dll": "82515053ccb0fe4abcbce39153d38d5947d983f160a0acb37160ce88cc85a6d7",
@@ -1561,7 +1599,7 @@
       "i386-windows/winegstreamer.dll": "0df8334fd6cc8d107a03f6fa4c56551218fce6f5d8b69c91110c519f0595cf4a",
       "x86_64-windows/dnsapi.dll": "3aa3924a36f9617c34ece42aa4bc3af999d706a11683e7f1cf3ce6e818d12cb5",
       "i386-windows/dnsapi.dll": "ff49a311cc73a64ac15f0ad2c0b4e2e8ddfd84e01b203aa49cc833e599bbe747",
-      "x86_64-unix/win32u.prx": "54706779602c8bb6007c31cbf2ab26cd333c5c80c7f74c6d2f656cc9031e8099",
+      "x86_64-unix/win32u.prx": "4033ea1dfbdf581c5096806cfeb78c457034077e9662eaf24db870a1c503969d",
       "x86_64-windows/xaudio2_0.dll": "abb85ddd20c380e437280f6c42553b706efcd722e25503039994e72d17ca7ba3",
       "x86_64-windows/xaudio2_1.dll": "4ceb76572da7bc770e1ed49401b9f1a14de21b112ac4682417c62a3b31f149a0",
       "x86_64-windows/xaudio2_2.dll": "acbaea423c4e887eeca2b1edb18fedc17ba1a9970ca5731ab2a3c50a96c8d6d8",
@@ -1705,10 +1743,10 @@
       "x86_64-windows/amstream.dll": "caeda452d0d5f6449558d4b454c7206315c5725fd095c62f34e4ac1056d204cd",
       "x86_64-windows/qasf.dll": "0dea2c0efeaaca1fcc31eecaa1b7d238657b705e61302ad41a2427a924ed6762",
       "x86_64-windows/mfmediaengine.dll": "3189679d1f3ea63d5a7ea2d9605087ac2113852d03f8bcd85096ea1a57070621",
-      "x86_64-unix/ntdll.prx.elf": "c15438fffb59c6db65949cd2de004a8ae81e56ca062e97bbf6c72afe67f78554"
+      "x86_64-unix/ntdll.prx.elf": "678f45eabe65eae4229e1f89ee0b5b83687cd51b4b62c991dbb9bd0f5478a929"
     },
     "modules_size": {
-      "x86_64-unix/ntdll.prx": 880066,
+      "x86_64-unix/ntdll.prx": 883346,
       "x86_64-unix/xinput1_3.prx": 11062,
       "x86_64-windows/ntdll.dll": 4804521,
       "x86_64-windows/xinput1_3.dll": 606918,
@@ -1721,7 +1759,7 @@
       "i386-windows/winegstreamer.dll": 458766,
       "x86_64-windows/dnsapi.dll": 409406,
       "i386-windows/dnsapi.dll": 343906,
-      "x86_64-unix/win32u.prx": 2459810,
+      "x86_64-unix/win32u.prx": 2460146,
       "x86_64-windows/xaudio2_0.dll": 1757703,
       "x86_64-windows/xaudio2_1.dll": 1761799,
       "x86_64-windows/xaudio2_2.dll": 1761799,
@@ -1865,7 +1903,7 @@
       "x86_64-windows/amstream.dll": 1386019,
       "x86_64-windows/qasf.dll": 1390699,
       "x86_64-windows/mfmediaengine.dll": 1314895,
-      "x86_64-unix/ntdll.prx.elf": 1003228
+      "x86_64-unix/ntdll.prx.elf": 1003292
     },
     "control": {
       "note": "runtime_build.py wine-ps5 --control (v0.2.0, 88 Wine patches) in the same container, with the same SOURCE_DATE_EPOCH: ntdll.prx, dwrite, opengl32, wineps5, wineserver, winevulkan, wowprospero, ws2_32 and xinput1_3.prx are byte for byte the release's; win32u (1198 B), libfreetype (124 B) and crypt32 (no GnuTLS build) differ and are not shipped. Every PE module build_wine_ps5.sh makes (ntdll, win32u, xinput1_1/1_2/1_3/1_4/uap, quartz, winevulkan, wow64; i386 and x86_64) is the release's but for the link stamp and checksum; wow64win.dll, which the release takes from its host Wine stripped and file-aligned to 512, has the release's sections at the same addresses with the same contents (build id aside)",
@@ -2098,6 +2136,11 @@
         "date": "2026-12-14",
         "changed_vs_0.2.0-ps5steam.36": "0.2.0-ps5pcgl.37 changes the title and pw.bin (fork 0107-0110: the performance overlay and frame limit, Wine 1260 on request, the HUD hide retried and libvulkan.prx overlay hide reporting a refused disable, the in-game menu on the cursor shown before it takes the pad), libvulkan.prx (RADV 0016, the overlay hide, a refused overlay picture reported), ntdll.prx and ntdll.prx.elf (pw_wine_set_present_pace, Wine 1260); pw_child.elf, DXVK, VKD3D-Proton and the prefix content unchanged; public names ps5pcgl from this release (version, manifest ps5pcgl-runtime.json; was 0.2.0-ps5steam.37 until 2026-12-14, never published)",
         "wine_series": "278 patches, cf39b5a3ad611b36c917abdb02fccd1df934c054acff900c60bb178f6678d285"
+      },
+      "runtime_0.2.0-ps5pcgl.38": {
+        "date": "2026-12-14",
+        "changed_vs_0.2.0-ps5pcgl.37": "fork 0111 (a web address closed before its QR code reached the cursor no longer leaves the older one up), 0112 (the on-screen keyboard's Polish layer as characters: PW_WINE_INPUT_CHAR, Wine 1261 KEYEVENTF_UNICODE, the keyboard page on the cursor), 0113 (Wine 1266 v4, PW_PS5_HIGH_RESERVE_SHIFT=1, Death Stranding), 0114 (cross-review fixes: the pad kept through the keyboard's handoff, installed cursor images hidden, held triggers hidden, one sink record a character, Wine 1262); ntdll.prx, ntdll.prx.elf, win32u.prx and the title change; RADV, DXVK, VKD3D-Proton, pw_child.elf and the prefix content unchanged",
+        "wine_series": "281 patches, 401d003b9f38d498385f5253b294de108837205aae3967d4dffa308bd59c999e"
       }
     },
     "previous_modules_sha256": {
@@ -2994,6 +3037,11 @@
         "x86_64-unix/libvulkan.prx": "7df928f13706c9ede1c7b712f1e4a44e802338126cb61ee926661fa66cfd9ada",
         "x86_64-unix/ntdll.prx": "024444efd225e586ca473ec04bdbab878308f94569ebfa6321cb0d7669939462",
         "x86_64-unix/ntdll.prx.elf": "5398321565be098f97360e444e5e1cfb8ba7fdd883ae832990c16b6295dd9354"
+      },
+      "0.2.0-ps5pcgl.37": {
+        "x86_64-unix/ntdll.prx": "e93c3eed7c61199c5848ffa528860dc83e68d4c1ab6c663929bde04c42f66e29",
+        "x86_64-unix/ntdll.prx.elf": "c15438fffb59c6db65949cd2de004a8ae81e56ca062e97bbf6c72afe67f78554",
+        "x86_64-unix/win32u.prx": "54706779602c8bb6007c31cbf2ab26cd333c5c80c7f74c6d2f656cc9031e8099"
       }
     },
     "not_shipped_changed": {

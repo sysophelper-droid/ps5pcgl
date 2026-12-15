@@ -1,0 +1,728 @@
+From 56bba59f11fc88c30393657c0e52a990da22e896 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 14 Dec 2026 23:38:56 +0100
+Subject: [PATCH] =?UTF-8?q?ps5pcgl:=20the=20on-screen=20keyboard's=20Polis?=
+ =?UTF-8?q?h=20layer=20types=20=C4=85=20=C4=87=20=C4=99=20=C5=82=20=C5=84?=
+ =?UTF-8?q?=20=C3=B3=20=C5=9B=20=C5=BA=20=C5=BC=20into=20the=20game=20as?=
+ =?UTF-8?q?=20characters?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The in-game menu's keyboard gets a layer key, "ĄĘ" (a row of its own under Shift Space Backspace Enter; L2 toggles it too), that works as AltGr held on the Polish programmer's layout: A C E L N O S X Z type ą ć ę ł ń ó ś ź ż, with Shift their capitals; the other keys stay. Those letters reach the game as characters, not keys: a new action PW_OVERLAY_ACTION_CHAR (a code point, pw_overlay_char_units splits it into UTF-16 units), which the title sends through ntdll's sink as the new input type PW_WINE_INPUT_CHAR (6, one unit down then up, 1..0xFFFF), and Wine patch 1261 makes the PS5 driver send it as SendInput's KEYEVENTF_UNICODE (VK_PACKET, WM_CHAR of the unit). Any character the keyboard produces works this way; ASCII keys are sent as before. The cursor's 5x7 font (native/pw_perf_hud.c) draws the Polish letters (bytes 0x80 + i in typed and the cursor's lines); DXVK's HUD font is ASCII only, so the keyboard page shows on VideoOut's cursor for every renderer where the cursor is there (the DXVK snapshot closes meanwhile and comes back on the other pages; without a cursor DXVK's HUD keeps drawing it with the plain letters). The layer is part of the selection a press acts on (the .37 review rule). Host tests: test_pw_overlay (test_polish), test_pw_perf_hud (test_polish_glyphs), test_pw_wine_sink (the CHAR type). Logs: overlay summary chars= layers=, "overlay char refused" (an older ntdll.prx). Nothing typed is logged.
+---
+ native/pw_overlay.c                           |  98 ++++++++++++++---
+ native/pw_overlay.h                           |  38 +++++--
+ native/pw_perf_hud.c                          |  12 +++
+ native/pw_perf_hud.h                          |   5 +-
+ native/wine64_main.c                          |  36 +++++--
+ tests/test_pw_overlay.c                       | 101 +++++++++++++++++-
+ tests/test_pw_perf_hud.c                      |  36 +++++++
+ tests/test_pw_wine_sink.c                     |  14 ++-
+ ...-on-screen-keyboard-reaches-the-game.patch |  57 ++++++++++
+ wine/ps5/pw_wine_sink.c                       |   1 +
+ wine/ps5/pw_wine_sink.h                       |   5 +-
+ 11 files changed, 367 insertions(+), 36 deletions(-)
+ create mode 100644 wine/patches/1261-win32u-ps5-a-character-from-the-on-screen-keyboard-reaches-the-game.patch
+
+diff --git a/native/pw_overlay.c b/native/pw_overlay.c
+index e118e3b..50b5833 100644
+--- a/native/pw_overlay.c
++++ b/native/pw_overlay.c
+@@ -71,13 +71,56 @@ size_t pw_overlay_ascii(const char *utf8, char *out, size_t size)
+ }
+ 
+ /* --- the keyboard ---------------------------------------------------------- */
+-static const char *const key_rows[PW_OVERLAY_KEY_ROWS - 1] = { "1234567890", "QWERTYUIOP", "ASDFGHJKL-", "ZXCVBNM,./" };
++enum { LETTER_ROWS = 4, SPECIAL_ROW = 4, LAYER_ROW = 5 };
++static const char *const key_rows[LETTER_ROWS] = { "1234567890", "QWERTYUIOP", "ASDFGHJKL-", "ZXCVBNM,./" };
+ enum { SPECIAL_SHIFT = 0, SPECIAL_SPACE, SPECIAL_BACKSPACE, SPECIAL_ENTER, SPECIALS };
+ enum { VK_BACK = 0x08, VK_RETURN = 0x0d, VK_SHIFT = 0x10, VK_SPACE = 0x20 };
++/* .38: the Polish layer - the keys (as AltGr on the Polish programmer's layout: X is ź, Z is ż) and their letters */
++static const char pl_keys[PW_OVERLAY_PL_LETTERS + 1] = "ACELNOSXZ";
++static const uint16_t pl_code[2][PW_OVERLAY_PL_LETTERS] = {
++    { 0x105, 0x107, 0x119, 0x142, 0x144, 0xf3, 0x15b, 0x17a, 0x17c },   /* ą ć ę ł ń ó ś ź ż */
++    { 0x104, 0x106, 0x118, 0x141, 0x143, 0xd3, 0x15a, 0x179, 0x17b },   /* Ą Ć Ę Ł Ń Ó Ś Ź Ż */
++};
++enum { CHAR_FLAG = 0x80000000u };   /* keyboard_press: the value is a code point (ACTION_CHAR) */
++
++static int pl_index(char capital)
++{
++    const char *at = capital ? strchr(pl_keys, capital) : NULL;
++    return at ? (int)(at - pl_keys) : -1;
++}
++
++uint32_t pw_overlay_code_point(unsigned char b)
++{
++    if (b >= 0x20 && b < 0x7f) return b;
++    if (b >= PW_OVERLAY_PL_BYTE && b < PW_OVERLAY_PL_BYTE + 2 * PW_OVERLAY_PL_LETTERS) {
++        const unsigned i = b - PW_OVERLAY_PL_BYTE;
++        return pl_code[i / PW_OVERLAY_PL_LETTERS][i % PW_OVERLAY_PL_LETTERS];
++    }
++    return 0;
++}
++
++size_t pw_overlay_char_units(uint32_t cp, uint16_t unit[2])
++{
++    if (!unit || !cp || (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) return 0;
++    if (cp < 0x10000) { unit[0] = (uint16_t)cp; return 1; }
++    cp -= 0x10000;
++    unit[0] = (uint16_t)(0xd800 + (cp >> 10)), unit[1] = (uint16_t)(0xdc00 + (cp & 0x3ff));
++    return 2;
++}
++
++/* A byte of typed for DXVK's HUD (ASCII): a Polish letter as its plain one */
++static char typed_ascii(unsigned char b)
++{
++    const uint32_t cp = pw_overlay_code_point(b);
++    if (cp >= 0x20 && cp < 0x7f) return (char)cp;
++    if (cp >= 0xc0 && cp <= 0xff) return latin1[cp - 0xc0];
++    if (cp >= 0x100 && cp <= 0x17f) return latin_a[cp - 0x100];
++    return '?';
++}
+ 
+ static unsigned row_keys(unsigned row)
+ {
+-    return row < PW_OVERLAY_KEY_ROWS - 1 ? (unsigned)strlen(key_rows[row]) : SPECIALS;
++    return row < LETTER_ROWS ? (unsigned)strlen(key_rows[row]) : row == SPECIAL_ROW ? SPECIALS : 1;
+ }
+ 
+ static uint32_t char_vk(char c)
+@@ -99,9 +142,16 @@ static void typed_add(PwOverlay *o, char c)
+ /* The key at the cursor (or a shortcut's special): the KEY action's value. */
+ static uint32_t keyboard_press(PwOverlay *o, int special)
+ {
+-    if (special < 0 && o->row < PW_OVERLAY_KEY_ROWS - 1) {
++    if (special < 0 && o->row < LETTER_ROWS) {
+         char c = key_rows[o->row][o->column];
+         uint32_t value = char_vk(c);
++        const int pl = o->polish ? pl_index(c) : -1;
++        if (pl >= 0) {   /* .38: the layer's letter, as a character */
++            const int capital = o->shift != 0;
++            o->shift = 0;
++            typed_add(o, (char)(PW_OVERLAY_PL_BYTE + capital * PW_OVERLAY_PL_LETTERS + pl));
++            return CHAR_FLAG | pl_code[capital][pl];
++        }
+         if (c >= 'A' && c <= 'Z') {
+             if (o->shift) value |= PW_OVERLAY_KEY_SHIFT;
+             else c = (char)(c - 'A' + 'a');
+@@ -110,6 +160,7 @@ static uint32_t keyboard_press(PwOverlay *o, int special)
+         typed_add(o, c);
+         return value;
+     }
++    if (special < 0 && o->row == LAYER_ROW) { o->polish = !o->polish; o->layers++; return 0; }
+     if (special < 0) special = o->column;
+     switch (special) {
+     case SPECIAL_SHIFT: o->shift = !o->shift; return 0;
+@@ -184,7 +235,8 @@ static void go_main(PwOverlay *o, int entry)
+ static uint32_t selection(const PwOverlay *o)
+ {
+     const uint32_t keys = o->page == PW_OVERLAY_PAGE_KEYBOARD ?
+-                          (uint32_t)o->row << 12 | (uint32_t)o->column << 4 | (o->shift & 0xfu) : 0u;
++                          (uint32_t)o->row << 12 | (uint32_t)(o->polish & 1u) << 8 | (uint32_t)o->column << 4 |
++                          (o->shift & 0xfu) : 0u;
+     return (uint32_t)o->page << 28 | (uint32_t)o->cursor << 20 | keys;
+ }
+ enum { CONFIRMS = PW_OVERLAY_CROSS | PW_OVERLAY_SQUARE | PW_OVERLAY_TRIANGLE | PW_OVERLAY_R1,
+@@ -261,10 +313,12 @@ static void navigate(PwOverlay *o, uint32_t pressed, PwOverlayView *view)
+         else if (pressed & PW_OVERLAY_TRIANGLE) value = keyboard_press(o, SPECIAL_SPACE), typed = 1;
+         else if (pressed & PW_OVERLAY_R1) value = keyboard_press(o, SPECIAL_ENTER), typed = 1;
+         else if (pressed & PW_OVERLAY_L1) (void)keyboard_press(o, SPECIAL_SHIFT);
++        else if (pressed & PW_OVERLAY_L2) o->polish = !o->polish, o->layers++;
+         if (typed && value) {
+-            o->keys++;
+-            view->action = PW_OVERLAY_ACTION_KEY;
+-            view->value = value;
++            if (value & CHAR_FLAG) o->chars++;
++            else o->keys++;
++            view->action = value & CHAR_FLAG ? PW_OVERLAY_ACTION_CHAR : PW_OVERLAY_ACTION_KEY;
++            view->value = value & ~CHAR_FLAG;
+         }
+         return;
+     }
+@@ -392,7 +446,7 @@ void pw_overlay_snapshot(const PwOverlay *o, struct pw_title_menu *m)
+     if (!m) return;
+     memset(m, 0, sizeof(*m));
+     m->version = PW_TITLE_MENU_VERSION;
+-    if (!o || !o->open) return;
++    if (!o || !o->open || o->cursor_path) return;   /* .38: on the cursor it shows there only, never twice */
+     m->open = 1;
+     switch (o->page) {
+     case PW_OVERLAY_PAGE_MAIN: {
+@@ -443,8 +497,12 @@ void pw_overlay_snapshot(const PwOverlay *o, struct pw_title_menu *m)
+         return;
+     }
+     default: {
++        char shown[PW_OVERLAY_TYPED];
++        size_t at = 0;
+         snprintf(m->title, sizeof(m->title), "%s", o->text[PW_OVERLAY_TEXT_KEYBOARD]);
+-        snprintf(text, sizeof(text), "> %s_", o->typed);
++        for (; at + 1 < sizeof(shown) && o->typed[at]; at++) shown[at] = typed_ascii((unsigned char)o->typed[at]);
++        shown[at] = 0;
++        snprintf(text, sizeof(text), "> %s_", shown);
+         line(m, text);
+         for (unsigned r = 0; r < PW_OVERLAY_KEY_ROWS; r++) {
+             size_t used = 0;
+@@ -452,10 +510,12 @@ void pw_overlay_snapshot(const PwOverlay *o, struct pw_title_menu *m)
+             for (unsigned k = 0; k < row_keys(r); k++) {
+                 char key[PW_TITLE_MENU_COLUMNS];
+                 const int at = r == o->row && k == o->column;
+-                if (r < PW_OVERLAY_KEY_ROWS - 1) {
++                if (r < LETTER_ROWS) {
+                     char c = key_rows[r][k];
+                     if (c >= 'A' && c <= 'Z' && !o->shift) c = (char)(c - 'A' + 'a');
+                     snprintf(key, sizeof(key), "%c", c);
++                } else if (r == LAYER_ROW) {
++                    snprintf(key, sizeof(key), "%s", o->polish ? "*AE" : "AE");   /* the layer's key, ASCII here */
+                 } else {
+                     static const int ids[SPECIALS] = { PW_OVERLAY_TEXT_KEY_SHIFT, PW_OVERLAY_TEXT_KEY_SPACE,
+                                                        PW_OVERLAY_TEXT_KEY_BACKSPACE, PW_OVERLAY_TEXT_KEY_ENTER };
+@@ -548,10 +608,22 @@ void pw_overlay_cursor(const PwOverlay *o, PwOverlayCursor *c)
+         /* the text cursor: '^' while Shift waits for the next letter, else '_' */
+         snprintf(text, sizeof(text), "%s%c", o->typed + (n > keep ? n - keep : 0), o->shift ? '^' : '_');
+         cursor_line(c, 0, text);
+-        for (unsigned r = 0; r < PW_OVERLAY_KEY_ROWS - 1; r++) cursor_line(c, 1 + r, key_rows[r]);
+-        cursor_line(c, PW_OVERLAY_KEY_ROWS, "^ SP BK EN");
++        for (unsigned r = 0; r < LETTER_ROWS; r++) {
++            /* .38: with the layer on, its keys show their Polish letters (the font draws them as capitals) */
++            snprintf(text, sizeof(text), "%s", key_rows[r]);
++            for (unsigned k = 0; o->polish && text[k]; k++)
++                if (pl_index(text[k]) >= 0) text[k] = (char)(PW_OVERLAY_PL_BYTE + PW_OVERLAY_PL_LETTERS + pl_index(text[k]));
++            cursor_line(c, 1 + r, text);
++        }
++        cursor_line(c, 1 + SPECIAL_ROW, "^ SP BK EN");
++        {   /* the layer's key: "ĄĘ", a star while it is on */
++            const char layer[] = { (char)(PW_OVERLAY_PL_BYTE + PW_OVERLAY_PL_LETTERS + 0),
++                                   (char)(PW_OVERLAY_PL_BYTE + PW_OVERLAY_PL_LETTERS + 2), o->polish ? ' ' : 0, '*', 0 };
++            cursor_line(c, 1 + LAYER_ROW, layer);
++        }
+         c->mark_line = (int8_t)(1 + o->row);
+-        if (o->row < PW_OVERLAY_KEY_ROWS - 1) c->mark_column = o->column, c->mark_width = 1;
++        if (o->row < LETTER_ROWS) c->mark_column = o->column, c->mark_width = 1;
++        else if (o->row == LAYER_ROW) c->mark_column = 0, c->mark_width = 2;
+         else c->mark_column = special_at[o->column % SPECIALS][0], c->mark_width = special_at[o->column % SPECIALS][1];
+         return;
+     }
+diff --git a/native/pw_overlay.h b/native/pw_overlay.h
+index 64fdb8e..26fefe1 100644
+--- a/native/pw_overlay.h
++++ b/native/pw_overlay.h
+@@ -30,11 +30,22 @@
+  * of xinput, mixed, keyboard; none: the mode-locked line). The keyboard
+  * types into the game key by key: Cross the key under the cursor, Square
+  * Backspace, Triangle Space, L1 Shift (for the next letter), R1 Enter.
+- * The text is the title's (pw_overlay_set_text), folded to ASCII. */
++ * The text is the title's (pw_overlay_set_text), folded to ASCII.
++ *
++ * The Polish layer (0.2.0-ps5pcgl.38): the "ĄĘ" key (a row of its own under
++ * Shift Space Backspace Enter; L2 too) turns it on and off, like AltGr held:
++ * A C E L N O S X Z type ą ć ę ł ń ó ś ź ż (Shift: the capitals), the other
++ * keys stay. Those letters go to the game as characters (ACTION_CHAR, the
++ * title sends them through ntdll's sink as PW_WINE_INPUT_CHAR: WM_CHAR of
++ * the UTF-16 unit, Wine patch 1261), not as keys. In typed and the cursor's
++ * lines a Polish letter is one byte, PW_OVERLAY_PL_BYTE + its index (the
++ * small letters 0-8, the capitals 9-17, in the order above), which
++ * native/pw_perf_hud.c draws; DXVK's HUD (ASCII) would get the plain letter,
++ * so the title shows the keyboard page on the cursor for every renderer. */
+ enum {
+     PW_OVERLAY_CREATE = 0x1u, PW_OVERLAY_OPTIONS = 0x8u, PW_OVERLAY_COMBO = 0x9u,
+     PW_OVERLAY_UP = 0x10u, PW_OVERLAY_RIGHT = 0x20u, PW_OVERLAY_DOWN = 0x40u, PW_OVERLAY_LEFT = 0x80u,
+-    PW_OVERLAY_L1 = 0x400u, PW_OVERLAY_R1 = 0x800u, PW_OVERLAY_TRIANGLE = 0x1000u, PW_OVERLAY_CIRCLE = 0x2000u,
++    PW_OVERLAY_L2 = 0x100u, PW_OVERLAY_L1 = 0x400u, PW_OVERLAY_R1 = 0x800u, PW_OVERLAY_TRIANGLE = 0x1000u, PW_OVERLAY_CIRCLE = 0x2000u,
+     PW_OVERLAY_CROSS = 0x4000u, PW_OVERLAY_SQUARE = 0x8000u,
+ };
+ enum { PW_OVERLAY_PAGE_MAIN = 0, PW_OVERLAY_PAGE_STATS, PW_OVERLAY_PAGE_CONTROLLER, PW_OVERLAY_PAGE_KEYBOARD };
+@@ -48,8 +59,11 @@ enum { PW_OVERLAY_MODE_XINPUT = 0, PW_OVERLAY_MODE_MIXED, PW_OVERLAY_MODE_KEYBOA
+  * MODE: value is the PW_OVERLAY_MODE_* picked; MOUSE: value 1 on, 0 off;
+  * CLOSED: value 1 when the hold closed it (the title closes the game). */
+ enum { PW_OVERLAY_ACTION_NONE = 0, PW_OVERLAY_ACTION_OPENED, PW_OVERLAY_ACTION_CLOSED, PW_OVERLAY_ACTION_UNAVAILABLE,
+-       PW_OVERLAY_ACTION_EXIT, PW_OVERLAY_ACTION_MODE, PW_OVERLAY_ACTION_MOUSE, PW_OVERLAY_ACTION_KEY };
+-enum { PW_OVERLAY_KEY_SHIFT = 0x100u, PW_OVERLAY_KEY_ROWS = 5, PW_OVERLAY_TYPED = 32 };
++       PW_OVERLAY_ACTION_EXIT, PW_OVERLAY_ACTION_MODE, PW_OVERLAY_ACTION_MOUSE, PW_OVERLAY_ACTION_KEY,
++       PW_OVERLAY_ACTION_CHAR };   /* CHAR (.38): value is a Unicode code point (pw_overlay_char_units) */
++/* Rows: four of letters, Shift Space Backspace Enter, the Polish layer's key (.38). */
++enum { PW_OVERLAY_KEY_SHIFT = 0x100u, PW_OVERLAY_KEY_ROWS = 6, PW_OVERLAY_TYPED = 32 };
++enum { PW_OVERLAY_PL_BYTE = 0x80, PW_OVERLAY_PL_LETTERS = 9 };
+ #define PW_OVERLAY_UNKNOWN UINT32_MAX
+ 
+ /* The numbers on the statistics page; PW_OVERLAY_UNKNOWN shows "-". */
+@@ -64,12 +78,13 @@ typedef struct PwOverlay {
+     char text[PW_OVERLAY_TEXTS][PW_TITLE_MENU_COLUMNS];
+     uint32_t hold_ticks, combo_ticks;
+     uint8_t combo_down, combo_spent;
+-    uint8_t open, page, cursor, row, column, shift;
++    uint8_t open, page, cursor, row, column, shift, polish;   /* polish: the Polish layer is on (.38) */
+     uint8_t mouse, mode, switchable;
+     uint32_t withheld, game_held;
+-    char typed[PW_OVERLAY_TYPED];   /* the end of what the keyboard typed, ASCII, shown */
++    char typed[PW_OVERLAY_TYPED];   /* the end of what the keyboard typed, shown: ASCII and PW_OVERLAY_PL_BYTE + i */
+     PwOverlayStats stats;
+     uint32_t opens, unavailable, keys, exits, modes, mouse_changes;   /* counts, for the session log */
++    uint32_t chars, layers;             /* .38: characters typed through the layer, layer switches */
+     /* the menu on the cursor only (.37 review, pw_overlay_cursor_path): unseen - open, not drawn yet, the game keeps
+      * the pad; shown - the selection the last drawn picture shows, the only one Cross (Square, Triangle, R1) acts on */
+     uint8_t cursor_path, unseen, draw_failures;
+@@ -96,7 +111,7 @@ void pw_overlay_set_stats(PwOverlay *overlay, const PwOverlayStats *stats);
+ /* One pad read: the held buttons and the edges since the last read. */
+ int pw_overlay_tick(PwOverlay *overlay, uint32_t held, uint32_t pressed, uint32_t released, int drawable,
+                     PwOverlayView *view);
+-/* The menu as DXVK's HUD draws it; closed when the menu is. */
++/* The menu as DXVK's HUD draws it; closed when the menu is, and (.38) while it shows on the cursor. */
+ void pw_overlay_snapshot(const PwOverlay *overlay, struct pw_title_menu *menu);
+ /* The menu on VideoOut's cursor (0.2.0-ps5steam.37): for a game DXVK's HUD
+  * does not draw (Direct3D 12 through VKD3D-Proton, OpenGL through Zink, GDI)
+@@ -113,7 +128,8 @@ typedef struct PwOverlayCursor {
+ } PwOverlayCursor;
+ /* The open menu's lines for the cursor; all empty (mark_line -1) when it is closed. */
+ void pw_overlay_cursor(const PwOverlay *overlay, PwOverlayCursor *out);
+-/* The menu shows only as the cursor's picture this tick (no DXVK HUD reads it): a menu it opens starts on Close, not
++/* The menu shows only as the cursor's picture this tick (no DXVK HUD reads it, or - .38 - the keyboard page, which
++ * the title puts on the cursor for every renderer where it can, as DXVK's font has no Polish letters): a menu it opens starts on Close, not
+  * Exit, and takes the pad only once pw_overlay_cursor_drawn said its picture is up; a confirming press acts only on the
+  * selection that picture shows (and never together with a move); a menu already open on DXVK's HUD that moves here is
+  * unseen again until that first draw (review 2). Off: DXVK's HUD draws it, as before. */
+@@ -123,6 +139,12 @@ void pw_overlay_cursor_drawn(PwOverlay *overlay);
+ /* A draw failed: after limit failures in a row the open menu closes (its pad goes back to the game); limit 0 closes it
+  * at once (nothing can show it). 1 when it closed. */
+ int pw_overlay_cursor_failed(PwOverlay *overlay, unsigned limit);
++/* A CHAR action's code point as UTF-16 units (1, or 2 for a surrogate pair); 0 for none (0, a surrogate, above
++ * U+10FFFF). The title sends each unit down and up. */
++size_t pw_overlay_char_units(uint32_t code_point, uint16_t unit[2]);
++/* A byte of typed or of the cursor's lines as a code point: printable ASCII itself, a Polish letter's byte its
++ * letter, 0 for anything else. */
++uint32_t pw_overlay_code_point(unsigned char byte);
+ /* A KEY action's key presses: (virtual key, down) pairs in order, Shift
+  * around a capital letter. The count, 0 for no key. */
+ size_t pw_overlay_key_events(uint32_t value, uint16_t vk[4], uint8_t down[4]);
+diff --git a/native/pw_perf_hud.c b/native/pw_perf_hud.c
+index bf763cc..f576264 100644
+--- a/native/pw_perf_hud.c
++++ b/native/pw_perf_hud.c
+@@ -36,8 +36,20 @@ static const uint8_t space[7], percent[7] = { 0x18, 0x19, 0x02, 0x04, 0x08, 0x13
+     comma[7] = { 0, 0, 0, 0, 0x0c, 0x04, 0x08 }, underscore[7] = { 0, 0, 0, 0, 0, 0, 0x1f },
+     star[7] = { 0, 0x04, 0x15, 0x0e, 0x15, 0x04, 0 }, caret[7] = { 0x04, 0x0a, 0x11, 0, 0, 0, 0 };
+ 
++/* .38: the Polish capitals (small letters are drawn as them) - the mark on row 0 or 6, the letter in the other six */
++static const uint8_t polish[PW_PERF_HUD_PL_LETTERS][7] = {
++    { 0x0e, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x02 }, { 0x02, 0x0e, 0x11, 0x10, 0x10, 0x11, 0x0e },   /* Ą Ć */
++    { 0x1f, 0x10, 0x1e, 0x10, 0x10, 0x1f, 0x02 }, { 0x10, 0x10, 0x14, 0x18, 0x10, 0x10, 0x1f },   /* Ę Ł */
++    { 0x02, 0x11, 0x19, 0x15, 0x13, 0x11, 0x11 }, { 0x02, 0x0e, 0x11, 0x11, 0x11, 0x11, 0x0e },   /* Ń Ó */
++    { 0x02, 0x0f, 0x10, 0x0e, 0x01, 0x01, 0x1e }, { 0x02, 0x1f, 0x02, 0x04, 0x08, 0x10, 0x1f },   /* Ś Ź */
++    { 0x04, 0x1f, 0x02, 0x04, 0x08, 0x10, 0x1f },                                                 /* Ż */
++};
++
+ const uint8_t *pw_perf_hud_glyph(char c)
+ {
++    const unsigned char b = (unsigned char)c;
++    if (b >= PW_PERF_HUD_PL_BYTE && b < PW_PERF_HUD_PL_BYTE + 2 * PW_PERF_HUD_PL_LETTERS)
++        return polish[(b - PW_PERF_HUD_PL_BYTE) % PW_PERF_HUD_PL_LETTERS];
+     if (c >= '0' && c <= '9') return digits[c - '0'];
+     if (c >= 'A' && c <= 'Z') return letters[c - 'A'];
+     switch (c) {
+diff --git a/native/pw_perf_hud.h b/native/pw_perf_hud.h
+index daf463b..d18bdea 100644
+--- a/native/pw_perf_hud.h
++++ b/native/pw_perf_hud.h
+@@ -78,7 +78,10 @@ void pw_perf_sample(PwPerfSampler *sampler, const PwPerfReading *reading, PwPerf
+ void pw_perf_hud_lines(const PwPerfStats *stats, char lines[PW_PERF_HUD_LINES][PW_PERF_HUD_COLUMNS + 1]);
+ /* The 64x64 image: a dark translucent panel, labels grey, values white. */
+ void pw_perf_hud_draw(const PwPerfStats *stats, uint32_t argb[PW_PERF_HUD_PIXELS]);
+-/* A glyph's seven rows (bit 4 the leftmost of five), or NULL for a character outside the font. */
++/* A glyph's seven rows (bit 4 the leftmost of five), or NULL for a character outside the font. Beside ASCII (.38):
++ * the bytes PW_PERF_HUD_PL_BYTE + i, the Polish letters of native/pw_overlay.h (PW_OVERLAY_PL_BYTE, the same order:
++ * ą ć ę ł ń ó ś ź ż, then the capitals), drawn as capitals. */
++enum { PW_PERF_HUD_PL_BYTE = 0x80, PW_PERF_HUD_PL_LETTERS = 9 };
+ const uint8_t *pw_perf_hud_glyph(char c);
+ /* The in-game menu on the cursor (0.2.0-ps5steam.37, native/pw_overlay.h pw_overlay_cursor): up to seven lines of
+  * ten characters (small letters drawn as capitals, a character outside the font as a blank), the first line in the
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 0b7ea7e..8f941a1 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1209,10 +1209,10 @@ static void session_end(void)
+         /* the menu's picture leaves libvulkan.prx's cursor (with the HUD on, its own hide below does it) */
+         const int menu_hidden = menu_where == 2 && !hud_on && hud_cursor ? hud_cursor(NULL, 0, 0) : 0;
+         PS5LOG_LOG("PW_WINE64 overlay summary opens=%u unavailable=%u exits=%u modes=%u mouse_changes=%u keys=%u "
+-                   "readers=%u cursor_shows=%u cursor_failed=%u cursor_hide=%d cursor_refused=%u cursor_closes=%u", overlay.opens,
+-                   overlay.unavailable, overlay.exits, overlay.modes, overlay.mouse_changes, overlay.keys,
++                   "readers=%u cursor_shows=%u cursor_failed=%u cursor_hide=%d cursor_refused=%u cursor_closes=%u chars=%u layers=%u",
++                   overlay.opens, overlay.unavailable, overlay.exits, overlay.modes, overlay.mouse_changes, overlay.keys,
+                    menu_queries ? (unsigned)menu_queries() : 0u, menu_shows, menu_failed, menu_hidden, overlay.refused,
+-                   overlay.draw_closes);
++                   overlay.draw_closes, overlay.chars, overlay.layers);
+     }
+     if (url_on) {   /* url_open: counts only, no address */
+         uint32_t taken = 0, refused = 0;
+@@ -3031,12 +3031,16 @@ int main(int argc, char **argv)
+             /* .37: where DXVK's HUD does not draw it, the menu goes on VideoOut's cursor - libvulkan.prx's while a
+              * swapchain has the display (VKD3D-Proton, Zink), the title's own output for a GDI game */
+             const int menu_vk = __atomic_load_n(&display_closed, __ATOMIC_ACQUIRE);
+-            if (menu_vk && !vulkan_frames.resolved && !drawable) vulkan_frames_resolve(&vulkan_frames, start.descriptor);
+-            const int on_cursor = !drawable && !close_requested &&
+-                                  (menu_vk ? vulkan_frames.overlay != NULL : video_status == PW_OK);
++            if (menu_vk && !vulkan_frames.resolved && (!drawable || overlay.open))
++                vulkan_frames_resolve(&vulkan_frames, start.descriptor);
++            const int can_cursor = !close_requested && (menu_vk ? vulkan_frames.overlay != NULL : video_status == PW_OK);
++            /* .38: the keyboard page goes on the cursor for every renderer where it can - DXVK's HUD font has no
++             * Polish letters (its own picture closes meanwhile, pw_overlay_snapshot) */
++            int keyboard = overlay.open && overlay.page == PW_OVERLAY_PAGE_KEYBOARD && can_cursor;
++            int on_cursor = (!drawable || keyboard) && can_cursor;
+             /* .37 review: shown only by its picture, the menu takes the pad once drawn and acts on what it shows; with
+              * no way left to show it, it closes */
+-            pw_overlay_cursor_path(&overlay, !drawable);
++            pw_overlay_cursor_path(&overlay, !drawable || keyboard);
+             if (overlay.open && !drawable && !on_cursor && pw_overlay_cursor_failed(&overlay, 0) &&
+                 overlay_lines++ < PW_WINE64_OVERLAY_LOGGED) PS5LOG_LOG("PW_WINE64 overlay closed by=hidden");
+             /* the statistics, every half second while the menu is on: frames from RADV's flips (a GDI game's
+@@ -3111,9 +3115,27 @@ int main(int argc, char **argv)
+                 }
+                 break;
+             }
++            case PW_OVERLAY_ACTION_CHAR: {
++                /* .38: a character of the Polish layer - each UTF-16 unit down and up (Wine 1261: KEYEVENTF_UNICODE,
++                 * WM_CHAR); an older ntdll.prx refuses the type (counted, logged once) */
++                uint16_t unit[2];
++                const size_t n = pw_overlay_char_units(ov.value, unit);
++                for (size_t i = 0; i < 2 * n; i++) {
++                    const PwWineInput ch = { PW_WINE_INPUT_CHAR, unit[i / 2], 0, 0, i % 2 == 0 };
++                    if (post_input(&ch) == 0) posted++;
++                    else if (refused++, overlay_lines++ < PW_WINE64_OVERLAY_LOGGED) PS5LOG_LOG("PW_WINE64 overlay char refused");
++                }
++                break;
++            }
+             default:
+                 break;
+             }
++            /* .38: to or from the keyboard page: its picture moves at once, not a read later */
++            if ((overlay.open && overlay.page == PW_OVERLAY_PAGE_KEYBOARD && can_cursor) != keyboard) {
++                keyboard = !keyboard;
++                on_cursor = (!drawable || keyboard) && can_cursor;
++                pw_overlay_cursor_path(&overlay, !drawable || keyboard);
++            }
+             if (set_menu) {
+                 struct pw_title_menu menu;
+                 pw_overlay_snapshot(&overlay, &menu);
+diff --git a/tests/test_pw_overlay.c b/tests/test_pw_overlay.c
+index 9ef0150..fa1c5d9 100644
+--- a/tests/test_pw_overlay.c
++++ b/tests/test_pw_overlay.c
+@@ -251,7 +251,7 @@ static void test_keyboard(void)
+     tap(PW_OVERLAY_CROSS);
+     assert(o.page == PW_OVERLAY_PAGE_KEYBOARD && o.row == 1 && o.column == 0);
+     pw_overlay_snapshot(&o, &m);
+-    assert(m.lines == 8 && m.selected == 2 && !strcmp(m.line[0], "> _"));
++    assert(m.lines == 9 && m.selected == 2 && !strcmp(m.line[0], "> _") && !strcmp(m.line[6], "AE"));
+     assert(!strcmp(m.line[1], "1 2 3 4 5 6 7 8 9 0") && !strcmp(m.line[2], "[q] w e r t y u i o p"));
+     assert(!strcmp(m.line[5], "Shift Space Backspace Enter"));
+     /* q, one key at a time */
+@@ -273,9 +273,9 @@ static void test_keyboard(void)
+     tick(PW_OVERLAY_SQUARE, 0, 1); assert(v.value == 0x08); tick(0, PW_OVERLAY_SQUARE, 1);
+     tap(PW_OVERLAY_UP);
+     tick(PW_OVERLAY_CROSS, 0, 1); assert(v.value == '2'); tick(0, PW_OVERLAY_CROSS, 1);
+-    tap(PW_OVERLAY_UP); tap(PW_OVERLAY_UP);                /* wraps to row 3 */
+-    assert(o.row == 3);
+-    tap(PW_OVERLAY_LEFT); tap(PW_OVERLAY_LEFT); tap(PW_OVERLAY_LEFT);   /* column 1 -> 8 */
++    tap(PW_OVERLAY_UP); tap(PW_OVERLAY_UP); tap(PW_OVERLAY_UP);   /* wraps through the layer's row (one key) to row 3 */
++    assert(o.row == 3 && o.column == 0);
++    tap(PW_OVERLAY_LEFT); tap(PW_OVERLAY_LEFT);   /* column 0 -> 8 */
+     tick(PW_OVERLAY_CROSS, 0, 1); assert(v.value == 0xbe); tick(0, PW_OVERLAY_CROSS, 1);
+     pw_overlay_snapshot(&o, &m);
+     assert(!strcmp(m.line[0], "> qW2._"));
+@@ -299,6 +299,98 @@ static void test_keyboard(void)
+     assert(o.page == PW_OVERLAY_PAGE_MAIN && o.cursor == PW_OVERLAY_ENTRY_KEYBOARD && o.open);
+ }
+ 
++/* .38: the Polish layer - ĄĘ (its own row, L2) turns it on; A C E L N O S X Z type ą ć ę ł ń ó ś ź ż as characters,
++ * Shift their capitals, the other keys stay keys; the cursor's lines show the letters, DXVK's snapshot plain ones. */
++static void test_polish(void)
++{
++    struct pw_title_menu m;
++    PwOverlayCursor c;
++    uint16_t u[2];
++    static const struct { int row, column, shift; uint32_t cp; } want[] = {
++        { 2, 0, 0, 0x105 }, { 3, 2, 0, 0x107 }, { 1, 2, 0, 0x119 }, { 2, 8, 0, 0x142 }, { 3, 5, 0, 0x144 },
++        { 1, 8, 0, 0xf3 }, { 2, 1, 0, 0x15b }, { 3, 1, 0, 0x17a }, { 3, 0, 0, 0x17c },
++        { 2, 0, 1, 0x104 }, { 3, 2, 1, 0x106 }, { 1, 2, 1, 0x118 }, { 2, 8, 1, 0x141 }, { 3, 5, 1, 0x143 },
++        { 1, 8, 1, 0xd3 }, { 2, 1, 1, 0x15a }, { 3, 1, 1, 0x179 }, { 3, 0, 1, 0x17b },
++    };
++    reset(0, PW_OVERLAY_MODE_XINPUT);
++    combo_tap(1);
++    for (int i = 0; i < PW_OVERLAY_ENTRY_KEYBOARD; i++) tap(PW_OVERLAY_DOWN);
++    tap(PW_OVERLAY_CROSS);
++    assert(o.page == PW_OVERLAY_PAGE_KEYBOARD && !o.polish);
++    /* the layer's row: one key, the column clamps; Cross toggles it, no key for the game */
++    tap(PW_OVERLAY_UP); tap(PW_OVERLAY_UP);
++    assert(o.row == 5 && o.column == 0);
++    pw_overlay_cursor(&o, &c);
++    assert(c.mark_line == 6 && c.mark_column == 0 && c.mark_width == 2);
++    assert((unsigned char)c.line[6][0] == PW_OVERLAY_PL_BYTE + 9 && (unsigned char)c.line[6][1] == PW_OVERLAY_PL_BYTE + 11 &&
++           !c.line[6][2]);
++    tick(PW_OVERLAY_CROSS, 0, 1);
++    assert(v.action == PW_OVERLAY_ACTION_NONE && o.polish && o.layers == 1);
++    tick(0, PW_OVERLAY_CROSS, 1);
++    pw_overlay_cursor(&o, &c);
++    assert(!strcmp(c.line[6] + 2, " *"));
++    /* the rows on the cursor: the layer's keys show their letters (bytes), the rest as before */
++    assert((unsigned char)c.line[2][2] == PW_OVERLAY_PL_BYTE + 9 + 2 && c.line[2][0] == 'Q' && c.line[2][3] == 'R');
++    assert((unsigned char)c.line[3][0] == PW_OVERLAY_PL_BYTE + 9 + 0 && (unsigned char)c.line[3][8] == PW_OVERLAY_PL_BYTE + 9 + 3);
++    assert((unsigned char)c.line[4][0] == PW_OVERLAY_PL_BYTE + 9 + 8 && (unsigned char)c.line[4][1] == PW_OVERLAY_PL_BYTE + 9 + 7 &&
++           c.line[4][3] == 'V' && c.line[4][7] == ',');
++    assert(!strcmp(c.line[1], "1234567890"));
++    for (int i = 0; i < PW_OVERLAY_CURSOR_LINES; i++) assert(strlen(c.line[i]) <= PW_OVERLAY_CURSOR_COLUMNS);
++    /* every letter of the layer, small and capital */
++    for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
++        o.row = (uint8_t)want[i].row, o.column = (uint8_t)want[i].column;
++        if (want[i].shift) tap(PW_OVERLAY_L1);
++        tick(PW_OVERLAY_CROSS, 0, 1);
++        assert(v.action == PW_OVERLAY_ACTION_CHAR && v.value == want[i].cp && !o.shift);
++        assert(pw_overlay_char_units(v.value, u) == 1 && u[0] == want[i].cp);
++        tick(0, PW_OVERLAY_CROSS, 1);
++        assert((unsigned char)o.typed[strlen(o.typed) - 1] == PW_OVERLAY_PL_BYTE + (want[i].shift ? 9 : 0) + (i % 9));
++        assert(pw_overlay_code_point((unsigned char)o.typed[strlen(o.typed) - 1]) == want[i].cp);
++    }
++    assert(o.chars == 18 && o.keys == 0);
++    /* the other keys are keys, as without the layer */
++    o.row = 1, o.column = 0;
++    tick(PW_OVERLAY_CROSS, 0, 1); assert(v.action == PW_OVERLAY_ACTION_KEY && v.value == 'Q'); tick(0, PW_OVERLAY_CROSS, 1);
++    o.row = 0, o.column = 1;
++    tick(PW_OVERLAY_CROSS, 0, 1); assert(v.action == PW_OVERLAY_ACTION_KEY && v.value == '2'); tick(0, PW_OVERLAY_CROSS, 1);
++    /* DXVK's snapshot (ASCII): the plain letters (closed while the menu is on the cursor) */
++    pw_overlay_snapshot(&o, &m);
++    assert(!strcmp(m.line[0], "> acelnoszzACELNOSZZq2_") && !strcmp(m.line[6], "*AE"));
++    assert(!strcmp(m.line[2], "q w e r t y u i o p"));
++    pw_overlay_cursor_path(&o, 1);
++    pw_overlay_snapshot(&o, &m);
++    assert(m.version == PW_TITLE_MENU_VERSION && !m.open && !m.lines);
++    pw_overlay_cursor_drawn(&o);
++    /* the layer is part of the selection a press acts on: L2 turns it off, not drawn yet - Cross waits */
++    o.row = 2, o.column = 0;
++    pw_overlay_cursor_drawn(&o);
++    tap(PW_OVERLAY_L2);
++    assert(!o.polish && o.layers == 2);
++    tap(PW_OVERLAY_CROSS); assert(v.action == PW_OVERLAY_ACTION_NONE && o.refused == 1);
++    pw_overlay_cursor_drawn(&o);
++    tick(PW_OVERLAY_CROSS, 0, 1); assert(v.action == PW_OVERLAY_ACTION_KEY && v.value == 'A'); tick(0, PW_OVERLAY_CROSS, 1);
++    pw_overlay_cursor(&o, &c);
++    assert(!strcmp(c.line[3], "ASDFGHJKL-") && c.line[6][2] == 0);
++    /* code points and UTF-16 */
++    assert(pw_overlay_code_point('a') == 'a' && pw_overlay_code_point(0x1f) == 0 && pw_overlay_code_point(0x7f) == 0);
++    assert(pw_overlay_code_point(PW_OVERLAY_PL_BYTE + 18) == 0 && pw_overlay_code_point(0xff) == 0);
++    assert(pw_overlay_char_units(0x1f600, u) == 2 && u[0] == 0xd83d && u[1] == 0xde00);
++    assert(pw_overlay_char_units(0xffff, u) == 1 && u[0] == 0xffff && pw_overlay_char_units(0x10000, u) == 2 &&
++           u[0] == 0xd800 && u[1] == 0xdc00 && pw_overlay_char_units(0x10ffff, u) == 2 && u[0] == 0xdbff && u[1] == 0xdfff);
++    assert(!pw_overlay_char_units(0, u) && !pw_overlay_char_units(0xd800, u) && !pw_overlay_char_units(0xdfff, u) &&
++           !pw_overlay_char_units(0x110000, u) && !pw_overlay_char_units('a', NULL));
++    /* the typed line keeps its end with one byte a letter */
++    o.polish = 1, o.row = 2, o.column = 0;
++    pw_overlay_cursor_drawn(&o);
++    for (int i = 0; i < 40; i++) {
++        tick(PW_OVERLAY_CROSS, 0, 1); pw_overlay_cursor_drawn(&o); tick(0, PW_OVERLAY_CROSS, 1);
++    }
++    assert(strlen(o.typed) == PW_OVERLAY_TYPED - 1);
++    for (size_t i = 0; i < strlen(o.typed); i++) assert((unsigned char)o.typed[i] == PW_OVERLAY_PL_BYTE);
++    pw_overlay_cursor(&o, &c);
++    assert(strlen(c.line[0]) == PW_OVERLAY_CURSOR_COLUMNS && c.line[0][9] == '_');
++}
++
+ /* 0.2.0-ps5steam.37: the menu on VideoOut's cursor for renderers DXVK's HUD is not in (the same state). */
+ static void test_cursor_lines(void)
+ {
+@@ -445,6 +537,7 @@ int main(void)
+     test_entries();
+     test_controller_locked();
+     test_keyboard();
++    test_polish();
+     test_cursor_lines();
+     test_cursor_path();
+     puts("test_pw_overlay: ok");
+diff --git a/tests/test_pw_perf_hud.c b/tests/test_pw_perf_hud.c
+index 2a64c71..34a7dcf 100644
+--- a/tests/test_pw_perf_hud.c
++++ b/tests/test_pw_perf_hud.c
+@@ -2,6 +2,7 @@
+ /* PS5 PC Game Launcher (hud): the performance overlay's numbers, lines and image, and a GDI game's frame limit
+  * (native/pw_perf_hud.h). */
+ #include "../native/pw_perf_hud.h"
++#include "../native/pw_overlay.h"
+ #include <assert.h>
+ #include <stdio.h>
+ #include <string.h>
+@@ -174,9 +175,44 @@ static void test_text(void)
+     for (size_t i = 0; i < PW_PERF_HUD_PIXELS; i++) assert(argb[i] != 0xff2f5fb0u);
+ }
+ 
++/* .38: the Polish letters of the keyboard's layer - every one drawn, none the same as another or as its plain letter,
++ * small and capital alike; the bytes are native/pw_overlay.h's */
++_Static_assert(PW_PERF_HUD_PL_BYTE == PW_OVERLAY_PL_BYTE && PW_PERF_HUD_PL_LETTERS == PW_OVERLAY_PL_LETTERS,
++               "the Polish letters' bytes");
++static void test_polish_glyphs(void)
++{
++    static const char plain[PW_PERF_HUD_PL_LETTERS + 1] = "ACELNOSZZ";
++    static uint32_t argb[PW_PERF_HUD_PIXELS];
++    for (int i = 0; i < PW_PERF_HUD_PL_LETTERS; i++) {
++        const uint8_t *g = pw_perf_hud_glyph((char)(PW_PERF_HUD_PL_BYTE + i));
++        const uint8_t *capital = pw_perf_hud_glyph((char)(PW_PERF_HUD_PL_BYTE + PW_PERF_HUD_PL_LETTERS + i));
++        unsigned dots = 0;
++        assert(g && g == capital);
++        for (int y = 0; y < 7; y++) { assert(g[y] < 0x20); for (int x = 0; x < 5; x++) dots += (g[y] >> x) & 1u; }
++        assert(dots >= 8);
++        assert(memcmp(g, pw_perf_hud_glyph(plain[i]), 7));
++        for (int j = 0; j < i; j++) assert(memcmp(g, pw_perf_hud_glyph((char)(PW_PERF_HUD_PL_BYTE + j)), 7));
++        /* the mark: row 0 above the letter or row 6 below it (Ł: the stroke) */
++        assert(i == 3 || g[0] == 0x02 || g[0] == 0x04 || g[6] == 0x02);
++    }
++    assert(!pw_perf_hud_glyph((char)(PW_PERF_HUD_PL_BYTE + 2 * PW_PERF_HUD_PL_LETTERS)) &&
++           !pw_perf_hud_glyph((char)0xff) && pw_perf_hud_glyph(PW_PERF_HUD_DASH) != pw_perf_hud_glyph((char)PW_PERF_HUD_PL_BYTE));
++    {   /* a line of them draws: as many lit pixels as the glyphs have dots */
++        char lines[1][PW_PERF_HUD_COLUMNS + 1] = { { 0 } };
++        unsigned lit = 0, dots = 0;
++        for (int i = 0; i < PW_PERF_HUD_COLUMNS - 1; i++) lines[0][i] = (char)(PW_PERF_HUD_PL_BYTE + i);
++        pw_perf_hud_text(lines, 1, -1, 0, 0, argb);
++        for (size_t i = 0; i < PW_PERF_HUD_PIXELS; i++) lit += argb[i] == 0xffb8c0c8u;
++        for (int i = 0; i < PW_PERF_HUD_COLUMNS - 1; i++)
++            for (int y = 0; y < 7; y++) for (int x = 0; x < 5; x++) dots += (pw_perf_hud_glyph(lines[0][i])[y] >> x) & 1u;
++        assert(lit == dots);
++    }
++}
++
+ int main(void)
+ {
+     test_text();
++    test_polish_glyphs();
+     test_lines();
+     test_sample();
+     test_draw();
+diff --git a/tests/test_pw_wine_sink.c b/tests/test_pw_wine_sink.c
+index f223fc1..1509218 100644
+--- a/tests/test_pw_wine_sink.c
++++ b/tests/test_pw_wine_sink.c
+@@ -494,10 +494,20 @@ int main(void)
+     /* A dialog key is a key the driver sends only to a dialog box: validated as one (from PC5's 0911). */
+     e=(PwWineInput){PW_WINE_INPUT_DIALOG_KEY,0x0d,0,0,1};assert(!pw_wine_post_input(&e));
+     assert(pw_wine_next_input(&out) && out.type==PW_WINE_INPUT_DIALOG_KEY && out.code==0x0d && out.down==1);
++    /* .38: a character - one UTF-16 unit, down and up (Wine 1261: KEYEVENTF_UNICODE) */
++    assert(PW_WINE_INPUT_CHAR==6);
++    e=(PwWineInput){PW_WINE_INPUT_CHAR,0x105,0,0,1};assert(!pw_wine_post_input(&e));
++    e=(PwWineInput){PW_WINE_INPUT_CHAR,0xffff,0,0,0};assert(!pw_wine_post_input(&e));
++    e=(PwWineInput){PW_WINE_INPUT_CHAR,0xd83d,0,0,1};assert(!pw_wine_post_input(&e));
++    assert(pw_wine_next_input(&out) && out.type==PW_WINE_INPUT_CHAR && out.code==0x105 && out.down==1);
++    assert(pw_wine_next_input(&out) && out.type==PW_WINE_INPUT_CHAR && out.code==0xffff && !out.down);
++    assert(pw_wine_next_input(&out) && out.type==PW_WINE_INPUT_CHAR && out.code==0xd83d);
+     PwWineInput bad[]={{PW_WINE_INPUT_DIALOG_KEY,0,0,0,1},{PW_WINE_INPUT_DIALOG_KEY,300,0,0,1},{0,1,0,0,1},{PW_WINE_INPUT_KEY,0,0,0,1},{PW_WINE_INPUT_KEY,256,0,0,1},
+                        {PW_WINE_INPUT_KEY,65,0,0,2},{PW_WINE_INPUT_MOUSE_BUTTON,5,0,0,1},{99,0,0,0,0},
+                        {PW_WINE_INPUT_MOUSE_WHEEL,2,120,0,0},{PW_WINE_INPUT_MOUSE_WHEEL,0,0,0,0},
+-                       {PW_WINE_INPUT_MOUSE_WHEEL,0,PW_WINE_INPUT_WHEEL_MAX+1,0,0}};
++                       {PW_WINE_INPUT_MOUSE_WHEEL,0,PW_WINE_INPUT_WHEEL_MAX+1,0,0},
++                       {PW_WINE_INPUT_CHAR,0,0,0,1},{PW_WINE_INPUT_CHAR,0x10000,0,0,1},{PW_WINE_INPUT_CHAR,0x1f600,0,0,1},
++                       {PW_WINE_INPUT_CHAR,0x41,0,0,2},{7,0x41,0,0,1}};
+     for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++)assert(pw_wine_post_input(&bad[i])==-1);
+     assert(pw_wine_post_input(NULL)==-1);
+     e=(PwWineInput){PW_WINE_INPUT_MOUSE_MOVE,0,1,2,0};
+@@ -506,7 +516,7 @@ int main(void)
+     for(int i=0;i<PW_WINE_INPUT_QUEUE;i++)assert(pw_wine_next_input(&out) && out.x==1 && out.y==2);
+     assert(!pw_wine_next_input(&out));
+     pw_wine_sink_stats(&s);
+-    assert(s.inputs_posted==6+PW_WINE_INPUT_QUEUE && s.inputs_delivered==s.inputs_posted);
++    assert(s.inputs_posted==9+PW_WINE_INPUT_QUEUE && s.inputs_delivered==s.inputs_posted);
+     assert(s.inputs_dropped==sizeof(bad)/sizeof(bad[0])+2);
+ 
+     /* The wake pipe: readable after a post, empty once drained. */
+diff --git a/wine/patches/1261-win32u-ps5-a-character-from-the-on-screen-keyboard-reaches-the-game.patch b/wine/patches/1261-win32u-ps5-a-character-from-the-on-screen-keyboard-reaches-the-game.patch
+new file mode 100644
+index 0000000..b5f4e04
+--- /dev/null
++++ b/wine/patches/1261-win32u-ps5-a-character-from-the-on-screen-keyboard-reaches-the-game.patch
+@@ -0,0 +1,57 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Mon, 14 Dec 2026 23:37:54 +0100
++Subject: [PATCH] win32u: PS5: a character from the title's on-screen keyboard
++ reaches the game as a Unicode key event.
++MIME-Version: 1.0
++Content-Type: text/plain; charset=UTF-8
++Content-Transfer-Encoding: 8bit
++
++The title's in-game on-screen keyboard (PS5 PC Game Launcher 0.2.0-ps5pcgl.38) gained a Polish layer:
++ą ć ę ł ń ó ś ź ż and their capitals. Those letters have no virtual key on the US layout the PS5 prefix
++uses, so until now the keyboard could only type ASCII into a game's text field. ntdll's input sink takes
++a new event type, 6 (PW_WINE_INPUT_CHAR in wine/ps5/pw_wine_sink.h): one UTF-16 unit, down or up, a
++surrogate pair as two events. ps5_ProcessEvents sends it as SendInput's KEYEVENTF_UNICODE does (wVk 0,
++wScan the unit): the server makes a VK_PACKET key message of it and TranslateMessage a WM_CHAR of the
++unit, so any character the keyboard produces reaches a window that reads WM_CHAR. A unit of 0 or above
++0xFFFF is dropped. Keys (type 1) are sent as before.
++
++Nothing is logged. Nothing changes off the console.
++---
++ dlls/win32u/ps5drv.c | 15 +++++++++++++--
++ 1 file changed, 13 insertions(+), 2 deletions(-)
++
++diff --git a/dlls/win32u/ps5drv.c b/dlls/win32u/ps5drv.c
++index 2416ff5..008a98a 100644
++--- a/dlls/win32u/ps5drv.c
+++++ b/dlls/win32u/ps5drv.c
++@@ -70,9 +70,10 @@ WINE_DEFAULT_DEBUG_CHANNEL(ps5drv);
++ /* the layout of PwWineInput in wine/ps5/pw_wine_sink.h */
++ struct ps5_input
++ {
++-    UINT type;              /* 1 key, 2 mouse move, 3 mouse button, 4 mouse wheel, 5 dialog key */
+++    UINT type;              /* 1 key, 2 mouse move, 3 mouse button, 4 mouse wheel, 5 dialog key,
+++                             * 6 character (PS5 PC Game Launcher 0.2.0-ps5pcgl.38) */
++     UINT code;              /* virtual key, or button 0 left 1 right 2 middle 3 X1 4 X2,
++-                             * or wheel 0 vertical 1 horizontal */
+++                             * or wheel 0 vertical 1 horizontal, or a UTF-16 unit */
++     INT  x, y;              /* mouse move: relative motion in desktop pixels;
++                              * wheel: x, the motion in WHEEL_DELTA units (+ away / right) */
++     UINT down;
++@@ -911,6 +912,16 @@ static BOOL ps5_ProcessEvents( DWORD mask )
++             if (is_extended_key( event.code )) input.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
++             NtUserSendHardwareInput( hwnd, 0, &input, 0 );
++             break;
+++        case 6:
+++            /* a character the title's on-screen keyboard typed (a Polish letter):
+++             * as SendInput's KEYEVENTF_UNICODE - the server makes VK_PACKET of it
+++             * and TranslateMessage a WM_CHAR of the unit */
+++            if (!event.code || event.code > 0xffff) break;
+++            input.ki.wVk = 0;
+++            input.ki.wScan = event.code;
+++            input.ki.dwFlags = KEYEVENTF_UNICODE | (event.down ? 0 : KEYEVENTF_KEYUP);
+++            NtUserSendHardwareInput( hwnd, 0, &input, 0 );
+++            break;
++         case 2:
++             move_cursor( hwnd, event.x, event.y );
++             break;
+diff --git a/wine/ps5/pw_wine_sink.c b/wine/ps5/pw_wine_sink.c
+index 559696e..a6477f7 100644
+--- a/wine/ps5/pw_wine_sink.c
++++ b/wine/ps5/pw_wine_sink.c
+@@ -128,6 +128,7 @@ static int valid(const PwWineInput *e)
+     switch(e->type) {
+     case PW_WINE_INPUT_KEY:
+     case PW_WINE_INPUT_DIALOG_KEY:return e->code>0 && e->code<256 && e->down<=1;
++    case PW_WINE_INPUT_CHAR:return e->code>0 && e->code<=0xffff && e->down<=1;
+     case PW_WINE_INPUT_MOUSE_MOVE:return 1;
+     case PW_WINE_INPUT_MOUSE_BUTTON:return e->code<=4 && e->down<=1;
+     case PW_WINE_INPUT_MOUSE_WHEEL:return e->code<=1 && e->x!=0 && e->x>=-PW_WINE_INPUT_WHEEL_MAX &&
+diff --git a/wine/ps5/pw_wine_sink.h b/wine/ps5/pw_wine_sink.h
+index a7e301b..3e198e1 100644
+--- a/wine/ps5/pw_wine_sink.h
++++ b/wine/ps5/pw_wine_sink.h
+@@ -32,12 +32,15 @@ typedef int (*PwWinePresentSink)(void *context,const void *bgra,uint32_t width,u
+ enum { PW_WINE_INPUT_KEY=1,PW_WINE_INPUT_MOUSE_MOVE,PW_WINE_INPUT_MOUSE_BUTTON,
+        PW_WINE_INPUT_MOUSE_WHEEL,          /* PS5 PC Game Launcher (Wine patch 0921) */
+        PW_WINE_INPUT_DIALOG_KEY,           /* PS5 PC Game Launcher 0.2.0-ps5steam.15 (Wine patch 1062): 5, as 4 is the wheel */
++       PW_WINE_INPUT_CHAR,                 /* PS5 PC Game Launcher 0.2.0-ps5pcgl.38 (Wine patch 1261): 6, a character */
+        PW_WINE_INPUT_WHEEL_MAX=64*120,
+        PW_WINE_INPUT_QUEUE=256 };
+ typedef struct PwWineInput {
+     uint32_t type;
+     uint32_t code;      /* KEY, DIALOG_KEY: Windows virtual key; MOUSE_BUTTON: 0 left, 1 right, 2 middle,
+-                         * 3 X1, 4 X2 (0921); MOUSE_WHEEL: 0 vertical, 1 horizontal */
++                         * 3 X1, 4 X2 (0921); MOUSE_WHEEL: 0 vertical, 1 horizontal; CHAR: one UTF-16 unit
++                         * (1..0xFFFF, a surrogate pair as two events), which the driver sends as SendInput's
++                         * KEYEVENTF_UNICODE (VK_PACKET, WM_CHAR of the unit), down then up */
+     int32_t x,y;        /* MOUSE_MOVE: relative motion in desktop pixels; MOUSE_WHEEL: x, the
+                          * motion in WHEEL_DELTA (120) units, + away from the user / right */
+     uint32_t down;      /* KEY, MOUSE_BUTTON: 1 pressed, 0 released */
+-- 
+2.55.0
+

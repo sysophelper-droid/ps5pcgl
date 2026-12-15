@@ -486,9 +486,19 @@ class PatchesT5(unittest.TestCase):
         self.assertNotIn('"ds.exe"', launch)
 
 
+def app_pins_this() -> bool:
+    """The app pins .37 (1.4.3); a later app pins a later release (.38: tests/test_runtime38.py) and .37 is the way back."""
+    return f'#define RUNTIME_PIN_VERSION "{VERSION}"' in (ROOT / 'src/runtime_pin_data.h').read_text()
+
+
 class Runtime37Pins(unittest.TestCase):
-    """Source only (a clean checkout): the app pins .37 with the template asset."""
+    """Source only (a clean checkout): the app pins .37 with the template asset (or a later release, .37 in the lock's
+    previous releases)."""
     def test_app_pins_the_release(self):
+        if not app_pins_this():
+            self.assertIn(VERSION, lock()['fork']['previous_runtime_versions'])
+            self.assertNotIn(f'"{VERSION}"', (ROOT / 'src/runtime_prospero.h').read_text())
+            return
         pin = (ROOT / 'src/runtime_pin_data.h').read_text()
         self.assertIn(f'#define RUNTIME_PIN_VERSION "{VERSION}"', pin)
         self.assertIn(f'#define RUNTIME_PIN_TEMPLATE_ZIP "ps5pcgl-template-{VERSION}.zip"', pin)
@@ -550,6 +560,10 @@ class Runtime37Package(unittest.TestCase):
         self.assertEqual((RELEASE / info['template_zip']).stat().st_size, info['template_zip_size'])
         self.assertEqual(info['template_entries'], info['template_files'] + 1)   # template.json too
         self.assertEqual(info['template_zip_sha256'] != '', True)
+        with zipfile.ZipFile(RELEASE / info['template_zip']) as z:
+            self.assertTrue(all(n.startswith(f'runtime/template/{VERSION}/') for n in z.namelist()))
+        if not app_pins_this():   # a later app pins a later release (.38); .37's assets stay as published
+            return
         pin = (ROOT / 'src/runtime_pin_data.h').read_text()
         for line in (f'#define RUNTIME_PIN_VERSION "{VERSION}"', f'#define RUNTIME_PIN_ZIP_SHA256 "{info["zip_sha256"]}"',
                      f'#define RUNTIME_PIN_TEMPLATE_ZIP "{info["template_zip"]}"',
@@ -560,8 +574,6 @@ class Runtime37Package(unittest.TestCase):
                      f'#define RUNTIME_PIN_TEMPLATE_FILES {info["template_files"]}u'):
             self.assertIn(line, pin)
         self.assertIn(f'#define PS5PCGL_PRIVATE_RUNTIME_VERSION "{VERSION}"', (ROOT / 'src/runtime_prospero.h').read_text())
-        with zipfile.ZipFile(RELEASE / info['template_zip']) as z:
-            self.assertTrue(all(n.startswith(f'runtime/template/{VERSION}/') for n in z.namelist()))
 
     @unittest.skipUnless(RELEASED, f'release {VERSION} not published locally (runtime_build.py publish)')
     def test_from_scratch_on_the_host(self):

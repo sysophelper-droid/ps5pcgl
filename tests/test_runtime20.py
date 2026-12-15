@@ -301,7 +301,8 @@ URL_PL = {'title': 'Dokończ na telefonie', 'scan': 'Zeskanuj kod QR telefonem a
 URL_FILES = ('wine/ps5/url/pw_url.h', 'src/pw_url_text.h', 'src/pw_stall_text.h', 'src/pw_overlay_text.h',
              'wine/ps5/menu/pw_title_menu.h', 'native/pw_url_overlay.c', 'native/pw_url_overlay.h', 'native/pw_url_qr.c',
              'native/qrcodegen.c', 'native/qrcodegen.h', 'native/pw_overlay.c', 'native/pw_overlay.h', 'native/pw_stall.c',
-             'native/pw_stall.h', 'tests/test_pw_url.c')   # all made by the series (the sink's test runs in the title build)
+             'native/pw_stall.h', 'tests/test_pw_url.c',
+             'wine/ps5/input/pw_wine_char.h')   # all made by the series (pw_wine_char.h: .38, fork 0114) (the sink's test runs in the title build)
 SAN_CC = ['cc', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
           '-fno-sanitize-recover=undefined']
 
