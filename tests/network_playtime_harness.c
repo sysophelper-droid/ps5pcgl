@@ -38,7 +38,8 @@ static const char owner[]="76561198000000001";
 static const char binding[]="1cc008d7f2d5db0aa19b3f820101c722a97db503fd90f7defc1c58ed8c187238";   /* steam_backend.h */
 static NetworkStatus wait_idle(NetworkClient *c){NetworkStatus s;for(unsigned i=0;i<10000;++i){network_status(c,&s);if(!s.busy)return s;usleep(1000);}assert(0);return s;}
 static void login(NetworkClient *c){assert(network_start(c,8)==0);NetworkStatus s=wait_idle(c);assert(s.auth_state==1);
-    for(unsigned i=0;i<1000&&s.auth_state!=3;++i){network_login_tick(c);usleep(1000);network_status(c,&s);}assert(s.auth_state==3);}
+    for(unsigned i=0;i<1000&&s.auth_state!=3;++i){network_login_tick(c);usleep(1000);network_status(c,&s);}assert(s.auth_state==3);
+    s=wait_idle(c);assert(s.auth_state==3);}
 /* Ticks for ms milliseconds (the UI loop). */
 static void run(NetworkClient *c,unsigned ms){for(unsigned i=0;i<ms/2;++i){network_login_tick(c);usleep(2000);}}
 static void ticks_until(NetworkClient *c,unsigned want_reads,unsigned limit_ms){
@@ -56,7 +57,7 @@ int main(int argc,char **argv){
     NetworkClient *c=network_create_with_store(dir);assert(c);network_catalog_default_filter(c,0);
     assert(network_start(c,11)==0);NetworkStatus s=wait_idle(c);assert(s.auth_state==0&&!s.auth_display_name[0]);
     /* B1: the persona name while signed in. */
-    adapter_persona("Gracz Łódź");login(c);run(c,1200);network_status(c,&s);assert(s.auth_state==3&&!strcmp(s.auth_display_name,"Gracz Łódź"));
+    adapter_persona("Gracz Łódź");login(c);run(c,1200);s=wait_idle(c);assert(s.auth_state==3&&!strcmp(s.auth_display_name,"Gracz Łódź"));
     assert(network_start(c,14)==0);s=wait_idle(c);assert(s.catalog&&s.licenses_total==3&&!strcmp(s.auth_display_name,"Gracz Łódź"));
     uint32_t r0=s.catalog_revision;assert(r0>0);
     assert(app(c,20).playtime_minutes==109&&app(c,30).has_playtime==1&&app(c,40).has_playtime==0);
@@ -109,7 +110,7 @@ int main(int argc,char **argv){
     assert(network_logout(c)==0);s=wait_idle(c);assert(s.logout_state==LOGOUT_COMPLETE&&!s.auth_display_name[0]);
     assert(s.catalog_revision>r2);
     assert(network_playtime_after_session(c,20,1761721600u)==0);run(c,1800);assert(atomic_load(&reads)==8);
-    adapter_persona("");login(c);run(c,1200);assert(network_start(c,14)==0);s=wait_idle(c);assert(s.catalog&&!s.auth_display_name[0]);
+    adapter_persona("");login(c);run(c,1200);s=wait_idle(c);assert(s.auth_state==3);assert(network_start(c,14)==0);s=wait_idle(c);assert(s.catalog&&!s.auth_display_name[0]);
     run(c,600);assert(atomic_load(&reads)==8);
     /* 7. Queued before the catalog exists (the app starts after the game): read once the account and catalog are ready. */
     assert(network_logout(c)==0);s=wait_idle(c);

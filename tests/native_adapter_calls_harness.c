@@ -23,7 +23,9 @@ static int run(void *ctx,struct SteamNative *native){
  w->native=native;atomic_fetch_add(&w->ran,1);atomic_fetch_add(&runs,1);if(w->sleep_ms)usleep(w->sleep_ms*1000u);return w->result;
 }
 static NetworkStatus idle(NetworkClient *c){NetworkStatus s;for(unsigned i=0;i<10000;++i){network_status(c,&s);if(!s.busy)return s;usleep(1000);}assert(0);return s;}
-static void login(NetworkClient *c){assert(network_start(c,8)==0);NetworkStatus s=idle(c);for(unsigned i=0;i<2000&&s.auth_state!=3;++i){network_login_tick(c);usleep(1000);network_status(c,&s);}assert(s.auth_state==3);}
+static NetworkStatus login(NetworkClient *c){assert(network_start(c,8)==0);NetworkStatus s=idle(c);for(unsigned i=0;i<2000&&s.auth_state!=3;++i){network_login_tick(c);usleep(1000);network_status(c,&s);}
+ /* The worker can still be loading cached metadata after auth_state becomes 3. */
+ assert(s.auth_state==3);s=idle(c);assert(s.auth_state==3);return s;}
 static NetworkNativeCall make(Work *w,const char *owner){NetworkNativeCall c;memset(&c,0,sizeof(c));c.run=run;c.context=w;snprintf(c.owner,sizeof(c.owner),"%s",owner);return c;}
 static const NetworkStatus account={.auth_state=3,.auth_steam_id="76561198000000001"};
 static void select_cover(NetworkClient *images,uint32_t id){CoverView v={0};for(unsigned i=0;i<5000;++i){network_cover_update(images,&account,id);network_cover_view(images,&v);if(v.appid==id&&v.state==COVER_READY)return;usleep(1000);}assert(!"cover");}
@@ -66,8 +68,7 @@ int main(int argc,char **argv){
  for(unsigned i=0;i<2000&&!atomic_load(&slow3.ran);++i)usleep(500);assert(network_native_submit(c,&k6)==0);
  network_destroy(c);assert(k6.state==NETWORK_CALL_DONE&&k6.result==-2&&!atomic_load(&q3.ran)&&k5.state==NETWORK_CALL_DONE);
  /* Wave 4: a restart shows the saved library at once, but licence gates wait for a sync with Steam. */
- c=network_create_with_store(argv[1]);assert(c);login(c);NetworkStatus cached=idle(c);
- for(unsigned i=0;i<2000&&cached.licenses_state!=2;++i){usleep(1000);network_status(c,&cached);}
+ c=network_create_with_store(argv[1]);assert(c);NetworkStatus cached=login(c);
  assert(cached.licenses_state==2&&cached.metadata_from_disk);
  assert(network_owns_app(c,20)==1&&network_owns_app_live(c,20)==-2&&network_owns_app_live(c,99)==-1);   /* saved list: listed -2, unlisted unknown */
  assert(network_start(c,14)==0);idle(c);
