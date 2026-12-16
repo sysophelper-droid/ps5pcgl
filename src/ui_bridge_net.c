@@ -1214,8 +1214,12 @@ static void net_lan_web_request_off(NetOps *o)
 static void net_lan_web_poll(NetOps *o, LanWebStats *st)
 {
     lan_web_stats(o->lan_web, st);
-    if (!o->lan_web || !st->finished) return;
-    if (st->error) { diag_emit(DIAG_LOCAL_SCAN, 42, st->error); o->lan_web_failed = !st->stopping; }
+    if (!o->lan_web) return;
+    if (st->error && !st->stopping) {
+        diag_emit(DIAG_LOCAL_SCAN, 42, st->error); o->lan_web_failed = 1;
+        net_lan_web_request_off(o); st->stopping = 1;
+    }
+    if (!st->finished) return;
     diag_emit(DIAG_LOCAL_SCAN, 43, (int)(st->files > 1000000u ? 1000000u : st->files));
     lan_web_stop(o->lan_web); o->lan_web = NULL;
     net_lan_web_request_off(o);
@@ -1239,7 +1243,12 @@ static int net_lan_web_set(void *context, int on)
     LanWebConfig c = {parent, local_dir, i18n_builtin_language() == I18N_LANG_PL ? I18N_LANG_PL : I18N_LANG_EN,
                       net_lan_web_games, net_lan_web_rescan, o};
     o->lan_web = lan_web_start(&c, o->lan_web_url, sizeof(o->lan_web_url), o->lan_web_code, sizeof(o->lan_web_code));
-    if (!o->lan_web) { int e = errno; o->lan_web_failed = 1; diag_emit(DIAG_LOCAL_SCAN, 40, e); errno = e; return -1; }   /* 40: lan_web start failed */
+    if (!o->lan_web) {
+        int e = errno; o->lan_web_failed = 1; diag_emit(DIAG_LOCAL_SCAN, 40, e);
+        net_lan_web_request_off(o);
+        errno = e; return -1;
+    }
+    if (lan_web_enable_ftp(o->lan_web)) diag_emit(DIAG_LOCAL_SCAN, 45, errno);
     o->lan_web_failed = 0;
     if (qr_generate_lan_web(o->lan_web_url, &o->lan_web_qr)) memset(&o->lan_web_qr, 0, sizeof(o->lan_web_qr));
     diag_emit(DIAG_LOCAL_SCAN, 41, 0);   /* 41: lan_web started (no address, no code) */
@@ -1252,6 +1261,9 @@ static void net_lan_web_status(void *context, UiLanWeb *out)
     if (out->state != UI_LAN_WEB_ON) return;
     memcpy(out->url, o->lan_web_url, sizeof(out->url) < sizeof(o->lan_web_url) ? sizeof(out->url) : sizeof(o->lan_web_url)); out->url[sizeof(out->url) - 1] = 0;
     memcpy(out->code, o->lan_web_code, sizeof(o->lan_web_code)); out->qr = o->lan_web_qr;
+    lan_web_ftp_address(o->lan_web, out->ftp_url, sizeof(out->ftp_url));
+    out->ftp_uploading = (uint8_t)(st.ftp_uploading != 0);
+    out->ftp_unavailable = (uint8_t)!out->ftp_url[0];
     out->uploading = (uint8_t)(st.uploading != 0); out->locked = (uint8_t)(st.locked != 0); out->files = st.files; out->adds = st.adds;
 }
 /* ---------- Home tiles ---------- */

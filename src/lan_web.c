@@ -9,6 +9,8 @@
 #define _DARWIN_C_SOURCE
 #endif
 #include "lan_web.h"
+#include "lan_fs.h"
+#include "lan_ftp.h"
 #include "i18n.h"
 #include "lan_paste.h"
 #include "local_games.h"
@@ -31,21 +33,19 @@
 #define ACCEPT_SLEEP_US 20000u
 #define PAGE_MAX 12288u
 #define PATHN STORAGE_PATH_MAX
-#define DIR_FLAGS (O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_NONBLOCK)
-#define TEMP_NAME_N (sizeof(LAN_WEB_TEMP_PREFIX)-1+LAN_WEB_TOKEN_HEX+sizeof(LAN_WEB_PART))
+#define TEMP_NAME_N (sizeof(LAN_FS_RECOVER_PREFIX)-1+LAN_WEB_TOKEN_HEX+sizeof(LAN_WEB_PART))
 #define SPACE_RECHECK (16u*1024u*1024u)
 enum {LANG_PL,LANG_EN};
 typedef struct {char cookie[LAN_WEB_TOKEN_HEX+1],csrf[LAN_WEB_TOKEN_HEX+1];uint64_t serial;} Session;
-typedef struct {uint64_t dev,ino;} Node;
-typedef struct {char path[LAN_WEB_REL_MAX];Node node;uint64_t size;struct timespec mtime;} Uploaded;
+typedef struct {char path[LAN_WEB_REL_MAX];LanFsStamp stamp;} Uploaded;
 typedef struct {
-    uint32_t drive;uint64_t session;Node root,node;char name[LAN_WEB_NAME_MAX+1];
-    Uploaded *files;unsigned expected,complete;
+    uint32_t drive;uint64_t session;LanFsNode root,node;char name[LAN_WEB_NAME_MAX+1];
+    Uploaded *files;unsigned expected,complete,capacity,pending,dirs;int coarse;
 } Created;
 struct LanWeb {
-    pthread_t thread;pthread_mutex_t lock;atomic_int stop;
+    pthread_t thread;pthread_mutex_t lock;atomic_int stop,ready,ftp_writers;
     int fd;uint32_t anchor;unsigned read_ms,first_ms,idle_ms,lock_ms,grace_ms;uint64_t slack;LanWebStats stats;
-    char host[32],origin[48];
+    char host[32],origin[48],ip[16];unsigned ftp_first;LanFtp *ftp;
     char code[LAN_WEB_CODE_DIGITS+1];unsigned tries;uint64_t locked_until;
     Session sessions[LAN_WEB_SESSIONS];uint64_t session_serial;
     Created created[LAN_WEB_CREATED_MAX];unsigned created_count,manifest_slots,entries,entries_max;
@@ -61,6 +61,7 @@ static char test_bind[16],test_anchor[16];static unsigned test_read_ms,test_idle
 static atomic_uint test_fault_flags;static unsigned test_grace_ms,test_entries_max;
 void lan_web_test_faults(unsigned flags,unsigned grace_ms,unsigned entries_max){
     atomic_store(&test_fault_flags,flags);test_grace_ms=grace_ms;test_entries_max=entries_max;
+    lan_fs_test_publish(flags&LAN_WEB_TEST_COARSE,flags&LAN_WEB_TEST_UNLINK);
 }
 void lan_web_test_config(const char *bind_ip,const char *anchor_ip,unsigned read_ms,unsigned idle_ms,unsigned lock_ms,unsigned port,uint64_t slack){
     snprintf(test_bind,sizeof(test_bind),"%s",bind_ip?bind_ip:"");snprintf(test_anchor,sizeof(test_anchor),"%s",anchor_ip?anchor_ip:"");
@@ -74,24 +75,8 @@ static int allowed(uint32_t ip){
 }
 static void count(LanWeb *l,unsigned *field){pthread_mutex_lock(&l->lock);++*field;pthread_mutex_unlock(&l->lock);}
 /* ---- names ---- */
-static int safe_char(int c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||(c&&strchr(" _.,'()+&!#@=~[]{}-",c));}
-int lan_web_name_check(const char *name,size_t n){
-    if(!name||!n||n>LAN_WEB_NAME_MAX||name[0]=='.'||name[0]==' '||name[n-1]=='.'||name[n-1]==' ')return 0;
-    for(size_t i=0;i<n;++i)if(!safe_char((unsigned char)name[i]))return 0;
-    size_t p=sizeof(LAN_WEB_PART)-1;if(n>=p&&!strncasecmp(name+n-p,LAN_WEB_PART,p))return 0;
-    return storage_name_component_check(name,n)==STORAGE_NAME_OK;
-}
-int lan_web_path_check(const char *path){
-    if(!path)return 0;size_t n=strlen(path);if(!n||n>=LAN_WEB_REL_MAX)return 0;
-    unsigned depth=0;const char *p=path;
-    while(1){const char *s=strchr(p,'/');size_t k=s?(size_t)(s-p):strlen(p);if(!lan_web_name_check(p,k)||++depth>LAN_WEB_DEPTH_MAX)return 0;if(!s)return 1;p=s+1;}
-}
-/* An import folder name: a name that is not one of the folders the scan of local games skips or owns. */
-static int folder_ok(const char *name){
-    size_t n=strlen(name);
-    return lan_web_name_check(name,n)&&strcasecmp(name,"ps5pcgamelauncher")&&strcasecmp(name,"ps5steam")&&strcasecmp(name,LAN_WEB_IMPORT_DIR)&&
-           strcasecmp(name,"Games")&&strcasecmp(name,"System Volume Information");
-}
+int lan_web_name_check(const char *name,size_t n){return lan_fs_name_check(name,n);}
+int lan_web_path_check(const char *path){return lan_fs_path_check(path);}
 /* ---- output ---- */
 typedef struct {char *out;size_t cap,n;int fits;} Out;
 static void put(Out *o,const char *s,size_t k){if(!o->fits||o->n+k>=o->cap){o->fits=0;return;}memcpy(o->out+o->n,s,k);o->n+=k;o->out[o->n]=0;}
@@ -121,6 +106,7 @@ static const struct {const char *name;unsigned key;} texts[]={
     {"code_wrong",I18N_LAN_WEB_CODE_WRONG},{"code_locked",I18N_LAN_WEB_CODE_LOCKED},{"session_gone",I18N_LAN_WEB_SESSION_GONE},
     {"drive_free",I18N_LAN_WEB_DRIVE_FREE},{"games_none",I18N_LAN_WEB_GAMES_NONE},{"imports_none",I18N_LAN_WEB_IMPORTS_NONE},
     {"add",I18N_LAN_WEB_ADD},{"added",I18N_LAN_WEB_ADDED},{"add_exists",I18N_LAN_WEB_ADD_EXISTS},{"add_partial",I18N_LAN_WEB_ADD_PARTIAL},
+    {"ftp_count",I18N_LAN_WEB_FTP_COUNT},
     {"upload_progress",I18N_LAN_WEB_UPLOAD_PROGRESS},{"upload_done",I18N_LAN_WEB_UPLOAD_DONE},{"upload_skipped",I18N_LAN_WEB_UPLOAD_SKIPPED},
     {"err_name",I18N_LAN_WEB_ERR_NAME},{"err_exists",I18N_LAN_WEB_ERR_EXISTS},{"err_space",I18N_LAN_WEB_ERR_SPACE},
     {"err_busy",I18N_LAN_WEB_ERR_BUSY},{"err_failed",I18N_LAN_WEB_ERR_FAILED},{"err_drive",I18N_LAN_WEB_ERR_DRIVE},{"err_empty",I18N_LAN_WEB_ERR_EMPTY},
@@ -174,11 +160,13 @@ static const char script[]=
 " drives=j.drives||[];const d=$('drives'),s=$('drive'),im=$('imports'),g=$('games'),keep=s.value;d.replaceChildren();s.replaceChildren();im.replaceChildren();g.replaceChildren();\n"
 " let any=false;for(const x of drives){const li=el('li');li.append(el('b',x.label),el('div',f('drive_free',{free:gb(x.free),usable:gb(x.usable)}),'m'));d.append(li);\n"
 "  const o=el('option',x.label);o.value=String(x.id);s.append(o);\n"
-"  for(const n of x.imports){any=true;const r=el('li');r.append(el('b',n),el('span',' '),el('span',x.label,'m'),el('span',' '));const b=el('button',T.add);b.type='button';\n"
-"   b.addEventListener('click',()=>add(x.id,n));r.append(b);im.append(r);}}\n"
+"  for(const [names,ftp] of [[x.imports,false],[x.ftp_imports,true]])for(const n of names){any=true;const r=el('li');r.append(el('b',n),el('span',' '),el('span',x.label,'m'),el('span',' '));const b=el('button',T.add);b.type='button';\n"
+"   b.addEventListener('click',()=>add(x.id,n,ftp));r.append(b);im.append(r);}}\n"
 " if(keep)s.value=keep;if(!any)im.append(el('li',T.imports_none,'m'));\n"
 " for(const x of (j.games||[]))g.append(el('li',x.name));if(!(j.games||[]).length)g.append(el('li',T.games_none,'m'));}\n"
-"async function add(id,n){if(busy)return;busy=true;const j=await api('POST','/api/add?d='+id+'&f='+encodeURIComponent(n));busy=false;msg('am',j.status===200?'added':err(j));load();}\n"
+"async function add(id,n,ftp){if(busy)return;let q='';if(ftp){const count=prompt(T.ftp_count);if(count===null)return;\n"
+" if(!/^[1-9][0-9]{0,3}$/.test(count)){msg('am','add_partial');return;}q='&n='+count;}\n"
+" busy=true;const j=await api('POST','/api/add?d='+id+'&f='+encodeURIComponent(n)+q);busy=false;msg('am',j.status===200?'added':err(j));load();}\n"
 "const N=/^[A-Za-z0-9 _.,'()+&!#@=~\\[\\]{}-]+$/;\n"
 "function ok(n){return n.length>0&&n.length<=120&&N.test(n)&&!/^[. ]/.test(n)&&!/[. ]$/.test(n)&&!/\\.pcgl-part$/i.test(n);}\n"
 "$('dir').addEventListener('change',()=>{const x=$('dir').files[0];if(x&&!$('name').value)$('name').value=x.webkitRelativePath.split('/')[0];});\n"
@@ -360,90 +348,13 @@ static int small_body(LanWeb *l,int fd,const Req *r,char *out,uint64_t end){
     out[have]=0;return 0;
 }
 /* ---- verified directories ---- */
-#if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
-#include <sys/syscall.h>
-/* The native GPU libc's *at shims translate descriptors to paths. Use the kernel's
- * descriptor-relative operations here, preserving its errors (including lack of support). */
-static int fs_at(long number,long a,const char *b,long c,long d,long e){
-    register long arg4 __asm__("r10")=d;register long arg5 __asm__("r8")=e;unsigned char error;
-    __asm__ volatile("syscall; setc %1":"+a"(number),"=qm"(error):"D"(a),"S"(b),"d"(c),"r"(arg4),"r"(arg5):"rcx","r11","cc","memory");
-    if(error){errno=(int)number;return -1;}return (int)number;
-}
-#define fs_openat(fd,n,f,m) fs_at(SYS_openat,fd,n,f,m,0)
-#define fs_mkdirat(fd,n,m) fs_at(SYS_mkdirat,fd,n,m,0,0)
-#define fs_statat(fd,n,s) fs_at(SYS_fstatat,fd,n,(long)(s),AT_SYMLINK_NOFOLLOW,0)
-#define fs_unlinkat(fd,n) fs_at(SYS_unlinkat,fd,n,0,0,0)
-#define fs_renameat(fd,n,to,leaf) fs_at(SYS_renameat,fd,n,to,(long)(leaf),0)
-#define fs_linkat(fd,n,to,leaf) fs_at(SYS_linkat,fd,n,to,(long)(leaf),0)
-#else
-#define fs_openat openat
-#define fs_mkdirat mkdirat
-#define fs_statat(fd,n,s) fstatat(fd,n,s,AT_SYMLINK_NOFOLLOW)
-#define fs_unlinkat(fd,n) unlinkat(fd,n,0)
-#define fs_renameat renameat
-#define fs_linkat(fd,n,to,leaf) linkat(fd,n,to,leaf,0)
-#endif
-
-static int stopped(LanWeb *l){if(!atomic_load(&l->stop))return 0;errno=ECANCELED;return 1;}
-static void close_fd(int fd){if(fd>=0){int e=errno;close(fd);errno=e;}}
-static Node node(const struct stat *st){return (Node){(uint64_t)st->st_dev,(uint64_t)st->st_ino};}
-static int same_node(Node a,Node b){return a.dev==b.dev&&a.ino==b.ino;}
-static struct timespec modified(const struct stat *st){
-#if defined(__APPLE__)
-    return st->st_mtimespec;
-#else
-    return st->st_mtim;
-#endif
-}
-static int identify(int fd,Node *out){
-    struct stat st;if(fstat(fd,&st))return -1;
-    if(!S_ISDIR(st.st_mode)){errno=ENOTDIR;return -1;}*out=node(&st);return 0;
-}
-static int dir_at(int parent,const char *name,uint64_t dev){
-    int fd=fs_openat(parent,name,DIR_FLAGS,0);if(fd<0)return -1;
-    Node got;if(identify(fd,&got)){close_fd(fd);return -1;}
-    if(dev&&got.dev!=dev){close_fd(fd);errno=EXDEV;return -1;}
-    return fd;
-}
-static int absolute_dir(LanWeb *l,const char *path,int *parent){
-    if(*path!='/'||path[1]=='/'){errno=EINVAL;return -1;}
-    int fd=-1;
-    for(const char *p=path+1;*p;){
-        char part[PATHN];const char *slash=strchr(p,'/');size_t n=slash?(size_t)(slash-p):strlen(p);
-        if(!n||n+1>=sizeof(part)||(n==1&&p[0]=='.')||(n==2&&p[0]=='.'&&p[1]=='.')){close_fd(fd);errno=EINVAL;return -1;}
-        part[0]='/';memcpy(part+1,p,n);part[n+1]=0;
-        int child=stopped(l)?-1:fd<0?open(part,DIR_FLAGS):dir_at(fd,part+1,0);
-        Node got;if(child>=0&&fd<0&&identify(child,&got)){close_fd(child);child=-1;}
-        if(child>=0&&parent&&(!slash||!slash[1])){*parent=fd;return child;}
-        close_fd(fd);fd=child;if(fd<0||!slash)break;p=slash+1;
-    }
-    if(!path[1]){errno=EINVAL;return -1;}
-    return fd;
-}
-static DIR *read_dir(int fd,uint64_t dev){
-    int stream=dir_at(fd,".",dev);if(stream<0)return NULL;
-    DIR *d=fdopendir(stream);if(!d)close_fd(stream);return d;
-}
-/* Skips dot entries but preserves EOF vs read failure. The caller owns the directory stream. */
-static struct dirent *next_entry(LanWeb *l,DIR *d,unsigned *budget){
-    for(;;){
-        if(stopped(l))return NULL;errno=0;struct dirent *e=readdir(d);if(!e)return NULL;
-        if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))continue;
-        if(!*budget){errno=E2BIG;return NULL;}--*budget;return e;
-    }
-}
+static int stopped(LanWeb *l){return lan_fs_stopped(&l->stop);}
 static void close_mounts(LanWeb *l){
-    for(unsigned i=0;i<STORAGE_TARGET_MAX;++i){close_fd(l->mounts[i]);l->mounts[i]=-1;}
+    for(unsigned i=0;i<STORAGE_TARGET_MAX;++i){lan_fs_close(l->mounts[i]);l->mounts[i]=-1;}
 }
 static void refresh_drives(LanWeb *l){
     close_mounts(l);storage_targets_locations(&l->targets);
-    for(unsigned i=0;i<STORAGE_TARGET_MAX&&!stopped(l);++i){
-        StorageTarget *t=&l->targets.targets[i];if(!t->mount[0])continue;
-        int parent=-1,fd=absolute_dir(l,t->mount,&parent);
-        if(fd<0){t->error=errno;if(errno!=ENOENT)t->status=STORAGE_STATUS_IO_ERROR;continue;}
-        if(!storage_target_presence_fd(t,fd,parent))l->mounts[i]=fd;else close_fd(fd);
-        close_fd(parent);
-    }
+    for(unsigned i=0;i<STORAGE_TARGET_MAX&&!stopped(l);++i)l->mounts[i]=lan_fs_mount(&l->stop,&l->targets.targets[i]);
 }
 static int mount_fd(LanWeb *l,const StorageTarget *t){return l->mounts[t-l->targets.targets];}
 static const StorageTarget *drive_of(LanWeb *l,uint32_t id){
@@ -457,46 +368,37 @@ static uint64_t usable(LanWeb *l,const StorageTarget *t,uint64_t free_bytes){
     return free_bytes>reserve&&free_bytes-reserve>l->slack?free_bytes-reserve-l->slack:0;
 }
 static int require_space(LanWeb *l,const StorageTarget *t,int dir,uint64_t bytes,unsigned entries){
-    uint64_t free_bytes;uint32_t block;
 #ifdef LAN_WEB_TEST
     if(atomic_load(&test_fault_flags)&LAN_WEB_TEST_SPACE){errno=EIO;return -1;}
 #endif
-    if(stopped(l)||storage_space_fd(dir,&free_bytes,NULL,&block))return -1;
-    uint64_t available=usable(l,t,free_bytes),metadata=(uint64_t)entries*(block<4096u?4096u:block);
-    if(!available||metadata>=available||bytes>available-metadata){errno=ENOSPC;return -1;}return 0;
+    return lan_fs_require_space(&l->stop,t,dir,bytes,entries,l->slack);
 }
 static int make_dir(LanWeb *l,const StorageTarget *t,int parent,const char *name){
     if(l->entries>=l->entries_max){errno=E2BIG;return -1;}
     if(require_space(l,t,parent,0,1)){if(errno!=ECANCELED)errno=ENOSPC;return -1;}
-    if(stopped(l)||fs_mkdirat(parent,name,0777))return -1;
+    if(stopped(l)||lan_fs_mkdirat(parent,name,0777))return -1;
     ++l->entries;(void)fsync(parent);return 0;
 }
 static int import_root(LanWeb *l,const StorageTarget *t,int create){
-    int base=t->kind==STORAGE_KIND_INTERNAL?absolute_dir(l,l->internal_parent,NULL):dir_at(mount_fd(l,t),".",t->dev);
-    if(base<0)return -1;
-    Node n;int fd=-1;
-    if(!identify(base,&n)&&n.dev==t->dev){
-        fd=dir_at(base,LAN_WEB_IMPORT_DIR,t->dev);
-        if(fd<0&&errno==ENOENT&&create&&(!make_dir(l,t,base,LAN_WEB_IMPORT_DIR)||errno==EEXIST))
-            fd=dir_at(base,LAN_WEB_IMPORT_DIR,t->dev);
-    }else errno=EXDEV;
-    close_fd(base);return fd;
+    int base=lan_fs_import_base(&l->stop,t,mount_fd(l,t),l->internal_parent);if(base<0)return -1;
+    int fd=lan_fs_dir_at(base,LAN_WEB_IMPORT_DIR,t->dev);
+    if(fd<0&&errno==ENOENT&&create&&(!make_dir(l,t,base,LAN_WEB_IMPORT_DIR)||errno==EEXIST))
+        fd=lan_fs_dir_at(base,LAN_WEB_IMPORT_DIR,t->dev);
+    lan_fs_close(base);return fd;
 }
-static int named_dir(int parent,const char *name,Node expected){
-    struct stat st;if(fs_statat(parent,name,&st))return -1;
-    if(!S_ISDIR(st.st_mode)||!same_node(node(&st),expected)){errno=ESTALE;return -1;}return 0;
+static int named_dir(int parent,const char *name,LanFsNode expected,int coarse){
+    struct stat st;if(lan_fs_statat(parent,name,&st))return -1;
+    if(!S_ISDIR(st.st_mode)||(uint64_t)st.st_dev!=expected.dev||
+       (!coarse&&(uint64_t)st.st_ino!=expected.ino)){errno=ESTALE;return -1;}return 0;
 }
 static int open_import(int root,const Created *c){
-    Node n;if(identify(root,&n)||!same_node(n,c->root)){errno=ESTALE;return -1;}
-    int fd=dir_at(root,c->name,c->node.dev);if(fd<0)return -1;
-    if(identify(fd,&n)||!same_node(n,c->node)){close_fd(fd);errno=ESTALE;return -1;}return fd;
+    LanFsNode n;if(lan_fs_identify(root,&n)||n.dev!=c->root.dev||(!c->coarse&&n.ino!=c->root.ino)){errno=ESTALE;return -1;}
+    int fd=lan_fs_dir_at(root,c->name,c->node.dev);if(fd<0)return -1;
+    if(!c->coarse&&(lan_fs_identify(fd,&n)||!lan_fs_same(n,c->node))){lan_fs_close(fd);errno=ESTALE;return -1;}return fd;
 }
-static int absent(int fd,const char *name){
-    struct stat st;if(!fs_statat(fd,name,&st)){errno=EEXIST;return -1;}return errno==ENOENT?0:-1;
-}
-static int temp_name(const char *name){
-    size_t off=sizeof(LAN_WEB_TEMP_PREFIX)-1;
-    return strlen(name)==TEMP_NAME_N-1&&!strncmp(name,LAN_WEB_TEMP_PREFIX,off)&&
+static int temp_name(const char *name,const char *prefix){
+    size_t off=strlen(prefix);
+    return strlen(name)==off+LAN_WEB_TOKEN_HEX+sizeof(LAN_WEB_PART)-1&&!strncmp(name,prefix,off)&&
         !strcmp(name+off+LAN_WEB_TOKEN_HEX,LAN_WEB_PART)&&strspn(name+off,"0123456789abcdef")==LAN_WEB_TOKEN_HEX;
 }
 static void cleanup_parts(LanWeb *l){
@@ -504,31 +406,16 @@ static void cleanup_parts(LanWeb *l){
     for(unsigned i=0;i<l->targets.count&&!stopped(l);++i){
         const StorageTarget *t=drive_of(l,l->targets.targets[i].id);if(!t)continue;
         int root=import_root(l,t,0);if(root<0)continue;
-        DIR *d=read_dir(root,t->dev);unsigned budget=LAN_WEB_WALK_MAX;struct dirent *e;
-        while(d&&(e=next_entry(l,d,&budget))){
-            struct stat st;if(temp_name(e->d_name)&&!fs_statat(root,e->d_name,&st)&&S_ISREG(st.st_mode)&&
-                (uint64_t)st.st_dev==t->dev&&st.st_nlink==1&&!stopped(l)&&!fs_unlinkat(root,e->d_name))++removed;
+        DIR *d=lan_fs_read_dir(root,t->dev);unsigned budget=LAN_WEB_WALK_MAX,before=removed;struct dirent *e;
+        while(d&&(e=lan_fs_next_entry(&l->stop,d,&budget))){
+            int recover=temp_name(e->d_name,LAN_FS_RECOVER_PREFIX);struct stat st;
+            if((recover||temp_name(e->d_name,LAN_FS_TEMP_PREFIX))&&!lan_fs_statat(root,e->d_name,&st)&&S_ISREG(st.st_mode)&&
+               (uint64_t)st.st_dev==t->dev&&(st.st_nlink==1||(recover&&st.st_nlink==2))&&!stopped(l)&&
+               !lan_fs_unlinkat(root,e->d_name,0))++removed;
         }
-        if(d)closedir(d);close_fd(root);
+        if(d)closedir(d);if(removed!=before)(void)fsync(root);lan_fs_close(root);
     }
     close_mounts(l);pthread_mutex_lock(&l->lock);l->stats.parts_removed=removed;pthread_mutex_unlock(&l->lock);
-}
-static int publish(LanWeb *l,int from,const char *name,int to,const char *leaf,int directory){
-    if(stopped(l))return -1;
-#if defined(__APPLE__)
-    (void)directory;return renameatx_np(from,name,to,leaf,RENAME_EXCL);
-#elif defined(__linux__)
-    (void)directory;return renameat2(from,name,to,leaf,RENAME_NOREPLACE);
-#else
-    if(!directory){
-        if(!fs_linkat(from,name,to,leaf))return 0;
-        if(errno!=EOPNOTSUPP&&errno!=ENOSYS&&errno!=EPERM&&errno!=EINVAL)return -1;
-    }
-    /* Original FreeBSD and filesystems without links (exFAT): check the target immediately before renameat.
-     * A same-type entry created by an independent writer in this interval can still be replaced. */
-    if(absent(to,leaf)||stopped(l))return -1;
-    return fs_renameat(from,name,to,leaf);
-#endif
 }
 
 static void drive_label(const StorageTarget *t,int lang,char *out,size_t cap){
@@ -538,7 +425,7 @@ static void drive_label(const StorageTarget *t,int lang,char *out,size_t cap){
     else{I18nArg a=I18N_ARG_UINT("n",(unsigned)t->slot+1u);if(i18n_builtin_format(b,out,cap,I18N_LAN_WEB_DRIVE_USB,&a,1)<0)snprintf(out,cap,"USB");}
 }
 /* ---- API ---- */
-static int complete_tree(LanWeb *l,const Created *c,int game);
+static int complete_tree(LanWeb *l,Created *c,int game,unsigned expected);
 static void api_state(LanWeb *l,int fd,int lang,uint64_t session){
     refresh_drives(l);
     Out o={(char *)l->buf,LAN_WEB_BUFFER,0,1};l->buf[0]=0;
@@ -552,14 +439,20 @@ static void api_state(LanWeb *l,int fd,int lang,uint64_t session){
         unsigned listed=0;
         int root=import_root(l,t,0);
         for(unsigned j=0;root>=0&&j<l->created_count&&!stopped(l);++j){
-            const Created *c=&l->created[j];
+            Created *c=&l->created[j];
             if(c->drive!=t->id||c->session!=session||c->complete!=c->expected)continue;
             int game=open_import(root,c);if(game<0)continue;
-            int ready=complete_tree(l,c,game);close_fd(game);if(!ready)continue;
+            int ready=complete_tree(l,c,game,c->expected);lan_fs_close(game);if(!ready)continue;
             puts_(&o,listed?",\"":"\"");put_json(&o,c->name);puts_(&o,"\"");++listed;
         }
-        close_fd(root);
-        puts_(&o,"]}");
+        puts_(&o,"],\"ftp_imports\":[");listed=0;
+        for(unsigned j=0;root>=0&&j<l->created_count&&!stopped(l);++j){
+            const Created *c=&l->created[j];
+            if(c->drive!=t->id||c->session||!c->complete||c->pending)continue;
+            int game=open_import(root,c);if(game<0)continue;lan_fs_close(game);
+            puts_(&o,listed?",\"":"\"");put_json(&o,c->name);puts_(&o,"\"");++listed;
+        }
+        lan_fs_close(root);puts_(&o,"]}");
     }
     puts_(&o,"],\"games\":[");
     if(stopped(l))return;
@@ -580,7 +473,98 @@ static Created *created_find(LanWeb *l,uint32_t drive,const char *name,uint64_t 
     return NULL;
 }
 static void created_free(LanWeb *l,Created *c){
-    memory_free(c->files);l->manifest_slots-=c->expected;*c=l->created[--l->created_count];
+    memory_free(c->files);l->manifest_slots-=c->capacity;*c=l->created[--l->created_count];
+}
+static Created *ftp_created(LanWeb *l,uint32_t drive,const char *path){
+    size_t n=strcspn(path,"/");
+    for(unsigned i=0;i<l->created_count;++i){Created *c=&l->created[i];
+        if(c->drive==drive&&strlen(c->name)==n&&!strncasecmp(c->name,path,n))return c;}
+    return NULL;
+}
+static int make_subdir(LanWeb *l,const StorageTarget *t,int parent,const char *name,Created *c){
+    if(c&&c->dirs>=LAN_WEB_DIRS_MAX){errno=E2BIG;return -1;}
+    if(make_dir(l,t,parent,name))return -1;
+    if(c)++c->dirs;return 0;
+}
+int lan_web_ftp_mkdir(LanWeb *l,const StorageTarget *t,int parent,const char *leaf,const char *rel){
+    if(!rel)return make_dir(l,t,parent,leaf);   /* common import root */
+    Created *c=ftp_created(l,t->id,rel);
+    if(strchr(rel,'/')){
+        if(c&&c->session){errno=EPERM;return -1;}
+        return make_subdir(l,t,parent,leaf,c);
+    }
+    if(c){errno=EEXIST;return -1;}
+    if(l->created_count>=LAN_WEB_CREATED_MAX){errno=E2BIG;return -1;}
+    LanFsNode root,node;
+    if(lan_fs_identify(parent,&root)||make_dir(l,t,parent,leaf))return -1;
+    int game=lan_fs_dir_at(parent,leaf,t->dev);if(game<0)return -1;
+    int rc=lan_fs_identify(game,&node);lan_fs_close(game);if(rc)return -1;
+    c=&l->created[l->created_count++];
+    *c=(Created){.drive=t->id,.root=root,.node=node,.coarse=lan_fs_coarse_metadata(t)};
+    strcpy(c->name,leaf);count(l,&l->stats.folders);return 0;
+}
+int lan_web_ftp_temp(LanWeb *l,int root,const char *name){
+    if(l->entries>=l->entries_max){errno=E2BIG;return -1;}
+    if(stopped(l))return -1;
+    int fd=lan_fs_openat(root,name,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK,0666);
+    if(fd>=0)++l->entries;return fd;
+}
+int lan_web_ftp_reserve(LanWeb *l,const StorageTarget *t,int root,const char *rel,void **entry){
+    *entry=NULL;
+    if(!strchr(rel,'/'))return 0;    /* standalone file, outside a game folder */
+    Created *c=ftp_created(l,t->id,rel);if(!c)return 0;    /* uploads into pre-existing folders remain ordinary FTP files */
+    if(c->session){errno=EPERM;return -1;}
+    int game=open_import(root,c);if(game<0)return -1;lan_fs_close(game);
+    if(c->complete+c->pending==c->capacity){
+        unsigned extra=LAN_WEB_FILES_MAX-l->manifest_slots;
+        unsigned grow=c->capacity?c->capacity:8u;if(grow>extra)grow=extra;
+        if(!grow){errno=E2BIG;return -1;}
+        Uploaded *files=memory_realloc(c->files,(c->capacity+grow)*sizeof(*files));
+        if(!files){errno=ENOMEM;return -1;}c->files=files;c->capacity+=grow;l->manifest_slots+=grow;
+    }
+    ++c->pending;*entry=c;return 0;
+}
+static void record_file(LanWeb *l,Created *c,const char *path,const struct stat *st){
+    if(c){
+        Uploaded *file=&c->files[c->complete++];file->stamp=lan_fs_stamp(st);strcpy(file->path,path);
+    }
+    uint64_t size=(uint64_t)st->st_size;
+    pthread_mutex_lock(&l->lock);++l->stats.files;
+    l->stats.bytes=size>UINT64_MAX-l->stats.bytes?UINT64_MAX:l->stats.bytes+size;
+    pthread_mutex_unlock(&l->lock);
+}
+void lan_web_ftp_stored(LanWeb *l,void *entry,const char *rel,const struct stat *st){
+    Created *c=entry;if(c)--c->pending;
+    if(st)record_file(l,c,c?strchr(rel,'/')+1:NULL,st);
+}
+/* A rename inside an FTP import keeps the uploaded entries attached to their new names. */
+int lan_web_ftp_edit(LanWeb *l,const StorageTarget *t,const char *from,const char *to,int done){
+    Created *c=ftp_created(l,t->id,from),*dest=to?ftp_created(l,t->id,to):NULL;
+    if((c&&c->session)||(dest&&dest->session)){errno=EPERM;return -1;}
+    const char *old=strchr(from,'/'),*next=to?strchr(to,'/'):NULL;
+    if(to){
+        int crosses_import=(old||next)?c!=dest:dest&&dest!=c;
+        if(crosses_import||(c&&((old!=NULL)!=(next!=NULL)))){errno=EPERM;return -1;}
+    }
+    if(!c)return 0;
+    if(!old){
+        if(done){if(to)strcpy(c->name,to);else created_free(l,c);}return 0;
+    }
+    ++old;if(next)++next;
+    size_t n=strlen(old),k=next?strlen(next):0;
+    for(unsigned i=0;i<c->complete;){
+        char *path=c->files[i].path;size_t len=strlen(path);
+        if(len<n||(c->coarse?strncasecmp(path,old,n):strncmp(path,old,n))||(path[n]&&path[n]!='/')){++i;continue;}
+        if(next){
+            char replacement[LAN_WEB_REL_MAX];
+            if(k+len-n>=sizeof(replacement)){errno=E2BIG;return -1;}
+            memcpy(replacement,next,k);memcpy(replacement+k,path+n,len-n+1);
+            if(!lan_fs_path_check(replacement)){errno=E2BIG;return -1;}
+            if(done)strcpy(path,replacement);
+        }else if(done){c->files[i]=c->files[--c->complete];continue;}
+        ++i;
+    }
+    return 0;
 }
 static int query_number(const Req *r,const char *key,unsigned max,uint32_t *out){
     char num[12];if(!r->query||field(r->query,r->query_len,key,num,sizeof(num))||!num[0])return -1;
@@ -589,7 +573,7 @@ static int query_number(const Req *r,const char *key,unsigned max,uint32_t *out)
     *out=(uint32_t)v;return 0;
 }
 static int query_drive(const Req *r,uint32_t *drive,char *name,size_t cap){
-    return query_number(r,"d",255,drive)||field(r->query,r->query_len,"f",name,cap)||!folder_ok(name);
+    return query_number(r,"d",255,drive)||field(r->query,r->query_len,"f",name,cap)||!lan_fs_folder_ok(name);
 }
 static void fs_fail(LanWeb *l,int fd,int error,int conflict){
     if(error==ENOSPC||error==EDQUOT)fail(l,fd,507,"space");
@@ -603,26 +587,27 @@ static void api_folder(LanWeb *l,int fd,const Req *r,uint64_t session){
     if(l->created_count>=LAN_WEB_CREATED_MAX||expected>LAN_WEB_FILES_MAX-l->manifest_slots){fail(l,fd,429,"busy");return;}
     refresh_drives(l);const StorageTarget *t=drive_of(l,id);if(!t){fail(l,fd,404,"drive");return;}
     Uploaded *files=memory_alloc((size_t)expected*sizeof(*files));if(!files){fail(l,fd,503,"busy");return;}
-    int root=import_root(l,t,1),game=-1;Node base,created;
-    if(root>=0&&!identify(root,&base)&&!make_dir(l,t,root,name))game=dir_at(root,name,t->dev);
-    int rc=game<0||identify(game,&created);
-    close_fd(game);close_fd(root);
+    int root=import_root(l,t,1),game=-1;LanFsNode base,created;
+    if(root>=0&&!lan_fs_identify(root,&base)&&!make_dir(l,t,root,name))game=lan_fs_dir_at(root,name,t->dev);
+    int rc=game<0||lan_fs_identify(game,&created);
+    lan_fs_close(game);lan_fs_close(root);
     if(rc){int e=errno;memory_free(files);fs_fail(l,fd,e,0);return;}
     Created *c=&l->created[l->created_count++];
-    *c=(Created){.drive=id,.session=session,.root=base,.node=created,.files=files,.expected=expected};
+    *c=(Created){.drive=id,.session=session,.root=base,.node=created,.files=files,.expected=expected,.capacity=expected,
+                 .coarse=lan_fs_coarse_metadata(t)};
     memcpy(c->name,name,strlen(name)+1);l->manifest_slots+=expected;
     count(l,&l->stats.folders);ok_json(l,fd,201);
 }
 /* Lookup by components from the verified import directory. Filesystem comparison rules apply to names. */
-static int file_parent(LanWeb *l,const StorageTarget *t,int game,const char *rel,int create,char leaf[LAN_WEB_NAME_MAX+1]){
-    int fd=dir_at(game,".",t->dev);if(fd<0)return -1;
+static int file_parent(LanWeb *l,const StorageTarget *t,int game,const char *rel,Created *create,char leaf[LAN_WEB_NAME_MAX+1]){
+    int fd=lan_fs_dir_at(game,".",t->dev);if(fd<0)return -1;
     for(const char *p=rel;;){
         const char *slash=strchr(p,'/');
         if(!slash){strcpy(leaf,p);return fd;}
         size_t n=(size_t)(slash-p);memcpy(leaf,p,n);leaf[n]=0;
-        int child=stopped(l)?-1:dir_at(fd,leaf,t->dev);
-        if(child<0&&errno==ENOENT&&create&&(!make_dir(l,t,fd,leaf)||errno==EEXIST))child=dir_at(fd,leaf,t->dev);
-        close_fd(fd);fd=child;if(fd<0)return -1;p=slash+1;
+        int child=stopped(l)?-1:lan_fs_dir_at(fd,leaf,t->dev);
+        if(child<0&&errno==ENOENT&&create&&(!make_subdir(l,t,fd,leaf,create)||errno==EEXIST))child=lan_fs_dir_at(fd,leaf,t->dev);
+        lan_fs_close(fd);fd=child;if(fd<0)return -1;p=slash+1;
     }
 }
 static void set_uploading(LanWeb *l,int on){pthread_mutex_lock(&l->lock);l->stats.uploading=on;pthread_mutex_unlock(&l->lock);}
@@ -665,14 +650,8 @@ static int upload_body(LanWeb *l,const StorageTarget *t,int fd,const Req *r,int 
 static int uploaded_cmp(const void *va,const void *vb){
     const Uploaded *a=va,*b=vb;return strcmp(a->path,b->path);
 }
-static int same_file(int dir,const char *name,Node expected){
-    struct stat st;if(fs_statat(dir,name,&st))return 0;
-    return S_ISREG(st.st_mode)&&same_node(node(&st),expected);
-}
 static int current_mount(LanWeb *l,const StorageTarget *t){
-    int fd=absolute_dir(l,t->mount,NULL);if(fd<0)return -1;
-    Node current,opened;int rc=identify(fd,&current)||identify(mount_fd(l,t),&opened)||!same_node(current,opened);
-    close_fd(fd);if(rc)errno=ESTALE;return rc?-1:0;
+    return lan_fs_current_mount(&l->stop,t,mount_fd(l,t));
 }
 #ifdef LAN_WEB_TEST
 static atomic_uint test_waiting;
@@ -693,20 +672,18 @@ static void api_file(LanWeb *l,int fd,const Req *r,uint64_t session){
     Created *c=created_find(l,id,name,session);if(!c){count(l,&l->stats.failed_uploads);fail(l,fd,403,"name");return;}
     if(c->complete>=c->expected){count(l,&l->stats.failed_uploads);fail(l,fd,409,"exists");return;}
     refresh_drives(l);const StorageTarget *t=drive_of(l,id);if(!t){count(l,&l->stats.failed_uploads);fail(l,fd,404,"drive");return;}
-    char leaf[LAN_WEB_NAME_MAX+1],temp[TEMP_NAME_N]="";struct stat st;Node temporary={0},parent_node,live_node;
+    char leaf[LAN_WEB_NAME_MAX+1],temp[TEMP_NAME_N]="";struct stat st;LanFsNode temporary={0},parent_node,live_node;
     int root=import_root(l,t,0),game=-1,parent=-1,out=-1,live=-1,error=0,owns_temp=0;
     if(root<0||(game=open_import(root,c))<0)goto failed;
     if(require_space(l,t,game,(uint64_t)r->length,1)){if(errno!=ECANCELED)errno=ENOSPC;goto failed;}
-    parent=file_parent(l,t,game,rel,1,leaf);
-    if(parent<0||identify(parent,&parent_node)||absent(parent,leaf))goto failed;
+    parent=file_parent(l,t,game,rel,c,leaf);
+    if(parent<0||lan_fs_identify(parent,&parent_node)||lan_fs_absent(parent,leaf))goto failed;
     if(require_space(l,t,parent,(uint64_t)r->length,1)){if(errno!=ECANCELED)errno=ENOSPC;goto failed;}
-    if(l->entries>=l->entries_max){errno=E2BIG;goto failed;}
     char random[LAN_WEB_TOKEN_HEX+1];if(random_hex(random,LAN_WEB_TOKEN_HEX)){errno=EIO;goto failed;}
-    snprintf(temp,sizeof(temp),"%s%s%s",LAN_WEB_TEMP_PREFIX,random,LAN_WEB_PART);
-    if(stopped(l)||(out=fs_openat(root,temp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK,0666))<0)goto failed;
-    ++l->entries;
+    snprintf(temp,sizeof(temp),"%s%s%s",LAN_FS_RECOVER_PREFIX,random,LAN_WEB_PART);
+    if((out=lan_web_ftp_temp(l,root,temp))<0)goto failed;
     if(fstat(out,&st))goto failed;
-    temporary=node(&st);owns_temp=1;
+    temporary=lan_fs_node(&st);owns_temp=1;
     if(!S_ISREG(st.st_mode)||temporary.dev!=t->dev||st.st_nlink!=1){errno=ESTALE;goto failed;}
     set_uploading(l,1);
     if(upload_body(l,t,fd,r,out,parent,start)||fstat(out,&st))goto failed;
@@ -716,31 +693,23 @@ static void api_file(LanWeb *l,int fd,const Req *r,uint64_t session){
 #endif
     /* Reopen the named tree before publishing, so a moved or swapped parent cannot redirect the file. */
     if(current_mount(l,t))goto failed;
-    live=import_root(l,t,0);int live_game=live>=0?open_import(live,c):-1;close_fd(live);
-    live=live_game>=0?file_parent(l,t,live_game,rel,0,leaf):-1;close_fd(live_game);
-    if(live<0||identify(live,&live_node))goto failed;
-    if(!same_node(live_node,parent_node)||!same_file(root,temp,temporary)){errno=ESTALE;goto failed;}
+    live=import_root(l,t,0);int live_game=live>=0?open_import(live,c):-1;lan_fs_close(live);
+    live=live_game>=0?file_parent(l,t,live_game,rel,0,leaf):-1;lan_fs_close(live_game);
+    if(live<0||lan_fs_identify(live,&live_node))goto failed;
+    if(!lan_fs_same(live_node,parent_node)||!lan_fs_same_staged(t,root,temp,&st)){errno=ESTALE;goto failed;}
     if(require_space(l,t,parent,0,1)){if(errno!=ECANCELED)errno=ENOSPC;goto failed;}
-    if(publish(l,root,temp,parent,leaf,0))goto failed;
-    if(same_file(root,temp,temporary)&&fs_unlinkat(root,temp))goto failed;
-    owns_temp=0;
-    struct stat published;if(fs_statat(parent,leaf,&published))goto failed;
-    struct timespec mtime=modified(&st),seen=modified(&published);
-    if(!S_ISREG(published.st_mode)||published.st_nlink!=1||(uint64_t)published.st_size!=(uint64_t)r->length||
-       (uint64_t)published.st_dev!=temporary.dev||(t->fs!=STORAGE_FS_EXFAT&&!same_node(temporary,node(&published)))||
-       seen.tv_sec!=mtime.tv_sec||seen.tv_nsec!=mtime.tv_nsec){errno=ESTALE;goto failed;}
-    Uploaded *file=&c->files[c->complete++];
-    *file=(Uploaded){.node=node(&published),.size=(uint64_t)r->length,.mtime=seen};strcpy(file->path,rel);
-    if(c->complete==c->expected)qsort(c->files,c->complete,sizeof(*c->files),uploaded_cmp);
+    struct stat published;
+    if((uint64_t)st.st_size!=(uint64_t)r->length){errno=ESTALE;goto failed;}
+    if(lan_fs_publish_file(&l->stop,t,root,temp,parent,leaf,&st,&published,&owns_temp))goto failed;
+    record_file(l,c,rel,&published);
     (void)fsync(parent);(void)fsync(root);
-    pthread_mutex_lock(&l->lock);++l->stats.files;l->stats.bytes+=(uint64_t)r->length;pthread_mutex_unlock(&l->lock);
     goto done;
 failed:
     error=errno?errno:EIO;count(l,&l->stats.failed_uploads);
 done:
-    close_fd(out);
-    if(owns_temp&&same_file(root,temp,temporary))(void)fs_unlinkat(root,temp);
-    close_fd(live);close_fd(parent);close_fd(game);close_fd(root);set_uploading(l,0);
+    lan_fs_close(out);
+    if(owns_temp&&lan_fs_same_file(root,temp,temporary))(void)lan_fs_unlinkat(root,temp,0);
+    lan_fs_close(live);lan_fs_close(parent);lan_fs_close(game);lan_fs_close(root);set_uploading(l,0);
     if(!error)ok_json(l,fd,201);
     else if(error==ETIMEDOUT)fail(l,fd,408,"failed");
     else if(error!=ECANCELED&&error!=ECONNRESET)fs_fail(l,fd,error,0);
@@ -753,71 +722,63 @@ static const Uploaded *manifest_find(const Created *c,const char *path,int prefi
     return (prefix?strncmp(f->path,path,strlen(path)):strcmp(f->path,path))?NULL:f;
 }
 static int validate_tree(LanWeb *l,const Created *c,int dir,char path[LAN_WEB_REL_MAX],size_t len,unsigned depth,unsigned *budget,unsigned *found){
-    DIR *d=read_dir(dir,c->node.dev);if(!d)return -1;
+    DIR *d=lan_fs_read_dir(dir,c->node.dev);if(!d)return -1;
     struct dirent *e;int rc=-1;
     for(;;){
 #ifdef LAN_WEB_TEST
         if(*found)test_pause(LAN_WEB_TEST_IN_WALK);
         if(*found&&(atomic_load(&test_fault_flags)&LAN_WEB_TEST_READDIR)){errno=EIO;break;}
 #endif
-        e=next_entry(l,d,budget);if(!e){rc=errno?-1:0;break;}
+        e=lan_fs_next_entry(&l->stop,d,budget);if(!e){rc=errno?-1:0;break;}
         size_t n=strlen(e->d_name);struct stat st;
 #ifdef LAN_WEB_TEST
         if(atomic_load(&test_fault_flags)&LAN_WEB_TEST_STAT){errno=EIO;break;}
 #endif
         if(!lan_web_name_check(e->d_name,n)||len+n>=LAN_WEB_REL_MAX||
-           fs_statat(dir,e->d_name,&st)||(uint64_t)st.st_dev!=c->node.dev)break;
+           lan_fs_statat(dir,e->d_name,&st)||(uint64_t)st.st_dev!=c->node.dev)break;
         memcpy(path+len,e->d_name,n+1);
         if(S_ISDIR(st.st_mode)){
             if(depth+1>=LAN_WEB_DEPTH_MAX||len+n+1>=LAN_WEB_REL_MAX)break;
             path[len+n]='/';path[len+n+1]=0;if(!manifest_find(c,path,1))break;
-            int child=dir_at(dir,e->d_name,c->node.dev);if(child<0)break;
-            Node actual;int bad=identify(child,&actual)||!same_node(actual,node(&st))||
+            int child=lan_fs_dir_at(dir,e->d_name,c->node.dev);if(child<0)break;
+            LanFsNode actual;int bad=(!c->coarse&&(lan_fs_identify(child,&actual)||!lan_fs_same(actual,lan_fs_node(&st))))||
                 validate_tree(l,c,child,path,len+n+1,depth+1,budget,found);
-            close_fd(child);if(bad)break;
+            lan_fs_close(child);if(bad)break;
         }else{
-            struct timespec mtime=modified(&st);const Uploaded *f=manifest_find(c,path,0);
-            if(!S_ISREG(st.st_mode)||st.st_nlink!=1||!f||!same_node(f->node,node(&st))||
-               f->size!=(uint64_t)st.st_size||f->mtime.tv_sec!=mtime.tv_sec||f->mtime.tv_nsec!=mtime.tv_nsec)break;
+            const Uploaded *f=manifest_find(c,path,0);
+            if(!S_ISREG(st.st_mode)||st.st_nlink!=1||st.st_size<0||!f||
+               !lan_fs_same_stamp(f->stamp,lan_fs_stamp(&st),c->coarse))break;
             ++*found;
         }
     }
     closedir(d);return rc;
 }
-static int complete_tree(LanWeb *l,const Created *c,int game){
-    if(c->complete!=c->expected)return 0;
+static int complete_tree(LanWeb *l,Created *c,int game,unsigned expected){
+    if(!expected||c->pending||c->complete!=expected)return 0;
+    qsort(c->files,c->complete,sizeof(*c->files),uploaded_cmp);
     unsigned budget=LAN_WEB_ENTRIES_MAX,found=0;char path[LAN_WEB_REL_MAX];
-    return !validate_tree(l,c,game,path,0,0,&budget,&found)&&found==c->expected;
+    return !validate_tree(l,c,game,path,0,0,&budget,&found)&&found==expected;
 }
 /* The library chooses the byte-order first case variant of Games. An invalid or unreadable chosen entry fails closed. */
 static int games_root(LanWeb *l,const StorageTarget *t,char best[256]){
-    int mount=mount_fd(l,t);DIR *d=read_dir(mount,t->dev);if(!d)return -1;
-    struct dirent *e;unsigned budget=LAN_WEB_WALK_MAX;best[0]=0;
-    while((e=next_entry(l,d,&budget))){
-        if(!storage_name_compare_fold(e->d_name,LOCAL_GAMES_DIR)&&(!best[0]||strcmp(e->d_name,best)<0))snprintf(best,256,"%s",e->d_name);
-    }
-    int error=errno;closedir(d);if(error){errno=error;return -1;}
-    if(!best[0]){errno=ENOENT;return -1;}
-    int fd=dir_at(mount,best,t->dev);
-    if(fd<0&&errno==ENOENT)errno=ESTALE;   /* found during enumeration, then changed */
-    return fd;
+    return lan_fs_games_root(&l->stop,mount_fd(l,t),t->dev,best);
 }
 static int key_in_root(LanWeb *l,int dir,int kind,const char *wanted){
-    DIR *d=read_dir(dir,0);if(!d)return -1;
+    DIR *d=lan_fs_read_dir(dir,0);if(!d)return -1;
     unsigned budget=LAN_WEB_WALK_MAX;int found=0;struct dirent *e;char key[LOCAL_KEY_MAX];
-    while((e=next_entry(l,d,&budget))){
+    while((e=lan_fs_next_entry(&l->stop,d,&budget))){
         if(!local_games_key(kind,e->d_name,key,sizeof(key))&&!storage_name_compare_fold(key,wanted)){found=1;break;}
     }
     if(!found&&errno)found=-1;closedir(d);return found;
 }
 static int known_key(LanWeb *l,const char *wanted){
     if(!l->internal_parent[0])return 0;   /* no persistent registry configured */
-    int base=absolute_dir(l,l->internal_parent,NULL);if(base<0)return -1;
-    int fd=fs_openat(base,LOCAL_REGISTRY_FILE,O_RDONLY|O_NOFOLLOW|O_NONBLOCK,0);
-    if(fd<0){int rc=errno==ENOENT?0:-1;close_fd(base);return rc;}
-    Node root;struct stat st;
-    int rc=identify(base,&root)||fstat(fd,&st)||(uint64_t)st.st_dev!=root.dev?-1:local_registry_contains_fd(fd,wanted,&l->stop);
-    close_fd(fd);close_fd(base);return rc;
+    int base=lan_fs_absolute_dir(&l->stop,l->internal_parent,NULL);if(base<0)return -1;
+    int fd=lan_fs_openat(base,LOCAL_REGISTRY_FILE,O_RDONLY|O_NOFOLLOW|O_NONBLOCK,0);
+    if(fd<0){int rc=errno==ENOENT?0:-1;lan_fs_close(base);return rc;}
+    LanFsNode root;struct stat st;
+    int rc=lan_fs_identify(base,&root)||fstat(fd,&st)||(uint64_t)st.st_dev!=root.dev?-1:local_registry_contains_fd(fd,wanted,&l->stop);
+    lan_fs_close(fd);lan_fs_close(base);return rc;
 }
 static int collision(LanWeb *l,int kind,int local,const char *name){
     char wanted[LOCAL_KEY_MAX];if(local_games_key(kind,name,wanted,sizeof(wanted)))return -1;
@@ -828,69 +789,95 @@ static int collision(LanWeb *l,int kind,int local,const char *name){
         if(!storage_target_listable(t))continue;
         char best[256];int dir=games_root(l,t,best);
         if(dir<0){if(errno!=ENOENT)return -1;continue;}
-        int rc=key_in_root(l,dir,kind,wanted);close_fd(dir);if(rc)return rc;
+        int rc=key_in_root(l,dir,kind,wanted);lan_fs_close(dir);if(rc)return rc;
     }
     return known_key(l,wanted);
 }
 static void api_add(LanWeb *l,int fd,const Req *r,uint64_t session){
     uint32_t id;char name[LAN_WEB_NAME_MAX+1],best[256];
     if(query_drive(r,&id,name,sizeof(name))){fail(l,fd,400,"name");return;}
-    Created *c=created_find(l,id,name,session);if(!c){fail(l,fd,404,"drive");return;}
-    if(c->complete!=c->expected){fail(l,fd,409,"partial");return;}
+    Created *c=created_find(l,id,name,session);if(!c)c=created_find(l,id,name,0);
+    if(!c){fail(l,fd,404,"drive");return;}
+    uint32_t expected=c->expected;
+    if((!c->session&&query_number(r,"n",LAN_WEB_FILES_MAX,&expected))||!expected||c->complete!=expected){
+        fail(l,fd,409,"partial");return;}
     refresh_drives(l);const StorageTarget *t=drive_of(l,id);if(!t){fail(l,fd,404,"drive");return;}
     int root=import_root(l,t,0),game=-1,dest=-1,error=0,partial=0;
     int kind=t->kind==STORAGE_KIND_INTERNAL?LOCAL_ROOT_DATA:LOCAL_ROOT_USB;
     if(root<0||(game=open_import(root,c))<0)goto failed;
     if(kind==LOCAL_ROOT_DATA){
-        Node n;dest=absolute_dir(l,l->local_dir,NULL);if(dest<0||identify(dest,&n))goto failed;
+        LanFsNode n;dest=lan_fs_absolute_dir(&l->stop,l->local_dir,NULL);if(dest<0||lan_fs_identify(dest,&n))goto failed;
         if(n.dev!=t->dev){errno=EXDEV;goto failed;}
     }
     int rc=collision(l,kind,dest,name);
     if(rc){errno=rc>0?EEXIST:EIO;goto failed;}
-    if(!complete_tree(l,c,game)){partial=1;goto done;}
+    if(c->coarse!=lan_fs_coarse_metadata(t)||!complete_tree(l,c,game,expected)){partial=1;goto done;}
     if(kind==LOCAL_ROOT_USB){
         dest=games_root(l,t,best);
         if(dest<0&&errno==ENOENT&&!make_dir(l,t,mount_fd(l,t),LOCAL_GAMES_DIR)){
-            memcpy(best,LOCAL_GAMES_DIR,sizeof(LOCAL_GAMES_DIR));dest=dir_at(mount_fd(l,t),best,t->dev);}
+            memcpy(best,LOCAL_GAMES_DIR,sizeof(LOCAL_GAMES_DIR));dest=lan_fs_dir_at(mount_fd(l,t),best,t->dev);}
         if(dest<0)goto failed;
     }
     if(require_space(l,t,dest,0,1)){if(errno!=ECANCELED)errno=ENOSPC;goto failed;}
-    Node destination;if(identify(dest,&destination))goto failed;
-    if(kind==LOCAL_ROOT_USB&&named_dir(mount_fd(l,t),best,destination))goto failed;
+    LanFsNode destination;if(lan_fs_identify(dest,&destination))goto failed;
+    if(kind==LOCAL_ROOT_USB&&named_dir(mount_fd(l,t),best,destination,c->coarse))goto failed;
     if(current_mount(l,t))goto failed;
-    int live=import_root(l,t,0);Node import;if(live<0)goto failed;
-    rc=identify(live,&import);close_fd(live);
-    if(rc||!same_node(import,c->root)){errno=ESTALE;goto failed;}
-    if(named_dir(root,c->name,c->node)||publish(l,root,c->name,dest,name,1))goto failed;
+    int live=import_root(l,t,0);LanFsNode import;if(live<0)goto failed;
+    rc=lan_fs_identify(live,&import);lan_fs_close(live);
+    if(rc||import.dev!=c->root.dev||(!c->coarse&&import.ino!=c->root.ino)){errno=ESTALE;goto failed;}
+    if(named_dir(root,c->name,c->node,c->coarse)||lan_fs_rename(&l->stop,root,c->name,dest,name))goto failed;
     (void)fsync(dest);(void)fsync(root);
     created_free(l,c);count(l,&l->stats.adds);if(l->rescan)(void)l->rescan(l->ctx);
     goto done;
 failed:
     error=errno?errno:EIO;
 done:
-    close_fd(dest);close_fd(game);close_fd(root);
+    lan_fs_close(dest);lan_fs_close(game);lan_fs_close(root);
     if(partial)fail(l,fd,409,"partial");
     else if(error)fs_fail(l,fd,error,1);
     else ok_json(l,fd,200);
 }
 
+/* One counter for both listeners. The lock also protects the console's lockout snapshot. */
+static uint64_t pair_until(LanWeb *l,uint64_t now){
+    if(l->locked_until&&now>=l->locked_until){l->locked_until=0;l->stats.locked=0;}
+    return l->locked_until;
+}
+int lan_web_ftp_pair(LanWeb *l,const char *code,int account_ok){
+    char candidate[LAN_WEB_CODE_DIGITS]={0};
+    size_t n=strnlen(code,LAN_WEB_CODE_DIGITS+1u);if(n==sizeof(candidate))memcpy(candidate,code,n);
+    unsigned diff=!account_ok||(n!=sizeof(candidate));
+    for(unsigned i=0;i<sizeof(candidate);++i)diff|=(unsigned)(candidate[i]^l->code[i]);
+    wipe(candidate,sizeof(candidate));
+    pthread_mutex_lock(&l->lock);
+    uint64_t now=np_milliseconds();int result=LAN_FTP_PAIR_LOCKED;
+    if(!pair_until(l,now)){
+        result=diff?LAN_FTP_PAIR_DENIED:LAN_FTP_PAIR_OK;
+        if(!diff)l->tries=0;
+        else {
+            ++l->stats.bad_codes;
+            if(++l->tries>=LAN_WEB_TRIES){
+                l->tries=0;l->locked_until=now+l->lock_ms;l->stats.locked=1;++l->stats.lockouts;
+                result=LAN_FTP_PAIR_LOCKED;
+            }
+        }
+    }
+    pthread_mutex_unlock(&l->lock);return result;
+}
 static void api_login(LanWeb *l,int fd,const Req *r,uint64_t end){
     uint64_t now=np_milliseconds();
-    pthread_mutex_lock(&l->lock);uint64_t until=l->locked_until;if(until&&now>=until){l->locked_until=0;l->stats.locked=0;until=0;}pthread_mutex_unlock(&l->lock);
+    pthread_mutex_lock(&l->lock);uint64_t until=pair_until(l,now);pthread_mutex_unlock(&l->lock);
     if(until){char extra[48];snprintf(extra,sizeof(extra),"Retry-After: %llu\r\n",(unsigned long long)((until-now)/1000u+1u));
         respond(l,fd,429,NULL,extra,"{\"error\":\"locked\"}",18);return;}
     if(r->length<0){fail(l,fd,411,"code");return;}
     if(r->length>(int64_t)LAN_WEB_BODY_MAX){count(l,&l->stats.bad_requests);fail(l,fd,413,"code");return;}
     char body[LAN_WEB_BODY_MAX+1],code[16]={0};
     if(small_body(l,fd,r,body,end)){count(l,&l->stats.bad_requests);fail(l,fd,408,"code");return;}
-    int shape=!field(body,(size_t)r->length,"code",code,sizeof(code))&&strlen(code)==LAN_WEB_CODE_DIGITS;
-    for(unsigned i=0;shape&&i<LAN_WEB_CODE_DIGITS;++i)if(code[i]<'0'||code[i]>'9')shape=0;
-    unsigned diff=!shape;for(unsigned i=0;i<LAN_WEB_CODE_DIGITS;++i)diff|=(unsigned)(code[i]^l->code[i]);
+    int shape=!field(body,(size_t)r->length,"code",code,sizeof(code));
+    int auth=lan_web_ftp_pair(l,code,shape);
     wipe(body,sizeof(body));wipe(code,sizeof(code));
-    if(diff){
-        pthread_mutex_lock(&l->lock);++l->stats.bad_codes;int lock=++l->tries>=LAN_WEB_TRIES;
-        if(lock){l->tries=0;l->locked_until=np_milliseconds()+l->lock_ms;l->stats.locked=1;++l->stats.lockouts;}pthread_mutex_unlock(&l->lock);
-        if(lock)respond(l,fd,429,NULL,NULL,"{\"error\":\"locked\"}",18);else fail(l,fd,403,"code");
+    if(auth!=LAN_FTP_PAIR_OK){
+        if(auth==LAN_FTP_PAIR_LOCKED)respond(l,fd,429,NULL,NULL,"{\"error\":\"locked\"}",18);else fail(l,fd,403,"code");
         return;
     }
     /* right code: a new session (the oldest one goes when all are taken) */
@@ -898,7 +885,7 @@ static void api_login(LanWeb *l,int fd,const Req *r,uint64_t end){
     for(unsigned i=0;i<LAN_WEB_SESSIONS;++i){if(!l->sessions[i].serial){slot=i;break;}if(l->sessions[i].serial<l->sessions[slot].serial)slot=i;}
     Session s={0};int bad=random_hex(s.cookie,LAN_WEB_TOKEN_HEX)||random_hex(s.csrf,LAN_WEB_TOKEN_HEX);
     if(bad){wipe(&s,sizeof(s));fail(l,fd,500,"failed");return;}
-    s.serial=++l->session_serial;l->sessions[slot]=s;l->tries=0;count(l,&l->stats.pairings);
+    s.serial=++l->session_serial;l->sessions[slot]=s;count(l,&l->stats.pairings);
     char extra[128],body2[64];
     snprintf(extra,sizeof(extra),"Set-Cookie: pcgl=%s; Path=/; HttpOnly; SameSite=Strict\r\n",s.cookie);
     int n=snprintf(body2,sizeof(body2),"{\"token\":\"%s\"}",s.csrf);
@@ -928,11 +915,20 @@ static void serve(LanWeb *l,int fd,uint64_t accepted){
     uint64_t session=l->sessions[s].serial;
     if(get&&path_is(&r,"/api/session")){char b[64];int n=snprintf(b,sizeof(b),"{\"token\":\"%s\"}",l->sessions[s].csrf);
         respond(l,fd,200,NULL,NULL,b,n>0?(size_t)n:0);wipe(b,sizeof(b));return;}
-    if(get&&path_is(&r,"/api/state")){api_state(l,fd,lang,session);return;}
+    if(get&&path_is(&r,"/api/state")){
+        if(lan_fs_try_write()){fail(l,fd,429,"busy");return;}
+        api_state(l,fd,lang,session);lan_fs_end_write();return;
+    }
     if(get){fail(l,fd,404,"not_found");return;}
-    if(post&&path_is(&r,"/api/folder")){api_folder(l,fd,&r,session);return;}
-    if(post&&path_is(&r,"/api/add")){api_add(l,fd,&r,session);return;}
-    if(put_&&path_is(&r,"/api/file")){api_file(l,fd,&r,session);return;}
+    int folder=post&&path_is(&r,"/api/folder"),add=post&&path_is(&r,"/api/add"),file=put_&&path_is(&r,"/api/file");
+    if(folder||add||file){
+        if(lan_fs_try_write()){fail(l,fd,429,"busy");return;}
+        if(atomic_load(&l->ftp_writers))fail(l,fd,429,"busy");
+        else if(folder)api_folder(l,fd,&r,session);
+        else if(add)api_add(l,fd,&r,session);
+        else api_file(l,fd,&r,session);
+        lan_fs_end_write();return;
+    }
     fail(l,fd,post||put_?404:405,"not_found");
 }
 /* Reads what the client still sends (up to 100 ms, 64 KiB) before the close, so an early answer is not lost to a reset. */
@@ -947,7 +943,8 @@ static void close_listener(LanWeb *l){
 }
 static void *run(void *arg){
     LanWeb *l=arg;
-    cleanup_parts(l);   /* connections wait in the backlog meanwhile */
+    lan_fs_begin_write();cleanup_parts(l);lan_fs_end_write();   /* connections wait in the backlog meanwhile */
+    atomic_store(&l->ready,1);
     while(!atomic_load(&l->stop)){
         uint32_t peer=0;pthread_mutex_lock(&l->lock);
         int c=stopped(l)?-1:np_accept_timeout(l->fd,0,&peer,&l->stop),e=errno;
@@ -960,7 +957,6 @@ static void *run(void *arg){
         serve(l,c,accepted);close_mounts(l);drain(l,c);np_close(c);wipe(l->head,sizeof(l->head));
     }
     pthread_mutex_lock(&l->lock);close_listener(l);pthread_mutex_unlock(&l->lock);close_mounts(l);
-    while(l->created_count)created_free(l,&l->created[l->created_count-1]);
     pthread_mutex_lock(&l->lock);l->stats.finished=1;pthread_mutex_unlock(&l->lock);
     return NULL;
 }
@@ -981,6 +977,7 @@ LanWeb *lan_web_start(const LanWebConfig *config,char *url,size_t url_capacity,c
     l->buf=memory_alloc(LAN_WEB_BUFFER);if(!l->buf){memory_free(l);errno=ENOMEM;return NULL;}
     l->fd=-1;l->anchor=ntohl(b.s_addr);l->read_ms=read_ms;l->first_ms=read_ms<LAN_WEB_FIRST_MS?read_ms:LAN_WEB_FIRST_MS;l->idle_ms=idle_ms;l->lock_ms=lock_ms;l->slack=slack;atomic_init(&l->stop,0);
     l->grace_ms=LAN_WEB_UPLOAD_GRACE_MS;l->entries_max=LAN_WEB_ENTRIES_MAX;
+    atomic_init(&l->ready,0);atomic_init(&l->ftp_writers,0);
     for(unsigned i=0;i<STORAGE_TARGET_MAX;++i)l->mounts[i]=-1;
 #ifdef LAN_WEB_TEST
     if(test_grace_ms)l->grace_ms=test_grace_ms;if(test_entries_max)l->entries_max=test_entries_max;
@@ -995,6 +992,7 @@ LanWeb *lan_web_start(const LanWebConfig *config,char *url,size_t url_capacity,c
     error=EADDRINUSE;
     for(unsigned i=0;i<LAN_WEB_PORTS&&l->fd<0;++i){l->fd=np_listen_tcp(ip,first+i,LAN_WEB_BACKLOG);if(l->fd>=0)l->stats.port=first+i;else if(errno!=EADDRINUSE){error=errno?errno:EIO;break;}}
     if(l->fd<0)goto fail;
+    memcpy(l->ip,ip,sizeof(l->ip));l->ftp_first=first+LAN_WEB_PORTS;
     snprintf(l->host,sizeof(l->host),"%s:%u",ip,l->stats.port);snprintf(l->origin,sizeof(l->origin),"http://%s",l->host);
     int n=snprintf(url,url_capacity,"http://%s/",l->host);
     int rc=pthread_mutex_init(&l->lock,NULL);
@@ -1007,19 +1005,34 @@ LanWeb *lan_web_start(const LanWebConfig *config,char *url,size_t url_capacity,c
 fail:
     memory_free(l->buf);wipe(l,sizeof(*l));memory_free(l);errno=error;return NULL;
 }
+int lan_web_enable_ftp(LanWeb *l){
+    if(!l){errno=EINVAL;return -1;}if(l->ftp)return 0;
+    LanFtpConfig c={l->ip,l->internal_parent,l->local_dir,l->anchor,l->ftp_first,l->slack,&l->ready,&l->ftp_writers,l};
+    l->ftp=lan_ftp_start(&c);return l->ftp?0:-1;
+}
+void lan_web_ftp_address(LanWeb *l,char *out,size_t cap){
+    if(!out||!cap)return;out[0]=0;if(!l)return;
+    LanFtpStats st;lan_ftp_stats(l->ftp,&st);
+    if(st.port&&!st.error&&!st.finished){int n=snprintf(out,cap,"ftp://%s:%u",l->ip,st.port);if(n<0||(size_t)n>=cap)out[0]=0;}
+}
 int lan_web_state(LanWeb *l){
     LanWebStats s;lan_web_stats(l,&s);return s.error?LAN_WEB_FAILED:!l||s.finished?LAN_WEB_STOPPED:LAN_WEB_RUNNING;
 }
 void lan_web_stats(LanWeb *l,LanWebStats *out){
     if(!out)return;memset(out,0,sizeof(*out));if(!l)return;pthread_mutex_lock(&l->lock);
-    if(l->locked_until&&np_milliseconds()>=l->locked_until){l->locked_until=0;l->stats.locked=0;}
-    *out=l->stats;out->stopping=atomic_load(&l->stop);pthread_mutex_unlock(&l->lock);
+    (void)pair_until(l,np_milliseconds());
+    *out=l->stats;pthread_mutex_unlock(&l->lock);
+    LanFtpStats ftp;lan_ftp_stats(l->ftp,&ftp);
+    out->ftp_uploading=ftp.uploading;
+    out->stopping=atomic_load(&l->stop);if(l->ftp&&!ftp.finished)out->finished=0;
+
 }
 void lan_web_request_stop(LanWeb *l){
-    if(!l)return;atomic_store(&l->stop,1);
+    if(!l)return;lan_ftp_request_stop(l->ftp);atomic_store(&l->stop,1);
     pthread_mutex_lock(&l->lock);close_listener(l);pthread_mutex_unlock(&l->lock);
 }
 void lan_web_stop(LanWeb *l){
-    if(!l)return;lan_web_request_stop(l);pthread_join(l->thread,NULL);pthread_mutex_destroy(&l->lock);
+    if(!l)return;lan_web_request_stop(l);pthread_join(l->thread,NULL);lan_ftp_stop(l->ftp);pthread_mutex_destroy(&l->lock);
+    while(l->created_count)created_free(l,&l->created[l->created_count-1]);
     memory_free(l->buf);wipe(l,sizeof(*l));memory_free(l);
 }

@@ -693,6 +693,10 @@ enum {
     I18N_KEYBOARD_SAVE,   /* keyboard.save */
     I18N_KEYBOARD_SEARCH,   /* keyboard.search */
     I18N_KEYBOARD_SPACE,   /* keyboard.space */
+    I18N_LAN_FTP_ADDRESS,   /* lan.ftp.address */
+    I18N_LAN_FTP_PLAIN,   /* lan.ftp.plain */
+    I18N_LAN_FTP_UNAVAILABLE,   /* lan.ftp.unavailable */
+    I18N_LAN_FTP_UPLOADING,   /* lan.ftp.uploading */
     I18N_LAN_PAGE_DONE,   /* lan.page.done */
     I18N_LAN_PAGE_INPUT,   /* lan.page.input */
     I18N_LAN_PAGE_LATER,   /* lan.page.later */
@@ -726,6 +730,7 @@ enum {
     I18N_LAN_WEB_ERR_FAILED,   /* lan.web.err_failed */
     I18N_LAN_WEB_ERR_NAME,   /* lan.web.err_name */
     I18N_LAN_WEB_ERR_SPACE,   /* lan.web.err_space */
+    I18N_LAN_WEB_FTP_COUNT,   /* lan.web.ftp_count */
     I18N_LAN_WEB_GAMES,   /* lan.web.games */
     I18N_LAN_WEB_GAMES_NONE,   /* lan.web.games_none */
     I18N_LAN_WEB_IMPORTS,   /* lan.web.imports */

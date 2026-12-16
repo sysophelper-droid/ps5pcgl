@@ -7,6 +7,7 @@
 int np_init(void);
 int np_socket(int datagram);
 int np_nonblock(int fd);
+void np_oob_inline(int fd);
 int np_rcvbuf(int fd,int bytes);
 void np_close(int fd);
 int np_error(void);

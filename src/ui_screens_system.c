@@ -997,11 +997,20 @@ static void settings_list(UiCanvas *c, const UiFrameInput *in, int overlay, unsi
         const UiLanWeb *w = &m->lan_web;
         I18N_FORMAT(line, sizeof(line), I18N_SETTINGS_LANWEB_ADDRESS, I18N_ARG_STR("address", w->url));
         (void)ui_text_fit(c, UI_FONT_SMALL, line, panel.x + 32, panel.y + 60, panel.w - 64, UI_COLOR_TEXT);
+        if (w->ftp_url[0] || w->ftp_unavailable) {
+            if (w->ftp_unavailable) snprintf(line, sizeof(line), "%s", i18n_text(I18N_LAN_FTP_UNAVAILABLE));
+            else {
+                I18N_FORMAT(line, sizeof(line), I18N_LAN_FTP_ADDRESS, I18N_ARG_STR("address", w->ftp_url));
+            }
+            (void)ui_text_fit(c, UI_FONT_SMALL, line, panel.x + 32, panel.y + 100, panel.w - 64, UI_COLOR_TEXT);
+        }
+        int ftp_y = (w->ftp_url[0] || w->ftp_unavailable) ? 40 : 0;
         I18N_FORMAT(help, sizeof(help), I18N_SETTINGS_LANWEB_CODE, I18N_ARG_STR("code", w->code));
-        (void)ui_text_fit(c, UI_FONT_BODY, help, panel.x + 32, panel.y + 120, panel.w - 64, UI_COLOR_ACCENT);
-        if (w->qr.size >= 21u && w->qr.size <= STEAM_QR_MAX_SIDE) draw_qr(c, &w->qr, dl_make_rect(panel.x + 32, panel.y + 150, 230, 230));
-        (void)ui_text_wrap(c, UI_FONT_SMALL, i18n_text(I18N_SETTINGS_LANWEB_HELP_ON), panel.x + 286, panel.y + 180, panel.w - 318, 6, 38, UI_COLOR_TEXT);
-        (void)ui_text_wrap(c, UI_FONT_SMALL, i18n_text(w->locked ? I18N_SETTINGS_LANWEB_LOCKED : w->uploading ? I18N_SETTINGS_LANWEB_UPLOADING : I18N_SETTINGS_LANWEB_HTTP),
+        (void)ui_text_fit(c, UI_FONT_BODY, help, panel.x + 32, panel.y + 120 + ftp_y, panel.w - 64, UI_COLOR_ACCENT);
+        if (w->qr.size >= 21u && w->qr.size <= STEAM_QR_MAX_SIDE) draw_qr(c, &w->qr, dl_make_rect(panel.x + 32, panel.y + 150 + ftp_y, 230, 230));
+        (void)ui_text_wrap(c, UI_FONT_SMALL, i18n_text(I18N_SETTINGS_LANWEB_HELP_ON), panel.x + 286, panel.y + 180 + ftp_y, panel.w - 318, 6, 38, UI_COLOR_TEXT);
+        (void)ui_text_wrap(c, UI_FONT_SMALL, i18n_text(w->locked ? I18N_SETTINGS_LANWEB_LOCKED : w->ftp_uploading ? I18N_LAN_FTP_UPLOADING :
+                           w->uploading ? I18N_SETTINGS_LANWEB_UPLOADING : w->ftp_url[0] ? I18N_LAN_FTP_PLAIN : I18N_SETTINGS_LANWEB_HTTP),
                            panel.x + 32, panel.y + 425, panel.w - 64, 3, 40, UI_COLOR_ACCENT);
     }
     if (overlay) return;

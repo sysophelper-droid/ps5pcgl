@@ -11,6 +11,7 @@
  *   name <text> | path <text>                 lan_web_name_check / lan_web_path_check -> {"ok"}
  *   json <text>                               lan_web_test_json -> {"out"} */
 #include "lan_web.h"
+#include "lan_ftp.h"
 #include "diagnostics.h"
 #include "i18n.h"
 #include "memory_budget.h"
@@ -50,6 +51,12 @@ int main(void){
             LanWebConfig c={internal_parent,local_dir,!strcmp(arg,"pl")?I18N_LANG_PL:I18N_LANG_EN,games,rescan,NULL};
             char url[LAN_WEB_URL_MAX],code[LAN_WEB_CODE_DIGITS+1];errno=0;w=lan_web_start(&c,url,sizeof(url),code,sizeof(code));
             printf("{\"rc\":%d,\"errno\":%d",w?0:-1,w?0:errno);jstr("url",w?url:"");jstr("code",w?code:"");printf("}\n");}
+        else if(!strcmp(line,"ftp-timeouts")){unsigned rate,idle,data;
+            if(sscanf(arg,"%u %u %u",&rate,&idle,&data)!=3){printf("{\"rc\":-1}\n");fflush(stdout);continue;}
+            lan_ftp_test_timeouts(rate,idle,data);printf("{\"rc\":0}\n");}
+        else if(!strcmp(line,"ftp")){char url[64];errno=0;int rc=lan_web_enable_ftp(w),e=errno;lan_web_ftp_address(w,url,sizeof(url));
+            printf("{\"rc\":%d,\"errno\":%d",rc,e);jstr("url",url);printf("}\n");}
+        else if(!strcmp(line,"ftp-stats")){LanWebStats s;lan_web_stats(w,&s);printf("{\"uploading\":%d}\n",s.ftp_uploading);}
         else if(!strcmp(line,"stats")){LanWebStats s;lan_web_stats(w,&s);
             printf("{\"state\":%d,\"port\":%u,\"connections\":%u,\"refused\":%u,\"bad_requests\":%u,\"bad_codes\":%u,\"lockouts\":%u,\"pairings\":%u,"
                    "\"unauthorized\":%u,\"folders\":%u,\"files\":%u,\"adds\":%u,\"failed_uploads\":%u,\"parts_removed\":%u,\"bytes\":%llu,\"uploading\":%d,\"locked\":%d,\"error\":%d,"

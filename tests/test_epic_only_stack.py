@@ -31,7 +31,7 @@ from tests.test_game_launch import pe_stub, manifest, VERSION  # noqa: E402
 
 UI = ['navigation.c', 'app_shell.c', 'ui_bridge.c', 'ui_bridge_net.c', 'issue_report.c', 'game_preset.c', 'i18n.c', 'i18n_plural.c',
       # the GOG account the bridge links (not created by this stack: no GOG account)
-      'gog_account.c', 'provider_gog.c', 'gog_auth.c', 'gog_library.c', 'html_text.c', 'gog_json.c', 'lan_paste.c', 'lan_web.c']   # 1.4.5 "Dostęp przez sieć" (docs/LAN_ACCESS.md)
+      'gog_account.c', 'provider_gog.c', 'gog_auth.c', 'gog_library.c', 'html_text.c', 'gog_json.c', 'lan_paste.c', 'lan_web.c', 'lan_ftp.c', 'lan_fs.c']   # 1.4.5 "Dostęp przez sieć" (docs/LAN_ACCESS.md)
 LAUNCH = ['game_launch.c', 'local_batch.c', 'gog_task.c', 'cef_proxy.c', 'game_data.c', 'install_store.c', 'storage_targets.c', 'pe_image.c', 'steamstub.c', 'game_profile.c', 'steamworks_layer.c',
           'runtime_prospero.c', 'runtime_launch.c', 'psfwd_tile.c', 'smp_client.c', 'lapy_client.c', 'epic_store.c', 'epic_launch.c',
           'epic_playtime.c', 'steam_presence.c', 'local_games.c', 'local_library.c', 'provider_local.c', 'local_meta.c', 'local_manage.c',

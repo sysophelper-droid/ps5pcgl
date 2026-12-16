@@ -70,7 +70,7 @@ PAYLOAD_NETWORK_SOURCES = frozenset({
     # socket of net_platform: sceNetBind/Listen/Accept).
     "gog_account.c", "provider_gog.c", "lan_paste.c",
     # "Dostęp przez sieć" (1.4.5, docs/LAN_ACCESS.md): the import web page while the app is open (listening socket of net_platform).
-    "lan_web.c",
+    "lan_web.c", "lan_ftp.c", "lan_fs.c",
     # GOG stage 2 (install/launch/cloud): the chunk CDN and secure links (steam_transport, steam_cdn), the install
     # orchestration (steam_cdn, content-system) and GOG Cloud (steam_tls, auth). gog_launch.c (facts file, command line,
     # registry fragment) and gog_playtime.c (queue; transport injected) have no network code and stay.

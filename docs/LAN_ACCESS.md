@@ -1,13 +1,12 @@
-# Dostęp przez sieć (strona WWW do importu gier)
+# Dostęp przez sieć (import przez WWW i FTP)
 
 [English version](en/LAN_ACCESS.md)
 
-Stan: 1.4.5 (test), zaimplementowane na hoście 2026-12-15; próby na konsoli: [LAN_ACCESS_VERIFICATION.md](LAN_ACCESS_VERIFICATION.md)
-(dokument roboczy, poza repozytorium publicznym). Moduł: `src/lan_web.c` (`lan_web.h`), podłączenie w `src/ui_bridge_net.c`.
+Stan 1.4.5 (test). Moduły `src/lan_web.c`, `src/lan_ftp.c` i `src/lan_fs.c` są podłączone w `src/ui_bridge_net.c`.
 
-Przeglądarka na komputerze albo telefonie w tej samej sieci domowej wysyła gry na konsolę do **nowego folderu importu**
-i dodaje je jako gry lokalne ([LOCAL_GAMES.md](LOCAL_GAMES.md)). Działa **tylko**, gdy gracz włączył przełącznik i aplikacja
-jest otwarta. FTP: nie w tej wersji (do zrobienia osobno).
+Przeglądarka albo klient FTP w tej samej sieci domowej wysyła gry na konsolę do **nowego folderu importu**.
+Z przeglądarki można dodać ukończony import jako grę lokalną. Dostęp działa, gdy gracz włączył przełącznik i aplikacja
+jest otwarta. [Gry lokalne](LOCAL_GAMES.md)
 
 ## 1. Na konsoli
 
@@ -16,11 +15,11 @@ Ustawienia > Biblioteka i pobieranie > **Dostęp przez sieć** (Wyłączone / W�
 | Zachowanie | Szczegóły |
 | --- | --- |
 | Domyślnie | Wyłączone przy każdym starcie aplikacji; wybór nie jest zapisywany |
-| Włączenie | Serwer startuje od razu; panel opisu pokazuje adres `http://<IP konsoli>:<port>/`, kod QR tego adresu i **6-cyfrowy kod parowania** |
+| Włączenie | Serwer startuje od razu; panel opisu pokazuje adres `http://<IP konsoli>:<port>/`, kod QR tego adresu, adres FTP i wspólny **6-cyfrowy kod parowania** |
 | Kod parowania | Losowy, nowy przy każdym włączeniu; nigdy nie trafia do logów ani diagnostyki |
 | Start gry | Włączenie jest zablokowane podczas uruchamiania gry. Przed przekazaniem sterowania do runtime interfejs zleca zatrzymanie i czeka na zakończenie zapisów. Jeśli przez 10 sekund nie ma potwierdzenia, start kończy się błędem zajętości. Ponowne włączenie serwera wymaga nowego kodu. |
 | Wyłączenie / wyjście z aplikacji | Wyłączenie natychmiast zamyka gniazdo nasłuchujące. Wiersz pokazuje „Zatrzymywanie…”, gdy wątek w tle przerywa żądanie i kończy rozpoczętą operację na dysku. Adres i kod znikają od razu. Sesje przeglądarek wygasają przy zatrzymaniu. |
-| Błąd startu | Wiersz zostaje „Wyłączone”, opis: brak sieci lokalnej albo zajęte porty; ponowny wybór próbuje jeszcze raz |
+| Błąd startu | Przy błędzie WWW wiersz zostaje „Wyłączone”. Gdy zawiedzie sam FTP, panel pokazuje „FTP niedostępne”, a strona WWW działa dalej. |
 | Port | Pierwszy wolny z 9040–9049 (9030–9039: strona logowania GOG, 9022: diagnostyka) |
 
 Podczas pracy opis pokazuje też: „Trwa odbieranie pliku z przeglądarki” oraz blokadę po błędnych kodach.
@@ -39,7 +38,7 @@ nagłówka `Accept-Language` (inaczej: język aplikacji). Teksty pochodzą z wbu
    Pamięć wewnętrzna tylko wtedy, gdy katalog prywatny leży w `/data` (jak `APP_PATH_LOCAL`).
 3. **Nowa gra do folderu importu** — wybierz nośnik, nazwę nowego folderu oraz folder gry lub pojedyncze pliki.
    Przeglądarka deklaruje liczbę plików podczas tworzenia importu. Każdy plik trafia strumieniem do pliku tymczasowego
-   `.pcgl-upload-<32 cyfry szesnastkowe>.pcgl-part` tworzonego na wyłączność w katalogu `ps5pcgl-import` nośnika.
+   `.pcgl-upload-v2-<32 cyfry szesnastkowe>.pcgl-part` tworzonego na wyłączność w katalogu `ps5pcgl-import` nośnika.
    W pamięci wewnętrznej ten katalog leży w katalogu prywatnym aplikacji. Po synchronizacji plik trafia do nazwanego
    folderu importu i zostaje zapisany w wykazie w pamięci.
 4. **Foldery importu** — przeglądarka pokazuje **„Dodaj jako grę lokalną”** po zapisaniu wszystkich zadeklarowanych plików
@@ -49,8 +48,10 @@ nagłówka `Accept-Language` (inaczej: język aplikacji). Teksty pochodzą z wbu
    bajtowo wariant `Games` bez względu na wielkość liter, który musi być prawdziwym folderem. Dodawanie tworzy `Games`
    tylko przy braku wariantów. Istniejący klucz `data/<nazwa>` lub `usb/<nazwa>` powoduje odmowę bez względu na wielkość
    liter, także na innych nośnikach USB i rozszerzonych oraz w rejestrze ID gier lokalnych. Po przeniesieniu aplikacja
-   synchronizuje oba katalogi nadrzędne, jeśli nośnik to obsługuje, i zleca skan biblioteki. Start serwera usuwa rozpoznane
-   zwykłe pliki tymczasowe z jednym dowiązaniem, wyłącznie z głównego poziomu katalogu importu dostępnych nośników.
+   synchronizuje oba katalogi nadrzędne, jeśli nośnik to obsługuje, i zleca skan biblioteki. Na exFAT/FAT, rozpoznanym
+   przez `statfs`, sprawdzenie pliku używa nazwy, rozmiaru i czasu modyfikacji z dokładnością do sekundy.
+   Przy starcie serwer usuwa rozpoznane pliki tymczasowe z głównego poziomu katalogu importu. Ponawia też usunięcie
+   nazwy tymczasowej po publikacji przez dowiązanie. Plik staje się dostępny przez FTP po usunięciu tej drugiej nazwy.
 5. **Gry lokalne** — lista nazw gier lokalnych (tylko tekst).
 
 ## 3. Bezpieczeństwo
@@ -65,7 +66,7 @@ nagłówka `Accept-Language` (inaczej: język aplikacji). Teksty pochodzą z wbu
 | Dowiązania | Każdy człon ścieżki jest otwierany przez zweryfikowany deskryptor katalogu z `O_DIRECTORY\|O_NOFOLLOW` i sprawdzany przez `fstat`. Pliki tymczasowe mają losowe nazwy i są tworzone z `O_EXCL`. Istniejący cel publikacji jest odrzucany. |
 | Zapis poza importem | Wysyłanie i weryfikacja używają deskryptorów katalogów wybranego nośnika oraz importu utworzonego przez to parowanie. Sprzątanie używa deskryptorów katalogów i omija dowiązania. |
 | Przepełnienie dysku | Świeży odczyt miejsca z deskryptora musi się udać i wykazać dostępne miejsce przed utworzeniem pliku lub folderu. Do budżetu wliczają się `Content-Length`, rezerwa nośnika i metadane. Podczas długiego zapisu miejsce jest sprawdzane ponownie. |
-| Zasoby | Jedno połączenie naraz (kolejka 8). Pierwszy bajt w 2 s, całe nagłówki w 10 s od przyjęcia połączenia. Wysyłanie ma 30 s na rozpęd i wymaga 64 KiB/s w każdym 30-sekundowym oknie. Łączny termin to 30 s plus zadeklarowany rozmiar podzielony przez 64 KiB/s. Limity to 8 KiB nagłówków, 2 KiB na wiersz żądania, 48 nagłówków, 256 B na logowanie, 32 aktywne importy, 8192 planowane pliki i 16 384 utworzone pliki i foldery na uruchomienie serwera. Bufor wysyłania zajmuje 256 KiB z `memory_budget`. |
+| Zasoby | WWW obsługuje jedno połączenie naraz (kolejka 8). Pierwszy bajt w 2 s, całe nagłówki w 10 s od przyjęcia połączenia. Wysyłanie ma 30 s na rozpęd i wymaga 64 KiB/s w każdym 30-sekundowym oknie. Łączny termin to 30 s plus zadeklarowany rozmiar podzielony przez 64 KiB/s. Limity WWW to 8 KiB nagłówków, 2 KiB na wiersz żądania, 48 nagłówków i 256 B na logowanie. WWW i FTP dzielą limity 32 aktywnych importów, 8192 miejsc w wykazach i 16 384 operacji utworzenia pliku lub folderu na uruchomienie. Limit podfolderów w jednym imporcie to 8192. Każde połączenie przesyłające plik ma bufor 256 KiB z `memory_budget`. |
 | Wstrzyknięcie treści | Strony stałe, teksty z ucieczką HTML, dane w JSON z ucieczką `<>&'"`, skrypt wstawia nazwy tylko jako `textContent`; CSP `default-src 'none'; script-src 'self'; …`, `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, `no-store` |
 | Podsłuch | **Zwykły HTTP bez szyfrowania** — tylko zaufana sieć domowa (napis na stronie i w opisie na konsoli) |
 | Prywatność | Bez telemetrii; moduł niczego nie loguje — kod, tokeny, nazwy plików i adresy nie opuszczają modułu |
@@ -81,16 +82,16 @@ Zdarzenie `local.scan` ([LOCAL_GAMES.md](LOCAL_GAMES.md) §6), tylko kody i licz
 | 42 | błąd gniazda w trakcie pracy (serwer zatrzymany) | errno |
 | 43 | serwer zatrzymany | liczba zapisanych plików |
 | 44 | zlecono zatrzymanie serwera przed startem gry | 0 |
+| 45 | start FTP nieudany, WWW nadal działa | errno |
 
 ## 5. Ograniczenia
 
 - Strona odrzuca zestaw plików z nazwami spoza dozwolonego ASCII. Grę z takimi nazwami należy skopiować przez USB.
-- Brak wznawiania przerwanego pliku i brak równoległego wysyłania (jedno połączenie naraz).
+- Przerwany plik przesyła się od początku. WWW przyjmuje jeden zapis naraz. Podczas wysyłania przez FTP strona zwraca komunikat o zajętości przy próbie zapisu lub dodania gry.
 - Inna podsieć niż /24 konsoli (np. telefon w sieci gościnnej) jest odrzucana.
 - Wykaz wygasa po zatrzymaniu serwera. Nieukończone foldery pozostają w katalogu importu i można je usunąć ręcznie.
 - Na nośnikach FreeBSD, które wymagają zmiany nazwy po sprawdzeniu celu, niezależny zapis może nastąpić między
   sprawdzeniem a zmianą nazwy. Import jest niedostępny, jeśli jądro odmawia operacji względem deskryptorów katalogów.
-- FTP: poza zakresem tej wersji.
 
 ## 6. Testy
 
@@ -98,3 +99,31 @@ Zdarzenie `local.scan` ([LOCAL_GAMES.md](LOCAL_GAMES.md) §6), tylko kody i licz
 (kod QR adresu), `tests/test_ui_bridge.py` (zatrzymanie, przełącznik i równoległy start),
 `tests/test_app_shell.py` i `tests/test_ui_screens.py` (wiersz Ustawień). Wyniki i próby na konsoli opisuje
 [LAN_ACCESS_VERIFICATION.md](LAN_ACCESS_VERIFICATION.md).
+
+
+## 7. Dostęp przez FTP
+
+Włącz **Dostęp przez sieć** i użyj adresu FTP z panelu. W FileZilli wybierz zwykłe połączenie FTP bez TLS.
+Pozostaw domyślny tryb pasywny, transfer **Auto** i domyślną liczbę połączeń. W Eksploratorze plików Windows
+wpisz adres FTP w pasku adresu. W obu klientach podaj użytkownika `ps5` i **ten sam 6-cyfrowy kod co w przeglądarce**.
+
+| Ustawienie | Wartość |
+| --- | --- |
+| Port sterujący | Pierwszy wolny port TCP z 9050–9059. Panel pokazuje wybrany port. |
+| Port danych | Jeden port TCP z 9060–9069 na transfer lub listowanie (`PASV` / `EPSV`). Gniazdo przyjmuje dane tylko z IPv4 połączenia sterującego. |
+| Widoczne nośniki | `/internal`, `/usb0`–`/usb7`, `/extended` i `/m2`, zależnie od dostępności. Widoczne są tylko katalogi importu i istniejące korzenie gier lokalnych pod nazwą `Games`. |
+| Katalog importu | Wewnątrz `/<nośnik>/ps5pcgl-import/` można tworzyć foldery, przesyłać i pobierać pliki, zmieniać nazwy i usuwać pliki lub puste foldery. `Games` pozwala przeglądać zawartość bez pobierania i zmian. |
+| Parowanie | Tylko prywatny IPv4 konsoli i ta sama podsieć /24. Pięć nieudanych prób łącznie przez WWW i FTP blokuje parowanie w obu protokołach na minutę. |
+| Limity | Trzy sesje sterujące i po jednym połączeniu danych na sesję. Jeden zapis na ścieżkę pliku. Limit to 1024 bajty na polecenie z CRLF i 131 072 polecenia na sesję. Logowanie ma 30 s, bezczynne sterowanie 120 s, gotowość portu pasywnego 15 s, przerwa w danych 30 s. Transfer pliku wymaga średnio 64 KiB/s w każdym oknie 60 s i może trwać tak długo, jak utrzymuje tę prędkość. |
+
+FTP używa tych samych reguł nazw importu co WWW. Operacje sprawdzają katalogi przez deskryptory i pomijają dowiązania.
+`STOR` tworzy plik tymczasowy na wyłączność. Sprawdza zapas miejsca na początku, co najwyżej po kolejnych 64 MiB i przed
+publikacją ukończonego pliku pod wolną nazwą. `TYPE A` oraz `TYPE I` zachowują bajty pliku w obu kierunkach.
+`ABOR` przerywa transfer i usuwa plik tymczasowy, a sesja pozostaje otwarta. Wyłączenie przełącznika, wyjście z aplikacji
+i uruchomienie gry zamykają obie usługi. FTP działa bez szyfrowania w zaufanej sieci domowej.
+
+Prześlij cały folder gry jako nowy folder w `/<nośnik>/ps5pcgl-import/`. Gdy kolejka FTP się zakończy, otwórz stronę WWW,
+sparuj ją kodem z konsoli i odśwież listę importów. Kliknij **Dodaj jako grę lokalną** przy folderze i podaj łączną liczbę
+plików w folderze źródłowym razem z podfolderami. Przycisk sprawdza liczbę i całe drzewo na podstawie tego samego wykazu
+ukończonych plików co przy wysyłaniu przez WWW. Przed dodaniem usuń puste podfoldery. Dodaj folder przed wyłączeniem dostępu. Zmiany nazw plików z bieżącego
+importu FTP są dozwolone w obrębie tego samego importu. [Próby odbiorcze FTP](LAN_FTP_VERIFICATION.md)

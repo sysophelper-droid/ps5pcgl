@@ -638,6 +638,8 @@ typedef struct {
     uint8_t uploading;       /* a file is being received */
     uint8_t locked;          /* too many wrong codes: entry locked for a minute */
     char url[40];            /* "http://<ip>:<port>/" while ON */
+    char ftp_url[40];        /* passive FTP control address while ON */
+    uint8_t ftp_uploading, ftp_unavailable;
     char code[8];            /* 6 digits while ON */
     uint32_t files, adds;    /* files stored / folders added as local games in this run */
     SteamQRCode qr;          /* of url (size 0: none) */

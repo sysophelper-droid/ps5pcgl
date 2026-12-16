@@ -8,7 +8,7 @@
 
 The "Tests" column lists the `tests/test_*.py` files that name the `.c` file (own `test_<module>*` first, at most 4, the rest as "+N more"); "Depends on" lists the project headers (without `.h`) pulled in with `#include "…"` (without the own header and without `third_party/`).
 
-Modules: 168.
+Modules: 170.
 
 ## Platform and core
 
@@ -19,8 +19,10 @@ Modules: 168.
 | [`src/diagnostics.c`](../../src/diagnostics.c) | Fixed-code JSON diagnostics over UDP (no secrets, codes and aggregates only) | `diagnostics.h` | net_platform | `test_diagnostics`, `test_epic_account`, `test_gog_account`, `test_installer` (+3 more) |
 | [`src/input_keyboard.c`](../../src/input_keyboard.c) | USB keyboard input in the application's text fields | `input_keyboard.h` | diagnostics | `test_input_keyboard` |
 | [`src/input_ps5.c`](../../src/input_ps5.c) | DualSense input through scePad mapped to navigation buttons | `input_ps5.h` | diagnostics | `test_navigation` |
+| [`src/lan_fs.c`](../../src/lan_fs.c) | Anchored filesystem access for LAN imports | `lan_fs.h` | — | `test_epic_only_stack`, `test_lan_ftp`, `test_lan_web`, `test_ps5_build` |
+| [`src/lan_ftp.c`](../../src/lan_ftp.c) | Passive FTP for LAN imports and local Games listings | `lan_ftp.h` | lan_fs, memory_budget, net_platform | `test_lan_ftp`, `test_epic_only_stack`, `test_lan_web`, `test_ps5_build` |
 | [`src/lan_paste.c`](../../src/lan_paste.c) | One-time LAN page for pasting a login code from a phone | `lan_paste.h` | i18n, memory_budget, net_platform | `test_lan_paste`, `test_epic_only_stack`, `test_gog_account`, `test_lan_web` (+2 more) |
-| [`src/lan_web.c`](../../src/lan_web.c) | LAN web page for importing games while the app is open | `lan_web.h` | i18n, lan_paste, local_games, memory_budget, net_platform, storage_targets | `test_lan_web`, `test_epic_only_stack`, `test_ps5_build` |
+| [`src/lan_web.c`](../../src/lan_web.c) | LAN web page for importing games while the app is open | `lan_web.h` | i18n, lan_fs, lan_ftp, lan_paste, local_games, memory_budget, net_platform, storage_targets | `test_lan_web`, `test_epic_only_stack`, `test_ps5_build` |
 | [`src/lapy_client.c`](../../src/lapy_client.c) | Lapy elevation client (elfldr one-shot helper over local TCP) | `lapy_client.h` | diagnostics, memory_budget, net_platform, runtime_prospero | `test_lapy_client`, `test_epic_only_stack`, `test_game_launch`, `test_ps5_build` (+1 more) |
 | [`src/main.c`](../../src/main.c) | Payload entry point: start-up order, stores, workers and the frame loop | — | app_paths, app_update, app_version, build_info, diagnostics, download_manager, i18n_store, input_keyboard, lapy_client, memory_budget, net_platform, psfwd_tile, runtime_fetch, runtime_launch, runtime_prospero, system_update, ui_bridge, video_ps5 | `test_main_startup`, `test_diagnostics`, `test_docs_parity`, `test_draw_vk` (+3 more) |
 | [`src/memory_budget.c`](../../src/memory_budget.c) | Managed memory budget (64-512 MiB) for large mapped buffers | `memory_budget.h` | diagnostics | `test_app_paths`, `test_app_update`, `test_cef_proxy`, `test_contract` (+85 more) |

@@ -558,6 +558,9 @@ LanWeb *lan_web_start(const LanWebConfig *config, char *url, size_t url_capacity
     ++lan_fake_starts; lan_fake_requested = lan_fake_ack = 0; atomic_store(&lan_fake_live, 1);
     snprintf(url, url_capacity, "http://198.51.100.20:9040/"); snprintf(code, code_capacity, "123456"); return (LanWeb *)(void *)&lan_fake_object;
 }
+static int lan_fake_ftp_starts, lan_fake_ftp_busy;
+int lan_web_enable_ftp(LanWeb *l) { if (!l) return -1; ++lan_fake_ftp_starts; if (lan_fake_ftp_busy) { errno=EADDRINUSE; return -1; } return 0; }
+void lan_web_ftp_address(LanWeb *l,char *out,size_t cap) { if (l) snprintf(out,cap,"%s",lan_fake_ftp_busy?"":"ftp://198.51.100.20:9050"); }
 void lan_web_stats(LanWeb *l, LanWebStats *out)
 {
     memset(out, 0, sizeof(*out)); if (!l) return;
@@ -1318,11 +1321,15 @@ int main(void)
         NetworkStatus ln = status; ln.auth_state = 3; queue.account_ready = 1;
         UiIntent on = {UI_INTENT_LAN_WEB, 0, 1}, off = {UI_INTENT_LAN_WEB, 0, 0}, play = {UI_INTENT_PLAY, GAME, 0};
         for (int timeout = 0; timeout < 2; ++timeout) {
+            lan_fake_ftp_busy = timeout;
             uint64_t now = 10000; int starts = start_calls, stops = lan_fake_stops;
             memset(&cloud, 0, sizeof(cloud)); b = ui_bridge_net_create(&network_object, &images_object, &dm_object);
             CHECK(b); m = ui_bridge_model(b); ui_bridge_sync(b, &ln, &r, now++);
             CHECK(!ui_bridge_intent(b, &on, now++)); ui_bridge_sync(b, &ln, &r, now++);
-            CHECK(m->lan_web.state == UI_LAN_WEB_ON && m->lan_web.uploading && m->lan_web.code[0]);
+            CHECK(m->lan_web.state == UI_LAN_WEB_ON && m->lan_web.uploading && m->lan_web.code[0] &&
+                  !strcmp(m->lan_web.url,"http://198.51.100.20:9040/") &&
+                  m->lan_web.ftp_unavailable == timeout &&
+                  !strcmp(m->lan_web.ftp_url,timeout?"":"ftp://198.51.100.20:9050"));
             CHECK(!ui_bridge_intent(b, &play, now++));
             CHECK(ui_bridge_intent(b, &on, now++) == 1 && m->notice == UI_NOTICE_BUSY);
             for (int i = 0; i < 300 && m->lan_web.state != UI_LAN_WEB_STOPPING; ++i) {
@@ -1347,7 +1354,7 @@ int main(void)
             CHECK(m->launch.state == (timeout ? UI_LAUNCH_FAILED : UI_LAUNCH_WAITING) && start_calls == starts + !timeout);
             ui_bridge_destroy(b);
         }
-        CHECK(lan_fake_starts == 2 && lan_fake_stops == 2); lan_fake_on = 0; ui_bridge_net_set_local(NULL);
+        CHECK(lan_fake_starts == 2 && lan_fake_ftp_starts == 2 && lan_fake_stops == 2); lan_fake_on = 0; ui_bridge_net_set_local(NULL);
     }
     ui_bridge_net_set_epic(NULL);
     CHECK(!ui_bridge_net_create(NULL, NULL, NULL) && errno == EINVAL);

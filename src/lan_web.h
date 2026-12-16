@@ -18,6 +18,7 @@
  * paths, links never followed (directory-relative I/O, O_NOFOLLOW), fixed pages with
  * HTML/JSON escaping, CSP without inline scripts. Plain HTTP (home network only, said on the page and in the help text).
  * Nothing is logged here: the code, the tokens, file names and peers never leave the module; callers read the counters. */
+#include "lan_fs.h"
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -39,20 +40,20 @@
 #define LAN_WEB_LOCK_MS 60000u
 #define LAN_WEB_SESSIONS 4u             /* paired browsers at once (the oldest goes) */
 #define LAN_WEB_TOKEN_HEX 32u           /* 128 random bits */
-#define LAN_WEB_NAME_MAX 120u           /* bytes of a folder / file name */
-#define LAN_WEB_REL_MAX 512u            /* bytes of a file path inside the import folder */
-#define LAN_WEB_DEPTH_MAX 16u           /* folder levels of that path */
+#define LAN_WEB_NAME_MAX LAN_FS_NAME_MAX           /* bytes of a folder / file name */
+#define LAN_WEB_REL_MAX LAN_FS_REL_MAX            /* bytes of a file path inside the import folder */
+#define LAN_WEB_DEPTH_MAX LAN_FS_DEPTH_MAX           /* folder levels of that path */
 #define LAN_WEB_GAMES_MAX 512u          /* local games listed */
 #define LAN_WEB_CREATED_MAX 32u         /* import folders created per server run (uploads go only there) */
 #define LAN_WEB_FILES_MAX 8192u         /* manifest entries reserved across active imports */
+#define LAN_WEB_DIRS_MAX 8192u          /* successful subdirectory creations per import */
 #define LAN_WEB_ENTRIES_MAX 16384u      /* file and directory creations per server run, including failed upload temporaries */
 #define LAN_WEB_BUFFER (256u*1024u)     /* upload buffer (memory_alloc) */
 #define LAN_WEB_WALK_MAX 32768u         /* entries visited by one manifest validation / import root cleanup */
-#define LAN_WEB_SLACK (64ull*1024u*1024u) /* kept free on top of the reserve (folder entries, the file system's own data) */
+#define LAN_WEB_SLACK LAN_FS_SLACK /* kept free on top of the reserve (folder entries, the file system's own data) */
 #define LAN_WEB_URL_MAX 40u             /* "http://255.255.255.255:65535/" + NUL */
-#define LAN_WEB_IMPORT_DIR "ps5pcgl-import"
-#define LAN_WEB_PART ".pcgl-part"
-#define LAN_WEB_TEMP_PREFIX ".pcgl-upload-"
+#define LAN_WEB_IMPORT_DIR LAN_FS_IMPORT_DIR
+#define LAN_WEB_PART LAN_FS_PART
 enum {LAN_WEB_RUNNING=1,LAN_WEB_FAILED /* socket error */,LAN_WEB_STOPPED};
 /* A local game for the page (name shown as text only). root: 0 internal, 1 a drive. */
 typedef struct {char name[256];uint8_t root;} LanWebGame;   /* name: UTF-8, cut at a character boundary */
@@ -80,6 +81,7 @@ typedef struct {
     unsigned failed_uploads;       /* uploads refused or broken (names, space, short body, IO) */
     unsigned parts_removed;        /* recognized leftover temporaries removed at the start */
     uint64_t bytes;                /* bytes of stored files */
+    int ftp_uploading;             /* number of in-flight FTP uploads */
     int uploading;                 /* 1 while a file is being received */
     int locked;                    /* 1 while the code is locked */
     int error;                     /* errno of a socket failure (FAILED), 0 none */
@@ -90,6 +92,9 @@ typedef struct LanWeb LanWeb;
  * (>= LAN_WEB_CODE_DIGITS+1; shown on the console, never logged). config strings are copied. NULL with errno: EINVAL,
  * EADDRNOTAVAIL (no private IPv4 address), EADDRINUSE (ports busy), ENOMEM. */
 LanWeb *lan_web_start(const LanWebConfig *config,char *url,size_t url_capacity,char *code,size_t code_capacity);
+/* Owner thread: starts the FTP listener on this interface and shares this run's code and lockout. */
+int lan_web_enable_ftp(LanWeb *);
+void lan_web_ftp_address(LanWeb *,char *,size_t);
 int lan_web_state(LanWeb *);                       /* LAN_WEB_*; STOPPED for NULL */
 void lan_web_stats(LanWeb *,LanWebStats *out);
 /* Owner thread only. Request is asynchronous. Once stats.finished is set, stop joins and frees without waiting on I/O.
@@ -107,7 +112,8 @@ int lan_web_path_check(const char *path);
 /* bind_ip: address to listen on (loopback allowed); anchor_ip: the /24 of peers (NULL = bind_ip); read/idle/lock in ms
  * (0 = defaults); port: first port (0 = LAN_WEB_PORT); slack: bytes kept free on top of the reserve (~0 = default). */
 void lan_web_test_config(const char *bind_ip,const char *anchor_ip,unsigned read_ms,unsigned idle_ms,unsigned lock_ms,unsigned port,uint64_t slack);
-enum {LAN_WEB_TEST_SPACE=1,LAN_WEB_TEST_READDIR=2,LAN_WEB_TEST_STAT=4,LAN_WEB_TEST_BEFORE_FILE=8,LAN_WEB_TEST_IN_WALK=16};
+enum {LAN_WEB_TEST_SPACE=1,LAN_WEB_TEST_READDIR=2,LAN_WEB_TEST_STAT=4,LAN_WEB_TEST_BEFORE_FILE=8,LAN_WEB_TEST_IN_WALK=16,
+      LAN_WEB_TEST_COARSE=32,LAN_WEB_TEST_UNLINK=64};
 void lan_web_test_faults(unsigned flags,unsigned grace_ms,unsigned entries_max);
 unsigned lan_web_test_waiting(void);
 /* Escaping helpers: bytes written, 0 when it does not fit. */

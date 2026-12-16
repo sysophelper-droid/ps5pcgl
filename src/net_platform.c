@@ -99,6 +99,15 @@ int np_nonblock(int fd) {
     return fcntl(fd,F_SETFL,flags|O_NONBLOCK);
 #endif
 }
+/* Telnet Synch can mark the FTP data-mark byte as urgent. Read it in stream order. */
+void np_oob_inline(int fd) {
+    int one=1;
+#if NATIVE_NET
+    (void)sceNetSetsockopt(fd,SOL_SOCKET,SO_OOBINLINE,&one,sizeof(one));
+#else
+    (void)setsockopt(fd,SOL_SOCKET,SO_OOBINLINE,&one,sizeof(one));
+#endif
+}
 
 void np_close(int fd) {
     if(fd<0) return;
@@ -142,10 +151,13 @@ int np_connected(int fd) {
 int np_listen_tcp(const char *ip,unsigned port,int backlog) {
     struct in_addr check;if(!ip||!port||port>65535||inet_pton(AF_INET,ip,&check)!=1||!check.s_addr) {errno=EINVAL;return -1;}   /* never 0.0.0.0 */
     int fd=np_socket(0);if(fd<0) return -1;
-    struct sockaddr_in a=address(ip,port);int rc;
+    struct sockaddr_in a=address(ip,port);int rc,one=1;
+    /* Allow a passive FTP listener to reuse a port whose accepted socket is in TIME_WAIT. */
 #if NATIVE_NET
+    (void)sceNetSetsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one));
     rc=sceNetBind(fd,(struct sockaddr *)&a,sizeof(a));if(!rc) rc=sceNetListen(fd,backlog>0?backlog:1);
 #else
+    (void)setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one));
     rc=bind(fd,(struct sockaddr *)&a,sizeof(a));if(!rc) rc=listen(fd,backlog>0?backlog:1);
 #endif
     if(rc||np_nonblock(fd)<0) {int e=np_error();np_close(fd);errno=e?e:EIO;return -1;}

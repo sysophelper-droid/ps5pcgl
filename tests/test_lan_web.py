@@ -17,11 +17,12 @@ import unittest
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent.parent
-SOURCES = ['lan_web.c', 'lan_paste.c', 'net_platform.c', 'memory_budget.c', 'i18n.c', 'i18n_plural.c', 'i18n_parse.c', 'storage_targets.c',
+SOURCES = ['lan_web.c', 'lan_ftp.c', 'lan_fs.c', 'lan_paste.c', 'net_platform.c', 'memory_budget.c', 'i18n.c', 'i18n_plural.c', 'i18n_parse.c', 'storage_targets.c',
            'local_games.c', 'local_batch.c', 'pe_image.c', 'app_paths.c', 'private_store.c', 'settings_platform.c']
 ENV = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0', 'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'}
 RUNNING, FAILED, STOPPED = 1, 2, 3
 SPACE_FAULT, READDIR_FAULT, STAT_FAULT, BEFORE_FILE, IN_WALK = 1, 2, 4, 8, 16
+COARSE_META, UNLINK_FAULT = 32, 64
 
 
 def free_port_block(n=10):
@@ -458,6 +459,50 @@ class LanWebTests(unittest.TestCase):
         self.assertEqual((outside / owned).read_bytes(), b'o')
         self.assertEqual((outside / owned).stat().st_nlink, 2)
         self.assertEqual(self.add(16, 'Old')[0], 404)
+        srv.cmd('stop'); self.finish(srv)
+
+    def test_link_publication_cleanup_retries_on_restart(self):
+        imp = self.usb / 'ps5pcgl-import'
+        srv = self.start(); self.login()
+        self.assertEqual(self.folder(16, 'Recover', 1)[0], 201)
+        self.assertEqual(srv.cmd('faults', UNLINK_FAULT, 0, 0)['rc'], 0)
+        self.assertEqual(self.upload(16, 'Recover', 'game.bin', b'data')[0], 500)
+        leaf = imp / 'Recover' / 'game.bin'
+        parts = list(imp.glob('.pcgl-upload-v2-*.pcgl-part'))
+        self.assertEqual(len(parts), 1)
+        self.assertEqual(leaf.stat().st_nlink, 2)
+        self.assertEqual(self.add(16, 'Recover')[0], 409)
+        srv.cmd('stop'); self.finish(srv)
+        srv = self.start(); self.login()
+        self.assertEqual(srv.cmd('stats')['parts_removed'], 1)
+        self.assertFalse(parts[0].exists())
+        self.assertEqual(leaf.stat().st_nlink, 1)
+        self.assertEqual(leaf.read_bytes(), b'data')
+        srv.cmd('stop'); self.finish(srv)
+
+    def test_fat_completion_uses_exact_path_size_and_mtime_seconds(self):
+        srv = self.start(); self.login()
+        self.assertEqual(srv.cmd('faults', COARSE_META, 0, 0)['rc'], 0)
+        self.assertEqual(self.folder(16, 'Fat', 1)[0], 201)
+        self.assertEqual(self.upload(16, 'Fat', 'bin/game.bin', b'data')[0], 201)
+        root = self.usb / 'ps5pcgl-import' / 'Fat'
+        leaf = root / 'bin/game.bin'
+        st = leaf.stat()
+        replacement = leaf.with_suffix('.tmp')
+        replacement.write_bytes(b'data')
+        second, nanosecond = divmod(st.st_mtime_ns, 10**9)
+        changed = second * 10**9 + ((nanosecond + 500000000) % 10**9)
+        os.utime(replacement, ns=(st.st_atime_ns, changed))
+        replacement.replace(leaf)
+        self.assertNotEqual(st.st_ino, leaf.stat().st_ino)
+        self.assertNotEqual(st.st_mtime_ns, leaf.stat().st_mtime_ns)
+        os.utime(leaf, ns=(st.st_atime_ns, changed + 10**9))
+        self.assertEqual(self.add(16, 'Fat')[0], 409)
+        os.utime(leaf, ns=(st.st_atime_ns, changed))
+        leaf.rename(leaf.with_name('wrong.bin'))
+        self.assertEqual(self.add(16, 'Fat')[0], 409)
+        leaf.with_name('wrong.bin').rename(leaf)
+        self.assertEqual(self.add(16, 'Fat')[0], 200)
         srv.cmd('stop'); self.finish(srv)
 
     def test_incomplete_manifest_and_failed_validation_never_add(self):
