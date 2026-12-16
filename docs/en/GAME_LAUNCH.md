@@ -75,6 +75,11 @@ progress on the launch screen and ends with a fixed error code + a Polish detail
      Since 1.2.0 (runtime `.23`, PEERS B32, Wine 1138) also `<runtime>/prefix-wgi.reg` (WGI classes `ArcadeStick`/`FlightStick`) —
      without a capability (the capability word is full): merged when the file is in the runtime folder (kind 2, stamp `wgi`);
      an older runtime has none — nothing.
+     Since 1.4.5 (runtime `.39`) also `<runtime>/prefix-cjk.reg` (CJK fallback font, Noto Sans CJK SC): migration of prefixes
+     made by an older template at game start — only when the runtime has that file and the font `NotoSansCJKsc-Regular.otf`
+     is in the prefix or in the ready base layer of its version; `runtime_prefix_cjk_registry` adds missing
+     `Fonts`/`FontSubstitutes` values and appends `SystemLink` links at the end of the list (existing values and order win), kind 3,
+     stamp `cjk` (`runtime.stage 855` = 12 merged, 13 already present, 14 error).
      Since 1.0.12, at every start (every runtime, every provider): the key `HKLM\System\…\ComputerName\ActiveComputerName`,
      which Wine reads in `GetComputerName` and which only wineboot creates (a volatile key from the `ComputerName` name) —
      wineboot does not run in the title (`failed to start wineboot`). `runtime_prefix_computer_name` adds it once as a plain key
@@ -358,7 +363,7 @@ response ≤ 1 MiB, timeout 5 s; worker thread only.
 | `runtime.failed` | 801–809 pipeline stage ended with an error | `GAME_LAUNCH_E_*` |
 | `runtime.stage` | 820 game prepared (`GAME_DRM_*`), 821 handed to the runtime (origin), 822 list of DLC without depots (added), 830 profile after the session (result), 840 `release` hook (operation), 842 `forget` hook, 843 `profiles.lst` cleanup (removed lines), 845 tile (SMP stage), 864 PhysX libraries from the game's installer (written; [PHYSX.md](PHYSX.md)) | as described |
 | `runtime.failed` | 841 cleanup in the `release`/`forget` hook (Steamworks status / errno), 843 writing `profiles.lst` during cleanup (errno), 850 invalid `--launch` in the application arguments | code |
-| `runtime.stage` | 855 registry from the runtime package (error = kind × 4 + state: kind 0 `media`, 1 `dotnet`, 2 `wgi`; state 0 merged, 1 already present, 2 error), 856 pad tuning written into `.profile` (1), 857 D3D12 without VKD3D → DXVK (1) | as described |
+| `runtime.stage` | 855 registry from the runtime package (error = kind × 4 + state: kind 0 `media`, 1 `dotnet`, 2 `wgi`, 3 `cjk` (1.4.5); state 0 merged, 1 already present, 2 error), 856 pad tuning written into `.profile` (1), 857 D3D12 without VKD3D → DXVK (1) | as described |
 | `runtime.failed` | 855 registry merge failed (e.g. `ENOENT` file missing in the package, `EINVAL` format) | errno |
 | `runtime.stage` / `runtime.failed` | 869 hand-off from the game's launcher | stage 1 profile saved, 2 executable role refused, 3 repair saved. Failed 0 read or validation, 2 profile write, 3 marker write, 4 repair write |
 | `runtime.stage` / `runtime.failed` | 880 reason of the last session ([SESSION_REASON.md](SESSION_REASON.md)): stage = `SESSION_REASON_*` code, for a missing MFC a second event 1000000 + Visual C++ year; failed = errno of the `.last` write | as described |

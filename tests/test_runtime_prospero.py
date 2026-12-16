@@ -539,6 +539,60 @@ class RuntimeProsperoTests(unittest.TestCase):
         self.assertEqual(codes[len(good):len(good)+len(bad)],[10]*len(bad))      # PROSPERO_ENV_D3D_CONFIG
         self.assertEqual(codes[-2:],[3,3])                                        # other names: PROSPERO_ENV_FAMILY
 
+    @unittest.skipUnless((ROOT / 'docker/runtime/prefix-cjk.reg').is_file(), 'runtime part of CJK (docker/runtime/prefix-cjk.reg) not merged yet')
+    def test_cjk_registry_merges_values_without_replacing_custom_fonts(self):
+        prefix = self.work / 'prefix'
+        prefix.mkdir()
+        hive = prefix / 'system.reg'
+        fragment = ROOT / 'docker/runtime/prefix-cjk.reg'
+        stamp = prefix / '.ps5steam-reg-cjk'
+        key = r'Software\\Microsoft\\Windows NT\\CurrentVersion'
+        link = r'NotoSansCJKsc-Regular.otf,Noto Sans CJK SC\0'
+        initial = '\n'.join([
+            'WINE REGISTRY Version 2', '',
+            fr'[{key}\\Fonts] 1', '"An installed font (TrueType)"="installed.ttf"', '',
+            fr'[{key}\\FontLink\\SystemLink] 1',
+            r'"tahoma"=str(7):"first.ttf,First\0second.ttf,Second\0"',
+            fr'"Arial"=str(7):"prior.ttf,Prior\0{link.lower()}"',
+            r'"Verdana"=str(7):"\0"',
+            r'"Other"=str(7):"other.ttf,Other\0"', '',
+            fr'[{key}\\FontSubstitutes] 1', '"Gulim"="Installed Korean Face"', '',
+            r'[Software\\Wine] 1', '"Keep"="Custom"', '',
+        ])
+        hive.write_text(initial)
+        result = self.h('cjk-registry', prefix, fragment)
+        self.assertEqual((result['rc'], result['managed_end']), (0, 0), result)
+        migrated = hive.read_text()
+        self.assertIn(fr'"tahoma"=str(7):"first.ttf,First\0second.ttf,Second\0{link}"', migrated)
+        self.assertIn(fr'"Arial"=str(7):"prior.ttf,Prior\0{link.lower()}"', migrated)
+        self.assertIn(fr'"Verdana"=str(7):"{link}"', migrated)
+        self.assertIn(r'"Other"=str(7):"other.ttf,Other\0"', migrated)
+        self.assertIn('"An installed font (TrueType)"="installed.ttf"', migrated)
+        self.assertIn('"Noto Sans CJK SC (OpenType)"="NotoSansCJKsc-Regular.otf"', migrated)
+        self.assertIn('"Gulim"="Installed Korean Face"', migrated)
+        self.assertIn('"MS Gothic"="Noto Sans CJK SC"', migrated)
+        self.assertIn(fr'[{key}\\FontLink\\SystemLink\\PS5Fallback]', migrated)
+        self.assertIn('"Keep"="Custom"', migrated)
+        self.assertEqual(self.h('cjk-registry', prefix, fragment)['rc'], 1)
+        stamp.unlink()
+        self.assertEqual(self.h('cjk-registry', prefix, fragment)['rc'], 0)
+        self.assertEqual(hive.read_text(), migrated)
+
+        # A non-list value or a registry symlink is left intact and no success stamp is written.
+        stamp.unlink()
+        for data in ('hex(7):01,00', r'str(7):"missing-list-terminator"', r'str(7):"literal\\0"'):
+            damaged = initial.replace(r'str(7):"first.ttf,First\0second.ttf,Second\0"', data)
+            with self.subTest(data=data):
+                hive.write_text(damaged)
+                self.assertEqual(self.h('cjk-registry', prefix, fragment)['errno'], errno.EINVAL)
+                self.assertEqual(hive.read_text(), damaged)
+                self.assertFalse(stamp.exists())
+        symlink = initial.replace(fr'[{key}\\FontSubstitutes] 1', fr'[{key}\\FontSubstitutes] 1' + '\n#link')
+        hive.write_text(symlink)
+        self.assertEqual(self.h('cjk-registry', prefix, fragment)['errno'], errno.EINVAL)
+        self.assertEqual(hive.read_text(), symlink)
+        self.assertFalse(stamp.exists())
+
     def test_prefix_registry_fragment_is_merged_once_per_fragment(self):
         """prefix-media.reg / prefix-dotnet.reg of the runtime into system.reg of an existing prefix: keys the fragment names
         are replaced (any case), everything else stays byte for byte; the stamp makes a second run a no-op until the

@@ -422,7 +422,9 @@ static size_t reg_line(const char *s,size_t size,size_t at,size_t *next)
     const char *nl=memchr(s+at,'\n',size-at);size_t n=nl?(size_t)(nl-(s+at)):size-at;
     *next=at+n+(nl?1:0);if(n&&s[at+n-1]=='\r')--n;return n;
 }
-int runtime_prefix_registry(const char *prefix_dir,const char *fragment_path,const char *stamp)
+static int merge_cjk_registry(const char *prefix_dir, char *fragment, size_t size, size_t body);
+
+static int prefix_registry(const char *prefix_dir,const char *fragment_path,const char *stamp,int cjk)
 {
     char hive[PATH],mark[PATH],hex[65];
     if(!prefix_dir||prefix_dir[0]!='/'||!fragment_path||fragment_path[0]!='/'||!stamp||!stamp[0]||strlen(stamp)>16){errno=EINVAL;return -1;}
@@ -448,6 +450,10 @@ int runtime_prefix_registry(const char *prefix_dir,const char *fragment_path,con
     if(!r&&tsize>=64&&!memcmp(text,hex,64)){rc=1;goto done;}
     if(r<0&&errno!=EFBIG&&errno!=EINVAL) goto done;
     memory_free(text);text=NULL;
+    if(cjk){
+        if(merge_cjk_registry(prefix_dir,frag,fsize,body)<0) goto done;
+        goto save_stamp;
+    }
     keys=memory_alloc(sizeof(RegKey)*RUNTIME_REG_KEYS);if(!keys){errno=ENOMEM;goto done;}
     size_t count=0;
     for(size_t at=body;at<fsize;at=next) {
@@ -480,12 +486,23 @@ int runtime_prefix_registry(const char *prefix_dir,const char *fragment_path,con
      }}
     if(out[o-1]!='\n') out[o++]='\n';
     if(runtime_write_atomic(hive,out,o,0666)<0) goto done;
+save_stamp:
     hex[64]='\n';
     if(runtime_write_atomic(mark,hex,65,0666)<0) goto done;
     rc=0;
     done:{int e=errno;memory_free(frag);memory_free(old);memory_free(text);memory_free(out);memory_free(keys);errno=e;}
     return rc;
 }
+int runtime_prefix_registry(const char *prefix_dir,const char *fragment_path,const char *stamp)
+{
+    return prefix_registry(prefix_dir,fragment_path,stamp,0);
+}
+
+int runtime_prefix_cjk_registry(const char *prefix_dir, const char *fragment_path)
+{
+    return prefix_registry(prefix_dir,fragment_path,"cjk",1);
+}
+
 int runtime_prefix_computer_name(const char *prefix_dir)
 {
     static const char NAME_KEY[]="System\\\\ControlSet001\\\\Control\\\\ComputerName\\\\ComputerName";
@@ -564,7 +581,57 @@ static int reg_value_index(const char *line,size_t n,const RuntimeRegValue *v,co
     return -1;
 }
 static int reg_continued(const char *line,size_t n){return n&&line[n-1]=='\\';}   /* hex(...) values run over lines ending in '\' */
-int runtime_prefix_reg_set(const char *prefix_dir,const char *hive,const RuntimeRegValue *v,unsigned count)
+#define FONT_KEY "Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\"
+#define SYSTEM_LINK_KEY FONT_KEY "FontLink\\\\SystemLink"
+static const char cjk_link_prefix[] = "str(7):\"";
+enum { CJK_LINK_START = sizeof(cjk_link_prefix) - 1 };
+
+/* The fragment supplies one unescaped link followed by Wine's escaped NUL. */
+static size_t cjk_entry_length(const char *value)
+{
+    static const char end[] = "\\0\"";
+    const size_t suffix = sizeof(end) - 1;
+    size_t n = strlen(value);
+    if (n <= CJK_LINK_START + suffix || strncmp(value,cjk_link_prefix,CJK_LINK_START) ||
+        strcmp(value+n-suffix,end)) return 0;
+    size_t length = n - CJK_LINK_START - suffix;
+    const char *entry = value + CJK_LINK_START;
+    return memchr(entry,'\\',length) || memchr(entry,'"',length) ? 0 : length;
+}
+
+/* Return the number of bytes to retain from a Wine REG_MULTI_SZ before appending, or
+ * zero when it already contains the entry. Refuse unrecognised data instead of overwriting it. */
+static int cjk_link_insert(const char *value, size_t n, const char *new_value)
+{
+    size_t link_length = cjk_entry_length(new_value);
+    if (!link_length || n <= CJK_LINK_START || memcmp(value,cjk_link_prefix,CJK_LINK_START) ||
+        value[n - 1] != '"') return -1;
+
+    const char *end = value + n - 1, *entry = value + CJK_LINK_START;
+    int found = 0;
+    for (const char *p = entry; p < end;) {
+        if (*p == '"') return -1;
+        if (*p++ != '\\') continue;
+        const char *escape = p - 1;
+        if (p == end) return -1;
+        if (*p < '0' || *p > '7') { ++p; continue; }
+
+        /* Wine writes a single NUL as \0, padded to \000 before an octal digit. */
+        int code = 0;
+        for (int i = 0; i < 3 && p < end && *p >= '0' && *p <= '7'; ++i)
+            code = 8 * code + (*p++ - '0');
+        if (code) continue;
+
+        size_t length = escape - entry;
+        if (!length) return escape == value + CJK_LINK_START && p == end ? CJK_LINK_START : -1;
+        if (length == link_length && !strncasecmp(entry,new_value+CJK_LINK_START,length)) found = 1;
+        entry = p;
+    }
+    if (entry != end) return -1;
+    return found ? 0 : (int)(end - value);
+}
+
+static int prefix_reg_set(const char *prefix_dir,const char *hive,const RuntimeRegValue *v,unsigned count,int cjk)
 {
     char path[PATH];char *old=NULL,*out=NULL;size_t osize=0;int rc=-1;unsigned char *mine=NULL,*done=NULL;
     int user=hive&&!strcmp(hive,"user.reg");
@@ -592,14 +659,26 @@ int runtime_prefix_reg_set(const char *prefix_dir,const char *hive,const Runtime
         if(!(n&&l[0]=='['&&!reg_key(l,n,&k))){memcpy(out+o,l,next-at);o+=next-at;continue;}
         /* a key header: the values meant for it, then its section (up to the next header) */
         int any=0;
-        for(unsigned i=0;i<count;++i){mine[i]=!done[i]&&strlen(v[i].key)==k.n&&!strncasecmp(v[i].key,k.at,k.n);any|=mine[i];}
+        for(unsigned i=0;i<count;++i){
+            int matches=strlen(v[i].key)==k.n&&!strncasecmp(v[i].key,k.at,k.n);
+            if(cjk&&matches&&done[i]){errno=EINVAL;goto done;}
+            mine[i]=matches&&!done[i];any|=mine[i];
+        }
         memcpy(out+o,l,next-at);o+=next-at;
         if(!any) continue;
         size_t end=next,e2;
         while(end<osize){size_t m=reg_line(old,osize,end,&e2);if(m&&old[end]=='[')break;end=e2;}
         /* values already in the section are replaced in place; the others go after the header and Wine's "#" lines */
         unsigned char present[RUNTIME_REG_VALUES];memset(present,0,count);
-        for(size_t a=next,b;a<end;a=b){size_t m=reg_line(old,osize,a,&b);int ix=reg_value_index(old+a,m,v,mine,count);if(ix>=0)present[ix]=1;}
+        for(size_t a=next,b;a<end;a=b){
+            size_t m=reg_line(old,osize,a,&b);
+            if(cjk&&m==5&&!memcmp(old+a,"#link",5)){errno=EINVAL;goto done;}
+            int ix=reg_value_index(old+a,m,v,mine,count);
+            if(ix>=0){
+                if(cjk&&present[ix]){errno=EINVAL;goto done;}
+                present[ix]=1;
+            }
+        }
         size_t a=next,b;
         while(a<end){size_t m=reg_line(old,osize,a,&b);if(!m||old[a]!='#')break;memcpy(out+o,old+a,b-a);o+=b-a;a=b;}
         for(unsigned i=0;i<count;++i) if(mine[i]&&!present[i]&&v[i].name&&v[i].data){int w=reg_name_text(out+o,cap-o,v[i].name);o+=(size_t)w;w=snprintf(out+o,cap-o,"%s\n",v[i].data);o+=(size_t)w;}
@@ -609,6 +688,19 @@ int runtime_prefix_reg_set(const char *prefix_dir,const char *hive,const Runtime
             /* the value's own spelling of its name is kept; the same data leaves the line as it is */
             const char *line=old+a;int dflt=reg_default(v[ix].name);size_t k=dflt?0:strlen(v[ix].name),pre=dflt?2:k+3,dn=v[ix].data?strlen(v[ix].data):0;
             if(v[ix].data&&m==pre+dn&&!memcmp(line+pre,v[ix].data,dn)){memcpy(out+o,line,b-a);o+=b-a;a=b;continue;}
+            if(cjk){
+                /* Keep installed aliases and append only to Wine's ordered font-link lists. */
+                int insert = !strcasecmp(v[ix].key,SYSTEM_LINK_KEY) ?
+                             cjk_link_insert(line+pre,m-pre,v[ix].data) : 0;
+                if(insert<0){errno=EINVAL;goto done;}
+                if(insert){
+                    size_t keep=pre+insert;
+                    memcpy(out+o,line,keep);o+=keep;
+                    memcpy(out+o,v[ix].data+CJK_LINK_START,dn-CJK_LINK_START);o+=dn-CJK_LINK_START;
+                    memcpy(out+o,line+m,b-a-m);o+=b-a-m;
+                }else{memcpy(out+o,line,b-a);o+=b-a;}
+                a=b;continue;
+            }
             int more=reg_continued(line,m);a=b;
             while(more&&a<end){m=reg_line(old,osize,a,&b);more=reg_continued(old+a,m);a=b;}
             if(v[ix].data){int w=dflt?snprintf(out+o,cap-o,"@=%s\n",v[ix].data):snprintf(out+o,cap-o,"\"%.*s\"=%s\n",(int)k,line+1,v[ix].data);o+=(size_t)w;}
@@ -631,6 +723,66 @@ int runtime_prefix_reg_set(const char *prefix_dir,const char *hive,const Runtime
     done:{int e=errno;memory_free(old);memory_free(out);memory_free(mine);memory_free(done);errno=e;}
     return rc;
 }
+
+int runtime_prefix_reg_set(const char *prefix_dir,const char *hive,const RuntimeRegValue *values,unsigned count)
+{
+    return prefix_reg_set(prefix_dir,hive,values,count,0);
+}
+
+static int merge_cjk_registry(const char *prefix_dir, char *fragment, size_t size, size_t body)
+{
+    static const char *const keys[] = {
+        FONT_KEY "Fonts", SYSTEM_LINK_KEY, SYSTEM_LINK_KEY "\\\\PS5Fallback", FONT_KEY "FontSubstitutes"
+    };
+    RuntimeRegValue *values = memory_calloc(RUNTIME_REG_VALUES, sizeof(*values));
+    if (!values) { errno = ENOMEM; return -1; }
+
+    const char *key = NULL;
+    unsigned count = 0;
+    int rc = -1;
+    for (size_t at = body, next; at < size; at = next) {
+        size_t n = reg_line(fragment, size, at, &next);
+        char *line = fragment + at;
+        if (!n || line[0] == ';' || line[0] == '#') continue;
+        if (line[0] == '[') {
+            RegKey section;
+            if (reg_key(line, n, &section)) goto invalid;
+            key = NULL;
+            for (size_t i = 0; i < sizeof(keys) / sizeof(*keys); ++i) {
+                if (reg_key_same(&section, &(RegKey){keys[i], strlen(keys[i])})) {
+                    key = keys[i];
+                    break;
+                }
+            }
+            if (!key) goto invalid;
+            continue;
+        }
+
+        if (!key || line[0] != '"' || count == RUNTIME_REG_VALUES) goto invalid;
+        char *quote = memchr(line + 1, '"', n - 1);
+        if (!quote || quote == line + 1 || quote + 2 >= line + n || quote[1] != '=') goto invalid;
+        char *data = quote + 2;
+        *quote = 0;
+        line[n] = 0;
+        if (strcmp(key, SYSTEM_LINK_KEY) == 0) {
+            if (!cjk_entry_length(data)) goto invalid;
+        } else if (*data != '"' || strchr(data + 1, '"') != line + n - 1) goto invalid;
+        for (unsigned i = 0; i < count; ++i) {
+            if (values[i].key == key && !strcasecmp(values[i].name,line + 1)) goto invalid;
+        }
+        values[count++] = (RuntimeRegValue){key, line + 1, data};
+    }
+    if (!count) goto invalid;
+    rc = prefix_reg_set(prefix_dir, "system.reg", values, count, 1);
+    goto done;
+
+invalid:
+    errno = EINVAL;
+done:
+    memory_free(values);
+    return rc;
+}
+
 void runtime_cpu_describe(RuntimeCpu *cpu)
 {
     if(!cpu) return;

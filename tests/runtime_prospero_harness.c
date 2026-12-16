@@ -301,6 +301,10 @@ int main(int argc,char **argv)
         int rc=runtime_prefix_registry(argv[2],argv[3],argv[4]);
         printf("{\"rc\":%d,\"errno\":%d,\"managed_end\":%llu}\n",rc,rc<0?errno:0,managed());return 0;
     }
+    if(!strcmp(c,"cjk-registry")&&argc==4) {
+        int rc=runtime_prefix_cjk_registry(argv[2],argv[3]);
+        printf("{\"rc\":%d,\"errno\":%d,\"managed_end\":%llu}\n",rc,rc<0?errno:0,managed());return 0;
+    }
     if(!strcmp(c,"regset")&&argc>=4) {   /* regset <prefix> <hive> <key> <name|-> <data|-> ...: runtime_prefix_reg_set (A21/A24) */
         RuntimeRegValue v[RUNTIME_REG_VALUES];unsigned n=0;
         for(int i=4;i+2<argc&&n<RUNTIME_REG_VALUES;i+=3,++n){v[n].key=argv[i];v[n].name=strcmp(argv[i+1],"-")?argv[i+1]:NULL;v[n].data=strcmp(argv[i+2],"-")?argv[i+2]:NULL;}

@@ -2281,10 +2281,24 @@ static void recipe_prefix(Work *w,uint32_t appid)
     }
     if(took) diag_emit(DIAG_RUNTIME_STAGE,DIAG_RECIPE,(int)took);
 }
+static int cjk_font_ready(const char *prefix)
+{
+    char path[PATH], base[PATH], version[32];
+    struct stat st;
+    if (!join(path,sizeof(path),prefix,"drive_c/windows/Fonts/" RUNTIME_CJK_FONT) && !stat(path,&st))
+        return S_ISREG(st.st_mode);
+    if (runtime_prefix_thin(prefix,version)!=1 || app_paths_build(APP_PATH_PW_BASE,0,NULL,base,sizeof(base)) ||
+        runtime_base_ready(base,version)!=1) return 0;
+    int n = snprintf(path,sizeof(path),"%s/%s/windows/Fonts/" RUNTIME_CJK_FONT,base,version);
+    return n>0 && n<(int)sizeof(path) && !stat(path,&st) && S_ISREG(st.st_mode);
+}
+
 /* Registry fragments of the runtime (RUNTIME_CAP_MEDIA: prefix-media.reg, RUNTIME_CAP_DOTNET: prefix-dotnet.reg) merged
  * once into the prefix's system.reg: prefixes made by an older template get the new classes (wineboot does not run in
  * the title). Runtime .23 (PEERS B32): prefix-wgi.reg (WGI ArcadeStick/FlightStick, Wine 1138) has no capability bit left -
- * merged when the runtime folder carries the file (kind 2; an older runtime has none: nothing, no diag). runtime.stage
+ * merged when the runtime folder carries the file (kind 2; an older runtime has none: nothing, no diag). Runtime .39:
+ * prefix-cjk.reg (kind 3, stamp cjk) when the runtime has it and the CJK font is in the prefix or its ready base - missing
+ * Fonts/FontSubstitutes values and SystemLink entries added, existing ones win (runtime_prefix_cjk_registry). runtime.stage
  * DIAG_PREFIX_REGISTRY = kind*4 + 0 merged / 1 already / 2 failed (runtime.failed with errno). */
 static void prefix_registries(Work *w,uint32_t caps,const char *language){
     static const struct {uint32_t cap;const char *file,*stamp;} list[]={{RUNTIME_CAP_MEDIA,RUNTIME_MEDIA_REG,"media"},{RUNTIME_CAP_DOTNET,RUNTIME_DOTNET_REG,"dotnet"},
@@ -2297,6 +2311,17 @@ static void prefix_registries(Work *w,uint32_t caps,const char *language){
         int error=errno;
         diag_emit(DIAG_RUNTIME_STAGE,DIAG_PREFIX_REGISTRY,(int)i*4+(rc<0?2:rc));
         if(rc<0) diag_emit(DIAG_RUNTIME_FAILED,DIAG_PREFIX_REGISTRY,error);
+    }
+    /* The CJK fragment applies after prefix refresh, while the game lock is held and before Wine opens the hive. */
+    {
+        char path[PATH];
+        struct stat st;
+        if (!join(path,sizeof(path),w->runtime,RUNTIME_CJK_REG) && !lstat(path,&st) && S_ISREG(st.st_mode) &&
+            cjk_font_ready(w->prefix)) {
+            int rc = runtime_prefix_cjk_registry(w->prefix,path), error = errno;
+            diag_emit(DIAG_RUNTIME_STAGE,DIAG_PREFIX_REGISTRY,3*4+(rc<0?2:rc));
+            if (rc<0) diag_emit(DIAG_RUNTIME_FAILED,DIAG_PREFIX_REGISTRY,error);
+        }
     }
     /* ActiveComputerName, which wineboot would make (GetComputerName; Minion Masters) - every runtime. A prefix without a
      * Wine hive (ENOENT, EINVAL) has nothing to fix: stage 2, no failure. */

@@ -75,6 +75,11 @@ postęp na ekran uruchamiania i kończy się stałym kodem błędu + polskim szc
      Od 1.2.0 (runtime `.23`, PEERS B32, Wine 1138) także `<runtime>/prefix-wgi.reg` (klasy WGI `ArcadeStick`/`FlightStick`) —
      bez możliwości (słowo możliwości jest pełne): scalany, gdy plik jest w folderze runtime’u (rodzaj 2, znacznik `wgi`);
      starszy runtime go nie ma — nic.
+     Od 1.4.5 (runtime `.39`) także `<runtime>/prefix-cjk.reg` (czcionka zastępcza CJK, Noto Sans CJK SC): migracja prefiksów
+     utworzonych starszym szablonem przy starcie gry — tylko gdy runtime ma ten plik, a czcionka `NotoSansCJKsc-Regular.otf`
+     jest w prefiksie albo w gotowej warstwie bazowej jego wersji; `runtime_prefix_cjk_registry` dopisuje brakujące wartości
+     `Fonts`/`FontSubstitutes` i łącza `SystemLink` na końcu listy (istniejące wartości i kolejność wygrywają), rodzaj 3, znacznik
+     `cjk` (`runtime.stage 855` = 12 scalony, 13 już był, 14 błąd).
      Od 1.0.12 przy każdym starcie (każdy runtime, każdy dostawca): klucz `HKLM\System\…\ComputerName\ActiveComputerName`,
      który Wine czyta w `GetComputerName`, a tworzy go tylko wineboot (lotny klucz z nazwy `ComputerName`) — wineboot w tytule
      nie działa (`failed to start wineboot`). `runtime_prefix_computer_name` dopisuje go raz jako zwykły klucz z nazwą klucza
@@ -355,7 +360,7 @@ odpowiedź ≤ 1 MiB, limit czasu 5 s; tylko wątek roboczy.
 | `runtime.failed` | 801–809 etap potoku zakończony błędem | `GAME_LAUNCH_E_*` |
 | `runtime.stage` | 820 gra przygotowana (`GAME_DRM_*`), 821 przekazana do runtime (pochodzenie), 822 lista DLC bez depotów (dodane), 830 profil po sesji (wynik), 840 hak `release` (operacja), 842 hak `forget`, 843 porządek `profiles.lst` (usunięte linie), 845 kafelek (etap SMP), 864 biblioteki PhysX z instalatora gry (zapisane; [PHYSX.md](PHYSX.md)) | jak opisano |
 | `runtime.failed` | 841 sprzątanie w haku `release`/`forget` (status Steamworks / errno), 843 zapis `profiles.lst` przy porządkach (errno), 850 błędny `--launch` w argumentach aplikacji | kod |
-| `runtime.stage` | 855 rejestr z pakietu runtime (error = rodzaj × 4 + stan: rodzaj 0 `media`, 1 `dotnet`, 2 `wgi`; stan 0 scalony, 1 już był, 2 błąd), 856 strojenie pada zapisane w `.profile` (1), 857 D3D12 bez VKD3D → DXVK (1) | jak opisano |
+| `runtime.stage` | 855 rejestr z pakietu runtime (error = rodzaj × 4 + stan: rodzaj 0 `media`, 1 `dotnet`, 2 `wgi`, 3 `cjk` (1.4.5); stan 0 scalony, 1 już był, 2 błąd), 856 strojenie pada zapisane w `.profile` (1), 857 D3D12 bez VKD3D → DXVK (1) | jak opisano |
 | `runtime.failed` | 855 scalanie rejestru nieudane (np. `ENOENT` brak pliku w pakiecie, `EINVAL` format) | errno |
 | `runtime.stage` / `runtime.failed` | 869 przekazanie startu z launchera gry | stage 1 profil zapisany, 2 odrzucona rola pliku, 3 zapisana naprawa. Failed 0 odczyt lub walidacja, 2 zapis profilu, 3 zapis znacznika, 4 zapis naprawy |
 | `runtime.stage` / `runtime.failed` | 880 przyczyna ostatniej sesji ([SESSION_REASON.md](SESSION_REASON.md)): stage = kod `SESSION_REASON_*`, dla brakującego MFC drugie zdarzenie 1000000 + rok Visual C++; failed = errno zapisu `.last` | jak opisano |

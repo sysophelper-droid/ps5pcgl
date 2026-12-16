@@ -2668,6 +2668,54 @@ class GameLaunchTests(unittest.TestCase):
         back = self.h('recover', 'from=prospero-win', f'session={r["start"]["session"]}', 'exit=0', now=1700000500)
         self.assertEqual((back['ds_stage'], back['ds_failed'], back['switch_stage']), (1 | 64, -1, -1))
 
+    @unittest.skipUnless((ROOT / 'docker/runtime/prefix-cjk.reg').is_file(), 'runtime part of CJK (docker/runtime/prefix-cjk.reg) not merged yet')
+    def test_cjk_registry_applies_after_upgrade_to_an_existing_prefix(self):
+        self.runtime()
+        self.install()
+        self.assertEqual(self.run_launch()['prepare']['rc'], 0)
+        prefix = self.work / 'prospero/prefixes/steam-220'
+        hive = prefix / 'system.reg'
+        hive.write_text('WINE REGISTRY Version 2\n\n' + r'[Software\\Wine] 1' + '\n"GameValue"="keep"\n')
+        font = 'drive_c/windows/Fonts/NotoSansCJKsc-Regular.otf'
+        version = '0.2.0-ps5pcgl.39'
+        rt = self.runtime(version=version, template_extra={font: b'font'})
+        r = self.run_launch()
+        self.assertEqual((r['prepare']['rc'], r['registry']), (0, []), r)
+        self.assertEqual((prefix / font).read_bytes(), b'font')
+        self.assertNotIn('Noto Sans CJK SC', hive.read_text())
+
+        shutil.copyfile(ROOT / 'docker/runtime/prefix-cjk.reg', rt / 'prefix-cjk.reg')
+        (prefix / font).unlink()
+        r = self.run_launch()
+        self.assertEqual((r['prepare']['rc'], r['registry']), (0, []), r)
+        self.assertFalse((prefix / '.ps5steam-reg-cjk').exists())
+
+        (prefix / font).write_bytes(b'font')
+        r = self.run_launch()
+        self.assertEqual((r['prepare']['rc'], r['registry']), (0, [12]), r)
+        migrated = hive.read_text()
+        self.assertIn('"GameValue"="keep"', migrated)
+        self.assertIn('"MS Gothic"="Noto Sans CJK SC"', migrated)
+        self.assertIn(r'"Tahoma"=str(7):"NotoSansCJKsc-Regular.otf,Noto Sans CJK SC\0"', migrated)
+        r = self.run_launch()
+        self.assertEqual((r['prepare']['rc'], r['registry']), (0, [13]), r)
+        self.assertEqual(hive.read_text(), migrated)
+
+    @unittest.skipUnless((ROOT / 'docker/runtime/prefix-cjk.reg').is_file(), 'runtime part of CJK (docker/runtime/prefix-cjk.reg) not merged yet')
+    def test_cjk_registry_uses_the_font_in_the_thin_prefix_base(self):
+        version = '0.2.0-ps5pcgl.39'
+        font = 'drive_c/windows/Fonts/NotoSansCJKsc-Regular.otf'
+        self.thin_runtime(version=version, template_extra={font: b'font', 'system.reg': b'WINE REGISTRY Version 2\n'})
+        shutil.copyfile(ROOT / 'docker/runtime/prefix-cjk.reg',
+                        self.work / 'homebrew/PPSA99995/prefix-cjk.reg')
+        self.install()
+        r = self.run_launch()
+        self.assertEqual((r['prepare']['rc'], r['registry']), (0, [12]), r)
+        prefix = self.work / 'prospero/prefixes/steam-220'
+        self.assertFalse((prefix / font).exists())
+        self.assertIn('"SimSun"="Noto Sans CJK SC"', (prefix / 'system.reg').read_text())
+        self.assertEqual((self.work / 'prospero/base' / version / font.removeprefix('drive_c/')).read_bytes(), b'font')
+
     def test_media_and_dotnet_registry_reach_existing_prefixes_once(self):
         """Runtime .4 (capabilities media, dotnet): prefix-media.reg / prefix-dotnet.reg of the runtime package merged into
         system.reg of the game's prefix once (stamp), again for a changed fragment; a runtime without the capability or
@@ -3214,9 +3262,9 @@ class GameLaunchTests(unittest.TestCase):
 
     CAPS19 = ('return', 'exit', 'vkd3d', 'memory_guard', 'audio_surround', 'refresh_120', 'players4', 'pad_playstation', 'overlay', 'base_layers')
 
-    def thin_runtime(self, caps=CAPS19, version='0.2.0-ps5steam.19'):
+    def thin_runtime(self, caps=CAPS19, version='0.2.0-ps5steam.19', template_extra=None):
         """A runtime .19 whose template knows the thin layout (template.json "thin", docs/RUNTIME_19.md section 0.6)."""
-        self.runtime(caps=caps, version=version)
+        self.runtime(caps=caps, version=version, template_extra=template_extra)
         doc = json.loads((self.template / 'template.json').read_text())
         doc['thin'] = {'format': 'ps5pcgl-thin/1', 'base_root': 'drive_c/windows/', 'stamp': 'thin/1:<version>'}
         doc['dirs'] = ['drive_c/windows/temp']

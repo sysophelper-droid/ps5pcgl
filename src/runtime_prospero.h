@@ -470,10 +470,15 @@ int runtime_prefix_eos_overlay(const char *prefix_dir,const char *overlay);
 #define RUNTIME_MEDIA_REG "prefix-media.reg"
 #define RUNTIME_DOTNET_REG "prefix-dotnet.reg"
 #define RUNTIME_WGI_REG "prefix-wgi.reg"   /* runtime .23 (PEERS B32, Wine 1138): WGI ArcadeStick/FlightStick classes; no capability */
+#define RUNTIME_CJK_REG "prefix-cjk.reg"
+#define RUNTIME_CJK_FONT "NotoSansCJKsc-Regular.otf"
 #define RUNTIME_REG_FRAGMENT_LIMIT (1024u*1024u)
 #define RUNTIME_REG_HIVE_LIMIT (32u*1024u*1024u)
 #define RUNTIME_REG_KEYS 8192u
 int runtime_prefix_registry(const char *prefix_dir,const char *fragment_path,const char *stamp);
+/* Add missing CJK font values and append to existing REG_MULTI_SZ links. Uses the same atomic hive
+ * write and fragment stamp as runtime_prefix_registry. Run before Wine opens the prefix. */
+int runtime_prefix_cjk_registry(const char *prefix_dir, const char *fragment_path);
 /* Wine's GetComputerName reads HKLM\System\CurrentControlSet\Control\ComputerName\ActiveComputerName, a volatile key
  * only wineboot creates (from the ComputerName key) - and wineboot never runs in the title. A Unity IL2CPP game builds a
  * string from GetComputerNameW's buffer without checking the result (Minion Masters: null read in GameAssembly.dll).
