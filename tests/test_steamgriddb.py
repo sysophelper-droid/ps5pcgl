@@ -369,11 +369,13 @@ class SteamGridDbTests(unittest.TestCase):
     def test_search_statuses_rate_limit_and_limits(self):
         ok=json.dumps({'success':True,'data':[]}).encode()
         server=self.server(reply(response(200,ok)),reply(response(401,b'{}')),reply(response(403,b'{}')),reply(response(404,b'{}')),
-                           reply(response(429,b'',['Retry-After: 7'])),reply(response(429,b'',['Retry-After: Wed, 21 Oct 2026 07:28:00 GMT'])),
+                           reply(response(429,b'',['Retry-After: 7'])),reply(response(429,b'',['Retry-After: 0'])),
+                           reply(response(429,b'',['Retry-After: Sun, 06 Nov 1994 08:49:37 GMT'])),reply(response(429,b'')),
                            reply(response(429,b'',['Retry-After: 99999'])),reply(response(500,b'')),reply(response(200,b'<html>')),
                            reply(response(200,b'{"success":true,"data":['+b' '*(256*1024)+b']}')))
-        out=self.harness(*['search',KEY,'Portal',4]*10,server=server)
-        self.assertEqual([(o['rc'],o['retry']) for o in out],[(OK,0),(E_KEY,0),(E_KEY,0),(OK,0),(-22,7),(-22,0),(-22,3600),(E_RESPONSE,0),(E_RESPONSE,0),(LIMIT,0)])
+        out=self.harness(*['search',KEY,'Portal',4]*12,server=server)
+        self.assertEqual([(o['rc'],o['retry']) for o in out],[(OK,0),(E_KEY,0),(E_KEY,0),(OK,0),(-22,7),(-22,1),(-22,1),(-22,0),
+                                                            (-22,3600),(E_RESPONSE,0),(E_RESPONSE,0),(LIMIT,0)])
 
     def test_search_refuses_bad_queries_and_keys_without_network(self):
         out=self.harness('search',KEY,'',4,'search',KEY,'   ',4,'search',KEY,'a'*101,4,'search',KEY,'a\x01b',4,'search',KEY,'a\nb',4,
