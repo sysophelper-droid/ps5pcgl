@@ -3,7 +3,10 @@
 [Polska wersja](../LIGHT_BAR.md)
 
 While the app menu (UI 2.0) is on screen, the DualSense light bar takes the dominant colour of the cover of the game under the
-cursor. Owner's decision: **on by default**, a switch in Settings. Acceptance: [LIGHT_BAR_VERIFICATION.md](LIGHT_BAR_VERIFICATION.md).
+cursor. The feature is **on by default** and has a switch in Settings.
+
+The `test_pad_lightbar` host test covers colour selection, rate limiting and restoration of the system colour.
+PS5 trials cover scrolling quickly through covers, reconnecting the controller, and returning from a game to the menu.
 
 ## 1. What the player sees
 

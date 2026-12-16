@@ -13,14 +13,14 @@ sys.path.insert(0,str(ROOT/'scripts'))
 import native_app
 
 OLD='"'+hashlib.sha256(b'old').hexdigest()+'"'
-STRUCT='static const struct {const char *path;const char *old_sha256;size_t old_size;const unsigned char *data;size_t size;} update_files[]='
+STRUCT='static const struct {const char *path;const char *old_sha256;size_t old_size;const unsigned char *data;size_t size;mode_t mode;} update_files[]='
 # The previous package is known by SHA-256 + size; the new one is embedded.
 BASIC_HEADER=('static const unsigned char new_data[]={110,101,119};\n'+STRUCT+
-              '{{"eboot.bin",'+OLD+',3,new_data,3},{"sce_sys/param.json",'+OLD+',3,new_data,3}};\n')
+              '{{"eboot.bin",'+OLD+',3,new_data,3,0755},{"sce_sys/param.json",'+OLD+',3,new_data,3,0644}};\n')
 # Package files new since the four-file packages: absent (old NULL) on the console.
 ADDED_HEADER=('static const unsigned char new_data[]={110,101,119};\n'+STRUCT+
-              '{{"eboot.bin",'+OLD+',3,new_data,3},{"lapy.elf",NULL,0,new_data,3},{"psfwd/sce_module/libc.prx",NULL,0,new_data,3},'
-              '{"psfwd/launcher.elf",NULL,0,new_data,3},{"sce_sys/param.json",'+OLD+',3,new_data,3}};\n')
+              '{{"eboot.bin",'+OLD+',3,new_data,3,0755},{"lapy.elf",NULL,0,new_data,3,0755},{"psfwd/sce_module/libc.prx",NULL,0,new_data,3,0755},'
+              '{"psfwd/launcher.elf",NULL,0,new_data,3,0755},{"sce_sys/param.json",'+OLD+',3,new_data,3,0644}};\n')
 
 
 class UpdateTests(unittest.TestCase):
@@ -75,7 +75,7 @@ int sceSystemServiceParamGetInt(int id,int *v){const char *e=getenv("PS5PCGL_TES
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)
         for name in ['eboot.bin','sce_sys/param.json']:
             self.assertEqual((self.app/name).read_bytes(),b'new')
-            self.assertEqual((self.app/name).stat().st_mode & 0o777,0o755)
+            self.assertEqual((self.app/name).stat().st_mode & 0o777,0o755 if name=='eboot.bin' else 0o644)
         self.assertEqual((self.app/'.ps5steam-old-0123456789ab-0').read_bytes(),b'old')
         self.assertEqual((self.app/'user-note').read_text(),'keep')
         self.assertFalse((self.app/'.ps5steam-update-lock').exists())
@@ -145,7 +145,7 @@ int sceSystemServiceParamGetInt(int id,int *v){const char *e=getenv("PS5PCGL_TES
         run=self.run_update();self.assertEqual(run.returncode,0,run.stdout+run.stderr)
         for name in ['eboot.bin','lapy.elf','psfwd/sce_module/libc.prx','psfwd/launcher.elf','sce_sys/param.json']:
             self.assertEqual((self.app/name).read_bytes(),b'new')
-            self.assertEqual((self.app/name).stat().st_mode & 0o777,0o755)
+            self.assertEqual((self.app/name).stat().st_mode & 0o777,0o644 if name=='sce_sys/param.json' else 0o755)
         self.assertEqual({p.name for p in self.app.glob('.ps5steam-*')},
                          {'.ps5steam-old-0123456789ab-0','.ps5steam-old-0123456789ab-4'})
         events=[json.loads(line) for line in run.stdout.splitlines()]
@@ -233,7 +233,7 @@ int sceSystemServiceParamGetInt(int id,int *v){const char *e=getenv("PS5PCGL_TES
             with self.subTest(size=size):
                 old=bytes((i*7+size)%251 for i in range(size))
                 header=('static const unsigned char new_data[]={110,101,119};\n'+STRUCT+
-                        '{{"eboot.bin","'+hashlib.sha256(old).hexdigest()+'",'+str(size)+',new_data,3}};\n')
+                        '{{"eboot.bin","'+hashlib.sha256(old).hexdigest()+'",'+str(size)+',new_data,3,0755}};\n')
                 self.compile(header)
                 for left in self.app.glob('.ps5steam-*'):left.unlink()
                 tampered=bytearray(old);tampered[-1]^=1;(self.app/'eboot.bin').write_bytes(bytes(tampered))
@@ -245,7 +245,8 @@ int sceSystemServiceParamGetInt(int id,int *v){const char *e=getenv("PS5PCGL_TES
 
     # O18: a row with data NULL is a file this package did not change - checked against its digest and kept.
     KEPT_HEADER=('static const unsigned char new_data[]={110,101,119};\n'+STRUCT+
-                 '{{"eboot.bin",'+OLD+',3,new_data,3},{"lapy.elf",'+OLD+',3,NULL,3},{"sce_sys/param.json",'+OLD+',3,new_data,3}};\n')
+                 '{{"eboot.bin",'+OLD+',3,new_data,3,0755},{"lapy.elf",'+OLD+',3,NULL,3,0755},'
+                 '{"sce_sys/param.json",'+OLD+',3,new_data,3,0644}};\n')
 
     def kept_lapy(self,data=b'old',mode=0o755):
         (self.app/'lapy.elf').write_bytes(data);os.chmod(self.app/'lapy.elf',mode)
@@ -261,6 +262,51 @@ int sceSystemServiceParamGetInt(int id,int *v){const char *e=getenv("PS5PCGL_TES
         self.assertEqual({p.name for p in self.app.glob('.ps5steam-*')},{'.ps5steam-old-0123456789ab-0','.ps5steam-old-0123456789ab-2'})
         ready=[json.loads(l) for l in run.stdout.splitlines() if '"install.update_ready"' in l]
         self.assertEqual([(e['result'],e['error']) for e in ready],[(3,1)])   # all files counted; one kept
+
+    def test_release_144_to_145_keeps_all_three_0644_assets(self):
+        # These entries have identical bytes and mode 0644 in both release ZIPs.
+        assets=('sce_sys/icon0.png','sce_sys/pic0.dds','sce_sys/pic1.dds')
+        new=self.work/'new';(new/'sce_sys').mkdir(parents=True)
+        digests={};before={}
+        for name in assets:
+            data=name.encode()
+            path=self.app/name
+            path.write_bytes(data);path.chmod(0o644)
+            (new/name).write_bytes(data)
+            digests[name]=hashlib.sha256(data).hexdigest()
+            before[name]=path.stat()
+        plan=[(name,True) for name in assets]
+        header=self.work/'update_data.h'
+        self.assertEqual(native_app.write_update_data(header,self.app,new,plan,digests),0)
+        self.compile()
+        run=self.run_update()
+        self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+        self.assertFalse(list(self.app.glob('.ps5steam-*')))
+        for name in assets:
+            path=self.app/name;after=path.stat()
+            self.assertEqual(path.read_bytes(),(new/name).read_bytes(),name)
+            self.assertEqual((after.st_ino,after.st_mtime_ns,after.st_mode),
+                             (before[name].st_ino,before[name].st_mtime_ns,before[name].st_mode),name)
+            path.chmod(0o755)
+        # An asset left at 0755 by an older native update (which wrote every file 0755) is kept as well.
+        run=self.run_update()
+        self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+        for name in assets: self.assertEqual((self.app/name).stat().st_mode & 0o7777,0o755,name)
+        # Any other mode is not what a rewrite or an older update made: nothing changes.
+        (self.app/assets[0]).chmod(0o666)
+        self.assertEqual(self.run_update().returncode,1)
+        self.assertFalse(list(self.app.glob('.ps5steam-*')))
+        for name in assets: (self.app/name).chmod(0o644)
+
+        # A full update rewrites even unchanged assets, restoring the same mode.
+        native_app.write_update_data(header,self.app,new,plan)
+        self.compile()
+        run=self.run_update()
+        self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+        for name in assets:
+            path=self.app/name
+            self.assertEqual(path.stat().st_mode & 0o7777,0o644,name)
+            self.assertEqual(path.read_bytes(),(new/name).read_bytes(),name)
 
     def test_changed_kept_file_refuses_the_whole_update(self):
         self.kept_lapy(b'odd')
@@ -286,10 +332,10 @@ int sceSystemServiceParamGetInt(int id,int *v){const char *e=getenv("PS5PCGL_TES
         self.assertFalse(list(self.app.glob('.ps5steam-*')))
 
     def test_kept_row_without_digest_or_with_other_size_is_refused(self):
-        for row in ('{"lapy.elf",NULL,0,NULL,3}','{"lapy.elf",'+OLD+',4,NULL,3}'):
+        for row in ('{"lapy.elf",NULL,0,NULL,3,0755}','{"lapy.elf",'+OLD+',4,NULL,3,0755}'):
             with self.subTest(row=row):
                 self.kept_lapy()
-                self.compile('static const unsigned char new_data[]={110,101,119};\n'+STRUCT+'{{"eboot.bin",'+OLD+',3,new_data,3},'+row+'};\n')
+                self.compile('static const unsigned char new_data[]={110,101,119};\n'+STRUCT+'{{"eboot.bin",'+OLD+',3,new_data,3,0755},'+row+'};\n')
                 run=self.run_update();self.assertEqual(run.returncode,1)
                 self.assertEqual((self.app/'eboot.bin').read_bytes(),b'old');self.assertFalse(list(self.app.glob('.ps5steam-*')))
 
@@ -322,14 +368,14 @@ int sceSystemServiceParamGetInt(int id,int *v){const char *e=getenv("PS5PCGL_TES
         contents={'eboot.bin':(b'eboot-1',b'eboot-2'),'sce_sys/param.json':(b'param',b'param'),'lapy.elf':(b'lapy',b'lapy')}
         for name,(a,b) in contents.items():
             for folder,data in ((old,a),(new,b)):(folder/name).parent.mkdir(parents=True,exist_ok=True);(folder/name).write_bytes(data)
-            (self.app/name).write_bytes(a);os.chmod(self.app/name,0o755)
+            (self.app/name).write_bytes(a);os.chmod(self.app/name,0o644 if name=='sce_sys/param.json' else 0o755)
         plan=[('eboot.bin',True),('lapy.elf',True),('sce_sys/param.json',True)]
         digests={n:hashlib.sha256(a).hexdigest() for n,(a,_) in contents.items()}
         # Installed manifest names both unchanged files: only eboot.bin is embedded.
         embedded=native_app.write_update_data(self.work/'update_data.h',old,new,plan,digests)
         header=(self.work/'update_data.h').read_text()
         self.assertEqual(embedded,len(b'eboot-2'));self.assertEqual(header.count('static const unsigned char blob_'),1)
-        self.assertIn('{"lapy.elf","'+digests['lapy.elf']+'",4,NULL,4}',header)
+        self.assertIn('{"lapy.elf","'+digests['lapy.elf']+'",4,NULL,4,0755}',header)
         self.assertEqual(native_app.kept_files(old,new,plan,digests),['lapy.elf','sce_sys/param.json'])
         self.compile()
         before=os.stat(self.app/'lapy.elf')
@@ -408,8 +454,10 @@ class BuildUpdateTests(unittest.TestCase):
         from unittest import mock
         with mock.patch.object(native_app,'build_update',side_effect=RuntimeError('stop')) as bu,\
              mock.patch.object(sys,'argv',['native_app.py','update','--full','--host','127.0.0.1']),\
-             mock.patch.object(native_app,'build',lambda *a,**k:None):
-            with self.assertRaises(RuntimeError):native_app.main()
+             mock.patch.object(native_app,'build',lambda *a,**k:None),\
+             mock.patch.object(native_app.socket,'socket') as route:
+            route.return_value.__enter__.return_value.getsockname.return_value=('127.0.0.1',0)
+            with self.assertRaisesRegex(RuntimeError,'^stop$'):native_app.main()
         self.assertEqual(bu.call_args.kwargs,{'full':True})
 
 

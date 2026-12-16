@@ -3,7 +3,10 @@
 [English version](en/LIGHT_BAR.md)
 
 Gdy na ekranie jest menu aplikacji (UI 2.0), pasek świetlny DualSense przyjmuje dominujący kolor okładki gry, na której stoi
-kursor. Decyzja właściciela: **domyślnie włączone**, przełącznik w Ustawieniach. Odbiór: [LIGHT_BAR_VERIFICATION.md](LIGHT_BAR_VERIFICATION.md).
+kursor. Funkcja jest **domyślnie włączona** i ma przełącznik w Ustawieniach.
+
+Test hosta `test_pad_lightbar` sprawdza wybór koloru, ograniczenie liczby zapisów i przywracanie koloru systemu.
+Próby na PS5 obejmują szybkie przewijanie okładek, ponowne podłączenie pada oraz powrót z gry do menu.
 
 ## 1. Co gracz widzi
 

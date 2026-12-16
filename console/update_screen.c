@@ -11,8 +11,10 @@
  * (native_app.py write_update_data): the installed file must match old_sha256
  * and old_size (== size) like any other, and is then kept - never staged,
  * renamed or backed up, so a rollback never touches it either. It is kept only
- * as the rewrite would have left it: a regular file with mode 0755 and one link
- * (else the whole update is refused: `native_app.py update --full` rewrites all).
+ * as a rewrite would have left it: a regular file with its package mode
+ * (0755 for executables and modules, 0644 otherwise; an asset left at 0755 by
+ * an older native update is accepted too) and one link. Otherwise
+ * the whole update is refused: `native_app.py update --full` rewrites all.
  */
 #include <errno.h>
 #include <dirent.h>
@@ -106,12 +108,14 @@ static int match(const char *path,const unsigned char *data,const char *sha256,s
     return 0;
 }
 
-/* A kept (unchanged) file: regular, exactly 0755, one link - what a rewrite would have made it. */
-static int keepable(const char *path)
+/* A kept (unchanged) file: regular, one link, the package mode - or 0755 for an asset (0644), which older native
+ * updates wrote for every file (a release ZIP / in-app update writes 0644). */
+static int keepable(const char *path,mode_t mode)
 {
-    struct stat st;
+    struct stat st;mode_t have;
     if(lstat(path,&st)) return -1;
-    if(!S_ISREG(st.st_mode)||st.st_nlink!=1||(st.st_mode&07777)!=0755){errno=EPERM;return -1;}
+    have=st.st_mode&07777;
+    if(!S_ISREG(st.st_mode)||st.st_nlink!=1||(have!=mode&&!(mode==0644&&have==0755))){errno=EPERM;return -1;}
     return 0;
 }
 
@@ -200,7 +204,7 @@ int main(void)
         if(!update_files[i].data && (!update_files[i].old_sha256 || update_files[i].old_size!=update_files[i].size)) {errno=EINVAL;goto failed;}
         if(update_files[i].old_sha256) {
             if(match(paths[i],NULL,update_files[i].old_sha256,update_files[i].old_size)) goto failed;
-            if(!update_files[i].data && keepable(paths[i])) goto failed;
+            if(!update_files[i].data && keepable(paths[i],update_files[i].mode)) goto failed;
             present[i]=1;
         } else if(absent(paths[i])) {
             /* New in this package: only an identical copy may already be there. */
@@ -216,10 +220,11 @@ int main(void)
     for(unsigned i=0;i<count;++i) {
         step=(int)i+1;
         if(!update_files[i].data) {++kept;continue;}
-        int fd=open(temp[i],O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0755);
+        mode_t mode=update_files[i].mode;
+        int fd=open(temp[i],O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,mode);
         if(fd<0) goto failed;
         staged[i]=1;
-        if(fchmod(fd,0755)) {close(fd);goto failed;}
+        if(fchmod(fd,mode)) {close(fd);goto failed;}
         size_t offset=0;
         while(offset<update_files[i].size) {
             ssize_t n=write(fd,update_files[i].data+offset,update_files[i].size-offset);
@@ -244,7 +249,7 @@ int main(void)
     for(unsigned i=0;i<count;++i) {
         step=(int)i+1;
         if(match(paths[i],update_files[i].data,update_files[i].data ? NULL : update_files[i].old_sha256,update_files[i].size) ||
-           (!update_files[i].data && keepable(paths[i]))) goto failed;
+           (!update_files[i].data && keepable(paths[i],update_files[i].mode))) goto failed;
     }
     /* The new package is published and verified: failing to remove older
      * backups is housekeeping, not a reason to roll the update back. */

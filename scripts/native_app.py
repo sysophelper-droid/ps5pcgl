@@ -134,7 +134,7 @@ def write_update_data(path, old_folder, new_folder, plan, old_sha256=None):
     O18 (docs/DEPLOYMENT.md "Pliki bez zmian"): a file of the previous package whose bytes are the new
     file's (same size and SHA-256 of the copy kept on this computer, and - when old_sha256, the
     installed manifest's digests, names that same digest) is not embedded: its row has data NULL and
-    the updater only checks the installed file against the digest and keeps it. No manifest
+    the updater verifies the installed file's digest and package mode before keeping it. No manifest
     (old_sha256 None, not a dict) or no digest for the file = written as before."""
     blobs = {}
     with path.open("w") as out:
@@ -149,9 +149,10 @@ def write_update_data(path, old_folder, new_folder, plan, old_sha256=None):
                 continue
             rows.append((name, previous, _blob(out, blobs, data), None))
         out.write("static const struct {const char *path;const char *old_sha256;size_t old_size;"
-                  "const unsigned char *data;size_t size;} update_files[] = {\n")
+                  "const unsigned char *data;size_t size;mode_t mode;} update_files[] = {\n")
         for name, previous, new, kept in rows:
-            out.write(f'{{"{name}",{previous},NULL,{kept}}},\n' if new is None else f'{{"{name}",{previous},{new},sizeof({new})}},\n')
+            data_size = f"NULL,{kept}" if new is None else f"{new},sizeof({new})"
+            out.write(f'{{"{name}",{previous},{data_size},0{release_mode(name):o}}},\n')
         out.write("};\n")
     return sum(size for _, size in blobs.values())
 
@@ -437,7 +438,7 @@ def release_links(source):
 
 
 def release_mode(name):
-    """Zip mode policy, the same as app_update's: executables and modules 0755, everything else 0644."""
+    """Mode for release ZIPs and native updates, matching app_update's mode policy."""
     return 0o755 if name.endswith((".bin", ".elf", ".prx", ".sprx")) else 0o644
 
 
@@ -837,7 +838,7 @@ def build_update(log_host, full=False):
         f'#define PS5PCGL_BUILD_ID "{build_id}"\n'
         f'#define PS5PCGL_SDK_VERSION "{ps5.LOCK["sdk_version"]}"\n'
         f'#define PS5PCGL_LOG_HOST "{log_host}"\n#define PS5PCGL_LOG_PORT 9022\n')
-    # O18: files whose bytes did not change are kept on the console (digest check only), not embedded and rewritten.
+    # O18: files whose bytes did not change are kept on the console after digest and mode checks.
     installed = installed_digests(old, from_deployed, full)
     embedded = write_update_data(work / "update_data.h", deployed / "package", APP, plan, installed)
     kept = kept_files(deployed / "package", APP, plan, installed)

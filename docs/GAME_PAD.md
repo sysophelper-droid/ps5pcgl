@@ -4,9 +4,8 @@
 
 DualSense w grze Windows uruchamianej przez runtime prospero-win (`PPSA99995`): jako pad Xbox (XInput) albo jako natywny
 DualSense (touchpad, żyroskop i akcelerometr, triggery adaptacyjne, wibracje, light bar), z wyborem w profilu gry.
-Kryterium (`PROGRESS.md`): **[PS5] gra testowa reaguje w obu trybach.** Próba: K12
-(INTEGRATION_E_G_VERIFICATION.md); procedura poranna:
-GAME_PAD_VERIFICATION.md §3.
+W próbie K12 na PS5 gra z obsługą XInput ma reagować na gałki, przyciski i triggery. Gra z natywną obsługą
+DualSense ma też obsługiwać dotyk, ruch i efekty pada, jeśli ich używa.
 
 ## 1. Podział pracy: aplikacja a runtime
 
@@ -304,4 +303,5 @@ okładki, gdy w Ustawieniach włączone jest „Podświetlenie pada”” (klucz
 
 **Testy (host).** Fork: `test_pw_wine_display` (`test_trigger_extras_menu_and_back`: menu, powrót pada; `test_light_owner`: właściciel light bara;
 Mac ASan/UBSan i obraz Linux). Aplikacja: `test_game_launch.test_cover_light_bar_for_a_console_light_bar_profile`,
-`test_ui_bridge` (scenariusz `wave4`, 4347–4353). Próby PS5: [PAD_EXTRAS_145_VERIFICATION.md](PAD_EXTRAS_145_VERIFICATION.md).
+`test_ui_bridge` (scenariusz `wave4`, 4374–4380). Próby na PS5 obejmują wybór koloru okładki i koloru profilu,
+zachowanie koloru ustawionego przez grę oraz powrót koloru i efektów triggerów po ponownym podłączeniu pada.

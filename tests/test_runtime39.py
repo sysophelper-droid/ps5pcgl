@@ -58,7 +58,8 @@ FILES = {P0115: ['Makefile', 'tests/test_build_wine_ps5.py', 'tests/test_pw_url_
          P0121: [W1269],
          P0122: ['Makefile', 'tests/test_build_wine_ps5.py', 'tests/test_pw_sud.c', 'tools/build_host_wine.sh', 'tools/build_wine_ps5.sh',
                  W1290, W1291, W1292, 'wine/ps5/sud/pw_sud.h']}
-# The pins of the integration build (2026-12-15/16; Wine two runs identical, the rest one run): title eboot.bin + build id, in-title host pw.bin, template zip, in-title package zip.
+# Final round-six integration pins (2026-12-15/16): title eboot.bin + build id, in-title host pw.bin, template zip, in-title package zip.
+# Wine was built once in round six. Earlier rounds built Wine twice per round with identical output.
 TITLE_EBOOT, TITLE_BUILD_ID = '7b94ff02f378bb9d717f41678974f78b98076a3350e87df48f9d078093cf6a7a', '2674570f299a228ea31a86db59fb2c20e05fc822'
 PW_BIN = '3b6f18e4b20f0a6590464ea20711e9ae7f31599d10da3362053e0f3beccc2c50'
 TEMPLATE_ZIP = '61054e2735771d800c64f549012422f76ac08ea3b1bd5a0b97c6ec3ae4e93de9'

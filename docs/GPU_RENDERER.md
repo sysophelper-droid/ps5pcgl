@@ -298,7 +298,9 @@ Pętla potwierdza pokazanie wyniku po każdej pokazanej klatce, także z błęde
 `-O2`). `sync_review` daje 41 identycznych klatek postępu pobierania runtime’u (czas i wartość, pierwsza po 20 ms).
 W wariancie bez sygnału aktywności zmiana próbkowana rezerwowo była narysowana do 12 ms później. Kod `ui.renderer` 27
 zapisuje liczbę synchronizacji co około 5 s. Kod 28 zapisuje czas CPU wątku UI w µs, gdy system udostępnia ten pomiar.
-[Próby PS5 i wyniki hosta](GPU_RENDERER_VERIFICATION.md).
+
+Testy hosta O7 objęły reakcję na wejście po bezczynności, postęp pobierania runtime’u i ponowienie ręcznej synchronizacji
+Cloud. Próby na PS5 mają sprawdzić te zachowania i zmierzyć czas CPU wątku UI podczas bezczynności.
 
 Animacja w tle w oknie Cloud lub instalacji używa odstępu 32 ms (`UI_RENDER_CPU_FRAME_MS`). Kod 18 mierzy odstępy
 ciągłego rysowania (p50 około 32,1 ms), a kod 24 uwzględnia także klatki wywołane zmianą postępu bajtów. W obserwowanym

@@ -93,22 +93,26 @@ jest pełne).
   rozdzielczości konsoli 1440p, konsola sama przełączyła sygnał na 1440p 119,88 Hz i tryb 15 przeszedł (119,9 kl./s) —
   wywołanie zmieniające rozdzielczość nie jest potrzebne (i żadne nie jest znane). `GetResolutionStatus` podaje 3840×2160 przy
   każdej rozdzielczości konsoli; różni się jego identyfikator odświeżania (3 = 59,94 Hz, 13 = 119,88 Hz).
-- **Wniosek.** `param.json` PPSA99587 ma `"attribute3": 0` (także kafelki, `src/psfwd_tile.c`), a RADV 0008 przy
-  `PW_PC5_HIGH_REFRESH=1` uznaje tytuł za deklarujący — więc najpewniej runtime prosi o tryb 15 dla tytułu bez deklaracji, a
-  przyczyną jest brak deklaracji, nie HDMI 2.0. Automatyczne zejście do 1440p/1080p (decyzja użytkownika) zrobi wtedy sama
-  konsola. W `.39` nie ma łatki RADV (rezerwacja 0017–0019 nieużyta); logika 40 kl./s, `refresh_120` i `PW_FPS_LIMIT` bez
-  zmian (liczy z odświeżania, które naprawdę wybrano).
+- **Wniosek.** Standardowy `param.json` PPSA99587 ma `"attribute3": 0` (także kafelki, `src/psfwd_tile.c`). RADV 0008 przy
+  `PW_PC5_HIGH_REFRESH=1` uznaje tytuł za deklarujący obsługę 120 Hz, więc najbardziej prawdopodobną przyczyną odmowy trybu 15
+  jest brak deklaracji tytułu. Automatyczne przełączanie awaryjne na 1440p/1080p odłożono. Rezerwacja łatek RADV 0017–0019
+  pozostała wolna. Logika 40 kl./s, `refresh_120` i `PW_FPS_LIMIT` korzysta z faktycznie wybranego odświeżania.
 - **Zmiana (tylko diagnostyka, propozycja A).** Gdy gra chce 120 Hz — i tylko wtedy — tytuł czyta
   `sceVideoOutGetOutputStatus` i `sceVideoOutGetResolutionStatus` (tylko odczyt, każde do własnego zerowanego bufora 64 B;
   dekodowanie w `native/pw_videoout_status.h`, test hosta `test_pw_videoout_status`) i zapisuje jedną linię liczb:
   `PW_WINE64 120hz status out_rc=0x00000000 out_resolution=N out_refresh=N res_rc=0x00000000 res_size=3840x2160 res_refresh=N`.
   Odmowa wywołania zostawia swój kod, a jej pola są 0. Start bez 120 Hz nie wywołuje żadnej z tych funkcji.
-- **Propozycja B (czeka na decyzję użytkownika, w `.39` niezrobiona).** `param.json` PPSA99587: `"attribute3": 524352`
-  (`0x80040`) — dokładnie ta wartość, nigdy `0x200` (wtedy `sceVideoOutOpen` zawodzi `0x80290001`); VRR (`0x40000`) tylko jako
-  osobna próba. Wymaga ponownej instalacji tytułu (konsola czyta `param.json` przy instalacji). Ryzyka: konsola może prosić o
-  120 Hz przy każdym starcie aplikacji (menu na sygnale 120 Hz, przełączenie trybu przy starcie), zachowanie przy wyłączonym
-  systemowym „Włącz wyjście 120 Hz” niezmierzone. Próby: monitor HDMI 2.0 z rozdzielczością konsoli Automatycznie, 1440p,
-  1080p; regresja menu, nakładki i klawiatury na telewizorze 60 Hz i 4K@120.
+- **Propozycja B (zatwierdzona do próby).** Pakiet `dist/release/PPSA99587-1.4.5-hz120-test.zip` (build `780d0255ab33`)
+  deklaruje 120 Hz przez `"attribute3": 524352` (`0x80040`) w `sce_sys/param.json`. Wartość `0x200` powoduje błąd
+  `sceVideoOutOpen` (`0x80290001`). VRR (`0x40000`) wymaga osobnej próby. Zamknij aplikację, zachowaj kopię
+  bieżącego folderu tytułu poza `/data/homebrew/`, rozpakuj ZIP i zastąp cały folder `/data/homebrew/PPSA99587/`. Zarejestruj
+  tytuł ponownie przez ShadowMountPlus, aby konsola odczytała `param.json` przy instalacji. Dane aplikacji pozostają w
+  `/data/ps5pcgamelauncher/`. Wariant standardowy i próbny mają ten sam `contentVersion` (`01.004.005`), więc aktualizator
+  w aplikacji nie przełącza między nimi. Powrót do wariantu standardowego wymaga tej samej ręcznej reinstalacji z
+  `dist/release/PPSA99587-1.4.5-test.zip`.
+  Wynik na konsoli jest jeszcze nieznany. Próba obejmuje monitor HDMI 2.0 w trybach Automatycznie, 1440p i 1080p, ewentualne
+  przełączenie sygnału już przy starcie menu, zachowanie z wyłączonym wyjściem 120 Hz oraz menu, nakładkę i klawiaturę
+  na telewizorze 60 Hz i 4K@120.
 
 ### 2a. Triggery profilu w menu w grze i pad, który wraca (fork 0117)
 
@@ -284,7 +288,7 @@ Próby (prywatne notatki weryfikacji, niepublikowane): link Discord/YouTube w Ar
 `wine-ps5: rundll32: a web address went to the title`; inaczej linia `a start refused, reason N` mówi, którą drogą poszła
 gra); to samo w 112 Operator; 120 Hz na monitorze HDMI 2.0 (linia `120hz status` przy rozdzielczości konsoli Automatycznie,
 1440p i 1080p — kody i identyfikatory odświeżania); 120 Hz na telewizorze 4K@120 bez zmian; regresja menu, nakładki,
-klawiatury ekranowej i kodu QR logowania Epic (`winebrowser`). Propozycja B (§2) dopiero po decyzji użytkownika.
+klawiatury ekranowej i kodu QR logowania Epic (`winebrowser`). Powtórzyć próby 120 Hz po ręcznej instalacji wariantu B (§2).
 
 Próby T, HP, OV, CJK, D (te same prywatne notatki, osobne dla każdej grupy): gra Xbox z „Triggery: opór” 50 % — menu w grze zdejmuje
 opór, zamknięcie go przywraca, pad wyłączony i włączony w grze oraz powrót z menu systemu (PS) przywracają opór i kolor

@@ -308,7 +308,9 @@ bridge releases the gate itself after `UI_NOTICE_MS`, so later toasts and Cloud 
 `sync_review` records 41 identical runtime download progress frames (time and value, first at 20 ms).
 In the no-activity case, a fallback-sampled change was drawn up to 12 ms later. `ui.renderer` code 27 records the model
 sync count about every 5 s. Code 28 records UI-thread CPU microseconds when the system provides that measurement.
-[PS5 trials and host results](GPU_RENDERER_VERIFICATION.md).
+
+O7 host tests covered input after idle, runtime download progress and retrying a manual Cloud sync.
+PS5 trials will check these behaviours and measure UI-thread CPU time while idle.
 
 Ambient animation in a Cloud or install window uses a 32 ms interval (`UI_RENDER_CPU_FRAME_MS`). Code 18 measures
 continuous drawing intervals (p50 about 32.1 ms), and code 24 also includes frames triggered by byte progress.

@@ -98,8 +98,9 @@ Zdarzenie `local.scan` ([LOCAL_GAMES.md](LOCAL_GAMES.md) §6), tylko kody i licz
 
 `tests/test_lan_web.py` (ASan/UBSan, prawdziwe gniazda na pętli zwrotnej, foldery tymczasowe jako nośniki), `tests/test_qr.py`
 (kod QR adresu), `tests/test_ui_bridge.py` (zatrzymanie, przełącznik i równoległy start),
-`tests/test_app_shell.py` i `tests/test_ui_screens.py` (wiersz Ustawień). Wyniki i próby na konsoli opisuje
-[LAN_ACCESS_VERIFICATION.md](LAN_ACCESS_VERIFICATION.md).
+`tests/test_app_shell.py` i `tests/test_ui_screens.py` (wiersz Ustawień). Testy hosta obejmują parowanie i blokadę po błędnych
+kodach, przesłanie i dodanie folderu gry oraz odrzucanie ścieżek spoza katalogu importu. Próby na PS5 obejmują parowanie
+z telefonu, import na USB exFAT oraz zatrzymanie serwera podczas uruchamiania gry.
 
 
 ## 7. Dostęp przez FTP
@@ -128,4 +129,7 @@ sparuj ją kodem z konsoli i odśwież listę importów. Kliknij **Dodaj jako gr
 plików w folderze źródłowym razem z podfolderami. Przycisk sprawdza liczbę i całe drzewo na podstawie tego samego wykazu
 ukończonych plików i utworzonych podfolderów co przy wysyłaniu przez WWW. Puste podfoldery utworzone w tym imporcie
 są zachowywane. Podfoldery spoza wykazu blokują dodanie. Dodaj folder przed wyłączeniem dostępu. Zmiany nazw plików z bieżącego
-importu FTP są dozwolone w obrębie tego samego importu. [Próby odbiorcze FTP](LAN_FTP_VERIFICATION.md)
+importu FTP są dozwolone w obrębie tego samego importu.
+
+`tests/test_lan_ftp.py` sprawdza m.in. transfer pasywny, przerwanie transferu i import z podfolderami. Próby na PS5 z
+FileZillą i Eksploratorem plików Windows, w tym przesłanie i dodanie gry z USB exFAT, są do wykonania.

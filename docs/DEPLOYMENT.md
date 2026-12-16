@@ -126,11 +126,12 @@ Plik poprzedniego pakietu, którego bajty są takie same jak nowego (ten sam roz
 zainstalowanego pakietu — `files_sha256` z `.toolchain/deployed/PPSA99587/manifest.json` — podaje tę samą sumę), nie jest
 osadzany: jego wiersz w `update_data.h` ma `data = NULL` (`write_update_data`, lista w `kept_files` w `update-build-info.json`).
 Aktualizator sprawdza taki plik na konsoli jak każdy inny (rozmiar + SHA-256 przed zmianą czegokolwiek i ponownie na końcu)
-i zostawia go tylko wtedy, gdy jest taki, jakim uczyniłby go zapis: zwykły plik, tryb 0755, jedno dowiązanie — bez kopii roboczej,
-bez `rename`, bez kopii `.ps5steam-old-…`, więc wycofanie go nie dotyka. Inny tryb, drugie dowiązanie albo inna treść odrzucają całą
-aktualizację bez zmian (wtedy `native_app.py update --full` zapisuje wszystkie pliki). Zmiana po pierwszym sprawdzeniu wychodzi przy
-ostatnim i wycofuje opublikowane pliki. Pomijanie działa tylko z manifestem `deployed` (nie z zastępczym `known-good` pierwszej
-aktualizacji), z poprawnymi sumami i bez `--full` (`installed_digests`); inaczej zapis wszystkiego jak dotąd. Sukces:
+i zostawia go tylko wtedy, gdy jest zwykłym plikiem z jednym dowiązaniem i ma taki sam tryb jak po zapisie. Zarówno przy
+sprawdzaniu, jak i zapisie obowiązuje tryb `0755` dla plików `.bin`, `.elf`, `.prx`, `.sprx` i `0644` dla pozostałych.
+Zachowanie pliku pomija zapis, `rename` i kopię `.ps5steam-old-…`. Inny tryb, drugie dowiązanie albo inna treść odrzucają całą
+aktualizację. `native_app.py update --full` zapisuje wszystkie pliki. Zainstalowane pliki poprzedniego pakietu nadal muszą
+pasować do zaufanej kopii. Jeśli ostatnie sprawdzenie wykryje zmianę, aktualizator wycofa opublikowane pliki.
+Pomijanie działa tylko z manifestem `deployed`, z poprawnymi sumami i bez `--full` (`installed_digests`). Sukces:
 `install.update_ready 10` z `error` = liczba plików zostawionych (np. 9 przy zmianie samego `eboot.bin`).
 
 Pomiar (2026-12-15, `2ca39e81fe12` → `7996b31a076d`, oba 1.4.4): osadzone 42 743 457 B → 32 740 563 B (−10,0 MB); na konsoli

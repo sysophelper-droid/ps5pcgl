@@ -4,9 +4,8 @@
 
 The DualSense in a Windows game started by the prospero-win runtime (`PPSA99995`): as an Xbox pad (XInput) or as a native
 DualSense (touchpad, gyroscope and accelerometer, adaptive triggers, rumble, light bar), chosen in the game profile.
-Criterion (`PROGRESS.md`): **[PS5] a test game responds in both modes.** Trial: K12
-(INTEGRATION_E_G_VERIFICATION.md); morning procedure:
-GAME_PAD_VERIFICATION.md §3. Linked documents without an English version are Polish.
+In PS5 trial K12, an XInput game should respond to sticks, buttons and triggers. A game with native DualSense
+support should also respond to touch, motion and controller effects where it uses them.
 
 ## 1. Division of work: the app and the runtime
 
@@ -314,4 +313,5 @@ already have these keys.
 removed).
 
 **Tests (host).** Fork: `test_pw_wine_display` (`test_trigger_extras_menu_and_back`: the menu, the pad coming back; `test_light_owner`: the light bar's owner; Mac ASan/UBSan and the Linux image). App: `test_game_launch.test_cover_light_bar_for_a_console_light_bar_profile`,
-`test_ui_bridge` (scenario `wave4`, 4347–4353). PS5 trials: [PAD_EXTRAS_145_VERIFICATION.md](PAD_EXTRAS_145_VERIFICATION.md).
+`test_ui_bridge` (scenario `wave4`, 4374–4380). PS5 trials cover choosing the cover and profile colours, retaining
+the colour set by the game, and restoring the colour and trigger effects after reconnecting the controller.

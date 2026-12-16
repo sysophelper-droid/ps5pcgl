@@ -97,7 +97,9 @@ Event `local.scan` ([LOCAL_GAMES.md](LOCAL_GAMES.md) §6), codes and numbers onl
 
 `tests/test_lan_web.py` (ASan/UBSan, real sockets on loopback, temporary folders as drives), `tests/test_qr.py` (QR code of
 the address), `tests/test_ui_bridge.py` (stop acknowledgement, switch and launch interleaving),
-`tests/test_app_shell.py` and `tests/test_ui_screens.py` (Settings row). The verification notes cover results and console trials. [LAN_ACCESS_VERIFICATION.md](LAN_ACCESS_VERIFICATION.md)
+`tests/test_app_shell.py` and `tests/test_ui_screens.py` (Settings row). Host tests cover pairing and lockout after incorrect
+codes, uploading and adding a game folder, and rejecting paths outside the import directory. PS5 trials cover pairing
+from a phone, importing to an exFAT USB drive, and stopping the server when a game launches.
 
 
 ## 7. FTP access
@@ -126,4 +128,7 @@ page, pair with the code on the console and refresh the imports list. Choose **A
 enter the total number of files in the original folder, including its subfolders. Add verifies the count and entire tree
 against the same manifest of completed files and created subfolders used for web uploads. Empty subfolders created by
 this import are preserved. Subfolders outside the manifest block Add. Add the folder before switching off Network access.
-Files in an active FTP import can be renamed within that import. [FTP verification trials](LAN_FTP_VERIFICATION.md)
+Files in an active FTP import can be renamed within that import.
+
+`tests/test_lan_ftp.py` covers passive transfers, transfer cancellation and imports with subfolders. PS5 trials with
+FileZilla and Windows File Explorer are pending, including uploading to an exFAT USB drive and adding the game.
