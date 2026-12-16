@@ -26,6 +26,7 @@
 #include "epic_install.h"
 #include "qr_code.h"
 #include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -378,7 +379,8 @@ static void drop_app0(void)
 }
 
 /* ---------- game_launch.c stub: exercises the GameLaunchOps of the glue ---------- */
-static int prepare_error, start_error_code, prepare_calls, start_calls, finish_calls, tile_calls, tile_result = 1, tile_errno_value;
+static int prepare_error, start_error_code, prepare_calls, finish_calls, tile_calls, tile_result = 1, tile_errno_value;
+static atomic_int start_calls, lan_fake_live;
 static int locate_seen = -9, owns_seen = -9, start_origin = -1, start_had_prepared, tile_had_cover, cancel_initial = -1, installed_seen;
 static uint32_t finish_appid, tile_appid;
 #define GAME (20000u + 100000u + 205u)   /* "Gra 00205" in the stub catalog */
@@ -414,6 +416,7 @@ int game_launch_start(const GameLaunchOps *o, uint32_t appid, int origin, const 
     (void)appid; memset(r, 0, sizeof(*r));
     CHECK(o);
     if (!o->backend) { r->error = GAME_LAUNCH_E_UNAVAILABLE; return -1; }
+    CHECK(!atomic_load(&lan_fake_live));  /* handoff may only run after the UI has observed the stop */
     ++start_calls;
     start_origin = origin; start_had_prepared = prepared && prepared->caps == 3 && prepared->profile_sha256[0] == '0';
     r->stage = GAME_LAUNCH_STAGE_START;
@@ -542,16 +545,32 @@ int qr_generate_lan(const char *uri, SteamQRCode *out) { (void)uri; memset(out, 
 int qr_generate_lan_web(const char *uri, SteamQRCode *out) { (void)uri; memset(out, 0, sizeof(*out)); return -1; }
 /* 1.4.5 "Dostęp przez sieć": no server in this harness (lan_web.c has its own test) */
 const char *local_library_local_dir(LocalLibrary *l) { (void)l; return ""; }
-static int lan_fake_on, lan_fake_stops; static char lan_fake_object;   /* lan_fake_on: the stub starts a fake server */
+static int lan_fake_on, lan_fake_starts, lan_fake_stops, lan_fake_requested, lan_fake_ack;
+static pthread_t lan_fake_owner;
+static char lan_fake_object;
 LanWeb *lan_web_start(const LanWebConfig *config, char *url, size_t url_capacity, char *code, size_t code_capacity)
 {
     (void)config;
     if (!lan_fake_on) { errno = EADDRNOTAVAIL; return NULL; }
+    CHECK(pthread_equal(lan_fake_owner, pthread_self()) && !atomic_load(&lan_fake_live));
+    ++lan_fake_starts; lan_fake_requested = lan_fake_ack = 0; atomic_store(&lan_fake_live, 1);
     snprintf(url, url_capacity, "http://198.51.100.20:9040/"); snprintf(code, code_capacity, "123456"); return (LanWeb *)(void *)&lan_fake_object;
 }
-int lan_web_state(LanWeb *l) { return l ? LAN_WEB_RUNNING : LAN_WEB_STOPPED; }
-void lan_web_stats(LanWeb *l, LanWebStats *out) { (void)l; memset(out, 0, sizeof(*out)); }
-void lan_web_stop(LanWeb *l) { if (l) ++lan_fake_stops; }
+void lan_web_stats(LanWeb *l, LanWebStats *out)
+{
+    memset(out, 0, sizeof(*out)); if (!l) return;
+    CHECK(pthread_equal(lan_fake_owner, pthread_self()) && atomic_load(&lan_fake_live));
+    out->stopping = lan_fake_requested; out->finished = lan_fake_ack; out->uploading = !lan_fake_ack;
+}
+void lan_web_request_stop(LanWeb *l)
+{
+    if (!l) return; CHECK(pthread_equal(lan_fake_owner, pthread_self()) && atomic_load(&lan_fake_live)); lan_fake_requested = 1;
+}
+void lan_web_stop(LanWeb *l)
+{
+    if (!l) return; CHECK(pthread_equal(lan_fake_owner, pthread_self()) && lan_fake_requested && lan_fake_ack);
+    ++lan_fake_stops; atomic_store(&lan_fake_live, 0);
+}
 void gog_account_status(GogAccount *a, GogAccountStatus *out) { (void)a; memset(out, 0, sizeof(*out)); }
 int gog_account_command(GogAccount *a, int command, const char *text) { (void)a; (void)command; (void)text; return -1; }
 int gog_account_session(GogAccount *a, GogToken *out) { (void)a; memset(out, 0, sizeof(*out)); return -1; }
@@ -832,10 +851,6 @@ int main(void)
         CHECK(ui_bridge_net_test_launch(0, GAME, &error) == -1 && error == expect[e]);
     }
     prepare_error = 0;
-    /* 1.4.5: a game start (even one that fails) stops "Dostęp przez sieć": ON before, OFF after, the server stopped once */
-    lan_fake_on = 1;
-    CHECK(ui_bridge_net_test_lan_web_launch((LocalLibrary *)(void *)&lan_fake_object, GAME) == UI_LAN_WEB_ON * 10 + UI_LAN_WEB_OFF && lan_fake_stops == 1);
-    lan_fake_on = 0;
     /* start: prepares first when the preparation is not for this game, then the start keeps its caps/digest */
     { int error = 0; CHECK(ui_bridge_net_test_launch(1, GAME, &error) == -1 && error == UI_LAUNCH_E_UNAVAILABLE); }
     backend_on = 1;
@@ -1291,6 +1306,43 @@ int main(void)
         CHECK(ui_bridge_net_test_auto(NULL, lid, &ln, 100) == 0);
         CHECK(ui_bridge_net_test_auto((LocalLibrary *)&local_object, GAME_ID(PROVIDER_EPIC, 4), &ln, 100) == GAME_ID(PROVIDER_EPIC, 4));
         local_ready = 0; table_ready = 0; ui_bridge_net_set_local(NULL);
+    }
+    {   /* A simulated slow media stop interleaves UI polls and intents with the worker's launch. */
+        ui_bridge_net_set_local((LocalLibrary *)&local_object);
+        lan_fake_owner = pthread_self(); lan_fake_on = backend_on = 1; prepare_error = 0;
+        NetworkStatus ln = status; ln.auth_state = 3; queue.account_ready = 1;
+        UiIntent on = {UI_INTENT_LAN_WEB, 0, 1}, off = {UI_INTENT_LAN_WEB, 0, 0}, play = {UI_INTENT_PLAY, GAME, 0};
+        for (int timeout = 0; timeout < 2; ++timeout) {
+            uint64_t now = 10000; int starts = start_calls, stops = lan_fake_stops;
+            memset(&cloud, 0, sizeof(cloud)); b = ui_bridge_net_create(&network_object, &images_object, &dm_object);
+            CHECK(b); m = ui_bridge_model(b); ui_bridge_sync(b, &ln, &r, now++);
+            CHECK(!ui_bridge_intent(b, &on, now++)); ui_bridge_sync(b, &ln, &r, now++);
+            CHECK(m->lan_web.state == UI_LAN_WEB_ON && m->lan_web.uploading && m->lan_web.code[0]);
+            CHECK(!ui_bridge_intent(b, &play, now++));
+            CHECK(ui_bridge_intent(b, &on, now++) == 1 && m->notice == UI_NOTICE_BUSY);
+            for (int i = 0; i < 300 && m->lan_web.state != UI_LAN_WEB_STOPPING; ++i) {
+                if (m->launch.state == UI_LAUNCH_CLOUD) { cloud.state = DL_CLOUD_DONE; cloud.appid = GAME; }
+                usleep(2000); ui_bridge_sync(b, &ln, &r, now++);
+            }
+            CHECK(m->launch.state == UI_LAUNCH_STARTING && m->lan_web.state == UI_LAN_WEB_STOPPING && !m->lan_web.code[0]);
+            CHECK(lan_fake_requested && start_calls == starts && lan_fake_stops == stops);
+            CHECK(ui_bridge_intent(b, &on, now++) == 1 && !ui_bridge_intent(b, &off, now++));
+            for (int i = 0; i < 8; ++i) { usleep(1000); ui_bridge_sync(b, &ln, &r, now++); }
+            CHECK(m->launch.state == UI_LAUNCH_STARTING && start_calls == starts && lan_fake_stops == stops);
+            if (timeout) {
+                now += UI_LAN_WEB_STOP_WAIT_MS; ui_bridge_sync(b, &ln, &r, now++);
+                CHECK(m->launch.state == UI_LAUNCH_FAILED && m->launch.error == UI_LAUNCH_E_BUSY && start_calls == starts);
+            }
+            lan_fake_ack = 1;
+            for (int i = 0; i < 300; ++i) {
+                usleep(1000); ui_bridge_sync(b, &ln, &r, now++);
+                if (m->lan_web.state == UI_LAN_WEB_OFF && (timeout || m->launch.state == UI_LAUNCH_WAITING)) break;
+            }
+            CHECK(m->lan_web.state == UI_LAN_WEB_OFF && lan_fake_stops == stops + 1);
+            CHECK(m->launch.state == (timeout ? UI_LAUNCH_FAILED : UI_LAUNCH_WAITING) && start_calls == starts + !timeout);
+            ui_bridge_destroy(b);
+        }
+        CHECK(lan_fake_starts == 2 && lan_fake_stops == 2); lan_fake_on = 0; ui_bridge_net_set_local(NULL);
     }
     ui_bridge_net_set_epic(NULL);
     CHECK(!ui_bridge_net_create(NULL, NULL, NULL) && errno == EINVAL);

@@ -262,7 +262,7 @@ paths or volume labels**.
 | 12 | `network_catalog_attach` failed | errno |
 | 13 | scan cancelled | 0 |
 | 14 | local games outside the installed table (`UI_INSTALLED_MAX` = 256 shared with Steam/Epic installations; change of count) | count |
-| 40–44 | "Network access" (1.4.5): start failed / started / socket error / stopped / stopped by a game start — [LAN_ACCESS.md](LAN_ACCESS.md) §4 | errno or number of files |
+| 40–44 | "Network access" (1.4.5): start failed / started / socket error / stopped / stop requested for game launch — [LAN_ACCESS.md](LAN_ACCESS.md) §4 | errno or number of files |
 
 Local game start: the existing `runtime.stage/failed` (800–849) unchanged; an additional `DIAG_RUNTIME_STAGE` code **861**
 `DIAG_LOCAL_PREPARED` “local game prepared” (`error_number` = `root_kind`: 0 `/data`, 1 USB, 2 extended storage `/mnt/ext*` — [EXTENDED_STORAGE.md](EXTENDED_STORAGE.md); 851–860 are taken — checked 2026-10-29).

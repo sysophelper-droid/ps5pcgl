@@ -154,11 +154,11 @@ struct UiBridge {
     uint32_t launch_counter;    /* UiLaunch.session source */
     uint32_t job_session, job_appid; unsigned job_kind; int job_rc, job_error, job_done;
     UiLaunchReport report; int recover_rc, recover_done;
-    uint64_t launch_at;         /* CLOUD: step start; WAITING: deadline; RESULT: result time */
+    uint64_t launch_at;         /* CLOUD: step start; STARTING: LAN stop deadline; WAITING: deadline; RESULT: result time */
     uint64_t after_at;          /* RESULT: next attempt to start the Cloud upload */
     uint64_t name_at;           /* RESULT: last name lookup */
     int cloud_started;          /* CLOUD step: the sync was accepted */
-    unsigned launch_waiting;    /* JOB_PREFLIGHT/JOB_LAUNCH held back until the editor's save of that game landed */
+    unsigned launch_waiting;    /* launch job held for the editor's save or LAN stop acknowledgement */
     /* integration: Home tiles (one job at a time) and the launch asked by the app's arguments */
     uint32_t tile_appid; char tile_name[UI_NAME_BYTES]; uint32_t *tile_cover; int tile_has_cover;
     int tile_busy, tile_done, tile_rc, tile_errno;
@@ -2377,6 +2377,14 @@ static void launch_dispatch(UiBridge *b, unsigned kind)
     /* A start queued behind the editor's save (or the Cloud step) is dropped when a system job or a pending restart now blocks
      * games (2026-12-13): the launch fails as busy instead of running beside it. */
     if (ui_system_blocks_launch(&b->model.system)) { launch_fail(b, UI_LAUNCH_E_BUSY); notice(b, system_gate_notice(&b->model.system)); return; }
+    if (kind == JOB_LAUNCH && b->ops.lan_web_stop_for_launch) {
+        int stopping = b->ops.lan_web_stop_for_launch(b->ops.context);
+        if (b->launch_at && b->now >= b->launch_at) { launch_fail(b, UI_LAUNCH_E_BUSY); return; }
+        if (stopping) {
+            if (!b->launch_at) b->launch_at = b->now + UI_LAN_WEB_STOP_WAIT_MS;
+            b->launch_waiting = kind; return;
+        }
+    }
     pthread_mutex_lock(&b->lock);
     b->job_session = l->session; b->job_appid = l->appid; b->job_kind = kind; b->job_done = 0;
     b->jobs |= kind; pthread_cond_signal(&b->condition);
@@ -2424,6 +2432,7 @@ static void launch_runtime(UiBridge *b)
 {
     UiLaunch *l = &b->model.launch;
     l->state = UI_LAUNCH_STARTING; l->steps[UI_LAUNCH_STEP_START] = UI_STEP_ACTIVE; l->error = 0; l->cloud_failed = 0;
+    b->launch_at = 0;
     launch_job(b, JOB_LAUNCH);
 }
 static void launch_cloud(UiBridge *b)
@@ -2562,7 +2571,7 @@ static void launch_poll(UiBridge *b, const NetworkStatus *n)
         if (b->recover_done) { b->recover_done = 0; recovered = b->recover_rc == 0; report = b->report; b->recovered = 1; }
         pthread_mutex_unlock(&b->lock);
     }
-    /* A job held back for the editor's save: queued once the save landed; dropped with its flow. */
+    /* A held job is retried on the UI thread, including the LAN stop acknowledgement before dispatch. */
     if (b->launch_waiting) {
         if (l->state != UI_LAUNCH_PREFLIGHT && l->state != UI_LAUNCH_STARTING) b->launch_waiting = 0;
         else if (m->profile.appid != l->appid || m->profile.state != UI_PROFILE_SAVING) launch_dispatch(b, b->launch_waiting);
@@ -3027,7 +3036,8 @@ static int bridge_busy(const UiBridge *b, const NetworkStatus *n)
            m->epic.sync == UI_EPIC_SYNC_LOADING ||
            m->gog.phase != UI_GOG_PHASE_IDLE || m->gog.state == UI_EPIC_WAITING || m->gog.state == UI_EPIC_CONNECTING ||
            m->gog.sync == UI_GOG_SYNC_LOADING ||
-           m->local.scanning || m->offline.scanning || (b->ops.install_table && !b->table_valid) || m->dlc.state == UI_DLC_LOADING ||
+           m->local.scanning || m->offline.scanning || m->lan_web.state == UI_LAN_WEB_STOPPING ||
+           (b->ops.install_table && !b->table_valid) || m->dlc.state == UI_DLC_LOADING ||
            m->detail.size_pending || m->detail.desc_state == UI_DESC_LOADING || m->detail.full_state == UI_DESC_LOADING ||
            m->meta.busy || m->meta.state == UI_META_SEARCHING || m->data_clean.state == UI_DATA_SCANNING || m->data_clean.state == UI_DATA_CLEANING ||
            m->cover_bulk.state == UI_BULK_RUNNING || b->bulk_request || m->cover_pick.state == UI_PICK_LISTING ||
@@ -3155,7 +3165,8 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
     case UI_INTENT_LAN_WEB:   /* 1.4.5: a failed start shows in the row's state (UI_LAN_WEB_FAILED), no notice */
         if (in->value > 1u) { errno = EINVAL; return -1; }
         if (!b->ops.lan_web_set) { notice(b, UI_NOTICE_UNAVAILABLE); return 1; }
-        (void)b->ops.lan_web_set(b->ops.context, (int)in->value);
+        if (in->value && (launch_running(m) || m->lan_web.state == UI_LAN_WEB_STOPPING)) { notice(b, UI_NOTICE_BUSY); return 1; }
+        if (b->ops.lan_web_set(b->ops.context, (int)in->value) && errno == EBUSY) { notice(b, UI_NOTICE_BUSY); return 1; }
         return 0;
     case UI_INTENT_LOCAL_RESCAN:
         if (!b->ops.local_rescan || b->ops.local_rescan(b->ops.context)) { notice(b, UI_NOTICE_UNAVAILABLE); return 1; }

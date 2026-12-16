@@ -209,7 +209,7 @@ static void push_group_items(AppShell *s,const UiModel *m,unsigned group)
         push(s,APP_ITEM_SET_TARGET,prefs&&m->storage_ready);
         if(m->offline.feature==UI_FEATURE_READY)push(s,APP_ITEM_OFFLINE,1);
         if(m->updates_feature==UI_FEATURE_READY)push(s,APP_ITEM_SET_GAME_UPDATES,1);
-        if(m->lan_web.feature==UI_FEATURE_READY)push(s,APP_ITEM_SET_LAN_WEB,1);   /* 1.4.5 (docs/LAN_ACCESS.md) */
+        if(m->lan_web.feature==UI_FEATURE_READY)push(s,APP_ITEM_SET_LAN_WEB,m->lan_web.state!=UI_LAN_WEB_STOPPING);
         push(s,APP_ITEM_SET_TILES,prefs);
         push(s,APP_ITEM_SET_SYNC,prefs);
         push(s,APP_ITEM_SET_SGDB,m->sgdb_key!=UI_SGDB_KEY_BUSY);   /* square on it: "Usuń klucz" */
@@ -600,7 +600,7 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
         else if(it->item==APP_ITEM_SET_LIGHTBAR&&m&&m->prefs.state!=UI_PREFS_LOADING)   /* 1.4.5 (ui-ext.bin) */
             put(value,capacity,m->prefs.ext_flags&UI_EXT_LIGHTBAR_OFF?I18N_SHELL_VALUE_OFF:I18N_SHELL_VALUE_ON);
         else if(it->item==APP_ITEM_SET_LAN_WEB&&m)   /* 1.4.5: the server of this run */
-            put(value,capacity,m->lan_web.state==UI_LAN_WEB_ON?I18N_SHELL_VALUE_ON:I18N_SHELL_VALUE_OFF);
+            put(value,capacity,m->lan_web.state==UI_LAN_WEB_STOPPING?I18N_SETTINGS_LANWEB_STOPPING:m->lan_web.state==UI_LAN_WEB_ON?I18N_SHELL_VALUE_ON:I18N_SHELL_VALUE_OFF);
         else if(it->item==APP_ITEM_SET_CLOUD&&m&&m->prefs.state!=UI_PREFS_LOADING)
             put(value,capacity,m->prefs.cloud_unknown?I18N_SETTINGS_CLOUD_PAUSED:m->prefs.cloud_off?I18N_SHELL_VALUE_OFF:I18N_SHELL_VALUE_ON);   /* paused: unreadable */
         else if(it->item==APP_ITEM_SET_VERSION)

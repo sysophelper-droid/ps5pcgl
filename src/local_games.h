@@ -65,6 +65,8 @@ int local_registry_save(LocalRegistry *r);
 /* Read-only: the numbers of dir/local-ids.bin (every key, retired ones too) into ids[capacity]. 0 (*count), 1 no file,
  * -1 errno (EBADMSG damaged, ENOSPC more than capacity, ENOMEM, EINVAL, IO). Never renames or writes (docs/GAME_DATA_CLEANUP.md). */
 int local_registry_numbers(const char *dir,uint32_t *ids,unsigned capacity,unsigned *count);
+/* Folded lookup in an already opened registry. 1 present, 0 absent, -1 unreadable or malformed. */
+int local_registry_contains_fd(int fd,const char *key,atomic_int *cancel);
 void local_registry_free(LocalRegistry *r);
 /* Number of key (folded comparison); new keys get FNV-1a32 & 0x0fffffff, collisions probed ("key#k", then +1).
  * 0 assigned, -1 errno ENOSPC (registry full), ENOMEM, EINVAL. *collided = 1 when the first number was taken. */

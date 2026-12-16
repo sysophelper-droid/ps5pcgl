@@ -71,18 +71,34 @@ static int reg_add(LocalRegistry *r,const char *key,size_t len,uint32_t n){
     memcpy(r->pool+r->pool_size,key,len);r->pool[r->pool_size+len]=0;
     r->entries[r->count++]=(LocalRegistryEntry){n,r->pool_size,(uint16_t)len};r->pool_size+=(uint32_t)len+1;return 0;}
 void local_registry_free(LocalRegistry *r){if(!r)return;memory_free(r->entries);memory_free(r->pool);memset(r,0,sizeof(*r));}
-static int reg_decode(LocalRegistry *r,const unsigned char *b,size_t size){
+static int reg_decode(LocalRegistry *r,const unsigned char *b,size_t size,const char *find,atomic_int *cancel){
     if(size<12||memcmp(b,REG_MAGIC,4)||get32(b+4)!=REG_VERSION)return -1;uint32_t count=get32(b+8);if(count>LOCAL_REGISTRY_MAX)return -1;
-    size_t at=12;
+    size_t at=12;int found=0;
     for(uint32_t i=0;i<count;++i){
+        if(cancelled_now(cancel))return -3;
         if(size-at<6)return -1;uint32_t n=get32(b+at);size_t len=(size_t)b[at+4]|(size_t)b[at+5]<<8;at+=6;
         if(!n||n>GAME_ID_LOCAL_MAX||!len||len>=LOCAL_KEY_MAX||size-at<len||memchr(b+at,0,len))return -1;
         char key[LOCAL_KEY_MAX];memcpy(key,b+at,len);key[len]=0;at+=len;
         size_t k=0;while(k<len){size_t c=utf8_len((const unsigned char *)key+k,len-k);if(!c)return -1;k+=c;}
+        if(find){found|=!storage_name_compare_fold(find,key);continue;}
         if(reg_number_used(r,n))return -1;for(uint32_t j=0;j<r->count;++j)if(!storage_name_compare_fold(reg_key(r,j),key))return -1;
         if(reg_add(r,key,len,n))return -2;
     }
-    return at==size?0:-1;
+    return at==size?found:-1;
+}
+int local_registry_contains_fd(int fd,const char *key,atomic_int *cancel){
+    if(!key||!key[0]){errno=EINVAL;return -1;}
+    struct stat st;if(fstat(fd,&st))return -1;
+    if(!S_ISREG(st.st_mode)||st.st_nlink!=1||st.st_size<12||st.st_size>LOCAL_REGISTRY_FILE_MAX){errno=EBADMSG;return -1;}
+    size_t size=(size_t)st.st_size,at=0;unsigned char *b=memory_alloc(size);
+    if(!b){errno=ENOMEM;return -1;}
+    int rc=-1;
+    while(at<size&&!cancelled_now(cancel)){
+        ssize_t n=read(fd,b+at,size-at>65536u?65536u:size-at);if(n<0&&errno==EINTR)continue;
+        if(n<=0)break;at+=(size_t)n;
+    }
+    if(at==size)rc=reg_decode(NULL,b,size,key,cancel);
+    memory_free(b);if(rc<0)errno=cancelled_now(cancel)?ECANCELED:EBADMSG;return rc<0?-1:rc;
 }
 int local_registry_load(LocalRegistry *r,const char *dir){
     if(!r){errno=EINVAL;return -1;}memset(r,0,sizeof(*r));
@@ -92,7 +108,7 @@ int local_registry_load(LocalRegistry *r,const char *dir){
     PrivateStore st;if(private_store_open(&st,dir,REG_LOCK)){int e=errno;r->ram_only=1;diag_emit(DIAG_LOCAL_SCAN,7,e);return 0;}
     unsigned char *b=memory_alloc(LOCAL_REGISTRY_FILE_MAX);if(!b){private_store_close(&st);local_registry_free(r);errno=ENOMEM;return -1;}
     size_t n=0;int rc=private_store_read(&st,LOCAL_REGISTRY_FILE,b,LOCAL_REGISTRY_FILE_MAX,&n),e=errno;
-    if(rc==0){int d=reg_decode(r,b,n);
+    if(rc==0){int d=reg_decode(r,b,n,NULL,NULL);
         if(d==-2){memory_free(b);private_store_close(&st);local_registry_free(r);errno=ENOMEM;return -1;}
         if(d){memory_free(r->entries);memory_free(r->pool);r->entries=NULL;r->pool=NULL;r->count=r->capacity=r->pool_size=r->pool_capacity=0;rc=-1;e=EBADMSG;}}
     if(rc<0){ /* corrupt or unreadable: keep it as .bad, work on an empty registry */
@@ -109,7 +125,7 @@ int local_registry_numbers(const char *dir,uint32_t *ids,unsigned capacity,unsig
     unsigned char *b=memory_alloc(LOCAL_REGISTRY_FILE_MAX);if(!b){private_store_close(&st);errno=ENOMEM;return -1;}
     size_t n=0;int rc=private_store_read(&st,LOCAL_REGISTRY_FILE,b,LOCAL_REGISTRY_FILE_MAX,&n),e=errno;private_store_close(&st);
     if(rc){memory_free(b);if(rc>0)return 1;errno=e?e:EIO;return -1;}
-    LocalRegistry r;memset(&r,0,sizeof(r));r.ram_only=1;int d=reg_decode(&r,b,n);memory_free(b);
+    LocalRegistry r;memset(&r,0,sizeof(r));r.ram_only=1;int d=reg_decode(&r,b,n,NULL,NULL);memory_free(b);
     if(d){local_registry_free(&r);errno=d==-2?ENOMEM:EBADMSG;return -1;}
     if(r.count>capacity){local_registry_free(&r);errno=ENOSPC;return -1;}
     for(uint32_t i=0;i<r.count;++i)ids[i]=r.entries[i].n;

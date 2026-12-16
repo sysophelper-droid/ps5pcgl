@@ -516,6 +516,8 @@ int main(int argc,char **argv)
           model.lan_web.state=UI_LAN_WEB_FAILED;a=press2(NAV_RIGHT);assert(a.intent_count==1&&a.intents[0].value==1);
           model.lan_web.state=UI_LAN_WEB_ON;tick2(0,1);app_shell_item_label(&shell,&model,at,value,sizeof(value));assert(!strcmp(value,"Włączone"));
           a=press2(NAV_LEFT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_LAN_WEB&&a.intents[0].value==0);
+          model.lan_web.state=UI_LAN_WEB_STOPPING;tick2(0,1);app_shell_item_label(&shell,&model,at,value,sizeof(value));
+          assert(!shell.items[at].enabled&&!strcmp(value,"Zatrzymywanie…"));a=press2(NAV_ACCEPT);assert(!a.intent_count);
           a=press2(NAV_ACCEPT);assert(a.intents[0].value==0); }
         model.lan_web.feature=0;model.lan_web.state=UI_LAN_WEB_OFF;press2(NAV_BACK);
         /* Domyślne ustawienia gier: language, 120 Hz output (1.4.4), frame limit, overlay corner/size, keys after Create + Triangle,

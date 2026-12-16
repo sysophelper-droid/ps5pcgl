@@ -64,6 +64,7 @@ settings.lanweb.http = Works only while the app is open. Unencrypted (HTTP) — 
 settings.lanweb.failed = Could not start the server: no local network connection or the ports are busy.
 settings.lanweb.uploading = Receiving a file from the browser.
 settings.lanweb.locked = Too many wrong codes — code entry locked for a minute.
+settings.lanweb.stopping = Stopping…
 
 # === renderer + lan + console ===
 fallback.common.controller_off = Controller disconnected.
@@ -416,7 +417,7 @@ lan.web.upload_files = Or single files
 lan.web.upload_send = Send to the console
 lan.web.upload_progress = Sending: file {done} of {total}
 lan.web.upload_done = Files sent: {total}. Now choose "Add as a local game" next to the folder below.
-lan.web.upload_skipped = Files skipped for names that are not allowed: {count}
+lan.web.upload_skipped = Upload stopped. Files with unsupported names: {count}
 lan.web.err_name = Name not allowed. Allowed: letters without accents, digits, space and . _ - ( ) [ ] \{ } + , ' & ! # @ = ~ (no dot or space at the start or end).
 lan.web.err_exists = A folder or file with this name already exists.
 lan.web.err_space = Not enough space on this drive (the app keeps a reserve for the console).
@@ -429,7 +430,7 @@ lan.web.imports_none = No import folders.
 lan.web.add = Add as a local game
 lan.web.added = Added. The game will appear in the Local tab on the console.
 lan.web.add_exists = A local game with this name already exists on this drive.
-lan.web.add_partial = The folder holds an unfinished file (.pcgl-part). Send it again or remove it, then add the game.
+lan.web.add_partial = The import is incomplete or its files have changed. Upload the full game again in a new folder.
 lan.web.games = Local games
 lan.web.games_none = No local games.
 lan.web.refresh = Refresh

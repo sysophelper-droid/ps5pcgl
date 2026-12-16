@@ -1441,6 +1441,7 @@ enum {
     I18N_SETTINGS_LANWEB_HELP_ON,   /* settings.lanweb.help_on */
     I18N_SETTINGS_LANWEB_HTTP,   /* settings.lanweb.http */
     I18N_SETTINGS_LANWEB_LOCKED,   /* settings.lanweb.locked */
+    I18N_SETTINGS_LANWEB_STOPPING,   /* settings.lanweb.stopping */
     I18N_SETTINGS_LANWEB_UPLOADING,   /* settings.lanweb.uploading */
     I18N_SETTINGS_LIGHTBAR,   /* settings.lightbar */
     I18N_SETTINGS_LIGHTBAR_EXTRA,   /* settings.lightbar_extra */

@@ -907,8 +907,9 @@ static void settings_list(UiCanvas *c, const UiFrameInput *in, int overlay, unsi
         extra = i18n_text(I18N_HZ_SETTINGS_EXTRA);
     } else if (item == APP_ITEM_SET_LAN_WEB) {   /* 1.4.5 (docs/LAN_ACCESS.md): on = address, code, QR (drawn below) */
         lan_on = m->lan_web.state == UI_LAN_WEB_ON;
-        text = lan_on ? "" : i18n_text(I18N_SETTINGS_LANWEB_HELP_OFF);
-        extra = lan_on ? "" : i18n_text(m->lan_web.state == UI_LAN_WEB_FAILED ? I18N_SETTINGS_LANWEB_FAILED : I18N_SETTINGS_LANWEB_HTTP);
+        text = lan_on || m->lan_web.state == UI_LAN_WEB_STOPPING ? "" : i18n_text(I18N_SETTINGS_LANWEB_HELP_OFF);
+        extra = lan_on || m->lan_web.state == UI_LAN_WEB_STOPPING ? "" :
+            i18n_text(m->lan_web.state == UI_LAN_WEB_FAILED ? I18N_SETTINGS_LANWEB_FAILED : I18N_SETTINGS_LANWEB_HTTP);
     } else if (item == APP_ITEM_SET_CLOUD) {
         text = i18n_text(m->prefs.cloud_unknown ? I18N_SETTINGS_CLOUD_HELP_UNKNOWN : m->prefs.cloud_off ? I18N_SETTINGS_CLOUD_HELP_OFF : I18N_SETTINGS_CLOUD_HELP_ON);
         extra = i18n_text(I18N_SETTINGS_CLOUD_EXTRA);

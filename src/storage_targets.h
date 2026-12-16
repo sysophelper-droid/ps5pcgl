@@ -84,6 +84,9 @@ int storage_targets_refresh(StorageTargetList *list);
  * write probe, no rebrand, no diagnostics. A mounted writable-looking drive is READY (never FULL/NOT_WRITABLE); generation
  * also changes when a slot's device or size changes (a drive swapped between two calls). Ready count or -1. */
 int storage_targets_presence(StorageTargetList *list);
+/* Locations only (no I/O), and read-only detection on an already verified mount and its parent. */
+void storage_targets_locations(StorageTargetList *list);
+int storage_target_presence_fd(StorageTarget *target,int mount_fd,int parent_fd);
 /* Item 67: called (under the probe lock) for a USB drive that just became READY, before its
  * games folder is chosen: app_paths_rebrand_mount renames <mount>/ps5steam. NULL: off (default). */
 void storage_targets_set_rebrand(int (*hook)(const char *mount));
@@ -108,6 +111,7 @@ void storage_targets_set_internal_reserve(uint64_t bytes);
 void storage_targets_set_ext_reserve(uint64_t bytes);
 /* statfs on a path: free/total bytes and block size (any pointer may be NULL). 0 or -1+errno. */
 int storage_space(const char *path,uint64_t *free_bytes,uint64_t *total_bytes,uint32_t *block_size);
+int storage_space_fd(int fd,uint64_t *free_bytes,uint64_t *total_bytes,uint32_t *block_size);
 /* UI text for STORAGE_STATUS_* (active language, UI thread only; never NULL). */
 unsigned storage_status_key(int status);          /* catalogue key, any thread */
 const char *storage_status_text(int status);

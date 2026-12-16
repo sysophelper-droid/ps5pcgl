@@ -7,7 +7,9 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import socket
+import struct
 import subprocess
 import tempfile
 import time
@@ -15,9 +17,11 @@ import unittest
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent.parent
-SOURCES = ['lan_web.c', 'lan_paste.c', 'net_platform.c', 'memory_budget.c', 'i18n.c', 'i18n_plural.c', 'i18n_parse.c', 'storage_targets.c']
+SOURCES = ['lan_web.c', 'lan_paste.c', 'net_platform.c', 'memory_budget.c', 'i18n.c', 'i18n_plural.c', 'i18n_parse.c', 'storage_targets.c',
+           'local_games.c', 'local_batch.c', 'pe_image.c', 'app_paths.c', 'private_store.c', 'settings_platform.c']
 ENV = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0', 'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'}
 RUNNING, FAILED, STOPPED = 1, 2, 3
+SPACE_FAULT, READDIR_FAULT, STAT_FAULT, BEFORE_FILE, IN_WALK = 1, 2, 4, 8, 16
 
 
 def free_port_block(n=10):
@@ -39,10 +43,16 @@ class Server:
 
     def cmd(self, *args):
         self.p.stdin.write(' '.join(map(str, args)) + '\n'); self.p.stdin.flush()
+        if not select.select([self.p.stdout], [], [], 5)[0]:
+            raise TimeoutError('LAN harness did not finish ' + args[0])
         return json.loads(self.p.stdout.readline())
 
     def close(self):
         self.p.stdin.write('quit\n'); self.p.stdin.flush(); return self.p.communicate(timeout=30)
+
+    def abort(self):
+        if self.p.poll() is None: self.p.kill()
+        self.p.communicate(timeout=10)
 
 
 def raw(port, data, timeout=5, chunks=None, pause=0):
@@ -89,12 +99,14 @@ class LanWebTests(unittest.TestCase):
 
     def tearDown(self): self.dir.cleanup()
 
-    def start(self, read=0, idle=0, lock=0, slack=0, anchor='-', lang='pl', games=0, reserve=0, paths=True):
+    def start(self, read=0, idle=0, lock=0, slack=0, anchor='-', lang='pl', games=0, reserve=0, paths=True, grace=0, entries=0):
         self.port0 = free_port_block(); srv = Server(self.exe)
+        self.addCleanup(srv.abort)
         srv.cmd('config', '127.0.0.1', anchor, read, idle, lock, self.port0, slack)
         srv.cmd('roots', self.data, self.mnt)
         srv.cmd('paths', self.private if paths else '-', self.local if paths else '-')
         srv.cmd('reserve', reserve); srv.cmd('games', games)
+        srv.cmd('faults', 0, grace, entries)
         r = srv.cmd('start', lang); self.assertEqual(r['rc'], 0, r)
         m = re.fullmatch(r'http://127\.0\.0\.1:(\d+)/', r['url']); self.assertTrue(m, r['url'])
         self.port = int(m.group(1)); self.host = '127.0.0.1:%d' % self.port; self.code = r['code']
@@ -129,6 +141,34 @@ class LanWebTests(unittest.TestCase):
 
     def drive(self, state, drive_id): return next(d for d in state['drives'] if d['id'] == drive_id)
 
+    def folder(self, drive, name, n=1, **kwargs):
+        return self.req('POST', '/api/folder?d=%d&f=%s&n=%d' % (drive, quote(name, safe=''), n), **kwargs)
+
+    def add(self, drive, name):
+        return self.req('POST', '/api/add?d=%d&f=%s' % (drive, quote(name, safe='')))
+
+    def pending(self, method, path, body=b'', length=None):
+        s = socket.create_connection(('127.0.0.1', self.port), timeout=5)
+        s.sendall(('%s %s HTTP/1.1\r\nHost: %s\r\nCookie: pcgl=%s\r\nX-PCGL-Token: %s\r\nContent-Length: %d\r\n\r\n' %
+                   (method, path, self.host, self.cookie, self.token, len(body) if length is None else length)).encode() + body)
+        return s
+
+    def until(self, probe):
+        for _ in range(150):
+            if probe(): return
+            time.sleep(0.01)
+        self.fail('expected server state')
+
+    @staticmethod
+    def receive(sock):
+        data = b''
+        while True:
+            try: chunk = sock.recv(65536)
+            except ConnectionResetError: break
+            if not chunk: break
+            data += chunk
+        return parse(data)
+
     def test_page_script_headers_and_language(self):
         srv = self.start()
         st, h, body = self.req('GET', '/', auth=False)
@@ -146,7 +186,8 @@ class LanWebTests(unittest.TestCase):
         st, _, body = self.req('GET', '/', headers={'Accept-Language': 'fr'}); self.assertIn('lang="pl"', body.decode())   # the app's language
         st, h, js = self.req('GET', '/app.js')
         self.assertEqual(st, 200); self.assertTrue(h['content-type'].startswith('text/javascript'))
-        self.assertNotIn(b'innerHTML', js); self.assertNotIn(b'eval(', js); self.assertIn(b'X-PCGL-Token', js)
+        self.assertNotIn(b'innerHTML', js); self.assertNotIn(b'eval(', js)
+        self.assertIn(b'X-PCGL-Token', js); self.assertIn(b'sessionStorage', js)
         for p in ['/index.html', '/api', '/api/', '/../etc/passwd', '/favicon.ico']:
             st, _, _ = self.req('GET', p); self.assertIn(st, (401, 404), p)
         self.assertEqual(self.req('POST', '/')[0], 405)
@@ -204,12 +245,16 @@ class LanWebTests(unittest.TestCase):
         st, h, body = self.login(); self.assertEqual(st, 200, body)
         st, _, body = self.req('GET', '/api/session'); self.assertEqual((st, json.loads(body)['token']), (200, self.token))
         self.assertEqual(self.req('GET', '/api/state')[0], 200)
+        for endpoint in ('/api/session', '/api/state'):
+            st, _, body = self.req('GET', endpoint, csrf=False)
+            self.assertEqual((st, json.loads(body)), (403, {'error': 'unauthorized'}))
+            self.assertEqual(self.req('GET', endpoint, headers={'X-PCGL-Token': '0' * 32})[0], 403)
         # a wrong / missing cookie, a wrong / missing CSRF token, another origin
         good_cookie, good_token = self.cookie, self.token
         self.cookie = good_cookie[:-1] + ('0' if good_cookie[-1] != '0' else '1'); self.assertEqual(self.req('GET', '/api/state')[0], 401)
         self.cookie = good_cookie + '0'; self.assertEqual(self.req('GET', '/api/state')[0], 401)
         self.cookie = good_cookie
-        path = '/api/folder?d=16&f=Game'
+        path = '/api/folder?d=16&f=Game&n=1'
         self.token = None; self.assertEqual(self.req('POST', path)[0], 403)
         self.token = good_token[:-1] + ('0' if good_token[-1] != '0' else '1'); self.assertEqual(self.req('POST', path)[0], 403)
         self.token = good_token
@@ -247,13 +292,15 @@ class LanWebTests(unittest.TestCase):
         self.assertEqual(len(st['games']), 3); self.assertEqual(st['games'][0]['name'], '<b>"Gra" & \'Ś\'</b>\\')
         _, _, body = self.req('GET', '/api/state'); self.assertNotIn(b'<b>', body)                     # escaped in JSON
         # a new folder; the same name again is refused; a name not allowed
-        self.assertEqual(self.req('POST', '/api/folder?d=16&f=' + quote('Cool Game (2001)', safe=''))[0], 201)
-        st2, _, body = self.req('POST', '/api/folder?d=16&f=' + quote('Cool Game (2001)', safe='')); self.assertEqual((st2, json.loads(body)['error']), (409, 'exists'))
+        self.assertEqual(self.folder(16, 'Cool Game (2001)', 3)[0], 201)
+        st2, _, body = self.folder(16, 'Cool Game (2001)', 3); self.assertEqual((st2, json.loads(body)['error']), (409, 'exists'))
         for name in ['..', '.x', 'a/b', 'Games', 'ps5pcgamelauncher', 'x%00y']:
-            self.assertEqual(self.req('POST', '/api/folder?d=16&f=' + quote(name, safe='') if '%' not in name else '/api/folder?d=16&f=' + name)[0], 400, name)
-        self.assertEqual(self.req('POST', '/api/folder?d=17&f=X')[0], 404)    # no usb1
-        self.assertEqual(self.req('POST', '/api/folder?d=16')[0], 400)
-        self.assertEqual(self.req('POST', '/api/folder?d=16&f=A&f=B')[0], 400)
+            r = self.folder(16, name) if '%' not in name else self.req('POST', '/api/folder?d=16&f=' + name + '&n=1')
+            self.assertEqual(r[0], 400, name)
+        self.assertEqual(self.folder(17, 'X')[0], 404)    # no usb1
+        self.assertEqual(self.req('POST', '/api/folder?d=16&n=1')[0], 400)
+        self.assertEqual(self.req('POST', '/api/folder?d=16&f=A&f=B&n=1')[0], 400)
+        self.assertEqual(self.req('POST', '/api/folder?d=16&f=A')[0], 400)
         # files: streamed, folders made, .pcgl-part renamed at the end
         payload = os.urandom(700 * 1024)
         self.assertEqual(self.upload(16, 'Cool Game (2001)', 'bin/x64/game.exe', payload)[0], 201)
@@ -271,31 +318,32 @@ class LanWebTests(unittest.TestCase):
         os.symlink(outside, root / 'link')
         self.assertEqual(self.upload(16, 'Cool Game (2001)', 'link/a.txt', b'x')[0], 409); self.assertEqual(list(outside.iterdir()), [])
         os.unlink(root / 'link')
+        self.assertEqual(self.upload(16, 'Cool Game (2001)', 'last.dat', b'last')[0], 201)
         self.assertFalse(any(p.name == 'evil' for p in Path(self.dir.name).rglob('evil')))
-        # import folders are listed (only real folders with allowed names)
+        # Only complete imports from this session are listed.
         (self.usb / 'ps5pcgl-import' / 'file.txt').write_bytes(b'x'); os.symlink(outside, self.usb / 'ps5pcgl-import' / 'Linked')
-        imports = self.drive(self.state(), 16)['imports']; self.assertEqual(sorted(imports), ['Cool Game (2001)', 'Old'])
+        imports = self.drive(self.state(), 16)['imports']; self.assertEqual(imports, ['Cool Game (2001)'])
         # add as a local game: <drive>/Games/<name>, an existing Games folder in any case, then a rescan
         (self.usb / 'games').mkdir()
         st3, _, body = self.req('POST', '/api/add?d=16&f=' + quote('Cool Game (2001)', safe='')); self.assertEqual(st3, 200, body)
         self.assertTrue((self.usb / 'games' / 'Cool Game (2001)' / 'bin/x64/game.exe').is_file()); self.assertFalse(root.exists())
         self.assertEqual(srv.cmd('rescans')['rescans'], 1)
         (self.usb / 'ps5pcgl-import' / 'Old2').mkdir(); (self.usb / 'games' / 'Old2').mkdir()
-        st4, _, body = self.req('POST', '/api/add?d=16&f=Old2'); self.assertEqual((st4, json.loads(body)['error']), (409, 'add_exists'))
+        self.assertEqual(self.add(16, 'Old2')[0], 404)
         self.assertEqual(self.req('POST', '/api/add?d=16&f=Missing')[0], 404)
         self.assertEqual(self.req('POST', '/api/add?d=16&f=Linked')[0], 404)
         # internal: <private>/ps5pcgl-import -> APP_PATH_LOCAL
-        self.assertEqual(self.req('POST', '/api/folder?d=1&f=Inner')[0], 201)
+        self.assertEqual(self.folder(1, 'Inner')[0], 201)
         self.assertEqual(self.upload(1, 'Inner', 'a.exe', b'MZ')[0], 201)
         self.assertEqual(self.req('POST', '/api/add?d=1&f=Inner')[0], 200)
         self.assertEqual((self.local / 'Inner' / 'a.exe').read_bytes(), b'MZ')
-        s = srv.cmd('stats'); self.assertEqual((s['folders'], s['files'], s['adds'], s['bytes']), (2, 3, 2, len(payload) + 2))
+        s = srv.cmd('stats'); self.assertEqual((s['folders'], s['files'], s['adds'], s['bytes']), (2, 4, 2, len(payload) + 6))
         srv.cmd('stop'); self.finish(srv)
 
     def test_upload_short_oversized_space_and_stop(self):
         srv = self.start(idle=600, slack=0)
         self.login()
-        self.assertEqual(self.req('POST', '/api/folder?d=16&f=G')[0], 201)
+        self.assertEqual(self.folder(16, 'G', 3)[0], 201)
         root = self.usb / 'ps5pcgl-import' / 'G'
         usable = self.drive(self.state(), 16)['usable']; self.assertGreater(usable, 0)
         # more than the usable space: refused before any byte is written
@@ -329,23 +377,27 @@ class LanWebTests(unittest.TestCase):
             if srv.cmd('stats')['uploading']: break
             time.sleep(0.02)
         self.assertEqual(srv.cmd('stats')['uploading'], 1)
-        r = srv.cmd('stop'); self.assertEqual(r['state'], STOPPED); s.close()
-        self.assertFalse((root / 'cut.bin').exists()); self.assertFalse((root / 'cut.bin.pcgl-part').exists())
+        self.assertEqual(srv.cmd('request-stop')['rc'], 0)
+        self.until(lambda: srv.cmd('stats')['finished']); s.close()
+        self.assertFalse((root / 'cut.bin').exists()); self.assertEqual(list(root.parent.glob('.pcgl-upload-*')), [])
         with self.assertRaises(OSError): socket.create_connection(('127.0.0.1', self.port), timeout=1).close()
         self.assertGreaterEqual(srv2_reserve, 0)
         self.finish(srv)
 
     def test_internal_reserve_and_no_internal_paths(self):
-        srv = self.start(reserve=1 << 62)
+        srv = self.start()
         self.login()
+        self.assertEqual(self.folder(1, 'G')[0], 201)
+        srv.cmd('reserve', 1 << 62)
         st = self.state(); self.assertEqual(self.drive(st, 1)['usable'], 0)
-        self.assertEqual(self.req('POST', '/api/folder?d=1&f=G')[0], 201)
-        self.assertEqual(self.upload(1, 'G', 'a', b'x')[0], 507)
+        self.assertEqual(self.folder(1, 'Other')[0], 507)
+        self.assertEqual(self.upload(1, 'G', 'a/b', b'')[0], 507)
+        self.assertEqual(list((self.private / 'ps5pcgl-import' / 'G').iterdir()), [])
         srv.cmd('stop'); self.finish(srv)
         srv = self.start(paths=False)
         self.login()
         self.assertEqual([d['id'] for d in self.state()['drives']], [16])     # no internal import root: internal not offered
-        self.assertEqual(self.req('POST', '/api/folder?d=1&f=G')[0], 404)
+        self.assertEqual(self.folder(1, 'G')[0], 404)
         srv.cmd('stop'); self.finish(srv)
 
     def test_idle_connection_frees_the_slot_after_the_first_byte_deadline(self):
@@ -367,8 +419,9 @@ class LanWebTests(unittest.TestCase):
         """Review fix 2: of several case variants the smallest by byte order (the scan's choice) gets the game; a matching entry
         that is not a real folder is refused instead of creating a second Games; Games is created only when nothing matches."""
         srv = self.start(); self.login()
-        for name in ['A', 'B', 'C']:
-            self.assertEqual(self.req('POST', '/api/folder?d=16&f=' + name)[0], 201)
+        for name in ['A', 'B']:
+            self.assertEqual(self.folder(16, name)[0], 201)
+            self.assertEqual(self.upload(16, name, 'game.exe', b'MZ')[0], 201)
         (self.usb / 'games').mkdir()
         try: (self.usb / 'GAMES').mkdir(); sensitive = True               # 'GAMES' < 'games' (case-sensitive file systems only)
         except FileExistsError: sensitive = False                          # macOS default: one entry, its own spelling kept
@@ -376,6 +429,7 @@ class LanWebTests(unittest.TestCase):
         chosen = 'GAMES' if sensitive else 'games'
         self.assertIn(chosen, [p.name for p in self.usb.iterdir()]); self.assertTrue((self.usb / chosen / 'A').is_dir())
         if sensitive: self.assertFalse((self.usb / 'games' / 'A').exists())
+        (self.usb / chosen / 'A' / 'game.exe').unlink()
         os.rmdir(self.usb / chosen / 'A'); os.rmdir(self.usb / chosen)
         if sensitive: os.rmdir(self.usb / 'games')
         outside = Path(self.dir.name) / 'outside'; outside.mkdir()
@@ -387,29 +441,171 @@ class LanWebTests(unittest.TestCase):
         self.assertTrue((self.usb / 'Games' / 'B').is_dir())
         srv.cmd('stop'); self.finish(srv)
 
-    def test_leftover_parts_cleaned_at_start_and_block_add(self):
-        """Review fix 3: .pcgl-part files below the import roots go when the server starts (links never followed, other files
-        stay); "Dodaj jako grę lokalną" is refused with 409 while the folder holds one."""
-        imp = self.usb / 'ps5pcgl-import' / 'Old' / 'sub'; imp.mkdir(parents=True)
-        (imp / 'a.bin.pcgl-part').write_bytes(b'x'); (imp / 'keep.bin').write_bytes(b'y')
-        (self.private / 'ps5pcgl-import' / 'In').mkdir(parents=True); (self.private / 'ps5pcgl-import' / 'In' / 'b.pcgl-part').write_bytes(b'z')
-        outside = Path(self.dir.name) / 'outside'; outside.mkdir(); (outside / 'c.pcgl-part').write_bytes(b'o')
-        os.symlink(outside, self.usb / 'ps5pcgl-import' / 'Old' / 'link')
+    def test_cleanup_only_removes_recognized_temporaries_in_import_root(self):
+        imp = self.usb / 'ps5pcgl-import'; (imp / 'Old').mkdir(parents=True)
+        owned = '.pcgl-upload-' + '1a' * 16 + '.pcgl-part'
+        arbitrary = ['a.bin.pcgl-part', '.pcgl-upload-123.pcgl-part', 'keep.bin']
+        for leaf in [owned, *arbitrary]: (imp / leaf).write_bytes(b'x')
+        outside = Path(self.dir.name) / 'outside'; outside.mkdir(); (outside / owned).write_bytes(b'o')
+        (imp / 'Old' / owned).write_bytes(b'n')
+        os.symlink(outside, imp / 'Linked')
+        os.link(outside / owned, imp / ('.pcgl-upload-' + '1b' * 16 + '.pcgl-part'))
+        srv = self.start(); self.login()
+        self.assertEqual(srv.cmd('stats')['parts_removed'], 1)
+        self.assertFalse((imp / owned).exists())
+        self.assertTrue(all((imp / leaf).is_file() for leaf in arbitrary))
+        self.assertEqual((imp / 'Old' / owned).read_bytes(), b'n')
+        self.assertEqual((outside / owned).read_bytes(), b'o')
+        self.assertEqual((outside / owned).stat().st_nlink, 2)
+        self.assertEqual(self.add(16, 'Old')[0], 404)
+        srv.cmd('stop'); self.finish(srv)
+
+    def test_incomplete_manifest_and_failed_validation_never_add(self):
+        srv = self.start(); self.login()
+        self.assertEqual(self.folder(16, 'G', 2)[0], 201)
+        root = self.usb / 'ps5pcgl-import' / 'G'
+        self.assertEqual(self.upload(16, 'G', 'bin/game.exe', b'MZ')[0], 201)
+        self.assertEqual(self.upload(16, 'G', 'required.bin', b'data', {'Content-Length': '400000000000000'})[0], 507)
+        # A local copy cannot substitute for a file recorded by the server.
+        (root / 'required.bin').write_bytes(b'external')
+        st, _, body = self.add(16, 'G')
+        self.assertEqual((st, json.loads(body)['error']), (409, 'partial'))
+        self.assertEqual(self.drive(self.state(), 16)['imports'], [])
+        (root / 'required.bin').unlink()
+        self.assertEqual(self.upload(16, 'G', 'required.bin', b'data')[0], 201)
+        self.assertEqual(self.drive(self.state(), 16)['imports'], ['G'])
+        for fault in (READDIR_FAULT, STAT_FAULT):
+            self.assertEqual(srv.cmd('faults', fault, 0, 0)['rc'], 0)
+            st, _, body = self.add(16, 'G')
+            self.assertEqual((st, json.loads(body)['error']), (409, 'partial'))
+        srv.cmd('faults', 0, 0, 0)
+        (root / 'unexpected.bin').write_bytes(b'external')
+        self.assertEqual(self.drive(self.state(), 16)['imports'], [])
+        self.assertEqual(self.add(16, 'G')[0], 409); (root / 'unexpected.bin').unlink()
+        (root / 'required.bin').rename(root / 'saved.bin')
+        (root / 'required.bin').write_bytes(b'data')
+        self.assertEqual(self.add(16, 'G')[0], 409)
+        (root / 'required.bin').unlink(); (root / 'saved.bin').rename(root / 'required.bin')
+        first = self.cookie, self.token
+        self.login()  # a different pairing cannot complete the first browser's import
+        self.assertEqual(self.drive(self.state(), 16)['imports'], [])
+        self.assertEqual(self.add(16, 'G')[0], 404)
+        self.cookie, self.token = first
+        self.assertEqual(self.add(16, 'G')[0], 200)
+        self.assertEqual(srv.cmd('rescans')['rescans'], 1)
+        srv.cmd('stop'); self.finish(srv)
+
+    def test_add_uses_folded_library_keys_across_drives_and_registry(self):
+        for slot, name in [('usb1', 'cAsEgAmE'), ('ext0', 'Other')]:
+            (self.mnt / slot / 'Games' / name).mkdir(parents=True)
+        (self.local / 'iNnEr').mkdir()
+        key = b'usb/oldgame'
+        (self.private / 'local-ids.bin').write_bytes(b'LCID' + struct.pack('<IIIH', 1, 1, 42, len(key)) + key)
+        srv = self.start(); self.login()
+        for drive, name in [(16, 'CaseGame'), (16, 'oTHER'), (16, 'OldGame'), (1, 'Inner')]:
+            self.assertEqual(self.folder(drive, name)[0], 201)
+            self.assertEqual(self.upload(drive, name, 'game.exe', b'MZ')[0], 201)
+            st, _, body = self.add(drive, name)
+            self.assertEqual((st, json.loads(body)['error']), (409, 'add_exists'))
+        self.assertFalse((self.usb / 'Games').exists())
+        # data/<name> and usb/<name> are separate library keys.
+        self.assertEqual(self.folder(1, 'CaseGame')[0], 201)
+        self.assertEqual(self.upload(1, 'CaseGame', 'game.exe', b'MZ')[0], 201)
+        self.assertEqual(self.add(1, 'CaseGame')[0], 200)
+        srv.cmd('stop'); self.finish(srv)
+
+    def test_file_publication_checks_the_parent_again_and_preserves_a_new_destination(self):
+        srv = self.start(); self.login()
+        self.assertEqual(self.folder(16, 'G')[0], 201)
+        root = self.usb / 'ps5pcgl-import' / 'G'; (root / 'bin').mkdir()
+        outside = Path(self.dir.name) / 'outside'; outside.mkdir()
+        (outside / 'keep').write_bytes(b'original')
+        os.link(outside / 'keep', root / 'bin' / 'game.exe.pcgl-part')
+        path = '/api/file?d=16&f=G&p=bin%2Fgame.exe'
+        srv.cmd('faults', BEFORE_FILE, 0, 0)
+        with self.pending('PUT', path, b'MZ') as s:
+            self.until(lambda: srv.cmd('waiting')['waiting'] == BEFORE_FILE)
+            (root / 'bin').rename(root / 'moved')
+            os.symlink(outside, root / 'bin')
+            srv.cmd('faults', 0, 0, 0)
+            self.assertNotEqual(self.receive(s)[0], 201)
+        self.assertFalse((outside / 'game.exe').exists())
+        self.assertFalse((root / 'moved' / 'game.exe').exists())
+        self.assertEqual((outside / 'keep').read_bytes(), b'original')
+        (root / 'bin').unlink(); (root / 'moved').rename(root / 'bin')
+        (root / 'bin' / 'game.exe.pcgl-part').unlink()
+        srv.cmd('faults', BEFORE_FILE, 0, 0)
+        with self.pending('PUT', path, b'MZ') as s:
+            self.until(lambda: srv.cmd('waiting')['waiting'] == BEFORE_FILE)
+            (root / 'bin/game.exe').write_bytes(b'destination')
+            srv.cmd('faults', 0, 0, 0)
+            self.assertEqual(self.receive(s)[0], 409)
+        self.assertEqual((root / 'bin/game.exe').read_bytes(), b'destination')
+        self.assertEqual(list(root.parent.glob('.pcgl-upload-*')), [])
+        srv.cmd('stop'); self.finish(srv)
+
+    def test_stop_cancels_both_final_file_publication_and_add_validation(self):
+        for phase in (BEFORE_FILE, IN_WALK):
+            with self.subTest(phase=phase):
+                srv = self.start(); self.login()
+                name = 'G%d' % phase; self.assertEqual(self.folder(16, name)[0], 201)
+                root = self.usb / 'ps5pcgl-import' / name
+                if phase == IN_WALK: self.assertEqual(self.upload(16, name, 'game.exe', b'MZ')[0], 201)
+                srv.cmd('faults', phase, 0, 0)
+                req = ('PUT', '/api/file?d=16&f=' + name + '&p=game.exe', b'MZ') if phase == BEFORE_FILE else ('POST', '/api/add?d=16&f=' + name)
+                with self.pending(*req) as s:
+                    self.until(lambda: srv.cmd('waiting')['waiting'] == phase)
+                    self.assertEqual(srv.cmd('request-stop')['rc'], 0)
+                    with self.assertRaises(OSError): socket.create_connection(('127.0.0.1', self.port), timeout=1).close()
+                    stats = srv.cmd('stats')
+                    self.assertEqual((stats['stopping'], stats['finished']), (1, 0))
+                    srv.cmd('faults', 0, 0, 0)
+                    self.until(lambda: srv.cmd('stats')['finished'])
+                    self.assertEqual(self.receive(s)[0], 0)
+                self.assertEqual((root / 'game.exe').exists(), phase == IN_WALK)
+                self.assertFalse((self.usb / 'Games' / name).exists())
+                self.assertEqual(list(root.parent.glob('.pcgl-upload-*')), [])
+                srv.cmd('stop'); self.finish(srv)
+
+    def test_fresh_space_probe_and_entry_limit(self):
+        srv = self.start(entries=4); self.login()
+        self.assertEqual(self.folder(16, 'G', 2)[0], 201)
+        root = self.usb / 'ps5pcgl-import' / 'G'
+        srv.cmd('faults', SPACE_FAULT, 0, 0)
+        self.assertEqual(self.folder(16, 'Other')[0], 507)
+        self.assertEqual(self.upload(16, 'G', 'bin/empty', b'')[0], 507)
+        self.assertEqual(list(root.iterdir()), [])
+        srv.cmd('faults', 0, 0, 0)
+        self.assertEqual(self.upload(16, 'G', 'bin/empty', b'')[0], 201)
+        # The root, import folder, bin and first temporary consume the four entries.
+        self.assertEqual(self.upload(16, 'G', 'bin/second', b'x')[0], 429)
+        self.assertEqual(self.folder(16, 'Other')[0], 429)
+        self.assertEqual(self.add(16, 'G')[0], 409)
+        self.assertEqual(list((root / 'bin').iterdir()), [root / 'bin' / 'empty'])
+        srv.cmd('stop'); self.finish(srv)
+
+    def test_absolute_header_deadline_and_minimum_upload_rate(self):
+        srv = self.start(read=500, idle=2500, grace=450)
+        with socket.create_connection(('127.0.0.1', self.port), timeout=3) as s:
+            s.sendall(b'GET / HTTP/1.1\r\n')
+            for _ in range(3): time.sleep(0.1); s.sendall(b'H')
+            self.assertEqual(self.receive(s)[0], 408)   # deadline is from accept, despite each new byte
+        self.login(); self.assertEqual(self.folder(16, 'G')[0], 201)
+        with self.pending('PUT', '/api/file?d=16&f=G&p=slow.bin', b'a', 1024 * 1024) as s:
+            for _ in range(3): time.sleep(0.1); s.sendall(b'a')
+            start = time.monotonic(); self.assertEqual(self.receive(s)[0], 408)
+            self.assertLess(time.monotonic() - start, 1.5)  # less than the remaining idle timeout
+        self.assertEqual(self.drive(self.state(), 16)['imports'], [])
+        self.assertEqual(list((self.usb / 'ps5pcgl-import').glob('.pcgl-upload-*')), [])
+        srv.cmd('stop'); self.finish(srv)
+
+    def test_pin_body_without_code_is_a_regular_failed_attempt(self):
         srv = self.start()
-        for _ in range(100):
-            if srv.cmd('stats')['parts_removed']: break
-            time.sleep(0.02)
-        self.assertEqual(srv.cmd('stats')['parts_removed'], 2)
-        self.assertFalse((imp / 'a.bin.pcgl-part').exists()); self.assertTrue((imp / 'keep.bin').exists())
-        self.assertTrue((outside / 'c.pcgl-part').exists())
-        os.unlink(self.usb / 'ps5pcgl-import' / 'Old' / 'link')
-        self.login()
-        (imp / 'late.pcgl-part').write_bytes(b'x')                        # appeared after the start (e.g. FTP)
-        st, _, body = self.req('POST', '/api/add?d=16&f=Old'); self.assertEqual((st, json.loads(body)['error']), (409, 'partial'))
-        self.assertTrue((self.usb / 'ps5pcgl-import' / 'Old').is_dir())
-        os.unlink(imp / 'late.pcgl-part')
-        self.assertEqual(self.req('POST', '/api/add?d=16&f=Old')[0], 200)
-        self.assertTrue((self.usb / 'Games' / 'Old' / 'sub' / 'keep.bin').exists())
+        for bad in (b'', b'other=123456', b'code=1', b'code=%30%GG'):
+            st, _, body = self.req('POST', '/api/login', bad, auth=False, csrf=False)
+            self.assertEqual((st, json.loads(body)['error']), (403, 'code'))
+        self.assertEqual(srv.cmd('stats')['bad_codes'], 4)
+        self.assertEqual(self.login()[0], 200)
         srv.cmd('stop'); self.finish(srv)
 
     def test_peer_outside_anchor_gets_nothing(self):

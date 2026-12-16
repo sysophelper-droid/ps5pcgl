@@ -20,13 +20,13 @@
 #include <stdlib.h>
 #include <string.h>
 void diag_emit(diag_event event,int result,int error_number){(void)event;(void)result;(void)error_number;}
-static unsigned game_count;static int rescans;
+static unsigned game_count;static atomic_int rescans;
 static unsigned games(void *ctx,LanWebGame *out,unsigned capacity){
     (void)ctx;unsigned n=game_count<capacity?game_count:capacity;
     for(unsigned i=0;i<n;++i){if(!i)snprintf(out[i].name,sizeof(out[i].name),"<b>\"Gra\" & 'Ś'</b>\\");else snprintf(out[i].name,sizeof(out[i].name),"Game %u",i);out[i].root=(uint8_t)(i&1);}
     return n;
 }
-static int rescan(void *ctx){(void)ctx;++rescans;return 0;}
+static int rescan(void *ctx){(void)ctx;atomic_fetch_add(&rescans,1);return 0;}
 static unsigned long long mem(void){MemoryStats s;memory_stats(&s);return (unsigned long long)s.current;}
 static void jstr(const char *k,const char *v){printf(",\"%s\":\"",k);for(const unsigned char *p=(const unsigned char *)v;*p;++p){if(*p=='"'||*p=='\\')printf("\\%c",*p);else if(*p<32)printf("\\u%04x",*p);else putchar(*p);}putchar('"');}
 int main(void){
@@ -42,16 +42,22 @@ int main(void){
             snprintf(internal_parent,sizeof(internal_parent),"%s",strcmp(a,"-")?a:"");snprintf(local_dir,sizeof(local_dir),"%s",strcmp(b,"-")?b:"");printf("{\"rc\":0}\n");}
         else if(!strcmp(line,"reserve")){storage_targets_set_internal_reserve(strtoull(arg,NULL,10));printf("{\"rc\":0}\n");}
         else if(!strcmp(line,"games")){game_count=(unsigned)atoi(arg);printf("{\"rc\":0}\n");}
+        else if(!strcmp(line,"faults")){unsigned flags,grace,entries;
+            if(sscanf(arg,"%u %u %u",&flags,&grace,&entries)!=3){printf("{\"rc\":-1}\n");fflush(stdout);continue;}
+            lan_web_test_faults(flags,grace,entries);printf("{\"rc\":0}\n");}
+        else if(!strcmp(line,"waiting"))printf("{\"waiting\":%u}\n",lan_web_test_waiting());
         else if(!strcmp(line,"start")){
             LanWebConfig c={internal_parent,local_dir,!strcmp(arg,"pl")?I18N_LANG_PL:I18N_LANG_EN,games,rescan,NULL};
             char url[LAN_WEB_URL_MAX],code[LAN_WEB_CODE_DIGITS+1];errno=0;w=lan_web_start(&c,url,sizeof(url),code,sizeof(code));
             printf("{\"rc\":%d,\"errno\":%d",w?0:-1,w?0:errno);jstr("url",w?url:"");jstr("code",w?code:"");printf("}\n");}
         else if(!strcmp(line,"stats")){LanWebStats s;lan_web_stats(w,&s);
             printf("{\"state\":%d,\"port\":%u,\"connections\":%u,\"refused\":%u,\"bad_requests\":%u,\"bad_codes\":%u,\"lockouts\":%u,\"pairings\":%u,"
-                   "\"unauthorized\":%u,\"folders\":%u,\"files\":%u,\"adds\":%u,\"failed_uploads\":%u,\"parts_removed\":%u,\"bytes\":%llu,\"uploading\":%d,\"locked\":%d,\"error\":%d}\n",
-                   lan_web_state(w),s.port,s.connections,s.refused,s.bad_requests,s.bad_codes,s.lockouts,s.pairings,s.unauthorized,s.folders,s.files,s.adds,
-                   s.failed_uploads,s.parts_removed,(unsigned long long)s.bytes,s.uploading,s.locked,s.error);}
-        else if(!strcmp(line,"rescans"))printf("{\"rescans\":%d}\n",rescans);
+                   "\"unauthorized\":%u,\"folders\":%u,\"files\":%u,\"adds\":%u,\"failed_uploads\":%u,\"parts_removed\":%u,\"bytes\":%llu,\"uploading\":%d,\"locked\":%d,\"error\":%d,"
+                   "\"stopping\":%d,\"finished\":%d}\n",
+                   s.error?LAN_WEB_FAILED:!w||s.finished?LAN_WEB_STOPPED:LAN_WEB_RUNNING,s.port,s.connections,s.refused,s.bad_requests,s.bad_codes,s.lockouts,s.pairings,s.unauthorized,s.folders,s.files,s.adds,
+                   s.failed_uploads,s.parts_removed,(unsigned long long)s.bytes,s.uploading,s.locked,s.error,s.stopping,s.finished);}
+        else if(!strcmp(line,"rescans"))printf("{\"rescans\":%d}\n",atomic_load(&rescans));
+        else if(!strcmp(line,"request-stop")){lan_web_request_stop(w);printf("{\"rc\":0}\n");}
         else if(!strcmp(line,"stop")){lan_web_stop(w);w=NULL;printf("{\"rc\":0,\"state\":%d}\n",lan_web_state(w));}
         else if(!strcmp(line,"name"))printf("{\"ok\":%d}\n",lan_web_name_check(arg,strlen(arg)));
         else if(!strcmp(line,"path"))printf("{\"ok\":%d}\n",lan_web_path_check(arg));

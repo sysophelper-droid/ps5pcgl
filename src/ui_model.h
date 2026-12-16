@@ -631,7 +631,7 @@ typedef struct {
 
 /* "Dostęp przez sieć" (docs/LAN_ACCESS.md, lan_web.c through ui_bridge_net.c): the switch of this run (never saved), the
  * address + QR and the pairing code while the server runs. The code is shown, never logged. */
-enum { UI_LAN_WEB_OFF, UI_LAN_WEB_ON, UI_LAN_WEB_FAILED };
+enum { UI_LAN_WEB_OFF, UI_LAN_WEB_ON, UI_LAN_WEB_FAILED, UI_LAN_WEB_STOPPING };
 typedef struct {
     uint8_t feature;         /* UI_FEATURE_* */
     uint8_t state;           /* UI_LAN_WEB_* */

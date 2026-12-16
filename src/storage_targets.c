@@ -259,8 +259,11 @@ static int query(int fd,uint64_t *free_bytes,uint64_t *total_bytes,uint32_t *blo
 int storage_space(const char *path,uint64_t *free_bytes,uint64_t *total_bytes,uint32_t *block_size){
  if(!path||!path[0]){errno=EINVAL;return -1;}
  int fd=open(path,O_RDONLY);if(fd<0)return -1;
- int rc=query(fd,free_bytes,total_bytes,block_size,NULL,0,NULL);
+ int rc=storage_space_fd(fd,free_bytes,total_bytes,block_size);
  int error=errno;close(fd);errno=error;return rc;
+}
+int storage_space_fd(int fd,uint64_t *free_bytes,uint64_t *total_bytes,uint32_t *block_size){
+ return query(fd,free_bytes,total_bytes,block_size,NULL,0,NULL);
 }
 static int transfer(int fd,unsigned char *p,size_t n,int writing){
  for(size_t at=0;at<n;){ssize_t r=writing?write(fd,p+at,n-at):read(fd,p+at,n-at);if(r<0&&errno==EINTR)continue;if(r<=0){if(!r)errno=EIO;return -1;}at+=(size_t)r;}return 0;
@@ -395,6 +398,24 @@ static int write_probe_locked(const StorageTarget *t,int mfd,uint64_t dev,int wr
 }
 static int probe(StorageTarget *t,int write_test);
 int storage_target_probe(StorageTarget *t){return probe(t,1);}
+static int describe_mount(StorageTarget *t,int fd,int *readonly){
+ if(query(fd,&t->free_bytes,&t->total_bytes,&t->block_size,t->fs_name,sizeof(t->fs_name),readonly)){
+  t->status=STORAGE_STATUS_IO_ERROR;t->error=errno;return -1;}
+ t->fs=(uint8_t)classify(t->fs_name);
+ if(t->fs==STORAGE_FS_FAT){t->status=STORAGE_STATUS_UNSUPPORTED;t->error=errno=EFBIG;return -1;}
+ return 0;
+}
+int storage_target_presence_fd(StorageTarget *t,int fd,int parent){
+ struct stat st,up;int readonly=0;
+ if(fstat(fd,&st)||(storage_kind_drive(t->kind)&&require_mount&&fstat(parent,&up))){
+  t->status=STORAGE_STATUS_IO_ERROR;t->error=errno;return -1;}
+ if(!S_ISDIR(st.st_mode)||(storage_kind_drive(t->kind)&&require_mount&&st.st_dev==up.st_dev)){
+  t->status=STORAGE_STATUS_ABSENT;t->error=errno=ENXIO;return -1;}
+ t->dev=(uint64_t)st.st_dev;
+ if(describe_mount(t,fd,&readonly))return -1;
+ t->readable=1;t->status=readonly?STORAGE_STATUS_READ_ONLY:STORAGE_STATUS_READY;
+ return 0;
+}
 /* write_test 0 (storage_targets_presence, local-game readers of <mount>/Games): mount, statfs and read-only flag only -
  * nothing is written, the launcher folder is not looked at. */
 static int probe(StorageTarget *t,int write_test){
@@ -414,10 +435,7 @@ static int probe(StorageTarget *t,int write_test){
   if(stat(usb_parent,&parent)){t->error=errno;close(fd);t->status=STORAGE_STATUS_IO_ERROR;errno=t->error;return -1;}
   if(parent.st_dev==st.st_dev){close(fd);t->status=STORAGE_STATUS_ABSENT;t->error=errno=ENXIO;return -1;}
  }
- int readonly=0,rc=query(fd,&t->free_bytes,&t->total_bytes,&t->block_size,t->fs_name,sizeof(t->fs_name),&readonly);
- if(rc){t->error=errno;close(fd);t->status=STORAGE_STATUS_IO_ERROR;errno=t->error;return -1;}
- t->fs=(uint8_t)classify(t->fs_name);
- if(t->fs==STORAGE_FS_FAT){close(fd);t->status=STORAGE_STATUS_UNSUPPORTED;t->error=errno=EFBIG;return -1;}
+ int readonly=0;if(describe_mount(t,fd,&readonly)){close(fd);errno=t->error;return -1;}
  /* A full drive (console: /data filled by DiRT Rally) is not "not writable": its games must stay visible. A read-only drive
   * gets only the folder checks (its games stay listed). */
  if(write_test&&write_probe_locked(t,fd,t->dev,!readonly)){
@@ -432,16 +450,25 @@ static int probe(StorageTarget *t,int write_test){
  if(write_test)(void)query(fd,&t->free_bytes,&t->total_bytes,&t->block_size,NULL,0,NULL);
  close(fd);t->status=STORAGE_STATUS_READY;return 0;
 }
-static void setup(StorageTarget *t,unsigned index){
+static void setup_location(StorageTarget *t,unsigned index){
  memset(t,0,sizeof(*t));int ext=index>=STORAGE_EXT_INDEX;
  t->kind=ext?STORAGE_KIND_EXT:index?STORAGE_KIND_USB:STORAGE_KIND_INTERNAL;t->slot=(uint8_t)(ext?index-STORAGE_EXT_INDEX:index?index-1:0);
  t->id=ext?STORAGE_ID_EXT(t->slot):index?STORAGE_ID_USB(index-1):STORAGE_ID_INTERNAL;
  int n=index?(usb_parent[0]?snprintf(t->mount,sizeof(t->mount),ext?"%s/ext%u":"%s/usb%u",usb_parent,(unsigned)t->slot):-1)
             :(internal_root[0]?snprintf(t->mount,sizeof(t->mount),"%s",internal_root):-1);
  if(n<0||(size_t)n>=sizeof(t->mount))t->mount[0]=0;
- else if(ext)snprintf(t->games,sizeof(t->games),"%s/" APP_PATHS_NAME "/games",t->mount);   /* never the legacy folder */
- else{char app[STORAGE_ROOT_MAX+32];app_folder(t->mount,app,sizeof(app));snprintf(t->games,sizeof(t->games),"%s/games",app);}
+ t->status=STORAGE_STATUS_ABSENT;
+}
+static void setup(StorageTarget *t,unsigned index){
+ setup_location(t,index);
  label_in(I18N_LANG_PL,index,t->label,sizeof(t->label));   /* deprecated Polish label: the UI uses storage_target_label */
+ if(!t->mount[0])return;
+ if(t->kind==STORAGE_KIND_EXT)snprintf(t->games,sizeof(t->games),"%s/" APP_PATHS_NAME "/games",t->mount);   /* never the legacy folder */
+ else{char app[STORAGE_ROOT_MAX+32];app_folder(t->mount,app,sizeof(app));snprintf(t->games,sizeof(t->games),"%s/games",app);}
+}
+void storage_targets_locations(StorageTargetList *l){
+ memset(l,0,sizeof(*l));l->count=STORAGE_TARGET_MAX;
+ for(unsigned i=0;i<STORAGE_TARGET_MAX;++i)setup_location(&l->targets[i],i);
 }
 int storage_targets_refresh(StorageTargetList *l){
  if(!l){errno=EINVAL;return -1;}
@@ -488,9 +515,9 @@ const StorageTarget *storage_targets_find(const StorageTargetList *l,uint32_t id
 /* The console keeps 50-60 GB of /data for itself (app_paths.h): space checks of the UI subtract it as
  * download_manager's console_reserve does before a job, so /data is not picked for an install bound to fail. */
 #if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
-static uint64_t internal_reserve=APP_PATHS_CONSOLE_RESERVE,ext_reserve=STORAGE_EXT_RESERVE;
+static atomic_uint_fast64_t internal_reserve=APP_PATHS_CONSOLE_RESERVE,ext_reserve=STORAGE_EXT_RESERVE;
 #else
-static uint64_t internal_reserve=0,ext_reserve=0;
+static atomic_uint_fast64_t internal_reserve=0,ext_reserve=0;
 #endif
 void storage_targets_set_internal_reserve(uint64_t bytes){internal_reserve=bytes;}
 void storage_targets_set_ext_reserve(uint64_t bytes){ext_reserve=bytes;}
