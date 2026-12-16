@@ -31,7 +31,7 @@ static int lvp_cpu(UiRender *render, uint32_t *pixels, uint32_t width, uint32_t 
 #undef ui_render_cpu
 #undef ui_render_begin
 
-#define LVP_VIEWS 256u
+#define LVP_VIEWS 384u
 _Static_assert(VIEW_TOTAL <= LVP_VIEWS, "LVP_VIEWS: room for every view of tests/ui_screens_harness.c");
 #define LVP_MAX_DIFF 16u
 #define LVP_MEAN_X1000 1000u
