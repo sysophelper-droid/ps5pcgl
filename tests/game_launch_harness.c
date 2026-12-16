@@ -727,6 +727,8 @@ int main(int argc, char **argv)
             if ((v = num(argc, argv, "dxvk", -1)) >= 0) p->dxvk = (uint8_t)v;           /* runtime .23 (record version 14, C37) */
             if ((v = num(argc, argv, "d3dx", -1)) >= 0) p->d3dx = (uint8_t)v;           /* 1.2.8 (record version 15) */
             if ((v = num(argc, argv, "fps_limit", -1)) >= 0) p->fps_limit = (uint8_t)v; /* runtime .37 (the profile's sidecar) */
+            if ((v = num(argc, argv, "sud", -1)) >= 0) p->sud = (uint8_t)v;             /* 1.4.5 ("<stem>.d.bin") */
+            if ((v = num(argc, argv, "cpu_cores", -1)) >= 0) p->cpu_cores = (uint8_t)v;
             for (int b = 0; b < GAME_PROFILE_BUTTONS; ++b) {   /* bind_<button>=<binding word>: a player's key (custom preset) */
                 char key[32]; snprintf(key, sizeof(key), "bind_%s", game_button_token(b));
                 if ((v = num(argc, argv, key, -1)) >= 0) { p->buttons[b] = (uint16_t)v; p->preset = GAME_PRESET_CUSTOM; p->overrides |= GAME_OVERRIDE_INPUT; }

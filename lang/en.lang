@@ -2767,3 +2767,12 @@ relaunch.workdir = Working directory
 relaunch.epic_args = Epic launch arguments
 relaunch.start = Launch again
 relaunch.close = Close
+
+# ---------- profile.denuvo / profile.cpu: game runtime options, 1.4.5 (docs/en/DENUVO.md; src/app_shell.c, ui_screens_system.c) ----------
+profile.denuvo.row = Denuvo: direct system calls
+profile.denuvo.help = Games with Denuvo call Windows directly and close on the PS5 right after they start. On: these calls go to Wine (kstuff-ng with SUD). It slows the game down. A game with Denuvo detected starts only with it on.
+profile.denuvo.note = Needs kstuff-ng with SUD (in place of the usual kstuff) and runtime .39. Without them a Denuvo game closes right after it starts.
+profile.denuvo.note_detected = Denuvo detected. Without kstuff-ng with SUD (in place of the usual kstuff) and runtime .39 this game closes right after it starts.
+profile.denuvo.last_session = Last session: closed — kstuff-ng refused a game thread direct system calls (Denuvo)
+profile.cpu.row = CPU cores
+profile.cpu.help = How many processors the game sees. Auto: all the title has. 4, 6 or 8: for games that hang or run worse with many cores.

@@ -9,6 +9,7 @@
 #define PS5PCGL_GAME_PROFILE_H
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include "pe_image.h"
 #include "private_store.h"
 #include "prospero_env.h"
@@ -62,7 +63,8 @@
  * beside it (game_profile_load/save/remove), read only with the record it was written with; GLOBAL without one. An encoded record
  * (game_profile_encode, presets) does not carry it. The sidecar also holds cloud_on (1.4.3: the game's "Włączona" over a global
  * "Zapisy w chmurze: Wyłączone"; the previous app reads such a game as cloud on, its old default). 1.4.4's refresh
- * GAME_REFRESH_OFF lives in its own file "<stem>.y.bin" (the sidecar stays version 4, byte for byte what 1.4.3 reads). */
+ * GAME_REFRESH_OFF lives in its own file "<stem>.y.bin" (the sidecar stays version 4, byte for byte what 1.4.3 reads). 1.4.5's
+ * sud and cpu_cores live in "<stem>.d.bin" the same way (game_profile.c), which 1.4.4 and older never open. */
 #define GAME_LANGUAGE_CHOICES 31u   /* == STEAMWORKS_LANGUAGE_CHOICES (asserted in game_launch.c) */
 #define GAME_PROFILE_RECORD_MAX 4096u
 #define GAME_PROFILE_PATH PE_PATH_MAX
@@ -115,6 +117,23 @@ enum {GAME_D3DX_AUTO=0,GAME_D3DX_ON=1,GAME_D3DX_OFF=2};
  * (offered only with 120 Hz output: every third vblank at 119.88 Hz), 60. game_fps_limit_value: frames a second, 0 none. */
 enum {GAME_FPS_LIMIT_GLOBAL=0,GAME_FPS_LIMIT_OFF=1,GAME_FPS_LIMIT_30=2,GAME_FPS_LIMIT_40=3,GAME_FPS_LIMIT_60=4,GAME_FPS_LIMIT_COUNT};
 static inline unsigned game_fps_limit_value(unsigned limit){return limit==GAME_FPS_LIMIT_30?30u:limit==GAME_FPS_LIMIT_40?40u:limit==GAME_FPS_LIMIT_60?60u:0u;}
+/* "Denuvo: bezpośrednie wywołania" (1.4.5, file <stem>.d.bin, docs/DENUVO.md): ON = [debug] env PW_SUD=1 - runtime .39's Wine 1290 turns
+ * kstuff-ng's Syscall User Dispatch on for the game when the kernel has it (else the game runs as before; Wine logs why), and a
+ * game detected as Denuvo (PE_HINT_DENUVO) is no longer refused at launch. OFF (default) = no line, Denuvo games refused as before. */
+enum {GAME_SUD_OFF=0,GAME_SUD_ON=1};
+/* "Rdzenie CPU" (1.4.5, same file): AUTO = every processor of the title, 4/6/8 = [debug] env PW_CPU_CORES=N (Wine 1292: the processor
+ * count and affinity masks the game sees, never above what the title has). game_cpu_cores_value: N, 0 for AUTO. */
+enum {GAME_CPU_CORES_AUTO=0,GAME_CPU_CORES_4=1,GAME_CPU_CORES_6=2,GAME_CPU_CORES_8=3,GAME_CPU_CORES_COUNT};
+static inline unsigned game_cpu_cores_value(unsigned c){return c==GAME_CPU_CORES_4?4u:c==GAME_CPU_CORES_6?6u:c==GAME_CPU_CORES_8?8u:0u;}
+/* 1 for a runtime whose Wine handles PW_SUD (Wine 1290): "0.2.0-ps5pcgl.N" with N >= 39 (1-6 digits, nothing after). The capability
+ * word is full, so the version decides; any other name (ps5steam.N, unknown, NULL) is 0 - a Denuvo game stays refused there. */
+#define GAME_SUD_RUNTIME_MIN 39u
+static inline int game_runtime_has_sud(const char *version){
+ static const char prefix[]="0.2.0-ps5pcgl.";unsigned long n=0;size_t i=0,k=sizeof(prefix)-1;
+ if(!version||strncmp(version,prefix,k))return 0;
+ for(;version[k+i]>='0'&&version[k+i]<='9';++i){if(i>=6)return 0;n=n*10u+(unsigned)(version[k+i]-'0');}
+ return i>0&&!version[k+i]&&n>=GAME_SUD_RUNTIME_MIN;
+}
 /* DirectDraw (ddraw.dll): GAME = whatever the game ships or Wine's default load order,
  * WINE = Wine's builtin forced (prospero-win dll_overrides "ddraw=b"). Player's choice only. */
 enum {GAME_DDRAW_GAME=0,GAME_DDRAW_WINE=1};
@@ -243,6 +262,8 @@ typedef struct GameProfileTag {
     uint8_t cloud_on;                    /* sidecar (1.4.3 UX): 1 = "Synchronizacja z chmurą: Włączona" chosen for this game (never with
                                             cloud_off); 0 with cloud_off 0 = "Domyślnie" (Ustawienia's "Zapisy w chmurze") */
     uint8_t executable_picked;           /* editor choice, kept for helper executables in <stem>.exe.bin */
+    uint8_t sud;                         /* file <stem>.d.bin (1.4.5, not in the record): "Denuvo: bezpośrednie wywołania", GAME_SUD_* */
+    uint8_t cpu_cores;                   /* file <stem>.d.bin (1.4.5): "Rdzenie CPU", GAME_CPU_CORES_* */
 } GameProfile;
 /* Cloud saves of a game (1.4.3 UX, docs/GAME_PROFILES.md): GAME_CLOUD_DEFAULT follows Ustawienia -> Domyślne ustawienia gier ->
  * "Zapisy w chmurze", OFF / ON are the game's own choice (record cloud_off / sidecar cloud_on). */

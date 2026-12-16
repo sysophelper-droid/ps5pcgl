@@ -856,7 +856,8 @@ static void runtime19_spec(uint32_t appid,uint32_t caps,const GameProfile *p,int
 enum {ENGINE_RULE_NWJS=1,ENGINE_RULE_FNA=2,ENGINE_RULE_MONOGAME=3,ENGINE_RULE_SIL=4,ENGINE_RULE_XNA=5,ENGINE_RULE_CEF=6,ENGINE_RULE_WATCOM=10,ENGINE_RULE_GL_ONLY=11};
 /* DIAG_SWITCHES bits: what the launch wrote of runtime .23's switches (C36 small sections, C31 safe suspend, C39 helper processes). */
 enum {SWITCH_SMALL_SECTIONS=1,SWITCH_SAFE_SUSPEND=2,SWITCH_CHILDREN=4,SWITCH_CHILDREN_NO_RUNTIME=8,SWITCH_CHILDREN_NO_LINE=16,
-      SWITCH_CHILDREN_PROCESSES=32,SWITCH_LEFT_OUT=64,SWITCH_HELPER=128,SWITCH_HELPER_LEFT_OUT=256};
+      SWITCH_CHILDREN_PROCESSES=32,SWITCH_LEFT_OUT=64,SWITCH_HELPER=128,SWITCH_HELPER_LEFT_OUT=256,
+      SWITCH_SUD=512,SWITCH_CPU_CORES=1024,SWITCH_DENUVO_LEFT_OUT=2048};   /* 1.4.5: PW_SUD=1, PW_CPU_CORES=N, one of them without a free line */
 #define SIL_SCAN_LIMIT (PE_MARKER_SCAN_LIMIT/4)   /* the SIL marker sits in .rdata of a program of a few MiB */
 /* NW.js beside the program (install-relative exe): nw.dll / nw_elf.dll (NW.js 0.13+), nw.pak (node-webkit before 0.13: Chromium
  * built into the program), package.nw (the game's own package). Stateless: read at every start (the Epic start too). */
@@ -1039,6 +1040,12 @@ static unsigned spec_add_words(Work *w,RuntimeLaunchSpec *s,const char *add)
     }
     return added;
 }
+/* 1 when one [debug] env line is exactly LINE. */
+static int env_is(const RuntimeLaunchSpec *s,const char *line)
+{
+    for(unsigned i=0;i<s->env_count&&i<RUNTIME_ENV_MAX;++i) if(!strcmp(s->env[i],line)) return 1;
+    return 0;
+}
 static int env_named(const RuntimeLaunchSpec *s,const char *prefix)
 {
     size_t n=strlen(prefix);
@@ -1069,6 +1076,28 @@ static int helper_ready_ok(const char *v)
         for(size_t i=0;i<d;++i){if(v[i]<'0'||v[i]>'9') return 0;wait=wait*10+(unsigned)(v[i]-'0');}
         if(!wait||wait>120) return 0;p=colon+1;}
     return strlen(p)+3<=95&&helper_path_ok(p);
+}
+/* 1.4.5: the lines of "Denuvo: bezpośrednie wywołania" and "Rdzenie CPU" (DIAG_SWITCHES bits 512, 1024; 2048 = no free line). */
+static unsigned denuvo_lines(const GameProfile *p,RuntimeLaunchSpec *s)
+{
+    unsigned bits=0,cores=game_cpu_cores_value(p->cpu_cores);
+    if(p->sud==GAME_SUD_ON&&!env_named(s,"PW_SUD=")) {
+        if(s->env_count<RUNTIME_ENV_MAX){copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,"PW_SUD=1");bits|=SWITCH_SUD;}else bits|=SWITCH_DENUVO_LEFT_OUT;
+    }
+    if(cores&&!env_named(s,"PW_CPU_CORES=")) {
+        char line[24];snprintf(line,sizeof(line),"PW_CPU_CORES=%u",cores);
+        if(s->env_count<RUNTIME_ENV_MAX){copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,line);bits|=SWITCH_CPU_CORES;}else bits|=SWITCH_DENUVO_LEFT_OUT;
+    }
+    return bits;
+}
+/* 1.4.5: a game refused only because detection found Denuvo (GAME_NOTE_DENUVO; not anti-cheat, a third-party launcher or the
+ * player's own "Niewspierana") starts when its "Denuvo: bezpośrednie wywołania" is on and the runtime's Wine handles PW_SUD
+ * (0.2.0-ps5pcgl.39 or later: game_runtime_has_sud on the installed runtime's version). */
+static int denuvo_allowed(const GameProfile *p,const char *runtime_version)
+{
+    const GameProfileDetected *x=&p->detected;
+    return p->sud==GAME_SUD_ON&&game_runtime_has_sud(runtime_version)&&p->compat==GAME_COMPAT_UNSUPPORTED&&!(p->overrides&GAME_OVERRIDE_COMPAT)&&p->compat_code.code==GAME_NOTE_DENUVO&&
+           (x->import_flags&PE_HINT_DENUVO)&&!(x->import_flags&(PE_IMPORT_ANTICHEAT|PE_IMPORT_UBISOFT))&&x->role!=PE_ROLE_ANTICHEAT&&x->role!=PE_ROLE_THIRD_PARTY;
 }
 /* Keeps the profile's PW_HELPER / PW_HELPER_READY lines only next to PW_CHILDREN=1 and when the title would take them (otherwise
  * both go: a helper never starts without helper processes, and a malformed line would only cost a log line in the title).
@@ -1364,6 +1393,9 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
     }
     /* C39 P4: the profile's helper (started by the title before the game) only next to PW_CHILDREN=1 (diag 897 bits 128/256). */
     switches|=helper_lines(s);
+    /* 1.4.5 (docs/DENUVO.md): "Denuvo: bezpośrednie wywołania" = PW_SUD=1, "Rdzenie CPU" = PW_CPU_CORES=N, unless the profile names the
+     * variable itself. Every title passes the PW_ family; runtime .39's Wine 1290/1292 reads them, an older Wine ignores them. */
+    switches|=denuvo_lines(p,s);
     /* PEERS C40: the fixes table's env lines after the profile's (a name the profile has stays the player's) and before the engine
      * rules' lines below (they skip a name already there: table > engine rule), keeping lines free for the DXVK budget, LC_ALL
      * and VKD3D's line; its DLL load orders into extra_dll_overrides (the player's Wine ddraw still wins: rendered last). */
@@ -1577,6 +1609,10 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
         if(written) diag_emit(DIAG_RUNTIME_STAGE,DIAG_MOUSE_WHEEL,(int)written);
         if(dropped) diag_emit(DIAG_RUNTIME_FAILED,DIAG_MOUSE_WHEEL,(int)dropped);
     }
+    /* 1.4.5 (review): a game refused as Denuvo got this far only through denuvo_allowed; it starts only when the final
+     * [debug] env really asks for SUD (PW_SUD=1 written, not the profile's own PW_SUD=0, not left out for want of a line). */
+    if(p->compat==GAME_COMPAT_UNSUPPORTED&&!env_is(s,"PW_SUD=1"))
+        return fail_note(r,GAME_LAUNCH_E_UNSUPPORTED,ENOTSUP,p,I18N_MOD_LAUNCH_REASON_UNSUPPORTED);
     return 0;
 }
 /* Steam2 stand-in (docs/STEAM2.md): a 32-bit Steam game of the Steam2 era (Shadowgrounds, Steam 2006 build) loads the Steam
@@ -1769,7 +1805,7 @@ static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *canc
     if(!p->executable[0]) return fail_note(r,GAME_LAUNCH_E_EXECUTABLE,ENOENT,p,NO_REASON);
     if(p->compat==GAME_COMPAT_UNSUPPORTED&&(p->overrides&GAME_OVERRIDE_COMPAT))
         return fail(r,GAME_LAUNCH_E_UNSUPPORTED,ENOTSUP,I18N_MOD_LAUNCH_REASON_USER_UNSUPPORTED);
-    if(p->compat==GAME_COMPAT_UNSUPPORTED) {
+    if(p->compat==GAME_COMPAT_UNSUPPORTED&&!denuvo_allowed(p,r->runtime_version)) {
         int error=p->reason==GAME_REASON_STEAMSTUB?GAME_LAUNCH_E_DRM:p->reason==GAME_REASON_NO_EXECUTABLE?GAME_LAUNCH_E_EXECUTABLE:
                   GAME_LAUNCH_E_UNSUPPORTED;
         unsigned why=w->stub.reason?steamstub_reason_key(w->stub.reason):NO_REASON,note=p->compat_code.code;
@@ -2542,7 +2578,7 @@ static int prepare_epic_locked(const GameLaunchOps *o,uint32_t appid,atomic_int 
     r->drm=p->drm;r->compat=p->compat;
     (void)language_apply(r,profile_wanted(o,p),0,0);   /* Epic: no language list, -epiclocale as chosen */
     if(!p->executable[0]) return fail_note(r,GAME_LAUNCH_E_EXECUTABLE,ENOENT,p,NO_REASON);
-    if(p->compat==GAME_COMPAT_UNSUPPORTED) return fail_note(r,p->reason==GAME_REASON_NO_EXECUTABLE?GAME_LAUNCH_E_EXECUTABLE:GAME_LAUNCH_E_UNSUPPORTED,ENOTSUP,
+    if(p->compat==GAME_COMPAT_UNSUPPORTED&&!denuvo_allowed(p,r->runtime_version)) return fail_note(r,p->reason==GAME_REASON_NO_EXECUTABLE?GAME_LAUNCH_E_EXECUTABLE:GAME_LAUNCH_E_UNSUPPORTED,ENOTSUP,
                                                        p,I18N_MOD_LAUNCH_REASON_UNSUPPORTED);
     if(p->arch!=32&&p->arch!=64) return fail(r,GAME_LAUNCH_E_UNSUPPORTED,ENOTSUP,I18N_MOD_GAME_NOTE_ARCHITECTURE);
     if(cancelled(cancel)) return fail(r,GAME_LAUNCH_E_CANCELLED,ECANCELED,NO_REASON);
@@ -2700,7 +2736,7 @@ static int prepare_gog_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *
     r->drm=p->drm;r->compat=p->compat;
     (void)language_apply(r,profile_wanted(o,p),0,0);   /* the language was chosen at install (depots) */
     if(!p->executable[0]) return fail_note(r,GAME_LAUNCH_E_EXECUTABLE,ENOENT,p,NO_REASON);
-    if(p->compat==GAME_COMPAT_UNSUPPORTED) return fail_note(r,p->reason==GAME_REASON_NO_EXECUTABLE?GAME_LAUNCH_E_EXECUTABLE:GAME_LAUNCH_E_UNSUPPORTED,ENOTSUP,
+    if(p->compat==GAME_COMPAT_UNSUPPORTED&&!denuvo_allowed(p,r->runtime_version)) return fail_note(r,p->reason==GAME_REASON_NO_EXECUTABLE?GAME_LAUNCH_E_EXECUTABLE:GAME_LAUNCH_E_UNSUPPORTED,ENOTSUP,
                                                        p,I18N_MOD_LAUNCH_REASON_UNSUPPORTED);
     if(p->arch!=32&&p->arch!=64) return fail(r,GAME_LAUNCH_E_UNSUPPORTED,ENOTSUP,I18N_MOD_GAME_NOTE_ARCHITECTURE);
     if(cancelled(cancel)) return fail(r,GAME_LAUNCH_E_CANCELLED,ECANCELED,NO_REASON);
@@ -2971,7 +3007,7 @@ static int prepare_local_locked(const GameLaunchOps *o,uint32_t appid,atomic_int
     r->drm=p->drm;r->compat=p->compat;
     (void)language_apply(r,profile_wanted(o,p),0,0);
     if(!p->executable[0]){memory_free(sl);return fail_note(r,GAME_LAUNCH_E_EXECUTABLE,ENOENT,p,NO_REASON);}
-    if(p->compat==GAME_COMPAT_UNSUPPORTED) {memory_free(sl);return fail_note(r,p->reason==GAME_REASON_NO_EXECUTABLE?GAME_LAUNCH_E_EXECUTABLE:GAME_LAUNCH_E_UNSUPPORTED,ENOTSUP,
+    if(p->compat==GAME_COMPAT_UNSUPPORTED&&!denuvo_allowed(p,r->runtime_version)) {memory_free(sl);return fail_note(r,p->reason==GAME_REASON_NO_EXECUTABLE?GAME_LAUNCH_E_EXECUTABLE:GAME_LAUNCH_E_UNSUPPORTED,ENOTSUP,
                                                        p,I18N_MOD_LAUNCH_REASON_UNSUPPORTED);}
     if(p->arch!=32&&p->arch!=64) {memory_free(sl);return fail(r,GAME_LAUNCH_E_UNSUPPORTED,ENOTSUP,I18N_MOD_GAME_NOTE_ARCHITECTURE);}
     {int lr=local_steamworks(o,w,p,exe,sl,local_mode,r,cancel);memory_free(sl);if(lr) return lr;}   /* 6'. item 33b */
@@ -3733,6 +3769,7 @@ static void merge_edit(GameProfile *p,const void *ctx)
     p->players=edit->players;p->audio=edit->audio;p->refresh=edit->refresh;p->overlay=edit->overlay;p->guard=edit->guard;
     p->no_frame=edit->no_frame;p->children=edit->children;p->dxvk=edit->dxvk;
     p->d3dx=edit->d3dx;p->fps_limit=edit->fps_limit;   /* record version 15 (1.2.8: was left out, reverting after a save); the sidecar (runtime .37) */
+    p->sud=edit->sud;p->cpu_cores=edit->cpu_cores;   /* 1.4.5: "<stem>.d.bin" (docs/DENUVO.md) */
     /* "Profil gry": executable, arguments and working directory (with or without the player's override bit:
      * "automatic" values are refreshed from the stored detection below) and the runtime options. */
     const uint32_t launch=GAME_OVERRIDE_EXECUTABLE|GAME_OVERRIDE_ARGUMENTS|GAME_OVERRIDE_WORKING_DIR;

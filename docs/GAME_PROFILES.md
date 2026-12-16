@@ -241,7 +241,8 @@ Wejście: `SteamAppInstallInfo.launch[]` (WP-B) i lista plików instalacji (`PeI
      nie ma (opis w [RUNTIME_23.md](RUNTIME_23.md) C39).
    - `runtime.stage 897` = bity: 1 `PW_SMALL_SECTIONS`, 2 `PW_SAFE_SUSPEND`, 4 `PW_CHILDREN`, 8 opcja włączona bez `child_processes`,
      16 brak wiersza dla `PW_CHILDREN`, 32 słowa jednego procesu pominięte (procesy pomocnicze), 64 przełącznik pominięty (brak miejsca),
-     128 wiersze pomocnika zostawione, 256 wiersze pomocnika pominięte (bez `PW_CHILDREN=1` albo w złej formie).
+     128 wiersze pomocnika zostawione, 256 wiersze pomocnika pominięte (bez `PW_CHILDREN=1` albo w złej formie); od 1.4.5 także
+     512 `PW_SUD=1`, 1024 `PW_CPU_CORES`, 2048 jedno z nich bez wolnego wiersza ([DENUVO.md](DENUVO.md)).
 2h. Poprawki gier z wiedzy społeczności Protona (od 1.2.0; noc 2026-11-16/17, PEERS C40 — dane
    z umu-protonfixes `9466f1e`, BSD-2-Clause, czytane modułem `ast`, nic z nich nie jest uruchamiane; mapowanie i listy odrzuceń
    za MihawkOS `docs/PROTON_GAME_KNOWLEDGE.md`): tabela `assets/game_fixes.tsv` → `src/game_fixes_data.h`
@@ -291,6 +292,7 @@ Zwraca `0` (wybrano), `1` (nic do uruchomienia), `-1` (`EINVAL`, np. `prefer_arc
 | DXVK | `dxvk` (rekord v14): 0 domyślny 2.6.2, 3 DXVK 3.1.1 w prefiksie przy możliwości `dxvk3` (2g) |
 | Chmura (Steam Cloud, Epic, GOG Cloud) | `cloud_off` (rekord v4) i `cloud_on` (plik obok `<stem>.x.bin`, flaga 8 bajtu 29; 1.4.3): „Synchronizacja z chmurą” = Domyślnie (oba 0: wartość z Ustawienia → Domyślne ustawienia gier → „Zapisy w chmurze”, domyślnie włączone) / Włączona (`cloud_on` 1) / Wyłączona (`cloud_off` 1). Wyłączona: bez pobrania zapisów przed startem i bez wysyłania po sesji ([STEAM_CLOUD.md](STEAM_CLOUD.md)). Aplikacja 1.4.2 czyta grę z `cloud_on` jako włączoną (rekord ma `cloud_off` 0), a plik obok pomija. Ręczna synchronizacja ze szczegółów gry działa zawsze. |
 | Wyjście 120 Hz | `refresh` (rekord v12, na dysku tylko 0/1) i plik `<stem>.y.bin` (1.4.4): „Wyjście 120 Hz” w Opcjach runtime = Domyślne (`refresh` 0: wartość z Ustawienia → Domyślne ustawienia gier → „Wyjście 120 Hz”, domyślnie wyłączone) / Włączone (`refresh` 1, bajt rekordu jak dotąd) / Wyłączone (`GAME_REFRESH_OFF` 2 tylko w pamięci: rekord 0 + `<stem>.y.bin`). Opis niżej („Wyjście 120 Hz”). |
+| Denuvo i rdzenie CPU | `sud` i `cpu_cores` (plik `<stem>.d.bin`, 1.4.5): „Denuvo: bezpośrednie wywołania” Wyłączone/Włączone (`PW_SUD=1`; gra odrzucana tylko jako Denuvo startuje przy runtimie `0.2.0-ps5pcgl.39` lub nowszym) i „Rdzenie CPU” Automatycznie/4/6/8 (`PW_CPU_CORES=N`, niezależnie od opcji Denuvo) w Opcjach runtime, każdy runtime (rodzina `PW_`). Plik ma kształt `<stem>.y.bin` (`"PS5GPRD\0"`, u8 `sud` @28, u8 `cpu_cores` @29, powiązanie z plikiem rekordu @24/@32); 1.4.4 i starsze go nie otwierają, więc po wycofaniu obie opcje są wyłączone. Presety ich nie przenoszą. Opis: [DENUVO.md](DENUVO.md). |
 | Emulacja Steam | `steam_mode` (rekord v5): 0 = „Automatycznie” (klient Steam, gdy gra sprawdza podpis `steam_api.dll` — `PE_IMPORT_SIGNATURE_CHECK` + import `steam_api`), 1 = „Biblioteka steam_api” (podmiana na gbe), 2 = „Klient Steam (steamclient)” ([STEAMWORKS_LAYER.md](STEAMWORKS_LAYER.md) „Tryb steamclient”) |
 | Język gry | `language` (rekord v8): indeks listy „Język gier” z Ustawień (`steamworks_language_choice`), 0 = „Domyślny” (ustawienie globalne); język faktycznie użyty wybiera zapas (niżej „Język gry”) |
 | Status | `compat` (Nieznany/Działa/Problemy/Niewspierane) + `reason` + `compat_note` (PL), `drm` |
@@ -737,6 +739,7 @@ Szczegóły, przepływ i diagnostyka: [GAME_PAD.md](GAME_PAD.md) §9.
 | 8 | usunięto | 0 |
 | 9 | (1.4.4) nie udało się usunąć `<stem>.y.bin` — zapis albo reset profilu się udał, plik nieużywany | `errno` |
 | 10 | (1.4.5) nie udało się zapisać końcowego `<stem>.y.bin` — zostaje plik oczekujący (gra nadal Wyłączone), zapis się udał | `errno` |
+| 11 | (1.4.5) nie udało się usunąć `<stem>.d.bin` — zapis profilu się udał, plik nieużywany | `errno` |
 | 21–31 | polecenie „Moje presety” (20 + `GAME_PRESET_CMD_*`, [GAME_PRESETS.md](GAME_PRESETS.md) §7) | `errno` albo 0 |
 | 33 | aktualizacja presetu zapisała gry | liczba gier |
 | 34 | gra odłączona od presetu po własnej zmianie | 0 |

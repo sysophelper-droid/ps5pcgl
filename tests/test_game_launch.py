@@ -1053,6 +1053,51 @@ class GameLaunchTests(unittest.TestCase):
         self.assertNotIn('PW_HELPER', self.profile_text()); self.assertNotIn('PW_CHILDREN', self.profile_text())
         self.assertEqual(r['switches'], [256], r)
 
+    def test_denuvo_direct_system_calls_and_cpu_cores(self):
+        """1.4.5 (docs/DENUVO.md): "Denuvo: bezpośrednie wywołania" writes [debug] env PW_SUD=1 and lets a game refused only as Denuvo
+        start; "Rdzenie CPU" writes PW_CPU_CORES=4|6|8. Every runtime (the PW_ family; an older Wine ignores both); the profile's own
+        line of the same name wins; diag 897 bits 512 / 1024. The player's own "Niewspierana" still refuses. Review: the Denuvo game
+        starts only on a runtime whose Wine reads PW_SUD (0.2.0-ps5pcgl.39 or later, by its version: the capability word is full)."""
+        self.runtime()
+        self.install(stub='denuvo')
+        self.assert_failed(self.run_launch(), E['UNSUPPORTED'], STAGE['DRM'], 'Denuvo')
+        self.assertEqual(self.h('override', sud=1, cpu_cores=2)['rc'], 0)
+        for version in ('0.2.0-ps5steam1', '0.2.0-ps5pcgl.38', '0.2.0-ps5steam.39'):   # too old, or the old name
+            with self.subTest(version=version):
+                shutil.rmtree(self.work / 'homebrew/PPSA99995'); self.runtime(version=version)
+                self.assert_failed(self.run_launch(), E['UNSUPPORTED'], STAGE['DRM'], 'Denuvo')
+        shutil.rmtree(self.work / 'homebrew/PPSA99995'); self.runtime(version='0.2.0-ps5pcgl.40')
+        r = self.run_launch(); self.assertEqual(r['prepare']['rc'], 0, r)
+        shutil.rmtree(self.work / 'homebrew/PPSA99995'); self.runtime(version='0.2.0-ps5pcgl.39')
+        r = self.run_launch(); self.assertEqual(r['prepare']['rc'], 0, r)
+        # Review: only when the final [debug] env asks for SUD - not with the profile's own PW_SUD=0, nor without a free line.
+        self.assertEqual(self.h('override', env_a='PW_SUD=0')['rc'], 0)
+        r = self.run_launch(); self.assertEqual(r['prepare']['rc'], -1, r); self.assertEqual(r['prepare']['error'], E['UNSUPPORTED'], r)
+        self.assertEqual(self.h('override', env_a='PW_X=1', env_fill=5)['rc'], 0)
+        r = self.run_launch(); self.assertEqual(r['prepare']['rc'], -1, r); self.assertEqual(r['prepare']['error'], E['UNSUPPORTED'], r)
+        shutil.rmtree(self.private / 'profiles')
+        self.assertEqual(self.h('override', sud=1, cpu_cores=2)['rc'], 0)
+        r = self.run_launch(); self.assertEqual(r['prepare']['rc'], 0, r)
+        env = self.env_lines(self.profile_text())
+        self.assertIn('PW_SUD=1', env); self.assertIn('PW_CPU_CORES=6', env)
+        self.assertIn(512 | 1024, [s & (512 | 1024) for s in r['switches']], r)
+        self.assertEqual((r['profile']['compat'], r['profile']['drm']), (COMPAT_UNSUPPORTED, DRM_UNSUPPORTED))   # still shown as Denuvo
+        # the player's own "Niewspierana" wins over the option
+        self.assertEqual(self.h('override', compat=COMPAT_UNSUPPORTED)['rc'], 0)
+        self.assert_failed(self.run_launch(), E['UNSUPPORTED'], STAGE['DRM'], 'oznaczone')
+        # an ordinary game: no lines while both are off; cores alone; the profile's own PW_CPU_CORES line stays the player's
+        shutil.rmtree(self.game); shutil.rmtree(self.private / 'profiles')
+        self.install()
+        r = self.run_launch(); self.assertEqual(r['prepare']['rc'], 0, r)
+        self.assertFalse([l for l in self.env_lines(self.profile_text()) if l.startswith(('PW_SUD', 'PW_CPU_CORES'))])
+        self.assertEqual(self.h('override', cpu_cores=3)['rc'], 0)
+        r = self.run_launch(); self.assertEqual(r['prepare']['rc'], 0, r)
+        env = self.env_lines(self.profile_text())
+        self.assertIn('PW_CPU_CORES=8', env); self.assertNotIn('PW_SUD=1', env)
+        self.assertEqual(self.h('override', cpu_cores=3, env_a='PW_CPU_CORES=4')['rc'], 0)
+        r = self.run_launch(); self.assertEqual(r['prepare']['rc'], 0, r)
+        self.assertEqual([l for l in self.env_lines(self.profile_text()) if l.startswith('PW_CPU_CORES')], ['PW_CPU_CORES=4'])
+
     def test_helper_processes_need_child_processes_and_keep_chromium_in_its_own_processes(self):
         """C39 "Procesy pomocnicze" (record version 13): PW_CHILDREN=1 only for a runtime declaring child_processes (bit 29); then
         CEF loses the one-process words and NW.js keeps only its V8 limit. Without the capability nothing changes (diag 897 bit 8)

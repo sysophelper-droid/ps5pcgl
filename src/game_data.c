@@ -98,7 +98,7 @@ int game_data_remove_dir(const char *path,uint64_t *bytes){
  * target touched), each name is looked up and unlinked relative to the opened root (a link itself, never a directory). For the
  * profile record "<stem>.bin" also its staging copy and its settings and executable choice files (game_profile.c)
  * with their staging copies. 1 something removed, 0 nothing there, -1 errno. */
-static const char *const BESIDE[]={".bin.tmp",".x.bin",".x.bin.tmp",".y.bin",".y.bin.tmp",".exe.bin",".exe.bin.tmp"};
+static const char *const BESIDE[]={".bin.tmp",".x.bin",".x.bin.tmp",".y.bin",".y.bin.tmp",".exe.bin",".exe.bin.tmp",".d.bin",".d.bin.tmp"};   /* 1.4.5: .d.bin Denuvo / CPU cores */
 enum {BESIDE_COUNT=sizeof(BESIDE)/sizeof(BESIDE[0])};
 static int remove_files(int root,const char *file,int beside,uint64_t *bytes){
     char dir[PATH],name[PATH];if(root_path(root,dir))return -1;size_t dl=strlen(dir),bl;

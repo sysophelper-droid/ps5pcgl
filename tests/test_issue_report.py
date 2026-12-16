@@ -95,8 +95,10 @@ class IssueReportTests(unittest.TestCase):
         _, _, fields = self.report(mode=9, store=2, target=33)
         expected = {"Graphics: WineD3D Vulkan", "FPS cap: 40", "Overlay: On", "Input: DualSense",
                     "Resolution: 3840x2160", "Refresh: 120 Hz", "Environment overrides: 3", "Wine log: Custom channels",
-                    "DXVK: 3.1.1", "Native D3DX: On", "Game fixes: Off"}
+                    "DXVK: 3.1.1", "Native D3DX: On", "Game fixes: Off", "Denuvo direct system calls: On", "CPU cores: 6"}
         self.assertTrue(expected.issubset(fields["profile"].splitlines()))
+        _, _, plain = self.report()
+        self.assertFalse([l for l in plain["profile"].splitlines() if l.startswith(("Denuvo", "CPU cores"))])   # off: no lines
         self.assertEqual(fields["location"], "M.2")
         self.assertEqual(fields["console"], "PS5 Pro")
         self.assertRegex(fields["codes"], r"^stage=\d+ error=\d+ outcome=\d+ session=\d+$")

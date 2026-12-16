@@ -46,6 +46,7 @@ static void print_profile(const GameProfile *p){
  printf(",\"wine_channels\":");js(p->wine_channels);
  printf(",\"players\":%u,\"audio\":%u,\"refresh\":%u,\"overlay\":%u,\"guard\":%u,\"no_frame\":%u",p->players,p->audio,p->refresh,p->overlay,p->guard,p->no_frame);
  printf(",\"children\":%u,\"dxvk\":%u,\"d3dx\":%u,\"fps_limit\":%u,\"cloud_on\":%u",p->children,p->dxvk,p->d3dx,p->fps_limit,p->cloud_on);
+ printf(",\"sud\":%u,\"cpu_cores\":%u",p->sud,p->cpu_cores);   /* 1.4.5: "<stem>.d.bin" */
  printf(",\"buttons\":{");
  for(int i=0;i<GAME_PROFILE_BUTTONS;++i){if(game_binding_token(p->buttons[i],t,sizeof(t)))strcpy(t,"?");printf("%s\"%s\":",i?",":"",game_button_token(i));js(t);}
  printf("},\"sticks\":{");
@@ -103,6 +104,9 @@ static void sample(GameProfile *p,uint32_t appid,int variant){
  if(variant==33)p->refresh=GAME_REFRESH_OFF;                          /* 1.4.4: "Wyjście 120 Hz: Wyłączone" alone: sidecar v5, record v1 */
  if(variant==34){p->refresh=GAME_REFRESH_OFF;p->cloud_on=1;p->fps_limit=GAME_FPS_LIMIT_30;}   /* every sidecar setting */
  if(variant==36){p->refresh=GAME_REFRESH_OFF;p->players=2;p->fps_limit=GAME_FPS_LIMIT_30;}   /* Wyłączone + another record (v12) */
+ if(variant==37)p->sud=GAME_SUD_ON;                                    /* 1.4.5: "Denuvo: bezpośrednie wywołania" alone: "<stem>.d.bin", record v1 */
+ if(variant==38)p->cpu_cores=GAME_CPU_CORES_6;                         /* "Rdzenie CPU" alone */
+ if(variant==39){p->sud=GAME_SUD_ON;p->cpu_cores=GAME_CPU_CORES_8;p->refresh=GAME_REFRESH_OFF;p->fps_limit=GAME_FPS_LIMIT_30;}   /* with .y.bin and .x.bin */
  if(variant==4||variant==5||variant==7){   /* record version 3: runtime options */
   GameRuntimeOptions *o=&p->runtime;o->desktop_width=1280;o->desktop_height=720;o->scaling=GAME_SCALING_INTEGER;o->view=GAME_VIEW_DESKTOP;
   o->show_fps=1;o->cpu=GAME_CPU_TRANSLATOR;o->thread_scheduling=1;o->shared_input=1;o->fast_clock=1;
@@ -195,10 +199,13 @@ int main(int argc,char **argv){
   memset(&p,0x5a,sizeof(p));int rc=game_profile_decode(buf,n,&p);printf("{\"rc\":%d,\"errno\":%d",rc,rc?errno:0);
   if(!rc){printf(",\"profile\":");print_profile(&p);}printf("}\n");return 0;
  }
+ if(!strcmp(argv[1],"sud_runtime")){   /* 1.4.5 review: game_runtime_has_sud on argv[2..] */
+  printf("[");for(int i=2;i<argc;++i)printf("%s%d",i>2?",":"",game_runtime_has_sud(argv[i]));printf("]\n");return 0;
+ }
  if(!strcmp(argv[1],"invalid")){
   /* Each case breaks one field of a valid sample; all must be rejected. */
-  int results[78];int n=0;
-  for(int c=0;c<76;++c){
+  int results[81];int n=0;
+  for(int c=0;c<79;++c){
    sample(&p,77,c>=30?4:1);
    switch(c){
     case 0:p.appid=0;break;case 1:p.overrides=64;break;case 2:p.arch=16;break;case 3:p.graphics=7;break;case 4:p.input_mode=5;break;
@@ -236,6 +243,7 @@ int main(int argc,char **argv){
     case 71:p.d3dx=3;break;   /* version 15: GAME_D3DX_* only */
     case 72:p.fps_limit=GAME_FPS_LIMIT_COUNT;break;case 73:p.fps_limit=0xff;break;   /* the sidecar's: GAME_FPS_LIMIT_* only */
     case 74:p.cloud_on=2;break;case 75:p.cloud_on=1;p.cloud_off=1;break;   /* 1.4.3: 0/1, never with cloud_off */
+    case 76:p.sud=2;break;case 77:p.cpu_cores=GAME_CPU_CORES_COUNT;break;case 78:p.cpu_cores=0xff;break;   /* 1.4.5: "<stem>.d.bin" */
    }
    results[n++]=game_profile_validate(&p);
   }

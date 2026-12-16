@@ -18,7 +18,7 @@
 #define MAGIC "ps5pcgl-last/1"
 
 static const char *const tokens[SESSION_REASON_COUNT]={"none","missing-dll","missing-mfc","wrong-arch","installer","opengl",
-    "crash-at","crash","no-frame","start-failed","close-timeout","no-log","unknown","guard-memory","guard-no-frame"};
+    "crash-at","crash","no-frame","start-failed","close-timeout","no-log","unknown","guard-memory","guard-no-frame","sud-refused"};
 const char *session_reason_token(int code){return code>=0&&code<SESSION_REASON_COUNT?tokens[code]:"";}
 
 /* ---- small text helpers (bounded, no NUL needed) ---- */
@@ -105,7 +105,7 @@ static int opengl_failure(const char *line,size_t n)
 typedef struct {
     char missing[NAME],mfc[NAME],arch[NAME],installer[NAME],module[NAME];
     uint16_t mfc_year;
-    int gl_used,gl_failed,have_addr,from_unhandled;
+    int gl_used,gl_failed,have_addr,from_unhandled,sud_refused;
     uint64_t addr,base;size_t addr_line;
 } Evidence;
 /* Calls each(line, n, number, ctx) for every line of at most SESSION_REASON_LINE_MAX bytes (CR stripped). */
@@ -148,6 +148,7 @@ static void gather(const char *line,size_t n,size_t number,void *ctx)
     if(find(line,n,"Loaded L\"")&&(ifind(line,n,"opengl32.dll")||ifind(line,n,"libgallium_wgl.dll"))) v->gl_used=1;
     if(find(line,n,"PW_WINE64 zink provider=")) v->gl_used=1;
     if(opengl_failure(line,n)) v->gl_failed=1;
+    if(runtime_sud_refusal_line(line,n)) v->sud_refused=1;   /* 1.4.5: Wine 1290 closed the game (its own record only) */
 }
 /* "Loaded L"<path>" at <base>: builtin|native" before the crash line: the nearest base at or below the address. */
 static void locate(const char *line,size_t n,size_t number,void *ctx)
@@ -184,7 +185,8 @@ int session_reason_classify(const char *text,size_t size,int outcome,int content
     if(v->have_addr) lines(text,size,locate,v);
     int crash_at=v->have_addr&&v->module[0];
     const char *name=NULL;int code=-1;
-    if(content&&crash_at) code=SESSION_REASON_CRASH_AT;
+    if(v->sud_refused) code=SESSION_REASON_SUD_REFUSED;   /* the game was closed on purpose: nothing else of the log counts */
+    else if(content&&crash_at) code=SESSION_REASON_CRASH_AT;
     else if(v->mfc[0]){code=SESSION_REASON_MISSING_MFC;name=v->mfc;out->vc_year=v->mfc_year;}
     else if(v->arch[0]){code=SESSION_REASON_WRONG_ARCH;name=v->arch;}
     else if(v->missing[0]){code=SESSION_REASON_MISSING_DLL;name=v->missing;}

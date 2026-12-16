@@ -1563,7 +1563,7 @@ static const char *runtime_help(const UiModel *m, unsigned row)
         I18N_SYS_RUNTIME_HELP_WINE_DEBUG, I18N_SYS_RUNTIME_HELP_WINE_CHANNELS};
     static const unsigned help19[APP_RT_ALL_ROWS - APP_RT_ROWS] = {I18N_SYS_RUNTIME_HELP_AUDIO, I18N_SYS_RUNTIME_HELP_REFRESH, I18N_SYS_RUNTIME_HELP_OVERLAY,
         I18N_SYS_RUNTIME_HELP_GUARD, I18N_SYS_RUNTIME_HELP_NO_FRAME, I18N_SYS_RUNTIME_HELP_CHILDREN, I18N_SYS_RUNTIME_HELP_DXVK,
-        I18N_FPS_HELP_ROW, I18N_SYS_RUNTIME_HELP_D3DX};
+        I18N_FPS_HELP_ROW, I18N_SYS_RUNTIME_HELP_D3DX, I18N_PROFILE_DENUVO_HELP, I18N_PROFILE_CPU_HELP};
     if (row >= APP_RT_ROWS && row < APP_RT_ALL_ROWS) return i18n_text(help19[row - APP_RT_ROWS]);
     if (row < APP_RT_ENV) return i18n_text(help[row]);
     return i18n_text(I18N_SYS_RUNTIME_HELP_ENV);
@@ -1594,6 +1594,7 @@ void ui_scr_runtime(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int ove
                        focus == APP_RT_OVERLAY && p->overlay != GAME_OVERLAY_OFF && graphics && graphics != GAME_GRAPHICS_DXVK ?
                            I18N_SYS_RUNTIME_NOTE_NO_OVERLAY :
                        focus == APP_RT_REFRESH && p->refresh == GAME_REFRESH_DEFAULT ? I18N_HZ_NOTE_DEFAULT :   /* 1.4.4 */
+                       focus == APP_RT_SUD ? (p->denuvo ? I18N_PROFILE_DENUVO_NOTE_DETECTED : I18N_PROFILE_DENUVO_NOTE) :   /* 1.4.5 */
                        focus >= APP_RT_ENV && focus < APP_RT_ROWS ? I18N_SYS_RUNTIME_NOTE_ENV : I18N_KEY_COUNT;
         const char *note = key < I18N_KEY_COUNT ? i18n_text(key) : "";
         DlRect panel = help_panel(c, app_shell_runtime_row(m, focus, value, 0), runtime_help(m, focus), note);

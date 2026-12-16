@@ -58,7 +58,8 @@ IssueReportProfile issue_report_profile(const GameProfile *p)
         .refresh=p->refresh,.scaling=rt->scaling,.view=rt->view,.show_fps=rt->show_fps,.cpu=rt->cpu,.scheduling=rt->thread_scheduling,
         .shared_input=rt->shared_input,.fast_clock=rt->fast_clock,.env_count=rt->env_count,.env_flags=(uint8_t)flags,.custom_wine=p->wine_channels[0]!=0,
         .wine_debug=p->wine_debug,.ddraw=p->ddraw,.dxvk=p->dxvk,.d3dx=p->d3dx,.children=p->children,
-        .steam_mode=p->steam_mode,.players=p->players,.audio=p->audio,.guard=p->guard,.no_frame=p->no_frame};
+        .steam_mode=p->steam_mode,.players=p->players,.audio=p->audio,.guard=p->guard,.no_frame=p->no_frame,
+        .sud=p->sud,.cpu_cores=p->cpu_cores};
 }
 
 /* Titles are supplied by the catalog, with consent. Reject malformed UTF-8, controls, explicit path/URL/address
@@ -108,7 +109,7 @@ static int profile_text(const IssueReportProfile *p,char *out,size_t cap)
         "Graphics: %s\nFPS cap: %s\nOverlay: %s\nInput: %s\nResolution: %s\nRefresh: %s\n"
         "Scaling: %s\nDisplay mode: %s\nFPS counter: %s\nCPU: %s\nThread scheduling: %s\nShared input: %s\nFast clock: %s\n"
         "Environment overrides: %u\nWine log: %s\nDirectDraw: %s\nDXVK: %s\nNative D3DX: %s\nChild processes: %s\n"
-        "Steam emulation: %s\nPlayers: %u\nAudio: %s\nMemory guard: %s\nNo frame timeout: %s%s%s%s%s%s",
+        "Steam emulation: %s\nPlayers: %u\nAudio: %s\nMemory guard: %s\nNo frame timeout: %s%s%s%s%s%s%s%s",
         CHOICE(p->graphics,"Auto","DXVK","OpenGL","GDI","D3D12","WineD3D Vulkan","2D"),
         CHOICE(p->fps_limit,"Global","Off","30","40","60"),CHOICE(p->overlay,"Auto","On","Off"),
         p->input_auto?"Auto":CHOICE(p->input,"XInput","DualSense","Keyboard and mouse","Mixed","PlayStation"),
@@ -125,7 +126,9 @@ static int profile_text(const IssueReportProfile *p,char *out,size_t cap)
         p->env_flags&REPORT_ENV_VIRTUAL_LIMIT?"\nVirtual memory limit: On":"",
         p->env_flags&REPORT_ENV_D3D_VULKAN?"\nWineD3D env renderer: Vulkan":"",
         p->env_flags&REPORT_ENV_D3D_2D?"\nWineD3D env renderer: 2D":"",
-        p->env_flags&REPORT_ENV_D3D_GL?"\nWineD3D env renderer: OpenGL":"");
+        p->env_flags&REPORT_ENV_D3D_GL?"\nWineD3D env renderer: OpenGL":"",
+        p->sud==GAME_SUD_ON?"\nDenuvo direct system calls: On":"",   /* 1.4.5 */
+        p->cpu_cores==GAME_CPU_CORES_4?"\nCPU cores: 4":p->cpu_cores==GAME_CPU_CORES_6?"\nCPU cores: 6":p->cpu_cores==GAME_CPU_CORES_8?"\nCPU cores: 8":"");
     return n>=0&&(size_t)n<cap;
 }
 #undef CHOICE

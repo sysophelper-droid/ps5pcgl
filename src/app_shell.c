@@ -1185,7 +1185,7 @@ static unsigned runtime_extra_rows(const UiModel *m,unsigned rows[APP_RT_ALL_ROW
 _Static_assert(APP_RT_ALL_ROWS<=NAV_LIST_LIMIT,"runtime option rows exceed NAV_LIST_LIMIT");
 unsigned app_shell_runtime_rows(const UiModel *m)
 {
-    unsigned extra[APP_RT_ALL_ROWS-APP_RT_ROWS];return APP_RT_ROWS+runtime_extra_rows(m,extra)+1u;   /* + "Natywny D3DX", last */
+    unsigned extra[APP_RT_ALL_ROWS-APP_RT_ROWS];return APP_RT_ROWS+runtime_extra_rows(m,extra)+3u;   /* + "Natywny D3DX", 1.4.5's two, last */
 }
 unsigned app_shell_runtime_logical(const UiModel *m,unsigned visible)
 {
@@ -1193,14 +1193,15 @@ unsigned app_shell_runtime_logical(const UiModel *m,unsigned visible)
     if(visible<split)return visible;
     if(visible<split+n)return extra[visible-split];
     if(visible-n<APP_RT_ROWS)return visible-n;
-    return visible-n==APP_RT_ROWS?APP_RT_D3DX:APP_RT_ALL_ROWS;   /* 1.2.8: "Natywny D3DX" after the environment rows, every runtime */
+    /* 1.2.8: "Natywny D3DX" after the environment rows, every runtime; 1.4.5: "Denuvo: bezpośrednie wywołania", "Rdzenie CPU" */
+    return visible-n==APP_RT_ROWS?APP_RT_D3DX:visible-n==APP_RT_ROWS+1u?APP_RT_SUD:visible-n==APP_RT_ROWS+2u?APP_RT_CPU_CORES:APP_RT_ALL_ROWS;
 }
 const char *app_shell_runtime_row(const UiModel *m,unsigned row,char *value,size_t capacity)
 {
     static const unsigned short labels[APP_RT_ENV]={I18N_SHELL_RT_DESKTOP,I18N_SHELL_RT_SCALING,I18N_SHELL_RT_VIEW,I18N_SHELL_RT_FPS,I18N_SHELL_RT_CPU,
         I18N_SHELL_RT_THREADS,I18N_SHELL_RT_SHARED_INPUT,I18N_SHELL_RT_FAST_CLOCK,I18N_SHELL_RT_WINE_DEBUG,I18N_SHELL_RT_WINE_CHANNELS};
     static const unsigned short labels19[APP_RT_ALL_ROWS-APP_RT_ROWS]={I18N_SHELL_RT_AUDIO,I18N_SHELL_RT_REFRESH,I18N_SHELL_RT_OVERLAY,I18N_SHELL_RT_GUARD,
-        I18N_SHELL_RT_NO_FRAME,I18N_SHELL_RT_CHILDREN,I18N_SHELL_RT_DXVK,I18N_FPS_ROW_LIMIT,I18N_SHELL_RT_D3DX};
+        I18N_SHELL_RT_NO_FRAME,I18N_SHELL_RT_CHILDREN,I18N_SHELL_RT_DXVK,I18N_FPS_ROW_LIMIT,I18N_SHELL_RT_D3DX,I18N_PROFILE_DENUVO_ROW,I18N_PROFILE_CPU_ROW};
     static char env_labels[UI_ENV_MAX][64];   /* "Zmienna środowiska N" (UI thread; formatted per call, valid until the next) */
     if(value&&capacity)value[0]=0;
     if(row>=APP_RT_ALL_ROWS)return "";
@@ -1251,6 +1252,8 @@ const char *app_shell_runtime_row(const UiModel *m,unsigned row,char *value,size
     case APP_RT_FPS_LIMIT:app_shell_fps_limit_text(m,p->fps_limit,value,capacity);break;   /* runtime .37 (the profile's sidecar) */
     case APP_RT_D3DX:{static const unsigned short t[]={I18N_SHELL_RT_D3DX_AUTO,I18N_SHELL_RT_D3DX_ON,I18N_SHELL_RT_D3DX_OFF};
         snprintf(value,capacity,"%s",p->d3dx<3?tx(t[p->d3dx]):"?");break;}
+    case APP_RT_SUD:put(value,capacity,p->sud==GAME_SUD_ON?I18N_SHELL_VALUE_ON:I18N_SHELL_VALUE_OFF);break;   /* 1.4.5 */
+    case APP_RT_CPU_CORES:{unsigned n=game_cpu_cores_value(p->cpu_cores);if(n)snprintf(value,capacity,"%u",n);else put(value,capacity,I18N_SHELL_AUTO);break;}
     default:{
         unsigned slot=row-APP_RT_ENV;
         if(slot<p->env_count&&slot<UI_ENV_MAX)snprintf(value,capacity,"%s",p->env[slot]);
@@ -1763,6 +1766,9 @@ static void runtime_row(AppShell *s,Navigation *n,const UiModel *m,unsigned row,
     case APP_RT_DXVK:if(dir==2)return;field=UI_PFIELD_DXVK;v=p->dxvk==GAME_DXVK_3?GAME_DXVK_DEFAULT:GAME_DXVK_3;break;   /* runtime .23 (record version 14) */
     case APP_RT_D3DX:if(dir==2)return;field=UI_PFIELD_D3DX;v=((p->d3dx<3?p->d3dx:0u)+(step?2u:1u))%3u;break;   /* 1.2.8 (record version 15) */
     case APP_RT_FPS_LIMIT:if(dir==2)return;field=UI_PFIELD_FPS_LIMIT;v=app_shell_fps_limit_next(p->fps_limit,app_shell_profile_120(m),step);break;
+    case APP_RT_SUD:if(dir==2)return;field=UI_PFIELD_SUD;v=p->sud==GAME_SUD_ON?GAME_SUD_OFF:GAME_SUD_ON;break;   /* 1.4.5 */
+    case APP_RT_CPU_CORES:if(dir==2)return;field=UI_PFIELD_CPU_CORES;
+        v=((p->cpu_cores<GAME_CPU_CORES_COUNT?p->cpu_cores:0u)+(step?GAME_CPU_CORES_COUNT-1u:1u))%GAME_CPU_CORES_COUNT;break;
     case APP_RT_WINE_CHANNELS:
         if(dir==2){if(p->wine_channels[0]){a->text_field=UI_PTEXT_WINE_CHANNELS;a->text_appid=p->appid;memset(a->text,0,sizeof(a->text));}return;}
         if(!dir)open_text(s,n,UI_PTEXT_WINE_CHANNELS,p->wine_channels,UI_WINE_CHANNELS_BYTES-1u);

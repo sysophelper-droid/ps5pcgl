@@ -475,6 +475,9 @@ typedef struct {
     uint8_t dxvk;            /* runtime .23 (record version 14, row only with UI_RUNTIME_CAP_DXVK3): GAME_DXVK_* */
     uint8_t d3dx;            /* 1.2.8 (record version 15): "Natywny D3DX", GAME_D3DX_* */
     uint8_t fps_limit;       /* runtime .37 (profile sidecar <stem>.x.bin, row only with UI_RUNTIME_CAP_HUD): "Limit klatek", GAME_FPS_LIMIT_* */
+    uint8_t sud;             /* 1.4.5 (<stem>.d.bin, docs/DENUVO.md): "Denuvo: bezpośrednie wywołania", GAME_SUD_* */
+    uint8_t cpu_cores;       /* 1.4.5 (<stem>.d.bin): "Rdzenie CPU", GAME_CPU_CORES_* */
+    uint8_t denuvo;          /* 1.4.5: 1 when detection found Denuvo in the program (PE_HINT_DENUVO): the row's note says so */
     /* "Język gry" (docs/GAME_PROFILES.md): the profile's choice (settings index, 0 = Automatycznie: Ustawienia -> Język gier),
      * the game's languages (game_launch_languages on the worker) and what a launch would use (steamworks_language_effective) */
     uint8_t language;        /* 0..UI_LANGUAGE_CHOICES-1 */
@@ -930,7 +933,9 @@ enum { UI_PFIELD_MODE = 1, UI_PFIELD_PRESET, UI_PFIELD_MOUSE, UI_PFIELD_SPEED, U
        /* runtime .23 (record version 13): GAME_CHILDREN_*; (record version 14): GAME_DXVK_*; 1.2.8 (record version 15): GAME_D3DX_* */
        UI_PFIELD_CHILDREN, UI_PFIELD_DXVK, UI_PFIELD_D3DX,
        /* runtime .37 (the profile's sidecar, not the record): GAME_FPS_LIMIT_* */
-       UI_PFIELD_FPS_LIMIT };
+       UI_PFIELD_FPS_LIMIT,
+       /* 1.4.5 (<stem>.d.bin): GAME_SUD_*, GAME_CPU_CORES_* */
+       UI_PFIELD_SUD, UI_PFIELD_CPU_CORES };
 /* Text fields of ui_bridge_profile_text: launch arguments, [debug] env entry of a slot. */
 enum { UI_PTEXT_ARGUMENTS = 1, UI_PTEXT_ENV = 16, UI_PTEXT_SGDB_KEY = 64 /* Ustawienia: SteamGridDB key (secret) */,
        UI_PTEXT_EPIC_CODE = 65 /* Konto Epic Games: authorization code (secret, never kept) */,

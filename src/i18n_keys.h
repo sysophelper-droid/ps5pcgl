@@ -1341,6 +1341,13 @@ enum {
     I18N_PERF_SIZE_LARGE,   /* perf.size.large */
     I18N_PERF_SIZE_SMALL,   /* perf.size.small */
     I18N_PERF_VALUE_ON,   /* perf.value.on */
+    I18N_PROFILE_CPU_HELP,   /* profile.cpu.help */
+    I18N_PROFILE_CPU_ROW,   /* profile.cpu.row */
+    I18N_PROFILE_DENUVO_HELP,   /* profile.denuvo.help */
+    I18N_PROFILE_DENUVO_LAST_SESSION,   /* profile.denuvo.last_session */
+    I18N_PROFILE_DENUVO_NOTE,   /* profile.denuvo.note */
+    I18N_PROFILE_DENUVO_NOTE_DETECTED,   /* profile.denuvo.note_detected */
+    I18N_PROFILE_DENUVO_ROW,   /* profile.denuvo.row */
     I18N_PROFILE_LIGHTBAR_HELP,   /* profile.lightbar.help */
     I18N_PROFILE_TRIGGER_HELP_RESISTANCE,   /* profile.trigger.help_resistance */
     I18N_PROFILE_TRIGGER_HELP_RUMBLE,   /* profile.trigger.help_rumble */

@@ -33,6 +33,9 @@ enum {SESSION_REASON_NONE=0,SESSION_REASON_MISSING_DLL=1,SESSION_REASON_MISSING_
       SESSION_REASON_UNKNOWN=12,
       SESSION_REASON_GUARD_MEMORY=13,        /* reserved for M2: the title closed the game at the critical memory threshold */
       SESSION_REASON_GUARD_NO_FRAME=14,      /* reserved for M2: no new frame for `seconds` s, the title closed the game */
+      SESSION_REASON_SUD_REFUSED=15,         /* 1.4.5 (docs/DENUVO.md): Wine 1290 closed the game - a thread of a process with
+                                              * kstuff-ng's SUD switched on could not register ("wine-ps5: sud: a thread could
+                                              * not be registered", exit code 93); wins over every other reason of that log */
       SESSION_REASON_COUNT};
 /* Guard kinds of session_reason_guard (the M2 state file's reason, mapped by the integration). */
 enum {SESSION_GUARD_NONE=0,SESSION_GUARD_MEMORY=1,SESSION_GUARD_NO_FRAME=2};

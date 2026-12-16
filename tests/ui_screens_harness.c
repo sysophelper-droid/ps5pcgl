@@ -587,12 +587,12 @@ static void runtime_launch(void)   /* the start of the installed game 1006 faile
     model.launch_feature = UI_FEATURE_READY; model.runtime = UI_RUNTIME_MISSING; shell.runtime_for = 1006; shell.runtime_seq = 0;
     nav_open(&nav, NAV_LAUNCH);
 }
-#define VIEW_STEPS 204   /* the Polish views; VIEW_TOTAL below adds the English pass */
+#define VIEW_STEPS 205   /* the Polish views; VIEW_TOTAL below adds the English pass */
 /* docs/I18N.md: the English pass - these steps again with the app language English, named "<view>-en" (goldens of the English
  * texts: start, library, details and Opis, search keyboard, downloads, Ustawienia, Konta, Steam/Epic/GOG sign-in, game profile,
  * Sterowanie, launch with errors, questions, Pomoc, Cloud). Step numbers = positions in VIEWS of tests/test_ui_screens.py. */
 static const int en_steps[] = {0, 1, 2, 82, 6, 7, 105, 8, 9, 10, 11, 12, 41, 13, 14, 15, 16, 17, 24, 25, 26, 28, 29, 31, 32, 36, 61, 45,
-                               90, 91, 77, 70, 71, 112, 113, 120, 121, 108, 54, 161, 23, 80, 172, 178, 179, 187, 191, 194, 196, 198, 199, 200, 201, 202, 203};
+                               90, 91, 77, 70, 71, 112, 113, 120, 121, 108, 54, 161, 23, 80, 172, 178, 179, 187, 191, 194, 196, 198, 199, 200, 201, 202, 203, 204};
 #define EN_TOTAL ((int)(sizeof(en_steps) / sizeof(en_steps[0])))
 #define VIEW_TOTAL (VIEW_STEPS + EN_TOTAL)
 static uint64_t transition_mid;   /* views(): a transition step's golden frame, ms after its start (0: settled view) */
@@ -1292,6 +1292,13 @@ static int views(const char *dir)
             l->memory_fix = step == 202 ? UI_MEMFIX_ASK : step == 203 ? UI_MEMFIX_DECLINED : UI_MEMFIX_NONE;
             model.launch_feature = UI_FEATURE_READY;
             nav_open(&nav, NAV_LAUNCH);
+        }
+        /* 1.4.5 (docs/DENUVO.md): "Denuvo: bezpośrednie wywołania" on for a game detected as Denuvo (help, the detected note), runtime .19 rows */
+        else if (step == 204) {
+            name = "runtime-denuvo"; shell.game_appid = 1006; profile_model(1006); model.profile.sud = 1; model.profile.denuvo = 1; model.profile.cpu_cores = 3;
+            model.runtime_caps_known = 1; model.runtime_caps = 0x27u | UI_RUNTIME_CAP_AUDIO_SURROUND | UI_RUNTIME_CAP_REFRESH_120 | UI_RUNTIME_CAP_HUD;
+            nav_open(&nav, NAV_GAME); nav_open(&nav, NAV_GAME_PROFILE); nav_open(&nav, NAV_RUNTIME); nav_list(&nav, app_shell_runtime_rows(&model));
+            nav_focus(&nav, app_shell_runtime_rows(&model) - 2u);   /* the next to last row */
         }
         if (view_lang) { snprintf(en_name, sizeof(en_name), "%s-en", name); name = en_name; }
         /* list views need their items: one app_shell pass builds them */

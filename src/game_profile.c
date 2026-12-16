@@ -282,7 +282,7 @@ static int detected_ok(uint32_t appid,const GameProfileDetected *d){
 }
 int game_profile_validate(const GameProfile *p){
  if(!p||!p->appid||(p->overrides&~GAME_OVERRIDE_ALL)||(p->arch!=0&&p->arch!=32&&p->arch!=64)||p->graphics>GAME_GRAPHICS_2D||p->children>GAME_CHILDREN_ON||
-    (p->dxvk!=GAME_DXVK_DEFAULT&&p->dxvk!=GAME_DXVK_3)||p->d3dx>GAME_D3DX_OFF||p->fps_limit>=GAME_FPS_LIMIT_COUNT||
+    (p->dxvk!=GAME_DXVK_DEFAULT&&p->dxvk!=GAME_DXVK_3)||p->d3dx>GAME_D3DX_OFF||p->fps_limit>=GAME_FPS_LIMIT_COUNT||p->sud>GAME_SUD_ON||p->cpu_cores>=GAME_CPU_CORES_COUNT||
     p->input_mode>GAME_INPUT_PLAYSTATION||p->players>GAME_PLAYERS_MAX||p->audio>GAME_AUDIO_71||p->refresh>GAME_REFRESH_OFF||
     p->overlay>GAME_OVERLAY_OFF||p->guard>GAME_GUARD_OFF||p->no_frame>GAME_NO_FRAME_OFF||p->preset>GAME_PRESET_ARROWS||p->mouse_stick>GAME_MOUSE_RIGHT_STICK||p->deadzone>GAME_DEADZONE_MAX||
     p->trigger_deadzone>GAME_DEADZONE_MAX||p->rumble>100||
@@ -699,6 +699,27 @@ static int refresh_current(PrivateStore *s,const char *name,const char *hz,const
  if(size<24||game_profile_decode(data,size,&q)||q.appid!=appid||private_store_read(s,hz,y,sizeof(y),&ys)||private_store_identity(s,name,&id)||private_store_identity(s,hz,&self))return 0;
  return refresh_off(y,ys,&self,appid,le32(data+20),&id,q.refresh);
 }
+/* "<stem>.d.bin" (1.4.5, docs/DENUVO.md): the game's "Denuvo: bezpośrednie wywołania" and "Rdzenie CPU", which the record and the
+ * sidecar cannot hold without an older app refusing them; 1.4.4 and older never open this file (a rollback plays the game with both
+ * off, as before). 56 B, little endian, the shape of "<stem>.y.bin": "PS5GPRD\0" @0, u32 version 1 @8, u32 size 56 @12, u32 appid
+ * @16, u32 CRC-32 of bytes 0..19 and 24..55 @20, u32 the CRC of the record it goes with @24, u8 sud (GAME_SUD_*) @28, u8 cpu_cores
+ * (GAME_CPU_CORES_*) @29, zero @30..31, the identity of that record's file @32..55. Counts only beside that very record file and with
+ * at least one of the two set; anything else reads as both off. Written right after the record (before the sidecar), removed when
+ * both are off (a failed removal leaves an unused file, profile.stage 10; a failed write fails the save after the sidecar). */
+enum{DENUVO_FILE_SIZE=56,STAGE_DENUVO_KEPT=11};
+static const unsigned char DENUVO_MAGIC[8]={'P','S','5','G','P','R','D',0};
+static int denuvo_name(uint32_t appid,char out[32]){char stem[GAME_ID_STEM_MAX];if(game_id_stem(appid,stem,sizeof(stem))<0){errno=EINVAL;return -1;}snprintf(out,32,"%s.d.bin",stem);return 0;}
+static int denuvo_wanted(const GameProfile *p){return p->sud!=GAME_SUD_OFF||p->cpu_cores!=GAME_CPU_CORES_AUTO;}
+static void denuvo_encode(const GameProfile *p,uint32_t record_crc_value,const PrivateStoreIdentity *id,unsigned char out[DENUVO_FILE_SIZE]){
+ memset(out,0,DENUVO_FILE_SIZE);memcpy(out,DENUVO_MAGIC,8);store32(out+8,1);store32(out+12,DENUVO_FILE_SIZE);store32(out+16,p->appid);
+ store32(out+24,record_crc_value);out[28]=p->sud;out[29]=p->cpu_cores;sidecar_bind(id,out+32);store32(out+20,record_crc(out,DENUVO_FILE_SIZE));
+}
+static int denuvo_apply(const unsigned char *d,size_t size,uint32_t record_crc_value,const PrivateStoreIdentity *id,GameProfile *p){
+ unsigned char bound[24];sidecar_bind(id,bound);
+ if(size!=DENUVO_FILE_SIZE||memcmp(d,DENUVO_MAGIC,8)||le32(d+8)!=1||le32(d+12)!=size||le32(d+16)!=p->appid||le32(d+20)!=record_crc(d,size)||
+    le32(d+24)!=record_crc_value||d[28]>GAME_SUD_ON||d[29]>=GAME_CPU_CORES_COUNT||(!d[28]&&!d[29])||d[30]||d[31]||memcmp(d+32,bound,sizeof(bound)))return 0;
+ p->sud=d[28];p->cpu_cores=d[29];return 1;
+}
 int game_profile_store_open(PrivateStore *s,const char *dir){
  if(!s||!dir||dir[0]!='/'){errno=EINVAL;return -1;}
  if(mkdir(dir,0700)&&errno!=EEXIST)return -1;
@@ -724,6 +745,8 @@ int game_profile_load(PrivateStore *s,uint32_t appid,GameProfile *p){
   int pick=private_store_read(s,extra,paths,sizeof(paths),&paths_size);
   q.executable_picked=(uint8_t)(pick<0||(!pick&&executable_pick_matches(paths,paths_size,q.executable)));
  }
+ if(!denuvo_name(appid,extra)&&!private_store_read(s,extra,side,sizeof(side),&side_size)&&!private_store_identity(s,name,&id))
+  (void)denuvo_apply(side,side_size,le32(data+20),&id,&q);   /* 1.4.5: "Denuvo: bezpośrednie wywołania", "Rdzenie CPU" */
  *p=q;diag_emit(DIAG_PROFILE_STAGE,STAGE_LOADED,0);return 0;
 }
 int game_profile_save(PrivateStore *s,const GameProfile *p){
@@ -752,6 +775,13 @@ int game_profile_save(PrivateStore *s,const GameProfile *p){
   if(private_store_identity(s,name,&id))diag_emit(DIAG_PROFILE_STAGE,STAGE_REFRESH_PENDING,errno?errno:EIO);
   else{refresh_encode(p->appid,le32(data+20),&id,yfile);if(private_store_write(s,hz,yfile,REFRESH_FILE_SIZE))diag_emit(DIAG_PROFILE_STAGE,STAGE_REFRESH_PENDING,errno?errno:EIO);}}
  else if(private_store_remove(s,hz))diag_emit(DIAG_PROFILE_STAGE,STAGE_REFRESH_KEPT,errno);   /* bound to the replaced record file: unused; the save stands */
+ /* 1.4.5: "Denuvo: bezpośrednie wywołania" and "Rdzenie CPU", the same way (a failed write: the error after the sidecar) */
+ char dn[32];unsigned char dfile[DENUVO_FILE_SIZE];int dn_error=0;
+ if(denuvo_name(p->appid,dn)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
+ if(denuvo_wanted(p)){PrivateStoreIdentity id;
+  if(private_store_identity(s,name,&id))dn_error=errno?errno:EIO;
+  else{denuvo_encode(p,le32(data+20),&id,dfile);if(private_store_write(s,dn,dfile,DENUVO_FILE_SIZE))dn_error=errno?errno:EIO;}}
+ else if(private_store_remove(s,dn))diag_emit(DIAG_PROFILE_STAGE,STAGE_DENUVO_KEPT,errno);
  /* the sidecar after the record it names (a failure between: the record alone, its sidecar unused - the defaults) */
  char extra[32];unsigned char side[SIDECAR_MAX];
  if(sidecar_name(p->appid,extra)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
@@ -761,12 +791,13 @@ int game_profile_save(PrivateStore *s,const GameProfile *p){
   size_t side_size=sidecar_encode(p,le32(data+20),&id,side);
   if(private_store_write(s,extra,side,side_size)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}}
  else if(private_store_remove(s,extra)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
+ if(dn_error){diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,dn_error);errno=dn_error;return -1;}   /* the Denuvo file failed: after the sidecar */
  diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVED,0);return 0;
 }
 int game_profile_remove(PrivateStore *s,uint32_t appid){
- char name[32],extra[32],hz[32],pick[32];
- if(!s||record_name(appid,name)||sidecar_name(appid,extra)||refresh_name(appid,hz)||executable_pick_name(appid,pick))return -1;
- if(private_store_remove(s,name)||private_store_remove(s,extra)||private_store_remove(s,pick))return -1;
+ char name[32],extra[32],hz[32],pick[32],dn[32];
+ if(!s||record_name(appid,name)||sidecar_name(appid,extra)||refresh_name(appid,hz)||executable_pick_name(appid,pick)||denuvo_name(appid,dn))return -1;
+ if(private_store_remove(s,name)||private_store_remove(s,extra)||private_store_remove(s,pick)||private_store_remove(s,dn))return -1;
  /* 1.4.5: the record is gone, so a "<stem>.y.bin" left behind is bound to a file that no longer exists (unused): the reset stands */
  if(private_store_remove(s,hz))diag_emit(DIAG_PROFILE_STAGE,STAGE_REFRESH_KEPT,errno);
  diag_emit(DIAG_PROFILE_STAGE,STAGE_REMOVED,0);return 0;

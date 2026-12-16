@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parent.parent
 ENV = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0', 'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'}
 OUT = dict(unknown=0, clean=1, crash=2, no_frame=3, close_timeout=4, start_failed=5, no_log=6)
 CODE = dict(none=0, missing_dll=1, missing_mfc=2, wrong_arch=3, installer=4, opengl=5, crash_at=6, crash=7, no_frame=8,
-            start_failed=9, close_timeout=10, no_log=11, unknown=12, guard_memory=13, guard_no_frame=14)
+            start_failed=9, close_timeout=10, no_log=11, unknown=12, guard_memory=13, guard_no_frame=14,
+            sud_refused=15)
 GAME = r'Z:\\data\\ps5pcgamelauncher\\games\\steam-220'
 
 
@@ -248,7 +249,7 @@ class SessionReasonTests(unittest.TestCase):
         # unsafe name characters are replaced when stored
         self.assertEqual(self.h('store', private, 220, CODE['installer'], OUT['no_frame'], 1, 0, 0, 'a=b\tc.exe')['rc'], 0)
         self.assertEqual(self.h('load', private, 220)['name'], 'a_b_c.exe')
-        for bad in ['', 'ps5pcgl-last/2\ncode=1\n', 'ps5pcgl-last/1\n', 'ps5pcgl-last/1\ncode=15\n', 'ps5pcgl-last/1\ncode=1\nname=a/b\n',
+        for bad in ['', 'ps5pcgl-last/2\ncode=1\n', 'ps5pcgl-last/1\n', 'ps5pcgl-last/1\ncode=16\n', 'ps5pcgl-last/1\ncode=1\nname=a/b\n',
                     'ps5pcgl-last/1\ncode=1\noutcome=7\n', 'ps5pcgl-last/1\ncode=x\n', 'ps5pcgl-last/1\ncode=1\noffset=999999999999\n',
                     'ps5pcgl-last/1\ncode=1\nname=' + 'n' * 48 + '\n', 'ps5pcgl-last/1\ncode=1\nvc=3000\n']:
             path.write_text(bad)
@@ -335,11 +336,26 @@ class SessionReasonTests(unittest.TestCase):
         self.assertFalse(path.exists())
         self.assertEqual(self.h('memfix_forget', private, 220)['rc'], 0)
 
+    def test_sud_refused_wins(self):
+        """1.4.5 (docs/DENUVO.md): Wine 1290 ended the process because a thread could not register for kstuff-ng's SUD after the
+        process was switched on; that constant line wins over a crash site or a missing DLL in the same log."""
+        path = self.work / 'sud.log'
+        line = 'wine-ps5: sud: a thread could not be registered (errno 12), the game is closed (exit code 93)'
+        path.write_bytes((LOGS['physx'] + rec(7, "WINESERVER wine-ps5: sud: on, the game's direct system calls go to Wine") +
+                          rec(8, 'WINESERVER ' + line)).encode('latin-1'))
+        r = self.h('classify', path, OUT['crash'], 1)
+        self.assertEqual((r['rc'], r['code'], r['token'], r['name']), (0, CODE['sud_refused'], 'sud-refused', ''))
+        path.write_bytes((LOGS['physx'] + 'wine-ps5: sud: asked, off (reason 4): the game runs without direct system calls\n').encode('latin-1'))
+        self.assertNotEqual(self.h('classify', path, OUT['crash'], 1)['code'], CODE['sud_refused'])   # off: an ordinary session
+        for other in (rec(8, 'STDOUT ' + line), rec(8, 'WINE ' + line), line + '\n'):   # a game's output never counts
+            path.write_bytes((LOGS['physx'] + other).encode('latin-1'))
+            self.assertNotEqual(self.h('classify', path, OUT['crash'], 1)['code'], CODE['sud_refused'], other)
+
     def test_tokens_are_stable(self):
         out = subprocess.run([str(self.bin), 'tokens'], capture_output=True, text=True, check=True)
         self.assertEqual(json.loads(out.stdout), ['none', 'missing-dll', 'missing-mfc', 'wrong-arch', 'installer', 'opengl', 'crash-at', 'crash',
                                                   'no-frame', 'start-failed', 'close-timeout', 'no-log', 'unknown', 'guard-memory',
-                                                  'guard-no-frame', ''])
+                                                  'guard-no-frame', 'sud-refused', ''])
 
 
 if __name__ == '__main__':

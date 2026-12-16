@@ -1905,6 +1905,7 @@ static void edit_to_model(UiBridge *b)
     e->input_switch = g->input_switch; e->switch_preset = g->switch_preset;
     e->players = g->players; e->audio = g->audio; e->refresh = g->refresh; e->overlay = g->overlay; e->guard = g->guard; e->no_frame = g->no_frame;
     e->children = g->children; e->dxvk = g->dxvk; e->d3dx = g->d3dx; e->fps_limit = g->fps_limit;
+    e->sud = g->sud; e->cpu_cores = g->cpu_cores; e->denuvo = g->detected_valid && (g->detected.import_flags & PE_HINT_DENUVO) ? 1 : 0;   /* 1.4.5 */
     e->mouse_speed = g->mouse_speed;
     for (unsigned i = 0; i < UI_BIND_BUTTONS; ++i) e->bindings[i] = g->buttons[i];
     for (unsigned i = 0; i < UI_BIND_STICKS; ++i) e->bindings[UI_BIND_BUTTONS + i] = g->stick_keys[i];
@@ -2206,6 +2207,8 @@ static int edit_set(UiBridge *b, const UiIntent *in)
     case UI_PFIELD_DXVK: if (v != GAME_DXVK_DEFAULT && v != GAME_DXVK_3) goto invalid; g->dxvk = (uint8_t)v; break;   /* runtime .23 (C37) */
     case UI_PFIELD_D3DX: if (v > GAME_D3DX_OFF) goto invalid; g->d3dx = (uint8_t)v; break;   /* 1.2.8 (docs/D3DX_NATIVE.md) */
     case UI_PFIELD_FPS_LIMIT: if (v >= GAME_FPS_LIMIT_COUNT) goto invalid; g->fps_limit = (uint8_t)v; break;   /* runtime .37 */
+    case UI_PFIELD_SUD: if (v > GAME_SUD_ON) goto invalid; g->sud = (uint8_t)v; break;   /* 1.4.5 (docs/DENUVO.md) */
+    case UI_PFIELD_CPU_CORES: if (v >= GAME_CPU_CORES_COUNT) goto invalid; g->cpu_cores = (uint8_t)v; break;   /* 1.4.5 */
     case UI_PFIELD_LANGUAGE: {   /* Automatycznie, or one of the game's languages (the picker's rows) */
         int listed_language = v == 0 || v == g->language;
         for (unsigned i = 0; i < e->language_count && i < UI_LANGUAGE_CHOICES; ++i) listed_language |= e->language_choices[i] == v;

@@ -136,7 +136,9 @@ VIEWS = ["start", "start-carousel", "library", "library-scrolled", "library-lett
          # 1.4.5: Ogólne > "Podświetlenie pada" (docs/LIGHT_BAR.md)
          "settings-lightbar",
          # 1.4.5: "Dostęp przez sieć" on (address, pairing code, QR, help) in Biblioteka i pobieranie
-         "settings-library-lanweb", "launch-relaunch", "launch-relaunch-memory", "launch-relaunch-declined"]
+         "settings-library-lanweb", "launch-relaunch", "launch-relaunch-memory", "launch-relaunch-declined",
+         # 1.4.5: "Denuvo: bezpośrednie wywołania" on for a game detected as Denuvo (help and the detected note; "Rdzenie CPU" below)
+         "runtime-denuvo"]
 
 # docs/I18N.md: the same views with the app language English (ui_screens_harness.c en_steps, named "<view>-en")
 EN_VIEWS = ["start", "start-carousel", "library", "library-query", "details", "details-installed", "details-description-open", "install",
@@ -146,7 +148,7 @@ EN_VIEWS = ["start", "start-carousel", "library", "library-query", "details", "d
             "gog-code", "settings-data", "confirm-data-clean", "local-manage", "cover-pick", "accounts-full", "settings-general",
             "settings-games", "help-cloud", "topbar-runtime-library", "topbar-runtime-start", "launch-runtime-running", "exit-runtime",
             "launch-runtime-recover", "library-runtime-search", "runtime-hz-default", "settings-lightbar", "settings-library-lanweb",
-            "launch-relaunch", "launch-relaunch-memory", "launch-relaunch-declined"]
+            "launch-relaunch", "launch-relaunch-memory", "launch-relaunch-declined", "runtime-denuvo"]
 VIEWS = VIEWS + [f"{name}-en" for name in EN_VIEWS]
 # Golden pixels: SHA-256 of every view rendered by the CPU backend (Apple clang
 # build of this test). Regenerate deliberately with UPDATE_UI_GOLDENS=1 after a

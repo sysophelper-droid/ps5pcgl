@@ -202,6 +202,17 @@ class RuntimeLaunchTests(unittest.TestCase):
                 r=self.classify(LOGS[name]);self.assertEqual((r['found'],r['name']),(1,outcome),r)
         r=self.classify(LOGS['clean']);self.assertEqual((r['frames'],r['content'],r['reason'],r['time']),(299,1,'wine-exit',1700000010))
         self.assertEqual(self.classify(LOGS['weird_reason'])['reason'],'?ine??xit')
+        # 1.4.5 (docs/DENUVO.md): Wine 1290 closed the game through the ordinary exit after a refused SUD registration: a crash,
+        # never a clean session, even after frames (session_reason.c names it "sud-refused")
+        line='wine-ps5: sud: a thread could not be registered (errno 12), the game is closed (exit code 93)'
+        refused=LOGS['clean'].replace(rec(4,'PW_WINE64 close requested by=combo'),rec(4,'WINESERVER '+line))
+        r=self.classify(refused);self.assertEqual((r['found'],r['name'],r['content']),(1,'crash',1),r)
+        # only Wine's own record, whole: the text in a game's output, elsewhere in a line or changed stays a clean session
+        for other in [rec(4,'STDOUT '+line),rec(4,'WINE '+line),rec(4,'WINESERVER x '+line),rec(4,'WINESERVER '+line+' extra'),
+                      line+'\n',rec(4,'WINESERVER '+line.replace('errno 12','errno 12345')),rec(4,'WINESERVER '+line.replace('93','94'))]:
+            with self.subTest(other=other):
+                r=self.classify(LOGS['clean'].replace(rec(4,'PW_WINE64 close requested by=combo'),other))
+                self.assertEqual(r['name'],'clean',r)
         # Vulkan presentation (DXVK/VKD3D/Zink on RADV) never goes through the sink: shown=0, vk_flips counts the frames.
         r=self.classify(LOGS['vulkan_only']);self.assertEqual((r['frames'],r['content']),(40482,1))
         self.assertEqual(self.classify(LOGS['clean'],appid=221)['found'],0)

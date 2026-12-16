@@ -3581,3 +3581,17 @@ relaunch.workdir = Katalog roboczy
 relaunch.epic_args = Argumenty sklepu Epic
 relaunch.start = Uruchom ponownie
 relaunch.close = Zamknij
+
+# ---------- profile.denuvo / profile.cpu: Opcje runtime gry, 1.4.5 (docs/DENUVO.md; src/app_shell.c, ui_screens_system.c) ----------
+# Opcje runtime > wiersz bezpośrednich wywołań systemowych (wartości: shell.value.on / shell.value.off)
+@max = 63
+profile.denuvo.row = Denuvo: bezpośrednie wywołania
+profile.denuvo.help = Gry z Denuvo same wywołują system Windows i na PS5 zamykają się po starcie. Włączone: te wywołania trafiają do Wine (kstuff-ng z SUD). Spowalnia grę. Gra z wykrytym Denuvo startuje tylko z tą opcją.
+profile.denuvo.note = Wymaga kstuff-ng z SUD (zamiast zwykłego kstuff) i runtime'u .39. Bez nich gra z Denuvo zamknie się zaraz po starcie.
+profile.denuvo.note_detected = Wykryto Denuvo. Bez kstuff-ng z SUD (zamiast zwykłego kstuff) i runtime'u .39 ta gra zamknie się zaraz po starcie.
+# Szczegóły gry, ostatnia sesja: Wine zamknął grę, bo wątek procesu z włączonym SUD nie mógł się zarejestrować (session_reason sud-refused)
+profile.denuvo.last_session = Ostatnia sesja: zamknięta — kstuff-ng odmówił wątkowi gry bezpośrednich wywołań (Denuvo)
+# Opcje runtime > liczba rdzeni procesora widzianych przez grę (wartości: shell.auto albo liczba)
+@max = 63
+profile.cpu.row = Rdzenie CPU
+profile.cpu.help = Ile procesorów widzi gra. Automatycznie: wszystkie, które ma tytuł. 4, 6 albo 8: dla gier, które zawieszają się albo działają gorzej przy wielu rdzeniach.

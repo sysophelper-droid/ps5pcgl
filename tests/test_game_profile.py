@@ -295,7 +295,7 @@ class GameProfileTests(unittest.TestCase):
         newer = bytearray(data)
         struct.pack_into("<I", newer, 8, 16)
         self.assertEqual(self.decode(bytes(newer)), {"rc": -1, "errno": errno.ENOTSUP})
-        self.assertEqual(self.run_harness("invalid"), [-1] * 76 + [0, 0])
+        self.assertEqual(self.run_harness("invalid"), [-1] * 79 + [0, 0])
 
     def test_version_2_record_carries_the_directdraw_choice_and_version_1_still_loads(self):
         # Default DirectDraw: still written as version 1 (older builds keep reading and saving it).
@@ -833,6 +833,69 @@ class GameProfileTests(unittest.TestCase):
         full = self.record(variant=19)
         for v in (2, 3):
             self.assertEqual(self.decode(self.reseal(full[:-6] + bytes([3, 2, v, 2, 1, 2]))), {"rc": -1, "errno": errno.EINVAL})
+
+    def test_runtime_with_sud_is_ps5pcgl_39_or_later(self):
+        """1.4.5 review: a Denuvo game starts with the option only on a runtime whose Wine reads PW_SUD - by version (caps word full)."""
+        cases = {"0.2.0-ps5pcgl.39": 1, "0.2.0-ps5pcgl.40": 1, "0.2.0-ps5pcgl.123456": 1, "0.2.0-ps5pcgl.38": 0, "0.2.0-ps5pcgl.9": 0,
+                 "0.2.0-ps5steam.39": 0, "0.2.0-ps5pcgl.": 0, "0.2.0-ps5pcgl.39x": 0, "0.2.0-ps5pcgl.1234567": 0, "0.2.0-ps5pcgl.-39": 0,
+                 "0.2.1-ps5pcgl.39": 0, "": 0}
+        self.assertEqual(self.run_harness("sud_runtime", *cases), list(cases.values()))
+
+    def test_denuvo_and_cpu_cores_live_in_their_own_file(self):
+        """1.4.5 (docs/DENUVO.md): "Denuvo: bezpośrednie wywołania" and "Rdzenie CPU" are in "<stem>.d.bin" (56 B, the shape of
+        "<stem>.y.bin", bound to the record file), never in the record (version 1 alone) nor the sidecar: 1.4.4 and older never open
+        it, so a rollback plays the game with both off. Foreign, unbound, both off or out of range: both off, the rest untouched."""
+        record, side, dn = self.store / "steam-37.bin", self.store / "steam-37.x.bin", self.store / "steam-37.d.bin"
+        self.assertEqual(self.run_harness("save", self.store, 37, 37)["rc"], 0)
+        rec = record.read_bytes()
+        self.assertEqual((struct.unpack_from("<I", rec, 8)[0], side.exists()), (1, False))   # the record alone, version 1, no sidecar
+        d = dn.read_bytes()
+        self.assertEqual((len(d), d[:8], struct.unpack_from("<III", d, 8), d[28], d[29], d[30:32]), (56, b"PS5GPRD\0", (1, 56, 37), 1, 0, b"\0\0"))
+        self.assertEqual(struct.unpack_from("<I", d, 24)[0], struct.unpack_from("<I", rec, 20)[0])
+        self.assertEqual(struct.unpack_from("<I", d, 20)[0], zlib.crc32(d[24:], zlib.crc32(d[:20])) & 0xFFFFFFFF)
+        p = self.run_harness("load", self.store, 37)["profile"]
+        self.assertEqual((p["sud"], p["cpu_cores"]), (1, 0))
+        self.assertEqual(self.decode(rec)["profile"]["sud"], 0)                       # an encoded record (presets) does not carry it
+        # cores alone; all three files beside one record
+        self.assertEqual(self.run_harness("save", self.store, 38, 38)["rc"], 0)
+        self.assertEqual(self.run_harness("load", self.store, 38)["profile"]["cpu_cores"], 2)
+        self.assertEqual(self.run_harness("save", self.store, 39, 39)["rc"], 0)
+        p = self.run_harness("load", self.store, 39)["profile"]
+        self.assertEqual((p["sud"], p["cpu_cores"], p["refresh"], p["fps_limit"]), (1, 3, 2, 2))
+        self.assertTrue(all((self.store / f"steam-39{x}").exists() for x in (".bin", ".x.bin", ".y.bin", ".d.bin")))
+        d39 = self.store / "steam-39.d.bin"
+        self.assertEqual(d39.read_bytes()[32:], (self.store / "steam-39.y.bin").read_bytes()[32:])   # the same record file identity
+        # both off removes the file
+        self.assertEqual(self.run_harness("save", self.store, 37, 1)["rc"], 0)
+        self.assertFalse(dn.exists())
+        self.assertEqual(self.run_harness("load", self.store, 37)["profile"]["sud"], 0)
+        # foreign or unbound: both off, the rest of the profile untouched
+        self.assertEqual(self.run_harness("save", self.store, 39, 39)["rc"], 0)
+        good = d39.read_bytes()
+
+        def sealed(b):
+            b = bytearray(b); struct.pack_into("<I", b, 20, zlib.crc32(bytes(b[24:]), zlib.crc32(bytes(b[:20]))) & 0xFFFFFFFF); return bytes(b)
+        for case, bad in {"short": good[:55], "long": good + b"\0", "magic": b"PS5GPRY\0" + good[8:], "crc": good[:20] + bytes([good[20] ^ 1]) + good[21:],
+                          "version": sealed(good[:8] + bytes([2]) + good[9:]), "sud2": sealed(good[:28] + bytes([2]) + good[29:]),
+                          "cores4": sealed(good[:29] + bytes([4]) + good[30:]), "none": sealed(good[:28] + bytes([0, 0]) + good[30:]),
+                          "pad": sealed(good[:30] + bytes([1]) + good[31:]), "appid": sealed(good[:16] + bytes([40]) + good[17:]),
+                          "record": sealed(good[:24] + bytes([good[24] ^ 1]) + good[25:]), "inode": sealed(good[:32] + bytes([good[32] ^ 1]) + good[33:])}.items():
+            with self.subTest(case=case):
+                d39.write_bytes(bad)
+                p = self.run_harness("load", self.store, 39)["profile"]
+                self.assertEqual((p["sud"], p["cpu_cores"], p["refresh"], p["fps_limit"]), (0, 0, 2, 2))
+        d39.write_bytes(good)
+        self.assertEqual(self.run_harness("load", self.store, 39)["profile"]["cpu_cores"], 3)
+        # an older app saved the record since (another CRC): unused
+        r = bytearray((self.store / "steam-39.bin").read_bytes()); r[34] ^= 1; (self.store / "steam-39.bin").write_bytes(self.reseal(bytes(r)))
+        self.assertEqual(self.run_harness("load", self.store, 39)["profile"]["sud"], 0)
+        # a failed removal of a stale file does not fail the save (profile.stage 11); removing the profile removes all four files
+        self.assertEqual(self.run_harness("save", self.store, 39, 39)["rc"], 0)
+        self.assertEqual(self.run_harness("save", self.store, 39, 1, env={"GP_UNLINK_FAIL": ".d.bin"})["rc"], 0)
+        self.assertEqual(self.run_harness("load", self.store, 39)["profile"]["sud"], 0)   # left over, bound to the replaced record: unused
+        self.assertEqual(self.run_harness("save", self.store, 39, 39)["rc"], 0)
+        self.assertEqual(self.run_harness("remove", self.store, 39)["rc"], 0)
+        self.assertFalse(any((self.store / f"steam-39{x}").exists() for x in (".bin", ".x.bin", ".y.bin", ".d.bin")))
 
     def test_refresh_off_save_order_failures_and_a_removal_that_fails(self):
         """Review N5 + 1.4.5 (the crash window closed): a save of Wyłączone publishes a pending "<stem>.y.bin" (version 2, 64 B: the

@@ -969,7 +969,7 @@ int main(int argc,char **argv)
         }else{
             /* Opcje runtime rows */
             nav_focus(&n,APP_GP_RUNTIME);press2(NAV_ACCEPT);assert(n.view==NAV_RUNTIME);tick2(0,1);
-            assert(app_shell_list_count(&shell,&n,&model)==APP_RT_ROWS+1&&n.exit_choice==0);   /* + "Natywny D3DX", last */
+            assert(app_shell_list_count(&shell,&n,&model)==APP_RT_ROWS+3&&n.exit_choice==0);   /* + "Natywny D3DX", 1.4.5's two, last */
             assert(!strcmp(app_shell_runtime_row(&model,APP_RT_DESKTOP,v,sizeof(v)),"Rozdzielczość pulpitu")&&!strcmp(v,"Automatycznie (1920×1080)"));
             a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_DESKTOP,1));a=press2(NAV_LEFT);assert(PSET(UI_PFIELD_DESKTOP,UI_DESKTOP_CHOICES-1));
             p->desktop_width=2560;p->desktop_height=1440;app_shell_runtime_row(&model,APP_RT_DESKTOP,v,sizeof(v));assert(!strcmp(v,"2560×1440"));
@@ -1784,10 +1784,23 @@ int main(int argc,char **argv)
         press2(NAV_DOWN);assert(app_shell_profile_logical(&model,n.exit_choice)==APP_PROFILE_FIXED);   /* then the bindings */
         /* Opcje runtime */
         press2(NAV_BACK);assert(n.view==NAV_GAME_PROFILE);nav_focus(&n,APP_GP_RUNTIME);press2(NAV_ACCEPT);assert(n.view==NAV_RUNTIME);tick2(0,1);
-        assert(app_shell_list_count(&shell,&n,&model)==APP_RT_ROWS+1&&app_shell_runtime_rows(&model)==APP_RT_ROWS+1);
+        assert(app_shell_list_count(&shell,&n,&model)==APP_RT_ROWS+3&&app_shell_runtime_rows(&model)==APP_RT_ROWS+3);
         for(unsigned i=0;i<APP_RT_ROWS;++i)assert(app_shell_runtime_logical(&model,i)==i);
-        assert(app_shell_runtime_logical(&model,APP_RT_ROWS)==APP_RT_D3DX&&app_shell_runtime_logical(&model,APP_RT_ROWS+1)==APP_RT_ALL_ROWS&&
-               !APP_RT_TEXT_ROW(APP_RT_AUDIO)&&!APP_RT_TEXT_ROW(APP_RT_D3DX));
+        assert(app_shell_runtime_logical(&model,APP_RT_ROWS)==APP_RT_D3DX&&app_shell_runtime_logical(&model,APP_RT_ROWS+1)==APP_RT_SUD&&
+               app_shell_runtime_logical(&model,APP_RT_ROWS+2)==APP_RT_CPU_CORES&&app_shell_runtime_logical(&model,APP_RT_ROWS+3)==APP_RT_ALL_ROWS&&
+               !APP_RT_TEXT_ROW(APP_RT_AUDIO)&&!APP_RT_TEXT_ROW(APP_RT_D3DX)&&!APP_RT_TEXT_ROW(APP_RT_SUD)&&!APP_RT_TEXT_ROW(APP_RT_CPU_CORES));
+        /* 1.4.5 (docs/DENUVO.md): "Denuvo: bezpośrednie wywołania" Wyłączone/Włączone and "Rdzenie CPU" Automatycznie/4/6/8 after it,
+         * every runtime; square does nothing. */
+        assert(!strcmp(app_shell_runtime_row(&model,APP_RT_SUD,v,sizeof(v)),"Denuvo: bezpośrednie wywołania")&&!strcmp(v,"Wyłączone"));
+        nav_focus(&n,APP_RT_ROWS+1);a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_SUD,GAME_SUD_ON));a=press2(NAV_SQUARE);assert(!a.intent_count);
+        p->sud=GAME_SUD_ON;app_shell_runtime_row(&model,APP_RT_SUD,v,sizeof(v));assert(!strcmp(v,"Włączone"));
+        a=press2(NAV_LEFT);assert(PSET(UI_PFIELD_SUD,GAME_SUD_OFF));p->sud=GAME_SUD_OFF;
+        assert(!strcmp(app_shell_runtime_row(&model,APP_RT_CPU_CORES,v,sizeof(v)),"Rdzenie CPU")&&!strcmp(v,"Automatycznie"));
+        nav_focus(&n,APP_RT_ROWS+2);a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_CPU_CORES,GAME_CPU_CORES_4));
+        a=press2(NAV_LEFT);assert(PSET(UI_PFIELD_CPU_CORES,GAME_CPU_CORES_8));a=press2(NAV_SQUARE);assert(!a.intent_count);
+        p->cpu_cores=GAME_CPU_CORES_6;app_shell_runtime_row(&model,APP_RT_CPU_CORES,v,sizeof(v));assert(!strcmp(v,"6"));
+        a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_CPU_CORES,GAME_CPU_CORES_8));
+        p->cpu_cores=GAME_CPU_CORES_8;a=press2(NAV_RIGHT);assert(PSET(UI_PFIELD_CPU_CORES,GAME_CPU_CORES_AUTO));p->cpu_cores=GAME_CPU_CORES_AUTO;
         /* 1.2.8: "Natywny D3DX" last, every runtime; Automatycznie (lista gier) / Włączony / Wyłączony, square does nothing. */
         assert(!strcmp(app_shell_runtime_row(&model,APP_RT_D3DX,v,sizeof(v)),"Natywny D3DX")&&!strcmp(v,"Automatycznie (lista gier)"));
         nav_focus(&n,APP_RT_ROWS);a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_D3DX,GAME_D3DX_ON));a=press2(NAV_LEFT);assert(PSET(UI_PFIELD_D3DX,GAME_D3DX_OFF));
@@ -1796,10 +1809,11 @@ int main(int argc,char **argv)
         a=press2(NAV_RIGHT);assert(PSET(UI_PFIELD_D3DX,GAME_D3DX_AUTO));p->d3dx=GAME_D3DX_AUTO;
         model.runtime_caps|=UI_RUNTIME_CAP_AUDIO_SURROUND|UI_RUNTIME_CAP_REFRESH_120|UI_RUNTIME_CAP_OVERLAY|UI_RUNTIME_CAP_MEMORY_GUARD;tick2(0,1);
         const unsigned at=APP_RT_FAST_CLOCK+1;
-        assert(app_shell_list_count(&shell,&n,&model)==APP_RT_ROWS+6&&app_shell_runtime_logical(&model,at)==APP_RT_AUDIO&&
+        assert(app_shell_list_count(&shell,&n,&model)==APP_RT_ROWS+8&&app_shell_runtime_logical(&model,at)==APP_RT_AUDIO&&
                app_shell_runtime_logical(&model,at+4)==APP_RT_NO_FRAME&&app_shell_runtime_logical(&model,at+5)==APP_RT_WINE_DEBUG&&
                app_shell_runtime_logical(&model,APP_RT_ROWS+4)==APP_RT_ROWS-1&&app_shell_runtime_logical(&model,APP_RT_ROWS+5)==APP_RT_D3DX&&
-               app_shell_runtime_logical(&model,APP_RT_ROWS+6)==APP_RT_ALL_ROWS);
+               app_shell_runtime_logical(&model,APP_RT_ROWS+6)==APP_RT_SUD&&app_shell_runtime_logical(&model,APP_RT_ROWS+7)==APP_RT_CPU_CORES&&
+               app_shell_runtime_logical(&model,APP_RT_ROWS+8)==APP_RT_ALL_ROWS);
         assert(!strcmp(app_shell_runtime_row(&model,APP_RT_AUDIO,v,sizeof(v)),"Wyjście dźwięku")&&!strcmp(v,"Stereo"));
         assert(!strcmp(app_shell_runtime_row(&model,APP_RT_NO_FRAME,v,sizeof(v)),"Zamknij po braku klatek")&&!strcmp(v,"Po 3 min (domyślnie)"));
         app_shell_runtime_row(&model,APP_RT_OVERLAY,v,sizeof(v));assert(!strcmp(v,"Automatycznie (gry DXVK)"));
@@ -1824,28 +1838,28 @@ int main(int argc,char **argv)
         nav_focus(&n,APP_RT_ENV+5);a=press2(NAV_ACCEPT);assert(n.view==NAV_TEXT&&shell.text_field==UI_PTEXT_ENV);press2(NAV_BACK);
         /* Runtime .23 (C39): "Procesy pomocnicze" after the .19 rows, only with child_processes; Nie/Tak, square does nothing. */
         model.runtime_caps|=UI_RUNTIME_CAP_CHILD_PROCESSES;tick2(0,1);
-        assert(app_shell_list_count(&shell,&n,&model)==APP_RT_ROWS+7&&app_shell_runtime_logical(&model,at+5)==APP_RT_CHILDREN&&
+        assert(app_shell_list_count(&shell,&n,&model)==APP_RT_ROWS+9&&app_shell_runtime_logical(&model,at+5)==APP_RT_CHILDREN&&
                app_shell_runtime_logical(&model,at+6)==APP_RT_WINE_DEBUG&&app_shell_runtime_logical(&model,APP_RT_ROWS+6)==APP_RT_D3DX&&
-               app_shell_runtime_logical(&model,APP_RT_ROWS+7)==APP_RT_ALL_ROWS);
+               app_shell_runtime_logical(&model,APP_RT_ROWS+8)==APP_RT_CPU_CORES&&app_shell_runtime_logical(&model,APP_RT_ROWS+9)==APP_RT_ALL_ROWS);
         assert(!strcmp(app_shell_runtime_row(&model,APP_RT_CHILDREN,v,sizeof(v)),"Procesy pomocnicze")&&!strcmp(v,"Nie"));
         nav_focus(&n,at+5);a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_CHILDREN,1));a=press2(NAV_SQUARE);assert(!a.intent_count);
         p->children=1;app_shell_runtime_row(&model,APP_RT_CHILDREN,v,sizeof(v));assert(!strcmp(v,"Tak"));
         a=press2(NAV_RIGHT);assert(PSET(UI_PFIELD_CHILDREN,0));p->children=0;
         /* Runtime .23 (C37): "DXVK" right after it, only with dxvk3; Domyślny (2.6.2) / 3.1.1 (test), square does nothing. */
         model.runtime_caps|=UI_RUNTIME_CAP_DXVK3;tick2(0,1);
-        assert(app_shell_list_count(&shell,&n,&model)==APP_RT_ROWS+8&&app_shell_runtime_logical(&model,at+6)==APP_RT_DXVK&&
+        assert(app_shell_list_count(&shell,&n,&model)==APP_RT_ROWS+10&&app_shell_runtime_logical(&model,at+6)==APP_RT_DXVK&&
                app_shell_runtime_logical(&model,at+7)==APP_RT_WINE_DEBUG);
         assert(!strcmp(app_shell_runtime_row(&model,APP_RT_DXVK,v,sizeof(v)),"DXVK")&&!strcmp(v,"Domyślny (2.6.2)"));
         nav_focus(&n,at+6);a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_DXVK,GAME_DXVK_3));a=press2(NAV_SQUARE);assert(!a.intent_count);
         p->dxvk=GAME_DXVK_3;app_shell_runtime_row(&model,APP_RT_DXVK,v,sizeof(v));assert(!strcmp(v,"3.1.1 (test)"));
         a=press2(NAV_RIGHT);assert(PSET(UI_PFIELD_DXVK,GAME_DXVK_DEFAULT));p->dxvk=GAME_DXVK_DEFAULT;
         model.runtime_caps&=~UI_RUNTIME_CAP_CHILD_PROCESSES;tick2(0,1);
-        assert(app_shell_list_count(&shell,&n,&model)==APP_RT_ROWS+7&&app_shell_runtime_logical(&model,at+5)==APP_RT_DXVK);   /* alone */
+        assert(app_shell_list_count(&shell,&n,&model)==APP_RT_ROWS+9&&app_shell_runtime_logical(&model,at+5)==APP_RT_DXVK);   /* alone */
         model.runtime_caps&=~UI_RUNTIME_CAP_DXVK3;tick2(0,1);
         /* Runtime .37 (hud): "Limit klatek" right after "Wyjście 120 Hz"; Domyślny (Ustawienia's value) / Bez limitu / 30 / 40 only
          * with 120 Hz output / 60; "Nakładka wydajności: Włączona" says it draws over every API. */
         model.runtime_caps|=UI_RUNTIME_CAP_HUD;tick2(0,1);
-        assert(app_shell_list_count(&shell,&n,&model)==APP_RT_ROWS+7&&app_shell_runtime_logical(&model,at+1)==APP_RT_REFRESH&&
+        assert(app_shell_list_count(&shell,&n,&model)==APP_RT_ROWS+9&&app_shell_runtime_logical(&model,at+1)==APP_RT_REFRESH&&
                app_shell_runtime_logical(&model,at+2)==APP_RT_FPS_LIMIT&&app_shell_runtime_logical(&model,at+3)==APP_RT_OVERLAY);
         model.prefs.fps_limit=UI_FPS_LIMIT_30;
         assert(!strcmp(app_shell_runtime_row(&model,APP_RT_FPS_LIMIT,v,sizeof(v)),"Limit klatek")&&!strcmp(v,"Domyślny (30 kl./s)"));

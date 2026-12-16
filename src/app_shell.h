@@ -158,7 +158,9 @@ enum { APP_RT_DESKTOP, APP_RT_SCALING, APP_RT_VIEW, APP_RT_FPS, APP_RT_CPU, APP_
 enum { APP_RT_AUDIO = APP_RT_ROWS, APP_RT_REFRESH, APP_RT_OVERLAY, APP_RT_GUARD, APP_RT_NO_FRAME, APP_RT_CHILDREN /* runtime .23 */,
        APP_RT_DXVK /* runtime .23: "DXVK" (C37, capability dxvk3) */,
        APP_RT_FPS_LIMIT /* runtime .37: "Limit klatek" (capability hud; docs/PERF_OVERLAY.md) */,
-       APP_RT_D3DX /* 1.2.8: "Natywny D3DX" (docs/D3DX_NATIVE.md; the app's own, every runtime): shown last, after the environment rows */,
+       APP_RT_D3DX /* 1.2.8: "Natywny D3DX" (docs/D3DX_NATIVE.md; the app's own, every runtime): shown after the environment rows */,
+       APP_RT_SUD /* 1.4.5: "Denuvo: bezpośrednie wywołania" (docs/DENUVO.md; PW_ line, every runtime): after "Natywny D3DX" */,
+       APP_RT_CPU_CORES /* 1.4.5: "Rdzenie CPU" (PW_ line, every runtime): last */,
        APP_RT_ALL_ROWS };
 /* NAV_PICK lists the game's .exe files, its folders or its languages ("Język gry"); row 0 = Automatycznie. */
 enum { APP_PICK_NONE, APP_PICK_EXECUTABLE, APP_PICK_WORKDIR, APP_PICK_LANGUAGE };

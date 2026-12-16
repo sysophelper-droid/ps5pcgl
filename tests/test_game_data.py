@@ -73,7 +73,7 @@ class GameDataTests(unittest.TestCase):
         size += self.write(self.private / 'profiles' / 'steam-220.bin', 200) + self.write(self.private / 'profiles' / 'steam-220.bin.tmp', 10)
         # Profile settings and executable choices, with their staging copies.
         beside = [self.private / 'profiles' / f'steam-220{s}'
-                  for s in ('.x.bin', '.x.bin.tmp', '.y.bin', '.y.bin.tmp', '.exe.bin', '.exe.bin.tmp')]
+                  for s in ('.x.bin', '.x.bin.tmp', '.y.bin', '.y.bin.tmp', '.exe.bin', '.exe.bin.tmp', '.d.bin', '.d.bin.tmp')]
         for f in beside: size += self.write(f, 56)
         size += self.write(self.private / 'cloud' / '220' / 'baseline.txt', 50) + self.write(self.private / 'cloud' / '220' / 'backup' / 's.sav', 40)
         # neighbours with similar names stay

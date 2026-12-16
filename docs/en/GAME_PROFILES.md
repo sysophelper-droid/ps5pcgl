@@ -245,7 +245,8 @@ paths from the manifest, separator `/`). Rules:
      helper for TF2/Portal 2 (see [RUNTIME_23.md](RUNTIME_23.md) C39).
    - `runtime.stage 897` = bits: 1 `PW_SMALL_SECTIONS`, 2 `PW_SAFE_SUSPEND`, 4 `PW_CHILDREN`, 8 option on without
      `child_processes`, 16 no line for `PW_CHILDREN`, 32 one-process words left out (helper processes), 64 a switch left out (no room),
-     128 helper lines kept, 256 helper lines left out (no `PW_CHILDREN=1` or the wrong form).
+     128 helper lines kept, 256 helper lines left out (no `PW_CHILDREN=1` or the wrong form); from 1.4.5 also
+     512 `PW_SUD=1`, 1024 `PW_CPU_CORES`, 2048 one of them without a free line ([DENUVO.md](DENUVO.md)).
 2h. Game fixes from Proton's community knowledge (since 1.2.0; night 2026-11-16/17, PEERS C40 —
    data from umu-protonfixes `9466f1e`, BSD-2-Clause, read with the `ast` module, nothing of it is executed; mapping and deny-lists
    after MihawkOS `docs/PROTON_GAME_KNOWLEDGE.md`): table `assets/game_fixes.tsv` → `src/game_fixes_data.h`
@@ -296,6 +297,7 @@ Returns `0` (chosen), `1` (nothing to launch), `-1` (`EINVAL`, e.g. `prefer_arch
 | DXVK | `dxvk` (record v14): 0 the default 2.6.2, 3 DXVK 3.1.1 in the prefix with the capability `dxvk3` (2g) |
 | Cloud (Steam Cloud, Epic, GOG Cloud) | `cloud_off` (record v4) and `cloud_on` (the `<stem>.x.bin` sidecar, flag 8 of byte 29; 1.4.3): “Cloud sync” = Default (both 0: the value of Settings → Game defaults → “Cloud saves”, on by default) / On (`cloud_on` 1) / Off (`cloud_off` 1). Off: launch without downloading saves before start and without uploading after the session ([STEAM_CLOUD.md](STEAM_CLOUD.md)). App 1.4.2 reads a game with `cloud_on` as on (its record has `cloud_off` 0) and skips the sidecar. The manual sync from the game details always works. |
 | 120 Hz output | `refresh` (record v12, only 0/1 on disk) and the `<stem>.y.bin` file (1.4.4): “120 Hz output” in Runtime options = Default (`refresh` 0: the value of Settings → Game defaults → “120 Hz output”, off by default) / On (`refresh` 1, the record's byte as before) / Off (`GAME_REFRESH_OFF` 2 in memory only: record 0 + `<stem>.y.bin`). Details below (“120 Hz output”). |
+| Denuvo and CPU cores | `sud` and `cpu_cores` (the `<stem>.d.bin` file, 1.4.5): “Denuvo: direct system calls” Off/On (`PW_SUD=1`; a game refused only as Denuvo starts on runtime `0.2.0-ps5pcgl.39` or later) and “CPU cores” Auto/4/6/8 (`PW_CPU_CORES=N`, independent of the Denuvo option) in Runtime options, every runtime (the `PW_` family). The file has the shape of `<stem>.y.bin` (`"PS5GPRD\0"`, u8 `sud` @28, u8 `cpu_cores` @29, bound to the record file @24/@32); 1.4.4 and older never open it, so after a rollback both options are off. Presets do not carry them. Details: [DENUVO.md](DENUVO.md). |
 | Steam emulation | `steam_mode` (record v5): 0 = “Automatic” (Steam client when the game checks the `steam_api.dll` signature — `PE_IMPORT_SIGNATURE_CHECK` + `steam_api` import), 1 = “steam_api library” (replaced by gbe), 2 = “Steam client (steamclient)” ([STEAMWORKS_LAYER.md](STEAMWORKS_LAYER.md) “steamclient mode”) |
 | Game language | `language` (record v8): index into the “Game language” list from Settings (`steamworks_language_choice`), 0 = “Default” (the global setting); the language actually used is chosen by the fallback (see “Game language” below) |
 | Status | `compat` (Unknown/Works/Issues/Unsupported) + `reason` + `compat_note` (Polish), `drm` |
@@ -742,6 +744,7 @@ runtime `.39` (fork 0117) the effect is off while the in-game menu is open and c
 | 8 | removed | 0 |
 | 9 | (1.4.4) `<stem>.y.bin` could not be removed — the profile save or reset succeeded, the file is unused | `errno` |
 | 10 | (1.4.5) the final `<stem>.y.bin` could not be written — the pending file stays (the game still Off), the save succeeded | `errno` |
+| 11 | (1.4.5) `<stem>.d.bin` could not be removed — the profile save succeeded, the file is unused | `errno` |
 | 21–31 | a "My presets" command (20 + `GAME_PRESET_CMD_*`, [GAME_PRESETS.md](GAME_PRESETS.md) §7) | `errno` or 0 |
 | 33 | a preset update wrote games | number of games |
 | 34 | a game unlinked from its preset after its own change | 0 |

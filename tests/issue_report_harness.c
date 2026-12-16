@@ -61,7 +61,7 @@ int main(int argc,char **argv)
         return 0;
     }
     if(r.mode==9) {
-        r.mode=ISSUE_REPORT_PROBLEM;fuzz_private_fields(&p,url,cap,&r);
+        r.mode=ISSUE_REPORT_PROBLEM;p.sud=GAME_SUD_ON;p.cpu_cores=GAME_CPU_CORES_6;r.profile=issue_report_profile(&p);fuzz_private_fields(&p,url,cap,&r);   /* + 1.4.5's lines */
     }else if(r.mode==8){
         r.mode=ISSUE_REPORT_PROBLEM;r.runtime_version="0.2.0-ps5steam.1234";r.console_model=255;
         r.codes=(IssueReportCodes){255,254,253,252};

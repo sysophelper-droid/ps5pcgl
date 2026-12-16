@@ -397,7 +397,7 @@ int runtime_session_classify(const char *text,size_t size,uint32_t appid,uint64_
      * by more than a few seconds, nor start long after it. */
     if(not_before&&(when+5<not_before||when>not_before+900)) {*out=r;return 0;}
     r.found=1;r.report_time=when;
-    int exit_seen=0,done_failed=0;
+    int exit_seen=0,done_failed=0,sud_refused=0;
     for(size_t at=end+1;at<size;) {
         size_t e=at;while(e<size&&text[e]!='\n')++e;
         const char *line=text+at;size_t n=e-at;at=e+1;
@@ -405,6 +405,8 @@ int runtime_session_classify(const char *text,size_t size,uint32_t appid,uint64_
         if(n>4096) continue;
         const char *m;
         if(contains(line,n,"PW_WINE64 fault signal=")) r.faults++;
+        /* 1.4.5 (docs/DENUVO.md): Wine 1290 closed the game through the ordinary exit; never a clean session */
+        else if(runtime_sud_refusal_line(line,n)) sud_refused=1;
         else if((m=contains(line,n,"wine-ps5: hand-off to "))) {
             static const char ended[]=": this program ends and the title starts it";
             if((size_t)(line+n-m)>=sizeof(ended)-1&&!memcmp(line+n-(sizeof(ended)-1),ended,sizeof(ended)-1))
@@ -435,7 +437,7 @@ int runtime_session_classify(const char *text,size_t size,uint32_t appid,uint64_
         }
     }
     if(r.frames_shown) r.content=1;
-    if(r.faults) r.outcome=RUNTIME_OUTCOME_CRASH;
+    if(r.faults||sud_refused) r.outcome=RUNTIME_OUTCOME_CRASH;   /* session_reason.c then names it "sud-refused" */
     else if(!strcmp(r.reason,"start-failed")||(done_failed&&!r.content)) r.outcome=RUNTIME_OUTCOME_START_FAILED;
     else if(!strcmp(r.reason,"close-timeout")) r.outcome=RUNTIME_OUTCOME_CLOSE_TIMEOUT;
     else if(exit_seen||!strcmp(r.reason,"wine-exit")||!strcmp(r.reason,"wine64-exit")) r.outcome=r.content?RUNTIME_OUTCOME_CLEAN:RUNTIME_OUTCOME_NO_FRAME;

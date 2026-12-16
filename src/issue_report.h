@@ -13,6 +13,7 @@ typedef struct {
     uint8_t known,graphics,fps_limit,overlay,input,input_auto,refresh,scaling,view,show_fps,cpu;
     uint8_t scheduling,shared_input,fast_clock,env_count,env_flags,custom_wine,wine_debug;
     uint8_t ddraw,dxvk,d3dx,children,steam_mode,players,audio,guard,no_frame;
+    uint8_t sud,cpu_cores;   /* 1.4.5: GAME_SUD_*, GAME_CPU_CORES_* (lines only when set) */
 } IssueReportProfile;
 enum {ISSUE_REPORT_NONE,ISSUE_REPORT_PROBLEM,ISSUE_REPORT_WORKS,ISSUE_REPORT_BUG};
 typedef struct {uint8_t stage,error,outcome,session_reason;} IssueReportCodes;

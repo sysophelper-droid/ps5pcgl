@@ -3,6 +3,7 @@
 #define PS5PCGL_RUNTIME_LAUNCH_H
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 /* Handing a game to prospero-win and learning how it ended
  * (docs/GAME_LAUNCH.md). The platform calls sit behind an injected backend
@@ -131,6 +132,22 @@ typedef struct {
 } RuntimeSessionReport;
 /* Classify one session log text (first line PW_REPORT/1). Exposed for tests. */
 int runtime_session_classify(const char *text,size_t size,uint32_t appid,uint64_t not_before,RuntimeSessionReport *out);
+/* 1.4.5 (docs/DENUVO.md): 1 for exactly Wine 1290's refusal record - "REC seq=<n> t=<t> WINESERVER wine-ps5: sud: a thread
+ * could not be registered (errno <1-4 digits>), the game is closed (exit code 93)", the whole line (CR stripped). A game's
+ * own output (STDOUT records, text elsewhere in a line) never matches. */
+static inline int runtime_sud_refusal_line(const char *line,size_t n)
+{
+    static const char rec[]="REC seq=",tag[]=" WINESERVER wine-ps5: sud: a thread could not be registered (errno ",
+                      tail[]="), the game is closed (exit code 93)";
+    size_t i,k;
+    if(!line||n<sizeof(rec)-1||memcmp(line,rec,sizeof(rec)-1)) return 0;
+    i=sizeof(rec)-1;k=i;while(i<n&&line[i]>='0'&&line[i]<='9')++i;
+    if(i==k||n-i<3||memcmp(line+i," t=",3)) return 0;
+    i+=3;k=i;while(i<n&&line[i]!=' ')++i;
+    if(i==k||n-i<sizeof(tag)-1||memcmp(line+i,tag,sizeof(tag)-1)) return 0;
+    i+=sizeof(tag)-1;k=i;while(i<n&&i-k<4&&line[i]>='0'&&line[i]<='9')++i;
+    return i>k&&n-i==sizeof(tail)-1&&!memcmp(line+i,tail,sizeof(tail)-1);
+}
 /* Search logs_dir (default APP_PATH_PW_LOGS) newest first via next.txt
  * for the session of appid started at/after started_at. 0 (out->found tells), -1 IO. */
 int runtime_session_find(const char *logs_dir,uint32_t appid,uint64_t started_at,RuntimeSessionReport *out);
