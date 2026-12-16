@@ -22,7 +22,7 @@ SOURCES = ['lan_web.c', 'lan_ftp.c', 'lan_fs.c', 'lan_paste.c', 'net_platform.c'
 ENV = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0', 'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'}
 RUNNING, FAILED, STOPPED = 1, 2, 3
 SPACE_FAULT, READDIR_FAULT, STAT_FAULT, BEFORE_FILE, IN_WALK = 1, 2, 4, 8, 16
-COARSE_META, UNLINK_FAULT = 32, 64
+COARSE_META, UNLINK_FAULT, FAT_META = 32, 64, 128
 
 
 def free_port_block(n=10):
@@ -480,7 +480,7 @@ class LanWebTests(unittest.TestCase):
         self.assertEqual(leaf.read_bytes(), b'data')
         srv.cmd('stop'); self.finish(srv)
 
-    def test_fat_completion_uses_exact_path_size_and_mtime_seconds(self):
+    def test_exfat_completion_uses_exact_path_size_and_mtime_seconds(self):
         srv = self.start(); self.login()
         self.assertEqual(srv.cmd('faults', COARSE_META, 0, 0)['rc'], 0)
         self.assertEqual(self.folder(16, 'Fat', 1)[0], 201)
@@ -503,6 +503,59 @@ class LanWebTests(unittest.TestCase):
         self.assertEqual(self.add(16, 'Fat')[0], 409)
         leaf.with_name('wrong.bin').rename(leaf)
         self.assertEqual(self.add(16, 'Fat')[0], 200)
+        srv.cmd('stop'); self.finish(srv)
+
+    def test_fat_completion_accepts_mtimes_within_two_seconds(self):
+        srv = self.start(); self.login()
+        srv.cmd('faults', FAT_META, 0, 0)
+        self.assertEqual(self.folder(16, 'Fat32')[0], 201)
+        self.assertEqual(self.upload(16, 'Fat32', 'bin/game.bin', b'data')[0], 201)
+        leaf = self.usb / 'ps5pcgl-import/Fat32/bin/game.bin'
+        st = leaf.stat()
+        for offset in (-2100000000, -2000000000, 2000000000, 2100000000):
+            with self.subTest(offset=offset):
+                os.utime(leaf, ns=(st.st_atime_ns, st.st_mtime_ns + offset))
+                self.assertEqual(self.drive(self.state(), 16)['imports'], ['Fat32'] if abs(offset) <= 2000000000 else [])
+        self.assertEqual(self.add(16, 'Fat32')[0], 409)
+        os.utime(leaf, ns=(st.st_atime_ns, st.st_mtime_ns - 2000000000))
+        self.assertEqual(self.add(16, 'Fat32')[0], 200)
+        srv.cmd('stop'); self.finish(srv)
+
+    def test_exfat_completion_accepts_a_changed_directory_inode(self):
+        srv = self.start(); self.login()
+        srv.cmd('faults', COARSE_META, 0, 0)
+        self.assertEqual(self.folder(16, 'ExFat')[0], 201)
+        self.assertEqual(self.upload(16, 'ExFat', 'bin/game.bin', b'data')[0], 201)
+        root = self.usb / 'ps5pcgl-import/ExFat'
+        directory, parked = root / 'bin', root.parent / 'Parked'
+        directory.rename(parked)
+        directory.mkdir()
+        self.assertNotEqual(directory.stat().st_ino, parked.stat().st_ino)
+        (parked / 'game.bin').rename(directory / 'game.bin')
+        (root / 'extra').mkdir()
+        self.assertEqual(self.add(16, 'ExFat')[0], 409)
+        (root / 'extra').rmdir()
+        self.assertEqual(self.drive(self.state(), 16)['imports'], ['ExFat'])
+        self.assertEqual(self.add(16, 'ExFat')[0], 200)
+        self.assertEqual((self.usb / 'Games/ExFat/bin/game.bin').read_bytes(), b'data')
+        srv.cmd('stop'); self.finish(srv)
+
+    def test_web_import_accepts_only_its_created_empty_subfolders(self):
+        srv = self.start(idle=300); self.login()
+        self.assertEqual(self.folder(16, 'WebEmpty')[0], 201)
+        root = self.usb / 'ps5pcgl-import/WebEmpty'
+        # An interrupted web upload can leave its newly created directories behind.
+        with self.pending('PUT', '/api/file?d=16&f=WebEmpty&p=logs%2Ftmp%2Fcut.bin', b'x', length=4) as sock:
+            sock.shutdown(socket.SHUT_WR)
+            self.receive(sock)
+        self.assertEqual(list((root / 'logs/tmp').iterdir()), [])
+        self.assertEqual(self.upload(16, 'WebEmpty', 'game.bin', b'data')[0], 201)
+        (root / 'external').mkdir()
+        self.assertEqual(self.add(16, 'WebEmpty')[0], 409)
+        (root / 'external').rmdir()
+        self.assertEqual(self.drive(self.state(), 16)['imports'], ['WebEmpty'])
+        self.assertEqual(self.add(16, 'WebEmpty')[0], 200)
+        self.assertEqual(list((self.usb / 'Games/WebEmpty/logs/tmp').iterdir()), [])
         srv.cmd('stop'); self.finish(srv)
 
     def test_incomplete_manifest_and_failed_validation_never_add(self):

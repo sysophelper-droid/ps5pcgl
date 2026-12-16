@@ -153,7 +153,7 @@ int main(int argc, char **argv)
             subprocess.run(['cc', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', 'h.c',
                             'native/pw_stall.c', '-o', str(exe)], cwd=tmp, check=True, capture_output=True, text=True)
             texts = [*lang(ROOT / 'lang/pl.lang').values(), *lang(ROOT / 'lang/en.lang').values()]
-            self.assertEqual(len(texts), 10)
+            self.assertEqual(len(texts), 12)
             out = subprocess.run([str(exe), *texts], cwd=tmp, capture_output=True, text=True,
                                  env={'ASAN_OPTIONS': 'detect_leaks=0'})
             self.assertEqual(out.returncode, 0, out.stdout)
@@ -172,8 +172,8 @@ int main(int argc, char **argv)
 class Catalogue(unittest.TestCase):
     def test_both_languages_carry_every_key_by_the_titles_rule(self):
         pl, en = lang(ROOT / 'lang/pl.lang'), lang(ROOT / 'lang/en.lang')
-        self.assertEqual(pl, PL)
-        self.assertEqual(en, EN)
+        self.assertEqual(pl, {**PL, 'hint': 'Trzymaj Options, by zamknąć'})
+        self.assertEqual(en, {**EN, 'hint': 'Hold Options to close'})
         for texts in (pl, en):
             for key, text in texts.items():
                 self.assertLess(len(text.encode()), 128)
@@ -213,7 +213,7 @@ class Runtime20Profile(unittest.TestCase):
 
     def test_stall_section_follows_its_capability_and_parses_in_the_fork(self):
         bit = self.stall_bit()
-        self.assertEqual(self.h('stallkeys')['keys'], list(KEYS))
+        self.assertEqual(self.h('stallkeys')['keys'], [*KEYS, 'hint'])
         for texts in (PL, EN):
             fields = {f'stall_text.{k}': v for k, v in texts.items()}
             rc, text, path = self.render(rp.CAP_RETURN, **fields)
@@ -238,8 +238,9 @@ class Runtime20Profile(unittest.TestCase):
                     '😀 {time}')
         self.assertEqual(ok, [1, 1, 0, 0, 0, 0, 1, 0, 1])
         self.assertEqual(self.h('stalltextok', 3, 'hold', 'hold {time}', '{tim}'), [1, 0, 1])
-        self.assertEqual(self.h('stalltextok', 5, 'x'), [0])
-        for key, value in (('close', 'x {time}'), ('first', '{time}{time}'), ('frozen', 'a\x7fb')):
+        self.assertEqual(self.h('stalltextok', 5, 'hold', 'hold {time}'), [1, 0])
+        self.assertEqual(self.h('stalltextok', 6, 'x'), [0])
+        for key, value in (('close', 'x {time}'), ('first', '{time}{time}'), ('frozen', 'a\x7fb'), ('hint', 'hold {time}')):
             with self.subTest(key=key):
                 rc, _, _ = self.render(rp.CAP_RETURN | bit, **{f'stall_text.{key}': value})
                 self.assertEqual(rc, rp.E['ARGUMENT'])
@@ -262,9 +263,20 @@ class Runtime20Launch(unittest.TestCase):
                 self.assertEqual(r['prepare']['rc'], 0, r)
                 text = self.profile_text()
                 self.assertIn('\n[stall]\n' + ''.join(f'text_{k} = {texts[k]}\n' for k in KEYS), text)
+                self.assertNotIn('text_hint = ', text)
                 self.assertIn('[overlay]\nmenu = on\n', text)   # DXVK game: the title shows close_menu's line
                 self.assertEqual(self.contract('profile', self.work / 'prospero/profiles/steam-220.profile',
                                                self.work / 'prospero/input', fork=True)['status'], gl.PW_OK)
+
+    def test_profile_carries_the_hint_when_the_runtime_declares_it(self):
+        self.runtime(caps=(*self.CAPS20, 'stall_hint'), version=VERSION)
+        self.install()
+        for ui, hint in (('pl', 'Trzymaj Options, by zamknąć'), ('en', 'Hold Options to close')):
+            with self.subTest(ui=ui):
+                result = self.run_launch(ui_lang=ui)
+                self.assertEqual(result['prepare']['rc'], 0, result)
+                section = self.profile_text().split('\n[stall]\n', 1)[1].split('\n[', 1)[0]
+                self.assertIn(f'text_hint = {hint}', section.splitlines())
 
     def test_no_section_without_the_capability(self):
         self.runtime(caps=('return', 'exit', 'vkd3d', 'memory_guard', 'overlay'), version=PREVIOUS)

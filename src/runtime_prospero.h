@@ -142,7 +142,8 @@ enum {RUNTIME_INPUT_XINPUT,RUNTIME_INPUT_DUALSENSE,RUNTIME_INPUT_KEYBOARD_MOUSE,
 #define RUNTIME_BASE_MAX 4u
 #define RUNTIME_BASE_PATH 192u            /* [prefix] base: under 192 bytes + NUL */
 /* Runtime .20 [stall] (docs/RUNTIME_20.md section 0, src/pw_stall_text.h of fork 0058). */
-#define RUNTIME_STALL_TEXTS 5u            /* first, first_note, frozen, close, close_menu */
+#define RUNTIME_STALL_HINT 5u             /* text_hint (manifest capability stall_hint) */
+#define RUNTIME_STALL_TEXTS 6u            /* first, first_note, frozen, close, close_menu, hint */
 #define RUNTIME_STALL_TEXT 128u           /* text_<key>: 1..127 bytes + NUL */
 #define RUNTIME_STALL_TIME "{time}"       /* where the title puts M:SS: at most once in first and frozen, never elsewhere */
 /* Runtime .20 [url] (docs/RUNTIME_20.md section 0.2, src/pw_url_text.h of fork 0059). */
@@ -344,6 +345,7 @@ typedef struct {
     uint32_t files,bad_files,exec_fixed;
     uint64_t bytes;
     char gbe[48];                     /* "gbe": gbe_fork tag under APP_PATH_GBE, "" if absent */
+    uint8_t stall_hint;               /* manifest capability "stall_hint" */
 } RuntimeInfo;
 /* Check runtime_dir (selected package when NULL) against its
  * manifest {"version", "files":[{"path","sha256","exec","size"?}],

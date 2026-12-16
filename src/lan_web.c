@@ -37,10 +37,11 @@
 #define SPACE_RECHECK (16u*1024u*1024u)
 enum {LANG_PL,LANG_EN};
 typedef struct {char cookie[LAN_WEB_TOKEN_HEX+1],csrf[LAN_WEB_TOKEN_HEX+1];uint64_t serial;} Session;
-typedef struct {char path[LAN_WEB_REL_MAX];LanFsStamp stamp;} Uploaded;
+typedef struct {char path[LAN_WEB_REL_MAX];LanFsStamp stamp;} ManifestEntry;
 typedef struct {
     uint32_t drive;uint64_t session;LanFsNode root,node;char name[LAN_WEB_NAME_MAX+1];
-    Uploaded *files;unsigned expected,complete,capacity,pending,dirs;int coarse;
+    ManifestEntry *files,*subdirs;unsigned expected,complete,capacity,pending,dirs,dir_capacity,dirs_created;
+    LanFsMetadata metadata;
 } Created;
 struct LanWeb {
     pthread_t thread;pthread_mutex_t lock;atomic_int stop,ready,ftp_writers;
@@ -61,7 +62,8 @@ static char test_bind[16],test_anchor[16];static unsigned test_read_ms,test_idle
 static atomic_uint test_fault_flags;static unsigned test_grace_ms,test_entries_max;
 void lan_web_test_faults(unsigned flags,unsigned grace_ms,unsigned entries_max){
     atomic_store(&test_fault_flags,flags);test_grace_ms=grace_ms;test_entries_max=entries_max;
-    lan_fs_test_publish(flags&LAN_WEB_TEST_COARSE,flags&LAN_WEB_TEST_UNLINK);
+    lan_fs_test_publish(flags&LAN_WEB_TEST_FAT?LAN_FS_METADATA_FAT:
+                        flags&LAN_WEB_TEST_COARSE?LAN_FS_METADATA_SECONDS:LAN_FS_METADATA_EXACT,flags&LAN_WEB_TEST_UNLINK);
 }
 void lan_web_test_config(const char *bind_ip,const char *anchor_ip,unsigned read_ms,unsigned idle_ms,unsigned lock_ms,unsigned port,uint64_t slack){
     snprintf(test_bind,sizeof(test_bind),"%s",bind_ip?bind_ip:"");snprintf(test_anchor,sizeof(test_anchor),"%s",anchor_ip?anchor_ip:"");
@@ -392,9 +394,9 @@ static int named_dir(int parent,const char *name,LanFsNode expected,int coarse){
        (!coarse&&(uint64_t)st.st_ino!=expected.ino)){errno=ESTALE;return -1;}return 0;
 }
 static int open_import(int root,const Created *c){
-    LanFsNode n;if(lan_fs_identify(root,&n)||n.dev!=c->root.dev||(!c->coarse&&n.ino!=c->root.ino)){errno=ESTALE;return -1;}
+    LanFsNode n;if(lan_fs_identify(root,&n)||n.dev!=c->root.dev||(!c->metadata&&n.ino!=c->root.ino)){errno=ESTALE;return -1;}
     int fd=lan_fs_dir_at(root,c->name,c->node.dev);if(fd<0)return -1;
-    if(!c->coarse&&(lan_fs_identify(fd,&n)||!lan_fs_same(n,c->node))){lan_fs_close(fd);errno=ESTALE;return -1;}return fd;
+    if(!c->metadata&&(lan_fs_identify(fd,&n)||!lan_fs_same(n,c->node))){lan_fs_close(fd);errno=ESTALE;return -1;}return fd;
 }
 static int temp_name(const char *name,const char *prefix){
     size_t off=strlen(prefix);
@@ -440,7 +442,7 @@ static void api_state(LanWeb *l,int fd,int lang,uint64_t session){
         int root=import_root(l,t,0);
         for(unsigned j=0;root>=0&&j<l->created_count&&!stopped(l);++j){
             Created *c=&l->created[j];
-            if(c->drive!=t->id||c->session!=session||c->complete!=c->expected)continue;
+            if(c->drive!=t->id||c->session!=session||c->complete!=c->expected||c->metadata!=lan_fs_metadata(t))continue;
             int game=open_import(root,c);if(game<0)continue;
             int ready=complete_tree(l,c,game,c->expected);lan_fs_close(game);if(!ready)continue;
             puts_(&o,listed?",\"":"\"");put_json(&o,c->name);puts_(&o,"\"");++listed;
@@ -473,7 +475,7 @@ static Created *created_find(LanWeb *l,uint32_t drive,const char *name,uint64_t 
     return NULL;
 }
 static void created_free(LanWeb *l,Created *c){
-    memory_free(c->files);l->manifest_slots-=c->capacity;*c=l->created[--l->created_count];
+    memory_free(c->subdirs);memory_free(c->files);l->manifest_slots-=c->capacity;*c=l->created[--l->created_count];
 }
 static Created *ftp_created(LanWeb *l,uint32_t drive,const char *path){
     size_t n=strcspn(path,"/");
@@ -481,17 +483,29 @@ static Created *ftp_created(LanWeb *l,uint32_t drive,const char *path){
         if(c->drive==drive&&strlen(c->name)==n&&!strncasecmp(c->name,path,n))return c;}
     return NULL;
 }
-static int make_subdir(LanWeb *l,const StorageTarget *t,int parent,const char *name,Created *c){
-    if(c&&c->dirs>=LAN_WEB_DIRS_MAX){errno=E2BIG;return -1;}
+static int make_subdir(LanWeb *l,const StorageTarget *t,int parent,const char *name,Created *c,const char *rel,size_t len){
+    if(!c)return make_dir(l,t,parent,name);
+    if(c->dirs_created>=LAN_WEB_DIRS_MAX||len>=LAN_WEB_REL_MAX){errno=E2BIG;return -1;}
+    if(c->dirs==c->dir_capacity){
+        unsigned capacity=c->dir_capacity?c->dir_capacity*2u:8u;if(capacity>LAN_WEB_DIRS_MAX)capacity=LAN_WEB_DIRS_MAX;
+        ManifestEntry *subdirs=memory_realloc(c->subdirs,capacity*sizeof(*subdirs));
+        if(!subdirs){errno=ENOMEM;return -1;}
+        c->subdirs=subdirs;c->dir_capacity=capacity;
+    }
     if(make_dir(l,t,parent,name))return -1;
-    if(c)++c->dirs;return 0;
+    ++c->dirs_created;struct stat st;
+    if(lan_fs_statat(parent,name,&st))return -1;
+    if(!S_ISDIR(st.st_mode)||(uint64_t)st.st_dev!=t->dev){errno=ESTALE;return -1;}
+    ManifestEntry *entry=&c->subdirs[c->dirs++];entry->stamp=lan_fs_stamp(&st);
+    memcpy(entry->path,rel,len);entry->path[len]=0;return 0;
 }
 int lan_web_ftp_mkdir(LanWeb *l,const StorageTarget *t,int parent,const char *leaf,const char *rel){
     if(!rel)return make_dir(l,t,parent,leaf);   /* common import root */
     Created *c=ftp_created(l,t->id,rel);
-    if(strchr(rel,'/')){
+    const char *sub=strchr(rel,'/');
+    if(sub){
         if(c&&c->session){errno=EPERM;return -1;}
-        return make_subdir(l,t,parent,leaf,c);
+        ++sub;return make_subdir(l,t,parent,leaf,c,sub,strlen(sub));
     }
     if(c){errno=EEXIST;return -1;}
     if(l->created_count>=LAN_WEB_CREATED_MAX){errno=E2BIG;return -1;}
@@ -500,7 +514,7 @@ int lan_web_ftp_mkdir(LanWeb *l,const StorageTarget *t,int parent,const char *le
     int game=lan_fs_dir_at(parent,leaf,t->dev);if(game<0)return -1;
     int rc=lan_fs_identify(game,&node);lan_fs_close(game);if(rc)return -1;
     c=&l->created[l->created_count++];
-    *c=(Created){.drive=t->id,.root=root,.node=node,.coarse=lan_fs_coarse_metadata(t)};
+    *c=(Created){.drive=t->id,.root=root,.node=node,.metadata=lan_fs_metadata(t)};
     strcpy(c->name,leaf);count(l,&l->stats.folders);return 0;
 }
 int lan_web_ftp_temp(LanWeb *l,int root,const char *name){
@@ -519,14 +533,14 @@ int lan_web_ftp_reserve(LanWeb *l,const StorageTarget *t,int root,const char *re
         unsigned extra=LAN_WEB_FILES_MAX-l->manifest_slots;
         unsigned grow=c->capacity?c->capacity:8u;if(grow>extra)grow=extra;
         if(!grow){errno=E2BIG;return -1;}
-        Uploaded *files=memory_realloc(c->files,(c->capacity+grow)*sizeof(*files));
+        ManifestEntry *files=memory_realloc(c->files,(c->capacity+grow)*sizeof(*files));
         if(!files){errno=ENOMEM;return -1;}c->files=files;c->capacity+=grow;l->manifest_slots+=grow;
     }
     ++c->pending;*entry=c;return 0;
 }
 static void record_file(LanWeb *l,Created *c,const char *path,const struct stat *st){
     if(c){
-        Uploaded *file=&c->files[c->complete++];file->stamp=lan_fs_stamp(st);strcpy(file->path,path);
+        ManifestEntry *file=&c->files[c->complete++];file->stamp=lan_fs_stamp(st);strcpy(file->path,path);
     }
     uint64_t size=(uint64_t)st->st_size;
     pthread_mutex_lock(&l->lock);++l->stats.files;
@@ -537,8 +551,30 @@ void lan_web_ftp_stored(LanWeb *l,void *entry,const char *rel,const struct stat 
     Created *c=entry;if(c)--c->pending;
     if(st)record_file(l,c,c?strchr(rel,'/')+1:NULL,st);
 }
-/* A rename inside an FTP import keeps the uploaded entries attached to their new names. */
-int lan_web_ftp_edit(LanWeb *l,const StorageTarget *t,const char *from,const char *to,int done){
+static int edit_manifest(ManifestEntry *entries,unsigned *count,const char *old,const char *next,int done,int coarse,
+                         const struct stat *before,const struct stat *after){
+    size_t n=strlen(old),k=next?strlen(next):0;
+    for(unsigned i=0;i<*count;){
+        char *path=entries[i].path;size_t len=strlen(path);
+        if(len<n||(coarse?strncasecmp(path,old,n):strncmp(path,old,n))||(path[n]&&path[n]!='/')){++i;continue;}
+        if(next){
+            char replacement[LAN_WEB_REL_MAX];
+            if(k+len-n>=sizeof(replacement)){errno=E2BIG;return -1;}
+            memcpy(replacement,next,k);memcpy(replacement+k,path+n,len-n+1);
+            if(!lan_fs_path_check(replacement)){errno=E2BIG;return -1;}
+            if(done){
+                strcpy(path,replacement);
+                /* The directory's inode can change on exFAT when its entry is moved. */
+                if(len==n&&after&&lan_fs_same(entries[i].stamp.node,lan_fs_node(before)))entries[i].stamp.node=lan_fs_node(after);
+            }
+        }else if(done){entries[i]=entries[--*count];continue;}
+        ++i;
+    }
+    return 0;
+}
+/* Keep file and directory records in sync with completed FTP mutations. */
+int lan_web_ftp_edit(LanWeb *l,const StorageTarget *t,const char *from,const char *to,int done,
+                     const struct stat *before,const struct stat *after){
     Created *c=ftp_created(l,t->id,from),*dest=to?ftp_created(l,t->id,to):NULL;
     if((c&&c->session)||(dest&&dest->session)){errno=EPERM;return -1;}
     const char *old=strchr(from,'/'),*next=to?strchr(to,'/'):NULL;
@@ -551,20 +587,8 @@ int lan_web_ftp_edit(LanWeb *l,const StorageTarget *t,const char *from,const cha
         if(done){if(to)strcpy(c->name,to);else created_free(l,c);}return 0;
     }
     ++old;if(next)++next;
-    size_t n=strlen(old),k=next?strlen(next):0;
-    for(unsigned i=0;i<c->complete;){
-        char *path=c->files[i].path;size_t len=strlen(path);
-        if(len<n||(c->coarse?strncasecmp(path,old,n):strncmp(path,old,n))||(path[n]&&path[n]!='/')){++i;continue;}
-        if(next){
-            char replacement[LAN_WEB_REL_MAX];
-            if(k+len-n>=sizeof(replacement)){errno=E2BIG;return -1;}
-            memcpy(replacement,next,k);memcpy(replacement+k,path+n,len-n+1);
-            if(!lan_fs_path_check(replacement)){errno=E2BIG;return -1;}
-            if(done)strcpy(path,replacement);
-        }else if(done){c->files[i]=c->files[--c->complete];continue;}
-        ++i;
-    }
-    return 0;
+    if(edit_manifest(c->files,&c->complete,old,next,done,c->metadata,NULL,NULL))return -1;
+    return edit_manifest(c->subdirs,&c->dirs,old,next,done,c->metadata,before,after);
 }
 static int query_number(const Req *r,const char *key,unsigned max,uint32_t *out){
     char num[12];if(!r->query||field(r->query,r->query_len,key,num,sizeof(num))||!num[0])return -1;
@@ -586,7 +610,7 @@ static void api_folder(LanWeb *l,int fd,const Req *r,uint64_t session){
     if(query_drive(r,&id,name,sizeof(name))||query_number(r,"n",UINT32_MAX,&expected)||!expected){fail(l,fd,400,"name");return;}
     if(l->created_count>=LAN_WEB_CREATED_MAX||expected>LAN_WEB_FILES_MAX-l->manifest_slots){fail(l,fd,429,"busy");return;}
     refresh_drives(l);const StorageTarget *t=drive_of(l,id);if(!t){fail(l,fd,404,"drive");return;}
-    Uploaded *files=memory_alloc((size_t)expected*sizeof(*files));if(!files){fail(l,fd,503,"busy");return;}
+    ManifestEntry *files=memory_alloc((size_t)expected*sizeof(*files));if(!files){fail(l,fd,503,"busy");return;}
     int root=import_root(l,t,1),game=-1;LanFsNode base,created;
     if(root>=0&&!lan_fs_identify(root,&base)&&!make_dir(l,t,root,name))game=lan_fs_dir_at(root,name,t->dev);
     int rc=game<0||lan_fs_identify(game,&created);
@@ -594,7 +618,7 @@ static void api_folder(LanWeb *l,int fd,const Req *r,uint64_t session){
     if(rc){int e=errno;memory_free(files);fs_fail(l,fd,e,0);return;}
     Created *c=&l->created[l->created_count++];
     *c=(Created){.drive=id,.session=session,.root=base,.node=created,.files=files,.expected=expected,.capacity=expected,
-                 .coarse=lan_fs_coarse_metadata(t)};
+                 .metadata=lan_fs_metadata(t)};
     memcpy(c->name,name,strlen(name)+1);l->manifest_slots+=expected;
     count(l,&l->stats.folders);ok_json(l,fd,201);
 }
@@ -606,7 +630,8 @@ static int file_parent(LanWeb *l,const StorageTarget *t,int game,const char *rel
         if(!slash){strcpy(leaf,p);return fd;}
         size_t n=(size_t)(slash-p);memcpy(leaf,p,n);leaf[n]=0;
         int child=stopped(l)?-1:lan_fs_dir_at(fd,leaf,t->dev);
-        if(child<0&&errno==ENOENT&&create&&(!make_subdir(l,t,fd,leaf,create)||errno==EEXIST))child=lan_fs_dir_at(fd,leaf,t->dev);
+        if(child<0&&errno==ENOENT&&create&&(!make_subdir(l,t,fd,leaf,create,rel,(size_t)(slash-rel))||errno==EEXIST))
+            child=lan_fs_dir_at(fd,leaf,t->dev);
         lan_fs_close(fd);fd=child;if(fd<0)return -1;p=slash+1;
     }
 }
@@ -647,8 +672,8 @@ static int upload_body(LanWeb *l,const StorageTarget *t,int fd,const Req *r,int 
     if(np_milliseconds()>=end){errno=ETIMEDOUT;return -1;}
     return 0;
 }
-static int uploaded_cmp(const void *va,const void *vb){
-    const Uploaded *a=va,*b=vb;return strcmp(a->path,b->path);
+static int manifest_cmp(const void *va,const void *vb){
+    const ManifestEntry *a=va,*b=vb;return strcmp(a->path,b->path);
 }
 static int current_mount(LanWeb *l,const StorageTarget *t){
     return lan_fs_current_mount(&l->stop,t,mount_fd(l,t));
@@ -714,14 +739,13 @@ done:
     else if(error==ETIMEDOUT)fail(l,fd,408,"failed");
     else if(error!=ECANCELED&&error!=ECONNRESET)fs_fail(l,fd,error,0);
 }
-/* Lower bound in the sorted manifest. A directory must be an ancestor of a declared file. */
-static const Uploaded *manifest_find(const Created *c,const char *path,int prefix){
-    unsigned lo=0,hi=c->complete;
-    while(lo<hi){unsigned mid=lo+(hi-lo)/2;if(strcmp(c->files[mid].path,path)<0)lo=mid+1;else hi=mid;}
-    if(lo==c->complete)return NULL;const Uploaded *f=&c->files[lo];
-    return (prefix?strncmp(f->path,path,strlen(path)):strcmp(f->path,path))?NULL:f;
+static const ManifestEntry *manifest_find(const ManifestEntry *entries,unsigned count,const char *path){
+    unsigned lo=0,hi=count;
+    while(lo<hi){unsigned mid=lo+(hi-lo)/2;if(strcmp(entries[mid].path,path)<0)lo=mid+1;else hi=mid;}
+    return lo<count&&!strcmp(entries[lo].path,path)?&entries[lo]:NULL;
 }
-static int validate_tree(LanWeb *l,const Created *c,int dir,char path[LAN_WEB_REL_MAX],size_t len,unsigned depth,unsigned *budget,unsigned *found){
+static int validate_tree(LanWeb *l,const Created *c,int dir,char path[LAN_WEB_REL_MAX],size_t len,unsigned depth,
+                         unsigned *budget,unsigned *found,unsigned *dirs){
     DIR *d=lan_fs_read_dir(dir,c->node.dev);if(!d)return -1;
     struct dirent *e;int rc=-1;
     for(;;){
@@ -739,15 +763,18 @@ static int validate_tree(LanWeb *l,const Created *c,int dir,char path[LAN_WEB_RE
         memcpy(path+len,e->d_name,n+1);
         if(S_ISDIR(st.st_mode)){
             if(depth+1>=LAN_WEB_DEPTH_MAX||len+n+1>=LAN_WEB_REL_MAX)break;
-            path[len+n]='/';path[len+n+1]=0;if(!manifest_find(c,path,1))break;
+            const ManifestEntry *entry=manifest_find(c->subdirs,c->dirs,path);
+            int exact=c->metadata==LAN_FS_METADATA_EXACT;
+            if(!entry||(exact&&!lan_fs_same(entry->stamp.node,lan_fs_node(&st))))break;
+            path[len+n]='/';path[len+n+1]=0;
             int child=lan_fs_dir_at(dir,e->d_name,c->node.dev);if(child<0)break;
-            LanFsNode actual;int bad=(!c->coarse&&(lan_fs_identify(child,&actual)||!lan_fs_same(actual,lan_fs_node(&st))))||
-                validate_tree(l,c,child,path,len+n+1,depth+1,budget,found);
-            lan_fs_close(child);if(bad)break;
+            LanFsNode actual;int bad=(exact&&(lan_fs_identify(child,&actual)||!lan_fs_same(actual,entry->stamp.node)))||
+                validate_tree(l,c,child,path,len+n+1,depth+1,budget,found,dirs);
+            lan_fs_close(child);if(bad)break;++*dirs;
         }else{
-            const Uploaded *f=manifest_find(c,path,0);
+            const ManifestEntry *f=manifest_find(c->files,c->complete,path);
             if(!S_ISREG(st.st_mode)||st.st_nlink!=1||st.st_size<0||!f||
-               !lan_fs_same_stamp(f->stamp,lan_fs_stamp(&st),c->coarse))break;
+               !lan_fs_same_stamp(f->stamp,lan_fs_stamp(&st),c->metadata))break;
             ++*found;
         }
     }
@@ -755,9 +782,10 @@ static int validate_tree(LanWeb *l,const Created *c,int dir,char path[LAN_WEB_RE
 }
 static int complete_tree(LanWeb *l,Created *c,int game,unsigned expected){
     if(!expected||c->pending||c->complete!=expected)return 0;
-    qsort(c->files,c->complete,sizeof(*c->files),uploaded_cmp);
-    unsigned budget=LAN_WEB_ENTRIES_MAX,found=0;char path[LAN_WEB_REL_MAX];
-    return !validate_tree(l,c,game,path,0,0,&budget,&found)&&found==expected;
+    qsort(c->files,c->complete,sizeof(*c->files),manifest_cmp);
+    if(c->dirs)qsort(c->subdirs,c->dirs,sizeof(*c->subdirs),manifest_cmp);
+    unsigned budget=LAN_WEB_ENTRIES_MAX,found=0,dirs=0;char path[LAN_WEB_REL_MAX];
+    return !validate_tree(l,c,game,path,0,0,&budget,&found,&dirs)&&found==expected&&dirs==c->dirs;
 }
 /* The library chooses the byte-order first case variant of Games. An invalid or unreadable chosen entry fails closed. */
 static int games_root(LanWeb *l,const StorageTarget *t,char best[256]){
@@ -811,7 +839,7 @@ static void api_add(LanWeb *l,int fd,const Req *r,uint64_t session){
     }
     int rc=collision(l,kind,dest,name);
     if(rc){errno=rc>0?EEXIST:EIO;goto failed;}
-    if(c->coarse!=lan_fs_coarse_metadata(t)||!complete_tree(l,c,game,expected)){partial=1;goto done;}
+    if(c->metadata!=lan_fs_metadata(t)||!complete_tree(l,c,game,expected)){partial=1;goto done;}
     if(kind==LOCAL_ROOT_USB){
         dest=games_root(l,t,best);
         if(dest<0&&errno==ENOENT&&!make_dir(l,t,mount_fd(l,t),LOCAL_GAMES_DIR)){
@@ -820,12 +848,12 @@ static void api_add(LanWeb *l,int fd,const Req *r,uint64_t session){
     }
     if(require_space(l,t,dest,0,1)){if(errno!=ECANCELED)errno=ENOSPC;goto failed;}
     LanFsNode destination;if(lan_fs_identify(dest,&destination))goto failed;
-    if(kind==LOCAL_ROOT_USB&&named_dir(mount_fd(l,t),best,destination,c->coarse))goto failed;
+    if(kind==LOCAL_ROOT_USB&&named_dir(mount_fd(l,t),best,destination,c->metadata))goto failed;
     if(current_mount(l,t))goto failed;
     int live=import_root(l,t,0);LanFsNode import;if(live<0)goto failed;
     rc=lan_fs_identify(live,&import);lan_fs_close(live);
-    if(rc||import.dev!=c->root.dev||(!c->coarse&&import.ino!=c->root.ino)){errno=ESTALE;goto failed;}
-    if(named_dir(root,c->name,c->node,c->coarse)||lan_fs_rename(&l->stop,root,c->name,dest,name))goto failed;
+    if(rc||import.dev!=c->root.dev||(!c->metadata&&import.ino!=c->root.ino)){errno=ESTALE;goto failed;}
+    if(named_dir(root,c->name,c->node,c->metadata)||lan_fs_rename(&l->stop,root,c->name,dest,name))goto failed;
     (void)fsync(dest);(void)fsync(root);
     created_free(l,c);count(l,&l->stats.adds);if(l->rescan)(void)l->rescan(l->ctx);
     goto done;

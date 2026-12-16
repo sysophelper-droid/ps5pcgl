@@ -2210,8 +2210,8 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
     int steam_part=net->catalog&&net->licenses_state==2&&net->steam_catalog;
     if(steam_part)s->catalog_requested=1;
     else if(!s->catalog_requested&&s->startup_checked&&net->auth_state==3&&!net->busy&&(net->licenses_state==0||net->licenses_state==2)&&
-            net->logout_state==LOGOUT_NONE&&net->refresh_state!=REFRESH_LOADING&&a->network_mode<0&&!a->logout){
-        s->catalog_requested=1;a->network_mode=14;s->start_sync_steam=1;   /* loaded from the network: nothing to sync again */
+            net->logout_state==LOGOUT_NONE&&net->refresh_state!=REFRESH_LOADING&&!net->licenses_retry_seconds&&a->network_mode<0&&!a->logout){
+        a->network_mode=14;a->initial_catalog=1;
     }
     /* A library restored from the disk stays until the player syncs it ("Odśwież bibliotekę"): no automatic sync at
      * start (the player's decision 2026-10-26: 500+ games took minutes and blocked offline play). Launches accept the
@@ -2237,6 +2237,10 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
 }
 
 /* ====================== shared + legacy controller ====================== */
+void app_shell_network_result(AppShell *s,const AppActions *a,int result)
+{
+    if(a->initial_catalog&&!result){s->catalog_requested=1;s->start_sync_steam=1;}
+}
 AppActions app_shell_update_ui(AppShell *s,Navigation *n,const Navigation *before,const NetworkStatus *net,const UiModel *model)
 {
     AppActions a={.network_mode=-1};

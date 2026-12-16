@@ -570,7 +570,7 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
                     (void)settings_request(settings,SETTINGS_SAVE,settings_draft);}
             }
             if(actions.logout)(void)network_logout(network);
-            if(actions.network_mode>=0)(void)network_start(network,actions.network_mode);
+            if(actions.network_mode>=0)app_shell_network_result(&shell,&actions,network_start(network,actions.network_mode));
             if(ui2){
                 if(navigation.view==NAV_REPORT){
                     if(!report&&previous.view!=NAV_REPORT)report=memory_calloc(1,sizeof(*report));   /* one retry per entry */

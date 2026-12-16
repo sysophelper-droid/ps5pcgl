@@ -113,7 +113,7 @@ int lan_web_path_check(const char *path);
  * (0 = defaults); port: first port (0 = LAN_WEB_PORT); slack: bytes kept free on top of the reserve (~0 = default). */
 void lan_web_test_config(const char *bind_ip,const char *anchor_ip,unsigned read_ms,unsigned idle_ms,unsigned lock_ms,unsigned port,uint64_t slack);
 enum {LAN_WEB_TEST_SPACE=1,LAN_WEB_TEST_READDIR=2,LAN_WEB_TEST_STAT=4,LAN_WEB_TEST_BEFORE_FILE=8,LAN_WEB_TEST_IN_WALK=16,
-      LAN_WEB_TEST_COARSE=32,LAN_WEB_TEST_UNLINK=64};
+      LAN_WEB_TEST_COARSE=32,LAN_WEB_TEST_UNLINK=64,LAN_WEB_TEST_FAT=128};
 void lan_web_test_faults(unsigned flags,unsigned grace_ms,unsigned entries_max);
 unsigned lan_web_test_waiting(void);
 /* Escaping helpers: bytes written, 0 when it does not fit. */

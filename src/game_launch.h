@@ -159,6 +159,7 @@ typedef struct {
     char reason[GAME_LAUNCH_REASON];     /* deprecated: built-in Polish text of reason_code ("niewspierane: SteamStub 2.1 (x86)"), "" none */
     char runtime_version[32];
     uint32_t caps;                       /* RUNTIME_CAP_* of the installed runtime */
+    uint8_t stall_hint;                  /* installed runtime accepts [stall] text_hint */
     char profile_sha256[65];             /* digest of the installed .profile (launch journal) */
     uint8_t drm,compat,stub_variant,unwrapped; /* GAME_DRM_*, GAME_COMPAT_*, STEAMSTUB_*, 1 = copy used */
     uint8_t input_fallback;              /* DualSense asked but the runtime lacks it: XInput used */

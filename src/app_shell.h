@@ -298,6 +298,7 @@ typedef struct {
     int sort_mode;uint32_t sort_appid;
     int query_set;char query[SEARCH_MAX_BYTES+1];
     int network_mode,hide_login,hide_library,cancel_network,page_delta,filter,logout;
+    int initial_catalog;       /* confirmed by the result of dispatching network_mode */
     /* ---- UI 2.0 ---- */
     UiIntent intents[APP_INTENT_MAX];
     unsigned intent_count;
@@ -322,6 +323,7 @@ AppActions app_shell_update(AppShell *shell,Navigation *nav,const Navigation *be
 /* Both controllers; model (UI 2.0 data from ui_bridge) is required when nav->ui2. */
 AppActions app_shell_update_ui(AppShell *shell,Navigation *nav,const Navigation *before,const NetworkStatus *network,
                                const UiModel *model);
+void app_shell_network_result(AppShell *shell,const AppActions *actions,int result);
 /* Rows of the current UI 2.0 list view (feed nav_list before nav_update). Konto Steam (NAV_LOGIN): its buttons,
  * APP_LOGIN_BUTTONS with "Synchronizuj bibliotekę" (APP_LOGIN_SYNC) while signed in, else 4. */
 int app_shell_updates_enabled(const UiModel *model,unsigned row);

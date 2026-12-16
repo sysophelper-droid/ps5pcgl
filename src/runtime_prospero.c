@@ -951,7 +951,7 @@ int runtime_profile_text_ok(const char *v,size_t limit)
     return 1;
 }
 /* ---- runtime .20 [stall] (docs/RUNTIME_20.md section 0) ---------------------- */
-const char *const runtime_stall_text_keys[RUNTIME_STALL_TEXTS]={"first","first_note","frozen","close","close_menu"};
+const char *const runtime_stall_text_keys[RUNTIME_STALL_TEXTS]={"first","first_note","frozen","close","close_menu","hint"};
 int runtime_stall_text_ok(unsigned key,const char *v)
 {
     unsigned times=0;
@@ -1647,7 +1647,10 @@ int runtime_manifest_parse(const char *s,size_t n,RuntimeInfo *info)
     if(!f) {
         cursor=v;int k;
         if(s[v]!='[') return -1;
-        while((k=runtime_json_next(s,n,&cursor,&item))==1){char name[32];if(runtime_json_string(s,n,item,name,sizeof(name)))return -1;keep_caps|=runtime_capability_bit(name);}
+        while((k=runtime_json_next(s,n,&cursor,&item))==1){
+            char name[32];if(runtime_json_string(s,n,item,name,sizeof(name)))return -1;
+            keep_caps|=runtime_capability_bit(name);if(!strcmp(name,"stall_hint"))r->stall_hint=1;
+        }
         if(k<0) return -1;
     }
     if(runtime_json_find(s,n,0,"files",&v)||s[v]!='[') return -1;

@@ -3492,6 +3492,8 @@ stall.frozen = Gra nie odpowiada od {time}
 stall.close = Options + Create (przytrzymaj 1 s) — zamknij grę
 @max = 127
 stall.close_menu = Options + Create: przytrzymaj 1 s — zamknij grę, krótko — menu gry (gdy gra rysuje)
+@max = 127
+stall.hint = Trzymaj Options, by zamknąć
 
 # ---------- url: adres WWW otwarty przez grę jako kod QR, runtime .20 (profil [url] text_<klucz>, do 127 bajtów; {code} = kod logowania) ----------
 @max = 127

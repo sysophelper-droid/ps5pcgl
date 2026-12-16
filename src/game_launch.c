@@ -428,7 +428,7 @@ static uint32_t handoff_repair_bits(const GameProfile *p,const char *detected)
     if(handoff_blocked(role))return 0;
     int missing=0;
     if(handoff_recorded(p->appid,p,&missing))return launch;
-    if(missing&&role==PE_ROLE_GAME&&(p->overrides&launch)==launch&&pe_crash_reporter_name(p->executable))return GAME_OVERRIDE_EXECUTABLE;
+    if(missing&&role==PE_ROLE_GAME&&(p->overrides&launch)==launch&&pe_crash_reporter_name(p->executable))return launch;
     return 0;
 }
 static void repair_handoff_override(Work *w,const char *detected)
@@ -839,8 +839,9 @@ static void runtime19_spec(uint32_t appid,uint32_t caps,const GameProfile *p,int
     /* R1 (runtime .20, docs/RUNTIME_20.md section 0): the stall overlay's words in the app language ({time} stays for the
      * title); a text the title would refuse stays "" (its English). */
     if(caps&RUNTIME_CAP_STALL_TEXT) {
-        static const unsigned short stall_keys[RUNTIME_STALL_TEXTS]={I18N_STALL_FIRST,I18N_STALL_FIRST_NOTE,I18N_STALL_FROZEN,I18N_STALL_CLOSE,I18N_STALL_CLOSE_MENU};
-        for(unsigned i=0;i<RUNTIME_STALL_TEXTS;++i){const char *t=i18n_builtin_text(i18n_builtin_language(),stall_keys[i]);
+        static const unsigned short stall_keys[RUNTIME_STALL_TEXTS]={I18N_STALL_FIRST,I18N_STALL_FIRST_NOTE,I18N_STALL_FROZEN,I18N_STALL_CLOSE,I18N_STALL_CLOSE_MENU,I18N_STALL_HINT};
+        unsigned count=r->stall_hint?RUNTIME_STALL_TEXTS:RUNTIME_STALL_HINT;
+        for(unsigned i=0;i<count;++i){const char *t=i18n_builtin_text(i18n_builtin_language(),stall_keys[i]);
             s->stall_text[i][0]=0;if(t&&runtime_stall_text_ok(i,t)) copy_utf8(s->stall_text[i],RUNTIME_STALL_TEXT,t);}
     }
     /* R2 (runtime .20, docs/RUNTIME_20.md section 0.2): every game's web addresses (winebrowser) as a QR code, with the words
@@ -1675,7 +1676,7 @@ static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *canc
     int status=runtime_check(rt,RUNTIME_CHECK_QUICK,&info);
     if(status==RUNTIME_STATUS_MISSING) return fail(r,GAME_LAUNCH_E_RUNTIME_MISSING,ENOENT,NO_REASON);
     if(status!=RUNTIME_STATUS_OK) return fail(r,GAME_LAUNCH_E_RUNTIME_DAMAGED,EIO,check_text(status));
-    r->caps=info.capabilities;copy_utf8(r->runtime_version,sizeof(r->runtime_version),info.version);
+    r->caps=info.capabilities;r->stall_hint=info.stall_hint;copy_utf8(r->runtime_version,sizeof(r->runtime_version),info.version);
     memcpy(w->gbe,info.gbe,sizeof(w->gbe));copy_utf8(w->runtime,sizeof(w->runtime),rt);
     /* 2. install */
     stage(o,r,GAME_LAUNCH_STAGE_INSTALL);
@@ -2515,7 +2516,7 @@ static int prepare_epic_locked(const GameLaunchOps *o,uint32_t appid,atomic_int 
     int status=runtime_check(rt,RUNTIME_CHECK_QUICK,&info);
     if(status==RUNTIME_STATUS_MISSING) return fail(r,GAME_LAUNCH_E_RUNTIME_MISSING,ENOENT,NO_REASON);
     if(status!=RUNTIME_STATUS_OK) return fail(r,GAME_LAUNCH_E_RUNTIME_DAMAGED,EIO,check_text(status));
-    r->caps=info.capabilities;copy_utf8(r->runtime_version,sizeof(r->runtime_version),info.version);copy_utf8(w->runtime,sizeof(w->runtime),rt);
+    r->caps=info.capabilities;r->stall_hint=info.stall_hint;copy_utf8(r->runtime_version,sizeof(r->runtime_version),info.version);copy_utf8(w->runtime,sizeof(w->runtime),rt);
     /* 2. install */
     stage(o,r,GAME_LAUNCH_STAGE_INSTALL);
     int where=o->locate?o->locate(o->context,appid,w->game,sizeof(w->game)):1;
@@ -2677,7 +2678,7 @@ static int prepare_gog_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *
     int status=runtime_check(rt,RUNTIME_CHECK_QUICK,&info);
     if(status==RUNTIME_STATUS_MISSING) return fail(r,GAME_LAUNCH_E_RUNTIME_MISSING,ENOENT,NO_REASON);
     if(status!=RUNTIME_STATUS_OK) return fail(r,GAME_LAUNCH_E_RUNTIME_DAMAGED,EIO,check_text(status));
-    r->caps=info.capabilities;copy_utf8(r->runtime_version,sizeof(r->runtime_version),info.version);copy_utf8(w->runtime,sizeof(w->runtime),rt);
+    r->caps=info.capabilities;r->stall_hint=info.stall_hint;copy_utf8(r->runtime_version,sizeof(r->runtime_version),info.version);copy_utf8(w->runtime,sizeof(w->runtime),rt);
     /* 2. install */
     stage(o,r,GAME_LAUNCH_STAGE_INSTALL);
     int where=o->locate?o->locate(o->context,appid,w->game,sizeof(w->game)):1;
@@ -2936,7 +2937,7 @@ static int prepare_local_locked(const GameLaunchOps *o,uint32_t appid,atomic_int
     int status=runtime_check(rt,RUNTIME_CHECK_QUICK,&info);
     if(status==RUNTIME_STATUS_MISSING) return fail(r,GAME_LAUNCH_E_RUNTIME_MISSING,ENOENT,NO_REASON);
     if(status!=RUNTIME_STATUS_OK) return fail(r,GAME_LAUNCH_E_RUNTIME_DAMAGED,EIO,check_text(status));
-    r->caps=info.capabilities;copy_utf8(r->runtime_version,sizeof(r->runtime_version),info.version);copy_utf8(w->runtime,sizeof(w->runtime),rt);
+    r->caps=info.capabilities;r->stall_hint=info.stall_hint;copy_utf8(r->runtime_version,sizeof(r->runtime_version),info.version);copy_utf8(w->runtime,sizeof(w->runtime),rt);
     memcpy(w->gbe,info.gbe,sizeof(w->gbe));   /* item 33b: gbe_fork for an owned copy of a Steam game */
     /* 2. the game folder (no install record) */
     stage(o,r,GAME_LAUNCH_STAGE_INSTALL);
@@ -3195,11 +3196,11 @@ int game_launch_start(const GameLaunchOps *o,uint32_t appid,int origin,const Gam
     stage(o,r,GAME_LAUNCH_STAGE_START);
     int rc=-1;
     uint32_t caps=0;
-    if(prepared){caps=prepared->caps;memcpy(r->profile_sha256,prepared->profile_sha256,sizeof(r->profile_sha256));}
+    if(prepared){caps=prepared->caps;r->stall_hint=prepared->stall_hint;memcpy(r->profile_sha256,prepared->profile_sha256,sizeof(r->profile_sha256));}
     else {
         RuntimeInfo info;memset(&info,0,sizeof(info));char buffer[PATH];const char *rt=runtime_dir(o,buffer,sizeof(buffer));
         if(!rt||runtime_check(rt,RUNTIME_CHECK_QUICK,&info)!=RUNTIME_STATUS_OK){fail(r,GAME_LAUNCH_E_RUNTIME_DAMAGED,EIO,NO_REASON);goto done;}
-        caps=info.capabilities;
+        caps=info.capabilities;r->stall_hint=info.stall_hint;
     }
     r->caps=caps;
     /* Epic: the .profile with the exchange code made now (single-use, valid for minutes). */

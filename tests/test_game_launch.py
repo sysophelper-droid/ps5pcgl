@@ -3538,10 +3538,10 @@ class GameLaunchTests(unittest.TestCase):
             ('breakpad_server.exe', 'different', True, False, None),
             ('breakpad_server.exe', 'invalid', True, False, None),
             ('breakpad_server.exe', 'missing', False, False, None),
-            ('breakpad_server.exe', 'missing', True, False, 6),
-            ('Crash_Reporter.exe', 'missing', True, False, 6),
-            ('Crash-Reporter.exe', 'missing', True, False, 6),
-            ('CrashReporter.exe', 'missing', True, False, 6),
+            ('breakpad_server.exe', 'missing', True, False, 0),
+            ('Crash_Reporter.exe', 'missing', True, False, 0),
+            ('Crash-Reporter.exe', 'missing', True, False, 0),
+            ('CrashReporter.exe', 'missing', True, False, 0),
             ('setup.exe', 'missing', True, False, None),
             ('setup.exe', 'matching', True, False, 0),
             ('breakpad_server.exe', 'matching', True, True, None),
@@ -3575,7 +3575,7 @@ class GameLaunchTests(unittest.TestCase):
                     self.assertEqual((result['handoff_stage'], profile['executable'], profile['overrides'] & 7),
                                      (3, 'bin/Game.exe', expected))
                     self.assertEqual((profile['arguments'], profile['working_dir']),
-                                     ('--report', 'data') if expected == 6 else ('-windowed', detected_dir))
+                                     ('-windowed', detected_dir))
                     self.assertNotIn(name, self.profile_text())
                     again = self.run_launch()
                     self.assertEqual((again['prepare']['rc'], again['handoff_stage'], again['profile']['executable']),

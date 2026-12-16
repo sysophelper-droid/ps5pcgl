@@ -29,7 +29,8 @@ int lan_web_ftp_mkdir(LanWeb *,const StorageTarget *,int,const char *,const char
 int lan_web_ftp_temp(LanWeb *,int,const char *);
 int lan_web_ftp_reserve(LanWeb *,const StorageTarget *,int,const char *,void **);
 void lan_web_ftp_stored(LanWeb *,void *,const char *,const struct stat *);
-int lan_web_ftp_edit(LanWeb *,const StorageTarget *,const char *from,const char *to,int done);
+int lan_web_ftp_edit(LanWeb *,const StorageTarget *,const char *from,const char *to,int done,
+                     const struct stat *before,const struct stat *after);
 #ifdef LAN_WEB_TEST
 void lan_ftp_test_timeouts(unsigned rate_ms,unsigned idle_ms,unsigned data_ms);
 #endif

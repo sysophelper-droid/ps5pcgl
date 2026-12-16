@@ -18,6 +18,7 @@
 
 typedef struct {uint64_t dev,ino;} LanFsNode;
 typedef struct {LanFsNode node;uint64_t size;struct timespec mtime;} LanFsStamp;
+typedef enum {LAN_FS_METADATA_EXACT,LAN_FS_METADATA_SECONDS,LAN_FS_METADATA_FAT} LanFsMetadata;
 int lan_fs_name_check(const char *,size_t);
 int lan_fs_path_check(const char *);
 int lan_fs_folder_ok(const char *);
@@ -25,9 +26,10 @@ int lan_fs_stopped(const atomic_int *);
 void lan_fs_close(int);
 LanFsNode lan_fs_node(const struct stat *);
 int lan_fs_same(LanFsNode,LanFsNode);
-int lan_fs_coarse_metadata(const StorageTarget *);
+LanFsMetadata lan_fs_metadata(const StorageTarget *);
+LanFsMetadata lan_fs_coarse_metadata(const StorageTarget *);
 LanFsStamp lan_fs_stamp(const struct stat *);
-int lan_fs_same_stamp(LanFsStamp,LanFsStamp,int coarse);
+int lan_fs_same_stamp(LanFsStamp,LanFsStamp,LanFsMetadata);
 int lan_fs_same_file(int,const char *,LanFsNode);
 int lan_fs_same_staged(const StorageTarget *,int,const char *,const struct stat *);
 int lan_fs_identify(int,LanFsNode *);
@@ -55,6 +57,6 @@ int lan_fs_try_write(void);
 void lan_fs_begin_write(void);
 void lan_fs_end_write(void);
 #ifdef LAN_WEB_TEST
-void lan_fs_test_publish(int coarse,int fail_unlink);
+void lan_fs_test_publish(LanFsMetadata,int fail_unlink);
 #endif
 #endif

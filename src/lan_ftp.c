@@ -568,17 +568,20 @@ static void mutate(FtpSession *s,const char *arg,int cmd,int had_source){
             if(!resolve(f,&s->rename_path,&source,1,1,0)&&same_dir(source.root,p.root)&&!still_named(f,&s->rename_path,&source)&&
                !file_meta(&source,source.leaf,&from)&&lan_fs_same(s->rename_node,lan_fs_node(&from))){
                 if(top&&S_ISDIR(from.st_mode)&&!lan_fs_folder_ok(p.leaf))errno=EINVAL;
-                else if(!lan_web_ftp_edit(f->web,&p.target,s->rename_path.rel,path.rel,0)){
+                else if(!lan_web_ftp_edit(f->web,&p.target,s->rename_path.rel,path.rel,0,NULL,NULL)){
                     rc=lan_fs_rename(&f->stop,source.dir,source.leaf,p.dir,p.leaf);
-                    if(!rc)(void)lan_web_ftp_edit(f->web,&p.target,s->rename_path.rel,path.rel,1);
+                    if(!rc){
+                        int moved_dir=S_ISDIR(from.st_mode)&&!file_meta(&p,p.leaf,&st)&&S_ISDIR(st.st_mode);
+                        (void)lan_web_ftp_edit(f->web,&p.target,s->rename_path.rel,path.rel,1,&from,moved_dir?&st:NULL);
+                    }
                 }
             }
         }else if(!file_meta(&p,p.leaf,&st)){
             if(cmd==FTP_RNFR){s->rename_path=path;s->rename_node=lan_fs_node(&st);s->rename_ready=1;rc=0;}
             else if((cmd==FTP_RMD&&S_ISDIR(st.st_mode))||(cmd==FTP_DELE&&S_ISREG(st.st_mode))){
-                if(!stopped(f)&&!lan_web_ftp_edit(f->web,&p.target,path.rel,NULL,0)){
+                if(!stopped(f)&&!lan_web_ftp_edit(f->web,&p.target,path.rel,NULL,0,NULL,NULL)){
                     rc=lan_fs_unlinkat(p.dir,p.leaf,cmd==FTP_RMD?AT_REMOVEDIR:0);
-                    if(!rc)(void)lan_web_ftp_edit(f->web,&p.target,path.rel,NULL,1);
+                    if(!rc)(void)lan_web_ftp_edit(f->web,&p.target,path.rel,NULL,1,NULL,NULL);
                 }
             }
             else errno=EINVAL;

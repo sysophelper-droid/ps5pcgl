@@ -47,8 +47,9 @@ The page is built into the app (HTML + the `/app.js` script, no external resourc
    `<drive>/Games/<name>`. The scan picks the byte-order first case variant of `Games`, which must be a real directory.
    Add creates `Games` only when no variant exists. Add refuses an existing folded `data/<name>` or `usb/<name>` key,
    including across USB and extended-storage roots and in the local ID registry. After publication the app syncs both
-   parent directories where supported and requests a library rescan. On exFAT/FAT volumes identified by `statfs`, file
-   validation compares the name, size and modification time to the second. At startup the server removes recognized
+   parent directories where supported and requests a library rescan. For exFAT volumes identified by `statfs`, completion
+   checks compare the file name, size and modification time to the whole second. For FAT metadata, the check allows a
+   difference of up to 2 seconds. FAT32 volumes are ineligible as game targets. At startup the server removes recognized
    staging files from the top level of the import directory. It also retries removal of a staging name left by a link
    publication. The file becomes accessible over FTP once the second name is removed.
 5. **Local games** — list of local game names (text only).
@@ -65,7 +66,7 @@ The page is built into the app (HTML + the `/app.js` script, no external resourc
 | Links | Each path component is opened from a verified directory descriptor with `O_DIRECTORY\|O_NOFOLLOW` and checked with `fstat`. The app creates random temporary names with `O_EXCL` and rejects an existing publication target. |
 | Writing outside the import | Upload and validation use the directory descriptors of the selected mount and the import created by this pairing. Cleanup uses directory descriptors and never follows links. |
 | Full drive | A fresh space probe on the destination descriptor must succeed and show usable space before creating any file or directory. `Content-Length`, the storage reserve and metadata count against that space. The worker rechecks space during long writes. |
-| Resources | HTTP serves one connection at a time (backlog 8). First byte within 2 s and complete headers within 10 s of accept. Uploads get a 30 s grace period and must sustain 64 KiB/s per 30 s window. They also have a total deadline of 30 s plus declared size divided by 64 KiB/s. HTTP limits include 8 KiB of headers, a 2 KiB request line, 48 headers and a 256 B login body. Web and FTP share limits of 32 active imports, 8,192 manifest slots and 16,384 file and directory creations per server run. A single import can create up to 8,192 subdirectories. Each file transfer connection has a 256 KiB buffer from `memory_budget`. |
+| Resources | HTTP serves one connection at a time (backlog 8). First byte within 2 s and complete headers within 10 s of accept. Uploads get a 30 s grace period and must sustain 64 KiB/s per 30 s window. They also have a total deadline of 30 s plus declared size divided by 64 KiB/s. HTTP limits include 8 KiB of headers, a 2 KiB request line, 48 headers and a 256 B login body. Web and FTP share limits of 32 active imports, 8,192 file manifest slots and 16,384 file and directory creations per server run. A single import can create up to 8,192 subdirectories. Each file transfer connection has a 256 KiB buffer from `memory_budget`. |
 | Content injection | Fixed pages, HTML-escaped texts, data in JSON with `<>&'"` escaped, the script inserts names only as `textContent`; CSP `default-src 'none'; script-src 'self'; …`, `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, `no-store` |
 | Eavesdropping | **Plain HTTP without encryption** — trusted home network only (said on the page and in the console's description) |
 | Privacy | No telemetry; the module logs nothing — the code, tokens, file names and addresses never leave it |
@@ -123,5 +124,6 @@ exiting the app or starting a game closes both services. FTP runs unencrypted on
 Upload the whole game folder as a new folder under `/<storage>/ps5pcgl-import/`. When the FTP queue finishes, open the web
 page, pair with the code on the console and refresh the imports list. Choose **Add as a local game** next to the folder and
 enter the total number of files in the original folder, including its subfolders. Add verifies the count and entire tree
-against the same completed-file manifest used for web uploads. Remove empty subfolders before adding. Add the folder before switching off Network access.
+against the same manifest of completed files and created subfolders used for web uploads. Empty subfolders created by
+this import are preserved. Subfolders outside the manifest block Add. Add the folder before switching off Network access.
 Files in an active FTP import can be renamed within that import. [FTP verification trials](LAN_FTP_VERIFICATION.md)

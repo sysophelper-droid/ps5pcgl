@@ -48,8 +48,9 @@ nagłówka `Accept-Language` (inaczej: język aplikacji). Teksty pochodzą z wbu
    bajtowo wariant `Games` bez względu na wielkość liter, który musi być prawdziwym folderem. Dodawanie tworzy `Games`
    tylko przy braku wariantów. Istniejący klucz `data/<nazwa>` lub `usb/<nazwa>` powoduje odmowę bez względu na wielkość
    liter, także na innych nośnikach USB i rozszerzonych oraz w rejestrze ID gier lokalnych. Po przeniesieniu aplikacja
-   synchronizuje oba katalogi nadrzędne, jeśli nośnik to obsługuje, i zleca skan biblioteki. Na exFAT/FAT, rozpoznanym
-   przez `statfs`, sprawdzenie pliku używa nazwy, rozmiaru i czasu modyfikacji z dokładnością do sekundy.
+   synchronizuje oba katalogi nadrzędne, jeśli nośnik to obsługuje, i zleca skan biblioteki. Po rozpoznaniu typu przez
+   `statfs` sprawdzenie ukończonego pliku na exFAT porównuje nazwę, rozmiar i czas modyfikacji do pełnej sekundy.
+   Dla metadanych FAT sprawdzenie dopuszcza różnicę do 2 sekund. Nośniki FAT32 nie kwalifikują się jako cele gier.
    Przy starcie serwer usuwa rozpoznane pliki tymczasowe z głównego poziomu katalogu importu. Ponawia też usunięcie
    nazwy tymczasowej po publikacji przez dowiązanie. Plik staje się dostępny przez FTP po usunięciu tej drugiej nazwy.
 5. **Gry lokalne** — lista nazw gier lokalnych (tylko tekst).
@@ -66,7 +67,7 @@ nagłówka `Accept-Language` (inaczej: język aplikacji). Teksty pochodzą z wbu
 | Dowiązania | Każdy człon ścieżki jest otwierany przez zweryfikowany deskryptor katalogu z `O_DIRECTORY\|O_NOFOLLOW` i sprawdzany przez `fstat`. Pliki tymczasowe mają losowe nazwy i są tworzone z `O_EXCL`. Istniejący cel publikacji jest odrzucany. |
 | Zapis poza importem | Wysyłanie i weryfikacja używają deskryptorów katalogów wybranego nośnika oraz importu utworzonego przez to parowanie. Sprzątanie używa deskryptorów katalogów i omija dowiązania. |
 | Przepełnienie dysku | Świeży odczyt miejsca z deskryptora musi się udać i wykazać dostępne miejsce przed utworzeniem pliku lub folderu. Do budżetu wliczają się `Content-Length`, rezerwa nośnika i metadane. Podczas długiego zapisu miejsce jest sprawdzane ponownie. |
-| Zasoby | WWW obsługuje jedno połączenie naraz (kolejka 8). Pierwszy bajt w 2 s, całe nagłówki w 10 s od przyjęcia połączenia. Wysyłanie ma 30 s na rozpęd i wymaga 64 KiB/s w każdym 30-sekundowym oknie. Łączny termin to 30 s plus zadeklarowany rozmiar podzielony przez 64 KiB/s. Limity WWW to 8 KiB nagłówków, 2 KiB na wiersz żądania, 48 nagłówków i 256 B na logowanie. WWW i FTP dzielą limity 32 aktywnych importów, 8192 miejsc w wykazach i 16 384 operacji utworzenia pliku lub folderu na uruchomienie. Limit podfolderów w jednym imporcie to 8192. Każde połączenie przesyłające plik ma bufor 256 KiB z `memory_budget`. |
+| Zasoby | WWW obsługuje jedno połączenie naraz (kolejka 8). Pierwszy bajt w 2 s, całe nagłówki w 10 s od przyjęcia połączenia. Wysyłanie ma 30 s na rozpęd i wymaga 64 KiB/s w każdym 30-sekundowym oknie. Łączny termin to 30 s plus zadeklarowany rozmiar podzielony przez 64 KiB/s. Limity WWW to 8 KiB nagłówków, 2 KiB na wiersz żądania, 48 nagłówków i 256 B na logowanie. WWW i FTP dzielą limity 32 aktywnych importów, 8192 miejsc na pliki w wykazach i 16 384 operacji utworzenia pliku lub folderu na uruchomienie. Limit podfolderów w jednym imporcie to 8192. Każde połączenie przesyłające plik ma bufor 256 KiB z `memory_budget`. |
 | Wstrzyknięcie treści | Strony stałe, teksty z ucieczką HTML, dane w JSON z ucieczką `<>&'"`, skrypt wstawia nazwy tylko jako `textContent`; CSP `default-src 'none'; script-src 'self'; …`, `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, `no-store` |
 | Podsłuch | **Zwykły HTTP bez szyfrowania** — tylko zaufana sieć domowa (napis na stronie i w opisie na konsoli) |
 | Prywatność | Bez telemetrii; moduł niczego nie loguje — kod, tokeny, nazwy plików i adresy nie opuszczają modułu |
@@ -125,5 +126,6 @@ i uruchomienie gry zamykają obie usługi. FTP działa bez szyfrowania w zaufane
 Prześlij cały folder gry jako nowy folder w `/<nośnik>/ps5pcgl-import/`. Gdy kolejka FTP się zakończy, otwórz stronę WWW,
 sparuj ją kodem z konsoli i odśwież listę importów. Kliknij **Dodaj jako grę lokalną** przy folderze i podaj łączną liczbę
 plików w folderze źródłowym razem z podfolderami. Przycisk sprawdza liczbę i całe drzewo na podstawie tego samego wykazu
-ukończonych plików co przy wysyłaniu przez WWW. Przed dodaniem usuń puste podfoldery. Dodaj folder przed wyłączeniem dostępu. Zmiany nazw plików z bieżącego
+ukończonych plików i utworzonych podfolderów co przy wysyłaniu przez WWW. Puste podfoldery utworzone w tym imporcie
+są zachowywane. Podfoldery spoza wykazu blokują dodanie. Dodaj folder przed wyłączeniem dostępu. Zmiany nazw plików z bieżącego
 importu FTP są dozwolone w obrębie tego samego importu. [Próby odbiorcze FTP](LAN_FTP_VERIFICATION.md)

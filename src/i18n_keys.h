@@ -1845,6 +1845,7 @@ enum {
     I18N_STALL_FIRST,   /* stall.first */
     I18N_STALL_FIRST_NOTE,   /* stall.first_note */
     I18N_STALL_FROZEN,   /* stall.frozen */
+    I18N_STALL_HINT,   /* stall.hint */
     I18N_START_CAROUSEL_FAVORITES,   /* start.carousel.favorites */
     I18N_START_CAROUSEL_INSTALLED,   /* start.carousel.installed */
     I18N_START_CAROUSEL_LIBRARY,   /* start.carousel.library */

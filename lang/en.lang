@@ -2683,6 +2683,7 @@ stall.first_note = (the first start can take a few minutes)
 stall.frozen = The game has not responded for {time}
 stall.close = Options + Create (hold 1 s) — quit the game
 stall.close_menu = Options + Create: hold 1 s — quit the game, short press — game menu (while the game draws)
+stall.hint = Hold Options to close
 
 # ---------- url: a web address the game opened, as a QR code, runtime .20 (profile [url] text_<key>, up to 127 bytes; {code} = the sign-in code) ----------
 url.title = Continue on your phone

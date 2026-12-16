@@ -67,17 +67,22 @@ void lan_fs_close(int fd){if(fd>=0){int e=errno;close(fd);errno=e;}}
 LanFsNode lan_fs_node(const struct stat *st){return (LanFsNode){(uint64_t)st->st_dev,(uint64_t)st->st_ino};}
 int lan_fs_same(LanFsNode a,LanFsNode b){return a.dev==b.dev&&a.ino==b.ino;}
 #ifdef LAN_WEB_TEST
-static atomic_int test_coarse,test_fail_unlink;
-void lan_fs_test_publish(int coarse,int fail_unlink){
-    atomic_store(&test_coarse,coarse);atomic_store(&test_fail_unlink,fail_unlink);
+static atomic_int test_metadata,test_fail_unlink;
+void lan_fs_test_publish(LanFsMetadata metadata,int fail_unlink){
+    atomic_store(&test_metadata,metadata);atomic_store(&test_fail_unlink,fail_unlink);
 }
 #endif
-int lan_fs_coarse_metadata(const StorageTarget *t){
+LanFsMetadata lan_fs_metadata(const StorageTarget *t){
 #ifdef LAN_WEB_TEST
-    if(atomic_load(&test_coarse))return 1;
+    LanFsMetadata mode=atomic_load(&test_metadata);if(mode)return mode;
 #endif
     /* lan_fs_mount populates fs from the opened volume's statfs. */
-    return t->fs==STORAGE_FS_EXFAT||t->fs==STORAGE_FS_FAT;
+    if(t->fs==STORAGE_FS_FAT)return LAN_FS_METADATA_FAT;
+    return t->fs==STORAGE_FS_EXFAT?LAN_FS_METADATA_SECONDS:LAN_FS_METADATA_EXACT;
+}
+LanFsMetadata lan_fs_coarse_metadata(const StorageTarget *t){
+    /* Staging and open-file checks keep the stricter whole-second comparison. */
+    return lan_fs_metadata(t)?LAN_FS_METADATA_SECONDS:LAN_FS_METADATA_EXACT;
 }
 LanFsStamp lan_fs_stamp(const struct stat *st){
 #if defined(__APPLE__)
@@ -87,9 +92,16 @@ LanFsStamp lan_fs_stamp(const struct stat *st){
 #endif
     return (LanFsStamp){lan_fs_node(st),(uint64_t)st->st_size,mtime};
 }
-int lan_fs_same_stamp(LanFsStamp a,LanFsStamp b,int coarse){
-    return a.node.dev==b.node.dev&&a.size==b.size&&a.mtime.tv_sec==b.mtime.tv_sec&&
-           (coarse||(a.node.ino==b.node.ino&&a.mtime.tv_nsec==b.mtime.tv_nsec));
+int lan_fs_same_stamp(LanFsStamp a,LanFsStamp b,LanFsMetadata mode){
+    if(a.node.dev!=b.node.dev||a.size!=b.size)return 0;
+    if(mode==LAN_FS_METADATA_FAT){
+        struct timespec early=a.mtime,late=b.mtime;
+        if(early.tv_sec>late.tv_sec){early=b.mtime;late=a.mtime;}
+        uint64_t seconds=(uint64_t)late.tv_sec-(uint64_t)early.tv_sec;
+        return seconds<2||(seconds==2&&late.tv_nsec<=early.tv_nsec);
+    }
+    return a.mtime.tv_sec==b.mtime.tv_sec&&
+           (mode==LAN_FS_METADATA_SECONDS||(a.node.ino==b.node.ino&&a.mtime.tv_nsec==b.mtime.tv_nsec));
 }
 int lan_fs_same_file(int dir,const char *name,LanFsNode node){
     struct stat st;return !lan_fs_statat(dir,name,&st)&&S_ISREG(st.st_mode)&&lan_fs_same(lan_fs_node(&st),node);

@@ -399,7 +399,8 @@ int main(int argc,char **argv)
         /* Start loads the library once per sign-in (UI 2.0 only), never while busy or logging out. */
         init2();net.catalog=0;net.licenses_state=0;model.library=UI_LIBRARY_LOADING;net.busy=1;
         shell.catalog_requested=0;a=tick2(0,1);assert(a.network_mode==-1);
-        net.busy=0;a=tick2(0,1);assert(a.network_mode==14);a=tick2(0,1);assert(a.network_mode==-1);
+        net.busy=0;a=tick2(0,1);assert(a.network_mode==14);app_shell_network_result(&shell,&a,0);
+        a=tick2(0,1);assert(a.network_mode==-1);
         net.auth_state=0;tick2(0,1);net.auth_state=3;a=tick2(0,1);assert(a.network_mode==14);
         net.logout_state=LOGOUT_PENDING;shell.catalog_requested=0;a=tick2(0,1);assert(a.network_mode!=14);
         net.logout_state=LOGOUT_NONE;
@@ -1273,7 +1274,8 @@ int main(int argc,char **argv)
         press2(NAV_BACK);assert(n.view==NAV_LICENSES);
         /* Steam signs in again next to the Epic library: its part is asked for once. */
         net.auth_state=3;net.logout_state=LOGOUT_NONE;strcpy(net.auth_steam_id,"76561198000000001");
-        a=tick2(0,1);assert(a.network_mode==14);for(unsigned i=0;i<5;++i)assert(tick2(0,1).network_mode==-1);
+        a=tick2(0,1);assert(a.network_mode==14&&a.initial_catalog);app_shell_network_result(&shell,&a,0);
+        for(unsigned i=0;i<5;++i)assert(tick2(0,1).network_mode==-1);
         net.steam_catalog=1;net.library_providers|=1u<<PROVIDER_STEAM;tick2(0,1);
         /* Offline start: 7 with the owner (and 7 without it is not an account). */
         net.auth_state=7;model.epic.state=UI_EPIC_RECONNECTING;tick2(0,1);assert(n.view==NAV_LICENSES);
@@ -1309,7 +1311,11 @@ int main(int argc,char **argv)
         model.epic.sync=UI_EPIC_SYNC_NONE;for(unsigned i=0;i<3;++i){a=tick2(0,1);assert(!a.intent_count&&a.network_mode==-1);}
         /* no Steam library on the disk: the start-up load is the sync (not asked twice) */
         init2();net.steam_catalog=0;net.catalog=0;net.licenses_state=0;shell.catalog_requested=0;model.prefs.state=UI_PREFS_LOADED;model.prefs.sync_start=1;
-        a=tick2(0,1);assert(a.network_mode==14);
+        a=tick2(0,1);assert(a.network_mode==14&&a.initial_catalog);
+        app_shell_network_result(&shell,&a,1);assert(!shell.catalog_requested&&!shell.start_sync_steam);
+        net.licenses_retry_seconds=2;a=tick2(0,1);assert(a.network_mode==-1&&!shell.catalog_requested);
+        net.licenses_retry_seconds=0;a=tick2(0,1);assert(a.network_mode==14&&a.initial_catalog);
+        app_shell_network_result(&shell,&a,0);assert(shell.catalog_requested&&shell.start_sync_steam);
         net.catalog=1;net.licenses_state=2;net.steam_catalog=1;for(unsigned i=0;i<5;++i)assert(tick2(0,1).network_mode==-1);
     }else if(scenario==80){
         /* 2026-10-28, Ustawienia: "Pobierz wszystkie okładki" (cross again interrupts, progress value) and "Wyczyść cache…" (its
