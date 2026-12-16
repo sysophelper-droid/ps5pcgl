@@ -1747,6 +1747,56 @@ class GameLaunchTests(unittest.TestCase):
         r = self.run_launch(); self.assertEqual(r['prepare']['rc'], 0, r)
         self.assertIn('env = MESA_EXTENSION_MAX_YEAR=2003\n', self.profile_text())
 
+    def test_auto_loads_native_dxgi_for_a_vulkan_helper(self):
+        self.runtime(caps=('return', 'exit', 'vkd3d', 'amd_ags'))
+        self.install()
+        exe = self.game / 'bin/Game.exe'
+        exe.write_bytes(make_test_pe.make_game(imports=('kernel32.dll', 'vulkan-1.dll', 'steam_api64.dll')).build())
+        helper = make_test_pe.make_game(imports=('dxgi.dll',), dll=True).build()
+        for name in ('DXGI_Helper.dll', 'bin/dxgi_HELPER.DLL'):
+            path = self.game / name
+            path.write_bytes(helper)
+            with self.subTest(name=name):
+                r = self.run_launch()
+                self.assertEqual((r['prepare']['rc'], r['profile']['detected_graphics']), (0, 0), r)
+                text = self.profile_text()
+                self.assertIn('graphics = auto\n', text)
+                self.assertIn('dll_overrides = dxgi=n;amd_ags_x64=d\n', text)
+                c = self.contract('profile', self.work / 'prospero/profiles/steam-220.profile', self.work / 'prospero/input', fork=True)
+                self.assertEqual(c['status'], PW_OK, c)
+            path.unlink()
+        # A DLL elsewhere, a symlink beside the EXE, and a directory with the helper's name do not count.
+        other = self.game / 'data/DXGI_Helper.dll'
+        other.write_bytes(helper)
+        (self.game / 'DXGI_Helper.dll').mkdir()
+        (self.game / 'bin/DXGI_Helper.dll').symlink_to(other)
+        r = self.run_launch()
+        self.assertEqual(r['prepare']['rc'], 0, r)
+        self.assertIn('dll_overrides = amd_ags_x64=d\n', self.profile_text())
+        # A player's explicit graphics settings win, including the console workaround.
+        (self.game / 'bin/DXGI_Helper.dll').unlink()
+        (self.game / 'bin/DXGI_Helper.dll').write_bytes(helper)
+        for graphics, dlls in ((2, 'amd_ags_x64=d'), (4, 'd3d8,d3d9,d3d10core,d3d11,dxgi=n;d3d12,d3d12core=n,b;amd_ags_x64=d')):
+            with self.subTest(graphics=graphics):
+                self.assertEqual(self.h('override', graphics=graphics)['rc'], 0)
+                r = self.run_launch()
+                self.assertEqual(r['prepare']['rc'], 0, r)
+                self.assertIn(f'dll_overrides = {dlls}\n', self.profile_text())
+
+    def test_auto_dxgi_import_survives_an_engine_graphics_rule(self):
+        self.runtime()
+        self.install(dll=False)
+        exe = self.game / 'bin/Game.exe'
+        vulkan = make_test_pe.make_game(imports=('vulkan-1.dll',), delay=('dxgi.dll',)).build()
+        sil = make_test_pe.make_game(imports=('opengl32.dll', 'dxgi.dll')).build() + b'SIL_WINDOWS_USE_\0'
+        for image, graphics, dlls in ((vulkan, 'dxvk', 'd3d8,d3d9,d3d10core,d3d11,dxgi=n'), (sil, 'opengl', 'dxgi=n')):
+            with self.subTest(graphics=graphics):
+                exe.write_bytes(image)
+                r = self.run_launch()
+                self.assertEqual(r['prepare']['rc'], 0, r)
+                self.assertIn(f'graphics = {graphics}\n', self.profile_text())
+                self.assertIn(f'dll_overrides = {dlls}\n', self.profile_text())
+
     def test_graphics_and_builtin_ddraw_from_the_profile_reach_the_runtime(self):
         self.runtime(caps=('return', 'exit', 'vkd3d'))
         self.install(stub='ddraw', extra=('bin/DDRAW.dll',))

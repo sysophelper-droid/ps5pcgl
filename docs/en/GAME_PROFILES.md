@@ -50,6 +50,8 @@ in `Rewired_Core.dll`), `PE_HINT_D3D12` (a shipped `D3D12Core.dll` — Agility S
 `pe_recommend_graphics`: D3D12 (import or `PE_HINT_D3D12`) → `d3d12`; D3D8/9/10/11/DXGI → `dxvk`; OpenGL → `opengl`; the rest
 (Vulkan, DirectDraw, no imports — e.g. a dynamically loaded API) → `auto`. `gdi` is chosen only by the user.
 
+In Auto, a `dxgi.dll` import in the start executable or a `DXGI_Helper.dll` in the game root or beside that executable enables DXVK’s DXGI (`dxgi=n`), including with native Vulkan rendering.
+
 ### File role (`pe_classify_path`)
 
 Based on the name and directories (case-insensitive):

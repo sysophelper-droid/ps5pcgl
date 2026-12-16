@@ -50,6 +50,8 @@ w `Rewired_Core.dll`), `PE_HINT_D3D12` (dostarczony `D3D12Core.dll` — Agility 
 `pe_recommend_graphics`: D3D12 (import albo `PE_HINT_D3D12`) → `d3d12`; D3D8/9/10/11/DXGI → `dxvk`; OpenGL → `opengl`; reszta
 (Vulkan, DirectDraw, brak importów — np. API ładowane dynamicznie) → `auto`. `gdi` wybiera tylko użytkownik.
 
+W trybie „Automatycznie” import `dxgi.dll` przez plik startowy lub `DXGI_Helper.dll` w katalogu gry albo obok pliku startowego zapewnia DXGI z DXVK (`dxgi=n`), również przy natywnym renderowaniu Vulkan.
+
 ### Rola pliku (`pe_classify_path`)
 
 Na podstawie nazwy i katalogów (bez wielkości liter):

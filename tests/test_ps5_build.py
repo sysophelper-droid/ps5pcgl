@@ -22,6 +22,27 @@ BUILD_INFO = ('#define PS5PCGL_BUILD_ID "test"\n#define PS5PCGL_SDK_VERSION "v0.
 
 
 class PayloadSourcesTests(unittest.TestCase):
+    def test_no_inline_syscall_in_app_or_console(self):
+        string = r'"(?:\\.|[^"\\])*"'
+        literal = string + r"|'(?:\\.|[^'\\])*'"
+        comments_or_literals = re.compile(r'/\*.*?\*/|//[^\n]*|' + literal, re.S)
+        # Consume C literals before matching asm, so quoted code examples are ignored.
+        asm = re.compile(literal + r'|\b(?:asm|__asm|__asm__)\s*(?:(?:volatile|__volatile|__volatile__|'
+                         r'inline|__inline|__inline__|goto)\s*)*\(\s*((?:' + string + r'\s*)+)', re.S)
+        inline_syscalls = set()
+        for directory in ('src', 'console'):
+            for path in (ROOT / directory).rglob('*.c'):
+                source = comments_or_literals.sub(lambda m: ' ' if m[0].startswith('/') else m[0],
+                                                   path.read_text().replace('\\\n', ''))
+                for match in asm.finditer(source):
+                    if match[1] is None:
+                        continue
+                    template = ''.join(value[1:-1] for value in re.findall(string, match[1], re.S))
+                    template = re.sub(r'\\[nrtvf]', ' ', template)
+                    if re.search(r'\bsyscall\b', template, re.I):
+                        inline_syscalls.add(path.relative_to(ROOT).as_posix())
+        self.assertEqual(sorted(inline_syscalls), [], 'Call libkernel instead of emitting syscall inline')
+
     def test_flavour_source_sets(self):
         every = sorted((ROOT / 'src').glob('*.c'))
         self.assertEqual([p.name for p in ps5.payload_sources(headless=True)], ['diagnostics.c', 'main.c'])

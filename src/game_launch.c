@@ -177,6 +177,7 @@ typedef struct {
     uint8_t engine;               /* ENGINE_* of the start file's folder (engine_hints) */
     uint8_t watcom;               /* the start file is a 32-bit program linked by Watcom (engine_hints): x86 translator */
     uint8_t gl_only;              /* the start file imports OPENGL32 and no Direct3D/DXGI/DirectDraw, no engine rule (engine_hints) */
+    uint8_t imports_dxgi;         /* DXGI import of the start file, before engine hints can replace graphics flags */
     char engine_args[192];        /* words build_spec added to the arguments (engine rules, recipes): an Epic line adds them too */
     D3dxNativeSet d3dx;uint32_t d3dx_present;   /* native D3DX wanted / in the prefix (bit i = d3dx.names[i]; d3dx_native_step) */
     char epic_args[PROSPERO_ARGUMENTS_MAX+1];   /* Epic: the profile's arguments and engine_args */
@@ -1359,6 +1360,13 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
     if(recipe&&recipe->arguments&&!(unreal_api_named(recipe->arguments)&&(unreal_api_named(s->arguments)||unreal_api_named(task_args(w))))&&spec_add_words(w,s,recipe->arguments))
         took|=RECIPE_ARGUMENTS;
     s->ddraw_builtin=p->ddraw==GAME_DDRAW_WINE;   /* dll_overrides ddraw=b: Wine's ddraw over a bundled wrapper */
+    /* A DXGI dependency can be independent of the renderer (Detroit draws with Vulkan and loads DXGI_Helper.dll).
+     * The sibling import heuristic skips executables with graphics imports; check for the helper on disk at every launch. */
+    {char dir[PATH],rel[PATH];folder_of(s->executable,rel,sizeof(rel));
+     if(!(p->overrides&GAME_OVERRIDE_GRAPHICS)&&s->graphics!=RUNTIME_GFX_DXVK&&s->graphics!=RUNTIME_GFX_D3D12&&
+        (w->imports_dxgi||dir_has_ci(w->game,"DXGI_Helper.dll")||
+         (rel[0]&&!join(dir,sizeof(dir),w->game,rel)&&dir_has_ci(dir,"DXGI_Helper.dll"))))
+         copy_utf8(s->extra_dll_overrides,sizeof(s->extra_dll_overrides),"dxgi=n");}
     /* AMD's GPU services shipped beside the program (HZD, Spider-Man, TLOU II): Wine's own, which reports a driver, on a
      * runtime that has it (RUNTIME_CAP_AMD_AGS, runtime .15; the generator writes amd_ags_x64=b only then). None shipped
      * and none imported: off (=d), as on Windows - bgfx (Blade of Darkness) loads it on demand, and Wine's copy, without
@@ -2135,6 +2143,7 @@ static void sibling_graphics(Work *w,const char *exe){
  * (Zink) runs it. Every engine rule above wins (Unity: 112 Operator's UnityPlayer.dll imports only OPENGL32 yet needs
  * Direct3D 11 - unity_player_hint), so the rule looks only at a program no engine rule claimed. */
 static void engine_hints(Work *w,const char *exe){
+    w->imports_dxgi=(w->image.import_flags&PE_IMPORT_DXGI)!=0;
     w->engine=ENGINE_NONE;w->gl_only=0;w->watcom=(uint8_t)watcom_image(&w->image);unity_player_hint(w,exe);
     char rel[PATH],dir[PATH],stem[PATH];folder_of(exe,rel,sizeof(rel));
     if(join(dir,sizeof(dir),w->game,rel[0]?rel:"."))return;

@@ -155,6 +155,14 @@ class PeImageTests(unittest.TestCase):
         info = self.run_harness("hint_graphics", 1 << 26, (1 << 26) | 8, 8, 64 | (1 << 26))
         self.assertEqual(info, [4, 4, 1, 4])
 
+    def test_vulkan_with_dxgi_in_regular_or_delay_imports(self):
+        for imports, delay in (((), ()), (("DXGI.DLL",), ()), ((), ("Dxgi.dll",))):
+            with self.subTest(imports=imports, delay=delay):
+                info = self.parse(M.make_game(imports=("vulkan-1.dll", *imports), delay=delay).build())
+                dxgi = bool(imports or delay)
+                self.assertEqual(info["import_flags"], FLAGS["vulkan"] | (FLAGS["dxgi"] if dxgi else 0))
+                self.assertEqual(info["graphics"], 1 if dxgi else 0)
+
     def test_content_markers_ascii_utf16_case_and_block_boundaries(self):
         """pe_scan_markers (DualSense support of shipped SDL / Unity Input System / Rewired, d3d12.dll for LoadLibrary):
         ASCII any case or UTF-16LE, across the 16 KiB read blocks, only within the limit, every needle reported once."""

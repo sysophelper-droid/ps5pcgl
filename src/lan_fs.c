@@ -36,12 +36,48 @@ int lan_fs_folder_ok(const char *name){
 }
 #if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
 #include <sys/syscall.h>
-/* The native GPU libc's *at shims translate descriptors to paths. Use the kernel's
- * descriptor-relative operations here, preserving its errors (including lack of support). */
+int sceKernelDlsym(int handle,const char *symbol,void **address);
+int _openat(int fd,const char *path,int flags,...);
+static pthread_once_t fs_kernel_once=PTHREAD_ONCE_INIT;
+static struct {
+    int (*syscall)(int,...);
+    off_t (*quad_syscall)(quad_t,...);
+    int (*mkdirat)(int,const char *,mode_t);
+    int (*fstatat)(int,const char *,struct stat *,int);
+    int (*unlinkat)(int,const char *,int);
+    int (*renameat)(int,const char *,int,const char *);
+    int (*linkat)(int,const char *,int,const char *,int);
+} fs_kernel;
+static void *fs_kernel_symbol(const char *name){
+    void *symbol=NULL;int (*volatile lookup)(int,const char *,void **)=sceKernelDlsym;
+    return lookup&&!lookup(0x2001,name,&symbol)?symbol:NULL;
+}
+static void fs_kernel_init(void){
+    int saved=errno;
+    fs_kernel.syscall=(int (*)(int,...))fs_kernel_symbol("syscall");
+    fs_kernel.quad_syscall=(off_t (*)(quad_t,...))fs_kernel_symbol("__syscall");
+    fs_kernel.mkdirat=(int (*)(int,const char *,mode_t))fs_kernel_symbol("mkdirat");
+    fs_kernel.fstatat=(int (*)(int,const char *,struct stat *,int))fs_kernel_symbol("fstatat");
+    fs_kernel.unlinkat=(int (*)(int,const char *,int))fs_kernel_symbol("unlinkat");
+    fs_kernel.renameat=(int (*)(int,const char *,int,const char *))fs_kernel_symbol("renameat");
+    fs_kernel.linkat=(int (*)(int,const char *,int,const char *,int))fs_kernel_symbol("linkat");
+    errno=saved;
+}
+/* Resolve only against the title's libkernel. The SDK's libkernel_sys stubs
+ * are unavailable to titles and the GPU libc's *at shims rebuild paths. */
 static int fs_at(long number,long a,const char *b,long c,long d,long e){
-    register long arg4 __asm__("r10")=d;register long arg5 __asm__("r8")=e;unsigned char error;
-    __asm__ volatile("syscall; setc %1":"+a"(number),"=qm"(error),"+d"(c),"+r"(arg4),"+r"(arg5):"D"(a),"S"(b):"rcx","r11","cc","memory");
-    if(error){errno=(int)number;return -1;}return (int)number;
+    pthread_once(&fs_kernel_once,fs_kernel_init);
+    if(fs_kernel.syscall)return fs_kernel.syscall((int)number,a,b,c,d,e);
+    if(fs_kernel.quad_syscall)return (int)fs_kernel.quad_syscall(number,a,b,c,d,e);
+    switch(number){
+    case SYS_openat:return _openat((int)a,b,(int)c,(mode_t)d);
+    case SYS_mkdirat:if(fs_kernel.mkdirat)return fs_kernel.mkdirat((int)a,b,(mode_t)c);break;
+    case SYS_fstatat:if(fs_kernel.fstatat)return fs_kernel.fstatat((int)a,b,(struct stat *)c,(int)d);break;
+    case SYS_unlinkat:if(fs_kernel.unlinkat)return fs_kernel.unlinkat((int)a,b,(int)c);break;
+    case SYS_renameat:if(fs_kernel.renameat)return fs_kernel.renameat((int)a,b,(int)c,(const char *)d);break;
+    case SYS_linkat:if(fs_kernel.linkat)return fs_kernel.linkat((int)a,b,(int)c,(const char *)d,(int)e);break;
+    }
+    errno=ENOSYS;return -1;
 }
 #define fs_openat(fd,n,f,m) fs_at(SYS_openat,fd,n,f,m,0)
 #define fs_mkdirat(fd,n,m) fs_at(SYS_mkdirat,fd,n,m,0,0)
