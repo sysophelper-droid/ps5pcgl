@@ -1,0 +1,63 @@
+;; PS5 PC Game Launcher .39 (M1): add an OFL CJK face to a fresh prefix.
+;; Wine registry format. Font links are REG_MULTI_SZ, with the CJK link after existing entries.
+;; Format rejestru Wine. Odnośniki są typu REG_MULTI_SZ, czcionka CJK po istniejących wpisach.
+
+[Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts] 0
+#time=0
+"Noto Sans CJK SC (OpenType)"="NotoSansCJKsc-Regular.otf"
+
+[Software\\Microsoft\\Windows NT\\CurrentVersion\\FontLink\\SystemLink] 0
+#time=0
+"Arial"=str(7):"NotoSansCJKsc-Regular.otf,Noto Sans CJK SC\0"
+"Courier New"=str(7):"NotoSansCJKsc-Regular.otf,Noto Sans CJK SC\0"
+"Liberation Mono"=str(7):"NotoSansCJKsc-Regular.otf,Noto Sans CJK SC\0"
+"Liberation Sans"=str(7):"NotoSansCJKsc-Regular.otf,Noto Sans CJK SC\0"
+"Liberation Serif"=str(7):"NotoSansCJKsc-Regular.otf,Noto Sans CJK SC\0"
+"Lucida Sans Unicode"=str(7):"NotoSansCJKsc-Regular.otf,Noto Sans CJK SC\0"
+"Meiryo"=str(7):"NotoSansCJKsc-Regular.otf,Noto Sans CJK SC\0"
+"Meiryo UI"=str(7):"NotoSansCJKsc-Regular.otf,Noto Sans CJK SC\0"
+"Microsoft JhengHei"=str(7):"NotoSansCJKsc-Regular.otf,Noto Sans CJK SC\0"
+"Microsoft Sans Serif"=str(7):"NotoSansCJKsc-Regular.otf,Noto Sans CJK SC\0"
+"Microsoft YaHei"=str(7):"NotoSansCJKsc-Regular.otf,Noto Sans CJK SC\0"
+"MS Gothic"=str(7):"NotoSansCJKsc-Regular.otf,Noto Sans CJK SC\0"
+"MS PGothic"=str(7):"NotoSansCJKsc-Regular.otf,Noto Sans CJK SC\0"
+"MS UI Gothic"=str(7):"NotoSansCJKsc-Regular.otf,Noto Sans CJK SC\0"
+"Segoe UI"=str(7):"NotoSansCJKsc-Regular.otf,Noto Sans CJK SC\0"
+"Tahoma"=str(7):"NotoSansCJKsc-Regular.otf,Noto Sans CJK SC\0"
+"Times New Roman"=str(7):"NotoSansCJKsc-Regular.otf,Noto Sans CJK SC\0"
+"Verdana"=str(7):"NotoSansCJKsc-Regular.otf,Noto Sans CJK SC\0"
+
+[Software\\Microsoft\\Windows NT\\CurrentVersion\\FontLink\\SystemLink\\PS5Fallback] 0
+#time=0
+"Link"="NotoSansCJKsc-Regular.otf,Noto Sans CJK SC"
+
+[Software\\Microsoft\\Windows NT\\CurrentVersion\\FontSubstitutes] 0
+#time=0
+"Batang"="Noto Sans CJK SC"
+"BatangChe"="Noto Sans CJK SC"
+"DFKai-SB"="Noto Sans CJK SC"
+"Dotum"="Noto Sans CJK SC"
+"DotumChe"="Noto Sans CJK SC"
+"FangSong"="Noto Sans CJK SC"
+"Gulim"="Noto Sans CJK SC"
+"GulimChe"="Noto Sans CJK SC"
+"KaiTi"="Noto Sans CJK SC"
+"Malgun Gothic"="Noto Sans CJK SC"
+"Meiryo"="Noto Sans CJK SC"
+"Meiryo UI"="Noto Sans CJK SC"
+"Microsoft JhengHei"="Noto Sans CJK SC"
+"Microsoft JhengHei UI"="Noto Sans CJK SC"
+"Microsoft YaHei"="Noto Sans CJK SC"
+"Microsoft YaHei UI"="Noto Sans CJK SC"
+"MingLiU"="Noto Sans CJK SC"
+"MS Gothic"="Noto Sans CJK SC"
+"MS Mincho"="Noto Sans CJK SC"
+"MS PGothic"="Noto Sans CJK SC"
+"MS PMincho"="Noto Sans CJK SC"
+"MS UI Gothic"="Noto Sans CJK SC"
+"NSimSun"="Noto Sans CJK SC"
+"PMingLiU"="Noto Sans CJK SC"
+"SimHei"="Noto Sans CJK SC"
+"SimSun"="Noto Sans CJK SC"
+"Yu Gothic"="Noto Sans CJK SC"
+"Yu Gothic UI"="Noto Sans CJK SC"

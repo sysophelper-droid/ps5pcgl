@@ -228,6 +228,46 @@ def merge_registry(hive: bytes, fragment: bytes) -> bytes:
     return text + b"".join(b"\n" + s for _, s in sections)
 
 
+_FONT_VALUE = re.compile(rb'(?m)^("(?:[^"\\\r\n]|\\.)*"|@)=((?:[^\r\n]*\\\r?\n)*[^\r\n]*)\r?$')
+_FONT_LINK = b"software\\\\microsoft\\\\windows nt\\\\currentversion\\\\fontlink\\\\systemlink"
+
+
+def _append_font_link(old: re.Match[bytes], new: re.Match[bytes]) -> bytes:
+    """Append the fragment's single link to Wine's string-form REG_MULTI_SZ."""
+    prefix = b'str(7):"'
+    old_value, new_value = old[2], new[2]
+    if not all(value.startswith(prefix) and value.endswith(b'"') for value in (old_value, new_value)):
+        raise ValueError(f"{old[1]!r}: expected a string-form font link")
+    existing = old_value[len(prefix):-1].split(br"\0")
+    added = new_value[len(prefix):-1].split(br"\0")
+    if len(added) != 2 or not added[0] or added[1] or existing[-1]:
+        raise ValueError(f"{old[1]!r}: malformed font links")
+    if added[0].lower() in (entry.lower() for entry in existing):
+        return old[0]
+    links = br"\0".join([*existing[:-1], added[0], b""])
+    return old[1] + b"=" + prefix + links + b'"'
+
+
+def merge_cjk_registry(hive: bytes, fragment: bytes) -> bytes:
+    """Overlay CJK values without replacing unrelated font registrations or substitutes."""
+    sections = dict(registry_fragment(hive))
+    merged = []
+    for key, update in registry_fragment(fragment):
+        if key in sections:
+            values = {match[1].lower(): match for match in _FONT_VALUE.finditer(update)}
+
+            def replace(old: re.Match[bytes]) -> bytes:
+                new = values.pop(old[1].lower(), None)
+                if new is None:
+                    return old[0]
+                return _append_font_link(old, new) if key == _FONT_LINK else new[0]
+
+            update = _FONT_VALUE.sub(replace, sections[key])
+            update += b"".join(new[0] + b"\n" for new in values.values())
+        merged.append(update)
+    return merge_registry(hive, b"\n".join(merged))
+
+
 def apply_overlay(prefix: Path, overlay: Path | None, registries: list[Path],
                   user_registries: list[Path] | None = None) -> list[str]:
     """Copy the overlay tree's files into the prefix (replacing same paths), merge each registry fragment into
@@ -250,7 +290,8 @@ def apply_overlay(prefix: Path, overlay: Path | None, registries: list[Path],
                 written.append(rel)
     hive = prefix / "system.reg"
     for fragment in registries:
-        hive.write_bytes(merge_registry(hive.read_bytes(), Path(fragment).read_bytes()))
+        merge = merge_cjk_registry if Path(fragment).name == "prefix-cjk.reg" else merge_registry
+        hive.write_bytes(merge(hive.read_bytes(), Path(fragment).read_bytes()))
         log(f"registry {Path(fragment).name} merged into system.reg")
     user_hive = prefix / "user.reg"
     for fragment in user_registries or []:

@@ -167,7 +167,9 @@ def downloads_list(pw: dict, gbe: dict) -> list[tuple[str, str, str]]:
         ([(oal["file"], oal["url"], oal["sha256"])] if (oal := pw.get("components", {}).get("openal_soft")) else []) + \
         ([(lib["file"], lib["url"], lib["sha256"]), (lib["license_file"]["file"], lib["license_file"]["url"],
                                                      lib["license_file"]["sha256"])]
-         if (lib := pw.get("components", {}).get("liberation_fonts")) else [])
+         if (lib := pw.get("components", {}).get("liberation_fonts")) else []) + \
+        ([(item["file"], item["url"], item["sha256"]) for item in (cjk["font"], cjk["license_file"])]
+         if (cjk := pw.get("components", {}).get("cjk_fonts")) else [])
 
 
 def fetch_one(name: str, url: str, sha256: str, directory: Path = DOWNLOADS, opener=urllib.request.urlopen) -> Path:
@@ -1122,6 +1124,20 @@ def components_ready(pw: dict) -> dict[str, Path]:
     return dirs
 
 
+def template_cjk_files(pw: dict) -> dict[str, Path]:
+    """The pinned, unmodified CJK face and its license for the standalone template."""
+    cjk = pw["components"].get("cjk_fonts")
+    if not cjk:
+        return {}
+    files = {}
+    for entry in (cjk["font"], cjk["license_file"]):
+        source = DOWNLOADS / entry["file"]
+        if not source.is_file() or rm.sha256_file(source) != entry["sha256"]:
+            raise BuildError(f"CJK {source.name} missing or changed: run runtime_build.py fetch")
+        files[entry["template"]] = source
+    return files
+
+
 def template_overlay_files(pw: dict) -> dict[str, Path]:
     """Prefix path -> source of every file the components add to the template: VKD3D-Proton's DLLs, the PE
     winegstreamer.dll of the patched Wine build (both beside DXVK: x64 in system32, x86 in syswow64) and
@@ -1145,6 +1161,7 @@ def template_overlay_files(pw: dict) -> dict[str, Path]:
         files[f"{comps['dxvk']['template'][arch]}/{name}"] = dirs["dxvk"] / rel
     for name in comps.get("liberation_fonts", {}).get("fonts", {}):
         files[f"{comps['liberation_fonts']['template']}/{name}"] = dirs["liberation_fonts"] / "fonts" / name
+    files.update(template_cjk_files(pw))
     return files
 
 
@@ -1594,6 +1611,8 @@ def template_overlay_cmd(_args) -> int:
         note["dxvk"] = comps["dxvk"]["build"]
     if "liberation_fonts" in comps:
         note["liberation_fonts"] = comps["liberation_fonts"]["version"]
+    if (cjk := comps.get("cjk_fonts")):
+        note["cjk_fonts"] = {"version": cjk["version"], "license": cjk["license"], "sha256": cjk["font"]["sha256"]}
     doc = overlay_template(source_zip, source, version, out, template_overlay_files(pw), template_registries(pw), note,
                            template_user_registries(pw), THIN_LAYOUT if "liberation_fonts" in comps else None)
     name = rm.template_zip_name(version)

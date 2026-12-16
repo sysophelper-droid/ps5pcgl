@@ -1,0 +1,1518 @@
+From 139a7de60cf3f4d519f104a08edc524982c30031 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 15 Dec 2026 21:42:02 +0100
+Subject: [PATCH] ps5pcgl: Denuvo's direct system calls through kstuff-ng's
+ Syscall User Dispatch, and a game's CPU cores, on request (Wine patches
+ 1290-1292)
+
+Denuvo Anti-Tamper runs its own syscall instruction with the NT number it read from ntdll's stub; the PS5 refuses a
+syscall outside libkernel and the title closes (CE-108255-1: DEATHLOOP, issue #4). kstuff-ng's Syscall User Dispatch
+(EchoStretch/kstuff-ng PR #9, kekcall #8, not merged; a test build is loaded in place of kstuff) sends such a call of a
+registered thread to a handler. Wine 1290 (from PC5's Wine 1058 + 1069): with [debug] env PW_SUD=1 ntdll probes the
+kernel once after the signal frame proof (QUERY 0/1 not the parent's pid, an unknown mode refused with EINVAL; anything
+else, a helper process or an unproven libkernel leaves it off with one "wine-ps5: sud: asked, off (reason N)" line),
+then every Windows thread registers libkernel's code as the allowed range, amd64_thread_data()->syscall_dispatch as the
+selector and a trampoline into Wine's syscall dispatcher (bounded routing; unknown numbers STATUS_INVALID_SYSTEM_SERVICE).
+Fail closed: once a thread is registered, a thread that cannot register never runs Windows code; the process ends with
+exit code 93 after the server ended every other thread and every registered thread reached its exit (kstuff-ng clears
+the slots in its exit hook), SIGKILL if one never does. The trampoline keeps the guest's flags for the return (cld before
+the dispatcher, no stack use); trap_handler takes only the guest's own step at the trampoline's second instruction; from
+the trampoline to the prologue's stack switch a suspension or termination rewinds the thread to its syscall instruction;
+signal handlers leave the selector alone. The probe is the inspected build's reply pattern (mode 3 only after QUERY). Wine 1291 (from PC5's 1064/1072/1075/
+1083): eight NT functions moved off NULL slots of the PS5 table that kstuff-ng does not dispatch. Wine 1292: PW_CPU_CORES
+= 4|6|8 lowers the processor count as WINE_CPU_TOPOLOGY does (the title passes only PW_ names). Pure rules in
+wine/ps5/sud/pw_sud.h, staged into dlls/ntdll/unix by tools/build_wine_ps5.sh (and its reconfigure stamp).
+Nothing changes without PW_SUD / PW_CPU_CORES except the NT numbers of the eight moved functions in ntdll's stubs.
+
+Host test: test_pw_sud (kekcall and context layout, the query verdict, libkernel's code range, the dispatcher's
+routing, the NULL slots, the cores values).
+---
+ Makefile                                      |   3 +-
+ tests/test_build_wine_ps5.py                  |   4 +-
+ tests/test_pw_sud.c                           | 228 ++++++
+ tools/build_host_wine.sh                      |   3 +-
+ tools/build_wine_ps5.sh                       |   7 +-
+ ...dispatch-for-a-game-that-asks-for-it.patch | 705 ++++++++++++++++++
+ ...le-slots-kstuff-ng-does-not-dispatch.patch | 237 ++++++
+ ...game-s-cpu-cores-option-pw-cpu-cores.patch |  53 ++
+ wine/ps5/sud/pw_sud.h                         | 135 ++++
+ 9 files changed, 1371 insertions(+), 4 deletions(-)
+ create mode 100644 tests/test_pw_sud.c
+ create mode 100644 wine/patches/1290-ntdll-ps5-kstuff-ng-syscall-user-dispatch-for-a-game-that-asks-for-it.patch
+ create mode 100644 wine/patches/1291-ntdll-ps5-nt-system-calls-off-the-table-slots-kstuff-ng-does-not-dispatch.patch
+ create mode 100644 wine/patches/1292-ntdll-ps5-a-game-s-cpu-cores-option-pw-cpu-cores.patch
+ create mode 100644 wine/ps5/sud/pw_sud.h
+
+diff --git a/Makefile b/Makefile
+index d3e8b41..c82b897 100644
+--- a/Makefile
++++ b/Makefile
+@@ -95,6 +95,7 @@ $(eval $(call test_rule,test_pw_url,tests/test_pw_url.c native/pw_url_overlay.c
+ $(eval $(call test_rule,test_pw_url_cmd,tests/test_pw_url_cmd.c,))
+ $(eval $(call test_rule,test_pw_handoff_helper,tests/test_pw_handoff_helper.c,))
+ $(eval $(call test_rule,test_pw_videoout_status,tests/test_pw_videoout_status.c,))
++$(eval $(call test_rule,test_pw_sud,tests/test_pw_sud.c,))
+ $(eval $(call test_rule,test_pw_videoout_quiesce,tests/test_pw_videoout_quiesce.c native/pw_display_quiesce.c,))
+ $(eval $(call test_rule,test_pw_disk_space,tests/test_pw_disk_space.c,))
+ $(eval $(call test_rule,test_pw_media_rules,tests/test_pw_media_rules.c,))
+@@ -213,7 +214,7 @@ $(eval $(call test_rule,test_pw_screen_layout,tests/test_pw_screen_layout.c,-lm)
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw_netctl_ps5 test_pw_nettables test_pw_desktop_send test_pw_screen_layout test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_wine_launch_in_title test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_dir_name_index test_pw_wine_vm test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+-	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_perf_hud test_pw_url test_pw_url_cmd test_pw_handoff_helper test_pw_videoout_status test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_kernel test_pw_children_dmem test_pw_children_log test_pw_log_redact test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
++	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_perf_hud test_pw_url test_pw_url_cmd test_pw_sud test_pw_handoff_helper test_pw_videoout_status test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_kernel test_pw_children_dmem test_pw_children_log test_pw_log_redact test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index 278d4a2..5c2b58d 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -173,7 +173,8 @@ def check_vk_runtime_staging() -> None:
+                                      ('children', '../server', 'pw_children_budget.h'),
+                                      ('children', 'ntdll/unix', 'pw_children_kernel.h'),
+                                      ('url', 'ntdll/unix', 'pw_url.h'),
+-                                     ('url', 'ntdll/unix', 'pw_url_cmd.h')]:
++                                     ('url', 'ntdll/unix', 'pw_url_cmd.h'),
++                                     ('sud', 'ntdll/unix', 'pw_sud.h')]:
+             if f'wine/ps5/{family}/' not in block:
+                 continue
+             original = base / f'wine/ps5/{family}/{name}'
+@@ -228,6 +229,7 @@ def check_vk_runtime_staging() -> None:
+     assert '"$root/wine/ps5/children/pw_children_kernel.h"' in stamp
+     assert '"$root/wine/ps5/url/pw_url.h"' in stamp
+     assert '"$root/wine/ps5/url/pw_url_cmd.h"' in stamp
++    assert '"$root/wine/ps5/sud/pw_sud.h"' in stamp
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_pw_sud.c b/tests/test_pw_sud.c
+new file mode 100644
+index 0000000..80e2553
+--- /dev/null
++++ b/tests/test_pw_sud.c
+@@ -0,0 +1,228 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (Denuvo, Wine patches 1290-1292, fork 0123): the rules of kstuff-ng's Syscall User Dispatch for
++ * a game that asks for it and of the game's CPU cores option (wine/ps5/sud/pw_sud.h). */
++#include "../wine/ps5/sud/pw_sud.h"
++#include <assert.h>
++#include <errno.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++
++/* kstuff-ng's include/kstuff_sud.h (PR #9) as the handler receives it. */
++struct kstuff_sud_context {
++    uint64_t rdi, rsi, rdx, rcx, r8, r9, rax, rbx, rbp, r10, r11, r12, r13, r14, r15, rip, rflags, rsp;
++};
++
++static void test_context_layout(void)
++{
++    assert(offsetof(struct kstuff_sud_context, rdi) == PW_SUD_CTX_RDI);
++    assert(offsetof(struct kstuff_sud_context, rsi) == PW_SUD_CTX_RSI);
++    assert(offsetof(struct kstuff_sud_context, rdx) == PW_SUD_CTX_RDX);
++    assert(offsetof(struct kstuff_sud_context, rcx) == PW_SUD_CTX_RCX);
++    assert(offsetof(struct kstuff_sud_context, r8) == PW_SUD_CTX_R8);
++    assert(offsetof(struct kstuff_sud_context, r9) == PW_SUD_CTX_R9);
++    assert(offsetof(struct kstuff_sud_context, rax) == PW_SUD_CTX_RAX);
++    assert(offsetof(struct kstuff_sud_context, rbx) == PW_SUD_CTX_RBX);
++    assert(offsetof(struct kstuff_sud_context, rbp) == PW_SUD_CTX_RBP);
++    assert(offsetof(struct kstuff_sud_context, r10) == PW_SUD_CTX_R10);
++    assert(offsetof(struct kstuff_sud_context, r11) == PW_SUD_CTX_R11);
++    assert(offsetof(struct kstuff_sud_context, r12) == PW_SUD_CTX_R12);
++    assert(offsetof(struct kstuff_sud_context, r13) == PW_SUD_CTX_R13);
++    assert(offsetof(struct kstuff_sud_context, r14) == PW_SUD_CTX_R14);
++    assert(offsetof(struct kstuff_sud_context, r15) == PW_SUD_CTX_R15);
++    assert(offsetof(struct kstuff_sud_context, rip) == PW_SUD_CTX_RIP);
++    assert(offsetof(struct kstuff_sud_context, rflags) == PW_SUD_CTX_RFLAGS);
++    assert(offsetof(struct kstuff_sud_context, rsp) == PW_SUD_CTX_RSP);
++    assert(sizeof(struct kstuff_sud_context) == PW_SUD_CTX_SIZE);
++    /* the kekcall: SYS_getppid (39) with KSTUFF_KEKCALL_SET_SUD (8) in the high half, as the asm stub loads it */
++    assert(PW_SUD_KEKCALL_RAX == 0x0000000800000027ull);
++    /* the rewind: back over "syscall" (0f 05) to re-execute it */
++    {
++        static const unsigned char stub[] = {0x4c, 0x8b, 0xd1, 0xb8, 0x55, 0, 0, 0, 0x0f, 0x05, 0xc3};
++        uint64_t base = 0x140001000ull, after = base + 10;
++        assert(pw_sud_resume_rip(after) == base + 8 && stub[8] == 0x0f && stub[9] == 0x05);
++    }
++    assert(PW_SUD_MODE_OFF == 0 && PW_SUD_MODE_ON == 1 && PW_SUD_MODE_QUERY == 2);
++}
++
++static void test_wanted(void)
++{
++    assert(pw_sud_wanted("1"));
++    assert(!pw_sud_wanted(NULL));
++    assert(!pw_sud_wanted(""));
++    assert(!pw_sud_wanted("0"));
++    assert(!pw_sud_wanted("11"));
++    assert(!pw_sud_wanted("1 "));
++    assert(!pw_sud_wanted(" 1"));
++    assert(!pw_sud_wanted("yes"));
++    assert(!pw_sud_wanted("true"));
++}
++
++static void test_present(void)
++{
++    /* kstuff-ng with SUD: 0 (thread not registered yet) or 1 */
++    assert(pw_sud_present(0, 812));
++    assert(pw_sud_present(1, 812));
++    /* any other kernel: a plain getppid */
++    assert(!pw_sud_present(812, 812));
++    assert(!pw_sud_present(2, 812));
++    /* an error of the stub (-1 with errno), or anything else */
++    assert(!pw_sud_present(-1, 812));
++    assert(!pw_sud_present(-38, 812));
++    assert(!pw_sud_present(0x7fffffff, 812));
++    /* a parent pid that a plain getppid would answer as 0 or 1: cannot tell, off */
++    assert(!pw_sud_present(1, 1));
++    assert(!pw_sud_present(0, 0));
++    assert(!pw_sud_present(0, 1));
++    assert(!pw_sud_present(1, 0));
++    assert(!pw_sud_present(0, -1));
++}
++
++static void test_probe(void)
++{
++    /* kstuff-ng with SUD: QUERY 0/1, the unknown mode refused with EINVAL */
++    assert(pw_sud_probe_ok(0, 812, -1, EINVAL));
++    assert(pw_sud_probe_ok(1, 812, -1, EINVAL));
++    /* a plain getppid answers both with the parent's pid */
++    assert(!pw_sud_probe_ok(812, 812, 812, 0));
++    /* a QUERY that looks right but the second question is not refused as SUD refuses it */
++    assert(!pw_sud_probe_ok(0, 812, 812, 0));
++    assert(!pw_sud_probe_ok(0, 812, 0, 0));
++    assert(!pw_sud_probe_ok(0, 812, -1, ENOSYS));
++    assert(!pw_sud_probe_ok(0, 812, -1, EFAULT));
++    assert(!pw_sud_probe_ok(812, 812, -1, EINVAL));
++    assert(PW_SUD_MODE_INVALID == 3 && PW_SUD_EXIT_CODE == 93);
++    assert(PW_SUD_EXIT_WAIT_MS == 5000u && PW_SUD_EXIT_DRAIN_MS == 10000u);
++}
++
++static void test_refusal_before_switch(void)
++{
++    assert(pw_sud_refusal_before_switch(-1, EINVAL));
++    assert(pw_sud_refusal_before_switch(-1, EPERM));
++    assert(pw_sud_refusal_before_switch(-1, EOPNOTSUPP));
++    assert(pw_sud_refusal_before_switch(-1, ENOMEM));
++    assert(pw_sud_refusal_before_switch(812, 0));          /* a plain getppid: nothing happened */
++    assert(!pw_sud_refusal_before_switch(-1, EFAULT));
++    assert(!pw_sud_refusal_before_switch(-1, 0));
++    assert(!pw_sud_refusal_before_switch(-2, EINVAL));
++    assert(!pw_sud_refusal_before_switch(0, 0));
++}
++
++static void put_segment(unsigned char *info, unsigned i, uint64_t start, uint32_t size, uint32_t prot)
++{
++    memcpy(info + 0x108 + i * 16, &start, 8);
++    memcpy(info + 0x108 + i * 16 + 8, &size, 4);
++    memcpy(info + 0x108 + i * 16 + 12, &prot, 4);
++}
++
++static void test_text_segment(void)
++{
++    unsigned char info[0x160];
++    uintptr_t start = 0;
++    size_t size = 0;
++    uint32_t count;
++
++    memset(info, 0, sizeof(info));
++    put_segment(info, 0, 0x800000000ull, 0x40000, 5);      /* r-x */
++    put_segment(info, 1, 0x800040000ull, 0x10000, 3);      /* rw- */
++    count = 2; memcpy(info + 0x148, &count, 4);
++    assert(pw_sud_text_segment(info, sizeof(info), 0x800000123ull, &start, &size));
++    assert(start == 0x800000000ull && size == 0x40000);
++    assert(pw_sud_text_segment(info, sizeof(info), 0x80003ffffull, &start, &size));
++    /* past the code, in data (not executable), outside */
++    assert(!pw_sud_text_segment(info, sizeof(info), 0x800040000ull, &start, &size));
++    assert(!pw_sud_text_segment(info, sizeof(info), 0x800048000ull, &start, &size));
++    assert(!pw_sud_text_segment(info, sizeof(info), 0x7fffffffull, &start, &size));
++    /* the record's length and count are checked */
++    assert(!pw_sud_text_segment(info, 0x15f, 0x800000123ull, &start, &size));
++    assert(!pw_sud_text_segment(NULL, sizeof(info), 0x800000123ull, &start, &size));
++    assert(!pw_sud_text_segment(info, sizeof(info), 0x800000123ull, NULL, &size));
++    count = 0; memcpy(info + 0x148, &count, 4);
++    assert(!pw_sud_text_segment(info, sizeof(info), 0x800000123ull, &start, &size));
++    count = 5; memcpy(info + 0x148, &count, 4);
++    assert(!pw_sud_text_segment(info, sizeof(info), 0x800000123ull, &start, &size));
++    /* a segment that would wrap, a zero-sized one: skipped */
++    memset(info, 0, sizeof(info));
++    put_segment(info, 0, UINT64_MAX - 0x10, 0x100, 5);
++    put_segment(info, 1, 0x1000, 0, 5);
++    put_segment(info, 2, 0x900000000ull, 0x2000, 4);
++    count = 3; memcpy(info + 0x148, &count, 4);
++    assert(!pw_sud_text_segment(info, sizeof(info), UINT64_MAX - 0x8, &start, &size));
++    assert(!pw_sud_text_segment(info, sizeof(info), 0x1000, &start, &size));
++    assert(pw_sud_text_segment(info, sizeof(info), 0x900001fffull, &start, &size) && start == 0x900000000ull && size == 0x2000);
++}
++
++static void test_route(void)
++{
++    /* Wine's tables: ntdll (0), win32u (1), and two empty ones; limits as Wine builds them */
++    const uint32_t limits[PW_SUD_TABLES] = { 0x1d6, 0x4b2, 0, 0 };
++    unsigned table = 99, entry = 99;
++
++    assert(pw_sud_route(0x0f, limits, &table, &entry) && table == 0 && entry == 0x0f);            /* NtClose */
++    assert(pw_sud_route(0x1d5, limits, &table, &entry) && table == 0 && entry == 0x1d5);          /* the last one */
++    assert(!pw_sud_route(0x1d6, limits, &table, &entry));                                         /* past it */
++    assert(pw_sud_route(0x1000, limits, &table, &entry) && table == 1 && entry == 0);             /* win32u */
++    assert(pw_sud_route(0x14b1, limits, &table, &entry) && table == 1 && entry == 0x4b1);
++    assert(!pw_sud_route(0x14b2, limits, &table, &entry));
++    assert(!pw_sud_route(0x2000, limits, &table, &entry));                                        /* empty tables */
++    assert(!pw_sud_route(0x3000, limits, &table, &entry));
++    /* only the low 14 bits count, as in the dispatcher (eax, then & 0x30 << 8 and & 0xfff) */
++    assert(pw_sud_route(0xffffc000ull | 0x0f, limits, &table, &entry) && table == 0 && entry == 0x0f);
++    assert(pw_sud_route(0x100000000ull | 0x1000, limits, &table, &entry) && table == 1 && entry == 0);
++    assert(!pw_sud_route(0xfff, limits, &table, &entry));
++    assert(!pw_sud_route(0x0f, NULL, &table, &entry));
++    assert(pw_sud_route(0x0f, limits, NULL, NULL));
++}
++
++static void test_null_slots(void)
++{
++    /* Wine 1291's moves: every NT function that sat on one of these now sits on a non-NULL slot */
++    static const unsigned moved_to[] = { 0x03, 0x02, 0x0c, 0x76, 0x8a, 0x14, 0x4b, 0xbf };
++    static const unsigned moved_from[] = { 0xe4, 0x0d, 0x43, 0x9d, 0x8b, 0x11, 0x48, 0xbb };
++    unsigned i, n = 0;
++    for (i = 0; i < sizeof(moved_to) / sizeof(moved_to[0]); i++)
++    {
++        assert(!pw_sud_null_slot(moved_to[i]));
++        assert(pw_sud_null_slot(moved_from[i]));
++    }
++    for (i = 0; i < 0x200; i++) n += (unsigned)pw_sud_null_slot(i);
++    assert(n == PW_SUD_NULL_SLOT_COUNT);
++    assert(pw_sud_null_slot_at(PW_SUD_NULL_SLOT_COUNT) == 0xffffu);
++    assert(!pw_sud_null_slot(0xffffu));
++}
++
++static void test_cpu_cores(void)
++{
++    assert(pw_cpu_cores_value("4") == 4);
++    assert(pw_cpu_cores_value("6") == 6);
++    assert(pw_cpu_cores_value("8") == 8);
++    assert(pw_cpu_cores_value(NULL) == 0);
++    assert(pw_cpu_cores_value("") == 0);
++    assert(pw_cpu_cores_value("0") == 0);
++    assert(pw_cpu_cores_value("2") == 0);
++    assert(pw_cpu_cores_value("16") == 0);
++    assert(pw_cpu_cores_value("4 ") == 0);
++    assert(pw_cpu_cores_value("-4") == 0);
++    assert(pw_cpu_cores_value("4:0,1,2,3") == 0);
++    assert(pw_cpu_cores_count(4, 13) == 4);
++    assert(pw_cpu_cores_count(8, 13) == 8);
++    assert(pw_cpu_cores_count(8, 6) == 6);    /* never above what the process has */
++    assert(pw_cpu_cores_count(0, 13) == 13);
++    assert(pw_cpu_cores_count(-1, 13) == 13);
++}
++
++int main(void)
++{
++    test_context_layout();
++    test_wanted();
++    test_present();
++    test_probe();
++    test_refusal_before_switch();
++    test_text_segment();
++    test_route();
++    test_null_slots();
++    test_cpu_cores();
++    puts("test_pw_sud: ok");
++    return 0;
++}
+diff --git a/tools/build_host_wine.sh b/tools/build_host_wine.sh
+index 64ed5b4..bc381c4 100755
+--- a/tools/build_host_wine.sh
++++ b/tools/build_host_wine.sh
+@@ -80,7 +80,8 @@ staged="time/pw_qpc_clock.h:dlls/ntdll input/pw_key_shared.h:dlls/win32u input/p
+  children/pw_children_allow.h:dlls/ntdll/unix children/pw_children_budget.h:server net/pw_nettables.h:dlls/nsi
+  children/pw_children_kernel.h:dlls/ntdll/unix
+  url/pw_url.h:dlls/ntdll/unix url/pw_url_cmd.h:dlls/ntdll/unix
+- ntdll/pw_handoff_helper.h:dlls/ntdll/unix"
++ ntdll/pw_handoff_helper.h:dlls/ntdll/unix
++ sud/pw_sud.h:dlls/ntdll/unix"
+ for entry in $staged; do
+     cp "$root/wine/ps5/${entry%%:*}" "$tree/${entry#*:}/" || fail "cannot stage wine/ps5/${entry%%:*} in ${entry#*:}"
+ done
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 4e52c17..3f796cc 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -453,6 +453,10 @@ cp "$root/wine/ps5/url/pw_url_cmd.h" "$tree/dlls/ntdll/unix/pw_url_cmd.h" ||
+     fail "cannot stage the web address command lines"
+ cp "$root/wine/ps5/ntdll/pw_handoff_helper.h" "$tree/dlls/ntdll/unix/pw_handoff_helper.h" ||
+     fail "cannot stage the hand-off helper names"
++# PS5 PC Game Launcher (Denuvo, Wine patches 1290-1292, fork 0122): kstuff-ng's Syscall User Dispatch for a game that
++# asks for it (ntdll's signal_x86_64.c) and the game's CPU cores (system.c).
++cp "$root/wine/ps5/sud/pw_sud.h" "$tree/dlls/ntdll/unix/pw_sud.h" ||
++    fail "cannot stage the direct system call rules"
+ 
+ cflags=${CFLAGS:--g -O2}
+ 
+@@ -482,7 +486,8 @@ stamp=$(
+           "$root/wine/ps5/children/pw_children_rules.h" \
+           "$root/wine/ps5/children/pw_children_allow.h" "$root/wine/ps5/children/pw_children_budget.h" \
+           "$root/wine/ps5/children/pw_children_kernel.h" \
+-          "$root/wine/ps5/url/pw_url.h" "$root/wine/ps5/url/pw_url_cmd.h"; } |
++          "$root/wine/ps5/url/pw_url.h" "$root/wine/ps5/url/pw_url_cmd.h" \
++          "$root/wine/ps5/sud/pw_sud.h"; } |
+     sha256sum | cut -c1-64)
+ build=$work/build
+ if [ ! -f "$build/Makefile" ] || [ "$(cat "$build/.prospero-stamp" 2>/dev/null)" != "$stamp" ]; then
+diff --git a/wine/patches/1290-ntdll-ps5-kstuff-ng-syscall-user-dispatch-for-a-game-that-asks-for-it.patch b/wine/patches/1290-ntdll-ps5-kstuff-ng-syscall-user-dispatch-for-a-game-that-asks-for-it.patch
+new file mode 100644
+index 0000000..3bf4338
+--- /dev/null
++++ b/wine/patches/1290-ntdll-ps5-kstuff-ng-syscall-user-dispatch-for-a-game-that-asks-for-it.patch
+@@ -0,0 +1,705 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: youss17x <a.fzc17@gmail.com>
++Date: Tue, 15 Dec 2026 21:40:00 +0100
++Subject: [PATCH] ntdll: PS5: kstuff-ng's Syscall User Dispatch for a game
++ that asks for it.
++
++Denuvo Anti-Tamper runs its own syscall instruction with the NT system call
++number it read from ntdll's stub. On the PS5 a syscall outside libkernel is
++refused, and the title closes (CE-108255-1: DEATHLOOP, issue #4, right after
++the game turns its own .rdata read-only; Maneater the same in Playden). With
++kstuff-ng's Syscall User Dispatch (EchoStretch/kstuff-ng PR #9, kekcall #8)
++such a call of a registered thread goes to a handler in the process instead.
++
++With [debug] env PW_SUD=1 (the game's "Denuvo: direct system calls" option),
++once per process, after the signal frame was proven and before any Windows
++thread, ntdll probes the kernel. kstuff-ng has no version or capability query
++for SUD, so the probe is the reply pattern of the inspected build (PR #9 at
++c1dc126): QUERY answers 0 or 1 and not the parent's pid, and only then an
++unknown mode is refused with EINVAL before anything changes. A helper
++process, an unproven libkernel syscall instruction, no libkernel code range
++or another answer leaves it off, with one line ("wine-ps5: sud: asked, off
++(reason N)"). The probe line is not readiness: "sud: on" comes with the
++first registered thread.
++
++Every Windows thread then registers in init_syscall_frame(), before it runs
++Windows code, with libkernel's code as the allowed range,
++amd64_thread_data()->syscall_dispatch as the selector and ps5_sud_handler.
++Fail closed: a refusal of the first thread that kstuff-ng returns before it
++switches the process (EINVAL, EPERM, EOPNOTSUPP, ENOMEM) turns SUD off
++(reason 5). Any other refusal, or one after a thread is registered, writes
++"wine-ps5: sud: a thread could not be registered (errno E), the game is
++closed (exit code 93)"; that thread never enters Windows code. kstuff-ng
++clears every slot of the process in its exit (and exec) syscall hook, before
++the kernel stops the other threads, so every process exit of a switched
++process (exit_process, abort_process) first marks the calling thread as
++exiting and waits until every registered thread has either reached
++pthread_exit_wrapper (ps5_sud_thread_gone) or entered an exit itself (two
++threads exiting together never wait for each other), at most 5 s, and
++otherwise kills the process with SIGKILL (no exit syscall, so kstuff-ng
++keeps the slots while the kernel stops the siblings). The refused thread
++writes its line with one non-blocking send to fd 2 (dropped rather than
++blocking), starts a watchdog that stays armed until the process is gone
++(5 s for the threads, then 10 s for the title's exit; if it cannot start,
++the process is killed at once instead of risking a blocking server
++request), has the server end every other thread
++(NtTerminateProcess( 0 )) and leaves through exit_process, the title's
++ordinary exit (its exit handler flushes the session log and returns to the
++launcher).
++
++ps5_sud_handler fills the syscall frame as Wine's Linux SIGSYS handler does:
++the guest's flags stay in the frame for the return (with TF set,
++CONTEXT_CONTROL makes the return restore them), RESTORE_FLAGS_INSTRUMENTATION
++while an instrumentation callback is set; cld runs, the last time right
++before __wine_syscall_dispatcher_prolog_end; it touches no stack. kstuff-ng's
++IRET keeps the guest's TF and its ABI cannot clear it, so the guest's step
++traps after the trampoline's first instruction: trap_handler takes exactly
++that trap (RIP at ps5_sud_handler_step, TF live and in the guest's saved
++flags, si_code TRAP_TRACE) and only clears TF; any other SIGTRAP is handled
++as before.
++
++A signal that returns into Windows code other than what it interrupted
++(setup_raise_exception: the exception dispatcher or the instrumentation
++callback) sets the selector to 1 and abandons a begun entry.
++
++From the trampoline until the common prologue switches to the kernel stack
++(amd64_thread_data()->sud_entry; labels in the prologue, no instruction
++changed), a SIGUSR1 suspension or a SIGQUIT termination rewinds the thread
++to its syscall instruction with the guest's registers - from kstuff-ng's
++context, the live registers, or the frame for those the prologue reuses -
++with RCX = the return address, R11 = the guest's flags and the full RAX
++(the trampoline stores it in frame->rax), so
++GetThreadContext and a user-mode exit see a coherent Windows context and a
++resumed syscall is dispatched again (the NT service had not run yet).
++Signal handlers no longer touch the selector at all: Wine's Unix code on the
++PS5 never runs a syscall instruction outside libkernel, so the selector keeps
++the interrupted code's value through any nesting; only the dispatcher (entry
++0, return 1), the trampoline (0) and the rewind (1) change it. The dispatcher
++routes the number: table (eax >> 12) & 3, entry eax & 0xfff below
++ServiceLimit, any other number STATUS_INVALID_SYSTEM_SERVICE. The rules
++(kekcall, probe, code range, refusals, resume address) are pure logic in
++pw_sud.h, staged by tools/build_wine_ps5.sh. Without PW_SUD=1 nothing
++changes; the selector and sud_entry bytes are written but nothing reads them.
++
++Ported to PS5 PC Game Launcher as Wine patch 1290 from PC5 (bornaradusin/PC5
++1c8b40c, patches/prospero-win/0190 and 0202, their Wine patches 1058 "ntdll:
++Enable kstuff Syscall User Dispatch on PS5." and 1069 "ntdll: PS5: kstuff's
++Syscall User Dispatch only for a game that asks for it.", by youss17x and
++bornaradusin), with the probe, the fail-closed registration, the flag and
++signal handling, PW_SUD in place of WINE_PS5_SUD and pw_sud.h. Wine is
++LGPL-2.1-or-later.
++---
++ dlls/ntdll/unix/signal_x86_64.c | 445 +++++++++++++++++++++++++++++++-
++ dlls/ntdll/unix/thread.c        |   9 +
++ dlls/ntdll/unix/unix_private.h  |   4 +
++ 3 files changed, 455 insertions(+), 3 deletions(-)
++
++diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
++index 2c9fff8..803009c 100644
++--- a/dlls/ntdll/unix/signal_x86_64.c
+++++ b/dlls/ntdll/unix/signal_x86_64.c
++@@ -88,6 +88,8 @@ extern void _thread_set_tsd_base(uint64_t);
++ #include "pw_debug_regs.h"
++ #include "pw_children_rules.h"
++ #include "pw_children_kernel.h"
+++#include "pw_sud.h"
+++#include <sys/socket.h>
++ #endif
++ #include "wine/debug.h"
++ 
++@@ -119,6 +121,153 @@ __ASM_GLOBAL_FUNC( pw_native_syscall_at,
++                    "addq $8,%rsp\n\t"
++                    "ret" )
++ 
+++/* Wine patch 1290 (Denuvo, fork 0123; ported from PC5's Wine 1058 and 1069, see the patch): kstuff-ng's Syscall User
+++ * Dispatch for a game whose "Denuvo: direct system calls" option is on ([debug] env PW_SUD=1). pw_sud.h holds the
+++ * rules: the kekcall, the probe's verdict, libkernel's code range. ps5_sud_state: 0 not asked or refused, 1 the probe
+++ * answered (every Windows thread registers in init_syscall_frame); ps5_sud_threads > 0: the process is switched on. */
+++static int ps5_sud_state;
+++static uintptr_t ps5_libkernel_base;
+++static size_t ps5_libkernel_size;
+++static LONG ps5_sud_threads;   /* registrations so far (the process is switched from the first) */
+++static LONG ps5_sud_live;      /* registered threads that have not reached their exit yet (ps5_sud_thread_gone) */
+++static LONG ps5_sud_in_exit;   /* of those, the ones inside a process exit (ps5_sud_quiesce marked them) */
+++
+++/* kekcall #8 through libkernel's syscall instruction at ENTRY: rdi = mode, rsi = allow_start, rdx = allow_len,
+++ * r8 = selector, r9 = handler; returns -1 with errno set on a failure (the stub's own error path). */
+++extern long ps5_sud_kekcall( uintptr_t entry, uint64_t mode, uint64_t allow_start,
+++                             uint64_t allow_len, uint64_t selector, uint64_t handler );
+++__ASM_GLOBAL_FUNC( ps5_sud_kekcall,
+++                   "movq %rdi,%r11\n\t"
+++                   "movq %rsi,%rdi\n\t"
+++                   "movq %rdx,%rsi\n\t"
+++                   "movq %rcx,%rdx\n\t"
+++                   "xorq %r10,%r10\n\t"
+++                   "movabsq $0x0000000800000027,%rax\n\t"   /* PW_SUD_KEKCALL_RAX */
+++                   "subq $8,%rsp\n\t"
+++                   "callq *%r11\n\t"
+++                   "addq $8,%rsp\n\t"
+++                   "ret" )
+++
+++/* Where kstuff-ng sends a dispatched syscall instruction of Windows code: %rdi = struct kstuff_sud_context, %gs = the
+++ * TEB, %rsp just below the context (on the game's stack, under its red zone). The frame is filled as Wine's Linux
+++ * SIGSYS handler fills it: the guest's flags are kept for the return (with TF set, CONTEXT_CONTROL makes the return
+++ * restore them, as on Linux), RESTORE_FLAGS_INSTRUMENTATION while an instrumentation callback is set. The live flags:
+++ * kstuff-ng's IRET keeps the guest's, and its ABI cannot clear TF, so with TF set the first instruction here traps at
+++ * ps5_sud_handler_step; trap_handler recognises exactly that trap (ps5_sud_step_trap) and clears TF in that context
+++ * without other changes. DF is
+++ * cleared with cld, twice, the last right before the common dispatcher. Nothing here touches the stack (no push/pop:
+++ * the game's stack below the context may be a guard page), so the only accesses are the TEB, the thread's frame, the
+++ * context kstuff-ng just wrote and ntdll's own data: no synchronous fault can come from here. Wine's dispatcher then
+++ * routes the number in %eax
+++ * like any system call of the game: table (eax >> 12) & 3, entry eax & 0xfff below its ServiceLimit, any other number
+++ * STATUS_INVALID_SYSTEM_SERVICE. Up to ps5_sud_handler_rdi_lost %rdi is the context; from there to ps5_sud_handler_end
+++ * every register is the guest's except %rcx (the frame) and %r11 (its flags), which the syscall instruction clobbers
+++ * anyway; amd64_thread_data()->sud_entry stays 1 until the common dispatcher has switched to the kernel stack:
+++ * ps5_sud_rewind puts a thread interrupted anywhere up to that switch back at its syscall instruction. */
+++extern void ps5_sud_handler( void );
+++extern const char ps5_sud_handler_step[], ps5_sud_handler_rdi_lost[], ps5_sud_handler_end[];
+++__ASM_GLOBAL_FUNC( ps5_sud_handler,
+++                   "movb $0,%gs:0x340\n"            /* amd64_thread_data()->syscall_dispatch = 0 */
+++                   ".globl ps5_sud_handler_step\n\t"
+++                   ".hidden ps5_sud_handler_step\n"
+++                   "ps5_sud_handler_step:\n\t"      /* where the guest's single step traps (trap_handler) */
+++                   "movb $1,%gs:0x341\n\t"          /* amd64_thread_data()->sud_entry: until the dispatcher's stack switch */
+++                   "movq %gs:0x378,%rcx\n\t"        /* frame = thread_data->syscall_frame */
+++                   "movq 0x78(%rdi),%rax\n\t"       /* ctx->rip */
+++                   "movq %rax,0x10(%rcx)\n\t"       /* frame->rcx = ctx->rip */
+++                   "addq $0xb,%rax\n\t"
+++                   "movq %rax,0x70(%rcx)\n\t"       /* frame->rip = ctx->rip + 0xb */
+++                   "movq 0x80(%rdi),%rax\n\t"       /* ctx->rflags */
+++                   "movq %rax,0x80(%rcx)\n\t"       /* frame->eflags = the guest's, TF and DF included */
+++                   "movl $0,0xb4(%rcx)\n\t"         /* frame->restore_flags = 0 */
+++                   "testq $0x100,%rax\n\t"
+++                   "jz 1f\n\t"
+++                   "movl $0x100001,0xb4(%rcx)\n\t"  /* single step: CONTEXT_CONTROL, as on Linux */
+++                   "1:\n\t"
+++                   "movq %gs:0x330,%r11\n\t"        /* amd64_thread_data()->instrumentation_callback */
+++                   "testq %r11,%r11\n\t"
+++                   "jz 2f\n\t"
+++                   "cmpq $0,(%r11)\n\t"
+++                   "je 2f\n\t"
+++                   "orl $0x10000,0xb4(%rcx)\n\t"    /* RESTORE_FLAGS_INSTRUMENTATION, as in the Linux SIGSYS handler */
+++                   "2:\n\t"
+++                   "cld\n\t"                        /* the live DF off (TF: trap_handler, see above) */
+++                   "movq %rax,%r11\n\t"             /* r11 = the guest's eflags */
+++                   "movq 0x30(%rdi),%rax\n\t"       /* the system call number */
+++                   "movq %rax,0x00(%rcx)\n\t"       /* frame->rax: the guest's full RAX, for ps5_sud_rewind */
+++                   "movq 0x38(%rdi),%rbx\n\t"
+++                   "movq 0x10(%rdi),%rdx\n\t"
+++                   "movq 0x08(%rdi),%rsi\n\t"
+++                   "movq 0x20(%rdi),%r8\n\t"
+++                   "movq 0x28(%rdi),%r9\n\t"
+++                   "movq 0x48(%rdi),%r10\n\t"       /* the first argument (Windows: mov r10,rcx) */
+++                   "movq 0x58(%rdi),%r12\n\t"
+++                   "movq 0x60(%rdi),%r13\n\t"
+++                   "movq 0x68(%rdi),%r14\n\t"
+++                   "movq 0x70(%rdi),%r15\n\t"
+++                   "movq 0x40(%rdi),%rbp\n\t"
+++                   "movq 0x88(%rdi),%rsp\n\t"
+++                   "movq 0x00(%rdi),%rdi\n"
+++                   ".globl ps5_sud_handler_rdi_lost\n\t"
+++                   ".hidden ps5_sud_handler_rdi_lost\n"
+++                   "ps5_sud_handler_rdi_lost:\n\t"
+++                   "cld\n\t"                        /* unconditional, right before the common dispatcher */
+++                   "jmpq *__wine_syscall_dispatcher_prolog_end_ptr(%rip)\n"
+++                   ".globl ps5_sud_handler_end\n\t"
+++                   ".hidden ps5_sud_handler_end\n"
+++                   "ps5_sud_handler_end:\n\t"
+++                   "int3" )
+++C_ASSERT( PW_SUD_CTX_RAX == 0x30 && PW_SUD_CTX_R10 == 0x48 && PW_SUD_CTX_RIP == 0x78 && PW_SUD_CTX_RFLAGS == 0x80 &&
+++          PW_SUD_CTX_RSP == 0x88 && PW_SUD_CTX_SIZE == 18 * 8 );   /* ps5_sud_rewind reads ctx[0..17] in this order */
+++
+++/* Once per process, after the signal frame was proven (signal_init_process) and before any Windows thread: the game
+++ * asked (PW_SUD=1) and the kernel answers the probe exactly as the inspected kstuff-ng build (PR #9 state c1dc126)
+++ * does - its fingerprint, pw_sud_probe_ok: QUERY 0/1 that is not the parent's pid, then (only then) an unknown mode
+++ * refused with EINVAL before it changes anything. kstuff-ng has no version or capability query for SUD; firmware
+++ * support is only known from the first ON (docs/DENUVO.md: what a versioned query would need). Anything else
+++ * leaves the process as it is (fail closed); one line says why. Reasons: 1 helper process, 2 libkernel's syscall
+++ * instruction not proven, 3 libkernel's code range not found, 4 no kstuff-ng with SUD. This line is not readiness:
+++ * "sud: on" is logged after the first registration. */
+++static void ps5_sud_prepare(void)
+++{
+++    unsigned char info[0x160] = {0};
+++    uint64_t length = sizeof(info);
+++    uintptr_t start = 0;
+++    size_t size = 0;
+++    long query, bad;
+++    int why = 0, bad_errno = 0;
+++
+++    if (!pw_sud_wanted( getenv( "PW_SUD" ) )) return;
+++    memcpy( info, &length, sizeof(length) );
+++    if (ps5_children_role() == PW_CHILDREN_CHILD) why = 1;
+++    else if (!pw_native_kernel.syscall) why = 2;
+++    else if (sceKernelGetModuleInfo( 0x2001, info ) ||
+++             !pw_sud_text_segment( info, sizeof(info), pw_native_kernel.syscall, &start, &size )) why = 3;
+++    else
+++    {
+++        long ppid = getppid();
+++        query = ps5_sud_kekcall( pw_native_kernel.syscall, PW_SUD_MODE_QUERY, 0, 0, 0, 0 );
+++        if (!pw_sud_present( query, ppid )) why = 4;   /* no second question to a kernel that already failed the first */
+++        else
+++        {
+++            errno = 0;
+++            bad = ps5_sud_kekcall( pw_native_kernel.syscall, PW_SUD_MODE_INVALID, 0, 0, 0, 0 );
+++            bad_errno = errno;
+++            if (!pw_sud_probe_ok( query, ppid, bad, bad_errno )) why = 4;
+++        }
+++    }
+++    if (why)
+++    {
+++        fprintf( stderr, "wine-ps5: sud: asked, off (reason %d): the game runs without direct system calls\n", why );
+++        return;
+++    }
+++    ps5_libkernel_base = start;
+++    ps5_libkernel_size = size;
+++    ps5_sud_state = 1;
+++    fprintf( stderr, "wine-ps5: sud: asked, kstuff-ng with SUD answered the probe; libkernel code %#lx bytes\n",
+++             (unsigned long)size );
+++}
+++
++ __attribute__((visibility("default")))
++ unsigned int __wine_prospero_native_wow64_caps( unsigned int version )
++ {
++@@ -679,6 +828,9 @@ struct amd64_thread_data
++     DWORD                 mxcsr;         /* 033c Unix-side mxcsr register */
++     char                  syscall_dispatch; /* 0340 */
++ #ifdef __PROSPERO__
+++    char                  sud_entry;       /* 0341 Wine 1290: a dispatched syscall between the trampoline and the stack switch */
+++    char                  sud_registered;  /* 0342 Wine 1290: this thread registered with kstuff-ng (counted in ps5_sud_live) */
+++    char                  sud_exiting;     /* 0343 Wine 1290: this registered thread entered a process exit (ps5_sud_in_exit) */
++     DWORD                 fs_repair_state; /* 0344 the guest state of the last FS base repair */
++     DWORD                 fs_repair_count; /* 0348 repairs in a row in that same state */
++     ULONGLONG             fs_repair_time;  /* 0350 when the last one was, in microseconds */
++@@ -695,6 +847,11 @@ C_ASSERT( offsetof( TEB, GdiTebBatch ) + offsetof( struct amd64_thread_data, ins
++ C_ASSERT( offsetof( TEB, GdiTebBatch ) + offsetof( struct amd64_thread_data, fs ) == 0x338 );
++ C_ASSERT( offsetof( TEB, GdiTebBatch ) + offsetof( struct amd64_thread_data, mxcsr ) == 0x33c );
++ C_ASSERT( offsetof( TEB, GdiTebBatch ) + offsetof( struct amd64_thread_data, syscall_dispatch ) == 0x340 );
+++#ifdef __PROSPERO__
+++C_ASSERT( offsetof( TEB, GdiTebBatch ) + offsetof( struct amd64_thread_data, sud_entry ) == 0x341 );
+++C_ASSERT( offsetof( TEB, GdiTebBatch ) + offsetof( struct amd64_thread_data, sud_exiting ) == 0x343 );
+++C_ASSERT( offsetof( TEB, GdiTebBatch ) + offsetof( struct amd64_thread_data, fs_repair_state ) == 0x344 );
+++#endif
++ 
++ static inline struct amd64_thread_data *amd64_thread_data( struct thread_data *data )
++ {
++@@ -1075,6 +1232,240 @@ PW_NATIVE_SIGNAL_ENTRY( pw_sample )
++ #endif
++ 
++ 
+++#ifdef __PROSPERO__
+++extern const char ps5_sud_prolog_saved[], ps5_sud_prolog_id[], ps5_sud_prolog_switch[];
+++extern const void *__wine_syscall_dispatcher_prolog_end_ptr;
+++
+++/* Wine 1290: inside ps5_sud_handler (a dispatched syscall whose frame is not built yet). */
+++static inline int ps5_sud_in_trampoline( ULONG_PTR rip )
+++{
+++    return rip >= (ULONG_PTR)ps5_sud_handler && rip < (ULONG_PTR)ps5_sud_handler_end;
+++}
+++
+++/* Wine 1290: the one SIGTRAP trap_handler takes itself - the guest's own single step, which kstuff-ng's IRET carried
+++ * into the trampoline: the step after its first instruction (ps5_sud_handler_step, %rdi still kstuff-ng's context),
+++ * TF set both live and in the guest's saved flags, and a trace trap (si_code TRAP_TRACE where the system has it). A
+++ * breakpoint, an int3, a debugger's step anywhere else, or a step the guest did not ask for is left to the code below.
+++ * TRAP_TRACE also covers FreeBSD's other user debug exceptions, but none can coincide here: user code cannot read DR6
+++ * on the PS5, and no hardware breakpoint or watchpoint is ever armed for the process (no ptrace; Wine 1108: a game's
+++ * debug registers are only cached, they never fire), so the only debug cause at that instruction is the step. */
+++static inline int ps5_sud_step_trap( const siginfo_t *siginfo, const ucontext_t *sigcontext )
+++{
+++    const ULONG64 *ctx;
+++
+++    if (RIP_sig(sigcontext) != (ULONG_PTR)ps5_sud_handler_step || !(EFL_sig(sigcontext) & 0x100)) return 0;
+++#ifdef TRAP_TRACE
+++    if (!siginfo || siginfo->si_code != TRAP_TRACE) return 0;
+++#endif
+++    ctx = (const ULONG64 *)RDI_sig(sigcontext);
+++    return ctx && (ctx[PW_SUD_CTX_RFLAGS / 8] & 0x100);
+++}
+++
+++/* Wine 1290: a thread interrupted between the trampoline's start and the common prologue's stack switch (while its
+++ * sud_entry is set) is put back at its syscall instruction exactly as the guest left it - the frame being filled is
+++ * scratch while Windows code runs - so a suspension, GetThreadContext or a user-mode exit sees a coherent Windows
+++ * context, and resuming re-executes the syscall, which is dispatched again (the NT service has not run yet: it runs
+++ * only after the switch). One convention throughout, the syscall instruction's own: RCX = the return address,
+++ * R11 = the guest's flags, RFLAGS = the guest's flags. Where the registers come from:
+++ *   trampoline before ps5_sud_handler_rdi_lost: kstuff-ng's context (%rdi), all of them;
+++ *   from there to the prologue's ps5_sud_prolog_saved: the live ones (the guest's, loaded), RCX/R11/flags from the frame;
+++ *   from ps5_sud_prolog_saved on: R13, RDX, RBP, R15 from the frame (stored before the prologue reuses them);
+++ *   from ps5_sud_handler_rdi_lost on: RAX, full width, from frame->rax (the trampoline stores it there).
+++ * The selector goes back to 1 (Windows code) and sud_entry to 0. Nothing else in a signal handler touches the selector:
+++ * Wine's Unix code on the PS5 never runs a syscall instruction outside libkernel (a title may not), so the selector
+++ * keeps the interrupted code's value through any nesting; only the dispatcher (entry 0, return 1), the trampoline (0)
+++ * and this rewind (1) change it. */
+++static void ps5_sud_rewind( struct thread_data *data, ucontext_t *sigcontext )
+++{
+++    struct amd64_thread_data *thread_data = amd64_thread_data( data );
+++    ULONG_PTR rip = RIP_sig(sigcontext);
+++    const struct syscall_frame *frame;
+++
+++    if (!thread_data) return;
+++    if (ps5_sud_in_trampoline( rip ) && rip < (ULONG_PTR)ps5_sud_handler_rdi_lost)
+++    {
+++        const ULONG64 *ctx = (const ULONG64 *)RDI_sig(sigcontext);
+++        RDI_sig(sigcontext) = ctx[0];  RSI_sig(sigcontext) = ctx[1];  RDX_sig(sigcontext) = ctx[2];
+++        R8_sig(sigcontext)  = ctx[4];  R9_sig(sigcontext)  = ctx[5];  RAX_sig(sigcontext) = ctx[6];
+++        RBX_sig(sigcontext) = ctx[7];  RBP_sig(sigcontext) = ctx[8];  R10_sig(sigcontext) = ctx[9];
+++        R12_sig(sigcontext) = ctx[11]; R13_sig(sigcontext) = ctx[12]; R14_sig(sigcontext) = ctx[13];
+++        R15_sig(sigcontext) = ctx[14]; RSP_sig(sigcontext) = ctx[17];
+++        RCX_sig(sigcontext) = ctx[15]; R11_sig(sigcontext) = ctx[16]; EFL_sig(sigcontext) = ctx[16];
+++        RIP_sig(sigcontext) = pw_sud_resume_rip( ctx[15] );
+++    }
+++    else if (ps5_sud_in_trampoline( rip ) ||
+++             (thread_data->sud_entry && rip >= (ULONG_PTR)__wine_syscall_dispatcher_prolog_end_ptr &&
+++              rip <= (ULONG_PTR)ps5_sud_prolog_switch))
+++    {
+++        frame = (const struct syscall_frame *)RCX_sig(sigcontext);
+++        if (rip >= (ULONG_PTR)ps5_sud_prolog_saved && !ps5_sud_in_trampoline( rip ))
+++        {
+++            R13_sig(sigcontext) = frame->r13; RDX_sig(sigcontext) = frame->rdx;
+++            RBP_sig(sigcontext) = frame->rbp; R15_sig(sigcontext) = frame->r15;
+++        }
+++        RAX_sig(sigcontext) = frame->rax;   /* the full value the trampoline stored (the prologue reuses EAX) */
+++        RCX_sig(sigcontext) = frame->rcx; R11_sig(sigcontext) = frame->eflags; EFL_sig(sigcontext) = frame->eflags;
+++        RIP_sig(sigcontext) = pw_sud_resume_rip( frame->rcx );
+++    }
+++    else return;
+++    thread_data->sud_entry = 0;
+++    thread_data->syscall_dispatch = 1;
+++}
+++
+++/* Wine 1290: a registered thread reached its exit (pthread_exit_wrapper, thread.c): it never runs Windows code again. */
+++void ps5_sud_thread_gone(void)
+++{
+++    struct amd64_thread_data *thread_data = amd64_thread_data( get_thread_data() );
+++
+++    if (!thread_data || !thread_data->sud_registered) return;
+++    if (thread_data->sud_exiting) { thread_data->sud_exiting = 0; InterlockedDecrement( &ps5_sud_in_exit ); }
+++    thread_data->sud_registered = 0;
+++    InterlockedDecrement( &ps5_sud_live );
+++}
+++
+++static LONG ps5_sud_exit_ready;   /* ps5_sud_quiesce finished: the watchdog gives the title's exit its own deadline */
+++
+++/* Wine 1290: a line on the console log that never blocks this thread (the exit and kill paths must not wait on a full
+++ * forwarding socket or a lock): one send with MSG_DONTWAIT of a buffer formatted on the stack to fd 2, which the title
+++ * forwards as a "WINESERVER" record. Dropped when it would block, and when fd 2 is not a socket (no blocking write at
+++ * all). The app matches the refusal line exactly (runtime_sud_refusal_line). */
+++static void ps5_sud_say( const char *text, size_t len )
+++{
+++    (void)send( 2, text, len, MSG_DONTWAIT );
+++}
+++
+++/* Wine 1290: ends the process at once. No exit system call runs, so kstuff-ng keeps every slot while the kernel stops
+++ * the other threads at their next kernel entry (where a raw syscall is still dispatched, never native). Retried, it
+++ * never returns. The line may be lost with the process. */
+++static void DECLSPEC_NORETURN ps5_sud_kill( unsigned int waited )
+++{
+++    char line[96];
+++    int len = snprintf( line, sizeof(line), "wine-ps5: sud: registered threads still running after %u ms, the process is killed\n",
+++                        waited );
+++    if (len > 0) ps5_sud_say( line, (size_t)len < sizeof(line) ? (size_t)len : sizeof(line) - 1 );
+++    for (;;)
+++    {
+++        kill( getpid(), SIGKILL );
+++        usleep( 100000 );
+++    }
+++}
+++
+++/* Wine 1290: registered threads that can still run Windows code: neither gone nor inside a process exit. */
+++static LONG ps5_sud_running(void)
+++{
+++    return __atomic_load_n( &ps5_sud_live, __ATOMIC_ACQUIRE ) - __atomic_load_n( &ps5_sud_in_exit, __ATOMIC_ACQUIRE );
+++}
+++
+++/* Wine 1290: every process exit of a switched process goes through here first (exit_process, abort_process). kstuff-ng
+++ * clears all the process's slots in its hook of the exit (and exec) system call, before the kernel stops the other
+++ * threads, so no registered thread may still run Windows code then: wait until every registered thread has either
+++ * reached its exit (pthread_exit_wrapper -> ps5_sud_thread_gone; the server ended them: NtTerminateProcess( 0 ) comes
+++ * before every exit_process) or entered a process exit itself (sud_exiting, marked before waiting), at most
+++ * PW_SUD_EXIT_WAIT_MS, else kill the process outright. Not switched: at once. */
+++void ps5_sud_quiesce(void)
+++{
+++    struct amd64_thread_data *self;
+++    unsigned int waited;
+++
+++    if (!__atomic_load_n( &ps5_sud_threads, __ATOMIC_ACQUIRE )) return;
+++    self = amd64_thread_data( get_thread_data() );
+++    /* this thread is in an exit now and never runs Windows code again: it no longer counts, nor does any other
+++     * registered thread that entered an exit (two threads exiting together never wait for each other) */
+++    if (self && self->sud_registered && !self->sud_exiting)
+++    {
+++        self->sud_exiting = 1;
+++        InterlockedIncrement( &ps5_sud_in_exit );
+++    }
+++    for (waited = 0; ps5_sud_running() > 0 && waited < PW_SUD_EXIT_WAIT_MS; waited += 10) usleep( 10000 );
+++    if (ps5_sud_running() > 0) ps5_sud_kill( waited );
+++    __atomic_store_n( &ps5_sud_exit_ready, 1, __ATOMIC_RELEASE );
+++}
+++
+++/* Wine 1290: the refusal path's deadline, independent of NtTerminateProcess( 0 ) (a server request that can block) and
+++ * of the title's exit handlers: a plain pthread that stays armed until the process is gone. Until ps5_sud_quiesce
+++ * finished: PW_SUD_EXIT_WAIT_MS + 1 s; after it, PW_SUD_EXIT_DRAIN_MS more for exit_process (the title's exit handlers,
+++ * its diagnostic drain, the launcher return). Either expires: SIGKILL. A process that ends in time takes it along. */
+++static void *ps5_sud_watchdog( void *arg )
+++{
+++    unsigned int waited, drained;
+++
+++    for (waited = 0; !__atomic_load_n( &ps5_sud_exit_ready, __ATOMIC_ACQUIRE ); waited += 10)
+++    {
+++        if (waited >= PW_SUD_EXIT_WAIT_MS + 1000) ps5_sud_kill( waited );
+++        usleep( 10000 );
+++    }
+++    for (drained = 0; drained < PW_SUD_EXIT_DRAIN_MS; drained += 10) usleep( 10000 );
+++    ps5_sud_kill( waited + drained );
+++}
+++
+++static int ps5_sud_watchdog_start(void)
+++{
+++    pthread_t thread;
+++    pthread_attr_t attr;
+++    int rc;
+++
+++    if ((rc = pthread_attr_init( &attr ))) return rc;
+++    rc = pthread_attr_setdetachstate( &attr, PTHREAD_CREATE_DETACHED );
+++    if (!rc) rc = pthread_create( &thread, &attr, ps5_sud_watchdog, NULL );
+++    pthread_attr_destroy( &attr );
+++    return rc;
+++}
+++
+++/* A Windows thread registers its selector (amd64_thread_data()->syscall_dispatch) and the trampoline, in
+++ * init_syscall_frame before it runs any Windows code. Fail closed after the opt-in: while no thread is registered the
+++ * process is not switched (kstuff-ng refuses EINVAL, EPERM, EOPNOTSUPP, ENOMEM before it changes the process), so a
+++ * refusal there turns SUD off for the process (reason 5) and the game runs as without the option. Once a thread is
+++ * registered, the process's system call table and origin rule stay switched until it exits (OFF only clears one
+++ * thread), and a thread that cannot register would reach the kernel with raw NT numbers: this thread never enters
+++ * Windows code, and the process ends: after the constant line (the app reads it: runtime_launch.c makes the session a
+++ * crash, session_reason.c "sud-refused") a watchdog with its own deadline, NtTerminateProcess( 0 ) (the server sends
+++ * every other thread its termination signal, handled before another Windows instruction), then exit_process, whose
+++ * ps5_sud_quiesce waits for every registered thread to reach its exit before the title's ordinary exit (session log
+++ * flushed, launcher return) - or kills the process outright (ps5_sud_kill). */
+++static void ps5_sud_thread( struct amd64_thread_data *thread_data )
+++{
+++    long rc;
+++    int error;
+++
+++    if (!ps5_sud_state) return;
+++    if (pw_native_kernel.syscall)
+++    {
+++        errno = 0;
+++        rc = ps5_sud_kekcall( pw_native_kernel.syscall, PW_SUD_MODE_ON, ps5_libkernel_base, ps5_libkernel_size,
+++                              (uintptr_t)&thread_data->syscall_dispatch, (uintptr_t)ps5_sud_handler );
+++        error = rc < 0 ? errno : 0;
+++    }
+++    else { rc = -1; error = 0; }
+++    if (!rc)
+++    {
+++        thread_data->sud_registered = 1;
+++        InterlockedIncrement( &ps5_sud_live );
+++        if (InterlockedIncrement( &ps5_sud_threads ) == 1)
+++            fprintf( stderr, "wine-ps5: sud: on, the game's direct system calls go to Wine\n" );
+++        return;
+++    }
+++    if (!__atomic_load_n( &ps5_sud_threads, __ATOMIC_ACQUIRE ) && pw_sud_refusal_before_switch( rc, error ))
+++    {
+++        ps5_sud_state = 0;
+++        fprintf( stderr, "wine-ps5: sud: asked, off (reason 5, errno %d): the game runs without direct system calls\n",
+++                 error );
+++        return;
+++    }
+++    {
+++        char line[128];
+++        int len = snprintf( line, sizeof(line),
+++                            "wine-ps5: sud: a thread could not be registered (errno %d), the game is closed (exit code %d)\n",
+++                            error, PW_SUD_EXIT_CODE );
+++        if (len > 0) ps5_sud_say( line, (size_t)len < sizeof(line) ? (size_t)len : sizeof(line) - 1 );
+++    }
+++    /* the deadline must hold even if the server request below blocks: no watchdog, no request - kill at once */
+++    if (ps5_sud_watchdog_start()) ps5_sud_kill( 0 );
+++    NtTerminateProcess( 0, PW_SUD_EXIT_CODE );
+++    exit_process( PW_SUD_EXIT_CODE );   /* ps5_sud_quiesce first, as for every exit */
+++}
+++#endif
+++
+++
++ /***********************************************************************
++  *           init_handler
++  */
++@@ -1944,6 +2335,14 @@ static void setup_raise_exception( struct thread_data *data, ucontext_t *sigcont
++         R10_sig(sigcontext) = RIP_sig(sigcontext);
++         RIP_sig(sigcontext) = (ULONG64)callback;
++     }
+++#ifdef __PROSPERO__
+++    {
+++        /* Wine 1290: the signal returns into Windows code (the exception dispatcher or the instrumentation callback),
+++         * not into what it interrupted: the selector is that code's (1), and an entry the trampoline began is abandoned. */
+++        struct amd64_thread_data *thread_data = amd64_thread_data( data );
+++        if (thread_data) { thread_data->syscall_dispatch = 1; thread_data->sud_entry = 0; }
+++    }
+++#endif
++     leave_handler( data, sigcontext );
++ }
++ 
++@@ -3324,10 +3723,24 @@ static void __attribute__((used)) segv_handler( int signal, siginfo_t *siginfo,
++ static void __attribute__((used)) trap_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
++ {
++     ucontext_t *sigcontext = _sigcontext;
+++#ifdef __PROSPERO__
+++    /* Wine 1290: exactly the guest's single step after the trampoline's first instruction (kstuff-ng's IRET keeps
+++     * its TF): TF off here, the frame keeps it for the return; nothing else changes. Any other SIGTRAP goes on below. */
+++    const int ps5_sud_step = ps5_sud_step_trap( siginfo, sigcontext );
+++    struct thread_data *data = ps5_sud_step ? NULL : init_handler( sigcontext );
+++#else
++     struct thread_data *data = init_handler( sigcontext );
+++#endif
++     struct xcontext context;
++     EXCEPTION_RECORD rec = { .ExceptionAddress = (void *)RIP_sig(sigcontext) };
++ 
+++#ifdef __PROSPERO__
+++    if (!data)
+++    {
+++        EFL_sig(sigcontext) &= ~0x100;
+++        return;
+++    }
+++#endif
++     if (handle_syscall_trap( data, sigcontext, siginfo )) return;
++ 
++     if (TRAP_sig(sigcontext) == TRAP_x86_TRCTRAP && virtual_subpage_step_done( data ))
++@@ -3503,6 +3916,9 @@ static void __attribute__((used)) quit_handler( int signal, siginfo_t *siginfo,
++     }
++ #endif
++ 
+++#ifdef __PROSPERO__
+++    if (data->teb) ps5_sud_rewind( data, sigcontext );   /* Wine 1290: a coherent frame */
+++#endif
++     if (is_inside_syscall( data, RSP_sig(sigcontext) )) abort_thread( 0 );
++     user_mode_abort_thread( 0, get_syscall_frame( data ));
++ }
++@@ -3568,6 +3984,7 @@ static void __attribute__((used)) usr1_handler( int signal, siginfo_t *siginfo,
++         return;
++     }
++     if (data->teb) pw_rewind_syscall_return( data, sigcontext );
+++    if (data->teb) ps5_sud_rewind( data, sigcontext );   /* Wine 1290: inside the trampoline or the prologue after it */
++ #endif
++ 
++     if (!data->teb)
++@@ -4089,6 +4506,7 @@ void signal_init_process( TEB *teb )
++     pw_native_resolve_kernel();
++     if (pw_native_kernel.syscall && !(pw_helper_frame = pw_native_frame_verified()))
++         memset( &pw_native_kernel, 0, sizeof(pw_native_kernel) );
+++    ps5_sud_prepare();   /* Wine 1290: only with PW_SUD=1, after the frame proof */
++ #endif
++     sig_act.sa_mask = server_block_set;
++     sig_act.sa_flags = SA_SIGINFO | SA_RESTART | SA_ONSTACK;
++@@ -4204,6 +4622,7 @@ void init_syscall_frame( LPTHREAD_START_ROUTINE entry, void *arg, TEB *teb )
++     if (amd64_get_fsbase( &thread_data->pthread_teb ) || !thread_data->pthread_teb)
++         _exit( 127 );
++     if (amd64_set_gsbase( teb )) _exit( 127 );
+++    ps5_sud_thread( thread_data );   /* Wine 1290: only after ps5_sud_prepare's probe; may end the process */
++ #else
++     amd64_set_gsbase( teb );
++     amd64_get_fsbase( &thread_data->pthread_teb );
++@@ -4351,8 +4770,19 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
++                    "movw %ss,0x90(%rcx)\n\t"
++                    "movq %rbp,0x98(%rcx)\n\t"
++                    __ASM_CFI_REG_IS_AT2(rbp, rcx, 0x98, 0x01)
+++#ifdef __PROSPERO__
+++                   ".globl ps5_sud_prolog_saved\n\t"   /* Wine 1290: rbx..r15, rsp, rbp are in the frame from here */
+++                   ".hidden ps5_sud_prolog_saved\n"
+++                   "ps5_sud_prolog_saved:\n\t"
+++#endif
++                    "movq %gs:0x30,%r13\n\t"        /* teb */
++-                   "movl %eax,0xb0(%rcx)\n\t"      /* frame->syscall_id */
+++                   "movl %eax,0xb0(%rcx)\n"        /* frame->syscall_id */
+++#ifdef __PROSPERO__
+++                   ".globl ps5_sud_prolog_id\n\t"      /* Wine 1290: and the system call number from here */
+++                   ".hidden ps5_sud_prolog_id\n"
+++                   "ps5_sud_prolog_id:\n"
+++#endif
+++                   "\t"
++                    /* Legends of Runeterra hooks the first system call return instruction, and
++                     * depends on us returning to it. Adjust the return address accordingly. */
++                    "subq $0xb,0x70(%rcx)\n\t"
++@@ -4391,9 +4821,14 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
++                    __ASM_CFI_REG_IS_AT1(r14, rbp, 0x48)
++                    __ASM_CFI_REG_IS_AT1(r15, rbp, 0x50)
++                    __ASM_CFI_REG_IS_AT1(rbp, rbp, 0x00)
++-                   "leaq 0x28(%rsp),%r15\n\t"      /* 5th argument */
+++                   "leaq 0x28(%rsp),%r15\n"        /* 5th argument */
+++#ifdef __PROSPERO__
+++                   ".globl ps5_sud_prolog_switch\n\t"  /* Wine 1290: the instruction that switches to the kernel stack */
+++                   ".hidden ps5_sud_prolog_switch\n"
+++                   "ps5_sud_prolog_switch:\n"
+++#endif
++                    /* switch to kernel stack */
++-                   "movq %rcx,%rsp\n\t"
+++                   "\tmovq %rcx,%rsp\n\t"
++                    /* we're now on the kernel stack, stitch unwind info with previous frame */
++                    __ASM_CFI_CFA_IS_AT1(rbp, 0x10) /* frame->syscall_cfa */
++                    __ASM_CFI(".cfi_offset %rip,-0x08\n\t")
++@@ -4423,6 +4858,8 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
++                    "leaq -0x98(%rbp),%rcx\n"
++                    "2:\n\t"
++ #elif defined(__PROSPERO__)
+++                   "movb $0,0x340(%r13)\n\t"       /* amd64_thread_data()->syscall_dispatch (Wine 1290) */
+++                   "movb $0,0x341(%r13)\n\t"       /* amd64_thread_data()->sud_entry: the frame is coherent now */
++                    PW_RESTORE_FS
++ #elif defined(__FreeBSD__)
++                    "movq 0x320(%r13),%rsi\n\t"     /* amd64_thread_data()->pthread_teb */
++@@ -4746,6 +5183,8 @@ __ASM_GLOBAL_FUNC( __wine_unix_call_dispatcher,
++                    "syscall\n\t"
++                    "2:\n\t"
++ #elif defined(__PROSPERO__)
+++                   "movb $0,0x340(%r13)\n\t"       /* amd64_thread_data()->syscall_dispatch (Wine 1290) */
+++                   "movb $0,0x341(%r13)\n\t"       /* amd64_thread_data()->sud_entry: the frame is coherent now */
++                    PW_RESTORE_FS
++ #elif defined(__FreeBSD__)
++                    "movq 0x320(%r13),%rsi\n\t"     /* amd64_thread_data()->pthread_teb */
++diff --git a/dlls/ntdll/unix/thread.c b/dlls/ntdll/unix/thread.c
++index 3dd9e0f..eeaceaf 100644
++--- a/dlls/ntdll/unix/thread.c
+++++ b/dlls/ntdll/unix/thread.c
++@@ -1119,6 +1119,9 @@ static void contexts_from_server( CONTEXT *context, struct context_data server_c
++ static DECLSPEC_NORETURN void pthread_exit_wrapper( int status )
++ {
++     struct thread_data *data = get_thread_data();
+++#ifdef __PROSPERO__
+++    ps5_sud_thread_gone();   /* Wine 1290: a registered thread never runs Windows code again */
+++#endif
++ #ifdef WINE_INPROCESS_SERVER
++     extern void unregister_inprocess_thread(void);
++     unregister_inprocess_thread();
++@@ -1543,6 +1546,9 @@ void abort_thread( int status )
++  */
++ void abort_process( int status )
++ {
+++#ifdef __PROSPERO__
+++    ps5_sud_quiesce();   /* Wine 1290: no registered thread may run Windows code once kstuff-ng drops the slots */
+++#endif
++     _exit( get_unix_exit_code( status ));
++ }
++ 
++@@ -1577,6 +1583,9 @@ static DECLSPEC_NORETURN void exit_thread( int status )
++ void exit_process( int status )
++ {
++     pthread_sigmask( SIG_BLOCK, &server_block_set, NULL );
+++#ifdef __PROSPERO__
+++    ps5_sud_quiesce();   /* Wine 1290: no registered thread may run Windows code once kstuff-ng drops the slots */
+++#endif
++     process_exit_wrapper( get_unix_exit_code( status ));
++ }
++ 
++diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
++index a6a55ce..fa44e32 100644
++--- a/dlls/ntdll/unix/unix_private.h
+++++ b/dlls/ntdll/unix/unix_private.h
++@@ -323,6 +323,10 @@ extern void *get_cpu_area( struct thread_data *data, USHORT machine );
++ extern void set_thread_id( struct thread_data *data );
++ extern NTSTATUS init_thread_stack( TEB *teb, ULONG_PTR limit, SIZE_T reserve_size, SIZE_T commit_size );
++ extern void DECLSPEC_NORETURN abort_thread( int status );
+++#ifdef __PROSPERO__
+++extern void ps5_sud_thread_gone(void);   /* Wine 1290 (signal_x86_64.c) */
+++extern void ps5_sud_quiesce(void);       /* Wine 1290 (signal_x86_64.c): before every process exit */
+++#endif
++ extern void DECLSPEC_NORETURN abort_process( int status );
++ extern void DECLSPEC_NORETURN exit_process( int status );
++ extern void wait_suspend( CONTEXT *context );
+diff --git a/wine/patches/1291-ntdll-ps5-nt-system-calls-off-the-table-slots-kstuff-ng-does-not-dispatch.patch b/wine/patches/1291-ntdll-ps5-nt-system-calls-off-the-table-slots-kstuff-ng-does-not-dispatch.patch
+new file mode 100644
+index 0000000..4c02758
+--- /dev/null
++++ b/wine/patches/1291-ntdll-ps5-nt-system-calls-off-the-table-slots-kstuff-ng-does-not-dispatch.patch
+@@ -0,0 +1,237 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: youss17x <youss17x@users.noreply.github.com>
++Date: Tue, 15 Dec 2026 21:41:00 +0100
++Subject: [PATCH] ntdll: PS5: NT system calls off the table slots kstuff-ng
++ does not dispatch.
++
++kstuff-ng's Syscall User Dispatch hooks only the non-NULL entries of the PS5
++system call table below 0x200; a direct NT system call whose number falls on
++a NULL entry gets ENOSYS from the kernel instead of reaching Wine (PC5 saw
++NtCreateThreadEx return ENOSYS and the game wait forever on the thread).
++Eight NULL entries were found on FW 13.60: 0x0d, 0x11, 0x43, 0x48, 0x8b,
++0x9d, 0xbb, 0xe4 (pw_sud_null_slot). Swap the NT functions there with
++neighbours on non-NULL entries, in both the 64-bit and the 32-bit table:
++NtSetContextThread 0xe4 <-> 0x03 NtMapUserPhysicalPagesScatter,
++NtSetInformationThread 0x0d <-> 0x02 NtAcceptConnectPort, NtContinue 0x43 <->
++0x0c NtReplyPort, NtGetContextThread 0x9d <-> 0x76 NtCommitTransaction,
++NtCreateThreadEx 0x8b <-> 0x8a NtCreateSymbolicLinkObject,
++NtQueryInformationFile 0x11 <-> 0x14 NtFindAtom, NtCreateEvent 0x48 <-> 0x4b
++NtFlushBuffersFile, NtOpenProcessToken 0xbb <-> 0xbf NtOpenTimer.
++ntdll's stubs and the Unix and WoW64 tables all come from ntsyscalls.h, so
++they stay in step; a program that calls through ntdll sees no difference.
++
++Ported to PS5 PC Game Launcher as Wine patch 1291 from PC5 (bornaradusin/PC5
++1c8b40c, patches/prospero-win/0196, 0207, 0210 and 0219, their Wine patches
++1064, 1072, 1075 and 1083 by youss17x). Wine is LGPL-2.1-or-later.
++---
++ dlls/ntdll/ntsyscalls.h | 64 ++++++++++++++++++++---------------------
++ 1 file changed, 32 insertions(+), 32 deletions(-)
++
++diff --git a/dlls/ntdll/ntsyscalls.h b/dlls/ntdll/ntsyscalls.h
++index 05b121f..7c9c3ea 100644
++--- a/dlls/ntdll/ntsyscalls.h
+++++ b/dlls/ntdll/ntsyscalls.h
++@@ -3,8 +3,8 @@
++ #define ALL_SYSCALLS32 \
++     SYSCALL_ENTRY( 0x0000, NtAccessCheck, 32 ) \
++     SYSCALL_ENTRY( 0x0001, NtWorkerFactoryWorkerReady, 4 ) \
++-    SYSCALL_ENTRY( 0x0002, NtAcceptConnectPort, 24 ) \
++-    SYSCALL_ENTRY( 0x0003, NtMapUserPhysicalPagesScatter, 0 ) \
+++    SYSCALL_ENTRY( 0x0002, NtSetInformationThread, 16 ) \
+++    SYSCALL_ENTRY( 0x0003, NtSetContextThread, 8 ) \
++     SYSCALL_ENTRY( 0x0004, NtWaitForSingleObject, 12 ) \
++     SYSCALL_ENTRY( 0x0005, NtCallbackReturn, 12 ) \
++     SYSCALL_ENTRY( 0x0006, NtReadFile, 36 ) \
++@@ -13,15 +13,15 @@
++     SYSCALL_ENTRY( 0x0009, NtRemoveIoCompletion, 20 ) \
++     SYSCALL_ENTRY( 0x000a, NtReleaseSemaphore, 12 ) \
++     SYSCALL_ENTRY( 0x000b, NtReplyWaitReceivePort, 16 ) \
++-    SYSCALL_ENTRY( 0x000c, NtReplyPort, 8 ) \
++-    SYSCALL_ENTRY( 0x000d, NtSetInformationThread, 16 ) \
+++    SYSCALL_ENTRY( 0x000c, NtContinue, 8 ) \
+++    SYSCALL_ENTRY( 0x000d, NtAcceptConnectPort, 24 ) \
++     SYSCALL_ENTRY( 0x000e, NtSetEvent, 8 ) \
++     SYSCALL_ENTRY( 0x000f, NtClose, 4 ) \
++     SYSCALL_ENTRY( 0x0010, NtQueryObject, 20 ) \
++-    SYSCALL_ENTRY( 0x0011, NtQueryInformationFile, 20 ) \
+++    SYSCALL_ENTRY( 0x0011, NtFindAtom, 12 ) \
++     SYSCALL_ENTRY( 0x0012, NtOpenKey, 12 ) \
++     SYSCALL_ENTRY( 0x0013, NtEnumerateValueKey, 24 ) \
++-    SYSCALL_ENTRY( 0x0014, NtFindAtom, 12 ) \
+++    SYSCALL_ENTRY( 0x0014, NtQueryInformationFile, 20 ) \
++     SYSCALL_ENTRY( 0x0015, NtQueryDefaultLocale, 8 ) \
++     SYSCALL_ENTRY( 0x0016, NtQueryKey, 20 ) \
++     SYSCALL_ENTRY( 0x0017, NtQueryValueKey, 24 ) \
++@@ -68,15 +68,15 @@
++     SYSCALL_ENTRY( 0x0040, NtOpenEvent, 12 ) \
++     SYSCALL_ENTRY( 0x0041, NtAdjustPrivilegesToken, 24 ) \
++     SYSCALL_ENTRY( 0x0042, NtDuplicateToken, 24 ) \
++-    SYSCALL_ENTRY( 0x0043, NtContinue, 8 ) \
+++    SYSCALL_ENTRY( 0x0043, NtReplyPort, 8 ) \
++     SYSCALL_ENTRY( 0x0044, NtQueryDefaultUILanguage, 4 ) \
++     SYSCALL_ENTRY( 0x0045, NtQueueApcThread, 20 ) \
++     SYSCALL_ENTRY( 0x0046, NtYieldExecution, 0 ) \
++     SYSCALL_ENTRY( 0x0047, NtAddAtom, 12 ) \
++-    SYSCALL_ENTRY( 0x0048, NtCreateEvent, 20 ) \
+++    SYSCALL_ENTRY( 0x0048, NtFlushBuffersFile, 8 ) \
++     SYSCALL_ENTRY( 0x0049, NtQueryVolumeInformationFile, 20 ) \
++     SYSCALL_ENTRY( 0x004a, NtCreateSection, 28 ) \
++-    SYSCALL_ENTRY( 0x004b, NtFlushBuffersFile, 8 ) \
+++    SYSCALL_ENTRY( 0x004b, NtCreateEvent, 20 ) \
++     SYSCALL_ENTRY( 0x004c, NtApphelpCacheControl, 0 ) \
++     SYSCALL_ENTRY( 0x004d, NtCreateProcessEx, 0 ) \
++     SYSCALL_ENTRY( 0x004e, NtCreateThread, 32 ) \
++@@ -119,7 +119,7 @@
++     SYSCALL_ENTRY( 0x0073, NtAssignProcessToJobObject, 8 ) \
++     SYSCALL_ENTRY( 0x0074, NtCancelIoFileEx, 12 ) \
++     SYSCALL_ENTRY( 0x0075, NtCancelSynchronousIoFile, 12 ) \
++-    SYSCALL_ENTRY( 0x0076, NtCommitTransaction, 8 ) \
+++    SYSCALL_ENTRY( 0x0076, NtGetContextThread, 8 ) \
++     SYSCALL_ENTRY( 0x0077, NtCompareObjects, 8 ) \
++     SYSCALL_ENTRY( 0x0078, NtCompareTokens, 12 ) \
++     SYSCALL_ENTRY( 0x0079, NtCompleteConnectPort, 4 ) \
++@@ -139,8 +139,8 @@
++     SYSCALL_ENTRY( 0x0087, NtCreatePort, 20 ) \
++     SYSCALL_ENTRY( 0x0088, NtCreateSectionEx, 36 ) \
++     SYSCALL_ENTRY( 0x0089, NtCreateSemaphore, 20 ) \
++-    SYSCALL_ENTRY( 0x008a, NtCreateSymbolicLinkObject, 16 ) \
++-    SYSCALL_ENTRY( 0x008b, NtCreateThreadEx, 44 ) \
+++    SYSCALL_ENTRY( 0x008a, NtCreateThreadEx, 44 ) \
+++    SYSCALL_ENTRY( 0x008b, NtCreateSymbolicLinkObject, 16 ) \
++     SYSCALL_ENTRY( 0x008c, NtCreateTimer, 16 ) \
++     SYSCALL_ENTRY( 0x008d, NtCreateToken, 52 ) \
++     SYSCALL_ENTRY( 0x008e, NtCreateTransaction, 40 ) \
++@@ -158,7 +158,7 @@
++     SYSCALL_ENTRY( 0x009a, NtFlushKey, 4 ) \
++     SYSCALL_ENTRY( 0x009b, NtFlushProcessWriteBuffers, 0 ) \
++     SYSCALL_ENTRY( 0x009c, NtFlushVirtualMemory, 16 ) \
++-    SYSCALL_ENTRY( 0x009d, NtGetContextThread, 8 ) \
+++    SYSCALL_ENTRY( 0x009d, NtCommitTransaction, 8 ) \
++     SYSCALL_ENTRY( 0x009e, NtGetCurrentProcessorNumber, 0 ) \
++     SYSCALL_ENTRY( 0x009f, NtGetNextProcess, 20 ) \
++     SYSCALL_ENTRY( 0x00a0, NtGetNextThread, 24 ) \
++@@ -188,11 +188,11 @@
++     SYSCALL_ENTRY( 0x00b8, NtOpenKeyTransactedEx, 20 ) \
++     SYSCALL_ENTRY( 0x00b9, NtOpenKeyedEvent, 12 ) \
++     SYSCALL_ENTRY( 0x00ba, NtOpenMutant, 12 ) \
++-    SYSCALL_ENTRY( 0x00bb, NtOpenProcessToken, 12 ) \
+++    SYSCALL_ENTRY( 0x00bb, NtOpenTimer, 12 ) \
++     SYSCALL_ENTRY( 0x00bc, NtOpenSemaphore, 12 ) \
++     SYSCALL_ENTRY( 0x00bd, NtOpenSymbolicLinkObject, 12 ) \
++     SYSCALL_ENTRY( 0x00be, NtOpenThread, 16 ) \
++-    SYSCALL_ENTRY( 0x00bf, NtOpenTimer, 12 ) \
+++    SYSCALL_ENTRY( 0x00bf, NtOpenProcessToken, 12 ) \
++     SYSCALL_ENTRY( 0x00c0, NtPrivilegeCheck, 12 ) \
++     SYSCALL_ENTRY( 0x00c1, NtPulseEvent, 8 ) \
++     SYSCALL_ENTRY( 0x00c2, NtQueryDirectoryObject, 28 ) \
++@@ -229,7 +229,7 @@
++     SYSCALL_ENTRY( 0x00e1, NtRollbackTransaction, 8 ) \
++     SYSCALL_ENTRY( 0x00e2, NtSaveKey, 8 ) \
++     SYSCALL_ENTRY( 0x00e3, NtSecureConnectPort, 36 ) \
++-    SYSCALL_ENTRY( 0x00e4, NtSetContextThread, 8 ) \
+++    SYSCALL_ENTRY( 0x00e4, NtMapUserPhysicalPagesScatter, 0 ) \
++     SYSCALL_ENTRY( 0x00e5, NtSetDebugFilterState, 12 ) \
++     SYSCALL_ENTRY( 0x00e6, NtSetDefaultLocale, 8 ) \
++     SYSCALL_ENTRY( 0x00e7, NtSetDefaultUILanguage, 4 ) \
++@@ -275,8 +275,8 @@
++ #define ALL_SYSCALLS \
++     SYSCALL_ENTRY( 0x0000, NtAccessCheck, 64 ) \
++     SYSCALL_ENTRY( 0x0001, NtWorkerFactoryWorkerReady, 8 ) \
++-    SYSCALL_ENTRY( 0x0002, NtAcceptConnectPort, 48 ) \
++-    SYSCALL_ENTRY( 0x0003, NtMapUserPhysicalPagesScatter, 0 ) \
+++    SYSCALL_ENTRY( 0x0002, NtSetInformationThread, 32 ) \
+++    SYSCALL_ENTRY( 0x0003, NtSetContextThread, 16 ) \
++     SYSCALL_ENTRY( 0x0004, NtWaitForSingleObject, 24 ) \
++     SYSCALL_ENTRY( 0x0005, NtCallbackReturn, 24 ) \
++     SYSCALL_ENTRY( 0x0006, NtReadFile, 72 ) \
++@@ -285,15 +285,15 @@
++     SYSCALL_ENTRY( 0x0009, NtRemoveIoCompletion, 40 ) \
++     SYSCALL_ENTRY( 0x000a, NtReleaseSemaphore, 24 ) \
++     SYSCALL_ENTRY( 0x000b, NtReplyWaitReceivePort, 32 ) \
++-    SYSCALL_ENTRY( 0x000c, NtReplyPort, 16 ) \
++-    SYSCALL_ENTRY( 0x000d, NtSetInformationThread, 32 ) \
+++    SYSCALL_ENTRY( 0x000c, NtContinue, 16 ) \
+++    SYSCALL_ENTRY( 0x000d, NtAcceptConnectPort, 48 ) \
++     SYSCALL_ENTRY( 0x000e, NtSetEvent, 16 ) \
++     SYSCALL_ENTRY( 0x000f, NtClose, 8 ) \
++     SYSCALL_ENTRY( 0x0010, NtQueryObject, 40 ) \
++-    SYSCALL_ENTRY( 0x0011, NtQueryInformationFile, 40 ) \
+++    SYSCALL_ENTRY( 0x0011, NtFindAtom, 24 ) \
++     SYSCALL_ENTRY( 0x0012, NtOpenKey, 24 ) \
++     SYSCALL_ENTRY( 0x0013, NtEnumerateValueKey, 48 ) \
++-    SYSCALL_ENTRY( 0x0014, NtFindAtom, 24 ) \
+++    SYSCALL_ENTRY( 0x0014, NtQueryInformationFile, 40 ) \
++     SYSCALL_ENTRY( 0x0015, NtQueryDefaultLocale, 16 ) \
++     SYSCALL_ENTRY( 0x0016, NtQueryKey, 40 ) \
++     SYSCALL_ENTRY( 0x0017, NtQueryValueKey, 48 ) \
++@@ -340,15 +340,15 @@
++     SYSCALL_ENTRY( 0x0040, NtOpenEvent, 24 ) \
++     SYSCALL_ENTRY( 0x0041, NtAdjustPrivilegesToken, 48 ) \
++     SYSCALL_ENTRY( 0x0042, NtDuplicateToken, 48 ) \
++-    SYSCALL_ENTRY( 0x0043, NtContinue, 16 ) \
+++    SYSCALL_ENTRY( 0x0043, NtReplyPort, 16 ) \
++     SYSCALL_ENTRY( 0x0044, NtQueryDefaultUILanguage, 8 ) \
++     SYSCALL_ENTRY( 0x0045, NtQueueApcThread, 40 ) \
++     SYSCALL_ENTRY( 0x0046, NtYieldExecution, 0 ) \
++     SYSCALL_ENTRY( 0x0047, NtAddAtom, 24 ) \
++-    SYSCALL_ENTRY( 0x0048, NtCreateEvent, 40 ) \
+++    SYSCALL_ENTRY( 0x0048, NtFlushBuffersFile, 16 ) \
++     SYSCALL_ENTRY( 0x0049, NtQueryVolumeInformationFile, 40 ) \
++     SYSCALL_ENTRY( 0x004a, NtCreateSection, 56 ) \
++-    SYSCALL_ENTRY( 0x004b, NtFlushBuffersFile, 16 ) \
+++    SYSCALL_ENTRY( 0x004b, NtCreateEvent, 40 ) \
++     SYSCALL_ENTRY( 0x004c, NtApphelpCacheControl, 0 ) \
++     SYSCALL_ENTRY( 0x004d, NtCreateProcessEx, 0 ) \
++     SYSCALL_ENTRY( 0x004e, NtCreateThread, 64 ) \
++@@ -391,7 +391,7 @@
++     SYSCALL_ENTRY( 0x0073, NtAssignProcessToJobObject, 16 ) \
++     SYSCALL_ENTRY( 0x0074, NtCancelIoFileEx, 24 ) \
++     SYSCALL_ENTRY( 0x0075, NtCancelSynchronousIoFile, 24 ) \
++-    SYSCALL_ENTRY( 0x0076, NtCommitTransaction, 16 ) \
+++    SYSCALL_ENTRY( 0x0076, NtGetContextThread, 16 ) \
++     SYSCALL_ENTRY( 0x0077, NtCompareObjects, 16 ) \
++     SYSCALL_ENTRY( 0x0078, NtCompareTokens, 24 ) \
++     SYSCALL_ENTRY( 0x0079, NtCompleteConnectPort, 8 ) \
++@@ -411,8 +411,8 @@
++     SYSCALL_ENTRY( 0x0087, NtCreatePort, 40 ) \
++     SYSCALL_ENTRY( 0x0088, NtCreateSectionEx, 72 ) \
++     SYSCALL_ENTRY( 0x0089, NtCreateSemaphore, 40 ) \
++-    SYSCALL_ENTRY( 0x008a, NtCreateSymbolicLinkObject, 32 ) \
++-    SYSCALL_ENTRY( 0x008b, NtCreateThreadEx, 88 ) \
+++    SYSCALL_ENTRY( 0x008a, NtCreateThreadEx, 88 ) \
+++    SYSCALL_ENTRY( 0x008b, NtCreateSymbolicLinkObject, 32 ) \
++     SYSCALL_ENTRY( 0x008c, NtCreateTimer, 32 ) \
++     SYSCALL_ENTRY( 0x008d, NtCreateToken, 104 ) \
++     SYSCALL_ENTRY( 0x008e, NtCreateTransaction, 80 ) \
++@@ -430,7 +430,7 @@
++     SYSCALL_ENTRY( 0x009a, NtFlushKey, 8 ) \
++     SYSCALL_ENTRY( 0x009b, NtFlushProcessWriteBuffers, 0 ) \
++     SYSCALL_ENTRY( 0x009c, NtFlushVirtualMemory, 32 ) \
++-    SYSCALL_ENTRY( 0x009d, NtGetContextThread, 16 ) \
+++    SYSCALL_ENTRY( 0x009d, NtCommitTransaction, 16 ) \
++     SYSCALL_ENTRY( 0x009e, NtGetCurrentProcessorNumber, 0 ) \
++     SYSCALL_ENTRY( 0x009f, NtGetNextProcess, 40 ) \
++     SYSCALL_ENTRY( 0x00a0, NtGetNextThread, 48 ) \
++@@ -460,11 +460,11 @@
++     SYSCALL_ENTRY( 0x00b8, NtOpenKeyTransactedEx, 40 ) \
++     SYSCALL_ENTRY( 0x00b9, NtOpenKeyedEvent, 24 ) \
++     SYSCALL_ENTRY( 0x00ba, NtOpenMutant, 24 ) \
++-    SYSCALL_ENTRY( 0x00bb, NtOpenProcessToken, 24 ) \
+++    SYSCALL_ENTRY( 0x00bb, NtOpenTimer, 24 ) \
++     SYSCALL_ENTRY( 0x00bc, NtOpenSemaphore, 24 ) \
++     SYSCALL_ENTRY( 0x00bd, NtOpenSymbolicLinkObject, 24 ) \
++     SYSCALL_ENTRY( 0x00be, NtOpenThread, 32 ) \
++-    SYSCALL_ENTRY( 0x00bf, NtOpenTimer, 24 ) \
+++    SYSCALL_ENTRY( 0x00bf, NtOpenProcessToken, 24 ) \
++     SYSCALL_ENTRY( 0x00c0, NtPrivilegeCheck, 24 ) \
++     SYSCALL_ENTRY( 0x00c1, NtPulseEvent, 16 ) \
++     SYSCALL_ENTRY( 0x00c2, NtQueryDirectoryObject, 56 ) \
++@@ -501,7 +501,7 @@
++     SYSCALL_ENTRY( 0x00e1, NtRollbackTransaction, 16 ) \
++     SYSCALL_ENTRY( 0x00e2, NtSaveKey, 16 ) \
++     SYSCALL_ENTRY( 0x00e3, NtSecureConnectPort, 72 ) \
++-    SYSCALL_ENTRY( 0x00e4, NtSetContextThread, 16 ) \
+++    SYSCALL_ENTRY( 0x00e4, NtMapUserPhysicalPagesScatter, 0 ) \
++     SYSCALL_ENTRY( 0x00e5, NtSetDebugFilterState, 24 ) \
++     SYSCALL_ENTRY( 0x00e6, NtSetDefaultLocale, 16 ) \
++     SYSCALL_ENTRY( 0x00e7, NtSetDefaultUILanguage, 8 ) \
+diff --git a/wine/patches/1292-ntdll-ps5-a-game-s-cpu-cores-option-pw-cpu-cores.patch b/wine/patches/1292-ntdll-ps5-a-game-s-cpu-cores-option-pw-cpu-cores.patch
+new file mode 100644
+index 0000000..fb34bcf
+--- /dev/null
++++ b/wine/patches/1292-ntdll-ps5-a-game-s-cpu-cores-option-pw-cpu-cores.patch
+@@ -0,0 +1,53 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Tue, 15 Dec 2026 21:42:00 +0100
++Subject: [PATCH] ntdll: PS5: a game's CPU cores option, PW_CPU_CORES.
++
++Some games hang or run worse with every processor the PS5 gives a title
++(PC5: SP Football Life 2027 needs four). The title passes only [debug] env
++names of its families (PW_, DXVK_, ...), so WINE_CPU_TOPOLOGY of Wine patch
++1034 cannot reach Wine from a game's profile. With WINE_CPU_TOPOLOGY unset,
++PW_CPU_CORES = 4, 6 or 8 (pw_sud.h) lowers the processor count the same way
++(the count, and with it the affinity masks Windows reports, never above the
++processors the process has); one line gives the numbers. Any other value is
++ignored. Nothing changes without the variable, nor off the console.
++
++The per-game CPU cores choice follows PC5 2.6.2-test4 (bornaradusin/PC5,
++"CPU cores: All/4/6/8"); written anew on Wine patch 1034.
++---
++ dlls/ntdll/unix/system.c | 15 +++++++++++++++
++ 1 file changed, 15 insertions(+)
++
++diff --git a/dlls/ntdll/unix/system.c b/dlls/ntdll/unix/system.c
++index 4b383ab..2a09a94 100644
++--- a/dlls/ntdll/unix/system.c
+++++ b/dlls/ntdll/unix/system.c
++@@ -135,6 +135,9 @@
++ #include "ddk/wdm.h"
++ #include "wine/asm.h"
++ #include "unix_private.h"
+++#ifdef __PROSPERO__
+++#include "pw_sud.h"
+++#endif
++ #include "wine/debug.h"
++ 
++ WINE_DEFAULT_DEBUG_CHANNEL(ntdll);
++@@ -1795,6 +1798,18 @@ static long cpu_topology_override( long num )
++     char *end;
++     long count;
++ 
+++#ifdef __PROSPERO__
+++    /* Wine 1292 (fork 0123): the game's "CPU cores" option, [debug] env PW_CPU_CORES = 4|6|8 (pw_sud.h), when
+++     * WINE_CPU_TOPOLOGY is not set (the title passes only PW_ names); the same lowering, the same kind of line. */
+++    if (!env || !*env)
+++    {
+++        long cores = pw_cpu_cores_value( getenv( "PW_CPU_CORES" ) );
+++        if (!cores) return num;
+++        count = pw_cpu_cores_count( cores, num );
+++        MESSAGE( "wine-ps5: PW_CPU_CORES=%ld: %ld of %ld processors\n", cores, count, num );
+++        return count;
+++    }
+++#endif
++     if (!env || !*env) return num;
++     count = strtol( env, &end, 10 );
++     if (end == env || (*end && *end != ':') || count < 1 || count > num)
+diff --git a/wine/ps5/sud/pw_sud.h b/wine/ps5/sud/pw_sud.h
+new file mode 100644
+index 0000000..1b2f373
+--- /dev/null
++++ b/wine/ps5/sud/pw_sud.h
+@@ -0,0 +1,135 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (Denuvo, Wine patches 1290-1292, fork 0123): the pure rules of a game's "Denuvo: direct system
++ * calls" and "CPU cores" options, staged into dlls/ntdll/unix by tools/build_wine_ps5.sh and tested on the host
++ * (tests/test_pw_sud.c).
++ *
++ * kstuff-ng's Syscall User Dispatch (EchoStretch/kstuff-ng PR #9, include/kstuff_sud.h, "kekcall #8"): userland runs
++ * getppid through libkernel's syscall instruction with rax = 39 | 8 << 32, rdi = mode, rsi/rdx = the allowed range
++ * (libkernel's code), r8 = the selector byte (0 = allow, 1 = dispatch), r9 = the handler. QUERY answers 0 or 1; a
++ * kernel without it runs a plain getppid and answers the parent's pid. A syscall instruction of a registered thread
++ * outside the range, with the selector 1, goes to the handler instead of the FreeBSD kernel. Entries of the PS5
++ * system call table that are NULL are not dispatched (the call fails with ENOSYS): pw_sud_null_slot lists the ones
++ * found on FW 13.60 (PC5's Wine 1064/1072/1075/1083), which Wine 1291 keeps free of NT system calls. */
++#ifndef PW_SUD_H
++#define PW_SUD_H
++#include <errno.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++
++#define PW_SUD_KEKCALL_RAX (((uint64_t)8 << 32) | 39u)   /* SYS_getppid | KSTUFF_KEKCALL_SET_SUD << 32 */
++enum { PW_SUD_MODE_OFF = 0, PW_SUD_MODE_ON = 1, PW_SUD_MODE_QUERY = 2,
++       PW_SUD_MODE_INVALID = 3 /* the probe's second question: kstuff-ng with SUD refuses it with EINVAL */ };
++/* Exit code of a process whose thread could not register after the process was switched on (fail closed). */
++#define PW_SUD_EXIT_CODE 93
++/* How long the thread that could not register waits for the registered ones to reach their exit before the process is
++ * killed outright (ps5_sud_thread, Wine 1290). */
++#define PW_SUD_EXIT_WAIT_MS 5000u
++/* After that wait, how long the title's ordinary exit (its exit handlers, diagnostic drain, launcher return) may take on
++ * the refusal path before the watchdog kills the process. */
++#define PW_SUD_EXIT_DRAIN_MS 10000u
++/* Offsets of struct kstuff_sud_context (the handler's %rdi), checked by the host test against its layout. */
++enum { PW_SUD_CTX_RDI = 0x00, PW_SUD_CTX_RSI = 0x08, PW_SUD_CTX_RDX = 0x10, PW_SUD_CTX_RCX = 0x18, PW_SUD_CTX_R8 = 0x20,
++       PW_SUD_CTX_R9 = 0x28, PW_SUD_CTX_RAX = 0x30, PW_SUD_CTX_RBX = 0x38, PW_SUD_CTX_RBP = 0x40, PW_SUD_CTX_R10 = 0x48,
++       PW_SUD_CTX_R11 = 0x50, PW_SUD_CTX_R12 = 0x58, PW_SUD_CTX_R13 = 0x60, PW_SUD_CTX_R14 = 0x68, PW_SUD_CTX_R15 = 0x70,
++       PW_SUD_CTX_RIP = 0x78, PW_SUD_CTX_RFLAGS = 0x80, PW_SUD_CTX_RSP = 0x88, PW_SUD_CTX_SIZE = 0x90 };
++
++/* A thread interrupted inside Wine's trampoline resumes at its syscall instruction (2 bytes, 0f 05) before the
++ * address kstuff-ng reports (ctx rip, also the frame's rcx), so the call is dispatched again. */
++#define PW_SUD_SYSCALL_BYTES 2u
++static inline uint64_t pw_sud_resume_rip( uint64_t after_syscall )
++{
++    return after_syscall - PW_SUD_SYSCALL_BYTES;
++}
++
++/* The game's option: [debug] env PW_SUD=1 exactly; anything else (absent, "0", "yes", "1 ") is off. */
++static inline int pw_sud_wanted( const char *value )
++{
++    return value && value[0] == '1' && !value[1];
++}
++
++/* What a QUERY answered: 1 only for kstuff-ng with SUD (0 or 1, and a parent pid that cannot be mistaken for it),
++ * 0 for anything else (the plain getppid of another kernel, an error, an unusable parent pid) - fail closed. */
++static inline int pw_sud_present( long query, long ppid )
++{
++    return (query == 0 || query == 1) && ppid > 1 && query != ppid;
++}
++
++/* The whole probe (kstuff-ng has no SUD version or capability query, PR #9 state c1dc126): QUERY answered 0/1 as above
++ * and an unknown mode (PW_SUD_MODE_INVALID) failed with EINVAL (-1 from the stub's error path, errno EINVAL); a plain
++ * getppid answers the parent's pid to both. 1 only when both hold. */
++static inline int pw_sud_probe_ok( long query, long ppid, long invalid, int invalid_errno )
++{
++    return pw_sud_present( query, ppid ) && invalid == -1 && invalid_errno == EINVAL;
++}
++
++/* A refused ON of the process's first thread that kstuff-ng returns before it switches the process (argument checks,
++ * a firmware without SUD, a foreign system call table, no free thread slot), or a plain getppid's answer (positive):
++ * the process is unchanged and SUD can stay off. Any other refusal (EFAULT, unknown) is not known to leave it unchanged. */
++static inline int pw_sud_refusal_before_switch( long rc, int error )
++{
++    if (rc > 0) return 1;
++    return rc == -1 && (error == EINVAL || error == EPERM || error == EOPNOTSUPP || error == ENOMEM);
++}
++
++/* libkernel's executable segment holding ADDRESS, from sceKernelGetModuleInfo's 0x160-byte record (segments at
++ * 0x108, 16 bytes each: u64 start, u32 size, u32 protection with 4 = execute; their count at 0x148, at most 4).
++ * 1 with *start / *size, 0 when the record does not have it. */
++static inline int pw_sud_text_segment( const unsigned char *info, size_t length, uintptr_t address,
++                                       uintptr_t *start, size_t *size )
++{
++    uint32_t count, i;
++    if (!info || length != 0x160 || !start || !size) return 0;
++    memcpy( &count, info + 0x148, sizeof(count) );
++    if (!count || count > 4) return 0;
++    for (i = 0; i < count; i++)
++    {
++        const unsigned char *s = info + 0x108 + i * 16;
++        uint64_t base; uint32_t bytes, prot;
++        memcpy( &base, s, 8 ); memcpy( &bytes, s + 8, 4 ); memcpy( &prot, s + 12, 4 );
++        if (!(prot & 4) || !bytes || base > UINTPTR_MAX - bytes) continue;
++        if (address >= base && address < base + bytes) { *start = (uintptr_t)base; *size = bytes; return 1; }
++    }
++    return 0;
++}
++
++/* How Wine's __wine_syscall_dispatcher routes a number (the handler hands every dispatched call to it): table
++ * (id >> 12) & 3, entry id & 0xfff, valid below that table's ServiceLimit; any other number gets
++ * STATUS_INVALID_SYSTEM_SERVICE (bad_syscall). 1 with *table / *entry, 0 for an invalid number. */
++#define PW_SUD_TABLES 4u
++static inline int pw_sud_route( uint64_t id, const uint32_t limits[PW_SUD_TABLES], unsigned *table, unsigned *entry )
++{
++    unsigned t = (unsigned)((id >> 12) & 3), e = (unsigned)(id & 0xfff);
++    if (!limits || e >= limits[t]) return 0;
++    if (table) *table = t;
++    if (entry) *entry = e;
++    return 1;
++}
++
++/* NULL entries of the PS5 system call table below 0x200 seen on FW 13.60 (kstuff-ng does not dispatch them). */
++#define PW_SUD_NULL_SLOT_COUNT 8u
++static inline unsigned pw_sud_null_slot_at( unsigned i )
++{
++    static const unsigned short slots[PW_SUD_NULL_SLOT_COUNT] = { 0x0d, 0x11, 0x43, 0x48, 0x8b, 0x9d, 0xbb, 0xe4 };
++    return i < PW_SUD_NULL_SLOT_COUNT ? slots[i] : 0xffffu;
++}
++static inline int pw_sud_null_slot( unsigned id )
++{
++    unsigned i;
++    for (i = 0; i < PW_SUD_NULL_SLOT_COUNT; i++) if (pw_sud_null_slot_at( i ) == id) return 1;
++    return 0;
++}
++
++/* The game's "CPU cores" option: [debug] env PW_CPU_CORES = 4, 6 or 8 exactly; anything else is 0 (Auto). */
++static inline long pw_cpu_cores_value( const char *value )
++{
++    if (!value || !value[0] || value[1]) return 0;
++    return value[0] == '4' ? 4 : value[0] == '6' ? 6 : value[0] == '8' ? 8 : 0;
++}
++
++/* The processors a game is told it has: CORES (pw_cpu_cores_value) when 1..ONLINE, else ONLINE unchanged. */
++static inline long pw_cpu_cores_count( long cores, long online )
++{
++    return cores >= 1 && cores <= online ? cores : online;
++}
++#endif
+-- 
+2.55.0
+

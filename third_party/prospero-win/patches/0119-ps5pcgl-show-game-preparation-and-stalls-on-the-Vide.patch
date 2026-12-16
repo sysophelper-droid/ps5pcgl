@@ -1,0 +1,999 @@
+From 26c71161a73ab98d7d275d5c8070212d77fd2618 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Wed, 16 Dec 2026 00:09:08 +0100
+Subject: [PATCH] ps5pcgl: show game preparation and stalls on the VideoOut
+ cursor
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Keep preparation visible through a lone device-creation flip. Once a swapchain starts streaming, warn after ten seconds without a successful game present and let the player hold Options to close.
+
+Use the launcher profile’s stall templates and wrap at the cursor width with space between glyphs. Cover the lone-flip load, stall recovery, GDI handover and the localized cursor images in the host tests.
+---
+ native/pw_stall.c     | 181 ++++++++++++++++++++-------
+ native/pw_stall.h     | 124 ++++++++++++++----
+ native/wine64_main.c  | 285 ++++++++++++++++++++++++++----------------
+ tests/test_pw_stall.c | 123 ++++++++++++++++++
+ 4 files changed, 538 insertions(+), 175 deletions(-)
+
+diff --git a/native/pw_stall.c b/native/pw_stall.c
+index e75f666..ba04188 100644
+--- a/native/pw_stall.c
++++ b/native/pw_stall.c
+@@ -3,51 +3,6 @@
+ #include <stdio.h>
+ #include <string.h>
+ 
+-void pw_stall_init(PwStall *stall, uint64_t now_ns)
+-{
+-    memset(stall, 0, sizeof(*stall));
+-    stall->started_ns = now_ns;
+-}
+-
+-unsigned pw_stall_tick(PwStall *stall, uint64_t now_ns, int content, int frame, int watch_frozen,
+-                       uint64_t *after_ms)
+-{
+-    unsigned events = 0;
+-    int want = PW_STALL_NONE;
+-    uint64_t since = 0;
+-
+-    if (!stall->content && content) {
+-        stall->content = 1;
+-        stall->last_ns = now_ns;
+-    }
+-    if (stall->content && frame) stall->last_ns = now_ns;
+-    if (!stall->content) {
+-        since = stall->started_ns;
+-        if (now_ns - since >= (uint64_t)PW_STALL_AFTER_MS * 1000000u) want = PW_STALL_FIRST;
+-    } else if (watch_frozen && stall->last_ns) {
+-        since = stall->last_ns;
+-        if (now_ns - since >= (uint64_t)PW_STALL_AFTER_MS * 1000000u) want = PW_STALL_FROZEN;
+-    }
+-    if (stall->kind != PW_STALL_NONE && want != stall->kind) {
+-        if (after_ms) *after_ms = (now_ns - stall->since_ns) / 1000000u;
+-        stall->kind = PW_STALL_NONE;
+-        events |= PW_STALL_ENDED;
+-    }
+-    if (want != PW_STALL_NONE && stall->kind == PW_STALL_NONE) {
+-        stall->kind = want;
+-        stall->since_ns = since;
+-        stall->count++;
+-        if (after_ms) *after_ms = (now_ns - since) / 1000000u;
+-        events |= PW_STALL_BEGUN;
+-    }
+-    if (stall->kind != PW_STALL_NONE && !stall->dumped &&
+-        now_ns - stall->since_ns >= (uint64_t)PW_STALL_DUMP_MS * 1000000u) {
+-        stall->dumped = 1;
+-        events |= PW_STALL_DUMP;
+-    }
+-    return events;
+-}
+-
+ uint64_t pw_stall_elapsed_ms(const PwStall *stall, uint64_t now_ns)
+ {
+     return stall->kind == PW_STALL_NONE || now_ns < stall->since_ns ? 0 : (now_ns - stall->since_ns) / 1000000u;
+@@ -420,6 +375,142 @@ void pw_stall_draw(uint32_t *pixels, uint32_t width, uint32_t height, uint32_t s
+     pw_stall_draw_texts(pixels, width, height, stride, NULL, kind, elapsed_ms);
+ }
+ 
++static int locale_polish(const char *locale)
++{
++    return locale && !strncmp(locale, "pl", 2) && strchr("_-.@", locale[2]);
++}
++
++static int starts_with(const char *text, const char *prefix)
++{
++    return text && !strncmp(text, prefix, strlen(prefix));
++}
++
++int pw_stall_polish(const char *menu_title, const PwStallCursorText *text, const char *locale)
++{
++    if (menu_title && !strcmp(menu_title, "Menu gry")) return 1;
++    if (menu_title && !strcmp(menu_title, "Game menu")) return 0;
++    /* [stall] is passed even when the in-game menu is disabled. */
++    if (text) {
++        if (starts_with(text->first, "Przygotowywanie gry") || starts_with(text->frozen, "Gra nie odpowiada"))
++            return 1;
++        if (starts_with(text->first, "Preparing the game") || starts_with(text->frozen, "The game has not responded"))
++            return 0;
++    }
++    return locale_polish(locale);
++}
++
++/* The cursor has 64 pixels across. Trim empty side columns from the
++ * existing font, leaving a gap between glyphs and a margin at the edges. */
++enum { CURSOR_ROWS = 6, CURSOR_ROOM = PW_STALL_CURSOR_SIDE - 4 };
++
++static int cursor_glyph_width(const PwStallGlyph *g, int *left)
++{
++    unsigned columns = 0;
++    for (int row = 0; row < 10; row++) columns |= g->rows[row];
++    *left = 0;
++    if (!columns) return 2;
++    while (!(columns & (0x10u >> *left))) (*left)++;
++    int right = 4;
++    while (!(columns & (0x10u >> right))) right--;
++    return right - *left + 1;
++}
++
++static const char *cursor_fit(const char *p, int room, const char **space)
++{
++    int width = -1;
++    while (*p) {
++        const char *next = p;
++        int left;
++        width += cursor_glyph_width(glyph(next_code(&next)), &left) + 1;
++        if (*p == ' ' && space) *space = p;
++        if (width > room) break;
++        p = next;
++    }
++    return p;
++}
++
++/* Wrap at spaces before splitting a long word. The caller reserves rows
++ * for the close hint and keeps the timer visible for long translations. */
++static int cursor_wrap(const char *p, char rows[][PW_STALL_LINE_BYTES], int limit)
++{
++    for (int i = 0; i < limit; i++) {
++        while (*p == ' ') p++;
++        if (!*p) return i;
++        const char *space = NULL, *end = cursor_fit(p, CURSOR_ROOM, &space);
++        const char *suffix = "";
++        if (*end) {
++            if (space) end = space;
++            else {
++                end = cursor_fit(p, CURSOR_ROOM - 6, NULL);
++                suffix = "-";
++            }
++        }
++        const char *next = end;
++        while (end > p && end[-1] == ' ') end--;
++        snprintf(rows[i], PW_STALL_LINE_BYTES, "%.*s%s", (int)(end - p), p, suffix);
++        p = next;
++    }
++    while (*p == ' ') p++;
++    return limit + (*p != '\0');
++}
++
++static void cursor_row(uint32_t *argb, int y, const char *text)
++{
++    int width = -1, left;
++    const char *end = cursor_fit(text, CURSOR_ROOM, NULL);
++    for (const char *p = text; p < end;)
++        width += cursor_glyph_width(glyph(next_code(&p)), &left) + 1;
++    int x = (PW_STALL_CURSOR_SIDE - width) / 2;
++    for (const char *p = text; p < end;) {
++        const PwStallGlyph *g = glyph(next_code(&p));
++        const int w = cursor_glyph_width(g, &left);
++        for (int row = 0; row < 10; row++)
++            for (int col = 0; col < w; col++)
++                if (g->rows[row] & (0x10u >> (left + col)))
++                    argb[(y + row) * PW_STALL_CURSOR_SIDE + x + col] = 0xfff0f0f0u;
++        x += w + 1;
++    }
++}
++
++void pw_stall_cursor_draw(uint32_t argb[PW_STALL_CURSOR_SIDE * PW_STALL_CURSOR_SIDE], int kind,
++                          const PwStallCursorText *text, uint64_t elapsed_ms)
++{
++    static const char *const defaults[2][2] = {
++        { "Preparing the game… {time}", "Game not responding for {time}" },
++        { "Przygotowywanie gry… {time}", "Gra nie odpowiada od {time}" },
++    };
++    static const char *const hints[2][3] = {
++        { "Hold Options", "to close" },
++        { "Trzymaj", "Options", "by zamknąć" },
++    };
++    if (kind == PW_STALL_NONE) {
++        memset(argb, 0, PW_STALL_CURSOR_SIDE * PW_STALL_CURSOR_SIDE * sizeof(*argb));
++        return;
++    }
++
++    char message[PW_STALL_LINE_BYTES], rows[CURSOR_ROWS][PW_STALL_LINE_BYTES], timer[32];
++    const int frozen = kind == PW_STALL_FROZEN, polish = text && text->polish;
++    const char *format = text ? (frozen ? text->frozen : text->first) : NULL;
++    if (!format || !*format) format = defaults[polish][frozen];
++    const size_t n = pw_stall_format(format, elapsed_ms, message, sizeof(message));
++    pw_stall_format(PW_STALL_TIME, elapsed_ms, timer, sizeof(timer));
++    if (!strstr(format, PW_STALL_TIME)) snprintf(message + n, sizeof(message) - n, " %s", timer);
++
++    const int hint_rows = frozen ? 2 + polish : 0, available = CURSOR_ROWS - hint_rows;
++    int row_count = cursor_wrap(message, rows, available);
++    if (row_count > available) {
++        char *last = rows[available - 2];
++        const char *end = cursor_fit(last, CURSOR_ROOM - 6, NULL);
++        strcpy(last + (end - last), "…");
++        strcpy(rows[available - 1], timer);
++        row_count = available;
++    }
++    const int top = (PW_STALL_CURSOR_SIDE - 10 * (row_count + hint_rows)) / 2;
++    for (size_t i = 0; i < PW_STALL_CURSOR_SIDE * PW_STALL_CURSOR_SIDE; i++) argb[i] = 0xd0101010u;
++    for (int i = 0; i < row_count; i++) cursor_row(argb, top + 10 * i, rows[i]);
++    for (int i = 0; i < hint_rows; i++) cursor_row(argb, top + 10 * (row_count + i), hints[polish][i]);
++}
++
+ /* ---- the threads' dump ----------------------------------------------------- */
+ 
+ const char *pw_stall_dump_where(uint32_t where)
+diff --git a/native/pw_stall.h b/native/pw_stall.h
+index b77f1f0..45d8e45 100644
+--- a/native/pw_stall.h
++++ b/native/pw_stall.h
+@@ -3,28 +3,15 @@
+ #define PW_STALL_H
+ /*
+  * PS5 PC Game Launcher (0.2.0-ps5steam.11): a game that shows nothing. A
+- * first start can compile shaders for minutes with only the loading spinner
+- * on screen, and a game that hangs leaves its last frame there; either way
+- * the player cannot tell waiting from a hang. The title watches for frames
+- * and, after PW_STALL_AFTER_MS without one, says so on the screen:
+- *   first   "Przygotowywanie gry… M:SS" (since the start), with
+- *           "(pierwsze uruchomienie może potrwać kilka minut)";
+- *   frozen  "Gra nie odpowiada od M:SS" (since the last frame);
+- * both with "Options + Create (1 s) — zamknij grę". A game has shown
+- * something by the loading spinner's rule; a frozen game is told apart from
+- * a still one only where frames keep coming while it runs (a Vulkan
+- * swapchain): a GDI game redraws only what changed. The first new frame ends
+- * the stall. The text is drawn by this file's own 5x10 dot font (the title
+- * has no font with Polish letters): ASCII letters, digits, a few marks, the
+- * letters ąćęłńóśźż, the ellipsis and the em dash.
++ * first start can compile shaders for minutes. The watchdog reports a
++ * missing first frame or a silent swapchain after PW_STALL_AFTER_MS.
++ * Runtime .39 shows preparation immediately on VideoOut's cursor and
++ * a warning over the last game image if a stream of flips stops. GDI
++ * can legitimately leave a still image up without submitting new frames.
+  *
+- * 0.2.0-ps5steam.20 (stall_text): the words come from the profile's [stall]
+- * section in the launcher's language (src/pw_stall_text.h), the title's
+- * English for every one it leaves out; the Polish above was the built-in
+- * text before. The font has the Polish capitals and the ASCII marks ' " ; =
+- * % & * _ [ ] < > # \ { | } too; other Latin letters fold to their base letter,
+- * typographic quotes and dashes to plain ones, anything else is '?'. A line
+- * wider than the image wraps at spaces (PW_STALL_WRAP_ROWS rows at most).
++ * The cursor uses the profile's [stall] first and frozen templates in the
++ * launcher's language, with Polish and English fallbacks. The font has
++ * Polish letters and folds other Latin letters to their base letter.
+  */
+ #include "../src/pw_stall_text.h"
+ #include <stddef.h>
+@@ -45,15 +32,104 @@ typedef struct PwStall {
+     uint64_t since_ns;      /* the stall's start of counting: started_ns or the last frame */
+     uint32_t count;         /* stalls begun */
+     int dumped;             /* PW_STALL_DUMP given */
++    int watch_frozen;       /* a swapchain stream was the last source of content */
+ } PwStall;
+ 
+-void pw_stall_init(PwStall *stall, uint64_t now_ns);
++static inline void pw_stall_init(PwStall *stall, uint64_t now_ns)
++{
++    *stall = (PwStall){ .started_ns = now_ns };
++}
++
+ /* One look: content, the game has shown something (it stays shown); frame,
+  * a new frame since the last look; watch_frozen, frames come while the game
+  * runs. Returns PW_STALL_* event bits; *after_ms is the stall's length when
+  * one began or ended (an end comes before a begin in the same look). */
+-unsigned pw_stall_tick(PwStall *stall, uint64_t now_ns, int content, int frame, int watch_frozen,
+-                       uint64_t *after_ms);
++static inline unsigned pw_stall_tick(PwStall *stall, uint64_t now_ns, int content, int frame, int watch_frozen,
++                                     uint64_t *after_ms)
++{
++    unsigned events = 0;
++    int want = PW_STALL_NONE;
++
++    if ((!stall->content && content) || (stall->content && frame)) stall->last_ns = now_ns;
++    stall->content |= content != 0;
++    const uint64_t since = stall->content ? stall->last_ns : stall->started_ns;
++    if (now_ns >= since && now_ns - since >= PW_STALL_AFTER_MS * 1000000ull) {
++        if (!stall->content) want = PW_STALL_FIRST;
++        else if (watch_frozen) want = PW_STALL_FROZEN;
++    }
++    if (stall->kind != PW_STALL_NONE && want != stall->kind) {
++        if (after_ms) *after_ms = (now_ns - stall->since_ns) / 1000000u;
++        stall->kind = PW_STALL_NONE;
++        events |= PW_STALL_ENDED;
++    }
++    if (want != PW_STALL_NONE && stall->kind == PW_STALL_NONE) {
++        stall->kind = want;
++        stall->since_ns = since;
++        stall->count++;
++        if (after_ms) *after_ms = (now_ns - since) / 1000000u;
++        events |= PW_STALL_BEGUN;
++    }
++    if (stall->kind != PW_STALL_NONE && !stall->dumped &&
++        now_ns - stall->since_ns >= PW_STALL_DUMP_MS * 1000000ull) {
++        stall->dumped = 1;
++        events |= PW_STALL_DUMP;
++    }
++    return events;
++}
++
++/* The cursor notice starts immediately. A menu or another cursor owner can
++ * cover it while the watchdog continues to track the game's presents. */
++static inline int pw_stall_notice(const PwStall *stall, int covered)
++{
++    return covered ? PW_STALL_NONE : !stall->content ? PW_STALL_FIRST : stall->kind;
++}
++
++/* RADV uses one flip serial for its swapchains and for the title's tiled
++ * GDI, spinner and QR flips. Sample with the count of successful title
++ * flips so only the swapchain's flips can arm the frozen watchdog. */
++static inline uint64_t pw_stall_swapchain_flips(int64_t flips, uint64_t title_flips)
++{
++    return flips > 0 && (uint64_t)flips > title_flips ? (uint64_t)flips - title_flips : 0;
++}
++
++/* A device-creation flip can precede a long load (Warcraft III). The
++ * spinner and the watchdog agree on when a swapchain has shown content. */
++static inline int pw_stall_swapchain_started(uint64_t flips)
++{
++    return flips >= 2;
++}
++
++static inline unsigned pw_stall_present_tick(PwStall *stall, uint64_t now_ns, int gdi_frame, int swapchain_frame,
++                                             uint64_t swapchain_flips, int legacy_content, uint64_t *after_ms)
++{
++    const int stream_frame = swapchain_frame && pw_stall_swapchain_started(swapchain_flips);
++    const int frame = gdi_frame || stream_frame;
++    if (frame) stall->watch_frozen = stream_frame && !gdi_frame;
++    return pw_stall_tick(stall, now_ns, frame || legacy_content, frame, stall->watch_frozen, after_ms);
++}
++
++enum { PW_STALL_CLOSE_MS = 1000, PW_STALL_CURSOR_SIDE = 64 };
++typedef struct PwStallClose { uint64_t since_ns; int held; } PwStallClose;
++
++/* Accept a new Options press while the frozen notice is up. A release,
++ * resume, higher-priority overlay or intercepted pad cancels the hold. */
++static inline int pw_stall_close_tick(PwStallClose *close, uint64_t now_ns, int frozen, int down, int pressed)
++{
++    if (!frozen || !down) close->held = 0;
++    else if (pressed) close->held = 1, close->since_ns = now_ns;
++    return close->held && now_ns >= close->since_ns && now_ns - close->since_ns >= PW_STALL_CLOSE_MS * 1000000ull;
++}
++
++typedef struct PwStallCursorText {
++    const char *first, *frozen;
++    int polish;
++} PwStallCursorText;
++
++/* The launcher passes localized profile strings to the menu and stall
++ * notice. Use those to choose the fallback language before the game locale. */
++int pw_stall_polish(const char *menu_title, const PwStallCursorText *text, const char *locale);
++void pw_stall_cursor_draw(uint32_t argb[PW_STALL_CURSOR_SIDE * PW_STALL_CURSOR_SIDE], int kind,
++                          const PwStallCursorText *text, uint64_t elapsed_ms);
+ /* How long the stall now has lasted, as shown (0 without one). */
+ uint64_t pw_stall_elapsed_ms(const PwStall *stall, uint64_t now_ns);
+ const char *pw_stall_kind_name(int kind);
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 28a8550..e7478d5 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -632,38 +632,20 @@ static void vulkan_frames_resolve(VulkanFrames *vf, const PwPrxDescriptor *ntdll
+ 
+ /*
+  * While a game loads, Wine and the game show nothing for seconds: the
+- * title shows a spinner (src/pw_spinner.h) until the game's first frame
+- * with content, or until it has presented with Vulkan for a second on end.
+- * One present is not enough: a Direct3D game presents once when it creates
+- * its device, then loads for seconds (Warcraft III: 25 s, measured). Blank
+- * frames until then are not shown. Half a second passes first, so a game
+- * that is quick to show something never flashes it.
++ * title shows a spinner (src/pw_spinner.h) until a swapchain starts
++ * streaming or a GDI frame has content. Blank GDI frames until then are skipped.
++ * Half a second passes before the spinner, so a game that is quick to
++ * show something never flashes it.
+  */
+-/* PS5 PC Game Launcher (0.2.0-ps5steam.11): a game that shows nothing for
+- * PW_STALL_AFTER_MS gets the overlay of native/pw_stall.h (the loading
+- * spinner's image while it has shown nothing, a black one when its
+- * swapchain stopped), unless [debug] env = PW_STALL_OVERLAY=0; at
+- * PW_STALL_DUMP_MS the session log gets where its threads are, twice
+- * (Wine patch 0995), unless PW_STALL_DUMP=0. */
++/* Runtime .39: VideoOut's cursor carries the startup and stalled messages.
++ * The .11 watchdog still logs stalls and can dump the Wine threads (0995).
++ * PW_STALL_OVERLAY=0 and PW_STALL_DUMP=0 control them independently. */
+ static PwStall stall;
+ static int stall_overlay = 1, stall_dump = 1;
+-/* PS5 PC Game Launcher (stall_text, 0.2.0-ps5steam.20): the overlay's words from the profile's [stall] in the launcher's
+- * language (src/pw_stall_text.h), the title's English for the rest; with [overlay] menu = on the close line says that a
+- * short Options + Create opens the menu (while the game draws) and holding it for a second quits. */
+-static PwStallTexts stall_texts;
+-static void stall_texts_start(const PwGameProfile *game)
+-{
+-    unsigned texts = 0;
+-    memset(&stall_texts, 0, sizeof(stall_texts));
+-    for (int i = 0; game && i < PW_STALL_TEXTS; i++)
+-        if (game->stall.text[i][0]) { stall_texts.text[i] = game->stall.text[i]; texts++; }
+-    stall_texts.menu = game && game->overlay.menu;
+-    PS5LOG_LOG("PW_WINE64 stall texts=%u menu=%d", texts, stall_texts.menu);
+-}
+ /* PS5 PC Game Launcher: [debug] env = PW_THREAD_DUMP_MS=<ms> dumps the threads once at that time after the start, frames
+  * or not (Horizon Zero Dawn presented black frames, so no stall ever began); 0 or unset: off. */
+ static unsigned thread_dump_at_ms;
+-enum { PW_WINE64_STALL_REDRAW_MS = 250, PW_WINE64_VK_CHANGES_LOGGED = 40, PW_WINE64_STALL_WAIT_MS = 20 };
++enum { PW_WINE64_VK_CHANGES_LOGGED = 40, PW_WINE64_STALL_WAIT_MS = 20 };
+ 
+ enum { PW_WINE64_SPINNER_DELAY_MS = 500, PW_WINE64_SPINNER_STEP_MS = 83,
+        PW_WINE64_PRESENTING_MS = 1000 };
+@@ -701,9 +683,6 @@ static const PwPresentFrame *loading_frame(Loading *loading, uint64_t now, uint6
+     }
+     pw_spinner_draw(loading->pixels, PW_SPINNER_WIDTH, PW_SPINNER_HEIGHT, PW_SPINNER_WIDTH,
+                     loading->step++);
+-    if (stall_overlay && stall.kind == PW_STALL_FIRST)
+-        pw_stall_draw_texts(loading->pixels, PW_SPINNER_WIDTH, PW_SPINNER_HEIGHT, PW_SPINNER_WIDTH, &stall_texts, stall.kind,
+-                            pw_stall_elapsed_ms(&stall, now));
+     loading->next_ns = now + PW_WINE64_SPINNER_STEP_MS * 1000000ull;
+     *frame = (PwPresentFrame){ (const uint8_t *)loading->pixels, PW_SPINNER_WIDTH, PW_SPINNER_HEIGHT,
+                                PW_SPINNER_WIDTH * 4, PW_PRESENT_BGRX8 };
+@@ -734,8 +713,8 @@ static int vulkan_frames_flip(VulkanFrames *vf, const PwPresentFrame *frame, int
+     return status == 0;
+ }
+ 
+-/* 1 when the newest GDI frame, or the spinner while the game loads, was
+- * shown through the Vulkan driver. A game presenting has shown content. */
++/* 1 when a GDI game frame was shown through RADV. The spinner and the
++ * diagnostic fallback for drivers without flip stats are separate. */
+ static int vulkan_frames_show(VulkanFrames *vf, uint64_t *sequence, int scaling, Loading *loading,
+                               uint64_t now, uint64_t started)
+ {
+@@ -745,8 +724,8 @@ static int vulkan_frames_show(VulkanFrames *vf, uint64_t *sequence, int scaling,
+ 
+     if (!vf->tiled) return 0;
+     if (!vf->idle()) {
+-        if (!loading->presenting_since) loading->presenting_since = now;
+-        else if (now - loading->presenting_since >= PW_WINE64_PRESENTING_MS * 1000000ull)
++        if (!vf->stats && !loading->presenting_since) loading->presenting_since = now;
++        else if (!vf->stats && now - loading->presenting_since >= PW_WINE64_PRESENTING_MS * 1000000ull)
+             loading_done(loading, "vulkan");
+         return 0;
+     }
+@@ -758,7 +737,7 @@ static int vulkan_frames_show(VulkanFrames *vf, uint64_t *sequence, int scaling,
+         return vulkan_frames_flip(vf, &frame, scaling);
+     }
+     if ((next = loading_frame(loading, now, started, &spinner)))
+-        return vulkan_frames_flip(vf, next, PW_PRESENT_SCALE_FIT);
++        (void)vulkan_frames_flip(vf, next, PW_PRESENT_SCALE_FIT);
+     return 0;
+ }
+ 
+@@ -1120,6 +1099,82 @@ static int (*hud_cpu_temperature)(int *);
+ static int (*hud_soc_temperature)(int, int *);
+ static PwPerfSampler hud_sampler;
+ 
++/* Startup/stall uses the same plane. QR and menu can replace it directly;
++ * the HUD waits while it owns the plane. */
++typedef int (*OverlayCursor)(const uint32_t *, uint32_t, int);
++static struct {
++    int where, kind;   /* where: 0 hidden, 1 title, 2 RADV */
++    uint64_t second, draw_after, hide_after;
++    PwVideoOutPs5 *title;
++    OverlayCursor vk;
++    PwStallCursorText text;
++} stall_cursor;
++
++_Static_assert(PW_STALL_CURSOR_SIDE == PW_PERF_HUD_SIDE, "the notice fits VideoOut's cursor");
++
++static void stall_cursor_lost(int where)
++{
++    if (stall_cursor.where == where) stall_cursor.where = 0;
++}
++
++/* VideoOut opens before pw_wine_start_environment applies [debug] env. */
++static const char *startup_env(const PwWineStartConfig *config, const char *name)
++{
++    for (uint32_t i = config->extra_env_count; i; i--)
++        if (!strcmp(config->extra_env[i - 1].name, name)) return config->extra_env[i - 1].value;
++    return getenv(name);
++}
++
++static void stall_cursor_update(PwVideoOutPs5 *title, OverlayCursor vk, int kind, uint64_t now)
++{
++    if (!kind) {
++        if (!stall_cursor.where || now < stall_cursor.hide_after) return;
++        const int rc = stall_cursor.where == 2 ? stall_cursor.vk(NULL, 0, 0) :
++                       pw_videoout_ps5_overlay(stall_cursor.title, NULL, 0, 0, 0);
++        if (rc == 0 || (stall_cursor.where == 2 && rc == 1)) stall_cursor.where = 0;
++        else stall_cursor.hide_after = now + PW_WINE64_HUD_RETRY_MS * 1000000ull;
++        return;
++    }
++
++    const int where = vk ? 2 : title ? 1 : 0;
++    if (!where || now < stall_cursor.draw_after) return;
++    const uint64_t since = kind == PW_STALL_FIRST ? stall.started_ns : stall.last_ns;
++    const uint64_t elapsed = now >= since ? now - since : 0;
++    const uint64_t second = elapsed / 1000000000ull;
++    if (stall_cursor.where == where && stall_cursor.kind == kind && stall_cursor.second == second) return;
++
++    static uint32_t image[PW_PERF_HUD_PIXELS];
++    static unsigned failures;
++    int rc, installed;
++    pw_stall_cursor_draw(image, kind, &stall_cursor.text, elapsed / 1000000u);
++    if (vk) {
++        rc = vk(image, PW_VIDEOOUT_PLACE_BOTTOM_LEFT, 1);
++        installed = rc == 0 || rc == -2;   /* -2: only its position failed */
++    } else {
++        uint32_t x, y;
++        const int enabled = title->cursor_enabled;
++        const unsigned slot = title->cursor_slot;
++        pw_perf_hud_position(PW_PERF_HUD_BOTTOM_LEFT, 2u * PW_PERF_HUD_SIDE,
++                             PW_VIDEOOUT_PS5_WIDTH, PW_VIDEOOUT_PS5_HEIGHT, &x, &y);
++        rc = pw_videoout_ps5_overlay(title, image, x, y, 1);
++        installed = title->cursor_enabled && (!enabled || title->cursor_slot != slot);
++    }
++    if (installed) {
++        stall_cursor.where = where;
++        stall_cursor.kind = rc == 0 ? kind : PW_STALL_NONE;
++        stall_cursor.second = second;
++        stall_cursor.title = title;
++        stall_cursor.vk = vk;
++        stall_cursor.hide_after = 0;
++        if (hud_where == where) hud_where = 0;
++    }
++    if (rc) {
++        stall_cursor.draw_after = now + PW_WINE64_HUD_RETRY_MS * 1000000ull;
++        if (failures++ < PW_WINE64_HUD_LOGGED)
++            PS5LOG_LOG("PW_WINE64 stall cursor on=%s rc=%d", vk ? "vulkan" : "title", rc);
++    }
++}
++
+ static void url_start(const PwGameProfile *game)
+ {
+     unsigned texts = 0;
+@@ -1208,6 +1263,7 @@ static void session_end(void)
+ {
+     static int ended;
+     if (__atomic_exchange_n(&ended, 1, __ATOMIC_ACQ_REL)) return;
++    if (stall_cursor.where == 2 && stall_cursor.vk) (void)stall_cursor.vk(NULL, 0, 0);
+     if (session_pad && session_pad->opened) {
+         trigger_extras_off(session_pad);
+         profile_light_off(session_pad);
+@@ -2082,11 +2138,14 @@ int main(int argc, char **argv)
+     uint64_t shown_sequence = 0, shown = 0, posted = 0, refused = 0;
+     VulkanFrames vulkan_frames = { 0 };
+     Loading loading = { 0 };
++    PwUrlCursorState qr_cursor = { 0 };
++    PwStallClose options_hold = { 0 };
+     ps5log_config log_config;
+     PwPadPs5Ops pad_ops;
+     int status, video_status = PW_ERR_STATE, pad_status = PW_ERR_STATE, hid_status = PW_ERR_STATE;
+     uint64_t close_requested = 0, combo_ticks = 0, started = now_ns();
+ 
++    pw_stall_init(&stall, started);
+     ps5log_config_defaults(&log_config);
+     if (ps5log_load_config(ps5log_default_conf_paths, ps5log_default_conf_path_count,
+                            &log_config, NULL) == 0)
+@@ -2461,6 +2520,21 @@ int main(int argc, char **argv)
+             }
+         }
+         video_status = pw_videoout_ps5_open(&video);
++        {
++            const char *enabled = startup_env(&config, "PW_STALL_OVERLAY");
++            const char *locale = startup_env(&config, "LC_ALL");
++            if (!locale || !*locale) locale = startup_env(&config, "LC_MESSAGES");
++            if (!locale || !*locale) locale = startup_env(&config, "LANG");
++            stall_overlay = !(enabled && enabled[0] == '0');
++            if (game) {
++                stall_cursor.text.first = game->stall.text[PW_STALL_TEXT_FIRST];
++                stall_cursor.text.frozen = game->stall.text[PW_STALL_TEXT_FROZEN];
++            }
++            stall_cursor.text.polish = pw_stall_polish(game ? game->overlay.text[PW_OVERLAY_TEXT_TITLE] : NULL,
++                                                      &stall_cursor.text, locale);
++            if (stall_overlay && video_status == PW_OK)
++                stall_cursor_update(&video, NULL, PW_STALL_FIRST, now_ns());
++        }
+         /* PS5 PC Game Launcher (refresh_120, from PC5's 0096): [display] refresh = 120 asks RADV for VideoOut's
+          * 119.88 Hz output (RADV 0004/0008: PW_PC5_HIGH_REFRESH=1; 0010 keeps it under VRR) and, where the TV
+          * takes it, tells Wine (WINE_PS5_REFRESH=120: Wine 1079/1080 report and keep 120 Hz modes); refresh = 60
+@@ -2690,8 +2764,7 @@ int main(int argc, char **argv)
+         (void)pw_netsource_ps5_probe(net_log);
+         const char *invert = getenv("PW_MOUSE_WHEEL_INVERT");
+         mouse_wheel_invert = invert && invert[0] == '1';
+-        const char *overlay = getenv("PW_STALL_OVERLAY"), *dump = getenv("PW_STALL_DUMP");
+-        stall_overlay = !(overlay && overlay[0] == '0');
++        const char *dump = getenv("PW_STALL_DUMP");
+         stall_dump = !(dump && dump[0] == '0');
+         const char *dump_at = getenv("PW_THREAD_DUMP_MS");
+         if (dump_at) {
+@@ -2703,7 +2776,6 @@ int main(int argc, char **argv)
+             (uintptr_t)pw_prx_lookup(start.descriptor, "__wine_ps5_thread_dump");
+         PS5LOG_LOG("PW_WINE64 stall watch overlay=%d dump=%d threads=%d after_ms=%d", stall_overlay, stall_dump,
+                    thread_dump != NULL, PW_STALL_AFTER_MS);
+-        stall_texts_start(game);
+         /* The runtime.ini 0.2.0-ps5steam.12 wrote beside Beyond: Two Souls did
+          * nothing (native/pw_game_ini.h); Wine patch 0999 does its job now. */
+         if (game && game_host_dir[0]) {
+@@ -2754,7 +2826,7 @@ int main(int argc, char **argv)
+         pw_diagnostics_tick(now);
+         PwPresentView view;
+         PwWineInput events[2 * PW_GAME_BUTTON_COUNT + 1];
+-        int presented = 0;
++        int presented = 0, game_frame = 0, swapchain_frame = 0, frozen_notice = 0;
+ 
+         /* The USB keyboard and mouse; one plugged in later is found by a
+          * retry every few seconds. */
+@@ -2874,7 +2946,6 @@ int main(int argc, char **argv)
+             static int screen_shown, screen_counted;
+             /* .38: the QR code's picture on the cursor (pw_url_cursor_*): an older address's picture stays to be hidden
+              * until the newer one replaced it, also when the newer one is closed before its picture made it */
+-            static PwUrlCursorState qr_cursor;
+             static uint32_t *url_pixels;
+             char url[PW_URL_BYTES];
+             if (take_url(url, sizeof(url))) {
+@@ -2946,8 +3017,11 @@ int main(int argc, char **argv)
+                         const int scale = pw_url_overlay_cursor(&url_overlay, image);
+                         const int rc = url_cursor(image, 0, 1);
+                         pw_url_cursor_result(&qr_cursor, step, rc, now, PW_WINE64_URL_RETRY_MS * 1000000ull);
+-                        if (rc == 0 && hud_where == 2) hud_where = 0;   /* the QR code took the overlay's cursor (the same one) */
+-                        if (rc == 0 && menu_where == 2) menu_where = 0, pw_overlay_cursor_hidden(&overlay);   /* and the menu's picture's */
++                        if (pw_overlay_cursor_installed(1, rc, 0)) {
++                            stall_cursor_lost(2);
++                            if (hud_where == 2) hud_where = 0;
++                            if (menu_where == 2) menu_where = 0, pw_overlay_cursor_hidden(&overlay);
++                        }
+                         if (url_lines++ < PW_WINE64_URL_LOGGED) PS5LOG_LOG("PW_WINE64 url cursor rc=%d scale=%d", rc, scale);
+                     } else if (step == PW_URL_CURSOR_HIDE) {
+                         const int hid = url_cursor(NULL, 0, 0);
+@@ -2960,7 +3034,8 @@ int main(int argc, char **argv)
+                 /* the full picture while no swapchain has presented for a second */
+                 if (vk && vulkan_frames.idle && !vulkan_frames.idle()) last_busy = now;
+                 /* (never under the performance overlay: while its hide has not succeeded, hud_where 2, the picture waits) */
+-                if (url_overlay.visible && vk && hud_where != 2 && menu_where != 2 && vulkan_frames.tiled && vulkan_frames.idle &&
++                if (url_overlay.visible && vk && hud_where != 2 && menu_where != 2 && stall_cursor.where != 2 &&
++                    vulkan_frames.tiled && vulkan_frames.idle &&
+                     now - last_busy >= PW_WINE64_URL_IDLE_MS * 1000000ull && now >= screen_at && vulkan_frames.idle()) {
+                     if (!url_pixels) {
+                         void *pixels = mmap(NULL, (size_t)PW_SPINNER_WIDTH * PW_SPINNER_HEIGHT * 4, PROT_READ | PROT_WRITE,
+@@ -3009,7 +3084,8 @@ int main(int argc, char **argv)
+                 }
+             } else if (menu_where) {
+                 hud_where = 0;   /* the menu's picture has the cursor: the HUD's turn comes after it closes */
+-            } else if (now - hud_at >= (hud_where ? PW_PERF_HUD_PERIOD_MS : PW_WINE64_HUD_RETRY_MS) * 1000000ull) {
++            } else if (!stall_cursor.where &&
++                       now - hud_at >= (hud_where ? PW_PERF_HUD_PERIOD_MS : PW_WINE64_HUD_RETRY_MS) * 1000000ull) {
+                 PwPerfReading r;
+                 PwPerfStats st;
+                 struct rusage usage;
+@@ -3207,6 +3283,8 @@ int main(int argc, char **argv)
+                 if (want && current) pw_overlay_cursor_drawn(&overlay);   /* these lines are up */
+                 if (want && now >= menu_retry && !current) {
+                     int rc;
++                    const int cursor_enabled = video.cursor_enabled;
++                    const unsigned cursor_slot = video.cursor_slot;
+                     pw_perf_hud_text((const char (*)[PW_PERF_HUD_COLUMNS + 1])lines.line, PW_OVERLAY_CURSOR_LINES,
+                                      lines.mark_line, lines.mark_column, lines.mark_width, menu_image);
+                     if (menu_vk) rc = vulkan_frames.overlay(menu_image, PW_VIDEOOUT_PLACE_CENTRE, 1);
+@@ -3215,15 +3293,18 @@ int main(int argc, char **argv)
+                     if (rc == 0) {
+                         if (!menu_where) menu_shows++;
+                         menu_where = menu_vk ? 2 : 1, shown_lines = lines, hud_where = 0;
++                        stall_cursor_lost(menu_where);
+                         if (menu_vk) hud_cursor = vulkan_frames.overlay;   /* for the hide at the end */
+                         pw_overlay_cursor_drawn(&overlay);
+                     } else {
+                         menu_failed++, menu_retry = now + PW_WINE64_HUD_RETRY_MS * 1000000ull;
+                         /* .38 review: the image may be up although the show failed (its position refused): the picture
+                          * is ours to hide, but not the one drawn - shown_lines can match no lines */
+-                        if (pw_overlay_cursor_installed(menu_vk, rc, video.cursor_enabled)) {
++                        if (pw_overlay_cursor_installed(menu_vk, rc, video.cursor_enabled &&
++                                                        (!cursor_enabled || video.cursor_slot != cursor_slot))) {
+                             if (!menu_where) menu_shows++;
+                             menu_where = menu_vk ? 2 : 1, hud_where = 0, overlay.pictured = 1;
++                            stall_cursor_lost(menu_where);
+                             memset(&shown_lines, 0xff, sizeof(shown_lines));
+                             if (menu_vk) hud_cursor = vulkan_frames.overlay;
+                         }
+@@ -3415,10 +3496,37 @@ int main(int argc, char **argv)
+             !__atomic_load_n(&display_closed, __ATOMIC_RELAXED)) {
+             int closed = video_status == PW_OK ? pw_videoout_ps5_close(&video) : PW_OK;
+             video_status = PW_ERR_STATE;
++            stall_cursor_lost(1);
+             __atomic_store_n(&display_closed, 1, __ATOMIC_RELEASE);
+             PS5LOG_LOG("PW_WINE64 display released to vulkan close=%s shown=%llu",
+                        pw_result_name(closed), (unsigned long long)shown);
+         }
++        static uint64_t swapchain_flips, vk_changes;
++        static int vk_presenting = -1, vk_seen;
++        const int vk = __atomic_load_n(&display_closed, __ATOMIC_ACQUIRE);
++        if (vk) {
++            if (!vulkan_frames.resolved) vulkan_frames_resolve(&vulkan_frames, start.descriptor);
++            if (vulkan_frames.stats) {
++                int64_t flips = 0;
++                uint32_t queued = 0;
++                uint64_t waiting = 0;
++                vulkan_frames.stats(&flips, &queued, &waiting);
++                const uint64_t count = pw_stall_swapchain_flips(flips, vulkan_frames.shown);
++                swapchain_frame = count > swapchain_flips;
++                swapchain_flips = count;
++                if (swapchain_frame && pw_stall_swapchain_started(count)) loading_done(&loading, "vulkan");
++            }
++            if (vulkan_frames.idle) {
++                const int presenting = !vulkan_frames.idle();
++                if (presenting) vk_seen = 1;
++                if (presenting != vk_presenting) {
++                    if (vk_changes++ < PW_WINE64_VK_CHANGES_LOGGED)
++                        PS5LOG_LOG("PW_WINE64 vk presenting=%d at_ms=%llu", presenting,
++                                   (unsigned long long)((now - started) / 1000000u));
++                    vk_presenting = presenting;
++                }
++            }
++        }
+         if (video_status == PW_OK && frame_shown) {
+             PwPresentFrame spinner;
+             const PwPresentFrame *next;
+@@ -3427,58 +3535,32 @@ int main(int argc, char **argv)
+                                        &view) == 1 && loading_admits(&loading, &view)) {
+                 if (show_scaled(&video, &view, scaling) == PW_OK) {
+                     shown++;          /* present waits for the vblank */
+-                    presented = 1;
++                    game_frame = presented = 1;
+                 }
+             } else if ((next = loading_frame(&loading, now, started, &spinner)) &&
+                        pw_videoout_ps5_present_scaled(&video, next, PW_PRESENT_SCALE_FIT, 0) == PW_OK) {
+                 presented = 1;
+             }
+-        } else if (frame_shown && __atomic_load_n(&display_closed, __ATOMIC_ACQUIRE)) {
+-            if (!vulkan_frames.resolved) vulkan_frames_resolve(&vulkan_frames, start.descriptor);
+-            (void)vulkan_frames_show(&vulkan_frames, &shown_sequence, scaling, &loading, now, started);
++        } else if (frame_shown && vk) {
++            game_frame = vulkan_frames_show(&vulkan_frames, &shown_sequence, scaling, &loading, now, started);
+         }
+-        /* PS5 PC Game Launcher (0.2.0-ps5steam.11): a frame is one the game put
+-         * (GDI) or its swapchain presenting (RADV's VideoOut WSI is busy for
+-         * 150 ms after a swapchain's flip; the title's own flips leave it
+-         * idle). Only a swapchain's frames tell a hang from a still screen. */
+-        if (status == PW_OK) {
+-            static uint64_t stall_put, stall_next_draw, vk_changes;
+-            static int vk_presenting = -1, vk_seen;
+-            static uint32_t *stall_pixels;
+-            int frame = 0, before = stall.kind;
++        {
++            static uint64_t stall_put;
++            const int before = stall.kind;
+             uint64_t put = __atomic_load_n(&frames.sequence, __ATOMIC_RELAXED), after = 0;
+-
+-            if (!stall.started_ns) pw_stall_init(&stall, started);
+-            if (put != stall_put) { stall_put = put; frame = 1; }
+-            if (__atomic_load_n(&display_closed, __ATOMIC_ACQUIRE) && vulkan_frames.resolved && vulkan_frames.idle) {
+-                int presenting = !vulkan_frames.idle();
+-                /* With RADV's counters a frame is a flip that happened: a present stuck on its fence keeps the
+-                 * swapchain busy but shows nothing (Horizon Zero Dawn), and the stall watch then dumps the threads. */
+-                if (presenting) vk_seen = 1;
+-                if (vulkan_frames.stats) {
+-                    static int64_t flips_seen;
+-                    int64_t flips = 0; uint32_t queued = 0; uint64_t waiting = 0;
+-                    vulkan_frames.stats(&flips, &queued, &waiting);
+-                    if (flips != flips_seen) { flips_seen = flips; frame = 1; }
+-                } else if (presenting) {
+-                    frame = 1;
+-                }
+-                if (presenting != vk_presenting) {
+-                    if (vk_changes++ < PW_WINE64_VK_CHANGES_LOGGED)
+-                        PS5LOG_LOG("PW_WINE64 vk presenting=%d at_ms=%llu", presenting,
+-                                   (unsigned long long)((now - started) / 1000000u));
+-                    vk_presenting = presenting;
+-                }
+-            }
+-            /* PS5 PC Game Launcher (memory_guard): the frame watch's count. A swapchain's frames, or any
+-             * frame until the first; after a GDI game's first frame every sample counts as one (a still
+-             * GDI screen sends nothing, so only a swapchain tells a hang). */
++            /* The memory guard also tracks GDI submissions. After the first,
++             * a still GDI screen is normal. */
+             {
+                 static uint64_t guard_count, guard_any;
+-                if (frame) guard_count++, guard_any = 1;
++                if (put != stall_put || swapchain_frame || (!vulkan_frames.stats && vk_presenting > 0))
++                    guard_count++, guard_any = 1;
++                stall_put = put;
+                 guard_tick(now, vk_seen || !guard_any ? guard_count : guard_count + tick);
+             }
+-            unsigned events = pw_stall_tick(&stall, now, loading.content, frame, vk_seen, &after);
++            const int legacy_content = !vulkan_frames.stats && loading.presenting_since &&
++                                       now - loading.presenting_since >= PW_WINE64_PRESENTING_MS * 1000000ull;
++            unsigned events = pw_stall_present_tick(&stall, now, game_frame, swapchain_frame, swapchain_flips,
++                                                    legacy_content, &after);
+             if (events & PW_STALL_ENDED)
+                 PS5LOG_LOG("PW_WINE64 stall end kind=%s after_ms=%llu", pw_stall_kind_name(before),
+                            (unsigned long long)after);
+@@ -3492,28 +3574,15 @@ int main(int argc, char **argv)
+                 thread_dump_at_ms = 0;
+                 stall_dump_start();
+             }
+-            /* frozen: the swapchain stopped, its last frame on the screen */
+-            if (stall_overlay && stall.kind == PW_STALL_FROZEN && !url_overlay.visible && vulkan_frames.tiled && vulkan_frames.idle &&
+-                now >= stall_next_draw && vulkan_frames.idle()) {
+-                if (!stall_pixels) {
+-                    void *pixels = mmap(NULL, (size_t)PW_SPINNER_WIDTH * PW_SPINNER_HEIGHT * 4,
+-                                        PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+-                    stall_pixels = pixels == MAP_FAILED ? NULL : pixels;
+-                }
+-                if (stall_pixels) {
+-                    const PwPresentFrame image = { (const uint8_t *)stall_pixels, PW_SPINNER_WIDTH, PW_SPINNER_HEIGHT,
+-                                                   PW_SPINNER_WIDTH * 4, PW_PRESENT_BGRX8 };
+-                    memset(stall_pixels, 0, (size_t)PW_SPINNER_WIDTH * PW_SPINNER_HEIGHT * 4);
+-                    pw_stall_draw_texts(stall_pixels, PW_SPINNER_WIDTH, PW_SPINNER_HEIGHT, PW_SPINNER_WIDTH, &stall_texts,
+-                                        stall.kind, pw_stall_elapsed_ms(&stall, now));
+-                    (void)vulkan_frames_flip(&vulkan_frames, &image, PW_PRESENT_SCALE_FIT);
+-                }
+-                stall_next_draw = now + PW_WINE64_STALL_REDRAW_MS * 1000000ull;
+-            }
++            const int notice = pw_stall_notice(&stall, !stall_overlay || close_requested ||
++                                               overlay.open || menu_where || url_overlay.visible || qr_cursor.up);
++            if (notice || stall_cursor.where)
++                stall_cursor_update(video_status == PW_OK ? &video : NULL, vk ? vulkan_frames.overlay : NULL, notice, now);
++            frozen_notice = notice == PW_STALL_FROZEN && stall_cursor.where && stall_cursor.kind == notice;
+         }
+         if (!presented) usleep(PW_WINE64_TICK_US);
+ 
+-        /* Closing: Options+Create held for a second, or the deadline, asks
++        /* Closing: Options+Create, Options during the frozen notice, or the deadline asks
+          * the game to close with Alt+F4; Wine's exit then restarts the
+          * title (on_exit_report). A game that does not close is left. */
+         if (pad_status == PW_OK && (pad.core.pressed_edges & PAD_CREATE) &&
+@@ -3521,8 +3590,12 @@ int main(int argc, char **argv)
+             PS5LOG_LOG("PW_WINE64 marker by=player tick=%llu", (unsigned long long)tick);
+         combo_ticks = pad_status == PW_OK && (pad.core.previous_buttons & PAD_CLOSE) == PAD_CLOSE ?
+                       combo_ticks + 1 : 0;
++        const int hold_to_close = (frozen_notice || options_hold.held) &&
++            pw_stall_close_tick(&options_hold, now, frozen_notice,
++            pad_read && !pad.intercepted && pad.core.connected && (pad.core.previous_buttons & PAD_CLOSE) == PAD_OPTIONS,
++            (pad.core.pressed_edges & PAD_OPTIONS) != 0);
+         if (!close_requested &&
+-            (combo_ticks >= PW_WINE64_TICKS_PER_S || guard_close_pending || overlay_exit ||
++            (combo_ticks >= PW_WINE64_TICKS_PER_S || hold_to_close || guard_close_pending || overlay_exit ||
+              (PW_WINE64_SECONDS && now - started >= (uint64_t)PW_WINE64_SECONDS * 1000000000u))) {
+             static const PwWineInput alt_f4[] = {
+                 { PW_WINE_INPUT_KEY, 0x12, 0, 0, 1 }, { PW_WINE_INPUT_KEY, 0x73, 0, 0, 1 },
+@@ -3540,7 +3613,7 @@ int main(int argc, char **argv)
+             for (size_t i = 0; post_input && i < sizeof(alt_f4) / sizeof(alt_f4[0]); i++)
+                 (void)post_input(&alt_f4[i]);
+             PS5LOG_LOG("PW_WINE64 close requested by=%s", combo_ticks >= PW_WINE64_TICKS_PER_S ? "combo" :
+-                       guard_close_pending ? "guard" : overlay_exit ? "overlay" : "deadline");
++                       hold_to_close ? "stall-options" : guard_close_pending ? "guard" : overlay_exit ? "overlay" : "deadline");
+             if (overlay_on && set_menu) set_menu(NULL);   /* the menu goes with the game */
+         }
+         if (close_requested && now - close_requested >= (uint64_t)PW_WINE64_CLOSE_WAIT_S * 1000000000u) {
+diff --git a/tests/test_pw_stall.c b/tests/test_pw_stall.c
+index d2c3ee8..39e65d4 100644
+--- a/tests/test_pw_stall.c
++++ b/tests/test_pw_stall.c
+@@ -14,6 +14,125 @@ static uint32_t lit(uint32_t colour)
+     return n;
+ }
+ 
++static void cursor_notice(void)
++{
++    PwStall s;
++    pw_stall_init(&s, 0);
++    assert(pw_stall_notice(&s, 0) == PW_STALL_FIRST);
++    assert(pw_stall_notice(&s, 1) == PW_STALL_NONE);
++    /* Spinner and QR flips are included in RADV's total. No game frame yet. */
++    assert(pw_stall_swapchain_flips(-1, 0) == 0);
++    assert(pw_stall_swapchain_flips(15, 15) == 0);
++    assert(pw_stall_swapchain_flips(16, 15) == 1);
++    assert(pw_stall_swapchain_flips(22, 20) == 2);
++    assert(pw_stall_tick(&s, 3 * S, 0, 0, 0, NULL) == 0);
++    assert(pw_stall_notice(&s, 0) == PW_STALL_FIRST);
++
++    /* Warcraft III presents at device creation, then loads for 25 s. */
++    assert(!pw_stall_swapchain_started(1) && pw_stall_swapchain_started(2));
++    assert(pw_stall_present_tick(&s, 4 * S, 0, 1, 1, 0, NULL) == 0);
++    assert(pw_stall_notice(&s, 0) == PW_STALL_FIRST);
++    assert(pw_stall_present_tick(&s, 14 * S, 0, 0, 1, 0, NULL) == PW_STALL_BEGUN);
++    assert(pw_stall_notice(&s, 0) == PW_STALL_FIRST && !s.watch_frozen);
++    assert(pw_stall_present_tick(&s, 29 * S - 1, 0, 0, 1, 0, NULL) == PW_STALL_DUMP);
++    assert(pw_stall_notice(&s, 0) == PW_STALL_FIRST);
++    assert(pw_stall_present_tick(&s, 29 * S, 0, 1, 2, 0, NULL) == PW_STALL_ENDED);
++    assert(pw_stall_notice(&s, 0) == PW_STALL_NONE && s.watch_frozen);
++
++    for (uint64_t t = 30 * S, flips = 3; t <= 45 * S; t += 5 * S, flips++) {
++        assert(pw_stall_present_tick(&s, t, 0, 1, flips, 0, NULL) == 0);
++        assert(pw_stall_notice(&s, 0) == PW_STALL_NONE);   /* a loading screen still presenting */
++    }
++    assert(pw_stall_present_tick(&s, 55 * S - 1, 0, 0, 6, 0, NULL) == 0);
++    assert(pw_stall_present_tick(&s, 55 * S, 0, 0, 6, 0, NULL) == PW_STALL_BEGUN);
++    assert(pw_stall_notice(&s, 0) == PW_STALL_FROZEN);
++    assert(pw_stall_notice(&s, 1) == PW_STALL_NONE);   /* menu open */
++    assert(pw_stall_present_tick(&s, 58 * S, 0, 0, 6, 0, NULL) == 0);
++    assert(pw_stall_notice(&s, 0) == PW_STALL_FROZEN && pw_stall_elapsed_ms(&s, 58 * S) == 13000);
++    assert(pw_stall_present_tick(&s, 59 * S, 0, 1, 7, 0, NULL) == PW_STALL_ENDED);
++    assert(pw_stall_notice(&s, 0) == PW_STALL_NONE);
++    assert(pw_stall_present_tick(&s, 69 * S, 0, 0, 7, 0, NULL) == PW_STALL_BEGUN);
++    assert(pw_stall_present_tick(&s, 70 * S, 1, 0, 7, 0, NULL) == PW_STALL_ENDED);   /* GDI takes over */
++    assert(pw_stall_present_tick(&s, 85 * S, 0, 0, 7, 0, NULL) == 0 && pw_stall_notice(&s, 0) == PW_STALL_NONE);
++
++    pw_stall_init(&s, 0);
++    assert(!pw_stall_present_tick(&s, S, 1, 0, 0, 0, NULL));
++    assert(pw_stall_notice(&s, 0) == PW_STALL_NONE);   /* first GDI frame counts */
++    pw_stall_init(&s, 0);
++    assert(!pw_stall_present_tick(&s, S, 0, 0, 0, 1, NULL));
++    assert(pw_stall_notice(&s, 0) == PW_STALL_NONE && !s.watch_frozen);   /* legacy one-second rule */
++}
++
++static void cursor_close(void)
++{
++    PwStallClose close = { 0 };
++    assert(!pw_stall_close_tick(&close, 0, 0, 1, 1));   /* ordinary Options press */
++    assert(!pw_stall_close_tick(&close, S, 1, 1, 0));   /* held before the warning */
++    assert(!pw_stall_close_tick(&close, 2 * S, 1, 1, 1));
++    assert(!pw_stall_close_tick(&close, 0, 1, 1, 0));   /* clock read failed */
++    assert(!pw_stall_close_tick(&close, 3 * S - 1, 1, 1, 0));
++    assert(pw_stall_close_tick(&close, 3 * S, 1, 1, 0));
++    assert(!pw_stall_close_tick(&close, 4 * S, 0, 1, 0));   /* resume or menu cancels */
++    assert(!pw_stall_close_tick(&close, 5 * S, 1, 1, 0));
++    assert(!pw_stall_close_tick(&close, 6 * S, 1, 1, 1));
++    assert(!pw_stall_close_tick(&close, 7 * S, 1, 0, 0));   /* released or disconnected */
++}
++
++static void cursor_image(void)
++{
++    static uint32_t cursor[PW_STALL_CURSOR_SIDE * PW_STALL_CURSOR_SIDE], first[PW_STALL_CURSOR_SIDE * PW_STALL_CURSOR_SIDE];
++    const PwStallCursorText pl = { "Przygotowywanie gry… {time}", "Gra nie odpowiada od {time}", 1 };
++    const PwStallCursorText en = { "Preparing the game… {time}", "The game has not responded for {time}", 0 };
++    const PwStallCursorText pl_default = { .polish = 1 };
++    PwStallCursorText custom = { "Wczytuję… {time}", "Czekam {time}", 1 };
++
++    assert(pw_stall_polish("Menu gry", NULL, "en_US"));
++    assert(!pw_stall_polish("Game menu", NULL, "pl_PL"));
++    assert(pw_stall_polish("", &pl, "C"));
++    assert(!pw_stall_polish(NULL, &en, "pl_PL"));
++    assert(pw_stall_polish(NULL, NULL, "pl_PL.UTF-8"));
++    assert(!pw_stall_polish(NULL, NULL, "placeholder"));
++    assert(!pw_stall_polish(NULL, NULL, NULL));
++
++    pw_stall_cursor_draw(first, PW_STALL_FIRST, &pl_default, 0);
++    pw_stall_cursor_draw(cursor, PW_STALL_FIRST, &pl, 0);
++    assert(!memcmp(first, cursor, sizeof(cursor)));   /* catalogue and fallback wording agree */
++    pw_stall_cursor_draw(cursor, PW_STALL_FIRST, &pl, 1000);
++    assert(memcmp(first, cursor, sizeof(cursor)));   /* the timer changes the pixels */
++    pw_stall_cursor_draw(cursor, PW_STALL_FIRST, &custom, 0);
++    assert(memcmp(first, cursor, sizeof(cursor)));   /* custom [stall] first template */
++    pw_stall_cursor_draw(first, PW_STALL_FROZEN, &en, 63000);
++    pw_stall_cursor_draw(cursor, PW_STALL_FROZEN, &pl, 63000);
++    assert(memcmp(first, cursor, sizeof(cursor)));
++    for (int line = 0; line < 6; line++) {
++        unsigned ink = 0;
++        for (int i = 0; i < 10 * PW_STALL_CURSOR_SIDE; i++)
++            ink += cursor[(2 + 10 * line) * PW_STALL_CURSOR_SIDE + i] == 0xfff0f0f0u;
++        assert(ink > 20);   /* every line of the Polish warning fits on the plane */
++    }
++    for (int y = 0; y < PW_STALL_CURSOR_SIDE; y++)
++        for (int x = 0; x < 2; x++) {
++            assert(cursor[y * PW_STALL_CURSOR_SIDE + x] == 0xd0101010u);
++            assert(cursor[y * PW_STALL_CURSOR_SIDE + PW_STALL_CURSOR_SIDE - 1 - x] == 0xd0101010u);
++        }
++    memcpy(first, cursor, sizeof(first));
++    pw_stall_cursor_draw(cursor, PW_STALL_FROZEN, &custom, 63000);
++    assert(memcmp(first, cursor, sizeof(cursor)));   /* custom [stall] frozen template */
++
++    /* A long valid translation still leaves room for the timer and close
++     * hint, including when the supplied text omits the optional token. */
++    char long_text[PW_STALL_TEXT_BYTES];
++    memset(long_text, 'W', sizeof(long_text) - 1);
++    long_text[sizeof(long_text) - 1] = '\0';
++    custom.frozen = long_text;
++    pw_stall_cursor_draw(first, PW_STALL_FROZEN, &custom, 63000);
++    pw_stall_cursor_draw(cursor, PW_STALL_FROZEN, &custom, 64000);
++    assert(memcmp(first, cursor, sizeof(cursor)));
++
++    pw_stall_cursor_draw(cursor, PW_STALL_NONE, NULL, 0);
++    for (size_t i = 0; i < sizeof(cursor) / sizeof(*cursor); i++) assert(!cursor[i]);
++}
++
+ int main(void)
+ {
+     PwStall s;
+@@ -21,6 +140,10 @@ int main(void)
+     char line0[PW_STALL_LINE_BYTES];
+     const char *lines[3];
+ 
++    cursor_notice();
++    cursor_close();
++    cursor_image();
++
+     /* first: nothing shown for 10 s from the start, ends when the game shows something */
+     pw_stall_init(&s, 100 * S);
+     assert(pw_stall_tick(&s, 109 * S, 0, 0, 0, &after) == 0 && s.kind == PW_STALL_NONE);
+-- 
+2.55.0
+

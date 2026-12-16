@@ -1,0 +1,117 @@
+From e3e7ec14cb5e17450619914761efbbc8f28d361b Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Wed, 16 Dec 2026 00:13:34 +0100
+Subject: [PATCH] ps5pcgl: keep the CJK system font fallback when the game
+ locale changes
+
+Wine regenerates SystemLink lists when the codepage changes. Carry an optional template-provided fallback after each new locale list.
+---
+ ...te-font-link-across-codepage-changes.patch | 96 +++++++++++++++++++
+ 1 file changed, 96 insertions(+)
+ create mode 100644 wine/patches/1269-win32u-ps5-retain-the-template-font-link-across-codepage-changes.patch
+
+diff --git a/wine/patches/1269-win32u-ps5-retain-the-template-font-link-across-codepage-changes.patch b/wine/patches/1269-win32u-ps5-retain-the-template-font-link-across-codepage-changes.patch
+new file mode 100644
+index 0000000..3a491f6
+--- /dev/null
++++ b/wine/patches/1269-win32u-ps5-retain-the-template-font-link-across-codepage-changes.patch
+@@ -0,0 +1,96 @@
++From ba44fc9bef14ba1e8f4f2dfca558cc545904d916 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Wed, 16 Dec 2026 00:06:16 +0100
++Subject: [PATCH] win32u: PS5: retain the template font link across codepage
++ changes
++
++Read the optional PS5Fallback Link entry when Wine regenerates its locale defaults. Append it after the locale-specific links so a game can still use installed native fonts first.
++---
++ dlls/win32u/font.c | 47 +++++++++++++++++++++++++++++++++++++++++-----
++ 1 file changed, 42 insertions(+), 5 deletions(-)
++
++diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
++index 97936e9..e690449 100644
++--- a/dlls/win32u/font.c
+++++ b/dlls/win32u/font.c
++@@ -2965,18 +2965,25 @@ static void update_font_association_info(void)
++         reg_delete_tree( NULL, font_assoc_keyW, sizeof(font_assoc_keyW) );
++ }
++ 
++-static void set_multi_value_key( HKEY hkey, const WCHAR *name, const char *value, UINT len )
+++static void set_multi_value_key( HKEY hkey, const WCHAR *name, const char *value, UINT len,
+++                                 const WCHAR *fallback, UINT fallback_len )
++ {
++     WCHAR *valueW;
++ 
++-    if (!(valueW = malloc( len * sizeof(WCHAR) )))
+++    if (!(valueW = malloc( (len + fallback_len) * sizeof(WCHAR) )))
++     {
++-        ERR( "malloc of %d * WCHAR failed\n", len );
+++        ERR( "malloc of %d * WCHAR failed\n", len + fallback_len );
++         return;
++     }
++     ascii_to_unicode( valueW, value, len );
+++    if (fallback_len)
+++    {
+++        /* Replace the list's last NUL; keep the NUL that ends its last entry. */
+++        memcpy( valueW + len - 1, fallback, fallback_len * sizeof(WCHAR) );
+++        valueW[len + fallback_len - 1] = 0;
+++    }
++     if (value)
++-        set_reg_value( hkey, name, REG_MULTI_SZ, valueW, len * sizeof(WCHAR) );
+++        set_reg_value( hkey, name, REG_MULTI_SZ, valueW, (len + fallback_len) * sizeof(WCHAR) );
++     else if (name)
++         reg_delete_value( hkey, name );
++     free( valueW );
++@@ -2988,8 +2995,38 @@ static void update_font_system_link_info(void)
++ 
++     if ((hkey = reg_create_key( NULL, system_link_keyW, sizeof(system_link_keyW), 0, NULL )))
++     {
+++        const WCHAR *fallback = NULL;
+++        UINT fallback_len = 0;
++         const char *link;
++         DWORD len, i;
+++#ifdef __PROSPERO__
+++        static const WCHAR ps5_fallback_keyW[] = {'P','S','5','F','a','l','l','b','a','c','k'};
+++        union
+++        {
+++            KEY_VALUE_PARTIAL_INFORMATION info;
+++            char bytes[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data[MAX_PATH * sizeof(WCHAR)])];
+++        } fallback_value;
+++        KEY_VALUE_PARTIAL_INFORMATION *info = &fallback_value.info;
+++        HKEY config;
+++
+++        /* A locale change rewrites Wine's built-in links. Carry the template's
+++         * fallback forward, after the new locale's preferred system fonts. */
+++        if ((config = reg_open_key( hkey, ps5_fallback_keyW, sizeof(ps5_fallback_keyW) )))
+++        {
+++            if (query_reg_ascii_value( config, "Link", info, sizeof(fallback_value) ) && info->Type == REG_SZ &&
+++                info->DataLength > sizeof(WCHAR) && !(info->DataLength % sizeof(WCHAR)))
+++            {
+++                const WCHAR *entry = (const WCHAR *)info->Data;
+++                UINT count = info->DataLength / sizeof(WCHAR);
+++                if (!entry[count - 1] && wcslen( entry ) == count - 1)
+++                {
+++                    fallback = entry;
+++                    fallback_len = count;
+++                }
+++            }
+++            NtClose( config );
+++        }
+++#endif
++ 
++         for (i = 0; i < ARRAY_SIZE(default_system_link); ++i)
++         {
++@@ -3020,7 +3057,7 @@ static void update_font_system_link_info(void)
++                     break;
++                 }
++             }
++-            set_multi_value_key(hkey, link_reg->font_name, link, len);
+++            set_multi_value_key( hkey, link_reg->font_name, link, len, fallback, fallback_len );
++         }
++         NtClose( hkey );
++     }
++-- 
++2.55.0
++
+-- 
+2.55.0
+

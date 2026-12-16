@@ -406,7 +406,7 @@ class Runtime05Artifacts(unittest.TestCase):
         data = eboot.read_bytes()
         for line in (b'PW_WINE64 input switch mode=%s', b'PW_WINE64 input switch count=%u',
                      b'PW_WINE64 input switch unavailable=dualsense', b'dualsense summary reads=%llu writes=%llu',
-                     b'PW_WINE64 light_bar=%02x%02x%02x', b'PW_WINE64 trigger extras=%s', b'pw_wine_dualsense_read_count'):
+                     b'PW_WINE64 light_bar=', b'PW_WINE64 trigger extras=%s', b'pw_wine_dualsense_read_count'):
             self.assertIn(line, data)
         built = ROOT / '.toolchain/runtime/wine-ps5/patched'
         ntdll = next(built.glob('**/prx/ntdll.prx'), None) or next(built.glob('**/ntdll.prx'), None)

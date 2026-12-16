@@ -356,6 +356,13 @@ pinezki w `third_party/prospero-win/UPSTREAM.json` (`fork`, `wine_ps5`, `compone
   `win/wine/share/wine/licenses/liberation-fonts/LICENSE`; suma każdego pliku w `UPSTREAM.json` `components.liberation_fonts`.
   Wartości rejestru Visual C++ 2010–2013 (`docker/runtime/prefix-vcredist.reg`) za PC5 2.2.6 (`title/pc5_game.c`,
   LGPL-2.1-or-later; same wartości, bez kodu). Łatka Wine 1083 (fork 0057) rozszerza 1049/1050 z PC5 0985/0986.
+- **Noto Sans CJK SC Regular 2.004** (runtime `0.2.0-ps5pcgl.39`, szablon prefiksu) —
+  [notofonts/noto-cjk](https://github.com/notofonts/noto-cjk/tree/523d033d6cb47f4a80c58a35753646f5c3608a78),
+  SIL Open Font License 1.1. Niezmieniony plik [NotoSansCJKsc-Regular.otf](https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf) (SHA-256
+  `2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b`) trafia do
+  `drive_c/windows/Fonts/NotoSansCJKsc-Regular.otf`. Plik licencji [LICENSE](https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/LICENSE) (SHA-256
+  `6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2`) trafia do
+  `drive_c/windows/NotoSansCJK-LICENSE.txt`. Oba pliki przypięto w `UPSTREAM.json` w sekcji `components.cjk_fonts`.
 
 ## Wersja 1.0.0: dźwięki, tło na Home, pakiet `.pkg` (2026-11-02)
 

@@ -1,0 +1,429 @@
+From f6c5b2e79689894b84a7ec921da873710ce19d47 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Wed, 16 Dec 2026 00:13:34 +0100
+Subject: [PATCH] ps5pcgl: index Windows directory listings across the prefix
+ layers
+
+Share a basename index across the Wine and thin-prefix directory overlays. Benchmark the old scan and the shared index with a focused portable host test.
+---
+ Makefile                                      |   3 +-
+ tests/test_build_wine_ps5.py                  |   1 +
+ tests/test_pw_dir_name_index.c                | 111 ++++++++++++++
+ tools/build_host_wine.sh                      |   3 +-
+ tools/build_wine_ps5.sh                       |   4 +-
+ ...-names-when-merging-directory-layers.patch | 136 ++++++++++++++++++
+ wine/ps5/files/pw_dir_name_index.h            |  72 ++++++++++
+ 7 files changed, 327 insertions(+), 3 deletions(-)
+ create mode 100644 tests/test_pw_dir_name_index.c
+ create mode 100644 wine/patches/1268-ntdll-ps5-index-visible-names-when-merging-directory-layers.patch
+ create mode 100644 wine/ps5/files/pw_dir_name_index.h
+
+diff --git a/Makefile b/Makefile
+index a1baae9..d3e8b41 100644
+--- a/Makefile
++++ b/Makefile
+@@ -70,6 +70,7 @@ $(eval $(call test_rule,test_pw_wine_dmem_sections,tests/test_pw_wine_dmem_secti
+ $(BUILD)/test_pw_wine_dmem_sections: wine/ps5/memory/pw_small_sections.h wine/ps5/pw_wine_sections.h
+ $(BUILD)/test_pw_wine_dmem_ps5: wine/ps5/pw_wine_sections.c wine/ps5/memory/pw_small_sections.h wine/ps5/pw_wine_sections.h
+ $(eval $(call test_rule,test_pw_base_layers,tests/test_pw_base_layers.c src/pw_prefix_temp.c native/pw_wine_prefix.c,-D_DEFAULT_SOURCE))
++$(eval $(call test_rule,test_pw_dir_name_index,tests/test_pw_dir_name_index.c,))
+ $(eval $(call test_rule,test_pw_ntdll_query,tests/test_pw_ntdll_query.c,))
+ $(eval $(call test_rule,test_vk_present_interval,tests/test_vk_present_interval.c,-I.))
+ $(BUILD)/test_vk_present_interval: wine/ps5/vulkan/pw_vk_present_interval.h
+@@ -211,7 +212,7 @@ $(eval $(call test_rule,test_pw_xinput_hid,tests/test_pw_xinput_hid.c,))
+ $(eval $(call test_rule,test_pw_screen_layout,tests/test_pw_screen_layout.c,-lm))
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw_netctl_ps5 test_pw_nettables test_pw_desktop_send test_pw_screen_layout test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+-	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_wine_launch_in_title test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
++	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_wine_launch_in_title test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_dir_name_index test_pw_wine_vm test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+ 	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_perf_hud test_pw_url test_pw_url_cmd test_pw_handoff_helper test_pw_videoout_status test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_kernel test_pw_children_dmem test_pw_children_log test_pw_log_redact test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index 7767828..278d4a2 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -138,6 +138,7 @@ def check_vk_runtime_staging() -> None:
+                                      ('input', 'xinput1_3', 'pw_dualsense.h'),
+                                      ('menu', 'ntdll', 'pw_title_menu.h'),
+                                      ('files', 'ntdll/unix', 'pw_base_dirs.h'),
++                                     ('files', 'ntdll/unix', 'pw_dir_name_index.h'),
+                                      ('net', 'ntdll/unix', 'pw_ip_cmsg.h'),
+                                      ('net', '../server', 'pw_sock_buffer.h'),
+                                      ('memory', 'ntdll/unix', 'pw_wine_vm.h'),
+diff --git a/tests/test_pw_dir_name_index.c b/tests/test_pw_dir_name_index.c
+new file mode 100644
+index 0000000..74fb129
+--- /dev/null
++++ b/tests/test_pw_dir_name_index.c
+@@ -0,0 +1,111 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "../wine/ps5/files/pw_dir_name_index.h"
++
++#include <assert.h>
++#include <stdio.h>
++#include <time.h>
++
++static void check_index(void)
++{
++    struct pw_dir_name_index index = {0};
++    char names[1200][32], probe[32];
++    unsigned int i;
++
++    assert(!pw_dir_name_index_has(&index, "foo.dll"));
++    assert(pw_dir_name_index_add(&index, pw_dir_basename("Foo.DLL")));
++    assert(pw_dir_name_index_has(&index, "fOo.DlL"));
++    assert(pw_dir_name_index_add(&index, pw_dir_basename("/base/Fonts/foo.dll")));
++    assert(index.count == 1);
++    assert(pw_dir_name_index_add(&index, pw_dir_basename("/base/Fonts/Noto.otf")));
++    assert(pw_dir_name_index_has(&index, "NOTO.OTF"));
++    assert(!pw_dir_name_index_has(&index, "Noto.ttf"));
++    assert(!pw_dir_name_index_has(&index, "/base/Fonts/Noto.otf"));
++    assert(pw_dir_name_index_add(&index, "日本語.DLL"));
++    assert(pw_dir_name_index_has(&index, "日本語.dll"));
++
++    for (i = 0; i < sizeof(names) / sizeof(*names); i++)
++    {
++        snprintf(names[i], sizeof(names[i]), "system_module_%04u.dll", i);
++        assert(!pw_dir_name_index_has(&index, names[i]));
++        assert(pw_dir_name_index_add(&index, names[i]));
++    }
++    for (i = 0; i < sizeof(names) / sizeof(*names); i++)
++    {
++        snprintf(probe, sizeof(probe), "SYSTEM_module_%04u.DLL", i);
++        assert(pw_dir_name_index_has(&index, probe));
++    }
++    assert(index.count == 1203);
++    free(index.slots);
++}
++
++static double now(void)
++{
++    struct timespec time;
++    timespec_get(&time, TIME_UTC);
++    return time.tv_sec + time.tv_nsec / 1e9;
++}
++
++/* A prefix holds 10% of the candidate names. The remaining candidates become
++ * visible from a base layer. Wine's own folder then repeats all of them. */
++static void bench(unsigned int candidates)
++{
++    char (*paths)[80] = calloc(candidates, sizeof(*paths));
++    char (*names)[40] = calloc(candidates, sizeof(*names));
++    const char **seen = calloc(candidates, sizeof(*seen));
++    unsigned int i, pass, prefix = candidates / 10, count = prefix;
++    unsigned long long comparisons = 0;
++    double start, linear, indexed;
++    struct pw_dir_name_index index = {0};
++
++    assert(paths && names && seen);
++    for (i = 0; i < candidates; i++)
++    {
++        snprintf(paths[i], sizeof(paths[i]), "/base/runtime/system32/system_module_%06u.dll", i);
++        snprintf(names[i], sizeof(names[i]), "System_Module_%06u.DLL", i);
++        if (i < prefix) seen[i] = names[i];
++    }
++
++    start = now();
++    for (pass = 0; pass < 2; pass++)
++        for (i = 0; i < candidates; i++)
++        {
++            unsigned int j;
++            for (j = 0; j < count; j++)
++            {
++                comparisons++;
++                if (!strcasecmp(pw_dir_basename(seen[j]), names[i])) break;
++            }
++            if (j == count) seen[count++] = paths[i];
++        }
++    linear = now() - start;
++    assert(count == candidates);
++
++    start = now();
++    for (i = 0; i < prefix; i++) assert(pw_dir_name_index_add(&index, names[i]));
++    for (pass = 0; pass < 2; pass++)
++        for (i = 0; i < candidates; i++)
++            if (!pw_dir_name_index_has(&index, names[i]))
++                assert(pw_dir_name_index_add(&index, pw_dir_basename(paths[i])));
++    indexed = now() - start;
++    assert(index.count == candidates);
++    printf("%u names, %llu linear comparisons, %.3f ms linear, %.3f ms indexed, %zu bytes index\n",
++           candidates, comparisons, 1000 * linear, 1000 * indexed, index.capacity * sizeof(*index.slots));
++
++    free(index.slots);
++    free(seen);
++    free(names);
++    free(paths);
++}
++
++int main(int argc, char **argv)
++{
++    check_index();
++    puts("directory name index passed");
++    if (argc > 1 && !strcmp(argv[1], "--bench"))
++    {
++        bench(860);
++        bench(4000);
++        bench(12000);
++    }
++    return 0;
++}
+diff --git a/tools/build_host_wine.sh b/tools/build_host_wine.sh
+index 2448056..64ed5b4 100755
+--- a/tools/build_host_wine.sh
++++ b/tools/build_host_wine.sh
+@@ -66,7 +66,8 @@ python3 "$root/tools/stage_vk_batch.py" --source "$tree" --repo "$root" ||
+ # __PROSPERO__ only) stops configure ("could not create Makefile"); tests/test_build_host_wine_staging.py checks
+ # this list against the patches. The same files as build_wine_ps5.sh stages.
+ staged="time/pw_qpc_clock.h:dlls/ntdll input/pw_key_shared.h:dlls/win32u input/pw_dualsense.h:dlls/xinput1_3
+- menu/pw_title_menu.h:dlls/ntdll files/pw_base_dirs.h:dlls/ntdll/unix net/pw_ip_cmsg.h:dlls/ntdll/unix
++ menu/pw_title_menu.h:dlls/ntdll files/pw_base_dirs.h:dlls/ntdll/unix files/pw_dir_name_index.h:dlls/ntdll/unix
++ net/pw_ip_cmsg.h:dlls/ntdll/unix
+  net/pw_sock_buffer.h:server net/pw_netctl.h:dlls/nsi net/pw_netctl.h:dlls/iphlpapi memory/pw_wine_vm.h:dlls/ntdll/unix
+  memory/pw_small_sections.h:server files/pw_disk_space.h:dlls/ntdll/unix ntdll/pw_ntdll_query.h:dlls/ntdll
+  win32u/pw_desktop_send.h:dlls/win32u win32u/pw_screen_layout.h:dlls/win32u input/pw_wine_char.h:dlls/win32u
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 78d9c9f..4e52c17 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -338,6 +338,8 @@ cp "$root/wine/ps5/menu/pw_title_menu.h" "$tree/dlls/ntdll/pw_title_menu.h" ||
+ # PS5 PC Game Launcher (base_layers, Wine patch 1083): the base layers' parsing and lookup, which file.c includes.
+ cp "$root/wine/ps5/files/pw_base_dirs.h" "$tree/dlls/ntdll/unix/pw_base_dirs.h" ||
+     fail "cannot stage the base layers' lookup"
++cp "$root/wine/ps5/files/pw_dir_name_index.h" "$tree/dlls/ntdll/unix/pw_dir_name_index.h" ||
++    fail "cannot stage the directory listing name index"
+ # PS5 PC Game Launcher (net, Wine patches 1085 and 1088): the TOS/TTL byte of FreeBSD's control messages (ntdll's
+ # socket.c) and the socket buffer sizes halved until the kernel takes one (the server's sock.c). Both are included
+ # under __PROSPERO__ only: tools/build_host_wine.sh applies the same series without staging them. 1087 (iphlpapi, a PE
+@@ -462,7 +464,7 @@ stamp=$(
+       cat "$root/tools/stage_vk_batch.py" "$root/tools/generate_vk_codecs.py" "$root"/wine/ps5/pw_vk_*.[ch] \
+           "$root"/wine/ps5/vulkan/*.[ch] "$root/wine/ps5/time/pw_qpc_clock.h" "$root/wine/ps5/input/pw_key_shared.h" \
+           "$root/wine/ps5/input/pw_dualsense.h" "$root/wine/ps5/menu/pw_title_menu.h" \
+-          "$root/wine/ps5/files/pw_base_dirs.h" "$root"/wine/ps5/net/*.h \
++          "$root/wine/ps5/files/pw_base_dirs.h" "$root/wine/ps5/files/pw_dir_name_index.h" "$root"/wine/ps5/net/*.h \
+           "$root/wine/ps5/memory/pw_wine_vm.h" "$root/wine/ps5/files/pw_disk_space.h" \
+           "$root/wine/ps5/memory/pw_small_sections.h" \
+           "$root/wine/ps5/ntdll/pw_ntdll_query.h" "$root/wine/ps5/ntdll/pw_handoff_helper.h" \
+diff --git a/wine/patches/1268-ntdll-ps5-index-visible-names-when-merging-directory-layers.patch b/wine/patches/1268-ntdll-ps5-index-visible-names-when-merging-directory-layers.patch
+new file mode 100644
+index 0000000..b6cfc9c
+--- /dev/null
++++ b/wine/patches/1268-ntdll-ps5-index-visible-names-when-merging-directory-layers.patch
+@@ -0,0 +1,136 @@
++From bdda2e6c6a42fc1d5f5f8f6f51e5125fd3a2d362 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Wed, 16 Dec 2026 00:03:35 +0100
++Subject: [PATCH] ntdll: PS5: index visible names when merging directory layers
++
++Share a listing-local basename hash set across the read-only prefix layers and the Wine system folder. Index only names that survived the mask and preserve the original comparison when the index cannot allocate.
++---
++ dlls/ntdll/unix/file.c | 68 +++++++++++++++++++++++++++++-------------
++ 1 file changed, 48 insertions(+), 20 deletions(-)
++
++diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
++index 79005eb..9cbdf0a 100644
++--- a/dlls/ntdll/unix/file.c
+++++ b/dlls/ntdll/unix/file.c
++@@ -2855,18 +2855,54 @@ static char *ps5_base_file( const char *dir, size_t dir_len, const char *name, u
++     return NULL;
++ }
++ 
+++#include "pw_dir_name_index.h"
+++
+++struct ps5_directory_names
+++{
+++    struct pw_dir_name_index index;
+++    unsigned int indexed;
+++    BOOL failed;
+++};
+++
+++/* Catch up only when there is a candidate to search, and only with entries that
+++ * actually made it into the listing (the mask may have skipped earlier names). */
+++static BOOL ps5_listing_has_name( struct ps5_directory_names *names, const struct dir_data *data,
+++                                  const char *name )
+++{
+++    unsigned int i;
+++
+++    if (!names->failed)
+++    {
+++        for (; names->indexed < data->count; names->indexed++)
+++        {
+++            const char *path = data->names[names->indexed].unix_name;
+++            if (pw_dir_name_index_add( &names->index, pw_dir_basename( path ) )) continue;
+++            free( names->index.slots );
+++            names->index.slots = NULL;
+++            names->failed = TRUE;
+++            break;
+++        }
+++        if (!names->failed) return pw_dir_name_index_has( &names->index, name );
+++    }
+++    /* A listing can still complete when there is no memory for the index. */
+++    for (i = 0; i < data->count; i++)
+++        if (!strcasecmp( pw_dir_basename( data->names[i].unix_name ), name )) return TRUE;
+++    return FALSE;
+++}
+++
++ /* Appends to a listing of the prefix's folder the regular files of each base layer's same folder whose names the
++  * listing doesn't have yet (append_entry_at, below, adds each with its own path). */
++ static BOOL append_entry_at( struct dir_data *data, const char *name, const char *unix_path,
++                              const UNICODE_STRING *mask );
++ 
++-static NTSTATUS ps5_list_base_files( struct dir_data *data, const UNICODE_STRING *mask )
+++static NTSTATUS ps5_list_base_files( struct dir_data *data, const UNICODE_STRING *mask,
+++                                     struct ps5_directory_names *names )
++ {
++     const pw_base_dirs *layers = ps5_base_layers();
++     char *unix_name = NULL;
++     const char *rel;
++     size_t rel_len;
++-    unsigned int i, j, had = data->count;
+++    unsigned int i, had = data->count;
++ 
++     if (!layers->count || !ps5_listing_handle || !config_dir) return STATUS_SUCCESS;
++     if (server_get_unix_name( ps5_listing_handle, &unix_name ) && !(unix_name = unix_name_from_nt_name( ps5_listing_handle )))
++@@ -2891,15 +2927,9 @@ static NTSTATUS ps5_list_base_files( struct dir_data *data, const UNICODE_STRING
++         while ((de = readdir( dir )))
++         {
++             char *file;
++-            BOOL have = FALSE;
++ 
++             if (de->d_name[0] == '.' || !pw_base_name_ok( de->d_name )) continue;
++-            for (j = 0; j < data->count && !have; j++)
++-            {
++-                const char *seen = strrchr( data->names[j].unix_name, '/' );
++-                have = !strcasecmp( seen ? seen + 1 : data->names[j].unix_name, de->d_name );
++-            }
++-            if (have) continue;
+++            if (ps5_listing_has_name( names, data, de->d_name )) continue;
++             if (!(file = pw_base_join( folder, "", 0, de->d_name ))) break;
++             if (pw_base_is_file( file ) && !append_entry_at( data, de->d_name, file, mask ))
++             {
++@@ -2967,10 +2997,11 @@ static BOOL append_entry_at( struct dir_data *data, const char *name, const char
++ /* A listing of the prefix's system32 or syswow64 also has the DLLs Wine serves from its own
++  * folder (Wine patch 0985), as a Windows that held copies of them listed them: a program that
++  * looks for a system DLL by listing the folder finds it. A name the folder has is its own. */
++-static NTSTATUS ps5_list_wine_system_files( struct dir_data *data, int fd, const UNICODE_STRING *mask )
+++static NTSTATUS ps5_list_wine_system_files( struct dir_data *data, int fd, const UNICODE_STRING *mask,
+++                                            struct ps5_directory_names *names )
++ {
++     const char *pe_dir = ps5_wine_system_dir( fd );
++-    unsigned int i, j, had = data->count;
+++    unsigned int i, had = data->count;
++     struct dirent *de;
++     DIR *dir;
++     char *path;
++@@ -2990,15 +3021,9 @@ static NTSTATUS ps5_list_wine_system_files( struct dir_data *data, int fd, const
++             size_t len = strlen( de->d_name );
++             char *file;
++             struct stat st;
++-            BOOL have = FALSE;
++ 
++             if (de->d_name[0] == '.' || (len > 2 && !strcmp( de->d_name + len - 2, ".a" ))) continue;
++-            for (j = 0; j < data->count && !have; j++)
++-            {
++-                const char *seen = strrchr( data->names[j].unix_name, '/' );
++-                have = !strcasecmp( seen ? seen + 1 : data->names[j].unix_name, de->d_name );
++-            }
++-            if (have) continue;
+++            if (ps5_listing_has_name( names, data, de->d_name )) continue;
++             if (asprintf( &file, "%s/%s", path, de->d_name ) == -1) break;
++             if (!stat( file, &st ) && S_ISREG( st.st_mode ) && !append_entry_at( data, de->d_name, file, mask ))
++             {
++@@ -3026,8 +3051,11 @@ static NTSTATUS read_directory_data( struct dir_data *data, int fd, const UNICOD
++ {
++     NTSTATUS status;
++ #ifdef __PROSPERO__
++-    if (!(status = read_directory_data_ps5( data, fd, mask ))) status = ps5_list_base_files( data, mask );
++-    if (!status) status = ps5_list_wine_system_files( data, fd, mask );
+++    struct ps5_directory_names names = {0};
+++
+++    if (!(status = read_directory_data_ps5( data, fd, mask ))) status = ps5_list_base_files( data, mask, &names );
+++    if (!status) status = ps5_list_wine_system_files( data, fd, mask, &names );
+++    free( names.index.slots );
++     return status;
++ }
++ 
++-- 
++2.55.0
++
+diff --git a/wine/ps5/files/pw_dir_name_index.h b/wine/ps5/files/pw_dir_name_index.h
+new file mode 100644
+index 0000000..0e34fd4
+--- /dev/null
++++ b/wine/ps5/files/pw_dir_name_index.h
+@@ -0,0 +1,72 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_DIR_NAME_INDEX_H
++#define PW_DIR_NAME_INDEX_H
++
++#include <ctype.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++
++/* Listing-local set of basenames borrowed from Wine's stable dir_data buffers. */
++struct pw_dir_name_index
++{
++    const char **slots;
++    size_t count, capacity;
++};
++
++static inline const char *pw_dir_basename( const char *path )
++{
++    const char *slash = strrchr( path, '/' );
++    return slash ? slash + 1 : path;
++}
++
++static inline size_t pw_dir_name_hash( const char *name )
++{
++    uint32_t hash = 2166136261u;
++    while (*name) hash = (hash ^ (unsigned int)tolower( (unsigned char)*name++ )) * 16777619u;
++    return hash ^ (hash >> 16);
++}
++
++static inline size_t pw_dir_name_slot( const char *const *slots, size_t capacity, const char *name )
++{
++    size_t slot = pw_dir_name_hash( name ) & (capacity - 1);
++    while (slots[slot] && strcasecmp( slots[slot], name )) slot = (slot + 1) & (capacity - 1);
++    return slot;
++}
++
++static inline int pw_dir_name_index_has( const struct pw_dir_name_index *index, const char *name )
++{
++    return index->capacity && index->slots[pw_dir_name_slot( index->slots, index->capacity, name )];
++}
++
++/* Keep at least half the slots empty. On allocation failure the old index stays valid. */
++static inline int pw_dir_name_index_add( struct pw_dir_name_index *index, const char *name )
++{
++    size_t slot;
++
++    if (index->count == index->capacity / 2)
++    {
++        size_t i, capacity;
++        const char **slots;
++
++        if (index->capacity > SIZE_MAX / 2 / sizeof(*slots)) return 0;
++        capacity = index->capacity ? 2 * index->capacity : 32;
++        if (!(slots = calloc( capacity, sizeof(*slots) ))) return 0;
++        for (i = 0; i < index->capacity; i++)
++            if (index->slots[i]) slots[pw_dir_name_slot( slots, capacity, index->slots[i] )] = index->slots[i];
++        free( index->slots );
++        index->slots = slots;
++        index->capacity = capacity;
++    }
++
++    slot = pw_dir_name_slot( index->slots, index->capacity, name );
++    if (!index->slots[slot])
++    {
++        index->slots[slot] = name;
++        index->count++;
++    }
++    return 1;
++}
++
++#endif
+-- 
+2.55.0
+

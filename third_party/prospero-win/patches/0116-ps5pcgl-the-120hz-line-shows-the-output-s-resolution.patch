@@ -1,0 +1,224 @@
+From ac370d2bfaf982163d6846acb265532ef70f472d Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 15 Dec 2026 20:24:18 +0100
+Subject: [PATCH] ps5pcgl: the 120hz line says what VideoOut reports of the
+ output
+
+The 2026-12-15 trial on a monitor over HDMI 2.0 logged "120hz wanted=1 output=supported" and RADV "119.88 Hz refused
+(0x80290016)". Measured elsewhere (PS5_Vulkan HARDWARE_FINDINGS 2026-10-10, modelled by AnyPS5): IsOutputSupported(15)
+answers 1 whatever the title declares, ConfigureOutput(15) gives 0x80290016 when param.json's attribute3 lacks 0x80040
+(0x80290019 when no 120 Hz format exists), and GetResolutionStatus reports 3840x2160 at every console resolution - its
+refresh id (3 = 59.94 Hz, 13 = 119.88 Hz) is what differs. So when a game wants 120 Hz, and only then, the title reads
+sceVideoOutGetOutputStatus (resolution, refresh rate) and sceVideoOutGetResolutionStatus (size, refresh rate at +16),
+read only, each into its own zeroed 64-byte buffer, and logs one line of numbers and return codes:
+"PW_WINE64 120hz status out_rc=0x... out_resolution=N out_refresh=N res_rc=0x... res_size=WxH res_refresh=N".
+A refused call keeps its code and its fields stay 0. Decoding and printing are pure (native/pw_videoout_status.h),
+host test test_pw_videoout_status. A start that does not want 120 Hz makes neither call.
+---
+ Makefile                        |  3 +-
+ native/pw_videoout_ps5.c        | 13 +++++++++
+ native/pw_videoout_ps5.h        |  5 ++++
+ native/pw_videoout_status.h     | 52 +++++++++++++++++++++++++++++++++
+ native/wine64_main.c            |  8 +++++
+ tests/test_pw_videoout_status.c | 36 +++++++++++++++++++++++
+ 6 files changed, 116 insertions(+), 1 deletion(-)
+ create mode 100644 native/pw_videoout_status.h
+ create mode 100644 tests/test_pw_videoout_status.c
+
+diff --git a/Makefile b/Makefile
+index 14b98ea..7d26592 100644
+--- a/Makefile
++++ b/Makefile
+@@ -92,6 +92,7 @@ $(eval $(call test_rule,test_pw_overlay,tests/test_pw_overlay.c native/pw_overla
+ $(eval $(call test_rule,test_pw_perf_hud,tests/test_pw_perf_hud.c native/pw_perf_hud.c,))
+ $(eval $(call test_rule,test_pw_url,tests/test_pw_url.c native/pw_url_overlay.c native/pw_url_qr.c native/pw_overlay.c native/pw_stall.c,))
+ $(eval $(call test_rule,test_pw_url_cmd,tests/test_pw_url_cmd.c,))
++$(eval $(call test_rule,test_pw_videoout_status,tests/test_pw_videoout_status.c,))
+ $(eval $(call test_rule,test_pw_videoout_quiesce,tests/test_pw_videoout_quiesce.c native/pw_display_quiesce.c,))
+ $(eval $(call test_rule,test_pw_disk_space,tests/test_pw_disk_space.c,))
+ $(eval $(call test_rule,test_pw_media_rules,tests/test_pw_media_rules.c,))
+@@ -210,7 +211,7 @@ $(eval $(call test_rule,test_pw_screen_layout,tests/test_pw_screen_layout.c,-lm)
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw_netctl_ps5 test_pw_nettables test_pw_desktop_send test_pw_screen_layout test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_wine_launch_in_title test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+-	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_perf_hud test_pw_url test_pw_url_cmd test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_kernel test_pw_children_dmem test_pw_children_log test_pw_log_redact test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
++	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_perf_hud test_pw_url test_pw_url_cmd test_pw_videoout_status test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_kernel test_pw_children_dmem test_pw_children_log test_pw_log_redact test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+diff --git a/native/pw_videoout_ps5.c b/native/pw_videoout_ps5.c
+index 95e6739..fe6f167 100644
+--- a/native/pw_videoout_ps5.c
++++ b/native/pw_videoout_ps5.c
+@@ -47,6 +47,9 @@ extern void sceVideoOutSetBufferAttribute2(void *,uint64_t,uint32_t,uint32_t,uin
+ extern int sceVideoOutRegisterBuffers2(int32_t,int32_t,int32_t,void *,int32_t,void *,int32_t,void *);
+ extern int sceVideoOutWaitVblank(int32_t);
+ extern int sceVideoOutIsOutputSupported(int32_t,uint32_t,const void *,const void *,const void *);
++/* PS5 PC Game Launcher 0.2.0-ps5pcgl.39: read only, for the 120hz line (native/pw_videoout_status.h). */
++extern int sceVideoOutGetOutputStatus(int32_t,void *);
++extern int sceVideoOutGetResolutionStatus(int32_t,void *);
+ /* VideoOut's high-frame-rate output mode, as RADV asks for it (PS5_Mesa
+  * wsi_common_videoout.c, PS5_VIDEO_OUT_MODE_HIGH_FRAME_RATE). */
+ #define PW_VIDEOOUT_PS5_MODE_HIGH_FRAME_RATE 15u
+@@ -103,6 +106,16 @@ int pw_videoout_ps5_high_rate(const PwVideoOutPs5 *video)
+     int supported=sceVideoOutIsOutputSupported(video->handle,PW_VIDEOOUT_PS5_MODE_HIGH_FRAME_RATE,NULL,NULL,NULL);
+     return supported>0?1:supported==0?0:supported;
+ }
++int pw_videoout_ps5_status(const PwVideoOutPs5 *video,PwVideoOutStatus *status)
++{
++    uint64_t out[PW_VIDEOOUT_STATUS_BYTES/8],res[PW_VIDEOOUT_STATUS_BYTES/8];int out_rc,res_rc;
++    if(!status)return -1;
++    pw_videoout_status_decode(status,-1,NULL,-1,NULL);
++    if(!video||!video->opened||video->handle<0)return -1;
++    memset(out,0,sizeof(out));memset(res,0,sizeof(res));
++    out_rc=sceVideoOutGetOutputStatus(video->handle,out);res_rc=sceVideoOutGetResolutionStatus(video->handle,res);
++    pw_videoout_status_decode(status,out_rc,(const uint8_t *)out,res_rc,(const uint8_t *)res);return 0;
++}
+ /* The cursor goes before the output, hidden. Its memory goes back only once the display no longer reads it: after a
+  * disable that succeeded, or once the output is closed (pw_videoout_ps5_close calls this again then). A failed disable,
+  * unmap or release keeps the state for that next try and is counted; 0 when nothing of the cursor is left. */
+diff --git a/native/pw_videoout_ps5.h b/native/pw_videoout_ps5.h
+index e0b6a6d..e0676fd 100644
+--- a/native/pw_videoout_ps5.h
++++ b/native/pw_videoout_ps5.h
+@@ -1,6 +1,7 @@
+ /* SPDX-License-Identifier: LGPL-2.1-or-later */
+ #ifndef PW_VIDEOOUT_PS5_H
+ #define PW_VIDEOOUT_PS5_H
++#include "pw_videoout_status.h"
+ #include "../src/pw_present.h"
+ #include "pw_agc_ps5.h"
+ #include <stdint.h>
+@@ -17,6 +18,10 @@ int pw_videoout_ps5_close(PwVideoOutPs5 *);
+ /* 1 when the output (the TV, as the console's 120 Hz setting allows) takes
+  * VideoOut's high-frame-rate mode, 119.88 Hz; 0 when not, <0 on failure. */
+ int pw_videoout_ps5_high_rate(const PwVideoOutPs5 *);
++/* PS5 PC Game Launcher (0.2.0-ps5pcgl.39): VideoOut's output and resolution status (read only, zeroed buffers;
++ * native/pw_videoout_status.h), for the 120hz log line only - called only when a game wants 120 Hz. 0 with both
++ * calls' return codes and fields in status, -1 without an open output (status: neither call made). */
++int pw_videoout_ps5_status(const PwVideoOutPs5 *,PwVideoOutStatus *status);
+ /* PS5 PC Game Launcher (hud, 0.2.0-ps5steam.37): a 64x64 straight-alpha ARGB image on VideoOut's second
+  * cursor at x,y of the 1920x1080 output (twice its size when magnify), over the title's own frames; NULL
+  * hides it. Its memory goes with pw_videoout_ps5_close. PW_OK, PW_ERR_VM or PW_ERR_STATE. */
+diff --git a/native/pw_videoout_status.h b/native/pw_videoout_status.h
+new file mode 100644
+index 0000000..961a879
+--- /dev/null
++++ b/native/pw_videoout_status.h
+@@ -0,0 +1,52 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_VIDEOOUT_STATUS_H
++#define PW_VIDEOOUT_STATUS_H
++/*
++ * PS5 PC Game Launcher (0.2.0-ps5pcgl.39): what VideoOut says about the output, for the 120hz log line only, read
++ * when a game wants 120 Hz. The PS5's layouts are not documented; as measured and modelled (PS5_Vulkan
++ * HARDWARE_FINDINGS 2026-10-10, AnyPS5 libSceVideoOut), 48 bytes each:
++ *   sceVideoOutGetOutputStatus:     u32 resolution @0, u32 dynamic range @4, u64 refresh rate @8
++ *   sceVideoOutGetResolutionStatus: u32 full width @0, full height @4, pane width @8, pane height @12,
++ *                                   u64 refresh rate @16 (3 = 59.94 Hz, 13 = 119.88 Hz as measured)
++ * The full size is 3840x2160 at every console resolution, so the refresh ids are what tells the modes apart. Each
++ * call gets its own zeroed PW_VIDEOOUT_STATUS_BYTES buffer (more than 48: a longer PS5 layout stays inside it);
++ * this header only decodes and prints them: numbers and return codes, nothing else. Header only, host tested by
++ * tests/test_pw_videoout_status.c.
++ */
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++
++enum { PW_VIDEOOUT_STATUS_BYTES = 64, PW_VIDEOOUT_STATUS_LINE = 160 };
++
++typedef struct PwVideoOutStatus {
++    int out_rc,res_rc;                  /* the calls' return codes; -1 for a call not made */
++    uint32_t out_resolution;uint64_t out_refresh;
++    uint32_t res_width,res_height;uint64_t res_refresh;
++} PwVideoOutStatus;
++
++static inline uint32_t pw_videoout_status_u32(const uint8_t *b,size_t at){uint32_t v;memcpy(&v,b+at,sizeof(v));return v;}
++static inline uint64_t pw_videoout_status_u64(const uint8_t *b,size_t at){uint64_t v;memcpy(&v,b+at,sizeof(v));return v;}
++
++/* The fields of the two buffers (either NULL: that call was not made, its rc is kept as given). */
++static inline void pw_videoout_status_decode(PwVideoOutStatus *s,int out_rc,const uint8_t *out,int res_rc,const uint8_t *res)
++{
++    memset(s,0,sizeof(*s));s->out_rc=out_rc;s->res_rc=res_rc;
++    if(out&&out_rc>=0){s->out_resolution=pw_videoout_status_u32(out,0);s->out_refresh=pw_videoout_status_u64(out,8);}
++    if(res&&res_rc>=0){s->res_width=pw_videoout_status_u32(res,0);s->res_height=pw_videoout_status_u32(res,4);
++        s->res_refresh=pw_videoout_status_u64(res,16);}
++}
++
++/* "out_rc=0x... out_resolution=N out_refresh=N res_rc=0x... res_size=WxH res_refresh=N" into line; its length. */
++static inline int pw_videoout_status_line(char *line,size_t size,const PwVideoOutStatus *s)
++{
++    int n;
++    if(!line||!size||!s)return 0;
++    n=snprintf(line,size,"out_rc=0x%08x out_resolution=%u out_refresh=%llu res_rc=0x%08x res_size=%ux%u res_refresh=%llu",
++               (unsigned)s->out_rc,(unsigned)s->out_resolution,(unsigned long long)s->out_refresh,(unsigned)s->res_rc,
++               (unsigned)s->res_width,(unsigned)s->res_height,(unsigned long long)s->res_refresh);
++    return n<0?0:n>=(int)size?(int)size-1:n;
++}
++
++#endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index ecc8043..8d2f993 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -2461,6 +2461,14 @@ int main(int argc, char **argv)
+             PS5LOG_LOG("PW_WINE64 120hz wanted=%d from=%s output=%s", asked,
+                        from_profile ? "profile" : wanted ? "env" : "-",
+                        !asked ? "-" : high == 1 ? "supported" : high == 0 ? "not-supported" : "unknown");
++            /* 0.2.0-ps5pcgl.39: what VideoOut says of the output, only when 120 Hz is wanted (read only, numbers and
++             * return codes): the refresh ids tell 59.94 from 119.88 Hz, the size stays 3840x2160 at every console
++             * resolution; RADV's own line says whether its 119.88 Hz mode was taken or refused. */
++            if (asked && video_status == PW_OK) {
++                PwVideoOutStatus vs; char line[PW_VIDEOOUT_STATUS_LINE];
++                if (!pw_videoout_ps5_status(&video, &vs) && pw_videoout_status_line(line, sizeof(line), &vs))
++                    PS5LOG_LOG("PW_WINE64 120hz status %s", line);
++            }
+         }
+         /* PS5 PC Game Launcher (hud, 0.2.0-ps5steam.37): [display] fps_limit holds a game to that many frames a second -
+          * RADV's flips (PW_FPS_LIMIT, RADV patch 0016) and a GDI game's frames (wine_present). A [debug] env line
+diff --git a/tests/test_pw_videoout_status.c b/tests/test_pw_videoout_status.c
+new file mode 100644
+index 0000000..a7de6ae
+--- /dev/null
++++ b/tests/test_pw_videoout_status.c
+@@ -0,0 +1,36 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher 0.2.0-ps5pcgl.39: the 120hz line's VideoOut status (native/pw_videoout_status.h). */
++#include "../native/pw_videoout_status.h"
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++
++int main(void)
++{
++    uint8_t out[PW_VIDEOOUT_STATUS_BYTES], res[PW_VIDEOOUT_STATUS_BYTES];
++    uint32_t u; uint64_t q; PwVideoOutStatus s; char line[PW_VIDEOOUT_STATUS_LINE], tiny[8];
++    memset(out, 0, sizeof(out)); memset(res, 0, sizeof(res));
++    u = 7; memcpy(out, &u, 4); q = 13; memcpy(out + 8, &q, 8);
++    u = 3840; memcpy(res, &u, 4); u = 2160; memcpy(res + 4, &u, 4); u = 1920; memcpy(res + 8, &u, 4); q = 13; memcpy(res + 16, &q, 8);
++    pw_videoout_status_decode(&s, 0, out, 0, res);
++    assert(s.out_resolution == 7 && s.out_refresh == 13 && s.res_width == 3840 && s.res_height == 2160 && s.res_refresh == 13);
++    assert(pw_videoout_status_line(line, sizeof(line), &s) > 0);
++    assert(!strcmp(line, "out_rc=0x00000000 out_resolution=7 out_refresh=13 res_rc=0x00000000 res_size=3840x2160 res_refresh=13"));
++    /* a refused call: its rc kept as a number, its fields 0 (the buffer is not read) */
++    pw_videoout_status_decode(&s, (int)0x80290001u, out, 0, res);
++    assert(s.out_rc == (int)0x80290001u && !s.out_resolution && !s.out_refresh && s.res_refresh == 13);
++    pw_videoout_status_line(line, sizeof(line), &s);
++    assert(strstr(line, "out_rc=0x80290001 out_resolution=0 out_refresh=0 "));
++    /* calls not made */
++    pw_videoout_status_decode(&s, -1, NULL, -1, NULL);
++    pw_videoout_status_line(line, sizeof(line), &s);
++    assert(!strcmp(line, "out_rc=0xffffffff out_resolution=0 out_refresh=0 res_rc=0xffffffff res_size=0x0 res_refresh=0"));
++    /* the longest line fits */
++    memset(out, 0xff, sizeof(out)); memset(res, 0xff, sizeof(res));
++    pw_videoout_status_decode(&s, (int)0x80000000u, out, 0, res);
++    assert(pw_videoout_status_line(line, sizeof(line), &s) < PW_VIDEOOUT_STATUS_LINE - 1);
++    assert(pw_videoout_status_line(tiny, sizeof(tiny), &s) == 7 && strlen(tiny) == 7);
++    assert(pw_videoout_status_line(NULL, 4, &s) == 0 && pw_videoout_status_line(line, 0, &s) == 0);
++    puts("test_pw_videoout_status: ok");
++    return 0;
++}
+-- 
+2.55.0
+

@@ -1,0 +1,450 @@
+From 3ebcfc12bbf322fe3b5bdf6268bd693aa76f835a Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 15 Dec 2026 21:32:52 +0100
+Subject: [PATCH] ps5pcgl: the profile's triggers rest while the in-game menu
+ is open, a game's own light bar stays its own, the profile's comes back with
+ the controller
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A profile's "Triggery: opór" or "Triggery: wibracja" (ds_extras, since 0.2.0-ps5steam.5) stayed on L2/R2 while the
+in-game menu of Options + Create was open, so the menu was moved through against the game's resistance; and a controller
+that reconnected during the game (or that the system's menu handed back) came back without the profile's effect and light
+bar colour - both were only sent when the pad opened.
+
+pw_trigger_extras_pause takes the effect off when the menu opens and sends the effect as it is now when it closes (the
+game's rumble keeps being followed meanwhile, nothing is sent); pw_trigger_extras_again sends it again when the pad comes
+back, which pw_pad_extras_back tells from the pad's states (connected again after disconnected or the system's menu, never
+the first state seen). The game's own trigger effects are never touched.
+
+The light bar has an owner (PwLightOwner, the user's decision of 2026-12-15): a game in dualsense or playstation
+(DualShock 4) mode that writes a light bar in an output report owns it natively from then on and changes its colours
+freely - each of its reports reaches the pad as before, and the profile's colour (from .39 also the app's cover colour) is
+never sent again: not when the pad comes back (the game's latest colour is sent instead, the reconnected pad lost it), not
+after the in-game menu, the input switch or a re-created device. Until a game writes one, and for every other game (Xbox
+and keyboard modes, a HID game that never writes one), the profile's colour shows from the pad's opening.
+
+Logged: "PW_WINE64 light_bar=set status=..." at the start (no longer the colour), "PW_WINE64 trigger extras=menu|resume|again" (first send or a failure, as the other sends), "PW_WINE64 light_bar
+again status=..." on a failure, and at the end "PW_WINE64 pad extras backs=<n> menu_pauses=<n> game_light=<n>" (the
+game's light bar colours) when any happened. Counts only. Nothing changes for a profile without trigger effects or a light
+bar colour, nor for a game that never sets its light bar.
+---
+ native/pw_wine_display.c     |  74 +++++++++++++++++++++++-
+ native/pw_wine_display.h     |  46 +++++++++++++++
+ native/wine64_main.c         |  65 ++++++++++++++++-----
+ tests/test_pw_wine_display.c | 109 ++++++++++++++++++++++++++++++++++-
+ 4 files changed, 279 insertions(+), 15 deletions(-)
+
+diff --git a/native/pw_wine_display.c b/native/pw_wine_display.c
+index 182cbc8..19857d5 100644
+--- a/native/pw_wine_display.c
++++ b/native/pw_wine_display.c
+@@ -472,7 +472,7 @@ static void extras_effect(const PwTriggerExtras *extras, PwPadPs5Trigger out[2])
+ 
+ int pw_trigger_extras_start(PwTriggerExtras *extras, PwPadPs5Trigger out[2])
+ {
+-    if (!extras || !out || extras->game || !extras->resistance) return 0;
++    if (!extras || !out || extras->game || extras->paused || !extras->resistance) return 0;
+     extras_effect(extras, out);
+     extras->sent = 1;
+     return 1;
+@@ -487,6 +487,7 @@ int pw_trigger_extras_rumble(PwTriggerExtras *extras, uint8_t large, uint8_t sma
+     if (amplitude == extras->amplitude && frequency == extras->frequency) return 0;
+     extras->amplitude = amplitude;
+     extras->frequency = frequency;
++    if (extras->paused) return 0;   /* the menu is open: sent when it closes */
+     extras_effect(extras, out);
+     extras->sent = 1;
+     return 1;
+@@ -497,6 +498,77 @@ void pw_trigger_extras_game(PwTriggerExtras *extras)
+     if (extras) extras->game = 1;
+ }
+ 
++/* An effect of the profile's is due now: the rumble's or the resistance. */
++static int extras_due(const PwTriggerExtras *extras)
++{
++    return !extras->game && (extras->amplitude || extras->resistance);
++}
++
++int pw_trigger_extras_pause(PwTriggerExtras *extras, int paused, PwPadPs5Trigger out[2])
++{
++    if (!extras || !out || !!paused == extras->paused) return 0;
++    extras->paused = (uint8_t)!!paused;
++    if (!extras_due(extras)) return 0;
++    if (paused) {
++        memset(out, 0, 2 * sizeof(*out));   /* sent stays: the end undoes it again, harmless */
++        return extras->sent ? 1 : 0;
++    }
++    extras_effect(extras, out);
++    extras->sent = 1;
++    return 1;
++}
++
++int pw_trigger_extras_again(PwTriggerExtras *extras, PwPadPs5Trigger out[2])
++{
++    if (!extras || !out || extras->paused || !extras_due(extras)) return 0;
++    extras_effect(extras, out);
++    extras->sent = 1;
++    return 1;
++}
++
++int pw_pad_extras_back(int *last, int state)
++{
++    if (!last || state < 0 || state > 2) return 0;
++    const int before = *last;
++    *last = state;
++    return state == 1 && (before == 0 || before == 2);
++}
++
++void pw_light_owner_init(PwLightOwner *owner, const uint8_t *profile)
++{
++    if (!owner) return;
++    memset(owner, 0, sizeof(*owner));
++    if (!profile) return;
++    owner->profile_set = 1;
++    memcpy(owner->profile, profile, sizeof(owner->profile));
++}
++
++int pw_light_owner_open(PwLightOwner *owner, uint8_t rgb[3])
++{
++    if (!owner || !rgb || !owner->profile_set || owner->game_set) return PW_LIGHT_KEEP;
++    owner->shown = 1;
++    memcpy(rgb, owner->profile, 3);
++    return PW_LIGHT_PROFILE;
++}
++
++int pw_light_owner_output(PwLightOwner *owner, const PwDualSenseOutput *out)
++{
++    if (!owner || !out || !(out->set & PW_DUALSENSE_LIGHT)) return PW_LIGHT_KEEP;
++    if ((!owner->game_set || memcmp(owner->game, out->light, sizeof(owner->game))) && owner->game_colours < UINT32_MAX)
++        owner->game_colours++;
++    owner->game_set = 1;   /* the game's from now on; its own report sets the pad */
++    memcpy(owner->game, out->light, sizeof(owner->game));
++    return PW_LIGHT_KEEP;
++}
++
++int pw_light_owner_back(const PwLightOwner *owner, uint8_t rgb[3])
++{
++    if (!owner || !rgb) return PW_LIGHT_KEEP;
++    if (owner->game_set) { memcpy(rgb, owner->game, 3); return PW_LIGHT_GAME; }
++    if (owner->profile_set && owner->shown) { memcpy(rgb, owner->profile, 3); return PW_LIGHT_PROFILE; }
++    return PW_LIGHT_KEEP;
++}
++
+ void pw_dualsense_summary_state(PwDualSenseSummary *summary, const PwDualSenseState *state)
+ {
+     if (!summary || !state || !state->connected) return;
+diff --git a/native/pw_wine_display.h b/native/pw_wine_display.h
+index 574c151..27fe0a2 100644
+--- a/native/pw_wine_display.h
++++ b/native/pw_wine_display.h
+@@ -143,6 +143,7 @@ typedef struct PwTriggerExtras {
+     uint8_t game;                   /* the game sent its own effects */
+     uint8_t amplitude, frequency;   /* the rumble's effect now, 0 none */
+     uint8_t sent;                   /* an effect was sent: to undo at the end */
++    uint8_t paused;                 /* 0.2.0-ps5pcgl.39: the in-game menu is open, the effect is off meanwhile */
+ } PwTriggerExtras;
+ void pw_trigger_extras_init(PwTriggerExtras *extras, uint32_t rumble_percent, uint32_t resistance_percent);
+ uint8_t pw_trigger_extras_level(uint32_t percent);
+@@ -152,6 +153,51 @@ int pw_trigger_extras_start(PwTriggerExtras *extras, PwPadPs5Trigger out[2]);
+ int pw_trigger_extras_rumble(PwTriggerExtras *extras, uint8_t large, uint8_t small, PwPadPs5Trigger out[2]);
+ /* The game sent its DualSense trigger effects: nothing more from here. */
+ void pw_trigger_extras_game(PwTriggerExtras *extras);
++/* PS5 PC Game Launcher (0.2.0-ps5pcgl.39, fork 0117): the in-game menu
++ * (native/pw_overlay.h) opened (paused 1): the triggers without the
++ * profile's effect while it is open; closed (0): the effect as it is now
++ * (the rumble kept counting meanwhile, nothing sent). 1 and out when there
++ * is something to send; the game's own effects are never touched. */
++int pw_trigger_extras_pause(PwTriggerExtras *extras, int paused, PwPadPs5Trigger out[2]);
++/* The controller came back (pw_pad_extras_back): the profile's effect as
++ * it is now, again - a pad that reconnects has none. 1 and out, else 0
++ * (nothing set, the menu open, the game's own effects). */
++int pw_trigger_extras_again(PwTriggerExtras *extras, PwPadPs5Trigger out[2]);
++/* The pad's state for the profile's triggers and light bar: 0 disconnected,
++ * 1 connected, 2 the system has it (its menu); *last starts at -1. 1 when
++ * the pad came back - to 1 from 0 or 2, never the first state seen (the
++ * pad's opening set them) - and the profile's effect and colour are sent
++ * again; 0 otherwise (also for states out of range, which change nothing). */
++int pw_pad_extras_back(int *last, int state);
++/* Who owns the light bar (0.2.0-ps5pcgl.39, fork 0117; user decision
++ * 2026-12-15): a game in dualsense or playstation (DualShock 4) mode that
++ * writes the light bar in an output report owns it natively from then on -
++ * it changes its colours freely, each report goes to the pad as it is, and
++ * the profile's colour (its own or the app's cover colour) is never sent
++ * again: not when the pad comes back (the game's last colour instead), not
++ * after the in-game menu, the input switch or a re-created device. Until a
++ * game writes one, and in every other case (Xbox / keyboard modes, a HID
++ * game that never writes one), the profile's colour shows - from the pad's
++ * opening, so also before a HID game's first report (accepted). Each
++ * function gives PW_LIGHT_PROFILE or PW_LIGHT_GAME and the colour in rgb
++ * when that is to be sent, PW_LIGHT_KEEP for nothing of ours. */
++enum { PW_LIGHT_KEEP = 0, PW_LIGHT_PROFILE = 1, PW_LIGHT_GAME = 2 };
++typedef struct PwLightOwner {
++    uint8_t profile_set, game_set, shown;   /* shown: the profile's colour went out */
++    uint8_t profile[3], game[3];
++    uint32_t game_colours;                  /* the game's light bar colours (changes) seen, counts only */
++} PwLightOwner;
++/* profile NULL: no colour of the profile */
++void pw_light_owner_init(PwLightOwner *owner, const uint8_t *profile);
++/* The pad opened: the profile's colour, unless the game owns the light bar. */
++int pw_light_owner_open(PwLightOwner *owner, uint8_t rgb[3]);
++/* A game's output report (set is cumulative): its light bar recorded - the
++ * game's from now on; never anything of ours to send (PW_LIGHT_KEEP). */
++int pw_light_owner_output(PwLightOwner *owner, const PwDualSenseOutput *out);
++/* What the pad should show again (it came back, the switch's colour is
++ * over, the device was re-created): the game's last colour once it wrote
++ * one, else the profile's once it went out, else KEEP (the console's). */
++int pw_light_owner_back(const PwLightOwner *owner, uint8_t rgb[3]);
+ 
+ /* PS5 PC Game Launcher (input_switch): the input mode switched while the
+  * game runs. Create + Triangle held for hold_ticks (a second) moves to the
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 8d2f993..28a8550 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1033,16 +1033,28 @@ static void trigger_extras_off(PwPadPs5 *pad)
+     trigger_extras_send(pad, off, "reset");
+ }
+ 
+-/* PS5 PC Game Launcher (ds_extras): the profile's light bar colour, set
+- * when the pad opens; a game that sets its DualSense's own wins. */
+-static uint8_t profile_light[3];
+-static int profile_light_set, profile_light_sent;
++/* PS5 PC Game Launcher (ds_extras): the profile's light bar colour; a game
++ * that sets its DualSense's own wins. 0.2.0-ps5pcgl.39 (fork 0117): who owns
++ * it (native/pw_wine_display.h PwLightOwner) - the game's own colours once it
++ * wrote one, never the profile's again. The comebacks, the menu's pauses and
++ * the game's colours counted. */
++static PwLightOwner light_owner;
++static int profile_light_sent;
++static uint32_t extras_backs, extras_pauses;
+ 
+-/* The light bar as the game should have it again: the profile's colour, or
+- * the console's own. */
++/* A colour of the owner's, sent (it is undone at the end). */
++static int profile_light_send(PwPadPs5 *pad, const uint8_t rgb[3])
++{
++    profile_light_sent = 1;
++    return pw_pad_ps5_light(pad, rgb);
++}
++
++/* The light bar as the game should have it again: the game's own colour, the
++ * profile's, or the console's own. */
+ static int profile_light_restore(PwPadPs5 *pad)
+ {
+-    return pw_pad_ps5_light(pad, profile_light_set ? profile_light : NULL);
++    uint8_t rgb[3];
++    return pw_light_owner_back(&light_owner, rgb) != PW_LIGHT_KEEP ? profile_light_send(pad, rgb) : pw_pad_ps5_light(pad, NULL);
+ }
+ 
+ static void profile_light_off(PwPadPs5 *pad)
+@@ -1199,6 +1211,9 @@ static void session_end(void)
+     if (session_pad && session_pad->opened) {
+         trigger_extras_off(session_pad);
+         profile_light_off(session_pad);
++        if (extras_backs || extras_pauses || light_owner.game_colours)   /* counts only */
++            PS5LOG_LOG("PW_WINE64 pad extras backs=%u menu_pauses=%u game_light=%u", (unsigned)extras_backs, (unsigned)extras_pauses,
++                       (unsigned)light_owner.game_colours);
+ #ifndef PW_PC5
+         if (ds_summary_on) dualsense_feedback_off(session_pad);
+ #endif
+@@ -1970,6 +1985,7 @@ static void dualsense_effects(PwPadPs5 *pad, const PwDualSenseOutput *out, uint3
+ #endif
+     /* PS5 PC Game Launcher: the profile's trigger rumble, until the game
+      * sends its own effects. */
++    (void)pw_light_owner_output(&light_owner, out);   /* .39 (fork 0117): the game's light bar is its own from its first */
+     if (out->set & (PW_DUALSENSE_LEFT_TRIGGER | PW_DUALSENSE_RIGHT_TRIGGER)) pw_trigger_extras_game(&trigger_extras);
+     else {
+         PwPadPs5Trigger triggers[2];
+@@ -2516,12 +2532,11 @@ int main(int argc, char **argv)
+             PS5LOG_LOG("PW_WINE64 input extras trigger_rumble=%u trigger_resistance=%u",
+                        (unsigned)trigger_extras.rumble, (unsigned)trigger_extras.resistance);
+             if (pw_trigger_extras_start(&trigger_extras, triggers)) trigger_extras_send(&pad, triggers, "resistance");
+-            if (game_input.light_bar_set) {
+-                memcpy(profile_light, game_input.light_bar, sizeof(profile_light));
+-                profile_light_set = profile_light_sent = 1;
+-                int light = profile_light_restore(&pad);
+-                PS5LOG_LOG("PW_WINE64 light_bar=%02x%02x%02x status=%s rc=%d", profile_light[0], profile_light[1],
+-                           profile_light[2], pw_result_name(light), pad.light_rc);
++            pw_light_owner_init(&light_owner, game_input.light_bar_set ? game_input.light_bar : NULL);
++            uint8_t rgb[3];
++            if (pw_light_owner_open(&light_owner, rgb) == PW_LIGHT_PROFILE) {
++                int light = profile_light_send(&pad, rgb);
++                PS5LOG_LOG("PW_WINE64 light_bar=set status=%s rc=%d", pw_result_name(light), pad.light_rc);   /* never the colour */
+             }
+         }
+         if (set_dualsense && pad_status == PW_OK) {
+@@ -2825,6 +2840,22 @@ int main(int argc, char **argv)
+                 PS5LOG_LOG("PW_WINE64 pad state=%s", state == 2 ? "system" : state ? "connected" : "disconnected");
+                 pad_state = state;
+             }
++            /* .39 (fork 0117): a controller that came back (reconnected, or the system's menu gave it back) has
++             * lost the profile's trigger effect and light bar: both again (the game's own colour and effects win) */
++            static int extras_last = -1;
++            if (pw_pad_extras_back(&extras_last, state)) {
++                PwPadPs5Trigger triggers[2];
++                int switch_light = 0;
++                extras_backs++;
++                if (pw_trigger_extras_again(&trigger_extras, triggers)) trigger_extras_send(&pad, triggers, "again");
++                uint8_t rgb[3];
++                if (switch_on) pw_input_switch_feedback(&input_switch, &switch_light, NULL);
++                /* the game's own last colour once it wrote one, else the profile's once due; the switch's own colour stays */
++                if (!switch_light && pw_light_owner_back(&light_owner, rgb) != PW_LIGHT_KEEP) {
++                    const int light = profile_light_send(&pad, rgb);
++                    if (light != PW_OK) PS5LOG_LOG("PW_WINE64 light_bar again status=%s rc=%d", pw_result_name(light), pad.light_rc);
++                }
++            }
+         }
+         /* PS5 PC Game Launcher (input_switch): Create + Triangle held for a
+          * second switches the mode; the game sees the pad without them. On a
+@@ -3082,6 +3113,14 @@ int main(int argc, char **argv)
+             }
+             pw_overlay_tick(&overlay, seen->core.previous_buttons, seen->core.pressed_edges, seen->core.released_edges,
+                             drawable || on_cursor, &ov);
++            /* .39 (fork 0117): the profile's trigger effect is off while the menu is open, back when it closes */
++            {
++                PwPadPs5Trigger triggers[2];
++                if (pw_trigger_extras_pause(&trigger_extras, overlay.open, triggers)) {
++                    if (overlay.open) extras_pauses++;
++                    trigger_extras_send(&pad, triggers, overlay.open ? "menu" : "resume");
++                }
++            }
+             overlay_pad = *seen;
+             overlay_pad.core.previous_buttons = ov.held;
+             overlay_pad.core.pressed_edges = ov.pressed;
+diff --git a/tests/test_pw_wine_display.c b/tests/test_pw_wine_display.c
+index d6b0caf..f065d04 100644
+--- a/tests/test_pw_wine_display.c
++++ b/tests/test_pw_wine_display.c
+@@ -620,6 +620,111 @@ static void test_trigger_extras(void)
+     assert(!pw_trigger_extras_rumble(&x, 0, 0, t) && x.sent);   /* sent before: undone at the end */
+ }
+ 
++/* PS5 PC Game Launcher (0.2.0-ps5pcgl.39, fork 0117): the in-game menu takes the profile's trigger effect off and gives
++ * it back; a controller that comes back gets the effect and the light bar again. */
++static void test_trigger_extras_menu_and_back(void)
++{
++    PwTriggerExtras x;
++    PwPadPs5Trigger t[2];
++    int last = -1;
++
++    /* Resistance: off while the menu is open, back when it closes; a second open or close changes nothing. */
++    pw_trigger_extras_init(&x, 0, 75);
++    assert(pw_trigger_extras_start(&x, t));
++    memset(t, 0xee, sizeof(t));
++    assert(pw_trigger_extras_pause(&x, 1, t) && t[0].mode == PW_DS_TRIGGER_OFF && t[1].mode == PW_DS_TRIGGER_OFF &&
++           t[0].data[0] == 0 && t[1].data[1] == 0 && x.paused);
++    assert(!pw_trigger_extras_pause(&x, 7, t) && !pw_trigger_extras_again(&x, t));   /* still open; no comeback while open */
++    assert(pw_trigger_extras_pause(&x, 0, t) && t[0].mode == PW_DS_TRIGGER_FEEDBACK && t[1].data[1] == 6 && !x.paused);
++    assert(!pw_trigger_extras_pause(&x, 0, t));
++    assert(pw_trigger_extras_again(&x, t) && t[0].mode == PW_DS_TRIGGER_FEEDBACK && t[0].data[0] == 3 && x.sent);
++    /* Rumble: what the game asks while the menu is open is only counted; the close sends the latest. */
++    pw_trigger_extras_init(&x, 100, 0);
++    assert(!pw_trigger_extras_pause(&x, 1, t) && x.paused);    /* nothing on the triggers: nothing to take off */
++    assert(!pw_trigger_extras_rumble(&x, 255, 0, t) && x.amplitude == 8 && !x.sent);
++    assert(pw_trigger_extras_pause(&x, 0, t) && t[0].mode == PW_DS_TRIGGER_VIBRATION && t[0].data[1] == 8 &&
++           t[1].data[2] == 30 && x.sent);
++    assert(pw_trigger_extras_pause(&x, 1, t) && t[0].mode == PW_DS_TRIGGER_OFF);
++    assert(!pw_trigger_extras_rumble(&x, 0, 0, t) && x.amplitude == 0);   /* stopped while open */
++    assert(!pw_trigger_extras_pause(&x, 0, t));                            /* nothing due: nothing sent */
++    assert(!pw_trigger_extras_again(&x, t));
++    /* Rumble and resistance: the close gives the resistance when the rumble stopped meanwhile. */
++    pw_trigger_extras_init(&x, 50, 25);
++    assert(pw_trigger_extras_start(&x, t) && pw_trigger_extras_rumble(&x, 200, 0, t));
++    assert(pw_trigger_extras_pause(&x, 1, t) && !pw_trigger_extras_rumble(&x, 0, 0, t));
++    assert(pw_trigger_extras_pause(&x, 0, t) && t[0].mode == PW_DS_TRIGGER_FEEDBACK && t[0].data[1] == 2);
++    /* Off, and the game's own effects: never anything. */
++    pw_trigger_extras_init(&x, 0, 0);
++    assert(!pw_trigger_extras_pause(&x, 1, t) && !pw_trigger_extras_pause(&x, 0, t) && !pw_trigger_extras_again(&x, t));
++    pw_trigger_extras_init(&x, 100, 100);
++    assert(pw_trigger_extras_start(&x, t));
++    pw_trigger_extras_game(&x);
++    assert(!pw_trigger_extras_pause(&x, 1, t) && !pw_trigger_extras_pause(&x, 0, t) && !pw_trigger_extras_again(&x, t));
++    assert(!pw_trigger_extras_pause(NULL, 1, t) && !pw_trigger_extras_pause(&x, 1, NULL) && !pw_trigger_extras_again(NULL, t));
++    /* The comeback: never the first state, to connected from disconnected or the system's menu only. */
++    assert(!pw_pad_extras_back(&last, 1) && last == 1);
++    assert(!pw_pad_extras_back(&last, 1) && !pw_pad_extras_back(&last, 0) && pw_pad_extras_back(&last, 1));
++    assert(!pw_pad_extras_back(&last, 2) && pw_pad_extras_back(&last, 1) && !pw_pad_extras_back(&last, 1));
++    assert(!pw_pad_extras_back(&last, 3) && !pw_pad_extras_back(&last, -1) && last == 1 && !pw_pad_extras_back(NULL, 1));
++    last = -1;
++    assert(!pw_pad_extras_back(&last, 0) && pw_pad_extras_back(&last, 1));   /* opened while away: set when it arrives */
++}
++
++/* 0.2.0-ps5pcgl.39 (fork 0117, user decision 2026-12-15): who owns the light bar - a HID-mode game that writes one owns it
++ * for good and changes it freely; until then, and everywhere else, the profile's colour (its own or the app's cover colour). */
++static void test_light_owner(void)
++{
++    static const uint8_t cover[3] = { 0x33, 0x66, 0xcc };
++    static const uint8_t game[5][3] = { { 0xff, 0x10, 0x00 }, { 0x00, 0xff, 0x00 }, { 0, 0, 0 }, { 0x00, 0xff, 0x00 }, { 0x12, 0x34, 0x56 } };
++    PwLightOwner o;
++    PwDualSenseOutput out;
++    uint8_t rgb[3];
++
++    /* (3) Xbox / keyboard mode or a game that never writes a light bar: the colour from the opening, again after a comeback. */
++    pw_light_owner_init(&o, cover);
++    memset(rgb, 0, sizeof(rgb));
++    assert(pw_light_owner_open(&o, rgb) == PW_LIGHT_PROFILE && !memcmp(rgb, cover, 3) && o.shown);
++    memset(&out, 0, sizeof(out));
++    out.set = PW_DUALSENSE_MOTORS | PW_DUALSENSE_LEFT_TRIGGER;            /* reports without a light bar change nothing */
++    for (int i = 0; i < 3; i++) assert(pw_light_owner_output(&o, &out) == PW_LIGHT_KEEP && !o.game_set);
++    memset(rgb, 0, sizeof(rgb));
++    assert(pw_light_owner_back(&o, rgb) == PW_LIGHT_PROFILE && !memcmp(rgb, cover, 3) && o.game_colours == 0);
++    /* No colour in the profile: nothing of ours, the console's stays. */
++    pw_light_owner_init(&o, NULL);
++    assert(pw_light_owner_open(&o, rgb) == PW_LIGHT_KEEP && pw_light_owner_back(&o, rgb) == PW_LIGHT_KEEP);
++
++    /* (1) HID mode: our colour shows until the game's first light bar report (accepted); from then on the game changes its
++     * colour freely - five successive colours, nothing of ours in between (every call KEEP, no PROFILE anywhere) - and a
++     * comeback, a re-created device's opening or a restore after the menu / switch gives the game's latest colour, never ours. */
++    pw_light_owner_init(&o, cover);
++    assert(pw_light_owner_open(&o, rgb) == PW_LIGHT_PROFILE);
++    memset(&out, 0, sizeof(out));
++    for (int i = 0; i < 5; i++) {
++        out.set |= PW_DUALSENSE_LIGHT | (i & 1 ? PW_DUALSENSE_MOTORS : 0u);
++        memcpy(out.light, game[i], 3);
++        assert(pw_light_owner_output(&o, &out) == PW_LIGHT_KEEP && o.game_set);
++        assert(pw_light_owner_open(&o, rgb) == PW_LIGHT_KEEP);                 /* a re-created device: nothing of ours */
++        memset(rgb, 0xee, sizeof(rgb));
++        assert(pw_light_owner_back(&o, rgb) == PW_LIGHT_GAME && !memcmp(rgb, game[i], 3));   /* the newest, also black */
++    }
++    assert(o.game_colours == 5);
++    out.set = PW_DUALSENSE_LIGHT | PW_DUALSENSE_MOTORS;                    /* the same colour again: no new count */
++    assert(pw_light_owner_output(&o, &out) == PW_LIGHT_KEEP && o.game_colours == 5);
++    out.set = PW_DUALSENSE_MOTORS;                                         /* never cumulative-less in practice; still the game's */
++    assert(pw_light_owner_output(&o, &out) == PW_LIGHT_KEEP && pw_light_owner_back(&o, rgb) == PW_LIGHT_GAME &&
++           !memcmp(rgb, game[4], 3));
++    /* A game that writes its light bar before the pad's opening: never ours at all. */
++    pw_light_owner_init(&o, cover);
++    out.set = PW_DUALSENSE_LIGHT;
++    memcpy(out.light, game[0], 3);
++    assert(pw_light_owner_output(&o, &out) == PW_LIGHT_KEEP && pw_light_owner_open(&o, rgb) == PW_LIGHT_KEEP && !o.shown);
++    /* NULL arguments: nothing. */
++    assert(pw_light_owner_open(NULL, rgb) == PW_LIGHT_KEEP && pw_light_owner_open(&o, NULL) == PW_LIGHT_KEEP &&
++           pw_light_owner_output(&o, NULL) == PW_LIGHT_KEEP && pw_light_owner_output(NULL, &out) == PW_LIGHT_KEEP &&
++           pw_light_owner_back(&o, NULL) == PW_LIGHT_KEEP && pw_light_owner_back(NULL, rgb) == PW_LIGHT_KEEP);
++    pw_light_owner_init(NULL, cover);
++}
++
+ /* PS5 PC Game Launcher: a dualsense session's summary, counts only. */
+ static void test_dualsense_summary(void)
+ {
+@@ -877,12 +982,14 @@ int main(void)
+     test_dualsense_feedback();
+     test_dualsense_summary();
+     test_trigger_extras();
++    test_trigger_extras_menu_and_back();
++    test_light_owner();
+     test_input_switch();
+     test_stick_buttons();
+     test_script_pad();
+     test_tuning();
+     printf("wine display passed: frame box copy, newest frame, refusals, concurrent put/take, "
+            "profile bindings to keys and mouse buttons, Cross and the D-pad as dialog keys, stick pointer, resized frames, "
+-           "DualSense as XInput, stick directions as keys, scripted controller added to it, dead zones and rumble strength, dualsense summary, trigger rumble and resistance, switching the input mode\n");
++           "DualSense as XInput, stick directions as keys, scripted controller added to it, dead zones and rumble strength, dualsense summary, trigger rumble and resistance, the triggers in the menu and a controller coming back, the light bar's owner, switching the input mode\n");
+     return 0;
+ }
+-- 
+2.55.0
+

@@ -1,0 +1,818 @@
+From febb8be0ee0afb5fca1af9203234f66df815f326 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 15 Dec 2026 20:20:55 +0100
+Subject: [PATCH] ps5pcgl: a web address a game opens through rundll32,
+ explorer or cmd becomes a QR code too (Wine patch 1267)
+
+Unity's Application.OpenURL starts "rundll32.exe url.dll,FileProtocolHandler <address>" (Art of Rally, 112 Operator:
+"process creation is not supported on PS5", url summary taken=0); other games start "explorer.exe <address>" or
+"cmd /c start "" <address>". Wine patch 1084 handed the title only winebrowser.exe's address. Wine patch 1267 reads the
+address of these starts too and hands it the 1084 way: the sink's rule (pw_url_valid: http/https only, under 512 bytes)
+and its taken/refused counters, the same events-already-set handles for the caller. The command-line rules are pure
+logic in wine/ps5/url/pw_url_cmd.h (rundll32 with url.dll FileProtocolHandler/OpenURL and their A/W names or shell32.dll
+ShellExec_RunDLL, DLL with or without folder, ".dll", quotes, comma or space; explorer.exe with one argument; cmd /c|/k
+start ["title"] [/switches] <address>, the first command only, "^x" outside quotes; winebrowser.exe keeps 1084's last
+argument), staged with pw_url.h into dlls/ntdll/unix by tools/build_wine_ps5.sh (and in its reconfigure stamp).
+Nothing of the address is logged for the new programs, only a constant word; any other start stays refused. cmd's
+start switches /d, /node, /affinity and /machine take their value along. Every refused start logs one constant line,
+the program's word (or "program") and a reason number - never its name or command line ("wine-ps5: rundll32: a start
+refused, reason 1"), so a console trial shows which route a game took (review of .39).
+
+Host test: test_pw_url_cmd (forms, quotes, spaces, case, junk, overlong, start switches with values,
+file:/javascript:/ftp:/mailto: refused).
+---
+ Makefile                                      |   3 +-
+ tests/test_build_wine_ps5.py                  |   6 +-
+ tests/test_pw_url_cmd.c                       | 199 ++++++++++++
+ tools/build_host_wine.sh                      |   3 +-
+ tools/build_wine_ps5.sh                       |   9 +-
+ ...xplorer-or-cmd-goes-to-the-title-too.patch | 191 ++++++++++++
+ wine/ps5/url/pw_url_cmd.h                     | 286 ++++++++++++++++++
+ 7 files changed, 693 insertions(+), 4 deletions(-)
+ create mode 100644 tests/test_pw_url_cmd.c
+ create mode 100644 wine/patches/1267-ntdll-ps5-a-web-address-opened-through-rundll32-explorer-or-cmd-goes-to-the-title-too.patch
+ create mode 100644 wine/ps5/url/pw_url_cmd.h
+
+diff --git a/Makefile b/Makefile
+index 2be039a..14b98ea 100644
+--- a/Makefile
++++ b/Makefile
+@@ -91,6 +91,7 @@ $(eval $(call test_rule,test_pw_overlay,tests/test_pw_overlay.c native/pw_overla
+ # PS5 PC Game Launcher (hud, 0.2.0-ps5steam.37): the performance overlay on the cursor plane and a GDI frame limit.
+ $(eval $(call test_rule,test_pw_perf_hud,tests/test_pw_perf_hud.c native/pw_perf_hud.c,))
+ $(eval $(call test_rule,test_pw_url,tests/test_pw_url.c native/pw_url_overlay.c native/pw_url_qr.c native/pw_overlay.c native/pw_stall.c,))
++$(eval $(call test_rule,test_pw_url_cmd,tests/test_pw_url_cmd.c,))
+ $(eval $(call test_rule,test_pw_videoout_quiesce,tests/test_pw_videoout_quiesce.c native/pw_display_quiesce.c,))
+ $(eval $(call test_rule,test_pw_disk_space,tests/test_pw_disk_space.c,))
+ $(eval $(call test_rule,test_pw_media_rules,tests/test_pw_media_rules.c,))
+@@ -209,7 +210,7 @@ $(eval $(call test_rule,test_pw_screen_layout,tests/test_pw_screen_layout.c,-lm)
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw_netctl_ps5 test_pw_nettables test_pw_desktop_send test_pw_screen_layout test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_wine_launch_in_title test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+-	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_perf_hud test_pw_url test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_kernel test_pw_children_dmem test_pw_children_log test_pw_log_redact test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
++	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_perf_hud test_pw_url test_pw_url_cmd test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_kernel test_pw_children_dmem test_pw_children_log test_pw_log_redact test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index 4487dac..ea4bef0 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -169,7 +169,9 @@ def check_vk_runtime_staging() -> None:
+                                      ('children', '../server', 'pw_children_rules.h'),
+                                      ('children', 'ntdll/unix', 'pw_children_allow.h'),
+                                      ('children', '../server', 'pw_children_budget.h'),
+-                                     ('children', 'ntdll/unix', 'pw_children_kernel.h')]:
++                                     ('children', 'ntdll/unix', 'pw_children_kernel.h'),
++                                     ('url', 'ntdll/unix', 'pw_url.h'),
++                                     ('url', 'ntdll/unix', 'pw_url_cmd.h')]:
+             if f'wine/ps5/{family}/' not in block:
+                 continue
+             original = base / f'wine/ps5/{family}/{name}'
+@@ -222,6 +224,8 @@ def check_vk_runtime_staging() -> None:
+     assert '"$root/wine/ps5/children/pw_children_allow.h"' in stamp
+     assert '"$root/wine/ps5/children/pw_children_budget.h"' in stamp
+     assert '"$root/wine/ps5/children/pw_children_kernel.h"' in stamp
++    assert '"$root/wine/ps5/url/pw_url.h"' in stamp
++    assert '"$root/wine/ps5/url/pw_url_cmd.h"' in stamp
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_pw_url_cmd.c b/tests/test_pw_url_cmd.c
+new file mode 100644
+index 0000000..46b55e3
+--- /dev/null
++++ b/tests/test_pw_url_cmd.c
+@@ -0,0 +1,199 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher (url_open, Wine patch 1267): the web address in the command line of a program a game
++ * starts to open it (wine/ps5/url/pw_url_cmd.h). */
++#include "../wine/ps5/url/pw_url_cmd.h"
++#include <assert.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#define SYS "C:\\windows\\system32\\"
++#define URL "https://discord.gg/abc?x=1#y"
++
++static char out[PW_URL_BYTES];
++
++/* 1 with out == want, or the rc of pw_url_cmd_address */
++static int got(int program, const char *command, const char *want)
++{
++    int rc = pw_url_cmd_address(program, command, out, sizeof(out));
++    if (rc == 1 && want && strcmp(out, want)) {
++        fprintf(stderr, "%s: \"%s\" != \"%s\"\n", command, out, want);
++        abort();
++    }
++    if (rc != 1) assert(!out[0]);
++    return rc;
++}
++
++static void test_program(void)
++{
++    assert(pw_url_cmd_program(SYS "rundll32.exe") == PW_URL_CMD_RUNDLL32);
++    assert(pw_url_cmd_program("C:\\Windows\\SysWOW64\\RUNDLL32.EXE") == PW_URL_CMD_RUNDLL32);
++    assert(pw_url_cmd_program("C:\\windows\\explorer.exe") == PW_URL_CMD_EXPLORER);
++    assert(pw_url_cmd_program(SYS "Cmd.exe") == PW_URL_CMD_CMD);
++    assert(pw_url_cmd_program(SYS "winebrowser.exe") == PW_URL_CMD_WINEBROWSER);
++    assert(pw_url_cmd_program("/a/b/explorer.exe") == PW_URL_CMD_EXPLORER);
++    assert(pw_url_cmd_program("explorer.exe") == PW_URL_CMD_EXPLORER);
++    assert(pw_url_cmd_program(SYS "rundll32.exe.bak") == PW_URL_CMD_NONE);
++    assert(pw_url_cmd_program(SYS "xrundll32.exe") == PW_URL_CMD_NONE);
++    assert(pw_url_cmd_program("C:\\Games\\Game.exe") == PW_URL_CMD_NONE);
++    assert(pw_url_cmd_program("") == PW_URL_CMD_NONE && pw_url_cmd_program(NULL) == PW_URL_CMD_NONE);
++    assert(!strcmp(pw_url_cmd_name(PW_URL_CMD_RUNDLL32), "rundll32") && !strcmp(pw_url_cmd_name(99), "none"));
++}
++
++static void test_rundll32(void)
++{
++    const int R = PW_URL_CMD_RUNDLL32;
++    /* Unity's Application.OpenURL */
++    assert(got(R, "rundll32.exe url.dll,FileProtocolHandler " URL, URL) == 1);
++    assert(got(R, "\"" SYS "rundll32.exe\" url.dll,FileProtocolHandler " URL, URL) == 1);
++    assert(got(R, "rundll32 url.dll,FileProtocolHandler \"" URL "\"", URL) == 1);
++    assert(got(R, "rundll32.exe  URL.DLL,fileprotocolhandler   " URL "   ", URL) == 1);
++    assert(got(R, "rundll32.exe url.dll, FileProtocolHandler " URL, URL) == 1);
++    assert(got(R, "rundll32.exe url.dll FileProtocolHandler " URL, URL) == 1);       /* a space for the comma */
++    assert(got(R, "rundll32.exe url,FileProtocolHandler " URL, URL) == 1);
++    assert(got(R, "rundll32.exe " SYS "url.dll,FileProtocolHandler " URL, URL) == 1);
++    assert(got(R, "rundll32.exe \"" SYS "url.dll\",FileProtocolHandler " URL, URL) == 1);
++    assert(got(R, "rundll32.exe url.dll,FileProtocolHandlerA " URL, URL) == 1);
++    assert(got(R, "rundll32.exe url.dll,FileProtocolHandlerW " URL, URL) == 1);
++    assert(got(R, "rundll32.exe url.dll,OpenURL " URL, URL) == 1);
++    assert(got(R, "rundll32.exe url.dll,OpenURLA " URL, URL) == 1);
++    assert(got(R, "rundll32.exe url.dll,openurlw " URL, URL) == 1);
++    assert(got(R, "rundll32.exe shell32.dll,ShellExec_RunDLL " URL, URL) == 1);
++    assert(got(R, "rundll32.exe SHELL32,ShellExec_RunDLLW \"" URL "\"", URL) == 1);
++    assert(got(R, "rundll32.exe\turl.dll,FileProtocolHandler\t" URL, URL) == 1);
++    /* other entries and DLLs, no address, junk */
++    assert(got(R, "rundll32.exe url.dll,FileProtocolHandlerX " URL, NULL) == 0);
++    assert(got(R, "rundll32.exe url.dll,InetIsOffline " URL, NULL) == 0);
++    assert(got(R, "rundll32.exe shell32.dll,Control_RunDLL " URL, NULL) == 0);
++    assert(got(R, "rundll32.exe shell32.dll,OpenAs_RunDLL " URL, NULL) == 0);
++    assert(got(R, "rundll32.exe myurl.dll,FileProtocolHandler " URL, NULL) == 0);
++    assert(got(R, "rundll32.exe setupapi,InstallHinfSection DefaultInstall 128 x.inf", NULL) == 0);
++    assert(got(R, "rundll32.exe url.dll,FileProtocolHandler", NULL) == 0);
++    assert(got(R, "rundll32.exe url.dll,FileProtocolHandler    ", NULL) == 0);
++    assert(got(R, "rundll32.exe url.dll,FileProtocolHandler \"\"", NULL) == 0);
++    assert(got(R, "rundll32.exe url.dll,FileProtocolHandler C:\\Games\\readme.txt", NULL) == 0);
++    assert(got(R, "rundll32.exe url.dll,FileProtocolHandler \"" URL, NULL) == 0);       /* stray quote */
++    assert(got(R, "rundll32.exe url.dll,FileProtocolHandler a\"b\"c:x", NULL) == 0);
++    assert(got(R, "rundll32.exe \"url.dll,FileProtocolHandler " URL, NULL) == 0);       /* unclosed */
++    assert(got(R, "rundll32.exe", NULL) == 0);
++    assert(got(R, "", NULL) == 0);
++    assert(got(R, "\"", NULL) == 0);
++    assert(got(R, ",,,, ,,,", NULL) == 0);
++}
++
++static void test_explorer_and_cmd(void)
++{
++    const int E = PW_URL_CMD_EXPLORER, C = PW_URL_CMD_CMD;
++    assert(got(E, "explorer.exe " URL, URL) == 1);
++    assert(got(E, "\"C:\\windows\\explorer.exe\" \"" URL "\"", URL) == 1);
++    assert(got(E, "explorer " URL " ", URL) == 1);
++    assert(got(E, "explorer.exe C:\\Games", NULL) == 0);                    /* a folder */
++    assert(got(E, "explorer.exe /select,C:\\x.txt", NULL) == 0);
++    assert(got(E, "explorer.exe " URL " more", NULL) == 0);
++    assert(got(E, "explorer.exe", NULL) == 0);
++    assert(got(E, "explorer.exe c:x", NULL) == 0);                          /* a drive, not a scheme */
++
++    assert(got(C, "cmd /c start \"\" " URL, URL) == 1);
++    assert(got(C, "cmd.exe /C start \"\" \"" URL "\"", URL) == 1);
++    assert(got(C, SYS "cmd.exe /c start " URL, URL) == 1);
++    assert(got(C, "cmd /s /q /c start \"Title here\" /b " URL, URL) == 1);
++    assert(got(C, "cmd /c \"start \"\" " URL "\"", URL) == 1);
++    assert(got(C, "cmd /c \"start \"\" \"" URL "\"\"", URL) == 1);
++    assert(got(C, "cmd /c START \"\" " URL "  ", URL) == 1);
++    assert(got(C, "cmd /c start https://h/?a=1&b=2", "https://h/?a=1") == 1);        /* '&' ends the command */
++    assert(got(C, "cmd /c start https://h/?a=1^&b=2", "https://h/?a=1&b=2") == 1);   /* "^&" is '&' */
++    assert(got(C, "cmd /c start \"\" \"https://h/?a=1&b=2\"", "https://h/?a=1&b=2") == 1);
++    assert(got(C, "cmd /c start \"\" " URL " & exit", URL) == 1);
++    assert(got(C, "cmd /k start " URL, URL) == 1);
++    /* switches that take a value: the value is not the address */
++    assert(got(C, "cmd /c start \"\" /d \"C:\\Games\\x\" " URL, URL) == 1);
++    assert(got(C, "cmd /c start /D C:\\x /b " URL, URL) == 1);
++    assert(got(C, "cmd /c start \"\" /affinity 0x3 /node 1 /machine amd64 " URL, URL) == 1);
++    assert(got(C, "cmd /c start \"\" /d", NULL) == 0);
++    assert(got(C, "cmd /c start \"\" /d " URL, NULL) == 0);                  /* the address is /d's value */
++    assert(got(C, "cmd /c start \"" URL "\"", NULL) == 0);                  /* only a title: no address */
++    assert(got(C, "cmd /c start \"\" game.exe " URL, NULL) == 0);
++    assert(got(C, "cmd /c start \"\" " URL " extra", NULL) == 0);
++    assert(got(C, "cmd /c starter " URL, NULL) == 0);
++    assert(got(C, "cmd /c dir", NULL) == 0);
++    assert(got(C, "cmd " URL, NULL) == 0);                                  /* no /c */
++    assert(got(C, "cmd /c", NULL) == 0);
++    assert(got(C, "cmd /c start", NULL) == 0);
++    assert(got(C, "cmd /c start \"\"", NULL) == 0);
++    assert(got(C, "cmd /c \"start", NULL) == 0);
++    assert(got(C, "cmd /c start \"\" C:\\x.txt", NULL) == 0);
++    assert(got(C, "cmd /c start ^", NULL) == 0);
++}
++
++static void test_winebrowser(void)
++{
++    const int W = PW_URL_CMD_WINEBROWSER;
++    /* Wine 1084's rule, unchanged: the last argument, quoted or not */
++    assert(got(W, SYS "winebrowser.exe " URL, URL) == 1);
++    assert(got(W, "\"" SYS "winebrowser.exe\" \"" URL "\"", URL) == 1);
++    assert(got(W, "winebrowser.exe -nohome " URL "  ", URL) == 1);
++    assert(got(W, "winebrowser.exe \"", NULL) == 0);
++    assert(got(W, "", NULL) == 0);
++}
++
++static void test_web_and_limits(void)
++{
++    static const char *const bad[] = {
++        "file:///C:/windows/win.ini", "javascript:alert(1)", "ftp://h/x", "mailto:a@b.c", "data:text/html,x",
++        "steam://run/1", "com.epicgames.launcher://store", "https://a b", "https://user@host", "https://[::1]/",
++    };
++    char line[PW_URL_CMD_LINE_BYTES + 64], addr[PW_URL_BYTES + 8];
++    size_t i;
++
++    assert(pw_url_cmd_web(SYS "rundll32.exe", "rundll32.exe url.dll,FileProtocolHandler " URL, out, sizeof(out)));
++    assert(pw_url_cmd_web(SYS "explorer.exe", "explorer.exe HTTP://Example.COM", out, sizeof(out)));
++    assert(pw_url_cmd_web(SYS "cmd.exe", "cmd /c start \"\" " URL, out, sizeof(out)));
++    assert(!pw_url_cmd_web("C:\\Game\\game.exe", "game.exe url.dll,FileProtocolHandler " URL, out, sizeof(out)));
++    for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
++        snprintf(line, sizeof(line), "rundll32.exe url.dll,FileProtocolHandler \"%s\"", bad[i]);
++        assert(!pw_url_cmd_web(SYS "rundll32.exe", line, out, sizeof(out)));
++        snprintf(line, sizeof(line), "explorer.exe \"%s\"", bad[i]);
++        assert(!pw_url_cmd_web(SYS "explorer.exe", line, out, sizeof(out)));
++        snprintf(line, sizeof(line), "cmd /c start \"\" \"%s\"", bad[i]);
++        assert(!pw_url_cmd_web(SYS "cmd.exe", line, out, sizeof(out)));
++    }
++    /* the longest address fits, one more byte does not (-1: too long) */
++    memset(addr, 0, sizeof(addr));
++    memcpy(addr, "https://h/", 10);
++    memset(addr + 10, 'a', PW_URL_BYTES - 1 - 10);
++    snprintf(line, sizeof(line), "rundll32.exe url.dll,FileProtocolHandler %s", addr);
++    assert(got(PW_URL_CMD_RUNDLL32, line, addr) == 1 && pw_url_valid(out));
++    addr[PW_URL_BYTES - 1] = 'a';
++    snprintf(line, sizeof(line), "rundll32.exe url.dll,FileProtocolHandler %s", addr);
++    assert(got(PW_URL_CMD_RUNDLL32, line, NULL) == -1);
++    snprintf(line, sizeof(line), "explorer.exe %s", addr);
++    assert(got(PW_URL_CMD_EXPLORER, line, NULL) == -1);
++    snprintf(line, sizeof(line), "cmd /c start %s", addr);
++    assert(got(PW_URL_CMD_CMD, line, NULL) == -1);
++    snprintf(line, sizeof(line), "winebrowser.exe %s", addr);
++    assert(got(PW_URL_CMD_WINEBROWSER, line, NULL) == -1);
++    /* an overlong command line gives no address at all */
++    memset(line, 'a', sizeof(line) - 1);
++    line[sizeof(line) - 1] = 0;
++    memcpy(line, "rundll32.exe url.dll,FileProtocolHandler https://h/", 51);
++    assert(got(PW_URL_CMD_RUNDLL32, line, NULL) == -1);
++    line[PW_URL_CMD_LINE_BYTES - 1] = 0;
++    assert(got(PW_URL_CMD_RUNDLL32, line, NULL) == -1);                    /* fits the line, not the address */
++    /* small out, NULL arguments, an unknown program */
++    assert(pw_url_cmd_address(PW_URL_CMD_RUNDLL32, "rundll32 url.dll,OpenURL https://h", out, 5) == -1);
++    assert(pw_url_cmd_address(PW_URL_CMD_RUNDLL32, "rundll32 url.dll,OpenURL https://h", NULL, 5) == 0);
++    assert(pw_url_cmd_address(PW_URL_CMD_RUNDLL32, NULL, out, sizeof(out)) == 0);
++    assert(pw_url_cmd_address(PW_URL_CMD_NONE, "rundll32 url.dll,OpenURL https://h", out, sizeof(out)) == 0);
++    assert(pw_url_cmd_address(42, "x", out, sizeof(out)) == 0);
++}
++
++int main(void)
++{
++    test_program();
++    test_rundll32();
++    test_explorer_and_cmd();
++    test_winebrowser();
++    test_web_and_limits();
++    puts("test_pw_url_cmd: ok");
++    return 0;
++}
+diff --git a/tools/build_host_wine.sh b/tools/build_host_wine.sh
+index ed9276d..a6d0d79 100755
+--- a/tools/build_host_wine.sh
++++ b/tools/build_host_wine.sh
+@@ -77,7 +77,8 @@ staged="time/pw_qpc_clock.h:dlls/ntdll input/pw_key_shared.h:dlls/win32u input/p
+  input/pw_xinput_hid.h:dlls/dinput media/pw_media_ge.h:dlls/qasf media/pw_media_ge.h:dlls/winegstreamer media/pw_media_ge.h:dlls/mfreadwrite
+  children/pw_children_rules.h:dlls/ntdll/unix children/pw_children_rules.h:dlls/win32u children/pw_children_rules.h:server
+  children/pw_children_allow.h:dlls/ntdll/unix children/pw_children_budget.h:server net/pw_nettables.h:dlls/nsi
+- children/pw_children_kernel.h:dlls/ntdll/unix"
++ children/pw_children_kernel.h:dlls/ntdll/unix
++ url/pw_url.h:dlls/ntdll/unix url/pw_url_cmd.h:dlls/ntdll/unix"
+ for entry in $staged; do
+     cp "$root/wine/ps5/${entry%%:*}" "$tree/${entry#*:}/" || fail "cannot stage wine/ps5/${entry%%:*} in ${entry#*:}"
+ done
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 755464f..d3f4ea3 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -443,6 +443,12 @@ cp "$root/wine/ps5/children/pw_children_budget.h" "$tree/server/pw_children_budg
+ # WoW64, the child loader's (ntdll's signal_x86_64.c).
+ cp "$root/wine/ps5/children/pw_children_kernel.h" "$tree/dlls/ntdll/unix/pw_children_kernel.h" ||
+     fail "cannot stage the helper processes' syscall rules"
++# PS5 PC Game Launcher (url_open, Wine patch 1267, runtime .39): the web address of a rundll32, explorer or cmd
++# start (ntdll's process.c) and the rule the sink applies to it.
++cp "$root/wine/ps5/url/pw_url.h" "$tree/dlls/ntdll/unix/pw_url.h" ||
++    fail "cannot stage the web address rule"
++cp "$root/wine/ps5/url/pw_url_cmd.h" "$tree/dlls/ntdll/unix/pw_url_cmd.h" ||
++    fail "cannot stage the web address command lines"
+ 
+ cflags=${CFLAGS:--g -O2}
+ 
+@@ -470,7 +476,8 @@ stamp=$(
+           "$root/wine/ps5/media/pw_media_ge.h" \
+           "$root/wine/ps5/children/pw_children_rules.h" \
+           "$root/wine/ps5/children/pw_children_allow.h" "$root/wine/ps5/children/pw_children_budget.h" \
+-          "$root/wine/ps5/children/pw_children_kernel.h"; } |
++          "$root/wine/ps5/children/pw_children_kernel.h" \
++          "$root/wine/ps5/url/pw_url.h" "$root/wine/ps5/url/pw_url_cmd.h"; } |
+     sha256sum | cut -c1-64)
+ build=$work/build
+ if [ ! -f "$build/Makefile" ] || [ "$(cat "$build/.prospero-stamp" 2>/dev/null)" != "$stamp" ]; then
+diff --git a/wine/patches/1267-ntdll-ps5-a-web-address-opened-through-rundll32-explorer-or-cmd-goes-to-the-title-too.patch b/wine/patches/1267-ntdll-ps5-a-web-address-opened-through-rundll32-explorer-or-cmd-goes-to-the-title-too.patch
+new file mode 100644
+index 0000000..c1a68cb
+--- /dev/null
++++ b/wine/patches/1267-ntdll-ps5-a-web-address-opened-through-rundll32-explorer-or-cmd-goes-to-the-title-too.patch
+@@ -0,0 +1,191 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Tue, 15 Dec 2026 20:00:00 +0000
++Subject: [PATCH] ntdll: PS5: a web address opened through rundll32, explorer
++ or cmd goes to the title too.
++
++Unity's Application.OpenURL on Windows starts "rundll32.exe
++url.dll,FileProtocolHandler <address>"; other games start "explorer.exe
++<address>" or "cmd /c start "" <address>". Wine patch 1084 handed the
++title only the address of a winebrowser.exe start (ShellExecute), so in
++Art of Rally and 112 Operator (Unity, Epic Games Store) a Discord or
++YouTube link ended in "process creation is not supported on PS5" and the
++title's url summary counted taken=0: no QR code.
++
++ps5_open_url now reads the address of these starts too, by
++wine/ps5/url/pw_url_cmd.h (staged into dlls/ntdll/unix with pw_url.h by
++tools/build_wine_ps5.sh, host tested by tests/test_pw_url_cmd.c):
++rundll32 with url.dll's FileProtocolHandler or OpenURL (and their A/W
++names) or shell32.dll's ShellExec_RunDLL, the DLL with or without a
++folder, ".dll" or quotes, then a comma or a space; explorer.exe with one
++argument; cmd.exe's /c (or /k) start with an optional title and
++switches, the first command only, "^x" as x outside quotes. For these
++three only an argument with a scheme before ':' is an address
++(explorer.exe opening a folder stays refused quietly). The address goes
++the 1084 way: the sink's rule (http or https, a host of letters, digits,
++dots and dashes, printable ASCII without spaces, under 512 bytes) and
++its taken/refused counters, then the same answer to the caller, handles
++that are events already set. A command line whose UTF-8 might not fit
++the 4 KiB buffer gives no address rather than a cut one. cmd's start
++switches /d, /node, /affinity and /machine take their value along.
++winebrowser.exe keeps 1084's rule (the last argument) and its log lines
++with the host; for the other programs nothing of the address is logged,
++only the program's word ("wine-ps5: rundll32: a web address went to the
++title, as a program that started"). Any other start of these programs is
++refused as before, and every refused start now logs one constant line
++with the program's word (rundll32, explorer, cmd, winebrowser, or
++"program" for any other image - never its name or command line) and a
++reason number: "wine-ps5: rundll32: a start refused, reason 1" (0 not a
++web-address program, 1 no address, 2 too long, 3 not an address the
++title shows, 4 the title takes none, 5 no handles), so a trial shows
++which route a game took. Nothing changes off the console.
++---
++ dlls/ntdll/unix/process.c | 83 +++++++++++++++++++++++----------------
++ 1 file changed, 49 insertions(+), 34 deletions(-)
++
++diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
++index 6de0b93..b49750d 100644
++--- a/dlls/ntdll/unix/process.c
+++++ b/dlls/ntdll/unix/process.c
++@@ -784,54 +784,59 @@ static void ps5_hand_off( const RTL_USER_PROCESS_PARAMETERS *params, const struc
++  * 0 when it took it, -1 when the address is not one it shows, -2 when it takes none. */
++ extern int pw_wine_open_url( const char *url );
++ 
+++#include "pw_url_cmd.h"
+++
++ /* A game opens a web address with ShellExecute, which Wine's shell32 runs as winebrowser.exe
++  * (HKCR\http\shell\open\command): a PS5 title has neither a browser nor a second process.
++  * When the title takes web addresses, winebrowser's argument goes to it instead, and the title
++  * shows it as a QR code for a phone (an EOS sign-in falling back to Epic's device code then
++- * completes there). The caller sees a browser that started: the process and thread handles
++- * are an event that is already set, so a wait on them ends at once (as kernelbase's tool.c
++- * does for fxc.exe). Only the address's host is logged: the rest may carry a code. Returns 1
++- * when the address went to the title, 0 when process creation is refused as before. */
+++ * completes there). Wine patch 1267: the same for the other programs a game starts only to
+++ * open an address (wine/ps5/url/pw_url_cmd.h): Unity's Application.OpenURL runs
+++ * "rundll32.exe url.dll,FileProtocolHandler <address>", others "explorer.exe <address>" or
+++ * "cmd /c start "" <address>". The caller sees a program that started: the process and thread
+++ * handles are an event that is already set, so a wait on them ends at once (as kernelbase's
+++ * tool.c does for fxc.exe). For winebrowser only the address's host is logged (the rest may
+++ * carry a code); for the others nothing of the address, only the program's word. Returns 1
+++ * when the address went to the title, 0 when process creation is refused as before; then *word
+++ * is the program's word ("program" for any other) and *why the reason (PS5_URL_*), for the one
+++ * line the refusal logs. */
+++enum { PS5_URL_NONE, PS5_URL_NO_ADDRESS, PS5_URL_TOO_LONG, PS5_URL_NOT_SHOWN, PS5_URL_NOT_TAKEN, PS5_URL_NO_HANDLES };
++ static int ps5_open_url( const RTL_USER_PROCESS_PARAMETERS *params, const struct pe_image_info *pe_info,
++-                         PS_ATTRIBUTE_LIST *ps_attr, SIZE_T attr_count, HANDLE *process, HANDLE *thread )
+++                         PS_ATTRIBUTE_LIST *ps_attr, SIZE_T attr_count, HANDLE *process, HANDLE *thread,
+++                         const char **word_out, int *why )
++ {
++-    char image[1024], command[4096], url[512], host[128];
++-    const char *name, *start, *end;
+++    char image[1024], command[PW_URL_CMD_LINE_BYTES], url[PW_URL_BYTES], host[PW_URL_HOST_BYTES];
+++    const char *start, *word;
++     HANDLE events[2] = { 0, 0 };
++-    size_t len, i;
++-    int rc;
+++    size_t i;
+++    int rc, program;
++ 
+++    *word_out = "program";
+++    *why = PS5_URL_NONE;
++     ps5_utf8( &params->ImagePathName, image, sizeof(image) );
++-    name = strrchr( image, '\\' );
++-    name = name ? name + 1 : image;
++-    if (strcasecmp( name, "winebrowser.exe" )) return 0;
++-    /* winebrowser takes one argument, the address: the command line's last, quoted or not */
++-    ps5_utf8( &params->CommandLine, command, sizeof(command) );
++-    end = command + strlen( command );
++-    while (end > command && end[-1] == ' ') end--;
++-    if (end > command && end[-1] == '"')
++-    {
++-        start = --end;
++-        while (start > command && start[-1] != '"') start--;
++-        if (start == command) start = end;
++-    }
+++    if (!(program = pw_url_cmd_program( image ))) return 0;
+++    *word_out = word = pw_url_cmd_name( program );
+++    /* a command line UTF-8 might not fit (3 bytes a character) gives no address, never a cut one */
+++    if (params->CommandLine.Length / sizeof(WCHAR) >= sizeof(command) / 3) rc = -1;
++     else
++     {
++-        start = end;
++-        while (start > command && start[-1] != ' ' && start[-1] != '"') start--;
+++        ps5_utf8( &params->CommandLine, command, sizeof(command) );
+++        rc = pw_url_cmd_address( program, command, url, sizeof(url) );
++     }
++-    len = end - start;
++-    if (!len || len >= sizeof(url))
+++    if (rc <= 0)
++     {
++-        fprintf( stderr, "wine-ps5: winebrowser: no web address of 1-%u bytes\n", (unsigned)sizeof(url) - 1 );
+++        /* any other start of rundll32, explorer or cmd is refused as before (the caller's one line) */
+++        *why = rc < 0 ? PS5_URL_TOO_LONG : PS5_URL_NO_ADDRESS;
+++        if (program == PW_URL_CMD_WINEBROWSER)
+++            fprintf( stderr, "wine-ps5: winebrowser: no web address of 1-%u bytes\n", (unsigned)sizeof(url) - 1 );
++         return 0;
++     }
++-    memcpy( url, start, len );
++-    url[len] = 0;
++     if ((rc = pw_wine_open_url( url )))
++     {
++-        fprintf( stderr, "wine-ps5: winebrowser: %s\n", rc == -2 ? "the title takes no web address"
++-                                                               : "not a web address the title shows" );
+++        *why = rc == -2 ? PS5_URL_NOT_TAKEN : PS5_URL_NOT_SHOWN;
+++        if (program == PW_URL_CMD_WINEBROWSER)
+++            fprintf( stderr, "wine-ps5: winebrowser: %s\n", rc == -2 ? "the title takes no web address"
+++                                                                   : "not a web address the title shows" );
++         return 0;
++     }
++     start = strstr( url, "://" );
++@@ -842,7 +847,9 @@ static int ps5_open_url( const RTL_USER_PROCESS_PARAMETERS *params, const struct
++         NtCreateEvent( &events[1], EVENT_ALL_ACCESS, NULL, NotificationEvent, TRUE ))
++     {
++         if (events[0]) NtClose( events[0] );
++-        fprintf( stderr, "wine-ps5: winebrowser: the address on %s went to the title, but no handles for the caller\n", host );
+++        *why = PS5_URL_NO_HANDLES;
+++        if (program == PW_URL_CMD_WINEBROWSER)
+++            fprintf( stderr, "wine-ps5: winebrowser: the address on %s went to the title, but no handles for the caller\n", host );
++         return 0;
++     }
++     for (i = 0; i < attr_count; i++)
++@@ -866,7 +873,9 @@ static int ps5_open_url( const RTL_USER_PROCESS_PARAMETERS *params, const struct
++     }
++     *process = events[0];
++     *thread = events[1];
++-    fprintf( stderr, "wine-ps5: winebrowser: the web address on %s went to the title, as a browser that started\n", host );
+++    if (program == PW_URL_CMD_WINEBROWSER)
+++        fprintf( stderr, "wine-ps5: winebrowser: the web address on %s went to the title, as a browser that started\n", host );
+++    else fprintf( stderr, "wine-ps5: %s: a web address went to the title, as a program that started\n", word );
++     return 1;
++ }
++ #endif
++@@ -1038,6 +1047,8 @@ NTSTATUS WINAPI NtCreateUserProcess( HANDLE *process_handle_ptr, HANDLE *thread_
++ #ifdef __PROSPERO__
++     unsigned int ps5_class;
++     uint32_t ps5_hash;
+++    const char *ps5_word = "program";
+++    int ps5_why = 0;
++ #endif
++ 
++     if (thread_flags & THREAD_CREATE_FLAGS_HIDE_FROM_DEBUGGER)
++@@ -1113,7 +1124,7 @@ NTSTATUS WINAPI NtCreateUserProcess( HANDLE *process_handle_ptr, HANDLE *thread_
++      * there is refused as not supported, unless the title starts it in place of this
++      * program (a game's launcher starting the game) or takes the web address a browser was
++      * started for (winebrowser.exe). */
++-    if (ps5_open_url( params, &pe_info, ps_attr, attr_count, process_handle_ptr, thread_handle_ptr ))
+++    if (ps5_open_url( params, &pe_info, ps_attr, attr_count, process_handle_ptr, thread_handle_ptr, &ps5_word, &ps5_why ))
++     {
++         status = STATUS_SUCCESS;
++         goto done;
++@@ -1123,6 +1134,10 @@ NTSTATUS WINAPI NtCreateUserProcess( HANDLE *process_handle_ptr, HANDLE *thread_
++     if (!(ps5_class = ps5_spawn_class( params, &ps5_hash )))
++     {
++         TRACE( "process creation is not supported on PS5\n" );
+++        /* Wine patch 1267: one constant line, the program's word (rundll32, explorer, cmd, winebrowser or
+++         * "program") and why (PS5_URL_*: 0 not a web-address program, 1 no address, 2 too long, 3 not one the
+++         * title shows, 4 the title takes none, 5 no handles) - never its name or command line */
+++        fprintf( stderr, "wine-ps5: %s: a start refused, reason %d\n", ps5_word, ps5_why );
++         status = STATUS_NOT_SUPPORTED;
++         goto done;
++     }
+diff --git a/wine/ps5/url/pw_url_cmd.h b/wine/ps5/url/pw_url_cmd.h
+new file mode 100644
+index 0000000..65bb6a1
+--- /dev/null
++++ b/wine/ps5/url/pw_url_cmd.h
+@@ -0,0 +1,286 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_URL_CMD_H
++#define PW_URL_CMD_H
++/*
++ * PS5 PC Game Launcher (url_open, Wine patches 1084 and 1267): the web
++ * address in the command line of a program a game starts only to open it.
++ * A PS5 title has no second process, so ntdll's process.c hands the address
++ * to the title (pw_wine_open_url, the rule of pw_url.h) instead of starting:
++ *
++ *   winebrowser.exe <address>          ShellExecute of http(s) (Wine 1084):
++ *                                      the command line's last argument
++ *   rundll32.exe url.dll,FileProtocolHandler <address>   Unity's
++ *                                      Application.OpenURL, also OpenURL,
++ *                                      the A/W names and shell32.dll,
++ *                                      ShellExec_RunDLL; the DLL with or
++ *                                      without a folder, ".dll" or quotes,
++ *                                      a comma or a space before the entry
++ *   explorer.exe <address>             one argument, quoted or not
++ *   cmd.exe [/switches] /c start ["title"] [/switches] <address>
++ *                                      (/d, /node, /affinity and /machine
++ *                                      with their value), the first
++ *                                      command (up to an unquoted
++ *                                      '&' or '|'), "^x" as x outside quotes,
++ *                                      the whole command in quotes too
++ *
++ * For the last three only an argument with a scheme of 2 or more characters
++ * before ':' is an address (a folder for explorer.exe is not, so it is still
++ * refused quietly); whether the title shows it is pw_url_valid's call in the
++ * sink, the same as for winebrowser.exe. Nothing of a command line is ever
++ * logged: pw_url_cmd_name gives a constant word for each program.
++ * Header only, host tested by tests/test_pw_url_cmd.c.
++ */
++#include "pw_url.h"
++#include <stddef.h>
++#include <string.h>
++
++enum { PW_URL_CMD_NONE, PW_URL_CMD_WINEBROWSER, PW_URL_CMD_RUNDLL32, PW_URL_CMD_EXPLORER, PW_URL_CMD_CMD };
++/* The longest command line read (bytes of UTF-8, without the 0): a longer one gives no address. */
++enum { PW_URL_CMD_LINE_BYTES = 4096 };
++
++static inline const char *pw_url_cmd_name(int program)
++{
++    return program == PW_URL_CMD_WINEBROWSER ? "winebrowser" : program == PW_URL_CMD_RUNDLL32 ? "rundll32"
++         : program == PW_URL_CMD_EXPLORER ? "explorer" : program == PW_URL_CMD_CMD ? "cmd" : "none";
++}
++
++/* 1 when the n bytes at s are word in any case (word in lower case). */
++static inline int pw_url_cmd_is(const char *s, size_t n, const char *word)
++{
++    size_t i;
++    if (strlen(word) != n) return 0;
++    for (i = 0; i < n; i++) if (pw_url_lower((unsigned char)s[i]) != word[i]) return 0;
++    return 1;
++}
++
++static inline int pw_url_cmd_space(int c) { return c == ' ' || c == '\t'; }
++
++/* The program an image path starts (its name after the last '\\' or '/'), PW_URL_CMD_NONE for others. */
++static inline int pw_url_cmd_program(const char *image)
++{
++    const char *name = image, *p;
++    size_t n;
++    if (!image) return PW_URL_CMD_NONE;
++    for (p = image; *p; p++) if (*p == '\\' || *p == '/') name = p + 1;
++    n = strlen(name);
++    return pw_url_cmd_is(name, n, "winebrowser.exe") ? PW_URL_CMD_WINEBROWSER
++         : pw_url_cmd_is(name, n, "rundll32.exe") ? PW_URL_CMD_RUNDLL32
++         : pw_url_cmd_is(name, n, "explorer.exe") ? PW_URL_CMD_EXPLORER
++         : pw_url_cmd_is(name, n, "cmd.exe") ? PW_URL_CMD_CMD : PW_URL_CMD_NONE;
++}
++
++/* After the program's own name (argv[0]: in quotes, or up to a space). */
++static inline const char *pw_url_cmd_args(const char *command)
++{
++    const char *p = command;
++    if (*p == '"') { for (p++; *p && *p != '"'; p++) {} if (*p) p++; }
++    else while (*p && !pw_url_cmd_space((unsigned char)*p)) p++;
++    while (pw_url_cmd_space((unsigned char)*p)) p++;
++    return p;
++}
++
++/* 1 when the n bytes at s start with a scheme of 2+ characters and ':' (not "C:"). */
++static inline int pw_url_cmd_schemed(const char *s, size_t n)
++{
++    size_t i;
++    if (!n || !((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z'))) return 0;
++    for (i = 1; i < n && s[i] != ':'; i++)
++        if (!((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9') ||
++              s[i] == '+' || s[i] == '.' || s[i] == '-')) return 0;
++    return i >= 2 && i < n;
++}
++
++/* The n bytes at s into out: 1, or -1 when they do not fit (or n is 0: 0). */
++static inline int pw_url_cmd_put(const char *s, size_t n, char *out, size_t size)
++{
++    if (!n) return 0;
++    if (n >= size) return -1;
++    memcpy(out, s, n);
++    out[n] = 0;
++    return 1;
++}
++
++/* The rest of a command line as one argument: trailing spaces off, and a pair of quotes round it off
++ * when there is no other quote. *n its length, NULL for an empty rest or a stray quote. */
++static inline const char *pw_url_cmd_rest(const char *p, size_t *n)
++{
++    size_t len = strlen(p);
++    while (len && pw_url_cmd_space((unsigned char)p[len - 1])) len--;
++    if (len >= 2 && p[0] == '"' && p[len - 1] == '"') { p++; len -= 2; }
++    if (!len || memchr(p, '"', len)) return NULL;
++    *n = len;
++    return p;
++}
++
++/* winebrowser.exe (Wine 1084, unchanged): the command line's last argument, quoted or not. */
++static inline int pw_url_cmd_winebrowser(const char *command, char *out, size_t size)
++{
++    const char *start, *end = command + strlen(command);
++    while (end > command && end[-1] == ' ') end--;
++    if (end > command && end[-1] == '"') {
++        start = --end;
++        while (start > command && start[-1] != '"') start--;
++        if (start == command) start = end;
++    } else {
++        start = end;
++        while (start > command && start[-1] != ' ' && start[-1] != '"') start--;
++    }
++    return pw_url_cmd_put(start, (size_t)(end - start), out, size);
++}
++
++/* rundll32.exe <dll>,<entry> <address>, as Wine's rundll32 reads it (a space may stand for the comma). */
++static inline int pw_url_cmd_rundll32(const char *command, char *out, size_t size)
++{
++    const char *p = pw_url_cmd_args(command), *dll, *entry, *name, *q, *arg;
++    size_t dll_n, entry_n, name_n, n;
++    int url;
++
++    if (*p == '"') {
++        dll = ++p;
++        while (*p && *p != '"') p++;
++        if (!*p) return 0;
++        dll_n = (size_t)(p - dll);
++        p++;
++    } else {
++        dll = p;
++        while (*p && *p != ',' && !pw_url_cmd_space((unsigned char)*p)) p++;
++        dll_n = (size_t)(p - dll);
++    }
++    while (pw_url_cmd_space((unsigned char)*p)) p++;
++    if (*p == ',') p++;
++    while (pw_url_cmd_space((unsigned char)*p)) p++;
++    entry = p;
++    while (*p && !pw_url_cmd_space((unsigned char)*p) && *p != '"') p++;
++    entry_n = (size_t)(p - entry);
++    if (!dll_n || dll_n > 260 || !entry_n || entry_n > 64) return 0;
++    for (name = dll, q = dll; q < dll + dll_n; q++) if (*q == '\\' || *q == '/') name = q + 1;
++    name_n = (size_t)(dll + dll_n - name);
++    if (pw_url_cmd_is(name, name_n, "url.dll") || pw_url_cmd_is(name, name_n, "url")) {
++        url = pw_url_cmd_is(entry, entry_n, "fileprotocolhandler") || pw_url_cmd_is(entry, entry_n, "fileprotocolhandlera") ||
++              pw_url_cmd_is(entry, entry_n, "fileprotocolhandlerw") || pw_url_cmd_is(entry, entry_n, "openurl") ||
++              pw_url_cmd_is(entry, entry_n, "openurla") || pw_url_cmd_is(entry, entry_n, "openurlw");
++    } else if (pw_url_cmd_is(name, name_n, "shell32.dll") || pw_url_cmd_is(name, name_n, "shell32")) {
++        url = pw_url_cmd_is(entry, entry_n, "shellexec_rundll") || pw_url_cmd_is(entry, entry_n, "shellexec_rundlla") ||
++              pw_url_cmd_is(entry, entry_n, "shellexec_rundllw");
++    } else url = 0;
++    while (pw_url_cmd_space((unsigned char)*p)) p++;
++    if (!url || !(arg = pw_url_cmd_rest(p, &n)) || !pw_url_cmd_schemed(arg, n)) return 0;
++    return pw_url_cmd_put(arg, n, out, size);
++}
++
++/* explorer.exe <address>: exactly one argument. */
++static inline int pw_url_cmd_explorer(const char *command, char *out, size_t size)
++{
++    const char *arg;
++    size_t n, i;
++    int quoted = pw_url_cmd_args(command)[0] == '"';
++
++    if (!(arg = pw_url_cmd_rest(pw_url_cmd_args(command), &n)) || !pw_url_cmd_schemed(arg, n)) return 0;
++    if (!quoted) for (i = 0; i < n; i++) if (pw_url_cmd_space((unsigned char)arg[i])) return 0;
++    return pw_url_cmd_put(arg, n, out, size);
++}
++
++/* The next argument of a start command at *p into word (quotes off, "^x" as x outside them);
++ * its length, *quoted whether it began with a quote; -1 when it does not fit. */
++static inline long pw_url_cmd_word(const char **p, char *word, size_t size, int *quoted)
++{
++    const char *s = *p;
++    size_t n = 0;
++    int in = 0;
++
++    while (pw_url_cmd_space((unsigned char)*s)) s++;
++    *quoted = *s == '"';
++    for (; *s && (in || !pw_url_cmd_space((unsigned char)*s)); s++) {
++        if (*s == '"') { in = !in; continue; }
++        if (!in && *s == '^' && s[1]) s++;
++        if (n + 1 >= size) return -1;
++        word[n++] = *s;
++    }
++    word[n] = 0;
++    *p = s;
++    return (long)n;
++}
++
++/* cmd.exe [/switches] /c start ["title"] [/switches] <address>, nothing after it. */
++static inline int pw_url_cmd_cmd(const char *command, char *out, size_t size)
++{
++    char line[PW_URL_CMD_LINE_BYTES], word[PW_URL_CMD_LINE_BYTES];
++    const char *p = pw_url_cmd_args(command), *s;
++    size_t n = 0;
++    long len;
++    int in = 0, quoted, first = 1, i;
++
++    for (;;) {
++        const char *w = p;
++        while (*p && !pw_url_cmd_space((unsigned char)*p)) p++;
++        if (w[0] != '/' || p == w) return 0;
++        if (pw_url_cmd_is(w, (size_t)(p - w), "/c") || pw_url_cmd_is(w, (size_t)(p - w), "/k")) break;
++        while (pw_url_cmd_space((unsigned char)*p)) p++;
++    }
++    while (pw_url_cmd_space((unsigned char)*p)) p++;
++    /* cmd /c "start "" <address>": the quotes round the whole command come off */
++    if (*p == '"' && pw_url_cmd_is(p + 1, 5, "start") && (pw_url_cmd_space((unsigned char)p[6]) || p[6] == '"')) {
++        size_t all = strlen(p);
++        while (all && pw_url_cmd_space((unsigned char)p[all - 1])) all--;
++        if (all < 2 || p[all - 1] != '"') return 0;
++        p++;
++        if (all - 2 >= sizeof(line)) return -1;
++        memcpy(line, p, all - 2);
++        line[all - 2] = 0;
++    } else {
++        if (strlen(p) >= sizeof(line)) return -1;
++        memcpy(line, p, strlen(p) + 1);
++    }
++    /* the first command only: up to an '&' or '|' outside quotes and not after '^' */
++    for (n = 0; line[n]; n++) {
++        if (line[n] == '"') in = !in;
++        else if (!in && line[n] == '^' && line[n + 1]) n++;
++        else if (!in && (line[n] == '&' || line[n] == '|')) { line[n] = 0; break; }
++    }
++    if (!pw_url_cmd_is(line, 5, "start") || (line[5] && !pw_url_cmd_space((unsigned char)line[5]) && line[5] != '"')) return 0;
++    s = line + 5;
++    for (i = 0; i < 32; i++) {
++        if ((len = pw_url_cmd_word(&s, word, sizeof(word), &quoted)) < 0) return -1;
++        if (!len && !quoted) return 0;
++        if (first && quoted) { first = 0; continue; }   /* the window's title */
++        first = 0;
++        if (!quoted && word[0] == '/') {                  /* /b, /min, /wait ...; these four take a value */
++            if (pw_url_cmd_is(word, (size_t)len, "/d") || pw_url_cmd_is(word, (size_t)len, "/node") ||
++                pw_url_cmd_is(word, (size_t)len, "/affinity") || pw_url_cmd_is(word, (size_t)len, "/machine")) {
++                if ((len = pw_url_cmd_word(&s, word, sizeof(word), &quoted)) < 0) return -1;
++                if (!len && !quoted) return 0;
++            }
++            continue;
++        }
++        while (pw_url_cmd_space((unsigned char)*s)) s++;
++        if (*s || !pw_url_cmd_schemed(word, (size_t)len)) return 0;
++        return pw_url_cmd_put(word, (size_t)len, out, size);
++    }
++    return 0;
++}
++
++/* The address in the command line of program (pw_url_cmd_program): 1 with it in out (1..size-1 bytes),
++ * -1 when it is that program's address but it (or the command line) is too long, 0 for a start that
++ * opens no address. */
++static inline int pw_url_cmd_address(int program, const char *command, char *out, size_t size)
++{
++    if (!out || !size) return 0;
++    out[0] = 0;
++    if (!command) return 0;
++    if (strlen(command) >= PW_URL_CMD_LINE_BYTES) return -1;
++    switch (program) {
++    case PW_URL_CMD_WINEBROWSER: return pw_url_cmd_winebrowser(command, out, size);
++    case PW_URL_CMD_RUNDLL32: return pw_url_cmd_rundll32(command, out, size);
++    case PW_URL_CMD_EXPLORER: return pw_url_cmd_explorer(command, out, size);
++    case PW_URL_CMD_CMD: return pw_url_cmd_cmd(command, out, size);
++    }
++    return 0;
++}
++
++/* 1 when image started with command opens an address the title shows (pw_url_valid), out holding it. */
++static inline int pw_url_cmd_web(const char *image, const char *command, char *out, size_t size)
++{
++    return pw_url_cmd_address(pw_url_cmd_program(image), command, out, size) == 1 && pw_url_valid(out);
++}
++
++#endif
+-- 
+2.55.0
+

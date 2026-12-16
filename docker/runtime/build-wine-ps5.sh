@@ -312,6 +312,16 @@ log "$variant: checks"
     # 0.2.0-ps5pcgl.38 (fork 0113, Wine 1266): fixed reservations beyond the title's space moved by one offset, opt-in.
     echo "ntdll.prx strings (Wine 1266):"
     strings -a "$out/prx/ntdll.prx" | grep -E '^PW_PS5_HIGH_RESERVE_SHIFT$' || fail "ntdll.prx lacks Wine 1266's switch"
+    # 0.2.0-ps5pcgl.39 (Wine 1267): a web address opened through rundll32, explorer or cmd goes to the title.
+    echo "ntdll.prx strings (Wine 1267):"
+    strings -a "$out/prx/ntdll.prx" | grep -E '^fileprotocolhandler$|^wine-ps5: %s: a web address went to the title, as a program that started$' |
+        sort -u | grep -c . | grep -qx 2 || fail "ntdll.prx lacks Wine 1267's command lines"
+    # 0.2.0-ps5pcgl.39 (fork 0118, Wine 1270): crash reporters a game starts are completed, not handed the title.
+    strings -a "$out/prx/ntdll.prx" | grep -x 'wine-ps5: helper: count=%u' > /dev/null || fail "ntdll.prx lacks Wine 1270's helper line"
+    # 0.2.0-ps5pcgl.39 (fork 0122, Wine 1290-1292, experimental): kstuff-ng's SUD for a game that asks (PW_SUD), its CPU cores (PW_CPU_CORES).
+    echo "ntdll.prx strings (Wine 1290, 1292):"
+    strings -a "$out/prx/ntdll.prx" | grep -E '^PW_SUD$|^PW_CPU_CORES$|^wine-ps5: sud: asked, kstuff-ng with SUD answered the probe; libkernel code %#lx bytes$' |
+        sort -u | grep -c . | grep -qx 3 || fail "ntdll.prx lacks Wine 1290/1292's switches"
     echo "wowprospero.prx strings (fork 0076, 0079):"
     strings -a "$out/prx/wowprospero.prx" | grep -oE '^PW_WOW_RETIRED_FLUSH$|retired_flushes=' | sort -u | sed 's/^/wow: /' || echo "  (none)"
     # PS5 PC Game Launcher 0.2.0-ps5steam.23 (children, PEERS C39, Wine 1155-1162): programs a game starts as processes
@@ -585,7 +595,7 @@ PY
                 test_pw_mapvk test_pw_xinput_hid test_pw_hid_ps5 test_pw_netctl test_pw_netctl_ps5 test_pw_nettables test_pw_screen_layout \
                 test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_media_ge \
                 test_pw_children_rules test_pw_children test_pw_wine_threads test_pw_children_allow test_pw_children_wire \
-                test_pw_children_budget test_pw_children_kernel test_pw_children_dmem test_pw_children_log; do
+                test_pw_children_budget test_pw_children_kernel test_pw_children_dmem test_pw_children_log test_pw_url_cmd test_pw_handoff_helper test_pw_dir_name_index test_pw_sud; do
         make -C "$root" -s CC=clang-18 "build/host/$test" >> "$out/host_tests.log" 2>&1 || fail "$test did not build"
         "$root/build/host/$test" >> "$out/host_tests.log" 2>&1 || fail "$test failed"
     done

@@ -1,0 +1,392 @@
+From a0313652b35b980b91412e480175635af878ae58 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Wed, 16 Dec 2026 01:37:44 +0100
+Subject: [PATCH] ps5pcgl: keep crash helpers from taking over the game (Wine
+ patch 1270)
+
+A Breakpad child took over Detroit: Become Human through the launcher
+hand-off. Finish recognized crash and diagnostic helpers with signalled
+handles and share the handle setup used by URL interception.
+---
+ Makefile                                      |   3 +-
+ tests/test_build_wine_ps5.py                  |   1 +
+ tests/test_pw_handoff_helper.c                |  38 ++++
+ tools/build_host_wine.sh                      |   3 +-
+ tools/build_wine_ps5.sh                       |   5 +-
+ ...ash-helpers-before-launcher-hand-off.patch | 190 ++++++++++++++++++
+ wine/ps5/ntdll/pw_handoff_helper.h            |  51 +++++
+ 7 files changed, 288 insertions(+), 3 deletions(-)
+ create mode 100644 tests/test_pw_handoff_helper.c
+ create mode 100644 wine/patches/1270-ntdll-ps5-complete-crash-helpers-before-launcher-hand-off.patch
+ create mode 100644 wine/ps5/ntdll/pw_handoff_helper.h
+
+diff --git a/Makefile b/Makefile
+index 7d26592..a1baae9 100644
+--- a/Makefile
++++ b/Makefile
+@@ -92,6 +92,7 @@ $(eval $(call test_rule,test_pw_overlay,tests/test_pw_overlay.c native/pw_overla
+ $(eval $(call test_rule,test_pw_perf_hud,tests/test_pw_perf_hud.c native/pw_perf_hud.c,))
+ $(eval $(call test_rule,test_pw_url,tests/test_pw_url.c native/pw_url_overlay.c native/pw_url_qr.c native/pw_overlay.c native/pw_stall.c,))
+ $(eval $(call test_rule,test_pw_url_cmd,tests/test_pw_url_cmd.c,))
++$(eval $(call test_rule,test_pw_handoff_helper,tests/test_pw_handoff_helper.c,))
+ $(eval $(call test_rule,test_pw_videoout_status,tests/test_pw_videoout_status.c,))
+ $(eval $(call test_rule,test_pw_videoout_quiesce,tests/test_pw_videoout_quiesce.c native/pw_display_quiesce.c,))
+ $(eval $(call test_rule,test_pw_disk_space,tests/test_pw_disk_space.c,))
+@@ -211,7 +212,7 @@ $(eval $(call test_rule,test_pw_screen_layout,tests/test_pw_screen_layout.c,-lm)
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw_netctl_ps5 test_pw_nettables test_pw_desktop_send test_pw_screen_layout test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_wine_launch_in_title test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_wine_vm test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+-	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_perf_hud test_pw_url test_pw_url_cmd test_pw_videoout_status test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_kernel test_pw_children_dmem test_pw_children_log test_pw_log_redact test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
++	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_perf_hud test_pw_url test_pw_url_cmd test_pw_handoff_helper test_pw_videoout_status test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_kernel test_pw_children_dmem test_pw_children_log test_pw_log_redact test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+diff --git a/tests/test_build_wine_ps5.py b/tests/test_build_wine_ps5.py
+index ea4bef0..7767828 100644
+--- a/tests/test_build_wine_ps5.py
++++ b/tests/test_build_wine_ps5.py
+@@ -144,6 +144,7 @@ def check_vk_runtime_staging() -> None:
+                                      ('memory', '../server', 'pw_small_sections.h'),
+                                      ('files', 'ntdll/unix', 'pw_disk_space.h'),
+                                      ('ntdll', 'ntdll', 'pw_ntdll_query.h'),
++                                     ('ntdll', 'ntdll/unix', 'pw_handoff_helper.h'),
+                                      ('win32u', 'win32u', 'pw_desktop_send.h'),
+                                      ('console', 'kernelbase', 'pw_console_nowin.h'),
+                                      ('d3dx9', 'd3dx9_36', 'pw_fx_function.h'),
+diff --git a/tests/test_pw_handoff_helper.c b/tests/test_pw_handoff_helper.c
+new file mode 100644
+index 0000000..d094d76
+--- /dev/null
++++ b/tests/test_pw_handoff_helper.c
+@@ -0,0 +1,38 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include <assert.h>
++#include "../wine/ps5/ntdll/pw_handoff_helper.h"
++
++#define MATCH(literal) pw_handoff_helper( u##literal, sizeof(u##literal) / sizeof(uint16_t) - 1 )
++
++int main(void)
++{
++    assert( MATCH("\\??\\Z:\\games\\Detroit\\BREAKPAD_SERVER.EXE") );
++    assert( MATCH("breakpad.exe") );
++    assert( MATCH("C:/game\\extras/crashpad_handler.exe") );
++    assert( MATCH("CrashReporter64.exe") );
++    assert( MATCH("CrashSender1403.exe") );
++    assert( MATCH("UnityCrashHandler32.exe") );
++    assert( MATCH("UnityCrashHandler64.exe") );
++    assert( MATCH("BsSndRpt.exe") );
++    assert( MATCH("BugSplat64.exe") );
++    assert( MATCH("CrashReportClient.exe") );
++    assert( MATCH("werfault.exe") );
++    assert( MATCH("BugReport.exe") );
++    assert( MATCH("ErrorReporter64.exe") );
++    assert( MATCH("WargamingErrorMonitor.exe") );
++    assert( MATCH("dxdiag.exe") );
++
++    assert( !MATCH("DetroitBecomeHuman.ps5steam.exe") );
++    assert( !MATCH("game/Launcher.exe") );
++    assert( !MATCH("Game-CrashReporter.exe") );
++    assert( !MATCH("breakpad_server.exe/Play.exe") );
++    assert( !MATCH("breakpad_server_extra.exe") );
++    assert( !MATCH("breakpad_server.exe.bak") );
++    assert( !MATCH("CrashReporter.exe\0suffix") );
++    assert( !MATCH("CrashReporter") );
++    assert( !MATCH("CefSharp.BrowserSubprocess.exe") );
++    assert( !MATCH("vcredist_x64.exe") );
++    assert( !MATCH("") );
++    assert( !pw_handoff_helper( NULL, 0 ) );
++    return 0;
++}
+diff --git a/tools/build_host_wine.sh b/tools/build_host_wine.sh
+index a6d0d79..2448056 100755
+--- a/tools/build_host_wine.sh
++++ b/tools/build_host_wine.sh
+@@ -78,7 +78,8 @@ staged="time/pw_qpc_clock.h:dlls/ntdll input/pw_key_shared.h:dlls/win32u input/p
+  children/pw_children_rules.h:dlls/ntdll/unix children/pw_children_rules.h:dlls/win32u children/pw_children_rules.h:server
+  children/pw_children_allow.h:dlls/ntdll/unix children/pw_children_budget.h:server net/pw_nettables.h:dlls/nsi
+  children/pw_children_kernel.h:dlls/ntdll/unix
+- url/pw_url.h:dlls/ntdll/unix url/pw_url_cmd.h:dlls/ntdll/unix"
++ url/pw_url.h:dlls/ntdll/unix url/pw_url_cmd.h:dlls/ntdll/unix
++ ntdll/pw_handoff_helper.h:dlls/ntdll/unix"
+ for entry in $staged; do
+     cp "$root/wine/ps5/${entry%%:*}" "$tree/${entry#*:}/" || fail "cannot stage wine/ps5/${entry%%:*} in ${entry#*:}"
+ done
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index d3f4ea3..78d9c9f 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -449,6 +449,8 @@ cp "$root/wine/ps5/url/pw_url.h" "$tree/dlls/ntdll/unix/pw_url.h" ||
+     fail "cannot stage the web address rule"
+ cp "$root/wine/ps5/url/pw_url_cmd.h" "$tree/dlls/ntdll/unix/pw_url_cmd.h" ||
+     fail "cannot stage the web address command lines"
++cp "$root/wine/ps5/ntdll/pw_handoff_helper.h" "$tree/dlls/ntdll/unix/pw_handoff_helper.h" ||
++    fail "cannot stage the hand-off helper names"
+ 
+ cflags=${CFLAGS:--g -O2}
+ 
+@@ -463,7 +465,8 @@ stamp=$(
+           "$root/wine/ps5/files/pw_base_dirs.h" "$root"/wine/ps5/net/*.h \
+           "$root/wine/ps5/memory/pw_wine_vm.h" "$root/wine/ps5/files/pw_disk_space.h" \
+           "$root/wine/ps5/memory/pw_small_sections.h" \
+-          "$root/wine/ps5/ntdll/pw_ntdll_query.h" "$root/wine/ps5/win32u/pw_desktop_send.h" \
++          "$root/wine/ps5/ntdll/pw_ntdll_query.h" "$root/wine/ps5/ntdll/pw_handoff_helper.h" \
++          "$root/wine/ps5/win32u/pw_desktop_send.h" \
+           "$root/wine/ps5/win32u/pw_screen_layout.h" \
+           "$root/wine/ps5/input/pw_wine_char.h" \
+           "$root/wine/ps5/console/pw_console_nowin.h" \
+diff --git a/wine/patches/1270-ntdll-ps5-complete-crash-helpers-before-launcher-hand-off.patch b/wine/patches/1270-ntdll-ps5-complete-crash-helpers-before-launcher-hand-off.patch
+new file mode 100644
+index 0000000..d484f7e
+--- /dev/null
++++ b/wine/patches/1270-ntdll-ps5-complete-crash-helpers-before-launcher-hand-off.patch
+@@ -0,0 +1,190 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Wed, 16 Dec 2026 01:32:14 +0100
++Subject: [PATCH] ntdll: PS5: complete crash helpers before launcher hand-off
++
++Detroit: Become Human starts a Breakpad reporter during startup. The
++launcher hand-off mistook it for the game and ended the running title.
++
++Classify known crash and diagnostic helpers by basename. Complete their
++starts with the same signalled event handles used for URL interception,
++and record only the number completed for the request. The helper path
++is PS5-only.
++---
++ dlls/ntdll/unix/process.c | 94 ++++++++++++++++++++++++---------------
++ 1 file changed, 57 insertions(+), 37 deletions(-)
++
++diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
++index b49750d..37cf8ff 100644
++--- a/dlls/ntdll/unix/process.c
+++++ b/dlls/ntdll/unix/process.c
++@@ -682,6 +682,8 @@ static NTSTATUS alloc_handle_list( const PS_ATTRIBUTE *handles_attr, obj_handle_
++ }
++
++ #ifdef __PROSPERO__
+++#include "pw_handoff_helper.h"
+++
++ /* A UNICODE_STRING as UTF-8 in out (cut short to fit), "" for none. */
++ static void ps5_utf8( const UNICODE_STRING *str, char *out, DWORD size )
++ {
++@@ -696,7 +698,8 @@ static void ps5_utf8( const UNICODE_STRING *str, char *out, DWORD size )
++  * the one running and not a helper by its name or its command line (a crash reporter, an
++  * installer, an updater, a settings tool), is written to the file instead: its path, its
++  * command line and its working folder, a line each, in UTF-8. This process then ends, and
++- * the title starts that program in its place (PC5). Returns only when that doesn't apply. */
+++ * the title starts that program in its place (PC5). NtCreateUserProcess completes
+++ * known background helpers before reaching this hand-off. */
++ static void ps5_hand_off( const RTL_USER_PROCESS_PARAMETERS *params, const struct pe_image_info *pe_info )
++ {
++     static const char * const helpers[] =
++@@ -746,11 +749,7 @@ static void ps5_hand_off( const RTL_USER_PROCESS_PARAMETERS *params, const struc
++     for (i = 0; name[i] && i < sizeof(lower) - 1; i++) lower[i] = (name[i] >= 'A' && name[i] <= 'Z') ? name[i] + 32 : name[i];
++     lower[i] = 0;
++     for (i = 0; i < ARRAY_SIZE(helpers); i++)
++-    {
++-        if (!strstr( lower, helpers[i] )) continue;
++-        fprintf( stderr, "wine-ps5: %s is a helper: not handed off\n", image );
++-        return;
++-    }
+++        if (strstr( lower, helpers[i] )) return;
++     ps5_utf8( &params->CommandLine, command, sizeof(command) );
++     for (i = 0; i < ARRAY_SIZE(helper_args); i++)
++     {
++@@ -758,9 +757,7 @@ static void ps5_hand_off( const RTL_USER_PROCESS_PARAMETERS *params, const struc
++         const char *p;
++
++         for (p = command; *p; p++) if (!strncasecmp( p, helper_args[i], arg_len )) break;
++-        if (!*p) continue;
++-        fprintf( stderr, "wine-ps5: %s is a helper (\"%s\" in its command line): not handed off\n", image, helper_args[i] );
++-        return;
+++        if (*p) return;
++     }
++     ps5_utf8( &params->CurrentDirectory.DosPath, cwd, sizeof(cwd) );
++     if ((fd = open( file, O_WRONLY | O_CREAT | O_TRUNC, 0644 )) == -1)
++@@ -780,6 +777,43 @@ static void ps5_hand_off( const RTL_USER_PROCESS_PARAMETERS *params, const struc
++     NtTerminateProcess( NtCurrentProcess(), 0 );
++ }
++
+++/* A caller can wait on either handle and continue immediately. */
+++static NTSTATUS ps5_completed_process( const struct pe_image_info *pe_info, PS_ATTRIBUTE_LIST *ps_attr,
+++                                       SIZE_T attr_count, HANDLE *process, HANDLE *thread )
+++{
+++    HANDLE events[2];
+++    NTSTATUS status;
+++
+++    if ((status = NtCreateEvent( &events[0], EVENT_ALL_ACCESS, NULL, NotificationEvent, TRUE ))) return status;
+++    if ((status = NtCreateEvent( &events[1], EVENT_ALL_ACCESS, NULL, NotificationEvent, TRUE )))
+++    {
+++        NtClose( events[0] );
+++        return status;
+++    }
+++    for (SIZE_T i = 0; i < attr_count; i++)
+++    {
+++        PS_ATTRIBUTE *attr = &ps_attr->Attributes[i];
+++        if (attr->Attribute == PS_ATTRIBUTE_CLIENT_ID)
+++        {
+++            CLIENT_ID id = { 0, 0 };
+++            SIZE_T size = min( attr->Size, sizeof(id) );
+++            memcpy( attr->ValuePtr, &id, size );
+++            if (attr->ReturnLength) *attr->ReturnLength = size;
+++        }
+++        else if (attr->Attribute == PS_ATTRIBUTE_IMAGE_INFO)
+++        {
+++            SECTION_IMAGE_INFORMATION info;
+++            SIZE_T size = min( attr->Size, sizeof(info) );
+++            virtual_fill_image_information( pe_info, &info );
+++            memcpy( attr->ValuePtr, &info, size );
+++            if (attr->ReturnLength) *attr->ReturnLength = size;
+++        }
+++    }
+++    *process = events[0];
+++    *thread = events[1];
+++    return STATUS_SUCCESS;
+++}
+++
++ /* wine/ps5/pw_wine_sink.c (PS5 PC Game Launcher's url_open): a web address for the title;
++  * 0 when it took it, -1 when the address is not one it shows, -2 when it takes none. */
++ extern int pw_wine_open_url( const char *url );
++@@ -807,7 +841,6 @@ static int ps5_open_url( const RTL_USER_PROCESS_PARAMETERS *params, const struct
++ {
++     char image[1024], command[PW_URL_CMD_LINE_BYTES], url[PW_URL_BYTES], host[PW_URL_HOST_BYTES];
++     const char *start, *word;
++-    HANDLE events[2] = { 0, 0 };
++     size_t i;
++     int rc, program;
++
++@@ -843,36 +876,13 @@ static int ps5_open_url( const RTL_USER_PROCESS_PARAMETERS *params, const struct
++     start = start ? start + 3 : url;
++     for (i = 0; start[i] && !strchr( "/?#:", start[i] ) && i < sizeof(host) - 1; i++) host[i] = start[i];
++     host[i] = 0;
++-    if (NtCreateEvent( &events[0], EVENT_ALL_ACCESS, NULL, NotificationEvent, TRUE ) ||
++-        NtCreateEvent( &events[1], EVENT_ALL_ACCESS, NULL, NotificationEvent, TRUE ))
+++    if (ps5_completed_process( pe_info, ps_attr, attr_count, process, thread ))
++     {
++-        if (events[0]) NtClose( events[0] );
++         *why = PS5_URL_NO_HANDLES;
++         if (program == PW_URL_CMD_WINEBROWSER)
++             fprintf( stderr, "wine-ps5: winebrowser: the address on %s went to the title, but no handles for the caller\n", host );
++         return 0;
++     }
++-    for (i = 0; i < attr_count; i++)
++-    {
++-        PS_ATTRIBUTE *attr = &ps_attr->Attributes[i];
++-        if (attr->Attribute == PS_ATTRIBUTE_CLIENT_ID)
++-        {
++-            CLIENT_ID id = { 0, 0 };
++-            SIZE_T size = min( attr->Size, sizeof(id) );
++-            memcpy( attr->ValuePtr, &id, size );
++-            if (attr->ReturnLength) *attr->ReturnLength = size;
++-        }
++-        else if (attr->Attribute == PS_ATTRIBUTE_IMAGE_INFO)
++-        {
++-            SECTION_IMAGE_INFORMATION info;
++-            SIZE_T size = min( attr->Size, sizeof(info) );
++-            virtual_fill_image_information( pe_info, &info );
++-            memcpy( attr->ValuePtr, &info, size );
++-            if (attr->ReturnLength) *attr->ReturnLength = size;
++-        }
++-    }
++-    *process = events[0];
++-    *thread = events[1];
++     if (program == PW_URL_CMD_WINEBROWSER)
++         fprintf( stderr, "wine-ps5: winebrowser: the web address on %s went to the title, as a browser that started\n", host );
++     else fprintf( stderr, "wine-ps5: %s: a web address went to the title, as a program that started\n", word );
++@@ -1048,7 +1058,7 @@ NTSTATUS WINAPI NtCreateUserProcess( HANDLE *process_handle_ptr, HANDLE *thread_
++     unsigned int ps5_class;
++     uint32_t ps5_hash;
++     const char *ps5_word = "program";
++-    int ps5_why = 0;
+++    int ps5_why = 0, ps5_helper;
++ #endif
++
++     if (thread_flags & THREAD_CREATE_FLAGS_HIDE_FROM_DEBUGGER)
++@@ -1096,8 +1106,12 @@ NTSTATUS WINAPI NtCreateUserProcess( HANDLE *process_handle_ptr, HANDLE *thread_
++     }
++     if (!process_attr) process_attr = &empty_attr;
++
++-    TRACE( "%s image %s cmdline %s parent %p machine %x\n", debugstr_us( &path ),
++-           debugstr_us( &params->ImagePathName ), debugstr_us( &params->CommandLine ), parent, machine );
+++#ifdef __PROSPERO__
+++    ps5_helper = pw_handoff_helper( params->ImagePathName.Buffer, params->ImagePathName.Length / sizeof(WCHAR) );
+++    if (!ps5_helper)
+++#endif
+++        TRACE( "%s image %s cmdline %s parent %p machine %x\n", debugstr_us( &path ),
+++               debugstr_us( &params->ImagePathName ), debugstr_us( &params->CommandLine ), parent, machine );
++
++     unixdir = get_unix_curdir( params );
++
++@@ -1129,6 +1143,12 @@ NTSTATUS WINAPI NtCreateUserProcess( HANDLE *process_handle_ptr, HANDLE *thread_
++         status = STATUS_SUCCESS;
++         goto done;
++     }
+++    if (ps5_helper)
+++    {
+++        status = ps5_completed_process( &pe_info, ps_attr, attr_count, process_handle_ptr, thread_handle_ptr );
+++        fprintf( stderr, "wine-ps5: helper: count=%u\n", status == STATUS_SUCCESS ? 1u : 0u );
+++        goto done;
+++    }
++     ps5_hand_off( params, &pe_info );
++     /* Wine patch 1160: an allowed program goes on, with PW_CHILDREN=1 only */
++     if (!(ps5_class = ps5_spawn_class( params, &ps5_hash )))
+diff --git a/wine/ps5/ntdll/pw_handoff_helper.h b/wine/ps5/ntdll/pw_handoff_helper.h
+new file mode 100644
+index 0000000..26162bd
+--- /dev/null
++++ b/wine/ps5/ntdll/pw_handoff_helper.h
+@@ -0,0 +1,51 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_HANDOFF_HELPER_H
++#define PW_HANDOFF_HELPER_H
++
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++
++static inline int pw_handoff_name_equal( const uint16_t *name, const char *lower, size_t len )
++{
++    for (size_t i = 0; i < len; i++)
++    {
++        uint16_t ch = name[i];
++        if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
++        if (ch != (unsigned char)lower[i]) return 0;
++    }
++    return 1;
++}
++
++/* Crash reporters and diagnostic helpers can finish immediately. Match only
++ * the counted UTF-16 basename, with an .exe suffix and ASCII case folding. */
++static inline int pw_handoff_helper( const uint16_t *path, size_t len )
++{
++    static const struct { const char *stem; int prefix; } rules[] =
++    {
++        { "breakpad_server", 0 }, { "breakpad", 0 }, { "crashpad_handler", 0 },
++        { "crashreport", 1 }, { "crashsender", 1 },
++        { "unitycrashhandler32", 0 }, { "unitycrashhandler64", 0 },
++        { "bssndrpt", 0 }, { "bugsplat", 1 }, { "werfault", 0 },
++        { "bugreport", 1 }, { "errorreporter", 1 }, { "wargamingerrormonitor", 0 }, { "dxdiag", 0 },
++    };
++    size_t base = 0;
++
++    if (!path) return 0;
++    for (size_t i = 0; i < len; i++)
++    {
++        if (!path[i]) return 0;
++        if (path[i] == '\\' || path[i] == '/') base = i + 1;
++    }
++    if (len - base <= 4 || !pw_handoff_name_equal( path + len - 4, ".exe", 4 )) return 0;
++    len -= base + 4;
++    for (size_t i = 0; i < sizeof(rules) / sizeof(*rules); i++)
++    {
++        size_t n = strlen( rules[i].stem );
++        if ((len == n || (rules[i].prefix && len > n)) &&
++            pw_handoff_name_equal( path + base, rules[i].stem, n )) return 1;
++    }
++    return 0;
++}
++
++#endif
+-- 
+2.55.0
+

@@ -1658,7 +1658,8 @@ class Runtime04(unittest.TestCase):
             self.assertEqual((sha(data), entry["to"]), (entry["sha256"], name))
         self.assertEqual(self.pw["build"]["template"]["registries"], ["prefix-media.reg", "prefix-dotnet.reg",
                                                                   "prefix-vcredist.reg",   # .19 (M1)
-                                                                  "prefix-wgi.reg"])       # .23 (Wine 1138)
+                                                                  "prefix-wgi.reg",       # .23 (Wine 1138)
+                                                                  "prefix-cjk.reg"])      # .39 (M1)
         self.assertIn(b"{1643E180-90F5-11CE-97D5-00AA0055595A}", (rb.REGISTRY_DIR / "prefix-media.reg").read_bytes())
 
     def test_merge_registry(self):
@@ -1679,6 +1680,52 @@ class Runtime04(unittest.TestCase):
                 mt.merge_registry(hive, bad)
         with self.assertRaises(ValueError):
             mt.merge_registry(b"not a hive", fragment)
+
+    def test_cjk_overlay_preserves_registry_and_checks_downloads(self):
+        prefix = self.tmp / "prefix"
+        prefix.mkdir()
+        hive = prefix / "system.reg"
+        path = br"Software\\Microsoft\\Windows NT\\CurrentVersion"
+        link_key = path + br"\\FontLink\\SystemLink"
+        original = (b"WINE REGISTRY Version 2\n\n[" + link_key + br'''] 1
+"Tahoma"=str(7):"old.ttf,Old\0"
+"Other"=str(7):"other.ttf,Other\0"
+
+[''' + path + br'''\\FontSubstitutes] 1
+"MS Shell Dlg"="Tahoma"
+
+[''' + path + br'''\\Fonts] 1
+"Other (OpenType)"="other.otf"
+''')
+        fragment = rb.REGISTRY_DIR / "prefix-cjk.reg"
+        hive.write_bytes(original)
+        self.assertEqual(mt.apply_overlay(prefix, None, [fragment]), [])
+        merged = hive.read_bytes()
+        self.assertIn(br'"Tahoma"=str(7):"old.ttf,Old\0NotoSansCJKsc-Regular.otf,Noto Sans CJK SC\0"', merged)
+        self.assertIn(br'"Other"=str(7):"other.ttf,Other\0"', merged)
+        self.assertIn(b'"MS Shell Dlg"="Tahoma"', merged)
+        self.assertIn(b'"Other (OpenType)"="other.otf"', merged)
+        self.assertIn(b'"Noto Sans CJK SC (OpenType)"="NotoSansCJKsc-Regular.otf"', merged)
+        for family in (b"MS Gothic", b"SimSun", b"Gulim", b"Meiryo", b"Microsoft YaHei"):
+            self.assertIn(b'"' + family + b'"="Noto Sans CJK SC"', merged)
+        self.assertIn(br'\\PS5Fallback] 0', merged)
+        self.assertEqual(mt.merge_cjk_registry(merged, fragment.read_bytes()), merged)
+
+        cjk = self.pw["components"]["cjk_fonts"]
+        self.assertEqual(sha(fragment.read_bytes()), cjk["files_in_repo"][0]["sha256"])
+        self.assertEqual(cjk["files_in_repo"][0]["to"], "prefix-cjk.reg")
+        with mock.patch.object(rb, "DOWNLOADS", self.tmp):
+            with self.assertRaises(rb.BuildError):
+                rb.template_cjk_files(self.pw)
+            for entry in (cjk["font"], cjk["license_file"]):
+                (self.tmp / entry["file"]).write_bytes(b"fixture")
+                entry["sha256"] = sha(b"fixture")
+            self.assertEqual(rb.template_cjk_files(self.pw), {
+                entry["template"]: self.tmp / entry["file"] for entry in (cjk["font"], cjk["license_file"])
+            })
+            (self.tmp / cjk["font"]["file"]).write_bytes(b"changed")
+            with self.assertRaises(rb.BuildError):
+                rb.template_cjk_files(self.pw)
 
     def test_apply_overlay(self):
         prefix, overlay = self.tmp / "prefix", self.tmp / "overlay"

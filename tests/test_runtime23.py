@@ -286,7 +286,9 @@ class Runtime23Lock(unittest.TestCase):
 
     def test_registry_fragments(self):
         pw = lock()
-        self.assertEqual(pw['build']['template']['registries'][-1], 'prefix-wgi.reg')
+        registries = pw['build']['template']['registries']
+        # .23's fragment last, or followed only by later releases' (0.2.0-ps5pcgl.39: prefix-cjk.reg)
+        self.assertTrue(set(registries[registries.index('prefix-wgi.reg') + 1:]) <= {'prefix-cjk.reg'}, registries)
         wgi = (ROOT / 'docker/runtime/prefix-wgi.reg').read_bytes()
         (entry,) = pw['components']['wgi_registry']['files_in_repo']
         self.assertEqual((entry['path'], entry['to'], entry['sha256']), ('docker/runtime/prefix-wgi.reg', 'prefix-wgi.reg',
