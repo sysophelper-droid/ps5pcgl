@@ -355,7 +355,7 @@ static void close_mounts(LanWeb *l){
     for(unsigned i=0;i<STORAGE_TARGET_MAX;++i){lan_fs_close(l->mounts[i]);l->mounts[i]=-1;}
 }
 static void refresh_drives(LanWeb *l){
-    close_mounts(l);storage_targets_locations(&l->targets);
+    close_mounts(l);storage_targets_presence(&l->targets);
     for(unsigned i=0;i<STORAGE_TARGET_MAX&&!stopped(l);++i)l->mounts[i]=lan_fs_mount(&l->stop,&l->targets.targets[i]);
 }
 static int mount_fd(LanWeb *l,const StorageTarget *t){return l->mounts[t-l->targets.targets];}

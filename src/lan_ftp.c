@@ -677,7 +677,7 @@ static int ftp_thread(pthread_t *thread,void *(*fn)(void *),void *arg){
 }
 static void *run(void *arg){
     LanFtp *f=arg;
-    storage_targets_locations(&f->targets);
+    storage_targets_presence(&f->targets);
     while(!atomic_load(f->ready)&&!stopped(f))usleep(FTP_POLL_US);
     while(!stopped(f)){
         uint32_t peer=0;int fd=np_accept_timeout(f->listener,20,&peer,&f->stop);
