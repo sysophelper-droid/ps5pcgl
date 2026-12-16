@@ -4,6 +4,7 @@
  *   ui_render_harness <scenario>   exit 0 = pass; JSON with the ui.renderer events */
 #include "draw_vk_fake.h"
 #include "memory_budget.h"
+#include "renderer.h"
 #include "ui_render.h"
 #include "ui_theme.h"
 #include "ui_widgets.h"
@@ -188,6 +189,54 @@ static void scenario_oom(void)
         CHECK(now.current == base.current);
     }
     CHECK(failures && successes);
+}
+
+static int full_size_cover(void *context, uint32_t id, DlTexture *out)
+{
+    (void)context; (void)id;
+    *out = (DlTexture){pixels, UI_WIDTH, UI_HEIGHT, UI_WIDTH * 4u, DL_TEXTURE_RGBA8};
+    return 0;
+}
+
+static void scenario_raster_buffer(void)
+{
+    UiRender *r = ui_render_create(&(UiRenderConfig){.gpu = 1, .get_instance_proc_addr = gipa(), .skip_selftest = 1});
+    CHECK(r && !ui_render_attach(r));
+    uint32_t *linear = NULL;
+    MemoryStats before, gpu, cpu, reused;
+    memory_stats(&before);
+    for (unsigned i = 0; i < 2; ++i) {
+        DrawList *dl = ui_render_begin(r);
+        DlRect dst = dl_make_rect(10, 10, 100, 100), uv = dl_make_rect(0, 0, 1, 1);
+        CHECK(dl && !dl_image(dl, 1, dst, uv, dl_rgb(0xffffff), 0) && !dl_image(dl, 2, dst, uv, dl_rgb(0xffffff), 0));
+        CHECK(!ui_render_present(r, NULL, &(DrawCpuSources){NULL, full_size_cover, NULL}));
+        UiRenderLoop pace = {.last_draw_us = 100000};
+        CHECK(ui_render_frame_due(r, &pace, 0, 200000) == !i);
+        CHECK(ui_render_frame_wait_us(r, &pace, 0, 200000) == (i ? UI_RENDER_POLL_US : 0));
+    }
+    memory_stats(&gpu);
+    CHECK(!linear && gpu.current == before.current);
+
+    record(r, 0xef7a7a);
+    fake.fail_at = fake.calls + 1;
+    CHECK(ui_render_present(r, NULL, NULL) == 1 && ui_render_backend(r) == UI_BACKEND_VULKAN_CPU);
+    memory_set_flexible_limit(memory_flexible_current());
+    CHECK(ui_raster_buffer_ensure(&linear) == -1 && errno == ENOMEM && !linear);
+    memory_stats(&cpu);
+    CHECK(cpu.current == gpu.current);
+    memory_set_flexible_limit(0);
+    CHECK(!ui_raster_buffer_ensure(&linear));
+    memory_stats(&cpu);
+    uint32_t *first = linear;
+    CHECK(!ui_raster_buffer_ensure(&linear) && linear == first);
+    memory_stats(&reused);
+    CHECK(reused.current == cpu.current && cpu.allocations == gpu.allocations + 1u);
+    CHECK(!ui_render_cpu(r, linear, UI_WIDTH, UI_HEIGHT, NULL) && !ui_render_present(r, linear, NULL));
+    printf("{\"gpu_raster_bytes\":%llu,\"fallback_raster_bytes\":%llu}\n",
+           (unsigned long long)(gpu.current - before.current), (unsigned long long)(cpu.current - gpu.current));
+    ui_render_destroy(r);
+    memory_free(linear);
+    CHECK(fake_live_total() == 0);
 }
 
 /* Frame loop of video_ps5.c (GPU_RENDERER_60_PLAN step 2, item 60) on a virtual microsecond
@@ -640,6 +689,7 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "cpu")) scenario_cpu();
     else if (!strcmp(argv[1], "gpu_unavailable")) scenario_gpu_unavailable();
     else if (!strcmp(argv[1], "gpu_display")) scenario_gpu_display();
+    else if (!strcmp(argv[1], "raster_buffer")) scenario_raster_buffer();
     else if (!strcmp(argv[1], "attach_refused")) scenario_attach_refused();
     else if (!strcmp(argv[1], "display_lost")) scenario_display_lost();
     else if (!strcmp(argv[1], "oom")) scenario_oom();

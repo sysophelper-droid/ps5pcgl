@@ -28,7 +28,7 @@ HARNESS_SOURCES = ["tests/draw_vk_harness.c", "tests/draw_vk_fake.c", "src/draw_
                    "src/draw_list.c", "src/draw_cpu.c", "src/font_atlas.c", "src/memory_budget.c"]
 SCENARIOS = ["pure", "offscreen", "selftest", "display", "claim_failure", "cpu_frame", "lru", "invalid",
              "probe", "probe_device", "probe_ok", "probe_claimed", "scene", "sweep", "attach_retry", "recover",
-             "shutdown_pending", "big_texture", "probe_sweep", "budget", "oom"]
+             "shutdown_pending", "big_texture", "upload_retry", "probe_sweep", "budget", "oom"]
 
 
 def native_flags(gpu, include):
@@ -74,7 +74,13 @@ class FakeDriverTests(unittest.TestCase):
         self.run_scenario("pure")
 
     def test_offscreen_frame_runs_scissors_uploads_readback(self):
-        self.assertEqual(self.run_scenario("offscreen")["runs"], 3)
+        result = self.run_scenario("offscreen")
+        self.assertEqual(result["runs"], 3)
+        self.assertEqual((result["cold_images"], result["created_during_recording"]), (1, 0))
+        self.assertEqual((result["cold_fence_waits"], result["cold_submits"], result["cold_idle_waits"]), (0, 1, 0))
+
+    def test_texture_staging_cap_and_retry_after_failed_submit(self):
+        self.run_scenario("upload_retry")
 
     def test_selftest_mismatch_rejects_device_before_display(self):
         self.run_scenario("selftest")

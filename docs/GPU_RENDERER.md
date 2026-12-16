@@ -140,9 +140,18 @@ Kolejność (raport §2) i **zasada punktu bez powrotu**:
    (najwyżej raz na klatkę; ujemny, bo dodatni kod 13 z `ui_render` liczy brakujące tekstury);
    `DrawVkStats.texture_budget/direct_free/texture_oom`.
    Zmiana treści pod tym samym id wymaga `draw_vk_texture_forget` lub nowego id (zasada `dl_damage`).
+   O16 przygotowuje tekstury widoczne na liście po odzyskaniu slotu klatki. Odczyt pikseli,
+   utworzenie obrazu, pamięci i deskryptora oraz kopiowanie wierszy do stagingu kończą się przed
+   `vkBeginCommandBuffer`. W buforze poleceń pozostają bariery i kopie GPU przed rysowaniem.
+   Zostaje limit 8 MiB stagingu na klatkę i jedna wysyłka ze zwykłą synchronizacją slotu.
+   Obraz odłożony przez limit stagingu powoduje kolejną klatkę także na statycznym ekranie.
+   Przy nieudanej wysyłce nowe tekstury są usuwane z LRU i mogą być przygotowane ponownie.
 5. „Raster CPU, prezentacja Vulkan”: `draw_vk_frame_pixels` wgrywa bufor w formacie `renderer.c`
    (bajty R,G,B,A) do tekstury i rysuje jeden czworokąt z próbnikiem najbliższym → wynik bit w bit
    (lavapipe: max różnica 0).
+   O15 rezerwuje 8 294 400 B na liniowy raster przez `memory_budget` przy pierwszej klatce CPU
+   (VideoOut, starszy ekran albo awaryjny raster dla Vulkan). Kolejne klatki CPU używają tego
+   samego bufora. Brak pamięci kończy pętlę przez zwykłe sprzątanie z `DIAG_VIDEO_MEMORY_FAILED`.
 6. Błąd po akwizycji obrazu: pusta wysyłka konsumuje semafor i obraz wraca przez `present`, więc
    swapchain i semafory pozostają spójne dla następnej klatki lub trybu CPU. Nieudane
    `vkQueuePresentKHR` (także w tej ścieżce) albo nieudana pusta wysyłka mogą zostawić semafor

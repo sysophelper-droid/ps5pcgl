@@ -93,6 +93,7 @@ typedef struct {
     int failed_stage;           /* DRAW_VK_STAGE_* of the last failure */
     uint32_t frames, presents, cpu_frames, swapchain_images;
     uint32_t textures, texture_uploads, texture_evictions, texture_misses;
+    int texture_upload_pending; /* a valid image was deferred by the last frame's staging cap */
     uint32_t dropped_instances; /* above max_instances */
     uint32_t selftest_max_diff, selftest_mean_diff_x1000;
     uint64_t texture_bytes, device_bytes; /* GPU memory allocated by draw_vk */

@@ -110,6 +110,7 @@ class Cdn:
         self.fail_requests = 0        # close the connection for the first N requests
         self.status_all = None        # (status, headers) for every request
         self.delay = 0.0
+        self.chunk_delays = {}
         self.corrupt_every = 0        # every n-th chunk request: a damaged body of the right size
         self.close_every = 0          # every n-th chunk request: connection closed without a response
         self.busy_every = 0           # every n-th chunk request: 503 with Retry-After: 1
@@ -140,6 +141,8 @@ class Cdn:
                 tls.sendall(response(body=d.manifest)); return True
             if parts[3] == 'chunk':
                 depot, sha = int(parts[2]), parts[4]
+                if sha in self.chunk_delays:
+                    time.sleep(self.chunk_delays[sha])
                 with self.lock:
                     self.chunk_no += 1; k = self.chunk_no
                 if self.close_every and k % self.close_every == 0: return False
@@ -555,6 +558,19 @@ class DownloadManagerTests(unittest.TestCase):
         h = self.find(out, 'hashed')
         self.assertEqual((h['chunks'], h['runs']), (0, 2))       # two depots committed, no chunk read back (verified on download)
         self.assert_v1_files()
+
+    def test_interleaved_small_files_install_without_rehashing(self):
+        files = [(f"small/{i}.bin", payload(4096, f"small-{i}"), 2048) for i in range(40)]
+        depot = Depot(self.crypt, 201, 1111, KEY201, files)
+        c = self.cdn(depot)
+        # Delay the first chunk of alternating files so ready results cross file boundaries.
+        c.chunk_delays = {depot.refs[name][0][0]: 0.06 for name, *_ in files[::2]}
+        cfg = self.config('small.txt', [(20, 1001, 'Small', [(depot, 0, '-', '')])], [c.port])
+        out = self.run_dm(cfg, 'start', 'login', 'install:20:1', 'wait:20:4:60000', 'hashed', 'end')
+        self.assertEqual(self.find(out, 'wait')['state'], DONE)
+        self.assertEqual(self.find(out, 'hashed')['chunks'], 0)
+        for name, data, _ in files:
+            self.assertEqual((self.game_dir() / name).read_bytes(), data)
 
     def test_verification_progress_pause_within_a_second_and_resume_from_the_checkpoint(self):
         c = self.cdn(self.many); c.delay = 0.02

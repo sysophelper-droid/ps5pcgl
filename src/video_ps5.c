@@ -407,12 +407,6 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
         if (videoout_open(&video)) goto cleanup;
         videoout = 1;
     }
-    linear = memory_alloc((size_t)UI_WIDTH * UI_HEIGHT * sizeof(uint32_t));
-    if (!linear) {
-        diag_emit(DIAG_VIDEO_MEMORY_FAILED, -1, errno);
-        goto cleanup;
-    }
-    memset(linear, 0, (size_t)UI_WIDTH * UI_HEIGHT * sizeof(uint32_t));
     int64_t start = milliseconds();
     if (start < 0) {
         diag_emit(DIAG_VIDEO_CLOCK_FAILED, -1, errno);
@@ -785,6 +779,11 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
                 /* else: the GPU frame failed, VULKAN_CPU from now on (below). */
             }
             if (!shown) {
+                if (ui_raster_buffer_ensure(&linear)) {
+                    diag_emit(DIAG_VIDEO_MEMORY_FAILED, -1, errno);
+                    i18n_frame_end();
+                    goto cleanup;
+                }
                 int rc = ui_render_cpu(ui, linear, UI_WIDTH, UI_HEIGHT, &sources);
                 if (rc < 0) { drawn=recorded=0;diag_emit(DIAG_UI_RENDERER, UI_RENDER_INVALID, -errno); }
                 if (vk_display) {
@@ -801,6 +800,10 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
         } else
 #endif
         {
+            if (ui_raster_buffer_ensure(&linear)) {
+                diag_emit(DIAG_VIDEO_MEMORY_FAILED, -1, errno);
+                goto cleanup;
+            }
 #if PS5PCGL_INTERACTIVE
             if(interactive && navigation.view==NAV_LICENSES) missing=ui_draw_library_cover(linear,&navigation,&network_state,cover,build);
             else if(interactive && navigation.view==NAV_SEARCH) missing=ui_draw_search(linear,&navigation,&shell.search,build);

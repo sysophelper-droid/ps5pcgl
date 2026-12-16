@@ -222,8 +222,17 @@ pobierania blokował przydział następnych fragmentów. Teraz:
   Adler-32 + SHA-1; wątek pobierania wrzuca do kolejki do 256 indeksów fragmentów (wcześniej 64), odbiera wyniki i
   zapisuje je `install_session_write_verified` (bez ponownego haszowania przed zatwierdzeniem).
   Wolny fragment LZMA zajmuje jeden wątek przetwarzający — pobierające działają dalej, dopóki są
-  wolne bufory; zapis na dysk i wsadowy `fsync` (co 32 MiB / 1024 fragmenty / 2 s) nakładają się
-  na sieć i przetwarzanie.
+  wolne bufory. Zapis na dysk i synchronizacja plików nakładają się na sieć i przetwarzanie.
+- **Lokalność zapisu Steam (O12)**. Kolejka podaje serie fragmentów jednego pliku w kolejności z manifestu.
+  Wątek zapisu porządkuje gotowe fragmenty w odebranej partii według pliku i przesunięcia.
+  Magazyn trzyma do 32 deskryptorów plików roboczych i jeden bit na plik dla oczekującej synchronizacji.
+  Po ostatnim brakującym fragmencie wykonuje
+  `fsync` pliku i zamyka jego deskryptor. Przy wyparciu niekompletnego pliku zamyka deskryptor,
+  a znacznik zapisu pozostaje w pamięci. Przy punkcie kontrolnym (32 MiB / 1024 fragmenty / 2 s,
+  zamknięcie lub przed zatwierdzeniem) magazyn synchronizuje zmienione pliki, w tym ponownie otwarte
+  pliki wyparte z cache, potem atomowo zapisuje `verified-<depot>.bin`, a na końcu
+  `journal-<depot>.bin`. Błąd synchronizacji zatrzymuje zapis metadanych. Przy wznowieniu bit w
+  `verified-<depot>.bin` obowiązuje tylko wraz z bitem ukończenia w dzienniku.
 - **Ograniczenia**: bufor pobierania na wątek pobierający + 1 zapasowy, bufor wyjścia na wątek
   przetwarzający + 1 zapasowy, ≤ 29 wyników w kolejce; rozmiar wg największego fragmentu do
   pobrania w tej sesji (bufory mapowane liczone z zaokrągleniem 16 KiB). Budżet = min(`DOWNLOAD_BUFFER_BUDGET`,

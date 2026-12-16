@@ -18,7 +18,7 @@
 #define O_DIRECTORY 0
 #endif
 enum {PATHBUF=STORAGE_PATH_MAX,IOBUF=65536,VERIFY_BUF=1<<20,RECORD_BODY=72+INSTALL_MAX_DEPOTS*32,JOURNAL_HEADER=64,MANIFEST_HEADER=96,
-      FILE_ENTRY=48,CHUNK_ENTRY=40,FD_SLOTS=8,RECOVER_ENTRIES=4096,REMOVE_PASSES=1000};
+      FILE_ENTRY=48,CHUNK_ENTRY=40,FD_SLOTS=INSTALL_STAGING_FDS,RECOVER_ENTRIES=4096,REMOVE_PASSES=1000};
 /* Fixed diagnostic stage codes (install.stage / install.error result field). */
 enum {ST_BEGIN=1,ST_PLAN=2,ST_SESSION=3,ST_REUSE=4,ST_VERIFYING=5,ST_DEPOT_DONE=6,ST_INSTALLED=7,ST_REMOVE=8,ST_REMOVED=9,
       ST_MOVE=10,ST_MOVED=11,ST_SCAN=12,ST_RECOVER=13,ST_VERIFY=14,ST_JOURNAL_RESET=15,ST_SPACE=16,ST_COMMIT=17,
@@ -1074,12 +1074,13 @@ struct InstallSession {
  char game[PATHBUF];const InstallPlan *plan;const SteamManifest *t;
  uint32_t flush_every,since_flush,chunks_total,chunks_done,download_left,reuse_left,by_chunk_count,verified_count;
  uint64_t bytes_total,bytes_done,download_bytes_left,since_bytes,flushed_at;
- unsigned char *done,*need,*verified;uint32_t *source,*by_chunk;
+ unsigned char *done,*need,*verified,*dirty;uint32_t *source,*by_chunk;
  /* Space model: allocation-unit rounding, sparse gaps and chunkless files
   * of WRITE files still in progress (file_left = chunks not yet stored)
   * plus link copies; exFAT stores no sparse files and rounds every file. */
  uint32_t *file_left,block;uint64_t slack_left,link_bytes;
- struct {int fd,dirty;uint32_t file;unsigned age;} fds[FD_SLOTS];unsigned tick;
+ struct {int fd;uint32_t file;uint64_t age;} fds[FD_SLOTS];uint64_t tick;
+ uint32_t evicted_from,evicted_until;   /* dirty evictions may need reopening at the checkpoint */
  int resume_state,auto_flush,sidecar_disk;dev_t dev;ino_t ino;
  InstallProgressFn progress;void *progress_ctx;
 };
@@ -1212,24 +1213,45 @@ static int staged_check(InstallSession *s){
  if(lost)stage(ST_STAGED_LOST,lost);
  return 0;
 }
-static void close_slot(InstallSession *s,unsigned i){if(s->fds[i].fd>=0)close(s->fds[i].fd);s->fds[i].fd=-1;s->fds[i].dirty=0;}
-static int sync_slots(InstallSession *s){
- for(unsigned i=0;i<FD_SLOTS;++i)if(s->fds[i].fd>=0&&s->fds[i].dirty){if(io_fsync(s->fds[i].fd))return -1;s->fds[i].dirty=0;}
- return 0;
-}
+static void close_slot(InstallSession *s,unsigned i){if(s->fds[i].fd>=0)close(s->fds[i].fd);s->fds[i].fd=-1;}
 static void close_slots(InstallSession *s){for(unsigned i=0;i<FD_SLOTS;++i)close_slot(s,i);}
-static int staging_fd(InstallSession *s,uint32_t file){
- unsigned victim=0;
- for(unsigned i=0;i<FD_SLOTS;++i){if(s->fds[i].fd>=0&&s->fds[i].file==file){s->fds[i].age=++s->tick;return s->fds[i].fd;}
-  if(s->fds[i].fd<0||s->fds[i].age<s->fds[victim].age)victim=i;if(s->fds[i].fd<0)break;}
- /* Evicted data must be durable before the journal can claim it. */
- if(s->fds[victim].fd>=0){if(s->fds[victim].dirty&&io_fsync(s->fds[victim].fd))return -1;close_slot(s,victim);}
+static int open_staged(const InstallSession *s,uint32_t file,int create){
  char p[PATHBUF];if(staging_path(p,s->game,s->plan->depot_id,file,""))return -1;
- int fd=io_open(p,O_RDWR|O_CREAT|O_NOFOLLOW,0644);if(fd<0)return -1;
+ int fd=io_open(p,O_RDWR|O_NOFOLLOW|(create?O_CREAT:0),0644);if(fd<0)return -1;
  struct stat st;
  if(fstat(fd,&st)){int e=errno;close(fd);errno=e;return -1;}
  if(!S_ISREG(st.st_mode)){close(fd);errno=EINVAL;return -1;}
- s->fds[victim].fd=fd;s->fds[victim].file=file;s->fds[victim].dirty=0;s->fds[victim].age=++s->tick;return fd;
+ return fd;
+}
+static int sync_staged(InstallSession *s){
+ for(unsigned i=0;i<FD_SLOTS;++i){uint32_t file=s->fds[i].file;
+  if(s->fds[i].fd>=0&&bit(s->dirty,file)){if(io_fsync(s->fds[i].fd))return -1;clear_bit(s->dirty,file);}}
+ /* A checkpoint covers evicted partial files too. Reopen without O_CREAT:
+  * a missing staging file must stop the journal from advancing. */
+ for(uint32_t file=s->evicted_from;file<s->evicted_until;++file){
+  if(!bit(s->dirty,file))continue;
+  int fd=open_staged(s,file,0);if(fd<0)return -1;
+  int rc=io_fsync(fd),e=errno;close(fd);if(rc){errno=e;return -1;}
+  clear_bit(s->dirty,file);
+ }
+ s->evicted_from=s->evicted_until=0;return 0;
+}
+static int staging_slot(InstallSession *s,uint32_t file){
+ unsigned victim=0;
+ for(unsigned i=0;i<FD_SLOTS;++i){
+  if(s->fds[i].fd>=0&&s->fds[i].file==file){s->fds[i].age=++s->tick;return (int)i;}
+  if(s->fds[victim].fd>=0&&(s->fds[i].fd<0||s->fds[i].age<s->fds[victim].age))victim=i;
+ }
+ if(s->fds[victim].fd>=0){
+  uint32_t old=s->fds[victim].file;
+  if(bit(s->dirty,old)){
+   if(!s->evicted_until||old<s->evicted_from)s->evicted_from=old;
+   if(old>=s->evicted_until)s->evicted_until=old+1;
+  }
+  close_slot(s,victim);
+ }
+ int fd=open_staged(s,file,1);if(fd<0)return -1;
+ s->fds[victim].fd=fd;s->fds[victim].file=file;s->fds[victim].age=++s->tick;return (int)victim;
 }
 static uint32_t target_owner(const InstallSession *s,uint32_t c){return owner(s->t,s->by_chunk,s->by_chunk_count,c);}
 static void count_left(InstallSession *s){
@@ -1265,7 +1287,7 @@ static int space_left(InstallSession *s){
  return rc;
 }
 static void session_free(InstallSession *s){
- if(!s)return;close_slots(s);memory_free(s->done);memory_free(s->need);memory_free(s->verified);memory_free(s->source);memory_free(s->by_chunk);memory_free(s->file_left);memory_free(s);
+ if(!s)return;close_slots(s);memory_free(s->done);memory_free(s->need);memory_free(s->verified);memory_free(s->dirty);memory_free(s->source);memory_free(s->by_chunk);memory_free(s->file_left);memory_free(s);
 }
 int install_plan_written(const char *game,const InstallPlan *plan,uint64_t *bytes){
  if(bytes)*bytes=0;
@@ -1296,8 +1318,9 @@ int install_session_open(const char *game,const InstallPlan *plan,uint32_t flush
  memcpy(s->game,game,strlen(game)+1);s->plan=plan;s->t=t;s->flush_every=flush_every?flush_every:INSTALL_FLUSH_DEFAULT;s->auto_flush=!flush_every;
  size_t bytes=bitmap_bytes(t->chunk_count);int bad=0;
  s->done=memory_calloc(bytes+1,1);s->need=memory_calloc(bytes+1,1);s->verified=memory_calloc(bytes+1,1);s->source=memory_alloc(((size_t)t->chunk_count+1)*sizeof(uint32_t));
+ s->dirty=memory_calloc(bitmap_bytes(t->file_count)+1,1);
  s->by_chunk=chunk_index(t,&s->by_chunk_count,&bad);s->file_left=memory_calloc((size_t)t->file_count+1,sizeof(uint32_t));
- if(!s->done||!s->need||!s->verified||!s->source||!s->by_chunk||!s->file_left){int e=bad?EINVAL:(errno?errno:ENOMEM);session_free(s);errno=e;return -1;}
+ if(!s->done||!s->need||!s->verified||!s->dirty||!s->source||!s->by_chunk||!s->file_left){int e=bad?EINVAL:(errno?errno:ENOMEM);session_free(s);errno=e;return -1;}
  if(t->chunk_count)memcpy(s->source,plan->chunk_source,(size_t)t->chunk_count*sizeof(uint32_t));
  for(uint32_t i=0;i<t->file_count;++i){if(plan->file_action[i]!=INSTALL_FILE_WRITE)continue;const SteamManifestFile *f=&t->files[i];
   for(uint32_t k=0;k<f->chunk_count;++k){set_bit(s->need,f->chunk_first+k);++s->chunks_total;s->bytes_total+=t->chunks[f->chunk_first+k].size_original;}}
@@ -1351,10 +1374,18 @@ static int store_chunk(InstallSession *s,uint32_t c,const unsigned char *data,in
  uint32_t f=target_owner(s,c);if(f==UINT32_MAX){errno=EINVAL;return -1;}
  const SteamChunkRef *r=&s->t->chunks[c];
  /* Unverified bytes over a verified chunk: the sidecar must stop claiming it first. */
- if(!verified&&bit(s->verified,c)){clear_bit(s->verified,c);--s->verified_count;if(sidecar_save(s))return -1;}
- int fd=staging_fd(s,f);if(fd<0)return -1;
+ if(!verified&&bit(s->verified,c)){
+  clear_bit(s->verified,c);--s->verified_count;
+  if(same_game(s)||sync_staged(s)||sidecar_save(s)){set_bit(s->verified,c);++s->verified_count;return -1;}
+ }
+ int slot=staging_slot(s,f);if(slot<0)return -1;int fd=s->fds[slot].fd;
+ set_bit(s->dirty,f);
  if(io_pwrite(fd,data,r->size_original,r->offset))return -1;
- for(unsigned i=0;i<FD_SLOTS;++i)if(s->fds[i].fd==fd)s->fds[i].dirty=1;
+ if(s->file_left[f]==1&&!bit(s->done,c)){
+  /* All chunks of this file are written. Sync while its descriptor is open. */
+  if(io_fsync(fd))return -1;
+  clear_bit(s->dirty,f);close_slot(s,(unsigned)slot);
+ }
  if(verified&&!bit(s->verified,c)){set_bit(s->verified,c);++s->verified_count;}
  if(!bit(s->done,c)){set_bit(s->done,c);++s->chunks_done;s->bytes_done+=r->size_original;
   chunk_stored(s,f);
@@ -1407,7 +1438,7 @@ int install_session_reuse(InstallSession *s,atomic_int *cancelled){
 /* The verified sidecar is written before the journal: see sidecar_save. */
 static int state_save(InstallSession *s){return sidecar_save(s)||journal_save(s)?-1:0;}
 static int session_sync(InstallSession *s){
- if(same_game(s)||sync_slots(s)||state_save(s)){int e=errno;failure(ST_SESSION,e);errno=e;return -1;}
+ if(same_game(s)||sync_staged(s)||state_save(s)){int e=errno;failure(ST_SESSION,e);errno=e;return -1;}
  s->since_flush=0;s->since_bytes=0;s->flushed_at=mono_ms();return 0;
 }
 int install_session_flush(InstallSession *s){

@@ -5,10 +5,17 @@
 #include "navigation.h"
 #include "network_client.h"
 #include "game_details.h"
+#include "memory_budget.h"
 #include "playtime_display.h"
 #include "settings_store.h"
 #define UI_WIDTH 1920
 #define UI_HEIGHT 1080
+/* The video loop owns this buffer and calls only when it needs a CPU frame. */
+static inline int ui_raster_buffer_ensure(uint32_t **pixels)
+{
+    if (!*pixels) *pixels = memory_calloc((size_t)UI_WIDTH * UI_HEIGHT, sizeof(**pixels));
+    return *pixels ? 0 : -1;
+}
 enum { LIBRARY_WAITING,LIBRARY_LOADING,LIBRARY_FAILED,LIBRARY_EMPTY,LIBRARY_NO_GAMES,LIBRARY_FILTER_EMPTY,LIBRARY_READY,LIBRARY_SEARCH_EMPTY };
 int ui_library_state(const NetworkStatus *network);
 const char *ui_library_message(const NetworkStatus *network);

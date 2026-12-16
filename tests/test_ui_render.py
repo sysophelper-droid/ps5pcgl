@@ -71,6 +71,15 @@ int main(void){UiRenderConfig c={.gpu=1};UiRender *r=ui_render_create(&c);
                         str(harness), *[str(ROOT / s) for s in SOURCES[2:]], "-o", str(program)], check=True)
         self.assertEqual(subprocess.run([str(program)], capture_output=True, text=True).stdout.strip(), "1")
 
+    def test_raster_buffer_is_lazy_and_deferred_uploads_redraw(self):
+        run = subprocess.run([str(self.program), "raster_buffer"], capture_output=True, text=True, timeout=60,
+                             env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        stats, end = map(json.loads, run.stdout.splitlines())
+        self.assertEqual(stats["gpu_raster_bytes"], 0)
+        self.assertGreaterEqual(stats["fallback_raster_bytes"], 1920 * 1080 * 4)
+        self.assertEqual(end["managed_end"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

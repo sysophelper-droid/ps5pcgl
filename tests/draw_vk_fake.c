@@ -476,6 +476,7 @@ F(VkResult, WaitForFences, VkDevice d, uint32_t n, const VkFence *fences, VkBool
     (void)all;
     (void)timeout;
     check(d, K_DEVICE);
+    ++fake.fence_waits;
     VkResult r = fallible();
     if (r)
         return r;
@@ -542,6 +543,7 @@ F(VkResult, BeginCommandBuffer, VkCommandBuffer c, const VkCommandBufferBeginInf
     if (o->recording)
         die("begin while recording");
     o->recording = 1;
+    ++fake.recording_buffers;
     o->ended = 0;
     fake.recorded = 0;
     return VK_SUCCESS;
@@ -553,6 +555,7 @@ F(VkResult, EndCommandBuffer, VkCommandBuffer c)
     if (!o->recording)
         die("end without begin");
     o->recording = 0;
+    --fake.recording_buffers;
     o->ended = 1;
     return fallible();
 }
@@ -688,6 +691,8 @@ F(VkResult, CreateImage, VkDevice d, const VkImageCreateInfo *info, const VkAllo
     VkResult r = fallible();
     if (r)
         return r;
+    ++fake.images_created;
+    fake.images_created_while_recording += !!fake.recording_buffers;
     if (!info->extent.width || !info->extent.height || info->extent.width > 16384 || info->extent.height > 16384)
         die("image extent");
     Obj *o = make(K_IMAGE, (Obj *)d);

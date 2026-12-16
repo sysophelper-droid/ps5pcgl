@@ -177,6 +177,7 @@ int install_session_open(const char *game_dir,const InstallPlan *plan,uint32_t f
 /* Bytes of the plan's WRITE chunks already staged by an interrupted session (its journal matches
  * the plan's target; 0 without one). Resuming needs space only for the rest. */
 int install_plan_written(const char *game_dir,const InstallPlan *plan,uint64_t *bytes);
+#define INSTALL_STAGING_FDS 32u  /* cached write descriptors per Steam depot session */
 /* Next chunk (index into target->chunks) that must be downloaded, starting
  * at *cursor; 1 found (*chunk set, *cursor advanced), 0 none left. */
 int install_session_next(InstallSession *session,uint32_t *cursor,uint32_t *chunk);

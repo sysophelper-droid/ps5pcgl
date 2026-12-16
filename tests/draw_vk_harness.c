@@ -140,7 +140,14 @@ static void scenario_offscreen(void)
     uint32_t runs = 0;
     dl_runs(dl, &runs);
     DrawCpuSources sources = {NULL, lookup, NULL};
+    unsigned images = fake.images_created, recorded_images = fake.images_created_while_recording;
+    unsigned waits = fake.fence_waits, submits = fake.submits, idle = fake.wait_idle;
     CHECK(draw_vk_frame(vk, dl, &sources, 0x172638) == 0);
+    images = fake.images_created - images;
+    recorded_images = fake.images_created_while_recording - recorded_images;
+    waits = fake.fence_waits - waits;
+    submits = fake.submits - submits;
+    idle = fake.wait_idle - idle;
     CHECK(draw_vk_present(vk) == 0);
     CHECK(count_cmd(FAKE_DRAW) == (int)runs && runs == 3);
     CHECK(count_cmd(FAKE_UPLOAD) == 1 && fake.last_upload_bytes == 64u * 64u * 4u);
@@ -194,7 +201,9 @@ static void scenario_offscreen(void)
     dl_destroy(dl);
     draw_vk_shutdown(vk);
     clean();
-    printf("{\"ok\":true,\"runs\":%u}\n", runs);
+    printf("{\"ok\":true,\"runs\":%u,\"cold_images\":%u,\"created_during_recording\":%u,"
+           "\"cold_fence_waits\":%u,\"cold_submits\":%u,\"cold_idle_waits\":%u}\n",
+           runs, images, recorded_images, waits, submits, idle);
 }
 
 static void scenario_selftest(void)
@@ -874,7 +883,7 @@ static uint32_t *big_pixels;
 static int big_lookup(void *context, uint32_t texture, DlTexture *out)
 {
     (void)context;
-    if (texture == 1u) { /* full-HD background: 8 294 400 B, fits the staging */
+    if (texture == 1u || texture == 3u) { /* full-HD background: 8 294 400 B, fits the staging */
         *out = (DlTexture){big_pixels, 1920, 1080, 1920 * 4, DL_TEXTURE_RGBA8};
         return 0;
     }
@@ -907,6 +916,43 @@ static void scenario_big_texture(void)
     CHECK(draw_vk_frame(vk, dl, &sources, 0) == 0); /* skipped, never fatal */
     draw_vk_stats(vk, &st);
     CHECK(st.texture_uploads == 1 && st.texture_misses == 1);
+    dl_destroy(dl);
+    draw_vk_shutdown(vk);
+    memory_free(big_pixels);
+    clean();
+    printf("{\"ok\":true}\n");
+}
+
+static void scenario_upload_retry(void)
+{
+    big_pixels = memory_calloc(1920u * 1080u, 4);
+    CHECK(big_pixels);
+    DrawVk *vk = NULL;
+    DrawVkConfig c = config(1);
+    c.width = 192;
+    c.height = 108;
+    CHECK(!draw_vk_init(&vk, &c));
+    DrawList *dl = dl_create(0, 0);
+    CHECK(dl);
+    DrawCpuSources sources = {NULL, big_lookup, NULL};
+    DlRect dst = dl_make_rect(10, 10, 100, 100), uv = dl_make_rect(0, 0, 1, 1);
+    dl_image(dl, 1u, dst, uv, dl_rgb(0xffffff), 0);
+    dl_image(dl, 3u, dst, uv, dl_rgb(0xffffff), 0);
+    dl_image(dl, 1u, dst, uv, dl_rgb(0xffffff), 0);
+    unsigned calls = fake.calls;
+    CHECK(!draw_vk_frame(vk, dl, &sources, 0));
+    DrawVkStats st;
+    draw_vk_stats(vk, &st);
+    CHECK(st.texture_uploads == 1 && st.texture_upload_pending && count_cmd(FAKE_UPLOAD) == 1);
+    /* Different fresh slot, one new image again. Fail the same final call (submit). */
+    fake.fail_at = fake.calls + (fake.calls - calls);
+    CHECK(draw_vk_frame(vk, dl, &sources, 0) == -1);
+    draw_vk_stats(vk, &st);
+    CHECK(st.textures == 1 && st.texture_uploads == 1 && count_cmd(FAKE_UPLOAD) == 1);
+    CHECK(!draw_vk_frame(vk, dl, &sources, 0));
+    draw_vk_stats(vk, &st);
+    CHECK(st.textures == 2 && st.texture_uploads == 2 && !st.texture_upload_pending && count_cmd(FAKE_UPLOAD) == 1);
+    CHECK(!draw_vk_frame(vk, dl, &sources, 0) && count_cmd(FAKE_UPLOAD) == 0);
     dl_destroy(dl);
     draw_vk_shutdown(vk);
     memory_free(big_pixels);
@@ -1005,6 +1051,8 @@ int main(int argc, char **argv)
         scenario_shutdown_pending();
     else if (!strcmp(s, "big_texture"))
         scenario_big_texture();
+    else if (!strcmp(s, "upload_retry"))
+        scenario_upload_retry();
     else if (!strcmp(s, "probe_sweep"))
         scenario_probe_sweep();
     else

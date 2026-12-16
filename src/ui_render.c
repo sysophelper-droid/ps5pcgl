@@ -33,6 +33,7 @@ struct UiRender {
     uint32_t pace_late, window_queue_waits;
     int reported_gpu_memory;
     uint64_t acquire_us;   /* vkAcquireNextImageKHR time of the last GPU frame (draw_vk) */
+    int texture_upload_pending;
     /* display the schedule assumes (ui_render_attach): vblank period, swapchain images; queue drain */
     uint32_t period_us, images, drain, skipped;   /* drain: slots still to skip; skipped: slots skipped before the next interval */
 };
@@ -195,11 +196,13 @@ int ui_render_present(UiRender *r, const uint32_t *pixels, const DrawCpuSources 
 {
     if (!r || !r->vk || r->backend == UI_BACKEND_CPU) { errno = EINVAL; return -1; }
     int rc;
+    r->texture_upload_pending = 0;
     if (!pixels && r->backend == UI_BACKEND_VULKAN && r->recorded) {
+        DrawVkStats vs;
         rc = draw_vk_frame(r->vk, r->lists[r->current], sources, UI_COLOR_BACKGROUND);
-        if (!rc) { DrawVkStats vs; draw_vk_stats(r->vk, &vs); r->acquire_us = vs.last_acquire_us; }
+        if (!rc) { draw_vk_stats(r->vk, &vs); r->acquire_us = vs.last_acquire_us; }
         if (!rc) rc = draw_vk_present(r->vk);
-        if (!rc) { ++r->stats.vk_frames; r->vk_failures = 0; return 0; }
+        if (!rc) { ++r->stats.vk_frames; r->vk_failures = 0; r->texture_upload_pending = vs.texture_upload_pending; return 0; }
         /* EAGAIN = swapchain out of date: draw_vk never recreates it, so a
          * run of them counts like a failed GPU frame (no endless retries). */
         if (errno == EAGAIN && ++r->vk_failures < (int)UI_RENDER_VK_ERROR_LIMIT) return 1;
@@ -255,11 +258,13 @@ static int64_t frame_due_at(const UiRender *r, const UiRenderLoop *l, int dirty)
 }
 int ui_render_frame_due(const UiRender *r, const UiRenderLoop *l, int dirty, int64_t now_us)
 {
+    dirty |= paced_backend(r) && r->texture_upload_pending;
     if (!frame_wanted(l, dirty)) return 0;
     return !l || now_us >= frame_due_at(r, l, dirty);
 }
 uint32_t ui_render_frame_wait_us(const UiRender *r, const UiRenderLoop *l, int dirty, int64_t now_us)
 {
+    dirty |= paced_backend(r) && r->texture_upload_pending;
     if (!frame_wanted(l, dirty) || !l) return UI_RENDER_POLL_US;
     int64_t left = frame_due_at(r, l, dirty) - now_us;
     if (left <= 0) return 0;

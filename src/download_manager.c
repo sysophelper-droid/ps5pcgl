@@ -1199,6 +1199,10 @@ static int fetch_manifest(Job *j,DepotWork *w,JobResult *res){
 #define DL_OUT_MAX (DOWNLOAD_PROCESSORS+1u)
 #define DL_RESULTS (DL_FETCH_MAX+DL_OUT_MAX+2u)
 #define DL_PAGE (16u*1024u)              /* mapped-buffer rounding in the memory estimate */
+/* Fetchers take contiguous file runs in chunk-index order. In a pass without
+ * retries each open partial file has an in-flight chunk, except for the one
+ * run that may continue into the queue. */
+_Static_assert(INSTALL_STAGING_FDS >= DL_RESULTS+1u, "staging descriptors must cover the pipeline");
 typedef struct {uint32_t chunk;SteamChunkRef ref;} Todo;
 enum {B_FREE=0,B_FETCHING=1,B_FETCHED=2,B_PROCESSING=3};
 typedef struct {unsigned char *data;int state,server;uint32_t chunk;SteamChunkRef ref;size_t size;uint64_t seq;} FetchBuf;
@@ -1348,6 +1352,13 @@ static int session_download(Job *j,DepotWork *w,InstallSession *s,JobResult *res
   if(!p->res_count&&!failed)timed_wait(&p->done,&p->lock,200);
   unsigned n=0;while(p->res_count){batch[n++]=p->res[p->res_head];p->res_head=(p->res_head+1)%DL_RESULTS;--p->res_count;}
   pthread_mutex_unlock(&p->lock);
+  /* Group ready writes by file and offset. Leave failed results in place for
+   * server accounting and keep the pipeline moving past slow or failed chunks. */
+  for(unsigned i=1;i<n;++i){
+   Result r=batch[i];if(r.out<0)continue;unsigned at=i;
+   while(at&&batch[at-1].out>=0&&batch[at-1].chunk>r.chunk){batch[at]=batch[at-1];--at;}
+   batch[at]=r;
+  }
   for(unsigned i=0;i<n;++i){
    const Result *r=&batch[i];
    if(!failed&&!r->rc&&r->out>=0){

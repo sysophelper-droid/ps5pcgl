@@ -140,9 +140,18 @@ Order (report §2) and **the point-of-no-return rule**:
    negative because the positive code 13 of `ui_render` counts missing textures);
    `DrawVkStats.texture_budget/direct_free/texture_oom`. New content under the same id needs
    `draw_vk_texture_forget` or a new id (the `dl_damage` rule).
+   O16 prepares textures referenced by the list once the frame slot is available. The pixel
+   lookup, image, memory and descriptor allocation, and row copy into staging finish before
+   `vkBeginCommandBuffer`. The command buffer records barriers and GPU copies before drawing.
+   The frame keeps its 8 MiB staging cap and one submission with the existing slot synchronization.
+   An image deferred by the staging cap schedules another frame even on a static screen.
+   If submission fails, the new textures are removed from the LRU so they can be prepared again.
 5. "CPU raster, Vulkan present": `draw_vk_frame_pixels` uploads a buffer in the `renderer.c` format (bytes
    R,G,B,A) into a texture and draws one quad with a nearest sampler → bit-exact result (lavapipe: max
    difference 0).
+   O15 reserves 8,294,400 B for the linear raster through `memory_budget` on the first CPU frame
+   (VideoOut, a legacy screen or Vulkan's CPU raster fallback). Later CPU frames reuse the buffer.
+   If allocation fails, the loop logs `DIAG_VIDEO_MEMORY_FAILED` and follows its normal cleanup path.
 6. Error after acquiring an image: an empty submit consumes the semaphore and the image goes back through
    `present`, so the swapchain and semaphores stay consistent for the next frame or the CPU mode. A failed
    `vkQueuePresentKHR` (also in this path) or a failed empty submit can leave a semaphore signalled: after

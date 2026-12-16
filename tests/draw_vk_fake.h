@@ -27,6 +27,7 @@ typedef struct {
     uint32_t mode_1080_hz; /* refresh rate (mHz) of the 1920x1080 mode near 60 Hz (0: 59 940) */
     /* observations */
     unsigned calls, submits, acquires, presents, uploads, draws, wait_idle, recorded;
+    unsigned recording_buffers, images_created, images_created_while_recording, fence_waits;
     int live[32];
     int videoout_opened, chosen_mode;
     uint32_t instance_extensions, device_extensions, swapchain_min_images;

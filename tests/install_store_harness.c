@@ -9,17 +9,36 @@
  *   F <flags> <size> <chunk_first> <chunk_count> <sha_content|-> <name> <link|->
  *   C <sha> <adler> <offset> <size_original> <size_compressed>
  */
+#undef open
+#undef fsync
 #include "install_store.h"
 #include "memory_budget.h"
 #include "diagnostics.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+
+/* Count data-file opens and syncs separately from metadata and input chunks. */
+static unsigned staged_opens,staged_syncs;
+static unsigned char staged_fd[1024];
+int test_store_open(const char *path,int flags,...){
+ int fd;
+ if(flags&O_CREAT){va_list ap;va_start(ap,flags);int mode=va_arg(ap,int);va_end(ap);fd=open(path,flags,mode);}
+ else fd=open(path,flags);
+ int staging=fd>=0&&(flags&O_ACCMODE)==O_RDWR&&strstr(path,"/.ps5steam/staging/")!=NULL;
+ if(fd>=0&&(unsigned)fd<sizeof(staged_fd))staged_fd[fd]=(unsigned char)staging;
+ if(staging)++staged_opens;return fd;
+}
+int test_store_fsync(int fd){
+ if(fd>=0&&(unsigned)fd<sizeof(staged_fd)&&staged_fd[fd])++staged_syncs;
+ return fsync(fd);
+}
 
 static unsigned diag_count,diag_install_errors;
 static int stage_codes[64],stage_values[64];static unsigned stage_n;   /* install.stage codes >= 18 (verification) */
@@ -136,6 +155,8 @@ static void fill(const char *path,unsigned long long bytes){
 static int install(int argc,char **argv){
  const char *root=argv[2],*store=argv[4];uint32_t appid=(uint32_t)strtoul(argv[3],NULL,10);
  const char *limit_s=opt(argc,argv,"--limit"),*flush_s=opt(argc,argv,"--flush"),*target_s=opt(argc,argv,"--target");
+ const char *crash_flush=opt(argc,argv,"--crash-flush");
+ int interleave=flag(argc,argv,"--interleave");
  long limit=limit_s?strtol(limit_s,NULL,10):-1;
  const char *fill_path=opt(argc,argv,"--fill"),*fill_after_s=opt(argc,argv,"--fill-after"),*fill_bytes_s=opt(argc,argv,"--fill-bytes");
  const char *exec_cmd=opt(argc,argv,"--exec"),*exec_after_s=opt(argc,argv,"--exec-after");
@@ -178,14 +199,19 @@ static int install(int argc,char **argv){
   stage="download";
   unsigned char *buf=malloc(INSTALL_CHUNK_MAX);
   for(int attempt=0;attempt<4;++attempt){
-   uint32_t cursor=0,c;
-   while(install_session_next(s,&cursor,&c)==1){
-    if(limit>=0&&(long)downloaded>=limit){free(buf);install_session_progress(s,&progress);install_session_close(s);stage="limit";goto out;}
-    if(fill_path&&(long)downloaded==fill_after&&!filled){filled=1;fill(fill_path,fill_bytes);}
-    if(exec_cmd&&(long)downloaded==exec_after&&!executed){executed=1;if(system(exec_cmd)){}}
-    size_t got;if(read_chunk(store,&m[i].chunks[c],buf,INSTALL_CHUNK_MAX,&got)){rc=-1;break;}
-    if((verified?install_session_write_verified:install_session_write_chunk)(s,c,buf,got)){rc=-1;break;}
-    ++downloaded;
+   for(unsigned pass=0;pass<(interleave?2u:1u)&&!rc;++pass){
+    uint32_t cursor=0,c;
+    while(install_session_next(s,&cursor,&c)==1){
+     if(interleave&&c%2!=pass)continue;
+     if(limit>=0&&(long)downloaded>=limit){
+      if(crash_flush)install_store_test_fault(INSTALL_FAULT_FSYNC,(unsigned)strtoul(crash_flush,NULL,10),0);
+      free(buf);install_session_progress(s,&progress);install_session_close(s);stage="limit";goto out;}
+     if(fill_path&&(long)downloaded==fill_after&&!filled){filled=1;fill(fill_path,fill_bytes);}
+     if(exec_cmd&&(long)downloaded==exec_after&&!executed){executed=1;if(system(exec_cmd)){}}
+     size_t got;if(read_chunk(store,&m[i].chunks[c],buf,INSTALL_CHUNK_MAX,&got)){rc=-1;break;}
+     if((verified?install_session_write_verified:install_session_write_chunk)(s,c,buf,got)){rc=-1;break;}
+     ++downloaded;
+    }
    }
    if(rc)break;
    stage="finish";++finish_calls;install_session_progress(s,&before_finish);finish_rc=install_session_finish(s,&cancel_flag);
@@ -205,6 +231,7 @@ static int install(int argc,char **argv){
  printf("{\"rc\":%d,\"stage\":\"%s\",\"errno\":%d,\"downloaded\":%u,\"finish_calls\":%u,\"finish_rc\":%d,\"reuse_left\":%u,\"removal_plans\":%u,\"written\":%llu,",
         rc,stage,rc?stage_rc:0,downloaded,finish_calls,finish_rc,reused_left,removal_plans,written);
  printf("\"progress\":{\"total\":%u,\"done\":%u},",progress.chunks_total,progress.chunks_done);
+ printf("\"staged_io\":{\"opens\":%u,\"syncs\":%u},",staged_opens,staged_syncs);
  printf("\"before_finish\":{\"verified\":%u,\"verify_bytes_left\":%llu},",before_finish.chunks_verified,(unsigned long long)before_finish.verify_bytes_left);
  print_progress();print_stages();printf(",");
  if(total)print_plan(&plans[0]);else printf("\"plan\":{}");

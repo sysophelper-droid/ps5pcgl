@@ -212,6 +212,7 @@ typedef struct {
     VkDescriptorSet set;
     uint32_t id, width, height;
     uint64_t bytes, last_used;
+    VkDeviceSize staged_at; /* offset + 1 until the upload is submitted */
 } Tex;
 
 typedef struct {
@@ -672,26 +673,26 @@ static int texture_valid(const DlTexture *t, TexFormat *format)
     return 1;
 }
 
-/* Copies rows into staging (tightly packed) and records the upload of a new
- * image. stage_buf may be any host-visible buffer with room at offset. */
-static int upload(DrawVk *vk, VkCommandBuffer cmd, Buf *stage_buf, VkDeviceSize offset, const DlTexture *src,
-                  const TexFormat *format, Tex *t)
+static void stage_pixels(Buf *buf, VkDeviceSize offset, const DlTexture *src, const TexFormat *format)
 {
     size_t row = (size_t)src->width * format->bpp;
     for (uint32_t y = 0; y < src->height; ++y)
-        memcpy((unsigned char *)stage_buf->map + offset + (size_t)y * row,
+        memcpy((unsigned char *)buf->map + offset + (size_t)y * row,
                (const unsigned char *)src->pixels + (size_t)y * src->stride, row);
+}
+
+static void record_upload(DrawVk *vk, VkCommandBuffer cmd, const Buf *buf, VkDeviceSize offset, const Tex *t)
+{
     barrier(vk, cmd, t->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
             VK_ACCESS_2_TRANSFER_WRITE_BIT);
     VkBufferImageCopy copy = {.bufferOffset = offset,
                               .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-                              .imageExtent = {src->width, src->height, 1}};
-    vk->f.CmdCopyBufferToImage(cmd, stage_buf->buffer, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+                              .imageExtent = {t->width, t->height, 1}};
+    vk->f.CmdCopyBufferToImage(cmd, buf->buffer, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
     barrier(vk, cmd, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
             VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-    return 0;
 }
 
 static int tex_create(DrawVk *vk, uint32_t id, uint32_t width, uint32_t height, const TexFormat *format,
@@ -713,14 +714,13 @@ static int tex_create(DrawVk *vk, uint32_t id, uint32_t width, uint32_t height, 
     return 0;
 }
 
-static void evict(DrawVk *vk, uint32_t index)
+static void remove_texture(DrawVk *vk, uint32_t index)
 {
     Tex *t = &vk->textures[index];
     vk->stats.texture_bytes -= vk->stats.texture_bytes >= t->bytes ? t->bytes : vk->stats.texture_bytes;
     tex_destroy(vk, t);
     vk->textures[index] = vk->textures[--vk->texture_count];
     memset(&vk->textures[vk->texture_count], 0, sizeof(Tex));
-    ++vk->stats.texture_evictions;
 }
 
 /* Frees least recently used textures not referenced by a frame that may still
@@ -740,7 +740,8 @@ static int make_room(DrawVk *vk, uint64_t need)
         }
         if (victim == UINT32_MAX)
             return -1;
-        evict(vk, victim);
+        remove_texture(vk, victim);
+        ++vk->stats.texture_evictions;
     }
     return 0;
 }
@@ -770,8 +771,8 @@ static int texture_oom(DrawVk *vk, uint64_t need)
     return vk->stats.texture_evictions == evictions || vk->texture_count >= DRAW_VK_TEXTURE_LIMIT ? -1 : 0;
 }
 
-/* Descriptor set for a run's texture id: cached, uploaded now, or the empty
- * texture when unavailable (draw_cpu skips such images likewise). */
+/* Resolves a run before recording, creating and staging misses within the
+ * frame's byte budget. Repeated runs reuse the descriptor and staging copy. */
 static VkDescriptorSet resolve(DrawVk *vk, Slot *slot, uint32_t id, const DrawCpuSources *sources)
 {
     if (!id)
@@ -793,6 +794,8 @@ static VkDescriptorSet resolve(DrawVk *vk, Slot *slot, uint32_t id, const DrawCp
     }
     uint64_t bytes = (uint64_t)src.width * src.height * format.bpp;
     VkDeviceSize offset = (slot->staged + 15u) & ~(VkDeviceSize)15u;
+    if (bytes <= slot->staging.size && bytes <= vk->config.texture_budget && offset + bytes > slot->staging.size)
+        vk->stats.texture_upload_pending = 1;
     if (bytes > slot->staging.size || offset + bytes > slot->staging.size || make_room(vk, bytes)) {
         ++vk->stats.texture_misses; /* retried on a later frame */
         return vk->dummy.set;
@@ -805,13 +808,39 @@ static VkDescriptorSet resolve(DrawVk *vk, Slot *slot, uint32_t id, const DrawCp
         ++vk->stats.texture_misses;
         return vk->dummy.set;
     }
-    upload(vk, slot->cmd, &slot->staging, offset, &src, &format, &t);
+    stage_pixels(&slot->staging, offset, &src, &format);
     slot->staged = offset + bytes;
+    t.staged_at = offset + 1u;
     t.last_used = vk->frame;
     vk->textures[vk->texture_count++] = t;
     vk->stats.texture_bytes += t.bytes;
-    ++vk->stats.texture_uploads;
     return t.set;
+}
+
+static void prepare_textures(DrawVk *vk, Slot *slot, const DlRun *runs, uint32_t count,
+                             const DrawCpuSources *sources)
+{
+    slot->staged = 0;
+    vk->stats.texture_upload_pending = 0;
+    for (uint32_t i = 0; i < count; ++i)
+        vk->run_sets[i] = resolve(vk, slot, runs[i].texture, sources);
+}
+
+static void finish_uploads(DrawVk *vk, Slot *slot, int submitted)
+{
+    if (!slot->staged)
+        return;
+    for (uint32_t i = vk->texture_count; i-- > 0;) {
+        Tex *t = &vk->textures[i];
+        if (!t->staged_at)
+            continue;
+        if (submitted) {
+            t->staged_at = 0;
+            ++vk->stats.texture_uploads;
+        } else {
+            remove_texture(vk, i); /* a later frame must upload it again */
+        }
+    }
 }
 
 void draw_vk_texture_forget(DrawVk *vk, uint32_t texture)
@@ -822,8 +851,10 @@ void draw_vk_texture_forget(DrawVk *vk, uint32_t texture)
     if (vk->f.DeviceWaitIdle)
         vk->f.DeviceWaitIdle(vk->device);
     for (uint32_t i = vk->texture_count; i-- > 0;)
-        if (texture == DL_TEXTURE_NONE || vk->textures[i].id == texture)
-            evict(vk, i);
+        if (texture == DL_TEXTURE_NONE || vk->textures[i].id == texture) {
+            remove_texture(vk, i);
+            ++vk->stats.texture_evictions;
+        }
     vk->oom_backoff_until = 0; /* memory was freed: missing textures may be retried now */
 }
 
@@ -967,7 +998,6 @@ static int one_shot_begin(DrawVk *vk, Slot *slot)
     VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
                                       .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     CHECK(vk, DRAW_VK_STAGE_FRAME, vk->f.BeginCommandBuffer(slot->cmd, &begin));
-    slot->staged = 0;
     return 0;
 }
 
@@ -1030,9 +1060,10 @@ static int create_resources(DrawVk *vk)
     static const uint32_t clear_texel = 0;
     DlTexture src = {&clear_texel, 1, 1, 4, DL_TEXTURE_RGBA8};
     Slot *s = &vk->slots[0];
+    stage_pixels(&s->staging, 0, &src, &format);
     if (one_shot_begin(vk, s))
         return -1;
-    upload(vk, s->cmd, &s->staging, 0, &src, &format, &vk->dummy);
+    record_upload(vk, s->cmd, &s->staging, 0, &vk->dummy);
     if (submit(vk, s, DRAW_VK_STAGE_RESOURCES, VK_NULL_HANDLE, VK_NULL_HANDLE) ||
         wait_slot(vk, s, DRAW_VK_STAGE_RESOURCES))
         return -1;
@@ -1065,9 +1096,10 @@ static int upload_atlas(DrawVk *vk)
     }
     DlTexture src = {pixels, w, h, w, DL_TEXTURE_R8};
     Slot *s = &vk->slots[0];
+    stage_pixels(&staging, 0, &src, &format);
     int rc = one_shot_begin(vk, s);
     if (!rc) {
-        upload(vk, s->cmd, &staging, 0, &src, &format, &vk->font);
+        record_upload(vk, s->cmd, &staging, 0, &vk->font);
         rc = submit(vk, s, DRAW_VK_STAGE_ATLAS, VK_NULL_HANDLE, VK_NULL_HANDLE);
         if (!rc)
             rc = wait_slot(vk, s, DRAW_VK_STAGE_ATLAS);
@@ -1113,20 +1145,22 @@ static void fit(Target *t)
 
 /* Records clear + list into target (layout UNDEFINED -> COLOR_ATTACHMENT ->
  * PRESENT_SRC or TRANSFER_SRC + copy into the readback buffer). */
-static int record(DrawVk *vk, Slot *slot, const Target *target, const DlInstance *instances, uint32_t count,
-                  const DlRun *runs, uint32_t run_count, const DrawCpuSources *sources, uint32_t clear_rgb)
+static void record(DrawVk *vk, Slot *slot, const Target *target, const DlInstance *instances, uint32_t count,
+                   const DlRun *runs, uint32_t run_count, uint32_t clear_rgb)
 {
     if (count > vk->config.max_instances) {
         vk->stats.dropped_instances += count - vk->config.max_instances;
         count = vk->config.max_instances;
     }
-    if (run_count > vk->run_capacity)
-        run_count = vk->run_capacity;
     if (count)
         memcpy(slot->instances.map, instances, (size_t)count * sizeof(DlInstance));
-    for (uint32_t r = 0; r < run_count; ++r)
-        vk->run_sets[r] = resolve(vk, slot, runs[r].texture, sources);
     VkCommandBuffer cmd = slot->cmd;
+    if (slot->staged)
+        for (uint32_t i = 0; i < vk->texture_count; ++i) {
+            const Tex *t = &vk->textures[i];
+            if (t->staged_at)
+                record_upload(vk, cmd, &slot->staging, t->staged_at - 1u, t);
+        }
     barrier(vk, cmd, target->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_COPY_BIT, 0,
             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
@@ -1180,7 +1214,7 @@ static int record(DrawVk *vk, Slot *slot, const Target *target, const DlInstance
         barrier(vk, cmd, target->image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                 VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, 0);
-        return 0;
+        return;
     }
     barrier(vk, cmd, target->image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
@@ -1197,7 +1231,6 @@ static int record(DrawVk *vk, Slot *slot, const Target *target, const DlInstance
     VkDependencyInfo dep = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1,
                             .pMemoryBarriers = &host};
     vk->f.CmdPipelineBarrier2(cmd, &dep);
-    return 0;
 }
 
 /* Readback buffer (B,G,R,A bytes) -> draw_cpu pixels (R,G,B,A bytes). */
@@ -1253,9 +1286,17 @@ static int selftest(DrawVk *vk)
     uint32_t count = 0, runs = 0;
     const DlInstance *in = dl_instances(dl, &count);
     const DlRun *run = dl_runs(dl, &runs);
-    if (one_shot_begin(vk, s) || record(vk, s, &t, in, count, run, runs, &sources, 0x172638u) ||
-        submit(vk, s, DRAW_VK_STAGE_SELFTEST, VK_NULL_HANDLE, VK_NULL_HANDLE) ||
-        wait_slot(vk, s, DRAW_VK_STAGE_SELFTEST)) {
+    if (runs > vk->run_capacity)
+        runs = vk->run_capacity;
+    prepare_textures(vk, s, run, runs, &sources);
+    int submitted = 0;
+    if (!one_shot_begin(vk, s)) {
+        record(vk, s, &t, in, count, run, runs, 0x172638u);
+        submitted = !submit(vk, s, DRAW_VK_STAGE_SELFTEST, VK_NULL_HANDLE, VK_NULL_HANDLE);
+    }
+    finish_uploads(vk, s, submitted);
+    vk->stats.texture_upload_pending = 0;
+    if (!submitted || wait_slot(vk, s, DRAW_VK_STAGE_SELFTEST)) {
         error = errno;
         goto done;
     }
@@ -1317,7 +1358,7 @@ void draw_vk_shutdown(DrawVk *vk)
             vk->f.DeviceWaitIdle(vk->device);
         destroy_display(vk);
         while (vk->texture_count)
-            evict(vk, vk->texture_count - 1);
+            remove_texture(vk, vk->texture_count - 1);
         tex_destroy(vk, &vk->cpu_frame);
         tex_destroy(vk, &vk->font);
         tex_destroy(vk, &vk->dummy);
@@ -1579,7 +1620,7 @@ static int ensure_semaphore(DrawVk *vk, VkSemaphore *semaphore)
     return 0;
 }
 
-static int begin_frame(DrawVk *vk, Slot **slot_out, Target *target)
+static int prepare_frame(DrawVk *vk, Slot *slot)
 {
     if (!vk->config.offscreen && !vk->stats.display_attached) {
         errno = EPERM;
@@ -1589,7 +1630,6 @@ static int begin_frame(DrawVk *vk, Slot **slot_out, Target *target)
         errno = EPERM;
         return -1;
     }
-    Slot *slot = &vk->slots[vk->slot];
     if (!vk->config.offscreen) {
         if (ensure_semaphore(vk, &slot->acquired))
             return -1;
@@ -1597,6 +1637,11 @@ static int begin_frame(DrawVk *vk, Slot **slot_out, Target *target)
             if (ensure_semaphore(vk, &vk->rendered[i]))
                 return -1;
     }
+    return wait_slot(vk, slot, DRAW_VK_STAGE_FRAME);
+}
+
+static int begin_frame(DrawVk *vk, Slot *slot, Target *target)
+{
     if (one_shot_begin(vk, slot))
         return -1;
     memset(target, 0, sizeof(*target));
@@ -1628,7 +1673,6 @@ static int begin_frame(DrawVk *vk, Slot **slot_out, Target *target)
         target->swapchain = 1;
     }
     fit(target);
-    *slot_out = slot;
     return 0;
 }
 
@@ -1692,18 +1736,25 @@ int draw_vk_frame(DrawVk *vk, const DrawList *dl, const DrawCpuSources *sources,
         errno = EINVAL;
         return -1;
     }
-    Slot *slot;
+    Slot *slot = &vk->slots[vk->slot];
     Target target;
-    if (begin_frame(vk, &slot, &target))
+    if (prepare_frame(vk, slot))
         return -1;
     uint32_t count = 0, run_count = 0;
     const DlInstance *instances = dl_instances(dl, &count);
     const DlRun *runs = dl_runs(dl, &run_count);
-    DrawCpuSources local = {vk->config.atlas, NULL, NULL};
-    if (sources)
-        local.lookup = sources->lookup, local.context = sources->context;
-    record(vk, slot, &target, instances, count, runs, run_count, &local, clear_rgb & 0xffffffu);
-    return end_frame(vk, slot, DRAW_VK_STAGE_FRAME);
+    if (run_count > vk->run_capacity)
+        run_count = vk->run_capacity;
+    prepare_textures(vk, slot, runs, run_count, sources);
+    int rc = begin_frame(vk, slot, &target);
+    if (!rc) {
+        record(vk, slot, &target, instances, count, runs, run_count, clear_rgb & 0xffffffu);
+        rc = end_frame(vk, slot, DRAW_VK_STAGE_FRAME);
+    }
+    int error = errno;
+    finish_uploads(vk, slot, !rc);
+    errno = error;
+    return rc;
 }
 
 int draw_vk_frame_pixels(DrawVk *vk, const uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride)
@@ -1724,9 +1775,9 @@ int draw_vk_frame_pixels(DrawVk *vk, const uint32_t *pixels, uint32_t width, uin
         return fail(vk, DRAW_VK_STAGE_CPU_FRAME, VK_SUCCESS, errno);
     VkDeviceSize bytes = (VkDeviceSize)width * height * 4u;
     Slot *slot = &vk->slots[vk->slot];
+    if (prepare_frame(vk, slot))
+        return -1;
     if (slot->frame_staging.size < bytes) {
-        if (wait_slot(vk, slot, DRAW_VK_STAGE_CPU_FRAME))
-            return -1;
         buffer_destroy(vk, &slot->frame_staging);
         if (buffer_create(vk, DRAW_VK_STAGE_CPU_FRAME, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &slot->frame_staging)) {
             int error = errno;
@@ -1735,11 +1786,12 @@ int draw_vk_frame_pixels(DrawVk *vk, const uint32_t *pixels, uint32_t width, uin
             return -1;
         }
     }
-    Target target;
-    if (begin_frame(vk, &slot, &target))
-        return -1;
     DlTexture src = {pixels, width, height, (stride ? stride : width) * 4u, DL_TEXTURE_RGBA8};
-    upload(vk, slot->cmd, &slot->frame_staging, 0, &src, &format, &vk->cpu_frame);
+    stage_pixels(&slot->frame_staging, 0, &src, &format);
+    Target target;
+    if (begin_frame(vk, slot, &target))
+        return -1;
+    record_upload(vk, slot->cmd, &slot->frame_staging, 0, &vk->cpu_frame);
     /* One opaque quad over the whole target; nearest sampling at texel centres. */
     DlInstance quad;
     memset(&quad, 0, sizeof(quad));

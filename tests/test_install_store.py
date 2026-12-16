@@ -121,6 +121,7 @@ class InstallStoreTests(unittest.TestCase):
         cls.exe = Path(cls.tmp.name) / "install_store_harness"
         subprocess.run(["/usr/bin/clang", "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                         "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-DINSTALL_STORE_TEST",
+                        "-Dopen=test_store_open", "-Dfsync=test_store_fsync",
                         "-I", str(ROOT / "src"), str(ROOT / "src/install_store.c"), str(ROOT / "src/i18n.c"), str(ROOT / "src/i18n_plural.c"), str(ROOT / "src/storage_targets.c"),
                         str(ROOT / "src/memory_budget.c"), str(ROOT / "tests/install_store_harness.c"),
                         "-o", str(cls.exe)], check=True)
@@ -234,6 +235,38 @@ class InstallStoreTests(unittest.TestCase):
                 self.assertEqual(out["rc"], 0, out)
                 self.assertEqual(tree(self.game()), d.expected)
                 self.assertEqual(self.run_h("verify", self.game(), 1001)["rc"], 0)
+
+    def test_interleaved_small_files_keep_descriptors_until_complete(self):
+        d = Depot(chunk=512)
+        for i in range(16):
+            d.add(f"small/{i}.bin", self.data(1024))
+        m = d.write(self.base / "many.txt", self.store)
+        out = self.install(m, extra=["--interleave", "--verified", "--flush", "1024"])
+        self.assertEqual((out["rc"], out["downloaded"]), (0, 32), out)
+        self.assertEqual(out["staged_io"], {"opens": 16, "syncs": 16})
+        self.assertEqual(tree(self.game()), d.expected)
+
+    def test_evicted_partial_files_are_synced_before_checkpoint(self):
+        d = Depot(chunk=512)
+        for i in range(40):
+            d.add(f"small/{i}.bin", self.data(1024))
+        m = d.write(self.base / "many.txt", self.store)
+        args = ["--interleave", "--verified", "--limit", "40", "--flush", "1024"]
+        journal = self.game() / ".ps5steam/journal-1001.bin"
+        sidecar = self.game() / ".ps5steam/verified-1001.bin"
+        # Fail at the first reopened file, then at journal sync with the sidecar already on disk.
+        for sync in (33, 42):
+            with self.subTest(sync=sync):
+                shutil.rmtree(self.games, ignore_errors=True)
+                self.run_h("install", self.games, 440, self.store, m, *args, "--crash-flush", sync, expect_crash=True)
+                self.assertFalse(journal.exists())
+                self.assertEqual(sidecar.exists(), sync == 42)
+        out = self.install(m, extra=args)
+        self.assertEqual((out["rc"], out["written"], out["downloaded"]), (0, 0, 40), out)
+        self.assertEqual(out["staged_io"], {"opens": 48, "syncs": 40})
+        out = self.install(m, extra=["--verified"])
+        self.assertEqual((out["rc"], out["written"], out["downloaded"]), (0, 40 * 512, 40), out)
+        self.assertEqual(tree(self.game()), d.expected)
 
     def test_crash_during_commit_and_metadata_resumes(self):
         d = Depot().add("a.bin", self.data(5000)).add("b/c.bin", self.data(7000)).add("e.bin", b"")

@@ -226,8 +226,15 @@ thread blocked the allocation of further chunks. Now:
   Adler-32 + SHA-1; the download thread queues up to 256 chunk indices (previously 64), collects the results and
   writes them with `install_session_write_verified` (no re-hashing before commit).
   A slow LZMA chunk occupies one processor thread — the fetchers keep working as long as there are
-  free buffers; disk writes and batched `fsync` (every 32 MiB / 1024 chunks / 2 s) overlap
-  with networking and processing.
+  free buffers. Disk writes and file synchronization overlap with networking and processing.
+- **Steam write locality (O12)**. The queue dispatches each file's chunk run in manifest order.
+  The writer sorts ready chunks within each batch by file and offset. The store keeps up to
+  32 staging descriptors and one dirty bit per file. The last missing chunk triggers one `fsync` of the file and closes its
+  descriptor. Evicting a partial file closes the descriptor and keeps its dirty bit in memory.
+  At a checkpoint (32 MiB / 1024 chunks / 2 s, session close or before commit), the store syncs
+  dirty files, reopening evicted files as needed, then atomically writes `verified-<depot>.bin`
+  followed by `journal-<depot>.bin`. A synchronization failure prevents the metadata write.
+  On resume, a bit in `verified-<depot>.bin` counts only with a corresponding done bit in the journal.
 - **Limits**: one download buffer per fetcher thread + 1 spare, one output buffer per processor
   thread + 1 spare, ≤ 29 results in the queue; size based on the largest chunk to be
   downloaded in this session (mapped buffers counted with 16 KiB rounding). Budget = min(`DOWNLOAD_BUFFER_BUDGET`,
