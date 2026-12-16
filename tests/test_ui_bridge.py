@@ -253,6 +253,9 @@ class UiBridgeTests(unittest.TestCase):
         screen); another game's or a second answer is refused; closing the screen while it saves keeps the answer."""
         self.assertTrue(self.run_scenario("memory_fix")["memory_fix"])
 
+    def test_relaunch_starts_the_affected_game_only_after_a_saved_automatic_change(self):
+        self.assertTrue(self.run_scenario("relaunch")["relaunch"])
+
     def test_lan_web_row_state_and_switch(self):
         """1.4.5 (docs/LAN_ACCESS.md): no ops = no feature (the switch says unavailable); the server state, address and code are
         copied every frame and cleared when it stops; on/off reach the op; a failed start shows as FAILED; bad values refused."""

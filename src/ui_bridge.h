@@ -118,6 +118,9 @@ typedef struct {
     uint8_t cloud_on;                   /* filled by the bridge: the game's profile turns it on (over Ustawienia's default) */
     uint8_t console_model;              /* SESSION_STATE_MODEL_* if known */
     uint8_t memory_offer;               /* 1.4.5: 1 = ask about the memory fix (game_launch_memory_offer) */
+    uint8_t session_changes;            /* SESSION_CHANGE_* saved by game_launch_finish */
+    uint8_t launcher_exit;              /* Wine ended the launcher after the hand-off */
+    uint8_t content;                    /* runtime reported a presented frame or completed loading */
 } UiLaunchReport;
 
 /* Launch preparation progress (integration, game_launch.c through ui_bridge_net.c). */

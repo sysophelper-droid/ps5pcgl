@@ -71,8 +71,9 @@ class GameDataTests(unittest.TestCase):
         (p / 'deep' / 'a' / 'b' / 'c').mkdir(parents=True); size += self.write(p / 'deep' / 'a' / 'b' / 'c' / 'x.bin', 64)
         size += self.write(self.pw / 'profiles' / 'steam-220.profile', 300)
         size += self.write(self.private / 'profiles' / 'steam-220.bin', 200) + self.write(self.private / 'profiles' / 'steam-220.bin.tmp', 10)
-        # the files beside the record (frame limit / cloud / .bat targets; 1.4.4 "Wyjście 120 Hz: Wyłączone") and their staging copies
-        beside = [self.private / 'profiles' / f'steam-220{s}' for s in ('.x.bin', '.x.bin.tmp', '.y.bin', '.y.bin.tmp')]
+        # Profile settings and executable choices, with their staging copies.
+        beside = [self.private / 'profiles' / f'steam-220{s}'
+                  for s in ('.x.bin', '.x.bin.tmp', '.y.bin', '.y.bin.tmp', '.exe.bin', '.exe.bin.tmp')]
         for f in beside: size += self.write(f, 56)
         size += self.write(self.private / 'cloud' / '220' / 'baseline.txt', 50) + self.write(self.private / 'cloud' / '220' / 'backup' / 's.sav', 40)
         # neighbours with similar names stay
@@ -157,12 +158,16 @@ class GameDataTests(unittest.TestCase):
         (self.private / 'profiles').unlink(); (self.private / 'profiles').mkdir(); (self.pw / 'profiles').unlink(); (self.pw / 'profiles').mkdir()
         size = sum(self.write(self.private / 'profiles' / f'steam-330{s}', n) for s, n in (('.x.bin', 56), ('.y.bin', 56), ('.y.bin.tmp', 7)))
         self.write(self.private / 'profiles' / 'steam-331.z.bin', 5)            # not ours: skipped
+        self.write(self.private / 'profiles' / 'steam-332.exe.bin', 20)
         r = self.run_cmd('scan', 0, 1)
         items = {i['appid']: i for i in r['items']}
         self.assertEqual((items[330]['parts'], items[330]['bytes']), (PROFILE, size))
         self.assertNotIn(331, items)
+        self.assertEqual((items[332]['parts'], items[332]['bytes']), (PROFILE, 20))
         r = self.run_cmd('purge', 330)
         self.assertEqual((r['rc'], r['parts'], r['bytes']), (0, PROFILE, size))
+        r = self.run_cmd('purge', 332)
+        self.assertEqual((r['rc'], r['parts'], r['bytes']), (0, PROFILE, 20))
         self.assertEqual(sorted(p.name for p in (self.private / 'profiles').iterdir()), ['steam-331.z.bin'])
 
     def scan_tree(self):

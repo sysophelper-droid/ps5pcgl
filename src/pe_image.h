@@ -139,6 +139,8 @@ int64_t pe_scan_markers(const PeReader *reader,uint64_t limit,const char *const 
 int pe_recommend_graphics(const PeImage *image);
 /* Role from an install-relative path ('/' or '\' separators), case-insensitive. */
 int pe_classify_path(const char *path);
+/* Known crash-reporter executable names (basename only), for legacy hand-off repair. */
+int pe_crash_reporter_name(const char *path);
 const char *pe_arch_name(int arch);      /* "x86", "x64", "?" */
 
 /* Install-relative normalisation: '\' -> '/', drops "./" and duplicate

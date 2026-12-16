@@ -67,6 +67,8 @@ int session_reason_format(const SessionReason *r,char *out,size_t capacity);
 int session_reason_parse(const char *text,size_t size,SessionReason *out);
 /* Stable token of a code ("missing-dll", ...), "" invalid. */
 const char *session_reason_token(int code);
+/* Changes to the next launch saved automatically while finishing this session. */
+enum { SESSION_CHANGE_EXECUTABLE=1, SESSION_CHANGE_ARGUMENTS=2, SESSION_CHANGE_WORKDIR=4, SESSION_CHANGE_EPIC_ARGS=8 };
 /* 1.4.5 memory fix offer (docs/GAME_PROFILES.md "Poprawka pamięci po awarii"): a game that ended soon after its start
  * (SESSION_MEMFIX_WINDOW_S) with Wine 1260's line "wine-ps5: a fixed reservation of ... lies beyond the title's address
  * space ...: status 0xc0000018" in the tail of its session log is offered PW_PS5_HIGH_RESERVE_SHIFT=1 + PW_PS5_VIRTUAL_LIMIT=1

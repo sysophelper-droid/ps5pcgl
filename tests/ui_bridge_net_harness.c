@@ -336,6 +336,7 @@ const char *steam_cloud_failure_message(int failure) { return failure == STEAM_C
 const char *steam_cloud_status_message(int status) { return status == STEAM_CLOUD_UP_TO_DATE ? "Zapisy są aktualne." : "Stan."; }
 /* WP-J2: runtime and launch journal */
 static int runtime_status = RUNTIME_STATUS_OK, recover_rc = 1, recover_args_seen;
+static int recover_launcher_exit;
 static uint32_t runtime_caps_value;
 static RuntimeJournal recover_journal;
 int runtime_check(const char *dir, unsigned flags, RuntimeInfo *info)
@@ -349,6 +350,7 @@ int runtime_launch_recover(const RuntimeLaunchBackend *b, const RuntimeReturnArg
     recover_args_seen = r && r->from_runtime && !strcmp(r->session, "0f1e2d3c-4b5a-4987-8a6b-5c4d3e2f1a0b") && r->has_exit && r->exit_code == 3;
     if (recover_rc) return recover_rc;
     *j = recover_journal;
+    if (recover_launcher_exit) rep->found = rep->launcher_exit = 1;
     return 0;
 }
 
@@ -423,8 +425,8 @@ int game_launch_start(const GameLaunchOps *o, uint32_t appid, int origin, const 
     if (start_error_code) { r->error = start_error_code; snprintf(r->reason, sizeof(r->reason), "lista pełna"); return -1; }
     return 0;
 }
-int game_launch_finish(const RuntimeJournal *j, const RuntimeSessionReport *s, uint8_t *model)
-{ (void)s; if (model) *model = 0; ++finish_calls; finish_appid = j->appid; return 0; }
+int game_launch_finish(const RuntimeJournal *j, const RuntimeSessionReport *s, uint8_t *model, uint8_t *changes)
+{ (void)s; if (model) *model = 0; if (changes) *changes = SESSION_CHANGE_EXECUTABLE; ++finish_calls; finish_appid = j->appid; return 0; }
 /* 1.4.5 memory fix: asked before the finish (the offer reaches the result screen), the answer goes to the launch module */
 static int memfix_offer_calls, memfix_offer_before_finish, memfix_fix_calls, memfix_fix_accept = -1; static uint32_t memfix_fix_appid;
 int game_launch_memory_offer(const GameLaunchOps *o, const RuntimeJournal *j, const RuntimeSessionReport *s)
@@ -999,15 +1001,17 @@ int main(void)
     app_state.install_state = INSTALL_INSTALLED;
     ui_bridge_net_set_return(1, "0f1e2d3c-4b5a-4987-8a6b-5c4d3e2f1a0b", 1, 3);
     recover_rc = 0; memset(&recover_journal, 0, sizeof(recover_journal));
-    recover_journal.appid = 777; recover_journal.state = RUNTIME_STATE_ENDED; recover_journal.outcome = RUNTIME_OUTCOME_NO_FRAME;
+    recover_journal.appid = 777; recover_journal.state = RUNTIME_STATE_ENDED; recover_journal.outcome = RUNTIME_OUTCOME_CLEAN;
+    recover_launcher_exit = 1;
     recover_journal.started_at = 100; recover_journal.ended_at = 160;
     b = ui_bridge_net_create(&network_object, &images_object, &dm_object);
     CHECK(b);
     m = ui_bridge_model(b);
     for (int i = 0; i < 200 && m->launch.state != UI_LAUNCH_RESULT; ++i) { usleep(2000); ui_bridge_sync(b, &status, &r, 3000 + (uint64_t)i); }
-    CHECK(m->launch.state == UI_LAUNCH_RESULT && m->launch.appid == 777 && m->launch.outcome == UI_OUTCOME_NO_FRAME &&
+    CHECK(m->launch.state == UI_LAUNCH_RESULT && m->launch.appid == 777 && m->launch.outcome == UI_OUTCOME_CLEAN &&
           m->launch.ended_at == 160 && recover_args_seen && m->launch_feature == UI_FEATURE_MISSING);
     CHECK(finish_calls == 1 && finish_appid == 777);                      /* profile updated after the session */
+    CHECK(m->launch.relaunch_changes == SESSION_CHANGE_EXECUTABLE);
     CHECK(memfix_offer_calls == 1 && memfix_offer_before_finish && m->launch.memory_fix == UI_MEMFIX_ASK);   /* 1.4.5 */
     { UiIntent fix = {UI_INTENT_MEMORY_FIX, 777u, 1};
       CHECK(!ui_bridge_intent(b, &fix, 3500));
@@ -1015,6 +1019,7 @@ int main(void)
       CHECK(m->launch.memory_fix == UI_MEMFIX_ENABLED && memfix_fix_calls == 1 && memfix_fix_appid == 777 && memfix_fix_accept == 1); }
     CHECK(playtime_steam_calls == 1 && playtime_steam_appid == 777 && playtime_steam_started == 100 && !playtime_epic_calls);   /* B3 */
     ui_bridge_destroy(b);
+    recover_launcher_exit = 0;
     ui_bridge_net_set_return(1, "too-long-session-id-0123456789-0123456789", 0, 0);
     recover_journal.state = RUNTIME_STATE_FAILED; recover_journal.outcome = RUNTIME_OUTCOME_UNKNOWN;
     b = ui_bridge_net_create(&network_object, &images_object, &dm_object);

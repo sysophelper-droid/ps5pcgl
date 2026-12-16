@@ -346,6 +346,7 @@ static int fake_profile_save(void *c, const GameProfile *p)
 }
 static int preflight_error, start_error, preflight_calls, start_calls, launch_delay_ms, recover_rc = 1;
 static UiLaunchReport recover_report;
+static uint32_t started_appid;
 static int preflight_graphics = -1, preflight_saves = -1;   /* what the stored profile held when the preparation ran */
 static int fake_preflight(void *c, uint32_t appid, int *error)
 {
@@ -357,7 +358,7 @@ static int fake_preflight(void *c, uint32_t appid, int *error)
 }
 static int fake_start(void *c, uint32_t appid, int *error)
 {
-    (void)c; (void)appid; ++start_calls;
+    (void)c; started_appid = appid; ++start_calls;
     if (start_error) { *error = start_error; return -1; }
     return 0;
 }
@@ -3540,6 +3541,104 @@ static int memory_fix(void)
     printf("{\"memory_fix\":true}\n");
     return 0;
 }
+static int relaunch(void)
+{
+    targets(); installed_count = 0; launch_ready = 1; preflight_error = start_error = 0;
+    recover_rc = 0; signed_in();
+    UiBridgeOps o = ops(); o.cloud_sync = NULL; o.memory_fix = fake_memory_fix;
+    const uint32_t appid = 10005;
+    UiIntent retry = {UI_INTENT_LAUNCH_RETRY, appid, 0}, other = {UI_INTENT_LAUNCH_RETRY, appid - 1, 0};
+    static const struct { uint8_t outcome, saved, launcher_exit, content; unsigned seconds; int shown; } cases[] = {
+        {UI_OUTCOME_CRASH, 0, 0, 0, 20, 0},
+        {UI_OUTCOME_CLEAN, SESSION_CHANGE_EXECUTABLE, 0, 1, 20, 0},
+        {UI_OUTCOME_CLEAN, 0, 1, 0, 20, 0},
+        {UI_OUTCOME_NO_LOG, SESSION_CHANGE_EXECUTABLE, 0, 0, 20, 1},
+        {UI_OUTCOME_UNKNOWN, SESSION_CHANGE_EXECUTABLE, 0, 0, 20, 1},
+        {UI_OUTCOME_NO_LOG, SESSION_CHANGE_ARGUMENTS, 0, 0, 20, 0},
+        {UI_OUTCOME_CRASH, SESSION_CHANGE_EXECUTABLE, 0, 1, 300, 1},
+        {UI_OUTCOME_NO_FRAME, SESSION_CHANGE_ARGUMENTS, 0, 0, 20, 1},
+        {UI_OUTCOME_START_FAILED, SESSION_CHANGE_WORKDIR, 0, 0, 20, 1},
+        {UI_OUTCOME_CLOSE_TIMEOUT, SESSION_CHANGE_EPIC_ARGS, 0, 0, 20, 1},
+        {UI_OUTCOME_CLEAN, SESSION_CHANGE_EXECUTABLE, 1, 1, SESSION_MEMFIX_WINDOW_S - 1, 1},
+        {UI_OUTCOME_CLEAN, SESSION_CHANGE_EXECUTABLE, 1, 1, SESSION_MEMFIX_WINDOW_S, 0},
+        {UI_OUTCOME_CLEAN, SESSION_CHANGE_EXECUTABLE, 1, 0, 300, 1}};
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+        recover_report = (UiLaunchReport){.appid = appid, .outcome = cases[i].outcome, .session_changes = cases[i].saved,
+                                          .launcher_exit = cases[i].launcher_exit, .content = cases[i].content,
+                                          .started_at = 1761300000, .ended_at = 1761300000 + cases[i].seconds};
+        UiBridge *b = ui_bridge_create(&o);
+        const UiModel *m = launch_wait(b, UI_LAUNCH_RESULT);
+        CHECK(m->launch.state == UI_LAUNCH_RESULT && m->launch.relaunch_changes == (cases[i].shown ? cases[i].saved : 0), 6320);
+        CHECK(ui_bridge_intent(b, &other, clock_ms) == 1, 6321);
+        if (cases[i].shown) {
+            uint32_t session = m->launch.session;
+            CHECK(!ui_bridge_intent(b, &retry, clock_ms), 6322);
+            CHECK(m->launch.state == UI_LAUNCH_PREFLIGHT && m->launch.session != session && !m->launch.relaunch_changes, 6323);
+            m = launch_wait(b, UI_LAUNCH_WAITING);
+            CHECK(m->launch.state == UI_LAUNCH_WAITING && m->launch.appid == appid && started_appid == appid, 6324);
+        } else CHECK(ui_bridge_intent(b, &retry, clock_ms) == 1 && m->launch.state == UI_LAUNCH_RESULT, 6325);
+        ui_bridge_destroy(b);
+    }
+
+    recover_report = (UiLaunchReport){.appid = appid, .outcome = UI_OUTCOME_CRASH, .session_changes = SESSION_CHANGE_EXECUTABLE,
+                                     .memory_offer = 1};
+    UiBridge *b = ui_bridge_create(&o);
+    const UiModel *m = launch_wait(b, UI_LAUNCH_RESULT);
+    CHECK(m->launch.relaunch_changes && m->launch.memory_fix == UI_MEMFIX_ASK, 6326);
+    UiIntent yes = {UI_INTENT_MEMORY_FIX, appid, 1};
+    CHECK(!ui_bridge_intent(b, &yes, clock_ms) && ui_bridge_intent(b, &retry, clock_ms) == 1, 6327);
+    m = memfix_wait(b, UI_MEMFIX_ENABLED);
+    CHECK(m->launch.relaunch_changes == SESSION_CHANGE_EXECUTABLE && m->launch.memory_fix == UI_MEMFIX_ENABLED, 6328);
+    CHECK(!ui_bridge_intent(b, &retry, clock_ms), 6329);
+    ui_bridge_destroy(b);
+
+    recover_report.memory_offer = 0;
+    memset(&net, 0, sizeof(net));
+    b = ui_bridge_create(&o);
+    m = launch_wait(b, UI_LAUNCH_RESULT);
+    CHECK(ui_bridge_intent(b, &retry, clock_ms) == 1 && m->notice == UI_NOTICE_SIGN_IN_STEAM &&
+          m->launch.state == UI_LAUNCH_RESULT, 6330);
+    ui_bridge_destroy(b);
+
+    cloud_ready = 1; cloud_sync_rc = 0; cloud_sync_calls = 0; memset(&cloud_state, 0, sizeof(cloud_state));
+    o.cloud_sync = fake_cloud_sync;
+    b = ui_bridge_create(&o);
+    m = launch_wait(b, UI_LAUNCH_RESULT);
+    CHECK(m->launch.after_cloud == UI_STEP_PENDING && ui_bridge_intent(b, &retry, clock_ms) == 1 &&
+          m->notice == UI_NOTICE_BUSY && !cloud_sync_calls, 6331);
+    signed_in();
+    for (int i = 0; i < 200 && m->launch.after_cloud != UI_STEP_ACTIVE; ++i) {
+        m = frame_sync(b, 0, 12, 10003, 0); usleep(1000);
+    }
+    CHECK(m->launch.after_cloud == UI_STEP_ACTIVE && ui_bridge_intent(b, &retry, clock_ms) == 1 &&
+          m->launch.state == UI_LAUNCH_RESULT && cloud_sync_calls == 1 && cloud_phase == UI_CLOUD_PHASE_AFTER, 6332);
+    cloud_state.state = UI_CLOUD_DONE;
+    m = frame_sync(b, 0, 12, 10003, 0);
+    CHECK(m->launch.after_cloud == UI_STEP_DONE && !ui_bridge_intent(b, &retry, clock_ms), 6333);
+    m = launch_wait(b, UI_LAUNCH_CLOUD);
+    CHECK(m->launch.state == UI_LAUNCH_CLOUD && m->launch.appid == appid, 6334);
+    m = frame_sync(b, 0, 12, 10003, 0);
+    CHECK(cloud_sync_calls == 2 && cloud_phase == UI_CLOUD_PHASE_BEFORE, 6337);
+    cloud_state.state = UI_CLOUD_DONE;
+    m = launch_wait(b, UI_LAUNCH_WAITING);
+    CHECK(m->launch.state == UI_LAUNCH_WAITING && started_appid == appid, 6338);
+    ui_bridge_destroy(b);
+
+    o.cloud_sync = NULL; o.epic_status = fake_epic_status; o.epic_command = fake_epic_command;
+    epic_fake = (UiEpic){.state = UI_EPIC_SIGNED_IN};
+    recover_report.appid = GAME_ID(PROVIDER_EPIC, 7);
+    retry.appid = recover_report.appid;
+    b = ui_bridge_create(&o);
+    m = launch_wait(b, UI_LAUNCH_RESULT);
+    CHECK(m->accounts_known & (1u << PROVIDER_EPIC), 6335);
+    epic_fake.state = UI_EPIC_EXPIRED;   /* the model still says signed in */
+    CHECK(ui_bridge_intent(b, &retry, clock_ms) == 1 && m->notice == UI_NOTICE_SIGN_IN_EPIC &&
+          m->launch.state == UI_LAUNCH_RESULT, 6336);
+    ui_bridge_destroy(b);
+    recover_rc = 1;
+    printf("{\"relaunch\":true}\n");
+    return 0;
+}
 /* Night 2026-11-15 L3 (docs/GAME_PRESETS.md): "Moje presety" commands run on the worker one at a time; SAVE/UPDATE take the
  * editor's copy (unsaved changes count), APPLY saves the editor first and reloads it afterwards, names go through the text
  * call, every result gives one notice, a build without the op has no feature. */
@@ -4301,6 +4400,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "steam_sync")) rc = steam_sync();
     else if (!strcmp(argv[1], "windows_reset")) rc = windows_reset();
     else if (!strcmp(argv[1], "memory_fix")) rc = memory_fix();
+    else if (!strcmp(argv[1], "relaunch")) rc = relaunch();
     else if (!strcmp(argv[1], "presets_l3")) rc = presets_l3();
     else if (!strcmp(argv[1], "dlc_l2")) rc = dlc_l2();
     else if (!strcmp(argv[1], "lan_web")) rc = lan_web();

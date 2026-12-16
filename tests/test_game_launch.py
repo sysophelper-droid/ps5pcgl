@@ -99,6 +99,8 @@ def rec(n, text):
 CLEAN_LOG = (rec(1, 'PW_WINE64 loading done by=frame spinner_steps=3') + rec(2, 'PW_WINE64 alive tick=5 sink_calls=10 frames_put=300 shown=299 x=1') +
              rec(3, 'PW_WINE64 exit sink_calls=12') + rec(4, 'PW_WINE64 session_end reason=wine-exit'))
 CRASH_LOG = rec(1, 'PW_WINE64 loading done by=frame spinner_steps=1') + 'PW_WINE64 fault signal=0x000000000000000b addr=0x0 rip=0x1\n'
+EARLY_EXIT_LOG = rec(1, 'PW_WINE64 exit sink_calls=0') + rec(2, 'PW_WINE64 session_end reason=wine-exit')
+CHANGE_EXECUTABLE, CHANGE_ARGUMENTS, CHANGE_WORKDIR, CHANGE_EPIC_ARGS = 1, 2, 4, 8
 
 
 class GameLaunchTests(unittest.TestCase):
@@ -3127,6 +3129,7 @@ class GameLaunchTests(unittest.TestCase):
                   rec(2, 'PW_WINE64 exit sink_calls=1') + rec(3, 'PW_WINE64 session_end reason=wine-exit'))
         back = self.h('recover', 'from=prospero-win', f'session={r["start"]["session"]}', 'exit=0', now=1700000500)
         self.assertEqual((back['finish'], back['outcome'], back['reason_stage'], back['reason_vc']), (0, 3, 2, 2005))
+        self.assertEqual(back['changes'], 0)
         last = self.h('last')
         self.assertEqual((last['rc'], last['last']['code'], last['last']['name'], last['last']['vc'], last['last']['at']),
                          (0, 2, 'MFC80.DLL', 2005, 1700000000))
@@ -3160,6 +3163,7 @@ class GameLaunchTests(unittest.TestCase):
             return self.h('recover', 'from=prospero-win', f'session={r["start"]["session"]}', 'exit=0', now=end)
         back = session(CRASH_LOG + self.MEMFIX)
         self.assertEqual((back['finish'], back['memfix'], back['memfix_stage']), (0, 1, 1))
+        self.assertEqual(back['changes'], 0)
         back = session(CRASH_LOG + self.MEMFIX, last=500)                                    # not soon after the start
         self.assertEqual((back['memfix'], back['memfix_stage']), (0, 6))
         back = session(CRASH_LOG + self.MEMFIX, last=-20)                                    # written before its head time
@@ -3398,14 +3402,119 @@ class GameLaunchTests(unittest.TestCase):
         back = self.h('recover', 'from=prospero-win', f'session={r["start"]["session"]}', 'exit=0', now=1700000500)
         p = back['profile']
         self.assertEqual((back['rc'], p['executable'], p['arguments'], p['working_dir'], p['overrides'] & 7), (0, 'bin/Real.exe', '-dx11 -skip', 'bin', 7))
+        self.assertEqual((back['outcome'], back['changes']), (1, CHANGE_EXECUTABLE | CHANGE_ARGUMENTS))
         self.assertFalse((prefix / '.ps5steam-handoff').exists())
+        marker = prefix / '.ps5steam-handoff-epic'
+        self.assertEqual(marker.read_text(), 'bin/Real.exe\n0\n')
         # Outside the game folder: refused, the start file stays.
         r = self.run_launch('start', now=1700000000); self.assertEqual(r['start']['rc'], 0, r)
         (prefix / '.ps5steam-handoff').write_text('Z:\\data\\other\\Evil.exe\n"Evil.exe"\n\n')
         self.logs(CLEAN_LOG, index=1)
         back = self.h('recover', 'from=prospero-win', f'session={r["start"]["session"]}', 'exit=0', now=1700000600)
         self.assertEqual((back['rc'], back['profile']['executable']), (0, 'bin/Real.exe'))
+        self.assertEqual(back['changes'], 0)
         self.assertFalse((prefix / '.ps5steam-handoff').exists())
+        for index, name in enumerate(('breakpad_server.exe', 'EasyAntiCheat_Setup.exe'), start=2):
+            with self.subTest(name=name):
+                shutil.copyfile(self.game / 'bin/Game.exe', self.game / 'bin' / name)
+                start = self.run_launch('start', now=1700000000)
+                self.assertEqual(start['start']['rc'], 0, start)
+                handed = dos(self.game / 'bin' / name)
+                (prefix / '.ps5steam-handoff').write_text(f'{handed}\n"{handed}" --helper\n\n')
+                self.logs(CLEAN_LOG + rec(5, f'WINE wine-ps5: hand-off to {handed}: this program ends and the title starts it'),
+                          index=index)
+                back = self.h('recover', 'from=prospero-win', f'session={start["start"]["session"]}', 'exit=0', now=1700000700)
+                self.assertEqual((back['rc'], back['launcher_exit'], back['handoff_stage'], back['changes']), (0, 1, 2, 0), back)
+                p = back['profile']
+                self.assertEqual((p['executable'], p['arguments'], p['working_dir'], p['overrides'] & 7),
+                                 ('bin/Real.exe', '-dx11 -skip', 'bin', 7))
+                self.assertEqual(marker.read_text(), 'bin/Real.exe\n0\n')
+                self.assertFalse((prefix / '.ps5steam-handoff').exists())
+
+    def test_legacy_handoff_repair_requires_attribution_and_keeps_editor_choices(self):
+        self.runtime()
+        names = ('breakpad_server.exe', 'Crash_Reporter.exe', 'Crash-Reporter.exe', 'CrashReporter.exe', 'setup.exe')
+        self.install(extra=[(f'bin/{name}', self.exes[('none', APPID)]) for name in names])
+        first = self.run_launch()
+        self.assertEqual(first['prepare']['rc'], 0, first)
+        detected_dir = first['profile']['working_dir']
+        marker = self.work / 'prospero/prefixes/steam-220/.ps5steam-handoff-epic'
+        cases = [
+            ('breakpad_server.exe', 'matching', True, False, 0),
+            ('breakpad_server.exe', 'matching', False, False, 0),
+            ('breakpad_server.exe', 'different', True, False, None),
+            ('breakpad_server.exe', 'invalid', True, False, None),
+            ('breakpad_server.exe', 'missing', False, False, None),
+            ('breakpad_server.exe', 'missing', True, False, 6),
+            ('Crash_Reporter.exe', 'missing', True, False, 6),
+            ('Crash-Reporter.exe', 'missing', True, False, 6),
+            ('CrashReporter.exe', 'missing', True, False, 6),
+            ('setup.exe', 'missing', True, False, None),
+            ('setup.exe', 'matching', True, False, 0),
+            ('breakpad_server.exe', 'matching', True, True, None),
+            ('breakpad_server.exe', 'missing', True, True, None),
+        ]
+        for name, record, all_flags, editor, expected in cases:
+            with self.subTest(name=name, record=record, all_flags=all_flags, editor=editor):
+                path = f'bin/{name}'
+                self.assertEqual(self.h('edit', exe_auto=1, args_auto=1, dir_auto=1)['rc'], 0)
+                if record == 'missing':
+                    marker.unlink(missing_ok=True)
+                else:
+                    marker.write_text({'matching': f'{path}\n0\n', 'different': 'bin/Other.exe\n0\n',
+                                       'invalid': f'{path}\n0junk\n'}[record])
+                fields = dict(rumble=22)
+                if editor:
+                    fields.update(exe_pick=path, args_text='--report', dir_pick='data')
+                else:
+                    fields.update(exe_override=path)
+                    if all_flags:
+                        fields.update(arguments='--report', working_dir='data')
+                saved = self.h('edit' if editor else 'override', **fields)
+                self.assertEqual(saved['rc'], 0, saved)
+                result = self.run_launch()
+                self.assertEqual(result['prepare']['rc'], 0, result)
+                profile = result['profile']
+                if expected is None:
+                    self.assertEqual((result['handoff_stage'], profile['executable'], profile['overrides'] & 7),
+                                     (-1, path, 7 if all_flags else 1))
+                else:
+                    self.assertEqual((result['handoff_stage'], profile['executable'], profile['overrides'] & 7),
+                                     (3, 'bin/Game.exe', expected))
+                    self.assertEqual((profile['arguments'], profile['working_dir']),
+                                     ('--report', 'data') if expected == 6 else ('-windowed', detected_dir))
+                    self.assertNotIn(name, self.profile_text())
+                    again = self.run_launch()
+                    self.assertEqual((again['prepare']['rc'], again['handoff_stage'], again['profile']['executable']),
+                                     (0, -1, 'bin/Game.exe'))
+                self.assertEqual(profile['rumble'], 22)
+
+    def test_failed_handoff_repair_save_still_starts_detected_steam_and_epic_executables(self):
+        self.runtime()
+        self.install(extra=[('bin/breakpad_server.exe', self.exes[('none', APPID)])])
+        epic_game = self.epic_game()
+        shutil.copyfile(epic_game / 'Bin/Game.exe', epic_game / 'Bin/breakpad_server.exe')
+        for stem, folder, launch in (('steam-220', 'bin', self.run_launch), ('epic-7', 'Bin', self.epic_launch)):
+            with self.subTest(stem=stem):
+                start = launch('prepare')
+                self.assertEqual(start['prepare']['rc'], 0, start)
+                exe = f'{folder}/breakpad_server.exe'
+                opts = dict(exe_override=exe, arguments='--report', working_dir=folder)
+                if stem == 'epic-7':
+                    poisoned = launch('override', **opts)
+                else:
+                    poisoned = self.h('override', **opts)
+                self.assertEqual(poisoned['rc'], 0, poisoned)
+                marker = self.work / f'prospero/prefixes/{stem}/.ps5steam-handoff-epic'
+                marker.write_text(f'{exe}\n0\n')
+                (self.private / f'profiles/{stem}.bin.tmp').mkdir()
+                result = launch('start')
+                self.assertEqual((result['prepare']['rc'], result['start']['rc'], result['handoff_failed']), (0, 0, 4), result)
+                self.assertEqual(result['profile']['executable'], exe)
+                profile = (self.work / f'prospero/profiles/{stem}.profile').read_text()
+                self.assertIn(f'\\{folder}\\Game.exe\n', profile)
+                self.assertNotIn('breakpad_server.exe', profile)
+                self.assertNotIn('--report', profile)
 
     def test_tile_origin_launch_exits_to_home(self):
         self.runtime()
@@ -3562,6 +3671,59 @@ class GameLaunchTests(unittest.TestCase):
         self.assertEqual((r['start']['rc'], r['launches'], r['presence_calls']), (0, 1, 0), r)
 
     # ---- GOG games (docs/GOG_LAUNCH.md) ---------------------------------------------------------
+    def test_gog_early_exit_applies_only_saved_handoff_changes(self):
+        # Keep PW_HANDOFF and PW_HANDOFF_DIR under the runtime's 95-byte limit.
+        shutil.rmtree(self.work, ignore_errors=True)
+        self.work = Path(tempfile.mkdtemp(prefix='gl', dir='/tmp'))
+        for d in ['download0', 'data', 'homebrew', 'prospero', 'app0']:
+            (self.work / d).mkdir()
+        self.private = self.work / 'data/ps5steam'
+        self.runtime()
+        appid = (2 << 28) | 5
+        game = self.private / 'games/gog-5'
+        (game / 'Bin').mkdir(parents=True)
+        (game / 'Data').mkdir()
+        (game / 'Bin/Launcher.exe').write_bytes(self.exes[('none', APPID)])
+        (game / 'Bin/Real.exe').write_bytes(self.exes[('none', APPID)])
+        self.assertEqual(self.h('gogrecord', game, 'Bin/Launcher.exe', 'Bin/Real.exe', appid=appid,
+                                gog_exe='Bin/Launcher.exe')['rc'], 0)
+        prefix = self.work / 'prospero/prefixes/gog-5'
+        profile = self.work / 'prospero/profiles/gog-5.profile'
+        logs = self.work / 'prospero/logs'
+        logs.mkdir()
+        dos = lambda p: 'Z:' + str(p).replace('/', '\\')
+
+        def finish(index, exe='Bin/Real.exe', args=' -game', workdir='Data', damage=False):
+            r = self.h('start', appid=appid, game=game, now=1700000000 + 60 * index)
+            self.assertEqual(r['start']['rc'], 0, r)
+            handoff = prefix / '.ps5steam-handoff'
+            if exe:
+                handoff.write_text(f'{dos(game / exe)}\n"{dos(game / exe)}"{args}\n{dos(game / workdir)}\n')
+            (logs / f'session-{index}.log').write_text(report_line('gog-5', 1700000010 + 60 * index) + EARLY_EXIT_LOG +
+                                                     rec(3, 'PW_WINE64 overlay summary opens=1 modes=1') +
+                                                     rec(4, 'PW_WINE64 url summary taken=1 refused=0'))
+            (logs / 'next.txt').write_text(str(index + 1))
+            if damage:
+                (self.private / 'profiles/gog-5.bin').write_bytes(b'damaged')
+            back = self.h('recover', 'from=prospero-win', f'session={r["start"]["session"]}', appid=appid, game=game,
+                          now=1700000050 + 60 * index)
+            self.assertEqual((back['rc'], back['outcome']), (0, 3), back)
+            self.assertFalse(handoff.exists())
+            return back
+
+        back = finish(0)
+        self.assertEqual(back['changes'], CHANGE_EXECUTABLE | CHANGE_ARGUMENTS | CHANGE_WORKDIR)
+        self.assertEqual((back['profile']['executable'], back['profile']['arguments'], back['profile']['working_dir']),
+                         ('Bin/Real.exe', '-game', 'Data'))
+        self.assertEqual((prefix / '.ps5steam-handoff-epic').read_text(), 'Bin/Real.exe\n0\n')
+        self.assertEqual(finish(1, exe=None)['changes'], 0)
+        self.assertEqual(self.contract('profile', profile, self.work / 'prospero/input')['executable'], dos(game / 'Bin/Real.exe'))
+        self.assertEqual(finish(2)['changes'], 0)
+        self.assertEqual(finish(3, args=' -updated')['changes'], CHANGE_ARGUMENTS)
+        self.assertEqual(finish(4, exe='Bin/../Bin/Real.exe')['changes'], 0)
+        back = finish(5, args=' -something', damage=True)
+        self.assertEqual((back['finish'], back['changes']), (-1, 0))
+
     def test_gog_launch_task_working_dir_arguments_registry_and_no_account(self):
         """GOG games start without any account (DRM-free): exe, workingDir and arguments of the primary FileTask
         (gog-game.bin), the profile's arguments after them, the GOG keys merged into the prefix for scriptInterpreter games,
@@ -3874,14 +4036,18 @@ class GameLaunchTests(unittest.TestCase):
             self.assertIn(f'env = PW_HANDOFF={prefix}/.ps5steam-handoff\n', text)
             self.assertIn(f'env = PW_HANDOFF_DIR={game}\n', text)
             (prefix / '.ps5steam-handoff').write_text(handoff)
-            (logs / f'session-{index}.log').write_text(report_line('epic-7', 1700000010) + CLEAN_LOG)
+            # A launcher can draw frames itself and then end cleanly when Wine hands off the game's executable.
+            log = CLEAN_LOG + rec(5, f'WINE wine-ps5: hand-off to {dos(game / "Bin/Real.exe")}: this program ends and the title starts it')
+            (logs / f'session-{index}.log').write_text(report_line('epic-7', 1700000010) + log)
             (logs / 'next.txt').write_text(str(index + 1))
             back = self.h('recover', 'from=prospero-win', f"session={r['start']['session']}", 'exit=0', now=1700000500 + index)
-            self.assertEqual(back['rc'], 0, back)
-            return back['profile']
+            self.assertEqual((back['rc'], back['outcome'], back['launcher_exit']), (0, 1, 1), back)
+            return back
 
         # 1. The launcher gives its game no words: the next starts have none (no exchange code is even made).
-        p = session(f'{dos(game / "Bin/Real.exe")}\n"{dos(game / "Bin/Real.exe")}"\n{dos(game / "Bin")}\n', 0)
+        back = session(f'{dos(game / "Bin/Real.exe")}\n"{dos(game / "Bin/Real.exe")}"\n{dos(game / "Bin")}\n', 0)
+        self.assertEqual(back['changes'], CHANGE_EXECUTABLE | CHANGE_EPIC_ARGS)
+        p = back['profile']
         self.assertEqual((p['executable'], p['arguments']), ('Bin/Real.exe', ''))
         self.assertEqual((prefix / '.ps5steam-handoff-epic').read_text(), 'Bin/Real.exe\n0\n')
         r = self.epic_launch('start', now=1700001000)
@@ -3895,8 +4061,10 @@ class GameLaunchTests(unittest.TestCase):
         (logs / 'session-1.log').write_text(report_line('epic-7', 1700000010) + CLEAN_LOG)
         (logs / 'next.txt').write_text('2')
         self.h('recover', 'from=prospero-win', f"session={r['start']['session']}", 'exit=0', now=1700001500)
-        p = session(f'{dos(game / "Bin/Real.exe")}\n"{dos(game / "Bin/Real.exe")}" -windowed -AUTH_LOGIN=unused '
-                    f'-AUTH_PASSWORD=STALECODE -AUTH_TYPE=exchangecode -epicapp=Sugar -EpicPortal -epicuserid=feed -windowed2\n\n', 2)
+        back = session(f'{dos(game / "Bin/Real.exe")}\n"{dos(game / "Bin/Real.exe")}" -windowed -AUTH_LOGIN=unused '
+                       f'-AUTH_PASSWORD=STALECODE -AUTH_TYPE=exchangecode -epicapp=Sugar -EpicPortal -epicuserid=feed -windowed2\n\n', 2)
+        self.assertEqual(back['changes'], CHANGE_ARGUMENTS | CHANGE_WORKDIR | CHANGE_EPIC_ARGS)
+        p = back['profile']
         self.assertEqual(p['arguments'], '-windowed -windowed2')
         self.assertEqual((prefix / '.ps5steam-handoff-epic').read_text(), 'Bin/Real.exe\n1\n')
         r = self.epic_launch('start', now=1700002000)
@@ -3907,6 +4075,15 @@ class GameLaunchTests(unittest.TestCase):
         self.assertIn('-windowed -windowed2', args)
         self.assertNotIn('STALECODE', args)
         self.assertNotIn('feed', args)
+        # A change in whether the real program expects store arguments can be the only saved change.
+        handed = f'{dos(game / "Bin/Real.exe")}\n"{dos(game / "Bin/Real.exe")}" -windowed -windowed2\n\n'
+        self.assertEqual(session(handed, 3)['changes'], CHANGE_EPIC_ARGS)
+        self.assertEqual(session(handed, 4)['changes'], 0)
+        marker = prefix / '.ps5steam-handoff-epic'
+        marker.unlink()
+        marker.mkdir()
+        self.assertEqual(session(handed, 5)['changes'], 0)
+        marker.rmdir()
 
         # 3. Another start file than the handed one (the player's choice): Epic's words as usual.
         (prefix / '.ps5steam-handoff-epic').write_text('Bin/Real.exe\n0\n')

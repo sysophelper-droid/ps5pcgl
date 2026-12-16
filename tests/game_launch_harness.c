@@ -60,6 +60,7 @@ static int pad_diag = -1, ds_stage = -1, ds_failed = -1, switch_stage = -1, dete
 static int wheel_stage = -1, wheel_failed = -1;
 /* Night 2026-11-15 P1/P3: runtime 880 (session reason code, 1000000 + Visual C++ year) / 881 ("Reset Windows"). */
 static int reason_stage = -1, reason_vc = -1, reset_stage = -1, reset_failed = -1;
+static int handoff_stage = -1, handoff_failed = -1;
 static int memfix_stage = -1, memfix_failed = -1;   /* 1.4.5: runtime 906 (memory fix offer) */
 static int guard_stage = -1, guard_failed = -1, base_mask = 0, base_failed = -1;   /* runtime .19: 884 / 885 */
 static int deploy_stage = -1, deploy_failed = 0;   /* runtime .20 R2: 887 */
@@ -93,6 +94,8 @@ void diag_emit(diag_event event, int result, int error)
     if (event == DIAG_RUNTIME_STAGE && result == 860) switch_stage = error;
     if (event == DIAG_RUNTIME_STAGE && result == 863) wheel_stage = error;
     if (event == DIAG_RUNTIME_FAILED && result == 863) wheel_failed = error;
+    if (event == DIAG_RUNTIME_STAGE && result == 869) handoff_stage = error;
+    if (event == DIAG_RUNTIME_FAILED && result == 869) handoff_failed = error;
     if (result == 906) { if (event == DIAG_RUNTIME_STAGE) memfix_stage = error; else memfix_failed = error; }
     if (event == DIAG_RUNTIME_STAGE && result == 880) { if (error >= 1000000) reason_vc = error - 1000000; else reason_stage = error; }
     if (event == DIAG_RUNTIME_STAGE && result == 884) guard_stage = error;
@@ -688,9 +691,15 @@ int main(int argc, char **argv)
         int rc = p ? profile_read(fake.appid, p) : -1;
         if (rc >= 0) {
             const char *exe = opt(argc, argv, "exe_override", NULL);
-            if (exe) { snprintf(p->executable, sizeof(p->executable), "%s", exe); p->overrides |= GAME_OVERRIDE_EXECUTABLE; }
+            if (exe) {
+                snprintf(p->executable, sizeof(p->executable), "%s", exe);
+                p->overrides |= GAME_OVERRIDE_EXECUTABLE;
+                p->executable_picked = 0;   /* a record written before the editor stored explicit choices */
+            }
             const char *player_args = opt(argc, argv, "arguments", NULL);
             if (player_args && game_profile_set_arguments(p, player_args)) rc = -1;
+            const char *dir = opt(argc, argv, "working_dir", NULL);
+            if (dir && game_profile_set_working_dir(p, dir)) rc = -1;
             long long compat = num(argc, argv, "compat", -1), input = num(argc, argv, "input", -1), preset = num(argc, argv, "preset", -1);
             if (compat >= 0) { p->compat = (uint8_t)compat; p->overrides |= GAME_OVERRIDE_COMPAT; }
             if (preset >= 0) (void)game_profile_apply_preset(p, (int)preset);
@@ -804,11 +813,12 @@ int main(int argc, char **argv)
         int from = argc > 3 ? runtime_launch_parse_return(argc - 3, argv + 3, &back) : 0;
         RuntimeJournal j; RuntimeSessionReport s; memset(&j, 0, sizeof(j)); memset(&s, 0, sizeof(s));
         int rc = runtime_launch_recover(&fake_backend, from == 1 ? &back : NULL, &j, &s), fr = -2;
-        uint8_t console_model = 0;
+        uint8_t console_model = 0, changes = 0;
         int memfix = !rc ? game_launch_memory_offer(&ops, &j, &s) : -1;   /* 1.4.5: before the finish */
-        if (!rc) fr = game_launch_finish(&j, &s, &console_model);
-        printf("\"rc\":%d,\"finish\":%d,\"appid\":%u,\"outcome\":%d,\"state\":%d,\"console_model\":%u,\"memfix\":%d,",
-               rc, fr, j.appid, j.outcome, j.state, (unsigned)console_model, memfix);
+        if (!rc) fr = game_launch_finish(&j, &s, &console_model, &changes);
+        printf("\"rc\":%d,\"finish\":%d,\"appid\":%u,\"outcome\":%d,\"state\":%d,\"console_model\":%u,\"memfix\":%d,\"changes\":%u,"
+               "\"launcher_exit\":%u,", rc, fr, j.appid, j.outcome, j.state, (unsigned)console_model, memfix, (unsigned)changes,
+               (unsigned)s.launcher_exit);
         print_profile(j.appid ? j.appid : fake.appid);
     } else if (!strcmp(cmd, "memfix") && argc >= 4) {   /* 1.4.5: the player's answer (1 Yes, 0 No) */
         errno = 0;
@@ -959,6 +969,7 @@ int main(int argc, char **argv)
     } else printf("\"error\":\"usage\"");
     printf(",\"pad_diag\":%d,\"detected_stage7\":%d,\"ds_stage\":%d,\"ds_failed\":%d,\"switch_stage\":%d", pad_diag, detected_stage7, ds_stage, ds_failed, switch_stage);
     printf(",\"reason_stage\":%d,\"reason_vc\":%d,\"reset_stage\":%d,\"reset_failed\":%d", reason_stage, reason_vc, reset_stage, reset_failed);
+    printf(",\"handoff_stage\":%d,\"handoff_failed\":%d", handoff_stage, handoff_failed);
     printf(",\"memfix_stage\":%d,\"memfix_failed\":%d", memfix_stage, memfix_failed);
     printf(",\"guard_stage\":%d,\"guard_failed\":%d,\"base_mask\":%d,\"base_failed\":%d", guard_stage, guard_failed, base_mask, base_failed);
     printf(",\"wheel_stage\":%d,\"wheel_failed\":%d", wheel_stage, wheel_failed);

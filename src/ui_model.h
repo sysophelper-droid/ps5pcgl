@@ -712,7 +712,11 @@ typedef struct {
     I18nCode reason_code;    /* FAILED: the detail as key + parameters (GameLaunchReport.reason_code), id 0 = none;
                                 drawn with i18n_code_text (active language) */
     uint8_t memory_fix;      /* 1.4.5 RESULT: UI_MEMFIX_* - the memory fix question for this game (game_launch_memory_offer) */
+    uint8_t relaunch_changes; /* RESULT with saved hand-off changes: SESSION_CHANGE_* */
 } UiLaunch;
+static inline int ui_launch_upload_pending(const UiLaunch *launch){
+    return launch->after_cloud==UI_STEP_PENDING||launch->after_cloud==UI_STEP_ACTIVE;
+}
 /* 1.4.5 memory fix question on the result screen (docs/GAME_PROFILES.md "Poprawka pamięci po awarii"). */
 enum { UI_MEMFIX_NONE, UI_MEMFIX_ASK, UI_MEMFIX_SAVING, UI_MEMFIX_ENABLED, UI_MEMFIX_DECLINED, UI_MEMFIX_FAILED };
 /* Offline start notes (game_launch report): Epic without login words, Steam licence from the saved library. */

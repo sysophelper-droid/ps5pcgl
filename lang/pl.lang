@@ -3565,3 +3565,14 @@ crash.memory_fix.saving = Zapisywanie odpowiedzi…
 crash.memory_fix.enabled = Poprawka pamięci włączona. Uruchom grę ponownie.
 crash.memory_fix.declined = Bez zmian. Aplikacja nie zapyta ponownie o tę grę.
 crash.memory_fix.failed = Nie udało się zapisać poprawki. Zwolnij miejsce na zmienną w Opcjach runtime gry.
+
+# Ponowny start po automatycznej zmianie profilu
+relaunch.notice = Ustawienia gry zostały dostosowane po pierwszym uruchomieniu. Uruchom grę ponownie.
+relaunch.launcher_exit = Program uruchamiający zamknął się, zanim gra wystartowała.
+relaunch.memory_declined = Poprawka pamięci pozostaje wyłączona. Aplikacja nie zapyta o nią ponownie.
+relaunch.executable = Plik uruchomieniowy
+relaunch.arguments = Argumenty uruchamiania
+relaunch.workdir = Katalog roboczy
+relaunch.epic_args = Argumenty sklepu Epic
+relaunch.start = Uruchom ponownie
+relaunch.close = Zamknij

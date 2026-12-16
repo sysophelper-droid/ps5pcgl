@@ -86,8 +86,12 @@ progress on the launch screen and ends with a fixed error code + a Polish detail
      goes to `<prefix>/.ps5steam-handoff-dir` and an old hand-off file is removed. A launcher that starts its game writes
      `<Windows path>\n<command line>\n<working folder>\n` there and ends (Wine 1069–1072). `game_launch_finish` (after the session)
      takes a program inside the game folder ending in `.exe` as the start file, the command line's words after the program's own as
-     the arguments and the working folder (all three as overrides, visible in the editor) and removes the file:
-     `runtime.stage 869` 1; a program outside the folder or a malformed file → `runtime.failed 869` 0, the profile unchanged.
+     the arguments and the working folder (all three as overrides, visible in the editor) and removes the file. The program must
+     exist inside the game folder at a valid relative path. The app refuses files with the `TOOL` or `ANTICHEAT` role.
+     It records accepted hand-offs from every provider in `<prefix>/.ps5steam-handoff-epic`, which also records the Epic
+     argument policy. Wine 1268 completes requests to start known helpers such as `breakpad_server.exe` by returning two
+     signalled handles. The game continues. Wine logs `wine-ps5: helper: count=1` when it creates both handles (0 on failure).
+     Code 869 records the write, refusal or profile repair (§7).
    - Steam2 stand-in (1.1.6, Steam games only, 32-bit): without the game's own `steam.dll` (the start file's folder, the working
      folder) our `steam.dll` goes into `<prefix>/drive_c/windows/syswow64/` — written only when missing or different, another
      program's file never overwritten ([STEAM2.md](STEAM2.md)); `runtime.stage 888` 1 written / 2 already there / 3 the game has
@@ -255,6 +259,20 @@ in the queue) → 1 (“no files to choose from”).
 - Stage 7 after `runtime_prefix_prepare` finishes a waiting "Reset Windows…" (`prefix_reset_finish`) —
   [WINDOWS_RESET.md](WINDOWS_RESET.md).
 
+### Launch again after settings are adjusted (1.4.5)
+
+After a crash, an exit before the first frame, a start error or a close timeout, the result screen asks the player to launch
+again if the app saved a launch setting change for that game. The message lists the changes using fixed labels.
+"Launch again" starts the normal launch flow for the same game, including sign-in and Epic session checks. The button stays
+disabled while its Cloud upload is pending or active. "Close" and ○ return to the game's details.
+After a clean exit, the result says the launcher closed before the game opened if Wine confirmed the hand-off, the app
+saved a change, and either the log shows no completed loading or presented frames, or the session lasted under 180 seconds.
+With a missing log or unknown outcome, a newly saved executable gives the general relaunch notice.
+
+If the app also detected a memory issue, the existing consent question appears on the same screen. The relaunch button
+waits while the answer is being saved. The player can then launch again with the updated profile.
+See the [game profile](GAME_PROFILES.md) for what gets saved.
+
 ## 4. argv of our application
 
 `runtime_launch_parse_app_args`: `--launch steam:<appid>` (or `--launch=steam:<appid>`) and optionally `--exit-after-game`;
@@ -342,6 +360,7 @@ response ≤ 1 MiB, timeout 5 s; worker thread only.
 | `runtime.failed` | 841 cleanup in the `release`/`forget` hook (Steamworks status / errno), 843 writing `profiles.lst` during cleanup (errno), 850 invalid `--launch` in the application arguments | code |
 | `runtime.stage` | 855 registry from the runtime package (error = kind × 4 + state: kind 0 `media`, 1 `dotnet`, 2 `wgi`; state 0 merged, 1 already present, 2 error), 856 pad tuning written into `.profile` (1), 857 D3D12 without VKD3D → DXVK (1) | as described |
 | `runtime.failed` | 855 registry merge failed (e.g. `ENOENT` file missing in the package, `EINVAL` format) | errno |
+| `runtime.stage` / `runtime.failed` | 869 hand-off from the game's launcher | stage 1 profile saved, 2 executable role refused, 3 repair saved. Failed 0 read or validation, 2 profile write, 3 marker write, 4 repair write |
 | `runtime.stage` / `runtime.failed` | 880 reason of the last session ([SESSION_REASON.md](SESSION_REASON.md)): stage = `SESSION_REASON_*` code, for a missing MFC a second event 1000000 + Visual C++ year; failed = errno of the `.last` write | as described |
 | `runtime.stage` / `runtime.failed` | 881 "Reset Windows…" ([WINDOWS_RESET.md](WINDOWS_RESET.md)): 1 begun, 2 finished, 3 finished (the rest of the old tree waits), 4 nothing to reset; failed = errno | as described |
 | `runtime.stage` / `runtime.failed` | 890 engine rule ([GAME_PROFILES.md](GAME_PROFILES.md) 2e): 1 NW.js, 2 FNA without FNA3D, 3 MonoGame DesktopGL, 4 SIL, 5 XNA, 10 Watcom, 11 OpenGL-only program; 891 processor keys; 892 `SteamGameId`/`SteamAppId`; 893 UDK `EULAAccepted`; 894 game recipe (`RECIPE_*` bits: 1 graphics, 2 memory, 4 `dxvk.conf`, 8 arguments, 16 Windows version, 32 file, 64 installer keys, 128 WineD3D, 256 view, 512 env line (1.4.3) — never a name); 895 `LC_ALL` (1–4) | as described; failed = errno |

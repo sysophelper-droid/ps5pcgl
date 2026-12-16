@@ -2518,7 +2518,7 @@ static void pending_poll(UiBridge *b, const NetworkStatus *n)
     if (b->after_appid) pending_mark(b, b->after_appid);
     if (!b->pending_count || !b->ops.cloud_sync || m->cloud_feature != UI_FEATURE_READY || !b->recovered || b->now < b->pending_next ||
         b->after_appid || b->prefs.state == UI_PREFS_LOADING) return;   /* 1.4.3: each one checks "Zapisy w chmurze" (below) */
-    if (l->state != UI_LAUNCH_IDLE && !(l->state == UI_LAUNCH_RESULT && l->after_cloud != UI_STEP_PENDING && l->after_cloud != UI_STEP_ACTIVE))
+    if (l->state != UI_LAUNCH_IDLE && !(l->state == UI_LAUNCH_RESULT && !ui_launch_upload_pending(l)))
         return;
     if (m->cloud.state == UI_CLOUD_RUNNING || m->cloud.state == UI_CLOUD_DECISION) return;
     pthread_mutex_lock(&b->lock); uint64_t key = (uint64_t)b->profile_writes << 2 | (uint64_t)b->prefs.cloud_off << 1 | b->prefs.cloud_unknown;
@@ -2558,6 +2558,26 @@ static int launch_begin(UiBridge *b, uint32_t appid, const char *name)
     launch_job(b, JOB_PREFLIGHT);
     return 0;
 }
+static int launch_request(UiBridge *b, uint32_t appid, const char *name)
+{
+    UiModel *m = &b->model;
+    if (m->launch_feature != UI_FEATURE_READY) { notice(b, UI_NOTICE_UNAVAILABLE); return 1; }
+    int provider = sign_in_needed(m, appid);
+    if (provider >= 0) { notice(b, sign_in_notice(provider)); return 1; }
+    /* PEERS O7 review: the Epic session may end between two model syncs. */
+    if (GAME_ID_PROVIDER(appid) == PROVIDER_EPIC && b->ops.epic_status && b->ops.epic_command) {
+        UiEpic e; memset(&e, 0, sizeof(e)); b->ops.epic_status(b->ops.context, &e); e.feature = UI_FEATURE_READY;
+        if (!ui_epic_known(&e)) {
+            m->epic = e; m->accounts_known &= ~(1u << PROVIDER_EPIC);
+            notice(b, sign_in_notice(PROVIDER_EPIC)); return 1;
+        }
+    }
+    if (launch_begin(b, appid, name)) {
+        notice(b, errno == EBUSY ? UI_NOTICE_BUSY : errno == EAGAIN ? UI_NOTICE_RESTART_REQUIRED : UI_NOTICE_UNAVAILABLE);
+        return 1;
+    }
+    return 0;
+}
 static void launch_poll(UiBridge *b, const NetworkStatus *n)
 {
     UiModel *m = &b->model;
@@ -2593,6 +2613,14 @@ static void launch_poll(UiBridge *b, const NetworkStatus *n)
         m->last_launch_codes = (IssueReportCodes){.outcome=l->outcome};
         m->report_console_model = report.console_model;
         l->memory_fix = report.memory_offer && b->ops.memory_fix ? UI_MEMFIX_ASK : UI_MEMFIX_NONE;   /* 1.4.5 */
+        int short_session = report.started_at && report.ended_at >= report.started_at &&
+                            report.ended_at - report.started_at < SESSION_MEMFIX_WINDOW_S;
+        int early_handoff = l->outcome == UI_OUTCOME_CLEAN && report.launcher_exit && (!report.content || short_session);
+        int saved_without_outcome = (l->outcome == UI_OUTCOME_NO_LOG || l->outcome == UI_OUTCOME_UNKNOWN) &&
+                                    (report.session_changes & SESSION_CHANGE_EXECUTABLE);
+        if (l->outcome == UI_OUTCOME_CRASH || l->outcome == UI_OUTCOME_NO_FRAME || l->outcome == UI_OUTCOME_START_FAILED ||
+            l->outcome == UI_OUTCOME_CLOSE_TIMEOUT || early_handoff || saved_without_outcome)
+            l->relaunch_changes = report.session_changes;
         l->started_at = report.started_at; l->ended_at = report.ended_at;
         for (unsigned i = 0; i < UI_LAUNCH_STEPS; ++i) l->steps[i] = UI_STEP_DONE;
         if (!++b->launch_counter) ++b->launch_counter;
@@ -2605,8 +2633,8 @@ static void launch_poll(UiBridge *b, const NetworkStatus *n)
     }
     /* Launch asked by the app's arguments (Home tile): once, after the start-up
      * result was picked up and its Cloud upload is no longer pending. */
-    if (b->ops.launch_auto && b->recovered && !ui_system_blocks_launch(&m->system) && (l->state == UI_LAUNCH_IDLE || (l->state == UI_LAUNCH_RESULT &&
-        l->after_cloud != UI_STEP_PENDING && l->after_cloud != UI_STEP_ACTIVE))) {
+    if (b->ops.launch_auto && b->recovered && !ui_system_blocks_launch(&m->system) &&
+        (l->state == UI_LAUNCH_IDLE || (l->state == UI_LAUNCH_RESULT && !ui_launch_upload_pending(l)))) {
         uint32_t appid = b->ops.launch_auto(b->ops.context, n, b->now);
         if (appid) {
             UiGame g;
@@ -2702,13 +2730,14 @@ static int launch_intent(UiBridge *b, const UiIntent *in)
         if (l->state == UI_LAUNCH_STARTING || l->state == UI_LAUNCH_WAITING) { notice(b, UI_NOTICE_BUSY); return 1; }
         return 0;
     case UI_INTENT_LAUNCH_RETRY:
-        if (l->state != UI_LAUNCH_FAILED) return 1;
+        if (!l->appid || l->appid != in->appid ||
+            (l->state != UI_LAUNCH_FAILED && (l->state != UI_LAUNCH_RESULT || !l->relaunch_changes))) return 1;
+        if (l->state == UI_LAUNCH_RESULT && (l->memory_fix == UI_MEMFIX_SAVING || ui_launch_upload_pending(l))) {
+            notice(b, UI_NOTICE_BUSY); return 1;
+        }
         if (ui_system_blocks_launch(&b->model.system)) {   /* the failed screen stays: a job runs / a restart comes first */
             notice(b, system_gate_notice(&b->model.system)); return 1; }
-        { uint32_t appid = l->appid; char name[UI_NAME_BYTES]; memcpy(name, l->name, sizeof(name));
-          l->state = UI_LAUNCH_IDLE;
-          if (launch_begin(b, appid, name)) { notice(b, UI_NOTICE_UNAVAILABLE); return 1; } }
-        return 0;
+        { char name[UI_NAME_BYTES]; memcpy(name, l->name, sizeof(name)); return launch_request(b, l->appid, name); }
     case UI_INTENT_LAUNCH_SKIP_CLOUD:
         if (l->state != UI_LAUNCH_FAILED || !l->cloud_failed) return 1;
         if (ui_system_blocks_launch(&b->model.system)) { notice(b, system_gate_notice(&b->model.system)); return 1; }   /* the failed screen stays */
@@ -3187,19 +3216,10 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
         if (b->ops.cloud_dismiss) b->ops.cloud_dismiss(b->ops.context);
         return 0;
     case UI_INTENT_PLAY: {
-        if (m->launch_feature != UI_FEATURE_READY) { notice(b, UI_NOTICE_UNAVAILABLE); return 1; }
-        /* An installed game of a signed-out platform: "Zaloguj się do Steam / Epic Games", nothing starts. */
-        { int provider = sign_in_needed(m, in->appid); if (provider >= 0) { notice(b, sign_in_notice(provider)); return 1; } }
-        /* PEERS O7 review: the Epic session is read again at admission (it may end between two model syncs). */
-        if (GAME_ID_PROVIDER(in->appid) == PROVIDER_EPIC && b->ops.epic_status && b->ops.epic_command) {
-            UiEpic e; memset(&e, 0, sizeof(e)); b->ops.epic_status(b->ops.context, &e); e.feature = UI_FEATURE_READY;
-            if (!ui_epic_known(&e)) { m->epic = e; m->accounts_known &= ~(1u << PROVIDER_EPIC); notice(b, sign_in_notice(PROVIDER_EPIC)); return 1; }
-        }
         const char *name = m->detail.game.appid == in->appid ? m->detail.game.name : "";
         for (uint32_t i = 0; !name[0] && i < m->carousel_count && i < UI_CAROUSEL_MAX; ++i) if (m->carousel[i].appid == in->appid) name = m->carousel[i].name;
         for (uint32_t i = 0; !name[0] && i < m->window_count && i < UI_WINDOW_MAX; ++i) if (m->window[i].appid == in->appid) name = m->window[i].name;
-        if (launch_begin(b, in->appid, name)) { notice(b, errno == EBUSY ? UI_NOTICE_BUSY : errno == EAGAIN ? UI_NOTICE_RESTART_REQUIRED : UI_NOTICE_UNAVAILABLE); return 1; }
-        return 0;
+        return launch_request(b, in->appid, name);
     }
     case UI_INTENT_LAUNCH_CANCEL: case UI_INTENT_LAUNCH_RETRY: case UI_INTENT_LAUNCH_SKIP_CLOUD: case UI_INTENT_LAUNCH_CLOSE:
         return launch_intent(b, in);

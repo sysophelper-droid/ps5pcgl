@@ -405,7 +405,11 @@ int runtime_session_classify(const char *text,size_t size,uint32_t appid,uint64_
         if(n>4096) continue;
         const char *m;
         if(contains(line,n,"PW_WINE64 fault signal=")) r.faults++;
-        else if((m=contains(line,n,"PW_WINE64 alive "))) {
+        else if((m=contains(line,n,"wine-ps5: hand-off to "))) {
+            static const char ended[]=": this program ends and the title starts it";
+            if((size_t)(line+n-m)>=sizeof(ended)-1&&!memcmp(line+n-(sizeof(ended)-1),ended,sizeof(ended)-1))
+                r.launcher_exit=1;
+        } else if((m=contains(line,n,"PW_WINE64 alive "))) {
             /* Frames reach the screen through the title's sink (shown=) or, for a game that presents with Vulkan (DXVK,
              * VKD3D, Zink on RADV), straight from the driver (vk_shown= / vk_flips=, runtime .16+): any of them is a picture. */
             static const char *const counters[]={"shown=","vk_shown=","vk_flips="};uint64_t shown;size_t rest=n-(size_t)(m-line);

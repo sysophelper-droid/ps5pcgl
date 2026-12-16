@@ -1339,6 +1339,15 @@ enum {
     I18N_PROFILE_LIGHTBAR_HELP,   /* profile.lightbar.help */
     I18N_PROFILE_TRIGGER_HELP_RESISTANCE,   /* profile.trigger.help_resistance */
     I18N_PROFILE_TRIGGER_HELP_RUMBLE,   /* profile.trigger.help_rumble */
+    I18N_RELAUNCH_ARGUMENTS,   /* relaunch.arguments */
+    I18N_RELAUNCH_CLOSE,   /* relaunch.close */
+    I18N_RELAUNCH_EPIC_ARGS,   /* relaunch.epic_args */
+    I18N_RELAUNCH_EXECUTABLE,   /* relaunch.executable */
+    I18N_RELAUNCH_LAUNCHER_EXIT,   /* relaunch.launcher_exit */
+    I18N_RELAUNCH_MEMORY_DECLINED,   /* relaunch.memory_declined */
+    I18N_RELAUNCH_NOTICE,   /* relaunch.notice */
+    I18N_RELAUNCH_START,   /* relaunch.start */
+    I18N_RELAUNCH_WORKDIR,   /* relaunch.workdir */
     I18N_REPORT_BUG,   /* report.bug */
     I18N_REPORT_INCLUDE_NAME,   /* report.include_name */
     I18N_REPORT_MANUAL,   /* report.manual */

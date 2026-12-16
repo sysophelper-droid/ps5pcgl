@@ -69,10 +69,10 @@ static void journal_json(const RuntimeJournal *j)
 static void session_json(const RuntimeSessionReport *s)
 {
     printf("{\"outcome\":%d,\"name\":\"%s\",\"found\":%d,\"index\":%u,\"frames\":%llu,\"faults\":%u,\"content\":%d,\"reason\":\"%s\",\"time\":%llu,"
-           "\"ds\":[%u,%u,%llu],\"switch\":[%u,%llu],\"fx\":[%llu,%u]}",
+           "\"ds\":[%u,%u,%llu],\"switch\":[%u,%llu],\"fx\":[%llu,%u],\"launcher_exit\":%u}",
            s->outcome,runtime_outcome_name(s->outcome),s->found,s->index,(unsigned long long)s->frames_shown,s->faults,s->content,s->reason,
            (unsigned long long)s->report_time,s->ds_summary,s->ds_mask,(unsigned long long)s->ds_unknown,s->switch_seen,(unsigned long long)s->switch_count,
-           (unsigned long long)s->ds_effects,s->ds_effects_v6);
+           (unsigned long long)s->ds_effects,s->ds_effects_v6,(unsigned)s->launcher_exit);
 }
 static void options(int argc,char **argv,int from)
 {

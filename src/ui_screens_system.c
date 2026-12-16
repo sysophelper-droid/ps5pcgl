@@ -14,6 +14,7 @@
 #include "game_details.h"
 #include "game_id.h"
 #include "game_profile.h"
+#include "session_reason.h"
 #include "library_search.h"
 #include <stdio.h>
 #include <string.h>
@@ -1985,6 +1986,7 @@ void ui_scr_launch(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int over
     ui_cover(c, dl_make_rect(UI_MARGIN_X, 196, UI_COVER_DETAIL_W, UI_COVER_DETAIL_H), texture, cover, name, UI_RADIUS_LARGE);
     (void)ui_text_wrap(c, UI_FONT_POLISH, name[0] ? name : i18n_text(I18N_SYS_LAUNCH_GAME), 600, 262, 1200, 2, 74, UI_COLOR_TEXT);
     int result = l->state == UI_LAUNCH_RESULT, failed = l->state == UI_LAUNCH_FAILED;
+    int adjusted = result && l->relaunch_changes;
     /* 1.4.3: a start that failed for the runtime follows the runtime job (its progress, then "start the game" or the restart) */
     int rt = failed ? app_shell_launch_runtime(s, m) : APP_RT_LINE_NONE;
     if (rt == APP_RT_LINE_RUNNING || rt == APP_RT_LINE_READY || rt == APP_RT_LINE_RESTART || rt == APP_RT_LINE_RECOVER)
@@ -1997,9 +1999,10 @@ void ui_scr_launch(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int over
                   failed ? UI_COLOR_DANGER : UI_COLOR_TEXT);
     char line[160], detail[160];
     if (result) {
-        const char *outcome = ui_launch_outcome_text(l->outcome);
+        int launcher_exit = adjusted && l->outcome == UI_OUTCOME_CLEAN;
+        const char *outcome = launcher_exit ? i18n_text(I18N_RELAUNCH_LAUNCHER_EXIT) : ui_launch_outcome_text(l->outcome);
         (void)ui_text_fit(c, UI_FONT_BODY, outcome[0] ? outcome : i18n_text(I18N_SYS_LAUNCH_OUTCOME_UNKNOWN), 600, 470, 1200,
-                          l->outcome == UI_OUTCOME_CLEAN ? UI_COLOR_SUCCESS : UI_COLOR_WARNING);
+                          l->outcome == UI_OUTCOME_CLEAN && !launcher_exit ? UI_COLOR_SUCCESS : UI_COLOR_WARNING);
         char duration[32], date[32];
         if (l->ended_at > l->started_at && l->started_at) {
             ui_format_duration((uint32_t)(l->ended_at - l->started_at > UINT32_MAX - 1u ? UINT32_MAX - 1u : l->ended_at - l->started_at),
@@ -2008,7 +2011,8 @@ void ui_scr_launch(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int over
         } else if (l->started_at && !game_details_date(l->started_at, date)) I18N_FORMAT(line, sizeof(line), I18N_SYS_LAUNCH_STARTED_AT, I18N_ARG_STR("date", date));
         else snprintf(line, sizeof(line), "%s", i18n_text(I18N_SYS_LAUNCH_SESSION_TIME_UNKNOWN));
         (void)ui_text_fit(c, UI_FONT_SMALL, line, 600, 520, 1200, UI_COLOR_MUTED);
-        step_marker(c, 616, 580, l->after_cloud);
+        float upload_y = adjusted ? 571 : 594;
+        step_marker(c, 616, upload_y - 14, l->after_cloud);
         const char *cloud_name = ui_cloud_name(l->appid);
         if (l->cloud_off) I18N_FORMAT(line, sizeof(line), I18N_SYS_LAUNCH_UPLOAD_OFF, I18N_ARG_STR("cloud", cloud_name));
         else {
@@ -2016,31 +2020,51 @@ void ui_scr_launch(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int over
             I18N_FORMAT(step, sizeof(step), I18N_SYS_LAUNCH_UPLOAD, I18N_ARG_STR("cloud", cloud_name));
             step_line(line, sizeof(line), step, l->after_cloud);
         }
-        (void)ui_text_fit(c, UI_FONT_BODY, line, 652, 594, 1150, l->after_cloud == UI_STEP_PENDING ? UI_COLOR_MUTED : UI_COLOR_TEXT);
+        (void)ui_text_fit(c, UI_FONT_BODY, line, 652, upload_y, 1150, l->after_cloud == UI_STEP_PENDING ? UI_COLOR_MUTED : UI_COLOR_TEXT);
         if (l->cloud_off) (void)ui_text_fit(c, UI_FONT_SMALL, i18n_text(I18N_SYS_LAUNCH_SAVES_LOCAL_ONLY),
-                                            652, 636, 1150, UI_COLOR_MUTED);
+                                            652, upload_y + 42, 1150, UI_COLOR_MUTED);
         else if (l->after_cloud == UI_STEP_PENDING) (void)ui_text_fit(c, UI_FONT_SMALL, i18n_text(GAME_ID_PROVIDER(l->appid) == PROVIDER_EPIC ?
                                                                         I18N_SYS_LAUNCH_WAITING_EPIC : GAME_ID_PROVIDER(l->appid) == PROVIDER_GOG ?
                                                                         I18N_SYS_LAUNCH_WAITING_GOG : I18N_SYS_LAUNCH_WAITING_STEAM),
-                                                                        652, 636, 1150, UI_COLOR_MUTED);
+                                                                        652, upload_y + 42, 1150, UI_COLOR_MUTED);
         else if (l->after_cloud == UI_STEP_FAILED) {
             /* The upload stays pending on disk: retried at the next start or before the next launch. */
             const char *cloud = code_text(&m->cloud.message_code, m->cloud.message, detail, sizeof(detail));
             if (cloud[0]) I18N_FORMAT(line, sizeof(line), I18N_SYS_LAUNCH_UPLOAD_PENDING_MESSAGE, I18N_ARG_STR("message", cloud));
             else snprintf(line, sizeof(line), "%s", i18n_text(I18N_SYS_LAUNCH_UPLOAD_PENDING));
-            (void)ui_text_wrap(c, UI_FONT_SMALL, line, 652, 636, 1150, 2, 34, UI_COLOR_WARNING);
+            (void)ui_text_wrap(c, UI_FONT_SMALL, line, 652, upload_y + 42, 1150, 2, 34, UI_COLOR_WARNING);
         }
         if (l->after_cloud == UI_STEP_ACTIVE && m->cloud.total)
-            ui_progress(c, dl_make_rect(652, 622, 600, 8), (float)((double)m->cloud.done / (double)m->cloud.total), UI_COLOR_ACCENT);
+            ui_progress(c, dl_make_rect(652, upload_y + 28, 600, 8), (float)((double)m->cloud.done / (double)m->cloud.total), UI_COLOR_ACCENT);
+        if (adjusted) {
+            static const struct { uint8_t change; unsigned key; } labels[] = {
+                {SESSION_CHANGE_EXECUTABLE, I18N_RELAUNCH_EXECUTABLE}, {SESSION_CHANGE_ARGUMENTS, I18N_RELAUNCH_ARGUMENTS},
+                {SESSION_CHANGE_WORKDIR, I18N_RELAUNCH_WORKDIR}, {SESSION_CHANGE_EPIC_ARGS, I18N_RELAUNCH_EPIC_ARGS}};
+            (void)ui_text_wrap(c, UI_FONT_BODY, i18n_text(I18N_RELAUNCH_NOTICE), 600, 688, 660, 3, 37, UI_COLOR_WARNING);
+            unsigned row = 0;
+            for (unsigned i = 0; i < sizeof(labels) / sizeof(*labels); ++i) if (l->relaunch_changes & labels[i].change) {
+                (void)ui_text_fit(c, UI_FONT_SMALL, i18n_text(labels[i].key), 620 + (float)(row % 2) * 320,
+                                  802 + (float)(row / 2) * 30, 318, UI_COLOR_TEXT);
+                ++row;
+            }
+        }
         /* 1.4.5: the memory fix question (Yes / No under it), then how the answer went (docs/GAME_PROFILES.md) */
         if (l->memory_fix == UI_MEMFIX_ASK) {
-            (void)ui_text_fit(c, UI_FONT_BODY, i18n_text(I18N_CRASH_MEMORY_FIX_QUESTION), 600, 714, 1200, UI_COLOR_WARNING);
-            (void)ui_text_fit(c, UI_FONT_SMALL, i18n_text(I18N_CRASH_MEMORY_FIX_DETAIL), 600, 752, 1200, UI_COLOR_MUTED);
+            if (adjusted) {
+                (void)ui_text_wrap(c, UI_FONT_SMALL, i18n_text(I18N_CRASH_MEMORY_FIX_QUESTION), 600, 873, 660, 2, 27, UI_COLOR_WARNING);
+                (void)ui_text_fit(c, UI_FONT_SMALL, i18n_text(I18N_CRASH_MEMORY_FIX_DETAIL), 600, 942, 1200, UI_COLOR_MUTED);
+            } else {
+                (void)ui_text_fit(c, UI_FONT_BODY, i18n_text(I18N_CRASH_MEMORY_FIX_QUESTION), 600, 714, 1200, UI_COLOR_WARNING);
+                (void)ui_text_fit(c, UI_FONT_SMALL, i18n_text(I18N_CRASH_MEMORY_FIX_DETAIL), 600, 752, 1200, UI_COLOR_MUTED);
+            }
         } else if (l->memory_fix != UI_MEMFIX_NONE) {
             unsigned key = l->memory_fix == UI_MEMFIX_SAVING ? I18N_CRASH_MEMORY_FIX_SAVING : l->memory_fix == UI_MEMFIX_ENABLED ?
                            I18N_CRASH_MEMORY_FIX_ENABLED : l->memory_fix == UI_MEMFIX_DECLINED ? I18N_CRASH_MEMORY_FIX_DECLINED : I18N_CRASH_MEMORY_FIX_FAILED;
-            (void)ui_text_fit(c, UI_FONT_BODY, i18n_text(key), 600, 714, 1200, l->memory_fix == UI_MEMFIX_ENABLED ? UI_COLOR_SUCCESS :
-                              l->memory_fix == UI_MEMFIX_FAILED ? UI_COLOR_DANGER : UI_COLOR_MUTED);
+            if (adjusted && l->memory_fix == UI_MEMFIX_DECLINED) key = I18N_RELAUNCH_MEMORY_DECLINED;
+            uint32_t color = l->memory_fix == UI_MEMFIX_ENABLED ? UI_COLOR_SUCCESS :
+                             l->memory_fix == UI_MEMFIX_FAILED ? UI_COLOR_DANGER : UI_COLOR_MUTED;
+            if (adjusted) (void)ui_text_wrap(c, UI_FONT_SMALL, i18n_text(key), 600, 873, 660, 2, 27, color);
+            else (void)ui_text_fit(c, UI_FONT_BODY, i18n_text(key), 600, 714, 1200, color);
         }
     } else {
         const char *labels[UI_LAUNCH_STEPS] = {i18n_text(I18N_SYS_LAUNCH_STEP_CHECK), i18n_text(GAME_ID_PROVIDER(l->appid) == PROVIDER_EPIC ?
@@ -2107,10 +2131,11 @@ void ui_scr_launch(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int over
                           UI_COLOR_MUTED);
     }
     unsigned focus = ui_scr_focus(in, NAV_LAUNCH);
-    for (unsigned i = 0; i < s->item_count && i < 3; ++i) {
+    for (unsigned i = 0; i < s->item_count && i < (adjusted ? 4u : 3u); ++i) {
         char value[64];
         const char *label = app_shell_item_label(s, m, i, value, sizeof(value));
-        ui_button(c, dl_make_rect(600, 776 + (float)i * 62.0f, 760, 54), label, value, !overlay && i == focus, s->items[i].enabled);
+        ui_button(c, dl_make_rect(adjusted ? 1280 : 600, (adjusted ? 678 : 776) + (float)i * 62.0f, adjusted ? 520 : 760, 54),
+                  label, value, !overlay && i == focus, s->items[i].enabled);
     }
     if (overlay) return;
     int running = l->state == UI_LAUNCH_PREFLIGHT || l->state == UI_LAUNCH_CLOUD;

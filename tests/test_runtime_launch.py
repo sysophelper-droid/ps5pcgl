@@ -213,6 +213,16 @@ class RuntimeLaunchTests(unittest.TestCase):
                      report(profile='steam-2200').encode(),report(profile='steam-22').encode()]:
             self.assertEqual(self.classify(junk)['found'],0,junk[:40])
 
+    def test_launcher_exit_marker_distinguishes_a_drawn_launcher_from_a_normal_exit(self):
+        clean = LOGS['clean']
+        marker = 'WINE wine-ps5: hand-off to Z:/Bin/Real.exe: this program ends and the title starts it\n'
+        log = self.classify(clean + marker)
+        self.assertEqual((log['name'], log['launcher_exit']), ('clean', 1))
+        self.assertEqual(self.classify(clean)['launcher_exit'], 0)
+        refused = "WINE wine-ps5: hand-off to Z:/Bin/Real.exe: file can't be written (2)\n"
+        self.assertEqual(self.classify(clean + refused)['launcher_exit'], 0)
+        self.assertEqual(self.classify(clean + marker.replace(' starts it', ' starts'))['launcher_exit'], 0)
+
     def test_runtime_05_dualsense_summary_and_input_switch_lines(self):
         """docs/RUNTIME_05.md section 0: "PW_WINE64 dualsense summary ..." -> use mask (1 read, 2 wrote, 4 motors, 8 light bar,
         16 trigger effects, 32 touch, 64 motion) + unknown; "PW_WINE64 input switch count=<u>" -> switches. No line: nothing;

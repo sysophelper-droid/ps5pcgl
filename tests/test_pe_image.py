@@ -346,6 +346,10 @@ class PeImageTests(unittest.TestCase):
             "Support/Readme.exe": "tool", "x" * 400: "tool", "trine1_launcher.exe": "launcher", "trine1_game.exe": "game",
             "editor.exe": "launcher", "Editor_Initialize.exe": "launcher", "GameSetup.exe": "launcher", "CrashSender.exe": "tool",
             "BugReporter.exe": "tool", "Settings.exe": "launcher",
+            "bin/BREAKPAD_SERVER.EXE": "tool", "crashpad_handler.exe": "tool", "UnityCrashHandler32.exe": "tool",
+            "BsSndRpt.exe": "tool", "BugSplat64.exe": "tool", "WERFAULT.EXE": "tool", "WargamingErrorMonitor.exe": "tool",
+            "Crash_Reporter.exe": "tool", "Crash-Reporter.exe": "tool", "CrashReporter.exe": "tool",
+            "DetroitBecomeHuman.ps5steam.exe": "game", "breakpad_server/Game.exe": "game",
         }
         self.assertEqual(self.run_harness("classify", *cases), [ROLE[v] for v in cases.values()])
 

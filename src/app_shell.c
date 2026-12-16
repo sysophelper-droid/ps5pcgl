@@ -373,6 +373,9 @@ static void build_items(AppShell *s,const Navigation *n,const UiModel *m)
         }else if(st==UI_LAUNCH_RESULT||st==UI_LAUNCH_IDLE){
             /* 1.4.5: the memory fix question first (Yes, No: not asked again), then Close (no answer: asked after the next such session) */
             if(st==UI_LAUNCH_RESULT&&m->launch.memory_fix==UI_MEMFIX_ASK){push(s,APP_ITEM_MEMFIX_YES,1);push(s,APP_ITEM_MEMFIX_NO,1);}
+            if(st==UI_LAUNCH_RESULT&&m->launch.relaunch_changes)
+                push(s,APP_ITEM_LAUNCH_RETRY,m->launch_feature==UI_FEATURE_READY&&m->launch.memory_fix!=UI_MEMFIX_SAVING&&
+                     !ui_launch_upload_pending(&m->launch));
             push(s,APP_ITEM_LAUNCH_CLOSE,1);
         }
     }
@@ -456,6 +459,10 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
     _Static_assert(sizeof(labels)/sizeof(labels[0])==APP_ITEM_COUNT,"one label per item");
     const char *label=it->item<APP_ITEM_COUNT?tx(labels[it->item]):"";
     if(m&&it->item==APP_ITEM_LAUNCH_RETRY&&app_shell_launch_runtime(s,m)==APP_RT_LINE_READY)label=tx(I18N_RUNTIME_FETCH_ITEM_PLAY);
+    if(m&&m->launch.state==UI_LAUNCH_RESULT&&m->launch.relaunch_changes) {
+        if(it->item==APP_ITEM_LAUNCH_RETRY)label=tx(I18N_RELAUNCH_START);
+        if(it->item==APP_ITEM_LAUNCH_CLOSE)label=tx(I18N_RELAUNCH_CLOSE);
+    }
     if(m&&it->item==APP_ITEM_OFFLINE_STATUS)return tx(m->offline.scanning?I18N_OFFLINE_SCANNING:I18N_OFFLINE_EMPTY);
     if(it->item==APP_ITEM_SET_GROUP)return app_shell_settings_group_label(it->index);
     if(m&&it->item==APP_ITEM_OFFLINE_FILE&&it->index<m->offline.count&&it->index<OFFLINE_INSTALL_MAX){

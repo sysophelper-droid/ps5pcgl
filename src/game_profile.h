@@ -242,6 +242,7 @@ typedef struct GameProfileTag {
     uint8_t fps_limit;                   /* sidecar <stem>.x.bin (not in the record): "Limit klatek", GAME_FPS_LIMIT_* */
     uint8_t cloud_on;                    /* sidecar (1.4.3 UX): 1 = "Synchronizacja z chmurą: Włączona" chosen for this game (never with
                                             cloud_off); 0 with cloud_off 0 = "Domyślnie" (Ustawienia's "Zapisy w chmurze") */
+    uint8_t executable_picked;           /* editor choice, kept for helper executables in <stem>.exe.bin */
 } GameProfile;
 /* Cloud saves of a game (1.4.3 UX, docs/GAME_PROFILES.md): GAME_CLOUD_DEFAULT follows Ustawienia -> Domyślne ustawienia gier ->
  * "Zapisy w chmurze", OFF / ON are the game's own choice (record cloud_off / sidecar cloud_on). */

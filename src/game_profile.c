@@ -346,6 +346,7 @@ int game_profile_apply_detection(GameProfile *p,const GameDetection *d){
 }
 void game_profile_reset_overrides(GameProfile *p,uint32_t bits){
  if(!p)return;p->overrides&=~bits&GAME_OVERRIDE_ALL;
+ if(!(p->overrides&GAME_OVERRIDE_EXECUTABLE))p->executable_picked=0;
  if(bits&GAME_OVERRIDE_INPUT){(void)game_profile_apply_preset(p,game_profile_default_preset(p));p->deadzone=GAME_DEADZONE_DEFAULT;p->trigger_deadzone=0;p->rumble=GAME_RUMBLE_DEFAULT;p->mouse_speed=GAME_MOUSE_SPEED_DEFAULT;}
  if(!p->detected_valid)return;
  /* Controls the player never chose follow the detection (keyboard for old games without XInput). */
@@ -367,6 +368,11 @@ static void follow_executable(GameProfile *p){
  int detected=p->detected_valid&&!strcmp(p->executable,x->executable);
  copy_text(p->working_dir,sizeof(p->working_dir),detected?x->working_dir:"");
 }
+static int tracks_executable_pick(const GameProfile *p){
+ if(!(p->overrides&GAME_OVERRIDE_EXECUTABLE)||!p->executable[0]||
+    !path_ok(p->executable,sizeof(p->executable),1))return 0;
+ int role=pe_classify_path(p->executable);return role==PE_ROLE_TOOL||role==PE_ROLE_ANTICHEAT;
+}
 int game_profile_set_executable(GameProfile *p,const char *path,uint8_t arch){
  if(!p||(path&&(!path[0]||!launch_path_ok(p->appid,path,GAME_PROFILE_PATH)))||(arch!=0&&arch!=32&&arch!=64)){errno=EINVAL;return -1;}
  if(path){copy_text(p->executable,sizeof(p->executable),path);p->arch=arch;p->overrides|=GAME_OVERRIDE_EXECUTABLE;}
@@ -374,6 +380,7 @@ int game_profile_set_executable(GameProfile *p,const char *path,uint8_t arch){
   p->overrides&=~(uint32_t)GAME_OVERRIDE_EXECUTABLE;
   copy_text(p->executable,sizeof(p->executable),p->detected_valid?p->detected.executable:"");p->arch=p->detected_valid?p->detected.arch:0;
  }
+ p->executable_picked=(uint8_t)tracks_executable_pick(p);
  follow_executable(p);return 0;
 }
 int game_profile_set_arguments(GameProfile *p,const char *a){
@@ -537,6 +544,33 @@ int game_profile_decode(const unsigned char *data,size_t size,GameProfile *p){
 }
 
 static int record_name(uint32_t appid,char out[32]){char stem[GAME_ID_STEM_MAX];if(game_id_stem(appid,stem,sizeof(stem))<0){errno=EINVAL;return -1;}snprintf(out,32,"%s.bin",stem);return 0;}
+/* Keep explicitly selected tools identifiable across launches while older apps can still read the profile.
+ * The second path protects the old choice if its replacement fails to save. */
+static int executable_pick_name(uint32_t appid,char out[32]){
+ char stem[GAME_ID_STEM_MAX];if(game_id_stem(appid,stem,sizeof(stem))<0)return -1;
+ snprintf(out,32,"%s.exe.bin",stem);return 0;
+}
+static int executable_pick_matches(const char *data,size_t size,const char *exe){
+ size_t n=strlen(exe);
+ for(size_t at=0;at<size;){
+  const char *end=memchr(data+at,'\n',size-at);if(!end)break;
+  size_t len=(size_t)(end-(data+at));if(len==n&&!memcmp(data+at,exe,n))return 1;
+  at+=len+1;
+ }
+ return 0;
+}
+static int executable_pick_save(PrivateStore *s,const char *name,const GameProfile *p,const unsigned char *old,size_t old_size){
+ char paths[2*GAME_PROFILE_PATH];size_t size=0;
+ int rc=private_store_read(s,name,paths,sizeof(paths),&size);
+ if(rc<0)return -1;
+ if(!rc&&executable_pick_matches(paths,size,p->executable))return 0;
+ GameProfile previous;
+ int keep=!rc&&old_size&&!game_profile_decode(old,old_size,&previous)&&
+     executable_pick_matches(paths,size,previous.executable);
+ int n=snprintf(paths,sizeof(paths),"%s\n%s%s",p->executable,keep?previous.executable:"",keep?"\n":"");
+ if(n<0||(size_t)n>=sizeof(paths)){errno=EINVAL;return -1;}
+ return private_store_write(s,name,paths,(size_t)n);
+}
 /* Sidecar "<stem>.x.bin" (runtime .37, docs/PERF_OVERLAY.md, docs/GAME_PROFILES.md), the settings a record the previous app
  * still reads cannot hold. Version 4 (1.4.3, the only version written):
  * "PS5GPRX\0" @0, u32 version 4 @8, u32 size of the whole file @12 (56 + the paths), u32 appid @16, u32 CRC-32 of bytes 0..19
@@ -685,6 +719,11 @@ int game_profile_load(PrivateStore *s,uint32_t appid,GameProfile *p){
   (void)sidecar_apply(side,side_size,le32(data+20),&id,&q);
  if(!refresh_name(appid,extra)&&!private_store_read(s,extra,side,sizeof(side),&side_size)&&!private_store_identity(s,name,&id))
   {PrivateStoreIdentity self;if(!private_store_identity(s,extra,&self)&&refresh_off(side,side_size,&self,appid,le32(data+20),&id,q.refresh))q.refresh=GAME_REFRESH_OFF;}   /* 1.4.4: "Wyjście 120 Hz: Wyłączone" */
+ if(tracks_executable_pick(&q)&&!executable_pick_name(appid,extra)){
+  char paths[2*GAME_PROFILE_PATH];size_t paths_size=0;
+  int pick=private_store_read(s,extra,paths,sizeof(paths),&paths_size);
+  q.executable_picked=(uint8_t)(pick<0||(!pick&&executable_pick_matches(paths,paths_size,q.executable)));
+ }
  *p=q;diag_emit(DIAG_PROFILE_STAGE,STAGE_LOADED,0);return 0;
 }
 int game_profile_save(PrivateStore *s,const GameProfile *p){
@@ -696,14 +735,19 @@ int game_profile_save(PrivateStore *s,const GameProfile *p){
  if(!rc&&old_size>=12&&!memcmp(old,MAGIC,8)&&le32(old+8)>GAME_PROFILE_VERSION){diag_emit(DIAG_PROFILE_STAGE,STAGE_NEWER,ENOTSUP);errno=ENOTSUP;return -1;}
  /* An oversized record is not ours to replace (newer format or foreign); removal is explicit. */
  if(rc<0){int error=errno==EINVAL?EFBIG:errno;diag_emit(DIAG_PROFILE_STAGE,error==EFBIG?STAGE_NEWER:STAGE_SAVE_FAILED,error);errno=error;return -1;}
- char hz[32];unsigned char yfile[REFRESH_FILE_MAX];
- if(refresh_name(p->appid,hz)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
+ char hz[32],pick[32];unsigned char yfile[REFRESH_FILE_MAX];
+ int keep_pick=p->executable_picked&&tracks_executable_pick(p);
+ if(refresh_name(p->appid,hz)||executable_pick_name(p->appid,pick)||
+    (keep_pick&&executable_pick_save(s,pick,p,old,old_size))){
+  int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;
+ }
  /* 1.4.5: Wyłączone goes first as a pending "<stem>.y.bin" naming the record being replaced and the one about to be written: no
   * crash or failure from here on leaves anything but the old or the new state (its failed write: nothing changed) */
  if(p->refresh==GAME_REFRESH_OFF){PrivateStoreIdentity old_id;int have=!rc&&!private_store_identity(s,name,&old_id);
   refresh_encode_pending(p->appid,le32(data+20),have?&old_id:NULL,have&&old_size>=24?le32(old+20):0,have&&refresh_current(s,name,hz,old,old_size,p->appid),yfile);
   if(private_store_write(s,hz,yfile,REFRESH_PENDING_SIZE)){int error=errno?errno:EIO;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}}
  if(private_store_write(s,name,data,size)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
+ if(!keep_pick)(void)private_store_remove(s,pick);
  if(p->refresh==GAME_REFRESH_OFF){PrivateStoreIdentity id;   /* final: bound to the record file just written (a failure: the pending file still holds Wyłączone) */
   if(private_store_identity(s,name,&id))diag_emit(DIAG_PROFILE_STAGE,STAGE_REFRESH_PENDING,errno?errno:EIO);
   else{refresh_encode(p->appid,le32(data+20),&id,yfile);if(private_store_write(s,hz,yfile,REFRESH_FILE_SIZE))diag_emit(DIAG_PROFILE_STAGE,STAGE_REFRESH_PENDING,errno?errno:EIO);}}
@@ -720,8 +764,9 @@ int game_profile_save(PrivateStore *s,const GameProfile *p){
  diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVED,0);return 0;
 }
 int game_profile_remove(PrivateStore *s,uint32_t appid){
- char name[32],extra[32],hz[32];if(!s||record_name(appid,name)||sidecar_name(appid,extra)||refresh_name(appid,hz))return -1;
- if(private_store_remove(s,name)||private_store_remove(s,extra))return -1;
+ char name[32],extra[32],hz[32],pick[32];
+ if(!s||record_name(appid,name)||sidecar_name(appid,extra)||refresh_name(appid,hz)||executable_pick_name(appid,pick))return -1;
+ if(private_store_remove(s,name)||private_store_remove(s,extra)||private_store_remove(s,pick))return -1;
  /* 1.4.5: the record is gone, so a "<stem>.y.bin" left behind is bound to a file that no longer exists (unused): the reset stands */
  if(private_store_remove(s,hz))diag_emit(DIAG_PROFILE_STAGE,STAGE_REFRESH_KEPT,errno);
  diag_emit(DIAG_PROFILE_STAGE,STAGE_REMOVED,0);return 0;

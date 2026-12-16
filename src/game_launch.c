@@ -84,8 +84,8 @@ enum {DIAG_STAGE=800,DIAG_PREPARED=820,DIAG_STARTED=821,DIAG_DLC_LIST=822,DIAG_F
       DIAG_REDIST_MSI=899 /* redistributables of the install scripts installed without their installers (redist_install.h,
                            * docs/MSI_PACKAGE.md, PEERS C38): stage = packages installed now * 1000 + files written (< 1000);
                            * failed = packages failed * 1000 + errno (< 1000) */,
-      DIAG_HANDOFF=869 /* a launcher handed its game over (Wine 1069): stage 1 = the program is the start file now;
-                        * failed = errno of the profile, 0 an unusable hand-off file */,
+      DIAG_HANDOFF=869 /* a launcher handed its game over (Wine 1069): stage HANDOFF_DIAG_*;
+                        * failed: 0 unusable hand-off, 2 profile write, 3 marker write, 4 repair write */,
       DIAG_GOG_SCRIPT=870 /* GOG install script actions (gog_script.h, docs/GOG_LAUNCH.md): stage = registry values (HKLM + HKCU,
                            * < 1000) + 1000 * folders made; failed = errno (< 1000), or 1000 + actions skipped (< 1000) */,
       DIAG_D3DX_NATIVE=871 /* native D3DX (d3dx_native.h, docs/D3DX_NATIVE.md): stage = DLLs in the prefix + 10 * missing (no cabinet)
@@ -141,6 +141,7 @@ enum {DIAG_STAGE=800,DIAG_PREPARED=820,DIAG_STARTED=821,DIAG_DLC_LIST=822,DIAG_F
                            * names PW_PS5_HIGH_RESERVE_SHIFT, 5 the runtime cannot be read, 6 the refusal is there but the session was
                            * not short or its times are unknown, 10 Yes written, 11 No kept); failed = errno
                            * (Yes: ENOSPC no free env line); never a game's name or an address */};
+enum {HANDOFF_DIAG_ACCEPTED=1,HANDOFF_DIAG_BLOCKED=2,HANDOFF_DIAG_REPAIRED=3};
 enum {MEMFIX_DIAG_OFFERED=1,MEMFIX_DIAG_ANSWERED=2,MEMFIX_DIAG_OLD_RUNTIME=3,MEMFIX_DIAG_NAMED=4,MEMFIX_DIAG_NO_RUNTIME=5,MEMFIX_DIAG_WINDOW=6,
       MEMFIX_DIAG_YES=10,MEMFIX_DIAG_NO=11};
 /* profile.stage 7 of the launch: GAME_PAD_SIGNAL_* mask + 64 (DualSense mode written) + 128 (marks this event apart from the
@@ -168,6 +169,7 @@ typedef struct {
     PeInstallFile files[GAME_LAUNCH_EXE_MAX];char arena[GAME_LAUNCH_EXE_ARENA];
     char game[STORAGE_PATH_MAX],source[PATH],copy[PATH],emulator[PATH],tmpl[PATH],prefix[PATH],dir[PATH];
     char rel_copy[GAME_PROFILE_PATH],saved_note[GAME_PROFILE_NOTE];GameNote saved_code;
+    char handoff_previous[GAME_PROFILE_PATH];
     uint32_t dlc[STEAMWORKS_DLC_MAX],depots[INSTALL_MAX_DEPOTS];
     char text[8193];
     char gbe[48];                 /* gbe_fork tag from the runtime manifest */
@@ -415,15 +417,56 @@ static int profile_update(uint32_t appid,ProfileMerge merge,const void *ctx,Game
     errno=error;return rc<0?-1:0;
 }
 /* Launch (stage 4): the new detection and status; values the player did not choose follow it. */
+static int handoff_recorded(uint32_t appid,const GameProfile *p,int *missing);
+static int handoff_blocked(int role){return role==PE_ROLE_TOOL||role==PE_ROLE_ANTICHEAT;}
+static uint32_t handoff_repair_bits(const GameProfile *p,const char *detected)
+{
+    const uint32_t launch=GAME_OVERRIDE_EXECUTABLE|GAME_OVERRIDE_ARGUMENTS|GAME_OVERRIDE_WORKING_DIR;
+    if(!(p->overrides&GAME_OVERRIDE_EXECUTABLE)||p->executable_picked||!ends_ci(p->executable,".exe")||
+       !detected||!*detected||!handoff_blocked(pe_classify_path(p->executable)))return 0;
+    int role=pe_classify_path(detected);
+    if(handoff_blocked(role))return 0;
+    int missing=0;
+    if(handoff_recorded(p->appid,p,&missing))return launch;
+    if(missing&&role==PE_ROLE_GAME&&(p->overrides&launch)==launch&&pe_crash_reporter_name(p->executable))return GAME_OVERRIDE_EXECUTABLE;
+    return 0;
+}
+static void repair_handoff_override(Work *w,const char *detected)
+{
+    GameProfile *p=&w->profile;
+    uint32_t bits=handoff_repair_bits(p,detected);
+    if(!bits)return;
+    memcpy(w->handoff_previous,p->executable,sizeof(w->handoff_previous));
+    p->overrides&=~bits;   /* game_profile_apply_detection fills these values from the new detection */
+}
+typedef struct {const Work *work;int *repaired;} DetectionMerge;
 static void merge_detection(GameProfile *q,const void *ctx)
 {
-    const GameProfile *p=ctx;
+    const DetectionMerge *merge=ctx;
+    const Work *w=merge->work;const GameProfile *p=&w->profile;
     q->detected=p->detected;q->detected_valid=p->detected_valid;q->drm=p->drm;
     memcpy(q->unwrapped,p->unwrapped,sizeof(q->unwrapped));
-    game_profile_reset_overrides(q,0);
+    uint32_t repair=w->handoff_previous[0]&&!strcmp(q->executable,w->handoff_previous)?
+        handoff_repair_bits(q,p->detected.executable):0;
+    game_profile_reset_overrides(q,repair);
+    *merge->repaired=repair!=0;
     /* The player's executable (unchanged meanwhile): the architecture of its analysed image. */
     if((q->overrides&GAME_OVERRIDE_EXECUTABLE)&&(p->overrides&GAME_OVERRIDE_EXECUTABLE)&&!strcmp(q->executable,p->executable)) q->arch=p->arch;
     if(!(q->overrides&GAME_OVERRIDE_COMPAT)){q->compat=p->compat;q->reason=p->reason;memcpy(q->compat_note,p->compat_note,sizeof(q->compat_note));q->compat_code=p->compat_code;}
+}
+static void save_detection(Work *w,GameLaunchReport *r)
+{
+    GameProfile *p=&w->profile;
+    int repaired=0;DetectionMerge merge={w,&repaired};
+    if(profile_update(p->appid,merge_detection,&merge,p)){
+        if(w->handoff_previous[0]){
+            diag_emit(DIAG_RUNTIME_FAILED,DIAG_HANDOFF,4);
+            if(GAME_ID_PROVIDER(p->appid)==PROVIDER_EPIC){
+                r->handoff_detection=p->detected;
+                memcpy(r->handoff_previous,w->handoff_previous,sizeof(r->handoff_previous));
+            }
+        }
+    }else if(repaired)diag_emit(DIAG_RUNTIME_STAGE,DIAG_HANDOFF,HANDOFF_DIAG_REPAIRED);
 }
 /* ---------- "Język gry" (docs/GAME_PROFILES.md) ---------- */
 _Static_assert(GAME_LANGUAGE_CHOICES==STEAMWORKS_LANGUAGE_CHOICES,"profile language = settings index");
@@ -1421,8 +1464,7 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
         char a[RUNTIME_ENV_SIZE],b[RUNTIME_ENV_SIZE],path[PATH];
         if(snprintf(a,sizeof(a),"PW_HANDOFF=%s/" HANDOFF_FILE,w->prefix)<(int)sizeof(a)&&snprintf(b,sizeof(b),"PW_HANDOFF_DIR=%s",w->game)<(int)sizeof(b)&&
            prospero_env_check(a,0)==PROSPERO_ENV_OK&&prospero_env_check(b,0)==PROSPERO_ENV_OK&&!join(path,sizeof(path),w->prefix,HANDOFF_FILE)) {
-            (void)unlink(path);
-            if(!join(path,sizeof(path),w->prefix,HANDOFF_DIR_FILE)&&runtime_write_atomic(path,w->game,strlen(w->game),0644)>=0) {
+            if((!unlink(path)||errno==ENOENT)&&!join(path,sizeof(path),w->prefix,HANDOFF_DIR_FILE)&&runtime_write_atomic(path,w->game,strlen(w->game),0644)>=0) {
                 copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,a);copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,b);
             }
         }
@@ -1635,6 +1677,7 @@ static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *canc
     unsigned files=0;int steam_api=0;
     if(collect_files(w,&files,&steam_api)) return fail(r,GAME_LAUNCH_E_NOT_INSTALLED,errno,I18N_MOD_LAUNCH_REASON_INCOMPLETE);
     int chosen=pe_select_launch(&w->info,w->files,files,64,&w->choice)==0;
+    repair_handoff_override(w,chosen?w->choice.executable:NULL);
     const char *exe=(p->overrides&GAME_OVERRIDE_EXECUTABLE)&&p->executable[0]?p->executable:chosen?w->choice.executable:"";
     int have_image=0;
     if(exe[0]) {
@@ -1721,7 +1764,7 @@ static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *canc
     /* Status for the details screen, merged into the newest record (a choice the player saved
      * since the load above wins); the launch continues from that record, or from memory when
      * the store cannot be written. */
-    (void)profile_update(appid,merge_detection,p,p);
+    save_detection(w,r);
     r->drm=p->drm;r->compat=p->compat;r->unwrapped=unwrapped!=NULL;
     if(!p->executable[0]) return fail_note(r,GAME_LAUNCH_E_EXECUTABLE,ENOENT,p,NO_REASON);
     if(p->compat==GAME_COMPAT_UNSUPPORTED&&(p->overrides&GAME_OVERRIDE_COMPAT))
@@ -1915,7 +1958,6 @@ static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *canc
     return 0;
 }
 static void folder_of(const char *path,char *out,size_t capacity);
-static int handoff_epic(uint32_t appid,const GameProfile *p);
 /* ---------- Epic games (docs/EPIC_LAUNCH.md) ---------- */
 #define EPIC_OVT_DIR "drive_c/users/prospero/AppData/Local/Temp"
 /* -epiclocale from the game language (Steam API names; the profile's "Język gry" or the default), English otherwise.
@@ -2451,6 +2493,7 @@ static int prepare_epic_locked(const GameLaunchOps *o,uint32_t appid,atomic_int 
     }
     /* No launch executable in the manifest: the usual heuristic over the installed .exe files. */
     if(!chosen&&pe_select_launch(NULL,w->files,files,64,&w->choice)==0) chosen=1;
+    repair_handoff_override(w,chosen?w->choice.executable:NULL);
     const char *exe=(p->overrides&GAME_OVERRIDE_EXECUTABLE)&&p->executable[0]?p->executable:chosen?w->choice.executable:"";
     int have_image=0;
     if(exe[0]) {
@@ -2470,7 +2513,7 @@ static int prepare_epic_locked(const GameLaunchOps *o,uint32_t appid,atomic_int 
     if(!(p->overrides&GAME_OVERRIDE_COMPAT)&&p->compat==GAME_COMPAT_UNKNOWN&&(saved_compat==GAME_COMPAT_WORKS||saved_compat==GAME_COMPAT_ISSUES)) {
         p->compat=saved_compat;p->reason=saved_reason;memcpy(p->compat_note,w->saved_note,sizeof(p->compat_note));p->compat_code=w->saved_code;
     }
-    (void)profile_update(appid,merge_detection,p,p);
+    save_detection(w,r);
     r->drm=p->drm;r->compat=p->compat;
     (void)language_apply(r,profile_wanted(o,p),0,0);   /* Epic: no language list, -epiclocale as chosen */
     if(!p->executable[0]) return fail_note(r,GAME_LAUNCH_E_EXECUTABLE,ENOENT,p,NO_REASON);
@@ -2499,7 +2542,7 @@ static int prepare_epic_locked(const GameLaunchOps *o,uint32_t appid,atomic_int 
     if(runtime_presets_install(r->caps,&written)) return fail(r,GAME_LAUNCH_E_PROFILE,errno,I18N_MOD_LAUNCH_REASON_PRESETS);
     if(build_spec(o,w,appid,r->caps,r)) return -1;
     dxvk_choice(o,w,r);   /* C37: DXVK 3.1.1 or the template's in the prefix (best effort) */
-    if((w->handed=(uint8_t)handoff_epic(appid,p))==1||epic_eos_portal(w->epic.app_name)) online=0;   /* no account words */
+    if((w->handed=(uint8_t)handoff_recorded(appid,p,NULL))==1||epic_eos_portal(w->epic.app_name)) online=0;   /* no account words */
     if(online) {
         EpicSession probe;memset(&probe,0,sizeof(probe));memset(probe.account_id,'0',32);
         char ovt_win[EPIC_LAUNCH_PATH_MAX+1],dir[PATH],name[48];ovt_win[0]=0;
@@ -2607,6 +2650,7 @@ static int prepare_gog_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *
         }
     }
     if(!chosen&&pe_select_launch(NULL,w->files,files,64,&w->choice)==0) chosen=1;
+    repair_handoff_override(w,chosen?w->choice.executable:NULL);
     const char *exe=(p->overrides&GAME_OVERRIDE_EXECUTABLE)&&p->executable[0]?p->executable:chosen?w->choice.executable:"";
     int have_image=0;
     if(exe[0]) {
@@ -2627,7 +2671,7 @@ static int prepare_gog_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *
     if(!(p->overrides&GAME_OVERRIDE_COMPAT)&&p->compat==GAME_COMPAT_UNKNOWN&&(saved_compat==GAME_COMPAT_WORKS||saved_compat==GAME_COMPAT_ISSUES)) {
         p->compat=saved_compat;p->reason=saved_reason;memcpy(p->compat_note,w->saved_note,sizeof(p->compat_note));p->compat_code=w->saved_code;
     }
-    (void)profile_update(appid,merge_detection,p,p);
+    save_detection(w,r);
     r->drm=p->drm;r->compat=p->compat;
     (void)language_apply(r,profile_wanted(o,p),0,0);   /* the language was chosen at install (depots) */
     if(!p->executable[0]) return fail_note(r,GAME_LAUNCH_E_EXECUTABLE,ENOENT,p,NO_REASON);
@@ -2845,8 +2889,8 @@ static int prepare_local_locked(const GameLaunchOps *o,uint32_t appid,atomic_int
     if(o->local_info(o->context,appid,scanned,sizeof(scanned),&arch,&problem)) return fail(r,GAME_LAUNCH_E_NOT_INSTALLED,ENOENT,I18N_MOD_LAUNCH_REASON_LOCAL_FOLDER);
     GameProfile *p=&w->profile;
     if(profile_load(appid,p)<0) return fail(r,GAME_LAUNCH_E_PROFILE,errno,I18N_MOD_LAUNCH_REASON_PROFILE_DAMAGED);
-    /* The verdict concerns the scan's pick: the player's own executable (GAME_OVERRIDE_EXECUTABLE) always wins and is judged
-     * by its own imports below (game_profile_apply_detection). */
+    repair_handoff_override(w,scanned);
+    /* The verdict concerns the scan's pick. An executable override is judged by its own imports below. */
     int overridden=(p->overrides&GAME_OVERRIDE_EXECUTABLE)&&p->executable[0];
     GogTask task;int have_task=!overridden&&local_gog_task(w->game,&task,&w->image);
     if(have_task)copy_utf8(scanned,sizeof(scanned),task.path);
@@ -2898,7 +2942,7 @@ static int prepare_local_locked(const GameLaunchOps *o,uint32_t appid,atomic_int
     if(!(p->overrides&GAME_OVERRIDE_COMPAT)&&p->compat==GAME_COMPAT_UNKNOWN&&(saved_compat==GAME_COMPAT_WORKS||saved_compat==GAME_COMPAT_ISSUES)) {
         p->compat=saved_compat;p->reason=saved_reason;memcpy(p->compat_note,w->saved_note,sizeof(p->compat_note));p->compat_code=w->saved_code;
     }
-    (void)profile_update(appid,merge_detection,p,p);
+    save_detection(w,r);
     r->drm=p->drm;r->compat=p->compat;
     (void)language_apply(r,profile_wanted(o,p),0,0);
     if(!p->executable[0]){memory_free(sl);return fail_note(r,GAME_LAUNCH_E_EXECUTABLE,ENOENT,p,NO_REASON);}
@@ -2950,13 +2994,20 @@ static int prepare_local_locked(const GameLaunchOps *o,uint32_t appid,atomic_int
 }
 /* Start of an Epic game (caller holds game_lock): the .profile again, now with the exchange code (and the ownership
  * token) when signed in. r->profile_sha256 = digest of what the runtime will read. */
-static int start_epic_profile(const GameLaunchOps *o,uint32_t appid,uint32_t caps,GameLaunchReport *r,Work *w)
+static int start_epic_profile(const GameLaunchOps *o,uint32_t appid,uint32_t caps,const GameLaunchReport *prepared,GameLaunchReport *r,Work *w)
 {
     int where=o->locate?o->locate(o->context,appid,w->game,sizeof(w->game)):1;
     if(where) return fail(r,where==2?GAME_LAUNCH_E_BUSY:GAME_LAUNCH_E_NOT_INSTALLED,where==2?EBUSY:ENOENT,NO_REASON);
     if(install_record_load(w->game,&w->record)||w->record.appid!=appid||epic_install_info_load(w->game,&w->epic)||w->epic.id!=appid)
         return fail(r,GAME_LAUNCH_E_NOT_INSTALLED,ENOENT,I18N_MOD_LAUNCH_REASON_EPIC_INSTALL);
     if(profile_load(appid,&w->profile)<0) return fail(r,GAME_LAUNCH_E_PROFILE,errno,NO_REASON);
+    if(prepared&&prepared->handoff_previous[0]&&!strcmp(w->profile.executable,prepared->handoff_previous)){
+        uint32_t bits=handoff_repair_bits(&w->profile,prepared->handoff_detection.executable);
+        if(bits){
+            w->profile.detected=prepared->handoff_detection;w->profile.detected_valid=1;w->profile.unwrapped[0]=0;
+            game_profile_reset_overrides(&w->profile,bits);
+        }
+    }
     /* The prefix as at prepare (a fresh Work): build_spec writes into it - the launcher hand-off (PW_HANDOFF, Wine 1069) and the
      * recipe's DXVK options; without it neither reached an Epic game (Amnesia: Launcher.exe's game was never handed over). */
     if(app_paths_build(APP_PATH_PW_PREFIX,appid,NULL,w->prefix,sizeof(w->prefix))) return fail(r,GAME_LAUNCH_E_FAILED,errno,NO_REASON);
@@ -2967,7 +3018,7 @@ static int start_epic_profile(const GameLaunchOps *o,uint32_t appid,uint32_t cap
          if(w->image.arch)engine_hints(w,exe);}}   /* the engine's words (Unity, Godot, NW.js) reach the Epic line as at prepare */
     if(build_spec(o,w,appid,caps,r)) return -1;
     int online=o->epic_session&&o->epic_exchange&&!o->epic_session(o->context,&w->session);
-    if((w->handed=(uint8_t)handoff_epic(appid,&w->profile))==1) {
+    if((w->handed=(uint8_t)handoff_recorded(appid,&w->profile,NULL))==1) {
         /* Launcher.exe handed this program over without Epic's words: none now either (Amnesia: its command line is a path). */
         epic_session_wipe(&w->session);
         if(epic_line(w,1,w->spec.arguments)) return fail(r,GAME_LAUNCH_E_PROFILE,EINVAL,NO_REASON);
@@ -3093,7 +3144,7 @@ int game_launch_start(const GameLaunchOps *o,uint32_t appid,int origin,const Gam
     /* Epic: the .profile with the exchange code made now (single-use, valid for minutes). */
     if(epic){
         if(!(w=memory_calloc(1,sizeof(*w)))){fail(r,GAME_LAUNCH_E_FAILED,ENOMEM,NO_REASON);goto done;}
-        if(start_epic_profile(o,appid,caps,r,w)) goto done;
+        if(start_epic_profile(o,appid,caps,prepared,r,w)) goto done;
     }
     {
         /* profiles.lst: the game first, then installed games that already have a profile. */
@@ -3178,29 +3229,35 @@ static int dos_to_rel(const char *dos,const char *game,char *out,size_t cap)
 {
     char unix_path[PATH];size_t n=0;
     if((dos[0]!='Z'&&dos[0]!='z')||dos[1]!=':')return -1;
-    for(const char *c=dos+2;*c&&n+1<sizeof(unix_path);++c) unix_path[n++]=*c=='\\'?'/':*c;
+    for(const char *c=dos+2;*c;++c){
+        if(n+1==sizeof(unix_path))return -1;
+        unix_path[n++]=*c=='\\'?'/':*c;
+    }
     unix_path[n]=0;size_t g=strlen(game);
     while(n>1&&unix_path[n-1]=='/')unix_path[--n]=0;
     if(!strcmp(unix_path,game)){if(cap)out[0]=0;return 0;}
     if(strncmp(unix_path,game,g)||unix_path[g]!='/'||strlen(unix_path+g+1)>=cap)return -1;
-    for(const char *c=unix_path+g+1;*c;++c) if((unsigned char)*c<0x20||*c=='\\') return -1;
+    if(storage_relative_path_check(unix_path+g+1)!=STORAGE_NAME_OK) return -1;
     memcpy(out,unix_path+g+1,strlen(unix_path+g+1)+1);return 0;
 }
+/* 0 absent, -1 invalid, 1 accepted, 2 blocked executable role. */
 static int handoff_read(uint32_t appid,Handoff *h)
 {
     char prefix[PATH],path[PATH],*text=NULL,*game=NULL;size_t size=0,gsize=0;int rc=-1;
     memset(h,0,sizeof(*h));
-    if(app_paths_build(APP_PATH_PW_PREFIX,appid,NULL,prefix,sizeof(prefix))||join(path,sizeof(path),prefix,HANDOFF_FILE)) return -1;
+    if(app_paths_prefix_safe(appid)||app_paths_build(APP_PATH_PW_PREFIX,appid,NULL,prefix,sizeof(prefix))||join(path,sizeof(path),prefix,HANDOFF_FILE)) return -1;
     int r=runtime_read_file(path,8192,&text,&size);
     if(r) return r==1?0:-1;
-    (void)unlink(path);
+    if(unlink(path)) goto done;
     char dirfile[PATH];
-    if(join(dirfile,sizeof(dirfile),prefix,HANDOFF_DIR_FILE)||runtime_read_file(dirfile,PATH,&game,&gsize)) goto done;
+    if(join(dirfile,sizeof(dirfile),prefix,HANDOFF_DIR_FILE)||runtime_read_file(dirfile,PATH-1,&game,&gsize)||
+       !gsize||game[0]!='/'||memchr(game,0,gsize)||memchr(text,0,size)) goto done;
     char *line[3]={0};char *p=text;
     for(int i=0;i<3&&p;++i){line[i]=p;char *nl=strchr(p,'\n');if(nl){*nl=0;p=nl+1;}else p=NULL;}
     if(!line[0]||!line[1]) goto done;
-    if(dos_to_rel(line[0],game,h->exe,sizeof(h->exe))||!h->exe[0]) goto done;
+    if(dos_to_rel(line[0],game,h->exe,sizeof(h->exe))||!start_file_present(game,h->exe)) goto done;
     {size_t n=strlen(h->exe);if(n<5||strcasecmp(h->exe+n-4,".exe")) goto done;}
+    if(handoff_blocked(pe_classify_path(h->exe))){rc=2;goto done;}
     /* the command line's words after the program's own (quoted or not) */
     const char *c=line[1];while(*c==' ')++c;
     if(*c=='"'){const char *q=strchr(c+1,'"');c=q?q+1:c+strlen(c);}else{while(*c&&*c!=' ')++c;}
@@ -3213,30 +3270,40 @@ static int handoff_read(uint32_t appid,Handoff *h)
     done: memory_free(text);memory_free(game);
     return rc;
 }
-/* The handed program and whether its launcher gave it Epic's words (HANDOFF_EPIC_FILE), for the next Epic start; best effort. */
-static void handoff_epic_note(uint32_t appid,const Handoff *h)
+/* Record accepted hand-offs for every provider, including Epic's argument policy. */
+static int handoff_note(uint32_t appid,const Handoff *h)
 {
     char prefix[PATH],path[PATH],text[GAME_PROFILE_PATH+8];
-    if(app_paths_build(APP_PATH_PW_PREFIX,appid,NULL,prefix,sizeof(prefix))||join(path,sizeof(path),prefix,HANDOFF_EPIC_FILE)) return;
+    if(app_paths_build(APP_PATH_PW_PREFIX,appid,NULL,prefix,sizeof(prefix))||join(path,sizeof(path),prefix,HANDOFF_EPIC_FILE)) return -1;
     int n=snprintf(text,sizeof(text),"%s\n%d\n",h->exe,h->epic_words?1:0);
-    if(n>0&&(size_t)n<sizeof(text)) (void)runtime_write_atomic(path,text,(size_t)n,0644);
+    if(n<=0||(size_t)n>=sizeof(text)){errno=EINVAL;return -1;}
+    return runtime_write_atomic(path,text,(size_t)n,0644);
 }
 /* The start file as a launcher's program (HANDOFF_EPIC_FILE): 0 not one, 1 handed over without Epic's words (Launcher.exe ->
  * Amnesia.exe, which takes its command line as a config file path: the account words broke it), 2 with them. Either way the
  * manifest's command and arguments are its launcher's, not its own. */
-static int handoff_epic(uint32_t appid,const GameProfile *p)
+static int handoff_recorded(uint32_t appid,const GameProfile *p,int *missing)
 {
     char prefix[PATH],path[PATH],*text=NULL;size_t size=0;int handed=0;
-    if(!p->executable[0]||app_paths_build(APP_PATH_PW_PREFIX,appid,NULL,prefix,sizeof(prefix))||join(path,sizeof(path),prefix,HANDOFF_EPIC_FILE)||
-       runtime_read_file(path,GAME_PROFILE_PATH+8,&text,&size)) return 0;
+    if(missing)*missing=0;
+    if(!p->executable[0]||app_paths_build(APP_PATH_PW_PREFIX,appid,NULL,prefix,sizeof(prefix))||
+       join(path,sizeof(path),prefix,HANDOFF_EPIC_FILE))return 0;
+    int rc=runtime_read_file(path,GAME_PROFILE_PATH+8,&text,&size);
+    if(rc){if(missing)*missing=rc==1;return 0;}
     char *nl=memchr(text,'\n',size);
-    if(nl&&(size_t)(nl-text)==strlen(p->executable)&&!strncmp(text,p->executable,(size_t)(nl-text))&&nl+1<text+size)
+    if(nl&&(size_t)(nl-text)==strlen(p->executable)&&!memcmp(text,p->executable,(size_t)(nl-text))&&
+       text+size-nl==3&&nl[2]=='\n')
         handed=nl[1]=='0'?1:nl[1]=='1'?2:0;
     memory_free(text);return handed;
 }
+typedef struct {const Handoff *handoff;uint8_t *changes;} HandoffMerge;
 static void merge_handoff(GameProfile *p,const void *ctx)
 {
-    const Handoff *h=ctx;
+    const HandoffMerge *m=ctx;const Handoff *h=m->handoff;
+    if(strcmp(p->executable,h->exe)) *m->changes|=SESSION_CHANGE_EXECUTABLE;
+    if(strcmp(p->arguments,h->args)) *m->changes|=SESSION_CHANGE_ARGUMENTS;
+    if(strcmp(p->working_dir,h->wd)) *m->changes|=SESSION_CHANGE_WORKDIR;
+    p->executable_picked=0;
     copy_utf8(p->executable,sizeof(p->executable),h->exe);p->overrides|=GAME_OVERRIDE_EXECUTABLE;
     copy_utf8(p->arguments,sizeof(p->arguments),h->args);p->overrides|=GAME_OVERRIDE_ARGUMENTS;
     copy_utf8(p->working_dir,sizeof(p->working_dir),h->wd);p->overrides|=GAME_OVERRIDE_WORKING_DIR;
@@ -3324,9 +3391,10 @@ int game_launch_reset_windows(uint32_t appid)
     else diag_emit(DIAG_RUNTIME_STAGE,DIAG_WINDOWS_RESET,rc==0?1:4);
     errno=error;return rc;
 }
-int game_launch_finish(const RuntimeJournal *j,const RuntimeSessionReport *session,uint8_t *console_model)
+int game_launch_finish(const RuntimeJournal *j,const RuntimeSessionReport *session,uint8_t *console_model,uint8_t *changes)
 {
     if(console_model)*console_model=0;
+    if(changes)*changes=0;
     if(!j||!j->appid){errno=EINVAL;return -1;}
     Finished f={j,j->state==RUNTIME_STATE_FAILED?RUNTIME_OUTCOME_START_FAILED:j->outcome};
     pthread_mutex_lock(&game_lock);
@@ -3346,8 +3414,14 @@ int game_launch_finish(const RuntimeJournal *j,const RuntimeSessionReport *sessi
     if(!rc) diag_emit(DIAG_RUNTIME_STAGE,DIAG_FINISHED,f.outcome>=0&&f.outcome<RUNTIME_OUTCOME_COUNT?f.outcome:0);
     /* The launcher's game, handed over (Wine 1069): the next start runs it directly. */
     {Handoff h;int hr=handoff_read(j->appid,&h);
-     if(hr>0){if(profile_update(j->appid,merge_handoff,&h,NULL))diag_emit(DIAG_RUNTIME_FAILED,DIAG_HANDOFF,errno);
-              else{diag_emit(DIAG_RUNTIME_STAGE,DIAG_HANDOFF,1);handoff_epic_note(j->appid,&h);}}
+     if(hr==1){uint8_t saved=0;HandoffMerge merge={&h,&saved};
+              if(profile_update(j->appid,merge_handoff,&merge,NULL))diag_emit(DIAG_RUNTIME_FAILED,DIAG_HANDOFF,2);
+              else{diag_emit(DIAG_RUNTIME_STAGE,DIAG_HANDOFF,HANDOFF_DIAG_ACCEPTED);
+                   int er=handoff_note(j->appid,&h);
+                   if(!er&&GAME_ID_PROVIDER(j->appid)==PROVIDER_EPIC)saved|=SESSION_CHANGE_EPIC_ARGS;
+                   else if(er<0)diag_emit(DIAG_RUNTIME_FAILED,DIAG_HANDOFF,3);
+                   if(changes)*changes=saved;}}
+     else if(hr==2)diag_emit(DIAG_RUNTIME_STAGE,DIAG_HANDOFF,HANDOFF_DIAG_BLOCKED);
      else if(hr<0)diag_emit(DIAG_RUNTIME_FAILED,DIAG_HANDOFF,0);}
     pthread_mutex_unlock(&game_lock);
     errno=error;return rc;
@@ -3639,6 +3713,7 @@ static void merge_edit(GameProfile *p,const void *ctx)
     const uint32_t launch=GAME_OVERRIDE_EXECUTABLE|GAME_OVERRIDE_ARGUMENTS|GAME_OVERRIDE_WORKING_DIR;
     p->overrides=(p->overrides&~launch)|(edit->overrides&launch);
     memcpy(p->executable,edit->executable,sizeof(p->executable));p->arch=edit->arch;
+    p->executable_picked=edit->executable_picked;
     memcpy(p->arguments,edit->arguments,sizeof(p->arguments));memcpy(p->working_dir,edit->working_dir,sizeof(p->working_dir));
     p->runtime=edit->runtime;
     game_profile_reset_overrides(p,0);

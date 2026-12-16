@@ -628,6 +628,23 @@ with the fix goes) removes the answer too. Diagnostics `runtime.stage 906`:
 the session was not short (or its times are unknown), 10 Yes, 11 No; failure = errno —
 never a game's name or the line's addresses. Turning it on by default for every game only after more games without regressions.
 
+### Automatic changes after a session (1.4.5)
+
+When a game's launcher hands off to another program, the app can save a different executable, arguments and working
+directory. For Epic games, it also records whether the new program uses the store's arguments. The saved arguments omit
+one-time values. The result screen receives codes for the changes successfully saved and displays their fixed labels after
+a failed session. Last played, compatibility and the session reason are game information.
+
+At launch the app can restore the detected executable, arguments and working directory if the saved override names a
+helper and the hand-off marker names the same file. With the marker absent, the app restores only the executable and
+requires all three overrides and a known crash-reporter name. Explicit editor picks for helper executables are saved
+alongside the profile in `<stem>.exe.bin` and take precedence. If saving the repair fails, the current launch uses the
+detected executable.
+
+The app prepares the prefix, registry, redistributables and graphics choice before launch. The hand-off target becomes known
+once the launcher runs. The memory fix requires a player answer and has its own question on the result screen.
+See [game launch](GAME_LAUNCH.md) for the flow. The trials are in `GAME_LAUNCH_VERIFICATION.md`.
+
 ### Binary record v1–v11 (`<profiles directory>/steam-<appid>.bin`)
 
 Little endian. Header: `"PS5GPRF\0"` @0, u32 version (1, 2 or 3) @8, u32 total size @12, u32 app id @16,

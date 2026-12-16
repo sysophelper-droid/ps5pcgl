@@ -1077,13 +1077,15 @@ static int net_launch_recover(void *context, UiLaunchReport *out)
     if (rc) return rc;
     /* 1.4.5: the memory fix question (Wine 1260's refusal soon after the start), before the finish rewrites the log */
     int memory_offer = game_launch_memory_offer(NULL, &journal, &report) == 1;   /* NULL: the app's runtime folder (gl_ops sets none) */
-    /* Last played + compatibility from the outcome (unless the player set it). */
-    uint8_t console_model = 0;
-    (void)game_launch_finish(&journal, &report, &console_model);
+    uint8_t console_model = 0, changes = 0;
+    (void)game_launch_finish(&journal, &report, &console_model, &changes);
     static const uint8_t outcomes[RUNTIME_OUTCOME_COUNT] = {UI_OUTCOME_UNKNOWN, UI_OUTCOME_CLEAN, UI_OUTCOME_CRASH,
         UI_OUTCOME_NO_FRAME, UI_OUTCOME_CLOSE_TIMEOUT, UI_OUTCOME_START_FAILED, UI_OUTCOME_NO_LOG};
     memset(out, 0, sizeof(*out));
     out->appid = journal.appid; out->console_model = console_model; out->memory_offer = (uint8_t)memory_offer;
+    out->session_changes = changes;
+    out->launcher_exit = report.found && report.launcher_exit;
+    out->content = report.content;
     out->outcome = journal.outcome >= 0 && journal.outcome < RUNTIME_OUTCOME_COUNT ? outcomes[journal.outcome] : UI_OUTCOME_UNKNOWN;
     if (journal.state == RUNTIME_STATE_FAILED) out->outcome = UI_OUTCOME_START_FAILED;
     out->started_at = journal.started_at; out->ended_at = journal.ended_at;

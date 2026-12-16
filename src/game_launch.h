@@ -188,15 +188,15 @@ typedef struct {
     RuntimeLaunchResult launch;          /* start only */
     I18nCode reason_code;                /* the failure detail as key + parameters (resolved on the UI thread:
                                           * i18n_code_text), id 0 = none; reason holds its built-in Polish text */
+    GameProfileDetected handoff_detection; /* Epic start fallback if the hand-off repair could not be saved */
+    char handoff_previous[GAME_PROFILE_PATH];
 } GameLaunchReport;
 
 /* Stages 1-8. 0 ready (report filled: caps, digest), -1 with report->error.
  * The detection result is saved in the game profile even when a later step
  * fails, so the details screen shows the DRM/compatibility status. It is
- * merged into the newest stored record under the store lock: the launch writes
- * only the detection, status, last played and unwrapped-copy fields; the
- * player's overrides, controls and graphics/DirectDraw choices saved meanwhile
- * are kept (and used by this launch). */
+ * merged into the newest stored record under the store lock. This preserves
+ * the player's choices and can clear launch overrides left by a helper hand-off. */
 int game_launch_prepare(const GameLaunchOps *ops,uint32_t appid,atomic_int *cancel,GameLaunchReport *report);
 /* Local games (PROVIDER_LOCAL, docs/LOCAL_GAMES.md section 5) run in place from their folder (USB or <private>/local):
  * no install record, no licence (stage 3 only refuses a scan marked unsupported), the scan's executable unless the
@@ -214,8 +214,9 @@ int game_launch_start(const GameLaunchOps *ops,uint32_t appid,int origin,const G
 /* After a session (runtime_launch_recover): last played = journal start,
  * compatibility (unless the user set it): clean -> works, crash/no
  * frame/start failure -> problems with a note. console_model (optional) receives SESSION_STATE_MODEL_* or 0.
+ * changes (optional) receives SESSION_CHANGE_* for successful writes that affect the next launch.
  * 0 saved, 1 nothing to do, -1 errno. */
-int game_launch_finish(const RuntimeJournal *journal,const RuntimeSessionReport *session,uint8_t *console_model);
+int game_launch_finish(const RuntimeJournal *journal,const RuntimeSessionReport *session,uint8_t *console_model,uint8_t *changes);
 /* 1.4.5 memory fix offer (docs/GAME_PROFILES.md): call before game_launch_finish. 1 when the result screen should ask whether the
  * game's profile gets PW_PS5_HIGH_RESERVE_SHIFT=1 + PW_PS5_VIRTUAL_LIMIT=1: the session log's last write is within
  * SESSION_MEMFIX_WINDOW_S of its head time (else of the hand-off), its log tail has Wine 1260's refusal (status 0xc0000018), the runtime has Wine 1266 (0.2.0-ps5pcgl.38+), the player has

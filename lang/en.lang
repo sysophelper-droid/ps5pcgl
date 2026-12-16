@@ -2751,3 +2751,14 @@ crash.memory_fix.saving = Saving the answer…
 crash.memory_fix.enabled = Memory fix turned on. Start the game again.
 crash.memory_fix.declined = Nothing changed. The app will not ask about this game again.
 crash.memory_fix.failed = Could not save the fix. Free a variable slot in the game's Runtime options.
+
+# Restart after an automatic profile change
+relaunch.notice = The game's settings were adjusted after the first launch. Start the game again.
+relaunch.launcher_exit = The launcher closed before the game opened.
+relaunch.memory_declined = The memory fix stays off. The app will not ask about it again.
+relaunch.executable = Game executable
+relaunch.arguments = Launch arguments
+relaunch.workdir = Working directory
+relaunch.epic_args = Epic launch arguments
+relaunch.start = Launch again
+relaunch.close = Close

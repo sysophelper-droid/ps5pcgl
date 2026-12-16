@@ -86,8 +86,12 @@ postęp na ekran uruchamiania i kończy się stałym kodem błędu + polskim szc
      do `<prefiks>/.ps5steam-handoff-dir`, a stary plik przekazania jest usuwany. Launcher, który uruchamia swoją grę, zapisuje tam
      `<ścieżka Windows>\n<wiersz poleceń>\n<folder roboczy>\n` i kończy się (Wine 1069–1072). `game_launch_finish` (po sesji)
      przyjmuje program z folderu gry z końcówką `.exe` jako plik startowy, wyrazy wiersza poleceń po nazwie programu jako argumenty
-     i folder roboczy (wszystkie trzy jako nadpisania, widoczne w edytorze) i usuwa plik: `runtime.stage 869` 1; program spoza
-     folderu lub uszkodzony plik → `runtime.failed 869` 0, profil bez zmian.
+     i folder roboczy (wszystkie trzy jako nadpisania, widoczne w edytorze) i usuwa plik. Program musi istnieć w folderze gry
+     pod poprawną ścieżką względną. Aplikacja odrzuca pliki o roli `TOOL` lub `ANTICHEAT`. Przyjęte przekazanie każdego
+     sklepu zapisuje w `<prefiks>/.ps5steam-handoff-epic`, gdzie znajduje się również informacja o argumentach Epic.
+     Wine 1268 kończy żądania uruchomienia znanych pomocników, takich jak `breakpad_server.exe`, zwracając dwa
+     zasygnalizowane uchwyty. Gra działa dalej. Wine zapisuje `wine-ps5: helper: count=1` po utworzeniu obu uchwytów
+     (0 przy błędzie). Kod 869 sygnalizuje zapis, odrzucenie lub naprawę profilu (§7).
    - Zastępnik Steam2 (1.1.6, tylko gry Steam, 32-bitowe): bez własnego `steam.dll` gry (folder pliku startowego, katalog
      roboczy) nasz `steam.dll` trafia do `<prefiks>/drive_c/windows/syswow64/` — zapis tylko gdy brak lub inny, cudzy plik nigdy
      nadpisany ([STEAM2.md](STEAM2.md)); `runtime.stage 888` 1 zapisany / 2 już był / 3 gra ma własny / 4 cudzy zostawiony;
@@ -252,6 +256,20 @@ w kolejce) → 1 („brak plików do wyboru”).
 - Etap 7 po `runtime_prefix_prepare` dokańcza czekający „Resetuj Windows…” (`prefix_reset_finish`) —
   [WINDOWS_RESET.md](WINDOWS_RESET.md).
 
+### Ponowny start po dostosowaniu ustawień (1.4.5)
+
+Po awarii, wyjściu bez klatki, błędzie startu lub przekroczeniu czasu zamykania ekran wyniku prosi o ponowny start, jeśli
+aplikacja zapisała zmianę ustawień uruchamiania dla tej gry. Pod komunikatem są stałe etykiety zapisanych zmian.
+„Uruchom ponownie” rozpoczyna zwykłą procedurę uruchamiania tej samej gry, w tym sprawdzenie logowania i sesji Epic.
+Przycisk jest nieaktywny, dopóki wysyłanie zapisów do chmury czeka lub trwa. „Zamknij” i ○ wracają do szczegółów gry.
+Po poprawnym zakończeniu ekran wyjaśnia, że launcher zamknął się przed otwarciem gry, jeśli Wine potwierdziło przekazanie,
+aplikacja zapisała zmianę, a log nie wskazuje zakończenia wczytywania ani wyświetlenia klatki lub sesja trwała krócej niż
+180 sekund. Przy braku logu lub nieznanym wyniku zapisanie innego pliku startowego daje ogólny komunikat o ponownym starcie.
+
+Jeśli aplikacja wykryła również problem z pamięcią, na tym samym ekranie pojawia się istniejące pytanie o zgodę.
+Podczas zapisywania odpowiedzi przycisk ponownego startu czeka. Po zapisaniu można ponowić próbę z nowym profilem.
+Reguły zapisu opisuje [Profil gry](GAME_PROFILES.md).
+
 ## 4. argv naszej aplikacji
 
 `runtime_launch_parse_app_args`: `--launch steam:<appid>` (lub `--launch=steam:<appid>`) i opcjonalnie `--exit-after-game`;
@@ -339,6 +357,7 @@ odpowiedź ≤ 1 MiB, limit czasu 5 s; tylko wątek roboczy.
 | `runtime.failed` | 841 sprzątanie w haku `release`/`forget` (status Steamworks / errno), 843 zapis `profiles.lst` przy porządkach (errno), 850 błędny `--launch` w argumentach aplikacji | kod |
 | `runtime.stage` | 855 rejestr z pakietu runtime (error = rodzaj × 4 + stan: rodzaj 0 `media`, 1 `dotnet`, 2 `wgi`; stan 0 scalony, 1 już był, 2 błąd), 856 strojenie pada zapisane w `.profile` (1), 857 D3D12 bez VKD3D → DXVK (1) | jak opisano |
 | `runtime.failed` | 855 scalanie rejestru nieudane (np. `ENOENT` brak pliku w pakiecie, `EINVAL` format) | errno |
+| `runtime.stage` / `runtime.failed` | 869 przekazanie startu z launchera gry | stage 1 profil zapisany, 2 odrzucona rola pliku, 3 zapisana naprawa. Failed 0 odczyt lub walidacja, 2 zapis profilu, 3 zapis znacznika, 4 zapis naprawy |
 | `runtime.stage` / `runtime.failed` | 880 przyczyna ostatniej sesji ([SESSION_REASON.md](SESSION_REASON.md)): stage = kod `SESSION_REASON_*`, dla brakującego MFC drugie zdarzenie 1000000 + rok Visual C++; failed = errno zapisu `.last` | jak opisano |
 | `runtime.stage` / `runtime.failed` | 881 „Resetuj Windows…” ([WINDOWS_RESET.md](WINDOWS_RESET.md)): 1 rozpoczęty, 2 dokończony, 3 dokończony (reszta starego drzewa czeka), 4 nie było czego resetować; failed = errno | jak opisano |
 | `runtime.stage` / `runtime.failed` | 890 reguła silnika ([GAME_PROFILES.md](GAME_PROFILES.md) 2e): 1 NW.js, 2 FNA bez FNA3D, 3 MonoGame DesktopGL, 4 SIL, 5 XNA, 10 Watcom, 11 program tylko z OpenGL; 891 klucze procesora; 892 `SteamGameId`/`SteamAppId`; 893 UDK `EULAAccepted`; 894 przepis gry (bity `RECIPE_*`: 1 grafika, 2 pamięć, 4 `dxvk.conf`, 8 argumenty, 16 wersja Windows, 32 plik, 64 klucze instalatora, 128 WineD3D, 256 widok, 512 wiersz env (1.4.3) — nigdy nazwa); 895 `LC_ALL` (1–4) | jak opisano; failed = errno |

@@ -353,7 +353,9 @@ static const NameRule NAMES[]={
  {"epicgameslauncher",0,PE_ROLE_THIRD_PARTY},{"battle.net",0,PE_ROLE_THIRD_PARTY},
  {"unins",1,PE_ROLE_TOOL},{"uninstall",0,PE_ROLE_TOOL},{"vcredist",0,PE_ROLE_TOOL},{"vc_redist",0,PE_ROLE_TOOL},
  {"dxsetup",0,PE_ROLE_TOOL},{"dxwebsetup",0,PE_ROLE_TOOL},{"crashreport",0,PE_ROLE_TOOL},{"crashhandler",0,PE_ROLE_TOOL},
+ {"crash_reporter",0,PE_ROLE_TOOL},{"crash-reporter",0,PE_ROLE_TOOL},
  {"crashpad",0,PE_ROLE_TOOL},{"crashsender",0,PE_ROLE_TOOL},{"bugsplat",0,PE_ROLE_TOOL},{"bugreport",0,PE_ROLE_TOOL},
+ {"breakpad",0,PE_ROLE_TOOL},{"bssndrpt.exe",2,PE_ROLE_TOOL},{"werfault.exe",2,PE_ROLE_TOOL},{"wargamingerrormonitor.exe",2,PE_ROLE_TOOL},
  {"errorreporter",0,PE_ROLE_TOOL},{"dotnetfx",0,PE_ROLE_TOOL},{"ndp4",1,PE_ROLE_TOOL},{"oalinst",0,PE_ROLE_TOOL},
  {"physx",0,PE_ROLE_TOOL},{"prereq",0,PE_ROLE_TOOL},{"touchup",0,PE_ROLE_TOOL},{"cleanup.exe",2,PE_ROLE_TOOL},
  {"setup.exe",2,PE_ROLE_TOOL},{"installer",0,PE_ROLE_TOOL},{"redist",0,PE_ROLE_TOOL},{"dxdiag",0,PE_ROLE_TOOL},
@@ -370,6 +372,23 @@ static int name_matches(const char *name,const NameRule *rule){
  if(rule->kind==2)return !strcmp(name,rule->text);
  if(rule->kind==1)return n>=m&&!strncmp(name,rule->text,m);
  return strstr(name,rule->text)!=NULL;
+}
+int pe_crash_reporter_name(const char *path){
+ static const NameRule reporters[]={
+  {"breakpad_server.exe",2,0},{"breakpad.exe",2,0},{"crashpad_handler.exe",2,0},
+  {"unitycrashhandler32.exe",2,0},{"unitycrashhandler64.exe",2,0},{"bssndrpt.exe",2,0},
+  {"werfault.exe",2,0},{"wargamingerrormonitor.exe",2,0},
+  {"crashreport",1,0},{"crash_reporter",1,0},{"crash-reporter",1,0},{"crashsender",1,0},
+  {"bugsplat",1,0},{"bugreport",1,0},{"errorreporter",1,0},
+ };
+ if(!path)return 0;
+ const char *base=strrchr(path,'/');base=base?base+1:path;
+ char lower[PE_PATH_MAX];size_t n=strnlen(base,sizeof(lower));
+ if(n<5||n>=sizeof(lower))return 0;
+ for(size_t i=0;i<n;++i)lower[i]=fold(base[i]);lower[n]=0;
+ if(strcmp(lower+n-4,".exe"))return 0;
+ for(size_t i=0;i<sizeof(reporters)/sizeof(reporters[0]);++i)if(name_matches(lower,&reporters[i]))return 1;
+ return 0;
 }
 int pe_classify_path(const char *path){
  if(!path)return PE_ROLE_TOOL;

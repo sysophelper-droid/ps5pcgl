@@ -623,6 +623,23 @@ z poprawką znika) usuwa też odpowiedź. Diagnostyka `runtime.stage 906`:
 nie była krótka (albo jej czasy nieznane), 10 Tak, 11 Nie; błąd = errno —
 nigdy nazwa gry ani adresy z wiersza. Domyślne włączenie dla wszystkich gier dopiero po kolejnych grach bez regresji.
 
+### Automatyczne zmiany po sesji (1.4.5)
+
+Po przekazaniu przez launcher gry aplikacja może zapisać inny plik uruchomieniowy, argumenty i katalog roboczy. W grze Epic
+zapisuje także, czy przekazany program używa argumentów sklepu. Wartości jednorazowe są usuwane z zapisywanych argumentów.
+Ekran wyniku dostaje kody faktycznie zapisanych zmian i pokazuje ich stałe etykiety po nieudanej sesji.
+„Ostatnio grane”, ocena zgodności i przyczyna zakończenia sesji służą do wyświetlania informacji o grze.
+
+Przy starcie aplikacja może przywrócić wykryty plik, argumenty i katalog, jeśli zapisane nadpisanie wskazuje pomocnika
+i znacznik przekazania wskazuje ten sam plik. Gdy znacznika brakuje, aplikacja przywraca tylko wykryty plik i wymaga
+wszystkich trzech nadpisań oraz znanej nazwy programu zgłaszającego awarie. Wybór pomocnika w edytorze jest zapisywany
+obok profilu w `<stem>.exe.bin` i ma pierwszeństwo. Jeśli zapis naprawy się nie powiedzie, bieżący start używa wykrytego
+pliku.
+
+Prefiks, rejestr, redystrybucje i wybór grafiki są przygotowywane przed startem. Program przekazywany przez launcher jest
+znany dopiero po jego uruchomieniu. Poprawka pamięci wymaga odpowiedzi gracza i ma własne pytanie na ekranie wyniku.
+Przebieg opisuje [Uruchamianie gier](GAME_LAUNCH.md). Próby są w `GAME_LAUNCH_VERIFICATION.md`.
+
 ### Rekord binarny v1–v11 (`<katalog profili>/steam-<appid>.bin`)
 
 Little endian. Nagłówek: `"PS5GPRF\0"` @0, u32 wersja (1–11) @8, u32 rozmiar całkowity @12, u32 app id @16,

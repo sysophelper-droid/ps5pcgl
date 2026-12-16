@@ -96,9 +96,10 @@ int game_data_remove_dir(const char *path,uint64_t *bytes){
 }
 /* The files of one game in a root of files ("<root>/<base>"): the root must be a real directory (a link: refused, nothing below its
  * target touched), each name is looked up and unlinked relative to the opened root (a link itself, never a directory). For the
- * profile record "<stem>.bin" also its staging copy and the files beside it (game_profile.c): "<stem>.x.bin" (runtime .37 / 1.4.3)
- * and "<stem>.y.bin" (1.4.4) with their staging copies. 1 something removed, 0 nothing there, -1 errno. */
-static const char *const BESIDE[5]={".bin.tmp",".x.bin",".x.bin.tmp",".y.bin",".y.bin.tmp"};
+ * profile record "<stem>.bin" also its staging copy and its settings and executable choice files (game_profile.c)
+ * with their staging copies. 1 something removed, 0 nothing there, -1 errno. */
+static const char *const BESIDE[]={".bin.tmp",".x.bin",".x.bin.tmp",".y.bin",".y.bin.tmp",".exe.bin",".exe.bin.tmp"};
+enum {BESIDE_COUNT=sizeof(BESIDE)/sizeof(BESIDE[0])};
 static int remove_files(int root,const char *file,int beside,uint64_t *bytes){
     char dir[PATH],name[PATH];if(root_path(root,dir))return -1;size_t dl=strlen(dir),bl;
     if(strncmp(file,dir,dl)||file[dl]!='/'||!file[dl+1]||strchr(file+dl+1,'/'))return refuse(EPERM);
@@ -106,7 +107,7 @@ static int remove_files(int root,const char *file,int beside,uint64_t *bytes){
     struct stat rs;if(lstat(dir,&rs))return errno==ENOENT?0:-1;
     if(!S_ISDIR(rs.st_mode))return refuse(ENOTDIR);   /* "profiles" a link: the files it leads to are not ours to remove */
     AppDir *d=open_dir(dir,&rs);if(!d)return -1;int fd=app_dir_fd(d),rc=0;
-    for(unsigned i=0;i<=(beside?5u:0u)&&rc>=0;++i){
+    for(unsigned i=0;i<=(beside?BESIDE_COUNT:0u)&&rc>=0;++i){
         if(i&&snprintf(name,PATH,"%.*s%s",(int)(bl-4),base,BESIDE[i-1])>=PATH){rc=-1;errno=ENAMETOOLONG;break;}
         const char *n=i?name:base;struct stat st;
         if(fstatat(fd,n,&st,AT_SYMLINK_NOFOLLOW)){if(errno!=ENOENT)rc=-1;continue;}
@@ -166,7 +167,7 @@ static int list_root(int root,Found *f,unsigned *n,GameDataScan *out,atomic_int 
         if(dots(e))continue;
         if(++seen>GAME_DATA_DIR_ENTRIES){out->more=1;break;}
         uint32_t id=name_id(e,suffix[root],root==ROOT_CLOUD);
-        for(unsigned i=0;!id&&root==ROOT_PROFILES&&i<5;++i)id=name_id(e,BESIDE[i],0);   /* also a game with only files beside a record */
+        for(unsigned i=0;!id&&root==ROOT_PROFILES&&i<BESIDE_COUNT;++i)id=name_id(e,BESIDE[i],0);   /* also a game with only files beside a record */
         if(root==ROOT_CLOUD&&GAME_ID_IS_STEAM(id)&&(e[0]<'0'||e[0]>'9'))id=0;   /* Steam keeps its state under the bare AppID */
         if(id&&game_id_valid(id))found_add(f,n,id,part[root],out);else ++out->skipped;
     }
@@ -181,7 +182,7 @@ static void measure(GameDataItem *it,Walk *w){
         if(rc)continue;
         size_t pl=strlen(path);
         if(part==GAME_DATA_PROFILE&&pl>4&&pl+16<PATH)   /* the files beside the record count too (a game may have only those) */
-            for(unsigned i=0;i<5;++i){memcpy(w->path,path,pl-4);strcpy(w->path+pl-4,BESIDE[i]);if(!lstat(w->path,&st)&&S_ISREG(st.st_mode))it->bytes+=(uint64_t)st.st_size;}
+            for(unsigned i=0;i<BESIDE_COUNT;++i){memcpy(w->path,path,pl-4);strcpy(w->path+pl-4,BESIDE[i]);if(!lstat(w->path,&st)&&S_ISREG(st.st_mode))it->bytes+=(uint64_t)st.st_size;}
         if(lstat(path,&st))continue;
         if(S_ISREG(st.st_mode)){it->bytes+=(uint64_t)st.st_size;continue;}
         if(!S_ISDIR(st.st_mode)||(part!=GAME_DATA_PREFIX&&part!=GAME_DATA_CLOUD))continue;
