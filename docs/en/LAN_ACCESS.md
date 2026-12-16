@@ -8,6 +8,8 @@ A browser or FTP client on the same home network sends games to the console into
 add a completed import as a local game. Network access works while the player has switched it on and the app is open.
 [Local games](LOCAL_GAMES.md)
 
+> **1.4.5:** the "Network access" row is hidden on the console — the 2026-12-16 trial showed that the file layer (descriptor-relative operations through libkernel) does not reach the drives there (USB not listed, FTP writes failed). The code and host tests stay; finishing it is in the backlog.
+
 ## 1. On the console
 
 Settings > Library and downloads > **Network access** (Off / On).

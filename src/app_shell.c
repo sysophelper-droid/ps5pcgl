@@ -209,7 +209,11 @@ static void push_group_items(AppShell *s,const UiModel *m,unsigned group)
         push(s,APP_ITEM_SET_TARGET,prefs&&m->storage_ready);
         if(m->offline.feature==UI_FEATURE_READY)push(s,APP_ITEM_OFFLINE,1);
         if(m->updates_feature==UI_FEATURE_READY)push(s,APP_ITEM_SET_GAME_UPDATES,1);
+        /* 1.4.5 release: hidden on the console - its file layer cannot reach the drives there yet (BACKLOG 2026-12-16
+         * "Dostep przez siec"); host tests keep the row. */
+#if !(defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP)
         if(m->lan_web.feature==UI_FEATURE_READY)push(s,APP_ITEM_SET_LAN_WEB,m->lan_web.state!=UI_LAN_WEB_STOPPING);
+#endif
         push(s,APP_ITEM_SET_TILES,prefs);
         push(s,APP_ITEM_SET_SYNC,prefs);
         push(s,APP_ITEM_SET_SGDB,m->sgdb_key!=UI_SGDB_KEY_BUSY);   /* square on it: "Usuń klucz" */

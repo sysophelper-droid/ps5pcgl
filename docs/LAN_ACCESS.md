@@ -8,6 +8,8 @@ Przeglądarka albo klient FTP w tej samej sieci domowej wysyła gry na konsolę 
 Z przeglądarki można dodać ukończony import jako grę lokalną. Dostęp działa, gdy gracz włączył przełącznik i aplikacja
 jest otwarta. [Gry lokalne](LOCAL_GAMES.md)
 
+> **1.4.5:** pozycja „Dostęp przez sieć” jest ukryta na konsoli — próba 2026-12-16 pokazała, że warstwa plików (operacje względem deskryptorów przez libkernel) nie dociera tam do dysków (USB nie na liście, zapis FTP nieudany). Kod i testy hosta zostają; dokończenie w backlogu.
+
 ## 1. Na konsoli
 
 Ustawienia > Biblioteka i pobieranie > **Dostęp przez sieć** (Wyłączone / Włączone).
