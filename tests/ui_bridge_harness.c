@@ -4284,6 +4284,24 @@ static int sync_cloud(void)
     CHECK(cloud_sync_calls == starts + 1 && cloud_phase == UI_CLOUD_PHASE_BEFORE && cloud_appid == play.appid &&
           m->notice == UI_NOTICE_CLOUD_FAILED && m->notice_at == clock_ms && !m->cloud.done, 7383);
     ui_bridge_frame_presented(b);
+    /* A second launch times out waiting for a manual retry. If that retry completes between the
+     * launch's last poll and Skip, the skip must not clear its unread result. */
+    UiIntent cancel = {UI_INTENT_LAUNCH_CANCEL, play.appid, 0};
+    CHECK(!ui_bridge_intent(b, &cancel, clock_ms), 7410);
+    CHECK(!ui_bridge_intent(b, &manual, clock_ms), 7411);
+    CHECK(!ui_bridge_intent(b, &play, clock_ms), 7412);
+    m = launch_wait(b, UI_LAUNCH_CLOUD);
+    CHECK(m->launch.state == UI_LAUNCH_CLOUD, 7413);
+    clock_ms += UI_CLOUD_START_WAIT_MS;
+    cloud_fail_on_read = 2;
+    ui_bridge_sync(b, &net, &r, clock_ms);
+    CHECK(m->launch.state == UI_LAUNCH_FAILED && m->launch.cloud_failed && cloud_state.state == UI_CLOUD_FAILED, 7414);
+    UiIntent skip = {UI_INTENT_LAUNCH_SKIP_CLOUD, play.appid, 0};
+    int dismissed = cloud_dismiss_calls;
+    CHECK(!ui_bridge_intent(b, &skip, clock_ms) && cloud_dismiss_calls == dismissed, 7415);
+    ui_bridge_sync(b, &net, &r, ++clock_ms);
+    CHECK(m->notice == UI_NOTICE_CLOUD_FAILED && m->notice_at == clock_ms &&
+          m->launch.steps[UI_LAUNCH_STEP_CLOUD] == UI_STEP_SKIPPED, 7416);
     ui_bridge_destroy(b);
     printf("{\"sync_cloud\":true}\n");
     return 0;

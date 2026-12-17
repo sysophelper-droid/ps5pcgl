@@ -266,3 +266,11 @@ ręcznie (plik `config.cfg` przeniesiony z weryfikacją SHA-1 zgodną z chmurą,
 `steam_cloud_prepare_folders` zakłada foldery reguł `ufs` (Windows) i `remote` gbe w prefiksie (0777, istniejąca pisownia, plik po
 drodze = reguła pominięta) przed każdym startem gry Steam, także z wyłączoną synchronizacją; `cloud.stage 13` (liczba) /
 `cloud.failed 13` (errno). Opis: [STEAM_INSTALL_L2.md](STEAM_INSTALL_L2.md) §4.
+
+## Wynik ręcznej synchronizacji przy starcie gry (1.4.6)
+
+Steam, Epic i GOG korzystają ze wspólnego miejsca na stan Cloud. Most UI odczytuje wynik ręcznej synchronizacji
+przed ponowieniem lub synchronizacją poprzedzającą start gry. Pierwsze powiadomienie czeka na pokazanie klatki
+albo upływ `UI_NOTICE_MS` ([GPU_RENDERER.md](GPU_RENDERER.md)). Po 10 s oczekiwania na wolne miejsce gracz może
+pominąć synchronizację przed startem. Od 1.4.6 ta decyzja dotyczy tylko operacji rozpoczętej przez bieżący start gry.
+Ręczna synchronizacja zachowuje wynik nawet wtedy, gdy zakończyła się między ostatnim odczytem stanu a decyzją gracza.

@@ -2758,7 +2758,11 @@ static int launch_intent(UiBridge *b, const UiIntent *in)
     case UI_INTENT_LAUNCH_SKIP_CLOUD:
         if (l->state != UI_LAUNCH_FAILED || !l->cloud_failed) return 1;
         if (ui_system_blocks_launch(&b->model.system)) { notice(b, system_gate_notice(&b->model.system)); return 1; }   /* the failed screen stays */
-        if (b->ops.cloud_dismiss) b->ops.cloud_dismiss(b->ops.context);
+        /* A timeout waiting for the shared slot also offers Skip. Dismissing another sync here
+         * could cancel an upload or drop a manual result completed since the last poll. */
+        if (b->cloud_started && b->model.cloud.appid == l->appid &&
+            b->model.cloud.phase == UI_CLOUD_PHASE_BEFORE && b->ops.cloud_dismiss)
+            b->ops.cloud_dismiss(b->ops.context);
         l->steps[UI_LAUNCH_STEP_CLOUD] = UI_STEP_SKIPPED;
         launch_runtime(b);
         return 0;

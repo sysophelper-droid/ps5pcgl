@@ -267,3 +267,11 @@ manually (the `config.cfg` file moved with SHA-1 verification matching the cloud
 `steam_cloud_prepare_folders` creates the folders of the (Windows) `ufs` rules and gbe's `remote` in the prefix (0777, existing
 spelling, a file on the way = rule skipped) before every start of a Steam game, also with sync off; `cloud.stage 13` (count) /
 `cloud.failed 13` (errno). Description: [STEAM_INSTALL_L2.md](STEAM_INSTALL_L2.md) §4.
+
+## Manual sync results during game launch (1.4.6)
+
+Steam, Epic and GOG share a single Cloud status slot. The UI bridge reads the manual sync result before a retry
+or pre-launch sync. The first notice waits for a presented frame or the `UI_NOTICE_MS` timeout
+([GPU_RENDERER.md](GPU_RENDERER.md)). After 10 s waiting for a free slot, the player can skip pre-launch sync.
+From 1.4.6 this choice only dismisses a sync started by the current launch.
+A manual sync keeps its result even when it finishes between the last poll and the player's decision.
