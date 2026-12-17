@@ -205,6 +205,47 @@ class AppUpdateTests(unittest.TestCase):
         self.assertEqual(self.run_json('resume',self.app,self.upd)['rc'],0)
         # nothing newer now
         self.assertEqual(self.install()['check'],1)
+    def test_unchanged_files_keep_their_inode_and_have_an_independent_backup(self):
+        extra={'assets/keep.png':b'same','assets/fix.png':b'mode','other.elf':b'exe','assets/change.png':b'AAAA'}
+        old=self.installed(extra=extra)
+        _,new=self.make_zip('1.3.1',app_files('1.3.1',{**extra,'assets/change.png':b'BBBB'}))
+        keep=['assets/keep.png','lapy.elf']
+        (self.app/'lapy.elf').chmod(0o755)
+        (self.app/'other.elf').chmod(0o644)
+        (self.app/'assets/fix.png').chmod(0o755)
+        (self.app/'assets/keep.png').chmod(0o644)
+        before={name:(self.app/name).stat().st_ino for name in old}
+        self.assertEqual(self.install()['rc'],0)
+        self.assertEqual(read_tree(self.app),{**old,**new})
+        self.assertEqual(read_tree(self.upd/'prev'),old)
+        for name in keep:
+            self.assertEqual((self.app/name).stat().st_ino,before[name])
+            self.assertNotEqual((self.upd/'prev'/name).stat().st_ino,before[name])
+        for name,mode in [('other.elf',0o755),('assets/fix.png',0o644),('assets/change.png',0o644)]:
+            st=(self.app/name).stat()
+            self.assertNotEqual(st.st_ino,before[name])
+            self.assertEqual(stat.S_IMODE(st.st_mode),mode)
+        self.assertEqual(self.run_json('rollback',self.app,self.upd)['rc'],0)
+        self.assertEqual(read_tree(self.app),old)
+        for name in keep:self.assertEqual((self.app/name).stat().st_ino,before[name])
+
+    def test_resume_rechecks_live_files_kept_during_backup(self):
+        old=self.installed();self.make_zip('1.3.1')
+        api=self.api([self.release('1.3.1')])
+        exe=self.app/'lapy.elf';exe.chmod(0o755)
+        for n in range(1,30):
+            shutil.rmtree(self.upd,ignore_errors=True)
+            out=self.run_raw('install',self.app,self.upd,api,self.assets,0,n)
+            self.assertEqual(out.returncode,77,out.stderr)
+            if 'state=2' in (self.upd/'journal').read_text():break
+        else:self.fail('did not reach SWAP')
+        self.assertFalse((self.upd/'staging/PPSA99587/lapy.elf').exists())
+        self.assertEqual((self.upd/'prev.tmp/lapy.elf').read_bytes(),old['lapy.elf'])
+        exe.write_bytes(b'xxxx')
+        self.assertEqual(self.run_json('resume',self.app,self.upd)['rc'],3)
+        self.assertEqual(read_tree(self.app),old)
+        self.assertFalse((self.upd/'journal').exists())
+
     def test_prerelease_needs_the_test_channel(self):
         self.installed('1.3.0');self.make_zip('1.3.1')
         rel=[self.release('1.3.1',prerelease=True)]
@@ -356,6 +397,7 @@ class AppUpdateTests(unittest.TestCase):
         return outcomes,n
     def test_interrupted_install_is_finished_or_discarded(self):
         old=self.installed('1.3.0');_,files=self.make_zip('1.3.1');new={**files,'old_only.txt':b'old'}
+        exe=self.app/'lapy.elf';exe.chmod(0o755);inode=exe.stat().st_ino
         p=self.api([self.release('1.3.1')])
         def run(n):
             write_tree(self.app,old)
@@ -363,6 +405,7 @@ class AppUpdateTests(unittest.TestCase):
             shutil.rmtree(self.upd,ignore_errors=True)
             return self.run_raw('install',self.app,self.upd,p,self.assets,0,n)
         def after(n,r):
+            self.assertEqual(exe.stat().st_ino,inode,f'checkpoint {n}')
             if r==1:self.assertEqual(read_tree(self.upd/'prev'),old,f'checkpoint {n}')
         outcomes,n=self.crash_loop(run,old,new,after)
         self.assertIn(2,outcomes);self.assertIn(1,outcomes);self.assertGreater(n,8)

@@ -51,7 +51,7 @@ jest Title ID).
 | `staging/PPSA99587/` | rozpakowana nowa wersja |
 | `staging.lst` | SHA-256, rozmiar i nazwa każdego pliku staging (po walidacji, przed stanem 1) |
 | `prev/` | pełna kopia poprzedniej wersji (do wycofania) |
-| `prev.lst` | lista SHA-256 kopii (liczona przy kopiowaniu) |
+| `prev.lst` | lista SHA-256 kopii (liczona przy przygotowaniu kopii) |
 | `prev.added` | pliki dodane przez podmianę (przywrócenie je usuwa) |
 | `prev.tmp/`, `prev.lst.tmp`, `prev.added.tmp`, `remove.lst` | pliki tymczasowe w trakcie podmiany |
 | `check.next` | najbliższe dozwolone zapytanie API po 403/429 (najwyżej 24 h naprzód; wartości bezsensowne ignorowane) |
@@ -73,6 +73,13 @@ jest Title ID).
 | 2 | SWAP | `prev.tmp` → `prev` (stara kopia usuwana dopiero teraz), każdy plik staging przez `rename` na swoje miejsce, usunięcie plików z `remove.lst` | dokończone przy następnym starcie (pliki już zwalidowane); gdy się nie da → stan 4 |
 | 3 | CLEANUP | usunięcie staging, zipa i list; dziennik na końcu | sprzątanie dokończone |
 | 4 | RESTORE | folder aplikacji odtwarzany z `prev` (idempotentnie) | powtarzane przy następnym starcie; nigdy nie idzie z powrotem do przodu |
+
+**1.4.6 (O18).** Podczas instalacji i wycofania aktualizator porównuje rozmiar, SHA-256 i uprawnienia
+(0755 dla `.bin`, `.elf`, `.prx`, `.sprx`, 0644 dla reszty). Gdy pasują i plik ma jedno dowiązanie,
+zachowuje zainstalowany plik. Zweryfikowaną kopię ze staging przenosi do `prev.tmp`, oszczędzając jeden zapis
+zawartości pliku. Kopia jest niezależna. Nadal trzeba rozpakować cały pakiet i mieć miejsce na pełną kopię.
+Przed podmianą i przy wznowieniu w stanie 2 każdy wpis `staging.lst` nieobecny w staging musi odpowiadać
+plikowi na miejscu (również po wcześniejszym `rename`). Niezgodność uruchamia przywracanie z kopii.
 
 Każdy `rename` jest atomowy w obrębie `/data`: każda ścieżka to zawsze stary albo nowy plik; działający `eboot.bin` zachowuje
 swój stary i-węzeł. Przed każdym zapisem dziennika foldery dotknięte przez `rename` lub kopię są `fsync`owane; staging jest

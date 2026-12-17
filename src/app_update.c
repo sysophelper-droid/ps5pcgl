@@ -519,11 +519,14 @@ static int list_read(const char *path,List *l,int hashed){
     memory_free(s);if(rc){errno=EINVAL;return -1;}return 0;
 }
 /* Executables 0755, everything else 0644 (install and rollback alike). */
+static mode_t package_mode(const char *name){
+    const char *dot=strrchr(name,'.');
+    return dot&&(!strcmp(dot,".bin")||!strcmp(dot,".elf")||!strcmp(dot,".prx")||!strcmp(dot,".sprx"))?0755:0644;
+}
 static int normalize_modes(const char *dir,const List *l){
     for(unsigned i=0;i<l->count;++i){
-        char p[APP_PATHS_MAX];const char *dot=strrchr(l->name[i],'.');
-        int exe=dot&&(!strcmp(dot,".bin")||!strcmp(dot,".elf")||!strcmp(dot,".prx")||!strcmp(dot,".sprx"));
-        if(join(p,sizeof(p),dir,l->name[i])||chmod(p,exe?0755:0644))return -1;
+        char p[APP_PATHS_MAX];
+        if(join(p,sizeof(p),dir,l->name[i])||chmod(p,package_mode(l->name[i])))return -1;
     }
     return 0;
 }
@@ -573,18 +576,48 @@ static int rotate(const Dirs *d){
     for(unsigned i=0;i<2;++i){if(wpath(a,d,lists[i][0])||wpath(b,d,lists[i][1]))return -1;if(exists(a)&&rename(a,b))return -1;}
     return fsync_dir(d->work);
 }
-/* State 2 check before anything is activated: every file still staged is in staging.lst with its size and SHA-256. */
+static int matches_mode(const char *path,const char *name){
+    struct stat st;
+    return !lstat(path,&st)&&S_ISREG(st.st_mode)&&st.st_nlink==1&&(st.st_mode&07777)==package_mode(name);
+}
+/* An identical staged file can become the independent backup. Both trees are still disposable in
+ * state 1. This saves one write of its contents and keeps the installed inode, also on rollback. */
+static int backup_file(const char *live,const char *backup,const char *src,const List *stage_l,
+                       List *app,unsigned i,unsigned char *buf,atomic_int *cancel){
+    const char *name=app->name[i];
+    int k=list_find(stage_l,name);
+    if(k>=0&&app->size[i]==stage_l->size[k]&&matches_mode(live,name)){
+        int rc=hash_file(live,app->size[i],cancel,0,app->sha[i],NULL);
+        if(rc)return rc;
+        if(!strcmp(app->sha[i],stage_l->sha[k])){
+            char file[APP_PATHS_MAX],hex[65];
+            if(safe_parents(src,name,0)||join(file,sizeof(file),src,name)||!matches_mode(file,name))return APP_UPDATE_E_PACKAGE;
+            rc=hash_file(file,app->size[i],cancel,0,hex,NULL);
+            if(rc)return rc;
+            if(strcmp(hex,app->sha[i]))return APP_UPDATE_E_PACKAGE;
+            if(rename(file,backup))return APP_UPDATE_E_IO;
+            CRASH();
+            return 0;
+        }
+    }
+    return copy_file(live,backup,buf,app->sha[i])?APP_UPDATE_E_IO:0;
+}
+/* State 2: every file not in staging (kept in place or already moved on a previous run)
+ * must match the target in the app folder. Never trust a missing staged file as proof. */
 static int verify_staged(const Dirs *d){
     char src[APP_PATHS_MAX],p[APP_PATHS_MAX];List want,have;int rc;
     if(staged(d,src)||wpath(p,d,"staging.lst"))return APP_UPDATE_E_IO;
     if(list_init(&want))return APP_UPDATE_E_MEMORY;
     if(list_init(&have)){list_free(&want);return APP_UPDATE_E_MEMORY;}
     rc=list_read(p,&want,1)?APP_UPDATE_E_PACKAGE:is_dir(src)?list_tree(src,"",0,&have,1):0;
-    for(unsigned i=0;!rc&&i<have.count;++i){
-        int k=list_find(&want,have.name[i]);char hex[65],f[APP_PATHS_MAX];
-        if(k<0||join(f,sizeof(f),src,have.name[i])){rc=APP_UPDATE_E_PACKAGE;break;}
-        rc=hash_file(f,want.size[k],NULL,0,hex,NULL);
-        if(!rc&&strcmp(hex,want.sha[k]))rc=APP_UPDATE_E_PACKAGE;
+    for(unsigned i=0;!rc&&i<have.count;++i)
+        if(list_find(&want,have.name[i])<0)rc=APP_UPDATE_E_PACKAGE;
+    for(unsigned i=0;!rc&&i<want.count;++i){
+        const char *name=want.name[i],*root=list_find(&have,name)>=0?src:d->app;
+        char hex[65],f[APP_PATHS_MAX];
+        if(safe_parents(root,name,0)||join(f,sizeof(f),root,name)||!matches_mode(f,name)){rc=APP_UPDATE_E_PACKAGE;break;}
+        rc=hash_file(f,want.size[i],NULL,0,hex,NULL);
+        if(!rc&&strcmp(hex,want.sha[i]))rc=APP_UPDATE_E_PACKAGE;
     }
     list_free(&want);list_free(&have);return rc;
 }
@@ -597,14 +630,17 @@ static int forward(const Dirs *d){
     if(list_init(&stage_l)){list_free(&l);return APP_UPDATE_E_MEMORY;}
     if(list_init(&backup)){list_free(&l);list_free(&stage_l);return APP_UPDATE_E_MEMORY;}
     rc=is_dir(src)?list_tree(src,"",0,&l,1):0;
-    unsigned moved=0;
-    for(unsigned i=0;!rc&&i<l.count;++i,++moved){
+    if(!rc&&(wpath(p,d,"staging.lst")||list_read(p,&stage_l,1)))rc=APP_UPDATE_E_IO;
+    for(unsigned i=0;!rc&&i<l.count;++i){
         char a[APP_PATHS_MAX],b[APP_PATHS_MAX];
         if(safe_parents(src,l.name[i],0)||safe_parents(d->app,l.name[i],1)||join(a,sizeof(a),src,l.name[i])||join(b,sizeof(b),d->app,l.name[i])||rename(a,b))rc=APP_UPDATE_E_IO;
         else CRASH();
     }
-    {int e=errno;unsigned all=l.count;l.count=moved;if((fsync_parents(d->app,&l)|fsync_parents(src,&l))&&!rc)rc=APP_UPDATE_E_IO;l.count=all;errno=e;}
-    if(!rc&&(wpath(p,d,"staging.lst")||list_read(p,&stage_l,1)))rc=APP_UPDATE_E_IO;
+    /* A resumed swap also covers parents of files moved before the interruption. */
+    int saved_error=errno;
+    int sync_error=fsync_parents(d->app,&stage_l)|fsync_parents(src,&stage_l);
+    if(rc)errno=saved_error;
+    else if(sync_error)rc=APP_UPDATE_E_IO;
     if(!rc&&(wpath(p,d,"prev.lst")||list_read(p,&backup,1)))rc=APP_UPDATE_E_IO;
     if(!rc&&(wpath(p,d,"remove.lst")||list_read(p,&l,0)<0))rc=APP_UPDATE_E_IO;
     for(unsigned i=0;!rc&&i<l.count;++i){
@@ -666,7 +702,8 @@ static int complete(const Dirs *d,int op){
  * afterwards (rollback: what the version left added); only those of the backup that the staged generation lacks count. */
 static int swap(const Dirs *d,int op,const List *remove,atomic_int *cancel,const Relay *r){
     char tmp[APP_PATHS_MAX],p[APP_PATHS_MAX];List app={0},stage_l={0},added={0},rm={0};int rc;unsigned char *buf=NULL;
-    if(wpath(tmp,d,"prev.tmp"))return APP_UPDATE_E_IO;
+    char src[APP_PATHS_MAX];
+    if(wpath(tmp,d,"prev.tmp")||staged(d,src))return APP_UPDATE_E_IO;
     if(list_init(&app)||list_init(&stage_l)||list_init(&added)||list_init(&rm)||!(buf=memory_alloc(COPY_CHUNK))){rc=APP_UPDATE_E_MEMORY;goto out;}
     status_set(APP_UPDATE_STAGE_BACKUP,0,0,0,0);
     if(wpath(p,d,"staging.lst")||list_read(p,&stage_l,1)){rc=APP_UPDATE_E_IO;goto out;}
@@ -678,14 +715,16 @@ static int swap(const Dirs *d,int op,const List *remove,atomic_int *cancel,const
         char a[APP_PATHS_MAX],b[APP_PATHS_MAX];
         if(cancel&&atomic_load(cancel)){rc=APP_UPDATE_E_CANCELLED;goto abort;}
         if(safe_parents(d->app,app.name[i],0)||safe_parents(tmp,app.name[i],1)||join(a,sizeof(a),d->app,app.name[i])||
-           join(b,sizeof(b),tmp,app.name[i])||copy_file(a,b,buf,app.sha[i])){rc=APP_UPDATE_E_IO;goto abort;}
+           join(b,sizeof(b),tmp,app.name[i])){rc=APP_UPDATE_E_IO;goto abort;}
+        rc=backup_file(a,b,src,&stage_l,&app,i,buf,cancel);
+        if(rc)goto abort;
         done+=app.size[i];if(r&&r->fn)r->fn(r->ctx,APP_UPDATE_STAGE_BACKUP,done,app.bytes);
     }
     for(unsigned i=0;i<stage_l.count;++i)if(list_find(&app,stage_l.name[i])<0)(void)list_add(&added,stage_l.name[i],0,NULL);
     for(unsigned i=0;remove&&i<remove->count;++i)if(list_find(&app,remove->name[i])>=0&&list_find(&stage_l,remove->name[i])<0)(void)list_add(&rm,remove->name[i],0,NULL);
     if(wpath(p,d,"prev.lst.tmp")||list_write(p,&app,1)||wpath(p,d,"prev.added.tmp")||list_write(p,&added,0)||
        wpath(p,d,"remove.lst")||list_write(p,&rm,0)){rc=APP_UPDATE_E_IO;goto abort;}
-    if(fsync_parents(tmp,&app)||fsync_dir(d->work)){rc=APP_UPDATE_E_IO;goto abort;}
+    if(fsync_parents(tmp,&app)||fsync_parents(src,&stage_l)||fsync_dir(d->work)){rc=APP_UPDATE_E_IO;goto abort;}
     CRASH();
     if(cancel&&atomic_load(cancel)){rc=APP_UPDATE_E_CANCELLED;goto abort;}
     status_set(APP_UPDATE_STAGE_SWAP,0,0,0,0);

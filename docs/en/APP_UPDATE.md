@@ -50,7 +50,7 @@ a title ID).
 | `staging/PPSA99587/` | the unpacked new version |
 | `staging.lst` | SHA-256, size and name of every staged file (after validation, before state 1) |
 | `prev/` | full copy of the previous version (for rollback) |
-| `prev.lst` | SHA-256 list of the backup (taken while copying) |
+| `prev.lst` | SHA-256 list of the backup (taken while preparing the backup) |
 | `prev.added` | files the swap added (a restore deletes them) |
 | `prev.tmp/`, `prev.lst.tmp`, `prev.added.tmp`, `remove.lst` | temporaries during a swap |
 | `check.next` | next allowed API request after 403/429 (at most 24 h ahead; absurd values ignored) |
@@ -72,6 +72,13 @@ a title ID).
 | 2 | SWAP | `prev.tmp` → `prev` (the old backup dropped only now), every staged file `rename`d into place, files in `remove.lst` deleted | finished at the next start (files already validated); if that fails → state 4 |
 | 3 | CLEANUP | staging, zip and lists removed; journal last | cleanup finished |
 | 4 | RESTORE | app folder restored from `prev` (idempotent) | repeated at the next start; never rolled forward again |
+
+**1.4.6 (O18).** During install and rollback the updater checks size, SHA-256 and permissions
+(0755 for `.bin`, `.elf`, `.prx`, `.sprx`, 0644 for the rest). If they match and the file has one link,
+it keeps the installed file in place. It moves the verified staged copy into `prev.tmp`, saving one write
+of the file contents. The backup is independent. A full unpack and space for the full backup are still required.
+Before activation and on recovery in state 2, each `staging.lst` entry missing from staging must match the installed
+file (including after a previous `rename`). A mismatch triggers restoration from backup.
 
 Each `rename` is atomic within `/data`: every path is always the old or the new file; the running `eboot.bin` keeps its old
 inode. Before every journal write the folders touched by a `rename` or copy are `fsync`ed; staging is `fsync`ed before

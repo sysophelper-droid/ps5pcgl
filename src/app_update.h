@@ -15,7 +15,8 @@
  * (regular files and folders only, sce_sys/param.json titleId PPSA99587, contentVersion == the tag and above the installed
  * version, eboot.bin present), then a journaled swap of the app folder (<homebrew>/PPSA99587, the real folder /app0 shows):
  *   state 1 BACKUP  - full copy of the app folder into <work>/prev.tmp, list of files the swap adds (prev.added.tmp),
- *                     list of files the swap removes (remove.lst). Interrupted: discarded, app folder untouched.
+ *                     list of files the swap removes (remove.lst). For matching size, hash and mode the staged file
+ *                     itself becomes the backup and the installed file stays in place. Interrupted: discarded, app untouched.
  *   state 2 SWAP    - prev.tmp -> prev (the old backup is dropped only now), then every staged file is renamed over its
  *                     place in the app folder (same file system: one atomic rename each, so every path is always either
  *                     the old or the new file; the running eboot.bin keeps its old inode), then remove.lst is deleted.
@@ -37,7 +38,7 @@
  * size and name of every staged file, written after validation, before state 1); prev/ with prev.lst (SHA-256 list of the
  * backup, taken while copying) and prev.added (names the swap added: deleted by a rollback); prev.tmp/, prev.lst.tmp,
  * prev.added.tmp, remove.lst during a swap; check.next (next allowed API request after 403/429, at most 24 h ahead).
- * Robustness: staged files are verified against staging.lst before any is activated (and again on recovery: a mismatch
+ * Robustness: staged and kept files are verified against staging.lst before activation (and again on recovery: a mismatch
  * restores, never rolls forward); a rollback copies prev only when every file matches prev.lst; restore() checks each
  * backup file against prev.lst before renaming it in. No path component under the work root or the app folder may be a
  * link (lstat on every level, files opened O_NOFOLLOW|O_NONBLOCK, temporaries O_EXCL); remove.lst / prev.added entries
