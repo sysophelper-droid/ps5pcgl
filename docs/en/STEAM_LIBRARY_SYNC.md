@@ -98,3 +98,11 @@ Legacy service (Mac): `/v1/playtime` pages set step 3 with the number of entries
    “Sync failed — showing the cached library.” and “Retry”; with the network back, does “Retry” end with
    “Synced…”?
 
+
+## Sync timing (O13, 1.4.6)
+
+Read the `error` field of `steam.result` events in milliseconds during the first sync.
+The `result` codes cover waiting for licences (70), PICS packages (71), total app access request time (72),
+total PICS app data time (73), playtime (74), classification including owned games (75) and total elapsed time
+until the complete catalogue is handed off (76). The total includes preparation. A missing 76 means the total is unavailable.
+Values saturate at 8,388,608 ms. Compare with a manual sync on the same account.

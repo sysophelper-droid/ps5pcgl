@@ -96,3 +96,11 @@ Usługa legacy (Mac): strony `/v1/playtime` ustawiają krok 3 z liczbą pobranyc
 5. Wyłączona sieć (kabel/Wi-Fi) w trakcie synchronizacji Steam: czy pojawia się „Ponowna próba synchronizacji za N s…”
    z powodem, potem „Synchronizacja nie powiodła się — biblioteka z pamięci.” i „Ponów”; po włączeniu sieci „Ponów” kończy
    się „Zsynchronizowano…”?
+
+## Czas synchronizacji (O13, 1.4.6)
+
+W logu z pierwszej synchronizacji odczytaj pole `error` zdarzeń `steam.result` w milisekundach.
+Kody `result` oznaczają oczekiwanie na licencje (70), pakiety PICS (71), sumę zapytań o dostęp do aplikacji (72),
+sumę pobrań danych aplikacji PICS (73), czas gry (74), klasyfikację z listą posiadanych gier (75) i cały przebieg do
+przekazania gotowego katalogu (76). Wynik 76 obejmuje także przygotowanie danych. Brak 76 oznacza brak pomiaru całości.
+Limit wynosi 8 388 608 ms. Porównaj z ręczną synchronizacją na tym samym koncie.

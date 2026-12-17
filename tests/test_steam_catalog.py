@@ -53,6 +53,17 @@ class SteamCatalogTests(unittest.TestCase):
   self.licenses();self.package(ids=(40,20,30,20));self.tokens();self.metadata();self.times();self.assertEqual(self.run_catalog(),0);self.assertEqual(self.lib.test_remaining(),0);s=self.s
   self.assertEqual((s.count,s.packages,list(s.counts),s.missing),(3,1,[2,1,0,0,0,0],0));self.assertEqual(list(s.time_counts),[2,1,1]);self.assertEqual([(s.apps[i].appid,s.apps[i].has_time,s.apps[i].minutes) for i in range(3)],[(20,1,0),(30,1,109),(40,0,0)]);self.assertEqual(s.apps[0].name.decode(),'Ładna Gra');self.assertGreater(s.sync,0);self.assertEqual(s.sync,s.updated);self.assertEqual(s.time_sync,s.sync)
   path=C.create_string_buffer(129);self.assertEqual(self.lib.steam_artwork_lookup(b'76561198000000001',20,path),1);self.assertEqual(path.value,b'library_600x900.jpg');self.assertEqual(self.lib.steam_artwork_lookup(b'76561198000000002',20,path),0);self.assertEqual(self.lib.steam_artwork_lookup(b'76561198000000001',99,path),0)
+ def test_catalog_timing_is_aggregate_and_the_total_requires_a_complete_snapshot(self):
+  self.licenses();self.package();self.tokens();self.metadata();self.times()
+  self.assertEqual(self.run_catalog(),0)
+  timing=[(r,e) for ev,r,e in self.diag() if ev==self.lib.test_steam_result_event() and 70<=r<=76]
+  self.assertEqual(timing[:-1],[(70,0)]+[(phase,7) for phase in range(71,76)])
+  self.assertEqual(timing[-1][0],76)
+  self.assertGreaterEqual(timing[-1][1],sum(ms for _,ms in timing[:-1]))
+  self.lib.test_release(C.byref(self.s));self.lib.test_reset()
+  self.licenses();self.package()
+  self.assertLess(self.run_catalog(),0)
+  self.assertEqual([r for ev,r,e in self.diag() if ev==self.lib.test_steam_result_event() and 70<=r<=76],[70,71])
  def test_multipart_metadata_does_not_complete_early(self):
   self.licenses();self.package();self.tokens();request=product([20,30,40],tokens=[456]*3)
   self.enqueue(8903,request,b(1,v(1,20)+b(5,appinfo(20)))+v(6,1),more=1)

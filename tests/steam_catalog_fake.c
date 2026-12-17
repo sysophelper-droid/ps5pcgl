@@ -11,6 +11,8 @@ static struct Call {unsigned kind;unsigned char *request,*reply;size_t request_s
 static unsigned queued,used;static SteamNative session;
 static int interrupts;
 /* Recorded diagnostics (catalog.breakdown tests): event, result, error only - exactly what the logger would print. */
+static uint64_t fake_ms;
+int test_steam_result_event(void){return DIAG_STEAM_RESULT;}
 static int diag_events[512][3];static unsigned diag_count;
 unsigned test_diag_count(void){return diag_count;}
 void test_diag(unsigned i,int *out){memcpy(out,diag_events[i],sizeof(diag_events[i]));}
@@ -23,19 +25,19 @@ void test_progress(int on){session.progress=on?record_progress:NULL;session.prog
 unsigned test_progress_count(void){return progress_count;}
 void test_progress_event(unsigned i,unsigned *out){memcpy(out,progress_events[i],sizeof(progress_events[i]));}
 int test_interrupts(void){return interrupts;}
-void test_reset(void){interrupts=0;for(unsigned i=0;i<queued;++i){free(calls[i].request);free(calls[i].reply);}memset(calls,0,sizeof(calls));queued=used=0;steam_artwork_clear();memory_free(session.licenses);memory_free(session.owned_games);diag_count=0;memset(&session,0,sizeof(session));session.status.state=3;session.logged_on=session.license_ready=1;session.heartbeat=30;session.steamid=UINT64_C(76561198000000001);strcpy(session.status.steamid,"76561198000000001");}
+void test_reset(void){fake_ms=1000;interrupts=0;for(unsigned i=0;i<queued;++i){free(calls[i].request);free(calls[i].reply);}memset(calls,0,sizeof(calls));queued=used=0;steam_artwork_clear();memory_free(session.licenses);memory_free(session.owned_games);diag_count=0;memset(&session,0,sizeof(session));session.status.state=3;session.logged_on=session.license_ready=1;session.heartbeat=30;session.steamid=UINT64_C(76561198000000001);strcpy(session.status.steamid,"76561198000000001");}
 void test_licenses(const uint32_t *ids,const uint64_t *tokens,size_t count){memory_free(session.licenses);session.licenses=memory_calloc(count,sizeof(SteamLicense));session.license_count=count;for(size_t i=0;i<count;++i)session.licenses[i]=(SteamLicense){ids[i],tokens[i]};}
 void test_enqueue(unsigned kind,const void *request,size_t request_size,const char *method,const void *reply,size_t reply_size,int result,int rc,int more,int mutation){if(queued==MAX_CALLS)abort();struct Call *c=&calls[queued++];c->kind=kind;c->request=malloc(request_size?request_size:1);if(request_size)memcpy(c->request,request,request_size);c->request_size=request_size;c->reply=malloc(reply_size?reply_size:1);if(reply_size)memcpy(c->reply,reply,reply_size);c->reply_size=reply_size;if(method)strcpy(c->method,method);c->result=result;c->rc=rc;c->more=more;c->mutation=mutation;}
 unsigned test_remaining(void){return queued-used;}
 SteamNative *test_session(void){return &session;}
 void test_session_state(int state){session.status.state=state;}
 void test_release(MetadataSnapshot *s){memory_free(s->apps);memset(s,0,sizeof(*s));}
-static struct Call *take(unsigned kind,SteamSlice request,const char *method){if(used==queued)return NULL;struct Call *c=&calls[used++];if(c->kind!=kind||c->request_size!=request.size||(request.size&&memcmp(c->request,request.data,request.size))||strcmp(c->method,method?method:""))return NULL;if(c->mutation)++session.license_generation;return c;}
+static struct Call *take(unsigned kind,SteamSlice request,const char *method){if(used==queued)return NULL;fake_ms+=7;struct Call *c=&calls[used++];if(c->kind!=kind||c->request_size!=request.size||(request.size&&memcmp(c->request,request.data,request.size))||strcmp(c->method,method?method:""))return NULL;if(c->mutation)++session.license_generation;return c;}
 int steam_cm_request(SteamCM *cm,unsigned kind,SteamSlice request,const char *method,unsigned timeout,SteamSlice *reply,int *result){(void)cm;(void)timeout;struct Call *c=take(kind,request,method);if(!c)return -90;*reply=(SteamSlice){c->reply,c->reply_size};*result=c->result;return c->rc;}
 int steam_cm_stream(SteamCM *cm,unsigned kind,SteamSlice request,SteamReplyPart cb,void *context,unsigned timeout){(void)cm;(void)timeout;for(;;){struct Call *c=take(kind,request,NULL);if(!c)return STEAM_IO_TIMEOUT;if(c->rc)return c->rc;int rc=cb(context,(SteamSlice){c->reply,c->reply_size});if(rc<0)return rc;if(rc==1)return 0;}}
 int steam_cm_send(SteamCM *c,unsigned k,SteamSlice b,uint64_t j,const char *m){(void)c;(void)k;(void)b;(void)j;(void)m;return 0;}
 int steam_cm_pump(SteamCM *c,unsigned timeout){(void)c;(void)timeout;return STEAM_IO_TIMEOUT;}
-uint64_t np_milliseconds(void){return 1000;}
+uint64_t np_milliseconds(void){return fake_ms;}
 int steam_http_get(const char *h,const char *p,size_t l,atomic_int *a,unsigned char **b,size_t *n,int *s){(void)h;(void)p;(void)l;(void)a;(void)b;(void)n;(void)s;return STEAM_IO_ERROR;}
 
 void diag_emit(diag_event event,int result,int error){if(diag_count<512){diag_events[diag_count][0]=(int)event;diag_events[diag_count][1]=result;diag_events[diag_count][2]=error;++diag_count;}}
