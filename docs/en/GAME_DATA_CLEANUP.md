@@ -38,7 +38,7 @@ GOG) and a cleanup in Settings that frees space left behind by games already uni
 | --- | --- | --- |
 | Wine prefix (saves, settings, registry) | `/data/prospero-win/prefixes/<stem>` | whole directory, recursively |
 | prospero-win profile | `/data/prospero-win/profiles/<stem>.profile` + its `profiles.lst` line | the line is removed by `list_drop` |
-| Our game profile | `<private root>/profiles/<stem>.bin` (+ `.bin.tmp`, beside it `<stem>.x.bin`, `<stem>.y.bin` and their `.tmp`) | controls, “Game profile”, last session |
+| Our game profile | `<private root>/profiles/<stem>.bin` (+ `.bin.tmp`, beside it `<stem>.x.bin`, `<stem>.y.bin`, `<stem>.exe.bin`, `<stem>.d.bin`, `<stem>.h.bin` and their `.tmp`) | controls, “Game profile”, last session |
 | Cloud state | `<private root>/cloud/<appid>` (Steam), `cloud/<stem>` (Epic, GOG) | baseline, save backups; **must** disappear together with the saves — otherwise the next sync would treat the missing files as a deletion and delete them in the cloud |
 | Pending save upload | the game's entry in `cloud-pending.bin` | only with the platform's “Delete all” |
 
@@ -56,7 +56,7 @@ with a name that is not a stem.
 2. The root (`prefixes`, `cloud`) must be a real directory (`lstat`); a root that is a symlink → nothing under it is touched
    (`ENOTDIR`). A file named after a stem in `prefixes` → `ENOTDIR`, it stays. 1.4.5: the same for the roots of files (`profiles` of
    the private root, `profiles` of prospero-win): a root that is a symlink → `ENOTDIR`, and the game's files (the record, its `.tmp`
-   copy, `<stem>.x.bin`, `<stem>.y.bin` and their `.tmp`) are checked and removed relative to the opened root descriptor
+   copy, `<stem>.x.bin`, `<stem>.y.bin`, `<stem>.exe.bin`, `<stem>.d.bin`, `<stem>.h.bin` and their `.tmp`) are checked and removed relative to the opened root descriptor
    (`fstatat`/`unlinkat`). The scan also finds a game that left only files beside a record (counted in the size).
 3. Each directory is opened after `lstat`, and the descriptor is compared (`st_dev`/`st_ino`) — a swap for a symlink in the meantime →
    `ELOOP`. Symlinks inside are deleted themselves, their target **never**; a prefix that is a symlink: only the symlink itself is deleted.

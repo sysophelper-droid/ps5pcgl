@@ -35,7 +35,7 @@ GOG) oraz porządki w Ustawieniach, które zwalniają miejsce po grach już odin
 | --- | --- | --- |
 | Prefiks Wine (zapisy, ustawienia, rejestr) | `/data/prospero-win/prefixes/<stem>` | cały katalog, rekurencyjnie |
 | Profil prospero-win | `/data/prospero-win/profiles/<stem>.profile` + jego wiersz `profiles.lst` | wiersz usuwa `list_drop` |
-| Nasz profil gry | `<prywatny korzeń>/profiles/<stem>.bin` (+ `.bin.tmp`, obok `<stem>.x.bin`, `<stem>.y.bin` i ich `.tmp`) | sterowanie, „Profil gry”, ostatnia sesja |
+| Nasz profil gry | `<prywatny korzeń>/profiles/<stem>.bin` (+ `.bin.tmp`, obok `<stem>.x.bin`, `<stem>.y.bin`, `<stem>.exe.bin`, `<stem>.d.bin`, `<stem>.h.bin` i ich `.tmp`) | sterowanie, „Profil gry”, ostatnia sesja |
 | Stan chmury | `<prywatny korzeń>/cloud/<appid>` (Steam), `cloud/<stem>` (Epic, GOG) | baseline, kopie zapasowe zapisów; **musi** zniknąć razem z zapisami — inaczej następna synchronizacja uznałaby brak plików za usunięcie i skasowała je w chmurze |
 | Oczekujące wysłanie zapisów | wpis gry w `cloud-pending.bin` | tylko przy „Usuń grę i dane” platformy |
 
@@ -53,7 +53,7 @@ o nazwie, która nie jest stemem.
 2. Korzeń (`prefixes`, `cloud`) musi być prawdziwym katalogiem (`lstat`); korzeń-dowiązanie → nic pod nim nie jest ruszane
    (`ENOTDIR`). Plik o nazwie stemu w `prefixes` → `ENOTDIR`, zostaje. 1.4.5: to samo dla korzeni plików (`profiles` prywatnego
    korzenia, `profiles` prospero-win): korzeń-dowiązanie → `ENOTDIR`, a pliki gry (rekord, kopia `.tmp`, `<stem>.x.bin`,
-   `<stem>.y.bin` i ich `.tmp`) są sprawdzane i usuwane względem otwartego deskryptora korzenia (`fstatat`/`unlinkat`). Skan
+   `<stem>.y.bin`, `<stem>.exe.bin`, `<stem>.d.bin`, `<stem>.h.bin` i ich `.tmp`) są sprawdzane i usuwane względem otwartego deskryptora korzenia (`fstatat`/`unlinkat`). Skan
    znajduje też grę, po której zostały same pliki obok rekordu (liczone w rozmiarze).
 3. Każdy katalog otwierany jest po `lstat`, a deskryptor porównywany (`st_dev`/`st_ino`) — podmiana na dowiązanie w trakcie →
    `ELOOP`. Dowiązania wewnątrz usuwane są same, cel **nigdy**; prefiks będący dowiązaniem: usuwane samo dowiązanie.
