@@ -1574,6 +1574,7 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
      * switch_preset when the pad mode leaves the preset line out (runtime_preset_dropped) - else Strzałki. WASD needs stick keys.
      * Keyboard and mixed modes write the profile's own key lines, which the runtime lays over switch_preset (patch 0020):
      * there the switch uses the profile's keys and no switch_preset is written (docs/RUNTIME_05.md section 0). */
+    s->pad_switch=p->pad_switch&&r->pad_switch;
     s->input_switch=!hid;
     if(s->input_switch) {
         int keys=s->input_mode==RUNTIME_INPUT_KEYBOARD_MOUSE||s->input_mode==RUNTIME_INPUT_MIXED;
@@ -1685,7 +1686,7 @@ static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *canc
     int status=runtime_check(rt,RUNTIME_CHECK_QUICK,&info);
     if(status==RUNTIME_STATUS_MISSING) return fail(r,GAME_LAUNCH_E_RUNTIME_MISSING,ENOENT,NO_REASON);
     if(status!=RUNTIME_STATUS_OK) return fail(r,GAME_LAUNCH_E_RUNTIME_DAMAGED,EIO,check_text(status));
-    r->caps=info.capabilities;r->stall_hint=info.stall_hint;r->hud_xl=info.hud_xl;copy_utf8(r->runtime_version,sizeof(r->runtime_version),info.version);
+    r->caps=info.capabilities;r->stall_hint=info.stall_hint;r->hud_xl=info.hud_xl;r->pad_switch=info.pad_switch;copy_utf8(r->runtime_version,sizeof(r->runtime_version),info.version);
     memcpy(w->gbe,info.gbe,sizeof(w->gbe));copy_utf8(w->runtime,sizeof(w->runtime),rt);
     /* 2. install */
     stage(o,r,GAME_LAUNCH_STAGE_INSTALL);
@@ -2526,7 +2527,7 @@ static int prepare_epic_locked(const GameLaunchOps *o,uint32_t appid,atomic_int 
     int status=runtime_check(rt,RUNTIME_CHECK_QUICK,&info);
     if(status==RUNTIME_STATUS_MISSING) return fail(r,GAME_LAUNCH_E_RUNTIME_MISSING,ENOENT,NO_REASON);
     if(status!=RUNTIME_STATUS_OK) return fail(r,GAME_LAUNCH_E_RUNTIME_DAMAGED,EIO,check_text(status));
-    r->caps=info.capabilities;r->stall_hint=info.stall_hint;r->hud_xl=info.hud_xl;copy_utf8(r->runtime_version,sizeof(r->runtime_version),info.version);copy_utf8(w->runtime,sizeof(w->runtime),rt);
+    r->caps=info.capabilities;r->stall_hint=info.stall_hint;r->hud_xl=info.hud_xl;r->pad_switch=info.pad_switch;copy_utf8(r->runtime_version,sizeof(r->runtime_version),info.version);copy_utf8(w->runtime,sizeof(w->runtime),rt);
     /* 2. install */
     stage(o,r,GAME_LAUNCH_STAGE_INSTALL);
     int where=o->locate?o->locate(o->context,appid,w->game,sizeof(w->game)):1;
@@ -2688,7 +2689,7 @@ static int prepare_gog_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *
     int status=runtime_check(rt,RUNTIME_CHECK_QUICK,&info);
     if(status==RUNTIME_STATUS_MISSING) return fail(r,GAME_LAUNCH_E_RUNTIME_MISSING,ENOENT,NO_REASON);
     if(status!=RUNTIME_STATUS_OK) return fail(r,GAME_LAUNCH_E_RUNTIME_DAMAGED,EIO,check_text(status));
-    r->caps=info.capabilities;r->stall_hint=info.stall_hint;r->hud_xl=info.hud_xl;copy_utf8(r->runtime_version,sizeof(r->runtime_version),info.version);copy_utf8(w->runtime,sizeof(w->runtime),rt);
+    r->caps=info.capabilities;r->stall_hint=info.stall_hint;r->hud_xl=info.hud_xl;r->pad_switch=info.pad_switch;copy_utf8(r->runtime_version,sizeof(r->runtime_version),info.version);copy_utf8(w->runtime,sizeof(w->runtime),rt);
     /* 2. install */
     stage(o,r,GAME_LAUNCH_STAGE_INSTALL);
     int where=o->locate?o->locate(o->context,appid,w->game,sizeof(w->game)):1;
@@ -2947,7 +2948,7 @@ static int prepare_local_locked(const GameLaunchOps *o,uint32_t appid,atomic_int
     int status=runtime_check(rt,RUNTIME_CHECK_QUICK,&info);
     if(status==RUNTIME_STATUS_MISSING) return fail(r,GAME_LAUNCH_E_RUNTIME_MISSING,ENOENT,NO_REASON);
     if(status!=RUNTIME_STATUS_OK) return fail(r,GAME_LAUNCH_E_RUNTIME_DAMAGED,EIO,check_text(status));
-    r->caps=info.capabilities;r->stall_hint=info.stall_hint;r->hud_xl=info.hud_xl;copy_utf8(r->runtime_version,sizeof(r->runtime_version),info.version);copy_utf8(w->runtime,sizeof(w->runtime),rt);
+    r->caps=info.capabilities;r->stall_hint=info.stall_hint;r->hud_xl=info.hud_xl;r->pad_switch=info.pad_switch;copy_utf8(r->runtime_version,sizeof(r->runtime_version),info.version);copy_utf8(w->runtime,sizeof(w->runtime),rt);
     memcpy(w->gbe,info.gbe,sizeof(w->gbe));   /* item 33b: gbe_fork for an owned copy of a Steam game */
     /* 2. the game folder (no install record) */
     stage(o,r,GAME_LAUNCH_STAGE_INSTALL);
@@ -3206,11 +3207,11 @@ int game_launch_start(const GameLaunchOps *o,uint32_t appid,int origin,const Gam
     stage(o,r,GAME_LAUNCH_STAGE_START);
     int rc=-1;
     uint32_t caps=0;
-    if(prepared){caps=prepared->caps;r->stall_hint=prepared->stall_hint;r->hud_xl=prepared->hud_xl;memcpy(r->profile_sha256,prepared->profile_sha256,sizeof(r->profile_sha256));}
+    if(prepared){caps=prepared->caps;r->stall_hint=prepared->stall_hint;r->hud_xl=prepared->hud_xl;r->pad_switch=prepared->pad_switch;memcpy(r->profile_sha256,prepared->profile_sha256,sizeof(r->profile_sha256));}
     else {
         RuntimeInfo info;memset(&info,0,sizeof(info));char buffer[PATH];const char *rt=runtime_dir(o,buffer,sizeof(buffer));
         if(!rt||runtime_check(rt,RUNTIME_CHECK_QUICK,&info)!=RUNTIME_STATUS_OK){fail(r,GAME_LAUNCH_E_RUNTIME_DAMAGED,EIO,NO_REASON);goto done;}
-        caps=info.capabilities;r->stall_hint=info.stall_hint;r->hud_xl=info.hud_xl;
+        caps=info.capabilities;r->stall_hint=info.stall_hint;r->hud_xl=info.hud_xl;r->pad_switch=info.pad_switch;
     }
     r->caps=caps;
     /* Epic: the .profile with the exchange code made now (single-use, valid for minutes). */
@@ -3777,6 +3778,7 @@ static void merge_edit(GameProfile *p,const void *ctx)
     p->language=edit->language;
     /* "Opcje runtime" of record versions 12-14 (runtime .19, .23): the editor's values always (PS5 2026-11-17: they were left
      * out, "Procesy pomocnicze" fell back to "Nie" after every save). */
+    p->pad_switch=edit->pad_switch;
     p->players=edit->players;p->audio=edit->audio;p->refresh=edit->refresh;p->overlay=edit->overlay;p->guard=edit->guard;
     p->no_frame=edit->no_frame;p->children=edit->children;p->dxvk=edit->dxvk;
     p->d3dx=edit->d3dx;p->fps_limit=edit->fps_limit;   /* record version 15 (1.2.8: was left out, reverting after a save); the sidecar (runtime .37) */

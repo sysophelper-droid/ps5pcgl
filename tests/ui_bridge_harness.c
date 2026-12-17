@@ -83,6 +83,7 @@ static uint32_t fake_caps;
 static void fake_features(void *c, UiModel *m)
 {
     (void)c; m->install_feature = m->manage_feature = UI_FEATURE_READY;
+    m->runtime_pad_switch = !!(fake_caps & UI_RUNTIME_CAP_OVERLAY);
     m->runtime_caps_known = (uint8_t)fake_caps_known; m->runtime_caps = fake_caps_known ? fake_caps : 0;
     m->tile_feature = tile_ready ? UI_FEATURE_READY : UI_FEATURE_MISSING;
     m->launch_feature = launch_ready ? UI_FEATURE_READY : UI_FEATURE_MISSING;
@@ -3169,6 +3170,11 @@ static int profile_game(void)
           m->profile.input_switch == 1 && m->profile.switch_preset == GAME_SWITCH_PRESET_WASD, 2782);
     CHECK(SET(UI_PFIELD_TRIGGER_RUMBLE, 101) == -1 && SET(UI_PFIELD_TRIGGER_RESISTANCE, 101) == -1 && SET(UI_PFIELD_LIGHT_BAR, GAME_LIGHT_COUNT) == -1 &&
           SET(UI_PFIELD_SWITCH, 2) == -1 && SET(UI_PFIELD_SWITCH_PRESET, 3) == -1, 2783);
+    CHECK(SET(UI_PFIELD_PAD_SWITCH, 1) == -1, 2786);
+    fake_caps_known = 1; fake_caps = UI_RUNTIME_CAP_OVERLAY;
+    (void)settle(b, 0, 12, 10003);
+    CHECK(SET(UI_PFIELD_PAD_SWITCH, 2) == -1 && !SET(UI_PFIELD_PAD_SWITCH, 1) && ui_bridge_model(b)->profile.pad_switch, 2785);
+    fake_caps_known = 0; fake_caps = 0;
     CHECK(ui_bridge_profile_text(b, 999, UI_PTEXT_ENV, "PW_X=1", clock_ms) == 1 && ui_bridge_profile_text(b, 10003, 99, "x", clock_ms) == -1, 2723);
     in.kind = UI_INTENT_PROFILE_CLOSE; (void)ui_bridge_intent(b, &in, clock_ms);
     CHECK(ui_bridge_model(b)->profile_files.state == UI_FILES_NONE, 2724);
@@ -3176,7 +3182,7 @@ static int profile_game(void)
     const GameProfile *g = &stored_profile;
     CHECK(profile_saves == 1 && !strcmp(g->executable, "tools/Alt Game.exe") && g->arch == 32 && !strcmp(g->working_dir, "tools") &&
           !strcmp(g->arguments, "-x \"a b\"") && (g->overrides & (GAME_OVERRIDE_EXECUTABLE | GAME_OVERRIDE_ARGUMENTS | GAME_OVERRIDE_WORKING_DIR)) == 7 &&
-          !(g->overrides & GAME_OVERRIDE_INPUT), 2725);
+          !(g->overrides & GAME_OVERRIDE_INPUT) && g->pad_switch, 2725);
     CHECK(g->runtime.desktop_width == 1280 && g->runtime.show_fps && g->runtime.env_count == 1 && !strcmp(g->runtime.env[0], "MESA_DEBUG=silent") &&
           g->wine_debug == GAME_WINE_DEBUG_VERBOSE, 2726);
     CHECK(g->runtime.show_fps == GAME_FPS_EXTENDED && g->trigger_rumble == 40 && g->trigger_resistance == 100 && g->light_bar == GAME_LIGHT_ORANGE &&

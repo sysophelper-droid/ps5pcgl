@@ -2602,6 +2602,21 @@ class GameLaunchTests(unittest.TestCase):
         p = self.h('edit', game=self.game, release=0, controls=0, **back)['profile']
         self.assertEqual({k: p[k] for k in back}, back, p)
 
+    def test_controller_switch_requires_opt_in_menu_and_runtime_support(self):
+        self.install()
+        caps = ('return', 'exit', 'dualsense', 'pad_playstation', 'input_switch', 'overlay')
+        for supported in (False, True):
+            self.runtime(caps=caps + (('pad_switch',) if supported else ()), version='0.2.0-ps5pcgl.40')
+            for mode, menu, enabled in ((0,1,0), (0,1,1), (1,1,1), (4,1,1), (2,1,1), (3,1,1), (0,2,1)):
+                with self.subTest(supported=supported, mode=mode, menu=menu, enabled=enabled):
+                    self.assertEqual(self.h('override', input=mode, overlay=menu, pad_switch=enabled)['rc'], 0)
+                    r = self.run_launch()
+                    self.assertEqual(r['prepare']['rc'], 0, r)
+                    expected = supported and enabled and menu == 1 and mode in (0,1,4)
+                    text = self.profile_text()
+                    self.assertEqual('pad_switch = on' in text, bool(expected))
+                    self.assertEqual('\nswitch = 1\n' in text, mode in (0,2,3) and not expected)
+
     def test_xl_overlay_requires_manifest_support(self):
         self.install()
         for xl in (False, True):

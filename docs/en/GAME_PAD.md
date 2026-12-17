@@ -315,3 +315,12 @@ removed).
 **Tests (host).** Fork: `test_pw_wine_display` (`test_trigger_extras_menu_and_back`: the menu, the pad coming back; `test_light_owner`: the light bar's owner; Mac ASan/UBSan and the Linux image). App: `test_game_launch.test_cover_light_bar_for_a_console_light_bar_profile`,
 `test_ui_bridge` (scenario `wave4`, 4374–4380). PS5 trials cover choosing the cover and profile colours, retaining
 the colour set by the game, and restoring the colour and trigger effects after reconnecting the controller.
+
+## 10. Switch controller in game (test, 1.4.6 + runtime .40)
+
+Turn on “Switch controller in game (test)” in Game profile → Controls. It defaults to off per game.
+The row requires both `overlay` and `pad_switch`. With the Options + Create menu enabled and Xbox, DualSense
+or PlayStation selected, the launcher writes `pad_switch = on` in `[overlay]`. This replaces keyboard switching
+for that session. Mixed mode, keyboard mode, a disabled menu and older runtimes keep their usual behaviour.
+After a menu change the game must detect a reconnected controller. Some games need a restart.
+The starting mode in the profile remains independent. To revert, turn the option off and restart the game.

@@ -1917,6 +1917,7 @@ static void edit_to_model(UiBridge *b)
     e->trigger_deadzone = g->trigger_deadzone; e->rumble = g->rumble;
     e->trigger_rumble = g->trigger_rumble; e->trigger_resistance = g->trigger_resistance; e->light_bar = g->light_bar;
     e->input_switch = g->input_switch; e->switch_preset = g->switch_preset;
+    e->pad_switch = g->pad_switch;
     e->players = g->players; e->audio = g->audio; e->refresh = g->refresh; e->overlay = g->overlay; e->guard = g->guard; e->no_frame = g->no_frame;
     e->children = g->children; e->dxvk = g->dxvk; e->d3dx = g->d3dx; e->fps_limit = g->fps_limit;
     e->sud = g->sud; e->cpu_cores = g->cpu_cores; e->denuvo = g->detected_valid && (g->detected.import_flags & PE_HINT_DENUVO) ? 1 : 0;   /* 1.4.5 */
@@ -2211,6 +2212,10 @@ static int edit_set(UiBridge *b, const UiIntent *in)
     case UI_PFIELD_SWITCH: if (v > 1u) goto invalid; g->input_switch = (uint8_t)v; break;
     case UI_PFIELD_SWITCH_PRESET: if (v > GAME_SWITCH_PRESET_WASD) goto invalid; g->switch_preset = (uint8_t)v; break;
     /* Runtime .19 (record version 12): game settings, not control choices (the default pad mode stays automatic). */
+    case UI_PFIELD_PAD_SWITCH:
+        if (v > 1 || (v && !(b->model.runtime_pad_switch && (b->model.runtime_caps & UI_RUNTIME_CAP_OVERLAY)))) goto invalid;
+        g->pad_switch = (uint8_t)v;
+        break;
     case UI_PFIELD_PLAYERS: if (v < 1u || v > GAME_PLAYERS_MAX) goto invalid; g->players = (uint8_t)(v > 1u ? v : 0u); break;
     case UI_PFIELD_AUDIO: if (v > GAME_AUDIO_71) goto invalid; g->audio = (uint8_t)v; break;
     case UI_PFIELD_REFRESH: if (v > GAME_REFRESH_OFF) goto invalid; g->refresh = (uint8_t)v; break;   /* 1.4.4: + Wyłączone (DEFAULT follows Ustawienia) */

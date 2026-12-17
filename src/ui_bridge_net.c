@@ -119,7 +119,7 @@ typedef struct {
     atomic_uint language;       /* steamworks_language_choice index, 0 = console language */
     atomic_uint perf;           /* UI_PERF_PACK_PREFS of Ustawienia (runtime .37): frame limit, overlay corner and size, keys, 120 Hz */
     atomic_ullong cover_light;  /* 1.4.5: appid << 32 | 0x00RRGGBB of the menu's light bar, or GAME_COVER_LIGHT_NONE (no game) */
-    atomic_uint runtime_caps; atomic_int runtime_caps_known; /* RUNTIME_CAP_* from the last runtime check */
+    atomic_uint runtime_caps; atomic_int runtime_caps_known, runtime_pad_switch; /* RUNTIME_CAP_* from the last runtime check */
     /* Epic Games account (UI thread): the worker's status and the QR modules made from its payloads (secrets: wiped) */
     EpicAccount *epic; EpicAccountStatus epic_status;
     int epic_clearing;          /* "Wyczyść cache" queued EPIC_CMD_CLEAR_CACHE (UI thread) */
@@ -520,6 +520,7 @@ static void net_features(void *context, UiModel *model)
     model->tile_feature = dm && o->tile_template && app_paths_root_kind() == APP_ROOT_DATA ? UI_FEATURE_READY : UI_FEATURE_MISSING;
     model->runtime = atomic_load(&o->runtime_state);
     model->runtime_caps_known = (uint8_t)(atomic_load(&o->runtime_caps_known) != 0);
+    model->runtime_pad_switch = model->runtime_caps_known && atomic_load(&o->runtime_pad_switch);
     model->runtime_caps = model->runtime_caps_known ? atomic_load(&o->runtime_caps) : 0;
     if (o->progress_ready) {
         pthread_mutex_lock(&o->progress_lock);
@@ -1008,6 +1009,7 @@ static int net_launch_preflight(void *context, uint32_t appid, int *error)
     else if (r.error == GAME_LAUNCH_E_RUNTIME_DAMAGED && r.stage == GAME_LAUNCH_STAGE_RUNTIME) atomic_store(&o->runtime_state, UI_RUNTIME_OUTDATED);
     else if (r.stage > GAME_LAUNCH_STAGE_RUNTIME) {
         atomic_store(&o->runtime_state, UI_RUNTIME_READY);
+        atomic_store(&o->runtime_pad_switch, r.pad_switch);
         atomic_store(&o->runtime_caps, r.caps); atomic_store(&o->runtime_caps_known, 1);
     }
     if (rc) { publish_failure(o, &r); *error = launch_error(r.error); return -1; }
@@ -1114,6 +1116,7 @@ static int net_launch_cleanup(void *context)
     if (status == RUNTIME_STATUS_MISSING) atomic_store(&o->runtime_state, UI_RUNTIME_MISSING);
     else if (status == RUNTIME_STATUS_OK) {
         atomic_store(&o->runtime_state, UI_RUNTIME_READY);
+        atomic_store(&o->runtime_pad_switch, info.pad_switch);
         atomic_store(&o->runtime_caps, info.capabilities); atomic_store(&o->runtime_caps_known, 1);
         if (o->progress_ready) {
             pthread_mutex_lock(&o->progress_lock);
@@ -1758,6 +1761,7 @@ UiBridge *ui_bridge_net_create(NetworkClient *network, NetworkClient *images, st
     o->data_ready = !pthread_mutex_init(&o->data_lock, NULL);
     atomic_init(&o->data_cancel, 0); atomic_init(&o->data_running, 0);
     atomic_init(&o->cancel, 0); atomic_init(&o->runtime_state, UI_RUNTIME_UNKNOWN);
+    atomic_init(&o->runtime_pad_switch, 0);
     atomic_init(&o->runtime_caps, 0); atomic_init(&o->runtime_caps_known, 0);
     {   /* The game language is known before the first download job can pick depots. */
         UiPrefs prefs;

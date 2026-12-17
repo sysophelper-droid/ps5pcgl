@@ -233,6 +233,7 @@ typedef struct {
     uint16_t guard_marks[RUNTIME_GUARD_MARKS]; /* MiB 0..65535 (0 = off), RUNTIME_KEEP = no line */
     char guard_state[RUNTIME_GUARD_PATH];      /* "" = no session state file */
     char guard_text[RUNTIME_GUARD_TEXTS][RUNTIME_GUARD_TEXT]; /* warn, close, stall: "" = the title's English */
+    uint8_t pad_switch;             /* opted in and declared by the installed runtime */
     uint8_t overlay;                /* RUNTIME_CAP_OVERLAY: 1 writes [overlay] menu = on and the texts, 0 none */
     char overlay_text[RUNTIME_OVERLAY_TEXTS][RUNTIME_OVERLAY_TEXT]; /* runtime_overlay_text_keys order, "" = the title's English */
     uint8_t base_count;             /* RUNTIME_CAP_BASE_LAYERS: [prefix] base lines (search order) */
@@ -345,6 +346,7 @@ typedef struct {
     uint32_t files,bad_files,exec_fixed;
     uint64_t bytes;
     char gbe[48];                     /* "gbe": gbe_fork tag under APP_PATH_GBE, "" if absent */
+    uint8_t pad_switch;               /* manifest capability "pad_switch" */
     uint8_t hud_xl;                   /* manifest capability "hud_xl" */
     uint8_t stall_hint;               /* manifest capability "stall_hint" */
 } RuntimeInfo;

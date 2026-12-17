@@ -467,6 +467,7 @@ typedef struct {
     /* Runtime .5 (record version 9, rows shown only with UI_RUNTIME_CAP_DS_EXTRAS / UI_RUNTIME_CAP_INPUT_SWITCH) */
     uint8_t trigger_rumble, trigger_resistance; /* percent 0..100, 0 = off */
     uint8_t light_bar;       /* GAME_LIGHT_* */
+    uint8_t pad_switch;      /* runtime .40, per game, opt in */
     uint8_t input_switch;    /* 0/1 */
     uint8_t switch_preset;   /* GAME_SWITCH_PRESET_* */
     /* Runtime .19 (record version 12, rows shown only with their UI_RUNTIME_CAP_*): players 0/1..4, GAME_AUDIO_*, GAME_REFRESH_*,
@@ -783,7 +784,7 @@ typedef struct {
     char data_root[64];      /* active private root (storage diagnostics), "" unknown */
     char language_label[64]; /* game language row: "Automatycznie (polski)" / "niemiecki" (app language, made at every sync) */
     uint32_t runtime_caps;   /* UI_RUNTIME_CAP_* of the installed runtime (valid when runtime_caps_known) */
-    uint8_t runtime_caps_known, reserved_caps[3];
+    uint8_t runtime_caps_known, runtime_pad_switch, reserved_caps[2];
     char report_runtime_version[32];
     uint8_t report_console_model;  /* SESSION_STATE_MODEL_* when a session supplied the hardware model */
     UiPrefs prefs;
@@ -936,7 +937,7 @@ enum { UI_PFIELD_MODE = 1, UI_PFIELD_PRESET, UI_PFIELD_MOUSE, UI_PFIELD_SPEED, U
        /* runtime .37 (the profile's sidecar, not the record): GAME_FPS_LIMIT_* */
        UI_PFIELD_FPS_LIMIT,
        /* 1.4.5 (<stem>.d.bin): GAME_SUD_*, GAME_CPU_CORES_* */
-       UI_PFIELD_SUD, UI_PFIELD_CPU_CORES };
+       UI_PFIELD_SUD, UI_PFIELD_CPU_CORES, UI_PFIELD_PAD_SWITCH };
 /* Text fields of ui_bridge_profile_text: launch arguments, [debug] env entry of a slot. */
 enum { UI_PTEXT_ARGUMENTS = 1, UI_PTEXT_ENV = 16, UI_PTEXT_SGDB_KEY = 64 /* Ustawienia: SteamGridDB key (secret) */,
        UI_PTEXT_EPIC_CODE = 65 /* Konto Epic Games: authorization code (secret, never kept) */,

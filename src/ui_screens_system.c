@@ -1206,6 +1206,7 @@ static const char *profile_help(const UiProfileEdit *p, unsigned row)
         I18N_SYS_CONTROLS_HELP_MODE_MIXED, I18N_SYS_CONTROLS_HELP_MODE_PLAYSTATION};
     if (row == APP_PROFILE_MODE)
         return p->input_auto ? i18n_text(I18N_SYS_CONTROLS_HELP_MODE_AUTO) : p->mode < 5 ? i18n_text(modes[p->mode]) : "";
+    if (row == APP_PROFILE_PAD_SWITCH) return i18n_text(I18N_PAD_SWITCH_HELP);
     if (row == APP_PROFILE_PLAYERS) return i18n_text(I18N_SYS_CONTROLS_HELP_PLAYERS);
     if (row == APP_PROFILE_PRESET) return i18n_text(I18N_SYS_CONTROLS_HELP_PRESET);
     if (row == APP_PROFILE_MOUSE) return i18n_text(I18N_SYS_CONTROLS_HELP_MOUSE);
@@ -1240,7 +1241,7 @@ const char *ui_profile_cross_hint(const UiProfileEdit *p, unsigned row)
     if (row >= APP_PROFILE_FIXED && row < APP_PROFILE_ROWS) return i18n_text(I18N_SYS_HINT_CHOOSE_KEY);
     /* Speed, dead zones and percentages change with left/right only (app_shell profile_row). */
     return row == APP_PROFILE_MODE || row == APP_PROFILE_PRESET || row == APP_PROFILE_MOUSE || row == APP_PROFILE_LIGHT_BAR ||
-           row == APP_PROFILE_SWITCH_PRESET ? i18n_text(I18N_SYS_HINT_CHANGE) : "";
+           row == APP_PROFILE_SWITCH_PRESET || row == APP_PROFILE_PAD_SWITCH ? i18n_text(I18N_SYS_HINT_CHANGE) : "";
 }
 void ui_scr_profile(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay)
 {

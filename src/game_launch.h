@@ -159,6 +159,7 @@ typedef struct {
     char reason[GAME_LAUNCH_REASON];     /* deprecated: built-in Polish text of reason_code ("niewspierane: SteamStub 2.1 (x86)"), "" none */
     char runtime_version[32];
     uint32_t caps;                       /* RUNTIME_CAP_* of the installed runtime */
+    uint8_t pad_switch;                  /* installed runtime accepts [overlay] pad_switch */
     uint8_t hud_xl;                      /* manifest accepts [hud] size = 3 */
     uint8_t stall_hint;                  /* installed runtime accepts [stall] text_hint */
     char profile_sha256[65];             /* digest of the installed .profile (launch journal) */

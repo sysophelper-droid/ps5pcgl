@@ -1327,6 +1327,8 @@ enum {
     I18N_OVERLAY_ON,   /* overlay.on */
     I18N_OVERLAY_STATISTICS,   /* overlay.statistics */
     I18N_OVERLAY_TITLE,   /* overlay.title */
+    I18N_PAD_SWITCH_HELP,   /* pad_switch.help */
+    I18N_PAD_SWITCH_ROW,   /* pad_switch.row */
     I18N_PERF_CORNER_BOTTOM_LEFT,   /* perf.corner.bottom_left */
     I18N_PERF_CORNER_BOTTOM_RIGHT,   /* perf.corner.bottom_right */
     I18N_PERF_CORNER_TOP_LEFT,   /* perf.corner.top_left */

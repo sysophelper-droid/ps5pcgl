@@ -305,3 +305,12 @@ okładki, gdy w Ustawieniach włączone jest „Podświetlenie pada”” (klucz
 Mac ASan/UBSan i obraz Linux). Aplikacja: `test_game_launch.test_cover_light_bar_for_a_console_light_bar_profile`,
 `test_ui_bridge` (scenariusz `wave4`, 4374–4380). Próby na PS5 obejmują wybór koloru okładki i koloru profilu,
 zachowanie koloru ustawionego przez grę oraz powrót koloru i efektów triggerów po ponownym podłączeniu pada.
+
+## 10. Zmiana pada w grze (test, 1.4.6 + runtime .40)
+
+W Profilu gry → Sterowanie włącz „Zmiana pada w grze (test)”. Domyślnie wyłączona dla każdej gry.
+Wiersz wymaga możliwości `overlay` i `pad_switch`. Przy włączonym menu Options + Create w trybie Xbox, DualSense
+lub PlayStation aplikacja zapisuje `pad_switch = on` w sekcji `[overlay]`. Na tę sesję zastępuje to przełączanie
+na klawiaturę. W trybie mieszanym, klawiatury, z wyłączonym menu lub ze starszym runtime’em działa poprzedni wybór.
+Po zmianie w menu gra musi rozpoznać ponownie podłączony kontroler. Niektóre gry wymagają ponownego uruchomienia.
+Wybór początkowego trybu w profilu pozostaje niezależny. Przy wycofaniu wyłącz opcję i uruchom grę ponownie.

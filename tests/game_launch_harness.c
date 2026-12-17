@@ -714,6 +714,7 @@ int main(int argc, char **argv)
             if ((v = num(argc, argv, "trigger_rumble", -1)) >= 0) p->trigger_rumble = (uint8_t)v;
             if ((v = num(argc, argv, "trigger_resistance", -1)) >= 0) p->trigger_resistance = (uint8_t)v;
             if ((v = num(argc, argv, "light_bar", -1)) >= 0) p->light_bar = (uint8_t)v;
+            if ((v = num(argc, argv, "pad_switch", -1)) >= 0) p->pad_switch = (uint8_t)v;
             if ((v = num(argc, argv, "input_switch", -1)) >= 0) p->input_switch = (uint8_t)v;
             if ((v = num(argc, argv, "switch_preset", -1)) >= 0) p->switch_preset = (uint8_t)v;
             if ((v = num(argc, argv, "show_fps", -1)) >= 0) p->runtime.show_fps = (uint8_t)v;

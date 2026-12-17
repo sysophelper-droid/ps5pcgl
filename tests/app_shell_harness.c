@@ -1793,6 +1793,11 @@ int main(int argc,char **argv)
         a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_PLAYERS,2));a=press2(NAV_LEFT);assert(PSET(UI_PFIELD_PLAYERS,4));
         p->players=4;a=press2(NAV_RIGHT);assert(PSET(UI_PFIELD_PLAYERS,1));app_shell_profile_row(&model,APP_PROFILE_PLAYERS,v,sizeof(v));assert(!strcmp(v,"4"));
         press2(NAV_DOWN);assert(app_shell_profile_logical(&model,n.exit_choice)==APP_PROFILE_FIXED);   /* then the bindings */
+        model.runtime_pad_switch=1;model.runtime_caps|=UI_RUNTIME_CAP_OVERLAY;tick2(0,1);
+        nav_focus(&n,APP_PROFILE_FIXED);assert(app_shell_profile_logical(&model,n.exit_choice)==APP_PROFILE_PAD_SWITCH);
+        a=press2(NAV_ACCEPT);assert(PSET(UI_PFIELD_PAD_SWITCH,1));
+        p->pad_switch=1;a=press2(NAV_LEFT);assert(PSET(UI_PFIELD_PAD_SWITCH,0));
+        p->pad_switch=0;model.runtime_pad_switch=0;model.runtime_caps&=~UI_RUNTIME_CAP_OVERLAY;tick2(0,1);
         /* Opcje runtime */
         press2(NAV_BACK);assert(n.view==NAV_GAME_PROFILE);nav_focus(&n,APP_GP_RUNTIME);press2(NAV_ACCEPT);assert(n.view==NAV_RUNTIME);tick2(0,1);
         assert(app_shell_list_count(&shell,&n,&model)==APP_RT_ROWS+3&&app_shell_runtime_rows(&model)==APP_RT_ROWS+3);

@@ -1200,7 +1200,7 @@ int runtime_profile_render(const RuntimeLaunchSpec *s,uint32_t caps,char *out,si
     /* Runtime .19 sections: checked whatever the capabilities (a bad value is a caller's bug), written only with them. */
     if(s->players>RUNTIME_PLAYERS_MAX||(s->speakers&&s->speakers!=2&&s->speakers!=6&&s->speakers!=8)) return RUNTIME_E_INPUT;
     if((s->refresh&&s->refresh!=60&&s->refresh!=120)) return RUNTIME_E_DISPLAY;
-    if(s->guard>1||s->guard_memory>1||s->overlay>1||s->base_count>RUNTIME_BASE_MAX) return RUNTIME_E_ARGUMENT;
+    if(s->guard>1||s->guard_memory>1||s->overlay>1||s->pad_switch>1||s->base_count>RUNTIME_BASE_MAX) return RUNTIME_E_ARGUMENT;
     if(s->guard_stop_after_s!=RUNTIME_KEEP&&(!s->guard_stop_after_s||s->guard_stop_after_s>RUNTIME_GUARD_STOP_AFTER_MAX)) return RUNTIME_E_ARGUMENT;
     if(s->guard_no_frame_s!=RUNTIME_KEEP&&s->guard_no_frame_s>RUNTIME_GUARD_NO_FRAME_MAX) return RUNTIME_E_ARGUMENT;
     if(!memchr(s->guard_state,0,sizeof(s->guard_state))||(s->guard_state[0]&&!runtime_profile_path_ok(s->guard_state,RUNTIME_GUARD_PATH))) return RUNTIME_E_ARGUMENT;
@@ -1340,7 +1340,15 @@ int runtime_profile_render(const RuntimeLaunchSpec *s,uint32_t caps,char *out,si
         if(s->light_bar_set) add(&t,"light_bar = %06X\n",(unsigned)s->light_bar);
     }
     if((caps&RUNTIME_CAP_PLAYERS4)&&s->players>1) add(&t,"players = %u\n",(unsigned)s->players);   /* players = 1 == no line */
-    if((caps&RUNTIME_CAP_INPUT_SWITCH)&&s->input_switch) {
+    /* [overlay] menu (fork 0056): the title adds "menu" to DXVK_HUD itself; a [debug] env DXVK_HUD (the extended counter, never
+     * next to show_fps: prospero_env) must then carry the item "menu" or the title refuses the profile - it is written with
+     * ",menu" appended; when that does not fit, the overlay is left out (the game still starts, the hold still exits). */
+    int overlay=s->overlay&&(caps&RUNTIME_CAP_OVERLAY),hud=-1;
+    for(unsigned i=0;i<s->env_count;++i) if(!strncmp(s->env[i],"DXVK_HUD=",9)) hud=(int)i;
+    if(overlay&&hud>=0&&!hud_has_menu(s->env[hud]+9)&&strlen(s->env[hud]+9)+5>=PROSPERO_ENV_VALUE) overlay=0;   /* value <= 95 bytes */
+    int pad_switch=overlay&&s->pad_switch&&(s->input_mode==RUNTIME_INPUT_XINPUT||
+        s->input_mode==RUNTIME_INPUT_DUALSENSE||s->input_mode==RUNTIME_INPUT_PLAYSTATION);
+    if((caps&RUNTIME_CAP_INPUT_SWITCH)&&s->input_switch&&!pad_switch) {
         add(&t,"switch = 1\n");
         if(switch_preset>=0) add(&t,"switch_preset = %s\n",s->switch_preset);
     }
@@ -1358,12 +1366,6 @@ int runtime_profile_render(const RuntimeLaunchSpec *s,uint32_t caps,char *out,si
     /* VKD3D_ is a family the parser takes from .16 on (an older one refuses the profile): only with the capability. */
     int vkd3d=s->vkd3d_no_present_wait==1&&(caps&RUNTIME_CAP_VKD3D_ENV)&&s->env_count<RUNTIME_ENV_MAX;
     for(unsigned i=0;vkd3d&&i<s->env_count;++i) vkd3d=strncmp(s->env[i],"VKD3D_DISABLE_EXTENSIONS=",25)!=0;
-    /* [overlay] menu (fork 0056): the title adds "menu" to DXVK_HUD itself; a [debug] env DXVK_HUD (the extended counter, never
-     * next to show_fps: prospero_env) must then carry the item "menu" or the title refuses the profile - it is written with
-     * ",menu" appended; when that does not fit, the overlay is left out (the game still starts, the hold still exits). */
-    int overlay=s->overlay&&(caps&RUNTIME_CAP_OVERLAY),hud=-1;
-    for(unsigned i=0;i<s->env_count;++i) if(!strncmp(s->env[i],"DXVK_HUD=",9)) hud=(int)i;
-    if(overlay&&hud>=0&&!hud_has_menu(s->env[hud]+9)&&strlen(s->env[hud]+9)+5>=PROSPERO_ENV_VALUE) overlay=0;   /* value <= 95 bytes */
     if(s->env_count||winedebug||vkd3d) {
         add(&t,"\n[debug]\n");
         if(winedebug) add(&t,"winedebug = %s\n",s->winedebug);
@@ -1386,6 +1388,7 @@ int runtime_profile_render(const RuntimeLaunchSpec *s,uint32_t caps,char *out,si
     }
     if(overlay) {
         add(&t,"\n[overlay]\nmenu = on\n");
+        if(pad_switch)add(&t,"pad_switch = on\n");
         for(unsigned i=0;i<RUNTIME_OVERLAY_TEXTS;++i) if(s->overlay_text[i][0]) add(&t,"text_%s = %s\n",runtime_overlay_text_keys[i],s->overlay_text[i]);
     }
     if((caps&RUNTIME_CAP_BASE_LAYERS)&&s->base_count) {
@@ -1651,6 +1654,7 @@ int runtime_manifest_parse(const char *s,size_t n,RuntimeInfo *info)
             char name[32];if(runtime_json_string(s,n,item,name,sizeof(name)))return -1;
             keep_caps|=runtime_capability_bit(name);if(!strcmp(name,"stall_hint"))r->stall_hint=1;
             if(!strcmp(name,"hud_xl"))r->hud_xl=1;
+            if(!strcmp(name,"pad_switch"))r->pad_switch=1;
         }
         if(k<0) return -1;
     }

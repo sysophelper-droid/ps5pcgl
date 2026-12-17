@@ -959,7 +959,7 @@ const char *app_shell_profile_row(const UiModel *m,unsigned row,char *value,size
     static const unsigned short presets[]={I18N_SHELL_CONTROLS_PRESET_CUSTOM,I18N_SHELL_CONTROLS_MODE_XBOX,I18N_SHELL_CONTROLS_PRESET_WASD,I18N_SHELL_CONTROLS_PRESET_ARROWS};
     static const unsigned short mice[]={I18N_SHELL_CONTROLS_MOUSE_OFF,I18N_SHELL_CONTROLS_MOUSE_LEFT,I18N_SHELL_CONTROLS_MOUSE_RIGHT};
     static const unsigned short extra[APP_PROFILE_ALL_ROWS-APP_PROFILE_ROWS]={I18N_SHELL_CONTROLS_TRIGGER_RUMBLE,I18N_SHELL_CONTROLS_TRIGGER_RESISTANCE,
-        I18N_SHELL_CONTROLS_LIGHT_BAR,I18N_SHELL_CONTROLS_SWITCH_KEYS,I18N_SHELL_CONTROLS_PLAYERS};
+        I18N_SHELL_CONTROLS_LIGHT_BAR,I18N_SHELL_CONTROLS_SWITCH_KEYS,I18N_SHELL_CONTROLS_PLAYERS,I18N_PAD_SWITCH_ROW};
     if(value&&capacity)value[0]=0;
     if(row>=APP_PROFILE_ALL_ROWS)return "";
     const char *label=tx(row<APP_PROFILE_FIXED?fixed[row]:row<APP_PROFILE_ROWS?binds[row-APP_PROFILE_FIXED]:extra[row-APP_PROFILE_ROWS]);
@@ -996,6 +996,7 @@ const char *app_shell_profile_row(const UiModel *m,unsigned row,char *value,size
         unsigned global=m->prefs.switch_keys<UI_SWITCH_KEYS_COUNT?m->prefs.switch_keys:0u;
         if(!p->switch_preset&&global)I18N_FORMAT(value,capacity,I18N_SETTINGS_SWITCH_KEYS_DEFAULT,I18N_ARG_STR("value",tx(t[global])));
         else snprintf(value,capacity,"%s",p->switch_preset<3?tx(t[p->switch_preset]):"?");}
+    else if(row==APP_PROFILE_PAD_SWITCH)put(value,capacity,p->pad_switch?I18N_SHELL_VALUE_ON:I18N_SHELL_VALUE_OFF);
     else if(row==APP_PROFILE_PLAYERS)snprintf(value,capacity,"%u",p->players>1&&p->players<=GAME_PLAYERS_MAX?(unsigned)p->players:1u);
     else app_shell_binding_label(p->bindings[row-APP_PROFILE_FIXED],value,capacity);
     return label;
@@ -1008,7 +1009,8 @@ static unsigned profile_extra_rows(const UiModel *m,unsigned rows[APP_PROFILE_AL
     unsigned n=0;
     if(!m||!m->runtime_caps_known)return 0;
     if(m->runtime_caps&UI_RUNTIME_CAP_DS_EXTRAS){rows[n++]=APP_PROFILE_TRIGGER_RUMBLE;rows[n++]=APP_PROFILE_TRIGGER_RESISTANCE;rows[n++]=APP_PROFILE_LIGHT_BAR;}
-    if(m->runtime_caps&UI_RUNTIME_CAP_INPUT_SWITCH)rows[n++]=APP_PROFILE_SWITCH_PRESET;   /* the switch itself is always on */
+    if(m->runtime_caps&UI_RUNTIME_CAP_INPUT_SWITCH)rows[n++]=APP_PROFILE_SWITCH_PRESET;
+    if(m->runtime_pad_switch&&(m->runtime_caps&UI_RUNTIME_CAP_OVERLAY))rows[n++]=APP_PROFILE_PAD_SWITCH;
     if(m->runtime_caps&UI_RUNTIME_CAP_PLAYERS4)rows[n++]=APP_PROFILE_PLAYERS;               /* runtime .19 */
     return n;
 }
@@ -1679,6 +1681,7 @@ static void profile_row(AppShell *s,Navigation *n,const UiModel *m,unsigned row,
     }
     case APP_PROFILE_LIGHT_BAR:field=UI_PFIELD_LIGHT_BAR;v=((p->light_bar<GAME_LIGHT_COUNT?p->light_bar:0u)+(dir<0?GAME_LIGHT_COUNT-1u:1u))%GAME_LIGHT_COUNT;break;
     case APP_PROFILE_SWITCH_PRESET:field=UI_PFIELD_SWITCH_PRESET;v=((p->switch_preset<3?p->switch_preset:0u)+(dir<0?2u:1u))%3u;break;
+    case APP_PROFILE_PAD_SWITCH:field=UI_PFIELD_PAD_SWITCH;v=!p->pad_switch;break;
     case APP_PROFILE_PLAYERS:{unsigned cur=p->players>1&&p->players<=GAME_PLAYERS_MAX?p->players:1u;   /* 1..4, wraps */
         field=UI_PFIELD_PLAYERS;v=dir<0?(cur>1u?cur-1u:GAME_PLAYERS_MAX):(cur<GAME_PLAYERS_MAX?cur+1u:1u);break;}
     default:{

@@ -2778,3 +2778,6 @@ profile.denuvo.note_detected = Denuvo detected. Without kstuff-ng with SUD (in p
 profile.denuvo.last_session = Last session: closed — kstuff-ng refused a game thread direct system calls (Denuvo)
 profile.cpu.row = CPU cores
 profile.cpu.help = How many processors the game sees. Auto: all the title has. 4, 6 or 8: for games that hang or run worse with many cores.
+
+pad_switch.row = Switch controller in game (test)
+pad_switch.help = Choose Xbox, DualSense or DualShock 4 in the Options + Create menu. Requires the overlay and a controller mode. Replaces keyboard switching. Some games need a restart.
