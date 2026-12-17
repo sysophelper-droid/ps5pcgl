@@ -145,7 +145,7 @@ static int sync_dll_dirs(const char *prefix)
     if(sync_windows(prefix,"/system32"))return -1;
     return sync_windows(prefix,"/syswow64");
 }
-static int marker_write(const char *prefix,const Mark mark[2][5][SLOTS],Marker *m,int before_copy)
+static int marker_write(const char *prefix,const Mark mark[2][5][SLOTS],Marker *m,int before_copy,int after_copy)
 {
     char p[PATH],tmp[PATH+16],text[MARKER_MAX];int n=snprintf(text,sizeof(text),"ps5pcgl-dxvk3/1\n");
     for(int a=0;a<2;++a)for(int i=0;i<5;++i)for(int j=0;j<SLOTS;++j)if(mark[a][i][j].size>0&&n>0&&n<(int)sizeof(text))
@@ -155,7 +155,10 @@ static int marker_write(const char *prefix,const Mark mark[2][5][SLOTS],Marker *
     unlink(tmp);   /* also a temporary file left by a start that stopped mid-write */
     /* Retry the directory sync if a previous attempt left the marker visible
      * but did not make its rename durable. An unchanged start needs no sync. */
-    if(m->n==n&&!memcmp(m->text,text,(size_t)n))return before_copy?sync_windows(prefix,""):0;
+    if(m->n==n&&!memcmp(m->text,text,(size_t)n)){
+        if(after_copy)return sync_dll_dirs(prefix);
+        return before_copy?sync_windows(prefix,""):0;
+    }
     if(sync_dll_dirs(prefix))return -1;
     int fd=open(tmp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0666),rc=-1;if(fd<0)return -1;
     if(write(fd,text,(size_t)n)==n&&!fchmod(fd,0666)&&!fsync(fd)){rc=close(fd);fd=-1;if(!rc)rc=rename(tmp,p);}
@@ -199,7 +202,7 @@ int dxvk_select_apply(const char *runtime_dir,const char *template_dir,const cha
         for(int a=0;a<2;++a)for(int i=0;i<5;++i){Mark old={0,0};
             if(st[a][i]==ST_OURS){Mark d;if(paths(runtime_dir,template_dir,prefix,a,i,three,tmpl,dst)||file_digest(dst,&d))return -1;old=d;}
             mark[a][i][0]=now[a][i];mark[a][i][1]=old;}
-        if(marker_write(prefix,mark,&mk,needs_copy))return -1;
+        if(marker_write(prefix,mark,&mk,needs_copy,0))return -1;
     }
     for(int a=0;a<2;++a)for(int i=0;i<5;++i){
         int s=st[a][i];if(paths(runtime_dir,template_dir,prefix,a,i,three,tmpl,dst))return -1;
@@ -213,7 +216,7 @@ int dxvk_select_apply(const char *runtime_dir,const char *template_dir,const cha
         }
     }
     if(want==DXVK_SELECT_3){Mark zero={0,0};for(int a=0;a<2;++a)for(int i=0;i<5;++i){mark[a][i][0]=now[a][i];mark[a][i][1]=zero;}
-        return marker_write(prefix,mark,&mk,0);}
+        return marker_write(prefix,mark,&mk,0,needs_copy);}
     char p[PATH];if(marker_path(prefix,p)||sync_dll_dirs(prefix)||(unlink(p)&&errno!=ENOENT))return -1;
     return sync_windows(prefix,"");
 }

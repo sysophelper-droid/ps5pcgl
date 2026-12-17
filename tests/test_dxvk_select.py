@@ -209,6 +209,16 @@ static int tracked_sync(int fd) {
         self.assertEqual(self.apply(p, 1, 3)['foreign'], 1)
         self.assertEqual(dll.read_bytes(), data)
 
+    def test_first_install_and_repair_sync_dll_directories_even_when_marker_is_final(self):
+        p = self.prefix(1)
+        first = self.apply(p, 1, 3, FAIL_DIR_SYNC='4')
+        self.assertEqual((first['rc'], first['copied']), (-1, 10))
+        self.has(p, 'three')
+        (p / 'drive_c/windows/system32/d3d9.dll').unlink()
+        repair = self.apply(p, 1, 3, FAIL_DIR_SYNC='2')
+        self.assertEqual((repair['rc'], repair['copied']), (-1, 1))
+        self.assertEqual(self.apply(p, 1, 3, FAIL_DIR_SYNC='1'), {**ZERO, 'kept': 10})
+
     def test_directory_sync_error_retries_before_forgetting_previous_build(self):
         p = self.prefix(1)
         self.assertEqual(self.apply(p, 1, 3)['copied'], 10)
