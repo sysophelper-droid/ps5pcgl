@@ -22,9 +22,36 @@ class DxvkSelectTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory(); cls.exe = Path(cls.tmp.name) / 'dxvk_select'
+        # Interpose only in the selector translation unit, never in the app.
+        instrumented = Path(cls.tmp.name) / 'instrumented.c'
+        instrumented.write_text(r'''#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+static int tracked_open(const char *path,int flags,...) {
+    int mode=0;
+    if(flags&O_CREAT){va_list ap;va_start(ap,flags);mode=va_arg(ap,int);va_end(ap);}
+    static int sources;
+    if(strstr(path,"/dxvk3/") && ++sources>10 && getenv("COUNT_SOURCES")){errno=EIO;return -1;}
+    return open(path,flags,mode);
+}
+static int tracked_sync(int fd) {
+    struct stat s;
+    static int dirs;
+    const char *fault=getenv("FAIL_DIR_SYNC");
+    if(fault && !fstat(fd,&s) && S_ISDIR(s.st_mode) && ++dirs==atoi(fault)){errno=EIO;return -1;}
+    return fsync(fd);
+}
+#define open tracked_open
+#define fsync tracked_sync
+#include "dxvk_select.c"
+''')
         subprocess.run(['/usr/bin/clang', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                         '-fno-sanitize-recover=undefined', '-I', str(ROOT / 'src'), str(ROOT / 'tests/dxvk_select_harness.c'),
-                        str(ROOT / 'src/dxvk_select.c'), '-o', str(cls.exe)], check=True)
+                        str(instrumented), '-o', str(cls.exe)], check=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -49,9 +76,9 @@ class DxvkSelectTests(unittest.TestCase):
                     (p / 'drive_c/windows' / folder / f'{dll}.dll').write_bytes((self.tp / 'drive_c/windows' / folder / f'{dll}.dll').read_bytes())
         return p
 
-    def apply(self, prefix, thin, want, rt=None):
+    def apply(self, prefix, thin, want, rt=None, **options):
         r = subprocess.run([str(self.exe), 'apply', str(rt or self.rt), str(self.tp), str(prefix), str(thin), str(want)],
-                           capture_output=True, text=True, env=ENV, timeout=60)
+                           capture_output=True, text=True, env={**ENV, **options}, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr[-3000:]); return json.loads(r.stdout)
 
     def has(self, prefix, kind):
@@ -169,6 +196,31 @@ class DxvkSelectTests(unittest.TestCase):
                     self.assertEqual(self.marker_state(p), before)              # same inode and mtime: not rewritten
                     self.assertEqual({f: f.stat().st_mtime_ns for f in p.rglob('*.dll')}, files)
                     self.assertFalse(list(p.rglob('*.new')))
+
+    def test_unchanged_sources_are_opened_once_each_and_same_size_change_is_detected(self):
+        p = self.prefix(1)
+        self.assertEqual(self.apply(p, 1, 3)['copied'], 10)
+        self.assertEqual(self.apply(p, 1, 3, COUNT_SOURCES='1'), {**ZERO, 'kept': 10})
+        dll = p / 'drive_c/windows/syswow64/d3d11.dll'
+        original = dll.stat()
+        data = dll.read_bytes()[:-1] + b'x'
+        dll.write_bytes(data)
+        os.utime(dll, ns=(original.st_atime_ns, original.st_mtime_ns))
+        self.assertEqual(self.apply(p, 1, 3)['foreign'], 1)
+        self.assertEqual(dll.read_bytes(), data)
+
+    def test_directory_sync_error_retries_before_forgetting_previous_build(self):
+        p = self.prefix(1)
+        self.assertEqual(self.apply(p, 1, 3)['copied'], 10)
+        previous = (p / MARKER).read_text().splitlines()[1:]
+        self.rebuild()
+        failed = self.apply(p, 1, 3, FAIL_DIR_SYNC='4')
+        self.assertEqual((failed['rc'], failed['copied']), (-1, 10))
+        for line in previous:
+            self.assertIn(line, (p / MARKER).read_text())
+        self.assertEqual(self.apply(p, 1, 3, FAIL_DIR_SYNC='1')['rc'], -1)
+        self.assertEqual(self.apply(p, 1, 3), {**ZERO, 'kept': 10})
+        self.assertEqual(len((p / MARKER).read_text().splitlines()), 11)
 
     def test_one_missing_copy_keeps_the_marker(self):
         p = self.prefix(1); self.assertEqual(self.apply(p, 1, 3)['copied'], 10); before = self.marker_state(p)

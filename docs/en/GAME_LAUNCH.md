@@ -465,3 +465,10 @@ After the prefix (stage 7): the `cloud_folders` op (save folders, `runtime.stage
 (`options.bin`) — the `steamapps\common\<installdir>` link in the prefix the `.profile` starts the game from (`runtime.stage 883`:
 1 used, 2 not possible, 3 off, 4 no installdir). DLC turned off never reach gbe. Description:
 [STEAM_INSTALL_L2.md](STEAM_INSTALL_L2.md) §1, §3, §4.
+
+### DXVK 3 in 1.4.6 (O10)
+
+On subsequent launches the byte comparison between each prefix copy and runtime DLL also computes the marker digest.
+Ten unchanged pairs now take 20 full file reads instead of 30. Matching length and modification time alone cannot establish equality.
+The launcher checks the digest of the bytes it copies before renaming. It syncs DLL directories before dropping older digests and the marker directory before copying, including after an interrupted write. Filesystems without directory sync support may return EINVAL or ENOTSUP from fsync.
+PS5 testing still requires event 920 on both drives and a return to the default DXVK.

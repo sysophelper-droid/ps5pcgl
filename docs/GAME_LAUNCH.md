@@ -461,3 +461,10 @@ Po prefiksie (etap 7): op `cloud_folders` (foldery zapisów, `runtime.stage/fail
 (`options.bin`) — dowiązanie `steamapps\common\<installdir>` w prefiksie, z którego `.profile` startuje grę
 (`runtime.stage 883`: 1 użyta, 2 niemożliwa, 3 wyłączona, 4 brak installdir). DLC wyłączone nie trafiają do gbe. Opis:
 [STEAM_INSTALL_L2.md](STEAM_INSTALL_L2.md) §1, §3, §4.
+
+### DXVK 3 w 1.4.6 (O10)
+
+Przy kolejnych startach z identycznym DXVK 3 porównanie kopii w prefiksie z biblioteką runtime’u jednocześnie oblicza skrót dla znacznika.
+Dla dziesięciu niezmienionych par oznacza to 20 odczytów całych plików zamiast 30. Ta sama długość i data modyfikacji nie wystarczają do uznania plików za identyczne.
+Podczas kopiowania aplikacja sprawdza skrót zapisanych bajtów przed zmianą nazwy. Synchronizuje katalogi DLL przed usunięciem starych skrótów i katalog znacznika przed kopiowaniem, także po przerwanym zapisie. Na systemach bez obsługi synchronizacji katalogu akceptuje EINVAL i ENOTSUP z fsync.
+Próba PS5 nadal wymaga pomiaru 920 na obu nośnikach i sprawdzenia powrotu do domyślnego DXVK.
