@@ -1727,7 +1727,7 @@ perf.size.xl = Bardzo duży
 perf.value.on = Włączona (każde API)
 perf.help.corner = Róg obrazu, w którym gra pokazuje nakładkę wydajności (Opcje runtime gry > Nakładka wydajności: Włączona).
 perf.help.size = Bardzo duży powiększa cyfry FPS kosztem części statystyk (runtime .40). Duży (128 px) i Mały (64 px) pokazują wszystkie dane.
-perf.help.settings_extra = Nakładka pokazuje FPS, czas klatki, CPU, GPU, pamięć i temperatury; wartość, której PS5 nie podaje, to "—". Działa z runtime'em 0.2.0-ps5pcgl.37 lub nowszym.
+perf.help.settings_extra = Każdy rozmiar pokazuje FPS, czas klatki, CPU i GPU. Mały i Duży pokazują też pamięć i temperatury. Kreska oznacza brak pomiaru.
 perf.help.row = Włączona: FPS, czas klatki, obciążenie CPU i GPU, pamięć gry i temperatury na płaszczyźnie kursora — z każdym API (DXVK, VKD3D, OpenGL, GDI), bez kosztu dla gry. Brak danych = "—". Rozszerzona: HUD DXVK (Direct3D 8–11). Róg i rozmiar: Ustawienia.
 perf.note.extended = Ta gra nie rysuje przez DXVK: Rozszerzona pokaże nakładkę z płaszczyzny kursora.
 @max = 63

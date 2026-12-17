@@ -19,7 +19,7 @@ Modules: 170.
 | [`src/diagnostics.c`](../../src/diagnostics.c) | Fixed-code JSON diagnostics over UDP (no secrets, codes and aggregates only) | `diagnostics.h` | net_platform | `test_diagnostics`, `test_epic_account`, `test_gog_account`, `test_installer` (+3 more) |
 | [`src/input_keyboard.c`](../../src/input_keyboard.c) | USB keyboard input in the application's text fields | `input_keyboard.h` | diagnostics | `test_input_keyboard` |
 | [`src/input_ps5.c`](../../src/input_ps5.c) | DualSense input through scePad mapped to navigation buttons | `input_ps5.h` | diagnostics | `test_navigation` |
-| [`src/lan_fs.c`](../../src/lan_fs.c) | Anchored filesystem access for LAN imports | `lan_fs.h` | — | `test_epic_only_stack`, `test_lan_ftp`, `test_lan_web`, `test_ps5_build` |
+| [`src/lan_fs.c`](../../src/lan_fs.c) | Anchored filesystem access for LAN imports | `lan_fs.h` | diagnostics | `test_epic_only_stack`, `test_lan_ftp`, `test_lan_web`, `test_ps5_build` |
 | [`src/lan_ftp.c`](../../src/lan_ftp.c) | Passive FTP for LAN imports and local Games listings | `lan_ftp.h` | lan_fs, memory_budget, net_platform | `test_lan_ftp`, `test_epic_only_stack`, `test_lan_web`, `test_ps5_build` |
 | [`src/lan_paste.c`](../../src/lan_paste.c) | One-time LAN page for pasting a login code from a phone | `lan_paste.h` | i18n, memory_budget, net_platform | `test_lan_paste`, `test_epic_only_stack`, `test_gog_account`, `test_lan_web` (+2 more) |
 | [`src/lan_web.c`](../../src/lan_web.c) | LAN web page for importing games while the app is open | `lan_web.h` | i18n, lan_fs, lan_ftp, lan_paste, local_games, memory_budget, net_platform, storage_targets | `test_lan_web`, `test_epic_only_stack`, `test_ps5_build` |
@@ -36,7 +36,7 @@ Modules: 170.
 | [`src/steam_transport.c`](../../src/steam_transport.c) | TLS and WebSocket transport over pinned public CAs | `steam_transport.h` | memory_budget, net_platform, steam_roots | `test_steam_transport`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+18 more) |
 | [`src/tls_platform.c`](../../src/tls_platform.c) | Mbed TLS platform hooks: UTC time and entropy | — | net_platform | `test_contract`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+23 more) |
 | [`src/video_layout.c`](../../src/video_layout.c) | VideoOut tiled surface layout (from SDL_ps5tilemap) | `video_layout.h` | — | `test_renderer` |
-| [`src/video_ps5.c`](../../src/video_ps5.c) | VideoOut set-up and the frame loop: input, navigation, shell, draw | `video_ps5.h` | app_paths, app_shell, build_info, diagnostics, download_manager, epic_account, game_launch, game_meta, gog_account, i18n_store, input_keyboard, input_ps5, local_library, memory_budget, network_client, pad_lightbar, performance, renderer, settings_store, system_update, ui_bridge, ui_poll, ui_render, ui_screens, ui_sound, video_layout | `test_epic_only_stack`, `test_gog_only_stack`, `test_pad_lightbar`, `test_ps5_build` (+3 more) |
+| [`src/video_ps5.c`](../../src/video_ps5.c) | VideoOut set-up and the frame loop: input, navigation, shell, draw | `video_ps5.h` | app_paths, app_shell, build_info, diagnostics, download_manager, epic_account, game_launch, game_meta, gog_account, i18n_store, input_keyboard, input_ps5, local_library, memory_budget, network_client, pad_lightbar, performance, renderer, settings_store, system_update, ui_bridge, ui_poll, ui_render, ui_screens, ui_sound, ui_widgets, video_layout | `test_epic_only_stack`, `test_gog_only_stack`, `test_pad_lightbar`, `test_ps5_build` (+3 more) |
 
 ## Private root, sessions and settings
 
@@ -119,7 +119,7 @@ Modules: 170.
 |---|---|---|---|---|
 | [`src/local_batch.c`](../../src/local_batch.c) | Bounded resolution of local game batch wrappers | `local_batch.h` | memory_budget, storage_targets | `test_local_batch`, `test_epic_only_stack`, `test_game_launch`, `test_lan_web` (+3 more) |
 | [`src/local_games.c`](../../src/local_games.c) | Local games: drive scan, bounded walk, .exe ranking, id registry | `local_games.h` | app_paths, diagnostics, local_batch, memory_budget, offline_install, private_store | `test_local_games`, `test_epic_only_stack`, `test_game_launch`, `test_lan_web` (+3 more) |
-| [`src/local_library.c`](../../src/local_library.c) | Local games worker thread and library snapshot | `local_library.h` | diagnostics, local_manage, memory_budget, provider | `test_epic_only_stack`, `test_local_meta`, `test_local_only_stack` |
+| [`src/local_library.c`](../../src/local_library.c) | Local games worker thread and library snapshot | `local_library.h` | build_info, diagnostics, lan_fs, local_manage, memory_budget, provider | `test_epic_only_stack`, `test_local_meta`, `test_local_only_stack` |
 | [`src/local_manage.c`](../../src/local_manage.c) | Local game file jobs: copy, move and delete with read-back | `local_manage.h` | memory_budget, storage_targets | `test_download_manager`, `test_epic_only_stack`, `test_local_meta`, `test_local_only_stack` |
 | [`src/local_meta.c`](../../src/local_meta.c) | Player and automatic metadata of local games (local-meta.bin) | `local_meta.h` | diagnostics, memory_budget, private_store | `test_local_meta`, `test_epic_only_stack`, `test_local_only_stack` |
 
