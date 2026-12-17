@@ -1547,7 +1547,7 @@ static int wave4(void)
         m = settle(b, 0, 12, 0);
     }
     hz_present = 0; perf_calls = 4;
-    fps.value = UI_FPS_LIMIT_PREF_COUNT; corner.value = UI_HUD_PREF_COUNT; size.value = 2;
+    fps.value = UI_FPS_LIMIT_PREF_COUNT; corner.value = UI_HUD_PREF_COUNT; size.value = 3;
     CHECK(ui_bridge_intent(b, &fps, clock_ms) == -1 && errno == EINVAL && ui_bridge_intent(b, &corner, clock_ms) == -1 &&
           ui_bridge_intent(b, &size, clock_ms) == -1 && perf_calls == 4, 434);
     ui_bridge_destroy(b);
