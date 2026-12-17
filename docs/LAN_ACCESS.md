@@ -72,7 +72,7 @@ nagłówka `Accept-Language` (inaczej: język aplikacji). Teksty pochodzą z wbu
 | Zasoby | WWW obsługuje jedno połączenie naraz (kolejka 8). Pierwszy bajt w 2 s, całe nagłówki w 10 s od przyjęcia połączenia. Wysyłanie ma 30 s na rozpęd i wymaga 64 KiB/s w każdym 30-sekundowym oknie. Łączny termin to 30 s plus zadeklarowany rozmiar podzielony przez 64 KiB/s. Limity WWW to 8 KiB nagłówków, 2 KiB na wiersz żądania, 48 nagłówków i 256 B na logowanie. WWW i FTP dzielą limity 32 aktywnych importów, 8192 miejsc na pliki w wykazach i 16 384 operacji utworzenia pliku lub folderu na uruchomienie. Limit podfolderów w jednym imporcie to 8192. Każde połączenie przesyłające plik ma bufor 256 KiB z `memory_budget`. |
 | Wstrzyknięcie treści | Strony stałe, teksty z ucieczką HTML, dane w JSON z ucieczką `<>&'"`, skrypt wstawia nazwy tylko jako `textContent`; CSP `default-src 'none'; script-src 'self'; …`, `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, `no-store` |
 | Podsłuch | **Zwykły HTTP bez szyfrowania** — tylko zaufana sieć domowa (napis na stronie i w opisie na konsoli) |
-| Prywatność | Bez telemetrii; moduł niczego nie loguje — kod, tokeny, nazwy plików i adresy nie opuszczają modułu |
+| Prywatność | Bez telemetrii; diagnostyka zawiera wyłącznie kody i liczby |
 
 ## 4. Diagnostyka
 
@@ -86,6 +86,18 @@ Zdarzenie `local.scan` ([LOCAL_GAMES.md](LOCAL_GAMES.md) §6), tylko kody i licz
 | 43 | serwer zatrzymany | liczba zapisanych plików |
 | 44 | zlecono zatrzymanie serwera przed startem gry | 0 |
 | 45 | start FTP nieudany, WWW nadal działa | errno |
+
+W 1.4.6 build z adresem logów sprawdza dyski w wątku gier lokalnych przy starcie i ręcznym skanowaniu.
+Próbę wykonujemy z podłączonym USB. LAN pozostaje ukryty, sonda tylko odczytuje dane i nie uruchamia serwera.
+Porównać wynik z `storage.target`. Dla `local.scan 46` pole błędu jest maską dostępnych funkcji libkernel
+(`syscall` 1, `__syscall` 2, `mkdirat` 4, `fstatat` 8, `unlinkat` 16, `renameat` 32, `linkat` 64).
+Gdy brakuje obu pierwszych funkcji, sprawdzić dostępność poszczególnych operacji potrzebnych do importu.
+
+Kody nośników mają postać `100 + 10 × indeks + etap`. Indeks 0 oznacza pamięć wewnętrzną, 1–8 USB, 9–10 pamięć
+rozszerzoną. Etap 0 podaje stan ze zwykłego skanu. Dalej pole błędu to 0 albo errno dla otwarcia nośnika przez
+LAN (1), `fstatat(".")` (2), otwarcia katalogu nadrzędnego importu (3) i sprawdzenia miejsca (4).
+Przykładowo 110 = 0 i 111 = EINVAL oznacza, że zwykły skan widzi USB 1, a otwieranie przez LAN już zawodzi.
+Odbiór zapisu FTP wymaga oddzielnej próby po przywróceniu dostępu.
 
 ## 5. Ograniczenia
 

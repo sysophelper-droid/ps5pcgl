@@ -41,6 +41,8 @@ int lan_fs_dir_at(int,const char *,uint64_t);
 int lan_fs_absolute_dir(const atomic_int *,const char *,int *);
 DIR *lan_fs_read_dir(int,uint64_t);
 struct dirent *lan_fs_next_entry(const atomic_int *,DIR *,unsigned *);
+/* Read-only check of the path used by both import servers, without starting either. */
+void lan_fs_diagnose(const atomic_int *stop,const StorageTargetList *targets,const char *internal_parent);
 int lan_fs_mount(const atomic_int *,StorageTarget *);
 int lan_fs_current_mount(const atomic_int *,const StorageTarget *,int);
 int lan_fs_import_base(const atomic_int *,const StorageTarget *,int,const char *);

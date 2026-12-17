@@ -11,6 +11,7 @@
  *   name <text> | path <text>                 lan_web_name_check / lan_web_path_check -> {"ok"}
  *   json <text>                               lan_web_test_json -> {"out"} */
 #include "lan_web.h"
+#include "lan_fs.h"
 #include "lan_ftp.h"
 #include "diagnostics.h"
 #include "i18n.h"
@@ -20,7 +21,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-void diag_emit(diag_event event,int result,int error_number){(void)event;(void)result;(void)error_number;}
+static int probing,entries;
+void diag_emit(diag_event event,int result,int error_number){
+    if(probing&&event==DIAG_LOCAL_SCAN)printf("%s\"%d\":%d",entries++?",":"",result,error_number);
+}
 static unsigned game_count;static atomic_int rescans;
 static unsigned games(void *ctx,LanWebGame *out,unsigned capacity){
     (void)ctx;unsigned n=game_count<capacity?game_count:capacity;
@@ -39,6 +43,13 @@ int main(void){
             lan_web_test_config(b,strcmp(a,"-")?a:NULL,r,i,k,p,s);printf("{\"rc\":0}\n");}
         else if(!strcmp(line,"roots")){static char a[1024],b[1024];if(sscanf(arg,"%1023s %1023s",a,b)!=2){printf("{\"rc\":-1}\n");fflush(stdout);continue;}
             storage_targets_set_roots_for_test(a,b,0);printf("{\"rc\":0}\n");}
+        else if(!strcmp(line,"probe")){
+            StorageTargetList targets={0};atomic_int stop=atoi(arg);
+            storage_targets_presence(&targets);
+            printf("{");probing=1;entries=0;
+            lan_fs_diagnose(&stop,&targets,internal_parent);
+            probing=0;printf("}\n");
+        }
         else if(!strcmp(line,"paths")){char a[1024],b[1024];if(sscanf(arg,"%1023s %1023s",a,b)!=2){printf("{\"rc\":-1}\n");fflush(stdout);continue;}
             snprintf(internal_parent,sizeof(internal_parent),"%s",strcmp(a,"-")?a:"");snprintf(local_dir,sizeof(local_dir),"%s",strcmp(b,"-")?b:"");printf("{\"rc\":0}\n");}
         else if(!strcmp(line,"reserve")){storage_targets_set_internal_reserve(strtoull(arg,NULL,10));printf("{\"rc\":0}\n");}

@@ -71,7 +71,7 @@ The page is built into the app (HTML + the `/app.js` script, no external resourc
 | Resources | HTTP serves one connection at a time (backlog 8). First byte within 2 s and complete headers within 10 s of accept. Uploads get a 30 s grace period and must sustain 64 KiB/s per 30 s window. They also have a total deadline of 30 s plus declared size divided by 64 KiB/s. HTTP limits include 8 KiB of headers, a 2 KiB request line, 48 headers and a 256 B login body. Web and FTP share limits of 32 active imports, 8,192 file manifest slots and 16,384 file and directory creations per server run. A single import can create up to 8,192 subdirectories. Each file transfer connection has a 256 KiB buffer from `memory_budget`. |
 | Content injection | Fixed pages, HTML-escaped texts, data in JSON with `<>&'"` escaped, the script inserts names only as `textContent`; CSP `default-src 'none'; script-src 'self'; …`, `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, `no-store` |
 | Eavesdropping | **Plain HTTP without encryption** — trusted home network only (said on the page and in the console's description) |
-| Privacy | No telemetry; the module logs nothing — the code, tokens, file names and addresses never leave it |
+| Privacy | No telemetry; diagnostics include only codes and numbers |
 
 ## 4. Diagnostics
 
@@ -85,6 +85,18 @@ Event `local.scan` ([LOCAL_GAMES.md](LOCAL_GAMES.md) §6), codes and numbers onl
 | 43 | server stopped | number of stored files |
 | 44 | stop requested for game launch | 0 |
 | 45 | FTP startup failed, web stays active | errno |
+
+In 1.4.6 a build with a log host checks the drives on the local games worker at startup and on manual rescan.
+Test with a USB drive connected. LAN stays hidden. The probe only reads data and starts no server.
+Compare with `storage.target`. For `local.scan 46` the error field is the mask of available libkernel functions
+(`syscall` 1, `__syscall` 2, `mkdirat` 4, `fstatat` 8, `unlinkat` 16, `renameat` 32, `linkat` 64).
+When both first functions are absent, check availability of the individual operations required for import.
+
+Drive codes follow `100 + 10 × index + stage`. Index 0 is internal, 1–8 USB and 9–10 extended storage.
+Stage 0 gives the status from the ordinary scan. Further stages show 0 or errno for opening the LAN mount (1),
+`fstatat(".")` (2), opening the import parent (3) and checking space (4).
+For example, 110 = 0 and 111 = EINVAL means the ordinary scan sees USB 1 and opening the LAN mount fails.
+FTP writing needs a separate trial once access is restored.
 
 ## 5. Limitations
 

@@ -2,6 +2,10 @@
 /* Module(local): Local games worker thread and library snapshot | Wątek gier lokalnych i migawka biblioteki */
 /* "Lokalne" worker thread and snapshot (local_library.h, docs/LOCAL_GAMES.md section 4). */
 #include "local_library.h"
+#if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
+#include "build_info.h"
+#include "lan_fs.h"
+#endif
 #include "diagnostics.h"
 #include "local_manage.h"
 #include "memory_budget.h"
@@ -57,6 +61,10 @@ static void scan(LocalLibrary *l,int reason){
     diag_emit(DIAG_LOCAL_SCAN,1,reason);
     pthread_mutex_lock(&l->lock);l->status.scanning=1;pthread_mutex_unlock(&l->lock);
     LocalGameTable t;int rc=local_games_scan(&l->targets,l->local_dir[0]?l->local_dir:NULL,&l->registry,&l->cancelled,&t),e=errno;
+#if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
+    if(PS5PCGL_LOG_HOST[0]&&reason!=2)
+        lan_fs_diagnose(&l->cancelled,&l->targets,l->local_dir[0]?l->private_root:"");
+#endif
     uint32_t usb=0;for(uint32_t i=0;i<l->targets.count&&i<STORAGE_TARGET_MAX;++i){const StorageTarget *x=&l->targets.targets[i];
         usb+=storage_kind_drive(x->kind)&&storage_target_listable(x);}
     if(!rc){pthread_mutex_lock(&l->meta_lock);apply_table(l,&t);pthread_mutex_unlock(&l->meta_lock);}

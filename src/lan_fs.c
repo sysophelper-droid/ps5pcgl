@@ -7,6 +7,7 @@
 #define _DARWIN_C_SOURCE
 #endif
 #include "lan_fs.h"
+#include "diagnostics.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -201,6 +202,42 @@ int lan_fs_import_base(const atomic_int *stop,const StorageTarget *t,int mount,c
     if(base<0)return -1;
     LanFsNode n;if(lan_fs_identify(base,&n)||n.dev!=t->dev){lan_fs_close(base);errno=EXDEV;return -1;}return base;
 }
+/* The regular library scan can see a drive whose anchored LAN walk fails.
+ * Report each stage on a private copy. No server, directory creation or writes. */
+void lan_fs_diagnose(const atomic_int *stop,const StorageTargetList *targets,const char *internal_parent)
+{
+    if(atomic_load(stop))return;
+    int saved=errno;
+#if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
+    pthread_once(&fs_kernel_once,fs_kernel_init);
+    int available=(fs_kernel.syscall?1:0)|(fs_kernel.quad_syscall?2:0)|(fs_kernel.mkdirat?4:0)|
+                  (fs_kernel.fstatat?8:0)|(fs_kernel.unlinkat?16:0)|(fs_kernel.renameat?32:0)|(fs_kernel.linkat?64:0);
+    diag_emit(DIAG_LOCAL_SCAN,46,available);
+#endif
+    for(unsigned i=0;i<targets->count&&i<STORAGE_TARGET_MAX&&!atomic_load(stop);++i){
+        StorageTarget t=targets->targets[i];
+        if(t.status==STORAGE_STATUS_ABSENT)continue;
+        int code=100+(int)i*10;
+        diag_emit(DIAG_LOCAL_SCAN,code,t.status);
+        int mount=lan_fs_mount(stop,&t);
+        diag_emit(DIAG_LOCAL_SCAN,code+1,mount<0?errno:0);
+        if(mount<0)continue;
+        struct stat st;
+        int rc=lan_fs_statat(mount,".",&st);
+        diag_emit(DIAG_LOCAL_SCAN,code+2,rc?errno:0);
+        int base=lan_fs_import_base(stop,&t,mount,internal_parent);
+        diag_emit(DIAG_LOCAL_SCAN,code+3,base<0?errno:0);
+        if(base>=0){
+            uint64_t usable;
+            rc=lan_fs_space(stop,&t,base,1,LAN_FS_SLACK,&usable);
+            diag_emit(DIAG_LOCAL_SCAN,code+4,rc?errno:0);
+            lan_fs_close(base);
+        }
+        lan_fs_close(mount);
+    }
+    errno=saved;
+}
+
 /* Use the same byte-order first case variant of Games as the local library. */
 int lan_fs_games_root(const atomic_int *stop,int mount,uint64_t dev,char best[256]){
     DIR *d=lan_fs_read_dir(mount,dev);if(!d)return -1;

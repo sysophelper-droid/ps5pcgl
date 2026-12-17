@@ -115,6 +115,22 @@ class LanWebTests(unittest.TestCase):
         self.cookie = None; self.token = None
         return srv
 
+    def test_import_diagnostics_are_read_only_and_report_the_failed_stage(self):
+        srv = Server(self.exe)
+        self.addCleanup(srv.abort)
+        srv.cmd('roots', self.data, self.mnt)
+        srv.cmd('paths', self.private, self.local)
+        self.assertEqual(srv.cmd('probe', 1), {})
+        self.assertEqual(srv.cmd('probe', 0), {str(base + i): 0 for base in (100, 110) for i in range(5)})
+        srv.cmd('paths', self.private / 'missing', self.local)
+        result = srv.cmd('probe', 0)
+        self.assertNotEqual(result['103'], 0)
+        self.assertNotIn('104', result)
+        self.assertEqual(result['114'], 0)
+        self.assertEqual(list(self.usb.iterdir()), [])
+        self.assertEqual(list(self.private.iterdir()), [self.local])
+        self.finish(srv)
+
     def finish(self, srv):
         out, err = srv.close()
         self.assertEqual(err, '')
