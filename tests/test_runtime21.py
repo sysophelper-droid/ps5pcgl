@@ -1226,7 +1226,9 @@ class Runtime21Profile(unittest.TestCase):
         return json.loads(out.stdout.decode('utf-8', 'replace'))['status']
 
     def test_capability_bits_of_every_fork_capability(self):
-        caps = lock()['fork']['capabilities']
+        # .40's three separate flags are checked through the manifest in test_runtime_prospero.
+        flags = {'hud_xl', 'stall_hint', 'pad_switch'}
+        caps = [c for c in lock()['fork']['capabilities'] if c not in flags]
         bits = dict(zip(caps, self.h('capbits', *caps)['bits']))
         self.assertEqual((bits['chromium_memory'], bits['game_locale']), (1 << 27, 1 << 28))
         self.assertNotIn(0, bits.values())                              # the app knows every capability the runtime announces

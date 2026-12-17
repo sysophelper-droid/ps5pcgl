@@ -1063,11 +1063,11 @@ class RuntimeProsperoTests(unittest.TestCase):
         fork=upstream['fork']['capabilities']
         comps={c for s in upstream.get('components',{}).values() for c in s.get('capabilities',[])}
         self.assertEqual(sorted(fork),sorted({c for p in upstream['fork']['patches'] for c in p['capabilities']}|comps))
-        # .40 has two flags outside the full 32-bit mask. Check both independently.
-        flags={'stall_hint','hud_xl'}
+        # .40 has three flags outside the full 32-bit mask. Check each independently.
+        flags={'stall_hint','hud_xl','pad_switch'}
         self.assertTrue(flags.issubset(fork))
         doc=self.work/'flags.json'
-        for names in ([],['stall_hint'],['hud_xl'],fork):
+        for names in ([],['stall_hint'],['hud_xl'],['pad_switch'],fork):
             doc.write_text(manifest({},upstream['fork']['runtime_version'],names))
             parsed=self.h('manifest',doc)
             self.assertEqual(parsed['rc'],0)

@@ -1,0 +1,522 @@
+From 51794cdf37e409b64ecba48985a588e9b8b678ec Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Thu, 17 Dec 2026 03:14:33 +0100
+Subject: [PATCH] ps5pcgl: keep switched pads local to the title and recover
+ late confirmations
+
+Allow a late worker and a replacement route within a settled generation. Keep raw cache refreshes moving while an out-of-focus window delays notifications. Stop motors and discard stale trigger rumble, retaining profile resistance.
+---
+ native/pw_wine_display.c                      | 11 +++
+ native/pw_wine_display.h                      |  2 +
+ native/wine64_main.c                          | 19 +++--
+ tests/test_pw_pad_switch.c                    | 18 ++++
+ tests/test_pw_wine_display.c                  | 11 +++
+ tests/test_pw_wine_sink.c                     |  9 ++
+ ...tle-s-controller-while-the-game-runs.patch | 82 +++++++++++--------
+ wine/ps5/input/pw_pad_switch.h                | 20 +++--
+ wine/ps5/pw_wine_sink.c                       | 10 ++-
+ 9 files changed, 134 insertions(+), 48 deletions(-)
+
+diff --git a/native/pw_wine_display.c b/native/pw_wine_display.c
+index 7e0dec4..e5d84cf 100644
+--- a/native/pw_wine_display.c
++++ b/native/pw_wine_display.c
+@@ -518,6 +518,17 @@ int pw_trigger_extras_pause(PwTriggerExtras *extras, int paused, PwPadPs5Trigger
+     return 1;
+ }
+ 
++int pw_trigger_extras_switch(PwTriggerExtras *extras, PwPadPs5Trigger out[2])
++{
++    if (!extras || !out) return 0;
++    int due = extras_due(extras);
++    extras->amplitude = extras->frequency = 0;
++    if (extras->paused || !due) return 0;
++    extras_effect(extras, out);  /* explicitly stop vibration if there is no resistance */
++    extras->sent = 1;
++    return 1;
++}
++
+ int pw_trigger_extras_again(PwTriggerExtras *extras, PwPadPs5Trigger out[2])
+ {
+     if (!extras || !out || extras->paused || !extras_due(extras)) return 0;
+diff --git a/native/pw_wine_display.h b/native/pw_wine_display.h
+index 657b77a..0c1adc9 100644
+--- a/native/pw_wine_display.h
++++ b/native/pw_wine_display.h
+@@ -163,6 +163,8 @@ int pw_trigger_extras_pause(PwTriggerExtras *extras, int paused, PwPadPs5Trigger
+  * it is now, again - a pad that reconnects has none. 1 and out, else 0
+  * (nothing set, the menu open, the game's own effects). */
+ int pw_trigger_extras_again(PwTriggerExtras *extras, PwPadPs5Trigger out[2]);
++/* A different controller: forget the motors, retain the profile's resistance. */
++int pw_trigger_extras_switch(PwTriggerExtras *extras, PwPadPs5Trigger out[2]);
+ /* The pad's state for the profile's triggers and light bar: 0 disconnected,
+  * 1 connected, 2 the system has it (its menu); *last starts at -1. 1 when
+  * the pad came back - to 1 from 0 or 2, never the first state seen (the
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 72a3d10..4b7ddf7 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1281,15 +1281,14 @@ static void overlay_start(const PwGameProfile *game, const PwGameInput *input)
+                input->mode == PW_GAME_INPUT_KEYBOARD ? PW_OVERLAY_MODE_KEYBOARD :
+                pw_game_input_binds(input) ? PW_OVERLAY_MODE_MIXED : PW_OVERLAY_MODE_XINPUT;
+     unsigned texts = 0;
+-    const unsigned pads = 1u << PW_OVERLAY_MODE_XINPUT | 1u << PW_OVERLAY_MODE_DUALSENSE | 1u << PW_OVERLAY_MODE_PLAYSTATION;
+     if (pad_switch_on && mode == PW_OVERLAY_MODE_MIXED) mode = PW_OVERLAY_MODE_XINPUT;   /* the pad is the Xbox controller */
+-    pw_overlay_init(&overlay, PW_WINE64_TICKS_PER_S, mode, switch_on ? 0x7u : pad_switch_on ? pads : 0u, 1);
++    pw_overlay_init(&overlay, PW_WINE64_TICKS_PER_S, mode, switch_on ? 0x7u : 0u, 1);
+     for (int i = 0; i < PW_OVERLAY_TEXTS; i++)
+         if (game->overlay.text[i][0]) { pw_overlay_set_text(&overlay, i, game->overlay.text[i]); texts++; }
+     overlay_on = 1;
+     PS5LOG_LOG("PW_WINE64 overlay menu=options+create sink=%d readers=%d mode=%d switchable=%d texts=%u",
+                set_menu != NULL, menu_queries != NULL, mode, switch_on, texts);
+-    if (pad_switch_on) PS5LOG_LOG("PW_WINE64 pad switch menu=on start=%s", pad_switch_name(pad_identity));
++    if (pad_switch_on) PS5LOG_LOG("PW_WINE64 pad switch menu=waiting start=%s", pad_switch_name(pad_identity));
+ }
+ 
+ /* The game's end, whichever way it ended: once. The controller as the
+@@ -3417,6 +3416,11 @@ int main(int argc, char **argv)
+                 PS5LOG_LOG("PW_WINE64 pad switch withdrawn=timeout now=%s reverts=%u", pad_switch_name(pad_route.requested),
+                            (unsigned)pad_route.reverts);
+             }
++            if ((route & PW_PAD_ROUTE_DONE) && overlay_on && !overlay.switchable) {
++                overlay.switchable = 1u << PW_OVERLAY_MODE_XINPUT | 1u << PW_OVERLAY_MODE_DUALSENSE |
++                                     1u << PW_OVERLAY_MODE_PLAYSTATION;
++                PS5LOG_LOG("PW_WINE64 pad switch menu=on start=%s", pad_switch_name(pad_route.confirmed));
++            }
+             if (route & PW_PAD_ROUTE_UNAVAILABLE) {
+                 /* Wine never answered the start: no switch - the start's controller stays as before the switch existed */
+                 if (overlay_on) overlay.switchable = 0;
+@@ -3428,14 +3432,15 @@ int main(int argc, char **argv)
+             if (routed != pad_routed) {
+                 if (pw_pad_switch_routes_dualsense(pad_routed) && !pw_pad_switch_routes_dualsense(routed))
+                     pw_pad_switch_release(&light_owner, &trigger_extras);
++                PwPadPs5Trigger triggers[2];
++                int restore = pw_trigger_extras_switch(&trigger_extras, triggers);
++                game_large = game_small = 0;
+                 if (pad_status == PW_OK) {
+-                    PwPadPs5Trigger triggers[2];
+ #ifndef PW_PC5
+                     if (pw_pad_switch_routes_dualsense(pad_routed)) dualsense_feedback_off(&pad);
+ #endif
+-                    game_large = game_small = 0;
+                     (void)pw_pad_ps5_vibrate(&pad, 0, 0);
+-                    if (pw_trigger_extras_again(&trigger_extras, triggers)) trigger_extras_send(&pad, triggers, "switch");
++                    if (restore) trigger_extras_send(&pad, triggers, "switch");
+                     (void)profile_light_restore(&pad);
+                 }
+                 PS5LOG_LOG("PW_WINE64 pad switch from=%s to=%s changes=%u", pad_switch_name(pad_routed), pad_switch_name(routed),
+@@ -3602,7 +3607,7 @@ int main(int argc, char **argv)
+              * DualSense's large one, speeds 0..65535 become 0..255, at the
+              * profile's [input] rumble strength. */
+             uint32_t left, right;
+-            if (rumble && rumble(&left, &right) == 1) {
++            if (rumble && rumble(&left, &right) == 1 && (!pad_switch_on || pw_pad_switch_routes_xinput(pad_routed))) {
+                 PwPadPs5Trigger triggers[2];
+                 game_large = pw_wine_rumble_strength((uint8_t)(left >> 8), game_input.rumble);
+                 game_small = pw_wine_rumble_strength((uint8_t)(right >> 8), game_input.rumble);
+diff --git a/tests/test_pw_pad_switch.c b/tests/test_pw_pad_switch.c
+index ee27bc3..91b4cbf 100644
+--- a/tests/test_pw_pad_switch.c
++++ b/tests/test_pw_pad_switch.c
+@@ -45,6 +45,9 @@ static int run(PwPadSwitch *w, Sink *k, int fail_device, int fail_all, int *remo
+ 
+ static void test_device(void)
+ {
++    assert(pw_pad_switch_owns_hid(0, 0, 0) && pw_pad_switch_owns_hid(0, 1, 0));
++    assert(!pw_pad_switch_owns_hid(1, 1, 1) && !pw_pad_switch_owns_hid(1, 0, 0));
++    assert(pw_pad_switch_owns_hid(1, 0, 1));
+     assert(pw_pad_switch_device(PW_PAD_ID_XBOX, 0) == PW_PAD_DEVICE_NONE);
+     assert(pw_pad_switch_device(PW_PAD_ID_XBOX, 1) == PW_PAD_DEVICE_XBOX360);
+     assert(pw_pad_switch_device(PW_PAD_ID_DUALSENSE, 0) == PW_PAD_DEVICE_DUALSENSE);
+@@ -233,6 +236,17 @@ static void test_route(void)
+     assert(out == (PW_PAD_ROUTE_REVERT | PW_PAD_ROUTE_ASK) && r.requested == PW_PAD_ID_XBOX && r.reverts == 1);
+     pw_pad_route_asked(&r, PW_PAD_ID_XBOX, 7, 3000 + PW_PAD_ROUTE_TIMEOUT_MS);
+     assert(pw_pad_route_update(&r, PW_PAD_ID_XBOX, 7, 9000) == PW_PAD_ROUTE_DONE);
++    /* Waiting for a helper: no menu before the worker, even if its answer is late. */
++    pw_pad_route_init(&r, PW_PAD_ID_DUALSENSE, 1, 0);
++    assert(!r.available && pw_pad_route_ask(&r, PW_PAD_ID_XBOX) == PW_PAD_ROUTE_NONE);
++    assert(pw_pad_route_update(&r, PW_PAD_ID_KEEP, 0, 5000) & PW_PAD_ROUTE_UNAVAILABLE);
++    assert(!r.available && pw_pad_route_update(&r, PW_PAD_ID_DUALSENSE, 1, 6000) == PW_PAD_ROUTE_DONE);
++    assert(r.available && pw_pad_route_ask(&r, PW_PAD_ID_XBOX) == PW_PAD_ROUTE_ASK);
++    /* A device fails under a settled generation: adopt the sink's new identity once. */
++    out = pw_pad_route_update(&r, PW_PAD_ID_XBOX, 1, 6100);
++    assert(out == (PW_PAD_ROUTE_CHANGED | PW_PAD_ROUTE_DONE | PW_PAD_ROUTE_ADOPT));
++    assert(r.requested == PW_PAD_ID_XBOX && pw_pad_route_ask(&r, PW_PAD_ID_DUALSENSE) == PW_PAD_ROUTE_ASK);
++    assert(pw_pad_route_update(&r, PW_PAD_ID_XBOX, 1, 6200) == PW_PAD_ROUTE_NONE);
+     /* no worker: the start never answered - UNAVAILABLE, the start's route kept (nothing forced), no more picks */
+     pw_pad_route_init(&r, PW_PAD_ID_DUALSENSE, 1, 0);
+     pw_pad_route_asked(&r, PW_PAD_ID_XBOX, 2, 100);    /* even a pick made meanwhile */
+@@ -240,6 +254,10 @@ static void test_route(void)
+     assert(out == (PW_PAD_ROUTE_REVERT | PW_PAD_ROUTE_UNAVAILABLE) && r.requested == PW_PAD_ID_DUALSENSE && !r.available);
+     assert(r.confirmed == PW_PAD_ID_KEEP && pw_pad_route_ask(&r, PW_PAD_ID_XBOX) == PW_PAD_ROUTE_NONE);
+     assert(pw_pad_route_update(&r, PW_PAD_ID_KEEP, 0, 99999) == PW_PAD_ROUTE_NONE);
++    /* A late confirmation may restore the menu only for the current generation. */
++    assert(!pw_pad_route_update(&r, PW_PAD_ID_DUALSENSE, 1, 100000) && !r.available);
++    out = pw_pad_route_update(&r, PW_PAD_ID_XBOX, 2, 100100);
++    assert((out & PW_PAD_ROUTE_ADOPT) && r.requested == PW_PAD_ID_XBOX && r.available);
+     {   /* the sink keeps routing the start's hint: the DualSense stays the game's controller */
+         Sink k = { PW_PAD_ID_KEEP, 0, PW_PAD_ID_KEEP, PW_PAD_ID_KEEP };
+         sink_ask(&k, PW_PAD_ID_DUALSENSE, 0);
+diff --git a/tests/test_pw_wine_display.c b/tests/test_pw_wine_display.c
+index c462f81..ca365ad 100644
+--- a/tests/test_pw_wine_display.c
++++ b/tests/test_pw_wine_display.c
+@@ -750,6 +750,17 @@ static void test_pad_switch_release(void)
+     pw_pad_switch_release(&o, &x);
+     assert(!o.game_set && pw_light_owner_back(&o, rgb) == PW_LIGHT_PROFILE && !memcmp(rgb, cover, 3));
+     assert(pw_trigger_extras_again(&x, t));
++    pw_trigger_extras_init(&x, 50, 25);
++    assert(pw_trigger_extras_rumble(&x, 255, 0, t));
++    assert(pw_trigger_extras_switch(&x, t) && !x.amplitude && !x.frequency);
++    assert(x.rumble == 50 && x.resistance == 25 && t[0].mode == PW_DS_TRIGGER_FEEDBACK);
++    assert(pw_trigger_extras_rumble(&x, 0, 255, t));
++    assert(pw_trigger_extras_pause(&x, 1, t) && !pw_trigger_extras_switch(&x, t));
++    assert(pw_trigger_extras_pause(&x, 0, t) && t[1].mode == PW_DS_TRIGGER_FEEDBACK);
++    pw_trigger_extras_init(&x, 100, 0);
++    assert(pw_trigger_extras_rumble(&x, 255, 0, t) && pw_trigger_extras_switch(&x, t));
++    assert(t[0].mode == PW_DS_TRIGGER_OFF && t[1].mode == PW_DS_TRIGGER_OFF);
++    assert(!pw_trigger_extras_again(&x, t));
+     assert(o.game_colours == 1);                                  /* the count stays */
+     /* back to the DualSense: the profile's until the game writes again, then the game's */
+     assert(pw_light_owner_back(&o, rgb) == PW_LIGHT_PROFILE);
+diff --git a/tests/test_pw_wine_sink.c b/tests/test_pw_wine_sink.c
+index b19bd53..59b9812 100644
+--- a/tests/test_pw_wine_sink.c
++++ b/tests/test_pw_wine_sink.c
+@@ -470,7 +470,14 @@ static void test_pad_identity(void)
+     assert(pw_wine_set_pad_identity(PW_PAD_IDS) == 0 && pw_wine_set_pad_identity(PW_PAD_ID_KEEP) == 0);
+     /* the start (DualSense): its hint routes before any confirmation - no XInput controller, as before the switch */
+     changes = pw_wine_pad_changes();
++    uint32_t left, right;
++    pw_wine_set_rumble(123,456);
++    pw_wine_set_rumble_at(1,111,222);
+     g1 = pw_wine_set_pad_identity(PW_PAD_ID_DUALSENSE);
++    assert(!pw_wine_rumble(&left,&right) && !left && !right);       /* old cached vibration reset */
++    pw_wine_set_rumble(123,456);
++    assert(!pw_wine_rumble(&left,&right) && !left && !right);       /* late request ignored */
++    assert(pw_wine_rumble_at(1,&left,&right) && left==111 && right==222);
+     assert(g1 == 1 && pw_wine_pad_identity_present(NULL) == PW_PAD_ID_KEEP && !pw_wine_pad(&got) && pw_wine_dualsense(&read));
+     assert(pw_wine_pad_changes() == changes + 1);                      /* XInput 0 went away */
+     assert(pw_wine_pad_identity(PW_PAD_ID_DUALSENSE, g1, &gen) == PW_PAD_ID_DUALSENSE && gen == g1);
+@@ -489,6 +496,8 @@ static void test_pad_identity(void)
+     assert(pw_wine_pad_identity_present(NULL) == PW_PAD_ID_XBOX && pw_wine_pad(&got) && !pw_wine_dualsense(&read));
+     assert(pw_wine_pad_changes() == changes + 1);
+     assert(pw_wine_pad_at(1, &got) == 0);   /* players 2-4 untouched (none set here) */
++    pw_wine_set_rumble(123,456);
++    assert(pw_wine_rumble(&left,&right) && left==123 && right==456);   /* same motors after a new Xbox arrival */
+     /* the confirmed identity comes with the generation it answered */
+     {
+         uint32_t cg = 0;
+diff --git a/wine/patches/1280-xinput-ps5-switch-the-title-s-controller-while-the-game-runs.patch b/wine/patches/1280-xinput-ps5-switch-the-title-s-controller-while-the-game-runs.patch
+index 002cb07..ef030f0 100644
+--- a/wine/patches/1280-xinput-ps5-switch-the-title-s-controller-while-the-game-runs.patch
++++ b/wine/patches/1280-xinput-ps5-switch-the-title-s-controller-while-the-game-runs.patch
+@@ -43,7 +43,8 @@ on there, finds XInput controllers only as that gamepad).
+ 
+ A failed make undoes only what it made: its own link and manager, and the
+ registry keys only if this attempt created them (a device of another
+-process on the title's server keeps its name and keys). Helpers (PW_CHILD=1) keep legacy device creation and never switch.
++process on the title's server keeps its name and keys). Helpers (PW_CHILD=1)
++skip HID creation with the switch on so the title keeps the device.
+ 
+ Each device made has a raw input handle of its own (the first one as
+ before), unique for 2^26 devices and never the handle used to make win32u
+@@ -51,7 +52,7 @@ enumerate again. Raw input is told every arrival and removal in order,
+ nothing folded (a game may have found a device by enumeration): win32u's
+ cache refreshed first (a lookup of a handle it does not know makes it
+ enumerate again), then, once there is a foreground thread (the server
+-dispatches it only then; retrying until focus returns),
++dispatches it only then; cache refreshes continue while waiting),
+ WM_INPUT_DEVICE_CHANGE (GIDC_REMOVAL / GIDC_ARRIVAL). A device's input
+ reports go to raw input, and WM_DEVICECHANGE goes out, only once that
+ refresh is done (both waiting at most two seconds). WM_DEVICECHANGE
+@@ -80,7 +81,7 @@ PW_PAD_SWITCH=1 nothing changes; with it, nothing changes until the title
+ asks for another controller.
+ ---
+ diff --git a/dlls/xinput1_3/dualsense.c b/dlls/xinput1_3/dualsense.c
+-index 9a83bb6..d1e1a19 100644
++index 9a83bb6..44b9ce1 100644
+ --- a/dlls/xinput1_3/dualsense.c
+ +++ b/dlls/xinput1_3/dualsense.c
+ @@ -40,7 +40,19 @@
+@@ -272,7 +273,7 @@ index 9a83bb6..d1e1a19 100644
+  /* The device goes: the server deletes it with the manager, and fails what
+   * waits on it, so a game is not left waiting for good. */
+  static void stop_device(void)
+-@@ -758,15 +814,520 @@ static void stop_device(void)
++@@ -758,15 +814,532 @@ static void stop_device(void)
+      delete_keys();
+      ds.keys = FALSE;
+      if (ds.link) NtClose( ds.link );
+@@ -291,7 +292,7 @@ index 9a83bb6..d1e1a19 100644
+ + *   have found a lifetime by enumeration, so each one's own removal comes
+ + *   (switches pause before the log fills). For each step: win32u's cache first (a
+ + *   lookup of a handle it does not know makes it enumerate the devices again:
+-+ *   the arriving device's handle, or PW_PAD_RAWINPUT_UNUSED), then - once
+++ *   the reserved PW_PAD_RAWINPUT_UNUSED handle), then - once
+ + *   there is a foreground thread, which the server needs to dispatch it,
+ + *   counting waits over five seconds - WM_INPUT_DEVICE_CHANGE through the server.
+ + *   The device's input reports go to raw input only once its arrival has
+@@ -337,7 +338,7 @@ index 9a83bb6..d1e1a19 100644
+ +    PwPadLifetime current;
+ +    PwPadRawLog log;
+ +    UINT32 lifetimes;
+-+    UINT32 raw_seq;             /* log steps raw input has refreshed and told */
+++    LONG raw_seq;               /* cache refreshed through this log step, independently of dispatch */
+ +    UINT32 current_seq;         /* the log step of the current lifetime's arrival */
+ +    struct ds_worker workers[DS_WORKERS];
+ +    LONG sent, timeouts, failed, workers_full, windows_full, raw_steps, raw_no_foreground, raw_waits;   /* counts */
+@@ -384,7 +385,22 @@ index 9a83bb6..d1e1a19 100644
+ +/* Whether raw input has refreshed its cache for log step seq (the device thread's reports, the windows' messages). */
+ +static BOOL raw_caught_up( UINT32 seq )
+ +{
+-+    return (LONG)(ReadAcquire( (LONG *)&ann.raw_seq ) - seq) >= 0;
+++    return (LONG)(ReadAcquire( &ann.raw_seq ) - seq) >= 0;
+++}
+++
+++/* The sole cache writer snapshots the log before forcing enumeration.
+++ * Keep refreshing during loss of focus: neither a switch confirmation
+++ * nor the next device should wait for a window to accept the message. */
+++static void refresh_raw_cache(void)
+++{
+++    UINT size = 0, seq;
+++    EnterCriticalSection( &ann.cs );
+++    seq = ann.log.seq;
+++    LeaveCriticalSection( &ann.cs );
+++    if (raw_caught_up( seq )) return;
+++    GetRawInputDeviceInfoW( UlongToHandle( PW_PAD_RAWINPUT_UNUSED ), RIDI_DEVICENAME, NULL, &size );
+++    InterlockedExchange( &ann.raw_seq, (LONG)seq );
+++    SetEvent( ann.raw_done );
+ +}
+ +
+ +static DWORD WINAPI raw_announcer( void *arg )
+@@ -400,20 +416,21 @@ index 9a83bb6..d1e1a19 100644
+ +        {
+ +            INPUT input = {.type = INPUT_HARDWARE};
+ +            struct hid_packet hid = {0};
+-+            UINT size = 0, waited;
+++            UINT waited;
+ +
+ +            EnterCriticalSection( &ann.cs );
+ +            have = pw_pad_raw_pop( &ann.log, &step );
+ +            LeaveCriticalSection( &ann.cs );
+ +            if (!have) break;
+-+            GetRawInputDeviceInfoW( UlongToHandle( step.arrival ? step.life.handle : PW_PAD_RAWINPUT_UNUSED ),
+-+                                    RIDI_DEVICENAME, NULL, &size );
+-+            /* the server dispatches a hardware message only with a foreground thread: wait for one (bounded) */
+-+            for (waited = 0; !GetForegroundWindow() && waited < DS_FOREGROUND_WAIT_MS; waited += 100) Sleep( 100 );
+-+            if (!GetForegroundWindow())
+++            refresh_raw_cache();
+++            /* The server dispatches only with a foreground thread. Preserve
+++             * the FIFO during focus loss and count each prolonged wait once. */
+++            for (waited = 0; !GetForegroundWindow(); )
+ +            {
+-+                InterlockedIncrement( &ann.raw_no_foreground );
+-+                while (!GetForegroundWindow()) Sleep( 100 );
+++                Sleep( 100 );
+++                refresh_raw_cache();
+++                if (waited < DS_FOREGROUND_WAIT_MS && (waited += 100) >= DS_FOREGROUND_WAIT_MS)
+++                    InterlockedIncrement( &ann.raw_no_foreground );
+ +            }
+ +            input.hi.uMsg = WM_INPUT_DEVICE_CHANGE;
+ +            input.hi.wParamH = HIWORD(step.arrival ? GIDC_ARRIVAL : GIDC_REMOVAL);
+@@ -422,10 +439,6 @@ index 9a83bb6..d1e1a19 100644
+ +            hid.head.usage = step.life.usage;
+ +            NtUserSendHardwareInput( 0, 0, &input, (LPARAM)&hid );
+ +            InterlockedIncrement( &ann.raw_steps );
+-+            EnterCriticalSection( &ann.cs );
+-+            ann.raw_seq++;
+-+            LeaveCriticalSection( &ann.cs );
+-+            SetEvent( ann.raw_done );
+ +        }
+ +    }
+ +    return 0;
+@@ -727,8 +740,8 @@ index 9a83bb6..d1e1a19 100644
+ +}
+ +
+ +/* A poll of the switch (pw_pad_switch.h): what the title asks (identity and generation), the device removed or made,
+-+ * and what the thread has reported for the generation it serves (at once after a make: the sink routes controller 0 to
+-+ * the new device before its arrival is told). current: the call the thread holds now (NULL: none). */
+++ * and what the thread has reported for the generation it serves (the raw cache is refreshed before
+++ * the sink commits the new device). current: the call the thread holds now (NULL: none). */
+ +static void switch_poll( struct ds_result *current, const union irp_params *current_params )
+ +{
+ +    struct xinput_pad_identity params = {.present = pw_pad_switch_present( &pad_switch ), .served = pad_switch.gen};
+@@ -795,7 +808,7 @@ index 9a83bb6..d1e1a19 100644
+      LONGLONG tick;
+  
+      SetThreadDescription( GetCurrentThread(), L"wine_xinput_dualsense" );
+-@@ -780,7 +1341,21 @@ static DWORD WINAPI dualsense_thread( void *arg )
++@@ -780,7 +1353,21 @@ static DWORD WINAPI dualsense_thread( void *arg )
+          union irp_params params;
+          HANDLE irp = 0;
+          ULONG in_size = 0;
+@@ -818,7 +831,7 @@ index 9a83bb6..d1e1a19 100644
+  
+          if (status == STATUS_BUFFER_OVERFLOW)
+          {
+-@@ -808,8 +1383,17 @@ static DWORD WINAPI dualsense_thread( void *arg )
++@@ -808,8 +1395,17 @@ static DWORD WINAPI dualsense_thread( void *arg )
+              if (failures == 500)
+              {
+                  ERR( "the DualSense stops: status %#lx\n", status );
+@@ -838,7 +851,7 @@ index 9a83bb6..d1e1a19 100644
+              }
+              NtDelayExecution( FALSE, &pause );
+          }
+-@@ -817,9 +1401,17 @@ static DWORD WINAPI dualsense_thread( void *arg )
++@@ -817,9 +1413,17 @@ static DWORD WINAPI dualsense_thread( void *arg )
+          QueryPerformanceCounter( &now );
+          if (now.QuadPart >= next.QuadPart)
+          {
+@@ -857,7 +870,7 @@ index 9a83bb6..d1e1a19 100644
+          }
+          if (status == STATUS_PENDING)
+          {
+-@@ -829,7 +1421,8 @@ static DWORD WINAPI dualsense_thread( void *arg )
++@@ -829,7 +1433,8 @@ static DWORD WINAPI dualsense_thread( void *arg )
+              if (next.QuadPart > now.QuadPart)
+              {
+                  timeout.QuadPart = -((next.QuadPart - now.QuadPart) * 10000000 / frequency.QuadPart) - 1;
+@@ -867,7 +880,7 @@ index 9a83bb6..d1e1a19 100644
+              }
+          }
+      }
+-@@ -846,47 +1439,29 @@ static const char *env_value( const WCHAR *name, char *out, DWORD size )
++@@ -846,47 +1451,29 @@ static const char *env_value( const WCHAR *name, char *out, DWORD size )
+      return out;
+  }
+  
+@@ -922,7 +935,7 @@ index 9a83bb6..d1e1a19 100644
+      }
+      ds.collection = ds.desc.CollectionDesc;
+      ds.information.DescriptorSize = ds.collection->PreparsedDataLength;
+-@@ -895,29 +1470,29 @@ void dualsense_start(void)
++@@ -895,29 +1482,29 @@ void dualsense_start(void)
+      ds.information.ProductID = ds_id->product_id;
+      ds.information.VersionNumber = ds_id->version;
+      ds.input_size = min( ds.collection->InputLength, DS_INPUT_SIZE );
+@@ -964,7 +977,7 @@ index 9a83bb6..d1e1a19 100644
+      if (ds_id->unix_identity == XINPUT_DUALSENSE_IDENTITY_XBOX360)
+          MESSAGE( "xinput: the Xbox controller's HID gamepad is there (045e:028e IG_00, %u-byte reports, %u bytes of preparsed data)\n",
+                   ds.collection->InputLength, ds.collection->PreparsedDataLength );
+-@@ -927,10 +1502,104 @@ void dualsense_start(void)
++@@ -927,10 +1514,103 @@ void dualsense_start(void)
+      else
+          MESSAGE( "xinput: the controller is a DualSense (054c:0ce6, %u-byte reports, %u bytes of preparsed data)\n",
+                   ds.collection->InputLength, ds.collection->PreparsedDataLength );
+@@ -988,9 +1001,6 @@ index 9a83bb6..d1e1a19 100644
+ +                               env_value( L"PW_XINPUT_HID", xinput_hid, sizeof(xinput_hid) ) );
+ +    /* PS5 PC Game Launcher (Wine patch 1280): PW_PAD_SWITCH=1, the in-game menu's controller switch */
+ +    switching = pw_xinput_hid_is_one( env_value( L"PW_PAD_SWITCH", pad_switch_value, sizeof(pad_switch_value) ) );
+-+    /* A helper may create the legacy device before the title, as before. */
+-+    if (switching && pw_xinput_hid_is_one( env_value( L"PW_CHILD", pad_switch_value, sizeof(pad_switch_value) ) ))
+-+        switching = FALSE;
+ +    if (mode == PW_XINPUT_HID_NONE && !switching) return;
+ +    if (mode == PW_XINPUT_HID_DUALSHOCK4) ds_id = &ds_identities[1];
+ +    if (mode == PW_XINPUT_HID_XBOX360)
+@@ -1004,12 +1014,14 @@ index 9a83bb6..d1e1a19 100644
+ +        ERR( "no Unix library, status %#lx: no DualSense\n", status );
+ +        return;
+ +    }
+-+    /* the switch needs a title that takes the identity (an older ntdll.prx has no such call) */
+-+    if (switching && ds_call( unix_pad_identity, &identity_params ))
+++    /* Only the title may create this HID or its registry keys. A helper
+++     * has no local request even if its Windows environment omits PW_CHILD. */
+++    if (switching && (ds_call( unix_pad_identity, &identity_params ) ||
+++                      !pw_pad_switch_owns_hid( switching, pw_xinput_hid_is_one( env_value( L"PW_CHILD",
+++                          pad_switch_value, sizeof(pad_switch_value) ) ), identity_params.wanted_gen )))
+ +    {
+-+        MESSAGE( "xinput: PW_PAD_SWITCH=1, but the title takes no controller switch\n" );
+ +        switching = FALSE;
+-+        if (mode == PW_XINPUT_HID_NONE) return;
+++        return;
+ +    }
+ +    if (!(ds.in = malloc( 4096 ))) return;
+ +    ds.in_capacity = 4096;
+diff --git a/wine/ps5/input/pw_pad_switch.h b/wine/ps5/input/pw_pad_switch.h
+index 68f26a1..f61c6d1 100644
+--- a/wine/ps5/input/pw_pad_switch.h
++++ b/wine/ps5/input/pw_pad_switch.h
+@@ -32,6 +32,13 @@ enum { PW_PAD_ID_XBOX = 0, PW_PAD_ID_DUALSENSE = 1, PW_PAD_ID_DUALSHOCK4 = 2, PW
+ #define PW_PAD_ID_KEEP 0xffffffffu
+ #define PW_PAD_ID_FAILED 0xfffffffeu
+ 
++/* OFF keeps legacy creation. ON requires the title's process-local
++ * request, even for a child whose Windows environment omits PW_CHILD. */
++static inline int pw_pad_switch_owns_hid(int switching, int child, uint32_t generation)
++{
++    return !switching || (!child && generation != 0);
++}
++
+ /* The HID device of an identity in xinput's thread: the Xbox controller has one only with its HID
+  * gamepad on (PW_XINPUT_HID=1, or after a DualSense/DS4 start), else none. */
+ enum { PW_PAD_DEVICE_NONE = 0, PW_PAD_DEVICE_DUALSENSE, PW_PAD_DEVICE_DUALSHOCK4, PW_PAD_DEVICE_XBOX360 };
+@@ -218,7 +225,7 @@ static inline void pw_pad_route_init(PwPadRoute *r, uint32_t start, uint32_t gen
+     r->requested_gen = gen;
+     r->confirmed = PW_PAD_ID_KEEP;
+     r->answered = 0;
+-    r->available = 1;
++    r->available = 0;     /* the menu waits for a worker, even during a slow helper start */
+     r->asked_ms = now_ms;
+     r->asks = 1;
+     r->changes = r->reverts = r->adopts = 0;
+@@ -247,16 +254,19 @@ static inline int pw_pad_route_update(PwPadRoute *r, uint32_t confirmed, uint32_
+         if (r->confirmed < PW_PAD_IDS) { out |= PW_PAD_ROUTE_CHANGED; r->changes++; }
+         r->confirmed = confirmed;
+     }
+-    if (!r->answered && confirmed < PW_PAD_IDS && confirmed_gen == r->requested_gen) {
+-        r->answered = 1;
++    /* A helper can delay the first confirmation past the timeout. A
++     * device failure can change an already settled route in place. */
++    if (confirmed < PW_PAD_IDS && confirmed_gen == r->requested_gen &&
++        (!r->answered || !r->available || confirmed != r->requested)) {
++        r->available = r->answered = 1;
+         out |= PW_PAD_ROUTE_DONE;
+         if (confirmed != r->requested) { r->requested = confirmed; r->adopts++; out |= PW_PAD_ROUTE_ADOPT; }
+         return out;
+     }
+-    if (!r->answered && r->available && now_ms - r->asked_ms >= PW_PAD_ROUTE_TIMEOUT_MS) {
++    if (!r->answered && now_ms - r->asked_ms >= PW_PAD_ROUTE_TIMEOUT_MS) {
+         r->reverts++;
+         r->asked_ms = now_ms;
+-        if (r->confirmed < PW_PAD_IDS) { r->requested = r->confirmed; out |= PW_PAD_ROUTE_REVERT | PW_PAD_ROUTE_ASK; }
++        if (r->available && r->confirmed < PW_PAD_IDS) { r->requested = r->confirmed; out |= PW_PAD_ROUTE_REVERT | PW_PAD_ROUTE_ASK; }
+         else { r->requested = r->start; r->available = 0; r->answered = 1; out |= PW_PAD_ROUTE_REVERT | PW_PAD_ROUTE_UNAVAILABLE; }
+     }
+     return out;
+diff --git a/wine/ps5/pw_wine_sink.c b/wine/ps5/pw_wine_sink.c
+index e04b162..ff681f0 100644
+--- a/wine/ps5/pw_wine_sink.c
++++ b/wine/ps5/pw_wine_sink.c
+@@ -275,6 +275,11 @@ void pw_wine_set_rumble_at(uint32_t index,uint32_t left,uint32_t right)
+     if(left>0xffffu)left=0xffffu;
+     if(right>0xffffu)right=0xffffu;
+     pthread_mutex_lock(&lock);
++    /* A late XInputSetState cannot restart player 0's old motors. */
++    if(!index && !pw_pad_switch_routes_xinput(__atomic_load_n(&pad_route_now,__ATOMIC_ACQUIRE))) {
++        pthread_mutex_unlock(&lock);
++        return;
++    }
+     if(left!=rumble_lefts[index] || right!=rumble_rights[index]) {
+         rumble_lefts[index]=left;rumble_rights[index]=right;rumble_changes[index]=1;
+     }
+@@ -349,11 +354,14 @@ static void route_update(void)
+                    after=pw_pad_switch_route(pad_identity_confirmed,pad_identity_hint);
+     int changed=0;
+     if(before==after)return;
+-    __atomic_store_n(&pad_route_now,after,__ATOMIC_RELEASE);
+     pthread_mutex_lock(&lock);
++    __atomic_store_n(&pad_route_now,after,__ATOMIC_RELEASE);
++    rumble_lefts[0]=rumble_rights[0]=rumble_changes[0]=0;
+     if(pad_states[0].connected && pw_pad_switch_routes_xinput(before)!=pw_pad_switch_routes_xinput(after))changed=1;
+     pthread_mutex_unlock(&lock);
+     pthread_mutex_lock(&dualsense_lock);
++    memset(&dualsense_out,0,sizeof(dualsense_out));
++    dualsense_out_seen=0;
+     if(dualsense_state.connected && pw_pad_switch_routes_dualsense(before)!=pw_pad_switch_routes_dualsense(after))changed=1;
+     pthread_mutex_unlock(&dualsense_lock);
+     if(changed){__atomic_add_fetch(&pad_changes,1,__ATOMIC_RELAXED);wake_driver();}
+-- 
+2.55.0
+

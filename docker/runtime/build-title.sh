@@ -93,7 +93,7 @@ build_title() { # build_title OUTDIR [patches...]
             build/host/test_pw_game_ini build/host/test_pw_wine_sink build/host/test_pw_title_sandbox build/host/test_pw_audio_mix \
             build/host/test_pw_audio_ps5 build/host/test_pw_memory_guard build/host/test_pw_session_state \
             build/host/test_pw_overlay build/host/test_pw_base_layers build/host/test_pw_url build/host/test_pw_videoout_status build/host/test_pw_perf_hud \
-            build/host/test_pw_videoout_quiesce \
+            build/host/test_pw_videoout_quiesce build/host/test_pw_pad_switch \
             build/host/test_pw_children_run build/host/test_pw_children_wire build/host/test_pw_children_budget build/host/test_pw_children_dmem build/host/test_pw_children_log build/host/test_pw_log_redact build/host/test_pw_children_helper \
             build/host/test_pw_children_fault build/host/test_pw_wine_start build/host/test_pw_prx_elf \
             build/host/test_pw_wine_d3d_config build/host/test_pw_hid_ps5 build/host/test_pw_netctl build/host/test_pw_netctl_ps5 \
@@ -102,7 +102,7 @@ build_title() { # build_title OUTDIR [patches...]
                     test_pw_game_profile test_pw_wine_display test_pw_pad_ps5 test_pw_dualsense test_pw_stall \
                     test_pw_game_ini test_pw_wine_sink test_pw_title_sandbox test_pw_audio_mix \
                     test_pw_audio_ps5 test_pw_memory_guard test_pw_session_state test_pw_overlay test_pw_base_layers test_pw_url test_pw_videoout_status test_pw_perf_hud \
-                    test_pw_videoout_quiesce test_pw_children_run test_pw_children_wire test_pw_children_budget test_pw_children_dmem test_pw_children_log test_pw_log_redact test_pw_children_helper \
+                    test_pw_videoout_quiesce test_pw_pad_switch test_pw_children_run test_pw_children_wire test_pw_children_budget test_pw_children_dmem test_pw_children_log test_pw_log_redact test_pw_children_helper \
                     test_pw_children_fault test_pw_wine_start test_pw_prx_elf \
                     test_pw_wine_d3d_config test_pw_hid_ps5 test_pw_netctl test_pw_netctl_ps5; do
             "$tree/build/host/$test" >> "$out/host_tests.log" 2>&1 || fail "fork host test failed: $test"

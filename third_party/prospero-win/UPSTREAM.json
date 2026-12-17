@@ -48,10 +48,11 @@
       "child_processes",
       "hud",
       "hud_xl",
-      "stall_hint"
+      "stall_hint",
+      "pad_switch"
     ],
-    "eboot_sha256": "36dde28ac8e3d1ff178148bb39d8463cf7274c3e4ad03fe819e403c83fd3f266",
-    "eboot_build_id": "cd5d99e7cb9502c365cfe24ec0851d2d98936625",
+    "eboot_sha256": "bfa622d758643a488561327c33cf1fc56a152a1823dfe29d9a7f03ccca6d1601",
+    "eboot_build_id": "51794cdf37e409b64ecba48985a588e9b8b678ec",
     "child_loader_sha256": "d9f18517206b0f2f171b02e47f34304c7dd79cd102379346d26476b08b7648a5",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
@@ -856,6 +857,20 @@
         "capabilities": [
           "stall_hint"
         ]
+      },
+      {
+        "file": "0125-ps5pcgl-opt-in-live-controller-changes-with-generati.patch",
+        "sha256": "cc3a6f924b3ddca0ce5fdbac67676fd0a805bde0f33e088ae5086a52534a05b3",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: opt-in live controller changes with generation checks and ordered raw input (Wine 1280-1281)",
+        "capabilities": [
+          "pad_switch"
+        ]
+      },
+      {
+        "file": "0126-ps5pcgl-keep-switched-pads-local-to-the-title-and-re.patch",
+        "sha256": "5954f08524802efad0e43571d8a3c005bbaf12e9492d3697be27958b93c43cc0",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: keep switched pads local to the title and recover late confirmations",
+        "capabilities": []
       }
     ],
     "not_carried": {
@@ -1256,7 +1271,7 @@
       "files_0.2.0-ps5pcgl.38": 1932,
       "derivation_0.2.0-ps5pcgl.39": "template-overlay of 0.2.0-ps5pcgl.38's content under 0.2.0-ps5pcgl.39 plus Noto Sans CJK SC 2.004 (drive_c/windows/Fonts/NotoSansCJKsc-Regular.otf, drive_c/windows/NotoSansCJK-LICENSE.txt; components.cjk_fonts) and prefix-cjk.reg merged into system.reg (fork 0120-0121, CJK)",
       "files_0.2.0-ps5pcgl.39": 1934,
-      "derivation_0.2.0-ps5pcgl.40": "template-overlay of the 0.2.0-ps5pcgl.39 template under 0.2.0-ps5pcgl.40, with the same Wine prefix files",
+      "derivation_0.2.0-ps5pcgl.40": "template-overlay of the 0.2.0-ps5pcgl.39 template under 0.2.0-ps5pcgl.40, retaining the template files. Wine supplies the updated ntdll and xinput modules at launch",
       "files_0.2.0-ps5pcgl.40": 1934
     }
   },
@@ -1318,8 +1333,8 @@
       }
     ],
     "wine_series": {
-      "patches": 288,
-      "sha256": "1c7cd8103bcdc1aa0eb66f17eab661f0bb89d9de9d7b116a63eada9381ded557",
+      "patches": 290,
+      "sha256": "6751f46a59eb35dc8eeac9b6876d0968c6377b5ca49d2682c0f683b170ad2fc9",
       "added": [
         "0603 (upstream #688)",
         "0474, 0475, 0476 (PC5 0004)",
@@ -1364,7 +1379,8 @@
         "1261, 1262, 1266 (the fork's 0112/0114: win32u ps5drv.c sends the sink's character record (PW_WINE_INPUT_CHAR, a Unicode scalar value) as SendInput's KEYEVENTF_UNICODE, each UTF-16 unit down then up from one thread, the on-screen keyboard's Polish letters; the fork's 0113: with PW_PS5_HIGH_RESERVE_SHIFT=1 fixed reservations beyond the title's address space are moved by one offset, a taken place refused, off by default; Death Stranding)",
         "1267 (the fork's 0115: ntdll process.c hands the web address of a rundll32.exe url.dll,FileProtocolHandler/OpenURL or shell32.dll,ShellExec_RunDLL, explorer.exe <address> or cmd /c start <address> to the title as 1084 does for winebrowser.exe (wine/ps5/url/pw_url_cmd.h, the sink's rule and counters), nothing of the address logged; Unity's Application.OpenURL: Art of Rally, 112 Operator)",
         "1268-1270 (the fork's 0120: ntdll merges a directory listing from the prefix and its base layers with one name index instead of a quadratic scan, wine/ps5/files/pw_dir_name_index.h; the fork's 0121: win32u keeps the template's SystemLink\\PS5Fallback CJK font link when a game's codepage rewrites the system links; the fork's 0118: a crash-reporting or diagnostic helper a game starts (breakpad_server.exe in Detroit: Become Human) completes with event handles instead of being taken as the launcher hand-off, wine/ps5/ntdll/pw_handoff_helper.h - 1268 at its author, renumbered 1270)",
-        "1290-1292 (the fork's 0122, EXPERIMENTAL: with PW_SUD=1 kstuff-ng's Syscall User Dispatch for Denuvo's direct system calls, probed and fail closed, the game closed (exit 93) when kstuff-ng refuses a thread after the switch, PC5 Wine 1058 + 1069 by youss17x; the eight NT functions off the PS5 kernel table's empty slots for every game, PC5 1064/1072/1075/1083 - ntdll.dll and wow64.dll change with them; PW_CPU_CORES=4|6|8 lowers the reported core count, ours; wine/ps5/sud/pw_sud.h)"
+        "1290-1292 (the fork's 0122, EXPERIMENTAL: with PW_SUD=1 kstuff-ng's Syscall User Dispatch for Denuvo's direct system calls, probed and fail closed, the game closed (exit 93) when kstuff-ng refuses a thread after the switch, PC5 Wine 1058 + 1069 by youss17x; the eight NT functions off the PS5 kernel table's empty slots for every game, PC5 1064/1072/1075/1083 - ntdll.dll and wow64.dll change with them; PW_CPU_CORES=4|6|8 lowers the reported core count, ours; wine/ps5/sud/pw_sud.h)",
+        "1280-1281 (fork 0125-0126: [overlay] pad_switch = on lets the player choose an Xbox controller, DualSense or DualShock 4 during play. xinput1_3 changes HID devices on request and ntdll loads it for the switch.)"
       ],
       "previous": {
         "0.2.0-ps5steam.2": {
@@ -1499,6 +1515,10 @@
         "0.2.0-ps5pcgl.38": {
           "patches": 281,
           "sha256": "401d003b9f38d498385f5253b294de108837205aae3967d4dffa308bd59c999e"
+        },
+        "0.2.0-ps5pcgl.39": {
+          "patches": 288,
+          "sha256": "1c7cd8103bcdc1aa0eb66f17eab661f0bb89d9de9d7b116a63eada9381ded557"
         }
       },
       "control_patches": 88,
@@ -1678,13 +1698,13 @@
       "x86_64-unix/ntdll.prx.elf"
     ],
     "modules_sha256": {
-      "x86_64-unix/ntdll.prx": "18c121554854fceaa38fb390a72f9d7bc72ce7356ce8d7001f3b73a920801fa8",
-      "x86_64-unix/xinput1_3.prx": "b135a53c8b605547556ce68c8923f2ae32f92ede5a2ead261cf21a99953b223b",
-      "x86_64-windows/ntdll.dll": "dfffc67a332410521bd2d6dfb45082c836aa384ebb10e7aec75651e4b0834943",
-      "x86_64-windows/xinput1_3.dll": "82515053ccb0fe4abcbce39153d38d5947d983f160a0acb37160ce88cc85a6d7",
+      "x86_64-unix/ntdll.prx": "f967db59ef629bb10415751fdfdf98174f88fda3abe22118a116e0df2cef9864",
+      "x86_64-unix/xinput1_3.prx": "3337ecd7c851030b9a7b4ab1459d88e1e005b819c5d93871a4ee97096a3b1fcf",
+      "x86_64-windows/ntdll.dll": "3494d78e0f55989924e7a8c13d26a2695f7cde3562615f7dc2445845c8112d16",
+      "x86_64-windows/xinput1_3.dll": "c6d8983a9333965f51ea6a7c9ff6a728aa6dbc50648c185701357d2ef1f3f967",
       "x86_64-windows/wow64win.dll": "d8bdb5a7cb1efb664ba8147cf931535090bd400a401c76057c10c50a67db4a3d",
-      "i386-windows/ntdll.dll": "aa7215e8d7068dd8654eaae8ed7ccbf193b0dae5220a5217574560299af6e522",
-      "i386-windows/xinput1_3.dll": "d84901e8e5f33aee1509f1a42a8331aa97eed2dbaf33c3caddcf17fbdcd015db",
+      "i386-windows/ntdll.dll": "800687fb81de614cbc83a91b3c2b6ddf7233972664d7a857c9ce3093d613e838",
+      "i386-windows/xinput1_3.dll": "a6f37d23c01afb836e9416804bde993220687a971d3e672dcfc0529c7f48616f",
       "x86_64-unix/winedmo.prx": "7864a8d0c3a0765142ba2e95e542b47e14866e20b0afd15ff75236a769060dbb",
       "x86_64-unix/winegstreamer.prx": "6b645794a8d1e52e825cab4c3134c94b7fc6464753870e0cbeec43ffd5c98261",
       "x86_64-windows/winegstreamer.dll": "1f2a6f92dc414006dcc07d273c92fe1d4c92983dc2345697838bbc37242c978d",
@@ -1760,12 +1780,12 @@
       "x86_64-windows/wow64.dll": "2f8abf54f7652ecba216edde2989ca09a1f0845597e5a98049a5a163499b9d1c",
       "x86_64-unix/wineps5.prx": "aca9c3399ebf031a35bb3920038015cb9362e6119274bd05a5d359d4f277737c",
       "x86_64-unix/libvulkan.prx": "ce467d844d9c09f27c1e59991232030d6c7d17a64ae4bd060e03c6cfc629f846",
-      "x86_64-windows/dinput.dll": "b9877fb0ebb2915c0d9d40bf29d22a99112f3613c7cd4dd343e7be3c0394e68a",
-      "i386-windows/dinput.dll": "b32b70c43cf0844f3aa42d6a613286ccebb2b2424f23975441898239ddb32f97",
-      "x86_64-windows/dinput8.dll": "478e29eb0a24d7afbf589951c6dec551a5f16aa35560881edbc3354c5cfc5c45",
-      "i386-windows/dinput8.dll": "f417e01ed8cc38abdebe4582831a880c762ebfb1fea13f6c1786931ebc416db3",
-      "x86_64-windows/windows.gaming.input.dll": "e0420f6186a2a8be63cb0da53ba823b3641aebbf7c43345a09eb1b23777fa981",
-      "i386-windows/windows.gaming.input.dll": "6fe2f90a6b9d244b7a5c99327e9209ac2710ec64c8829755fcea93f7e0edc159",
+      "x86_64-windows/dinput.dll": "471273df0bc6f872c93e6db17f6778a8bc1bbaed6a104f3a23da04682d2930fd",
+      "i386-windows/dinput.dll": "3d24d96c721fa565bbfb965ed88315a80ab667a1ed4b52721df818654acfb879",
+      "x86_64-windows/dinput8.dll": "1f546d0bd8eebfea206d7235809512d98abfaed0411e871dc89f3b2d75b6b12e",
+      "i386-windows/dinput8.dll": "29e009cd69dac062a86646f1061a4ab1884f77b6352b5dffb3e609995c98d2b1",
+      "x86_64-windows/windows.gaming.input.dll": "89230be46ba507103b30ff7891c248f7a799a5065c66f467fc503becffcb7f80",
+      "i386-windows/windows.gaming.input.dll": "b4922759af4e020de23455863915c773ee97c51aa216fb990161dc31e1c6f955",
       "x86_64-windows/mmdevapi.dll": "368b9fec9a4f596a82f3dc42a3066f3f65a60b0b7c5edf4981c42fb24761425c",
       "i386-windows/mmdevapi.dll": "fb8917527b4f00ce1177048883cc0e6c704117d65d360b2d1979de349fbb6db1",
       "x86_64-windows/iphlpapi.dll": "4e2c42a7e635041fa6a53bda6eba112defbab7a753bcbf30c9b957fe66a5eeb0",
@@ -1835,16 +1855,16 @@
       "x86_64-windows/amstream.dll": "caeda452d0d5f6449558d4b454c7206315c5725fd095c62f34e4ac1056d204cd",
       "x86_64-windows/qasf.dll": "0dea2c0efeaaca1fcc31eecaa1b7d238657b705e61302ad41a2427a924ed6762",
       "x86_64-windows/mfmediaengine.dll": "3189679d1f3ea63d5a7ea2d9605087ac2113852d03f8bcd85096ea1a57070621",
-      "x86_64-unix/ntdll.prx.elf": "1a7cf84b238641db4616296ffcdf6e8f67dd223f3f93949d79ff4f03b6ec8947"
+      "x86_64-unix/ntdll.prx.elf": "78d1b35d77ac6ea5d7d2ca8e2efc7c07139cafed4091ce48a4cf19f92ea61d30"
     },
     "modules_size": {
-      "x86_64-unix/ntdll.prx": 896706,
-      "x86_64-unix/xinput1_3.prx": 11062,
-      "x86_64-windows/ntdll.dll": 4804521,
-      "x86_64-windows/xinput1_3.dll": 606918,
+      "x86_64-unix/ntdll.prx": 898066,
+      "x86_64-unix/xinput1_3.prx": 11334,
+      "x86_64-windows/ntdll.dll": 4804552,
+      "x86_64-windows/xinput1_3.dll": 651474,
       "x86_64-windows/wow64win.dll": 2065214,
-      "i386-windows/ntdll.dll": 3793470,
-      "i386-windows/xinput1_3.dll": 524074,
+      "i386-windows/ntdll.dll": 3793502,
+      "i386-windows/xinput1_3.dll": 574635,
       "x86_64-unix/winedmo.prx": 17180323,
       "x86_64-unix/winegstreamer.prx": 19076785,
       "x86_64-windows/winegstreamer.dll": 405504,
@@ -1995,7 +2015,7 @@
       "x86_64-windows/amstream.dll": 1386019,
       "x86_64-windows/qasf.dll": 1390699,
       "x86_64-windows/mfmediaengine.dll": 1314895,
-      "x86_64-unix/ntdll.prx.elf": 1020516
+      "x86_64-unix/ntdll.prx.elf": 1020884
     },
     "control": {
       "note": "runtime_build.py wine-ps5 --control (v0.2.0, 88 Wine patches) in the same container, with the same SOURCE_DATE_EPOCH: ntdll.prx, dwrite, opengl32, wineps5, wineserver, winevulkan, wowprospero, ws2_32 and xinput1_3.prx are byte for byte the release's; win32u (1198 B), libfreetype (124 B) and crypt32 (no GnuTLS build) differ and are not shipped. Every PE module build_wine_ps5.sh makes (ntdll, win32u, xinput1_1/1_2/1_3/1_4/uap, quartz, winevulkan, wow64; i386 and x86_64) is the release's but for the link stamp and checksum; wow64win.dll, which the release takes from its host Wine stripped and file-aligned to 512, has the release's sections at the same addresses with the same contents (build id aside)",
@@ -2241,8 +2261,8 @@
       },
       "runtime_0.2.0-ps5pcgl.40": {
         "date": "2026-12-17",
-        "changed_vs_0.2.0-ps5pcgl.39": "Fork 0123 (hud_xl) and 0124 (stall_hint) update the title and manifest. Wine and the graphics modules are those of 0.2.0-ps5pcgl.39.",
-        "wine_series": "288 patches, 1c7cd8103bcdc1aa0eb66f17eab661f0bb89d9de9d7b116a63eada9381ded557"
+        "changed_vs_0.2.0-ps5pcgl.39": "Fork 0123 (hud_xl), 0124 (stall_hint), 0125-0126 (pad_switch) update the title and manifest. Wine 1280 and 1281 switch the controller on request, off by default.",
+        "wine_series": "290 patches, 6751f46a59eb35dc8eeac9b6876d0968c6377b5ca49d2682c0f683b170ad2fc9"
       }
     },
     "previous_modules_sha256": {
@@ -3152,6 +3172,21 @@
         "x86_64-unix/win32u.prx": "4033ea1dfbdf581c5096806cfeb78c457034077e9662eaf24db870a1c503969d",
         "x86_64-windows/wow64.dll": "b16f508c2f2997477214489dc6cee423f6daebee840eee2f38e5861861d78d67",
         "x86_64-unix/ntdll.prx.elf": "678f45eabe65eae4229e1f89ee0b5b83687cd51b4b62c991dbb9bd0f5478a929"
+      },
+      "0.2.0-ps5pcgl.39": {
+        "x86_64-unix/ntdll.prx": "18c121554854fceaa38fb390a72f9d7bc72ce7356ce8d7001f3b73a920801fa8",
+        "x86_64-unix/xinput1_3.prx": "b135a53c8b605547556ce68c8923f2ae32f92ede5a2ead261cf21a99953b223b",
+        "x86_64-windows/ntdll.dll": "dfffc67a332410521bd2d6dfb45082c836aa384ebb10e7aec75651e4b0834943",
+        "x86_64-windows/xinput1_3.dll": "82515053ccb0fe4abcbce39153d38d5947d983f160a0acb37160ce88cc85a6d7",
+        "i386-windows/ntdll.dll": "aa7215e8d7068dd8654eaae8ed7ccbf193b0dae5220a5217574560299af6e522",
+        "i386-windows/xinput1_3.dll": "d84901e8e5f33aee1509f1a42a8331aa97eed2dbaf33c3caddcf17fbdcd015db",
+        "x86_64-windows/dinput.dll": "b9877fb0ebb2915c0d9d40bf29d22a99112f3613c7cd4dd343e7be3c0394e68a",
+        "i386-windows/dinput.dll": "b32b70c43cf0844f3aa42d6a613286ccebb2b2424f23975441898239ddb32f97",
+        "x86_64-windows/dinput8.dll": "478e29eb0a24d7afbf589951c6dec551a5f16aa35560881edbc3354c5cfc5c45",
+        "i386-windows/dinput8.dll": "f417e01ed8cc38abdebe4582831a880c762ebfb1fea13f6c1786931ebc416db3",
+        "x86_64-windows/windows.gaming.input.dll": "e0420f6186a2a8be63cb0da53ba823b3641aebbf7c43345a09eb1b23777fa981",
+        "i386-windows/windows.gaming.input.dll": "6fe2f90a6b9d244b7a5c99327e9209ac2710ec64c8829755fcea93f7e0edc159",
+        "x86_64-unix/ntdll.prx.elf": "1a7cf84b238641db4616296ffcdf6e8f67dd223f3f93949d79ff4f03b6ec8947"
       }
     },
     "not_shipped_changed": {
