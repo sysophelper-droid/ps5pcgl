@@ -1,0 +1,277 @@
+From 8904f9dd91ff361b120dd0d1a85e62d580cfb587 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Thu, 17 Dec 2026 12:16:54 +0100
+Subject: [PATCH] ps5pcgl: keep Create + Triangle independent of the controller
+ menu
+
+---
+ native/pw_wine_display.c     | 14 ++++++++++++++
+ native/pw_wine_display.h     |  3 ++-
+ native/wine64_main.c         | 33 ++++++++++++++++++---------------
+ src/pw_game_profile.c        |  4 ++--
+ src/pw_game_profile.h        |  4 ++--
+ tests/test_pw_game_profile.c | 30 ++++++++++++++++++------------
+ tests/test_pw_wine_display.c | 24 ++++++++++++++++++++++++
+ 7 files changed, 80 insertions(+), 32 deletions(-)
+
+diff --git a/native/pw_wine_display.c b/native/pw_wine_display.c
+index e5d84cf..38ba7cf 100644
+--- a/native/pw_wine_display.c
++++ b/native/pw_wine_display.c
+@@ -307,6 +307,18 @@ int pw_wine_dualsense_state_tuned(const PwPadPs5 *pad, const PwGameInput *input,
+     return 1;
+ }
+ 
++int pw_wine_dualsense_mapped(const PwPadPs5 *pad, const PwGameInput *input, int idle, PwDualSenseState *out)
++{
++    if (!idle) return pw_wine_dualsense_state_tuned(pad, input, out);
++    /* Keyboard-only mapping keeps HID connected and centred, including touch and motion. */
++    pw_wine_dualsense_state(NULL, out);
++    if (!out || !pad || (!pad->core.connected && !pad->intercepted)) return 0;
++    out->connected = 1;
++    out->accel[1] = 1.0f;
++    out->timestamp_us = pad->timestamp;
++    return 1;
++}
++
+ uint32_t pw_wine_dualsense_feedback(PwDualSenseFeedback *state, const PwDualSenseOutput *out)
+ {
+     uint32_t send = 0;
+@@ -407,6 +419,8 @@ int pw_input_switch_pulsing(const PwInputSwitch *s)
+ 
+ int pw_input_switch_start(int profile_mode, int binds)
+ {
++    /* The first mapping is pad-only for both Sony identities as well. */
++    if (profile_mode == PW_GAME_INPUT_DUALSENSE || profile_mode == PW_GAME_INPUT_PLAYSTATION) return PW_INPUT_SWITCH_XINPUT;
+     if (profile_mode != PW_GAME_INPUT_XINPUT) return PW_INPUT_SWITCH_KEYBOARD;
+     return binds ? PW_INPUT_SWITCH_MIXED : PW_INPUT_SWITCH_XINPUT;
+ }
+diff --git a/native/pw_wine_display.h b/native/pw_wine_display.h
+index 0c1adc9..9a41856 100644
+--- a/native/pw_wine_display.h
++++ b/native/pw_wine_display.h
+@@ -107,6 +107,7 @@ uint8_t pw_wine_rumble_strength(uint8_t level, uint32_t percent);
+  * the sticks and the triggers (NULL input: none). Buttons, the touchpad and
+  * motion as they are. */
+ int pw_wine_game_pad_tuned(const PwPadPs5 *pad, const PwGameInput *input, PwWinePad *out);
++int pw_wine_dualsense_mapped(const PwPadPs5 *pad, const PwGameInput *input, int idle, PwDualSenseState *out);
+ int pw_wine_dualsense_state_tuned(const PwPadPs5 *pad, const PwGameInput *input, PwDualSenseState *out);
+ 
+ /* dualsense mode without PC5's title (PS5Steam): what of the game's output
+@@ -248,7 +249,7 @@ void pw_input_switch_feedback(const PwInputSwitch *s, int *light, uint8_t *motor
+ int pw_input_switch_pulsing(const PwInputSwitch *s);
+ /* The mode a switching game starts in, its profile's: xinput is xinput, or
+  * mixed when the profile binds keys of its own (a preset or its lines:
+- * the pad and the keys, as without the switch); otherwise keyboard. */
++ * the pad and the keys, as without the switch). Sony starts pad-only. */
+ int pw_input_switch_start(int profile_mode, int binds);
+ /* The light bar's confirmation: 1 when the pad must be sent the mode's
+  * colour (light) or the profile's or console's again (!light), each
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 4b7ddf7..db73b71 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1271,23 +1271,23 @@ static void capture_off_start(void)
+ #define PW_WINE64_WHEEL_DELTA 120
+ 
+ /* overlay: the menu's words (the profile's, the title's English for the rest), the mode the game runs in, and
+- * which modes it may switch to while it runs: the input switch's three when [input] switch is on; the controller
+- * switch's three (fork 0125: Xbox, DualSense, DualShock 4) when pad_switch_on; none otherwise. */
++ * the identity page takes priority over mapping choices. Create + Triangle remains independent. */
+ static void overlay_start(const PwGameProfile *game, const PwGameInput *input)
+ {
+-    int mode = switch_on ? input_switch.mode :
++    int mode = pad_switch_on ? pad_switch_mode(pad_identity) : switch_on ? input_switch.mode :
+                input->mode == PW_GAME_INPUT_DUALSENSE ? PW_OVERLAY_MODE_DUALSENSE :
+                input->mode == PW_GAME_INPUT_PLAYSTATION ? PW_OVERLAY_MODE_PLAYSTATION :
+                input->mode == PW_GAME_INPUT_KEYBOARD ? PW_OVERLAY_MODE_KEYBOARD :
+                pw_game_input_binds(input) ? PW_OVERLAY_MODE_MIXED : PW_OVERLAY_MODE_XINPUT;
+     unsigned texts = 0;
+-    if (pad_switch_on && mode == PW_OVERLAY_MODE_MIXED) mode = PW_OVERLAY_MODE_XINPUT;   /* the pad is the Xbox controller */
+-    pw_overlay_init(&overlay, PW_WINE64_TICKS_PER_S, mode, switch_on ? 0x7u : 0u, 1);
++    /* Do not offer mapping rows while waiting for the first identity confirmation. */
++    int menu_mapping = switch_on && !pad_switch_on;
++    pw_overlay_init(&overlay, PW_WINE64_TICKS_PER_S, mode, menu_mapping ? 0x7u : 0u, 1);
+     for (int i = 0; i < PW_OVERLAY_TEXTS; i++)
+         if (game->overlay.text[i][0]) { pw_overlay_set_text(&overlay, i, game->overlay.text[i]); texts++; }
+     overlay_on = 1;
+     PS5LOG_LOG("PW_WINE64 overlay menu=options+create sink=%d readers=%d mode=%d switchable=%d texts=%u",
+-               set_menu != NULL, menu_queries != NULL, mode, switch_on, texts);
++               set_menu != NULL, menu_queries != NULL, mode, menu_mapping, texts);
+     if (pad_switch_on) PS5LOG_LOG("PW_WINE64 pad switch menu=waiting start=%s", pad_switch_name(pad_identity));
+ }
+ 
+@@ -2269,9 +2269,9 @@ int main(int argc, char **argv)
+         int input_status = pw_wine_library_input(game, library_root, &game_input);
+         /* PS5 PC Game Launcher (input_switch): the keys for the mixed and
+          * keyboard modes, switch_preset's or the profile's own; none, no
+-         * switching. A DualSense the game finds is there from the start
+-         * only (no HID hotplug in the title's process): not in that mode. */
+-        if (game_input.input_switch && (game_input.mode == PW_GAME_INPUT_DUALSENSE ||
++         * switching. A fixed Sony profile retains its original behaviour. */
++        pad_switch_on = pw_game_pad_switch(game, &game_input);
++        if (!pad_switch_on && game_input.input_switch && (game_input.mode == PW_GAME_INPUT_DUALSENSE ||
+                                         game_input.mode == PW_GAME_INPUT_PLAYSTATION))
+         {   /* the literal lines the app's session log parser knows (docs/RUNTIME_05.md) */
+             if (game_input.mode == PW_GAME_INPUT_PLAYSTATION) PS5LOG_LOG("PW_WINE64 input switch unavailable=playstation");
+@@ -2343,7 +2343,7 @@ int main(int argc, char **argv)
+         /* xinput mode: SDL2 games (Half-Life) look for controllers through
+          * raw input first, which Wine on the PS5 has none of, and then skip
+          * XInput; this hint makes them read controller 0 through XInput. */
+-        if (game_input.mode == PW_GAME_INPUT_XINPUT || switch_on)
++        if (game_input.mode == PW_GAME_INPUT_XINPUT || (switch_on && !pad_switch_on))
+             extra[config.extra_env_count++] = (PwWineStartEnv){ "SDL_JOYSTICK_RAWINPUT", "0" };
+         /* dualsense mode: Wine's xinput makes the DualSense a game finds
+          * (patch 0475), which ntdll loads it for at the start (0476). */
+@@ -2355,7 +2355,6 @@ int main(int argc, char **argv)
+         else unsetenv("PW_DUALSENSE_PAD");
+         /* fork 0125: the controller switch on the menu's controller page - xinput1_3's device thread from the start
+          * (Wine 1280, 1281), whichever controller the game starts with */
+-        pad_switch_on = pw_game_pad_switch(game, &game_input, switch_on);
+         if (pad_switch_on) {
+             extra[config.extra_env_count++] = (PwWineStartEnv){ "PW_PAD_SWITCH", "1" };
+             pad_identity = game_input.mode == PW_GAME_INPUT_DUALSENSE ? PW_PAD_ID_DUALSENSE :
+@@ -3456,11 +3455,15 @@ int main(int argc, char **argv)
+                 int from = input_switch.mode;
+                 int switched = pw_input_switch_tick(&input_switch, seen->core.previous_buttons, seen->core.pressed_edges,
+                                                     seen->core.released_edges, &view);
+-                if (!switched && overlay_mode >= 0) switched = pw_input_switch_select(&input_switch, overlay_mode);
+-                else if (switched && overlay_on) pw_overlay_set_mode(&overlay, input_switch.mode);
++                /* An identity choice (including Xbox = 0) must never change the mapping, nor may a
++                 * mapping shortcut change the identity selected in the menu. */
++                if (!pad_switch_on) {
++                    if (!switched && overlay_mode >= 0) switched = pw_input_switch_select(&input_switch, overlay_mode);
++                    else if (switched && overlay_on) pw_overlay_set_mode(&overlay, input_switch.mode);
++                }
+                 if (switched) {
+                     PS5LOG_LOG("PW_WINE64 input switch mode=%s by=%s", pw_input_switch_name(input_switch.mode),
+-                               overlay_mode >= 0 ? "overlay" : "combo");
++                               !pad_switch_on && overlay_mode >= 0 ? "overlay" : "combo");
+                     if (from != PW_INPUT_SWITCH_XINPUT) {
+                         size_t count = pw_wine_game_inputs(&switch_input, 0, switched_pad.core.previous_buttons |
+                                                            stick_buttons, events, sizeof(events) / sizeof(events[0]));
+@@ -3519,7 +3522,7 @@ int main(int argc, char **argv)
+         if (set_dualsense && pad_read) {
+             PwDualSenseState state;
+             /* overlay: while the menu has it, the game's DualSense is idle too */
+-            int connected = pw_wine_dualsense_state_tuned(overlay_on || url_on ? seen : &pad, &game_input, &state);
++            int connected = pw_wine_dualsense_mapped(seen, &game_input, pad_idle, &state);
+             set_dualsense(connected ? &state : NULL);
+             pw_dualsense_summary_state(&ds_summary, &state);
+         }
+diff --git a/src/pw_game_profile.c b/src/pw_game_profile.c
+index 72f65ae..c564da1 100644
+--- a/src/pw_game_profile.c
++++ b/src/pw_game_profile.c
+@@ -947,10 +947,10 @@ void pw_game_input_default_mode(PwGameInput *input)
+     input->mode = PW_GAME_INPUT_XINPUT;
+ }
+ 
+-int pw_game_pad_switch(const PwGameProfile *profile, const PwGameInput *input, int input_switch_on)
++int pw_game_pad_switch(const PwGameProfile *profile, const PwGameInput *input)
+ {
+     int playstation;
+-    if (!profile || !input || !profile->overlay.menu || input_switch_on) return 0;
++    if (!profile || !input || !profile->overlay.menu) return 0;
+     if (profile->overlay.pad_switch == PW_GAME_PAD_SWITCH_OFF) return 0;
+     playstation = input->mode == PW_GAME_INPUT_DUALSENSE || input->mode == PW_GAME_INPUT_PLAYSTATION;
+     if (!playstation && input->mode != PW_GAME_INPUT_XINPUT) return 0;   /* keyboard: no controller to switch */
+diff --git a/src/pw_game_profile.h b/src/pw_game_profile.h
+index bf6a3ff..b8048ee 100644
+--- a/src/pw_game_profile.h
++++ b/src/pw_game_profile.h
+@@ -430,10 +430,10 @@ void pw_game_input_default_mode(PwGameInput *input);
+  * direction bound to a key or a mouse button, or a stick moving the pointer. */
+ int pw_game_input_binds(const PwGameInput *input);
+ /* PS5 PC Game Launcher (fork 0125): 1 when the in-game menu offers the controller switch (PwGameOverlay's
+- * pad_switch): the menu on, the input switch not running (input_switch_on 0), the game started with the Xbox
++ * pad_switch): the menu on, independent of the mapping shortcut, the game started with the Xbox
+  * controller (xinput), the DualSense or the DualShock 4 (playstation), and pad_switch = on. 0 otherwise, also for
+  * NULL. */
+-int pw_game_pad_switch(const PwGameProfile *profile, const PwGameInput *input, int input_switch_on);
++int pw_game_pad_switch(const PwGameProfile *profile, const PwGameInput *input);
+ /* The DualSense bit of button index i (PW_GAME_BUTTON order), 0 if none. */
+ uint32_t pw_game_button_mask(size_t index);
+ #endif
+diff --git a/tests/test_pw_game_profile.c b/tests/test_pw_game_profile.c
+index da33a31..114fd02 100644
+--- a/tests/test_pw_game_profile.c
++++ b/tests/test_pw_game_profile.c
+@@ -975,21 +975,27 @@ static void test_overlay(void)
+         assert(parse(APP "[overlay]\npad_switch = on\npad_switch = off\n", &p) == PW_ERR_MALFORMED);
+         pw_game_input_init(&in);
+         assert(parse(APP "[overlay]\nmenu = on\n", &p) == PW_OK);
+-        in.mode = PW_GAME_INPUT_DUALSENSE; assert(pw_game_pad_switch(&p, &in, 0) == 0);   /* auto: off for every start */
+-        in.mode = PW_GAME_INPUT_PLAYSTATION; assert(pw_game_pad_switch(&p, &in, 0) == 0);
+-        in.mode = PW_GAME_INPUT_XINPUT; assert(pw_game_pad_switch(&p, &in, 0) == 0);
+-        in.mode = PW_GAME_INPUT_KEYBOARD; assert(pw_game_pad_switch(&p, &in, 0) == 0);
++        in.mode = PW_GAME_INPUT_DUALSENSE; assert(pw_game_pad_switch(&p, &in) == 0);   /* auto: off for every start */
++        in.mode = PW_GAME_INPUT_PLAYSTATION; assert(pw_game_pad_switch(&p, &in) == 0);
++        in.mode = PW_GAME_INPUT_XINPUT; assert(pw_game_pad_switch(&p, &in) == 0);
++        in.mode = PW_GAME_INPUT_KEYBOARD; assert(pw_game_pad_switch(&p, &in) == 0);
+         assert(parse(APP "[overlay]\nmenu = on\npad_switch = on\n", &p) == PW_OK);
+-        in.mode = PW_GAME_INPUT_XINPUT; assert(pw_game_pad_switch(&p, &in, 0) == 1);
+-        in.mode = PW_GAME_INPUT_DUALSENSE; assert(pw_game_pad_switch(&p, &in, 0) == 1);
+-        in.mode = PW_GAME_INPUT_PLAYSTATION; assert(pw_game_pad_switch(&p, &in, 0) == 1);
+-        assert(pw_game_pad_switch(&p, &in, 1) == 0);                 /* the input switch has the page */
+-        in.mode = PW_GAME_INPUT_KEYBOARD; assert(pw_game_pad_switch(&p, &in, 0) == 0);
++        in.mode = PW_GAME_INPUT_XINPUT; assert(pw_game_pad_switch(&p, &in) == 1);
++        in.mode = PW_GAME_INPUT_DUALSENSE; assert(pw_game_pad_switch(&p, &in) == 1);
++        in.mode = PW_GAME_INPUT_PLAYSTATION; assert(pw_game_pad_switch(&p, &in) == 1);
++        /* 0127: both switches can be active, even starting on Sony HID. */
++        assert(parse(APP "[input]\nswitch = 1\nswitch_preset = arrows\n[overlay]\nmenu = on\npad_switch = on\n", &p) == PW_OK);
++        in = p.input;
++        assert(in.input_switch && !strcmp(in.switch_preset, "arrows"));
++        in.mode = PW_GAME_INPUT_XINPUT; assert(pw_game_pad_switch(&p, &in));
++        in.mode = PW_GAME_INPUT_DUALSENSE; assert(pw_game_pad_switch(&p, &in));
++        in.mode = PW_GAME_INPUT_PLAYSTATION; assert(pw_game_pad_switch(&p, &in));
++        in.mode = PW_GAME_INPUT_KEYBOARD; assert(pw_game_pad_switch(&p, &in) == 0);
+         assert(parse(APP "[overlay]\nmenu = on\npad_switch = off\n", &p) == PW_OK);
+-        in.mode = PW_GAME_INPUT_DUALSENSE; assert(pw_game_pad_switch(&p, &in, 0) == 0);
++        in.mode = PW_GAME_INPUT_DUALSENSE; assert(pw_game_pad_switch(&p, &in) == 0);
+         assert(parse(APP "[overlay]\nmenu = off\npad_switch = on\n", &p) == PW_OK);
+-        assert(pw_game_pad_switch(&p, &in, 0) == 0);                 /* no menu, no switch */
+-        assert(pw_game_pad_switch(NULL, &in, 0) == 0 && pw_game_pad_switch(&p, NULL, 0) == 0);
++        assert(pw_game_pad_switch(&p, &in) == 0);                 /* no menu, no switch */
++        assert(pw_game_pad_switch(NULL, &in) == 0 && pw_game_pad_switch(&p, NULL) == 0);
+     }
+     {
+         char text[512], words[PW_OVERLAY_TEXT_BYTES + 1];
+diff --git a/tests/test_pw_wine_display.c b/tests/test_pw_wine_display.c
+index ca365ad..0b28478 100644
+--- a/tests/test_pw_wine_display.c
++++ b/tests/test_pw_wine_display.c
+@@ -551,6 +551,30 @@ static void test_input_switch(void)
+         input.bindings[0].kind = PW_GAME_BIND_KEY;
+         assert(pw_input_switch_start((int)input.mode, pw_game_input_binds(&input)) == PW_INPUT_SWITCH_MIXED);
+     }
++    /* 0127: the same shortcut cycles pad, mixed and keyboard with either HID identity.
++     * Keyboard hides the live pad from the game, not from its keyboard mapper. */
++    for (int id = PW_GAME_INPUT_DUALSENSE; id <= PW_GAME_INPUT_PLAYSTATION; ++id) {
++        PwPadPs5 pad = {0};
++        PwDualSenseState out;
++        pad.core.connected = 1;
++        pad.left_stick.x = 14; pad.l2 = 23; pad.touch.fingers = 1;
++        pad.angular_velocity[0] = 2.0f;
++        pw_input_switch_init(&s, pw_input_switch_start(id, 0), 2);
++        assert(s.mode == PW_INPUT_SWITCH_XINPUT);
++        for (int n = 1; n <= 3; ++n) {
++            assert(!pw_input_switch_tick(&s, C | T, C | T, 0, &v));
++            assert(pw_input_switch_tick(&s, C | T, 0, 0, &v) && !v.held && s.mode == n % 3);
++            assert(!pw_input_switch_tick(&s, X, X, C | T, &v));
++            pad.core.previous_buttons = v.held;
++            assert(pw_wine_dualsense_mapped(&pad, NULL, s.mode == PW_INPUT_SWITCH_KEYBOARD, &out));
++            assert(out.connected && pad.core.previous_buttons == X);
++            if (n == 2) assert(!out.buttons && !out.l2 && !out.touches && out.lx == 128 && !out.gyro[0] && out.accel[1] == 1.0f);
++            else assert(out.buttons == X && out.l2 == 23 && out.lx == 14 && out.touches == 1);
++            pw_input_switch_tick(&s, 0, 0, X, &v);
++        }
++        pad.core.connected = 0;
++        assert(!pw_wine_dualsense_mapped(&pad, NULL, 1, &out) && !out.connected);
++    }
+     /* The light bar: each switch's colour once, a switch within the last one's light too, then the game's. */
+     {
+         uint32_t shown = 0;
+-- 
+2.55.0
+

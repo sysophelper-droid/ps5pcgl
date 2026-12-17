@@ -11,7 +11,7 @@ PS5 trials await the owner's approval.
 | --- | --- | --- |
 | 0123 | `hud_xl` | `[hud]` → `size = 3` |
 | 0124 | `stall_hint` | `[stall]` → `text_hint` |
-| 0125–0126, Wine 1280–1281 | `pad_switch` | `[overlay]` → `pad_switch = on` |
+| 0125–0127, Wine 1280–1281 | `pad_switch` | `[overlay]` → `pad_switch = on` |
 
 The launcher reads three separate flags outside the 32-bit mask. With older HUD parsers it selects size 2 in place of 3. The hint and controller switch each require their own flag.
 
@@ -23,7 +23,9 @@ When the game stops presenting, the cursor has room for three rows of instructio
 
 ## 2. Player 1 controller
 
-The default is off. This setting requires the in-game menu and Xbox, DualSense or PlayStation (DualShock 4) mode. The app omits keyboard mapping switching in profiles with this option. The title clears inherited `PW_PAD_SWITCH`, rejects it in `[debug]` and sets it only from the profile selection.
+The default is off. This setting requires the in-game menu and Xbox, DualSense or PlayStation (DualShock 4) mode. Patch 0127 separates the two choices. Options + Create selects the controller. Hold Create + Triangle for about a second to cycle through controller, mixed and keyboard modes. Keyboard mode keeps the selected device connected with neutral input. With device switching off, Sony modes retain their previous behaviour. Use the updated 1.4.6 build and matching `pw.bin` together.
+
+The title clears inherited `PW_PAD_SWITCH`, rejects it in `[debug]` and sets it only from the profile selection.
 
 Wine 1281 loads xinput1_3 for switching. Wine 1280 handles HID device changes. A request number associates confirmation with the latest selection. Removal is followed by a gap of about 0.5 s. After three failed creation attempts Wine tries to restore the previous device. Only player 1 switches. With switching enabled, only the title process with an active request creates the device. Helpers skip this step.
 
@@ -33,11 +35,11 @@ The Raw Input queue preserves arrival and removal order. Notifications wait in t
 
 ## 3. Host checks
 
-`scripts/fork.py check --wine` checked 125 patches. C tests with ASan/UBSan covered the HUD image, hint and timer, game profile, controller routing, superseded requests, rollback, queue and windows. `tests/test_runtime40.py` checks pins and local archives.
+`scripts/fork.py check --wine` checked 126 patches. C tests with ASan/UBSan covered the HUD image, hint and timer, game profile, controller routing, superseded requests, rollback, queue and windows. `tests/test_runtime40.py` checks pins and local archives.
 
 ## 4. Builds
 
-Title build ID `51794cdf37e409b64ecba48985a588e9b8b678ec`. Wine series (290 patches) `6751f46a59eb35dc8eeac9b6876d0968c6377b5ca49d2682c0f683b170ad2fc9`. Two builds produced identical hashes for the modules, both title variants and archives.
+Title build ID `8904f9dd91ff361b120dd0d1a85e62d580cfb587`. Wine series (290 patches) `6751f46a59eb35dc8eeac9b6876d0968c6377b5ca49d2682c0f683b170ad2fc9`. The Wine modules came from two matching overnight builds. After patch 0127 we built both title variants and archives once, without a second reproducibility run.
 
 | Step | Command | Result |
 | --- | --- | --- |
@@ -49,17 +51,17 @@ Title build ID `51794cdf37e409b64ecba48985a588e9b8b678ec`. Wine series (290 patc
 
 | File | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `title/eboot.bin` | 359247 | `bfa622d758643a488561327c33cf1fc56a152a1823dfe29d9a7f03ccca6d1601` |
+| `title/eboot.bin` | 359391 | `90d8e866e407b946e7c33042aec0d9c298ba5619923b2c551398365aef42b4af` |
 | `pw_child.elf` | 205816 | `d9f18517206b0f2f171b02e47f34304c7dd79cd102379346d26476b08b7648a5` |
-| `pw.bin` | 360015 | `f472a1a678387e3ec7a4e2025c99d31e57d70187d546b5cc04146743d86850aa` |
-| `in-title ZIP` | 374493118 | `620c2f49fa574c6cd1ee9146d87acab4c9bf05b7149d02767f5e2ea804e49f5b` |
-| `package.json` | 21304 | `72ff632995e23834e45e396a69ac2f6664eb6754581fe41311e715b2f6e44940` |
-| `runtime ZIP` | 374306539 | `3f027c84fd0f9d049e82c2eb3cd4191cf392b672555fe7b5f745b452774c3252` |
-| `ps5pcgl-runtime.json` | 502178 | `7ee253b0f5f04c9a146c698073833a185d1bca6d4a264e17bc4e5fa15088de8a` |
+| `pw.bin` | 360207 | `d8d2e1783251a5f4286dd14a1499dafb54aa27053154ddc58c5363376874ac10` |
+| `in-title ZIP` | 374498610 | `ee1fc7ba0a87a8960b700a8cf5451ce9980becd2f966eb5e98582cbd31b3833a` |
+| `package.json` | 21304 | `27860dd318698d22566f278961758f022e577f5e2b2b4cab26960311680914fa` |
+| `runtime ZIP` | 374311845 | `6e025968051843424d183154fd4e2d253176ef51f39c055191c61ed8673a6cbe` |
+| `ps5pcgl-runtime.json` | 502538 | `5c4f38f28e8567bcbe9d9ce819a87b05e0c115f01e3c522d51b26586190442b1` |
 | `template-build ZIP` | 150557642 | `72dbb1426ba1d9e7795e97772b2c2db7ca124f5b5e3759daca5435ee6e74af19` |
 | `template ZIP` | 150526682 | `f2a94b71837563d60b06888caef1495965e1cf9035f4a369a60bc54721131eab` |
-| `release.json` | 1532 | `714a9a08de70574ec131cf5d3e76fbefbe889792f882fdf2d5209e86571c9ba6` |
-| `UPSTREAM-0.2.0-ps5pcgl.40.json` | 314970 | `633f1047f82b06a37689c9ba71cafcdcf9d223bd5032cf19d26a4e3dff720384` |
+| `release.json` | 1532 | `49c57f686ab1c2d98ea8bd5f333e963145ffe5cc9ac2e05616b4b30a70cabce9` |
+| `UPSTREAM-0.2.0-ps5pcgl.40.json` | 315394 | `0df0c4fe1e23be6c91c98246551964562ec8b990abcca37ce001c84eddb2250f` |
 | `x86_64-unix/ntdll.prx` | 898066 | `f967db59ef629bb10415751fdfdf98174f88fda3abe22118a116e0df2cef9864` |
 | `x86_64-unix/xinput1_3.prx` | 11334 | `3337ecd7c851030b9a7b4ab1459d88e1e005b819c5d93871a4ee97096a3b1fcf` |
 | `x86_64-windows/ntdll.dll` | 4804552 | `3494d78e0f55989924e7a8c13d26a2695f7cde3562615f7dc2445845c8112d16` |

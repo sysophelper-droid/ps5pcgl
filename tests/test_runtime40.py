@@ -13,7 +13,7 @@ PATCHES = ROOT / 'third_party/prospero-win/patches'
 VERSION, PREVIOUS = '0.2.0-ps5pcgl.40', '0.2.0-ps5pcgl.39'
 CAPS = {123: 'hud_xl', 124: 'stall_hint', 125: 'pad_switch'}
 FORK = ROOT / '.local/fork'
-TITLE_BUILD = '51794cdf37e409b64ecba48985a588e9b8b678ec'
+TITLE_BUILD = '8904f9dd91ff361b120dd0d1a85e62d580cfb587'
 PACKAGE = OUT / f'package/{VERSION}-in-title'
 RELEASE = ROOT / f'dist/release/runtime-{VERSION}'
 
@@ -50,6 +50,18 @@ class Runtime40(unittest.TestCase):
         for name in ('pw_pad_switch_owns_hid', 'pw_trigger_extras_switch', 'refresh_raw_cache',
                      'pw_pad_route_update', 'pw_wine_set_rumble'):
             self.assertIn(name, path.read_text())
+
+    def test_mapping_shortcut_and_identity_have_separate_controls(self):
+        entry = self.fork['patches'][125]
+        path = PATCHES / entry['file']
+        self.assertTrue(path.name.startswith('0127-'))
+        self.assertEqual(entry['sha256'], sha256(path))
+        self.assertEqual(entry['capabilities'], [])
+        additions = '\n'.join(line[1:] for line in path.read_text().splitlines() if line.startswith('+'))
+        self.assertIn('pad_switch_on = pw_game_pad_switch(game, &game_input)', additions)
+        self.assertIn('menu_mapping = switch_on && !pad_switch_on', additions)
+        self.assertIn('pw_wine_dualsense_mapped(seen, &game_input, pad_idle, &state)', additions)
+        self.assertRegex(additions, r'if \(!pad_switch_on\) \{\s+if .*pw_input_switch_select')
 
     def test_pins_and_rollback(self):
         old = self.fork['previous'][PREVIOUS]

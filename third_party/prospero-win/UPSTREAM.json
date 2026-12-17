@@ -51,8 +51,8 @@
       "stall_hint",
       "pad_switch"
     ],
-    "eboot_sha256": "bfa622d758643a488561327c33cf1fc56a152a1823dfe29d9a7f03ccca6d1601",
-    "eboot_build_id": "51794cdf37e409b64ecba48985a588e9b8b678ec",
+    "eboot_sha256": "90d8e866e407b946e7c33042aec0d9c298ba5619923b2c551398365aef42b4af",
+    "eboot_build_id": "8904f9dd91ff361b120dd0d1a85e62d580cfb587",
     "child_loader_sha256": "d9f18517206b0f2f171b02e47f34304c7dd79cd102379346d26476b08b7648a5",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
@@ -870,6 +870,12 @@
         "file": "0126-ps5pcgl-keep-switched-pads-local-to-the-title-and-re.patch",
         "sha256": "5954f08524802efad0e43571d8a3c005bbaf12e9492d3697be27958b93c43cc0",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: keep switched pads local to the title and recover late confirmations",
+        "capabilities": []
+      },
+      {
+        "file": "0127-ps5pcgl-keep-Create-Triangle-independent-of-the-cont.patch",
+        "sha256": "d63003760980ccdfc5fbd2cf7969df24c56652f2dc599b79a84d07db7698ac8b",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: keep Create + Triangle independent of the controller menu",
         "capabilities": []
       }
     ],
@@ -2261,7 +2267,7 @@
       },
       "runtime_0.2.0-ps5pcgl.40": {
         "date": "2026-12-17",
-        "changed_vs_0.2.0-ps5pcgl.39": "Fork 0123 (hud_xl), 0124 (stall_hint), 0125-0126 (pad_switch) update the title and manifest. Wine 1280 and 1281 switch the controller on request, off by default.",
+        "changed_vs_0.2.0-ps5pcgl.39": "Fork 0123 (hud_xl), 0124 (stall_hint), 0125-0127 (pad_switch) update the title and manifest. Wine 1280 and 1281 switch the controller on request, off by default. Create + Triangle remains available alongside controller selection.",
         "wine_series": "290 patches, 6751f46a59eb35dc8eeac9b6876d0968c6377b5ca49d2682c0f683b170ad2fc9"
       }
     },

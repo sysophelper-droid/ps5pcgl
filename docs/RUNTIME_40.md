@@ -11,7 +11,7 @@ Próby na PS5 czekają na zgodę właściciela.
 | --- | --- | --- |
 | 0123 | `hud_xl` | `[hud]` → `size = 3` |
 | 0124 | `stall_hint` | `[stall]` → `text_hint` |
-| 0125–0126, Wine 1280–1281 | `pad_switch` | `[overlay]` → `pad_switch = on` |
+| 0125–0127, Wine 1280–1281 | `pad_switch` | `[overlay]` → `pad_switch = on` |
 
 Aplikacja czyta te trzy flagi osobno, poza 32-bitową maską. Dla starszego parsera z obsługą HUD wybiera rozmiar 2 zamiast 3. Podpowiedź i przełączanie kontrolera zapisuje tylko przy odpowiedniej fladze.
 
@@ -23,7 +23,9 @@ Przy zatrzymanym obrazie kursor mieści do trzech wierszy podpowiedzi o zamknię
 
 ## 2. Kontroler gracza 1
 
-Opcja domyślnie wyłączona. Wymaga menu gry i trybu Xbox, DualSense lub PlayStation (DualShock 4). W profilu z tą opcją aplikacja pomija przełączanie na mapowanie klawiatury. Tytuł usuwa odziedziczone `PW_PAD_SWITCH`, odrzuca tę zmienną w `[debug]` i ustawia ją dopiero po odczytaniu wyboru z profilu.
+Opcja domyślnie wyłączona. Wymaga menu gry i trybu Xbox, DualSense lub PlayStation (DualShock 4). Łatka 0127 rozdziela oba wybory. W menu Options + Create wybierasz typ pada. Przytrzymaj Create + trójkąt przez około sekundę, aby przełączać sterowanie w kolejności pad → mieszane → klawiatura → pad. W trybie klawiatury wybrany pad pozostaje podłączony i przekazuje neutralny stan. Przy wyłączonej zmianie pada tryby Sony działają jak dotychczas. Użyj razem poprawionej aplikacji 1.4.6 i pasującego `pw.bin`.
+
+Tytuł usuwa odziedziczone `PW_PAD_SWITCH`, odrzuca tę zmienną w `[debug]` i ustawia ją dopiero po odczytaniu wyboru z profilu.
 
 Wine 1281 ładuje xinput1_3 dla przełączania. Wine 1280 obsługuje zmianę urządzenia HID. Numer żądania wiąże potwierdzenie z ostatnim wyborem. Po odłączeniu następuje ok. 0,5 s przerwy. Po trzech nieudanych próbach utworzenia urządzenia Wine próbuje przywrócić poprzednie. Zmiana dotyczy tylko gracza 1. Przy włączonej opcji urządzenie tworzy tylko proces tytułu z aktywnym żądaniem. Procesy pomocnicze pomijają ten krok.
 
@@ -33,11 +35,11 @@ Kolejka Raw Input zachowuje kolejność pojawienia się i znikania urządzeń. B
 
 ## 3. Sprawdzenie na hoście
 
-`scripts/fork.py check --wine` sprawdził 125 łatek. Testy C z ASan/UBSan objęły obraz HUD, podpowiedź i timer, profil gry, trasę wejścia, zmianę żądania, przywracanie urządzenia, kolejkę i okna. `tests/test_runtime40.py` sprawdza przypięcia i lokalne archiwa.
+`scripts/fork.py check --wine` sprawdził 126 łatek. Testy C z ASan/UBSan objęły obraz HUD, podpowiedź i timer, profil gry, trasę wejścia, zmianę żądania, przywracanie urządzenia, kolejkę i okna. `tests/test_runtime40.py` sprawdza przypięcia i lokalne archiwa.
 
 ## 4. Budowy
 
-Identyfikator tytułu `51794cdf37e409b64ecba48985a588e9b8b678ec`. Seria Wine (290 łatek) `6751f46a59eb35dc8eeac9b6876d0968c6377b5ca49d2682c0f683b170ad2fc9`. Dwa przebiegi dały identyczne sumy modułów, obu wariantów tytułu i archiwów.
+Identyfikator tytułu `8904f9dd91ff361b120dd0d1a85e62d580cfb587`. Seria Wine (290 łatek) `6751f46a59eb35dc8eeac9b6876d0968c6377b5ca49d2682c0f683b170ad2fc9`. Moduły Wine pochodzą z dwóch zgodnych nocnych kompilacji. Po łatce 0127 oba warianty tytułu i archiwa zbudowano raz, bez ponownego porównania powtarzalności.
 
 | Krok | Polecenie | Wynik |
 | --- | --- | --- |
@@ -49,17 +51,17 @@ Identyfikator tytułu `51794cdf37e409b64ecba48985a588e9b8b678ec`. Seria Wine (29
 
 | Plik | Bajty | SHA-256 |
 | --- | ---: | --- |
-| `title/eboot.bin` | 359247 | `bfa622d758643a488561327c33cf1fc56a152a1823dfe29d9a7f03ccca6d1601` |
+| `title/eboot.bin` | 359391 | `90d8e866e407b946e7c33042aec0d9c298ba5619923b2c551398365aef42b4af` |
 | `pw_child.elf` | 205816 | `d9f18517206b0f2f171b02e47f34304c7dd79cd102379346d26476b08b7648a5` |
-| `pw.bin` | 360015 | `f472a1a678387e3ec7a4e2025c99d31e57d70187d546b5cc04146743d86850aa` |
-| `in-title ZIP` | 374493118 | `620c2f49fa574c6cd1ee9146d87acab4c9bf05b7149d02767f5e2ea804e49f5b` |
-| `package.json` | 21304 | `72ff632995e23834e45e396a69ac2f6664eb6754581fe41311e715b2f6e44940` |
-| `runtime ZIP` | 374306539 | `3f027c84fd0f9d049e82c2eb3cd4191cf392b672555fe7b5f745b452774c3252` |
-| `ps5pcgl-runtime.json` | 502178 | `7ee253b0f5f04c9a146c698073833a185d1bca6d4a264e17bc4e5fa15088de8a` |
+| `pw.bin` | 360207 | `d8d2e1783251a5f4286dd14a1499dafb54aa27053154ddc58c5363376874ac10` |
+| `in-title ZIP` | 374498610 | `ee1fc7ba0a87a8960b700a8cf5451ce9980becd2f966eb5e98582cbd31b3833a` |
+| `package.json` | 21304 | `27860dd318698d22566f278961758f022e577f5e2b2b4cab26960311680914fa` |
+| `runtime ZIP` | 374311845 | `6e025968051843424d183154fd4e2d253176ef51f39c055191c61ed8673a6cbe` |
+| `ps5pcgl-runtime.json` | 502538 | `5c4f38f28e8567bcbe9d9ce819a87b05e0c115f01e3c522d51b26586190442b1` |
 | `template-build ZIP` | 150557642 | `72dbb1426ba1d9e7795e97772b2c2db7ca124f5b5e3759daca5435ee6e74af19` |
 | `template ZIP` | 150526682 | `f2a94b71837563d60b06888caef1495965e1cf9035f4a369a60bc54721131eab` |
-| `release.json` | 1532 | `714a9a08de70574ec131cf5d3e76fbefbe889792f882fdf2d5209e86571c9ba6` |
-| `UPSTREAM-0.2.0-ps5pcgl.40.json` | 314970 | `633f1047f82b06a37689c9ba71cafcdcf9d223bd5032cf19d26a4e3dff720384` |
+| `release.json` | 1532 | `49c57f686ab1c2d98ea8bd5f333e963145ffe5cc9ac2e05616b4b30a70cabce9` |
+| `UPSTREAM-0.2.0-ps5pcgl.40.json` | 315394 | `0df0c4fe1e23be6c91c98246551964562ec8b990abcca37ce001c84eddb2250f` |
 | `x86_64-unix/ntdll.prx` | 898066 | `f967db59ef629bb10415751fdfdf98174f88fda3abe22118a116e0df2cef9864` |
 | `x86_64-unix/xinput1_3.prx` | 11334 | `3337ecd7c851030b9a7b4ab1459d88e1e005b819c5d93871a4ee97096a3b1fcf` |
 | `x86_64-windows/ntdll.dll` | 4804552 | `3494d78e0f55989924e7a8c13d26a2695f7cde3562615f7dc2445845c8112d16` |
