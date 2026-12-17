@@ -81,10 +81,8 @@ light=… status=…`, `… triggers=… status=…`, przy zamknięciu `PW_WINE6
   zostają w profilu, a linie nie są pisane.
 - Przełączanie trybu w trakcie gry: od runtime `.5` (możliwość `input_switch`, §7) Create + △ przez ok. 1 s w trybach Xbox,
   mieszanym i klawiatury — od 2026-10-30 **zawsze włączone** w każdej grze (bez wiersza „Przełączanie w grze”). Na runtime `.4` i starszych — tylko w profilu przed startem (Options + Create zamyka grę).
-  **Blokada (kryterium 56):** przejście na DualSense i z DualSense w trakcie gry jest niemożliwe — urządzenie HID DualSense
-  powstaje w procesie tytułu tylko przy starcie (brak hotplugu HID; research/INGAME_OVERLAY.md §8),
-  a w trybie `dualsense` XInput nie widzi pada. W trybie DualSense runtime wyłącza przełączanie (`PW_WINE64 input switch
-  unavailable=dualsense`), edytor mówi o tym przy wierszach przełączania.
+  **Stały typ pada (kryterium 56).** Bez opcji z §10 urządzenie HID DualSense powstaje przy starcie,
+  a w trybie `dualsense` XInput nie widzi pada. Skrót Create + △ działa w trybach Sony po włączeniu zmiany pada (§10).
 - Drugi DualSense (upstream #427) nie jest przeniesiony: jeden pad, użytkownika na pierwszym planie.
 - Windows.Gaming.Input (PC5 0005) nieprzeniesione — gry UWP/GameInput widzą pad tylko przez XInput.
 - W trybie DualSense gry tylko z XInput nie widzą pada — dlatego domyślnie DualSense dostają wyłącznie gry z sygnałami §3.
@@ -147,7 +145,7 @@ z łatek forka do 0014):
 | Triggery: wibracja | Wyłączone, 10–100 % (co 10) | `trigger_rumble = N` | `ds_extras` |
 | Triggery: opór | Wyłączony, 10–100 % (co 10) | `trigger_resistance = N` | `ds_extras` |
 | Light bar | Jak konsola, Niebieski `0030FF`, Czerwony `FF0000`, Zielony `00C000`, Pomarańczowy `FF6000`, Różowy `FF2080`, Turkusowy `00C0C0`, Wyłączony `000000` | `light_bar = RRGGBB` (Jak konsola — brak linii) | `ds_extras` |
-| (bez wiersza — od 2026-10-30 zawsze, poza trybem DualSense) | — | `switch = 1` | `input_switch` |
+| (bez wiersza — od 2026-10-30 zawsze w trybach Xbox, mieszanym i klawiatury, w trybach Sony z opcją z §10) | — | `switch = 1` | `input_switch` |
 | Klawisze przełączania | Z profilu, Strzałki, WASD + mysz | `switch_preset = ps5steam-arrows` / `ps5steam-wasd` (bez klawiszy gałek: `ps5steam-mouse`) | `input_switch` |
 
 Wiersze są widoczne tylko z możliwością zainstalowanego runtime (po „Siła wibracji”, przed przypisaniami); bez niej
@@ -162,8 +160,8 @@ dawny bajt `input_switch` zostaje w rekordzie i jest odczytywany bez błędu, al
 
 Notki edytora w trybie DualSense: przy „Tryb sterowania” — „Haptyka gry (audio) nie jest obsługiwana: gra dostaje zwykłe
 wibracje silników.” (tylko z `ds_extras`), przy triggerach — efekt gry ma pierwszeństwo, przy light barze — kolor ustawia
-gra, przy „Klawisze przełączania” — przełączanie działa tylko w trybach Xbox, mieszanym i klawiatury. Pomoc: wiersz
-„Sterowanie” Create + △ („pad Xbox, mieszane, klawiatura (nie w trybie DualSense)”) pokazywany tylko z możliwością `input_switch`.
+gra. W trybach Sony „Klawisze przełączania” informują o wymaganej opcji z §10.
+Pomoc pokazuje wiersz „Sterowanie” Create + △ tylko przy dostępnej możliwości `input_switch`.
 
 **Diagnostyka (§4).** `profile.stage 7` z każdego startu (maska sygnałów pada, bez nazw gier) pozwala bez FTP ustalić,
 czemu gra dostała dany tryb. Po sesji `runtime_session_classify` czyta `PW_WINE64 dualsense summary …` i `PW_WINE64 input
@@ -310,8 +308,15 @@ zachowanie koloru ustawionego przez grę oraz powrót koloru i efektów trigger�
 
 W Profilu gry → Sterowanie włącz „Zmiana pada w grze (test)”. Domyślnie wyłączona dla każdej gry.
 Wiersz wymaga możliwości `overlay` i `pad_switch`. Przy włączonym menu Options + Create w trybie Xbox, DualSense
-lub PlayStation aplikacja zapisuje `pad_switch = on` w sekcji `[overlay]`. Na tę sesję zastępuje to przełączanie
-na klawiaturę. W trybie mieszanym, klawiatury, z wyłączonym menu lub ze starszym runtime’em działa poprzedni wybór.
+lub PlayStation aplikacja zapisuje `pad_switch = on` w sekcji `[overlay]`. Równocześnie w sekcji `[input]`
+zostają `switch = 1` i `switch_preset`. Użyj aplikacji 1.4.6 razem z `pw.bin` z łatką 0127.
+
+- **Options + Create** otwiera menu wyboru typu pada. Zmiana typu zachowuje bieżące mapowanie.
+- **Create + △** przytrzymane przez około sekundę przełącza sterowanie w kolejności pad → mieszane → klawiatura → pad.
+  W trybie mieszanym działają pad i klawisze. W trybie klawiatury gra nadal widzi podłączony pad, ale otrzymuje
+  neutralny stan. Po powrocie do sterowania padem działa ostatnio wybrany typ.
+
+Przy starcie z profilem mieszanym lub klawiatury, z wyłączonym menu lub ze starszym runtime’em obowiązują dotychczasowe zasady.
 Po zmianie w menu gra musi rozpoznać ponownie podłączony kontroler. Niektóre gry wymagają ponownego uruchomienia.
 Wybór początkowego trybu w profilu pozostaje niezależny. Przy wycofaniu wyłącz opcję i uruchom grę ponownie.
 

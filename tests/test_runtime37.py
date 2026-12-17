@@ -477,7 +477,12 @@ class PatchesT5(unittest.TestCase):
 
     def test_automatic_menu_on_runtimes_with_the_cursor(self):
         launch = (ROOT / 'src/game_launch.c').read_text()
-        self.assertIn('p->overlay==GAME_OVERLAY_AUTO&&(s->graphics==RUNTIME_GFX_DXVK||(caps&RUNTIME_CAP_HUD))', launch)
+        # Behaviour across APIs is covered by test_game_launch.test_runtime_37_automatic_menu_for_every_api.
+        profile = (ROOT / 'src/game_profile.h').read_text()
+        editor = (ROOT / 'src/ui_screens_system.c').read_text()
+        self.assertIn('setting==GAME_OVERLAY_AUTO&&(dxvk||hud)', profile)
+        self.assertIn('game_overlay_enabled(p->overlay,s->graphics==RUNTIME_GFX_DXVK,caps&RUNTIME_CAP_HUD,', launch)
+        self.assertIn('game_overlay_enabled(m->profile.overlay,', editor)
 
     def test_death_stranding_rule(self):
         launch = (ROOT / 'src/game_launch.c').read_text()

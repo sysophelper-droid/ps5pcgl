@@ -94,6 +94,12 @@ enum {GAME_REFRESH_DEFAULT=0,GAME_REFRESH_120=1,GAME_REFRESH_OFF=2};
 /* 1 when a game with this GAME_REFRESH_* outputs 120 Hz, given Ustawienia's default (global_120 non-zero = on). */
 static inline int game_refresh_effective_120(unsigned refresh,int global_120){return refresh==GAME_REFRESH_120||(refresh==GAME_REFRESH_DEFAULT&&global_120);}
 enum {GAME_OVERLAY_AUTO=0,GAME_OVERLAY_ON=1,GAME_OVERLAY_OFF=2};
+/* The editor and launch must agree whether the in-game menu can offer controller choices. */
+static inline int game_overlay_enabled(unsigned setting,int dxvk,int hud,
+                                       const char (*env)[PROSPERO_ENV_ENTRY],unsigned count)
+{
+    return (setting==GAME_OVERLAY_ON||(setting==GAME_OVERLAY_AUTO&&(dxvk||hud)))&&prospero_env_allows_menu(env,count);
+}
 enum {GAME_GUARD_ON=0,GAME_GUARD_OFF=1};
 enum {GAME_NO_FRAME_DEFAULT=0,GAME_NO_FRAME_60=1,GAME_NO_FRAME_600=2,GAME_NO_FRAME_OFF=3};
 #define GAME_PLAYERS_MAX 4u

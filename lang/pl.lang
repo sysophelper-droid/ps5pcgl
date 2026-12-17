@@ -57,7 +57,7 @@ settings.row.cloud = Zapisy w chmurze
 settings.switch_keys_default = Domyślne ({value})
 settings.game_updates_help = Otwiera listę Aktualizacje: gry Steam, Epic Games i GOG z dostępną aktualizacją, sprawdzanie i aktualizacja zaznaczonych.
 settings.offline_help = Instalatory offline GOG z folderu gameinstall na dysku USB: lista znalezionych plików i instalacja na wybrany nośnik.
-settings.switch_keys_help = Create + trójkąt (ok. 1 s) przełącza w grze tryb sterowania: pad Xbox, mieszane, klawiatura. Ten wiersz wybiera klawisze po przełączeniu z pada Xbox: Z profilu (preset profilu, bez presetu Strzałki), Strzałki albo WASD + mysz.
+settings.switch_keys_help = Przytrzymaj Create + trójkąt przez sekundę, aby przełączyć sterowanie między padem, trybem mieszanym i klawiaturą. Wybierz klawisze z profilu, Strzałki lub WASD + mysz.
 settings.defaults_extra = Dotyczy gier, których profil zostawia wartość domyślną; obowiązuje od następnego uruchomienia gry.
 settings.cloud_help_on = Włączone: przed uruchomieniem gry zapisy są pobierane z chmury (Steam Cloud, Epic, GOG Cloud), a po sesji wysyłane z powrotem.
 settings.cloud_help_off = Wyłączone: zapisy nie są pobierane z chmury przed grą ani wysyłane po sesji (Steam Cloud, Epic, GOG Cloud) — zostają tylko na konsoli. Chroni zapisy w chmurze przed błędami.
@@ -2545,7 +2545,7 @@ sys.help.typing_text = Na klawiaturze L3 zmienia znaki, R3 to Shift; reszta skr�
 sys.help.in_game = W grze
 sys.help.in_game_text = Krótko: menu w grze (gry DXVK, runtime .19). Przytrzymaj ok. 1 s: zamyka grę.
 sys.help.control_mode = Sterowanie
-sys.help.control_mode_text = Przytrzymaj razem ok. 1 s: pad Xbox, mieszane, klawiatura (nie w trybie DualSense).
+sys.help.control_mode_text = Przytrzymaj przez 1 s, aby przełączać pad, tryb mieszany i klawiaturę.
 
 # ---------- helpdoc: Pomoc — tematy (1.4.3; src/app_shell.c help_topics) ----------
 # 1.4.3: Pomoc → lista tematów, potem strona tematu (akapity przewijane w górę/w dół, w lewo/w prawo inny temat)
@@ -3065,7 +3065,7 @@ sys.controls.key_current = {button} · teraz: {key}
 # Uwagi pod opisem (kolor ostrzeżenia, do 3 linii)
 sys.controls.note.ds_triggers = W trybie DualSense efekty triggerów z gry mają pierwszeństwo. Haptyka gry (audio) nie jest obsługiwana.
 sys.controls.note.ds_light_bar = W trybie DualSense kolor light bara ustawia gra.
-sys.controls.note.ds_switch = W trybie DualSense przełączanie nie działa (gra widzi DualSense od startu). Działa w trybach Xbox, mieszanym i klawiatury.
+sys.controls.note.ds_switch = W trybie DualSense lub PlayStation skrót wymaga włączonej zmiany pada w menu gry.
 sys.controls.note.switch_keys = W trybach klawiatury i mieszanym przełączanie używa klawiszy tego profilu. Ten wybór działa w trybie pada Xbox.
 sys.controls.note.switch_arrows = Profil nie ma presetu klawiatury: po przełączeniu działają Strzałki. Inny układ: wybierz WASD + mysz.
 sys.controls.note.haptics = Haptyka gry (audio) nie jest obsługiwana: gra dostaje zwykłe wibracje silników.
@@ -3086,7 +3086,7 @@ sys.controls.help.speed = Szybkość kursora przy pełnym wychyleniu gałki. W l
 sys.controls.help.deadzone = Wychylenie gałki przy środku, które jest ignorowane, do 50%. Przy 0% (Jak w grze) działa strefa gry. W lewo i w prawo zmienia o 5%.
 sys.controls.help.trigger = Wciśnięcie L2/R2, które jest ignorowane, do 50%. Przy 0% (Jak w grze) działa strefa gry. W lewo i w prawo zmienia o 5%.
 sys.controls.help.rumble = Siła obu silników wibracji pada, od 0% (wyłączone) do 100% (jak w grze). Light bar i triggery zostają. W lewo i w prawo zmienia o 10%.
-sys.controls.help.switch_preset = Create + trójkąt (ok. 1 s), gdy zmiana pada w grze jest wyłączona: pad Xbox, mieszane, klawiatura. Klawisze po przełączeniu z pada Xbox: preset profilu (bez presetu Strzałki), Strzałki albo WASD + mysz.
+sys.controls.help.switch_preset = Przytrzymaj Create + trójkąt przez sekundę. Kolejne przytrzymania przełączają pad, tryb mieszany i klawiaturę. Wybierz klawisze z profilu, Strzałki lub WASD + mysz.
 sys.controls.help.players = Ilu graczy dostaje gra: ten pad oraz pady innych zalogowanych użytkowników PS5 lub gości (kontrolery Xbox 2–4). Jeden: jak dotąd.
 sys.controls.help.mode_playstation = Gra widzi przewodowy pad DualShock 4 i pokazuje przyciski PlayStation. XInput nie widzi wtedy żadnego pada: wybieraj dla gier z własną obsługą padów PlayStation.
 sys.controls.help.wheel_stick = Kółko albo boczny przycisk myszy przy wychyleniu gałki: jeden ząbek kółka na każde wychylenie. Kwadrat usuwa przypisanie.
@@ -3601,6 +3601,6 @@ profile.cpu.row = Rdzenie CPU
 profile.cpu.help = Ile procesorów widzi gra. Automatycznie: wszystkie, które ma tytuł. 4, 6 albo 8: dla gier, które zawieszają się albo działają gorzej przy wielu rdzeniach.
 
 @max = 63
-pad_switch.note = Zmiana pada w Options + Create wyłącza skrót.
+pad_switch.note = Options + Create zmienia pad. Skrót nadal działa.
 pad_switch.row = Zmiana pada w grze (test)
-pad_switch.help = W menu Options + Create wybierz Xbox, DualSense lub DualShock 4. Wymaga nakładki i trybu pada. Zastępuje przełączanie na klawiaturę. Gra może wymagać restartu.
+pad_switch.help = W menu Options + Create wybierz Xbox, DualSense lub DualShock 4. Przytrzymaj Create + trójkąt przez sekundę, aby przełączać pad, tryb mieszany i klawiaturę. Wymaga nakładki i trybu pada. Niektóre gry wymagają restartu.

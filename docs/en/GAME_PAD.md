@@ -84,10 +84,8 @@ light=… status=…`, `… triggers=… status=…`, on close `PW_WINE64 dualse
 - Switching the mode during a game: from runtime `.5` (capability `input_switch`, §7) Create + △ for about 1 s in the Xbox,
   mixed and keyboard modes — since 2026-10-30 **always on** in every game (no “Switching in game” row). On runtime `.4`
   and older — only in the profile before the launch (Options + Create closes the game).
-  **Blocker (criterion 56):** switching to and from DualSense during a game is impossible — the DualSense HID device is
-  created in the title's process only at the start (no HID hotplug; research/INGAME_OVERLAY.md §8),
-  and in the `dualsense` mode XInput sees no pad. In the DualSense mode the runtime turns the switch off (`PW_WINE64 input
-  switch unavailable=dualsense`), the editor says so next to the switch rows.
+  **Fixed controller (criterion 56).** Without the §10 option the title creates the DualSense HID device at startup,
+  and XInput sees no pad in `dualsense` mode. In Sony modes Create + △ requires controller switching (§10).
 - A second DualSense (upstream #427) is not carried over: one pad, the user's in the foreground.
 - Windows.Gaming.Input (PC5 0005) not carried over — UWP/GameInput games see the pad through XInput only.
 - In the DualSense mode XInput-only games see no pad — that is why only games with the §3 signals get DualSense by default.
@@ -151,7 +149,7 @@ assembled from the fork patches up to 0014):
 | Triggers: vibration | Off, 10–100 % (by 10) | `trigger_rumble = N` | `ds_extras` |
 | Triggers: resistance | Off, 10–100 % (by 10) | `trigger_resistance = N` | `ds_extras` |
 | Light bar | As the console, Blue `0030FF`, Red `FF0000`, Green `00C000`, Orange `FF6000`, Pink `FF2080`, Turquoise `00C0C0`, Off `000000` | `light_bar = RRGGBB` (as the console — no line) | `ds_extras` |
-| (no row — since 2026-10-30 always, except in the DualSense mode) | — | `switch = 1` | `input_switch` |
+| (no row — always on in Xbox, mixed and keyboard modes since 2026-10-30, also in Sony modes with the §10 option) | — | `switch = 1` | `input_switch` |
 | Switch keys | From the profile, Arrows, WASD + mouse | `switch_preset = ps5steam-arrows` / `ps5steam-wasd` (without stick keys: `ps5steam-mouse`) | `input_switch` |
 
 The rows show only with the installed runtime's capability (after “Vibration strength”, before the bindings); without it the
@@ -166,9 +164,8 @@ version 9 (the switch is always on, so the choice of keys must survive); the for
 and is read without an error, but a launch does not read it. The cover colour as the light bar — since 1.4.5 (§9).
 
 Editor notes in the DualSense mode: at “Control mode” — “Game haptics (audio) are not supported: the game gets regular
-motor rumble.” (only with `ds_extras`), at the triggers — the game's effect wins, at the light bar — the game sets the colour, at “Switch
-keys” — the switch works only in the Xbox, mixed and keyboard modes. Help: the “Controls” row Create + △ (“Xbox
-controller, mixed, keyboard (not in DualSense mode)”) shown only with the `input_switch` capability.
+motor rumble.” (only with `ds_extras`), at the triggers — the game's effect wins, at the light bar — the game sets the colour.
+In Sony modes “Switch keys” explains the §10 requirement. Help shows the Create + △ row only with `input_switch`.
 
 **Diagnostics (§4).** `profile.stage 7` of every launch (pad signal mask, no game names) tells without FTP why a game got a
 given mode. After the session `runtime_session_classify` reads `PW_WINE64 dualsense summary …` and `PW_WINE64 input switch
@@ -320,8 +317,15 @@ the colour set by the game, and restoring the colour and trigger effects after r
 
 Turn on “Switch controller in game (test)” in Game profile → Controls. It defaults to off per game.
 The row requires both `overlay` and `pad_switch`. With the Options + Create menu enabled and Xbox, DualSense
-or PlayStation selected, the launcher writes `pad_switch = on` in `[overlay]`. This replaces keyboard switching
-for that session. Mixed mode, keyboard mode, a disabled menu and older runtimes keep their usual behaviour.
+or PlayStation selected, the launcher writes `pad_switch = on` in `[overlay]`. It also keeps
+`switch = 1` and `switch_preset` in `[input]`. Pair app 1.4.6 with the `pw.bin` containing patch 0127.
+
+- **Options + Create** opens the controller selection menu. Changing the controller preserves the current mapping.
+- **Hold Create + △** for about one second to cycle through controller → mixed → keyboard → controller.
+  Mixed mode sends both controller and key input. In keyboard mode the selected controller stays connected
+  with neutral input. Switching back restores input from the last selected controller.
+
+Starting in mixed or keyboard mode, disabling the menu or using an older runtime retains the previous behaviour.
 After a menu change the game must detect a reconnected controller. Some games need a restart.
 The starting mode in the profile remains independent. To revert, turn the option off and restart the game.
 

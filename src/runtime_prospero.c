@@ -1342,7 +1342,7 @@ int runtime_profile_render(const RuntimeLaunchSpec *s,uint32_t caps,char *out,si
     int overlay=s->overlay&&(caps&RUNTIME_CAP_OVERLAY)&&prospero_env_allows_menu(s->env,s->env_count);
     int pad_switch=overlay&&s->pad_switch&&(s->input_mode==RUNTIME_INPUT_XINPUT||
         s->input_mode==RUNTIME_INPUT_DUALSENSE||s->input_mode==RUNTIME_INPUT_PLAYSTATION);
-    if((caps&RUNTIME_CAP_INPUT_SWITCH)&&s->input_switch&&!pad_switch) {
+    if((caps&RUNTIME_CAP_INPUT_SWITCH)&&s->input_switch) {
         add(&t,"switch = 1\n");
         if(switch_preset>=0) add(&t,"switch_preset = %s\n",s->switch_preset);
     }

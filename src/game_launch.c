@@ -833,7 +833,7 @@ static void runtime19_spec(uint32_t appid,uint32_t caps,const GameProfile *p,int
     }
     /* M3: "Nakładka w grze" - automatic = on where the title can draw it: DXVK (Direct3D 8-11) on every runtime with the menu;
      * from runtime .37 (capability hud, which arrived with fork 0110's menu on VideoOut's cursor) every API. Off stays off. */
-    if((caps&RUNTIME_CAP_OVERLAY)&&(p->overlay==GAME_OVERLAY_ON||(p->overlay==GAME_OVERLAY_AUTO&&(s->graphics==RUNTIME_GFX_DXVK||(caps&RUNTIME_CAP_HUD))))) {
+    if((caps&RUNTIME_CAP_OVERLAY)&&game_overlay_enabled(p->overlay,s->graphics==RUNTIME_GFX_DXVK,caps&RUNTIME_CAP_HUD,s->env,s->env_count)) {
         s->overlay=1;r->menu=1;
         for(unsigned i=0;i<RUNTIME_OVERLAY_TEXTS;++i) title_text(s->overlay_text[i],RUNTIME_OVERLAY_TEXT,overlay_keys[i]);
     }
@@ -1568,14 +1568,16 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
     int preset=p->preset==GAME_PRESET_XINPUT?(hid?-1:RUNTIME_PRESET_XINPUT):p->preset==GAME_PRESET_ARROWS?RUNTIME_PRESET_ARROWS:
                p->preset==GAME_PRESET_WASD_MOUSE?(caps&RUNTIME_CAP_STICK_KEYS?RUNTIME_PRESET_WASD:RUNTIME_PRESET_MOUSE):-1;
     if(preset>=0) copy_utf8(s->preset,sizeof(s->preset),runtime_preset_name(preset));
-    /* In-game switch (Create + Triangle): on in every game in the Xbox pad, mixed and keyboard modes (2026-10-30, docs/BACKLOG.md);
-     * the profile's former input_switch byte is ignored. The DualSense mode has none (its HID device exists from the start only,
-     * docs/RUNTIME_05.md section 5). Keys: the chosen keyboard preset, else the profile's own keyboard preset - written as
+    diag_emit(DIAG_PROFILE_STAGE,PROFILE_STAGE_PAD,(int)(game_profile_pad_signals(p)|(hid?PAD_DIAG_DUALSENSE:0)|PAD_DIAG_MARK));
+    runtime19_spec(appid,caps,p,o->refresh_120,s,r);
+    /* Create + Triangle changes the mapping. A fixed Sony profile keeps the old behaviour. With live
+     * controller selection the mapping shortcut works for every controller, including Sony starts.
+     * Keys: the chosen keyboard preset, else the profile's own keyboard preset - written as
      * switch_preset when the pad mode leaves the preset line out (runtime_preset_dropped) - else Strzałki. WASD needs stick keys.
      * Keyboard and mixed modes write the profile's own key lines, which the runtime lays over switch_preset (patch 0020):
      * there the switch uses the profile's keys and no switch_preset is written (docs/RUNTIME_05.md section 0). */
-    s->pad_switch=p->pad_switch&&r->pad_switch;
-    s->input_switch=!hid;
+    s->pad_switch=s->overlay&&p->pad_switch&&r->pad_switch&&(hid||s->input_mode==RUNTIME_INPUT_XINPUT);
+    s->input_switch=!hid||s->pad_switch;
     if(s->input_switch) {
         int keys=s->input_mode==RUNTIME_INPUT_KEYBOARD_MOUSE||s->input_mode==RUNTIME_INPUT_MIXED;
         unsigned swp=p->switch_preset!=GAME_SWITCH_PRESET_PROFILE?p->switch_preset:o->switch_preset;   /* the profile's, else Ustawienia's */
@@ -1584,11 +1586,7 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
         if(sp==RUNTIME_PRESET_WASD&&!(caps&RUNTIME_CAP_STICK_KEYS)) sp=RUNTIME_PRESET_MOUSE;
         if(sp>=0) copy_utf8(s->switch_preset,sizeof(s->switch_preset),runtime_preset_name(sp));
     }
-    diag_emit(DIAG_PROFILE_STAGE,PROFILE_STAGE_PAD,(int)(game_profile_pad_signals(p)|(hid?PAD_DIAG_DUALSENSE:0)|PAD_DIAG_MARK));
-    runtime19_spec(appid,caps,p,o->refresh_120,s,r);
-    if(s->overlay&&!prospero_env_allows_menu(s->env,s->env_count)) s->overlay=r->menu=0;
-    if(s->input_switch&&(caps&RUNTIME_CAP_INPUT_SWITCH)&&!(s->overlay&&s->pad_switch&&s->input_mode==RUNTIME_INPUT_XINPUT))
-        r->tuning|=4;
+    if(s->input_switch&&(caps&RUNTIME_CAP_INPUT_SWITCH)) r->tuning|=4;
     /* Runtime .37 (hud): "Limit klatek" - the profile's, or Ustawienia's for GLOBAL. 40 only with 120 Hz output (every third vblank
      * at 119.88 Hz); a runtime without hud has no key for it (an older parser refuses the profile): none, and the report says so. */
     {

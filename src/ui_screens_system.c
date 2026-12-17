@@ -142,7 +142,7 @@ static void help_controls(UiCanvas *c, const UiModel *m, DlRect panel)
         /* docs/TEXT_INPUT.md: the keyboard's own shortcuts are in its footer */
         {UI_ICON_L3, UI_ICON_R3, I18N_SYS_HELP_TYPING, I18N_SYS_HELP_TYPING_TEXT},
         {UI_ICON_OPTIONS, UI_ICON_CREATE, I18N_SYS_HELP_IN_GAME, I18N_SYS_HELP_IN_GAME_TEXT},
-        /* runtime .5 (input_switch): the in-game switch of the control mode (every game, not DualSense), shown when the installed runtime has it */
+        /* runtime .5 (input_switch): the control mapping shortcut (including Sony with live pad switching), shown when the installed runtime has it */
         {UI_ICON_CREATE, UI_ICON_TRIANGLE, I18N_SYS_HELP_CONTROL_MODE, I18N_SYS_HELP_CONTROL_MODE_TEXT}};
     unsigned count = sizeof(rows) / sizeof(rows[0]);
     if (!m || !m->runtime_caps_known || !(m->runtime_caps & UI_RUNTIME_CAP_INPUT_SWITCH)) --count;
@@ -1171,9 +1171,8 @@ const char *ui_profile_runtime_note(const UiModel *m, unsigned row)
     if (row == APP_PROFILE_LIGHT_BAR && dualsense) return i18n_text(I18N_SYS_CONTROLS_NOTE_DS_LIGHT_BAR);
     if (row == APP_PROFILE_SWITCH_PRESET && (dualsense || m->profile.mode == GAME_INPUT_XINPUT) &&
         m->runtime_pad_switch && m->profile.pad_switch && (m->runtime_caps & UI_RUNTIME_CAP_OVERLAY) &&
-        (m->profile.overlay == GAME_OVERLAY_ON || (m->profile.overlay == GAME_OVERLAY_AUTO &&
-         ((m->runtime_caps & UI_RUNTIME_CAP_HUD) || (m->profile.graphics ? m->profile.graphics : m->profile.detected_graphics) == GAME_GRAPHICS_DXVK))) &&
-        prospero_env_allows_menu(m->profile.env, m->profile.env_count))
+        game_overlay_enabled(m->profile.overlay, (m->profile.graphics ? m->profile.graphics : m->profile.detected_graphics) == GAME_GRAPHICS_DXVK,
+                             m->runtime_caps & UI_RUNTIME_CAP_HUD, m->profile.env, m->profile.env_count))
         return i18n_text(I18N_PAD_SWITCH_NOTE);
     if (row == APP_PROFILE_SWITCH_PRESET && dualsense)
         return i18n_text(I18N_SYS_CONTROLS_NOTE_DS_SWITCH);
