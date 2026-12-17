@@ -210,7 +210,7 @@ int main(int argc,char **argv)
     if(!strcmp(c,"manifest")&&argc>=3) {
         char *doc=NULL;size_t n=0;if(runtime_read_file(argv[2],RUNTIME_MANIFEST_LIMIT,&doc,&n)) return 3;
         RuntimeInfo i;int rc=runtime_manifest_parse(doc,n,&i);memory_free(doc);
-        printf("{\"rc\":%d,\"version\":\"%s\",\"caps\":%u,\"files\":%u,\"bytes\":%llu,\"gbe\":\"%s\"}\n",rc,rc?"":i.version,i.capabilities,i.files,(unsigned long long)i.bytes,rc?"":i.gbe);
+        printf("{\"rc\":%d,\"version\":\"%s\",\"caps\":%u,\"files\":%u,\"bytes\":%llu,\"gbe\":\"%s\",\"hud_xl\":%u,\"stall_hint\":%u}\n",rc,rc?"":i.version,i.capabilities,i.files,(unsigned long long)i.bytes,rc?"":i.gbe,(unsigned)i.hud_xl,(unsigned)i.stall_hint);
         return 0;
     }
     if(!strcmp(c,"prefix")&&argc>=5) {

@@ -78,7 +78,9 @@ CAPABILITIES = ("return", "exit", "stick_keys", "dualsense", "menu", "library128
                 "dxvk3",
                 # 0.2.0-ps5steam.23 (PEERS C39, fork children patches, Wine 1155-1162): [debug] env PW_CHILDREN=1, programs
                 # a game starts run as processes of their own (pw_child.elf through elfldr); app bit 29
-                "child_processes")
+                "child_processes",
+                # .40: [hud] size = 3 and [stall] text_hint. Separate flags in the app.
+                "hud_xl", "stall_hint")
 # src/runtime_prospero.c safe_relative: printable ASCII minus \ : * ? " < > |
 PATH_CHARS = re.compile(r'^[^\x00-\x1f\x7f-\U0010ffff\\:*?"<>|]+$')
 VERSION_CHARS = re.compile(r"^[A-Za-z0-9._+-]+$")

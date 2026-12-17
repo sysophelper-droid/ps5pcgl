@@ -100,11 +100,11 @@ class Patch0058(unittest.TestCase):
         self.addCleanup(shutil.rmtree, header.parent.parent)
         body = header.read_text()
         keys = re.search(r'pw_stall_text_keys\[PW_STALL_TEXTS\] = \{\s*(.*?)\s*\};', body, re.S).group(1)
-        self.assertEqual(tuple(re.findall(r'"([a-z_]+)"', keys)), KEYS)
+        self.assertEqual(tuple(re.findall(r'"([a-z_]+)"', keys)), KEYS + ('hint',))
         defaults = re.search(r'pw_stall_text_defaults\[PW_STALL_TEXTS\] = \{\s*(.*?)\s*\};', body, re.S).group(1)
         strings = [bytes(s, 'ascii').decode('unicode_escape').encode('latin-1').decode('utf-8')
                    for s in re.findall(r'"((?:[^"\\]|\\.)*)"', defaults)]
-        self.assertEqual(strings, [EN[k] for k in KEYS])
+        self.assertEqual(strings, [EN[k] for k in KEYS] + ['Hold Options to close'])
         self.assertIn('PW_STALL_TEXT_BYTES = 128', body)
 
     @unittest.skipUnless(shutil.which('cc') and shutil.which('git'), 'no C compiler or git')

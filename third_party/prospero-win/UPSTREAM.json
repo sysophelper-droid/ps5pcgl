@@ -14,7 +14,7 @@
     "title_id": "PPSA99995"
   },
   "fork": {
-    "runtime_version": "0.2.0-ps5pcgl.39",
+    "runtime_version": "0.2.0-ps5pcgl.40",
     "upstream_runtime_version": "0.2.0",
     "capabilities": [
       "return",
@@ -46,10 +46,12 @@
       "dxvk3",
       "wine_d3d_config",
       "child_processes",
-      "hud"
+      "hud",
+      "hud_xl",
+      "stall_hint"
     ],
-    "eboot_sha256": "7b94ff02f378bb9d717f41678974f78b98076a3350e87df48f9d078093cf6a7a",
-    "eboot_build_id": "2674570f299a228ea31a86db59fb2c20e05fc822",
+    "eboot_sha256": "36dde28ac8e3d1ff178148bb39d8463cf7274c3e4ad03fe819e403c83fd3f266",
+    "eboot_build_id": "cd5d99e7cb9502c365cfe24ec0851d2d98936625",
     "child_loader_sha256": "d9f18517206b0f2f171b02e47f34304c7dd79cd102379346d26476b08b7648a5",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
@@ -838,6 +840,22 @@
         "sha256": "74ba557adef56278d47886d8bcff8d3294a3c0cd4873be09fd4c3ddc30d57109",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: EXPERIMENTAL behind PW_SUD=1 - Wine 1290 ported from bornaradusin/PC5 1c8b40c Wine 1058 + 1069 (author youss17x kept, GPL-3.0 / LGPL-2.1-or-later; kstuff-ng PR #9 SUD ABI, reply fingerprint c1dc126), Wine 1291 from PC5 Wine 1064/1072/1075/1083 (the eight NULL-slot moves, for every game), Wine 1292 ours (idea PC5 2.6.2-test4): Denuvo's direct system calls through kstuff-ng's Syscall User Dispatch, PW_CPU_CORES",
         "capabilities": []
+      },
+      {
+        "file": "0123-ps5pcgl-show-a-TV-sized-rate-frame-time-and-load-on-.patch",
+        "sha256": "d75d81de260460a8d21e473ef14e9f764a5ad5e0a8281feb07aeb0a5befda6a8",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: show a TV-sized rate, frame time and load on the HUD cursor (hud_xl)",
+        "capabilities": [
+          "hud_xl"
+        ]
+      },
+      {
+        "file": "0124-ps5pcgl-show-the-launcher-catalogue-s-close-hint-on-.patch",
+        "sha256": "3838e2dcd030824ebab6c391aae3469ecd3d6670645ebf72df577721584d0b2d",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: show the launcher catalogue's close hint on the stalled game cursor (stall_hint)",
+        "capabilities": [
+          "stall_hint"
+        ]
       }
     ],
     "not_carried": {
@@ -893,7 +911,8 @@
       "0.2.0-ps5steam.35",
       "0.2.0-ps5steam.36",
       "0.2.0-ps5pcgl.37",
-      "0.2.0-ps5pcgl.38"
+      "0.2.0-ps5pcgl.38",
+      "0.2.0-ps5pcgl.39"
     ],
     "previous": {
       "0.2.0-ps5steam.2": {
@@ -1059,6 +1078,11 @@
         "eboot_sha256": "a0c88f9c43b473391dcab1b3f4559459a413d21ba7cb6ead1e33b27f1d30ddec",
         "eboot_build_id": "fcc041be66f707cba6abbbc4875e1eceb068789e",
         "child_loader_sha256": "d9f18517206b0f2f171b02e47f34304c7dd79cd102379346d26476b08b7648a5"
+      },
+      "0.2.0-ps5pcgl.39": {
+        "eboot_sha256": "7b94ff02f378bb9d717f41678974f78b98076a3350e87df48f9d078093cf6a7a",
+        "eboot_build_id": "2674570f299a228ea31a86db59fb2c20e05fc822",
+        "child_loader_sha256": "d9f18517206b0f2f171b02e47f34304c7dd79cd102379346d26476b08b7648a5"
       }
     }
   },
@@ -1116,7 +1140,7 @@
       "note": "wineboot writes timestamps into the registry; every build has another zip digest. The reference digest is the 2026-10-25 build tested with src/runtime_prospero.c.",
       "content_version": "0.2.0-ps5steam.1",
       "content_zip_sha256": "3a0e7209c7fdf789cf592c052b69038f01c434a435fabfa0424c1f1e90a34468",
-      "zip_sha256": "61054e2735771d800c64f549012422f76ac08ea3b1bd5a0b97c6ec3ae4e93de9",
+      "zip_sha256": "72dbb1426ba1d9e7795e97772b2c2db7ca124f5b5e3759daca5435ee6e74af19",
       "previous_zip_sha256": {
         "0.2.0-ps5steam.2": "3c71fccd6dd25b2a64baf1b06a215ab196a717641aa69c0d295a92f7354d2b89",
         "0.2.0-ps5steam.3": "0779e0531c95f81cdaf2b69a39754bb5b0644c31c4583323ae34892053217eae",
@@ -1154,7 +1178,8 @@
         "0.2.0-ps5steam.35": "9a37feb82385b4a970f884f2f8768eafb6e705f9c4e1b37e54a9baedfcdf4bd8",
         "0.2.0-ps5steam.36": "39dd25883f0dea23ba67aa53ae5a2f147e58fbff0cb25f63a6aefe39afe0161f",
         "0.2.0-ps5pcgl.37": "c819845ac1fcc016c90bb394e7c694072bb5facf84ab5e7d0dcab01303a23386",
-        "0.2.0-ps5pcgl.38": "00d148e19228797b4bc39efb6eb0bc9bf4b174d6879673ddb01a2a9711cfb28a"
+        "0.2.0-ps5pcgl.38": "00d148e19228797b4bc39efb6eb0bc9bf4b174d6879673ddb01a2a9711cfb28a",
+        "0.2.0-ps5pcgl.39": "61054e2735771d800c64f549012422f76ac08ea3b1bd5a0b97c6ec3ae4e93de9"
       },
       "previous_retag_reason": "0.2.0-ps5steam.3 changes the title, ntdll.prx, xinput1_3.prx and the PE modules ntdll, xinput1_3 (i386, x86_64) and wow64win (x86_64): everything a host Wine with the new Wine patches 0474-0476 would write differently into the prefix is a builtin PE placeholder (system32/syswow64 ntdll.dll, xinput1_3.dll, wow64win.dll), which Wine's loader replaces with the runtime's own module from win/wine/lib/wine (unix/loader.c load_builtin); wineboot runs none of the changed code (PW_DUALSENSE unset, xinput has no registration, no hardware input from 32-bit code), so the registry and every other file stay; the template files of 0.2.0-ps5steam.1 are kept byte for byte under the new version (D13)",
       "registries": [
@@ -1230,7 +1255,9 @@
       "derivation_0.2.0-ps5pcgl.38": "template-overlay of 0.2.0-ps5pcgl.37's content under 0.2.0-ps5pcgl.38: the same 1932 files, only template.json's version differs (no prefix content change)",
       "files_0.2.0-ps5pcgl.38": 1932,
       "derivation_0.2.0-ps5pcgl.39": "template-overlay of 0.2.0-ps5pcgl.38's content under 0.2.0-ps5pcgl.39 plus Noto Sans CJK SC 2.004 (drive_c/windows/Fonts/NotoSansCJKsc-Regular.otf, drive_c/windows/NotoSansCJK-LICENSE.txt; components.cjk_fonts) and prefix-cjk.reg merged into system.reg (fork 0120-0121, CJK)",
-      "files_0.2.0-ps5pcgl.39": 1934
+      "files_0.2.0-ps5pcgl.39": 1934,
+      "derivation_0.2.0-ps5pcgl.40": "template-overlay of the 0.2.0-ps5pcgl.39 template under 0.2.0-ps5pcgl.40, with the same Wine prefix files",
+      "files_0.2.0-ps5pcgl.40": 1934
     }
   },
   "files_sha256": {
@@ -2210,6 +2237,11 @@
       "runtime_0.2.0-ps5pcgl.39": {
         "date": "2026-12-15",
         "changed_vs_0.2.0-ps5pcgl.38": "fork 0115 (Wine 1267: web addresses from rundll32/explorer/cmd to the title's QR code), 0116 (the 120hz status line), 0117 (the profile's triggers in the in-game menu and a pad that comes back; a HID-mode game's own light bar), 0118 (Wine 1270: crash helpers a game starts are completed, not taken as the launcher hand-off), 0119 (title: 'preparing the game' and 'not responding' notices on the VideoOut cursor), 0120-0121 (Wine 1268: indexed directory listings across layers; Wine 1269: the template's CJK fallback font link kept across codepage changes; the template's Noto Sans CJK SC and prefix-cjk.reg), 0122 (EXPERIMENTAL, PW_SUD=1: Wine 1290-1292, Denuvo's direct system calls through kstuff-ng's SUD, eight NT functions off the kernel's empty slots for every game, PW_CPU_CORES); ntdll.prx(.elf), win32u.prx, PE ntdll.dll (x86_64, i386), wow64.dll, the title and the template change; RADV, DXVK, VKD3D-Proton and pw_child.elf do not",
+        "wine_series": "288 patches, 1c7cd8103bcdc1aa0eb66f17eab661f0bb89d9de9d7b116a63eada9381ded557"
+      },
+      "runtime_0.2.0-ps5pcgl.40": {
+        "date": "2026-12-17",
+        "changed_vs_0.2.0-ps5pcgl.39": "Fork 0123 (hud_xl) and 0124 (stall_hint) update the title and manifest. Wine and the graphics modules are those of 0.2.0-ps5pcgl.39.",
         "wine_series": "288 patches, 1c7cd8103bcdc1aa0eb66f17eab661f0bb89d9de9d7b116a63eada9381ded557"
       }
     },

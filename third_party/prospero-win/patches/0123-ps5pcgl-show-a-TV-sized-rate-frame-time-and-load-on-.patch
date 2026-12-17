@@ -1,0 +1,198 @@
+From f16a702dc809d65e0c57168e682c73137d3c5a26 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Thu, 17 Dec 2026 02:45:14 +0100
+Subject: [PATCH] ps5pcgl: show a TV-sized rate, frame time and load on the HUD
+ cursor (hud_xl)
+
+---
+ native/pw_perf_hud.c         | 37 ++++++++++++++++++++++++++++++++++++
+ native/pw_perf_hud.h         |  1 +
+ native/wine64_main.c         |  8 +++++---
+ src/pw_game_profile.c        |  1 +
+ src/pw_game_profile.h        |  4 ++--
+ tests/test_pw_game_profile.c |  3 ++-
+ tests/test_pw_perf_hud.c     | 20 +++++++++++++++++++
+ 7 files changed, 68 insertions(+), 6 deletions(-)
+
+diff --git a/native/pw_perf_hud.c b/native/pw_perf_hud.c
+index f576264..b449dd1 100644
+--- a/native/pw_perf_hud.c
++++ b/native/pw_perf_hud.c
+@@ -171,6 +171,43 @@ void pw_perf_hud_draw(const PwPerfStats *stats, uint32_t argb[PW_PERF_HUD_PIXELS
+         }
+ }
+ 
++/* VideoOut magnifies the whole 64x64 image only once. Give the first
++ * 21 rows to the rate, and keep three 11-row readings below it. */
++static void xl_text(uint32_t *argb, int x, int y, const char *text, int width, int height, uint32_t color)
++{
++    for (; *text; text++, x += width) {
++        const uint8_t *glyph = pw_perf_hud_glyph(*text);
++        if (!glyph) continue;
++        for (int row = 0; row < height; row++)
++            for (int col = 0; col < width - 1; col++)
++                if (glyph[row * 7 / height] & (0x10u >> (col * 5 / (width - 1))))
++                    argb[(y + row) * PW_PERF_HUD_SIDE + x + col] = color;
++    }
++}
++
++void pw_perf_hud_draw_xl(const PwPerfStats *stats, uint32_t argb[PW_PERF_HUD_PIXELS])
++{
++    char value[16];
++    for (size_t i = 0; i < PW_PERF_HUD_PIXELS; i++) argb[i] = 0xd0101010u;
++    whole(value, sizeof(value), stats->fps_x10 == PW_PERF_UNKNOWN ? PW_PERF_UNKNOWN :
++          (uint32_t)(((uint64_t)stats->fps_x10 + 5) / 10), "");
++    const int digits = (int)strlen(value);
++    const int advance = digits > 3 ? 15 : 18;
++    xl_text(argb, (64 - advance * digits) / 2, 1, value, advance, 21, VALUE);
++    static const char *const labels[] = { "MS", "CPU", "GPU" };
++    const uint32_t values[] = {
++        stats->frame_us == PW_PERF_UNKNOWN ? PW_PERF_UNKNOWN : (uint32_t)(((uint64_t)stats->frame_us + 500) / 1000),
++        stats->cpu_percent, stats->gpu_percent
++    };
++    for (int i = 0; i < 3; i++) {
++        whole(value, sizeof(value), values[i], i ? "%" : "");
++        const int length = (int)strlen(value);
++        const int step = length > 4 ? 8 : 10;
++        xl_text(argb, 2, 27 + 13 * i, labels[i], 6, 7, LABEL);
++        xl_text(argb, 63 - step * length, 25 + 13 * i, value, step, 11, VALUE);
++    }
++}
++
+ void pw_perf_hud_text(const char lines[][PW_PERF_HUD_COLUMNS + 1], int count, int mark_line, unsigned mark_column,
+                       unsigned mark_width, uint32_t argb[PW_PERF_HUD_PIXELS])
+ {
+diff --git a/native/pw_perf_hud.h b/native/pw_perf_hud.h
+index d18bdea..d64ba3c 100644
+--- a/native/pw_perf_hud.h
++++ b/native/pw_perf_hud.h
+@@ -77,6 +77,7 @@ void pw_perf_sample(PwPerfSampler *sampler, const PwPerfReading *reading, PwPerf
+ /* The seven lines, NUL-terminated, at most PW_PERF_HUD_COLUMNS each. */
+ void pw_perf_hud_lines(const PwPerfStats *stats, char lines[PW_PERF_HUD_LINES][PW_PERF_HUD_COLUMNS + 1]);
+ /* The 64x64 image: a dark translucent panel, labels grey, values white. */
++void pw_perf_hud_draw_xl(const PwPerfStats *stats, uint32_t argb[PW_PERF_HUD_PIXELS]);
+ void pw_perf_hud_draw(const PwPerfStats *stats, uint32_t argb[PW_PERF_HUD_PIXELS]);
+ /* A glyph's seven rows (bit 4 the leftmost of five), or NULL for a character outside the font. Beside ASCII (.38):
+  * the bytes PW_PERF_HUD_PL_BYTE + i, the Polish letters of native/pw_overlay.h (PW_OVERLAY_PL_BYTE, the same order:
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index e7478d5..00b8515 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1081,7 +1081,7 @@ static int (*url_cursor)(const uint32_t *, uint32_t, int);   /* vulkan_frames.ov
+  * pw_videoout_overlay, over the title's own (GDI) through pw_videoout_ps5_overlay. The web address's QR code
+  * (url_open) has the cursor while it shows. Numbers the title can't read show as a dash. Counts only in the log. */
+ enum { PW_WINE64_HUD_RETRY_MS = 250, PW_WINE64_HUD_LOGGED = 6, PW_WINE64_HUD_END_TRIES = 50 };
+-static int hud_on, hud_magnify, hud_where;     /* hud_where: 0 not shown, 1 the title's output, 2 libvulkan.prx's */
++static int hud_on, hud_magnify, hud_xl, hud_where;     /* hud_where: 0 not shown, 1 the title's output, 2 libvulkan.prx's */
+ static unsigned hud_corner, hud_draws, hud_failed, hud_lines, hud_cpus, hud_hide_failed;
+ static uint64_t hud_hide_at;   /* the next try of a hide that failed while an address shows */
+ /* the in-game menu on VideoOut's cursor (.37) where DXVK's HUD does not draw it (VKD3D-Proton, Zink, GDI):
+@@ -2583,12 +2583,13 @@ int main(int argc, char **argv)
+                 hud_on = 1;
+                 hud_corner = game->hud.corner < PW_PERF_HUD_CORNERS ? game->hud.corner : PW_PERF_HUD_TOP_LEFT;
+                 hud_magnify = game->hud.magnify != 0;
++                hud_xl = game->hud.magnify == 2;
+                 hud_cpus = sysctl(mib, 2, &cpus, &length, NULL, 0) == 0 && cpus > 0 && cpus <= 64 ? (unsigned)cpus : 0;
+                 hud_cpu_temperature = (int (*)(int *))libkernel_symbol("sceKernelGetCpuTemperature");
+                 hud_soc_temperature = (int (*)(int, int *))libkernel_symbol("sceKernelGetSocSensorTemperature");
+                 pw_perf_sampler_init(&hud_sampler);
+                 PS5LOG_LOG("PW_WINE64 hud show=1 corner=%u size=%d cpus=%u cpu_temp=%d soc_temp=%d", hud_corner,
+-                           hud_magnify ? 2 : 1, hud_cpus, hud_cpu_temperature != NULL, hud_soc_temperature != NULL);
++                           game->hud.magnify + 1, hud_cpus, hud_cpu_temperature != NULL, hud_soc_temperature != NULL);
+             }
+         }
+         pad_status = pw_pad_ps5_platform_ops(&pad_ops);
+@@ -3113,7 +3114,8 @@ int main(int argc, char **argv)
+                 r.cpu_temp_ok = hud_cpu_temperature && hud_cpu_temperature(&r.cpu_temp_c) == 0;
+                 r.soc_temp_ok = hud_soc_temperature && hud_soc_temperature(0, &r.soc_temp_c) == 0;
+                 pw_perf_sample(&hud_sampler, &r, &st);
+-                pw_perf_hud_draw(&st, hud_image);
++                if (hud_xl) pw_perf_hud_draw_xl(&st, hud_image);
++                else pw_perf_hud_draw(&st, hud_image);
+                 if (vk) {
+                     hud_cursor = vulkan_frames.overlay;
+                     rc = hud_cursor ? hud_cursor(hud_image, pw_perf_hud_place(hud_corner), hud_magnify) : -9;
+diff --git a/src/pw_game_profile.c b/src/pw_game_profile.c
+index 4432ec3..164ba63 100644
+--- a/src/pw_game_profile.c
++++ b/src/pw_game_profile.c
+@@ -321,6 +321,7 @@ static int hud_field(PwGameHud *hud, uint32_t *seen, const uint8_t *key, size_t
+         if (*seen & 4u) return PW_ERR_MALFORMED;
+         if (is(v, n, "1")) hud->magnify = 0;
+         else if (is(v, n, "2")) hud->magnify = 1;
++        else if (is(v, n, "3")) hud->magnify = 2;
+         else return PW_ERR_UNSUPPORTED;
+         *seen |= 4u;
+         return PW_OK;
+diff --git a/src/pw_game_profile.h b/src/pw_game_profile.h
+index 8cfdbce..0e7006d 100644
+--- a/src/pw_game_profile.h
++++ b/src/pw_game_profile.h
+@@ -29,7 +29,7 @@
+  *   [hud]                  ; PS5 PC Game Launcher (0.2.0-ps5steam.37, hud): the
+  *   show = on              ; performance overlay on VideoOut's second cursor
+  *   corner = top_left      ; (native/pw_perf_hud.h), every renderer; on|off,
+- *   size = 2               ; top_left|top_right|bottom_left|bottom_right, 1|2
++ *   size = 2               ; top_left|top_right|bottom_left|bottom_right, 1|2|3 (3: XL)
+  *                          ; (2: the display's 2x magnification); off, top_left
+  *                          ; and 2 by default
+  *
+@@ -272,7 +272,7 @@ enum { PW_GAME_FPS_LIMIT_MAX = 240 };
+ typedef struct PwGameHud {
+     int show;
+     unsigned corner;            /* PW_PERF_HUD_* order: top_left, top_right, bottom_left, bottom_right */
+-    int magnify;                /* size = 2 */
++    int magnify;                /* size minus one. XL (2) also uses the 2x hardware cursor. */
+ } PwGameHud;
+ 
+ /* [audio] (0.2.0-ps5steam.19): the speakers a game is offered, 2, 6 or 8. */
+diff --git a/tests/test_pw_game_profile.c b/tests/test_pw_game_profile.c
+index f574700..e81f49a 100644
+--- a/tests/test_pw_game_profile.c
++++ b/tests/test_pw_game_profile.c
+@@ -1056,7 +1056,8 @@ static void test_hud_fps_limit(void)
+     /* refused: an unknown key or value, a key twice, the section twice */
+     assert(parse(APP "[hud]\nshow = yes\n", &p) == PW_ERR_UNSUPPORTED);
+     assert(parse(APP "[hud]\ncorner = centre\n", &p) == PW_ERR_UNSUPPORTED);
+-    assert(parse(APP "[hud]\nsize = 3\n", &p) == PW_ERR_UNSUPPORTED);
++    assert(parse(APP "[hud]\nsize = 3\n", &p) == PW_OK && p.hud.magnify == 2);
++    assert(parse(APP "[hud]\nsize = 4\n", &p) == PW_ERR_UNSUPPORTED);
+     assert(parse(APP "[hud]\nfps = on\n", &p) == PW_ERR_UNSUPPORTED);
+     assert(parse(APP "[hud]\nshow = on\nshow = off\n", &p) == PW_ERR_MALFORMED);
+     assert(parse(APP "[hud]\ncorner = top_left\ncorner = top_left\n", &p) == PW_ERR_MALFORMED);
+diff --git a/tests/test_pw_perf_hud.c b/tests/test_pw_perf_hud.c
+index 34a7dcf..0ce74a0 100644
+--- a/tests/test_pw_perf_hud.c
++++ b/tests/test_pw_perf_hud.c
+@@ -209,8 +209,28 @@ static void test_polish_glyphs(void)
+     }
+ }
+ 
++static void test_xl(void)
++{
++    uint32_t image[PW_PERF_HUD_PIXELS], other[PW_PERF_HUD_PIXELS];
++    PwPerfStats stats = { .fps_x10 = 1199, .frame_us = 8340, .cpu_percent = 100, .gpu_percent = 98 };
++    pw_perf_hud_draw_xl(&stats, image);
++    stats.fps_x10 = 1200;
++    pw_perf_hud_draw_xl(&stats, other);
++    assert(!memcmp(image, other, sizeof(image)));
++    stats.fps_x10 = 0;
++    pw_perf_hud_draw_xl(&stats, other);
++    assert(memcmp(image, other, 64 * 24 * sizeof(*image)));
++    assert(!memcmp(image + 64 * 24, other + 64 * 24, 64 * 40 * sizeof(*image)));
++    memset(&stats, 0xff, sizeof(stats));
++    pw_perf_hud_draw_xl(&stats, image);
++    assert(memcmp(image, other, 64 * 24 * sizeof(*image)));
++    memset(&stats, 0xfe, sizeof(stats));
++    pw_perf_hud_draw_xl(&stats, image);
++}
++
+ int main(void)
+ {
++    test_xl();
+     test_text();
+     test_polish_glyphs();
+     test_lines();
+-- 
+2.55.0
+
