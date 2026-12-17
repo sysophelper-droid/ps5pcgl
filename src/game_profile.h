@@ -64,7 +64,8 @@
  * (game_profile_encode, presets) does not carry it. The sidecar also holds cloud_on (1.4.3: the game's "Włączona" over a global
  * "Zapisy w chmurze: Wyłączone"; the previous app reads such a game as cloud on, its old default). 1.4.4's refresh
  * GAME_REFRESH_OFF lives in its own file "<stem>.y.bin" (the sidecar stays version 4, byte for byte what 1.4.3 reads). 1.4.5's
- * sud and cpu_cores live in "<stem>.d.bin" the same way (game_profile.c), which 1.4.4 and older never open. */
+ * sud and cpu_cores live in "<stem>.d.bin" the same way (game_profile.c), which 1.4.4 and older never open.
+ * 1.4.6 keeps pad_switch in "<stem>.h.bin" so a rollback to 1.4.5 leaves live controller changes off. */
 #define GAME_LANGUAGE_CHOICES 31u   /* == STEAMWORKS_LANGUAGE_CHOICES (asserted in game_launch.c) */
 #define GAME_PROFILE_RECORD_MAX 4096u
 #define GAME_PROFILE_PATH PE_PATH_MAX
@@ -264,6 +265,7 @@ typedef struct GameProfileTag {
     uint8_t executable_picked;           /* editor choice, kept for helper executables in <stem>.exe.bin */
     uint8_t sud;                         /* file <stem>.d.bin (1.4.5, not in the record): "Denuvo: bezpośrednie wywołania", GAME_SUD_* */
     uint8_t cpu_cores;                   /* file <stem>.d.bin (1.4.5): "Rdzenie CPU", GAME_CPU_CORES_* */
+    uint8_t pad_switch;                  /* file <stem>.h.bin (1.4.6): live controller changes, 0 off (default), 1 on */
 } GameProfile;
 /* Cloud saves of a game (1.4.3 UX, docs/GAME_PROFILES.md): GAME_CLOUD_DEFAULT follows Ustawienia -> Domyślne ustawienia gier ->
  * "Zapisy w chmurze", OFF / ON are the game's own choice (record cloud_off / sidecar cloud_on). */

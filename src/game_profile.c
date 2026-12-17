@@ -283,7 +283,7 @@ static int detected_ok(uint32_t appid,const GameProfileDetected *d){
 int game_profile_validate(const GameProfile *p){
  if(!p||!p->appid||(p->overrides&~GAME_OVERRIDE_ALL)||(p->arch!=0&&p->arch!=32&&p->arch!=64)||p->graphics>GAME_GRAPHICS_2D||p->children>GAME_CHILDREN_ON||
     (p->dxvk!=GAME_DXVK_DEFAULT&&p->dxvk!=GAME_DXVK_3)||p->d3dx>GAME_D3DX_OFF||p->fps_limit>=GAME_FPS_LIMIT_COUNT||p->sud>GAME_SUD_ON||p->cpu_cores>=GAME_CPU_CORES_COUNT||
-    p->input_mode>GAME_INPUT_PLAYSTATION||p->players>GAME_PLAYERS_MAX||p->audio>GAME_AUDIO_71||p->refresh>GAME_REFRESH_OFF||
+    p->input_mode>GAME_INPUT_PLAYSTATION||p->pad_switch>1||p->players>GAME_PLAYERS_MAX||p->audio>GAME_AUDIO_71||p->refresh>GAME_REFRESH_OFF||
     p->overlay>GAME_OVERLAY_OFF||p->guard>GAME_GUARD_OFF||p->no_frame>GAME_NO_FRAME_OFF||p->preset>GAME_PRESET_ARROWS||p->mouse_stick>GAME_MOUSE_RIGHT_STICK||p->deadzone>GAME_DEADZONE_MAX||
     p->trigger_deadzone>GAME_DEADZONE_MAX||p->rumble>100||
     p->favorite>1||p->ddraw>GAME_DDRAW_WINE||p->cloud_off>1||p->cloud_on>1||(p->cloud_on&&p->cloud_off)||p->steam_mode>GAME_STEAM_CLIENT||p->wine_debug>GAME_WINE_DEBUG_VERBOSE||p->language>=GAME_LANGUAGE_CHOICES||
@@ -720,6 +720,17 @@ static int denuvo_apply(const unsigned char *d,size_t size,uint32_t record_crc_v
     le32(d+24)!=record_crc_value||d[28]>GAME_SUD_ON||d[29]>=GAME_CPU_CORES_COUNT||(!d[28]&&!d[29])||d[30]||d[31]||memcmp(d+32,bound,sizeof(bound)))return 0;
  p->sud=d[28];p->cpu_cores=d[29];return 1;
 }
+/* 1.4.6: live controller changes are opt-in per game. There is only one valid file for this record, so compare
+ * the whole encoding on load. 1.4.5 ignores it and replacing the record invalidates it even for identical bytes. */
+enum{PAD_SWITCH_FILE_SIZE=56,STAGE_PAD_SWITCH_KEPT=12};
+static int pad_switch_name(uint32_t appid,char out[32]){
+ char stem[GAME_ID_STEM_MAX];if(game_id_stem(appid,stem,sizeof(stem))<0){errno=EINVAL;return -1;}
+ snprintf(out,32,"%s.h.bin",stem);return 0;
+}
+static void pad_switch_encode(uint32_t appid,uint32_t record_crc_value,const PrivateStoreIdentity *id,unsigned char out[PAD_SWITCH_FILE_SIZE]){
+ memset(out,0,PAD_SWITCH_FILE_SIZE);memcpy(out,"PS5GPRH",8);store32(out+8,1);store32(out+12,PAD_SWITCH_FILE_SIZE);store32(out+16,appid);
+ store32(out+24,record_crc_value);out[28]=1;sidecar_bind(id,out+32);store32(out+20,record_crc(out,PAD_SWITCH_FILE_SIZE));
+}
 int game_profile_store_open(PrivateStore *s,const char *dir){
  if(!s||!dir||dir[0]!='/'){errno=EINVAL;return -1;}
  if(mkdir(dir,0700)&&errno!=EEXIST)return -1;
@@ -747,6 +758,10 @@ int game_profile_load(PrivateStore *s,uint32_t appid,GameProfile *p){
  }
  if(!denuvo_name(appid,extra)&&!private_store_read(s,extra,side,sizeof(side),&side_size)&&!private_store_identity(s,name,&id))
   (void)denuvo_apply(side,side_size,le32(data+20),&id,&q);   /* 1.4.5: "Denuvo: bezpośrednie wywołania", "Rdzenie CPU" */
+ if(!pad_switch_name(appid,extra)&&!private_store_read(s,extra,side,sizeof(side),&side_size)&&side_size==PAD_SWITCH_FILE_SIZE&&!private_store_identity(s,name,&id)){
+  unsigned char expected[PAD_SWITCH_FILE_SIZE];pad_switch_encode(appid,le32(data+20),&id,expected);
+  q.pad_switch=!memcmp(side,expected,sizeof(expected));
+ }
  *p=q;diag_emit(DIAG_PROFILE_STAGE,STAGE_LOADED,0);return 0;
 }
 int game_profile_save(PrivateStore *s,const GameProfile *p){
@@ -791,14 +806,21 @@ int game_profile_save(PrivateStore *s,const GameProfile *p){
   size_t side_size=sidecar_encode(p,le32(data+20),&id,side);
   if(private_store_write(s,extra,side,side_size)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}}
  else if(private_store_remove(s,extra)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
+ if(pad_switch_name(p->appid,extra)){int error=errno;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
+ if(p->pad_switch){PrivateStoreIdentity id;
+  if(private_store_identity(s,name,&id)){int error=errno?errno:EIO;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}
+  pad_switch_encode(p->appid,le32(data+20),&id,side);
+  if(private_store_write(s,extra,side,PAD_SWITCH_FILE_SIZE)){int error=errno?errno:EIO;diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,error);errno=error;return -1;}}
+ else if(private_store_remove(s,extra))diag_emit(DIAG_PROFILE_STAGE,STAGE_PAD_SWITCH_KEPT,errno);
  if(dn_error){diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVE_FAILED,dn_error);errno=dn_error;return -1;}   /* the Denuvo file failed: after the sidecar */
  diag_emit(DIAG_PROFILE_STAGE,STAGE_SAVED,0);return 0;
 }
 int game_profile_remove(PrivateStore *s,uint32_t appid){
- char name[32],extra[32],hz[32],pick[32],dn[32];
- if(!s||record_name(appid,name)||sidecar_name(appid,extra)||refresh_name(appid,hz)||executable_pick_name(appid,pick)||denuvo_name(appid,dn))return -1;
+ char name[32],extra[32],hz[32],pick[32],dn[32],pad[32];
+ if(!s||record_name(appid,name)||sidecar_name(appid,extra)||refresh_name(appid,hz)||executable_pick_name(appid,pick)||denuvo_name(appid,dn)||pad_switch_name(appid,pad))return -1;
  if(private_store_remove(s,name)||private_store_remove(s,extra)||private_store_remove(s,pick)||private_store_remove(s,dn))return -1;
  /* 1.4.5: the record is gone, so a "<stem>.y.bin" left behind is bound to a file that no longer exists (unused): the reset stands */
  if(private_store_remove(s,hz))diag_emit(DIAG_PROFILE_STAGE,STAGE_REFRESH_KEPT,errno);
+ if(private_store_remove(s,pad))diag_emit(DIAG_PROFILE_STAGE,STAGE_PAD_SWITCH_KEPT,errno);
  diag_emit(DIAG_PROFILE_STAGE,STAGE_REMOVED,0);return 0;
 }

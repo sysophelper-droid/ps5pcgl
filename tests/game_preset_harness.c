@@ -85,8 +85,9 @@ static void scenario_settings(void){
  /* 1.4.4 "Wyjście 120 Hz": a preset carries Włączone (the record's 1); the game's own Wyłączone (sidecar, never in a record) is
   * captured as Domyślne, compares equal to it and survives a preset without 120 Hz; a preset with 120 Hz replaces it */
  {GameProfile *o=calloc(1,sizeof(*o)),*q=calloc(1,sizeof(*q));*o=*b;o->refresh=GAME_REFRESH_OFF;CHECK(!game_profile_validate(o));
-  game_preset_capture(q,o);CHECK(q->refresh==GAME_REFRESH_DEFAULT&&game_preset_same(q,o)&&!game_profile_validate(q));
-  game_preset_apply(o,q);CHECK(o->refresh==GAME_REFRESH_OFF);
+  o->pad_switch=1;
+  game_preset_capture(q,o);CHECK(!q->pad_switch&&q->refresh==GAME_REFRESH_DEFAULT&&game_preset_same(q,o)&&!game_profile_validate(q));
+  game_preset_apply(o,q);CHECK(o->pad_switch&&o->refresh==GAME_REFRESH_OFF);
   o->refresh=GAME_REFRESH_120;CHECK(!game_preset_same(q,o));game_preset_apply(o,q);CHECK(o->refresh==GAME_REFRESH_DEFAULT);
   o->refresh=GAME_REFRESH_OFF;CHECK(s->refresh==GAME_REFRESH_120&&!game_preset_same(s,o));game_preset_apply(o,s);CHECK(o->refresh==GAME_REFRESH_120);
   free(o);free(q);}
@@ -225,14 +226,18 @@ static void scenario_flow(const char *work){
   * own Włączona under a preset that is not Off, an Off preset turns it off */
  {char dir2[512];snprintf(dir2,sizeof(dir2),"%s/presets2",work);e.store_dir=dir2;
   *edit=store[slot(A)];edit->cloud_off=0;edit->cloud_on=1;edit->fps_limit=GAME_FPS_LIMIT_60;   /* unsaved */
-  CHECK(!store[slot(A)].cloud_on&&store[slot(A)].fps_limit!=GAME_FPS_LIMIT_60);
+  edit->pad_switch=1;
+  CHECK(!store[slot(A)].pad_switch&&!store[slot(A)].cloud_on&&store[slot(A)].fps_limit!=GAME_FPS_LIMIT_60);
   c=cmd(GAME_PRESET_CMD_SAVE,A,0);snprintf(c.name,sizeof(c.name),"Chmura");c.profile=edit;
   CHECK(!game_preset_run(&e,&c,set,r)&&store[slot(A)].cloud_on==1&&!store[slot(A)].cloud_off&&store[slot(A)].fps_limit==GAME_FPS_LIMIT_60);
   uint32_t cid=r->preset;
   store[slot(B)].cloud_off=0;store[slot(B)].cloud_on=1;
   c=cmd(GAME_PRESET_CMD_APPLY,B,cid);CHECK(!game_preset_run(&e,&c,set,r)&&store[slot(B)].cloud_on==1&&!store[slot(B)].cloud_off);
+  CHECK(store[slot(A)].pad_switch&&!store[slot(B)].pad_switch);
+  edit->pad_switch=0;store[slot(B)].pad_switch=1;
   edit->cloud_on=0;edit->cloud_off=1;c=cmd(GAME_PRESET_CMD_UPDATE,A,cid);c.profile=edit;
   CHECK(!game_preset_run(&e,&c,set,r)&&store[slot(A)].cloud_off&&!store[slot(A)].cloud_on&&store[slot(B)].cloud_off&&!store[slot(B)].cloud_on);
+  CHECK(!store[slot(A)].pad_switch&&store[slot(B)].pad_switch);
   edit->cloud_off=0;edit->cloud_on=1;c=cmd(GAME_PRESET_CMD_UPDATE,A,cid);c.profile=edit;
   CHECK(!game_preset_run(&e,&c,set,r)&&store[slot(A)].cloud_on&&!store[slot(A)].cloud_off&&!store[slot(B)].cloud_on&&!store[slot(B)].cloud_off);
   /* 1.4.4: the editor's unsaved "Wyjście 120 Hz: Wyłączone" (a sidecar value too) stays this game's; B keeps its Domyślne */

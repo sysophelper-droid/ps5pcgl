@@ -47,6 +47,7 @@ static void print_profile(const GameProfile *p){
  printf(",\"players\":%u,\"audio\":%u,\"refresh\":%u,\"overlay\":%u,\"guard\":%u,\"no_frame\":%u",p->players,p->audio,p->refresh,p->overlay,p->guard,p->no_frame);
  printf(",\"children\":%u,\"dxvk\":%u,\"d3dx\":%u,\"fps_limit\":%u,\"cloud_on\":%u",p->children,p->dxvk,p->d3dx,p->fps_limit,p->cloud_on);
  printf(",\"sud\":%u,\"cpu_cores\":%u",p->sud,p->cpu_cores);   /* 1.4.5: "<stem>.d.bin" */
+ printf(",\"pad_switch\":%u",p->pad_switch);
  printf(",\"buttons\":{");
  for(int i=0;i<GAME_PROFILE_BUTTONS;++i){if(game_binding_token(p->buttons[i],t,sizeof(t)))strcpy(t,"?");printf("%s\"%s\":",i?",":"",game_button_token(i));js(t);}
  printf("},\"sticks\":{");
@@ -66,6 +67,7 @@ static void print_profile(const GameProfile *p){
 static void print_events(void){printf(",\"events\":[");for(unsigned i=0;i<event_count&&i<64;++i)printf("%s[%d,%d]",i?",":"",events[i][0],events[i][1]);printf("]");}
 static void sample(GameProfile *p,uint32_t appid,int variant){
  game_profile_init(p,appid);
+ if(variant>=40&&variant<=42){p->pad_switch=variant==41?2:1;variant=variant==42?39:1;}   /* same record bytes as 1 or 39 */
  strcpy(p->executable,"Bin/Win64/Gra Zażółć.exe");strcpy(p->arguments,"-novid -lang=pl \"-x y\"");strcpy(p->working_dir,"Bin/Win64");
  p->arch=64;p->graphics=GAME_GRAPHICS_DXVK;(void)game_profile_apply_preset(p,variant==2?GAME_PRESET_ARROWS:GAME_PRESET_WASD_MOUSE);
  p->buttons[GAME_BUTTON_TOUCHPAD]=0x5B;p->mouse_speed=(uint16_t)(1500+variant);p->favorite=1;p->last_played=1761300000ull+(uint64_t)variant;

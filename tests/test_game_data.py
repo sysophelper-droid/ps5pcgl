@@ -73,7 +73,7 @@ class GameDataTests(unittest.TestCase):
         size += self.write(self.private / 'profiles' / 'steam-220.bin', 200) + self.write(self.private / 'profiles' / 'steam-220.bin.tmp', 10)
         # Profile settings and executable choices, with their staging copies.
         beside = [self.private / 'profiles' / f'steam-220{s}'
-                  for s in ('.x.bin', '.x.bin.tmp', '.y.bin', '.y.bin.tmp', '.exe.bin', '.exe.bin.tmp', '.d.bin', '.d.bin.tmp')]
+                  for s in ('.x.bin', '.x.bin.tmp', '.y.bin', '.y.bin.tmp', '.exe.bin', '.exe.bin.tmp', '.d.bin', '.d.bin.tmp', '.h.bin', '.h.bin.tmp')]
         for f in beside: size += self.write(f, 56)
         size += self.write(self.private / 'cloud' / '220' / 'baseline.txt', 50) + self.write(self.private / 'cloud' / '220' / 'backup' / 's.sav', 40)
         # neighbours with similar names stay
@@ -159,15 +159,19 @@ class GameDataTests(unittest.TestCase):
         size = sum(self.write(self.private / 'profiles' / f'steam-330{s}', n) for s, n in (('.x.bin', 56), ('.y.bin', 56), ('.y.bin.tmp', 7)))
         self.write(self.private / 'profiles' / 'steam-331.z.bin', 5)            # not ours: skipped
         self.write(self.private / 'profiles' / 'steam-332.exe.bin', 20)
+        self.write(self.private / 'profiles' / 'steam-333.h.bin', 56)
         r = self.run_cmd('scan', 0, 1)
         items = {i['appid']: i for i in r['items']}
         self.assertEqual((items[330]['parts'], items[330]['bytes']), (PROFILE, size))
         self.assertNotIn(331, items)
         self.assertEqual((items[332]['parts'], items[332]['bytes']), (PROFILE, 20))
+        self.assertEqual((items[333]['parts'], items[333]['bytes']), (PROFILE, 56))
         r = self.run_cmd('purge', 330)
         self.assertEqual((r['rc'], r['parts'], r['bytes']), (0, PROFILE, size))
         r = self.run_cmd('purge', 332)
         self.assertEqual((r['rc'], r['parts'], r['bytes']), (0, PROFILE, 20))
+        r = self.run_cmd('purge', 333)
+        self.assertEqual((r['rc'], r['parts'], r['bytes']), (0, PROFILE, 56))
         self.assertEqual(sorted(p.name for p in (self.private / 'profiles').iterdir()), ['steam-331.z.bin'])
 
     def scan_tree(self):

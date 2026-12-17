@@ -50,6 +50,7 @@ static void copy_rest(GameProfile *d,const GameProfile *s){
  d->children=s->children;d->dxvk=s->dxvk;d->d3dx=s->d3dx;   /* runtime .23 (record versions 13, 14), 1.2.8 (15) */
  /* runtime .37 fps_limit is not in a record (game_profile.h: the sidecar beside a game's own): a preset leaves it alone */
  /* 1.4.5 sud, cpu_cores ("<stem>.d.bin", one game's own): likewise */
+ /* 1.4.6 pad_switch ("<stem>.h.bin"): likewise */
 }
 void game_preset_capture(GameProfile *settings,const GameProfile *p){
  if(!settings||!p)return;
@@ -443,6 +444,7 @@ static int write_game(const GamePresetEnv *env,uint32_t game,const GameProfile *
   game_preset_apply(p,settings);
   if(game_file&&game_file->game==game)game_preset_apply_game(p,&game_file->settings);
   if(own&&own->appid==game){p->cloud_on=own->cloud_on&&!p->cloud_off;p->fps_limit=own->fps_limit;p->sud=own->sud;p->cpu_cores=own->cpu_cores;
+   p->pad_switch=own->pad_switch;
    if(p->refresh!=GAME_REFRESH_120)p->refresh=own->refresh==GAME_REFRESH_OFF?GAME_REFRESH_OFF:GAME_REFRESH_DEFAULT;}   /* 1.4.4: sidecar too */
   rc=env->profile_save(env->context,p);error=errno;
  }

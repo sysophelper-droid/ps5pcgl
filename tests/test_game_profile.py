@@ -841,6 +841,56 @@ class GameProfileTests(unittest.TestCase):
                  "0.2.1-ps5pcgl.39": 0, "": 0}
         self.assertEqual(self.run_harness("sud_runtime", *cases), list(cases.values()))
 
+    def test_pad_switch_is_opt_in_for_this_exact_record(self):
+        record, pad = self.store / "steam-40.bin", self.store / "steam-40.h.bin"
+        def load():
+            return self.run_harness("load", self.store, 40)["profile"]["pad_switch"]
+
+        self.assertEqual(load(), 0)
+        self.assertEqual(self.run_harness("save", self.store, 40, 40)["rc"], 0)
+        self.assertEqual(record.read_bytes(), self.record(40, 1))   # unchanged for 1.4.5
+        self.assertEqual(self.decode(record.read_bytes())["profile"]["pad_switch"], 0)
+        self.assertEqual(load(), 1)
+        good = pad.read_bytes()
+        self.assertEqual((len(good), good[:8], struct.unpack_from("<III", good, 8)), (56, b"PS5GPRH\0", (1, 56, 40)))
+        self.assertEqual((good[24:28], good[28:32], self.reseal(good)), (record.read_bytes()[20:24], b"\1\0\0\0", good))
+        for offset in (0, 8, 16, 20, 24, 28, 29, 32):
+            with self.subTest(offset=offset):
+                bad = bytearray(good)
+                bad[offset] ^= 3
+                pad.write_bytes(bad if offset == 20 else self.reseal(bad))
+                self.assertEqual(load(), 0)
+        pad.write_bytes(good)
+        self.assertEqual(self.run_harness("save", self.store, 40, 41)["errno"], errno.EINVAL)
+        self.assertEqual(load(), 1)   # rejected before replacing the record
+        replacement = self.store / "replacement"
+        replacement.write_bytes(record.read_bytes())
+        replacement.chmod(0o600)
+        os.replace(replacement, record)
+        self.assertEqual(load(), 0)
+
+    def test_pad_switch_save_failure_and_reset(self):
+        pad = self.store / "steam-40.h.bin"
+        def save(variant, **env):
+            return self.run_harness("save", self.store, 40, variant, env=env)
+
+        self.assertEqual(save(40)["rc"], 0)
+        self.assertEqual(save(40, GP_RENAME_FAIL_AT="2")["errno"], errno.EIO)
+        self.assertEqual(self.run_harness("load", self.store, 40)["profile"]["pad_switch"], 0)
+        self.assertEqual(save(40)["rc"], 0)
+        result = save(1, GP_UNLINK_FAIL=".h.bin")
+        self.assertEqual(result["rc"], 0)
+        self.assertIn([12, errno.EIO], result["events"])
+        self.assertTrue(pad.exists())
+        self.assertEqual(self.run_harness("load", self.store, 40)["profile"]["pad_switch"], 0)
+        self.assertEqual(save(1)["rc"], 0)
+        self.assertFalse(pad.exists())
+        self.assertEqual(save(42)["rc"], 0)
+        p = self.run_harness("load", self.store, 40)["profile"]
+        self.assertEqual((p["pad_switch"], p["cpu_cores"], p["refresh"], p["fps_limit"]), (1, 3, 2, 2))
+        self.assertEqual(self.run_harness("remove", self.store, 40)["rc"], 0)
+        self.assertFalse(any(self.store.glob("steam-40.*")))
+
     def test_denuvo_and_cpu_cores_live_in_their_own_file(self):
         """1.4.5 (docs/DENUVO.md): "Denuvo: bezpośrednie wywołania" and "Rdzenie CPU" are in "<stem>.d.bin" (56 B, the shape of
         "<stem>.y.bin", bound to the record file), never in the record (version 1 alone) nor the sidecar: 1.4.4 and older never open
