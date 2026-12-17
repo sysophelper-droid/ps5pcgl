@@ -18,7 +18,7 @@
 #define PROBE_COVER_W 120u
 #define PROBE_COVER_H 180u
 #define PROBE_BUCKET_US 100u
-#define PROBE_BUCKETS 700u /* 0..70 ms */
+#define PROBE_BUCKETS 10000u /* 0..1 s including slow reads from staging memory */
 
 /* ---- scene (every build: also rendered by draw_cpu in host tests) ---- */
 
@@ -313,39 +313,70 @@ int gpu_probe_run(const GpuProbeConfig *config, GpuProbeReport *report)
     stage(GPU_PROBE_FRAMES, r->frames);
     stage(GPU_PROBE_FRAME_P95, r->frame_p95_us);
     stage(GPU_PROBE_FRAME_MAX, r->frame_max_us);
-    if (config->cpu_frames) {
-        /* The fallback once RADV owns VideoOut: draw_cpu raster, Vulkan present. */
-        cpu = memory_alloc((size_t)DRAW_VK_WIDTH * DRAW_VK_HEIGHT * sizeof(uint32_t));
-        DrawCpuTarget target;
-        if (!cpu || draw_cpu_target(&target, cpu, DRAW_VK_WIDTH, DRAW_VK_HEIGHT, 0)) {
-            error = errno ? errno : ENOMEM;
-            r->failed_stage = DRAW_VK_STAGE_CPU_FRAME;
-            diag_emit(DIAG_GPU_FAILED, DRAW_VK_STAGE_CPU_FRAME, -error);
-            goto done;
+    /* O15: replay the same scene twice. Only the probe borrows staging deliberately.
+     * Include the slot wait in the whole frame, never in the CPU raster measurement. */
+    for (unsigned scratch = 0; config->cpu_frames && scratch < 2; ++scratch) {
+        memset(frames, 0, 2 * sizeof(*frames));
+        if (!scratch) {
+            cpu = memory_alloc((size_t)DRAW_VK_WIDTH * DRAW_VK_HEIGHT * sizeof(uint32_t));
+            if (!cpu) {
+                error = errno ? errno : ENOMEM;
+                r->failed_stage = DRAW_VK_STAGE_CPU_FRAME;
+                diag_emit(DIAG_GPU_FAILED, DRAW_VK_STAGE_CPU_FRAME, -error);
+                goto done;
+            }
         }
         for (unsigned n = 0; n < config->cpu_frames; ++n) {
             uint64_t t0 = probe_now_us();
             dl_reset(dl);
-            if (gpu_probe_scene(dl, atlas, r->frames + n, config->build) ||
-                draw_cpu_clear(&target, UI_COLOR_BACKGROUND, NULL) || draw_cpu_render(dl, &target, &sources, NULL, NULL) ||
-                draw_vk_frame_pixels(vk, cpu, DRAW_VK_WIDTH, DRAW_VK_HEIGHT, 0) || draw_vk_present(vk)) {
+            DrawCpuTarget target;
+            uint32_t *pixels = scratch ? draw_vk_raster_scratch(vk) : cpu;
+            if (!pixels || draw_cpu_target(&target, pixels, DRAW_VK_WIDTH, DRAW_VK_HEIGHT, 0) ||
+                gpu_probe_scene(dl, atlas, r->frames + n, config->build)) {
+                error = errno;
+                probe_failed(r, DRAW_VK_STAGE_CPU_FRAME);
+                goto done;
+            }
+            uint64_t raster = probe_now_us();
+            if (draw_cpu_clear(&target, UI_COLOR_BACKGROUND, NULL) || draw_cpu_render(dl, &target, &sources, NULL, NULL)) {
+                error = errno;
+                probe_failed(r, DRAW_VK_STAGE_CPU_FRAME);
+                goto done;
+            }
+            histogram_add(&frames[0], probe_now_us() - raster);
+            if (draw_vk_frame_pixels(vk, pixels, DRAW_VK_WIDTH, DRAW_VK_HEIGHT, 0) || draw_vk_present(vk)) {
                 error = errno;
                 probe_failed(r, DRAW_VK_STAGE_CPU_FRAME);
                 goto done;
             }
             uint64_t t1 = probe_now_us();
-            if (!r->frames && !r->cpu_frames) { /* no GPU frame was shown before */
+            if (!r->frames && !r->cpu_frames) {
                 hide_splash();
                 r->first_present_ms = (uint32_t)((t1 - start) / 1000u);
                 stage(GPU_PROBE_FIRST_PRESENT, r->first_present_ms);
                 diag_emit(DIAG_UI_RENDERER, 2, r->failed_stage);
             }
             histogram_add(&frames[1], t1 - t0);
-            ++r->cpu_frames;
+            if (scratch) ++r->scratch_frames;
+            else ++r->cpu_frames;
         }
-        r->cpu_frame_p95_us = histogram_p95(&frames[1]);
-        stage(GPU_PROBE_CPU_FRAMES, r->cpu_frames);
-        stage(GPU_PROBE_CPU_FRAME_P95, r->cpu_frame_p95_us);
+        if (!scratch) {
+            memory_free(cpu);
+            cpu = NULL;
+            r->cpu_raster_p95_us = histogram_p95(&frames[0]);
+            r->cpu_frame_p95_us = histogram_p95(&frames[1]);
+            stage(GPU_PROBE_CPU_FRAMES, r->cpu_frames);
+            stage(GPU_PROBE_CPU_FRAME_P95, r->cpu_frame_p95_us);
+            stage(GPU_PROBE_CPU_RASTER_P95, r->cpu_raster_p95_us);
+        } else {
+            r->scratch_raster_p95_us = histogram_p95(&frames[0]);
+            r->scratch_frame_p95_us = histogram_p95(&frames[1]);
+            r->scratch_frame_max_us = frames[1].max;
+            stage(GPU_PROBE_SCRATCH_FRAMES, r->scratch_frames);
+            stage(GPU_PROBE_SCRATCH_RASTER_P95, r->scratch_raster_p95_us);
+            stage(GPU_PROBE_SCRATCH_FRAME_P95, r->scratch_frame_p95_us);
+            stage(GPU_PROBE_SCRATCH_FRAME_MAX, r->scratch_frame_max_us);
+        }
     }
     draw_vk_stats(vk, &st);
     r->device_kib = (uint32_t)(st.device_bytes / 1024u);

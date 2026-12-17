@@ -701,11 +701,18 @@ static void scenario_probe_ok(void)
     GpuProbeReport r;
     CHECK(gpu_probe_run(&c, &r) == 0);
     CHECK(r.frames == 5 && r.cpu_frames == 2 && r.display_claimed && r.swapchain_images == FAKE_SWAPCHAIN_IMAGES);
-    CHECK(fake.presents == 7 && fake.uploads >= 4); /* atlas, dummy, 2 images, 2 CPU frames */
+    CHECK(fake.presents == 9 && fake.uploads >= 4 && r.scratch_frames == 2);
+    CHECK(r.cpu_raster_p95_us > 0 && r.cpu_raster_p95_us <= r.cpu_frame_p95_us);
+    CHECK(r.scratch_raster_p95_us > 0 && r.scratch_raster_p95_us <= r.scratch_frame_p95_us);
     int error = -1;
     CHECK(find_event(DIAG_GPU_STAGE, GPU_PROBE_FRAMES, &error) && error == 5);
     CHECK(find_event(DIAG_GPU_STAGE, GPU_PROBE_CPU_FRAMES, &error) && error == 2);
     CHECK(find_event(DIAG_GPU_STAGE, GPU_PROBE_TEXTURES, &error) && error == 2);
+    CHECK(find_event(DIAG_GPU_STAGE, GPU_PROBE_SCRATCH_FRAMES, &error) && error == 2);
+    CHECK(find_event(DIAG_GPU_STAGE, GPU_PROBE_CPU_RASTER_P95, &error) && error == (int)r.cpu_raster_p95_us);
+    CHECK(find_event(DIAG_GPU_STAGE, GPU_PROBE_SCRATCH_RASTER_P95, &error) && error == (int)r.scratch_raster_p95_us);
+    CHECK(find_event(DIAG_GPU_STAGE, GPU_PROBE_SCRATCH_FRAME_P95, &error) && error == (int)r.scratch_frame_p95_us);
+    CHECK(find_event(DIAG_GPU_STAGE, GPU_PROBE_SCRATCH_FRAME_MAX, &error) && error == (int)r.scratch_frame_max_us);
     CHECK(find_event(DIAG_UI_RENDERER, 1, NULL) && find_event(DIAG_GPU_STAGE, GPU_PROBE_DONE, &error) && error == 0);
     CHECK(!find_event(DIAG_GPU_FAILED, DRAW_VK_STAGE_FRAME, NULL));
     for (unsigned i = 0; i < event_count; ++i) /* receiver range: result 0..1e6 */
@@ -977,7 +984,7 @@ static void scenario_probe_sweep(void)
         int rc = gpu_probe_run(&c, &r);
         int injected = fake.calls >= fake.fail_at;
         if (!injected) {
-            CHECK(rc == 0 && r.frames == 3 && r.cpu_frames == 2);
+            CHECK(rc == 0 && r.frames == 3 && r.cpu_frames == 2 && r.scratch_frames == 2);
             completed = 1;
         } else if (rc == -1) {
             CHECK(!r.display_claimed && !draw_vk_display_claimed() && errno != 0);

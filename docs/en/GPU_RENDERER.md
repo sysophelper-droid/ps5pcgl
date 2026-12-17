@@ -223,6 +223,16 @@ path WP-J uses in this situation.
 | 47 | probe end | 0 ok, 1 error |
 | 48 | swapchain images | count |
 | 49 | uploaded textures | count |
+| 50 | CPU raster p95, regular memory | µs |
+| 51 | frames presented from staging memory | count |
+| 52 | CPU raster p95, staging memory | µs |
+| 53 / 54 | full frame from staging memory, p95 / max | µs |
+
+For O15 the dedicated `--gpu-probe` replays the same 120 scenes with a regular buffer and with the current Vulkan staging slot.
+It frees the regular buffer before the second pass. This exercises the fallback without exhausting the console's memory.
+Compare 50 with 52 for clearing and drawing, then 45 with 53 for the entire frame including waiting for the slot, upload and presentation.
+Both 44 and 51 must be 120 and 47 must be zero. The p95 buckets are 100 µs wide and saturate at 1 s. Use 54 for the longest frame.
+Regular GPU builds do not run this benchmark. Timing on the console is pending.
 
 ## Item 60: 60 frames/s, screen transitions, GPU memory budget
 

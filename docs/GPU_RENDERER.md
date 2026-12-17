@@ -223,6 +223,16 @@ dokładnie ścieżka zapasowa, której WP-J użyje w tej sytuacji.
 | 47 | koniec próby | 0 ok, 1 błąd |
 | 48 | obrazy swapchainu | liczba |
 | 49 | wgrane tekstury | liczba |
+| 50 | p95 rastra CPU w zwykłej pamięci | µs |
+| 51 | klatki pokazane z bufora przejściowego | liczba |
+| 52 | p95 rastra CPU w buforze przejściowym | µs |
+| 53 / 54 | cała klatka z buforem przejściowym, p95 / maksimum | µs |
+
+Dla O15 osobna sonda `--gpu-probe` powtarza te same 120 klatek w zwykłym buforze i w buforze przejściowym Vulkana.
+Przed drugim przebiegiem zwalnia zwykły bufor. Dzięki temu do próby nie trzeba wyczerpywać pamięci konsoli.
+Porównaj 50 z 52 dla czyszczenia i rysowania, potem 45 z 53 dla całej klatki wraz z oczekiwaniem na bufor, wysyłką i prezentacją.
+Kody 44 i 51 powinny mieć wartość 120, a 47 wartość 0. P95 ma rozdzielczość 100 µs i górną granicę 1 s. Kod 54 podaje czas najdłuższej klatki.
+Zwykła aplikacja GPU nie wykonuje tej próby. Pomiar na konsoli pozostaje do wykonania.
 
 ## Pozycja 60: 60 kl./s, przejścia ekranów, budżet pamięci GPU
 

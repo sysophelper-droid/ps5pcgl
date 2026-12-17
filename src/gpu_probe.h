@@ -38,13 +38,18 @@ enum {
     GPU_PROBE_FALLBACK = 46,       /* error = stage that failed; CPU path follows */
     GPU_PROBE_DONE = 47,           /* error = 0 ok, 1 display lost after claim */
     GPU_PROBE_SWAPCHAIN_IMAGES = 48, /* error = image count */
-    GPU_PROBE_TEXTURES = 49        /* error = texture uploads */
+    GPU_PROBE_TEXTURES = 49,       /* error = texture uploads */
+    GPU_PROBE_CPU_RASTER_P95 = 50, /* us, clear + render only */
+    GPU_PROBE_SCRATCH_FRAMES = 51,
+    GPU_PROBE_SCRATCH_RASTER_P95 = 52,
+    GPU_PROBE_SCRATCH_FRAME_P95 = 53,
+    GPU_PROBE_SCRATCH_FRAME_MAX = 54
 };
 
 typedef struct {
     unsigned seconds;     /* GPU scene duration (0 = draw max_frames only) */
     unsigned max_frames;  /* 0 = unlimited within seconds */
-    unsigned cpu_frames;  /* CPU-raster/Vulkan-present frames at the end */
+    unsigned cpu_frames;  /* frames per raster pass, owned memory first, Vulkan staging second */
     DrawVkGetInstanceProcAddr get_instance_proc_addr; /* NULL on the console */
     int offscreen;        /* tests: no display */
     int skip_selftest;    /* tests with the fake driver only */
@@ -54,6 +59,7 @@ typedef struct {
 typedef struct {
     int failed_stage, vk_result, display_claimed;
     uint32_t frames, cpu_frames, frame_p95_us, frame_max_us, cpu_frame_p95_us;
+    uint32_t cpu_raster_p95_us, scratch_frames, scratch_raster_p95_us, scratch_frame_p95_us, scratch_frame_max_us;
     uint32_t init_ms, display_ms, first_present_ms, selftest_max_diff, selftest_mean_x1000;
     uint32_t direct_before_mib, direct_after_mib, driver_heap_mib, device_kib, swapchain_images;
 } GpuProbeReport;
