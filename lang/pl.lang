@@ -3086,7 +3086,7 @@ sys.controls.help.speed = Szybkość kursora przy pełnym wychyleniu gałki. W l
 sys.controls.help.deadzone = Wychylenie gałki przy środku, które jest ignorowane, do 50%. Przy 0% (Jak w grze) działa strefa gry. W lewo i w prawo zmienia o 5%.
 sys.controls.help.trigger = Wciśnięcie L2/R2, które jest ignorowane, do 50%. Przy 0% (Jak w grze) działa strefa gry. W lewo i w prawo zmienia o 5%.
 sys.controls.help.rumble = Siła obu silników wibracji pada, od 0% (wyłączone) do 100% (jak w grze). Light bar i triggery zostają. W lewo i w prawo zmienia o 10%.
-sys.controls.help.switch_preset = Create + trójkąt (ok. 1 s) w każdej grze: pad Xbox, mieszane, klawiatura. Klawisze po przełączeniu z pada Xbox: preset profilu (bez presetu Strzałki), Strzałki albo WASD + mysz.
+sys.controls.help.switch_preset = Create + trójkąt (ok. 1 s), gdy zmiana pada w grze jest wyłączona: pad Xbox, mieszane, klawiatura. Klawisze po przełączeniu z pada Xbox: preset profilu (bez presetu Strzałki), Strzałki albo WASD + mysz.
 sys.controls.help.players = Ilu graczy dostaje gra: ten pad oraz pady innych zalogowanych użytkowników PS5 lub gości (kontrolery Xbox 2–4). Jeden: jak dotąd.
 sys.controls.help.mode_playstation = Gra widzi przewodowy pad DualShock 4 i pokazuje przyciski PlayStation. XInput nie widzi wtedy żadnego pada: wybieraj dla gier z własną obsługą padów PlayStation.
 sys.controls.help.wheel_stick = Kółko albo boczny przycisk myszy przy wychyleniu gałki: jeden ząbek kółka na każde wychylenie. Kwadrat usuwa przypisanie.
@@ -3601,5 +3601,6 @@ profile.cpu.row = Rdzenie CPU
 profile.cpu.help = Ile procesorów widzi gra. Automatycznie: wszystkie, które ma tytuł. 4, 6 albo 8: dla gier, które zawieszają się albo działają gorzej przy wielu rdzeniach.
 
 @max = 63
+pad_switch.note = Zmiana pada w Options + Create wyłącza skrót.
 pad_switch.row = Zmiana pada w grze (test)
 pad_switch.help = W menu Options + Create wybierz Xbox, DualSense lub DualShock 4. Wymaga nakładki i trybu pada. Zastępuje przełączanie na klawiaturę. Gra może wymagać restartu.

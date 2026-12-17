@@ -405,7 +405,7 @@ int game_launch_prepare(const GameLaunchOps *o, uint32_t appid, atomic_int *canc
     snprintf(launch_language_seen, sizeof(launch_language_seen), "%s", o->language ? o->language : "(auto)");
     { unsigned n = 0; uint32_t dlc[4]; owned_dlc_seen = o->owned_dlc && !o->owned_dlc(o->context, appid, dlc, 4, &n, cancel) ? (int)n : -1; }
     o->progress(o->context, GAME_LAUNCH_STAGE_PREFIX, 25, 100);
-    r->stage = GAME_LAUNCH_STAGE_PREFIX; r->caps = 3; snprintf(r->profile_sha256, sizeof(r->profile_sha256), "%064d", 7);
+    r->stage = GAME_LAUNCH_STAGE_PREFIX; r->pad_switch = 1; r->caps = 3; snprintf(r->profile_sha256, sizeof(r->profile_sha256), "%064d", 7);
     if (prepare_error) {
         r->error = prepare_error; r->stage = GAME_LAUNCH_STAGE_DRM;
         snprintf(r->reason, sizeof(r->reason), "niewspierane: SteamStub 2.1 (x86)");
@@ -885,6 +885,11 @@ int main(void)
     for (int i = 0; i < 300 && m->launch.state != UI_LAUNCH_FAILED; ++i) { usleep(2000); ui_bridge_sync(b, &status, &r, 2502 + (uint64_t)i); }
     CHECK(m->launch.state == UI_LAUNCH_FAILED && m->launch.error == UI_LAUNCH_E_DRM && m->launch.stage == UI_LAUNCH_STAGE_DRM &&
           !strcmp(m->launch.reason, "niewspierane: SteamStub 2.1 (x86)") && m->runtime == UI_RUNTIME_READY);
+    CHECK(m->runtime_pad_switch);
+    prepare_error = GAME_LAUNCH_E_RUNTIME_MISSING;
+    { UiIntent retry = {UI_INTENT_LAUNCH_RETRY, GAME, 0}; CHECK(!ui_bridge_intent(b, &retry, 2810)); }
+    for (int i = 0; i < 300 && m->launch.state != UI_LAUNCH_FAILED; ++i) { usleep(2000); ui_bridge_sync(b, &status, &r, 2811 + (uint64_t)i); }
+    CHECK(m->runtime == UI_RUNTIME_MISSING && !m->runtime_pad_switch && m->runtime_caps_known);
     /* a successful preparation, the Cloud step, then the start (library origin) */
     prepare_error = 0; start_calls = 0;
     memset(&cloud, 0, sizeof(cloud));

@@ -2609,13 +2609,23 @@ class GameLaunchTests(unittest.TestCase):
             self.runtime(caps=caps + (('pad_switch',) if supported else ()), version='0.2.0-ps5pcgl.40')
             for mode, menu, enabled in ((0,1,0), (0,1,1), (1,1,1), (4,1,1), (2,1,1), (3,1,1), (0,2,1)):
                 with self.subTest(supported=supported, mode=mode, menu=menu, enabled=enabled):
-                    self.assertEqual(self.h('override', input=mode, overlay=menu, pad_switch=enabled)['rc'], 0)
+                    self.assertEqual(self.h('override', input=mode, overlay=menu, pad_switch=enabled, env_a='PW_PAD_SWITCH=1')['rc'], 0)
                     r = self.run_launch()
                     self.assertEqual(r['prepare']['rc'], 0, r)
                     expected = supported and enabled and menu == 1 and mode in (0,1,4)
                     text = self.profile_text()
+                    self.assertNotIn('PW_PAD_SWITCH=', text)
+                    self.assertEqual(bool(r['prepare']['tuning'] & 4), '\nswitch = 1\n' in text)
                     self.assertEqual('pad_switch = on' in text, bool(expected))
                     self.assertEqual('\nswitch = 1\n' in text, mode in (0,2,3) and not expected)
+
+        # No room to append ",menu" to a legacy custom HUD. Keep the keyboard shortcut.
+        self.assertEqual(self.h('override', input=0, overlay=1, pad_switch=1, env_a='DXVK_HUD=' + 'x'*95)['rc'], 0)
+        r = self.run_launch()
+        self.assertEqual(r['prepare']['rc'], 0, r)
+        self.assertTrue(r['prepare']['tuning'] & 4)
+        self.assertIn('\nswitch = 1\n', self.profile_text())
+        self.assertNotIn('pad_switch = on', self.profile_text())
 
     def test_xl_overlay_requires_manifest_support(self):
         self.install()

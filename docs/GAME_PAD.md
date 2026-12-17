@@ -314,3 +314,7 @@ lub PlayStation aplikacja zapisuje `pad_switch = on` w sekcji `[overlay]`. Na t�
 na klawiaturę. W trybie mieszanym, klawiatury, z wyłączonym menu lub ze starszym runtime’em działa poprzedni wybór.
 Po zmianie w menu gra musi rozpoznać ponownie podłączony kontroler. Niektóre gry wymagają ponownego uruchomienia.
 Wybór początkowego trybu w profilu pozostaje niezależny. Przy wycofaniu wyłącz opcję i uruchom grę ponownie.
+
+Wiersz znika, gdy aplikacja wykryje brak lub nieaktualny runtime. Własny wpis `DXVK_HUD` musi już zawierać
+`menu` lub mieć miejsce na dopisanie `,menu`. W przeciwnym razie skrót klawiatury zachowuje dotychczasowe działanie.
+Aplikacja pomija `PW_PAD_SWITCH` ze starych profili i odrzuca tę zmienną w edytorze. Steruje nią tytuł.

@@ -208,7 +208,7 @@ Moduły: 170.
 | [`src/ui_poll.c`](../src/ui_poll.c) | Kolejność jednego obiegu UI 2.0: pad, bramka synchronizacji, klawiatura, nawigacja, synchronizacja przed rysowaniem, prezentacja | `ui_poll.h` | — | `test_ui_poll` |
 | [`src/ui_render.c`](../src/ui_render.c) | Pętla renderowania listy rysowania na backendzie CPU lub GPU z pomiarami | `ui_render.h` | diagnostics, memory_budget, ui_theme, ui_widgets | `test_ui_render`, `test_runtime_progress`, `test_ui_screens` |
 | [`src/ui_screens.c`](../src/ui_screens.c) | Główne ekrany UI 2.0: Start, siatka biblioteki, szczegóły, listy | `ui_screens.h` | app_version, cover_image, game_details, i18n, library_sort, playtime_display, session_reason, ui_screens_internal | `test_ui_screens`, `test_runtime_progress` |
-| [`src/ui_screens_system.c`](../src/ui_screens_system.c) | Ekrany systemowe UI 2.0: konto, okna dialogowe, ustawienia, pomoc, klawiatura | — | game_details, game_id, game_profile, library_search, session_reason, ui_screens_internal | `test_runtime_progress`, `test_ui_screens` |
+| [`src/ui_screens_system.c`](../src/ui_screens_system.c) | Ekrany systemowe UI 2.0: konto, okna dialogowe, ustawienia, pomoc, klawiatura | — | game_details, game_id, game_profile, library_search, prospero_env, session_reason, ui_screens_internal | `test_runtime_progress`, `test_ui_screens` |
 | [`src/ui_sound.c`](../src/ui_sound.c) | Dźwięki interfejsu: synteza i wątek sceAudioOut | `ui_sound.h` | diagnostics | `test_ui_sound` |
 | [`src/ui_widgets.c`](../src/ui_widgets.c) | Kontrolki UI 2.0: pomiar i zawijanie tekstu, przyciski, listy | `ui_widgets.h` | cover_image, i18n | `test_runtime_progress`, `test_ui_screens` |
 

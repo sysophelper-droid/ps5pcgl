@@ -2387,7 +2387,7 @@ sys.controls.help.speed = Cursor speed at full stick tilt. Left and right change
 sys.controls.help.deadzone = Stick tilt around the center that is ignored, up to 50%. At 0% (“Game default”) the game's own dead zone applies. Left and right change it by 5%.
 sys.controls.help.trigger = L2/R2 press that is ignored, up to 50%. At 0% (“Game default”) the game's own dead zone applies. Left and right change it by 5%.
 sys.controls.help.rumble = Strength of both controller rumble motors, from 0% (off) to 100% (as in the game). Light bar and triggers stay. Left and right change it by 10%.
-sys.controls.help.switch_preset = Create + Triangle (about 1 s) in any game: Xbox controller, mixed, keyboard. Keys after switching from the Xbox controller: the profile preset (“Arrow keys” if none), “Arrow keys” or “WASD + mouse”.
+sys.controls.help.switch_preset = Create + Triangle (about 1 s) with in-game controller switching off: Xbox controller, mixed, keyboard. Keys after switching from the Xbox controller: the profile preset (“Arrow keys” if none), “Arrow keys” or “WASD + mouse”.
 sys.controls.help.players = How many players the game gets: this controller and the controllers of other signed-in PS5 users or guests (Xbox controllers 2–4). One: as before.
 sys.controls.help.mode_playstation = The game sees a wired DualShock 4 and shows PlayStation buttons. XInput then sees no controller: pick it for games with their own PlayStation controller support.
 sys.controls.help.wheel_stick = Mouse wheel or side button on stick tilt: one wheel notch per tilt. Square removes the binding.
@@ -2779,5 +2779,6 @@ profile.denuvo.last_session = Last session: closed — kstuff-ng refused a game 
 profile.cpu.row = CPU cores
 profile.cpu.help = How many processors the game sees. Auto: all the title has. 4, 6 or 8: for games that hang or run worse with many cores.
 
+pad_switch.note = Switching pads in Options + Create disables this shortcut.
 pad_switch.row = Switch controller in game (test)
 pad_switch.help = Choose Xbox, DualSense or DualShock 4 in the Options + Create menu. Requires the overlay and a controller mode. Replaces keyboard switching. Some games need a restart.

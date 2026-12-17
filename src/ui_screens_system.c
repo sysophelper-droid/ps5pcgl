@@ -14,6 +14,7 @@
 #include "game_details.h"
 #include "game_id.h"
 #include "game_profile.h"
+#include "prospero_env.h"
 #include "session_reason.h"
 #include "library_search.h"
 #include <stdio.h>
@@ -1168,6 +1169,12 @@ const char *ui_profile_runtime_note(const UiModel *m, unsigned row)
     if ((row == APP_PROFILE_TRIGGER_RUMBLE || row == APP_PROFILE_TRIGGER_RESISTANCE) && dualsense)
         return i18n_text(I18N_SYS_CONTROLS_NOTE_DS_TRIGGERS);
     if (row == APP_PROFILE_LIGHT_BAR && dualsense) return i18n_text(I18N_SYS_CONTROLS_NOTE_DS_LIGHT_BAR);
+    if (row == APP_PROFILE_SWITCH_PRESET && (dualsense || m->profile.mode == GAME_INPUT_XINPUT) &&
+        m->runtime_pad_switch && m->profile.pad_switch && (m->runtime_caps & UI_RUNTIME_CAP_OVERLAY) &&
+        (m->profile.overlay == GAME_OVERLAY_ON || (m->profile.overlay == GAME_OVERLAY_AUTO &&
+         ((m->runtime_caps & UI_RUNTIME_CAP_HUD) || (m->profile.graphics ? m->profile.graphics : m->profile.detected_graphics) == GAME_GRAPHICS_DXVK))) &&
+        prospero_env_allows_menu(m->profile.env, m->profile.env_count))
+        return i18n_text(I18N_PAD_SWITCH_NOTE);
     if (row == APP_PROFILE_SWITCH_PRESET && dualsense)
         return i18n_text(I18N_SYS_CONTROLS_NOTE_DS_SWITCH);
     /* Keyboard / mixed modes: the profile's own key lines win over switch_preset (patch 0020), so build_spec leaves it out. */

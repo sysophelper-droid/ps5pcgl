@@ -971,11 +971,6 @@ int runtime_url_text_ok(unsigned key,const char *v)
     for(const char *p=v;(p=strstr(p,RUNTIME_URL_CODE));p+=6) ++codes;
     return key==2?codes<=1:codes==0;
 }
-/* Items of a DXVK_HUD value include "menu" (the title then sets no HUD variable of its own, fork 0056). */
-static int hud_has_menu(const char *v)
-{
-    for(const char *item=v,*c=v;;++c) if(*c==','||!*c){if(c-item==4&&!memcmp(item,"menu",4))return 1;if(!*c)return 0;item=c+1;}
-}
 int runtime_key_mouse_wheel(const char *k)
 {
     static const char *const more[]={"mouse_x1","mouse_x2","mouse_wheel_up","mouse_wheel_down","mouse_wheel_left","mouse_wheel_right"};
@@ -1223,6 +1218,7 @@ int runtime_profile_render(const RuntimeLaunchSpec *s,uint32_t caps,char *out,si
     if(s->hud>1||s->hud_corner>=RUNTIME_HUD_CORNERS||s->hud_size>(s->hud_xl?3:2)||s->fps_limit>RUNTIME_FPS_LIMIT_MAX) return RUNTIME_E_DISPLAY;
     /* [debug] env: exactly what the pinned parser accepts (5 lines, families, title-owned names, HUD vs show_fps). */
     if(s->env_count>RUNTIME_ENV_MAX||prospero_env_list_check(s->env,s->env_count,s->show_fps,NULL)||s->vkd3d_no_present_wait>1) return RUNTIME_E_ENV;
+    for(unsigned i=0;i<s->env_count;++i) if(prospero_env_pad_switch(s->env[i])) return RUNTIME_E_ENV;
     for(unsigned i=0;!(caps&RUNTIME_CAP_VKD3D_ENV)&&i<s->env_count;++i) if(!strncmp(s->env[i],"VKD3D_",6)) return RUNTIME_E_ENV;
     /* LC_ALL only for a title that takes it (runtime .21, game_locale): an older parser refuses the whole profile. */
     for(unsigned i=0;!(caps&RUNTIME_CAP_GAME_LOCALE)&&i<s->env_count;++i) if(!strncmp(s->env[i],"LC_ALL=",7)) return RUNTIME_E_ENV;
@@ -1343,9 +1339,7 @@ int runtime_profile_render(const RuntimeLaunchSpec *s,uint32_t caps,char *out,si
     /* [overlay] menu (fork 0056): the title adds "menu" to DXVK_HUD itself; a [debug] env DXVK_HUD (the extended counter, never
      * next to show_fps: prospero_env) must then carry the item "menu" or the title refuses the profile - it is written with
      * ",menu" appended; when that does not fit, the overlay is left out (the game still starts, the hold still exits). */
-    int overlay=s->overlay&&(caps&RUNTIME_CAP_OVERLAY),hud=-1;
-    for(unsigned i=0;i<s->env_count;++i) if(!strncmp(s->env[i],"DXVK_HUD=",9)) hud=(int)i;
-    if(overlay&&hud>=0&&!hud_has_menu(s->env[hud]+9)&&strlen(s->env[hud]+9)+5>=PROSPERO_ENV_VALUE) overlay=0;   /* value <= 95 bytes */
+    int overlay=s->overlay&&(caps&RUNTIME_CAP_OVERLAY)&&prospero_env_allows_menu(s->env,s->env_count);
     int pad_switch=overlay&&s->pad_switch&&(s->input_mode==RUNTIME_INPUT_XINPUT||
         s->input_mode==RUNTIME_INPUT_DUALSENSE||s->input_mode==RUNTIME_INPUT_PLAYSTATION);
     if((caps&RUNTIME_CAP_INPUT_SWITCH)&&s->input_switch&&!pad_switch) {
@@ -1370,7 +1364,7 @@ int runtime_profile_render(const RuntimeLaunchSpec *s,uint32_t caps,char *out,si
         add(&t,"\n[debug]\n");
         if(winedebug) add(&t,"winedebug = %s\n",s->winedebug);
         for(unsigned i=0;i<s->env_count;++i)
-            add(&t,"env = %s%s\n",s->env[i],overlay&&(int)i==hud&&!hud_has_menu(s->env[i]+9)?",menu":"");
+            add(&t,"env = %s%s\n",s->env[i],overlay&&!strncmp(s->env[i],"DXVK_HUD=",9)&&!prospero_hud_has_menu(s->env[i]+9)?",menu":"");
         if(vkd3d) add(&t,"env = VKD3D_DISABLE_EXTENSIONS=VK_KHR_present_wait,VK_EXT_descriptor_buffer\n");
     }
     if((caps&RUNTIME_CAP_AUDIO_SURROUND)&&(s->speakers==6||s->speakers==8)) add(&t,"\n[audio]\nspeakers = %s\n",s->speakers==6?"5.1":"7.1");

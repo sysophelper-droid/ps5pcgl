@@ -520,7 +520,7 @@ static void net_features(void *context, UiModel *model)
     model->tile_feature = dm && o->tile_template && app_paths_root_kind() == APP_ROOT_DATA ? UI_FEATURE_READY : UI_FEATURE_MISSING;
     model->runtime = atomic_load(&o->runtime_state);
     model->runtime_caps_known = (uint8_t)(atomic_load(&o->runtime_caps_known) != 0);
-    model->runtime_pad_switch = model->runtime_caps_known && atomic_load(&o->runtime_pad_switch);
+    model->runtime_pad_switch = model->runtime == UI_RUNTIME_READY && model->runtime_caps_known && atomic_load(&o->runtime_pad_switch);
     model->runtime_caps = model->runtime_caps_known ? atomic_load(&o->runtime_caps) : 0;
     if (o->progress_ready) {
         pthread_mutex_lock(&o->progress_lock);
@@ -1008,9 +1008,9 @@ static int net_launch_preflight(void *context, uint32_t appid, int *error)
     if (r.error == GAME_LAUNCH_E_RUNTIME_MISSING) atomic_store(&o->runtime_state, UI_RUNTIME_MISSING);
     else if (r.error == GAME_LAUNCH_E_RUNTIME_DAMAGED && r.stage == GAME_LAUNCH_STAGE_RUNTIME) atomic_store(&o->runtime_state, UI_RUNTIME_OUTDATED);
     else if (r.stage > GAME_LAUNCH_STAGE_RUNTIME) {
-        atomic_store(&o->runtime_state, UI_RUNTIME_READY);
         atomic_store(&o->runtime_pad_switch, r.pad_switch);
         atomic_store(&o->runtime_caps, r.caps); atomic_store(&o->runtime_caps_known, 1);
+        atomic_store(&o->runtime_state, UI_RUNTIME_READY);
     }
     if (rc) { publish_failure(o, &r); *error = launch_error(r.error); return -1; }
     o->prepared = r; o->prepared_appid = appid; publish_note(o, &r);
@@ -1115,9 +1115,9 @@ static int net_launch_cleanup(void *context)
     int status = runtime_check(NULL, RUNTIME_CHECK_QUICK, &info);
     if (status == RUNTIME_STATUS_MISSING) atomic_store(&o->runtime_state, UI_RUNTIME_MISSING);
     else if (status == RUNTIME_STATUS_OK) {
-        atomic_store(&o->runtime_state, UI_RUNTIME_READY);
         atomic_store(&o->runtime_pad_switch, info.pad_switch);
         atomic_store(&o->runtime_caps, info.capabilities); atomic_store(&o->runtime_caps_known, 1);
+        atomic_store(&o->runtime_state, UI_RUNTIME_READY);
         if (o->progress_ready) {
             pthread_mutex_lock(&o->progress_lock);
             memcpy(o->report_runtime_version, info.version, sizeof(o->report_runtime_version));

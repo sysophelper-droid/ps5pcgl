@@ -2338,7 +2338,7 @@ int ui_bridge_profile_text(UiBridge *b, uint32_t appid, unsigned field, const ch
         rc = prospero_arguments_check(text) || strlen(text) >= GAME_PROFILE_ARGUMENTS ? -1 : change(b, g, UI_PCHANGE_ARGUMENTS, text, 0);
     } else if (field >= UI_PTEXT_ENV && field < UI_PTEXT_ENV + UI_ENV_MAX) {
         /* the runtime's rules here too (the op may be missing); empty text removes the variable */
-        rc = text[0] && (prospero_env_check(text, g->runtime.show_fps) || strlen(text) >= GAME_PROFILE_ENV_ENTRY) ? -1 :
+        rc = text[0] && (prospero_env_pad_switch(text) || prospero_env_check(text, g->runtime.show_fps) || strlen(text) >= GAME_PROFILE_ENV_ENTRY) ? -1 :
              change(b, g, UI_PCHANGE_ENV, text[0] ? text : NULL, field - UI_PTEXT_ENV);
     } else if (field == UI_PTEXT_WINE_CHANNELS) {   /* [a-z0-9_+-,]{1,95}; empty text removes the list */
         rc = text[0] && !prospero_winedebug_check(text) ? -1 : 0;

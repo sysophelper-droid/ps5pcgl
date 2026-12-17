@@ -1392,7 +1392,7 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
     /* WINE_D3D_CONFIG only for wine_d3d_config, PW_CHILDREN only for child_processes (runtime .23; an older title refuses the first
      * and has no helper processes for the second). */
     for(unsigned i=0;i<ro->env_count&&i<GAME_PROFILE_ENV&&i<RUNTIME_ENV_MAX;++i)
-        if(((caps&RUNTIME_CAP_VKD3D_ENV)||strncmp(ro->env[i],"VKD3D_",6))&&((caps&RUNTIME_CAP_GAME_LOCALE)||strncmp(ro->env[i],"LC_ALL=",7))&&
+        if(!prospero_env_pad_switch(ro->env[i])&&((caps&RUNTIME_CAP_VKD3D_ENV)||strncmp(ro->env[i],"VKD3D_",6))&&((caps&RUNTIME_CAP_GAME_LOCALE)||strncmp(ro->env[i],"LC_ALL=",7))&&
            (d3d_config||strncmp(ro->env[i],"WINE_D3D_CONFIG=",16))&&((caps&RUNTIME_CAP_CHILD_PROCESSES)||strncmp(ro->env[i],"PW_CHILDREN=",12)))
             copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,ro->env[i]);
     /* C39: the player's "Procesy pomocnicze" first (an explicit choice), unless the profile names PW_CHILDREN itself. */
@@ -1583,10 +1583,12 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
                preset>=0&&preset!=RUNTIME_PRESET_XINPUT&&runtime_preset_dropped(s->input_mode,preset)?preset:RUNTIME_PRESET_ARROWS;
         if(sp==RUNTIME_PRESET_WASD&&!(caps&RUNTIME_CAP_STICK_KEYS)) sp=RUNTIME_PRESET_MOUSE;
         if(sp>=0) copy_utf8(s->switch_preset,sizeof(s->switch_preset),runtime_preset_name(sp));
-        if(caps&RUNTIME_CAP_INPUT_SWITCH) r->tuning|=4;
     }
     diag_emit(DIAG_PROFILE_STAGE,PROFILE_STAGE_PAD,(int)(game_profile_pad_signals(p)|(hid?PAD_DIAG_DUALSENSE:0)|PAD_DIAG_MARK));
     runtime19_spec(appid,caps,p,o->refresh_120,s,r);
+    if(s->overlay&&!prospero_env_allows_menu(s->env,s->env_count)) s->overlay=r->menu=0;
+    if(s->input_switch&&(caps&RUNTIME_CAP_INPUT_SWITCH)&&!(s->overlay&&s->pad_switch&&s->input_mode==RUNTIME_INPUT_XINPUT))
+        r->tuning|=4;
     /* Runtime .37 (hud): "Limit klatek" - the profile's, or Ustawienia's for GLOBAL. 40 only with 120 Hz output (every third vblank
      * at 119.88 Hz); a runtime without hud has no key for it (an older parser refuses the profile): none, and the report says so. */
     {

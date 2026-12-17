@@ -1860,6 +1860,15 @@ static int hints(void)
         if (note != sw[i].note) { fprintf(stderr, "switch note case %u: %d\n", i, note); free(nm); return 12; }
         missing += dl_text(dl, atlas, UI_FONT_SMALL, text, 0, 50, dl_rgb(0xffffff), NULL);
     }
+    nm->runtime_caps = UI_RUNTIME_CAP_OVERLAY | UI_RUNTIME_CAP_HUD;
+    nm->runtime_pad_switch = nm->profile.pad_switch = 1;
+    for (unsigned mode = 0; mode <= GAME_INPUT_PLAYSTATION; ++mode) {
+        nm->profile.mode = mode;
+        int pad = mode == GAME_INPUT_XINPUT || mode == GAME_INPUT_DUALSENSE || mode == GAME_INPUT_PLAYSTATION;
+        if (!!strstr(ui_profile_runtime_note(nm, APP_PROFILE_SWITCH_PRESET), "Options + Create") != pad) { free(nm); return 13; }
+    }
+    nm->profile.overlay = GAME_OVERLAY_OFF;
+    if (strstr(ui_profile_runtime_note(nm, APP_PROFILE_SWITCH_PRESET), "Options + Create")) { free(nm); return 14; }
     free(nm);
     printf("{\"hints\":true,\"missing\":%d}\n", missing);
     return missing != 0;

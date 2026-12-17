@@ -324,3 +324,7 @@ or PlayStation selected, the launcher writes `pad_switch = on` in `[overlay]`. T
 for that session. Mixed mode, keyboard mode, a disabled menu and older runtimes keep their usual behaviour.
 After a menu change the game must detect a reconnected controller. Some games need a restart.
 The starting mode in the profile remains independent. To revert, turn the option off and restart the game.
+
+The row disappears when the launcher detects a missing or outdated runtime. A custom `DXVK_HUD` must include
+`menu` or leave room to append `,menu`. Otherwise the keyboard shortcut retains its previous behaviour.
+The launcher ignores `PW_PAD_SWITCH` in old profiles and rejects it in the editor. The title sets it.

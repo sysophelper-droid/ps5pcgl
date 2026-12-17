@@ -3152,6 +3152,7 @@ static int profile_game(void)
     CHECK(SET(UI_PFIELD_WINE_DEBUG, 3) == -1 && !SET(UI_PFIELD_WINE_DEBUG, GAME_WINE_DEBUG_VERBOSE) &&
           ui_bridge_model(b)->profile.wine_debug == GAME_WINE_DEBUG_VERBOSE, 2741);
     /* Environment: refused by the rules, accepted, HUD vs the FPS counter, removal. */
+    CHECK(ui_bridge_profile_text(b, 10003, UI_PTEXT_ENV, "PW_PAD_SWITCH=1", clock_ms) == 1, 2786);
     CHECK(ui_bridge_profile_text(b, 10003, UI_PTEXT_ENV, "WINEDEBUG=+all", clock_ms) == 1, 2715);
     CHECK(!ui_bridge_profile_text(b, 10003, UI_PTEXT_ENV + 3, "DXVK_HUD=fps", clock_ms) && ui_bridge_model(b)->profile.env_count == 1, 2716);
     CHECK(SET(UI_PFIELD_FPS, 1) == 1 && ui_bridge_model(b)->notice == UI_NOTICE_FPS_HUD && !ui_bridge_model(b)->profile.show_fps, 2717);

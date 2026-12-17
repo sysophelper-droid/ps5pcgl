@@ -46,6 +46,24 @@ static inline size_t prospero_env_name_length(const char *entry)
     const char *eq = entry ? strchr(entry, '=') : NULL;
     return eq ? (size_t)(eq - entry) : 0;
 }
+/* Older profiles may contain this name. Keep them readable but never pass the variable to the title. */
+static inline int prospero_env_pad_switch(const char *entry)
+{
+    return !strncmp(entry, "PW_PAD_SWITCH=", sizeof("PW_PAD_SWITCH=")-1);
+}
+/* Items of a DXVK_HUD value include "menu" (the title then sets no HUD variable of its own, fork 0056). */
+static inline int prospero_hud_has_menu(const char *v)
+{
+    for(const char *item=v,*c=v;;++c) if(*c==','||!*c){if(c-item==4&&!memcmp(item,"menu",4))return 1;if(!*c)return 0;item=c+1;}
+}
+/* A custom HUD must have room for ",menu" including the terminator. */
+static inline int prospero_env_allows_menu(const char (*entries)[PROSPERO_ENV_ENTRY], unsigned count)
+{
+    for (unsigned i = 0; i < count; ++i)
+        if (!strncmp(entries[i], "DXVK_HUD=", 9))
+            return prospero_hud_has_menu(entries[i]+9) || strlen(entries[i]+9)+5 < PROSPERO_ENV_VALUE;
+    return 1;
+}
 /* A POSIX locale name as LC_ALL takes it: [a-z]{2,3}(_[A-Z]{2})?(.UTF-8)? ("pl_PL.UTF-8", "en_US.UTF-8", "fil_PH.UTF-8"). */
 static inline int prospero_env_locale(const char *v)
 {
