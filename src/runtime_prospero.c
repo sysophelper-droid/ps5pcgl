@@ -1220,7 +1220,7 @@ int runtime_profile_render(const RuntimeLaunchSpec *s,uint32_t caps,char *out,si
     if(s->scaling>RUNTIME_SCALING_STRETCH||s->cpu>RUNTIME_CPU_TRANSLATOR||s->view_desktop>1||s->show_fps>1||s->thread_scheduling>1||
        s->shared_input>1||s->fast_clock>1) return RUNTIME_E_DISPLAY;
     /* runtime .37 (hud): the title's ranges */
-    if(s->hud>1||s->hud_corner>=RUNTIME_HUD_CORNERS||s->hud_size>2||s->fps_limit>RUNTIME_FPS_LIMIT_MAX) return RUNTIME_E_DISPLAY;
+    if(s->hud>1||s->hud_corner>=RUNTIME_HUD_CORNERS||s->hud_size>(s->hud_xl?3:2)||s->fps_limit>RUNTIME_FPS_LIMIT_MAX) return RUNTIME_E_DISPLAY;
     /* [debug] env: exactly what the pinned parser accepts (5 lines, families, title-owned names, HUD vs show_fps). */
     if(s->env_count>RUNTIME_ENV_MAX||prospero_env_list_check(s->env,s->env_count,s->show_fps,NULL)||s->vkd3d_no_present_wait>1) return RUNTIME_E_ENV;
     for(unsigned i=0;!(caps&RUNTIME_CAP_VKD3D_ENV)&&i<s->env_count;++i) if(!strncmp(s->env[i],"VKD3D_",6)) return RUNTIME_E_ENV;
@@ -1650,6 +1650,7 @@ int runtime_manifest_parse(const char *s,size_t n,RuntimeInfo *info)
         while((k=runtime_json_next(s,n,&cursor,&item))==1){
             char name[32];if(runtime_json_string(s,n,item,name,sizeof(name)))return -1;
             keep_caps|=runtime_capability_bit(name);if(!strcmp(name,"stall_hint"))r->stall_hint=1;
+            if(!strcmp(name,"hud_xl"))r->hud_xl=1;
         }
         if(k<0) return -1;
     }

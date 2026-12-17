@@ -1784,8 +1784,12 @@ static int prefs_change(UiBridge *b, const UiIntent *in)
         if (in->value >= UI_HUD_PREF_COUNT) { errno = EINVAL; return -1; }
         next.hud_corner = (uint8_t)in->value;
     } else if (in->kind == UI_INTENT_PREF_HUD_SIZE) {
-        if (in->value > 1) { errno = EINVAL; return -1; }
-        next.hud_small = (uint8_t)in->value;
+        if (in->value > 2) { errno = EINVAL; return -1; }
+        if (in->value == 2) next.ext_flags |= UI_EXT_HUD_XL;
+        else {
+            next.ext_flags &= ~UI_EXT_HUD_XL;
+            next.hud_small = (uint8_t)in->value;
+        }
     } else if (in->kind == UI_INTENT_PREF_CLOUD) {   /* 1.4.3: the next launches and uploads follow it (cloud_skip) */
         if (in->value > 1) { errno = EINVAL; return -1; }
         next.cloud_off = (uint8_t)!in->value;
@@ -1803,22 +1807,32 @@ static int prefs_change(UiBridge *b, const UiIntent *in)
         next.tiles = (uint8_t)in->value;
     }
     /* runtime .37: the frame limit and the overlay go to ui-perf.bin alone, the rest to ui-prefs.bin alone */
-    const int perf = in->kind == UI_INTENT_PREF_FPS_LIMIT || in->kind == UI_INTENT_PREF_HUD_CORNER || in->kind == UI_INTENT_PREF_HUD_SIZE ||
+    const int size_change = in->kind == UI_INTENT_PREF_HUD_SIZE;
+    const int perf = in->kind == UI_INTENT_PREF_FPS_LIMIT || in->kind == UI_INTENT_PREF_HUD_CORNER || (size_change && in->value != 2) ||
                      in->kind == UI_INTENT_PREF_CLOUD || in->kind == UI_INTENT_PREF_SWITCH_KEYS;
     const int hz = in->kind == UI_INTENT_PREF_HZ;   /* 1.4.4: ui-hz.bin alone (ui-perf.bin stays what 1.4.3 reads) */
-    const int ext = in->kind == UI_INTENT_PREF_LIGHTBAR;   /* 1.4.5: ui-ext.bin alone */
+    const int ext = in->kind == UI_INTENT_PREF_LIGHTBAR || (size_change && (in->value == 2 || (b->prefs.ext_flags & UI_EXT_HUD_XL)));
     /* 1.4.3 review: a ui-perf.bin written while "Zapisy w chmurze" was unknown holds the paused value (off) unless chosen now */
     if (perf) next.cloud_unknown = 0;
     unsigned char out[UI_PREFS_FILE_SIZE];
-    if ((ext ? ui_prefs_ext_encode(&next, out) : hz ? ui_prefs_hz_encode(&next, out) : perf ? ui_prefs_perf_encode(&next, out) : ui_prefs_encode(&next, out)) ||
+    unsigned char ext_out[UI_PREFS_FILE_SIZE];
+    if ((ext && ui_prefs_ext_encode(&next, ext_out)) ||
+        (hz ? ui_prefs_hz_encode(&next, out) : perf ? ui_prefs_perf_encode(&next, out) : !ext && ui_prefs_encode(&next, out)) ||
         !b->ops.favorites_write ||
         !b->thread_started) {
         notice(b, UI_NOTICE_SETTINGS_FAILED); return 1;
     }
     b->prefs = next;
     pthread_mutex_lock(&b->lock);
-    memcpy(ext ? b->ext_out : hz ? b->hz_out : perf ? b->perf_out : b->prefs_out, out, sizeof(out)); b->prefs_notice = code;
-    b->prefs_save_files |= ext ? PREFS_FILE_EXT : hz ? PREFS_FILE_HZ : perf ? PREFS_FILE_PERF : PREFS_FILE_MAIN;
+    if (ext) {
+        memcpy(b->ext_out, ext_out, sizeof(ext_out));
+        b->prefs_save_files |= PREFS_FILE_EXT;
+    }
+    if (!ext || perf) {
+        memcpy(hz ? b->hz_out : perf ? b->perf_out : b->prefs_out, out, sizeof(out));
+        b->prefs_save_files |= hz ? PREFS_FILE_HZ : perf ? PREFS_FILE_PERF : PREFS_FILE_MAIN;
+    }
+    b->prefs_notice = code;
     b->jobs |= JOB_PREFS_SAVE; pthread_cond_signal(&b->condition);
     pthread_mutex_unlock(&b->lock);
     return 0;

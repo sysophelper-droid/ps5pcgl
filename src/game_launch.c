@@ -1437,7 +1437,8 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
         s->show_fps=0;copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,GAME_FPS_EXTENDED_HUD);r->overlay=2;cursor_hud=0;
     }
     if(cursor_hud) {
-        s->show_fps=0;s->hud=1;s->hud_corner=o->hud_corner<RUNTIME_HUD_CORNERS?o->hud_corner:RUNTIME_HUD_TOP_LEFT;s->hud_size=o->hud_small?1:2;
+        s->show_fps=0;s->hud=1;s->hud_corner=o->hud_corner<RUNTIME_HUD_CORNERS?o->hud_corner:RUNTIME_HUD_TOP_LEFT;s->hud_xl=r->hud_xl;
+        s->hud_size=o->hud_xl?(r->hud_xl?3:2):o->hud_small?1:2;
         r->overlay=3;
     }
     /* An OpenGL program built before 2006 (the COFF time stamp; Quake III engine era): its extension string copied into a
@@ -1684,7 +1685,7 @@ static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *canc
     int status=runtime_check(rt,RUNTIME_CHECK_QUICK,&info);
     if(status==RUNTIME_STATUS_MISSING) return fail(r,GAME_LAUNCH_E_RUNTIME_MISSING,ENOENT,NO_REASON);
     if(status!=RUNTIME_STATUS_OK) return fail(r,GAME_LAUNCH_E_RUNTIME_DAMAGED,EIO,check_text(status));
-    r->caps=info.capabilities;r->stall_hint=info.stall_hint;copy_utf8(r->runtime_version,sizeof(r->runtime_version),info.version);
+    r->caps=info.capabilities;r->stall_hint=info.stall_hint;r->hud_xl=info.hud_xl;copy_utf8(r->runtime_version,sizeof(r->runtime_version),info.version);
     memcpy(w->gbe,info.gbe,sizeof(w->gbe));copy_utf8(w->runtime,sizeof(w->runtime),rt);
     /* 2. install */
     stage(o,r,GAME_LAUNCH_STAGE_INSTALL);
@@ -2525,7 +2526,7 @@ static int prepare_epic_locked(const GameLaunchOps *o,uint32_t appid,atomic_int 
     int status=runtime_check(rt,RUNTIME_CHECK_QUICK,&info);
     if(status==RUNTIME_STATUS_MISSING) return fail(r,GAME_LAUNCH_E_RUNTIME_MISSING,ENOENT,NO_REASON);
     if(status!=RUNTIME_STATUS_OK) return fail(r,GAME_LAUNCH_E_RUNTIME_DAMAGED,EIO,check_text(status));
-    r->caps=info.capabilities;r->stall_hint=info.stall_hint;copy_utf8(r->runtime_version,sizeof(r->runtime_version),info.version);copy_utf8(w->runtime,sizeof(w->runtime),rt);
+    r->caps=info.capabilities;r->stall_hint=info.stall_hint;r->hud_xl=info.hud_xl;copy_utf8(r->runtime_version,sizeof(r->runtime_version),info.version);copy_utf8(w->runtime,sizeof(w->runtime),rt);
     /* 2. install */
     stage(o,r,GAME_LAUNCH_STAGE_INSTALL);
     int where=o->locate?o->locate(o->context,appid,w->game,sizeof(w->game)):1;
@@ -2687,7 +2688,7 @@ static int prepare_gog_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *
     int status=runtime_check(rt,RUNTIME_CHECK_QUICK,&info);
     if(status==RUNTIME_STATUS_MISSING) return fail(r,GAME_LAUNCH_E_RUNTIME_MISSING,ENOENT,NO_REASON);
     if(status!=RUNTIME_STATUS_OK) return fail(r,GAME_LAUNCH_E_RUNTIME_DAMAGED,EIO,check_text(status));
-    r->caps=info.capabilities;r->stall_hint=info.stall_hint;copy_utf8(r->runtime_version,sizeof(r->runtime_version),info.version);copy_utf8(w->runtime,sizeof(w->runtime),rt);
+    r->caps=info.capabilities;r->stall_hint=info.stall_hint;r->hud_xl=info.hud_xl;copy_utf8(r->runtime_version,sizeof(r->runtime_version),info.version);copy_utf8(w->runtime,sizeof(w->runtime),rt);
     /* 2. install */
     stage(o,r,GAME_LAUNCH_STAGE_INSTALL);
     int where=o->locate?o->locate(o->context,appid,w->game,sizeof(w->game)):1;
@@ -2946,7 +2947,7 @@ static int prepare_local_locked(const GameLaunchOps *o,uint32_t appid,atomic_int
     int status=runtime_check(rt,RUNTIME_CHECK_QUICK,&info);
     if(status==RUNTIME_STATUS_MISSING) return fail(r,GAME_LAUNCH_E_RUNTIME_MISSING,ENOENT,NO_REASON);
     if(status!=RUNTIME_STATUS_OK) return fail(r,GAME_LAUNCH_E_RUNTIME_DAMAGED,EIO,check_text(status));
-    r->caps=info.capabilities;r->stall_hint=info.stall_hint;copy_utf8(r->runtime_version,sizeof(r->runtime_version),info.version);copy_utf8(w->runtime,sizeof(w->runtime),rt);
+    r->caps=info.capabilities;r->stall_hint=info.stall_hint;r->hud_xl=info.hud_xl;copy_utf8(r->runtime_version,sizeof(r->runtime_version),info.version);copy_utf8(w->runtime,sizeof(w->runtime),rt);
     memcpy(w->gbe,info.gbe,sizeof(w->gbe));   /* item 33b: gbe_fork for an owned copy of a Steam game */
     /* 2. the game folder (no install record) */
     stage(o,r,GAME_LAUNCH_STAGE_INSTALL);
@@ -3205,11 +3206,11 @@ int game_launch_start(const GameLaunchOps *o,uint32_t appid,int origin,const Gam
     stage(o,r,GAME_LAUNCH_STAGE_START);
     int rc=-1;
     uint32_t caps=0;
-    if(prepared){caps=prepared->caps;r->stall_hint=prepared->stall_hint;memcpy(r->profile_sha256,prepared->profile_sha256,sizeof(r->profile_sha256));}
+    if(prepared){caps=prepared->caps;r->stall_hint=prepared->stall_hint;r->hud_xl=prepared->hud_xl;memcpy(r->profile_sha256,prepared->profile_sha256,sizeof(r->profile_sha256));}
     else {
         RuntimeInfo info;memset(&info,0,sizeof(info));char buffer[PATH];const char *rt=runtime_dir(o,buffer,sizeof(buffer));
         if(!rt||runtime_check(rt,RUNTIME_CHECK_QUICK,&info)!=RUNTIME_STATUS_OK){fail(r,GAME_LAUNCH_E_RUNTIME_DAMAGED,EIO,NO_REASON);goto done;}
-        caps=info.capabilities;r->stall_hint=info.stall_hint;
+        caps=info.capabilities;r->stall_hint=info.stall_hint;r->hud_xl=info.hud_xl;
     }
     r->caps=caps;
     /* Epic: the .profile with the exchange code made now (single-use, valid for minutes). */

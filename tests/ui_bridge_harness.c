@@ -1445,6 +1445,28 @@ static int wave4(void)
     /* 1.4.5 "Podświetlenie pada" (docs/LIGHT_BAR.md): on by default (no ui-ext.bin), saved in ui-ext.bin alone (the other files
      * byte for byte: what 1.4.4 reads), bits of a later app kept, the next start reads it back; corrupt or newer: the default */
     {
+        /* XL is independent of the old small flag, light bar and cloud preferences. */
+        UiIntent xl = {UI_INTENT_PREF_HUD_SIZE, 0, 2};
+        CHECK(!ui_bridge_intent(b, &xl, clock_ms), 4380);
+        pthread_mutex_lock(&io_lock);
+        int xl_saved = !io_wait_count(&ext_writes, 1);
+        pthread_mutex_unlock(&io_lock);
+        CHECK(xl_saved, 4381);
+        ui_bridge_destroy(b); b = ui_bridge_create(&o); m = settle(b, 0, 12, 0);
+        CHECK((m->prefs.ext_flags & UI_EXT_HUD_XL) && (perf_seen & (1u << 12)), 4382);
+        xl.value = 0;
+        CHECK(!ui_bridge_intent(b, &xl, clock_ms), 4383);
+        pthread_mutex_lock(&io_lock);
+        xl_saved = !io_wait_count(&ext_writes, 2);
+        pthread_mutex_unlock(&io_lock);
+        CHECK(xl_saved, 4384);
+        ui_bridge_destroy(b); b = ui_bridge_create(&o); m = settle(b, 0, 12, 0);
+        CHECK(!(m->prefs.ext_flags & UI_EXT_HUD_XL) && !m->prefs.hud_small && m->prefs.fps_limit == UI_FPS_LIMIT_30, 4385);
+        xl.value = 1;
+        pthread_mutex_lock(&io_lock); int target_writes = perf_writes + 1; pthread_mutex_unlock(&io_lock);
+        CHECK(!ui_bridge_intent(b, &xl, clock_ms), 4386);
+        pthread_mutex_lock(&io_lock); xl_saved = !io_wait_count(&perf_writes, target_writes); pthread_mutex_unlock(&io_lock);
+        CHECK(xl_saved, 4387);
         CHECK(!(m->prefs.ext_flags & UI_EXT_LIGHTBAR_OFF), 4360);
         UiPrefs e; memset(&e, 0, sizeof(e)); unsigned char ext[UI_PREFS_FILE_SIZE];
         e.ext_flags = UI_EXT_LIGHTBAR_OFF | 0x40u;

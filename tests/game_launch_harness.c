@@ -651,6 +651,7 @@ int main(int argc, char **argv)
     /* runtime .37: Ustawienia's frame limit (GAME_FPS_LIMIT_*) and the overlay's corner / small size */
     ops.fps_limit = (uint8_t)num(argc, argv, "fpsdefault", 0); ops.hud_corner = (uint8_t)num(argc, argv, "hudcorner", 0);
     ops.switch_preset = (uint8_t)num(argc, argv, "switchdefault", 0);   /* 1.4.3: Ustawienia's keys after Create + Triangle */
+    ops.hud_xl = (uint8_t)num(argc, argv, "hudxl", 0);
     ops.hud_small = (uint8_t)num(argc, argv, "hudsmall", 0);
     ops.refresh_120 = (uint8_t)num(argc, argv, "hzdefault", 0);   /* 1.4.4: Ustawienia's "Wyjście 120 Hz" */
     /* 1.4.5: the menu's light bar colour of a cover (coverappid=<appid> coverrgb=<0x00RRGGBB as a decimal>) */

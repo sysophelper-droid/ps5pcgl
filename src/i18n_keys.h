@@ -1340,6 +1340,7 @@ enum {
     I18N_PERF_ROW_SIZE,   /* perf.row.size */
     I18N_PERF_SIZE_LARGE,   /* perf.size.large */
     I18N_PERF_SIZE_SMALL,   /* perf.size.small */
+    I18N_PERF_SIZE_XL,   /* perf.size.xl */
     I18N_PERF_VALUE_ON,   /* perf.value.on */
     I18N_PROFILE_CPU_HELP,   /* profile.cpu.help */
     I18N_PROFILE_CPU_ROW,   /* profile.cpu.row */

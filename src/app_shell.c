@@ -602,7 +602,7 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
                                                              I18N_PERF_CORNER_BOTTOM_RIGHT};
             put(value,capacity,t[m->prefs.hud_corner<UI_HUD_PREF_COUNT?m->prefs.hud_corner:0]);
         }else if(it->item==APP_ITEM_SET_HUD_SIZE&&m&&m->prefs.state!=UI_PREFS_LOADING)
-            put(value,capacity,m->prefs.hud_small?I18N_PERF_SIZE_SMALL:I18N_PERF_SIZE_LARGE);
+            put(value,capacity,m->prefs.ext_flags&UI_EXT_HUD_XL?I18N_PERF_SIZE_XL:m->prefs.hud_small?I18N_PERF_SIZE_SMALL:I18N_PERF_SIZE_LARGE);
         else if(it->item==APP_ITEM_SET_SWITCH_KEYS&&m&&m->prefs.state!=UI_PREFS_LOADING){   /* 1.4.3 UX round (ui-perf.bin v2) */
             static const unsigned short t[UI_SWITCH_KEYS_COUNT]={I18N_SHELL_CONTROLS_SWITCH_PROFILE,I18N_SHELL_CONTROLS_PRESET_ARROWS,I18N_SHELL_CONTROLS_PRESET_WASD};
             put(value,capacity,t[m->prefs.switch_keys<UI_SWITCH_KEYS_COUNT?m->prefs.switch_keys:0]);
@@ -1532,7 +1532,11 @@ static void settings_item(AppShell *s,Navigation *n,const UiModel *m,int item,in
         ((m->prefs.fps_limit<UI_FPS_LIMIT_PREF_COUNT?m->prefs.fps_limit:0u)+(step<0?UI_FPS_LIMIT_PREF_COUNT-1u:1u))%UI_FPS_LIMIT_PREF_COUNT);break;
     case APP_ITEM_SET_HUD_CORNER:add_intent(a,UI_INTENT_PREF_HUD_CORNER,0,
         ((m->prefs.hud_corner<UI_HUD_PREF_COUNT?m->prefs.hud_corner:0u)+(step<0?UI_HUD_PREF_COUNT-1u:1u))%UI_HUD_PREF_COUNT);break;
-    case APP_ITEM_SET_HUD_SIZE:add_intent(a,UI_INTENT_PREF_HUD_SIZE,0,m->prefs.hud_small?0u:1u);break;
+    case APP_ITEM_SET_HUD_SIZE:{
+        unsigned size=m->prefs.ext_flags&UI_EXT_HUD_XL?2u:m->prefs.hud_small;
+        /* Small (1), Large (0), Extra Large (2). */
+        add_intent(a,UI_INTENT_PREF_HUD_SIZE,0,(size+(step<0?1u:2u))%3u);break;
+    }
     case APP_ITEM_SET_COVERS:if(!dir)add_intent(a,UI_INTENT_COVERS_ALL,0,m->cover_bulk.state==UI_BULK_RUNNING?0u:1u);break;
     case APP_ITEM_SET_CACHE:if(!dir){s->confirm_kind=APP_CONFIRM_CLEAR_CACHE;s->confirm_appid=0;nav_open(n,NAV_CONFIRM);}break;
     /* 1.4.3 UX round: "Runtime" / "Aktualizacja aplikacji" are state rows of their groups, their actions the rows under them */

@@ -22,6 +22,12 @@ Stan: 2026-12-13, wersja aplikacji 1.4.2 (zadanie T4). Runtime: [RUNTIME_37.md](
   gra działa bez limitu), „Nakładka wydajności: róg” (lewy/prawy górny/dolny), „Nakładka wydajności: rozmiar” (Duży 128 px —
   domyślny — albo Mały 64 px).
 
+Od 1.4.6 rozmiar „Bardzo duży” daje cyfrom FPS 42 piksele wysokości na tej samej płaszczyźnie 128×128.
+Pokazuje zaokrąglone FPS, czas klatki w ms i obciążenie CPU i GPU. Mały i Duży pokazują wszystkie siedem wierszy.
+Aplikacja zapisuje wybór XL w bicie 1 pliku `ui-ext.bin`, dzięki czemu po wycofaniu do 1.4.5 można odczytać poprzedni rozmiar i ustawienia chmury.
+Tylko manifest z `hud` i `hud_xl` dostaje `[hud] size = 3`. Z samym `hud` wybór XL wysyła 2.
+Próba na TV przy 1440p i 4K obejmuje cztery rogi, zmianę rozmiaru, ponowny start i powrót do runtime’u .39.
+
 ## 2. Zawartość nakładki
 
 Obraz 64×64 ARGB (siedem wierszy po dziesięć znaków czcionki 5×7, wielkie litery ASCII), powiększany przez wyświetlacz 2× do

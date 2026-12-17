@@ -87,13 +87,13 @@
 /* 1.4.5 (docs/LIGHT_BAR.md): app settings newer than 1.4.4 (UiPrefs.ext_flags), a fourth file of that size (1.4.4 never opens it) */
 #define UI_PREFS_EXT_FILE "ui-ext.bin"
 #define UI_PREFS_EXT_MAGIC "PS5UIEX1"
-/* ops.perf's value: UI_FPS_LIMIT_* | UI_HUD_* << 4 | hud_small << 8 | switch_keys (GAME_SWITCH_PRESET_*) << 9 | refresh_120 << 11 (1.4.4) */
+/* ops.perf's value: UI_FPS_LIMIT_* | UI_HUD_* << 4 | hud_small << 8 | switch_keys (GAME_SWITCH_PRESET_*) << 9 | refresh_120 << 11 | HUD XL << 12 */
 #define UI_PERF_PACK(fps_limit, corner, small) ((unsigned)(fps_limit) | (unsigned)(corner) << 4 | (unsigned)(small) << 8)
 #define UI_PERF_PACK_KEYS(fps_limit, corner, small, keys) (UI_PERF_PACK(fps_limit, corner, small) | (unsigned)(keys) << 9)
 #define UI_PERF_PACK_ALL(fps_limit, corner, small, keys, hz) (UI_PERF_PACK_KEYS(fps_limit, corner, small, keys) | (unsigned)((hz) ? 1u : 0u) << 11)
 /* Ustawienia's UiPrefs packed for ops.perf (out-of-range values as their defaults) */
-#define UI_PERF_PACK_PREFS(p) UI_PERF_PACK_ALL((p)->fps_limit < UI_FPS_LIMIT_PREF_COUNT ? (p)->fps_limit : 0, (p)->hud_corner < UI_HUD_PREF_COUNT ? (p)->hud_corner : 0, \
-                                               (p)->hud_small ? 1 : 0, (p)->switch_keys < UI_SWITCH_KEYS_COUNT ? (p)->switch_keys : 0, (p)->refresh_120)
+#define UI_PERF_PACK_PREFS(p) (UI_PERF_PACK_ALL((p)->fps_limit < UI_FPS_LIMIT_PREF_COUNT ? (p)->fps_limit : 0, (p)->hud_corner < UI_HUD_PREF_COUNT ? (p)->hud_corner : 0, \
+                                               (p)->hud_small ? 1 : 0, (p)->switch_keys < UI_SWITCH_KEYS_COUNT ? (p)->switch_keys : 0, (p)->refresh_120) | ((p)->ext_flags & UI_EXT_HUD_XL ? 1u << 12 : 0u))
 #define UI_LAUNCH_CLOSE_WAIT_MS 20000u   /* RUNTIME_LAUNCH_CLOSE_WAIT_MS: still running after this = did not start */
 #define UI_LAN_WEB_STOP_WAIT_MS 10000u  /* fail the launch if the LAN writer has not acknowledged stop */
 #define UI_CLOUD_START_WAIT_MS 10000u    /* Cloud sync busy (another sync) for longer: the Cloud step fails */

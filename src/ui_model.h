@@ -329,7 +329,8 @@ typedef struct {
     uint32_t ext_flags;      /* ui-ext.bin (1.4.5): UI_EXT_* bits (default 0); bits this app does not know are kept as read */
 } UiPrefs;
 #define UI_EXT_LIGHTBAR_OFF 1u   /* "Podświetlenie pada" off (docs/LIGHT_BAR.md; default on) */
-#define UI_EXT_KNOWN UI_EXT_LIGHTBAR_OFF
+#define UI_EXT_HUD_XL 2u   /* larger digits on the 128 px cursor (runtime .40) */
+#define UI_EXT_KNOWN (UI_EXT_LIGHTBAR_OFF | UI_EXT_HUD_XL)
 #define UI_SWITCH_KEYS_COUNT 3u   /* GAME_SWITCH_PRESET_PROFILE, ARROWS, WASD */
 /* Cloud saves of a game: its mode (GAME_CLOUD_DEFAULT / OFF / ON, game_profile.h) over Ustawienia's default; 1 = no download before
  * the launch and no upload after the session (Steam Cloud, Epic, GOG alike; the manual sync of the details stays). */
@@ -902,7 +903,7 @@ enum { UI_INTENT_NONE, UI_INTENT_TAB, UI_INTENT_FAVORITE, UI_INTENT_DETAIL, UI_I
        /* runtime .37 (docs/PERF_OVERLAY.md, ui-perf.bin) */
        UI_INTENT_PREF_FPS_LIMIT,   /* value = UI_FPS_LIMIT_*: "Limit klatek (domyślny)" */
        UI_INTENT_PREF_HUD_CORNER,  /* value = UI_HUD_*: "Nakładka wydajności: róg" */
-       UI_INTENT_PREF_HUD_SIZE,    /* value = 1 small (1x) / 0 large (2x) */
+       UI_INTENT_PREF_HUD_SIZE,    /* value = 0 large / 1 small / 2 extra large */
        /* 1.4.3 UX round (ui-perf.bin v2) */
        UI_INTENT_PREF_CLOUD,       /* value = 1 on / 0 off: "Zapisy w chmurze" (the default of every game) */
        UI_INTENT_PREF_SWITCH_KEYS, /* value = GAME_SWITCH_PRESET_*: "Klawisze po Create + trójkąt" */

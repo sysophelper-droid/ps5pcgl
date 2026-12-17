@@ -2602,6 +2602,16 @@ class GameLaunchTests(unittest.TestCase):
         p = self.h('edit', game=self.game, release=0, controls=0, **back)['profile']
         self.assertEqual({k: p[k] for k in back}, back, p)
 
+    def test_xl_overlay_requires_manifest_support(self):
+        self.install()
+        for xl in (False, True):
+            caps = ('return', 'exit', 'hud') + (('hud_xl',) if xl else ())
+            self.runtime(caps=caps, version='0.2.0-ps5pcgl.40')
+            self.assertEqual(self.h('override', show_fps=1, graphics=1)['rc'], 0)
+            r = self.run_launch(hudxl=1, hudsmall=1)
+            self.assertEqual(r['prepare']['rc'], 0, r)
+            self.assertIn('size = %d\n' % (3 if xl else 2), self.profile_text())
+
     def test_runtime_37_performance_overlay_and_frame_limit(self):
         """Runtime .37 (capability hud, docs/PERF_OVERLAY.md, docs/RUNTIME_37.md section 0): "Nakładka wydajności: Włączona" is the
         title's overlay on VideoOut's second cursor ([hud] in Ustawienia's corner and size, DXVK's counter off) for every API;

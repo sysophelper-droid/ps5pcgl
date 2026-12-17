@@ -915,6 +915,7 @@ static void gl_ops(NetOps *o, GameLaunchOps *ops)
     ops->fps_limit = limits[(perf & 15u) < UI_FPS_LIMIT_PREF_COUNT ? perf & 15u : 0u];
     ops->hud_corner = (uint8_t)((perf >> 4 & 15u) < UI_HUD_PREF_COUNT ? perf >> 4 & 15u : 0u);
     ops->hud_small = (uint8_t)(perf >> 8 & 1u);
+    ops->hud_xl = (uint8_t)(perf >> 12 & 1u);
     ops->switch_preset = (uint8_t)((perf >> 9 & 3u) < UI_SWITCH_KEYS_COUNT ? perf >> 9 & 3u : 0u);   /* 1.4.3: "Klawisze po Create + trójkąt" */
     ops->refresh_120 = (uint8_t)(perf >> 11 & 1u);   /* 1.4.4: "Wyjście 120 Hz" of games on Domyślne */
     unsigned long long light = atomic_load(&o->cover_light);   /* 1.4.5: the cover's colour for "Light bar: Jak konsola" */
@@ -1445,6 +1446,8 @@ int ui_bridge_net_prefs_load(UiPrefs *out)
     /* 1.4.4: ui-hz.bin ("Wyjście 120 Hz"); absent or corrupt: off */
     perf_size = 0;
     if (!net_favorites_read(NULL, UI_PREFS_HZ_FILE, perf, sizeof(perf), &perf_size)) (void)ui_prefs_hz_decode(perf, perf_size, out);
+    perf_size = 0;
+    if (!net_favorites_read(NULL, UI_PREFS_EXT_FILE, perf, sizeof(perf), &perf_size)) (void)ui_prefs_ext_decode(perf, perf_size, out);
     return rc;
 }
 static int net_action(void *context, const UiIntent *in, const char *name)

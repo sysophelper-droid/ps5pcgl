@@ -544,8 +544,13 @@ int main(int argc,char **argv)
         focus_item(APP_ITEM_SET_HUD_CORNER);a=press2(NAV_LEFT);assert(a.intents[0].kind==UI_INTENT_PREF_HUD_CORNER&&a.intents[0].value==UI_HUD_BOTTOM_RIGHT);
         model.prefs.hud_corner=UI_HUD_BOTTOM_RIGHT;a=press2(NAV_ACCEPT);assert(a.intents[0].value==UI_HUD_TOP_LEFT);
         app_shell_item_label(&shell,&model,3,value,sizeof(value));assert(!strcmp(value,"Prawy dolny"));
-        focus_item(APP_ITEM_SET_HUD_SIZE);a=press2(NAV_ACCEPT);assert(a.intents[0].kind==UI_INTENT_PREF_HUD_SIZE&&a.intents[0].value==1);
+        focus_item(APP_ITEM_SET_HUD_SIZE);a=press2(NAV_ACCEPT);assert(a.intents[0].kind==UI_INTENT_PREF_HUD_SIZE&&a.intents[0].value==2);
         app_shell_item_label(&shell,&model,4,value,sizeof(value));assert(!strcmp(value,"Duży (128 px)"));
+        model.prefs.ext_flags|=UI_EXT_HUD_XL;
+        app_shell_item_label(&shell,&model,4,value,sizeof(value));assert(!strcmp(value,"Bardzo duży"));
+        a=press2(NAV_LEFT);assert(a.intents[0].value==0);
+        a=press2(NAV_ACCEPT);assert(a.intents[0].value==1);
+        model.prefs.ext_flags&=~UI_EXT_HUD_XL;
         focus_item(APP_ITEM_SET_SWITCH_KEYS);
         assert(!strcmp(app_shell_item_label(&shell,&model,5,value,sizeof(value)),"Klawisze po Create + trójkąt")&&!strcmp(value,"Z profilu"));
         a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_SWITCH_KEYS&&a.intents[0].value==GAME_SWITCH_PRESET_ARROWS);

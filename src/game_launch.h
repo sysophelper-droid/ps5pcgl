@@ -100,7 +100,7 @@ typedef struct {
                                           * then the game's languages decide (game_launch_languages) */
     /* Runtime .37 (docs/PERF_OVERLAY.md), Ustawienia's defaults: fps_limit GAME_FPS_LIMIT_* for a profile's GLOBAL (0 = none, as
      * OFF), hud_corner RUNTIME_HUD_* and hud_small (1: 1x, else 2x) of the performance overlay. */
-    uint8_t fps_limit,hud_corner,hud_small;
+    uint8_t fps_limit,hud_corner,hud_small,hud_xl;
     /* 1.4.3 UX round: Ustawienia's "Klawisze po Create + trójkąt" (GAME_SWITCH_PRESET_*) for a profile on GAME_SWITCH_PRESET_PROFILE */
     uint8_t switch_preset;
     /* 1.4.4: Ustawienia's "Wyjście 120 Hz" (1 on) for a profile on GAME_REFRESH_DEFAULT (game_refresh_effective_120) */
@@ -159,6 +159,7 @@ typedef struct {
     char reason[GAME_LAUNCH_REASON];     /* deprecated: built-in Polish text of reason_code ("niewspierane: SteamStub 2.1 (x86)"), "" none */
     char runtime_version[32];
     uint32_t caps;                       /* RUNTIME_CAP_* of the installed runtime */
+    uint8_t hud_xl;                      /* manifest accepts [hud] size = 3 */
     uint8_t stall_hint;                  /* installed runtime accepts [stall] text_hint */
     char profile_sha256[65];             /* digest of the installed .profile (launch journal) */
     uint8_t drm,compat,stub_variant,unwrapped; /* GAME_DRM_*, GAME_COMPAT_*, STEAMSTUB_*, 1 = copy used */

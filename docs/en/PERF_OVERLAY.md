@@ -22,6 +22,12 @@ State: 2026-12-13, app version 1.4.2 (task T4). Runtime: [RUNTIME_37.md](RUNTIME
   limit), "Performance overlay: corner" (top/bottom left/right), "Performance overlay: size" (Large 128 px — the default — or
   Small 64 px).
 
+In 1.4.6 Extra Large uses 42-pixel-tall FPS digits on the same 128×128 plane.
+It shows rounded FPS, frame time in ms and CPU and GPU load. Small and Large show all seven rows.
+XL uses bit 1 in `ui-ext.bin`, so 1.4.5 can still read the previous size and cloud preferences after rollback.
+Only manifests with both `hud` and `hud_xl` receive `[hud] size = 3`. With only `hud`, XL sends 2.
+Check all four corners, size changes, a restart and rollback to runtime .39 on a TV at 1440p and 4K.
+
 ## 2. What the overlay shows
 
 A 64×64 ARGB image (seven lines of ten characters of a 5×7 font, ASCII capitals), doubled by the display to 128×128 with the

@@ -245,9 +245,9 @@ typedef struct {
     uint8_t url_open;
     char url_text[RUNTIME_URL_TEXTS][RUNTIME_URL_TEXT];
     /* Runtime .37 (docs/RUNTIME_37.md section 0), only with RUNTIME_CAP_HUD: hud 1 writes [hud] show = on, corner
-     * (RUNTIME_HUD_*) and size (hud_size 1 or 2; 0 = the title's 2); fps_limit 1..RUNTIME_FPS_LIMIT_MAX writes [display]
+     * (RUNTIME_HUD_*) and size (hud_size 1, 2 or 3 with hud_xl; 0 = the title's 2); fps_limit 1..RUNTIME_FPS_LIMIT_MAX writes [display]
      * fps_limit, 0 none. */
-    uint8_t hud,hud_corner,hud_size;
+    uint8_t hud,hud_corner,hud_size,hud_xl;
     uint8_t fps_limit;
 } RuntimeLaunchSpec;
 enum {RUNTIME_HUD_TOP_LEFT,RUNTIME_HUD_TOP_RIGHT,RUNTIME_HUD_BOTTOM_LEFT,RUNTIME_HUD_BOTTOM_RIGHT,RUNTIME_HUD_CORNERS};
@@ -345,6 +345,7 @@ typedef struct {
     uint32_t files,bad_files,exec_fixed;
     uint64_t bytes;
     char gbe[48];                     /* "gbe": gbe_fork tag under APP_PATH_GBE, "" if absent */
+    uint8_t hud_xl;                   /* manifest capability "hud_xl" */
     uint8_t stall_hint;               /* manifest capability "stall_hint" */
 } RuntimeInfo;
 /* Check runtime_dir (selected package when NULL) against its
