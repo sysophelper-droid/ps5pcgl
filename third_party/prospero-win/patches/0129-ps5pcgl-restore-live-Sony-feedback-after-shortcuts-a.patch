@@ -1,0 +1,237 @@
+From aa924869e60839c522a166a3ab5c602ef62c85fa Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Thu, 17 Dec 2026 13:54:10 +0100
+Subject: [PATCH] ps5pcgl: restore live Sony feedback after shortcuts and wait
+ for game content before timing out
+
+---
+ native/pw_wine_display.c     | 15 +++++++++++++
+ native/pw_wine_display.h     |  3 +++
+ native/wine64_main.c         | 40 +++++++++++++++++++++-------------
+ tests/test_pw_wine_display.c | 42 ++++++++++++++++++++++++++++++++++++
+ 4 files changed, 85 insertions(+), 15 deletions(-)
+
+diff --git a/native/pw_wine_display.c b/native/pw_wine_display.c
+index 38ba7cf..7379ddb 100644
+--- a/native/pw_wine_display.c
++++ b/native/pw_wine_display.c
+@@ -594,6 +594,21 @@ int pw_light_owner_back(const PwLightOwner *owner, uint8_t rgb[3])
+     return PW_LIGHT_KEEP;
+ }
+ 
++int pw_wine_pad_poll(PwPadRoute *route, uint32_t identity, uint32_t gen, uint64_t now_ms, int content)
++{
++    if (!route->available && !route->answered && route->asked_ms == UINT64_MAX) {
++        if (!content && identity >= PW_PAD_IDS) return PW_PAD_ROUTE_NONE;
++        route->asked_ms = now_ms;
++    }
++    return pw_pad_route_update(route, identity, gen, now_ms);
++}
++
++void pw_wine_game_motors(uint8_t large, uint8_t small, uint32_t strength, uint8_t *saved_large, uint8_t *saved_small)
++{
++    *saved_large = pw_wine_rumble_strength(large, strength);
++    *saved_small = pw_wine_rumble_strength(small, strength);
++}
++
+ void pw_pad_switch_release(PwLightOwner *owner, PwTriggerExtras *extras)
+ {
+     if (owner) {
+diff --git a/native/pw_wine_display.h b/native/pw_wine_display.h
+index 9a41856..5aff627 100644
+--- a/native/pw_wine_display.h
++++ b/native/pw_wine_display.h
+@@ -207,6 +207,9 @@ int pw_light_owner_back(const PwLightOwner *owner, uint8_t rgb[3]);
+  * in Xbox mode. Then what the pad should show is pw_light_owner_back's (the profile's colour, else the console's) and
+  * pw_trigger_extras_again's. NULLs are ignored. */
+ void pw_pad_switch_release(PwLightOwner *owner, PwTriggerExtras *extras);
++/* A first answer is accepted immediately, but the start timeout waits for game content. */
++int pw_wine_pad_poll(PwPadRoute *route, uint32_t identity, uint32_t gen, uint64_t now_ms, int content);
++void pw_wine_game_motors(uint8_t large, uint8_t small, uint32_t strength, uint8_t *saved_large, uint8_t *saved_small);
+ 
+ /* PS5 PC Game Launcher (input_switch): the input mode switched while the
+  * game runs. Create + Triangle held for hold_ticks (a second) moves to the
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index db73b71..9fe65c6 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -2019,7 +2019,10 @@ static uint64_t dualsense_lights, dualsense_triggers;
+ static void dualsense_feedback_send(PwPadPs5 *pad, const PwDualSenseOutput *out)
+ {
+     uint32_t send = pw_wine_dualsense_feedback(&dualsense_feedback, out);
+-    if (send & PW_DUALSENSE_FEEDBACK_LIGHT) {
++    int flash = 0;
++    if (switch_on) pw_input_switch_feedback(&input_switch, &flash, NULL);
++    /* The owner records the newest colour even while the shortcut is showing its own. */
++    if ((send & PW_DUALSENSE_FEEDBACK_LIGHT) && !flash) {
+         int status = pw_pad_ps5_light(pad, dualsense_feedback.light);
+         if (!dualsense_lights++ || status != PW_OK)
+             PS5LOG_LOG("PW_WINE64 dualsense light=%02x%02x%02x status=%s rc=%d", dualsense_feedback.light[0],
+@@ -2053,7 +2056,8 @@ static void dualsense_feedback_off(PwPadPs5 *pad)
+  * the triggers' effects, which once the game sets them replace PC5's own;
+  * without PC5 (PS5Steam) the light bar and the triggers' effects as the
+  * game sets them. */
+-static void dualsense_effects(PwPadPs5 *pad, const PwDualSenseOutput *out, uint32_t rumble, uint64_t *count)
++static void dualsense_effects(PwPadPs5 *pad, const PwDualSenseOutput *out, uint32_t rumble, uint64_t *count,
++                              uint8_t *game_large, uint8_t *game_small)
+ {
+     uint8_t large = out->motor_large, small = out->motor_small;
+ #ifdef PW_PC5
+@@ -2088,9 +2092,10 @@ static void dualsense_effects(PwPadPs5 *pad, const PwDualSenseOutput *out, uint3
+             trigger_extras_send(pad, triggers, "rumble");
+     }
+     /* PS5Steam: the profile's [input] rumble strength. */
+-    large = pw_wine_rumble_strength(large, rumble);
+-    small = pw_wine_rumble_strength(small, rumble);
+-    int vibrate = pw_pad_ps5_vibrate(pad, large, small);
++    pw_wine_game_motors(large, small, rumble, game_large, game_small);
++    large = *game_large;
++    small = *game_small;
++    int vibrate = switch_on && pw_input_switch_pulsing(&input_switch) ? PW_OK : pw_pad_ps5_vibrate(pad, large, small);
+     if (!(*count)++ || vibrate != PW_OK)
+         PS5LOG_LOG("PW_WINE64 dualsense output set=%#x motors=%u/%u light=%02x%02x%02x triggers=%#x/%#x "
+                    "status=%s rc=%d", (unsigned)out->set, large, small, out->light[0], out->light[1], out->light[2],
+@@ -2173,6 +2178,8 @@ int main(int argc, char **argv)
+     uint8_t game_large = 0, game_small = 0;   /* the rumble the game asks for, at [input] rumble */
+     void (*set_dualsense)(const PwDualSenseState *) = NULL;
+     int (*dualsense_output)(PwDualSenseOutput *) = NULL;
++    int (*output_for)(uint32_t, PwDualSenseOutput *) = NULL;
++    int pad_content = 0;
+     uint64_t dualsense_outputs = 0;
+     uint64_t shown_sequence = 0, shown = 0, posted = 0, refused = 0;
+     VulkanFrames vulkan_frames = { 0 };
+@@ -2356,7 +2363,6 @@ int main(int argc, char **argv)
+         /* fork 0125: the controller switch on the menu's controller page - xinput1_3's device thread from the start
+          * (Wine 1280, 1281), whichever controller the game starts with */
+         if (pad_switch_on) {
+-            extra[config.extra_env_count++] = (PwWineStartEnv){ "PW_PAD_SWITCH", "1" };
+             pad_identity = game_input.mode == PW_GAME_INPUT_DUALSENSE ? PW_PAD_ID_DUALSENSE :
+                            game_input.mode == PW_GAME_INPUT_PLAYSTATION ? PW_PAD_ID_DUALSHOCK4 : PW_PAD_ID_XBOX;
+         }
+@@ -2527,16 +2533,20 @@ int main(int argc, char **argv)
+             set_pad_identity = (uint32_t (*)(uint32_t))(uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_set_pad_identity");
+             pad_identity_present = (uint32_t (*)(uint32_t *))(uintptr_t)pw_prx_lookup(start.descriptor,
+                                                                                 "pw_wine_pad_identity_present");
+-            if (!set_pad_identity || !pad_identity_present) {
++            output_for = (int (*)(uint32_t, PwDualSenseOutput *))
++                (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_dualsense_output_for");
++            const uint32_t gen = set_pad_identity && pad_identity_present && output_for ? set_pad_identity(pad_identity) : 0;
++            if (!gen) {
+                 pad_switch_on = 0;
+                 PS5LOG_LOG("PW_WINE64 pad switch unavailable=sink");
+             } else {   /* the start's identity asked: it routes as a hint until xinput's worker confirms it */
+-                const uint32_t gen = set_pad_identity(pad_identity);
+-                pw_pad_route_init(&pad_route, pad_identity, gen, now_ns() / 1000000ull);
++                extra[config.extra_env_count++] = (PwWineStartEnv){ "PW_PAD_SWITCH", "1" };
++                pw_pad_route_init(&pad_route, pad_identity, gen, UINT64_MAX);
+                 pad_routed = pad_identity;
+             }
+         }
+-        if (game_input.mode == PW_GAME_INPUT_XINPUT || switch_on || pad_switch_on) {
++        if (game_input.mode == PW_GAME_INPUT_XINPUT || pad_switch_on ||
++            (switch_on && game_input.mode != PW_GAME_INPUT_DUALSENSE && game_input.mode != PW_GAME_INPUT_PLAYSTATION)) {
+             set_pad = (void (*)(const PwWinePad *))
+                 (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_set_pad");
+             rumble = (int (*)(uint32_t *, uint32_t *))
+@@ -3409,7 +3419,7 @@ int main(int argc, char **argv)
+             }
+             uint32_t confirmed_gen = 0;
+             const uint32_t confirmed = pad_identity_present(&confirmed_gen);
+-            const int route = pw_pad_route_update(&pad_route, confirmed, confirmed_gen, now_ms);
++            const int route = pw_wine_pad_poll(&pad_route, confirmed, confirmed_gen, now_ms, pad_content);
+             if ((route & PW_PAD_ROUTE_REVERT) && (route & PW_PAD_ROUTE_ASK)) {
+                 pw_pad_route_asked(&pad_route, pad_route.requested, set_pad_identity(pad_route.requested), now_ms);
+                 PS5LOG_LOG("PW_WINE64 pad switch withdrawn=timeout now=%s reverts=%u", pad_switch_name(pad_route.requested),
+@@ -3529,9 +3539,9 @@ int main(int argc, char **argv)
+         if (dualsense_output && pad_status == PW_OK) {
+             PwDualSenseOutput out;
+             /* fork 0125: what a game sent the DualSense or DualShock 4 it no longer has is dropped */
+-            if (dualsense_output(&out) && (!pad_switch_on || pw_pad_switch_routes_dualsense(pad_routed))) {
++            if (pad_switch_on ? output_for(pad_routed, &out) : dualsense_output(&out)) {
+                 pw_dualsense_summary_output(&ds_summary, &out);
+-                dualsense_effects(&pad, &out, game_input.rumble, &dualsense_outputs);
++                dualsense_effects(&pad, &out, game_input.rumble, &dualsense_outputs, &game_large, &game_small);
+             }
+         }
+         /* players4: controllers 1..3, each its user's pad with the profile's dead zones, and the rumble the
+@@ -3612,8 +3622,7 @@ int main(int argc, char **argv)
+             uint32_t left, right;
+             if (rumble && rumble(&left, &right) == 1 && (!pad_switch_on || pw_pad_switch_routes_xinput(pad_routed))) {
+                 PwPadPs5Trigger triggers[2];
+-                game_large = pw_wine_rumble_strength((uint8_t)(left >> 8), game_input.rumble);
+-                game_small = pw_wine_rumble_strength((uint8_t)(right >> 8), game_input.rumble);
++                pw_wine_game_motors((uint8_t)(left >> 8), (uint8_t)(right >> 8), game_input.rumble, &game_large, &game_small);
+                 /* While the switch's pulses play, the game's rumble waits. */
+                 int vibrate = switch_on && pw_input_switch_pulsing(&input_switch) ? PW_OK :
+                               pw_pad_ps5_vibrate(&pad, game_large, game_small);
+@@ -3691,6 +3700,7 @@ int main(int argc, char **argv)
+             }
+             const int legacy_content = !vulkan_frames.stats && loading.presenting_since &&
+                                        now - loading.presenting_since >= PW_WINE64_PRESENTING_MS * 1000000ull;
++            if (game_frame || swapchain_frame || legacy_content) pad_content = 1;
+             unsigned events = pw_stall_present_tick(&stall, now, game_frame, swapchain_frame, swapchain_flips,
+                                                     legacy_content, &after);
+             if (events & PW_STALL_ENDED)
+diff --git a/tests/test_pw_wine_display.c b/tests/test_pw_wine_display.c
+index 0b28478..f2620b3 100644
+--- a/tests/test_pw_wine_display.c
++++ b/tests/test_pw_wine_display.c
+@@ -752,6 +752,47 @@ static void test_light_owner(void)
+ /* PS5 PC Game Launcher: a dualsense session's summary, counts only. */
+ /* fork 0125: the controller switch leaves the DualSense/DualShock 4 for the Xbox controller - the game's light bar
+  * and trigger effects were its device's: the profile's colour and effect apply again (through the owner only). */
++static void test_pad_start_and_shortcut(void)
++{
++    PwPadRoute route;
++    pw_pad_route_init(&route, PW_PAD_ID_DUALSENSE, 1, UINT64_MAX);
++    assert(!pw_wine_pad_poll(&route, PW_PAD_ID_KEEP, 0, 34000, 0) && !route.reverts);
++    assert(!pw_wine_pad_poll(&route, PW_PAD_ID_KEEP, 0, 41000, 1));
++    assert(!pw_wine_pad_poll(&route, PW_PAD_ID_KEEP, 0, 45999, 1));
++    assert(pw_wine_pad_poll(&route, PW_PAD_ID_KEEP, 0, 46000, 1) & PW_PAD_ROUTE_UNAVAILABLE);
++    assert(pw_wine_pad_poll(&route, PW_PAD_ID_DUALSENSE, 1, 47000, 1) & PW_PAD_ROUTE_DONE);
++    pw_pad_route_init(&route, PW_PAD_ID_XBOX, 1, UINT64_MAX);
++    assert(pw_wine_pad_poll(&route, PW_PAD_ID_XBOX, 1, 34000, 0) == PW_PAD_ROUTE_DONE && !route.reverts);
++    pw_pad_route_asked(&route, PW_PAD_ID_DUALSENSE, 2, 35000);
++    assert(pw_wine_pad_poll(&route, PW_PAD_ID_XBOX, 1, 40000, 0) & PW_PAD_ROUTE_REVERT);
++
++    PwInputSwitch s;
++    PwLightOwner owner;
++    uint8_t cover[3] = {2,3,4}, rgb[3], large, small;
++    PwDualSenseOutput out = {.set = PW_DUALSENSE_LIGHT | PW_DUALSENSE_MOTORS, .light = {9,8,7},
++                             .motor_large = 120, .motor_small = 60};
++    pw_light_owner_init(&owner, cover);
++    pw_light_owner_output(&owner, &out);
++    pw_wine_game_motors(out.motor_large, out.motor_small, 50, &large, &small);
++    pw_input_switch_init(&s, PW_INPUT_SWITCH_XINPUT, 2);
++    for (int pass = 0; pass < 2; ++pass) {
++        assert(pw_input_switch_select(&s, pass ? PW_INPUT_SWITCH_KEYBOARD : PW_INPUT_SWITCH_MIXED));
++        assert(pw_input_switch_pulsing(&s));
++        if (pass) {
++            out.light[0] = 33;
++            pw_light_owner_output(&owner, &out);
++            pw_wine_game_motors(0, 42, 50, &large, &small);
++        }
++        for (int t = 0; t <= PW_INPUT_SWITCH_LIGHT_TICKS; ++t) {
++            PwInputSwitchView v;
++            pw_input_switch_tick(&s, 0, 0, 0, &v);
++        }
++        assert(!s.since && !pw_input_switch_pulsing(&s));
++        assert(pw_light_owner_back(&owner, rgb) == PW_LIGHT_GAME && !memcmp(rgb, out.light, 3));
++        assert(large == (pass ? 0 : 60) && small == (pass ? 21 : 30));
++    }
++}
++
+ static void test_pad_switch_release(void)
+ {
+     static const uint8_t cover[3] = { 0x10, 0x20, 0x30 };
+@@ -1056,6 +1097,7 @@ int main(void)
+     test_trigger_extras();
+     test_trigger_extras_menu_and_back();
+     test_light_owner();
++    test_pad_start_and_shortcut();
+     test_pad_switch_release();
+     test_input_switch();
+     test_stick_buttons();
+-- 
+2.55.0
+

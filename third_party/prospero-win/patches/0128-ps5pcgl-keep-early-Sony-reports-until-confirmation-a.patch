@@ -1,0 +1,273 @@
+From c8297ca5b0d0f0305908317735467a7a9d741c9d Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Thu, 17 Dec 2026 13:50:09 +0100
+Subject: [PATCH] ps5pcgl: keep early Sony reports until confirmation and
+ retain fixed HID without the switch
+
+---
+ tests/test_pw_pad_switch.c                    |  6 ++
+ tests/test_pw_wine_sink.c                     | 31 +++++++++
+ tools/build_wine_ps5.sh                       |  2 +-
+ ...ed-hid-when-switching-is-unavailable.patch | 63 +++++++++++++++++++
+ wine/ps5/input/pw_pad_switch.h                | 10 +++
+ wine/ps5/pw_wine_sink.c                       | 38 +++++++++--
+ wine/ps5/pw_wine_sink.h                       |  1 +
+ 7 files changed, 146 insertions(+), 5 deletions(-)
+ create mode 100644 wine/patches/1282-xinput-ps5-keep-the-title-s-fixed-hid-when-switching-is-unavailable.patch
+
+diff --git a/tests/test_pw_pad_switch.c b/tests/test_pw_pad_switch.c
+index 91b4cbf..c56af48 100644
+--- a/tests/test_pw_pad_switch.c
++++ b/tests/test_pw_pad_switch.c
+@@ -48,6 +48,12 @@ static void test_device(void)
+     assert(pw_pad_switch_owns_hid(0, 0, 0) && pw_pad_switch_owns_hid(0, 1, 0));
+     assert(!pw_pad_switch_owns_hid(1, 1, 1) && !pw_pad_switch_owns_hid(1, 0, 0));
+     assert(pw_pad_switch_owns_hid(1, 0, 1));
++    for (int child = 0; child <= 1; ++child) for (int mode = 0; mode <= 1; ++mode) {
++        assert(pw_pad_start(child, mode, 1, 1) == (child ? PW_PAD_SKIP : PW_PAD_LIVE));
++        int fixed = !child && mode ? PW_PAD_FIXED : PW_PAD_SKIP;
++        assert(pw_pad_start(child, mode, 1, 0) == fixed);
++        assert(pw_pad_start(child, mode, 0, 1) == fixed);
++    }
+     assert(pw_pad_switch_device(PW_PAD_ID_XBOX, 0) == PW_PAD_DEVICE_NONE);
+     assert(pw_pad_switch_device(PW_PAD_ID_XBOX, 1) == PW_PAD_DEVICE_XBOX360);
+     assert(pw_pad_switch_device(PW_PAD_ID_DUALSENSE, 0) == PW_PAD_DEVICE_DUALSENSE);
+diff --git a/tests/test_pw_wine_sink.c b/tests/test_pw_wine_sink.c
+index 59b9812..34a652b 100644
+--- a/tests/test_pw_wine_sink.c
++++ b/tests/test_pw_wine_sink.c
+@@ -510,6 +510,37 @@ static void test_pad_identity(void)
+         assert(pw_wine_pad_identity_present(&cg) == PW_PAD_ID_DUALSHOCK4 && cg == g1 && pw_wine_dualsense(&read));
+     }
+     assert(pw_wine_pad_identity(PW_PAD_ID_KEEP, 0, NULL) == PW_PAD_ID_DUALSHOCK4);
++    {
++        PwDualSenseOutput out = {0};
++        uint8_t ds[PW_DUALSENSE_OUTPUT_SIZE] = {2, 0x0c, 0x14};
++        uint8_t motors[] = {2, 3, 0, 9, 21};
++        uint8_t ds4[PW_DUALSHOCK4_OUTPUT_SIZE] = {5,3,0,0,11,22,4,5,6};
++        ds[11]=1; ds[22]=2; ds[44]=3; ds[45]=4; ds[46]=5; ds[47]=6;
++        g1=pw_wine_set_pad_identity(PW_PAD_ID_XBOX);
++        (void)pw_wine_pad_identity(PW_PAD_ID_XBOX,g1,NULL);
++        assert(!pw_wine_dualsense_report(ds4,sizeof(ds4)));
++        g2=pw_wine_set_pad_identity(PW_PAD_ID_DUALSENSE);
++        assert(pw_wine_dualsense_report(ds,sizeof(ds)));
++        assert(pw_wine_dualsense_report(motors,sizeof(motors)));
++        assert(!pw_wine_dualsense_output_for(PW_PAD_ID_XBOX,&out));
++        assert(!pw_wine_dualsense_output_for(PW_PAD_ID_DUALSENSE,&out));
++        (void)pw_wine_pad_identity(PW_PAD_ID_DUALSENSE,g2,NULL);
++        assert(!pw_wine_dualsense_output_for(PW_PAD_ID_XBOX,&out));
++        assert(pw_wine_dualsense_output_for(PW_PAD_ID_DUALSENSE,&out));
++        assert(out.motor_large==21 && out.motor_small==9 && out.trigger[1][0]==1 && out.trigger[0][0]==2);
++        assert(out.player_leds==3 && out.light[0]==4 && out.light[2]==6);
++        assert(!pw_wine_dualsense_output_for(PW_PAD_ID_DUALSENSE,&out));
++        g1=pw_wine_set_pad_identity(PW_PAD_ID_DUALSHOCK4);
++        assert(pw_wine_dualsense_report(ds4,sizeof(ds4)));
++        g2=pw_wine_set_pad_identity(PW_PAD_ID_DUALSHOCK4);
++        (void)pw_wine_pad_identity(PW_PAD_ID_DUALSHOCK4,g1,NULL);
++        (void)pw_wine_pad_identity(PW_PAD_ID_DUALSHOCK4,g2,NULL);
++        assert(!pw_wine_dualsense_output_for(PW_PAD_ID_DUALSHOCK4,&out));
++        assert(!pw_wine_dualsense_report(ds,sizeof(ds)));
++        assert(pw_wine_dualsense_report(ds4,sizeof(ds4)));
++        assert(!pw_wine_dualsense_output_for(PW_PAD_ID_DUALSENSE,&out));
++        assert(pw_wine_dualsense_output_for(PW_PAD_ID_DUALSHOCK4,&out) && out.motor_large==22 && !out.trigger[0][0]);
++    }
+     pw_wine_set_pad(NULL);
+     pw_wine_set_dualsense(NULL);
+ }
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index cb94faa..528832e 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -637,7 +637,7 @@ if [ "$prx_status" = 0 ]; then
+         pw_wine_set_present_sink pw_wine_set_present_pace pw_wine_post_input pw_wine_sink_stats \
+         pw_wine_present pw_wine_next_input pw_wine_input_fd \
+         pw_wine_set_pad pw_wine_rumble pw_wine_pad pw_wine_set_rumble \
+-        pw_wine_set_dualsense pw_wine_dualsense_output pw_wine_dualsense pw_wine_dualsense_report \
++        pw_wine_set_dualsense pw_wine_dualsense_output pw_wine_dualsense_output_for pw_wine_dualsense pw_wine_dualsense_report \
+         pw_wine_dualsense_reads pw_wine_dualsense_read_count \
+         pw_wine_set_pad_identity pw_wine_pad_identity pw_wine_pad_identity_present \
+         pw_wine_input_api pw_wine_input_focus pw_wine_input_stats pw_wine_pad_changes \
+diff --git a/wine/patches/1282-xinput-ps5-keep-the-title-s-fixed-hid-when-switching-is-unavailable.patch b/wine/patches/1282-xinput-ps5-keep-the-title-s-fixed-hid-when-switching-is-unavailable.patch
+new file mode 100644
+index 0000000..eec6773
+--- /dev/null
++++ b/wine/patches/1282-xinput-ps5-keep-the-title-s-fixed-hid-when-switching-is-unavailable.patch
+@@ -0,0 +1,63 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Thu, 17 Dec 2026 12:48:38 +0000
++Subject: [PATCH] xinput: PS5: keep the title's fixed HID if switching is
++ unavailable.
++
++The first request can be absent or unsupported by the loaded sink. Keep the configured device and skip the switch worker in that case. Check the native helper marker too, even when Wine does not pass it on to the Windows environment. Nothing changes off the console.
++---
++ dlls/xinput1_3/dualsense.c | 18 +++++++++++-------
++ dlls/xinput1_3/unixlib.c   |  3 +++
++ 2 files changed, 14 insertions(+), 7 deletions(-)
++
++diff --git a/dlls/xinput1_3/dualsense.c b/dlls/xinput1_3/dualsense.c
++index 44b9ce1..0800999 100644
++--- a/dlls/xinput1_3/dualsense.c
+++++ b/dlls/xinput1_3/dualsense.c
++@@ -1547,14 +1547,18 @@ void dualsense_start(void)
++         ERR( "no Unix library, status %#lx: no DualSense\n", status );
++         return;
++     }
++-    /* Only the title may create this HID or its registry keys. A helper
++-     * has no local request even if its Windows environment omits PW_CHILD. */
++-    if (switching && (ds_call( unix_pad_identity, &identity_params ) ||
++-                      !pw_pad_switch_owns_hid( switching, pw_xinput_hid_is_one( env_value( L"PW_CHILD",
++-                          pad_switch_value, sizeof(pad_switch_value) ) ), identity_params.wanted_gen )))
+++    if (switching)
++     {
++-        switching = FALSE;
++-        return;
+++        int child = pw_xinput_hid_is_one( env_value( L"PW_CHILD", pad_switch_value, sizeof(pad_switch_value) ) );
+++        int decision;
+++
+++        status = ds_call( unix_pad_identity, &identity_params );
+++        /* Native helpers can lack PW_CHILD in the Windows environment. */
+++        decision = pw_pad_start( child || status == STATUS_ACCESS_DENIED, mode != PW_XINPUT_HID_NONE,
+++                                 !status, identity_params.wanted_gen );
+++        switching = decision == PW_PAD_LIVE;
+++        if (decision == PW_PAD_SKIP) return;
+++        if (!switching) MESSAGE( "xinput: controller switching unavailable, using fixed HID\n" );
++     }
++     if (!(ds.in = malloc( 4096 ))) return;
++     ds.in_capacity = 4096;
++diff --git a/dlls/xinput1_3/unixlib.c b/dlls/xinput1_3/unixlib.c
++index bce9193..1a89abc 100644
++--- a/dlls/xinput1_3/unixlib.c
+++++ b/dlls/xinput1_3/unixlib.c
++@@ -24,6 +24,7 @@
++ 
++ #include <dlfcn.h>
++ #include <stdarg.h>
+++#include <stdlib.h>
++ #include <string.h>
++ 
++ #include "ntstatus.h"
++@@ -237,6 +238,8 @@ static NTSTATUS pad_identity( void *args )
++ 
++     if (!looked)
++     {
+++        /* pw_child sets this before Wine starts, independently of the PE environment. */
+++        if (pw_xinput_hid_is_one( getenv( "PW_CHILD" ) )) return STATUS_ACCESS_DENIED;
++         title_pad_identity = dlsym( RTLD_DEFAULT, "pw_wine_pad_identity" );
++         looked = 1;
++     }
+diff --git a/wine/ps5/input/pw_pad_switch.h b/wine/ps5/input/pw_pad_switch.h
+index f61c6d1..f8213cb 100644
+--- a/wine/ps5/input/pw_pad_switch.h
++++ b/wine/ps5/input/pw_pad_switch.h
+@@ -39,6 +39,16 @@ static inline int pw_pad_switch_owns_hid(int switching, int child, uint32_t gene
+     return !switching || (!child && generation != 0);
+ }
+ 
++/* A helper never owns a switched device. A title whose switch cannot
++ * start may still create its configured, fixed HID device. */
++enum { PW_PAD_SKIP, PW_PAD_FIXED, PW_PAD_LIVE };
++static inline int pw_pad_start(int child, int has_mode, int ok, uint32_t generation)
++{
++    if (child) return PW_PAD_SKIP;
++    if (ok && pw_pad_switch_owns_hid(1, child, generation)) return PW_PAD_LIVE;
++    return has_mode ? PW_PAD_FIXED : PW_PAD_SKIP;
++}
++
+ /* The HID device of an identity in xinput's thread: the Xbox controller has one only with its HID
+  * gamepad on (PW_XINPUT_HID=1, or after a DualSense/DS4 start), else none. */
+ enum { PW_PAD_DEVICE_NONE = 0, PW_PAD_DEVICE_DUALSENSE, PW_PAD_DEVICE_DUALSHOCK4, PW_PAD_DEVICE_XBOX360 };
+diff --git a/wine/ps5/pw_wine_sink.c b/wine/ps5/pw_wine_sink.c
+index ff681f0..45dd281 100644
+--- a/wine/ps5/pw_wine_sink.c
++++ b/wine/ps5/pw_wine_sink.c
+@@ -30,6 +30,9 @@ static uint32_t pads_wanted;   /* atomic */
+ static pthread_mutex_t dualsense_lock=PTHREAD_MUTEX_INITIALIZER;
+ static PwDualSenseState dualsense_state;
+ static PwDualSenseOutput dualsense_out;
++/* The new HID can receive writes before the raw input thread confirms
++ * arrival. Only the current request owns this slot (identity_lock). */
++static PwDualSenseOutput pad_pending;
+ static uint32_t dualsense_out_seen;
+ static uint32_t dualsense_reads;   /* atomic: read at the game's end, without a lock */
+ /* fork 0125 (Codex reviews): the title's requests, numbered; the identity xinput's thread confirmed for the generation
+@@ -331,11 +334,22 @@ int pw_wine_dualsense_report(const uint8_t *report,uint32_t size)
+ {
+     int asked;
+     if(!report)return 0;
++    const uint32_t id=size && report[0]==0x05?PW_PAD_ID_DUALSHOCK4:PW_PAD_ID_DUALSENSE;
++    pthread_mutex_lock(&identity_lock);
++    const uint32_t route=__atomic_load_n(&pad_route_now,__ATOMIC_ACQUIRE);
++    PwDualSenseOutput *out=&dualsense_out;
++    if(route!=PW_PAD_ID_KEEP && id!=route) {
++        if(id!=pad_identity_wanted || pad_confirmed_gen==pad_identity_gen) {
++            pthread_mutex_unlock(&identity_lock);
++            return 0;   /* late write from the old device */
++        }
++        out=&pad_pending;
++    }
+     pthread_mutex_lock(&dualsense_lock);
+-    /* PS5 PC Game Launcher (pad_playstation): a DualShock 4's report 5 the same way. */
+-    asked=size && report[0]==0x05?pw_dualshock4_parse_output(report,size,&dualsense_out):
+-          pw_dualsense_parse_output(report,size,&dualsense_out);
++    asked=id==PW_PAD_ID_DUALSHOCK4?pw_dualshock4_parse_output(report,size,out):
++          pw_dualsense_parse_output(report,size,out);
+     pthread_mutex_unlock(&dualsense_lock);
++    pthread_mutex_unlock(&identity_lock);
+     return asked;
+ }
+ void pw_wine_dualsense_reads(uint32_t reads)
+@@ -360,7 +374,9 @@ static void route_update(void)
+     if(pad_states[0].connected && pw_pad_switch_routes_xinput(before)!=pw_pad_switch_routes_xinput(after))changed=1;
+     pthread_mutex_unlock(&lock);
+     pthread_mutex_lock(&dualsense_lock);
+-    memset(&dualsense_out,0,sizeof(dualsense_out));
++    if(after==pad_identity_wanted && pad_confirmed_gen==pad_identity_gen)
++        dualsense_out=pad_pending;
++    else memset(&dualsense_out,0,sizeof(dualsense_out));
+     dualsense_out_seen=0;
+     if(dualsense_state.connected && pw_pad_switch_routes_dualsense(before)!=pw_pad_switch_routes_dualsense(after))changed=1;
+     pthread_mutex_unlock(&dualsense_lock);
+@@ -371,6 +387,7 @@ uint32_t pw_wine_set_pad_identity(uint32_t identity)
+     uint32_t gen;
+     if(identity>=PW_PAD_IDS)return 0;
+     pthread_mutex_lock(&identity_lock);
++    memset(&pad_pending,0,sizeof(pad_pending));   /* supersede even a request for the same identity */
+     pad_identity_wanted=identity;
+     gen=pad_identity_gen=pad_identity_gen+1?pad_identity_gen+1:1;   /* 0 is never a request */
+     if(pad_identity_hint==PW_PAD_ID_KEEP)pad_identity_hint=identity;   /* the start's: routes until confirmed */
+@@ -431,6 +448,19 @@ int pw_wine_dualsense_output(PwDualSenseOutput *output)
+     return changed;
+ }
+ 
++/* Checking the route and consuming the report must be atomic with
++ * confirmation. Otherwise an old title tick can eat the first write. */
++int pw_wine_dualsense_output_for(uint32_t route,PwDualSenseOutput *output)
++{
++    int changed=0;
++    pthread_mutex_lock(&identity_lock);
++    if(route<PW_PAD_IDS && pw_pad_switch_routes_dualsense(route) &&
++       route==__atomic_load_n(&pad_route_now,__ATOMIC_ACQUIRE))
++        changed=pw_wine_dualsense_output(output);
++    pthread_mutex_unlock(&identity_lock);
++    return changed;
++}
++
+ int pw_wine_rumble_at(uint32_t index,uint32_t *left,uint32_t *right)
+ {
+     int changed=0;
+diff --git a/wine/ps5/pw_wine_sink.h b/wine/ps5/pw_wine_sink.h
+index ca6eb93..c40197a 100644
+--- a/wine/ps5/pw_wine_sink.h
++++ b/wine/ps5/pw_wine_sink.h
+@@ -119,6 +119,7 @@ void pw_wine_set_dualsense(const PwDualSenseState *state);
+ /* 1 and what the game's output reports asked (motors, light bar, the
+  * triggers' effects) when it changed since the last call, else 0. */
+ int pw_wine_dualsense_output(PwDualSenseOutput *output);
++int pw_wine_dualsense_output_for(uint32_t route,PwDualSenseOutput *output);
+ /* PS5 PC Game Launcher: how many input reports games have taken from the
+  * DualSense so far, as xinput last said (patch 0920); 0 until it does. */
+ uint32_t pw_wine_dualsense_read_count(void);
+-- 
+2.55.0
+

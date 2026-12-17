@@ -13,7 +13,7 @@ PATCHES = ROOT / 'third_party/prospero-win/patches'
 VERSION, PREVIOUS = '0.2.0-ps5pcgl.40', '0.2.0-ps5pcgl.39'
 CAPS = {123: 'hud_xl', 124: 'stall_hint', 125: 'pad_switch'}
 FORK = ROOT / '.local/fork'
-TITLE_BUILD = '8904f9dd91ff361b120dd0d1a85e62d580cfb587'
+TITLE_BUILD = 'aa924869e60839c522a166a3ab5c602ef62c85fa'
 PACKAGE = OUT / f'package/{VERSION}-in-title'
 RELEASE = ROOT / f'dist/release/runtime-{VERSION}'
 
@@ -63,6 +63,23 @@ class Runtime40(unittest.TestCase):
         self.assertIn('pw_wine_dualsense_mapped(seen, &game_input, pad_idle, &state)', additions)
         self.assertRegex(additions, r'if \(!pad_switch_on\) \{\s+if .*pw_input_switch_select')
 
+    def test_controller_output_and_startup(self):
+        for number, tokens in (
+            (128, ('1282-xinput-', 'pw_pad_start(', 'STATUS_ACCESS_DENIED', 'pad_pending', 'pw_wine_dualsense_output_for')),
+            (129, ('pw_wine_pad_poll(&pad_route', 'output_for(pad_routed, &out)', 'pw_wine_game_motors(',
+                   'pw_input_switch_pulsing(&input_switch)', 'game_frame || swapchain_frame || legacy_content')),
+        ):
+            entry = self.fork['patches'][number - 2]
+            path = PATCHES / entry['file']
+            self.assertTrue(path.name.startswith(f'{number:04d}-'))
+            self.assertEqual(entry['sha256'], sha256(path))
+            self.assertEqual(entry['capabilities'], [])
+            added = '\n'.join(line for line in path.read_text().splitlines() if line.startswith('+'))
+            for token in tokens:
+                self.assertIn(token, added)
+        self.assertLess(added.index('if (!gen)'), added.index('"PW_PAD_SWITCH"'))
+        self.assertTrue(any(row.startswith('1282 ') for row in self.lock['wine_ps5']['wine_series']['added']))
+
     def test_pins_and_rollback(self):
         old = self.fork['previous'][PREVIOUS]
         self.assertEqual(old['eboot_sha256'], '7b94ff02f378bb9d717f41678974f78b98076a3350e87df48f9d078093cf6a7a')
@@ -73,8 +90,8 @@ class Runtime40(unittest.TestCase):
         series = wine['wine_series']
         self.assertEqual(series['previous'][PREVIOUS]['patches'], 288)
         here = series if current else series['previous'].get(VERSION, series)
-        self.assertEqual(here['patches'], 290)
-        self.assertEqual(here['sha256'], '6751f46a59eb35dc8eeac9b6876d0968c6377b5ca49d2682c0f683b170ad2fc9')
+        self.assertEqual(here['patches'], 291)
+        self.assertEqual(here['sha256'], 'ff07be2c442d12c7755e36cf70cf8b212cb98c5850ab0f8387da5e0ede8645b3')
         for arch in ('x86_64-windows', 'i386-windows'):
             for dll in ('ntdll.dll', 'xinput1_3.dll'):
                 self.assertIn(f'{arch}/{dll}', wine['previous_modules_sha256'][PREVIOUS])

@@ -11,7 +11,7 @@ PS5 trials await the owner's approval.
 | --- | --- | --- |
 | 0123 | `hud_xl` | `[hud]` → `size = 3` |
 | 0124 | `stall_hint` | `[stall]` → `text_hint` |
-| 0125–0127, Wine 1280–1281 | `pad_switch` | `[overlay]` → `pad_switch = on` |
+| 0125–0129, Wine 1280–1282 | `pad_switch` | `[overlay]` → `pad_switch = on` |
 
 The launcher reads three separate flags outside the 32-bit mask. With older HUD parsers it selects size 2 in place of 3. The hint and controller switch each require their own flag.
 
@@ -33,13 +33,17 @@ The menu enables switching after the first confirmation. It accepts a confirmati
 
 The Raw Input queue preserves arrival and removal order. Notifications wait in the queue while there is no foreground window. Wine continues refreshing the device list and confirming switches. Switching pauses before the 64-slot queue fills. Reports and window messages wait up to 2 s for refresh. After a change, window discovery repeats every 5 s. Windows may receive a message even without registration. Some games enumerate controllers only at startup.
 
+**Patches 0128–0129 and Wine 1282.** The title enables switching only after the sink accepts the initial request. If the Wine identity call fails or returns no generation, the title can still create the configured fixed HID. A helper has no claim on the switched device, even when only its native environment identifies it as a child. Without an initial reply, the five-second timeout starts with game content (GDI or Vulkan). An earlier reply takes effect immediately. Subsequent requests still time out five seconds after selection.
+
+The sink merges reports from the requested Sony device until the matching confirmation. A superseding request discards pending writes. The title consumes output only for the confirmed route. Holding Create + △ temporarily shows the mode colour and plays confirmation pulses. Once each effect ends, the latest game colour and motor levels return, including changes made during the shortcut. Trigger effects remain independent. The sink preserves the player LED field. The title does not drive the individual player LEDs.
+
 ## 3. Host checks
 
-`scripts/fork.py check --wine` checked 126 patches. C tests with ASan/UBSan covered the HUD image, hint and timer, game profile, controller routing, superseded requests, rollback, queue and windows. `tests/test_runtime40.py` checks pins and local archives.
+`scripts/fork.py check --wine` checked 128 patches. C tests with ASan/UBSan covered the HUD image, hint and timer, game profile, controller routing, superseded requests, rollback, queue and windows. `tests/test_runtime40.py` checks pins and local archives.
 
 ## 4. Builds
 
-Title build ID `8904f9dd91ff361b120dd0d1a85e62d580cfb587`. Wine series (290 patches) `6751f46a59eb35dc8eeac9b6876d0968c6377b5ca49d2682c0f683b170ad2fc9`. The Wine modules came from two matching overnight builds. After patch 0127 we built both title variants and archives once, without a second reproducibility run.
+Title build ID `aa924869e60839c522a166a3ab5c602ef62c85fa`. Wine series (291 patches) `ff07be2c442d12c7755e36cf70cf8b212cb98c5850ab0f8387da5e0ede8645b3`. One daytime build after the review, without a second run to compare digests.
 
 | Step | Command | Result |
 | --- | --- | --- |
@@ -51,30 +55,30 @@ Title build ID `8904f9dd91ff361b120dd0d1a85e62d580cfb587`. Wine series (290 patc
 
 | File | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `title/eboot.bin` | 359391 | `90d8e866e407b946e7c33042aec0d9c298ba5619923b2c551398365aef42b4af` |
+| `title/eboot.bin` | 359759 | `37c170ec026219831d5e614ff71ea5bd8bc85313a1ada3fd9fa00b414ad0bf47` |
 | `pw_child.elf` | 205816 | `d9f18517206b0f2f171b02e47f34304c7dd79cd102379346d26476b08b7648a5` |
-| `pw.bin` | 360207 | `d8d2e1783251a5f4286dd14a1499dafb54aa27053154ddc58c5363376874ac10` |
-| `in-title ZIP` | 374498610 | `ee1fc7ba0a87a8960b700a8cf5451ce9980becd2f966eb5e98582cbd31b3833a` |
-| `package.json` | 21304 | `27860dd318698d22566f278961758f022e577f5e2b2b4cab26960311680914fa` |
-| `runtime ZIP` | 374311845 | `6e025968051843424d183154fd4e2d253176ef51f39c055191c61ed8673a6cbe` |
-| `ps5pcgl-runtime.json` | 502538 | `5c4f38f28e8567bcbe9d9ce819a87b05e0c115f01e3c522d51b26586190442b1` |
+| `pw.bin` | 360527 | `8539b08cf93ef88361961a04ca1e5e36f0ae36721ee07840043fcb685bc47c43` |
+| `in-title ZIP` | 374509741 | `a5bcaf3b0977205fc9d65cdcbde557ec8aa8cc6f2934bc38f8a9761c9e06965a` |
+| `package.json` | 21304 | `bf1d2fb25cc9f3cc932ebfc33a1cb921315966b0a7031d62d686db10508182fd` |
+| `runtime ZIP` | 374322765 | `c2c8b4c9e733bdf4d45e49edbd28c7bee210ea4f2107c25db24c95e683b35440` |
+| `ps5pcgl-runtime.json` | 503258 | `a3786e0f236b8004c296ea67773ec69c8ded12e3a9f653879c9f64fe6923c553` |
 | `template-build ZIP` | 150557642 | `72dbb1426ba1d9e7795e97772b2c2db7ca124f5b5e3759daca5435ee6e74af19` |
 | `template ZIP` | 150526682 | `f2a94b71837563d60b06888caef1495965e1cf9035f4a369a60bc54721131eab` |
-| `release.json` | 1532 | `49c57f686ab1c2d98ea8bd5f333e963145ffe5cc9ac2e05616b4b30a70cabce9` |
-| `UPSTREAM-0.2.0-ps5pcgl.40.json` | 315394 | `0df0c4fe1e23be6c91c98246551964562ec8b990abcca37ce001c84eddb2250f` |
-| `x86_64-unix/ntdll.prx` | 898066 | `f967db59ef629bb10415751fdfdf98174f88fda3abe22118a116e0df2cef9864` |
-| `x86_64-unix/xinput1_3.prx` | 11334 | `3337ecd7c851030b9a7b4ab1459d88e1e005b819c5d93871a4ee97096a3b1fcf` |
+| `release.json` | 1532 | `10c5220a429be7d4ece9c205e026c8d53ce1f2f160b4dee0871dc9a8fc774dc3` |
+| `UPSTREAM-0.2.0-ps5pcgl.40.json` | 316331 | `cb9969bbd62b61f5a8ce6bd8e9043e18eb880f91ebec1d983e44ae4db524ce65` |
+| `x86_64-unix/ntdll.prx` | 898642 | `a3d9930e100cb0a0fe5633e8bbf4785e5bc59e9112ff2a4f22eeced84b250aba` |
+| `x86_64-unix/xinput1_3.prx` | 11430 | `35010027815139bb48ad39e88a0e3e02219e3a86aea69dc858eac8d05eade62f` |
 | `x86_64-windows/ntdll.dll` | 4804552 | `3494d78e0f55989924e7a8c13d26a2695f7cde3562615f7dc2445845c8112d16` |
-| `x86_64-windows/xinput1_3.dll` | 651474 | `c6d8983a9333965f51ea6a7c9ff6a728aa6dbc50648c185701357d2ef1f3f967` |
+| `x86_64-windows/xinput1_3.dll` | 655570 | `0ade7e67a2fe5905bcf5de8b89fbd1e2547188ab3234b0614fbc589abed624ef` |
 | `i386-windows/ntdll.dll` | 3793502 | `800687fb81de614cbc83a91b3c2b6ddf7233972664d7a857c9ce3093d613e838` |
-| `i386-windows/xinput1_3.dll` | 574635 | `a6f37d23c01afb836e9416804bde993220687a971d3e672dcfc0529c7f48616f` |
+| `i386-windows/xinput1_3.dll` | 574635 | `aae5db11b334616788069047393b5705989aaa88493585f6de9b58747be14320` |
 | `x86_64-windows/dinput.dll` | 1792176 | `471273df0bc6f872c93e6db17f6778a8bc1bbaed6a104f3a23da04682d2930fd` |
 | `i386-windows/dinput.dll` | 1506822 | `3d24d96c721fa565bbfb965ed88315a80ab667a1ed4b52721df818654acfb879` |
 | `x86_64-windows/dinput8.dll` | 1787532 | `1f546d0bd8eebfea206d7235809512d98abfaed0411e871dc89f3b2d75b6b12e` |
 | `i386-windows/dinput8.dll` | 1502420 | `29e009cd69dac062a86646f1061a4ab1884f77b6352b5dffb3e609995c98d2b1` |
 | `x86_64-windows/windows.gaming.input.dll` | 1815488 | `89230be46ba507103b30ff7891c248f7a799a5065c66f467fc503becffcb7f80` |
 | `i386-windows/windows.gaming.input.dll` | 1470935 | `b4922759af4e020de23455863915c773ee97c51aa216fb990161dc31e1c6f955` |
-| `x86_64-unix/ntdll.prx.elf` | 1020884 | `78d1b35d77ac6ea5d7d2ca8e2efc7c07139cafed4091ce48a4cf19f92ea61d30` |
+| `x86_64-unix/ntdll.prx.elf` | 1021028 | `badde61285013ca9da7d4c065377ffb4893687834fcda61dc0d1262736760f72` |
 
 ## 5. Console trial and rollback
 

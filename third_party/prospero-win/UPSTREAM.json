@@ -51,8 +51,8 @@
       "stall_hint",
       "pad_switch"
     ],
-    "eboot_sha256": "90d8e866e407b946e7c33042aec0d9c298ba5619923b2c551398365aef42b4af",
-    "eboot_build_id": "8904f9dd91ff361b120dd0d1a85e62d580cfb587",
+    "eboot_sha256": "37c170ec026219831d5e614ff71ea5bd8bc85313a1ada3fd9fa00b414ad0bf47",
+    "eboot_build_id": "aa924869e60839c522a166a3ab5c602ef62c85fa",
     "child_loader_sha256": "d9f18517206b0f2f171b02e47f34304c7dd79cd102379346d26476b08b7648a5",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
@@ -877,6 +877,18 @@
         "sha256": "d63003760980ccdfc5fbd2cf7969df24c56652f2dc599b79a84d07db7698ac8b",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: keep Create + Triangle independent of the controller menu",
         "capabilities": []
+      },
+      {
+        "file": "0128-ps5pcgl-keep-early-Sony-reports-until-confirmation-a.patch",
+        "sha256": "a70f2476a4b54f2fe208a1cd65f9667a3f6d3c4f2010b8968cc6d0c2437618d5",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: keep early Sony reports until confirmation and retain fixed HID without the switch",
+        "capabilities": []
+      },
+      {
+        "file": "0129-ps5pcgl-restore-live-Sony-feedback-after-shortcuts-a.patch",
+        "sha256": "68e56bf1e248c8933d34efdc2ad86cc40573f8dd3fb9c0394aea541223266e97",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: restore live Sony feedback after shortcuts and wait for game content before timing out",
+        "capabilities": []
       }
     ],
     "not_carried": {
@@ -1339,8 +1351,8 @@
       }
     ],
     "wine_series": {
-      "patches": 290,
-      "sha256": "6751f46a59eb35dc8eeac9b6876d0968c6377b5ca49d2682c0f683b170ad2fc9",
+      "patches": 291,
+      "sha256": "ff07be2c442d12c7755e36cf70cf8b212cb98c5850ab0f8387da5e0ede8645b3",
       "added": [
         "0603 (upstream #688)",
         "0474, 0475, 0476 (PC5 0004)",
@@ -1386,7 +1398,8 @@
         "1267 (the fork's 0115: ntdll process.c hands the web address of a rundll32.exe url.dll,FileProtocolHandler/OpenURL or shell32.dll,ShellExec_RunDLL, explorer.exe <address> or cmd /c start <address> to the title as 1084 does for winebrowser.exe (wine/ps5/url/pw_url_cmd.h, the sink's rule and counters), nothing of the address logged; Unity's Application.OpenURL: Art of Rally, 112 Operator)",
         "1268-1270 (the fork's 0120: ntdll merges a directory listing from the prefix and its base layers with one name index instead of a quadratic scan, wine/ps5/files/pw_dir_name_index.h; the fork's 0121: win32u keeps the template's SystemLink\\PS5Fallback CJK font link when a game's codepage rewrites the system links; the fork's 0118: a crash-reporting or diagnostic helper a game starts (breakpad_server.exe in Detroit: Become Human) completes with event handles instead of being taken as the launcher hand-off, wine/ps5/ntdll/pw_handoff_helper.h - 1268 at its author, renumbered 1270)",
         "1290-1292 (the fork's 0122, EXPERIMENTAL: with PW_SUD=1 kstuff-ng's Syscall User Dispatch for Denuvo's direct system calls, probed and fail closed, the game closed (exit 93) when kstuff-ng refuses a thread after the switch, PC5 Wine 1058 + 1069 by youss17x; the eight NT functions off the PS5 kernel table's empty slots for every game, PC5 1064/1072/1075/1083 - ntdll.dll and wow64.dll change with them; PW_CPU_CORES=4|6|8 lowers the reported core count, ours; wine/ps5/sud/pw_sud.h)",
-        "1280-1281 (fork 0125-0126: [overlay] pad_switch = on lets the player choose an Xbox controller, DualSense or DualShock 4 during play. xinput1_3 changes HID devices on request and ntdll loads it for the switch.)"
+        "1280-1281 (fork 0125-0126: [overlay] pad_switch = on lets the player choose an Xbox controller, DualSense or DualShock 4 during play. xinput1_3 changes HID devices on request and ntdll loads it for the switch.)",
+        "1282 (fork 0128: xinput1_3 keeps the title's fixed HID if switching is unavailable. The sink retains early Sony reports until confirmation.)"
       ],
       "previous": {
         "0.2.0-ps5steam.2": {
@@ -1704,13 +1717,13 @@
       "x86_64-unix/ntdll.prx.elf"
     ],
     "modules_sha256": {
-      "x86_64-unix/ntdll.prx": "f967db59ef629bb10415751fdfdf98174f88fda3abe22118a116e0df2cef9864",
-      "x86_64-unix/xinput1_3.prx": "3337ecd7c851030b9a7b4ab1459d88e1e005b819c5d93871a4ee97096a3b1fcf",
+      "x86_64-unix/ntdll.prx": "a3d9930e100cb0a0fe5633e8bbf4785e5bc59e9112ff2a4f22eeced84b250aba",
+      "x86_64-unix/xinput1_3.prx": "35010027815139bb48ad39e88a0e3e02219e3a86aea69dc858eac8d05eade62f",
       "x86_64-windows/ntdll.dll": "3494d78e0f55989924e7a8c13d26a2695f7cde3562615f7dc2445845c8112d16",
-      "x86_64-windows/xinput1_3.dll": "c6d8983a9333965f51ea6a7c9ff6a728aa6dbc50648c185701357d2ef1f3f967",
+      "x86_64-windows/xinput1_3.dll": "0ade7e67a2fe5905bcf5de8b89fbd1e2547188ab3234b0614fbc589abed624ef",
       "x86_64-windows/wow64win.dll": "d8bdb5a7cb1efb664ba8147cf931535090bd400a401c76057c10c50a67db4a3d",
       "i386-windows/ntdll.dll": "800687fb81de614cbc83a91b3c2b6ddf7233972664d7a857c9ce3093d613e838",
-      "i386-windows/xinput1_3.dll": "a6f37d23c01afb836e9416804bde993220687a971d3e672dcfc0529c7f48616f",
+      "i386-windows/xinput1_3.dll": "aae5db11b334616788069047393b5705989aaa88493585f6de9b58747be14320",
       "x86_64-unix/winedmo.prx": "7864a8d0c3a0765142ba2e95e542b47e14866e20b0afd15ff75236a769060dbb",
       "x86_64-unix/winegstreamer.prx": "6b645794a8d1e52e825cab4c3134c94b7fc6464753870e0cbeec43ffd5c98261",
       "x86_64-windows/winegstreamer.dll": "1f2a6f92dc414006dcc07d273c92fe1d4c92983dc2345697838bbc37242c978d",
@@ -1861,13 +1874,13 @@
       "x86_64-windows/amstream.dll": "caeda452d0d5f6449558d4b454c7206315c5725fd095c62f34e4ac1056d204cd",
       "x86_64-windows/qasf.dll": "0dea2c0efeaaca1fcc31eecaa1b7d238657b705e61302ad41a2427a924ed6762",
       "x86_64-windows/mfmediaengine.dll": "3189679d1f3ea63d5a7ea2d9605087ac2113852d03f8bcd85096ea1a57070621",
-      "x86_64-unix/ntdll.prx.elf": "78d1b35d77ac6ea5d7d2ca8e2efc7c07139cafed4091ce48a4cf19f92ea61d30"
+      "x86_64-unix/ntdll.prx.elf": "badde61285013ca9da7d4c065377ffb4893687834fcda61dc0d1262736760f72"
     },
     "modules_size": {
-      "x86_64-unix/ntdll.prx": 898066,
-      "x86_64-unix/xinput1_3.prx": 11334,
+      "x86_64-unix/ntdll.prx": 898642,
+      "x86_64-unix/xinput1_3.prx": 11430,
       "x86_64-windows/ntdll.dll": 4804552,
-      "x86_64-windows/xinput1_3.dll": 651474,
+      "x86_64-windows/xinput1_3.dll": 655570,
       "x86_64-windows/wow64win.dll": 2065214,
       "i386-windows/ntdll.dll": 3793502,
       "i386-windows/xinput1_3.dll": 574635,
@@ -2021,7 +2034,7 @@
       "x86_64-windows/amstream.dll": 1386019,
       "x86_64-windows/qasf.dll": 1390699,
       "x86_64-windows/mfmediaengine.dll": 1314895,
-      "x86_64-unix/ntdll.prx.elf": 1020884
+      "x86_64-unix/ntdll.prx.elf": 1021028
     },
     "control": {
       "note": "runtime_build.py wine-ps5 --control (v0.2.0, 88 Wine patches) in the same container, with the same SOURCE_DATE_EPOCH: ntdll.prx, dwrite, opengl32, wineps5, wineserver, winevulkan, wowprospero, ws2_32 and xinput1_3.prx are byte for byte the release's; win32u (1198 B), libfreetype (124 B) and crypt32 (no GnuTLS build) differ and are not shipped. Every PE module build_wine_ps5.sh makes (ntdll, win32u, xinput1_1/1_2/1_3/1_4/uap, quartz, winevulkan, wow64; i386 and x86_64) is the release's but for the link stamp and checksum; wow64win.dll, which the release takes from its host Wine stripped and file-aligned to 512, has the release's sections at the same addresses with the same contents (build id aside)",
@@ -2267,8 +2280,8 @@
       },
       "runtime_0.2.0-ps5pcgl.40": {
         "date": "2026-12-17",
-        "changed_vs_0.2.0-ps5pcgl.39": "Fork 0123 (hud_xl), 0124 (stall_hint), 0125-0127 (pad_switch) update the title and manifest. Wine 1280 and 1281 switch the controller on request, off by default. Create + Triangle remains available alongside controller selection.",
-        "wine_series": "290 patches, 6751f46a59eb35dc8eeac9b6876d0968c6377b5ca49d2682c0f683b170ad2fc9"
+        "changed_vs_0.2.0-ps5pcgl.39": "Fork 0123 (hud_xl), 0124 (stall_hint), 0125-0129 (pad_switch) update the title and manifest. Wine 1280-1282 switch controllers on request, keep a fixed HID on startup failure and retain initial Sony output. Create + Triangle restores game feedback.",
+        "wine_series": "291 patches, ff07be2c442d12c7755e36cf70cf8b212cb98c5850ab0f8387da5e0ede8645b3"
       }
     },
     "previous_modules_sha256": {
