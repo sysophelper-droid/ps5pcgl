@@ -222,6 +222,13 @@ static void scenario_raster_buffer(void)
     CHECK(ui_render_present(r, NULL, NULL) == 1 && ui_render_backend(r) == UI_BACKEND_VULKAN_CPU);
     memory_set_flexible_limit(memory_flexible_current());
     CHECK(ui_raster_buffer_ensure(&linear) == -1 && errno == ENOMEM && !linear);
+    for (unsigned i = 0; i < 5; ++i) {
+        if (i) record(r, 0xef7a7a);
+        uint32_t *scratch = ui_render_raster_scratch(r);
+        CHECK(scratch && !ui_render_cpu(r, scratch, UI_WIDTH, UI_HEIGHT, NULL));
+        CHECK(!ui_render_present(r, scratch, NULL));
+    }
+    record(r, 0xef7a7a);
     memory_stats(&cpu);
     CHECK(cpu.current == gpu.current);
     memory_set_flexible_limit(0);

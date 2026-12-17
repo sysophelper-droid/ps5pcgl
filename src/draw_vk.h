@@ -135,6 +135,9 @@ int draw_vk_attach_display(DrawVk *vk);
  * be shown with draw_vk_present before the next frame. */
 int draw_vk_frame(DrawVk *vk, const DrawList *dl, const DrawCpuSources *sources, uint32_t clear_rgb);
 int draw_vk_present(DrawVk *vk);
+/* Borrow the current slot's idle texture staging for one 1080p CPU frame.
+ * Call draw_vk_frame_pixels next. Neither retain nor free this pointer. */
+uint32_t *draw_vk_raster_scratch(DrawVk *vk);
 /* pixels: width x height uint32 in the draw_cpu/renderer.c format (bytes
  * R,G,B,A), stride in pixels; shown 1:1 (nearest) over the whole surface. */
 int draw_vk_frame_pixels(DrawVk *vk, const uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride);

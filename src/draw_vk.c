@@ -1757,6 +1757,15 @@ int draw_vk_frame(DrawVk *vk, const DrawList *dl, const DrawCpuSources *sources,
     return rc;
 }
 
+uint32_t *draw_vk_raster_scratch(DrawVk *vk)
+{
+    if (!vk || !vk->device) { errno = EINVAL; return NULL; }
+    Slot *slot = &vk->slots[vk->slot];
+    if (slot->staging.size < DRAW_VK_WIDTH * DRAW_VK_HEIGHT * 4u) { errno = ENOMEM; return NULL; }
+    if (prepare_frame(vk, slot)) return NULL;
+    return slot->staging.map;
+}
+
 int draw_vk_frame_pixels(DrawVk *vk, const uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride)
 {
     if (!vk || !vk->device || !pixels || !width || !height || width > DRAW_CPU_SIZE_LIMIT ||
@@ -1777,7 +1786,11 @@ int draw_vk_frame_pixels(DrawVk *vk, const uint32_t *pixels, uint32_t width, uin
     Slot *slot = &vk->slots[vk->slot];
     if (prepare_frame(vk, slot))
         return -1;
-    if (slot->frame_staging.size < bytes) {
+    Buf *upload = &slot->frame_staging;
+    if (pixels == slot->staging.map) {
+        if (bytes > slot->staging.size || (stride && stride != width)) { errno = EINVAL; return -1; }
+        upload = &slot->staging;
+    } else if (slot->frame_staging.size < bytes) {
         buffer_destroy(vk, &slot->frame_staging);
         if (buffer_create(vk, DRAW_VK_STAGE_CPU_FRAME, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &slot->frame_staging)) {
             int error = errno;
@@ -1787,11 +1800,11 @@ int draw_vk_frame_pixels(DrawVk *vk, const uint32_t *pixels, uint32_t width, uin
         }
     }
     DlTexture src = {pixels, width, height, (stride ? stride : width) * 4u, DL_TEXTURE_RGBA8};
-    stage_pixels(&slot->frame_staging, 0, &src, &format);
+    if (upload == &slot->frame_staging) stage_pixels(upload, 0, &src, &format);
     Target target;
     if (begin_frame(vk, slot, &target))
         return -1;
-    record_upload(vk, slot->cmd, &slot->frame_staging, 0, &vk->cpu_frame);
+    record_upload(vk, slot->cmd, upload, 0, &vk->cpu_frame);
     /* One opaque quad over the whole target; nearest sampling at texel centres. */
     DlInstance quad;
     memset(&quad, 0, sizeof(quad));
@@ -1957,6 +1970,13 @@ int draw_vk_present(DrawVk *vk)
     (void)vk;
     errno = ENOSYS;
     return -1;
+}
+
+uint32_t *draw_vk_raster_scratch(DrawVk *vk)
+{
+    (void)vk;
+    errno = ENOSYS;
+    return NULL;
 }
 
 int draw_vk_frame_pixels(DrawVk *vk, const uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride)

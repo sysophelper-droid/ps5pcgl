@@ -69,7 +69,7 @@ enum { UI_RENDER_FALLBACK = 0, UI_RENDER_GPU = 1, UI_RENDER_GPU_PIXELS = 2, UI_R
        UI_RENDER_DROPPED = 10, UI_RENDER_INVALID = 12, UI_RENDER_TEXTURES = 13, UI_RENDER_RASTER_US = 14,
        UI_RENDER_GLYPHS = 15, UI_RENDER_FRAMES = 16, UI_RENDER_VK_ERRORS = 17, UI_RENDER_PACE = 18,
        UI_RENDER_WORK = 19, UI_RENDER_RATE = 24, UI_RENDER_GPU_MEMORY = 25, UI_RENDER_DISPLAY = 26,
-       UI_RENDER_MODEL_SYNCS = 27, UI_RENDER_THREAD_CPU = 28 };
+       UI_RENDER_MODEL_SYNCS = 27, UI_RENDER_THREAD_CPU = 28, UI_RENDER_SCRATCH = 29 };
 #define UI_RENDER_REPORT_US 5000000u
 #define UI_RENDER_VK_ERROR_LIMIT 8u /* consecutive present failures before the display counts as lost */
 /* Frame pacing (GPU_RENDERER_60_PLAN step 2, item 60), decided by ui_render_frame_due for
@@ -142,6 +142,7 @@ int ui_render_attach(UiRender *render);
 const FontAtlas *ui_render_atlas(const UiRender *render);
 /* Starts a frame: swaps the lists and returns the empty current one. */
 DrawList *ui_render_begin(UiRender *render);
+uint32_t *ui_render_raster_scratch(UiRender *render);
 /* CPU raster of the frame recorded since ui_render_begin into pixels
  * (UI 2.0 frame on the CPU or VULKAN_CPU backend). Only the region that
  * differs from the previous frame is redrawn unless the buffer was touched

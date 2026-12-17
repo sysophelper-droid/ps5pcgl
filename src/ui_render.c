@@ -16,6 +16,7 @@ struct UiRender {
     int backend;
     int recorded;          /* current list holds a frame */
     int previous_valid;    /* previous list matches the pixels in the CPU buffer */
+    int borrowed_raster, scratch_reported;
     DrawVk *vk;
     int vk_failures;       /* consecutive */
     UiRenderStats stats;
@@ -156,6 +157,18 @@ static void account_cpu(UiRender *r, const DrawCpuStats *st)
     r->stats.last_cpu = *st;
 }
 
+uint32_t *ui_render_raster_scratch(UiRender *r)
+{
+    if (!r || !r->vk) { errno = ENOMEM; return NULL; }
+    uint32_t *pixels = draw_vk_raster_scratch(r->vk);
+    if (pixels && !r->scratch_reported) {
+        diag_emit(DIAG_UI_RENDERER, UI_RENDER_SCRATCH, 0);
+        r->scratch_reported = 1;
+    }
+    r->borrowed_raster = pixels != NULL;
+    return pixels;
+}
+
 int ui_render_cpu(UiRender *r, uint32_t *pixels, uint32_t width, uint32_t height, const DrawCpuSources *sources)
 {
     if (!r || !pixels || !r->recorded) { errno = EINVAL; return -1; }
@@ -163,6 +176,8 @@ int ui_render_cpu(UiRender *r, uint32_t *pixels, uint32_t width, uint32_t height
     DrawCpuTarget target;
     if (draw_cpu_target(&target, pixels, width, height, 0)) return -1;
     DlRect damage = {0, 0, DL_VIRTUAL_WIDTH, DL_VIRTUAL_HEIGHT};
+    /* The emergency pixels rotate with the slots. Also redraw in full on recovery. */
+    if (r->borrowed_raster) r->previous_valid = 0;
     int kind = r->previous_valid ? dl_damage(prev, cur, &damage) : 2;
     uint64_t t0 = clock_us();
     DrawCpuStats st;
@@ -188,7 +203,7 @@ int ui_render_cpu(UiRender *r, uint32_t *pixels, uint32_t width, uint32_t height
     else { ++r->stats.full_frames; r->stats.last_damage = (DlRect){0, 0, DL_VIRTUAL_WIDTH, DL_VIRTUAL_HEIGHT}; }
     account_cpu(r, &st);
     r->window_misses += st.missing_textures;
-    r->previous_valid = 1;
+    r->previous_valid = !r->borrowed_raster;
     return 0;
 }
 
@@ -219,6 +234,7 @@ int ui_render_present(UiRender *r, const uint32_t *pixels, const DrawCpuSources 
         return 1; /* the caller rasterises on the CPU and presents pixels */
     }
     if (!pixels) { errno = EINVAL; return -1; }
+    r->borrowed_raster = 0;
     rc = draw_vk_frame_pixels(r->vk, pixels, DRAW_VK_WIDTH, DRAW_VK_HEIGHT, 0);
     if (!rc) rc = draw_vk_present(r->vk);
     if (!rc) { ++r->stats.vk_pixel_frames; r->vk_failures = 0; return 0; }

@@ -333,6 +333,18 @@ static const UiPollOps ui_poll_ops={.pad=ui_poll_pad,.request=ui_poll_request,.d
 /* docs/LIGHT_BAR.md: pad_lightbar.c decides, these write */
 static int lightbar_set_op(void *pad,uint32_t rgb){return pad_light_set((PadContext *)pad,rgb);}
 static int lightbar_reset_op(void *pad){return pad_light_reset((PadContext *)pad);}
+static uint32_t *raster_for_frame(uint32_t **owned, UiRender *ui, UiBridge *bridge)
+{
+    if (!ui_raster_buffer_ensure(owned)) return *owned;
+    if (ui_render_backend(ui) != UI_BACKEND_CPU) return ui_render_raster_scratch(ui);
+    /* Only the cached copies are released. Draw commands use texture IDs,
+     * so missing covers fall back to placeholders until fetched again. */
+    ui_bridge_cover_limit(bridge, 0);
+    int rc = ui_raster_buffer_ensure(owned);
+    ui_bridge_cover_limit(bridge, ui_bridge_cover_slots());
+    return rc ? NULL : *owned;
+}
+
 /* 1 the app is in the background, 0 not, -1 unknown (status call failed: its SCE result in *rc) */
 static int app_background(int *rc){
     _Alignas(8) unsigned char status[256];memset(status,0,sizeof(status));   /* larger than SceSystemServiceStatus (eventNum + flags + reserved) */
@@ -348,7 +360,7 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
     memset(&video, 0, sizeof(video));
     video.handle = -1;
     int videoout = 0;            /* VideoOut opened by us (CPU presentation) */
-    uint32_t *linear = NULL;
+    uint32_t *owned_raster = NULL;
     PadContext pad = {.handle=-1,.user=-1};
     Navigation navigation;
     nav_init(&navigation);
@@ -406,6 +418,9 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
         (void)sceSystemServiceHideSplashScreen();
         if (videoout_open(&video)) goto cleanup;
         videoout = 1;
+        /* CPU presentation needs a raster every frame. Reserve it before
+         * workers and caches. A failed allocation gets another try at draw. */
+        (void)ui_raster_buffer_ensure(&owned_raster);
     }
     int64_t start = milliseconds();
     if (start < 0) {
@@ -747,6 +762,7 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
         uint64_t draw_us=perf_clock_us();
 #endif
         int missing = 0, shown = 0;
+        uint32_t *linear = owned_raster;
 #if PS5PCGL_INTERACTIVE
         int ui2_frame = 0, retry = 0, recorded = 0, drawn = 0;
         uint64_t record_us = 0;
@@ -779,7 +795,8 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
                 /* else: the GPU frame failed, VULKAN_CPU from now on (below). */
             }
             if (!shown) {
-                if (ui_raster_buffer_ensure(&linear)) {
+                linear = raster_for_frame(&owned_raster, ui, bridge);
+                if (!linear) {
                     diag_emit(DIAG_VIDEO_MEMORY_FAILED, -1, errno);
                     i18n_frame_end();
                     goto cleanup;
@@ -800,7 +817,13 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
         } else
 #endif
         {
-            if (ui_raster_buffer_ensure(&linear)) {
+#if PS5PCGL_INTERACTIVE
+            linear = raster_for_frame(&owned_raster, ui, bridge);
+#else
+            (void)ui_raster_buffer_ensure(&owned_raster);
+            linear = owned_raster;
+#endif
+            if (!linear) {
                 diag_emit(DIAG_VIDEO_MEMORY_FAILED, -1, errno);
                 goto cleanup;
             }
@@ -894,7 +917,7 @@ cleanup:
 #if PS5PCGL_INTERACTIVE
     ui_render_destroy(ui);
 #endif
-    memory_free(linear);
+    memory_free(owned_raster);
 #if PS5PCGL_INTERACTIVE
     MemoryStats released;memory_stats(&released);diag_emit(DIAG_PERF_RELEASED,(int)released.current,(int)released.peak);
 #endif

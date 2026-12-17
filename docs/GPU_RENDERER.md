@@ -149,9 +149,11 @@ Kolejność (raport §2) i **zasada punktu bez powrotu**:
 5. „Raster CPU, prezentacja Vulkan”: `draw_vk_frame_pixels` wgrywa bufor w formacie `renderer.c`
    (bajty R,G,B,A) do tekstury i rysuje jeden czworokąt z próbnikiem najbliższym → wynik bit w bit
    (lavapipe: max różnica 0).
-   O15 rezerwuje 8 294 400 B na liniowy raster przez `memory_budget` przy pierwszej klatce CPU
-   (VideoOut, starszy ekran albo awaryjny raster dla Vulkan). Kolejne klatki CPU używają tego
-   samego bufora. Brak pamięci kończy pętlę przez zwykłe sprzątanie z `DIAG_VIDEO_MEMORY_FAILED`.
+   Od 1.4.6 VideoOut rezerwuje 8 294 400 B na raster przed uruchomieniem wątków biblioteki.
+   Przy odmowie alokacji podczas rysowania usuwa z RAM miniatury i ponawia próbę.
+   Vulkan rezerwuje raster na żądanie. Przy odmowie pożycza bufor tekstur bieżącej klatki po
+   zakończeniu pracy GPU (`ui.renderer 29`). Każdą taką klatkę i pierwszą po odzyskaniu pamięci
+   rysuje w całości. Brak obu buforów kończy pętlę z `DIAG_VIDEO_MEMORY_FAILED`.
 6. Błąd po akwizycji obrazu: pusta wysyłka konsumuje semafor i obraz wraca przez `present`, więc
    swapchain i semafory pozostają spójne dla następnej klatki lub trybu CPU. Nieudane
    `vkQueuePresentKHR` (także w tej ścieżce) albo nieudana pusta wysyłka mogą zostawić semafor

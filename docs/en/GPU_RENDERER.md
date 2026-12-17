@@ -149,9 +149,11 @@ Order (report §2) and **the point-of-no-return rule**:
 5. "CPU raster, Vulkan present": `draw_vk_frame_pixels` uploads a buffer in the `renderer.c` format (bytes
    R,G,B,A) into a texture and draws one quad with a nearest sampler → bit-exact result (lavapipe: max
    difference 0).
-   O15 reserves 8,294,400 B for the linear raster through `memory_budget` on the first CPU frame
-   (VideoOut, a legacy screen or Vulkan's CPU raster fallback). Later CPU frames reuse the buffer.
-   If allocation fails, the loop logs `DIAG_VIDEO_MEMORY_FAILED` and follows its normal cleanup path.
+   Since 1.4.6 VideoOut reserves 8,294,400 B for the raster before the library workers start.
+   On allocation failure at draw time it drops in-memory thumbnails and retries.
+   Vulkan allocates on demand. On failure it borrows the current frame's texture staging
+   after the GPU finishes (`ui.renderer 29`). Each borrowed frame and the first frame after
+   recovery redraw in full. Losing both buffers ends the loop with `DIAG_VIDEO_MEMORY_FAILED`.
 6. Error after acquiring an image: an empty submit consumes the semaphore and the image goes back through
    `present`, so the swapchain and semaphores stay consistent for the next frame or the CPU mode. A failed
    `vkQueuePresentKHR` (also in this path) or a failed empty submit can leave a semaphore signalled: after
