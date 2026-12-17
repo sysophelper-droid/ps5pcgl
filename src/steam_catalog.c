@@ -170,7 +170,7 @@ int steam_native_catalog(SteamNative *s,MetadataSnapshot *out){
     uint64_t start=np_milliseconds(),deadline=start+30000;int rc=0;steam_native_progress(s,STEAM_SYNC_CONNECT,0,0);
     while(!s->license_ready){uint64_t now=np_milliseconds();if(now>=deadline)return STEAM_IO_TIMEOUT;rc=steam_cm_pump(s->cm,(unsigned)(deadline-now));if(rc)return rc;}
     uint64_t phase=np_milliseconds(),token_ms=0,app_ms=0;
-    catalog_time(70,phase-start);
+    catalog_time(370,phase-start);
     diag_emit(DIAG_STEAM_STAGE,10,0);
     Catalog c={.session=s,.generation=s->license_generation,.packages=1};MetadataSnapshot result={0};
     size_t licenses=s->license_count;SteamLicense *owned=memory_alloc(licenses*sizeof(*owned));
@@ -181,7 +181,7 @@ int steam_native_catalog(SteamNative *s,MetadataSnapshot *out){
         for(size_t i=0;i<c.requested_count;++i){c.requested[i]=owned[at+i].id;tokens[i]=owned[at+i].token;}
         rc=product_request(&c,tokens);if(rc)goto done;
     }
-    catalog_time(71,np_milliseconds()-phase);
+    catalog_time(371,np_milliseconds()-phase);
     diag_emit(DIAG_STEAM_STAGE,11,0);sort_ids(c.ids,c.count);
     c.origin=memory_calloc(c.count?c.count:1,1);c.windows=memory_alloc(c.count?c.count:1);if(!c.origin||!c.windows){rc=STEAM_IO_LIMIT;goto done;}memset(c.windows,-1,c.count?c.count:1);
     for(size_t i=0;i<c.count;++i){size_t at=((uint64_t)c.ids[i]*2654435761u)&(ID_SLOTS-1);while(c.set[at]!=c.ids[i])at=(at+1)&(ID_SLOTS-1);c.origin[i]=c.origin_slots[at];}
@@ -200,11 +200,11 @@ int steam_native_catalog(SteamNative *s,MetadataSnapshot *out){
         for(size_t i=0;i<batch_count;i+=BATCH){c.offset=at+i;c.requested_count=batch_count-i<BATCH?batch_count-i:BATCH;for(size_t j=0;j<c.requested_count;++j)c.requested[j]=c.ids[at+i+j];rc=product_request(&c,tokens+i);if(rc)goto done;}
         app_ms+=np_milliseconds()-phase;
     }
-    catalog_time(72,token_ms);
-    catalog_time(73,app_ms);
+    catalog_time(372,token_ms);
+    catalog_time(373,app_ms);
     phase=np_milliseconds();
     diag_emit(DIAG_STEAM_STAGE,12,0);steam_native_progress(s,STEAM_SYNC_PLAYTIME,0,0);result.playtime_ready=playtime(&c)==0;
-    catalog_time(74,np_milliseconds()-phase);
+    catalog_time(374,np_milliseconds()-phase);
     phase=np_milliseconds();
     diag_emit(DIAG_STEAM_STAGE,13,0);steam_native_progress(s,STEAM_SYNC_OWNED,0,0);
     {SteamCatalogBreakdown breakdown;steam_catalog_breakdown(c.apps,c.origin,c.windows,c.count,c.billing,s->license_stats,&breakdown);steam_catalog_breakdown_emit(&breakdown);}
@@ -213,7 +213,7 @@ int steam_native_catalog(SteamNative *s,MetadataSnapshot *out){
         else{memory_free(list);source=s->owned_games&&s->owned_games_owner==s->steamid?STEAM_CLASSIFY_MEMORY:STEAM_CLASSIFY_FALLBACK;}
         SteamCatalogClassification classified;steam_catalog_classify(c.apps,c.origin,c.count,source==STEAM_CLASSIFY_FALLBACK?NULL:s->owned_games,source==STEAM_CLASSIFY_FALLBACK?0:s->owned_game_count,source,&classified);
         classified.query=query;classified.list_reported=query?0:reported;steam_catalog_classification_emit(&classified);}
-    catalog_time(75,np_milliseconds()-phase);
+    catalog_time(375,np_milliseconds()-phase);
     if(!result.playtime_ready)for(size_t i=0;i<c.count;++i){c.apps[i].has_playtime=0;c.apps[i].playtime_minutes=0;}
     rc=current(&c);if(rc)goto done;
     result.count=(uint32_t)c.count;result.packages=(uint32_t)licenses;result.show_playtime=1;
@@ -221,7 +221,7 @@ int steam_native_catalog(SteamNative *s,MetadataSnapshot *out){
     for(size_t i=0;i<c.count;++i){ContractApp *a=&c.apps[i];++result.counts[a->app_type];if(!a->name[0])++result.missing_names;if(a->has_playtime){++result.playtime_counts[0];if(!a->playtime_minutes)++result.playtime_counts[1];}else ++result.playtime_counts[2];}
     rc=steam_artwork_replace(s->status.steamid,c.artwork,c.count)?STEAM_IO_PROTOCOL:0;if(rc)goto done;c.artwork=NULL;
     *out=result;result.apps=NULL;
-    catalog_time(76,np_milliseconds()-start);
+    catalog_time(376,np_milliseconds()-start);
     /* Optional playtime may fail mid-frame: never reuse that CM stream. */
     if(c.transport_failed)steam_native_interrupt(s);
  done:memory_free(owned);memory_free(c.ids);memory_free(c.set);memory_free(c.origin_slots);memory_free(c.origin);memory_free(c.windows);memory_free(c.artwork);memory_free(result.apps);return rc;

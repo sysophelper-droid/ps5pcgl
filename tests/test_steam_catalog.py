@@ -56,14 +56,14 @@ class SteamCatalogTests(unittest.TestCase):
  def test_catalog_timing_is_aggregate_and_the_total_requires_a_complete_snapshot(self):
   self.licenses();self.package();self.tokens();self.metadata();self.times()
   self.assertEqual(self.run_catalog(),0)
-  timing=[(r,e) for ev,r,e in self.diag() if ev==self.lib.test_steam_result_event() and 70<=r<=76]
-  self.assertEqual(timing[:-1],[(70,0)]+[(phase,7) for phase in range(71,76)])
-  self.assertEqual(timing[-1][0],76)
+  timing=[(r,e) for ev,r,e in self.diag() if ev==self.lib.test_steam_result_event() and 370<=r<=376]
+  self.assertEqual(timing[:-1],[(370,0)]+[(phase,7) for phase in range(371,376)])
+  self.assertEqual(timing[-1][0],376)
   self.assertGreaterEqual(timing[-1][1],sum(ms for _,ms in timing[:-1]))
   self.lib.test_release(C.byref(self.s));self.lib.test_reset()
   self.licenses();self.package()
   self.assertLess(self.run_catalog(),0)
-  self.assertEqual([r for ev,r,e in self.diag() if ev==self.lib.test_steam_result_event() and 70<=r<=76],[70,71])
+  self.assertEqual([r for ev,r,e in self.diag() if ev==self.lib.test_steam_result_event() and 370<=r<=376],[370,371])
  def test_multipart_metadata_does_not_complete_early(self):
   self.licenses();self.package();self.tokens();request=product([20,30,40],tokens=[456]*3)
   self.enqueue(8903,request,b(1,v(1,20)+b(5,appinfo(20)))+v(6,1),more=1)

@@ -102,7 +102,7 @@ Legacy service (Mac): `/v1/playtime` pages set step 3 with the number of entries
 ## Sync timing (O13, 1.4.6)
 
 Read the `error` field of `steam.result` events in milliseconds during the first sync.
-The `result` codes cover waiting for licences (70), PICS packages (71), total app access request time (72),
-total PICS app data time (73), playtime (74), classification including owned games (75) and total elapsed time
-until the complete catalogue is handed off (76). The total includes preparation. A missing 76 means the total is unavailable.
+The `result` codes cover waiting for licences (370), PICS packages (371), total app access request time (372),
+total PICS app data time (373), playtime (374), classification including owned games (375) and total elapsed time
+until the complete catalogue is handed off (376). The total includes preparation. A missing 376 means the total is unavailable.
 Values saturate at 8,388,608 ms. Compare with a manual sync on the same account.
