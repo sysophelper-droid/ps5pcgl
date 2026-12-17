@@ -65,6 +65,7 @@ AppIDs are given only where they follow from the game folders on the console or 
 
 ## Known cross-cutting issues
 
+- **Switching controllers in a game (1.4.6 + `.40`, experimental)** — some games only detect devices on startup. If input stops after a change, select the desired mode in [Controls](GAME_PAD.md), disable in-game switching and restart the game. PS5 testing is pending.
 - **Candidates of runtime `.23` / app 1.2.0 (built, not deployed, 2026-11-17):** games of the PEERS B/C "Games" column — among them Fallout, Fallout 2, Need for Speed III (x86 translator), Alone in the Dark: The New Nightmare (Zink), Ys: The Oath in Felghana, Romance of the Three Kingdoms XI (RADV/wined3d), Trails in the Sky, The Witch's Love Diary (videos), Project Zomboid (`PW_DIR_WATCH=1`), Blur (`PW_REAL_NETTABLES=1`) — **no state change until a console trial**; trial list: RUNTIME_23_VERIFICATION.md.
 - **Steam Cloud:** the console's DNS resolver refuses some save server names (`cloud.failed 11`, error −4) — since
   `878bde3234f8` a DNS cache and a fallback UDP resolver; a failed upload after a session waits in `cloud-pending.bin`.

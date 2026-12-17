@@ -65,6 +65,7 @@ AppID podano tylko tam, gdzie wynika z katalogów gier na konsoli lub z logów; 
 
 ## Znane problemy przekrojowe
 
+- **Zmiana pada podczas gry (1.4.6 + `.40`, eksperymentalna)** — część gier rozpoznaje urządzenie tylko przy starcie. Jeśli po zmianie brakuje wejścia, wybrać docelowy tryb w [Sterowaniu](GAME_PAD.md), wyłączyć zmianę w grze i uruchomić ją ponownie. Próba na PS5 pozostaje otwarta.
 - **Kandydaci runtime `.23` / aplikacji 1.2.0 (zbudowane, niewgrane, 2026-11-17):** gry z kolumny „Gry” PEERS B/C — m.in. Fallout, Fallout 2, Need for Speed III (tłumacz x86), Alone in the Dark: The New Nightmare (Zink), Ys: The Oath in Felghana, Romance of the Three Kingdoms XI (RADV/wined3d), Trails in the Sky, The Witch's Love Diary (filmy), Project Zomboid (`PW_DIR_WATCH=1`), Blur (`PW_REAL_NETTABLES=1`) — **bez zmiany stanu do próby na konsoli**; lista prób: RUNTIME_23_VERIFICATION.md.
 - **Steam Cloud:** resolver DNS konsoli odmawia części nazw serwerów zapisu (`cloud.failed 11`, błąd −4) — od
   `878bde3234f8` cache DNS i zapasowy resolver UDP; nieudane wysłanie po sesji czeka w `cloud-pending.bin`.

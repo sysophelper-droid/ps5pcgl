@@ -20,7 +20,7 @@ Stan: 2026-12-13, wersja aplikacji 1.4.2 (zadanie T4). Runtime: [RUNTIME_37.md](
   Domyślne z Ustawień, [GAME_PROFILES.md](GAME_PROFILES.md) „Wyjście 120 Hz”) / 60 kl./s.
 - **Ustawienia → Domyślne ustawienia gier** (od 1.4.3 grupa Ustawień): „Limit klatek (domyślny)” (Bez limitu / 30 / 40 / 60; 40 działa tylko w grach z wyjściem 120 Hz, w pozostałych
   gra działa bez limitu), „Nakładka wydajności: róg” (lewy/prawy górny/dolny), „Nakładka wydajności: rozmiar” (Duży 128 px —
-  domyślny — albo Mały 64 px).
+  domyślny — Mały 64 px lub Bardzo duży).
 
 Od 1.4.6 rozmiar „Bardzo duży” daje cyfrom FPS 42 piksele wysokości na tej samej płaszczyźnie 128×128.
 Pokazuje zaokrąglone FPS, czas klatki w ms i obciążenie CPU i GPU. Mały i Duży pokazują wszystkie siedem wierszy.
@@ -85,7 +85,7 @@ fps_limit = 30            ; 1..240 albo off; brak wiersza = bez limitu
 [hud]
 show = on                 ; on|off
 corner = top_left         ; top_left|top_right|bottom_left|bottom_right
-size = 2                  ; 1 (64 px) albo 2 (128 px, domyślnie)
+size = 2                  ; 1 (64 px), 2 (128 px, domyślnie), 3 (XL, wymaga hud_xl)
 ```
 
 Szczegóły (wartości, kody logów, wycofanie): [RUNTIME_37.md](RUNTIME_37.md) §0. Bit możliwości `hud` (7) był zarezerwowany
@@ -96,7 +96,7 @@ od `.4` („HUD płaszczyzny kursora PC5 0008”) i pierwszy raz ogłasza go `.3
 | Plik | Zmiana |
 | --- | --- |
 | `src/game_profile.c` | `fps_limit` (`GAME_FPS_LIMIT_*`) w pliku obok rekordu `<stem>.x.bin`, nie w rekordzie (§6) |
-| `src/ui_bridge.c` | Ustawienia limitu i nakładki w `ui-perf.bin` obok `ui-prefs.bin` (§6); `ops.perf` do uruchamiania |
+| `src/ui_bridge.c` | Ustawienia limitu i nakładki w `ui-perf.bin`, wybór XL w `ui-ext.bin` obok `ui-prefs.bin` (§6); `ops.perf` do uruchamiania |
 | `src/game_launch.c` | `[hud]` przy „Włączona” (i „Rozszerzona” poza DXVK), `fps_limit` (40 tylko z 120 Hz), raport `overlay` = 3 |
 | `src/runtime_prospero.c` | zapis `fps_limit` i `[hud]` tylko z `RUNTIME_CAP_HUD` |
 | `src/app_shell.c`, `src/ui_screens_system.c` | wiersz „Limit klatek”, trzy wiersze Ustawień, opisy |

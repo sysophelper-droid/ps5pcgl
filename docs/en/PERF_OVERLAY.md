@@ -19,8 +19,8 @@ State: 2026-12-13, app version 1.4.2 (task T4). Runtime: [RUNTIME_37.md](RUNTIME
   Settings) / No limit / 30 fps / **40 fps — only with this game's 120 Hz output on** (from 1.4.4 the effective
   value: the game's choice or Default from Settings, [GAME_PROFILES.md](GAME_PROFILES.md) "120 Hz output") / 60 fps.
 - **Settings → Game defaults** (a group of Settings since 1.4.3): "Frame limit (default)" (No limit / 30 / 40 / 60; 40 works only in games with 120 Hz output, others run without a
-  limit), "Performance overlay: corner" (top/bottom left/right), "Performance overlay: size" (Large 128 px — the default — or
-  Small 64 px).
+  limit), "Performance overlay: corner" (top/bottom left/right), "Performance overlay: size" (Large 128 px by default,
+  Small 64 px or Extra Large).
 
 In 1.4.6 Extra Large uses 42-pixel-tall FPS digits on the same 128×128 plane.
 It shows rounded FPS, frame time in ms and CPU and GPU load. Small and Large show all seven rows.
@@ -88,10 +88,10 @@ fps_limit = 30            ; 1..240 albo off; brak wiersza = bez limitu
 [hud]
 show = on                 ; on|off
 corner = top_left         ; top_left|top_right|bottom_left|bottom_right
-size = 2                  ; 1 (64 px) albo 2 (128 px, domyślnie)
+size = 2                  ; 1 (64 px), 2 (128 px, domyślnie), 3 (XL, wymaga hud_xl)
 ```
 
-(The comments in the block are the Polish original's: `1..240` or `off`, no line = no limit; size 2 = 128 px is the default.)
+(The comments in the block are the Polish original's: `1..240` or `off`, no line = no limit; size 2 = 128 px is the default. Size 3 requires hud_xl.)
 Details (values, log codes, rollback): [RUNTIME_37.md](RUNTIME_37.md) §0. Capability bit `hud` (7) has been reserved since `.4`
 ("PC5 0008 cursor-plane HUD") and `.37` declares it for the first time.
 
@@ -100,7 +100,7 @@ Details (values, log codes, rollback): [RUNTIME_37.md](RUNTIME_37.md) §0. Capab
 | File | Change |
 | --- | --- |
 | `src/game_profile.c` | `fps_limit` (`GAME_FPS_LIMIT_*`) in the file beside the record, `<stem>.x.bin`, not in the record (§6) |
-| `src/ui_bridge.c` | Settings' limit and overlay in `ui-perf.bin` beside `ui-prefs.bin` (§6); `ops.perf` to the launches |
+| `src/ui_bridge.c` | Frame limit and overlay in `ui-perf.bin`, XL in `ui-ext.bin` beside `ui-prefs.bin` (§6); `ops.perf` to the launches |
 | `src/game_launch.c` | `[hud]` for "On" (and "Extended" outside DXVK), `fps_limit` (40 only with 120 Hz), report `overlay` = 3 |
 | `src/runtime_prospero.c` | `fps_limit` and `[hud]` written only with `RUNTIME_CAP_HUD` |
 | `src/app_shell.c`, `src/ui_screens_system.c` | the "Frame limit" row, three Settings rows, help texts |
