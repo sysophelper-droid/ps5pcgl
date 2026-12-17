@@ -82,6 +82,8 @@ word is full).
 
 ## 2. 120 Hz over HDMI 2.0: VideoOut's output status in the log (fork 0116)
 
+> **Trial result 2026-12-17 and decision:** with the `attribute3` 0x80040 declaration in title PPSA99587's `param.json` (trial zip, re-registration `reregister --mode meta`) the Gigabyte monitor over HDMI 2.0 got **`presenting at 119.88 Hz`** (before: `refused (0x80290016)`); the menu stayed at 59.94 Hz (`res_refresh=3`), the in-game FPS counter reached 120. The declaration went into release 1.4.5 (`packaging/sce_sys/param.json`). Existing installs may need the title re-registered after the update so the console reads the new `param.json`. Automatic 1440p/1080p — not needed in this trial, stays in the backlog to confirm on other displays.
+
 - **Problem.** Trial 4 of the morning document 2026-12-15 (a Gigabyte monitor over HDMI 2.0, no VRR): the title logged
   `120hz wanted=1 from=profile output=supported` (`sceVideoOutIsOutputSupported(15)` = 1), and RADV
   `119.88 Hz refused (0x80290016)` — the game stayed at 59.94 Hz.
