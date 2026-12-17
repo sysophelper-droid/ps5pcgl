@@ -91,6 +91,14 @@ static int prepare_data_root(int argc, char **argv)
     int resumed = app_update_resume_on_start();   /* before any worker; nothing to do without a /data root */
     if (resumed < 0) diag_emit(DIAG_RUNTIME_FAILED, 1130, -resumed);
     else if (resumed) diag_emit(DIAG_RUNTIME_STAGE, 1130 + resumed, 0);
+    RuntimeReturnArgs back;
+    memset(&back, 0, sizeof(back));
+    int returned = runtime_launch_parse_return(argc, argv, &back) == 1;
+#if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP && !PS5PCGL_GPU_PROBE && !PS5PCGL_LOADEXEC_PROBE
+    /* Migration and update recovery must precede the language, renderer and assets.
+     * A tile return exits to Home without opening the display. */
+    if (!returned || !back.home) video_loading_start();
+#endif
     /* The runtime download's recovery (a swap of pw-<version> a power cut interrupted: .old-* / journal, when it gets the install
      * lock) runs before the selection, so the generation it leaves is the one selected. Both results reach Ustawienia. */
     RuntimeFetchStatus fetched;
@@ -104,9 +112,7 @@ static int prepare_data_root(int argc, char **argv)
 #if defined(PS5PCGL_LOADEXEC_PROBE) && PS5PCGL_LOADEXEC_PROBE
     if (granted) native_loadexec_probe(argc, argv);   /* docs/research/RUNTIME_PRIVATE.md R1, test build only */
 #endif
-    RuntimeReturnArgs back;
-    memset(&back, 0, sizeof(back));
-    if (runtime_launch_parse_return(argc, argv, &back) == 1) {
+    if (returned) {
         /* A game a Home tile started (fork 0106): close at once, as the old separate runtime title left the app closed;
          * the journal still says LAUNCHED, so the next start reads the session's log (runtime_launch_recover). */
 #if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
@@ -147,7 +153,7 @@ int main(int argc, char **argv)
     const char *second = "";   /* second line of the notification (ASCII, language of ui-lang.txt) */
 #if PS5PCGL_SCREEN_ENABLED && PS5PCGL_INTERACTIVE
     if (prepare_data_root(argc, argv)) {
-        /* The interface language before the first frame (video_ps5 reads it again): built-in pl/en only. */
+        /* Resolve the notification language even in builds without the early frame. */
         I18nStartup language;
         memset(&language, 0, sizeof(language));
         (void)i18n_store_startup(app_paths_private_root(), i18n_store_system_language(), &language);

@@ -28,6 +28,7 @@
 #include "ui_sound.h"
 #include "ui_render.h"
 #include "ui_screens.h"
+#include "ui_widgets.h"
 #include "ui_poll.h"
 #include "epic_account.h"
 #include "gog_account.h"
@@ -352,6 +353,65 @@ static int app_background(int *rc){
 }
 /* The report URL/QR hold no secrets, only the consented public title: cleared anyway, without the Steam internals. */
 static void report_wipe(void *data,size_t size){volatile uint8_t *p=data;while(size--)*p++=0;}
+/* One owner on the main thread from the first loading frame through teardown.
+ * Keep the same VideoOut handle or Vulkan display during the hand-off. */
+static struct {
+    UiRender *ui;
+    VideoOut video;
+    uint32_t *raster;
+    int vk, shown;
+} loading;
+
+static UiRender *open_renderer(int *vk_display)
+{
+    /* Interface language before the first frame (docs/I18N.md): ui-lang.txt, or its one-time migration (an existing
+     * installation keeps Polish, a new one follows the console). Synchronous: the start never flashes in another
+     * language. */
+    I18nStartup language;
+    (void)i18n_store_startup(app_paths_private_root(), i18n_store_system_language(), &language);
+    /* Vulkan must be brought up before anything opens VideoOut. The
+     * "Renderer" setting (ui-prefs.bin) can keep the CPU backend. */
+    UiPrefs prefs;
+    (void)ui_bridge_net_prefs_load(&prefs);
+    UiRenderConfig config = {.gpu = UI_TRY_GPU && prefs.renderer != UI_RENDERER_CPU};
+    UiRender *ui = ui_render_create(&config);
+    if (!ui) diag_emit(DIAG_UI_RENDERER, UI_RENDER_LEGACY, errno);
+    else if (ui_render_backend(ui) == UI_BACKEND_VULKAN && !ui_render_attach(ui)) *vk_display = 1;
+    return ui;
+}
+
+void video_loading_start(void)
+{
+    if (loading.ui) return;
+    loading.ui = open_renderer(&loading.vk);
+    if (!loading.ui) return;
+    UiRender *ui = loading.ui;
+    UiCanvas canvas = {.dl=ui_render_begin(ui), .atlas=ui_render_atlas(ui)};
+    ui_background(&canvas);
+    ui_message(&canvas, dl_make_rect(0, 0, UI_WIDTH, UI_HEIGHT), i18n_text(I18N_UI_LOADING), NULL, 0);
+    i18n_frame_end();
+    DrawCpuSources sources = {.atlas=canvas.atlas};
+    if (loading.vk) {
+        if (ui_render_backend(ui) == UI_BACKEND_VULKAN && !canvas.errors)
+            loading.shown = ui_render_present(ui, NULL, &sources) == 0;
+    } else {
+        loading.video.handle = -1;
+        if (videoout_open(&loading.video)) {
+            videoout_close(&loading.video);
+            ui_render_destroy(ui);
+            memset(&loading, 0, sizeof(loading));
+            return;
+        }
+        /* The normal CPU loop's first flip uses slot 0. */
+        if (!canvas.errors && !ui_raster_buffer_ensure(&loading.raster) &&
+            !ui_render_cpu(ui, loading.raster, UI_WIDTH, UI_HEIGHT, &sources))
+            loading.shown = videoout_flip(&loading.video, loading.raster, 1) == 0;
+    }
+    if (loading.shown) {
+        (void)sceSystemServiceHideSplashScreen();
+        diag_emit(DIAG_RUNTIME_STAGE, 204, loading.vk);
+    }
+}
 #endif
 int video_show_screen(unsigned seconds, const char *build, int interactive)
 {
@@ -398,24 +458,26 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
 
 #if PS5PCGL_INTERACTIVE
     if (interactive) {
-        /* Interface language before the first frame (docs/I18N.md): ui-lang.txt, or its one-time migration (an existing
-         * installation keeps Polish, a new one follows the console). Synchronous: the start never flashes in another
-         * language. */
-        I18nStartup language;
-        (void)i18n_store_startup(app_paths_private_root(), i18n_store_system_language(), &language);
-        /* Vulkan must be brought up before anything opens VideoOut. The
-         * "Renderer" setting (ui-prefs.bin) can keep the CPU backend. */
-        UiPrefs prefs;
-        (void)ui_bridge_net_prefs_load(&prefs);
-        UiRenderConfig config = {.gpu = UI_TRY_GPU && prefs.renderer != UI_RENDERER_CPU};
-        ui = ui_render_create(&config);
-        if (!ui) diag_emit(DIAG_UI_RENDERER, UI_RENDER_LEGACY, errno);
-        else if (ui_render_backend(ui) == UI_BACKEND_VULKAN && !ui_render_attach(ui)) vk_display = 1;
+        if (loading.ui) {
+            ui = loading.ui;
+            vk_display = loading.vk;
+            splash_hidden = loading.shown;
+            if (!vk_display) {
+                video = loading.video;
+                videoout = 1;
+                owned_raster = loading.raster;
+            }
+            memset(&loading, 0, sizeof(loading));
+        } else ui = open_renderer(&vk_display);
     }
-    if (!vk_display)
+    if (!vk_display && !videoout)
 #endif
     {
+#if !PS5PCGL_INTERACTIVE
         (void)sceSystemServiceHideSplashScreen();
+#else
+        if (!interactive) (void)sceSystemServiceHideSplashScreen();
+#endif
         if (videoout_open(&video)) goto cleanup;
         videoout = 1;
         /* CPU presentation needs a raster every frame. Reserve it before
@@ -863,7 +925,7 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
         }
 #if PS5PCGL_INTERACTIVE
         if(ui2_frame)ui_poll_frame_done(&ui_poll_ops_bound,drawn,recorded,retry);
-        if (vk_display && !splash_hidden) { (void)sceSystemServiceHideSplashScreen(); splash_hidden = 1; }
+        if (interactive && !splash_hidden && !retry) { (void)sceSystemServiceHideSplashScreen(); splash_hidden = 1; }
         uint64_t presented_us=perf_clock_us();
         if(interactive&&(navigation.view==NAV_LICENSES||navigation.view==NAV_GAME||navigation.view==NAV_SEARCH||navigation.view==NAV_MENU))perf_observe(&frame_perf,presented_us-draw_us);
         if(pending_input_us){perf_observe(&input_perf,presented_us-pending_input_us);pending_input_us=0;}

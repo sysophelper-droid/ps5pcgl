@@ -75,12 +75,16 @@ thread or store is created; the language `NULL` means the console system languag
 - 1.4.5 (O5, `docs/research/PEERS_2026-12-12.md` §1): after the Lapy helper `lapy_grant_data` no longer waits a
   fixed second — every 50 ms it checks that `/data` is visible, granted and opens as a directory, and ends after 3 good checks in
   a row (150 ms typically), at most 1 s as before (after which it goes on, as 1.4.4 did). Time waited for `/data`:
-  `runtime.stage 201` (`error` = ms), settle time: `runtime.stage 203` (`error` = ms). The grant stays **on the main thread before
-  the first screen**: until it is granted the system splash screen shows. Moving it to the background behind a "Loading…" screen
-  is not done — before the first frame `/data` is used by: the private root selection (`download_prepare_root`), the interface
-  language (`ui-lang.txt`, no flash of another language), the renderer from `ui-prefs.bin` (Vulkan has to be attached before
-  anything opens VideoOut), the app update resume, the runtime state, `runtime_launch_init`, Home tiles, and `lapy_exchange` needs
-  a single-threaded process (`seteuid`).
+  `runtime.stage 201` (`error` = ms), settle time: `runtime.stage 203` (`error` = ms).
+- 1.4.6 (O5): the system shows its splash while granting access to `/data`.
+  The helper requires a single-threaded process. Starting Vulkan earlier can create driver threads.
+  Opening VideoOut directly would claim the display before reading the renderer choice from `ui-prefs.bin`.
+  After root selection and app update recovery, the launcher reads the language from `ui-lang.txt`, selects the renderer
+  and displays “Loading…” before checking the runtime, migrating Wine and refreshing tiles.
+  The menu loop takes over the same display and buffers. A direct return to Home from a tile game skips this frame.
+  On PS5 check both languages, CPU and Vulkan settings and return from a game. On successful presentation,
+  `runtime.stage 204` (0 CPU, 1 Vulkan) should precede `video.ready`. If the early frame is skipped,
+  the splash stays until menu presentation. An application frame before the grant remains open.
 
 ## 3. API (summary; full contract in `download_manager.h`)
 

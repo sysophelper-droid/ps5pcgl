@@ -84,7 +84,7 @@ void system_update_base_start(int runtime, int template_state) { add("base_start
 /* "Uruchom ponownie": LoadExec only after the screen (its teardown) returned. */
 int system_update_restart_requested(void) { return restart_wanted; }
 int app_update_restart(void) { add("restart"); ++restart_calls; return -1; }
-void native_exit_home(void) { puts("native_exit_home"); exit(0); }   /* fork 0106: home=1 closes the app before the UI */
+void native_exit_home(void) { add("exit_home");printf("{\"order\":[%s]}\n",trace);exit(0); }   /* fork 0106: home=1 closes the app before the UI */
 int psfwd_tile_refresh(const char *template_dir, unsigned *updated) { (void)template_dir; if (updated) *updated = 0; return 0; }
 void ui_bridge_net_set_return(int from_runtime, const char *session, int has_exit, int exit_code)
 {
@@ -98,6 +98,7 @@ void ui_bridge_net_set_launch(uint32_t appid, int exit_after_game)
     launch_step = step++; add("set_launch");
     launch_appid = appid; launch_exit = exit_after_game;
 }
+void video_loading_start(void) { add("loading"); }
 int video_show_screen(unsigned seconds, const char *build, int interactive)
 {
     (void)seconds; (void)build;

@@ -99,7 +99,7 @@ class MainStartupTests(unittest.TestCase):
 
     def test_native_grant_migrates_before_any_store_and_before_the_screen(self):
         r, legacy, data, app0 = self.run_startup('native', 'ok')
-        self.assertEqual(r['order'], ['np_init', 'diag_init', 'kbd_preload', 'lapy', 'prepare_root', 'update_resume', 'runtime_recover',
+        self.assertEqual(r['order'], ['np_init', 'diag_init', 'kbd_preload', 'lapy', 'prepare_root', 'update_resume', 'loading', 'runtime_recover',
                                       'system_startup', 'base_start', 'video'])   # keyboard before the grant
         # O11 (1.4.5): the Wine base job right after the runtime selection, with the start-up check's states (it decides)
         self.assertEqual((r['base_runtime'], r['base_template']), (1, 0))
@@ -109,11 +109,19 @@ class MainStartupTests(unittest.TestCase):
         self.assertEqual(r['root_at_video'], str(data))
         self.assertEqual((data / 'settings.bin').read_bytes(), b'S' * 64)
 
+    def test_native_tile_return_exits_without_opening_a_display(self):
+        r, *_ = self.run_startup('native', 'ok', 'from=prospero-win', f'session={SESSION}', 'home=1')
+        self.assertEqual(r['order'][-1], 'exit_home')
+        self.assertNotIn('loading', r['order'])
+        self.assertNotIn('video', r['order'])
+
     def test_native_without_grant_keeps_download0(self):
         for mode in ['denied', 'data-hidden']:
             with self.subTest(mode=mode):
                 r, legacy, data, _ = self.run_startup('native', mode)
                 self.assertLess(r['lapy_step'], r['prepare_step'])
+                self.assertLess(r['order'].index('update_resume'), r['order'].index('loading'))
+                self.assertLess(r['order'].index('loading'), r['order'].index('runtime_recover'))
                 self.assertEqual((r['granted'], r['root_kind']), (0, 0))
                 self.assertEqual(r['root_at_video'], str(legacy))
                 self.assertTrue((legacy / 'settings.bin').is_file())
