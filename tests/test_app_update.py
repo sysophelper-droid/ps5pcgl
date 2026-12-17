@@ -439,6 +439,22 @@ class AppUpdateTests(unittest.TestCase):
         self.assertEqual(read_tree(self.app),old)
         self.assertFalse((self.upd/'journal').exists())
 
+    def test_missing_backup_file_keeps_restore_pending_until_repaired(self):
+        old=self.installed();self.make_zip('1.3.1')
+        self.assertEqual(self.install()['rc'],0)
+        current=read_tree(self.app)
+        journal=self.upd/'journal'
+        journal.write_text(JOURNAL+'op=1\nstate=4\n')
+        backup=self.upd/'prev/eboot.bin'
+        backup.unlink()
+        self.assertEqual(self.run_json('resume',self.app,self.upd)['rc'],-15)
+        self.assertIn('state=4',journal.read_text())
+        self.assertEqual(read_tree(self.app),current)
+        backup.write_bytes(old['eboot.bin'])
+        self.assertEqual(self.run_json('resume',self.app,self.upd)['rc'],3)
+        self.assertFalse(journal.exists())
+        self.assertEqual((self.app/'eboot.bin').read_bytes(),old['eboot.bin'])
+
     def test_interrupted_restore_never_rolls_forward(self):
         old=self.installed('1.3.0');self.make_zip('1.3.1')
         (self.app/'pw.bin').mkdir();(self.app/'pw.bin'/'x').write_bytes(b'');old['pw.bin/x']=b''

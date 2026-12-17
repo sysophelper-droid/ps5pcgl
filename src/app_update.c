@@ -660,11 +660,19 @@ static int restore(const Dirs *d){
     if(list_init(&stage_l)){list_free(&l);list_free(&want);return APP_UPDATE_E_MEMORY;}
     unsigned char *buf=memory_alloc(COPY_CHUNK);
     rc=!buf?APP_UPDATE_E_MEMORY:wpath(p,d,"prev.lst")||list_read(p,&want,1)?APP_UPDATE_E_IO:list_tree(prev,"",0,&l,1);
+    /* Check the entire inventory before the first replacement. Iterating only the surviving
+     * files would silently complete a partial restore and remove the recovery journal. */
+    if(!rc&&l.count!=want.count){errno=EBADMSG;rc=APP_UPDATE_E_IO;}
     for(unsigned i=0;!rc&&i<l.count;++i){
-        char a[APP_PATHS_MAX],b[APP_PATHS_MAX],hex[65];int k=list_find(&want,l.name[i]);
-        if(k<0||join(a,sizeof(a),prev,l.name[i])||join(b,sizeof(b),d->app,l.name[i])||safe_parents(d->app,l.name[i],1)||
+        int k=list_find(&want,l.name[i]);
+        if(k<0||l.size[i]!=want.size[k]){errno=EBADMSG;rc=APP_UPDATE_E_IO;break;}
+        memcpy(l.sha[i],want.sha[k],65);
+    }
+    for(unsigned i=0;!rc&&i<l.count;++i){
+        char a[APP_PATHS_MAX],b[APP_PATHS_MAX],hex[65];
+        if(join(a,sizeof(a),prev,l.name[i])||join(b,sizeof(b),d->app,l.name[i])||safe_parents(d->app,l.name[i],1)||
            (unlink(tmp)&&errno!=ENOENT)||copy_file(a,tmp,buf,hex)){rc=APP_UPDATE_E_IO;break;}
-        if(strcmp(hex,want.sha[k])){errno=EBADMSG;rc=APP_UPDATE_E_IO;break;}   /* damaged backup: journal kept */
+        if(strcmp(hex,l.sha[i])){errno=EBADMSG;rc=APP_UPDATE_E_IO;break;}   /* damaged backup: journal kept */
         if(rename(tmp,b)){rc=APP_UPDATE_E_IO;break;}
         CRASH();
     }

@@ -80,6 +80,8 @@ zachowuje zainstalowany plik. Zweryfikowaną kopię ze staging przenosi do `prev
 zawartości pliku. Kopia jest niezależna. Nadal trzeba rozpakować cały pakiet i mieć miejsce na pełną kopię.
 Przed podmianą i przy wznowieniu w stanie 2 każdy wpis `staging.lst` nieobecny w staging musi odpowiadać
 plikowi na miejscu (również po wcześniejszym `rename`). Niezgodność uruchamia przywracanie z kopii.
+W stanie 4 aktualizator najpierw sprawdza kompletność kopii względem `prev.lst`. Brak pliku, obca nazwa
+lub rozbieżny rozmiar zatrzymuje przywracanie przed pierwszą podmianą. Dziennik czeka na naprawę kopii.
 
 Każdy `rename` jest atomowy w obrębie `/data`: każda ścieżka to zawsze stary albo nowy plik; działający `eboot.bin` zachowuje
 swój stary i-węzeł. Przed każdym zapisem dziennika foldery dotknięte przez `rename` lub kopię są `fsync`owane; staging jest

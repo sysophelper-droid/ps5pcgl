@@ -79,6 +79,8 @@ it keeps the installed file in place. It moves the verified staged copy into `pr
 of the file contents. The backup is independent. A full unpack and space for the full backup are still required.
 Before activation and on recovery in state 2, each `staging.lst` entry missing from staging must match the installed
 file (including after a previous `rename`). A mismatch triggers restoration from backup.
+In state 4 the updater first checks the backup inventory against `prev.lst`. A missing file, unexpected name
+or size mismatch stops recovery before the first replacement. The journal stays pending until the backup is repaired.
 
 Each `rename` is atomic within `/data`: every path is always the old or the new file; the running `eboot.bin` keeps its old
 inode. Before every journal write the folders touched by a `rename` or copy are `fsync`ed; staging is `fsync`ed before
