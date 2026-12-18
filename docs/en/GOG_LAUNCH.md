@@ -40,6 +40,8 @@ only when they are printable ASCII with balanced quotes (< 256 B); otherwise the
 Launch (`game_launch_start`) has no network step; tile/profile `gog-<n>` like Epic. Playtime: the queue entry is opened
 at launch and closed with the session log times in `game_launch_finish` (docs/GOG_CLOUD.md “Playtime”).
 
+In 1.4.6, Deus Ex: Invisible War (GOG 1207659068) keeps `-NoIMeanItReally` for the first start. A recorded handoff to `System/Ion Launcher.exe` omits this GOG switch. On return to `System/DX2Main.exe`, the level arguments take the form `Map.gmp?-LoadTravel dummy`. The game rejects the map alone and looks for `dummy.gmp` if the order is reversed. This rule leaves game files unchanged and does not automatically start the next program.
+
 ## Registry for games with `scriptInterpreter` (GOG_DESIGN §4.4, step 1)
 
 `gog_registry_fragment` creates `.ps5steam/gog-registry.reg` (Wine registry text, keys relative to HKLM) with sections

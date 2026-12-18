@@ -1265,7 +1265,7 @@ static void draw_install(UiCanvas *c, const UiFrameInput *in)
     (void)ui_text(c, UI_FONT_POLISH, i18n_text(s->offline_pick.id ? I18N_OFFLINE_INSTALL : s->install_move ? I18N_INSTALL_TITLE_MOVE : I18N_INSTALL_TITLE), x + 48, y + 84, UI_COLOR_TEXT);
     (void)ui_text_fit(c, UI_FONT_BODY, s->offline_pick.id ? s->offline_pick.name : d->game.name[0] ? d->game.name : i18n_text(I18N_UI_UNTITLED), x + 48, y + 138, w - 96, UI_COLOR_MUTED);
     char need[96], size[32];
-    /* Offline installer: the {app} total from the scan's header pass; unknown stays "size unknown", never zero. */
+    /* Offline installer: the game data total from the scan's header pass; unknown stays "size unknown", never zero. */
     int sized = s->offline_pick.id && s->offline_pick.sized;
     uint64_t required = s->offline_pick.id ? (sized ? s->offline_pick.bytes : 0) : s->install_move ? d->size_on_disk : d->required_bytes;
     if (required || sized) { ui_format_bytes(required, size); I18N_FORMAT(need, sizeof(need), I18N_INSTALL_NEED, I18N_ARG_STR("size", size)); }

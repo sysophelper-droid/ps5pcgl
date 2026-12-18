@@ -107,7 +107,12 @@ static int remove_files(int root,const char *file,int beside,uint64_t *bytes){
     const char *base=file+dl+1;bl=strlen(base);if(beside&&(bl<=4||strcmp(base+bl-4,".bin")))return refuse(EPERM);
     struct stat rs;if(lstat(dir,&rs))return errno==ENOENT?0:-1;
     if(!S_ISDIR(rs.st_mode))return refuse(ENOTDIR);   /* "profiles" a link: the files it leads to are not ours to remove */
-    AppDir *d=open_dir(dir,&rs);if(!d)return -1;int fd=app_dir_fd(d),rc=0;
+    /* The GPU title's fstatat/unlinkat wrappers need a directory tracked by
+     * openat. AppDir's native getdents stream uses plain open. */
+    int fd=openat(AT_FDCWD,dir,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);if(fd<0)return -1;
+    struct stat opened;
+    if(fstat(fd,&opened)||!S_ISDIR(opened.st_mode)||!same(&opened,&rs)){close(fd);return refuse(ELOOP);}
+    int rc=0;
     for(unsigned i=0;i<=(beside?BESIDE_COUNT:0u)&&rc>=0;++i){
         if(i&&snprintf(name,PATH,"%.*s%s",(int)(bl-4),base,BESIDE[i-1])>=PATH){rc=-1;errno=ENAMETOOLONG;break;}
         const char *n=i?name:base;struct stat st;
@@ -117,7 +122,7 @@ static int remove_files(int root,const char *file,int beside,uint64_t *bytes){
         if(S_ISREG(st.st_mode))*bytes+=(uint64_t)st.st_size;
         rc=1;
     }
-    int er=errno;app_dir_close(d);errno=er;return rc;
+    int er=errno;close(fd);errno=er;return rc;
 }
 static int cloud_path(uint32_t appid,char *out){
     char root[PATH],stem[GAME_ID_STEM_MAX];if(root_path(ROOT_CLOUD,root)||game_id_stem(appid,stem,sizeof(stem))<0)return -1;

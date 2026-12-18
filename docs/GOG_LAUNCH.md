@@ -40,6 +40,8 @@ tylko, gdy są drukowalnym ASCII ze zrównoważonymi cudzysłowami (< 256 B); in
 Start (`game_launch_start`) nie ma kroku sieci; kafelek/profil `gog-<n>` jak Epic. Czas gry: otwarcie wpisu kolejki
 przy starcie, zamknięcie z czasami dziennika sesji w `game_launch_finish` (docs/GOG_CLOUD.md „Czas gry”).
 
+W 1.4.6 dla Deus Ex: Invisible War (GOG 1207659068) pierwszy start zachowuje `-NoIMeanItReally`. Przy przekazaniu do `System/Ion Launcher.exe` pomijamy parametr GOG. Po powrocie do `System/DX2Main.exe` argumenty przejścia mają postać `Mapa.gmp?-LoadTravel dummy`. Samą mapę gra odrzuca, a z odwrotną kolejnością szuka `dummy.gmp`. Reguła dotyczy zapisanego przekazania. Nie modyfikuje plików gry i nie uruchamia automatycznie kolejnego programu.
+
 ## Rejestr dla gier z `scriptInterpreter` (GOG_DESIGN §4.4, krok 1)
 
 `gog_registry_fragment` tworzy `.ps5steam/gog-registry.reg` (tekst rejestru Wine, klucze względne do HKLM) z sekcjami

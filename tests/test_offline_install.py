@@ -1,4 +1,5 @@
 """USB synthetic installers, C decoder and staged local import under ASan/UBSan."""
+import hashlib
 import os
 from pathlib import Path
 import random
@@ -6,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+import zlib
 
 from tests.make_test_inno import make_installer
 
@@ -28,8 +31,8 @@ class OfflineInstallerTests(unittest.TestCase):
         cls.harness = Path(cls.build.name) / "offline"
         subprocess.run(["/usr/bin/clang", "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                         "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-pthread",
-                        "-I", "src", "-I", str(source / "include"), '-DMBEDTLS_CONFIG_FILE="tls_config.h"',
-                        "tests/offline_install_harness.c", *(f"src/{name}" for name in SOURCES), str(archive),
+                        "-include", "tests/tracked_at.h", "-I", "src", "-I", str(source / "include"), '-DMBEDTLS_CONFIG_FILE="tls_config.h"',
+                        "tests/tracked_at.c", "tests/offline_install_harness.c", *(f"src/{name}" for name in SOURCES), str(archive),
                         "-o", str(cls.harness)], cwd=ROOT, check=True)
 
     def setUp(self):
@@ -50,6 +53,101 @@ class OfflineInstallerTests(unittest.TestCase):
         self.assertNotIn("runtime error", r.stderr)
         self.assertIn("memory 0", r.stdout)
         return tuple(map(int, next(line for line in r.stdout.splitlines() if line.startswith("result ")).split()[1:])), r.stdout
+
+    @staticmethod
+    def galaxy(path, parts):
+        entries = []
+        file_hash = hashlib.md5(b"".join(parts)).hexdigest()
+        for i, body in enumerate(parts):
+            packed = zlib.compress(body)
+            digest = hashlib.md5(body).hexdigest()
+            options = {"after": f"after_install('{digest}', {len(packed)}, {len(body)})"}
+            if not i:
+                options["before"] = f"before_install('{file_hash}', '{path}', {len(parts)})"
+            entries.append(("{tmp}/ab/cd/" + digest, packed, options))
+        return entries
+
+    def test_galaxy_chunks_and_shared_app_destination(self):
+        parts = [random.Random(42).randbytes(180000), b"xyz" * 80000]
+        files = self.galaxy(r"bin\Game.exe", parts) + self.galaxy("extra.zip", [b"old"])
+        shared = self.galaxy("shared.dat", [parts[0]])[0]
+        shared[2]["reuse"] = 0
+        files += [shared, (r"{app}\extra.zip", b"new"), (r"{tmp}\helper.exe", b"helper",
+                                                 {"before": "before_install_dependency('ignored')"})]
+        f = make_installer(self.source / "setup_example.exe", files, version=(5, 6, 2), codec=0, separate=True)
+        size = len(b"".join(parts)) + len(parts[0]) + 3
+        result, output = self.run_job(f.name)
+        self.assertEqual(result, (OK, 2, size, size, size), output)
+        self.assertIn(f"sized 1 {size} 3", output)
+        self.assertEqual(self.listing(f.stem), ["bin/Game.exe", "extra.zip", "shared.dat"])
+        self.assertEqual((self.games / f.stem / "shared.dat").read_bytes(), parts[0])
+        self.assertEqual((self.games / f.stem / "bin/Game.exe").read_bytes(), b"".join(parts))
+        self.assertEqual((self.games / f.stem / "extra.zip").read_bytes(), b"new")
+        self.assertIn("registered ", output)
+
+    def test_galaxy_support_app_and_icewind_paths_use_the_final_game_directory(self):
+        ini = b"; initial\r\n[Alias]\r\nHD0:=D:\\old\r\nCD1:=D:\\old\r\nCD2:=D:\\old\r\n[Options]\r\nHD0:=keep"
+        files = self.galaxy("goggame-1207658891.info", [b"{}"])
+        files += self.galaxy("__support/app\\IWD2.exe", [b"game"])
+        files += self.galaxy("__support/app/icewind2.ini", [ini])
+        files += self.galaxy("__support/app/sub/file", [b"extra"])
+        files += self.galaxy("Keymap.ini", [b"primary"])
+        files += self.galaxy("__support/app/Keymap.ini", [b"fallback"])
+        f = make_installer(self.source / "setup_fixture.exe", files, version=(5, 6, 2), codec=0, separate=True)
+        for mode, root in (("normal", self.data), ("usb", self.mnt / "usb0")):
+            with self.subTest(mode=mode):
+                result, output = self.run_job(f.name, mode)
+                self.assertEqual(result[0], OK, output)
+                top = root / "ps5pcgamelauncher/games" / f.stem
+                win = ("Z:" + str(top).replace("/", "\\")).encode()
+                self.assertEqual((top / "IWD2.exe").read_bytes(), b"game")
+                self.assertEqual((top / "Keymap.ini").read_bytes(), b"primary")
+                self.assertEqual((top / "sub/file").read_bytes(), b"extra")
+                self.assertFalse((top / "__support").exists())
+                self.assertEqual((top / "icewind2.ini").read_bytes(),
+                                 b"; initial\r\n[Alias]\r\nHD0:=" + win + b"\r\nCD1:=" + win + b"\\Data\\\r\nCD2:=" +
+                                 win + b"\\CD2\\;G:\\CD2\\\r\n[Options]\r\nHD0:=keep")
+                self.assertFalse((top / ".ps5pcgl-offline-ini").exists())
+
+    def test_galaxy_support_app_rechecks_destination_after_removing_prefix(self):
+        for suffix in ("../escape", ".ps5pcgl-offline", "/absolute"):
+            files = self.galaxy("__support/app/" + suffix, [b"bad"])
+            f = make_installer(self.source / "setup_bad.exe", files, version=(5, 6, 2), codec=0, separate=True)
+            self.assertEqual(self.run_job(f.name)[0][0], PATH)
+            self.assertFalse((self.games / f.stem).exists())
+
+    def test_galaxy_rejects_bad_metadata_and_cleans_up(self):
+        for case, expected in (("path", PATH), ("count", FORMAT), ("part", CHECKSUM), ("file", CHECKSUM),
+                               ("script", FORMAT), ("cancel", CANCELLED), ("inno", CHECKSUM)):
+            with self.subTest(case=case):
+                entries = self.galaxy("../bad" if case == "path" else "game.exe", [b"body" * 20000, b"tail"])
+                opts = entries[0][2]
+                if case == "count":
+                    entries.pop()
+                if case in ("part", "file"):
+                    field = "after" if case == "part" else "before"
+                    opts[field] = opts[field].replace(opts[field].split("'")[1], "0" * 32)
+                if case == "script":
+                    opts["after"] += "; extra()"
+                f = make_installer(self.source / "setup_bad.exe", entries, version=(5, 6, 2),
+                                   codec=0, separate=True, bad_hash=case == "inno")
+                result, output = self.run_job(f.name, "cancel" if case == "cancel" else "normal")
+                self.assertEqual(result[0], expected, output)
+                self.assertEqual(list(self.games.glob("*")), [])
+
+    def test_lzma2_continues_after_uncompressed_segment(self):
+        from tests.make_test_inno import lzma2
+        # The zero history and alignment are unchanged after copying another 16 KiB.
+        packed = lzma2(bytes(3 << 20))
+        at = 7 + int.from_bytes(packed[4:6], "big") + 1
+        self.assertEqual(packed[at] >> 5, 4)
+        mixed = packed[:at] + bytes([2, 63, 255]) + bytes(16384) + packed[at:]
+        body = bytes((3 << 20) + 16384)
+        with patch("tests.make_test_inno.lzma2", return_value=mixed):
+            f = make_installer(self.source / "setup_mixed.exe", [(r"{app}\Game.exe", body)], codec=4)
+        result, output = self.run_job(f.name)
+        self.assertEqual(result[0], OK, output)
+        self.assertEqual((self.games / f.stem / "Game.exe").read_bytes(), body)
 
     def test_inno_55_lzma1_slices_and_local_registration(self):
         body = random.Random(42).randbytes(180000) + b"finish" * 1000

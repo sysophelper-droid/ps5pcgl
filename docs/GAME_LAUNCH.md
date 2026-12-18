@@ -165,8 +165,8 @@ które mają już `.profile`; pełna lista obcych wpisów = „Biblioteka pełna
 `runtime_launch_start(backend, request, result)`:
 
 1. Sesja = UUID v4 (entropia `KERN_ARND`; bez niej — deterministyczny identyfikator, to nie sekret).
-2. argv (≤ 8 słów, ≤ 512 B): `profile=steam-<appid>`, `session=<uuid>`, oraz `return=PPSA99587` (biblioteka) albo `exit=1`
-   (kafelek). Nieznane słowa są ignorowane przez niezałataną wersję runtime (sprawdzone parserem v0.2.0 w testach).
+2. argv (≤ 8 słów, ≤ 512 B): `profile=steam-<appid>`, `session=<uuid>`, oraz `return=PPSA99587`
+   (biblioteka i kafelek z runtime’em w aplikacji). Starszy, osobny tytuł używał dla kafelka `exit=1`. Nieznane słowa są ignorowane przez niezałataną wersję runtime (sprawdzone parserem v0.2.0 w testach).
 3. Dziennik `<root>/launch/<sesja>.json` w stanie `launching` **przed** wywołaniem (system zamknie naszą aplikację).
    Najstarsze wpisy ponad 16 są usuwane.
 4. Metody po kolei (pierwsza zaakceptowana wygrywa; wynik każdej zapisany w `codes[3]`):
@@ -254,7 +254,7 @@ w kolejce) → 1 („brak plików do wyboru”).
   „Problemy” z notatką „ostatnia sesja: …”, `close-timeout` → „Problemy” tylko z „Nieznany”. Most UI uruchamia
   Cloud po grze (WP-G) po zalogowaniu. Od 1.1.1 ekran wyniku po powrocie otwiera się nad szczegółami gry, więc „Zamknij”
   wraca do gry (ustawienia, ponowne „Graj”), a nie do biblioteki.
-- Kafelek (`exit=1`): gra kończy się na Home; wynik i Cloud po grze — przy następnym starcie PS5Steam (jak Playden).
+- Po wyjściu z gry uruchomionej z kafelka aplikacja pozostaje otwarta. Od razu przetwarza wynik sesji, czas gry i synchronizację Cloud.
 - Od nocy 2026-11-15 (P1): `game_launch_finish` zapisuje też **przyczynę** sesji z tego samego logu (brakująca DLL / MFC →
   Visual C++, zła architektura, instalator, OpenGL, moduł + przesunięcie awarii) w `<private>/launch/<stem>.last`; szczegóły
   gry pokazują „Ostatnia sesja: …” — [SESSION_REASON.md](SESSION_REASON.md).
@@ -281,8 +281,8 @@ Reguły zapisu opisuje [Profil gry](GAME_PROFILES.md).
 appid 1–4294967295 bez zer wiodących; inne słowa ignorowane; błędne `--launch` → `-1` (`main.c`: `runtime.failed 850`,
 zwykły start). Ścieżka kafelka (zintegrowana): `main.c` → `ui_bridge_net_set_launch` → po zalogowaniu i wczytaniu
 katalogu oraz tabeli instalacji (najdłużej 60 s) ten sam ekran postępu → Cloud przed grą →
-`runtime_launch_start(origin=TILE)` (`exit=1`: po grze konsola wraca na ekran główny; wynik i Cloud po grze — przy
-następnym starcie PS5Steam).
+`runtime_launch_start(origin=TILE)`. Flaga `--exit-after-game` oznacza w dzienniku start z kafelka. Runtime w aplikacji
+otrzymuje `return=PPSA99587` i po zakończeniu gry wraca do PS5 PC Game Launcher.
 
 ## 5. Kafelek per gra (psfwd)
 
@@ -467,4 +467,6 @@ Po prefiksie (etap 7): op `cloud_folders` (foldery zapisów, `runtime.stage/fail
 Przy kolejnych startach z identycznym DXVK 3 porównanie kopii w prefiksie z biblioteką runtime’u jednocześnie oblicza skrót dla znacznika.
 Dla dziesięciu niezmienionych par oznacza to 20 odczytów całych plików zamiast 30. Ta sama długość i data modyfikacji nie wystarczają do uznania plików za identyczne.
 Podczas kopiowania aplikacja sprawdza skrót zapisanych bajtów przed zmianą nazwy. Synchronizuje katalogi DLL przed usunięciem starych skrótów i katalog znacznika przed kopiowaniem, także po przerwanym zapisie. Na systemach bez obsługi synchronizacji katalogu akceptuje EINVAL i ENOTSUP z fsync.
-Próba PS5 nadal wymaga pomiaru 920 na obu nośnikach i sprawdzenia powrotu do domyślnego DXVK.
+Próba PS5 z 18 grudnia 2026 potwierdziła `920=22` dla pamięci wewnętrznej i `920=23` dla USB przy dwóch startach z każdego nośnika.
+Na pamięci wewnętrznej przy pierwszym starcie z DXVK 3.1.1 przygotowanie bibliotek trwało 2686 ms (`901=11`), a przy kolejnym 283 ms (`901=13`).
+Do sprawdzenia pozostaje powrót do domyślnego DXVK.

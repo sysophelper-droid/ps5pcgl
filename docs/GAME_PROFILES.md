@@ -176,6 +176,8 @@ Wejście: `SteamAppInstallInfo.launch[]` (WP-B) i lista plików instalacji (`PeI
    | Pro Evolution Soccer 6 | `PES6.exe` obok | klucze instalatora `HKLM\Software\[Wow6432Node\]KONAMIPES6\PES6`: `installdir` (folder, `\` na końcu), `lang_e/f/g/i/s/p` wg `dat/<c>_text.afs` (pierwszy, gdy brak), klucz `1.0` |
    | Gears of War: E-Day | `GoWEDay-Steam.exe` | 6144 MiB pamięci DXVK |
    | Heroes of Might and Magic IV | `HEROES4.EXE` | grafika GDI (DirectDraw i GDI w jednym oknie); od 1.2.0 z `wine_d3d_config` także `WINE_D3D_CONFIG=renderer=no3d,VideoMemorySize=2048` |
+   | Deus Ex: Mankind Divided (od 1.4.6) | `DXMD.exe` obok `Tobii.EyeX.Client.dll` | Przy starcie Wine próbuje zarezerwować 896 GiB przestrzeni adresowej (`PW_PS5_HIGH_RESERVE_GB=896`). Własna wartość w profilu ma pierwszeństwo. Rozmiar dotyczy adresów wirtualnych, nie fizycznej pamięci RAM. |
+   | Icewind Dale II (od 1.4.6) | `IWD2.exe` obok `icewind2.ini` | Z `wine_d3d_config` DirectDraw korzysta z WineD3D na Vulkanie. Na OpenGL menu wyświetlało się na przemian z ekranem ładowania. Ręczny wybór grafiki ma pierwszeństwo. |
    | STRETCHER.MEN | `stretchermen.exe` | `-dx11` (chyba że argumenty nazywają API) |
    | Resident Evil 3 z Seamless HD (od 1.2.0) | `bio3hd.asi` obok | tylko z `wine_d3d_config`: Direct3D z Wine (WineD3D) na Vulkanie zamiast DXVK — `WINE_D3D_CONFIG=renderer=vulkan,VideoMemorySize=2048` |
    | Baldur's Gate II (od 1.2.0) | `BGMain.exe` | tylko z `wine_d3d_config`: `WINE_D3D_CONFIG=renderer=vulkan,VideoMemorySize=2048` (grafika z wykrycia) |

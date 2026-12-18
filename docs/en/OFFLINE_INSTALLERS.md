@@ -6,7 +6,7 @@
 
 Create a `gameinstall/` folder at the root of an exFAT drive. Copy the `setup_*.exe` and all matching `setup_*-N.bin` parts there.
 Each set can also go in its own `gameinstall/<game>/` subfolder. Keep the parts alongside the EXE. The list shows the product
-name and version from the Inno Setup header when available. The destination picker shows the size of the `{app}` files from
+name and version from the Inno Setup header when available. The destination picker shows the size of the unpacked game files from
 the installer's file table, or "Size unknown" when the table could not be read.
 
 ## Install and launch
@@ -36,10 +36,19 @@ Otherwise it chooses the launch file using the [local games rules](LOCAL_GAMES.m
 | Format | Inno Setup 5.2–5.6 and 6.0–6.7 layouts, including Unicode. Individual GOG releases still need console validation. |
 | Compression | Stored data, zlib, LZMA1 and LZMA2, including split installers and solid chunks. Encryption and bzip2 have distinct errors. |
 | Integrity | CRC-32 on the offset table, header blocks and frames, Adler-32 on zlib data, and MD5, SHA-1 or SHA-256 on files according to version. |
-| Contents | Files under `{app}`. Paths of skipped files, including detected redistributables and `external` files (copied from the installation media, with no data in the installer), are available in the report and in `.ps5pcgl-offline-skipped` (up to 64 entries). A destination listed by several entries (language variants, 32/64-bit pairs) is written once, as Inno does: the entry for English or the installer's first language and 64-bit mode wins, and on a tie the later entry. |
+| Contents | Files under `{app}` and supported GOG Galaxy files. Paths of skipped files, including detected redistributables and `external` files (copied from the installation media, with no data in the installer), are available in the report and in `.ps5pcgl-offline-skipped` (up to 64 entries). A destination listed by several entries (language variants, 32/64-bit pairs) is written once, as Inno does: the entry for English or the installer's first language and 64-bit mode wins, and on a tie the later entry. |
 | Limits | 32 listed installers, 256 slices, 100,000 entries per table, two headers of at most 24 MiB each, and a dictionary up to 64 MiB. Expanded data is capped at 512 GiB. Decompression of each chunk stops at its declared size, and the written files must fit in the free space. There is no compression ratio limit, because zero-filled data reaches about 7000:1 with LZMA. |
 
 The app reads installer data without running installer code, registration, scripts, or redistributable installers.
-Packages with RAR parts or GOG Galaxy files that must be reassembled outside `{app}` require installation on a PC.
+Starting with 1.4.6, the launcher can also assemble game files from GOG Galaxy parts under `{tmp}`. It supports separate
+zlib streams in stored Inno blocks with SHA-1. It reads paths, part order and sizes from the arguments to
+`before_install` and `after_install` and checks the MD5 of each part and complete file. It skips dependencies marked
+with `before_install_dependency`. RAR slices and other layouts may require installation on a PC.
+
+For Galaxy offline packages the contents of `__support/app/` belong in the game directory. A normal game file takes
+precedence over a fallback with the same destination. For Icewind Dale II (GOG 1207658891), the installer sets the
+`HD0:`, `CD1:` and `CD2:` paths in the staged `icewind2.ini` to the final Wine location. These paths are absolute.
+Moving the installation or changing USB slots can require updating them. Existing installations are left untouched.
+
 Some modified GOG headers may need additional format work. See the [verification plan](OFFLINE_INSTALLERS_VERIFICATION.md)
 and [Inno Setup source](https://github.com/jrsoftware/issrc).

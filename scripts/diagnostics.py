@@ -62,6 +62,7 @@ EVENTS = {
     "steamstub.stage": ("INFO", False),
     "epic.state": ("INFO", False), "epic.auth": ("INFO", False), "epic.library": ("INFO", False),
     "rebrand.stage": ("INFO", False),
+    "game.data": ("INFO", False),
     "local.scan": ("INFO", False),   # local games (docs/LOCAL_GAMES.md section 6): codes 1-13, counts or errno
     "gog.state": ("INFO", False), "gog.auth": ("INFO", False), "gog.library": ("INFO", False), "gog.lan": ("INFO", False),
     "catalog.breakdown": ("INFO", False),
@@ -111,6 +112,9 @@ def decode_packet(data):
         raise ValueError("invalid event/level")
     if event=="navigation.focus" and not (0<=value["result"]<64 and 0<=value["error"]<=4095):
         raise ValueError("invalid navigation focus")
+    if event=="game.data" and not (value["result"] in (1,2,3,4,10,11,12,13,14,15,20,21,22,23)
+                                 and 0<=value["error"]<=1000000):
+        raise ValueError("invalid game data aggregate")
     if event=="library.failed" and not (1<=value["result"]<=13 and 0<=value["error"]<=599):
         raise ValueError("invalid library failure")
     if event=="library.retry" and not (value["result"] in [5,6] and 1<=value["error"]<=3):

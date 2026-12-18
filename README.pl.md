@@ -36,18 +36,18 @@ tego narzędzi.
   (np. ShadowMount+). Testowane na firmware 13.60 z Relapse.
 - Połączenie z internetem do pierwszego pobrania runtime'u, korzystania ze sklepów i aktualizacji.
 - Wolne miejsce na gry (pamięć konsoli albo dysk USB exFAT) i miejsce na runtime w pamięci konsoli. Do pobrania jest
-  około 374 MB, a po rozpakowaniu runtime zajmuje około 1,1 GB. Na czas instalacji zostaw dodatkowe miejsce na archiwum.
+  około 525 MB z szablonem Wine, a po rozpakowaniu oba zajmują około 1,5 GB. Na czas instalacji zostaw dodatkowe miejsce na archiwum.
 
 ## Instalacja
 
 1. Pobierz `PPSA99587-<wersja>.zip` z [Releases](../../releases).
 2. Rozpakuj i skopiuj folder `PPSA99587/` do `/data/homebrew/` na konsoli (FTP albo menedżer plików).
 3. Uruchom **PS5 PC Game Launcher** z ekranu głównego, zaloguj się do sklepu albo wybierz grę lokalną.
-4. Pobierz runtime (ok. 374 MB) w **Ustawienia → Runtime → Pobierz runtime** albo potwierdź pytanie przy pierwszym
+4. Pobierz runtime (ok. 525 MB razem z szablonem Wine) w **Ustawienia → Runtime → Pobierz runtime** albo potwierdź pytanie przy pierwszym
    naciśnięciu **Graj**. Po pobraniu aplikacja poprosi o jednorazowe ponowne uruchomienie.
 
 Archiwum ZIP aplikacji zawiera hosta Wine (`pw.bin`). Aplikacja pobiera pozostałe pliki z
-wydania runtime'u zgodnego z wersją aplikacji (1.4.5: [runtime-0.2.0-ps5pcgl.39](../../releases/tag/runtime-0.2.0-ps5pcgl.39); 1.4.4: [runtime-0.2.0-ps5pcgl.38](../../releases/tag/runtime-0.2.0-ps5pcgl.38); 1.4.3: [runtime-0.2.0-ps5pcgl.37](../../releases/tag/runtime-0.2.0-ps5pcgl.37); 1.4.2: [runtime-0.2.0-ps5steam.36](../../releases/tag/runtime-0.2.0-ps5steam.36)) i sprawdza pobrane archiwum względem sumy SHA-256
+wydania runtime'u zgodnego z wersją aplikacji (1.4.6: [runtime-0.2.0-ps5pcgl.40](../../releases/tag/runtime-0.2.0-ps5pcgl.40); 1.4.5: [runtime-0.2.0-ps5pcgl.39](../../releases/tag/runtime-0.2.0-ps5pcgl.39); 1.4.4: [runtime-0.2.0-ps5pcgl.38](../../releases/tag/runtime-0.2.0-ps5pcgl.38); 1.4.3: [runtime-0.2.0-ps5pcgl.37](../../releases/tag/runtime-0.2.0-ps5pcgl.37); 1.4.2: [runtime-0.2.0-ps5steam.36](../../releases/tag/runtime-0.2.0-ps5steam.36)) i sprawdza pobrane archiwum względem sumy SHA-256
 przypiętej w kompilacji aplikacji. Runtime działa w obrębie tytułu launchera i korzysta z jego kafelka na ekranie głównym.
 
 ## Aktualizacje aplikacji

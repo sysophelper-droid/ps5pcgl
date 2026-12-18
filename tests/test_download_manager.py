@@ -1185,6 +1185,31 @@ class DownloadManagerTests(unittest.TestCase):
         self.assertEqual(self.find(out, 'wait')['state'], FAILED); self.assertEqual(self.find(out, 'purgecalls')['calls'], 0)
         for p in local: self.assertTrue(p.exists(), p)
 
+    def test_delete_all_offline_install_keeps_usb_setup_and_store_games(self):
+        usb = self.work / 'mnt/usb0'
+        setup = usb / 'gameinstall/setup_fixture.exe'
+        setup.parent.mkdir(parents=True, exist_ok=True)
+        setup.write_bytes(b'original')
+        (self.work / 'state/local').mkdir(parents=True, exist_ok=True)
+        for mount, kind in ((usb, 1), (self.work / 'data', 0)):
+            with self.subTest(kind=kind):
+                games = mount / 'ps5pcgamelauncher/games'
+                src = games / 'setup_fixture'
+                self.local_tree(src)
+                (src / '.ps5pcgl-offline').write_bytes(b'PCGL-INNO\nFixture')
+                other = games / 'gog-123'
+                self.local_tree(other)
+                out = self.local_run(src, kind, f'localp:{self.LOCAL_ID}:{self.L_DELETE}',
+                                     f'wait:{self.LOCAL_ID}:{DONE}:30000', 'purgecalls')
+                self.assertEqual(self.find(out, 'wait')['state'], DONE, out)
+                self.assertEqual(self.find(out, 'purgecalls')['calls'], 1)
+                self.assertFalse(src.exists())
+                self.assertEqual(setup.read_bytes(), b'original')
+                out = self.local_run(other, kind, f'localp:{self.LOCAL_ID}:{self.L_DELETE}',
+                                     f'wait:{self.LOCAL_ID}:{FAILED}:30000', 'purgecalls')
+                self.assertEqual(self.find(out, 'purgecalls')['calls'], 0)
+                self.assertTrue(other.is_dir())
+
     def test_local_delete_with_purge_removes_the_local_games_data(self):
         local, other = self.game_data('local-77', 'local-77'), self.game_data('local-78', 'local-78')
         src = self.work / 'mnt' / 'usb0' / 'Games' / 'Old'; self.local_tree(src)

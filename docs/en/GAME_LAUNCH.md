@@ -168,8 +168,8 @@ that already have a `.profile`; a full list of foreign entries = “Library full
 `runtime_launch_start(backend, request, result)`:
 
 1. Session = UUID v4 (entropy from `KERN_ARND`; without it — a deterministic identifier, it is not a secret).
-2. argv (≤ 8 words, ≤ 512 B): `profile=steam-<appid>`, `session=<uuid>`, and `return=PPSA99587` (library) or `exit=1`
-   (tile). Unknown words are ignored by an unpatched runtime version (checked with the v0.2.0 parser in tests).
+2. argv (≤ 8 words, ≤ 512 B): `profile=steam-<appid>`, `session=<uuid>`, and `return=PPSA99587`
+   (both library and tile with the in-title runtime). The legacy separate title used `exit=1` for tiles. Unknown words are ignored by an unpatched runtime version (checked with the v0.2.0 parser in tests).
 3. Journal `<root>/launch/<session>.json` in state `launching` **before** the call (the system will close our application).
    The oldest entries beyond 16 are removed.
 4. Methods in order (the first accepted wins; the result of each is saved in `codes[3]`):
@@ -257,7 +257,7 @@ in the queue) → 1 (“no files to choose from”).
   “Problems” with the note “last session: …”, `close-timeout` → “Problems” only from “Unknown”. The UI bridge runs
   Cloud after the game (WP-G) after sign-in. Since 1.1.1 the result screen after the return opens over the game's details, so
   "Close" goes back to the game (settings, Play again), not to the library.
-- Tile (`exit=1`): the game ends on Home; the result and Cloud after the game — at the next start of PS5Steam (like Playden).
+- The launcher stays open after a game launched from a tile exits. It processes the session result, playtime and Cloud sync immediately.
 - Since the night of 2026-11-15 (P1): `game_launch_finish` also stores the session's **reason** from the same log (missing DLL /
   MFC → Visual C++, wrong architecture, installer, OpenGL, crash module + offset) in `<private>/launch/<stem>.last`; the game
   details show "Last session: …" — [SESSION_REASON.md](SESSION_REASON.md).
@@ -284,8 +284,8 @@ See the [game profile](GAME_PROFILES.md) for what gets saved.
 appid 1–4294967295 without leading zeros; other words ignored; an invalid `--launch` → `-1` (`main.c`: `runtime.failed 850`,
 normal start). Tile path (integrated): `main.c` → `ui_bridge_net_set_launch` → after sign-in and loading the
 catalog and the install table (at most 60 s) the same progress screen → Cloud before the game →
-`runtime_launch_start(origin=TILE)` (`exit=1`: after the game the console returns to the home screen; the result and Cloud after the game — at
-the next start of PS5Steam).
+`runtime_launch_start(origin=TILE)`. The `--exit-after-game` flag identifies the tile launch in the journal. The in-title runtime
+receives `return=PPSA99587` and returns to PS5 PC Game Launcher on game exit.
 
 ## 5. Per-game tile (psfwd)
 
@@ -471,4 +471,6 @@ After the prefix (stage 7): the `cloud_folders` op (save folders, `runtime.stage
 On subsequent launches the byte comparison between each prefix copy and runtime DLL also computes the marker digest.
 Ten unchanged pairs now take 20 full file reads instead of 30. Matching length and modification time alone cannot establish equality.
 The launcher checks the digest of the bytes it copies before renaming. It syncs DLL directories before dropping older digests and the marker directory before copying, including after an interrupted write. Filesystems without directory sync support may return EINVAL or ENOTSUP from fsync.
-PS5 testing still requires event 920 on both drives and a return to the default DXVK.
+PS5 trials on December 18, 2026 confirmed `920=22` for internal storage and `920=23` for USB on two launches from each drive.
+On internal storage, DXVK 3.1.1 library preparation took 2686 ms on the first launch (`901=11`) and 283 ms on the next (`901=13`).
+Switching back to the default DXVK still needs testing.

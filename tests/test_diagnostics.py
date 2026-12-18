@@ -63,6 +63,13 @@ class DiagnosticsTests(unittest.TestCase):
         value['seq']=16385
         with self.assertRaises(ValueError):decode_packet(json.dumps(value).encode())
 
+    def test_game_data_capture_accepts_purge_results_and_refuses_unknown_codes(self):
+        value=self.invoke()[0];value.update(event='game.data',result=2,error=78)
+        self.assertEqual(decode_packet(json.dumps(value).encode())['error'],78)
+        for code,count in [(0,0),(24,0),(1,-1),(10,1000001)]:
+            value.update(result=code,error=count)
+            with self.assertRaises(ValueError):decode_packet(json.dumps(value).encode())
+
     def test_navigation_event_contains_only_bounded_view_and_focus(self):
         value=self.invoke()[0];value.update(event='navigation.focus',result=9,error=11)
         self.assertEqual(decode_packet(json.dumps(value).encode())['error'],11)

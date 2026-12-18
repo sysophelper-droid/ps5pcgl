@@ -381,6 +381,82 @@ class GameLaunchTests(unittest.TestCase):
         self.assertEqual(sorted(f['path'] for f in files['files']), ['Moon Lander.exe', 'bin/Other.exe'])
         self.assertEqual({f['path']: f['arch'] for f in files['files']}, {'Moon Lander.exe': 64, 'bin/Other.exe': 32})
 
+    def test_dxmd_high_reservation_for_gog_and_epic(self):
+        self.runtime(caps=('return', 'exit'))
+        exe, sibling = 'retail/DXMD.exe', 'retail/Tobii.EyeX.Client.dll'
+        key = 'PW_PS5_HIGH_RESERVE_GB='
+        for provider, appid in [('gog-5', (2 << 28) | 5), ('epic-7', EPIC_ID)]:
+            with self.subTest(provider=provider):
+                game = self.private / 'games' / provider
+                (game / 'retail').mkdir(parents=True)
+                (game / exe).write_bytes(make_test_pe.make_game(
+                    arch=64, imports=('kernel32.dll', 'd3d11.dll'), tls=True).build())
+                (game / sibling).write_bytes(b'MZ')
+                epic = appid == EPIC_ID
+                opts = dict(launch_exe=exe) if epic else dict(gog_exe=exe, gog_workdir='retail', gog_args='')
+                self.assertEqual(self.h('epicrecord' if epic else 'gogrecord', game, exe, sibling,
+                                        appid=appid, **opts)['rc'], 0)
+                def prepare():
+                    r = self.epic_launch('prepare') if epic else self.h('prepare', appid=appid, game=game)
+                    self.assertEqual(r['prepare']['rc'], 0, r)
+                    text = (self.work / 'prospero/profiles' / (provider + '.profile')).read_text()
+                    return [e for e in self.env_lines(text) if e.startswith(key)]
+                self.assertEqual(prepare(), [key + '896'])
+                (game / sibling).unlink()
+                self.assertEqual(prepare(), [])
+                (game / sibling).write_bytes(b'MZ')
+                self.assertEqual(self.h('override', appid=appid, env_a=key + '512')['rc'], 0)
+                self.assertEqual(prepare(), [key + '512'])
+
+    def test_icewind_gog_and_local_without_store_metadata_share_automatic_settings(self):
+        self.runtime(caps=('return', 'exit', 'wine_d3d_config'))
+        for provider in ('local', 'gog'):
+            with self.subTest(provider=provider):
+                game = self.local_game() if provider == 'local' else self.private / 'games' / 'gog-5'
+                game.mkdir(parents=True, exist_ok=True)
+                (game / 'IWD2.exe').write_bytes(make_test_pe.make_game(
+                    arch=32, imports=('kernel32.dll', 'ddraw.dll', 'dinput.dll'), tls=True).build())
+                (game / 'icewind2.ini').write_text('[Program Options]\nBitsPerPixel=32\n')
+                if provider == 'local':
+                    self.local_dir = game
+                    result = self.local_launch('prepare', local_exe='IWD2.exe')
+                else:
+                    appid = (2 << 28) | 5
+                    self.assertEqual(self.h('gogrecord', game, 'IWD2.exe', 'icewind2.ini', appid=appid,
+                                            gog_exe='IWD2.exe', gog_workdir='', gog_args='')['rc'], 0)
+                    result = self.h('prepare', appid=appid, game=game)
+                self.assertEqual(result['prepare']['rc'], 0, result)
+                text = (self.work / 'prospero/profiles' / f'{provider}-5.profile').read_text()
+                win = 'Z:' + str(game).replace('/', '\\')
+                self.assertIn('executable = ' + win + '\\IWD2.exe\n', text)
+                self.assertIn('working_directory = ' + win + '\n', text)
+                self.assertIn('WINE_D3D_CONFIG=renderer=vulkan,VideoMemorySize=2048', self.env_lines(text))
+                self.assertIn(self.WINED3D_DLLS, text)
+                self.assertIn('mode = keyboard\n', text)
+                self.assertIn('mouse = right_stick\n', text)
+
+    def test_local_icewind_uses_vulkan_with_game_ini_and_respects_graphics_override(self):
+        self.runtime(caps=('return', 'exit', 'wine_d3d_config'))
+        self.local_dir = self.local_game()
+        (self.local_dir / 'IWD2.exe').write_bytes(self.exes[('ddraw', APPID)])
+        (self.local_dir / 'goggame-1.info').write_text(json.dumps({'playTasks': [
+            {'type': 'FileTask', 'category': 'game', 'isPrimary': True, 'path': 'IWD2.exe'}]}))
+        profile = self.work / 'prospero/profiles/local-5.profile'
+        result = self.local_launch('prepare')
+        self.assertEqual(result['prepare']['rc'], 0, result)
+        self.assertNotIn('renderer=vulkan', profile.read_text())
+        (self.local_dir / 'icewind2.ini').write_text('[Alias]\n')
+        result = self.local_launch('prepare')
+        self.assertEqual(result['prepare']['rc'], 0, result)
+        text = profile.read_text()
+        self.assertIn('graphics = dxvk\n', text)
+        self.assertIn('WINE_D3D_CONFIG=renderer=vulkan,VideoMemorySize=2048', self.env_lines(text))
+        self.assertEqual(self.local_launch('override', graphics=2)['rc'], 0)
+        result = self.local_launch('prepare')
+        self.assertEqual(result['prepare']['rc'], 0, result)
+        self.assertIn('graphics = opengl\n', profile.read_text())
+        self.assertNotIn('renderer=vulkan', profile.read_text())
+
     def test_local_batch_override_uses_the_program_and_working_directory(self):
         self.runtime()
         self.local_dir = self.local_game()
@@ -3863,6 +3939,52 @@ class GameLaunchTests(unittest.TestCase):
         self.assertEqual((r['start']['rc'], r['launches'], r['presence_calls']), (0, 1, 0), r)
 
     # ---- GOG games (docs/GOG_LAUNCH.md) ---------------------------------------------------------
+    def test_invisible_war_gog_first_start_and_map_handoffs(self):
+        # Keep PW_HANDOFF and PW_HANDOFF_DIR under the runtime's 95-byte limit.
+        shutil.rmtree(self.work, ignore_errors=True)
+        self.work = Path(tempfile.mkdtemp(prefix='gl', dir='/tmp'))
+        for d in ['download0', 'data', 'homebrew', 'prospero', 'app0']:
+            (self.work / d).mkdir()
+        self.private = self.work / 'data/ps5steam'
+        self.runtime()
+        appid = (2 << 28) | 5
+        game = self.private / 'games/gog-5'
+        (game / 'System').mkdir(parents=True)
+        main, ion = 'System/DX2Main.exe', 'System/Ion Launcher.exe'
+        for exe in (main, ion):
+            (game / exe).write_bytes(self.exes[('none', APPID)])
+        def record(product):
+            self.assertEqual(self.h('gogrecord', game, main, ion, appid=appid, product=product,
+                                    gog_exe=main, gog_args='-NoIMeanItReally')['rc'], 0)
+        record(1207659068)
+        prefix = self.work / 'prospero/prefixes/gog-5'
+        profile = self.work / 'prospero/profiles/gog-5.profile'
+        logs = self.work / 'prospero/logs'
+        logs.mkdir(exist_ok=True)
+        dos = lambda p: 'Z:' + str(p).replace('/', '\\')
+        args = '-NoIMeanItReally'
+        for i, (exe, words) in enumerate([(ion, r'DX2MAIN.exe \\.\DISPLAY1 "dummy" Map.gmp?-LoadTravel'),
+                                          (main, 'Map.gmp?-LoadTravel'),
+                                          (main, 'dummy Map.gmp?-LoadTravel'),
+                                          (main, 'Map.gmp?-LoadTravel dummy')]):
+            r = self.h('start', appid=appid, game=game, now=1700000000 + 60 * i)
+            self.assertEqual(r['start']['rc'], 0, r)
+            self.assertIn('arguments = ' + args + '\n', profile.read_text())
+            path = dos(game / exe)
+            (prefix / '.ps5steam-handoff').write_text(f'{path}\n"{path}" {words}\n{dos(game / "System")}\n')
+            (logs / f'session-{i}.log').write_text(report_line('gog-5', 1700000010 + 60 * i) + EARLY_EXIT_LOG)
+            (logs / 'next.txt').write_text(str(i + 1))
+            back = self.h('recover', 'from=prospero-win', f'session={r["start"]["session"]}', appid=appid,
+                          game=game, now=1700000050 + 60 * i)
+            self.assertEqual(back['profile']['arguments'], words, back)
+            args = words if exe == ion else 'Map.gmp?-LoadTravel dummy'
+        for product, expected in [(1207659068, args), (12345, '-NoIMeanItReally ' + args)]:
+            if product != 1207659068:
+                record(product)
+            r = self.h('prepare', appid=appid, game=game)
+            self.assertEqual(r['prepare']['rc'], 0, r)
+            self.assertIn('arguments = ' + expected + '\n', profile.read_text())
+
     def test_gog_early_exit_applies_only_saved_handoff_changes(self):
         # Keep PW_HANDOFF and PW_HANDOFF_DIR under the runtime's 95-byte limit.
         shutil.rmtree(self.work, ignore_errors=True)

@@ -2,7 +2,29 @@
 
 [English version](CHANGELOG.md)
 
-## 1.4.3 (niewydana)
+## 1.4.6 (2026-12-18, wydanie wstępne)
+
+**Ostrzeżenie.** Nie uruchamiaj [BeamNG.drive](https://github.com/sysophelper-droid/ps5pcgl/issues/8). Podczas prób po powrocie do launchera konsola wyłączyła się lub zrestartowała. Przyczyna jest nieznana. Wydanie nie zawiera poprawki dla tej gry.
+
+- Runtime `0.2.0-ps5pcgl.40` dodaje większe cyfry licznika FPS w rozmiarze „Bardzo duży” i podpowiedź w języku aplikacji, gdy gra przestaje odpowiadać.
+- W profilu gry można włączyć testową zmianę kontrolera. W trakcie gry otwórz menu przez Options + Create i wybierz Xbox, DualSense lub DualShock 4. Przytrzymanie Create + △ przez sekundę nadal przełącza sterowanie między padem, trybem mieszanym oraz klawiaturą i myszą.
+- Instalatory offline GOG na USB są ponownie wykrywane w katalogu `gameinstall/`. Obsługiwane instalatory Inno Setup mogą zawierać dane podzielone na fragmenty Galaxy i dodatkowe pliki gry w `__support/app`.
+- Usunięcie gry ze wszystkimi danymi obejmuje też pliki profilu. Poprawiono usuwanie i przenoszenie gier zainstalowanych z instalatorów offline.
+- Deus Ex: Mankind Divided automatycznie otrzymuje ustawienie pamięci wirtualnej. W Invisible War poprawiono kolejność argumentów przy ładowaniu mapy. Przy przejściu między programami nadal trzeba ponownie wybrać „Graj”.
+- Icewind Dale II z instalatora GOG uruchamia się z poprawionymi ścieżkami i domyślnie korzysta z WineD3D na Vulkanie. Miganie i opóźnienie kursora mogą uniemożliwiać grę.
+- Ekran wczytywania pojawia się wcześniej. Poprawiono obsługę niedoboru pamięci przy wyświetlaniu biblioteki, sprawdzanie plików DXVK 3, wznawianie aktualizacji aplikacji i zachowanie wyniku ręcznej synchronizacji Steam Cloud.
+
+## 1.4.5 (2026-12-17, wydanie wstępne)
+
+- Runtime `0.2.0-ps5pcgl.39`, wyjście 120 Hz także na zgodnych ekranach HDMI 2.0, pasek świetlny w kolorze okładki i obsługa czcionek japońskich, chińskich i koreańskich w grach.
+- Poprawiono start Detroit: Become Human i wyświetlanie kodów QR w grach Unity. Dodano propozycję poprawki pamięci po wykryciu nieudanej rezerwacji i przyspieszono wczytywanie katalogu Epic.
+
+## 1.4.4 (2026-12-15, wydanie wstępne)
+
+- Runtime `0.2.0-ps5pcgl.38`, zgłoszenia błędów przez kod QR, polskie litery na klawiaturze ekranowej w grze i ustawienie 120 Hz dla wszystkich gier.
+- Poprawiono uruchamianie Death Stranding z Epic Games i przyspieszono przełączanie zakładek biblioteki.
+
+## 1.4.3 (2026-12-14, wydanie wstępne)
 
 - Ekran Aktualizacje: zainstalowane gry Steam, Epic i GOG z aktualizacją, z rozmiarem pobierania („—”, gdy nieznany), Zaktualizuj zaznaczone / Zaktualizuj wszystkie i Sprawdź teraz; sprawdzanie przy starcie (z ograniczeniem częstotliwości) i na żądanie.
 - Serwer pobierania dla każdego dostawcy na ekranie Konta (wiersz „Serwery pobierania” pod każdym kontem), z „Automatycznie (najszybszy)” mierzonym krótkimi pobraniami próbnymi i zapasowym serwerem, gdy wybrany zawiedzie.

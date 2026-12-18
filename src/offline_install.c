@@ -2,6 +2,7 @@
 /* Module(install): Discover and stage USB offline installers | Wykrywanie i instalacja pakietów offline z USB */
 #include "offline_install.h"
 #include "app_paths.h"
+#include "memory_budget.h"
 #include <dirent.h>
 #include <pthread.h>
 #include <errno.h>
@@ -38,7 +39,8 @@ static int child_dir(int fd,const char *name,int create){
     return openat(fd,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
 }
 static int drive_root(const StorageTarget *t){
-    int fd=open(t->mount,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);if(fd<0)return -1;
+    /* The GPU title's *at wrappers track directory paths only for openat/opendir, not open or dup. */
+    int fd=openat(AT_FDCWD,t->mount,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);if(fd<0)return -1;
     struct stat st;if(fstat(fd,&st)||(t->dev&&t->dev!=(uint64_t)st.st_dev)){close(fd);errno=ENODEV;return -1;}
     return fd;
 }
@@ -107,7 +109,7 @@ static unsigned sweep_staging(const StorageTarget *t){
     int mount=drive_root(t);if(mount<0)return 0;
     int app=child_dir(mount,APP_PATHS_NAME,0);close(mount);if(app<0)return 0;
     int games=child_dir(app,"games",0);close(app);if(games<0)return 0;
-    int fd=dup(games);DIR *d=fd>=0?fdopendir(fd):NULL;if(!d){if(fd>=0)close(fd);close(games);return 0;}
+    int fd=child_dir(games,".",0);DIR *d=fd>=0?fdopendir(fd):NULL;if(!d){if(fd>=0)close(fd);close(games);return 0;}
     char found[8][18];unsigned count=0,removed=0,visited=0;struct dirent *item;
     while(count<8&&visited++<OFFLINE_SCAN_ENTRIES&&(item=readdir(d))){
         struct stat st;
@@ -129,6 +131,47 @@ static int unused_name(int games,const char *stem){
 static int write_all(int fd,const char *p,size_t n){
     while(n){ssize_t k=write(fd,p,n);if(k<0&&errno==EINTR)continue;if(k<=0)return -1;p+=k;n-=(size_t)k;}
     return 0;
+}
+/* GOG 1207658891 ships the original D: paths. Reproduce its three setIni values only
+ * in fresh staging, after the file hashes pass. Never edit a player's existing INI. */
+static InnoResult icewind_aliases(int stage,const char *mount,const char *stem){
+    struct stat st;
+    if(fstatat(stage,"goggame-1207658891.info",&st,AT_SYMLINK_NOFOLLOW))return errno==ENOENT?INNO_OK:INNO_IO;
+    if(!S_ISREG(st.st_mode))return INNO_FORMAT;
+    if(fstatat(stage,"IWD2.exe",&st,AT_SYMLINK_NOFOLLOW)||!S_ISREG(st.st_mode))return INNO_OK;
+    int fd=openat(stage,"icewind2.ini",O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
+    if(fd<0)return errno==ENOENT?INNO_OK:INNO_IO;
+    if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_size<=0||st.st_size>65536){close(fd);return INNO_FORMAT;}
+    size_t size=(size_t)st.st_size,used=0;char *ini=memory_alloc(size+1);
+    if(!ini){close(fd);return INNO_MEMORY;}
+    while(used<size){
+        ssize_t n=read(fd,ini+used,size-used);if(n<0&&errno==EINTR)continue;if(n<=0)break;used+=(size_t)n;
+    }
+    close(fd);ini[used]=0;
+    if(used!=size||memchr(ini,0,size)){memory_free(ini);return INNO_FORMAT;}
+    char win[STORAGE_PATH_MAX];
+    int n=snprintf(win,sizeof(win),"Z:%s/" APP_PATHS_NAME "/games/%s",mount,stem);
+    if(n<0||(size_t)n>=sizeof(win)){memory_free(ini);return INNO_PATH;}
+    for(char *p=win;*p;++p)if(*p=='/')*p='\\';
+    const char *temp=".ps5pcgl-offline-ini";
+    fd=openat(stage,temp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0644);
+    if(fd<0){memory_free(ini);return INNO_IO;}
+    static const char *const keys[]={"HD0:=","CD1:=","CD2:="},*const suffix[]={"","\\Data\\","\\CD2\\;G:\\CD2\\"};
+    int alias=0,rc=0;unsigned seen=0;
+    for(char *line=ini;*line&&!rc;){
+        char *end=line+strcspn(line,"\r\n"),*next=end+strspn(end,"\r\n");
+        if(*line=='[')alias=end-line==7&&!strncasecmp(line,"[Alias]",7);
+        unsigned i=0;while(i<3&&strncasecmp(line,keys[i],5))++i;
+        if(alias&&i<3){
+            seen|=1u<<i;
+            rc=write_all(fd,line,5)||write_all(fd,win,(size_t)n)||write_all(fd,suffix[i],strlen(suffix[i]))||write_all(fd,end,(size_t)(next-end));
+        }else rc=write_all(fd,line,(size_t)(next-line));
+        line=next;
+    }
+    memory_free(ini);if(close(fd))rc=-1;
+    if(rc)return INNO_IO;
+    if(seen!=7)return unlinkat(stage,temp,0)?INNO_IO:INNO_OK;
+    return renameat(stage,temp,stage,"icewind2.ini")?INNO_IO:INNO_OK;
 }
 static InnoResult installed_marker(int stage,const InnoInfo *info){
     int fd=openat(stage,OFFLINE_MARKER,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0644);if(fd<0)return INNO_IO;
@@ -157,6 +200,7 @@ static InnoResult stage_game(const StorageTarget *dst,const char *leaf,InnoSetup
         if(stage<0)rc=INNO_IO;
     }
     if(!rc)rc=inno_extract(setup,stage,cancel,progress,ctx);
+    if(!rc)rc=icewind_aliases(stage,dst->mount,stem);
     if(!rc)rc=installed_marker(stage,inno_info(setup));
     if(stage>=0)close(stage);
     if(!rc){

@@ -947,6 +947,12 @@ static const GameRecipe recipes[]={
     /* Heroes of Might and Magic IV (PC5 recipes #255 "wine_2d"): DirectDraw and GDI on one window; only Wine's 2D path shows both -
      * GDI and, with wine_d3d_config (.23), wined3d's DirectDraw in 2D only (renderer=no3d): no flicker between the two pictures. */
     {0,"HEROES4.EXE",NULL,RUNTIME_GFX_GDI,0,NULL,NULL,NULL,NULL,NULL,0,"no3d",0,NULL,NULL},
+    /* Deus Ex: Mankind Divided (GOG and Epic). With the default high area the GOG build fails
+     * a 64 KiB allocation after PreInit. This is virtual address space, not a RAM budget. */
+    {0,"DXMD.exe","Tobii.EyeX.Client.dll",0,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,"PW_PS5_HIGH_RESERVE_GB=896",NULL},
+    /* Icewind Dale II (GOG): the menu flickers with OpenGL/Zink. Use WineD3D
+     * on Vulkan for DirectDraw unless the player selected a different renderer. */
+    {0,"IWD2.exe","icewind2.ini",RUNTIME_GFX_WINED3D,0,NULL,NULL,NULL,NULL,NULL,0,"vulkan",0,NULL,NULL},
     /* STRETCHER.MEN (PC5 recipes #131): its Direct3D 12 path does not start on the console; Direct3D 11 plays. */
     {0,"stretchermen.exe",NULL,0,0,NULL,"-dx11",NULL,NULL,NULL,0,NULL,0,NULL,NULL},
     /* Night 2026-11-16/17 (PEERS 24 rest, B27; PC5 v2.3.13 recipes "wine_vulkan", issue #120/#162), with wine_d3d_config only:
@@ -2678,6 +2684,25 @@ static void gog_registry(Work *w,uint32_t appid)
     }
     gog_script_plan_free(&plan);
 }
+/* Invisible War: Ion Launcher expects the program first. On return DX2Main reads the
+ * first word as the map, but refuses a lone map. Keep the placeholder AFTER the map
+ * (otherwise it opens dummy.gmp). Never rewrite the saved profile or a manual EXE. */
+static int gog_profile_line(const Work *w,const char *args,char out[GOG_LAUNCH_LINE_MAX+1])
+{
+    const GameProfile *p=&w->profile;
+    const char *task=w->gog.arguments;
+    if(w->gog.product==1207659068&&ieq(task,"-NoIMeanItReally")&&!p->executable_picked&&
+       (p->overrides&GAME_OVERRIDE_ARGUMENTS)&&p->arguments[0]&&handoff_recorded(p->appid,p,NULL)){
+        if(ieq(p->executable,"System/Ion Launcher.exe"))task="";
+        else if(ieq(p->executable,"System/DX2Main.exe")){
+            const char *map=!strncasecmp(args,"dummy ",6)?args+6:args;
+            if(!strpbrk(map," \t")&&ends_ci(map,".gmp?-LoadTravel"))
+                return gog_launch_line(map,"dummy",out);
+            if(ends_ci(args,".gmp?-LoadTravel dummy")||args_have(args,task,strlen(task)))task="";
+        }
+    }
+    return gog_launch_line(task,args,out);
+}
 static int prepare_gog_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *cancel,GameLaunchReport *r,Work *w)
 {
     /* 1. runtime */
@@ -2776,7 +2801,7 @@ static int prepare_gog_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *
     /* the FileTask's words, the player's, then the words build_spec added (engine rules, the fixes table, a recipe), as an Epic line */
     {char words[GOG_LAUNCH_LINE_MAX+1];const char *pa=w->profile.arguments;size_t a=strlen(pa),e=strlen(w->engine_args);
      if(e&&a+1+e<sizeof(words)){snprintf(words,sizeof(words),"%s%s%s",pa,a?" ":"",w->engine_args);pa=words;}
-     if(gog_launch_line(w->gog.arguments,pa,w->spec.arguments)) return fail(r,GAME_LAUNCH_E_PROFILE,EINVAL,I18N_MOD_LAUNCH_REASON_ARGS_LONG);}
+     if(gog_profile_line(w,pa,w->spec.arguments)) return fail(r,GAME_LAUNCH_E_PROFILE,EINVAL,I18N_MOD_LAUNCH_REASON_ARGS_LONG);}
     int render=runtime_profile_render(&w->spec,r->caps,w->text,sizeof(w->text),NULL);
     if(render) {
         I18nCode c;

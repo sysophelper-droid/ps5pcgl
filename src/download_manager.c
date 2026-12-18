@@ -2613,11 +2613,28 @@ static int local_temp_root(DownloadManager *dm,const StorageTarget *t,char *out,
  if(t->dev&&(uint64_t)st.st_dev!=t->dev){errno=EXDEV;return -1;}
  return 0;
 }
-/* The temp folder for a game folder in root (a recognised local root): the drive whose <mount>/Games it is, or /data. */
+/* A managed games folder is shared with the stores. Only a marked offline
+ * install on the source device belongs to the local game manager. */
+static int offline_local_source(const StorageTarget *t,const char *src){
+ char app[STORAGE_PATH_MAX],marker[STORAGE_PATH_MAX];struct stat st;
+ const char *games=t->games;
+ if(!local_manage_inside(src,&games,1)||snprintf(app,sizeof(app),"%s/" APP_PATHS_NAME,t->mount)>=(int)sizeof(app)||
+    strncmp(games,app,strlen(app))||strcmp(games+strlen(app),"/games")||
+    lstat(app,&st)||!S_ISDIR(st.st_mode)||(t->dev&&t->dev!=(uint64_t)st.st_dev)||
+    lstat(t->games,&st)||!S_ISDIR(st.st_mode)||(t->dev&&t->dev!=(uint64_t)st.st_dev)||
+    lstat(src,&st)||!S_ISDIR(st.st_mode)||(t->dev&&t->dev!=(uint64_t)st.st_dev)||
+    local_manage_join(src,OFFLINE_MARKER,marker,sizeof(marker)))return 0;
+ int fd=open(marker,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);if(fd<0)return 0;
+ char tag[sizeof(OFFLINE_MARKER_MAGIC)-1];
+ int ok=!fstat(fd,&st)&&S_ISREG(st.st_mode)&&read(fd,tag,sizeof(tag))==(ssize_t)sizeof(tag)&&!memcmp(tag,OFFLINE_MARKER_MAGIC,sizeof(tag));
+ close(fd);return ok;
+}
+/* Offline installs also use their drive's launcher-owned trash, never gameinstall. */
 static int local_temp_for(DownloadManager *dm,const char *root,char *out,size_t cap){
  if(dm->local_dir[0]&&!strcmp(root,dm->local_dir))return local_temp_root(dm,NULL,out,cap);
  char games[STORAGE_PATH_MAX];
  for(uint32_t i=0;i<dm->targets.count&&i<STORAGE_TARGET_MAX;++i){const StorageTarget *t=&dm->targets.targets[i];
+  if(storage_target_listable(t)&&!strcmp(root,t->games))return local_temp_root(dm,t,out,cap);
   if(storage_kind_drive(t->kind)&&!usb_games_root(t,games,sizeof(games),0)&&!strcmp(games,root))return local_temp_root(dm,t,out,cap);}
  errno=ENOENT;return -1;
 }
@@ -2647,13 +2664,12 @@ static void job_local(Job *j){
  if(rc==3){set_result(res,J_RETRY,DL_ERR_STORAGE,0);goto done;}
  if(rc){set_result(res,J_FAILED,DL_ERR_NOT_INSTALLED,0);goto done;}
  {  /* The recognised roots of this moment: the private local folder and <USB>/Games of every drive present. */
-  char usb[STORAGE_TARGET_MAX][STORAGE_PATH_MAX],managed[STORAGE_TARGET_MAX][STORAGE_PATH_MAX];
+  char usb[STORAGE_TARGET_MAX][STORAGE_PATH_MAX];
   const char *roots[2*STORAGE_TARGET_MAX+1];unsigned n=0;
   if(dm->local_dir[0])roots[n++]=dm->local_dir;
   for(uint32_t i=0;i<dm->targets.count&&i<STORAGE_TARGET_MAX;++i){const StorageTarget *t=&dm->targets.targets[i];
    if(storage_kind_drive(t->kind)&&(storage_target_listable(t)||t->status==STORAGE_STATUS_NOT_WRITABLE)&&!usb_games_root(t,usb[i],STORAGE_PATH_MAX,0))roots[n++]=usb[i];
-   int len=snprintf(managed[i],sizeof(managed[i]),"%s/" APP_PATHS_NAME "/games",t->mount);
-   if(len>0&&(size_t)len<sizeof(managed[i])&&storage_target_listable(t))roots[n++]=managed[i];}
+   if(storage_target_listable(t)&&source_target==t->id&&offline_local_source(t,src))roots[n++]=t->games;}
   if(!local_manage_inside(src,roots,n)){diag_emit(DIAG_DOWNLOAD_STATE,4230,1);set_result(res,J_FAILED,DL_ERR_INTERNAL,0);goto done;}
  }
  const char *slash=strrchr(src,'/'),*folder=slash+1;size_t pl=(size_t)(slash-src);memcpy(root,src,pl);root[pl]=0;own=temp+STORAGE_PATH_MAX;

@@ -437,6 +437,8 @@ Przebieg (`job_local`, `local_manage.c`):
 1. Folder gry z migawki „Lokalne”; **odmowa** (`DL_ERR_INTERNAL`, diagnostyka 4230), gdy nie jest dokładnie
    `<korzeń>/<jeden składnik>` dla rozpoznanego korzenia (`<prywatny>/local`, `<USB>/Games` obecnych nośników) albo jest
    dowiązaniem.
+   Dla instalacji offline launcher akceptuje też `<mount>/ps5pcgamelauncher/games` po sprawdzeniu znacznika `.ps5pcgl-offline` i urządzenia źródłowego.
+   Usuwanie korzysta z folderu roboczego na tym samym nośniku. Instalator w `gameinstall` zostaje na miejscu.
 2. Kopia/przeniesienie: cel ≠ źródło, nośnik gotowy, w celu **nie ma** folderu o tej nazwie (porównanie bez wielkości liter) →
    inaczej `DL_ERR_EXISTS` „Na nośniku docelowym jest już folder o tej nazwie” (nic nie nadpisujemy ani nie łączymy).
 3. Pomiar (≤ 200 000 wpisów, głębokość ≤ 32; dowiązanie, urządzenie, przekroczenie → `DL_ERR_PLAN`, kopia musi być pełna);

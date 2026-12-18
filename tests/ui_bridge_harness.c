@@ -4256,6 +4256,20 @@ static int sync_cloud(void)
     const UiModel *m = settle(b, 0, 12, 10003);
     UiViewRequest r = {0, 12, 10003, 0, 0, 0};
     UiIntent manual = {UI_INTENT_CLOUD, 10003, 0};
+    /* Two manual checks that both report up-to-date. A second check while the first
+     * result is still visible must display STARTED and refresh the DONE time. */
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        uint64_t previous = m->notice_at;
+        clock_ms += 1500;
+        CHECK(!ui_bridge_intent(b, &manual, clock_ms) && m->notice == UI_NOTICE_CLOUD_STARTED, 7420);
+        ui_bridge_sync(b, &net, &r, ++clock_ms);
+        ui_bridge_frame_presented(b);
+        clock_ms += 260;
+        cloud_state.state = UI_CLOUD_DONE; ++cloud_state.revision;
+        ui_bridge_sync(b, &net, &r, clock_ms);
+        CHECK(m->notice == UI_NOTICE_CLOUD_DONE && m->notice_at == clock_ms && m->notice_at > previous, 7421);
+        ui_bridge_frame_presented(b);
+    }
     CHECK(!ui_bridge_intent(b, &manual, clock_ms), 7371);
     ui_bridge_sync(b, &net, &r, ++clock_ms);
     int starts = cloud_sync_calls;

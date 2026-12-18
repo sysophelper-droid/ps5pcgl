@@ -13,7 +13,7 @@ typedef struct {
     char name[INNO_TEXT_MAX],version[INNO_TEXT_MAX];
     InnoResult status;
     int sized;        /* bytes/files read from the file table (full header pass); 0 = unknown, never shown as zero */
-    uint64_t bytes;   /* {app} files written by the install */
+    uint64_t bytes;   /* game files written by the install */
     unsigned files;
 } OfflineRow;
 typedef struct {

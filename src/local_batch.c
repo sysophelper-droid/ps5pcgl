@@ -17,7 +17,8 @@
 
 int local_game_open(const char *game,const char *relative,int directory){
     if(!game||!relative||(!*relative&&!directory)||(*relative&&storage_relative_path_check(relative))){errno=EINVAL;return -1;}
-    int fd=open(game,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
+    /* Keep the game root known to the PS5 platform's relative openat calls (including offline markers). */
+    int fd=openat(AT_FDCWD,game,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
     char path[STORAGE_PATH_MAX];memcpy(path,relative,strlen(relative)+1);
     for(char *part=path;fd>=0&&*part;){
         char *next=strchr(part,'/');if(next)*next++=0;

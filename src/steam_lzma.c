@@ -75,7 +75,7 @@ static int lz_decode_segment(LzmaStream *s,uint64_t packed,uint64_t output,int l
  }
 }
 static int lz2_decode(LzmaStream *s,unsigned char props[5]){
- int dict_reset=1,props_needed=1,state_needed=1;
+ int dict_reset=1,props_needed=1;
  for(;;){
     unsigned char head[5];if(lz_take(s,head,1))return -1;unsigned control=head[0];
     if(!control){if(!s->remaining)return 0;break;}
@@ -84,7 +84,8 @@ static int lz2_decode(LzmaStream *s,unsigned char props[5]){
         if(lz_take(s,head,2))return -1;
         size_t n=((size_t)head[0]<<8|head[1])+1;
         if(control==1){LzmaDec_InitDicAndState(&s->dec,1,1);dict_reset=0;props_needed=1;}
-        state_needed=1;
+        /* Control 2 copies literals without resetting the previous LZMA state.
+         * The next compressed segment can continue with mode 0. */
         while(n){
             size_t pos=s->dec.dicPos,k=s->dec.dicBufSize-pos;if(k>n)k=n;if(k>INNO_LZMA_INPUT)k=INNO_LZMA_INPUT;
             if(lz_take(s,s->dec.dic+pos,k))return -1;
@@ -93,12 +94,12 @@ static int lz2_decode(LzmaStream *s,unsigned char props[5]){
         }
     }else{
         unsigned mode=(control>>5)&3u;
-        if((dict_reset&&mode!=3)||(props_needed&&mode<2)||(state_needed&&!mode))break;
+        if((dict_reset&&mode!=3)||(props_needed&&mode<2))break;
         if(lz_take(s,head,4))return -1;
         size_t unpacked=(((size_t)control&31u)<<16|((size_t)head[0]<<8)|head[1])+1;
         size_t packed=((size_t)head[2]<<8|head[3])+1;
         if(mode>=2){if(lz_take(s,props,1)||lz_props(s,props))return -1;props_needed=0;}
-        LzmaDec_InitDicAndState(&s->dec,mode==3,mode!=0);dict_reset=0;state_needed=0;
+        LzmaDec_InitDicAndState(&s->dec,mode==3,mode!=0);dict_reset=0;
         if(unpacked>s->limit-s->produced)break;
         if(lz_decode_segment(s,packed,unpacked,1,1))return -1;
     }

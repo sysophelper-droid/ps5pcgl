@@ -24,8 +24,9 @@ class GameDataTests(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         flags = ['/usr/bin/clang', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
-                 '-fno-sanitize-recover=undefined', '-DAPP_PATHS_TEST', '-I', str(ROOT / 'src')]
-        files = [str(ROOT / 'tests/game_data_harness.c'), str(ROOT / 'src/game_data.c'), str(ROOT / 'src/app_paths.c'),
+                 '-fno-sanitize-recover=undefined', '-DAPP_PATHS_TEST', '-I', str(ROOT / 'src'),
+                 '-include', str(ROOT / 'tests/tracked_at.h')]
+        files = [str(ROOT / 'tests/tracked_at.c'), str(ROOT / 'tests/game_data_harness.c'), str(ROOT / 'src/game_data.c'), str(ROOT / 'src/app_paths.c'),
                  str(ROOT / 'src/memory_budget.c')]
         cls.bin = Path(cls.tmp.name) / 'game_data'
         subprocess.run([*flags, *files, '-o', str(cls.bin)], check=True)

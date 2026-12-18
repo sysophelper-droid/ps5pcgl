@@ -64,11 +64,14 @@ def loader(data_offset, header_offset, pe_resource, revision2=False):
 
 def make_installer(path, files, *, version=(5, 5, 7), wide=True, codec=3, split=False, bad_crc=False,
                    bad_hash=False, huge=False, encrypted=False, chunk_encrypted=False, compressed_header=True,
-                   pe_resource=True, language=True, ratio_limit=False, language_names=("en",)):
+                   pe_resource=True, language=True, ratio_limit=False, language_names=("en",), separate=False):
     """files is a list of (Inno destination, original bytes[, options]) entries in a single solid chunk. options:
-    languages / check (the entry's Languages and Check strings), external (LocationEntry -1, no data)."""
+    languages / check / after / before (Inno strings), external (LocationEntry -1, no data), reuse (existing location).
+    separate=True gives each stored entry its own uncompressed block for GOG Galaxy."""
+    if separate:
+        assert not codec and not split
     files = [(f[0], f[1], f[2] if len(f) > 2 else {}) for f in files]
-    stored = [f for f in files if not f[2].get("external")]
+    stored = [f for f in files if not f[2].get("external") and "reuse" not in f[2]]
     major, minor, patch = version
     modern = version >= (6, 5, 0)
     large_slice = version >= (6, 5, 2)
@@ -121,6 +124,8 @@ def make_installer(path, files, *, version=(5, 5, 7), wide=True, codec=3, split=
     payload = b"".join(body for _, body, _ in stored)
     packed = {0: lambda x: x, 1: zlib.compress, 2: lambda x: x, 3: lzma1, 4: lzma2}[codec](payload)
     chunk = CHUNK_MAGIC + packed
+    if separate:
+        chunk = b"".join(CHUNK_MAGIC + body for _, body, _ in stored)
     record = bytearray()
     position = 0
     location = 0
@@ -129,20 +134,24 @@ def make_installer(path, files, *, version=(5, 5, 7), wide=True, codec=3, split=
         lang = 4 if version >= (5, 2, 5) else 3
         if options.get("languages"):
             extra[lang] = string(options["languages"], wide)
-        if options.get("check"):
-            extra[lang + 1] = string(options["check"], wide)
+        for idx, field in enumerate(("check", "after", "before"), lang + 1):
+            if options.get(field):
+                extra[idx] = string(options[field], wide)
         header += words(0) + string(name, wide) + b"".join(extra)
         external = options.get("external")
-        header += bytes(33 if modern else 0) + bytes(20) + words(0xffffffff if external else location)
+        header += bytes(33 if modern else 0) + bytes(20) + words(0xffffffff if external else options.get("reuse", location))
         header += bytes(23 if latest else 19)
-        if external:
+        if external or "reuse" in options:
             continue
         i = location
         location += 1
         entry_size = (1 << 60) if huge else len(body)
         stored_size = 1 if ratio_limit else len(packed)
+        start = (16 if large_slice else 12) if split else 0
+        if separate:
+            start, stored_size = position + 4 * i, len(body)
         record += struct.pack("<IIQQQQ" if large_slice else "<IIIQQQ", 0, int(split),
-                              (16 if large_slice else 12) if split else 0, position, entry_size, stored_size)
+                              start, 0 if separate else position, entry_size, stored_size)
         checksum = bytearray(digest(body).digest())
         if bad_hash and not i:
             checksum[0] ^= 1

@@ -25,18 +25,25 @@
 
 typedef struct {const unsigned char *p;size_t left;int bad;} Cursor;
 typedef struct {unsigned char *p;size_t size,capacity;} Block;
-typedef struct {char *path;uint32_t location,order;int next;unsigned rank;} File;
+typedef struct {char *path;uint32_t location,order;int next;unsigned rank,parts;} File;
+typedef struct {
+    uint64_t packed,bytes;
+    unsigned index,file; /* original location, selected file + 1 on the first part */
+    unsigned char hash[16],file_hash[16];
+} GogPart;
 typedef struct {
     uint64_t offset,size,packed;
     uint32_t first,last,index;
     uint64_t start;
     unsigned codec,filter;
     unsigned char hash[32];
-    int files;
+    int files,galaxy;
 } Location;
 struct InnoSetup {
     InnoInfo info;
     File *files;
+    GogPart *parts;
+    unsigned part_count;
     Location *locations;
     unsigned v,unicode,codec,slices,digest,count,file_count,signatures;
     uint64_t data_at,data_end,exe_size,path_bytes;
@@ -277,6 +284,64 @@ static unsigned entry_rank(const InnoSetup *s,const unsigned char *languages,siz
     if(!strstr(text,"is64bitinstallmode")&&!strstr(text,"iswin64"))return text[strspn(text," ")]?1:2;
     const char *t=text+strspn(text," (");return !strncmp(t,"not ",4)||!strncmp(t,"not(",4)?0:2;
 }
+/* GOG Galaxy stores zlib streams as {tmp} files. Read only the literal metadata of the
+ * two known hooks, never run code. A before_install starts a file, after_install
+ * describes one part on that row and on each immediately following continuation. */
+static int hook_prefix(const unsigned char *p,size_t n,int wide,const char *prefix){
+    size_t step=wide?2:1;
+    for(;*prefix;++prefix,p+=step,n-=step)if(n<step||p[0]!=*prefix||(wide&&p[1]))return 0;
+    return 1;
+}
+static int literal(const char **at,const char *prefix){
+    size_t n=strlen(prefix);if(strncmp(*at,prefix,n))return -1;*at+=n;return 0;
+}
+static int decimal(const char **at,uint64_t *value){
+    const char *p=*at;uint64_t v=0;
+    while(*p>='0'&&*p<='9'){v=v*10+(*p++-'0');if(v>MAX_EXPANDED)return -1;}
+    if(p==*at)return -1;*at=p;*value=v;return 0;
+}
+static int md5_literal(const char **at,unsigned char out[16]){
+    static const char digits[]="0123456789abcdef";
+    for(unsigned i=0;i<32;++i){
+        const char *p=strchr(digits,**at);if(!**at||!p)return -1;
+        if(i&1)out[i/2]|=(unsigned char)(p-digits);else out[i/2]=(unsigned char)((p-digits)<<4);
+        ++*at;
+    }
+    return 0;
+}
+static InnoResult save_file(InnoSetup *s,const char *path,unsigned loc,unsigned order,unsigned rank,unsigned parts){
+    size_t n=strlen(path)+1;if(n>MAX_PATH_POOL-s->path_bytes)return INNO_LIMIT;
+    File *f=&s->files[s->file_count];f->path=memory_alloc(n);if(!f->path)return INNO_MEMORY;
+    memcpy(f->path,path,n);f->location=loc;f->next=-1;f->order=order;f->rank=rank;f->parts=parts;
+    s->path_bytes+=n;++s->file_count;return INNO_OK;
+}
+static InnoResult galaxy_entry(InnoSetup *s,unsigned rows,unsigned i,unsigned loc,unsigned *left,
+                               char *before,const char *after){
+    if(s->digest!=20||loc>=s->count)return INNO_FORMAT;
+    if(!s->parts){s->parts=memory_calloc(rows,sizeof(*s->parts));if(!s->parts)return INNO_MEMORY;}
+    GogPart *part=&s->parts[s->part_count];
+    if(!*left){
+        const char *p=before;uint64_t count;
+        if(literal(&p,"before_install('")||md5_literal(&p,part->file_hash)||literal(&p,"', '"))return INNO_FORMAT;
+        char *end=strstr((char *)p,"', ");if(!end)return INNO_FORMAT;
+        *end=0;const char *tail=end+3;
+        if(decimal(&tail,&count)||strcmp(tail,")")||!count||count>rows-i)return INNO_FORMAT;
+        unsigned depth=0;
+        for(char *q=(char *)p;*q;++q){if(*q=='\\')*q='/';depth+=*q=='/';}
+        /* Galaxy installs the contents of __support/app beside the game data.
+         * Normalize first, then validate the final destination and deduplicate
+         * against regular files, which take precedence over these defaults. */
+        int support=!strncasecmp(p,"__support/app/",14);
+        if(support)p+=14;
+        if(storage_relative_path_check(p)||depth>=INNO_PATH_DEPTH_MAX||strpbrk(p,"{}")||
+           !strncasecmp(p,".ps5pcgl-offline",15)||redist(p))return INNO_PATH;
+        InnoResult rc=save_file(s,p,s->part_count,i,support?0:2,(unsigned)count);if(rc)return rc;
+        *left=(unsigned)count;
+    }else if(*before)return INNO_FORMAT;
+    if(literal(&after,"after_install('")||md5_literal(&after,part->hash)||literal(&after,"', ")||
+       decimal(&after,&part->packed)||literal(&after,", ")||decimal(&after,&part->bytes)||strcmp(after,")"))return INNO_FORMAT;
+    part->index=loc;++s->part_count;--*left;return INNO_OK;
+}
 static InnoResult table(InnoSetup *s,Cursor *c,const unsigned *counts){
     unsigned v=s->v;
     /* Language picked like Inno on an English system: "en"/"english" when present, else the first entry. */
@@ -294,6 +359,7 @@ static InnoResult table(InnoSetup *s,Cursor *c,const unsigned *counts){
     for(unsigned i=0;i<counts[5]&&!c->bad;++i){strings(c,6);take(c,26);}
     for(unsigned i=0;i<counts[6]&&!c->bad;++i){strings(c,7);take(c,27);}
     for(unsigned i=0;i<s->signatures&&!c->bad;++i)strings(c,3);
+    unsigned remaining=0;
     for(unsigned i=0;i<counts[7]&&!c->bad;++i){
         strings(c,1);size_t n,qn[14];const unsigned char *p=string(c,&n),*q[14];
         unsigned extra=v>=V(6,5,0)?14u:v>=V(5,2,5)?8u:7u,lang=v>=V(5,2,5)?4u:3u;
@@ -303,10 +369,20 @@ static InnoResult table(InnoSetup *s,Cursor *c,const unsigned *counts){
         if(c->bad)break;
         if(type>1)return INNO_FORMAT;
         char path[STORAGE_PATH_MAX];if(decode(p,n,s->unicode,path,sizeof(path),0))return INNO_PATH;
-        if(!*path||type==1)continue;
+        if(!*path||type==1){if(remaining)return INNO_FORMAT;continue;}
         for(char *q=path;*q;++q)if(*q=='\\')*q='/';
         unsigned depth=0;for(const char *q=path;*q;++q)depth+=*q=='/';
         if(storage_relative_path_check(path)||depth>INNO_PATH_DEPTH_MAX)return INNO_PATH;
+        if(!strncasecmp(path,"{tmp}/",6)&&(remaining||
+           hook_prefix(q[lang+3],qn[lang+3],s->unicode,"before_install(")||
+           hook_prefix(q[lang+2],qn[lang+2],s->unicode,"after_install("))){
+            char before[STORAGE_PATH_MAX+96],after[128];
+            if(decode(q[lang+2],qn[lang+2],s->unicode,after,sizeof(after),0)||
+               decode(q[lang+3],qn[lang+3],s->unicode,before,sizeof(before),0))return INNO_FORMAT;
+            InnoResult rc=galaxy_entry(s,counts[7],i,loc,&remaining,before,after);if(rc)return rc;
+            continue;
+        }
+        if(remaining)return INNO_FORMAT;
         int app=!strncasecmp(path,"{app}/",6);
         if(!app||redist(path+6)||(flags[0]&8u)||(flags[2]&8u)){
             ++s->info.skipped;
@@ -321,12 +397,10 @@ static InnoResult table(InnoSetup *s,Cursor *c,const unsigned *counts){
         }
         if(strchr(path+6,'{')||strchr(path+6,'}')||!strncasecmp(path+6,".ps5pcgl-offline",15))return INNO_PATH;
         if(loc>=counts[8])return INNO_FORMAT;
-        n=strlen(path+6)+1;if(n>MAX_PATH_POOL-s->path_bytes)return INNO_LIMIT;
-        File *f=&s->files[s->file_count];f->path=memory_alloc(n);if(!f->path)return INNO_MEMORY;
-        memcpy(f->path,path+6,n);f->location=loc;f->next=-1;f->order=i;f->rank=entry_rank(s,q[lang],qn[lang],q[lang+1],qn[lang+1]);
-        s->path_bytes+=n;++s->file_count;
+        unsigned rank=entry_rank(s,q[lang],qn[lang],q[lang+1],qn[lang+1]);
+        InnoResult rc=save_file(s,path+6,loc,i,rank,0);if(rc)return rc;
     }
-    return c->bad?INNO_FORMAT:INNO_OK;
+    return c->bad||remaining?INNO_FORMAT:INNO_OK;
 }
 static int compare_locations(const void *va,const void *vb){
     const Location *a=va,*b=vb;
@@ -357,11 +431,23 @@ static InnoResult locations(InnoSetup *s,Cursor *c){
     if(c->left)return INNO_FORMAT;
     qsort(s->files,s->file_count,sizeof(*s->files),compare_files);
     /* The first of each case-folded group is the entry Inno would leave on disk; the others are never written. */
+    uint64_t galaxy_packed=0;
     for(unsigned i=0,head=0;i<s->file_count;++i){
-        File *f=&s->files[i];Location *l=&s->locations[f->location];
+        File *f=&s->files[i];
         if(i&&!storage_name_compare_fold(s->files[head].path,f->path)){
-            if(s->files[head].location!=f->location)++s->info.skipped;continue;}
+            if(f->parts||s->files[head].parts||s->files[head].location!=f->location)++s->info.skipped;continue;}
         head=i;
+        if(f->parts){
+            for(unsigned k=0;k<f->parts;++k){
+                GogPart *part=&s->parts[f->location+k];Location *l=&s->locations[part->index];
+                if(l->codec||l->filter||l->offset||l->size!=part->packed||l->packed!=l->size)return INNO_FORMAT;
+                if(part->bytes>MAX_EXPANDED-s->info.bytes||part->packed>MAX_EXPANDED-galaxy_packed)return INNO_LIMIT;
+                galaxy_packed+=part->packed;
+                s->info.bytes+=part->bytes;l->galaxy=1;
+            }
+            ++s->info.files;s->parts[f->location].file=i+1;continue;
+        }
+        Location *l=&s->locations[f->location];
         if(l->size>MAX_EXPANDED-s->info.bytes)return INNO_LIMIT;
         s->info.bytes+=l->size;++s->info.files;f->next=l->files;l->files=(int)i;
     }
@@ -387,7 +473,8 @@ InnoResult inno_open_at(int directory,const char *name,int inspect_only,atomic_i
     if(!out)return INNO_FORMAT;*out=NULL;
     if(!name||strlen(name)<5||strcasecmp(name+strlen(name)-4,".exe")||storage_name_component_check(name,strlen(name)))return INNO_PATH;
     InnoSetup *s=memory_calloc(1,sizeof(*s));if(!s)return INNO_MEMORY;
-    s->exe=-1;s->dir=dup(directory);strcpy(s->leaf,name);
+    /* A dup loses the path used by the title's *at wrappers to open the EXE and its slices. */
+    s->exe=-1;s->dir=openat(directory,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW);strcpy(s->leaf,name);
     if(s->dir<0||(s->exe=regular_at(s->dir,name,&s->exe_size))<0){inno_close(s);return INNO_IO;}
     uint64_t at=0;Block raw={0};unsigned counts[16];InnoResult rc=version(s,&at);
     if(!rc)rc=block(s,&at,&raw,cancel);
@@ -414,7 +501,7 @@ const InnoInfo *inno_info(const InnoSetup *s){return s?&s->info:NULL;}
 void inno_close(InnoSetup *s){
     if(!s)return;
     for(unsigned i=0;i<s->file_count;++i)memory_free(s->files[i].path);
-    memory_free(s->files);memory_free(s->locations);if(s->exe>=0)close(s->exe);if(s->dir>=0)close(s->dir);memory_free(s);
+    memory_free(s->parts);memory_free(s->files);memory_free(s->locations);if(s->exe>=0)close(s->exe);if(s->dir>=0)close(s->dir);memory_free(s);
 }
 
 typedef struct {
@@ -452,7 +539,7 @@ static int slice_read(void *ctx,unsigned char *out,size_t n){
     return 0;
 }
 static int output_fd(int root,const char *path,int writing){
-    int fd=dup(root);if(fd<0)return -1;
+    int fd=root; /* borrowed until the first child opens, so the platform retains the directory path */
     char name[STORAGE_PATH_MAX];strcpy(name,path);
     for(char *part=name;;){
         char *next=strchr(part,'/');int child=-1;
@@ -460,7 +547,7 @@ static int output_fd(int root,const char *path,int writing){
             *next++=0;
             if(!writing||!mkdirat(fd,part,0755)||errno==EEXIST)child=openat(fd,part,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
         }else child=openat(fd,part,writing?O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW:O_RDONLY|O_NOFOLLOW|O_NONBLOCK,0644);
-        int e=errno;close(fd);fd=child;errno=e;if(fd<0||!next)return fd;part=next;
+        int e=errno;if(fd!=root)close(fd);fd=child;errno=e;if(fd<0||!next)return fd;part=next;
     }
 }
 static void unfilter(unsigned filter,unsigned char *b,size_t n,uint64_t offset){
@@ -553,6 +640,66 @@ static int output_bytes(void *ctx,const unsigned char *p,size_t n){
     }
     return n?fault(EILSEQ):0;
 }
+static int begin_chunk(Slices *input,InnoSetup *s,const Location *l,atomic_int *cancel){
+    *input=(Slices){.s=s,.fd=-1,.last=l->last,.cancel=cancel};
+    if(stopped(cancel))return fault(ECANCELED);
+    if(slice_open(input,l->first))return -1;
+    if(!s->data_at&&l->start<input->at)return fault(EILSEQ);
+    unsigned char magic[4];input->at=s->data_at+l->start;
+    if(slice_read(input,magic,4))return -1;
+    return memcmp(magic,"zlb\x1a",4)?fault(EILSEQ):0;
+}
+static void close_chunk(Slices *input){
+    if(input->fd>=0&&input->fd!=input->s->exe){int e=errno;close(input->fd);errno=e;}
+}
+/* Each Galaxy stream occupies a complete stored Inno block. Check the Inno digest
+ * while reading, and both Galaxy digests while writing. Parts stay in table order
+ * even if two game files reuse a location or the location table was reordered. */
+typedef struct {
+    Extract *extract;
+    Slices input;
+    Md5 file,part;
+} GalaxyStream;
+static int galaxy_read(void *ctx,unsigned char *p,size_t n){
+    GalaxyStream *g=ctx;if(slice_read(&g->input,p,n))return -1;
+    return mbedtls_sha1_update(&g->extract->sha1,p,n)?fault(EIO):0;
+}
+static int galaxy_write(void *ctx,const unsigned char *p,size_t n){
+    GalaxyStream *g=ctx;Extract *e=g->extract;
+    if(stopped(e->cancel))return fault(ECANCELED);
+    if(write_all(e->fd,p,n))return -1;
+    md5_update(&g->part,p,n);md5_update(&g->file,p,n);
+    e->progress_done+=n;if(e->progress)e->progress(e->ctx,e->progress_done,e->s->info.bytes);
+    return 0;
+}
+static int galaxy_file(Extract *e,const File *f,Location **by_index){
+    InnoSetup *s=e->s;GalaxyStream g={.extract=e};unsigned char hash[20];
+    if(stopped(e->cancel))return fault(ECANCELED);
+    e->fd=output_fd(e->root,f->path,1);if(e->fd<0)return -1;
+    md5_init(&g.file);
+    for(unsigned k=0;k<f->parts;++k){
+        GogPart *part=&s->parts[f->location+k];Location *l=by_index[part->index];
+        md5_init(&g.part);if(mbedtls_sha1_starts(&e->sha1))return fault(EIO);
+        int rc=begin_chunk(&g.input,s,l,e->cancel);
+        if(!rc)rc=steam_zlib_stream(galaxy_read,&g,part->packed,galaxy_write,&g,part->bytes);
+        close_chunk(&g.input);if(rc)return -1;
+        if(g.input.current!=l->last)return fault(EILSEQ);
+        if(mbedtls_sha1_finish(&e->sha1,hash))return fault(EIO);
+        if(memcmp(hash,l->hash,20))return fault(EBADMSG);
+        md5_final(&g.part,hash);if(memcmp(hash,part->hash,16))return fault(EBADMSG);
+    }
+    md5_final(&g.file,hash);if(memcmp(hash,s->parts[f->location].file_hash,16))return fault(EBADMSG);
+    int rc=close(e->fd);e->fd=-1;return rc;
+}
+static int galaxy_extract(Extract *e){
+    InnoSetup *s=e->s;Location **by_index=memory_alloc(s->count*sizeof(*by_index));if(!by_index)return fault(ENOMEM);
+    for(unsigned i=0;i<s->count;++i)by_index[s->locations[i].index]=&s->locations[i];
+    int rc=0;
+    for(unsigned i=0;i<s->part_count&&!rc;++i){
+        unsigned file=s->parts[i].file;if(file)rc=galaxy_file(e,&s->files[file-1],by_index);
+    }
+    int error=errno;memory_free(by_index);errno=error;return rc;
+}
 InnoResult inno_extract(InnoSetup *s,int destination,atomic_int *cancel,InnoProgress progress,void *ctx){
     if(!s||!s->locations||destination<0)return INNO_FORMAT;
     Extract *e=memory_calloc(1,sizeof(*e));if(!e)return INNO_MEMORY;
@@ -563,12 +710,8 @@ InnoResult inno_extract(InnoSetup *s,int destination,atomic_int *cancel,InnoProg
         Location *l=&s->locations[i++];e->l=l;e->pos=0;
         while(i<s->count&&same_chunk(l,&s->locations[i]))++i;
         e->end=&s->locations[i];uint64_t expected=e->end[-1].offset+e->end[-1].size;
-        Slices input={.s=s,.fd=-1,.last=l->last,.cancel=cancel};unsigned char magic[4];
-        if(stopped(cancel))rc=fault(ECANCELED);
-        else if(!(rc=slice_open(&input,l->first))){
-            if(!s->data_at&&l->start<input.at)rc=fault(EILSEQ);
-            else {input.at=s->data_at+l->start;if((rc=slice_read(&input,magic,4))==0&&memcmp(magic,"zlb\x1a",4))rc=fault(EILSEQ);}
-        }
+        if(l->galaxy&&l->files<0&&e->end==l+1)continue; /* verified while expanding the Galaxy file */
+        Slices input;rc=begin_chunk(&input,s,l,cancel);
         if(!rc){
             switch(l->codec){
             case 0:rc=stored_stream(slice_read,&input,l->packed,output_bytes,e);break;
@@ -579,8 +722,9 @@ InnoResult inno_extract(InnoSetup *s,int destination,atomic_int *cancel,InnoProg
         }
         if(!rc)rc=output_bytes(e,NULL,0);
         if(!rc&&(input.current!=input.last||e->l!=e->end||e->pos!=expected))rc=fault(EILSEQ);
-        if(input.fd>=0&&input.fd!=s->exe)close(input.fd);
+        close_chunk(&input);
     }
+    if(!rc&&s->part_count)rc=galaxy_extract(e);
     InnoResult result=rc?io_result():stopped(cancel)?INNO_CANCELLED:INNO_OK;
     if(e->fd>=0)close(e->fd);
     mbedtls_sha1_free(&e->sha1);mbedtls_sha256_free(&e->sha256);memory_free(e);return result;

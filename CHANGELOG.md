@@ -2,7 +2,29 @@
 
 [Wersja polska](CHANGELOG.pl.md)
 
-## 1.4.3 (unreleased)
+## 1.4.6 (2026-12-18, prerelease)
+
+**Warning.** Avoid launching [BeamNG.drive](https://github.com/sysophelper-droid/ps5pcgl/issues/8). A PS5 shut down or restarted after returning to the launcher during testing. The cause is unknown. This release contains no fix for this game.
+
+- Runtime `0.2.0-ps5pcgl.40` adds an Extra Large FPS readout and a hint in the app’s language when a game stops responding.
+- Enable “Switch controller in game (test)” in a game’s profile to choose Xbox, DualSense or DualShock 4 from the Options + Create menu. Holding Create + △ for one second still cycles through controller, mixed, and keyboard and mouse controls.
+- The app detects offline GOG installers in `gameinstall/` on USB again. Supported Inno Setup packages may include Galaxy data split into chunks and additional game files in `__support/app`.
+- Delete all now removes the game’s profile files. Fixed deleting and moving games installed from offline installers.
+- Deus Ex: Mankind Divided gets an automatic virtual memory setting. Invisible War now receives map arguments in the right order. Switching between programs still requires selecting Play again.
+- Icewind Dale II starts from a GOG offline installation with corrected paths and defaults to WineD3D on Vulkan. Cursor flicker and input lag can make the game unplayable.
+- The loading screen appears earlier. Improved library rendering under memory pressure, DXVK 3 file checks, app update recovery and handling of manual Steam Cloud results.
+
+## 1.4.5 (2026-12-17, prerelease)
+
+- Runtime `0.2.0-ps5pcgl.39`, 120 Hz on compatible HDMI 2.0 displays, cover colours on the controller light bar, and Japanese, Chinese and Korean fonts in games.
+- Fixed startup for Detroit: Become Human and QR codes in Unity games. Added a memory fix prompt after a failed reservation and improved Epic catalogue loading times.
+
+## 1.4.4 (2026-12-15, prerelease)
+
+- Runtime `0.2.0-ps5pcgl.38`, QR codes for issue reports, Polish letters on the in-game keyboard and a global 120 Hz setting.
+- Fixed startup for Death Stranding from Epic Games and improved library tab switching times.
+
+## 1.4.3 (2026-12-14, prerelease)
 
 - Updates screen: installed Steam, Epic and GOG games with an update, with the download size ("—" when unknown), Update selected / Update all and Check now; checks run at startup (throttled) and on demand.
 - Download server per provider on the Accounts screen (a "Download servers" row under each account), with "Automatic (fastest)" measured by short test downloads and a fallback when the chosen server fails.

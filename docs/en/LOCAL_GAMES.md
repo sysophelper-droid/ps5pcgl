@@ -446,6 +446,8 @@ Flow (`job_local`, `local_manage.c`):
 1. Game folder from the “Local” snapshot; **refusal** (`DL_ERR_INTERNAL`, diagnostics 4230) when it is not exactly
    `<root>/<one component>` for a recognized root (`<private>/local`, `<USB>/Games` of present media) or is
    a link.
+   An offline installation under `<mount>/ps5pcgamelauncher/games` also qualifies if it has a valid `.ps5pcgl-offline` marker on the expected device.
+   Deletion uses the work folder on that same device. The installer in `gameinstall` stays in place.
 2. Copy/move: target ≠ source, medium ready, the target has **no** folder with that name (case-insensitive comparison) →
    otherwise `DL_ERR_EXISTS` “A folder with this name already exists at the destination” („Na nośniku docelowym jest już folder o tej nazwie”) (we never overwrite or merge).
 3. Measurement (≤ 200,000 entries, depth ≤ 32; link, device, limit exceeded → `DL_ERR_PLAN`, the copy must be complete);
