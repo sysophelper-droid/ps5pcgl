@@ -924,7 +924,10 @@ typedef struct {
 /* Death Stranding and its Director's Cut (Decima, a large 64-bit start file): ds.exe named "DEATH STRANDING" in its version
  * resource (an assumption from the Epic build's traits, not checked on a Steam/DC copy - docs/GAME_PROFILES.md). */
 static const RecipeExe ds_exe={64,8,2048,"DEATH STRANDING"};
+static const char beam_engine[]="BeamNG.drive.x64.exe";
 static const GameRecipe recipes[]={
+    /* #8: CrashRpt waits for a handshake the completed CrashSender cannot send. Engine only, never the launcher. */
+    {0,beam_engine,"crashrpt.dll",0,0,NULL,"-nocrashreport",NULL,NULL,NULL,0,NULL,0,DS_ENV,NULL},
     /* Grand Theft Auto IV: The Complete Edition (prospero-win-profiles gtaiv: ~55 fps in the city at 1080p; PC5 known_games):
      * GTAIV.exe (PlayGTAIV.exe only hands over to the Rockstar Games Launcher: pe_select_launch takes GTAIV.exe), the options
      * the game reads from commandline.txt in its folder (the video memory it assumes, settings unlocked, the desktop's size),
@@ -1288,8 +1291,12 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
     int cef=!nwjs&&cef_beside(w->game,s->executable);   /* CEF apps (Antstream Arcade) */
     /* C39 "Procesy pomocnicze": helper processes for a runtime that starts them (child_processes, .23); Chromium (NW.js, CEF) then
      * keeps its own processes - the one-process words below are left out. */
-    const int children=p->children==GAME_CHILDREN_ON&&(caps&RUNTIME_CAP_CHILD_PROCESSES);unsigned switches=0;
-    if(p->children==GAME_CHILDREN_ON&&!children) switches|=SWITCH_CHILDREN_NO_RUNTIME;
+    const int beam=recipe&&recipe->program==beam_engine;
+    int want_children=p->children==GAME_CHILDREN_ON;
+    if(beam) for(unsigned i=0;i<p->runtime.env_count&&i<GAME_PROFILE_ENV;++i)
+        if(!strncmp(p->runtime.env[i],"PW_CHILDREN=",12)) want_children=!strcmp(p->runtime.env[i],"PW_CHILDREN=1");
+    const int children=want_children&&(caps&RUNTIME_CAP_CHILD_PROCESSES);unsigned switches=0;
+    if(want_children&&!children) switches|=SWITCH_CHILDREN_NO_RUNTIME;
     /* C39 P0 (PEERS 2026-11-16): the libcef.dll proxy (src/cef_proxy.c, pe_helpers/cef/) hands a CEF app the one-process switches
      * through cef_initialize itself - Antstream Arcade compiles its settings in and never reads the program's command line. On
      * for every CEF game unless the profile's [debug] env has PW_CEF_PROXY=0 (rollback: the real libcef.dll back under its name);
@@ -1364,7 +1371,11 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
         diag_emit(DIAG_RUNTIME_STAGE,DIAG_ENGINE_RULE,ENGINE_RULE_CEF);
     }
     /* A recipe's words (Black Mesa -oldgameui; an API word only when the arguments name none, as for BlackBox). */
-    if(recipe&&recipe->arguments&&!(unreal_api_named(recipe->arguments)&&(unreal_api_named(s->arguments)||unreal_api_named(task_args(w))))&&spec_add_words(w,s,recipe->arguments))
+    const int own_crash_args=beam&&((p->overrides&GAME_OVERRIDE_ARGUMENTS)||args_have(s->arguments,"-crashreport",12)||
+                                   args_have(task_args(w),"-crashreport",12));
+    if(recipe&&recipe->arguments&&!own_crash_args&&
+       !(unreal_api_named(recipe->arguments)&&(unreal_api_named(s->arguments)||unreal_api_named(task_args(w))))&&
+       spec_add_words(w,s,recipe->arguments))
         took|=RECIPE_ARGUMENTS;
     s->ddraw_builtin=p->ddraw==GAME_DDRAW_WINE;   /* dll_overrides ddraw=b: Wine's ddraw over a bundled wrapper */
     /* A DXGI dependency can be independent of the renderer (Detroit draws with Vulkan and loads DXGI_Helper.dll).
@@ -1406,6 +1417,11 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
     if(children&&!env_named(s,"PW_CHILDREN=")) {
         if(s->env_count<RUNTIME_ENV_MAX){copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,"PW_CHILDREN=1");switches|=SWITCH_CHILDREN;}
         else switches|=SWITCH_CHILDREN_NO_LINE;
+    }
+    /* #8: the helper switch remains opt-in. Reserve a slot before optional engine defaults. */
+    if(beam&&cef&&children&&!env_named(s,"PW_CEF_BUDGET=")) {
+        if(s->env_count>=RUNTIME_ENV_MAX) return fail(r,GAME_LAUNCH_E_PROFILE,E2BIG,NO_REASON);
+        copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,"PW_CEF_BUDGET=1");took|=RECIPE_ENV;
     }
     /* C39 P4: the profile's helper (started by the title before the game) only next to PW_CHILDREN=1 (diag 897 bits 128/256). */
     switches|=helper_lines(s);

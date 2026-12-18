@@ -1,0 +1,543 @@
+From 824e5fb3bbea6d6dc4768538057bfa84151d7b01 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sat, 19 Dec 2026 00:42:22 +0100
+Subject: [PATCH] ps5pcgl: resume BeamNG guards safely and coordinate CEF
+ shutdown
+
+Use game presents from both paths and honour the profile timeout before
+the first one. Require a known, idle renderer and no more presents
+before the shorter post-start timeout. Restart both clocks after rest.
+
+Have the loop handle watchdog requests first, publish completion on all
+return paths, and retry a busy STOP send lock before counting a drop.
+---
+ Makefile                     |   2 +-
+ native/pw_cef_budget.h       |  98 +++++++++++++++++++++++----
+ native/pw_children_run.c     |  23 ++++---
+ native/pw_children_run.h     |   2 +-
+ native/wine64_main.c         |  41 +++++++----
+ tests/test_pw_cef_budget.c   | 128 ++++++++++++++++++++++++++++++++---
+ tests/test_pw_children_run.c |  15 +++-
+ 7 files changed, 258 insertions(+), 51 deletions(-)
+
+diff --git a/Makefile b/Makefile
+index 5d905dd..e94bf0a 100644
+--- a/Makefile
++++ b/Makefile
+@@ -102,7 +102,7 @@ $(eval $(call test_rule,test_pw_media_rules,tests/test_pw_media_rules.c,))
+ $(eval $(call test_rule,test_pw_fd_loans,tests/test_pw_fd_loans.c,-pthread))
+ # PS5 PC Game Launcher (media, Wine patches 1179, 1180, 1186, 1192, 1193): the rules ported from GE-Proton, PW_MEDIA_GE.
+ $(eval $(call test_rule,test_pw_media_ge,tests/test_pw_media_ge.c,))
+-$(eval $(call test_rule,test_pw_cef_budget,tests/test_pw_cef_budget.c,))
++$(eval $(call test_rule,test_pw_cef_budget,tests/test_pw_cef_budget.c src/pw_memory_guard.c,-pthread))
+ $(eval $(call test_rule,test_pw_children_rules,tests/test_pw_children_rules.c,))
+ $(eval $(call test_rule,test_pw_children,tests/test_pw_children.c native/pw_children.c,))
+ $(eval $(call test_rule,test_pw_children_allow,tests/test_pw_children_allow.c,))
+diff --git a/native/pw_cef_budget.h b/native/pw_cef_budget.h
+index 3aae097..de7a045 100644
+--- a/native/pw_cef_budget.h
++++ b/native/pw_cef_budget.h
+@@ -1,6 +1,8 @@
+ /* SPDX-License-Identifier: LGPL-2.1-or-later */
+ #ifndef PW_CEF_BUDGET_H
+ #define PW_CEF_BUDGET_H
++#include <pthread.h>
++#include "../src/pw_memory_guard.h"
+ #include "../wine/ps5/children/pw_children_allow.h"
+ #include "../wine/ps5/children/pw_children_budget.h"
+ #include "../wine/ps5/children/pw_children_rules.h"
+@@ -46,28 +48,98 @@ static inline unsigned pw_cef_role(const struct pw_children_spawn *s)
+     return role == PW_CEF_UTILITY ? utility : role;
+ }
+ 
+-/* The swapchain can still advance with a dead UI. Give CEF 90 s to
+- * start or replace its renderer, independently of the frame guard. */
+-static inline int pw_cef_stalled(uint64_t now_ms, uint64_t *last_ms, int active)
++/* Count game content from either display path, never the loading spinner. */
++static inline uint64_t pw_cef_frames(uint64_t count, int game_frame, int swapchain_frame)
+ {
+-    if (active || now_ms < *last_ms) *last_ms = now_ms;
+-    return now_ms - *last_ms >= 90000;
++    return count + (game_frame || swapchain_frame);
+ }
+ 
+-static inline unsigned pw_cef_frame_limit(unsigned requested_ms)
++/* Read the guard's previous sample before pw_guard_sample updates it. Its
++ * frame clock and this joint inactivity clock restart on the same gaps. */
++typedef struct PwCefProgress {
++    uint64_t last_renderer_ms;
++    int missing_logged;
++} PwCefProgress;
++
++enum { PW_CEF_OK, PW_CEF_NO_CENSUS, PW_CEF_STALLED };
++static inline int pw_cef_progress(PwCefProgress *progress, const PwGuard *guard, uint64_t now_ms,
++                                  uint64_t frames, int active)
++{
++    if (!guard->sampled || now_ms < guard->last_ms || now_ms - guard->last_ms > PW_GUARD_GAP_MS ||
++        !guard->marks.no_frame_ms || !frames || frames != guard->last_frames || active != 0) {
++        progress->last_renderer_ms = now_ms;
++        if (active < 0 && !progress->missing_logged) {
++            progress->missing_logged = 1;
++            return PW_CEF_NO_CENSUS;
++        }
++        return PW_CEF_OK;
++    }
++    return now_ms - progress->last_renderer_ms >= 90000 ? PW_CEF_STALLED : PW_CEF_OK;
++}
++
++/* The watchdog publishes the request before the main loop leaves. It can
++ * take over only if the loop still hasn't responded after another 10 s.
++ * A poll gap invalidates even a request already pending before rest mode. */
++typedef struct PwCefWatch {
++    _Atomic uint64_t heartbeat_ms, poll_ms, request_ms;
++} PwCefWatch;
++
++enum { PW_CEF_WAIT, PW_CEF_REQUEST, PW_CEF_FALLBACK };
++static inline int pw_cef_watch_poll(PwCefWatch *w, uint64_t now)
++{
++    uint64_t last = w->poll_ms;
++    if (now < last || now - last > PW_GUARD_GAP_MS) {
++        w->request_ms = 0;
++        w->heartbeat_ms = now;
++        w->poll_ms = now;
++        return PW_CEF_WAIT;
++    }
++    w->poll_ms = now;
++    uint64_t beat = w->heartbeat_ms, requested = w->request_ms;
++    if (now < beat || now - beat < 120000) return PW_CEF_WAIT;
++    if (!requested) {
++        w->request_ms = now;
++        return PW_CEF_REQUEST;
++    }
++    return now - requested >= 10000 ? PW_CEF_FALLBACK : PW_CEF_WAIT;
++}
++
++static inline int pw_cef_loop_tick(PwCefWatch *w, uint64_t now)
++{
++    w->heartbeat_ms = now;
++    /* The loop may be the first thread scheduled after resume. */
++    uint64_t poll = w->poll_ms;
++    return now >= poll && now - poll <= PW_GUARD_GAP_MS && w->request_ms != 0;
++}
++
++enum { PW_CEF_RUNNING, PW_CEF_LEAVING, PW_CEF_FINISHED };
++static inline int pw_cef_claim_exit(int *state)
+ {
+-    return requested_ms && requested_ms < 75000 ? requested_ms : 75000;
++    int expected = PW_CEF_RUNNING;
++    return __atomic_compare_exchange_n(state, &expected, PW_CEF_LEAVING, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+ }
+ 
+-/* Independent of Wine and the title loop. Exactly one of the loop, the
+- * watchdog and the exit handler owns shutdown. */
+-static inline int pw_cef_loop_expired(uint64_t now, uint64_t heartbeat)
++static inline void pw_cef_finish_exit(int *state)
+ {
+-    return now >= heartbeat && now - heartbeat >= 120000000000ull;
++    __atomic_store_n(state, PW_CEF_FINISHED, __ATOMIC_RELEASE);
+ }
+ 
+-static inline int pw_cef_claim_exit(int *leaving)
++/* A second caller (including atexit after a failed LoadExec) returns at
++ * once if the owner finished. Bound the wait even if the owner gets stuck. */
++static inline void pw_cef_wait_exit(const int *state, int (*sleep_us)(unsigned))
+ {
+-    return !__atomic_exchange_n(leaving, 1, __ATOMIC_ACQ_REL);
++    for (unsigned i = 0; i < 2500 && __atomic_load_n(state, __ATOMIC_ACQUIRE) == PW_CEF_LEAVING; i++)
++        sleep_us(10000);
++}
++
++/* A reply may hold the socket briefly. Sleep only between failed lock
++ * attempts, at most 8 ms per slot. Never replay a partially written frame. */
++static inline int pw_cef_stop_lock(pthread_mutex_t *mutex, void (*pause_ms)(unsigned))
++{
++    for (unsigned attempt = 0; attempt < 5; attempt++) {
++        if (attempt) pause_ms(2);
++        if (!pthread_mutex_trylock(mutex)) return 1;
++    }
++    return 0;
+ }
+ #endif
+diff --git a/native/pw_children_run.c b/native/pw_children_run.c
+index 1a173f9..94213ef 100644
+--- a/native/pw_children_run.c
++++ b/native/pw_children_run.c
+@@ -69,6 +69,7 @@ static PwChildrenRunOps ops;
+ static int ready, supervising;
+ static unsigned int starts;
+ static unsigned cef_refused[PW_CEF_ROLES], cef_files[PW_CEF_ROLES];
++static _Atomic unsigned cef_stop_drops;
+ static PwChildrenRunStats stats;
+ static Child children[PW_CHILDREN_RUNNING_HARD];
+ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;        /* children[], stats */
+@@ -291,12 +292,16 @@ static void *read_output(void *arg)
+  * reads its control socket never blocks the title or the server's signals behind `lock`. */
+ static void send_locked_frame(Child *child, const struct pw_children_frame *frame, int flags)
+ {
+-    /* A blocked reply must not keep STOP behind the send lock. The
+-     * existing kill deadline covers a busy socket. */
+-    if (config.cef_budget && (flags & MSG_DONTWAIT)) {
+-        if (pthread_mutex_trylock(&child->send_lock)) return;
+-    } else pthread_mutex_lock(&child->send_lock);
+-    (void)pw_children_io_send(child->control, frame, NULL, NULL, 0, flags);
++    if (config.cef_budget && frame->kind == PW_CHILDREN_STOP && (flags & MSG_DONTWAIT)) {
++        if (!pw_cef_stop_lock(&child->send_lock, sleep_ms)) {
++            cef_stop_drops++;
++            return;
++        }
++        if (pw_children_io_send(child->control, frame, NULL, NULL, 0, flags)) cef_stop_drops++;
++    } else {
++        pthread_mutex_lock(&child->send_lock);
++        (void)pw_children_io_send(child->control, frame, NULL, NULL, 0, flags);
++    }
+     pthread_mutex_unlock(&child->send_lock);
+ }
+ 
+@@ -1049,7 +1054,7 @@ int pw_children_run_signal(pid_t pid, long tid, int signal)
+ int pw_children_run_cef_active(const struct pw_children_census *server)
+ {
+     int active = 0;
+-    if (!pw_children_census_v2(server)) return 0;
++    if (!pw_children_census_v2(server)) return -1;
+     pthread_mutex_lock(&lock);
+     for (unsigned i = 0; i < PW_CHILDREN_RUNNING_HARD; i++) {
+         const Child *c = &children[i];
+@@ -1183,7 +1188,8 @@ void pw_children_run_stop(const char *reason)
+                 if (children[i].used) readers += children[i].threads;
+             pthread_mutex_unlock(&lock);
+             if (!readers || pw_children_io_now_ms() >= until) {
+-                say("PW_CEF shutdown=1 readers=%u killed=%u left=%u", readers, killed, left);
++                say("PW_CEF shutdown=1 readers=%u killed=%u left=%u stop_drops=%u",
++                    readers, killed, left, (unsigned)cef_stop_drops);
+                 break;
+             }
+             sleep_ms(20);
+@@ -1248,6 +1254,7 @@ void pw_children_run_reset_for_test(void)
+     memset(&stats, 0, sizeof(stats));
+     memset(cef_refused, 0, sizeof(cef_refused));
+     memset(cef_files, 0, sizeof(cef_files));
++    cef_stop_drops = 0;
+     starts = 0;
+     resolving = 0;
+     socket_dir[0] = 0;
+diff --git a/native/pw_children_run.h b/native/pw_children_run.h
+index 8d95e87..cdfe98a 100644
+--- a/native/pw_children_run.h
++++ b/native/pw_children_run.h
+@@ -134,7 +134,7 @@ void pw_children_run_stop(const char *reason);
+  * (async-signal-safe: kill() only). */
+ void pw_children_run_kill_now(void);
+ unsigned int pw_children_run_running(void);
+-/* A live renderer with recent Wine server requests. */
++/* 1 active renderer, 0 no recent requests, -1 no usable census. */
+ int pw_children_run_cef_active(const struct pw_children_census *server);
+ void pw_children_run_stats(PwChildrenRunStats *stats);
+ /* P3: the last MEMORY of each running program (UINT64_MAX not reported) into
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index a52c8ae..e8352de 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1508,7 +1508,7 @@ static void children_stop(const char *reason)
+ size_t sceKernelGetDirectMemorySize(void);
+ static PwGuard guard;
+ static int cef_budget, cef_leaving;
+-static uint64_t cef_heartbeat;
++static PwCefWatch cef_watch;
+ static int guard_on, guard_state_failed;
+ static PwGuardModel guard_model = PW_GUARD_MODEL_PS5;
+ static const PwGameGuard *guard_profile;
+@@ -1574,7 +1574,6 @@ static void guard_start(const PwGameProfile *game)
+         if (guard_profile->stop_after_s != PW_GAME_GUARD_DEFAULT) marks.stop_after_ms = guard_profile->stop_after_s * 1000u;
+         if (guard_profile->no_frame_s != PW_GAME_GUARD_DEFAULT) marks.no_frame_ms = guard_profile->no_frame_s * 1000u;
+     }
+-    if (cef_budget) marks.no_frame_ms = pw_cef_frame_limit(marks.no_frame_ms);
+     guard_resident = (int (*)(int, uint64_t *, uint64_t *))libkernel_symbol("sceKernelGetResidentFmemCount");
+     guard_direct = (int (*)(int64_t, int64_t, size_t, int64_t *, size_t *))
+                    libkernel_symbol("sceKernelAvailableDirectMemorySize");
+@@ -1607,11 +1606,13 @@ static void guard_tick(uint64_t now, uint64_t frames)
+     guard_samples++;
+     sample.now_ms = now / 1000000u;
+     if (cef_budget && !guard_close_pending) {
+-        static uint64_t last_renderer_ms;
++        static PwCefProgress progress;
+         struct pw_children_census server = { .version = PW_CHILDREN_CENSUS_VERSION };
+-        if (!last_renderer_ms) last_renderer_ms = guard_started_ns / 1000000u;
+         if (children_census) children_census(&server);
+-        if (pw_cef_stalled(sample.now_ms, &last_renderer_ms, pw_children_run_cef_active(&server))) {
++        int active = pw_children_run_cef_active(children_census ? &server : NULL);
++        int result = pw_cef_progress(&progress, &guard, sample.now_ms, frames, active);
++        if (result == PW_CEF_NO_CENSUS) PS5LOG_LOG("PW_CEF census=0");
++        if (result == PW_CEF_STALLED) {
+             PS5LOG_LOG("PW_CEF stall=1");
+             guard_state_write(PW_SESSION_CLOSING, NULL);
+             guard_close_pending = 1;
+@@ -1671,9 +1672,7 @@ static void leave_game(const char *reason)
+ {
+     if (cef_budget > 0) {
+         if (!pw_cef_claim_exit(&cef_leaving)) {
+-            /* Wine's exit handler can run during the close timeout. Let
+-             * the owner finish STOP, the display drain and LoadExec. */
+-            for (int i = 0; i < 250; i++) usleep(100000);
++            pw_cef_wait_exit(&cef_leaving, usleep);
+             return;
+         }
+         children_stop(reason);
+@@ -1720,7 +1719,7 @@ static void leave_game(const char *reason)
+         for (unsigned waited = 0; rc == 0 && waited < PW_WINE64_RETURN_WAIT_MS; waited += PW_WINE64_RETURN_POLL_MS)
+             usleep(PW_WINE64_RETURN_POLL_MS * 1000u);
+         exit_to_home();
+-        return;
++        goto finished;
+     }
+     if (launch.exit_after) {
+ #if PW_IN_TITLE
+@@ -1756,9 +1755,11 @@ static void leave_game(const char *reason)
+         pw_diagnostics_close(reason);
+ #endif
+         exit_to_home();
+-        return;
++        goto finished;
+     }
+     restart_title(NULL, launch.cycle + 1u, reason);
++finished:
++    if (cef_budget > 0) pw_cef_finish_exit(&cef_leaving);
+ }
+ 
+ /* The frame guard normally closes via Alt+F4. A stuck input or display
+@@ -1768,8 +1769,10 @@ static void *cef_watchdog(void *unused)
+     (void)unused;
+     while (!__atomic_load_n(&cef_leaving, __ATOMIC_ACQUIRE)) {
+         usleep(500000);
+-        if (pw_cef_loop_expired(now_ns(), __atomic_load_n(&cef_heartbeat, __ATOMIC_ACQUIRE))) {
+-            PS5LOG_LOG("PW_CEF stall=2");
++        int action = pw_cef_watch_poll(&cef_watch, now_ns() / 1000000u);
++        if (action == PW_CEF_REQUEST) PS5LOG_LOG("PW_CEF stall=2");
++        if (action == PW_CEF_FALLBACK) {
++            PS5LOG_LOG("PW_CEF stall=3");
+             leave_game("close-timeout");
+             break;
+         }
+@@ -2945,7 +2948,7 @@ int main(int argc, char **argv)
+     }
+     if (status == PW_OK && cef_budget) {
+         pthread_t watch;
+-        __atomic_store_n(&cef_heartbeat, now_ns(), __ATOMIC_RELEASE);
++        cef_watch.poll_ms = cef_watch.heartbeat_ms = now_ns() / 1000000u;
+         if (pthread_create(&watch, NULL, cef_watchdog, NULL)) {
+             PS5LOG_LOG("PW_CEF setup=0");
+             leave_game("start-failed");
+@@ -2969,7 +2972,11 @@ int main(int argc, char **argv)
+ #endif
+     for (uint64_t tick = 1; status == PW_OK; tick++) {
+         uint64_t now = now_ns();
+-        if (cef_budget) __atomic_store_n(&cef_heartbeat, now, __ATOMIC_RELEASE);
++        if (cef_budget && (pw_cef_loop_tick(&cef_watch, now / 1000000u) ||
++                           __atomic_load_n(&cef_leaving, __ATOMIC_ACQUIRE))) {
++            leave_game("close-timeout");
++            break;
++        }
+         pw_diagnostics_tick(now);
+         PwPresentView view;
+         PwWineInput events[2 * PW_GAME_BUTTON_COUNT + 1];
+@@ -3765,7 +3772,11 @@ int main(int argc, char **argv)
+                 if (put != stall_put || swapchain_frame || (!vulkan_frames.stats && vk_presenting > 0))
+                     guard_count++, guard_any = 1;
+                 stall_put = put;
+-                guard_tick(now, cef_budget ? swapchain_flips : (vk_seen || !guard_any ? guard_count : guard_count + tick));
++                if (cef_budget) {
++                    static uint64_t content_frames;
++                    content_frames = pw_cef_frames(content_frames, game_frame, swapchain_frame);
++                    guard_tick(now, content_frames);
++                } else guard_tick(now, vk_seen || !guard_any ? guard_count : guard_count + tick);
+             }
+             const int legacy_content = !vulkan_frames.stats && loading.presenting_since &&
+                                        now - loading.presenting_since >= PW_WINE64_PRESENTING_MS * 1000000ull;
+diff --git a/tests/test_pw_cef_budget.c b/tests/test_pw_cef_budget.c
+index 49658f1..3243d58 100644
+--- a/tests/test_pw_cef_budget.c
++++ b/tests/test_pw_cef_budget.c
+@@ -12,6 +12,120 @@ static int put(const char *name, const char *value, int replace)
+     return ++calls == fail_at ? -1 : 0;
+ }
+ 
++static void test_progress(void)
++{
++    PwCefProgress progress = { 0 };
++    PwGuard guard;
++    PwGuardMarks marks;
++    PwGuardSample sample = { 0, PW_GUARD_UNKNOWN, PW_GUARD_UNKNOWN, PW_GUARD_UNKNOWN, 0 };
++    pw_guard_marks_default(PW_GUARD_MODEL_PS5, &marks);
++    pw_guard_init(&guard, &marks);
++
++    /* A long startup is subject only to the original 180 s timeout. */
++    for (sample.now_ms = 0; sample.now_ms < 180000; sample.now_ms += 1000) {
++        assert(pw_cef_progress(&progress, &guard, sample.now_ms, 0, 0) == PW_CEF_OK);
++        assert(pw_guard_sample(&guard, &sample, NULL) == PW_GUARD_FINE);
++    }
++    assert(pw_guard_sample(&guard, &sample, NULL) == PW_GUARD_CLOSE);
++    marks.no_frame_ms = 240000;
++    pw_guard_init(&guard, &marks);
++    for (sample.now_ms = 0; sample.now_ms <= 200000; sample.now_ms += 1000) {
++        assert(pw_cef_progress(&progress, &guard, sample.now_ms, 0, 0) == PW_CEF_OK);
++        assert(pw_guard_sample(&guard, &sample, NULL) == PW_GUARD_FINE);
++    }
++    /* Renderer asleep throughout. GDI/VideoOut alone, then Vulkan alone. */
++    for (unsigned i = 0; i < 220; i++, sample.now_ms += 1000) {
++        sample.frames = pw_cef_frames(sample.frames, i < 110, i >= 110);
++        assert(sample.frames == i + 1);
++        assert(pw_cef_progress(&progress, &guard, sample.now_ms, sample.frames, 0) == PW_CEF_OK);
++        assert(pw_guard_sample(&guard, &sample, NULL) == PW_GUARD_FINE);
++    }
++    assert(pw_cef_frames(220, 0, 0) == 220);
++    /* Unavailable census is reported once. It never indicates a stall. */
++    for (unsigned i = 0; i < 100; i++, sample.now_ms += 1000) {
++        assert(pw_cef_progress(&progress, &guard, sample.now_ms, sample.frames, -1) ==
++               (i ? PW_CEF_OK : PW_CEF_NO_CENSUS));
++        assert(pw_guard_sample(&guard, &sample, NULL) == PW_GUARD_FINE);
++    }
++    sample.now_ms += 300000;
++    uint64_t resumed = sample.now_ms;
++    for (unsigned i = 0; i <= 90; i++, sample.now_ms += 1000) {
++        assert(pw_cef_progress(&progress, &guard, sample.now_ms, sample.frames, 0) ==
++               (i == 90 ? PW_CEF_STALLED : PW_CEF_OK));
++        assert(pw_guard_sample(&guard, &sample, NULL) == PW_GUARD_FINE);
++        assert(progress.last_renderer_ms == resumed && guard.frame_at_ms == resumed);
++    }
++    assert(pw_cef_progress(&progress, &guard, sample.now_ms, sample.frames, 1) == PW_CEF_OK);
++    marks.no_frame_ms = 0;
++    pw_guard_init(&guard, &marks);
++    for (unsigned i = 0; i < 300; i++, sample.now_ms += 1000) {
++        assert(pw_cef_progress(&progress, &guard, sample.now_ms, sample.frames, 0) == PW_CEF_OK);
++        assert(pw_guard_sample(&guard, &sample, NULL) == PW_GUARD_FINE);
++    }
++}
++
++static void test_watch(void)
++{
++    PwCefWatch watch = { 0 };
++    /* Watchdog wakes before the loop. */
++    assert(pw_cef_watch_poll(&watch, 300000) == PW_CEF_WAIT && watch.heartbeat_ms == 300000);
++    for (uint64_t t = 300500; t < 420000; t += 500) assert(pw_cef_watch_poll(&watch, t) == PW_CEF_WAIT);
++    assert(pw_cef_watch_poll(&watch, 420000) == PW_CEF_REQUEST);
++    assert(pw_cef_loop_tick(&watch, 420001));
++    /* Loop wakes first with a stale, pre-suspend request. */
++    assert(!pw_cef_loop_tick(&watch, 800000));
++    assert(pw_cef_watch_poll(&watch, 800001) == PW_CEF_WAIT && watch.request_ms == 0);
++    for (uint64_t t = 800501; t < 920001; t += 500) assert(pw_cef_watch_poll(&watch, t) == PW_CEF_WAIT);
++    assert(pw_cef_watch_poll(&watch, 920001) == PW_CEF_REQUEST);
++    for (uint64_t t = 920501; t < 930001; t += 500) assert(pw_cef_watch_poll(&watch, t) == PW_CEF_WAIT);
++    assert(pw_cef_watch_poll(&watch, 930001) == PW_CEF_FALLBACK);
++    assert(pw_cef_watch_poll(&watch, 940001) == PW_CEF_WAIT && watch.request_ms == 0);
++}
++
++static int leaving, sleeps, finish_after;
++static int wait_us(unsigned us)
++{
++    assert(us == 10000);
++    if (++sleeps == finish_after) pw_cef_finish_exit(&leaving);
++    return 0;
++}
++
++static void test_exit(void)
++{
++    assert(pw_cef_claim_exit(&leaving) && !pw_cef_claim_exit(&leaving));
++    finish_after = 3;
++    pw_cef_wait_exit(&leaving, wait_us);
++    assert(sleeps == 3 && !pw_cef_claim_exit(&leaving));
++    /* A failed return followed by atexit has no delay. */
++    pw_cef_wait_exit(&leaving, wait_us);
++    assert(sleeps == 3);
++    leaving = PW_CEF_LEAVING;
++    sleeps = finish_after = 0;
++    pw_cef_wait_exit(&leaving, wait_us);
++    assert(sleeps == 2500);
++}
++
++static pthread_mutex_t sending = PTHREAD_MUTEX_INITIALIZER;
++static unsigned pauses, release_after;
++static void pause_ms(unsigned ms)
++{
++    assert(ms == 2);
++    if (++pauses == release_after) assert(!pthread_mutex_unlock(&sending));
++}
++
++static void test_stop_lock(void)
++{
++    /* Deterministically finish the competing reply between attempts. */
++    assert(!pthread_mutex_lock(&sending));
++    release_after = 2;
++    assert(pw_cef_stop_lock(&sending, pause_ms) && pauses == 2);
++    pauses = release_after = 0;
++    assert(!pw_cef_stop_lock(&sending, pause_ms) && pauses == 4);
++    assert(!pthread_mutex_unlock(&sending));
++    assert(pw_cef_stop_lock(&sending, pause_ms) && pauses == 4);
++    assert(!pthread_mutex_unlock(&sending));
++}
++
+ int main(void)
+ {
+     const char *exe = "Z:\\Bin64\\BeamNG.drive.x64.exe";
+@@ -53,16 +167,10 @@ int main(void)
+     spawn.klass = PW_CHILDREN_CLASS_INSTALLER;
+     assert(pw_cef_role(&spawn) == PW_CEF_NONE);
+ 
+-    uint64_t last = 100;
+-    assert(!pw_cef_stalled(90099, &last, 0) && pw_cef_stalled(90100, &last, 0));
+-    assert(!pw_cef_stalled(90101, &last, 1) && !pw_cef_stalled(180100, &last, 0));
+-    assert(!pw_cef_stalled(0, &last, 0) && last == 0);
+-    assert(pw_cef_frame_limit(0) == 75000 && pw_cef_frame_limit(180000) == 75000);
+-    assert(pw_cef_frame_limit(30000) == 30000);
+-    int leaving = 0;
+-    assert(!pw_cef_loop_expired(2, 3) && !pw_cef_loop_expired(120000000000ull, 1));
+-    assert(pw_cef_loop_expired(120000000001ull, 1));
+-    assert(pw_cef_claim_exit(&leaving) && !pw_cef_claim_exit(&leaving));
++    test_progress();
++    test_watch();
++    test_exit();
++    test_stop_lock();
+     puts("pw_cef_budget: ok");
+     return 0;
+ }
+diff --git a/tests/test_pw_children_run.c b/tests/test_pw_children_run.c
+index acd3d55..bed86ec 100644
+--- a/tests/test_pw_children_run.c
++++ b/tests/test_pw_children_run.c
+@@ -816,7 +816,11 @@ static void test_cef(void)
+     int pid = spawn_one("a.exe", PW_CHILDREN_CLASS_CEF, MODE_CEF, NULL);
+     assert(pid > 0 && logged("PW_CEF role=4 id=1 start=1"));
+     server.process[0] = (struct pw_children_census_process){pid, 2, 20, 10};
+-    assert(pw_children_run_cef_active(&server));
++    assert(pw_children_run_cef_active(NULL) == -1);
++    server.version = 1;
++    assert(pw_children_run_cef_active(&server) == -1);
++    server.version = 2;
++    assert(pw_children_run_cef_active(&server) == 1);
+     server.process[0].idle_ms = PW_CHILDREN_CENSUS_NEVER;
+     assert(!pw_children_run_cef_active(&server));
+     server.process[0].idle_ms = 5001;
+@@ -825,7 +829,12 @@ static void test_cef(void)
+     server.process[0].pid++;
+     assert(!pw_children_run_cef_active(&server));
+     server.process[0].pid--;
+-    assert(spawn_one("b.exe", PW_CHILDREN_CLASS_CEF, MODE_DEAF, NULL) > 0);
++    int deaf = spawn_one("b.exe", PW_CHILDREN_CLASS_CEF, MODE_DEAF, NULL);
++    assert(deaf > 0);
++    /* The deaf helper refuses the write. Only that one should need SIGKILL. */
++    pthread_mutex_lock(&mutex);
++    assert(!shutdown(fake_of(deaf)->control, SHUT_RD));
++    pthread_mutex_unlock(&mutex);
+     alarm(15);
+     pw_children_run_stop("close-timeout");
+     alarm(0);
+@@ -833,7 +842,7 @@ static void test_cef(void)
+     assert(!logged("private-marker") && !logged("PW_CEF role=4 id=1 reserve=1"));
+     assert(logged("PW_CEF role=4 id=1 reserve=0") && logged("PW_CEF role=4 id=1 exit=2 code=17 reserve=0"));
+     assert(logged("PW_CEF role=4 id=2 reserve=1") && logged("PW_CEF role=4 id=2 exit=0 reserve=1"));
+-    assert(logged("PW_CEF role=4 id=2 shutdown=1") && logged("PW_CEF shutdown=1 readers=0 killed=1 left=0"));
++    assert(logged("PW_CEF role=4 id=2 shutdown=1") && logged("PW_CEF shutdown=1 readers=0 killed=1 left=0 stop_drops=1"));
+     assert(logged("PW_CEF role=4 refused=10 file_refusals=10"));
+     assert(spawn_one("a.exe", PW_CHILDREN_CLASS_CEF, MODE_NORMAL, NULL) < 0 && errno == ECANCELED);
+     assert(none_running() && all_exited());
+-- 
+2.55.0
+

@@ -381,6 +381,90 @@ class GameLaunchTests(unittest.TestCase):
         self.assertEqual(sorted(f['path'] for f in files['files']), ['Moon Lander.exe', 'bin/Other.exe'])
         self.assertEqual({f['path']: f['arch'] for f in files['files']}, {'Moon Lander.exe': 64, 'bin/Other.exe': 32})
 
+    def test_beamng_engine_arguments_across_libraries(self):
+        self.runtime()
+        exe, sibling = 'Bin64/BeamNG.drive.x64.exe', 'Bin64/CrashRpt.dll'
+        flag = '-nocrashreport'
+        image = make_test_pe.make_game(arch=64, imports=('kernel32.dll', 'd3d11.dll'), tls=True).build()
+        self.install(exe=False, dll=False, extra=((exe, image), sibling))
+        for args in ('-gfx dx11', '-gfx dx11 ' + flag):
+            self.assertEqual(self.run_launch(exe=exe, args=args)['prepare']['rc'], 0)
+            self.assertIn('arguments = -gfx dx11 ' + flag + '\n', self.profile_text())
+        for args in ('-NOCRASHREPORT -gfx dx12', '-crashreport'):
+            self.assertEqual(self.run_launch(exe=exe, args=args)['prepare']['rc'], 0)
+            self.assertIn(f'arguments = {args}\n', self.profile_text())
+        self.assertEqual(self.h('override', arguments='-own')['rc'], 0)
+        self.assertEqual(self.run_launch(exe=exe)['prepare']['rc'], 0)
+        self.assertIn('arguments = -own\n', self.profile_text())
+        self.fresh()
+        self.install(exe=False, dll=False, extra=(('BeamNG.drive.exe', image), 'CrashRpt.dll'))
+        self.assertEqual(self.run_launch(exe='BeamNG.drive.exe')['prepare']['rc'], 0)
+        self.assertNotIn(flag, self.profile_text())
+        for provider, appid in [('local-5', LOCAL_ID), ('gog-5', (2 << 28) | 5), ('epic-7', EPIC_ID)]:
+            with self.subTest(provider=provider):
+                game = self.local_game() if appid == LOCAL_ID else self.private / 'games' / provider
+                (game / 'Bin64').mkdir(parents=True)
+                (game / exe).write_bytes(image)
+                (game / sibling).write_bytes(b'MZ')
+                if appid == LOCAL_ID:
+                    self.local_dir = game
+                    r = self.local_launch('prepare', local_exe=exe)
+                elif appid == EPIC_ID:
+                    self.assertEqual(self.h('epicrecord', game, exe, sibling, appid=appid, launch_exe=exe)['rc'], 0)
+                    r = self.epic_launch('prepare')
+                else:
+                    self.assertEqual(self.h('gogrecord', game, exe, sibling, appid=appid, gog_exe=exe, gog_args='-gfx dx11')['rc'], 0)
+                    r = self.h('prepare', appid=appid, game=game)
+                self.assertEqual(r['prepare']['rc'], 0, r)
+                text = (self.work / 'prospero/profiles' / (provider + '.profile')).read_text()
+                self.assertEqual(text.count(flag), 1)
+                if appid == LOCAL_ID:
+                    (game / sibling).unlink()
+                    self.assertEqual(self.local_launch('prepare', local_exe=exe)['prepare']['rc'], 0)
+                    self.assertNotIn(flag, (self.work / 'prospero/profiles/local-5.profile').read_text())
+
+    def test_beamng_cef_budget_requires_engine_sibling_and_opt_in(self):
+        self.runtime(caps=('return', 'exit', 'chromium_memory', 'child_processes', 'vkd3d'))
+        exe = 'Bin64/BEAMNG.DRIVE.X64.EXE'
+        image = make_test_pe.make_game(arch=64, imports=('kernel32.dll', 'd3d12.dll')).build()
+        self.install(exe=False, dll=False, extra=((exe, image), 'Bin64/CrashRpt.dll', 'Bin64/libcef.dll'))
+        def launch():
+            result = self.run_launch(exe=exe)
+            self.assertEqual(result['prepare']['rc'], 0, result)
+            return self.env_lines()
+        memory = ['PW_PS5_HIGH_RESERVE_SHIFT=1', 'PW_PS5_VIRTUAL_LIMIT=1']
+        off = launch()
+        self.assertTrue(set(memory).issubset(off), off)
+        self.assertNotIn('PW_CHILDREN=1', off)
+        self.assertNotIn('PW_CEF_BUDGET=1', off)
+        self.assertEqual(self.profile_text().count('-nocrashreport'), 1)
+        self.parses_in_the_fork()
+        self.assertEqual(self.h('override', children=1)['rc'], 0)
+        self.assertCountEqual(launch(), ['PW_CHILDREN=1', 'PW_CEF_BUDGET=1', 'PW_CHROMIUM_MEMORY=1', *memory])
+        self.assertEqual(self.profile_text().count('-nocrashreport'), 1)
+        self.assertNotIn('--single-process', self.profile_text())
+        self.parses_in_the_fork()
+        self.assertEqual(self.h('override', env_a='PW_CEF_BUDGET=0', env_b='PW_PS5_HIGH_RESERVE_SHIFT=0')['rc'], 0)
+        env = launch()
+        self.assertIn('PW_CEF_BUDGET=0', env)
+        self.assertNotIn('PW_CEF_BUDGET=1', env)
+        self.assertNotIn('PW_PS5_HIGH_RESERVE_SHIFT=1', env)
+        self.assertEqual(self.h('override', env_a='PW_CHILDREN=0')['rc'], 0)
+        self.assertNotIn('PW_CEF_BUDGET=1', launch())
+        self.assertEqual(self.h('override', children=0, env_a='PW_CHILDREN=1')['rc'], 0)
+        self.assertIn('PW_CEF_BUDGET=1', launch())
+        self.assertNotIn('--single-process', self.profile_text())
+        (self.game / 'Bin64/CrashRpt.dll').unlink()
+        self.assertNotIn('PW_CEF_BUDGET=1', launch())
+        self.assertNotIn('-nocrashreport', self.profile_text())
+
+    def test_beamng_no_unbounded_fallback_when_helper_profile_is_full(self):
+        self.runtime(caps=('return', 'exit', 'child_processes', 'chromium_memory'))
+        exe = 'bin/BeamNG.drive.x64.exe'
+        self.install(exe=False, dll=False, extra=((exe, self.exes[('none', APPID)]), 'bin/crashrpt.dll', 'bin/libcef.dll'))
+        self.assertEqual(self.h('override', children=1, env_fill=4, env_a='PW_CHILDREN_MAX=5')['rc'], 0)
+        self.assertEqual(self.run_launch(exe=exe)['prepare']['error'], E['PROFILE'])
+
     def test_dxmd_high_reservation_for_gog_and_epic(self):
         self.runtime(caps=('return', 'exit'))
         exe, sibling = 'retail/DXMD.exe', 'retail/Tobii.EyeX.Client.dll'

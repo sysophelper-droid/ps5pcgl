@@ -67,8 +67,8 @@ void *WINAPI GetProcAddress(void *module,const char *name)
 }
 unsigned long WINAPI GetModuleFileNameW(void *module,wchar *o,unsigned long size){(void)module;(void)o;(void)size;return 0;}
 void *WINAPI GetStdHandle(unsigned long which){(void)which;return (void *)2;}
-unsigned long WINAPI GetEnvironmentVariableW(const wchar *name,wchar *o,unsigned long size)   /* PW_CHILDREN from the host's */
-{(void)name;const char *v=getenv("PW_CHILDREN");if(!v)return 0;size_t n=strlen(v);if(n+1>size)return (unsigned long)(n+1);
+unsigned long WINAPI GetEnvironmentVariableW(const wchar *name,wchar *o,unsigned long size)
+{char key[64];CefString k=str(name);to_utf8(&k,key,sizeof(key));const char *v=getenv(key);if(!v)return 0;size_t n=strlen(v);if(n+1>size)return (unsigned long)(n+1);
  for(size_t i=0;i<=n;++i)o[i]=(wchar)(unsigned char)v[i];return (unsigned long)n;}
 int WINAPI WriteFile(void *f,const void *data,unsigned long size,unsigned long *done,void *ov)
 {(void)f;(void)ov;strncat(logbuf,(const char *)data,size<sizeof(logbuf)-strlen(logbuf)-1?size:sizeof(logbuf)-strlen(logbuf)-1);if(done)*done=size;return 1;}

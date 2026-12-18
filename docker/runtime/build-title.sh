@@ -107,6 +107,7 @@ build_title() { # build_title OUTDIR [patches...]
                     test_pw_wine_d3d_config test_pw_hid_ps5 test_pw_netctl test_pw_netctl_ps5; do
             "$tree/build/host/$test" >> "$out/host_tests.log" 2>&1 || fail "fork host test failed: $test"
         done
+        "$tree/build/host/test_pw_children_run" --cef >> "$out/host_tests.log" 2>&1 || fail "CEF helper lifecycle"
         python3 "$tree/tests/test_native_contract.py" >> "$out/host_tests.log" 2>&1 || fail "native contract"
         python3 "$tree/tests/test_title_identity.py" >> "$out/host_tests.log" 2>&1 || fail "title identity"
         # Fork 0060 (upstream #698): every way out drains VideoOut's flips first.

@@ -11,7 +11,7 @@
  * instead), --in-process-gpu, --no-sandbox, --disable-gpu-sandbox, --disable-gpu, --disable-gpu-compositing, NetworkService
  * in the browser process (enable-features), the audio service in it too (disable-features=AudioServiceOutOfProcess); the
  * sandbox information is never passed on. With helper processes (PW_CHILDREN=1 in the environment, C39) Chromium keeps its
- * processes: no --single-process and no renderer limit, the GPU in the game's process all the same (a helper has no display
+ * processes: no --single-process, one renderer with PW_CEF_BUDGET=1, the GPU in the game's process all the same (a helper has no display
  * and no Vulkan: ANGLE's Direct3D 11 there crashed in DXVK, Antstream Arcade on runtime .30), and Chromium's own log to the
  * debugger only (--log-file=NUL, app 1.2.7). Rules and layouts: cef_rule.h. Logs one constant code per event on stderr
  * ("ps5pcgl-cef: <code>", CEF_LOG_*), nothing of the game. No CRT; imports kernel32 only.
@@ -35,7 +35,7 @@ __declspec(dllimport) unsigned long WINAPI GetEnvironmentVariableW(const wchar *
 __declspec(dllexport) const char PS5PCGL_CEF_PROXY[]="ps5pcgl-cef/1";
 /* Log codes (stderr "ps5pcgl-cef: N", once each). */
 enum {CEF_LOG_SINGLE=1,CEF_LOG_MULTI=2,CEF_LOG_NO_REAL=3,CEF_LOG_APP_LAYOUT=4,CEF_LOG_CMD_LAYOUT=5,CEF_LOG_NO_APP=6,CEF_LOG_OWN_APP=7,
-      CEF_LOG_APPS_FULL=8,CEF_LOG_FEATURES_LONG=9,CEF_LOG_CHILDREN=10};
+      CEF_LOG_APPS_FULL=8,CEF_LOG_FEATURES_LONG=9,CEF_LOG_CHILDREN=10,CEF_LOG_BOUNDED=11};
 
 typedef struct {const wchar *str;size_t length;void (*dtor)(wchar *);} CefString;   /* cef_string_utf16_t */
 typedef int (*InitializeFn)(const void *args,const void *settings,void *app,void *sandbox);
@@ -133,14 +133,15 @@ static void chromium_log(void *self,AppendFn add,AppendValueFn put)
     {CefString s=str(L"log-file"),v=str(L"NUL");put(self,&s,&v);}
 }
 /* The runtime's helper processes are on (the title's [debug] env PW_CHILDREN=1 reaches the game's environment). */
-static int children_mode(void){wchar v[4];unsigned long n=GetEnvironmentVariableW(L"PW_CHILDREN",v,4);return n==1&&v[0]==L'1';}
+static int enabled(const wchar *name){wchar v[4];unsigned long n=GetEnvironmentVariableW(name,v,4);return n==1&&v[0]==L'1';}
 static void add_switches(void *self)
 {
     if(!self) return;
     unsigned major=chrome_major(),base=cef_rule_cmd_base(*(const size_t *)self,sizeof(void *),major);
     if(!base){say(CEF_LOG_CMD_LAYOUT);return;}
-    void **cmd=(void **)self;unsigned rule=cef_rule_switches(major);const int children=children_mode();
-    if(children) rule&=~(unsigned)(CEF_RULE_SINGLE_PROCESS|CEF_RULE_RENDERER_LIMIT);
+    void **cmd=(void **)self;unsigned rule=cef_rule_switches(major);const int children=enabled(L"PW_CHILDREN");
+    const int bounded=children&&enabled(L"PW_CEF_BUDGET");
+    if(children) rule=bounded?CEF_RULE_RENDERER_LIMIT:0u;
     AppendFn add=(AppendFn)cmd[cef_rule_cmd_slot(base,CEF_RULE_CMD_APPEND_SWITCH)];
     AppendValueFn put=(AppendValueFn)cmd[cef_rule_cmd_slot(base,CEF_RULE_CMD_APPEND_SWITCH_WITH_VALUE)];
     if(!add||!put){say(CEF_LOG_CMD_LAYOUT);return;}
@@ -150,8 +151,8 @@ static void add_switches(void *self)
     if(rule&CEF_RULE_RENDERER_LIMIT){CefString n=str(L"renderer-process-limit"),v=str(L"1");put(self,&n,&v);}
     merge_list(cmd,base,self,L"enable-features",L"NetworkServiceInProcess,NetworkServiceInProcess2");
     merge_list(cmd,base,self,L"disable-features",L"AudioServiceOutOfProcess");
-    if(children) chromium_log(self,add,put);
-    say(children?CEF_LOG_CHILDREN:rule&CEF_RULE_SINGLE_PROCESS?CEF_LOG_SINGLE:CEF_LOG_MULTI);
+    if(children&&!bounded) chromium_log(self,add,put);
+    say(bounded?CEF_LOG_BOUNDED:children?CEF_LOG_CHILDREN:rule&CEF_RULE_SINGLE_PROCESS?CEF_LOG_SINGLE:CEF_LOG_MULTI);
 }
 /* Wrapped apps: the game's cef_app_t keeps its object, only its on_before_command_line_processing slot points here. */
 #define APPS 8u

@@ -261,6 +261,18 @@ class CefProxyLogicTests(unittest.TestCase):
                 self.assertEqual((r['uaf'], r['refs_left']), (0, 0), r)
         r = self.run_logic(120, 0); self.assertIn('single-process', r['switches'])   # PW_CHILDREN unset: as before
 
+    def test_one_renderer_only_with_both_helper_switches(self):
+        for children, budget, expected in [('1', '1', '11'), ('1', '0', '10'), ('1', '11', '10'), ('0', '1', '01')]:
+            version = 150 if children == '1' else 120
+            out = subprocess.run([str(self.exe), str(version), '0', 'game', '4', '4', '1', '-'], capture_output=True,
+                                 text=True, check=True, env={**ENV, 'PW_CHILDREN': children, 'PW_CEF_BUDGET': budget})
+            r = json.loads(out.stdout)
+            self.assertEqual(r['log'], f'ps5pcgl-cef: {expected}\n')
+            self.assertEqual('renderer-process-limit=1' in r['switches'], expected == '11')
+            self.assertEqual('single-process' in r['switches'], expected == '01')
+            self.assertEqual('enable-logging' in r['switches'], expected == '10')
+            self.assertEqual((r['uaf'], r['refs_left']), (0, 0))
+
     def test_feature_already_named_by_the_game_is_kept_once(self):
         r = self.run_logic(125, 0, features='NetworkServiceInProcess')
         self.assertIn('enable-features=NetworkServiceInProcess,NetworkServiceInProcess2', r['switches'])

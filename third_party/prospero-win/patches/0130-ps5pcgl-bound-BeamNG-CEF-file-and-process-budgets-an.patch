@@ -1,0 +1,311 @@
+From 403f0aa2820593059e4bf986c13fc2baf52834c8 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sat, 19 Dec 2026 00:21:07 +0100
+Subject: [PATCH] ps5pcgl: bound BeamNG CEF file and process budgets and
+ reserve helper space (Wine 1283)
+
+---
+ Makefile                                      |  3 +-
+ native/pw_cef_budget.h                        | 27 ++++++++++++++
+ native/pw_children_ps5.c                      |  4 +-
+ native/pw_children_ps5.h                      |  1 +
+ native/pw_children_run.h                      |  1 +
+ native/wine64_main.c                          | 23 +++++++++++-
+ tests/test_pw_cef_budget.c                    | 36 ++++++++++++++++++
+ tests/test_pw_children_rules.c                |  7 ++++
+ .../1283-ntdll-ps5-cef-helper-high-area.patch | 37 +++++++++++++++++++
+ wine/ps5/children/pw_children_rules.h         |  8 ++++
+ 10 files changed, 143 insertions(+), 4 deletions(-)
+ create mode 100644 native/pw_cef_budget.h
+ create mode 100644 tests/test_pw_cef_budget.c
+ create mode 100644 wine/patches/1283-ntdll-ps5-cef-helper-high-area.patch
+
+diff --git a/Makefile b/Makefile
+index 0e64407..5d905dd 100644
+--- a/Makefile
++++ b/Makefile
+@@ -102,6 +102,7 @@ $(eval $(call test_rule,test_pw_media_rules,tests/test_pw_media_rules.c,))
+ $(eval $(call test_rule,test_pw_fd_loans,tests/test_pw_fd_loans.c,-pthread))
+ # PS5 PC Game Launcher (media, Wine patches 1179, 1180, 1186, 1192, 1193): the rules ported from GE-Proton, PW_MEDIA_GE.
+ $(eval $(call test_rule,test_pw_media_ge,tests/test_pw_media_ge.c,))
++$(eval $(call test_rule,test_pw_cef_budget,tests/test_pw_cef_budget.c,))
+ $(eval $(call test_rule,test_pw_children_rules,tests/test_pw_children_rules.c,))
+ $(eval $(call test_rule,test_pw_children,tests/test_pw_children.c native/pw_children.c,))
+ $(eval $(call test_rule,test_pw_children_allow,tests/test_pw_children_allow.c,))
+@@ -216,7 +217,7 @@ $(eval $(call test_rule,test_pw_screen_layout,tests/test_pw_screen_layout.c,-lm)
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw_netctl_ps5 test_pw_nettables test_pw_desktop_send test_pw_screen_layout test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_pad_switch test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_wine_launch_in_title test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_dir_name_index test_pw_wine_vm test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+-	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_perf_hud test_pw_url test_pw_url_cmd test_pw_sud test_pw_handoff_helper test_pw_videoout_status test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_kernel test_pw_children_dmem test_pw_children_log test_pw_log_redact test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
++	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_perf_hud test_pw_url test_pw_url_cmd test_pw_sud test_pw_handoff_helper test_pw_videoout_status test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_cef_budget test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_kernel test_pw_children_dmem test_pw_children_log test_pw_log_redact test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+diff --git a/native/pw_cef_budget.h b/native/pw_cef_budget.h
+new file mode 100644
+index 0000000..fd3821d
+--- /dev/null
++++ b/native/pw_cef_budget.h
+@@ -0,0 +1,27 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_CEF_BUDGET_H
++#define PW_CEF_BUDGET_H
++#include "../wine/ps5/children/pw_children_allow.h"
++#include "../wine/ps5/children/pw_children_budget.h"
++#include "../wine/ps5/children/pw_children_rules.h"
++
++/* #8. The engine is selected by the recipe, helpers by the player. The
++ * shared server reads both file counts once, before the first child. */
++static inline int pw_cef_profile(const char *exe, const char *children, const char *budget,
++                                 int (*put)(const char *, const char *, int))
++{
++    char leaf[64];
++    if (!pw_children_switch_on(children) || !pw_children_switch_on(budget)) return 0;
++    pw_children_base_name(exe, leaf, sizeof(leaf));
++    if (strcmp(leaf, "beamng.drive.x64.exe")) return 0;
++    if (!put || put("WINE_PS5_CACHED_FILES", "16", 1) || put("WINE_PS5_PARK_FILES", "24", 1)) return -1;
++    return 1;
++}
++
++/* Also bound profiles left over from the five-process experiment. */
++static inline unsigned pw_cef_max_running(int bounded, const char *value)
++{
++    unsigned n = pw_children_max_running(value);
++    return bounded && n > PW_CHILDREN_RUNNING_DEFAULT ? PW_CHILDREN_RUNNING_DEFAULT : n;
++}
++#endif
+diff --git a/native/pw_children_ps5.c b/native/pw_children_ps5.c
+index 49badd0..7a3a13d 100644
+--- a/native/pw_children_ps5.c
++++ b/native/pw_children_ps5.c
+@@ -5,6 +5,7 @@
+ #include "pw_children_ps5.h"
+ #include "../wine/ps5/children/pw_children_dmem.h"
+ #include "pw_children_run.h"
++#include "pw_cef_budget.h"
+ #include "pw_file_limits.h"
+ #include "ps5log/ps5log.h"
+ #include "ps5log/ps5log_ps5_net.h"
+@@ -393,7 +394,8 @@ int pw_children_ps5_start(const PwChildrenPs5 *config)
+     run.run_dirs[1] = "/tmp";
+     run.run_dirs[2] = "/user/temp";
+     run.run_dirs[3] = "/system_tmp";
+-    run.max_running = pw_children_max_running(ps5.max_value);
++    run.cef_budget = ps5.cef_budget;
++    run.max_running = pw_cef_max_running(run.cef_budget, ps5.max_value);
+     run.child_dmem_mib = pw_children_dmem_slice_mib(pw_children_dmem_reserve_mib(getenv(PW_CHILDREN_DMEM_ENV)),
+                                                     run.max_running);
+     if (pw_children_run_init(&run, &ops)) {
+diff --git a/native/pw_children_ps5.h b/native/pw_children_ps5.h
+index 5eb10e7..a4fb694 100644
+--- a/native/pw_children_ps5.h
++++ b/native/pw_children_ps5.h
+@@ -19,6 +19,7 @@ typedef struct PwChildrenPs5 {
+     const char *app0;              /* the title's app0 as other processes see it */
+     const char *ntdll;             /* ntdll.prx as other processes see it */
+     const char *data_root;         /* the title's /data folder (the hand-over socket goes in its run/) */
++    int cef_budget;
+     const char *max_value;         /* PW_CHILDREN_MAX */
+     void (*set_spawn)(pw_children_spawn_fn spawn);                  /* __wine_ps5_set_spawn */
+     void (*set_remote_kill)(int (*kill)(pid_t, long, int));         /* __wine_ps5_set_remote_kill */
+diff --git a/native/pw_children_run.h b/native/pw_children_run.h
+index 200f7f3..ea93e37 100644
+--- a/native/pw_children_run.h
++++ b/native/pw_children_run.h
+@@ -72,6 +72,7 @@ typedef struct PwChildrenRunConfig {
+     const char *app0;            /* the title's app0 as other processes see it */
+     const char *ntdll;           /* ntdll.prx as other processes see it */
+     const char *run_dirs[4];     /* folders for the hand-over socket, the first that takes one (NULL ends) */
++    int cef_budget;
+     unsigned int max_running;    /* pw_children_max_running(PW_CHILDREN_MAX) */
+     uint32_t child_dmem_mib;     /* runtime .29: each program's direct-memory cap, sent as the hand-over's value */
+     /* 0: the defaults below */
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 9fe65c6..af95b80 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -38,6 +38,7 @@
+ #include "pw_children.h"
+ #include "pw_children_ps5.h"
+ #include "pw_children_run.h"
++#include "pw_cef_budget.h"
+ #include "pw_children_helper.h"
+ #include "pw_log_redact.h"
+ #include "pw_audio_ps5.h"
+@@ -1506,6 +1507,7 @@ static void children_stop(const char *reason)
+  * first frame. The log carries codes and amounts only. */
+ size_t sceKernelGetDirectMemorySize(void);
+ static PwGuard guard;
++static int cef_budget;
+ static int guard_on, guard_state_failed;
+ static PwGuardModel guard_model = PW_GUARD_MODEL_PS5;
+ static const PwGameGuard *guard_profile;
+@@ -2426,9 +2428,21 @@ int main(int argc, char **argv)
+             size_t debug_count = pw_game_debug_env(game, debug_env);
+             char names[PW_GAME_DEBUG_ENV_MAX * PW_GAME_DEBUG_ENV_NAME] = "";
+ 
++            const char *helpers = NULL, *budget = NULL;
+             for (size_t i = 0; i < debug_count; i++) {
++                if (!strcmp(debug_env[i].name, PW_CHILDREN_ENV)) helpers = debug_env[i].value;
++                if (!strcmp(debug_env[i].name, PW_CEF_BUDGET_ENV)) budget = debug_env[i].value;
++            }
++            cef_budget = pw_cef_profile(launch.executable, helpers, budget, setenv);
++            if (cef_budget < 0) {
++                PS5LOG_LOG("PW_CEF setup=0");
++                leave_game("start-failed");
++                return 1;
++            }
++            for (size_t i = 0; i < debug_count; i++) {
++                if (!cef_budget && !strcmp(debug_env[i].name, PW_CEF_BUDGET_ENV)) continue;
+                 extra[config.extra_env_count++] = (PwWineStartEnv){ debug_env[i].name, debug_env[i].value };
+-                if (i) strcat(names, ",");
++                if (*names) strcat(names, ",");
+                 strcat(names, debug_env[i].name);
+             }
+             if (debug_count) PS5LOG_LOG("PW_WINE64 debug_env=%s", names);
+@@ -2802,7 +2816,7 @@ int main(int argc, char **argv)
+                 PwChildrenPs5 children_ps5 = {
+                     .loader_paths = { "/app0/pw_child.elf", child_loader },
+                     .app0 = sandbox_app0, .ntdll = child_ntdll, .data_root = PW_WINE64_ROOT_DATA,
+-                    .max_value = getenv(PW_CHILDREN_MAX_ENV),
++                    .cef_budget = cef_budget, .max_value = getenv(PW_CHILDREN_MAX_ENV),
+                     .set_spawn = (void (*)(pw_children_spawn_fn))(uintptr_t)pw_prx_lookup(start.descriptor,
+                                                                                           "__wine_ps5_set_spawn"),
+                     .set_remote_kill = (void (*)(int (*)(pid_t, long, int)))(uintptr_t)pw_prx_lookup(
+@@ -2834,6 +2848,11 @@ int main(int argc, char **argv)
+                            !strcmp(library_root, PW_WINE64_ROOT_DATA));
+             }
+         }
++        if (cef_budget && !pw_children_ps5_started()) {
++            PS5LOG_LOG("PW_CEF setup=0");
++            leave_game("start-failed");
++            return 1;
++        }
+         /* The profile's [debug] env is in this process's environment now. */
+         /* PS5 PC Game Launcher (net, Wine 1142-1144, 1187): with PW_REAL_NETTABLES=1 the console's network for
+          * Wine's network tables (WINE_PS5_NETCTL) and the sysctl probe for a TCP/UDP table source (sizes only);
+diff --git a/tests/test_pw_cef_budget.c b/tests/test_pw_cef_budget.c
+new file mode 100644
+index 0000000..25eff8c
+--- /dev/null
++++ b/tests/test_pw_cef_budget.c
+@@ -0,0 +1,36 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "../native/pw_cef_budget.h"
++#include <assert.h>
++#include <stdio.h>
++
++static int calls, fail_at;
++static int put(const char *name, const char *value, int replace)
++{
++    assert(replace == 1 && calls < 2);
++    assert(!strcmp(name, calls ? "WINE_PS5_PARK_FILES" : "WINE_PS5_CACHED_FILES"));
++    assert(!strcmp(value, calls ? "24" : "16"));
++    return ++calls == fail_at ? -1 : 0;
++}
++
++int main(void)
++{
++    const char *exe = "Z:\\Bin64\\BeamNG.drive.x64.exe";
++    const char *other[] = { NULL, "", "BeamNG.drive.exe", "xBeamNG.drive.x64.exe",
++                            "BeamNG.drive.x64.exe.old", "BeamNG.drive.x64.exe/Other.exe" };
++    for (unsigned i = 0; i < sizeof(other)/sizeof(other[0]); i++) assert(!pw_cef_profile(other[i], "1", "1", put));
++    assert(!pw_cef_profile(exe, NULL, "1", put));
++    assert(!pw_cef_profile(exe, "1", NULL, put));
++    assert(!pw_cef_profile(exe, "10", "1", put));
++    assert(!pw_cef_profile(exe, "1", "0", put));
++    assert(!calls);
++    assert(pw_cef_profile("Bin64/BEAMNG.DRIVE.X64.EXE", "1", "1", put) == 1 && calls == 2);
++    for (fail_at = 1; fail_at <= 2; fail_at++) {
++        calls = 0;
++        assert(pw_cef_profile(exe, "1", "1", put) == -1 && calls == fail_at);
++    }
++    assert(pw_cef_max_running(0, "5") == 5 && pw_cef_max_running(0, "6") == 6);
++    assert(pw_cef_max_running(1, NULL) == 4 && pw_cef_max_running(1, "5") == 4);
++    assert(pw_cef_max_running(1, "06") == 4 && pw_cef_max_running(1, "2") == 2);
++    puts("pw_cef_budget: ok");
++    return 0;
++}
+diff --git a/tests/test_pw_children_rules.c b/tests/test_pw_children_rules.c
+index 9ca9a27..dd34400 100644
+--- a/tests/test_pw_children_rules.c
++++ b/tests/test_pw_children_rules.c
+@@ -217,6 +217,13 @@ static void test_helper_counters(void)
+ 
+ int main(void)
+ {
++    assert(pw_children_reserve_gb(PW_CHILDREN_TITLE, NULL, 1) == 0);
++    assert(pw_children_reserve_gb(PW_CHILDREN_OFF, NULL, 1) == 0);
++    assert(pw_children_reserve_gb(PW_CHILDREN_CHILD, NULL, 0) == 64);
++    assert(pw_children_reserve_gb(PW_CHILDREN_CHILD, NULL, 1) == 192);
++    assert(pw_children_reserve_gb(PW_CHILDREN_CHILD, "128", 1) == 128);
++    assert(pw_children_reserve_gb(PW_CHILDREN_CHILD, "999", 1) == 512);
++    assert(pw_children_reserve_gb(PW_CHILDREN_CHILD, "192x", 1) == 64);
+     test_helper_counters();
+     test_free_area();
+     test_helper_memory();
+diff --git a/wine/patches/1283-ntdll-ps5-cef-helper-high-area.patch b/wine/patches/1283-ntdll-ps5-cef-helper-high-area.patch
+new file mode 100644
+index 0000000..688e1b2
+--- /dev/null
++++ b/wine/patches/1283-ntdll-ps5-cef-helper-high-area.patch
+@@ -0,0 +1,37 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Sat, 19 Dec 2026 00:19:59 +0100
++Subject: [PATCH] ntdll: PS5: leave room for a 64 GiB span in opted-in CEF
++ helpers.
++
++BeamNG.drive helpers could not fit the Chromium reservation in the
++default 64 GiB high area. Use 192 GiB by default in a helper when
++the title passes PW_CEF_BUDGET=1. Keep explicit sizes and report
++whether Wine obtained the requested high area once, as a fixed code.
++Nothing changes off the console.
++---
++ dlls/ntdll/unix/virtual.c | 4 +++-
++ 1 file changed, 3 insertions(+), 1 deletion(-)
++
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++index e3a4e92..008bf60 100644
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -1147,7 +1147,8 @@ static void mmap_init( const struct preload_info *preload_info )
++         /* Runtime .30: a helper process asks for PW_CHILD_HIGH_RESERVE_GB, 64 GiB unless set (pw_children_rules.h):
++          * .29's CEF helpers searched the 512 GiB the title asks for, and past the GPU driver's region, one refused
++          * address at a time; 0 for the title and a process without a role, whose size is as before */
++-        const unsigned int helper_gb = pw_children_high_reserve_gb( ps5_role(), getenv( PW_CHILDREN_HIGH_RESERVE_ENV ) );
+++        const int bounded = ps5_role() == PW_CHILDREN_CHILD && pw_children_switch_on( getenv( PW_CEF_BUDGET_ENV ) );
+++        const unsigned int helper_gb = pw_children_reserve_gb( ps5_role(), getenv( PW_CHILDREN_HIGH_RESERVE_ENV ), bounded );
++ 
++         if (env && *env) want = (size_t)min( strtoull( env, NULL, 10 ), 1ull << 20 ) << 30;  /* 1 PiB at most */
++         if (helper_gb) want = (size_t)helper_gb << 30;
++@@ -1201,6 +1202,7 @@ static void mmap_init( const struct preload_info *preload_info )
++         if (!sceKernelReserveVirtualRange( &heap, PS5_HEAP_RESERVE, 0, granularity_mask + 1 ))
++             mmap_add_reserved_area( heap, PS5_HEAP_RESERVE );
++         else heap = NULL;
+++        if (bounded) fprintf( stderr, "PW_CEF_RESERVE ok=%u\n", (unsigned int)(size == want) );
++         fprintf( stderr, "wine-ps5: address space: host limit %p, user limit %p, high area %p +%zu GiB "
++                  "(asked %zu GiB%s), heap area %p\n", host_addr_space_limit, user_space_limit,
++                  size ? PS5_HIGH_BASE : NULL, size >> 30, want >> 30,
+diff --git a/wine/ps5/children/pw_children_rules.h b/wine/ps5/children/pw_children_rules.h
+index d4ffb32..d365a6b 100644
+--- a/wine/ps5/children/pw_children_rules.h
++++ b/wine/ps5/children/pw_children_rules.h
+@@ -223,6 +223,14 @@ static inline unsigned int pw_children_high_reserve_gb( int role, const char *va
+     return n > PW_CHILDREN_HIGH_RESERVE_GB_MAX ? PW_CHILDREN_HIGH_RESERVE_GB_MAX : (unsigned int)n;
+ }
+ 
++/* Wine 1283: the title validates the recipe before forwarding the switch.
++ * A 64 GiB search needs room for alignment and existing views as well. */
++#define PW_CEF_BUDGET_ENV "PW_CEF_BUDGET"
++static inline unsigned int pw_children_reserve_gb( int role, const char *value, int bounded )
++{
++    return pw_children_high_reserve_gb( role, bounded && !value ? "192" : value );
++}
++
+ /* Whether a refused address is logged, given the refusals of this search before it. */
+ static inline int pw_children_refusal_logged( int role, unsigned int refusals_before )
+ {
+-- 
+2.55.0
+

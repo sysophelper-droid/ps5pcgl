@@ -335,6 +335,8 @@ log "$variant: checks"
     done
     echo "win32u.prx strings (children, Wine 1158):"
     strings -a "$out/prx/win32u.prx" | grep -E '^WINE_PS5_HEADLESS$|^wine-ps5: headless helper process' | sort -u | sed 's/^/win32u: /' || echo "  (none)"
+    strings -a "$out/prx/ntdll.prx" | grep -F 'PW_CEF_RESERVE ok=%u' > /dev/null ||
+        fail "ntdll.prx lacks the CEF reservation result (Wine 1283)"
     # 0.2.0-ps5steam.29 (children, Wine 1230): a helper's free-area search ends (pw_children_rules.h).
     echo "ntdll.prx strings (children, Wine 1230):"
     strings -a "$out/prx/ntdll.prx" | grep -E '^helper process: the search for %p bytes ends after %u refused addresses' ||
@@ -594,7 +596,7 @@ PY
                 test_pw_wine_d3d_config test_pw_fd_loans test_pw_suspend_guard test_pw_thread_priority test_pw_wine_heap \
                 test_pw_mapvk test_pw_xinput_hid test_pw_hid_ps5 test_pw_netctl test_pw_netctl_ps5 test_pw_nettables test_pw_screen_layout \
                 test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_media_ge \
-                test_pw_children_rules test_pw_children test_pw_wine_threads test_pw_children_allow test_pw_children_wire \
+                test_pw_cef_budget test_pw_children_rules test_pw_children test_pw_wine_threads test_pw_children_allow test_pw_children_wire \
                 test_pw_children_budget test_pw_children_kernel test_pw_children_dmem test_pw_children_log test_pw_url_cmd test_pw_handoff_helper test_pw_dir_name_index test_pw_sud; do
         make -C "$root" -s CC=clang-18 "build/host/$test" >> "$out/host_tests.log" 2>&1 || fail "$test did not build"
         "$root/build/host/$test" >> "$out/host_tests.log" 2>&1 || fail "$test failed"
