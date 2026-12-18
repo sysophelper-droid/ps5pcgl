@@ -15,6 +15,11 @@ static void progress(void *ctx,uint64_t done,uint64_t total){
 }
 int main(int argc,char **argv){
     if(argc!=5)return 2;
+    if(!strcmp(argv[3],"moved")){
+        printf("result %d\n",offline_install_moved(argv[4],argv[1]));
+        MemoryStats stats;memory_stats(&stats);printf("memory %llu\n",(unsigned long long)stats.current);
+        return 0;
+    }
     StorageTargetList targets={0};storage_targets_set_roots_for_test(argv[1],argv[2],0);
     storage_targets_refresh(&targets);
     targets.targets[1].fs=STORAGE_FS_EXFAT;

@@ -24,6 +24,9 @@ typedef struct {
 } OfflineSource;
 typedef struct {unsigned count;OfflineSource sources[OFFLINE_INSTALL_MAX];} OfflineCatalog;
 void offline_scan(const StorageTargetList *targets,atomic_int *cancel,OfflineCatalog *catalog);
+int offline_has_marker(int dir);
+/* After a committed move or copy. Only dest is edited and a skip never rolls the job back. */
+InnoResult offline_install_moved(const char *old,const char *dest);
 InnoResult offline_install_run(const StorageTargetList *targets,const OfflineSource *source,
                                uint32_t target,atomic_int *cancel,InnoProgress progress,void *ctx,InnoInfo *report);
 #endif

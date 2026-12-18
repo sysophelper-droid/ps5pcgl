@@ -45,10 +45,17 @@ zlib streams in stored Inno blocks with SHA-1. It reads paths, part order and si
 `before_install` and `after_install` and checks the MD5 of each part and complete file. It skips dependencies marked
 with `before_install_dependency`. RAR slices and other layouts may require installation on a PC.
 
-For Galaxy offline packages the contents of `__support/app/` belong in the game directory. A normal game file takes
-precedence over a fallback with the same destination. For Icewind Dale II (GOG 1207658891), the installer sets the
-`HD0:`, `CD1:` and `CD2:` paths in the staged `icewind2.ini` to the final Wine location. These paths are absolute.
-Moving the installation or changing USB slots can require updating them. Existing installations are left untouched.
+For Galaxy offline packages the contents of `__support/app/` go into the game directory. The 16-component path limit
+counts the filename and folders below the game directory. The `__support/app/` prefix does not count towards the
+limit. A regular game file takes precedence over a fallback with the same destination.
+
+For Icewind Dale II (GOG 1207658891), the installer writes absolute Wine paths in the `[Alias]` section of
+`icewind2.ini`. After a move or copy, the launcher updates `HD0:`, `CD1:` and `CD2:` together in the destination
+folder only. The update requires a valid `.ps5pcgl-offline` marker and an INI file of at most 64 KiB.
+Each value must appear once and exactly match the source location. Before writing, the launcher removes
+a leftover `.ps5pcgl-offline-ini` from an interrupted update only if it is a regular file.
+If the update cannot proceed, the INI file stays unchanged and diagnostics record `download.state` 4282
+with code 1. Moving the folder manually or switching USB ports leaves the paths unchanged.
 
 Some modified GOG headers may need additional format work. See the [verification plan](OFFLINE_INSTALLERS_VERIFICATION.md)
 and [Inno Setup source](https://github.com/jrsoftware/issrc).

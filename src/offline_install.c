@@ -2,6 +2,7 @@
 /* Module(install): Discover and stage USB offline installers | Wykrywanie i instalacja pakietów offline z USB */
 #include "offline_install.h"
 #include "app_paths.h"
+#include "gog_rules.h"
 #include "memory_budget.h"
 #include <dirent.h>
 #include <pthread.h>
@@ -18,6 +19,7 @@
 #define OFFLINE_SCAN_ENTRIES 1024u
 #define OFFLINE_CLEAN_LIMIT (INNO_TABLE_MAX*(INNO_PATH_DEPTH_MAX+1u))
 #define OFFLINE_TEMP_TRIES 64u
+#define OFFLINE_INI_MAX 65536u
 static atomic_uint sequence;
 
 static int stop(atomic_int *cancel){return cancel&&atomic_load(cancel);}
@@ -132,16 +134,28 @@ static int write_all(int fd,const char *p,size_t n){
     while(n){ssize_t k=write(fd,p,n);if(k<0&&errno==EINTR)continue;if(k<=0)return -1;p+=k;n-=(size_t)k;}
     return 0;
 }
-/* GOG 1207658891 ships the original D: paths. Reproduce its three setIni values only
- * in fresh staging, after the file hashes pass. Never edit a player's existing INI. */
-static InnoResult icewind_aliases(int stage,const char *mount,const char *stem){
+int offline_has_marker(int dir){
+    int fd=openat(dir,OFFLINE_MARKER,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);if(fd<0)return 0;
+    struct stat st;char tag[sizeof(OFFLINE_MARKER_MAGIC)-1];
+    int ok=!fstat(fd,&st)&&S_ISREG(st.st_mode)&&read(fd,tag,sizeof(tag))==(ssize_t)sizeof(tag)&&
+           !memcmp(tag,OFFLINE_MARKER_MAGIC,sizeof(tag));
+    close(fd);return ok;
+}
+static int wine_path(char out[STORAGE_PATH_MAX],const char *path){
+    int n=snprintf(out,STORAGE_PATH_MAX,"Z:%s",path);
+    if(n<0||(unsigned)n>=STORAGE_PATH_MAX)return -1;
+    for(char *p=out;*p;++p)if(*p=='/')*p='\\';
+    return 0;
+}
+/* Fresh staging reproduces setIni after extraction. On move or copy the three original
+ * values must all still match, including case, trailing slashes and drive list. */
+static InnoResult write_aliases(int dir,const char *name,const char *old,const char *win){
     struct stat st;
-    if(fstatat(stage,"goggame-1207658891.info",&st,AT_SYMLINK_NOFOLLOW))return errno==ENOENT?INNO_OK:INNO_IO;
-    if(!S_ISREG(st.st_mode))return INNO_FORMAT;
-    if(fstatat(stage,"IWD2.exe",&st,AT_SYMLINK_NOFOLLOW)||!S_ISREG(st.st_mode))return INNO_OK;
-    int fd=openat(stage,"icewind2.ini",O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
-    if(fd<0)return errno==ENOENT?INNO_OK:INNO_IO;
-    if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_size<=0||st.st_size>65536){close(fd);return INNO_FORMAT;}
+    int fd=openat(dir,name,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
+    if(fd<0)return !old&&errno==ENOENT?INNO_OK:INNO_IO;
+    if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_size<=0||st.st_size>OFFLINE_INI_MAX){close(fd);return INNO_FORMAT;}
+    size_t n=strlen(win),previous=old?strlen(old):0;
+    if(old&&n>previous&&3*(n-previous)>OFFLINE_INI_MAX-(size_t)st.st_size){close(fd);return INNO_LIMIT;}
     size_t size=(size_t)st.st_size,used=0;char *ini=memory_alloc(size+1);
     if(!ini){close(fd);return INNO_MEMORY;}
     while(used<size){
@@ -149,29 +163,63 @@ static InnoResult icewind_aliases(int stage,const char *mount,const char *stem){
     }
     close(fd);ini[used]=0;
     if(used!=size||memchr(ini,0,size)){memory_free(ini);return INNO_FORMAT;}
-    char win[STORAGE_PATH_MAX];
-    int n=snprintf(win,sizeof(win),"Z:%s/" APP_PATHS_NAME "/games/%s",mount,stem);
-    if(n<0||(size_t)n>=sizeof(win)){memory_free(ini);return INNO_PATH;}
-    for(char *p=win;*p;++p)if(*p=='/')*p='\\';
-    const char *temp=".ps5pcgl-offline-ini";
-    fd=openat(stage,temp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0644);
+    const char *temp=".ps5pcgl-offline-ini";struct stat leftover;
+    if(!fstatat(dir,temp,&leftover,AT_SYMLINK_NOFOLLOW)){
+        if(!S_ISREG(leftover.st_mode)||unlinkat(dir,temp,0)){memory_free(ini);return INNO_IO;}
+    }else if(errno!=ENOENT){memory_free(ini);return INNO_IO;}
+    fd=openat(dir,temp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,old?st.st_mode&0777:0644);
     if(fd<0){memory_free(ini);return INNO_IO;}
     static const char *const keys[]={"HD0:=","CD1:=","CD2:="},*const suffix[]={"","\\Data\\","\\CD2\\;G:\\CD2\\"};
-    int alias=0,rc=0;unsigned seen=0;
+    int alias=0;InnoResult rc=INNO_OK;unsigned seen=0;
     for(char *line=ini;*line&&!rc;){
         char *end=line+strcspn(line,"\r\n"),*next=end+strspn(end,"\r\n");
         if(*line=='[')alias=end-line==7&&!strncasecmp(line,"[Alias]",7);
         unsigned i=0;while(i<3&&strncasecmp(line,keys[i],5))++i;
         if(alias&&i<3){
+            size_t extra=strlen(suffix[i]);
+            if(old&&((seen&(1u<<i))||(size_t)(end-line)!=5+previous+extra||
+               memcmp(line+5,old,previous)||memcmp(line+5+previous,suffix[i],extra))){
+                rc=INNO_FORMAT;break;
+            }
             seen|=1u<<i;
-            rc=write_all(fd,line,5)||write_all(fd,win,(size_t)n)||write_all(fd,suffix[i],strlen(suffix[i]))||write_all(fd,end,(size_t)(next-end));
-        }else rc=write_all(fd,line,(size_t)(next-line));
+            if(write_all(fd,line,5)||write_all(fd,win,n)||write_all(fd,suffix[i],extra)||write_all(fd,end,(size_t)(next-end)))rc=INNO_IO;
+        }else if(write_all(fd,line,(size_t)(next-line)))rc=INNO_IO;
         line=next;
     }
-    memory_free(ini);if(close(fd))rc=-1;
-    if(rc)return INNO_IO;
-    if(seen!=7)return unlinkat(stage,temp,0)?INNO_IO:INNO_OK;
-    return renameat(stage,temp,stage,"icewind2.ini")?INNO_IO:INNO_OK;
+    memory_free(ini);if(close(fd))rc=INNO_IO;
+    if(!rc&&old){
+        struct stat now;
+        if(seen!=7)rc=INNO_FORMAT;
+        else if(fstatat(dir,name,&now,AT_SYMLINK_NOFOLLOW)||!S_ISREG(now.st_mode)||now.st_dev!=st.st_dev||
+                now.st_ino!=st.st_ino||now.st_size!=st.st_size||now.st_mtime!=st.st_mtime)rc=INNO_IO;
+    }
+    if(!rc&&seen==7){
+        if(!renameat(dir,temp,dir,name))return INNO_OK;
+        rc=INNO_IO;
+    }
+    if(unlinkat(dir,temp,0))return INNO_IO;
+    return rc;
+}
+static InnoResult gog_aliases(int dir,const char *old,const char *dest){
+    for(size_t i=0;i<sizeof(gog_rules)/sizeof(*gog_rules);++i){
+        const GogRule *r=&gog_rules[i];if(r->rule!=GOG_RULE_ALIASES)continue;
+        char info[40];struct stat st;
+        snprintf(info,sizeof(info),"goggame-%llu.info",(unsigned long long)r->product);
+        if(fstatat(dir,info,&st,AT_SYMLINK_NOFOLLOW)){if(errno==ENOENT)continue;return INNO_IO;}
+        if(!S_ISREG(st.st_mode))return INNO_FORMAT;
+        if(fstatat(dir,r->executable,&st,AT_SYMLINK_NOFOLLOW)||!S_ISREG(st.st_mode))continue;
+        if(old&&!offline_has_marker(dir))return INNO_FORMAT;
+        char from[STORAGE_PATH_MAX],to[STORAGE_PATH_MAX];
+        if(wine_path(to,dest)||(old&&wine_path(from,old)))return INNO_PATH;
+        return write_aliases(dir,r->ini,old?from:NULL,to);
+    }
+    return INNO_OK;
+}
+InnoResult offline_install_moved(const char *old,const char *dest){
+    if(!old||!dest||*old!='/'||*dest!='/'||strnlen(old,STORAGE_PATH_MAX)>=STORAGE_PATH_MAX||
+       strnlen(dest,STORAGE_PATH_MAX)>=STORAGE_PATH_MAX)return INNO_PATH;
+    int dir=openat(AT_FDCWD,dest,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);if(dir<0)return INNO_IO;
+    InnoResult rc=gog_aliases(dir,old,dest);close(dir);return rc;
 }
 static InnoResult installed_marker(int stage,const InnoInfo *info){
     int fd=openat(stage,OFFLINE_MARKER,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0644);if(fd<0)return INNO_IO;
@@ -200,7 +248,10 @@ static InnoResult stage_game(const StorageTarget *dst,const char *leaf,InnoSetup
         if(stage<0)rc=INNO_IO;
     }
     if(!rc)rc=inno_extract(setup,stage,cancel,progress,ctx);
-    if(!rc)rc=icewind_aliases(stage,dst->mount,stem);
+    if(!rc){
+        char path[STORAGE_PATH_MAX];int len=snprintf(path,sizeof(path),"%s/" APP_PATHS_NAME "/games/%s",dst->mount,stem);
+        rc=len<0||(size_t)len>=sizeof(path)?INNO_PATH:gog_aliases(stage,NULL,path);
+    }
     if(!rc)rc=installed_marker(stage,inno_info(setup));
     if(stage>=0)close(stage);
     if(!rc){

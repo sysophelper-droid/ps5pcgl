@@ -990,8 +990,7 @@ class DownloadManagerTests(unittest.TestCase):
         return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob('*')) if p.is_file()}
 
     def local_run(self, src, kind, *cmds, extra_env=None, target=None):
-        c = self.cdn(self.v1)
-        cfg = self.config('c.txt', self.game20(), [c.port])
+        cfg = self.config('c.txt', self.game20(), [])  # local file jobs need no CDN
         target = target or (1 if kind == 0 else 16)
         env = {'DM_LOCAL': '%d:%s:%d:%d' % (self.LOCAL_ID, src, target, kind), 'DM_LOCAL_DIR': str(self.work / 'state' / 'local')}
         env.update(extra_env or {})
@@ -1021,6 +1020,77 @@ class DownloadManagerTests(unittest.TestCase):
         self.assertFalse(src.exists())
         self.assertEqual([p.name for p in (self.work / 'state' / 'local').iterdir()], [])        # no trash left
         calls = self.find(out, 'localcalls'); self.assertEqual((calls['placed'], calls['moved']), (1, 1))
+
+    @staticmethod
+    def alias_ini(root):
+        win = ("Z:" + str(root).replace("/", "\\")).encode()
+        return (b"; player\r\n[Alias]\r\nHD0:=" + win + b"\r\nCD1:=" + win + b"\\Data\\\r\nCD2:=" +
+                win + b"\\CD2\\;G:\\CD2\\\r\n[Options]\r\nHD0:=keep")
+
+    def move_aliases(self, src, kind, dest, skips):
+        out = self.local_run(src, kind, f'local:{self.LOCAL_ID}:{self.L_MOVE}:{1 if kind else 16}',
+                             f'wait:{self.LOCAL_ID}:{DONE}:30000')
+        self.assertEqual(self.find(out, 'wait')['state'], DONE, out)
+        self.assertEqual(self.find(out, 'localcalls')['alias_skips'], skips)
+        self.assertFalse(src.exists())
+        self.assertFalse((dest / '.ps5pcgl-offline-ini').exists())
+        return (dest / 'icewind2.ini').read_bytes()
+
+    def test_offline_move_updates_aliases_twice_preserving_crlf(self):
+        from tests.make_test_inno import make_installer
+        setup = self.work / 'mnt/usb0/gameinstall/setup_fixture.exe'
+        make_installer(setup, [('{app}/goggame-1207658891.info', b'{}'), ('{app}/IWD2.exe', b'game'),
+                               ('{app}/icewind2.ini', self.alias_ini('/original'))])
+        job = (0xf << 28) + 1
+        out = self.run_dm(self.config('offline.txt', [], []), 'localon', 'start', 'offline:1', f'wait:{job}:{DONE}:30000',
+                          'end', env={'DM_TEST_OFFLINE_USB': '1'})
+        self.assertEqual(self.find(out, 'wait')['state'], DONE, out)
+        src = self.work / 'data/ps5pcgamelauncher/games' / setup.stem
+        usb = self.work / 'mnt/usb0/Games' / setup.stem
+        local = self.work / 'state/local' / setup.stem
+        local.parent.mkdir(exist_ok=True)  # local_library_create prepares the internal trash parent
+        self.assertEqual((src / 'icewind2.ini').read_bytes(), self.alias_ini(src))
+        self.assertEqual(self.move_aliases(src, 0, usb, 0), self.alias_ini(usb))
+        self.assertEqual(self.move_aliases(usb, 1, local, 0), self.alias_ini(local))
+
+    def test_offline_copy_updates_only_matching_destination_aliases(self):
+        for case in ('original', 'edited'):
+            with self.subTest(case=case):
+                src = self.work / 'state/local' / case
+                dest = self.work / 'mnt/usb0/Games' / case
+                src.mkdir(parents=True)
+                (src / 'goggame-1207658891.info').write_bytes(b'{}')
+                (src / 'IWD2.exe').write_bytes(b'game')
+                (src / '.ps5pcgl-offline').write_bytes(b'PCGL-INNO\nFixture')
+                ini = self.alias_ini(src)
+                if case == 'edited': ini = ini.replace(b';G:', b';H:')
+                (src / 'icewind2.ini').write_bytes(ini)
+                out = self.local_run(src, 0, f'local:{self.LOCAL_ID}:{self.L_COPY}:16', f'wait:{self.LOCAL_ID}:{DONE}:30000')
+                self.assertEqual(self.find(out, 'wait')['state'], DONE, out)
+                self.assertEqual(self.find(out, 'localcalls')['alias_skips'], int(case == 'edited'))
+                self.assertEqual((src / 'icewind2.ini').read_bytes(), ini)
+                self.assertEqual((dest / 'icewind2.ini').read_bytes(), ini if case == 'edited' else self.alias_ini(dest))
+                self.assertFalse((dest / '.ps5pcgl-offline-ini').exists())
+
+    def test_local_move_leaves_unmarked_or_changed_aliases_intact(self):
+        for case in ('unmarked', 'bad-marker', 'hd0', 'cd1', 'cd2', 'missing', 'duplicate', 'oversize'):
+            with self.subTest(case=case):
+                src = self.work / 'state/local' / case
+                dest = self.work / 'mnt/usb0/Games' / case
+                src.mkdir(parents=True)
+                (src / 'goggame-1207658891.info').write_bytes(b'{}')
+                (src / 'IWD2.exe').write_bytes(b'game')
+                if case != 'unmarked':
+                    (src / '.ps5pcgl-offline').write_bytes(b'bad' if case == 'bad-marker' else b'PCGL-INNO\nFixture')
+                ini = self.alias_ini(src)
+                if case == 'hd0': ini = ini.replace(b'HD0:=Z:', b'HD0:=Y:')
+                if case == 'cd1': ini = ini.replace(b'\\Data\\', b'\\data\\')
+                if case == 'cd2': ini = ini.replace(b';G:', b';H:')
+                if case == 'missing': ini = ini.replace(b'CD1:=', b';CD1:=')
+                if case == 'duplicate': ini += b'\r\n[Alias]\r\n' + ini.splitlines()[2]
+                if case == 'oversize': ini = ini.ljust(65537, b' ')
+                (src / 'icewind2.ini').write_bytes(ini)
+                self.assertEqual(self.move_aliases(src, 0, dest, 1), ini)
 
     def test_local_move_to_and_from_extended_storage(self):
         """Extended storage (docs/EXTENDED_STORAGE.md): <mount>/Games of /mnt/ext1 (M.2) is a local-games root like a USB

@@ -21,6 +21,7 @@
 #include "epic_library.h"
 #include "epic_playtime.h"
 #include "gog_launch.h"
+#include "gog_rules.h"
 #include "gog_script.h"
 #include "d3dx_native.h"
 #include "gog_playtime.h"
@@ -2691,15 +2692,18 @@ static int gog_profile_line(const Work *w,const char *args,char out[GOG_LAUNCH_L
 {
     const GameProfile *p=&w->profile;
     const char *task=w->gog.arguments;
-    if(w->gog.product==1207659068&&ieq(task,"-NoIMeanItReally")&&!p->executable_picked&&
-       (p->overrides&GAME_OVERRIDE_ARGUMENTS)&&p->arguments[0]&&handoff_recorded(p->appid,p,NULL)){
-        if(ieq(p->executable,"System/Ion Launcher.exe"))task="";
-        else if(ieq(p->executable,"System/DX2Main.exe")){
+    for(size_t i=0;i<sizeof(gog_rules)/sizeof(*gog_rules);++i){
+        const GogRule *r=&gog_rules[i];
+        if(r->rule!=GOG_RULE_MAP_HANDOFF||w->gog.product!=r->product||!ieq(task,r->task)||p->executable_picked||
+           !(p->overrides&GAME_OVERRIDE_ARGUMENTS)||!p->arguments[0]||!handoff_recorded(p->appid,p,NULL))continue;
+        if(ieq(p->executable,r->launcher))task="";
+        else if(ieq(p->executable,r->executable)){
             const char *map=!strncasecmp(args,"dummy ",6)?args+6:args;
             if(!strpbrk(map," \t")&&ends_ci(map,".gmp?-LoadTravel"))
                 return gog_launch_line(map,"dummy",out);
             if(ends_ci(args,".gmp?-LoadTravel dummy")||args_have(args,task,strlen(task)))task="";
         }
+        break;
     }
     return gog_launch_line(task,args,out);
 }

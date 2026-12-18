@@ -2616,18 +2616,15 @@ static int local_temp_root(DownloadManager *dm,const StorageTarget *t,char *out,
 /* A managed games folder is shared with the stores. Only a marked offline
  * install on the source device belongs to the local game manager. */
 static int offline_local_source(const StorageTarget *t,const char *src){
- char app[STORAGE_PATH_MAX],marker[STORAGE_PATH_MAX];struct stat st;
+ char app[STORAGE_PATH_MAX];struct stat st;
  const char *games=t->games;
  if(!local_manage_inside(src,&games,1)||snprintf(app,sizeof(app),"%s/" APP_PATHS_NAME,t->mount)>=(int)sizeof(app)||
     strncmp(games,app,strlen(app))||strcmp(games+strlen(app),"/games")||
     lstat(app,&st)||!S_ISDIR(st.st_mode)||(t->dev&&t->dev!=(uint64_t)st.st_dev)||
     lstat(t->games,&st)||!S_ISDIR(st.st_mode)||(t->dev&&t->dev!=(uint64_t)st.st_dev)||
-    lstat(src,&st)||!S_ISDIR(st.st_mode)||(t->dev&&t->dev!=(uint64_t)st.st_dev)||
-    local_manage_join(src,OFFLINE_MARKER,marker,sizeof(marker)))return 0;
- int fd=open(marker,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);if(fd<0)return 0;
- char tag[sizeof(OFFLINE_MARKER_MAGIC)-1];
- int ok=!fstat(fd,&st)&&S_ISREG(st.st_mode)&&read(fd,tag,sizeof(tag))==(ssize_t)sizeof(tag)&&!memcmp(tag,OFFLINE_MARKER_MAGIC,sizeof(tag));
- close(fd);return ok;
+    lstat(src,&st)||!S_ISDIR(st.st_mode)||(t->dev&&t->dev!=(uint64_t)st.st_dev))return 0;
+ int fd=openat(AT_FDCWD,src,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);if(fd<0)return 0;
+ int ok=offline_has_marker(fd);close(fd);return ok;
 }
 /* Offline installs also use their drive's launcher-owned trash, never gameinstall. */
 static int local_temp_for(DownloadManager *dm,const char *root,char *out,size_t cap){
@@ -2638,7 +2635,7 @@ static int local_temp_for(DownloadManager *dm,const char *root,char *out,size_t 
   if(storage_kind_drive(t->kind)&&!usb_games_root(t,games,sizeof(games),0)&&!strcmp(games,root))return local_temp_root(dm,t,out,cap);}
  errno=ENOENT;return -1;
 }
-enum {DL_DIAG_OFFLINE_SCAN=4280,DL_DIAG_OFFLINE_INSTALL=4281};
+enum {DL_DIAG_OFFLINE_SCAN=4280,DL_DIAG_OFFLINE_INSTALL=4281,DL_DIAG_OFFLINE_ALIASES=4282};
 static void offline_progress(void *ctx,uint64_t done,uint64_t total){
  Job *j=ctx;
  if(j->phase!=DL_PHASE_MOVE)set_phase(j,DL_PHASE_MOVE);
@@ -2727,9 +2724,10 @@ static void job_local(Job *j){
   const char *s2=strrchr(src,'/');size_t sl=(size_t)(s2-src);char *src_root=dest;memcpy(src_root,src,sl);src_root[sl]=0;
   if(local_temp_for(dm,src_root,own,STORAGE_PATH_MAX)||local_manage_temp(own,LOCAL_MANAGE_TRASH,j->appid,temp,STORAGE_PATH_MAX)||rename(src,temp)){
    diag_emit(DIAG_DOWNLOAD_STATE,4233,errno);local_rescan(dm);set_result(res,J_FAILED,DL_ERR_IO,0);goto done;}   /* copied; the source stays */
-  local_rescan(dm);
-  if(local_manage_remove(temp,NULL))diag_emit(DIAG_DOWNLOAD_STATE,4231,errno);
- }else local_rescan(dm);
+ }
+ if(offline_install_moved(src,root))diag_emit(DIAG_DOWNLOAD_STATE,DL_DIAG_OFFLINE_ALIASES,1);
+ local_rescan(dm);
+ if(j->op==DL_OP_LOCAL_MOVE&&local_manage_remove(temp,NULL))diag_emit(DIAG_DOWNLOAD_STATE,4231,errno);
  set_result(res,J_DONE,DL_ERR_NONE,0);
  done:memory_free(src);
 }

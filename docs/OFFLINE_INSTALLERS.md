@@ -45,10 +45,17 @@ blokami zlib w nieskompresowanych blokach Inno z SHA-1. Odczytuje ścieżki, kol
 `before_install` i `after_install`, sprawdza MD5 każdego fragmentu i całego pliku. Zależności z `before_install_dependency`
 pomija. Pakiety z częściami RAR i inne warianty składania plików mogą wymagać instalacji na PC.
 
-W pakietach offline Galaxy zawartość `__support/app/` trafia do katalogu gry. Zwykły plik gry ma pierwszeństwo
-przed plikiem zapasowym o tej samej ścieżce. Dla Icewind Dale II (GOG 1207658891) podczas instalacji w pliku
-`icewind2.ini` ustawiane są ścieżki `HD0:`, `CD1:` i `CD2:` do docelowego katalogu widocznego w Wine. Są bezwzględne.
-Po przeniesieniu gry lub zmianie portu USB mogą wymagać aktualizacji. Dotychczasowe instalacje pozostają bez zmian.
+W pakietach offline Galaxy zawartość `__support/app/` trafia do katalogu gry. Limit 16 elementów ścieżki obejmuje
+nazwę pliku i foldery pod katalogiem gry. Prefiks `__support/app/` nie wlicza się do limitu. Zwykły plik gry ma
+pierwszeństwo przed plikiem zapasowym o tej samej ścieżce.
+
+Dla Icewind Dale II (GOG 1207658891) instalator zapisuje bezwzględne ścieżki Wine w sekcji `[Alias]` pliku
+`icewind2.ini`. Po przeniesieniu lub skopiowaniu gry launcher aktualizuje razem `HD0:`, `CD1:` i `CD2:` tylko
+w folderze docelowym. Wymaga prawidłowego znacznika `.ps5pcgl-offline` i pliku INI o rozmiarze do 64 KiB.
+Każda wartość musi występować raz i dokładnie odpowiadać lokalizacji źródłowej. Przed zapisem launcher usuwa
+pozostałość po przerwanej aktualizacji `.ps5pcgl-offline-ini` tylko wtedy, gdy jest to zwykły plik.
+Gdy aktualizacja jest niemożliwa, plik INI pozostaje bez zmian, a diagnostyka zapisuje `download.state` 4282
+z kodem 1. Ręczne przeniesienie folderu i zmiana portu USB nie aktualizują ścieżek.
 
 Niektóre zmodyfikowane warianty nagłówków GOG mogą wymagać dodatkowego opisu formatu. Zobacz
 [próby odbiorcze](OFFLINE_INSTALLERS_VERIFICATION.md) i [źródła Inno Setup](https://github.com/jrsoftware/issrc).

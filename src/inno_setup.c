@@ -326,14 +326,14 @@ static InnoResult galaxy_entry(InnoSetup *s,unsigned rows,unsigned i,unsigned lo
         char *end=strstr((char *)p,"', ");if(!end)return INNO_FORMAT;
         *end=0;const char *tail=end+3;
         if(decimal(&tail,&count)||strcmp(tail,")")||!count||count>rows-i)return INNO_FORMAT;
-        unsigned depth=0;
-        for(char *q=(char *)p;*q;++q){if(*q=='\\')*q='/';depth+=*q=='/';}
+        for(char *q=(char *)p;*q;++q)if(*q=='\\')*q='/';
         /* Galaxy installs the contents of __support/app beside the game data.
          * Normalize first, then validate the final destination and deduplicate
          * against regular files, which take precedence over these defaults. */
         int support=!strncasecmp(p,"__support/app/",14);
         if(support)p+=14;
-        if(storage_relative_path_check(p)||depth>=INNO_PATH_DEPTH_MAX||strpbrk(p,"{}")||
+        unsigned depth=1;for(const char *q=p;*q;++q)depth+=*q=='/';
+        if(storage_relative_path_check(p)||depth>INNO_PATH_DEPTH_MAX||strpbrk(p,"{}")||
            !strncasecmp(p,".ps5pcgl-offline",15)||redist(p))return INNO_PATH;
         InnoResult rc=save_file(s,p,s->part_count,i,support?0:2,(unsigned)count);if(rc)return rc;
         *left=(unsigned)count;

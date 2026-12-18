@@ -109,6 +109,46 @@ class OfflineInstallerTests(unittest.TestCase):
                                  win + b"\\CD2\\;G:\\CD2\\\r\n[Options]\r\nHD0:=keep")
                 self.assertFalse((top / ".ps5pcgl-offline-ini").exists())
 
+    def test_alias_update_reclaims_only_a_regular_leftover(self):
+        (self.data / "goggame-1207658891.info").write_bytes(b"{}")
+        (self.data / "IWD2.exe").write_bytes(b"game")
+        (self.data / ".ps5pcgl-offline").write_bytes(b"PCGL-INNO\nFixture")
+        ini = self.data / "icewind2.ini"
+        original = b"[Alias]\nHD0:=Z:\\old\nCD1:=Z:\\old\\Data\\\nCD2:=Z:\\old\\CD2\\;G:\\CD2\\\n"
+        temp = self.data / ".ps5pcgl-offline-ini"
+        keep = self.data / ".ps5pcgl-offline-ini.bak"
+        keep.write_bytes(b"keep")
+        ini.write_bytes(original)
+        temp.symlink_to(keep)
+        self.assertEqual(self.run_job("/old", "moved")[0], (IO,))
+        self.assertTrue(temp.is_symlink())
+        self.assertEqual(ini.read_bytes(), original)
+        temp.unlink()
+        temp.mkdir()
+        self.assertEqual(self.run_job("/old", "moved")[0], (IO,))
+        self.assertEqual(ini.read_bytes(), original)
+        temp.rmdir()
+        temp.write_bytes(b"partial")
+        self.assertEqual(self.run_job("/old", "moved")[0], (OK,))
+        win = ("Z:" + str(self.data).replace("/", "\\")).encode()
+        self.assertEqual(ini.read_bytes(), original.replace(b"Z:\\old", win))
+        self.assertFalse(temp.exists())
+        self.assertEqual(keep.read_bytes(), b"keep")
+
+    def test_galaxy_support_depth_counts_only_destination_components(self):
+        for prefix in ("__support\\app/", "", "{app}/"):
+            for depth, expected in ((16, OK), (17, PATH)):
+                with self.subTest(prefix=prefix, depth=depth):
+                    path = "d/" * (depth - 1) + "file"
+                    files = [(prefix + path, b"x")] if prefix == "{app}/" else self.galaxy(prefix + path, [b"x"])
+                    f = make_installer(self.source / f"setup_depth{len(prefix)}_{depth}.exe", files,
+                                       version=(5, 6, 2), codec=0, separate=True)
+                    self.assertEqual(self.run_job(f.name)[0][0], expected)
+                    if expected == OK:
+                        self.assertEqual((self.games / f.stem / path).read_bytes(), b"x")
+                    else:
+                        self.assertFalse((self.games / f.stem).exists())
+
     def test_galaxy_support_app_rechecks_destination_after_removing_prefix(self):
         for suffix in ("../escape", ".ps5pcgl-offline", "/absolute"):
             files = self.galaxy("__support/app/" + suffix, [b"bad"])

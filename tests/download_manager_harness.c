@@ -74,12 +74,13 @@
 #include <unistd.h>
 
 unsigned dm_fake_calls(int op);const char *dm_fake_op_name(int op);int dm_fake_op_count(void);
-static atomic_int diag_bad,diag_count,save_failures,hashed_chunks,hash_runs,checkpoints;
+static atomic_int diag_bad,diag_count,alias_skips,save_failures,hashed_chunks,hash_runs,checkpoints;
 void diag_emit(diag_event event,int result,int error){
  atomic_fetch_add(&diag_count,1);
  /* install.stage 18: chunks finish had to read again (not verified on download); 19: checkpoint saved */
  if(event==DIAG_INSTALL_STAGE&&result==18){atomic_fetch_add(&hashed_chunks,error);atomic_fetch_add(&hash_runs,1);}
  if(event==DIAG_INSTALL_STAGE&&result==19)atomic_fetch_add(&checkpoints,1);
+ if(event==DIAG_DOWNLOAD_STATE&&result==4282&&error==1)atomic_fetch_add(&alias_skips,1);
  if(event==DIAG_DOWNLOAD_STATE&&result==4213)atomic_fetch_add(&save_failures,1);
  if((event==DIAG_DEPOT_STAGE||event==DIAG_DEPOT_FAILED||event==DIAG_DOWNLOAD_STATE||event==DIAG_DOWNLOAD_PROGRESS||event==DIAG_INSTALL_STAGE||
      event==DIAG_INSTALL_ERROR||event==DIAG_STORAGE_TARGET||event==DIAG_CLOUD_STAGE||event==DIAG_CLOUD_FAILED||event==DIAG_RUNTIME_STAGE||event==DIAG_RUNTIME_FAILED)&&
@@ -368,7 +369,7 @@ int main(int argc,char **argv){
   else if(!strcmp(cmd,"localp")){rc=download_enqueue_local_ex(dm,appid,atoi(b),c?(uint32_t)strtoul(c,NULL,10):0,"Gra lokalna",DL_ENQUEUE_PURGE);printf("{\"cmd\":\"localp\",\"rc\":%d,\"errno\":%d}\n",rc,rc?errno:0);}
   else if(!strcmp(cmd,"uninstallp")){rc=download_enqueue_uninstall_ex(dm,appid,b?(unsigned)strtoul(b,NULL,10):DL_ENQUEUE_PURGE);printf("{\"cmd\":\"uninstallp\",\"rc\":%d,\"errno\":%d}\n",rc,rc?errno:0);}
   else if(!strcmp(cmd,"purgecalls")){printf("{\"cmd\":\"purgecalls\",\"calls\":%d,\"last\":%u,\"not_running\":%d}\n",atomic_load(&purge_calls),atomic_load(&purge_last),atomic_load(&purge_not_running));}
-  else if(!strcmp(cmd,"localcalls")){printf("{\"cmd\":\"localcalls\",\"placed\":%d,\"moved\":%d,\"rescan\":%d,\"dir\":\"%s\"}\n",atomic_load(&placed_calls),atomic_load(&placed_moved),atomic_load(&rescan_calls),placed_dir);}
+  else if(!strcmp(cmd,"localcalls")){printf("{\"cmd\":\"localcalls\",\"alias_skips\":%d,\"placed\":%d,\"moved\":%d,\"rescan\":%d,\"dir\":\"%s\"}\n",atomic_load(&alias_skips),atomic_load(&placed_calls),atomic_load(&placed_moved),atomic_load(&rescan_calls),placed_dir);}
   else if(!strcmp(cmd,"epicready")){atomic_store(&epic_ready_flag,(int)appid);printf("{\"cmd\":\"epicready\"}\n");}
   else if(!strcmp(cmd,"epicfacts"))epic_facts(a);
   else if(!strcmp(cmd,"epicinfo"))epic_info(appid);
