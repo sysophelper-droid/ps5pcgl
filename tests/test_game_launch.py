@@ -515,6 +515,28 @@ class GameLaunchTests(unittest.TestCase):
                         self.assertEqual(self.run_launch(exe=exe)['prepare']['rc'], 0)
                         self.assertEqual([e for e in self.env_lines() if e.startswith(limit)], [limit + value])
 
+    def test_beamng_return_from_direct_level_to_menu(self):
+        """Removing the level in the profile must also remove it from the next Wine launch."""
+        sys.path.insert(0, str(ROOT / 'tests'))
+        import make_cef_pe as C
+        self.runtime(caps=('return', 'exit', 'child_processes', 'chromium_memory', 'vkd3d'))
+        exe = 'Bin64/BeamNG.drive.x64.exe'
+        image = make_test_pe.make_game(arch=64, imports=('kernel32.dll', 'd3d12.dll')).build()
+        cef = C.libcef(arch=64, version=(150, 0, 20, 0))
+        self.install(exe=False, dll=False, extra=((exe, image), 'Bin64/crashrpt.dll', ('Bin64/libcef.dll', cef)))
+        menu = '-nocrashreport -gfx d3d12'
+        for extra in (' -level smallgrid', '', ''):
+            self.assertEqual(self.h('override', children=1, arguments=menu + extra)['rc'], 0)
+            self.assertEqual(self.run_launch(exe=exe)['prepare']['rc'], 0)
+            args, = [line for line in self.profile_text().splitlines() if line.startswith('arguments = ')]
+            self.assertTrue(args.startswith('arguments = ' + menu + extra), args)
+            self.assertEqual(args.count('-nocrashreport'), 1)
+            self.assertEqual('-level' in args, bool(extra))
+            self.assertNotIn('-vehicle', args)
+            self.assertIn('--in-process-gpu', args)
+            self.assertIn('PW_CEF_BUDGET=1', self.env_lines())
+            self.parses_in_the_fork()
+
     def test_beamng_no_unbounded_fallback_when_helper_profile_is_full(self):
         self.runtime(caps=('return', 'exit', 'child_processes', 'chromium_memory'))
         exe = 'bin/BeamNG.drive.x64.exe'

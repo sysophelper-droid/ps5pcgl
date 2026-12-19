@@ -7,13 +7,33 @@ Gavrilem D-Series i potwierdził sterowanie. Próba dotyczy lokalnej kopii USB 0
 aplikacji 1.4.8 `344f287038f6`, hosta .42 `212e6901ad36` i modułu `wineserver.prx` z łatkami 1293–1294.
 Numerów aplikacji ani runtime’u nie zmieniamy przed wydaniem. Kolejne kompilacje rozróżniamy po identyfikatorach.
 [Zgłoszenie #8](https://github.com/sysophelper-droid/ps5pcgl/issues/8) pozostaje otwarte z powodu wcześniejszych
-zawieszeń i restartów. Nie potwierdzono stabilności zwykłego startu ani pozostałych map.
+zawieszeń i restartów. Późniejszy test potwierdził też zwykły start do menu. First Drive na West Coast USA zakończyło się awarią.
+
+## Powrót do menu bez narzuconej mapy
+
+Na PS5 z buildem `344f287038f6` usunięto z profilu BeamNG tylko `-level smallgrid`.
+Pozostały `-nocrashreport -gfx d3d12`, silnik `Bin64/BeamNG.drive.x64.exe` i włączeni pomocnicy.
+W ustawieniach tego gracza w prefiksie Wine, w pliku
+`drive_c/users/prospero/AppData/Local/BeamNG/BeamNG.drive/current/settings/cloud/settings.json`,
+ustawiono `onboardingPopupShown` na wartość logiczną `true`. Taką samą wartość zapisuje funkcja pomijania
+wprowadzenia w tej wersji gry. Pozostałe wartości, w tym zgody na usługi online i telemetrię, zachowano.
+To ustawienie konkretnego profilu. Launcher nie zmienia automatycznie ustawień innych graczy.
+
+Gra zakończyła przejście do `menu` po 32,75 s. Gracz potwierdził sterowanie padem i dostępność Freeroam.
+Do samodzielnego wyboru mapy i samochodu służy Freeroam. Wybrana w tej próbie ścieżka
+`menu.discover` → `firstDrive.onboarding` jest osobnym wprowadzeniem z własną mapą i pojazdem.
+
+West Coast USA załadowało się po 134 s. Przy uruchamianiu cyfrowych zegarów Vivace host odrzucił dodatkowe
+renderery z powodu liczby otwartych plików (212 i 221, `refusal=3`). Gra zgłosiła błąd startu procesu
+`VehicleTex-@vivace_gauges_screen` po 151 s. W trakcie tworzenia ruchu wystąpił też niedobór pamięci
+bezpośredniej (142 MiB dostępne przy ostrzeżeniu, 164 MiB wolnej pamięci elastycznej).
+Host wrócił przez `close-timeout`, `left=0`, `pending=0`. Ustawienie pominięcia wprowadzenia przetrwało powrót.
 
 ## Uruchomienie na Smallgrid
 
 W profilu gry wybrano `Bin64/BeamNG.drive.x64.exe`, D3D12 i włączone procesy pomocnicze. Zachowano
 `-nocrashreport -gfx d3d12` i dopisano [argument gry](https://documentation.beamng.com/modding/programming/launch_arguments/)
-`-level smallgrid`. Ustawienie dotyczy tego profilu. Usunięcie tylko `-level smallgrid` przywraca zwykły start.
+`-level smallgrid`. Ustawienie dotyczy tego profilu. Powrót do menu opisano powyżej.
 
 W dwóch wcześniejszych sesjach interfejs zatrzymał się na `onboarding` z `route_mounted_not_acknowledged`.
 Odzyskane logi nadal pokazywały pracę silnika, w tym 19 142 prezentacje i 279 MiB wolnej pamięci elastycznej
