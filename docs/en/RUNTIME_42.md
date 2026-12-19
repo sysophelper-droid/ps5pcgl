@@ -105,9 +105,28 @@ while `running=4 max=4` (98 files, no file refusal). The first renderer exited w
 Neither proxy code 12 nor 13 nor a renderer breakpoint was recorded. The game's log reports loss of
 `MainGEUI` after 27.62 s. The browser error on line 145 followed the loss of the renderer.
 
-The menu was unusable. Presentation stopped at `vk_shown=33`. The game returned via `wine-exit` with
+The menu was unusable. The host reported `vk_shown=33` before renderer exit and 36 during shutdown. The game returned via `wine-exit` with
 `readers=0 killed=0 left=0 stop_drops=1`, `suppressed=4` and `status=0 pending=0`. The player confirmed
 that the launcher responded after returning. These results do not establish that the refusal caused the exception.
+
+### Second trial and rollback
+
+Local app build `973f83a5aade` requested `--single-process` in the CEF 150 browser for the bounded BeamNG profile.
+Proxy code 01 confirms the request. The GPU, network, storage and renderer helpers still launched.
+Both runs refused a second renderer at four running helpers. The table measures elapsed time from the first
+renderer start in each runtime log. The game has its own clock.
+
+| Build | Second renderer refused | First renderer exited | Browser error, line 145 | Last `vk_shown` |
+| --- | --- | --- | --- | --- |
+| `3477dd0bfe58` | 0.727 s | 12.902 s | 14.552 s | 36 |
+| `973f83a5aade` | 2.825 s | 16.770 s | 18.538 s | 35 |
+
+The game reported loss of `MainGEUI` after 28.28 s. The renderer exited with `0x80000003` again.
+The host returned via `wine-exit` with `readers=0 killed=0 left=0 stop_drops=1` and `status=0 pending=0`.
+The experimental change was removed. All ten app files for build `3477dd0bfe58`, the shared .42 host
+and the generated USB proxy matched their saved copies after rollback. Neither run located the renderer exception.
+The next diagnostic should distinguish a missing environment flag from an unrecognized process type before relying
+on renderer callback logging. Keep the four-helper limit.
 
 ## Rollback to 1.4.7 / .41
 

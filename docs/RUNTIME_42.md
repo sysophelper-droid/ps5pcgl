@@ -105,9 +105,28 @@ renderer przy `running=4 max=4` (98 plików, bez odmowy z powodu plików). Pierw
 z kodem `0x80000003` po około 13 s. Brak kodów 12 i 13 oraz znacznika wyjątku renderera. Log gry wskazuje
 utratę `MainGEUI` po 27,62 s. Błąd przeglądarki w wierszu 145 pojawił się po utracie renderera.
 
-Menu nie działało. Prezentacja zatrzymała się na `vk_shown=33`. Powrót przez `wine-exit` z
+Menu nie działało. Przed wyjściem renderera odczytano `vk_shown=33`, podczas zamykania 36. Powrót przez `wine-exit` z
 `readers=0 killed=0 left=0 stop_drops=1`, `suppressed=4` oraz `status=0 pending=0`. Gracz potwierdził,
 że po powrocie launcher reaguje. Nie ustalono, czy odmowa spowodowała wyjątek.
+
+### Druga próba i wycofanie eksperymentu
+
+Lokalny build aplikacji `973f83a5aade` poprosił o `--single-process` w przeglądarce CEF 150 w ograniczonym profilu BeamNG.
+Kod 01 pośrednika potwierdza żądanie. Mimo to wystartowały osobne procesy GPU, sieci, magazynu i renderera.
+W obu próbach host odmówił startu drugiego renderera przy czterech działających pomocnikach. Czasy w tabeli
+liczymy od startu pierwszego renderera w każdym logu runtime’u. Gra ma własny zegar.
+
+| Build | Odmowa drugiego renderera | Wyjście pierwszego renderera | Błąd przeglądarki, wiersz 145 | Ostatni `vk_shown` |
+| --- | --- | --- | --- | --- |
+| `3477dd0bfe58` | 0,727 s | 12,902 s | 14,552 s | 36 |
+| `973f83a5aade` | 2,825 s | 16,770 s | 18,538 s | 35 |
+
+Gra zgłosiła utratę `MainGEUI` po 28,28 s. Renderer ponownie zakończył się kodem `0x80000003`.
+Host wrócił przez `wine-exit` z `readers=0 killed=0 left=0 stop_drops=1` oraz `status=0 pending=0`.
+Wycofano eksperyment. Po przywróceniu wszystkich dziesięciu plików aplikacji `3477dd0bfe58`, hosta .42
+i wygenerowanego pośrednika na USB sprawdzono ich zgodność z kopiami. Żadna próba nie ustaliła miejsca wyjątku renderera.
+W kolejnej diagnostyce trzeba rozróżnić brak zmiennej środowiskowej od nierozpoznanego typu procesu przed
+użyciem logowania z funkcji zwrotnej renderera. Limit czterech pomocników pozostaje.
 
 ## Wycofanie do 1.4.7 / .41
 
