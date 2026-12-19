@@ -2,8 +2,10 @@
 
 [Polska wersja](../RUNTIME_42.md)
 
-**Do not start BeamNG.drive.** The player selected a map and vehicle in Freeroam with patch 0137.
-The console powered off near the end of loading Automation Test Track. The cause remains unknown.
+**Risk of PS5 shutdown. Do not start BeamNG.drive.** On the same build with patch 0137
+the first trial with Automation Test Track and the Bolide ended in a console shutdown. In the next
+trial the player confirmed driving after selecting through Freeroam with `PW_CPU_CORES=6`.
+The shutdown remains unexplained. One successful trial does not establish stability.
 
 **Driving confirmed on Smallgrid.** On 19 December 2026 the player reached Freeroam with the default
 Gavril D-Series and confirmed vehicle control. The trial used the local USB copy of 0.41.0.0 (build 332972),
@@ -121,7 +123,28 @@ After power-on the runtime log ended at record 13,254 and the live capture at 13
 Together they cover a continuous interval through 187.17 s of engine time. The minimum free flexible
 memory reading was 47 MiB. The records contain no allocation failure, renderer loss or explanation
 of the shutdown. Both renderers had made requests within 301 ms of the final renderer sample.
-Driving on this map remains unverified.
+Driving did not start in this trial.
+
+### Driving after map selection in Freeroam
+
+With the same app `44f18ef5d800` and host `eb112fdfbbda`, only the BeamNG profile was edited.
+After a backup, `PW_CPU_CORES=6` was added to the game's environment. Wine reported 6 of 13 logical
+processors to the game. This does not reserve physical cores. The profile kept D3D12, Low, helpers
+and startup without `-level` or `-vehicle`. The launcher preserves the option on subsequent launches
+and does not set it automatically for other profiles.
+
+The player entered Freeroam. The game loaded Automation Test Track and the Bolide. The transition
+to `play` started at 141.86 s. Presentation paused for 34.10 s and 71.74 s, then the loading screen
+closed at 248.73 s of engine time. The player confirmed driving. Pause and resume also worked.
+During the first minute after loading, samples showed 113–124 MiB of free flexible memory.
+Between 10.89 and 59.74 s, the Vulkan counter advanced from 4,880 to 7,785 (about 59.5 presentations
+per second). This measures presentations and does not count distinct game frames.
+
+Two additional renderer launch refusals (`refusal=3`, 207 and 210 files) also occurred in this successful
+trial. Both running renderers continued sending requests. The minimum free flexible memory reading
+during loading and the first minute afterwards was 92 MiB. Differences in option selection and cache
+state limit comparison between trials. We could not establish whether the CPU count change alone
+prevents shutdown.
 
 ## Starting on Smallgrid
 

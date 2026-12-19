@@ -2,8 +2,10 @@
 
 [English version](en/RUNTIME_42.md)
 
-**Nie uruchamiaj BeamNG.drive.** W próbie z łatką 0137 gracz wybrał mapę i auto w menu Freeroam.
-Konsola wyłączyła się pod koniec ładowania Automation Test Track. Przyczyna pozostaje nieznana.
+**Ryzyko wyłączenia PS5. Nie uruchamiaj BeamNG.drive.** Na tym samym buildzie z łatką 0137
+pierwsza próba z Automation Test Track i Bolide zakończyła się wyłączeniem konsoli. W kolejnej
+gracz potwierdził jazdę po wyborze przez Freeroam z `PW_CPU_CORES=6`. Przyczyna wyłączenia
+pozostaje nieznana. Jedna udana próba nie potwierdza stabilności.
 
 **Potwierdzono jazdę na Smallgrid.** 19 grudnia 2026 gracz uruchomił tryb swobodnej jazdy z domyślnym
 Gavrilem D-Series i potwierdził sterowanie. Próba dotyczy lokalnej kopii USB 0.41.0.0 (build 332972),
@@ -122,7 +124,28 @@ Po ponownym włączeniu PS5 log runtime’u kończył się na wpisie 13 254, a z
 Łącznie zachowano ciągły zapis do 187,17 s czasu silnika. Minimalny odczyt wolnej pamięci elastycznej
 wyniósł 47 MiB. Do końca zapisu nie odnotowano błędu alokacji, utraty renderera ani przyczyny
 wyłączenia. W ostatniej próbce CEF czas od ostatniego żądania wynosił 301 i 253 ms.
-Nie potwierdzono jazdy na tej mapie.
+W tej próbie nie doszło do jazdy.
+
+### Jazda po wyborze mapy w Freeroam
+
+Na tej samej aplikacji `44f18ef5d800` i hoście `eb112fdfbbda` zmieniono tylko profil BeamNG.
+Po zachowaniu kopii dodano `PW_CPU_CORES=6` w zmiennych środowiskowych gry. Wine potwierdził
+6 z 13 procesorów logicznych. Jest to liczba widoczna dla gry, bez rezerwacji rdzeni fizycznych.
+Pozostały D3D12, Low, pomocnicy i start bez `-level` ani `-vehicle`. Launcher zachowuje tę opcję
+przy następnym starcie i nie ustawia jej automatycznie dla pozostałych profili.
+
+Gracz wszedł do Freeroam. Gra wczytała Automation Test Track i Bolide. Log potwierdza rozpoczęcie
+przejścia do `play` po 141,86 s, przerwy w prezentacji klatek trwające 34,10 s i 71,74 s,
+a następnie zamknięcie ekranu ładowania po 248,73 s od startu silnika. Gracz potwierdził jazdę.
+Zadziałały też pauza i wznowienie. W pierwszej minucie po ładowaniu próbki wskazywały
+113–124 MiB wolnej pamięci elastycznej. Od 10,89 do 59,74 s licznik Vulkan wzrósł z 4880 do 7785
+(około 59,5 prezentacji na sekundę). To licznik prezentacji, a nie pomiar unikalnych klatek gry.
+
+Dwie odmowy uruchomienia dodatkowego renderera (`refusal=3`, 207 i 210 plików) wystąpiły także
+w tej udanej próbie. Oba działające renderery nadal wysyłały żądania. Minimalny odczyt wolnej
+pamięci elastycznej podczas ładowania i pierwszej minuty po nim wynosił 92 MiB. Różnice
+w wyborze opcji i stanie pamięci podręcznej między próbami ograniczają porównanie.
+Nie ustalono, czy sama zmiana liczby procesorów wystarczy do uniknięcia wyłączenia.
 
 ## Uruchomienie na Smallgrid
 

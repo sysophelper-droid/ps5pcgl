@@ -537,6 +537,21 @@ class GameLaunchTests(unittest.TestCase):
             self.assertIn('PW_CEF_BUDGET=1', self.env_lines())
             self.parses_in_the_fork()
 
+        # The tested Freeroam profile limits CPU count independently of map
+        # selection. A subsequent launch must keep both CEF and the override.
+        self.assertEqual(self.h('override', env_a='PW_CPU_CORES=6')['rc'], 0)
+        for _ in range(2):
+            self.assertEqual(self.run_launch(exe=exe)['prepare']['rc'], 0)
+            self.assertEqual([e for e in self.env_lines() if e.startswith('PW_CPU_CORES=')],
+                             ['PW_CPU_CORES=6'])
+            self.assertIn('PW_CHILDREN=1', self.env_lines())
+            self.assertIn('PW_CEF_BUDGET=1', self.env_lines())
+            self.assertNotIn('PW_SUD=1', self.env_lines())
+            self.assertIn('arguments = ' + menu, self.profile_text())
+            self.assertNotIn('-level', self.profile_text())
+            self.assertNotIn('-vehicle', self.profile_text())
+            self.parses_in_the_fork()
+
     def test_beamng_no_unbounded_fallback_when_helper_profile_is_full(self):
         self.runtime(caps=('return', 'exit', 'child_processes', 'chromium_memory'))
         exe = 'bin/BeamNG.drive.x64.exe'
