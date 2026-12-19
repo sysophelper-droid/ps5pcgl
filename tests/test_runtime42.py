@@ -12,8 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 PATCHES = ROOT / 'third_party/prospero-win/patches'
 VERSION, PREVIOUS = '0.2.0-ps5pcgl.42', '0.2.0-ps5pcgl.41'
 PACKAGE = ROOT / '.toolchain/runtime/package' / (VERSION + '-in-title')
-TITLE = 'a760b12d0d93b8bfc279323e1761bc612b8ee907b6c42a25f406bde99436eb1a'
-HOST = 'f3674d193a33f6a46467c0ac58e25d82c1669b25f6824b3483c01b683ca1fc04'
+TITLE = '88498306ce0d0a971fa5699c47693e741465ba46329759d450fc378d9341dd15'
+HOST = 'd5d1aae596798404a286fcd6aa55af4ca6d921c548ca3dbb99f0e1247c72e885'
+CHILD = '4f59b736bf70e88b3d3b41f3eb4e655746ebb480c11b07707aadacb1cb108a74'
 SERVER = 'x86_64-unix/wineserver.prx'
 SERVER_DIGEST = '7980040e42d5a7214c8e16d130b671ed6c351cab9d3bf896fc5797296201ceb9'
 
@@ -27,7 +28,8 @@ class Runtime42(unittest.TestCase):
         old = fork['previous'][PREVIOUS]
         self.assertEqual(old['eboot_sha256'], '897ebdf82eead4747750c4c76295ad0a1b90d1ff2c519152db33ccb46f213636')
         self.assertEqual(pinned['eboot_sha256'], TITLE)
-        self.assertEqual(pinned['child_loader_sha256'], old['child_loader_sha256'])
+        self.assertEqual(pinned['child_loader_sha256'], CHILD)
+        self.assertEqual(old['child_loader_sha256'], 'b0f22107c99b6e5148d9e8191b6fb9af00e7e76eb42ec4ca024f535614ed262d')
         self.assertEqual(template['zip_sha256'] if current else template['previous_zip_sha256'][VERSION],
                          '9a97b70c17ca3b1dd94fa8b727c691c914b850389b222ec09ddba06a9be891d5')
         patch, = PATCHES.glob('0133-*.patch')
@@ -38,8 +40,8 @@ class Runtime42(unittest.TestCase):
         self.assertEqual(entries[index]['capabilities'], [])
         wine = lock['wine_ps5']
         first = next(i for i, p in enumerate(entries) if p['file'].startswith('0134-'))
-        self.assertEqual([p['file'][:4] for p in entries[first-1:first+3]], ['0133', '0134', '0135', '0136'])
-        for item in entries[first:first+3]:
+        self.assertEqual([p['file'][:4] for p in entries[first-1:first+4]], ['0133', '0134', '0135', '0136', '0137'])
+        for item in entries[first:first+4]:
             patch = PATCHES / item['file']
             self.assertEqual(item['sha256'], hashlib.sha256(patch.read_bytes()).hexdigest())
             self.assertEqual(item['capabilities'], [])
@@ -62,7 +64,7 @@ class Runtime42(unittest.TestCase):
         self.assertEqual(copy['wine_ps5']['modules_sha256'][SERVER], SERVER_DIGEST)
         self.assertEqual(pkg['wine_modules']['win/wine/lib/wine/' + SERVER], SERVER_DIGEST)
         with zipfile.ZipFile(PACKAGE / pkg['zip']) as archive:
-            for name, digest in [('pw.bin', HOST), ('pw_child.elf', copy['fork']['child_loader_sha256']),
+            for name, digest in [('pw.bin', HOST), ('pw_child.elf', CHILD),
                                  ('win/wine/lib/wine/' + SERVER, SERVER_DIGEST)]:
                 data = archive.read(f'pw-{VERSION}/{name}')
                 self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
@@ -82,6 +84,19 @@ class Runtime42(unittest.TestCase):
         self.assertIn('pw_cef_census_reason(ready, census ? &server : NULL)', text)
         self.assertIn('PW_CEF census=%u reason=%u version=%u', text)
         self.assertIn('file_refusals=%u files=%d running=%u max=%u', text)
+
+    def test_beamng_renderer_scheduling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for number, name in [('0081', 'wine/ps5/threads/pw_thread_priority.h'),
+                                 ('0137', 'native/child/pw_renderer_sched.h')]:
+                patch, = PATCHES.glob(number + '-*.patch')
+                subprocess.run(['git', 'apply', '--whitespace=nowarn', '--include=' + name],
+                               input=patch.read_bytes(), cwd=tmp, check=True)
+            exe = Path(tmp) / 'sched'
+            subprocess.run(['clang', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', '-pthread',
+                            '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-I', tmp,
+                            str(ROOT / 'tests/fixtures/cef_proxy/renderer_sched.c'), '-o', str(exe)], check=True)
+            subprocess.run([exe], check=True, timeout=10)
 
     def test_native_pad_diagnostics_are_aggregate_and_scoped(self):
         patch, = PATCHES.glob('0136-*.patch')

@@ -2,6 +2,9 @@
 
 [English version](en/RUNTIME_42.md)
 
+**Nie uruchamiaj BeamNG.drive.** W próbie z łatką 0137 gracz wybrał mapę i auto w menu Freeroam.
+Konsola wyłączyła się pod koniec ładowania Automation Test Track. Przyczyna pozostaje nieznana.
+
 **Potwierdzono jazdę na Smallgrid.** 19 grudnia 2026 gracz uruchomił tryb swobodnej jazdy z domyślnym
 Gavrilem D-Series i potwierdził sterowanie. Próba dotyczy lokalnej kopii USB 0.41.0.0 (build 332972),
 aplikacji 1.4.8 `344f287038f6`, hosta .42 `212e6901ad36` i modułu `wineserver.prx` z łatkami 1293–1294.
@@ -72,6 +75,54 @@ przez co najmniej 5 s. Wpis `PW_CHILDREN idle` pojawił się 6,03 s po otwarciu 
 próbie i 5,93 s w drugiej. W logu bezpośredniego startu Smallgrid taki wpis dotyczył tylko
 innych pomocników. Host raportuje bezczynność raz na proces. Wpis nie rozstrzyga, czy renderer
 wznowił komunikację ani co spowodowało utratę obrazu i reakcji przycisku PS.
+
+### Łatka 0137 i czas procesora
+
+Serwer Wine ustawia priorytety wątków zarejestrowanych we własnym procesie. Wątek renderera
+rejestruje się w osobnym procesie. W profilu BeamNG host domyślnie ustawia
+`PW_THREAD_PRIORITY_CEILING=740` dla gry, zachowując jawne ustawienie profilu. Tylko dla renderera
+w tym profilu moduł `pw_child.elf` sprawdza zasady planowania przy rejestracji wątku Wine i ustawia
+`SCHED_RR` w zwykłym paśmie gry. Zachowuje niższe priorytety i inne zasady niż FIFO oraz RR.
+Nie zmienia wątku sterującego procesem. Po zmianie odczytuje i sprawdza wynik.
+
+Wpis `PW_CEF progress` łączy liczbę żądań do Wine, czas od ostatniego żądania, liczbę raportów
+modułu i czas CPU procesu. Stan 0 oznacza brak pomiaru, 1 aktywność w ostatnich 5 s, 2 dłuższą przerwę.
+Host raportuje zmiany stanu i co piątą próbkę. Pole `cpu_ms=-1` oznacza brak danych.
+Liczniki `rr`, `fifo`, `other` i `errors` dotyczą rejestracji wątków i zatrzymują się na 255.
+`fifo` wskazuje zastany tryb, więc ta sama rejestracja może też zwiększyć `rr` po udanej zmianie.
+Sama bezczynność nie wyzwala zamknięcia ani restartu.
+
+### Próba 0137 na PS5
+
+**Wyłączenie PS5 pod koniec ładowania. Nie uruchamiaj gry.** Na aplikacji `44f18ef5d800`
+i hoście `eb112fdfbbda` gracz potwierdził działanie wyboru mapy i samochodu padem.
+Pozostał ten sam profil Low, D3D12 oraz dwóch aktywnych przy starcie rendererów.
+Testy lokalne objęły 162 przypadki, w tym jeden pominięty. Sprawdzono serię 136 łatek
+w obu kolejnościach budowania i sumy plików po instalacji.
+
+| Czas silnika | Zdarzenie |
+| --- | --- |
+| 29,45 s | Gra otworzyła menu. |
+| 45,52–60,13 s | Od listy Freeroam do szczegółów Automation Test Track. |
+| 63,53–86,83 s | Od listy aut przez konfigurację do opcji. |
+| 141,88–156,30 s | Gra zgłosiła załadowanie mapy, rozpoczęła tworzenie Bolide i przejście do `play`. |
+
+Oba procesy CEF zgłosiły po jednej rejestracji z początkowym FIFO. Po zmianie odczytano RR
+bez błędów. W czasie wyboru mapy licznik żądań renderera 3 wzrósł z 65 931 do 80 827.
+Renderer 2 wielokrotnie wracał ze stanu 2 do 1. Samo pięć sekund bez żądań nie dowodzi
+zawieszenia. Zmiana planowania i udana nawigacja wystąpiły razem w jednej próbie.
+Nie ustalono, czy przyczyną wcześniejszych zawieszeń było zagłodzenie wątków.
+
+Przy tworzeniu auta host dwukrotnie odmówił startu dodatkowego renderera
+(`refusal=3`, 252 i 255 plików). Oba wcześniejsze procesy nadal wysyłały żądania.
+Między 161,84 a 187,17 s licznik Vulkan pozostawał na 4311. W ostatnim odczycie na żywo
+było wolne 76 MiB pamięci elastycznej. Gra nie potwierdziła gotowości do jazdy przed utratą połączenia.
+
+Po ponownym włączeniu PS5 log runtime’u kończył się na wpisie 13 254, a zapis na żywo na 13 318.
+Łącznie zachowano ciągły zapis do 187,17 s czasu silnika. Minimalny odczyt wolnej pamięci elastycznej
+wyniósł 47 MiB. Do końca zapisu nie odnotowano błędu alokacji, utraty renderera ani przyczyny
+wyłączenia. W ostatniej próbce CEF czas od ostatniego żądania wynosił 301 i 253 ms.
+Nie potwierdzono jazdy na tej mapie.
 
 ## Uruchomienie na Smallgrid
 
@@ -296,22 +347,23 @@ Przerwy w muzyce co dwie sekundy odpowiadały odstępowi między skanami. Nie po
 
 ## Bieżący pakiet lokalny .42
 
-Aplikacja 1.4.8 `9ddf5d86bad8` wskazuje lokalny runtime .42 z łatką 0136. Wynik próby Freeroam opisano powyżej.
+Aplikacja 1.4.8 `44f18ef5d800` wskazuje lokalny runtime .42 z łatką 0137.
 Z kopii drzewa Wine ponownie zbudowano `server/change.o` i serwer. Pozostałe 157 modułów zachowało sumy z .41.
 Druga kompilacja serwera z wyeksportowanych łatek dała identyczny wynik. Oba warianty hosta i archiwa zbudowano
 po jednym razie. Wykorzystano ponownie zweryfikowany szablon .42.
 
 | Plik | Rozmiar (B) | SHA-256 |
 | --- | --- | --- |
-| `eboot.bin (2f1a04a1ba59)` | 368271 | `a760b12d0d93b8bfc279323e1761bc612b8ee907b6c42a25f406bde99436eb1a` |
-| `pw.bin` | 369471 | `f3674d193a33f6a46467c0ac58e25d82c1669b25f6824b3483c01b683ca1fc04` |
+| `eboot.bin (eb112fdfbbda)` | 368991 | `88498306ce0d0a971fa5699c47693e741465ba46329759d450fc378d9341dd15` |
+| `pw.bin` | 370207 | `d5d1aae596798404a286fcd6aa55af4ca6d921c548ca3dbb99f0e1247c72e885` |
+| `pw_child.elf` | 206104 | `4f59b736bf70e88b3d3b41f3eb4e655746ebb480c11b07707aadacb1cb108a74` |
 | `wineserver.prx` | 802971 | `7980040e42d5a7214c8e16d130b671ed6c351cab9d3bf896fc5797296201ceb9` |
-| `ps5pcgl-runtime.json (in-title)` | 505909 | `32e04940be436eb007e4eeb05b90531de7e7dc12adb5c0904646712ee2df7aaf` |
-| `package.json` | 21304 | `ea9b7e21f69f004d553c9af6656751aac8f1d8ea77ec58421755d115ec7a2167` |
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (in-title)` | 374561762 | `4de61c4865cf884da5d153e8a8994c405a38f9b2e1308c245a66a66699705a26` |
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (wydanie)` | 374369637 | `0597e7ee4086129cf95a3bb4479880a82b2f15ca45d75d5ad9b43778edf7330f` |
+| `ps5pcgl-runtime.json (in-title)` | 506269 | `1a1b9bf5af3e74f34f578c6a75fee97904f01aac165d1fd5637c59de6998c63c` |
+| `package.json` | 21304 | `51405aae1db5cd1de7ebda6bfe5b41f18697560d7726148b7a88d2859dcfcac7` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (in-title)` | 374568306 | `1d2b0697023d1074f5395e521bfd1a9a092e5ce99003080daa6f7f8fabcd2a27` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (wydanie)` | 374375814 | `5e66eacfa090a03ae378af88af0180b8a9c9b5760a94e632578ad4ecd394860c` |
 | `ps5pcgl-template-0.2.0-ps5pcgl.42.zip` | 150526684 | `70bcd6513f5ec3ddae822cf378946dcf88b98e7a5dea8703f4dab521f9d50def` |
-| `UPSTREAM-0.2.0-ps5pcgl.42.json` | 321990 | `0dbe57616b308f66db94a73a93a0a4965e367285009aed111fb819da5dd03d96` |
+| `UPSTREAM-0.2.0-ps5pcgl.42.json` | 322449 | `117623f1f5fa867ed0c4b59cda625e02e19aa490ce6fc26dc4fa671ec205bae0` |
 
 ## Wycofanie do 1.4.7 / .41
 

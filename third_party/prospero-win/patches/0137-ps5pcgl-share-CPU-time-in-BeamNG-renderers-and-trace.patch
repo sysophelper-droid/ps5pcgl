@@ -1,0 +1,322 @@
+From eb112fdfbbda13f0cb82d4cfa7be530fb4fc322d Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sat, 19 Dec 2026 20:52:56 +0100
+Subject: [PATCH] ps5pcgl: share CPU time in BeamNG renderers and trace Wine
+ request progress
+
+---
+ native/child/pw_child.c              | 20 ++++++++++-
+ native/child/pw_renderer_sched.h     | 30 ++++++++++++++++
+ native/pw_children_run.c             | 51 ++++++++++++++++++++++++----
+ native/wine64_main.c                 |  4 +++
+ tests/test_pw_children_run.c         | 17 ++++++++--
+ wine/ps5/children/pw_children_wire.h | 11 ++++++
+ 6 files changed, 124 insertions(+), 9 deletions(-)
+ create mode 100644 native/child/pw_renderer_sched.h
+
+diff --git a/native/child/pw_child.c b/native/child/pw_child.c
+index aced0db..7010ad0 100644
+--- a/native/child/pw_child.c
++++ b/native/child/pw_child.c
+@@ -85,6 +85,8 @@
+ #include "../pw_prx_elf_ps5.h"
+ #include "pw_child_dmem_ps5.h"
+ #include "pw_child_net_ps5.h"
++#include "pw_renderer_sched.h"
++#include <sys/resource.h>
+ #include "pw_wine_start.h"
+ #include "prospero_win.h"
+ 
+@@ -403,12 +405,19 @@ static void elf_progress(int point, const PwPrxElfPs5Stats *s)
+ 
+ static struct { long tid; pthread_t thread; } threads[MAX_THREADS];
+ static unsigned int thread_count;
++static int renderer, renderer_floor;
++static unsigned rr_ok, rr_fifo, rr_other, rr_failed;
+ static pthread_mutex_t threads_lock = PTHREAD_MUTEX_INITIALIZER;
+ 
+ static int thread_register(long tid, pthread_t thread)
+ {
+     int status = -1;
++    unsigned rr = pw_renderer_schedule(thread, renderer_floor);
+     pthread_mutex_lock(&threads_lock);
++    rr_ok += !!(rr & PW_RR_OK);
++    rr_fifo += !!(rr & PW_RR_FIFO);
++    rr_other += !!(rr & PW_RR_OTHER);
++    rr_failed += !!(rr & PW_RR_ERROR);
+     for (unsigned int i = 0; i < thread_count; i++)
+         if (threads[i].tid == tid) { threads[i].thread = thread; status = 0; break; }
+     if (status && thread_count < MAX_THREADS) {
+@@ -516,8 +525,14 @@ static void report_memory(void)
+     if (start.virtual_stats && start.virtual_stats(v, 8) >= 2) memory.mappings = v[1] > v[0] ? 0 : v[0] - v[1];
+     pthread_mutex_lock(&threads_lock);
+     memory.threads = thread_count;
++    if (renderer) memory.reserved = pw_children_rr_counts(rr_ok, rr_fifo, rr_other, rr_failed);
+     pthread_mutex_unlock(&threads_lock);
+-    pw_children_frame_set(&frame, PW_CHILDREN_MEMORY, 0, 0, sizeof(memory));
++    int64_t cpu = 0;
++    struct rusage usage;
++    if (renderer && !getrusage(RUSAGE_SELF, &usage))
++        cpu = 1 + ((int64_t)usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000 +
++              (usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1000;
++    pw_children_frame_set(&frame, PW_CHILDREN_MEMORY, renderer_floor, cpu, sizeof(memory));
+     send_frame(&frame, &memory, NULL, 0);
+ }
+ 
+@@ -613,6 +628,7 @@ int main(void)
+         pw_children_io_recv(link, &frame, NULL, 0, rights, pw_children_io_now_ms() + REPLY_MS) ||
+         frame.kind != PW_CHILDREN_HANDOVER || rights[0] < 0 || rights[1] < 0)
+         failed(PW_CHILDREN_STEP_HANDOVER, errno);
++    const int renderer_requested = frame.extra == PW_CHILDREN_RENDERER;
+     server_fd = rights[0];
+     control = rights[1];
+     /* runtime .29: the title's hand-over value is this program's direct-memory cap in MiB (0 from an older title) */
+@@ -632,6 +648,8 @@ int main(void)
+         free(pair);
+     }
+     const int cef_budget = pw_children_switch_on(getenv(PW_CEF_BUDGET_ENV));
++    renderer = renderer_requested && cef_budget;
++    if (renderer) renderer_floor = pw_priority_ceiling_floor(getenv("PW_THREAD_PRIORITY_CEILING"));
+     AT(3, "environment set, %u of %u", (unsigned)env_set, (unsigned)boot.envc);
+     /* runtime .30: past the title's slice, up to the game's PW_CHILD_DMEM_LIMIT_MIB (default 1024 MiB) */
+     pw_child_dmem_ps5_set_limit((uint64_t)pw_child_dmem_limit_mib(getenv(PW_CHILD_DMEM_LIMIT_ENV)) << 20);
+diff --git a/native/child/pw_renderer_sched.h b/native/child/pw_renderer_sched.h
+new file mode 100644
+index 0000000..b78cf9f
+--- /dev/null
++++ b/native/child/pw_renderer_sched.h
+@@ -0,0 +1,30 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_RENDERER_SCHED_H
++#define PW_RENDERER_SCHED_H
++#include "../../wine/ps5/threads/pw_thread_priority.h"
++#include <pthread.h>
++#include <sched.h>
++
++/* Wine 1134 has a registry in the title only. A renderer registers here
++ * instead. Apply the normal band locally, never raising a lower priority.
++ * The loader's control loop and non-renderer processes keep their policy. */
++enum { PW_RR_OK = 1, PW_RR_FIFO = 2, PW_RR_OTHER = 4, PW_RR_ERROR = 8 };
++
++static inline unsigned pw_renderer_schedule(pthread_t thread, int floor)
++{
++    struct sched_param param = {0};
++    int policy;
++    if (!floor) return 0;
++    if (pthread_getschedparam(thread, &policy, &param)) return PW_RR_ERROR;
++    if (policy != SCHED_FIFO && policy != SCHED_RR) return PW_RR_OTHER;
++    unsigned flags = policy == SCHED_FIFO ? PW_RR_FIFO : 0;
++    int target = pw_priority_under_ceiling(8, floor);
++    if (param.sched_priority > target) target = param.sched_priority;
++    if (policy == SCHED_RR && param.sched_priority == target) return PW_RR_OK;
++    param.sched_priority = target;
++    if (pthread_setschedparam(thread, SCHED_RR, &param) ||
++        pthread_getschedparam(thread, &policy, &param) ||
++        policy != SCHED_RR || param.sched_priority != target) return flags | PW_RR_ERROR;
++    return flags | PW_RR_OK;
++}
++#endif
+diff --git a/native/pw_children_run.c b/native/pw_children_run.c
+index 645f070..a9f5279 100644
+--- a/native/pw_children_run.c
++++ b/native/pw_children_run.c
+@@ -52,6 +52,11 @@ typedef struct Child {
+     int output_closed;
+     uint64_t resident, mappings;
+     uint32_t wine_threads;
++    struct {
++        unsigned reports, polls, state, rr;
++        int floor;
++        int64_t cpu;
++    } renderer;
+     int stopping;
+     struct pw_children_lines out;
+     pthread_mutex_t send_lock;
+@@ -314,7 +319,7 @@ static void send_locked_frame(Child *child, const struct pw_children_frame *fram
+     pthread_mutex_unlock(&child->send_lock);
+ }
+ 
+-static void take_memory(Child *child, const void *payload)
++static void take_memory(Child *child, const struct pw_children_frame *frame, const void *payload)
+ {
+     struct pw_children_memory memory;
+     memcpy(&memory, payload, sizeof(memory));
+@@ -322,6 +327,12 @@ static void take_memory(Child *child, const void *payload)
+     child->resident = memory.resident;
+     child->mappings = memory.mappings;
+     child->wine_threads = memory.threads;
++    if (child->cef_role == PW_CEF_RENDERER) {
++        child->renderer.reports++;
++        child->renderer.floor = frame->value;
++        child->renderer.cpu = frame->extra > 0 ? frame->extra - 1 : -1;
++        child->renderer.rr = memory.reserved;
++    }
+     pthread_mutex_unlock(&lock);
+ }
+ 
+@@ -545,7 +556,7 @@ static int control_frame(Child *child, const struct pw_children_frame *frame, co
+         result = -1;
+         break;
+     case PW_CHILDREN_MEMORY:
+-        take_memory(child, payload);
++        take_memory(child, frame, payload);
+         break;
+     case PW_CHILDREN_SPAWN:
+         descendant(child, frame, payload, rights[0]);
+@@ -919,7 +930,8 @@ int pw_children_run_spawn(const struct pw_children_spawn *spawn)
+     {
+         const int fds[2] = { spawn->server_fd, pair[1] };
+         /* runtime .29: the value is the program's direct-memory cap in MiB (pw_children_dmem.h) */
+-        pw_children_frame_set(&frame, PW_CHILDREN_HANDOVER, (int32_t)config.child_dmem_mib, 0, 0);
++        pw_children_frame_set(&frame, PW_CHILDREN_HANDOVER, (int32_t)config.child_dmem_mib,
++                              role == PW_CEF_RENDERER ? PW_CHILDREN_RENDERER : 0, 0);
+         if (pw_children_io_send(link, &frame, NULL, fds, 2, 0)) { error = errno; goto fail; }
+     }
+     /* only once the loader holds them are the title's copies closed (pw_children_wire.h) */
+@@ -946,6 +958,8 @@ int pw_children_run_spawn(const struct pw_children_spawn *spawn)
+     child->klass = spawn->klass;
+     child->cef_role = role;
+     child->cef_id = starts;
++    memset(&child->renderer, 0, sizeof(child->renderer));
++    child->renderer.cpu = -1;
+     if (role == PW_CEF_RENDERER) child->cef_log = (PwCefLog){0};
+     child->threads = 1;
+     pthread_mutex_unlock(&lock);
+@@ -1065,19 +1079,44 @@ int pw_children_run_signal(pid_t pid, long tid, int signal)
+ 
+ int pw_children_run_cef_active(const struct pw_children_census *server)
+ {
++    struct Sample {
++        unsigned id, state, requests, idle, reports, rr;
++        int floor;
++        int64_t cpu;
++    } sample[PW_CHILDREN_RUNNING_HARD];
++    unsigned count = 0;
+     int active = 0;
+     if (!pw_children_census_v2(server)) return -1;
+     pthread_mutex_lock(&lock);
+     for (unsigned i = 0; i < PW_CHILDREN_RUNNING_HARD; i++) {
+-        const Child *c = &children[i];
++        Child *c = &children[i];
+         if (!c->used || c->ended || c->cef_role != PW_CEF_RENDERER) continue;
++        unsigned state = 0, requests = 0, idle = PW_CHILDREN_CENSUS_NEVER;
+         for (unsigned j = 0; j < server->listed && j < PW_CHILDREN_CENSUS_PROCESSES; j++) {
+             const struct pw_children_census_process *p = &server->process[j];
+-            if (p->pid == c->pid && p->threads && p->requests && p->idle_ms <= PW_CHILDREN_CENSUS_IDLE_MS)
+-                active = 1;
++            if (p->pid != c->pid || !p->threads) continue;
++            requests = p->requests;
++            idle = p->idle_ms;
++            if (requests && idle != PW_CHILDREN_CENSUS_NEVER)
++                state = idle <= PW_CHILDREN_CENSUS_IDLE_MS ? 1u : 2u;
++            if (state == 1) active = 1;
++            break;
+         }
++        /* The guard calls once a second. Include both edges of an idle
++         * period, with an independent heartbeat from the loader. */
++        if (c->renderer.polls++ % 5 == 0 || state != c->renderer.state)
++            sample[count++] = (struct Sample){c->cef_id, state, requests, idle, c->renderer.reports,
++                                              c->renderer.rr, c->renderer.floor, c->renderer.cpu};
++        c->renderer.state = state;
+     }
+     pthread_mutex_unlock(&lock);
++    for (unsigned i = 0; i < count; i++) {
++        const struct Sample *s = &sample[i];
++        say("PW_CEF progress=%u state=%u requests=%u idle_ms=%u reports=%u cpu_ms=%lld "
++            "floor=%d rr=%u fifo=%u other=%u errors=%u",
++            s->id, s->state, s->requests, s->idle, s->reports, (long long)s->cpu, s->floor,
++            s->rr & 255, (s->rr >> 8) & 255, (s->rr >> 16) & 255, s->rr >> 24);
++    }
+     return active;
+ }
+ 
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index f243c68..2e192ff 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -2495,6 +2495,10 @@ int main(int argc, char **argv)
+                 if (!strcmp(debug_env[i].name, PW_CEF_BUDGET_ENV)) budget = debug_env[i].value;
+             }
+             cef_budget = pw_cef_profile(launch.executable, helpers, budget, setenv);
++            /* The game's Windows threads share the normal band with the
++             * renderer. A later explicit profile entry still wins. */
++            if (cef_budget > 0 && setenv("PW_THREAD_PRIORITY_CEILING", "740", 0))
++                PS5LOG_LOG("PW_CEF ceiling_error=1");
+             if (cef_budget < 0) {
+                 PS5LOG_LOG("PW_CEF setup=0");
+                 leave_game("start-failed");
+diff --git a/tests/test_pw_children_run.c b/tests/test_pw_children_run.c
+index 69e39ec..b4fd25a 100644
+--- a/tests/test_pw_children_run.c
++++ b/tests/test_pw_children_run.c
+@@ -142,6 +142,8 @@ static void *fake_loader(void *arg)
+     /* the server socket works: one byte through it */
+     f->got_server = write(rights[0], "S", 1) == 1;
+     f->handover_value = frame.value;
++    if (f->mode == MODE_CEF) assert(frame.extra == PW_CHILDREN_RENDERER);
++    if (f->mode == MODE_NORMAL) assert(!frame.extra);
+     close(rights[0]);
+     pthread_mutex_lock(&mutex);
+     f->control = rights[1];
+@@ -194,11 +196,15 @@ static void *fake_loader(void *arg)
+         (void)pw_children_io_send(f->control, &frame, NULL, NULL, 0, 0);
+     } else if (f->mode != MODE_NO_READY) {
+         struct pw_children_memory memory = { 300ull << 20, 64ull << 20, 8ull << 20, 1234, 5, 0 };
+-        pw_children_frame_set(&frame, PW_CHILDREN_MEMORY, 0, 0, sizeof(memory));
++        if (f->mode == MODE_CEF) memory.reserved = pw_children_rr_counts(27, 24, 2, 1);
++        pw_children_frame_set(&frame, PW_CHILDREN_MEMORY, f->mode == MODE_CEF ? 740 : 0,
++                              f->mode == MODE_CEF ? 4301 : 0, sizeof(memory));
+         (void)pw_children_io_send(f->control, &frame, &memory, NULL, 0, 0);
+         pw_children_frame_set(&frame, PW_CHILDREN_READY, 0, 0, 0);
+         (void)pw_children_io_send(f->control, &frame, NULL, NULL, 0, 0);
+-        pw_children_frame_set(&frame, PW_CHILDREN_MEMORY, 0, 0, sizeof(memory));
++        if (f->mode == MODE_CEF) memory.reserved = pw_children_rr_counts(27, 24, 2, 1);
++        pw_children_frame_set(&frame, PW_CHILDREN_MEMORY, f->mode == MODE_CEF ? 740 : 0,
++                              f->mode == MODE_CEF ? 4301 : 0, sizeof(memory));
+         memory.resident = 310ull << 20;
+         (void)pw_children_io_send(f->control, &frame, &memory, NULL, 0, 0);
+         /* runtime .31: a command line the program prints: its secret values never reach the log */
+@@ -822,11 +828,18 @@ static void test_cef(void)
+     assert(pw_children_run_cef_active(&server) == -1);
+     server.version = 2;
+     assert(pw_children_run_cef_active(&server) == 1);
++    assert(logged("progress=1 state=1 requests=10 idle_ms=20"));
++    assert(logged("cpu_ms=4300 floor=740 rr=27 fifo=24 other=2 errors=1"));
++    assert(pw_children_rr_counts(256,300,512,999) == UINT32_MAX);
+     server.process[0].idle_ms = PW_CHILDREN_CENSUS_NEVER;
+     assert(!pw_children_run_cef_active(&server));
+     server.process[0].idle_ms = 5001;
+     assert(!pw_children_run_cef_active(&server));
+     server.process[0].idle_ms = 0;
++    assert(logged("progress=1 state=2 requests=10 idle_ms=5001"));
++    server.process[0].requests++;
++    assert(pw_children_run_cef_active(&server));
++    assert(logged("progress=1 state=1 requests=11 idle_ms=0"));
+     server.process[0].pid++;
+     assert(!pw_children_run_cef_active(&server));
+     server.process[0].pid--;
+diff --git a/wine/ps5/children/pw_children_wire.h b/wine/ps5/children/pw_children_wire.h
+index 67d5123..8926254 100644
+--- a/wine/ps5/children/pw_children_wire.h
++++ b/wine/ps5/children/pw_children_wire.h
+@@ -101,6 +101,17 @@ struct pw_children_frame
+ };
+ _Static_assert( sizeof(struct pw_children_frame) == 24, "a control frame is part of the wire" );
+ 
++/* The bounded renderer uses existing fields only. HANDOVER.extra selects it.
++ * MEMORY.value: local RR floor. MEMORY.extra: process CPU ms + 1 (0 unknown).
++ * MEMORY.reserved: four saturating registration counters, low byte first.
++ * Old peers leave these fields zero or ignore them. */
++enum { PW_CHILDREN_RENDERER = 1 };
++static inline uint32_t pw_children_rr_counts(unsigned ok, unsigned fifo, unsigned other, unsigned failed)
++{
++    return (ok > 255 ? 255u : ok) | ((fifo > 255 ? 255u : fifo) << 8) |
++           ((other > 255 ? 255u : other) << 16) | ((failed > 255 ? 255u : failed) << 24);
++}
++
+ /* What a loader reports every few seconds (P3): its process's memory, from
+  * its ntdll (__wine_ps5_memory_stats, __wine_virtual_stats) and the kernel.
+  * PW_CHILDREN_MEMORY_UNKNOWN: not read. */
+-- 
+2.55.0
+
