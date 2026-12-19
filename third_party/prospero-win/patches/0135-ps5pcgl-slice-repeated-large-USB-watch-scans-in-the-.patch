@@ -1,0 +1,303 @@
+From 052acd96bec722f3c2cd8b8473ca607628abb6f4 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sat, 19 Dec 2026 19:24:45 +0100
+Subject: [PATCH] ps5pcgl: slice repeated large USB watch scans in the BeamNG
+ CEF profile (Wine 1294)
+
+---
+ ...rver-ps5-slice-large-usb-watch-scans.patch | 283 ++++++++++++++++++
+ 1 file changed, 283 insertions(+)
+ create mode 100644 wine/patches/1294-server-ps5-slice-large-usb-watch-scans.patch
+
+diff --git a/wine/patches/1294-server-ps5-slice-large-usb-watch-scans.patch b/wine/patches/1294-server-ps5-slice-large-usb-watch-scans.patch
+new file mode 100644
+index 0000000..1813fc8
+--- /dev/null
++++ b/wine/patches/1294-server-ps5-slice-large-usb-watch-scans.patch
+@@ -0,0 +1,283 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Sat, 19 Dec 2026 18:24:45 +0000
++Subject: [PATCH] server: split recurring large USB directory scans into short
++ turns on PS5.
++
++In a BeamNG.drive CEF profile a synchronous scan of 16847 USB entries occupied the server for about 0.8 seconds at a time. For recurring scans in this profile, walk large trees in batches. A single owner holds at most one stream. Keep the last complete snapshot until the new one is ready and drop pending work on errors, relocation or close. Initial listings, small trees and other profiles keep the old scheduling. No change off PS5.
++---
++ server/change.c | 147 ++++++++++++++++++++++++++++++++++++++++++++++++
++ 1 file changed, 147 insertions(+)
++
++diff --git a/server/change.c b/server/change.c
++index 95b7658..2f9c463 100644
++--- a/server/change.c
+++++ b/server/change.c
++@@ -1143,44 +1143,58 @@ struct poll_item
++     ino_t   ino;
++     mode_t  mode;
++     off_t   size;
++     time_t  mtime;
++     long    mtime_nsec;
++ };
++ 
++ /* PS5 PC Game Launcher (Wine patch 1127, from Playden's Wine 1019): every
++  * watch is listed by one timer, in turn, instead of each by its own: a tick
++  * lists the watches that are due, least recently listed first, and is armed
++  * again for the earliest one due. With PW_DIR_WATCH=1 a tick spends at most
++  * its budget (pw_dir_poll_budget_us) and those left wait for the next tick,
++  * PW_DIR_POLL_MIN_INTERVAL later: Java's watch service keeps a watch on each
++  * folder it is given, and Project Zomboid gives it the 1704 folders of its
++  * media tree. Many watches are then each listed less often, and a change
++  * takes longer to be reported. */
+++/* Only one large USB tree holds a directory stream between server turns.
+++ * The saved paths belong to the pending listing, never to the last snapshot. */
+++struct poll_slice
+++{
+++    DIR *stream;
+++    char *base, *directory;
+++    const char *relative;
+++    struct poll_item *items;
+++    unsigned int count, capacity, cursor, depth;
+++    long long work_us;
+++};
+++static struct poll_watch *poll_owner;
+++
++ struct poll_watch
++ {
++     struct list          entry;     /* entry in poll_watches, least recently listed first */
++     struct dir          *dir;       /* the directory watched */
++     struct poll_item    *items;     /* its last listing, sorted by path */
++     unsigned int         count;
++     unsigned int         listed;    /* has a complete listing to compare the next one with */
++     timeout_t            interval;  /* time between two listings */
++     timeout_t            due;       /* when it is next to be listed */
++     unsigned int         cookie;
++     unsigned int         queued_bytes, overflow;
++     unsigned int         usb, noisy_scans;
+++    struct poll_slice   *slice;
++     int                  vnode;     /* its descriptor in vnode_queue (Wine patch 1128), or -1 */
++ };
++ 
++ static struct list poll_watches = LIST_INIT( poll_watches );
++ static struct timeout_user *poll_timer;
++ static timeout_t poll_timer_when;
++ 
++ static void poll_free_items( struct poll_item *items, unsigned int count )
++ {
++     unsigned int i;
++     for (i = 0; i < count; i++) free( items[i].path );
++     free( items );
++ }
++ 
++ static int poll_add_item( struct poll_item **items, unsigned int *count, unsigned int *size,
++                           const char *path, const struct stat *st )
++@@ -1429,42 +1443,174 @@ static int poll_list( struct dir *dir, struct poll_item **items, unsigned int *c
++         *items = NULL;
++         *count = 0;
++         return -1;
++     }
++     if (*items) qsort( *items, *count, sizeof(**items), poll_compare );
++     return 0;
++ }
++ 
++ static long long poll_elapsed_us( const struct timespec *since )
++ {
++     struct timespec now;
++ 
++     clock_gettime( CLOCK_MONOTONIC, &now );
++     return ((long long)(now.tv_sec - since->tv_sec) * 1000000000 + (now.tv_nsec - since->tv_nsec)) / 1000;
++ }
++ 
+++/* Wine 1294. A single whole scan of the USB game tree used to run on
+++ * the server thread for hundreds of milliseconds. Poll breadth first,
+++ * opening just one directory at a time. A partial scan is never published. */
+++#define PS5_SLICE_ENTRIES 128
+++#define PS5_SLICE_US 2000
+++#define PS5_SLICE_PAUSE (PW_DIR_POLL_TICKS_PER_SEC / 100)
+++
+++static void poll_slice_close( struct poll_slice *s )
+++{
+++    if (s->stream) closedir( s->stream );
+++    s->stream = NULL;
+++    free( s->directory );
+++    s->directory = NULL;
+++}
+++
+++static void poll_slice_drop( struct poll_watch *watch )
+++{
+++    struct poll_slice *s = watch->slice;
+++    if (!s) return;
+++    poll_slice_close( s );
+++    poll_free_items( s->items, s->count );
+++    free( s->base );
+++    free( s );
+++    watch->slice = NULL;
+++    poll_owner = NULL;
+++}
+++
+++/* Return 1 when complete, 0 to yield and -1 to discard and retry later. */
+++static int poll_slice_step( struct poll_watch *watch, const struct timespec *start )
+++{
+++    struct poll_slice *s = watch->slice;
+++    unsigned int turns = 0;
+++    do
+++    {
+++        struct dirent *entry;
+++        struct stat st;
+++        char *child, *full;
+++        size_t len;
+++        int ret;
+++
+++        if (!s->stream)
+++        {
+++            if (s->relative)
+++            {
+++                if (s->cursor == s->count || !watch->dir->subtree) return 1;
+++                if (!S_ISDIR(s->items[s->cursor].mode)) { ++s->cursor; continue; }
+++                s->relative = s->items[s->cursor++].path;
+++                s->depth = 1;
+++                for (const char *q = s->relative; *q; ++q) if (*q == '/') ++s->depth;
+++                if (s->depth > POLL_MAX_DEPTH) continue;
+++            }
+++            else s->relative = "";
+++            len = strlen( s->base ) + strlen( s->relative ) + 2;
+++            if (!(s->directory = malloc( len ))) return -1;
+++            snprintf( s->directory, len, "%s%s%s", s->base, *s->relative ? "/" : "", s->relative );
+++            if (!(s->stream = opendir( s->directory )))
+++            {
+++                int err = errno;
+++                poll_slice_close( s );
+++                if (err != ENOENT && err != ENOTDIR) return -1;
+++            }
+++            continue;
+++        }
+++        errno = 0;
+++        if (!(entry = readdir( s->stream )))
+++        {
+++            if (errno) return -1;
+++            poll_slice_close( s );
+++            continue;
+++        }
+++        if (!strcmp( entry->d_name, "." ) || !strcmp( entry->d_name, ".." )) continue;
+++        len = strlen( s->directory ) + strlen( entry->d_name ) + 2;
+++        if (!(full = malloc( len ))) return -1;
+++        snprintf( full, len, "%s/%s", s->directory, entry->d_name );
+++        child = full + strlen( s->base ) + 1;
+++        if (!lstat( full, &st ))
+++            ret = poll_add_item( &s->items, &s->count, &s->capacity, child, &st ) ? 0 : -1;
+++        else ret = errno == ENOENT || errno == ENOTDIR ? 0 : -1;
+++        free( full );
+++        if (ret) return ret;
+++    } while (++turns < PS5_SLICE_ENTRIES && poll_elapsed_us( start ) < PS5_SLICE_US);
+++    return 0;
+++}
+++
+++static void poll_slice_list( struct poll_watch *watch )
+++{
+++    struct timespec start;
+++    const char *base;
+++    struct poll_slice *s = watch->slice;
+++    int result;
+++
+++    watch->due = current_time + PS5_SLICE_PAUSE;
+++    if (poll_owner && poll_owner != watch) return;
+++    watch->due = current_time + PW_DIR_POLL_MAX_INTERVAL;
+++    if (!(base = get_fd_unix_name( watch->dir->fd ))) { poll_slice_drop( watch ); return; }
+++    if (s && strcmp( base, s->base )) { poll_slice_drop( watch ); return; }
+++    if (!s)
+++    {
+++        if (!(s = calloc( 1, sizeof(*s) ))) return;
+++        if (!(s->base = strdup( base ))) { free( s ); return; }
+++        poll_owner = watch;
+++        watch->slice = s;
+++    }
+++    clock_gettime( CLOCK_MONOTONIC, &start );
+++    result = poll_slice_step( watch, &start );
+++    s->work_us += poll_elapsed_us( &start );
+++    if (!result)
+++    {
+++        watch->due = current_time + PS5_SLICE_PAUSE;
+++        return;
+++    }
+++    if (result > 0)
+++    {
+++        if (s->items) qsort( s->items, s->count, sizeof(*s->items), poll_compare );
+++        poll_compare_lists( watch->dir, watch->items, watch->count, s->items, s->count );
+++        poll_free_items( watch->items, watch->count );
+++        watch->items = s->items;
+++        watch->count = s->count;
+++        s->items = NULL;
+++        s->count = 0;
+++        watch->interval = pw_dir_poll_interval( s->work_us );
+++        watch->due = current_time + watch->interval;
+++    }
+++    poll_slice_drop( watch );
+++}
+++
++ /* list a watch again, report what changed and set when it is next due; an
++  * incomplete listing is dropped, and the next complete one is compared with
++  * the last complete one */
++ static void poll_watch_list( struct poll_watch *watch )
++ {
++     struct dir *dir = watch->dir;
++     struct poll_item *items;
++     unsigned int count;
++     struct timespec before;
++ 
+++    if (watch->slice || (watch->usb && watch->listed && watch->count >= 4096 &&
+++                         getenv( "PW_CEF_BUDGET" ) && !strcmp( getenv( "PW_CEF_BUDGET" ), "1" )))
+++    {
+++        poll_slice_list( watch );
+++        return;
+++    }
++     clock_gettime( CLOCK_MONOTONIC, &before );
++     if (!poll_list( dir, &items, &count ))
++     {
++         if (watch->listed) poll_compare_lists( dir, watch->items, watch->count, items, count );
++         poll_free_items( watch->items, watch->count );
++         watch->items = items;
++         watch->count = count;
++         watch->listed = 1;
++     }
++     /* a listing that takes long is made less often: eight times as long between two */
++     watch->interval = pw_dir_poll_interval( poll_elapsed_us( &before ) );
++     watch->due = current_time + watch->interval;
++ }
++ 
++ static long long poll_budget_us(void)
++ {
++@@ -1615,32 +1761,33 @@ static void vnode_remove( struct poll_watch *watch )
++     /* a descriptor closed since (a dismounted volume) took its event with it, and its number may be another's */
++     if (get_fd_fixed_unix_fd( watch->dir->fd ) == watch->vnode)
++     {
++         EV_SET( &ev, watch->vnode, EVFILT_VNODE, EV_DELETE, 0, 0, NULL );
++         kevent( vnode_queue, &ev, 1, NULL, 0, NULL );
++     }
++     watch->vnode = -1;
++     vnode_watches--;
++ }
++ 
++ static void poll_watch_free( struct dir *dir )
++ {
++     struct poll_watch *watch = dir->poll;
++ 
++     if (!watch) return;
++     vnode_remove( watch );
+++    poll_slice_drop( watch );
++     list_remove( &watch->entry );
++     poll_free_items( watch->items, watch->count );
++     free( watch );
++     dir->poll = NULL;
++     if (list_empty( &poll_watches ) && poll_timer)
++     {
++         remove_timeout_user( poll_timer );
++         poll_timer = NULL;
++     }
++ }
++ 
++ static int inotify_adjust_changes( struct dir *dir )
++ {
++     struct poll_watch *watch;
++ 
++     if (dir->poll) return 1;
+-- 
+2.55.0
+

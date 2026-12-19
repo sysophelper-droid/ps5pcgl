@@ -14,7 +14,7 @@
     "title_id": "PPSA99995"
   },
   "fork": {
-    "runtime_version": "0.2.0-ps5pcgl.42",
+    "runtime_version": "0.2.0-ps5pcgl.43",
     "upstream_runtime_version": "0.2.0",
     "capabilities": [
       "return",
@@ -51,8 +51,8 @@
       "stall_hint",
       "pad_switch"
     ],
-    "eboot_sha256": "62a3d648b05ea9a41aa7e92337c88075b93d8208d26abfa1c050d8c6cf513a66",
-    "eboot_build_id": "212e6901ad36bc29f9d7ac4829193c71db15f6f8",
+    "eboot_sha256": "eea19ecf47eb1a0f90b11c2bf96ebb47afe577705fb471d2cee4fff9e3514749",
+    "eboot_build_id": "052acd96bec722f3c2cd8b8473ca607628abb6f4",
     "child_loader_sha256": "b0f22107c99b6e5148d9e8191b6fb9af00e7e76eb42ec4ca024f535614ed262d",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
@@ -913,6 +913,18 @@
         "sha256": "c7719a7e5b5364d651473fe8fe9fa5d8dccc1d82aa10484e8f6cb1258c93617f",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: report bounded BeamNG renderer errors and census recovery",
         "capabilities": []
+      },
+      {
+        "file": "0134-ps5pcgl-bound-USB-directory-notifications-after-mass.patch",
+        "sha256": "0afc00fbd393b9a62d5bd528bc9c2288fb8a83291ae617a0c5a140778afdeff0",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: bound USB directory notifications after mass renumbering (Wine 1293)",
+        "capabilities": []
+      },
+      {
+        "file": "0135-ps5pcgl-slice-repeated-large-USB-watch-scans-in-the-.patch",
+        "sha256": "ef8e4fcca8f3ba20fe8d2d1c8b25d8735de82e9f491ebd9b6536ffaa828349d9",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: slice repeated large USB watch scans in the BeamNG CEF profile (Wine 1294)",
+        "capabilities": []
       }
     ],
     "not_carried": {
@@ -971,7 +983,8 @@
       "0.2.0-ps5pcgl.38",
       "0.2.0-ps5pcgl.39",
       "0.2.0-ps5pcgl.40",
-      "0.2.0-ps5pcgl.41"
+      "0.2.0-ps5pcgl.41",
+      "0.2.0-ps5pcgl.42"
     ],
     "previous": {
       "0.2.0-ps5steam.2": {
@@ -1152,6 +1165,11 @@
         "eboot_sha256": "897ebdf82eead4747750c4c76295ad0a1b90d1ff2c519152db33ccb46f213636",
         "eboot_build_id": "824e5fb3bbea6d6dc4768538057bfa84151d7b01",
         "child_loader_sha256": "b0f22107c99b6e5148d9e8191b6fb9af00e7e76eb42ec4ca024f535614ed262d"
+      },
+      "0.2.0-ps5pcgl.42": {
+        "eboot_sha256": "62a3d648b05ea9a41aa7e92337c88075b93d8208d26abfa1c050d8c6cf513a66",
+        "eboot_build_id": "212e6901ad36bc29f9d7ac4829193c71db15f6f8",
+        "child_loader_sha256": "b0f22107c99b6e5148d9e8191b6fb9af00e7e76eb42ec4ca024f535614ed262d"
       }
     }
   },
@@ -1209,7 +1227,7 @@
       "note": "wineboot writes timestamps into the registry; every build has another zip digest. The reference digest is the 2026-10-25 build tested with src/runtime_prospero.c.",
       "content_version": "0.2.0-ps5steam.1",
       "content_zip_sha256": "3a0e7209c7fdf789cf592c052b69038f01c434a435fabfa0424c1f1e90a34468",
-      "zip_sha256": "9a97b70c17ca3b1dd94fa8b727c691c914b850389b222ec09ddba06a9be891d5",
+      "zip_sha256": "4c9b29c84c0ac2cdc2da751cfe05e7d39567e57e064bd85d10bd2179dbf29225",
       "previous_zip_sha256": {
         "0.2.0-ps5steam.2": "3c71fccd6dd25b2a64baf1b06a215ab196a717641aa69c0d295a92f7354d2b89",
         "0.2.0-ps5steam.3": "0779e0531c95f81cdaf2b69a39754bb5b0644c31c4583323ae34892053217eae",
@@ -1250,7 +1268,8 @@
         "0.2.0-ps5pcgl.38": "00d148e19228797b4bc39efb6eb0bc9bf4b174d6879673ddb01a2a9711cfb28a",
         "0.2.0-ps5pcgl.39": "61054e2735771d800c64f549012422f76ac08ea3b1bd5a0b97c6ec3ae4e93de9",
         "0.2.0-ps5pcgl.40": "72dbb1426ba1d9e7795e97772b2c2db7ca124f5b5e3759daca5435ee6e74af19",
-        "0.2.0-ps5pcgl.41": "706475ddebd43aef2ad910d3220c57c2650e1654fb8754cefe40249e65f29ae6"
+        "0.2.0-ps5pcgl.41": "706475ddebd43aef2ad910d3220c57c2650e1654fb8754cefe40249e65f29ae6",
+        "0.2.0-ps5pcgl.42": "9a97b70c17ca3b1dd94fa8b727c691c914b850389b222ec09ddba06a9be891d5"
       },
       "previous_retag_reason": "0.2.0-ps5steam.3 changes the title, ntdll.prx, xinput1_3.prx and the PE modules ntdll, xinput1_3 (i386, x86_64) and wow64win (x86_64): everything a host Wine with the new Wine patches 0474-0476 would write differently into the prefix is a builtin PE placeholder (system32/syswow64 ntdll.dll, xinput1_3.dll, wow64win.dll), which Wine's loader replaces with the runtime's own module from win/wine/lib/wine (unix/loader.c load_builtin); wineboot runs none of the changed code (PW_DUALSENSE unset, xinput has no registration, no hardware input from 32-bit code), so the registry and every other file stay; the template files of 0.2.0-ps5steam.1 are kept byte for byte under the new version (D13)",
       "registries": [
@@ -1332,7 +1351,9 @@
       "derivation_0.2.0-ps5pcgl.41": "template-overlay: the 0.2.0-ps5pcgl.40 template files under 0.2.0-ps5pcgl.41 (no prefix content changes)",
       "files_0.2.0-ps5pcgl.41": 1934,
       "derivation_0.2.0-ps5pcgl.42": "template-overlay: the 0.2.0-ps5pcgl.41 template files under 0.2.0-ps5pcgl.42 (no prefix content changes)",
-      "files_0.2.0-ps5pcgl.42": 1934
+      "files_0.2.0-ps5pcgl.42": 1934,
+      "derivation_0.2.0-ps5pcgl.43": "template-overlay: the 0.2.0-ps5pcgl.42 template files under 0.2.0-ps5pcgl.43 (no prefix content changes)",
+      "files_0.2.0-ps5pcgl.43": 1934
     }
   },
   "files_sha256": {
@@ -1393,8 +1414,8 @@
       }
     ],
     "wine_series": {
-      "patches": 292,
-      "sha256": "bea6da9e48abc0bdd6849206935d3dbfdedb036b9090ce354d3cca92c34ca783",
+      "patches": 294,
+      "sha256": "c2934970c858da9705e2e301f6ed877f5816971e16b2287945cd198856349828",
       "added": [
         "0603 (upstream #688)",
         "0474, 0475, 0476 (PC5 0004)",
@@ -1442,7 +1463,8 @@
         "1290-1292 (the fork's 0122, EXPERIMENTAL: with PW_SUD=1 kstuff-ng's Syscall User Dispatch for Denuvo's direct system calls, probed and fail closed, the game closed (exit 93) when kstuff-ng refuses a thread after the switch, PC5 Wine 1058 + 1069 by youss17x; the eight NT functions off the PS5 kernel table's empty slots for every game, PC5 1064/1072/1075/1083 - ntdll.dll and wow64.dll change with them; PW_CPU_CORES=4|6|8 lowers the reported core count, ours; wine/ps5/sud/pw_sud.h)",
         "1280-1281 (fork 0125-0126: [overlay] pad_switch = on lets the player choose an Xbox controller, DualSense or DualShock 4 during play. xinput1_3 changes HID devices on request and ntdll loads it for the switch.)",
         "1282 (fork 0128: xinput1_3 keeps the title's fixed HID if switching is unavailable. The sink retains early Sony reports until confirmation.)",
-        "1283 (the fork's 0130: ntdll reserves a 192 GiB address space for BeamNG.drive's CEF helper processes when the title sets PW_CEF_BUDGET=1, logged as PW_CEF_RESERVE ok=%u; every other game unchanged)"
+        "1283 (the fork's 0130: ntdll reserves a 192 GiB address space for BeamNG.drive's CEF helper processes when the title sets PW_CEF_BUDGET=1, logged as PW_CEF_RESERVE ok=%u; every other game unchanged)",
+        "1293-1294 (fork 0134-0135: bound directory change records, detect USB file renumbering and slice large recurring BeamNG scans.)"
       ],
       "previous": {
         "0.2.0-ps5steam.2": {
@@ -1585,6 +1607,10 @@
         "0.2.0-ps5pcgl.40": {
           "patches": 291,
           "sha256": "ff07be2c442d12c7755e36cf70cf8b212cb98c5850ab0f8387da5e0ede8645b3"
+        },
+        "0.2.0-ps5pcgl.42": {
+          "patches": 292,
+          "sha256": "bea6da9e48abc0bdd6849206935d3dbfdedb036b9090ce354d3cca92c34ca783"
         }
       },
       "control_patches": 88,
@@ -1800,7 +1826,7 @@
       "i386-windows/xaudio2_9.dll": "0af9205d21860250e89b15005b915b36603454b43d9b7e3ceb28fbbad954d0bc",
       "x86_64-windows/mciavi32.dll": "ea6ad534579bbe4eb4366e9d8af948e1ee15a6eb2538322610e9d464502a76d8",
       "i386-windows/mciavi32.dll": "0fc45cc3283c34acc617e76aae13268874ff179a048853c97efeb866a959a702",
-      "x86_64-unix/wineserver.prx": "aa27f657d870d49adfd30a04ab5b2b81d946cd3b74758f8bd0d6ffea5930c3d6",
+      "x86_64-unix/wineserver.prx": "7980040e42d5a7214c8e16d130b671ed6c351cab9d3bf896fc5797296201ceb9",
       "x86_64-windows/kernelbase.dll": "4f0768c3684e3171a662ac28587b325955c56ef3c3a4d925864464eb09548649",
       "i386-windows/kernelbase.dll": "57a4dd8d71cba85e7ccce82b04f7fe073d91797f489b2095ea4336a2acff2312",
       "x86_64-windows/d3d9.dll": "f957d5e00c9d7e4c40a2c79e4b5c23eb260074703f2847cee95429b08cc6e467",
@@ -1960,7 +1986,7 @@
       "i386-windows/xaudio2_9.dll": 1585813,
       "x86_64-windows/mciavi32.dll": 413627,
       "i386-windows/mciavi32.dll": 352689,
-      "x86_64-unix/wineserver.prx": 800123,
+      "x86_64-unix/wineserver.prx": 802971,
       "x86_64-windows/kernelbase.dll": 6088408,
       "i386-windows/kernelbase.dll": 4958448,
       "x86_64-windows/d3d9.dll": 2085847,
@@ -2339,6 +2365,11 @@
         "date": "2026-12-19",
         "changed_vs_0.2.0-ps5pcgl.41": "Fork 0133 (BeamNG.drive #8): bounded renderer diagnostics, CEF process counters and census recovery. Wine unchanged.",
         "wine_series": "292 patches, bea6da9e48abc0bdd6849206935d3dbfdedb036b9090ce354d3cca92c34ca783"
+      },
+      "runtime_0.2.0-ps5pcgl.43": {
+        "date": "2026-12-19",
+        "changed_vs_0.2.0-ps5pcgl.42": "Fork 0134-0135 (BeamNG.drive #8): Wine 1293-1294 only change wineserver.prx. Bound PS5 directory notifications, recognize USB file renumbering and slice large recurring scans in the BeamNG CEF profile.",
+        "wine_series": "294 patches, c2934970c858da9705e2e301f6ed877f5816971e16b2287945cd198856349828"
       }
     },
     "previous_modules_sha256": {
@@ -3267,6 +3298,9 @@
       "0.2.0-ps5pcgl.40": {
         "x86_64-unix/ntdll.prx": "a3d9930e100cb0a0fe5633e8bbf4785e5bc59e9112ff2a4f22eeced84b250aba",
         "x86_64-unix/ntdll.prx.elf": "badde61285013ca9da7d4c065377ffb4893687834fcda61dc0d1262736760f72"
+      },
+      "0.2.0-ps5pcgl.42": {
+        "x86_64-unix/wineserver.prx": "aa27f657d870d49adfd30a04ab5b2b81d946cd3b74758f8bd0d6ffea5930c3d6"
       }
     },
     "not_shipped_changed": {
