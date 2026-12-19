@@ -42,12 +42,37 @@ The game kept querying XInput. Vulkan counted 20,012 presentations. Neither meas
 that the UI responded to the controller. Sampled free flexible memory stayed at or above 218 MiB.
 There were no direct allocation failures or reports of renderer loss. The cause of the hang remains unknown.
 
-The local build drops forced `process-per-site` and `renderer-process-limit=1` for the CEF 150 byte string API.
+Build `9ddf5d86bad8` drops forced `process-per-site` and `renderer-process-limit=1` for the CEF 150 byte string API.
 Browser stage 6 only reports the presence of these switches (bits 1 and 2). Patch 0136 logs aggregate
 `PW_WINE64 pad_stats` counters every 300 ticks in the BeamNG profile. The `fresh` field counts the first
 connected sample and subsequent samples with a changed device timestamp. Empty reads, errors, system
 interceptions and disconnected samples have separate counters. The record omits button values, device
 timestamps and player identifiers.
+
+### Repeat with two renderers
+
+The PS5 ran app 1.4.8 `9ddf5d86bad8` and host .42 `2f1a04a1ba59` with the same Low profile.
+We verified the digests of all ten app files, both host copies, the manifest and the Wine server.
+CEF reported `0:6:00` and started two renderers. The menu opened at 31.78 s and the Freeroam
+map list at 45.34 s. The player reported a frozen picture and an unresponsive PS button.
+We stopped after this run.
+
+The final live reading covered 2,700 native controller polls and 30,770 fresh samples.
+No empty reads, errors, system interceptions or disconnects were recorded. Free flexible memory
+was 215 MiB. There were no direct allocation failures or renderer errors before contact was lost.
+The map list hang occurred with both one and two renderers.
+
+After restart we recovered 2,393 consecutive records covering 121.46 s of host activity. Over about
+70 s after opening the list, fresh samples increased from 30,770 to 77,947 without errors, empty reads,
+disconnects or system interceptions. XInput queries increased from 1,132 to 5,281 and Vulkan presentations
+from 1,157 to 5,307. Sampled free flexible memory stayed at or above 210 MiB. A changed sample timestamp
+does not establish that the game received a particular button press.
+
+In both Freeroam trials the CEF renderer with 27 threads went at least 5 s without sending a request
+to the Wine server. The `PW_CHILDREN idle` record appeared 6.03 s after the list opened on the first run
+and 5.93 s on the second. In the direct Smallgrid launch log only other helpers had such a record.
+The host reports inactivity once per process. This record cannot establish whether communication
+resumed or why the display and PS button stopped responding.
 
 ## Starting on Smallgrid
 
@@ -273,7 +298,7 @@ The repeated two-second music interruptions matched the old scan interval. We di
 
 ## Current local .42 package
 
-App 1.4.8 `9ddf5d86bad8` pins the local .42 runtime with patch 0136. This pair has not been tested on PS5.
+App 1.4.8 `9ddf5d86bad8` pins the local .42 runtime with patch 0136. See the Freeroam trial above.
 The incremental build recompiled `server/change.o` and relinked the server. The other 157 modules matched .41.
 Rebuilding the server from the exported patches gave identical bytes. Each host variant and archive was built
 once. The verified .42 template was reused.

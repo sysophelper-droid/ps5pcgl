@@ -42,11 +42,36 @@ Gra nadal pytała o stan XInput. Licznik Vulkan osiągnął 20 012 prezentacji. 
 nie potwierdza reakcji interfejsu na pad. Zostało co najmniej 218 MiB pamięci elastycznej w próbkach,
 bez błędów alokacji pamięci bezpośredniej i bez zgłoszenia utraty renderera. Przyczyna zawieszenia pozostaje otwarta.
 
-W lokalnym buildzie wycofano wymuszanie `process-per-site` i `renderer-process-limit=1` dla bajtowego API CEF 150.
+W buildzie `9ddf5d86bad8` wycofano wymuszanie `process-per-site` i `renderer-process-limit=1` dla bajtowego API CEF 150.
 Etap 6 przeglądarki raportuje tylko obecność tych opcji (bity 1 i 2). Łatka 0136 zapisuje w profilu BeamNG
 co 300 cykli zbiorcze liczniki `PW_WINE64 pad_stats`. Pole `fresh` zlicza pierwszą próbkę podłączonego pada
 i kolejne ze zmienionym czasem urządzenia. Osobno widać puste odczyty, błędy, próbki przejęte przez system
 i rozłączenia. Wpis nie zawiera przycisków, czasu urządzenia ani identyfikatorów gracza.
+
+### Powtórzenie z dwoma rendererami
+
+Na PS5 z aplikacją 1.4.8 `9ddf5d86bad8` i hostem .42 `2f1a04a1ba59` zachowano ten sam profil Low.
+Sprawdzono sumy dziesięciu plików aplikacji, obu kopii hosta, manifestu i serwera Wine.
+CEF zgłosił `0:6:00` i uruchomił dwa renderery. Menu otworzyło się po 31,78 s,
+a lista map Freeroam po 45,34 s. Gracz zgłosił zatrzymanie obrazu i brak reakcji przycisku PS.
+Nie uruchamiano ponownie gry.
+
+Ostatni odczyt na żywo obejmował 2700 wywołań odczytu pada i 30 770 świeżych próbek.
+Nie było pustych odczytów, błędów, przejęcia przez system ani rozłączeń. Pozostawało 215 MiB
+pamięci elastycznej. Przed utratą połączenia nie wystąpił błąd alokacji pamięci bezpośredniej
+ani błąd renderera. Zawieszenie na liście map wystąpiło przy jednym i przy dwóch rendererach.
+
+Po restarcie odzyskano 2393 kolejne wpisy z 121,46 s pracy hosta. Przez około 70 s po otwarciu
+listy licznik świeżych próbek wzrósł z 30 770 do 77 947, bez błędów, pustych odczytów, rozłączeń
+ani przejęcia przez system. Licznik zapytań XInput wzrósł z 1132 do 5281, a prezentacji Vulkan
+z 1157 do 5307. Próbki pamięci elastycznej wskazywały co najmniej 210 MiB wolnego miejsca.
+Zmiana czasu próbki nie oznacza, że gra otrzymała konkretne naciśnięcie przycisku.
+
+W obu próbach Freeroam proces renderera CEF z 27 wątkami nie wysłał żądania do serwera Wine
+przez co najmniej 5 s. Wpis `PW_CHILDREN idle` pojawił się 6,03 s po otwarciu listy w pierwszej
+próbie i 5,93 s w drugiej. W logu bezpośredniego startu Smallgrid taki wpis dotyczył tylko
+innych pomocników. Host raportuje bezczynność raz na proces. Wpis nie rozstrzyga, czy renderer
+wznowił komunikację ani co spowodowało utratę obrazu i reakcji przycisku PS.
 
 ## Uruchomienie na Smallgrid
 
@@ -271,7 +296,7 @@ Przerwy w muzyce co dwie sekundy odpowiadały odstępowi między skanami. Nie po
 
 ## Bieżący pakiet lokalny .42
 
-Aplikacja 1.4.8 `9ddf5d86bad8` wskazuje lokalny runtime .42 z łatką 0136. Nie testowano tego zestawu na PS5.
+Aplikacja 1.4.8 `9ddf5d86bad8` wskazuje lokalny runtime .42 z łatką 0136. Wynik próby Freeroam opisano powyżej.
 Z kopii drzewa Wine ponownie zbudowano `server/change.o` i serwer. Pozostałe 157 modułów zachowało sumy z .41.
 Druga kompilacja serwera z wyeksportowanych łatek dała identyczny wynik. Oba warianty hosta i archiwa zbudowano
 po jednym razie. Wykorzystano ponownie zweryfikowany szablon .42.
