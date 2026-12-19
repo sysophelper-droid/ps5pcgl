@@ -14,7 +14,7 @@
     "title_id": "PPSA99995"
   },
   "fork": {
-    "runtime_version": "0.2.0-ps5pcgl.41",
+    "runtime_version": "0.2.0-ps5pcgl.42",
     "upstream_runtime_version": "0.2.0",
     "capabilities": [
       "return",
@@ -51,8 +51,8 @@
       "stall_hint",
       "pad_switch"
     ],
-    "eboot_sha256": "897ebdf82eead4747750c4c76295ad0a1b90d1ff2c519152db33ccb46f213636",
-    "eboot_build_id": "824e5fb3bbea6d6dc4768538057bfa84151d7b01",
+    "eboot_sha256": "62a3d648b05ea9a41aa7e92337c88075b93d8208d26abfa1c050d8c6cf513a66",
+    "eboot_build_id": "212e6901ad36bc29f9d7ac4829193c71db15f6f8",
     "child_loader_sha256": "b0f22107c99b6e5148d9e8191b6fb9af00e7e76eb42ec4ca024f535614ed262d",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
@@ -907,6 +907,12 @@
         "sha256": "83828fd458578cf6b1d43d85072460c1aedaa98e582522490fd3bb89e1d87ae2",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: resume BeamNG guards safely and coordinate CEF shutdown",
         "capabilities": []
+      },
+      {
+        "file": "0133-ps5pcgl-report-bounded-BeamNG-renderer-errors-and-ce.patch",
+        "sha256": "c7719a7e5b5364d651473fe8fe9fa5d8dccc1d82aa10484e8f6cb1258c93617f",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: report bounded BeamNG renderer errors and census recovery",
+        "capabilities": []
       }
     ],
     "not_carried": {
@@ -964,7 +970,8 @@
       "0.2.0-ps5pcgl.37",
       "0.2.0-ps5pcgl.38",
       "0.2.0-ps5pcgl.39",
-      "0.2.0-ps5pcgl.40"
+      "0.2.0-ps5pcgl.40",
+      "0.2.0-ps5pcgl.41"
     ],
     "previous": {
       "0.2.0-ps5steam.2": {
@@ -1140,6 +1147,11 @@
         "eboot_sha256": "37c170ec026219831d5e614ff71ea5bd8bc85313a1ada3fd9fa00b414ad0bf47",
         "eboot_build_id": "aa924869e60839c522a166a3ab5c602ef62c85fa",
         "child_loader_sha256": "d9f18517206b0f2f171b02e47f34304c7dd79cd102379346d26476b08b7648a5"
+      },
+      "0.2.0-ps5pcgl.41": {
+        "eboot_sha256": "897ebdf82eead4747750c4c76295ad0a1b90d1ff2c519152db33ccb46f213636",
+        "eboot_build_id": "824e5fb3bbea6d6dc4768538057bfa84151d7b01",
+        "child_loader_sha256": "b0f22107c99b6e5148d9e8191b6fb9af00e7e76eb42ec4ca024f535614ed262d"
       }
     }
   },
@@ -1197,7 +1209,7 @@
       "note": "wineboot writes timestamps into the registry; every build has another zip digest. The reference digest is the 2026-10-25 build tested with src/runtime_prospero.c.",
       "content_version": "0.2.0-ps5steam.1",
       "content_zip_sha256": "3a0e7209c7fdf789cf592c052b69038f01c434a435fabfa0424c1f1e90a34468",
-      "zip_sha256": "706475ddebd43aef2ad910d3220c57c2650e1654fb8754cefe40249e65f29ae6",
+      "zip_sha256": "9a97b70c17ca3b1dd94fa8b727c691c914b850389b222ec09ddba06a9be891d5",
       "previous_zip_sha256": {
         "0.2.0-ps5steam.2": "3c71fccd6dd25b2a64baf1b06a215ab196a717641aa69c0d295a92f7354d2b89",
         "0.2.0-ps5steam.3": "0779e0531c95f81cdaf2b69a39754bb5b0644c31c4583323ae34892053217eae",
@@ -1237,7 +1249,8 @@
         "0.2.0-ps5pcgl.37": "c819845ac1fcc016c90bb394e7c694072bb5facf84ab5e7d0dcab01303a23386",
         "0.2.0-ps5pcgl.38": "00d148e19228797b4bc39efb6eb0bc9bf4b174d6879673ddb01a2a9711cfb28a",
         "0.2.0-ps5pcgl.39": "61054e2735771d800c64f549012422f76ac08ea3b1bd5a0b97c6ec3ae4e93de9",
-        "0.2.0-ps5pcgl.40": "72dbb1426ba1d9e7795e97772b2c2db7ca124f5b5e3759daca5435ee6e74af19"
+        "0.2.0-ps5pcgl.40": "72dbb1426ba1d9e7795e97772b2c2db7ca124f5b5e3759daca5435ee6e74af19",
+        "0.2.0-ps5pcgl.41": "706475ddebd43aef2ad910d3220c57c2650e1654fb8754cefe40249e65f29ae6"
       },
       "previous_retag_reason": "0.2.0-ps5steam.3 changes the title, ntdll.prx, xinput1_3.prx and the PE modules ntdll, xinput1_3 (i386, x86_64) and wow64win (x86_64): everything a host Wine with the new Wine patches 0474-0476 would write differently into the prefix is a builtin PE placeholder (system32/syswow64 ntdll.dll, xinput1_3.dll, wow64win.dll), which Wine's loader replaces with the runtime's own module from win/wine/lib/wine (unix/loader.c load_builtin); wineboot runs none of the changed code (PW_DUALSENSE unset, xinput has no registration, no hardware input from 32-bit code), so the registry and every other file stay; the template files of 0.2.0-ps5steam.1 are kept byte for byte under the new version (D13)",
       "registries": [
@@ -1317,7 +1330,9 @@
       "derivation_0.2.0-ps5pcgl.40": "template-overlay of the 0.2.0-ps5pcgl.39 template under 0.2.0-ps5pcgl.40, retaining the template files. Wine supplies the updated ntdll and xinput modules at launch",
       "files_0.2.0-ps5pcgl.40": 1934,
       "derivation_0.2.0-ps5pcgl.41": "template-overlay: the 0.2.0-ps5pcgl.40 template files under 0.2.0-ps5pcgl.41 (no prefix content changes)",
-      "files_0.2.0-ps5pcgl.41": 1934
+      "files_0.2.0-ps5pcgl.41": 1934,
+      "derivation_0.2.0-ps5pcgl.42": "template-overlay: the 0.2.0-ps5pcgl.41 template files under 0.2.0-ps5pcgl.42 (no prefix content changes)",
+      "files_0.2.0-ps5pcgl.42": 1934
     }
   },
   "files_sha256": {
@@ -2318,6 +2333,11 @@
       "runtime_0.2.0-ps5pcgl.41": {
         "date": "2026-12-19",
         "changed_vs_0.2.0-ps5pcgl.40": "Fork 0130-0132 (BeamNG.drive #8): bounded CEF helper budgets, per-role helper diagnostics, suspension-aware stall checks and coordinated exit; Wine 1283 changes ntdll.prx only",
+        "wine_series": "292 patches, bea6da9e48abc0bdd6849206935d3dbfdedb036b9090ce354d3cca92c34ca783"
+      },
+      "runtime_0.2.0-ps5pcgl.42": {
+        "date": "2026-12-19",
+        "changed_vs_0.2.0-ps5pcgl.41": "Fork 0133 (BeamNG.drive #8): bounded renderer diagnostics, CEF process counters and census recovery. Wine unchanged.",
         "wine_series": "292 patches, bea6da9e48abc0bdd6849206935d3dbfdedb036b9090ce354d3cca92c34ca783"
       }
     },

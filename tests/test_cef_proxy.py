@@ -274,9 +274,9 @@ class CefProxyLogicTests(unittest.TestCase):
             self.assertEqual((r['uaf'], r['refs_left']), (0, 0))
 
     def test_beamng_renderer_with_filtered_runtime(self):
-        def run(**env):
+        def run(major=120, **env):
             settings = {**ENV, 'PW_CHILDREN': '1', 'PW_CEF_BUDGET': '1', 'PS5PCGL_CEF_DIAG': '1', **env}
-            result = subprocess.run([str(self.exe), '120', '0', 'game', '4', '4', '1', 'Existing'],
+            result = subprocess.run([str(self.exe), str(major), '0', 'game', '4', '4', '1', 'Existing'],
                                     capture_output=True, text=True, check=True, env=settings)
             data = json.loads(result.stdout)
             self.assertEqual((data['uaf'], data['refs_left']), (0, 0))
@@ -293,6 +293,10 @@ class CefProxyLogicTests(unittest.TestCase):
         self.assertNotIn('process-per-site', renderer['switches'])
         self.assertEqual(renderer['log'], 'ps5pcgl-cef: 12\nps5pcgl-cef: 11\npcgl-bp=1:00000abc\n'
                          'pcgl-bp=1:00000fff\npcgl-bp=0:00000000\npcgl-bp=2:00000000\n')
+        # The USB copy of BeamNG 0.41 has CEF 150.0.20.0. Only its browser gets the extra switches.
+        current = run(150, TEST_RENDERER='1')
+        self.assertEqual(current['log'], renderer['log'])
+        self.assertEqual(current['switches'], renderer['switches'])
         self.assertEqual(run(TEST_RENDERER='1', TEST_INVALID_STDERR='1')['log'], 'ps5pcgl-cef: 12\nps5pcgl-cef: 11\n')
         self.assertEqual(run(TEST_RENDERER='1', TEST_NO_HANDLER='1')['log'], 'ps5pcgl-cef: 13\nps5pcgl-cef: 11\n')
         for case in [dict(TEST_UTILITY='1'), dict(TEST_RENDERER='1', PS5PCGL_CEF_DIAG=''),

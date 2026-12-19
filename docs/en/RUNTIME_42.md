@@ -4,7 +4,7 @@
 
 **Do not launch BeamNG.drive.** After an earlier trial the console shut down or restarted after returning to the launcher.
 The cause remains unknown. [Issue #8](https://github.com/sysophelper-droid/ps5pcgl/issues/8) remains open.
-These are proposed source changes. There is no new pin, runtime build or PS5 trial.
+Local test build 1.4.8 / `3477dd0bfe58` pins this runtime.
 
 ## Findings from the 2026-12-19 trial
 
@@ -14,7 +14,9 @@ D3D12, but the menu stayed black. Four CEF processes started with full reservati
 exceeded the four-process limit (`refusal=1`, 98 files, no file refusal).
 About 10 seconds later the first renderer exited with code `0x80000003`. The refusal and exception were separate events.
 The renderer fault site is unknown. An earlier game-process exception in .40 at offset
-`0x8e0ffec` followed a GPU process error. The .41 watchdog closed the game after progress stopped.
+`0x8e0ffec` followed a GPU process error. On .41, `beamng.log` confirms that the engine started shutting down
+after losing the `MainGEUI` renderer (23.93 s). The later `NOTREACHED` in `browser_context_impl.cc` (line 145)
+and the game process exception at `0x174697e` occurred during shutdown. The watchdog ended the stalled session.
 
 ## App change and hypothesis
 
@@ -28,7 +30,8 @@ Whether the second request was for a spare or its refusal triggered the exceptio
 The proxy retains `--renderer-process-limit=1`. Lower player limits, memory and file thresholds and .41 supervision stay in place.
 
 In the .40 trial without helpers, proxy code 02 indicates Chromium 138 or newer according to `cef_rule.h`.
-The exact version is unknown. Starting at that threshold, only in the browser process of the above profile, the proxy adds
+The original CEF library on the USB drive reports `150.0.20.0` in its version resource.
+From version 138, only in the browser process of the above profile, the proxy adds
 [`--disable-site-isolation-trials`](https://www.chromium.org/Home/chromium-security/site-isolation/)
 and merges [`SitePerProcess`](https://github.com/chromium/chromium/blob/main/chrome/common/chrome_features.cc)
 into `--disable-features`, preserving existing entries and the 1023 UTF-16 unit limit. Code 09 indicates insufficient space.
@@ -63,9 +66,39 @@ counts recognized events dropped by the limits. Wine records do not consume this
   `census=1` with `reason=0` confirms available data. On .41 the server reported ready about 52 ms after the first sample
   and later returned process data. Missing data does not advance the extra stall timer.
 
+## Local package (2026-12-19)
+
+Each build step ran once without a repeatability check. Both hosts use 132 patches.
+The file manifests differ from .41 only in `pw.bin` and the addition of patch 0133.
+The capabilities, child loader, Wine modules and prefix contents are unchanged.
+GPU/RADV app 1.4.8 has build ID `3477dd0bfe58`. The release archives were generated locally.
+
+| File | Size (B) | SHA-256 |
+| --- | --- | --- |
+| `eboot.bin (212e6901ad36)` | 367951 | `62a3d648b05ea9a41aa7e92337c88075b93d8208d26abfa1c050d8c6cf513a66` |
+| `pw.bin` | 369071 | `b3eeb18ef1a98574df199161bf77d4155a6cfc55293b300a0f1f1e940c5adfcf` |
+| `ps5pcgl-runtime.json (in-title)` | 504830 | `013e55f5c7d89fed25bc2a9a57455b788608d45f36fe383fd9d036d9e4af4cfc` |
+| `package.json` | 21304 | `5bf8ba3659906474b902df5e8437fc98d60b0c327436ddf64482ee51ea3309ba` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (in-title)` | 374547790 | `41bb4d98c9d23c62251dfefb0bd4ee8b0fa1304dff2eaf5f0388489383a12323` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (release)` | 374355817 | `bd66f40d46ffd4dd409d86d3da15255749b209ef9bcf4da4d447ff573251e80f` |
+| `ps5pcgl-template-0.2.0-ps5pcgl.42.zip` | 150526684 | `70bcd6513f5ec3ddae822cf378946dcf88b98e7a5dea8703f4dab521f9d50def` |
+| `UPSTREAM-0.2.0-ps5pcgl.42.json` | 320318 | `aecde277a6d57dcb9ccc05b54acf60e07504e4ada9dbdafe1c7b79ef75a071ea` |
+
 ## Acceptance after separate approval
 
 Check the engine handoff, a single `-nocrashreport`, the first frame and menu input.
 Compare role 4 starts and refusals, reservation status and the order of Chromium, exception and exit codes.
 A missing code cannot rule out a failure before the proxy callback. Check `readers=0`, `left=0`, `stop_drops`,
 `pending=0` and launcher stability after return. Another game with helpers should emit no `PW_CEF`.
+
+## Rollback to 1.4.7 / .41
+
+Close the game and app, then restore the .41 host together with the app from `dist/known-good/7c8ffc051aea/package/`.
+Update the local deployment record to match. Both versions use the same capabilities, but the app
+selects a specific runtime folder and both versions share the host.
+
+```sh
+lock=.toolchain/runtime/package/0.2.0-ps5pcgl.41-in-title/UPSTREAM-0.2.0-ps5pcgl.41.json
+/usr/bin/python3 scripts/runtime_deploy.py --host "$PS5_HOST" --in-title --dry-run --lock "$lock"
+/usr/bin/python3 scripts/runtime_deploy.py --host "$PS5_HOST" --in-title --lock "$lock"
+```
