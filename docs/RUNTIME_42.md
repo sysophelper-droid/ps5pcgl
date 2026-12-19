@@ -128,6 +128,36 @@ i wygenerowanego pośrednika na USB sprawdzono ich zgodność z kopiami. Żadna 
 W kolejnej diagnostyce trzeba rozróżnić brak zmiennej środowiskowej od nierozpoznanego typu procesu przed
 użyciem logowania z funkcji zwrotnej renderera. Limit czterech pomocników pozostaje.
 
+## Diagnostyka CEF 150.0.20 i przestrzeń adresowa
+
+Build `16f56deb4ea0` rozpoznaje typ procesu przed wejściem do `cef_execute_process` i rejestruje obserwatora
+przed wywołaniem zwrotnym Chromium. Ostatnia próbka na żywo (wpis 1724) pochodzi z chwili po starcie czwartego
+pomocnika i odmowie drugiego renderera. Konsola przestała odpowiadać i wymagała restartu. Odzyskany plik kończy się
+na wpisie 1628. Żaden zapis nie wskazuje przyczyny awarii konsoli. [Publiczne symbole](https://cef-builds.spotifycdn.com/index.html)
+tej wersji mają inny GUID PDB niż biblioteka z USB. Nie można z nich wiarygodnie ustalić miejsca wyjątku.
+
+Każdy proces emituje `pcgl-cef150=rola:etap:hex` najwyżej raz na etap. Role 0–3 oznaczają przeglądarkę, renderer,
+innego pomocnika lub brak rozpoznania. Etap 1 wskazuje dostępność filtra stderr hosta. W etapie 2 bity 1, 2, 4 i 8
+oznaczają filtr, wywołanie dla renderera, pusty typ i dostępność `has_switch`. Bity 16, 32 i 64 potwierdzają
+widoczność przełączników po wywołaniu zwrotnym (`process-per-site`, `renderer-process-limit`, `in-process-gpu`).
+Etap 3 potwierdza obserwatora (bit 1) i zakres obrazu CEF (bit 2). Od `417d4fd8a01b` etap 4 podaje liczbę bitów
+maksymalnego adresu aplikacji według `GetSystemInfo`. Wpisy nie zawierają argumentów ani ścieżek.
+
+[Chromium 150.0.7871.253](https://raw.githubusercontent.com/chromium/chromium/150.0.7871.253/DEPS) przypina V8
+`b1524991`. [Limit w Windows](https://raw.githubusercontent.com/v8/v8/b1524991aafc35dffd7787041401d8d1a7ce23d7/src/base/sys-info.cc) to ostatni adres aplikacji plus jeden.
+[Inicjalizacja](https://raw.githubusercontent.com/v8/v8/b1524991aafc35dffd7787041401d8d1a7ce23d7/src/sandbox/sandbox.cc) zaokrągla limit systemowy w górę do potęgi dwójki i bierze
+mniejszą wartość z niego i limitu sprzętu. Wynik musi być większy niż [rozmiar piaskownicy x64](https://raw.githubusercontent.com/v8/v8/b1524991aafc35dffd7787041401d8d1a7ce23d7/include/v8-internal.h)
+wynoszący 1 TiB. Łatka Wine 1260 przy `PW_PS5_VIRTUAL_LIMIT=1` zgłasza `0xfc00000000` (1008 GiB).
+Po zaokrągleniu wychodzi dokładnie 1 TiB, co nie spełnia warunku. Lokalne odtworzenie z funkcją forka potwierdziło
+konflikt. Wyjaśnia on błąd startu, ale nie dowodzi dokładnego miejsca wyjątku w tej kompilacji biblioteki.
+
+Dla silnika BeamNG x64 z CEF 150 i pomocnikami launcher pozostawia domyślne 47 bitów Wine.
+Zachowuje `PW_PS5_HIGH_RESERVE_SHIFT=1`, jawne wybory gracza, limit czterech pomocników i progi pamięci fizycznej.
+Na PS5 renderer zgłosił `1:4:2f` (47 bitów) oraz `1:3:03`. Zakończył się kodem 0 zamiast `0x80000003`.
+Wcześniej silnik zgłosił `OnRenderProcessTerminated 4` dla `MainGEUI`. W [tej rewizji CEF](https://raw.githubusercontent.com/chromiumembedded/cef/a832838/include/internal/cef_types.h)
+4 oznacza `TS_LAUNCH_FAILED`. Host odmówił startu drugiego renderera przy `running=4 max=4` i 97 plikach.
+Późniejszy błąd przeglądarki w wierszu 145 nastąpił podczas zamykania. Po powrocie launcher reagował.
+
 ## Wycofanie do 1.4.7 / .41
 
 Po zamknięciu gry i aplikacji przywróć hosta .41 razem z aplikacją z `dist/known-good/7c8ffc051aea/package/`.

@@ -128,6 +128,36 @@ and the generated USB proxy matched their saved copies after rollback. Neither r
 The next diagnostic should distinguish a missing environment flag from an unrecognized process type before relying
 on renderer callback logging. Keep the four-helper limit.
 
+## CEF 150.0.20 diagnostics and address space
+
+Build `16f56deb4ea0` checks the process type before entering `cef_execute_process` and registers the
+observer before Chromium calls back. The last live sample (record 1724) came after the fourth helper started and
+the second renderer was refused. The console stopped responding and required a restart. The recovered file ends at
+record 1628. Neither source establishes the cause of the console failure. The [public symbols](https://cef-builds.spotifycdn.com/index.html)
+for this version have a different PDB GUID from the library on USB. They cannot reliably identify the exception site.
+
+Each process emits `pcgl-cef150=role:stage:hex` at most once per stage. Roles 0–3 denote browser, renderer, another
+helper or unknown. Stage 1 reports the host's stderr capability. In stage 2, bits 1, 2, 4 and 8 denote the capability,
+a renderer callback, an empty callback type and availability of `has_switch`. Bits 16, 32 and 64 show which switches
+CEF sees after the callback (`process-per-site`, `renderer-process-limit`, `in-process-gpu`). Stage 3 confirms the observer
+(bit 1) and the CEF image range (bit 2). From `417d4fd8a01b`, stage 4 reports the bit width of the maximum application
+address from `GetSystemInfo`. No argument or path is copied into these records.
+
+[Chromium 150.0.7871.253](https://raw.githubusercontent.com/chromium/chromium/150.0.7871.253/DEPS) pins V8
+`b1524991`. Its [Windows limit](https://raw.githubusercontent.com/v8/v8/b1524991aafc35dffd7787041401d8d1a7ce23d7/src/base/sys-info.cc) is the highest user address plus one.
+[Initialization](https://raw.githubusercontent.com/v8/v8/b1524991aafc35dffd7787041401d8d1a7ce23d7/src/sandbox/sandbox.cc) rounds the software limit up to a power of two and takes
+the lower of this and the hardware limit. The result must strictly exceed the [x64 sandbox size](https://raw.githubusercontent.com/v8/v8/b1524991aafc35dffd7787041401d8d1a7ce23d7/include/v8-internal.h)
+of 1 TiB. Wine patch 1260 with `PW_PS5_VIRTUAL_LIMIT=1` reports `0xfc00000000` (1008 GiB).
+That rounds to exactly 1 TiB and fails this check. A local replay using the fork's reporting function reproduced
+the conflict. This explains a startup failure without proving the exact breakpoint location in the custom library.
+
+For the BeamNG x64 engine with CEF 150 and helpers, the launcher now leaves Wine's 47-bit default in place.
+It preserves `PW_PS5_HIGH_RESERVE_SHIFT=1`, explicit player choices, the four-helper cap and physical memory limits.
+On PS5 the renderer reported `1:4:2f` (47 bits) and `1:3:03`. It exited with code 0 instead of `0x80000003`.
+The engine had already reported `OnRenderProcessTerminated 4` for `MainGEUI`. In [this CEF revision](https://raw.githubusercontent.com/chromiumembedded/cef/a832838/include/internal/cef_types.h)
+4 means `TS_LAUNCH_FAILED`. The host refused a second renderer at `running=4 max=4` with 97 files.
+The later browser error at line 145 occurred during shutdown. The launcher responded after returning.
+
 ## Rollback to 1.4.7 / .41
 
 Close the game and app, then restore the .41 host together with the app from `dist/known-good/7c8ffc051aea/package/`.
