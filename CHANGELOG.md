@@ -2,6 +2,14 @@
 
 [Wersja polska](CHANGELOG.pl.md)
 
+## 1.4.7 (2026-12-19, prerelease)
+
+**Warning.** Avoid launching [BeamNG.drive](https://github.com/sysophelper-droid/ps5pcgl/issues/8). Runtime `0.2.0-ps5pcgl.41` gets it past the crash reporter and starts its D3D12 picture and browser helpers, then the browser renderer stops and the menu stays black; the game now closes cleanly by itself. It is not playable yet.
+
+- Runtime `0.2.0-ps5pcgl.41` limits BeamNG.drive's browser helper processes (memory, open files, process count) and closes the game cleanly when it stops responding. Every other game runs as on `.40`.
+- Moving or copying an Icewind Dale II offline install between internal storage and USB keeps the game's data paths working.
+- GOG offline installers place `__support/app` files at the same folder depth limit as other game files.
+
 ## 1.4.6 (2026-12-18, prerelease)
 
 **Warning.** Avoid launching [BeamNG.drive](https://github.com/sysophelper-droid/ps5pcgl/issues/8). A PS5 shut down or restarted after returning to the launcher during testing. The cause is unknown. This release contains no fix for this game.
