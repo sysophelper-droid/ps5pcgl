@@ -14,6 +14,55 @@ App and runtime versions stay fixed until release. Build IDs distinguish test it
 [Issue #8](https://github.com/sysophelper-droid/ps5pcgl/issues/8) remains open because earlier runs hung or
 restarted the console. A later test also confirmed normal menu startup. First Drive on West Coast USA crashed.
 
+## Direct Vulkan in BeamNG 0.41.0.0 x64
+
+**Initialization was confirmed on an earlier runtime.** The .42 analysis with patch 0139 was
+host-only. Menu operation, driving and returning to the menu remain unverified with Vulkan.
+The data-loss warning still applies.
+
+The engine handles [renderer selection](https://documentation.beamng.com/modding/programming/launch_arguments/).
+With `-gfx vk` the main graphics path goes through `vulkan-1.dll`, WineVulkan, Wine's window
+driver and RADV to VideoOut. It skips VKD3D-Proton's D3D12 translation. The game still uses Wine
+and CEF. D3D12 also produces `vk_flips` records. The engine markers that distinguish the renderers
+are `Vulkan render initialized` and `d3d12 render initialized`.
+
+### Archived PS5 measurements from 18 December 2026
+
+Four distinct sessions of build 332972 confirm device creation on the PS5 GPU with RADV Mesa 26.2.0.
+Copies of the same log from before and after restart count as one session. Times use the engine clock.
+The presentation counter cannot establish visible output or count unique game frames.
+
+| Host | Renderer startup | Last `vk_flips` | Outcome |
+| --- | ---: | ---: | --- |
+| .40 `aa924869e608` | 6.08 s | 77 | CEF launch refusals at 173 and 176 files. MainGEUI reported a launch failure. |
+| .40 `aa924869e608`, sound off | 5.47 s | 33 | Refusals at 179 files, MainGEUI failure. The player reported a shutdown or restart after return. |
+| Experiment `de4f3ace4b62` | 6.69 s | 307 | Refusal at four processes, MainGEUI failure. |
+| Experiment `de4f3ace4b62` | 5.67 s | 600 | Five processes, metrics launch refused. Black screen and unresponsive controller. Incomplete log. |
+
+### Comparison with .42
+
+- SHA-256 digests of eight files match across .40, .41 and .42. The runtime comparison covered
+  `libvulkan.prx`, `winevulkan.prx`, `win32u.prx` and both x64 DLLs. The template comparison
+  covered both DLLs in `system32` and `winevulkan.json`. The host, ntdll and CEF handling changed.
+- [BeamNG requires Vulkan 1.3](https://documentation.beamng.com/support/troubleshooting/vulkan/).
+  RADV source with the PS5 build flags declares API 1.4.354 and WineVulkan supports API 1.4.
+  The game requested the same 8 instance and 27 device extensions in all four sessions.
+  All appear in Wine's client extension lists. The PS5 driver translates
+  `VK_KHR_win32_surface` to `VK_KHR_display`. Some RADV extensions depend on device configuration.
+- RADV advertises `sparseBinding`, `sparseResidencyBuffer`, timeline semaphores, buffer addresses,
+  descriptor indexing, subgroup operations, `robustBufferAccess2` and `robustImageAccess2`.
+  The PS5 driver lacks full residency feedback in shaders (`has_sparse_prt=false`).
+  Driver support does not establish that the game enables each feature. These findings cover SDR
+  only. VR, HDR and optional effects remain untested.
+- A USB profile test with a synthetic x64 executable, CEF 150 and `PW_CPU_CORES=6` exercises
+  D3D12 → Vulkan → Vulkan with `breadcrumbs` → D3D12. The fork parser accepted each profile with
+  a single `-gfx`. This test does not run the game. The Wine profile can retain D3D12 DLL overrides
+  without forcing the engine to select the D3D12 renderer.
+
+The evidence does not justify changing the default renderer. A performance comparison requires the
+same runtime, map, vehicle, settings, CPU count and comparable cache state. Vulkan startup results
+do not establish memory usage while driving or the safety of unloading a level.
+
 ## Releasing a level while keeping addresses reserved in patch 0139
 
 In `unmap_area` Wine replaces views inside a reserved region with an empty mapping

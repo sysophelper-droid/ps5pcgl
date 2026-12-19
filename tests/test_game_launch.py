@@ -552,6 +552,46 @@ class GameLaunchTests(unittest.TestCase):
             self.assertNotIn('-vehicle', self.profile_text())
             self.parses_in_the_fork()
 
+    def test_beamng_vulkan_choice_survives_cef_and_graphics_defaults(self):
+        """BeamNG selects its renderer via the last -gfx, independently of Wine DLL overrides."""
+        sys.path.insert(0, str(ROOT / 'tests'))
+        import make_cef_pe as C
+        fork = json.loads((ROOT / 'third_party/prospero-win/UPSTREAM.json').read_text())['fork']
+        self.runtime(caps=fork['capabilities'], version=PRIVATE_RUNTIME)
+        exe = 'Bin64/BeamNG.drive.x64.exe'
+        image = make_test_pe.make_game(arch=64, imports=('kernel32.dll', 'd3d12.dll', 'dxgi.dll')).build()
+        cef = C.libcef(arch=64, version=(150, 0, 20, 0))
+        self.local_dir = self.local_game(name='BeamNG.drive', exe='BeamNG.drive.exe')
+        (self.local_dir / 'Bin64').mkdir()
+        (self.local_dir / exe).write_bytes(image)
+        (self.local_dir / 'Bin64/crashrpt.dll').write_bytes(b'MZ')
+        (self.local_dir / 'Bin64/libcef.dll').write_bytes(cef)
+        path = self.work / 'prospero/profiles/local-5.profile'
+        for renderer in ('d3d12', 'vk', 'vk breadcrumbs', 'd3d12'):
+            with self.subTest(renderer=renderer):
+                requested = '-nocrashreport -gfx ' + renderer
+                self.assertEqual(self.h('override', appid=LOCAL_ID, arguments=requested, children=1,
+                                        env_a='PW_CPU_CORES=6')['rc'], 0)
+                self.assertEqual(self.local_launch('prepare', local_exe=exe)['prepare']['rc'], 0)
+                text = path.read_text()
+                profile = text.splitlines()
+                args, = [line.split(' = ', 1)[1] for line in profile if line.startswith('arguments = ')]
+                self.assertTrue(args.startswith(requested + ' '), args)
+                self.assertEqual(args.split().count('-gfx'), 1)
+                self.assertNotIn('-gfxfallback', args)
+                self.assertNotIn('-level', args)
+                self.assertNotIn('-vehicle', args)
+                self.assertIn('--in-process-gpu', args)
+                self.assertIn('--enable-features=NetworkServiceInProcess2', args)
+                overrides, = [line for line in profile if line.startswith('dll_overrides = ')]
+                self.assertIn('d3d12,d3d12core=n,b', overrides)
+                self.assertNotIn('vulkan', overrides.lower())
+                for entry in ('PW_CPU_CORES=6', 'PW_CHILDREN=1', 'PW_CEF_BUDGET=1',
+                              'PW_CHROMIUM_MEMORY=1', 'PW_PS5_HIGH_RESERVE_SHIFT=1'):
+                    self.assertIn(entry, self.env_lines(text))
+                parsed = self.contract('profile', path, self.work / 'prospero/input', fork=True)
+                self.assertEqual(parsed['status'], PW_OK, parsed)
+
     def test_beamng_no_unbounded_fallback_when_helper_profile_is_full(self):
         self.runtime(caps=('return', 'exit', 'child_processes', 'chromium_memory'))
         exe = 'bin/BeamNG.drive.x64.exe'

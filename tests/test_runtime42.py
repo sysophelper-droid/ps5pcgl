@@ -88,6 +88,32 @@ class Runtime42(unittest.TestCase):
                     self.assertIn(b'PW_CEF vm_mib=%llu decommits=%llu discards=%llu '
                                   b'reserve_failures=%llu missing=%llu', data)
 
+    def test_beamng_vulkan_stack_matches_observed_startup(self):
+        """Only reuse .40 startup evidence while the graphics stack still matches."""
+        baseline = '0.2.0-ps5pcgl.40'
+        runtime = ('x86_64-unix/libvulkan.prx', 'x86_64-unix/winevulkan.prx', 'x86_64-unix/win32u.prx',
+                   'x86_64-windows/vulkan-1.dll', 'x86_64-windows/winevulkan.dll')
+        system32 = ('vulkan-1.dll', 'winevulkan.dll', 'winevulkan.json')
+        for version in (baseline, VERSION):
+            folder = PACKAGE.parent / (version + '-in-title')
+            kit = folder / f'ps5pcgl-runtime-{version}.zip'
+            template = ROOT / 'dist/release' / f'runtime-{version}' / f'ps5pcgl-template-{version}.zip'
+            if not kit.is_file() or not template.is_file():
+                self.skipTest(f'no local runtime and template pair for {version}')
+            digests = {}
+            for archive, prefix, names in (
+                (kit, f'pw-{version}/win/wine/lib/wine/', runtime),
+                (template, f'runtime/template/{version}/drive_c/windows/system32/', system32),
+            ):
+                with zipfile.ZipFile(archive) as z:
+                    for name in names:
+                        digests[name] = hashlib.sha256(z.read(prefix + name)).hexdigest()
+            if version == baseline:
+                reference = digests
+            else:
+                for name, digest in reference.items():
+                    self.assertEqual(digests[name], digest, f'{name} changed, revisit BeamNG Vulkan evidence')
+
     def run_memory_fixture(self, scenario):
         fork = ROOT / '.local/fork'
         if not (fork / 'wine/ps5/pw_wine_dmem.c').is_file():
