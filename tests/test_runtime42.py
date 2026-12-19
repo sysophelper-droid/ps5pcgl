@@ -12,15 +12,15 @@ ROOT = Path(__file__).resolve().parents[1]
 PATCHES = ROOT / 'third_party/prospero-win/patches'
 VERSION, PREVIOUS = '0.2.0-ps5pcgl.42', '0.2.0-ps5pcgl.41'
 PACKAGE = ROOT / '.toolchain/runtime/package' / (VERSION + '-in-title')
-TITLE = 'e74e87bca671d5d5c8fc5859cca742b2f019ec389b333c8222db7ea3d75fcf69'
-HOST = 'ff215d41382043c2938f981c35906e9afc6c7611ac164fdeb3d6817e0b56e254'
+TITLE = '473eb9a9397f6c53fdee69e1d37486b3253dd1ff4aaf5b459dabb6ea4fca7e9a'
+HOST = '67f896b570069b51efc27993b44fb453a86581533ac469c36ac93f70be313c89'
 CHILD = 'fb54ce50653ce1b474762994fa9f31b59b9fa2bef90111540d406dd308949289'
 SERVER = 'x86_64-unix/wineserver.prx'
 NTDLL = 'x86_64-unix/ntdll.prx'
 MODULES = {
     SERVER: ('cb8d9ae07e371df3b82760c5bb5d3e4e187051e1f25f129ffbe442c0214160cb', 803163),
-    NTDLL: ('626cc3eef8a66e8876572083dd3fcb492e2c73d53c2172ddd0d7717c8b4be05a', 899922),
-    NTDLL + '.elf': ('6f9a28c03f5a3fec317b574afb0650deb023624cd8601f3eebe2efcd36aa529c', 1021268),
+    NTDLL: ('ec578616511a7feadca408367b4107fe5b1fd3099dbc4e4c77e390f89599990f', 901586),
+    NTDLL + '.elf': ('6beebe18f7263ff91dda7ba8d152121d47b688c662f210cbbe115120c6487fe0', 1022372),
 }
 
 
@@ -45,9 +45,9 @@ class Runtime42(unittest.TestCase):
         self.assertEqual(entries[index]['capabilities'], [])
         wine = lock['wine_ps5']
         first = next(i for i, p in enumerate(entries) if p['file'].startswith('0134-'))
-        self.assertEqual([p['file'][:4] for p in entries[first-1:first+5]],
-                         ['0133', '0134', '0135', '0136', '0137', '0138'])
-        for item in entries[first:first+5]:
+        self.assertEqual([p['file'][:4] for p in entries[first-1:first+6]],
+                         ['0133', '0134', '0135', '0136', '0137', '0138', '0139'])
+        for item in entries[first:first+6]:
             patch = PATCHES / item['file']
             self.assertEqual(item['sha256'], hashlib.sha256(patch.read_bytes()).hexdigest())
             self.assertEqual(item['capabilities'], [])
@@ -84,18 +84,27 @@ class Runtime42(unittest.TestCase):
                 self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
                 if name in ('pw.bin', 'win/wine/lib/wine/' + NTDLL + '.elf'):
                     self.assertIn(b'__wine_ps5_try_memory_stats', data)
+                if name == 'pw.bin':
+                    self.assertIn(b'PW_CEF vm_mib=%llu decommits=%llu discards=%llu '
+                                  b'reserve_failures=%llu missing=%llu', data)
 
-    @unittest.skipUnless((ROOT / '.local/fork/wine/ps5/pw_wine_dmem.c').is_file(),
-                         'requires the local scripts/fork.py checkout')
-    def test_freeroam_unload_under_sampling(self):
+    def run_memory_fixture(self, scenario):
         fork = ROOT / '.local/fork'
+        if not (fork / 'wine/ps5/pw_wine_dmem.c').is_file():
+            self.skipTest('requires the local scripts/fork.py checkout')
         with tempfile.TemporaryDirectory() as tmp:
-            exe = Path(tmp) / 'unload'
-            subprocess.run(['clang', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror',
+            exe = Path(tmp) / scenario
+            subprocess.run(['clang', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', '-pthread',
                             '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-I', str(fork),
-                            str(ROOT / 'tests/fixtures/runtime_build/beamng_unload.c'),
+                            str(ROOT / 'tests/fixtures/runtime_build' / f'beamng_{scenario}.c'),
                             str(fork / 'wine/ps5/pw_wine_dmem.c'), '-o', str(exe)], check=True)
-            self.assertIn('BeamNG unload: ok', subprocess.check_output([exe], text=True, timeout=30))
+            self.assertIn(f'BeamNG {scenario}: ok', subprocess.check_output([exe], text=True, timeout=30))
+
+    def test_freeroam_unload_under_sampling(self):
+        self.run_memory_fixture('unload')
+
+    def test_freeroam_decommit_with_competing_allocation(self):
+        self.run_memory_fixture('remap')
 
     def test_unload_regression_checks_in_title_build(self):
         patch, = PATCHES.glob('0138-*.patch')
@@ -150,7 +159,7 @@ class Runtime42(unittest.TestCase):
                  'wine/ps5/children/pw_children_rules.h', 'tests/test_pw_cef_budget.c')
         with tempfile.TemporaryDirectory() as tmp:
             for patch in sorted(PATCHES.glob('*.patch')):
-                if int(patch.name[:4]) > 138:
+                if int(patch.name[:4]) > 139:
                     break
                 data = patch.read_bytes()
                 if any(f'diff --git a/{path} '.encode() in data for path in paths):

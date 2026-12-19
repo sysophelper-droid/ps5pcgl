@@ -1,0 +1,402 @@
+From 2e7f13073eae45e973b05f0587192502ae07497b Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sat, 19 Dec 2026 23:34:29 +0100
+Subject: [PATCH] ps5pcgl: restore Wine reservations before releasing level
+ backing and reject collisions
+
+---
+ native/wine64_main.c          | 17 +++++++
+ tests/test_pw_wine_dmem.c     | 53 +++++++++++++++++++-
+ tests/test_pw_wine_dmem_ps5.c |  4 ++
+ wine/ps5/pw_wine_dmem.c       | 94 ++++++++++++++++++++++++++++++-----
+ wine/ps5/pw_wine_dmem.h       | 11 +++-
+ wine/ps5/pw_wine_dmem_ps5.c   | 13 ++++-
+ 6 files changed, 177 insertions(+), 15 deletions(-)
+
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 71c0337..8aab6f8 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -3899,6 +3899,23 @@ int main(int argc, char **argv)
+             }
+             if (tick % 300 == 0) input_api_line("api", &in);
+         }
++        /* Sample only the optional nonblocking observer. Log changes
++         * in reservation ownership and a low-rate baseline, with no VAs. */
++        if (cef_budget > 0 && start.memory_stats && tick % 60 == 0) {
++            static uint64_t refused, missing, last_bytes;
++            uint64_t counters[12];
++            if (start.memory_stats(counters, 12) == 12) {
++                if (tick % 300 == 0 || refused != counters[10] || missing != counters[11] ||
++                    (last_bytes > counters[0] && last_bytes - counters[0] >= (128ull << 20)))
++                    PS5LOG_LOG("PW_CEF vm_mib=%llu decommits=%llu discards=%llu reserve_failures=%llu missing=%llu",
++                               (unsigned long long)(counters[0] >> 20), (unsigned long long)counters[8],
++                               (unsigned long long)counters[9], (unsigned long long)counters[10],
++                               (unsigned long long)counters[11]);
++                refused = counters[10];
++                missing = counters[11];
++                last_bytes = counters[0];
++            }
++        }
+         /* XInput queries can continue with a stale state. Report native sample
+          * progress separately, without button values, device times or user IDs. */
+         if (cef_budget > 0 && pad_status == PW_OK && tick % 300 == 0)
+diff --git a/tests/test_pw_wine_dmem.c b/tests/test_pw_wine_dmem.c
+index 24dc8d7..91e8d47 100644
+--- a/tests/test_pw_wine_dmem.c
++++ b/tests/test_pw_wine_dmem.c
+@@ -25,7 +25,7 @@ static int phys_fd;
+ static unsigned state[PAGES], prot_of[PAGES];
+ static int64_t phys_of[PAGES];            /* the direct page a mapped page shows */
+ static unsigned allocated[PHYS_PAGES];
+-static unsigned fail_allocate, fail_map, fail_protect;
++static unsigned fail_allocate, fail_map, fail_protect, fail_unmap, fail_reserve;
+ static int allocate_off;   /* runtime .30: every allocation refused (the fallback's test) */
+ 
+ static unsigned page_of(uintptr_t address) { return (unsigned)((address - (uintptr_t)space) / PAGE); }
+@@ -44,6 +44,7 @@ static int mapped_anywhere(int64_t phys)
+ static int model_reserve(void *context, uintptr_t address, size_t bytes)
+ {
+     (void)context;
++    if (fail_reserve && !--fail_reserve) return -1;
+     for (unsigned p = page_of(address); p < page_of(address + bytes); p++)
+         if (state[p] != FREE) return -1;
+     for (unsigned p = page_of(address); p < page_of(address + bytes); p++) state[p] = RESERVED;
+@@ -100,6 +101,7 @@ static int model_protect(void *context, uintptr_t address, size_t bytes, unsigne
+ static int model_unmap(void *context, uintptr_t address, size_t bytes)
+ {
+     (void)context;
++    if (fail_unmap && !--fail_unmap) return -1;
+     assert(mmap((void *)address, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) ==
+            (void *)address);
+     for (unsigned p = page_of(address); p < page_of(address + bytes); p++) state[p] = FREE;
+@@ -416,6 +418,54 @@ static void test_fallback(void)
+     model_unmap(NULL, at(480), 16 * PAGE);
+ }
+ 
++static void test_lost_reservation(void)
++{
++    PwWineDmemStats stats;
++    const unsigned first = 16;
++    const uintptr_t base = at(first);
++    assert(!pw_wine_dmem_replace(&dmem, base, 8 * PAGE, 3));
++    fail_reserve = 1;
++    assert(pw_wine_dmem_replace(&dmem, base + PAGE, 6 * PAGE, 0) < 0);
++    assert(pw_wine_dmem_try_stats(&dmem, &stats));
++    assert(stats.missing == 1 && stats.reserve_failures == 1);
++    /* A native owner takes just one page in the lost interval. */
++    state[first + 4] = FOREIGN;
++    assert(pw_wine_dmem_replace(&dmem, base, 8 * PAGE, 3) < 0);
++    assert(pw_wine_dmem_protect(&dmem, base + PAGE, PAGE, 3) < 0);
++    assert(pw_wine_dmem_discard(&dmem, base + 4 * PAGE, PAGE) < 0);
++    assert(pw_wine_dmem_reclaim(&dmem, base + 5 * PAGE, PAGE) < 0);
++    assert(state[first + 4] == FOREIGN && state[first] == MAPPED && state[first + 7] == MAPPED);
++    /* Non-overlapping changes still work. */
++    assert(!pw_wine_dmem_replace(&dmem, base + 8 * PAGE, PAGE, 3));
++    state[first + 4] = FREE;
++    assert(!pw_wine_dmem_protect(&dmem, base + PAGE, PAGE, 3));
++    assert(!dmem.missing_count && state[first + 4] == RESERVED);
++    assert(!pw_wine_dmem_replace(&dmem, base, 9 * PAGE, 0));
++    check_consistent();
++
++    /* Protect and rollback can both fail. The mapped page stays live
++     * until successfully removed, and remains in the accounting. */
++    fail_unmap = fail_protect = 1;
++    assert(pw_wine_dmem_protect(&dmem, base, PAGE, 1) < 0);
++    assert(state[first] == MAPPED && pw_wine_dmem_backed(&dmem, base, PAGE) == PAGE);
++    check_consistent();
++    assert(!pw_wine_dmem_replace(&dmem, base, PAGE, 0));
++    fail_protect = fail_reserve = 1;
++    assert(pw_wine_dmem_protect(&dmem, base, PAGE, 1) < 0 && dmem.missing_count == 1);
++    assert(!pw_wine_dmem_reclaim(&dmem, base, PAGE) && !dmem.missing_count);
++
++    /* At capacity refuse before removing another live page. */
++    for (unsigned i = 0; i < PW_WINE_DMEM_MAX_REGIONS; i++) {
++        fail_reserve = 1;
++        assert(pw_wine_dmem_replace(&dmem, base + i * PAGE, PAGE, 0) < 0);
++    }
++    assert(dmem.missing_count == PW_WINE_DMEM_MAX_REGIONS);
++    assert(pw_wine_dmem_replace(&dmem, at(130), PAGE, 0) < 0 && state[130] == RESERVED);
++    assert(!pw_wine_dmem_reclaim(&dmem, base, PW_WINE_DMEM_MAX_REGIONS * PAGE));
++    assert(!dmem.missing_count);
++    check_consistent();
++}
++
+ int main(void)
+ {
+     PwWineDmemStats stats;
+@@ -436,6 +486,7 @@ int main(void)
+     assert(pw_wine_dmem_init(&dmem, &ops, runs, RUNS, 1) == 0);
+     test_basics();
+     test_merge_and_failures();
++    test_lost_reservation();
+     test_random();
+     test_remove_regions();
+     test_fallback();
+diff --git a/tests/test_pw_wine_dmem_ps5.c b/tests/test_pw_wine_dmem_ps5.c
+index 80e9f48..374f928 100644
+--- a/tests/test_pw_wine_dmem_ps5.c
++++ b/tests/test_pw_wine_dmem_ps5.c
+@@ -209,6 +209,10 @@ int main(void)
+     probe_during_unmap = 0;
+     uint64_t sample[8], old[8];
+     assert(__wine_ps5_try_memory_stats(sample, 8) == 8);
++    uint64_t extended[12];
++    assert(__wine_ps5_try_memory_stats(extended, 12) == 12);
++    assert(!memcmp(sample, extended, sizeof(sample)));
++    assert(extended[8] && extended[9] && !extended[10] && !extended[11]);
+     assert(__wine_ps5_memory_stats(old, 8) >= 8 && !memcmp(sample, old, sizeof(sample)));
+     alarm(0);
+     assert(free_space(base + 6 * PAGE, 4 * PAGE));
+diff --git a/wine/ps5/pw_wine_dmem.c b/wine/ps5/pw_wine_dmem.c
+index 15416e5..3f2be3d 100644
+--- a/wine/ps5/pw_wine_dmem.c
++++ b/wine/ps5/pw_wine_dmem.c
+@@ -38,6 +38,47 @@ static int valid(const PwWineDmem *d, uintptr_t address, size_t bytes)
+     return 0;
+ }
+ 
++/* A native allocator is outside Wine's virtual mutex. After a collision,
++ * no fixed map, unmap or protect may touch that range until reserve()
++ * (which never overwrites an existing mapping) succeeds. Retry only on
++ * demand. Never wait for another thread to release an address. */
++static int overlaps_missing(const PwWineDmem *d, unsigned i, uintptr_t low, uintptr_t high)
++{
++    return d->missing[i].address < high && d->missing[i].address + d->missing[i].bytes > low;
++}
++
++static int reclaim(PwWineDmem *d, uintptr_t low, uintptr_t high)
++{
++    for (unsigned i = 0; i < d->missing_count;) {
++        if (!overlaps_missing(d, i, low, high)) { i++; continue; }
++        if (d->ops.reserve(d->ops.context, d->missing[i].address, d->missing[i].bytes)) return -1;
++        d->missing[i] = d->missing[--d->missing_count];
++    }
++    return 0;
++}
++
++int pw_wine_dmem_reclaim(PwWineDmem *d, uintptr_t address, size_t bytes)
++{
++    if (!bytes || address + bytes < address) return -1;
++    lock(d);
++    int status = reclaim(d, address, address + bytes);
++    if (status) d->stats.failures++;
++    unlock(d);
++    return status;
++}
++
++/* The caller keeps a spare entry before unmapping. The old backing no
++ * longer belongs to this range, even if a native mapping won the race. */
++static int restore_reservation(PwWineDmem *d, uintptr_t address, size_t bytes)
++{
++    if (!d->ops.reserve(d->ops.context, address, bytes)) return 0;
++    d->missing[d->missing_count].address = address;
++    d->missing[d->missing_count].bytes = bytes;
++    d->missing_count++;
++    d->stats.reserve_failures++;
++    return -1;
++}
++
+ /* bytes at address became backed (sign 1) or stopped being (-1). */
+ static void note_backed(PwWineDmem *d, uintptr_t address, size_t bytes, int sign)
+ {
+@@ -71,7 +112,7 @@ static void remove_at(PwWineDmem *d, uint32_t index)
+  * caller keeps one entry free. */
+ static void forget(PwWineDmem *d, uintptr_t low, uintptr_t high)
+ {
+-    uint32_t i = first_after(d, low);
++    uint32_t i = first_after(d, low), write = i;
+ 
+     while (i < d->run_count && d->runs[i].address < high) {
+         PwWineDmemRun run = d->runs[i];
+@@ -88,13 +129,23 @@ static void forget(PwWineDmem *d, uintptr_t low, uintptr_t high)
+         } else if (run.offset == PW_WINE_DMEM_FLEXIBLE) {
+             d->stats.flexible_bytes -= to - from;
+         }
+-        if (keep_left) d->runs[i].bytes = from - run.address;
++        i++;
++        if (keep_left) {
++            d->runs[write] = run;
++            d->runs[write++].bytes = from - run.address;
++        }
+         if (keep_right) {
+             PwWineDmemRun right = { to, end_of(&run) - to, run.offset };
+             if (run.offset >= 0) right.offset += (int64_t)(to - run.address);
+-            if (keep_left) insert_at(d, ++i, right); else d->runs[i] = right;
++            /* Only one run can enclose both cuts. */
++            if (keep_left) { insert_at(d, i, right); return; }
++            d->runs[write++] = right;
+         }
+-        if (keep_left || keep_right) i++; else remove_at(d, i);
++    }
++    /* Move the untouched tail once, even on a large level decommit. */
++    if (write < i) {
++        memmove(&d->runs[write], &d->runs[i], (d->run_count - i) * sizeof(*d->runs));
++        d->run_count -= i - write;
+     }
+ }
+ 
+@@ -138,6 +189,7 @@ static int back(PwWineDmem *d, uintptr_t address, size_t bytes, unsigned protect
+     const PwWineDmemOps *ops = &d->ops;
+     int64_t offset;
+ 
++    if (protection != READ_WRITE && d->missing_count == PW_WINE_DMEM_MAX_REGIONS) goto failed;
+     if (ops->allocate(ops->context, bytes, &offset)) {
+         /* runtime .30: flexible memory instead, where the caller allows it (a helper process) */
+         if (!ops->fallback) goto failed;
+@@ -158,8 +210,14 @@ static int back(PwWineDmem *d, uintptr_t address, size_t bytes, unsigned protect
+     if (d->zero_fill) memset((void *)address, 0, bytes);
+     if (protection != READ_WRITE) {
+         if (ops->protect(ops->context, address, bytes, protection)) {
+-            (void)ops->unmap(ops->context, address, bytes);
+-            (void)ops->reserve(ops->context, address, bytes);
++            if (ops->unmap(ops->context, address, bytes)) {
++                /* A failed rollback still owns a live mapping. Never
++                 * release its backing until a later unmap succeeds. */
++                note_backed(d, address, bytes, 1);
++                add_run(d, (PwWineDmemRun){ address, bytes, offset });
++                goto failed;
++            }
++            (void)restore_reservation(d, address, bytes);
+             goto release;
+         }
+         d->stats.protects++;
+@@ -228,7 +286,9 @@ int pw_wine_dmem_remove_regions(PwWineDmem *d, uintptr_t address, size_t bytes)
+     for (unsigned i = 0; i < d->regions; i++) {
+         uint32_t run = first_after(d, d->region_low[i]);
+ 
+-        if (d->region_low[i] >= address && d->region_high[i] <= end &&
++        unsigned j = 0;
++        while (j < d->missing_count && !overlaps_missing(d, j, d->region_low[i], d->region_high[i])) j++;
++        if (j == d->missing_count && d->region_low[i] >= address && d->region_high[i] <= end &&
+             (run == d->run_count || d->runs[run].address >= d->region_high[i])) {
+             dropped++;
+             continue;
+@@ -287,16 +347,24 @@ static int replace(PwWineDmem *d, uintptr_t address, size_t bytes, unsigned prot
+     lock(d);
+     if (!valid(d, address, bytes) ||
+         d->run_count + replace_needs(d, address, bytes, protection) > d->run_capacity ||
++        reclaim(d, address, address + bytes) ||
++        (reserve && d->missing_count == PW_WINE_DMEM_MAX_REGIONS) ||
+         d->ops.unmap(d->ops.context, address, bytes)) {
+         d->stats.failures++;
+         unlock(d);
+         return -1;
+     }
++    /* Restore ownership immediately, before potentially thousands of
++     * release calls. The old backing is unmapped even on a collision. */
++    int lost = reserve && restore_reservation(d, address, bytes);
+     forget(d, address, address + bytes);
+-    /* If the reservation is refused the range is merely free, and a fixed
+-     * map still takes it. */
+-    if (reserve && d->ops.reserve(d->ops.context, address, bytes)) d->stats.failures++;
+-    status = protection ? back(d, address, bytes, protection) : 0;
++    if (lost) d->stats.failures++;
++    else if (protection) status = back(d, address, bytes, protection);
++    else {
++        if (reserve) d->stats.decommits++;
++        else d->stats.discards++;
++        status = 0;
++    }
+     unlock(d);
+     return status;
+ }
+@@ -334,7 +402,7 @@ int pw_wine_dmem_protect(PwWineDmem *d, uintptr_t address, size_t bytes, unsigne
+ 
+     protection &= 7;
+     lock(d);
+-    if (!valid(d, address, bytes)) goto failed;
++    if (!valid(d, address, bytes) || reclaim(d, address, high)) goto failed;
+     i = first_after(d, address);
+     while (at < high) {
+         if (i < d->run_count && d->runs[i].address <= at) {
+@@ -383,6 +451,7 @@ int pw_wine_dmem_try_stats(PwWineDmem *d, PwWineDmemStats *stats)
+     if (__atomic_exchange_n(&d->lock, 1, __ATOMIC_ACQUIRE)) return 0;
+     *stats = d->stats;
+     stats->runs = d->run_count;
++    stats->missing = d->missing_count;
+     unlock(d);
+     return 1;
+ }
+@@ -392,5 +461,6 @@ void pw_wine_dmem_stats(PwWineDmem *d, PwWineDmemStats *stats)
+     lock(d);
+     *stats = d->stats;
+     stats->runs = d->run_count;
++    stats->missing = d->missing_count;
+     unlock(d);
+ }
+diff --git a/wine/ps5/pw_wine_dmem.h b/wine/ps5/pw_wine_dmem.h
+index b04df80..6da8f0b 100644
+--- a/wine/ps5/pw_wine_dmem.h
++++ b/wine/ps5/pw_wine_dmem.h
+@@ -73,6 +73,8 @@ typedef struct PwWineDmemStats {
+     uint64_t low_backed_bytes, peak_low_backed_bytes;
+     uint64_t allocations, releases, maps, protects, failures;
+     uint32_t runs, peak_runs;
++    uint64_t decommits, discards, reserve_failures;
++    uint32_t missing;
+     /* runtime .30: flexible memory the fallback holds now and at most, its maps and its refusals */
+     uint64_t flexible_bytes, peak_flexible_bytes, flexible_maps, flexible_refused;
+ } PwWineDmemStats;
+@@ -82,6 +84,10 @@ typedef struct PwWineDmem {
+     int lock;
+     uintptr_t region_low[PW_WINE_DMEM_MAX_REGIONS], region_high[PW_WINE_DMEM_MAX_REGIONS];
+     unsigned regions;
++    /* A failed NO_OVERWRITE reservation may now belong to another
++     * allocator. Keep the affected ranges separate from backed runs. */
++    struct { uintptr_t address; size_t bytes; } missing[PW_WINE_DMEM_MAX_REGIONS];
++    unsigned missing_count;
+     PwWineDmemRun *runs;       /* sorted by address, never overlapping */
+     uint32_t run_count, run_capacity;
+     unsigned zero_fill;
+@@ -109,12 +115,15 @@ int pw_wine_dmem_split(PwWineDmem *, uintptr_t address, size_t bytes, size_t *pi
+ 
+ /* Fresh zeroed memory with this protection, replacing whatever the range
+  * held, backed or the caller's; protection 0 leaves it reserved. This is
+- * an anonymous MAP_FIXED mapping. 0, or -1 with the range reserved. */
++ * an anonymous MAP_FIXED mapping. 0 on success, -1 on failure. */
+ int pw_wine_dmem_replace(PwWineDmem *, uintptr_t address, size_t bytes, unsigned protection);
+ /* Release a mapping outright. No replacement reservation or second unmap. */
+ int pw_wine_dmem_discard(PwWineDmem *, uintptr_t address, size_t bytes);
+ /* A native observer may skip a sample instead of waiting for a game thread. */
+ int pw_wine_dmem_try_stats(PwWineDmem *, PwWineDmemStats *);
++/* Before directly mapping a shared file under Wine's virtual mutex,
++ * retry any outstanding reservation intersecting the target. */
++int pw_wine_dmem_reclaim(PwWineDmem *, uintptr_t address, size_t bytes);
+ /* The caller has mapped something of its own (a file) over the range with
+  * a fixed mapping: the direct memory it replaced is released, and the
+  * range is protected like the rest but never backed. 0, or -1. */
+diff --git a/wine/ps5/pw_wine_dmem_ps5.c b/wine/ps5/pw_wine_dmem_ps5.c
+index 021a364..3de612a 100644
+--- a/wine/ps5/pw_wine_dmem_ps5.c
++++ b/wine/ps5/pw_wine_dmem_ps5.c
+@@ -482,6 +482,10 @@ void *__wine_ps5_mmap(void *address, size_t bytes, int protection, int flags, in
+         }
+         /* Shared memory stays a file mapping, over what is there, as
+          * before direct memory; only the exact address is accepted. */
++        if (pw_wine_dmem_reclaim(&dmem, at, end - at)) {
++            errno = ENOMEM;
++            return MAP_FAILED;
++        }
+         mapped = mmap(address, bytes, protection, flags, fd, offset);
+         if (mapped == MAP_FAILED) return MAP_FAILED;
+         if (mapped != address) {
+@@ -537,7 +541,14 @@ unsigned int __wine_ps5_try_memory_stats(uint64_t *out, unsigned int count)
+     const uint64_t values[] = { ds.backed_bytes, ds.peak_backed_bytes, ds.runs, ds.failures,
+                                 hs.mapped_bytes, hs.peak_mapped_bytes, ds.low_backed_bytes, ds.peak_low_backed_bytes };
+     for (unsigned i = 0; out && i < count && i < 8; ++i) out[i] = values[i];
+-    return 8;
++    /* Older consumers ask for eight. Leave 8 and 9 alone at ten, where
++     * the classic, blocking query reports heap direct/spilled bytes. */
++    if (!out || count < 12) return 8;
++    out[8] = ds.decommits;
++    out[9] = ds.discards;
++    out[10] = ds.reserve_failures;
++    out[11] = ds.missing;
++    return 12;
+ }
+ 
+ int __wine_ps5_mprotect(void *address, size_t bytes, int protection)
+-- 
+2.55.0
+

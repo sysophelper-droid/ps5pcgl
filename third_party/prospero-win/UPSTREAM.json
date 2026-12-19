@@ -51,8 +51,8 @@
       "stall_hint",
       "pad_switch"
     ],
-    "eboot_sha256": "e74e87bca671d5d5c8fc5859cca742b2f019ec389b333c8222db7ea3d75fcf69",
-    "eboot_build_id": "ae2878ba5bef8dc64fef482016cc3b237418e196",
+    "eboot_sha256": "473eb9a9397f6c53fdee69e1d37486b3253dd1ff4aaf5b459dabb6ea4fca7e9a",
+    "eboot_build_id": "2e7f13073eae45e973b05f0587192502ae07497b",
     "child_loader_sha256": "fb54ce50653ce1b474762994fa9f31b59b9fa2bef90111540d406dd308949289",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
@@ -943,6 +943,12 @@
         "sha256": "858026f700e4be74b4982807026dbdb1c1229a085ee60edb2ad930f32dd2fbfc",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: avoid allocator reentry and double unmapping during level unload",
         "capabilities": []
+      },
+      {
+        "file": "0139-ps5pcgl-restore-Wine-reservations-before-releasing-l.patch",
+        "sha256": "c333d44ac01c07ee7d526ac816634d63c288a328d2433cf1ac9bb37c58131602",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: restore Wine reservations before releasing level backing and reject collisions",
+        "capabilities": []
       }
     ],
     "not_carried": {
@@ -1799,7 +1805,7 @@
       "x86_64-unix/ntdll.prx.elf"
     ],
     "modules_sha256": {
-      "x86_64-unix/ntdll.prx": "626cc3eef8a66e8876572083dd3fcb492e2c73d53c2172ddd0d7717c8b4be05a",
+      "x86_64-unix/ntdll.prx": "ec578616511a7feadca408367b4107fe5b1fd3099dbc4e4c77e390f89599990f",
       "x86_64-unix/xinput1_3.prx": "35010027815139bb48ad39e88a0e3e02219e3a86aea69dc858eac8d05eade62f",
       "x86_64-windows/ntdll.dll": "3494d78e0f55989924e7a8c13d26a2695f7cde3562615f7dc2445845c8112d16",
       "x86_64-windows/xinput1_3.dll": "0ade7e67a2fe5905bcf5de8b89fbd1e2547188ab3234b0614fbc589abed624ef",
@@ -1956,10 +1962,10 @@
       "x86_64-windows/amstream.dll": "caeda452d0d5f6449558d4b454c7206315c5725fd095c62f34e4ac1056d204cd",
       "x86_64-windows/qasf.dll": "0dea2c0efeaaca1fcc31eecaa1b7d238657b705e61302ad41a2427a924ed6762",
       "x86_64-windows/mfmediaengine.dll": "3189679d1f3ea63d5a7ea2d9605087ac2113852d03f8bcd85096ea1a57070621",
-      "x86_64-unix/ntdll.prx.elf": "6f9a28c03f5a3fec317b574afb0650deb023624cd8601f3eebe2efcd36aa529c"
+      "x86_64-unix/ntdll.prx.elf": "6beebe18f7263ff91dda7ba8d152121d47b688c662f210cbbe115120c6487fe0"
     },
     "modules_size": {
-      "x86_64-unix/ntdll.prx": 899922,
+      "x86_64-unix/ntdll.prx": 901586,
       "x86_64-unix/xinput1_3.prx": 11430,
       "x86_64-windows/ntdll.dll": 4804552,
       "x86_64-windows/xinput1_3.dll": 655570,
@@ -2116,7 +2122,7 @@
       "x86_64-windows/amstream.dll": 1386019,
       "x86_64-windows/qasf.dll": 1390699,
       "x86_64-windows/mfmediaengine.dll": 1314895,
-      "x86_64-unix/ntdll.prx.elf": 1021268
+      "x86_64-unix/ntdll.prx.elf": 1022372
     },
     "control": {
       "note": "runtime_build.py wine-ps5 --control (v0.2.0, 88 Wine patches) in the same container, with the same SOURCE_DATE_EPOCH: ntdll.prx, dwrite, opengl32, wineps5, wineserver, winevulkan, wowprospero, ws2_32 and xinput1_3.prx are byte for byte the release's; win32u (1198 B), libfreetype (124 B) and crypt32 (no GnuTLS build) differ and are not shipped. Every PE module build_wine_ps5.sh makes (ntdll, win32u, xinput1_1/1_2/1_3/1_4/uap, quartz, winevulkan, wow64; i386 and x86_64) is the release's but for the link stamp and checksum; wow64win.dll, which the release takes from its host Wine stripped and file-aligned to 512, has the release's sections at the same addresses with the same contents (build id aside)",
@@ -2372,7 +2378,7 @@
       },
       "runtime_0.2.0-ps5pcgl.42": {
         "date": "2026-12-19",
-        "changed_vs_0.2.0-ps5pcgl.41": "Fork 0133-0138: BeamNG CEF diagnostics and scheduling, bounded USB watches (Wine 1293-1294), nonblocking memory probes and single unmap on discard. Rebuilt ntdll.prx, ntdll.prx.elf and wineserver.prx.",
+        "changed_vs_0.2.0-ps5pcgl.41": "Fork 0133-0139: BeamNG CEF diagnostics and scheduling, bounded USB watches (Wine 1293-1294), nonblocking memory probes and immediate reservation on decommit with collision handling. Rebuilt ntdll.prx, ntdll.prx.elf and wineserver.prx.",
         "wine_series": "294 patches, c2934970c858da9705e2e301f6ed877f5816971e16b2287945cd198856349828"
       }
     },

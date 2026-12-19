@@ -5,7 +5,7 @@
 **Do not start BeamNG.drive. Risk of data loss on PS5.** After driving with patch 0137 the player
 chose to return from Freeroam to the game's main menu. The PS5 froze. After restart the only
 available option was a system software reinstall. The player recovered the console and lost data.
-The cause of the system failure is unknown. Patch 0138 has only been tested locally.
+The cause of the system failure is unknown. Patches 0138 and 0139 have only been tested locally.
 
 **Driving confirmed on Smallgrid.** On 19 December 2026 the player reached Freeroam with the default
 Gavril D-Series and confirmed vehicle control. The trial used the local USB copy of 0.41.0.0 (build 332972),
@@ -13,6 +13,41 @@ app 1.4.8 `344f287038f6`, host .42 `212e6901ad36` and `wineserver.prx` with patc
 App and runtime versions stay fixed until release. Build IDs distinguish test iterations.
 [Issue #8](https://github.com/sysophelper-droid/ps5pcgl/issues/8) remains open because earlier runs hung or
 restarted the console. A later test also confirmed normal menu startup. First Drive on West Coast USA crashed.
+
+## Releasing a level while keeping addresses reserved in patch 0139
+
+In `unmap_area` Wine replaces views inside a reserved region with an empty mapping
+(`PROT_NONE`). It calls `munmap` outside those regions. Patch 0138 corrected the latter path.
+The last PS5 sample counted 16,517 calls to `mmap` and 6 calls to `munmap` in Wine. The counters
+do not distinguish operations for the level, the menu and other work.
+
+In a model with 5,303 blocks and a second thread simulating an allocation while rebuilding the menu,
+the previous code released all physical blocks before reserving addresses again. The second thread
+claimed the vacant range at the very first release. The reservation failed but the operation reported
+success. The test controls the interleaving and does not measure its frequency on PS5.
+
+With patch 0139 the allocator immediately attempts to reclaim the addresses without overwriting
+an occupied range. It then returns the old physical blocks and moves the remaining table entries
+once per operation. If reclaim fails the operation returns an error. Reuse requires a successful
+reservation. With 64 outstanding conflicts the allocator rejects a replacement requiring another
+slot before removing the view. This change applies to the shared Wine allocator.
+
+In the BeamNG profile the `PW_CEF vm_mib` record reports direct memory usage and four counters.
+`decommits` and `discards` count releases with and without a new reservation.
+`reserve_failures` counts lost reservations and `missing` counts ranges still waiting for recovery.
+These counters cover the game process. The separate `dmem_refused` signal comes from a helper.
+A counter change alone does not establish a cause for a hang.
+
+The two-thread test passed under ASan/UBSan and separately under TSan. The model also covered
+partial overlaps, a full table, rollback after failed protection changes and 20,000 random operations.
+The second thread could no longer claim the address in the reproduced scenario. No log was captured
+at the time of the PS5 hang. This patch does not establish that the system failure has been resolved.
+
+In a separate bulk release test with no competing claim, clearing all 5,303 blocks moved
+337,398,072 bytes of bookkeeping entries in 5,302 calls before the change. The new code
+moved none in that layout. These are synthetic copy counts, not frame timings.
+The installer also verified the runtime and template and created a Wine prefix in an empty
+directory on the host. The tests used local files only. No PS5 deployment or game run took place.
 
 ## Returning from Freeroam to the game menu and patch 0138
 
@@ -411,25 +446,24 @@ The repeated two-second music interruptions matched the old scan interval. We di
 
 ## Current local .42 package
 
-App 1.4.8 `d8fb987aa08b` pins the local .42 runtime with patch 0138. A private Wine tree was used to
-rebuild the allocator, heap and `server/change.o` with patches 1293–1294. The changed modules are
-`ntdll.prx`, `ntdll.prx.elf` and `wineserver.prx`. The other 155 modules and .42 template kept
-their previous digests. One build pass without a reproducibility comparison.
+App 1.4.8 `924bddb2bc52` pins the local .42 runtime with patch 0139. Compared with 0138, the host and two
+Wine files changed, `ntdll.prx` and `ntdll.prx.elf`. The loader, remaining 156 Wine files and
+template kept their digests. One build pass without a reproducibility comparison.
 
 | File | Size (B) | SHA-256 |
 | --- | --- | --- |
-| `eboot.bin (ae2878ba5bef)` | 369487 | `e74e87bca671d5d5c8fc5859cca742b2f019ec389b333c8222db7ea3d75fcf69` |
-| `pw.bin` | 370463 | `ff215d41382043c2938f981c35906e9afc6c7611ac164fdeb3d6817e0b56e254` |
+| `eboot.bin (2e7f13073eae)` | 369775 | `473eb9a9397f6c53fdee69e1d37486b3253dd1ff4aaf5b459dabb6ea4fca7e9a` |
+| `pw.bin` | 370767 | `67f896b570069b51efc27993b44fb453a86581533ac469c36ac93f70be313c89` |
 | `pw_child.elf` | 206104 | `fb54ce50653ce1b474762994fa9f31b59b9fa2bef90111540d406dd308949289` |
-| `ntdll.prx` | 899922 | `626cc3eef8a66e8876572083dd3fcb492e2c73d53c2172ddd0d7717c8b4be05a` |
-| `ntdll.prx.elf` | 1021268 | `6f9a28c03f5a3fec317b574afb0650deb023624cd8601f3eebe2efcd36aa529c` |
+| `ntdll.prx` | 901586 | `ec578616511a7feadca408367b4107fe5b1fd3099dbc4e4c77e390f89599990f` |
+| `ntdll.prx.elf` | 1022372 | `6beebe18f7263ff91dda7ba8d152121d47b688c662f210cbbe115120c6487fe0` |
 | `wineserver.prx` | 803163 | `cb8d9ae07e371df3b82760c5bb5d3e4e187051e1f25f129ffbe442c0214160cb` |
-| `ps5pcgl-runtime.json (in-title)` | 506629 | `0aec074f1217045886de785aaf538e87793097e8ce4feaaf786eda842e2416dc` |
-| `package.json` | 21304 | `a0b362059ae9a68bbbdfc9638df979adbb98fd204f7b45787d9bd504094174d6` |
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (in-title)` | 374580111 | `0e614c953b919e35c81a7538557ea96850a3d3f3ad109d9266792f9da791c026` |
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (release)` | 374387407 | `dd3a808d1a91d9d04485ea051a5b7ba4db552a4a53167c1c522d2123210686dc` |
+| `ps5pcgl-runtime.json (in-title)` | 506989 | `002e8f0bcda10df82a9fb79f4e35abb170a1f85c53f1bfd521752e1fc685bfa7` |
+| `package.json` | 21304 | `f4ed53c5c56214344390a80691fd5216fade19e2d51f7d845b8cd17176aaf5b9` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (in-title)` | 374587997 | `6cc587922e47e053520768dbcc477141302d18449ee67d26364c25d5ded71c80` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (release)` | 374395056 | `43f1261348090f1fc1ab6b279035baee1dd222733ab69bae787b35786b71c128` |
 | `ps5pcgl-template-0.2.0-ps5pcgl.42.zip` | 150526684 | `70bcd6513f5ec3ddae822cf378946dcf88b98e7a5dea8703f4dab521f9d50def` |
-| `UPSTREAM-0.2.0-ps5pcgl.42.json` | 322866 | `aed1c253c6a9440e9190f9915c0351b5456bc02e89eddb053ed2389c286351bb` |
+| `UPSTREAM-0.2.0-ps5pcgl.42.json` | 323277 | `9100fbddce6699d3a193e2a2e16505f813e3cae072db52484afb1d844dc900d4` |
 
 ## Rollback to 1.4.7 / .41
 

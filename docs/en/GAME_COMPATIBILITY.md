@@ -8,7 +8,7 @@ Each entry describes the version and store tested. A successful launch does not 
 
 | Game | AppID | State | Settings / notes | Last trial |
 | --- | --- | --- | --- | --- |
-| BeamNG.drive 0.41.0.0 (build 332972) | Steam 284160, local USB | **Risk of data loss. Do not start.** | [1.4.8 / .42](RUNTIME_42.md), patch 0137. The player confirmed driving the Bolide on Automation Test Track. Returning to the BeamNG menu froze the console. After restart it required a system reinstall. Patch 0138 has only passed local tests. | 2026-12-19 |
+| BeamNG.drive 0.41.0.0 (build 332972) | Steam 284160, local USB | **Risk of data loss. Do not start.** | [1.4.8 / .42](RUNTIME_42.md), patch 0137. The player confirmed driving the Bolide on Automation Test Track. Returning to the BeamNG menu froze the console. After restart it required a system reinstall. Patches 0138 and 0139 have only passed local tests. | 2026-12-19 |
 | over the hill | Local, internal storage | **Menu and controller tested** | With Graphics set to DXVK and DXVK 3.1.1 (test), two consecutive starts reached the menu and returned to the launcher. Gameplay was not tested. | 2026-12-18 |
 | Deus Ex GOTY | GOG 1207658995 | Runs after selecting Direct3D in the wizard. | The wizard appeared after a delay. The game fell back to SoftDrv when Direct3D initialization failed. The engine reported 2.1 s on the second start. Keyboard and mouse controls only, no XInput. | 2026-12-18 |
 | Deus Ex: Invisible War | GOG 1207659068 | Movement confirmed on the first Seattle map. | With 1.4.6 and runtime .40, starting a new game returns to the app. Play starts Ion Launcher and the next Play starts DX2Main. The manual test used `M1_Seattle_Acorp_Lab.gmp?-LoadTravel dummy`. Later levels remain untested. | 2026-12-18 |
