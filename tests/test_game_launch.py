@@ -500,10 +500,16 @@ class GameLaunchTests(unittest.TestCase):
                 self.assertEqual(self.run_launch(exe=exe)['prepare']['rc'], 0)
                 env = self.env_lines()
                 self.assertEqual([e for e in env if e.startswith(limit)], [] if major == 150 else [limit + '1'])
+                self.assertEqual('--in-process-gpu' in self.profile_text(), major == 150)
+                self.assertEqual('--enable-features=NetworkServiceInProcess2' in self.profile_text(), major == 150)
                 for flag in ('PW_PS5_HIGH_RESERVE_SHIFT=1', 'PW_CHILDREN=1', 'PW_CEF_BUDGET=1', 'PW_CHROMIUM_MEMORY=1'):
                     self.assertIn(flag, env)
                 self.parses_in_the_fork()
                 if major == 150:
+                    self.assertEqual(self.run_launch(exe=exe, args='--enable-features=Other --in-process-gpu')['prepare']['rc'], 0)
+                    self.assertEqual(self.profile_text().count('--in-process-gpu'), 1)
+                    self.assertEqual(self.profile_text().count('--enable-features='), 1)
+                    self.assertIn('--enable-features=Other', self.profile_text())
                     for value in ('0', '1'):
                         self.assertEqual(self.h('override', children=1, env_a=limit + value)['rc'], 0)
                         self.assertEqual(self.run_launch(exe=exe)['prepare']['rc'], 0)

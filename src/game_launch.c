@@ -1378,6 +1378,11 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
        !(unreal_api_named(recipe->arguments)&&(unreal_api_named(s->arguments)||unreal_api_named(task_args(w))))&&
        spec_add_words(w,s,recipe->arguments))
         took|=RECIPE_ARGUMENTS;
+    /* MainGEUI needs a second renderer. Put the service switches on the
+     * initial command line as well, before CEF's app callback. */
+    if(beam&&children&&cef_chrome==150u&&s->arch==64&&
+       spec_add_words(w,s,"--in-process-gpu --enable-features=NetworkServiceInProcess2"))
+        took|=RECIPE_ARGUMENTS;
     s->ddraw_builtin=p->ddraw==GAME_DDRAW_WINE;   /* dll_overrides ddraw=b: Wine's ddraw over a bundled wrapper */
     /* A DXGI dependency can be independent of the renderer (Detroit draws with Vulkan and loads DXGI_Helper.dll).
      * The sibling import heuristic skips executables with graphics imports; check for the helper on disk at every launch. */

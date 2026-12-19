@@ -256,6 +256,39 @@ static int renderer_type(const CefString *type)
     for(unsigned i=0;i<8;i++) if(type->str[i]!=L"renderer"[i]) return 0;
     return 1;
 }
+/* Custom CEF builds can select UTF-8. Never interpret a narrow string as
+ * UTF-16. Check only a drive prefix or the exact, known process type. */
+typedef CefString *(CEF_CALLBACK *ProgramFn)(void *self);
+static int narrow_api(void **cmd,unsigned base,void *self,const CefString *type)
+{
+    ProgramFn get=(ProgramFn)cmd[cef_rule_cmd_slot(base,CEF_RULE_CMD_GET_PROGRAM)];
+    FreeFn free8=(FreeFn)real_proc("cef_string_userfree_utf8_free");
+    FreeFn free16=(FreeFn)real_proc("cef_string_userfree_utf16_free");
+    int narrow=0;
+    if(get&&free8&&free16) {
+        CefString *prog=get(self);
+        if(prog&&prog->str&&prog->length>=3) {
+            const unsigned char *p=(const unsigned char *)prog->str;
+            narrow=(p[0]|32)>='a'&&(p[0]|32)<='z'&&p[1]==':'&&(p[2]=='\\'||p[2]=='/');
+        }
+        if(prog)(narrow?free8:free16)(prog);
+    }
+    if(type&&type->str&&type->length==8) {
+        const unsigned char *p=(const unsigned char *)type->str;
+        unsigned i=0;while(i<8&&p[i]=="renderer"[i])++i;
+        if(i==8)narrow=1;
+    }
+    return narrow;
+}
+#define ASCII_CEF(s) (CefString){(const wchar *)(const void *)(s),sizeof(s)-1u,NULL}
+static void narrow_services(void *self,AppendFn add,AppendValueFn put,HasSwitchFn has)
+{
+    CefString gpu=ASCII_CEF("in-process-gpu"),features=ASCII_CEF("enable-features");
+    CefString network=ASCII_CEF("NetworkServiceInProcess2"),off=ASCII_CEF("disable-gpu"),soft=ASCII_CEF("disable-gpu-compositing");
+    add(self,&gpu);add(self,&off);add(self,&soft);
+    if(has&&!has(self,&features))put(self,&features,&network);
+}
+#undef ASCII_CEF
 static void add_switches(void *self,const CefString *type)
 {
     if(!self) return;
@@ -268,6 +301,16 @@ static void add_switches(void *self,const CefString *type)
     AppendFn add=(AppendFn)cmd[cef_rule_cmd_slot(base,CEF_RULE_CMD_APPEND_SWITCH)];
     AppendValueFn put=(AppendValueFn)cmd[cef_rule_cmd_slot(base,CEF_RULE_CMD_APPEND_SWITCH_WITH_VALUE)];
     if(!add||!put){say(CEF_LOG_CMD_LAYOUT);return;}
+    if(bounded&&major==150u) {
+        HasSwitchFn has=(HasSwitchFn)cmd[cef_rule_cmd_slot(base,CEF_RULE_CMD_HAS_SWITCH)];
+        int narrow=narrow_api(cmd,base,self,type);
+        stage(5,(narrow?1u:0u)|(type&&type->length==8?2u:0u));
+        if(narrow) {
+            if(role==ROLE_BROWSER)narrow_services(self,add,put,has);
+            say(CEF_LOG_BOUNDED);
+            return;
+        }
+    }
     static const wchar *const always[]={L"in-process-gpu",L"no-sandbox",L"disable-gpu-sandbox",L"disable-gpu",L"disable-gpu-compositing"};
     if(rule&CEF_RULE_SINGLE_PROCESS){CefString s=str(L"single-process");add(self,&s);}
     for(unsigned i=0;i<sizeof(always)/sizeof(*always);++i){CefString s=str(always[i]);add(self,&s);}

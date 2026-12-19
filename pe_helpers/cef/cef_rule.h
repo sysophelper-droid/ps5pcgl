@@ -23,7 +23,7 @@ enum {CEF_RULE_SINGLE_PROCESS=1u,CEF_RULE_RENDERER_LIMIT=2u};
 #define CEF_RULE_CMD_METHODS 20u            /* cef_command_line_t after its base: is_valid .. prepend_wrapper (CEF 3 .. 137) */
 #define CEF_RULE_CMD_WORDS_MAX 64u          /* a larger command line object is not one */
 /* cef_command_line_t method index after the base (all __stdcall on x86, self first). */
-enum {CEF_RULE_CMD_HAS_SWITCH=11u,CEF_RULE_CMD_GET_SWITCH_VALUE=12u,CEF_RULE_CMD_APPEND_SWITCH=14u,CEF_RULE_CMD_APPEND_SWITCH_WITH_VALUE=15u};
+enum {CEF_RULE_CMD_GET_PROGRAM=8u,CEF_RULE_CMD_HAS_SWITCH=11u,CEF_RULE_CMD_GET_SWITCH_VALUE=12u,CEF_RULE_CMD_APPEND_SWITCH=14u,CEF_RULE_CMD_APPEND_SWITCH_WITH_VALUE=15u};
 
 /* Chromium major from cef_version_info(0) and (2); 0 = unknown (a CEF 3 without a sane entry 2, or nonsense). */
 static inline unsigned cef_rule_chrome_major(int entry0,int entry2)

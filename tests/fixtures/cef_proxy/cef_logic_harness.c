@@ -23,18 +23,33 @@ static void *cmd[64];static unsigned cmd_base;
 static char current_features[2][1025];   /* enable-features, disable-features */
 static int feature_slot(const char *n){return !strcmp(n,"enable-features")?0:!strcmp(n,"disable-features")?1:-1;}
 static int refs,uaf,refs_left;   /* references of the fake command line held now; uses without one */
+static void switch_text(const CefString *s,char *out,size_t cap)
+{
+    if(!getenv("TEST_NARROW")){to_utf8(s,out,cap);return;}
+    assert(s->length<cap);memcpy(out,s->str,s->length);out[s->length]=0;
+}
+static CefString program;
+static CefString *CEF_CALLBACK get_program(void *self)
+{
+    (void)self;assert(refs>0);
+    CefString *s=&program;*s=str(L"Z:\\private-value");
+    if(getenv("TEST_NARROW"))s->str=(const wchar *)(const void *)"Z:\\private-value";
+    return s;
+}
+static void free_program(CefString *s){assert(s==&program&&getenv("TEST_NARROW"));}
 static int CEF_CALLBACK has_switch(void *self,const CefString *name)
 {
-    (void)self;assert(refs>0);char n[64];to_utf8(name,n,sizeof(n));
+    (void)self;assert(refs>0);char n[64];switch_text(name,n,sizeof(n));
+    if(!strcmp(n,"enable-features")&&current_features[0][0])return 1;
     for(unsigned i=0;i<outs;i++) if(!strncmp(out[i],n,name->length)&&(!out[i][name->length]||out[i][name->length]=='='))return 1;
     return 0;
 }
 static void CEF_CALLBACK add_ref(void *self){(void)self;++refs;}
 static int CEF_CALLBACK release(void *self){(void)self;if(refs<=0)++uaf;else --refs;return refs==0;}
-static void CEF_CALLBACK append(void *self,const CefString *name){(void)self;if(refs<=0)++uaf;to_utf8(name,out[outs++],256);}
+static void CEF_CALLBACK append(void *self,const CefString *name){(void)self;if(refs<=0)++uaf;switch_text(name,out[outs++],256);}
 static void CEF_CALLBACK append_value(void *self,const CefString *name,const CefString *value)
 {
-    (void)self;if(refs<=0)++uaf;char n[128],v[200];to_utf8(name,n,sizeof(n));to_utf8(value,v,sizeof(v));
+    (void)self;if(refs<=0)++uaf;char n[128],v[200];switch_text(name,n,sizeof(n));switch_text(value,v,sizeof(v));
     snprintf(out[outs++],256,"%s=%s",n,v);int k=feature_slot(n);if(k>=0)snprintf(current_features[k],256,"%s",v);
 }
 static int frees;
@@ -46,7 +61,7 @@ static CefString *CEF_CALLBACK get_value(void *self,const CefString *name)
     for(size_t i=0;i<=len;++i)w[i]=(wchar)current_features[k][i];
     s->str=w;s->length=len;s->dtor=NULL;return s;
 }
-static void userfree(CefString *s){if(s){free((void *)s->str);free(s);++frees;}}
+static void userfree(CefString *s){if(s==&program){assert(!getenv("TEST_NARROW"));return;}if(s){free((void *)s->str);free(s);++frees;}}
 static void *app_words[16];
 /* the game's callbacks: CEF's C++ wrapper (CefCommandLineCToCpp) adopts the reference and releases it on return */
 static void CEF_CALLBACK game_cb(void *self,const CefString *type,void *command_line){(void)type;game_ran=self==(void *)app_words?1:-1;release(command_line);}
@@ -68,6 +83,7 @@ static void call_app(void *app)
     size_t words=*(size_t *)app/sizeof(void *);unsigned base=words==9?3u:4u;
     CommandLineFn f=(CommandLineFn)((void **)app)[1u+base];
     CefString type=str(getenv("TEST_RENDERER")?L"renderer":getenv("TEST_UTILITY")?L"utility":L"");
+    if(getenv("TEST_NARROW")&&getenv("TEST_RENDERER"))type.str=(const wchar *)(const void *)"renderer";
     if(f){refs=1;f(app,&type,cmd);refs_left+=refs;refs=0;}   /* one reference for the callee */
 }
 static int fake_execute(const void *args,void *app,void *sb)
@@ -105,6 +121,7 @@ void *WINAPI GetProcAddress(void *module,const char *name)
     if(!strcmp(name,"RtlImageNtHeader")) return (void *)header;
     if(!strcmp(name,"cef_version_info")) return entry0<0?NULL:(void *)version_info;
     if(!strcmp(name,"cef_initialize")) return (void *)fake_initialize;
+    if(!strcmp(name,"cef_string_userfree_utf8_free")) return (void *)free_program;
     if(!strcmp(name,"cef_execute_process")) return (void *)fake_execute;
     if(!strcmp(name,"cef_string_userfree_utf16_free")) return (void *)userfree;
     return NULL;
@@ -138,6 +155,7 @@ int main(int argc,char **argv)
     if(strcmp(argv[7],"-"))snprintf(current_features[0],256,"%s",argv[7]);
     if(getenv("TEST_DISABLED"))snprintf(current_features[1],sizeof(current_features[1]),"%s",getenv("TEST_DISABLED"));
     cmd[0]=(void *)(size_t)((1u+cmd_base+20u+extra)*sizeof(void *));cmd[1]=(void *)add_ref;cmd[2]=(void *)release;
+    cmd[cef_rule_cmd_slot(cmd_base,CEF_RULE_CMD_GET_PROGRAM)]=(void *)get_program;
     cmd[cef_rule_cmd_slot(cmd_base,CEF_RULE_CMD_HAS_SWITCH)]=(void *)has_switch;
     cmd[cef_rule_cmd_slot(cmd_base,CEF_RULE_CMD_GET_SWITCH_VALUE)]=(void *)get_value;
     cmd[cef_rule_cmd_slot(cmd_base,CEF_RULE_CMD_APPEND_SWITCH)]=(void *)append;

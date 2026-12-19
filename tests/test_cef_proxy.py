@@ -342,6 +342,14 @@ class CefProxyLogicTests(unittest.TestCase):
             self.assertNotIn('pcgl-bp=', run(cmd)['log'])
         for extra in ({'PW_CHILDREN': '0'}, {'PW_CEF_BUDGET': '0'}, {'major': 149}, {'major': 151}):
             self.assertEqual(run(line, **extra)['stages'], '')
+        custom = run('game.exe', TEST_NARROW='1')
+        self.assertIn('pcgl-cef150=0:5:01', custom['stages'])
+        self.assertIn('in-process-gpu', custom['switches'])
+        self.assertIn('enable-features=NetworkServiceInProcess2', custom['switches'])
+        child = run(line, TEST_NARROW='1', TEST_RENDERER='1')
+        self.assertIn('pcgl-cef150=1:5:03', child['stages'])
+        self.assertEqual(child['switches'], [])
+        self.assertIn('pcgl-bp=1:00000abc', child['log'])
 
     def test_beamng_isolation_is_browser_only_and_preserves_feature_limits(self):
         def run(major, **env):
