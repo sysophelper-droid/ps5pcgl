@@ -1479,7 +1479,12 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
     /* A recipe's env lines (1.4.3: Death Stranding's PW_PS5_VIRTUAL_LIMIT=1; 1.4.4: PW_PS5_HIGH_RESERVE_SHIFT=1 before it) after
      * the profile's, in the recipe's order while slots are free: a name the profile has stays the player's (PW_PS5_VIRTUAL_LIMIT=0
      * there turns that one off), each line apart. */
-    for(const char *e=recipe?recipe->env:NULL;e&&*e&&s->env_count<RUNTIME_ENV_MAX;) {
+    /* BeamNG's x64 CEF 150 renderer inherits these defaults. Wine 1260 reports
+     * 1008 GiB, which V8 rounds to 1 TiB and requires to exceed 1 TiB.
+     * Keep Wine 1266's relocation and leave an explicit player limit alone. */
+    const char *defaults=recipe?recipe->env:NULL;
+    if(beam&&children&&cef_chrome==150u&&s->arch==64) defaults="PW_PS5_HIGH_RESERVE_SHIFT=1";
+    for(const char *e=defaults;e&&*e&&s->env_count<RUNTIME_ENV_MAX;) {
         const char *end=strchr(e,'\n'),*eq;size_t len=end?(size_t)(end-e):strlen(e),k;char name[64],line[RUNTIME_ENV_SIZE];
         eq=memchr(e,'=',len);k=eq?(size_t)(eq-e)+1:0;
         if(k>1&&k<sizeof(name)&&len<sizeof(line)){memcpy(name,e,k);name[k]=0;memcpy(line,e,len);line[len]=0;

@@ -482,6 +482,33 @@ class GameLaunchTests(unittest.TestCase):
         self.assertNotIn('PW_CEF_BUDGET=1', launch())
         self.assertNotIn('-nocrashreport', self.profile_text())
 
+    def test_beamng_cef150_address_space_and_explicit_limit(self):
+        sys.path.insert(0, str(ROOT / 'tests'))
+        import make_cef_pe as C
+        self.runtime(caps=('return', 'exit', 'child_processes', 'chromium_memory', 'vkd3d'))
+        exe = 'Bin64/BeamNG.drive.x64.exe'
+        image = make_test_pe.make_game(arch=64, imports=('kernel32.dll', 'd3d12.dll')).build()
+        limit = 'PW_PS5_VIRTUAL_LIMIT='
+        for major in (149, 150, 151):
+            with self.subTest(major=major):
+                self.fresh()
+                cef = C.libcef(arch=64, version=(major, 0, 20, 0))
+                self.install(exe=False, dll=False, extra=((exe, image), 'Bin64/crashrpt.dll', ('Bin64/libcef.dll', cef)))
+                self.assertEqual(self.run_launch(exe=exe)['prepare']['rc'], 0)
+                self.assertIn(limit + '1', self.env_lines())
+                self.assertEqual(self.h('override', children=1)['rc'], 0)
+                self.assertEqual(self.run_launch(exe=exe)['prepare']['rc'], 0)
+                env = self.env_lines()
+                self.assertEqual([e for e in env if e.startswith(limit)], [] if major == 150 else [limit + '1'])
+                for flag in ('PW_PS5_HIGH_RESERVE_SHIFT=1', 'PW_CHILDREN=1', 'PW_CEF_BUDGET=1', 'PW_CHROMIUM_MEMORY=1'):
+                    self.assertIn(flag, env)
+                self.parses_in_the_fork()
+                if major == 150:
+                    for value in ('0', '1'):
+                        self.assertEqual(self.h('override', children=1, env_a=limit + value)['rc'], 0)
+                        self.assertEqual(self.run_launch(exe=exe)['prepare']['rc'], 0)
+                        self.assertEqual([e for e in self.env_lines() if e.startswith(limit)], [limit + value])
+
     def test_beamng_no_unbounded_fallback_when_helper_profile_is_full(self):
         self.runtime(caps=('return', 'exit', 'child_processes', 'chromium_memory'))
         exe = 'bin/BeamNG.drive.x64.exe'

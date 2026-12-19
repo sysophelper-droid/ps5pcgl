@@ -15,7 +15,7 @@
 #include CEF_PROXY_SOURCE   /* -DCEF_PROXY_SOURCE="\"<root>/pe_helpers/cef/cef_proxy.c\"" */
 
 static int entry0,entry2,game_ran,game2_ran;static void *sandbox_seen=(void *)1;
-static char out[64][256];static unsigned outs;static char logbuf[512];
+static char out[64][256];static unsigned outs;static char logbuf[512],stages[256];
 static int version_info(int e){return e==0?entry0:e==2?entry2:0;}
 static void to_utf8(const CefString *s,char *o,size_t cap){size_t i=0;for(;s&&s->str&&i<s->length&&i+1<cap;++i)o[i]=(char)s->str[i];o[i]=0;}
 /* fake cef_command_line_t: words[0] = size, base functions, then 20 (+extra) methods */
@@ -23,6 +23,12 @@ static void *cmd[64];static unsigned cmd_base;
 static char current_features[2][1025];   /* enable-features, disable-features */
 static int feature_slot(const char *n){return !strcmp(n,"enable-features")?0:!strcmp(n,"disable-features")?1:-1;}
 static int refs,uaf,refs_left;   /* references of the fake command line held now; uses without one */
+static int CEF_CALLBACK has_switch(void *self,const CefString *name)
+{
+    (void)self;assert(refs>0);char n[64];to_utf8(name,n,sizeof(n));
+    for(unsigned i=0;i<outs;i++) if(!strncmp(out[i],n,name->length)&&(!out[i][name->length]||out[i][name->length]=='='))return 1;
+    return 0;
+}
 static void CEF_CALLBACK add_ref(void *self){(void)self;++refs;}
 static int CEF_CALLBACK release(void *self){(void)self;if(refs<=0)++uaf;else --refs;return refs==0;}
 static void CEF_CALLBACK append(void *self,const CefString *name){(void)self;if(refs<=0)++uaf;to_utf8(name,out[outs++],256);}
@@ -66,7 +72,7 @@ static void call_app(void *app)
 }
 static int fake_execute(const void *args,void *app,void *sb)
 {
-    (void)args;sandbox_seen=sb;call_app(app);
+    (void)args;sandbox_seen=sb;if(!getenv("TEST_NO_CALLBACK"))call_app(app);
     if(observer){
         ExceptionPrefix record={0xc0000005u,0,NULL,image+0xabc};
         ExceptionPointers ep={&record,NULL};
@@ -104,12 +110,25 @@ void *WINAPI GetProcAddress(void *module,const char *name)
     return NULL;
 }
 unsigned long WINAPI GetModuleFileNameW(void *module,wchar *o,unsigned long size){(void)module;(void)o;(void)size;return 0;}
-void *WINAPI GetStdHandle(unsigned long which){(void)which;return stderr_now;}
+wchar *WINAPI GetCommandLineW(void)
+{
+    const char *line=getenv("TEST_CMDLINE");static wchar text[32768];
+    if(!line)return NULL;
+    assert(strlen(line)<32768);
+    for(size_t i=0;;++i){text[i]=(unsigned char)line[i];if(!line[i])break;}
+    return text;
+}
+void *WINAPI GetStdHandle(unsigned long which){return which==(unsigned long)-11?(void *)8:stderr_now;}
+void WINAPI GetSystemInfo(SystemInfo *info)
+{
+    info->maximum=(void *)(size_t)(getenv("TEST_LIMIT")?0xfbffffffffull:0x7ffffffeffffull);
+}
 unsigned long WINAPI GetEnvironmentVariableW(const wchar *name,wchar *o,unsigned long size)
 {char key[64];CefString k=str(name);to_utf8(&k,key,sizeof(key));const char *v=getenv(key);if(!v)return 0;size_t n=strlen(v);if(n+1>size)return (unsigned long)(n+1);
  for(size_t i=0;i<=n;++i)o[i]=(wchar)(unsigned char)v[i];return (unsigned long)n;}
 int WINAPI WriteFile(void *f,const void *data,unsigned long size,unsigned long *done,void *ov)
-{assert(f==stderr_now&&f&&f!=(void *)(ptrdiff_t)-1);(void)ov;strncat(logbuf,(const char *)data,size<sizeof(logbuf)-strlen(logbuf)-1?size:sizeof(logbuf)-strlen(logbuf)-1);if(done)*done=size;return 1;}
+{if(f==(void *)8){assert(strlen(stages)+size<sizeof(stages));strncat(stages,data,size);*done=size;return 1;}
+ assert(f==stderr_now&&f&&f!=(void *)(ptrdiff_t)-1);(void)ov;strncat(logbuf,(const char *)data,size<sizeof(logbuf)-strlen(logbuf)-1?size:sizeof(logbuf)-strlen(logbuf)-1);if(done)*done=size;return 1;}
 
 int main(int argc,char **argv)
 {
@@ -119,6 +138,7 @@ int main(int argc,char **argv)
     if(strcmp(argv[7],"-"))snprintf(current_features[0],256,"%s",argv[7]);
     if(getenv("TEST_DISABLED"))snprintf(current_features[1],sizeof(current_features[1]),"%s",getenv("TEST_DISABLED"));
     cmd[0]=(void *)(size_t)((1u+cmd_base+20u+extra)*sizeof(void *));cmd[1]=(void *)add_ref;cmd[2]=(void *)release;
+    cmd[cef_rule_cmd_slot(cmd_base,CEF_RULE_CMD_HAS_SWITCH)]=(void *)has_switch;
     cmd[cef_rule_cmd_slot(cmd_base,CEF_RULE_CMD_GET_SWITCH_VALUE)]=(void *)get_value;
     cmd[cef_rule_cmd_slot(cmd_base,CEF_RULE_CMD_APPEND_SWITCH)]=(void *)append;
     cmd[cef_rule_cmd_slot(cmd_base,CEF_RULE_CMD_APPEND_SWITCH_WITH_VALUE)]=(void *)append_value;
@@ -132,12 +152,14 @@ int main(int argc,char **argv)
     int e=cef_execute_process(args,app,(void *)0x1234);
     assert(!observer);
     if(argc>8&&!strcmp(argv[8],"rewrap")&&app){app_words[1u+app_base]=(void *)game_cb2;game_ran=0;}   /* freed, wrapped anew */
-    int i=getenv("TEST_RENDERER")?0:cef_initialize(args,settings,app,(void *)0x1234);
+    int i=(getenv("TEST_RENDERER")||getenv("TEST_CMDLINE"))?0:cef_initialize(args,settings,app,(void *)0x1234);
     printf("{\"execute\":%d,\"initialize\":%d,\"own\":%d,\"own2\":%d,\"sandbox\":%s,\"frees\":%d,\"uaf\":%d,\"refs_left\":%d,\"slot_kept\":%d,\"switches\":[",e,i,game_ran,game2_ran,
            sandbox_seen?"true":"false",frees,uaf,refs_left,app?((void **)app)[1u+app_base]==(void *)on_command_line:-1);
     for(unsigned k=0;k<outs;++k)printf("%s\"%s\"",k?",":"",out[k]);
     printf("],\"log\":\"");
     for(const char *p=logbuf;*p;++p) if(*p=='\n')printf("\\n");else putchar(*p);
+    printf("\",\"stages\":\"");
+    for(const char *p=stages;*p;++p)if(*p=='\n')printf("\\n");else putchar(*p);
     printf("\"}\n");
     return 0;
 }

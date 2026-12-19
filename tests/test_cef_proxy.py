@@ -307,6 +307,42 @@ class CefProxyLogicTests(unittest.TestCase):
             self.assertNotIn('ps5pcgl-cef: 12', other['log'])
         self.assertNotIn('process-per-site', run(PS5PCGL_CEF_DIAG='0')['switches'])
 
+    def test_cef150_observer_precedes_the_callback_and_survives_missing_type(self):
+        def run(line, major=150, **env):
+            settings = {**ENV, 'PW_CHILDREN': '1', 'PW_CEF_BUDGET': '1', 'PS5PCGL_CEF_DIAG': '1',
+                        'TEST_CMDLINE': line, **env}
+            result = json.loads(subprocess.check_output([self.exe, str(major), '0', 'game', '4', '4', '1', '-'],
+                                                        text=True, env=settings))
+            self.assertEqual((result['uaf'], result['refs_left']), (0, 0))
+            self.assertNotIn('private-value', str(result))
+            return result
+
+        line = '"Folder name/game.exe" --type=renderer --opaque=private-value'
+        early = run(line, TEST_NO_CALLBACK='1')
+        self.assertEqual(early['stages'].splitlines(),
+                         ['pcgl-cef150=1:1:01', 'pcgl-cef150=1:4:2f', 'pcgl-cef150=1:3:03'])
+        self.assertIn('pcgl-cef150=1:4:28', run(line, TEST_LIMIT='1')['stages'])
+        self.assertTrue(early['log'].startswith('ps5pcgl-cef: 12\npcgl-bp=1:00000abc\n'))
+        self.assertEqual(early['switches'], [])
+        for cmd in (line, 'game.exe\t"--type=renderer"', 'game.exe --a="opaque value" --type=renderer'):
+            r = run(cmd)
+            self.assertEqual(r['log'].count('ps5pcgl-cef: 12'), 1)
+            self.assertIn('pcgl-cef150=1:2:6d', r['stages'])
+            self.assertIn('enable-logging=stderr', r['switches'])
+            self.assertNotIn('process-per-site', r['switches'])
+        self.assertIn('pcgl-cef150=1:2:6b', run(line, TEST_RENDERER='1')['stages'])
+        without_sink = run(line, PS5PCGL_CEF_DIAG='0')
+        self.assertIn('pcgl-cef150=1:1:00', without_sink['stages'])
+        self.assertIn('pcgl-bp=1:00000abc', without_sink['log'])
+        self.assertNotIn('enable-logging=stderr', without_sink['switches'])
+        self.assertIn('pcgl-cef150=1:3:00', run(line, TEST_NO_HANDLER='1')['stages'])
+        for cmd in ('game --type=renderer2', 'game --type=utility --type=renderer',
+                    'game -- --type=renderer', 'game "--type=renderer', 'game --name="x --type=renderer y"',
+                    'game --type=', '--type=renderer', 'game ' + 'x' * 32762):
+            self.assertNotIn('pcgl-bp=', run(cmd)['log'])
+        for extra in ({'PW_CHILDREN': '0'}, {'PW_CEF_BUDGET': '0'}, {'major': 149}, {'major': 151}):
+            self.assertEqual(run(line, **extra)['stages'], '')
+
     def test_beamng_isolation_is_browser_only_and_preserves_feature_limits(self):
         def run(major, **env):
             settings = {**ENV, 'PW_CHILDREN': '1', 'PW_CEF_BUDGET': '1', 'PS5PCGL_CEF_DIAG': '1', **env}

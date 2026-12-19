@@ -29,6 +29,15 @@ __declspec(dllimport) unsigned long WINAPI GetModuleFileNameW(void *module,wchar
 __declspec(dllimport) void *WINAPI GetStdHandle(unsigned long which);
 __declspec(dllimport) int WINAPI WriteFile(void *file,const void *data,unsigned long size,unsigned long *done,void *overlapped);
 __declspec(dllimport) unsigned long WINAPI GetEnvironmentVariableW(const wchar *name,wchar *out,unsigned long size);
+__declspec(dllimport) wchar *WINAPI GetCommandLineW(void);
+typedef struct {
+    unsigned architecture,page_size;
+    void *minimum,*maximum;
+    size_t mask;
+    unsigned count,processor,granularity;
+    unsigned short level,revision;
+} SystemInfo;
+__declspec(dllimport) void WINAPI GetSystemInfo(SystemInfo *);
 
 #define REAL_NAME L"libcef_pcgl_real.dll"   /* = CEF_PROXY_REAL_NAME of src/cef_proxy.h */
 /* Marks the file as ours (the app replaces or restores only a libcef.dll that carries it). */
@@ -135,6 +144,52 @@ static void chromium_log(void *self,AppendFn add,AppendValueFn put)
 }
 /* The runtime's helper processes are on (the title's [debug] env PW_CHILDREN=1 reaches the game's environment). */
 static int enabled(const wchar *name){wchar v[4];unsigned long n=GetEnvironmentVariableW(name,v,4);return n==1&&v[0]==L'1';}
+/* CEF 150 can fail before the app callback. Inspect only the first type switch,
+ * without copying the process command line. Reject a partial or quoted value.
+ * The launcher's renderer uses the canonical --type=renderer form. */
+enum {ROLE_BROWSER,ROLE_RENDERER,ROLE_OTHER,ROLE_UNKNOWN};
+static unsigned process_role(const wchar *p)
+{
+    static const wchar prefix[]=L"--type=",renderer[]=L"--type=renderer";
+    if(!p) return ROLE_UNKNOWN;
+    unsigned args=0;
+    for(unsigned i=0;i<32767;) {
+        while(i<32767&&(p[i]==' '||p[i]=='\t'))++i;
+        if(i==32767) break;
+        if(!p[i]) return args?ROLE_BROWSER:ROLE_UNKNOWN;
+        unsigned begin=i,quote=0,slashes=0;
+        for(;i<32767&&p[i];++i) {
+            if(!quote&&(p[i]==' '||p[i]=='\t'))break;
+            if(p[i]=='"'&&!(slashes&1))quote=!quote;
+            slashes=p[i]=='\\'?slashes+1:0;
+        }
+        if(i==32767||quote) break;
+        if(!args++) continue;
+        unsigned len=i-begin;
+        if(len>=2&&p[begin]=='"'&&p[i-1]=='"'){++begin;len-=2;}
+        if(len==2&&p[begin]=='-'&&p[begin+1]=='-') return ROLE_BROWSER;
+        unsigned k=0;
+        while(k<len&&prefix[k]&&p[begin+k]==prefix[k])++k;
+        if(prefix[k]) continue;
+        while(k<len&&renderer[k]&&p[begin+k]==renderer[k])++k;
+        return k==len&&!renderer[k]?ROLE_RENDERER:ROLE_OTHER;
+    }
+    return ROLE_UNKNOWN;
+}
+/* stdout is separate from the .42 stderr reader which folds duplicate proxy
+ * codes across processes. Only constant stages, role and numeric flags. */
+static unsigned role=ROLE_UNKNOWN,reported;
+static void stage(unsigned step,unsigned flags)
+{
+    if(step>7||(__atomic_fetch_or(&reported,1u<<step,__ATOMIC_RELAXED)&(1u<<step)))return;
+    void *out=GetStdHandle((unsigned long)-11);
+    if(!out||out==(void *)(ptrdiff_t)-1)return;
+    char msg[]="pcgl-cef150=0:0:00\n";
+    msg[12]=(char)('0'+role);msg[14]=(char)('0'+step);
+    msg[16]="0123456789abcdef"[(flags>>4)&15];msg[17]="0123456789abcdef"[flags&15];
+    unsigned long done;
+    (void)WriteFile(out,msg,sizeof(msg)-1,&done,NULL);
+}
 /* Only the .42 title installs the fixed-code stderr reader and sets PS5PCGL_CEF_DIAG.
  * Use Wine's vectored dispatch before the renderer's unhandled-exception filter.
  * The first four breakpoints are observations only. Never expose a VA or a module name. */
@@ -220,14 +275,21 @@ static void add_switches(void *self,const CefString *type)
     merge_list(cmd,base,self,L"enable-features",L"NetworkServiceInProcess,NetworkServiceInProcess2");
     /* A second renderer lost the race for the fourth helper slot. Avoid speculative
      * renderers and ask Chromium to reuse the site's existing process. */
-    const int browser=beam&&(!type||!type->length);
+    const int renderer=beam&&(renderer_type(type)||role==ROLE_RENDERER);
+    const int browser=beam&&!renderer&&role!=ROLE_OTHER&&(!type||!type->length);
     const int consolidate=browser&&major>=CEF_RULE_SINGLE_PROCESS_BELOW;   /* #8: proxy 02 on .40 */
     if(browser){CefString s=str(L"process-per-site");add(self,&s);}
     if(consolidate){CefString s=str(L"disable-site-isolation-trials");add(self,&s);}
     merge_list(cmd,base,self,L"disable-features",
                consolidate?L"AudioServiceOutOfProcess,SpareRendererForSitePerProcess,SitePerProcess":
                beam?L"AudioServiceOutOfProcess,SpareRendererForSitePerProcess":L"AudioServiceOutOfProcess");
-    if(beam&&renderer_type(type)) {
+    if(bounded&&major==150u) {
+        HasSwitchFn has=(HasSwitchFn)cmd[cef_rule_cmd_slot(base,CEF_RULE_CMD_HAS_SWITCH)];
+        CefString per=str(L"process-per-site"),limit=str(L"renderer-process-limit"),gpu=str(L"in-process-gpu");
+        stage(2,(beam?1u:0u)|(renderer_type(type)?2u:0u)|(!type||!type->length?4u:0u)|
+              (has?8u:0u)|(has&&has(self,&per)?16u:0u)|(has&&has(self,&limit)?32u:0u)|(has&&has(self,&gpu)?64u:0u));
+    }
+    if(renderer) {
         watch_renderer();
         CefString log=str(L"enable-logging"),err=str(L"stderr"),level=str(L"log-severity"),error=str(L"error");
         CefString file=str(L"log-file"),nul=str(L"NUL");
@@ -279,6 +341,23 @@ static void *prepare(void *app)
 __declspec(dllexport) int cef_execute_process(const void *args,void *app,void *sandbox)
 {
     (void)sandbox;ExecuteFn f=(ExecuteFn)real_proc("cef_execute_process");
+    if(f&&chrome_major()==150u&&enabled(L"PW_CHILDREN")&&enabled(L"PW_CEF_BUDGET")) {
+        role=process_role(GetCommandLineW());
+        stage(1,enabled(L"PS5PCGL_CEF_DIAG"));
+        /* V8 rounds the end of the user address space up to a power of two.
+         * Record just the exponent, never a pointer. */
+        SystemInfo info;
+        GetSystemInfo(&info);
+        unsigned bits=0;
+        for(size_t n=(size_t)info.maximum;n;n>>=1)++bits;
+        stage(4,bits);
+        /* Pure exception metadata is safe even if this child did not inherit
+         * the host's stderr capability. Chromium text still requires it. */
+        if(role==ROLE_RENDERER) {
+            watch_renderer();
+            stage(3,(handler?1u:0u)|(images[0].size?2u:0u));
+        }
+    }
     int result=f?f(args,prepare(app),NULL):-1;
     if(handler){(void)remove_handler(handler);handler=NULL;}
     return result;
