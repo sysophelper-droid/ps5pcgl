@@ -91,6 +91,24 @@ Compare role 4 starts and refusals, reservation status and the order of Chromium
 A missing code cannot rule out a failure before the proxy callback. Check `readers=0`, `left=0`, `stop_drops`,
 `pending=0` and launcher stability after return. Another game with helpers should emit no `PW_CEF`.
 
+## PS5 trial on 2026-12-19
+
+Runtime tests ran 774 cases with 11 skipped and no failures. The 225 launcher, proxy, PE helper and update tests passed.
+A focused rerun covering CEF 150, the package and the version bump passed 57 tests. The upload transferred 1431.1 MB
+and verified 22 executable files. Both the installed app and host matched their local SHA-256 digests.
+
+The USB game launched directly via `Bin64/BeamNG.drive.x64.exe` with D3D12 and helpers enabled.
+The saved arguments already included `-nocrashreport`. The generated profile contained it once.
+This run did not exercise the handoff. The host reported `diagnostics=1` and `census=1 reason=0 version=2`.
+All four helpers got full reservations. The renderer started with `flags=15`. Chromium requested another renderer
+while `running=4 max=4` (98 files, no file refusal). The first renderer exited with `0x80000003` after about 13 s.
+Neither proxy code 12 nor 13 nor a renderer breakpoint was recorded. The game's log reports loss of
+`MainGEUI` after 27.62 s. The browser error on line 145 followed the loss of the renderer.
+
+The menu was unusable. Presentation stopped at `vk_shown=33`. The game returned via `wine-exit` with
+`readers=0 killed=0 left=0 stop_drops=1`, `suppressed=4` and `status=0 pending=0`. The player confirmed
+that the launcher responded after returning. These results do not establish that the refusal caused the exception.
+
 ## Rollback to 1.4.7 / .41
 
 Close the game and app, then restore the .41 host together with the app from `dist/known-good/7c8ffc051aea/package/`.

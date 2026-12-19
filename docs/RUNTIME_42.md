@@ -91,6 +91,24 @@ Porównaj liczbę startów i odmów roli 4, wynik rezerwacji i kolejność kodó
 Brak kodu nie wyklucza awarii przed wywołaniem pośrednika. Sprawdź `readers=0`, `left=0`, `stop_drops`,
 `pending=0` i stabilność launchera po powrocie. Inna gra z pomocnikami nie powinna emitować `PW_CEF`.
 
+## Próba PS5 z 2026-12-19
+
+Zestaw runtime’u obejmował 774 testy, 11 pominięto, bez błędów. Przeszło 225 testów launchera, pośrednika,
+pomocników PE i aktualizacji. Dodatkowa seria obejmująca CEF 150, pakiet i zmianę wersji zaliczyła 57 testów.
+Wysłano 1431,1 MB i potwierdzono 22 pliki wykonywalne. Sumy SHA-256 zainstalowanej aplikacji i hosta zgadzały się z lokalnymi.
+
+Gra z USB ruszyła bezpośrednio przez `Bin64/BeamNG.drive.x64.exe` z D3D12 i włączonymi pomocnikami.
+Zapisane argumenty już zawierały `-nocrashreport`. W wygenerowanym profilu wystąpił raz.
+Ta próba nie sprawdzała przekazania. Host zgłosił `diagnostics=1` i `census=1 reason=0 version=2`.
+Wszyscy czterej pomocnicy dostali pełne rezerwacje. Renderer ruszył z `flags=15`. Chromium poprosiło o kolejny
+renderer przy `running=4 max=4` (98 plików, bez odmowy z powodu plików). Pierwszy renderer zakończył się
+z kodem `0x80000003` po około 13 s. Brak kodów 12 i 13 oraz znacznika wyjątku renderera. Log gry wskazuje
+utratę `MainGEUI` po 27,62 s. Błąd przeglądarki w wierszu 145 pojawił się po utracie renderera.
+
+Menu nie działało. Prezentacja zatrzymała się na `vk_shown=33`. Powrót przez `wine-exit` z
+`readers=0 killed=0 left=0 stop_drops=1`, `suppressed=4` oraz `status=0 pending=0`. Gracz potwierdził,
+że po powrocie launcher reaguje. Nie ustalono, czy odmowa spowodowała wyjątek.
+
 ## Wycofanie do 1.4.7 / .41
 
 Po zamknięciu gry i aplikacji przywróć hosta .41 razem z aplikacją z `dist/known-good/7c8ffc051aea/package/`.
