@@ -4,7 +4,7 @@
 
 Wpisy opisują sprawdzone wersje i źródła gier. Udany start nie potwierdza działania wszystkich poziomów. Próby z 18 grudnia 2026 wykonano w PS5 PC Game Launcher 1.4.6 z runtime’em `0.2.0-ps5pcgl.40`, o ile nie zaznaczono inaczej.
 
-> **Ostrzeżenie — [BeamNG.drive #8](https://github.com/sysophelper-droid/ps5pcgl/issues/8). Nie uruchamiaj BeamNG.drive.** Podczas testów z włączonymi procesami pomocniczymi po powrocie do launchera konsola wyłączyła się lub zrestartowała. Przyczyna pozostaje nieznana.
+> **Ostrzeżenie — [BeamNG.drive #8](https://github.com/sysophelper-droid/ps5pcgl/issues/8). Nie uruchamiaj BeamNG.drive.** Podczas testów z włączonymi procesami pomocniczymi po powrocie do launchera konsola wyłączyła się lub zrestartowała. W późniejszych buildach eksperymentalnych wyjście z gry kilka razy zawiesiło konsolę; raz pomogła dopiero reinstalacja oprogramowania systemowego w trybie awaryjnym, która skasowała dane wewnętrzne konsoli (USB bez zmian). Przyczyna pozostaje nieznana.
 
 | Gra | AppID | Stan | Ustawienia / uwagi | Ostatnia próba |
 | --- | --- | --- | --- | --- |

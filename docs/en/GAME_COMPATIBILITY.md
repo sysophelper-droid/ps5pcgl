@@ -4,7 +4,7 @@
 
 Each entry describes the version and store tested. A successful launch does not confirm that every level works. The December 18, 2026 tests used PS5 PC Game Launcher 1.4.6 and runtime `0.2.0-ps5pcgl.40` unless noted.
 
-> **Warning — [BeamNG.drive #8](https://github.com/sysophelper-droid/ps5pcgl/issues/8). Avoid launching BeamNG.drive.** During testing with helper processes enabled, a PS5 shut down or restarted after returning to the launcher. The cause is unknown.
+> **Warning — [BeamNG.drive #8](https://github.com/sysophelper-droid/ps5pcgl/issues/8). Avoid launching BeamNG.drive.** During testing with helper processes enabled, a PS5 shut down or restarted after returning to the launcher. In later experimental builds, leaving the game hung the console several times; once only reinstalling the system software from Safe Mode recovered it, which erased the console's internal data (USB storage unaffected). The cause is unknown.
 
 | Game | AppID | State | Settings / notes | Last trial |
 | --- | --- | --- | --- | --- |
