@@ -2,10 +2,10 @@
 
 [English version](en/RUNTIME_42.md)
 
-**Ryzyko wyłączenia PS5. Nie uruchamiaj BeamNG.drive.** Na tym samym buildzie z łatką 0137
-pierwsza próba z Automation Test Track i Bolide zakończyła się wyłączeniem konsoli. W kolejnej
-gracz potwierdził jazdę po wyborze przez Freeroam z `PW_CPU_CORES=6`. Przyczyna wyłączenia
-pozostaje nieznana. Jedna udana próba nie potwierdza stabilności.
+**Nie uruchamiaj BeamNG.drive. Ryzyko utraty danych na PS5.** Po jeździe z łatką 0137 gracz
+wybrał powrót z Freeroam do menu głównego gry. PS5 zawiesiła się. Po restarcie dostępna była
+wyłącznie reinstalacja oprogramowania systemu. Gracz przywrócił konsolę i utracił dane.
+Nie znamy przyczyny awarii systemu. Łatkę 0138 sprawdzono tylko lokalnie.
 
 **Potwierdzono jazdę na Smallgrid.** 19 grudnia 2026 gracz uruchomił tryb swobodnej jazdy z domyślnym
 Gavrilem D-Series i potwierdził sterowanie. Próba dotyczy lokalnej kopii USB 0.41.0.0 (build 332972),
@@ -13,6 +13,48 @@ aplikacji 1.4.8 `344f287038f6`, hosta .42 `212e6901ad36` i modułu `wineserver.p
 Numerów aplikacji ani runtime’u nie zmieniamy przed wydaniem. Kolejne kompilacje rozróżniamy po identyfikatorach.
 [Zgłoszenie #8](https://github.com/sysophelper-droid/ps5pcgl/issues/8) pozostaje otwarte z powodu wcześniejszych
 zawieszeń i restartów. Późniejszy test potwierdził też zwykły start do menu. First Drive na West Coast USA zakończyło się awarią.
+
+## Powrót z Freeroam do menu gry i łatka 0138
+
+Na buildzie `44f18ef5d800` z hostem `eb112fdfbbda` i `PW_CPU_CORES=6` ostatnia lokalna
+kopia logu kończy się na wpisie 4370. Po pauzie i menu kołowym gra wróciła do `play`.
+Oba renderery nadal wysyłały żądania. Pozostawało 172 MiB wolnej pamięci elastycznej.
+Runtime raportował 5303 zakresy i 3 645 408 KiB pamięci bezpośredniej. Odczyt zakończył się
+po ustalonej liczbie próbek, zanim gracz opuścił Freeroam. Nie zarejestrowano zwalniania mapy,
+powrotu do menu ani awarii. Wyjście z mapy w działającym procesie różni się od zamknięcia
+całej gry przez nakładkę PCGL. Wcześniejszy log z zamykania Smallgrid dotyczy tej drugiej ścieżki.
+
+### Co odtworzono lokalnie
+
+- Przy odmowie alokacji pomocnik wywoływał diagnostykę jeszcze pod blokadą alokatora Wine.
+  Odczyt `__wine_ps5_fallback_stats` próbował zdobyć tę samą blokadę. W modelu limit pomocnika
+  i odmowa systemowa kończyły się przekroczeniem czasu przed próbą użycia pamięci elastycznej.
+  Teraz alokator ustawia tylko flagę. Pomocnik wysyła ją w kolejnym raporcie, a host zapisuje
+  `dmem_refused=1` raz na proces. Wpis mówi o odmowie, nie o wyniku próby użycia pamięci zapasowej.
+- Przy usuwaniu mapowania runtime wykonywał dwa wywołania usuwające ten sam zakres.
+  Drugie następowało także po błędzie pierwszego. W modelu zniknęło wtedy mapowanie nadal
+  obecne w ewidencji. `pw_wine_dmem_discard` usuwa je raz pod blokadą. Ewidencja i referencje
+  do widoku zmieniają się dopiero po powodzeniu. Zwykła dekomitacja zachowuje rezerwację.
+- W profilu BeamNG wątek obsługi pomocnika i ścieżka kończenia procesu omijają blokujące
+  odczyty statystyk sterty i pamięci bezpośredniej. Pętla hosta korzysta z
+  `__wine_ps5_try_memory_stats`. Przy zajętym alokatorze pomija próbkę i nadal mierzy
+  wolną pamięć elastyczną. Pełny profil z sześcioma procesorami zajmował wszystkie pięć
+  miejsc na zmienne. Host ustawia teraz domyślnie `PW_SAFE_SUSPEND=1` w profilu BeamNG
+  z pomocnikami i `PW_CEF_BUDGET=1`. Jawna opcja profilu zachowuje pierwszeństwo.
+
+Testy objęły po 1000 odmów obu typów, odczyt podczas zwalniania, błąd usuwania i trzy
+kolejności zwalniania 5303 zakresów o sumarycznym rozmiarze z logu. Adresy i kolejność
+były syntetyczne. Poprawka usuwania dotyczy wszystkich użytkowników alokatora, a flaga odmowy
+wszystkich pomocników. Testy nie ustalają, który z błędów wystąpił w utraconej końcówce sesji.
+
+### Instalacja w pustym katalogu na komputerze
+
+Dla łatki 0138 sprawdzono 137 łatek forka w obu kolejnościach budowania.
+Zestaw testów runtime’u objął 778 testów, 12 pominięto, bez błędów.
+Lokalny serwer testowy podał instalatorowi rzeczywiste archiwa runtime’u i szablonu .42.
+Instalator rozpakował 2520 i 1935 wpisów, sprawdził sumy i utworzył nowy prefiks Wine
+z szablonu. Test nie obejmował instalacji z ProsperoStore, uruchomienia gry na PS5
+ani powrotu do menu z aktywnego świata.
 
 ## Powrót do menu bez narzuconej mapy
 
@@ -363,30 +405,32 @@ Próby wykonano na aplikacji 1.4.8 `344f287038f6` z hostem .42 i podmienionym lo
 
 ## Weryfikacja
 
-Seria 134 łatek forka nałożyła się w obu kolejnościach budowania. W zestawie 270 testów scalonej .42 pominięto trzy, bez błędów.
+We wcześniejszym teście przed łatką 0136 seria 134 łatek forka nałożyła się w obu kolejnościach budowania. W zestawie 270 testów scalonej .42 pominięto trzy, bez błędów.
 Testy odtworzyły 100 porównań 16 847 wpisów z 14 630 zmienionymi identyfikatorami, sprawdziły podmianę pliku,
 zmianę nazwy, modyfikację i przepełnienie kolejki oraz odczyt partiami w tymczasowym drzewie z przerwaniem i wznowieniem.
 Przerwy w muzyce co dwie sekundy odpowiadały odstępowi między skanami. Nie potwierdzono wspólnej przyczyny.
 
 ## Bieżący pakiet lokalny .42
 
-Aplikacja 1.4.8 `44f18ef5d800` wskazuje lokalny runtime .42 z łatką 0137.
-Z kopii drzewa Wine ponownie zbudowano `server/change.o` i serwer. Pozostałe 157 modułów zachowało sumy z .41.
-Druga kompilacja serwera z wyeksportowanych łatek dała identyczny wynik. Oba warianty hosta i archiwa zbudowano
-po jednym razie. Wykorzystano ponownie zweryfikowany szablon .42.
+Aplikacja 1.4.8 `d8fb987aa08b` wskazuje lokalny runtime .42 z łatką 0138. W prywatnej kopii drzewa Wine
+przebudowano alokator, stertę i `server/change.o` z łatkami 1293–1294. Zmienione moduły to
+`ntdll.prx`, `ntdll.prx.elf` oraz `wineserver.prx`. Pozostałe 155 modułów i szablon .42
+zachowały poprzednie sumy. Jeden przebieg kompilacji, bez porównania powtarzalności.
 
 | Plik | Rozmiar (B) | SHA-256 |
 | --- | --- | --- |
-| `eboot.bin (eb112fdfbbda)` | 368991 | `88498306ce0d0a971fa5699c47693e741465ba46329759d450fc378d9341dd15` |
-| `pw.bin` | 370207 | `d5d1aae596798404a286fcd6aa55af4ca6d921c548ca3dbb99f0e1247c72e885` |
-| `pw_child.elf` | 206104 | `4f59b736bf70e88b3d3b41f3eb4e655746ebb480c11b07707aadacb1cb108a74` |
-| `wineserver.prx` | 802971 | `7980040e42d5a7214c8e16d130b671ed6c351cab9d3bf896fc5797296201ceb9` |
-| `ps5pcgl-runtime.json (in-title)` | 506269 | `1a1b9bf5af3e74f34f578c6a75fee97904f01aac165d1fd5637c59de6998c63c` |
-| `package.json` | 21304 | `51405aae1db5cd1de7ebda6bfe5b41f18697560d7726148b7a88d2859dcfcac7` |
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (in-title)` | 374568306 | `1d2b0697023d1074f5395e521bfd1a9a092e5ce99003080daa6f7f8fabcd2a27` |
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (wydanie)` | 374375814 | `5e66eacfa090a03ae378af88af0180b8a9c9b5760a94e632578ad4ecd394860c` |
+| `eboot.bin (ae2878ba5bef)` | 369487 | `e74e87bca671d5d5c8fc5859cca742b2f019ec389b333c8222db7ea3d75fcf69` |
+| `pw.bin` | 370463 | `ff215d41382043c2938f981c35906e9afc6c7611ac164fdeb3d6817e0b56e254` |
+| `pw_child.elf` | 206104 | `fb54ce50653ce1b474762994fa9f31b59b9fa2bef90111540d406dd308949289` |
+| `ntdll.prx` | 899922 | `626cc3eef8a66e8876572083dd3fcb492e2c73d53c2172ddd0d7717c8b4be05a` |
+| `ntdll.prx.elf` | 1021268 | `6f9a28c03f5a3fec317b574afb0650deb023624cd8601f3eebe2efcd36aa529c` |
+| `wineserver.prx` | 803163 | `cb8d9ae07e371df3b82760c5bb5d3e4e187051e1f25f129ffbe442c0214160cb` |
+| `ps5pcgl-runtime.json (in-title)` | 506629 | `0aec074f1217045886de785aaf538e87793097e8ce4feaaf786eda842e2416dc` |
+| `package.json` | 21304 | `a0b362059ae9a68bbbdfc9638df979adbb98fd204f7b45787d9bd504094174d6` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (in-title)` | 374580111 | `0e614c953b919e35c81a7538557ea96850a3d3f3ad109d9266792f9da791c026` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (wydanie)` | 374387407 | `dd3a808d1a91d9d04485ea051a5b7ba4db552a4a53167c1c522d2123210686dc` |
 | `ps5pcgl-template-0.2.0-ps5pcgl.42.zip` | 150526684 | `70bcd6513f5ec3ddae822cf378946dcf88b98e7a5dea8703f4dab521f9d50def` |
-| `UPSTREAM-0.2.0-ps5pcgl.42.json` | 322449 | `117623f1f5fa867ed0c4b59cda625e02e19aa490ce6fc26dc4fa671ec205bae0` |
+| `UPSTREAM-0.2.0-ps5pcgl.42.json` | 322866 | `aed1c253c6a9440e9190f9915c0351b5456bc02e89eddb053ed2389c286351bb` |
 
 ## Wycofanie do 1.4.7 / .41
 

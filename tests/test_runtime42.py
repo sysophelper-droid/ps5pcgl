@@ -12,11 +12,16 @@ ROOT = Path(__file__).resolve().parents[1]
 PATCHES = ROOT / 'third_party/prospero-win/patches'
 VERSION, PREVIOUS = '0.2.0-ps5pcgl.42', '0.2.0-ps5pcgl.41'
 PACKAGE = ROOT / '.toolchain/runtime/package' / (VERSION + '-in-title')
-TITLE = '88498306ce0d0a971fa5699c47693e741465ba46329759d450fc378d9341dd15'
-HOST = 'd5d1aae596798404a286fcd6aa55af4ca6d921c548ca3dbb99f0e1247c72e885'
-CHILD = '4f59b736bf70e88b3d3b41f3eb4e655746ebb480c11b07707aadacb1cb108a74'
+TITLE = 'e74e87bca671d5d5c8fc5859cca742b2f019ec389b333c8222db7ea3d75fcf69'
+HOST = 'ff215d41382043c2938f981c35906e9afc6c7611ac164fdeb3d6817e0b56e254'
+CHILD = 'fb54ce50653ce1b474762994fa9f31b59b9fa2bef90111540d406dd308949289'
 SERVER = 'x86_64-unix/wineserver.prx'
-SERVER_DIGEST = '7980040e42d5a7214c8e16d130b671ed6c351cab9d3bf896fc5797296201ceb9'
+NTDLL = 'x86_64-unix/ntdll.prx'
+MODULES = {
+    SERVER: ('cb8d9ae07e371df3b82760c5bb5d3e4e187051e1f25f129ffbe442c0214160cb', 803163),
+    NTDLL: ('626cc3eef8a66e8876572083dd3fcb492e2c73d53c2172ddd0d7717c8b4be05a', 899922),
+    NTDLL + '.elf': ('6f9a28c03f5a3fec317b574afb0650deb023624cd8601f3eebe2efcd36aa529c', 1021268),
+}
 
 
 class Runtime42(unittest.TestCase):
@@ -40,18 +45,23 @@ class Runtime42(unittest.TestCase):
         self.assertEqual(entries[index]['capabilities'], [])
         wine = lock['wine_ps5']
         first = next(i for i, p in enumerate(entries) if p['file'].startswith('0134-'))
-        self.assertEqual([p['file'][:4] for p in entries[first-1:first+4]], ['0133', '0134', '0135', '0136', '0137'])
-        for item in entries[first:first+4]:
+        self.assertEqual([p['file'][:4] for p in entries[first-1:first+5]],
+                         ['0133', '0134', '0135', '0136', '0137', '0138'])
+        for item in entries[first:first+5]:
             patch = PATCHES / item['file']
             self.assertEqual(item['sha256'], hashlib.sha256(patch.read_bytes()).hexdigest())
             self.assertEqual(item['capabilities'], [])
-        self.assertEqual(wine['previous_modules_sha256'][PREVIOUS],
-                         {SERVER: 'aa27f657d870d49adfd30a04ab5b2b81d946cd3b74758f8bd0d6ffea5930c3d6'})
+        self.assertEqual(wine['previous_modules_sha256'][PREVIOUS], {
+            SERVER: 'aa27f657d870d49adfd30a04ab5b2b81d946cd3b74758f8bd0d6ffea5930c3d6',
+            NTDLL: 'e7fb9256517ac6d4684780a3f8d5275cfbf732bce4714374f8ce0f2dd62b4a3d',
+            NTDLL + '.elf': 'cecff1b7abf07cfb631bedf626f074d41d78e4bce34da5ba0a08967252ac5e02',
+        })
         self.assertEqual(wine['wine_series']['previous'][PREVIOUS]['patches'], 292)
         self.assertIn('294 patches, c2934970', wine['checks']['runtime_' + VERSION]['wine_series'])
         if current:
-            self.assertEqual(wine['modules_sha256'][SERVER], SERVER_DIGEST)
-            self.assertEqual(wine['modules_size'][SERVER], 802971)
+            for name, (digest, size) in MODULES.items():
+                self.assertEqual(wine['modules_sha256'][name], digest)
+                self.assertEqual(wine['modules_size'][name], size)
 
     @unittest.skipUnless((PACKAGE / 'package.json').is_file(), 'in-title .42 not built')
     def test_shipped_host_loader_and_server(self):
@@ -61,13 +71,39 @@ class Runtime42(unittest.TestCase):
         self.assertEqual(copy['fork']['eboot_sha256'], TITLE)
         self.assertEqual(pkg['template_version'], VERSION)
         self.assertEqual(pkg['eboot_sha256'], HOST)
-        self.assertEqual(copy['wine_ps5']['modules_sha256'][SERVER], SERVER_DIGEST)
-        self.assertEqual(pkg['wine_modules']['win/wine/lib/wine/' + SERVER], SERVER_DIGEST)
+        files = {'pw.bin': HOST, 'pw_child.elf': CHILD}
+        for name, (digest, size) in MODULES.items():
+            self.assertEqual(copy['wine_ps5']['modules_sha256'][name], digest)
+            self.assertEqual(copy['wine_ps5']['modules_size'][name], size)
+            rel = 'win/wine/lib/wine/' + name
+            self.assertEqual(pkg['wine_modules'][rel], digest)
+            files[rel] = digest
         with zipfile.ZipFile(PACKAGE / pkg['zip']) as archive:
-            for name, digest in [('pw.bin', HOST), ('pw_child.elf', CHILD),
-                                 ('win/wine/lib/wine/' + SERVER, SERVER_DIGEST)]:
+            for name, digest in files.items():
                 data = archive.read(f'pw-{VERSION}/{name}')
                 self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
+                if name in ('pw.bin', 'win/wine/lib/wine/' + NTDLL + '.elf'):
+                    self.assertIn(b'__wine_ps5_try_memory_stats', data)
+
+    @unittest.skipUnless((ROOT / '.local/fork/wine/ps5/pw_wine_dmem.c').is_file(),
+                         'requires the local scripts/fork.py checkout')
+    def test_freeroam_unload_under_sampling(self):
+        fork = ROOT / '.local/fork'
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'unload'
+            subprocess.run(['clang', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-I', str(fork),
+                            str(ROOT / 'tests/fixtures/runtime_build/beamng_unload.c'),
+                            str(fork / 'wine/ps5/pw_wine_dmem.c'), '-o', str(exe)], check=True)
+            self.assertIn('BeamNG unload: ok', subprocess.check_output([exe], text=True, timeout=30))
+
+    def test_unload_regression_checks_in_title_build(self):
+        patch, = PATCHES.glob('0138-*.patch')
+        added = '\n'.join(x[1:] for x in patch.read_text().splitlines() if x.startswith('+'))
+        self.assertIn('if (!cef_budget && start.memory_stats', added)
+        self.assertIn('pw_wine_dmem_discard(&dmem, at, piece)', added)
+        self.assertIn('pw_wine_dmem_try_stats(&dm, &stats)', added)
+        self.assertIn('test_pw_child_refusal', (ROOT / 'docker/runtime/build-title.sh').read_text())
 
     def test_filtered_stderr_and_renderer_reader(self):
         patch, = PATCHES.glob('0133-*.patch')
@@ -114,7 +150,7 @@ class Runtime42(unittest.TestCase):
                  'wine/ps5/children/pw_children_rules.h', 'tests/test_pw_cef_budget.c')
         with tempfile.TemporaryDirectory() as tmp:
             for patch in sorted(PATCHES.glob('*.patch')):
-                if int(patch.name[:4]) > 133:
+                if int(patch.name[:4]) > 138:
                     break
                 data = patch.read_bytes()
                 if any(f'diff --git a/{path} '.encode() in data for path in paths):

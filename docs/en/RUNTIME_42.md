@@ -2,10 +2,10 @@
 
 [Polska wersja](../RUNTIME_42.md)
 
-**Risk of PS5 shutdown. Do not start BeamNG.drive.** On the same build with patch 0137
-the first trial with Automation Test Track and the Bolide ended in a console shutdown. In the next
-trial the player confirmed driving after selecting through Freeroam with `PW_CPU_CORES=6`.
-The shutdown remains unexplained. One successful trial does not establish stability.
+**Do not start BeamNG.drive. Risk of data loss on PS5.** After driving with patch 0137 the player
+chose to return from Freeroam to the game's main menu. The PS5 froze. After restart the only
+available option was a system software reinstall. The player recovered the console and lost data.
+The cause of the system failure is unknown. Patch 0138 has only been tested locally.
 
 **Driving confirmed on Smallgrid.** On 19 December 2026 the player reached Freeroam with the default
 Gavril D-Series and confirmed vehicle control. The trial used the local USB copy of 0.41.0.0 (build 332972),
@@ -13,6 +13,47 @@ app 1.4.8 `344f287038f6`, host .42 `212e6901ad36` and `wineserver.prx` with patc
 App and runtime versions stay fixed until release. Build IDs distinguish test iterations.
 [Issue #8](https://github.com/sysophelper-droid/ps5pcgl/issues/8) remains open because earlier runs hung or
 restarted the console. A later test also confirmed normal menu startup. First Drive on West Coast USA crashed.
+
+## Returning from Freeroam to the game menu and patch 0138
+
+On build `44f18ef5d800` with host `eb112fdfbbda` and `PW_CPU_CORES=6`, the last local
+log copy ends at record 4370. The game returned to `play` after pause and the radial menu.
+Both renderers were still sending requests. Free flexible memory was 172 MiB.
+The runtime reported 5,303 ranges and 3,645,408 KiB of direct memory. Collection reached
+its sample limit before the player left Freeroam. No map unload, main menu return or failure
+was captured. Returning to the menu in a running process differs from closing the entire
+game through the PCGL overlay. The earlier Smallgrid exit log covers the latter path.
+
+### Local reproductions
+
+- On allocation refusal the helper ran diagnostics while holding the Wine allocator lock.
+  Reading `__wine_ps5_fallback_stats` tried to acquire that same lock. Both a helper limit
+  and a simulated system refusal timed out before reaching the flexible memory fallback.
+  The allocator now only sets a flag. The helper sends it in the next report and the host logs
+  `dmem_refused=1` once per process. This identifies a refusal regardless of fallback success.
+- The runtime made two unmap calls for the same range, including a second call when the first
+  failed. In the model this removed a mapping still present in the records.
+  `pw_wine_dmem_discard` removes it once under lock. Bookkeeping and view references change
+  only on success. Ordinary decommit retains a reservation.
+- In the BeamNG profile the helper control thread and exit path skip blocking heap and direct
+  memory statistics. The title loop uses `__wine_ps5_try_memory_stats`. If an allocator is busy
+  it skips that sample and still reports available flexible memory. The six-processor profile
+  filled all five environment slots. The host now defaults to `PW_SAFE_SUSPEND=1` for BeamNG
+  with helpers and `PW_CEF_BUDGET=1`. An explicit profile setting still takes precedence.
+
+Tests covered 1,000 refusals of each type, sampling during release, failed unmap and three
+orders of releasing 5,303 ranges with the total size recorded in the log. Addresses and
+ordering were synthetic. The discard fix applies to all users of the allocator and the refusal
+flag to all helpers. The tests cannot establish which defect occurred in the missing tail of the session.
+
+### Empty-directory install on the host
+
+For patch 0138 we checked all 137 fork patches in both build orders.
+The runtime suite reported 778 tests with 12 skipped and no failures.
+A local test server supplied the actual .42 runtime and template archives to the installer.
+It extracted 2,520 and 1,935 entries, verified digests and created a new Wine prefix from
+the template. The test did not cover installation from ProsperoStore, launching on PS5
+or returning from a running level to the game menu.
 
 ## Starting at the menu without forcing a map
 
@@ -363,30 +404,32 @@ and matching manifest. These measurements predate the repack of .42.
 
 ## Verification
 
-The 134 fork patches applied in both build orders. The combined .42 test run covered 270 cases, with three skipped and no failures.
+In the earlier trial before patch 0136, the 134 fork patches applied in both build orders. The combined .42 test run covered 270 cases, with three skipped and no failures.
 Tests replayed 100 comparisons of 16,847 entries with 14,630 changed identifiers, exercised replacement, rename,
 modification and queue overflow, and checked a sliced scan on a temporary filesystem including interruption and retry.
 The repeated two-second music interruptions matched the old scan interval. We did not confirm a common cause.
 
 ## Current local .42 package
 
-App 1.4.8 `44f18ef5d800` pins the local .42 runtime with patch 0137.
-The incremental build recompiled `server/change.o` and relinked the server. The other 157 modules matched .41.
-Rebuilding the server from the exported patches gave identical bytes. Each host variant and archive was built
-once. The verified .42 template was reused.
+App 1.4.8 `d8fb987aa08b` pins the local .42 runtime with patch 0138. A private Wine tree was used to
+rebuild the allocator, heap and `server/change.o` with patches 1293–1294. The changed modules are
+`ntdll.prx`, `ntdll.prx.elf` and `wineserver.prx`. The other 155 modules and .42 template kept
+their previous digests. One build pass without a reproducibility comparison.
 
 | File | Size (B) | SHA-256 |
 | --- | --- | --- |
-| `eboot.bin (eb112fdfbbda)` | 368991 | `88498306ce0d0a971fa5699c47693e741465ba46329759d450fc378d9341dd15` |
-| `pw.bin` | 370207 | `d5d1aae596798404a286fcd6aa55af4ca6d921c548ca3dbb99f0e1247c72e885` |
-| `pw_child.elf` | 206104 | `4f59b736bf70e88b3d3b41f3eb4e655746ebb480c11b07707aadacb1cb108a74` |
-| `wineserver.prx` | 802971 | `7980040e42d5a7214c8e16d130b671ed6c351cab9d3bf896fc5797296201ceb9` |
-| `ps5pcgl-runtime.json (in-title)` | 506269 | `1a1b9bf5af3e74f34f578c6a75fee97904f01aac165d1fd5637c59de6998c63c` |
-| `package.json` | 21304 | `51405aae1db5cd1de7ebda6bfe5b41f18697560d7726148b7a88d2859dcfcac7` |
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (in-title)` | 374568306 | `1d2b0697023d1074f5395e521bfd1a9a092e5ce99003080daa6f7f8fabcd2a27` |
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (release)` | 374375814 | `5e66eacfa090a03ae378af88af0180b8a9c9b5760a94e632578ad4ecd394860c` |
+| `eboot.bin (ae2878ba5bef)` | 369487 | `e74e87bca671d5d5c8fc5859cca742b2f019ec389b333c8222db7ea3d75fcf69` |
+| `pw.bin` | 370463 | `ff215d41382043c2938f981c35906e9afc6c7611ac164fdeb3d6817e0b56e254` |
+| `pw_child.elf` | 206104 | `fb54ce50653ce1b474762994fa9f31b59b9fa2bef90111540d406dd308949289` |
+| `ntdll.prx` | 899922 | `626cc3eef8a66e8876572083dd3fcb492e2c73d53c2172ddd0d7717c8b4be05a` |
+| `ntdll.prx.elf` | 1021268 | `6f9a28c03f5a3fec317b574afb0650deb023624cd8601f3eebe2efcd36aa529c` |
+| `wineserver.prx` | 803163 | `cb8d9ae07e371df3b82760c5bb5d3e4e187051e1f25f129ffbe442c0214160cb` |
+| `ps5pcgl-runtime.json (in-title)` | 506629 | `0aec074f1217045886de785aaf538e87793097e8ce4feaaf786eda842e2416dc` |
+| `package.json` | 21304 | `a0b362059ae9a68bbbdfc9638df979adbb98fd204f7b45787d9bd504094174d6` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (in-title)` | 374580111 | `0e614c953b919e35c81a7538557ea96850a3d3f3ad109d9266792f9da791c026` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (release)` | 374387407 | `dd3a808d1a91d9d04485ea051a5b7ba4db552a4a53167c1c522d2123210686dc` |
 | `ps5pcgl-template-0.2.0-ps5pcgl.42.zip` | 150526684 | `70bcd6513f5ec3ddae822cf378946dcf88b98e7a5dea8703f4dab521f9d50def` |
-| `UPSTREAM-0.2.0-ps5pcgl.42.json` | 322449 | `117623f1f5fa867ed0c4b59cda625e02e19aa490ce6fc26dc4fa671ec205bae0` |
+| `UPSTREAM-0.2.0-ps5pcgl.42.json` | 322866 | `aed1c253c6a9440e9190f9915c0351b5456bc02e89eddb053ed2389c286351bb` |
 
 ## Rollback to 1.4.7 / .41
 

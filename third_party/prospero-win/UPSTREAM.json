@@ -51,9 +51,9 @@
       "stall_hint",
       "pad_switch"
     ],
-    "eboot_sha256": "88498306ce0d0a971fa5699c47693e741465ba46329759d450fc378d9341dd15",
-    "eboot_build_id": "eb112fdfbbda13f0cb82d4cfa7be530fb4fc322d",
-    "child_loader_sha256": "4f59b736bf70e88b3d3b41f3eb4e655746ebb480c11b07707aadacb1cb108a74",
+    "eboot_sha256": "e74e87bca671d5d5c8fc5859cca742b2f019ec389b333c8222db7ea3d75fcf69",
+    "eboot_build_id": "ae2878ba5bef8dc64fef482016cc3b237418e196",
+    "child_loader_sha256": "fb54ce50653ce1b474762994fa9f31b59b9fa2bef90111540d406dd308949289",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
       {
@@ -937,6 +937,12 @@
         "sha256": "dadad0e253eac4bfc70f8a702c57e46b4d53003ce6f1bbe59431609aceed2df1",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: share CPU time in BeamNG renderers and trace Wine request progress",
         "capabilities": []
+      },
+      {
+        "file": "0138-ps5pcgl-avoid-allocator-reentry-and-double-unmapping.patch",
+        "sha256": "858026f700e4be74b4982807026dbdb1c1229a085ee60edb2ad930f32dd2fbfc",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: avoid allocator reentry and double unmapping during level unload",
+        "capabilities": []
       }
     ],
     "not_carried": {
@@ -1793,7 +1799,7 @@
       "x86_64-unix/ntdll.prx.elf"
     ],
     "modules_sha256": {
-      "x86_64-unix/ntdll.prx": "e7fb9256517ac6d4684780a3f8d5275cfbf732bce4714374f8ce0f2dd62b4a3d",
+      "x86_64-unix/ntdll.prx": "626cc3eef8a66e8876572083dd3fcb492e2c73d53c2172ddd0d7717c8b4be05a",
       "x86_64-unix/xinput1_3.prx": "35010027815139bb48ad39e88a0e3e02219e3a86aea69dc858eac8d05eade62f",
       "x86_64-windows/ntdll.dll": "3494d78e0f55989924e7a8c13d26a2695f7cde3562615f7dc2445845c8112d16",
       "x86_64-windows/xinput1_3.dll": "0ade7e67a2fe5905bcf5de8b89fbd1e2547188ab3234b0614fbc589abed624ef",
@@ -1829,7 +1835,7 @@
       "i386-windows/xaudio2_9.dll": "0af9205d21860250e89b15005b915b36603454b43d9b7e3ceb28fbbad954d0bc",
       "x86_64-windows/mciavi32.dll": "ea6ad534579bbe4eb4366e9d8af948e1ee15a6eb2538322610e9d464502a76d8",
       "i386-windows/mciavi32.dll": "0fc45cc3283c34acc617e76aae13268874ff179a048853c97efeb866a959a702",
-      "x86_64-unix/wineserver.prx": "7980040e42d5a7214c8e16d130b671ed6c351cab9d3bf896fc5797296201ceb9",
+      "x86_64-unix/wineserver.prx": "cb8d9ae07e371df3b82760c5bb5d3e4e187051e1f25f129ffbe442c0214160cb",
       "x86_64-windows/kernelbase.dll": "4f0768c3684e3171a662ac28587b325955c56ef3c3a4d925864464eb09548649",
       "i386-windows/kernelbase.dll": "57a4dd8d71cba85e7ccce82b04f7fe073d91797f489b2095ea4336a2acff2312",
       "x86_64-windows/d3d9.dll": "f957d5e00c9d7e4c40a2c79e4b5c23eb260074703f2847cee95429b08cc6e467",
@@ -1950,10 +1956,10 @@
       "x86_64-windows/amstream.dll": "caeda452d0d5f6449558d4b454c7206315c5725fd095c62f34e4ac1056d204cd",
       "x86_64-windows/qasf.dll": "0dea2c0efeaaca1fcc31eecaa1b7d238657b705e61302ad41a2427a924ed6762",
       "x86_64-windows/mfmediaengine.dll": "3189679d1f3ea63d5a7ea2d9605087ac2113852d03f8bcd85096ea1a57070621",
-      "x86_64-unix/ntdll.prx.elf": "cecff1b7abf07cfb631bedf626f074d41d78e4bce34da5ba0a08967252ac5e02"
+      "x86_64-unix/ntdll.prx.elf": "6f9a28c03f5a3fec317b574afb0650deb023624cd8601f3eebe2efcd36aa529c"
     },
     "modules_size": {
-      "x86_64-unix/ntdll.prx": 898898,
+      "x86_64-unix/ntdll.prx": 899922,
       "x86_64-unix/xinput1_3.prx": 11430,
       "x86_64-windows/ntdll.dll": 4804552,
       "x86_64-windows/xinput1_3.dll": 655570,
@@ -1989,7 +1995,7 @@
       "i386-windows/xaudio2_9.dll": 1585813,
       "x86_64-windows/mciavi32.dll": 413627,
       "i386-windows/mciavi32.dll": 352689,
-      "x86_64-unix/wineserver.prx": 802971,
+      "x86_64-unix/wineserver.prx": 803163,
       "x86_64-windows/kernelbase.dll": 6088408,
       "i386-windows/kernelbase.dll": 4958448,
       "x86_64-windows/d3d9.dll": 2085847,
@@ -2110,7 +2116,7 @@
       "x86_64-windows/amstream.dll": 1386019,
       "x86_64-windows/qasf.dll": 1390699,
       "x86_64-windows/mfmediaengine.dll": 1314895,
-      "x86_64-unix/ntdll.prx.elf": 1021028
+      "x86_64-unix/ntdll.prx.elf": 1021268
     },
     "control": {
       "note": "runtime_build.py wine-ps5 --control (v0.2.0, 88 Wine patches) in the same container, with the same SOURCE_DATE_EPOCH: ntdll.prx, dwrite, opengl32, wineps5, wineserver, winevulkan, wowprospero, ws2_32 and xinput1_3.prx are byte for byte the release's; win32u (1198 B), libfreetype (124 B) and crypt32 (no GnuTLS build) differ and are not shipped. Every PE module build_wine_ps5.sh makes (ntdll, win32u, xinput1_1/1_2/1_3/1_4/uap, quartz, winevulkan, wow64; i386 and x86_64) is the release's but for the link stamp and checksum; wow64win.dll, which the release takes from its host Wine stripped and file-aligned to 512, has the release's sections at the same addresses with the same contents (build id aside)",
@@ -2366,7 +2372,7 @@
       },
       "runtime_0.2.0-ps5pcgl.42": {
         "date": "2026-12-19",
-        "changed_vs_0.2.0-ps5pcgl.41": "Fork 0133-0135: BeamNG renderer diagnostics and Wine 1293-1294. Bound notifications on USB file renumbering and slice large recurring BeamNG directory scans. Only wineserver.prx changes in Wine. Fork 0136 reports native controller sample counters for BeamNG. Fork 0137 schedules BeamNG renderer threads and reports helper CPU and Wine request activity.",
+        "changed_vs_0.2.0-ps5pcgl.41": "Fork 0133-0138: BeamNG CEF diagnostics and scheduling, bounded USB watches (Wine 1293-1294), nonblocking memory probes and single unmap on discard. Rebuilt ntdll.prx, ntdll.prx.elf and wineserver.prx.",
         "wine_series": "294 patches, c2934970c858da9705e2e301f6ed877f5816971e16b2287945cd198856349828"
       }
     },
@@ -3298,7 +3304,9 @@
         "x86_64-unix/ntdll.prx.elf": "badde61285013ca9da7d4c065377ffb4893687834fcda61dc0d1262736760f72"
       },
       "0.2.0-ps5pcgl.41": {
-        "x86_64-unix/wineserver.prx": "aa27f657d870d49adfd30a04ab5b2b81d946cd3b74758f8bd0d6ffea5930c3d6"
+        "x86_64-unix/wineserver.prx": "aa27f657d870d49adfd30a04ab5b2b81d946cd3b74758f8bd0d6ffea5930c3d6",
+        "x86_64-unix/ntdll.prx": "e7fb9256517ac6d4684780a3f8d5275cfbf732bce4714374f8ce0f2dd62b4a3d",
+        "x86_64-unix/ntdll.prx.elf": "cecff1b7abf07cfb631bedf626f074d41d78e4bce34da5ba0a08967252ac5e02"
       }
     },
     "not_shipped_changed": {
