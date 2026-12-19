@@ -158,6 +158,33 @@ Wcześniej silnik zgłosił `OnRenderProcessTerminated 4` dla `MainGEUI`. W [tej
 4 oznacza `TS_LAUNCH_FAILED`. Host odmówił startu drugiego renderera przy `running=4 max=4` i 97 plikach.
 Późniejszy błąd przeglądarki w wierszu 145 nastąpił podczas zamykania. Po powrocie launcher reagował.
 
+## Menu główne i pozostały problem z pamięcią na PS5
+
+**1.4.8 GPU/RADV `344f287038f6` / .42, 2026-12-19, tylko test lokalny.** Gracz potwierdził widoczne menu
+i reakcję na pada. Próba dotyczyła BeamNG.drive 0.41.0.0 build 332972 z USB, z pliku
+`Bin64/BeamNG.drive.x64.exe`, z D3D12 i pomocnikami. Nie testowano jazdy.
+Wcześniejsze próby wymagały restartu konsoli. Ze względu na problem z pamięcią nadal odradzamy uruchamianie gry.
+
+Wcześniej pośrednik rozpoznawał `--type=renderer` w argumentach Windows, ale nie rozpoznawał tego typu w wywołaniu
+zwrotnym CEF. Nowy build sprawdza ciągi bajtowe w CEF 150 przed odczytem programu lub typu procesu jako UTF-16.
+CEF dopuszcza [różne reprezentacje tekstu](https://raw.githubusercontent.com/chromiumembedded/cef/a832838/include/internal/cef_string.h).
+W etapie 5 bit 1 oznacza ciągi bajtowe, bit 2 oznacza typ o długości ośmiu jednostek. Przeglądarka zgłosiła
+`0:5:01`, oba renderery `1:5:03`. W tym wariancie pośrednik przekazuje przełączniki usług przeglądarki
+jako ciągi bajtowe i zachowuje istniejące listy funkcji. Reguła startu dodatkowo podaje silnikowi
+`--in-process-gpu` i `--enable-features=NetworkServiceInProcess2` z zachowaniem wyborów gracza.
+Obie zmiany sprawdzono łącznie.
+
+| Zdarzenie w sesji | Wynik |
+| --- | --- |
+| Start pomocników | Magazyn danych, dwa renderery i metryki. Brak osobnych procesów GPU i sieci. Cztery starty, zero odmów. Proces metryk zakończył się kodem 1. |
+| MainGEUI | Lokalna pamięć podręczna interfejsu załadowana po 39,41 s. Gra zgłosiła menu główne po 57,21 s i gotowość UI po 57,34 s. Brak `OnRenderProcessTerminated` przy starcie. |
+| Pamięć | Dostępna pamięć elastyczna spadła z 385 MiB do 29 MiB przy ostrzeżeniu, następnie do 0 MiB przy 5774 MiB wolnej pamięci bezpośredniej. Wine zgłosił 48 nieudanych mapowań i błąd pamięci współdzielonej 12. |
+| Zamykanie | Po żądaniu wyjścia z nakładki renderer 3 zakończył się [kodem braku pamięci Chromium](https://raw.githubusercontent.com/chromium/chromium/150.0.7871.253/base/allocator/partition_allocator/src/partition_alloc/oom.h) `0xe0000008`. Host wrócił przez `close-timeout`, `readers=0 killed=0 left=0 stop_drops=2`, `status=0 pending=0`. |
+
+Późniejsze błędy alokacji to osobny problem od wcześniejszych awarii startu renderera. Pomiary nie wskazują,
+które alokacje odpowiadają za cały spadek. Kolejny pomiar powinien śledzić liczbę i rozmiar aktywnych widoków
+pamięci współdzielonej w czasie. Łączna liczba mapowań nie dowodzi wycieku. Przyczyna restartu PS5 pozostaje nieznana.
+
 ## Wycofanie do 1.4.7 / .41
 
 Po zamknięciu gry i aplikacji przywróć hosta .41 razem z aplikacją z `dist/known-good/7c8ffc051aea/package/`.

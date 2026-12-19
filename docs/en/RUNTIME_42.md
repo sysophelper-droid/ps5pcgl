@@ -158,6 +158,33 @@ The engine had already reported `OnRenderProcessTerminated 4` for `MainGEUI`. In
 4 means `TS_LAUNCH_FAILED`. The host refused a second renderer at `running=4 max=4` with 97 files.
 The later browser error at line 145 occurred during shutdown. The launcher responded after returning.
 
+## Main menu and remaining memory issue on PS5
+
+**1.4.8 GPU/RADV `344f287038f6` / .42, 2026-12-19, local test only.** The player confirmed that
+the menu was visible and responded to the controller. The game was BeamNG.drive 0.41.0.0 build 332972
+from USB, running `Bin64/BeamNG.drive.x64.exe` with D3D12 and helpers. Driving was not tested.
+Earlier tests required a console restart. The memory issue below still makes general use unsafe.
+
+The earlier proxy recognized `--type=renderer` in Windows arguments but missed the corresponding CEF
+callback string. This build checks for byte strings in CEF 150 before interpreting the program or process type
+as UTF-16. CEF allows [different string representations](https://raw.githubusercontent.com/chromiumembedded/cef/a832838/include/internal/cef_string.h).
+Stage 5 bit 1 denotes byte strings, bit 2 an eight-unit type. The browser reported `0:5:01`, both renderers
+reported `1:5:03`. The proxy now uses byte strings for the browser service switches in this case
+and leaves existing feature lists intact. The launch recipe also requests `--in-process-gpu` and
+`--enable-features=NetworkServiceInProcess2` at engine startup, respecting player arguments.
+These two changes were tested together.
+
+| Session event | Result |
+| --- | --- |
+| Helper startup | Storage, two renderers, then metrics. No separate GPU or network helper. Four starts, zero refusals. Metrics exited with code 1. |
+| MainGEUI | The local UI cache loaded at 39.41 s. The game reported the main menu at 57.21 s and UI ready at 57.34 s. No `OnRenderProcessTerminated` during startup. |
+| Memory pressure | Flexible memory fell from 385 MiB to 29 MiB at the warning, then to 0 MiB while 5774 MiB of direct memory remained. Wine reported 48 failed mappings and shared memory error 12. |
+| Shutdown | The overlay requested exit. Renderer 3 then exited with [Chromium out-of-memory code](https://raw.githubusercontent.com/chromium/chromium/150.0.7871.253/base/allocator/partition_allocator/src/partition_alloc/oom.h) `0xe0000008`. The host returned via `close-timeout`, `readers=0 killed=0 left=0 stop_drops=2`, `status=0 pending=0`. |
+
+The late allocation failures are distinct from the earlier renderer startup failures. The samples do not establish which
+allocations account for the entire drop. The next measurement should track live shared views and their sizes over time.
+Cumulative view counts alone cannot establish a leak. The console restart has no confirmed cause.
+
 ## Rollback to 1.4.7 / .41
 
 Close the game and app, then restore the .41 host together with the app from `dist/known-good/7c8ffc051aea/package/`.
