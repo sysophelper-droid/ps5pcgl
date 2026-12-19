@@ -45,3 +45,18 @@ and other processes, respectively. `id` is the start sequence. `reserve=1/0/-1` 
 or no report. `file_refusals` counts file budget refusals. `exit=1/2` gives the exit code, 3 a signal, 4 a startup failure, 5 a missing import, 0 no data.
 Acceptance requires menu input response, `readers=0`, `left=0`, no pending flips and a stable launcher after return.
 A complete log alone cannot rule out a restart. Roll back to app 1.4.6 and runtime [.40](RUNTIME_40.md) together.
+
+## Package (2026-12-19, candidate, not released)
+
+One run of each step (no reproducibility comparison): `wine-ps5`, `title`, `title --in-title`, `template-overlay`, `pin`, `package --in-title`, `publish` (local files). Wine series of 292 patches `bea6da9e…`; against `.40` only `ntdll.prx` (`e7fb9256…`, 898,898 B) and its `ntdll.prx.elf` changed.
+
+| File | Size (B) | SHA-256 |
+| --- | --- | --- |
+| `eboot.bin` (title, 131 patches, `824e5fb3bbea`) | — | `897ebdf82eead4747750c4c76295ad0a1b90d1ff2c519152db33ccb46f213636` |
+| `pw.bin` (host in the title) | 365167 | `b17de71901c0787ad4b67af2cbfd845e03ceaaa8a7e98d5d2b48d21d28774d8a` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.41.zip` (in-title package) | 374536607 | `b4e9dbc5e9b1cc6b7d27c0a977aba03d6874467308cd8908c21bd300e9694714` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.41.zip` (release) | 374346753 | `7d0aeca1fae6b1f3f9292ab893e9e4feb0a0b2931d0e22cae06fea8e7a4ea7aa` |
+| `ps5pcgl-template-0.2.0-ps5pcgl.41.zip` (release) | 150526683 | `2d777b893ea83696b3e2523b0b56829a09c21b4e3cd45a8e614b27e601eb98d6` |
+| `UPSTREAM-0.2.0-ps5pcgl.41.json` (lock copy for rollback) | 319023 | `aa611091c84823876266bc91ea572efe5564caf2a5944661e3b73855c251011a` |
+
+Tests: `test_runtime*.py` 770, OK (11 skipped), `test_runtime_bump` 25 OK. App 1.4.7 GPU/RADV `7c8ffc051aea` pins `.41`. Console trials: `docs/APP_147_VERIFICATION.md`.

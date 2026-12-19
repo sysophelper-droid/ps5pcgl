@@ -25,6 +25,8 @@ import unittest
 import zlib
 
 ROOT = Path(__file__).resolve().parent.parent
+# PS5PCGL_PRIVATE_RUNTIME_VERSION follows the lock's current runtime (runtime_fetch_run accepts only that pin)
+PRIVATE_RUNTIME = json.loads((ROOT / 'third_party/prospero-win/UPSTREAM.json').read_text())['fork']['runtime_version']
 sys.path.insert(0, str(ROOT / 'tests'))
 import make_test_pe  # noqa: E402
 from tests.test_runtime_prospero import fork_parsers, build_contract  # noqa: E402
@@ -1226,7 +1228,7 @@ class GameLaunchTests(unittest.TestCase):
             with self.subTest(version=version):
                 shutil.rmtree(self.work / 'homebrew/PPSA99995'); self.runtime(version=version)
                 self.assert_failed(self.run_launch(), E['UNSUPPORTED'], STAGE['DRM'], 'Denuvo')
-        shutil.rmtree(self.work / 'homebrew/PPSA99995'); self.runtime(version='0.2.0-ps5pcgl.40')
+        shutil.rmtree(self.work / 'homebrew/PPSA99995'); self.runtime(version=PRIVATE_RUNTIME)
         r = self.run_launch(); self.assertEqual(r['prepare']['rc'], 0, r)
         shutil.rmtree(self.work / 'homebrew/PPSA99995'); self.runtime(version='0.2.0-ps5pcgl.39')
         r = self.run_launch(); self.assertEqual(r['prepare']['rc'], 0, r)
@@ -2099,7 +2101,7 @@ class GameLaunchTests(unittest.TestCase):
         self.assertEqual((q['graphics'], q['ddraw'], q['overrides'] & 24), (3, 1, 24), back)
 
     def private_runtime(self):
-        version = '0.2.0-ps5pcgl.40'                     # PS5PCGL_PRIVATE_RUNTIME_VERSION (docs/REBRAND.md)
+        version = PRIVATE_RUNTIME                     # PS5PCGL_PRIVATE_RUNTIME_VERSION (docs/REBRAND.md)
         old = self.runtime(version=version)
         rt = self.work / 'data/ps5steam-runtime' / ('pw-' + version)
         old.rename(rt)
@@ -2122,7 +2124,7 @@ class GameLaunchTests(unittest.TestCase):
         new = self.private / 'prospero'
         for origin, target in [(0, 'return=PPSA99587'), (1, 'return=PPSA99587')]:   # tile games return to the app (1.2.18)
             r = self.run_launch('start', origin=origin)
-            self.assertEqual(r['prepare']['version'], '0.2.0-ps5pcgl.40', r)
+            self.assertEqual(r['prepare']['version'], PRIVATE_RUNTIME, r)
             self.assertEqual((r['start']['method'], r['start']['error'], r['launches']), (4, E['REFUSED'], 1))
             self.assertEqual(r['argv'].split(), ['profile=steam-220', 'session=' + r['start']['session'], target,
                                                 'runtime=/data/ps5pcgamelauncher-runtime/' + rt.name])
@@ -2766,7 +2768,7 @@ class GameLaunchTests(unittest.TestCase):
         self.install()
         caps = ('return', 'exit', 'dualsense', 'pad_playstation', 'input_switch', 'overlay', 'stick_keys')
         for supported in (False, True):
-            self.runtime(caps=caps + (('pad_switch',) if supported else ()), version='0.2.0-ps5pcgl.40')
+            self.runtime(caps=caps + (('pad_switch',) if supported else ()), version=PRIVATE_RUNTIME)
             for mode, menu, enabled in ((0,1,0), (0,1,1), (1,1,1), (4,1,1), (2,1,1), (3,1,1), (0,2,1), (1,2,1), (4,1,0)):
                 with self.subTest(supported=supported, mode=mode, menu=menu, enabled=enabled):
                     self.assertEqual(self.h('override', input=mode, overlay=menu, pad_switch=enabled, env_a='PW_PAD_SWITCH=1')['rc'], 0)
@@ -2805,7 +2807,7 @@ class GameLaunchTests(unittest.TestCase):
         self.install()
         for xl in (False, True):
             caps = ('return', 'exit', 'hud') + (('hud_xl',) if xl else ())
-            self.runtime(caps=caps, version='0.2.0-ps5pcgl.40')
+            self.runtime(caps=caps, version=PRIVATE_RUNTIME)
             self.assertEqual(self.h('override', show_fps=1, graphics=1)['rc'], 0)
             r = self.run_launch(hudxl=1, hudsmall=1)
             self.assertEqual(r['prepare']['rc'], 0, r)

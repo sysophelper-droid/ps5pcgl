@@ -969,7 +969,9 @@ class Runtime23Children(unittest.TestCase):
         self.assertIn('{"child_processes",RUNTIME_CAP_CHILD_PROCESSES}', (ROOT / 'src/runtime_prospero.c').read_text())
         self.assertRegex((ROOT / 'src/runtime_prospero.h').read_text(), r'RUNTIME_CAP_CHILD_PROCESSES=1u<<29\b')
         launch = (ROOT / 'src/game_launch.c').read_text()
-        self.assertIn('p->children==GAME_CHILDREN_ON&&(caps&RUNTIME_CAP_CHILD_PROCESSES)', launch)
+        self.assertIn('int want_children=p->children==GAME_CHILDREN_ON;', launch)
+        self.assertIn('const int children=want_children&&(caps&RUNTIME_CAP_CHILD_PROCESSES);', launch)
+        self.assertIn('if(children&&!env_named(s,"PW_CHILDREN="))', launch)
         self.assertIn('((caps&RUNTIME_CAP_CHILD_PROCESSES)||strncmp(ro->env[i],"PW_CHILDREN=",12))', launch)
         # the loader is pinned with the title (runtime_release.pin), current or kept by a later release
         title = fork if is_current() else fork['previous'][VERSION]

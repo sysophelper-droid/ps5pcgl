@@ -45,3 +45,18 @@ inną usługę i pozostałe procesy. `id` oznacza kolejność startu. `reserve=1
 lub brak raportu. `file_refusals` zlicza odmowy z powodu plików. `exit=1/2` podaje kod wyjścia, 3 sygnał, 4 błąd startu, 5 brak importu, 0 brak danych.
 Przy odbiorze trzeba potwierdzić reakcję menu na sterowanie, `readers=0`, `left=0`, brak oczekujących klatek
 i stabilność launchera po powrocie. Sam koniec logu nie wyklucza restartu. Wycofanie do pary 1.4.6 / [.40](RUNTIME_40.md).
+
+## Pakiet (2026-12-19, kandydat, niewydany)
+
+Jeden przebieg każdego kroku (bez porównania powtarzalności): `wine-ps5`, `title`, `title --in-title`, `template-overlay`, `pin`, `package --in-title`, `publish` (pliki lokalne). Seria Wine 292 łatek `bea6da9e…`; względem `.40` zmienił się tylko `ntdll.prx` (`e7fb9256…`, 898 898 B) i jego `ntdll.prx.elf`.
+
+| Plik | Rozmiar (B) | SHA-256 |
+| --- | --- | --- |
+| `eboot.bin` (tytuł, 131 łatek, `824e5fb3bbea`) | — | `897ebdf82eead4747750c4c76295ad0a1b90d1ff2c519152db33ccb46f213636` |
+| `pw.bin` (host w tytule) | 365167 | `b17de71901c0787ad4b67af2cbfd845e03ceaaa8a7e98d5d2b48d21d28774d8a` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.41.zip` (pakiet in-title) | 374536607 | `b4e9dbc5e9b1cc6b7d27c0a977aba03d6874467308cd8908c21bd300e9694714` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.41.zip` (wydanie) | 374346753 | `7d0aeca1fae6b1f3f9292ab893e9e4feb0a0b2931d0e22cae06fea8e7a4ea7aa` |
+| `ps5pcgl-template-0.2.0-ps5pcgl.41.zip` (wydanie) | 150526683 | `2d777b893ea83696b3e2523b0b56829a09c21b4e3cd45a8e614b27e601eb98d6` |
+| `UPSTREAM-0.2.0-ps5pcgl.41.json` (kopia locka do wycofania) | 319023 | `aa611091c84823876266bc91ea572efe5564caf2a5944661e3b73855c251011a` |
+
+Testy: `test_runtime*.py` 770, OK (11 pominiętych), `test_runtime_bump` 25 OK. Aplikacja 1.4.7 GPU/RADV `7c8ffc051aea` przypina `.41`. Próby na konsoli: `docs/APP_147_VERIFICATION.md`.

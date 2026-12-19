@@ -14,7 +14,7 @@
     "title_id": "PPSA99995"
   },
   "fork": {
-    "runtime_version": "0.2.0-ps5pcgl.40",
+    "runtime_version": "0.2.0-ps5pcgl.41",
     "upstream_runtime_version": "0.2.0",
     "capabilities": [
       "return",
@@ -51,9 +51,9 @@
       "stall_hint",
       "pad_switch"
     ],
-    "eboot_sha256": "37c170ec026219831d5e614ff71ea5bd8bc85313a1ada3fd9fa00b414ad0bf47",
-    "eboot_build_id": "aa924869e60839c522a166a3ab5c602ef62c85fa",
-    "child_loader_sha256": "d9f18517206b0f2f171b02e47f34304c7dd79cd102379346d26476b08b7648a5",
+    "eboot_sha256": "897ebdf82eead4747750c4c76295ad0a1b90d1ff2c519152db33ccb46f213636",
+    "eboot_build_id": "824e5fb3bbea6d6dc4768538057bfa84151d7b01",
+    "child_loader_sha256": "b0f22107c99b6e5148d9e8191b6fb9af00e7e76eb42ec4ca024f535614ed262d",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
       {
@@ -889,6 +889,24 @@
         "sha256": "68e56bf1e248c8933d34efdc2ad86cc40573f8dd3fb9c0394aea541223266e97",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: restore live Sony feedback after shortcuts and wait for game content before timing out",
         "capabilities": []
+      },
+      {
+        "file": "0130-ps5pcgl-bound-BeamNG-CEF-file-and-process-budgets-an.patch",
+        "sha256": "9b5d75455eb16406b8076934c1f7f6df42835a600d4b11b927f29bbd8ae831d7",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: bound BeamNG CEF file and process budgets and reserve helper space (Wine 1283)",
+        "capabilities": []
+      },
+      {
+        "file": "0131-ps5pcgl-monitor-BeamNG-renderer-activity-and-drain-h.patch",
+        "sha256": "c0afd6eb55789fcc8ccee16999e19281c850d3bcfb021253dc42774d4d926ff5",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: monitor BeamNG renderer activity and drain helpers on exit",
+        "capabilities": []
+      },
+      {
+        "file": "0132-ps5pcgl-resume-BeamNG-guards-safely-and-coordinate-C.patch",
+        "sha256": "83828fd458578cf6b1d43d85072460c1aedaa98e582522490fd3bb89e1d87ae2",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: resume BeamNG guards safely and coordinate CEF shutdown",
+        "capabilities": []
       }
     ],
     "not_carried": {
@@ -945,7 +963,8 @@
       "0.2.0-ps5steam.36",
       "0.2.0-ps5pcgl.37",
       "0.2.0-ps5pcgl.38",
-      "0.2.0-ps5pcgl.39"
+      "0.2.0-ps5pcgl.39",
+      "0.2.0-ps5pcgl.40"
     ],
     "previous": {
       "0.2.0-ps5steam.2": {
@@ -1116,6 +1135,11 @@
         "eboot_sha256": "7b94ff02f378bb9d717f41678974f78b98076a3350e87df48f9d078093cf6a7a",
         "eboot_build_id": "2674570f299a228ea31a86db59fb2c20e05fc822",
         "child_loader_sha256": "d9f18517206b0f2f171b02e47f34304c7dd79cd102379346d26476b08b7648a5"
+      },
+      "0.2.0-ps5pcgl.40": {
+        "eboot_sha256": "37c170ec026219831d5e614ff71ea5bd8bc85313a1ada3fd9fa00b414ad0bf47",
+        "eboot_build_id": "aa924869e60839c522a166a3ab5c602ef62c85fa",
+        "child_loader_sha256": "d9f18517206b0f2f171b02e47f34304c7dd79cd102379346d26476b08b7648a5"
       }
     }
   },
@@ -1173,7 +1197,7 @@
       "note": "wineboot writes timestamps into the registry; every build has another zip digest. The reference digest is the 2026-10-25 build tested with src/runtime_prospero.c.",
       "content_version": "0.2.0-ps5steam.1",
       "content_zip_sha256": "3a0e7209c7fdf789cf592c052b69038f01c434a435fabfa0424c1f1e90a34468",
-      "zip_sha256": "72dbb1426ba1d9e7795e97772b2c2db7ca124f5b5e3759daca5435ee6e74af19",
+      "zip_sha256": "706475ddebd43aef2ad910d3220c57c2650e1654fb8754cefe40249e65f29ae6",
       "previous_zip_sha256": {
         "0.2.0-ps5steam.2": "3c71fccd6dd25b2a64baf1b06a215ab196a717641aa69c0d295a92f7354d2b89",
         "0.2.0-ps5steam.3": "0779e0531c95f81cdaf2b69a39754bb5b0644c31c4583323ae34892053217eae",
@@ -1212,7 +1236,8 @@
         "0.2.0-ps5steam.36": "39dd25883f0dea23ba67aa53ae5a2f147e58fbff0cb25f63a6aefe39afe0161f",
         "0.2.0-ps5pcgl.37": "c819845ac1fcc016c90bb394e7c694072bb5facf84ab5e7d0dcab01303a23386",
         "0.2.0-ps5pcgl.38": "00d148e19228797b4bc39efb6eb0bc9bf4b174d6879673ddb01a2a9711cfb28a",
-        "0.2.0-ps5pcgl.39": "61054e2735771d800c64f549012422f76ac08ea3b1bd5a0b97c6ec3ae4e93de9"
+        "0.2.0-ps5pcgl.39": "61054e2735771d800c64f549012422f76ac08ea3b1bd5a0b97c6ec3ae4e93de9",
+        "0.2.0-ps5pcgl.40": "72dbb1426ba1d9e7795e97772b2c2db7ca124f5b5e3759daca5435ee6e74af19"
       },
       "previous_retag_reason": "0.2.0-ps5steam.3 changes the title, ntdll.prx, xinput1_3.prx and the PE modules ntdll, xinput1_3 (i386, x86_64) and wow64win (x86_64): everything a host Wine with the new Wine patches 0474-0476 would write differently into the prefix is a builtin PE placeholder (system32/syswow64 ntdll.dll, xinput1_3.dll, wow64win.dll), which Wine's loader replaces with the runtime's own module from win/wine/lib/wine (unix/loader.c load_builtin); wineboot runs none of the changed code (PW_DUALSENSE unset, xinput has no registration, no hardware input from 32-bit code), so the registry and every other file stay; the template files of 0.2.0-ps5steam.1 are kept byte for byte under the new version (D13)",
       "registries": [
@@ -1290,7 +1315,9 @@
       "derivation_0.2.0-ps5pcgl.39": "template-overlay of 0.2.0-ps5pcgl.38's content under 0.2.0-ps5pcgl.39 plus Noto Sans CJK SC 2.004 (drive_c/windows/Fonts/NotoSansCJKsc-Regular.otf, drive_c/windows/NotoSansCJK-LICENSE.txt; components.cjk_fonts) and prefix-cjk.reg merged into system.reg (fork 0120-0121, CJK)",
       "files_0.2.0-ps5pcgl.39": 1934,
       "derivation_0.2.0-ps5pcgl.40": "template-overlay of the 0.2.0-ps5pcgl.39 template under 0.2.0-ps5pcgl.40, retaining the template files. Wine supplies the updated ntdll and xinput modules at launch",
-      "files_0.2.0-ps5pcgl.40": 1934
+      "files_0.2.0-ps5pcgl.40": 1934,
+      "derivation_0.2.0-ps5pcgl.41": "template-overlay: the 0.2.0-ps5pcgl.40 template files under 0.2.0-ps5pcgl.41 (no prefix content changes)",
+      "files_0.2.0-ps5pcgl.41": 1934
     }
   },
   "files_sha256": {
@@ -1351,8 +1378,8 @@
       }
     ],
     "wine_series": {
-      "patches": 291,
-      "sha256": "ff07be2c442d12c7755e36cf70cf8b212cb98c5850ab0f8387da5e0ede8645b3",
+      "patches": 292,
+      "sha256": "bea6da9e48abc0bdd6849206935d3dbfdedb036b9090ce354d3cca92c34ca783",
       "added": [
         "0603 (upstream #688)",
         "0474, 0475, 0476 (PC5 0004)",
@@ -1399,7 +1426,8 @@
         "1268-1270 (the fork's 0120: ntdll merges a directory listing from the prefix and its base layers with one name index instead of a quadratic scan, wine/ps5/files/pw_dir_name_index.h; the fork's 0121: win32u keeps the template's SystemLink\\PS5Fallback CJK font link when a game's codepage rewrites the system links; the fork's 0118: a crash-reporting or diagnostic helper a game starts (breakpad_server.exe in Detroit: Become Human) completes with event handles instead of being taken as the launcher hand-off, wine/ps5/ntdll/pw_handoff_helper.h - 1268 at its author, renumbered 1270)",
         "1290-1292 (the fork's 0122, EXPERIMENTAL: with PW_SUD=1 kstuff-ng's Syscall User Dispatch for Denuvo's direct system calls, probed and fail closed, the game closed (exit 93) when kstuff-ng refuses a thread after the switch, PC5 Wine 1058 + 1069 by youss17x; the eight NT functions off the PS5 kernel table's empty slots for every game, PC5 1064/1072/1075/1083 - ntdll.dll and wow64.dll change with them; PW_CPU_CORES=4|6|8 lowers the reported core count, ours; wine/ps5/sud/pw_sud.h)",
         "1280-1281 (fork 0125-0126: [overlay] pad_switch = on lets the player choose an Xbox controller, DualSense or DualShock 4 during play. xinput1_3 changes HID devices on request and ntdll loads it for the switch.)",
-        "1282 (fork 0128: xinput1_3 keeps the title's fixed HID if switching is unavailable. The sink retains early Sony reports until confirmation.)"
+        "1282 (fork 0128: xinput1_3 keeps the title's fixed HID if switching is unavailable. The sink retains early Sony reports until confirmation.)",
+        "1283 (the fork's 0130: ntdll reserves a 192 GiB address space for BeamNG.drive's CEF helper processes when the title sets PW_CEF_BUDGET=1, logged as PW_CEF_RESERVE ok=%u; every other game unchanged)"
       ],
       "previous": {
         "0.2.0-ps5steam.2": {
@@ -1538,6 +1566,10 @@
         "0.2.0-ps5pcgl.39": {
           "patches": 288,
           "sha256": "1c7cd8103bcdc1aa0eb66f17eab661f0bb89d9de9d7b116a63eada9381ded557"
+        },
+        "0.2.0-ps5pcgl.40": {
+          "patches": 291,
+          "sha256": "ff07be2c442d12c7755e36cf70cf8b212cb98c5850ab0f8387da5e0ede8645b3"
         }
       },
       "control_patches": 88,
@@ -1717,7 +1749,7 @@
       "x86_64-unix/ntdll.prx.elf"
     ],
     "modules_sha256": {
-      "x86_64-unix/ntdll.prx": "a3d9930e100cb0a0fe5633e8bbf4785e5bc59e9112ff2a4f22eeced84b250aba",
+      "x86_64-unix/ntdll.prx": "e7fb9256517ac6d4684780a3f8d5275cfbf732bce4714374f8ce0f2dd62b4a3d",
       "x86_64-unix/xinput1_3.prx": "35010027815139bb48ad39e88a0e3e02219e3a86aea69dc858eac8d05eade62f",
       "x86_64-windows/ntdll.dll": "3494d78e0f55989924e7a8c13d26a2695f7cde3562615f7dc2445845c8112d16",
       "x86_64-windows/xinput1_3.dll": "0ade7e67a2fe5905bcf5de8b89fbd1e2547188ab3234b0614fbc589abed624ef",
@@ -1874,10 +1906,10 @@
       "x86_64-windows/amstream.dll": "caeda452d0d5f6449558d4b454c7206315c5725fd095c62f34e4ac1056d204cd",
       "x86_64-windows/qasf.dll": "0dea2c0efeaaca1fcc31eecaa1b7d238657b705e61302ad41a2427a924ed6762",
       "x86_64-windows/mfmediaengine.dll": "3189679d1f3ea63d5a7ea2d9605087ac2113852d03f8bcd85096ea1a57070621",
-      "x86_64-unix/ntdll.prx.elf": "badde61285013ca9da7d4c065377ffb4893687834fcda61dc0d1262736760f72"
+      "x86_64-unix/ntdll.prx.elf": "cecff1b7abf07cfb631bedf626f074d41d78e4bce34da5ba0a08967252ac5e02"
     },
     "modules_size": {
-      "x86_64-unix/ntdll.prx": 898642,
+      "x86_64-unix/ntdll.prx": 898898,
       "x86_64-unix/xinput1_3.prx": 11430,
       "x86_64-windows/ntdll.dll": 4804552,
       "x86_64-windows/xinput1_3.dll": 655570,
@@ -2282,6 +2314,11 @@
         "date": "2026-12-17",
         "changed_vs_0.2.0-ps5pcgl.39": "Fork 0123 (hud_xl), 0124 (stall_hint), 0125-0129 (pad_switch) update the title and manifest. Wine 1280-1282 switch controllers on request, keep a fixed HID on startup failure and retain initial Sony output. Create + Triangle restores game feedback.",
         "wine_series": "291 patches, ff07be2c442d12c7755e36cf70cf8b212cb98c5850ab0f8387da5e0ede8645b3"
+      },
+      "runtime_0.2.0-ps5pcgl.41": {
+        "date": "2026-12-19",
+        "changed_vs_0.2.0-ps5pcgl.40": "Fork 0130-0132 (BeamNG.drive #8): bounded CEF helper budgets, per-role helper diagnostics, suspension-aware stall checks and coordinated exit; Wine 1283 changes ntdll.prx only",
+        "wine_series": "292 patches, bea6da9e48abc0bdd6849206935d3dbfdedb036b9090ce354d3cca92c34ca783"
       }
     },
     "previous_modules_sha256": {
@@ -3206,6 +3243,10 @@
         "x86_64-windows/windows.gaming.input.dll": "e0420f6186a2a8be63cb0da53ba823b3641aebbf7c43345a09eb1b23777fa981",
         "i386-windows/windows.gaming.input.dll": "6fe2f90a6b9d244b7a5c99327e9209ac2710ec64c8829755fcea93f7e0edc159",
         "x86_64-unix/ntdll.prx.elf": "1a7cf84b238641db4616296ffcdf6e8f67dd223f3f93949d79ff4f03b6ec8947"
+      },
+      "0.2.0-ps5pcgl.40": {
+        "x86_64-unix/ntdll.prx": "a3d9930e100cb0a0fe5633e8bbf4785e5bc59e9112ff2a4f22eeced84b250aba",
+        "x86_64-unix/ntdll.prx.elf": "badde61285013ca9da7d4c065377ffb4893687834fcda61dc0d1262736760f72"
       }
     },
     "not_shipped_changed": {
