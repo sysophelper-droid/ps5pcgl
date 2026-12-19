@@ -273,6 +273,60 @@ class CefProxyLogicTests(unittest.TestCase):
             self.assertEqual('enable-logging' in r['switches'], expected == '10')
             self.assertEqual((r['uaf'], r['refs_left']), (0, 0))
 
+    def test_beamng_renderer_with_filtered_runtime(self):
+        def run(**env):
+            settings = {**ENV, 'PW_CHILDREN': '1', 'PW_CEF_BUDGET': '1', 'PS5PCGL_CEF_DIAG': '1', **env}
+            result = subprocess.run([str(self.exe), '120', '0', 'game', '4', '4', '1', 'Existing'],
+                                    capture_output=True, text=True, check=True, env=settings)
+            data = json.loads(result.stdout)
+            self.assertEqual((data['uaf'], data['refs_left']), (0, 0))
+            return data
+
+        browser = run()['switches']
+        self.assertIn('process-per-site', browser)
+        self.assertIn('renderer-process-limit=1', browser)
+        self.assertIn('disable-features=AudioServiceOutOfProcess,SpareRendererForSitePerProcess', browser)
+        self.assertIn('enable-features=Existing,NetworkServiceInProcess,NetworkServiceInProcess2', browser)
+        self.assertNotIn('enable-logging=stderr', browser)
+        renderer = run(TEST_RENDERER='1')
+        self.assertEqual(renderer['switches'][-3:], ['log-file=NUL', 'log-severity=error', 'enable-logging=stderr'])
+        self.assertNotIn('process-per-site', renderer['switches'])
+        self.assertEqual(renderer['log'], 'ps5pcgl-cef: 12\nps5pcgl-cef: 11\npcgl-bp=1:00000abc\n'
+                         'pcgl-bp=1:00000fff\npcgl-bp=0:00000000\npcgl-bp=2:00000000\n')
+        self.assertEqual(run(TEST_RENDERER='1', TEST_INVALID_STDERR='1')['log'], 'ps5pcgl-cef: 12\nps5pcgl-cef: 11\n')
+        self.assertEqual(run(TEST_RENDERER='1', TEST_NO_HANDLER='1')['log'], 'ps5pcgl-cef: 13\nps5pcgl-cef: 11\n')
+        for case in [dict(TEST_UTILITY='1'), dict(TEST_RENDERER='1', PS5PCGL_CEF_DIAG=''),
+                     dict(TEST_RENDERER='1', PW_CHILDREN='0'), dict(TEST_RENDERER='1', PW_CEF_BUDGET='0')]:
+            other = run(**case)
+            self.assertNotIn('enable-logging=stderr', other['switches'])
+            self.assertNotIn('pcgl-bp', other['log'])
+            self.assertNotIn('ps5pcgl-cef: 12', other['log'])
+        self.assertNotIn('process-per-site', run(PS5PCGL_CEF_DIAG='0')['switches'])
+
+    def test_beamng_isolation_is_browser_only_and_preserves_feature_limits(self):
+        def run(major, **env):
+            settings = {**ENV, 'PW_CHILDREN': '1', 'PW_CEF_BUDGET': '1', 'PS5PCGL_CEF_DIAG': '1', **env}
+            return json.loads(subprocess.check_output([self.exe, str(major), '0', 'game', '4', '4', '1', '-'],
+                                                       text=True, env=settings))
+
+        for major in (138, 150):
+            switches = run(major, TEST_DISABLED='Existing,SitePerProcess')['switches']
+            self.assertIn('disable-site-isolation-trials', switches)
+            self.assertIn('renderer-process-limit=1', switches)
+            self.assertNotIn('single-process', switches)
+            self.assertEqual([s for s in switches if s.startswith('disable-features=')],
+                             ['disable-features=Existing,SitePerProcess,AudioServiceOutOfProcess,SpareRendererForSitePerProcess'])
+        self.assertIn('disable-features=AudioServiceOutOfProcess,SpareRendererForSitePerProcess,SitePerProcess',
+                      run(138)['switches'])
+        for major, extra in [(137, {}), (-1, {}), (138, dict(TEST_RENDERER='1')), (138, dict(TEST_UTILITY='1')),
+                             (138, dict(PS5PCGL_CEF_DIAG='0')), (138, dict(PW_CHILDREN='0')), (138, dict(PW_CEF_BUDGET='0'))]:
+            switches = run(major, **extra)['switches']
+            self.assertNotIn('disable-site-isolation-trials', switches)
+            self.assertFalse(any('SitePerProcess' in s.split('=', 1)[-1].split(',') for s in switches))
+        full = run(138, TEST_DISABLED='X' * 1000)
+        self.assertIn('ps5pcgl-cef: 09', full['log'])
+        self.assertFalse(any(s.startswith('disable-features=') for s in full['switches']))
+
     def test_feature_already_named_by_the_game_is_kept_once(self):
         r = self.run_logic(125, 0, features='NetworkServiceInProcess')
         self.assertIn('enable-features=NetworkServiceInProcess,NetworkServiceInProcess2', r['switches'])

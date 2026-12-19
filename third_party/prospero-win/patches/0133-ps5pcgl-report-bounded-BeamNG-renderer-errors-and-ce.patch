@@ -1,0 +1,563 @@
+From 212e6901ad36bc29f9d7ac4829193c71db15f6f8 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sat, 19 Dec 2026 16:43:26 +0100
+Subject: [PATCH] ps5pcgl: report bounded BeamNG renderer errors and census
+ recovery
+
+Gate the proxy probe on stderr capture. Preserve redacted Wine diagnostics
+and SUD classification. Limit Chromium events across renderer restarts,
+distinguish the shared channel, and report suppressed events. Explain
+missing census and process limits.
+---
+ native/pw_cef_budget.h       | 141 +++++++++++++++++++++++++++++++++--
+ native/pw_children_run.c     |  21 +++++-
+ native/pw_children_run.h     |   2 +
+ native/wine64_main.c         |  45 ++++++++---
+ tests/test_pw_cef_budget.c   | 101 ++++++++++++++++++++++++-
+ tests/test_pw_children_run.c |   6 +-
+ 6 files changed, 294 insertions(+), 22 deletions(-)
+
+diff --git a/native/pw_cef_budget.h b/native/pw_cef_budget.h
+index de7a045..0bbd7ee 100644
+--- a/native/pw_cef_budget.h
++++ b/native/pw_cef_budget.h
+@@ -2,6 +2,7 @@
+ #ifndef PW_CEF_BUDGET_H
+ #define PW_CEF_BUDGET_H
+ #include <pthread.h>
++#include "pw_log_redact.h"
+ #include "../src/pw_memory_guard.h"
+ #include "../wine/ps5/children/pw_children_allow.h"
+ #include "../wine/ps5/children/pw_children_budget.h"
+@@ -48,6 +49,132 @@ static inline unsigned pw_cef_role(const struct pw_children_spawn *s)
+     return role == PW_CEF_UTILITY ? utility : role;
+ }
+ 
++/* What the browser actually handed to a renderer, before its own callback.
++ * Never log the argument list, switch values or Chromium client ids. */
++static inline unsigned pw_cef_renderer_flags(const struct pw_children_spawn *s)
++{
++    unsigned flags = 0;
++    for (unsigned i = 1; i < PW_CHILDREN_ARGS_MAX && s->argv[i]; i++) {
++        const char *a = s->argv[i];
++        if (!strcmp(a, "--")) break;
++        if (!strcmp(a, "--no-sandbox")) flags |= 1;
++        if (!strcmp(a, "--disable-gpu")) flags |= 2;
++        if (!strcmp(a, "--disable-gpu-compositing")) flags |= 4;
++        if (!strcmp(a, "--log-severity=disable")) flags |= 8;
++    }
++    return flags;
++}
++
++/* The renderer inherits the title's Windows stderr. Its Unix output can
++ * also reach the private child reader. Neither channel is line-safe: drop
++ * unknown input, including fragments, and only construct numeric events.
++ * id=0 denotes shared stderr. Keep separate quotas for errors and fatals. */
++typedef struct PwCefLog {
++    unsigned messages[2], breaks, proxy;
++} PwCefLog;
++
++/* One title per session. A new renderer gets fresh local quotas but shares
++ * this cap with all previous renderers and the fd 2 reader. */
++enum { PW_CEF_REPORT_MAX = 64 };
++typedef struct PwCefSession {
++    unsigned emitted, suppressed;
++} PwCefSession;
++
++static inline int pw_cef_take(PwCefSession *session, int available)
++{
++    unsigned n = __atomic_load_n(&session->emitted, __ATOMIC_RELAXED);
++    while (available && n < PW_CEF_REPORT_MAX)
++        if (__atomic_compare_exchange_n(&session->emitted, &n, n + 1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return 1;
++    __atomic_fetch_add(&session->suppressed, 1u, __ATOMIC_RELAXED);
++    return 0;
++}
++
++static inline void pw_cef_report(PwCefSession *session, PwCefLog *counts, unsigned id, const char *line,
++                                 void (*log)(const char *, ...))
++{
++    if (!strncmp(line, "ps5pcgl-cef: ", 13) && strlen(line) == 15 &&
++        line[13] >= '0' && line[13] <= '1' && line[14] >= '0' && line[14] <= '9') {
++        unsigned code = (line[13] - '0') * 10u + (line[14] - '0');
++        if (code && code <= 13 && pw_cef_take(session, !(counts->proxy & (1u << code)))) {
++            counts->proxy |= 1u << code;
++            log("ps5pcgl-cef: %02u", code);
++        }
++        return;
++    }
++    if (!strncmp(line, "pcgl-bp=", 8) && strlen(line) == 18 &&
++        line[8] >= '0' && line[8] <= '5' && line[9] == ':') {
++        unsigned rva = 0, module = line[8] - '0';
++        for (unsigned i = 10; i < 18; i++) {
++            const char *hex = "0123456789abcdef", *digit = strchr(hex, line[i]);
++            if (!digit) return;
++            rva = (rva << 4) | (unsigned)(digit - hex);
++        }
++        if (!pw_cef_take(session, counts->breaks < 4)) return;
++        counts->breaks++;
++        if (module) log("PW_CEF role=4 id=%u break=1 module=%u rva=0x%x", id, module, rva);
++        else log("PW_CEF role=4 id=%u break=1 module=0", id);
++        return;
++    }
++    if (*line != '[') return;
++    const char *end = strchr(line, ']'), *level = strstr(line, ":FATAL:");
++    unsigned fatal = level != NULL && end && level < end;
++    if (!fatal) level = strstr(line, ":ERROR:");
++    if (!end || !level || level >= end || !pw_cef_take(session, counts->messages[fatal] < 8)) return;
++    const char *body = end + 1;
++    unsigned why = strstr(body, "Out of memory") || strstr(body, "out of memory") || strstr(body, "OOM") ? 1 :
++                   strstr(body, "GPU process") ? 2 : strstr(body, "sandbox") ? 3 :
++                   strstr(body, "shared memory") ? 4 : strstr(body, "Mojo") || strstr(body, "IPC") ? 5 :
++                   strstr(body, "Check failed") || strstr(body, "CHECK failed") ? 6 :
++                   strstr(body, "NOTREACHED") ? 7 : 0;
++    /* Chromium headers use file.cc:123 or file.cc(123). Never copy the file or expression. */
++    const char *pos = end;
++    if (pos > level && pos[-1] == ')') pos--;
++    unsigned row = 0, place = 1;
++    while (pos > level && pos[-1] >= '0' && pos[-1] <= '9' && place <= 100000) {
++        row += (*--pos - '0') * place;
++        place *= 10;
++    }
++    if (pos == level || (pos[-1] != ':' && pos[-1] != '(')) row = 0;
++    counts->messages[fatal]++;
++    log("PW_CEF role=%u id=%u chromium=%u reason=%u line=%u", id ? 4u : 0u, id, 1 + fatal, why, row);
++}
++
++static inline unsigned pw_cef_hex_length(const char *s)
++{
++    unsigned n = 0;
++    while (n < 9 && s[n] && strchr("0123456789abcdefABCDEF", s[n])) n++;
++    return n;
++}
++
++/* Only complete, anchored title records can take the Wine path. A Chromium
++ * message can contain the same words after its header. A renderer marker
++ * still identifies role 4 even if it arrived on shared stderr. */
++static inline void pw_cef_stderr(PwCefSession *session, PwCefLog *counts, char *line, size_t size,
++                                 void (*log)(const char *, ...))
++{
++    static const char unhandled[] = "wine: Unhandled exception ", fault[] = "wine: Unhandled page fault";
++    if (!strncmp(line, unhandled, sizeof(unhandled) - 1)) {
++        const char *code = line + sizeof(unhandled) - 1;
++        if (!strncmp(code, "0x", 2) && pw_cef_hex_length(code + 2) == 8 && (!code[10] || code[10] == ' '))
++            log("WINESERVER wine: Unhandled exception %.10s", code);
++        else log("WINESERVER wine: Unhandled exception");
++        return;
++    }
++    if (!strncmp(line, fault, sizeof(fault) - 1)) {
++        log("WINESERVER wine: Unhandled page fault");
++        return;
++    }
++    const char *tag = line;
++    size_t tid = pw_cef_hex_length(line);
++    if (tid >= 4 && tid <= 8 && line[tid] == ':') tag += tid + 1;
++    if (!strncmp(line, "wine-ps5:", 9) || !strncmp(tag, "err:", 4)) {
++        (void)pw_log_redact(line, size);
++        log("WINESERVER %s", line);
++        return;
++    }
++    pw_cef_report(session, counts, 0, line, log);
++}
++
+ /* Count game content from either display path, never the loading spinner. */
+ static inline uint64_t pw_cef_frames(uint64_t count, int game_frame, int swapchain_frame)
+ {
+@@ -58,20 +185,22 @@ static inline uint64_t pw_cef_frames(uint64_t count, int game_frame, int swapcha
+  * frame clock and this joint inactivity clock restart on the same gaps. */
+ typedef struct PwCefProgress {
+     uint64_t last_renderer_ms;
+-    int missing_logged;
+ } PwCefProgress;
+ 
+-enum { PW_CEF_OK, PW_CEF_NO_CENSUS, PW_CEF_STALLED };
++/* The server-connected callback can arrive after the first guard tick. */
++static inline unsigned pw_cef_census_reason(int lookup_done, const struct pw_children_census *server)
++{
++    if (!server) return lookup_done ? 2 : 1;
++    return pw_children_census_v2(server) ? 0 : 3;
++}
++
++enum { PW_CEF_OK, PW_CEF_STALLED };
+ static inline int pw_cef_progress(PwCefProgress *progress, const PwGuard *guard, uint64_t now_ms,
+                                   uint64_t frames, int active)
+ {
+     if (!guard->sampled || now_ms < guard->last_ms || now_ms - guard->last_ms > PW_GUARD_GAP_MS ||
+         !guard->marks.no_frame_ms || !frames || frames != guard->last_frames || active != 0) {
+         progress->last_renderer_ms = now_ms;
+-        if (active < 0 && !progress->missing_logged) {
+-            progress->missing_logged = 1;
+-            return PW_CEF_NO_CENSUS;
+-        }
+         return PW_CEF_OK;
+     }
+     return now_ms - progress->last_renderer_ms >= 90000 ? PW_CEF_STALLED : PW_CEF_OK;
+diff --git a/native/pw_children_run.c b/native/pw_children_run.c
+index 94213ef..645f070 100644
+--- a/native/pw_children_run.c
++++ b/native/pw_children_run.c
+@@ -46,6 +46,7 @@ typedef struct Child {
+     uint32_t hash;
+     unsigned int klass, lines, dropped;
+     unsigned cef_role, cef_id;
++    PwCefLog cef_log;
+     int cef_reserve;  /* -1 not reported, 0 short, 1 full */
+     uint64_t received;   /* output bytes read, for drain_output */
+     int output_closed;
+@@ -70,6 +71,8 @@ static int ready, supervising;
+ static unsigned int starts;
+ static unsigned cef_refused[PW_CEF_ROLES], cef_files[PW_CEF_ROLES];
+ static _Atomic unsigned cef_stop_drops;
++static PwCefSession cef_session;
++static PwCefLog cef_stderr;
+ static PwChildrenRunStats stats;
+ static Child children[PW_CHILDREN_RUNNING_HARD];
+ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;        /* children[], stats */
+@@ -192,6 +195,11 @@ static void out_folded(Child *child, int action, uint32_t folded)
+     out_line(child, action, text);
+ }
+ 
++void pw_children_run_cef_stderr(char *line, size_t size, void (*log)(const char *, ...))
++{
++    pw_cef_stderr(&cef_session, &cef_stderr, line, size, log);
++}
++
+ static void emit_line(void *ctx, const char *raw)
+ {
+     Child *child = ctx;
+@@ -203,6 +211,7 @@ static void emit_line(void *ctx, const char *raw)
+      * Keep the loader's numeric end status and Wine 1283's first report. */
+     if (child->cef_role) {
+         pw_children_log_note(&child->log, raw);
++        if (child->cef_role == PW_CEF_RENDERER) pw_cef_report(&cef_session, &child->cef_log, child->cef_id, raw, say);
+         if (child->cef_reserve < 0 && (!strcmp(raw, "PW_CEF_RESERVE ok=1") || !strcmp(raw, "PW_CEF_RESERVE ok=0"))) {
+             child->cef_reserve = !strcmp(raw, "PW_CEF_RESERVE ok=1");
+             say("PW_CEF role=%u id=%u reserve=%d", child->cef_role, child->cef_id, child->cef_reserve);
+@@ -843,8 +852,8 @@ int pw_children_run_spawn(const struct pw_children_spawn *spawn)
+             unsigned n = ++cef_refused[role];
+             if (verdict == PW_CHILDREN_START_FILES) cef_files[role]++;
+             if (n <= 3 || (verdict == PW_CHILDREN_START_FILES && cef_files[role] == 1))
+-                say("PW_CEF role=%u refusal=%d count=%u file_refusals=%u files=%d", role, verdict, n,
+-                    cef_files[role], state.files == PW_CHILDREN_UNKNOWN ? -1 : (int)state.files);
++                say("PW_CEF role=%u refusal=%d count=%u file_refusals=%u files=%d running=%u max=%u", role, verdict, n,
++                    cef_files[role], state.files == PW_CHILDREN_UNKNOWN ? -1 : (int)state.files, state.running, state.max_running);
+         }
+         pthread_mutex_unlock(&lock);
+         if (!role) say("PW_CHILDREN start refused program=%08x class=%s reason=%s running=%u starts=%u files=%d shm=%d "
+@@ -861,7 +870,9 @@ int pw_children_run_spawn(const struct pw_children_spawn *spawn)
+     step = PW_CHILDREN_RUN_STEP_SLOT;
+     if (!(child = take_slot())) { error = EAGAIN; goto fail; }
+     starts++;
+-    if (role) say("PW_CEF role=%u id=%u start=1", role, starts);
++    if (role == PW_CEF_RENDERER)
++        say("PW_CEF role=4 id=%u start=1 flags=%u", starts, pw_cef_renderer_flags(spawn));
++    else if (role) say("PW_CEF role=%u id=%u start=1", role, starts);
+     make_token(token);
+ 
+     /* 2. the hand-over socket first: elfldr may start the loader at once */
+@@ -935,6 +946,7 @@ int pw_children_run_spawn(const struct pw_children_spawn *spawn)
+     child->klass = spawn->klass;
+     child->cef_role = role;
+     child->cef_id = starts;
++    if (role == PW_CEF_RENDERER) child->cef_log = (PwCefLog){0};
+     child->threads = 1;
+     pthread_mutex_unlock(&lock);
+     stream = pair[0] = -1;
+@@ -1194,6 +1206,7 @@ void pw_children_run_stop(const char *reason)
+             }
+             sleep_ms(20);
+         }
++        say("PW_CEF suppressed=%u", __atomic_load_n(&cef_session.suppressed, __ATOMIC_RELAXED));
+         pthread_mutex_lock(&lock);
+         for (unsigned r = 1; r < PW_CEF_ROLES; r++)
+             if (cef_refused[r]) say("PW_CEF role=%u refused=%u file_refusals=%u", r, cef_refused[r], cef_files[r]);
+@@ -1255,6 +1268,8 @@ void pw_children_run_reset_for_test(void)
+     memset(cef_refused, 0, sizeof(cef_refused));
+     memset(cef_files, 0, sizeof(cef_files));
+     cef_stop_drops = 0;
++    cef_session = (PwCefSession){0};
++    cef_stderr = (PwCefLog){0};
+     starts = 0;
+     resolving = 0;
+     socket_dir[0] = 0;
+diff --git a/native/pw_children_run.h b/native/pw_children_run.h
+index cdfe98a..7164622 100644
+--- a/native/pw_children_run.h
++++ b/native/pw_children_run.h
+@@ -136,6 +136,8 @@ void pw_children_run_kill_now(void);
+ unsigned int pw_children_run_running(void);
+ /* 1 active renderer, 0 no recent requests, -1 no usable census. */
+ int pw_children_run_cef_active(const struct pw_children_census *server);
++/* Filter shared Windows stderr on the bounded profile's single fd 2 reader. */
++void pw_children_run_cef_stderr(char *line, size_t size, void (*log)(const char *, ...));
+ void pw_children_run_stats(PwChildrenRunStats *stats);
+ /* P3: the last MEMORY of each running program (UINT64_MAX not reported) into
+  * resident[] and mappings[] (max each): how many. */
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index e8352de..6fb1a76 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -808,11 +808,12 @@ static void stall_dump_start(void)
+  * neither of which a title shows: each becomes one end of a socket pair
+  * (pipe() is not available and dup2 onto fd 2 is refused, measured) whose
+  * lines a thread forwards as "WINESERVER ..." and "STDOUT ..." records. */
+-typedef struct PwFdForward { int reader; const char *tag; } PwFdForward;
++typedef struct PwFdForward { int reader; const char *tag; int cef_only; } PwFdForward;
+ 
+ static void *forward_fd(void *arg)
+ {
+     const PwFdForward *forward = arg;
++    int continuation = 0;
+     char buffer[1024];
+     size_t used = 0;
+ 
+@@ -826,8 +827,16 @@ static void *forward_fd(void *arg)
+             size_t line = newline ? (size_t)(newline - buffer) : used;
+             buffer[line] = 0;
+             if (line && buffer[line - 1] == '\r') buffer[line - 1] = 0;
+-            (void)pw_log_redact(buffer, line + 1);   /* runtime .31: a program printing its command line */
+-            PS5LOG_LOG("%s %s", forward->tag, buffer);
++            if (forward->cef_only) {
++                /* A long Chromium message's tail must not become a fresh Wine prefix. */
++                if (!continuation && (newline || *buffer == '['))
++                    pw_children_run_cef_stderr(buffer, line + 1, pw_diagnostics_log);
++                continuation = !newline;
++            }
++            else {
++                (void)pw_log_redact(buffer, line + 1);   /* runtime .31: a program printing its command line */
++                PS5LOG_LOG("%s %s", forward->tag, buffer);
++            }
+             line += newline ? 1u : 0u;
+             memmove(buffer, buffer + line, used - line);
+             used -= line;
+@@ -1398,7 +1407,10 @@ static void session_end(void)
+  * native/pw_children.h). P1 starts no helper yet; the hook only marks when the server is ready. */
+ static PwChildren children;
+ /* P3: the server's census of started programs (Wine patch 1162), found once the server runs */
+-static void (*children_census)(struct pw_children_census *out);
++typedef void (*ChildrenCensus)(struct pw_children_census *out);
++static _Atomic(ChildrenCensus) children_census;
++static int cef_budget;
++static _Atomic int census_lookup_done;
+ 
+ /* ---- C39 P4: a helper the profile names (PW_HELPER, PW_HELPER_READY with PW_CHILDREN=1; native/pw_children_helper.h),
+  * started from the hook below on Wine's main thread before the game loads; the game starts whatever happens. */
+@@ -1457,6 +1469,7 @@ static void children_server_connected(void)
+     if (module && children.wine.dlsym)
+         children_census = (void (*)(struct pw_children_census *))(uintptr_t)children.wine.dlsym(
+             module, "pw_wineserver_children_census");
++    if (cef_budget > 0) census_lookup_done = 1;
+     PS5LOG_LOG("PW_WINE64 children server_ready=1 connect=%d census=%d", status == 0, children_census != NULL);
+     children_helper_start();
+ }
+@@ -1507,7 +1520,7 @@ static void children_stop(const char *reason)
+  * first frame. The log carries codes and amounts only. */
+ size_t sceKernelGetDirectMemorySize(void);
+ static PwGuard guard;
+-static int cef_budget, cef_leaving;
++static int cef_leaving;
+ static PwCefWatch cef_watch;
+ static int guard_on, guard_state_failed;
+ static PwGuardModel guard_model = PW_GUARD_MODEL_PS5;
+@@ -1608,10 +1621,17 @@ static void guard_tick(uint64_t now, uint64_t frames)
+     if (cef_budget && !guard_close_pending) {
+         static PwCefProgress progress;
+         struct pw_children_census server = { .version = PW_CHILDREN_CENSUS_VERSION };
+-        if (children_census) children_census(&server);
+-        int active = pw_children_run_cef_active(children_census ? &server : NULL);
++        static unsigned last_reason = 4;
++        int ready = census_lookup_done;
++        ChildrenCensus census = children_census;
++        if (census) census(&server);
++        int active = pw_children_run_cef_active(census ? &server : NULL);
++        unsigned reason = pw_cef_census_reason(ready, census ? &server : NULL);
++        if (reason != last_reason) {
++            PS5LOG_LOG("PW_CEF census=%u reason=%u version=%u", (unsigned)!reason, reason, census ? server.version : 0);
++            last_reason = reason;
++        }
+         int result = pw_cef_progress(&progress, &guard, sample.now_ms, frames, active);
+-        if (result == PW_CEF_NO_CENSUS) PS5LOG_LOG("PW_CEF census=0");
+         if (result == PW_CEF_STALLED) {
+             PS5LOG_LOG("PW_CEF stall=1");
+             guard_state_write(PW_SESSION_CLOSING, NULL);
+@@ -2556,8 +2576,15 @@ int main(int argc, char **argv)
+     PS5LOG_LOG("PW_WINE64 ntdll=%s prefix=%s exe=%s", config.ntdll_path, config.prefix,
+                launch.executable);
+     {
+-        static PwFdForward forward_stderr = { -1, "WINESERVER" }, forward_stdout = { -1, "STDOUT" };
++        static PwFdForward forward_stderr = { -1, "WINESERVER", 0 }, forward_stdout = { -1, "STDOUT", 0 };
++        forward_stderr.cef_only = cef_budget > 0;
+         status = capture_fd(2, &forward_stderr);
++        /* Advertise a fixed-code sink only after capture succeeds. The profile parser
++         * does not admit this family. Older titles leave renderer logging off. */
++        if (cef_budget > 0) {
++            int enabled = !status && !setenv("PS5PCGL_CEF_DIAG", "1", 1);
++            PS5LOG_LOG("PW_CEF diagnostics=%d", enabled);
++        }
+         if (status != 0) PS5LOG_LOG("PW_WINE64 fd2_capture=failed status=%d", status);
+         status = capture_fd(1, &forward_stdout);
+         if (status != 0) PS5LOG_LOG("PW_WINE64 fd1_capture=failed status=%d", status);
+diff --git a/tests/test_pw_cef_budget.c b/tests/test_pw_cef_budget.c
+index 3243d58..d445bc3 100644
+--- a/tests/test_pw_cef_budget.c
++++ b/tests/test_pw_cef_budget.c
+@@ -2,6 +2,7 @@
+ #include "../native/pw_cef_budget.h"
+ #include <assert.h>
+ #include <stdio.h>
++#include <stdarg.h>
+ 
+ static int calls, fail_at;
+ static int put(const char *name, const char *value, int replace)
+@@ -41,10 +42,15 @@ static void test_progress(void)
+         assert(pw_guard_sample(&guard, &sample, NULL) == PW_GUARD_FINE);
+     }
+     assert(pw_cef_frames(220, 0, 0) == 220);
+-    /* Unavailable census is reported once. It never indicates a stall. */
++    /* Unavailable census never indicates a stall. Distinguish startup, a
++     * missing export, and a server with no per-process counters. */
++    struct pw_children_census server = { .version = 1 };
++    assert(pw_cef_census_reason(0, NULL) == 1 && pw_cef_census_reason(1, NULL) == 2);
++    assert(pw_cef_census_reason(1, &server) == 3);
++    server.version = 2;
++    assert(!pw_cef_census_reason(1, &server));
+     for (unsigned i = 0; i < 100; i++, sample.now_ms += 1000) {
+-        assert(pw_cef_progress(&progress, &guard, sample.now_ms, sample.frames, -1) ==
+-               (i ? PW_CEF_OK : PW_CEF_NO_CENSUS));
++        assert(pw_cef_progress(&progress, &guard, sample.now_ms, sample.frames, -1) == PW_CEF_OK);
+         assert(pw_guard_sample(&guard, &sample, NULL) == PW_GUARD_FINE);
+     }
+     sample.now_ms += 300000;
+@@ -126,6 +132,88 @@ static void test_stop_lock(void)
+     assert(!pthread_mutex_unlock(&sending));
+ }
+ 
++static char event[256];
++static unsigned emitted;
++static void capture(const char *format, ...)
++{
++    va_list ap;
++    va_start(ap, format);
++    int size = vsnprintf(event, sizeof(event), format, ap);
++    va_end(ap);
++    assert(size > 0 && (size_t)size < sizeof(event) && !strstr(event, "private"));
++    emitted++;
++}
++
++static void test_diagnostics(void)
++{
++    PwCefSession session = {0};
++    PwCefLog counts = {0};
++    const char *rejected[] = { "private", "ps5pcgl-cef: 12 private", "pcgl-bp=1:ff",
++        "pcgl-bp=1:00000000 private", "pcgl-bp=9:ffffffff", "pcgl-bp=1:0000000g",
++        "private:ERROR:", "[private:ERROR:", "[private] :FATAL:", "[0:INFO:private]" };
++    for (unsigned i = 0; i < sizeof(rejected)/sizeof(*rejected); ++i)
++        pw_cef_report(&session, &counts, 0, rejected[i], capture);
++    assert(!emitted);
++    for (int i = 0; i < 20; ++i) pw_cef_report(&session, &counts, 0, "ps5pcgl-cef: 12", capture);
++    assert(emitted == 1 && !strcmp(event, "ps5pcgl-cef: 12"));
++    for (int i = 0; i < 20; ++i)
++        pw_cef_report(&session, &counts, 7, "[1:2:ERROR:/private/file.cc(85)] IPC private", capture);
++    assert(emitted == 9 && !strcmp(event, "PW_CEF role=4 id=7 chromium=1 reason=5 line=85"));
++    pw_cef_report(&session, &counts, 0, "[1:2:FATAL:private.cc:123] Check failed: private", capture);
++    assert(emitted == 10 && !strcmp(event, "PW_CEF role=0 id=0 chromium=2 reason=6 line=123"));
++    pw_cef_report(&session, &counts, 0, "[1:2:FATAL:private.cc:1234567] Out of memory", capture);
++    assert(!strcmp(event, "PW_CEF role=0 id=0 chromium=2 reason=1 line=0"));
++    pw_cef_report(&session, &counts, 0, "pcgl-bp=0:00000000", capture);
++    assert(!strcmp(event, "PW_CEF role=4 id=0 break=1 module=0"));
++    for (int i = 0; i < 20; ++i) pw_cef_report(&session, &counts, 7, "pcgl-bp=1:000abcde", capture);
++    assert(emitted == 15 && !strcmp(event, "PW_CEF role=4 id=7 break=1 module=1 rva=0xabcde"));
++}
++
++static void test_stderr(void)
++{
++    PwCefSession session = {0};
++    PwCefLog counts = {0};
++    char sud[] = "wine-ps5: sud: a thread could not be registered (errno 35), the game is closed (exit code 93)";
++    char address[] = "wine-ps5: address space: host limit ffffff0000";
++    char error[] = "00fc:err:module:load --token=private";
++    char plain[] = "err:module:load -AUTH_PASSWORD=private";
++    char crash[] = "wine: Unhandled exception 0x80000003 in thread 24 at address 1234 private.exe";
++    char fault[] = "wine: Unhandled page fault on read access to 0x1234 /private";
++    char bad[] = "private:err:module:load";
++    char chromium[] = "[10:2:ERROR:private.cc:15] wine-ps5: sud: private";
++    char unknown[] = "wine: Unhandled exception /private";
++    emitted = 0;
++    pw_cef_stderr(&session, &counts, sud, sizeof(sud), capture);
++    assert(!strcmp(event, "WINESERVER wine-ps5: sud: a thread could not be registered (errno 35), the game is closed (exit code 93)"));
++    pw_cef_stderr(&session, &counts, address, sizeof(address), capture);
++    assert(!strcmp(event, "WINESERVER wine-ps5: address space: host limit ffffff0000"));
++    pw_cef_stderr(&session, &counts, error, sizeof(error), capture);
++    assert(!strcmp(event, "WINESERVER 00fc:err:module:load --token=***"));
++    pw_cef_stderr(&session, &counts, plain, sizeof(plain), capture);
++    assert(!strcmp(event, "WINESERVER err:module:load -AUTH_PASSWORD=***"));
++    pw_cef_stderr(&session, &counts, crash, sizeof(crash), capture);
++    assert(!strcmp(event, "WINESERVER wine: Unhandled exception 0x80000003"));
++    pw_cef_stderr(&session, &counts, fault, sizeof(fault), capture);
++    assert(!strcmp(event, "WINESERVER wine: Unhandled page fault"));
++    pw_cef_stderr(&session, &counts, unknown, sizeof(unknown), capture);
++    assert(!strcmp(event, "WINESERVER wine: Unhandled exception"));
++    pw_cef_stderr(&session, &counts, bad, sizeof(bad), capture);
++    assert(emitted == 7 && !session.emitted);
++    pw_cef_stderr(&session, &counts, chromium, sizeof(chromium), capture);
++    assert(!strcmp(event, "PW_CEF role=0 id=0 chromium=1 reason=0 line=15"));
++
++    /* A fresh local quota after every restart cannot reset the title's quota. */
++    for (unsigned id = 1; id <= 10; id++) {
++        PwCefLog renderer = {0};
++        for (unsigned i = 0; i < 10; i++)
++            pw_cef_report(&session, &renderer, id, "[1:2:ERROR:private.cc:1] private", capture);
++    }
++    pw_cef_stderr(&session, &counts, chromium, sizeof(chromium), capture);
++    assert(session.emitted == 64 && session.suppressed == 38 && emitted == 71);
++    pw_cef_stderr(&session, &counts, sud, sizeof(sud), capture);
++    assert(emitted == 72 && !strncmp(event, "WINESERVER wine-ps5: sud:", 25));
++}
++
+ int main(void)
+ {
+     const char *exe = "Z:\\Bin64\\BeamNG.drive.x64.exe";
+@@ -167,6 +255,13 @@ int main(void)
+     spawn.klass = PW_CHILDREN_CLASS_INSTALLER;
+     assert(pw_cef_role(&spawn) == PW_CEF_NONE);
+ 
++    const char *renderer[] = { "wine", exe, "--type=renderer", "--disable-gpu", "--no-sandbox",
++                               "--log-severity=disable", "--disable-gpu-compositing=0", "--",
++                               "--disable-gpu-compositing", NULL };
++    spawn.argv = renderer;
++    assert(pw_cef_renderer_flags(&spawn) == 11);
++    test_diagnostics();
++    test_stderr();
+     test_progress();
+     test_watch();
+     test_exit();
+diff --git a/tests/test_pw_children_run.c b/tests/test_pw_children_run.c
+index bed86ec..69e39ec 100644
+--- a/tests/test_pw_children_run.c
++++ b/tests/test_pw_children_run.c
+@@ -155,7 +155,8 @@ static void *fake_loader(void *arg)
+     }
+     if (f->mode == MODE_CEF) {
+         static const char lines[] = "\nPW_CEF_RESERVE ok=1 trailing\nPW_CEF_RESERVE ok=0\nPW_CEF_RESERVE ok=1\n"
+-                                    "private-marker\npw_child 0000abcd: exit status 17 (_exit)\n";
++                                    "[1:2:FATAL:private-marker.cc:42] Check failed: private-marker\n"
++                                    "pcgl-bp=1:00fedcba\nprivate-marker\npw_child 0000abcd: exit status 17 (_exit)\n";
+         (void)!write(f->stream, lines, sizeof(lines) - 1);
+     }
+     if (f->mode == MODE_DIES) {
+@@ -840,10 +841,13 @@ static void test_cef(void)
+     alarm(0);
+     assert(!pw_children_run_cef_active(&server));
+     assert(!logged("private-marker") && !logged("PW_CEF role=4 id=1 reserve=1"));
++    assert(logged("PW_CEF role=4 id=1 chromium=2 reason=6 line=42"));
++    assert(logged("PW_CEF role=4 id=1 break=1 module=1 rva=0xfedcba"));
+     assert(logged("PW_CEF role=4 id=1 reserve=0") && logged("PW_CEF role=4 id=1 exit=2 code=17 reserve=0"));
+     assert(logged("PW_CEF role=4 id=2 reserve=1") && logged("PW_CEF role=4 id=2 exit=0 reserve=1"));
+     assert(logged("PW_CEF role=4 id=2 shutdown=1") && logged("PW_CEF shutdown=1 readers=0 killed=1 left=0 stop_drops=1"));
+     assert(logged("PW_CEF role=4 refused=10 file_refusals=10"));
++    assert(logged("PW_CEF suppressed=0"));
+     assert(spawn_one("a.exe", PW_CHILDREN_CLASS_CEF, MODE_NORMAL, NULL) < 0 && errno == ECANCELED);
+     assert(none_running() && all_exited());
+ }
+-- 
+2.55.0
+

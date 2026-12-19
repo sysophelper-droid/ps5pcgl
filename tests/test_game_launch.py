@@ -395,9 +395,12 @@ class GameLaunchTests(unittest.TestCase):
         for args in ('-NOCRASHREPORT -gfx dx12', '-crashreport'):
             self.assertEqual(self.run_launch(exe=exe, args=args)['prepare']['rc'], 0)
             self.assertIn(f'arguments = {args}\n', self.profile_text())
-        self.assertEqual(self.h('override', arguments='-own')['rc'], 0)
-        self.assertEqual(self.run_launch(exe=exe)['prepare']['rc'], 0)
-        self.assertIn('arguments = -own\n', self.profile_text())
+        for args, expected in [('', flag), ('-own', '-own ' + flag),
+                               ('-crashreport', '-crashreport'), ('-gfx d3d12 ' + flag, '-gfx d3d12 ' + flag)]:
+            with self.subTest(arguments=args):
+                self.assertEqual(self.h('override', arguments=args)['rc'], 0)
+                self.assertEqual(self.run_launch(exe=exe)['prepare']['rc'], 0)
+                self.assertIn(f'arguments = {expected}\n', self.profile_text())
         self.fresh()
         self.install(exe=False, dll=False, extra=(('BeamNG.drive.exe', image), 'CrashRpt.dll'))
         self.assertEqual(self.run_launch(exe='BeamNG.drive.exe')['prepare']['rc'], 0)
@@ -424,6 +427,25 @@ class GameLaunchTests(unittest.TestCase):
                     (game / sibling).unlink()
                     self.assertEqual(self.local_launch('prepare', local_exe=exe)['prepare']['rc'], 0)
                     self.assertNotIn(flag, (self.work / 'prospero/profiles/local-5.profile').read_text())
+
+    def test_beamng_launcher_handoff_keeps_arguments_and_adds_crash_recipe_once(self):
+        self.runtime()
+        launcher, engine = 'BeamNG.drive.exe', 'Bin64/BeamNG.drive.x64.exe'
+        image = self.exes[('none', APPID)]
+        self.install(exe=False, dll=False, extra=((launcher, image), (engine, image), 'Bin64/CrashRpt.dll'))
+        start = self.run_launch('start', exe=launcher, args='', now=1700000000)['start']
+        self.assertEqual(start['rc'], 0)
+        prefix = self.work / 'prospero/prefixes/steam-220'
+        # Supply both records even when the host temp path exceeds the profile env limit.
+        (prefix / '.ps5steam-handoff-dir').write_text(str(self.game))
+        path = 'Z:' + str(self.game / engine).replace('/', '\\')
+        args = '--supportLaunchTokenId=00000000-0000-0000-0000-000000000000 -gfx d3d12'
+        (prefix / '.ps5steam-handoff').write_text(f'{path}\n"{path}" {args}\n\n')
+        self.logs(CLEAN_LOG)
+        back = self.h('recover', 'from=prospero-win', f'session={start["session"]}', 'exit=0', now=1700000500)
+        self.assertEqual((back['profile']['executable'], back['profile']['arguments']), (engine, args))
+        self.assertEqual(self.run_launch(exe=launcher, args='')['prepare']['rc'], 0)
+        self.assertIn(f'arguments = {args} -nocrashreport\n', self.profile_text())
 
     def test_beamng_cef_budget_requires_engine_sibling_and_opt_in(self):
         self.runtime(caps=('return', 'exit', 'chromium_memory', 'child_processes', 'vkd3d'))

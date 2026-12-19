@@ -1371,8 +1371,9 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
         diag_emit(DIAG_RUNTIME_STAGE,DIAG_ENGINE_RULE,ENGINE_RULE_CEF);
     }
     /* A recipe's words (Black Mesa -oldgameui; an API word only when the arguments name none, as for BlackBox). */
-    const int own_crash_args=beam&&((p->overrides&GAME_OVERRIDE_ARGUMENTS)||args_have(s->arguments,"-crashreport",12)||
-                                   args_have(task_args(w),"-crashreport",12));
+    /* A launcher handoff also sets GAME_OVERRIDE_ARGUMENTS. Only the opposite word opts out.
+     * spec_add_words already skips -nocrashreport in either argument source. */
+    const int own_crash_args=beam&&(args_have(s->arguments,"-crashreport",12)||args_have(task_args(w),"-crashreport",12));
     if(recipe&&recipe->arguments&&!own_crash_args&&
        !(unreal_api_named(recipe->arguments)&&(unreal_api_named(s->arguments)||unreal_api_named(task_args(w))))&&
        spec_add_words(w,s,recipe->arguments))
