@@ -287,6 +287,12 @@ static void narrow_services(void *self,AppendFn add,AppendValueFn put,HasSwitchF
     CefString network=ASCII_CEF("NetworkServiceInProcess2"),off=ASCII_CEF("disable-gpu"),soft=ASCII_CEF("disable-gpu-compositing");
     add(self,&gpu);add(self,&off);add(self,&soft);
     if(has&&!has(self,&features))put(self,&features,&network);
+    /* Report the browser's own renderer policy without changing it.
+     * These bits describe switch presence, never their values. */
+    if(has) {
+        CefString per=ASCII_CEF("process-per-site"),limit=ASCII_CEF("renderer-process-limit");
+        stage(6,(has(self,&per)?1u:0u)|(has(self,&limit)?2u:0u));
+    }
 }
 #undef ASCII_CEF
 static void add_switches(void *self,const CefString *type)

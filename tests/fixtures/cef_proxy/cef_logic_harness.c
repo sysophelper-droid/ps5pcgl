@@ -41,6 +41,8 @@ static int CEF_CALLBACK has_switch(void *self,const CefString *name)
 {
     (void)self;assert(refs>0);char n[64];switch_text(name,n,sizeof(n));
     if(!strcmp(n,"enable-features")&&current_features[0][0])return 1;
+    if(getenv("TEST_EXISTING_LIMIT")&&!strcmp(n,"renderer-process-limit"))return 1;
+    if(getenv("TEST_PER_SITE")&&!strcmp(n,"process-per-site"))return 1;
     for(unsigned i=0;i<outs;i++) if(!strncmp(out[i],n,name->length)&&(!out[i][name->length]||out[i][name->length]=='='))return 1;
     return 0;
 }

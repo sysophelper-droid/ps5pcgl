@@ -51,8 +51,8 @@
       "stall_hint",
       "pad_switch"
     ],
-    "eboot_sha256": "eea19ecf47eb1a0f90b11c2bf96ebb47afe577705fb471d2cee4fff9e3514749",
-    "eboot_build_id": "052acd96bec722f3c2cd8b8473ca607628abb6f4",
+    "eboot_sha256": "a760b12d0d93b8bfc279323e1761bc612b8ee907b6c42a25f406bde99436eb1a",
+    "eboot_build_id": "2f1a04a1ba5990bf97ce8b23571e8e21abba8c4a",
     "child_loader_sha256": "b0f22107c99b6e5148d9e8191b6fb9af00e7e76eb42ec4ca024f535614ed262d",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
@@ -924,6 +924,12 @@
         "file": "0135-ps5pcgl-slice-repeated-large-USB-watch-scans-in-the-.patch",
         "sha256": "ef8e4fcca8f3ba20fe8d2d1c8b25d8735de82e9f491ebd9b6536ffaa828349d9",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: slice repeated large USB watch scans in the BeamNG CEF profile (Wine 1294)",
+        "capabilities": []
+      },
+      {
+        "file": "0136-ps5pcgl-distinguish-live-pad-samples-from-XInput-pol.patch",
+        "sha256": "89bc7584799c4ce9a51375c5963b158efeadb20a5146b53acbbba7d16062d9e1",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: distinguish live pad samples from XInput polls in BeamNG",
         "capabilities": []
       }
     ],
@@ -2354,7 +2360,7 @@
       },
       "runtime_0.2.0-ps5pcgl.42": {
         "date": "2026-12-19",
-        "changed_vs_0.2.0-ps5pcgl.41": "Fork 0133-0135: BeamNG renderer diagnostics and Wine 1293-1294. Bound notifications on USB file renumbering and slice large recurring BeamNG directory scans. Only wineserver.prx changes in Wine.",
+        "changed_vs_0.2.0-ps5pcgl.41": "Fork 0133-0135: BeamNG renderer diagnostics and Wine 1293-1294. Bound notifications on USB file renumbering and slice large recurring BeamNG directory scans. Only wineserver.prx changes in Wine. Fork 0136 reports native controller sample counters for BeamNG.",
         "wine_series": "294 patches, c2934970c858da9705e2e301f6ed877f5816971e16b2287945cd198856349828"
       }
     },

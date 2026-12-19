@@ -346,8 +346,19 @@ class CefProxyLogicTests(unittest.TestCase):
         self.assertIn('pcgl-cef150=0:5:01', custom['stages'])
         self.assertIn('in-process-gpu', custom['switches'])
         self.assertIn('enable-features=NetworkServiceInProcess2', custom['switches'])
+        for bits, flags in enumerate(({}, {'TEST_PER_SITE': '1'}, {'TEST_EXISTING_LIMIT': '1'},
+                                      {'TEST_PER_SITE': '1', 'TEST_EXISTING_LIMIT': '1'})):
+            browser = run('game.exe', TEST_NARROW='1', **flags)
+            self.assertIn(f'pcgl-cef150=0:6:0{bits}', browser['stages'])
+            self.assertNotIn('process-per-site', browser['switches'])
+            self.assertFalse(any(x.startswith('renderer-process-limit') for x in browser['switches']))
+            self.assertNotIn('single-process', browser['switches'])
+        utility = run('game.exe --type=utility', TEST_NARROW='1', TEST_UTILITY='1')
+        self.assertEqual(utility['switches'], [])
+        self.assertNotIn(':6:', utility['stages'])
         child = run(line, TEST_NARROW='1', TEST_RENDERER='1')
         self.assertIn('pcgl-cef150=1:5:03', child['stages'])
+        self.assertNotIn(':6:', child['stages'])
         self.assertEqual(child['switches'], [])
         self.assertIn('pcgl-bp=1:00000abc', child['log'])
 

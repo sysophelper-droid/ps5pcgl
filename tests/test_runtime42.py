@@ -12,8 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PATCHES = ROOT / 'third_party/prospero-win/patches'
 VERSION, PREVIOUS = '0.2.0-ps5pcgl.42', '0.2.0-ps5pcgl.41'
 PACKAGE = ROOT / '.toolchain/runtime/package' / (VERSION + '-in-title')
-TITLE = 'eea19ecf47eb1a0f90b11c2bf96ebb47afe577705fb471d2cee4fff9e3514749'
-HOST = 'a9c8a1146026c7f22327ede247d0ab08be65dc660f72aa251d2fe18130bc4ea9'
+TITLE = 'a760b12d0d93b8bfc279323e1761bc612b8ee907b6c42a25f406bde99436eb1a'
+HOST = 'f3674d193a33f6a46467c0ac58e25d82c1669b25f6824b3483c01b683ca1fc04'
 SERVER = 'x86_64-unix/wineserver.prx'
 SERVER_DIGEST = '7980040e42d5a7214c8e16d130b671ed6c351cab9d3bf896fc5797296201ceb9'
 
@@ -38,8 +38,8 @@ class Runtime42(unittest.TestCase):
         self.assertEqual(entries[index]['capabilities'], [])
         wine = lock['wine_ps5']
         first = next(i for i, p in enumerate(entries) if p['file'].startswith('0134-'))
-        self.assertEqual([p['file'][:4] for p in entries[first-1:first+2]], ['0133', '0134', '0135'])
-        for item in entries[first:first+2]:
+        self.assertEqual([p['file'][:4] for p in entries[first-1:first+3]], ['0133', '0134', '0135', '0136'])
+        for item in entries[first:first+3]:
             patch = PATCHES / item['file']
             self.assertEqual(item['sha256'], hashlib.sha256(patch.read_bytes()).hexdigest())
             self.assertEqual(item['capabilities'], [])
@@ -82,6 +82,16 @@ class Runtime42(unittest.TestCase):
         self.assertIn('pw_cef_census_reason(ready, census ? &server : NULL)', text)
         self.assertIn('PW_CEF census=%u reason=%u version=%u', text)
         self.assertIn('file_refusals=%u files=%d running=%u max=%u', text)
+
+    def test_native_pad_diagnostics_are_aggregate_and_scoped(self):
+        patch, = PATCHES.glob('0136-*.patch')
+        added = '\n'.join(line[1:] for line in patch.read_text().splitlines() if line.startswith('+'))
+        self.assertIn('if (cef_budget > 0 && pad_status == PW_OK && tick % 300 == 0)', added)
+        section = added.split('PS5LOG_LOG("PW_WINE64 pad_stats ', 1)[1].split(');', 1)[0]
+        self.assertEqual(section.count('%llu'), 7)
+        self.assertEqual([x.split()[0].rstrip(',') for x in section.split('pad.')[1:]],
+                         ['polls', 'empty_reads', 'read_errors', 'connected_samples', 'fresh_samples',
+                          'intercepted_samples', 'disconnected_samples'])
 
     def test_exported_diagnostics_and_guard(self):
         paths = ('src/pw_memory_guard.c', 'src/pw_memory_guard.h', 'native/pw_cef_budget.h', 'native/pw_log_redact.h',

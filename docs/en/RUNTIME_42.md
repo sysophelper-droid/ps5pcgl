@@ -29,6 +29,26 @@ due to open file counts (212 and 221, `refusal=3`). The game reported that the p
 (142 MiB available at the warning, 164 MiB of free flexible memory).
 The host returned via `close-timeout`, `left=0`, `pending=0`. The skip setting persisted after return.
 
+## Freeroam and controller samples
+
+The trial with app `52efa512f313` applied the game's Low preset and requested renderer reuse in CEF.
+One renderer started. The game completed the menu transition at 28.96 s and reached
+`menu.freeroamLevels` at 35.22 s. The player saw the map list but could not navigate it.
+The console required a restart. Map and vehicle selection remain unverified.
+
+The recovered log covers 364 s of host activity. The `inputs` counter reached 36 at 71 s of engine time
+and stayed there. It counts posted keyboard and mouse events, including those mapped from the controller.
+The game kept querying XInput. Vulkan counted 20,012 presentations. Neither measurement confirms
+that the UI responded to the controller. Sampled free flexible memory stayed at or above 218 MiB.
+There were no direct allocation failures or reports of renderer loss. The cause of the hang remains unknown.
+
+The local build drops forced `process-per-site` and `renderer-process-limit=1` for the CEF 150 byte string API.
+Browser stage 6 only reports the presence of these switches (bits 1 and 2). Patch 0136 logs aggregate
+`PW_WINE64 pad_stats` counters every 300 ticks in the BeamNG profile. The `fresh` field counts the first
+connected sample and subsequent samples with a changed device timestamp. Empty reads, errors, system
+interceptions and disconnected samples have separate counters. The record omits button values, device
+timestamps and player identifiers.
+
 ## Starting on Smallgrid
 
 The profile used `Bin64/BeamNG.drive.x64.exe`, D3D12 and helper processes enabled. We kept
@@ -253,23 +273,22 @@ The repeated two-second music interruptions matched the old scan interval. We di
 
 ## Current local .42 package
 
-App 1.4.8 `acd83d815df0` pins the repacked .42 runtime. The console kept the working
-`344f287038f6` build and the same Wine server. The game was left running during packaging.
+App 1.4.8 `9ddf5d86bad8` pins the local .42 runtime with patch 0136. This pair has not been tested on PS5.
 The incremental build recompiled `server/change.o` and relinked the server. The other 157 modules matched .41.
 Rebuilding the server from the exported patches gave identical bytes. Each host variant and archive was built
 once. The verified .42 template was reused.
 
 | File | Size (B) | SHA-256 |
 | --- | --- | --- |
-| `eboot.bin (052acd96bec7)` | 367951 | `eea19ecf47eb1a0f90b11c2bf96ebb47afe577705fb471d2cee4fff9e3514749` |
-| `pw.bin` | 369071 | `a9c8a1146026c7f22327ede247d0ab08be65dc660f72aa251d2fe18130bc4ea9` |
+| `eboot.bin (2f1a04a1ba59)` | 368271 | `a760b12d0d93b8bfc279323e1761bc612b8ee907b6c42a25f406bde99436eb1a` |
+| `pw.bin` | 369471 | `f3674d193a33f6a46467c0ac58e25d82c1669b25f6824b3483c01b683ca1fc04` |
 | `wineserver.prx` | 802971 | `7980040e42d5a7214c8e16d130b671ed6c351cab9d3bf896fc5797296201ceb9` |
-| `ps5pcgl-runtime.json (in-title)` | 505550 | `0d8f5bed80dbb42c1b0ea7b39c367f6566825a4522ca0ceebe3479687e9874b2` |
-| `package.json` | 21304 | `3713bb4ad36915978598777c8ee70361fee283a796413e83d15c6e6df1feefb1` |
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (in-title)` | 374559383 | `8893b3a6eb2bedf5eb197c0927b6a739ecab6a12c639215b68ef7c20ef42fee9` |
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (release)` | 374367415 | `a3df2349b90c4a31ec4dc36dd85b1f1d1bc503c384cf799a9ff3d604ea327e2c` |
+| `ps5pcgl-runtime.json (in-title)` | 505909 | `32e04940be436eb007e4eeb05b90531de7e7dc12adb5c0904646712ee2df7aaf` |
+| `package.json` | 21304 | `ea9b7e21f69f004d553c9af6656751aac8f1d8ea77ec58421755d115ec7a2167` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (in-title)` | 374561762 | `4de61c4865cf884da5d153e8a8994c405a38f9b2e1308c245a66a66699705a26` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (release)` | 374369637 | `0597e7ee4086129cf95a3bb4479880a82b2f15ca45d75d5ad9b43778edf7330f` |
 | `ps5pcgl-template-0.2.0-ps5pcgl.42.zip` | 150526684 | `70bcd6513f5ec3ddae822cf378946dcf88b98e7a5dea8703f4dab521f9d50def` |
-| `UPSTREAM-0.2.0-ps5pcgl.42.json` | 321571 | `ab6826bb192d47d16bd4cc3639997815baef91ea1b2ae201575c639f739c8efb` |
+| `UPSTREAM-0.2.0-ps5pcgl.42.json` | 321990 | `0dbe57616b308f66db94a73a93a0a4965e367285009aed111fb819da5dd03d96` |
 
 ## Rollback to 1.4.7 / .41
 
