@@ -2,6 +2,14 @@
 
 [English version](CHANGELOG.md)
 
+## 1.4.7 (2026-12-19, wydanie testowe)
+
+**Ostrzeżenie.** Nie uruchamiaj [BeamNG.drive](https://github.com/sysophelper-droid/ps5pcgl/issues/8). Runtime `0.2.0-ps5pcgl.41` przeprowadza grę przez reporter awarii i uruchamia obraz D3D12 oraz procesy pomocnicze przeglądarki, ale renderer przeglądarki się zatrzymuje i menu zostaje czarne; gra zamyka się teraz sama w bezpieczny sposób. Nie da się jeszcze grać.
+
+- Runtime `0.2.0-ps5pcgl.41` ogranicza procesy pomocnicze przeglądarki w BeamNG.drive (pamięć, otwarte pliki, liczba procesów) i czysto zamyka grę, gdy przestaje odpowiadać. Pozostałe gry działają jak na `.40`.
+- Przeniesienie lub skopiowanie instalacji offline Icewind Dale II między pamięcią wewnętrzną a USB zachowuje działające ścieżki danych gry.
+- Instalatory offline GOG stosują dla plików z `__support/app` ten sam limit głębokości folderów co dla pozostałych plików gry.
+
 ## 1.4.6 (2026-12-18, wydanie wstępne)
 
 **Ostrzeżenie.** Nie uruchamiaj [BeamNG.drive](https://github.com/sysophelper-droid/ps5pcgl/issues/8). Podczas prób po powrocie do launchera konsola wyłączyła się lub zrestartowała. Przyczyna jest nieznana. Wydanie nie zawiera poprawki dla tej gry.
