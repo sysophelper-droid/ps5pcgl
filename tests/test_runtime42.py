@@ -12,12 +12,14 @@ ROOT = Path(__file__).resolve().parents[1]
 PATCHES = ROOT / 'third_party/prospero-win/patches'
 VERSION, PREVIOUS = '0.2.0-ps5pcgl.42', '0.2.0-ps5pcgl.41'
 PACKAGE = ROOT / '.toolchain/runtime/package' / (VERSION + '-in-title')
-TITLE = '62a3d648b05ea9a41aa7e92337c88075b93d8208d26abfa1c050d8c6cf513a66'
-HOST = 'b3eeb18ef1a98574df199161bf77d4155a6cfc55293b300a0f1f1e940c5adfcf'
+TITLE = 'eea19ecf47eb1a0f90b11c2bf96ebb47afe577705fb471d2cee4fff9e3514749'
+HOST = 'a9c8a1146026c7f22327ede247d0ab08be65dc660f72aa251d2fe18130bc4ea9'
+SERVER = 'x86_64-unix/wineserver.prx'
+SERVER_DIGEST = '7980040e42d5a7214c8e16d130b671ed6c351cab9d3bf896fc5797296201ceb9'
 
 
 class Runtime42(unittest.TestCase):
-    def test_title_only_pin_and_rollback(self):
+    def test_title_pin_and_rollback(self):
         lock = json.loads((PATCHES.parent / 'UPSTREAM.json').read_text())
         fork, template = lock['fork'], lock['build']['template']
         current = fork['runtime_version'] == VERSION
@@ -34,17 +36,34 @@ class Runtime42(unittest.TestCase):
         self.assertTrue(entries[index - 1]['file'].startswith('0132-'))
         self.assertEqual(entries[index]['sha256'], hashlib.sha256(patch.read_bytes()).hexdigest())
         self.assertEqual(entries[index]['capabilities'], [])
+        wine = lock['wine_ps5']
+        first = next(i for i, p in enumerate(entries) if p['file'].startswith('0134-'))
+        self.assertEqual([p['file'][:4] for p in entries[first-1:first+2]], ['0133', '0134', '0135'])
+        for item in entries[first:first+2]:
+            patch = PATCHES / item['file']
+            self.assertEqual(item['sha256'], hashlib.sha256(patch.read_bytes()).hexdigest())
+            self.assertEqual(item['capabilities'], [])
+        self.assertEqual(wine['previous_modules_sha256'][PREVIOUS],
+                         {SERVER: 'aa27f657d870d49adfd30a04ab5b2b81d946cd3b74758f8bd0d6ffea5930c3d6'})
+        self.assertEqual(wine['wine_series']['previous'][PREVIOUS]['patches'], 292)
+        self.assertIn('294 patches, c2934970', wine['checks']['runtime_' + VERSION]['wine_series'])
+        if current:
+            self.assertEqual(wine['modules_sha256'][SERVER], SERVER_DIGEST)
+            self.assertEqual(wine['modules_size'][SERVER], 802971)
 
     @unittest.skipUnless((PACKAGE / 'package.json').is_file(), 'in-title .42 not built')
-    def test_shipped_host_and_loader(self):
+    def test_shipped_host_loader_and_server(self):
         copy = json.loads((PACKAGE / f'UPSTREAM-{VERSION}.json').read_text())
         pkg = json.loads((PACKAGE / 'package.json').read_text())
         self.assertEqual(copy['fork']['runtime_version'], VERSION)
         self.assertEqual(copy['fork']['eboot_sha256'], TITLE)
         self.assertEqual(pkg['template_version'], VERSION)
         self.assertEqual(pkg['eboot_sha256'], HOST)
+        self.assertEqual(copy['wine_ps5']['modules_sha256'][SERVER], SERVER_DIGEST)
+        self.assertEqual(pkg['wine_modules']['win/wine/lib/wine/' + SERVER], SERVER_DIGEST)
         with zipfile.ZipFile(PACKAGE / pkg['zip']) as archive:
-            for name, digest in [('pw.bin', HOST), ('pw_child.elf', copy['fork']['child_loader_sha256'])]:
+            for name, digest in [('pw.bin', HOST), ('pw_child.elf', copy['fork']['child_loader_sha256']),
+                                 ('win/wine/lib/wine/' + SERVER, SERVER_DIGEST)]:
                 data = archive.read(f'pw-{VERSION}/{name}')
                 self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
 

@@ -1,10 +1,31 @@
-# Runtime `0.2.0-ps5pcgl.42` — kandydat dla renderera BeamNG.drive
+# Runtime `0.2.0-ps5pcgl.42` — BeamNG.drive na PS5
 
 [English version](en/RUNTIME_42.md)
 
-**Nie uruchamiaj BeamNG.drive.** Po wcześniejszej próbie konsola wyłączyła się lub zrestartowała po powrocie do launchera.
-Przyczyna pozostaje nieznana. [Zgłoszenie #8](https://github.com/sysophelper-droid/ps5pcgl/issues/8) pozostaje otwarte.
-Lokalny build testowy 1.4.8 / `3477dd0bfe58` przypina ten runtime.
+**Potwierdzono jazdę na Smallgrid.** 19 grudnia 2026 gracz uruchomił tryb swobodnej jazdy z domyślnym
+Gavrilem D-Series i potwierdził sterowanie. Próba dotyczy lokalnej kopii USB 0.41.0.0 (build 332972),
+aplikacji 1.4.8 `344f287038f6`, hosta .42 `212e6901ad36` i modułu `wineserver.prx` z łatkami 1293–1294.
+Numerów aplikacji ani runtime’u nie zmieniamy przed wydaniem. Kolejne kompilacje rozróżniamy po identyfikatorach.
+[Zgłoszenie #8](https://github.com/sysophelper-droid/ps5pcgl/issues/8) pozostaje otwarte z powodu wcześniejszych
+zawieszeń i restartów. Nie potwierdzono stabilności zwykłego startu ani pozostałych map.
+
+## Uruchomienie na Smallgrid
+
+W profilu gry wybrano `Bin64/BeamNG.drive.x64.exe`, D3D12 i włączone procesy pomocnicze. Zachowano
+`-nocrashreport -gfx d3d12` i dopisano [argument gry](https://documentation.beamng.com/modding/programming/launch_arguments/)
+`-level smallgrid`. Ustawienie dotyczy tego profilu. Usunięcie tylko `-level smallgrid` przywraca zwykły start.
+
+W dwóch wcześniejszych sesjach interfejs zatrzymał się na `onboarding` z `route_mounted_not_acknowledged`.
+Odzyskane logi nadal pokazywały pracę silnika, w tym 19 142 prezentacje i 279 MiB wolnej pamięci elastycznej
+w ostatniej próbce drugiej sesji. Sam licznik prezentacji nie potwierdza obrazu na monitorze. Przyczyna utraty
+sygnału HDMI i reakcji przycisku PS pozostaje nieznana.
+
+Po zmianie profilu gra wybrała `play`. Wczytała mapę po 33 s i rozpoczęła tworzenie pickupa po 37 s.
+Pojawiły się przerwy między klatkami do około 42 s. Ekran ładowania zniknął po około 134 s od startu silnika.
+Dwa renderery działały. Jedną dodatkową próbę startu renderera host odrzucił z powodu oszacowania liczby mapowań
+(`refusal=6`), bez przerwania jazdy. W 49 próbkach od 10 do 250 s po zniknięciu ekranu ładowania było wolne
+257–271 MiB pamięci elastycznej. W tym przedziale licznik Vulkan wskazał średnio około 59,8 prezentacji na sekundę.
+Nie wystąpił błąd mapowania z poprzedniej próby. Ten wynik dotyczy tylko Smallgrid.
 
 ## Wnioski z próby 2026-12-19
 
@@ -65,24 +86,6 @@ podaje liczbę rozpoznanych wpisów pominiętych przez limity. Wpisy Wine nie zu
 - `census=0` z `reason=1/2/3` oznacza oczekiwanie na serwer, brak funkcji lub wersję poniżej 2.
   `census=1` z `reason=0` potwierdza dostępność danych. W .41 serwer zgłosił gotowość około 52 ms po pierwszej próbce,
   później zwracał dane procesów. Brak danych nie uruchamia dodatkowego zegara zastoju.
-
-## Pakiet lokalny (2026-12-19)
-
-Jeden przebieg każdego kroku bez porównania powtarzalności. Obie odmiany hosta zbudowano z 132 łatek.
-W porównaniu manifestów plików z .41 zmienił się tylko `pw.bin` i doszła łatka 0133.
-Zestaw funkcji, program pomocniczy, moduły Wine i zawartość prefiksu pozostały takie same.
-Aplikacja GPU/RADV 1.4.8 ma build `3477dd0bfe58`. Archiwa wydania wygenerowano lokalnie.
-
-| Plik | Rozmiar (B) | SHA-256 |
-| --- | --- | --- |
-| `eboot.bin (212e6901ad36)` | 367951 | `62a3d648b05ea9a41aa7e92337c88075b93d8208d26abfa1c050d8c6cf513a66` |
-| `pw.bin` | 369071 | `b3eeb18ef1a98574df199161bf77d4155a6cfc55293b300a0f1f1e940c5adfcf` |
-| `ps5pcgl-runtime.json (in-title)` | 504830 | `013e55f5c7d89fed25bc2a9a57455b788608d45f36fe383fd9d036d9e4af4cfc` |
-| `package.json` | 21304 | `5bf8ba3659906474b902df5e8437fc98d60b0c327436ddf64482ee51ea3309ba` |
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (in-title)` | 374547790 | `41bb4d98c9d23c62251dfefb0bd4ee8b0fa1304dff2eaf5f0388489383a12323` |
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (wydanie)` | 374355817 | `bd66f40d46ffd4dd409d86d3da15255749b209ef9bcf4da4d447ff573251e80f` |
-| `ps5pcgl-template-0.2.0-ps5pcgl.42.zip` | 150526684 | `70bcd6513f5ec3ddae822cf378946dcf88b98e7a5dea8703f4dab521f9d50def` |
-| `UPSTREAM-0.2.0-ps5pcgl.42.json` | 320318 | `aecde277a6d57dcb9ccc05b54acf60e07504e4ada9dbdafe1c7b79ef75a071ea` |
 
 ## Odbiór po osobnej zgodzie
 
@@ -163,7 +166,7 @@ Późniejszy błąd przeglądarki w wierszu 145 nastąpił podczas zamykania. Po
 **1.4.8 GPU/RADV `344f287038f6` / .42, 2026-12-19, tylko test lokalny.** Gracz potwierdził widoczne menu
 i reakcję na pada. Próba dotyczyła BeamNG.drive 0.41.0.0 build 332972 z USB, z pliku
 `Bin64/BeamNG.drive.x64.exe`, z D3D12 i pomocnikami. Nie testowano jazdy.
-Wcześniejsze próby wymagały restartu konsoli. Ze względu na problem z pamięcią nadal odradzamy uruchamianie gry.
+Wcześniejsze próby wymagały restartu konsoli. Opisaną niżej poprawkę powiadomień USB dodano po tej próbie.
 
 Wcześniej pośrednik rozpoznawał `--type=renderer` w argumentach Windows, ale nie rozpoznawał tego typu w wywołaniu
 zwrotnym CEF. Nowy build sprawdza ciągi bajtowe w CEF 150 przed odczytem programu lub typu procesu jako UTF-16.
@@ -184,6 +187,68 @@ Obie zmiany sprawdzono łącznie.
 Późniejsze błędy alokacji to osobny problem od wcześniejszych awarii startu renderera. Pomiary nie wskazują,
 które alokacje odpowiadają za cały spadek. Kolejny pomiar powinien śledzić liczbę i rozmiar aktywnych widoków
 pamięci współdzielonej w czasie. Łączna liczba mapowań nie dowodzi wycieku. Przyczyna restartu PS5 pozostaje nieznana.
+
+## Skąd znikała pamięć
+
+Pula elastyczna wyczerpała się po około 126 s. Pomiędzy dwoma odczytami oddalonymi o 22,15 s jedna grupa
+anonimowych mapowań zwiększyła się o 44 MiB. Podobny spadek wystąpił w starszej sesji bez rendererów.
+Pomiar serwera Wine rozdzielił odczyt katalogu od porównania kolejnych spisów i zapisu powiadomień.
+
+W jednym skanie 16 847 pozycji na USB serwer wykonał 82 022 alokacje i 52 764 zwolnienia. Pozostało
+29 258 dodatkowych alokacji, około 2,45 MiB danych i 4 MiB kolejnych mapowań sterty. Skan powtarzał się
+co około 2 s. W kolejnej próbie 14 630 niezmienionych pozycji otrzymało inne identyfikatory plików.
+Poprzedni kod traktował każdą taką parę jako usunięcie i dodanie. Niewybrane powiadomienia pozostawały w kolejce.
+
+## Poprawki
+
+- **0134 / Wine 1293** wykrywa zmianę identyfikatorów w obrębie spisu USB, gdy dotyczy co najmniej 32 pozycji
+  i ponad połowy pozycji o tej samej ścieżce, trybie, rozmiarze i czasie modyfikacji. W takim przebiegu porównuje
+  nazwy, typ i metadane. Nie łączy różnych nazw na podstawie niestabilnych numerów. Podmiana pliku o identycznych
+  metadanych może wtedy pozostać niezauważona. Limit danych powiadomień wynosi 256 KiB na obserwowany katalog.
+  Po przepełnieniu serwer odrzuca całą partię i przez istniejącą obsługę krótkiego bufora prosi o ponowny odczyt katalogu.
+- **0135 / Wine 1294** rozkłada kolejne odczyty spisów od 4096 pozycji na USB w profilu `PW_CEF_BUDGET=1`.
+  Po maksymalnie 128 krokach lub około 2 ms kod oddaje sterowanie. Wznawia po 10 ms. W danej chwili
+  jeden skan może zachować jeden otwarty katalog. Porównanie następuje dopiero po zebraniu całego spisu.
+  Zamknięcie obserwacji, zmiana katalogu i błąd przerywają odczyt i zwalniają jego zasoby. Pierwszy spis,
+  sortowanie, końcowe porównanie i pojedyncze operacje systemowe nie mają takiego limitu czasu.
+
+## Pomiary na PS5
+
+Próby wykonano na aplikacji 1.4.8 `344f287038f6` z hostem .42 i podmienionym lokalnie modułem
+`wineserver.prx` oraz zgodnym manifestem. Pomiary wykonano przed ponownym spakowaniem .42.
+
+| Wariant | Wynik |
+| --- | --- |
+| Pomiar przed poprawką | Po 49 s pozostało 218 MiB. Wyjście przez nakładkę zakończyło się powrotem do launchera. |
+| Wine 1293 | W 56 próbkach od 65. do 343. sekundy pozostało 281–282 MiB. Pusta kolejka przy skanach 1, 16 i 60. Zero błędów mapowania. Gracz zgłosił zatrzymany obraz, brak reakcji na przycisk PS oraz przerwy w muzyce. Po restarcie odczytano log, w którym licznik prezentacji nadal rósł. |
+| Wine 1293 i 1294 | Ostatni pomiar zdalny pokazał 289 MiB, zapis po restarcie potwierdził 279–280 MiB do 352 s. Gracz zgłosił brak reakcji pada i obrazu, po zmianie wejścia monitora brak sygnału HDMI. Obie usługi sieciowe przestały odpowiadać. Przyczyna pozostaje otwarta. |
+
+## Weryfikacja
+
+Seria 134 łatek forka nałożyła się w obu kolejnościach budowania. W zestawie 270 testów scalonej .42 pominięto trzy, bez błędów.
+Testy odtworzyły 100 porównań 16 847 wpisów z 14 630 zmienionymi identyfikatorami, sprawdziły podmianę pliku,
+zmianę nazwy, modyfikację i przepełnienie kolejki oraz odczyt partiami w tymczasowym drzewie z przerwaniem i wznowieniem.
+Przerwy w muzyce co dwie sekundy odpowiadały odstępowi między skanami. Nie potwierdzono wspólnej przyczyny.
+
+## Bieżący pakiet lokalny .42
+
+Aplikacja 1.4.8 `acd83d815df0` przypina ponownie spakowany runtime .42. Na konsoli pozostał działający
+build `344f287038f6` z tym samym serwerem Wine. Nie przerywano jazdy w celu wymiany pakietu.
+Z kopii drzewa Wine ponownie zbudowano `server/change.o` i serwer. Pozostałe 157 modułów zachowało sumy z .41.
+Druga kompilacja serwera z wyeksportowanych łatek dała identyczny wynik. Oba warianty hosta i archiwa zbudowano
+po jednym razie. Wykorzystano ponownie zweryfikowany szablon .42.
+
+| Plik | Rozmiar (B) | SHA-256 |
+| --- | --- | --- |
+| `eboot.bin (052acd96bec7)` | 367951 | `eea19ecf47eb1a0f90b11c2bf96ebb47afe577705fb471d2cee4fff9e3514749` |
+| `pw.bin` | 369071 | `a9c8a1146026c7f22327ede247d0ab08be65dc660f72aa251d2fe18130bc4ea9` |
+| `wineserver.prx` | 802971 | `7980040e42d5a7214c8e16d130b671ed6c351cab9d3bf896fc5797296201ceb9` |
+| `ps5pcgl-runtime.json (in-title)` | 505550 | `0d8f5bed80dbb42c1b0ea7b39c367f6566825a4522ca0ceebe3479687e9874b2` |
+| `package.json` | 21304 | `3713bb4ad36915978598777c8ee70361fee283a796413e83d15c6e6df1feefb1` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (in-title)` | 374559383 | `8893b3a6eb2bedf5eb197c0927b6a739ecab6a12c639215b68ef7c20ef42fee9` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (wydanie)` | 374367415 | `a3df2349b90c4a31ec4dc36dd85b1f1d1bc503c384cf799a9ff3d604ea327e2c` |
+| `ps5pcgl-template-0.2.0-ps5pcgl.42.zip` | 150526684 | `70bcd6513f5ec3ddae822cf378946dcf88b98e7a5dea8703f4dab521f9d50def` |
+| `UPSTREAM-0.2.0-ps5pcgl.42.json` | 321571 | `ab6826bb192d47d16bd4cc3639997815baef91ea1b2ae201575c639f739c8efb` |
 
 ## Wycofanie do 1.4.7 / .41
 

@@ -1,10 +1,31 @@
-# Runtime `0.2.0-ps5pcgl.42` — BeamNG.drive renderer candidate
+# Runtime `0.2.0-ps5pcgl.42` — BeamNG.drive on PS5
 
 [Polska wersja](../RUNTIME_42.md)
 
-**Do not launch BeamNG.drive.** After an earlier trial the console shut down or restarted after returning to the launcher.
-The cause remains unknown. [Issue #8](https://github.com/sysophelper-droid/ps5pcgl/issues/8) remains open.
-Local test build 1.4.8 / `3477dd0bfe58` pins this runtime.
+**Driving confirmed on Smallgrid.** On 19 December 2026 the player reached Freeroam with the default
+Gavril D-Series and confirmed vehicle control. The trial used the local USB copy of 0.41.0.0 (build 332972),
+app 1.4.8 `344f287038f6`, host .42 `212e6901ad36` and `wineserver.prx` with patches 1293–1294.
+App and runtime versions stay fixed until release. Build IDs distinguish test iterations.
+[Issue #8](https://github.com/sysophelper-droid/ps5pcgl/issues/8) remains open because earlier runs hung or
+restarted the console. Normal startup and other maps remain unverified.
+
+## Starting on Smallgrid
+
+The profile used `Bin64/BeamNG.drive.x64.exe`, D3D12 and helper processes enabled. We kept
+`-nocrashreport -gfx d3d12` and added the [game argument](https://documentation.beamng.com/modding/programming/launch_arguments/)
+`-level smallgrid` to this profile. Removing just `-level smallgrid` restores normal startup.
+
+In two earlier sessions the UI stopped on `onboarding` with `route_mounted_not_acknowledged`.
+The recovered logs showed continuing engine activity, including 19,142 presents and 279 MiB of free flexible
+memory in the last sample of the second session. A presentation counter alone cannot confirm an image on the monitor.
+The cause of HDMI signal loss and unresponsive PS controls remains unknown.
+
+With the updated profile the game selected `play`. The level loaded after 33 s and pickup creation started after 37 s.
+Gaps between frames reached about 42 s. The loading screen closed about 134 s after engine startup.
+Two renderers ran. The host refused one further renderer because of the mapping estimate (`refusal=6`).
+Driving still worked. From 10 to 250 s after the loading screen closed, 49 samples showed 257–271 MiB of
+free flexible memory. The Vulkan counter averaged about 59.8 presents per second over that interval.
+The previous mapping failure did not recur. This result is limited to Smallgrid.
 
 ## Findings from the 2026-12-19 trial
 
@@ -65,24 +86,6 @@ counts recognized events dropped by the limits. Wine records do not consume this
 - `census=0` with `reason=1/2/3` indicates waiting for the server, missing function or version below 2.
   `census=1` with `reason=0` confirms available data. On .41 the server reported ready about 52 ms after the first sample
   and later returned process data. Missing data does not advance the extra stall timer.
-
-## Local package (2026-12-19)
-
-Each build step ran once without a repeatability check. Both hosts use 132 patches.
-The file manifests differ from .41 only in `pw.bin` and the addition of patch 0133.
-The capabilities, child loader, Wine modules and prefix contents are unchanged.
-GPU/RADV app 1.4.8 has build ID `3477dd0bfe58`. The release archives were generated locally.
-
-| File | Size (B) | SHA-256 |
-| --- | --- | --- |
-| `eboot.bin (212e6901ad36)` | 367951 | `62a3d648b05ea9a41aa7e92337c88075b93d8208d26abfa1c050d8c6cf513a66` |
-| `pw.bin` | 369071 | `b3eeb18ef1a98574df199161bf77d4155a6cfc55293b300a0f1f1e940c5adfcf` |
-| `ps5pcgl-runtime.json (in-title)` | 504830 | `013e55f5c7d89fed25bc2a9a57455b788608d45f36fe383fd9d036d9e4af4cfc` |
-| `package.json` | 21304 | `5bf8ba3659906474b902df5e8437fc98d60b0c327436ddf64482ee51ea3309ba` |
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (in-title)` | 374547790 | `41bb4d98c9d23c62251dfefb0bd4ee8b0fa1304dff2eaf5f0388489383a12323` |
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (release)` | 374355817 | `bd66f40d46ffd4dd409d86d3da15255749b209ef9bcf4da4d447ff573251e80f` |
-| `ps5pcgl-template-0.2.0-ps5pcgl.42.zip` | 150526684 | `70bcd6513f5ec3ddae822cf378946dcf88b98e7a5dea8703f4dab521f9d50def` |
-| `UPSTREAM-0.2.0-ps5pcgl.42.json` | 320318 | `aecde277a6d57dcb9ccc05b54acf60e07504e4ada9dbdafe1c7b79ef75a071ea` |
 
 ## Acceptance after separate approval
 
@@ -163,7 +166,7 @@ The later browser error at line 145 occurred during shutdown. The launcher respo
 **1.4.8 GPU/RADV `344f287038f6` / .42, 2026-12-19, local test only.** The player confirmed that
 the menu was visible and responded to the controller. The game was BeamNG.drive 0.41.0.0 build 332972
 from USB, running `Bin64/BeamNG.drive.x64.exe` with D3D12 and helpers. Driving was not tested.
-Earlier tests required a console restart. The memory issue below still makes general use unsafe.
+Earlier tests required a console restart. The USB notification changes described below were added after this run.
 
 The earlier proxy recognized `--type=renderer` in Windows arguments but missed the corresponding CEF
 callback string. This build checks for byte strings in CEF 150 before interpreting the program or process type
@@ -184,6 +187,69 @@ These two changes were tested together.
 The late allocation failures are distinct from the earlier renderer startup failures. The samples do not establish which
 allocations account for the entire drop. The next measurement should track live shared views and their sizes over time.
 Cumulative view counts alone cannot establish a leak. The console restart has no confirmed cause.
+
+## Where the memory went
+
+Flexible memory ran out after about 126 s. Two samples 22.15 s apart showed a 44 MiB increase in a single group
+of anonymous mappings. A previous run without renderers had a similar decline. Instrumenting the Wine server
+separated directory reads from comparing snapshots and queuing notifications.
+
+One scan of 16,847 USB entries allocated 82,022 blocks and freed 52,764. That left 29,258 additional allocations,
+about 2.45 MiB of live data and 4 MiB of new heap mappings. The scan ran roughly every 2 s.
+The next trial observed different file identities for 14,630 otherwise unchanged entries.
+The previous code reported removal and addition for each such pair. Unread notifications stayed queued.
+
+## Changes
+
+- **0134 / Wine 1293** detects renumbering within a USB listing when it affects at least 32 entries
+  and more than half of those matching by path, mode, size and modification time. That comparison uses
+  names, type and metadata. It avoids pairing different names by unstable identifiers. A replacement with
+  identical metadata can then go undetected. Notification storage is limited to 256 KiB per watch.
+  On overflow the server discards the entire batch and asks the client to enumerate the directory again
+  via the existing short-buffer path.
+- **0135 / Wine 1294** splits subsequent scans of USB listings with at least 4096 entries in the `PW_CEF_BUDGET=1` profile.
+  Each batch yields after at most 128 steps or about 2 ms and resumes after 10 ms. Only one scan can
+  retain a single directory stream at a time. Comparison starts only after completing a listing.
+  Closing a watch, changing its base or encountering an error releases pending resources.
+  The initial scan, sorting, final comparison and individual system calls have no such time limit.
+
+## PS5 observations
+
+Tests used app 1.4.8 `344f287038f6` with the .42 host and a locally replaced `wineserver.prx`
+and matching manifest. These measurements predate the repack of .42.
+
+| Variant | Result |
+| --- | --- |
+| Instrumented baseline | 218 MiB left at 49 s. Closing from the overlay returned to the launcher. |
+| Wine 1293 | 56 samples between 65 and 343 s showed 281–282 MiB free. Empty queue at scans 1, 16 and 60. Zero mapping failures. The player reported a frozen picture, an unresponsive PS button and intermittent music. After restart the recovered log showed that the presentation counter had continued rising. |
+| Wine 1293 and 1294 | The last remote sample showed 289 MiB. The recovered log confirmed 279–280 MiB through 352 s. The player reported loss of controller input and picture, then no HDMI signal after changing monitor inputs. Both network services stopped replying. The cause remains open. |
+
+## Verification
+
+The 134 fork patches applied in both build orders. The combined .42 test run covered 270 cases, with three skipped and no failures.
+Tests replayed 100 comparisons of 16,847 entries with 14,630 changed identifiers, exercised replacement, rename,
+modification and queue overflow, and checked a sliced scan on a temporary filesystem including interruption and retry.
+The repeated two-second music interruptions matched the old scan interval. We did not confirm a common cause.
+
+## Current local .42 package
+
+App 1.4.8 `acd83d815df0` pins the repacked .42 runtime. The console kept the working
+`344f287038f6` build and the same Wine server. The game was left running during packaging.
+The incremental build recompiled `server/change.o` and relinked the server. The other 157 modules matched .41.
+Rebuilding the server from the exported patches gave identical bytes. Each host variant and archive was built
+once. The verified .42 template was reused.
+
+| File | Size (B) | SHA-256 |
+| --- | --- | --- |
+| `eboot.bin (052acd96bec7)` | 367951 | `eea19ecf47eb1a0f90b11c2bf96ebb47afe577705fb471d2cee4fff9e3514749` |
+| `pw.bin` | 369071 | `a9c8a1146026c7f22327ede247d0ab08be65dc660f72aa251d2fe18130bc4ea9` |
+| `wineserver.prx` | 802971 | `7980040e42d5a7214c8e16d130b671ed6c351cab9d3bf896fc5797296201ceb9` |
+| `ps5pcgl-runtime.json (in-title)` | 505550 | `0d8f5bed80dbb42c1b0ea7b39c367f6566825a4522ca0ceebe3479687e9874b2` |
+| `package.json` | 21304 | `3713bb4ad36915978598777c8ee70361fee283a796413e83d15c6e6df1feefb1` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (in-title)` | 374559383 | `8893b3a6eb2bedf5eb197c0927b6a739ecab6a12c639215b68ef7c20ef42fee9` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (release)` | 374367415 | `a3df2349b90c4a31ec4dc36dd85b1f1d1bc503c384cf799a9ff3d604ea327e2c` |
+| `ps5pcgl-template-0.2.0-ps5pcgl.42.zip` | 150526684 | `70bcd6513f5ec3ddae822cf378946dcf88b98e7a5dea8703f4dab521f9d50def` |
+| `UPSTREAM-0.2.0-ps5pcgl.42.json` | 321571 | `ab6826bb192d47d16bd4cc3639997815baef91ea1b2ae201575c639f739c8efb` |
 
 ## Rollback to 1.4.7 / .41
 
