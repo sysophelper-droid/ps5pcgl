@@ -17,6 +17,7 @@ struct poll_watch {
     struct poll_slice *slice;
     struct poll_item *items;
     unsigned count;
+    unsigned usb, listed;
     long long due, interval;
 };
 #define PW_DIR_POLL_TICKS_PER_SEC 10000000LL
@@ -53,6 +54,15 @@ static void poll_compare_lists(struct dir *dir,const struct poll_item *a,unsigne
     if(dir->subtree)assert(!strcmp(b[513].path,"nested/n0512"));
     ++commits;
 }
+#ifdef SSD_TEST
+static unsigned full;
+static int poll_list(struct dir *dir, struct poll_item **items, unsigned *n)
+{
+    (void)dir; (void)items; (void)n;
+    ++full;
+    return -1;
+}
+#endif
 #include "watch-slice.h"
 int main(void)
 {
@@ -60,6 +70,31 @@ int main(void)
     struct poll_watch w={.dir=&d},other={.dir=&d};
     struct poll_item *saved;
     unsigned turns=0;
+#ifdef SSD_TEST
+    /* A large watch on either drive yields before consuming the entire
+     * tree. An initial listing, a small watch or a different profile
+     * still uses the normal synchronous path. */
+    w.count=16847;
+    setenv("PW_CEF_BUDGET","1",1);
+    poll_watch_list(&w);
+    assert(!w.slice && full==1);
+    w.listed=1;
+    w.count=4095;
+    poll_watch_list(&w);
+    assert(!w.slice && full==2);
+    w.count=4096;
+    unsetenv("PW_CEF_BUDGET");
+    poll_watch_list(&w);
+    assert(!w.slice && full==3);
+    setenv("PW_CEF_BUDGET","1",1);
+    for(unsigned usb=0;usb<=1;++usb) {
+        w.usb=usb;
+        poll_watch_list(&w);
+        assert(w.slice && w.slice->turns==1 && w.slice->count<=128 && !commits && full==3);
+        poll_slice_drop(&w);
+    }
+    w.usb=w.count=0;
+#endif
     slow=1;
     poll_slice_list(&w);
     assert(poll_owner==&w&&w.slice&&w.slice->stream&&!commits);

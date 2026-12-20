@@ -1,0 +1,331 @@
+From 9b842e9d2db7a8eece15569c9b51810cc64176bb Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 20 Dec 2026 01:49:07 +0100
+Subject: [PATCH] ps5pcgl: slice SSD scans and filter BeamNG Vulkan present
+ queues
+
+---
+ native/pw_cef_budget.h                        |  11 ++
+ native/wine64_main.c                          |   8 +
+ tests/test_pw_cef_budget.c                    |   5 +
+ ...e-beamng-watches-on-internal-storage.patch |  95 +++++++++++
+ ...phics-presentation-for-beamng-vulkan.patch | 148 ++++++++++++++++++
+ 5 files changed, 267 insertions(+)
+ create mode 100644 wine/patches/1296-server-ps5-slice-large-beamng-watches-on-internal-storage.patch
+ create mode 100644 wine/patches/1297-win32u-ps5-require-graphics-presentation-for-beamng-vulkan.patch
+
+diff --git a/native/pw_cef_budget.h b/native/pw_cef_budget.h
+index f112ef6..262013d 100644
+--- a/native/pw_cef_budget.h
++++ b/native/pw_cef_budget.h
+@@ -24,6 +24,17 @@ static inline int pw_cef_profile(const char *exe, const char *children, const ch
+     return 1;
+ }
+ 
++/* Wine 1297: match the engine's last explicit renderer choice. No
++ * additional profile slot, no change to the D3D12 translation path. */
++static inline int pw_cef_direct_vk(int budget, int count, const char *const *words)
++{
++    int vk = 0;
++    if (budget <= 0) return 0;
++    for (int i = 0; i + 1 < count; ++i)
++        if (!strcmp(words[i], "-gfx")) vk = !strcmp(words[i + 1], "vk");
++    return vk;
++}
++
+ /* Also bound profiles left over from the five-process experiment. */
+ static inline unsigned pw_cef_max_running(int bounded, const char *value)
+ {
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 95951f7..7e57ed3 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -2560,6 +2560,14 @@ int main(int argc, char **argv)
+                                          sizeof(argument_words), wine_argv + 2,
+                                          PW_WINE_LAUNCH_WORDS);
+         if (words > 0) config.argc = 2 + words;
++        if (pw_cef_direct_vk(cef_budget, words, wine_argv + 2)) {
++            if (setenv("PW_BEAMNG_VK", "1", 1)) {
++                PS5LOG_LOG("PW_CEF vk_filter=0");
++                leave_game("start-failed");
++                return 1;
++            }
++            PS5LOG_LOG("PW_CEF vk_filter=1");
++        } else unsetenv("PW_BEAMNG_VK");
+         /* runtime .31: counts only - the arguments can carry a store's one-time secrets (Epic: -AUTH_PASSWORD, its
+          * exchange code, -epicusername, -epicuserid), so their text never reaches the log */
+         if (words < 0) PS5LOG_LOG("PW_WINE64 arguments refused: bytes=%zu", strlen(game->app.arguments));
+diff --git a/tests/test_pw_cef_budget.c b/tests/test_pw_cef_budget.c
+index 8198a53..1d37f95 100644
+--- a/tests/test_pw_cef_budget.c
++++ b/tests/test_pw_cef_budget.c
+@@ -218,6 +218,11 @@ static void test_stderr(void)
+ int main(void)
+ {
+     const char *exe = "Z:\\Bin64\\BeamNG.drive.x64.exe";
++    const char *render[] = { "-gfx", "d3d12", "-gfx", "vk", "breadcrumbs", "-gfx", "d3d12" };
++    assert(!pw_cef_direct_vk(0, 4, render) && !pw_cef_direct_vk(-1, 4, render));
++    assert(!pw_cef_direct_vk(1, -1, NULL) && !pw_cef_direct_vk(1, 1, render));
++    assert(!pw_cef_direct_vk(1, 2, render) && pw_cef_direct_vk(1, 5, render));
++    assert(!pw_cef_direct_vk(1, 7, render));
+     const char *other[] = { NULL, "", "BeamNG.drive.exe", "xBeamNG.drive.x64.exe",
+                             "BeamNG.drive.x64.exe.old", "BeamNG.drive.x64.exe/Other.exe" };
+     for (unsigned i = 0; i < sizeof(other)/sizeof(other[0]); i++) assert(!pw_cef_profile(other[i], "1", "1", put));
+diff --git a/wine/patches/1296-server-ps5-slice-large-beamng-watches-on-internal-storage.patch b/wine/patches/1296-server-ps5-slice-large-beamng-watches-on-internal-storage.patch
+new file mode 100644
+index 0000000..b8bdf91
+--- /dev/null
++++ b/wine/patches/1296-server-ps5-slice-large-beamng-watches-on-internal-storage.patch
+@@ -0,0 +1,95 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Sun, 20 Dec 2026 00:47:00 +0000
++Subject: [PATCH] server: slice large BeamNG watches on internal storage too.
++
++The CEF profile needs the same Wine service latency on both drives.
++Preserve inode-based replacement detection on internal storage. Report
++the duration of the largest batch and the final snapshot comparison.
++---
++diff --git a/server/change.c b/server/change.c
++--- a/server/change.c
+++++ b/server/change.c
++@@ -1153,22 +1153,23 @@
++  * again for the earliest one due. With PW_DIR_WATCH=1 a tick spends at most
++  * its budget (pw_dir_poll_budget_us) and those left wait for the next tick,
++  * PW_DIR_POLL_MIN_INTERVAL later: Java's watch service keeps a watch on each
++  * folder it is given, and Project Zomboid gives it the 1704 folders of its
++  * media tree. Many watches are then each listed less often, and a change
++  * takes longer to be reported. */
++-/* Only one large USB tree holds a directory stream between server turns.
+++/* Only one large tree holds a directory stream between server turns.
++  * The saved paths belong to the pending listing, never to the last snapshot. */
++ struct poll_slice
++ {
++     DIR *stream;
++     char *base, *directory;
++     const char *relative;
++     struct poll_item *items;
++     unsigned int count, capacity, cursor, depth;
++-    long long work_us;
+++    long long work_us, peak_us;
+++    unsigned int turns;
++ };
++ static struct poll_watch *poll_owner;
++ 
++ struct poll_watch
++ {
++     struct list          entry;     /* entry in poll_watches, least recently listed first */
++@@ -1558,27 +1559,38 @@
++         if (!(s->base = strdup( base ))) { free( s ); return; }
++         poll_owner = watch;
++         watch->slice = s;
++     }
++     clock_gettime( CLOCK_MONOTONIC, &start );
++     result = poll_slice_step( watch, &start );
++-    s->work_us += poll_elapsed_us( &start );
+++    {
+++        long long elapsed = poll_elapsed_us( &start );
+++        s->work_us += elapsed;
+++        if (elapsed > s->peak_us) s->peak_us = elapsed;
+++        s->turns++;
+++    }
++     if (!result)
++     {
++         watch->due = current_time + PS5_SLICE_PAUSE;
++         return;
++     }
++     if (result > 0)
++     {
+++        static unsigned int completed;
+++        clock_gettime( CLOCK_MONOTONIC, &start );
++         if (s->items) qsort( s->items, s->count, sizeof(*s->items), poll_compare );
++         poll_compare_lists( watch->dir, watch->items, watch->count, s->items, s->count );
++         poll_free_items( watch->items, watch->count );
++         watch->items = s->items;
++         watch->count = s->count;
++         s->items = NULL;
++         s->count = 0;
+++        /* Measure the unsliced part separately. Never log a path. */
+++        if (++completed <= 3 || !(completed % 32))
+++            fprintf( stderr, "wine-ps5: watch usb=%u entries=%u turns=%u work_us=%lld peak_us=%lld finish_us=%lld\n",
+++                     watch->usb, watch->count, s->turns, s->work_us, s->peak_us, poll_elapsed_us( &start ) );
++         watch->interval = pw_dir_poll_interval( s->work_us );
++         watch->due = current_time + watch->interval;
++     }
++     poll_slice_drop( watch );
++ }
++ 
++@@ -1589,13 +1601,15 @@
++ {
++     struct dir *dir = watch->dir;
++     struct poll_item *items;
++     unsigned int count;
++     struct timespec before;
++ 
++-    if (watch->slice || (watch->usb && watch->listed && watch->count >= 4096 &&
+++    /* The synchronous walk blocks all Wine requests, including audio,
+++     * even on internal storage. Keep the USB identity rule independent. */
+++    if (watch->slice || (watch->listed && watch->count >= 4096 &&
++                          getenv( "PW_CEF_BUDGET" ) && !strcmp( getenv( "PW_CEF_BUDGET" ), "1" )))
++     {
++         poll_slice_list( watch );
++         return;
++     }
++     clock_gettime( CLOCK_MONOTONIC, &before );
+diff --git a/wine/patches/1297-win32u-ps5-require-graphics-presentation-for-beamng-vulkan.patch b/wine/patches/1297-win32u-ps5-require-graphics-presentation-for-beamng-vulkan.patch
+new file mode 100644
+index 0000000..e32880f
+--- /dev/null
++++ b/wine/patches/1297-win32u-ps5-require-graphics-presentation-for-beamng-vulkan.patch
+@@ -0,0 +1,148 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Sun, 20 Dec 2026 00:47:00 +0000
++Subject: [PATCH] win32u: match BeamNG presentation support to VideoOut scaled blits.
++
++Keep compute queues for compute work. Return false for a non-graphics
++presentation family through both Win32 and surface support queries.
++Report the first actual present on each family in this profile.
++---
++diff --git a/dlls/win32u/vulkan.c b/dlls/win32u/vulkan.c
++--- a/dlls/win32u/vulkan.c
+++++ b/dlls/win32u/vulkan.c
++@@ -589,12 +589,62 @@
++ 
++ failed:
++     free( host_physical_devices );
++     return res;
++ }
++ 
+++#ifdef WINE_PS5_USER_DRIVER
+++#include <stdlib.h>
+++#include <stdio.h>
+++
+++/* Wine 1297. VideoOut accepts flips on all families, but for a scaled
+++ * chain only graphics queues record the blit to the display buffer.
+++ * Filter both Windows capability queries for direct Vulkan in BeamNG.
+++ * Keep the original result, including errors, for unsupported surfaces. */
+++static PFN_vkGetPhysicalDeviceSurfaceSupportKHR ps5_surface_support;
+++static PFN_vkGetPhysicalDeviceQueueFamilyProperties ps5_queue_properties;
+++static pthread_mutex_t ps5_present_lock = PTHREAD_MUTEX_INITIALIZER;
+++
+++static VkBool32 ps5_graphics_family( VkPhysicalDevice physical, uint32_t family )
+++{
+++    VkQueueFamilyProperties props[16];
+++    uint32_t count = ARRAY_SIZE(props);
+++    if (family >= count) return VK_FALSE;
+++    ps5_queue_properties( physical, &count, props );
+++    return family < count && props[family].queueCount && (props[family].queueFlags & VK_QUEUE_GRAPHICS_BIT);
+++}
+++
+++static VkResult ps5_surface_query( VkPhysicalDevice physical, uint32_t family, VkSurfaceKHR surface,
+++                                   VkBool32 *supported )
+++{
+++    VkResult res = ps5_surface_support( physical, family, surface, supported );
+++    if (res == VK_SUCCESS && *supported) *supported = ps5_graphics_family( physical, family );
+++    return res;
+++}
+++
+++static void ps5_filter_presentation( struct vulkan_instance *instance )
+++{
+++    const char *enabled = getenv( "PW_BEAMNG_VK" );
+++    if (!enabled || strcmp( enabled, "1" ) || !instance->p_vkGetPhysicalDeviceSurfaceSupportKHR ||
+++        !instance->p_vkGetPhysicalDeviceQueueFamilyProperties) return;
+++
+++    /* win32u loads one ICD. Publish its immutable pair before exposing
+++     * the wrapped instance. Do not mix dispatch tables. */
+++    pthread_mutex_lock( &ps5_present_lock );
+++    if (!ps5_surface_support)
+++    {
+++        ps5_surface_support = instance->p_vkGetPhysicalDeviceSurfaceSupportKHR;
+++        ps5_queue_properties = instance->p_vkGetPhysicalDeviceQueueFamilyProperties;
+++    }
+++    if (instance->p_vkGetPhysicalDeviceSurfaceSupportKHR == ps5_surface_support &&
+++        instance->p_vkGetPhysicalDeviceQueueFamilyProperties == ps5_queue_properties)
+++        instance->p_vkGetPhysicalDeviceSurfaceSupportKHR = ps5_surface_query;
+++    pthread_mutex_unlock( &ps5_present_lock );
+++}
+++#endif
+++
++ static VkResult win32u_vkCreateInstance( const VkInstanceCreateInfo *client_create_info, const VkAllocationCallbacks *allocator,
++                                          VkInstance *client_instance_ptr )
++ {
++     VkInstanceCreateInfo *create_info = (VkInstanceCreateInfo *)client_create_info; /* cast away const, chain has been copied in the thunks */
++     VkInstance host_instance = VK_NULL_HANDLE, client_instance = *client_instance_ptr;
++     struct vulkan_physical_device *physical_devices;
++@@ -621,12 +671,15 @@
++ #define USE_VK_FUNC( name )                                                                          \
++     instance->obj.p_##name = (void *)p_vkGetInstanceProcAddr( instance->obj.host.instance, #name );  \
++     if (!instance->obj.p_##name) TRACE( "Instance proc %s not found.\n", #name );
++     ALL_VK_INSTANCE_FUNCS
++ #undef USE_VK_FUNC
++ 
+++#ifdef WINE_PS5_USER_DRIVER
+++    ps5_filter_presentation( &instance->obj );
+++#endif
++     /* Cache physical devices for vkEnumeratePhysicalDevices within the instance as each vkPhysicalDevice is a dispatchable
++      * object, which means we need to wrap the host physical devices and present those to the application.
++      */
++     if ((res = init_physical_devices( &instance->obj, physical_devices ))) goto failed;
++ 
++     TRACE( "Created instance %p, host_instance %p.\n", instance, instance->obj.host.instance );
++@@ -1979,12 +2032,16 @@
++                                                                  &surface_info_host, format_count, formats );
++ }
++ 
++ static VkBool32 win32u_vkGetPhysicalDeviceWin32PresentationSupportKHR( VkPhysicalDevice client_physical_device, uint32_t queue )
++ {
++     struct vulkan_physical_device *physical_device = vulkan_physical_device_from_handle( client_physical_device );
+++#ifdef WINE_PS5_USER_DRIVER
+++    if (physical_device->instance->p_vkGetPhysicalDeviceSurfaceSupportKHR == ps5_surface_query &&
+++        !ps5_graphics_family( physical_device->host.physical_device, queue )) return VK_FALSE;
+++#endif
++     return driver_funcs->p_get_physical_device_presentation_support( physical_device, queue );
++ }
++ 
++ static BOOL extents_equals( const VkExtent2D *extents, const RECT *rect )
++ {
++     return extents->width == rect->right - rect->left && extents->height == rect->bottom - rect->top;
++@@ -2160,12 +2217,22 @@
++         struct swapchain *swapchain = swapchain_from_handle( client_swapchains[i] );
++         struct surface *surface = swapchain->surface;
++         client_surface_update( surface->client );
++     }
++ 
++     res = device->p_vkQueuePresentKHR( queue->host.queue, present_info );
+++#ifdef WINE_PS5_USER_DRIVER
+++    if (device->physical_device->instance->p_vkGetPhysicalDeviceSurfaceSupportKHR == ps5_surface_query)
+++    {
+++        static unsigned int reported;
+++        uint32_t family = queue->info.queueFamilyIndex;
+++        if (family < 16 && !(__atomic_fetch_or( &reported, 1u << family, __ATOMIC_RELAXED ) & (1u << family)))
+++            fprintf( stderr, "wine-ps5: BeamNG present family=%u graphics=%u status=%d\n", family,
+++                     ps5_graphics_family( device->physical_device->host.physical_device, family ), (int)res );
+++    }
+++#endif
++ 
++     for (uint32_t i = 0; i < present_info->swapchainCount; i++)
++     {
++         struct swapchain *swapchain = swapchain_from_handle( client_swapchains[i] );
++         VkResult swapchain_res = present_info->pResults ? present_info->pResults[i] : res;
++         struct surface *surface = swapchain->surface;
++@@ -3213,12 +3280,16 @@
++     return driver_funcs->p_vulkan_surface_create( client, instance, surface );
++ }
++ 
++ static VkBool32 lazydrv_get_physical_device_presentation_support( struct vulkan_physical_device *physical_device, uint32_t queue )
++ {
++     vulkan_driver_load();
+++#ifdef WINE_PS5_USER_DRIVER
+++    if (physical_device->instance->p_vkGetPhysicalDeviceSurfaceSupportKHR == ps5_surface_query &&
+++        !ps5_graphics_family( physical_device->host.physical_device, queue )) return VK_FALSE;
+++#endif
++     return driver_funcs->p_get_physical_device_presentation_support( physical_device, queue );
++ }
++ 
++ static void lazydrv_map_instance_extensions( struct vulkan_instance_extensions *extensions )
++ {
++     vulkan_driver_load();
+-- 
+2.55.0
+

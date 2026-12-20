@@ -5,7 +5,7 @@
 **Nie uruchamiaj BeamNG.drive. Ryzyko utraty danych na PS5.** Po jeździe z łatką 0137 gracz
 wybrał powrót z Freeroam do menu głównego gry. PS5 zawiesiła się. Po restarcie dostępna była
 wyłącznie reinstalacja oprogramowania systemu. Gracz przywrócił konsolę i utracił dane.
-Nie znamy przyczyny awarii systemu. Łatki 0138 i 0139 sprawdzono tylko lokalnie.
+Nie znamy przyczyny awarii systemu. Z łatką 0142 gracz raz wrócił do menu. Ryzyko utraty danych pozostaje.
 
 **Potwierdzono jazdę na Smallgrid.** 19 grudnia 2026 gracz uruchomił tryb swobodnej jazdy z domyślnym
 Gavrilem D-Series i potwierdził sterowanie. Próba dotyczy lokalnej kopii USB 0.41.0.0 (build 332972),
@@ -16,15 +16,159 @@ zawieszeń i restartów. Późniejszy test potwierdził też zwykły start do me
 
 ## Bezpośredni Vulkan w BeamNG 0.41.0.0 x64
 
-**Potwierdzono inicjalizację na wcześniejszym runtime.** Analiza .42 z łatką 0139 odbyła się
-wyłącznie na komputerze. Nie potwierdzono działania menu, jazdy ani powrotu do menu z Vulkanem.
-Ostrzeżenie o ryzyku utraty danych pozostaje aktualne.
+**Na PS5 z łatką 0142 udało się wrócić z Freeroam do menu.** Później podczas Rally zabrakło pamięci w MainGEUI. Łatkę 0143 sprawdzono lokalnie.
 
 [Wybór renderera](https://documentation.beamng.com/modding/programming/launch_arguments/) odbywa się w silniku.
 Przy `-gfx vk` główna ścieżka grafiki prowadzi przez `vulkan-1.dll`, WineVulkan, sterownik okna
 Wine i RADV do VideoOut. Pomija tłumaczenie D3D12 przez VKD3D-Proton. Gra nadal działa pod Wine
 i korzysta z CEF. Sam wpis `vk_flips` pojawia się też przy D3D12. W logach rozróżniamy
 `Vulkan render initialized` oraz `d3d12 render initialized`.
+
+### Powrót do menu i Rally, 20 grudnia 2026
+
+**PS5, łatka 0142.** PCGL 1.4.8 `2e1680469ac6`, host .42 `d683888af4a4`. W profilu SSD z Vulkanem,
+sześcioma procesorami, ustawieniami Low i trybem offline gracz potwierdził działanie zegarów
+Scintilli GTS, jazdę po Hirochi Raceway, powrót do menu i rozpoczęcie Rally. Mamy 23 812 kolejnych
+rekordów. Bufory obrazu zajęły 34 384 KiB pamięci bezpośredniej. Podczas pierwszej jazdy najniższa
+próbka wolnej pamięci elastycznej wyniosła 43 MiB. W całej sesji nie było odmów z powodu liczby plików.
+
+| Zdarzenie | Wpisy | Wynik |
+| --- | --- | --- |
+| Koniec Freeroam | 10119–10172 | Renderer 2 zakończył pracę z kodem 0. Gra wyświetliła menu. |
+| Wybór Rally | 10249–10337 | Wolna pamięć elastyczna spadła z 208 do 0 MiB. Guard ostrzegł raz. Cztery próby mapowania po 0x401000 bajtów zwróciły ENOMEM. Sekundę po ostrzeżeniu dostępne było 177 MiB. |
+| Ładowanie East Coast USA | 21245–21419 | Dwie odmowy startu renderera z powodu szacowanej liczby mapowań przy 119 i 123 plikach. Błędy GPS i zegarów Scintilli oraz licznika BX. |
+| Zamknięcie w trakcie Rally | 23590–23610 | 414 s po ostrzeżeniu proces MainGEUI zgłosił `TS_PROCESS_OOM`. Renderer 3 zakończył się z kodem `0xe0000008`. W próbce 168 ms wcześniej grze pozostawały 303 MiB pamięci elastycznej. |
+| Powrót do PCGL | 23810–23812 | `wine-exit`, bez żądania zamknięcia przez Memory Guard. |
+
+Podczas otwierania selektora rozmiar widoków sekcji anonimowych wzrósł z 262 044 do 643 892 KiB
+w 1,03 s. Widoki mogą powielać te same strony. To wskazuje na gwałtowny wzrost użycia zasobów UI,
+ale nie określa ich właściciela ani liczby fizycznych bajtów. Wcześniejszy wpis
+`dmem_refused=1` renderera 3 odnotował pierwszą odmowę już podczas Freeroam, wiele minut
+przed awarią. Brak danych, czy ostatnia alokacja trafiła na limit procesu, odmowę systemu czy
+ograniczenie wewnętrzne Chromium.
+
+**Łatka 0143, tylko lokalnie.**
+
+- Wine 1299 aktualizuje licznik przy rejestracji i usuwaniu widoku z drzewa pamięci wirtualnej.
+  Host i procesy pomocnicze używają pola 12 w `__wine_virtual_stats`. W pobliżu pierwszej
+  odmowy stare obliczenie dawało 106 322 − 6 = 106 316 dla samej gry. Obejmowało także
+  zastąpienia i odmowy. Nowe `views` mierzy aktywne widoki Wine. Nadal jest to przybliżenie
+  kosztu systemowych tablic stron. Próg 6144 i pozostałe limity startu pozostały bez zmian.
+- Przeglądarka CEF 150 w profilu BeamNG włącza [tryb małej pamięci](https://raw.githubusercontent.com/chromium/chromium/150.0.7871.253/base/system/sys_info.cc),
+  jeśli użytkownik ani gra nie wybrali inaczej. W Chromium 150 obniża to domyślną
+  [bazę budżetu pamięci współdzielonej podlegającej odzyskaniu](https://raw.githubusercontent.com/chromium/chromium/150.0.7871.253/components/discardable_memory/service/discardable_shared_memory_manager.cc)
+  na Windows z 512 do 64 MiB przed pozostałymi ograniczeniami. Nie jest to twardy limit.
+  Rozmiar domyślnego bloku Windows x64 pozostaje 4 MiB. Etap 7 dodaje bity 0x10
+  (dodano) i 0x20 (obecny), a flaga 0x10 przy starcie renderera potwierdza przekazanie opcji.
+- Domyślny limit pamięci bezpośredniej pojedynczego renderera BeamNG wynosi 1536 MiB
+  zamiast 1024 MiB. Przydział następuje na żądanie. Jawny limit gry, pozostałe procesy,
+  rezerwa i progi Memory Guarda pozostają bez zmian. Renderer może zająć więcej z puli gry.
+  Nieblokująca próbka `PW_CEF renderer` podaje zużycie w KiB i osobne flagi
+  `limit_refused` oraz `system_refused` od początku pracy procesu.
+
+Na komputerze sprawdzono 100 000 cykli dzielenia i łączenia widoków, odmowy i zastępowanie mapowań,
+próg 6144, wycofanie nieudanego przydziału i ustawienia CEF. Na konsoli trzeba jeszcze sprawdzić
+szczyt zużycia przy wyborze Rally, możliwość ponownego uruchomienia renderera i przebieg całego rajdu.
+
+### Hirochi Raceway i zegary Scintilli na SSD, 20 grudnia 2026
+
+**PS5, łatka 0141.** PCGL 1.4.8 `b0a0a52f5f93`, host .42 `9b842e9d2db7`, Vulkan,
+sześć procesorów, Low, funkcje online wyłączone. Zachowano wszystkie 10 174 wpisy.
+Silnik potwierdził Vulkan po 2,78 s. Pierwsza prezentacja na rodzinie 0 miała
+`graphics=1 status=0`. Gracz potwierdził obraz, ciągły dźwięk i możliwość jazdy.
+W sekundach 50–70 licznik audio rósł o 188–192 na próbkę. Wine dzieliło spisy 16 848
+pozycji na 317–550 tur w pierwszych trzech odczytach. Ekran ładowania zniknął po
+295,2 s, po przerwach w prezentacji trwających m.in. 94,2 i 63,8 s.
+
+| Zdarzenie | Pamięć elastyczna | Pliki w próbce |
+| --- | ---: | ---: |
+| Początek, wpis 993 | 307 MiB | 101 |
+| Menu, wpis 1858 | 224 MiB | 196 |
+| Lista pojazdów, wpis 2047 | 94 MiB | 409 |
+| Konfiguracja auta, wpis 2127 | 55 MiB | 495 |
+| Ładowanie toru, wpis 8881 | 0 MiB | 292 |
+| Jazda, wpis 10054 | 0 MiB | 248 |
+
+Po utrzymującym się niedoborze Memory Guard zażądał zamknięcia gry (10055–10057).
+Po pięciu sekundach host zakończył sesję przez `close-timeout`. Wpis o zatrzymaniu
+MainGEUI nastąpił po żądaniu zamknięcia. Przy ostatnim pomiarze strażnika pozostawało
+3582 MiB dostępnej pamięci bezpośredniej. Brakujące w rankingu mapowania (499 i 284
+w dwóch pomiarach) oraz sumaryczne liczniki widoków nie pozwalają przypisać całego
+zużycia do CEF. Sam przyrost liczników nie dowodzi wycieku.
+
+**Zmiany lokalne w łatce 0142.**
+
+- Dwie prywatne klatki GDI 1920×1200×4 i bufor roboczy VideoOut odpowiadają
+  widocznym w obu próbkach mapowaniom 18 000 i 16 384 KiB. W profilu BeamNG host
+  przenosi te 34 384 KiB do pamięci bezpośredniej na czas działania procesu. Oczekiwany
+  wpis to `PW_CEF frames_direct_kib=34384 status=0`. Przy odmowie pozostają zwykłe
+  mapowania. Po pierwszej klatce zwalniane są również piksele animacji ładowania.
+- Wpisy 9091, 9126 i 9148 podają 225, 235 i 233 pliki przy próbie uruchomienia
+  kolejnego renderera. Dla czwartego procesu pomocniczego próg wynosi
+  250 − 50 − 4×8 = 168. Pojawił się błąd `VehicleTex-@scintilla_gauges_screen`.
+  Nawet poniżej progu może zadziałać limit szacowanej liczby mapowań.
+- Wine 1298 przestaje przechowywać dodatkową kopię deskryptora w pamięci podręcznej
+  i referencję w każdym widoku anonimowej sekcji SHM typu SEC_COMMIT. Dotyczy tylko
+  nienazwanych sekcji klientów w profilu BeamNG. Uchwyty sekcji nadal pozwalają
+  tworzyć kolejne widoki, a istniejące mapowania zachowują wspólne dane. Pozostawiono
+  obsługę plików, sekcji nazwanych, rezerwacji i sekcji własnych serwera. Wpis
+  `wine-ps5: anonymous` mierzy żywe sekcje i widoki. Rozmiary widoków mogą obejmować
+  te same bajty kilka razy. Dodatkowy licznik `flexible_unranked_kib` podaje sumę
+  pominiętą przez tablicę rankingu.
+- W wykrytym wariancie CEF 150 z ciągami bajtowymi pośrednik prosi o
+  [ponowne użycie istniejących rendererów](https://raw.githubusercontent.com/chromium/chromium/150.0.7871.253/content/browser/renderer_host/render_process_host_impl.cc)
+  od dwóch procesów i ustawia [budżet kafelków kompozytora](https://raw.githubusercontent.com/chromium/chromium/150.0.7871.253/third_party/blink/renderer/platform/widget/compositing/layer_tree_settings.cc)
+  na 32 MiB. Zachowuje jawne ustawienia i izolację witryn. Budżet dotyczy interfejsu
+  Chromium. Nie ogranicza pamięci Vulkana gry. Etap 7 (0x01 i 0x02 dodano,
+  0x04 i 0x08 stwierdzono obecność) nie potwierdza jeszcze wykorzystania rendererów.
+  Wymóg osobnego procesu może mieć pierwszeństwo.
+
+Testy na Macu obejmowały odmowę alokacji, odwzorowania i zwrotu pamięci, 128 cykli
+otwarcia i zamknięcia sekcji oraz zapis poprzez drugi proces po zamknięciu deskryptorów.
+Próba porównawcza 80 żywych widoków po zamknięciu uchwytów pozostawiła 80 deskryptorów
+przed zmianą i zero po niej. Późniejszą próbę na PS5 opisano w sekcji o Rally. Memory Guard i jego progi pozostały bez zmian.
+
+### Czarny ekran i przerywanie muzyki na wewnętrznym SSD, 20 grudnia 2026
+
+Próba z łatką 0140, PCGL 1.4.8 `5d5cbd537ed9`, host `61e9655edddd`, sześć procesorów,
+Low i `-gfx vk`. Silnik potwierdził `Vulkan render initialized` po 3,23 s na RADV 26.2.0.
+Dwukrotnie utworzył trzy obrazy B8G8R8A8Unorm 1280×720. Po 45,51 s interfejs zakończył
+przejście na ekran wyboru funkcji online. Gracz widział czarny ekran i słyszał przerywaną
+muzykę. Przycisk PS działał. Po zamknięciu PCGL gracz wybrał tryb offline, który zapisano
+w profilu tej kopii. W ostatniej próbce licznik prezentacji wynosił 8698, dostępna pamięć
+elastyczna 242 MiB, a liczniki błędów zwalniania, przywracania dostępu i rezerwacji wynosiły
+zero. Wzrost licznika prezentacji nie potwierdza widoczności pikseli gry.
+
+**Obraz, Wine 1297.** VideoOut skaluje 1280×720 do 1920×1080. Funkcja
+`videoout_surface_get_support` i test `queue_supports_blit` w Mesa dopuszczały
+kolejkę obliczeniową. W `videoout_finish_create_scaled` tylko kolejka graficzna
+otrzymuje polecenie skopiowania przeskalowanego obrazu. Na pozostałych kolejkach
+można więc zgłosić prezentację bez nowej zawartości bufora wyświetlacza.
+
+W profilu BeamNG z procesami pomocniczymi i ostatnim wyborem `-gfx vk` host ustawia
+`PW_BEAMNG_VK=1`. Wine ogranicza odpowiedzi na oba zapytania o obsługę prezentacji
+(Win32 i powierzchni Vulkan) do kolejek graficznych. Pozostawia kolejki obliczeniowe do
+obliczeń. W lokalnym teście warunków z kodu Mesa i Wine przed zmianą jedna z dwóch
+dopuszczonych rodzin pomijała kopiowanie obrazu. Po zmianie dopuszczona rodzina wykonała
+kopiowanie w modelu. Log poprzedniej wersji nie podaje rodziny użytej przez grę.
+Nowy wpis `wine-ps5: BeamNG present family=… graphics=… status=…` rejestruje pierwszą
+prezentację każdej rodziny. Nie wiadomo jeszcze, czy ten błąd spowodował czarny ekran.
+
+**Dźwięk, Wine 1296.** Między 50. a 70. sekundą w logu z SSD przyrosty liczników
+prezentacji i dźwięku spadały co drugą sekundę. W 10 wolniejszych próbkach średnie
+przyrosty wynosiły odpowiednio 45,3 i 142,6, a w pozostałych 60,1 i 187,7.
+Dotychczas tylko na USB duży powtarzany odczyt katalogów oddawał sterowanie
+serwerowi Wine. Długi odczyt może powtarzać się co dwie sekundy.
+
+W profilu `PW_CEF_BUDGET=1` po pierwszym pełnym spisie od 4096 wpisów serwer także na
+SSD przerywa kolejne odczyty po 128 krokach lub około 2 ms i wznawia po 10 ms.
+Reguła niestabilnych identyfikatorów pozostała ograniczona do USB. Pięć kolejnych
+odczytów drzewa 16 847 wpisów na Macu zajmowało po jednej turze (maks. 43,55 ms)
+przed zmianą i po 266 tur (maks. 2,57 ms) po niej. Pomiar obejmował sortowanie
+i porównanie. Pierwszy spis, końcowe porównanie i pojedyncze operacje systemowe
+nadal nie mają ścisłego limitu. Log `wine-ps5: watch usb=0` podaje czas pracy,
+najdłuższej partii i zakończenia w mikrosekundach. W poprzednim logu nie ma czasów
+skanowania SSD. Płynność dźwięku na PS5 wymaga weryfikacji.
 
 ### Archiwalne pomiary na PS5 z 18 grudnia 2026
 
@@ -39,7 +183,7 @@ Licznik prezentacji nie potwierdza widocznego obrazu ani liczby unikalnych klate
 | Eksperyment `de4f3ace4b62` | 6,69 s | 307 | Odmowa przy czterech procesach, błąd MainGEUI. |
 | Eksperyment `de4f3ace4b62` | 5,67 s | 600 | Pięć procesów, odmowa startu metryk. Czarny ekran i brak reakcji pada. Zapis niepełny. |
 
-### Porównanie z .42
+### Porównanie z .42 do łatki 0140
 
 - Sumy SHA-256 ośmiu plików są zgodne między .40, .41 i .42. W runtime sprawdzono
   `libvulkan.prx`, `winevulkan.prx`, `win32u.prx` i obie biblioteki DLL x64. W szablonie
@@ -62,6 +206,33 @@ Licznik prezentacji nie potwierdza widocznego obrazu ani liczby unikalnych klate
 Brak podstaw do zmiany domyślnego renderera. Porównanie wydajności wymaga tej samej wersji runtime’u,
 mapy, auta, ustawień, liczby procesorów i porównywalnego stanu pamięci podręcznej. Wyniki startu
 Vulkana nie pozwalają oszacować zużycia pamięci w trakcie jazdy ani bezpieczeństwa zwalniania mapy.
+
+## Odmowa zwolnienia pamięci i pętla zapisu w Wine 1295 (łatka 0140)
+
+**Wynik testu lokalnego.** Na PS5 jedna strona pamięci hosta o rozmiarze 16 KiB mieści
+cztery strony Windows po 4 KiB. Jeżeli gra śledzi zapis przez mechanizm Write Watch,
+a sąsiednia strona jest tylko do odczytu, zdjęcie znacznika śledzenia nadal może pozostawić
+zakaz zapisu na całej stronie hosta. Wine zgłaszało sukces i ponawiało tę samą instrukcję.
+
+Test uruchamia funkcje Wine sprzed zmiany i po niej na symulowanym hoście. W wersji
+sprzed poprawki zatrzymaliśmy test po 10 000 ponowień bez możliwości zapisu. Po poprawce
+Wine otworzyło stronę na jedną instrukcję już za pierwszym razem. Odmowa przywrócenia
+dostępu kończy obsługę błędu bez wymuszania ponowienia. Przy odmowie podmiany mapowania
+Wine unieważnia zapamiętane prawa dostępu. Przy nieudanym zwolnieniu pełnych stron
+zwraca błąd i zachowuje znaczniki zatwierdzenia. Nie da się w ten sposób odtworzyć
+zawartości usuniętej już przez system. Zmiana dotyczy wszystkich gier w tym Wine na PS5.
+
+W profilu BeamNG host raportuje zmiany liczników `PW_CEF fixed_failed` (nieudane mapowania
+pod konkretnym adresem), `decommit_failed` (odmowy przy zwalnianiu pełnych stron) i
+`repair_failed` (odmowy przy ponawianiu zapisu lub dostępu do strony współdzielonej).
+Liczniki mogą opisywać tę samą operację. Nieudana próba mapowania może też poprzedzać
+udany odczyt pliku inną metodą.
+
+W ostatnich czterech próbkach z jazdy Bolide licznik błędów stron pozostawał na poziomie
+115. Żaden z 48 wpisów `fault_top` tej sesji nie pokazuje ustawionego bitu Write Watch.
+To zestawienie obejmuje tylko najczęstsze zdarzenia. Zapis kończy się przed wyjściem
+z Freeroam. Nie ma dowodu, że ta pętla wystąpiła na konsoli lub że poprawka zapobiega
+zawieszeniu systemu.
 
 ## Zwolnienie mapy z zachowaniem adresów w łatce 0139
 
@@ -496,24 +667,25 @@ Przerwy w muzyce co dwie sekundy odpowiadały odstępowi między skanami. Nie po
 
 ## Bieżący pakiet lokalny .42
 
-Aplikacja 1.4.8 `924bddb2bc52` wskazuje lokalny runtime .42 z łatką 0139. Względem 0138 zmieniły się
-host i dwa pliki Wine, `ntdll.prx` i `ntdll.prx.elf`. Moduł pomocniczy, pozostałe 156 plików
-Wine i szablon zachowały sumy. Jeden przebieg kompilacji, bez porównania powtarzalności.
+Aplikacja 1.4.8 `cbb548f9804f` wskazuje lokalny runtime .42 z łatką 0143. Względem 0142 zmieniły się
+host, pośrednik CEF, moduł pomocniczy oraz pliki `ntdll.prx` i `ntdll.prx.elf`.
+Pozostałe 156 plików Wine i szablon zachowały sumy. Jeden przebieg kompilacji, bez porównania powtarzalności.
 
 | Plik | Rozmiar (B) | SHA-256 |
 | --- | --- | --- |
-| `eboot.bin (2e7f13073eae)` | 369775 | `473eb9a9397f6c53fdee69e1d37486b3253dd1ff4aaf5b459dabb6ea4fca7e9a` |
-| `pw.bin` | 370767 | `67f896b570069b51efc27993b44fb453a86581533ac469c36ac93f70be313c89` |
-| `pw_child.elf` | 206104 | `fb54ce50653ce1b474762994fa9f31b59b9fa2bef90111540d406dd308949289` |
-| `ntdll.prx` | 901586 | `ec578616511a7feadca408367b4107fe5b1fd3099dbc4e4c77e390f89599990f` |
-| `ntdll.prx.elf` | 1022372 | `6beebe18f7263ff91dda7ba8d152121d47b688c662f210cbbe115120c6487fe0` |
-| `wineserver.prx` | 803163 | `cb8d9ae07e371df3b82760c5bb5d3e4e187051e1f25f129ffbe442c0214160cb` |
-| `ps5pcgl-runtime.json (in-title)` | 506989 | `002e8f0bcda10df82a9fb79f4e35abb170a1f85c53f1bfd521752e1fc685bfa7` |
-| `package.json` | 21304 | `f4ed53c5c56214344390a80691fd5216fade19e2d51f7d845b8cd17176aaf5b9` |
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (in-title)` | 374587997 | `6cc587922e47e053520768dbcc477141302d18449ee67d26364c25d5ded71c80` |
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (wydanie)` | 374395056 | `43f1261348090f1fc1ab6b279035baee1dd222733ab69bae787b35786b71c128` |
+| `eboot.bin (927e7d5dcc8e)` | 371439 | `d723b84b743c81a1d341bd0c8d2ce2c9575d8ad8a8350c37bbea22fe439ae824` |
+| `pw.bin` | 372511 | `11d336f865af767354932a490eb514ae988f72fbaf741771147e38b340919c8b` |
+| `pw_child.elf` | 206208 | `e8502b204fc1d830a7337e8dda7cb5f9a684d79342cf0db468bfe4ab505d75ed` |
+| `ntdll.prx` | 902882 | `098e09fa3945eaf22528f7f020650550ffe81c113dc13a4b0c005ebb2abe3705` |
+| `ntdll.prx.elf` | 1022404 | `cfa5e171d1001ef836228c683a0e482ea0cf0f602e52ad205fce93a4199d50e6` |
+| `win32u.prx` | 2461586 | `6d133a74f77dbe0d853ec49d8aea2a299f148a5bc4ebdd0a9ac50ceb5d21c02a` |
+| `wineserver.prx` | 804331 | `28f366344c8bb2f1cf2d6132869fa2b3f165633534ab483d8595e4230e4eb77d` |
+| `ps5pcgl-runtime.json (in-title)` | 508429 | `f2981f9e8523fdab9b32a9139468bae316f1172aca6f73c381624adff076f4ff` |
+| `package.json` | 21304 | `1843b3bc73976fd54757a07170568ac3fb1d6d642996f64c6e7115795649629a` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (in-title)` | 374618416 | `abf5ad62abdef966a7bef23e47aa0f782c985ea6f1069f1d20aea059981072ad` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.42.zip (wydanie)` | 374424604 | `a58ebf73af0efc23c91b066d240ac447748cc76c8b63ba433d6351f28e005b64` |
 | `ps5pcgl-template-0.2.0-ps5pcgl.42.zip` | 150526684 | `70bcd6513f5ec3ddae822cf378946dcf88b98e7a5dea8703f4dab521f9d50def` |
-| `UPSTREAM-0.2.0-ps5pcgl.42.json` | 323277 | `9100fbddce6699d3a193e2a2e16505f813e3cae072db52484afb1d844dc900d4` |
+| `UPSTREAM-0.2.0-ps5pcgl.42.json` | 325708 | `ab1fc47330ee54acddecd7735e8d3889b92e215e5785f53a3955868353c92141` |
 
 ## Wycofanie do 1.4.7 / .41
 

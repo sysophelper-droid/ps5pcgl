@@ -51,9 +51,9 @@
       "stall_hint",
       "pad_switch"
     ],
-    "eboot_sha256": "473eb9a9397f6c53fdee69e1d37486b3253dd1ff4aaf5b459dabb6ea4fca7e9a",
-    "eboot_build_id": "2e7f13073eae45e973b05f0587192502ae07497b",
-    "child_loader_sha256": "fb54ce50653ce1b474762994fa9f31b59b9fa2bef90111540d406dd308949289",
+    "eboot_sha256": "d723b84b743c81a1d341bd0c8d2ce2c9575d8ad8a8350c37bbea22fe439ae824",
+    "eboot_build_id": "927e7d5dcc8ef783e8e0bb266c750e52d1addb26",
+    "child_loader_sha256": "e8502b204fc1d830a7337e8dda7cb5f9a684d79342cf0db468bfe4ab505d75ed",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
       {
@@ -949,6 +949,30 @@
         "sha256": "c333d44ac01c07ee7d526ac816634d63c288a328d2433cf1ac9bb37c58131602",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: restore Wine reservations before releasing level backing and reject collisions",
         "capabilities": []
+      },
+      {
+        "file": "0140-ps5pcgl-stop-false-write-fault-retries-on-protected-.patch",
+        "sha256": "b3570b55967cf01bf60cbe5848f3cb3e604345eedc641ae7c755c9e5a2e224c3",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: stop false write fault retries on protected subpages and check decommits",
+        "capabilities": []
+      },
+      {
+        "file": "0141-ps5pcgl-slice-SSD-scans-and-filter-BeamNG-Vulkan-pre.patch",
+        "sha256": "06942ff48f7abdfd51da91b636a228c56084cf54795b25110e3d2d9346083bad",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: slice SSD scans and filter BeamNG Vulkan present queues",
+        "capabilities": []
+      },
+      {
+        "file": "0142-ps5pcgl-save-flexible-memory-and-release-BeamNG-sect.patch",
+        "sha256": "2cabdb996fe92c071aa24c9a3f54085607ca68dccdd6e87cb4f9b63a1178d150",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: save flexible memory and release BeamNG section descriptors",
+        "capabilities": []
+      },
+      {
+        "file": "0143-ps5pcgl-count-live-Wine-views-and-monitor-BeamNG-ren.patch",
+        "sha256": "9649849f79b6072e25ba6e9204c8d4e96cb49a87e0551c26a972bd070077966d",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: count live Wine views and monitor BeamNG renderer limits",
+        "capabilities": []
       }
     ],
     "not_carried": {
@@ -1429,8 +1453,8 @@
       }
     ],
     "wine_series": {
-      "patches": 294,
-      "sha256": "c2934970c858da9705e2e301f6ed877f5816971e16b2287945cd198856349828",
+      "patches": 299,
+      "sha256": "d60ff5cb63c7629044ef1ebcca0efb0d77639a5f2a8026667ac842c9744fb470",
       "added": [
         "0603 (upstream #688)",
         "0474, 0475, 0476 (PC5 0004)",
@@ -1479,7 +1503,11 @@
         "1280-1281 (fork 0125-0126: [overlay] pad_switch = on lets the player choose an Xbox controller, DualSense or DualShock 4 during play. xinput1_3 changes HID devices on request and ntdll loads it for the switch.)",
         "1282 (fork 0128: xinput1_3 keeps the title's fixed HID if switching is unavailable. The sink retains early Sony reports until confirmation.)",
         "1283 (the fork's 0130: ntdll reserves a 192 GiB address space for BeamNG.drive's CEF helper processes when the title sets PW_CEF_BUDGET=1, logged as PW_CEF_RESERVE ok=%u; every other game unchanged)",
-        "1293-1294 (fork 0134-0135: bound directory change records, detect USB file renumbering and slice large recurring BeamNG scans.)"
+        "1293-1294 (fork 0134-0135: bound directory change records, detect USB file renumbering and slice large recurring BeamNG scans.)",
+        "1295 (fork 0140: revalidate write-watch and hot subpage faults, invalidate stale fixed mapping protections and reject failed decommits.)",
+        "1296-1297 (fork 0141: batch large BeamNG SSD directory scans and require graphics queues for scaled direct Vulkan presentation.)",
+        "1298 (fork 0142: do not pin uncached descriptors to unnamed committed SHM views in the BeamNG profile.)",
+        "1299 (fork 0143: count active Wine views for the title and helpers instead of subtracting syscall counters.)"
       ],
       "previous": {
         "0.2.0-ps5steam.2": {
@@ -1805,7 +1833,7 @@
       "x86_64-unix/ntdll.prx.elf"
     ],
     "modules_sha256": {
-      "x86_64-unix/ntdll.prx": "ec578616511a7feadca408367b4107fe5b1fd3099dbc4e4c77e390f89599990f",
+      "x86_64-unix/ntdll.prx": "098e09fa3945eaf22528f7f020650550ffe81c113dc13a4b0c005ebb2abe3705",
       "x86_64-unix/xinput1_3.prx": "35010027815139bb48ad39e88a0e3e02219e3a86aea69dc858eac8d05eade62f",
       "x86_64-windows/ntdll.dll": "3494d78e0f55989924e7a8c13d26a2695f7cde3562615f7dc2445845c8112d16",
       "x86_64-windows/xinput1_3.dll": "0ade7e67a2fe5905bcf5de8b89fbd1e2547188ab3234b0614fbc589abed624ef",
@@ -1818,7 +1846,7 @@
       "i386-windows/winegstreamer.dll": "0df8334fd6cc8d107a03f6fa4c56551218fce6f5d8b69c91110c519f0595cf4a",
       "x86_64-windows/dnsapi.dll": "3aa3924a36f9617c34ece42aa4bc3af999d706a11683e7f1cf3ce6e818d12cb5",
       "i386-windows/dnsapi.dll": "ff49a311cc73a64ac15f0ad2c0b4e2e8ddfd84e01b203aa49cc833e599bbe747",
-      "x86_64-unix/win32u.prx": "1fb7a97a340250b3a5e9fe2ee237faaee8326749222b45c5817b81e2f50dcb45",
+      "x86_64-unix/win32u.prx": "6d133a74f77dbe0d853ec49d8aea2a299f148a5bc4ebdd0a9ac50ceb5d21c02a",
       "x86_64-windows/xaudio2_0.dll": "abb85ddd20c380e437280f6c42553b706efcd722e25503039994e72d17ca7ba3",
       "x86_64-windows/xaudio2_1.dll": "4ceb76572da7bc770e1ed49401b9f1a14de21b112ac4682417c62a3b31f149a0",
       "x86_64-windows/xaudio2_2.dll": "acbaea423c4e887eeca2b1edb18fedc17ba1a9970ca5731ab2a3c50a96c8d6d8",
@@ -1841,7 +1869,7 @@
       "i386-windows/xaudio2_9.dll": "0af9205d21860250e89b15005b915b36603454b43d9b7e3ceb28fbbad954d0bc",
       "x86_64-windows/mciavi32.dll": "ea6ad534579bbe4eb4366e9d8af948e1ee15a6eb2538322610e9d464502a76d8",
       "i386-windows/mciavi32.dll": "0fc45cc3283c34acc617e76aae13268874ff179a048853c97efeb866a959a702",
-      "x86_64-unix/wineserver.prx": "cb8d9ae07e371df3b82760c5bb5d3e4e187051e1f25f129ffbe442c0214160cb",
+      "x86_64-unix/wineserver.prx": "28f366344c8bb2f1cf2d6132869fa2b3f165633534ab483d8595e4230e4eb77d",
       "x86_64-windows/kernelbase.dll": "4f0768c3684e3171a662ac28587b325955c56ef3c3a4d925864464eb09548649",
       "i386-windows/kernelbase.dll": "57a4dd8d71cba85e7ccce82b04f7fe073d91797f489b2095ea4336a2acff2312",
       "x86_64-windows/d3d9.dll": "f957d5e00c9d7e4c40a2c79e4b5c23eb260074703f2847cee95429b08cc6e467",
@@ -1962,10 +1990,10 @@
       "x86_64-windows/amstream.dll": "caeda452d0d5f6449558d4b454c7206315c5725fd095c62f34e4ac1056d204cd",
       "x86_64-windows/qasf.dll": "0dea2c0efeaaca1fcc31eecaa1b7d238657b705e61302ad41a2427a924ed6762",
       "x86_64-windows/mfmediaengine.dll": "3189679d1f3ea63d5a7ea2d9605087ac2113852d03f8bcd85096ea1a57070621",
-      "x86_64-unix/ntdll.prx.elf": "6beebe18f7263ff91dda7ba8d152121d47b688c662f210cbbe115120c6487fe0"
+      "x86_64-unix/ntdll.prx.elf": "cfa5e171d1001ef836228c683a0e482ea0cf0f602e52ad205fce93a4199d50e6"
     },
     "modules_size": {
-      "x86_64-unix/ntdll.prx": 901586,
+      "x86_64-unix/ntdll.prx": 902882,
       "x86_64-unix/xinput1_3.prx": 11430,
       "x86_64-windows/ntdll.dll": 4804552,
       "x86_64-windows/xinput1_3.dll": 655570,
@@ -1978,7 +2006,7 @@
       "i386-windows/winegstreamer.dll": 458766,
       "x86_64-windows/dnsapi.dll": 409406,
       "i386-windows/dnsapi.dll": 343906,
-      "x86_64-unix/win32u.prx": 2460722,
+      "x86_64-unix/win32u.prx": 2461586,
       "x86_64-windows/xaudio2_0.dll": 1757703,
       "x86_64-windows/xaudio2_1.dll": 1761799,
       "x86_64-windows/xaudio2_2.dll": 1761799,
@@ -2001,7 +2029,7 @@
       "i386-windows/xaudio2_9.dll": 1585813,
       "x86_64-windows/mciavi32.dll": 413627,
       "i386-windows/mciavi32.dll": 352689,
-      "x86_64-unix/wineserver.prx": 803163,
+      "x86_64-unix/wineserver.prx": 804331,
       "x86_64-windows/kernelbase.dll": 6088408,
       "i386-windows/kernelbase.dll": 4958448,
       "x86_64-windows/d3d9.dll": 2085847,
@@ -2122,7 +2150,7 @@
       "x86_64-windows/amstream.dll": 1386019,
       "x86_64-windows/qasf.dll": 1390699,
       "x86_64-windows/mfmediaengine.dll": 1314895,
-      "x86_64-unix/ntdll.prx.elf": 1022372
+      "x86_64-unix/ntdll.prx.elf": 1022404
     },
     "control": {
       "note": "runtime_build.py wine-ps5 --control (v0.2.0, 88 Wine patches) in the same container, with the same SOURCE_DATE_EPOCH: ntdll.prx, dwrite, opengl32, wineps5, wineserver, winevulkan, wowprospero, ws2_32 and xinput1_3.prx are byte for byte the release's; win32u (1198 B), libfreetype (124 B) and crypt32 (no GnuTLS build) differ and are not shipped. Every PE module build_wine_ps5.sh makes (ntdll, win32u, xinput1_1/1_2/1_3/1_4/uap, quartz, winevulkan, wow64; i386 and x86_64) is the release's but for the link stamp and checksum; wow64win.dll, which the release takes from its host Wine stripped and file-aligned to 512, has the release's sections at the same addresses with the same contents (build id aside)",
@@ -2377,9 +2405,9 @@
         "wine_series": "292 patches, bea6da9e48abc0bdd6849206935d3dbfdedb036b9090ce354d3cca92c34ca783"
       },
       "runtime_0.2.0-ps5pcgl.42": {
-        "date": "2026-12-19",
-        "changed_vs_0.2.0-ps5pcgl.41": "Fork 0133-0139: BeamNG CEF diagnostics and scheduling, bounded USB watches (Wine 1293-1294), nonblocking memory probes and immediate reservation on decommit with collision handling. Rebuilt ntdll.prx, ntdll.prx.elf and wineserver.prx.",
-        "wine_series": "294 patches, c2934970c858da9705e2e301f6ed877f5816971e16b2287945cd198856349828"
+        "date": "2026-12-20",
+        "changed_vs_0.2.0-ps5pcgl.41": "Fork 0133-0143: BeamNG CEF diagnostics and scheduling, bounded USB watches (Wine 1293-1294), nonblocking memory probes and immediate reservation on decommit with collision handling. Wine 1295 checks decommit and protection errors and mixed host-page writes. Wine 1296 slices large BeamNG watches on SSD and 1297 limits direct Vulkan presentation to graphics queues. Wine 1298 limits anonymous descriptor retention and the host moves CPU frame scratch to direct memory. Wine 1299 exports live views and BeamNG renderer reports distinguish system and limit refusals. Rebuilt ntdll, win32u and wineserver.",
+        "wine_series": "299 patches, d60ff5cb63c7629044ef1ebcca0efb0d77639a5f2a8026667ac842c9744fb470"
       }
     },
     "previous_modules_sha256": {
@@ -3312,7 +3340,8 @@
       "0.2.0-ps5pcgl.41": {
         "x86_64-unix/wineserver.prx": "aa27f657d870d49adfd30a04ab5b2b81d946cd3b74758f8bd0d6ffea5930c3d6",
         "x86_64-unix/ntdll.prx": "e7fb9256517ac6d4684780a3f8d5275cfbf732bce4714374f8ce0f2dd62b4a3d",
-        "x86_64-unix/ntdll.prx.elf": "cecff1b7abf07cfb631bedf626f074d41d78e4bce34da5ba0a08967252ac5e02"
+        "x86_64-unix/ntdll.prx.elf": "cecff1b7abf07cfb631bedf626f074d41d78e4bce34da5ba0a08967252ac5e02",
+        "x86_64-unix/win32u.prx": "1fb7a97a340250b3a5e9fe2ee237faaee8326749222b45c5817b81e2f50dcb45"
       }
     },
     "not_shipped_changed": {

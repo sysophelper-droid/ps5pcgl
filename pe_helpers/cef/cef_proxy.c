@@ -11,7 +11,7 @@
  * instead), --in-process-gpu, --no-sandbox, --disable-gpu-sandbox, --disable-gpu, --disable-gpu-compositing, NetworkService
  * in the browser process (enable-features), the audio service in it too (disable-features=AudioServiceOutOfProcess); the
  * sandbox information is never passed on. With helper processes (PW_CHILDREN=1 in the environment, C39) Chromium keeps its
- * processes: no --single-process, one renderer with PW_CEF_BUDGET=1, the GPU in the game's process all the same (a helper has no display
+ * processes: no --single-process, a soft renderer limit with PW_CEF_BUDGET=1, the GPU in the game's process all the same (a helper has no display
  * and no Vulkan: ANGLE's Direct3D 11 there crashed in DXVK, Antstream Arcade on runtime .30), and Chromium's own log to the
  * debugger only (--log-file=NUL, app 1.2.7). Rules and layouts: cef_rule.h. Logs one constant code per event on stderr
  * ("ps5pcgl-cef: <code>", CEF_LOG_*), nothing of the game. No CRT; imports kernel32 only.
@@ -281,17 +281,32 @@ static int narrow_api(void **cmd,unsigned base,void *self,const CefString *type)
     return narrow;
 }
 #define ASCII_CEF(s) (CefString){(const wchar *)(const void *)(s),sizeof(s)-1u,NULL}
-static void narrow_services(void *self,AppendFn add,AppendValueFn put,HasSwitchFn has)
+static void narrow_services(void *self,AppendFn add,AppendValueFn put,HasSwitchFn has,int beam)
 {
     CefString gpu=ASCII_CEF("in-process-gpu"),features=ASCII_CEF("enable-features");
     CefString network=ASCII_CEF("NetworkServiceInProcess2"),off=ASCII_CEF("disable-gpu"),soft=ASCII_CEF("disable-gpu-compositing");
     add(self,&gpu);add(self,&off);add(self,&soft);
     if(has&&!has(self,&features))put(self,&features,&network);
-    /* Report the browser's own renderer policy without changing it.
-     * These bits describe switch presence, never their values. */
+    /* Stage 6 describes the game's own switches before our defaults. */
     if(has) {
         CefString per=ASCII_CEF("process-per-site"),limit=ASCII_CEF("renderer-process-limit");
-        stage(6,(has(self,&per)?1u:0u)|(has(self,&limit)?2u:0u));
+        unsigned existing=(has(self,&per)?1u:0u)|(has(self,&limit)?2u:0u);
+        stage(6,existing);
+        if(beam) {
+            /* The main UI uses two renderers. Encourage reuse for the vehicle
+             * display before Wine would have to refuse a third renderer.
+             * This preserves site isolation and explicit game settings. */
+            CefString two=ASCII_CEF("2"),tiles=ASCII_CEF("force-gpu-mem-available-mb"),mb=ASCII_CEF("32");
+            /* Chromium 150's discardable shared-memory manager has a
+             * separate budget from compositor tiles. Select its smaller
+             * cache before opening the selector. Preserve either override. */
+            CefString low=ASCII_CEF("enable-low-end-device-mode"),normal=ASCII_CEF("disable-low-end-device-mode");
+            unsigned added=0;
+            if(!(existing&2u)){put(self,&limit,&two);added|=1u;}
+            if(!has(self,&tiles)){put(self,&tiles,&mb);added|=2u;}
+            if(!has(self,&low)&&!has(self,&normal)){add(self,&low);added|=16u;}
+            stage(7,added|(has(self,&limit)?4u:0u)|(has(self,&tiles)?8u:0u)|(has(self,&low)?32u:0u));
+        }
     }
 }
 #undef ASCII_CEF
@@ -312,7 +327,7 @@ static void add_switches(void *self,const CefString *type)
         int narrow=narrow_api(cmd,base,self,type);
         stage(5,(narrow?1u:0u)|(type&&type->length==8?2u:0u));
         if(narrow) {
-            if(role==ROLE_BROWSER)narrow_services(self,add,put,has);
+            if(role==ROLE_BROWSER)narrow_services(self,add,put,has,beam);
             say(CEF_LOG_BOUNDED);
             return;
         }

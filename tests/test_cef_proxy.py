@@ -351,8 +351,22 @@ class CefProxyLogicTests(unittest.TestCase):
             browser = run('game.exe', TEST_NARROW='1', **flags)
             self.assertIn(f'pcgl-cef150=0:6:0{bits}', browser['stages'])
             self.assertNotIn('process-per-site', browser['switches'])
-            self.assertFalse(any(x.startswith('renderer-process-limit') for x in browser['switches']))
+            self.assertEqual([x for x in browser['switches'] if x.startswith('renderer-process-limit')],
+                             [] if bits & 2 else ['renderer-process-limit=2'])
+            self.assertIn('force-gpu-mem-available-mb=32', browser['switches'])
+            self.assertEqual(browser['switches'].count('enable-low-end-device-mode'), 1)
+            self.assertIn('pcgl-cef150=0:7:3e' if bits & 2 else 'pcgl-cef150=0:7:3f', browser['stages'])
             self.assertNotIn('single-process', browser['switches'])
+        for flag, code in [('TEST_LOW_END', '2f'), ('TEST_NORMAL', '0f')]:
+            explicit = run('game.exe', TEST_NARROW='1', **{flag: '1'})
+            self.assertNotIn('enable-low-end-device-mode', explicit['switches'])
+            self.assertIn('pcgl-cef150=0:7:' + code, explicit['stages'])
+        unbounded = run('game.exe', TEST_NARROW='1', PS5PCGL_CEF_DIAG='0')
+        self.assertNotIn('enable-low-end-device-mode', unbounded['switches'])
+        for override in ({'TEST_EXISTING_LIMIT': '1', 'TEST_EXISTING_TILES': '1'}, {'PS5PCGL_CEF_DIAG': '0'}):
+            preserved = run('game.exe', TEST_NARROW='1', **override)
+            self.assertFalse(any(x.startswith(('renderer-process-limit', 'force-gpu-mem-available-mb'))
+                                 for x in preserved['switches']))
         utility = run('game.exe --type=utility', TEST_NARROW='1', TEST_UTILITY='1')
         self.assertEqual(utility['switches'], [])
         self.assertNotIn(':6:', utility['stages'])

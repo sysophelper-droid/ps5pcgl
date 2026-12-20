@@ -1937,10 +1937,19 @@ class Runtime04Artifacts(unittest.TestCase):
         # 0.2.0-ps5steam.23 (PEERS B32, Wine 1138): prefix-wgi.reg, which the app merges whenever the runtime folder has it
         # (src/game_launch.c prefix_registries, stamp "wgi"; no capability bit).
         fragments += [("wgi", "prefix-wgi.reg")] if (title / "prefix-wgi.reg").is_file() else []
+        # Since .39 the launcher also merges font links after refreshing an old prefix.
+        def merge_cjk(prefix):
+            fragment = title / "prefix-cjk.reg"
+            if fragment.is_file():
+                self.assertTrue((prefix / "drive_c/windows/Fonts/NotoSansCJKsc-Regular.otf").is_file())
+                self.assertEqual(self.run_harness("cjk-registry", prefix, fragment)["rc"], 0)
+                self.assertEqual(self.run_harness("cjk-registry", prefix, fragment)["rc"], 1)
+
         for prefix in (old, fresh):
             for stamp, name in fragments:
                 self.assertEqual(self.run_harness("registry", prefix, title / name, stamp)["rc"], 0)
                 self.assertEqual(self.run_harness("registry", prefix, title / name, stamp)["rc"], 1)   # once
+            merge_cjk(prefix)
         merged = (old / "system.reg").read_bytes()
         self.assertEqual(merged.count(b"winegstreamer.dll"), 30)
         self.assertIn(b"[Software\\\\Microsoft\\\\NET Framework Setup\\\\NDP\\\\v4\\\\Full]", merged)
@@ -1953,7 +1962,7 @@ class Runtime04Artifacts(unittest.TestCase):
         # The updated .3 prefix ends with the keys of a fresh .4 one.
         self.assertEqual(keys(merged), keys((fresh / "system.reg").read_bytes()))
         if self.deployed != self.previous:
-            with zipfile.ZipFile(self.templates / f"ps5steam-template-{self.deployed}.zip") as z:
+            with zipfile.ZipFile(self.templates / rm.template_zip_name(self.deployed)) as z:
                 z.extractall(data / self.deployed)
             deployed, template = self.tmp / "deployed", data / self.deployed / rb.template_base(self.deployed)
             self.assertEqual(self.run_harness("prefix", template, deployed, self.deployed)["rc"], 0)
@@ -1967,6 +1976,7 @@ class Runtime04Artifacts(unittest.TestCase):
             # stamp is the fragment's SHA-256, so a changed fragment merges again into a prefix of an older template.
             for stamp, name in fragments:
                 self.assertEqual(self.run_harness("registry", deployed, title / name, stamp)["rc"], 0)
+            merge_cjk(deployed)
             self.assertEqual(keys((deployed / "system.reg").read_bytes()), keys((fresh / "system.reg").read_bytes()))
 
 

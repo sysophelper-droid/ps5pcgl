@@ -1,0 +1,425 @@
+From d683888af4a4ab233b4de1d322e64d2826574e3b Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 20 Dec 2026 02:15:39 +0100
+Subject: [PATCH] ps5pcgl: save flexible memory and release BeamNG section
+ descriptors
+
+---
+ native/pw_cef_frames.h                        |  41 +++
+ native/wine64_main.c                          |  31 +-
+ ...release-beamng-anonymous-section-fds.patch | 264 ++++++++++++++++++
+ 3 files changed, 330 insertions(+), 6 deletions(-)
+ create mode 100644 native/pw_cef_frames.h
+ create mode 100644 wine/patches/1298-server-release-beamng-anonymous-section-fds.patch
+
+diff --git a/native/pw_cef_frames.h b/native/pw_cef_frames.h
+new file mode 100644
+index 0000000..653884f
+--- /dev/null
++++ b/native/pw_cef_frames.h
+@@ -0,0 +1,41 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_CEF_FRAMES_H
++#define PW_CEF_FRAMES_H
++
++#include <stdint.h>
++#include <stddef.h>
++#include <string.h>
++
++/* The GDI producer, GDI consumer and VideoOut staging surface are private
++ * CPU scratch. A process-lifetime mapping, just like the two anonymous
++ * mappings it replaces. The sink may still be writing when Wine exits.
++ * Never map it at a fixed address or share it with another process. */
++typedef struct PwCefFrameMemory {
++    uint8_t *gdi;
++    uint32_t *tiled;
++    size_t bytes;
++} PwCefFrameMemory;
++
++static inline int pw_cef_frame_memory(PwCefFrameMemory *out, size_t frame, size_t tiled,
++                                      int (*allocate)(size_t, size_t, int, int64_t *),
++                                      int (*map)(void **, size_t, int, int, int64_t, size_t),
++                                      int (*release)(int64_t, size_t))
++{
++    const size_t page = 0x4000;
++    int64_t offset;
++    void *base = NULL;
++    if (!frame || !tiled || frame > (SIZE_MAX - tiled) / 2 || out->gdi || out->tiled) return -1;
++    const size_t bytes = 2 * frame + tiled;
++    if (bytes % page || tiled % page) return -1;
++    /* CPU read/write with the same memory type as ntdll's direct heap. */
++    if (allocate(bytes, page, 0x0c, &offset)) return -2;
++    if (map(&base, bytes, 3, 0, offset, page) || !base) {
++        return release(offset, bytes) ? -4 : -3;
++    }
++    memset(base, 0, bytes);
++    out->gdi = base;
++    out->tiled = (uint32_t *)(out->gdi + 2 * frame);
++    out->bytes = bytes;
++    return 0;
++}
++#endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 7e57ed3..efb7d9a 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -39,6 +39,7 @@
+ #include "pw_children_ps5.h"
+ #include "pw_children_run.h"
+ #include "pw_cef_budget.h"
++#include "pw_cef_frames.h"
+ #include "pw_children_helper.h"
+ #include "pw_log_redact.h"
+ #include "pw_audio_ps5.h"
+@@ -279,6 +280,10 @@ int32_t sceKernelLoadStartModule(const char *path, size_t argc, const void *argv
+                                  uint32_t flags, const void *option, int *result);
+ int sceKernelGetModuleInfo(int32_t handle, void *info);
+ int sceKernelAvailableFlexibleMemorySize(size_t *bytes);
++extern int sceKernelAllocateMainDirectMemory(size_t, size_t, int, int64_t *);
++extern int sceKernelMapDirectMemory(void **, size_t, int, int, int64_t, size_t);
++extern int sceKernelReleaseDirectMemory(int64_t, size_t);
++static PwCefFrameMemory cef_frames;
+ 
+ /* libkernel's description of one mapping of the title's own address space
+  * (the layout every PS4 and PS5 SDK documents). */
+@@ -300,7 +305,7 @@ static void log_flexible_holders(size_t available)
+     enum { BUCKETS = 64, TOP = 16 };
+     struct { char name[33]; int32_t protection; uint64_t bytes; uint32_t count; } bucket[BUCKETS];
+     unsigned used = 0, other = 0;
+-    uint64_t total = 0, unnamed = 0;
++    uint64_t total = 0, unnamed = 0, overflow_bytes = 0;
+     uintptr_t address = 0;
+     PwVirtualQueryInfo info;
+ 
+@@ -320,7 +325,7 @@ static void log_flexible_holders(size_t available)
+         for (i = 0; i < used; i++)
+             if (bucket[i].protection == info.protection && !strcmp(bucket[i].name, info.name)) break;
+         if (i == used) {
+-            if (used == BUCKETS) { other++; continue; }
++            if (used == BUCKETS) { other++; overflow_bytes += bytes; continue; }
+             used++;
+             memcpy(bucket[i].name, info.name, sizeof(info.name));
+             bucket[i].protection = info.protection;
+@@ -331,6 +336,7 @@ static void log_flexible_holders(size_t available)
+     PS5LOG_LOG("PW_WINE64 flexible_holders available=%zuK mapped=%lluK unnamed=%lluK buckets=%u overflow=%u",
+                available >> 10, (unsigned long long)(total >> 10), (unsigned long long)(unnamed >> 10), used,
+                other);
++    if (other) PS5LOG_LOG("PW_WINE64 flexible_unranked_kib=%llu", (unsigned long long)(overflow_bytes >> 10));
+     for (unsigned rank = 0; rank < TOP && rank < used; rank++) {
+         unsigned best = rank;
+         for (unsigned i = rank + 1; i < used; i++)
+@@ -623,8 +629,9 @@ static void vulkan_frames_resolve(VulkanFrames *vf, const PwPrxDescriptor *ntdll
+         vf->overlay = (int (*)(const uint32_t *, uint32_t, int))(uintptr_t)wine_dlsym(NULL, "pw_videoout_overlay");
+     }
+     if (vf->idle && vf->show_tiled) {
+-        void *tiled = mmap(NULL, PW_VIDEOOUT_PS5_FRAME_BYTES, PROT_READ | PROT_WRITE,
+-                           MAP_PRIVATE | MAP_ANON, -1, 0);
++        void *tiled = cef_frames.tiled;
++        if (!tiled) tiled = mmap(NULL, PW_VIDEOOUT_PS5_FRAME_BYTES, PROT_READ | PROT_WRITE,
++                                 MAP_PRIVATE | MAP_ANON, -1, 0);
+         vf->tiled = tiled == MAP_FAILED ? NULL : tiled;
+     }
+     PS5LOG_LOG("PW_WINE64 vulkan frames idle=%d show=%d buffer=%d stats=%d gpu_busy=%d", vf->idle != NULL,
+@@ -663,6 +670,11 @@ static void loading_done(Loading *loading, const char *by)
+ {
+     if (loading->content) return;
+     loading->content = 1;
++    /* The synchronous draw has already copied its pixels. The loading
++     * spinner never runs again after the first content frame. */
++    if (cef_frames.gdi && loading->pixels &&
++        !munmap(loading->pixels, (size_t)PW_SPINNER_WIDTH * PW_SPINNER_HEIGHT * 4))
++        loading->pixels = NULL;
+     PS5LOG_LOG("PW_WINE64 loading done by=%s spinner_steps=%u", by, loading->step);
+ }
+ 
+@@ -2821,8 +2833,15 @@ int main(int argc, char **argv)
+             session_hid = &hid;
+         }
+         {
+-            uint8_t *storage = mmap(NULL, 2u * PW_WINE64_MAX_FRAME, PROT_READ | PROT_WRITE,
+-                                    MAP_PRIVATE | MAP_ANON, -1, 0);
++            if (cef_budget > 0) {
++                int rc = pw_cef_frame_memory(&cef_frames, PW_WINE64_MAX_FRAME, PW_VIDEOOUT_PS5_FRAME_BYTES,
++                                              sceKernelAllocateMainDirectMemory, sceKernelMapDirectMemory,
++                                              sceKernelReleaseDirectMemory);
++                PS5LOG_LOG("PW_CEF frames_direct_kib=%zu status=%d", cef_frames.bytes >> 10, rc);
++            }
++            uint8_t *storage = cef_frames.gdi;
++            if (!storage) storage = mmap(NULL, 2u * PW_WINE64_MAX_FRAME, PROT_READ | PROT_WRITE,
++                                         MAP_PRIVATE | MAP_ANON, -1, 0);
+             if (storage != MAP_FAILED &&
+                 pw_wine_frame_box_init(&frames, storage, PW_WINE64_MAX_FRAME) == 0) {
+                 frame_shown = storage + PW_WINE64_MAX_FRAME;
+diff --git a/wine/patches/1298-server-release-beamng-anonymous-section-fds.patch b/wine/patches/1298-server-release-beamng-anonymous-section-fds.patch
+new file mode 100644
+index 0000000..100d151
+--- /dev/null
++++ b/wine/patches/1298-server-release-beamng-anonymous-section-fds.patch
+@@ -0,0 +1,264 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Sun, 20 Dec 2026 01:14:00 +0000
++Subject: [PATCH] server: avoid retaining anonymous section fds for BeamNG views.
++
++For unnamed committed SHM in the CEF helper profile, lend the client
++an uncached descriptor and let the view outlive the section handle.
++Keep file-backed, named, reserved and direct sections unchanged.
++---
++diff --git a/server/mapping.c b/server/mapping.c
++--- a/server/mapping.c
+++++ b/server/mapping.c
++@@ -97,10 +97,13 @@
++ 
++ /* memory view mapped in client address space */
++ struct memory_view
++ {
++     struct list     entry;           /* entry in per-process view list */
+++#ifdef __PROSPERO__
+++    int             ps5_unpinned;    /* the anonymous view holds no extra server fd */
+++#endif
++     struct fd      *fd;              /* fd for mapped file */
++     struct ranges  *committed;       /* list of committed ranges in this mapping */
++     struct shared_map *shared;       /* temp file for shared PE mapping */
++     struct pe_image_info image;      /* image info (for PE image mapping) */
++     unsigned int    flags;           /* SEC_* flags */
++@@ -141,10 +144,11 @@
++     char                *exp_name;   /* export name (for PE image mapping) */
++     void                *ver_res;    /* version resource (for PE image mapping) */
++     data_size_t          exp_len;    /* length of export name (for PE image mapping) */
++     data_size_t          ver_len;    /* length of version resource (for PE image mapping) */
++ #ifdef __PROSPERO__
+++    int                  ps5_unpinned;
++     int                  ps5_direct; /* a small section in the title's direct memory: a pipe stands for it */
++ #endif
++ };
++ 
++ struct mapping_init_data
++@@ -152,10 +156,11 @@
++     mem_size_t   size;
++     unsigned int flags;
++     unsigned int file_access;
++     struct fd   *fd;
++ #ifdef __PROSPERO__
+++    int          ps5_unpinned;
++     int          ps5_small;  /* the title asks for it: it may be a small section in direct memory */
++ #endif
++ };
++ 
++ static void mapping_dump( struct object *obj, int verbose );
++@@ -419,11 +424,11 @@
++     return -1;
++ }
++ #endif
++ 
++ /* create the unix fd behind an anonymous mapping */
++-static int create_anonymous_mapping_fd( file_pos_t size )
+++static int create_anonymous_mapping_fd( file_pos_t size, int *is_shm )
++ {
++ #ifdef __PROSPERO__
++     /* There is no memfd on the PS5, so a temp file lives on the console's
++      * storage: every write through a view dirties the page cache of an
++      * unlinked file, and closing the last fd of one was seen to block for
++@@ -443,21 +448,59 @@
++     {
++         if (!ftruncate( fd, length ))
++         {
++             if (!logged++) fprintf( stderr, "wine-ps5: anonymous mappings in shared memory\n" );
++             created++;
+++            *is_shm = 1;
++             return fd;
++         }
++         close( fd );
++     }
++     /* how many objects the title had when the console refused one (about 405, Wine patch 1150) */
++     if (failures++ < 8)
++         fprintf( stderr, "wine-ps5: anonymous mapping in a temp file: shared memory errno %d after %d created\n",
++                  errno, created );
++ #endif
+++    *is_shm = 0;
++     return create_temp_file( size );
++ }
+++
+++#ifdef __PROSPERO__
+++/* Wine 1298. MapViewOfFile keeps its kernel mapping alive after the last
+++ * handle closes. An unnamed SHM view needs neither a filename nor an fd
+++ * for image/debugger events. The section object still owns its fd while
+++ * handles exist, including handles duplicated into another process.
+++ * Never apply this to the server's own sections, files or pipe stand-ins. */
+++static int ps5_transient_section( int enabled, int has_file, int has_name, unsigned int flags )
+++{
+++    return enabled && !has_file && !has_name && (flags & SEC_COMMIT) &&
+++           !(flags & (SEC_IMAGE | SEC_FILE | SEC_RESERVE));
+++}
+++
+++/* Serialized by the Wine server. View sizes include aliases; they are
+++ * not an estimate of resident bytes. No addresses or paths. */
+++static unsigned int ps5_section_fds, ps5_views, ps5_view_events;
+++static mem_size_t ps5_view_bytes;
+++
+++static void ps5_note_view( mem_size_t size, int add )
+++{
+++    if (add)
+++    {
+++        ps5_views++;
+++        ps5_view_bytes += size;
+++    }
+++    else
+++    {
+++        assert( ps5_views && ps5_view_bytes >= size );
+++        ps5_views--;
+++        ps5_view_bytes -= size;
+++    }
+++    if (++ps5_view_events == 1 || !(ps5_view_events % 128))
+++        fprintf( stderr, "wine-ps5: anonymous fds=%u views=%u view_kib=%llu events=%u\n",
+++                 ps5_section_fds, ps5_views, (unsigned long long)(ps5_view_bytes >> 10), ps5_view_events );
+++}
+++#endif
++ 
++ /* find a memory view from its base address */
++ struct memory_view *find_mapped_view( struct process *process, client_ptr_t base )
++ {
++     struct memory_view *view;
++@@ -542,10 +585,13 @@
++     return 0;
++ }
++ 
++ static void free_memory_view( struct memory_view *view )
++ {
+++#ifdef __PROSPERO__
+++    if (view->ps5_unpinned) ps5_note_view( view->size, 0 );
+++#endif
++     if (view->fd) release_object( view->fd );
++     if (view->committed) release_object( view->committed );
++     if (view->shared) release_object( view->shared );
++     list_remove( &view->entry );
++     free( view );
++@@ -1184,10 +1230,11 @@
++     mapping->ver_res     = NULL;
++     mapping->exp_len     = 0;
++     mapping->ver_len     = 0;
++ #ifdef __PROSPERO__
++     mapping->ps5_direct  = 0;
+++    mapping->ps5_unpinned = 0;
++ #endif
++ 
++     if (data->fd)
++     {
++         const unsigned int sharing = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
++@@ -1235,10 +1282,11 @@
++             if (!grow_file( unix_fd, mapping->size )) goto error;
++         }
++     }
++     else  /* Anonymous mapping (no associated file) */
++     {
+++        int is_shm = 0;
++         if (!mapping->size)
++         {
++             set_error( STATUS_INVALID_PARAMETER );
++             return false;
++         }
++@@ -1246,14 +1294,22 @@
++         mapping->size = round_size( mapping->size, page_mask );
++ #ifdef __PROSPERO__
++         if (data->ps5_small && (unix_fd = create_section_stand_in( mapping->size )) != -1) mapping->ps5_direct = 1;
++         else
++ #endif
++-        if ((unix_fd = create_anonymous_mapping_fd( mapping->size )) == -1) goto error;
+++        if ((unix_fd = create_anonymous_mapping_fd( mapping->size, &is_shm )) == -1) goto error;
++         if (!(mapping->fd = create_anonymous_fd( &mapping_fd_ops, unix_fd, &mapping->obj,
++                                                  FILE_SYNCHRONOUS_IO_NONALERT ))) goto error;
++-        allow_fd_caching( mapping->fd );
+++#ifdef __PROSPERO__
+++        if (is_shm && data->ps5_unpinned)
+++        {
+++            mapping->ps5_unpinned = 1;
+++            ps5_section_fds++;
+++        }
+++        else
+++#endif
+++            allow_fd_caching( mapping->fd );
++ #ifdef __PROSPERO__
++         /* Wine patch 1162: one more shared memory object in the title, for a started program */
++         if (current && ps5_children_remote( current->process ))
++         {
++             mapping->ps5_remote_section = 1;
++@@ -1308,10 +1364,14 @@
++     {
++         name->str = view->name;
++         name->len = view->namelen;
++         return 1;
++     }
+++#ifdef __PROSPERO__
+++    /* Preserve the previous empty NT name for an anonymous section. */
+++    if (view->ps5_unpinned) { name->str = NULL; name->len = 0; return 1; }
+++#endif
++     if (!view->fd) return 0;
++     *name = get_nt_name( view->fd );
++     return 1;
++ }
++ 
++@@ -1432,10 +1492,11 @@
++         release_object( mapping->fd );
++     }
++     if (mapping->committed) release_object( mapping->committed );
++     if (mapping->shared) release_object( mapping->shared );
++ #ifdef __PROSPERO__
+++    if (mapping->ps5_unpinned) ps5_section_fds--;
++     if (mapping->ps5_remote_section) ps5_children_census_section( -1 );
++ #endif
++     free( mapping->exp_name );
++     free( mapping->ver_res );
++ }
++@@ -1706,10 +1767,14 @@
++     if (!(data.flags = get_mapping_flags( req->file_handle, req->flags )))
++     {
++         if (params.root) release_object( params.root );
++         return;
++     }
+++#ifdef __PROSPERO__
+++    data.ps5_unpinned = ps5_transient_section( ps5_children_on() && pw_small_sections_env_on( getenv( "PW_CEF_BUDGET" ) ),
+++                                              !!req->file_handle, !!params.name.len, data.flags );
+++#endif
++     if (req->file_handle)
++     {
++         if (!(file = get_file_obj( current->process, req->file_handle, req->file_access )))
++         {
++             if (params.root) release_object( params.root );
++@@ -1827,11 +1892,20 @@
++         view->base      = req->base;
++         view->size      = req->size;
++         view->start     = req->start;
++         view->flags     = mapping->flags;
++         view->namelen   = 0;
++-        view->fd        = !is_fd_removable( mapping->fd ) ? (struct fd *)grab_object( mapping->fd ) : NULL;
+++#ifdef __PROSPERO__
+++        view->ps5_unpinned = mapping->ps5_unpinned;
+++        if (view->ps5_unpinned)
+++        {
+++            view->fd = NULL;
+++            ps5_note_view( view->size, 1 );
+++        }
+++        else
+++#endif
+++            view->fd = !is_fd_removable( mapping->fd ) ? (struct fd *)grab_object( mapping->fd ) : NULL;
++         view->committed = mapping->committed ? (struct ranges *)grab_object( mapping->committed ) : NULL;
++         view->shared    = NULL;
++         add_process_view( current, view );
++ #ifdef __PROSPERO__
++         if (ps5_children_remote( current->process )) ps5_children_census_note( PS5_CENSUS_SECTION_VIEW );  /* 1232 */
++@@ -1867,10 +1941,13 @@
++         view->base      = req->base;
++         view->size      = req->size;
++         view->flags     = mapping->flags;
++         view->start     = 0;
++         view->namelen   = 0;
+++#ifdef __PROSPERO__
+++        view->ps5_unpinned = 0;
+++#endif
++         view->fd        = !is_fd_removable( mapping->fd ) ? (struct fd *)grab_object( mapping->fd ) : NULL;
++         view->committed = NULL;
++         view->shared    = mapping->shared ? (struct shared_map *)grab_object( mapping->shared ) : NULL;
++         view->image     = mapping->image;
++         if (add_process_view( current, view ))
+-- 
+2.55.0
+

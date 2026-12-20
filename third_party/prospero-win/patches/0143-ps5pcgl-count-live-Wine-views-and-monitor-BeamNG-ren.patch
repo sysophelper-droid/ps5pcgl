@@ -1,0 +1,510 @@
+From 927e7d5dcc8ef783e8e0bb266c750e52d1addb26 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 20 Dec 2026 03:28:07 +0100
+Subject: [PATCH] ps5pcgl: count live Wine views and monitor BeamNG renderer
+ limits
+
+---
+ native/child/pw_child.c                       |  18 ++-
+ native/child/pw_child_dmem_ps5.c              |   8 ++
+ native/child/pw_child_dmem_ps5.h              |   3 +
+ native/pw_cef_budget.h                        |   1 +
+ native/pw_children_run.c                      |  21 +++-
+ native/wine64_main.c                          |   9 +-
+ tests/test_pw_cef_budget.c                    |   2 +
+ tests/test_pw_child_refusal.c                 |   7 ++
+ tests/test_pw_children_budget.c               |  19 +++-
+ tests/test_pw_children_run.c                  |   5 +-
+ .../1299-ntdll-ps5-count-live-views.patch     | 103 ++++++++++++++++++
+ wine/ps5/children/pw_children_budget.h        |  16 ++-
+ wine/ps5/children/pw_children_dmem.h          |   8 ++
+ wine/ps5/children/pw_children_wire.h          |  11 +-
+ 14 files changed, 204 insertions(+), 27 deletions(-)
+ create mode 100644 wine/patches/1299-ntdll-ps5-count-live-views.patch
+
+diff --git a/native/child/pw_child.c b/native/child/pw_child.c
+index fb8d2f3..2336ec0 100644
+--- a/native/child/pw_child.c
++++ b/native/child/pw_child.c
+@@ -510,7 +510,7 @@ static void report_memory(void)
+     static int looked;
+     struct pw_children_memory memory;
+     struct pw_children_frame frame;
+-    uint64_t m[8] = { 0 }, v[8] = { 0 }, resident = 0, mapped = 0;
++    uint64_t m[8] = { 0 }, resident = 0, mapped = 0;
+ 
+     if (!looked) {
+         void *symbol = NULL;
+@@ -521,9 +521,9 @@ static void report_memory(void)
+     memory.resident = resident_of && resident_of(getpid(), &resident, &mapped) == 0 ? resident :
+                       PW_CHILDREN_MEMORY_UNKNOWN;
+     memory.dmem = memory.heap = memory.mappings = PW_CHILDREN_MEMORY_UNKNOWN;
+-    /* The control thread must be able to receive STOP while a renderer
+-     * unloads. The title consumes resident and mappings, not heap or dmem.
+-     * Keep those two optional fields unknown for the bounded profile. */
++    /* Do not call either blocking Wine allocator query for a renderer.
++     * Its independent limit ledger distinguishes a quota from a system
++     * refusal without changing the size of the control frame. */
+     static int reported_refusal;
+     int refused = pw_child_dmem_ps5_refused();
+     if (refused && !cef_budget && !reported_refusal) {
+@@ -534,7 +534,7 @@ static void report_memory(void)
+         memory.dmem = m[0];
+         memory.heap = m[4];
+     }
+-    if (start.virtual_stats && start.virtual_stats(v, 8) >= 2) memory.mappings = v[1] > v[0] ? 0 : v[0] - v[1];
++    memory.mappings = pw_children_live_views(start.virtual_stats);
+     pthread_mutex_lock(&threads_lock);
+     memory.threads = thread_count;
+     if (renderer) memory.reserved = pw_children_rr_counts(rr_ok, rr_fifo, rr_other, rr_failed);
+@@ -546,6 +546,12 @@ static void report_memory(void)
+               (usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1000;
+     int value = renderer_floor;
+     if (cef_budget && refused) value |= PW_CHILDREN_MEMORY_REFUSED;
++    PwChildDmem sample;
++    if (renderer && pw_child_dmem_ps5_try_stats(&sample)) {
++        memory.dmem = sample.used;
++        if (sample.over_cap) value |= PW_CHILDREN_MEMORY_LIMIT_REFUSED;
++        if (sample.refusals > sample.over_cap) value |= PW_CHILDREN_MEMORY_SYSTEM_REFUSED;
++    }
+     pw_children_frame_set(&frame, PW_CHILDREN_MEMORY, value, cpu, sizeof(memory));
+     send_frame(&frame, &memory, NULL, 0);
+ }
+@@ -665,7 +671,7 @@ int main(void)
+     if (renderer) renderer_floor = pw_priority_ceiling_floor(getenv("PW_THREAD_PRIORITY_CEILING"));
+     AT(3, "environment set, %u of %u", (unsigned)env_set, (unsigned)boot.envc);
+     /* runtime .30: past the title's slice, up to the game's PW_CHILD_DMEM_LIMIT_MIB (default 1024 MiB) */
+-    pw_child_dmem_ps5_set_limit((uint64_t)pw_child_dmem_limit_mib(getenv(PW_CHILD_DMEM_LIMIT_ENV)) << 20);
++    pw_child_dmem_ps5_set_limit((uint64_t)pw_child_role_limit_mib(getenv(PW_CHILD_DMEM_LIMIT_ENV), renderer) << 20);
+     pw_child_net_ps5_init(send_resolve, say_net);
+     memory_budget("start");
+     snprintf(fd_text, sizeof(fd_text), "%d", server_fd);
+diff --git a/native/child/pw_child_dmem_ps5.c b/native/child/pw_child_dmem_ps5.c
+index 7784fee..79683e7 100644
+--- a/native/child/pw_child_dmem_ps5.c
++++ b/native/child/pw_child_dmem_ps5.c
+@@ -47,6 +47,14 @@ void pw_child_dmem_ps5_set_limit(uint64_t limit)
+ 
+ int pw_child_dmem_ps5_refused(void) { return __atomic_load_n(&refused, __ATOMIC_RELAXED); }
+ 
++int pw_child_dmem_ps5_try_stats(PwChildDmem *out)
++{
++    if (pthread_mutex_trylock(&lock)) return 0;
++    *out = books;
++    pthread_mutex_unlock(&lock);
++    return 1;
++}
++
+ void pw_child_dmem_ps5_stats(PwChildDmem *out, uint32_t *gpu)
+ {
+     pthread_mutex_lock(&lock);
+diff --git a/native/child/pw_child_dmem_ps5.h b/native/child/pw_child_dmem_ps5.h
+index f68f18e..d6bb80e 100644
+--- a/native/child/pw_child_dmem_ps5.h
++++ b/native/child/pw_child_dmem_ps5.h
+@@ -33,6 +33,9 @@ uintptr_t pw_child_dmem_ps5_override(const char *nid);
+ /* The books so far, and the GPU-bit mappings refused. */
+ void pw_child_dmem_ps5_stats(PwChildDmem *out, uint32_t *gpu_refused);
+ 
++/* Skip a busy sample. The STOP reader never waits for the allocator. */
++int pw_child_dmem_ps5_try_stats(PwChildDmem *out);
++
+ /* Sticky across reports. Never call back into Wine from its allocator. */
+ int pw_child_dmem_ps5_refused(void);
+ 
+diff --git a/native/pw_cef_budget.h b/native/pw_cef_budget.h
+index 262013d..879840f 100644
+--- a/native/pw_cef_budget.h
++++ b/native/pw_cef_budget.h
+@@ -75,6 +75,7 @@ static inline unsigned pw_cef_renderer_flags(const struct pw_children_spawn *s)
+         if (!strcmp(a, "--disable-gpu")) flags |= 2;
+         if (!strcmp(a, "--disable-gpu-compositing")) flags |= 4;
+         if (!strcmp(a, "--log-severity=disable")) flags |= 8;
++        if (!strcmp(a, "--enable-low-end-device-mode")) flags |= 16;
+     }
+     return flags;
+ }
+diff --git a/native/pw_children_run.c b/native/pw_children_run.c
+index f3d2b9b..2222fc0 100644
+--- a/native/pw_children_run.c
++++ b/native/pw_children_run.c
+@@ -54,7 +54,7 @@ typedef struct Child {
+     uint64_t resident, mappings;
+     uint32_t wine_threads;
+     struct {
+-        unsigned reports, polls, state, rr;
++        unsigned reports, polls, state, rr, pressure;
+         int floor;
+         int64_t cpu;
+     } renderer;
+@@ -323,6 +323,7 @@ static void send_locked_frame(Child *child, const struct pw_children_frame *fram
+ static void take_memory(Child *child, const struct pw_children_frame *frame, const void *payload)
+ {
+     struct pw_children_memory memory;
++    unsigned report_id = 0, pressure = 0;
+     memcpy(&memory, payload, sizeof(memory));
+     pthread_mutex_lock(&lock);
+     child->resident = memory.resident;
+@@ -334,11 +335,22 @@ static void take_memory(Child *child, const struct pw_children_frame *frame, con
+     }
+     if (child->cef_role == PW_CEF_RENDERER) {
+         child->renderer.reports++;
+-        child->renderer.floor = frame->value & ~PW_CHILDREN_MEMORY_REFUSED;
++        child->renderer.floor = frame->value & PW_CHILDREN_MEMORY_FLOOR_MASK;
++        if (memory.dmem != PW_CHILDREN_MEMORY_UNKNOWN) {
++            pressure = frame->value & (PW_CHILDREN_MEMORY_LIMIT_REFUSED | PW_CHILDREN_MEMORY_SYSTEM_REFUSED);
++            if (child->renderer.reports % 8 == 1 || pressure != child->renderer.pressure)
++                report_id = child->cef_id;
++            child->renderer.pressure = pressure;
++        }
+         child->renderer.cpu = frame->extra > 0 ? frame->extra - 1 : -1;
+         child->renderer.rr = memory.reserved;
+     }
+     pthread_mutex_unlock(&lock);
++    if (report_id)
++        say("PW_CEF renderer=%u direct_kib=%llu limit_refused=%u system_refused=%u views=%lld",
++            report_id, (unsigned long long)(memory.dmem >> 10), !!(pressure & PW_CHILDREN_MEMORY_LIMIT_REFUSED),
++            !!(pressure & PW_CHILDREN_MEMORY_SYSTEM_REFUSED),
++            memory.mappings == UINT64_MAX ? -1ll : (long long)memory.mappings);
+ }
+ 
+ /* A program the started one starts: the title starts it in turn. */
+@@ -869,8 +881,9 @@ int pw_children_run_spawn(const struct pw_children_spawn *spawn)
+             unsigned n = ++cef_refused[role];
+             if (verdict == PW_CHILDREN_START_FILES) cef_files[role]++;
+             if (n <= 3 || (verdict == PW_CHILDREN_START_FILES && cef_files[role] == 1))
+-                say("PW_CEF role=%u refusal=%d count=%u file_refusals=%u files=%d running=%u max=%u", role, verdict, n,
+-                    cef_files[role], state.files == PW_CHILDREN_UNKNOWN ? -1 : (int)state.files, state.running, state.max_running);
++                say("PW_CEF role=%u refusal=%d count=%u file_refusals=%u files=%d running=%u max=%u pt=%d", role, verdict, n,
++                    cef_files[role], state.files == PW_CHILDREN_UNKNOWN ? -1 : (int)state.files, state.running, state.max_running,
++                    state.pt_estimate == PW_CHILDREN_UNKNOWN ? -1 : (int)state.pt_estimate);
+         }
+         pthread_mutex_unlock(&lock);
+         if (!role) say("PW_CHILDREN start refused program=%08x class=%s reason=%s running=%u starts=%u files=%d shm=%d "
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index efb7d9a..3acf5cf 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1510,9 +1510,7 @@ static uint32_t children_direct_free_mib(void)
+ 
+ static uint64_t children_title_mappings(void)
+ {
+-    uint64_t v[2] = { 0, 0 };
+-    if (!children_start || !children_start->virtual_stats || children_start->virtual_stats(v, 2) < 2) return UINT64_MAX;
+-    return pw_children_live_mappings(v[0], v[1]);
++    return children_start ? pw_children_live_views(children_start->virtual_stats) : UINT64_MAX;
+ }
+ 
+ /* P2: everything a started program runs ends before the title leaves (STOP, then SIGKILL). */
+@@ -4000,9 +3998,10 @@ int main(int argc, char **argv)
+                 static uint64_t faults_logged;
+ 
+                 PS5LOG_LOG("PW_WINE64 mmap=%llu munmap=%llu mprotect=%llu skipped=%llu "
+-                           "faults=%llu images=%llu",
++                           "faults=%llu images=%llu views=%llu",
+                            (unsigned long long)v[0], (unsigned long long)v[1], (unsigned long long)v[2],
+-                           (unsigned long long)v[4], (unsigned long long)v[5], (unsigned long long)v[6]);
++                           (unsigned long long)v[4], (unsigned long long)v[5], (unsigned long long)v[6],
++                           (unsigned long long)v[PW_CHILDREN_LIVE_VIEW_INDEX]);
+                 /* Where the faults are, when there were more since the last
+                  * line: the pages counted most (Wine patch 0545). kind 0
+                  * read, 1 write, 8 execute; result 1 resolved, 2 access
+diff --git a/tests/test_pw_cef_budget.c b/tests/test_pw_cef_budget.c
+index 1d37f95..39ab344 100644
+--- a/tests/test_pw_cef_budget.c
++++ b/tests/test_pw_cef_budget.c
+@@ -266,6 +266,8 @@ int main(void)
+                                "--disable-gpu-compositing", NULL };
+     spawn.argv = renderer;
+     assert(pw_cef_renderer_flags(&spawn) == 11);
++    renderer[6] = "--enable-low-end-device-mode";
++    assert(pw_cef_renderer_flags(&spawn) == 27);
+     test_diagnostics();
+     test_stderr();
+     test_progress();
+diff --git a/tests/test_pw_child_refusal.c b/tests/test_pw_child_refusal.c
+index d3ccde8..c7f2130 100644
+--- a/tests/test_pw_child_refusal.c
++++ b/tests/test_pw_child_refusal.c
+@@ -55,6 +55,11 @@ int main(void)
+     PwWineDmemRun runs[8];
+     PwWineDmemOps ops = { NULL, PAGE, nop, allocate, map, protect, nop, release, fallback };
+     alarm(5);
++    assert(pw_child_role_limit_mib(NULL, 1) == 1536);
++    assert(pw_child_role_limit_mib(NULL, 0) == 1024);
++    assert(pw_child_role_limit_mib("0", 1) == 0);
++    assert(pw_child_role_limit_mib("768", 1) == 768);
++    assert(pw_child_role_limit_mib("invalid", 1) == 1024);
+     for (unsigned kernel = 0; kernel <= 1; ++kernel) {
+         attempts = fallbacks = 0;
+         pw_child_dmem_ps5_init((kernel ? 4 : 1) * PAGE);
+@@ -69,6 +74,8 @@ int main(void)
+             assert(pw_wine_dmem_try_stats(&dm, &stats) && !stats.runs && !stats.flexible_bytes);
+         }
+         PwChildDmem book;
++        assert(pw_child_dmem_ps5_try_stats(&book));
++        assert(book.refusals == 1000 && book.over_cap == (kernel ? 0u : 1000u));
+         pw_child_dmem_ps5_stats(&book, NULL);
+         assert(!book.used && book.refusals == 1000 && book.over_cap == (kernel ? 0u : 1000u));
+     }
+diff --git a/tests/test_pw_children_budget.c b/tests/test_pw_children_budget.c
+index ec0b269..4d3a628 100644
+--- a/tests/test_pw_children_budget.c
++++ b/tests/test_pw_children_budget.c
+@@ -7,6 +7,20 @@
+ #include <stdio.h>
+ #include <string.h>
+ 
++static unsigned int old_stats(uint64_t *v, unsigned int n)
++{
++    assert(n >= 2);
++    v[0] = 106322;
++    v[1] = 6;
++    return 12;
++}
++static unsigned int live_stats(uint64_t *v, unsigned int n)
++{
++    old_stats(v, n);
++    assert(n == 13);
++    v[12] = 1073;
++    return n;
++}
+ static void test_max_running(void)
+ {
+     assert(pw_children_max_running(NULL) == 4 && pw_children_max_running("") == 4);
+@@ -80,8 +94,9 @@ static void test_pages(void)
+     assert(pw_children_pt_estimate(UINT64_MAX, maps, 3) == 1000);
+     const uint64_t huge[] = { UINT64_MAX - 1 };
+     assert(pw_children_pt_estimate(5, huge, 1) == PW_CHILDREN_UNKNOWN - 1);
+-    assert(pw_children_live_mappings(10, 4) == 6);
+-    assert(pw_children_live_mappings(4, 10) == UINT64_MAX);
++    assert(pw_children_live_views(NULL) == UINT64_MAX);
++    assert(pw_children_live_views(old_stats) == UINT64_MAX);
++    assert(pw_children_live_views(live_stats) == 1073);
+ }
+ 
+ static void test_census(void)
+diff --git a/tests/test_pw_children_run.c b/tests/test_pw_children_run.c
+index 978fc39..6c4fe95 100644
+--- a/tests/test_pw_children_run.c
++++ b/tests/test_pw_children_run.c
+@@ -197,13 +197,13 @@ static void *fake_loader(void *arg)
+     } else if (f->mode != MODE_NO_READY) {
+         struct pw_children_memory memory = { 300ull << 20, 64ull << 20, 8ull << 20, 1234, 5, 0 };
+         if (f->mode == MODE_CEF) memory.reserved = pw_children_rr_counts(27, 24, 2, 1);
+-        pw_children_frame_set(&frame, PW_CHILDREN_MEMORY, f->mode == MODE_CEF ? (740 | PW_CHILDREN_MEMORY_REFUSED) : 0,
++        pw_children_frame_set(&frame, PW_CHILDREN_MEMORY, f->mode == MODE_CEF ? (740 | PW_CHILDREN_MEMORY_REFUSED | PW_CHILDREN_MEMORY_LIMIT_REFUSED) : 0,
+                               f->mode == MODE_CEF ? 4301 : 0, sizeof(memory));
+         (void)pw_children_io_send(f->control, &frame, &memory, NULL, 0, 0);
+         pw_children_frame_set(&frame, PW_CHILDREN_READY, 0, 0, 0);
+         (void)pw_children_io_send(f->control, &frame, NULL, NULL, 0, 0);
+         if (f->mode == MODE_CEF) memory.reserved = pw_children_rr_counts(27, 24, 2, 1);
+-        pw_children_frame_set(&frame, PW_CHILDREN_MEMORY, f->mode == MODE_CEF ? (740 | PW_CHILDREN_MEMORY_REFUSED) : 0,
++        pw_children_frame_set(&frame, PW_CHILDREN_MEMORY, f->mode == MODE_CEF ? (740 | PW_CHILDREN_MEMORY_REFUSED | PW_CHILDREN_MEMORY_LIMIT_REFUSED) : 0,
+                               f->mode == MODE_CEF ? 4301 : 0, sizeof(memory));
+         memory.resident = 310ull << 20;
+         (void)pw_children_io_send(f->control, &frame, &memory, NULL, 0, 0);
+@@ -831,6 +831,7 @@ static void test_cef(void)
+     assert(logged("progress=1 state=1 requests=10 idle_ms=20"));
+     assert(logged("cpu_ms=4300 floor=740 rr=27 fifo=24 other=2 errors=1"));
+     assert(logged("PW_CEF role=4 id=1 dmem_refused=1"));
++    assert(logged("PW_CEF renderer=1 direct_kib=65536 limit_refused=1 system_refused=0 views=1234"));
+     assert(pw_children_rr_counts(256,300,512,999) == UINT32_MAX);
+     server.process[0].idle_ms = PW_CHILDREN_CENSUS_NEVER;
+     assert(!pw_children_run_cef_active(&server));
+diff --git a/wine/patches/1299-ntdll-ps5-count-live-views.patch b/wine/patches/1299-ntdll-ps5-count-live-views.patch
+new file mode 100644
+index 0000000..36b2430
+--- /dev/null
++++ b/wine/patches/1299-ntdll-ps5-count-live-views.patch
+@@ -0,0 +1,103 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Sun, 20 Dec 2026 02:23:00 +0000
++Subject: [PATCH] ntdll: export live PS5 Wine views for child admission.
++
++Track actual entries in the virtual address tree, including splits and
++merges. Preserve all earlier counters and avoid locks in observers.
++---
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -105,18 +105,19 @@
++  * larger than Windows pages (16 KiB on PS5) most Windows-level protection
++  * changes do not change the host page, whose protection is the union of its
++  * Windows pages. Pages last touched by anything else are "unknown" and
++  * never skipped. Counters are readable through __wine_virtual_stats. */
++ enum { VM_STAT_MMAP, VM_STAT_MUNMAP, VM_STAT_MPROTECT, VM_STAT_MPROTECT_BYTES,
++        VM_STAT_MPROTECT_SKIPPED, VM_STAT_FAULTS, VM_STAT_IMAGES, VM_STAT_IMAGE_MMAP,
++        VM_STAT_IMAGE_MPROTECT,
++ #ifdef __PROSPERO__
++        VM_STAT_FIXED_FAILED, VM_STAT_DECOMMIT_FAILED, VM_STAT_RETRY_FAILED,
+++       VM_STAT_LIVE_VIEWS, /* index 12, for the title and helper admission estimates */
++ #endif
++        VM_STAT_COUNT };
++ static ULONG64 vm_stats[VM_STAT_COUNT];
++ 
++ static inline void vm_stat_add( unsigned int index, ULONG64 value )
++ {
++     __atomic_add_fetch( &vm_stats[index], value, __ATOMIC_RELAXED );
++ }
++ 
++@@ -2455,18 +2456,21 @@
++  *           unregister_view
++  *
++  * Remove view from the tree and update free ranges. virtual_mutex must be held by caller.
++  */
++ static void unregister_view( struct file_view *view )
++ {
++     if (mmap_is_in_reserved_area( view->base, view->size ))
++         free_ranges_remove_view( view );
++     wine_rb_remove( &views_tree, &view->entry );
+++#ifdef __PROSPERO__
+++    __atomic_sub_fetch( &vm_stats[VM_STAT_LIVE_VIEWS], 1, __ATOMIC_RELAXED );
+++#endif
++ }
++ 
++ 
++ /***********************************************************************
++  *           delete_view
++  *
++  * Deletes a view. virtual_mutex must be held by caller.
++  */
++ static void delete_view( struct file_view *view ) /* [in] View */
++@@ -2480,19 +2484,27 @@
++ 
++ 
++ /***********************************************************************
++  *           register_view
++  *
++  * Add view to the tree and update free ranges. virtual_mutex must be held by caller.
++  */
++ static void register_view( struct file_view *view )
++ {
+++#ifdef __PROSPERO__
+++    /* Wine's virtual mutex serializes tree changes. An observer reads
+++     * only the atomic counter. Fixed remaps and failed mmap attempts
+++     * do not register new views. Splits and merges pass through here. */
+++    if (!wine_rb_put( &views_tree, view->base, &view->entry ))
+++        vm_stat_add( VM_STAT_LIVE_VIEWS, 1 );
+++#else
++     wine_rb_put( &views_tree, view->base, &view->entry );
+++#endif
++     if (mmap_is_in_reserved_area( view->base, view->size ))
++         free_ranges_insert_view( view );
++ }
++ 
++ 
++ /***********************************************************************
++  *           create_view
++  *
++  * Create a view. virtual_mutex must be held by caller.
++@@ -4706,18 +4718,21 @@
++ #else
++     size = 2 * view_block_size + (1U << (32 - page_shift));
++ #endif
++     view_block_start = alloc_virtual_heap( size );
++     assert( view_block_start != MAP_FAILED );
++     view_block_end = view_block_start + view_block_size / sizeof(*view_block_start);
++     free_ranges = (void *)((char *)view_block_start + view_block_size);
++     pages_vprot = (void *)((char *)view_block_start + 2 * view_block_size);
++     wine_rb_init( &views_tree, compare_view );
+++#ifdef __PROSPERO__
+++    __atomic_store_n( &vm_stats[VM_STAT_LIVE_VIEWS], 0, __ATOMIC_RELAXED );
+++#endif
++ 
++     free_ranges[0].base = (void *)0;
++     free_ranges[0].end = (void *)~0;
++     free_ranges_end = free_ranges + 1;
++ #ifdef __PROSPERO__
++     /* The GPU driver's region lies in no free range, so no search lands there; a request
++      * at a fixed address there is refused (map_view). No view is made for it: a byte of
++      * page protection per 4 KiB page of 256 GiB would be 64 MiB of the title's memory. */
++     if (ps5_gpu_high)
+diff --git a/wine/ps5/children/pw_children_budget.h b/wine/ps5/children/pw_children_budget.h
+index 9bd3c2a..9c8246a 100644
+--- a/wine/ps5/children/pw_children_budget.h
++++ b/wine/ps5/children/pw_children_budget.h
+@@ -151,7 +151,7 @@ static inline uint32_t pw_children_resident_mib( uint32_t title_mib, const uint6
+     return (uint32_t)sum;
+ }
+ 
+-/* The page-table pool estimate: one entry per live host mapping of the title
++/* The page-table pool estimate: one entry per live Wine view of the title
+  * and of every running program (UINT64_MAX: not reported, adds nothing);
+  * saturates below PW_CHILDREN_UNKNOWN. */
+ static inline uint32_t pw_children_pt_estimate( uint64_t title_mappings, const uint64_t *child_mappings,
+@@ -169,11 +169,17 @@ static inline uint32_t pw_children_pt_estimate( uint64_t title_mappings, const u
+     return sum >= PW_CHILDREN_UNKNOWN ? PW_CHILDREN_UNKNOWN - 1 : (uint32_t)sum;
+ }
+ 
+-/* Live host mappings from __wine_virtual_stats' mmap and munmap counters
+- * (UINT64_MAX when munmap ran ahead: not a figure). */
+-static inline uint64_t pw_children_live_mappings( uint64_t mmaps, uint64_t munmaps )
++/* Wine 1299 appends the virtual address tree size to __wine_virtual_stats.
++ * The first two counters count attempts, including failed and replacement
++ * maps. Never infer occupancy by subtracting them. A Wine view is still a
++ * proxy for page-table cost, not a physical page-table measurement. */
++enum { PW_CHILDREN_LIVE_VIEW_INDEX = 12 };
++static inline uint64_t pw_children_live_views( unsigned int (*read_stats)(uint64_t *, unsigned int) )
+ {
+-    return munmaps > mmaps ? UINT64_MAX : mmaps - munmaps;
++    uint64_t v[PW_CHILDREN_LIVE_VIEW_INDEX + 1];
++    if (!read_stats || read_stats( v, PW_CHILDREN_LIVE_VIEW_INDEX + 1 ) <= PW_CHILDREN_LIVE_VIEW_INDEX)
++        return UINT64_MAX;
++    return v[PW_CHILDREN_LIVE_VIEW_INDEX];
+ }
+ 
+ /* ---- the server's census (Wine patch 1162, pw_wineserver_children_census) ---- */
+diff --git a/wine/ps5/children/pw_children_dmem.h b/wine/ps5/children/pw_children_dmem.h
+index e8f79af..13e4385 100644
+--- a/wine/ps5/children/pw_children_dmem.h
++++ b/wine/ps5/children/pw_children_dmem.h
+@@ -134,6 +134,14 @@ static inline uint32_t pw_child_dmem_limit_mib( const char *value )
+     return n > PW_CHILDREN_DMEM_MAX_MIB ? PW_CHILDREN_DMEM_MAX_MIB : n;
+ }
+ 
++/* The long-lived BeamNG UI crossed the old helper budget while the
++ * title still had direct memory. This is a ceiling, not a reservation.
++ * Keep the existing per-game override, including zero (slice only). */
++static inline uint32_t pw_child_role_limit_mib( const char *value, int renderer )
++{
++    return renderer && (!value || !*value) ? 1536u : pw_child_dmem_limit_mib( value );
++}
++
+ /* The cap from the hand-over frame's value (MiB); anything outside
+  * PW_CHILD_DMEM_CAP_MIN_MIB..PW_CHILDREN_DMEM_MAX_MIB is the default slice. */
+ static inline uint64_t pw_child_dmem_cap_bytes( int32_t handover_mib )
+diff --git a/wine/ps5/children/pw_children_wire.h b/wine/ps5/children/pw_children_wire.h
+index 8b90748..64d3ea6 100644
+--- a/wine/ps5/children/pw_children_wire.h
++++ b/wine/ps5/children/pw_children_wire.h
+@@ -107,7 +107,12 @@ _Static_assert( sizeof(struct pw_children_frame) == 24, "a control frame is part
+  * Old peers leave these fields zero or ignore them. */
+ /* MEMORY.value bit 16 indicates at least one child allocation refusal,
+  * independent of whether the fallback succeeded. Low bits still hold the floor. */
+-enum { PW_CHILDREN_RENDERER = 1, PW_CHILDREN_MEMORY_REFUSED = 1 << 16 };
++enum {
++    PW_CHILDREN_RENDERER = 1, PW_CHILDREN_MEMORY_FLOOR_MASK = 0xffff,
++    PW_CHILDREN_MEMORY_REFUSED = 1 << 16,
++    PW_CHILDREN_MEMORY_LIMIT_REFUSED = 1 << 17,
++    PW_CHILDREN_MEMORY_SYSTEM_REFUSED = 1 << 18
++};
+ static inline uint32_t pw_children_rr_counts(unsigned ok, unsigned fifo, unsigned other, unsigned failed)
+ {
+     return (ok > 255 ? 255u : ok) | ((fifo > 255 ? 255u : fifo) << 8) |
+@@ -121,9 +126,9 @@ static inline uint32_t pw_children_rr_counts(unsigned ok, unsigned fifo, unsigne
+ struct pw_children_memory
+ {
+     uint64_t resident;      /* bytes of the process's resident flexible memory */
+-    uint64_t dmem;          /* bytes of direct memory ntdll holds */
++    uint64_t dmem;          /* direct bytes in use (renderer: loader ledger, including heap) */
+     uint64_t heap;          /* bytes of ntdll's heap */
+-    uint64_t mappings;      /* host mmaps minus munmaps: a page-table pool estimate */
++    uint64_t mappings;      /* live Wine views, used to estimate page-table usage */
+     uint32_t threads;       /* Wine threads in the loader's table */
+     uint32_t reserved;
+ };
+-- 
+2.55.0
+
