@@ -8,8 +8,9 @@ import tempfile
 import unittest
 import zipfile
 
+from tests.beamng_patches import PATCHES, replay_beamng
+
 ROOT = Path(__file__).resolve().parents[1]
-PATCHES = ROOT / 'third_party/prospero-win/patches'
 VERSION, PREVIOUS = '0.2.0-ps5pcgl.42', '0.2.0-ps5pcgl.41'
 PACKAGE = ROOT / '.toolchain/runtime/package' / (VERSION + '-in-title')
 TITLE = 'd723b84b743c81a1d341bd0c8d2ce2c9575d8ad8a8350c37bbea22fe439ae824'
@@ -47,9 +48,9 @@ class Runtime42(unittest.TestCase):
         self.assertEqual(entries[index]['capabilities'], [])
         wine = lock['wine_ps5']
         first = next(i for i, p in enumerate(entries) if p['file'].startswith('0134-'))
-        self.assertEqual([p['file'][:4] for p in entries[first-1:first+10]],
-                         ['0133', '0134', '0135', '0136', '0137', '0138', '0139', '0140', '0141', '0142', '0143'])
-        for item in entries[first:first+10]:
+        self.assertEqual([p['file'][:4] for p in entries[first-1:first+11]],
+                         [f'{n:04d}' for n in range(133, 145)])
+        for item in entries[first:first+11]:
             patch = PATCHES / item['file']
             self.assertEqual(item['sha256'], hashlib.sha256(patch.read_bytes()).hexdigest())
             self.assertEqual(item['capabilities'], [])
@@ -152,20 +153,19 @@ class Runtime42(unittest.TestCase):
 
     def test_rally_counts_live_views(self):
         """Keep the live view diagnostic separate from the conservative mapping estimate."""
-        patch, = PATCHES.glob('0143-*.patch')
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
-            subprocess.run(['git', 'apply', '--whitespace=nowarn', '--include=wine/patches/*', str(patch)],
-                           cwd=tmp, check=True)
+            budget = 'wine/ps5/children/pw_children_budget.h'
+            replay_beamng(work, 'wine/patches/1299-*', budget)
             wine, = (work / 'wine/patches').glob('1299-*.patch')
             body = '\n'.join(line[1:] for line in wine.read_text().splitlines() if line.startswith((' ', '+')))
             header = ''
             for name in ('enum { VM_STAT_MMAP', 'static void register_view(', 'static void unregister_view('):
                 start = body.index(name)
                 header += body[start:body.index('\n}', start) + 2] + '\n'
-            added = '\n'.join(line[1:] for line in patch.read_text().splitlines() if line.startswith((' ', '+')))
-            start = added.index('enum { PW_CHILDREN_LIVE_VIEW_INDEX')
-            header += added[start:added.index('\n}', start) + 2] + '\n'
+            helpers = (work / budget).read_text()
+            start = helpers.index('enum { PW_CHILDREN_LIVE_VIEW_INDEX')
+            header += helpers[start:helpers.index('\n}', start) + 2] + '\n'
             (work / 'views.h').write_text(header)
             exe = work / 'views'
             subprocess.run(['clang', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror',
@@ -175,11 +175,9 @@ class Runtime42(unittest.TestCase):
 
     def test_beamng_frame_and_section_lifetime(self):
         """Use the host allocation helper and the server's view attachment logic from the exported patch."""
-        patch, = PATCHES.glob('0142-*.patch')
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
-            subprocess.run(['git', 'apply', '--whitespace=nowarn', '--include=native/pw_cef_frames.h',
-                            '--include=wine/patches/*', str(patch)], cwd=tmp, check=True)
+            replay_beamng(work, 'native/pw_cef_frames.h', 'wine/patches/1298-*')
             wine, = (work / 'wine/patches').glob('1298-*.patch')
             text = '\n'.join(line[1:] for line in wine.read_text().splitlines() if line.startswith((' ', '+')))
             start = text.index('static int ps5_transient_section(')
@@ -199,11 +197,9 @@ class Runtime42(unittest.TestCase):
 
     def test_write_watch_retry_and_decommit(self):
         """Exercise the actual Wine functions on both sides of 1295, without a Wine checkout."""
-        patch, = PATCHES.glob('0140-*.patch')
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
-            subprocess.run(['git', 'apply', '--whitespace=nowarn', '--include=wine/patches/*', str(patch)],
-                           cwd=tmp, check=True)
+            replay_beamng(work, 'wine/patches/1295-*')
             wine, = (work / 'wine/patches').glob('1295-*.patch')
             lines = wine.read_text().splitlines()
             for baseline in (True, False):
@@ -228,11 +224,16 @@ class Runtime42(unittest.TestCase):
                     self.assertIn('BeamNG fault: ok', log)
 
     def test_unload_regression_checks_in_title_build(self):
-        patch, = PATCHES.glob('0138-*.patch')
-        added = '\n'.join(x[1:] for x in patch.read_text().splitlines() if x.startswith('+'))
-        self.assertIn('if (!cef_budget && start.memory_stats', added)
-        self.assertIn('pw_wine_dmem_discard(&dmem, at, span)', added)
-        self.assertIn('pw_wine_dmem_try_stats(&dm, &stats)', added)
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            replay_beamng(work, 'native/child/pw_child.c', 'tests/test_pw_child_refusal.c')
+            self.assertIn('if (!cef_budget && start.memory_stats', (work / 'native/child/pw_child.c').read_text())
+            self.assertIn('pw_wine_dmem_try_stats(&dm, &stats)', (work / 'tests/test_pw_child_refusal.c').read_text())
+        # This file predates the fork series. 0144 carries the complete final unmap function.
+        review, = PATCHES.glob('0144-*.patch')
+        diff = review.read_text().split('diff --git a/wine/ps5/pw_wine_dmem_ps5.c ', 1)[1].split('\ndiff --git ', 1)[0]
+        unmap = '\n'.join(line[1:] for line in diff.splitlines() if line.startswith((' ', '+')))
+        self.assertIn('pw_wine_dmem_discard(&dmem, at, span)', unmap)
         self.assertIn('test_pw_child_refusal', (ROOT / 'docker/runtime/build-title.sh').read_text())
 
     def test_filtered_stderr_and_renderer_reader(self):
@@ -279,13 +280,7 @@ class Runtime42(unittest.TestCase):
                  'wine/ps5/children/pw_children_allow.h', 'wine/ps5/children/pw_children_budget.h',
                  'wine/ps5/children/pw_children_rules.h', 'tests/test_pw_cef_budget.c')
         with tempfile.TemporaryDirectory() as tmp:
-            for patch in sorted(PATCHES.glob('*.patch')):
-                if int(patch.name[:4]) > 139:
-                    break
-                data = patch.read_bytes()
-                if any(f'diff --git a/{path} '.encode() in data for path in paths):
-                    subprocess.run(['git', 'apply', '--whitespace=nowarn', *['--include=' + path for path in paths]],
-                                   input=data, cwd=tmp, check=True)
+            replay_beamng(tmp, *paths)
             exe = Path(tmp) / 'cef'
             subprocess.run(['clang', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', '-pthread',
                             '-fsanitize=address,undefined', '-fno-sanitize-recover=all', 'tests/test_pw_cef_budget.c',

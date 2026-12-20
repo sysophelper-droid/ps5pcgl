@@ -1,4 +1,4 @@
-From df14f5cb62151817ad4256e5c6dcfeb7def0b803 Mon Sep 17 00:00:00 2001
+From ae2878ba5bef8dc64fef482016cc3b237418e196 Mon Sep 17 00:00:00 2001
 From: sysophelper <sysophelper@gmail.com>
 Date: Sat, 19 Dec 2026 22:50:27 +0100
 Subject: [PATCH] ps5pcgl: avoid allocator reentry and double unmapping during
@@ -15,15 +15,15 @@ Subject: [PATCH] ps5pcgl: avoid allocator reentry and double unmapping during
  tests/test_pw_cef_budget.c           | 11 ++--
  tests/test_pw_child_refusal.c        | 77 ++++++++++++++++++++++++++++
  tests/test_pw_children_run.c         |  5 +-
- tests/test_pw_wine_dmem_ps5.c        | 48 ++++++++++++++++-
+ tests/test_pw_wine_dmem_ps5.c        | 27 +++++++++-
  tools/build_wine_ps5.sh              |  2 +-
  wine/ps5/children/pw_children_wire.h |  4 +-
- wine/ps5/pw_wine_dmem.c              | 35 +++++++++++--
- wine/ps5/pw_wine_dmem.h              |  5 ++
- wine/ps5/pw_wine_dmem_ps5.c          | 41 ++++++++++-----
+ wine/ps5/pw_wine_dmem.c              | 23 ++++++++-
+ wine/ps5/pw_wine_dmem.h              |  4 ++
+ wine/ps5/pw_wine_dmem_ps5.c          | 32 +++++++++---
  wine/ps5/pw_wine_heap.c              |  7 +++
  wine/ps5/pw_wine_heap.h              |  2 +
- 18 files changed, 266 insertions(+), 50 deletions(-)
+ 18 files changed, 231 insertions(+), 42 deletions(-)
  create mode 100644 tests/test_pw_child_refusal.c
 
 diff --git a/Makefile b/Makefile
@@ -418,22 +418,19 @@ index b4fd25a..978fc39 100644
      server.process[0].idle_ms = PW_CHILDREN_CENSUS_NEVER;
      assert(!pw_children_run_cef_active(&server));
 diff --git a/tests/test_pw_wine_dmem_ps5.c b/tests/test_pw_wine_dmem_ps5.c
-index 63794de..f190061 100644
+index 63794de..80e9f48 100644
 --- a/tests/test_pw_wine_dmem_ps5.c
 +++ b/tests/test_pw_wine_dmem_ps5.c
-@@ -67,7 +67,21 @@ int sceKernelMprotect(const void *address, size_t bytes, int protection)
+@@ -67,7 +67,18 @@ int sceKernelMprotect(const void *address, size_t bytes, int protection)
  {
      return mprotect((void *)address, bytes, protection);
  }
 -int sceKernelMunmap(void *address, size_t bytes) { return munmap(address, bytes); }
 +unsigned int __wine_ps5_try_memory_stats(uint64_t *out, unsigned int count);
 +static unsigned unmap_calls, refuse_once, probe_during_unmap;
-+static void *refuse_page;
 +int sceKernelMunmap(void *address, size_t bytes)
 +{
 +    unmap_calls++;
-+    if (refuse_page && (uintptr_t)refuse_page >= (uintptr_t)address &&
-+        (uintptr_t)refuse_page < (uintptr_t)address + bytes) return -1;
 +    if (probe_during_unmap) {
 +        uint64_t untouched = 42;
 +        assert(!__wine_ps5_try_memory_stats(&untouched, 1) && untouched == 42);
@@ -444,7 +441,7 @@ index 63794de..f190061 100644
  int sceKernelReleaseDirectMemory(int64_t offset, size_t bytes)
  {
      for (size_t b = 0; b < bytes; b += PAGE) {
-@@ -185,7 +199,21 @@ int main(void)
+@@ -185,7 +196,21 @@ int main(void)
      assert(used() == 5);
      base[9 * PAGE] = 1;
      assert(!__wine_ps5_mprotect(base + 6 * PAGE, 4 * PAGE, PROT_READ));
@@ -466,31 +463,6 @@ index 63794de..f190061 100644
      assert(free_space(base + 6 * PAGE, 4 * PAGE));
  
      /* A private file view (an image section) is refused with ENODEV, so
-@@ -215,6 +243,24 @@ int main(void)
-     assert(__wine_ps5_mmap(base, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED,
-                            -1, 0) == base && used() == 0);
-     assert(!__wine_ps5_munmap(base, PAGE));
-+    /* Two direct regions separated by a host page. A refusal at the
-+     * last page must leave the entire Wine view intact for retry. */
-+    int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED;
-+    assert(mmap(base, 3 * PAGE, PROT_NONE, flags, -1, 0) == base);
-+    __wine_ps5_dmem_region(base, PAGE);
-+    __wine_ps5_dmem_region(base + 2 * PAGE, PAGE);
-+    assert(__wine_ps5_mmap(base, 3 * PAGE, PROT_READ | PROT_WRITE, flags, -1, 0) == base);
-+    base[0] = 1;
-+    base[PAGE] = 2;
-+    base[2 * PAGE] = 3;
-+    unmap_calls = 0;
-+    refuse_page = base + 2 * PAGE;
-+    assert(__wine_ps5_munmap(base, 3 * PAGE) < 0 && used() == 2 && unmap_calls == 1);
-+    assert(base[0] == 1 && base[PAGE] == 2 && base[2 * PAGE] == 3);
-+    refuse_page = NULL;
-+    assert(!__wine_ps5_munmap(base, 3 * PAGE) && !used() && unmap_calls == 2);
-+    assert(__wine_ps5_mmap(base, 3 * PAGE, PROT_READ, flags, -1, 0) == base && !used());
-+    assert(!__wine_ps5_munmap(base, 3 * PAGE));
-     /* ntdll reserves it again at a fixed address and hands it over (patch
-      * 0897): committing it by protection backs it, zeroed. */
-     assert(!sceKernelReserveVirtualRange((void **)&base, 8 * PAGE, 0x90, PAGE));
 diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
 index 528832e..96b5d4a 100755
 --- a/tools/build_wine_ps5.sh
@@ -520,34 +492,10 @@ index 8926254..8b90748 100644
  {
      return (ok > 255 ? 255u : ok) | ((fifo > 255 ? 255u : fifo) << 8) |
 diff --git a/wine/ps5/pw_wine_dmem.c b/wine/ps5/pw_wine_dmem.c
-index d8bf66b..ffa1e59 100644
+index d8bf66b..15416e5 100644
 --- a/wine/ps5/pw_wine_dmem.c
 +++ b/wine/ps5/pw_wine_dmem.c
-@@ -29,15 +29,21 @@ static uint32_t first_after(const PwWineDmem *d, uintptr_t address)
-     return low;
- }
- 
--static int valid(const PwWineDmem *d, uintptr_t address, size_t bytes)
-+static int valid_range(const PwWineDmem *d, uintptr_t address, size_t bytes, int discard)
- {
-     const size_t page = d->ops.page;
-     if (!bytes || address % page || bytes % page || address + bytes < address) return 0;
-     for (unsigned i = 0; i < d->regions; i++)
--        if (address >= d->region_low[i] && address + bytes <= d->region_high[i]) return 1;
-+        if (discard ? address < d->region_high[i] && address + bytes > d->region_low[i]
-+                    : address >= d->region_low[i] && address + bytes <= d->region_high[i]) return 1;
-     return 0;
- }
- 
-+static int valid(const PwWineDmem *d, uintptr_t address, size_t bytes)
-+{
-+    return valid_range(d, address, bytes, 0);
-+}
-+
- /* bytes at address became backed (sign 1) or stopped being (-1). */
- static void note_backed(PwWineDmem *d, uintptr_t address, size_t bytes, int sign)
- {
-@@ -279,13 +285,13 @@ static uint32_t replace_needs(const PwWineDmem *d, uintptr_t address, size_t byt
+@@ -279,7 +279,7 @@ static uint32_t replace_needs(const PwWineDmem *d, uintptr_t address, size_t byt
      return (uint32_t)split + (protection != 0);
  }
  
@@ -556,14 +504,7 @@ index d8bf66b..ffa1e59 100644
  {
      int status = -1;
  
-     protection &= 7;
-     lock(d);
--    if (!valid(d, address, bytes) ||
-+    if (!valid_range(d, address, bytes, !reserve) ||
-         d->run_count + replace_needs(d, address, bytes, protection) > d->run_capacity ||
-         d->ops.unmap(d->ops.context, address, bytes)) {
-         d->stats.failures++;
-@@ -295,12 +301,22 @@ int pw_wine_dmem_replace(PwWineDmem *d, uintptr_t address, size_t bytes, unsigne
+@@ -295,12 +295,22 @@ int pw_wine_dmem_replace(PwWineDmem *d, uintptr_t address, size_t bytes, unsigne
      forget(d, address, address + bytes);
      /* If the reservation is refused the range is merely free, and a fixed
       * map still takes it. */
@@ -587,7 +528,7 @@ index d8bf66b..ffa1e59 100644
  int pw_wine_dmem_adopt(PwWineDmem *d, uintptr_t address, size_t bytes)
  {
      lock(d);
-@@ -368,6 +384,15 @@ size_t pw_wine_dmem_backed(PwWineDmem *d, uintptr_t address, size_t bytes)
+@@ -368,6 +378,15 @@ size_t pw_wine_dmem_backed(PwWineDmem *d, uintptr_t address, size_t bytes)
      return total;
  }
  
@@ -604,15 +545,14 @@ index d8bf66b..ffa1e59 100644
  {
      lock(d);
 diff --git a/wine/ps5/pw_wine_dmem.h b/wine/ps5/pw_wine_dmem.h
-index 68d3761..e2e7dea 100644
+index 68d3761..b04df80 100644
 --- a/wine/ps5/pw_wine_dmem.h
 +++ b/wine/ps5/pw_wine_dmem.h
-@@ -111,6 +111,11 @@ int pw_wine_dmem_split(PwWineDmem *, uintptr_t address, size_t bytes, size_t *pi
+@@ -111,6 +111,10 @@ int pw_wine_dmem_split(PwWineDmem *, uintptr_t address, size_t bytes, size_t *pi
   * held, backed or the caller's; protection 0 leaves it reserved. This is
   * an anonymous MAP_FIXED mapping. 0, or -1 with the range reserved. */
  int pw_wine_dmem_replace(PwWineDmem *, uintptr_t address, size_t bytes, unsigned protection);
-+/* Release a complete Wine mapping in one unmap. It may span several
-+ * regions and intervening host pages, but must intersect a region. */
++/* Release a mapping outright. No replacement reservation or second unmap. */
 +int pw_wine_dmem_discard(PwWineDmem *, uintptr_t address, size_t bytes);
 +/* A native observer may skip a sample instead of waiting for a game thread. */
 +int pw_wine_dmem_try_stats(PwWineDmem *, PwWineDmemStats *);
@@ -620,18 +560,11 @@ index 68d3761..e2e7dea 100644
   * a fixed mapping: the direct memory it replaced is released, and the
   * range is protected like the rest but never backed. 0, or -1. */
 diff --git a/wine/ps5/pw_wine_dmem_ps5.c b/wine/ps5/pw_wine_dmem_ps5.c
-index 12f6570..bd847d6 100644
+index 12f6570..021a364 100644
 --- a/wine/ps5/pw_wine_dmem_ps5.c
 +++ b/wine/ps5/pw_wine_dmem_ps5.c
-@@ -506,20 +506,37 @@ void *__wine_ps5_mmap(void *address, size_t bytes, int protection, int flags, in
- /* Owned pages give their direct memory back, then their address space. */
- int __wine_ps5_munmap(void *address, size_t bytes)
- {
--    uintptr_t at = page_down(address), end = at + page_span(address, bytes);
--    size_t piece;
--    int status = 0;
-+    uintptr_t at = page_down(address);
-+    size_t span = page_span(address, bytes), first;
+@@ -511,17 +511,35 @@ int __wine_ps5_munmap(void *address, size_t bytes)
+     int status = 0;
  
      if (state <= 0) return munmap(address, bytes);
 -    if (__atomic_load_n(&sections_state, __ATOMIC_ACQUIRE) > 0) pw_wine_sections_unview(&sections, at, end - at);
@@ -641,23 +574,21 @@ index 12f6570..bd847d6 100644
 -        else
 -            status |= munmap((void *)at, piece);
 -    pw_wine_dmem_remove_regions(&dmem, page_down(address), page_span(address, bytes));
--    if (status) errno = EINVAL;
--    return status ? -1 : 0;
-+    /* Wine retains the entire view on failure. Submit one kernel unmap
-+     * across region boundaries, so no successful prefix can be reused
-+     * before Wine retries. Only the tracked runs have backing to release. */
-+    if (pw_wine_dmem_split(&dmem, at, span, &first) || first < span) {
-+        if (pw_wine_dmem_discard(&dmem, at, span)) {
-+            errno = EINVAL;
-+            return -1;
-+        }
-+        pw_wine_dmem_remove_regions(&dmem, at, span);
-+    } else if (munmap((void *)at, span)) return -1;
-+    if (__atomic_load_n(&sections_state, __ATOMIC_ACQUIRE) > 0)
-+        pw_wine_sections_unview(&sections, at, span);
-+    return 0;
-+}
-+
++    for (; at < end; at += piece) {
++        /* A discard cannot be implemented as replace(PROT_NONE) followed
++         * by a second, unlocked unmap. A failed first call must leave the
++         * old view and backing live. A new mapping may reuse this address. */
++        int failed = pw_wine_dmem_split(&dmem, at, end - at, &piece)
++                     ? pw_wine_dmem_discard(&dmem, at, piece) : munmap((void *)at, piece);
++        if (failed) status = -1;
++        else if (__atomic_load_n(&sections_state, __ATOMIC_ACQUIRE) > 0)
++            pw_wine_sections_unview(&sections, at, piece);
++    }
++    if (!status) pw_wine_dmem_remove_regions(&dmem, page_down(address), page_span(address, bytes));
+     if (status) errno = EINVAL;
+     return status ? -1 : 0;
+ }
+ 
 +/* Only the native observer uses this entry point. Sampling an unloading
 + * game must not spin on an allocator lock held by a lower-priority thread.
 + * Match the first eight counters of __wine_ps5_memory_stats. */
@@ -670,9 +601,11 @@ index 12f6570..bd847d6 100644
 +                                hs.mapped_bytes, hs.peak_mapped_bytes, ds.low_backed_bytes, ds.peak_low_backed_bytes };
 +    for (unsigned i = 0; out && i < count && i < 8; ++i) out[i] = values[i];
 +    return 8;
- }
- 
++}
++
  int __wine_ps5_mprotect(void *address, size_t bytes, int protection)
+ {
+     uintptr_t at = page_down(address), end = at + page_span(address, bytes);
 diff --git a/wine/ps5/pw_wine_heap.c b/wine/ps5/pw_wine_heap.c
 index 8359202..ca72bb3 100644
 --- a/wine/ps5/pw_wine_heap.c

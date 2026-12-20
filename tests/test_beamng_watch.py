@@ -5,8 +5,9 @@ import subprocess
 import tempfile
 import unittest
 
+from tests.beamng_patches import PATCHES, replay_beamng
+
 ROOT = Path(__file__).resolve().parents[1]
-PATCHES = ROOT / 'third_party/prospero-win/patches'
 FIXTURE = ROOT / 'tests/fixtures/beamng_watch/changes.c'
 
 
@@ -44,9 +45,8 @@ class BeamNGWatch(unittest.TestCase):
         self.assertTrue(reset < clear < error < drain)
 
     def test_sliced_snapshot_is_atomic_and_releases_the_stream(self):
-        patch, = PATCHES.glob('0135-*.patch')
         with tempfile.TemporaryDirectory() as tmp:
-            subprocess.run(['git', 'apply', '--whitespace=nowarn', str(patch)], cwd=tmp, check=True)
+            replay_beamng(tmp, 'wine/patches/1294-*')
             wine, = (Path(tmp) / 'wine/patches').glob('1294-*.patch')
             diff = wine.read_text()
             added = '\n'.join(line[1:] for line in diff.splitlines() if line.startswith('+'))

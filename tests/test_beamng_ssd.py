@@ -6,8 +6,9 @@ import subprocess
 import tempfile
 import unittest
 
+from tests.beamng_patches import replay_beamng
+
 ROOT = Path(__file__).resolve().parents[1]
-PATCHES = ROOT / 'third_party/prospero-win/patches'
 
 
 class BeamNGSSD(unittest.TestCase):
@@ -15,10 +16,7 @@ class BeamNGSSD(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.work = Path(tmp.name)
-        for number in ('0135', '0141'):
-            patch, = PATCHES.glob(number + '-*.patch')
-            subprocess.run(['git', 'apply', '--whitespace=nowarn', '--include=wine/patches/*', str(patch)],
-                           cwd=self.work, check=True)
+        replay_beamng(self.work, 'wine/patches/1294-*', 'wine/patches/1296-*', 'wine/patches/1297-*')
 
     def patch(self, number):
         patch, = (self.work / 'wine/patches').glob(number + '-*.patch')

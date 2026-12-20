@@ -1,4 +1,4 @@
-From a74ee733b2916e127a9cdddda35847cef79ec486 Mon Sep 17 00:00:00 2001
+From 61e9655edddda02181d3ba76b74eb83fd0748978 Mon Sep 17 00:00:00 2001
 From: sysophelper <sysophelper@gmail.com>
 Date: Sun, 20 Dec 2026 01:08:22 +0100
 Subject: [PATCH] ps5pcgl: stop false write fault retries on protected subpages
@@ -6,8 +6,8 @@ Subject: [PATCH] ps5pcgl: stop false write fault retries on protected subpages
 
 ---
  native/wine64_main.c                          |  15 +-
- ...-verify-fault-repairs-after-decommit.patch | 469 ++++++++++++++++++
- 2 files changed, 483 insertions(+), 1 deletion(-)
+ ...-verify-fault-repairs-after-decommit.patch | 464 ++++++++++++++++++
+ 2 files changed, 478 insertions(+), 1 deletion(-)
  create mode 100644 wine/patches/1295-ntdll-ps5-verify-fault-repairs-after-decommit.patch
 
 diff --git a/native/wine64_main.c b/native/wine64_main.c
@@ -41,10 +41,10 @@ index 8aab6f8..95951f7 100644
                             (unsigned long long)v[0], (unsigned long long)v[1], (unsigned long long)v[2],
 diff --git a/wine/patches/1295-ntdll-ps5-verify-fault-repairs-after-decommit.patch b/wine/patches/1295-ntdll-ps5-verify-fault-repairs-after-decommit.patch
 new file mode 100644
-index 0000000..bade1a7
+index 0000000..984ca02
 --- /dev/null
 +++ b/wine/patches/1295-ntdll-ps5-verify-fault-repairs-after-decommit.patch
-@@ -0,0 +1,469 @@
+@@ -0,0 +1,464 @@
 +From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 +From: sysophelper <sysophelper@gmail.com>
 +Date: Sun, 20 Dec 2026 00:06:05 +0000
@@ -223,7 +223,7 @@ index 0000000..bade1a7
 +     ULONG64 count;
 +     ULONG_PTR page;
 +     ULONG_PTR pc;
-+@@ -3336,75 +3349,91 @@
++@@ -3336,75 +3349,89 @@
 +              * gives it the protection its remaining pages need. */
 +             host_page = (char *)pw_wine_vm_host_page( (UINT_PTR)page, host_page_mask );
 +             if (mprotect_exec( host_page, host_page_size,
@@ -265,11 +265,9 @@ index 0000000..bade1a7
 ++    if (host_start < host_end &&
 ++        anon_mmap_fixed( host_start, host_end - host_start, PROT_NONE, 0 ) == MAP_FAILED)
 ++    {
-++        /* The host may have discarded the interior before failing to
-++         * reserve it again. A later commit must restore its backing.
-++         * Only re-protect the partial edges that we still own. */
-++        set_page_vprot_bits( host_start, host_end - host_start, 0, VPROT_COMMITTED );
-++        host_prot_record( host_start, host_end - host_start, 0 );
+++        /* A failed discard must not publish a successful MEM_DECOMMIT.
+++         * Only the two partial edge pages may have been opened by the
+++         * clear above. Do not touch the interior after losing ownership. */
 ++        vm_stat_add( VM_STAT_DECOMMIT_FAILED, 1 );
 ++        if (base < host_start) mprotect_range( base, host_start - base, 0, 0 );
 ++        if (host_end < end) mprotect_range( host_end, end - host_end, 0, 0 );
@@ -315,7 +313,7 @@ index 0000000..bade1a7
 +         register_view( new_view );
 + 
 +         VIRTUAL_DEBUG_DUMP_VIEW( view );
-+@@ -5719,156 +5748,197 @@
++@@ -5719,156 +5746,194 @@
 + }
 + 
 + 
@@ -392,13 +390,10 @@ index 0000000..bade1a7
 +             }
 +             else
 +             {
-++#ifdef __PROSPERO__
-++                /* Compute protection with the watch cleared, but only
-++                 * record the write after the host accepts the change. */
-++                if (mprotect_range( page, host_page_size, 0, VPROT_WRITEWATCH )) goto failed_repair;
-++                set_page_vprot_bits( page, host_page_size, 0, VPROT_WRITEWATCH );
-++#else
 +                 set_page_vprot_bits( page, host_page_size, 0, VPROT_WRITEWATCH );
+++#ifdef __PROSPERO__
+++                if (mprotect_range( page, host_page_size, 0, 0 )) goto failed_repair;
+++#else
 +                 mprotect_range( page, host_page_size, 0, 0 );
 ++#endif
 +             }

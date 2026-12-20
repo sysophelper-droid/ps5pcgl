@@ -1,34 +1,17 @@
-From d724caf7889e09b4d52a010ed3dbbad429c467ea Mon Sep 17 00:00:00 2001
+From d683888af4a4ab233b4de1d322e64d2826574e3b Mon Sep 17 00:00:00 2001
 From: sysophelper <sysophelper@gmail.com>
 Date: Sun, 20 Dec 2026 02:15:39 +0100
 Subject: [PATCH] ps5pcgl: save flexible memory and release BeamNG section
  descriptors
 
 ---
- native/pw_cef_budget.h                        |   3 +-
  native/pw_cef_frames.h                        |  41 +++
- native/wine64_main.c                          |  37 ++-
- tests/test_pw_cef_budget.c                    |  10 +-
- ...release-beamng-anonymous-section-fds.patch | 265 ++++++++++++++++++
- 5 files changed, 341 insertions(+), 15 deletions(-)
+ native/wine64_main.c                          |  31 +-
+ ...release-beamng-anonymous-section-fds.patch | 264 ++++++++++++++++++
+ 3 files changed, 330 insertions(+), 6 deletions(-)
  create mode 100644 native/pw_cef_frames.h
  create mode 100644 wine/patches/1298-server-release-beamng-anonymous-section-fds.patch
 
-diff --git a/native/pw_cef_budget.h b/native/pw_cef_budget.h
-index 262013d..a6da4e5 100644
---- a/native/pw_cef_budget.h
-+++ b/native/pw_cef_budget.h
-@@ -19,8 +19,9 @@ static inline int pw_cef_profile(const char *exe, const char *children, const ch
-     if (strcmp(leaf, "beamng.drive.x64.exe")) return 0;
-     /* The five debug slots may all be taken (BeamNG with PW_CPU_CORES).
-      * Set Wine 1132's guard before the profile applies explicit overrides. */
-+    /* Only the title can set PS5PCGL_* (outside the debug env families). */
-     if (!put || put("WINE_PS5_CACHED_FILES", "16", 1) || put("WINE_PS5_PARK_FILES", "24", 1) ||
--        put("PW_SAFE_SUSPEND", "1", 0)) return -1;
-+        put("PW_SAFE_SUSPEND", "1", 0) || put("PS5PCGL_BEAMNG_SECTIONS", "1", 1)) return -1;
-     return 1;
- }
- 
 diff --git a/native/pw_cef_frames.h b/native/pw_cef_frames.h
 new file mode 100644
 index 0000000..653884f
@@ -77,7 +60,7 @@ index 0000000..653884f
 +}
 +#endif
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index 7e57ed3..f105634 100644
+index 7e57ed3..efb7d9a 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
 @@ -39,6 +39,7 @@
@@ -149,19 +132,6 @@ index 7e57ed3..f105634 100644
      PS5LOG_LOG("PW_WINE64 loading done by=%s spinner_steps=%u", by, loading->step);
  }
  
-@@ -2319,9 +2331,9 @@ int main(int argc, char **argv)
-         return 1;
-     }
- #endif
--    /* Only the validated overlay profile can start the switch worker,
--     * even if the title inherited the flag or started without a profile. */
--    if (unsetenv("PW_PAD_SWITCH")) {
-+    /* Only a validated profile may enable the switch worker or the
-+     * BeamNG section policy. Clear inherited flags even on a bare path. */
-+    if (unsetenv("PW_PAD_SWITCH") || unsetenv("PS5PCGL_BEAMNG_SECTIONS")) {
-         leave_game("start-failed");
-         return 1;
-     }
 @@ -2821,8 +2833,15 @@ int main(int argc, char **argv)
              session_hid = &hid;
          }
@@ -180,40 +150,12 @@ index 7e57ed3..f105634 100644
              if (storage != MAP_FAILED &&
                  pw_wine_frame_box_init(&frames, storage, PW_WINE64_MAX_FRAME) == 0) {
                  frame_shown = storage + PW_WINE64_MAX_FRAME;
-diff --git a/tests/test_pw_cef_budget.c b/tests/test_pw_cef_budget.c
-index 1d37f95..bc29116 100644
---- a/tests/test_pw_cef_budget.c
-+++ b/tests/test_pw_cef_budget.c
-@@ -7,9 +7,9 @@
- static int calls, fail_at;
- static int put(const char *name, const char *value, int replace)
- {
--    static const char *names[] = { "WINE_PS5_CACHED_FILES", "WINE_PS5_PARK_FILES", "PW_SAFE_SUSPEND" };
--    static const char *values[] = { "16", "24", "1" };
--    assert(calls < 3 && replace == (calls < 2));
-+    static const char *names[] = { "WINE_PS5_CACHED_FILES", "WINE_PS5_PARK_FILES", "PW_SAFE_SUSPEND", "PS5PCGL_BEAMNG_SECTIONS" };
-+    static const char *values[] = { "16", "24", "1", "1" };
-+    assert(calls < 4 && replace == (calls != 2));
-     assert(!strcmp(name, names[calls]) && !strcmp(value, values[calls]));
-     return ++calls == fail_at ? -1 : 0;
- }
-@@ -231,8 +231,8 @@ int main(void)
-     assert(!pw_cef_profile(exe, "10", "1", put));
-     assert(!pw_cef_profile(exe, "1", "0", put));
-     assert(!calls);
--    assert(pw_cef_profile("Bin64/BEAMNG.DRIVE.X64.EXE", "1", "1", put) == 1 && calls == 3);
--    for (fail_at = 1; fail_at <= 3; fail_at++) {
-+    assert(pw_cef_profile("Bin64/BEAMNG.DRIVE.X64.EXE", "1", "1", put) == 1 && calls == 4);
-+    for (fail_at = 1; fail_at <= 4; fail_at++) {
-         calls = 0;
-         assert(pw_cef_profile(exe, "1", "1", put) == -1 && calls == fail_at);
-     }
 diff --git a/wine/patches/1298-server-release-beamng-anonymous-section-fds.patch b/wine/patches/1298-server-release-beamng-anonymous-section-fds.patch
 new file mode 100644
-index 0000000..46c0a1c
+index 0000000..100d151
 --- /dev/null
 +++ b/wine/patches/1298-server-release-beamng-anonymous-section-fds.patch
-@@ -0,0 +1,265 @@
+@@ -0,0 +1,264 @@
 +From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 +From: sysophelper <sysophelper@gmail.com>
 +Date: Sun, 20 Dec 2026 01:14:00 +0000
@@ -277,7 +219,7 @@ index 0000000..46c0a1c
 +     /* There is no memfd on the PS5, so a temp file lives on the console's
 +      * storage: every write through a view dirties the page cache of an
 +      * unlinked file, and closing the last fd of one was seen to block for
-+@@ -443,21 +448,60 @@
++@@ -443,21 +448,59 @@
 +     {
 +         if (!ftruncate( fd, length ))
 +         {
@@ -306,13 +248,12 @@ index 0000000..46c0a1c
 ++static int ps5_transient_section( int enabled, int has_file, int has_name, unsigned int flags )
 ++{
 ++    return enabled && !has_file && !has_name && (flags & SEC_COMMIT) &&
-++           !(flags & (SEC_IMAGE | SEC_FILE | SEC_RESERVE)) &&
-++           pw_small_sections_env_on( getenv( "PS5PCGL_BEAMNG_SECTIONS" ) );
+++           !(flags & (SEC_IMAGE | SEC_FILE | SEC_RESERVE));
 ++}
 ++
 ++/* Serialized by the Wine server. View sizes include aliases; they are
 ++ * not an estimate of resident bytes. No addresses or paths. */
-++static unsigned int ps5_section_fds, ps5_views, ps5_view_events, ps5_view_underflows;
+++static unsigned int ps5_section_fds, ps5_views, ps5_view_events;
 ++static mem_size_t ps5_view_bytes;
 ++
 ++static void ps5_note_view( mem_size_t size, int add )
@@ -324,13 +265,13 @@ index 0000000..46c0a1c
 ++    }
 ++    else
 ++    {
-++        if (!ps5_views || ps5_view_bytes < size) ps5_view_underflows++;
-++        if (ps5_views) ps5_views--;
-++        ps5_view_bytes = ps5_view_bytes >= size ? ps5_view_bytes - size : 0;
+++        assert( ps5_views && ps5_view_bytes >= size );
+++        ps5_views--;
+++        ps5_view_bytes -= size;
 ++    }
 ++    if (++ps5_view_events == 1 || !(ps5_view_events % 128))
-++        fprintf( stderr, "wine-ps5: anonymous fds=%u views=%u view_kib=%llu events=%u underflows=%u\n",
-++                 ps5_section_fds, ps5_views, (unsigned long long)(ps5_view_bytes >> 10), ps5_view_events, ps5_view_underflows );
+++        fprintf( stderr, "wine-ps5: anonymous fds=%u views=%u view_kib=%llu events=%u\n",
+++                 ps5_section_fds, ps5_views, (unsigned long long)(ps5_view_bytes >> 10), ps5_view_events );
 ++}
 ++#endif
 + 
@@ -338,7 +279,7 @@ index 0000000..46c0a1c
 + struct memory_view *find_mapped_view( struct process *process, client_ptr_t base )
 + {
 +     struct memory_view *view;
-+@@ -542,10 +586,13 @@
++@@ -542,10 +585,13 @@
 +     return 0;
 + }
 + 
@@ -352,7 +293,7 @@ index 0000000..46c0a1c
 +     if (view->shared) release_object( view->shared );
 +     list_remove( &view->entry );
 +     free( view );
-+@@ -1184,10 +1231,11 @@
++@@ -1184,10 +1230,11 @@
 +     mapping->ver_res     = NULL;
 +     mapping->exp_len     = 0;
 +     mapping->ver_len     = 0;
@@ -364,7 +305,7 @@ index 0000000..46c0a1c
 +     if (data->fd)
 +     {
 +         const unsigned int sharing = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-+@@ -1235,10 +1283,11 @@
++@@ -1235,10 +1282,11 @@
 +             if (!grow_file( unix_fd, mapping->size )) goto error;
 +         }
 +     }
@@ -376,7 +317,7 @@ index 0000000..46c0a1c
 +             set_error( STATUS_INVALID_PARAMETER );
 +             return false;
 +         }
-+@@ -1246,14 +1295,22 @@
++@@ -1246,14 +1294,22 @@
 +         mapping->size = round_size( mapping->size, page_mask );
 + #ifdef __PROSPERO__
 +         if (data->ps5_small && (unix_fd = create_section_stand_in( mapping->size )) != -1) mapping->ps5_direct = 1;
@@ -401,7 +342,7 @@ index 0000000..46c0a1c
 +         if (current && ps5_children_remote( current->process ))
 +         {
 +             mapping->ps5_remote_section = 1;
-+@@ -1308,10 +1365,14 @@
++@@ -1308,10 +1364,14 @@
 +     {
 +         name->str = view->name;
 +         name->len = view->namelen;
@@ -416,7 +357,7 @@ index 0000000..46c0a1c
 +     return 1;
 + }
 + 
-+@@ -1432,10 +1493,11 @@
++@@ -1432,10 +1492,11 @@
 +         release_object( mapping->fd );
 +     }
 +     if (mapping->committed) release_object( mapping->committed );
@@ -428,7 +369,7 @@ index 0000000..46c0a1c
 +     free( mapping->exp_name );
 +     free( mapping->ver_res );
 + }
-+@@ -1706,10 +1768,14 @@
++@@ -1706,10 +1767,14 @@
 +     if (!(data.flags = get_mapping_flags( req->file_handle, req->flags )))
 +     {
 +         if (params.root) release_object( params.root );
@@ -443,7 +384,7 @@ index 0000000..46c0a1c
 +         if (!(file = get_file_obj( current->process, req->file_handle, req->file_access )))
 +         {
 +             if (params.root) release_object( params.root );
-+@@ -1827,11 +1893,20 @@
++@@ -1827,11 +1892,20 @@
 +         view->base      = req->base;
 +         view->size      = req->size;
 +         view->start     = req->start;
@@ -465,7 +406,7 @@ index 0000000..46c0a1c
 +         add_process_view( current, view );
 + #ifdef __PROSPERO__
 +         if (ps5_children_remote( current->process )) ps5_children_census_note( PS5_CENSUS_SECTION_VIEW );  /* 1232 */
-+@@ -1867,10 +1942,13 @@
++@@ -1867,10 +1941,13 @@
 +         view->base      = req->base;
 +         view->size      = req->size;
 +         view->flags     = mapping->flags;

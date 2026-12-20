@@ -1,30 +1,30 @@
-From 704376e5294649797b4c08956ad4d67500d11330 Mon Sep 17 00:00:00 2001
+From 052acd96bec722f3c2cd8b8473ca607628abb6f4 Mon Sep 17 00:00:00 2001
 From: sysophelper <sysophelper@gmail.com>
 Date: Sat, 19 Dec 2026 19:24:45 +0100
 Subject: [PATCH] ps5pcgl: slice repeated large USB watch scans in the BeamNG
  CEF profile (Wine 1294)
 
 ---
- ...rver-ps5-slice-large-usb-watch-scans.patch | 301 ++++++++++++++++++
- 1 file changed, 301 insertions(+)
+ ...rver-ps5-slice-large-usb-watch-scans.patch | 283 ++++++++++++++++++
+ 1 file changed, 283 insertions(+)
  create mode 100644 wine/patches/1294-server-ps5-slice-large-usb-watch-scans.patch
 
 diff --git a/wine/patches/1294-server-ps5-slice-large-usb-watch-scans.patch b/wine/patches/1294-server-ps5-slice-large-usb-watch-scans.patch
 new file mode 100644
-index 0000000..d69f475
+index 0000000..1813fc8
 --- /dev/null
 +++ b/wine/patches/1294-server-ps5-slice-large-usb-watch-scans.patch
-@@ -0,0 +1,301 @@
+@@ -0,0 +1,283 @@
 +From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 +From: sysophelper <sysophelper@gmail.com>
 +Date: Sat, 19 Dec 2026 18:24:45 +0000
 +Subject: [PATCH] server: split recurring large USB directory scans into short
 + turns on PS5.
 +
-+In a BeamNG.drive CEF profile a synchronous scan of 16847 USB entries occupied the server for about 0.8 seconds at a time. For recurring scans in this profile, walk large trees in batches. A single owner holds at most one stream. Keep the last complete snapshot until the new one is ready and drop pending work on resource failures, relocation or close. Initial listings, small trees and other profiles keep the old scheduling. No change off PS5.
++In a BeamNG.drive CEF profile a synchronous scan of 16847 USB entries occupied the server for about 0.8 seconds at a time. For recurring scans in this profile, walk large trees in batches. A single owner holds at most one stream. Keep the last complete snapshot until the new one is ready and drop pending work on errors, relocation or close. Initial listings, small trees and other profiles keep the old scheduling. No change off PS5.
 +---
-+ server/change.c | 165 ++++++++++++++++++++++++++++++++++++++++++++++++
-+ 1 file changed, 165 insertions(+)
++ server/change.c | 147 ++++++++++++++++++++++++++++++++++++++++++++++++
++ 1 file changed, 147 insertions(+)
 +
 +diff --git a/server/change.c b/server/change.c
 +index 95b7658..2f9c463 100644
@@ -89,7 +89,7 @@ index 0000000..d69f475
 + 
 + static int poll_add_item( struct poll_item **items, unsigned int *count, unsigned int *size,
 +                           const char *path, const struct stat *st )
-+@@ -1429,42 +1443,192 @@ static int poll_list( struct dir *dir, struct poll_item **items, unsigned int *c
++@@ -1429,42 +1443,174 @@ static int poll_list( struct dir *dir, struct poll_item **items, unsigned int *c
 +         *items = NULL;
 +         *count = 0;
 +         return -1;
@@ -146,7 +146,6 @@ index 0000000..d69f475
 ++        size_t len;
 ++        int ret;
 ++
-++        if (s->count >= POLL_MAX_ITEMS) return 1;
 ++        if (!s->stream)
 ++        {
 ++            if (s->relative)
@@ -166,7 +165,7 @@ index 0000000..d69f475
 ++            {
 ++                int err = errno;
 ++                poll_slice_close( s );
-++                if (pw_dir_poll_incomplete( err )) return -1;
+++                if (err != ENOENT && err != ENOTDIR) return -1;
 ++            }
 ++            continue;
 ++        }
@@ -184,28 +183,11 @@ index 0000000..d69f475
 ++        child = full + strlen( s->base ) + 1;
 ++        if (!lstat( full, &st ))
 ++            ret = poll_add_item( &s->items, &s->count, &s->capacity, child, &st ) ? 0 : -1;
-++        else ret = 0; /* skip inaccessible and vanished entries as in poll_scan */
+++        else ret = errno == ENOENT || errno == ENOTDIR ? 0 : -1;
 ++        free( full );
 ++        if (ret) return ret;
 ++    } while (++turns < PS5_SLICE_ENTRIES && poll_elapsed_us( start ) < PS5_SLICE_US);
 ++    return 0;
-++}
-++
-++/* Directory changes between turns can return a path twice. Compare
-++ * each path once, freeing only the duplicate path allocations. */
-++static void poll_slice_sort( struct poll_slice *s )
-++{
-++    unsigned int i, kept = 0;
-++    if (!s->count) return;
-++    qsort( s->items, s->count, sizeof(*s->items), poll_compare );
-++    for (i = 0; i < s->count; i++)
-++    {
-++        if (kept && !strcmp( s->items[kept - 1].path, s->items[i].path ))
-++            free( s->items[i].path );
-++        else
-++            s->items[kept++] = s->items[i];
-++    }
-++    s->count = kept;
 ++}
 ++
 ++static void poll_slice_list( struct poll_watch *watch )
@@ -237,7 +219,7 @@ index 0000000..d69f475
 ++    }
 ++    if (result > 0)
 ++    {
-++        poll_slice_sort( s );
+++        if (s->items) qsort( s->items, s->count, sizeof(*s->items), poll_compare );
 ++        poll_compare_lists( watch->dir, watch->items, watch->count, s->items, s->count );
 ++        poll_free_items( watch->items, watch->count );
 ++        watch->items = s->items;
@@ -282,7 +264,7 @@ index 0000000..d69f475
 + 
 + static long long poll_budget_us(void)
 + {
-+@@ -1615,32 +1779,33 @@ static void vnode_remove( struct poll_watch *watch )
++@@ -1615,32 +1761,33 @@ static void vnode_remove( struct poll_watch *watch )
 +     /* a descriptor closed since (a dismounted volume) took its event with it, and its number may be another's */
 +     if (get_fd_fixed_unix_fd( watch->dir->fd ) == watch->vnode)
 +     {

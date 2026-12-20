@@ -1,4 +1,4 @@
-From 5edc6ef0058a5d1ee29d11737f3b251a45213dbd Mon Sep 17 00:00:00 2001
+From 927e7d5dcc8ef783e8e0bb266c750e52d1addb26 Mon Sep 17 00:00:00 2001
 From: sysophelper <sysophelper@gmail.com>
 Date: Sun, 20 Dec 2026 03:28:07 +0100
 Subject: [PATCH] ps5pcgl: count live Wine views and monitor BeamNG renderer
@@ -10,20 +10,20 @@ Subject: [PATCH] ps5pcgl: count live Wine views and monitor BeamNG renderer
  native/child/pw_child_dmem_ps5.h              |   3 +
  native/pw_cef_budget.h                        |   1 +
  native/pw_children_run.c                      |  21 +++-
- native/wine64_main.c                          |   6 +-
+ native/wine64_main.c                          |   9 +-
  tests/test_pw_cef_budget.c                    |   2 +
  tests/test_pw_child_refusal.c                 |   7 ++
- tests/test_pw_children_budget.c               |  24 +++-
+ tests/test_pw_children_budget.c               |  19 +++-
  tests/test_pw_children_run.c                  |   5 +-
  .../1299-ntdll-ps5-count-live-views.patch     | 103 ++++++++++++++++++
- wine/ps5/children/pw_children_budget.h        |  14 ++-
+ wine/ps5/children/pw_children_budget.h        |  16 ++-
  wine/ps5/children/pw_children_dmem.h          |   8 ++
  wine/ps5/children/pw_children_wire.h          |  11 +-
- 14 files changed, 206 insertions(+), 25 deletions(-)
+ 14 files changed, 204 insertions(+), 27 deletions(-)
  create mode 100644 wine/patches/1299-ntdll-ps5-count-live-views.patch
 
 diff --git a/native/child/pw_child.c b/native/child/pw_child.c
-index fb8d2f3..3347fd5 100644
+index fb8d2f3..2336ec0 100644
 --- a/native/child/pw_child.c
 +++ b/native/child/pw_child.c
 @@ -510,7 +510,7 @@ static void report_memory(void)
@@ -53,7 +53,7 @@ index fb8d2f3..3347fd5 100644
          memory.heap = m[4];
      }
 -    if (start.virtual_stats && start.virtual_stats(v, 8) >= 2) memory.mappings = v[1] > v[0] ? 0 : v[0] - v[1];
-+    memory.mappings = pw_children_mapping_estimate(start.virtual_stats);
++    memory.mappings = pw_children_live_views(start.virtual_stats);
      pthread_mutex_lock(&threads_lock);
      memory.threads = thread_count;
      if (renderer) memory.reserved = pw_children_rr_counts(rr_ok, rr_fifo, rr_other, rr_failed);
@@ -113,10 +113,10 @@ index f68f18e..d6bb80e 100644
  int pw_child_dmem_ps5_refused(void);
  
 diff --git a/native/pw_cef_budget.h b/native/pw_cef_budget.h
-index a6da4e5..f9e7b7c 100644
+index 262013d..879840f 100644
 --- a/native/pw_cef_budget.h
 +++ b/native/pw_cef_budget.h
-@@ -76,6 +76,7 @@ static inline unsigned pw_cef_renderer_flags(const struct pw_children_spawn *s)
+@@ -75,6 +75,7 @@ static inline unsigned pw_cef_renderer_flags(const struct pw_children_spawn *s)
          if (!strcmp(a, "--disable-gpu")) flags |= 2;
          if (!strcmp(a, "--disable-gpu-compositing")) flags |= 4;
          if (!strcmp(a, "--log-severity=disable")) flags |= 8;
@@ -125,7 +125,7 @@ index a6da4e5..f9e7b7c 100644
      return flags;
  }
 diff --git a/native/pw_children_run.c b/native/pw_children_run.c
-index f3d2b9b..fab9b6a 100644
+index f3d2b9b..2222fc0 100644
 --- a/native/pw_children_run.c
 +++ b/native/pw_children_run.c
 @@ -54,7 +54,7 @@ typedef struct Child {
@@ -162,7 +162,7 @@ index f3d2b9b..fab9b6a 100644
      }
      pthread_mutex_unlock(&lock);
 +    if (report_id)
-+        say("PW_CEF renderer=%u direct_kib=%llu limit_refused=%u system_refused=%u mappings=%lld",
++        say("PW_CEF renderer=%u direct_kib=%llu limit_refused=%u system_refused=%u views=%lld",
 +            report_id, (unsigned long long)(memory.dmem >> 10), !!(pressure & PW_CHILDREN_MEMORY_LIMIT_REFUSED),
 +            !!(pressure & PW_CHILDREN_MEMORY_SYSTEM_REFUSED),
 +            memory.mappings == UINT64_MAX ? -1ll : (long long)memory.mappings);
@@ -182,7 +182,7 @@ index f3d2b9b..fab9b6a 100644
          pthread_mutex_unlock(&lock);
          if (!role) say("PW_CHILDREN start refused program=%08x class=%s reason=%s running=%u starts=%u files=%d shm=%d "
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index f105634..8a7f8b2 100644
+index efb7d9a..3acf5cf 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
 @@ -1510,9 +1510,7 @@ static uint32_t children_direct_free_mib(void)
@@ -192,21 +192,25 @@ index f105634..8a7f8b2 100644
 -    uint64_t v[2] = { 0, 0 };
 -    if (!children_start || !children_start->virtual_stats || children_start->virtual_stats(v, 2) < 2) return UINT64_MAX;
 -    return pw_children_live_mappings(v[0], v[1]);
-+    return children_start ? pw_children_mapping_estimate(children_start->virtual_stats) : UINT64_MAX;
++    return children_start ? pw_children_live_views(children_start->virtual_stats) : UINT64_MAX;
  }
  
  /* P2: everything a started program runs ends before the title leaves (STOP, then SIGKILL). */
-@@ -3987,6 +3985,8 @@ int main(int argc, char **argv)
-             if (start.virtual_stats && (cef_budget > 0 || tick % 300 == 0)) {
-                 static uint64_t fixed, decommit, retry;
-                 unsigned n = start.virtual_stats(v, 16);
-+                if (cef_budget > 0 && tick % 300 == 0 && n > PW_CHILDREN_LIVE_VIEW_INDEX)
-+                    PS5LOG_LOG("PW_CEF views=%llu", (unsigned long long)v[PW_CHILDREN_LIVE_VIEW_INDEX]);
-                 if (cef_budget > 0 && n >= 12 && (fixed != v[9] || decommit != v[10] || retry != v[11])) {
-                     fixed = v[9];
-                     decommit = v[10];
+@@ -4000,9 +3998,10 @@ int main(int argc, char **argv)
+                 static uint64_t faults_logged;
+ 
+                 PS5LOG_LOG("PW_WINE64 mmap=%llu munmap=%llu mprotect=%llu skipped=%llu "
+-                           "faults=%llu images=%llu",
++                           "faults=%llu images=%llu views=%llu",
+                            (unsigned long long)v[0], (unsigned long long)v[1], (unsigned long long)v[2],
+-                           (unsigned long long)v[4], (unsigned long long)v[5], (unsigned long long)v[6]);
++                           (unsigned long long)v[4], (unsigned long long)v[5], (unsigned long long)v[6],
++                           (unsigned long long)v[PW_CHILDREN_LIVE_VIEW_INDEX]);
+                 /* Where the faults are, when there were more since the last
+                  * line: the pages counted most (Wine patch 0545). kind 0
+                  * read, 1 write, 8 execute; result 1 resolved, 2 access
 diff --git a/tests/test_pw_cef_budget.c b/tests/test_pw_cef_budget.c
-index bc29116..696d6d1 100644
+index 1d37f95..39ab344 100644
 --- a/tests/test_pw_cef_budget.c
 +++ b/tests/test_pw_cef_budget.c
 @@ -266,6 +266,8 @@ int main(void)
@@ -244,10 +248,10 @@ index d3ccde8..c7f2130 100644
          assert(!book.used && book.refusals == 1000 && book.over_cap == (kernel ? 0u : 1000u));
      }
 diff --git a/tests/test_pw_children_budget.c b/tests/test_pw_children_budget.c
-index ec0b269..427f96f 100644
+index ec0b269..4d3a628 100644
 --- a/tests/test_pw_children_budget.c
 +++ b/tests/test_pw_children_budget.c
-@@ -7,6 +7,19 @@
+@@ -7,6 +7,20 @@
  #include <stdio.h>
  #include <string.h>
  
@@ -261,32 +265,27 @@ index ec0b269..427f96f 100644
 +static unsigned int live_stats(uint64_t *v, unsigned int n)
 +{
 +    old_stats(v, n);
-+    if (n > 12) v[12] = 1073;
-+    return 13;
++    assert(n == 13);
++    v[12] = 1073;
++    return n;
 +}
  static void test_max_running(void)
  {
      assert(pw_children_max_running(NULL) == 4 && pw_children_max_running("") == 4);
-@@ -80,8 +93,15 @@ static void test_pages(void)
+@@ -80,8 +94,9 @@ static void test_pages(void)
      assert(pw_children_pt_estimate(UINT64_MAX, maps, 3) == 1000);
      const uint64_t huge[] = { UINT64_MAX - 1 };
      assert(pw_children_pt_estimate(5, huge, 1) == PW_CHILDREN_UNKNOWN - 1);
 -    assert(pw_children_live_mappings(10, 4) == 6);
 -    assert(pw_children_live_mappings(4, 10) == UINT64_MAX);
-+    struct pw_children_start_state s = fine();
-+    assert(pw_children_mapping_estimate(NULL) == UINT64_MAX);
-+    assert(pw_children_mapping_estimate(old_stats) == 106316);
-+    uint64_t estimate = pw_children_mapping_estimate(live_stats);
-+    assert(estimate == 106316);
-+    s.pt_estimate = pw_children_pt_estimate(estimate, NULL, 0);
-+    assert(pw_children_start_verdict(&s) == PW_CHILDREN_START_PAGES);
-+    s.pt_estimate = pw_children_pt_estimate(0, &estimate, 1);
-+    assert(pw_children_start_verdict(&s) == PW_CHILDREN_START_PAGES);
++    assert(pw_children_live_views(NULL) == UINT64_MAX);
++    assert(pw_children_live_views(old_stats) == UINT64_MAX);
++    assert(pw_children_live_views(live_stats) == 1073);
  }
  
  static void test_census(void)
 diff --git a/tests/test_pw_children_run.c b/tests/test_pw_children_run.c
-index 978fc39..4c343b0 100644
+index 978fc39..6c4fe95 100644
 --- a/tests/test_pw_children_run.c
 +++ b/tests/test_pw_children_run.c
 @@ -197,13 +197,13 @@ static void *fake_loader(void *arg)
@@ -309,20 +308,20 @@ index 978fc39..4c343b0 100644
      assert(logged("progress=1 state=1 requests=10 idle_ms=20"));
      assert(logged("cpu_ms=4300 floor=740 rr=27 fifo=24 other=2 errors=1"));
      assert(logged("PW_CEF role=4 id=1 dmem_refused=1"));
-+    assert(logged("PW_CEF renderer=1 direct_kib=65536 limit_refused=1 system_refused=0 mappings=1234"));
++    assert(logged("PW_CEF renderer=1 direct_kib=65536 limit_refused=1 system_refused=0 views=1234"));
      assert(pw_children_rr_counts(256,300,512,999) == UINT32_MAX);
      server.process[0].idle_ms = PW_CHILDREN_CENSUS_NEVER;
      assert(!pw_children_run_cef_active(&server));
 diff --git a/wine/patches/1299-ntdll-ps5-count-live-views.patch b/wine/patches/1299-ntdll-ps5-count-live-views.patch
 new file mode 100644
-index 0000000..806c24f
+index 0000000..36b2430
 --- /dev/null
 +++ b/wine/patches/1299-ntdll-ps5-count-live-views.patch
 @@ -0,0 +1,103 @@
 +From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 +From: sysophelper <sysophelper@gmail.com>
 +Date: Sun, 20 Dec 2026 02:23:00 +0000
-+Subject: [PATCH] ntdll: export live PS5 Wine views for BeamNG diagnostics.
++Subject: [PATCH] ntdll: export live PS5 Wine views for child admission.
 +
 +Track actual entries in the virtual address tree, including splits and
 +merges. Preserve all earlier counters and avoid locks in observers.
@@ -340,7 +339,7 @@ index 0000000..806c24f
 +        VM_STAT_IMAGE_MPROTECT,
 + #ifdef __PROSPERO__
 +        VM_STAT_FIXED_FAILED, VM_STAT_DECOMMIT_FAILED, VM_STAT_RETRY_FAILED,
-++       VM_STAT_LIVE_VIEWS, /* index 12, for diagnostics only */
+++       VM_STAT_LIVE_VIEWS, /* index 12, for the title and helper admission estimates */
 + #endif
 +        VM_STAT_COUNT };
 + static ULONG64 vm_stats[VM_STAT_COUNT];
@@ -423,7 +422,7 @@ index 0000000..806c24f
 +      * page protection per 4 KiB page of 256 GiB would be 64 MiB of the title's memory. */
 +     if (ps5_gpu_high)
 diff --git a/wine/ps5/children/pw_children_budget.h b/wine/ps5/children/pw_children_budget.h
-index 9bd3c2a..92757a9 100644
+index 9bd3c2a..9c8246a 100644
 --- a/wine/ps5/children/pw_children_budget.h
 +++ b/wine/ps5/children/pw_children_budget.h
 @@ -151,7 +151,7 @@ static inline uint32_t pw_children_resident_mib( uint32_t title_mib, const uint6
@@ -431,27 +430,29 @@ index 9bd3c2a..92757a9 100644
  }
  
 -/* The page-table pool estimate: one entry per live host mapping of the title
-+/* The page-table pool estimate: one entry per estimated host mapping of the title
++/* The page-table pool estimate: one entry per live Wine view of the title
   * and of every running program (UINT64_MAX: not reported, adds nothing);
   * saturates below PW_CHILDREN_UNKNOWN. */
  static inline uint32_t pw_children_pt_estimate( uint64_t title_mappings, const uint64_t *child_mappings,
-@@ -169,11 +169,15 @@ static inline uint32_t pw_children_pt_estimate( uint64_t title_mappings, const u
+@@ -169,11 +169,17 @@ static inline uint32_t pw_children_pt_estimate( uint64_t title_mappings, const u
      return sum >= PW_CHILDREN_UNKNOWN ? PW_CHILDREN_UNKNOWN - 1 : (uint32_t)sum;
  }
  
 -/* Live host mappings from __wine_virtual_stats' mmap and munmap counters
 - * (UINT64_MAX when munmap ran ahead: not a figure). */
 -static inline uint64_t pw_children_live_mappings( uint64_t mmaps, uint64_t munmaps )
-+/* Keep the admission threshold in its original units. Failed calls and
-+ * fixed replacements can inflate this conservative proxy. Wine 1299's
-+ * live view count is a separate BeamNG diagnostic only. */
++/* Wine 1299 appends the virtual address tree size to __wine_virtual_stats.
++ * The first two counters count attempts, including failed and replacement
++ * maps. Never infer occupancy by subtracting them. A Wine view is still a
++ * proxy for page-table cost, not a physical page-table measurement. */
 +enum { PW_CHILDREN_LIVE_VIEW_INDEX = 12 };
-+static inline uint64_t pw_children_mapping_estimate( unsigned int (*read_stats)(uint64_t *, unsigned int) )
++static inline uint64_t pw_children_live_views( unsigned int (*read_stats)(uint64_t *, unsigned int) )
  {
 -    return munmaps > mmaps ? UINT64_MAX : mmaps - munmaps;
-+    uint64_t v[2] = { 0, 0 };
-+    if (!read_stats || read_stats( v, 2 ) < 2 || v[1] > v[0]) return UINT64_MAX;
-+    return v[0] - v[1];
++    uint64_t v[PW_CHILDREN_LIVE_VIEW_INDEX + 1];
++    if (!read_stats || read_stats( v, PW_CHILDREN_LIVE_VIEW_INDEX + 1 ) <= PW_CHILDREN_LIVE_VIEW_INDEX)
++        return UINT64_MAX;
++    return v[PW_CHILDREN_LIVE_VIEW_INDEX];
  }
  
  /* ---- the server's census (Wine patch 1162, pw_wineserver_children_census) ---- */
@@ -475,7 +476,7 @@ index e8f79af..13e4385 100644
   * PW_CHILD_DMEM_CAP_MIN_MIB..PW_CHILDREN_DMEM_MAX_MIB is the default slice. */
  static inline uint64_t pw_child_dmem_cap_bytes( int32_t handover_mib )
 diff --git a/wine/ps5/children/pw_children_wire.h b/wine/ps5/children/pw_children_wire.h
-index 8b90748..36c16b6 100644
+index 8b90748..64d3ea6 100644
 --- a/wine/ps5/children/pw_children_wire.h
 +++ b/wine/ps5/children/pw_children_wire.h
 @@ -107,7 +107,12 @@ _Static_assert( sizeof(struct pw_children_frame) == 24, "a control frame is part
@@ -500,7 +501,7 @@ index 8b90748..36c16b6 100644
 +    uint64_t dmem;          /* direct bytes in use (renderer: loader ledger, including heap) */
      uint64_t heap;          /* bytes of ntdll's heap */
 -    uint64_t mappings;      /* host mmaps minus munmaps: a page-table pool estimate */
-+    uint64_t mappings;      /* mmap minus munmap for the page-table guard */
++    uint64_t mappings;      /* live Wine views, used to estimate page-table usage */
      uint32_t threads;       /* Wine threads in the loader's table */
      uint32_t reserved;
  };

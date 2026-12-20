@@ -1,4 +1,4 @@
-From 8548987b5fc4e2cfe83ec8a95de4c77e721b5b87 Mon Sep 17 00:00:00 2001
+From 9b842e9d2db7a8eece15569c9b51810cc64176bb Mon Sep 17 00:00:00 2001
 From: sysophelper <sysophelper@gmail.com>
 Date: Sun, 20 Dec 2026 01:49:07 +0100
 Subject: [PATCH] ps5pcgl: slice SSD scans and filter BeamNG Vulkan present
@@ -73,7 +73,7 @@ index 8198a53..1d37f95 100644
      for (unsigned i = 0; i < sizeof(other)/sizeof(other[0]); i++) assert(!pw_cef_profile(other[i], "1", "1", put));
 diff --git a/wine/patches/1296-server-ps5-slice-large-beamng-watches-on-internal-storage.patch b/wine/patches/1296-server-ps5-slice-large-beamng-watches-on-internal-storage.patch
 new file mode 100644
-index 0000000..034b795
+index 0000000..b8bdf91
 --- /dev/null
 +++ b/wine/patches/1296-server-ps5-slice-large-beamng-watches-on-internal-storage.patch
 @@ -0,0 +1,95 @@
@@ -115,7 +115,7 @@ index 0000000..034b795
 + struct poll_watch
 + {
 +     struct list          entry;     /* entry in poll_watches, least recently listed first */
-+@@ -1576,27 +1577,38 @@
++@@ -1558,27 +1559,38 @@
 +         if (!(s->base = strdup( base ))) { free( s ); return; }
 +         poll_owner = watch;
 +         watch->slice = s;
@@ -138,7 +138,7 @@ index 0000000..034b795
 +     {
 ++        static unsigned int completed;
 ++        clock_gettime( CLOCK_MONOTONIC, &start );
-+         poll_slice_sort( s );
++         if (s->items) qsort( s->items, s->count, sizeof(*s->items), poll_compare );
 +         poll_compare_lists( watch->dir, watch->items, watch->count, s->items, s->count );
 +         poll_free_items( watch->items, watch->count );
 +         watch->items = s->items;
@@ -155,7 +155,7 @@ index 0000000..034b795
 +     poll_slice_drop( watch );
 + }
 + 
-+@@ -1607,13 +1619,15 @@
++@@ -1589,13 +1601,15 @@
 + {
 +     struct dir *dir = watch->dir;
 +     struct poll_item *items;
