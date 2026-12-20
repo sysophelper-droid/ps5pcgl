@@ -1362,6 +1362,7 @@ static void net_epic_status(void *context, UiEpic *out)
     NetOps *o = context;
     EpicAccountStatus *s = &o->epic_status;
     epic_account_status(o->epic, s);
+    out->session_ready = s->state == PROVIDER_AUTH_SIGNED_IN && epic_account_ready(o->epic);
     out->state = (uint8_t)s->state; out->phase = (uint8_t)s->phase; out->error = (uint8_t)s->error; out->sync = (uint8_t)s->sync;
     out->storage = (uint8_t)s->storage; out->expires_at = s->expires_at; out->synchronized_at = s->synchronized_at;
     out->games = s->games; out->dlc = s->dlc; out->unsupported = s->unsupported; out->attached = s->attached;
@@ -1392,6 +1393,7 @@ static void net_gog_status(void *context, UiGog *out)
     NetOps *o = context;
     GogAccountStatus *s = &o->gog_status;
     gog_account_status(o->gog, s);
+    out->session_ready = s->state == PROVIDER_AUTH_SIGNED_IN && gog_account_ready(o->gog);
     out->state = (uint8_t)s->state; out->phase = (uint8_t)s->phase; out->error = (uint8_t)s->error; out->sync = (uint8_t)s->sync;
     out->storage = (uint8_t)s->storage; out->expires_at = s->expires_at; out->synchronized_at = s->synchronized_at;
     out->games = s->games; out->dlc = s->dlc; out->unsupported = s->unsupported; out->attached = s->attached;

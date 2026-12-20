@@ -5,7 +5,7 @@
  * the zip pinned in this build (src/runtime_pin_data.h, written by scripts/runtime_build.py publish) is downloaded
  * from github.com/<owner>/<repo>/releases/download/runtime-<version>/<zip>, checked against the pinned SHA-256,
  * extracted to <runtime root>/.staging-<version>, every file checked against the pinned manifest, then renamed to
- * <runtime root>/pw-<version> (and runtime/gbe/<tag>). Other pw-* folders stay for rollback; a pw-<version> of another
+ * <runtime root>/pw-<version> (and runtime/gbe/<tag>). Pruning keeps the previous release and fallback; a pw-<version> of another
  * build (STATE_OTHER, e.g. a Mac deploy) is kept as <runtime root>/.kept-pw-<version>, a corrupt one is dropped. A job
  * cut during the commit (journal <root>/.commit-<version>) is rolled back as a pair at the next status or job. Known
  * limit: folders are 0777 and files 0644/0755, as the tested deploy from a Mac made them; the runtime runs inside this
@@ -37,7 +37,8 @@ const RuntimeFetchPin *runtime_fetch_pin(void);
 
 /* ---- status of the pinned runtime -------------------------------------------------------- */
 /* QUICK: manifest digests + every file's presence and size; FULL: + SHA-256 of every file and no file outside the manifests. */
-enum {RUNTIME_FETCH_QUICK=0,RUNTIME_FETCH_FULL=1};
+/* STARTUP: QUICK plus bounded cleanup of committed installs on the delayed worker only. */
+enum {RUNTIME_FETCH_QUICK=0,RUNTIME_FETCH_FULL=1,RUNTIME_FETCH_STARTUP=2};
 enum {
     RUNTIME_FETCH_STATE_OK=0,
     RUNTIME_FETCH_STATE_MISSING=1,  /* no pw-<version> folder */
@@ -60,6 +61,8 @@ int runtime_fetch_status(unsigned mode,RuntimeFetchStatus *out);
 /* Bytes a download job would fetch / unpack after the last status or job of this process: only the parts that are not OK;
  * both parts (the most a repair fetches) when everything is OK or nothing was checked yet. Any thread. */
 void runtime_fetch_needed(uint64_t *download,uint64_t *unpacked);
+/* Cached preflight of the last status (worker): 0 eligible, E_SPACE or another error blocks unattended downloads. */
+int runtime_fetch_auto_error(void);
 
 /* ---- download / repair job ------------------------------------------------------------------ */
 enum {
@@ -77,12 +80,13 @@ enum {
 };
 enum {
     RUNTIME_FETCH_REPAIR=1,         /* FULL check first; download only when it fails (default: QUICK check) */
-    RUNTIME_FETCH_FORCE=2           /* download and replace even when the check passes */
+    RUNTIME_FETCH_FORCE=2,          /* download and replace even when the check passes */
+    RUNTIME_FETCH_AUTO=4            /* never replace another build, even if it appeared after the status check */
 };
 enum {RUNTIME_FETCH_PART_RUNTIME=1u,RUNTIME_FETCH_PART_TEMPLATE=2u};   /* the template alone needs no app restart */
 typedef void (*RuntimeFetchStageFn)(void *ctx,int stage);
 typedef struct {
-    unsigned flags;                 /* RUNTIME_FETCH_REPAIR | RUNTIME_FETCH_FORCE */
+    unsigned flags;                 /* RUNTIME_FETCH_REPAIR | RUNTIME_FETCH_FORCE or RUNTIME_FETCH_AUTO */
     atomic_int *cancel;             /* may be NULL */
     ReleaseFetchProgress progress;  /* bytes of the current stage (download, extract, verify); may be NULL */
     RuntimeFetchStageFn stage;      /* each stage as it starts; may be NULL */

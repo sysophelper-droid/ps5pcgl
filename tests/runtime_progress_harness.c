@@ -28,6 +28,7 @@ static const RuntimeFetchPin pin = {"0.2.0-ps5pcgl.37", "z.zip", "", "", "", "",
                                    "t.zip", "", "", 136936308ull, 382372968ull, 1933u, 1932u, NULL};
 const RuntimeFetchPin *runtime_fetch_pin(void) { return &pin; }
 int runtime_fetch_status(unsigned mode, RuntimeFetchStatus *out) { (void)mode; memset(out, 0, sizeof(*out)); out->state = RUNTIME_FETCH_STATE_MISSING; return RUNTIME_FETCH_STATE_MISSING; }
+int runtime_fetch_auto_error(void) { return 0; }
 void runtime_fetch_needed(uint64_t *download, uint64_t *unpacked) { *download = 511005984ull; *unpacked = 1480461344ull; }
 /* O11: the base layer job of runtime_prospero.c is not part of this harness (started/stopped by the service only). */
 int runtime_base_background_start(const char *runtime_dir, const char *version, const char *sha) { (void)runtime_dir; (void)version; (void)sha; return 0; }
@@ -124,7 +125,7 @@ int main(void)
     CHECK(bridge, 1);
     nav_init(&nav); nav_set_ui2(&nav, 1); nav.connected = nav.armed = 1;
     app_shell_init(&shell); shell.startup_checked = 1; ui_view_init(&view);
-    net.auth_state = 3; net.catalog = 1; net.licenses_state = 2; net.native_backend = 1; net.auth_present = 1; net.phase = NET_READY;   /* Steam signed in */
+    net.auth_state = 3; net.catalog = 0; net.licenses_state = 2; net.native_backend = 1; net.auth_present = 1; net.phase = NET_READY;   /* Steam signed in */
     const UiModel *m = NULL;
     for (int i = 0; i < 200; ++i) { m = frame(0, 0); usleep(1000); }   /* the start-up check (4 s), the runtime found missing */
     UiSysUpdate y; system_update_status(&y);
@@ -133,12 +134,14 @@ int main(void)
     CHECK(m->system.feature == UI_FEATURE_READY && m->system.rt_state == UI_RTF_MISSING && app_shell_runtime_needed(m), 10);
     nav_open(&nav, NAV_SETTINGS); m = frame(0, 1);
     unsigned idle = header_text(600, 1500);
-    /* Ustawienia > Runtime > "Pobierz runtime" - the same intent as the Play question's "Pobierz" */
+    /* Library arrives: the real controller launches a cancellable download once. */
     nav_back(&nav);
     atomic_store(&gate, 1);
-    UiIntent rt = {UI_INTENT_SYSTEM, 0, UI_SYS_CMD(UI_SYS_CMD_RUNTIME, 0)};
-    CHECK(ui_bridge_intent(bridge, &rt, clock_ms) == 0, 11);
+    net.catalog = 1;
     for (int i = 0; i < 50; ++i) { m = frame(0, 0); usleep(1000); }
+    CHECK(nav.view == NAV_CONFIRM && shell.confirm_kind == APP_CONFIRM_RUNTIME_AUTO && m->system.job == UI_SYS_CMD_RUNTIME_AUTO, 11);
+    m = frame(NAV_ACCEPT, 1); CHECK(nav.view == NAV_MENU && !m->system.cancelling, 14);
+    m = frame(0, 0); CHECK(nav.view == NAV_MENU, 15);
     char line[128]; float f;
     CHECK(m->system.rt_state == UI_RTF_RUNNING && app_shell_runtime_line(m, 0, line, sizeof(line), &f) == APP_RT_LINE_RUNNING, 12);
     CHECK(!strcmp(line, "Pobieranie runtime'u 40% · 195 MB / 487 MB"), 13);

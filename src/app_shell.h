@@ -185,7 +185,7 @@ enum { APP_CONFIRM_NONE, APP_CONFIRM_UNINSTALL, APP_CONFIRM_CANCEL, APP_CONFIRM_
        APP_CONFIRM_PRESET_DELETE /* Moje presety -> "Usuń preset…" (AppShell.preset_index; docs/GAME_PRESETS.md) */,
        /* 2026-12-13: download the runtime (a game started without it, or "Pobierz runtime"), install the update found (with its
         * notes), roll back to the backup, restart after an install / rollback (opens by itself once per AppShell.update_seen) */
-       APP_CONFIRM_RUNTIME, APP_CONFIRM_UPDATE_INSTALL, APP_CONFIRM_UPDATE_ROLLBACK, APP_CONFIRM_UPDATE_RESTART };
+       APP_CONFIRM_RUNTIME, APP_CONFIRM_RUNTIME_AUTO, APP_CONFIRM_UPDATE_INSTALL, APP_CONFIRM_UPDATE_ROLLBACK, APP_CONFIRM_UPDATE_RESTART };
 #define APP_CONFIRM_IS_SYSTEM(kind) ((kind) >= APP_CONFIRM_RUNTIME && (kind) <= APP_CONFIRM_UPDATE_RESTART)
 /* A game cannot start without a runtime the app can download (UiModel.system): the start asks to download it instead. */
 int app_shell_runtime_needed(const UiModel *model);
@@ -287,9 +287,13 @@ typedef struct {
     uint8_t report_mode,report_include_name,report_name_available;
     unsigned items_view;      /* view items[] were built for (a screen under a dialog draws its rows only when they are its own) */
     /* ---- 1.4.3: runtime progress on every screen ---- */
+    uint8_t runtime_attempted, runtime_informed; /* automatic download and its dialog: once per process */
     uint32_t runtime_for;     /* the game whose Play / failed launch started the runtime download (its launch screen follows the job), 0 none */
     uint32_t runtime_seq;     /* UiSysUpdate.rt_end_seq when runtime_for asked: only a later end is that job's (ready / failed) */
 } AppShell;
+/* The library shortcut and Settings badge share the same lifetime. */
+int app_shell_runtime_reminder(const AppShell *shell,const UiModel *model);
+
 /* 1.4.3: the launch screen of a game whose start failed for a missing / damaged runtime follows the runtime job started for it
  * (AppShell.runtime_for) or running now: APP_RT_LINE_* to show there, NONE when the screen shows its plain failure. */
 int app_shell_launch_runtime(const AppShell *shell,const UiModel *model);

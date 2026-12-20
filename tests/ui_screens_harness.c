@@ -587,12 +587,12 @@ static void runtime_launch(void)   /* the start of the installed game 1006 faile
     model.launch_feature = UI_FEATURE_READY; model.runtime = UI_RUNTIME_MISSING; shell.runtime_for = 1006; shell.runtime_seq = 0;
     nav_open(&nav, NAV_LAUNCH);
 }
-#define VIEW_STEPS 205   /* the Polish views; VIEW_TOTAL below adds the English pass */
+#define VIEW_STEPS 208   /* the Polish views; VIEW_TOTAL below adds the English pass */
 /* docs/I18N.md: the English pass - these steps again with the app language English, named "<view>-en" (goldens of the English
  * texts: start, library, details and Opis, search keyboard, downloads, Ustawienia, Konta, Steam/Epic/GOG sign-in, game profile,
  * Sterowanie, launch with errors, questions, Pomoc, Cloud). Step numbers = positions in VIEWS of tests/test_ui_screens.py. */
 static const int en_steps[] = {0, 1, 2, 82, 6, 7, 105, 8, 9, 10, 11, 12, 41, 13, 14, 15, 16, 17, 24, 25, 26, 28, 29, 31, 32, 36, 61, 45,
-                               90, 91, 77, 70, 71, 112, 113, 120, 121, 108, 54, 161, 23, 80, 172, 178, 179, 187, 191, 194, 196, 198, 199, 200, 201, 202, 203, 204};
+                               90, 91, 77, 70, 71, 112, 113, 120, 121, 108, 54, 161, 23, 80, 172, 178, 179, 187, 191, 194, 196, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207};
 #define EN_TOTAL ((int)(sizeof(en_steps) / sizeof(en_steps[0])))
 #define VIEW_TOTAL (VIEW_STEPS + EN_TOTAL)
 static uint64_t transition_mid;   /* views(): a transition step's golden frame, ms after its start (0: settled view) */
@@ -1299,6 +1299,17 @@ static int views(const char *dir)
             model.runtime_caps_known = 1; model.runtime_caps = 0x27u | UI_RUNTIME_CAP_AUDIO_SURROUND | UI_RUNTIME_CAP_REFRESH_120 | UI_RUNTIME_CAP_HUD;
             nav_open(&nav, NAV_GAME); nav_open(&nav, NAV_GAME_PROFILE); nav_open(&nav, NAV_RUNTIME); nav_list(&nav, app_shell_runtime_rows(&model));
             nav_focus(&nav, app_shell_runtime_rows(&model) - 2u);   /* the next to last row */
+        }
+        else if (step >= 205 && step <= 207) {
+            full_state(); model.runtime = UI_RUNTIME_OUTDATED; shell.runtime_attempted = 1;
+            if (step == 205) {
+                name = "runtime-auto-dialog"; runtime_job(3, 1, 2000000, 511005984ull); model.system.job = UI_SYS_CMD_RUNTIME_AUTO;
+                shell.confirm_kind = APP_CONFIRM_RUNTIME_AUTO; nav_open(&nav, NAV_CONFIRM);
+            } else {
+                runtime_end(UI_RTF_CANCELLED, UI_SYSERR_CANCELLED, 0);
+                if (step == 206) { name = "runtime-auto-library"; nav_open(&nav, NAV_LICENSES); nav_grid(&nav, 60, 6); nav_focus(&nav, 59); }
+                else { name = "runtime-auto-settings"; nav_open(&nav, NAV_SETTINGS); nav_list(&nav, APP_GROUP_COUNT); nav_focus(&nav, APP_GROUP_RUNTIME); }
+            }
         }
         if (view_lang) { snprintf(en_name, sizeof(en_name), "%s-en", name); name = en_name; }
         /* list views need their items: one app_shell pass builds them */

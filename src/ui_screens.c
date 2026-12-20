@@ -193,23 +193,25 @@ static void accounts_line(const UiModel *m, char *out, size_t capacity)
 
 /* ---------- geometry ---------- */
 static uint32_t grid_total_rows(uint32_t total) { return (total + UI_GRID_COLUMNS - 1u) / UI_GRID_COLUMNS; }
-static float grid_max_scroll(uint32_t total)
+#define RUNTIME_BAR_SPACE 64   /* 48 px bar and 8 px above and below */
+static float grid_max_scroll(uint32_t total, int bar)
 {
     uint32_t rows = grid_total_rows(total);
     /* The last row (cover + name) must end above the clip bottom, also focused: the zoom (UI_FOCUS_SCALE about the
      * card's centre) moves its name ~13 px lower, so the name's descenders need 66 px under the cover, not 50
      * (backlog 2026-10-29: the focused name of the last row was cut by the hint bar, CPU and GPU alike). */
-    float fit = (float)(UI_GRID_CLIP_BOTTOM - UI_GRID_TOP - UI_COVER_GRID_H - 66) / (float)UI_GRID_STEP_Y;
+    float fit = (float)(UI_GRID_CLIP_BOTTOM - bar - UI_GRID_TOP - UI_COVER_GRID_H - 66) / (float)UI_GRID_STEP_Y;
     float max = (float)rows - 1.0f - fit;
     return max > 0.0f ? max : 0.0f;
 }
-float ui_grid_target(uint32_t focus, uint32_t total)
+static float grid_target(uint32_t focus, uint32_t total, int bar)
 {
     if (!total) return 0.0f;
     if (focus >= total) focus = total - 1;
-    float row = (float)(focus / UI_GRID_COLUMNS), max = grid_max_scroll(total);
+    float row = (float)(focus / UI_GRID_COLUMNS), max = grid_max_scroll(total, bar);
     return row < max ? row : max;
 }
+float ui_grid_target(uint32_t focus, uint32_t total) { return grid_target(focus, total, 0); }
 void ui_grid_rows(float scroll, uint32_t total, uint32_t *first, uint32_t *last)
 {
     uint32_t rows = grid_total_rows(total);
@@ -255,7 +257,7 @@ void ui_view_request(UiViewState *v, const Navigation *n, const AppShell *shell,
     unsigned focus = 0;
     int view_changed = !v->initialized || v->view != n->view;
     if (grid_shown(n, &focus)) {
-        float current = ui_anim_step(&v->grid, now, NULL), target = ui_grid_target(focus, m->total);
+        float current = ui_anim_step(&v->grid, now, NULL), target = grid_target(focus, m->total, app_shell_runtime_reminder(shell, m) ? RUNTIME_BAR_SPACE : 0);
         float distance = target > current ? target - current : current - target;
         ui_anim_set(&v->grid, target, now, UI_ANIM_SCROLL_MS, !v->initialized || distance > (float)UI_GRID_SNAP_ROWS);
         uint32_t first, last;
@@ -783,7 +785,8 @@ static void draw_library(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
             (void)ui_text_fit(c, UI_FONT_SMALL, query, px + 16, 179, pw - 32, UI_COLOR_TEXT);
         }
     }
-    DlRect area = dl_make_rect(UI_MARGIN_X, UI_GRID_CLIP_TOP, DL_VIRTUAL_WIDTH - 2 * UI_MARGIN_X, UI_GRID_CLIP_BOTTOM - UI_GRID_CLIP_TOP);
+    int bar = app_shell_runtime_reminder(in->shell, m) ? RUNTIME_BAR_SPACE : 0;
+    DlRect area = dl_make_rect(UI_MARGIN_X, UI_GRID_CLIP_TOP, DL_VIRTUAL_WIDTH - 2 * UI_MARGIN_X, UI_GRID_CLIP_BOTTOM - bar - UI_GRID_CLIP_TOP);
     if (m->library != UI_LIBRARY_READY || !m->total) {
         unsigned title = I18N_LIBRARY_EMPTY, body = I18N_KEY_COUNT;   /* I18N_KEY_COUNT: no body */
         int spinner = 0;
@@ -805,7 +808,7 @@ static void draw_library(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
         float zoom = ui_anim_step(&v->zoom, in->now, &c->animating);
         uint32_t first, last;
         ui_grid_rows(scroll, m->total, &first, &last);
-        rec(c, dl_push_clip(c->dl, dl_make_rect(0, UI_GRID_CLIP_TOP, DL_VIRTUAL_WIDTH, UI_GRID_CLIP_BOTTOM - UI_GRID_CLIP_TOP)));
+        rec(c, dl_push_clip(c->dl, dl_make_rect(0, UI_GRID_CLIP_TOP, DL_VIRTUAL_WIDTH, UI_GRID_CLIP_BOTTOM - bar - UI_GRID_CLIP_TOP)));
         for (int pass = 0; pass < 2; ++pass)
             for (uint32_t i = first * UI_GRID_COLUMNS; i < (last + 1u) * UI_GRID_COLUMNS && i < m->total; ++i) {
                 int focused = !overlay && i == focus;
@@ -824,9 +827,9 @@ static void draw_library(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
         dl_pop_clip(c->dl);
         /* Scrollbar */
         uint32_t rows = grid_total_rows(m->total);
-        float max = grid_max_scroll(m->total), track = 700.0f;
+        float max = grid_max_scroll(m->total, bar), track = 700.0f - bar;
         if (max > 0.0f) {
-            float visible = (float)(UI_GRID_CLIP_BOTTOM - UI_GRID_TOP) / (float)UI_GRID_STEP_Y;
+            float visible = (float)(UI_GRID_CLIP_BOTTOM - bar - UI_GRID_TOP) / (float)UI_GRID_STEP_Y;
             float thumb = track * visible / (float)rows;
             if (thumb < 40.0f) thumb = 40.0f;
             float pos = scroll / max;
@@ -856,6 +859,13 @@ static void draw_library(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
             dl_pop_opacity(c->dl);
             c->animating |= UI_ANIMATING_MOTION;
         }
+    }
+    if (bar) {
+        float y = UI_GRID_CLIP_BOTTOM - bar + 8;
+        ui_panel(c, dl_make_rect(UI_MARGIN_X, y, DL_VIRTUAL_WIDTH - 2 * UI_MARGIN_X, bar - 16), UI_RADIUS_SMALL, UI_COLOR_PANEL, 0.9f);
+        rec(c, ui_icon_draw(c->dl, UI_ICON_L3, UI_MARGIN_X + 16, y + 4, 40, UI_ICON_STYLE_MONO));
+        (void)ui_text_fit(c, UI_FONT_SMALL, i18n_text(I18N_RUNTIME_FETCH_AUTO_BAR), UI_MARGIN_X + 72, y + 34,
+                          DL_VIRTUAL_WIDTH - 2 * UI_MARGIN_X - 96, UI_COLOR_TEXT);
     }
     if (overlay) return;
     int by_name = m->sort == SORT_NAME_ASC || m->sort == SORT_NAME_DESC;
@@ -1428,7 +1438,12 @@ static void draw_system_confirm(UiCanvas *c, const UiFrameInput *in)
     ui_panel(c, dl_make_rect(x, y0, w, h), UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 0.98f);
     char heading[160] = "", line[200] = "", body[400] = "", size[32], unpacked[32];
     unsigned yes = I18N_RUNTIME_FETCH_CONFIRM_BUTTON, no = I18N_UI_NO;
-    if (kind == APP_CONFIRM_RUNTIME) {   /* the download, or "Napraw (pełne sprawdzenie)" from Ustawienia */
+    if (kind == APP_CONFIRM_RUNTIME_AUTO) {
+        snprintf(heading, sizeof(heading), "%s", i18n_text(I18N_RUNTIME_FETCH_AUTO_TITLE));
+        app_shell_size_text(y->rt_zip, size);
+        I18N_FORMAT(body, sizeof(body), I18N_RUNTIME_FETCH_AUTO_BODY, I18N_ARG_STR("version", y->rt_version), I18N_ARG_STR("size", size));
+        no = I18N_COMMON_OK; yes = I18N_RUNTIME_FETCH_AUTO_CANCEL;
+    } else if (kind == APP_CONFIRM_RUNTIME) {   /* the download, or "Napraw (pełne sprawdzenie)" from Ustawienia */
         int repair = s->confirm_repair;
         snprintf(heading, sizeof(heading), "%s", i18n_text(repair ? I18N_RUNTIME_FETCH_CONFIRM_REPAIR_TITLE : I18N_RUNTIME_FETCH_CONFIRM_TITLE));
         app_shell_size_text(y->rt_zip, size); app_shell_size_text(y->rt_unpacked, unpacked);
@@ -1472,7 +1487,7 @@ static void draw_system_confirm(UiCanvas *c, const UiFrameInput *in)
             if (para[0]) { int used = ui_text_wrap(c, UI_FONT_SMALL, para, x + 48, at, w - 96, left, 38, UI_COLOR_MUTED); left -= used; at += 38.0f * (float)used; }
             p = e ? e + 1 : p + n;
         }
-    } else (void)ui_text_wrap(c, UI_FONT_SMALL, body, x + 48, y0 + 206, w - 96, 3, 38, UI_COLOR_MUTED);
+    } else (void)ui_text_wrap(c, UI_FONT_SMALL, body, x + 48, y0 + (kind == APP_CONFIRM_RUNTIME_AUTO ? 158 : 206), w - 96, 3, 38, UI_COLOR_MUTED);
     float bw = 420;
     ui_button(c, dl_make_rect(x + w - 2 * bw - 72, y0 + h - 100, bw, 64), i18n_text(no), NULL, in->nav->exit_choice == 0, 1);
     ui_button(c, dl_make_rect(x + w - bw - 48, y0 + h - 100, bw, 64), i18n_text(yes), NULL, in->nav->exit_choice == 1, 1);

@@ -63,7 +63,7 @@ Runtime root: `/data/ps5pcgamelauncher-runtime/` (the parent of `APP_PATH_RUNTIM
 
 | Path (under the root) | Role |
 | --- | --- |
-| `pw-<version>/` | installed runtime (manifest `ps5pcgl-runtime.json` from `.37`, `ps5steam-runtime.json` up to `.36` — `runtime_check` reads both, a job takes the name from the pin's `RUNTIME_PIN_MANIFEST`); other `pw-*` (e.g. `pw-0.2.0-ps5steam.36`) and their `.kept-pw-*` stay for rollback, a job touches only the folders of the pinned version |
+| `pw-<version>/` | installed runtime (manifest `ps5pcgl-runtime.json` from `.37`, `ps5steam-runtime.json` up to `.36` — `runtime_check` reads both, a job takes the name from the pin's `RUNTIME_PIN_MANIFEST`). Older builds are subject to §13 |
 | `runtime/gbe/<tag>/` | gbe_fork with its `gbe.json` manifest; reused only after a full check |
 | `runtime/template/<version>/` | the Wine prefix template with `template.json` (`APP_PATH_TEMPLATE`, every game's prefix is copied from it) |
 | `.download-template-<version>.zip(.part)` | the template download (like the runtime zip: resumed, removed after the install) |
@@ -178,7 +178,6 @@ No paths, file names or URLs.
 - One app process at a time: the on-disk lock assumes two copies of the app never run at once.
 - No signature independent of GitHub: trust = the SHA-256 pinned in the build (a zip not from the release fails the check,
   but a new runtime needs a new app build).
-- Old `pw-*` are not removed automatically (kept for rollback; they take space).
 - Downloading works only once the repository is public (private → 404, `E_HTTP`).
 
 ## 10. Publishing a new runtime
@@ -269,3 +268,53 @@ on from where it stopped (log: the downloaded part is not fetched again).
 - **The real path:** `tests.test_runtime_progress` — the real `UiBridge` with the real `system_update.c` (a fake
   `runtime_fetch_run`), `app_shell` and the UI 2.0 screens drawn from `ui_bridge_model()` as in the console's frame loop: the
   top-bar text of Start, Library, Settings and game details and the Play row's value while the job runs.
+
+## 13. Automatic download and removal of older releases (1.4.8)
+
+At each start, including after an app update, the first ready or empty library can trigger one background job.
+The launch check must say `MISSING` or `OUTDATED` and the pin check must say `MISSING` or `CORRUPT`.
+The app waits for an idle system worker, a screen where a dialog can open and a confirmed connection.
+Steam online (`m->online`) is sufficient. Epic or GOG can also confirm connectivity through a live session after login
+or refresh, or a successful library sync during this run. Cached sign-in alone, reconnecting and failed syncs do
+not qualify.
+
+For a local-only library without accounts, the app reuses a successful GitHub update check from this run
+(`UI_UPD_CURRENT` or `UI_UPD_AVAILABLE`). This adds no network request. Manual download remains available while
+waiting for a successful check. A later success still allows one automatic attempt.
+
+No automatic job runs without `/data`, with a pending restart,
+during a game launch or for another build (`OTHER`, including a different template). Manual repair remains available.
+
+The startup check accounts for the remaining ZIP bytes, unpacked sizes, the 60 GiB reserve and the 16 MiB margin (§7).
+Insufficient space gives one warning. The worker checks space again before download and extraction. It fetches only
+the required parts. Once downloading starts, **OK** closes the information dialog and **Cancel download** stops the job
+before commit. Downloads and Settings → Runtime show progress. Browsing and game downloads continue.
+A cancellation, refusal or failure ends automatic attempts for this session. A failure is reported once.
+The library bar opens Runtime with **L3** and the Settings group shows a badge. Retry manually there or from Play.
+The usual restart rule applies after installation (§11).
+
+After verifying the downloaded parts in staging and checking the installed runtime, GBE and template, the installer
+can reclaim about 1.5 GB per obsolete release under `.install-lock`. Only `pw-<version>` and `runtime/template/<version>`
+for `0.2.0-ps5pcgl.N` qualify, with 37 ≤ N ≤ 999999 and no leading zeros. The entire `0.2.0-ps5steam.N` family stays,
+including templates .32 and .33 and runtime .36. Cleanup leaves `runtime/gbe` alone.
+
+- Keep the pin, newer live releases and the newest installed release below the pin with its template for offline
+  rollback. For .41 this is .40, or .39 if .40 is absent. The highest earlier live `pw-*` determines the rollback
+  version. Leave any newer unpaired template in place. If only templates remain, keep the newest earlier one.
+- Protect the standalone `PPSA99995` runtime and its template, even while the private runtime is active. Check both
+  manifest names. If the installed title cannot be identified safely, defer pruning.
+- A `.commit-<version>`, `.old-pw-<version>`, `.old-template-<version>`, `.kept-pw-<version>` or
+  `.kept-template-<version>` protects both older trees. Stale staging is handled separately at job start (§6).
+
+A successful commit removes its journal (§6). The installer first renames eligible folders in place to
+`.trash-pw-<version>` or `.trash-template-<version>`. The delayed startup worker repeats cleanup after a successful
+quick check with no pending swap, covering interruptions before and after the renames. It also removes unprotected
+trash above the pin after a downgrade. The initial check before the first frame does no pruning.
+Linked shared parents remain readable for status checks on Mac deployments. Recovery, installation and pruning
+skip these layouts. The native `app_dir` walk checks directories with `lstat` and unlinks nested links themselves.
+Incomplete scans defer cleanup. Limits per parent are 1,024 directory entries and 128 candidates. Removal uses
+up to 1,000 passes per directory, a shared budget of 65,536 entries and depth 32.
+Leftovers do not invalidate installation. Diagnostics report removed folders
+(1030), logical bytes of regular files on last unlink (1031 high and 1032 low unsigned 32-bit words), and
+cleanup failures (1033). Allocated space can differ. On PS5 check cancellation, manual retry, progress alongside
+a game download, restart, and recovery of interrupted trash deletion.

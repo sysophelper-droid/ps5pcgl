@@ -97,6 +97,7 @@ enum {
     I18N_CDN_TITLE,   /* cdn.title */
     I18N_CDN_WAITING,   /* cdn.waiting */
     I18N_COMMON_NO,   /* common.no */
+    I18N_COMMON_OK,   /* common.ok */
     I18N_COMMON_UNAVAILABLE,   /* common.unavailable */
     I18N_COMMON_YES,   /* common.yes */
     I18N_CONFIRM_CACHE_BODY,   /* confirm.cache.body */
@@ -1377,6 +1378,11 @@ enum {
     I18N_REPORT_TOGGLE,   /* report.toggle */
     I18N_REPORT_UNAVAILABLE,   /* report.unavailable */
     I18N_REPORT_WORKS,   /* report.works */
+    I18N_RUNTIME_FETCH_AUTO_BADGE,   /* runtime.fetch.auto.badge */
+    I18N_RUNTIME_FETCH_AUTO_BAR,   /* runtime.fetch.auto.bar */
+    I18N_RUNTIME_FETCH_AUTO_BODY,   /* runtime.fetch.auto.body */
+    I18N_RUNTIME_FETCH_AUTO_CANCEL,   /* runtime.fetch.auto.cancel */
+    I18N_RUNTIME_FETCH_AUTO_TITLE,   /* runtime.fetch.auto.title */
     I18N_RUNTIME_FETCH_BAR_CHECK,   /* runtime.fetch.bar.check */
     I18N_RUNTIME_FETCH_BAR_DOWNLOAD,   /* runtime.fetch.bar.download */
     I18N_RUNTIME_FETCH_BAR_FAILED,   /* runtime.fetch.bar.failed */

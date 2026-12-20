@@ -120,7 +120,7 @@ int main(int argc,char **argv)
     } else if((!strcmp(cmd,"fetch")&&argc==7)||(!strcmp(cmd,"status")&&argc==5)){
         /* fetch ip port data_root pin flags | status data_root pin mode */
         int fetch=!strcmp(cmd,"fetch");const char *root=argv[fetch?4:2],*pinfile=argv[fetch?5:3];
-        app_paths_set_roots_for_test(root,root,NULL,NULL,NULL);
+        app_paths_set_roots_for_test(root,root,root,NULL,NULL);
         if(load_pin(pinfile))return 3;
         if(getenv("RUNTIME_FETCH_LEGACY_ROOT"))runtime_fetch_legacy_for_test(0);   /* the app's rule: legacy root = unavailable */
         if(fetch){
@@ -135,7 +135,7 @@ int main(int argc,char **argv)
             printf("],\"before\":{");print_status(&r.before);printf("}");print_needed();print_diag();printf("}\n");
         } else {
             RuntimeFetchStatus s;int rc=runtime_fetch_status((unsigned)atoi(argv[4]),&s);
-            printf("{\"rc\":%d,",rc);print_status(&s);print_needed();print_diag();printf("}\n");
+            printf("{\"rc\":%d,\"auto_error\":%d,",rc,runtime_fetch_auto_error());print_status(&s);print_needed();print_diag();printf("}\n");
         }
         runtime_fetch_pin_for_test(NULL);
     } else return 2;

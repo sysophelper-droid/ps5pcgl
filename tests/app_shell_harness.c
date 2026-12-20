@@ -2300,6 +2300,91 @@ int main(int argc,char **argv)
         before=n;nav_update(&n,&stick,clock_ms=n.repeat_at);a=app_shell_update_ui(&shell,&n,&before,&net,&model);
         assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_FPS_LIMIT);
         stick.x=128;assert(!nav_sample_active(&n,&stick));
+    }else if(scenario==99){
+        init2();UiSysUpdate *y=&model.system;y->feature=UI_FEATURE_READY;y->rt_state=UI_RTF_MISSING;
+        model.runtime=UI_RUNTIME_MISSING;model.online=1;model.library=UI_LIBRARY_LOADING;
+        assert(!tick2(0,1).intent_count);model.library=UI_LIBRARY_READY;model.online=0;
+        assert(!tick2(0,1).intent_count);model.online=1;
+        const int excluded[]={UI_RTF_OK,UI_RTF_OTHER,UI_RTF_UNAVAILABLE,UI_RTF_UNKNOWN,UI_RTF_CHECKING};
+        for(unsigned i=0;i<sizeof(excluded)/sizeof(excluded[0]);++i){
+            y->rt_state=excluded[i];assert(!tick2(0,1).intent_count);
+        }
+        y->rt_state=UI_RTF_MISSING;y->restart_pending=UI_RESTART_APP;assert(!tick2(0,1).intent_count);
+        y->restart_pending=0;y->busy=1;assert(!tick2(0,1).intent_count);
+        y->busy=0;model.runtime=UI_RUNTIME_READY;assert(!tick2(0,1).intent_count);
+        model.runtime=UI_RUNTIME_OUTDATED;y->rt_state=UI_RTF_CORRUPT;
+        a=tick2(0,1);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_SYSTEM&&a.intents[0].value==UI_SYS_CMD_RUNTIME_AUTO);
+        y->busy=y->can_cancel=1;y->job=UI_SYS_CMD_RUNTIME_AUTO;y->rt_state=UI_RTF_RUNNING;y->rt_stage=2;
+        tick2(0,1);assert(n.view==NAV_MENU);
+        y->rt_stage=3;tick2(0,1);assert(n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_RUNTIME_AUTO&&!n.exit_choice);
+        press2(NAV_RIGHT);a=press2(NAV_ACCEPT);
+        assert(a.intent_count==1&&a.intents[0].value==UI_SYS_CMD_CANCEL&&n.view==NAV_MENU);
+        y->busy=y->can_cancel=y->job=0;y->rt_state=y->rt_end_state=UI_RTF_CANCELLED;++y->rt_end_seq;
+        for(int i=0;i<10;++i){y->rt_state=UI_RTF_MISSING;assert(!tick2(0,1).intent_count&&app_shell_runtime_reminder(&shell,&model));}
+        n.selected=NAV_TILE_LIBRARY;press2(NAV_ACCEPT);assert(n.view==NAV_LICENSES);
+        press2(NAV_L3);tick2(0,1);assert(n.view==NAV_SETTINGS_GROUP&&shell.settings_group==APP_GROUP_RUNTIME);
+        focus_item(APP_ITEM_RT_DOWNLOAD);press2(NAV_ACCEPT);press2(NAV_RIGHT);a=press2(NAV_ACCEPT);
+        assert(a.intent_count==1&&a.intents[0].value==UI_SYS_CMD_RUNTIME);
+        y->rt_state=UI_RTF_OK;assert(!app_shell_runtime_reminder(&shell,&model));
+    }else if(scenario==100){
+        init2();UiSysUpdate *y=&model.system;y->feature=UI_FEATURE_READY;y->rt_state=UI_RTF_MISSING;
+        model.runtime=UI_RUNTIME_MISSING;model.online=1;y->rt_auto_error=UI_SYSERR_SPACE;
+        a=tick2(0,1);assert(!a.intent_count&&a.notice==UI_NOTICE_NO_SPACE&&n.view==NAV_MENU);
+        for(int i=0;i<3;++i){a=tick2(0,1);assert(!a.notice&&!a.intent_count);}
+        y->rt_auto_error=0;assert(!tick2(0,1).intent_count);
+        init2();model.runtime=UI_RUNTIME_MISSING;y->feature=UI_FEATURE_READY;y->rt_state=UI_RTF_MISSING;
+        model.epic.feature=UI_FEATURE_READY;model.epic.state=UI_EPIC_RECONNECTING;assert(!tick2(0,1).intent_count);
+        model.epic.state=UI_EPIC_SIGNED_IN;assert(!tick2(0,1).intent_count);
+        model.gog.feature=UI_FEATURE_READY;model.gog.state=UI_EPIC_SIGNED_IN;assert(!tick2(0,1).intent_count);
+        model.epic.feature=UI_FEATURE_MISSING;assert(!tick2(0,1).intent_count);
+        model.online=1;a=tick2(0,1);assert(a.intent_count==1&&a.intents[0].value==UI_SYS_CMD_RUNTIME_AUTO);
+        y->rt_state=y->rt_end_state=UI_RTF_FAILED;++y->rt_end_seq;
+        assert(!tick2(0,1).intent_count&&app_shell_runtime_reminder(&shell,&model));
+        y->rt_state=UI_RTF_MISSING;assert(!tick2(0,1).intent_count);
+        init2();model.runtime=UI_RUNTIME_MISSING;model.online=1;y->feature=UI_FEATURE_READY;y->rt_state=UI_RTF_MISSING;
+        assert(tick2(0,1).intent_count==1);
+        for(int i=0;i<10;++i)assert(!tick2(0,1).intent_count);   /* worker refused at start */
+    }else if(scenario>=101&&scenario<=107){
+        init2();UiSysUpdate *y=&model.system;y->feature=UI_FEATURE_READY;y->rt_state=UI_RTF_MISSING;
+        model.runtime=UI_RUNTIME_MISSING;
+        unsigned provider=scenario==101?PROVIDER_STEAM:scenario==102||scenario==104?PROVIDER_EPIC:
+                          scenario==103||scenario==107?PROVIDER_GOG:PROVIDER_LOCAL;
+        if(provider!=PROVIDER_STEAM){
+            memset(&net,0,sizeof(net));net.catalog=1;net.licenses_state=2;model.account=UI_ACCOUNT_SIGNED_OUT;
+        }
+        net.library_providers=model.providers=1u<<provider;
+        if(provider==PROVIDER_STEAM)model.online=1;
+        else if(provider==PROVIDER_EPIC){
+            model.epic.feature=UI_FEATURE_READY;model.epic.state=UI_EPIC_SIGNED_IN;
+            if(scenario==102)model.epic.session_ready=1;   /* refresh with a cached library, no sync */
+        }else if(provider==PROVIDER_GOG){
+            model.gog.feature=UI_FEATURE_READY;model.gog.state=UI_EPIC_SIGNED_IN;
+            if(scenario==103)model.gog.session_ready=1;
+        }else{
+            model.local.feature=UI_FEATURE_READY;model.local.ready=1;
+            assert(!tick2(0,1).intent_count);y->up_state=UI_UPD_CHECKING;y->busy=1;assert(!tick2(0,1).intent_count);
+            y->busy=0;y->up_state=scenario==105?UI_UPD_CURRENT:UI_UPD_FAILED;
+        }
+        if(scenario==104||scenario==107){
+            y->up_state=UI_UPD_AVAILABLE;   /* GitHub is not a substitute for a cached account */
+            assert(!tick2(0,1).intent_count);
+            model.providers=net.library_providers=1u<<PROVIDER_LOCAL;   /* before its catalog attaches */
+            assert(!tick2(0,1).intent_count);
+            if(scenario==104){
+                model.epic.synchronized_at=123;model.epic.sync=UI_EPIC_SYNC_FAILED;model.epic.error=UI_EPIC_ERR_NETWORK;
+                assert(!tick2(0,1).intent_count);model.epic.error=0;model.epic.sync=UI_EPIC_SYNC_READY;
+            }else{
+                model.gog.synchronized_at=123;model.gog.sync=UI_GOG_SYNC_READY;model.gog.state=UI_EPIC_RECONNECTING;
+                assert(!tick2(0,1).intent_count);model.gog.state=UI_EPIC_SIGNED_IN;
+            }
+        }
+        if(scenario==106){
+            for(int i=0;i<10;++i)assert(!tick2(0,1).intent_count);
+            assert(!shell.runtime_attempted);y->up_state=UI_UPD_AVAILABLE;   /* a later successful check */
+        }
+        a=tick2(0,1);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_SYSTEM&&a.intents[0].value==UI_SYS_CMD_RUNTIME_AUTO);
+        y->rt_state=y->rt_end_state=UI_RTF_FAILED;++y->rt_end_seq;
+        for(int i=0;i<10;++i)assert(!tick2(0,1).intent_count);
     }else abort();
     return 0;
 }

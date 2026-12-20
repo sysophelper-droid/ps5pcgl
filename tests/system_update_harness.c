@@ -19,15 +19,18 @@
 static const RuntimeFetchPin pin = {"0.2.0-ps5steam.36", "z.zip", "", "", "", "", 374019138ull, 1098088376ull, 2487u, 2475u,
                                    "t.zip", "", "1f0c53d3aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 136936308ull, 382372968ull, 1933u, 1932u, NULL};
 const RuntimeFetchPin *runtime_fetch_pin(void) { return &pin; }
+static unsigned status_mode;
 static int status_rc = RUNTIME_FETCH_STATE_MISSING, status_template = RUNTIME_FETCH_STATE_OK; static atomic_int status_gate;
 int runtime_fetch_status(unsigned mode, RuntimeFetchStatus *out)
 {
-    (void)mode; memset(out, 0, sizeof(*out)); if (status_rc >= 0) out->state = status_rc; out->template_state = status_template;
+    status_mode = mode; memset(out, 0, sizeof(*out)); if (status_rc >= 0) out->state = status_rc; out->template_state = status_template;
     while (atomic_load(&status_gate)) usleep(1000);   /* the recovery writes: never detached */
     return status_rc;
 }
 /* 1.4.2: what a job would fetch (the template alone when only it is missing). */
 static uint64_t need_zip = 374019138ull, need_unpacked = 1098088376ull;
+static int auto_error;
+int runtime_fetch_auto_error(void) { return auto_error; }
 void runtime_fetch_needed(uint64_t *download, uint64_t *unpacked) { *download = need_zip; *unpacked = need_unpacked; }
 static unsigned run_parts;
 static atomic_int gate;                 /* 1: the fake job waits until released (or cancelled while it may be) */
@@ -150,7 +153,7 @@ int main(void)
     CHECK(s.rt_state == UI_RTF_MISSING && s.up_state == UI_UPD_AVAILABLE && !strcmp(s.up_version, "1.3.1") && !strcmp(s.up_sha256, sha) &&
           !strcmp(s.up_current, "1.3.0") && s.up_prerelease == 1 && s.up_found_seq == 1 && !s.up_prev[0] && check_channel == 1 && check_force == 0, 12);
     CHECK(strlen(s.notes) == UI_UPD_NOTES_BYTES - 2 && s.notes[UI_UPD_NOTES_BYTES - 3] == 'a', 13);   /* the 2-byte letter did not fit */
-    CHECK(emitted(1101) && emitted(1120), 14);
+    CHECK(status_mode == RUNTIME_FETCH_STARTUP && emitted(1101) && emitted(1120), 14);
     CHECK(atomic_load(&base_starts) == 1, 15);   /* O11: the start-up check starts the base layer job */
     /* the runtime download: progress, one job at a time, cancellable before its commit; installed: a restart is needed */
     atomic_store(&gate, 1);
@@ -172,7 +175,7 @@ int main(void)
     /* 1.4.2: only the template was missing: the sizes shown are the template's, and installing it alone asks no restart */
     need_zip = 136936308ull; need_unpacked = 382372968ull; status_rc = RUNTIME_FETCH_STATE_CORRUPT;
     CHECK(system_update_command(UI_SYS_CMD_RUNTIME_STATUS) == 0, 260); s = wait_idle();
-    CHECK(s.rt_state == UI_RTF_CORRUPT && s.rt_zip == 136936308ull && s.rt_unpacked == 382372968ull, 261);
+    CHECK(status_mode == RUNTIME_FETCH_QUICK && s.rt_state == UI_RTF_CORRUPT && s.rt_zip == 136936308ull && s.rt_unpacked == 382372968ull, 261);
     need_zip = 374019138ull + 136936308ull; need_unpacked = 1098088376ull + 382372968ull; run_parts = RUNTIME_FETCH_PART_TEMPLATE;
     CHECK(system_update_command(UI_SYS_CMD_RUNTIME) == 0, 262); s = wait_idle();
     CHECK(s.rt_state == UI_RTF_OK && s.restart_seq == 1 && s.rt_zip == 374019138ull + 136936308ull, 263);
@@ -391,6 +394,20 @@ int main(void)
     system_update_stop(); pthread_join(helper, NULL);
     system_update_status(&s);
     CHECK(!emitted(1126) && !s.busy && s.up_state == UI_UPD_INSTALLED, 113);
+    system_update_reset_for_test();
+    /* Automatic runtime work has the same cancellation boundary. Even a delayed status cannot arm it again. */
+    auto_error = RELEASE_FETCH_E_SPACE; system_update_startup(0, RUNTIME_FETCH_STATE_MISSING);
+    system_update_status(&s); CHECK(s.rt_auto_error == UI_SYSERR_SPACE && system_update_command(UI_SYS_CMD_RUNTIME_AUTO) == -1, 120);
+    auto_error = 0; system_update_startup(0, RUNTIME_FETCH_STATE_OTHER);
+    CHECK(system_update_command(UI_SYS_CMD_RUNTIME_AUTO) == -1, 121);
+    system_update_startup(0, RUNTIME_FETCH_STATE_MISSING);
+    atomic_store(&gate, 1); run_stage = RUNTIME_FETCH_STAGE_DOWNLOAD;
+    CHECK(!system_update_command(UI_SYS_CMD_RUNTIME_AUTO), 122);
+    s = wait_done(50); CHECK(s.can_cancel && s.job == UI_SYS_CMD_RUNTIME_AUTO && run_flags == RUNTIME_FETCH_AUTO, 123);
+    CHECK(!system_update_command(UI_SYS_CMD_CANCEL), 124);
+    s = wait_idle(); atomic_store(&gate, 0); CHECK(s.rt_end_state == UI_RTF_CANCELLED && s.rt_end_seq == 1, 125);
+    status_rc = RUNTIME_FETCH_STATE_MISSING; CHECK(!system_update_command(UI_SYS_CMD_RUNTIME_STATUS), 126);
+    s = wait_idle(); CHECK(s.rt_state == UI_RTF_MISSING && system_update_command(UI_SYS_CMD_RUNTIME_AUTO) == -1, 127);
     system_update_reset_for_test();
     printf("{\"system_update\":true}\n");
     return 0;

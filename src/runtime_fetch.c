@@ -219,24 +219,53 @@ void runtime_fetch_needed(uint64_t *download,uint64_t *unpacked)
     if(unpacked)*unpacked=atomic_load(&need_unpacked);
 }
 /* ---- folders --------------------------------------------------------------------------------- */
-/* Removes path and everything under it without following links (a link is unlinked itself). Our own names only. */
-static int remove_tree(const char *path,unsigned depth)
+#define REMOVE_PASSES 1000u
+#define PRUNE_ENTRIES 65536u
+typedef struct {unsigned budget,removed,failed;uint64_t bytes;} Prune;
+/* Native getdents on the title. Check the opened directory against lstat before walking it. */
+static AppDir *open_dir(const char *path,const struct stat *before)
+{
+    if(!S_ISDIR(before->st_mode))return NULL;
+    AppDir *d=app_dir_open(path);if(!d)return NULL;
+    struct stat st;
+    if(fstat(app_dir_fd(d),&st)||st.st_dev!=before->st_dev||st.st_ino!=before->st_ino){
+        app_dir_close(d);errno=EIO;return NULL;
+    }
+    return d;
+}
+/* Our names only. A link is unlinked itself. Deletions can move entries behind the directory
+ * cursor on the console: reopen until empty (as in install_store), with a shared prune budget. */
+static int remove_entries(const char *path,unsigned depth,Prune *p)
 {
     struct stat st;
     if(lstat(path,&st))return errno==ENOENT?0:-1;
-    if(!S_ISDIR(st.st_mode))return unlink(path);
-    if(depth>TREE_DEPTH){errno=ELOOP;return -1;}
-    AppDir *d=app_dir_open(path);if(!d)return -1;
-    const char *e;int rc=0;char child[PATH];
-    while((errno=0,e=app_dir_next(d,NULL))){
-        if(!strcmp(e,".")||!strcmp(e,".."))continue;
-        if(join(child,path,e)||remove_tree(child,depth+1)){rc=-1;break;}
+    if(!S_ISDIR(st.st_mode)){
+        if(unlink(path))return -1;
+        if(p&&S_ISREG(st.st_mode)&&st.st_nlink==1&&st.st_size>0){
+            uint64_t size=(uint64_t)st.st_size;
+            p->bytes=size>UINT64_MAX-p->bytes?UINT64_MAX:p->bytes+size;
+        }
+        return 0;
     }
-    if(!e&&errno)rc=-1;
-    int error=errno;app_dir_close(d);
-    if(rc){errno=error;return -1;}
-    return rmdir(path);
+    if(depth>TREE_DEPTH){errno=ELOOP;return -1;}
+    for(unsigned pass=0;pass<REMOVE_PASSES;++pass){
+        AppDir *d=open_dir(path,&st);if(!d)return -1;
+        const char *e;int any=0,rc=0;char child[PATH];
+        while((errno=0,e=app_dir_next(d,NULL))){
+            if(!strcmp(e,".")||!strcmp(e,".."))continue;
+            if(p&&!p->budget){errno=EAGAIN;rc=-1;break;}
+            if(p)--p->budget;
+            if(join(child,path,e)||remove_entries(child,depth+1,p)){rc=-1;break;}
+            any=1;
+        }
+        if(!e&&errno)rc=-1;
+        int error=errno;app_dir_close(d);
+        if(rc){errno=error;return -1;}
+        if(!any)return rmdir(path);
+    }
+    errno=EAGAIN;return -1;
 }
+static int remove_tree(const char *path,unsigned depth){return remove_entries(path,depth,NULL);}
 static int fsync_dir(const char *dir){int fd=open(dir,O_RDONLY);if(fd<0)return -1;int rc=fsync(fd);if(rc&&(errno==EINVAL||errno==ENOTSUP))rc=0;close(fd);return rc;}
 /* fsync of every folder of a staged tree (its files were synced as they were written). */
 static int fsync_tree(const char *dir,unsigned depth)
@@ -387,15 +416,180 @@ static void drop_stale(const char *root)
     for(unsigned i=0;i<count;++i){char path[PATH];if(!join(path,root,names[i]))(void)remove_tree(path,0);}
 }
 
+/* Only public ps5pcgl releases. No ps5steam build (including the old fallback templates) qualifies. */
+static unsigned release_number(const char *v)
+{
+    static const char family[]="0.2.0-ps5pcgl.";
+    if(strncmp(v,family,sizeof(family)-1))return 0;
+    v+=sizeof(family)-1;if(*v<'1'||*v>'9')return 0;
+    unsigned n=0;
+    for(;*v;++v){if(*v<'0'||*v>'9'||n>=100000)return 0;n=10*n+(unsigned)(*v-'0');}
+    return n>=37?n:0;
+}
+#define PRUNE_SCAN 1024u
+#define PRUNE_FOLDERS 128u
+typedef struct {unsigned n;int trash;} Candidate;
+typedef struct {Candidate items[PRUNE_FOLDERS];unsigned count,previous;} FolderList;
+static int absent(const char *path){struct stat st;return lstat(path,&st)&&errno==ENOENT;}
+/* APP_PATH_RUNTIME_APP may already select the private package. Inspect the standalone title directly.
+ * A deploy can leave both manifests. Protect both versions; on an unreadable title defer all pruning. */
+static int fallback_versions(unsigned keep[2])
+{
+    static const char *names[]={RUNTIME_MANIFEST_NAME,RUNTIME_MANIFEST_OLD_NAME};
+    char home[PATH],title[PATH],path[PATH];struct stat st;int found=0;
+    if(app_paths_build(APP_PATH_HOMEBREW,0,NULL,home,sizeof(home))||join(title,home,APP_PATHS_RUNTIME_TITLE_ID))return -1;
+    if(lstat(home,&st))return errno==ENOENT?0:-1;
+    if(!S_ISDIR(st.st_mode))return -1;
+    if(lstat(title,&st))return errno==ENOENT?0:-1;
+    if(!S_ISDIR(st.st_mode))return -1;
+    for(unsigned i=0;i<2;++i){
+        char version[32],*doc=NULL;size_t len,at;
+        if(join(path,title,names[i]))return -1;
+        int rc=runtime_read_file(path,RUNTIME_MANIFEST_LIMIT,&doc,&len);
+        if(rc==1)continue;
+        if(rc)return -1;
+        int bad=runtime_json_validate(doc,len)||runtime_json_find(doc,len,0,"version",&at)||runtime_json_string(doc,len,at,version,sizeof(version));
+        memory_free(doc);if(bad)return -1;
+        keep[i]=release_number(version);found=1;
+    }
+    return found?0:-1;
+}
+static int settled(const char *root,const char *v)
+{
+    static const char *prefix[]={".commit-",".old-pw-",".old-template-",".kept-pw-",".kept-template-"};
+    char name[64],path[PATH];
+    unsigned count=!strcmp(v,active->version)?3u:5u;
+    for(unsigned i=0;i<count;++i){
+        snprintf(name,sizeof(name),"%s%s",prefix[i],v);
+        if(join(path,root,name)||!absent(path))return 0;
+    }
+    return 1;
+}
+/* Snapshot both parents before renaming. An incomplete listing cannot establish the rollback version. */
+static int collect(const char *parent,const char *prefix,const char *trash,unsigned pin,FolderList *list)
+{
+    struct stat st;if(lstat(parent,&st))return -1;
+    AppDir *d=open_dir(parent,&st);if(!d)return -1;
+    int rc=-1;
+    for(unsigned i=0;i<PRUNE_SCAN;++i){
+        errno=0;const char *name=app_dir_next(d,NULL);
+        if(!name){if(!errno)rc=0;break;}
+        int retired=!strncmp(name,trash,strlen(trash));
+        if(!retired&&strncmp(name,prefix,strlen(prefix)))continue;
+        unsigned n=release_number(name+strlen(retired?trash:prefix));
+        if(!n||n==pin||(!retired&&n>pin))continue;
+        char path[PATH];
+        if(join(path,parent,name)||lstat(path,&st))break;
+        if(!S_ISDIR(st.st_mode))continue;
+        if(list->count==PRUNE_FOLDERS)break;
+        list->items[list->count++]=(Candidate){n,retired};
+        if(!retired&&n>list->previous)list->previous=n;
+    }
+    app_dir_close(d);return rc;
+}
+static void prune_dir(const char *root,const char *parent,const char *prefix,const char *trash,FolderList *list,
+                      unsigned previous,const unsigned keep[2],int retire,Prune *p)
+{
+    for(unsigned i=0;i<list->count;++i){
+        Candidate *c=&list->items[i];unsigned n=c->n;
+        if(n==previous||n==keep[0]||n==keep[1])continue;
+        if(retire?(c->trash||n>previous):!c->trash)continue;   /* never retire a newer unpaired template */
+        char v[32],name[64],path[PATH],target[PATH];struct stat st;
+        snprintf(v,sizeof(v),"0.2.0-ps5pcgl.%u",n);
+        if(!settled(root,v))continue;
+        snprintf(name,sizeof(name),"%s%s",trash,v);
+        if(join(target,parent,name)){++p->failed;continue;}
+        if(retire){
+            snprintf(name,sizeof(name),"%s%s",prefix,v);
+            if(join(path,parent,name)||lstat(path,&st)||!S_ISDIR(st.st_mode)||!absent(target)||rename(path,target)){++p->failed;continue;}
+            c->trash=1;
+        }else if(lstat(target,&st)||!S_ISDIR(st.st_mode)||remove_entries(target,0,p))++p->failed;
+        else ++p->removed;
+    }
+}
+static void prune(const char *root)
+{
+    unsigned pin=release_number(active->version),keep[2]={0};
+    if(!pin||!has_template()||strcmp(active->version,PS5PCGL_PRIVATE_RUNTIME_VERSION)||!settled(root,active->version))return;
+    const char *pw=".trash-pw-",*tp=".trash-template-";
+    char templates[PATH];FolderList packages={0},prefixes={0};Prune p={.budget=PRUNE_ENTRIES};
+    if(join(templates,root,"runtime/template")||collect(root,"pw-",pw,pin,&packages)||collect(templates,"",tp,pin,&prefixes)){
+        diag_emit(DIAG_RUNTIME_FAILED,1033,1);return;
+    }
+    if(!packages.count&&!prefixes.count)return;
+    if(fallback_versions(keep)){diag_emit(DIAG_RUNTIME_FAILED,1033,1);return;}
+    /* A gap in release numbers is possible. Keep the newest previous live package and its template. */
+    unsigned previous=packages.previous?packages.previous:prefixes.previous;
+    for(int retire=1;retire>=0;--retire){
+        prune_dir(root,root,"pw-",pw,&packages,previous,keep,retire,&p);
+        prune_dir(root,templates,"",tp,&prefixes,previous,keep,retire,&p);
+        if(retire&&(fsync_dir(root)||fsync_dir(templates))){++p.failed;break;}
+    }
+    if(p.removed||p.failed){
+        diag_emit(DIAG_RUNTIME_STAGE,1030,(int)p.removed);
+        diag_emit(DIAG_RUNTIME_STAGE,1031,(int)(p.bytes>>32));
+        diag_emit(DIAG_RUNTIME_STAGE,1032,(int)(uint32_t)p.bytes);
+        if(p.failed)diag_emit(DIAG_RUNTIME_FAILED,1033,(int)p.failed);
+    }
+}
+
+/* The startup status and the worker use the same space calculation, including resumable parts. */
+static atomic_int auto_error=RUNTIME_FETCH_E_ROOT;
+int runtime_fetch_auto_error(void){return atomic_load(&auto_error);}
+static uint64_t rest_of(const char *zip,const char *part,uint64_t size);
+typedef struct {char zip[PATH],part[PATH],tzip[PATH],tpart[PATH];} Assets;
+static int asset_paths(const char *root,Assets *a)
+{
+    char name[96];
+    snprintf(name,sizeof(name),".download-%s.zip",active->version);
+    if(join(a->zip,root,name)||snprintf(a->part,PATH,"%s.part",a->zip)>=PATH)return RUNTIME_FETCH_E_ROOT;
+    snprintf(name,sizeof(name),".download-template-%s.zip",active->version);
+    if(join(a->tzip,root,name)||snprintf(a->tpart,PATH,"%s.part",a->tzip)>=PATH)return RUNTIME_FETCH_E_ROOT;
+    return 0;
+}
+static int check_space(const char *root,const Assets *a,int rt,int tp)
+{
+    uint64_t rest=(rt?rest_of(a->zip,a->part,active->zip_size):0)+(tp?rest_of(a->tzip,a->tpart,active->template_size):0);
+    uint64_t unpacked=(rt?active->unpacked:0)+(tp?active->template_unpacked:0);
+    return rest>UINT64_MAX-unpacked?RELEASE_FETCH_E_SPACE:release_fetch_space(root,rest+unpacked);
+}
+static int another_build(const RuntimeFetchStatus *s)
+{
+    return s->runtime_state==RUNTIME_FETCH_STATE_OTHER||s->template_state==RUNTIME_FETCH_STATE_OTHER;
+}
+
+/* Reject symlinked ancestors before recovery or install can touch a shared subtree. */
+static int shared_dirs(const char *root)
+{
+    static const char *names[]={"runtime","runtime/template","runtime/gbe"};
+    struct stat st;char path[PATH];
+    for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);++i){
+        if(join(path,root,names[i]))return -1;
+        if(lstat(path,&st)){if(errno!=ENOENT)return -1;}
+        else if(!S_ISDIR(st.st_mode))return -1;
+    }
+    return 0;
+}
 int runtime_fetch_status(unsigned mode,RuntimeFetchStatus *out)
 {
     RuntimeFetchStatus local;RuntimeFetchStatus *s=out?out:&local;char root[PATH],lock[PATH];
-    memset(s,0,sizeof(*s));
-    if(mode>RUNTIME_FETCH_FULL||runtime_root(root,sizeof(root)))return -1;
+    memset(s,0,sizeof(*s));atomic_store(&auto_error,RUNTIME_FETCH_E_ROOT);
+    if(mode>RUNTIME_FETCH_STARTUP||runtime_root(root,sizeof(root)))return -1;
     /* Recovery only when no job runs (a job mid-commit owns the journal). */
-    if(exists(root)&&!lock_take(root,lock)){recover(root);lock_drop(lock);}
-    int rc=status_at(root,mode,s,NULL,NULL,NULL);
+    struct stat st;int present=!lstat(root,&st);
+    if((!present&&errno!=ENOENT)||(present&&!S_ISDIR(st.st_mode)))return -1;
+    /* Mac deployments may link shared parents. Keep their status readable, but never recover or prune through them. */
+    int locked=present&&!shared_dirs(root)&&!lock_take(root,lock);
+    if(locked)recover(root);
+    int rc=status_at(root,mode==RUNTIME_FETCH_STARTUP?RUNTIME_FETCH_QUICK:mode,s,NULL,NULL,NULL);
     if(rc<0){s->state=s->runtime_state=s->template_state=RUNTIME_FETCH_STATE_CORRUPT;s->problem=RUNTIME_STATUS_IO;}
+    if(locked&&mode==RUNTIME_FETCH_STARTUP&&rc==RUNTIME_FETCH_STATE_OK)prune(root);
+    if(locked)lock_drop(lock);
+    if((!present||locked)&&(rc==RUNTIME_FETCH_STATE_MISSING||rc==RUNTIME_FETCH_STATE_CORRUPT)&&!another_build(s)){
+        Assets a;int error=asset_paths(root,&a);
+        if(!error)error=check_space(root,&a,s->runtime_state!=RUNTIME_FETCH_STATE_OK,s->template_state!=RUNTIME_FETCH_STATE_OK);
+        atomic_store(&auto_error,error);
+    }
     need_note(s);
     diag_emit(DIAG_RUNTIME_STAGE,DIAG_BASE+10+s->state,(int)s->bad_files);
     if(has_template())diag_emit(DIAG_RUNTIME_STAGE,DIAG_BASE+20+s->template_state,(int)s->template_bad);
@@ -421,7 +615,7 @@ int runtime_fetch_run(const RuntimeFetchJob *job_in,RuntimeFetchReport *report)
     if(strcmp(active->version,PS5PCGL_PRIVATE_RUNTIME_VERSION)||strcmp(pin_manifest(),runtime_manifest_name(active->version))||!active->zip_size||!active->entries||!active->unpacked||
        (has_template()&&(!active->template_size||!active->template_entries||!active->template_unpacked||!active->template_files)))return fail(&x,RUNTIME_FETCH_E_PIN);
     if(runtime_root(root,sizeof(root)))return fail(&x,RUNTIME_FETCH_E_ROOT);
-    if(app_paths_mkdirs(root,0777)||lstat(root,&st)||!S_ISDIR(st.st_mode))return fail(&x,RUNTIME_FETCH_E_ROOT);
+    if(app_paths_mkdirs(root,0777)||lstat(root,&st)||!S_ISDIR(st.st_mode)||shared_dirs(root))return fail(&x,RUNTIME_FETCH_E_ROOT);
     int rc=lock_take(root,lock);if(rc)return fail(&x,rc);
     rc=job(&x,root,cancel);
     lock_drop(lock);
@@ -442,37 +636,31 @@ static void span_progress(void *c,uint64_t done,uint64_t total){Span *s=c;(void)
 static int job(Run *x,const char *root,atomic_int *cancel)
 {
     const RuntimeFetchJob *j=x->job;RuntimeFetchReport *r=x->r;
-    char zip[PATH],part[PATH],tzip[PATH],tpart[PATH],staging[PATH],staged_pw[PATH],staged_gbe[PATH],staged_tmpl[PATH],keep[PATH],name[160],path[PATH];
+    Assets assets;char *zip=assets.zip,*tzip=assets.tzip;
+    char staging[PATH],staged_pw[PATH],staged_gbe[PATH],staged_tmpl[PATH],keep[PATH],name[160],path[PATH];
     unsigned char *buffer=NULL;int rc=0;Pair pair;static atomic_uint serial;
     const int template_pinned=has_template();
     int want_rt=1,want_tp=template_pinned;
     if(pair_paths(root,&pair))return fail(x,RUNTIME_FETCH_E_ROOT);
+    if((j->flags&RUNTIME_FETCH_AUTO)&&j->flags!=RUNTIME_FETCH_AUTO)return fail(x,RELEASE_FETCH_E_ARG);
     pair_recover(root,&pair);template_recover(root);drop_stale(root);
     if(!(j->flags&RUNTIME_FETCH_FORCE)){
         int s=status_at(root,j->flags&RUNTIME_FETCH_REPAIR?RUNTIME_FETCH_FULL:RUNTIME_FETCH_QUICK,&r->before,cancel,j->progress,j->ctx);
         if(s==RELEASE_FETCH_E_CANCELLED)return fail(x,s);
+        if((j->flags&RUNTIME_FETCH_AUTO)&&(s<0||another_build(&r->before)))return fail(x,s<0?s:RUNTIME_FETCH_E_MANIFEST);
         if(s>=0)need_note(&r->before);
         if(s==RUNTIME_FETCH_STATE_OK){stage(x,RUNTIME_FETCH_STAGE_DONE);return 0;}
         /* Only the parts that are not OK (1.4.2: a good pw-<version> without its template fetches the template alone). */
         if(s>=0){want_rt=r->before.runtime_state!=RUNTIME_FETCH_STATE_OK;want_tp=template_pinned&&r->before.template_state!=RUNTIME_FETCH_STATE_OK;}
     }
-    snprintf(name,sizeof(name),".download-%s.zip",active->version);
-    if(join(zip,root,name)||snprintf(part,sizeof(part),"%s.part",zip)>=(int)sizeof(part))return fail(x,RUNTIME_FETCH_E_ROOT);
-    snprintf(name,sizeof(name),".download-template-%s.zip",active->version);
-    if(join(tzip,root,name)||snprintf(tpart,sizeof(tpart),"%s.part",tzip)>=(int)sizeof(tpart))return fail(x,RUNTIME_FETCH_E_ROOT);
+    if(asset_paths(root,&assets))return fail(x,RUNTIME_FETCH_E_ROOT);
     /* A fresh staging name per job: no two jobs (or a job and the leftovers of a crashed one) share a folder. */
     snprintf(name,sizeof(name),".staging-%s-%s%u",active->version,process_token(),atomic_fetch_add(&serial,1u));
     if(join(staging,root,name))return fail(x,RUNTIME_FETCH_E_ROOT);
     uint64_t unpacked=(want_rt?active->unpacked:0)+(want_tp?active->template_unpacked:0);
     unsigned entries=(want_rt?active->entries:0)+(want_tp?active->template_entries:0);
     stage(x,RUNTIME_FETCH_STAGE_SPACE);
-    {
-        /* The zips (less what is really kept of them) and their unpacked files side by side, beyond the reserve. Sizes come
-         * from the pin (at most a few GiB): no overflow. */
-        uint64_t rest=(want_rt?rest_of(zip,part,active->zip_size):0)+(want_tp?rest_of(tzip,tpart,active->template_size):0);
-        if(rest>UINT64_MAX-unpacked)return fail(x,RELEASE_FETCH_E_SPACE);
-        if((rc=release_fetch_space(root,rest+unpacked)))return fail(x,rc);
-    }
+    if((rc=check_space(root,&assets,want_rt,want_tp)))return fail(x,rc);
     stage(x,RUNTIME_FETCH_STAGE_DOWNLOAD);
     r->downloaded=1;
     {
@@ -560,7 +748,11 @@ static int job(Run *x,const char *root,atomic_int *cancel)
     if(want_rt)(void)unlink(zip);
     if(want_tp)(void)unlink(tzip);
     memory_free(buffer);
-    {RuntimeFetchStatus ok;memset(&ok,0,sizeof(ok));need_note(&ok);}       /* everything installed: OK states */
+    /* Both assets must now be usable at their final paths. A partial commit never authorises pruning. */
+    RuntimeFetchStatus ok;
+    if(status_at(root,RUNTIME_FETCH_QUICK,&ok,NULL,NULL,NULL)!=RUNTIME_FETCH_STATE_OK)return fail(x,RUNTIME_FETCH_E_VERIFY);
+    need_note(&ok);
+    prune(root);
     stage(x,RUNTIME_FETCH_STAGE_DONE);
     return 0;
 failed:
