@@ -23,6 +23,31 @@ struct poll_watch {
 #define PW_DIR_POLL_TICKS_PER_SEC 10000000LL
 #define PW_DIR_POLL_MAX_INTERVAL 20000000LL
 #define POLL_MAX_DEPTH 32
+static unsigned limit=200000;
+#define POLL_MAX_ITEMS limit
+static int open_error, stat_error, repeat;
+static struct dirent *pending;
+static int pw_dir_poll_incomplete(int err){return err==EMFILE||err==ENFILE||err==ENOMEM;}
+static DIR *open_dir(const char *path)
+{
+    if(open_error&&!strcmp(path,"tree/nested")){errno=open_error;return NULL;}
+    return opendir(path);
+}
+static int stat_entry(const char *path,struct stat *st)
+{
+    if(stat_error&&!strcmp(path,"tree/nested/n0000")){errno=stat_error;return -1;}
+    return lstat(path,st);
+}
+static struct dirent *read_entry(DIR *stream)
+{
+    if(pending){struct dirent *entry=pending;pending=NULL;return entry;}
+    struct dirent *entry=readdir(stream);
+    if(repeat&&entry&&!strcmp(entry->d_name,"n0001"))pending=entry;
+    return entry;
+}
+#define opendir open_dir
+#define lstat stat_entry
+#define readdir read_entry
 static long long current_time;
 static unsigned commits, fail_after, calls, slow;
 static const char *root="tree";
@@ -36,7 +61,7 @@ static void poll_free_items(struct poll_item *items,unsigned n)
 }
 static int poll_add_item(struct poll_item **items,unsigned *n,unsigned *size,const char *path,const struct stat *st)
 {
-    if(fail_after&&++calls==fail_after)return 0;
+    if(*n>=limit||(fail_after&&++calls==fail_after))return 0;
     if(*n==*size){
         *size=*size?2 * (*size):32;
         *items=realloc(*items,*size*sizeof(**items));assert(*items);
@@ -48,10 +73,16 @@ static int poll_compare(const void *p,const void *q)
 {return strcmp(((const struct poll_item *)p)->path,((const struct poll_item *)q)->path);}
 static void poll_compare_lists(struct dir *dir,const struct poll_item *a,unsigned n,const struct poll_item *b,unsigned m)
 {
-    (void)a;(void)n;assert(m==(dir->subtree?515u:2u));
+    (void)a;(void)n;
+    unsigned expected=dir->subtree&&!open_error?515u-!!stat_error:2u;
+    assert(m==(expected>limit?limit:expected));
     for(unsigned i=1;i<m;i++)assert(poll_compare(&b[i-1],&b[i])<0);
     assert(!strcmp(b[0].path,"nested")&&!strcmp(b[m-1].path,"top"));
-    if(dir->subtree)assert(!strcmp(b[513].path,"nested/n0512"));
+    if(m>2&&m<limit)assert(!strcmp(b[m-2].path,"nested/n0512"));
+    if(repeat){
+        assert(n==m);
+        for(unsigned i=0;i<n;++i)assert(!poll_compare(&a[i],&b[i]));
+    }
     ++commits;
 }
 #ifdef SSD_TEST
@@ -119,9 +150,29 @@ int main(void)
     poll_slice_list(&w);
     assert(!w.slice&&w.items==saved&&!poll_owner&&commits==1);
     root="tree";
+    /* A repeated readdir result cannot create a change in a stable snapshot. */
+    repeat=1;
+    do poll_slice_list(&w);while(w.slice);
+    assert(commits==2&&w.count==515&&!pending);
+    repeat=0;
+    saved=w.items;
+    open_error=EMFILE;
+    do poll_slice_list(&w);while(w.slice);
+    assert(commits==2&&w.items==saved&&!poll_owner);
+    open_error=EACCES;
+    do poll_slice_list(&w);while(w.slice);
+    assert(commits==3&&w.count==2);
+    open_error=0;
+    stat_error=EACCES;
+    do poll_slice_list(&w);while(w.slice);
+    assert(commits==4&&w.count==514);
+    stat_error=0;
+    limit=200;
+    do poll_slice_list(&w);while(w.slice);
+    assert(commits==5&&w.count==limit&&!poll_owner);
     d.subtree=0;
     poll_slice_list(&w);
-    assert(commits==2&&w.count==2&&!poll_owner);
+    assert(commits==6&&w.count==2&&!poll_owner);
     poll_free_items(w.items,w.count);
     puts("watch slices OK");
 }

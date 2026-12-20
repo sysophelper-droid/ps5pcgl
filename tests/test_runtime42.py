@@ -151,7 +151,7 @@ class Runtime42(unittest.TestCase):
         self.run_memory_fixture('remap')
 
     def test_rally_counts_live_views(self):
-        """Fixed replacements, failed maps and view splits must not inflate the guard."""
+        """Keep the live view diagnostic separate from the conservative mapping estimate."""
         patch, = PATCHES.glob('0143-*.patch')
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
@@ -231,7 +231,7 @@ class Runtime42(unittest.TestCase):
         patch, = PATCHES.glob('0138-*.patch')
         added = '\n'.join(x[1:] for x in patch.read_text().splitlines() if x.startswith('+'))
         self.assertIn('if (!cef_budget && start.memory_stats', added)
-        self.assertIn('pw_wine_dmem_discard(&dmem, at, piece)', added)
+        self.assertIn('pw_wine_dmem_discard(&dmem, at, span)', added)
         self.assertIn('pw_wine_dmem_try_stats(&dm, &stats)', added)
         self.assertIn('test_pw_child_refusal', (ROOT / 'docker/runtime/build-title.sh').read_text())
 

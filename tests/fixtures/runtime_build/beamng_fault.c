@@ -104,13 +104,11 @@ static int host_mprotect(void *a, size_t n, int prot)
 #define anon_mmap_fixed(a, n, p, f) counted_mmap(a, n, p, MAP_FIXED | (f), -1, 0)
 static int mprotect_range(char *p, size_t n, int set, int clear)
 {
-    (void)set;
-    (void)clear;
     if (n < host_page_size) {
         edges++;
         return 0;
     }
-    return counted_mprotect(p, n, get_host_page_unix_prot());
+    return counted_mprotect(p, n, neighbor ? PROT_READ : get_unix_prot((guest & ~clear) | set));
 }
 static int clear_committed_pages(char *a, char *b)
 {
@@ -120,11 +118,16 @@ static int clear_committed_pages(char *a, char *b)
 }
 static void set_page_vprot_bits(char *a, size_t n, int set, int clear)
 {
-    (void)a;
-    (void)n;
     (void)set;
-    if (clear == VPROT_COMMITTED)
+    if (clear == VPROT_COMMITTED) {
+#ifdef BASELINE
+        assert(a == region + page_size && n == sizeof(region) - 2 * page_size);
+#else
+        if (fail_map) assert(a == region + host_page_size && n == host_page_size);
+        else assert(a == region && n == sizeof(region));
+#endif
         committed = 0;
+    }
     guest &= ~clear;
 }
 #include "fault.h"
@@ -164,8 +167,13 @@ int main(void)
 #ifdef BASELINE
     assert(!rc && !committed);
 #else
-    assert(rc == STATUS_ACCESS_DENIED && committed && !cache && edges == 2);
+    assert(rc == STATUS_ACCESS_DENIED && !committed && !(guest & VPROT_COMMITTED) && !cache && edges == 2);
     assert(failed[0] == 1 && failed[1] == 1);
+    /* A fresh commit must reach the host after the hole. */
+    fail_map = 0;
+    assert(anon_mmap_fixed(region + host_page_size, host_page_size, rw, 0) == region + host_page_size);
+    committed = 1;
+    guest |= VPROT_COMMITTED;
     /* The old cache claimed read/write access. Host refusal must win
      * even after the watch bit was cleared by an earlier attempt. */
     fail_protect = whole = 1;
@@ -176,9 +184,11 @@ int main(void)
     write_watch = 1;
     guest |= VPROT_WRITEWATCH;
     assert(retry(&t) == STATUS_ACCESS_VIOLATION);
+    assert(guest & VPROT_WRITEWATCH);
     assert(retry(&t) == STATUS_ACCESS_VIOLATION && failed[2] == 3);
+    assert(guest & VPROT_WRITEWATCH);
     fail_protect = 0;
-    assert(!retry(&t) && host == rw);
+    assert(!retry(&t) && host == rw && !(guest & VPROT_WRITEWATCH));
     assert(!counted_mprotect(region, host_page_size, rw) && attempts == 4);
     guest = VPROT_COMMITTED | PROT_READ;
     assert(retry(&t) == STATUS_ACCESS_VIOLATION);

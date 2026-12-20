@@ -63,6 +63,36 @@ static int release(void *ctx, int64_t offset, size_t n)
     frees++;
     return 0;
 }
+/* A native gap separates two tracked runs within one Wine view. */
+static int unmap_span(void *ctx, uintptr_t at, size_t n)
+{
+    (void)ctx;
+    assert(at == address(0) && n == STRIDE + bytes(1));
+    assert(live[0] == 1 && live[1] == 1);
+    removals++;
+    if (reject) return -1;
+    live[0] = live[1] = 2;
+    return 0;
+}
+static void mixed_view(PwWineDmemOps ops)
+{
+    next = removals = reservations = frees = unloading = 0;
+    assert(!pw_wine_dmem_init(&dm, &ops, runs, RUNS + 2, 0));
+    for (unsigned i = 0; i < 2; ++i) {
+        assert(!pw_wine_dmem_add_region(&dm, address(i), bytes(i), 1));
+        assert(!pw_wine_dmem_replace(&dm, address(i), bytes(i), 3));
+    }
+    dm.ops.unmap = unmap_span;
+    size_t span = STRIDE + bytes(1);
+    assert(pw_wine_dmem_replace(&dm, address(0), span, 3) < 0);
+    reject = 1;
+    assert(pw_wine_dmem_discard(&dm, address(0), span) < 0);
+    assert(removals == 1 && !frees && dm.run_count == 2 && dm.regions == 2);
+    reject = 0;
+    assert(!pw_wine_dmem_discard(&dm, address(0), span));
+    assert(removals == 2 && frees == 2 && !dm.run_count);
+    assert(pw_wine_dmem_remove_regions(&dm, address(0), span) == 2);
+}
 int main(void)
 {
     PwWineDmemOps ops = { NULL, PAGE, reserve, allocate, map, protect, unmap, release, NULL };
@@ -107,6 +137,7 @@ int main(void)
         assert(sample.failures == errors && !sample.low_backed_bytes);
         assert(pw_wine_dmem_remove_regions(&dm, address(0), RUNS * (size_t)STRIDE) == 1);
     }
+    mixed_view(ops);
     puts("BeamNG unload: ok");
     return 0;
 }

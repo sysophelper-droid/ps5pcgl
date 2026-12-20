@@ -134,10 +134,10 @@ index 24dc8d7..91e8d47 100644
      test_remove_regions();
      test_fallback();
 diff --git a/tests/test_pw_wine_dmem_ps5.c b/tests/test_pw_wine_dmem_ps5.c
-index 80e9f48..374f928 100644
+index f190061..5ef8afb 100644
 --- a/tests/test_pw_wine_dmem_ps5.c
 +++ b/tests/test_pw_wine_dmem_ps5.c
-@@ -209,6 +209,10 @@ int main(void)
+@@ -212,6 +212,10 @@ int main(void)
      probe_during_unmap = 0;
      uint64_t sample[8], old[8];
      assert(__wine_ps5_try_memory_stats(sample, 8) == 8);
@@ -149,11 +149,11 @@ index 80e9f48..374f928 100644
      alarm(0);
      assert(free_space(base + 6 * PAGE, 4 * PAGE));
 diff --git a/wine/ps5/pw_wine_dmem.c b/wine/ps5/pw_wine_dmem.c
-index 15416e5..3f2be3d 100644
+index ffa1e59..31e8245 100644
 --- a/wine/ps5/pw_wine_dmem.c
 +++ b/wine/ps5/pw_wine_dmem.c
-@@ -38,6 +38,47 @@ static int valid(const PwWineDmem *d, uintptr_t address, size_t bytes)
-     return 0;
+@@ -44,6 +44,47 @@ static int valid(const PwWineDmem *d, uintptr_t address, size_t bytes)
+     return valid_range(d, address, bytes, 0);
  }
  
 +/* A native allocator is outside Wine's virtual mutex. After a collision,
@@ -200,7 +200,7 @@ index 15416e5..3f2be3d 100644
  /* bytes at address became backed (sign 1) or stopped being (-1). */
  static void note_backed(PwWineDmem *d, uintptr_t address, size_t bytes, int sign)
  {
-@@ -71,7 +112,7 @@ static void remove_at(PwWineDmem *d, uint32_t index)
+@@ -77,7 +118,7 @@ static void remove_at(PwWineDmem *d, uint32_t index)
   * caller keeps one entry free. */
  static void forget(PwWineDmem *d, uintptr_t low, uintptr_t high)
  {
@@ -209,7 +209,7 @@ index 15416e5..3f2be3d 100644
  
      while (i < d->run_count && d->runs[i].address < high) {
          PwWineDmemRun run = d->runs[i];
-@@ -88,13 +129,23 @@ static void forget(PwWineDmem *d, uintptr_t low, uintptr_t high)
+@@ -94,13 +135,23 @@ static void forget(PwWineDmem *d, uintptr_t low, uintptr_t high)
          } else if (run.offset == PW_WINE_DMEM_FLEXIBLE) {
              d->stats.flexible_bytes -= to - from;
          }
@@ -236,7 +236,7 @@ index 15416e5..3f2be3d 100644
      }
  }
  
-@@ -138,6 +189,7 @@ static int back(PwWineDmem *d, uintptr_t address, size_t bytes, unsigned protect
+@@ -144,6 +195,7 @@ static int back(PwWineDmem *d, uintptr_t address, size_t bytes, unsigned protect
      const PwWineDmemOps *ops = &d->ops;
      int64_t offset;
  
@@ -244,7 +244,7 @@ index 15416e5..3f2be3d 100644
      if (ops->allocate(ops->context, bytes, &offset)) {
          /* runtime .30: flexible memory instead, where the caller allows it (a helper process) */
          if (!ops->fallback) goto failed;
-@@ -158,8 +210,14 @@ static int back(PwWineDmem *d, uintptr_t address, size_t bytes, unsigned protect
+@@ -164,8 +216,14 @@ static int back(PwWineDmem *d, uintptr_t address, size_t bytes, unsigned protect
      if (d->zero_fill) memset((void *)address, 0, bytes);
      if (protection != READ_WRITE) {
          if (ops->protect(ops->context, address, bytes, protection)) {
@@ -261,7 +261,7 @@ index 15416e5..3f2be3d 100644
              goto release;
          }
          d->stats.protects++;
-@@ -228,7 +286,9 @@ int pw_wine_dmem_remove_regions(PwWineDmem *d, uintptr_t address, size_t bytes)
+@@ -234,7 +292,9 @@ int pw_wine_dmem_remove_regions(PwWineDmem *d, uintptr_t address, size_t bytes)
      for (unsigned i = 0; i < d->regions; i++) {
          uint32_t run = first_after(d, d->region_low[i]);
  
@@ -272,9 +272,9 @@ index 15416e5..3f2be3d 100644
              (run == d->run_count || d->runs[run].address >= d->region_high[i])) {
              dropped++;
              continue;
-@@ -287,16 +347,24 @@ static int replace(PwWineDmem *d, uintptr_t address, size_t bytes, unsigned prot
+@@ -293,16 +353,24 @@ static int replace(PwWineDmem *d, uintptr_t address, size_t bytes, unsigned prot
      lock(d);
-     if (!valid(d, address, bytes) ||
+     if (!valid_range(d, address, bytes, !reserve) ||
          d->run_count + replace_needs(d, address, bytes, protection) > d->run_capacity ||
 +        reclaim(d, address, address + bytes) ||
 +        (reserve && d->missing_count == PW_WINE_DMEM_MAX_REGIONS) ||
@@ -301,7 +301,7 @@ index 15416e5..3f2be3d 100644
      unlock(d);
      return status;
  }
-@@ -334,7 +402,7 @@ int pw_wine_dmem_protect(PwWineDmem *d, uintptr_t address, size_t bytes, unsigne
+@@ -340,7 +408,7 @@ int pw_wine_dmem_protect(PwWineDmem *d, uintptr_t address, size_t bytes, unsigne
  
      protection &= 7;
      lock(d);
@@ -310,7 +310,7 @@ index 15416e5..3f2be3d 100644
      i = first_after(d, address);
      while (at < high) {
          if (i < d->run_count && d->runs[i].address <= at) {
-@@ -383,6 +451,7 @@ int pw_wine_dmem_try_stats(PwWineDmem *d, PwWineDmemStats *stats)
+@@ -389,6 +457,7 @@ int pw_wine_dmem_try_stats(PwWineDmem *d, PwWineDmemStats *stats)
      if (__atomic_exchange_n(&d->lock, 1, __ATOMIC_ACQUIRE)) return 0;
      *stats = d->stats;
      stats->runs = d->run_count;
@@ -318,7 +318,7 @@ index 15416e5..3f2be3d 100644
      unlock(d);
      return 1;
  }
-@@ -392,5 +461,6 @@ void pw_wine_dmem_stats(PwWineDmem *d, PwWineDmemStats *stats)
+@@ -398,5 +467,6 @@ void pw_wine_dmem_stats(PwWineDmem *d, PwWineDmemStats *stats)
      lock(d);
      *stats = d->stats;
      stats->runs = d->run_count;
@@ -326,7 +326,7 @@ index 15416e5..3f2be3d 100644
      unlock(d);
  }
 diff --git a/wine/ps5/pw_wine_dmem.h b/wine/ps5/pw_wine_dmem.h
-index b04df80..6da8f0b 100644
+index e2e7dea..ef4ccb5 100644
 --- a/wine/ps5/pw_wine_dmem.h
 +++ b/wine/ps5/pw_wine_dmem.h
 @@ -73,6 +73,8 @@ typedef struct PwWineDmemStats {
@@ -349,14 +349,15 @@ index b04df80..6da8f0b 100644
      PwWineDmemRun *runs;       /* sorted by address, never overlapping */
      uint32_t run_count, run_capacity;
      unsigned zero_fill;
-@@ -109,12 +115,15 @@ int pw_wine_dmem_split(PwWineDmem *, uintptr_t address, size_t bytes, size_t *pi
+@@ -109,13 +115,16 @@ int pw_wine_dmem_split(PwWineDmem *, uintptr_t address, size_t bytes, size_t *pi
  
  /* Fresh zeroed memory with this protection, replacing whatever the range
   * held, backed or the caller's; protection 0 leaves it reserved. This is
 - * an anonymous MAP_FIXED mapping. 0, or -1 with the range reserved. */
 + * an anonymous MAP_FIXED mapping. 0 on success, -1 on failure. */
  int pw_wine_dmem_replace(PwWineDmem *, uintptr_t address, size_t bytes, unsigned protection);
- /* Release a mapping outright. No replacement reservation or second unmap. */
+ /* Release a complete Wine mapping in one unmap. It may span several
+  * regions and intervening host pages, but must intersect a region. */
  int pw_wine_dmem_discard(PwWineDmem *, uintptr_t address, size_t bytes);
  /* A native observer may skip a sample instead of waiting for a game thread. */
  int pw_wine_dmem_try_stats(PwWineDmem *, PwWineDmemStats *);
@@ -367,7 +368,7 @@ index b04df80..6da8f0b 100644
   * a fixed mapping: the direct memory it replaced is released, and the
   * range is protected like the rest but never backed. 0, or -1. */
 diff --git a/wine/ps5/pw_wine_dmem_ps5.c b/wine/ps5/pw_wine_dmem_ps5.c
-index 021a364..3de612a 100644
+index bd847d6..3644168 100644
 --- a/wine/ps5/pw_wine_dmem_ps5.c
 +++ b/wine/ps5/pw_wine_dmem_ps5.c
 @@ -482,6 +482,10 @@ void *__wine_ps5_mmap(void *address, size_t bytes, int protection, int flags, in
@@ -381,7 +382,7 @@ index 021a364..3de612a 100644
          mapped = mmap(address, bytes, protection, flags, fd, offset);
          if (mapped == MAP_FAILED) return MAP_FAILED;
          if (mapped != address) {
-@@ -537,7 +541,14 @@ unsigned int __wine_ps5_try_memory_stats(uint64_t *out, unsigned int count)
+@@ -536,7 +540,14 @@ unsigned int __wine_ps5_try_memory_stats(uint64_t *out, unsigned int count)
      const uint64_t values[] = { ds.backed_bytes, ds.peak_backed_bytes, ds.runs, ds.failures,
                                  hs.mapped_bytes, hs.peak_mapped_bytes, ds.low_backed_bytes, ds.peak_low_backed_bytes };
      for (unsigned i = 0; out && i < count && i < 8; ++i) out[i] = values[i];

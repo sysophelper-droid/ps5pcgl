@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Host regression for the BeamNG scratch allocation and Wine 1298. */
 #include <assert.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -61,10 +62,14 @@ static int is_fd_removable(struct fd *fd) { (void)fd; return 0; }
 static struct fd *grab_object(struct fd *fd) { ++fd->refs; return fd; }
 static void drop(struct fd *fd) { if (!--fd->refs) assert(!close(fd->number)); }
 #define __PROSPERO__ 1
+static int pw_small_sections_env_on(const char *v){ return v && !strcmp(v,"1"); }
 #include "section.h"
 
 static void sections(void)
 {
+    unsetenv("PS5PCGL_BEAMNG_SECTIONS");
+    assert(!ps5_transient_section(1, 0, 0, SEC_COMMIT));
+    assert(!setenv("PS5PCGL_BEAMNG_SECTIONS", "1", 1));
     assert(!ps5_transient_section(0, 0, 0, SEC_COMMIT));
     assert(!ps5_transient_section(1, 1, 0, SEC_COMMIT));
     assert(!ps5_transient_section(1, 0, 1, SEC_COMMIT));
@@ -83,7 +88,14 @@ static void sections(void)
         char name[32];
         snprintf(name, sizeof(name), "/pcgl-%d-%d", (int)getpid(), i);
         file.number = shm_open(name, O_CREAT|O_EXCL|O_RDWR, 0600);
-        assert(file.number >= 0 && !shm_unlink(name) && !ftruncate(file.number, PAGE));
+        if (file.number < 0 && errno == EPERM) {
+            /* Sandboxed macOS may deny named SHM. Exercise the same
+             * MAP_SHARED lifetime with an unlinked temporary file. */
+            char path[] = "/tmp/pcgl-section-XXXXXX";
+            file.number = mkstemp(path);
+            assert(file.number >= 0 && !unlink(path));
+        } else assert(file.number >= 0 && !shm_unlink(name));
+        assert(!ftruncate(file.number, PAGE));
         file.refs = 1;
         int other = dup(file.number);
         assert(other >= 0);
@@ -107,6 +119,12 @@ static void sections(void)
         ps5_note_view(view.size, 0);
         assert(!ps5_views && !ps5_view_bytes);
     }
+    assert(!ps5_view_underflows);
+    ps5_note_view(PAGE, 0);
+    assert(ps5_view_underflows == 1 && !ps5_views && !ps5_view_bytes);
+    ps5_note_view(PAGE, 1);
+    ps5_note_view(2 * PAGE, 0);
+    assert(ps5_view_underflows == 2 && !ps5_views && !ps5_view_bytes);
 }
 int main(void)
 {

@@ -49,11 +49,13 @@ the final allocation.
 
 **Patch 0143, host tests only.**
 
-- Wine 1299 tracks successful view insertions and removals in the virtual address tree.
-  Both title and helpers use index 12 of `__wine_virtual_stats`. Near the first refusal the old
-  estimate for the title alone was 106,322 − 6 = 106,316. This included fixed replacements
-  and failed calls. The new `views` count measures active Wine views. It remains a proxy for
-  system page-table usage. The 6,144 threshold and other admission limits are unchanged.
+- For every game with `PW_CHILDREN=1`, including BeamNG, the title sums the title and helper
+  estimates (`mmap` minus `munmap`). At 6,144 or more (75% of the 8,192-entry page-table pool)
+  it refuses a new helper with reason `pages`. Failed calls and replacements can inflate this
+  proxy. At the first Rally refusal the title alone reached 106,322 − 6 = 106,316.
+  Wine 1299 counts live Wine views separately at index 12 of `__wine_virtual_stats`.
+  The BeamNG title logs `PW_CEF views` for diagnosis only. Renderer reports use `mappings`
+  for the guard estimate. A small view count cannot override a refusal.
 - The BeamNG CEF 150 browser requests [low-end mode](https://raw.githubusercontent.com/chromium/chromium/150.0.7871.253/base/system/sys_info.cc)
   unless already configured either way. On Windows this lowers Chromium 150's default
   [discardable shared memory budget](https://raw.githubusercontent.com/chromium/chromium/150.0.7871.253/components/discardable_memory/service/discardable_shared_memory_manager.cc)
@@ -61,9 +63,12 @@ the final allocation.
   allocation block remains 4 MiB. Stage 7 adds bits 0x10 (added) and 0x20 (present).
   Renderer startup flag 0x10 confirms the option reached its command line.
 - Each BeamNG renderer gets a default direct memory ceiling of 1,536 MiB instead of 1,024 MiB.
-  Allocation is on demand. An explicit profile limit takes precedence. Other helpers, reservation
-  size and Memory Guard thresholds remain unchanged. The renderer can consume more of the game's
-  pool. Nonblocking `PW_CEF renderer` samples report direct usage in KiB and separate sticky
+  The extra 512 MiB is a trial allowance after the early direct memory refusal. It may
+  delay fallback to scarce flexible memory if the previous ceiling was the cause. It draws
+  from the game's direct pool on demand and cannot replenish exhausted flexible memory
+  or prevent a system refusal. An explicit profile limit takes precedence. Other helpers,
+  reservation size and Memory Guard thresholds remain unchanged.
+  Nonblocking `PW_CEF renderer` samples report direct usage in KiB and separate sticky
   `limit_refused` and `system_refused` flags.
 
 The host tests exercised 100,000 view split and merge cycles, map replacements and failures,
@@ -110,7 +115,12 @@ view counts preclude attributing the full decline to CEF or establishing a leak.
   view for unnamed client SEC_COMMIT shared memory objects in this profile. Section
   handles still support creating new views. Existing mappings continue to share data.
   Files, named sections, reservations and the server's own sections keep their original
-  paths. The `wine-ps5: anonymous` line reports live section and view counts.
+  paths. The title clears any inherited `PS5PCGL_BEAMNG_SECTIONS` and sets it only for
+  `BeamNG.drive.x64.exe` with both helpers and the CEF budget enabled. A profile's
+  `[debug]` environment cannot supply this marker. Wine requires it for this optimization.
+  The `wine-ps5: anonymous` line reports live section and view counts. If a removal would
+  underflow a view or byte counter, Wine clamps it at zero and increments `underflows`
+  without terminating the game.
   View sizes can count aliases more than once. `flexible_unranked_kib` sums bytes
   omitted by the ranking table.
 - For the observed CEF 150 byte string API the browser proxy requests
@@ -210,10 +220,13 @@ retried the same instruction.
 The test runs Wine functions from both sides of the patch against a simulated host.
 We stopped the original code after 10,000 retries with writing still disabled.
 The patched handler opened the page for a single instruction on the first attempt.
-If the host refuses the repair, the handler propagates the fault. A failed fixed
-replacement invalidates cached permissions. When a full-page decommit fails,
-Wine reports the error and retains the commit flags. This cannot recover content
-the system has already discarded. The change applies to all games using this PS5 Wine.
+Wine clears `VPROT_WRITEWATCH` only after the host accepts the protection change.
+A refusal preserves the watch and returns an access violation without retrying.
+A failed fixed replacement invalidates cached permissions. If a full-page decommit
+fails, Wine returns an error and clears `VPROT_COMMITTED` and the cached protection
+for the aligned interior, which may have lost its backing. A later `MEM_COMMIT` must
+restore it. Partial edge pages keep their commit flags. Discarded data cannot be recovered.
+These changes apply to all games using this PS5 Wine.
 
 In the BeamNG profile the host records changes to `PW_CEF fixed_failed` (failed fixed
 mappings), `decommit_failed` (failed full-page decommits) and `repair_failed` (failed
@@ -280,8 +293,11 @@ game through the PCGL overlay. The earlier Smallgrid exit log covers the latter 
   `dmem_refused=1` once per process. This identifies a refusal regardless of fallback success.
 - The runtime made two unmap calls for the same range, including a second call when the first
   failed. In the model this removed a mapping still present in the records.
-  `pw_wine_dmem_discard` removes it once under lock. Bookkeeping and view references change
-  only on success. Ordinary decommit retains a reservation.
+  For all games, `__wine_ps5_munmap` now submits the whole range in one kernel call
+  under the allocator lock if it intersects direct memory, including any intervening
+  host pages. A refusal at the last region leaves the first region intact for retry.
+  Only after success does Wine release backing, drop covered regions and update section
+  references. Ordinary decommit retains a reservation.
 - In the BeamNG profile the helper control thread and exit path skip blocking heap and direct
   memory statistics. The title loop uses `__wine_ps5_try_memory_stats`. If an allocator is busy
   it skips that sample and still reports available flexible memory. The six-processor profile
@@ -635,7 +651,11 @@ The previous code reported removal and addition for each such pair. Unread notif
 - **0135 / Wine 1294** splits subsequent scans of USB listings with at least 4096 entries in the `PW_CEF_BUDGET=1` profile.
   Each batch yields after at most 128 steps or about 2 ms and resumes after 10 ms. Only one scan can
   retain a single directory stream at a time. Comparison starts only after completing a listing.
-  Closing a watch, changing its base or encountering an error releases pending resources.
+  On both USB and SSD (Wine 1296), the server sorts and removes duplicate paths before
+  comparison. Concurrent changes can still cause omissions. As in a full scan, the server
+  skips failed `lstat` calls and inaccessible directories and truncates at `POLL_MAX_ITEMS`
+  (200,000). Descriptor or memory exhaustion on `opendir`, a read or allocation failure,
+  relocation or closure discards the pending listing.
   The initial scan, sorting, final comparison and individual system calls have no such time limit.
 
 ## PS5 observations
@@ -657,6 +677,9 @@ modification and queue overflow, and checked a sliced scan on a temporary filesy
 The repeated two-second music interruptions matched the old scan interval. We did not confirm a common cause.
 
 ## Current local .42 package
+
+The hashes below describe the package **before the review fixes**. The amended patches
+have only been tested on the host. The package and runtime pin remain unchanged.
 
 App 1.4.8 `cbb548f9804f` pins the local .42 runtime with patch 0143. Compared with 0142, the host, CEF proxy,
 helper loader, `ntdll.prx` and `ntdll.prx.elf` changed. The remaining 156 Wine files and

@@ -49,11 +49,13 @@ ograniczenie wewnętrzne Chromium.
 
 **Łatka 0143, tylko lokalnie.**
 
-- Wine 1299 aktualizuje licznik przy rejestracji i usuwaniu widoku z drzewa pamięci wirtualnej.
-  Host i procesy pomocnicze używają pola 12 w `__wine_virtual_stats`. W pobliżu pierwszej
-  odmowy stare obliczenie dawało 106 322 − 6 = 106 316 dla samej gry. Obejmowało także
-  zastąpienia i odmowy. Nowe `views` mierzy aktywne widoki Wine. Nadal jest to przybliżenie
-  kosztu systemowych tablic stron. Próg 6144 i pozostałe limity startu pozostały bez zmian.
+- W każdej grze z `PW_CHILDREN=1`, także w BeamNG, host sumuje oszacowania dla gry i jej
+  pomocników (liczba wywołań `mmap` minus `munmap`). Od 6144 włącznie (75% z 8192 wpisów
+  puli tablic stron) odmawia uruchomienia pomocnika z powodem `pages`. Nieudane wywołania
+  i podmiany mapowań mogą zawyżać wynik. Przy pierwszej odmowie w Rally sama gra osiągnęła
+  106 322 − 6 = 106 316. Wine 1299 zlicza osobno aktywne widoki w polu 12 `__wine_virtual_stats`.
+  Host BeamNG zapisuje `PW_CEF views` tylko do diagnostyki. Raport renderera podaje
+  oszacowanie używane przez zabezpieczenie w polu `mappings`. Mała liczba widoków nie znosi odmowy.
 - Przeglądarka CEF 150 w profilu BeamNG włącza [tryb małej pamięci](https://raw.githubusercontent.com/chromium/chromium/150.0.7871.253/base/system/sys_info.cc),
   jeśli użytkownik ani gra nie wybrali inaczej. W Chromium 150 obniża to domyślną
   [bazę budżetu pamięci współdzielonej podlegającej odzyskaniu](https://raw.githubusercontent.com/chromium/chromium/150.0.7871.253/components/discardable_memory/service/discardable_shared_memory_manager.cc)
@@ -61,8 +63,11 @@ ograniczenie wewnętrzne Chromium.
   Rozmiar domyślnego bloku Windows x64 pozostaje 4 MiB. Etap 7 dodaje bity 0x10
   (dodano) i 0x20 (obecny), a flaga 0x10 przy starcie renderera potwierdza przekazanie opcji.
 - Domyślny limit pamięci bezpośredniej pojedynczego renderera BeamNG wynosi 1536 MiB
-  zamiast 1024 MiB. Przydział następuje na żądanie. Jawny limit gry, pozostałe procesy,
-  rezerwa i progi Memory Guarda pozostają bez zmian. Renderer może zająć więcej z puli gry.
+  zamiast 1024 MiB. Po wczesnej odmowie przydziału próbnie dodano 512 MiB. Jeśli przyczyną
+  był poprzedni limit, może to opóźnić sięgnięcie po pamięć elastyczną. Renderer pobiera
+  pamięć bezpośrednią z puli gry na żądanie. Wyższy limit nie uzupełni wyczerpanej pamięci
+  elastycznej ani nie zapobiegnie odmowie systemu. Jawny limit profilu ma pierwszeństwo.
+  Limity innych pomocników, rezerwa i progi Memory Guarda pozostają bez zmian.
   Nieblokująca próbka `PW_CEF renderer` podaje zużycie w KiB i osobne flagi
   `limit_refused` oraz `system_refused` od początku pracy procesu.
 
@@ -111,8 +116,13 @@ zużycia do CEF. Sam przyrost liczników nie dowodzi wycieku.
   i referencję w każdym widoku anonimowej sekcji SHM typu SEC_COMMIT. Dotyczy tylko
   nienazwanych sekcji klientów w profilu BeamNG. Uchwyty sekcji nadal pozwalają
   tworzyć kolejne widoki, a istniejące mapowania zachowują wspólne dane. Pozostawiono
-  obsługę plików, sekcji nazwanych, rezerwacji i sekcji własnych serwera. Wpis
-  `wine-ps5: anonymous` mierzy żywe sekcje i widoki. Rozmiary widoków mogą obejmować
+  obsługę plików, sekcji nazwanych, rezerwacji i sekcji własnych serwera. Host usuwa
+  odziedziczoną zmienną `PS5PCGL_BEAMNG_SECTIONS` i ustawia ją tylko dla `BeamNG.drive.x64.exe`
+  z włączonymi pomocnikami i budżetem CEF. Profil nie może jej ustawić w sekcji `[debug]`.
+  Wine wymaga tej zmiennej do optymalizacji. Wpis `wine-ps5: anonymous` mierzy aktywne sekcje
+  i widoki. Gdy po usunięciu widoku liczba widoków lub bajtów spadłaby poniżej zera,
+  Wine ustawia taki licznik na zero i zwiększa `underflows` bez przerywania gry.
+  Rozmiary widoków mogą obejmować
   te same bajty kilka razy. Dodatkowy licznik `flexible_unranked_kib` podaje sumę
   pominiętą przez tablicę rankingu.
 - W wykrytym wariancie CEF 150 z ciągami bajtowymi pośrednik prosi o
@@ -216,11 +226,14 @@ zakaz zapisu na całej stronie hosta. Wine zgłaszało sukces i ponawiało tę s
 
 Test uruchamia funkcje Wine sprzed zmiany i po niej na symulowanym hoście. W wersji
 sprzed poprawki zatrzymaliśmy test po 10 000 ponowień bez możliwości zapisu. Po poprawce
-Wine otworzyło stronę na jedną instrukcję już za pierwszym razem. Odmowa przywrócenia
-dostępu kończy obsługę błędu bez wymuszania ponowienia. Przy odmowie podmiany mapowania
-Wine unieważnia zapamiętane prawa dostępu. Przy nieudanym zwolnieniu pełnych stron
-zwraca błąd i zachowuje znaczniki zatwierdzenia. Nie da się w ten sposób odtworzyć
-zawartości usuniętej już przez system. Zmiana dotyczy wszystkich gier w tym Wine na PS5.
+Wine otworzyło stronę na jedną instrukcję już za pierwszym razem. Wine usuwa znacznik
+`VPROT_WRITEWATCH` dopiero po udanej zmianie praw dostępu. Przy odmowie pozostawia
+znacznik i zgłasza naruszenie dostępu bez ponawiania instrukcji. Nieudana podmiana
+mapowania unieważnia zapamiętane prawa dostępu. Jeśli zwolnienie pełnych stron się nie
+powiedzie, Wine zwraca błąd i usuwa `VPROT_COMMITTED` oraz zapamiętane prawa dostępu
+dla wyrównanego wnętrza zakresu, które mogło utracić mapowanie. Kolejne `MEM_COMMIT`
+musi je przywrócić. Niepełne strony na brzegach zachowują znaczniki zatwierdzenia.
+Nie da się odzyskać usuniętych danych. Zmiany dotyczą wszystkich gier w tym Wine na PS5.
 
 W profilu BeamNG host raportuje zmiany liczników `PW_CEF fixed_failed` (nieudane mapowania
 pod konkretnym adresem), `decommit_failed` (odmowy przy zwalnianiu pełnych stron) i
@@ -288,8 +301,11 @@ całej gry przez nakładkę PCGL. Wcześniejszy log z zamykania Smallgrid dotycz
   `dmem_refused=1` raz na proces. Wpis mówi o odmowie, nie o wyniku próby użycia pamięci zapasowej.
 - Przy usuwaniu mapowania runtime wykonywał dwa wywołania usuwające ten sam zakres.
   Drugie następowało także po błędzie pierwszego. W modelu zniknęło wtedy mapowanie nadal
-  obecne w ewidencji. `pw_wine_dmem_discard` usuwa je raz pod blokadą. Ewidencja i referencje
-  do widoku zmieniają się dopiero po powodzeniu. Zwykła dekomitacja zachowuje rezerwację.
+  obecne w ewidencji. We wszystkich grach `__wine_ps5_munmap` przekazuje teraz cały zakres
+  przecinający region pamięci bezpośredniej do jednego wywołania jądra pod blokadą alokatora.
+  Obejmuje ono też strony hosta pomiędzy regionami. Przy odmowie w ostatnim regionie pierwszy
+  pozostaje nienaruszony do ponownej próby. Dopiero po sukcesie Wine zwalnia pamięć, usuwa
+  objęte regiony i aktualizuje referencje do sekcji. Zwykła dekomitacja zachowuje rezerwację.
 - W profilu BeamNG wątek obsługi pomocnika i ścieżka kończenia procesu omijają blokujące
   odczyty statystyk sterty i pamięci bezpośredniej. Pętla hosta korzysta z
   `__wine_ps5_try_memory_stats`. Przy zajętym alokatorze pomija próbkę i nadal mierzy
@@ -644,7 +660,11 @@ Poprzedni kod traktował każdą taką parę jako usunięcie i dodanie. Niewybra
 - **0135 / Wine 1294** rozkłada kolejne odczyty spisów od 4096 pozycji na USB w profilu `PW_CEF_BUDGET=1`.
   Po maksymalnie 128 krokach lub około 2 ms kod oddaje sterowanie. Wznawia po 10 ms. W danej chwili
   jeden skan może zachować jeden otwarty katalog. Porównanie następuje dopiero po zebraniu całego spisu.
-  Zamknięcie obserwacji, zmiana katalogu i błąd przerywają odczyt i zwalniają jego zasoby. Pierwszy spis,
+  Na USB i SSD (Wine 1296) serwer sortuje ścieżki i usuwa duplikaty przed porównaniem.
+  Równoczesne zmiany nadal mogą spowodować pominięcia. Tak jak przy pełnym odczycie serwer
+  pomija wpisy z błędem `lstat` oraz niedostępne katalogi i kończy spis na `POLL_MAX_ITEMS`
+  (200 000). Brak deskryptorów lub pamięci przy `opendir`, błąd odczytu lub alokacji, zmiana
+  katalogu bazowego albo zamknięcie obserwacji powodują odrzucenie bieżącego spisu. Pierwszy spis,
   sortowanie, końcowe porównanie i pojedyncze operacje systemowe nie mają takiego limitu czasu.
 
 ## Pomiary na PS5
@@ -666,6 +686,9 @@ zmianę nazwy, modyfikację i przepełnienie kolejki oraz odczyt partiami w tymc
 Przerwy w muzyce co dwie sekundy odpowiadały odstępowi między skanami. Nie potwierdzono wspólnej przyczyny.
 
 ## Bieżący pakiet lokalny .42
+
+Poniższe sumy dotyczą pakietu **sprzed poprawek po przeglądzie kodu**. Zmienione łatki
+sprawdzono tylko na komputerze. Pakiet i przypięta wersja runtime’u pozostają bez zmian.
 
 Aplikacja 1.4.8 `cbb548f9804f` wskazuje lokalny runtime .42 z łatką 0143. Względem 0142 zmieniły się
 host, pośrednik CEF, moduł pomocniczy oraz pliki `ntdll.prx` i `ntdll.prx.elf`.

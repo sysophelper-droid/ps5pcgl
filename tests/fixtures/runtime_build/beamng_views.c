@@ -29,7 +29,7 @@ static void wine_rb_remove(unsigned (*tree)[8], const unsigned *slot)
 
 static unsigned snapshot(uint64_t *v, unsigned n)
 {
-    assert(n == VM_STAT_COUNT);
+    assert(n <= VM_STAT_COUNT);
     for (unsigned i = 0; i < n; ++i) v[i] = __atomic_load_n(&vm_stats[i], __ATOMIC_RELAXED);
     return VM_STAT_COUNT;
 }
@@ -44,13 +44,13 @@ static void check(unsigned expected)
 {
     unsigned count = 0;
     for (unsigned i = 0; i < 8; ++i) count += views_tree[i];
-    assert(count == expected && pw_children_live_views(snapshot) == count);
+    assert(count == expected && vm_stats[VM_STAT_LIVE_VIEWS] == count);
 }
 int main(void)
 {
     assert(VM_STAT_LIVE_VIEWS == 12 && VM_STAT_COUNT == 13);
-    assert(pw_children_live_views(NULL) == UINT64_MAX);
-    assert(pw_children_live_views(legacy) == UINT64_MAX);
+    assert(pw_children_mapping_estimate(NULL) == UINT64_MAX);
+    assert(pw_children_mapping_estimate(legacy) == 106316);
     struct file_view left = {1, 4, 0}, right = {4, 1, 0}, duplicate = {1, 4, 0};
     register_view(&left);
     register_view(&duplicate);
@@ -59,6 +59,7 @@ int main(void)
      * the title alone. Keep the same call counts with a single live view. */
     vm_stat_add(VM_STAT_MMAP, 106322);
     vm_stat_add(VM_STAT_MUNMAP, 6);
+    assert(pw_children_mapping_estimate(snapshot) == 106316);
     check(1);
     for (unsigned i = 0; i < 100000; ++i) {
         unregister_view(&left);
@@ -76,5 +77,6 @@ int main(void)
     }
     unregister_view(&left);
     check(0);
+    assert(pw_children_mapping_estimate(snapshot) == 306316);
     puts("BeamNG views: ok");
 }
