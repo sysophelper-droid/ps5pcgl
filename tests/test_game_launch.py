@@ -592,6 +592,36 @@ class GameLaunchTests(unittest.TestCase):
                 parsed = self.contract('profile', path, self.work / 'prospero/input', fork=True)
                 self.assertEqual(parsed['status'], PW_OK, parsed)
 
+    def test_beamng_auxiliary_d3d11_uses_patched_runtime(self):
+        names = ('d3d8.dll', 'd3d9.dll', 'd3d10core.dll', 'd3d11.dll', 'dxgi.dll')
+        old = {f'drive_c/windows/{d}/{n}': f'old {d} {n}'.encode()
+               for d in ('system32', 'syswow64') for n in names}
+        fork = json.loads((ROOT / 'third_party/prospero-win/UPSTREAM.json').read_text())['fork']
+        rt = self.runtime(caps=fork['capabilities'],version=PRIVATE_RUNTIME,template_extra=old)
+        for arch in ('x64', 'x86'):
+            (rt / 'dxvk3' / arch).mkdir(parents=True,exist_ok=True)
+            for n in names:
+                (rt / 'dxvk3' / arch / n).write_bytes(f'three {arch} {n}'.encode())
+        dll = rt / 'beamng-dxvk/x64/d3d11.dll'
+        dll.parent.mkdir(parents=True)
+        dll.write_bytes(b'MZ corrected D3D11')
+        exe = 'Bin64/BeamNG.drive.x64.exe'
+        image = make_test_pe.make_game(arch=64, imports=('kernel32.dll', 'd3d12.dll', 'dxgi.dll')).build()
+        self.local_dir = self.local_game(name='BeamNG.drive', exe='BeamNG.drive.exe')
+        (self.local_dir / 'Bin64').mkdir()
+        (self.local_dir / exe).write_bytes(image)
+        (self.local_dir / 'Bin64/crashrpt.dll').write_bytes(b'MZ')
+        self.assertEqual(self.h('override', appid=LOCAL_ID, arguments='-gfx vk',children=1)['rc'], 0)
+        dst = self.work / 'prospero/prefixes/local-5/drive_c/windows/system32/d3d11.dll'
+        for i in range(2):
+            r = self.local_launch('prepare',local_exe=exe)
+            self.assertEqual(r['prepare']['rc'],0,r)
+            self.assertEqual(dst.read_bytes(),dll.read_bytes(),(r["dxvk3"],r["dxvk3_failed"],r["profile"]["graphics"]))
+            self.assertIn('-gfx vk',(self.work / 'prospero/profiles/local-5.profile').read_text())
+        self.assertEqual(self.h('override', appid=LOCAL_ID, arguments='-gfx vk',graphics=1,dxvk=3)['rc'],0)
+        self.assertEqual(self.local_launch('prepare',local_exe=exe)['prepare']['rc'],0)
+        self.assertEqual(dst.read_bytes(),b'three x64 d3d11.dll')
+
     def test_beamng_no_unbounded_fallback_when_helper_profile_is_full(self):
         self.runtime(caps=('return', 'exit', 'child_processes', 'chromium_memory'))
         exe = 'bin/BeamNG.drive.x64.exe'

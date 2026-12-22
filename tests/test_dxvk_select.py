@@ -91,6 +91,50 @@ static int tracked_sync(int fd) {
                 else: self.assertEqual(f.read_bytes(), want.read_bytes(), f)
         self.assertFalse(list(prefix.rglob('*.ps5pcgl-new')))
 
+    def beam_module(self):
+        dll = self.rt / 'beamng-dxvk/x64/d3d11.dll'
+        dll.parent.mkdir(parents=True, exist_ok=True)
+        dll.write_bytes(b'MZ BeamNG test' * 8192)
+        return dll
+
+    def test_beam_only_x64_and_rollback(self):
+        src = self.beam_module()
+        for thin in (0, 1):
+            p = self.prefix(thin)
+            dst = p / 'drive_c/windows/system32/d3d11.dll'
+            self.assertEqual(self.apply(p, thin, 154)['copied'], 1)
+            self.assertEqual(dst.read_bytes(), src.read_bytes())
+            self.assertEqual((p / MARKER).read_text().count('.dll '), 1)
+            for arch,folder in ARCH.items():
+                for name in DLLS:
+                    rel = f'drive_c/windows/{folder}/{name}.dll'
+                    if p / rel != dst:
+                        if thin: self.assertFalse((p / rel).exists())
+                        else: self.assertEqual((p / rel).read_bytes(), (self.tp / rel).read_bytes())
+            self.assertEqual(self.apply(p, thin, 154)['kept'], 10)
+            src.write_bytes(src.read_bytes()+b'2')
+            self.assertEqual(self.apply(p, thin, 154)['copied'], 1)
+            self.assertEqual(dst.read_bytes(), src.read_bytes())
+            self.assertEqual(self.apply(p, thin, 3)['copied'], 10)
+            self.has(p, 'three')
+            self.assertEqual(self.apply(p, thin, 154)['rc'], 0)
+            self.assertEqual(dst.read_bytes(), src.read_bytes())
+            src.unlink()
+            self.assertEqual(self.apply(p, thin, 154)['rc'], 0)
+            self.has(p, None if thin else 'two')
+            self.assertFalse((p / MARKER).exists())
+            src = self.beam_module()
+
+    def test_beam_ignores_foreign_and_absent(self):
+        p = self.prefix(1)
+        self.assertEqual(self.apply(p, 1, 154), ZERO)
+        self.beam_module()
+        dst = p / 'drive_c/windows/system32/d3d11.dll'
+        dst.write_bytes(b'MZ user')
+        self.assertEqual(self.apply(p, 1, 154)['foreign'], 1)
+        self.assertEqual(dst.read_bytes(), b'MZ user')
+        self.assertFalse((p / MARKER).exists())
+
     def test_thick_prefix_there_and_back(self):
         p = self.prefix(0)
         self.assertEqual(self.apply(p, 0, 3), {'rc': 0, 'errno': 0, 'copied': 10, 'removed': 0, 'kept': 0, 'foreign': 0})

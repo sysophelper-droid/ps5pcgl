@@ -135,7 +135,7 @@ enum {DIAG_STAGE=800,DIAG_PREPARED=820,DIAG_STARTED=821,DIAG_DLC_LIST=822,DIAG_F
       DIAG_DXVK3=901 /* PEERS C37 "DXVK" of the profile (dxvk_select.c, capability dxvk3, docs/GAME_PROFILES.md 2g): stage 1 DXVK 3.1.1
                       * copied into the prefix, 2 the template's DXVK back, 3 already as asked, 4 a file not ours in system32/syswow64
                       * (nothing changed), 5 the profile asks for 3.1.1 but the runtime lacks dxvk3, 6 asked but the game does not
-                      * draw through DXVK; + 10 when 3.1.1 was wanted (asked, capability, DXVK graphics); only when 3.1.1 is asked
+                      * draw through DXVK, 7 BeamNG prefix update; + 10 when 3.1.1 was wanted (asked, capability, DXVK graphics); only when 3.1.1 is asked
                       * or something changed; failed = errno (the prefix keeps its DXVK, the start goes on) */,
       DIAG_MEMORY_FIX=906 /* 1.4.5 memory fix offer after a short session with Wine 1260's refusal (session_reason.h SESSION_MEMFIX_*):
                            * stage MEMFIX_DIAG_* (1 offered, 2 answered before, 3 the runtime lacks Wine 1266, 4 the profile or a rule
@@ -178,6 +178,7 @@ typedef struct {
     uint8_t engine;               /* ENGINE_* of the start file's folder (engine_hints) */
     uint8_t watcom;               /* the start file is a 32-bit program linked by Watcom (engine_hints): x86 translator */
     uint8_t gl_only;              /* the start file imports OPENGL32 and no Direct3D/DXGI/DirectDraw, no engine rule (engine_hints) */
+    uint8_t beam_dxvk;            /* standalone BeamNG x64 engine with the default DXVK */
     uint8_t imports_dxgi;         /* DXGI import of the start file, before engine hints can replace graphics flags */
     char engine_args[192];        /* words build_spec added to the arguments (engine rules, recipes): an Epic line adds them too */
     D3dxNativeSet d3dx;uint32_t d3dx_present;   /* native D3DX wanted / in the prefix (bit i = d3dx.names[i]; d3dx_native_step) */
@@ -1292,6 +1293,7 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
     /* C39 "Procesy pomocnicze": helper processes for a runtime that starts them (child_processes, .23); Chromium (NW.js, CEF) then
      * keeps its own processes - the one-process words below are left out. */
     const int beam=recipe&&recipe->program==beam_engine;
+    w->beam_dxvk=beam&&s->arch==64;
     int want_children=p->children==GAME_CHILDREN_ON;
     if(beam) for(unsigned i=0;i<p->runtime.env_count&&i<GAME_PROFILE_ENV;++i)
         if(!strncmp(p->runtime.env[i],"PW_CHILDREN=",12)) want_children=!strcmp(p->runtime.env[i],"PW_CHILDREN=1");
@@ -1703,10 +1705,14 @@ static void dxvk_choice(const GameLaunchOps *o,Work *w,const GameLaunchReport *r
      * fixed list, never a name or path. */
     if(want){char data[PATH];int d=app_paths_build(APP_PATH_PRIVATE_ROOT,0,NULL,data,sizeof(data))?APP_FS_UNKNOWN:app_paths_fs_class_of(data);
              diag_emit(DIAG_RUNTIME_STAGE,DIAG_FS_TYPE,10*d+app_paths_fs_class_of(w->game));}
-    int rc=dxvk_select_apply(rt,w->tmpl,w->prefix,r->prefix.thin,want,&rep);
+    /* BeamNG imports D3D12 even when -gfx vk is active. Its D3D11
+     * texture cooker still goes through DXVK in that profile. */
+    int beam=!asked&&has&&w->beam_dxvk&&
+        (w->spec.graphics==RUNTIME_GFX_DXVK||w->spec.graphics==RUNTIME_GFX_D3D12);
+    int rc=dxvk_select_apply(rt,w->tmpl,w->prefix,r->prefix.thin,beam?DXVK_SELECT_BEAMNG:want,&rep);
     if(rc<0){diag_emit(DIAG_RUNTIME_FAILED,DIAG_DXVK3,errno);return;}
     int changed=rep.copied||rep.removed;   /* the way back copies the template's file (thick) or removes ours (thin) */
-    int stage=rc==1?4:changed?(want?1:2):asked&&!has?5:asked&&!want?6:3;
+    int stage=rc==1?4:beam&&rep.copied?7:changed?(want?1:2):asked&&!has?5:asked&&!want?6:3;
     if(want||changed||rc==1||asked) diag_emit(DIAG_RUNTIME_STAGE,DIAG_DXVK3,stage+(want?10:0));
 }
 static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *cancel,GameLaunchReport *r,Work *w)

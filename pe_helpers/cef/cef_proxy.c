@@ -181,7 +181,7 @@ static unsigned process_role(const wchar *p)
 static unsigned role=ROLE_UNKNOWN,reported;
 static void stage(unsigned step,unsigned flags)
 {
-    if(step>7||(__atomic_fetch_or(&reported,1u<<step,__ATOMIC_RELAXED)&(1u<<step)))return;
+    if(step>8||(__atomic_fetch_or(&reported,1u<<step,__ATOMIC_RELAXED)&(1u<<step)))return;
     void *out=GetStdHandle((unsigned long)-11);
     if(!out||out==(void *)(ptrdiff_t)-1)return;
     char msg[]="pcgl-cef150=0:0:00\n";
@@ -301,6 +301,12 @@ static void narrow_services(void *self,AppendFn add,AppendValueFn put,HasSwitchF
              * separate budget from compositor tiles. Select its smaller
              * cache before opening the selector. Preserve either override. */
             CefString low=ASCII_CEF("enable-low-end-device-mode"),normal=ASCII_CEF("disable-low-end-device-mode");
+            /* Repaint each damaged tile completely on the software UI.
+             * Keep the tile budget and the game's own switches intact. */
+            CefString repaint=ASCII_CEF("disable-partial-raster");
+            unsigned existing_repaint=has(self,&repaint)?1u:0u;
+            if(!existing_repaint)add(self,&repaint);
+            stage(8,existing_repaint|(has(self,&repaint)?2u:0u));
             unsigned added=0;
             if(!(existing&2u)){put(self,&limit,&two);added|=1u;}
             if(!has(self,&tiles)){put(self,&tiles,&mb);added|=2u;}
