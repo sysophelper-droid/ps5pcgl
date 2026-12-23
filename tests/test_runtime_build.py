@@ -957,7 +957,8 @@ class WinePs5Pins(unittest.TestCase):
                          # .23: the translator (fork 0075-0079) and DirectShow / Media Foundation (Wine 1175-1184, fork 0087)
                          ["x86_64-unix/wowprospero.prx"] +
                          [f"{arch}-windows/{m}.dll" for arch in ("i386", "x86_64") for m in ("amstream", "qasf", "mfmediaengine")] +
-                         ["x86_64-unix/ntdll.prx.elf"])   # .26: ntdll's unsigned ELF for pw_child.elf (fork 0096)
+                         ["x86_64-unix/ntdll.prx.elf"] +   # .26: ntdll's unsigned ELF for pw_child.elf (fork 0096)
+                         ["x86_64-windows/resampledmo.dll", "i386-windows/resampledmo.dll"])   # .43: Spyro's sound (fork 0153)
         # New to the release: the media modules (dnsapi.dll replaces the release's), .15's amd_ags_x64 and xlive, .26's
         # ntdll.prx.elf.
         self.assertEqual(self.wine["added"], self.wine["ship"][7:11] + ["x86_64-windows/amd_ags_x64.dll", "i386-windows/amd_ags_x64.dll",
