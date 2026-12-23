@@ -37,7 +37,9 @@ Pomiary na PS5, dysk wewnętrzny, 1920×1080:
 | Normal: Italy ze świeżego startu | ok. 4,5 min z ruchem 6/6 |
 | Normal: Italy → Snowy Mountain | zamknięte, zabrakło pamięci (52 MiB przy żądaniu ok. 134 MiB) |
 
-Na to wydanie zalecane jest ustawienie **Low**.
+Na to wydanie zalecane jest ustawienie **Low**. Aplikacja 1.4.8 ustawia je sama przed pierwszym startem gry, razem z 1080p i wyłączonymi funkcjami online.
+
+Zalecany jest też **dysk wewnętrzny**. Z USB pierwsze wczytanie West Coast USA trwało ok. 4 min (próba 2026-12-23), dźwięk trzymał 187,5 porcji/s, a jazda 44–49 kl./s.
 
 ## 3. Dźwięk w BeamNG
 
@@ -68,7 +70,7 @@ Kod sterownika sprawdzono też na modelu pociętej pamięci z rezerwacją Wine: 
 ## 5. Do sprawdzenia na konsoli
 
 1. BeamNG: jedno ostrzeżenie Memory Guarda na wczytanie Snowy Mountain (0160).
-2. BeamNG z dysku USB.
+2. BeamNG na świeżym prefiksie: 1080p, Low i brak pytania o funkcje online. W jednym z trzech startów kopii z USB, pierwszym na świeżych danych, zakończył się proces interfejsu (`TS_PROCESS_CRASHED`) i gra się zamknęła.
 3. Dying Light i Control po „Przywróć domyślne” (aplikacja `a9448df3db60`).
 
 Potwierdzone przez gracza 2026-12-23 (aplikacja `505a8e6d084d`, ten sam sterownik i Wine): kilka innych gier bez regresji, w tym dwie z filmami, trzecia część Spyro, aktualizacja gry.

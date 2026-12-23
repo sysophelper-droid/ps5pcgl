@@ -37,7 +37,9 @@ Measured on a PS5, internal storage, 1920×1080:
 | Normal: Italy from a fresh start | about 4.5 min with traffic 6/6 |
 | Normal: Italy → Snowy Mountain | closed, out of memory (52 MiB left, about 134 MiB asked for) |
 
-**Low** is the recommended setting for this release.
+**Low** is the recommended setting for this release. App 1.4.8 sets it itself before the game's first start, with 1080p and the online features off.
+
+**Internal storage** is recommended too. From USB the first load of West Coast USA took about 4 min (trial on 2026-12-23); sound held 187.5 grains/s and driving 44–49 fps.
 
 ## 3. Sound in BeamNG
 
@@ -68,7 +70,7 @@ The driver's code was also run over a model of memory in pieces with Wine's rese
 ## 5. To check on the console
 
 1. BeamNG: one Memory Guard warning when Snowy Mountain loads (0160).
-2. BeamNG from a USB drive.
+2. BeamNG in a fresh prefix: 1080p, Low and no question about online features. In one of three starts of the USB copy, the first on fresh data, the interface process ended (`TS_PROCESS_CRASHED`) and the game closed.
 3. Dying Light and Control after restoring the defaults (app `a9448df3db60`).
 
 Confirmed by the player on 2026-12-23 (app `505a8e6d084d`, the same driver and Wine): several other games without regressions, two with videos among them, Spyro's third game, a game update.

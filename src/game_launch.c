@@ -2328,6 +2328,45 @@ static void fixes_prefix(Work *w)
  * AppDefaults; the start file's name and, for a SteamStub-free copy, the copy's), an installer's keys (system.reg, both
  * registry views: Pro Evolution Soccer 6 - its folder as installdir, lang_<c> = 1 for each dat/<c>_text.afs it has, the first
  * when it has none), and a file beside the start file when the game has none (GTA IV's commandline.txt). */
+/* 1.4.8 (#8): BeamNG.drive's first start in a prefix finds its own settings files with what plays on the console - 1080p (or the
+ * profile's smaller desktop) without a window frame, every quality at Low - and its online features and telemetry off, so that it
+ * does not ask. The names and values are those the game saved itself on the console (0.41); it applies what a file has and keeps its
+ * defaults for the rest. A file that is there is the player's and is never touched. The game keeps the second file twice (its cloud
+ * copy): written only when neither is there. 0 nothing to do, 1 written, -1 (errno). */
+#define BEAM_DATA "drive_c/users/prospero/AppData/Local/BeamNG"
+#define BEAM_SETTINGS BEAM_DATA "/BeamNG.drive/current/settings"
+#define BEAM_CLOUD BEAM_DATA "/BeamNG.drive.cloud/settings/cloud"
+static int beam_file(const Work *w,const char *folder,char *dir,char *path)
+{
+    struct stat st;if(join(dir,PATH,w->prefix,folder)||join(path,PATH,dir,"settings.json")) return -1;
+    return !lstat(path,&st)?1:errno==ENOENT||errno==ENOTDIR?0:-1;
+}
+static int beam_settings(const Work *w,const GameRuntimeOptions *ro)
+{
+    static const char online[]="{\n  \"onlineFeatures\":\"disable\",\n  \"telemetry\":\"disable\"\n}\n";
+    char dir[PATH],path[PATH],cdir[PATH],cpath[PATH],text[1024];int wrote=0;
+    unsigned width=ro->desktop_width,height=ro->desktop_height;
+    if(!width||!height||width>1920||height>1080){width=1920;height=1080;}
+    int there=beam_file(w,BEAM_SETTINGS,dir,path);if(there<0) return -1;
+    if(!there) {
+        int n=snprintf(text,sizeof(text),"{\n  \"GraphicAnisotropic\":2,\n  \"GraphicAntialias\":4,\n  \"GraphicCloudsQuality\":\"Low\",\n  \"GraphicClusteredQuality\":\"Low\",\n"
+            "  \"GraphicDisplayModes\":\"Borderless\",\n  \"GraphicDisplayRefreshRates\":60,\n  \"GraphicDisplayResolutions\":\"%u %u\",\n  \"GraphicDynMirrorsQuality\":\"Disabled\",\n"
+            "  \"GraphicGrassDensity\":0.25,\n  \"GraphicLightingQuality\":\"Low\",\n  \"GraphicMaxDecalCount\":3000,\n  \"GraphicMeshQuality\":\"Low\",\n"
+            "  \"GraphicOverallQuality\":\"Low\",\n  \"GraphicShadowsQuality\":\"Low\",\n  \"GraphicTerrainQuality\":\"Low\",\n  \"GraphicTextureQuality\":\"Low\",\n"
+            "  \"PostFXSSAOGeneralEnabled\":false,\n  \"PostFXSSAOGeneralQuality\":\"Off\",\n  \"PostFXScreenSpaceShadowsEnabled\":false,\n  \"SkipGenerateLicencePlate\":true\n}\n",width,height);
+        if(n<0||(size_t)n>=sizeof(text)){errno=ENOSPC;return -1;}
+        if(app_paths_mkdirs(dir,0777)||runtime_write_atomic(path,text,(size_t)n,0666)<0) return -1;
+        wrote=1;
+    }
+    there=beam_file(w,BEAM_SETTINGS "/cloud",dir,path);if(there<0) return -1;
+    int cloud=beam_file(w,BEAM_CLOUD,cdir,cpath);if(cloud<0) return -1;
+    if(!there&&!cloud) {
+        if(app_paths_mkdirs(cdir,0777)||runtime_write_atomic(cpath,online,sizeof(online)-1,0666)<0||
+           app_paths_mkdirs(dir,0777)||runtime_write_atomic(path,online,sizeof(online)-1,0666)<0) return -1;
+        wrote=1;
+    }
+    return wrote;
+}
 static void recipe_prefix(Work *w,uint32_t appid)
 {
     const GameProfile *p=&w->profile;const GameRecipe *r=recipe_for(appid,w->game,p->executable);unsigned took=0;
@@ -2367,6 +2406,10 @@ static void recipe_prefix(Work *w,uint32_t appid)
                 else diag_emit(DIAG_RUNTIME_FAILED,DIAG_RECIPE,errno);
             }
         }
+    }
+    if(r->program==beam_engine) {
+        int rc=beam_settings(w,&p->runtime);
+        if(rc>0) took|=RECIPE_FILE; else if(rc<0) diag_emit(DIAG_RUNTIME_FAILED,DIAG_RECIPE,errno);
     }
     if(r->file&&r->text) {
         char path[PATH],text[1024],num[8];struct stat st;size_t o=0;

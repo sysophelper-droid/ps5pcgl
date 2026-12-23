@@ -552,6 +552,37 @@ class GameLaunchTests(unittest.TestCase):
         args, env = one(env_a='PW_CPU_CORES=4'); self.assertIn('PW_CPU_CORES=4', env); self.assertNotIn('PW_CPU_CORES=6', env)
         args, env = one(env_a='PW_CHILDREN=0'); self.assertNotIn('-gfx', args); self.assertNotIn('PW_CHILDREN=1', env)
 
+    def test_beamng_first_start_finds_its_settings(self):
+        """1.4.8 (#8): the game's own settings files before its first start: 1080p, Low, online features and telemetry off. A file
+        that is there is the player's; another game or the launcher's folder gets none."""
+        self.runtime()
+        exe = 'Bin64/BeamNG.drive.x64.exe'
+        data = self.work / 'prospero/prefixes/steam-220/drive_c/users/prospero/AppData/Local/BeamNG'
+        local, cloud = data / 'BeamNG.drive/current/settings/settings.json', data / 'BeamNG.drive/current/settings/cloud/settings.json'
+        copy = data / 'BeamNG.drive.cloud/settings/cloud/settings.json'
+        def one(start=exe, sibling='Bin64/crashrpt.dll', **override):
+            self.fresh(); self.install(exe=False, dll=False, extra=((start, self.exes[('none', APPID)]), sibling))
+            if override: self.assertEqual(self.h('override', **override)['rc'], 0)
+            return again(start)
+        def again(start=exe):
+            r = self.run_launch(exe=start.replace('/', '\\')); self.assertEqual(r['prepare']['rc'], 0, r); return r
+        r = one(); self.assertTrue(r['recipe'][0] & 32, r)
+        got = json.loads(local.read_text())
+        self.assertEqual((got['GraphicDisplayResolutions'], got['GraphicDisplayModes'], got['GraphicOverallQuality']), ('1920 1080', 'Borderless', 'Low'))
+        self.assertEqual({v for k, v in got.items() if k.endswith('Quality')}, {'Low', 'Disabled', 'Off'})
+        self.assertFalse([k for k in got if 'GPU' in k or 'Driver' in k])
+        for path in (cloud, copy): self.assertEqual(json.loads(path.read_text()), {'onlineFeatures': 'disable', 'telemetry': 'disable'})
+        local.write_text('{"GraphicOverallQuality":"High"}'); cloud.write_text('{"onlineFeatures":"enable"}')
+        r = again(); self.assertFalse(any(b & 32 for b in r['recipe']), r)
+        self.assertEqual((local.read_text(), cloud.read_text()), ('{"GraphicOverallQuality":"High"}', '{"onlineFeatures":"enable"}'))
+        cloud.unlink(); copy.write_text('{"onlineFeatures":"enable"}'); again()      # the cloud copy alone is the player's too
+        self.assertFalse(cloud.exists()); self.assertEqual(copy.read_text(), '{"onlineFeatures":"enable"}')
+        for size, want in (((1280, 720), '1280 720'), ((3840, 2160), '1920 1080')):
+            with self.subTest(size=size):
+                one(desktop_w=size[0], desktop_h=size[1]); self.assertEqual(json.loads(local.read_text())['GraphicDisplayResolutions'], want)
+        one('Bin64/Other.exe'); self.assertFalse(data.exists())
+        one(sibling='Bin64/other.dll'); self.assertFalse(data.exists())
+
     def test_beamng_return_from_direct_level_to_menu(self):
         """Removing the level in the profile must also remove it from the next Wine launch."""
         sys.path.insert(0, str(ROOT / 'tests'))
