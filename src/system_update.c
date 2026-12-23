@@ -55,10 +55,14 @@ static void ready_locked(void)
     state_ready=1;
 }
 /* 1.4.2: the sizes shown are what a download job would fetch now (the template alone when only it is missing). */
-static void needed_locked(void){runtime_fetch_needed(&state.rt_zip,&state.rt_unpacked);}
+static void needed_locked(void)
+{
+    runtime_fetch_needed(&state.rt_zip,&state.rt_unpacked);
+    state.rt_auto_error=(uint8_t)system_update_error_class(0,runtime_fetch_auto_error(),0,0);
+}
 static int writes_locked(void)
 {
-    return state.job==UI_SYS_CMD_RUNTIME||state.job==UI_SYS_CMD_REPAIR||state.job==UI_SYS_CMD_INSTALL||state.job==UI_SYS_CMD_ROLLBACK;
+    return state.job==UI_SYS_CMD_RUNTIME_AUTO||state.job==UI_SYS_CMD_RUNTIME||state.job==UI_SYS_CMD_REPAIR||state.job==UI_SYS_CMD_INSTALL||state.job==UI_SYS_CMD_ROLLBACK;
 }
 static void restart_locked(unsigned reason)
 {
@@ -141,7 +145,7 @@ void system_update_base_start(int runtime_state,int template_state)
 static void runtime_status(int queue)
 {
     RuntimeFetchStatus s;memset(&s,0,sizeof(s));   /* in_recovery was set when the job was created */
-    int rc=runtime_fetch_status(RUNTIME_FETCH_QUICK,&s);
+    int rc=runtime_fetch_status(queue?RUNTIME_FETCH_STARTUP:RUNTIME_FETCH_QUICK,&s);
     /* 1.4.5 review: still in_recovery (never detached) until the base job is queued, so a stop can never miss it */
     if(queue) base_queue(rc>=0&&s.template_state==RUNTIME_FETCH_STATE_OK);
     pthread_mutex_lock(&lock);
@@ -294,6 +298,7 @@ static void *worker(void *arg)
     case UI_SYS_CMD_STARTUP:runtime_status(1);prev_read();app_check(command,channel,0);break;
     case UI_SYS_CMD_CHECK:prev_read();app_check(command,channel,1);break;
     case UI_SYS_CMD_RUNTIME_STATUS:runtime_status(0);break;
+    case UI_SYS_CMD_RUNTIME_AUTO:runtime_job(RUNTIME_FETCH_AUTO);break;
     case UI_SYS_CMD_RUNTIME:runtime_job(0);break;
     case UI_SYS_CMD_REPAIR:runtime_job(RUNTIME_FETCH_REPAIR);break;
     case UI_SYS_CMD_INSTALL:app_install();break;
@@ -314,12 +319,14 @@ static int start(uint32_t value,int command)
     ready_locked();
     UiSysUpdate before=state;
     if(command==UI_SYS_CMD_ROLLBACK&&!state.up_prev[0]){pthread_mutex_unlock(&lock);errno=ENOENT;return -1;}
+    if(command==UI_SYS_CMD_RUNTIME_AUTO&&(state.rt_end_seq||state.restart_pending||state.rt_auto_error||
+       (state.rt_state!=UI_RTF_MISSING&&state.rt_state!=UI_RTF_CORRUPT))){pthread_mutex_unlock(&lock);errno=EPERM;return -1;}
     job_before=state.up_state;
     switch(command){
     case UI_SYS_CMD_STARTUP:state.rt_state=UI_RTF_CHECKING;state.up_state=UI_UPD_CHECKING;break;
     case UI_SYS_CMD_CHECK:state.up_state=UI_UPD_CHECKING;break;
     case UI_SYS_CMD_RUNTIME_STATUS:state.rt_state=UI_RTF_CHECKING;break;
-    case UI_SYS_CMD_RUNTIME:case UI_SYS_CMD_REPAIR:state.rt_state=UI_RTF_RUNNING;state.rt_stage=RUNTIME_FETCH_STAGE_CHECK;state.rt_part=0;state.rt_done=state.rt_total=0;
+    case UI_SYS_CMD_RUNTIME_AUTO:case UI_SYS_CMD_RUNTIME:case UI_SYS_CMD_REPAIR:state.rt_state=UI_RTF_RUNNING;state.rt_stage=RUNTIME_FETCH_STAGE_CHECK;state.rt_part=0;state.rt_done=state.rt_total=0;
         state.rt_error=0;state.rt_error_class=0;break;
     case UI_SYS_CMD_INSTALL:state.up_state=UI_UPD_INSTALLING;state.up_stage=APP_UPDATE_STAGE_DOWNLOAD;state.up_done=state.up_total=0;break;
     case UI_SYS_CMD_ROLLBACK:state.up_state=UI_UPD_ROLLING_BACK;state.up_stage=APP_UPDATE_STAGE_ROLLBACK;state.up_done=state.up_total=0;break;

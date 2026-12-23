@@ -585,9 +585,183 @@ class RuntimeFetchTests(unittest.TestCase):
         # job refuses before any request.
         r = self.run_h('status', self.data, self.pin_file(), 0, env={'RUNTIME_FETCH_LEGACY_ROOT': '1'})
         self.assertEqual(r['rc'], -1)
-        s = self.release_server()
-        r = self.run_h('fetch', '127.0.0.1', s.port, self.data, self.pin_file(), 0, env={'RUNTIME_FETCH_LEGACY_ROOT': '1'})
+        r = self.run_h('fetch', '127.0.0.1', 1, self.data, self.pin_file(), 0, env={'RUNTIME_FETCH_LEGACY_ROOT': '1'})
         self.assertEqual(r['rc'], -23)
+
+    def cached_install(self, flags=4, pin=None, env=None):
+        # The real resume path after both ZIP renames, no socket needed.
+        self.runtime.mkdir(parents=True, exist_ok=True)
+        (self.runtime / f'.download-{VERSION}.zip').write_bytes(self.zip_bytes)
+        (self.runtime / f'.download-template-{VERSION}.zip').write_bytes(self.template_bytes)
+        return self.run_h('fetch', '127.0.0.1', 1, self.data, pin or self.pin_file(), flags, env=env)
+
+    def test_auto_preflight_accounts_for_parts_and_refuses_other_builds(self):
+        def check(free):
+            return self.run_h('status', self.data, self.pin_file(), 0, env={'RF_FREE_BYTES': str(free)})['auto_error']
+        need = self.release['unpacked'] + self.release['template_unpacked'] + len(self.zip_bytes) + len(self.template_bytes) + (16 << 20)
+        self.assertEqual(check(need - 1), E['SPACE'])
+        self.assertEqual(check(need), 0)
+        self.runtime.mkdir()
+        (self.runtime / f'.download-{VERSION}.zip.part').write_bytes(self.zip_bytes[:128])
+        self.assertEqual(check(need - 128), 0)
+        self.assertEqual(self.cached_install()['rc'], 0)
+        for file in [self.runtime / TEMPLATE / 'template.json', self.runtime / f'pw-{VERSION}' / MANIFEST]:
+            before = file.read_bytes()
+            file.write_bytes(before + b' ')
+            self.assertNotEqual(check(need), 0)
+            r = self.cached_install()
+            self.assertEqual((r['rc'], r['downloaded']), (E['MANIFEST'], 0))
+            self.assertEqual(file.read_bytes(), before + b' ')
+            file.write_bytes(before)
+
+    def startup(self):
+        return self.status(2)  # RUNTIME_FETCH_STARTUP, delayed worker
+
+    def live_pair(self, version):
+        pair = [self.runtime / f'pw-{version}', self.runtime / 'runtime/template' / version]
+        for path in pair:
+            path.mkdir(parents=True)
+            (path / 'file').write_bytes(b'12345')
+        return pair
+
+    def test_prune_only_older_release_dirs_after_verified_install(self):
+        outside = self.work / 'outside'; outside.mkdir(); (outside / 'safe').write_bytes(b'safe')
+        templates = self.runtime / 'runtime/template'
+        previous = '0.2.0-ps5pcgl.40'
+        remove = self.live_pair('0.2.0-ps5pcgl.37') + self.live_pair('0.2.0-ps5pcgl.38')
+        for path in remove: (path / 'link').symlink_to(outside)
+        for i in range(512): (remove[0] / f'file-{i}').write_bytes(b'x')
+        keep = ['.kept-pw-' + OLD, '.kept-template-' + OLD, 'runtime/gbe/other']
+        for v in [OLD, '0.2.0-ps5steam.32', '0.2.0-ps5steam.33', '0.2.0-ps5pcgl.36', previous,
+                  '0.2.0-ps5pcgl.99', previous + '.bak', '0.2.0-ps5pcgl.037', '0.2.0-ps5pcgl.0',
+                  '0.2.0-ps5pcgl.-1', '0.2.0-ps5pcgl.99999999999', '0.2.0-custom.4', 'other']:
+            keep.extend(['pw-' + v, 'runtime/template/' + v])
+        for rel in keep:
+            path = self.runtime / rel; path.mkdir(parents=True); (path / 'keep').write_bytes(b'x')
+        links = [self.runtime / 'pw-0.2.0-ps5pcgl.39', templates / '0.2.0-ps5pcgl.39']
+        for link in links: link.symlink_to(outside)
+        stale = self.runtime / f'.staging-{VERSION}-dead0'; stale.mkdir(); (stale / 'link').symlink_to(outside)
+        r = self.cached_install()
+        self.assertEqual(r['rc'], 0, r)
+        for path in remove + [stale]: self.assertFalse(path.exists())
+        self.assertIn([0, 1030, 4], r['diag'])
+        self.assertIn([0, 1032, 532], r['diag'])
+        for rel in keep: self.assertEqual((self.runtime / rel / 'keep').read_bytes(), b'x')
+        for link in links: self.assertTrue(link.is_symlink())
+        self.assertEqual((outside / 'safe').read_bytes(), b'safe')
+        self.assertEqual(self.status(1)['state'], OK)
+
+    def test_rollback_gap_and_standalone_title_protect_both_trees(self):
+        fallback = '0.2.0-ps5pcgl.37'
+        title = self.data / 'PPSA99995'; title.mkdir(parents=True)
+        (title / MANIFEST).write_text(json.dumps({'version': fallback}))
+        (title / 'ps5steam-runtime.json').write_text(json.dumps({'version': OLD}))
+        keep = self.live_pair(fallback) + self.live_pair('0.2.0-ps5pcgl.39')
+        remove = self.live_pair('0.2.0-ps5pcgl.38')  # no .40 package, so .39 must survive
+        orphan = self.runtime / 'runtime/template/0.2.0-ps5pcgl.40'
+        orphan.mkdir(); (orphan / 'file').write_bytes(b'12345'); keep.append(orphan)
+        self.assertEqual(self.cached_install()['rc'], 0)
+        self.assertEqual(self.startup()['state'], OK)
+        for path in keep: self.assertEqual((path / 'file').read_bytes(), b'12345')
+        for path in remove: self.assertFalse(path.exists())
+        (title / MANIFEST).write_text('{')
+        deferred = self.live_pair('0.2.0-ps5pcgl.38')
+        self.assertIn([1, 1033, 1], self.startup()['diag'])
+        for path in deferred: self.assertTrue(path.exists())
+
+    def test_only_worker_resumes_live_and_trash_after_commit_and_downgrade(self):
+        self.assertEqual(self.cached_install()['rc'], 0)
+        keep = self.live_pair('0.2.0-ps5pcgl.40') + self.live_pair('0.2.0-ps5pcgl.42')
+        remove = self.live_pair('0.2.0-ps5pcgl.38')
+        for v in ['0.2.0-ps5pcgl.39', '0.2.0-ps5pcgl.42', VERSION, OLD, '0.2.0-ps5pcgl.40',
+                  '0.2.0-ps5pcgl.43', '0.2.0-ps5pcgl.44', '0.2.0-ps5pcgl.38-extra']:
+            for path in [self.runtime / f'.trash-pw-{v}', self.runtime / f'runtime/template/.trash-template-{v}']:
+                path.mkdir(); (path / 'rest').write_bytes(b'123')
+                (remove if v in ['0.2.0-ps5pcgl.39', '0.2.0-ps5pcgl.42'] else keep).append(path)
+        (self.runtime / '.kept-pw-0.2.0-ps5pcgl.43').mkdir()
+        title = self.data / 'PPSA99995'; title.mkdir(parents=True)
+        (title / MANIFEST).write_text('{"version":"0.2.0-ps5pcgl.44"}')
+        for mode in [0, 1]:  # main's pre-frame status, manual full status
+            self.assertEqual(self.status(mode)['state'], OK)
+            for path in remove: self.assertTrue(path.exists())
+        tmpl = self.runtime / TEMPLATE / 'template.json'
+        data = tmpl.read_bytes(); tmpl.unlink()
+        self.assertEqual(self.startup()['state'], CORRUPT)
+        for path in remove: self.assertTrue(path.exists())
+        tmpl.write_bytes(data)
+        r = self.startup()
+        self.assertIn([0, 1030, 6], r['diag'])
+        self.assertIn([0, 1032, 22], r['diag'])
+        for path in remove: self.assertFalse(path.exists())
+        for path in keep: self.assertTrue(path.exists())
+        self.assertFalse(any(code == 1030 for _, code, _ in self.startup()['diag']))
+
+    def test_each_swap_marker_protects_live_and_trash(self):
+        self.live_pair('0.2.0-ps5pcgl.40')
+        guarded = []
+        for n, prefix in enumerate(['.commit-', '.old-template-', '.old-pw-'], 37):
+            v = f'0.2.0-ps5pcgl.{n}'
+            pw, template = self.live_pair(v)
+            trash = self.runtime / f'.trash-pw-{v}'; pw.rename(trash)
+            marker = self.runtime / (prefix + v); marker.mkdir()
+            guarded.extend([marker, trash, template])
+        self.assertEqual(self.cached_install()['rc'], 0)
+        self.assertEqual(self.startup()['state'], OK)
+        for path in guarded: self.assertTrue(path.is_dir())
+
+    def test_template_only_install_finishes_cleanup_and_preserves_shared_gbe(self):
+        self.assertEqual(self.cached_install()['rc'], 0)
+        gbe = self.runtime / 'runtime/gbe' / GBE / 'gbe.json'
+        identity = gbe.stat().st_ino
+        self.live_pair('0.2.0-ps5pcgl.40')
+        old = self.runtime / 'pw-0.2.0-ps5pcgl.38'; old.mkdir()
+        (self.runtime / TEMPLATE / 'template.json').unlink()
+        status = self.status()
+        self.assertEqual((status['auto_error'], status['need_download']), (0, len(self.template_bytes)))
+        self.assertTrue(old.exists())
+        r = self.cached_install()
+        self.assertEqual((r['rc'], r['parts'], r['part_log']), (0, 2, [2, 2]))
+        self.assertFalse(old.exists())
+        self.assertEqual(gbe.stat().st_ino, identity)
+        self.assertEqual(self.status(1)['state'], OK)
+
+    def test_cleanup_depth_limit_and_resume_after_interruption(self):
+        self.live_pair('0.2.0-ps5pcgl.40')
+        old = self.runtime / 'pw-0.2.0-ps5pcgl.38'
+        deep = old.joinpath(*(['d'] * 34)); deep.mkdir(parents=True)
+        (deep / 'leaf').touch()
+        r = self.cached_install()
+        self.assertEqual(r['rc'], 0)
+        self.assertIn([1, 1033, 1], r['diag'])
+        trash = self.runtime / '.trash-pw-0.2.0-ps5pcgl.38'
+        self.assertFalse(old.exists())
+        leaf = trash / deep.relative_to(old) / 'leaf'
+        self.assertTrue(leaf.exists())
+        leaf.unlink(); leaf.parent.rmdir(); leaf.parent.parent.rmdir()
+        self.assertEqual(self.startup()['state'], OK)
+        self.assertFalse(trash.exists())
+
+    def test_failure_cancel_and_space_leave_old_release_untouched(self):
+        self.live_pair('0.2.0-ps5pcgl.40')
+        old = self.runtime / 'pw-0.2.0-ps5pcgl.38'; old.mkdir(parents=True)
+        self.assertEqual(self.cached_install(env={'RF_FREE_BYTES': '0'})['rc'], E['SPACE'])
+        self.assertEqual(self.cached_install(pin=self.pin_file(template_manifest_sha256='1' * 64))['rc'], E['MANIFEST'])
+        self.assertEqual(self.cached_install(env={'RF_CANCEL_AFTER': '1000000006'})['rc'], E['CANCELLED'])
+        self.assertTrue(old.is_dir())
+
+    def test_linked_shared_parents_still_report_status_but_are_not_pruned(self):
+        self.assertEqual(self.cached_install()['rc'], 0)
+        self.live_pair('0.2.0-ps5pcgl.40')
+        keep = self.live_pair('0.2.0-ps5pcgl.37')
+        for parent in ['runtime', 'runtime/template', 'runtime/gbe']:
+            link = self.runtime / parent
+            outside = self.work / 'outside'
+            link.rename(outside); link.symlink_to(outside)
+            self.assertEqual(self.status()['rc'], OK)
+            self.assertEqual(self.startup()['rc'], OK)
+            self.assertEqual(self.cached_install()['rc'], E['ROOT'])
+            link.unlink(); outside.rename(link)
+            for path in keep: self.assertTrue(path.exists())
 
     def test_fresh_install_then_nothing_to_do(self):
         self.assertEqual(self.status()['state'], MISSING)
@@ -610,7 +784,7 @@ class RuntimeFetchTests(unittest.TestCase):
         n = len(s.requests); r = self.fetch(s)
         self.assertEqual((r['rc'], r['downloaded'], r['stages']), (0, 0, [1, 8])); self.assertEqual(len(s.requests), n)
 
-    def test_the_old_family_is_left_alone(self):
+    def test_old_family_in_a_swap_is_left_alone(self):
         """docs/REBRAND.md: 0.2.0-ps5pcgl.37 beside the published 0.2.0-ps5steam.36 (its pw-, .kept-pw-, .old-pw-, template,
         .old-/.kept-template- folders and manifest ps5steam-runtime.json): a fetch, a repair and a status touch none of them,
         and none of them counts as the pinned runtime."""
@@ -621,9 +795,9 @@ class RuntimeFetchTests(unittest.TestCase):
             (self.runtime / folder).mkdir(parents=True, exist_ok=True); (self.runtime / folder / name).write_text(f'{{"version":"{OLD}"}}')
         before = {p: p.read_bytes() for p in self.runtime.rglob('*') if p.is_file()}
         self.assertEqual(self.status()['state'], MISSING)                  # the old family is not the pinned runtime
-        s = self.release_server()
-        for flags in (0, 1):
-            r = self.fetch(s, flags=flags); self.assertEqual(r['rc'], 0, r)
+        self.assertEqual(self.cached_install(flags=0)['rc'], 0)
+        r = self.run_h('fetch', '127.0.0.1', 1, self.data, self.pin_file(), 1)
+        self.assertEqual((r['rc'], r['downloaded']), (0, 0), r)
         self.assertEqual(self.status(1)['state'], OK)
         for path, data in before.items():
             self.assertEqual(path.read_bytes(), data, path)
@@ -685,7 +859,7 @@ class RuntimeFetchTests(unittest.TestCase):
         self.assertEqual(self.fetch(s, flags=1)['rc'], 0); self.assertEqual(self.status(1)['state'], OK)
 
     def test_interrupted_commit_rolls_back_as_a_pair(self):
-        s = self.release_server(); self.assertEqual(self.fetch(s)['rc'], 0)
+        self.assertEqual(self.cached_install()['rc'], 0)
         pw = self.runtime / f'pw-{VERSION}'; gbe = self.runtime / 'runtime/gbe' / GBE
         # Cut after both renames of a commit that also replaced gbe: the old pair comes back, the new one goes.
         pw.rename(self.runtime / f'.old-pw-{VERSION}'); gbe.rename(self.runtime / f'.old-gbe-{GBE}')

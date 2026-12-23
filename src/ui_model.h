@@ -359,7 +359,7 @@ enum { UI_SYSERR_NONE, UI_SYSERR_NETWORK, UI_SYSERR_SPACE, UI_SYSERR_CHECKSUM, U
  * channel), "Sprawdź teraz" (value = channel), install (system_update_install with the version and SHA-256 the question showed), roll back, runtime
  * download / full repair, cancel the running job, restart into the app (after the normal teardown), runtime state again. */
 enum { UI_SYS_CMD_STARTUP = 1, UI_SYS_CMD_CHECK, UI_SYS_CMD_INSTALL, UI_SYS_CMD_ROLLBACK, UI_SYS_CMD_RUNTIME, UI_SYS_CMD_REPAIR,
-       UI_SYS_CMD_CANCEL, UI_SYS_CMD_RESTART, UI_SYS_CMD_RUNTIME_STATUS, UI_SYS_CMD_COUNT };
+       UI_SYS_CMD_CANCEL, UI_SYS_CMD_RESTART, UI_SYS_CMD_RUNTIME_STATUS, UI_SYS_CMD_RUNTIME_AUTO, UI_SYS_CMD_COUNT };
 /* UI_PTEXT_UPDATE_INSTALL text (the confirmed install, AppActions.text): "<version> <sha256>" of the update the question showed. */
 #define UI_SYS_CMD(command, channel) ((uint32_t)(command) | (uint32_t)(channel) << 8)
 #define UI_UPD_NOTES_BYTES 1024u   /* release notes shown in the install question (plain text, cut) */
@@ -388,7 +388,7 @@ typedef struct {
     uint8_t rt_end_state;    /* UI_RTF_OK / FAILED / CANCELLED of that job, 0 none yet */
     uint8_t rt_end_class;    /* UI_SYSERR_* of its failure */
     uint8_t rt_end_recover;  /* it failed after its commit point: the restart runs the recovery (UI_RESTART_RUNTIME) */
-    uint8_t rt_end_reserved;
+    uint8_t rt_auto_error;   /* UI_SYSERR_* from the startup preflight (no IO on the UI thread) */
     int16_t rt_end_error;    /* RELEASE_FETCH_E_* / RUNTIME_FETCH_E_* of its failure, 0 none */
     uint64_t rt_done, rt_total;     /* bytes of the running stage (total 0 = unknown) */
     uint64_t rt_zip, rt_unpacked;   /* pinned download size / size after unpacking */
@@ -571,7 +571,7 @@ enum { UI_EPIC_SIGNED_OUT, UI_EPIC_WAITING, UI_EPIC_CONNECTING, UI_EPIC_SIGNED_I
 typedef struct {
     uint8_t feature;         /* UI_FEATURE_* */
     uint8_t state, phase, error, sync, storage; /* UI_EPIC_* / PROVIDER_STORE_* */
-    uint8_t reserved[2];
+    uint8_t session_ready, reserved; /* live Epic session after login or refresh this run */
     uint64_t expires_at;     /* WAITING: Unix seconds when the device code expires */
     uint64_t synchronized_at;
     uint32_t games, dlc, unsupported, attached;
@@ -598,7 +598,7 @@ enum { UI_GOG_ERR_NONE, UI_GOG_ERR_NETWORK, UI_GOG_ERR_CERTIFICATE, UI_GOG_ERR_S
 typedef struct {
     uint8_t feature;         /* UI_FEATURE_* */
     uint8_t state, phase, error, sync, storage; /* PROVIDER_AUTH_* / UI_GOG_* / PROVIDER_STORE_* */
-    uint8_t lan_posts, reserved;  /* refused posts on the LAN page (0..5) */
+    uint8_t lan_posts, session_ready;  /* refused LAN posts (0..5), live GOG session after login or refresh */
     uint64_t expires_at;     /* WAITING: Unix seconds when the LAN page closes */
     uint64_t synchronized_at;
     uint32_t games, dlc, unsupported, attached;

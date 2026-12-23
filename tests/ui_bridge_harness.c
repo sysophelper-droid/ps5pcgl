@@ -2465,7 +2465,11 @@ static int system_jobs(void)
     CHECK(ui_bridge_intent(b, &check, clock_ms) == 0, 5010);
     sys_fake.busy = 0; sys_fake.up_state = UI_UPD_FAILED; sys_fake.up_error_class = UI_SYSERR_LIMIT; m = frame_sync(b, 0, 12, 0, 0);
     CHECK(m->notice == UI_NOTICE_UPDATE_FAILED, 5011);
-    sys_rc = 1; sys_errno = EBUSY;
+    UiIntent automatic = {UI_INTENT_SYSTEM, 0, UI_SYS_CMD_RUNTIME_AUTO};
+    sys_rc = 1; sys_errno = EPERM;
+    CHECK(ui_bridge_intent(b, &automatic, clock_ms) == 1 && ui_bridge_model(b)->notice == UI_NOTICE_UPDATE_FAILED, 50120);
+    sys_errno = EBUSY;
+    CHECK(ui_bridge_intent(b, &automatic, clock_ms) == 1 && ui_bridge_model(b)->notice == UI_NOTICE_UPDATE_FAILED, 50121);
     CHECK(ui_bridge_intent(b, &check, clock_ms) == 1 && ui_bridge_model(b)->notice == UI_NOTICE_BUSY, 5012);
     sys_rc = 0;
     /* The runtime download: started notice, the end shows "Runtime gotowy" once. */
@@ -2503,6 +2507,10 @@ static int system_jobs(void)
     sys_fake.restart_pending = UI_RESTART_RUNTIME; sys_fake.rt_end_recover = 1; sys_end(UI_RTF_FAILED, UI_SYSERR_SPACE); m = frame_sync(b, 0, 12, 0, 0);
     CHECK(m->notice == UI_NOTICE_RUNTIME_FAILED && m->system_rt_ended == UI_RT_ENDED_NONE && m->system.rt_end_recover, 50166);
     sys_fake.restart_pending = 0; sys_fake.rt_end_recover = 0;
+    sys_end(UI_RTF_FAILED, UI_SYSERR_SPACE); m = frame_sync(b, 0, 12, 0, 0);
+    CHECK(m->notice == UI_NOTICE_NO_SPACE, 50167);
+    clock_ms += UI_NOTICE_MS + 1; m = frame_sync(b, 0, 12, 0, 0);
+    CHECK(m->notice == UI_NOTICE_NONE, 50168);
     /* "Kanał testowy" is saved with the other preferences (ui-prefs.bin v7) and later checks use channel 1. */
     UiIntent test = {UI_INTENT_PREF_UPDATE_TEST, 0, 1};
     CHECK(ui_bridge_intent(b, &test, clock_ms) == 0 && ui_bridge_model(b)->prefs.update_test == 1, 5017);

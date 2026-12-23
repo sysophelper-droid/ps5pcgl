@@ -529,6 +529,8 @@ int network_playtime_after_session(NetworkClient *c, uint32_t appid, uint64_t st
 { CHECK(c == &network_object); ++playtime_steam_calls; playtime_steam_appid = appid; playtime_steam_started = started_at; return 0; }
 void epic_account_playtime_after_session(EpicAccount *a) { CHECK(a == (EpicAccount *)&epic_object); ++playtime_epic_calls; }
 static EpicAccountStatus fake_epic_status;
+static int epic_ready, gog_ready;
+int epic_account_ready(EpicAccount *a) { (void)a; return epic_ready; }
 void epic_account_status(EpicAccount *a, EpicAccountStatus *out) { (void)a; *out = fake_epic_status; }
 int epic_account_command(EpicAccount *a, int command, const char *text)
 { (void)a; epic_last_command = command; snprintf(epic_last_text, sizeof(epic_last_text), "%s", text ? text : ""); return 0; }
@@ -542,7 +544,7 @@ int epic_account_ownership(const EpicSession *s, const char *ns, const char *cat
 { (void)s; (void)ns; (void)catalog; (void)cancel; *token = NULL; *size = 0; return -1; }
 int qr_generate_https(const char *uri, SteamQRCode *out)
 { ++epic_qr_calls; memset(out, 0, sizeof(*out)); out->size = 21; out->modules[0] = (uint8_t)strlen(uri); return 0; }
-/* GOG account (gog_account.h): not created by these tests (the bridge only links it). */
+/* GOG account (gog_account.h): the readiness test uses a stub without a LAN login. */
 int qr_generate_lan(const char *uri, SteamQRCode *out) { (void)uri; memset(out, 0, sizeof(*out)); return -1; }
 int qr_generate_lan_web(const char *uri, SteamQRCode *out) { (void)uri; memset(out, 0, sizeof(*out)); return -1; }
 /* 1.4.5 "Dostęp przez sieć": no server in this harness (lan_web.c has its own test) */
@@ -576,7 +578,9 @@ void lan_web_stop(LanWeb *l)
     if (!l) return; CHECK(pthread_equal(lan_fake_owner, pthread_self()) && lan_fake_requested && lan_fake_ack);
     ++lan_fake_stops; atomic_store(&lan_fake_live, 0);
 }
-void gog_account_status(GogAccount *a, GogAccountStatus *out) { (void)a; memset(out, 0, sizeof(*out)); }
+static char gog_object;
+int gog_account_ready(GogAccount *a) { (void)a; return gog_ready; }
+void gog_account_status(GogAccount *a, GogAccountStatus *out) { (void)a; memset(out, 0, sizeof(*out)); out->state = PROVIDER_AUTH_SIGNED_IN; }
 int gog_account_command(GogAccount *a, int command, const char *text) { (void)a; (void)command; (void)text; return -1; }
 int gog_account_session(GogAccount *a, GogToken *out) { (void)a; memset(out, 0, sizeof(*out)); return -1; }
 int gog_account_cache_clear_state(GogAccount *a) { (void)a; return GOG_CLEAR_NONE; }
@@ -1129,6 +1133,7 @@ int main(void)
     ui_bridge_destroy(b);
     /* With the account: its status (QR modules made once per payload), commands, the typed code passed on at once */
     ui_bridge_net_set_epic((EpicAccount *)&epic_object);
+    ui_bridge_net_set_gog((GogAccount *)&gog_object);
     b = ui_bridge_net_create(&network_object, NULL, NULL);
     CHECK(b);
     fake_epic_status.state = 1; fake_epic_status.expires_at = 1793000600u;
@@ -1147,6 +1152,12 @@ int main(void)
     ui_bridge_sync(b, &status, &r, 3002);
     CHECK(m->epic.state == 3 && m->epic.qr.size == 0 && !m->epic.user_code[0] && m->epic.games == 2 && m->epic.unsupported == 1 &&
           !strcmp(m->epic.display_name, "Gracz Epic") && m->epic.code_qr.size == 21);
+    CHECK(!m->epic.session_ready && !m->gog.session_ready);
+    epic_ready = 1; ui_bridge_sync(b, &status, &r, 3002);
+    CHECK(m->epic.session_ready && !m->gog.session_ready);
+    epic_ready = 0; gog_ready = 1; ui_bridge_sync(b, &status, &r, 3002);
+    CHECK(!m->epic.session_ready && m->gog.session_ready);
+    ui_bridge_net_set_gog(NULL);
     ep.value = UI_EPIC_CMD_SYNC;
     CHECK(ui_bridge_intent(b, &ep, 3003) == 0 && epic_last_command == EPIC_CMD_SYNC && !epic_last_text[0]);
     ep.value = UI_EPIC_CMD_CODE;

@@ -1515,7 +1515,8 @@ static void system_poll(UiBridge *b)
     if (cancelled) { b->system_cancelled_seen = y->cancelled_seq; notice(b, UI_NOTICE_CANCELLED); }
     else {
         if (rt_end && y->rt_end_state != UI_RTF_CANCELLED)
-            notice(b, y->rt_end_state != UI_RTF_OK ? UI_NOTICE_RUNTIME_FAILED :   /* 1.4.2: the template alone needs no restart */
+            notice(b, y->rt_end_class == UI_SYSERR_SPACE && !y->rt_end_recover ? UI_NOTICE_NO_SPACE :
+                      y->rt_end_state != UI_RTF_OK ? UI_NOTICE_RUNTIME_FAILED :   /* 1.4.2: the template alone needs no restart */
                       y->restart_pending & UI_RESTART_RUNTIME ? UI_NOTICE_RUNTIME_INSTALLED : UI_NOTICE_RUNTIME_READY);
         if ((b->system_up_seen == UI_UPD_INSTALLING || b->system_up_seen == UI_UPD_ROLLING_BACK) && y->up_state == UI_UPD_JOB_FAILED) notice(b, UI_NOTICE_UPDATE_FAILED);
     }
@@ -3322,6 +3323,7 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
         if (command != UI_SYS_CMD_CANCEL && launch_running(m)) { notice(b, UI_NOTICE_BUSY); return 1; }   /* a game is being started */
         errno = 0;
         if (b->ops.system_command(b->ops.context, in->value)) {
+            if (command == UI_SYS_CMD_RUNTIME_AUTO && (errno == EPERM || errno == EBUSY)) return 1;
             notice(b, errno == EBUSY || errno == EPERM ? UI_NOTICE_BUSY : errno == ENOENT || errno == EINVAL ? UI_NOTICE_UNAVAILABLE : UI_NOTICE_FAILED); return 1;
         }
         if (command == UI_SYS_CMD_CHECK) b->system_user_check = 1;

@@ -213,7 +213,9 @@ No paths, file names, URLs or release-note text — only fixed codes, numbers an
 | 1001–1008 | `runtime.stage` | runtime download stage (`src/runtime_fetch.c`): 1 check, 2 space, 3 download, 4 unpack, 5 file check, 6 swap, 7 cleanup, 8 done |
 | 1010–1013 | `runtime.stage` | state of the pinned runtime: 0 fine, 1 missing, 2 damaged, 3 another build (`error` = number of bad files) |
 | 1001–1008 | `runtime.failed` | stage at which the runtime download failed (`error` = −code `RELEASE_FETCH_E_*` / `RUNTIME_FETCH_E_*`) |
-| 1101–1109 | `runtime.stage` | a Settings job starts (`src/system_update.c`): 1100 + `UI_SYS_CMD_*` (1 app start, 2 "Check now", 3 install, 4 restore, 5 runtime download, 6 repair, 8 restart, 9 runtime state; `error` = channel 0/1) |
+| 1030–1032 | `runtime.stage` | removed folders, high and low 32 bits of logical bytes freed ([RUNTIME_FETCH.md](RUNTIME_FETCH.md) §13) |
+| 1033 | `runtime.failed` | number of cleanup failures |
+| 1101–1110 | `runtime.stage` | a Settings job starts (`src/system_update.c`): 1100 + `UI_SYS_CMD_*` (1 app start, 2 "Check now", 3 install, 4 restore, 5 runtime download, 6 repair, 8 restart, 9 runtime state, 10 automatic runtime download; `error` = channel 0/1) |
 | 1120 / 1121 | `runtime.stage` | check: a newer version exists (`error` = 1 test version) / the app is up to date |
 | 1122 / 1123 | `runtime.stage` | update installed / backup restored |
 | 1125 | `runtime.stage` | a restart is required (`error` = `UI_RESTART_*` bits: 1 runtime, 2 app, 4 unfinished swap); games wait |

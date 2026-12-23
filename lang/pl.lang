@@ -1807,6 +1807,12 @@ runtime.fetch.item.cancel = Przerwij pobieranie
 runtime.fetch.help = Wine runtime, w którym działają gry: {size} do pobrania, {unpacked} po rozpakowaniu. Pobierany z wydania na GitHubie i sprawdzany sumą SHA-256.
 runtime.fetch.extra.other = Na konsoli jest inna kompilacja tej wersji. Napraw zastąpi ją wersją z wydania.
 runtime.fetch.extra.repair = Napraw sprawdza sumę każdego pliku (kilka minut) i pobiera runtime ponownie tylko wtedy, gdy coś się nie zgadza.
+runtime.fetch.auto.title = Pobieranie runtime'u
+runtime.fetch.auto.body = Do uruchamiania gier potrzebny jest nowy runtime {version} · około {size}. Możesz dalej przeglądać bibliotekę i pobierać gry.
+runtime.fetch.auto.cancel = Anuluj pobieranie
+runtime.fetch.auto.bar = Gry wymagają runtime'u · Otwórz Ustawienia > Runtime
+runtime.fetch.auto.badge = Wymagany do gry
+common.ok = OK
 # Pytanie przy starcie gry bez runtime'u; {version}, {size}, {unpacked} jak wyżej
 runtime.fetch.confirm.title = Pobrać runtime?
 runtime.fetch.confirm.body = Do uruchamiania gier potrzebny jest runtime {version}: {size} do pobrania, {unpacked} na dysku konsoli. Postęp: na górnym pasku.

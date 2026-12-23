@@ -215,7 +215,9 @@ Bez ścieżek, nazw plików, adresów URL i treści notatek wydania — tylko st
 | 1001–1008 | `runtime.stage` | etap pobierania runtime'u (`src/runtime_fetch.c`): 1 sprawdzenie, 2 miejsce, 3 pobieranie, 4 rozpakowanie, 5 weryfikacja plików, 6 podmiana, 7 sprzątanie, 8 gotowe |
 | 1010–1013 | `runtime.stage` | stan przypiętego runtime'u: 0 w porządku, 1 brak, 2 uszkodzony, 3 inna kompilacja (`error` = liczba złych plików) |
 | 1001–1008 | `runtime.failed` | etap, na którym pobieranie runtime'u się nie powiodło (`error` = −kod `RELEASE_FETCH_E_*` / `RUNTIME_FETCH_E_*`) |
-| 1101–1109 | `runtime.stage` | start zadania Ustawień (`src/system_update.c`): 1100 + `UI_SYS_CMD_*` (1 start aplikacji, 2 „Sprawdź teraz”, 3 instalacja, 4 przywrócenie, 5 pobranie runtime'u, 6 naprawa, 8 ponowne uruchomienie, 9 stan runtime'u; `error` = kanał 0/1) |
+| 1030–1032 | `runtime.stage` | usunięte katalogi, starsze i młodsze 32 bity zwolnionych bajtów logicznych ([RUNTIME_FETCH.md](RUNTIME_FETCH.md) §13) |
+| 1033 | `runtime.failed` | liczba błędów sprzątania |
+| 1101–1110 | `runtime.stage` | start zadania Ustawień (`src/system_update.c`): 1100 + `UI_SYS_CMD_*` (1 start aplikacji, 2 „Sprawdź teraz”, 3 instalacja, 4 przywrócenie, 5 pobranie runtime'u, 6 naprawa, 8 ponowne uruchomienie, 9 stan runtime'u, 10 automatyczne pobieranie runtime'u; `error` = kanał 0/1) |
 | 1120 / 1121 | `runtime.stage` | sprawdzenie: jest nowsza wersja (`error` = 1 wersja testowa) / aplikacja aktualna |
 | 1122 / 1123 | `runtime.stage` | aktualizacja zainstalowana / przywrócona kopia |
 | 1125 | `runtime.stage` | potrzebne ponowne uruchomienie (`error` = bity `UI_RESTART_*`: 1 runtime, 2 aplikacja, 4 nieudane dokończenie podmiany); gry czekają |

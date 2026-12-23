@@ -876,8 +876,13 @@ static void settings_list(UiCanvas *c, const UiFrameInput *in, int overlay, unsi
         char value[64];
         const char *label = app_shell_item_label(s, m, i, value, sizeof(value));
         if (s->items[i].item == APP_ITEM_SET_START) snprintf(value, sizeof(value), "%s", ui_start_tile_label(in->settings_draft));
-        ui_button(c, dl_make_rect(UI_MARGIN_X, 320 + (float)(i - first) * step, 1000, height), label, value, !overlay && i == focus,
-                  s->items[i].enabled);
+        DlRect row = dl_make_rect(UI_MARGIN_X, 320 + (float)(i - first) * step, 1000, height);
+        ui_button(c, row, label, value, !overlay && i == focus, s->items[i].enabled);
+        if (!group && s->items[i].index == APP_GROUP_RUNTIME && app_shell_runtime_reminder(s, m)) {
+            const char *badge = i18n_text(I18N_RUNTIME_FETCH_AUTO_BADGE);
+            float x = row.x + row.w - 56 - ui_text_measure(c, UI_FONT_SMALL, badge);
+            (void)ui_badge(c, x, row.y + (height - 36) * 0.5f, badge, UI_COLOR_OVERLAY, UI_COLOR_WARNING, 1.0f);
+        }
     }
     if (count > shown) {   /* scroll bar: the visible part of the list */
         float track = (float)shown * step - (step - height), bar = track * (float)shown / (float)count;

@@ -839,6 +839,52 @@ int app_shell_runtime_needed(const UiModel *m)
     if(m->system.restart_pending&UI_RESTART_RUNTIME)return 0;   /* installed: the restart selects it */
     return st!=UI_RTF_OK&&st!=UI_RTF_OTHER&&st!=UI_RTF_UNAVAILABLE;
 }
+int app_shell_runtime_reminder(const AppShell *s,const UiModel *m)
+{
+    if(!s||!app_shell_runtime_needed(m))return 0;
+    const UiSysUpdate *y=&m->system;
+    return (s->runtime_attempted||y->rt_end_state==UI_RTF_CANCELLED||y->rt_end_state==UI_RTF_FAILED)&&
+           y->rt_state!=UI_RTF_RUNNING&&!y->restart_pending&&!y->restart_requested;
+}
+/* Steam's online bit is provider-specific. Epic/GOG publish a live session after login or refresh;
+ * synchronized_at is set only by a successful library request in this run, never by loading the cache. */
+static int runtime_online(const UiModel *m)
+{
+    const UiEpic *e=&m->epic;const UiGog *g=&m->gog;
+    if(m->online&&m->account!=UI_ACCOUNT_LOGOUT_PENDING)return 1;
+    if(e->feature==UI_FEATURE_READY&&e->state==UI_EPIC_SIGNED_IN&&e->phase!=UI_EPIC_PHASE_LOGOUT&&
+       !e->error&&e->sync!=UI_EPIC_SYNC_FAILED&&(e->session_ready||(e->sync==UI_EPIC_SYNC_READY&&e->synchronized_at)))return 1;
+    if(g->feature==UI_FEATURE_READY&&g->state==UI_EPIC_SIGNED_IN&&g->phase!=UI_GOG_PHASE_LOGOUT&&
+       !g->error&&g->sync!=UI_GOG_SYNC_FAILED&&(g->session_ready||(g->sync==UI_GOG_SYNC_READY&&g->synchronized_at)))return 1;
+    /* Local games only: reuse the GitHub check. A reconnecting or cached account is not a local-only setup. */
+    if((m->providers&~(1u<<PROVIDER_LOCAL))||(!m->providers&&!m->local.ready))return 0;
+    if((m->account!=UI_ACCOUNT_SIGNED_OUT&&m->account!=UI_ACCOUNT_ERROR)||
+       (e->feature==UI_FEATURE_READY&&ui_epic_known(e))||(g->feature==UI_FEATURE_READY&&ui_gog_known(g)))return 0;
+    return m->system.up_state==UI_UPD_CURRENT||m->system.up_state==UI_UPD_AVAILABLE;
+}
+/* Start also shows the library. A refusal, manual job or space warning spends this start's attempt. */
+static void runtime_auto(AppShell *s,Navigation *n,const UiModel *m,AppActions *a)
+{
+    const UiSysUpdate *y=&m->system;
+    int running=y->job==UI_SYS_CMD_RUNTIME_AUTO&&y->rt_state==UI_RTF_RUNNING&&y->can_cancel;
+    if(n->view==NAV_CONFIRM&&s->confirm_kind==APP_CONFIRM_RUNTIME_AUTO&&!running){
+        nav_back(n);s->confirm_kind=APP_CONFIRM_NONE;
+    }
+    if(!may_interrupt(n->view)||n->view==NAV_LAUNCH||m->launch.state!=UI_LAUNCH_IDLE||a->intent_count||a->text_field||a->logout)return;
+    if(running&&!s->runtime_informed&&y->rt_stage>=3){   /* download: worker's space check passed */
+        nav_open(n,NAV_CONFIRM);
+        if(n->view==NAV_CONFIRM){s->confirm_kind=APP_CONFIRM_RUNTIME_AUTO;s->confirm_appid=0;s->runtime_informed=1;}
+        return;
+    }
+    if(s->runtime_attempted||y->rt_end_seq||ui_system_blocks_launch(y)||!app_shell_runtime_needed(m)||
+       (y->rt_state!=UI_RTF_MISSING&&y->rt_state!=UI_RTF_CORRUPT)||
+       (m->library!=UI_LIBRARY_READY&&m->library!=UI_LIBRARY_EMPTY))return;
+    if(!runtime_online(m))return;
+    if(y->rt_auto_error&&y->rt_auto_error!=UI_SYSERR_SPACE)return;
+    s->runtime_attempted=1;
+    if(y->rt_auto_error==UI_SYSERR_SPACE)a->notice=UI_NOTICE_NO_SPACE;
+    else add_intent(a,UI_INTENT_SYSTEM,0,UI_SYS_CMD_RUNTIME_AUTO);
+}
 uint32_t app_shell_game(const AppShell *s,const Navigation *n)
 {
     if(!s||!n||!n->ui2)return 0;
@@ -2029,7 +2075,11 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
                 add_intent(a,UI_INTENT_PRESET,s->confirm_appid,UI_PRESET_VALUE(UI_PRESET_CMD_DELETE,s->preset_index,0));s->menu_kind=APP_MENU_PRESETS;}
             else if(s->confirm_kind==APP_CONFIRM_LOCAL_DELETE)add_intent(a,UI_INTENT_LOCAL_DELETE,s->confirm_appid,purge);
             else if(s->confirm_kind==APP_CONFIRM_DATA_CLEAN)add_intent(a,UI_INTENT_DATA_CLEAN,0,0);
+            else if(s->confirm_kind==APP_CONFIRM_RUNTIME_AUTO){
+                if(m->system.job==UI_SYS_CMD_RUNTIME_AUTO&&m->system.can_cancel)add_intent(a,UI_INTENT_SYSTEM,0,UI_SYS_CMD_CANCEL);
+            }
             else if(s->confirm_kind==APP_CONFIRM_RUNTIME){
+                s->runtime_attempted=1;
                 add_intent(a,UI_INTENT_SYSTEM,0,UI_SYS_CMD(s->confirm_repair?UI_SYS_CMD_REPAIR:UI_SYS_CMD_RUNTIME,0));
                 s->runtime_for=s->confirm_appid;   /* 1.4.3: asked by a game's start (0: from Ustawienia) - its screens follow the job */
                 s->runtime_seq=m?m->system.rt_end_seq:0;   /* ends counted before this one are not its own */
@@ -2074,7 +2124,10 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
     /* ---- other buttons (DESIGN_E_G section 4 button map) ---- */
     if(pressed&&n->view==NAV_LICENSES){
         uint32_t id=window_appid(m,n->exit_choice);
-        if(pressed&NAV_TRIANGLE){if(ready)open_search(s,n,net);}
+        if((pressed&NAV_L3)&&app_shell_runtime_reminder(s,m)){
+            s->settings_group=APP_GROUP_RUNTIME;nav_open(n,NAV_SETTINGS_GROUP);nav_focus(n,0);
+        }
+        else if(pressed&NAV_TRIANGLE){if(ready)open_search(s,n,net);}
         else if(pressed&NAV_SQUARE)open_menu(s,n,APP_MENU_LIBRARY,ready?id:0);
         else if(pressed&(NAV_L1|NAV_R1)){
             int tab=ui_tab_step(m,m->tab,pressed&NAV_R1?1:-1);
@@ -2150,7 +2203,10 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
         if(pressed&NAV_SQUARE)add_intent(a,d->state==UI_INSTALL_PAUSED||d->state==UI_INSTALL_UNKNOWN?UI_INTENT_RESUME:UI_INTENT_PAUSE,d->appid,0);
         else if(pressed&NAV_TRIANGLE){s->confirm_kind=APP_CONFIRM_CANCEL;s->confirm_appid=d->appid;s->game_appid=d->appid;nav_open(n,NAV_CONFIRM);}
     }
-    if(n->view!=NAV_CONFIRM&&b->view==NAV_CONFIRM)s->confirm_kind=APP_CONFIRM_NONE;
+    if(n->view!=NAV_CONFIRM&&b->view==NAV_CONFIRM){
+        if(s->confirm_kind==APP_CONFIRM_RUNTIME)s->runtime_attempted=1;   /* a declined manual prompt also wins */
+        s->confirm_kind=APP_CONFIRM_NONE;
+    }
     /* ---- leaving the WP-J2 screens ---- */
     /* L3: circle in a preset sub-menu goes back to the list ("Moje presety"), not to the hub. */
     if(b->view==NAV_INSTALL&&n->view!=NAV_INSTALL)s->offline_pick.id=0;
@@ -2202,6 +2258,7 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
         nav_open(n,NAV_CLOUD);
         if(n->view==NAV_CLOUD)s->cloud_seen=m->cloud.revision;     /* shown: once per decision */
     }
+    runtime_auto(s,n,m,a);
     /* 2026-12-13: a new reason to restart (runtime installed, app installed / rolled back, a failed resume at start) opens the
      * restart question by itself once (also over the system menus); an install refused because the update offered changed asks
      * again with the new one. */

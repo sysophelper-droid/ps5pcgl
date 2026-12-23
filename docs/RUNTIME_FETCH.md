@@ -63,7 +63,7 @@ Korzeń runtime'u: `/data/ps5pcgamelauncher-runtime/` (rodzic `APP_PATH_RUNTIME_
 
 | Ścieżka (pod korzeniem) | Rola |
 | --- | --- |
-| `pw-<wersja>/` | zainstalowany runtime (manifest `ps5pcgl-runtime.json` od `.37`, `ps5steam-runtime.json` do `.36` — `runtime_check` czyta oba, zadanie bierze nazwę z pinu `RUNTIME_PIN_MANIFEST`); inne `pw-*` (np. `pw-0.2.0-ps5steam.36`) i ich `.kept-pw-*` zostają do wycofania, zadanie dotyka tylko katalogów przypiętej wersji |
+| `pw-<wersja>/` | zainstalowany runtime (manifest `ps5pcgl-runtime.json` od `.37`, `ps5steam-runtime.json` do `.36` — `runtime_check` czyta oba, zadanie bierze nazwę z pinu `RUNTIME_PIN_MANIFEST`). Starsze wydania podlegają zasadom z §13 |
 | `runtime/gbe/<tag>/` | gbe_fork z manifestem `gbe.json`; ponownie użyty tylko po pełnej kontroli |
 | `runtime/template/<wersja>/` | szablon prefiksu Wine z `template.json` (`APP_PATH_TEMPLATE`, stąd kopiowany prefiks każdej gry) |
 | `.download-template-<wersja>.zip(.part)` | pobieranie szablonu (jak zip runtime'u: wznawiane, usuwane po instalacji) |
@@ -179,7 +179,6 @@ etap porażki z `error` = −kod; od 1.4.2 także 1020–1023 = stan samego szab
 - Jeden proces aplikacji naraz: blokada na dysku zakłada, że nie działają równocześnie dwie kopie aplikacji.
 - Brak podpisu niezależnego od GitHuba: zaufanie = przypięta w buildzie SHA-256 (zip nie pochodzący z wydania nie przejdzie
   kontroli, ale nowy runtime wymaga nowego builda aplikacji).
-- Stare `pw-*` nie są usuwane automatycznie (zostają do wycofania; zajmują miejsce).
 - Pobieranie ma sens dopiero, gdy repozytorium jest publiczne (prywatne → 404, `E_HTTP`).
 
 ## 10. Publikacja nowego runtime'u
@@ -270,3 +269,54 @@ na nim, potem „Uruchom grę” albo „Uruchom ponownie teraz”; (3) „Zako�
 - **Prawdziwa ścieżka:** `tests.test_runtime_progress` — prawdziwy `UiBridge` z prawdziwym `system_update.c` (atrapa
   `runtime_fetch_run`), `app_shell` i ekrany UI 2.0 rysowane z `ui_bridge_model()` jak w pętli klatek konsoli: tekst na górnym
   pasku Start, Biblioteki, Ustawień i szczegółów gry oraz wartość wiersza „Graj” w trakcie zadania.
+
+## 13. Automatyczne pobieranie i usuwanie starszych wydań (1.4.8)
+
+Przy każdym starcie, także po aktualizacji aplikacji, gotowa lub pusta biblioteka może uruchomić jedno zadanie w tle.
+Kontrola przed uruchomieniem gry musi wskazywać `MISSING` lub `OUTDATED`, a kontrola przypięcia `MISSING` lub `CORRUPT`.
+Aplikacja czeka na wolny wątek zadań systemowych, ekran, na którym można otworzyć okno, i potwierdzenie połączenia.
+Wystarczy Steam online (`m->online`) albo aktywna sesja Epic lub GOG potwierdzona po zalogowaniu, odświeżeniu sesji
+lub udanej synchronizacji biblioteki w tym uruchomieniu. Sam zapisany stan logowania, ponowne łączenie ani
+nieudana synchronizacja nie wystarczą.
+
+Przy samych grach lokalnych bez kont aplikacja korzysta z wyniku sprawdzenia aktualizacji na GitHubie
+w tym uruchomieniu (`UI_UPD_CURRENT` lub `UI_UPD_AVAILABLE`). Nie wysyła dodatkowego zapytania. Do czasu udanego
+sprawdzenia dostępne jest pobieranie ręczne. Późniejszy sukces nadal pozwala na jedną automatyczną próbę.
+
+Automatyczne pobieranie nie ruszy bez `/data`, przy oczekującym restarcie,
+podczas uruchamiania gry ani dla innej kompilacji (`OTHER`, także inny szablon). Można nadal wybrać naprawę ręcznie.
+
+Kontrola przy starcie uwzględnia brakujące bajty zipów, rozmiary po rozpakowaniu, rezerwę 60 GiB i margines 16 MiB (§7).
+Brak miejsca powoduje jedno ostrzeżenie. Wątek roboczy ponownie sprawdza miejsce przed pobraniem i rozpakowaniem. Pobiera
+tylko potrzebne części. Po rozpoczęciu pobierania **OK** zamyka okno informacji, a **Anuluj pobieranie** przerywa zadanie
+przed podmianą. Postęp widać w Pobieraniu i w Ustawienia → Runtime. Można nadal przeglądać bibliotekę i pobierać gry.
+Anulowanie, odmowa startu lub błąd kończą automatyczne próby w tej sesji. Komunikat o błędzie pojawia się raz.
+Pasek w bibliotece otwiera Runtime przyciskiem **L3**, a grupa w Ustawieniach ma oznaczenie. Ponowna próba wymaga
+wyboru w tej grupie albo przy „Graj”. Po instalacji obowiązują zwykłe zasady restartu (§11).
+
+Po weryfikacji pobranych części w katalogu roboczym i kontroli zainstalowanego runtime'u, GBE i szablonu instalator
+pod blokadą `.install-lock` może odzyskać około 1,5 GB na wydanie. Usuwa tylko `pw-<wersja>` i `runtime/template/<wersja>`
+dla `0.2.0-ps5pcgl.N`, gdzie 37 ≤ N ≤ 999999, bez zer wiodących. Cała rodzina `0.2.0-ps5steam.N` pozostaje na dysku,
+w tym szablony .32 i .33 oraz runtime .36. Sprzątanie pomija `runtime/gbe`.
+
+- Pozostają przypięta wersja, nowsze zainstalowane wydania i najnowsza zainstalowana wersja poniżej przypiętej wraz
+  z szablonem do wycofania aktualizacji offline. Dla .41 jest to .40, a przy braku .40 może to być .39. Decyduje
+  najwyższy wcześniejszy numer katalogu `pw-*`. Zostaje też nowszy szablon bez pakietu. Jeśli pozostały tylko
+  szablony, zachowujemy najnowszy wcześniejszy.
+- Osobny runtime `PPSA99995` i jego szablon są chronione także przy aktywnym prywatnym runtime. Sprawdzamy obie
+  nazwy manifestów. Jeśli nie można bezpiecznie ustalić wersji zainstalowanego tytułu, sprzątanie czeka.
+- Obecność `.commit-<wersja>`, `.old-pw-<wersja>`, `.old-template-<wersja>`, `.kept-pw-<wersja>` lub
+  `.kept-template-<wersja>` chroni obie części starszego wydania. Staging jest sprzątany osobno na początku zadania (§6).
+
+Zatwierdzenie podmiany usuwa dziennik (§6). Instalator najpierw zmienia nazwy wybranych katalogów w miejscu na
+`.trash-pw-<wersja>` lub `.trash-template-<wersja>`. Opóźnione zadanie startowe powtarza sprzątanie po pomyślnej
+szybkiej kontroli bez trwającej podmiany. Obsługuje przerwanie przed zmianą nazw i po niej. Po wycofaniu aktualizacji
+usuwa też niechronione pozostałości z numerem powyżej przypięcia. Kontrola przed pierwszą klatką nie sprząta wersji.
+Kontrola stanu rozpoznaje dowiązania do wspólnych katalogów z wdrożeń z Maca. Odzysk, instalacja i sprzątanie pomijają
+takie układy. Natywne przejście przez `app_dir` sprawdza katalogi przez `lstat` i usuwa same dowiązania wewnętrzne.
+Niepełny odczyt odracza sprzątanie. Limity na katalog nadrzędny to 1024 wpisy i 128 kandydatów. Usuwanie ma limit
+1000 przebiegów na katalog, wspólny budżet 65 536 wpisów i głębokość 32.
+Pozostałości nie unieważniają instalacji. Diagnostyka podaje liczbę usuniętych katalogów
+(1030), logiczny rozmiar zwykłych plików po usunięciu ostatniego dowiązania (1031 starsze i 1032 młodsze 32 bity
+bez znaku) oraz liczbę błędów sprzątania (1033). Faktycznie zwolnione miejsce może się różnić. Na PS5 sprawdzić anulowanie,
+ręczne ponowienie, postęp obok pobieranej gry, restart i dokończenie przerwanego usuwania.

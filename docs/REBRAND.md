@@ -34,8 +34,8 @@ wersji = migracja). Projekt: `docs/research/DESIGN_H.md` §4 i decyzje §0a. Kod
    zmienia. **Od `0.2.0-ps5pcgl.37`** publiczne nazwy mówią `ps5pcgl` (tabela wyżej); `runtime_check` czyta oba
    manifesty (`ps5pcgl-runtime.json`, `ps5steam-runtime.json`) i liczy tylko ten pod nazwą rodziny jego wersji (prywatnie: tylko
    przypiętej; przy dwóch ten, którego pliki są na miejscu, najpierw nowszy), pin aplikacji niesie nazwę manifestu
-   (`RUNTIME_PIN_MANIFEST`), `runtime_deploy.py` po samodzielnym wgraniu wycofuje manifest drugiej rodziny w PPSA99995, a `runtime_fetch` dotyka tylko katalogów przypiętej wersji (stare
-   `pw-0.2.0-ps5steam.36`, `.kept-pw-…` zostają); `runtime_build.py`/`runtime_release.py` traktują obie rodziny jako jedną
+   (`RUNTIME_PIN_MANIFEST`), `runtime_deploy.py` po samodzielnym wgraniu wycofuje manifest drugiej rodziny w PPSA99995, a `runtime_fetch` usuwa tylko starsze wydania ps5pcgl,
+   zachowując `pw-0.2.0-ps5steam.36` i `.kept-pw-…` ([RUNTIME_FETCH.md](RUNTIME_FETCH.md) §13); `runtime_build.py`/`runtime_release.py` traktują obie rodziny jako jedną
    numerację (`.37` ps5pcgl po `.36` ps5steam, nowa wersja zawsze ps5pcgl), `runtime_deploy.py` mapuje korzenie `ps5steam/`,
    `ps5pcgamelauncher/` i `ps5pcgl/` (`console_name`). Zostają też: nazwy obrazów i wolumenów Dockera (`ps5steam-runtime-*`,
    `ps5steam-radv-*`), katalogi drzewa budowy, łatki prospero-win (prefiks tematu `ps5steam:` starszych), folder źródeł LGPL
