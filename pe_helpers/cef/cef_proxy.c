@@ -296,17 +296,14 @@ static void narrow_services(void *self,AppendFn add,AppendValueFn put,HasSwitchF
             /* The main UI uses two renderers. Encourage reuse for the vehicle
              * display before Wine would have to refuse a third renderer.
              * This preserves site isolation and explicit game settings. */
-            CefString two=ASCII_CEF("2"),tiles=ASCII_CEF("force-gpu-mem-available-mb"),mb=ASCII_CEF("32");
+            CefString two=ASCII_CEF("2");
+            /* Allow more visible tiles during loading than the old 32 MiB
+             * budget. Leave partial raster up to Chromium and the game. */
+            CefString tiles=ASCII_CEF("force-gpu-mem-available-mb"),mb=ASCII_CEF("96");
             /* Chromium 150's discardable shared-memory manager has a
              * separate budget from compositor tiles. Select its smaller
              * cache before opening the selector. Preserve either override. */
             CefString low=ASCII_CEF("enable-low-end-device-mode"),normal=ASCII_CEF("disable-low-end-device-mode");
-            /* Repaint each damaged tile completely on the software UI.
-             * Keep the tile budget and the game's own switches intact. */
-            CefString repaint=ASCII_CEF("disable-partial-raster");
-            unsigned existing_repaint=has(self,&repaint)?1u:0u;
-            if(!existing_repaint)add(self,&repaint);
-            stage(8,existing_repaint|(has(self,&repaint)?2u:0u));
             unsigned added=0;
             if(!(existing&2u)){put(self,&limit,&two);added|=1u;}
             if(!has(self,&tiles)){put(self,&tiles,&mb);added|=2u;}
